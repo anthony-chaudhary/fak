@@ -6,11 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41CompressorPoolFunc owns one completed compressor group's gated pool (Refs
-// #13668, #13812): kv and scores are the group's [ratio, width] projected rows
-// in token order, and the result is the raw pooled row before the BF16 cast and
-// learned RMSNorm tail. It has no decline outcome: once selected, any failure
-// closes the session instead of replaying the softmax on the host.
 type v41CompressorPoolFunc func(layer int, kv, scores []float32, ratio, width int) ([]float32, error)
 
 var errV41CompressorPoolResult = errors.New("model: invalid selected V4.1 device compressor pool result")
@@ -25,9 +20,6 @@ func v41CompressorPoolOperationErr(layer int, cause error) error {
 	}
 }
 
-// v41CompressorPoolFunc binds the gated pool when the backend exposes the
-// dedicated operation. Each call uploads the group (2*ratio*width*4 bytes),
-// dispatches once and reads back one width-wide row.
 func (s *Session) v41CompressorPoolFunc() v41CompressorPoolFunc {
 	if s == nil || s.M == nil || s.Backend == nil || !s.Backend.Caps().DeviceMemory {
 		return nil
@@ -68,8 +60,6 @@ func (s *Session) v41CompressorPoolFunc() v41CompressorPoolFunc {
 	}
 }
 
-// bindGatedPool routes c's completed ratio >= 2 groups through pool. A ratio-one
-// pool has no gate, so it stays unbound.
 func (c *V41CompressorPool) bindGatedPool(layer int, pool v41CompressorPoolFunc) {
 	if c == nil || pool == nil || c.ratio < 2 {
 		return

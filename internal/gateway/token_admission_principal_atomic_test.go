@@ -9,9 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ratelimit"
 )
 
-// This is a deterministic ownership witness, not a scheduler-dependent reproduction:
-// the public Admit must retain the book lock until the selected gate has a reservation.
-// Otherwise an idle sweep can detach that gate in the selection-to-reservation gap.
 // fak-test:runtime fast est=100ms lane=default
 func TestPrincipalAdmissionOwnsBookThroughReservation(t *testing.T) {
 	const window = time.Minute
@@ -34,9 +31,6 @@ func TestPrincipalAdmissionOwnsBookThroughReservation(t *testing.T) {
 		t.Fatal("fixture must begin with an expired, idle named gate eligible for sweeping")
 	}
 
-	// Install only after the gate exists. The clock runs inside gate.Admit, before
-	// reservation insertion. With no other goroutines, TryLock identifies ownership
-	// without scheduling luck. On the parent it succeeds; release it immediately.
 	probeCalls := 0
 	bookHeld := false
 	gate.mu.Lock()
@@ -72,8 +66,6 @@ func TestPrincipalAdmissionOwnsBookThroughReservation(t *testing.T) {
 		t.Fatalf("reserved snapshot = %+v, want one 60-token reservation and no settled usage", got)
 	}
 
-	// Even after another window passes, an active reservation prevents eviction.
-	// A fresh principal must use overflow, and tenant-a must retain its own cap.
 	clock = clock.Add(window)
 	overflow, err := book.Admit("tenant-b", ratelimit.NewTokenUsage(10, 0, 0))
 	if err != nil || overflow == nil {
@@ -106,8 +98,6 @@ func TestPrincipalAdmissionOwnsBookThroughReservation(t *testing.T) {
 	}
 	book.mu.Unlock()
 
-	// Once the reservation is settled and the window expires, ordinary safe
-	// eviction still works; the permanent overflow bucket stays in the book.
 	overflow.Settle(ratelimit.NewTokenUsage(10, 0, 0))
 	clock = clock.Add(window)
 	next, err := book.Admit("tenant-c", ratelimit.NewTokenUsage(100, 0, 0))

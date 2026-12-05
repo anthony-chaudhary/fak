@@ -47,10 +47,6 @@ func TestV41EngramColdLayerHash(t *testing.T) {
 	})
 
 	t.Run("allocation", func(t *testing.T) {
-		// Compare the actual cold producer with a full-layout hash under the
-		// identical geometry admission. This is a byte-allocation observation,
-		// not a timing or physical-device throughput assertion. The old producer
-		// allocated that whole layout AND copied the selected layer out of it.
 		tokens := make([]int, 64)
 		for i := range tokens {
 			tokens[i] = (i*3 + 1) % m.Cfg.VocabSize

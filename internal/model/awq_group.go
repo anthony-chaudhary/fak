@@ -1,43 +1,9 @@
 package model
 
-// awq_group.go — REAL AutoAWQ group-wise asymmetric 4-bit weight support.
-//
-// The per-channel symmetric path in awq.go (awqTensor: one scale per output row,
-// fixed zero-point 8, plain nibble packing) is a teaching stub. Genuine AutoAWQ
-// checkpoints for Llama-2/3 and Qwen2 store weights in a GROUP-WISE ASYMMETRIC
-// layout, which this file implements end to end:
-//
-//	weight[o,i] = (code[o,i] - zero[o,g]) * scale[o,g],   g = i / groupSize
-//
-//   - code[o,i] ∈ [0,15] is the unsigned 4-bit value for output channel o, input i
-//   - scale[o,g] is a float32 per (output channel, input group)
-//   - zero[o,g] ∈ [0,15] is the per-group asymmetric zero-point (NOT fixed at 8)
-//
-// This is the storage+dequant contract AutoAWQ's GEMM kernel consumes. The
-// "activation-aware" half of AWQ is an OFFLINE calibration step that chooses a
-// per-input-channel scaling to protect salient channels before round-to-nearest
-// quantization; awqGroupQuantize implements that scaling (awqActScale) so the
-// in-Go quantizer reproduces AWQ's accuracy rather than plain RTN's.
-//
-// On-disk interop: AutoAWQ packs 8 codes per int32 in the reorder
-// [0,2,4,6,1,3,5,7] (awqPackOrder). awqUnpackI32Row inverts that so LoadAWQ can
-// read a real qweight/qzeros/scales triple. Byte-equality against a stored HF
-// fixture needs an absent fixture and is left to an oracle fixture; what IS
-// witnessed on-host is (1) the int32 pack/unpack round-trips bijectively and
-// (2) dequant+GEMM agree with an FP32 baseline to cos >= 0.995 with matching
-// argmax (awq_group_test.go).
-
 import "math"
 
-// awqPackOrder is AutoAWQ's nibble-reorder map: when packing 8 logical output
-// columns into one int32, the column at logical slot p is written to nibble
-// position awqPackOrder[p] (bit shift 4*awqPackOrder[p]). Unpacking inverts it.
 var awqPackOrder = [8]int{0, 2, 4, 6, 1, 3, 5, 7}
 
-// awqGroupTensor is a resident AutoAWQ group-wise asymmetric 4-bit weight matrix
-// [out, in]. Codes are stored output-major and nibble-packed [out][in/2]; the low
-// nibble of byte b holds the even input index, the high nibble the odd one.
-// scales/zeros are laid out [out][nGroups] (row o, group g at index o*nGroups+g).
 type awqGroupTensor struct {
 	out, in   int
 	groupSize int
@@ -50,8 +16,6 @@ type awqGroupTensor struct {
 // awqGroupRowBytes is the packed byte length of one output row (in/2).
 func (qt *awqGroupTensor) awqGroupRowBytes() int { return qt.in / 2 }
 
-// awqGroupDequantRow writes the dequantized float32 weights of output channel o
-// into dst (len >= in): dst[i] = (code[o,i] - zero[o,g]) * scale[o,g].
 func awqGroupDequantRow(dst []float32, qt *awqGroupTensor, o int) {
 	rowBytes := qt.awqGroupRowBytes()
 	row := qt.codes[o*rowBytes : o*rowBytes+rowBytes]
@@ -77,9 +41,6 @@ func awqGroupDequantRow(dst []float32, qt *awqGroupTensor, o int) {
 	}
 }
 
-// awqGroupMatRows is the AWQ group-wise GEMV: y[o] = dot(weight row o, x). Each
-// row is dequantized on the fly and dotted against x. Row-parallel like the other
-// matmul kernels.
 func awqGroupMatRows(qt *awqGroupTensor, x []float32) []float32 {
 	y := make([]float32, qt.out)
 	awqGroupMatRowsInto(qt, x, y)
@@ -105,9 +66,6 @@ func awqGroupMatRange(qt *awqGroupTensor, x, y []float32, lo, hi int) {
 	}
 }
 
-// awqGroupGemm is the AWQ group-wise PREFILL GEMM: Y[t*out+o] = dot(row o,
-// X[t*in:(t+1)*in]) for all t in [0,P). Each weight row is dequantized once and
-// reused across all P activation rows, amortizing the dequant cost.
 func awqGroupGemm(qt *awqGroupTensor, X []float32, P int) []float32 {
 	Y := make([]float32, P*qt.out)
 	awqGroupGemmInto(qt, X, P, Y)
@@ -136,8 +94,6 @@ func awqGroupGemmRange(qt *awqGroupTensor, X []float32, P int, Y []float32, lo, 
 	}
 }
 
-// ---- Model accessors --------------------------------------------------------
-
 // awqGroup returns the resident AutoAWQ group tensor for a name.
 func (m *Model) awqGroup(name string) *awqGroupTensor {
 	if m.awqg == nil {
@@ -161,11 +117,6 @@ func (m *Model) AWQGroupShape(name string) (out, in, groupSize int) {
 	return 0, 0, 0
 }
 
-// ---- int32 pack / unpack (AutoAWQ disk interop) -----------------------------
-
-// awqUnpackI32Row unpacks one input row of an AutoAWQ qweight/qzeros tensor.
-// packed holds out/8 int32 values for this row; dst (len >= out) receives the
-// 4-bit code for each output channel, undoing the awqPackOrder nibble reorder.
 func awqUnpackI32Row(dst []uint8, packed []uint32, out int) {
 	for c := 0; c < out/8; c++ {
 		v := packed[c]
@@ -177,9 +128,6 @@ func awqUnpackI32Row(dst []uint8, packed []uint32, out int) {
 	}
 }
 
-// awqPackI32Row is the inverse of awqUnpackI32Row: it packs out 4-bit codes
-// (codes[0:out]) into out/8 int32 values using the awqPackOrder reorder. Used by
-// the round-trip witness; AutoAWQ produces this layout offline.
 func awqPackI32Row(codes []uint8, out int) []uint32 {
 	packed := make([]uint32, out/8)
 	for c := 0; c < out/8; c++ {
@@ -193,14 +141,6 @@ func awqPackI32Row(codes []uint8, out int) []uint32 {
 	return packed
 }
 
-// ---- in-Go AWQ quantizer (activation-aware) ---------------------------------
-
-// awqActScale computes AWQ's per-input-channel protection scale from a calibration
-// salience vector calib[i] (typically the mean |activation| of input channel i)
-// and exponent alpha: s[i] = (calib[i]/geomean(calib))^alpha. alpha==0 or calib==nil
-// yields the all-ones vector (plain round-to-nearest, no activation awareness).
-// The geometric-mean normalization keeps overall weight magnitude stable, exactly
-// as AutoAWQ's search does before it sweeps alpha.
 func awqActScale(calib []float32, in int, alpha float32) []float32 {
 	s := make([]float32, in)
 	for i := range s {
@@ -231,14 +171,6 @@ func awqActScale(calib []float32, in int, alpha float32) []float32 {
 // awqDefaultAlphas is the scaling-exponent grid AWQ's calibration sweeps.
 var awqDefaultAlphas = []float32{0, 0.25, 0.5, 0.75, 1.0}
 
-// awqGroupQuantizeSearch is AWQ's activation-aware calibration: it grid-searches
-// the per-input scaling exponent alpha that minimizes the CALIBRATION output error
-// ||W·xc - dequant(W∘s)·(xc⊘s)|| over a batch of nCalib activation rows xcal
-// ([nCalib*in], row-major), then returns the best group tensor, its per-input
-// scaleVec, and the chosen alpha. calib is the per-input salience (mean |activation|
-// over the batch). This is exactly the offline per-layer search real AutoAWQ runs;
-// alpha=0 (plain round-to-nearest) is always in the grid, so the result is never
-// worse than RTN. Pass alphas=nil for awqDefaultAlphas.
 func awqGroupQuantizeSearch(w []float32, out, in, groupSize int, calib, xcal []float32, nCalib int, alphas []float32) (*awqGroupTensor, []float32, float32) {
 	if alphas == nil {
 		alphas = awqDefaultAlphas
@@ -288,10 +220,6 @@ func awqGroupQuantizeSearch(w []float32, out, in, groupSize int, calib, xcal []f
 	return bestT, bestSV, bestA
 }
 
-// newAWQGroupTensor allocates an EMPTY group-wise AWQ tensor for a [out, in] weight split
-// into nGroups = in/groupSize input groups: nibble-packed output-major codes [out, in/2]
-// plus one scale and one zero-point per (output row, group). Both producers — the quantizer
-// below and the AutoAWQ checkpoint loader in awq.go — began from this identical allocation.
 func newAWQGroupTensor(out, in, groupSize, nGroups int) *awqGroupTensor {
 	return &awqGroupTensor{
 		out:       out,
@@ -304,12 +232,6 @@ func newAWQGroupTensor(out, in, groupSize, nGroups int) *awqGroupTensor {
 	}
 }
 
-// awqGroupQuantize quantizes a row-major FP32 weight matrix w [out, in]
-// (w[o*in+i]) into the group-wise asymmetric AutoAWQ format. calib is the
-// per-input-channel salience (mean |activation|; nil for plain RTN) and alpha is
-// the AWQ scaling exponent. It returns the resident tensor and the per-input
-// scaleVec the runtime must divide activations by (AWQ folds 1/scaleVec into the
-// upstream op so the GEMV stays a plain dequant-matmul): W·x == (W∘scaleVec)·(x⊘scaleVec).
 func awqGroupQuantize(w []float32, out, in, groupSize int, calib []float32, alpha float32) (*awqGroupTensor, []float32) {
 	if in%2 != 0 {
 		panic("model: AWQ input dimension must be even")
@@ -343,8 +265,6 @@ func awqGroupQuantize(w []float32, out, in, groupSize int, calib []float32, alph
 				}
 			}
 
-			// Asymmetric 4-bit: 16 levels span [minV, maxV]. Guard a degenerate
-			// (all-equal) group so scale stays finite.
 			scale := (maxV - minV) / 15
 			if scale <= 0 {
 				scale = 1e-8

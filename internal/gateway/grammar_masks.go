@@ -1,6 +1,3 @@
-// Clean-room Go re-expression of the compressed token-trie + byte-level Earley
-// parser state machine emitting per-step token allow-list masks for structured
-// output. No upstream Rust source is copied.
 package gateway
 
 import (
@@ -13,21 +10,11 @@ import (
 )
 
 var (
-	// ErrUnsupportedGrammar is returned when a schema, regex, or CFG construct is
-	// outside the supported bounded grammar surface.
-	ErrUnsupportedGrammar = errors.New("gateway: unsupported grammar construct")
-	// ErrInvalidGrammar is returned when a grammar definition is malformed or
-	// produces an empty language.
-	ErrInvalidGrammar = errors.New("gateway: invalid grammar")
-	// ErrInvalidTokenTrie is returned when token-trie construction receives an
-	// invalid vocabulary, EOS id, or decoder.
-	ErrInvalidTokenTrie = errors.New("gateway: invalid token trie")
-	// ErrGrammarRejectedToken is returned when CommitToken receives a token ID
-	// disallowed by the current parser state.
+	ErrUnsupportedGrammar   = errors.New("gateway: unsupported grammar construct")
+	ErrInvalidGrammar       = errors.New("gateway: invalid grammar")
+	ErrInvalidTokenTrie     = errors.New("gateway: invalid token trie")
 	ErrGrammarRejectedToken = errors.New("gateway: token rejected by grammar")
-	// ErrGrammarStopped is returned when advancing an engine that already
-	// committed its stop/EOS token.
-	ErrGrammarStopped = errors.New("gateway: grammar parser already stopped")
+	ErrGrammarStopped       = errors.New("gateway: grammar parser already stopped")
 )
 
 const (
@@ -48,22 +35,16 @@ const (
 	maxGrammarForcedBytes  = 1024
 )
 
-// TokenByteDecoder maps a vocabulary token ID to its decoded byte sequence.
-// Callers may inject any tokenizer implementing TokenBytes(id int) []byte.
 type TokenByteDecoder interface {
 	TokenBytes(id int) []byte
 }
 
-// GrammarRecognizer is the byte-level push/pop parser contract traversed by
-// TokenTrie during mask computation (adapted from toktrie::Recognizer).
 type GrammarRecognizer interface {
 	TryPushByte(b byte) bool
 	PopBytes(n int)
 	AllowEOS() bool
 }
 
-// TokenMaskBitset is a compact 64-bit word bitset over [0, vocabSize) storing
-// allowed token IDs for one decoding step (adapted from toktrie::SimpleVob).
 type TokenMaskBitset struct {
 	vocabSize int
 	words     []uint64
@@ -163,8 +144,6 @@ func (b *TokenMaskBitset) AllowedIDs() []int {
 	return out
 }
 
-// AllowedMap materializes the allow-list as a map[int]bool compatible with
-// ApplyGrammarMaskWithMonotonicity.
 func (b *TokenMaskBitset) AllowedMap() map[int]bool {
 	if b == nil {
 		return nil
@@ -194,8 +173,6 @@ func (b *TokenMaskBitset) Clone() *TokenMaskBitset {
 	return cp
 }
 
-// Equal reports whether b and other represent the exact same vocab size and
-// allowed token set.
 func (b *TokenMaskBitset) Equal(other *TokenMaskBitset) bool {
 	if b == nil || other == nil {
 		return b == other
@@ -206,9 +183,6 @@ func (b *TokenMaskBitset) Equal(other *TokenMaskBitset) bool {
 	return slices.Equal(b.words, other.words)
 }
 
-// ApplyToLogits masks logits in place using the bitset while enforcing domain
-// monotonicity: tokens that were already -inf stay -inf even if allowed by
-// the grammar mask.
 func (b *TokenMaskBitset) ApplyToLogits(logits []float32) (GrammarMaskDomainMonotonicityReceipt, error) {
 	var receipt GrammarMaskDomainMonotonicityReceipt
 	if b == nil {
@@ -250,9 +224,6 @@ type trieNode struct {
 	subtreeSize int32
 }
 
-// TokenTrie is an immutable compressed pre-order prefix trie over vocabulary
-// token bytes (adapted from toktrie::TokTrie). During ComputeBias, rejecting a
-// byte transition skips the entire child subtree in O(1) via subtreeSize.
 type TokenTrie struct {
 	vocabSize   int
 	eosToken    int
@@ -268,10 +239,6 @@ type trieEntry struct {
 	id    int
 }
 
-// NewTokenTrie builds an immutable TokenTrie from a TokenByteDecoder over token
-// IDs [0, vocabSize). eosTokenID < 0 disables EOS admission; eosTokenID >= 0
-// binds EOS exclusively to GrammarRecognizer.AllowEOS() and excludes it (along
-// with any specialTokens) from byte-prefix matching.
 func NewTokenTrie(vocabSize, eosTokenID int, dec TokenByteDecoder, specialTokens ...int) (*TokenTrie, error) {
 	if dec == nil {
 		return nil, fmt.Errorf("%w: nil TokenByteDecoder", ErrInvalidTokenTrie)
@@ -333,8 +300,6 @@ func NewTokenTrie(vocabSize, eosTokenID int, dec TokenByteDecoder, specialTokens
 	return t, nil
 }
 
-// NewTokenTrieFromPieces constructs a TokenTrie from an explicit slice of token
-// byte pieces.
 func NewTokenTrieFromPieces(pieces [][]byte, eosTokenID int, specialTokens ...int) (*TokenTrie, error) {
 	return NewTokenTrie(len(pieces), eosTokenID, sliceTokenDecoder(pieces), specialTokens...)
 }
@@ -392,8 +357,6 @@ func (t *TokenTrie) EOSTokenID() int { return t.eosToken }
 // NodeCount returns the total number of compressed prefix nodes in the trie.
 func (t *TokenTrie) NodeCount() int { return len(t.nodes) }
 
-// TokenBytes returns a defensive copy of tokenID's decoded bytes, or nil if
-// unknown or zero-byte.
 func (t *TokenTrie) TokenBytes(tokenID int) []byte {
 	if t == nil || tokenID < 0 || tokenID >= len(t.pieces) || len(t.pieces[tokenID]) == 0 {
 		return nil
@@ -413,9 +376,6 @@ func (t *TokenTrie) AllowedTokens(r GrammarRecognizer) (*TokenMaskBitset, error)
 	return out, nil
 }
 
-// ComputeBias traverses the prefix trie with r, writing every token ID admitted
-// by r into out. Rejected prefix subtrees are skipped in O(1) via subtreeSize,
-// and r is popped back to its exact entry state on return.
 func (t *TokenTrie) ComputeBias(r GrammarRecognizer, out *TokenMaskBitset) error {
 	if t == nil {
 		return fmt.Errorf("%w: nil TokenTrie", ErrInvalidTokenTrie)
@@ -483,8 +443,6 @@ func (t *TokenTrie) ComputeBias(r GrammarRecognizer, out *TokenMaskBitset) error
 	return nil
 }
 
-// GreedyMatchForced consumes as much of forced as possible using longest valid
-// token prefixes present in the trie without overshooting forced.
 func (t *TokenTrie) GreedyMatchForced(forced []byte) []int {
 	if t == nil || len(forced) == 0 || len(t.nodes) <= 1 {
 		return nil
@@ -531,8 +489,6 @@ func (t *TokenTrie) findChild(nodeIdx int, b byte) int {
 	}
 	return -1
 }
-
-// --- Byte-level CFG & Earley Parser State Machine ---
 
 type byteSet [4]uint64
 
@@ -596,8 +552,6 @@ type cfgRule struct {
 	prods []int
 }
 
-// CompiledGrammar is an immutable, pruned byte-level context-free grammar ready
-// to drive GrammarParser / GrammarMaskEngine.
 type CompiledGrammar struct {
 	startRule int
 	rules     []cfgRule

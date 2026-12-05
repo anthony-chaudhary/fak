@@ -12,10 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/pkg/deadlineadmit"
 )
 
-// prepareDeadlineSoftSlot defers only a potentially creditable continuation.
-// Cold requests retain ingress admission. A deferred request must cross the
-// same verdict before every prepared POST, with zero credit whenever shaping,
-// routing, reservation or live engine evidence does not match.
 func (s *Server) prepareDeadlineSoftSlot(r *http.Request, t *deadlineResidencyTicket, chain [][sha256.Size]byte, arrived time.Time, maxTokens int) (*http.Request, func(), bool) {
 	if t.planner == nil {
 		return r, nil, false
@@ -49,8 +45,6 @@ func (s *Server) prepareDeadlineSoftSlot(r *http.Request, t *deadlineResidencyTi
 			if err := callContext.Err(); err != nil && !errors.Is(err, context.DeadlineExceeded) {
 				return err
 			}
-			// A shorter stream watchdog remains a transport timeout. Exhaustion
-			// of the client budget still receives the existing typed verdict.
 			if errors.Is(callContext.Err(), context.DeadlineExceeded) && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return context.DeadlineExceeded
 			}
@@ -58,9 +52,6 @@ func (s *Server) prepareDeadlineSoftSlot(r *http.Request, t *deadlineResidencyTi
 			if deadline, ok := callContext.Deadline(); ok && time.Until(deadline) < remaining {
 				remaining = time.Until(deadline)
 			}
-			// Shaping may preserve the old prefix while growing the tail. Price
-			// the actual prepared content with the same existing estimator,
-			// never less conservatively than the ingress estimate.
 			promptTok := max(t.estTok, estimateMessageContentTokens(prepared))
 			credit := 0
 			cold := est.AdmitCached(promptTok, 0, maxTokens, remaining, true)

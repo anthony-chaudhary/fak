@@ -24,8 +24,6 @@ type otlpSpan struct {
 	OpenInference                                      *OpenInferenceSpan  `json:",omitempty"`
 }
 
-// OpenInferenceSpecVersion pins the attribute vocabulary adapted from
-// arize-ai/openinference (Apache-2.0); no Phoenix code is vendored.
 const OpenInferenceSpecVersion = "openinference@11b283cbf57b21a27ccb67f2d1d2c2b548f04b4f"
 
 // OpenInference span kinds.
@@ -38,9 +36,6 @@ const (
 	OpenInferenceKindEvaluator = "EVALUATOR"
 )
 
-// OpenInferenceSpan is co-emitted alongside gen_ai.* on the OTLP export so one
-// attribute map renders in Phoenix and Langfuse. Tool arguments/results are
-// content: they are exported only when IncludeContent is true (default off).
 type OpenInferenceSpan struct {
 	Kind              string
 	ModelName         string

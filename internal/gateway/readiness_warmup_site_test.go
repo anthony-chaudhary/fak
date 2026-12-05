@@ -8,8 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model"
 )
 
-// A V4.1 operation refusal at warmup reads backend_refused, and /healthz names the
-// kind, stage and layer it stopped at, so a probe needs no goroutine dump.
 // fak-test:runtime fast est=50ms
 func TestRunWarmupFailureNamesV41ForwardSite(t *testing.T) {
 	refusal := fmt.Errorf("warmup: %w", &model.V41IndexWeightScaleOperationError{

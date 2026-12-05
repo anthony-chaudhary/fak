@@ -8,30 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/kvcache"
 )
 
-// asymmetric_kv.go — Asymmetric K/V bit allocation codec and memory budgeting for KV caches (#10731).
-//
-// Worldview & Mathematical Foundation:
-// Borrowed from julianmb/q38rocm ("Asymmetric TurboQuant KV Cache: Keys Q8_0, Values turbo4 4-bit").
-// Attention mechanisms exhibit an intrinsic mathematical asymmetry in quantization sensitivity:
-//
-//  1. Softmax Attention Routing:
-//     Attention scores are computed as A = softmax(Q * K^T / sqrt(d)).
-//     Because of the exponential operator in softmax, quantization noise in Keys causes exponential
-//     distortion of the attention distribution, leading to routing collapse and lost recall at long
-//     contexts. Keys therefore require higher precision: 8-bit affine (Q8_0) or FP16.
-//
-//  2. Value Aggregation:
-//     Context outputs are formed by linear convex combination: Output = sum_i A_i * V_i.
-//     Quantization errors in Values are linear and largely average out across the attention span.
-//     Values thus comfortably tolerate aggressive 4-bit compression (e.g. KVQuant4 affine group 32)
-//     with near-zero perplexity impact.
-//
-// Memory Impact:
-// At quarter-million (262,144 / 262K) context tokens, KV cache dominates memory:
-//   - FP32 baseline: ~61.4–80.3 GB.
-//   - Asymmetric K=8, V=4: ~15.6–20.08 GB (~3–4x memory reduction).
-// This enables long-context inference on unified-memory APUs and consumer GPUs without OOM.
-
 // KVPrecision defines the precision format for Key or Value vector storage.
 type KVPrecision string
 
@@ -113,8 +89,6 @@ func ParseKVPrecision(s string) (KVPrecision, error) {
 	}
 }
 
-// KVVectorBytes calculates the packed storage bytes for a vector of length dim at precision prec,
-// including all per-group scale and min metadata overhead for quantized formats.
 func KVVectorBytes(dim int, prec KVPrecision) int64 {
 	if dim <= 0 {
 		return 0
@@ -126,11 +100,6 @@ func KVVectorBytes(dim int, prec KVPrecision) int64 {
 		return int64(dim) * 2
 	case KVPrecisionQ8_0:
 		groups := int64((dim + KVQuantQ8_0BlockSize - 1) / KVQuantQ8_0BlockSize)
-		// Symmetric Q8_0 (KVQuantQ8_0): 1 int8 code per element + one f32 scale per
-		// block of 32 (no min — the codec is zero-offset). This is the layout the
-		// realized kvPackedRow stores, so the planner's q8 estimate equals the bytes
-		// actually resident (#12981). The kvcache_q8.go KVPackedRowBytes helper is the
-		// engine-side witness of this exact formula; a test asserts they agree.
 		return int64(dim) + groups*4
 	case KVPrecisionQ4_0:
 		groups := int64((dim + KVQuant4GroupSize - 1) / KVQuant4GroupSize)
@@ -145,11 +114,6 @@ func KVVectorBytes(dim int, prec KVPrecision) int64 {
 	}
 }
 
-// AsymmetricKVCacheBytes computes the total byte footprint for a KV cache over contextTokens,
-// across numLayers, where each layer has a KV dimension of kvDim (typically numKVHeads * headDim),
-// using keyPrecision for Keys and valPrecision for Values.
-//
-// It accounts honestly for all payload nibbles/bytes and per-group metadata.
 func AsymmetricKVCacheBytes(contextTokens, numLayers, kvDim int, keyPrecision, valPrecision KVPrecision) int64 {
 	if contextTokens <= 0 || numLayers <= 0 || kvDim <= 0 {
 		return 0
@@ -160,8 +124,6 @@ func AsymmetricKVCacheBytes(contextTokens, numLayers, kvDim int, keyPrecision, v
 	return int64(contextTokens) * int64(numLayers) * perTokenBytes
 }
 
-// MaxContextTokensForBudget returns the maximum number of context tokens that fit within
-// a given memory ceiling budgetBytes for the specified layer count and KV dimension.
 func MaxContextTokensForBudget(budgetBytes int64, numLayers, kvDim int, keyPrecision, valPrecision KVPrecision) int {
 	if budgetBytes <= 0 || numLayers <= 0 || kvDim <= 0 {
 		return 0
@@ -177,8 +139,6 @@ func MaxContextTokensForBudget(budgetBytes int64, numLayers, kvDim int, keyPreci
 	return int(tokens)
 }
 
-// AsymmetricKVBudgetReport provides a structured memory accounting comparison across
-// precision tiers at a given context length.
 type AsymmetricKVBudgetReport struct {
 	ContextTokens   int     `json:"context_tokens"`
 	NumLayers       int     `json:"num_layers"`
@@ -193,8 +153,6 @@ type AsymmetricKVBudgetReport struct {
 	SavingsVsFP16   float64 `json:"savings_vs_fp16_ratio"`
 }
 
-// AsymmetricKVCacheBudgetReport generates a comprehensive memory footprint report
-// comparing unquantized baselines against symmetric and asymmetric quantization tiers.
 func AsymmetricKVCacheBudgetReport(contextTokens, numLayers, kvDim int) AsymmetricKVBudgetReport {
 	fp32 := AsymmetricKVCacheBytes(contextTokens, numLayers, kvDim, KVPrecisionFP32, KVPrecisionFP32)
 	fp16 := AsymmetricKVCacheBytes(contextTokens, numLayers, kvDim, KVPrecisionFP16, KVPrecisionFP16)
@@ -224,8 +182,6 @@ func AsymmetricKVCacheBudgetReport(contextTokens, numLayers, kvDim int) Asymmetr
 	}
 }
 
-// AsymmetricKVPair holds a single quantized Key and Value vector pair.
-// Keys retain high precision (Q8_0 or FP16), while Values are compressed to 4-bit affine.
 type AsymmetricKVPair struct {
 	KeyPrecision KVPrecision
 	ValPrecision KVPrecision
@@ -314,9 +270,6 @@ func DequantizeFP16(src []uint16) []float32 {
 	return out
 }
 
-// QuantizeAsymmetricKV quantizes a Key vector and Value vector using asymmetric bit allocation.
-// The Key vector is quantized with keyPrecision (default KVPrecisionQ8_0 if empty),
-// while the Value vector is compressed to 4-bit affine (KVQuant4).
 func QuantizeAsymmetricKV(k, v []float32, keyPrecision KVPrecision) (*AsymmetricKVPair, error) {
 	if len(k) == 0 {
 		return nil, fmt.Errorf("asymmetric_kv: key vector is empty")
@@ -570,8 +523,6 @@ func computeVectorFidelity(orig, dequant []float32) (cosSim float64, maxErr floa
 	return cosSim, maxErr, mse, snrDB
 }
 
-// EvaluatePrecisionRetention compares original and dequantized Key/Value vectors and returns
-// their respective fidelity metrics, proving that Keys retain higher precision than Values.
 func EvaluatePrecisionRetention(origK, origV, dequantK, dequantV []float32) (PrecisionReport, error) {
 	if len(origK) != len(dequantK) {
 		return PrecisionReport{}, fmt.Errorf("asymmetric_kv: key dimension mismatch (%d vs %d)", len(origK), len(dequantK))

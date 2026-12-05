@@ -2,9 +2,6 @@ package gateway
 
 import "fmt"
 
-// admitLocked reserves the shared pool before charging local admission state. Another
-// controller can draw after the budget snapshot, so only a full Draw authorizes admission.
-// A failed partial draw is returned without granting the request. Caller holds c.mu.
 func (c *AdmissionController) admitLocked(req SeqRequest) *AdmissionError {
 	if c.pool != nil {
 		granted, ok := c.pool.Draw(req.Tokens)
@@ -35,8 +32,6 @@ func (c *AdmissionController) admitLocked(req SeqRequest) *AdmissionError {
 	return nil
 }
 
-// recordReservationShedLocked keeps the fast-path refusal counter and receipt together.
-// Queued requests retain their place instead and must not be counted as shed.
 func (c *AdmissionController) recordReservationShedLocked(req SeqRequest, err *AdmissionError) {
 	c.shedTotal.Add(1)
 	c.recordDecisionLocked(req, VerdictShed, err.Budget, err.Reason)

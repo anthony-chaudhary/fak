@@ -50,7 +50,6 @@ func TestRetryGraceHoldLifecycle(t *testing.T) {
 		t.Fatalf("unexpected held entry: %+v", held)
 	}
 
-	// Second disconnect within grace refreshes expiry and increments counter.
 	now = now.Add(4 * time.Second)
 	held2, err := mgr.Hold("sess-1", "rep-1", "partial output+", 50)
 	if err != nil {
@@ -60,7 +59,6 @@ func TestRetryGraceHoldLifecycle(t *testing.T) {
 		t.Fatalf("unexpected second held entry: %+v", held2)
 	}
 
-	// Resume within refreshed grace succeeds.
 	now = now.Add(9 * time.Second)
 	resumed, ok := mgr.Resume("sess-1", "rep-1")
 	if !ok || resumed.Content != "partial output+" || resumed.Cursor != 50 {
@@ -70,7 +68,6 @@ func TestRetryGraceHoldLifecycle(t *testing.T) {
 		t.Fatalf("ActiveCount = %d, want 0 after resume", mgr.ActiveCount())
 	}
 
-	// Expired hold cannot be resumed and is pruned.
 	if _, err := mgr.Hold("sess-2", "rep-2", "abc", 3); err != nil {
 		t.Fatalf("Hold sess-2 failed: %v", err)
 	}

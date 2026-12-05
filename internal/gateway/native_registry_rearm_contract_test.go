@@ -30,8 +30,6 @@ func TestNativeCodeToolsSetupAfterCompletedRegistryReset(t *testing.T) {
 		agent.Configure()
 	})
 
-	// A completed reset removes the earlier setup's registrations. Every setup
-	// below uses the same workspace, and no reset races with a request.
 	abi.ResetForTest()
 	if len(abi.Adjudicators()) != 0 || abi.Engine(codetools.EngineBash) != nil {
 		t.Fatal("registry reset did not clear the controlled driver set")
@@ -42,9 +40,6 @@ func TestNativeCodeToolsSetupAfterCompletedRegistryReset(t *testing.T) {
 		NativeExactAllowedCommands: []string{granted},
 	}
 	t.Run("owned_commands", func(t *testing.T) {
-		// Exercise New -> native HTTP handler -> owned loop -> actual Bash engine.
-		// A successful transport response alone would also accept unknown-tool
-		// failures, so require the command's structured execution result.
 		results, _ := runNativeExactCommands(t, cfg, granted, ungranted)
 		var executed codetools.BashResult
 		if err := json.Unmarshal([]byte(results[0]), &executed); err != nil {
@@ -80,9 +75,6 @@ func TestNativeCodeToolsSetupAfterCompletedRegistryReset(t *testing.T) {
 		proxyCfg := cfg
 		proxyCfg.EngineID, proxyCfg.Model = "localtools", "test-model"
 		proxyCfg.VDSO, proxyCfg.Native = true, true
-		// Pin the legacy strict lease-admission posture explicitly: the zero-value
-		// mode now resolves to open, which would admit the unowned unknown-footprint
-		// Bash proposal this witness refuses.
 		proxyCfg.WorkspaceAdmission = string(WorkspaceAdmissionStrict)
 		srv, err := New(proxyCfg)
 		if err != nil {

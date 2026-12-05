@@ -15,16 +15,11 @@ func (s *Session) v41IndexRoPEFunc() v41IndexRoPEFunc {
 		!compute.BackendSupportsDeviceWeightDtype(s.Backend, compute.F32) {
 		return nil
 	}
-	// The query is published as BF16. Raw Rows availability does not prove
-	// that subnormals and separately rounded binary32 products are preserved.
 	operation, ok := s.Backend.(compute.V41TailRoPEExactBackend)
 	if !ok || !operation.V41TailRoPEExactAvailable() || !operation.V41TailRoPERowsAvailable() {
 		return nil
 	}
 	backend := s.Backend
-	// Eight published index sources share one exact position table during decode.
-	// One R-float table stays live; upload-before-retire briefly holds two tables:
-	// 4*R bytes steady and 8*R replacement payload, plus native allocation/staging.
 	cache := newV41RoPETableCache(s, backend, "v41-indexer-query-rope-table:0")
 	return func(layer int, out, cos, sin []float32, heads, headDim, rotaryDim int) (result []float32, cause error) {
 		s.ensureOpenBackendSession()
@@ -36,8 +31,6 @@ func (s *Session) v41IndexRoPEFunc() v41IndexRoPEFunc {
 			if s.halClosed {
 				return
 			}
-			// Cleanup can panic before Close marks the session closed; retain the
-			// selected primary and prohibit reuse even when cleanup is incomplete.
 			defer func() {
 				s.halClosed = true
 				_ = recover()
@@ -80,8 +73,6 @@ func (s *Session) v41IndexRoPEFunc() v41IndexRoPEFunc {
 						cleanupPresent := false
 						drainReturned := false
 						func() {
-							// Register every acquired transient before invoking Free, retaining
-							// LIFO attempts even if one callback exits the goroutine.
 							for _, tensor := range owners {
 								defer func(tensor compute.Tensor) {
 									returned := false
@@ -97,8 +88,6 @@ func (s *Session) v41IndexRoPEFunc() v41IndexRoPEFunc {
 							}
 						}()
 						drainReturned = true
-						// Goexit never completes the drain. A saved cleanup panic can
-						// replace only a normally returned, successful body.
 						if drainReturned && cleanupPresent && !failed {
 							panic(cleanup)
 						}
@@ -166,8 +155,6 @@ func (s *Session) v41IndexRoPEFunc() v41IndexRoPEFunc {
 		if completed {
 			return result, cause
 		}
-		// A legacy nil panic returns through capture without completing it;
-		// Goexit never returns here. Preserve the captured backend attribution.
 		r := recovered
 		if err, ok := r.(error); ok {
 			var closed *BackendForwardOperationError

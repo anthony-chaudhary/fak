@@ -1,16 +1,5 @@
 package model
 
-// safetensors_preflight.go — the header-only preflight plan for sharded and single-file
-// safetensors checkpoints (ticket P-23 / #14005). It answers, without reading a single tensor
-// byte, what LoadSafetensorsQuantDir would install: which index entries are missing from their
-// declared shard, which header tensors no index claims, how the source dtypes census, which
-// F8_E4M3/I8 weights lost their scale sibling, which dtypes no host decode path accepts, and —
-// per tensor — the loader role that consumes it and the load-time representation that role
-// installs. Role routing reuses the loader's own predicates in the loader's own order
-// (quantizeNamedTensorsInto), so the plan cannot drift from what a load installs; admission
-// rejects a V4.1 config before any role runs, so for V4.1 the plan uses the V4.1 role
-// predicates instead (v41DenseFP8RoleForName, parseV41ExpertQuantWeightName).
-
 import (
 	"encoding/json"
 	"fmt"
@@ -24,13 +13,9 @@ import (
 // SafetensorsPreflight roles, in the loader's own consumption order.
 const (
 	// SafetensorsRoleDroppedMTP: Flash mtp.* tensors dropped before any pairing.
-	SafetensorsRoleDroppedMTP = "dropped-mtp"
-	// SafetensorsRoleDroppedHashTable: Flash layers.0-2 tid2eid tables that stay in the
-	// indexed source for range reads.
+	SafetensorsRoleDroppedMTP       = "dropped-mtp"
 	SafetensorsRoleDroppedHashTable = "dropped-hash-table"
-	// SafetensorsRoleDroppedSource: GLM/MiniMax/Qwen3.5 sidecars (vision tower, MTP head
-	// without retention) dropped at the source-name gate.
-	SafetensorsRoleDroppedSource = "dropped-source"
+	SafetensorsRoleDroppedSource    = "dropped-source"
 	// SafetensorsRoleCompressedHead: the compressed-tensors FP8 lm_head pair.
 	SafetensorsRoleCompressedHead = "compressed-tensors-head"
 	// SafetensorsRoleV4DenseFP8: DeepSeek-V4-Flash dense E4M3 weight + E8M0 .scale pair.
@@ -60,9 +45,7 @@ const (
 	// SafetensorsRepQ8: a Q8_0 resident tensor is installed at load.
 	SafetensorsRepQ8 = "q8_0"
 	// SafetensorsRepF32Host: the tensor decodes to f32 and stays host-resident.
-	SafetensorsRepF32Host = "f32-host"
-	// SafetensorsRepV41Expert: the packed I8+F8_E8M0 pair is preserved verbatim for the
-	// device GEMV (no full-checkpoint dequantization).
+	SafetensorsRepF32Host   = "f32-host"
 	SafetensorsRepV41Expert = "packed-i8+f8_e8m0"
 )
 
@@ -74,8 +57,6 @@ type SafetensorsPreflightInput struct {
 	HFConfig []byte
 }
 
-// SafetensorsPreflightTensor is one tensor's census row: its source dtype, the loader role
-// that consumes it, and the load-time representation that role installs.
 type SafetensorsPreflightTensor struct {
 	Name           string
 	Dtype          string
@@ -83,17 +64,12 @@ type SafetensorsPreflightTensor struct {
 	Representation string
 }
 
-// SafetensorsScaleGap names one F8_E4M3/I8 weight whose scale sibling is incomplete: Sibling
-// is the expected name and Dtype the dtype actually found there ("" when absent).
 type SafetensorsScaleGap struct {
 	Weight  string
 	Sibling string
 	Dtype   string
 }
 
-// SafetensorsPreflight is the header-only view of a quant load. AdmissionErr carries the
-// typed admission refusal (nil when admitted); the census always continues past it, so a
-// refused config still reports every other seam.
 type SafetensorsPreflight struct {
 	Config       Config
 	AdmissionErr error
@@ -113,9 +89,6 @@ type SafetensorsPreflight struct {
 	Tensors []SafetensorsPreflightTensor
 }
 
-// BuildSafetensorsPreflight runs the header-only plan over dir. The only errors it returns
-// are I/O and config-parse failures; everything else lands in the report so one run names
-// every seam, matching ggufload.BuildManifestPreflight's aggregate-instead-of-stop contract.
 func BuildSafetensorsPreflight(in SafetensorsPreflightInput) (*SafetensorsPreflight, error) {
 	raw := in.HFConfig
 	if len(raw) == 0 {
@@ -163,9 +136,6 @@ func BuildSafetensorsPreflight(in SafetensorsPreflightInput) (*SafetensorsPrefli
 		shards = []string{"model.safetensors"}
 	}
 
-	// Pairing is shard-local: quantizeFileInto cannot consume a companion from
-	// another shard. Keep membership even for duplicate names so the report cannot
-	// silently accept a checkpoint the indexed loader rejects.
 	byShard := map[string]map[string]stEntry{}
 	byName := map[string]stEntry{}
 	tensorShard := map[string]string{}
@@ -224,9 +194,6 @@ func BuildSafetensorsPreflight(in SafetensorsPreflightInput) (*SafetensorsPrefli
 	return rep, nil
 }
 
-// checkFusedProjectionCollisions follows load order, not report order. A fused
-// split refuses existing output components; a later ordinary tensor overwrites
-// its own Q8 key instead, so an unordered duplicate-name rule would be wrong.
 func (rep *SafetensorsPreflight) checkFusedProjectionCollisions(shards []string, byShard map[string]map[string]stEntry) {
 	installed := map[string]bool{}
 	for _, shard := range shards {
@@ -292,10 +259,6 @@ func (rep *SafetensorsPreflight) checkFusedProjectionCollisions(shards []string,
 	}
 }
 
-// routeRole assigns one tensor its loader role and load-time representation, walking the
-// same decision points quantizeNamedTensorsInto walks, in the same order. It records host
-// gaps, scale gaps and role errors on the receiver as it goes. byName contains only
-// the current shard, matching the loader's format-specific pairing scope.
 func (rep *SafetensorsPreflight) routeRole(name string, e stEntry, byName map[string]stEntry) (role, representation string) {
 	cfg := rep.Config
 	switch {
@@ -343,8 +306,6 @@ func (rep *SafetensorsPreflight) routeRole(name string, e stEntry, byName map[st
 		return SafetensorsRoleV4DenseFP8, SafetensorsRepQ8
 	}
 
-	// The loader consumes both names when it visits _blocks. Only an existing,
-	// valid same-shard pair can exempt a U8 _scales row from the plain decoder.
 	base, paired := strings.CutSuffix(name, "_blocks")
 	if !paired {
 		base, paired = strings.CutSuffix(name, "_scales")
@@ -375,8 +336,6 @@ func (rep *SafetensorsPreflight) routeRole(name string, e stEntry, byName map[st
 	if strings.HasSuffix(name, ".weight") && e.Dtype == "F8_E4M3" {
 		scaleName := name + "_scale_inv"
 		if _, ok := byName[scaleName]; ok {
-			// Both FP8 decode paths require a positive rank-2 source. Only the
-			// direct Q8 path additionally requires an aligned reduction axis.
 			if len(e.Shape) != 2 || e.Shape[0] <= 0 || e.Shape[1] <= 0 {
 				rep.RoleErrors[name] = fmt.Sprintf("fp8 block-scale %s: shape %v, want positive rank-2 [O,I]", name, e.Shape)
 				return SafetensorsRoleFP8BlockScale, ""
@@ -389,8 +348,6 @@ func (rep *SafetensorsPreflight) routeRole(name string, e stEntry, byName map[st
 				rep.RoleErrors[name] = fmt.Sprintf("fp8 block-scale %s: Q8_0 reduction dim %d is not a multiple of %d", name, e.Shape[1], qBlk)
 				return SafetensorsRoleFP8BlockScale, ""
 			}
-			// The decoded fallback also splits fused projections into Q8 parts.
-			// Validate their source geometry before claiming that representation.
 			canonical, keep := quantSourceTensorName(cfg, name)
 			representation := SafetensorsRepF32Host
 			if keep {
@@ -431,9 +388,6 @@ func (rep *SafetensorsPreflight) routeRole(name string, e stEntry, byName map[st
 	}
 }
 
-// preflightFP8FusedProjection mirrors the two fused shape gates in
-// quantizeFusedProjectionTensorInto. It runs after source-name remapping, so
-// linear-attention remaps keep their existing ordinary projection route.
 func preflightFP8FusedProjection(cfg Config, name string, shape []int) (bool, error) {
 	layer, suffix, ok := parseLayerTensorSuffix(name)
 	if !ok || layer < 0 || layer >= cfg.NumLayers {
@@ -451,8 +405,6 @@ func preflightFP8FusedProjection(cfg Config, name string, shape []int) (bool, er
 	}
 }
 
-// preflightMXFP4Shape mirrors the metadata checks and [E,R,G,B] -> [E,C,R]
-// reshape in decodeMXFP4Blocks, without allocating or reading either payload.
 func preflightMXFP4Shape(name string, blocks, scales stEntry) ([]int, error) {
 	if blocks.Dtype != "U8" || scales.Dtype != "U8" {
 		return nil, fmt.Errorf("safetensors: MXFP4 pair %s dtypes %q/%q, want U8/U8", name, blocks.Dtype, scales.Dtype)
@@ -477,9 +429,6 @@ func preflightMXFP4Shape(name string, blocks, scales stEntry) ([]int, error) {
 	return []int{E, C, R}, nil
 }
 
-// preflightMXFP4Representation follows the decoded-float loader's fused/source-MoE
-// shape gates. MXFP4 always decodes to rank 3: only the batched GPT-OSS expert
-// weights can become Q8; rank-1/2 transform roles must still refuse that shape.
 func preflightMXFP4Representation(cfg Config, name string, shape []int) (string, error) {
 	representation := SafetensorsRepF32Host
 	layer, suffix, ok := parseLayerTensorSuffix(name)
@@ -533,8 +482,6 @@ func (rep *SafetensorsPreflight) addHostGap(name, dtype string) {
 	rep.HostGaps[key] = append(rep.HostGaps[key], name)
 }
 
-// checkV41ExpertPair validates one V4.1 routed-expert (weight, scale) pair header-only:
-// the scale sibling must exist, be F8_E8M0, and both shapes must match the pinned profile.
 func (rep *SafetensorsPreflight) checkV41ExpertPair(weight, scaleName, projection string, weightEntry stEntry, byName map[string]stEntry) {
 	if weightEntry.Dtype != "I8" {
 		rep.RoleErrors[weight] = fmt.Sprintf("V4.1 %s dtype %q, want I8", weight, weightEntry.Dtype)
@@ -554,9 +501,6 @@ func (rep *SafetensorsPreflight) checkV41ExpertPair(weight, scaleName, projectio
 	}
 }
 
-// checkV41DensePair validates one V4.1 dense FP8 pair header-only. The weight visit pins the
-// published geometry and the F8_E8M0 .scale sibling; the scale visit also pins its tile-grid
-// shape using the same block dimension as the loader.
 func (rep *SafetensorsPreflight) checkV41DensePair(name string, r v41DenseFP8Role, e stEntry, byName map[string]stEntry) {
 	if strings.HasSuffix(name, ".scale") {
 		// The loader visits the scale first and validates both same-shard entries.
@@ -629,13 +573,6 @@ func (rep *SafetensorsPreflight) checkV4DensePair(name string, r v4DenseFP8Role,
 	}
 }
 
-// DecodedFloatGoesToQ8 reports whether a decoded float-source tensor (BF16/F16/F32, or the
-// decoded form of a paired MXFP4/FP8 tensor named by its base) becomes a Q8_0 resident weight
-// under the quant load path rather than staying f32 on the host. It mirrors the decision
-// points of quantizeDecodedFloatTensorIntoWithRetention header-only: the fused qkv/gate_up
-// split installs q8w parts, the gpt-oss and mixtral MoE source forms install aliased q8w
-// tensors, and anything else falls through to the plain-matmul gate. canon is the canonical
-// (post-remap) tensor name; shape is the source shape as declared in the shard header.
 func DecodedFloatGoesToQ8(cfg Config, canon string, shape []int) bool {
 	layer, suffix, ok := parseLayerTensorSuffix(canon)
 	if !ok || layer < 0 || layer >= cfg.NumLayers {

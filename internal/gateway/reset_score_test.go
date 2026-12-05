@@ -2,9 +2,6 @@ package gateway
 
 import "testing"
 
-// TestResetScoreCases covers the five acceptance cases the issue (#792) names -- healthy
-// cache, prefix-staleness, decay, cooldown, and unknown-provider -- plus the cut-by-default
-// posture: every case asserts both the ShouldReset bit and the closed reason.
 func TestResetScoreCases(t *testing.T) {
 	p := DefaultResetPolicy()
 	big := DefaultResetCooldownTurns + 5 // well past the cooldown
@@ -16,50 +13,42 @@ func TestResetScoreCases(t *testing.T) {
 		wantReason ResetReason
 	}{
 		{
-			// Healthy: the prefix is still landing (read ratio high) -> keep cutting.
 			name:       "healthy_cache_keeps_cutting",
 			state:      CacheHealthState{ObservedTurns: 10, RecentReadRatio: 0.92, HasProviderSignal: true, TurnsSinceReset: big},
 			wantReset:  false,
 			wantReason: ResetReasonHealthy,
 		},
 		{
-			// Stale prefix: read ratio cratered below the stale floor, cooldown elapsed -> reset.
 			name:       "stale_prefix_recommends_reset",
 			state:      CacheHealthState{ObservedTurns: 10, RecentReadRatio: 0.02, HasProviderSignal: true, TurnsSinceReset: big},
 			wantReset:  true,
 			wantReason: ResetReasonStalePrefix,
 		},
 		{
-			// Decay: below healthy but above the hard stale floor, cooldown elapsed -> reset,
-			// reason decay (the softer, trending form).
 			name:       "decay_below_floor_recommends_reset",
 			state:      CacheHealthState{ObservedTurns: 10, RecentReadRatio: 0.15, HasProviderSignal: true, TurnsSinceReset: big},
 			wantReset:  true,
 			wantReason: ResetReasonDecay,
 		},
 		{
-			// Cooldown: a reset is warranted (stale), but the session reset too recently -> hold.
 			name:       "cooldown_holds_a_warranted_reset",
 			state:      CacheHealthState{ObservedTurns: 10, RecentReadRatio: 0.02, HasProviderSignal: true, TurnsSinceReset: 1},
 			wantReset:  false,
 			wantReason: ResetReasonCooldown,
 		},
 		{
-			// Unknown provider: no cache counters at all -> cut-by-default, never reset.
 			name:       "unknown_provider_cuts_by_default",
 			state:      CacheHealthState{ObservedTurns: 10, RecentReadRatio: 0, HasProviderSignal: false, TurnsSinceReset: big},
 			wantReset:  false,
 			wantReason: ResetReasonUnknown,
 		},
 		{
-			// Too few turns: even with a low ratio, not enough signal -> unknown.
 			name:       "too_few_turns_is_unknown",
 			state:      CacheHealthState{ObservedTurns: 2, RecentReadRatio: 0.01, HasProviderSignal: true, TurnsSinceReset: big},
 			wantReset:  false,
 			wantReason: ResetReasonUnknown,
 		},
 		{
-			// Idle hint strengthens a mid-band ratio into a stale verdict even above the hard floor.
 			name:       "idle_hint_forces_stale",
 			state:      CacheHealthState{ObservedTurns: 10, RecentReadRatio: 0.20, HasProviderSignal: true, ProviderIdleHint: true, TurnsSinceReset: big},
 			wantReset:  true,
@@ -83,8 +72,6 @@ func TestResetScoreCases(t *testing.T) {
 	}
 }
 
-// TestResetScoreScoreMonotonic proves the score rises as the read ratio falls -- a shadow log
-// can watch the reset pressure build before the bit ever flips.
 func TestResetScoreScoreMonotonic(t *testing.T) {
 	p := DefaultResetPolicy()
 	base := CacheHealthState{ObservedTurns: 10, HasProviderSignal: true, TurnsSinceReset: 100}
@@ -100,7 +87,6 @@ func TestResetScoreScoreMonotonic(t *testing.T) {
 		}
 		prev = got
 	}
-	// The healthy end is 0; the fully-stale end is 1.
 	if s := p.ResetScore(withRatio(base, 0.30)).Score; s != 0 {
 		t.Errorf("healthy-floor score = %.3f, want 0", s)
 	}
@@ -109,8 +95,6 @@ func TestResetScoreScoreMonotonic(t *testing.T) {
 	}
 }
 
-// TestResetScoreCooldownReportsPressure proves the cooldown HOLDS the bit but still reports the
-// score, so the held pressure is visible in a shadow log (not silently zeroed).
 func TestResetScoreCooldownReportsPressure(t *testing.T) {
 	p := DefaultResetPolicy()
 	st := CacheHealthState{ObservedTurns: 10, RecentReadRatio: 0.02, HasProviderSignal: true, TurnsSinceReset: 0}
@@ -126,9 +110,6 @@ func TestResetScoreCooldownReportsPressure(t *testing.T) {
 	}
 }
 
-// TestResetScoreCutByDefaultPosture is the safety assertion: across a sweep of states, the only
-// states that recommend a reset are ones with a provider signal, enough turns, a sub-healthy
-// ratio, AND an elapsed cooldown. Nothing resets on a guess.
 func TestResetScoreCutByDefaultPosture(t *testing.T) {
 	p := DefaultResetPolicy()
 	for turns := 0; turns <= 12; turns += 2 {
@@ -140,7 +121,6 @@ func TestResetScoreCutByDefaultPosture(t *testing.T) {
 					if !d.ShouldReset {
 						continue
 					}
-					// A reset was recommended -- assert every precondition held.
 					if !sig || turns < p.MinObservedTurns || ratio >= p.HealthyReadRatio || since < p.CooldownTurns {
 						t.Errorf("reset recommended on a guess: turns=%d ratio=%.2f sig=%v since=%d (reason %s)",
 							turns, ratio, sig, since, d.Reason)

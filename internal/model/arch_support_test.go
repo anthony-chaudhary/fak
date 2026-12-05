@@ -6,15 +6,7 @@ import (
 	"testing"
 )
 
-// #934: the real Qwen3.6-27B GGUF is a Gated-DeltaNet/SSM hybrid (fused attn_qkv +
-// per-layer ssm_*, no self_attn.q_proj). When its general.architecture is not
-// recognized as qwen35, config.layer_types is left empty and the standard forward
-// would panic on a missing self_attn.q_proj.weight on the first request. The load
-// must instead fail with a typed, named UnsupportedArchError.
-
 func TestRefuseUnsupportedHybridArchRefusesUnrecognizedGDN(t *testing.T) {
-	// A manifest carrying the canonicalized ssm_* family (linear_attn.*) but a config
-	// whose layer_types is empty (arch not recognized as qwen35) — the exact #934 state.
 	man := map[string]tensorMeta{
 		"model.layers.0.attn_norm.weight":             {},
 		"model.layers.0.self_attn.qkv_proj.weight":    {}, // from fused attn_qkv (GDN in_proj)
@@ -46,8 +38,6 @@ func TestRefuseUnsupportedHybridArchRefusesUnrecognizedGDN(t *testing.T) {
 }
 
 func TestRefuseUnsupportedHybridArchAllowsRecognizedHybrid(t *testing.T) {
-	// Same GDN signature, but layer_types marks the linear-attention layers — the
-	// supported qwen35-family path. Must NOT refuse.
 	man := map[string]tensorMeta{
 		"model.layers.0.linear_attn.A_log":           {},
 		"model.layers.0.linear_attn.out_proj.weight": {},
@@ -66,8 +56,6 @@ func TestRefuseUnsupportedHybridArchAllowsRecognizedHybrid(t *testing.T) {
 }
 
 func TestRefuseUnsupportedHybridArchAllowsStandardArch(t *testing.T) {
-	// A standard separate-projection attention checkpoint (no linear_attn.* tensors)
-	// must not trip the GDN refusal even with empty layer_types.
 	man := map[string]tensorMeta{
 		"model.layers.0.self_attn.q_proj.weight": {},
 		"model.layers.0.self_attn.k_proj.weight": {},
@@ -80,9 +68,6 @@ func TestRefuseUnsupportedHybridArchAllowsStandardArch(t *testing.T) {
 	}
 }
 
-// TestNewFromF32TensorsRefusesUnsupportedHybridArch proves the public load path
-// (every GGUF loader funnels through newModel) returns the typed refusal rather than
-// constructing a Model that would panic in the forward — the #934 acceptance interim.
 func TestNewFromF32TensorsRefusesUnsupportedHybridArch(t *testing.T) {
 	tensors := []NamedTensorF32{
 		{Name: "model.layers.0.linear_attn.A_log", Shape: []int{1}, Data: []float32{0}},
@@ -102,13 +87,6 @@ func TestNewFromF32TensorsRefusesUnsupportedHybridArch(t *testing.T) {
 	}
 }
 
-// #3814 (child of epic #3809): ClassifyForwardPath is the host-verifiable half of the
-// small-GQA serve-verify — "confirm it maps to a supported forward path (attnSeq GQA
-// for llama3/dense-Qwen2.5; gemma4.go for Gemma)". Each candidate the epic selects
-// must resolve, at LOAD time, to its named supported path — pinning the naming↔dispatch
-// mapping so a serve/bench readout (child #4/#6) cannot silently fall through to a wrong
-// forward. The on-Metal tok/s+RSS smoke (DoD path a) is device-gated and remains the
-// promotion evidence; this contract is what the smoke asserts before it runs.
 func TestClassifyForwardPathSelectedSmallGQACandidates(t *testing.T) {
 	cases := []struct {
 		name string
@@ -132,9 +110,6 @@ func TestClassifyForwardPathSelectedSmallGQACandidates(t *testing.T) {
 	}
 }
 
-// A recognized qwen35 hybrid (layer_types marks the linear-attention layers) passes the
-// load gate and classifies to the wired GDN forward — not the #934 refusal, and not a
-// silent attnSeq fall-through that would panic on the missing self_attn.q_proj.weight.
 func TestClassifyForwardPathRecognizedQwen35Hybrid(t *testing.T) {
 	cfg := Config{
 		ModelType:  "qwen35",
@@ -153,10 +128,6 @@ func TestClassifyForwardPathRecognizedQwen35Hybrid(t *testing.T) {
 	}
 }
 
-// TestClassifyForwardPathNamesNonGQAPaths pins the classifier's non-GQA branches so a
-// serve/bench readout names them distinctly from attnSeq-GQA — an MLA-latent+MoE or a
-// MiniMax MSA checkpoint must never be mistaken for the standard GQA forward. These ride
-// #3814's arch-support column alongside the small-GQA candidates.
 func TestClassifyForwardPathNamesNonGQAPaths(t *testing.T) {
 	cases := []struct {
 		name string
@@ -179,10 +150,6 @@ func TestClassifyForwardPathNamesNonGQAPaths(t *testing.T) {
 	}
 }
 
-// TestClassifyForwardPathRefusesUnrecognizedGDN proves the classifier surfaces the SAME
-// typed refusal newModel returns for the #934 GDN/SSM state (linear_attn.* present,
-// layer_types empty) instead of naming a supported path — so a serve/bench caller
-// refuses at classification time, never mid-request.
 func TestClassifyForwardPathRefusesUnrecognizedGDN(t *testing.T) {
 	man := map[string]tensorMeta{
 		"model.layers.0.linear_attn.A_log": {},

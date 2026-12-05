@@ -11,10 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// devicePanelTestBackend is an injected device-sequence backend whose numerical
-// oracle is the ordinary serial model. It still mutates the live backend KV and
-// recurrent tensors, so transaction tests exercise the production snapshot and
-// restore ownership rather than a cacheless verifier stub.
 type devicePanelTestBackend struct {
 	*sequencePrefillBackend
 	target               *Session

@@ -1,12 +1,5 @@
 package gateway
 
-// native_honest_receipt_test.go — #2414 in the gateway: the OWNED-loop serve path hands
-// the model TYPED tool_result receipts, not prose. TestDeniedCallReturnsStructuredError
-// drives a policy-denied call through the real `serve --native` path and proves the NEXT
-// planner input carries a structured error bound to the originating call id (with the
-// prose adjudicationNote provably ABSENT); TestNoOpReportsSkipped proves the owned loop's
-// not-sent no-op surfaces status=skipped at the RunArm seam the native serve path drives.
-
 import (
 	"bytes"
 	"context"
@@ -21,9 +14,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// recordingNativePlanner returns a fixed per-turn script and records the messages it was
-// handed each turn, so the test can inspect what the owned loop placed in the NEXT
-// planner input (the tool_result receipt on the originating call id).
 type recordingNativePlanner struct {
 	turns []*agent.Completion
 	seen  [][]agent.Message
@@ -104,7 +94,6 @@ func TestDeniedCallReturnsStructuredError(t *testing.T) {
 		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, raw)
 	}
 
-	// The owned loop denied the call (native_arm witnesses the kernel-mediated arm).
 	var got anthropicMessageResponse
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatalf("decode response: %v; body=%s", err, raw)
@@ -116,7 +105,6 @@ func TestDeniedCallReturnsStructuredError(t *testing.T) {
 		t.Fatalf("native_arm.denies = 0 — the owned loop did not deny delete_account")
 	}
 
-	// The NEXT planner input (turn 2) carries the structured error on the originating id.
 	if len(planner.seen) < 2 {
 		t.Fatalf("planner ran %d turns, want >= 2 (the deny must drive an adaptation turn)", len(planner.seen))
 	}
@@ -131,8 +119,6 @@ func TestDeniedCallReturnsStructuredError(t *testing.T) {
 		t.Fatalf("denied receipt carried no disposition")
 	}
 
-	// The prose adjudicationNote is provably ABSENT on the native path: no message the
-	// owned loop authored carries the "[fak]" splice the proxy path uses.
 	for i, msg := range planner.seen[len(planner.seen)-1] {
 		if strings.Contains(msg.Content, "[fak]") {
 			t.Fatalf("native path message %d carried a prose adjudicationNote: %q", i, msg.Content)
@@ -143,11 +129,6 @@ func TestDeniedCallReturnsStructuredError(t *testing.T) {
 	}
 }
 
-// TestNoOpReportsSkipped drives the owned loop (the seam the native serve path runs) with
-// the before-consumption write barrier armed: a write behind a squashed speculative read
-// is never dispatched and must surface as a typed status=skipped receipt, not a feigned
-// success. The native serve path does not wire a speculator, so the not-sent no-op is
-// witnessed directly at agent.RunArm — the loop the gateway serves.
 func TestNoOpReportsSkipped(t *testing.T) {
 	agent.Configure()
 	abi.RegisterRegionBackend(inlineBackend{})

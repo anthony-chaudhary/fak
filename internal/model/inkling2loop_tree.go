@@ -2,16 +2,11 @@ package model
 
 import "fmt"
 
-// Inkling2TreeNode is one speculative token. Parent indexes an earlier node, or
-// is -1 for a child of the committed prefix.
 type Inkling2TreeNode struct {
 	Token  int
 	Parent int
 }
 
-// inkling2TreeState is the per-visit cache a node leaves behind: its ancestors'
-// keys/values/positions plus its own, and its short-conv history (the last
-// ConvKernel-1 inputs per channel), which is all a rollback has to restore.
 type inkling2TreeState struct {
 	keys, values [][][]float32
 	positions    [][]int
@@ -22,8 +17,6 @@ type inkling2TreeState struct {
 	lastLoopKV bool
 }
 
-// Inkling2TreeVerify holds one verified token tree. Logits[i] are node i's
-// unpadded logits, Features[i] its target feature taps.
 type Inkling2TreeVerify struct {
 	host     *Inkling2LoopHost
 	base     inkling2TreeState
@@ -33,8 +26,6 @@ type Inkling2TreeVerify struct {
 	done     bool
 }
 
-// snapshot caps every slice at its length, so a later append from any node
-// reallocates instead of writing into storage a sibling also reads.
 func (h *Inkling2LoopHost) snapshot() inkling2TreeState {
 	s := inkling2TreeState{
 		keys:       make([][][]float32, len(h.keys)),
@@ -54,8 +45,6 @@ func (h *Inkling2LoopHost) snapshot() inkling2TreeState {
 	return s
 }
 
-// install makes s the host's live state; conv is copied because Step shifts it
-// in place.
 func (h *Inkling2LoopHost) install(s inkling2TreeState) {
 	for i := range h.keys {
 		h.keys[i], h.values[i], h.positions[i] = s.keys[i], s.values[i], s.positions[i]
@@ -66,11 +55,6 @@ func (h *Inkling2LoopHost) install(s inkling2TreeState) {
 	h.lastLoopKV = s.lastLoopKV
 }
 
-// VerifyTree runs every node of a token tree in one call, each at its depth's
-// position over the committed prefix plus its ancestors only, and leaves the
-// host exactly at the committed prefix. Node logits equal a serial decode of
-// the node's root path bit for bit, because each node runs the same Step over
-// the same cache contents.
 func (h *Inkling2LoopHost) VerifyTree(nodes []Inkling2TreeNode) (*Inkling2TreeVerify, error) {
 	for i, n := range nodes {
 		if n.Parent < -1 || n.Parent >= i {
@@ -92,8 +76,6 @@ func (h *Inkling2LoopHost) VerifyTree(nodes []Inkling2TreeNode) (*Inkling2TreeVe
 	return v, nil
 }
 
-// Commit keeps node's root path (or nothing for -1) and drops every other
-// branch. The host must not have stepped since VerifyTree.
 func (v *Inkling2TreeVerify) Commit(node int) error {
 	if v.done {
 		return fmt.Errorf("inkling2 tree: already committed")

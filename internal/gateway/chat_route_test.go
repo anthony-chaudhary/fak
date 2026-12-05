@@ -300,9 +300,6 @@ func TestChatWireResolvesRosterRoute(t *testing.T) {
 			if plain.method != miss.method || plain.path != miss.path || !bytes.Equal(plain.body, miss.body) || !mapsEqual(stableHeaders(plain.header), stableHeaders(miss.header)) {
 				t.Fatalf("roster miss changed outbound request:\nplain=%+v\nmiss=%+v", plain, miss)
 			}
-			// The OpenAI wire historically passes a requested model through. The
-			// Anthropic-to-generic planner path only does so for DualPlanner; its
-			// parity contract here is the exact no-roster/miss body comparison above.
 			if path == "/v1/chat/completions" && model != "" && !bytes.Contains(miss.body, []byte(`"model":"`+model+`"`)) {
 				t.Fatalf("roster miss lost client model %q: %s", model, miss.body)
 			}
@@ -339,8 +336,6 @@ func TestChatWireRosterRoutePrecedesEPFanout(t *testing.T) {
 				targetB := newChatRouteUpstream(t, "b")
 				followerCalls := startRecordingFollowerRank(t)
 				t.Setenv("FAK_CHAT_ROUTE_EP_A_KEY", "target-a-secret")
-				// Leave B's credential empty. Admission must reject tenant A before
-				// resolving that account's credential or starting any execution.
 				t.Setenv("FAK_CHAT_ROUTE_EP_B_KEY", "")
 
 				roster := &modelroute.Roster{

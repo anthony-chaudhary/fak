@@ -10,7 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Isolate shared attention from the independently witnessed device seams.
 func v41SharedAttentionOnly(s *Session) {
 	st := s.v41State()
 	st.expertGateUp, st.expertDown = nil, nil
@@ -35,7 +34,6 @@ func v41SharedAttentionSessionNear(t *testing.T, got, want []float32) {
 		delta := math.Abs(g - w)
 		maxAbs = math.Max(maxAbs, delta)
 		maxRel = math.Max(maxRel, delta/math.Max(math.Abs(w), 1e-30))
-		// Frozen software continuation tolerance, not a hardware qualification.
 		if delta > 1e-4+1e-4*math.Abs(w) {
 			t.Fatalf("logit %d=%g want=%g abs=%g", i, g, w, delta)
 		}
@@ -55,11 +53,6 @@ func v41SharedAttentionSessionBits(t *testing.T, label string, got, want []float
 	}
 }
 
-// One bounded software witness follows the actual public entry points. The
-// recorder performs independently rounded F32 math over CPU-owned storage; its
-// DeviceMemory capability tests routing and never proves physical dispatch.
-// Runtime estimate is unmeasured until the separately authorized witness runs.
-// No parallel execution: existing session route probes are package-global.
 // fak-test:runtime medium est=10s lane=default
 func TestV41SharedAttentionSession(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {
@@ -95,7 +88,6 @@ func TestV41SharedAttentionSession(t *testing.T) {
 			selected := s.v41State().sharedAttentionFunc()
 			requests := 0
 			s.v41State().setSharedAttention(func(layer int, request v41SharedAttentionRequest) ([]float32, error) {
-				// Cold Prefill is layer-major; Step and suffix are position-major.
 				wantLayer, pos := requests/2, requests%2
 				if requests >= 4 {
 					wantLayer, pos = requests%2, requests/2
@@ -242,8 +234,6 @@ func TestV41SharedAttentionSession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Empty retained state still contracts its own first window row before
-		// any compressed group exists.
 		s.v41State().setLayerState(0, 1, state)
 		scratch := &v41ProjScratch{}
 		scratch.copySharedAttentionFrom(s.v41State())
@@ -362,8 +352,6 @@ func TestV41SharedAttentionSession(t *testing.T) {
 			before := captureV41ForwardSnapshot(s.v41Forward)
 			layers := append([]*V41AttentionState(nil), s.v41Forward.layers...)
 			b.fault, b.failCall = tc.fault, len(b.calls)+m.Cfg.NumLayers
-			// A selected failure never grants permission to replay on the host,
-			// even when its nested cause carries the structural refusal sentinel.
 			b.cause = &compute.BackendError{Backend: "test-device", Class: compute.VulkanClassExecutionFailed, Err: fmt.Errorf("selected cause: %w", ErrV41ForwardStage)}
 			invoke := func() {
 				if tc.entry == "step" {
@@ -405,9 +393,6 @@ func TestV41SharedAttentionSession(t *testing.T) {
 		m := v41ReaderWidthFixture(t)
 		s, b := newSession(t, m)
 		s.Prefill([]int{1, 2})
-		// Advance a detached host control through the first suffix token. The
-		// second token completes a source group, then fails at the reader; only
-		// that token's ring/group/publication changes must roll back.
 		expected := captureV41ForwardSnapshot(s.v41Forward).restore()
 		scratch := &v41ProjScratch{}
 		scratch.copySharedAttentionFrom(s.v41State())

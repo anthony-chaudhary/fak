@@ -16,8 +16,6 @@ func TestUncachedPrefillScore(t *testing.T) {
 		want       uncachedPrefillChoice
 		ok         bool
 	}{
-		// warm has TWO outstanding 4000-token requests, each 95% cached;
-		// cold has only ONE, with no cached prompt tokens.
 		{"cached_volume_beats_request_count", 4000, true, []uncachedPrefillCandidate{{"warm", 3800, 2 * 200, true}, {"cold", 0, 4000, true}}, uncachedPrefillChoice{"warm", 200, 600, 4000}, true},
 		{"candidate_specific_cache", 4000, true, []uncachedPrefillCandidate{{"cold", 0, 0, true}, {"warm", 3900, 500, true}}, uncachedPrefillChoice{"warm", 100, 600, 600}, true},
 		{"heavy_holder_sheds", 4000, true, []uncachedPrefillCandidate{{"warm", 3900, 8000, true}, {"cold", 0, 0, true}}, uncachedPrefillChoice{"cold", 4000, 4000, 8000}, true},

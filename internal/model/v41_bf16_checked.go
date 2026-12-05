@@ -8,14 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41FinalNormBF16CheckedFunc selects the optional finite publication for the
-// two existing full-profile final-norm boundaries. Capability absence keeps the
-// raw/host path before selection. This synchronous copy seam retains host output
-// and the device-only inventory; it is not query batching or readback elision.
-//
-// Session.Backend has its existing immutable-lifetime contract. Capture its
-// comparable pointer for all operation/read/transient ownership; snapshot restore
-// rebinds this closure through callbackOwner to the destination session.
 func (s *Session) v41FinalNormBF16CheckedFunc() v41BF16BoundaryFunc {
 	if s == nil || s.M == nil || s.Backend == nil || !s.Backend.Caps().DeviceMemory ||
 		!backendHasComparableIdentity(s.Backend) ||
@@ -37,8 +29,6 @@ func (s *Session) v41FinalNormBF16CheckedFunc() v41BF16BoundaryFunc {
 			if s.halClosed {
 				return
 			}
-			// A secondary Close panic must not replace the selected failure
-			// or leave this session eligible for another operation.
 			defer func() { s.halClosed = true; _ = recover() }()
 			s.closeBackendOwned()
 		}
@@ -152,8 +142,6 @@ func (s *Session) v41FinalNormBF16CheckedFunc() v41BF16BoundaryFunc {
 				return nil, errV41BF16BoundaryResult
 			}
 			for _, value := range read {
-				// Defense in depth after device status success. Reading happens
-				// only after the checked operation has accepted its own record.
 				if !finite32(value) || math.Float32bits(value)&0xffff != 0 {
 					return nil, errV41BF16BoundaryResult
 				}

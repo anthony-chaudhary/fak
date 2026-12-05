@@ -12,9 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/vcachescore"
 )
 
-// handleFakVCacheScore serves the same scorecard contract as `fak vcache score`.
-// It is read-only: provider counters come from the gateway metrics roll-up, while
-// pure-fak KV activation comes from the in-kernel cache observer.
 func (s *Server) handleFakVCacheScore(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return

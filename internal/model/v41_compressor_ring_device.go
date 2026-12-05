@@ -9,9 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41CompressorRingEnv set to "0" keeps decode on the host-staged compressor
-// group (per-row projection readbacks, then an uploaded gated pool), for A/B
-// and bisection.
 const v41CompressorRingEnv = "FAK_V41_COMPRESSOR_RING"
 
 var (
@@ -19,17 +16,6 @@ var (
 	errV41CompressorRingDesync = errors.New("model: V4.1 compressor ring is out of step with the retained group")
 )
 
-// v41CompressorRing keeps each ratio >= 2 compressor-source layer's current
-// group on the device. Adapted from DeepInfer compress_and_update_state_decode
-// (Apache-2.0, deepseek-ai/DeepInfer deepinfer/model_executor/layers/
-// upstream source is copied. Every decode token projects its carrier through
-// wkv/wgate into a ring row without a readback, and the group-closing token
-// pools the ring in the same dispatch and reads back one row. The host
-// attention state stays the source of truth, exactly like v41ResidentKV: each
-// ring row remembers the position and input bits it was projected from, and a
-// row that does not match the retained group (rollback, restore, fork, reset,
-// prefill seed) is re-projected from the host-retained input before the group
-// closes.
 type v41CompressorRing struct {
 	s      *Session
 	ops    compute.V41CompressorRingBackend
@@ -82,9 +68,6 @@ func v41CompressorRingKey(layer int, part string) string {
 	return fmt.Sprintf("v41-compressor-ring/%d/%s", layer, part)
 }
 
-// v41CompressorRingStep is one admitted layer step. It exists only when the
-// session's canonical native projection would run both compressor leaves on
-// this backend, so the ring rows carry exactly the bits that path reads back.
 type v41CompressorRingStep struct {
 	ring          *v41CompressorRing
 	model         *Model
@@ -163,8 +146,6 @@ func (r *v41CompressorRing) layer(layer, ratio, width int) (*v41CompressorRingLa
 	return lr, nil
 }
 
-// fits reports whether this step can carry the group; a malformed group keeps
-// the host-staged path and its own refusal.
 func (st *v41CompressorRingStep) fits(ratio int, retained [][]float32, input []float32) bool {
 	if st == nil || ratio != st.ratio || len(retained) >= ratio || len(input) != st.hidden {
 		return false
@@ -177,10 +158,6 @@ func (st *v41CompressorRingStep) fits(ratio int, retained [][]float32, input []f
 	return true
 }
 
-// store projects input into group slot len(retained). Rows the ring does not
-// hold for retained[0:k) are re-projected first. The group-closing store
-// returns the raw pooled row (before the BF16/RMSNorm tail); any other store
-// returns nil. Every failure after selection closes the session.
 func (st *v41CompressorRingStep) store(retained [][]float32, retainedPos []int, input []float32, pos int) ([]float32, error) {
 	r, s := st.ring, st.ring.s
 	return v41SelectedDeviceCall(s, st.layer, "v41-compressor-ring", func(stage *string) ([]float32, error) {
@@ -223,9 +200,6 @@ func (st *v41CompressorRingStep) store(retained [][]float32, retainedPos []int, 
 	})
 }
 
-// project runs both compressor leaves on the canonical device weights with one
-// activation upload and records the ring store. Weight staging failures panic
-// with their payload; they become the selected operation's error here.
 func (st *v41CompressorRingStep) project(lr *v41CompressorRingLayer, slot int, input []float32, pos int, emit bool) (out compute.Tensor, err error) {
 	s, m := st.ring.s, st.model
 	opened := m.v41NowNanos()

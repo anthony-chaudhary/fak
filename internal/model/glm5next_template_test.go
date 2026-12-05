@@ -16,19 +16,16 @@ func TestFormatGLM5NextPrompt(t *testing.T) {
 
 	prompt := FormatGLM5NextPrompt(msgs, true)
 
-	// Must begin with [gMASK]<sop>
 	if !strings.HasPrefix(prompt, "[gMASK]<sop>") {
 		t.Fatalf("prompt must start with [gMASK]<sop>, got: %q", prompt[:20])
 	}
 
-	// Must contain role tokens
 	for _, expected := range []string{"<|system|>", "<|user|>", "<|assistant|>", "<|thought|>", "<|observation|>"} {
 		if !strings.Contains(prompt, expected) {
 			t.Fatalf("prompt missing expected token %s: %s", expected, prompt)
 		}
 	}
 
-	// Must end with open <|assistant|>\n
 	if !strings.HasSuffix(prompt, "<|assistant|>\n") {
 		t.Fatalf("prompt with addAssistantPrefix must end with <|assistant|>\\n, got suffix: %q", prompt[len(prompt)-20:])
 	}

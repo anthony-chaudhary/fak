@@ -527,8 +527,6 @@ func v41EngramBatchRunConcurrent(t *testing.T, workers ...func() error) {
 	}
 }
 
-// All APIs exercised here exist on the parent; the parent must fail the
-// same-storage assertion at runtime, rather than fail to compile the witness.
 // fak-test:justify why=regression when=changed:internal/model/**
 // fak-test:runtime fast est=100ms lane=default
 func TestV41EngramOwnedPanel(t *testing.T) {
@@ -582,7 +580,6 @@ func TestV41EngramOwnedPanel(t *testing.T) {
 			if !bytes.Equal(panel, before) {
 				t.Fatal("a later gather or eviction overwrote retained encoded rows")
 			}
-			// A reordered private fixture must concatenate in its new row order.
 			reordered := *gathered
 			reordered.rows = append([][]byte(nil), gathered.rows...)
 			reordered.rows[0], reordered.rows[1] = reordered.rows[1], reordered.rows[0]

@@ -1,10 +1,5 @@
 package gateway
 
-// ctxvalue_test.go — the managed-context value report (ctxvalue.go): the pure
-// step-advice policy rung by rung, the rolling per-session accumulator (growth
-// slope, context-event era reset), and the two query surfaces — GET
-// /v1/fak/ctxvalue over the live wire and the fak_context_value MCP tool.
-
 import (
 	"encoding/json"
 	"net/http"
@@ -15,10 +10,6 @@ import (
 
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
-
-// TestAdviseCtxStepRungs walks the closed decision ladder: every step class is
-// reachable, each from the rung that owns it, and the fail-closed rungs answer
-// unknown instead of guessing.
 
 func TestStepAdviceTokenStableWithAffordance(t *testing.T) {
 	cases := []struct {
@@ -86,13 +77,9 @@ func TestAdviseCtxStepRungs(t *testing.T) {
 	}
 }
 
-// TestObserveCtxValueRollsLevels proves the accumulator's three levels: the turn
-// counters (WITNESSED), the token ring's growth slope (OBSERVED axes), and the
-// context-event era reset that keeps the slope from spanning a window rewrite.
 func TestObserveCtxValueRollsLevels(t *testing.T) {
 	s := newTestServerWithConfig(t, Config{EngineID: "test", Model: "test-model", CompactHistoryBudget: 10000})
 
-	// Three growing turns: resident 1000 -> 2000 -> 3000, output 10 each.
 	for i := 1; i <= 3; i++ {
 		s.observeCtxValue("t1", 1000*i-200, 100, 100, 10, false)
 	}
@@ -109,8 +96,6 @@ func TestObserveCtxValueRollsLevels(t *testing.T) {
 	if r.Tokens.Headroom == nil || r.Tokens.Headroom.Tokens != 7000 {
 		t.Fatalf("headroom = %+v, want 7000 tokens", r.Tokens.Headroom)
 	}
-	// est = 7000/1000 = 7 turns -> FORECAST published, and the advice tightens to
-	// checkpoint (est < 4 is false, est < 12 -> bounded... 7 < 12) => bounded.
 	if r.Turns.EstTurnsToContextEvent != 7 || r.Turns.EstProvenance != "FORECAST" {
 		t.Fatalf("est = %v/%q, want 7/FORECAST", r.Turns.EstTurnsToContextEvent, r.Turns.EstProvenance)
 	}
@@ -121,8 +106,6 @@ func TestObserveCtxValueRollsLevels(t *testing.T) {
 		t.Fatalf("session level = %+v, want 30 output, 6000 resident-token-turns", r.Session)
 	}
 
-	// A context event: the era resets, the advice flips to rebuild, the phase to
-	// post_event, and the growth slope no longer spans the rewrite.
 	s.observeCtxValue("t1", 500, 100, 100, 10, true)
 	r = s.CtxValueReportFor("t1")
 	if r.Turns.ContextEvents != 1 || r.Turns.TurnsSinceContextEvent != 0 {
@@ -137,16 +120,11 @@ func TestObserveCtxValueRollsLevels(t *testing.T) {
 	if r.Session.Phase != "post_event" {
 		t.Fatalf("after event: phase = %q, want post_event", r.Session.Phase)
 	}
-	// Peak survives the era reset (it is a session-arc fact, not a window fact).
 	if r.Tokens.PeakResidentTokens != 3000 {
 		t.Fatalf("after event: peak = %d, want 3000", r.Tokens.PeakResidentTokens)
 	}
 }
 
-// TestCtxValue_WakeupHorizonPresent proves the #2446 acceptance: a served turn
-// makes the report carry the advice-only cache-window horizon, defaulting to the
-// 5m tier, with the priced re-prefill cost of committing past the window; an
-// unseen trace still answers with a decidable horizon rather than an error.
 func TestCtxValue_WakeupHorizonPresent(t *testing.T) {
 	s := newTestServerWithConfig(t, Config{EngineID: "test", Model: "test-model", CompactHistoryBudget: 10000})
 	s.observeCtxValue("t1", 3000, 100, 100, 10, false)
@@ -157,7 +135,6 @@ func TestCtxValue_WakeupHorizonPresent(t *testing.T) {
 	if r.Wakeup.WindowMs != cacheTTLWindow5mMs || r.Wakeup.WakeupByMs != cacheTTLWindow5mMs {
 		t.Fatalf("horizon = %+v, want the 5m window %d ms", r.Wakeup, cacheTTLWindow5mMs)
 	}
-	// resident = 3000 + 100 + 100 = 3200 re-prefills uncached if the window lapses.
 	if r.Wakeup.PastWindowReprefillTokens != 3200 {
 		t.Fatalf("re-prefill cost = %d, want 3200", r.Wakeup.PastWindowReprefillTokens)
 	}
@@ -166,30 +143,23 @@ func TestCtxValue_WakeupHorizonPresent(t *testing.T) {
 	}
 }
 
-// TestCtxValue_HorizonTracksTTLUpgrade proves the horizon shifts from the 5m to
-// the 1h window once the 1h TTL-upgrade rung fires for the session.
 func TestCtxValue_HorizonTracksTTLUpgrade(t *testing.T) {
 	s := newTestServerWithConfig(t, Config{EngineID: "test", Model: "test-model", CompactHistoryBudget: 10000})
 	s.observeCtxValue("t1", 2000, 0, 0, 10, false)
 	if r := s.CtxValueReportFor("t1"); r.Wakeup.TTLTier != "5m" || r.Wakeup.WindowMs != cacheTTLWindow5mMs {
 		t.Fatalf("pre-upgrade horizon = %+v, want 5m", r.Wakeup)
 	}
-	// The 1h TTL-upgrade rung fires for this session (as maybeUpgradeAnthropicCacheTTL1H does).
 	s.noteCtxValueTTL1h("t1")
 	r := s.CtxValueReportFor("t1")
 	if r.Wakeup.TTLTier != "1h" || r.Wakeup.WindowMs != cacheTTLWindow1hMs || r.Wakeup.WakeupByMs != cacheTTLWindow1hMs {
 		t.Fatalf("post-upgrade horizon = %+v, want the 1h window %d ms", r.Wakeup, cacheTTLWindow1hMs)
 	}
-	// The note-minted flag alone never conjures a phantom into the multi-session snapshot.
 	s.noteCtxValueTTL1h("note-only")
 	if snap := s.ctxValueSnapshot(""); len(snap.Sessions) != 1 || snap.Sessions[0].TraceID != "t1" {
 		t.Fatalf("snapshot = %+v, want only the served t1 session", snap.Sessions)
 	}
 }
 
-// TestCtxValue_ProvenanceLabels proves the Law-A2 split: the provider-owned TTL
-// window is OBSERVED, the tier decision and horizon arithmetic are WITNESSED, and
-// the pure fold agrees with the served-report path.
 func TestCtxValue_ProvenanceLabels(t *testing.T) {
 	s := newTestServerWithConfig(t, Config{EngineID: "test", Model: "test-model", CompactHistoryBudget: 10000})
 	s.observeCtxValue("t1", 1000, 0, 0, 10, false)
@@ -205,8 +175,6 @@ func TestCtxValue_ProvenanceLabels(t *testing.T) {
 	}
 }
 
-// TestCtxValueUnknownTraceIsDecidable proves the MCP single-session read never
-// errors: an unseen trace gets a zero report whose advice says unknown and why.
 func TestCtxValueUnknownTraceIsDecidable(t *testing.T) {
 	s := newTestServer(t)
 	r := s.CtxValueReportFor("never-served")
@@ -221,9 +189,6 @@ func TestCtxValueUnknownTraceIsDecidable(t *testing.T) {
 	}
 }
 
-// TestCtxValueHTTPEndpoint proves the live-wire acceptance: a served chat turn
-// makes GET /v1/fak/ctxvalue carry that session's multi-level report with the
-// Law-A2 provenance labels intact, and ?trace= filters the snapshot.
 func TestCtxValueHTTPEndpoint(t *testing.T) {
 	s := newTestServer(t)
 	s.planner = stubPlanner{comp: &agent.Completion{
@@ -240,7 +205,6 @@ func TestCtxValueHTTPEndpoint(t *testing.T) {
 	ts := httptest.NewServer(s.Handler())
 	defer ts.Close()
 
-	// Before traffic: an empty snapshot, never a phantom session.
 	var empty CtxValueSnapshot
 	getJSON(t, ts.URL+"/v1/fak/ctxvalue", &empty)
 	if len(empty.Sessions) != 0 {
@@ -265,7 +229,6 @@ func TestCtxValueHTTPEndpoint(t *testing.T) {
 	if r.Turns.TurnsObserved != 1 {
 		t.Fatalf("turns_observed = %d, want 1", r.Turns.TurnsObserved)
 	}
-	// resident = uncached prompt + normalized cache read + creation = 100+40000+500.
 	if r.Tokens.ResidentTokens != 40600 {
 		t.Fatalf("resident_tokens = %d, want 40600", r.Tokens.ResidentTokens)
 	}
@@ -276,7 +239,6 @@ func TestCtxValueHTTPEndpoint(t *testing.T) {
 		t.Fatalf("report missing advice/phase: %+v", r)
 	}
 
-	// ?trace= filters: the served session's trace matches itself, a bogus one is empty.
 	var one CtxValueSnapshot
 	getJSON(t, ts.URL+"/v1/fak/ctxvalue?trace="+r.TraceID, &one)
 	if len(one.Sessions) != 1 || one.Sessions[0].TraceID != r.TraceID {
@@ -288,7 +250,6 @@ func TestCtxValueHTTPEndpoint(t *testing.T) {
 		t.Fatalf("bogus trace filter returned %d sessions, want 0", len(none.Sessions))
 	}
 
-	// Method guard: POST is refused.
 	resp, err := http.Post(ts.URL+"/v1/fak/ctxvalue", "application/json", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -299,8 +260,6 @@ func TestCtxValueHTTPEndpoint(t *testing.T) {
 	}
 }
 
-// TestCtxValueMCPTool proves the cold value schema remains discoverable through
-// fak_tools_search and callable with a trace id through the MCP wire.
 func TestCtxValueMCPTool(t *testing.T) {
 	srv := newTestServer(t)
 	search, err := srv.toolsSearch(ToolsSearchRequest{Query: "managed context pressure", DetailLevel: "name"})
@@ -317,7 +276,6 @@ func TestCtxValueMCPTool(t *testing.T) {
 		t.Fatal("fak_tools_search missing fak_context_value")
 	}
 
-	// Two served turns for a known trace, then query it over MCP.
 	srv.logInferenceTurn("t-mcp", "anthropic_messages", false,
 		agent.Usage{PromptTokens: 200, CompletionTokens: 5, CacheReadInputTokens: 1000}, "end_turn", time.Millisecond, false)
 	srv.logInferenceTurn("t-mcp", "anthropic_messages", false,

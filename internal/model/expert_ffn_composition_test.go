@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// addF32Bias appends a real f32 bias tensor to the model's raw buffer and registers it in
-// the manifest, so addBiasIfPresent reads the same values the oracle applies (a manifest
-// entry with no backing bytes would make addBias index an empty slice).
 func addF32Bias(m *Model, name string, vals []float32) {
 	buf := make([]byte, len(vals)*4)
 	for i, v := range vals {
@@ -19,23 +16,6 @@ func addF32Bias(m *Model, name string, vals []float32) {
 	m.manifest[name] = tensorMeta{Dtype: "f32", Shape: []int{len(vals)}, Offset: off, Nbytes: len(buf)}
 }
 
-// expert_ffn_composition_test.go pins the migration of the generic routed-expert host
-// tail of expertSwiGLU onto the shared ffn.Gated ordered activation+down projection
-// (fak#13449). Before the migration the generic (non-residentInput) tail carried its own
-// `act(g[i])*u[i]` loop followed by one down projection; it now delegates that ordered
-// activation sequence and the single projection to the ffn package, exactly as
-// denseSwiGLU (fak#13435) and qwen35SharedExpert (fak#13448) already do. The production
-// caller keeps ownership of the gate/up projection kernel, the HAL/split/Metal/residency
-// branches above, the optional bias adds and their order, and the residentInput arm.
-//
-// The migration must be numerically invisible: bit-for-bit identical output for the real
-// adapter (expertSwiGLU) over the real routed-expert geometry, across every activation the
-// host tail can take and with the expert bias tensors present and absent.
-
-// legacyExpertSwiGLU is the PRE-#13449 host tail with its own ordered act(g)*u loop. It
-// is the independent original-arithmetic oracle: the migrated production expertSwiGLU is
-// compared against it with math.Float32bits over the same model, weights, and inputs. It
-// is deliberately kept outside the migrated seam.
 func legacyExpertSwiGLU(m *Model, layer, expert int, xn any, mat matKernel) []float32 {
 	cfg := m.Cfg
 	H, I := cfg.HiddenSize, cfg.expertIntermediate()
@@ -54,10 +34,6 @@ func legacyExpertSwiGLU(m *Model, layer, expert int, xn any, mat matKernel) []fl
 	return out
 }
 
-// buildRoutedExpertModel assembles a one-layer MoE model whose single routed expert is the
-// code under test. Hidden and intermediate widths are deliberately non-square so a
-// transposed projection cannot pass vacuously. With biased=true the expert carries
-// gate/up/down bias tensors so the bias-order contract is exercised too.
 func buildRoutedExpertModel(t *testing.T, I int, mutate func(*Config), biased bool) *Model {
 	t.Helper()
 	const H = 4
@@ -82,8 +58,6 @@ func buildRoutedExpertModel(t *testing.T, I int, mutate func(*Config), biased bo
 	}
 	m := NewSyntheticMoE(cfg)
 	if biased {
-		// Deliberately non-symmetric bias values so a wrong add order or a dropped add is
-		// visible; the oracle applies the identical tensors.
 		addF32Bias(m, expertName(0, 0, "gate_proj.bias"), []float32{0.5, -0.25, 0.125, -0.75, 1.5, -1.25})
 		addF32Bias(m, expertName(0, 0, "up_proj.bias"), []float32{-0.5, 0.25, -0.125, 0.75, -1.5, 1.25})
 		addF32Bias(m, expertName(0, 0, "down_proj.bias"), []float32{0.3, -0.7, 0.9, -0.1})
@@ -91,12 +65,6 @@ func buildRoutedExpertModel(t *testing.T, I int, mutate func(*Config), biased bo
 	return m
 }
 
-// TestExpertSwiGLUHostFallbackFFNGatedParity proves the migrated generic host tail of
-// expertSwiGLU is bit-identical to the pre-refactor loop over the real routed-expert
-// geometry and the real adapter (expertSwiGLU), on the real host kernels it is called
-// with (residentKernel and f32Kernel). It sweeps every activation the host tail can take
-// (SiLU, tanh-GELU, erf-GELU), expert bias presence, and inputs that expose signed-zero
-// and large-magnitude behavior, comparing math.Float32bits, not a tolerance.
 func TestExpertSwiGLUHostFallbackFFNGatedParity(t *testing.T) {
 	type actCase struct {
 		name   string

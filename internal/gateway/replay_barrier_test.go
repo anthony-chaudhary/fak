@@ -17,15 +17,12 @@ func TestAIPerf20261127_7InferCrossStreamPredecessorsAndBarrier(t *testing.T) {
 	if len(deps["a1"]) != 0 {
 		t.Fatalf("expected a1 to have no cross-stream predecessors, got %v", deps["a1"])
 	}
-	// b1 starts at 50, before a1 ends (100), so no cross-stream predecessor.
 	if len(deps["b1"]) != 0 {
 		t.Fatalf("expected b1 to have no cross-stream predecessors, got %v", deps["b1"])
 	}
-	// a2 starts at 110, after a1 (same stream) and before b1 ends (150), so no cross-stream predecessor.
 	if len(deps["a2"]) != 0 {
 		t.Fatalf("expected a2 to have no cross-stream predecessors, got %v", deps["a2"])
 	}
-	// c1 starts at 220: latest on stream-a is a2 (200), latest on stream-b is b1 (150).
 	wantC1 := []string{"a2", "b1"}
 	if !reflect.DeepEqual(deps["c1"], wantC1) {
 		t.Fatalf("expected c1 predecessors %v, got %v", wantC1, deps["c1"])

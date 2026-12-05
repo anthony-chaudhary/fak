@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// Original full-prefix CPU implementation is the exact-output/allocation reference.
 func fullScratchPrefillReference(attnOut, Q, Kl, Vl []float32, P, base, nH, hd, w, grp, W, layer int, scale, attnCap float32, scoreDot func(a, b []float32) float32, obs AttnObserver) {
 	units := P * nH
 	maxPos := base + P // widest scores row in this panel
@@ -108,7 +107,6 @@ func TestPrefillWindowScratchParityAndAllocation(t *testing.T) {
 			}
 		}
 	}
-	// W=0 already panics on empty softmax; preserve rather than widen this patch.
 	if err := SetWorkers(1); err != nil {
 		t.Fatal(err)
 	}

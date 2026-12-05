@@ -112,10 +112,6 @@ func (r *partialCommitTestReplay) CommitPrefix(accepted int, before []compute.Qw
 		beforeRecurrent[layer] = append([]float32(nil), r.backend.Read(before[layer].Recurrent)...)
 	}
 
-	// This injected capability uses the ordinary CPU model only as an independent
-	// oracle for the expected linear states. It writes those states directly and
-	// trims the already-produced attention KV tail, so Session.Step is never part
-	// of the commit implementation being observed by the test.
 	reference := r.backend.model.NewSession()
 	reference.captureTargetHidden = true
 	reference.Prefill(append(append([]int(nil), r.prefix...), r.draft[:accepted]...))
@@ -176,11 +172,6 @@ func (r *partialCommitTestReplay) Close() {
 	r.backend.Free(r.owned)
 }
 
-// TestQwen35DevicePartialCommitAvoidsFullTargetReplay is the behavioral
-// regression for partial device-panel adoption. The injected backend evaluates
-// the same sequence operation as the production path; the independent serial
-// session remains the state and continuation oracle. Counting tx.step makes a
-// full target replay observable without trusting receipt bookkeeping.
 func TestQwen35DevicePartialCommitAvoidsFullTargetReplay(t *testing.T) {
 	m := NewSynthetic(qwen35HybridTestCfg())
 	prefix := []int{3, 7, 11, 5, 17, 19}

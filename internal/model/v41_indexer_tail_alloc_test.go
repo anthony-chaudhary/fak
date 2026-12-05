@@ -58,7 +58,6 @@ func TestV41IndexTailScratch(t *testing.T) {
 	t.Logf("tail scratch allocations per call: %g -> %g; exact output and error-state parity", before, after)
 }
 
-// Keep the allocating baseline independent of the new scratch helper.
 func v41IndexTailScratchLegacyCopy(l int, leaf, phase string, values []float32) ([]float32, error) {
 	out := make([]float32, len(values))
 	for i, value := range values {

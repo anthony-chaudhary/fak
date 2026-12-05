@@ -37,7 +37,6 @@ func TestParseAdmissionReserve(t *testing.T) {
 func TestAdmissionGateInteractiveFirst(t *testing.T) {
 	gate := NewAdmissionGate(4, 2)
 
-	// Batch can take up to 2 slots (leaving 2 reserved for interactive).
 	if !gate.TryAcquire(PriorityBatch) {
 		t.Fatal("batch 1 should succeed")
 	}
@@ -53,7 +52,6 @@ func TestAdmissionGateInteractiveFirst(t *testing.T) {
 		t.Fatalf("unexpected stats: %+v", stats)
 	}
 
-	// Interactive can still take the remaining 2 slots.
 	if !gate.TryAcquire(PriorityInteractive) {
 		t.Fatal("interactive 1 should succeed")
 	}

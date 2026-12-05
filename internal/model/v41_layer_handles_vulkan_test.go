@@ -9,9 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// On the physical Vulkan session a warm step takes every named site's names
-// from the table, keeps every store lookup, allocates less than the layerName
-// reference and returns the same logits bit for bit.
 // fak-test:justify why=integration when=changed:internal/model/**
 // fak-test:runtime slow est=30s lane=optin
 func TestV41LayerNamesVulkan(t *testing.T) {

@@ -4,16 +4,12 @@ import (
 	"fmt"
 )
 
-// GLM5NextKDALayerState holds the recurrent state matrix and causal convolution
-// state buffer for one GLM-5.3-Flash KDA layer.
 type GLM5NextKDALayerState struct {
 	// NumHeads is 64.
 	NumHeads int
 	// HeadDim is 128 (D_k = D_v = 128).
 	HeadDim int
-	// S is the recurrent state per head: S[h] is [128*128] = 16384 float32.
-	// Flattened as [NumHeads * HeadDim * HeadDim].
-	S []float32
+	S       []float32
 	// ConvQ holds the past (window - 1) tokens for Q short convolution: [convWindow-1][NumHeads*HeadDim].
 	ConvQ []float32
 	// ConvK holds the past (window - 1) tokens for K short convolution.

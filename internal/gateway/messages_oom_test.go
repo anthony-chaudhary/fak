@@ -9,11 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// upstreamErrorStatus must turn an in-kernel device OOM into a specific, actionable client
-// response — a distinct 503 + "in_kernel_oom" code + a message that names the condition and the
-// fix — while leaving genuine upstream errors classified exactly as before, with no provider
-// body leaked. No GPU is needed: the OOM error is an ordinary agent.InKernelOOMError value.
-
 func TestUpstreamErrorStatus_InKernelOOMIsActionable(t *testing.T) {
 	const bytes = 4 << 30
 	status, code, msg := upstreamErrorStatus(&agent.InKernelOOMError{Bytes: bytes, Class: compute.MemoryKVCache})
@@ -24,7 +19,6 @@ func TestUpstreamErrorStatus_InKernelOOMIsActionable(t *testing.T) {
 	if code != "in_kernel_oom" {
 		t.Fatalf("in-kernel OOM should carry the distinct code, got %q", code)
 	}
-	// The message must be actionable: name the failure AND at least one concrete remedy.
 	if !strings.Contains(msg, "out of memory") {
 		t.Fatalf("message does not name the failure: %q", msg)
 	}
@@ -58,8 +52,6 @@ func TestUpstreamErrorStatus_InKernelCapacityPrecheckIsActionable(t *testing.T) 
 	}
 }
 
-// A runtime-extras-unknown refusal is not a byte-budget verdict: the client message must carry
-// the typed site token rather than an ambiguous zero-byte plan/budget pair.
 func TestUpstreamErrorStatus_RuntimeExtrasUnknownNamesSite(t *testing.T) {
 	status, code, msg := upstreamErrorStatus(&agent.InKernelCapacityError{
 		Class: compute.MemoryUnknown,
@@ -75,12 +67,9 @@ func TestUpstreamErrorStatus_RuntimeExtrasUnknownNamesSite(t *testing.T) {
 	}
 }
 
-// A genuine upstream error must NOT be misclassified as an in-kernel OOM, and its raw provider
-// body must never cross the trust boundary into the client message (#82/#346 invariant).
 func TestUpstreamErrorStatus_RealUpstreamErrorDoesNotLeakOrMisclassify(t *testing.T) {
 	const secret = "SECRET_UPSTREAM_BODY_should_never_reach_client"
 
-	// 5xx upstream → opaque 502, no body, not the OOM code.
 	status, code, msg := upstreamErrorStatus(&agent.UpstreamStatusError{Status: 500, Body: secret})
 	if code == "in_kernel_oom" {
 		t.Fatal("a real upstream 500 must not be classified as in_kernel_oom")
@@ -92,7 +81,6 @@ func TestUpstreamErrorStatus_RealUpstreamErrorDoesNotLeakOrMisclassify(t *testin
 		t.Fatalf("upstream body leaked into the client message: %q", msg)
 	}
 
-	// 4xx upstream → surfaced status, still no body leak, still not the OOM code.
 	status, code, msg = upstreamErrorStatus(&agent.UpstreamStatusError{Status: 404, Body: secret})
 	if code == "in_kernel_oom" {
 		t.Fatal("a real upstream 404 must not be classified as in_kernel_oom")

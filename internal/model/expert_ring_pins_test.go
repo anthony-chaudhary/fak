@@ -8,22 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// expert_ring_pins_test.go — the R2 witnesses for #5613 (epic #5606): the bounded routed-expert ring
-// now consults a DURABLE, workload-personalized pin-set instead of a static pinned=false, so a hot
-// expert stops paying a cold page-in after every eviction and after every restart.
-//
-// The two claims the plan names, one test each:
-//
-//	warm start   — a second process, sharing only the dumped usage histogram, pages in strictly
-//	               fewer routed-expert weights than the first on the SAME workload;
-//	survival     — the pinned set that second process starts with is the one the first dumped.
-//
-// Plus the gates the wiring depends on: default-off is R0 byte-for-byte, the (layer,expert) identity
-// parse refuses everything that is not a routed expert projection, and a corrupt dump degrades to a
-// cold start while still reporting itself.
-
-// expertPinSession is expertRingSession plus the R2 pin knobs — a session that warm-starts its
-// pin-set from usagePath and dumps back to it at each turn boundary.
 func expertPinSession(m *Model, ringBytes int64, pinBudget int, usagePath string) *Session {
 	be := &expertHALRecordingBackend{Backend: compute.Default(), uploads: map[compute.Dtype]int{}}
 	return &Session{
@@ -34,15 +18,8 @@ func expertPinSession(m *Model, ringBytes int64, pinBudget int, usagePath string
 	}
 }
 
-// expertPinRoundRobin is the pathological case for pure recency: a sweep longer than the ring, so
-// every expert is evicted exactly before its next use and LRU scores ZERO hits. Expert 0 leads by
-// one activation, making it the unambiguous hottest in the dumped prior.
 var expertPinRoundRobin = []int{0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0}
 
-// runExpertPinTurn drives one process's worth of work — build a session, activate the window, close
-// the turn (repin + dump), tear down — and reports the ring stats at the end of the window. Each
-// call is a fresh session over a fresh device, so nothing but the file at usagePath carries between
-// them: that is what makes the comparison a RESTART rather than a warm cache.
 func runExpertPinTurn(t *testing.T, m *Model, ringBytes int64, pinBudget int, usagePath string, window []int) (ExpertRingStats, []ExpertPinSwap) {
 	t.Helper()
 	s := expertPinSession(m, ringBytes, pinBudget, usagePath)
@@ -59,10 +36,6 @@ func runExpertPinTurn(t *testing.T, m *Model, ringBytes int64, pinBudget int, us
 	return st, swaps
 }
 
-// TestExpertRingWarmStartCutsColdPageIns is the leverage witness. Two runs of the SAME workload over
-// the same ring budget, sharing only a dumped usage histogram: the second warm-starts its pin-set
-// from the first's routing and pages in strictly fewer weights. Under pure LRU this workload scores
-// zero hits by construction, so every hit in run 2 is attributable to the pin-set.
 func TestExpertRingWarmStartCutsColdPageIns(t *testing.T) {
 	const H, E = 256, 4
 	m := expertRingTestModel(t, H, E)
@@ -70,11 +43,7 @@ func TestExpertRingWarmStartCutsColdPageIns(t *testing.T) {
 	budget := perWeight * 6 // exactly two whole experts; the sweep touches four
 	usage := filepath.Join(t.TempDir(), "expert-usage.json")
 
-	// Run 1: no prior on disk. The pin-set warm-starts EMPTY, so this is plain LRU — and a sweep
-	// longer than the ring means every activation misses.
 	cold, coldChanges := runExpertPinTurn(t, m, budget, 1, usage, expertPinRoundRobin)
-	// The turn boundary fills the free pin slot from what the turn actually routed — a cold run must
-	// not have to wait for a restart to pin anything, so this is a FILL (nothing displaced), not a swap.
 	if len(coldChanges) != 1 || coldChanges[0].OutLayer != -1 || coldChanges[0].InExpert != 0 {
 		t.Fatalf("run 1 pin-set changes = %+v, want one fill of expert 0", coldChanges)
 	}
@@ -91,7 +60,6 @@ func TestExpertRingWarmStartCutsColdPageIns(t *testing.T) {
 		t.Fatalf("run 1 left no usage dump for the next process to warm-start from: %v", err)
 	}
 
-	// Run 2: a fresh session over a fresh device, carrying nothing but that file.
 	warm, _ := runExpertPinTurn(t, m, budget, 1, usage, expertPinRoundRobin)
 	if warm.PinnedCount != 1 {
 		t.Fatalf("run 2 warm-started with %d pins, want 1 (the budget)", warm.PinnedCount)
@@ -102,8 +70,6 @@ func TestExpertRingWarmStartCutsColdPageIns(t *testing.T) {
 	if warm.Hits == 0 {
 		t.Fatal("run 2 scored no ring hits; the pinned expert was still being evicted")
 	}
-	// Expert 0 leads the prior by one activation, so it is what gets pinned — and being pinned, its
-	// four activations cost ONE page-in instead of four. Three saved activations x three projections.
 	if want := cold.PageIns - 9; warm.PageIns != want {
 		t.Fatalf("run 2 page-ins=%d, want %d (expert 0's three re-activations become hits, three projections each)", warm.PageIns, want)
 	}
@@ -112,16 +78,12 @@ func TestExpertRingWarmStartCutsColdPageIns(t *testing.T) {
 	}
 }
 
-// TestExpertRingPinSetSurvivesRestart is the survival witness: the identity the second process pins
-// is the one the first process's routing selected, not a default or a re-derivation.
 func TestExpertRingPinSetSurvivesRestart(t *testing.T) {
 	const H, E = 256, 4
 	m := expertRingTestModel(t, H, E)
 	perWeight := expertRingWeightBytes(t, m)
 	usage := filepath.Join(t.TempDir(), "expert-usage.json")
 
-	// A window that makes expert 2 — NOT expert 0, which would also win a tie-break — the hottest,
-	// so a surviving pin on (0,2) can only have come from the dumped routing.
 	window := []int{2, 0, 2, 1, 2, 3, 2, 0, 2, 1}
 	if _, _ = runExpertPinTurn(t, m, perWeight*6, 1, usage, window); true {
 		hist, err := LoadExpertUsageHistogram(usage)
@@ -135,7 +97,6 @@ func TestExpertRingPinSetSurvivesRestart(t *testing.T) {
 
 	s := expertPinSession(m, perWeight*6, 1, usage)
 	defer s.Close()
-	// The ring (and with it the warm start) is built lazily on the first routed staging.
 	expertSwiGLU(m, 0, 0, expertRingTestInput(H), sessionQ4KKernel{s: s})
 	if !s.expertRing.isExpertPinned(0, 2) {
 		t.Fatalf("the restarted session did not pin (0,2); pins=%+v", s.expertRing.pins.Pins())
@@ -148,8 +109,6 @@ func TestExpertRingPinSetSurvivesRestart(t *testing.T) {
 	}
 }
 
-// TestExpertRingWithoutPinKnobsIsUnchanged is the default-off gate: a session that declares only a
-// ring budget builds no pin-set, observes nothing, and its turn boundary is a no-op — R0 exactly.
 func TestExpertRingWithoutPinKnobsIsUnchanged(t *testing.T) {
 	const H = 256
 	m := expertRingTestModel(t, H, 4)
@@ -175,9 +134,6 @@ func TestExpertRingWithoutPinKnobsIsUnchanged(t *testing.T) {
 	}
 }
 
-// TestRoutedExpertIdentity pins the parse that joins a NAME-keyed ring to an (layer,expert)-keyed
-// pin-set. The refusals matter more than the accepts: a silent (0,0) is a real identity, so anything
-// that is not a routed expert projection must be rejected rather than credited to layer 0 expert 0.
 func TestRoutedExpertIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -205,9 +161,6 @@ func TestRoutedExpertIdentity(t *testing.T) {
 	}
 }
 
-// TestExpertRingCorruptUsageDumpDegradesNotFails: a torn or foreign cache file must not take a serve
-// down — the session cold-starts — but it must not vanish either, or a pin cache that silently
-// stopped loading looks exactly like one that is working.
 func TestExpertRingCorruptUsageDumpDegradesNotFails(t *testing.T) {
 	const H = 256
 	m := expertRingTestModel(t, H, 4)
@@ -233,8 +186,6 @@ func TestExpertRingCorruptUsageDumpDegradesNotFails(t *testing.T) {
 	if err == nil {
 		t.Fatal("the corrupt prior was never reported; a pin cache that stopped loading must be visible")
 	}
-	// ...and the turn still completed past the reported failure: the pin-set filled from what this
-	// turn routed, and the dump replaced the corrupt file with a usable prior.
 	if len(swaps) != 2 {
 		t.Fatalf("pin-set changes = %+v, want the two-slot budget filled from this turn's routing", swaps)
 	}
@@ -244,7 +195,6 @@ func TestExpertRingCorruptUsageDumpDegradesNotFails(t *testing.T) {
 	if _, err := LoadExpertUsageHistogram(usage); err != nil {
 		t.Fatalf("the turn boundary did not replace the corrupt file with a readable dump: %v", err)
 	}
-	// The error is reported ONCE — the next boundary is clean.
 	if _, err := s.ExpertRingEndTurn(0.9, 2); err != nil {
 		t.Fatalf("the warm-start error was reported twice: %v", err)
 	}

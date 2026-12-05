@@ -9,9 +9,6 @@ import (
 
 // fak-test:runtime fast est=50ms
 
-// v41CompressedKVRowLogRecorder is the fake compute.V41RowLogBackend the #13914
-// witness drives: it materializes V4.1's kept-KV rows on a device row log and
-// accounts the bytes those allocations occupy.
 type v41CompressedKVRowLogRecorder struct {
 	allocs int64
 }
@@ -40,23 +37,6 @@ func (b *v41CompressedKVRowLogRecorder) V41RowLogGather(spans []compute.V41RowSp
 	return compute.NewF32(compute.Default(), []int{rows, width}, make([]float32, rows*width)), nil
 }
 
-// v41RealizedMirrorBytes drives the published V4.1 retention schedule through
-// the real attention-state machinery at `tokens` cached positions and
-// materializes every kept row on rec, returning the bytes rec allocated.
-//
-//   - One real V41AttentionState ring is advanced through Prefill/Step so the
-//     per-layer device row mirror's populated slots are what the ring actually
-//     holds; the 40 decoder layers share that geometry (one v41WindowSize-row
-//     HeadDim-f32 ring each), so its populated count replicates verbatim.
-//   - One shared state receives the source layers' publications at the real
-//     group-completion cadence (a ratio-r source completes one group — and
-//     publishes one compressed row plus, when it is an index source, one index
-//     key — every r-th position), so the kept compressed rows and index keys
-//     are the state's own storage, not a re-derived count.
-//   - The compressor in-flight peak — at most ratio-1 pre-attention input
-//     carriers plus ratio-1 projected rows per compressing layer, the bound
-//     V41AttentionState's append guards enforce — is materialized as fixed
-//     buffers.
 func v41RealizedMirrorBytes(t *testing.T, cfg Config, rec *v41CompressedKVRowLogRecorder, tokens int) int64 {
 	t.Helper()
 	headDim, indexDim, hidden := cfg.HeadDim, cfg.IndexHeadDim, cfg.HiddenSize
@@ -69,7 +49,6 @@ func v41RealizedMirrorBytes(t *testing.T, cfg Config, rec *v41CompressedKVRowLog
 		indexSources[l] = true
 	}
 
-	// Per-layer device row mirror: advance one real ring to `tokens` positions.
 	ring, err := NewV41AttentionState(headDim, 2)
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +77,6 @@ func v41RealizedMirrorBytes(t *testing.T, cfg Config, rec *v41CompressedKVRowLog
 		}
 	}
 
-	// Shared compressed rows and index keys, published by the real sources.
 	shared, err := NewV41AttentionState(headDim, 2)
 	if err != nil {
 		t.Fatal(err)
@@ -146,10 +124,6 @@ func v41RealizedMirrorBytes(t *testing.T, cfg Config, rec *v41CompressedKVRowLog
 			}
 		}
 	}
-	// A ratio-r source completes one group every r-th position, so it has
-	// published exactly tokens/r rows at `tokens` positions (zero before its
-	// first completion). The state retains publications until Reset, so the
-	// retained count is the cadence count verbatim.
 	for _, l := range v41PublishedKVSourceLayerIDs {
 		rows, ok := shared.KVSourceRows(l)
 		want := tokens / cfg.CompressRatios[l]
@@ -175,8 +149,6 @@ func v41RealizedMirrorBytes(t *testing.T, cfg Config, rec *v41CompressedKVRowLog
 		}
 	}
 
-	// Compressor in-flight peak: ratio-1 carriers plus ratio-1 projected rows
-	// per compressing layer.
 	for l := 0; l < v41PublishedNumLayers; l++ {
 		ratio := cfg.CompressRatios[l]
 		if ratio <= 1 {
@@ -192,12 +164,6 @@ func v41RealizedMirrorBytes(t *testing.T, cfg Config, rec *v41CompressedKVRowLog
 	return rec.allocs
 }
 
-// TestV41CompressedKVChargeBoundsRealizedMirror is the #13914 witness: under
-// FAK_HYBRID_KV the V4.1 context plan must be sized from the kept KV — the
-// per-layer device row mirror, the owner layers' compressed rows, the index
-// keys, and the compressor in-flight rows — and charge at least what a real
-// session retains at t positions. Gate-off stays byte-identical to the uniform
-// projection.
 func TestV41CompressedKVChargeBoundsRealizedMirror(t *testing.T) {
 	_, cfg := readDeepSeekV41Config(t)
 	t.Setenv("FAK_HYBRID_KV", "0")

@@ -8,15 +8,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute/hostiq"
 )
 
-// hostiqRandMatrix returns a Rows x Cols matrix of random super-block bytes. Random
-// scales are pinned finite; the comparison below is bitwise.
 func hostiqRandMatrix(rng *rand.Rand, f hostiq.Format, rows, cols int) hostiq.Matrix {
 	bb := f.BlockBytes()
 	raw := make([]byte, rows*(cols/hostiq.BlockWeights)*bb)
 	rng.Read(raw)
-	// Pin the super-block scale to f16 1.0 so most outputs are finite and the bitwise
-	// comparison exercises real arithmetic. IQ2 scale: bytes 0-1. IQ1_M scale: the top
-	// nibbles of scale words 0..3 (bytes 48+2k+1) spell 0x3C00.
 	for b := 0; b+bb <= len(raw); b += bb {
 		switch f {
 		case hostiq.IQ2XXS, hostiq.IQ2XS:
@@ -31,9 +26,6 @@ func hostiqRandMatrix(rng *rand.Rand, f hostiq.Format, rows, cols int) hostiq.Ma
 	return hostiq.Matrix{Format: f, Rows: rows, Cols: cols, Raw: raw}
 }
 
-// TestHostIQLayerForwardMatchesStepReference checks hostiqLayerForward against the
-// step-by-step contract in CONTRACT.md section 4, built from the exported reference
-// row dot. Bit-identical, for every format and a mixed-format expert set.
 func TestHostIQLayerForwardMatchesStepReference(t *testing.T) {
 	rng := rand.New(rand.NewSource(7))
 	const dModel, ffn, tokens, k, nExp = 512, 256, 3, 2, 3
@@ -106,7 +98,6 @@ func TestHostIQLayerForwardMatchesStepReference(t *testing.T) {
 	}
 }
 
-// TestHostIQLayerForwardRejectsBadShapes covers the argument checks.
 func TestHostIQLayerForwardRejectsBadShapes(t *testing.T) {
 	rng := rand.New(rand.NewSource(3))
 	gate := []hostiq.Matrix{hostiqRandMatrix(rng, hostiq.IQ2XS, 256, 512)}
@@ -123,8 +114,6 @@ func TestHostIQLayerForwardRejectsBadShapes(t *testing.T) {
 	}
 }
 
-// TestHostIQLayerForwardScratchReuse pins that a reused scratch gives the same bits
-// as a fresh call, for both modes, across two different activations.
 func TestHostIQLayerForwardScratchReuse(t *testing.T) {
 	rng := rand.New(rand.NewSource(11))
 	const dModel, ffn, tokens, k, nExp = 512, 256, 2, 2, 2

@@ -10,23 +10,6 @@ import (
 	"unsafe"
 )
 
-// safetensors_quant.go — the memory-lean loader that quantizes the big matmul weights to Q8_0
-// AT LOAD TIME and drops their f32 copies, so the dominant weights cost ~1.1 bytes/param
-// resident instead of f32's 4. This is the "needed update to run the best possible model on
-// this box": a regular Load (f32-resident) + Quantize holds 4+1.1 ≈ 5.1 bytes/param, which
-// tops out around a 3B model on 36 GB; the lean load holds ~1.1 for the projections/head and
-// keeps only the small f32 tensors (embeddings, norms, q/k/v biases) the Q8 forward path reads
-// directly — fitting a 7B-class checkpoint in ~10 GB.
-//
-// The result is QUANT-ONLY by construction: the f32 forward path would panic on the dropped
-// weights (that is the point — it must not hold them), so a Session over this Model must set
-// Quant=true. The Q8 numerics are bit-identical to a regular Load+Quantize: the same
-// quantizeQ8 over the same in-Go bf16->f32 decode (TestLoadSafetensorsQuantMatchesRegular).
-
-// isQuantWeight reports whether a tensor is one of the big matmul weights the Q8 forward path
-// consumes from q8w (the dense-attention projections, MoE/dense FFN matrices, GLM
-// DSA MLA/indexer projections, and an untied lm_head). These are the ones decoded,
-// quantized, and have their f32 dropped at load. Everything else stays f32 in raw.
 func isQuantWeight(name string) bool {
 	switch {
 	case strings.HasSuffix(name, ".self_attn.q_proj.weight"),
@@ -52,22 +35,12 @@ func isQuantWeight(name string) bool {
 		strings.Contains(name, ".mlp.experts.") && strings.HasSuffix(name, ".gate_proj.weight"),
 		strings.Contains(name, ".mlp.experts.") && strings.HasSuffix(name, ".up_proj.weight"),
 		strings.Contains(name, ".mlp.experts.") && strings.HasSuffix(name, ".down_proj.weight"),
-		// DeepSeek-V4.1 native ROUTED experts (ggufload batchedExpertCanonicalName emits
-		// ffn.experts.<e>.w{1,3,2}.weight for arch deepseek41; v41_forward.go:1388-1391 reads
-		// them). Without these arms ResidentQ4KEligible/ResidentKQuantEligible returns false for
-		// every V4.1 routed expert, so the loader skips the raw k-quant store and eager-dequantizes
-		// the expert bulk to f32 — for the pinned Q2_K artifact that is the ~366 GiB OOM the
-		// streaming/resident spine exists to avoid.
 		strings.Contains(name, ".ffn.experts.") && strings.HasSuffix(name, ".w1.weight"),
 		strings.Contains(name, ".ffn.experts.") && strings.HasSuffix(name, ".w3.weight"),
 		strings.Contains(name, ".ffn.experts.") && strings.HasSuffix(name, ".w2.weight"),
 		strings.Contains(name, ".mlp.shared_experts.") && strings.HasSuffix(name, ".gate_proj.weight"),
 		strings.Contains(name, ".mlp.shared_experts.") && strings.HasSuffix(name, ".up_proj.weight"),
 		strings.Contains(name, ".mlp.shared_experts.") && strings.HasSuffix(name, ".down_proj.weight"),
-		// DeepSeek-V4.1 native dense projections. forwardV41 (v41_forward.go:867-877)
-		// consumes these as quantized matmul weights, and ggufload's deepseek41CanonicalSuffix
-		// emits exactly these canonical names. They were previously absent from this gate, so
-		// every V4.1 dense k-quant tensor stayed on the raw device charge whole -> kernel OOM.
 		strings.HasSuffix(name, ".attn.wq_a.weight"),
 		strings.HasSuffix(name, ".attn.wq_b.weight"),
 		strings.HasSuffix(name, ".attn.wkv.weight"),
@@ -76,10 +49,6 @@ func isQuantWeight(name string) bool {
 		strings.HasSuffix(name, ".ffn.shared_experts.w1.weight"),
 		strings.HasSuffix(name, ".ffn.shared_experts.w3.weight"),
 		strings.HasSuffix(name, ".ffn.shared_experts.w2.weight"),
-		// DeepSeek-V4.1 mHC mix projections (ggufload deepseek41MHCSuffixName emits
-		// mhc.mixes.weight / mhc.ffn_mixes.weight). forwardV41 consumes mhc.mixes.weight
-		// as a quantized matmul; without this arm the Q2_K block fell through to the
-		// eager f32 dequant and was charged whole, not held in the resident k-quant store.
 		strings.HasSuffix(name, ".mhc.mixes.weight"),
 		strings.HasSuffix(name, ".mhc.ffn_mixes.weight"),
 		strings.HasSuffix(name, ".engram_kv.weight"):
@@ -88,9 +57,6 @@ func isQuantWeight(name string) bool {
 	return name == "lm_head.weight"
 }
 
-// f32View reinterprets an f32-little-endian byte slice as []float32 with no copy (arm64/amd64
-// are little-endian; same trick as Model.tensor). Used only to feed quantizeQ8 from the decoded
-// bytes before they are dropped.
 func f32View(b []byte) []float32 {
 	if len(b) == 0 {
 		return nil
@@ -100,23 +66,10 @@ func f32View(b []byte) []float32 {
 
 type safetensorsFileOpener func(path string) (*safetensorsFile, error)
 
-// LoadSafetensorsQuant loads a single-file HuggingFace .safetensors checkpoint in pure Go,
-// streaming one source tensor at a time, and returns a quant-only Model with the big matmul
-// weights pre-quantized to Q8_0 and their f32 copies dropped. See the file header for the
-// memory rationale. The caller must run sessions with Quant=true; Quantize() is a no-op on the
-// result (q8w is already built). For sharded checkpoints (a model.safetensors.index.json) use
-// LoadSafetensorsQuantDir, which processes one shard at a time so the whole file set is never
-// resident at once.
 func LoadSafetensorsQuant(path string, cfg Config, opts ...LoadOption) (*Model, error) {
 	return loadSafetensorsQuantFile(path, cfg, openSafetensorsFile, opts...)
 }
 
-// admitQuantLoad is the pre-I/O gate every quant loader shares. A DeepSeek-V4 config is
-// admitted BEFORE any file is opened or any model allocated (#4807), exactly as newModel does
-// for the f32 path, so a mis-shaped deepseek_v4 config fails with the typed admission error
-// instead of surfacing much later at ensureV4LiveExpert; identity alone never authorizes the
-// V4 lazy-expert path, and ErrV4ConfigAdmission propagates unchanged. Only once the config is
-// admitted are the caller's load options resolved.
 func admitQuantLoad(cfg Config, opts []LoadOption) (loadOptions, error) {
 	if err := refuseDeepSeekV41Native(cfg); err != nil {
 		return loadOptions{}, err
@@ -157,10 +110,6 @@ func loadSafetensorsQuantFile(path string, cfg Config, open safetensorsFileOpene
 	return m, nil
 }
 
-// LoadSafetensorsQuantConfigDir reads config.json and loads the colocated sharded
-// safetensors checkpoint into the memory-bounded Q8 runtime representation. Keeping config
-// and weights in one directory is the Hugging Face artifact contract; callers must not
-// synthesize architecture axes independently of the pinned checkpoint.
 func LoadSafetensorsQuantConfigDir(dir string, opts ...LoadOption) (*Model, error) {
 	configPath := filepath.Join(dir, "config.json")
 	raw, err := os.ReadFile(configPath)
@@ -194,11 +143,6 @@ func LoadSafetensorsQuantConfigDir(dir string, opts ...LoadOption) (*Model, erro
 	return LoadSafetensorsQuantDir(dir, cfg, opts...)
 }
 
-// LoadSafetensorsQuantDir loads a HuggingFace snapshot directory the memory-lean way. If the dir
-// has a model.safetensors.index.json it streams each shard one source tensor at a time, so peak
-// memory is the current tensor decode + the growing Q8 store, not a whole shard or file set.
-// Without an index it falls back to the single model.safetensors. This is the path that lets a
-// 7B-class model load on a 36 GB box.
 func LoadSafetensorsQuantDir(dir string, cfg Config, opts ...LoadOption) (*Model, error) {
 	return loadSafetensorsQuantDir(dir, cfg, openSafetensorsFile, opts...)
 }
@@ -272,9 +216,6 @@ func loadSafetensorsQuantDir(dir string, cfg Config, open safetensorsFileOpener,
 	return m, nil
 }
 
-// QuantBuilder is the loader-neutral quant-on-load builder. Source-format loaders that
-// can produce one decoded f32 tensor at a time (GGUF, safetensors shards) use it to
-// quantize resident matmul weights immediately and keep only the small f32 tensors.
 type QuantBuilder struct {
 	m         *Model
 	rawChunks [][]byte
@@ -286,14 +227,6 @@ type QuantBuilder struct {
 	refusal   error
 }
 
-// NewQuantBuilder starts a memory-lean model build for already-decoded f32 tensors. tied
-// means model.embed_tokens.weight also serves as the LM head and should be quantized for
-// the head path while still remaining f32 for embedding lookup.
-//
-// A V4.1 config is refused fail-closed: the builder records the typed
-// ErrV41NativeUnsupported so every mutator and Build() report it before any weight is
-// folded into a *Model. This is the quant-on-load seam the GGUF path (internal/ggufload)
-// reaches via QuantModel/QuantModelQ4K, which never passes through the f32 loaders.
 func NewQuantBuilder(cfg Config, tied bool) *QuantBuilder {
 	b := &QuantBuilder{
 		m:    &Model{Cfg: cfg, manifest: map[string]tensorMeta{}, q8w: map[string]*q8Tensor{}},
@@ -308,9 +241,6 @@ func (b *QuantBuilder) refuseV41() error {
 	return b.refusal
 }
 
-// SetMTPRetention fixes this builder's MTP retention policy before tensor input.
-// Builders without an explicit policy retain the legacy global-default behavior.
-// The policy cannot be changed after configuration or after tensor input starts.
 func (b *QuantBuilder) SetMTPRetention(retain bool) error {
 	if b == nil || b.m == nil {
 		return fmt.Errorf("model: nil QuantBuilder")
@@ -332,8 +262,6 @@ func (b *QuantBuilder) mtpRetention() bool {
 	return RetainMTP
 }
 
-// AddF32Tensor adds one decoded source tensor. If it is a resident matmul weight the
-// builder stores only its Q8_0 copy; otherwise it appends it to the packed f32 blob.
 func (b *QuantBuilder) AddF32Tensor(name string, shape []int, data []float32) error {
 	if err := b.refuseV41(); err != nil {
 		return err
@@ -355,8 +283,6 @@ func (b *QuantBuilder) AddF32Tensor(name string, shape []int, data []float32) er
 	}
 	var raw []byte
 	err = quantizeDecodedFloatTensorIntoWithRetention(name, shape, data, nil, b.m, b.tied, &raw, &b.off, b.mtpRetention())
-	// Each input is copied into an owned chunk before Add returns. Keep any
-	// bytes appended before an error, matching the existing partial-add behavior.
 	if len(raw) > 0 {
 		b.rawChunks = append(b.rawChunks, raw)
 	}
@@ -379,8 +305,6 @@ func (b *QuantBuilder) SetQ2KEmbedding(embed *Q2KEmbedding) error {
 	return nil
 }
 
-// Build finalizes the Model. The result is quant-only for the big matmul weights; callers
-// should use the Q8/cacheless paths that can read q8w for those tensors.
 func (b *QuantBuilder) Build() (*Model, error) {
 	if err := b.refuseV41(); err != nil {
 		return nil, err
@@ -390,13 +314,9 @@ func (b *QuantBuilder) Build() (*Model, error) {
 	}
 	b.built = true
 	if len(b.m.q8w) == 0 && len(b.m.q4kw) == 0 && len(b.m.kqw) == 0 && len(b.m.q2w) == 0 && b.m.Q2KEmbedding == nil {
-		// Build is single-use even on failure, so no caller can recover these
-		// chunks through a later Build. Release them without copying the arena.
 		b.rawChunks = nil
 		return nil, fmt.Errorf("model: no quantizable weights found")
 	}
-	// Coalesce once with exact capacity, rather than retaining the spare capacity
-	// accumulated by growing one arena throughout the load.
 	if b.off > 0 {
 		b.m.raw = make([]byte, b.off)
 		off := 0
@@ -409,8 +329,6 @@ func (b *QuantBuilder) Build() (*Model, error) {
 	return b.m, nil
 }
 
-// safetensorsTied reports whether a single-file checkpoint's embedding doubles as the LM head
-// (no lm_head.weight tensor in the header).
 func safetensorsTied(buf []byte) (bool, error) {
 	hdr, _, err := parseSafetensorsHeader(buf)
 	if err != nil {
@@ -419,11 +337,6 @@ func safetensorsTied(buf []byte) (bool, error) {
 	return safetensorsTiedHeader(hdr), nil
 }
 
-// quantizeBlobInto decodes one in-memory safetensors blob, quantizing the big matmul weights
-// into m.q8w (their f32 dropped) and appending the small f32 tensors (embeddings, norms, biases)
-// to *raw + m.manifest. tied says the embedding doubles as the LM head (quantize it too). The
-// read-file equivalence tests use this historical whole-blob path; runtime loaders stream via
-// quantizeFileInto.
 func quantizeBlobInto(buf []byte, m *Model, tied bool, raw *[]byte, off *int) error {
 	hdr, dataBase, err := parseSafetensorsHeader(buf)
 	if err != nil {
@@ -436,15 +349,9 @@ func quantizeBlobInto(buf []byte, m *Model, tied bool, raw *[]byte, off *int) er
 }
 
 func quantizeFileInto(sf *safetensorsFile, m *Model, tied bool, raw *[]byte, off *int, lo loadOptions) error {
-	// Pipeline-parallel partition: skip tensors whose transformer layer is
-	// outside this worker's band. Layer-agnostic tensors (embeddings, final
-	// norm, untied lm_head) report layer -1 and are always kept. The default
-	// window keeps every layer, so a plain load is unchanged (no-op gate).
 	keepLayer := func(name string) bool {
 		if m.Cfg.IsDeepSeekV4() {
 			if class, ok := classifyV4Tensor(name); ok && class == V4ClassRoutedExpert {
-				// V4 routed experts are range-read lazily by v4ExpertRuntime. Keeping
-				// them here would decode the entire routed payload at load.
 				return false
 			}
 		}
@@ -453,11 +360,6 @@ func quantizeFileInto(sf *safetensorsFile, m *Model, tied bool, raw *[]byte, off
 	return quantizeNamedTensorsInto(safetensorsTensorNames(sf.hdr), sf.hdr, sf.tensorBytes, keepLayer, m, tied, raw, off)
 }
 
-// quantizeNamedTensorsInto is the shared streaming loop behind quantizeBlobInto (whole-blob)
-// and quantizeFileInto (per-shard): for each name it tries the MXFP4 block/scale pairing, then
-// decodes and quantizes the tensor via tensorBytes. keepLayer, when non-nil, gates each name on
-// the pipeline-parallel window (a returned false consumes the name and skips it); a nil keepLayer
-// keeps every tensor.
 func quantizeNamedTensorsInto(names []string, hdr map[string]json.RawMessage, tensorBytes func(stEntry) ([]byte, error), keepLayer func(name string) bool, m *Model, tied bool, raw *[]byte, off *int) error {
 	compressedHead, err := compressedTensorsLMHeadEnabled(m.Cfg)
 	if err != nil {
@@ -471,9 +373,6 @@ func quantizeNamedTensorsInto(names []string, hdr map[string]json.RawMessage, te
 		if consumed[name] {
 			continue
 		}
-		// Flash-0731 publishes DSpark/MTP tensors that this runtime cannot execute.
-		// Drop them before format-specific pairing so an E8M0 scale cannot fall
-		// through to the ordinary tensor decoder and abort an otherwise usable load.
 		if isDeepSeekV4FlashProfile(m.Cfg) && strings.HasPrefix(name, "mtp.") {
 			if RetainMTP {
 				return fmt.Errorf("safetensors: DeepSeek V4 Flash RetainMTP is unsupported for DSpark tensor %s", name)
@@ -481,9 +380,6 @@ func quantizeNamedTensorsInto(names []string, hdr map[string]json.RawMessage, te
 			consumed[name] = true
 			continue
 		}
-		// The first three Flash layers route by a published token-ID table. Its
-		// I64 payload stays in the indexed source for v4HashRouterSource range reads;
-		// the eager float/Q8 loader must neither convert nor retain it.
 		if isDeepSeekV4FlashProfile(m.Cfg) && isDeepSeekV4FlashLazyHashTable(name) {
 			consumed[name] = true
 			continue
@@ -698,8 +594,6 @@ func quantizeDecodedFloatTensorIntoWithRetention(name string, shape []int, f32 [
 	} else {
 		appendQuantF32Tensor(m, raw, off, name, shape, f32)
 	}
-	// Tied models: the embedding matrix is also the LM head — keep it f32 in raw (for the
-	// row-gather lookup) AND quantize it into q8w (headName() resolves to this key).
 	if tied && name == "model.embed_tokens.weight" && len(shape) == 2 {
 		m.q8w[name] = quantizeQ8(f32, shape[0], shape[1])
 	}
@@ -733,12 +627,6 @@ func v41SourceTensorName(cfg Config, name string) string {
 
 func quantSourceTensorNameWithRetention(cfg Config, name string, retainMTP bool) (string, bool) {
 	name = v41SourceTensorName(cfg, name)
-	// GLM-family (glm_moe_dsa) and MiniMax-M3 checkpoints carry a multimodal vision
-	// encoder and an MTP head the quantized text forward never reads; drop them at the
-	// source-name gate exactly as skipLoadTensor does for the f32 path. The Qwen3.5
-	// block below additionally remaps linear-attention tensors, which does not apply here.
-	// The vision tower is always dropped; the mtp head is retained when RetainMTP is set
-	// (the #3078/#3197 spec-decode scaffold), matching the skipLoadTensor gate.
 	if cfg.isGLM() || cfg.isMiniMax() {
 		if strings.HasPrefix(name, "model.visual.") {
 			return "", false

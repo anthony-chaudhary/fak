@@ -8,8 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Keep the recorder's public backend identity while failing the inner CPU
-// implementation at the panel's third, down-projection recording call.
 type v41SharedPanelDownRecordingFault struct {
 	compute.Backend
 	calls int
@@ -24,9 +22,6 @@ func (b *v41SharedPanelDownRecordingFault) BatchedMatMul(w, x compute.Tensor, ro
 	return b.Backend.BatchedMatMul(w, x, rows)
 }
 
-// An observed earlier arithmetic verdict must survive a later recording
-// failure even when there is no final panel output to read. The scalar arm
-// provides the existing first-cause contract on the same publication prefix.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41ColdSharedResidentPanelPartialNumericPrimary(t *testing.T) {
 	t.Setenv(v41DeferredBF16PublishEnv, "1")

@@ -10,11 +10,6 @@ const (
 	maxDecodeFootprintOutputTokens        = 1 << 20
 )
 
-// DecodeFootprintConfig bounds the output projection admitted to live residency
-// scoring. UnknownOutputTokens is deliberately non-zero: an omitted max-token hint
-// must reserve a conservative amount instead of looking free. MaxOutputTokens is a
-// hard accounting bound, not a generation cap; the planner still receives the
-// caller's original sampling options unchanged.
 type DecodeFootprintConfig struct {
 	BlockTokens         int
 	UnknownOutputTokens int
@@ -66,11 +61,6 @@ func normalizeDecodeFootprintConfig(cfg DecodeFootprintConfig) DecodeFootprintCo
 	return cfg
 }
 
-// DecodeFootprintScore is one candidate's live score contribution at selection
-// time. BookedOutputBlocks is the anticipated decode footprint of older live
-// routes on that worker; EffectiveLoad is residency + in-flight count + those
-// blocks. The request being placed is not charged until after selection, so the
-// same new-request term cannot bias one candidate over another.
 type DecodeFootprintScore struct {
 	Worker             string
 	Overlap            int
@@ -80,9 +70,6 @@ type DecodeFootprintScore struct {
 	Score              float64
 }
 
-// DecodeFootprintRouteDecision is the bounded audit record carried by a live
-// reservation. It is updated in place when a retry retargets the same logical
-// booking and when observed output reconciles the prediction.
 type DecodeFootprintRouteDecision struct {
 	ID                    uint64
 	Worker                string
@@ -108,9 +95,6 @@ type DecodeFootprintRouteDecision struct {
 	ReleaseCount          int
 }
 
-// DecodeFootprintStats meters the live lifecycle without a second accounting
-// source. PredictionErrorTokens is signed (observed - expected); the absolute
-// companion supports calibration without cancellation between over/under-predicts.
 type DecodeFootprintStats struct {
 	Routes                        uint64
 	UnknownDefaults               uint64
@@ -139,9 +123,6 @@ func newDecodeFootprintRouteState(cfg DecodeFootprintConfig) decodeFootprintRout
 	return decodeFootprintRouteState{cfg: normalizeDecodeFootprintConfig(cfg), booked: make(map[string]int)}
 }
 
-// WithDecodeFootprintConfig tunes the bounded live projection. It is intended for
-// startup configuration, before routes are admitted. Existing active bookings are
-// retained when the limits change.
 func (p *CacheAwarePolicy) WithDecodeFootprintConfig(cfg DecodeFootprintConfig) *CacheAwarePolicy {
 	if p == nil {
 		return nil
@@ -179,8 +160,6 @@ func (p *CacheAwarePolicy) DecodeFootprintStats() DecodeFootprintStats {
 	return p.decode.stats
 }
 
-// DecodeFootprintActiveByWorker exposes the current anticipated occupancy used by
-// the scorer. The returned map is detached from policy state.
 func (p *CacheAwarePolicy) DecodeFootprintActiveByWorker() map[string]int {
 	if p == nil {
 		return nil
@@ -198,8 +177,6 @@ type decodeFootprintRouteRequest struct {
 	ExpectedOutputTokens int
 }
 
-// decodeFootprintPickPolicy is an additive live-reservation extension. Other
-// PickPolicy implementations keep the historical Pick contract unchanged.
 type decodeFootprintPickPolicy interface {
 	reserveDecodeFootprint([]PlannerReplica, []string, func(string) int, func(string) int, decodeFootprintRouteRequest) (PlannerReplica, *decodeFootprintReservation, bool)
 	retargetDecodeFootprint(*decodeFootprintReservation, []PlannerReplica, []string, func(string) int, func(string) int) (PlannerReplica, bool)

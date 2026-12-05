@@ -25,8 +25,6 @@ func newTestDense4LayerConfig() Config {
 	}
 }
 
-// TestDenseGPULayerPlacementParityWithHost verifies output parity between
-// monolithic full-host execution and split [0, DenseGPULayers) GPU + [DenseGPULayers, NumLayers) CPU execution.
 func TestDenseGPULayerPlacementParityWithHost(t *testing.T) {
 	cfg := newTestDense4LayerConfig()
 	m := NewSynthetic(cfg)
@@ -67,7 +65,6 @@ func TestDenseGPULayerPlacementParityWithHost(t *testing.T) {
 		}
 	}
 
-	// Verify GPULayers alias produces identical output.
 	aliasSession := m.NewBackendSession(be)
 	aliasSession.GPULayers = 2
 	aliasPrefill := aliasSession.Prefill(prompt)
@@ -83,7 +80,6 @@ func TestDenseGPULayerPlacementParityWithHost(t *testing.T) {
 		assertSameF32(t, fmt.Sprintf("alias step %d", i), splitStep, aliasStep)
 	}
 
-	// Verify Generate greedy decode parity.
 	hostGen := m.NewSession().Generate(prompt, 6)
 	splitGenSession := m.NewBackendSession(be)
 	splitGenSession.DenseGPULayers = 2
@@ -93,8 +89,6 @@ func TestDenseGPULayerPlacementParityWithHost(t *testing.T) {
 	}
 }
 
-// handoffRecordingBackend intercepts Backend operations to witness explicit activation handoff
-// and assert that device execution does not touch layers at or past the split boundary.
 type handoffRecordingBackend struct {
 	compute.Backend
 	attentionLayers []int
@@ -124,9 +118,6 @@ func (b *handoffRecordingBackend) Free(t compute.Tensor) {
 	b.Backend.Free(t)
 }
 
-// TestDenseGPULayerExplicitActivationHandoff verifies that at the layer boundary,
-// the activation tensor x is explicitly read from device to host, freed on device,
-// and device attention never executes layers >= DenseGPULayers.
 func TestDenseGPULayerExplicitActivationHandoff(t *testing.T) {
 	cfg := newTestDense4LayerConfig()
 	m := NewSynthetic(cfg)
@@ -143,8 +134,6 @@ func TestDenseGPULayerExplicitActivationHandoff(t *testing.T) {
 	prompt := []int{3, 7, 11}
 	_ = s.Prefill(prompt)
 
-	// In prefill of 3 tokens, each token ran layers 0 and 1 on device.
-	// For each token, after layer 1, x was read back to host and freed on device.
 	if len(rec.readActivations) < len(prompt) {
 		t.Fatalf("expected at least %d activation reads at boundary, got %d", len(prompt), len(rec.readActivations))
 	}
@@ -152,14 +141,12 @@ func TestDenseGPULayerExplicitActivationHandoff(t *testing.T) {
 		t.Fatalf("expected at least %d activation frees at boundary, got %d", len(prompt), len(rec.freeActivations))
 	}
 
-	// Verify device Attention was only ever called for layers < DenseGPULayers (0 and 1).
 	for _, l := range rec.attentionLayers {
 		if l >= 2 {
 			t.Fatalf("device executed layer %d which is >= DenseGPULayers 2", l)
 		}
 	}
 
-	// Reset counters and verify decode step handoff.
 	rec.attentionLayers = nil
 	rec.readActivations = nil
 	rec.freeActivations = nil
@@ -179,8 +166,6 @@ func TestDenseGPULayerExplicitActivationHandoff(t *testing.T) {
 	}
 }
 
-// TestDenseGPULayersFailClosed verifies that out-of-bounds layer counts, conflicts,
-// and missing backends fail closed (panic).
 func TestDenseGPULayersFailClosed(t *testing.T) {
 	cfg := newTestDense4LayerConfig()
 	m := NewSynthetic(cfg)
@@ -233,13 +218,10 @@ func TestDenseGPULayersFailClosed(t *testing.T) {
 		s.Prefill([]int{1, 2})
 	})
 
-	// Non-panicking valid boundaries:
-	// DenseGPULayers == 0 (all device)
 	s0 := m.NewBackendSession(be)
 	s0.DenseGPULayers = 0
 	_ = s0.Prefill([]int{1, 2})
 
-	// DenseGPULayers == NumLayers (all device)
 	sFull := m.NewBackendSession(be)
 	sFull.DenseGPULayers = cfg.NumLayers
 	_ = sFull.Prefill([]int{1, 2})
@@ -270,8 +252,6 @@ func (b *hybridSplitQwenBackend) Qwen35GDNDecode(
 	return compute.NewF32(b.Backend, []int{b.model.Cfg.HiddenSize}, out), convState, recurrentState, nil
 }
 
-// TestDenseGPULayerPlacementQwen35HybridParity verifies parity on a Qwen3.5 hybrid architecture
-// having both linear attention (GDN) and full attention layers.
 func TestDenseGPULayerPlacementQwen35HybridParity(t *testing.T) {
 	cfg := Config{
 		ModelType:           "qwen3_5",
@@ -316,8 +296,6 @@ func TestDenseGPULayerPlacementQwen35HybridParity(t *testing.T) {
 	}
 }
 
-// TestDenseGPULayerPrefixSnapshotPreservesPlacement verifies that PrefixSnapshot captures
-// and restores DenseGPULayers across snapshots.
 func TestDenseGPULayerPrefixSnapshotPreservesPlacement(t *testing.T) {
 	cfg := newTestDense4LayerConfig()
 	m := NewSynthetic(cfg)
@@ -348,7 +326,6 @@ func TestDenseGPULayerPrefixSnapshotPreservesPlacement(t *testing.T) {
 		t.Fatalf("restored DenseGPULayers = %d, want 2", restored.DenseGPULayers)
 	}
 
-	// Continued decode on restored session matches original session continuation
 	origStep := s.Step(17)
 	restoredStep := restored.Step(17)
 	assertSameF32(t, "restored step parity", origStep, restoredStep)

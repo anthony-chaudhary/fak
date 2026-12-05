@@ -7,10 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// V41ColdStage names one exclusive region of the cold (full-history) V4.1
-// forward. Regions never nest: entering one closes the previous, so the stage
-// rows plus Unassigned partition every counter movement and host nanosecond
-// the session observed since attribution was enabled.
 type V41ColdStage uint8
 
 const (
@@ -47,11 +43,6 @@ func (s V41ColdStage) String() string {
 	return "unassigned"
 }
 
-// V41ColdStageCounters is one region's accumulated host wall and backend
-// deltas. Entries counts region entries; Unassigned has none. Counters follow
-// compute.BackendCounterSnapshot; DeviceSubmits is the backend's always-on
-// submit count; DeviceDispatches and SubmitWaitNanos are the always-on
-// compute.DeviceWork reads.
 type V41ColdStageCounters struct {
 	Entries          uint64
 	HostWallNanos    int64
@@ -61,29 +52,16 @@ type V41ColdStageCounters struct {
 	SubmitWaitNanos  uint64
 }
 
-// V41ColdStageAttribution is a cumulative, closed partition: Stages plus
-// Unassigned sum to every delta and host nanosecond between the enabling read
-// and this snapshot's read. Unobserved families read zero, never partial.
 type V41ColdStageAttribution struct {
-	// CountersObserved covers Counters; DispatchCountsLive additionally
-	// covers its dispatch and submit fields, which a profile-off Vulkan
-	// process leaves at zero.
-	CountersObserved   bool
-	DispatchCountsLive bool
-	// DeviceSubmitsObserved covers DeviceSubmits, which unlike
-	// Counters.DispatchSubmits stays live with the dispatch profile off.
+	CountersObserved      bool
+	DispatchCountsLive    bool
 	DeviceSubmitsObserved bool
-	// DeviceWorkObserved covers DeviceDispatches and SubmitWaitNanos;
-	// SubmitWaitComplete mirrors compute.DeviceWork.SubmitWaitObserved, so
-	// false makes SubmitWaitNanos a lower bound.
-	DeviceWorkObserved bool
-	SubmitWaitComplete bool
-	Stages             [V41ColdStageCount]V41ColdStageCounters
-	Unassigned         V41ColdStageCounters
+	DeviceWorkObserved    bool
+	SubmitWaitComplete    bool
+	Stages                [V41ColdStageCount]V41ColdStageCounters
+	Unassigned            V41ColdStageCounters
 }
 
-// ErrV41ColdStageWindow refuses a window difference whose endpoints come from
-// different observability or whose cumulative rows went backwards.
 var ErrV41ColdStageWindow = errors.New("model: V4.1 cold-stage attribution window is inconsistent")
 
 // Total sums every stage row and Unassigned.
@@ -138,8 +116,6 @@ func (c V41ColdStageCounters) sub(before V41ColdStageCounters) (V41ColdStageCoun
 	}, true
 }
 
-// v41ColdStageRecorder is session-owned and single-owner like the session it
-// observes. A nil recorder is the disabled path: every method returns at once.
 type v41ColdStageRecorder struct {
 	owner   *Session
 	backend compute.Backend
@@ -172,8 +148,6 @@ func newV41ColdStageRecorder(read func() (compute.BackendCounterRead, bool), now
 	return r
 }
 
-// EnableV41ColdStageAttribution starts per-stage attribution of this session's
-// cold V4.1 forward. It is idempotent and keeps an existing recorder.
 func (s *Session) EnableV41ColdStageAttribution() {
 	if s == nil || s.v41ColdStages != nil {
 		return
@@ -191,8 +165,6 @@ func (s *Session) EnableV41ColdStageAttribution() {
 	s.v41ColdStages = r
 }
 
-// V41ColdStageAttribution folds everything since the previous read into the
-// open region and returns the cumulative rows. ok is false until enabled.
 func (s *Session) V41ColdStageAttribution() (V41ColdStageAttribution, bool) {
 	if s == nil || s.v41ColdStages == nil {
 		return V41ColdStageAttribution{}, false
@@ -279,9 +251,6 @@ func (r *v41ColdStageRecorder) fold() {
 	r.last = cur
 }
 
-// dropCounters, dropDeviceSubmits and dropDeviceWork fail closed: once one
-// read of a family is missing, inconsistent or from a rebound backend, no row
-// may keep a partial total of that family as observed.
 func (r *v41ColdStageRecorder) dropCounters() {
 	r.rows.CountersObserved, r.rows.DispatchCountsLive = false, false
 	for i := range r.rows.Stages {

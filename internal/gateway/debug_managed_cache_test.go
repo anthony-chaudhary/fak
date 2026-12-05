@@ -6,10 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/guardvars"
 )
 
-// The /debug/vars managed_cache block is the posture sibling of the #1849 cache_attribution
-// owner split (#2190): it must make the managed-cache 1h TTL-upgrade lever legible LIVE, and
-// crucially keep an ACTIVE-but-inert session (lever on, zero upgrades) VISIBLE rather than
-// collapsing it into the same "no block" a passive session emits.
 func TestManagedCacheVars(t *testing.T) {
 	t.Run("active with upgrades reports posture and count", func(t *testing.T) {
 		got := managedCacheVars(true, "", AdjudicationSummary{
@@ -45,9 +41,6 @@ func TestManagedCacheVars(t *testing.T) {
 		}
 	})
 
-	// #5188: on the OpenAI Responses (codex) wire the 1h-TTL counter can never move — fak's
-	// managed-cache lever there is the pinned prompt_cache_key — so an ACTIVE zero-upgrade
-	// session must render as ACTIVE-not-inert, NOT the Anthropic ACTIVE-but-inert false posture.
 	t.Run("openai-responses active zero upgrades is NOT inert", func(t *testing.T) {
 		got := managedCacheVars(true, "openai-responses", AdjudicationSummary{})
 		if got == nil {
@@ -70,9 +63,6 @@ func TestManagedCacheVars(t *testing.T) {
 		}
 	})
 
-	// The #3620 watchdog on the live surface: an ACTIVE session whose attempts are all
-	// refused past the floor carries the UPGRADE_NEVER_FIRED finding in managed_cache.finding;
-	// a fired upgrade, a below-floor session, or a lever-less wire leaves the field empty.
 	t.Run("active all-refused past the floor raises UPGRADE_NEVER_FIRED", func(t *testing.T) {
 		got := managedCacheVars(true, "", AdjudicationSummary{
 			CacheTTLUpgradeReasons: map[string]uint64{"volatile_head": 2, "no_stable_breakpoint": 1},

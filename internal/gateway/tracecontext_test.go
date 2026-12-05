@@ -9,9 +9,6 @@ import (
 )
 
 func TestRequestTraceIDXRequestIDAlias(t *testing.T) {
-	// TICKET-03 leaf: engine accepts X-Request-ID (router-minted rt-<hex>) as the
-	// trace id when X-Trace-Id is absent, so one request keys identically across
-	// router trace, engine snapshot, and the served_by join.
 	r := httptest.NewRequest("GET", "/v1/messages", nil)
 	r.Header.Set("X-Request-ID", "rt-ab12cd")
 	if got := requestTraceID(r); got != "rt-ab12cd" {

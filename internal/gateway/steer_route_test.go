@@ -1,10 +1,5 @@
 package gateway
 
-// steer_route_test.go - the HTTP contract for POST /v1/fak/session/{id}/steer (#760):
-// operator input to a RUNNING session. A clean steer is enqueued (202); a refused one (the
-// a2achan floor's deny-as-value, surfaced as a non-nil error) maps to 422; a nil injection
-// is fail-closed (404); an empty body is 400. Mirrors session_routes_test.go.
-
 import (
 	"bytes"
 	"context"
@@ -45,9 +40,6 @@ func TestSteerRouteEnqueuesCleanSteer(t *testing.T) {
 	}
 }
 
-// TestSteerRouteThreadsMachinePrincipal proves the #3529 seam: a SteerRequest.Principal is
-// carried through to steerSession as the `from` attribution (a machine guard naming itself),
-// so a doomloop nudge is not misattributed to the human "operator".
 func TestSteerRouteThreadsMachinePrincipal(t *testing.T) {
 	srv := newTestServer(t)
 	srv.native = true
@@ -97,10 +89,6 @@ func TestSteerRouteRefusalMapsTo422(t *testing.T) {
 	}
 }
 
-// TestSteerRouteProxyServedRefusesNoOwnedLoop is the honest-refusal keystone (#3528): a
-// serve process that owns no agent loop (the default proxy path, native=false) refuses a
-// well-formed steer with 409 STEER_NO_OWNED_LOOP and NEVER calls steerSession — no phantom
-// enqueue onto a bus nothing drains, and no false 202 "delivered" ack.
 func TestSteerRouteProxyServedRefusesNoOwnedLoop(t *testing.T) {
 	srv := newTestServer(t) // native defaults to false: proxy serve, no owned loop
 	delivered := false
@@ -138,9 +126,6 @@ func TestSteerRouteProxyServedRefusesNoOwnedLoop(t *testing.T) {
 	}
 }
 
-// TestSteerRouteEmptyTextIs400EvenOnProxy proves request-shape checks win over the
-// owned-loop gate: an empty steer is a 400 whether or not the process owns a loop, so a
-// malformed request is never masked by the 409.
 func TestSteerRouteEmptyTextIs400EvenOnProxy(t *testing.T) {
 	srv := newTestServer(t) // native=false
 	srv.steerSession = func(_ context.Context, _, _, _ string) error { return nil }

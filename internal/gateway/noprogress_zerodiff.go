@@ -8,18 +8,12 @@ const (
 	NoProgressWorktreeUnchanged = "worktree_unchanged"
 )
 
-// NoProgressSample is one completed tool-loop turn. OutputDigest identifies the
-// model-visible result while WorktreeDigest identifies the independently read
-// back workspace state after the call. A changing output is not progress when
-// the workspace effect remains unchanged (#5893).
 type NoProgressSample struct {
 	Tool           string `json:"tool,omitempty"`
 	OutputDigest   string `json:"output_digest,omitempty"`
 	WorktreeDigest string `json:"worktree_digest,omitempty"`
 }
 
-// NoProgressVerdict is a typed, machine-readable loop decision. Retryable is
-// false only after the bounded threshold has been reached.
 type NoProgressVerdict struct {
 	Kind             string `json:"kind"`
 	Tool             string `json:"tool,omitempty"`
@@ -28,9 +22,6 @@ type NoProgressVerdict struct {
 	Retryable        bool   `json:"retryable"`
 }
 
-// WorktreeNoProgress tracks consecutive turns whose independently witnessed
-// worktree state does not change. It also preserves the older repeated-output
-// signal as a more specific reason when both digests repeat.
 type WorktreeNoProgress struct {
 	threshold int
 	previous  NoProgressSample

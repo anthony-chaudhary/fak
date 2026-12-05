@@ -5,14 +5,6 @@ import (
 	"testing"
 )
 
-// BenchmarkQ6K{F32,Int8}GEMV A/B the two Q6_K decode GEMV paths on a GLM-5.2-shaped down-experts row
-// set (out=6144 hidden, in=2048 expert-intermediate — the ffn_down_exps direction). The f32 path
-// dequants 256 f32 per super-block per row; the int8 path quantizes the activation once and runs the
-// compact integer reduction (q6kReduceRow → the AVX2/VNNI kernel on amd64, scalar elsewhere).
-//
-// The reducer tier is resolved once at init, so the scalar → AVX2 → VNNI ladder the #1124 acceptance
-// asks for is three runs of BenchmarkQ6KInt8GEMV under FAK_QKERNEL=scalar / avx2 / (unset, picks VNNI
-// when the box has it). Single-worker (parThreshold folds out at this size) so it measures the kernel.
 func benchQ6KFixture(b *testing.B, out, in int) (*kQuantTensor, []float32) {
 	b.Helper()
 	nblk := in / qkK

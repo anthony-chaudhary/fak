@@ -5,20 +5,6 @@ import (
 	"testing"
 )
 
-// minimax_test.go — host-tractable witnesses for MiniMax-M3 family recognition and
-// load-path behavior. Like glm_test.go, these prove the deterministic config->axis
-// mapping and the multimodal/MTP tensor skip from in-repo JSON only, with no HF
-// download and no real checkpoint. The MSA selection numerics are witnessed
-// separately in msa_index_test.go.
-//
-// CLAIMED here: the MiniMax family is recognized from model_type + architectures; the
-// M3 sparse-attention variant and its per-layer MSA/full split are derived; per-head
-// qk-norm is enabled; the MSA block-selection config (index_block_size /
-// index_topk_blocks / index_local_blocks) decodes; and the vision tower + MTP head are
-// dropped at load on both the f32 and quant paths while attention/MoE tensors are kept.
-// NOT CLAIMED: a wired MSA forward, the learned lightning indexer / SwiGLU-OAI MoE, or
-// real-checkpoint numeric parity — those remain a separate (GPU/artifact) gate.
-
 func TestMiniMaxFamilyDerivationFromConfig(t *testing.T) {
 	m3 := `{
 		"hidden_size": 16, "num_hidden_layers": 4, "num_attention_heads": 4,
@@ -50,15 +36,12 @@ func TestMiniMaxFamilyDerivationFromConfig(t *testing.T) {
 		t.Fatalf("minimax_m3 MoE = experts:%d topk:%d IsMoE:%v, want 8/2/true",
 			cfg.NumExperts, cfg.NumExpertsPerTok, cfg.IsMoE())
 	}
-	// Per-layer MSA/full split from layer_types.
 	for l, want := range []bool{false, true, true, false} {
 		if got := cfg.isMSALayer(l); got != want {
 			t.Fatalf("isMSALayer(%d)=%v, want %v (layer_type=%q)", l, got, want, cfg.layerType(l))
 		}
 	}
 
-	// A MiniMax model whose family key lacks "m3" is still recognized as the sparse
-	// variant when a layer is typed minimax_m3_sparse (the layer-type signal).
 	var byLayer Config
 	if err := json.Unmarshal([]byte(`{
 		"hidden_size": 8, "num_hidden_layers": 2, "num_attention_heads": 2,
@@ -73,8 +56,6 @@ func TestMiniMaxFamilyDerivationFromConfig(t *testing.T) {
 			byLayer.isMiniMax(), byLayer.isMiniMaxSparseAttn())
 	}
 
-	// A non-M3 MiniMax (no m3 key, no sparse layer types) is MiniMax but NOT the MSA
-	// variant — guards against treating M1/M2 as M3.
 	var m2 Config
 	if err := json.Unmarshal([]byte(`{
 		"hidden_size": 8, "num_hidden_layers": 2, "num_attention_heads": 2,
@@ -93,7 +74,6 @@ func TestMiniMaxFamilyDerivationFromConfig(t *testing.T) {
 		t.Fatalf("minimax (non-m3): a full_attention layer must not be an MSA layer")
 	}
 
-	// A non-MiniMax family is neither (substring false-positive guard).
 	var llama Config
 	if err := json.Unmarshal([]byte(`{
 		"hidden_size": 8, "num_hidden_layers": 1, "num_attention_heads": 2,
@@ -107,8 +87,6 @@ func TestMiniMaxFamilyDerivationFromConfig(t *testing.T) {
 	}
 }
 
-// TestMiniMaxQKNormOptOut proves the derived per-head qk-norm can be explicitly
-// disabled by an export that pins qk_norm=false, mirroring the other qk-norm families.
 func TestMiniMaxQKNormOptOut(t *testing.T) {
 	var cfg Config
 	if err := json.Unmarshal([]byte(`{
@@ -123,10 +101,6 @@ func TestMiniMaxQKNormOptOut(t *testing.T) {
 	}
 }
 
-// TestMiniMaxDropsMtpAndVisualTensorsAtLoad proves the MiniMax-M3 load path drops the
-// vision tower ("model.visual.") and MTP head ("mtp.") tensors on both the f32 and
-// quant paths, while keeping the text attention/MLP/expert tensors, and that a dense
-// Llama config is completely unaffected (the Llama-invariance gate).
 func TestMiniMaxDropsMtpAndVisualTensorsAtLoad(t *testing.T) {
 	cfg := Config{ModelType: "minimax_m3", Architectures: []string{"MiniMaxM3ForCausalLM"}}
 	if !cfg.dropsMtpAndVisualAtLoad() {

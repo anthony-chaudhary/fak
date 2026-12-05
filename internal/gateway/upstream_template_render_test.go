@@ -18,8 +18,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// llamaTemplateRole500 is the body llama.cpp's server returned for a `role: "narrator"` message
-// under the Qwen3.8 template (witnessed 2026-10-09 on Strix Halo, #13784).
 const llamaTemplateRole500 = `{"error":{"code":500,"message":"Error: Jinja Exception: Unexpected message role.","type":"server_error"}}`
 
 func TestUpstreamErrorStatus_TemplateRenderIsTyped(t *testing.T) {
@@ -30,23 +28,16 @@ func TestUpstreamErrorStatus_TemplateRenderIsTyped(t *testing.T) {
 	if !strings.Contains(msg, "Unexpected message role") {
 		t.Fatalf("message %q does not carry the Jinja reason", msg)
 	}
-	// A secret echoed into a template body is scrubbed, never forwarded.
 	_, _, msg = upstreamErrorStatus(&agent.UpstreamStatusError{Status: 500,
 		Body: `{"error":{"message":"Jinja Exception: bad role sk-ant-abcdefghijklmnopqrstuvwxyz0123"}}`})
 	if strings.Contains(msg, "sk-ant-") {
 		t.Fatalf("token-shaped run leaked: %q", msg)
 	}
-	// A plain 500 keeps the historical untyped envelope.
 	if _, code, _ := upstreamErrorStatus(&agent.UpstreamStatusError{Status: 500, Body: `{"error":{"message":"Internal Server Error"}}`}); code != "" {
 		t.Fatalf("generic 500 code = %q, want untyped", code)
 	}
 }
 
-// TestChatTemplateRender500TypedOnBothPaths drives a real gateway against a stub llama that
-// answers every request with its template-render 500, on the buffered AND the streamed
-// chat-completions paths: each must fail fast (one upstream attempt) with the typed code and
-// the Jinja reason. The stub is the test-only trigger for the buffered path — live, fak folds an
-// unknown role before llama's template sees it, so only the stream reached the template there.
 func TestChatTemplateRender500TypedOnBothPaths(t *testing.T) {
 	for _, stream := range []bool{false, true} {
 		name := "buffered"
@@ -113,12 +104,6 @@ func TestChatTemplateRender500TypedOnBothPaths(t *testing.T) {
 	}
 }
 
-// TestLiveLlamaBufferedTemplateRender500 is the opt-in LIVE witness for the buffered path
-// (#13784). It sends a non-streaming `role: "narrator"` turn straight through the agent planner
-// — bypassing the gateway's role normalization, which otherwise keeps the unknown role away from
-// llama's template on this path — and checks the surfaced error folds to the typed envelope.
-//
-//	FAK_LIVE_LLAMA_URL=http://strix:8091/v1 go test ./internal/gateway -run TestLiveLlamaBufferedTemplateRender500 -v
 func TestLiveLlamaBufferedTemplateRender500(t *testing.T) {
 	base := os.Getenv("FAK_LIVE_LLAMA_URL")
 	if base == "" {

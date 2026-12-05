@@ -13,8 +13,6 @@ const swapErrorKeepQueryEnv = "FAK_SWAP_ERROR_KEEP_QUERY"
 
 var swapErrorKeepQueryTotal atomic.Uint64
 
-// ErrorQueryTurn is the explicit boundary between a failed result and the
-// originating-task pin it must not replace.
 type ErrorQueryTurn struct {
 	Content     string `json:"content"`
 	Correction  string `json:"correction,omitempty"`
@@ -23,9 +21,6 @@ type ErrorQueryTurn struct {
 	Replacement bool   `json:"replacement"`
 }
 
-// SwapErrorKeepQuery replaces a failed error turn with an affordance-first
-// instruction while carrying the originating-task restore handle byte-for-byte.
-// The environment lever is intentionally default-off during observation.
 func SwapErrorKeepQuery(in ErrorQueryTurn) ErrorQueryTurn {
 	if !in.Failed || !swapErrorKeepQueryEnabled() {
 		return in

@@ -1,20 +1,10 @@
 package model
 
-// Host reference of the Inkling-2-Mini DSpark draft (the checkpoint's
-// mtp.safetensors), ported from vLLM e72fc9ae5 (Apache-2.0):
-// vllm/models/inkling2/nvidia/dspark.py (draft layers, Markov head),
-// vllm/models/inkling2/speculator.py (f_rnn and the sequential sampling loop)
-// and vllm/v1/worker/gpu/spec_decode/dflash/speculator.py (block layout).
-// Activations stay f32; the reference rounds intermediates to bf16, so a
-// near-tied draft token can differ, which only moves acceptance.
-
 import (
 	"fmt"
 	"math"
 )
 
-// Inkling2DSparkHParams are the draft's mtp_config scalars plus the target
-// vocabulary it shares. Block counts the anchor: Block-1 tokens are drafted.
 type Inkling2DSparkHParams struct {
 	Hidden, Layers, Heads, KVHeads, HeadDim, Intermediate int
 	Block, MarkovRank, SlidingWindow, VocabUnpadded       int
@@ -31,28 +21,21 @@ type Inkling2DSparkLayerWeights struct {
 	Gate, Up, Down                      Inkling2LoopMatrix
 }
 
-// Inkling2DSparkWeights are the draft tensors plus the target's normalized
-// token embedding and LM head, which the draft shares.
 type Inkling2DSparkWeights struct {
 	Layers          []Inkling2DSparkLayerWeights
 	Norm, MaskEmbed []float32
-	// FuseWeight is [Layers+1][Taps]: one softmaxed mix of the target features
-	// per layer, the last row for the Markov head.
-	FuseWeight    [][]float32
-	MarkovW1      Inkling2LoopEmbedding // [vocab][MarkovRank]
-	RnnProj       Inkling2LoopMatrix    // [3*rank][2*rank+2*Hidden]
-	RnnBias       []float32
-	HiddenOut     Inkling2LoopMatrix // [Hidden][rank]
-	HiddenOutBias []float32
-	MarkovNorm    []float32
-	TokEmbd       Inkling2LoopEmbedding
-	TokNorm       []float32
-	Output        Inkling2LoopMatrix
+	FuseWeight      [][]float32
+	MarkovW1        Inkling2LoopEmbedding // [vocab][MarkovRank]
+	RnnProj         Inkling2LoopMatrix    // [3*rank][2*rank+2*Hidden]
+	RnnBias         []float32
+	HiddenOut       Inkling2LoopMatrix // [Hidden][rank]
+	HiddenOutBias   []float32
+	MarkovNorm      []float32
+	TokEmbd         Inkling2LoopEmbedding
+	TokNorm         []float32
+	Output          Inkling2LoopMatrix
 }
 
-// Inkling2DSparkDraft holds per-layer context K/V built from the target
-// features of committed tokens, and the recurrent head's context of the last
-// committed token.
 type Inkling2DSparkDraft struct {
 	HP           Inkling2DSparkHParams
 	W            *Inkling2DSparkWeights
@@ -60,11 +43,7 @@ type Inkling2DSparkDraft struct {
 	keys, values [][][]float32 // [layer][context][KVHeads*HeadDim]
 	positions    []int
 	fRNN         [][]float32 // per committed token, so Rewind restores it
-	// Shortlist, when positive, restricts each drafted token to the Shortlist best
-	// base logits lm_head(h) before the Markov bias is added; negative drops the
-	// Markov head and drafts the base argmax. A device draft computes the base logits
-	// of every row in one batched head pass and the bias only on the shortlist.
-	Shortlist int
+	Shortlist    int
 }
 
 func NewInkling2DSparkDraft(hp Inkling2DSparkHParams, w *Inkling2DSparkWeights) (*Inkling2DSparkDraft, error) {
@@ -93,8 +72,6 @@ func NewInkling2DSparkDraft(hp Inkling2DSparkHParams, w *Inkling2DSparkWeights) 
 // Context is the number of committed tokens.
 func (d *Inkling2DSparkDraft) Context() int { return len(d.positions) }
 
-// Commit appends one committed token at pos from its target features, in the
-// order of the target's FeatureVisits.
 func (d *Inkling2DSparkDraft) Commit(pos int, features [][]float32) error {
 	hp := d.HP
 	if len(features) != hp.Taps {
@@ -126,8 +103,6 @@ func (d *Inkling2DSparkDraft) Rewind(pos int) {
 	d.positions, d.fRNN = d.positions[:n], d.fRNN[:n]
 }
 
-// Draft proposes Block-1 greedy tokens following anchor, the token at pos,
-// which comes right after the committed context.
 func (d *Inkling2DSparkDraft) Draft(anchor, pos int) ([]int, error) {
 	tokens, _, err := d.draft(anchor, pos)
 	return tokens, err
@@ -162,9 +137,6 @@ func (d *Inkling2DSparkDraft) draft(anchor, pos int) ([]int, [][]float32, error)
 			state[c] = gate*state[c] + (1-gate)*cand
 			latent[c] = float32(math.Tanh(float64(raw[2*r+c])))
 		}
-		// Base logits plus the Markov bias share the LM head:
-		// lm_head(h) + lm_head(hidden_out(latent)) = lm_head(h + hidden_out(latent)).
-		// The final softcap is monotonic, so greedy skips it.
 		y := inkling2MatVec(d.W.HiddenOut, latent)
 		for j := range y {
 			y[j] += h[j] + d.W.HiddenOutBias[j]
@@ -182,8 +154,6 @@ func (d *Inkling2DSparkDraft) draft(anchor, pos int) ([]int, [][]float32, error)
 	return out, hidden, nil
 }
 
-// backbone runs the dense layers over the block (anchor then masks) at
-// positions pos..pos+Block-1 and returns the final-norm hidden of each row.
 func (d *Inkling2DSparkDraft) backbone(anchor, pos int) [][]float32 {
 	hp := d.HP
 	res := make([][]float32, hp.Block)
@@ -222,8 +192,6 @@ func (d *Inkling2DSparkDraft) backbone(anchor, pos int) [][]float32 {
 	return out
 }
 
-// attention is bidirectional over the block and attends to the committed
-// context; local layers see only the SlidingWindow positions before pos.
 func (d *Inkling2DSparkDraft) attention(l int, x [][]float32, pos int) [][]float32 {
 	hp := d.HP
 	lw := &d.W.Layers[l]
@@ -326,8 +294,6 @@ func inkling2Argmax(v []float32) int {
 	return best
 }
 
-// shortlistArgmax is the draft token under d.Shortlist: the argmax of lm_head(y) over
-// the Shortlist largest lm_head(h), or the argmax of lm_head(h) when negative.
 func (d *Inkling2DSparkDraft) shortlistArgmax(h, y, logits []float32) int {
 	vocab := d.HP.VocabUnpadded
 	d.W.Output.MatVec(logits, h)

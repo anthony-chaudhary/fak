@@ -14,9 +14,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// panicPlanner reproduces the #2336 failure class synthetically: a native
-// served model whose forward pass panics on EVERY completion turn (the GLM-5.2
-// q3 "glm_moe_dsa attention step failed" shape), with no private weights needed.
 type panicPlanner struct{ msg string }
 
 func (p panicPlanner) Complete(context.Context, []agent.Message, []agent.ToolDef, ...agent.SampleOpt) (*agent.Completion, error) {
@@ -24,7 +21,6 @@ func (p panicPlanner) Complete(context.Context, []agent.Message, []agent.ToolDef
 }
 func (panicPlanner) Model() string { return "glm-5.2-q3-native" }
 
-// oaiErrEnvelope is the OpenAI-style error envelope both wires share.
 type oaiErrEnvelope struct {
 	Error struct {
 		Message string `json:"message"`
@@ -48,11 +44,6 @@ func postServedTurn(t *testing.T, url string, body map[string]any) (*http.Respon
 	return resp, respRaw
 }
 
-// TestServedPanicCompletionReturnsStructuredError pins the #2336 request half:
-// a served planner/model panic on the OpenAI-compatible completion routes must
-// come back as a structured 5xx OpenAI-style error envelope — a parseable
-// server_error a client/watchdog can classify — never a reset connection or a
-// bare text body.
 func TestServedPanicCompletionReturnsStructuredError(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = panicPlanner{msg: "glm_moe_dsa attention step failed"}
@@ -93,11 +84,6 @@ func TestServedPanicCompletionReturnsStructuredError(t *testing.T) {
 	}
 }
 
-// TestHealthzQualifiedAfterServedPanic pins the #2336 health half: /healthz must
-// stop reporting an unqualified ok:true once a served completion turn has
-// recently panicked (the operator trap: watchdogs keep routing to a broken
-// native serve), and must return to the plain healthy report once the failure
-// ages out of the window — the healthy path stays green.
 func TestHealthzQualifiedAfterServedPanic(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = panicPlanner{msg: "glm_moe_dsa attention step failed"}
@@ -137,9 +123,6 @@ func TestHealthzQualifiedAfterServedPanic(t *testing.T) {
 		t.Fatalf("recent_served_failure.error = %v, want the recovered panic value", fail["error"])
 	}
 
-	// Age the marker past the window: the qualification is time-bounded honesty,
-	// not a permanent condemnation — an aged-out failure restores the plain
-	// healthy report.
 	srv.servedFailure.mu.Lock()
 	srv.servedFailure.at = time.Now().Add(-servedFailureWindow - time.Second)
 	srv.servedFailure.mu.Unlock()
@@ -154,9 +137,6 @@ func TestHealthzQualifiedAfterServedPanic(t *testing.T) {
 	}
 }
 
-// TestServedTurnPathScopesHealthMarker pins the marker's scope: only served
-// model-turn routes qualify /healthz. A control-plane handler panic still gets
-// the contained 500, but must not condemn serving health.
 func TestServedTurnPathScopesHealthMarker(t *testing.T) {
 	s := &Server{metrics: newGatewayMetrics(time.Now()), logf: func(string, ...any) {}}
 	h := s.withMetrics(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {

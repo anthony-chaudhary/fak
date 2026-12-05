@@ -36,9 +36,6 @@ func TestNativeStructuredOutputErrorClassification(t *testing.T) {
 
 // fak-test:runtime fast est=1ms lane=default
 func TestNativeStructuredOutputErrorsRegression(t *testing.T) {
-	// The structured-output arms must not disturb the pre-existing upstream
-	// error mappings: these rows pin status+code for errors that predate
-	// native structured output.
 	for _, tc := range []struct {
 		name   string
 		err    error

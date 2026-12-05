@@ -12,8 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/modelroute"
 )
 
-// fakeLlamaUpstream serves llama-server-shaped /props and /slots and records the
-// ?model= each probe carried.
 type fakeLlamaUpstream struct {
 	srv    *httptest.Server
 	mu     sync.Mutex
@@ -76,11 +74,6 @@ func catalogContextWindows(t *testing.T, s *Server) catalogWindows {
 	return out
 }
 
-// TestUpstreamContextWindowAdvertisedPerModel: a proxy fronting several llama-server-class
-// models probes each upstream with its own ?model=, keys the per-slot window by public
-// model id, advertises it as context_window on both catalog shapes, and omits it where
-// the upstream reports none.
-//
 // fak-test:runtime fast est=100ms
 func TestUpstreamContextWindowAdvertisedPerModel(t *testing.T) {
 	boot := newFakeLlamaUpstream(t, `{"total_slots":4,"default_generation_settings":{"n_ctx":32768}}`, "")
@@ -130,15 +123,12 @@ func TestUpstreamContextWindowAdvertisedPerModel(t *testing.T) {
 		t.Errorf("routed probes = %v, want /props then /slots with model=wire-b", s)
 	}
 
-	// A miss backs off: the silent upstream is not re-polled on the next tick.
 	_ = srv.upstreamWindowTick(context.Background())
 	if n := len(silent.seen()); n != 2 {
 		t.Errorf("silent upstream polled %d times after two ticks, want 2 (one /props + one /slots)", n)
 	}
 }
 
-// TestUpstreamWindowCacheExpires: a window not refreshed within the max age reads unknown.
-//
 // fak-test:runtime fast est=1ms
 func TestUpstreamWindowCacheExpires(t *testing.T) {
 	now := time.Unix(1_000, 0)
@@ -158,9 +148,6 @@ func TestUpstreamWindowCacheExpires(t *testing.T) {
 	}
 }
 
-// TestUpstreamWindowNotArmedWithoutOptIn: a proxy without the llama-server discovery
-// opt-in registers no probe loop, so generic upstreams never see a /props request.
-//
 // fak-test:runtime fast est=20ms
 func TestUpstreamWindowNotArmedWithoutOptIn(t *testing.T) {
 	up := newFakeLlamaUpstream(t, `{"default_generation_settings":{"n_ctx":4096}}`, "")

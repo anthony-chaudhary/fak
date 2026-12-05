@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// This reference preserves the pre-tile scalar F32 reduction, not a new
-// numerical oracle. Existing pinned-reference witnesses remain independent.
 func TestV41IndexerKeyTileExactScalarOrder(t *testing.T) {
 	for _, heads := range []int{1, 3, 8} {
 		for _, dim := range []int{1, 7, 128} {

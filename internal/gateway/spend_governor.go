@@ -1,43 +1,10 @@
 package gateway
 
-// spend_governor.go — the control-plane SPEND CAP (#3273, workstream C, epic #3256).
-//
-// The lesson FinOps practitioners drew from the runaway-agent-cost incidents of 2026 is
-// that budget enforcement must live OUTSIDE the agent's own code — a hard kill/pause at
-// the control plane, not a limit the model is asked to respect. That is precisely this
-// seam. The gateway already accumulates every served turn's provider usage (prompt /
-// completion / cache read / cache write tokens); the SpendGovernor folds that usage into
-// per-SCOPE running totals (tenant / team / agent / session), and when a scope crosses
-// its versioned budget it produces a CLOSED action — pause (the session drains, an
-// operator may resume) or kill (terminal) — surfaced as a structured refusal reason, a
-// breach counter, and a webhook event. The gateway enforces it at the served boundary
-// (session_admit.go): a breached scope's NEXT turn is refused by the kernel, never by
-// asking the model.
-//
-// DISTINCT FROM the context budget (BUDGET-TRIGGERED-SESSION-RESET): that budget triggers
-// a human-like COMPACT/RESET so a long session keeps going; this one is a hard STOP on
-// cumulative spend. A context drain wants to continue cheaper; a spend breach wants to
-// halt.
-//
-// TENANCY COMPOSITION (#C5). One served turn charges EVERY scope level its ScopeKey names,
-// so a tenant cap bounds the SUM of its sessions: a tenant may breach while no single
-// session has, and every session under that tenant is then refused. Evaluate names the
-// narrowest breached scope (the most actionable), so a session that blew its own cap is
-// reported at the session scope even if its tenant is also over.
-//
-// INERT BY DEFAULT. A Server with no governor attached (SetSpendGovernor) leaves the
-// request path byte-for-byte historical — the same inject-after-New posture as
-// SetTokenRateGate / SetAdmissionController.
-
 import (
 	"fmt"
 	"sync"
 )
 
-// SpendReasonExceeded is the closed refusal reason a breached spend budget surfaces. It
-// is deliberately NOT one of the context/token drain reasons (session_admit.go
-// isBudgetResetReason), so a spend breach hard-stops the session instead of triggering
-// the human-like reset that continues past a context drain.
 const SpendReasonExceeded = "BUDGET_SPEND_EXCEEDED"
 
 // SpendAction is the closed set of actions a breached budget takes.
@@ -60,17 +27,11 @@ const (
 	SpendScopeSession SpendScope = "session"
 )
 
-// spendScopesNarrowToWide is the evaluation order: the narrowest breached scope is the
-// most actionable, so Evaluate names it first. spendScopesWideToNarrow is only used for a
-// stable metrics/debug render.
 var (
 	spendScopesNarrowToWide = []SpendScope{SpendScopeSession, SpendScopeAgent, SpendScopeTeam, SpendScopeTenant}
 	spendScopesWideToNarrow = []SpendScope{SpendScopeTenant, SpendScopeTeam, SpendScopeAgent, SpendScopeSession}
 )
 
-// ScopeKey places one served turn in the scope hierarchy. An empty field means "this turn
-// is not attributed to that scope" and no budget is charged or evaluated there — so a
-// session-only deployment leaves Tenant/Team/Agent blank and only the session cap applies.
 type ScopeKey struct {
 	Tenant  string
 	Team    string
@@ -93,10 +54,6 @@ func (k ScopeKey) idFor(scope SpendScope) string {
 	return ""
 }
 
-// SpendCost is one served turn's spend increment, taken from the counters the gateway has
-// already accumulated. The token axes sum into the token budget; USDMicros (dollar cost in
-// micro-USD, 1e-6 USD) feeds the dollar budget. All are non-negative; a negative field is
-// treated as zero.
 type SpendCost struct {
 	InputTokens      int64
 	OutputTokens     int64
@@ -105,8 +62,6 @@ type SpendCost struct {
 	USDMicros        int64
 }
 
-// Tokens is the total token spend of one increment: every token axis summed. Negative
-// fields (never expected) contribute zero, so an accumulator can only grow.
 func (c SpendCost) Tokens() int64 {
 	var t int64
 	for _, v := range [...]int64{c.InputTokens, c.OutputTokens, c.CacheReadTokens, c.CacheWriteTokens} {
@@ -137,17 +92,12 @@ func nonNeg(v int64) int64 {
 	return v
 }
 
-// SpendBudget is one scope's cap plus the action to take when it is crossed. A zero cap on
-// an axis means that axis is unlimited; a budget with both caps zero never breaches.
 type SpendBudget struct {
 	// TokenCap is the cumulative token ceiling (all token axes summed). 0 = unlimited.
 	TokenCap int64
 	// USDMicros is the cumulative dollar ceiling in micro-USD. 0 = unlimited.
 	USDMicros int64
-	// Action is the closed action taken on breach. Empty defaults to SpendActionPause
-	// (the reversible action — an operator can always escalate a pause to a kill, but a
-	// kill cannot be undone, so pause is the safe default).
-	Action SpendAction
+	Action    SpendAction
 }
 
 // exceeded reports whether accumulated spend has met or crossed this budget on any axis.
@@ -168,8 +118,6 @@ func (b SpendBudget) action() SpendAction {
 	return b.Action
 }
 
-// SpendBreach is the closed refusal a crossed budget produces: which scope crossed, the
-// action to take, the reason token, and the arithmetic (spent vs cap) that fired it.
 type SpendBreach struct {
 	Scope       SpendScope  `json:"scope"`
 	ID          string      `json:"id"`
@@ -207,8 +155,6 @@ type scopeBudgets struct {
 	byID map[string]SpendBudget
 }
 
-// SpendGovernor is the control-plane spend cap. Build with NewSpendGovernor; the zero
-// value is not usable. Safe for concurrent use.
 type SpendGovernor struct {
 	mu       sync.Mutex
 	budgets  map[SpendScope]*scopeBudgets
@@ -226,8 +172,6 @@ func NewSpendGovernor() *SpendGovernor {
 	}
 }
 
-// SetDefaultBudget sets the budget applied to EVERY id in a scope that has no explicit
-// override — e.g. "every session gets a 100k-token cap". A zero-cap budget is a no-op cap.
 func (g *SpendGovernor) SetDefaultBudget(scope SpendScope, b SpendBudget) {
 	if g == nil {
 		return
@@ -243,8 +187,6 @@ func (g *SpendGovernor) SetDefaultBudget(scope SpendScope, b SpendBudget) {
 	sb.def = &bb
 }
 
-// SetBudget sets an explicit per-id budget for one scope instance (e.g. a specific
-// tenant), overriding that scope's default for that id.
 func (g *SpendGovernor) SetBudget(scope SpendScope, id string, b SpendBudget) {
 	if g == nil || id == "" {
 		return
@@ -259,8 +201,6 @@ func (g *SpendGovernor) SetBudget(scope SpendScope, id string, b SpendBudget) {
 	sb.byID[id] = b
 }
 
-// OnBreach registers the observer fired once each time a scope FIRST crosses its budget
-// (the webhook seam). Replacing it is allowed; nil detaches it.
 func (g *SpendGovernor) OnBreach(fn func(SpendBreach)) {
 	if g == nil {
 		return
@@ -270,8 +210,6 @@ func (g *SpendGovernor) OnBreach(fn func(SpendBreach)) {
 	g.mu.Unlock()
 }
 
-// budgetForLocked resolves the effective budget for a scope instance: the per-id override
-// if present, else the scope default. ok=false ⇒ no budget configured for that instance.
 func (g *SpendGovernor) budgetForLocked(scope SpendScope, id string) (SpendBudget, bool) {
 	sb := g.budgets[scope]
 	if sb == nil {
@@ -286,10 +224,6 @@ func (g *SpendGovernor) budgetForLocked(scope SpendScope, id string) (SpendBudge
 	return SpendBudget{}, false
 }
 
-// Charge folds one served turn's spend into every scope level the key names. When a
-// scope's accumulator FIRST crosses its budget on this charge, it records a breach (the
-// counter) and fires the OnBreach observer once — so a webhook/counter fires per crossing,
-// not per subsequent refused turn. A nil governor or an empty cost is a no-op.
 func (g *SpendGovernor) Charge(key ScopeKey, cost SpendCost) {
 	if g == nil || cost.empty() {
 		return
@@ -325,10 +259,6 @@ func (g *SpendGovernor) Charge(key ScopeKey, cost SpendCost) {
 	}
 }
 
-// Evaluate reports whether any scope the key names is currently over its budget, returning
-// the breach for the NARROWEST such scope (the most actionable). It is a pure read — it
-// neither charges nor re-fires the observer — so the served boundary can call it every turn
-// to keep refusing a breached scope idempotently. nil ⇒ admit.
 func (g *SpendGovernor) Evaluate(key ScopeKey) *SpendBreach {
 	if g == nil {
 		return nil
@@ -366,8 +296,6 @@ func spendBreachFor(scope SpendScope, id string, b SpendBudget, spent SpendCost)
 	}
 }
 
-// SpendBreachCount is one row of the breach tally: how many times a scope crossed a budget
-// with a given action, for the /metrics counter.
 type SpendBreachCount struct {
 	Scope  SpendScope
 	Action SpendAction

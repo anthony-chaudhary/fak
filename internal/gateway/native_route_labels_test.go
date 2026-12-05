@@ -8,10 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/vdso"
 )
 
-// TestNativeLoopRouteParityLabelMatchedManifest is the cross-path witness for #5706.
-// The rule can only fire when BOTH call-shape and caller labels reach Subject.Labels:
-// routedTool is write-shaped and the authenticated caller is tenant acme. Before #5706,
-// the proxy selected guard-a while the owned loop silently fell through to default.
 func TestNativeLoopRouteParityLabelMatchedManifest(t *testing.T) {
 	vdso.Default.BumpWorld()
 	manifest := &modelroute.Manifest{

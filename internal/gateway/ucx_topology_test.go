@@ -7,15 +7,7 @@ import (
 )
 
 func TestUCXTopologyDefaultsWitness(t *testing.T) {
-	// First witness requirements (#9918):
-	// Table-driven preflight covering:
-	// 1. IB devices present/usable.
-	// 2. Container sysfs-only environment.
-	// 3. Explicit operator override precedence.
-	// 4. TCP fallback when no IB devices present.
-	// 5. Emits scrubbed plan WITHOUT mutating os.Environ().
 
-	// Capture initial environment snapshot
 	initialEnv := os.Environ()
 
 	tests := []struct {
@@ -94,7 +86,6 @@ func TestUCXTopologyDefaultsWitness(t *testing.T) {
 				t.Fatal("expected non-empty scrubbed settings")
 			}
 
-			// 5. Verify os.Environ() was NOT mutated
 			currentEnv := os.Environ()
 			if !reflect.DeepEqual(initialEnv, currentEnv) {
 				t.Fatal("os.Environ() was mutated during topology resolution")

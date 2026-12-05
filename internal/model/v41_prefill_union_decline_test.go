@@ -6,10 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41PrefillUnionDeclineWitness keeps the union arm declining (V41RoutedExpertGroupAvailable is
-// false for every dtype) while exposing the down panel row and swiglu chunk consumers. Each
-// consumer call is counted so the test can prove the fallback reaches the same consumers as the
-// historical prefill route.
 type v41PrefillUnionDeclineWitness struct {
 	*v41UnionGroupWitness
 	panelRows   int
@@ -21,8 +17,6 @@ func (b *v41PrefillUnionDeclineWitness) V41RoutedDownPanelRowDeferred(panel comp
 	return b.v41UnionGroupWitness.V41RoutedDownPanelRowDeferred(panel, row)
 }
 
-// The cold-cohort admission requires the synchronous BF16 publication interface before it
-// consults the union capability, so the witness exposes it (rounding inputs as the device would).
 func (b *v41PrefillUnionDeclineWitness) SupportsV41BF16Publish(n int) bool { return n > 0 }
 
 func (b *v41PrefillUnionDeclineWitness) V41BF16Publish(input compute.Tensor, site uint32) (compute.Tensor, error) {
@@ -33,9 +27,6 @@ func (b *v41PrefillUnionDeclineWitness) V41BF16Publish(input compute.Tensor, sit
 	return b.Backend.Upload(compute.NewF32(compute.Default(), []int{len(values)}, values), compute.F32), nil
 }
 
-// The pinned slate's Q2_K gate/up take the historical Q2_K token tile and its Q3_K down takes
-// the Q3_K down tile; both need the token-panel kernels. The CPU reference below computes each
-// panel row by row, so the env-off and fallback routes reach the same tile and panel consumers.
 func (b *v41PrefillUnionDeclineWitness) SupportsV41Q2KTokenPanel(w compute.Tensor, rows int) bool {
 	return w.Dtype == compute.Q2_K && (rows == 2 || rows == 4 || rows == 8)
 }
@@ -52,7 +43,6 @@ func (b *v41PrefillUnionDeclineWitness) V41Q3KTokenPanel(w, x compute.Tensor, ro
 	return v41DeclineTokenPanel(b.Backend, w, x, rows), nil
 }
 
-// v41DeclineTokenPanel is the CPU token-panel contract: row r of the [rows,in] input times w.
 func v41DeclineTokenPanel(be compute.Backend, w, x compute.Tensor, rows int) compute.Tensor {
 	in, out := w.Shape[1], w.Shape[0]
 	values := be.Read(x)
@@ -72,7 +62,6 @@ func (b *v41PrefillUnionDeclineWitness) V41RoutedSwiGLUPanelChunkDeferred(gate, 
 	return b.v41UnionGroupWitness.V41RoutedSwiGLUPanelChunkDeferred(gate, up, first, limit, weights)
 }
 
-// v41UnionDeclineTotal sums every union decline reason recorded between two snapshots.
 func v41UnionDeclineTotal(before, after map[string]int64) int64 {
 	var total int64
 	for key := range after {
@@ -83,11 +72,6 @@ func v41UnionDeclineTotal(before, after map[string]int64) int64 {
 	return total
 }
 
-// Env on with the union arm declining must take the historical prefill route: bit-identical to
-// the env-off cold prefill caller, the same panel consumers engaged, no union projection run,
-// and at least one union decline recorded (proving the union arm was attempted, not skipped).
-// The baseline and the candidate both drive the production cold-prefill caller
-// (v41ContractRoutedGrouped), which supplies the same handoffs the env-off route receives.
 // fak-test:runtime fast est=2s lane=default
 func TestV41PrefillUnionDeclineFallsBackToHistoricalRoute(t *testing.T) {
 	const tokens = 32

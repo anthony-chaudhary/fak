@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// BenchmarkDecodeGEMV A/Bs the decode GEMV at real Qwen2.5-1.5B projection shapes: the new NEON
-// deferred-reduction path (qMatRowsInto -> qMatRowsRangeFast -> qmatrows4NEON) vs the old per-row
-// qdot8GEMV (qdot8asm, per-block VADDV reduction). Both are row-parallel across the same workers,
-// so the ratio isolates the kernel change. Reports MAC/ns.
 func benchDecodeGEMV(b *testing.B, out, in int, neon bool) {
 	w := mkVec(out*in, uint64(out*in*131+7))
 	qt := quantizeQ8(w, out, in)

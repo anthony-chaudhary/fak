@@ -36,7 +36,6 @@ func TestV41TopKNormalizationAllocations(t *testing.T) {
 				if wantErr != nil || gotErr != nil || !reflect.DeepEqual(got, want) {
 					t.Fatalf("got %v / %v want %v / %v", got, gotErr, want, wantErr)
 				}
-				// Output writes and append growth must not change retained publication.
 				before, _, _ := st.attn.TopK()
 				got[0] = 99
 				got = append(got, 98)
@@ -100,9 +99,6 @@ func BenchmarkV41TopKNormalization(b *testing.B) {
 	}
 }
 
-// Captured pre-change 7b08d6 reader/source implementation, including normalized
-// row allocations and validation order. This is a CPU seam oracle, not a model
-// throughput or native hardware witness.
 func (m *Model) v41AttentionIndexListNormalizeBaseline(plan V41AttentionPlan, st *v41ForwardState, localIdx []int32, headDim, groups, seq int) ([]int32, error) {
 	if plan.Ratio == 0 || plan.TopKWidth <= 0 || seq <= 0 {
 		return nil, nil
@@ -112,9 +108,6 @@ func (m *Model) v41AttentionIndexListNormalizeBaseline(plan V41AttentionPlan, st
 		return nil, nil
 	}
 
-	// one validates a resolved selection row against the compressed stream and
-	// normalizes it to the published stride, padding a short top-k with -1 (the
-	// reference's empty-slot marker) when fewer groups are visible than top-k.
 	one := func(row []int32) ([]int32, error) {
 		if len(row) > plan.TopKWidth {
 			return nil, v41StageErr(v41StageIndexer, plan.Layer,
@@ -142,8 +135,6 @@ func (m *Model) v41AttentionIndexListNormalizeBaseline(plan V41AttentionPlan, st
 		if err != nil {
 			return nil, err
 		}
-		// Cold prefill resolves each source query separately. The normalized
-		// row already owns its storage; a single position needs no second copy.
 		if seq == 1 {
 			return row, nil
 		}
@@ -154,7 +145,6 @@ func (m *Model) v41AttentionIndexListNormalizeBaseline(plan V41AttentionPlan, st
 		return flat, nil
 	}
 
-	// Reader: reuse the source's published, per-position selection.
 	if st == nil {
 		return nil, v41StageErr(v41StageIndexer, plan.Layer,
 			fmt.Errorf("%w: layer %d reads index source %d but no session state carries the publication", ErrV41ForwardStage, plan.Layer, plan.IndexSourceLayer))

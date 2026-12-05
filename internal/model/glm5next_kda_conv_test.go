@@ -17,17 +17,14 @@ func TestGLM5NextKDAConvPrefillMatchesDecode(t *testing.T) {
 		filter.Weight[i] = rng.Float32()*2.0 - 1.0
 	}
 
-	// Generate input sequence
 	seq := make([]float32, T*dim)
 	for i := range seq {
 		seq[i] = rng.Float32()*2.0 - 1.0
 	}
 
-	// 1. Run via Prefill
 	bufPrefill := make([]float32, (kSize-1)*dim)
 	prefillOut := filter.Prefill(seq, T, bufPrefill)
 
-	// 2. Run via Stepwise decode token-by-token
 	bufDecode := make([]float32, (kSize-1)*dim)
 	decodeOut := make([]float32, T*dim)
 	for step := 0; step < T; step++ {
@@ -36,7 +33,6 @@ func TestGLM5NextKDAConvPrefillMatchesDecode(t *testing.T) {
 		copy(decodeOut[step*dim:(step+1)*dim], tokenOut)
 	}
 
-	// Verify prefill matches decode bit-for-bit
 	for i := range prefillOut {
 		if math.Float32bits(prefillOut[i]) != math.Float32bits(decodeOut[i]) {
 			t.Fatalf("mismatch at output index %d: prefill=%g (%08x) decode=%g (%08x)",
@@ -44,7 +40,6 @@ func TestGLM5NextKDAConvPrefillMatchesDecode(t *testing.T) {
 		}
 	}
 
-	// Verify history buffers match bit-for-bit
 	for i := range bufPrefill {
 		if math.Float32bits(bufPrefill[i]) != math.Float32bits(bufDecode[i]) {
 			t.Fatalf("buffer mismatch at index %d: prefill=%g decode=%g", i, bufPrefill[i], bufDecode[i])
@@ -68,7 +63,6 @@ func TestGLM5NextKDAConvCausality(t *testing.T) {
 		seq1[i] = 1.0
 		seq2[i] = 1.0
 	}
-	// At t=3 and t=4, seq2 differs
 	for i := 3 * dim; i < T*dim; i++ {
 		seq1[i] = 1.0
 		seq2[i] = 99.0
@@ -79,7 +73,6 @@ func TestGLM5NextKDAConvCausality(t *testing.T) {
 	out1 := filter.Prefill(seq1, T, buf1)
 	out2 := filter.Prefill(seq2, T, buf2)
 
-	// Outputs for steps 0, 1, 2 must be bit-identical despite future tokens differing
 	for i := 0; i < 3*dim; i++ {
 		if math.Float32bits(out1[i]) != math.Float32bits(out2[i]) {
 			t.Fatalf("causality violation at index %d (t < 3): out1=%g out2=%g", i, out1[i], out2[i])

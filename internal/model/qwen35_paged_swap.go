@@ -291,8 +291,6 @@ func newQwenHybridSwapCache(cfg Config) *KVCache {
 	if !cfg.IsQwen35Hybrid() {
 		return NewKVCache(cfg)
 	}
-	// Keep the original strict geometry; only recurrent payload allocation is lazy.
-	// The public decoder returns this validation error before allocating a cache.
 	if _, err := ComputeQwen35StateLayout(cfg, "f32"); err != nil {
 		panic(err)
 	}
@@ -302,11 +300,6 @@ func newQwenHybridSwapCache(cfg Config) *KVCache {
 }
 
 func qwenFullAttentionLayers(cfg Config) []int {
-	// Route the full/linear classification through the per-layer hybrid cache-type
-	// registry (#942) instead of re-deriving it from cfg.isLinearAttnLayer here. For a
-	// qwen35 hybrid the layer_types taxonomy is exactly linear_attention/full_attention,
-	// so layout.SliceableLayers() returns the identical, ordered set of token-indexed
-	// layers - keeping the swap blob byte-for-byte what the bespoke loop produced.
 	return cfg.cacheLayout().SliceableLayers()
 }
 func qwenSwapCeilDiv(n, d int) int {

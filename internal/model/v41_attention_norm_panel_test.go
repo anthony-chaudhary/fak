@@ -11,9 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The recorder keeps the existing independent mHC transcription and cpu-ref
-// row reductions, but gives all transient tensors the selected owner's identity.
-// Its dispatch counts are software evidence, not hardware throughput.
 type v41NormPanelRecorder struct {
 	*v41MHCTestBackend
 	weight                    func() compute.Tensor
@@ -161,8 +158,6 @@ func (b *v41NormPanelRecorder) V41MHCPost(x, s, k compute.Tensor, r, h int) (com
 	return b.result(b.v41MHCTestBackend.V41MHCPost(b.operand(x), b.operand(s), b.operand(k), r, h))
 }
 
-// Refs #12640. Bounded cold panels preserve scalar values and logical row-first
-// numerical faults. Physical dispatch/transport timing is intentionally batched.
 // fak-test:runtime medium est=5s lane=default
 func TestV41AttentionNormColdPanel(t *testing.T) {
 	if ref := compute.Default(); ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {

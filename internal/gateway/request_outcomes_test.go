@@ -17,13 +17,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model"
 )
 
-// These HTTP witnesses use only parent-existing APIs and wire JSON. The separate
-// internal test file uses candidate-only symbols and is NOT a parent RED witness.
-// Each fixture owns its model/server. No New/newTestServer, ABI installation,
-// Setenv, singleton reset, or global-counter assertion is safe here in parallel.
-// Session admission/cache observers do use synchronized process singletons. An
-// earlier serial test may already have selected a test-owned session ledger;
-// neither its directory nor its contents are assumptions of these tests.
 func requestOutcomeTestServer(t *testing.T, planner agent.Planner) *Server {
 	t.Helper()
 	requestOutcomeTestEnvironment(t)
@@ -49,7 +42,6 @@ func requestOutcomeNativePlanner(t *testing.T) *agent.InKernelPlanner {
 	m := model.NewSynthetic(kvmmuSynthCfg())
 	m.Quantize()
 	p := agent.NewInKernelPlanner(m, newByteLevelTokenizer(t), "outcome-synth", false, nil, false)
-	// No artifact identity is installed; additionally opt out explicitly.
 	p.SetWarmDiskConfig(agent.WarmDiskConfig{Disabled: true})
 	return p
 }
@@ -98,8 +90,6 @@ func requestOutcomePost(t *testing.T, client *http.Client, base, trace, parent, 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+credential)
 	req.Header.Set("X-Trace-Id", trace)
-	// An attribution header must neither override a keyset principal nor turn
-	// the shared-key domain into an arbitrary caller-selected owner.
 	req.Header.Set("X-Fak-Principal", "spoofed-outcome-owner")
 	if parent != "" {
 		req.Header.Set("traceparent", parent)
@@ -139,7 +129,6 @@ func TestRequestOutcomeNativeAttemptHTTP(t *testing.T) {
 		causal["mapping_status"] != "unknown" || causal["span_id"] != strings.Split(first.Get("traceparent"), "-")[2] {
 		t.Fatalf("causal evidence: %+v", causal)
 	}
-	// Reusing BOTH caller identities must still mint a distinct server span.
 	second := requestOutcomePost(t, client, ts.URL, trace, first.Get("traceparent"), "outcome-test-key")
 	if second.Get("traceparent") == first.Get("traceparent") {
 		t.Fatal("server attempt identity reused")
@@ -163,7 +152,6 @@ func TestRequestOutcomeNativeAttemptHTTP(t *testing.T) {
 		t.Fatalf("uncovered route reused success: %d %+v", code, body)
 	}
 
-	// Legacy reads still show live requests only, never retired completions.
 	resp, err = client.Get(ts.URL + "/v1/fak/observation/requests")
 	if err != nil {
 		t.Fatal(err)
@@ -243,7 +231,6 @@ func TestRequestOutcomeAuthAndQueryHTTP(t *testing.T) {
 // fak-test:runtime fast est=500ms lane=default
 func TestRequestOutcomePrincipalAndCustomPlannerHTTP(t *testing.T) {
 	t.Parallel()
-	// A fabricated NativeDecode on a custom planner must never prove success.
 	s := requestOutcomeTestServer(t, stubPlanner{comp: &agent.Completion{
 		FinishReason: "stop", NativeDecode: &agent.NativeDecodeSummary{},
 		Message: agent.Message{Role: agent.RoleAssistant, Content: "untrusted text"},
@@ -270,8 +257,6 @@ func TestRequestOutcomePrincipalAndCustomPlannerHTTP(t *testing.T) {
 			t.Fatalf("cross-principal read via %s: %d %+v", key, code, body)
 		}
 	}
-	// Empty principal is one explicit shared-key domain; a read bearer is not
-	// an administrator over keyset principals.
 	shared := requestOutcomePost(t, client, ts.URL, "shared-"+randomHex(16), "", "outcome-test-key")
 	code, body := requestOutcomeGet(t, client, ts.URL, shared.Get("X-Trace-Id"), shared.Get("traceparent"), "reader")
 	if code != 200 || body.Record == nil {
@@ -297,7 +282,6 @@ func TestRequestOutcomeReusedTraceInflightAndProxyCancelHTTP(t *testing.T) {
 	handler := s.Handler()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Outcome-Test-Proxy") == "1" {
-			// Existing request-local roster binding: the default remains native.
 			r = r.WithContext(context.WithValue(r.Context(), chatRouteContextKey{}, &chatRouteBinding{Planner: proxy}))
 			defer close(servedDone)
 		}

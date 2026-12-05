@@ -33,8 +33,6 @@ type KVTPTransferStrategyReceipt struct {
 	RefusalError string           `json:"refusal_error,omitempty"`
 }
 
-// ResolveKVTPTransferStrategy derives explicit shard mapping across changing TP configurations.
-// Incompatible configurations are refused fail-closed.
 func ResolveKVTPTransferStrategy(srcTP, dstTP, numKVHeads int) (KVTPTransferStrategyReceipt, error) {
 	receipt := KVTPTransferStrategyReceipt{
 		SrcTP:      srcTP,

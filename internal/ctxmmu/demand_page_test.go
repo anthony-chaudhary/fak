@@ -11,15 +11,9 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ctxmmu"
 )
 
-// TestDemandPage50TurnTrajectory verifies that across a 50-turn interactive trajectory:
-// 1. The prefix anchor bytes are 100% stable across all turn boundaries (prefix cache hit guarantee).
-// 2. Zero loss of pinned user constraints occurs.
-// 3. Zero loss of negative search findings occurs.
-// 4. Older tool outputs are paged out to digest-bound cards and can be faulted back in on demand.
 func TestDemandPage50TurnTrajectory(t *testing.T) {
 	vctx := ctxmmu.NewVirtualContext()
 
-	// Turn 0: Register immutable prefix anchors
 	sysPrompt := []byte("System instructions: You are an autonomous Go agent operating inside the fak repository kernel.")
 	vctx.AddSystemInstructions(sysPrompt)
 
@@ -47,37 +41,28 @@ func TestDemandPage50TurnTrajectory(t *testing.T) {
 
 	expectedNegativeCount := 0
 
-	// Execute 50 interactive turns
 	for turn := 1; turn <= 50; turn++ {
-		// User turn
 		vctx.AddUserTurn(turn, []byte(fmt.Sprintf("Turn %d: Please proceed with task execution step %d.", turn, turn)))
 
-		// Assistant reasoning
 		vctx.AddAssistantTurn(turn, []byte(fmt.Sprintf("Turn %d: Analyzing current workspace state and executing necessary inspection tools.", turn)))
 
-		// Tool outputs: generate small and large outputs
 		if turn%2 == 0 {
-			// Large verbose tool output (~3000 bytes)
 			var largeOutput bytes.Buffer
 			for line := 1; line <= 80; line++ {
 				fmt.Fprintf(&largeOutput, "Line %d: checked package internal/ctxmmu/subpkg_%d OK\n", line, line)
 			}
 			vctx.AddToolOutput(turn, "bash", largeOutput.Bytes())
 		} else {
-			// Normal tool output
 			vctx.AddToolOutput(turn, "read", []byte(fmt.Sprintf("File content for turn %d: status=ready, version=1.26", turn)))
 		}
 
-		// Inject negative search finding on designated turns
 		if nf, ok := negativeTurns[turn]; ok {
 			vctx.AddNegativeFinding(turn, nf.query, []byte(nf.finding))
 			expectedNegativeCount++
 		}
 
-		// Project context view under a standard token budget (e.g. 6000 tokens)
 		view := vctx.ProjectView(6000)
 
-		// 1. Prefix Anchor Invariance Assertion
 		if turn == 1 {
 			firstPrefixBytes = make([]byte, len(view.PrefixBytes))
 			copy(firstPrefixBytes, view.PrefixBytes)
@@ -90,7 +75,6 @@ func TestDemandPage50TurnTrajectory(t *testing.T) {
 			}
 		}
 
-		// Verify that RenderedBytes strictly starts with PrefixBytes
 		if !view.HasPrefixAnchor(view.PrefixBytes) {
 			t.Fatalf("Turn %d: RenderedBytes does not start with PrefixBytes", turn)
 		}
@@ -98,7 +82,6 @@ func TestDemandPage50TurnTrajectory(t *testing.T) {
 			t.Fatalf("Turn %d: RenderedBytes does not start with firstPrefixBytes", turn)
 		}
 
-		// 2. Pinned Constraints Zero-Loss Invariant Assertion
 		if view.PinnedConstraintCount() != 3 {
 			t.Fatalf("Turn %d: Expected 3 pinned constraints, got %d", turn, view.PinnedConstraintCount())
 		}
@@ -113,7 +96,6 @@ func TestDemandPage50TurnTrajectory(t *testing.T) {
 			t.Fatalf("Turn %d: Pinned constraint 3 missing from rendered context", turn)
 		}
 
-		// 3. Negative Findings Zero-Loss Invariant Assertion
 		if view.NegativeFindingCount() != expectedNegativeCount {
 			t.Fatalf("Turn %d: Expected %d negative findings, got %d", turn, expectedNegativeCount, view.NegativeFindingCount())
 		}
@@ -129,13 +111,11 @@ func TestDemandPage50TurnTrajectory(t *testing.T) {
 		}
 	}
 
-	// 4. Assert Demand-Paging and Fault-In Behavior after 50 turns
 	finalView := vctx.ProjectView(6000)
 	if finalView.PagedOutCount == 0 {
 		t.Fatalf("Expected older tool outputs to be paged out after 50 turns, got 0")
 	}
 
-	// Find a paged-out tool cell and fault it back in via PageIn
 	var foundPagedCell *ctxmmu.ContextCell
 	for i := range finalView.Cells {
 		if finalView.Cells[i].PagedOut && finalView.Cells[i].Kind == ctxmmu.CellKindToolOutput {
@@ -159,32 +139,27 @@ func TestDemandPage50TurnTrajectory(t *testing.T) {
 	}
 }
 
-// TestDemandPageTokenBudgets verifies context projection under various token constraints.
 func TestDemandPageTokenBudgets(t *testing.T) {
 	vctx := ctxmmu.NewVirtualContext()
 
 	vctx.AddSystemInstructions([]byte("System: You are an agent."))
 	vctx.AddUserConstraint([]byte("Constraint: Obey all tool limits."), true)
 
-	// Add 10 turns with large tool outputs
 	for turn := 1; turn <= 10; turn++ {
 		vctx.AddUserTurn(turn, []byte(fmt.Sprintf("User query turn %d", turn)))
 		vctx.AddAssistantTurn(turn, []byte(fmt.Sprintf("Assistant thought turn %d", turn)))
 
-		// 4000-byte tool output (~1000 tokens)
 		data := bytes.Repeat([]byte(fmt.Sprintf("payload-turn-%d-", turn)), 200)
 		vctx.AddToolOutput(turn, "bash", data)
 	}
 
 	vctx.AddNegativeFinding(5, "find /opt/bin", []byte("No such file or directory"))
 
-	// Test 1: Unconstrained / High Budget (e.g. 50,000 tokens)
 	viewUnconstrained := vctx.ProjectView(50000)
 	if viewUnconstrained.PagedOutCount > 0 {
 		t.Errorf("Expected 0 paged out cells under 50k budget, got %d", viewUnconstrained.PagedOutCount)
 	}
 
-	// Test 2: Moderate Budget (e.g. 5,000 tokens)
 	viewModerate := vctx.ProjectView(5000)
 	if viewModerate.TotalTokens > 5000 {
 		t.Errorf("Expected total tokens <= 5000, got %d", viewModerate.TotalTokens)
@@ -199,7 +174,6 @@ func TestDemandPageTokenBudgets(t *testing.T) {
 		t.Errorf("Expected 1 negative finding preserved, got %d", viewModerate.NegativeFindingCount())
 	}
 
-	// Test 3: Tight Budget (e.g. 1,500 tokens)
 	viewTight := vctx.ProjectView(1500)
 	if viewTight.TotalTokens > 1500 {
 		t.Errorf("Expected total tokens <= 1500, got %d", viewTight.TotalTokens)
@@ -214,7 +188,6 @@ func TestDemandPageTokenBudgets(t *testing.T) {
 		t.Errorf("Expected 1 negative finding preserved, got %d", viewTight.NegativeFindingCount())
 	}
 
-	// Prefix bytes must be identical between all budget projections
 	if !bytes.Equal(viewUnconstrained.PrefixBytes, viewModerate.PrefixBytes) {
 		t.Errorf("PrefixBytes diverged between unconstrained and moderate budgets")
 	}
@@ -223,7 +196,6 @@ func TestDemandPageTokenBudgets(t *testing.T) {
 	}
 }
 
-// TestDemandPageFaultIn verifies retrieval from the Content-Addressed Store and error handling.
 func TestDemandPageFaultIn(t *testing.T) {
 	vctx := ctxmmu.NewVirtualContext()
 
@@ -236,7 +208,6 @@ func TestDemandPageFaultIn(t *testing.T) {
 	sum := sha256.Sum256(payload)
 	hexDigest := fmt.Sprintf("%x", sum)
 
-	// Fetch without sha256 prefix
 	retrieved, err := vctx.PageIn(hexDigest)
 	if err != nil {
 		t.Fatalf("PageIn failed: %v", err)
@@ -245,7 +216,6 @@ func TestDemandPageFaultIn(t *testing.T) {
 		t.Fatalf("Retrieved payload does not match original")
 	}
 
-	// Fetch with sha256: prefix
 	retrievedWithPrefix, err := vctx.PageIn("sha256:" + hexDigest)
 	if err != nil {
 		t.Fatalf("PageIn with prefix failed: %v", err)
@@ -254,13 +224,11 @@ func TestDemandPageFaultIn(t *testing.T) {
 		t.Fatalf("Retrieved payload with prefix does not match original")
 	}
 
-	// Fetch non-existent digest
 	_, err = vctx.PageIn("0000000000000000000000000000000000000000000000000000000000000000")
 	if err == nil {
 		t.Fatalf("Expected error when paging in non-existent digest, got nil")
 	}
 
-	// Defensive copy verification: modifying retrieved slice does not corrupt store
 	retrieved[0] = 'X'
 	fresh, err := vctx.PageIn(hexDigest)
 	if err != nil {
@@ -271,7 +239,6 @@ func TestDemandPageFaultIn(t *testing.T) {
 	}
 }
 
-// TestDemandPageConcurrentAccess verifies thread-safety under concurrent access.
 func TestDemandPageConcurrentAccess(t *testing.T) {
 	vctx := ctxmmu.NewVirtualContext()
 	vctx.AddSystemInstructions([]byte("Concurrent System Prompt"))

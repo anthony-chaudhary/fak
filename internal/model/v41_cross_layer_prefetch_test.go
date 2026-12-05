@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// v41CrossLayerFixture streams layer 0's experts 0..2 from a mapped checkpoint whose
-// read-ahead advice is recorded in *hints, and opens a routed-layer session on it.
 func v41CrossLayerFixture(t *testing.T) (*Model, *Session, *ExpertCheckpointTier, int64, *[]string) {
 	t.Helper()
 	m := v41IncrementalExpertFixture(t, true, false)
@@ -50,10 +48,6 @@ func v41CrossLayerFixture(t *testing.T) (*Model, *Session, *ExpertCheckpointTier
 	return m, s, tier, tripleBytes, hints
 }
 
-// The knob reaches the bound V4.1 routed layer: on, the layer reconciles the pending
-// prediction for itself and predicts layer+1 from its own input; a token-routed next
-// layer is recorded without a prediction. Off (unset, or an on-demand session), the
-// ledger never moves. Every arm returns the same routed sum.
 // fak-test:runtime fast est=300ms lane=default
 func TestV41CrossLayerPrefetchKnobReachesRoutedLayer(t *testing.T) {
 	t.Setenv(v41LayerExpertBatchEnv, "1")
@@ -73,8 +67,6 @@ func TestV41CrossLayerPrefetchKnobReachesRoutedLayer(t *testing.T) {
 			case "on_demand_env":
 				s.ExpertPrefetch = ExpertPrefetchOnDemand
 			}
-			// Give the model a second layer whose router aliases layer 0's, so the
-			// prediction for layer 1 is checkable against the host route.
 			m.Cfg.NumLayers = 2
 			for _, leaf := range []string{"ffn.gate.weight", v41LeafSuffix[v41LeafGateBias]} {
 				if meta, ok := m.manifest[layerName(0, leaf)]; ok {
@@ -140,8 +132,6 @@ func TestV41CrossLayerPrefetchKnobReachesRoutedLayer(t *testing.T) {
 	}
 }
 
-// The predictor is the real router applied to the given input: same gate, same bias,
-// same full-geometry top-k.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41CrossLayerPredictorMatchesHostRoute(t *testing.T) {
 	m := v41IncrementalExpertFixture(t, true, false)
@@ -165,9 +155,6 @@ func TestV41CrossLayerPredictorMatchesHostRoute(t *testing.T) {
 	}
 }
 
-// Predicted hints follow the read-ahead rules: the longest pick-order prefix the ring
-// could pin, advice only (no read, no ring staging, no hold), resident projections
-// skipped, nothing for an on-demand session; the prediction is recorded either way.
 // fak-test:runtime fast est=300ms lane=default
 func TestV41CrossLayerPredictedHintsFollowReadAheadRules(t *testing.T) {
 	for _, mode := range []string{"fits", "prefix", "resident", "on_demand", "no_ring"} {

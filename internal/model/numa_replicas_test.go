@@ -15,15 +15,11 @@ func makeTestQ4KRaw(out, in int) []byte {
 	for r := 0; r < out; r++ {
 		for b := 0; b < nblk; b++ {
 			blk := raw[r*rowBytes+b*144 : r*rowBytes+(b+1)*144]
-			// d = 0.5 (f16: 0x3800)
 			binary.LittleEndian.PutUint16(blk[0:2], 0x3800)
-			// min = 0.0 (f16: 0x0000)
 			binary.LittleEndian.PutUint16(blk[2:4], 0x0000)
-			// scales: 12 bytes
 			for s := 0; s < 12; s++ {
 				blk[4+s] = byte(0x11 * ((s % 3) + 1))
 			}
-			// qs: 128 bytes (256 nibbles)
 			for q := 0; q < 128; q++ {
 				blk[16+q] = byte((r*7 + b*13 + q*17) & 0xFF)
 			}
@@ -51,7 +47,6 @@ func makeQwen38TestModel(t *testing.T) *Model {
 	m := NewSynthetic(cfg)
 	m.q4kw = make(map[string]*q4kTensor)
 
-	// Add resident Q4_K weights for linear attention projections, attention, and MLP
 	for l := 0; l < cfg.NumLayers; l++ {
 		p := layerPrefix(l)
 		if cfg.isLinearAttnLayer(l) {
@@ -94,7 +89,6 @@ func TestNUMAWeightReplication_ApplyAndFree(t *testing.T) {
 		t.Fatalf("expected 2 topology nodes, got %d", len(m.NUMATopology()))
 	}
 
-	// Verify all tensors received replicas
 	for name, qt := range m.q4kw {
 		if qt.replicas == nil {
 			t.Fatalf("tensor %s has nil replicas", name)
@@ -134,7 +128,6 @@ func TestNUMAWeightReplication_Batch1DecodeBitIdentity(t *testing.T) {
 	m := makeQwen38TestModel(t)
 	defer m.FreeNUMAReplicas()
 
-	// 1. Reference decode without NUMA replicas
 	sessRef := m.NewSession()
 	sessRef.Q4K = true
 
@@ -154,13 +147,11 @@ func TestNUMAWeightReplication_Batch1DecodeBitIdentity(t *testing.T) {
 		curToken = next
 	}
 
-	// 2. Enable NUMA replicas with 2 nodes
 	lbl := m.ApplyNUMAWeightReplicas("2")
 	if !m.NUMAReplicasEnabled() {
 		t.Fatalf("failed to apply NUMA replicas: %s", lbl)
 	}
 
-	// 3. NUMA-replicated decode with barrier-free per-node schedule
 	sessNUMA := m.NewSession()
 	sessNUMA.Q4K = true
 
@@ -178,7 +169,6 @@ func TestNUMAWeightReplication_Batch1DecodeBitIdentity(t *testing.T) {
 		curToken = next
 	}
 
-	// 4. Assert 100% BIT-IDENTICAL logits and tokens
 	for i := 0; i < decodeTokens; i++ {
 		if refTokens[i] != numaTokens[i] {
 			t.Fatalf("step %d token mismatch: got %d, want %d", i, numaTokens[i], refTokens[i])

@@ -8,10 +8,6 @@ import (
 	"time"
 )
 
-// TestServeStdioCanceledWhileBlocked pins the orphan-stdin false-negative: with
-// stdin held open and silent, the old loop only checked ctx.Done() at the top and
-// then blocked forever in readFrame. ServeStdio must observe cancellation and
-// return ctx.Err() promptly instead of leaking past its parent's death.
 func TestServeStdioCanceledWhileBlocked(t *testing.T) {
 	srv := &Server{disableMCPDefer: true}
 	pr, pw := io.Pipe()

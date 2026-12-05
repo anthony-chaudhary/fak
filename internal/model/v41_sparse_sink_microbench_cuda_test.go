@@ -15,9 +15,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41SparseSinkMicrobenchEnv opts into the per-layer sparse sink attention
-// microbench. CI never sets it; when set, it reports timings and fails only
-// if more than 0.1% of outputs differ in bits from the host.
 const v41SparseSinkMicrobenchEnv = "FAK_V41_SPARSE_ATTN_MICROBENCH"
 
 type v41SparseSinkBenchRow struct {
@@ -52,21 +49,6 @@ func v41BenchCompare(host, dev []float32) (mismatch int, maxRel float64) {
 	return mismatch, maxRel
 }
 
-// TestV41SparseSinkAttentionMicrobenchCUDA times one DS4.1 layer's sparse sink
-// attention on the host contraction against the exact CUDA kernel
-// (FAK_V41_DEVICE_SPARSE_ATTN=1) at 1024 and 2048 context tokens, and counts
-// output bit mismatches between them. Geometry is DS4.1 Flash's: 64 heads of
-// 512 dims, a 128-token window, CSA layers adding min(T/4, 512) compressed
-// rows and HCA layers T/128 (a dense T-row decode arm is a stress case).
-// The host arm is the pooled multi-worker contraction. Decode times one query
-// per call (device: Q upload, dispatch, readback; KV uploaded once outside the
-// timer, standing in for the session's resident mirror, which this bench does
-// not drive). Prefill times a T-position cold chunk: host runs the
-// per-position contraction over pre-resident inputs (each call rescans the
-// whole bank for finiteness); the device runs one batched call including the
-// query/bank/sink upload and the output readback, so the prefill ratio is
-// biased against the device. No warm-up rep; medians absorb one cold rep.
-// Opt-in: FAK_V41_SPARSE_ATTN_MICROBENCH=1; results go to the log as JSON.
 func TestV41SparseSinkAttentionMicrobenchCUDA(t *testing.T) {
 	if os.Getenv(v41SparseSinkMicrobenchEnv) != "1" {
 		t.Skip("set FAK_V41_SPARSE_ATTN_MICROBENCH=1 to run the sparse sink microbench")
@@ -109,7 +91,6 @@ func TestV41SparseSinkAttentionMicrobenchCUDA(t *testing.T) {
 			name string
 			n    int
 		}{{"csa", window + min(T/4, topk)}, {"hca", window + T/128}, {"dense", T}} {
-			// Decode: one query against n selected rows.
 			n := shape.n
 			q, kv, sink := fill(heads*dim), fill(n*dim), fill(heads)
 			idx := make([]int32, n)
@@ -151,8 +132,6 @@ func TestV41SparseSinkAttentionMicrobenchCUDA(t *testing.T) {
 				DeviceDetail: "q upload + dispatch + readback, kv resident"})
 			be.Free(st)
 
-			// Prefill: a T-position cold chunk. Position p sees the last
-			// min(p+1, window) tokens plus up to shape-many compressed rows.
 			if shape.name == "dense" {
 				continue
 			}

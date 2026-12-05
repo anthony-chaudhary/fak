@@ -9,16 +9,7 @@ import (
 
 const gitPushRemedy = "push with the safe compiled verb: fak sync push (a trusted-binary non-force push the kernel admits), or preview first with git push --dry-run"
 
-// The sanctioned-alternative sentence flows through ONE field (Detail["remedy"])
-// and ONE renderer (remedyNote) for BOTH refusing rungs (#2749). The arg-predicate
-// rung stamps its rule's fix as Meta["fix"]; the reversibility rung stamps its
-// preview dry-run hint as Meta["dry_run_hint"]; renderVerdict folds EITHER onto the
-// single remedy seam. Before the unification the arg rung rode Detail["fix"] while
-// the reversibility hint was buried inside the confirm recipe — two Meta keys, two
-// renderers, so a maintainer wiring a redirect for one rung never discovered the
-// other. This is the witness that both now surface through the same field+renderer.
 func TestRemedySeamUnifiesBothRungs(t *testing.T) {
-	// Arg-predicate deny: its rule's fix rides Meta["fix"].
 	argRule := renderVerdict(abi.Verdict{
 		Kind:   abi.VerdictDeny,
 		Reason: abi.ReasonPolicyBlock,
@@ -29,7 +20,6 @@ func TestRemedySeamUnifiesBothRungs(t *testing.T) {
 		t.Fatalf("arg-rule sanctioned alternative not on the unified remedy field: %+v", argRule.Detail)
 	}
 
-	// Reversibility escalation: its preview dry-run hint rides Meta["dry_run_hint"].
 	claim := `{"class":"outward-facing","preview":"outward-facing command: git push origin main","confirm_token":"fak-0011223344556677","dry_run_hint":"` + gitPushRemedy + `"}`
 	rev := renderVerdict(abi.Verdict{
 		Kind:    abi.VerdictRequireWitness,
@@ -41,8 +31,6 @@ func TestRemedySeamUnifiesBothRungs(t *testing.T) {
 		t.Fatalf("reversibility sanctioned alternative not on the unified remedy field: %+v", rev.Detail)
 	}
 
-	// The SAME renderer surfaces both — there is no rung-specific note for the
-	// "here is the sanctioned alternative" sentence anymore.
 	argAdj := ToolAdjudication{Tool: "Bash", Admitted: false, Verdict: argRule}
 	revAdj := ToolAdjudication{Tool: "PowerShell", Admitted: false, Verdict: rev}
 	if got := remedyNote(argAdj); got != "sanctioned alternative: use fak issue create" {
@@ -52,8 +40,6 @@ func TestRemedySeamUnifiesBothRungs(t *testing.T) {
 		t.Fatalf("remedyNote(reversibility) = %q", got)
 	}
 
-	// The reversibility recipe keeps ONLY the distinct preview+token recipe — the
-	// sanctioned-alternative sentence no longer lives inside it (it rides the seam).
 	recipe := reversibilityGateNote(revAdj)
 	if !strings.Contains(recipe, "fak-0011223344556677") {
 		t.Fatalf("recipe dropped its confirm token: %q", recipe)
@@ -63,11 +49,6 @@ func TestRemedySeamUnifiesBothRungs(t *testing.T) {
 	}
 }
 
-// reversibilityRefusal builds a ToolAdjudication shaped exactly as the wire
-// produces one for the reversibility rung: renderVerdict maps the adjudicator's
-// RequireWitness to Kind=REQUIRE_WITNESS with an empty Reason, Disposition
-// ESCALATE, the full preview envelope JSON in Detail["claim"], and the preview
-// dry-run hint lifted onto the unified Detail["remedy"] seam (#2749).
 func reversibilityRefusal() ToolAdjudication {
 	claim := `{"class":"outward-facing","preview":"outward-facing command: git push origin main","confirm_token":"fak-0011223344556677","dry_run_hint":"` + gitPushRemedy + `"}`
 	return ToolAdjudication{
@@ -82,11 +63,6 @@ func reversibilityRefusal() ToolAdjudication {
 	}
 }
 
-// The in-band note must carry the whole confirm recipe — preview, token, and
-// dry-run hint — because a content-channel-only client (Claude Code on the
-// Anthropic wire) has no other way to learn how to complete the gate's
-// two-phase confirm. Before this note, the refusal rendered as the dead-end
-// "PowerShell (/ESCALATE)".
 func TestAdjudicationNoteCarriesReversibilityConfirmRecipe(t *testing.T) {
 	note := adjudicationNote([]ToolAdjudication{reversibilityRefusal()})
 	for _, want := range []string{
@@ -95,12 +71,7 @@ func TestAdjudicationNoteCarriesReversibilityConfirmRecipe(t *testing.T) {
 		"re-propose it byte-identical",
 		`"_fak_confirm":"fak-0011223344556677"`,
 		"fak sync push",
-		// The trailer must sanction the re-propose, not forbid it: the generic
-		// "do not re-propose" trailer alongside the confirm recipe was a live
-		// contradiction that wedged a fleet session (the agent obeyed the
-		// prohibition, never echoed the token, and the push never happened).
 		"A preview-confirm refusal is a pause, not a denial",
-		// The allowed path leads the trailing structured reason/constraint.
 		"sanctioned alternative: push with the safe compiled verb: fak sync push",
 		"This is per-tool feedback, not a session stop",
 		"A session stop only comes from a declared stop policy",
@@ -117,16 +88,9 @@ func TestAdjudicationNoteCarriesReversibilityConfirmRecipe(t *testing.T) {
 	}
 }
 
-// The emphasis fix (#3306): when the gated call has a compiled sidestep (a `fak`
-// verb that avoids the gate entirely), the in-band trailer must LEAD the agent to
-// that verb and DEMOTE the _fak_confirm recipe to the raw-call fallback. Leading
-// with the token dance is what wedged the f0e7ac0f fleet session for over an hour:
-// the agent chased a (correctly) command-bound confirm token it misread as rotating
-// while `fak sync push` — which worked first try — sat one demoted sentence away.
 func TestReversibilityRefusalLeadsWithCompiledSidestep(t *testing.T) {
 	note := adjudicationNote([]ToolAdjudication{reversibilityRefusal()})
 
-	// The compiled sidestep survives and the trailer frames it as the primary path.
 	if !strings.Contains(note, "fak sync push") {
 		t.Fatalf("note dropped the compiled sidestep:\n%s", note)
 	}
@@ -134,9 +98,6 @@ func TestReversibilityRefusalLeadsWithCompiledSidestep(t *testing.T) {
 		t.Fatalf("trailer does not lead with the sidestep as the resolution:\n%s", note)
 	}
 
-	// The confirm-token recipe is demoted to the raw-call fallback — present, but
-	// gated behind "only if you specifically need the raw gated call" and AFTER the
-	// sidestep lead, not before it.
 	fallback := "Only if you specifically need the raw gated call"
 	sidestepAt := strings.Index(note, "sidesteps the gate entirely")
 	fallbackAt := strings.Index(note, fallback)
@@ -146,18 +107,13 @@ func TestReversibilityRefusalLeadsWithCompiledSidestep(t *testing.T) {
 	if fallbackAt < sidestepAt {
 		t.Fatalf("confirm recipe (idx %d) precedes the sidestep lead (idx %d) — emphasis not fixed:\n%s", fallbackAt, sidestepAt, note)
 	}
-	// The recipe token is still reachable for the raw-call path.
 	if !strings.Contains(note, `"_fak_confirm":"fak-0011223344556677"`) {
 		t.Fatalf("demoted recipe dropped its confirm token:\n%s", note)
 	}
 }
 
-// A preview-confirm refusal with NO compiled sidestep (a preview-only affordance,
-// e.g. `npm publish --dry-run`) keeps the recipe-first trailer: there is no verb to
-// lead with, so the _fak_confirm re-propose remains the sanctioned next step.
 func TestReversibilityRefusalWithoutSidestepKeepsRecipeLead(t *testing.T) {
 	adj := reversibilityRefusal()
-	// A dry-run-only remedy: no `fak ` compiled verb.
 	adj.Verdict.Detail["remedy"] = "preview first with npm publish --dry-run"
 	note := adjudicationNote([]ToolAdjudication{adj})
 	if !strings.Contains(note, "the sanctioned next step is to re-propose that same call with only the _fak_confirm key added") {
@@ -168,9 +124,6 @@ func TestReversibilityRefusalWithoutSidestepKeepsRecipeLead(t *testing.T) {
 	}
 }
 
-// A turn mixing a preview-confirm refusal with a plain deny gets the
-// confirm-aware trailer: the re-propose sanction for the tokened call, the
-// prohibition scoped to every OTHER refused call.
 func TestAdjudicationNoteTrailerScopesProhibitionWhenMixed(t *testing.T) {
 	plainDeny := ToolAdjudication{
 		Tool:     "Write",
@@ -191,8 +144,6 @@ func TestAdjudicationNoteTrailerScopesProhibitionWhenMixed(t *testing.T) {
 	}
 }
 
-// The deny-all summary path (every proposed call refused) must carry the same
-// recipe — a deny-all turn is exactly where the agent is otherwise stuck.
 func TestDenySummaryCarriesReversibilityConfirmRecipe(t *testing.T) {
 	sum := denySummary([]ToolAdjudication{reversibilityRefusal()})
 	for _, want := range []string{
@@ -205,10 +156,6 @@ func TestDenySummaryCarriesReversibilityConfirmRecipe(t *testing.T) {
 	}
 }
 
-// A REQUIRE_WITNESS from any other gate (a plan-CFI approval, a registered
-// restrictive kind) must NOT grow a confirm recipe: the recipe is only valid
-// where the adjudicator's reversibility rung will actually verify the echoed
-// token.
 func TestReversibilityNoteScopedToReversibilityGate(t *testing.T) {
 	adj := reversibilityRefusal()
 	adj.Verdict.By = "monitor/plan-cfi"
@@ -229,9 +176,6 @@ func TestReversibilityNoteScopedToReversibilityGate(t *testing.T) {
 	}
 }
 
-// Refusals that carry a closed-vocabulary Reason keep their exact reason rendering
-// while the generic trailer now states the control-plane boundary explicitly:
-// a denied tool call is per-tool feedback, not a session stop.
 func TestAdjudicationNotePlainDenySaysFeedbackNotSessionStop(t *testing.T) {
 	note := adjudicationNote([]ToolAdjudication{{
 		Tool:     "Write",

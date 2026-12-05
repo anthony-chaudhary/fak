@@ -61,13 +61,6 @@ func TestQwen35HybridSessionMatchesForwardAndPersistsState(t *testing.T) {
 	assertFloat32BitsEqual(t, "hybrid cloned recurrent prefix", recompute, reuseLogits)
 }
 
-// TestQwen35HybridEvictReturnsTypedUnsupportedVerdictFailClosed pins the #444 boundary:
-// a hybrid Gated-DeltaNet session's KVCache.Evict / TryEvict / CanEvict surface a TYPED
-// unsupported verdict (RecurrentEvictUnsupportedError naming the recurrent layers) instead
-// of the old opaque package-internal panic, and the verdict fails CLOSED — the cache is
-// left byte-for-byte unchanged, so the partial softmax-KV deletion never happens silently.
-// Non-vacuous: it proves the verdict path AND that no state was mutated, AND it confirms an
-// ordinary (non-recurrent) cache still reports nil and evicts normally.
 func TestQwen35HybridEvictReturnsTypedUnsupportedVerdictFailClosed(t *testing.T) {
 	m := NewSynthetic(qwen35HybridTestCfg())
 	prefix := []int{3, 7, 11}
@@ -84,10 +77,8 @@ func TestQwen35HybridEvictReturnsTypedUnsupportedVerdictFailClosed(t *testing.T)
 		t.Fatal("synthetic hybrid cache has no recurrent layers; test would be vacuous")
 	}
 
-	// Snapshot the full cache state BEFORE the eviction attempt so we can prove fail-closed.
 	snap := s.Cache.Clone()
 
-	// CanEvict is the witnessable predicate: a typed verdict naming the recurrent layers.
 	canErr := s.Cache.CanEvict()
 	var verdict *RecurrentEvictUnsupportedError
 	if !errors.As(canErr, &verdict) {
@@ -97,7 +88,6 @@ func TestQwen35HybridEvictReturnsTypedUnsupportedVerdictFailClosed(t *testing.T)
 		t.Fatalf("verdict.Layers = %v, want %v", verdict.Layers, wantLayers)
 	}
 
-	// TryEvict surfaces the SAME typed verdict, removes nothing, and mutates nothing.
 	removed, err := s.Cache.TryEvict(len(prefix), len(poison))
 	if removed != 0 {
 		t.Fatalf("TryEvict removed = %d, want 0 (fail-closed)", removed)
@@ -108,7 +98,6 @@ func TestQwen35HybridEvictReturnsTypedUnsupportedVerdictFailClosed(t *testing.T)
 	}
 	assertKVCacheUnchanged(t, "TryEvict fail-closed", snap, s.Cache)
 
-	// The convenience Evict wrapper panics the SAME typed value for an unchecked caller.
 	func() {
 		defer func() {
 			r := recover()
@@ -127,8 +116,6 @@ func TestQwen35HybridEvictReturnsTypedUnsupportedVerdictFailClosed(t *testing.T)
 	}()
 	assertKVCacheUnchanged(t, "Evict panic fail-closed", snap, s.Cache)
 
-	// An ordinary softmax-KV cache (no recurrent state) reports nil and evicts normally —
-	// the #444 boundary is specific to the hybrid path, softmax-KV eviction stays witnessed.
 	denseCfg := Config{
 		HiddenSize: 32, NumLayers: 2, NumHeads: 4, NumKVHeads: 2, HeadDim: 8,
 		IntermediateSize: 64, VocabSize: 97, RMSNormEps: 1e-5, RopeTheta: 10000,
@@ -143,8 +130,6 @@ func TestQwen35HybridEvictReturnsTypedUnsupportedVerdictFailClosed(t *testing.T)
 	}
 }
 
-// assertKVCacheUnchanged proves a hybrid cache was left byte-for-byte identical to a
-// pre-attempt clone — the fail-closed guarantee of the #444 typed eviction verdict.
 func assertKVCacheUnchanged(t *testing.T, label string, want, got *KVCache) {
 	t.Helper()
 	if want.Len() != got.Len() {
@@ -355,8 +340,6 @@ func assertLinearAttnCacheQuantClose(t *testing.T, label string, want, got *line
 	}
 }
 
-// BenchmarkQwen38GatedDeltaNetStep benchmarks a realistic Qwen 3.8 Gated-DeltaNet token step
-// with head dimensions d=128 across 48 value heads and 16 key heads.
 func BenchmarkQwen38GatedDeltaNetStep(b *testing.B) {
 	const (
 		kHd = 128
@@ -415,8 +398,6 @@ func BenchmarkQwen38GatedDeltaNetStep(b *testing.B) {
 	}
 }
 
-// TestMTPForwardSpeculativeMTP verifies that the K=4 compatibility wrapper
-// produces the same greedy tokens and continuation state as ordinary decoding.
 func TestMTPForwardSpeculativeMTP(t *testing.T) {
 	cfg := qwen35HybridTestCfg()
 	m := NewSynthetic(cfg)
@@ -444,7 +425,6 @@ func TestMTPForwardSpeculativeMTP(t *testing.T) {
 		t.Fatalf("base cache len = %d, want %d", basePos, len(prompt))
 	}
 
-	// 1. Verify an ordinary greedy K=4 draft through the compatibility wrapper.
 	accepted, nextTokens, err := ForwardSpeculativeMTP(ctx, s, drafts)
 	if err != nil {
 		t.Fatalf("ForwardSpeculativeMTP failed: %v", err)
@@ -474,7 +454,6 @@ func TestMTPForwardSpeculativeMTP(t *testing.T) {
 		}
 	}
 
-	// 2. Test context cancellation
 	beforeCancelLen := s.Cache.Len()
 	cancCtx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -486,7 +465,6 @@ func TestMTPForwardSpeculativeMTP(t *testing.T) {
 		t.Fatalf("cancelled verification changed cache len to %d, want %d", s.Cache.Len(), beforeCancelLen)
 	}
 
-	// 3. Test method invocation on Model
 	s2 := m.NewSession()
 	boundary2 := s2.Prefill(prompt)
 	s2.SetLastLogits(boundary2)

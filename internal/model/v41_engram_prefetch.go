@@ -1,29 +1,5 @@
 package model
 
-// Known-address batch preparation is adapted from JigSawPT/llama.cpp at
-// THIRD_PARTY_NOTICES.md ("JigSawPT/llama.cpp").
-//
-// MIT License
-// Copyright (c) 2023-2026 The ggml authors
-//
-// Permission is hereby granted, free of charge, to any person obtaining a copy
-// of this software and associated documentation files (the "Software"), to deal
-// in the Software without restriction, including without limitation the rights
-// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-// copies of the Software, and to permit persons to whom the Software is
-// furnished to do so, subject to the following conditions:
-//
-// The above copyright notice and this permission notice shall be included in all
-// copies or substantial portions of the Software.
-//
-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-// SOFTWARE.
-
 import (
 	"fmt"
 	"io"
@@ -49,10 +25,6 @@ func (c *V41EngramRowCache) gatherKnownRows(rows []uint32) ([][]byte, error) {
 	return out, err
 }
 
-// gatherKnownRowsOwned optionally owns one encoded panel for the resident
-// decoder. The public gather keeps independent row allocations: retaining one
-// public row must not retain an otherwise dead batch. Neither form borrows
-// cache payloads or source read buffers.
 func (c *V41EngramRowCache) gatherKnownRowsOwned(rows []uint32, contiguous bool) ([][]byte, []byte, error) {
 	panelBytes := 0
 	if contiguous {
@@ -143,17 +115,8 @@ func (c *V41EngramRowCache) gatherKnownRowsOwned(rows []uint32, contiguous bool)
 		return nil, nil, err
 	}
 	if parallel {
-		// Joined, owned outputs are ready. Both paths share the demand-order
-		// residency publication below; a failed parallel wave never reaches it.
 		missing = nil
 	}
-	// One bounded source-read slab covers every coalesced miss span in this
-	// gather: size it to the largest planned span - the longest run of
-	// consecutive missing rows, capped at the coalescer ceiling. Residency can
-	// only shorten a span mid-gather, never extend one, so no read needs more
-	// than slabRows. Reusing the slab across the sequential reads drops one
-	// transient allocation per coalesced miss; served payloads copy out
-	// immediately, so nothing aliases the slab past its span.
 	slabRows := 0
 	for i, run := 0, 0; i < len(missing); i++ {
 		if i > 0 && missing[i] == missing[i-1]+1 {
@@ -227,11 +190,6 @@ func (c *V41EngramRowCache) gatherKnownRowsOwned(rows []uint32, contiguous bool)
 	return out, panel, nil
 }
 
-// The bounded worker scheduling is adapted from the Strata/Project Maya
-// "Strata" and "Project Maya"). The local producer policy and source hold are
-// reused with exact coalesced spans, immutable copied output and the existing
-// transaction/cache publication boundary. One process-wide additional read
-// group bounds total new workers to four.
 var v41EngramParallelReadBusy atomic.Bool
 
 const v41EngramParallelReadBudget int64 = 1 << 20
@@ -255,12 +213,6 @@ func v41EngramMissSpanEnd(missing []uint32, lo, maxRows int) int {
 	return hi
 }
 
-// Called with c.mu held. Workers only fill disjoint read buffers/result slots;
-// this owner alone updates statistics and copies outputs. All workers are joined
-// before releasing the exact source hold, even on panic or a source's Goexit.
-// No ReaderAt interruption is promised: closing may wait for a read to return.
-// Failed waves publish no rows; earlier successful waves only filled the private
-// gather output. Cache residency is published by the caller only after success.
 func (c *V41EngramRowCache) gatherParallelMissRows(missing []uint32, maxRows int, serve func(uint32, []byte)) (bool, error) {
 	workers := c.opts.ReadWorkers
 	if workers < 2 || len(missing) < 2 || maxRows < 2 || c.opts.PrefetchRows > 0 ||
@@ -276,10 +228,6 @@ func (c *V41EngramRowCache) gatherParallelMissRows(missing []uint32, maxRows int
 		return true, &V41EngramStreamError{Kind: V41EngramStreamGeometry, Row: -1,
 			Err: fmt.Errorf("invalid parallel read producer/worker envelope")}
 	}
-	// One aggregate wave, not workers copies of the serial read budget. Its
-	// source inputs fit min(cache budget,64KiB). Producer staging plus a fixed
-	// worker/metadata allowance also fits one process-wide logical MiB; this
-	// is not a bound on Go RSS/GC or on the existing caller-owned output panel.
 	perRow := int64(c.opts.RowBytes) + int64(staging)
 	if perRow <= 0 || int64(maxRows) > (v41EngramParallelReadBudget-v41EngramParallelReadMetadata)/perRow {
 		return false, nil
@@ -349,16 +297,12 @@ func (c *V41EngramRowCache) gatherParallelMissRows(missing []uint32, maxRows int
 			jobs <- &spans[i]
 		}
 		done.Wait()
-		// Count all actually started reads, including later reads in a failed
-		// wave. Unlike serial I/O, an earlier failure may have peers in flight.
 		c.stats.Misses += int64(usedRows)
 		for i := 0; i < nspans; i++ {
 			if n := spans[i].n; n >= 0 && n <= len(spans[i].buf) {
 				c.stats.BytesRead += int64(n)
 			}
 		}
-		// First failure is selected by the original sorted span order, not by
-		// completion order. No worker owns cache state or caller publication.
 		for i := 0; i < nspans; i++ {
 			job := &spans[i]
 			if job.panicValue != nil {

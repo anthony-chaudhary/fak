@@ -21,8 +21,6 @@ func requiredCUDAQwen35SequenceBackend(t *testing.T) (cudaGDNParityBackend, Qwen
 
 func cudaQwen35SequenceParityTestCfg() Config {
 	cfg := qwen35HybridTestCfg()
-	// Match the CUDA prompt-attention panel contract while keeping the other
-	// fixture axes small. The generic 4/2/8 host fixture is not CUDA-admissible.
 	cfg.HiddenSize, cfg.IntermediateSize = 64, 128
 	cfg.NumHeads, cfg.NumKVHeads, cfg.HeadDim = 24, 4, 256
 	cfg.PartialRotaryFactor = 0.25
@@ -39,7 +37,6 @@ func TestCUDAQwen35SequencePrefillMatchesCPUAndPersistsDecodeState(t *testing.T)
 	next := 29
 	cpu := m.NewSession()
 	defer cpu.Close()
-	// Step may reuse the CPU logits buffer; preserve the prefill oracle first.
 	wantPrefill := append([]float32(nil), cpu.Prefill(prompt)...)
 	wantStep := cpu.Step(next)
 
@@ -65,8 +62,6 @@ func TestCUDAQwen35SequencePrefillMatchesCPUAndPersistsDecodeState(t *testing.T)
 				}
 				stateHandles[layer] = [2]compute.Buffer{state.Conv.Buf(), state.Recurrent.Buf()}
 			}
-			// Exclude fixture construction and any owner COW from the operation's
-			// transfer witness, exactly as the original measurement intended.
 			be.ResetHostXfer()
 			be.ResetH2DXfer()
 			be.ResetQwen35GDNOperationCount()

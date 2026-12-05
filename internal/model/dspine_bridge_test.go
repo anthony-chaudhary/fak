@@ -1,12 +1,5 @@
 package model
 
-// dspine_bridge_test.go — reference-equivalence pins for the DSpine
-// adjacent-causal-injection drafter lineage (anthony-chaudhary/fak#14441).
-// Synthetic fp32 weights only: no checkpoint download, no quantization, no
-// file I/O. The oracle helpers below share no code with the drafter; they
-// re-implement the documented math by hand so a wiring drift turns red here
-// (the v41SpecDecodeOracleFromLogits pattern).
-
 import (
 	"context"
 	"errors"
@@ -25,7 +18,6 @@ const (
 	dspineTestTopK   = 4
 )
 
-// dspineTestWeights builds deterministic synthetic fp32 weights.
 func dspineTestWeights(t *testing.T) *DSpineWeights {
 	t.Helper()
 	rng := rand.New(rand.NewSource(14441))
@@ -53,10 +45,6 @@ func dspineTestWeights(t *testing.T) *DSpineWeights {
 	return w
 }
 
-// dspineTestContract is the supported checkpoint contract: version stamp 1,
-// terminal-disabled with an all-zero terminal projection, independent writes,
-// serial decode, separated selector, final write on the last layer, agreeing
-// refinement widths, top-k in [2, 64].
 func dspineTestContract() DSpineCheckpointContract {
 	return DSpineCheckpointContract{
 		Version:            1,
@@ -70,8 +58,6 @@ func dspineTestContract() DSpineCheckpointContract {
 	}
 }
 
-// dspineTestConfig wraps layers in an enabled config over the supported
-// contract.
 func dspineTestConfig(layers []DSpineLayerSpec) DSpineBridgeConfig {
 	return DSpineBridgeConfig{
 		Enabled:    true,
@@ -84,8 +70,6 @@ func dspineTestConfig(layers []DSpineLayerSpec) DSpineBridgeConfig {
 		Eps:        1e-6,
 	}
 }
-
-// Oracle primitives: hand-written recomputations of the documented math.
 
 func dspineOracleRMS(v []float32, eps float32) []float32 {
 	sum := float32(0)
@@ -116,8 +100,6 @@ func dspineOracleSigmoid(g float32) float32 {
 	return g / (1 + float32(math.Exp(float64(-g))))
 }
 
-// dspineOracleForward recomputes the whole forward pass from scratch and
-// returns per-layer norms/outputs, final features, and logits.
 func dspineOracleForward(w *DSpineWeights, layers []DSpineLayerSpec, anchor, mask, rows int, eps float32) ([][]float32, [][]float32, []float32, [][]float32) {
 	h, r := dspineTestHidden, dspineTestRank
 	x := make([]float32, rows*h)
@@ -232,8 +214,6 @@ func TestDSpineBridgeWriteMatchesReference(t *testing.T) {
 			}
 		}
 	}
-	// The anchor row is never written: at every layer >= 1 its input norm stays
-	// the plain RMS of the anchor embedding.
 	anchorEmb := w.Embed[anchor*h : (anchor+1)*h]
 	for l := 1; l < dspineTestLayers; l++ {
 		want := dspineOracleRMS(anchorEmb, float32(1e-6))
@@ -243,9 +223,6 @@ func TestDSpineBridgeWriteMatchesReference(t *testing.T) {
 			}
 		}
 	}
-	// Fused next-input-norm: every non-anchor row received a nonzero write at
-	// every layer >= 1 (synthetic random weights make a zero message
-	// measure-zero).
 	for l := 1; l < dspineTestLayers; l++ {
 		for i := 1; i < rows; i++ {
 			plain := dspineOracleRMS(w.Embed[dspineTestMask*h:(dspineTestMask+1)*h], float32(1e-6))
@@ -309,7 +286,6 @@ func TestCausalBlockTruncationIsExact(t *testing.T) {
 func TestBidirectionalBlockRefusesTruncation(t *testing.T) {
 	ctx := context.Background()
 	w := dspineTestWeights(t)
-	// Shipped-head shape: both directions declared across the layers.
 	layers := []DSpineLayerSpec{
 		{Direction: DSpineCausal},
 		{Direction: DSpineBidirectional},
@@ -322,7 +298,6 @@ func TestBidirectionalBlockRefusesTruncation(t *testing.T) {
 	if _, err := d.Forward(ctx, 7, dspineTestBlock); err != nil {
 		t.Fatalf("full block forward must succeed: %v", err)
 	}
-	// Caps 3 and 14 draft 4 and 15 rows: both truncate the trained 16-row block.
 	for _, cap := range []int{3, 14} {
 		if _, err := d.Forward(ctx, 7, cap+1); !errors.Is(err, ErrDSpineTruncationRefused) {
 			t.Fatalf("cap %d: Forward wants a structured truncation refusal, got %v", cap, err)
@@ -335,8 +310,6 @@ func TestBidirectionalBlockRefusesTruncation(t *testing.T) {
 
 func TestDSpineContractRefusals(t *testing.T) {
 	w := dspineTestWeights(t)
-	// Three layers: the supported contract stamps its final write on the last
-	// layer (index 2), so the out-of-range case names index 3.
 	base := dspineTestConfig([]DSpineLayerSpec{{Direction: DSpineCausal}, {Direction: DSpineCausal}, {Direction: DSpineCausal}})
 	cases := []struct {
 		name   string
@@ -366,11 +339,9 @@ func TestDSpineContractRefusals(t *testing.T) {
 			t.Fatalf("%s: want %v, got %v", tc.name, tc.want, err)
 		}
 	}
-	// Control: the supported contract admits.
 	if _, err := NewDSpineBridge(base, w); err != nil {
 		t.Fatalf("supported contract must admit, got %v", err)
 	}
-	// A runtime top-k that disagrees with the checkpoint width refuses too.
 	cfg := base
 	cfg.TopK = 8
 	if _, err := NewDSpineBridge(cfg, w); !errors.Is(err, ErrDSpineContractRefinementWidths) {
@@ -378,9 +349,6 @@ func TestDSpineContractRefusals(t *testing.T) {
 	}
 }
 
-// TestDSpineRefinementLatticeFeedsWalk pins acceptance criterion 3: the
-// refinement table has the shared [slots, K predecessor, K candidate] shape and
-// the greedy lattice walk consumes it unchanged.
 func TestDSpineRefinementLatticeFeedsWalk(t *testing.T) {
 	ctx := context.Background()
 	w := dspineTestWeights(t)
@@ -420,8 +388,6 @@ func TestDSpineRefinementLatticeFeedsWalk(t *testing.T) {
 			}
 		}
 	}
-	// Slot 1 sends the anchor's exact code: its backbone row already used that
-	// same code, so the anchor-slice scores equal the backbone logits exactly.
 	if tab.Senders[0][0] != anchor {
 		t.Fatalf("slot 1 sender[0] = %d, want anchor %d", tab.Senders[0][0], anchor)
 	}
@@ -430,7 +396,6 @@ func TestDSpineRefinementLatticeFeedsWalk(t *testing.T) {
 			t.Fatalf("slot 1 candidate %d: refined %v != backbone logit %v", c, tab.Cells[0][0][ci], trace.Logits[1][c])
 		}
 	}
-	// Sentinel senders score -Inf.
 	for si := 1; si < k; si++ {
 		if tab.Senders[0][si] != -1 {
 			t.Fatalf("slot 1 sender[%d] = %d, want sentinel -1", si, tab.Senders[0][si])
@@ -441,7 +406,6 @@ func TestDSpineRefinementLatticeFeedsWalk(t *testing.T) {
 			}
 		}
 	}
-	// The greedy walk over the lattice matches the wired Draft path.
 	path, err := tab.Walk(anchor)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
@@ -460,8 +424,6 @@ func TestDSpineRefinementLatticeFeedsWalk(t *testing.T) {
 	}
 }
 
-// TestDSpineDisabledBridgeInert pins the quarantine fallback: the zero-value
-// config never engages, so an absent bridge keeps plain DFlash behavior.
 func TestDSpineDisabledBridgeInert(t *testing.T) {
 	var zero DSpineBridgeConfig
 	if err := zero.Validate(); !errors.Is(err, ErrDSpineDisabled) {

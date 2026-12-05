@@ -9,7 +9,6 @@ import (
 	"testing"
 )
 
-// Frozen role scalar bodies from public 6f2733b1; only method names changed.
 func (m *Model) referenceV41RoleLayerStep(l int, plan V41AttentionPlan, x []float32, streams [][]float32, pos int, layerState, registry *V41AttentionState, scratch *v41ProjScratch) (work *v41LayerStepWork, err error) {
 	cfg := m.Cfg
 	attentionContinuation := newV41SharedAttentionContinuation(m, l, pos, plan, layerState, registry, scratch)
@@ -89,7 +88,6 @@ func (m *Model) referenceV41RoleLayerStep(l int, plan V41AttentionPlan, x []floa
 	mixScale := m.tensor(layerName(l, "mhc.scale"))
 	projectOutput := m.v41GroupedOutputProjector(l, nH, hd, cfg.OGroups, cfg.OLoraRank, H, scratch)
 
-	// ---- mHC coefficient split (one position), byte-identical to the plain branch ----
 	mhcFlat, mhcTransposed, mhcOK := m.v41MHCWeightLayout(l)
 	if !mhcOK {
 		return nil, v41StageErr(v41StageMHC, l,
@@ -104,8 +102,6 @@ func (m *Model) referenceV41RoleLayerStep(l int, plan V41AttentionPlan, x []floa
 		}
 		collapsed = rows[0]
 	} else {
-		// Role steps require the full flattened mHC geometry, so the
-		// historical pre-collapse host normalization has no consumer.
 		var input []float32
 		if mhcFlat {
 			width, ok := checkedMulInt(4, H)
@@ -160,7 +156,6 @@ func (m *Model) referenceV41RoleLayerStep(l int, plan V41AttentionPlan, x []floa
 		}
 	}
 
-	// ---- attention query for the one position (mirrors v41Layer's full branch) ----
 	ropeDim := cfg.QKRopeHeadDim
 	if ropeDim <= 0 || ropeDim%2 != 0 || ropeDim > hd {
 		return nil, v41StageErr(v41StageAttention, l,
@@ -204,14 +199,6 @@ func (m *Model) referenceV41RoleLayerStep(l int, plan V41AttentionPlan, x []floa
 	}
 	window = append(window, kv)
 
-	// ---- shared compressed stream: source publishes, reader resolves ----
-	//
-	// The shared registry (st.attn) is the model-scoped publication store the full
-	// forward uses, while this layer's own state carries the compressor group
-	// cursor. A source appends through ITS state and then mirrors the completed
-	// rows into the registry so a later reader resolves them; a reader reads the
-	// registry only. This mirrors v41Layer's source-then-consumer ordering (#12896)
-	// at seq == 1.
 	var sharedKV, indexKeys [][]float32
 	var sourceIdx, sourceRows []int32
 	var indexView *v41IndexerKeyView
@@ -265,8 +252,6 @@ func (m *Model) referenceV41RoleLayerStep(l int, plan V41AttentionPlan, x []floa
 		if err != nil {
 			return nil, v41StageErr(v41StageCompress, l, err)
 		}
-		// Step owns the state synchronously. Attention consumes these rows before
-		// returning; index scoring still packs its own flat key buffer.
 		sharedKV, _ = layerState.borrowKVSourceRows(l)
 		if indexPub {
 			var ok bool
@@ -294,10 +279,6 @@ func (m *Model) referenceV41RoleLayerStep(l int, plan V41AttentionPlan, x []floa
 			return nil, err
 		}
 	}
-	// Canonical compressed IDs remain unoffset until the common composer adds
-	// this layer's window width. Padding and repeated selections are preserved.
-	// PublishTopK copied the source selection. Its fresh normalized row is
-	// still private here; no callback ran between publication and attention.
 	var ids []int32
 	if plan.TopKWidth > 0 {
 		var ierr error
@@ -350,9 +331,6 @@ func (m *Model) referenceV41RoleLayerStep(l int, plan V41AttentionPlan, x []floa
 		if windowCommitted {
 			return nil
 		}
-		// State.Step would advance an owner's already-committed compressor cursor
-		// twice. Retain this layer's own row, including on reader layers and
-		// before the first completed source group.
 		copy(layerState.window[pos%layerState.windowSize], kv)
 		layerState.nextWindowPos, layerState.nextCompressRow = pos+1, pos+1
 		retained := min(layerState.retainedWindowRows+1, layerState.windowSize)
@@ -652,8 +630,6 @@ func TestV41RoleAttentionContinuationAllocations(t *testing.T) {
 						}
 					}
 				}
-				// AllocsPerRun counts process-wide mallocs, and a concurrent goroutine
-				// can only add to them, so the minimum of several samples is the arm's count.
 				allocs := testing.AllocsPerRun(10, run)
 				for range 4 {
 					allocs = min(allocs, testing.AllocsPerRun(10, run))
@@ -678,11 +654,6 @@ func TestV41RoleAttentionContinuationAllocations(t *testing.T) {
 			} {
 				t.Logf("indexed=%t prefix=%d arm=%s count=%g N=%d MemBytes=%d MemAllocs=%d bytes/op=%d", indexed, len(prefix), sample.name, sample.count, sample.result.N, sample.result.MemBytes, sample.result.MemAllocs, sample.result.AllocedBytesPerOp())
 			}
-			// Keep the stable allocation-count gate. Global runtime byte counters
-			// are diagnostic: prior unchanged-source paired runs showed small byte deltas
-			// of 1 to 23 B/op. No same-method resolution is established yet.
-			// A/A controls establish resolution; this log does not certify bytes
-			// parity or waive the unresolved byte qualification for publication.
 			if old != aa || now > old {
 				t.Errorf("scalar allocation count regression/control instability: reference=%g repeat=%g extracted=%g", old, aa, now)
 			}

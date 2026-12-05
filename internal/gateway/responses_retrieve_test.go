@@ -93,7 +93,6 @@ func TestResponsesRetrieveMissesShareOneNotFoundShape(t *testing.T) {
 			t.Fatalf("%s: 404 body %s differs from %s", name, body, shape)
 		}
 	}
-	// Negative control: the owner still reads the stored response.
 	if code, body := authenticatedResponsesCall(t, http.MethodGet, ts.URL+"/v1/responses/"+id, "alice-key"); code != http.StatusOK {
 		t.Fatalf("owner retrieve status = %d: %s", code, body)
 	}
@@ -204,7 +203,6 @@ func TestResponsesRetrieveStoreDropsOversizedSnapshotKeepsContinuation(t *testin
 	if store.bytes > limit {
 		t.Fatalf("bytes=%d exceed cap %d", store.bytes, limit)
 	}
-	// Negative control: a snapshot that fits is kept.
 	if !store.PutResponse("small", "alice", msgs, []byte(`{}`), now) {
 		t.Fatal("put small failed")
 	}

@@ -11,9 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 )
 
-// FusedLinearAttentionOperationOrder defines the exact sequential operation order
-// encoded into the single unified Metal command buffer:
-// QKV/Z/B/A projection -> convolution shift -> Q/K norm -> recurrent state update -> gated RMSNorm -> output projection.
 var FusedLinearAttentionOperationOrder = []string{
 	"QKV_Z_B_A_PROJECTION",
 	"CONVOLUTION_SHIFT",
@@ -23,8 +20,6 @@ var FusedLinearAttentionOperationOrder = []string{
 	"OUTPUT_PROJECTION",
 }
 
-// FusedLinearAttentionReceipt binds the accepted single-command-buffer operation
-// to its transfer, encoder, and completion topology.
 type FusedLinearAttentionReceipt struct {
 	CommandBuffers        int
 	Commits               int
@@ -56,10 +51,6 @@ type FusedLinearAttentionMixerOptions struct {
 	ForceBaselineRecurrence        bool
 }
 
-// FusedLinearAttentionMixer manages one session-owned linear-attention layer
-// executing the 4 input projections, convolution shift, normalization,
-// resident GDN recurrent update, gated RMSNorm, and output projection
-// in a single Metal command buffer submission with zero intermediate transfers.
 type FusedLinearAttentionMixer struct {
 	mu                             sync.Mutex
 	m                              *Model
@@ -75,9 +66,6 @@ type FusedLinearAttentionMixer struct {
 	forceBaselineRecurrence        bool
 }
 
-// NewFusedLinearAttentionMixer constructs a new fused linear attention mixer
-// for the given model and layer. It allocates a dedicated resident GDN state
-// ensuring complete session isolation.
 func NewFusedLinearAttentionMixer(m *Model, layer int) (*FusedLinearAttentionMixer, error) {
 	return NewFusedLinearAttentionMixerWithOptions(m, layer, FusedLinearAttentionMixerOptions{})
 }
@@ -209,10 +197,6 @@ func NewFusedLinearAttentionMixerWithOptions(m *Model, layer int, opts FusedLine
 	}, nil
 }
 
-// Step runs the complete fused linear attention mixer for a single token input.
-// It executes the 4 input projections, convolution shift, normalization,
-// resident GDN recurrent update, gated RMSNorm, and output projection in a single
-// command buffer submission with exactly one completion wait.
 func (m *FusedLinearAttentionMixer) Step(x []float32) ([]float32, FusedLinearAttentionReceipt, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -252,8 +236,6 @@ func (m *FusedLinearAttentionMixer) Forward(x []float32) ([]float32, FusedLinear
 	return m.Step(x)
 }
 
-// Encode appends the fused linear-attention mixer operations to a caller-owned
-// projection graph without submitting or reading it.
 func (m *FusedLinearAttentionMixer) Encode(graph *metalgemm.ProjectionGraph, input *metalgemm.GraphResult) (*metalgemm.GraphResult, FusedLinearAttentionReceipt, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -381,9 +363,6 @@ func (m *FusedLinearAttentionMixer) Weights() metalgemm.Qwen35DecodeWeights {
 	return m.weights
 }
 
-// PackedBTreeActive reports whether this mixer qualifies for the 8-row
-// B-tree SIMDgroup packed recurrence kernel (D_k == 128 and D_v % 8 == 0)
-// and is not overridden by ForceBaselineRecurrence.
 func (m *FusedLinearAttentionMixer) PackedBTreeActive() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -397,9 +376,6 @@ func (m *FusedLinearAttentionMixer) packedBTreeActiveLocked() bool {
 	return IsGDNPackedBTreeEligible(m.geom.KeyHeadDim, m.geom.ValueHeadDim)
 }
 
-// IsGDNPackedBTreeEligible checks whether key and value head dimensions
-// satisfy the shape requirements for 8-row B-tree SIMDgroup packing:
-// D_k == 128 and D_v > 0 and D_v % 8 == 0.
 func IsGDNPackedBTreeEligible(keyHeadDim, valueHeadDim int) bool {
 	return metalgemm.IsGDNPackedBTreeEligible(keyHeadDim, valueHeadDim)
 }
@@ -415,8 +391,6 @@ type CPUOracleParity struct {
 	Passed          bool
 }
 
-// CosineSimilarityAndMaxAbs computes the cosine similarity and max absolute difference
-// between two vectors.
 func CosineSimilarityAndMaxAbs(a, b []float32) (float64, float64, error) {
 	if len(a) != len(b) {
 		return 0, 0, fmt.Errorf("vector length mismatch: %d vs %d", len(a), len(b))
@@ -445,8 +419,6 @@ func CosineSimilarityAndMaxAbs(a, b []float32) (float64, float64, error) {
 	return cos, maxDiff, nil
 }
 
-// FlattenLinearConvState flattens the CPU convolution state rows to a contiguous slice,
-// aligning with the GPU's (keep * convDim) buffer window.
 func FlattenLinearConvState(state *linearAttnLayerState, keep, convDim int) []float32 {
 	out := make([]float32, keep*convDim)
 	if state == nil || len(state.conv) == 0 {
@@ -477,9 +449,6 @@ func FlattenLinearRecurrentState(state *linearAttnLayerState) []float32 {
 	return out
 }
 
-// ValidateCPUOracle runs one step on both the CPU reference and this fused mixer,
-// validating that output, convolution state, and recurrent state all meet:
-// cosine similarity >= 0.999999 and max absolute difference < 0.0001.
 func (m *FusedLinearAttentionMixer) ValidateCPUOracle(cpu *Session, input []float32) (CPUOracleParity, error) {
 	if cpu == nil {
 		return CPUOracleParity{}, errors.New("model: nil CPU session")
@@ -541,8 +510,6 @@ func (m *FusedLinearAttentionMixer) ValidateCPUOracle(cpu *Session, input []floa
 	return parity, nil
 }
 
-// ValidateCPUOracleMultiStep runs multiple steps on both CPU reference and this fused mixer,
-// validating parity at each step.
 func (m *FusedLinearAttentionMixer) ValidateCPUOracleMultiStep(cpu *Session, inputs [][]float32) ([]CPUOracleParity, error) {
 	results := make([]CPUOracleParity, len(inputs))
 	for i, input := range inputs {

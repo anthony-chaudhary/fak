@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// A valid dtype does not make an invalid scale tile grid usable by the loader.
 // fak-test:runtime fast est=10ms lane=default
 func TestSafetensorsPreflightDenseScaleShape(t *testing.T) {
 	for _, profile := range []struct {

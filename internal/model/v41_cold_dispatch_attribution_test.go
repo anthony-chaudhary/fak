@@ -2,8 +2,6 @@ package model
 
 import "testing"
 
-// Clock advances model callback work, including down and final readback. This
-// witnesses the real cold MoE dispatch seam, not GPU execution or throughput.
 // fak-test:runtime fast est=10ms lane=default
 func TestV41ColdScalarDispatchEnvelope(t *testing.T) {
 	for _, rows := range []int{1, 2} {
@@ -38,7 +36,6 @@ func TestV41ColdScalarDispatchEnvelope(t *testing.T) {
 					inputs[r], picks[r] = []float32{1}, []routePick{{expert: 0, weight: 1}}
 				}
 				in := v41LayerMoEInput{full: true, H: 1, x: inputs, st: st, scratch: &v41ProjScratch{}}
-				// Reuse the original state across layers: wrappers must not stack.
 				for layer := 0; layer < 2; layer++ {
 					got, err := m.v41LayerRoutedContraction(in, inputs, picks)
 					if err != nil || len(got) != rows || got[0][0] != 1 {

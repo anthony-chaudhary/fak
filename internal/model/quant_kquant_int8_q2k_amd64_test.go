@@ -13,20 +13,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/testenv/repotest"
 )
 
-// q2kWitnessSameFloatBits requires two float32 values to be bit-identical.
 func q2kWitnessSameFloatBits(a, b float32) bool {
 	return math.Float32bits(a) == math.Float32bits(b)
 }
 
-// q2kOracleISSS is an INDEPENDENT oracle for the Q2_K x Q8_K integer-reduction
-// seam. It derives the expected IS/SS values straight from the packed super-block
-// bytes using the upstream ggml cursor order (four 2-bit planes, two 16-lane runs
-// per plane, two 128-value passes per super-block). It calls neither
-// q2kReduceRowScalar, nor q2kReduceRowAsmAVX2, nor q2kReduceRow.
-//
-// The code[] stream is tracked by OUTPUT POSITION (0..255). Output position p
-// belongs to sub-block p/16 at lane p%16, so the reduction just accumulates into
-// the sub-block bucket s = p/16.
 func q2kOracleISSS(row []byte, nblk int, qx []int8) (IS, SS []int32) {
 	IS = make([]int32, nblk*q2kGroupsPerBlock)
 	SS = make([]int32, nblk*q2kGroupsPerBlock)
@@ -36,7 +26,6 @@ func q2kOracleISSS(row []byte, nblk int, qx []int8) (IS, SS []int32) {
 		for n := 0; n < 256; n += 128 {
 			shift := uint(0)
 			for j := 0; j < 4; j++ {
-				// First 16-lane run of this plane.
 				for l := 0; l < 16; l++ {
 					pos := n + j*32 + l
 					code := (q[l] >> shift) & 3
@@ -45,7 +34,6 @@ func q2kOracleISSS(row []byte, nblk int, qx []int8) (IS, SS []int32) {
 					IS[b*q2kGroupsPerBlock+s] += int32(code) * q8
 					SS[b*q2kGroupsPerBlock+s] += q8
 				}
-				// Second 16-lane run of this plane.
 				for l := 0; l < 16; l++ {
 					pos := n + j*32 + 16 + l
 					code := (q[l+16] >> shift) & 3
@@ -62,7 +50,6 @@ func q2kOracleISSS(row []byte, nblk int, qx []int8) (IS, SS []int32) {
 	return IS, SS
 }
 
-// q2kWitnessRunAsm drives the AVX2 reducer directly.
 func q2kWitnessRunAsm(row []byte, nblk int, qx []int8) ([]int32, []int32) {
 	IS := make([]int32, nblk*q2kGroupsPerBlock)
 	SS := make([]int32, nblk*q2kGroupsPerBlock)
@@ -72,7 +59,6 @@ func q2kWitnessRunAsm(row []byte, nblk int, qx []int8) ([]int32, []int32) {
 	return IS, SS
 }
 
-// q2kWitnessRunScalar drives the scalar reducer directly.
 func q2kWitnessRunScalar(row []byte, nblk int, qx []int8) ([]int32, []int32) {
 	IS := make([]int32, nblk*q2kGroupsPerBlock)
 	SS := make([]int32, nblk*q2kGroupsPerBlock)
@@ -102,10 +88,6 @@ func q2kWitnessRandInt8(n int, seed uint64) []int8 {
 	return q
 }
 
-// TestQ2KReduceAsmMatchesScalar requires the AVX2 reducer and the scalar reducer
-// to agree bit-for-bit over randomized rows, an adversarial super-block that
-// exercises all four codes at every shift position and both 16-lane halves with
-// signed qx, and an all-zero row.
 func TestQ2KReduceAsmMatchesScalar(t *testing.T) {
 	if !detectAVX2() {
 		t.Skip("AVX2 not detected on this host; nothing to compare")
@@ -113,7 +95,6 @@ func TestQ2KReduceAsmMatchesScalar(t *testing.T) {
 	const nblk = 3
 	rb := nblk * q2kBlockBytes
 
-	// Randomized rows.
 	for r := 0; r < 4; r++ {
 		row := make([]byte, rb)
 		lcgBytes(row, uint64(0x1000+r))
@@ -125,8 +106,6 @@ func TestQ2KReduceAsmMatchesScalar(t *testing.T) {
 		}
 	}
 
-	// Adversarial single super-block: all four codes at every shift position and
-	// both 16-lane halves, signed qx extremes, nonzero dmin.
 	{
 		row := make([]byte, q2kBlockBytes)
 		lcgBytes(row, 0xdead)
@@ -148,7 +127,6 @@ func TestQ2KReduceAsmMatchesScalar(t *testing.T) {
 		}
 	}
 
-	// All-zero row.
 	{
 		row := make([]byte, rb)
 		qx := make([]int8, nblk*qkK)
@@ -160,8 +138,6 @@ func TestQ2KReduceAsmMatchesScalar(t *testing.T) {
 	}
 }
 
-// TestQ2KReduceDispatchFallsBackWithoutAVX2 pins qtier to the scalar tier and
-// requires the dispatching q2kReduceRow to equal q2kReduceRowScalar bit-for-bit.
 func TestQ2KReduceDispatchFallsBackWithoutAVX2(t *testing.T) {
 	old := qtier
 	qtier = tierScalar
@@ -185,9 +161,6 @@ func TestQ2KReduceDispatchFallsBackWithoutAVX2(t *testing.T) {
 	}
 }
 
-// TestQ2KReduceProductionCallerReachability forces the AVX2 tier plus the SDOT
-// path and proves the two production callers reach the seam: q2kMatRowsRangeInt8Raw
-// and kQuantMatRowsSubset must reproduce a scalar-built reference bit-for-bit.
 func TestQ2KReduceProductionCallerReachability(t *testing.T) {
 	if !detectAVX2() {
 		t.Fatalf("AVX2 must actually execute for the production-caller witness; host reports no AVX2")
@@ -208,7 +181,6 @@ func TestQ2KReduceProductionCallerReachability(t *testing.T) {
 	x := q2kTestActivation(in, 0x5678, 0)
 	qv := quantizeVecQ8(x)
 
-	// Reference: scalar reduce + float fold, one value per row.
 	rb := qt.rowBytes()
 	ref := make([]float32, out)
 	for r := 0; r < out; r++ {
@@ -219,7 +191,6 @@ func TestQ2KReduceProductionCallerReachability(t *testing.T) {
 		ref[r] = q2kCombineRow(row, qt.nblk, qv.d, IS, SS)
 	}
 
-	// (a) q2kMatRowsRangeInt8Raw must match the reference bit-for-bit.
 	y := make([]float32, out)
 	q2kMatRowsRangeInt8Raw(qt.raw, qt, qv, y, 0, out)
 	for r := 0; r < out; r++ {
@@ -228,7 +199,6 @@ func TestQ2KReduceProductionCallerReachability(t *testing.T) {
 		}
 	}
 
-	// (b) kQuantMatRowsSubset over a subset of rows must match the reference rows.
 	subset := []int{0, 2}
 	got := kQuantMatRowsSubset(qt, x, subset)
 	if len(got) != len(subset) {
@@ -241,9 +211,6 @@ func TestQ2KReduceProductionCallerReachability(t *testing.T) {
 	}
 }
 
-// TestQ2KReducePinnedSourceProvenance is a non-vacuous source guard. It reads
-// THIS file (from the package directory) and the pinned amd64 seam source, requiring the
-// expected test symbols and upstream provenance strings to be literally present.
 func TestQ2KReducePinnedSourceProvenance(t *testing.T) {
 	thisFile := filepath.Join(repotest.PackageDir(t), "quant_kquant_int8_q2k_amd64_test.go")
 	self, err := os.ReadFile(thisFile)
@@ -281,14 +248,7 @@ func TestQ2KReducePinnedSourceProvenance(t *testing.T) {
 	}
 }
 
-// TestQ2KReduceIndependentPackedOracle is THE independent oracle test. It proves
-// the AVX2 reducer (both directly and through dispatch) and the scalar dispatch
-// arm agree bit-for-bit with a reducer written straight from the packed bytes.
-//
-// This is a SOFTWARE AVX2 host witness. It is NOT a Strix/physical qualification,
-// and it makes NO speed, gain, whole-model, or default claim.
 func TestQ2KReduceIndependentPackedOracle(t *testing.T) {
-	// A skip is not a pass: require AVX2 to actually execute.
 	if !detectAVX2() {
 		t.Fatalf("AVX2 must actually execute for this witness; host reports no AVX2")
 	}
@@ -319,8 +279,6 @@ func TestQ2KReduceIndependentPackedOracle(t *testing.T) {
 		}
 	}
 
-	// Randomized rows with NONZERO dmin, nonzero scale bytes, multiple super-blocks,
-	// multiple rows, and signed int8 extremes in the activation.
 	for r := 0; r < 3; r++ {
 		row := make([]byte, rb)
 		lcgBytes(row, uint64(0x5000+r))
@@ -341,7 +299,6 @@ func TestQ2KReduceIndependentPackedOracle(t *testing.T) {
 		check(fmt.Sprintf("random-%d", r), row, qx)
 	}
 
-	// All-zero row + all-zero activation: assert the oracle itself yields 0/0.
 	{
 		row := make([]byte, rb)
 		qx := make([]int8, nblk*qkK)
@@ -354,7 +311,6 @@ func TestQ2KReduceIndependentPackedOracle(t *testing.T) {
 		check("all-zero", row, qx)
 	}
 
-	// Adversarial block: all scale bytes differ and codes vary.
 	{
 		row := make([]byte, rb)
 		for b := 0; b < nblk; b++ {
@@ -377,7 +333,6 @@ func TestQ2KReduceIndependentPackedOracle(t *testing.T) {
 		check("adversarial", row, qx)
 	}
 
-	// Force the scalar tier and require the scalar dispatch arm == oracle.
 	qtier = tierScalar
 	{
 		row := make([]byte, rb)
@@ -393,8 +348,6 @@ func TestQ2KReduceIndependentPackedOracle(t *testing.T) {
 	}
 	qtier = tierAVX2
 
-	// VNNI: only assert when the package reports the VNNI branch is active. Never
-	// fabricate VNNI coverage; if it is not 1, assert nothing VNNI-specific.
 	if q2kUseVNNI == 1 {
 		row := make([]byte, rb)
 		lcgBytes(row, 0xaaaa)

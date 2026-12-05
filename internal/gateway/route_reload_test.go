@@ -12,9 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/modelroute"
 )
 
-// writeRouteManifest writes a tiny valid route manifest that routes tool "x" to
-// model, with a fail-closed default. Distinct models across writes let a reload
-// prove WHICH manifest became live.
 func writeRouteManifest(t *testing.T, path, model string) {
 	t.Helper()
 	m := modelroute.Manifest{
@@ -31,9 +28,6 @@ func writeRouteManifest(t *testing.T, path, model string) {
 	}
 }
 
-// newRouteReloadWatcher builds a real modelroute.Watcher over a fresh temp manifest
-// installed as the live policy, so a test can drive a genuine hot-reload through the
-// gateway's /v1/fak/route/reload seam. It returns the watcher and the manifest path.
 func newRouteReloadWatcher(t *testing.T, model string) (*modelroute.Watcher, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "route.json")
@@ -50,7 +44,6 @@ func TestRouteReloadRouteInvokesConfiguredWatcher(t *testing.T) {
 	srv := newTestServer(t)
 	watcher, path := newRouteReloadWatcher(t, "alpha")
 	srv.SetRouteWatcher(watcher)
-	// Edit the on-disk manifest so the forced reload actually swaps (Reloaded=true).
 	writeRouteManifest(t, path, "beta")
 
 	ts := httptest.NewServer(srv.Handler())
@@ -92,8 +85,6 @@ func TestRouteReloadRouteReportsRejectedManifest(t *testing.T) {
 	srv := newTestServer(t)
 	watcher, path := newRouteReloadWatcher(t, "alpha")
 	srv.SetRouteWatcher(watcher)
-	// A malformed edit must be REJECTED (last-good kept) and surface as a 400, not a
-	// silent success.
 	if err := os.WriteFile(path, []byte("this is not a valid manifest"), 0o600); err != nil {
 		t.Fatalf("corrupt manifest: %v", err)
 	}

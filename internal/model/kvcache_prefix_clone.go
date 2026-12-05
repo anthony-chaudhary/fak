@@ -1,13 +1,5 @@
 package model
 
-// ClonePrefixExact returns the same independently owned state as Clone followed
-// by TryEvict of the tail [positions, Len). Unsupported recurrent truncation
-// returns nil. Out-of-range requests retain that existing Clone/TryEvict behavior.
-//
-// Ordinary dense canonical-position caches copy only the retained rows. The
-// temporary view owns slice headers only and is consumed synchronously by Clone;
-// no source payload is mutated or retained by the returned cache. Specialized,
-// irregular or partially written caches keep the original lifecycle path.
 func (c *KVCache) ClonePrefixExact(positions int) *KVCache {
 	if cp, ok := c.TryCloneDensePrefixExact(positions); ok {
 		return cp
@@ -21,10 +13,6 @@ func (c *KVCache) ClonePrefixExact(positions int) *KVCache {
 	return cp
 }
 
-// TryCloneDensePrefixExact copies only retained payload when the strict dense
-// prefix contract applies. A false result neither clones nor mutates anything;
-// callers keep their existing specialized fallback and clone-cost accounting.
-// The returned cache owns every retained payload and matches Clone+tail eviction.
 func (c *KVCache) TryCloneDensePrefixExact(positions int) (*KVCache, bool) {
 	if !c.canCloneDensePrefix(positions) {
 		return nil, false
@@ -57,8 +45,6 @@ func (c *KVCache) TryCloneDensePrefixExact(positions int) (*KVCache, bool) {
 		}
 	}
 	cp := view.Clone()
-	// Clone starts a fresh mutation generation; successful tail eviction would
-	// then bump it once even when no survivor needs positional re-RoPE.
 	cp.bumpMutation()
 	return cp, true
 }
@@ -75,8 +61,6 @@ func (c *KVCache) canCloneDensePrefix(positions int) bool {
 		len(c.Kraw) != layers || len(c.V) != layers {
 		return false
 	}
-	// Noncanonical surviving positions require the old re-RoPE path. Discarded
-	// tail positions do not affect any survivor and need not be inspected.
 	for i, p := range c.pos[:positions] {
 		if i != p {
 			return false

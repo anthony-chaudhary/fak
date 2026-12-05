@@ -9,10 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41ResidentCountBackend counts the host<->device crossings a session makes:
-// activation (non-weight) uploads and readbacks. Weight staging is excluded;
-// it is a one-time residency cost, not a per-token sync. Uploads are keyed by
-// shape and content so a step that re-uploads identical bytes is visible.
 type v41ResidentCountBackend struct {
 	*v41ExactRoutedTestBackend
 	uploads, reads, frees int
@@ -71,9 +67,6 @@ func (b *v41ResidentCountBackend) Free(t compute.Tensor) {
 	b.v41ExactRoutedTestBackend.v41HalSeamBackend.Backend.Free(t)
 }
 
-// TestV41ResidentInputsShareOnlyBitIdenticalCopies pins the step-resident
-// contract: off is a plain upload per call; on shares a copy only for the same
-// shape and IEEE bits, never evicts a borrowed copy, and frees all at end.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41ResidentInputsShareOnlyBitIdenticalCopies(t *testing.T) {
 	b := newV41ResidentCountBackend()
@@ -121,7 +114,6 @@ func TestV41ResidentInputsShareOnlyBitIdenticalCopies(t *testing.T) {
 		if reshaped.Buf() == a.Buf() {
 			t.Fatal("a different shape shared a resident copy")
 		}
-		// Every slot is borrowed: a fifth distinct input must not evict one.
 		extra, re := s.v41UploadActivation([]int{4}, []float32{9, 9, 9, 9}, "t")
 		if got := b.Read(a); got[0] != 1 || extra.Buf() == a.Buf() {
 			t.Fatalf("borrowed copy was evicted or overwritten: %v", got)
@@ -131,8 +123,6 @@ func TestV41ResidentInputsShareOnlyBitIdenticalCopies(t *testing.T) {
 			rel()
 			rel() // release is idempotent
 		}
-		// Unreferenced slots may now be evicted to admit new inputs.
-		// The least recently used slot (x) is the victim; +0 stays resident.
 		_, rq := s.v41UploadActivation([]int{4}, []float32{7, 7, 7, 7}, "t")
 		rq()
 		p2, rp2 := s.v41UploadActivation([]int{4}, posZero, "t")
@@ -145,7 +135,6 @@ func TestV41ResidentInputsShareOnlyBitIdenticalCopies(t *testing.T) {
 		}
 		_, rx := s.v41UploadActivation([]int{4}, x, "t")
 		rx()
-		// NaNs with different payloads are different bytes.
 		nanA := []float32{math.Float32frombits(0x7fc00001), 0, 0, 0}
 		nanB := []float32{math.Float32frombits(0x7fc00002), 0, 0, 0}
 		qa, rqa := s.v41UploadActivation([]int{4}, nanA, "t")
@@ -166,19 +155,11 @@ func TestV41ResidentInputsShareOnlyBitIdenticalCopies(t *testing.T) {
 		if got := b.frees - freesBefore; got != b.uploads-before {
 			t.Fatalf("freed %d of %d activation uploads", got, b.uploads-before)
 		}
-		// After end the session falls back to plain uploads.
 		_, rl := s.v41UploadActivation([]int{4}, x, "t")
 		rl()
 	})
 }
 
-// TestV41ResidentLayerLoopDecodeBitExactAndBoundsSyncs is the CPU-oracle and
-// sync-count witness for FAK_V41_RESIDENT_LAYER_LOOP. Two sessions decode the
-// same tokens with the flag off and on, per-pick and exact-batch routed. Their
-// logits must be bit-identical to each other and within the oracle tolerance
-// of the cold host forward; with the flag
-// on no step may re-upload identical activation bytes, and every layer must
-// make strictly fewer host syncs than with it off.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=10s lane=default
 func TestV41ResidentLayerLoopDecodeBitExactAndBoundsSyncs(t *testing.T) {

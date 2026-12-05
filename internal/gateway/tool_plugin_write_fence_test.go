@@ -56,8 +56,6 @@ func TestPluginTransformedReadToWorkspaceWriteIsFencedBeforeEngine(t *testing.T)
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("plugin-write-fence", engine)
 	registerTestAdjudicator(t, 0, toolAdj{})
-	// Pin the legacy strict posture explicitly: the zero-value mode now resolves
-	// to open, which would admit the transformed write this fence refuses.
 	srv, err := New(Config{
 		EngineID:           "plugin-write-fence",
 		Model:              "test-model",

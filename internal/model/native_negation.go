@@ -2,9 +2,6 @@ package model
 
 import "fmt"
 
-// NegationPrimitive is the L4 architecture seam for a cheap representation-level
-// polarity flip. Implementations must preserve shape and make double negation an
-// identity within their documented numeric tolerance.
 type NegationPrimitive interface {
 	Name() string
 	Apply(state []float64) ([]float64, error)
@@ -12,8 +9,6 @@ type NegationPrimitive interface {
 	OperationCount(width int) int
 }
 
-// LearnedInvolutionPrimitive adapts the existing regularized linear operator to
-// the common L4 seam. Its matrix is the learned parameter surface.
 type LearnedInvolutionPrimitive struct{ Operator NegationOperator }
 
 func (p LearnedInvolutionPrimitive) Name() string { return "learned_involution" }
@@ -29,8 +24,6 @@ func (p LearnedInvolutionPrimitive) ParameterCount() int {
 }
 func (p LearnedInvolutionPrimitive) OperationCount(width int) int { return width * width }
 
-// PhaseNegationPrimitive represents negation as a fixed pi phase offset. Real
-// coordinates encode each complex pair; multiplying by -1 is rotation by pi.
 type PhaseNegationPrimitive struct{}
 
 func (PhaseNegationPrimitive) Name() string                 { return "pi_phase" }
@@ -47,8 +40,6 @@ func (PhaseNegationPrimitive) Apply(state []float64) ([]float64, error) {
 	return out, nil
 }
 
-// PolarityChannelPrimitive reserves the final coordinate as a composable sign
-// bit. Content remains untouched; negation flips only the polarity channel.
 type PolarityChannelPrimitive struct{}
 
 func (PolarityChannelPrimitive) Name() string           { return "polarity_channel" }
@@ -63,8 +54,6 @@ func (PolarityChannelPrimitive) Apply(state []float64) ([]float64, error) {
 	return out, nil
 }
 
-// DefaultNegationPrimitives returns the three bounded candidates compared by the
-// composition witness. No candidate is installed on the model automatically.
 func DefaultNegationPrimitives() ([]NegationPrimitive, error) {
 	op, err := NewNegationOperator(NegationStrict, true)
 	if err != nil {

@@ -2,18 +2,12 @@
 
 package model
 
-// awq_simd_amd64_test.go — the correctness + bench witness for the AWQ AVX2/AVX-512
-// kernels (#1124 C4 / #1128). DEQUANT is asserted BIT-IDENTICAL (==) to the scalar
-// reference; DOT is asserted COSINE-PARITY (lane-reduced sum) with a tight relative
-// bound. The bench ladder (scalar → AVX2 → AVX-512) quotes the witnessed multiple.
-
 import (
 	"math"
 	"math/rand"
 	"testing"
 )
 
-// awqRandRow returns nb packed bytes (= 2*nb weights) and 2*nb random activations.
 func awqRandRow(rng *rand.Rand, nb int) (packed []byte, x []float32) {
 	packed = make([]byte, nb)
 	x = make([]float32, nb*2)
@@ -26,8 +20,6 @@ func awqRandRow(rng *rand.Rand, nb int) (packed []byte, x []float32) {
 	return packed, x
 }
 
-// awqEdgeRow returns a row whose every byte is fill — exercises the zero-point edge
-// codes: 0x00 → both nibbles -8, 0xff → both +7, 0x88 → both 0.
 func awqEdgeRow(fill byte, nb int) []byte {
 	p := make([]byte, nb)
 	for i := range p {
@@ -36,8 +28,6 @@ func awqEdgeRow(fill byte, nb int) []byte {
 	return p
 }
 
-// awqTestSizes spans pure-block, block+tail, and large rows for both ISA block widths
-// (AVX2 = 4 bytes, AVX-512 = 8 bytes). n is the weight count (even).
 var awqTestSizes = []int{8, 16, 32, 64, 128, 256, 4096, 20, 100, 4090, 514}
 
 func TestAWQDequantRowAVX2MatchesScalar(t *testing.T) {
@@ -104,7 +94,6 @@ func TestAWQDotProductAVX512MatchesScalar(t *testing.T) {
 func assertDotCosineParity(t *testing.T, tag string, rng *rand.Rand,
 	fn func(src *byte, scale float32, x *float32, n int) float32) {
 	t.Helper()
-	// Per-row relative bound + an aggregate cosine across all rows' dot values.
 	var scalarVec, asmVec []float32
 	for _, n := range awqTestSizes {
 		nb := n / 2
@@ -139,8 +128,6 @@ func relErr(got, want float32) float32 {
 	return d / a
 }
 
-// ---- bench ladder: scalar → AVX2 → AVX-512 ----------------------------------
-
 const awqBenchN = 4096
 
 func benchAWQDot(b *testing.B, fn func(src *byte, scale float32, x *float32, n int) float32) {
@@ -164,8 +151,6 @@ func benchAWQDequant(b *testing.B, fn func(dst []float32, scale float32, src *by
 	}
 }
 
-// Distinct names from awq_test.go's BenchmarkAWQDotProductScalar; this is the
-// full scalar→AVX2→AVX-512 ladder over one fixed random row.
 func BenchmarkAWQDotLadderScalar(b *testing.B) { benchAWQDot(b, awqDotProductScalar) }
 func BenchmarkAWQDotLadderAVX2(b *testing.B) {
 	if !detectAVX2() {

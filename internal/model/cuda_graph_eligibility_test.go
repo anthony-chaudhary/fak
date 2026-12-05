@@ -6,8 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// eligibilityGraphBackend is a CPU-reference backend that advertises graph capture and
-// records the KVConfig each NewKV receives. It never captures.
 type eligibilityGraphBackend struct {
 	compute.Backend
 	kvConfigs []compute.KVConfig
@@ -21,7 +19,6 @@ func (b *eligibilityGraphBackend) NewKV(cfg compute.KVConfig) compute.KVStore {
 	return b.Backend.NewKV(cfg)
 }
 
-// fixedCapacityKV reports a GraphCaptureReady verdict over a CPU-reference store.
 type fixedCapacityKV struct {
 	compute.KVStore
 	fixed bool

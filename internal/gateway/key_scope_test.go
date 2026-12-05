@@ -1,16 +1,5 @@
 package gateway
 
-// key_scope_test.go — per-key scope auth adapted from TensorFold
-// zig/src/server/auth.zig + zig/src/server/auth_scope.zig at
-// grants (never suffix), conflicting-scope load refusal, and fail-closed
-// reload that closes every file key while in-flight requests keep their
-// copied scopes. This file holds both arms of the port:
-// TestKeyScopeGrantModelAndFailClosedReload pins the grant model and the
-// standalone file arm; TestKeysetScopeGrantsExactAndReloadCloses pins the
-// keyset seam — scoped load, exact grants through lookupScoped,
-// conflicting-scope load refusal, and fail-closed reload. Assertions are
-// closed contract: values or sentinel errors via errors.Is, never prose.
-
 import (
 	"errors"
 	"net/http"
@@ -51,7 +40,6 @@ func TestKeyScopeGrantModelAndFailClosedReload(t *testing.T) {
 	})
 
 	t.Run("zero scopes grant nothing; scopes are independent", func(t *testing.T) {
-		// The zero value fails closed on every table row and every verb.
 		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete} {
 			for _, path := range []string{"/v1/models", "/v1/chat/completions", "/v1/fak/observation"} {
 				if keyScopes(0).allows(method, path) {
@@ -59,8 +47,6 @@ func TestKeyScopeGrantModelAndFailClosedReload(t *testing.T) {
 				}
 			}
 		}
-		// Holding read grants no inference route, and vice versa: one bit never
-		// widens into another's table.
 		if keyScopeRead.allows(http.MethodPost, "/v1/chat/completions") ||
 			keyScopeRead.allows(http.MethodPost, "/v1/messages") {
 			t.Error("read scope must not reach any inference route")
@@ -141,7 +127,6 @@ func TestKeyScopeGrantModelAndFailClosedReload(t *testing.T) {
 			t.Fatal("a refused first load must leave the file arm closed")
 		}
 
-		// The same digest with IDENTICAL scopes is rotation: deduped, not refused.
 		g := &scopedKeyFile{}
 		if err := g.reload("ci: sk-two\nci: sk-two\n"); err != nil {
 			t.Fatalf("identical-scope rotation error = %v, want nil", err)
@@ -168,10 +153,8 @@ func TestKeyScopeGrantModelAndFailClosedReload(t *testing.T) {
 		if !ok || read.principal != "ci" || read.scopes != keyScopeRead {
 			t.Fatalf("sk-two entry = (%q,%v,%v), want (ci,read,true)", read.principal, read.scopes, ok)
 		}
-		// In-flight request: holds its own value copy of the accepted entry.
 		inflight := read
 
-		// An invalid reload (conflicting scopes) closes EVERY file key.
 		if err := f.reload("ops: sk-one\nops[read]: sk-one\n"); !errors.Is(err, ErrConflictingKeyScopes) {
 			t.Fatalf("refused reload error = %v, want ErrConflictingKeyScopes", err)
 		}
@@ -181,7 +164,6 @@ func TestKeyScopeGrantModelAndFailClosedReload(t *testing.T) {
 		if _, ok := f.match("sk-two"); ok {
 			t.Fatal("refused reload must close every file key, not just the changed one")
 		}
-		// The in-flight request keeps the scopes it was accepted with.
 		if inflight.principal != "ci" || inflight.scopes != keyScopeRead {
 			t.Fatalf("in-flight copy = (%q,%v), want (ci,read)", inflight.principal, inflight.scopes)
 		}
@@ -189,7 +171,6 @@ func TestKeyScopeGrantModelAndFailClosedReload(t *testing.T) {
 			t.Fatal("in-flight read copy must still allow its granted route")
 		}
 
-		// A valid reload reopens exactly the keys it names.
 		if err := f.reload("ops: sk-one\n"); err != nil {
 			t.Fatalf("re-open load error = %v", err)
 		}
@@ -202,11 +183,6 @@ func TestKeyScopeGrantModelAndFailClosedReload(t *testing.T) {
 	})
 }
 
-// TestKeysetScopeGrantsExactAndReloadCloses pins the keyset seam of the port:
-// per-key scopes loaded through newScopedKeyset, exact grants on the scopes a
-// digest match carries, conflicting-scope load refusal in both arms, and the
-// fail-closed reload whose refused load closes every file key while in-flight
-// requests keep their copied scopes.
 func TestKeysetScopeGrantsExactAndReloadCloses(t *testing.T) {
 	t.Run("loaded keyset keeps grants exact: wrong method or resource denied despite suffix overlap", func(t *testing.T) {
 		ks, err := newScopedKeyset([]keysetBinding{
@@ -256,7 +232,6 @@ func TestKeysetScopeGrantsExactAndReloadCloses(t *testing.T) {
 		if ks != nil {
 			t.Fatal("a refused load must not publish a partial keyset")
 		}
-		// The same digest with IDENTICAL scopes is rotation: deduped, not refused.
 		ks, err = newScopedKeyset([]keysetBinding{
 			{Key: "k1", Principal: "org-a", Scopes: keyScopeRead},
 			{Key: " k1 ", Principal: "org-a", Scopes: keyScopeRead},
@@ -268,7 +243,6 @@ func TestKeysetScopeGrantsExactAndReloadCloses(t *testing.T) {
 			t.Fatalf("rotated key lookup = (%q,%v,%v), want (org-a,read,true)", p, s, ok)
 		}
 
-		// The file arm refuses the same shadowing inside one load.
 		f := &scopedKeyFile{}
 		err = f.reload("ops: sk-one\nops[read]: sk-one\n")
 		if !errors.Is(err, ErrConflictingKeyScopes) {
@@ -292,10 +266,8 @@ func TestKeysetScopeGrantsExactAndReloadCloses(t *testing.T) {
 		if !ok || read.principal != "ci" || read.scopes != keyScopeRead {
 			t.Fatalf("sk-two entry = (%q,%v,%v), want (ci,read,true)", read.principal, read.scopes, ok)
 		}
-		// In-flight request: holds its own value copy of the accepted entry.
 		inflight := read
 
-		// An invalid reload (conflicting scopes) closes EVERY file key.
 		if err := f.reload("ops: sk-one\nops[read]: sk-one\n"); !errors.Is(err, ErrConflictingKeyScopes) {
 			t.Fatalf("refused reload error = %v, want ErrConflictingKeyScopes", err)
 		}
@@ -305,7 +277,6 @@ func TestKeysetScopeGrantsExactAndReloadCloses(t *testing.T) {
 		if _, ok := f.match("sk-two"); ok {
 			t.Fatal("refused reload must close every file key, not just the changed one")
 		}
-		// The in-flight request keeps the scopes it was accepted with.
 		if inflight.principal != "ci" || inflight.scopes != keyScopeRead {
 			t.Fatalf("in-flight copy = (%q,%v), want (ci,read)", inflight.principal, inflight.scopes)
 		}
@@ -313,7 +284,6 @@ func TestKeysetScopeGrantsExactAndReloadCloses(t *testing.T) {
 			t.Fatal("in-flight read copy must still allow its granted route")
 		}
 
-		// A valid reload reopens exactly the keys it names.
 		if err := f.reload("ops: sk-one\n"); err != nil {
 			t.Fatalf("re-open load error = %v", err)
 		}
@@ -353,7 +323,6 @@ func TestKeysetScopeGrantsExactAndReloadCloses(t *testing.T) {
 		if _, _, ok := ks.lookupScoped("nope"); ok {
 			t.Fatal("an unknown key must not match")
 		}
-		// The legacy unscoped lookup is unchanged by the new field.
 		if p, ok := ks.lookup("sk-infer"); !ok || p != "org-a" {
 			t.Fatalf("legacy lookup sk-infer = (%q,%v), want (org-a,true)", p, ok)
 		}

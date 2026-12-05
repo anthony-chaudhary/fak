@@ -21,8 +21,6 @@ func (b *v41CohortTestBackend) EndV41StepBatch() error {
 	return err
 }
 
-// This bounded software witness covers scheduling and isolation, not shared
-// matrix rows or device throughput. The runtime estimate is unmeasured.
 // fak-test:runtime fast est=1s lane=default
 func TestV41StepCohortIsolation(t *testing.T) {
 	t.Setenv(v41StepBatchEnv, "1")
@@ -51,8 +49,6 @@ func TestV41StepCohortIsolation(t *testing.T) {
 			s.v41Forward, ref.v41Forward = snapshot.clone().restore(), snapshot.clone().restore()
 			s.v41State()
 			ref.v41State()
-			// Seed the next ring slot with real bytes to make rollback of an
-			// overwritten slot observable without a long synthetic prefix.
 			for _, st := range []*v41ForwardState{s.v41Forward, ref.v41Forward} {
 				for _, state := range st.layers {
 					slot := state.nextWindowPos % state.windowSize

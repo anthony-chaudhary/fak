@@ -9,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// A borrowed recorder readback can be finite F32 yet overflow when consumed as
-// BF16. This drives the real session callback's checked-readback/close path.
 type v41EngramBF16OverflowBackend struct{ *v41EngProjBackend }
 
 func (b *v41EngramBF16OverflowBackend) Read(x compute.Tensor) []float32 {
@@ -21,9 +19,6 @@ func (b *v41EngramBF16OverflowBackend) Read(x compute.Tensor) []float32 {
 	return values
 }
 
-// Projection results must be valid in their consumed BF16 representation before
-// ANY stream at the current position is changed. This does not assert batch-wide
-// atomicity: later-position failures retain the existing session rollback rules.
 // fak-test:runtime medium est=1s lane=default
 func TestV41EngramProjectionFiniteBoundary(t *testing.T) {
 	t.Parallel()
@@ -31,8 +26,6 @@ func TestV41EngramProjectionFiniteBoundary(t *testing.T) {
 	H := m.Cfg.HiddenSize
 	stage := m.v41EngramStageFor()
 	in, out := stage.columns*stage.headDim, (stage.hc+1)*H
-	// Every packed row decodes to [1, 0, ...]. Only weight column 0 is
-	// nonzero, so the real host contraction returns the literal desired output.
 	packed := make([]byte, int(layout.Rows[0])*V41EngramPackedRowBytes)
 	for i := 0; i < int(layout.Rows[0]); i++ {
 		packed[i*V41EngramPackedRowBytes] = 0x38    // E4M3 1
@@ -49,8 +42,6 @@ func TestV41EngramProjectionFiniteBoundary(t *testing.T) {
 		{"nan", 0x7fc00000, false},
 		{"positive_inf", 0x7f800000, false},
 		{"negative_inf", 0xff800000, false},
-		// Independent RNE threshold literals: the retained maximum finite
-		// mantissa is odd, so the half-way tie increments it to infinity.
 		{"positive_bf16_overflow_tie", 0x7f7f8000, false},
 		{"negative_bf16_overflow_tie", 0xff7f8000, false},
 		{"positive_below_bf16_overflow", 0x7f7f7fff, true},

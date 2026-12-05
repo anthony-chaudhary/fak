@@ -11,9 +11,6 @@ const mixtralOracleModel = "yujiepan/mixtral-tiny-random"
 const mixtralOracleExportHint = "from fak/: python internal/model/export_oracle.py --online --model " +
 	mixtralOracleModel + " --out internal/model/" + mixtralOracleDir
 
-// TestConfigDerivesMixtralProductionCheckpoints is the weight-free production witness
-// for #296: the public Mixtral 8x7B and 8x22B config magnitudes derive the MoE axes the
-// loader and router need, without requiring 90GB+ of checkpoint weights on the build box.
 func TestConfigDerivesMixtralProductionCheckpoints(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -181,9 +178,6 @@ func TestMixtralConfigPreservesExplicitTopKNormalization(t *testing.T) {
 	}
 }
 
-// TestOptionalMixtralOracleForwardMatchesHF is the weight-backed argmax-exact gate for
-// #296. It skips cleanly until the tiny Mixtral oracle is exported; when present, HF
-// authors the hidden/logit/greedy oracle and the Go Mixtral path must match it.
 func TestOptionalMixtralOracleForwardMatchesHF(t *testing.T) {
 	m, doc := loadFixtureDir(t, mixtralOracleDir, true)
 	cfg := m.Cfg

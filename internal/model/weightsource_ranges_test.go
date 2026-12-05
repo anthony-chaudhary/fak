@@ -10,27 +10,14 @@ import (
 	"testing"
 )
 
-// weightsource_ranges_test.go — witnesses for ReadRanges (issue #3250):
-//   1. byte-identity vs a sequential read of the same ranges, over both an in-memory blob and
-//      a temp-file backed source (the two io.ReaderAt shapes the loader actually sees), and
-//   2. first-error-cancels: a failing range stops the run and no ranges past the failure are read.
-// No network: the source is always an in-process io.ReaderAt.
-
-// makeGGUFLikeBlob builds a deterministic payload standing in for a GGUF tensor-data region:
-// a header-sized preamble followed by several tensor spans of differing sizes, so the ranges
-// exercised below mirror the uneven per-tensor spans a real load emits.
 func makeGGUFLikeBlob(size int) []byte {
 	b := make([]byte, size)
 	for i := range b {
-		// A non-repeating byte pattern so a mis-offset copy would corrupt visibly rather than
-		// alias a neighbouring identical byte.
 		b[i] = byte((i*31 + 7) & 0xff)
 	}
 	return b
 }
 
-// tensorSpans partitions [0,size) into contiguous, uneven ranges whose Dst sub-slices all view
-// the same reconstruction buffer — the ZML per-shard-writer layout, reduced to one writer.
 func tensorSpans(dst []byte) []Range {
 	sizes := []int{4, 64, 1, 4096, 17, 1024, 333}
 	var ranges []Range
@@ -45,15 +32,12 @@ func tensorSpans(dst []byte) []Range {
 		ranges = append(ranges, Range{Offset: int64(off), Dst: dst[off : off+sz]})
 		off += sz
 	}
-	// Tail span to cover any remainder so the ranges tile the whole blob.
 	if off < len(dst) {
 		ranges = append(ranges, Range{Offset: int64(off), Dst: dst[off:]})
 	}
 	return ranges
 }
 
-// readRangesSequential is the reference: fill each range one at a time, in order, on the calling
-// goroutine. ReadRanges must produce a byte-identical buffer.
 func readRangesSequential(src io.ReaderAt, ranges []Range) error {
 	for _, r := range ranges {
 		if _, err := src.ReadAt(r.Dst, r.Offset); err != nil {
@@ -67,10 +51,8 @@ func TestReadRangesMatchesSequential(t *testing.T) {
 	const size = 5559
 	blob := makeGGUFLikeBlob(size)
 
-	// Case A: in-memory source (bytes.Reader satisfies io.ReaderAt).
 	memSrc := bytes.NewReader(blob)
 
-	// Case B: temp-file source (os.File satisfies io.ReaderAt) — the local-file loader path.
 	dir := t.TempDir()
 	path := filepath.Join(dir, "weights.bin")
 	if err := os.WriteFile(path, blob, 0o644); err != nil {
@@ -117,9 +99,6 @@ func TestReadRangesEmptyIsNoop(t *testing.T) {
 	}
 }
 
-// failAtReader is an io.ReaderAt that serves the first (failAt-1) reads correctly and fails the
-// failAt-th read (1-based), counting every ReadAt call. It lets the cancel test observe exactly
-// how many reads happened after the injected failure.
 type failAtReader struct {
 	blob   []byte
 	failAt int64 // fail the failAt-th ReadAt call (1-based)
@@ -140,8 +119,6 @@ func TestReadRangesFirstErrorCancels(t *testing.T) {
 	blob := makeGGUFLikeBlob(size)
 	boom := errors.New("injected range failure")
 
-	// Ten equal ranges; with parallelism=1 the worker claims them strictly in order, so failing
-	// the 3rd read means reads 4..10 must NEVER be attempted (first-error-cancels the rest).
 	fr := &failAtReader{blob: blob, failAt: 3, boom: boom}
 	out := make([]byte, size)
 	var ranges []Range
@@ -167,8 +144,6 @@ func TestReadRangesFirstErrorCancels(t *testing.T) {
 	}
 }
 
-// TestReadRangesConcurrentErrorPropagates asserts that with several workers a failing range still
-// makes ReadRanges return an error (not silently succeed), the multi-worker half of the semantic.
 func TestReadRangesConcurrentErrorPropagates(t *testing.T) {
 	const size = 8192
 	blob := makeGGUFLikeBlob(size)

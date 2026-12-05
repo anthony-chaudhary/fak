@@ -5,8 +5,6 @@ import (
 	"sync"
 )
 
-// syncResponseWriter wraps http.ResponseWriter and http.Flusher with a mutex
-// so concurrent writes, flushes, and header operations are synchronized.
 type syncResponseWriter struct {
 	w       http.ResponseWriter
 	flusher http.Flusher
@@ -18,8 +16,6 @@ var (
 	_ http.Flusher        = (*syncResponseWriter)(nil)
 )
 
-// newSyncResponseWriter wraps w in a *syncResponseWriter. If w is already
-// a *syncResponseWriter, it is returned as-is (idempotent).
 func newSyncResponseWriter(w http.ResponseWriter) *syncResponseWriter {
 	if sw, ok := w.(*syncResponseWriter); ok {
 		return sw

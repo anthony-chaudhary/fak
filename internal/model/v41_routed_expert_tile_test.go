@@ -9,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The tile and byte-copy implementations below are CPU contract recorders.
-// They witness the production cohort consumer, not native shader parity.
 type v41ExpertTileWitness struct {
 	*v41ScalarCohortWitness
 	tiles       bool
@@ -135,8 +133,6 @@ func TestV41ExpertTokenTileConsumer(t *testing.T) {
 			t.Fatalf("count=%d fences=%d/%d pending=%d tile owners=%d", count, cb.fences, tb.fences, len(tb.pending), len(tb.ownedTiles))
 		}
 	}
-	// A later tile's selected failure must not hide an earlier row's numeric
-	// verdict, and must retire the session without scalar replay or leaked panels.
 	const completedTileRows, tailRows = 8, 2
 	s, b := newSession(true)
 	b.publishFaultAt = map[int]bool{1: true}
@@ -149,8 +145,6 @@ func TestV41ExpertTokenTileConsumer(t *testing.T) {
 	}
 }
 
-// The wide consumer witness exercises the real cold cohort with CPU arithmetic.
-// It measures orchestration counts only, never native parity or elapsed speed.
 type v41ExpertGateUp32Witness struct {
 	*v41ExpertDownTileWitness
 	grid                               bool

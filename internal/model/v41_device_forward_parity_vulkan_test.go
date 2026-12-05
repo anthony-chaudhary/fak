@@ -1,10 +1,5 @@
 //go:build vulkan && (windows || linux) && cgo
 
-// Run serially from the repository root with the coupled shader bundle:
-// FAK_VULKAN_SPIRV="$PWD/internal/compute/spirv" FAK_VULKAN_REQUIRE_DEVICE=1 go test -tags vulkan ./internal/model -run '^TestV41DeviceForwardGreedyParityVulkan$' -count=1 -timeout=10m
-// Synthetic three-layer full-geometry fixtures with the pinned Q2_K/Q3_K expert dtypes;
-// no checkpoint, coherence or performance claim.
-
 package model
 
 import (
@@ -18,15 +13,8 @@ import (
 )
 
 const (
-	v41DeviceParitySteps = 6
-	// Same relative bound as the V4.1 session seam witnesses (v41GroupedParity
-	// in TestV41NormRoPECallbacksHalo). Device reductions reorder F32 sums, and
-	// BF16 stream publications can turn a few F32 ulps into one BF16 ulp.
-	v41DeviceParityLogitTol = 2e-3
-	// The pinned Q2_K/Q3_K slate's GEMMs sum in a different order on the device, so a
-	// value straddling a BF16 rounding boundary publishes one BF16 ulp (2^-8) apart.
-	// Steps either match to ~1e-7 or carry such a flip (observed worst 9.0e-3 on the
-	// 8060S); greedy tokens must still agree exactly.
+	v41DeviceParitySteps         = 6
+	v41DeviceParityLogitTol      = 2e-3
 	v41DeviceParityQuantLogitTol = 2e-2
 )
 
@@ -72,8 +60,6 @@ func v41DeviceParitySession(t *testing.T, s *Session, prompt []int, steps int) v
 	return run
 }
 
-// v41DeviceParitySeams names the session seams the backend bound, so a parity
-// pass states which device ops it actually covered.
 func v41DeviceParitySeams(st *v41ForwardState) (bound, host []string) {
 	for _, seam := range []struct {
 		name string
@@ -102,8 +88,6 @@ func v41DeviceParitySeams(st *v41ForwardState) (bound, host []string) {
 	return bound, host
 }
 
-// v41DeviceParityCompare requires identical greedy tokens and per-step logits
-// within the relative bound, and returns the worst relative logit delta.
 func v41DeviceParityCompare(t *testing.T, label string, got, want v41DeviceParityRun) float64 {
 	t.Helper()
 	return v41DeviceParityCompareTol(t, label, got, want, v41DeviceParityLogitTol)
@@ -157,11 +141,6 @@ func v41DeviceParityMargin(logits []float32) float64 {
 	return top - second
 }
 
-// v41DeviceParityDeviceOnly runs the same greedy decode under the device-only
-// policy. While the host-op inventory is non-empty the admission must refuse
-// typed; once it drains, the device-only forward must meet the same parity.
-// declined, when set, is the one device seam this slate cannot stage: device-only must
-// then refuse typed at exactly that seam instead of running it on the host.
 func v41DeviceParityDeviceOnly(t *testing.T, m *Model, be compute.Backend, prompt []int, want v41DeviceParityRun, tol float64, declined string) {
 	t.Helper()
 	s, err := m.NewBackendSessionChecked(be)
@@ -210,10 +189,6 @@ func v41DeviceParityDeviceOnly(t *testing.T, m *Model, be compute.Backend, promp
 	}
 }
 
-// v41DeviceParityEngramFixture keeps the original whole-forward coverage,
-// with block-aligned routed experts the existing device seam can actually stage.
-// Reference, default and device-only arms all consume this same quantized artifact;
-// the original H=64/I=32 F32 fixture remains unchanged for its other consumers.
 func v41DeviceParityEngramFixture(t *testing.T, compressed bool) *Model {
 	t.Helper()
 	cfg := v41FullGeometryConfig(t)
@@ -246,7 +221,6 @@ func TestV41DeviceForwardGreedyParityVulkan(t *testing.T) {
 		tol      float64
 		declined string
 	}{
-		// F32 experts have no device kernel route; the pinned slate is the real one.
 		{"f32", v41DeviceParityLogitTol, "routed-swiglu-clamp"},
 		{"q2k_q3k", v41DeviceParityQuantLogitTol, ""},
 	} {

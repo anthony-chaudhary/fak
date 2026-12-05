@@ -8,32 +8,14 @@ import (
 	"github.com/anthony-chaudhary/fak/pkg/moecache"
 )
 
-// expert_tier_policy_test.go — the #1300 witnesses for the three-tier (VRAM/L2/NVMe) expert streaming
-// policy. One test per acceptance criterion, plus the vocabulary mapping AC1 pins:
-//
-//	AC1 — ExpertCacheTier maps onto the EXISTING pkg/moecache tiers; no fourth tier.
-//	AC2 — an NVMe miss fills L2 when L2 has room and PromoteOnMiss is set, and refuses when full.
-//	AC3 — an aligned span covers a non-4096 stride with a bounded over-read.
-//	AC4 — demotion never drops a pinned/warm expert; if all candidates are pinned nothing is demoted.
-//	AC5 — the zero-value policy is a no-op: no fill, no demotion, no allocation.
-//	AC6 — Session.ExpertTierStats folds the ring, checkpoint and policy ledgers per tier.
-
-// tierPolicyTestSession builds the smallest session that can carry the policy: no model, no ring, no
-// checkpoint. That is deliberate for the pure promotion/geometry witnesses, which must not depend on
-// any decode path to be meaningful.
 func tierPolicyTestSession(policy ExpertTierPolicy) *Session {
 	return &Session{ExpertTier: policy}
 }
 
-// tierPolicyTestName is the canonical routed-expert tensor name for (layer, expert). The demotion
-// half recovers the identity from this name, so the tests use the real naming rather than a stub.
 func tierPolicyTestName(layer, expert int) string {
 	return expertName(layer, expert, "gate_proj.weight")
 }
 
-// TestExpertCacheTierMoETierMappingAndValidity is AC1: the closed three-tier vocabulary, its string
-// tokens, and the one-way mapping onto pkg/moecache. There is no fourth tier to invent, and the zero
-// value is the fastest rung.
 func TestExpertTierVocabularyMoETierMappingAndValidity(t *testing.T) {
 	var zero ExpertCacheTier
 	if zero != ExpertCacheTierVRAM {
@@ -69,16 +51,12 @@ func TestExpertTierVocabularyMoETierMappingAndValidity(t *testing.T) {
 	}
 }
 
-// TestExpertTierNVMeGeometryAlignsUnalignedStride is AC3: the aligned span covers the requested
-// range, rounds down/up to the alignment, defaults to 4096, honors a custom alignment, and keeps the
-// over-read strictly below one alignment unit.
 func TestExpertTierNVMeGeometryAlignsUnalignedStride(t *testing.T) {
 	var def ExpertNVMeGeometry
 	if got := def.AlignBytes; got != 0 {
 		t.Fatalf("zero geometry AlignBytes = %d, want 0 (the field is resolved lazily)", got)
 	}
 
-	// A stride that is not a multiple of 4096 and whose start is unaligned.
 	const off, length = int64(1000), int64(5000)
 	start, end := def.AlignedSpan(off, length)
 	if start > off {
@@ -98,7 +76,6 @@ func TestExpertTierNVMeGeometryAlignsUnalignedStride(t *testing.T) {
 		t.Fatalf("AlignedReadLen = %d, want span %d", got, end-start)
 	}
 
-	// An already-aligned stride reads exactly its own bytes and over-reads nothing.
 	if s, e := def.AlignedSpan(4096, 4096); s != 4096 || e != 8192 {
 		t.Fatalf("aligned stride span = [%d,%d), want [4096,8192)", s, e)
 	}
@@ -106,7 +83,6 @@ func TestExpertTierNVMeGeometryAlignsUnalignedStride(t *testing.T) {
 		t.Fatalf("aligned stride read length = %d, want 4096 (no over-read)", got)
 	}
 
-	// A custom alignment is honored and still bounds the over-read by the declared unit.
 	custom := ExpertNVMeGeometry{AlignBytes: 512}
 	cs, ce := custom.AlignedSpan(1000, 1000)
 	if cs != 512 || ce != 2048 {
@@ -115,21 +91,15 @@ func TestExpertTierNVMeGeometryAlignsUnalignedStride(t *testing.T) {
 	if got := custom.AlignedReadLen(1000, 1000); got != 1536 {
 		t.Fatalf("512-aligned read length = %d, want 1536", got)
 	}
-	// Over-read is bounded by TWO alignment units: the down-round of the start plus the up-round of
-	// the end. Both are < align, so the sum is < 2*align, and the span still covers the stride.
 	if over := ce - cs - 1000; over <= 0 || over >= 2*512 {
 		t.Fatalf("custom over-read %d not in (0,%d)", over, 2*512)
 	}
 
-	// A negative length is treated as zero, not as a backwards read.
 	if s, e := def.AlignedSpan(4096, -1); s != 4096 || e != 4096 {
 		t.Fatalf("negative length span = [%d,%d), want the empty span at 4096", s, e)
 	}
 }
 
-// TestExpertTierPolicyPromotesOnMissUnderBudget is AC2: a checkpoint miss fills L2 while the declared
-// L2Bytes budget has room, the fill is recorded as an NVMe->L2 promotion, and a fill with no room is
-// REFUSED rather than made by evicting an existing L2 resident (so demotion stays meaningful).
 func TestExpertTierPolicyPromotesOnMissUnderBudget(t *testing.T) {
 	const align = 4096
 	policy := ExpertTierPolicy{Enabled: true, L2Bytes: 2 * align, PromoteOnMiss: true}
@@ -158,8 +128,6 @@ func TestExpertTierPolicyPromotesOnMissUnderBudget(t *testing.T) {
 		t.Fatalf("L2 budget = %d, want the declared L2Bytes %d", got, policy.L2Bytes)
 	}
 
-	// Full: refuse, move nothing, and say why. A promotion that evicted an existing resident to fit
-	// would make "full" unobservable and the AC4 demotion dead code.
 	third, ok := s.PromoteExpertTier(tierPolicyTestName(0, 2), 0, 1000)
 	if ok || third.Promoted {
 		t.Fatalf("a promotion made room by eviction: %+v", third)
@@ -171,7 +139,6 @@ func TestExpertTierPolicyPromotesOnMissUnderBudget(t *testing.T) {
 		t.Fatalf("a refused promotion moved residency: used = %d, want %d", used, 2*align)
 	}
 
-	// Re-promoting a resident is a hit, not a second fill.
 	again, ok := s.PromoteExpertTier(tierPolicyTestName(0, 0), 0, 1000)
 	if ok || again.Promoted {
 		t.Fatalf("re-promoting a resident recorded a promotion: %+v", again)
@@ -192,23 +159,17 @@ func TestExpertTierPolicyPromotesOnMissUnderBudget(t *testing.T) {
 	}
 }
 
-// TestExpertTierPolicyDemotionExcludesPinned is AC4: demotion walks L2 for the least-recently-used
-// UNPINNED resident, never touches a resident the ring's pin-set protects, and when every candidate
-// is pinned demotes nothing while reporting PreservedPinned > 0.
 func TestExpertTierPolicyDemotionExcludesPinned(t *testing.T) {
 	const align = 4096
 	policy := ExpertTierPolicy{Enabled: true, L2Bytes: 4 * align, PromoteOnMiss: true}
 	s := tierPolicyTestSession(policy)
 
-	// Four unpinned L2 residents, in promotion order so their recency stamps are strictly increasing.
 	for e := 0; e < 4; e++ {
 		if _, ok := s.PromoteExpertTier(tierPolicyTestName(0, e), 0, 1000); !ok {
 			t.Fatalf("promotion of expert %d refused", e)
 		}
 	}
 
-	// A ring whose pin-set holds expert 0 — the OLDEST resident, so pinning is the only reason it
-	// could survive an LRU demotion. This is the R2 warm-set seam the demotion must consult.
 	ring := newPagedRing(nil, align)
 	hist := NewExpertUsageHistogram()
 	hist.Observe(0, 0, 5)
@@ -218,7 +179,6 @@ func TestExpertTierPolicyDemotionExcludesPinned(t *testing.T) {
 		t.Fatal("test setup: expert 0 was not pinned; the witness proves nothing")
 	}
 
-	// Expert 0 is pinned, so the victim is the oldest UNPINNED resident: expert 1.
 	d1, ok := s.DemoteExpertTier()
 	if !ok || !d1.Demoted {
 		t.Fatalf("first demotion did not happen: %+v ok=%v", d1, ok)
@@ -233,7 +193,6 @@ func TestExpertTierPolicyDemotionExcludesPinned(t *testing.T) {
 		t.Fatal("the pinned expert 0 was demoted; demotion dropped a warm expert")
 	}
 
-	// Drain the remaining unpinned residents.
 	if _, ok := s.DemoteExpertTier(); !ok {
 		t.Fatal("second demotion refused")
 	}
@@ -241,7 +200,6 @@ func TestExpertTierPolicyDemotionExcludesPinned(t *testing.T) {
 		t.Fatal("third demotion refused")
 	}
 
-	// Only the pinned expert remains: demote nothing, report PreservedPinned > 0.
 	last, ok := s.DemoteExpertTier()
 	if ok || last.Demoted {
 		t.Fatalf("a demotion happened with every candidate pinned: %+v", last)
@@ -261,9 +219,6 @@ func TestExpertTierPolicyDemotionExcludesPinned(t *testing.T) {
 	}
 }
 
-// TestExpertTierPolicyDefaultOffIsNoop is AC5: the zero-value policy fills nothing, demotes nothing,
-// allocates nothing, and leaves a ring session's ledger byte-for-byte identical to a session that
-// never mentions the policy.
 func TestExpertTierPolicyDefaultOffIsNoop(t *testing.T) {
 	bare := &Session{}
 	if l, ok := bare.PromoteExpertTier(tierPolicyTestName(0, 0), 0, 4096); ok || l != (ExpertTierLedger{}) {
@@ -279,8 +234,6 @@ func TestExpertTierPolicyDefaultOffIsNoop(t *testing.T) {
 		t.Fatalf("zero session stats = %+v, want the zero value", got)
 	}
 
-	// An EXPLICIT zero-value policy must move nothing either, and a session carrying it must drive
-	// the identical ring ledger to one that never mentions the field.
 	const H, E = 256, 8
 	m := expertRingTestModel(t, H, E)
 	perWeight := expertRingWeightBytes(t, m)
@@ -306,8 +259,6 @@ func TestExpertTierPolicyDefaultOffIsNoop(t *testing.T) {
 	}
 }
 
-// TestSessionExpertTierStatsFoldsLedgers is AC6: the session reading joins the device ring, the
-// checkpoint tier and the policy counters into one per-tier record, without moving residency.
 func TestSessionExpertTierStatsFoldsLedgers(t *testing.T) {
 	const H, E, K = 256, 8, 4
 	m, _, stride := expertCheckpointTestModel(t, H, E, K, 0)
@@ -315,10 +266,8 @@ func TestSessionExpertTierStatsFoldsLedgers(t *testing.T) {
 	defer s.Close()
 	s.ExpertTier = ExpertTierPolicy{Enabled: true, L2Bytes: 4 * 4096, PromoteOnMiss: true}
 
-	// Drive one layer so the ring pages in and the checkpoint tier faults the activated set.
 	moeFFN{}.apply(m, 0, expertRingTestInput(H), sessionQ4KKernel{s: s})
 
-	// One explicit L2 fill, so the policy half of the fold has data too.
 	if _, ok := s.PromoteExpertTier(tierPolicyTestName(0, 0), 0, 1000); !ok {
 		t.Fatal("L2 promotion refused")
 	}
@@ -346,7 +295,6 @@ func TestSessionExpertTierStatsFoldsLedgers(t *testing.T) {
 		t.Fatalf("L2 resident %d exceeds declared ceiling %d", st.L2ResidentBytes, s.ExpertTier.L2Bytes)
 	}
 
-	// The fold is a pure READ: reading it again moves nothing.
 	before := st
 	again := s.ExpertTierStats()
 	if again != before {

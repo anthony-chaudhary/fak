@@ -251,15 +251,12 @@ func (b *v41PolicyExpertBackend) Free(x compute.Tensor) {
 	b.v41HalSeamBackend.Free(x)
 }
 
-// The advertised device seam delegates to cpu-ref. This checks software admission,
-// including the portable control; it does not qualify physical device execution.
 // fak-test:runtime medium est=30s lane=default
 func TestDeviceOnlyV41PublicEntriesRefuseHostArchitecture(t *testing.T) {
 	ref := compute.Default()
 	if ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {
 		t.Fatal("V4.1 admission fixture requires the non-device cpu-ref backend")
 	}
-	// Reuse the existing block-aligned Q2_K gate/up + Q3_K down fixture once.
 	m := v41MixedQuantExpertModel(t)
 	m.Cfg.SwigluLimit = 0
 	t.Cleanup(func() {

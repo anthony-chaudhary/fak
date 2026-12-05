@@ -12,8 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// This backend executes the CPU reference primitives. Its owner represents one
-// shared recording domain across distinct wrapper identities, not device proof.
 type executionOwnerTestBackend struct {
 	*v41SharedHeadRecorder
 	owner  *sync.Mutex
@@ -173,8 +171,6 @@ func TestBackendExecutionOwnerLifecycle(t *testing.T) {
 			t.Cleanup(snapshot.Close)
 			target := v41DenseTestSession(t, m, b)
 			if entry == "disable-retained-logits" {
-				// Prepare B's owned CPU-reference storage before A starts its
-				// paused forward. This is lifetime protocol, not CUDA allocation.
 				func() {
 					owner.Lock()
 					defer owner.Unlock()
@@ -345,8 +341,6 @@ func TestBackendExecutionOwnerCohortAndSelectedFailure(t *testing.T) {
 	}
 	executionOwnerAvailable(t, &owner, a, c)
 
-	// Exercise an otherwise unguarded selected-error close path. The original
-	// typed compressor failure must survive a FlushBatch cleanup panic.
 	primary, cleanup := errors.New("selected compressor failure"), errors.New("retirement failure")
 	b.hook = func(site string) {
 		if site == "matmul" {
@@ -376,8 +370,6 @@ func TestBackendExecutionOwnerRetirementAndNestedRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer snapshot.Close()
-	// This is the same private nested restore used by target transaction Abort
-	// and partial Commit. Borrowing this exact scope must not re-acquire it.
 	scope := s.beginBackendExecution()
 	func() {
 		defer scope.finish()
@@ -566,8 +558,6 @@ func TestBackendExecutionOwnerRealCohortVersusPublicStep(t *testing.T) {
 	}
 	b.hook = nil
 	executionOwnerAvailable(t, &owner, a, c, serial)
-	// Reverse direction: a real legacy public forward owns the domain, so the
-	// cohort must decline before Begin instead of joining its recording window.
 	entered2, release2 := make(chan struct{}), make(chan struct{})
 	var once2 sync.Once
 	releaseSecond := func() { once2.Do(func() { close(release2) }) }

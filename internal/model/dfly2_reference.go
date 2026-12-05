@@ -1,6 +1,3 @@
-// SPDX-License-Identifier: Apache-2.0
-// DFly2 draft block forward pass with shared target KV and top-k indices.
-
 package model
 
 import (
@@ -10,9 +7,6 @@ import (
 	"math"
 )
 
-// DFly2LayerWeights holds the weights for one DFly2 draft transformer layer.
-// When KV Share is active, draft layers reuse the target's KV cache directly
-// for context tokens and only project ephemeral K/V for the current block.
 type DFly2LayerWeights struct {
 	InputNorm    []float32 // [HiddenSize]
 	QProj        []float32 // [Heads*HeadDim, HiddenSize]
@@ -33,8 +27,6 @@ type DFly2LayerWeights struct {
 	MHCMLP       *DFly2MHCWeights
 }
 
-// DFly2MTPFusionWeights holds the target MTP input-fusion projection and
-// per-channel gates (slot0 / slot1 / broadcast).
 type DFly2MTPFusionWeights struct {
 	Mode     string    // "slot0", "slot1", or "broadcast"
 	ENorm    []float32 // [HiddenSize]
@@ -60,8 +52,6 @@ type DFly2ConfidenceHeadWeights struct {
 	Bias   float32
 }
 
-// DFly2Weights holds all draft model weights and borrowed target embedding /
-// LM-head tables. ContextProj and ContextNorm are nil when KV Share is active.
 type DFly2Weights struct {
 	EmbedTokens         []float32 // [VocabSize, HiddenSize] (borrowed from target)
 	LMHead              []float32 // [VocabSize, HiddenSize] (borrowed from target)
@@ -75,10 +65,6 @@ type DFly2Weights struct {
 	ConfidenceHead      *DFly2ConfidenceHeadWeights
 }
 
-// DFly2TargetContext carries the target-side inputs for one draft block pass.
-// TargetKVs is borrowed read-only from the target KV cache (zero draft KV
-// allocation). TargetTopK supplies the target indexer's top-k positions per
-// draft layer (or a single shared list when len(TargetTopK) == 1).
 type DFly2TargetContext struct {
 	TargetHiddens           [][]float32         // optional [NumTargetLayers][CtxLen*TargetHiddenSize]
 	ContextHiddens          [][]float32         // optional [NumHiddenLayers][CtxLen*HiddenSize]
@@ -100,16 +86,11 @@ type DFly2BlockOutput struct {
 	ConfidenceScores []float32 // optional [BlockSize] acceptance logits
 }
 
-// DFly2Reference executes the DFly2 draft block forward pass with zero
-// standalone draft KV cache. All state is passed per block; nothing is cached
-// across proposals.
 type DFly2Reference struct {
 	cfg     *DFly2Config
 	weights *DFly2Weights
 }
 
-// NewDFly2Reference validates cfg and weights and returns a stateless DFly2
-// reference runner.
 func NewDFly2Reference(cfg *DFly2Config, weights *DFly2Weights) (*DFly2Reference, error) {
 	if cfg == nil || weights == nil {
 		return nil, errors.New("dfly2: config and weights required")
@@ -189,8 +170,6 @@ func dfly2RoPE(x []float32, rows, heads, dim, firstPos int, theta float64) {
 	}
 }
 
-// FuseContextHidden projects and normalizes concatenated target layer hidden
-// states when KV Share is not active.
 func (r *DFly2Reference) FuseContextHidden(targetHiddens [][]float32) ([]float32, error) {
 	if r.weights.ContextProj == nil || r.weights.ContextNorm == nil {
 		return nil, errors.New("dfly2: context_proj/context_norm not configured (KV share active)")
@@ -223,8 +202,6 @@ func (r *DFly2Reference) FuseContextHidden(targetHiddens [][]float32) ([]float32
 	return dfly2RMSNorm(proj, r.weights.ContextNorm, seqLen, r.cfg.HiddenSize, float32(r.cfg.RMSNormEps))
 }
 
-// FuseMTPInput computes the gated MTP input fusion residual [blockSize, HiddenSize]
-// matching AngelSpec's MTPFusion.forward.
 func (r *DFly2Reference) FuseMTPInput(anchorEmbed, prevHidden []float32, blockSize int) ([]float32, error) {
 	m := r.weights.MTPFusion
 	if m == nil {
@@ -549,8 +526,6 @@ func (r *DFly2Reference) selectBlockDraftTokens(logits, hidden []float32, blockS
 	return draftTokens, conf, nil
 }
 
-// ForwardBlock runs one DFly2 draft block forward pass over shared target KV
-// at the target indexer's top-k positions plus the current block's tokens.
 func (r *DFly2Reference) ForwardBlock(
 	ctx context.Context,
 	anchorToken int,

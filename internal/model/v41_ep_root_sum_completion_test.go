@@ -83,7 +83,6 @@ func TestV41EPRootSumPreservesFailureVerdict(t *testing.T) {
 						wg.Add(1)
 						go func(rank int, g *DistComm) {
 							defer wg.Done()
-							// Only the fixture owns peer cancellation when the root exits its goroutine.
 							defer g.Close()
 							c := &v41ExpertParallelCollective{g: g, timeout: 2 * time.Second}
 							defer func() { failures[rank] = c.failure }()

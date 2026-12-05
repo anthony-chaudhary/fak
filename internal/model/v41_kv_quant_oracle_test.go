@@ -8,19 +8,10 @@ import (
 	"testing"
 )
 
-// Unwired host emulation of the DeepInfer V4.1 KV cache casts applied to fak's
-// projected window and compressed rows: e4m3 with one UE8M0 scale per 32
-// values for window rows (and compressed rows when FP4 is off), e2m1 with one
-// e4m3 scale per 16 values for compressed rows. It measures the attention
-// output delta against fak's bf16 rows on a synthetic fixture; it is not
-// parity with the official engine and no forward path calls it.
-
 var errV41KVQuantOracle = errors.New("model: v41 KV quant oracle refused")
 
 const v41KVQuantOracleFP4Group = 16
 
-// v41KVQuantOracleE4M3RNE narrows a finite non-negative value to the nearest
-// e4m3 code, ties to even, saturating at 448.
 func v41KVQuantOracleE4M3RNE(v float32) byte {
 	for code := byte(0); code < 0x7e; code++ {
 		mid := (fp8E4M3ToF32(code) + fp8E4M3ToF32(code+1)) / 2
@@ -61,8 +52,6 @@ func v41KVQuantOracleFP4Encode(row []float32) (codes, sf []byte, err error) {
 		for _, v := range tile {
 			amax = max(amax, float32(math.Abs(float64(v))))
 		}
-		// The scale is narrowed to e4m3 first and its decoded value inverted, so
-		// the codes are quantized with exactly the scale stored beside them.
 		sf[g] = v41KVQuantOracleE4M3RNE(min(float32(max(amax, float32(6*0x1p-9))*float32(1.0/6.0)), 448))
 		mult := float32(1) / fp8E4M3ToF32(sf[g])
 		for i, v := range tile {
@@ -120,8 +109,6 @@ func v41KVQuantOracleProfileRows(window, compressed [][]float32, compressedFP4 b
 	return w, c, nil
 }
 
-// v41KVQuantOracleFP8DivExp is the store-kernel scale rule, which divides by
-// 448 where v41DSparkActFP8 multiplies by float32(1/448).
 func v41KVQuantOracleFP8DivExp(amax float32) int {
 	bits := math.Float32bits(float32(max(amax, float32(1e-4)) / 448))
 	return int((bits-1)>>23) + 1 - 127

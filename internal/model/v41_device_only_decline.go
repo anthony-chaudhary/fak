@@ -1,11 +1,5 @@
 package model
 
-// Under ExecutionPolicyDeviceOnly a projection, activation or expert seam that
-// is unbound, or that declines at run time, would hand the op back to the host
-// arm. These wrappers turn both into the typed device-only refusal instead
-// (errors.Is errV41DeviceOnlyHostOp), retire the session, and never replay on
-// the host (Refs #13668).
-
 func (s *Session) v41DeviceOnlyDeclined(layer int, op string) error {
 	cause := &v41DeviceOnlyHostOpError{ops: []v41HostOp{{name: op, site: "declined device seam"}}}
 	backend := ""
@@ -105,9 +99,6 @@ func v41DeviceOnlyDown(s *Session, f v41ExpertDownFunc) v41ExpertDownFunc {
 	}
 }
 
-// v41DeviceOnlyExpertPanel is the device-only wrapper for the batched
-// prefill-expert panel seam: an unbound or declining panel refuses typed
-// instead of handing the group back to the host stream.
 func v41DeviceOnlyExpertPanel(s *Session, f v41ExpertPanelFunc) v41ExpertPanelFunc {
 	return func(layer int, stem string, rows []v41ExpertRow, inputs [][]float32, weights []float32) ([][]float32, v41ExpertPanelOutcome, error) {
 		if f != nil {

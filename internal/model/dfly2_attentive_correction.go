@@ -1,6 +1,3 @@
-// SPDX-License-Identifier: Apache-2.0
-// Attentive hidden-states correction over context latents and optional block keys.
-
 package model
 
 import (
@@ -11,8 +8,6 @@ import (
 
 const dfly2AttentiveMaxBlockSlots = 16
 
-// DFly2AttentiveCorrectionWeights holds parameters for MLA cross-attention
-// hidden-state correction conditioned on [norm(h); norm(e_{prev})].
 type DFly2AttentiveCorrectionWeights struct {
 	HiddenSize    int
 	NumHeads      int
@@ -113,9 +108,6 @@ func (w *DFly2AttentiveCorrectionWeights) Validate() error {
 	return nil
 }
 
-// ApplyDFly2AttentiveCorrection computes the attentive correction delta [slots, HiddenSize]
-// and per-slot active mask [slots] over context latents [ctxLen, KVLoraRank+QKRopeHeadDim]
-// at sparse indices [slots][K], with optional intra-block keys.
 func ApplyDFly2AttentiveCorrection(
 	hiddenNorm, embedNorm []float32,
 	positionIDs []int,

@@ -13,8 +13,6 @@ type v41SparsePrefillCall struct {
 	live    func() bool
 }
 
-// Select before QKV effects. Replaced callbacks cannot acquire this capability
-// by wrapping the ordinary callback; only a live canonical session binding may.
 func (m *Model) v41PrepareSparsePrefill(st *v41ForwardState, scratch *v41ProjScratch, full bool, l, seq, heads, dim int, trace *v41ActivationTraceState) *v41SparsePrefillCall {
 	if m == nil || st == nil || scratch == nil || !full || seq < 2 || seq > math.MaxInt32/32768 || heads != 64 || dim != 512 || m.Cfg.QKRopeHeadDim != 64 || m.Cfg.OGroups != 8 || trace != nil || m.lora != nil || m.prism != nil || tensorLookupProbe != nil || m.v41CompressorHostCustomClock() {
 		return nil
@@ -82,8 +80,6 @@ func (m *Model) v41PrepareSparsePrefill(st *v41ForwardState, scratch *v41ProjScr
 	return &v41SparsePrefillCall{backend: b, live: live}
 }
 
-// Infallible bit capture preserves the legacy wkv/row-wise normalization error
-// order. Validation of the captured pre-RoPE panel occurs only at contraction.
 func v41SparsePrefillBits(x []float32) []uint16 {
 	out := make([]uint16, len(x))
 	for i, v := range x {
@@ -112,8 +108,6 @@ func (m *Model) v41SparsePrefillContract(call *v41SparsePrefillCall, l, seq int,
 		return fail("overflow")
 	}
 	x := compute.V41SparsePrefillInput{Queries: seq, Keys: rows, TableRows: seq, Q: qkv.preRoPE, Scale: m.Cfg.attnScale(), Sink: append([]float32(nil), sink...), Lengths: make([]int32, seq), Positions: make([]uint32, seq)}
-	// Validate every original row and ID before masking. The selected whole-panel
-	// contract may report cross-row malformed inputs earlier than scalar attention.
 	for _, bank := range [][][]float32{qkv.kvRows, src.sharedKV} {
 		for _, row := range bank {
 			if len(row) != 512 {

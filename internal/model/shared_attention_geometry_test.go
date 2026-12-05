@@ -7,9 +7,6 @@ import (
 )
 
 // fak-test:runtime fast est=10ms lane=default
-// TestSharedAttentionGeometryRefusals pins the shared-attention geometry contract ADAPTED
-// valid GQA/RoPE passes; qh=3/kh=2, odd rotary_dim, misaligned head_dim, dup KV slots, and
-// aliased buffers refuse via sentinel errors.
 func TestSharedAttentionGeometryRefusals(t *testing.T) {
 	good := SharedAttentionShape{QueryHeads: 4, KVHeads: 2, HeadDim: 64, RotaryDim: 32, Capacity: 128}
 	if err := good.Validate(); err != nil {
@@ -46,7 +43,6 @@ func TestSharedAttentionGeometryRefusals(t *testing.T) {
 		}
 	}
 
-	// Append: unique in-capacity slots on disjoint stores pass.
 	rowBytes := good.KVHeads * good.HeadDim * sharedAttentionF32Bytes // 512
 	cacheBytes := good.Capacity * rowBytes                            // 65536
 	appendGood := SharedAttentionAppend{
@@ -84,8 +80,6 @@ func TestSharedAttentionGeometryRefusals(t *testing.T) {
 		}
 	}
 
-	// View: the byte mask[row*stride+key] alone decides visible keys; bounds and
-	// output-vs-input disjointness are refused by sentinel.
 	viewGood := SharedAttentionView{
 		Shape:      good,
 		Rows:       2,
@@ -126,8 +120,6 @@ func TestSharedAttentionGeometryRefusals(t *testing.T) {
 		}
 	}
 
-	// ForwardTP seam: with the contract flag set, a non-dividing GQA shape refuses via
-	// the sentinel before any sharded-attention dispatch; compliant geometry runs.
 	badCfg := Config{
 		HiddenSize: 96, NumLayers: 1, NumHeads: 3, NumKVHeads: 2, HeadDim: 32,
 		IntermediateSize: 96, VocabSize: 40, RMSNormEps: 1e-5, RopeTheta: 10000,

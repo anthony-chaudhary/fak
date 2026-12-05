@@ -1,7 +1,5 @@
 //go:build vulkan && linux && cgo
 
-// Run serially from the repository root: FAK_VULKAN_SPIRV="$PWD/internal/compute/spirv" FAK_VULKAN_REQUIRE_DEVICE=1 FAK_VULKAN_DISPATCH_PROFILE=1 go test -tags vulkan ./internal/model -run '^TestV41MHCProjectionVulkan$' -count=1 -timeout=5m
-// The synthetic full H5120/HC4 leaf has 491,520 cells and 1,966,080 host F32 bytes; this does not witness a full checkpoint or its dtype/layout.
 package model
 
 import (
@@ -102,7 +100,6 @@ func v41MHCProjVulkanFixture(t *testing.T, dtype string) (*Model, *Model) {
 			control.manifest[name] = meta
 		}
 	}
-	// Immutable sources are shared; each named host control preserves its layout.
 	control.raw, control.kqw = m.raw, m.kqw
 
 	return m, control
@@ -113,9 +110,6 @@ func putMHCProjectionFloat(dst []byte, value float32) {
 	dst[0], dst[1], dst[2], dst[3] = byte(bits), byte(bits>>8), byte(bits>>16), byte(bits>>24)
 }
 
-// v41MHCDeviceReplay is a host mHC projection that reuses the device's raw dot
-// products, in call order, for bit-equal activations. Only the reduction order
-// is borrowed; the RMS scale is the production serial F32 code.
 func v41MHCDeviceReplay(b *v41MHCProjBackend, leaf int, next *int, fault *string) v41MHCProjectionFunc {
 	return func(_ int, input []float32, _ int, eps float32, full, _ bool) ([]float32, v41DenseProjectionOutcome, error) {
 		if *fault != "" {
@@ -209,12 +203,10 @@ func TestV41MHCProjectionVulkan(t *testing.T) {
 			}
 			hc := m.Cfg.DeepSeekV41.HCMult
 			inputWidth := hc * m.Cfg.HiddenSize
-			// Each stream has a pre/post coefficient and a residual coefficient for every stream pair.
 			coefficientWidth := 2*hc + hc*hc
 			b, hostBackend := newV41MHCProjBackend(20480, false), newV41MHCProjBackend(20480, dtype == "Q2_K")
 			b.Backend, hostBackend.Backend = be, be
 			s, host := v41EngProjSession(t, m, b), v41EngProjSession(t, control, hostBackend)
-			// Explicitly decline only mHC; transposed F32 is device eligible too.
 			decline := func(int, []float32, int, float32, bool, bool) ([]float32, v41DenseProjectionOutcome, error) {
 				return nil, v41ProjectionDeclined, nil
 			}
@@ -242,9 +234,6 @@ func TestV41MHCProjectionVulkan(t *testing.T) {
 					t.Fatal("independent named raw coefficient oracle unavailable")
 				}
 			}
-			// F32 logits move by reduction order alone once BF16 stream boundaries
-			// amplify last-bit coefficient differences (#13808), so F32 parity is
-			// held against a host control that replays the device's dot products.
 			replayed, replayFault := 0, ""
 			if dtype == "F32" {
 				replay = v41EngProjSession(t, control, hostBackend)
@@ -342,7 +331,6 @@ func TestV41MHCProjectionVulkan(t *testing.T) {
 						t.Error("physical witness read cached immutable mHC weight")
 					}
 				}
-				// The replay control runs after every delta window closes.
 				oracle, replayDiff := want, math.NaN()
 				if replay != nil {
 					if index == 1 {
@@ -368,7 +356,6 @@ func TestV41MHCProjectionVulkan(t *testing.T) {
 				t.Logf("backend=%s device=%q driver=%q runtime=%q dtype=%s synthetic_H5120_HC4_out24_in20480 phase=%s cold=%t tokens=%d actual_mhc_matmuls=%d actual_rows=%d q2_dispatches=%d h2d_bytes=%d d2h_bytes=%d compute_dispatches=%d raw_coefficient_rel_drift=%g cosine=%g max_diff=%g replay_max_diff=%g greedy=%d/%d default_mhc_json=%s actual_host_control_json=%s", observation.Identity.Backend, observation.Identity.Device, observation.Identity.Driver, observation.Identity.Runtime, dtype, phase, index == 0, len(ids), b.attempts-attempts, rows, q2, observation.Counters.H2DBytes, observation.Counters.D2HBytes, observation.Counters.ComputeDispatches, coefficientDrift, cosine, maxDiff, replayDiff, greedyGot, greedyWant, data, controlData)
 			}
 		})
-		// Sequential subtest cleanup releases sessions and model caches before the next ~755 MB immutable synthetic source is constructed.
 		runtime.GC()
 	}
 }

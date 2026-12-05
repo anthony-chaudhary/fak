@@ -39,11 +39,8 @@ func TestQ4KEmbeddingQwen35MetalSessionGuard(t *testing.T) {
 	}
 	s := &Session{M: m, Cache: NewKVCache(m.Cfg), Q4K: true, Metal: true, MetalQ4K: true}
 
-	// The native planner's exact backend-nil resident-Q4_K Metal tuple must pass
-	// the public-entry guard before Qwen hybrid route selection.
 	s.validateDenseGPULayers()
 
-	// Pin the row-gather continuation: a whole-table fallback would panic in embedRows.
 	rows := make([]float32, 2*hidden)
 	m.embedRowsInto(rows, []int{1, 0}, hidden, m.Cfg)
 	for i, got := range rows {

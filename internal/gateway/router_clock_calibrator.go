@@ -6,8 +6,6 @@ import (
 	"sync"
 )
 
-// RouterPongSample records one client<->router RTT probe exchange with the
-// router's wall-clock timestamp carried in the pong.
 type RouterPongSample struct {
 	ClientSendPerfNS int64
 	ClientRecvPerfNS int64
@@ -20,15 +18,11 @@ func (s RouterPongSample) RTTNS() int64 {
 	return s.ClientRecvPerfNS - s.ClientSendPerfNS
 }
 
-// OffsetNS returns the implied clock offset (router_wall_ns - midpoint_perf_ns)
-// in nanoseconds.
 func (s RouterPongSample) OffsetNS() float64 {
 	midpoint := float64(s.ClientSendPerfNS) + float64(s.ClientRecvPerfNS-s.ClientSendPerfNS)/2.0
 	return float64(s.RouterSentWallNS) - midpoint
 }
 
-// RouterClockCalibrator tracks clock offset from RTT probes and optionally
-// observes router-pong wall timestamps during startup and periodic RTT probes.
 type RouterClockCalibrator struct {
 	mu                 sync.RWMutex
 	observeRouterPongs bool
@@ -49,8 +43,6 @@ type RouterClockConfig struct {
 	MADK               float64
 }
 
-// NewRouterClockCalibrator creates a RouterClockCalibrator with sensible
-// defaults for any zero-valued fields.
 func NewRouterClockCalibrator(cfg RouterClockConfig) *RouterClockCalibrator {
 	if cfg.WindowCap <= 0 {
 		cfg.WindowCap = 32
@@ -70,9 +62,6 @@ func NewRouterClockCalibrator(cfg RouterClockConfig) *RouterClockCalibrator {
 	}
 }
 
-// ObservePong records a probe sample into the rolling window. When
-// sample.IsRouterPong is true and ObserveRouterPongs is false, the sample is
-// ignored and false is returned.
 func (c *RouterClockCalibrator) ObservePong(sample RouterPongSample) bool {
 	if sample.IsRouterPong && !c.observeRouterPongs {
 		return false
@@ -96,15 +85,10 @@ func (c *RouterClockCalibrator) ObservePong(sample RouterPongSample) bool {
 	return true
 }
 
-// IsCurrentlyCalibrating reports true while the active window has fewer than
-// MinActiveSamples or has gone stale relative to nowPerfNS.
 func (c *RouterClockCalibrator) IsCurrentlyCalibrating(nowPerfNS int64) bool {
 	return !c.IsCurrentlyCalibrated(nowPerfNS)
 }
 
-// IsCurrentlyCalibrated reports true when the active window has at least
-// MinActiveSamples and (if MaxWindowAgeNS > 0) the latest sample is within
-// MaxWindowAgeNS of nowPerfNS.
 func (c *RouterClockCalibrator) IsCurrentlyCalibrated(nowPerfNS int64) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -118,8 +102,6 @@ func (c *RouterClockCalibrator) IsCurrentlyCalibrated(nowPerfNS int64) bool {
 	return true
 }
 
-// OffsetNS returns the MAD-filtered minimum-RTT clock offset estimate in
-// nanoseconds and whether an estimate is available.
 func (c *RouterClockCalibrator) OffsetNS() (int64, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -162,8 +144,6 @@ func (c *RouterClockCalibrator) OffsetNS() (int64, bool) {
 	return int64(math.Round(c.window[best].OffsetNS())), true
 }
 
-// WallNSAt converts a client monotonic perfNS timestamp to estimated router
-// wall-clock nanoseconds using the current offset estimate.
 func (c *RouterClockCalibrator) WallNSAt(perfNS int64) (int64, bool) {
 	offset, ok := c.OffsetNS()
 	if !ok {

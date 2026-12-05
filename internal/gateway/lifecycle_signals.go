@@ -1,8 +1,5 @@
 package gateway
 
-// LifecycleSignals is the in-process snapshot guard lifecycle actuators consume.
-// It is deliberately the same information the /metrics compatibility surface renders,
-// but reading it here cannot race a loopback socket or silently fail open.
 type LifecycleSignals struct {
 	DenyAllConsecutive         int
 	DenyAllSameConsecutive     int
@@ -15,8 +12,6 @@ type LifecycleSignals struct {
 	RelayWouldRotateSeen       bool
 }
 
-// LifecycleSignalsSnapshot reads the guard lifecycle counters directly from this
-// Server's metrics state. A nil/bare server returns a valid conservative snapshot.
 func (s *Server) LifecycleSignalsSnapshot() LifecycleSignals {
 	if s == nil || s.metrics == nil {
 		return LifecycleSignals{

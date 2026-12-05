@@ -7,11 +7,6 @@ import (
 	"testing"
 )
 
-// TestMultimodalSpliceImagePadsPlacesEncoderRowsAtPlaceholders is the seam's done
-// condition: a template prompt carrying ONE <|image_pad|> per image expands to the
-// encoder's token count, splices into ordered parts, and reaches the decoder as a row
-// sequence whose length is the expanded prompt length with each image's rows bit-exact at
-// its own placeholder offsets — in prompt order, not merely in the right quantity.
 func TestMultimodalSpliceImagePadsPlacesEncoderRowsAtPlaceholders(t *testing.T) {
 	m := multimodalTestModel()
 	const pad = 7
@@ -26,7 +21,6 @@ func TestMultimodalSpliceImagePadsPlacesEncoderRowsAtPlaceholders(t *testing.T) 
 	if err != nil {
 		t.Fatalf("ExpandImagePads: %v", err)
 	}
-	// 6 template ids - 2 placeholders + (2 + 3) image rows = 9.
 	if len(expanded) != 9 {
 		t.Fatalf("expanded length = %d, want 9 (got %v)", len(expanded), expanded)
 	}
@@ -35,7 +29,6 @@ func TestMultimodalSpliceImagePadsPlacesEncoderRowsAtPlaceholders(t *testing.T) 
 	if err != nil {
 		t.Fatalf("SpliceImagePads: %v", err)
 	}
-	// text[1,2] | imgA | text[3] | imgB | text[4]
 	if len(req.Parts) != 5 {
 		t.Fatalf("parts = %d, want 5 (text/image/text/image/text)", len(req.Parts))
 	}
@@ -55,7 +48,6 @@ func TestMultimodalSpliceImagePadsPlacesEncoderRowsAtPlaceholders(t *testing.T) 
 		t.Fatalf("verdict = %+v, want allow with 2 images and 5 embedding tokens", verdict)
 	}
 
-	// imgA occupies expanded positions 2..3, imgB positions 5..7.
 	assertRowsBitEqual(t, rows, 2, imgA.Vectors, "imgA")
 	assertRowsBitEqual(t, rows, 5, imgB.Vectors, "imgB")
 
@@ -68,14 +60,10 @@ func TestMultimodalSpliceImagePadsPlacesEncoderRowsAtPlaceholders(t *testing.T) 
 	}
 }
 
-// TestMultimodalSpliceImagePadsRejectsTokenCountMismatch pins the reconciliation itself:
-// a placeholder run that does not match the encoder's row count for that image is a typed
-// error naming both counts — never a silent truncation or pad.
 func TestMultimodalSpliceImagePadsRejectsTokenCountMismatch(t *testing.T) {
 	m := multimodalTestModel()
 	const pad = 7
 
-	// Prompt expanded for a 2-token image, but the encoder yielded 3 rows.
 	ids := []int{1, pad, pad, 2}
 	img := validVisionEmbedding(m, 3)
 
@@ -88,35 +76,27 @@ func TestMultimodalSpliceImagePadsRejectsTokenCountMismatch(t *testing.T) {
 	}
 }
 
-// TestMultimodalSpliceImagePadsRejectsImageCountMismatch covers the other axis: the number
-// of placeholder RUNS must equal the number of encoded images, in both directions.
 func TestMultimodalSpliceImagePadsRejectsImageCountMismatch(t *testing.T) {
 	m := multimodalTestModel()
 	const pad = 7
 	policy := MultimodalPolicy{Mode: MultimodalModeQuarantine}
 
-	// Two runs, one image.
 	twoRuns := []int{pad, 1, pad}
 	if _, err := SpliceImagePads(twoRuns, pad, []*VisionEmbedding{validVisionEmbedding(m, 1)}, policy); !errors.Is(err, ErrVisionSplice) {
 		t.Fatalf("two runs / one image: error = %v, want ErrVisionSplice", err)
 	}
 
-	// One run, two images.
 	oneRun := []int{1, pad, 2}
 	imgs := []*VisionEmbedding{validVisionEmbedding(m, 1), validVisionEmbedding(m, 1)}
 	if _, err := SpliceImagePads(oneRun, pad, imgs, policy); !errors.Is(err, ErrVisionSplice) {
 		t.Fatalf("one run / two images: error = %v, want ErrVisionSplice", err)
 	}
 
-	// Images supplied against a vocab with no placeholder at all.
 	if _, err := SpliceImagePads([]int{1, 2}, -1, imgs[:1], policy); !errors.Is(err, ErrVisionSplice) {
 		t.Fatalf("no placeholder in vocab: error = %v, want ErrVisionSplice", err)
 	}
 }
 
-// TestMultimodalExpandImagePadsExpandsPerImageTokenCount pins the template-side half: one
-// placeholder per image becomes NumImageTokens copies, the caller's ids are never mutated,
-// and a prompt/image count disagreement is refused before any splice is attempted.
 func TestMultimodalExpandImagePadsExpandsPerImageTokenCount(t *testing.T) {
 	const pad = 7
 	ids := []int{1, pad, 2, pad, 3}
@@ -149,9 +129,6 @@ func TestMultimodalExpandImagePadsExpandsPerImageTokenCount(t *testing.T) {
 	}
 }
 
-// TestMultimodalSpliceImagePadsTextOnlyMatchesForward proves the seam is inert for text:
-// a prompt with no placeholders and no images forwards bit-for-bit identically to the
-// plain text path, so wiring vision in cannot perturb a text-only model.
 func TestMultimodalSpliceImagePadsTextOnlyMatchesForward(t *testing.T) {
 	m := multimodalTestModel()
 	ids := []int{1, 2, 3}
@@ -175,8 +152,6 @@ func TestMultimodalSpliceImagePadsTextOnlyMatchesForward(t *testing.T) {
 	}
 }
 
-// offsetVisionEmbedding shifts every component so two embeddings built by
-// validVisionEmbedding are distinguishable — which is what makes an ORDER assertion real.
 func offsetVisionEmbedding(e *VisionEmbedding, d float32) *VisionEmbedding {
 	for _, v := range e.Vectors {
 		for i := range v {

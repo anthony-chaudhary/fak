@@ -104,8 +104,6 @@ func TestStopCountFourWireBoundary(t *testing.T) {
 		for _, stream := range []bool{false, true} {
 			for _, n := range []int{0, 1, 32, 33} {
 				t.Run(fmt.Sprintf("%s/stream=%t/count=%d", wire, stream, n), func(t *testing.T) {
-					// Empty entries and duplicates still consume the cardinality budget;
-					// Unicode, whitespace and boundary-length literal bytes must remain unchanged.
 					stops := make([]string, n)
 					for i := range stops {
 						stops[i] = []string{"", "\u00a0終", " STOP ", strings.Repeat("x", 256)}[i%4]
@@ -225,13 +223,10 @@ func TestStopCountPrecedesRosterlessEPFanout(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					// Formatting is intentionally noncanonical: fanout must retain the
-					// exact original wire rather than remarshal the decoded request.
 					original := " \n" + string(raw) + "\n "
 					req.Body = io.NopCloser(strings.NewReader(original))
 					rr := httptest.NewRecorder()
 					srv.Handler().ServeHTTP(rr, req)
-					// The handler's deferred EP join completes before these assertions.
 					if n == 33 {
 						requireStopLimitError(t, rr)
 						if p.calls != 0 || len(deliveries) != 0 {

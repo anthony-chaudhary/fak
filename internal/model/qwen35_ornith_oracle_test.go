@@ -10,43 +10,13 @@ import (
 	"testing"
 )
 
-// Ornith 1.0 (DeepReinforce) is a Qwen3.5 architecture (#1026): the published config
-// declares family `qwen3_5` / `qwen3_5_moe`, so fak serves it through the existing
-// qwen35.go hybrid path plus the generic MoE FFN — no new arch port. This is the
-// per-size HF-oracle parity SCAFFOLD for that claim (#1031): a runnable witness that
-// the pure-Go Ornith forward reproduces HF transformers to f32 tolerance, AND that the
-// loader derived the three documented Ornith specifics:
-//
-//   - M-RoPE collapses to text-only — Ornith inherits Qwen's multimodal rope_dim_per_layer
-//     but, with the vision tower dropped, rotary must reduce to the plain text rotary
-//     denominator (no mrope section interleave on the text path).
-//   - attn_output_gate is applied on the full-attention layers (the sigmoid readout gate
-//     that distinguishes Qwen3.5 full attention from a plain GQA layer).
-//   - vision/MTP heads are skipped at load (model.visual.* and mtp.*), exactly like the
-//     hybrid qwen35 materialization already does.
-//
-// HONEST SCAFFOLD: the real Ornith oracle fixture (HF reference vectors + weights) is NOT
-// present on a CI box, so this test SKIPS with a clear regeneration hint when the default
-// fixture directory is absent — it never falsely passes. An explicit FAK_ORNITH_ORACLE_DIR
-// makes the fixture mandatory so a broken witness job fails closed. It turns green only
-// against a real fixture. To regenerate, point the exporter at a tiny qwen3_5 / qwen3_5_moe
-// Ornith checkpoint the way ornithOracleExportHint describes.
-
-// ornithOracleDirEnv overrides the default in-tree fixture dir with an out-of-tree path
-// (e.g. a fixture exported on an artifact node and mounted elsewhere on a verify box).
 const ornithOracleDirEnv = "FAK_ORNITH_ORACLE_DIR"
 
-// ornithOracleDir is the gitignored default fixture export location, sibling of the other
-// .cache/oracle-* fixtures resolveOracleDir already understands.
 const ornithOracleDir = ".cache/oracle-ornith"
 
 const ornithOracleModel = ".cache/ornith-tiny"
 const ornithOraclePromptIDsJSON = `[[785,6722,315,9621,374],[16,11,220,17,11,220,18,11,220,19,11],[750,912,2877,11,293,982,262,470]]`
 
-// ornithOracleExportHint builds the dense Ornith-9B text surrogate with the exact
-// M-RoPE/partial-RoPE/gated-attention axes, then exports HF reference traces through
-// the shared qwen35 exporter. The 35B MoE builder and both committed parity fixtures
-// remain acceptance work for #1031; this command repairs only the dense regeneration spine.
 const ornithOracleExportHint = "from fak/: python3 internal/model/make_qwen35_tiny.py " + ornithOracleModel +
 	" --ornith && python3 internal/model/export_oracle.py --online --model " + ornithOracleModel +
 	" --out internal/model/" + ornithOracleDir + " --prompt-ids-json '" + ornithOraclePromptIDsJSON + "'"
@@ -120,17 +90,10 @@ func TestOrnithOracleBuilderContract(t *testing.T) {
 	}
 }
 
-// ornithFixtureDir resolves the fixture directory: the FAK_ORNITH_ORACLE_DIR override wins
-// when set, otherwise the in-tree default. The actual present/absent decision (and the
-// clean t.Skip when no weights are exported) is left to loadFixtureDir/resolveOracleDir so
-// this test shares the exact skip-guard idiom of every other oracle-gated test here.
 func ornithFixtureDir() string {
 	return ornithFixtureDirFrom(os.Getenv(ornithOracleDirEnv), ornithOracleDir)
 }
 
-// ornithMissingFixtureMaySkip distinguishes an optional local witness from an
-// explicitly configured witness job. Once an operator names a fixture path,
-// absence is a broken witness and must fail closed instead of reporting SKIP.
 func ornithMissingFixtureMaySkip() bool {
 	_, configured := os.LookupEnv(ornithOracleDirEnv)
 	return !configured
@@ -204,33 +167,20 @@ func envWithout(env []string, name string) []string {
 	return out
 }
 
-// TestOptionalOrnithOracleForwardMatchesHF is the per-size Ornith HF-oracle parity witness.
-// It is OPTIONAL by default: loadFixtureDir t.Skips cleanly when the gitignored fixture is
-// absent (and under -short), so an unconfigured CI box with no weights stays green instead of
-// falsely passing. FAK_ORNITH_ORACLE_DIR opts into a mandatory witness. With a real fixture
-// present it asserts the Ornith specifics, then per-layer hidden-state cosine >= 0.9999 and
-// argmax parity at every position via the shared oracle asserter.
 func TestOptionalOrnithOracleForwardMatchesHF(t *testing.T) {
 	dir := ornithFixtureDir()
 	m, doc := loadFixtureDir(t, dir, ornithMissingFixtureMaySkip())
 	cfg := m.Cfg
 
-	// Ornith is a qwen3_5 / qwen3_5_moe arch (#1026); the hybrid linear-attention axis must
-	// have loaded, or the fixture is not the model this test witnesses.
 	if !cfg.IsQwen35Hybrid() {
 		t.Fatalf("%s did not load as a qwen3_5 Ornith hybrid (layer_types=%v); regenerate: %s",
 			dir, cfg.LayerTypes, ornithOracleExportHint)
 	}
 
-	// --- Ornith specific #1: attn_output_gate applied on full-attention layers ----------
-	// The sigmoid readout gate is architectural for Qwen3.5 full attention; a missing knob
-	// would silently change the math and make the parity check below meaningless.
 	if !cfg.AttnOutputGate {
 		t.Fatalf("%s attn_output_gate not derived (full-attention readout gate); regenerate: %s",
 			dir, ornithOracleExportHint)
 	}
-	// There must be at least one full-attention layer for that gate to apply to — otherwise
-	// the assertion is vacuous (an all-linear stack would never exercise the gated path).
 	nFull, nLinear := 0, 0
 	for l := 0; l < cfg.NumLayers; l++ {
 		if cfg.isLinearAttnLayer(l) {
@@ -244,12 +194,6 @@ func TestOptionalOrnithOracleForwardMatchesHF(t *testing.T) {
 			dir, nFull, nLinear, cfg.NumLayers)
 	}
 
-	// --- Ornith specific #2: M-RoPE collapses to text-only ------------------------------
-	// Ornith inherits Qwen's multimodal rope_dim_per_layer, but with the vision tower
-	// dropped the rotary must reduce to the plain text rotary. When the loader carries a
-	// per-layer rope-dim section vector it must be uniform across the decoder (no
-	// position/section interleave on the text path); a non-uniform vector would mean the
-	// mrope section split survived into the text forward, which is the bug this row guards.
 	if rd := cfg.RopeDimPerLayer; len(rd) > 0 {
 		for l := 1; l < len(rd); l++ {
 			if rd[l] != rd[0] {
@@ -259,10 +203,6 @@ func TestOptionalOrnithOracleForwardMatchesHF(t *testing.T) {
 		}
 	}
 
-	// --- Ornith specific #3: vision tower + MTP head skipped at load --------------------
-	// Ornith ships a multimodal vision encoder (model.visual.*) and a multi-token-prediction
-	// head (mtp.*) the text forward never reads; the qwen35 load path drops them. Assert the
-	// family gate is on AND no such tensor survived into the loaded manifest.
 	if !cfg.dropsMtpAndVisualAtLoad() {
 		t.Fatalf("%s dropsMtpAndVisualAtLoad=false; Ornith vision/MTP skip not gated", dir)
 	}
@@ -272,16 +212,10 @@ func TestOptionalOrnithOracleForwardMatchesHF(t *testing.T) {
 		}
 	}
 
-	// --- parity witness -----------------------------------------------------------------
-	// Real fixtures only: per-layer hidden-state cosine >= 0.9999 and argmax parity at every
-	// position, plus the cached-prefill cross-check, via the shared oracle asserter.
 	resolved, _ := resolveOracleDir(dir)
 	assertForwardMatchesHFOracle(t, resolved, m, doc)
 }
 
-// isQwen35DroppedTensor reports whether a tensor name belongs to the vision tower or the
-// MTP head that the Ornith/qwen35 load path drops. Kept local to this scaffold so the
-// assertion reads the same family-agnostic prefixes the loader's skip uses.
 func isQwen35DroppedTensor(name string) bool {
 	return strings.HasPrefix(name, "model.visual.") || strings.HasPrefix(name, "mtp.")
 }

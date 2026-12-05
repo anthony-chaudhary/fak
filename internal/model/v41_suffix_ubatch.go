@@ -8,13 +8,8 @@ import (
 	"strconv"
 )
 
-// v41SuffixUbatchEnv selects the batched suffix prefill. A positive value is the
-// shortest suffix it takes (at least 2); empty, zero or invalid keeps the
-// per-token suffix.
 const v41SuffixUbatchEnv = "FAK_V41_SUFFIX_UBATCH"
 
-// v41SuffixUbatchMaxRows bounds the open step transactions of one ubatch; a
-// longer suffix runs as consecutive, evenly sized ubatches.
 const v41SuffixUbatchMaxRows = 1024
 
 // v41SuffixUbatchProbe observes each completed ubatch's row count in tests.
@@ -28,13 +23,6 @@ func v41SuffixUbatchMinRows() int {
 	return max(n, 2)
 }
 
-// prefillV41SuffixBatched is the expert-grouped form of prefillV41Suffix. Each
-// suffix position keeps its own step transaction, but the layer loop is outer:
-// every position prepares the layer and publishes its window row, the ubatch's
-// routed experts are contracted expert-major once, then every position
-// finishes the layer. Positions commit in order, so the session ends exactly
-// where the per-token suffix would. It reports false, with the session
-// unchanged, when the batched route does not apply.
 func (s *Session) prefillV41SuffixBatched(ids []int, wantLogits bool) ([]float32, bool) {
 	minRows := v41SuffixUbatchMinRows()
 	st := s.v41State()
@@ -52,8 +40,6 @@ func (s *Session) prefillV41SuffixBatched(ids []int, wantLogits bool) ([]float32
 			if v41SuffixFailureIsSelected(s.M, err) {
 				panic(err)
 			}
-			// A failed ubatch may leave earlier positions committed or a ring row
-			// restored out of order, so rebuild every layer state from history.
 			return s.prefillV41Refold(st, startLen, ids, wantLogits), true
 		}
 		s.M.v41NoteWorkload(v41WorkloadSuffixBatch, end-done, end-done)
@@ -81,8 +67,6 @@ func (s *Session) v41SuffixUbatch(ids []int, wantLogits bool) (logits []float32,
 func (s *Session) v41SuffixUbatchBody(ids []int, wantLogits bool) (logits []float32, err error) {
 	m, st := s.M, s.v41State()
 	txs := make([]*v41StepTransaction, 0, len(ids))
-	// Uncommitted positions roll back newest first, so every layer's journal
-	// restores the cursor and ring row it staged.
 	defer func() {
 		for k := len(txs) - 1; k >= 0; k-- {
 			txs[k].abortAfterFailure()
@@ -95,14 +79,8 @@ func (s *Session) v41SuffixUbatchBody(ids []int, wantLogits bool) (logits []floa
 		var tx *v41StepTransaction
 		var berr error
 		func() {
-			// This synthetic history is only position/Engram input to begin.
-			// Restore the committed boundary even if a callback panics or exits;
-			// the step journal owns layer state, not this temporary history view.
 			defer func() { st.history = base }()
 			st.history = view[:len(base)+k]
-			// Reuse shape admission only across callback-free construction. A
-			// selected embedding, initial-mHC or clock hook may change model wiring;
-			// even if it removes itself, its successor must re-admit normally.
 			callbackFree := st.gatherOps.embeddingGatherFunc() == nil && st.mhcDevice == nil && v41ActivationTraceEnvPath() == ""
 			if ledger := v41ExpertFaultLedgerOf(m, false); ledger != nil {
 				ledger.mu.Lock()
@@ -140,10 +118,6 @@ func (s *Session) v41SuffixUbatchBody(ids []int, wantLogits bool) (logits []floa
 	return logits, nil
 }
 
-// v41SuffixUbatchRouted contracts one layer's routed picks for the whole
-// ubatch through the cold-prefill grouped contraction: each touched expert is
-// materialized once and contracts every row assigned to it, and each
-// position's weighted sum is replayed in its original slot order.
 func (m *Model) v41SuffixUbatchRouted(l int, works []*v41LayerStepWork, st *v41ForwardState, scratch *v41ProjScratch) ([][]float32, error) {
 	inputs := make([][]float32, len(works))
 	picks := make([][]routePick, len(works))
@@ -162,9 +136,6 @@ func (m *Model) v41SuffixUbatchRouted(l int, works []*v41LayerStepWork, st *v41F
 	return routed, nil
 }
 
-// v41RunSuffixLayers is shared by ordinary suffix prefill and owned verification.
-// The latter supplies panel journals; the arithmetic/grouped expert work is the
-// existing real implementation, not K token-major forwards behind a new name.
 func (s *Session) v41RunSuffixLayers(ctx context.Context, txs []*v41StepTransaction) (err error) {
 	m, st := s.M, s.v41State()
 	scratch := &v41ProjScratch{}
@@ -203,8 +174,6 @@ func (s *Session) v41RunSuffixLayers(ctx context.Context, txs []*v41StepTransact
 	return nil
 }
 
-// parallelVerifyV41Panel owns one layer recording window and keeps every row's
-// journal alive until its caller declares the emitted prefix.
 func (s *Session) parallelVerifyV41Panel(ctx context.Context, round *v41StepRound, ids []int) (rows [][]float32, err error) {
 	s.M.v41SetExpertFaultPhase(V41PhaseDecode)
 	defer s.M.v41SetExpertFaultPhase(V41PhaseUnknown)

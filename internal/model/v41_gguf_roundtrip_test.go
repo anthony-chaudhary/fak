@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// Canonical GGUF transport is separate from official checkpoint admission.
 // fak-test:justify why=regression when=changed:internal/model/**
 // fak-test:runtime fast est=10ms lane=default
 func TestDeepSeekV41GGUFJSONIdentityBoundary(t *testing.T) {

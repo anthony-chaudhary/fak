@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// The unchanged wrapper is the fresh-flat control: both arms execute the same
-// scalar projections, score reduction and selection. No hardware rate is proved.
 // fak-test:runtime medium est=5s lane=default
 func TestV41ColdIndexerKeyPanel(t *testing.T) {
 	m := v41IndexerTestFixture(t)
@@ -72,7 +70,6 @@ func TestV41ColdIndexerKeyPanel(t *testing.T) {
 		}
 		freshAllocs := testing.AllocsPerRun(5, func() { run(false) })
 		panelAllocs := testing.AllocsPerRun(5, func() { run(true) })
-		// Fifteen nonempty query flats are replaced by one layer allocation.
 		if got, want := freshAllocs-panelAllocs, float64(seq-ratio); got != want {
 			t.Fatalf("fresh=%g panel=%g allocations, reduction=%g want=%g", freshAllocs, panelAllocs, got, want)
 		}

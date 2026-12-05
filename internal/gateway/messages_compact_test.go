@@ -15,17 +15,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compactcohere"
 )
 
-// #555 req.Raw step: the gateway compacts the OUTBOUND Anthropic passthrough body to a
-// resident-token budget while keeping the cached prefix byte-identical. These tests
-// exercise the GATING (the cache-safety of the rewrite itself is proven in
-// internal/agent/anthropic_compact_test.go):
-//   - OFF (budget 0) is identity.
-//   - non-passthrough wire is identity even with a budget (the body is rebuilt downstream).
-//   - ON + Anthropic passthrough compacts an oversized body but keeps the prefix verbatim.
-
-// compactWireBody is a realistic /v1/messages body: a system array with a trailing
-// cache_control breakpoint, plus nMsgs alternating turns whose 1st carries a per-message
-// breakpoint — enough that a tight budget forces compaction.
 func compactWireBody(t *testing.T, nMsgs int) []byte {
 	t.Helper()
 	type block map[string]any
@@ -103,14 +92,6 @@ func TestMaybeUpgradeCacheTTL1HGate(t *testing.T) {
 	}
 }
 
-// TestPrepareServedRequestUnionsExtendedCacheTTLBeta is the regression witness for the
-// subscription-OAuth instant-400 (managed cache — ACTIVE, forced by --managed-cache on): when
-// the managed-cache 1h TTL upgrade fires, the served request MUST union the extended-cache-ttl
-// beta into the forwarded anthropic-beta set. The upgrade sets cache_control ttl:"1h", which
-// Anthropic accepts only with that beta negotiated; the wrapped claude CLI defaults to the 5m
-// tier and never sends it, so a body with ttl:"1h" but no beta is 400'd upstream as malformed.
-// The bug was that only deferColdTools unioned its beta (toolSearchBeta) — the TTL upgrade had
-// no analogous union, so the forced 1h posture shipped a malformed body.
 func TestPrepareServedRequestUnionsExtendedCacheTTLBeta(t *testing.T) {
 	raw := []byte(`{"model":"claude","max_tokens":1024,` +
 		`"system":[{"type":"text","text":"stable policy","cache_control":{"type":"ephemeral"}}],` +
@@ -123,7 +104,6 @@ func TestPrepareServedRequestUnionsExtendedCacheTTLBeta(t *testing.T) {
 		}
 		return req
 	}
-	// The inbound betas the wrapped claude CLI negotiates — NOT the extended-cache-ttl one.
 	const inboundBeta = "claude-code-20250219,fine-grained-tool-streaming-2025-05-14"
 	inboundReq := func() *http.Request {
 		r := httptest.NewRequest("POST", "/v1/messages", nil)
@@ -131,8 +111,6 @@ func TestPrepareServedRequestUnionsExtendedCacheTTLBeta(t *testing.T) {
 		return r
 	}
 
-	// (a) managed cache ACTIVE → the upgrade fires; the extended-cache-ttl beta must be unioned
-	// in AND the inbound betas must survive (union, not replace).
 	t.Run("upgrade_fires_unions_beta", func(t *testing.T) {
 		s := anthropicPassthroughServer(1200)
 		s.cacheTTL1H.Store(true)
@@ -154,8 +132,6 @@ func TestPrepareServedRequestUnionsExtendedCacheTTLBeta(t *testing.T) {
 		}
 	})
 
-	// (b) managed cache OFF → no upgrade, so the extended-cache-ttl beta must NOT be added (no
-	// ttl:1h in the body means the beta would be gratuitous).
 	t.Run("no_upgrade_no_beta", func(t *testing.T) {
 		s := anthropicPassthroughServer(1200) // cacheTTL1H stays false
 		s.metrics = newGatewayMetrics(time.Now())
@@ -172,11 +148,6 @@ func TestPrepareServedRequestUnionsExtendedCacheTTLBeta(t *testing.T) {
 	})
 }
 
-// TestMaybeUpgradeCacheTTL1HPlacesThenUpgrades (#2175): a caller that sends ZERO cache_control
-// used to hit no_stable_breakpoint forever — upgrade only edits an EXISTING breakpoint, and the
-// sibling that places one (agent.PlaceAnthropicCacheBreakpointWithOutcome) only ran behind the
-// compaction gate (compactHistoryBudget>0), not the managed-cache posture. With --managed-cache
-// ACTIVE and compaction OFF, the flagship lever must still place-then-upgrade as one transform.
 func TestMaybeUpgradeCacheTTL1HPlacesThenUpgrades(t *testing.T) {
 	raw := []byte(`{"model":"claude","max_tokens":1024,` +
 		`"system":[{"type":"text","text":"stable policy, no caching hint at all"}],` +
@@ -206,16 +177,6 @@ func TestMaybeUpgradeCacheTTL1HPlacesThenUpgrades(t *testing.T) {
 	}
 }
 
-// TestMaybeUpgradeCacheTTL1HVolatileHeadStaysByteSafe (#2185 criterion 2): the composed
-// place-then-upgrade path (#2175) must stay byte-safe / identity-on-ambiguity — a caller that
-// sends ZERO cache_control AND whose only cacheable head is VOLATILE (a per-request nonce in the
-// tools block sits ahead of every system anchor, so no rewrite can make the prefix byte-stable)
-// gets NO breakpoint placed: placement refuses with volatile_head, the outbound body is returned
-// byte-for-byte unchanged, and the composed upgrade does NOT fire. The refusal is WITNESSED (the
-// placement counter records volatile_head; the no_stable_breakpoint bail stays visible) so an
-// ACTIVE-but-ineligible session is legible on /metrics instead of silently mutating the wire. This
-// is the refute guard for the composed path: it proves the transform, not a default that always
-// places. The success path is pinned by TestMaybeUpgradeCacheTTL1HPlacesThenUpgrades.
 func TestMaybeUpgradeCacheTTL1HVolatileHeadStaysByteSafe(t *testing.T) {
 	raw := []byte(`{"model":"claude","max_tokens":1024,` +
 		`"tools":[{"name":"run","description":"per-request nonce 11111111-2222-3333-4444-555555555555","input_schema":{"type":"object"}}],` +
@@ -247,7 +208,6 @@ func TestMaybeUpgradeCacheTTL1HVolatileHeadStaysByteSafe(t *testing.T) {
 	}
 }
 
-// TestMaybeCompactOffIsIdentity: budget 0 forwards the body byte-for-byte unchanged.
 func TestMaybeCompactOffIsIdentity(t *testing.T) {
 	raw := compactWireBody(t, 16)
 	req, err := agent.DecodeAnthropicMessagesRequest(raw)
@@ -261,9 +221,6 @@ func TestMaybeCompactOffIsIdentity(t *testing.T) {
 	}
 }
 
-// TestMaybeCompactNonPassthroughIsIdentity: a budget set but the upstream is NOT the
-// Anthropic API (mock planner) → identity, because the body is rebuilt from req.Messages
-// downstream and touching req.Raw would be pointless (and unsafe to claim cache-preserving).
 func TestMaybeCompactNonPassthroughIsIdentity(t *testing.T) {
 	raw := compactWireBody(t, 16)
 	req, err := agent.DecodeAnthropicMessagesRequest(raw)
@@ -285,8 +242,6 @@ func TestMaybeCompactNonPassthroughIsIdentity(t *testing.T) {
 	}
 }
 
-// TestMaybeCompactOnShortensKeepsPrefix: ON + Anthropic passthrough + an oversized history
-// → the forwarded body is shorter, still decodes, and its cache prefix is byte-identical.
 func TestMaybeCompactOnShortensKeepsPrefix(t *testing.T) {
 	raw := compactWireBody(t, 20)
 	req, err := agent.DecodeAnthropicMessagesRequest(raw)
@@ -295,7 +250,6 @@ func TestMaybeCompactOnShortensKeepsPrefix(t *testing.T) {
 	}
 	orig := append([]byte(nil), req.Raw...)
 
-	// The prefix boundary: end of the last message bearing a cache_control breakpoint.
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(orig, &obj); err != nil {
 		t.Fatalf("unmarshal: %v", err)
@@ -322,10 +276,6 @@ func TestMaybeCompactOnShortensKeepsPrefix(t *testing.T) {
 	}
 }
 
-// sprawlWireBody is compactWireBody with each turn padded so the compactible suffix
-// deterministically EXCEEDS a target resident-token budget — the "sprawl" the default-on
-// trigger is meant to catch. tokensPerTurn is the ~4-chars/token estimate the compactor
-// uses, so nMsgs*tokensPerTurn clears the budget with margin.
 func sprawlWireBody(t *testing.T, nMsgs, charsPerTurn int) []byte {
 	t.Helper()
 	type block map[string]any
@@ -360,14 +310,7 @@ func sprawlWireBody(t *testing.T, nMsgs, charsPerTurn int) []byte {
 	return raw
 }
 
-// TestMaybeCompactDefaultBudgetTrigger is the default-on sprawl trigger: a server built at
-// DefaultCompactHistoryBudget (what the CLI flag now defaults to) compacts a conversation
-// whose suffix has sprawled past that budget, and keeps the cache_control prefix byte-
-// identical. This is the live realization of "limit sprawl without net-charging more" — the
-// cut only sheds the un-cacheable middle, never the cached prefix.
 func TestMaybeCompactDefaultBudgetTrigger(t *testing.T) {
-	// ~12 turns of ~24k chars each ≈ 6k tokens/turn ≈ 72k token suffix, well over the 48k
-	// default — so the cut MUST fire at the default budget.
 	raw := sprawlWireBody(t, 12, 24000)
 	req, err := agent.DecodeAnthropicMessagesRequest(raw)
 	if err != nil {
@@ -385,7 +328,6 @@ func TestMaybeCompactDefaultBudgetTrigger(t *testing.T) {
 	}
 	split := spans[lastBreakpointMessageFromTest(elems)].end
 
-	// Built at the DEFAULT budget — no explicit operator value, exactly the CLI default path.
 	anthropicPassthroughServer(DefaultCompactHistoryBudget).maybeCompactAnthropicRaw(req)
 
 	if bytes.Equal(req.Raw, orig) {
@@ -402,9 +344,6 @@ func TestMaybeCompactDefaultBudgetTrigger(t *testing.T) {
 	}
 }
 
-// TestMaybeCompactDefaultBudgetLeavesShortSessionAlone: a short conversation whose suffix
-// is well under the default budget is forwarded byte-for-byte even at the default-on budget
-// — the trigger only fires on genuine sprawl, so a typical session is untouched.
 func TestMaybeCompactDefaultBudgetLeavesShortSessionAlone(t *testing.T) {
 	raw := compactWireBody(t, 8) // ~8 small turns, far under 48k tokens
 	req, err := agent.DecodeAnthropicMessagesRequest(raw)
@@ -457,10 +396,6 @@ func TestMaybeCompactAppliesM2SystemAnchorRewrite(t *testing.T) {
 	}
 }
 
-// The two helpers below let the gateway test reach the agent package's unexported span
-// locators indirectly: we re-derive the boundary with the same public primitive the
-// gateway relies on (DecodeAnthropicMessagesRequest round-trips), then compute the split
-// by parsing here. They keep the test self-contained without exporting agent internals.
 func decodeArrayElementsFromTest(t *testing.T, raw []byte, msgs json.RawMessage) ([]json.RawMessage, []elementSpanT, bool) {
 	t.Helper()
 	base := bytes.Index(raw, msgs)
@@ -533,10 +468,6 @@ func systemCachePrefixFromTest(t *testing.T, raw []byte) []byte {
 	return nil
 }
 
-// TestSpliceMaxTokensPreservesPrefix is the F13 regression: capping max_tokens must NOT
-// re-marshal the whole body (which would sort the top-level keys and bust the cached prefix
-// on a paced turn). The splice replaces only the integer and leaves every other byte — and so
-// the cache_control prefix — byte-identical.
 func TestSpliceMaxTokensPreservesPrefix(t *testing.T) {
 	raw := []byte(`{"model":"claude","max_tokens":1024,"system":[{"type":"text","text":"sys","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"hi"}]}`)
 	out, ok := spliceMaxTokens(raw, 64)
@@ -546,26 +477,17 @@ func TestSpliceMaxTokensPreservesPrefix(t *testing.T) {
 	if !bytes.Contains(out, []byte(`"max_tokens":64`)) {
 		t.Fatalf("max_tokens not capped to 64: %s", out)
 	}
-	// Everything BEFORE max_tokens (the model key) and the whole system/messages tail must be
-	// byte-identical — only the number changed, nothing reordered.
 	if !bytes.HasPrefix(out, []byte(`{"model":"claude","max_tokens":`)) {
 		t.Fatalf("top-level key order changed (cache prefix would bust): %s", out)
 	}
 	if !bytes.Contains(out, []byte(`"system":[{"type":"text","text":"sys","cache_control":{"type":"ephemeral"}}]`)) {
 		t.Fatalf("system/cache_control bytes changed: %s", out)
 	}
-	// A body with no max_tokens, or a non-integer value, leaves the body untouched (ok=false).
 	if _, ok := spliceMaxTokens([]byte(`{"model":"c","messages":[]}`), 64); ok {
 		t.Fatalf("expected ok=false when max_tokens is absent")
 	}
 }
 
-// headOrderedWireBody models real Claude Code traffic for the head anchor (#1407/#1408): a
-// stable `system` cache_control breakpoint serialized BEFORE messages[] (struct field order is
-// JSON key order), with the ONLY messages[] breakpoint on a RECENT turn (recentBpBack from the
-// end). This is the dormant #1407 shape: the default first-breakpoint anchor protects almost the
-// whole conversation, so compaction cannot fire no matter the budget. Mirrors headOrderedBody in
-// internal/agent/anthropic_compact_test.go (gateway can't reach that unexported test helper).
 func headOrderedWireBody(t *testing.T, nMsgs, recentBpBack int) []byte {
 	t.Helper()
 	type block map[string]any
@@ -603,48 +525,13 @@ func headOrderedWireBody(t *testing.T, nMsgs, recentBpBack int) []byte {
 	return raw
 }
 
-// TestFakCompactionShedNetSavingOnClaudeCodePath is the economic + attribution witness for the
-// ONE cache-value mechanism that applies to the flagship `fak guard -- claude` path: history
-// compaction-shed. It is the compaction analog of TestFakPlacementUnlocksProviderCacheSavings
-// (docs/notes/FAK-OFFENSIVE-CACHE-PLACEMENT-SAVINGS-WITNESS-2026-07-01.md), which prices the
-// OTHER mechanism (breakpoint placement) — but placement is identity on Claude Code (which marks
-// its own head), so that witness claims none of the flagship-path value. This one does.
-//
-// The gap it closes (epic #1844 / #1407): the unit tests above prove head-anchored compaction
-// FIRES on the real Claude-Code-shaped body (head-marked system + a recent message breakpoint) via
-// the observed-cold long-session path. But none priced the net fak-authored saving or attributed
-// it, so docs/notes/FAK-GUARD-CACHE-VALUE-SHARE-2026-07-01.md could only record fak_share = 0 on
-// the guard path (anchor-starvation, no captured fire). This witness prices a real fire end-to-end
-// through the LIVE gateway metrics and the SHIPPED CachePricing model, and proves the counterfactual
-// (firstBP default on the identical body sheds nothing → $0 fak saving). Deterministic: no key, no
-// network, no GPU.
-//
-// PROVENANCE (per docs/standards/net-true-value.md):
-//   - The shed is WITNESSED: it comes from the real Server.compactAnthropicRawWithReason transform
-//     on the real body, read back off the live gatewayMetrics adjudication summary (the same counter
-//     /metrics and the guard exit line render), never a hand-computed number.
-//   - The counterfactual is WITNESSED: the identical body under the firstBP default (compactAnchorHead
-//     off) is forwarded unchanged → CompactionShedTokens == 0 → $0 fak saving.
-//   - The attribution is STRUCTURAL: compaction-shed is fak-authored — the provider never sheds the
-//     conversation middle, it re-bills it every turn. MechanismSavings splits it under owner=fak.
-//   - The magnitude is MODELED: the shipped gateway.CachePricing model at the Opus-4.8 example base
-//     input rate ($5/MTok), the same rate and model the placement witness uses, so the two artifacts
-//     are directly comparable.
 func TestFakCompactionShedNetSavingOnClaudeCodePath(t *testing.T) {
 	t.Cleanup(swapCacheObserver(cacheobs.New()))
-	// A real Claude-Code-shaped body: a system head that marks its OWN cache_control breakpoint
-	// (the stable cached head the provider reuses) plus a RECENT message breakpoint. On the
-	// warm-cache-safe firstBP default this anchors near the end and the lever stays dormant
-	// (anchor-starved, #1407); only head re-anchoring makes the sprawled middle compactible.
 	body := headOrderedWireBody(t, 120, 2)
 
-	// --- Live fire on the flagship path (head-anchored, observed-cold long session) ---
 	fireSrv := anthropicPassthroughServer(1200)
 	fireSrv.compactAnchorHead = true
 	fireSrv.metrics = newGatewayMetrics(time.Now())
-	// This trace last served two provider-cache TTLs ago: its message-span suffix is provably
-	// expired, so the head-anchored burst carries zero marginal penalty and fires horizon-free —
-	// the un-budgeted plain-`fak guard -- claude` long-session case (#1407's cold path).
 	now := time.Now()
 	fireSrv.metrics.observeHarnessCoherence("long-session", now.Add(-2*compactcohere.DefaultProviderCacheTTL), "", false, "", false, false, 0, 0, 0)
 
@@ -664,8 +551,6 @@ func TestFakCompactionShedNetSavingOnClaudeCodePath(t *testing.T) {
 		t.Fatalf("compacted body failed to re-decode: %v", err)
 	}
 
-	// Read the WITNESSED shed off the live summary — the exact counter /metrics and the guard exit
-	// line render — then split it by owner and price it with the shipped model.
 	sum := fireSrv.metrics.adjudicationSummary()
 	if sum.CompactionShedTokens == 0 {
 		t.Fatal("a fired compaction must record a nonzero WITNESSED shed on the live summary")
@@ -675,16 +560,12 @@ func TestFakCompactionShedNetSavingOnClaudeCodePath(t *testing.T) {
 		t.Fatalf("compaction shed must attribute to owner=fak: got %d, summary %d", mech.FakCompactionShedTokens, sum.CompactionShedTokens)
 	}
 	pricing := CachePricing{InputPerMTokUSD: ClaudeOpus48InputPerMTokUSD, OutputPerMTokUSD: ClaudeOpus48OutputPerMTokUSD}
-	// The shed is input tokens fak did NOT forward: each would otherwise re-bill at the full input
-	// price (the conversation middle is not cache_control-marked, so the provider never caches it —
-	// it is uncached remainder every turn). The saving is thus shed × base input price, 100% fak.
 	fakTokenEquiv := mech.FakTokenEquiv()
 	fakSavingUSD := fakTokenEquiv * perToken(pricing.InputPerMTokUSD)
 	if fakSavingUSD <= 0 {
 		t.Fatalf("fak-authored compaction saving must be positive, got $%.6f", fakSavingUSD)
 	}
 
-	// --- Counterfactual: the SAME body on the firstBP default sheds nothing → $0 fak saving ---
 	baseSrv := anthropicPassthroughServer(1200) // compactAnchorHead stays false (the default)
 	baseSrv.metrics = newGatewayMetrics(time.Now())
 	baseSrv.metrics.observeHarnessCoherence("long-session", now.Add(-2*compactcohere.DefaultProviderCacheTTL), "", false, "", false, false, 0, 0, 0)
@@ -706,8 +587,6 @@ func TestFakCompactionShedNetSavingOnClaudeCodePath(t *testing.T) {
 		t.Fatalf("the firstBP-default counterfactual must save $0 of fak-authored value, got $%.6f", baseSavingUSD)
 	}
 
-	// The witness block (printed under -v), mirroring the placement note so the two mechanisms'
-	// artifacts read the same way.
 	t.Logf("FAK-AUTHORED COMPACTION-SHED SAVINGS WITNESS (#1407 head-anchored, flagship `fak guard -- claude` path)")
 	t.Logf("  scope         : real Claude-Code-shaped body (system head marks its OWN cache_control + a recent message breakpoint); 120-turn session; observed-cold long-session trace; Opus-4.8 example input rate {$%.0f/MTok}", pricing.InputPerMTokUSD)
 	t.Logf("  fire          : WITNESSED — real Server.compactAnthropicRawWithReason head-anchored fire, forwarded body %d→%d bytes, re-decodes clean, cached prefix byte-identical", origLen, len(reqFire.Raw))
@@ -721,10 +600,6 @@ func TestFakCompactionShedNetSavingOnClaudeCodePath(t *testing.T) {
 	t.Logf("  net fak-authored  : $%.6f  = 100%% fak-attributed (the provider never sheds the middle)", fakSavingUSD-baseSavingUSD)
 }
 
-// TestMaybeCompactAnchorHeadDormantWithoutTurnsLeft: --compact-anchor-head is opt-in but the
-// request boundary carries no session-turns horizon (turnsLeft=0, e.g. DecideSession unwired) —
-// the #1407/#1408 burst-economics gate stays conservative and does NOT fire, same as the default
-// anchor. Proves the flag alone does not start bursting caches; it needs a real horizon too.
 func TestMaybeCompactAnchorHeadDormantWithoutTurnsLeft(t *testing.T) {
 	raw := headOrderedWireBody(t, 120, 2)
 	req, err := agent.DecodeAnthropicMessagesRequest(raw)
@@ -769,11 +644,6 @@ func TestMaybeCompactAnchorHeadBreakEvenKeepsWarmSpanWhenUnprofitable(t *testing
 	}
 }
 
-// TestMaybeCompactAnchorHeadFiresWithTurnsLeft is the #1407/#1408 end-to-end witness on the LIVE
-// gateway wiring: the default first-breakpoint anchor stays dormant on the real-traffic shape (a
-// recent-only message breakpoint), but --compact-anchor-head + a wired DecideSession session with
-// turns left to repay the one-time burst actually FIRES — sheds the middle and keeps the stable
-// system head byte-identical, so the dominant cache read survives.
 func TestMaybeCompactAnchorHeadFiresWithTurnsLeft(t *testing.T) {
 	raw := headOrderedWireBody(t, 120, 2)
 	req, err := agent.DecodeAnthropicMessagesRequest(raw)
@@ -792,7 +662,6 @@ func TestMaybeCompactAnchorHeadFiresWithTurnsLeft(t *testing.T) {
 	}
 	headEnd := spans[0].start // verbatim head region a head-anchored fire must preserve
 
-	// 1. Confirm the default anchor is genuinely dormant on this shape first (the #1407 bug).
 	def := anthropicPassthroughServer(1200)
 	if fired, reason := def.compactAnthropicRawWithReason(req, 1000, ""); fired || reason != agent.CompactReasonUnderBudget {
 		t.Fatalf("default anchor must stay dormant (under_budget) even with turnsLeft supplied (it only gates head mode); got fired=%v reason=%q", fired, reason)
@@ -801,7 +670,6 @@ func TestMaybeCompactAnchorHeadFiresWithTurnsLeft(t *testing.T) {
 		t.Fatalf("default-anchor dormant bail must leave req.Raw unchanged")
 	}
 
-	// 2. Head anchor + a generous turns-left horizon (the wired DecideSession case): FIRES.
 	head := anthropicPassthroughServer(1200)
 	head.compactAnchorHead = true
 	fired, reason := head.compactAnthropicRawWithReason(req, 1000, "")
@@ -819,24 +687,15 @@ func TestMaybeCompactAnchorHeadFiresWithTurnsLeft(t *testing.T) {
 	}
 }
 
-// TestMaybeCompactAnchorHeadFiresOnObservedColdTrace is the un-budgeted long-session witness —
-// the first value throughpath for a PLAIN `fak guard -- claude` run with no DecideSession turn
-// budget wired. A trace that idled past the message-breakpoint cache TTL since its last served
-// turn (the harness-coherence per-trace wall clock — OBSERVED, never guessed) has a provably
-// expired message-span suffix, so the head-anchored burst carries zero marginal penalty and the
-// economics gate fires horizon-free. A warm trace on the same server stays conservatively idle.
 func TestMaybeCompactAnchorHeadFiresOnObservedColdTrace(t *testing.T) {
 	s := anthropicPassthroughServer(1200)
 	s.compactAnchorHead = true
 	s.metrics = newGatewayMetrics(time.Now())
 
-	// Prime the per-trace wall clocks: trace-cold last served TWO TTLs ago (provably expired
-	// message spans); trace-warm just now (its cached suffix may still be warm).
 	now := time.Now()
 	s.metrics.observeHarnessCoherence("trace-cold", now.Add(-2*compactcohere.DefaultProviderCacheTTL), "", false, "", false, false, 0, 0, 0)
 	s.metrics.observeHarnessCoherence("trace-warm", now, "", false, "", false, false, 0, 0, 0)
 
-	// Warm trace, no horizon: the gate must stay conservative (identity, burst_unprofitable).
 	reqWarm, err := agent.DecodeAnthropicMessagesRequest(headOrderedWireBody(t, 120, 2))
 	if err != nil {
 		t.Fatalf("decode warm: %v", err)
@@ -849,7 +708,6 @@ func TestMaybeCompactAnchorHeadFiresOnObservedColdTrace(t *testing.T) {
 		t.Fatal("warm-trace bail must leave req.Raw byte-identical")
 	}
 
-	// Cold trace, same server, still no horizon: FIRES.
 	reqCold, err := agent.DecodeAnthropicMessagesRequest(headOrderedWireBody(t, 120, 2))
 	if err != nil {
 		t.Fatalf("decode cold: %v", err)
@@ -866,7 +724,6 @@ func TestMaybeCompactAnchorHeadFiresOnObservedColdTrace(t *testing.T) {
 		t.Fatalf("cold-fired body failed to decode: %v", err)
 	}
 
-	// An unknown trace (first turn — no lastTurn clock yet) is never cold.
 	reqNew, err := agent.DecodeAnthropicMessagesRequest(headOrderedWireBody(t, 120, 2))
 	if err != nil {
 		t.Fatalf("decode new: %v", err)
@@ -876,20 +733,11 @@ func TestMaybeCompactAnchorHeadFiresOnObservedColdTrace(t *testing.T) {
 	}
 }
 
-// TestMaybeCompactAnchorHeadFiresOnAssumedSessionPrior is the head of the goal: a WARM, un-budgeted
-// session (no wired turn horizon, not idle past the TTL) that today refuses now FIRES early because
-// the assumed-session-length prior presumes it will run long. This is the path that raises fak's own
-// cache-value share on continuously-active long sessions.
 func TestMaybeCompactAnchorHeadFiresOnAssumedSessionPrior(t *testing.T) {
 	s := anthropicPassthroughServer(1200)
 	s.compactAnchorHead = true
-	// Pin the presumed horizon at a fixed 100: this test exercises the MECHANISM (a fresh trace,
-	// maximally early, fires) at a known horizon, decoupled from the tuned DefaultAssumedSessionTurns
-	// so a later recalibration of that default cannot silently flip this fire/no-fire assertion.
 	s.assumeSessionTurns = 100
 	s.metrics = newGatewayMetrics(time.Now())
-	// A fresh trace (served-turn depth 0 ⇒ CurrentTurn 1): maximally early in a presumed-100-turn
-	// session, so the burst has ~99 repaying turns ahead.
 	req, err := agent.DecodeAnthropicMessagesRequest(headOrderedWireBody(t, 120, 2))
 	if err != nil {
 		t.Fatalf("decode: %v", err)
@@ -907,20 +755,11 @@ func TestMaybeCompactAnchorHeadFiresOnAssumedSessionPrior(t *testing.T) {
 	}
 }
 
-// TestMaybeCompactAnchorHeadPriorRefusesLateInAssumedSession proves the prior is not a blunt "always
-// fire": deep in a presumed-100-turn session (few repaying turns left) the SAME break-even economics
-// keep the warm cache — the burst can no longer repay before the presumed end.
 func TestMaybeCompactAnchorHeadPriorRefusesLateInAssumedSession(t *testing.T) {
 	s := anthropicPassthroughServer(1200)
 	s.compactAnchorHead = true
-	// Fixed 100-turn horizon (mechanism test, decoupled from the tuned DefaultAssumedSessionTurns):
-	// the 99-fold priming below targets CurrentTurn 100 == the presumed end, where the burst cannot
-	// repay. Pinning keeps the "refuses at the end" assertion meaningful under any default retune.
 	s.assumeSessionTurns = 100
 	s.metrics = newGatewayMetrics(time.Now())
-	// Drive the trace's served-turn depth close to the presumed end (99 folds ⇒ CurrentTurn 100),
-	// so remainingTurns is ~0 and a non-trivial invalidated suffix cannot repay. Prime each fold at
-	// "now" (warm — never idle-cold), so the refusal comes from the horizon, not the cold path.
 	now := time.Now()
 	for i := 0; i < 99; i++ {
 		s.metrics.observeHarnessCoherence("trace-deep", now, "", false, "", false, false, 0, 0, 0)
@@ -938,9 +777,6 @@ func TestMaybeCompactAnchorHeadPriorRefusesLateInAssumedSession(t *testing.T) {
 	}
 }
 
-// TestMaybeCompactAnchorHeadPriorDisabledPreservesConservativeBail is the escape-hatch / byte-identity
-// lock: with the prior disabled (assumeSessionTurns 0) a warm un-budgeted session bails exactly as it
-// did before the prior existed — the default-off behavior is byte-for-byte unchanged.
 func TestMaybeCompactAnchorHeadPriorDisabledPreservesConservativeBail(t *testing.T) {
 	s := anthropicPassthroughServer(1200)
 	s.compactAnchorHead = true
@@ -959,9 +795,6 @@ func TestMaybeCompactAnchorHeadPriorDisabledPreservesConservativeBail(t *testing
 	}
 }
 
-// TestMaybeCompactAnchorHeadBoundedTurnsLeftBeatsPrior proves precedence: a genuine wired turn
-// horizon always wins over the prior. A bounded turnsLeft fires off the real remaining-turn budget
-// even when the trace's served depth is primed deep (which would refuse under the prior alone).
 func TestMaybeCompactAnchorHeadBoundedTurnsLeftBeatsPrior(t *testing.T) {
 	s := anthropicPassthroughServer(1200)
 	s.compactAnchorHead = true
@@ -985,9 +818,6 @@ func TestMaybeCompactAnchorHeadBoundedTurnsLeftBeatsPrior(t *testing.T) {
 	}
 }
 
-// TestServedTurnCountIncrementsPerFold locks the per-trace depth counter the prior reads as
-// CurrentTurn: it advances one per served fold, and both an unseen trace and a nil-metrics server
-// report 0.
 func TestServedTurnCountIncrementsPerFold(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 	now := time.Now()
@@ -1022,7 +852,6 @@ func TestManagedCacheMessagePrefixUpgradeAndCreationAttribution(t *testing.T) {
 	s.noteCtxValueTTL1hScope("trace-message", messagePrefix)
 	s.metrics.recordCacheCreationTierSplit(1200, s.ttl1hActiveFor("trace-message"), s.ttl1hMessagePrefixFor("trace-message"))
 
-	// The original head-only arm remains separately sweepable and attributable.
 	s.noteCtxValueTTL1hScope("trace-head", false)
 	s.metrics.recordCacheCreationTierSplit(300, s.ttl1hActiveFor("trace-head"), s.ttl1hMessagePrefixFor("trace-head"))
 	summary := s.metrics.adjudicationSummary()

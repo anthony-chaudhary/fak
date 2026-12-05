@@ -7,9 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/abi"
 )
 
-// A refusal carrying an operator approval id renders the id for the human, keeps
-// the runnable command out of agent-visible text, and hands the exact command to
-// the out-of-band operator remedy channel.
 func TestOperatorApprovalIDReachesNoteAndRemedy(t *testing.T) {
 	const id = "ap-0123456789ab"
 	w := renderVerdict(abi.Verdict{Kind: abi.VerdictDeny, Reason: abi.ReasonPolicyBlock, By: "monitor",

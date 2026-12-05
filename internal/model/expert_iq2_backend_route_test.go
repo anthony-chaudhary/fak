@@ -7,8 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The interface field deliberately hides optional dtype promises while forwarding
-// real CPU operators and the recorder's memory/operation accounting.
 type iq2MarkerOnlyBackend struct{ compute.Backend }
 
 func (*iq2MarkerOnlyBackend) SupportsRoutedExpertKQuant() bool { return true }

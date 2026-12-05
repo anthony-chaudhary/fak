@@ -11,21 +11,14 @@ import (
 // ErrWarmupTimeout identifies a bounded startup wait whose worker did not return.
 var ErrWarmupTimeout = errors.New("backend startup warmup timed out")
 
-// ErrWarmupInProgress rejects a concurrent attempt without changing the active
-// attempt's readiness state or launching another backend turn.
 var ErrWarmupInProgress = errors.New("backend startup warmup already running")
 
-// warmupProbeLifecycle separates backend termination acknowledgment from a
-// canceled wait. A timed-out worker may ignore cancellation; done stays installed
-// until it actually returns, so a subsequent warmup cannot overlap it.
 type warmupProbeLifecycle struct {
 	runMu sync.Mutex
 	mu    sync.Mutex
 	done  <-chan struct{}
 }
 
-// begin reserves the entire warmup, including its initial one-token turn.
-// Rejection must not overwrite the readiness state of an active attempt.
 func (l *warmupProbeLifecycle) begin() error {
 	if !l.runMu.TryLock() {
 		return ErrWarmupInProgress
@@ -55,9 +48,6 @@ func (l *warmupProbeLifecycle) pendingLocked() bool {
 	}
 }
 
-// run waits only for the probe's lifecycle, not its measurement result. The
-// caller may ignore a completed measurement error, but must not publish readiness
-// after a nonnil lifecycle error. The probe owns its result and panic handling.
 func (l *warmupProbeLifecycle) run(ctx context.Context, ceiling time.Duration, probe func(context.Context)) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -84,8 +74,6 @@ func (l *warmupProbeLifecycle) run(ctx context.Context, ceiling time.Duration, p
 	}
 	select {
 	case <-done:
-		// Completion and cancellation can become ready together. Do not turn a
-		// canceled startup into readiness by randomly selecting completion.
 		return ctx.Err()
 	case <-ctx.Done():
 		return ctx.Err()

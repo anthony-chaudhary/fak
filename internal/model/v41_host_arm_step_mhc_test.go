@@ -194,8 +194,6 @@ func TestV41HostArmStepMHCRolePhases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// FFN preparation is outside this observation bracket; only the returned
-	// completion runs, so later FFN-helper adoption cannot satisfy this post fact.
 	stages = nil
 	if err := work.complete(nil); err != nil {
 		t.Fatal(err)
@@ -218,7 +216,6 @@ func TestV41HostArmStepMHCSelected(t *testing.T) {
 	if b.calls["initial"] != beforeInitial+1 || v41StepMHCCounts(stages)["mhc-streams"] != 0 {
 		t.Fatalf("resident selected Step facts = %v, initial calls %d", stages, b.calls["initial"])
 	}
-	// Drive the actual plain-layer nonresident entry with its selected seam.
 	st := s.v41State()
 	scratch := &v41ProjScratch{}
 	scratch.bindV41StepState(st)
@@ -234,7 +231,6 @@ func TestV41HostArmStepMHCSelected(t *testing.T) {
 	if counts["mhc-streams"] != 0 || counts["mhc-projection"] != 0 || counts["rms-norm"] != 1 {
 		t.Fatalf("selected primitives versus actual projection host RMS = %v", counts)
 	}
-	// A selected primitive failure never replays scalar MHC in the Step path.
 	b.failOp, b.failCall = "initial", b.calls["initial"]+1
 	b.cause = &compute.BackendError{Backend: "cpu-ref-mhc", Class: compute.VulkanClassExecutionFailed, Err: compute.ErrVulkanExecutionFailed}
 	stages = nil

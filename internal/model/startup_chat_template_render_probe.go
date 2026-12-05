@@ -30,8 +30,6 @@ type ChatTemplateProbeResult struct {
 	Ready             bool
 }
 
-// ProbeStartupChatTemplates verifies that both thinking-off and thinking-on chat templates
-// render cleanly and non-empty before allowing server startup.
 func ProbeStartupChatTemplates(renderer ChatTemplateRenderer, messages []ChatProbeMessage) (ChatTemplateProbeResult, error) {
 	if renderer == nil {
 		return ChatTemplateProbeResult{}, errors.New("chat template startup probe refused start: renderer is nil")

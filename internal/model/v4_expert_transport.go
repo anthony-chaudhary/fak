@@ -2,16 +2,10 @@ package model
 
 import "fmt"
 
-// v4ExpertTransport is the fail-closed boundary between deterministic expert
-// placement and a rank transport. Production leaves it nil until a transport
-// is explicitly configured.
 type v4ExpertTransport interface {
 	Forward(dispatch map[int][]V4ExpertDispatch, evaluate func([]routePick) ([]float32, error)) (output []float32, partials int, err error)
 }
 
-// v4LoopbackExpertTransport exercises the real dispatch/evaluate/recombine
-// seam deterministically in one process. It is a parity witness, not a claim
-// of inter-process or NCCL transport.
 type v4LoopbackExpertTransport struct{}
 
 func (v4LoopbackExpertTransport) Forward(dispatch map[int][]V4ExpertDispatch, evaluate func([]routePick) ([]float32, error)) ([]float32, int, error) {

@@ -9,9 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// mtpRawHiddenPartialBackend keeps the transaction/state behavior of the
-// existing injected device backend and independently supplies the exact raw
-// residual rows produced by its serial oracle.
 type mtpRawHiddenPartialBackend struct {
 	*partialCommitTestBackend
 	nonfiniteRawRow int

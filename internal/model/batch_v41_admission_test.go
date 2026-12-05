@@ -12,7 +12,6 @@ func TestV41BatchAdmission(t *testing.T) {
 		IntermediateSize: 64, VocabSize: 41, RMSNormEps: 1e-5, RopeTheta: 10000,
 		TieWordEmbeddings: true, EOSTokenID: -1,
 	}
-	// Q8 is a predicate control only; this test executes F32 entrypoints below.
 	for _, quant := range []bool{false, true} {
 		if !batchDecodeFastPathOK(cfg, quant) || !batchRectFastPathOK(cfg, quant) {
 			t.Fatalf("dense control rejected: quant=%v", quant)
@@ -41,8 +40,6 @@ func TestV41BatchAdmission(t *testing.T) {
 	}
 	for _, entry := range entries {
 		t.Run(entry.name, func(t *testing.T) {
-			// Deliberately label ordinary dense weights as V4.1 after construction.
-			// This malformed in-memory layout must not bypass session admission.
 			m := NewSynthetic(cfg)
 			m.Cfg.ModelType = "deepseek41"
 			n := 2

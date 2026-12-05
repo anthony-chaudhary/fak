@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// oneHotLogits creates a float32 logits row where winner has the highest logit.
 func oneHotLogits(vocabSize, winner int) []float32 {
 	row := make([]float32, vocabSize)
 	for i := range row {
@@ -19,7 +18,6 @@ func oneHotLogits(vocabSize, winner int) []float32 {
 	return row
 }
 
-// TestSpeculativeContract_DraftProposer tests DraftProposer with mock and Ngram drafters.
 func TestSpeculativeContract_DraftProposer(t *testing.T) {
 	ctx := context.Background()
 
@@ -41,7 +39,6 @@ func TestSpeculativeContract_DraftProposer(t *testing.T) {
 			t.Fatalf("unexpected metadata: %v", proposal.Metadata)
 		}
 
-		// Context cancellation
 		cancelCtx, cancel := context.WithCancel(ctx)
 		cancel()
 		mockWithCtx := &MockDraftProposer{
@@ -66,7 +63,6 @@ func TestSpeculativeContract_DraftProposer(t *testing.T) {
 		}
 		proposer := NewNgramDraftProposer(drafter)
 
-		// Committed history with repeating n-gram [20, 30] followed by [40, 50, 60]
 		committed := []int{10, 20, 30, 40, 50, 60, 99, 20, 30}
 		proposal, err := proposer.Propose(ctx, committed, 3)
 		if err != nil {
@@ -87,7 +83,6 @@ func TestSpeculativeContract_DraftProposer(t *testing.T) {
 			t.Errorf("expected proposer metadata 'ngram', got %v", proposal.Metadata["proposer"])
 		}
 
-		// Disabled drafter yields empty proposal without error
 		disabledProposer := NewNgramDraftProposer(NgramDrafter{Enabled: false})
 		emptyProp, err := disabledProposer.Propose(ctx, committed, 3)
 		if err != nil {
@@ -99,7 +94,6 @@ func TestSpeculativeContract_DraftProposer(t *testing.T) {
 	})
 
 	t.Run("NgramDraftProposer_Tree", func(t *testing.T) {
-		// History with multiple continuation branches for n-gram [1, 2, 3]
 		committed := []int{
 			1, 2, 3, 10, 11,
 			99,
@@ -131,23 +125,15 @@ func TestSpeculativeContract_DraftProposer(t *testing.T) {
 	})
 }
 
-// TestSpeculativeContract_DraftVerifier_MockSession tests DraftVerifier with mock session
-// producing full acceptance with bonus correction token, partial acceptance, and edge cases.
 func TestSpeculativeContract_DraftVerifier_MockSession(t *testing.T) {
 	ctx := context.Background()
 	vocabSize := 256
 
 	t.Run("FullAcceptance_BonusCorrectionToken", func(t *testing.T) {
-		// Target predicts token 10 at committed boundary
 		boundaryLogits := oneHotLogits(vocabSize, 10)
 
-		// Draft proposes [10, 20, 30]
 		draft := []int{10, 20, 30}
 
-		// VerifyForward returns:
-		// pos 0 (after 10): predicts 20 (matches draft[1])
-		// pos 1 (after 20): predicts 30 (matches draft[2])
-		// pos 2 (after 30): predicts 40 (bonus token!)
 		verifyLogits := [][]float32{
 			oneHotLogits(vocabSize, 20),
 			oneHotLogits(vocabSize, 30),
@@ -192,16 +178,10 @@ func TestSpeculativeContract_DraftVerifier_MockSession(t *testing.T) {
 	})
 
 	t.Run("PartialAcceptance_CorrectionTokenAtDivergence", func(t *testing.T) {
-		// Boundary predicts token 10
 		boundaryLogits := oneHotLogits(vocabSize, 10)
 
-		// Draft proposes [10, 20, 999]
 		draft := []int{10, 20, 999}
 
-		// VerifyForward returns:
-		// pos 0: predicts 20 (matches draft[1])
-		// pos 1: predicts 35 (diverges with draft[2]=999!)
-		// pos 2: predicts 50
 		verifyLogits := [][]float32{
 			oneHotLogits(vocabSize, 20),
 			oneHotLogits(vocabSize, 35),
@@ -304,17 +284,11 @@ func TestSpeculativeContract_DraftVerifier_MockSession(t *testing.T) {
 	})
 }
 
-// TestSpeculativeContract_TreeProposalAndCausalMask tests CandidateTree construction,
-// causal mask derivation, cycle detection, and tree verification.
 func TestSpeculativeContract_TreeProposalAndCausalMask(t *testing.T) {
 	ctx := context.Background()
 	vocabSize := 256
 
 	t.Run("TreeConstructionAndCausalMask", func(t *testing.T) {
-		// Branches:
-		// Branch 0: [10, 20, 30]
-		// Branch 1: [10, 20, 31]
-		// Branch 2: [10, 25]
 		branches := [][]int{
 			{10, 20, 30},
 			{10, 20, 31},
@@ -326,12 +300,6 @@ func TestSpeculativeContract_TreeProposalAndCausalMask(t *testing.T) {
 			t.Fatalf("unexpected error building tree: %v", err)
 		}
 
-		// Expected 5 nodes:
-		// Node 0: Token 10, Parent -1, Depth 0
-		// Node 1: Token 20, Parent 0, Depth 1
-		// Node 2: Token 30, Parent 1, Depth 2
-		// Node 3: Token 31, Parent 1, Depth 2
-		// Node 4: Token 25, Parent 0, Depth 1
 		wantNodes := []struct{ token, parent, depth int }{
 			{10, -1, 0},
 			{20, 0, 1},
@@ -349,29 +317,23 @@ func TestSpeculativeContract_TreeProposalAndCausalMask(t *testing.T) {
 			}
 		}
 
-		// Derive and verify causal attention mask
 		mask, err := tree.DeriveMask()
 		if err != nil {
 			t.Fatalf("unexpected error deriving mask: %v", err)
 		}
 
-		// Node 0 (root): attends only to 0
 		if !mask[0][0] || mask[0][1] || mask[0][2] || mask[0][3] || mask[0][4] {
 			t.Errorf("mask[0] violation: %v", mask[0])
 		}
-		// Node 1: attends to 0, 1
 		if !mask[1][0] || !mask[1][1] || mask[1][2] || mask[1][3] || mask[1][4] {
 			t.Errorf("mask[1] violation: %v", mask[1])
 		}
-		// Node 2 (token 30): attends to 0, 1, 2; NOT 3 or 4
 		if !mask[2][0] || !mask[2][1] || !mask[2][2] || mask[2][3] || mask[2][4] {
 			t.Errorf("mask[2] violation: %v", mask[2])
 		}
-		// Node 3 (token 31): attends to 0, 1, 3; NOT 2 or 4
 		if !mask[3][0] || !mask[3][1] || mask[3][2] || !mask[3][3] || mask[3][4] {
 			t.Errorf("mask[3] violation: %v", mask[3])
 		}
-		// Node 4 (token 25): attends to 0, 4; NOT 1, 2, or 3
 		if !mask[4][0] || mask[4][1] || mask[4][2] || mask[4][3] || !mask[4][4] {
 			t.Errorf("mask[4] violation: %v", mask[4])
 		}
@@ -386,7 +348,6 @@ func TestSpeculativeContract_TreeProposalAndCausalMask(t *testing.T) {
 	})
 
 	t.Run("CycleAndOutOfBoundsDetection", func(t *testing.T) {
-		// Cycle: Node 0 -> Node 1 -> Node 0
 		cyclicTree := &CandidateTree{
 			Nodes: []CandidateNode{
 				{Token: 1, Parent: 1, Depth: 0},
@@ -397,7 +358,6 @@ func TestSpeculativeContract_TreeProposalAndCausalMask(t *testing.T) {
 			t.Fatal("expected error on cyclic candidate tree")
 		}
 
-		// Out of bounds parent
 		badTree := &CandidateTree{
 			Nodes: []CandidateNode{
 				{Token: 1, Parent: 99, Depth: 0},
@@ -409,10 +369,6 @@ func TestSpeculativeContract_TreeProposalAndCausalMask(t *testing.T) {
 	})
 
 	t.Run("TreeVerification_BranchAcceptanceWithBonusToken", func(t *testing.T) {
-		// Tree with 2 branches:
-		// Root: Node 0 (Token 10)
-		// Child A: Node 1 (Token 20, child of 0) -> Child A1: Node 2 (Token 30, child of 1)
-		// Child B: Node 3 (Token 21, child of 0)
 		tree := &CandidateTree{
 			Nodes: []CandidateNode{
 				{Token: 10, Parent: -1, Children: []int{1, 3}, Depth: 0},
@@ -422,14 +378,8 @@ func TestSpeculativeContract_TreeProposalAndCausalMask(t *testing.T) {
 			},
 		}
 
-		// Target boundary predicts 10 (matches root)
 		boundaryLogits := oneHotLogits(vocabSize, 10)
 
-		// Target predictions per tree node:
-		// Node 0 (10): predicts 20 (selects child A=Node 1!)
-		// Node 1 (20): predicts 30 (selects child A1=Node 2!)
-		// Node 2 (30): predicts 42 (bonus token!)
-		// Node 3 (21): predicts 99
 		treeLogits := [][]float32{
 			oneHotLogits(vocabSize, 20),
 			oneHotLogits(vocabSize, 30),
@@ -464,7 +414,6 @@ func TestSpeculativeContract_TreeProposalAndCausalMask(t *testing.T) {
 			t.Fatalf("unexpected tree verify error: %v", err)
 		}
 
-		// Accepted path should be Node 0 -> Node 1 -> Node 2: tokens [10, 20, 30]
 		if res.NumAccepted != 3 {
 			t.Fatalf("expected 3 accepted tokens, got %d", res.NumAccepted)
 		}
@@ -479,26 +428,19 @@ func TestSpeculativeContract_TreeProposalAndCausalMask(t *testing.T) {
 			t.Fatalf("expected bonus correction token 42, got %d", res.CorrectionToken)
 		}
 
-		// 4 speculative tree nodes verified, 3 accepted -> 1 rejected
 		if res.RollbackKVCount != 1 {
 			t.Fatalf("expected RollbackKVCount=1, got %d", res.RollbackKVCount)
 		}
 
-		// Cache replayed the 3 accepted tokens sequentially
 		if len(stepTokens) != 3 || stepTokens[0] != 10 || stepTokens[1] != 20 || stepTokens[2] != 30 {
 			t.Fatalf("expected replayed step tokens [10, 20, 30], got %v", stepTokens)
 		}
 	})
 }
 
-// TestSpeculativeContract_ProposerIsolation verifies that neither proposer touches
-// KV cache or attention internals directly.
 func TestSpeculativeContract_ProposerIsolation(t *testing.T) {
 	ctx := context.Background()
 
-	// 1. Inspect structural isolation via reflection:
-	// Verify that DraftProposer implementations and types have no fields pointing to
-	// KVCache, Session, Model, Activations, or attention buffer types.
 	forbiddenSubstrings := []string{
 		"KVCache",
 		"kvcache",
@@ -534,9 +476,6 @@ func TestSpeculativeContract_ProposerIsolation(t *testing.T) {
 	inspectType(&CandidateTree{}, "CandidateTree")
 	inspectType(&CandidateNode{}, "CandidateNode")
 
-	// 2. Behavioral isolation:
-	// Calling Propose receives only (ctx, committed, maxDraft) and produces a DraftProposal.
-	// It operates purely on token IDs with no external side effects on KV memory.
 	committed := []int{5, 6, 7, 8, 5, 6, 7}
 	proposer := NewNgramDraftProposer(NgramDrafter{
 		Enabled:  true,
@@ -545,7 +484,6 @@ func TestSpeculativeContract_ProposerIsolation(t *testing.T) {
 		MaxDraft: 2,
 	})
 
-	// Mutating the input slice after proposal generation does not mutate the proposal
 	proposal, err := proposer.Propose(ctx, committed, 2)
 	if err != nil {
 		t.Fatalf("propose error: %v", err)
@@ -558,18 +496,13 @@ func TestSpeculativeContract_ProposerIsolation(t *testing.T) {
 	}
 }
 
-// TestSpeculativeContract_SyntheticSessionIntegration runs SessionDraftVerifier with
-// a live synthetic Session to verify end-to-end full and partial acceptance against
-// deterministic serial Step execution.
 func TestSpeculativeContract_SyntheticSessionIntegration(t *testing.T) {
 	ctx := context.Background()
 
-	// Small synthetic PreNorm model
 	cfg := cfgV(48, 2, 4, 2, 16, 96)
 	m := NewSynthetic(cfg)
 	prompt := []int{1, 2, 3, 4, 5, 6, 7, 8}
 
-	// 1. Establish ground truth serial steps
 	ref := m.NewSession()
 	tl := ref.Prefill(prompt)
 	tok0 := argmaxF32(tl)
@@ -580,7 +513,6 @@ func TestSpeculativeContract_SyntheticSessionIntegration(t *testing.T) {
 
 	t.Logf("Ground truth serial continuation: [%d, %d] -> bonus %d", tok0, tok1, tok2)
 
-	// 2. Full acceptance via SessionDraftVerifier
 	testSession := m.NewSession()
 	verifier := NewSessionDraftVerifier(testSession)
 
@@ -603,11 +535,9 @@ func TestSpeculativeContract_SyntheticSessionIntegration(t *testing.T) {
 		t.Fatalf("expected 0 rollback count on full acceptance, got %d", res.RollbackKVCount)
 	}
 
-	// 3. Partial acceptance via SessionDraftVerifier
 	testSession2 := m.NewSession()
 	verifier2 := NewSessionDraftVerifier(testSession2)
 
-	// Propose [tok0, badToken]
 	badToken := (tok1 + 17) % cfg.VocabSize
 	if badToken == tok1 {
 		badToken = (tok1 + 31) % cfg.VocabSize

@@ -24,15 +24,11 @@ type responsesContinuationEntry struct {
 	id       string
 	owner    string
 	messages []agent.Message
-	// response is the rendered response body GET /v1/responses/{id} returns; nil
-	// when the entry was stored without one.
 	response []byte
 	bytes    int64
 	storedAt time.Time
 }
 
-// responsesContinuationStore is the bounded, process-local Responses application-state
-// store. Entries are immutable after insertion; callers always receive deep copies.
 type responsesContinuationStore struct {
 	mu      sync.Mutex
 	cfg     responsesContinuationStoreConfig
@@ -114,8 +110,6 @@ func (s *responsesContinuationStore) Put(id, owner string, messages []agent.Mess
 	return s.PutResponse(id, owner, messages, nil, now)
 }
 
-// PutResponse stores the continuation messages together with the rendered
-// response snapshot; both count against the store's byte cap.
 func (s *responsesContinuationStore) PutResponse(id, owner string, messages []agent.Message, response []byte, now time.Time) bool {
 	if s == nil || id == "" {
 		return false
@@ -125,8 +119,6 @@ func (s *responsesContinuationStore) PutResponse(id, owner string, messages []ag
 	if bytes <= 0 || bytes > s.cfg.MaxBytes {
 		return false
 	}
-	// An oversized snapshot is dropped rather than the entry, so a response that
-	// was continuable before snapshots existed stays continuable.
 	var snapshot []byte
 	if bytes+int64(len(response)) <= s.cfg.MaxBytes {
 		snapshot = append([]byte(nil), response...)
@@ -148,8 +140,6 @@ func (s *responsesContinuationStore) PutResponse(id, owner string, messages []ag
 	return true
 }
 
-// Snapshot returns a copy of the stored response body. An entry stored without
-// one is reported as absent, the same as an unknown, expired or foreign id.
 func (s *responsesContinuationStore) Snapshot(id, owner string, now time.Time) ([]byte, bool) {
 	if s == nil || id == "" {
 		return nil, false

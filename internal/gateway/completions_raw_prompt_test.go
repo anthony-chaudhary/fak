@@ -21,8 +21,6 @@ func (r rawPromptPlanner) Complete(_ context.Context, _ []agent.Message, _ []age
 
 func (rawPromptPlanner) Model() string { return "raw" }
 
-// The legacy completions wire marks its prompt raw so a native V4.1 planner can
-// skip the chat template; the chat wire never does.
 // fak-test:runtime fast est=50ms
 func TestCompletionsMarkPromptRawChatDoesNot(t *testing.T) {
 	srv := newTestServer(t)

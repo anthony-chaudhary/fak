@@ -19,9 +19,6 @@ var standardOpenAIChoiceKeys = map[string]bool{
 	"finish_reason": true,
 }
 
-// SanitizeOpenAIResponse returns a copy of resp with non-standard provider
-// extension fields removed when strict is true. When strict is false, the input
-// map is returned unchanged.
 func SanitizeOpenAIResponse(resp map[string]any, strict bool) map[string]any {
 	if !strict || resp == nil {
 		return resp

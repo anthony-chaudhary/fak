@@ -21,20 +21,6 @@ func assertFloat32SliceClose(t *testing.T, name string, got, want []float32, tol
 
 // fak-test:runtime fast est=1ms
 func TestErgoSigmoidTopKRouteBiasSelectionVsUnbiasedWeight(t *testing.T) {
-	// 4 experts, topK=2, hiddenSize=2.
-	// x = [1, 0], WRouter[:, 0] = [2.0, 0.0, -1.0, -3.0]
-	// logits = [2.0, 0.0, -1.0, -3.0]
-	// unbiased sigmoid scores:
-	//   s0 = sigmoid(2.0)  ~= 0.88079708
-	//   s1 = sigmoid(0.0)  =  0.50000000
-	//   s2 = sigmoid(-1.0) ~= 0.26894142
-	//   s3 = sigmoid(-3.0) ~= 0.04742587
-	// Without bias, top-2 would be [0, 1].
-	// With e_score_correction_bias = [0.0, 0.0, 0.6, 0.0]:
-	//   biased = [0.88079708, 0.50000000, 0.86894142, 0.04742587]
-	//   top-2 selected on biased scores = [0, 2]!
-	// Weights MUST be gathered from UN-BIASED scores [s0, s2], normalized by (s0+s2+1e-20),
-	// and scaled by ErgoDefaultRoutedScalingFactor (2.8284271247461903).
 	x := []float32{1, 0}
 	wRouter := []float32{
 		2.0, 0.0,
@@ -69,9 +55,6 @@ func TestErgoSigmoidTopKRouteBiasSelectionVsUnbiasedWeight(t *testing.T) {
 
 // fak-test:runtime fast est=1ms
 func TestErgoExpertOutputRMSNormInvariance(t *testing.T) {
-	// Scaling an expert's raw output by any positive constant c > 0 must yield
-	// the same RMSNormed vector (up to tiny rms_norm_eps=1e-12), while distinct
-	// per-expert norm weights scale the output proportionally.
 	raw := []float32{3.0, -4.0}
 	scaled := []float32{30.0, -40.0}
 	unitW := []float32{1.0, 1.0}
@@ -87,7 +70,6 @@ func TestErgoExpertOutputRMSNormInvariance(t *testing.T) {
 	}
 	assertFloat32SliceClose(t, "RMSNorm scale invariance", n2, n1, 1e-6)
 
-	// rms([3, -4]) = sqrt((9+16)/2) = sqrt(12.5)
 	invRMS := 1.0 / math.Sqrt(12.5+1e-12)
 	wantExpert := []float32{
 		float32(3.0 * invRMS * 2.0),
@@ -102,11 +84,6 @@ func TestErgoExpertOutputRMSNormInvariance(t *testing.T) {
 
 // fak-test:runtime fast est=1ms
 func TestErgoMoELayerForwardOracle(t *testing.T) {
-	// Deterministic end-to-end oracle:
-	// HiddenSize=2, NumExperts=3, TopK=2, MoEIntermediateSize=2, SharedIntermediateSize=2.
-	// x = [1, 2]
-	// WRouter = [[1, 0], [0, 1], [-2, -2]] -> logits = [1, 2, -6]
-	// Bias = [0, 0, 0] -> top-2 = [1, 0] (sorted by score desc).
 	x := []float32{1, 2}
 	wRouter := []float32{
 		1, 0,
@@ -114,11 +91,6 @@ func TestErgoMoELayerForwardOracle(t *testing.T) {
 		-2, -2,
 	}
 
-	// Expert 0: up=[1, 0; 0, 1] -> [1, 2] -> ReLU2=[1, 4]; down=[1, 0; 0, 1] -> [1, 4]
-	//   normWeight[0] = [1, 2] -> rms([1,4])=sqrt(8.5) -> [1/sqrt(8.5), 8/sqrt(8.5)]
-	// Expert 1: up=[2, 0; -1, 0] -> [2, -1] -> ReLU2=[4, 0]; down=[1, 0; 1, 0] -> [4, 4]
-	//   normWeight[1] = [0.5, 1.5] -> rms([4,4])=4 -> [0.5, 1.5]
-	// Expert 2 (unselected): zeros
 	expertUp := [][]float32{
 		{1, 0, 0, 1},
 		{2, 0, -1, 0},
@@ -135,8 +107,6 @@ func TestErgoMoELayerForwardOracle(t *testing.T) {
 		{1, 1},
 	}
 
-	// Shared expert: up=[1, 1; 0, -1] -> [3, -2] -> ReLU2=[9, 0]; down=[0.5, 0; -0.5, 0] -> [4.5, -4.5]
-	//   SharedNormWeight=[2, 2] -> rms([4.5, -4.5])=4.5 -> [2, -2]
 	sharedUp := []float32{1, 1, 0, -1}
 	sharedDown := []float32{0.5, 0, -0.5, 0}
 	sharedNorm := []float32{2, 2}

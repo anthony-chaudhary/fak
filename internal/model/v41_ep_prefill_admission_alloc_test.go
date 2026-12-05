@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// Admission-only preflight must match the ordinary gather plan's refusal and
-// boundary decisions while eliminating its discarded heap-backed shard table per token.
 // fak-test:runtime fast est=10ms lane=default
 func TestV41EPPrefillGatherAdmissionAllocations(t *testing.T) {
 	owners, err := ExpertParallelPlan(10, 3)
@@ -61,8 +59,6 @@ func TestV41EPPrefillGatherAdmissionAllocations(t *testing.T) {
 	t.Logf("ordinary=%g admission=%g allocations per token", before, after)
 }
 
-// Window selection needs the complete geometry admission but never the
-// returned per-owner request slice used by transport.
 // fak-test:runtime fast est=10ms lane=default
 func TestV41EPPanelAdmissionAllocations(t *testing.T) {
 	owners, err := ExpertParallelPlan(10, 3)

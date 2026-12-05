@@ -1,28 +1,5 @@
 package gateway
 
-// native_route_parity_test.go — the #5644 witness: a `serve --native` turn's in-loop tool
-// calls resolve their engine route through the SAME manifest→roster→principal chain the
-// proxying path resolves it through, so two serving modes of one binary can no longer
-// bind two different routes for the same call.
-//
-// Before this landed, nativeRunOptions passed WithRouteManifest ONLY: the owned loop bound
-// the abstract plan member ("guard-a") while the proxy path bound the account-resolved
-// Target.EngineRoute() ("openai:openai-work/gpt-5.5"). Nothing errored — the divergence was
-// silent, and a residency PDP adjudicating a native turn read a manifest route where the
-// proxy path would have shown it an account-bound one.
-//
-// Both sides are the REAL seams. The proxy route is whatever buildCall binds to
-// abi.ToolCall.Engine pre-submit. The native route is captured by a recording ADJUDICATOR
-// from the live agent.RunArm the served turn actually drives — the same pre-Submit seam the
-// residency PDP reads, so this witnesses the route the kernel saw rather than re-deriving
-// one the test hopes the loop would compute.
-//
-// Deliberately out of frame: these manifests Match on TOOL only. The gateway classifies with
-// Subject.Labels (read_only / sensitivity / tenant) while the agent loop classifies with no
-// labels at all, so a LABEL-matching manifest still diverges at the manifest stage. That is a
-// separate defect from the roster one #5644 names, and pinning it here would silently widen
-// this witness past what it proves.
-
 import (
 	"context"
 	"strings"
@@ -35,31 +12,16 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/vdso"
 )
 
-// routedTool is a tau2 airline tool the deterministic MockPlanner calls, so the owned loop
-// reaches adjudication under the real agent policy rather than a hand-allowed stub. It is
-// deliberately WRITE-shaped: the vDSO's tier-2 store is process-global, so a read-shaped
-// tool (get_user_details) can be served from a sibling test's fill and never dispatch. A
-// write-shaped tool is never served from cache, so every test here observes its own live
-// dispatch and route binding.
 const routedTool = "book_flight"
 
-// engineRecorder captures the Engine bound to each tool call at ADJUDICATION time — the
-// pre-Submit seam the residency PDP reads. It always DEFERs so the real policy rung still
-// decides the verdict; this rung only observes.
 type engineRecorder struct {
-	mu   sync.Mutex
-	seen map[string]string
-	// ledger appends EVERY adjudicated call in order, where seen keeps only the first
-	// binding per tool. Adjudication runs on every call, cache-served or not, so the
-	// ledger alone cannot tell a dispatch from a vDSO hit: served marks the calls the
-	// vDSO answered, and "adjudicated but not served" is the cache-scoping witness.
+	mu     sync.Mutex
+	seen   map[string]string
 	ledger []recordedCall
 	calls  []*abi.ToolCall
 	served map[*abi.ToolCall]bool
 }
 
-// recordedCall is one adjudicated tool call as the kernel saw it: the route bound
-// pre-Submit, and the tenant ISOLATION principal the caller lowered onto the call.
 type recordedCall struct {
 	Tool      string
 	Engine    string
@@ -72,8 +34,6 @@ func newEngineRecorder() *engineRecorder {
 
 func (*engineRecorder) Subscriptions() []abi.EventKind { return []abi.EventKind{abi.EvVDSOHit} }
 
-// Emit marks a call the vDSO served. The kernel hands the fast path the same *ToolCall
-// it adjudicated, so pointer identity pairs the hit with its ledger entry.
 func (r *engineRecorder) Emit(ev abi.Event) {
 	if ev.Kind != abi.EvVDSOHit || ev.Call == nil {
 		return
@@ -96,15 +56,10 @@ func (r *engineRecorder) Adjudicate(_ context.Context, c *abi.ToolCall) abi.Verd
 	return abi.Verdict{Kind: abi.VerdictDefer, By: "engine-recorder"}
 }
 
-// count reports how many times a tool was DISPATCHED: adjudicated and not then served by
-// the vDSO. A flat count across two callers means the second was served from the first's
-// fill.
 func (r *engineRecorder) count(tool string) int {
 	return len(r.principalsOf(tool))
 }
 
-// principalsOf returns, in order, the isolation principal carried by each dispatched
-// call for one tool — the direct read of what the loop lowered onto the call.
 func (r *engineRecorder) principalsOf(tool string) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -117,7 +72,6 @@ func (r *engineRecorder) principalsOf(tool string) []string {
 	return out
 }
 
-// records renders the full ordered ledger for failure messages.
 func (r *engineRecorder) records() []recordedCall {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -126,8 +80,6 @@ func (r *engineRecorder) records() []recordedCall {
 	return out
 }
 
-// route returns the Engine recorded for a tool and whether the call ever reached the
-// kernel at all. A refused route never dispatches, so absent is the fail-closed witness.
 func (r *engineRecorder) route(tool string) (string, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -135,7 +87,6 @@ func (r *engineRecorder) route(tool string) (string, bool) {
 	return e, ok
 }
 
-// all renders every (tool -> engine) the chain observed, for failure messages.
 func (r *engineRecorder) all() map[string]string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -146,15 +97,9 @@ func (r *engineRecorder) all() map[string]string {
 	return out
 }
 
-// nativeParityServer wires a `--native` Server over an optional manifest + roster, plus a
-// recording adjudicator and an engine registered at each route a resolved call may land on.
-// Config.Native is the bit under test: ownsSessionLoop() is what decides a served turn runs
-// the owned loop at all. Not parallel-safe (mutates the global registry).
 func nativeParityServer(t *testing.T, m *modelroute.Manifest, roster *modelroute.Roster, routes ...string) (*Server, *engineRecorder) {
 	t.Helper()
 	abi.ResetForTest()
-	// Configure registers the localtools engine + the agent policy RunArm(fak=true) runs
-	// under; the region backend is what the syscall Ref resolver needs after a reset.
 	agent.Configure()
 	abi.RegisterRegionBackend(inlineBackend{})
 	for _, route := range routes {
@@ -177,8 +122,6 @@ func nativeParityServer(t *testing.T, m *modelroute.Manifest, roster *modelroute
 	return srv, rec
 }
 
-// driveNativeTurn runs one served turn through the OWNED loop — the same runNativeArm the
-// --native /v1/messages handler calls — so the recorder observes the routes that loop bound.
 func driveNativeTurn(t *testing.T, s *Server, ctx context.Context) {
 	t.Helper()
 	req := &agent.AnthropicMessagesRequest{
@@ -191,8 +134,6 @@ func driveNativeTurn(t *testing.T, s *Server, ctx context.Context) {
 	}
 }
 
-// proxyRoute is the engine route the PROXY path binds pre-submit for the same call —
-// literally buildCall's tc.Engine, the value the residency PDP reads inside the fold.
 func proxyRoute(s *Server, ctx context.Context, tool string) (string, error) {
 	tc, err := s.buildCall(ctx, tool, `{"user_id":"mia_li_3668","flight_id":"HAT001"}`, false, "", "")
 	if err != nil {
@@ -201,10 +142,6 @@ func proxyRoute(s *Server, ctx context.Context, tool string) (string, error) {
 	return tc.Engine, nil
 }
 
-// THE headline witness: one roster, one tool call, both paths, equal resolved routes — and
-// the shared answer is the ACCOUNT-resolved route, not the bare plan member. The last
-// assertion is the one that goes red on the pre-#5644 tree, where the native loop bound
-// "guard-a".
 func TestNativeLoopResolvesRouteLikeProxyPath(t *testing.T) {
 	s, rec := nativeParityServer(t, pickManifest(routedTool, "guard-a"), parityRoster(), routedRoute, defaultRoute)
 	const want = routedRoute
@@ -232,8 +169,6 @@ func TestNativeLoopResolvesRouteLikeProxyPath(t *testing.T) {
 	}
 }
 
-// The compatibility arm the done-condition names: with NO roster configured both paths
-// behave exactly as they do at HEAD — the abstract plan member IS the route.
 func TestNativeLoopRouteParityWithoutRoster(t *testing.T) {
 	s, rec := nativeParityServer(t, pickManifest(routedTool, "guard-a"), nil, "guard-a", "test")
 	ctx := WithPrincipal(context.Background(), "tenant-noroster")
@@ -253,10 +188,6 @@ func TestNativeLoopRouteParityWithoutRoster(t *testing.T) {
 	}
 }
 
-// PRECEDENCE, asserted rather than only documented: the manifest decides WHICH abstract id,
-// the roster decides WHICH account binds it. They are not alternatives — a roster with no
-// manifest binds nothing, because the roster is only consulted for an id the manifest
-// already PICKed, so both paths fall through to the kernel default ("").
 func TestNativeLoopRoutePrecedenceRosterNeedsManifest(t *testing.T) {
 	s, rec := nativeParityServer(t, nil, parityRoster())
 	ctx := WithPrincipal(context.Background(), "tenant-precedence")
@@ -276,19 +207,11 @@ func TestNativeLoopRoutePrecedenceRosterNeedsManifest(t *testing.T) {
 	}
 }
 
-// The two routes a parityRoster resolves to, and the manifest ids that bind to them.
 const (
 	routedRoute  = "openai:openai-work/gpt-5.5" // what routedTool ("guard-a") resolves to
 	defaultRoute = "local:local-box/up-test"    // what the manifest's DEFAULT plan resolves to
 )
 
-// parityRoster binds BOTH the routed id and the manifest's default plan member. Binding the
-// default matters: pickManifest sends every UNMATCHED tool to the "test" member, and a
-// roster is fail-loud on an id it cannot resolve — so a roster that bound only "guard-a"
-// would refuse every other tool in the MockPlanner's flow and the loop would never reach
-// routedTool at all. principals (when given) restrict the OpenAI account only, arming the
-// residency arm of the keyset (#5332) that resolveRoute enforces and the loop's mirror must
-// enforce too; the local account stays unrestricted so the surrounding flow still runs.
 func parityRoster(principals ...string) *modelroute.Roster {
 	return &modelroute.Roster{
 		Version: modelroute.RosterVersion,
@@ -303,8 +226,6 @@ func parityRoster(principals ...string) *modelroute.Roster {
 	}
 }
 
-// A principal the account ADMITS resolves identically on both paths — the roster binding is
-// honored, not merely tolerated.
 func TestNativeLoopRouteParityAdmittedPrincipal(t *testing.T) {
 	s, rec := nativeParityServer(t, pickManifest(routedTool, "guard-a"), parityRoster("acme"), routedRoute, defaultRoute)
 	const want = routedRoute
@@ -324,17 +245,7 @@ func TestNativeLoopRouteParityAdmittedPrincipal(t *testing.T) {
 	}
 }
 
-// The arm that makes wiring the roster SAFE rather than merely consistent: a principal the
-// account does NOT admit is refused on both paths, and the owned loop's call never reaches
-// the kernel at all. Resolving the roster WITHOUT carrying the principal would have let a
-// native turn bind a route the proxy path refuses — handing one tenant a route through
-// another tenant's account, a worse divergence than the one #5644 set out to close.
 func TestNativeLoopRouteParityRefusesUnadmittedPrincipal(t *testing.T) {
-	// "evil-corp" is a principal no other test in this package dispatches under, which
-	// matters: the vDSO's tier-2 store is process-global and scoped per principal, so a
-	// shared principal could serve this call from a SIBLING test's fill and produce
-	// "never dispatched" for a reason that has nothing to do with the route refusal.
-	// A private principal makes the absence below mean what it claims to mean.
 	const unadmitted = "evil-corp"
 	s, rec := nativeParityServer(t, pickManifest(routedTool, "guard-a"), parityRoster("acme"), routedRoute, defaultRoute)
 	ctx := WithPrincipal(context.Background(), unadmitted)
@@ -347,9 +258,6 @@ func TestNativeLoopRouteParityRefusesUnadmittedPrincipal(t *testing.T) {
 		t.Fatalf("proxy refusal should name the account and read as a principal refusal, got: %v", proxyErr)
 	}
 
-	// The owned loop reports a route refusal IN-BAND (the model sees a structured error and
-	// may adapt), so the run itself still completes; the load-bearing assertion is that the
-	// refused call never reached the kernel.
 	driveNativeTurn(t, s, ctx)
 	if gotNative, dispatched := rec.route(routedTool); dispatched {
 		t.Fatalf("the owned loop dispatched %q as principal %q with route %q — it must fail "+
@@ -357,14 +265,6 @@ func TestNativeLoopRouteParityRefusesUnadmittedPrincipal(t *testing.T) {
 	}
 }
 
-// The EMPTY principal — an unattributed caller (no keyset, or the single --require-key-env
-// bearer) — must not inherit a restricted account's credential either. This is asserted on
-// the proxy path only, and deliberately so: the "never dispatched" witness the test above
-// uses is not sound for principal "", because the process-global vDSO is scoped per
-// principal and every sibling test in this package that drives the MockPlanner calls the
-// same tool with the same args under the same empty principal. Proving the loop ENFORCES
-// Admits is the job of the test above; this pins the empty-principal verdict itself, which
-// both paths read from the one shared modelroute.Target.Admits.
 func TestNativeLoopRouteParityRefusesUnattributedCaller(t *testing.T) {
 	s, _ := nativeParityServer(t, pickManifest(routedTool, "guard-a"), parityRoster("acme"), routedRoute, defaultRoute)
 
@@ -377,32 +277,11 @@ func TestNativeLoopRouteParityRefusesUnattributedCaller(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// #5707 — the CACHE half of the same principal boundary. Routing is out of frame
-// below: the seam under test is abi.ToolCall.Meta, not abi.ToolCall.Engine.
-// ---------------------------------------------------------------------------
-
-// scopedReadTool is the READ-shaped tau2 tool the #5707 witness drives, and scopedReadArgs
-// the one byte-identical arg set both tenants call it with — the (tool,args) pair the
-// vDSO's tier-2 store is built to dedup, and therefore the pair a missing principal leaks
-// across tenants.
 const (
 	scopedReadTool = "get_user_details"
 	scopedReadArgs = `{"user_id":"mia_li_3668"}`
 )
 
-// readOnlyPlanner drives ONE read-shaped tool twice with identical args, then finishes.
-//
-// It replaces the MockPlanner for the #5707 witness for a load-bearing reason: the
-// MockPlanner's scripted flow ENDS in a write (book_flight), and a write advances the
-// world version that invalidates every pooled read — so each run's tier-2 fill is
-// destroyed by that same run before the next tenant's turn begins, and the cross-tenant
-// leak cannot be observed through it at all. A read-only flow is also the shape the leak
-// actually matters in: a read-heavy multi-tenant serving session, where one tenant's fill
-// is exactly what the next tenant would be served.
-//
-// The second, identical read is the intra-run dedup the fak arm is measured on, so one
-// planner witnesses both halves: the dedup must survive, partitioned per principal.
 type readOnlyPlanner struct{}
 
 func (readOnlyPlanner) Model() string { return "test-model" }
@@ -429,9 +308,6 @@ func (readOnlyPlanner) Complete(_ context.Context, messages []agent.Message, _ [
 	}, nil
 }
 
-// vdsoScopeServer is a --native Server whose owned loop drives the read-only flow above.
-// Routing is deliberately unwired (no manifest, no roster): the seam under test is
-// abi.ToolCall.Meta, not abi.ToolCall.Engine.
 func vdsoScopeServer(t *testing.T) (*Server, *engineRecorder) {
 	t.Helper()
 	s, rec := nativeParityServer(t, nil, nil)
@@ -439,21 +315,8 @@ func vdsoScopeServer(t *testing.T) (*Server, *engineRecorder) {
 	return s, rec
 }
 
-// THE #5707 witness: one tool, one arg set, two principals, both driven through the OWNED
-// loop — and the second principal's read must reach the kernel rather than be served from
-// the first's fill.
-//
-// The counting witness is deliberately a DELTA, not an absolute. The vDSO's tier-2 store
-// is process-global and survives abi.ResetForTest, so whether tenantA's own read reaches
-// the kernel depends on what sibling tests in this package filled first. The delta does
-// not: on the pre-#5707 tree the loop lowers NO principal, so every tenant shares ONE
-// entry and tenantB's read adds nothing to the ledger whether or not tenantA's did —
-// which is precisely the leak. With the principal lowered, each tenant fills and reads
-// its own scope, so the delta is exactly one dispatch per tenant.
 func TestNativeLoopScopesVdsoPerPrincipal(t *testing.T) {
 	s, rec := vdsoScopeServer(t)
-	// Principals no sibling test in this package dispatches under, so the scopes these
-	// turns fill are this test's alone.
 	const tenantA, tenantB = "vdso-scope-alpha", "vdso-scope-beta"
 
 	driveNativeTurn(t, s, WithPrincipal(context.Background(), tenantA))
@@ -470,17 +333,11 @@ func TestNativeLoopScopesVdsoPerPrincipal(t *testing.T) {
 			"so one tenant can neither be served from nor fill another's entry. Ledger: %v",
 			tenantB, scopedReadTool, tenantA, afterA, tenantB, afterB, vdso.MetaPrincipal, rec.records())
 	}
-	// Scoping must not become "cache nothing". The MockPlanner reads scopedReadTool TWICE
-	// per run with identical args; the second is the vDSO hit the fak arm is measured on.
-	// One dispatch per tenant per run is the fix; two would mean the dedup was disabled
-	// rather than partitioned.
 	if got := afterB - afterA; got != 1 {
 		t.Fatalf("principal %q dispatched %q %d times in one turn, want exactly 1: the loop reads it "+
 			"twice with identical args, so a second dispatch means per-principal scoping DISABLED "+
 			"the tier-2 dedup instead of partitioning it. Ledger: %v", tenantB, scopedReadTool, got, rec.records())
 	}
-	// The direct read of the fix: every dispatch this test observed is attributed, and the
-	// one tenantB's turn added is attributed to tenantB — not inherited from tenantA.
 	principals := rec.principalsOf(scopedReadTool)
 	if len(principals) == 0 || principals[len(principals)-1] != tenantB {
 		t.Fatalf("the call %q dispatched during %q's turn carried principal %v, want the last to be %q — "+
@@ -494,10 +351,6 @@ func TestNativeLoopScopesVdsoPerPrincipal(t *testing.T) {
 				i, scopedReadTool, p, tenantA, tenantB, rec.records())
 		}
 	}
-	// REFUTATION: tenantA drives the same read a THIRD time. If per-principal scoping is
-	// real, A's own fill still serves A and nothing new reaches the kernel. A rise here
-	// would mean the key had gone per-CALL (correctness by cache-busting, which would also
-	// destroy the hit/miss timing property the scope exists to protect).
 	driveNativeTurn(t, s, WithPrincipal(context.Background(), tenantA))
 	if afterA2 := rec.count(scopedReadTool); afterA2 != afterB {
 		t.Fatalf("principal %q re-read %q and dispatched again (%d -> %d): its own tier-2 entry must "+
@@ -506,9 +359,6 @@ func TestNativeLoopScopesVdsoPerPrincipal(t *testing.T) {
 	}
 }
 
-// The compatibility arm the #5707 done-condition names: with NO principal configured the
-// loop behaves exactly as it does at HEAD — single-tenant, every caller sharing one scope,
-// and no principal key written onto the call at all.
 func TestNativeLoopVdsoScopeUnchangedWithoutPrincipal(t *testing.T) {
 	s, rec := vdsoScopeServer(t)
 

@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// denseCfgForMoETest is a small dense (NumExperts==0) config used by the no-op gate.
 func denseCfgForMoETest() Config {
 	return Config{
 		HiddenSize:        32,
@@ -22,10 +21,6 @@ func denseCfgForMoETest() Config {
 	}
 }
 
-// inlineDenseFFN is the verbatim open-coded dense SwiGLU FFN as it existed inline in
-// blockStep before the ffnKind dispatch: g=gate(xn); u=up(xn); g=silu(g)*u;
-// delta=down(g). The no-op gate proves ffnFor(dense).apply is Float32bits-identical
-// to this reference, so a dense config keeps max|Δ|=0.
 func inlineDenseFFN(m *Model, layer int, xn []float32) []float32 {
 	cfg := m.Cfg
 	H, I := cfg.HiddenSize, cfg.IntermediateSize
@@ -38,10 +33,6 @@ func inlineDenseFFN(m *Model, layer int, xn []float32) []float32 {
 	return matRows(m.tensor(p("mlp.down_proj.weight")), g, H, I)
 }
 
-// TestMoEDenseNoOpIdentical is the load-bearing gate: routing the dense FFN through
-// the new ffnKind dispatch must be Float32bits-identical to the inline SwiGLU, so a
-// Llama/dense model is bit-for-bit unchanged (max|Δ|=0). Asserted over many random
-// post-norm hidden vectors per layer.
 func TestMoEDenseNoOpIdentical(t *testing.T) {
 	cfg := denseCfgForMoETest()
 	if cfg.IsMoE() {
@@ -53,8 +44,6 @@ func TestMoEDenseNoOpIdentical(t *testing.T) {
 		t.Fatalf("dense config selected %T, want denseSwiGLU", ffn)
 	}
 
-	// Deterministic pseudo-random xn vectors (a separate LCG so the inputs are
-	// arbitrary, not the synthetic weights themselves).
 	seed := uint64(0xDEADBEEFCAFEBABE)
 	nextF := func() float32 {
 		seed = seed*6364136223846793005 + 1442695040888963407
@@ -108,7 +97,6 @@ func TestDenseActivationMLPWithBias(t *testing.T) {
 	}
 }
 
-// moeCfgForTest is a synthetic 4-expert top-2 MoE config (no real Mixtral download).
 func moeCfgForTest() Config {
 	return Config{
 		HiddenSize:        32,
@@ -128,9 +116,6 @@ func moeCfgForTest() Config {
 	}
 }
 
-// TestMoEWiring drives the synthetic 2-layer MoE end to end through Prefill/Step and
-// checks the router -> top-k -> per-expert -> weighted-sum dataflow is wired: the FFN
-// selects exactly NumExpertsPerTok experts and produces finite logits.
 func TestMoEWiring(t *testing.T) {
 	cfg := moeCfgForTest()
 	if !cfg.IsMoE() {
@@ -141,8 +126,6 @@ func TestMoEWiring(t *testing.T) {
 		t.Fatalf("MoE config selected %T, want moeFFN", ffnFor(cfg))
 	}
 
-	// Router returns exactly K picks of distinct in-range experts, weights in [0,1]
-	// summing to 1 under norm_topk_prob.
 	xn := make([]float32, cfg.HiddenSize)
 	for i := range xn {
 		xn[i] = float32(i%5)*0.3 - 0.6
@@ -167,7 +150,6 @@ func TestMoEWiring(t *testing.T) {
 		t.Fatalf("norm_topk_prob gate weights sum to %v, want 1", wsum)
 	}
 
-	// End to end: Prefill + a couple of decode steps yield finite logits over vocab.
 	s := m.NewSession()
 	logits := s.Prefill([]int{3, 17, 5, 23, 41})
 	if len(logits) != cfg.VocabSize {
@@ -243,19 +225,6 @@ func TestMoEMixedDenseAndSparseLayerDispatch(t *testing.T) {
 		m.ffnForLayer(1).apply(m, 1, xn, f32Kernel{m}))
 }
 
-// TestGLMMoeDsaQuantizedDenseLayerDispatch pins the residency-complete dense-vs-MoE
-// dispatch for a QUANTIZED GLM-5.2 serve — the exact configuration that panicked live on
-// the sm_80 datacenter node ("missing resident weight model.layers.0.mlp.gate.weight").
-//
-// GLM-5.2 has first_k_dense_replace=3: layers 0..2 are DENSE (mlp.{gate,up,down}_proj,
-// NO router) and layers >=3 are routed MoE (mlp.gate.weight router + experts). On the
-// cuda serve the matmul weights are quantized at load and live in q8w/q4kw, NOT the f32
-// manifest. ffnForLayer used m.has/m.manifest (f32-only) to detect the per-layer router
-// vs dense MLP, so on a quantized model EVERY presence check missed and a dense first-k
-// layer fell through to moeFFN, whose router mul then panicked in glmDsaWeightHAL. This
-// test builds the model through NewQuantBuilder (weights -> q8w, like the serve) and
-// asserts the dense layer dispatches to denseSwiGLU, not moeFFN. With the bug it returns
-// moeFFN and m.ffnForLayer(0).apply panics; the hasWeight fix makes it denseSwiGLU.
 func TestGLMMoeDsaQuantizedDenseLayerDispatch(t *testing.T) {
 	const H, I, E, K = 256, 256, 2, 1
 	const firstKDense = 3
@@ -272,20 +241,17 @@ func TestGLMMoeDsaQuantizedDenseLayerDispatch(t *testing.T) {
 	if !cfg.isGLMMoeDsa() || !cfg.IsMoE() {
 		t.Fatalf("cfg not glm_moe_dsa MoE: isGLMMoeDsa=%v IsMoE=%v", cfg.isGLMMoeDsa(), cfg.IsMoE())
 	}
-	// in must be a multiple of 256 (Q8 block) — H=I=256 satisfies it.
 	b := NewQuantBuilder(cfg, false)
 	add := func(name string, out, in int) {
 		if err := b.AddF32Tensor(name, []int{out, in}, rampF32Test(out*in)); err != nil {
 			t.Fatalf("AddF32Tensor %s: %v", name, err)
 		}
 	}
-	// Dense layers 0..2: mlp.{gate,up,down}_proj, NO router.
 	for l := 0; l < firstKDense; l++ {
 		add(layerName(l, "mlp.gate_proj.weight"), I, H)
 		add(layerName(l, "mlp.up_proj.weight"), I, H)
 		add(layerName(l, "mlp.down_proj.weight"), H, I)
 	}
-	// MoE layer 3: router + per-expert FFN.
 	add(routerName(firstKDense), E, H)
 	for e := 0; e < E; e++ {
 		add(expertName(firstKDense, e, "gate_proj.weight"), I, H)
@@ -297,8 +263,6 @@ func TestGLMMoeDsaQuantizedDenseLayerDispatch(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 
-	// The dense gate IS quantized into q8w and NOT in the f32 manifest — the residency
-	// asymmetry that broke m.has-based dispatch.
 	denseGate := layerName(0, "mlp.gate_proj.weight")
 	if m.has(denseGate) {
 		t.Fatalf("dense gate %s unexpectedly in f32 manifest; test would not exercise the quant path", denseGate)
@@ -306,7 +270,6 @@ func TestGLMMoeDsaQuantizedDenseLayerDispatch(t *testing.T) {
 	if !m.hasWeight(denseGate) {
 		t.Fatalf("hasWeight(%s) = false; the quantized dense gate must be visible to dispatch", denseGate)
 	}
-	// A dense layer has NO router weight in any store.
 	if m.hasWeight(routerName(0)) {
 		t.Fatalf("dense layer 0 must not have router %s resident", routerName(0))
 	}
@@ -321,8 +284,6 @@ func TestGLMMoeDsaQuantizedDenseLayerDispatch(t *testing.T) {
 	}
 }
 
-// rampF32Test fills n floats with a small deterministic ramp in (0,1], enough for
-// quantizeQ8 to produce finite codes/scales (the dispatch test reads no exact values).
 func rampF32Test(n int) []float32 {
 	out := make([]float32, n)
 	for i := range out {
@@ -331,10 +292,6 @@ func rampF32Test(n int) []float32 {
 	return out
 }
 
-// TestMoERoutingHandComputed pins the router and weighted sum against a hand-computed
-// reference on a tiny single-position MoE FFN: H=2, I=2, E=4, top-2, explicit weights.
-// It asserts (a) the two experts chosen are exactly the top-2 post-softmax experts and
-// (b) the gate-weighted expert sum equals the reference to f32 tolerance.
 func TestMoERoutingHandComputed(t *testing.T) {
 	const H, I, E, K = 2, 2, 4, 2
 	cfg := Config{
@@ -353,10 +310,6 @@ func TestMoERoutingHandComputed(t *testing.T) {
 		EOSTokenID:       -1,
 	}
 
-	// Router [E,H]: rows chosen so softmax(router @ xn) has a clear top-2.
-	// xn = [1, 1]. router rows: e0=[2,0]->2, e1=[0,3]->3, e2=[1,1]->2, e3=[-1,-1]->-2.
-	// logits = [2,3,2,-2]; top-2 by prob = e1 (3) then a tie between e0 and e2 (both 2),
-	// broken to the lower index e0.
 	router := []float32{
 		2, 0, // e0
 		0, 3, // e1
@@ -365,8 +318,6 @@ func TestMoERoutingHandComputed(t *testing.T) {
 	}
 	xn := []float32{1, 1}
 
-	// Per-expert SwiGLU weights. gate/up are [I,H], down is [H,I]. Keep them distinct
-	// per expert so the weighted sum is sensitive to which experts are picked.
 	tensors := []NamedTensorF32{
 		{Name: "model.embed_tokens.weight", Shape: []int{cfg.VocabSize, H}, Data: make([]float32, cfg.VocabSize*H)},
 		{Name: layerName(0, "input_layernorm.weight"), Shape: []int{H}, Data: []float32{1, 1}},
@@ -391,7 +342,6 @@ func TestMoERoutingHandComputed(t *testing.T) {
 		t.Fatalf("build model: %v", err)
 	}
 
-	// --- hand-computed reference ---------------------------------------------
 	logits := []float64{2, 3, 2, -2}
 	mx := 3.0
 	var z float64
@@ -404,13 +354,10 @@ func TestMoERoutingHandComputed(t *testing.T) {
 	for i := range probs {
 		probs[i] = exps[i] / z
 	}
-	// top-2: e1 highest; e0 and e2 tie at 2, lower index e0 wins.
 	wantExperts := []int{1, 0}
 	sumSel := probs[1] + probs[0]
 	wExpert := map[int]float64{1: probs[1] / sumSel, 0: probs[0] / sumSel}
 
-	// reference expert SwiGLU on xn=[1,1]: gate=up=down are diagonal*c, so for input
-	// [1,1]: g=[0.1b,0.1b], u=[0.2b,0.2b], silu(g)*u, then down scales by 0.3b.
 	refExpert := func(e int) []float64 {
 		b := float64(e + 1)
 		out := make([]float64, H)
@@ -430,7 +377,6 @@ func TestMoERoutingHandComputed(t *testing.T) {
 		}
 	}
 
-	// --- implementation ------------------------------------------------------
 	picks := route(m, 0, xn, f32Kernel{m})
 	if len(picks) != K {
 		t.Fatalf("got %d picks, want %d", len(picks), K)
@@ -513,22 +459,12 @@ func TestGPTOSSExpertActivationWithBias(t *testing.T) {
 	}
 }
 
-// TestMoEKVOrthogonal proves the MoE swap is KV-orthogonal: the FFN form does not
-// touch the KV cache. A single-layer model isolates the property — the one layer's
-// K/V/Kraw are computed from the embedding (pre-FFN), so with IDENTICAL attention
-// weights a dense-FFN model and an MoE-FFN model must produce byte-identical
-// K/V/Kraw, regardless of FFN, because every cache append lives in the attention
-// section and the FFN writes only the residual. (With >1 layer the FFN delta of an
-// earlier layer legitimately changes the residual feeding the next layer's
-// attention, so the bytes differ for a correct reason — that is the hidden state
-// changing, not the cache machinery; the single-layer form is the clean witness.)
 func TestMoEKVOrthogonal(t *testing.T) {
 	cfg := moeCfgForTest()
 	cfg.NumLayers = 1 // isolate: no downstream attention to inherit the FFN delta
 	H, hd := cfg.HiddenSize, cfg.HeadDim
 	nH, nKV, I, V, E := cfg.NumHeads, cfg.NumKVHeads, cfg.IntermediateSize, cfg.VocabSize, cfg.NumExperts
 
-	// Deterministic shared weight generator.
 	seed := uint64(0x1234567890ABCDEF)
 	fill := func(n int) []float32 {
 		out := make([]float32, n)
@@ -546,7 +482,6 @@ func TestMoEKVOrthogonal(t *testing.T) {
 		return out
 	}
 
-	// The attention + embedding tensors shared by BOTH models, byte-for-byte.
 	shared := []NamedTensorF32{
 		{Name: "model.embed_tokens.weight", Shape: []int{V, H}, Data: fill(V * H)},
 		{Name: "model.norm.weight", Shape: []int{H}, Data: ones(H)},
@@ -568,7 +503,6 @@ func TestMoEKVOrthogonal(t *testing.T) {
 		return out
 	}
 
-	// Dense model: shared attention + one FFN triple per layer.
 	denseCfg := cfg
 	denseCfg.NumExperts = 0
 	denseCfg.NumExpertsPerTok = 0
@@ -586,7 +520,6 @@ func TestMoEKVOrthogonal(t *testing.T) {
 		t.Fatalf("build dense: %v", err)
 	}
 
-	// MoE model: SAME shared attention tensors + a router and experts per layer.
 	moeTensors := clone(shared)
 	for l := 0; l < cfg.NumLayers; l++ {
 		moeTensors = append(moeTensors, NamedTensorF32{Name: routerName(l), Shape: []int{E, H}, Data: fill(E * H)})

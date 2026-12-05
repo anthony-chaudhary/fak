@@ -25,13 +25,6 @@ const (
 	HeaderSpeculativeDowngrade = "x-fak-speculative-downgrade"
 )
 
-// isMetalMTPActive reports whether Metal MTP speculative decoding is configured
-// and active for the specified request model on this server. Truth is resolved
-// PER REQUEST from the planner that will actually serve it: a request routed to
-// the DualPlanner proxy side must never inherit the LOCAL side's coordinator
-// (#12331). Server.metalMTPCoord is only the construction-time mirror of that
-// local/planner-side coordinator (SetMetalMTPCoordinator, New), not a
-// server-wide grant — so it is never read here.
 func (s *Server) isMetalMTPActive(reqModel string) bool {
 	if s == nil {
 		return false
@@ -66,8 +59,6 @@ func (s *Server) MetalMTPCoordinator() *model.MetalMTPCoordinator {
 	return s.metalMTPCoord
 }
 
-// SetMetalMTPCoordinator configures an explicit MetalMTPCoordinator on the server
-// and its underlying in-kernel planner.
 func (s *Server) SetMetalMTPCoordinator(c *model.MetalMTPCoordinator) {
 	if s == nil {
 		return
@@ -122,12 +113,6 @@ func (s *Server) DisableMetalMTP() {
 	}
 }
 
-// refuseNativeModelMismatch writes a typed 400 model_mismatch and reports true
-// when the request would decode on a single local native engine under a model
-// name that is neither the served model nor the engine's own id. Without it a
-// router failover onto a native backend silently serves a different model under
-// the requested label. Proxy (#82 pass-through), dual (RoutesLocal), roster-bound
-// and route-manifest requests are never gated here; an omitted model stays allowed.
 func (s *Server) refuseNativeModelMismatch(w http.ResponseWriter, r *http.Request, requested, routedModel string) bool {
 	requested = strings.TrimSpace(requested)
 	if requested == "" || routedModel != "" || chatRouteFromContext(r.Context()) != nil {
@@ -152,10 +137,6 @@ func (s *Server) refuseNativeModelMismatch(w http.ResponseWriter, r *http.Reques
 	return true
 }
 
-// sameServedModel reports whether requested names the served model: equal
-// ignoring case (as DualPlanner.RoutesLocal matches), or two registry aliases
-// that resolve to the same artifact (qwen38:27b and qwen38:27b-q4 load the same
-// GGUF, and the Pi defaults send the latter to a server started with the former).
 func sameServedModel(requested, served string) bool {
 	requested = strings.ToLower(strings.TrimSpace(requested))
 	served = strings.ToLower(strings.TrimSpace(served))
@@ -205,8 +186,6 @@ func (s *Server) isVulkanMTPEnabled(reqModel string) bool {
 	return ok && enabled.VulkanMTPEnabled()
 }
 
-// shouldEnableMetalMTP reports whether the in-kernel chat planner should initialize
-// and activate the resident Metal MTP coordinator.
 func shouldEnableMetalMTP(cfg Config) bool {
 	if cfg.DisableMetalMTP {
 		return false
@@ -220,23 +199,8 @@ func shouldEnableMetalMTP(cfg Config) bool {
 	return cfg.MetalMTP || speculativeModeSelected(cfg, "mtp")
 }
 
-// specQualificationMatrix is the qualification matrix consulted on the hot
-// path for the default-on Vulkan MTP flip. It defaults to the built-in matrix
-// (specutil.DefaultMatrix); tests may override it to exercise the default-on
-// path with a HW-WITNESSED pair without polluting the shared built-in matrix.
 var specQualificationMatrix = specutil.DefaultMatrix()
 
-// shouldEnableVulkanMTP admits only the supported Qwen3.8 resident
-// draft/target envelope on Vulkan or CUDA. Either backend is admitted only when
-// it advertises every resident path checked below; the backend name alone admits
-// nothing. The request-bound constructor repeats these checks and produces a
-// typed ordinary-decode downgrade if live session state is unsuitable.
-//
-// Default-on: a (backend, model) pair that passed the bit-exact logprob parity
-// witness on live silicon (specutil.DefaultMatrix, HW-WITNESSED) is admitted by
-// construction, without an operator env/config selection. The env var /
-// structural selector remains the operator override for unqualified pairs, and
-// DisableVulkanMTP is the escape hatch that forces ordinary decode for any pair.
 func shouldEnableVulkanMTP(cfg Config) bool {
 	if cfg.DisableVulkanMTP {
 		return false
@@ -244,8 +208,6 @@ func shouldEnableVulkanMTP(cfg Config) bool {
 	if cfg.InKernelModel == nil || cfg.Backend == nil || cfg.Metal || !cfg.InKernelQ4K {
 		return false
 	}
-	// Default-on: a qualified pair is admitted by construction; the env var /
-	// config remains the operator override for unqualified pairs.
 	qualified := specQualificationMatrix.IsQualified(cfg.Backend.Name(), cfg.InKernelModel.Cfg.Name)
 	if !vulkanMTPModeSelected(cfg) && !qualified {
 		return false
@@ -277,9 +239,6 @@ func shouldEnableVulkanMTP(cfg Config) bool {
 	return ok && replay.Qwen35SequencePrefixReplayPath() == compute.Qwen35SequencePrefixReplayPath
 }
 
-// shouldEnableNGramSpeculative reports whether the operator explicitly selected
-// prompt n-gram speculation for a supported resident Qwen route: Vulkan or CUDA,
-// each only when it advertises the all-row logits verification contract.
 func shouldEnableNGramSpeculative(cfg Config) bool {
 	if cfg.InKernelModel == nil || cfg.Backend == nil || cfg.Metal || !cfg.InKernelQ4K {
 		return false
@@ -294,9 +253,6 @@ func shouldEnableNGramSpeculative(cfg Config) bool {
 	return speculativeModeSelected(cfg, "ngram")
 }
 
-// residentMTPBackendName names the backends whose resident MTP draft and
-// verify target may be admitted, subject to the capability checks in
-// shouldEnableVulkanMTP.
 func residentMTPBackendName(name string) bool {
 	name = strings.TrimSpace(name)
 	return strings.EqualFold(name, "vulkan") || strings.EqualFold(name, "cuda")
@@ -307,12 +263,6 @@ func ngramSpeculativeBackendName(name string) bool {
 	return strings.EqualFold(name, "vulkan") || strings.EqualFold(name, "cuda")
 }
 
-// speculativeModeSelected reports whether the requested speculative mode is
-// selected. The STRUCTURAL cfg.SpeculativeMode is consulted first so a default
-// front door reaches the fast decode route by construction; the FAK_SPECULATIVE /
-// SPECULATIVE env vars remain the operator override and win when set. The
-// conflicting-env guard is preserved: two different non-empty env values select
-// nothing rather than guessing.
 func speculativeModeSelected(cfg Config, mode string) bool {
 	want := strings.ToLower(strings.TrimSpace(mode))
 	if want == "" {
@@ -321,9 +271,6 @@ func speculativeModeSelected(cfg Config, mode string) bool {
 	primary := strings.ToLower(strings.TrimSpace(os.Getenv("FAK_SPECULATIVE")))
 	alternate := strings.ToLower(strings.TrimSpace(os.Getenv("SPECULATIVE")))
 	if primary != "" || alternate != "" {
-		// Env remains the operator override with its exact historical OR
-		// semantics: either non-empty env var may select the mode, including the
-		// conflicting-value case the Metal/Vulkan admission guard handles.
 		return primary == want || alternate == want
 	}
 	// No env at all: the STRUCTURAL selector is the default front-door route.
@@ -352,8 +299,6 @@ func isModelHybrid(m *model.Model) bool {
 	return false
 }
 
-// applyChatCompletionSpeculativeHeaders stamps speculative decoding headers onto
-// response writers before status and payload bytes leave the wire.
 func applyChatCompletionSpeculativeHeaders(w http.ResponseWriter, s *Server, reqModel string) {
 	if s == nil || w == nil {
 		return

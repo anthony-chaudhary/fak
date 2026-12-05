@@ -31,10 +31,7 @@ type routerTargetStatus struct {
 	Locality            string `json:"locality"`
 	State               string `json:"state"`
 	CooldownRemainingMs int64  `json:"cooldown_remaining_ms"`
-	// TemplateSkips counts chat-template refusals that did not cool this account.
-	// A healthy state with template_skips > 0 means the backend is up and the
-	// requests were deterministically rejected, not that it is failing.
-	TemplateSkips int64 `json:"template_skips"`
+	TemplateSkips       int64  `json:"template_skips"`
 	// LastReason is the typed code of the last failure or skip; empty after success.
 	LastReason string `json:"last_reason,omitempty"`
 }

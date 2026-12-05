@@ -9,9 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// V41BatchEligibility retains model weights for one request, including ordinary
-// fallback. Eligibility is advisory; construction and StepV41Batch re-admit
-// their actual state. It is neither a backend owner nor hardware qualification.
 type V41BatchEligibility struct {
 	model    *Model
 	eligible bool
@@ -20,10 +17,6 @@ type V41BatchEligibility struct {
 
 func (e *V41BatchEligibility) Eligible() bool { return e != nil && e.eligible }
 
-// Finish must be deferred directly at a named-error request boundary. Releasing
-// the final pin can retire device weights, so all Sessions, queue receipts and
-// planner/backend locks must have finished first. A primary error or panic wins
-// over retirement failure; an otherwise unhandled cleanup panic still escapes.
 func (e *V41BatchEligibility) Finish(err *error) {
 	primary := recover()
 	finishModelCleanup(primary, err, func() {
@@ -33,10 +26,6 @@ func (e *V41BatchEligibility) Finish(err *error) {
 	})
 }
 
-// FinishCompleted retires an eligibility after an explicit caller completion
-// boundary. Call through a deferred closure that reads complete after the request
-// body and its cleanup have returned; an incomplete unwind or returned error wins
-// over retirement panic. Finish retains its legacy directly-deferred contract.
 func (e *V41BatchEligibility) FinishCompleted(err *error, complete bool) {
 	if e == nil {
 		return
@@ -63,10 +52,6 @@ func finishModelCleanup(primary any, err *error, cleanup func()) {
 	}
 }
 
-// AcquireV41BatchEligibility pins first, copies metadata under q8Mu, then
-// probes under the provider's shared recording-domain owner. Neither lifetime
-// nor metadata locks span provider callbacks. A busy owner waits with ctx;
-// cancellation never turns into unsynchronized fallback.
 func (m *Model) AcquireV41BatchEligibility(ctx context.Context, be compute.Backend, maxRows int) (eligibility *V41BatchEligibility, err error) {
 	if !m.holdModelWeights() {
 		return nil, &ModelWeightsClosedError{}
@@ -74,8 +59,6 @@ func (m *Model) AcquireV41BatchEligibility(ctx context.Context, be compute.Backe
 	e := &V41BatchEligibility{model: m}
 	defer func() {
 		if eligibility == nil {
-			// No eligibility was transferred. Preserve the acquisition unwind
-			// or returned error while suppressing only rollback cleanup panics.
 			defer func() { _ = recover() }()
 			e.once.Do(m.releaseWeightSession)
 		}
@@ -111,8 +94,6 @@ func (m *Model) AcquireV41BatchEligibility(ctx context.Context, be compute.Backe
 		case <-timer.C:
 		}
 	}
-	// Registered after failure cleanup: the owner always unwinds before the
-	// final request pin can retire model/device residency.
 	defer owner.Unlock()
 	if err = ctx.Err(); err != nil {
 		return nil, err

@@ -19,7 +19,6 @@ func TestVulkanHeadlessPrefixConsumerAndContinuation(t *testing.T) {
 		t.Fatal("Vulkan does not advertise the exact headless-prefix capability")
 	}
 	m := NewSynthetic(qwen35HybridTestCfg())
-	// A distinct name makes output staging distinguishable from input embedding.
 	m.manifest["lm_head.weight"] = m.manifest["model.embed_tokens.weight"]
 	device, err := m.NewBackendSessionChecked(backend)
 	if err != nil {

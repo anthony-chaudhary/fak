@@ -183,16 +183,6 @@ func TestDeepSeekV41RejectsMalformedAttentionGeometry(t *testing.T) {
 	}
 }
 
-// TestDeepSeekV41RejectsShrunkContextWindow pins the load-bearing position limit.
-//
-// The declared window is not decoration: it is the ceiling the native planner
-// enforces (InKernelPlanner.ContextWindow) and the capacity the model catalog
-// advertises, and the ~150k-token agent envelope this runtime targets is only
-// meaningful because the published checkpoint declares 1,048,576 with YaRN
-// factor 16 from 65536. Before this check the admission ladder validated
-// geometry, MoE, compression, and RoPE theta but never the window, so a config
-// that silently dropped or shrank max_position_embeddings was admitted as the
-// published checkpoint while serving a much smaller context.
 func TestDeepSeekV41RejectsShrunkContextWindow(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -218,16 +208,8 @@ func TestDeepSeekV41RejectsShrunkContextWindow(t *testing.T) {
 	}
 }
 
-// TestDeepSeekV41AttentionAxesMarshalFromFlatConfig pins the marshal/parse
-// symmetry the typed axes depend on: MarshalJSON emits the nested text_config
-// geometry from the same flat fields parseDeepSeekV41Metadata derives Attention
-// from. A hand-built Config whose DeepSeekV41.Attention disagrees with its flat
-// geometry must therefore still emit a self-consistent document, and a reparse
-// must not silently overwrite the caller's flat geometry with a stale Attention.
 func TestDeepSeekV41AttentionAxesMarshalFromFlatConfig(t *testing.T) {
 	raw, cfg := readDeepSeekV41Config(t)
-	// Stale typed envelope: the caller hand-set a wrong Attention while the flat
-	// geometry (the source parse reads) stays official.
 	cfg.DeepSeekV41.Attention.HiddenSize = 1
 	cfg.DeepSeekV41.Attention.OGroups = 99
 
@@ -235,9 +217,6 @@ func TestDeepSeekV41AttentionAxesMarshalFromFlatConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The emitted nested text_config must carry the flat geometry, not the stale
-	// typed envelope. Compare against a marshal of the untouched config so the
-	// assertion is independent of the exact key set.
 	clean, err := json.Marshal(mustReadDeepSeekV41Config(t))
 	if err != nil {
 		t.Fatal(err)

@@ -1,11 +1,5 @@
 package gateway
 
-// resumehistory_test.go — the fak_resume_history MCP tool (resumehistory.go): the ledger
-// reader mirrors the CLI's loadResumeHistory, the path resolver mirrors defaultResumeLedger,
-// and ResumeHistoryFor folds one session's rows through the shared resume.FoldSelfObservation.
-// The invariants under test are the fail-closed ones: no rows / no ledger fold to the honest
-// floor, and the progress-earned budget reads the launch spacing the CLI would.
-
 import (
 	"os"
 	"path/filepath"
@@ -14,7 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/resume"
 )
 
-// writeLedger drops a resume_ledger.jsonl fixture into a temp dir and returns its path.
 func writeLedger(t *testing.T, lines string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -25,12 +18,7 @@ func writeLedger(t *testing.T, lines string) string {
 	return path
 }
 
-// TestResumeHistoryForFoldsLedger walks the ledger read + fold: two fired launches spaced past
-// the progress gap earn +1 over the base budget, the launch count excludes bookkeeping rows,
-// and the resolved provenance carries the session and ledger path.
 func TestResumeHistoryForFoldsLedger(t *testing.T) {
-	// Two launches 700s apart (>= ProgressGapSeconds) for sid, plus a deferred bookkeeping row
-	// that must NOT count as an attempt, plus an unrelated session's row that must be ignored.
 	ledger := writeLedger(t, ""+
 		`{"ts":"2026-07-10T10:00:00Z","session":"sid-1","phase":"launched"}`+"\n"+
 		`{"ts":"2026-07-10T10:05:00Z","session":"sid-1","phase":"deferred"}`+"\n"+
@@ -56,7 +44,6 @@ func TestResumeHistoryForFoldsLedger(t *testing.T) {
 	if obs.Attempts != 2 {
 		t.Errorf("attempts = %d, want 2 (deferred row is bookkeeping, not a launch)", obs.Attempts)
 	}
-	// base DefaultMaxResumeAttempts (8) + one progress interval (700s >= 600s gap) = 9.
 	if want := resume.DefaultMaxResumeAttempts + 1; obs.EarnedBudget != want {
 		t.Errorf("earned_budget = %d, want %d (one progress-spaced interval)", obs.EarnedBudget, want)
 	}
@@ -68,8 +55,6 @@ func TestResumeHistoryForFoldsLedger(t *testing.T) {
 	}
 }
 
-// TestResumeHistoryForOperatorSettled confirms a manual consolidate row settles the session:
-// OperatorSettled is true and the settled row is not miscounted as a fired attempt.
 func TestResumeHistoryForOperatorSettled(t *testing.T) {
 	ledger := writeLedger(t, ""+
 		`{"ts":"2026-07-10T10:00:00Z","session":"sid-2","phase":"launched"}`+"\n"+
@@ -85,8 +70,6 @@ func TestResumeHistoryForOperatorSettled(t *testing.T) {
 	}
 }
 
-// TestResumeHistoryForNoRowsFloor confirms the fail-closed floor: a session with no ledger rows
-// folds to has_history=false with zero attempts, never a fabricated recovery.
 func TestResumeHistoryForNoRowsFloor(t *testing.T) {
 	ledger := writeLedger(t, `{"ts":"2026-07-10T10:00:00Z","session":"someone-else","phase":"launched"}`+"\n")
 	s := &Server{}
@@ -99,8 +82,6 @@ func TestResumeHistoryForNoRowsFloor(t *testing.T) {
 	}
 }
 
-// TestResumeHistoryForUnresolvedLedger confirms that with no explicit ledger and no fleet env,
-// the tool fails closed: resolved=false with a reason and the honest empty observation.
 func TestResumeHistoryForUnresolvedLedger(t *testing.T) {
 	t.Setenv("FLEET_REG_DIR", "")
 	t.Setenv("FLEET_STATE_DIR", "")
@@ -119,8 +100,6 @@ func TestResumeHistoryForUnresolvedLedger(t *testing.T) {
 	}
 }
 
-// TestResolveResumeLedgerPath walks the resolver's precedence: FLEET_REG_DIR wins, then
-// FLEET_STATE_DIR/registry.
 func TestResolveResumeLedgerPath(t *testing.T) {
 	t.Run("reg dir wins", func(t *testing.T) {
 		t.Setenv("FLEET_REG_DIR", "/reg")

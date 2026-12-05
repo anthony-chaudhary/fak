@@ -116,9 +116,6 @@ func (b *v41SharedCompletionBackend) Free(x compute.Tensor) {
 	}
 }
 
-// The real full shared-expert consumer surrounds the selected activation with
-// scalar projection callbacks and BF16 publications. This is software ownership
-// and completion coverage, not a full Session forward or physical backend test.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41SharedActivationCompletion(t *testing.T) {
 	v41SelectedRetirementCPU(t)

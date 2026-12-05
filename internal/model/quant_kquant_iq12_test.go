@@ -10,10 +10,6 @@ import (
 	"testing"
 )
 
-// These IQ1/IQ2 oracle digests and matvec result bits were produced by the scalar
-// dequantize_row_iq* routines in the pinned llama.cpp revision documented beside the production
-// than copied from a model, so the witness is deterministic and exercises codebook indexes, sign
-// selectors, sub-block scales, and row/block strides without depending on an external artifact.
 var iq12ResidentCases = []struct {
 	name       string
 	kind       kQuantKind
@@ -93,9 +89,6 @@ func pinIQ12Scale(blk []byte, kind kQuantKind) {
 		binary.LittleEndian.PutUint16(blk, f16One)
 		return
 	}
-	// IQ1_M distributes the four nibbles of its shared f16 scale over the high nibble of
-	// four uint16 scale words. Preserve each word's low 12 block-scale bits while pinning
-	// the assembled f16 to 1.0 (0x3c00).
 	scales := blk[iq1mBlockBytes-qkK/32:]
 	high := [...]uint16{0x0000, 0x0000, 0xc000, 0x3000}
 	for i := range high {

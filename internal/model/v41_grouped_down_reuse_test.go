@@ -9,8 +9,6 @@ import (
 )
 
 // fak-test:runtime fast est=500ms lane=default
-// Source estimate: two four-by-256 Q3_K down projections, three requested
-// activation rows, and no model load, backend dispatch, or goroutines.
 func TestV41GroupedDownReusesMaterialization(t *testing.T) {
 	const hidden, intermediate, experts = 4, qkK, 2
 	cfg := Config{HiddenSize: hidden, MoEIntermediateSize: intermediate, HeadDim: 32}
@@ -67,8 +65,6 @@ func TestV41GroupedDownReusesMaterialization(t *testing.T) {
 			if full {
 				config.HeadDim = v41KVLoraRank
 			}
-			// The numerical control runs each requested pick independently with
-			// already decoded immutable weights. It cannot use the grouped memo.
 			oracle := &Model{Cfg: config}
 			want := make([][]float32, len(inputs))
 			for token, input := range inputs {

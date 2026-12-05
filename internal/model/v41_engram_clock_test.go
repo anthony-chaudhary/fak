@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// TestV41EngramClockPolicy pins #14143's opt-in replacement and its real typed
-// attachment. It is a CPU contract witness, not device or performance evidence.
 // fak-test:justify why=regression when=changed:internal/model/**
 // fak-test:runtime medium est=3s lane=default
 func TestV41EngramClockPolicy(t *testing.T) {
@@ -47,8 +45,6 @@ func TestV41EngramClockPolicy(t *testing.T) {
 				t.Fatalf("row %d missing before full-reference sweep", row)
 			}
 		}
-		// All N slots referenced: N clears plus victim selection, not an
-		// unbounded search or a claim of worst-case constant-time eviction.
 		if _, err := c.Row(4); err != nil {
 			t.Fatal(err)
 		}
@@ -72,8 +68,6 @@ func TestV41EngramClockPolicy(t *testing.T) {
 		if st.ResidentEntries != 3 || st.ResidentBytes != 24 || len(c.inner.order) != 3 || len(c.inner.cached) != 3 {
 			t.Fatalf("resident accounting exceeded row/byte bound: %+v", st)
 		}
-		// A replacement also owns its copy; malformed-width insertion must
-		// refuse before changing accounting, residency, or the hand.
 		payload := bytes.Repeat([]byte{7}, 8)
 		if err := c.inner.Put(0, 7, payload); err != nil {
 			t.Fatal(err)
@@ -161,13 +155,6 @@ func TestV41EngramClockPolicy(t *testing.T) {
 		}
 	})
 	t.Run("deterministic comparison counts", func(t *testing.T) {
-		// Deterministic half of #14143's bounded CPU comparison: identical
-		// exact key traces through both policies at the ordinary four-row
-		// default and a larger configured budget. Latency and allocation stay
-		// with BenchmarkV41EngramClock; no hit-rate or latency improvement is
-		// assumed. The cycle trace is the classic capacity+1 cyclic walk, so
-		// only the post-warm first pass hits; the hot trace keeps key 0
-		// resident every even op while five odd keys churn through the rest.
 		const ops = 128
 		for _, tc := range []struct {
 			capacity           int
@@ -175,9 +162,6 @@ func TestV41EngramClockPolicy(t *testing.T) {
 			wantLRU, wantCLOCK [2]int64 // [hits, misses] over the ops window
 		}{
 			{4, "cycle", [2]int64{4, 124}, [2]int64{4, 124}},
-			// LRU keeps key 0 pinned (refreshed every even op) and eats the
-			// warm-set hits on odd ops 1/3/5; CLOCK's all-referenced first
-			// sweep at op 7 evicts key 0 once and re-faults it at op 8.
 			{4, "hot", [2]int64{67, 61}, [2]int64{66, 62}},
 			{64, "cycle", [2]int64{64, 64}, [2]int64{64, 64}},
 			{64, "hot", [2]int64{127, 1}, [2]int64{127, 1}},
@@ -226,11 +210,6 @@ func TestV41EngramClockPolicy(t *testing.T) {
 	})
 }
 
-// BenchmarkV41EngramClock compares actual Row calls at fixed width/capacity and
-// deterministic traces. It includes allocation/read/copy overhead; it is not a
-// device or whole-model timing. Run explicitly with -run '^$' -bench
-// '^BenchmarkV41EngramClock$' -benchtime=100ms -count=3, recording Go/CPU/revision.
-// cycle: key=i%(N+1); hot: even i->0, odd i->1+(i/2)%(N+1).
 // fak-test:runtime medium est=5s lane=optin
 func BenchmarkV41EngramClock(b *testing.B) {
 	for _, capacity := range []int{4, 256, 4096} {

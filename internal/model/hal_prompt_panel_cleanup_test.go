@@ -24,8 +24,6 @@ func (b *promptPanelCleanupFailureBackend) PromptPanelEnd() {
 	panic(b.cleanupError)
 }
 
-// One cleanup attempt must preserve abnormal body unwind without hiding a
-// normal-path cleanup fault. No CUDA runtime or device is used by this witness.
 // fak-test:runtime fast est=20ms lane=default
 func TestHALPromptPanelCleanupPreservesUnwind(t *testing.T) {
 	bodyError, cleanupError := errors.New("body fault"), errors.New("cleanup fault")

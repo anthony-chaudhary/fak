@@ -53,7 +53,3 @@ func nativeProgressCursor(raw string) (uint64, error) {
 	}
 	return strconv.ParseUint(raw, 10, 64)
 }
-
-// Native progress delivery is at-least-once. Clients deduplicate on (session, seq).
-// A sequence jump is an observable drop; an expired bounded cursor is refused rather
-// than silently returning a partial tail.

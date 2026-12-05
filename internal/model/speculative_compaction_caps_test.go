@@ -12,8 +12,6 @@ func TestKVTreeCompactionBranchCacheCapturesBeforeCompactionWithinByteCap(t *tes
 	last := target.Prefill(prompt)
 	root := argmaxF32(last)
 
-	// The root candidate is accepted; its sibling is discarded. A retained entry can
-	// only contain that sibling's KV if preservation ran before tree compaction removed it.
 	tree := &CandidateTree{Nodes: []CandidateNode{
 		{Token: root, Parent: -1, Depth: 0},
 		{Token: (root + 1) % m.Cfg.VocabSize, Parent: -1, Depth: 0},

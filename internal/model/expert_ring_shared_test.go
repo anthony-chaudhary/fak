@@ -10,29 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/polymodel"
 )
 
-// expert_ring_shared_test.go — the R7 witnesses for #5618 (epic #5606, and epic #5243's L2 lever).
-//
-// The rung's claim is that routed-expert residency belongs to the (model, device) pair rather than
-// to a conversation, so B agents' activated sets land on ONE bounded object and a page-in charged
-// once is served B times. Three properties carry it, and the issue names all three:
-//
-//	coalescing is MEASURED, not assumed — the ledger reports distinct agents served per page-in, and
-//	  one shared ring pages in strictly less than B private rings of the same budget running the
-//	  same routing;
-//	bytes per agent-token FALL as B grows at a fixed budget, while every agent's output stays
-//	  byte-identical to a solo run — coalescing changes who pays for a page-in, never what is
-//	  computed;
-//	nothing else is shared — weights are model-constant bytes; KV, conversation state and halW stay
-//	  per-session. The issue calls this "the load-bearing safety property of the rung", so it gets
-//	  its own test rather than a comment, and the enforcement is a refusal at Attach rather than an
-//	  assertion in prose.
-//
-// Plus the concurrency witness the sharing implies: B agents decoding at once against one ring
-// still bound the footprint and still produce the solo answer.
-
-// sharedRingBackend is ONE device shared by every agent, which is what makes attaching legal at all
-// (a device handle is valid only on the device that produced it). It serializes its own forwarding
-// so a concurrency witness measures the RING's discipline rather than a test double's bookkeeping.
 type sharedRingBackend struct {
 	compute.Backend
 	mu      sync.Mutex
@@ -78,15 +55,10 @@ func (b *sharedRingBackend) Read(t compute.Tensor) []float32 {
 	return b.Backend.Read(t)
 }
 
-// sharedRingAgent is one agent's session: its own KV cache, its own halW, its own conversation —
-// everything a session owns today — with no routed-expert residency of its own until it attaches.
 func sharedRingAgent(m *Model, be compute.Backend) *Session {
 	return &Session{M: m, Backend: be, Q4K: true, halW: map[string]compute.Tensor{}, Cache: NewKVCache(m.Cfg)}
 }
 
-// sharedRingSoloOutputs is the answer every arm below is checked against: each expert's output from
-// an ordinary unbounded resident-HAL session, with no ring of any kind. Coalescing may change who
-// pays for a page-in; if it changes a single float, the rung is wrong.
 func sharedRingSoloOutputs(t *testing.T, m *Model, experts int, x []float32) [][]float32 {
 	t.Helper()
 	solo := expertRingSession(m, 0)
@@ -110,13 +82,6 @@ func sharedRingCheckOutput(t *testing.T, agent string, step, expert int, got, wa
 	}
 }
 
-// TestSharedRingCoalescesPageInsAcrossAgents is the rung's central witness: coalescing is measured,
-// not assumed. Three agents route a shared hot core plus one private expert each — the shape #5243's
-// thesis assumes — and the ledger reports how many distinct agents each page-in went on to serve.
-//
-// The contrast arm is deliberately generous to the status quo: each private ring gets the WHOLE
-// shared budget, not its 1/B share. Sharing still pages in strictly less, because the private arm
-// pays for the hot core B times over and one ring pays for it once.
 func TestSharedRingCoalescesPageInsAcrossAgents(t *testing.T) {
 	const H, E, B = 256, 6, 3
 	m := expertRingTestModel(t, H, E)
@@ -124,8 +89,6 @@ func TestSharedRingCoalescesPageInsAcrossAgents(t *testing.T) {
 	solo := sharedRingSoloOutputs(t, m, E, x)
 	budget := expertRingWeightBytes(t, m) * 9 // three whole experts
 
-	// Each agent: the same hot core {0,1,2}, one private expert, then the core again — enough reuse
-	// to exercise hits, enough spread to exercise eviction.
 	windows := [B][]int{
 		{0, 1, 2, 3, 0, 1},
 		{0, 1, 2, 4, 0, 1},
@@ -145,8 +108,6 @@ func TestSharedRingCoalescesPageInsAcrossAgents(t *testing.T) {
 		}
 	}
 
-	// Interleave the agents step by step, which is what a batched decode does and what gives the
-	// union a chance to coalesce inside one step.
 	for step := 0; step < len(windows[0]); step++ {
 		for a := 0; a < B; a++ {
 			e := windows[a][step]
@@ -182,7 +143,6 @@ func TestSharedRingCoalescesPageInsAcrossAgents(t *testing.T) {
 			st.Demands, B*len(windows[0])*3, B, len(windows[0]))
 	}
 
-	// The contrast: B private rings, each given the WHOLE shared budget, running the same routing.
 	private := 0
 	for a := 0; a < B; a++ {
 		s := expertRingSession(m, budget)
@@ -206,18 +166,8 @@ func TestSharedRingCoalescesPageInsAcrossAgents(t *testing.T) {
 	}
 }
 
-// agentName keeps the ledger's identity for "a distinct agent" explicit in the tests, since a
-// duplicate name would silently merge two agents and understate coalescing.
 func agentName(i int) string { return string(rune('a'+i)) + "-agent" }
 
-// TestSharedRingBytesPerAgentTokenFallAsAgentsGrow is #5243's arithmetic made a witness: at a FIXED
-// ring budget, the expert bytes each agent-token costs must fall as B grows, because the union a
-// step activates is paid for once no matter how many agents want it.
-//
-// The budget is deliberately too small to hold the schedule's working set, so the ring really does
-// page in every step and the effect cannot come from a warm cache that stopped paying. And every
-// agent's output at every B is checked against the solo answer, because a "cheaper" token that
-// computed something else would be no result at all.
 func TestSharedRingBytesPerAgentTokenFallAsAgentsGrow(t *testing.T) {
 	const H, E, steps = 256, 6, 8
 	m := expertRingTestModel(t, H, E)
@@ -239,8 +189,6 @@ func TestSharedRingBytesPerAgentTokenFallAsAgentsGrow(t *testing.T) {
 				t.Fatalf("B=%d attach agent %d: %v", B, a, err)
 			}
 		}
-		// Every agent activates the same top-2 at each step — maximal overlap, which is the regime
-		// the lever is claimed in — and the set moves every step so the budget is always short.
 		for step := 0; step < steps; step++ {
 			for a := 0; a < B; a++ {
 				for _, e := range []int{step % E, (step + 1) % E} {
@@ -285,12 +233,6 @@ func TestSharedRingBytesPerAgentTokenFallAsAgentsGrow(t *testing.T) {
 	}
 }
 
-// TestSharedRingSharesWeightBytesAndNothingElse is the safety property the issue calls load-bearing.
-// Weights are model-constant bytes and may be shared; KV, conversation state and the permanent halW
-// memoizer are per-agent and must not be. The enforcement is at Attach — a refusal, not a log —
-// because a ring shared between two models would feed one model's expert bytes to the other's GEMM,
-// which is the worst failure available to this rung and would surface as plausible garbage, not a
-// crash.
 func TestSharedRingSharesWeightBytesAndNothingElse(t *testing.T) {
 	const H, E = 256, 4
 	m := expertRingTestModel(t, H, E)
@@ -304,7 +246,6 @@ func TestSharedRingSharesWeightBytesAndNothingElse(t *testing.T) {
 		t.Fatalf("NewSharedExpertRing: %v", err)
 	}
 
-	// The refusals, one per way sharing could be made wrong.
 	other := expertRingTestModel(t, H, E)
 	if err := sh.Attach(sharedRingAgent(other, be), "wrong-model"); !errors.Is(err, ErrSharedRingModel) {
 		t.Fatalf("attaching a session over a DIFFERENT model returned %v, want ErrSharedRingModel — the "+
@@ -338,11 +279,9 @@ func TestSharedRingSharesWeightBytesAndNothingElse(t *testing.T) {
 		t.Fatalf("attach b: %v", err)
 	}
 
-	// Give agent a some conversation state, which must be invisible to b.
 	a.Cache.K[0] = []float32{1, 2, 3}
 	a.Cache.V[0] = []float32{4, 5, 6}
 
-	// Agent a pays for expert 0; agent b is served off the same bytes.
 	sharedRingCheckOutput(t, "a", 0, 0, expertSwiGLU(m, 0, 0, x, sessionQ4KKernel{s: a}), solo[0])
 	afterA := sh.Stats()
 	sharedRingCheckOutput(t, "b", 0, 0, expertSwiGLU(m, 0, 0, x, sessionQ4KKernel{s: b}), solo[0])
@@ -356,7 +295,6 @@ func TestSharedRingSharesWeightBytesAndNothingElse(t *testing.T) {
 			afterB.CrossAgentHits)
 	}
 
-	// WEIGHTS are shared: one residency entry per projection, in the ring, not in either halW.
 	for _, proj := range []string{"gate_proj.weight", "up_proj.weight", "down_proj.weight"} {
 		key := "q4k:" + expertName(0, 0, proj)
 		if _, live := sh.ring.resident[polymodel.ModelID(key)]; !live {
@@ -369,7 +307,6 @@ func TestSharedRingSharesWeightBytesAndNothingElse(t *testing.T) {
 		}
 	}
 
-	// EVERYTHING ELSE is not. A dense projection staged by a alone stays in a's halW.
 	dense := "model.layers.0.mlp.down_proj.weight"
 	m.q4kw[dense] = &q4kTensor{out: H, in: H, nblk: H / qkK, raw: buildRawQ4K(t, H, H, 7)}
 	a.weightHALQ4K(dense, m.q4kw[dense])
@@ -384,7 +321,6 @@ func TestSharedRingSharesWeightBytesAndNothingElse(t *testing.T) {
 		t.Fatal("a dense weight entered the shared routed-expert ring")
 	}
 
-	// Conversation state stayed put: distinct caches, and b's forwards touched neither.
 	if a.Cache == b.Cache {
 		t.Fatal("the two agents share one KV cache")
 	}
@@ -395,12 +331,10 @@ func TestSharedRingSharesWeightBytesAndNothingElse(t *testing.T) {
 		t.Fatalf("agent b's KV cache holds agent a's positions: K=%v V=%v", b.Cache.K[0], b.Cache.V[0])
 	}
 
-	// Close refuses while agents are live: freeing a handle b is about to multiply is a use-after-free.
 	if err := sh.Close(); !errors.Is(err, ErrSharedRingBusy) {
 		t.Fatalf("Close with agents attached returned %v, want ErrSharedRingBusy", err)
 	}
 
-	// A conversation ending DETACHES: b's residency survives a's Close intact.
 	before := sh.Stats()
 	a.Close()
 	if a.sharedRing != nil || a.expertRing != nil {
@@ -426,22 +360,6 @@ func TestSharedRingSharesWeightBytesAndNothingElse(t *testing.T) {
 	}
 }
 
-// TestSharedRingServesConcurrentAgentsBoundedAndUnchanged is the discipline witness. Sharing is only
-// useful if agents decode at the same time, and the moment they do, the stage->hold window in
-// expertSwiGLUHAL becomes reachable: a peer's staging landing between "here is your handle" and
-// "this handle is pinned" would Free a tensor the first agent is about to multiply.
-//
-// The lost-update detector is the EXACT demand count rather than the race detector, deliberately:
-// -race needs cgo and a C toolchain that a plain `go test` host may not have, whereas an unguarded
-// `demands++` under four goroutines loses increments on its own and fails this assertion without
-// any special build. Running it under -race where cgo is available adds the reads a counter cannot
-// see, but nothing here depends on that.
-//
-// The budget is five experts for four agents, which is the sizing rule a shared ring introduces:
-// each agent pins its current expert's three projections for the span of its GEMMs, so a budget
-// below B x 3 projections has every resident pinned by a peer and refuses — correctly, but into the
-// permanent residency the ring exists to replace. Five holds the four held experts with room to
-// page, while the six-expert working set still forces eviction.
 func TestSharedRingServesConcurrentAgentsBoundedAndUnchanged(t *testing.T) {
 	const H, E, B, steps = 256, 6, 4, 24
 	m := expertRingTestModel(t, H, E)
@@ -549,8 +467,6 @@ func TestSharedExpertRingPolicySwapIsAtomicWhileAttached(t *testing.T) {
 	driveExpertWindow(a, m, []int{0})
 	before := sh.Stats()
 
-	// Hold an active shared-ring span. The swap must wait on the same mutex rather than changing
-	// the plain policy field under an operation that already entered under generation one.
 	doneSpan := a.ringEnter(a.expertRing)
 	type result struct {
 		receipt ExpertRingPolicySwapReceipt

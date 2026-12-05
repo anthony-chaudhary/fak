@@ -6,11 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Qwen35MTPForwardReceipt reports only transfers observed by the selected
-// backend. Setup includes immutable weight placement. Boundary traffic is the
-// two host inputs and the requested host outputs. Intermediate traffic covers
-// the pre-layer fusion, retained decoder, final normalization, and LM head and
-// must remain zero for a resident draft position.
 type Qwen35MTPForwardReceipt struct {
 	Path                 string `json:"path"`
 	Backend              string `json:"backend"`

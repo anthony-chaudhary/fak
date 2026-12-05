@@ -2,12 +2,8 @@ package gateway
 
 import "testing"
 
-// TestPeerFetchTierChooseFetchWhenCheaper: the peer holds the full needed prefix and
-// pulling the bytes is strictly cheaper than a local recompute → fetch verdict.
 func TestPeerFetchTierChooseFetchWhenCheaper(t *testing.T) {
 	peer := PeerKVTier{HeldBlocks: 8, BytesPerBlock: 100}
-	// 4 needed blocks * 100 bytes = 400 bytes over a 200 bytes/unit link = 2.0 cost.
-	// Recompute: 4 blocks * 10.0/block = 40.0 cost. Fetch is far cheaper.
 	v := peer.Choose(PrefixNeed{Blocks: 4}, FetchLink{BytesPerUnit: 200}, RecomputeLocal{PerBlock: 10})
 	if !v.Fetch {
 		t.Fatalf("expected fetch, got %+v", v)
@@ -20,8 +16,6 @@ func TestPeerFetchTierChooseFetchWhenCheaper(t *testing.T) {
 	}
 }
 
-// TestPeerFetchTierPeerHoldsNothing: the peer holds no blocks of the needed prefix →
-// recompute (a read only tier cannot fill the gap).
 func TestPeerFetchTierPeerHoldsNothing(t *testing.T) {
 	peer := PeerKVTier{HeldBlocks: 0, BytesPerBlock: 100}
 	v := peer.Choose(PrefixNeed{Blocks: 4}, FetchLink{BytesPerUnit: 200}, RecomputeLocal{PerBlock: 10})
@@ -33,8 +27,6 @@ func TestPeerFetchTierPeerHoldsNothing(t *testing.T) {
 	}
 }
 
-// TestPeerFetchTierPartialHoldRecomputes: the peer holds SOME but not the full needed
-// prefix → recompute (read only: no partial top-up).
 func TestPeerFetchTierPartialHoldRecomputes(t *testing.T) {
 	peer := PeerKVTier{HeldBlocks: 3, BytesPerBlock: 100}
 	v := peer.Choose(PrefixNeed{Blocks: 4}, FetchLink{BytesPerUnit: 200}, RecomputeLocal{PerBlock: 10})
@@ -43,11 +35,8 @@ func TestPeerFetchTierPartialHoldRecomputes(t *testing.T) {
 	}
 }
 
-// TestPeerFetchTierFetchCostExceedsRecompute: the peer holds the full prefix but the
-// fetch is more expensive than recompute → recompute (fetch never chosen when slower).
 func TestPeerFetchTierFetchCostExceedsRecompute(t *testing.T) {
 	peer := PeerKVTier{HeldBlocks: 4, BytesPerBlock: 1000}
-	// Fetch: 4 * 1000 / 1.0 = 4000. Recompute: 4 * 10 = 40. Fetch is far dearer.
 	v := peer.Choose(PrefixNeed{Blocks: 4}, FetchLink{BytesPerUnit: 1}, RecomputeLocal{PerBlock: 10})
 	if v.Fetch {
 		t.Fatalf("expected recompute when fetch dearer, got %+v", v)
@@ -60,11 +49,8 @@ func TestPeerFetchTierFetchCostExceedsRecompute(t *testing.T) {
 	}
 }
 
-// TestPeerFetchTierTieRecomputes: equal fetch and recompute cost keeps the local move
-// (fetch is only chosen on a strict improvement).
 func TestPeerFetchTierTieRecomputes(t *testing.T) {
 	peer := PeerKVTier{HeldBlocks: 2, BytesPerBlock: 10}
-	// Fetch: 2 * 10 / 1 = 20. Recompute: 2 * 10 = 20. Tie → recompute.
 	v := peer.Choose(PrefixNeed{Blocks: 2}, FetchLink{BytesPerUnit: 1}, RecomputeLocal{PerBlock: 10})
 	if v.Fetch {
 		t.Fatalf("expected recompute on tie, got %+v", v)
@@ -74,8 +60,6 @@ func TestPeerFetchTierTieRecomputes(t *testing.T) {
 	}
 }
 
-// TestPeerFetchTierReadOnlyInvariant: making a choice must not mutate the peer tier's
-// held state — the receiver is by value, so the decision is read only by construction.
 func TestPeerFetchTierReadOnlyInvariant(t *testing.T) {
 	peer := PeerKVTier{HeldBlocks: 8, BytesPerBlock: 100}
 	before := peer
@@ -85,8 +69,6 @@ func TestPeerFetchTierReadOnlyInvariant(t *testing.T) {
 	}
 }
 
-// TestPeerFetchTierDegenerateFailsClosed: every degenerate input falls back to the safe
-// local recompute, never a fetch.
 func TestPeerFetchTierDegenerateFailsClosed(t *testing.T) {
 	inf := 1.0
 	for {

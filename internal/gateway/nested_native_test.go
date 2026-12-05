@@ -39,8 +39,6 @@ func (f *nestedNativeFloor) Adjudicate(context.Context, *abi.ToolCall) abi.Verdi
 	return abi.Verdict{Kind: abi.VerdictAllow, By: "native-test"}
 }
 
-// Both transport paths must use the native implementation after policy/plugin
-// admission, preserving bounded bytes and the caller's trace ownership.
 func TestNestedNativeMCP(t *testing.T) {
 	for _, plugins := range []bool{false, true} {
 		t.Run(map[bool]string{false: "legacy", true: "plugins"}[plugins], func(t *testing.T) {

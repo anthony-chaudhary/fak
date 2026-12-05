@@ -6,15 +6,6 @@ import (
 	"testing"
 )
 
-// yarn arrives in EITHER HF shape and both must reach the same scaled inv_freq table.
-// The newer checkpoints nest it under rope_parameters.default; the long-context Qwen line
-// still ships it under the CLASSIC rope_scaling key, which decodes into Config.LongRope.
-// Only the llama3 kind was promoted off LongRope, so a classic-key yarn config left
-// RopeScaling=="" and applyRopeScaling returned a BARE inv_freq -- at a long context the
-// rotation was unscaled and long-offset positions diverged silently, with nothing to notice
-// it (#4874). These tests are that witness: they assert the promotion AND that it actually
-// changes the numbers, so the promotion cannot be reverted or no-op'd unobserved.
-
 func decodeRopeCfg(t *testing.T, js string) Config {
 	t.Helper()
 	var cfg Config
@@ -45,9 +36,6 @@ func TestClassicRopeScalingYarnReachesTheYarnPath(t *testing.T) {
 		t.Fatalf("RopeOrigContext = %d, want 32768", classic.RopeOrigContext)
 	}
 
-	// The promotion must MOVE THE NUMBERS, not just set a string. Same config with the
-	// rope_scaling block removed is the unscaled reference; if the two tables agree, the
-	// yarn path is not running and the assertions above are decorative.
 	bare := decodeRopeCfg(t, `{`+yarnBaseFields+`, "rope_theta": 10000}`)
 	if bare.RopeScaling != "" {
 		t.Fatalf("reference config picked up RopeScaling=%q; it must be unscaled", bare.RopeScaling)
@@ -70,7 +58,6 @@ func TestClassicRopeScalingYarnReachesTheYarnPath(t *testing.T) {
 }
 
 func TestEffectiveRopeParametersPrefersTheNestedShape(t *testing.T) {
-	// Both shapes present and DISAGREEING, so whichever wins is observable in the factor.
 	both := decodeRopeCfg(t, `{`+yarnBaseFields+`, "rope_theta": 10000,
 		"rope_parameters": {
 			"default": {"rope_type": "yarn", "factor": 2.0, "original_max_position_embeddings": 8192}
@@ -81,7 +68,6 @@ func TestEffectiveRopeParametersPrefersTheNestedShape(t *testing.T) {
 		t.Fatalf("effectiveRopeParameters().Factor = %v, want 2.0 (the NESTED rope_parameters.default block wins)", rp.Factor)
 	}
 
-	// Classic key alone still resolves -- that is the whole point of the dual shape.
 	classicOnly := decodeRopeCfg(t, `{`+yarnBaseFields+`, "rope_theta": 10000,
 		"rope_scaling": {"rope_type": "yarn", "factor": 4.0, "original_max_position_embeddings": 32768}
 	}`)
@@ -89,8 +75,6 @@ func TestEffectiveRopeParametersPrefersTheNestedShape(t *testing.T) {
 		t.Fatalf("effectiveRopeParameters().Factor = %v, want 4.0 (classic rope_scaling must resolve when it is the only shape)", rp.Factor)
 	}
 
-	// Neither shape present degrades to the zero value, NOT to an early return: every
-	// caller falls its fields through to the flat Config twins.
 	none := decodeRopeCfg(t, `{`+yarnBaseFields+`, "rope_theta": 10000}`)
 	if rp := none.effectiveRopeParameters(); rp.Factor != 0 {
 		t.Fatalf("effectiveRopeParameters() on a config with neither shape = %+v, want the zero value", rp)

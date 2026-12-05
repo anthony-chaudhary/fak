@@ -11,8 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 )
 
-// Qwen35ResidentStageProfile records the five staged latency attributions
-// and synchronization accounting for one resident decode token forward.
 type Qwen35ResidentStageProfile struct {
 	HostCopy         time.Duration `json:"host_copy"`
 	Encode           time.Duration `json:"encode"`
@@ -77,10 +75,6 @@ type qwen35ResidentFullLayer struct {
 	ownsQ4K      []*metalgemm.Q4KWeight
 }
 
-// Qwen35ResidentMetalDecoder routes dense Qwen3.5/Qwen3.8 hybrid models through a
-// coarse resident Metal decode token forward, lifting the IsQwen35Hybrid() decline.
-// It maintains activations, KV/recurrent states, and projections resident on device,
-// amortizing synchronization once per token instead of per layer.
 type Qwen35ResidentMetalDecoder struct {
 	mu             sync.Mutex
 	m              *Model
@@ -101,9 +95,6 @@ type Qwen35ResidentMetalDecoder struct {
 	lastProfile Qwen35ResidentStageProfile
 }
 
-// NewQwen35ResidentMetalDecoder constructs a new resident Metal decoder for a session.
-// If the model geometry, layer types, or hardware runtime are unsupported, it fails
-// closed by activating the reference forward fallback.
 func NewQwen35ResidentMetalDecoder(s *Session) (*Qwen35ResidentMetalDecoder, error) {
 	if s == nil || s.M == nil {
 		return nil, errors.New("model: nil session or model")
@@ -127,8 +118,6 @@ func NewQwen35ResidentMetalDecoder(s *Session) (*Qwen35ResidentMetalDecoder, err
 	return decoder, nil
 }
 
-// NewQwen35ResidentMetalDecoderForModel constructs a decoder for a model by wrapping
-// a fresh session.
 func NewQwen35ResidentMetalDecoderForModel(m *Model) (*Qwen35ResidentMetalDecoder, error) {
 	if m == nil {
 		return nil, errors.New("model: nil model")
@@ -421,9 +410,6 @@ func (d *Qwen35ResidentMetalDecoder) ForwardToken(id, pos int) ([]float32, Qwen3
 	return d.DecodeToken(id, pos)
 }
 
-// DecodeToken executes one token decode forward through the coarse resident Metal path,
-// maintaining intermediate activations and recurrent states on device, and paying
-// synchronization once per token instead of per layer.
 func (d *Qwen35ResidentMetalDecoder) DecodeToken(id, pos int) ([]float32, Qwen35ResidentStageProfile, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -731,8 +717,6 @@ func (d *Qwen35ResidentMetalDecoder) syncLinearToHost() error {
 	return nil
 }
 
-// VerifyCPUReference compares this resident decoder's logits against the CPU reference
-// forward for a single token, returning typed cosine similarity and greedy token match.
 func (d *Qwen35ResidentMetalDecoder) VerifyCPUReference(id, pos int) (Qwen35ResidentCPUCheck, error) {
 	// Create an isolated reference session to obtain unperturbed CPU reference logits
 	refSession := d.m.NewSession()

@@ -7,18 +7,13 @@ import (
 	"testing"
 )
 
-// TestMCPProtocolListIsSingleSourceOfTruth pins the invariant the centralization
-// refactor establishes: defaultProtocol and supportedProtocols are BOTH derived
-// from mcpProtocolVersions, so the list is the only thing an editor touches.
 func TestMCPProtocolListIsSingleSourceOfTruth(t *testing.T) {
 	if len(mcpProtocolVersions) == 0 {
 		t.Fatal("mcpProtocolVersions must declare at least one revision")
 	}
-	// The default is the first declared revision.
 	if defaultProtocol != mcpProtocolVersions[0] {
 		t.Errorf("defaultProtocol = %q, want first list entry %q", defaultProtocol, mcpProtocolVersions[0])
 	}
-	// supportedProtocols is exactly the set of declared revisions — no more, no less.
 	if len(supportedProtocols) != len(mcpProtocolVersions) {
 		t.Errorf("supportedProtocols has %d entries, list declares %d", len(supportedProtocols), len(mcpProtocolVersions))
 	}
@@ -27,15 +22,11 @@ func TestMCPProtocolListIsSingleSourceOfTruth(t *testing.T) {
 			t.Errorf("declared revision %q missing from supportedProtocols", v)
 		}
 	}
-	// The default must itself be supported (we never answer with a revision we'd reject).
 	if !supportedProtocols[defaultProtocol] {
 		t.Errorf("defaultProtocol %q is not in supportedProtocols", defaultProtocol)
 	}
 }
 
-// TestMCPNegotiatorUsesDerivedList confirms the negotiator answers from the
-// derived set: every declared revision is echoed back, an undeclared one falls
-// back to the default.
 func TestMCPNegotiatorUsesDerivedList(t *testing.T) {
 	srv := newTestServer(t)
 	for _, v := range mcpProtocolVersions {
@@ -53,13 +44,6 @@ func jsonProto(v string) []byte {
 	return []byte(`{"protocolVersion":"` + v + `"}`)
 }
 
-// TestMCPToolSchemasConformToOpenAPIAndGemini witnesses that all registered MCP tools
-// provide parameter schemas that satisfy OpenAPI 3.0 and Gemini API validation rules:
-//   - Parameters schema must have type "object".
-//   - Any "required" field must only appear on type "object".
-//   - Every entry in "required" must be defined in "properties" of that object.
-//   - No partial draft-07 "anyOf": [{"required": [...]}] constructs that Gemini rejects with:
-//     "parameters.any_of[i].required: only allowed for OBJECT type" / "property is not defined".
 func TestMCPToolSchemasConformToOpenAPIAndGemini(t *testing.T) {
 	tools := toolDescriptors()
 	if len(tools) == 0 {
@@ -152,7 +136,6 @@ func TestValidateOpenAPISchemaNodeCatchesBareRequiredAnyOf(t *testing.T) {
 }
 
 func TestMCPToolsListBootstrapCeilingAndSchemaSize(t *testing.T) {
-	// With --defer-tools=true (bootstrap active / disableMCPDefer=false)
 	srv := newTestServer(t)
 	res, rerr := srv.handleMethod(context.Background(), "tools/list", nil)
 	if rerr != nil {
@@ -167,7 +150,6 @@ func TestMCPToolsListBootstrapCeilingAndSchemaSize(t *testing.T) {
 		t.Fatalf("tools not []map[string]any: %T", respMap["tools"])
 	}
 
-	// Assert exactly 4 tools: fak_adjudicate, fak_syscall, fak_read, fak_tools_search
 	if len(rawTools) != 4 {
 		t.Fatalf("expected 4 bootstrap tools, got %d", len(rawTools))
 	}
@@ -179,7 +161,6 @@ func TestMCPToolsListBootstrapCeilingAndSchemaSize(t *testing.T) {
 		}
 	}
 
-	// Assert total serialized descriptor schema size <= 5000 bytes (5.0 KB)
 	serialized, err := json.Marshal(rawTools)
 	if err != nil {
 		t.Fatalf("json.Marshal(tools): %v", err)
@@ -188,7 +169,6 @@ func TestMCPToolsListBootstrapCeilingAndSchemaSize(t *testing.T) {
 		t.Fatalf("serialized schema size = %d bytes, want <= 5000 bytes", len(serialized))
 	}
 
-	// Also test that with mcpToolCeiling = 10 and disableMCPDefer = true, it clamps to at most 10 tools
 	const ceiling = 10
 	srvCeiling := newTestServerWithConfig(t, Config{
 		EngineID:        "test",
@@ -213,7 +193,6 @@ func TestMCPToolsListBootstrapCeilingAndSchemaSize(t *testing.T) {
 		t.Fatalf("filterStatus=%+v, want mode=ceiling, reason=advertisement_ceiling", filterStatus)
 	}
 
-	// Test that curatedCeilingToolDescriptors clamps a list of 45 tools to MaxMCPToolAdvertisementCeiling (40)
 	var syntheticTools []map[string]any
 	for i := 0; i < 45; i++ {
 		syntheticTools = append(syntheticTools, map[string]any{
@@ -312,7 +291,6 @@ func TestMCPToolsListReturnsAnnotationsAndStrictCompliance(t *testing.T) {
 	srv := newTestServer(t)
 	ctx := context.Background()
 
-	// 1. Standard tools/list: check annotations on returned tools
 	res, rerr := srv.handleMethod(ctx, "tools/list", nil)
 	if rerr != nil {
 		t.Fatalf("tools/list error: %v", rerr)
@@ -353,7 +331,6 @@ func TestMCPToolsListReturnsAnnotationsAndStrictCompliance(t *testing.T) {
 		}
 	}
 
-	// 2. Strict tools/list: request strict schemas via params {"strict": true}
 	strictParams := json.RawMessage(`{"strict": true}`)
 	resStrict, rerrStrict := srv.handleMethod(ctx, "tools/list", strictParams)
 	if rerrStrict != nil {
@@ -376,7 +353,6 @@ func TestMCPToolsListReturnsAnnotationsAndStrictCompliance(t *testing.T) {
 		}
 	}
 
-	// 3. All registered descriptors pass strict mode via StrictToolDescriptors()
 	allStrict := StrictToolDescriptors()
 	if len(allStrict) == 0 {
 		t.Fatal("StrictToolDescriptors returned 0 tools")
@@ -394,11 +370,7 @@ func TestMCPToolsListReturnsAnnotationsAndStrictCompliance(t *testing.T) {
 	}
 }
 
-// TestMCPProtocolGranularCapabilityAnnotations verifies that MCPToolDescriptor,
-// ToolRegistration, and registered tools properly serialize and expose destructive_hint
-// and open_world_hint.
 func TestMCPProtocolGranularCapabilityAnnotations(t *testing.T) {
-	// 1. Verify serialization of destructive and open-world hints
 	desc := MCPToolDescriptor{
 		Name:            "test_dangerous_tool",
 		Description:     "A test tool that mutates disk and makes network calls",
@@ -420,7 +392,6 @@ func TestMCPProtocolGranularCapabilityAnnotations(t *testing.T) {
 		t.Errorf("open_world_hint not serialized as true: %v", unmarshaled["open_world_hint"])
 	}
 
-	// 2. Verify omitempty behavior when hints are false
 	safeDesc := MCPToolDescriptor{
 		Name:            "test_safe_tool",
 		Description:     "A read-only tool",
@@ -442,7 +413,6 @@ func TestMCPProtocolGranularCapabilityAnnotations(t *testing.T) {
 		t.Errorf("open_world_hint should be omitted when false: %v", safeUnmarshaled)
 	}
 
-	// 3. Verify ToolRegistration schema descriptor
 	reg := ToolRegistration{
 		Name:            "test_reg_tool",
 		DestructiveHint: true,
@@ -464,9 +434,6 @@ func TestMCPProtocolGranularCapabilityAnnotations(t *testing.T) {
 	}
 }
 
-// TestCoretoolPaletteCapabilityAnnotations verifies that the core tools palette
-// has mutating tools marked with DestructiveHint: true and network/arbitrary shell
-// tools marked with OpenWorldHint: true.
 func TestCoretoolPaletteCapabilityAnnotations(t *testing.T) {
 	if len(CoreToolsPalette) == 0 {
 		t.Fatal("CoreToolsPalette must not be empty")
@@ -477,7 +444,6 @@ func TestCoretoolPaletteCapabilityAnnotations(t *testing.T) {
 		paletteMap[tool.Name] = tool
 	}
 
-	// Mutating tools must have DestructiveHint: true
 	mutatingTools := []string{
 		"write",
 		"edit",
@@ -501,7 +467,6 @@ func TestCoretoolPaletteCapabilityAnnotations(t *testing.T) {
 		}
 	}
 
-	// Network / arbitrary shell execution tools must have OpenWorldHint: true
 	openWorldTools := []string{
 		"bash",
 		"exec",
@@ -520,7 +485,6 @@ func TestCoretoolPaletteCapabilityAnnotations(t *testing.T) {
 		}
 	}
 
-	// Pure read-only tools must have both hints false
 	readOnlyTools := []string{
 		"read",
 		"fak_read",
@@ -542,8 +506,6 @@ func TestCoretoolPaletteCapabilityAnnotations(t *testing.T) {
 	}
 }
 
-// TestMCPRegisteredToolsExposeCapabilityHintsInToolList verifies that registered tools
-// expose destructive_hint and open_world_hint in their schema descriptors and tool list representations.
 func TestMCPRegisteredToolsExposeCapabilityHintsInToolList(t *testing.T) {
 	toolList := RegisteredMCPToolListRepresentations()
 	if len(toolList) == 0 {
@@ -557,7 +519,6 @@ func TestMCPRegisteredToolsExposeCapabilityHintsInToolList(t *testing.T) {
 		}
 	}
 
-	// bash: destructive and open-world
 	bashTool, ok := byName["bash"]
 	if !ok {
 		t.Fatal("bash tool not found in registered tool list")
@@ -569,7 +530,6 @@ func TestMCPRegisteredToolsExposeCapabilityHintsInToolList(t *testing.T) {
 		t.Errorf("bash tool list representation missing open_world_hint: true, got %v", bashTool["open_world_hint"])
 	}
 
-	// web_fetch: open-world, not destructive
 	fetchTool, ok := byName["web_fetch"]
 	if !ok {
 		t.Fatal("web_fetch tool not found in registered tool list")
@@ -581,7 +541,6 @@ func TestMCPRegisteredToolsExposeCapabilityHintsInToolList(t *testing.T) {
 		t.Errorf("web_fetch tool list representation missing open_world_hint: true, got %v", fetchTool["open_world_hint"])
 	}
 
-	// write: destructive, not open-world
 	writeTool, ok := byName["write"]
 	if !ok {
 		t.Fatal("write tool not found in registered tool list")
@@ -593,7 +552,6 @@ func TestMCPRegisteredToolsExposeCapabilityHintsInToolList(t *testing.T) {
 		t.Errorf("write tool list representation should not have open_world_hint: true")
 	}
 
-	// read: neither destructive nor open-world
 	readTool, ok := byName["read"]
 	if !ok {
 		t.Fatal("read tool not found in registered tool list")

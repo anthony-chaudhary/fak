@@ -29,8 +29,6 @@ func TestProxyComputeCanonicalUpstreamDeclarations(t *testing.T) {
 		{name: "all-upstreams", base: "http://127.0.0.1:18091/v1", replicas: []string{" http://127.0.0.1:18092/v1 "}, want: []string{"http://127.0.0.1:18091/v1", "http://127.0.0.1:18092/v1"}},
 		{name: "empty-replica", replicas: []string{""}, refuse: true},
 		{name: "empty-replica-after-valid", base: "http://127.0.0.1:18091/v1", replicas: []string{" \t"}, refuse: true},
-		// Presence classification intentionally preserves the canonical parser's
-		// contract. URL/provider validation belongs to the actual planner consumer.
 		{name: "syntax-validation-deferred", base: "not-a-url", want: []string{"not-a-url"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

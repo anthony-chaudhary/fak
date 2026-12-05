@@ -1,8 +1,5 @@
 package gateway
 
-// fair_queue.go — work-conserving weighted fair queueing (WFQ) with round/time aging
-// and queue + active-lease preemption for multi-principal gateway admission (fak#13158).
-
 import (
 	"context"
 	"math"
@@ -16,8 +13,6 @@ const (
 	// DefaultFairQueueDepth bounds queued requests awaiting fair-share admission.
 	DefaultFairQueueDepth = 1024
 
-	// DefaultFairQueueAgingRounds is the default number of scheduling rounds
-	// before aging boosts a passed-over waiter's effective weight and virtual finish.
 	DefaultFairQueueAgingRounds = 8
 )
 
@@ -56,8 +51,6 @@ type FairQueueLease struct {
 	releaseOnce sync.Once
 }
 
-// Preempted returns a channel closed if this active lease is preempted by a
-// higher-weight or aged principal.
 func (l *FairQueueLease) Preempted() <-chan struct{} {
 	if l == nil {
 		return nil
@@ -78,8 +71,6 @@ func (l *FairQueueLease) IsPreempted() bool {
 	}
 }
 
-// Release frees the slot and token hold (if not already reclaimed by preemption)
-// and promotes eligible waiting principals. Safe for concurrent and repeated calls.
 func (l *FairQueueLease) Release() {
 	if l == nil || l.sched == nil {
 		return
@@ -115,8 +106,6 @@ type FairQueueSnapshot struct {
 	PreemptedTotal uint64
 }
 
-// FairQueueScheduler is a work-conserving weighted fair queue (WFQ) with round/time
-// aging and queue + active-lease preemption.
 type FairQueueScheduler struct {
 	mu             sync.Mutex
 	cfg            FairQueueConfig
@@ -586,8 +575,6 @@ func (q *FairQueueScheduler) cancelWaiter(target *fqWaiter) {
 	}
 }
 
-// Submit enqueues or immediately admits one request, returning a FairQueueTicket
-// so tests and callers can stage competing queues deterministically before draining.
 func (q *FairQueueScheduler) Submit(req FairQueueRequest) (*FairQueueTicket, error) {
 	if q == nil {
 		return &FairQueueTicket{}, nil
@@ -642,8 +629,6 @@ func (q *FairQueueScheduler) Submit(req FairQueueRequest) (*FairQueueTicket, err
 	return &FairQueueTicket{sched: q, waiter: waiter}, nil
 }
 
-// Acquire submits req to the WFQ scheduler and blocks until admitted, shed/preempted,
-// or ctx is cancelled.
 func (q *FairQueueScheduler) Acquire(ctx context.Context, req FairQueueRequest) (*FairQueueLease, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()

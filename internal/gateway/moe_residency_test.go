@@ -10,16 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model"
 )
 
-// moe_residency_test.go — witnesses for the OPERATOR half of R6 (#5617, epic #5606): the gateway
-// surfaces that turn the planner's activated-expert ledger into something a human or a scrape can
-// read.
-//
-// What only this layer can get wrong is what it says when there is nothing to say. A proxy planner
-// has no ring; a local planner whose operator declared no expert budget never builds one. Both are
-// ordinary configurations, and both must render as ABSENT rather than as a ring reporting zero
-// hits — the two are indistinguishable on a dashboard, and the ladder's entire premise is that
-// knowing whether experts are resident is the thing you could not previously find out.
-
 type moeResidencyPlanner struct{ ledger agent.MoEResidencyLedger }
 
 func (p moeResidencyPlanner) Complete(context.Context, []agent.Message, []agent.ToolDef, ...agent.SampleOpt) (*agent.Completion, error) {
@@ -30,8 +20,6 @@ func (p moeResidencyPlanner) Model() string { return "moe-residency-test" }
 
 func (p moeResidencyPlanner) MoEResidencyStats() agent.MoEResidencyLedger { return p.ledger }
 
-// moeEngagedLedger is a serve that ran a real ring: 800 stagings, 600 of them served from resident
-// experts, no refusal, under a 1 MiB budget it never quite filled.
 func moeEngagedLedger() agent.MoEResidencyLedger {
 	return agent.MoEResidencyLedger{
 		Requests:    4,
@@ -50,9 +38,6 @@ func moeEngagedLedger() agent.MoEResidencyLedger {
 			Placement: model.ExpertPlacementReport{
 				Basis: "pin-set", BasisWidth: 8, Coverage: 0.75, Drift: 0.25, ObservedTouches: 200,
 			},
-			// Under a shared ring (R7) the coalescing ledger travels with the report. AgentsPerPageIn
-			// is meaningless without the B it was measured at, so the fixture carries both — and the
-			// render is gated on the Shared block for exactly that reason.
 			Shared: &model.SharedExpertRingStats{
 				Enabled: true, Agents: 3, PeakAgents: 3,
 				Demands: 600, DistinctServes: 500, CrossAgentHits: 300,
@@ -63,10 +48,6 @@ func moeEngagedLedger() agent.MoEResidencyLedger {
 	}
 }
 
-// TestMoEResidencySurfacesAreAbsentUntilARingIsEngaged is the rung's most important negative. Both
-// silences are load-bearing: a gateway in front of an upstream provider has no local ring to report,
-// and a local serve whose operator declared no expert budget has one that was never built. Emitting
-// zeros for either would put a permanent "0% expert hit rate" on every dashboard that scrapes fak.
 func TestMoEResidencySurfacesAreAbsentUntilARingIsEngaged(t *testing.T) {
 	srv := newTestServer(t)
 	if text := srv.renderMetrics(); strings.Contains(text, "fak_gateway_moe_") {
@@ -76,7 +57,6 @@ func TestMoEResidencySurfacesAreAbsentUntilARingIsEngaged(t *testing.T) {
 		t.Fatalf("debug moe_residency present for a non-reporting planner: %+v", vars.MoEResidency)
 	}
 
-	// The other silence: a reporter whose ledger never moved, which is every local serve today.
 	srv.planner = moeResidencyPlanner{}
 	if text := srv.renderMetrics(); strings.Contains(text, "fak_gateway_moe_") {
 		t.Fatalf("a serve that declared no expert budget emitted the family; a scrape of "+
@@ -87,10 +67,6 @@ func TestMoEResidencySurfacesAreAbsentUntilARingIsEngaged(t *testing.T) {
 	}
 }
 
-// TestMoEResidencyMetricsPartitionStagingsAndOmitDerivableRates pins both halves of the family's
-// design: the three staging outcomes PARTITION the ring's lookups (so a scrape can recover the hit
-// rate by summing them), and the ratios themselves are deliberately not emitted, because PromQL
-// derives them over the window the operator asks about rather than over this process's lifetime.
 func TestMoEResidencyMetricsPartitionStagingsAndOmitDerivableRates(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = moeResidencyPlanner{ledger: moeEngagedLedger()}
@@ -114,15 +90,10 @@ func TestMoEResidencyMetricsPartitionStagingsAndOmitDerivableRates(t *testing.T)
 			t.Fatalf("metrics missing %q:\n%s", want, text)
 		}
 	}
-	// The refusal series must be emitted at zero rather than omitted: a refused staging is the
-	// signal that a declared budget stopped being enforced, and an absent series cannot be alerted
-	// on for "became non-zero".
 	if !strings.Contains(text, "fak_gateway_moe_expert_staging_total{outcome=\"refused\"} 0") {
 		t.Fatal("refusal series omitted at zero; it is the one series whose zero is the good news " +
 			"and whose absence would silence the alert")
 	}
-	// 600 + 200 + 0 == 800 lookups: the outcomes partition the lookups, which is why no separate
-	// lookups series exists to drift out of agreement with them.
 	l := moeEngagedLedger()
 	if l.Hits+l.PageIns+l.Refusals != l.Lookups {
 		t.Fatalf("fixture is not self-consistent: %d+%d+%d != %d lookups",
@@ -134,7 +105,6 @@ func TestMoEResidencyMetricsPartitionStagingsAndOmitDerivableRates(t *testing.T)
 				"derive it so the window is the operator's choice, not this process's uptime", unwanted)
 		}
 	}
-	// The shape gauge is what makes every byte number above readable: 8 of 256 experts.
 	if !strings.Contains(text, "fak_gateway_moe_activated_fraction") {
 		t.Fatalf("no activated-fraction gauge; the byte rates are unreadable without k/E:\n%s", text)
 	}
@@ -144,10 +114,6 @@ func TestMoEResidencyMetricsPartitionStagingsAndOmitDerivableRates(t *testing.T)
 	}
 }
 
-// TestMoEResidencyDebugVarsCarryTheRatesAndNameWhatBroke covers the human surface. It divides once,
-// here, because /debug/vars is read by eye; and when the ring's own accounting disagreed with
-// itself it must name the failing check rather than leave an operator to guess which of the numbers
-// beside it went wrong.
 func TestMoEResidencyDebugVarsCarryTheRatesAndNameWhatBroke(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = moeResidencyPlanner{ledger: moeEngagedLedger()}
@@ -187,8 +153,6 @@ func TestMoEResidencyDebugVarsCarryTheRatesAndNameWhatBroke(t *testing.T) {
 		t.Fatalf("healthy serve named failing checks: %v", v.FailedChecks)
 	}
 
-	// Now the alarm. A ring whose accounting disagrees with itself makes every field above wrong,
-	// so the block must both count it and say which identity broke.
 	broken := moeEngagedLedger()
 	broken.ReconciliationFailures = 2
 	broken.Last.Reconciliation = model.MoEResidencyReconciliation{
@@ -210,8 +174,6 @@ func TestMoEResidencyDebugVarsCarryTheRatesAndNameWhatBroke(t *testing.T) {
 	if text := srv.renderMetrics(); !strings.Contains(text, "fak_gateway_moe_residency_reconciliation_failures_total 2") {
 		t.Fatalf("the scrape did not carry the reconciliation alarm:\n%s", text)
 	}
-	// And it still renders the rest: a broken ring is worth an alarm beside the numbers, not a
-	// blank block that hides which serve is affected.
 	if v.Requests != 4 {
 		t.Fatalf("an unreconciled serve blanked its own block (%d requests)", v.Requests)
 	}

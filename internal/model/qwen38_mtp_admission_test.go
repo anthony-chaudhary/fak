@@ -134,7 +134,6 @@ func TestQwen38MTPMetalWeightAdmission(t *testing.T) {
 			mtp06 = 600 * 1024 * 1024
 		)
 
-		// 1. 36GB host with standard base (~16GB) + MTP (~0.6GB) -> Approved=true, Outcome=Resident.
 		res36 := admitQwen38MTPDevice(gib16, mtp06, gib36)
 		if !res36.Approved || res36.Outcome != Qwen38MTPAdmissionResident {
 			t.Fatalf("36GB host standard base: got Approved=%v Outcome=%v, want Approved=true Outcome=resident", res36.Approved, res36.Outcome)
@@ -153,7 +152,6 @@ func TestQwen38MTPMetalWeightAdmission(t *testing.T) {
 			t.Fatalf("direct 36GB preflight: got Approved=%v Outcome=%v, want Approved=true Outcome=resident", resDirect.Approved, resDirect.Outcome)
 		}
 
-		// 2. 16GB host (or 8GB) -> Approved=false, Outcome=TargetOnly (swap thrashing prevented).
 		for _, mem := range []uint64{gib16, gib8} {
 			res16 := admitQwen38MTPDevice(gib16/2, mtp06, mem)
 			if res16.Approved || res16.Outcome != Qwen38MTPAdmissionTargetOnly {
@@ -164,7 +162,6 @@ func TestQwen38MTPMetalWeightAdmission(t *testing.T) {
 			}
 		}
 
-		// 3. Critical memory pressure -> Approved=false, Outcome=TargetOnly.
 		inCrit := in36
 		inCrit.Pressure = Qwen38MTPPressureCritical
 		resCrit := admitQwen38MTPAppleSilicon(inCrit)
@@ -175,7 +172,6 @@ func TestQwen38MTPMetalWeightAdmission(t *testing.T) {
 			t.Fatalf("critical pressure: Reason %q does not contain 'memory pressure critical'", resCrit.Reason)
 		}
 
-		// 4. Memory saturated (planned > usable) -> Approved=false.
 		resSat := admitQwen38MTPDevice(32*1024*1024*1024, mtp06, gib36)
 		if resSat.Approved || resSat.Outcome != Qwen38MTPAdmissionTargetOnly {
 			t.Fatalf("saturated: got Approved=%v Outcome=%v, want Approved=false Outcome=native_target_only", resSat.Approved, resSat.Outcome)
@@ -189,7 +185,6 @@ func TestQwen38MTPMetalWeightAdmission(t *testing.T) {
 			t.Fatalf("derive MTP fixture shapes: %v", err)
 		}
 		_, safe := qwen35MTPLoadTensors(t, cfg)
-		// Add a vision tensor to verify it is always dropped:
 		safe["model.visual.patch_embed.proj.weight"] = tinySTTensor{
 			dtype: "F32",
 			shape: []int{4, 4},
@@ -197,7 +192,6 @@ func TestQwen38MTPMetalWeightAdmission(t *testing.T) {
 		}
 		stPath := writeTinySafetensors(t, safe)
 
-		// 1. When RetainMTP=false and no env var: MTP tensors and visual tensors dropped by default.
 		t.Run("DefaultDrop", func(t *testing.T) {
 			t.Setenv("FAK_SPECULATIVE", "")
 			t.Setenv("SPECULATIVE", "")
@@ -219,7 +213,6 @@ func TestQwen38MTPMetalWeightAdmission(t *testing.T) {
 			}
 		})
 
-		// 2. When RetainMTP=true: retains all 15 MTP tensors with exact shapes and dtypes; visual still dropped.
 		t.Run("RetainMTPFlag", func(t *testing.T) {
 			t.Setenv("FAK_SPECULATIVE", "")
 			t.Setenv("SPECULATIVE", "")
@@ -252,7 +245,6 @@ func TestQwen38MTPMetalWeightAdmission(t *testing.T) {
 			}
 		})
 
-		// 3. When FAK_SPECULATIVE=mtp (and RetainMTP=false): retains all 15 MTP tensors; visual still dropped.
 		t.Run("EnvFAKSpeculative", func(t *testing.T) {
 			t.Setenv("FAK_SPECULATIVE", "mtp")
 			t.Setenv("SPECULATIVE", "")
@@ -282,7 +274,6 @@ func TestQwen38MTPMetalWeightAdmission(t *testing.T) {
 			}
 		})
 
-		// 4. When SPECULATIVE=mtp (and RetainMTP=false): retains all 15 MTP tensors; visual still dropped.
 		t.Run("EnvSpeculative", func(t *testing.T) {
 			t.Setenv("FAK_SPECULATIVE", "")
 			t.Setenv("SPECULATIVE", "mtp")

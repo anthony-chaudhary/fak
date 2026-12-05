@@ -132,11 +132,6 @@ type qwen35MTPDraftABProducedInputs struct {
 	Rows                     []qwen35MTPDraftABInputRow `json:"rows"`
 }
 
-// TestQwen35MTPDraftRealArtifactAB is the opt-in physical draft-head witness.
-// It compares the retained checkpoint's CPU and Vulkan MTP primitive using fixed,
-// hashed target-hidden rows and checkpoint-derived token embeddings. It does not
-// claim full speculative-decode acceptance because the target device API does not
-// currently export its raw pre-final-normalization hidden state.
 func TestQwen35MTPDraftRealArtifactAB(t *testing.T) {
 	manifestPath := os.Getenv("FAK_MTP_DRAFT_AB_MANIFEST")
 	if manifestPath == "" {

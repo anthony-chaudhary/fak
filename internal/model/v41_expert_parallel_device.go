@@ -6,16 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41EPOwnerDeviceBinding admits the resident mixed Q2_K/Q3_K owner path once
-// per Session binding, before any forward math. A host or cpu-ref EP session
-// keeps the software transport's existing fallback contract. A DeviceMemory EP
-// session instead promises that every owned pick uses the fused routed seam;
-// its decline may not turn into a host contraction after admission.
-//
-// This inspects actual packed stores and backend capabilities without uploading
-// or reading weights. It is neither checkpoint authentication nor evidence of
-// physical device execution/residency, and does not qualify production serve.
-// Model weights and quant descriptors must remain immutable after binding.
 func (s *Session) v41EPOwnerDeviceBinding(owners TPPlan, routed v41RoutedExpertFunc) (v41RoutedExpertFunc, error) {
 	if s.Backend == nil || !s.Backend.Caps().DeviceMemory {
 		return routed, nil

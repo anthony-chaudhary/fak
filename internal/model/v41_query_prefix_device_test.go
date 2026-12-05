@@ -10,10 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// These candidate-only tests exercise real Session consumers. The composite
-// recorder uses the same cpu-ref RMSNorm/MatMul operations as the uncomposed
-// device recorder, with four explicit checked BF16 boundaries. It witnesses
-// routing, publication and lifecycle, not native commands or physical arithmetic.
 type v41QueryPrefixRecorder struct {
 	*v41DenseTestBackend
 	owner                                 *Session
@@ -339,8 +335,6 @@ func TestV41QueryPrefixRestoredWarmOwnership(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer snap.Close()
-			// Restore owns initial continuation binding. The regular prefix helper
-			// calls v41State first and would create a zero-token target history.
 			target := v41DenseTestSession(t, source.M, b)
 			b.owner = target
 			t.Cleanup(func() { b.armed = false })
@@ -500,9 +494,6 @@ func TestV41QueryPrefixWrappedPrimary(t *testing.T) {
 			s, b := v41QueryPrefixWarm(t, false)
 			peer := v41DenseTestSession(t, s.M, b)
 			t.Cleanup(func() { b.armed = false })
-			// Warm canonical weights are borrowed; Close intentionally does not
-			// Free them. An unrelated, session-owned disposable makes this exact
-			// secondary Free injection reachable without fabricating warm memos.
 			if cleanup == "free" {
 				disposable := b.Upload(compute.NewF32(b.Backend, []int{1}, []float32{1}), compute.F32)
 				s.halW["query-prefix-test-disposable"] = disposable

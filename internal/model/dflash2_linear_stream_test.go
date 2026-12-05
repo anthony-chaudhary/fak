@@ -57,8 +57,6 @@ func dflash2LinearFixture(in, out int) (*dflash2Reference, *dflash2LinearReader,
 	return &dflash2Reference{w: w}, r, data, offset
 }
 
-// This oracle reads the raw fixture directly, never the production read helper.
-// Its independent row/output/k nesting preserves scalar float32 dot order.
 func dflash2LinearOracle(data []byte, offset int64, x []float32, in, out int) []float32 {
 	y := make([]float32, len(x)/in*out)
 	for row := 0; row < len(x)/in; row++ {
@@ -196,7 +194,6 @@ func TestDFlash2LinearStreamRejectsGeometryBeforeRead(t *testing.T) {
 			t.Fatalf("invalid geometry touched weights: %+v got=%v err=%v", shape, got, err)
 		}
 	}
-	// This geometry fits BF16 offset arithmetic but not float32 output bytes.
 	out := int(^uint(0)>>1)/4 + 1
 	got, err := f.linear(context.Background(), "matrix", []float32{1}, 1, out)
 	if got != nil || err == nil || err.Error() != "dflash2: linear output exceeds addressable storage matrix" || len(reader.reads) != 0 {

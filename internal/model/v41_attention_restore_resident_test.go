@@ -8,11 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// An equal position does not prove equal KV contents. Restore must replace the
-// host owner and reseed the target's device banks from the snapshot, while the
-// same model/backend continues borrowing its immutable sink. This witness uses
-// actual public capture/restore/Step entry points and CPU-storage accounting.
-// It does not qualify another backend identity or make a performance claim.
 // fak-test:runtime medium est=5s lane=default
 func TestV41SameLengthPrefixRestoreResident(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {

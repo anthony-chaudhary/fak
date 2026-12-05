@@ -8,9 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agentopt"
 )
 
-// DynamicThinkingConfig configures dynamic turn-level thinking budget modulation (#11185).
-// When enabled, it modulates thinking token budgets or reasoning_effort without modifying
-// the system prompt, tool definitions, or message prefixes, preserving provider KV caches.
 type DynamicThinkingConfig struct {
 	Enabled        bool
 	DefaultTier    agentopt.EffortTier
@@ -18,10 +15,6 @@ type DynamicThinkingConfig struct {
 	PreservePrefix bool
 }
 
-// ModulateAnthropicThinking modulates the thinking block in an Anthropic request body (raw bytes)
-// according to the effort tier, preserving the prompt prefix.
-// If tier is EffortNone or EffortLow: clamps/injects budget_tokens or disables thinking.
-// Returns the modified body and whether it was modified.
 func ModulateAnthropicThinking(raw []byte, tier agentopt.EffortTier) ([]byte, bool) {
 	if len(raw) == 0 {
 		return raw, false

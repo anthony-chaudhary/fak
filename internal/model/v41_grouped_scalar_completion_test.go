@@ -87,9 +87,6 @@ func (b *v41GroupedScalarCompletionBackend) Free(x compute.Tensor) {
 	}
 }
 
-// v41GroupedScalarCPUExpected matches the selected F32 CPU-ref MatMul reduction,
-// without invoking the backend or callback under test. The host fallback uses a
-// different float32 accumulation order and remains the exact decline oracle.
 func v41GroupedScalarCPUExpected(t *testing.T, input []float32, a [][]float32, b []float32, rank, dim int) []float32 {
 	t.Helper()
 	if len(a) == 0 || len(input)%len(a) != 0 || rank <= 0 || dim <= 0 {
@@ -116,9 +113,6 @@ func v41GroupedScalarCPUExpected(t *testing.T, input []float32, a [][]float32, b
 	return want
 }
 
-// A selected scalar fault must not turn into Declined and replay the real host
-// projector. This reduced ordinary path deliberately excludes resident-panel
-// recovery and preserves that lower boundary's separate contract.
 // fak-test:runtime medium est=5s lane=default
 func TestV41GroupedScalarCompletion(t *testing.T) {
 	v41SelectedRetirementCPU(t)

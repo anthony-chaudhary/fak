@@ -5,10 +5,6 @@ import (
 	"strings"
 )
 
-// Qwen35DecodeHandoffMode selects only the decode boundary after the Qwen
-// whole-sequence prefill owner has promoted its recurrent state. AUTO preserves
-// the production block-first hierarchy; the other modes exist solely so
-// modelbench can isolate the M3 projection-to-GDN handoff.
 type Qwen35DecodeHandoffMode string
 
 const (
@@ -38,8 +34,6 @@ func (m *Qwen35DecodeHandoffMode) Set(value string) error {
 	return nil
 }
 
-// Qwen35DecodeHandoffReceipt is one session's accepted decode-route accounting.
-// Counts advance only after the corresponding operation accepts ownership.
 type Qwen35DecodeHandoffReceipt struct {
 	Mode                     Qwen35DecodeHandoffMode `json:"mode"`
 	BlockAcceptedCalls       uint64                  `json:"block_accepted_calls"`
@@ -47,9 +41,6 @@ type Qwen35DecodeHandoffReceipt struct {
 	ResidentGDNAcceptedCalls uint64                  `json:"resident_gdn_accepted_calls"`
 }
 
-// SetQwen35DecodeHandoffMode configures the benchmark-only ablation before
-// decode begins. Graded modes require an already-admitted sequence owner so a
-// caller cannot label an ordinary host path CONTROL or MIXER.
 func (s *Session) SetQwen35DecodeHandoffMode(mode Qwen35DecodeHandoffMode) error {
 	if !mode.valid() {
 		return fmt.Errorf("model: invalid Qwen decode handoff mode %q", mode)
@@ -102,9 +93,6 @@ func (s *Session) Qwen35DecodeHandoffReceipt() Qwen35DecodeHandoffReceipt {
 	return receipt
 }
 
-// ValidateQwen35DecodeHandoffReceipt enforces the two attribution-bearing
-// routes. AUTO is observational and preserves whatever production hierarchy
-// accepted the call; CONTROL and MIXER are exact experiment contracts.
 func ValidateQwen35DecodeHandoffReceipt(receipt Qwen35DecodeHandoffReceipt) error {
 	if !receipt.Mode.valid() {
 		return fmt.Errorf("Qwen decode handoff receipt has invalid mode %q", receipt.Mode)

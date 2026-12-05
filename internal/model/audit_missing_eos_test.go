@@ -54,9 +54,6 @@ func TestAuditMissingEOSDoesNotDefaultToTokenZero(t *testing.T) {
 	}
 }
 
-// This exercises the real CPU Prefill/Step/Generate path with a tiny in-memory
-// checkpoint. Zero projections and embeddings force greedy decode to select 0;
-// unit norm weights keep the normalization path well-conditioned.
 // fak-test:runtime fast est=20ms lane=default
 func TestAuditMissingEOSFalseStopsGeneration(t *testing.T) {
 	cfg := auditConfigWithoutEOS(t)
@@ -113,7 +110,6 @@ func TestAuditMissingEOSPreservesExplicitAndNestedEOS(t *testing.T) {
 		{"nested_list", `{"text_config":{"eos_token_id":[2,3]}}`, 2, []int{2, 3}},
 		{"wrapper_scalar_overrides_nested_list", `{"text_config":{"eos_token_id":[2,3]},"eos_token_id":0}`, 0, []int{0}},
 		{"wrapper_list_overrides_nested_scalar", `{"text_config":{"eos_token_id":2},"eos_token_id":[3,0]}`, 3, []int{3, 0}},
-		// Explicit null has historically left the nested auxiliary EOS value intact.
 		{"wrapper_null_keeps_nested", `{"text_config":{"eos_token_id":[2,3]},"eos_token_id":null}`, 2, []int{2, 3}},
 		{"wrapper_empty_list_clears_nested", `{"text_config":{"eos_token_id":[2,3]},"eos_token_id":[]}`, 0, nil},
 	} {
@@ -161,8 +157,6 @@ func TestAuditMissingEOSRejectsMalformedEOS(t *testing.T) {
 			if err := json.Unmarshal([]byte(data), &cfg); err == nil {
 				t.Fatal("malformed EOS accepted")
 			}
-			// Do not require Config-wide rollback: JSON decoding can update other
-			// fields before reporting an error. No partially parsed EOS is published.
 			auditMissingEOSCheck(t, cfg, 2, []int{2, 3})
 		})
 	}

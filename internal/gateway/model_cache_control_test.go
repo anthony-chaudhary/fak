@@ -129,7 +129,6 @@ func TestModelCacheControl_MaxAge(t *testing.T) {
 	srv := newAgeStubServer(t, ageStubFastPath{tool: tool, body: `{"px":42}`, ageMs: "5000"}) // 5s old
 	ctx := context.Background()
 
-	// 1. Fresh vDSO hit within _fak_max_age_ms bound serves inline.
 	kept, adjs, dropped, servedText, servedHits := srv.adjudicateProposedServed(ctx, []agent.ToolCall{
 		{ID: "c1", Type: "function", Function: agent.Func{Name: tool, Arguments: `{"id":"x","_fak_max_age_ms":10000}`}},
 	}, "trace-maxage-within")
@@ -137,7 +136,6 @@ func TestModelCacheControl_MaxAge(t *testing.T) {
 		t.Fatalf("within bound: kept=%d dropped=%d servedHits=%d text=%q adjs=%+v", len(kept), dropped, servedHits, servedText, adjs)
 	}
 
-	// 2. Stale vDSO hit exceeding _fak_max_age_ms misses and passes through with stripped args.
 	kept, adjs, dropped, servedText, servedHits = srv.adjudicateProposedServed(ctx, []agent.ToolCall{
 		{ID: "c2", Type: "function", Function: agent.Func{Name: tool, Arguments: `{"id":"x","_fak_max_age_ms":1000}`}},
 	}, "trace-maxage-exceeded")
@@ -148,7 +146,6 @@ func TestModelCacheControl_MaxAge(t *testing.T) {
 		t.Fatalf("exceeded bound: kept args=%q, want stripped %q", kept[0].Function.Arguments, `{"id":"x"}`)
 	}
 
-	// 3. Operator SetToolMaxAge stricter than _fak_max_age_ms still rejects.
 	srv.SetToolMaxAge(tool, 2*time.Second)
 	kept, adjs, dropped, servedText, servedHits = srv.adjudicateProposedServed(ctx, []agent.ToolCall{
 		{ID: "c3", Type: "function", Function: agent.Func{Name: tool, Arguments: `{"id":"x","_fak_max_age_ms":60000}`}},

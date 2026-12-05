@@ -6,16 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// TestGLMMoeDsaBackendRoutesIndexSelection is the witness for the LAST GLM-5.2 compute that stayed
-// host-resident even after the dense projections AND the sparse-attention math moved to the kernel:
-// the learned-indexer SCORE + top-k SELECTION that picks WHICH keys a query attends. Threading the
-// dsaIndexKernel type-assert into glmDsaIndexStep (the per-token decode hot path) routes the score +
-// top-k through backendKernel.indexSelect — so on the cuda backend it runs on k_dsa_index_score +
-// k_dsa_index_topk (the pure GPU kernel, f64-accumulated scoring). A recordingBackend wrapping cpu-ref
-// proves a decode step's index selection reached be.DSAIndexSelect over real cached keys, and the
-// decode logits stay argmax-exact vs the all-host decode — because the device accumulates the score
-// dot in f64 over the same losslessly-widened-f32 operands, the selected key SET is bit-identical, so
-// the selection-stability boundary that kept this host-side is satisfied, not bypassed.
 func TestGLMMoeDsaBackendRoutesIndexSelection(t *testing.T) {
 	path, cfg := writeTinyGLMDsaSafetensors(t)
 	m, err := LoadSafetensors(path, cfg)
@@ -40,7 +30,6 @@ func TestGLMMoeDsaBackendRoutesIndexSelection(t *testing.T) {
 	callsBefore, _ := rec.index()
 	lBE := sBE.Step(next) // one decode step: this is where glmDsaIndexStep runs
 
-	// The index selection must have run on the backend during the decode step, over real cached keys.
 	calls, keys := rec.index()
 	if calls == callsBefore {
 		t.Fatalf("GLM-DSA index selection never reached the backend DSAIndexSelect during decode (still host-resident)")
@@ -49,8 +38,6 @@ func TestGLMMoeDsaBackendRoutesIndexSelection(t *testing.T) {
 		t.Fatalf("GLM-DSA index selection reached the backend but scored 0 keys (empty/no-op routing)")
 	}
 
-	// Routing correctness: the backend decode (index selection on cpu-ref) must match the all-host
-	// decode argmax-exact — proving the device-shaped selection picked the SAME keys.
 	sCPU := m.NewSession()
 	sCPU.Prefill(prompt)
 	lCPU := sCPU.Step(next)

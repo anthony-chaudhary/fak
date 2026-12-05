@@ -26,8 +26,6 @@ func (c *v41EPPanelRequestConn) SetDeadline(deadline time.Time) error {
 	return c.Conn.SetDeadline(deadline)
 }
 
-// The byte oracle compares the direct follower snapshot with the unchanged
-// root pack plus checked encoder. TCP failure cases pin pre-I/O refusal order.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41ExpertParallelPanelRequestEncoding(t *testing.T) {
 	t.Run("exact_bytes_and_private_snapshot", func(t *testing.T) {
@@ -39,8 +37,6 @@ func TestV41ExpertParallelPanelRequestEncoding(t *testing.T) {
 						r.picks[token], all[token] = nil, nil
 						continue
 					}
-					// Original picks already contain duplicates and non-sorted
-					// slots. Preserve signed zero and finite BF16 subnormal bits.
 					all[token][0][0] = math.Float32frombits(0x80000000)
 					all[token][1][1] = math.Float32frombits(0x00010000)
 				}
@@ -73,7 +69,6 @@ func TestV41ExpertParallelPanelRequestEncoding(t *testing.T) {
 				}
 			}
 		}
-		// This is one eliminated follower-side intermediate, not total peak.
 		r, _ := v41EPPanelTestFixture(32, 1, true)
 		plan, err := v41EPPanelPlan(r.owners, r.picks, 5120)
 		if err != nil || 4*plan.requests[2] != 3933484 {

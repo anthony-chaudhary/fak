@@ -1,16 +1,5 @@
 package gateway
 
-// served_memo_position_test.go — #3947 escape regression.
-//
-// The served-hit verdict memo used to key a call by its tool-call id, falling back to
-// tool+args when the id was empty. A call that was never probed could then consume the
-// verdict of a different call that shared its id (or its empty id and its post-strip
-// arguments), and be admitted on that verdict with zero adjudication of its own. The
-// memo is now keyed by the call's position in the turn, so only the exact call that
-// was probed can reuse its verdict. Every case below sends a probed call followed by a
-// model-cache-control call (_fak_max_age_ms: 0 strips to the probe's arguments) that must
-// be adjudicated fresh.
-
 import (
 	"context"
 	"encoding/json"
@@ -21,7 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// withModelCacheMarker returns args with one _fak_* marker set, as a model would send it.
 func withModelCacheMarker(t *testing.T, args, key string, val any) string {
 	t.Helper()
 	var m map[string]any
@@ -36,9 +24,6 @@ func withModelCacheMarker(t *testing.T, args, key string, val any) string {
 	return string(b)
 }
 
-// assertProbedAndFreshAdjudicated runs one probed restore and one forced-fresh restore
-// on the same handle and asserts the fresh call is adjudicated on its own: the probe
-// costs one adjudicate call and the fresh call costs another.
 func assertProbedAndFreshAdjudicated(t *testing.T, probeID, freshID string) {
 	t.Helper()
 	srv := newTestServer(t)
@@ -60,23 +45,14 @@ func assertProbedAndFreshAdjudicated(t *testing.T, probeID, freshID string) {
 	}
 }
 
-// TestServedMemoEmptyIDForceFreshIsAdjudicated: both calls have an empty id. The
-// forced-fresh call never probed, so it must not consume the probe's verdict.
 func TestServedMemoEmptyIDForceFreshIsAdjudicated(t *testing.T) {
 	assertProbedAndFreshAdjudicated(t, "", "")
 }
 
-// TestServedMemoDuplicateIDForceFreshIsAdjudicated: both calls share the non-empty id
-// "dup" the model reused. The forced-fresh call never probed, so the id must not hand it
-// the probe's verdict.
 func TestServedMemoDuplicateIDForceFreshIsAdjudicated(t *testing.T) {
 	assertProbedAndFreshAdjudicated(t, "dup", "dup")
 }
 
-// TestServedMemoMaxAgeDeclineIsAdjudicated: a warm vDSO read is served for the first
-// call. The second, identical call carries _fak_max_age_ms: 1 against a fill older than
-// that, so its inline serve is declined before any probe. It must be adjudicated fresh
-// rather than admitted on the first call's probe verdict.
 func TestServedMemoMaxAgeDeclineIsAdjudicated(t *testing.T) {
 	calls := &atomic.Int32{}
 	transform := &atomic.Bool{}

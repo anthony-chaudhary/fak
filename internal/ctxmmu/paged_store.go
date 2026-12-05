@@ -1,17 +1,5 @@
 package ctxmmu
 
-// paged_store.go — In-memory staging and read-through cache for paged-out context MMU refs (#10018).
-//
-// When an oversize tool result (e.g. from fak_read) is paged out to an opaque pointer stub
-// ({"_paged":true,"ref":<digest>}), it is staged in this bounded in-memory store while
-// asynchronous or background CAS writeback proceeds to disk.
-//
-// An immediate restore request (via fak_context_restore, ResolvePagedRef, or ResolvePaged)
-// checks this in-memory staging store as a read-through fallback if the background CAS flush
-// has not yet completed disk writeback. This guarantees that paged refs are immediately
-// and deterministically restorable without racing background disk I/O, while bounded LRU
-// eviction prevents unbounded in-memory retention.
-
 import (
 	"container/list"
 	"crypto/sha256"
@@ -54,8 +42,6 @@ type pagedEntry struct {
 	pinned  int
 }
 
-// PagedStore is a thread-safe, byte- and entry-bounded in-memory staging store
-// for paged-out results awaiting or completing asynchronous CAS writeback.
 type PagedStore struct {
 	mu         sync.RWMutex
 	entries    map[string]*pagedEntry
@@ -328,19 +314,12 @@ func ResetPagedStoreForTest() {
 	defaultPagedStore = newDefaultPagedStore()
 }
 
-// PromptBoundaryKVLayout partitions a prompt's KV pages at the prompt boundary
-// into a compressed-past prefix/history span and a dense recent-window span,
-// applied once at the prompt boundary (SnapKV snapkv-3).
 type PromptBoundaryKVLayout struct {
 	CompressedPastIndices []int
 	DenseRecentIndices    []int
 	AppliedOnce           bool
 }
 
-// PlanPromptBoundaryCompressLayout splits totalPromptPages into compressed-past
-// pages [0 .. splitIdx) and dense recent-window pages [splitIdx .. totalPromptPages),
-// keeping at most recentWindowPages dense at the tail and never re-compressing
-// an already-applied layout.
 func PlanPromptBoundaryCompressLayout(totalPromptPages, recentWindowPages int, alreadyApplied bool) (PromptBoundaryKVLayout, error) {
 	if totalPromptPages < 0 || recentWindowPages <= 0 {
 		return PromptBoundaryKVLayout{}, errors.New("ctxmmu: invalid prompt boundary compress layout params")

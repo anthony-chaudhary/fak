@@ -8,13 +8,6 @@ import (
 // fak-test:justify why=regression when=changed:internal/model/v41_dspark.go
 // fak-test:runtime fast est=50ms lane=default
 
-// TestDSparkGGUFContractAdmission pins the fail-closed admission contract for
-// a V4.1 config that requests the DSpark decoder while carrying a
-// support-GGUF artifact declaration: with no declaration the refusal is
-// byte-for-byte unchanged; a valid declaration still refuses execution with
-// the unsupported sentinel; a violated declaration (dspark.* key set, strict
-// dimension validation, unclaimed-tensor refusal) is refused with the typed
-// artifact sentinel instead. No arm admits speculative execution.
 func TestDSparkGGUFContractAdmission(t *testing.T) {
 	t.Run("no_declaration_unchanged", func(t *testing.T) {
 		_, cfg := readDeepSeekV41Config(t)

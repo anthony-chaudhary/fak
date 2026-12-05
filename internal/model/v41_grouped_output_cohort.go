@@ -7,8 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// A row's lane is its original request index, not its compacted survivor index.
-// Input remains borrowed and stable until Run returns. No Session is copied.
 type v41GroupedOutputCohortRow struct {
 	Lane    int
 	Session *Session
@@ -21,17 +19,6 @@ type v41GroupedOutputCohortLane struct {
 	forward *v41ForwardState
 }
 
-// v41GroupedOutputCohort owns a single synchronous cross-request projection.
-// Its caller already owns the live backend scope and exclusively owns every
-// Session, exactly as forwardV41StepCohortOwned requires. Epoch checks detect
-// stale state; they are not locks and do not make concurrent Session use safe.
-//
-// Immutable handles are borrowed from the first session's cache only during
-// Run. cachedImmutableWeight either pins them through the model residency and
-// the session's weight hold, or stores private handles in that session's halW.
-// No participant may close/restore while this operation runs. Tile activation
-// buffers are drained before selected failure retires the participating owners.
-// Every output row is copied before buffers are freed; no loan escapes Run.
 type v41GroupedOutputCohort struct {
 	scope                                           *backendExecutionScope
 	model                                           *Model
@@ -60,8 +47,6 @@ func prepareV41GroupedOutputCohort(scope *backendExecutionScope, layer int, rows
 	if !ok || cfg.NumHeads <= 0 || cfg.HeadDim <= 0 || width <= 0 || cfg.OGroups <= 0 || cfg.OLoraRank <= 0 || cfg.HiddenSize <= 0 || cfg.NumHeads%cfg.OGroups != 0 {
 		return nil, v41ProjectionDeclined, nil
 	}
-	// Bound every packed row geometry and its byte size before allocating the
-	// operation's input panel or selecting a backend operation.
 	joined, joinedOK := checkedMulInt(cfg.OGroups, cfg.OLoraRank)
 	if !joinedOK || joined <= 0 {
 		return nil, v41ProjectionDeclined, nil
@@ -177,17 +162,12 @@ func (o *v41GroupedOutputCohort) Run() (result [][]float32, outcome v41DenseProj
 		if outcome == v41ProjectionDeclined && o.arithmeticSelected {
 			return nil, v41ProjectionError, errors.New("model: selected grouped arithmetic cannot decline")
 		}
-		// A normal capability decline after immutable weight staging is permitted:
-		// no activation or arithmetic has been selected and no operation failed.
 		return result, outcome, nil
 	}()
 	complete = true
 	return result, outcome, err
 }
 
-// The nil-owner arm preserves the historical single-session selected boundary.
-// The cohort arm extends terminal failure to every participant after the tile
-// has drained its call-local resources. It never retries the scalar projector.
 func v41GroupedPanelSelectedCall[T any](o *v41GroupedOutputCohort, s *Session, layer int, path string, run func(*string) (T, error)) (result T, err error) {
 	if o == nil {
 		return v41SelectedDeviceCall(s, layer, path, run)
@@ -243,8 +223,6 @@ func (o *v41GroupedOutputCohort) retire(cause error) error {
 	return failure
 }
 
-// Cache keys and model identity select the immutable weights; tensor metadata
-// must still name the exact backend and logical geometry before arithmetic.
 func (o *v41GroupedOutputCohort) validWeights(w v41GroupedPanelWeights, groupIn int) bool {
 	valid := func(t compute.Tensor, dt compute.Dtype, out, in int) bool {
 		return t.Buf() != nil && t.Backend() == o.backend && t.Dtype == dt && t.Layout == compute.RowMajor && len(t.Shape) == 2 && t.Shape[0] == out && t.Shape[1] == in

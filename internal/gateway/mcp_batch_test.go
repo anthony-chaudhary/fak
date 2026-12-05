@@ -14,8 +14,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/vdso"
 )
 
-// batchReadAdj records every Read adjudication and refuses one named path. The
-// record is the safety witness: a batch cannot be treated as one aggregate call.
 type batchReadAdj struct {
 	mu    sync.Mutex
 	paths []string

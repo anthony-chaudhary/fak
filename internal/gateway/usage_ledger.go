@@ -1,38 +1,5 @@
 package gateway
 
-// usage_ledger.go — the billing-grade per-request usage ledger keyed by the
-// authenticated principal on every inference route (issue #14451).
-//
-// THE GAP IT CLOSES. The gateway_inference_turn / gateway_usage_record lines
-// answer "what did this turn cost", but they attribute tenancy through the
-// trace-owner table — a context-restore primitive filled only on some routes,
-// keyed on client-chosen trace ids, first-writer-wins, wiped at 8192 entries.
-// Usage could land on another tenant's name and nothing durable proved who paid
-// for what: uninvoicable, unauditable, forgeable. This file closes the gap:
-//
-//   - PRINCIPAL FROM THE AUTHENTICATED KEY: the funnel receives the principal
-//     stamped onto the request context by withAuth's keyset match (#5332) —
-//     never a header or body field, so a caller presenting key-b can never be
-//     attributed to tenant-a even with a spoofed X-Fak-Principal or a
-//     pre-claimed X-Trace-Id. The legacy trace-owner binding is consulted ONLY
-//     when no authenticated principal is present (single-tenant / unkeyed
-//     deployments), preserving today's attribution there.
-//   - DURABLE + TAMPER-EVIDENT: append-only JSONL, one sha256-chained row per
-//     request (the same discipline as internal/usagelog: prev-hash chain,
-//     monotonic seq, wall-clock anchor, per-row flush). Verify re-reads the
-//     file and recomputes every link; a flipped byte breaks the chain at that
-//     row. A corrupted chain refuses to extend (fail-closed at Open).
-//   - CANCELLED / PARTIAL STREAMS RECORDED: the terminal finish reason maps to
-//     a closed status vocabulary (completed / cancelled / error); a stream the
-//     client abandoned mid-turn still lands its partial-usage row.
-//   - EXPORT: GET /v1/fak/usage/ledger returns the last N rows plus whole-file
-//     per-principal token sums and the chain verdict, so an operator reconciles
-//     invoices against the ledger without parsing JSONL.
-//
-// Law A2: purely observational. The ledger never feeds the request path; an
-// unset ledger or an append failure degrades silently (dropped counter) instead
-// of failing the served request.
-
 import (
 	"bufio"
 	"bytes"
@@ -52,9 +19,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// UsageLedgerSchema is the on-disk schema tag stamped into every row, so a
-// reader tells this ledger apart from any other JSONL file and refuses to fold
-// a row whose schema it does not understand.
 const UsageLedgerSchema = "fak.gateway.usage-ledger.v1"
 
 // usageLedgerGenesisHash is the prev_hash of the first row of a fresh chain.
@@ -70,9 +34,6 @@ const (
 	UsageLedgerStatusError     = "error"
 )
 
-// UsageLedgerRow is one durable per-request billing row. Token axes are the
-// provider's own counters (OBSERVED), normalized exactly like UsageRecord so
-// every provider shape reads identically.
 type UsageLedgerRow struct {
 	Schema             string `json:"schema"`
 	Seq                uint64 `json:"seq"`
@@ -90,9 +51,6 @@ type UsageLedgerRow struct {
 	Hash               string `json:"hash"`
 }
 
-// usageLedgerPreimage is the hashed content of a row: every field except Hash
-// itself (PrevHash included, so the chain links forward). Struct-field ordering
-// makes the marshaling deterministic.
 func (r UsageLedgerRow) usageLedgerPreimage() []byte {
 	held := r.Hash
 	r.Hash = ""
@@ -115,8 +73,6 @@ type UsageLedgerSum struct {
 	TotalTokens        int64 `json:"total_tokens"`
 }
 
-// UsageLedger appends hash-chained rows to a single JSONL file. One gateway
-// process owns a ledger file; the mutex serializes head + write.
 type UsageLedger struct {
 	mu       sync.Mutex
 	path     string
@@ -127,8 +83,6 @@ type UsageLedger struct {
 	closed   bool
 }
 
-// ReadUsageLedger parses every row of the ledger file (oldest first). A missing
-// file reads as zero rows, not an error.
 func ReadUsageLedger(path string) ([]UsageLedgerRow, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -160,10 +114,6 @@ func ReadUsageLedger(path string) ([]UsageLedgerRow, error) {
 	return rows, nil
 }
 
-// VerifyUsageLedger recomputes the hash chain over parsed rows: seq must run
-// 1..N, each prev_hash must equal the previous row's hash (genesis zeros for
-// the first), and each hash must equal the recomputed digest. Any violation
-// fails the check — a tamper is detectable, not preventable.
 func VerifyUsageLedger(rows []UsageLedgerRow) error {
 	prev := usageLedgerGenesisHash
 	for i, row := range rows {
@@ -194,11 +144,6 @@ func VerifyUsageLedgerFile(path string) error {
 	return VerifyUsageLedger(rows)
 }
 
-// OpenUsageLedger opens (creating if absent) the ledger at path and recovers
-// the chain head from disk: it re-verifies the existing chain and resumes
-// seq/hash from the last valid row. A corrupt or truncated chain REFUSES to
-// open — extending a broken chain would launder the tamper into the tail, so
-// the file must be repaired or rotated first. The parent directory must exist.
 func OpenUsageLedger(path string) (*UsageLedger, error) {
 	rows, err := ReadUsageLedger(path)
 	if err != nil {
@@ -219,12 +164,6 @@ func OpenUsageLedger(path string) (*UsageLedger, error) {
 	return l, nil
 }
 
-// Append records one served request. It stamps Schema/Seq/UnixMillis/PrevHash/
-// Hash, writes the row as a single O_APPEND line, and fsyncs. Callers populate
-// every other field. A failed write increments Dropped and returns the error;
-// the caller (the observation funnel) treats it as non-fatal to the request.
-// A returned fsync error leaves the row written and chained (durability risk,
-// not loss).
 func (l *UsageLedger) Append(in UsageLedgerRow) error {
 	if l == nil {
 		return errors.New("usage ledger: nil")
@@ -293,10 +232,6 @@ func (l *UsageLedger) Path() string {
 	return l.path
 }
 
-// resolveUsageLedgerPrincipal picks the row's principal: the authenticated
-// keyset principal (stamped by withAuth) is AUTHORITATIVE and never yields to
-// anything client-supplied; the legacy trace-owner binding is consulted only
-// when no authenticated principal is present; neither yields "unauthenticated".
 func resolveUsageLedgerPrincipal(authenticated, traceOwner string) string {
 	if p := strings.TrimSpace(authenticated); p != "" {
 		return p
@@ -307,9 +242,6 @@ func resolveUsageLedgerPrincipal(authenticated, traceOwner string) string {
 	return "unauthenticated"
 }
 
-// usageLedgerStatus maps the terminal finish reason onto the closed ledger
-// status vocabulary. Cancelled/partial streams keep their row with the partial
-// usage observed up to the abort.
 func usageLedgerStatus(finishReason string) string {
 	switch strings.ToLower(strings.TrimSpace(finishReason)) {
 	case "cancelled", "canceled", "abort", "aborted", "client_disconnected":
@@ -321,9 +253,6 @@ func usageLedgerStatus(finishReason string) string {
 	}
 }
 
-// appendUsageLedgerRow lands the billing-grade ledger row for one served turn
-// (#14451). Observational only: a nil/unset ledger or an append failure never
-// affects the request.
 func (s *Server) appendUsageLedgerRow(traceID, wire, model string, usage agent.Usage, unixMillis int64, finishReason, principal string) {
 	if s == nil {
 		return
@@ -350,9 +279,6 @@ func (s *Server) appendUsageLedgerRow(traceID, wire, model string, usage agent.U
 	}
 }
 
-// SetUsageLedger enables (or disables, with nil) the billing-grade usage
-// ledger. Safe for concurrent use; the request path is byte-for-byte unchanged
-// while it is unset.
 func (s *Server) SetUsageLedger(l *UsageLedger) {
 	if s == nil {
 		return
@@ -368,9 +294,6 @@ func (s *Server) UsageLedger() *UsageLedger {
 	return s.usageLedger.Load()
 }
 
-// usageLedgerReport is the GET /v1/fak/usage/ledger response: the last N rows,
-// whole-file per-principal token sums, and the chain verdict. Counts only —
-// never prompts or content.
 type usageLedgerReport struct {
 	Schema          string                    `json:"schema"`
 	Enabled         bool                      `json:"enabled"`
@@ -380,8 +303,6 @@ type usageLedgerReport struct {
 	Dropped         uint64                    `json:"dropped"`
 }
 
-// usageLedgerReport folds the ledger file into the export report. Sums cover
-// the WHOLE file regardless of N; Rows carries the last N.
 func (s *Server) usageLedgerReport(n int) usageLedgerReport {
 	rep := usageLedgerReport{Schema: UsageLedgerSchema, SumsByPrincipal: map[string]UsageLedgerSum{}}
 	if s == nil {
@@ -414,9 +335,6 @@ func (s *Server) usageLedgerReport(n int) usageLedgerReport {
 	return rep
 }
 
-// handleFakUsageLedger serves the billing-grade usage export (#14451): the
-// last N ledger rows (?n=, default 50), whole-file per-principal token sums,
-// and the chain verdict. Read-only GET, counts only.
 func (s *Server) handleFakUsageLedger(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return

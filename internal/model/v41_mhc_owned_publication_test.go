@@ -23,8 +23,6 @@ func TestV41MHCOwnedPublication(t *testing.T) {
 		post: []float32{0.25, 0.5, 0.75, 1},
 		comb: []float32{1, 0.25, 0, 0, 0, 1, 0.5, 0, 0, 0, 1, 0.75, 0.125, 0, 0, 1},
 	}
-	// Deliberately alias a borrowed residual row. Neither rounding nor mixing
-	// may change it, and every published stream must remain independent.
 	x := streams[0]
 	before := make([][]float32, len(streams))
 	for h := range streams {

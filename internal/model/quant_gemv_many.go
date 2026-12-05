@@ -1,15 +1,5 @@
 package model
 
-// quant_gemv_many.go — grouped decode GEMV. The single-session quantized decode does q/k/v as three
-// separate qMatRowsInto calls and gate/up as two; each pays its own parFor dispatch, and the small
-// projections (k/v are only 256 rows) parallelize poorly split 12 ways. qMatRowsIntoMany runs a set
-// of GEMVs that share ONE quantized activation under a SINGLE parFor over the CONCATENATED output-row
-// space, so k/v fold into the q sweep (2048 rows instead of 256) and the dispatch is paid once.
-//
-// Bit-identity: y[o] = qdot8GEMV(weight row o, qv) is independent of every other output row and of
-// the grouping, so this produces byte-for-byte the same outputs as calling qMatRowsInto on each
-// target separately (TestQMatRowsIntoManyMatchesSeparate). Only the dispatch is shared.
-
 type qMatTarget struct {
 	qt  *q8Tensor
 	dst []float32

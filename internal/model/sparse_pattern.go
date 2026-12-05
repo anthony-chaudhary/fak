@@ -1,7 +1,3 @@
-// Adapted from microsoft/MInference
-// (Apache-2.0): per-head sparse-pattern classifier using an offline last-64-q
-// probe scored against stream_llm, vertical_and_slash, and block_sparse
-// candidates, producing a per-layer per-head JSON config applied at model load.
 package model
 
 import (
@@ -19,8 +15,6 @@ const (
 	SparsePatternBlockSparse      SparsePatternKind = "block_sparse"
 )
 
-// SparseHeadProbeScores holds offline last-64-q probe recall/fidelity scores for
-// one (layer, head) pair against each candidate sparse pattern.
 type SparseHeadProbeScores struct {
 	Layer            int     `json:"layer"`
 	Head             int     `json:"head"`
@@ -37,16 +31,12 @@ type SparseHeadPatternConfig struct {
 	Score   float64           `json:"score"`
 }
 
-// SparsePatternModelConfig is the JSON-serializable per-layer per-head pattern
-// map applied at model load.
 type SparsePatternModelConfig struct {
 	Schema    string                    `json:"schema"`
 	ProbeRows int                       `json:"probe_rows"` // e.g. 64 for last-64-q
 	Heads     []SparseHeadPatternConfig `json:"heads"`
 }
 
-// ClassifySparsePatterns selects the highest-scoring candidate pattern per
-// (layer, head) from offline last-64-q probe scores.
 func ClassifySparsePatterns(probeRows int, probes []SparseHeadProbeScores) (SparsePatternModelConfig, error) {
 	if probeRows <= 0 {
 		return SparsePatternModelConfig{}, fmt.Errorf("model: probeRows %d must be > 0", probeRows)

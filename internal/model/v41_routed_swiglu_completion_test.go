@@ -12,8 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// This CPU recorder faults the actual staged gate projection. It preserves the
-// existing fused operation and both fallback seams; it is no hardware witness.
 type v41RoutedCompletionBackend struct {
 	*v41RoutedSwiGLUTestBackend
 	mu                    sync.Mutex
@@ -86,9 +84,6 @@ func (b *v41RoutedCompletionBackend) Free(x compute.Tensor) {
 	}
 }
 
-// The actual incremental consumer must not interpret a selected fused fault as
-// Declined and execute its real gate/up and down callbacks. A separate seams-only
-// oracle establishes output parity without claiming full Session-forward work.
 // fak-test:runtime medium est=15s lane=default
 func TestV41RoutedSwiGLUCompletion(t *testing.T) {
 	v41SelectedRetirementCPU(t)

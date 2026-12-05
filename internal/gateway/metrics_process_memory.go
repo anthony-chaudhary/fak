@@ -8,14 +8,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/runtimeobs"
 )
 
-// goRuntimeMetricsSample is the /metrics runtime sampler; the gateway test
-// binary pins it so byte-determinism tests do not see a live heap.
 var goRuntimeMetricsSample = func() runtimeobs.Receipt { return goRuntimeCollector().Sample() }
 
-// writeGoRuntimeMemoryMetrics renders the same runtimeobs receipt /debug/vars
-// serves as go_runtime, so a Prometheus scraper (and the private perf reader)
-// sees the Go heap / runtime-mapped / process-RSS split without a second JSON
-// endpoint. Unreadable axes are omitted, never rendered as zero.
 func writeGoRuntimeMemoryMetrics(b *strings.Builder, r runtimeobs.Receipt) {
 	mem := []struct {
 		kind string
@@ -68,10 +62,6 @@ func writeGoRuntimeMemoryMetrics(b *strings.Builder, r runtimeobs.Receipt) {
 	}
 }
 
-// writeDeviceTransientPoolMetrics emits the device backend's request-transient
-// buffer pool: bytes retired requests left parked for reuse. The pool holds
-// device memory no live tensor owns, so it is the first thing a UMA host gives
-// back under pressure; a backend that keeps no pool emits nothing.
 func (s *Server) writeDeviceTransientPoolMetrics(b *strings.Builder) {
 	if s == nil || s.planner == nil {
 		return
@@ -92,10 +82,6 @@ func (s *Server) writeDeviceTransientPoolMetrics(b *strings.Builder) {
 	fmt.Fprintf(b, "fak_gateway_device_transient_pool_buffers{backend=\"%s\"} %d\n", backend, st.PooledBuffers)
 }
 
-// writePagedPrefixMetrics emits the device planner's paged prefix page ledger: request
-// leases, pages shared with a cached prefix versus freshly allocated, pool-full skips
-// (a request that ran without a lease), and the private pages leased for generated
-// tokens. A planner with no ledger emits nothing.
 func (s *Server) writePagedPrefixMetrics(b *strings.Builder) {
 	if s == nil || s.planner == nil {
 		return

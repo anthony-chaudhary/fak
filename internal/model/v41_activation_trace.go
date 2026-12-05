@@ -1,37 +1,5 @@
 package model
 
-// v41_activation_trace.go -- the bounded V4.1 activation-checkpoint producer
-// (#13325).
-//
-// The native V4.1 forward exposes named stages and typed layer errors
-// (v41_forward.go), and computetrace already owns an opt-in, bounded global
-// recorder (Enable/Enabled/Record). What was missing was a producer binding the
-// REAL forward to that recorder at a small, fixed set of numerical boundaries, so
-// an integration failure can be localized to its first divergent stage without
-// another full-model hardware run.
-//
-// The producer emits at exactly four existing per-layer boundaries:
-//
-//   - q_latent              qLat after the optional q RMSNorm, before wq_b
-//   - kv_latent             kv after the optional kv RMSNorm, before RoPE
-//   - attention_projected   attnOut[t] after the grouped output projection
-//   - moe_sum               moe after v41SharedExpertAdd, before delta/residual
-//   - residual_streams      the post-FFN hc-stream residual at the end of each
-//                           layer, flattened [hc*H] per token
-//
-// It never changes the forward arithmetic: every emission is a read of an
-// already-computed slice, and while tracing is disabled the tracer is nil and the
-// call sites are skipped entirely (zero added allocations, byte-identical logits).
-// Samples are deterministic logical indices into the stage output, capped at
-// v41ActivationTraceMaxSamples; the recorder's own per-event/total caps remain the
-// hard bound, and a trace that drops samples is reported INCOMPARABLE by
-// CompareActivationTraces rather than as agreement.
-//
-// Provenance: authenticated loads carry the verified whole-shard byte identity.
-// Unauthenticated loads retain a structure-only diagnostic identity, explicitly
-// domain-separated from authenticated evidence; it cannot establish checkpoint
-// membership. Neither path infers a release from the architecture or shape.
-
 import (
 	"fmt"
 	"sort"
@@ -42,14 +10,8 @@ import (
 )
 
 const (
-	// v41ActivationTraceOperation is the Event.Operation for every V4.1 activation
-	// checkpoint.
 	v41ActivationTraceOperation = "v41.activation"
 
-	// v41ActivationTraceMaxSamples bounds the logical sample points per stage
-	// output. It is deliberately small: a checkpoint is a diagnostic sample, never
-	// a tensor dump, and Pairing it with the recorder's own caps keeps a trace
-	// bounded on a memory-constrained host.
 	v41ActivationTraceMaxSamples = 8
 
 	v41TraceStageQLatent     = "q_latent"
@@ -61,9 +23,6 @@ const (
 	v41TraceCaptureDeviceTag = "host"
 )
 
-// v41ActivationTraceState is the forward-scoped producer. A nil *state is the
-// disabled tracer: every emit is skipped, so the forward is byte-for-byte
-// unchanged and adds no allocations.
 type v41ActivationTraceState struct {
 	inputDigest  string
 	weightDigest string
@@ -71,10 +30,6 @@ type v41ActivationTraceState struct {
 	captureID    string
 }
 
-// v41ActivationTracer returns the forward's tracer, or nil when tracing is not
-// enabled. It is resolved ONCE per forward so an enabled forward pays the digest
-// cost once, and a disabled forward pays nothing at all (the digest helpers are
-// not reached).
 func (m *Model) v41ActivationTracer(ids []int) *v41ActivationTraceState {
 	if m == nil || !computetrace.Enabled() {
 		return nil
@@ -85,9 +40,6 @@ func (m *Model) v41ActivationTracer(ids []int) *v41ActivationTraceState {
 	}
 }
 
-// record emits one bounded checkpoint at a stage boundary. It reports false (and
-// records nothing) for a nil tracer or an empty stage output, so an absence is
-// visible to the caller rather than a silent empty event.
 func (s *v41ActivationTraceState) record(layer, token int, stage string, values []float32) bool {
 	if s == nil || len(values) == 0 {
 		return false
@@ -102,9 +54,6 @@ func (s *v41ActivationTraceState) record(layer, token int, stage string, values 
 	return true
 }
 
-// recordStreams emits the residual_streams checkpoint for one token: the hc
-// streams read as one flattened [hc*H] row, sampled by the same index rule
-// without materializing the flattened copy.
 func (s *v41ActivationTraceState) recordStreams(layer, token int, streams [][]float32) bool {
 	if s == nil || len(streams) == 0 {
 		return false
@@ -128,8 +77,6 @@ func (s *v41ActivationTraceState) recordStreams(layer, token int, streams [][]fl
 	return true
 }
 
-// recordLayerStreams emits residual_streams for every token at the end of layer.
-// A device-resident panel is read back for the sample only while tracing.
 func (s *v41ActivationTraceState) recordLayerStreams(layer int, streams [][][]float32, resident *v41MHCResident) error {
 	if s == nil {
 		return nil
@@ -190,9 +137,6 @@ func (s *v41ActivationTraceState) emit(layer, token int, stage string, width int
 	computetrace.Record(event)
 }
 
-// v41ActivationInputIdentity binds the architecture, the flat decoder
-// geometry, and the input token IDs into one digest, so a comparison refuses an
-// apples-to-oranges pair whose input or geometry differs.
 func (m *Model) v41ActivationInputIdentity(ids []int) string {
 	var b strings.Builder
 	b.WriteString("tokens=")
@@ -210,9 +154,6 @@ func (m *Model) v41ActivationInputIdentity(ids []int) string {
 	)
 }
 
-// v41ActivationConfigIdentity is the flat decoder geometry the forward actually
-// reads. It is derived from Config, never from the retained metadata pointer, so a
-// narrowed fixture and a published config hash differently.
 func (m *Model) v41ActivationConfigIdentity() string {
 	c := m.Cfg
 	return strings.Join([]string{
@@ -229,9 +170,6 @@ func (m *Model) v41ActivationConfigIdentity() string {
 	}, ";")
 }
 
-// v41ActivationWeightIdentity consumes the once-per-load authenticated receipt.
-// It never rereads weights. Without that receipt, the legacy structure-only
-// diagnostic digest remains available but cannot authenticate a release.
 func (m *Model) v41ActivationWeightIdentity() string {
 	if id, ok := m.AuthenticatedArtifactIdentity(); ok {
 		return computetrace.Digest("v41-authenticated-weights/v1", id.ShardSetSHA256)

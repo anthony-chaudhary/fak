@@ -10,14 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// messages_tooldefer_test.go is the #3232 witness: the deterministic, cache-safe,
-// fail-safe cold-tool deferral transform. It proves cold defs get defer_loading:true,
-// the hot core stays eager, one tool_search_tool is injected, the non-tools body bytes
-// are byte-identical after the splice AND the body re-decodes, an already-deferred body
-// is a no-op, identity holds on ambiguity, and the transform is deterministic.
-
-// a Claude-Code-shaped body: hot built-ins (Read/Bash) + cold custom tools
-// (mcp__fak__*, mcp__dos__*), the last carrying the cache_control anchor.
 const deferBody = `{"model":"claude-x","system":"SYS-PROMPT","messages":[{"role":"user","content":"hello"}],` +
 	`"tools":[` +
 	`{"name":"Read","description":"read a file","input_schema":{"type":"object"}},` +
@@ -56,9 +48,6 @@ func TestDeferColdToolsMarksColdEagerHotInjectsSearch(t *testing.T) {
 	}
 
 	elems := toolsOf(t, res.Body)
-	// The transform preserves every original tool and injects exactly one
-	// tool_search_tool, so the output carries one more tool than the input —
-	// asserted as that relation, not a frozen total that drifts with deferBody.
 	inputTools := toolsOf(t, []byte(deferBody))
 	if len(elems) != len(inputTools)+1 {
 		t.Fatalf("tools len=%d, want %d (%d original + tool_search_tool)", len(elems), len(inputTools)+1, len(inputTools))
@@ -68,20 +57,16 @@ func TestDeferColdToolsMarksColdEagerHotInjectsSearch(t *testing.T) {
 	for _, m := range elems {
 		byName[rawStringField(m, "name")] = m
 	}
-	// Hot built-ins stay eager (no defer_loading).
 	for _, hot := range []string{"Read", "Bash"} {
 		if hasDeferLoading(byName[hot]) {
 			t.Errorf("hot tool %q was deferred; it must stay eager", hot)
 		}
 	}
-	// Cold custom tools are deferred.
 	for _, cold := range []string{"mcp__fak__fak_syscall", "mcp__dos__dos_verify"} {
 		if !hasDeferLoading(byName[cold]) {
 			t.Errorf("cold tool %q missing defer_loading:true", cold)
 		}
 	}
-	// Exactly one tool_search_tool injected, carrying the cache_control anchor
-	// (the client's last tool was cached).
 	st, ok := byName[toolSearchToolName]
 	if !ok {
 		t.Fatalf("no tool_search_tool injected; got %v", keysOf(byName))
@@ -100,13 +85,11 @@ func TestDeferColdToolsPreservesNonToolsBytesAndDecodes(t *testing.T) {
 	if !res.Changed {
 		t.Fatalf("identity: %q", res.Reason)
 	}
-	// The system + messages bytes are spliced through verbatim.
 	for _, verbatim := range []string{`"system":"SYS-PROMPT"`, `"messages":[{"role":"user","content":"hello"}]`, `"model":"claude-x"`} {
 		if !bytes.Contains(res.Body, []byte(verbatim)) {
 			t.Errorf("non-tools fragment %q not preserved verbatim in output", verbatim)
 		}
 	}
-	// And it re-decodes as a valid Anthropic request with system intact.
 	req, err := agent.DecodeAnthropicMessagesRequest(res.Body)
 	if err != nil {
 		t.Fatalf("deferred body did not re-decode: %v", err)
@@ -129,7 +112,6 @@ func TestDeferColdToolsIsDeterministic(t *testing.T) {
 }
 
 func TestDeferColdToolsIdempotentStandDown(t *testing.T) {
-	// A body already carrying a tool_search_tool (the Claude Code ENABLE_TOOL_SEARCH case).
 	already := `{"model":"claude-x","messages":[{"role":"user","content":"hi"}],"tools":[` +
 		`{"name":"mcp__fak__x","description":"d","input_schema":{"type":"object"}},` +
 		`{"type":"` + toolSearchToolType + `","name":"` + toolSearchToolName + `"}]}`
@@ -141,7 +123,6 @@ func TestDeferColdToolsIdempotentStandDown(t *testing.T) {
 		t.Fatalf("reason=%q, want already_deferred", res.Reason)
 	}
 
-	// A body whose def already has defer_loading is also a stand-down.
 	withDefer := `{"messages":[],"tools":[{"name":"mcp__fak__x","description":"d","input_schema":{"type":"object"},"defer_loading":true}]}`
 	if r := deferColdToolsInBody([]byte(withDefer), defaultHotToolSet, anthropicDecode); r.Changed {
 		t.Fatalf("expected no-op when a def already carries defer_loading")

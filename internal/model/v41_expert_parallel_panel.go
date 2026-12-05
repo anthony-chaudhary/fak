@@ -8,18 +8,6 @@ const (
 	v41EPOwnerPanelMaxBytes = 16 << 20
 )
 
-// v41EPOwnerPanelRows contracts one bounded prefill window, expert-major on
-// this owner. Each returned token contains only this rank's H-wide published
-// contributions, in original slot order, including duplicate expert picks.
-// The rows own their storage; no scratch, backend or cohort lease is borrowed.
-// Empty owners still return one explicit empty row per token.
-//
-// This helper neither sums nor communicates. Its caller must bind each token's
-// original position/identity to its normal exact collective, and abort or send
-// the failure header on error. No partial window is returned. Grouping changes
-// execution order, never a pick's coefficient or BF16 publication placement.
-// The caller supplies this model/rank's already checked EP owner binding and
-// runs under its Session execution ownership; this helper does not admit EP.
 func (m *Model) v41EPOwnerPanelRows(layer int, owners TPPlan, rank int, picks [][]routePick, inputs [][]float32, scratch *v41ProjScratch, st *v41ForwardState) (out [][]float32, err error) {
 	defer func() {
 		if p := recover(); p != nil {
@@ -64,9 +52,6 @@ func (m *Model) v41EPOwnerPanelRows(layer int, owners TPPlan, rank int, picks []
 	if !fits || !sized || bytes > v41EPOwnerPanelMaxBytes {
 		return nil, fmt.Errorf("owner output byte bound exceeded")
 	}
-	// Validate the whole window before the first weight admission or contraction.
-	// Non-BF16 finite inputs are legal: cohort admission declines them and the
-	// unchanged scalar expert publishes its input before doing any arithmetic.
 	for _, input := range inputs {
 		if len(input) != H {
 			return nil, fmt.Errorf("invalid hidden width")
@@ -145,9 +130,6 @@ func (m *Model) v41EPOwnerPanelRows(layer int, owners TPPlan, rank int, picks []
 		if selected {
 			continue
 		}
-		// Only a preselection decline reaches scalar execution. Reuse one lazy
-		// host triple per expert, without growing the layer cache or device ring.
-		// The bound routed callback still forbids host fallback for device owners.
 		var gate, up, down []float32
 		ready := false
 		for _, row := range group.Rows {
@@ -174,10 +156,6 @@ func (m *Model) v41EPOwnerPanelRows(layer int, owners TPPlan, rank int, picks []
 	return out, nil
 }
 
-// The caller has already bounded the panel and checked that total is the sum
-// of its pick counts. Offset rows share one exact slab but cannot append into
-// a neighboring token's slots; the caller still assigns every owned offset and
-// unowned sentinel before the table is read.
 func v41EPOwnerPanelOffsets(picks [][]routePick, total int) [][]int {
 	offsets := make([][]int, len(picks))
 	slots := make([]int, total)

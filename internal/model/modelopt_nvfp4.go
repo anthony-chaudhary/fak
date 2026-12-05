@@ -12,22 +12,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// ErrModelOptNVFP4SourceClosed is returned when Weight is called after the
-// source has been closed.
 var ErrModelOptNVFP4SourceClosed = errors.New("model: ModelOpt NVFP4 source is closed")
 
-// ModelOptNVFP4Source exposes packed NVFP4 weights from one ModelOpt
-// safetensors file through compute.WeightSource. It deliberately does not parse
-// a model config or translate architecture-specific tensor names: callers use
-// the checkpoint's exact base name.
-//
-// The two admitted sibling-name families are pinned to NVIDIA ModelOpt commit
-//
-//   - Hugging Face export: unified_export_hf.py registers weight_scale and
-//     weight_scale_2, and normalizes any TensorRT-produced scale swizzle back to
-//     the linear ModelOpt layout before export.
-//   - TensorRT-LLM export: model_config.py and model_config_utils.py emit
-//     weights_scaling_factor and weights_scaling_factor_2.
 type ModelOptNVFP4Source struct {
 	mu       sync.RWMutex
 	file     *safetensorsFile
@@ -36,9 +22,6 @@ type ModelOptNVFP4Source struct {
 	closeErr error
 }
 
-// OpenModelOptNVFP4Source opens a single ModelOpt safetensors file. Sharded
-// checkpoint indices and full-model config/name wiring are intentionally outside
-// this source primitive.
 func OpenModelOptNVFP4Source(path string, be compute.Backend) (*ModelOptNVFP4Source, error) {
 	if be == nil {
 		return nil, fmt.Errorf("model: nil backend for ModelOpt NVFP4 source")
@@ -50,8 +33,6 @@ func OpenModelOptNVFP4Source(path string, be compute.Backend) (*ModelOptNVFP4Sou
 	return &ModelOptNVFP4Source{file: file, backend: be}, nil
 }
 
-// Close releases the safetensors file or mapping. Tensors returned earlier stay
-// valid because compute.NewNVFP4 copies both packed values and block scales.
 func (s *ModelOptNVFP4Source) Close() error {
 	if s == nil {
 		return nil
@@ -69,8 +50,6 @@ func (s *ModelOptNVFP4Source) Close() error {
 	return s.closeErr
 }
 
-// Weight returns one packed NVFP4 tensor. name may be either the exact base name
-// or that name with the final ".weight" suffix. Only compute.NVFP4 is admitted.
 func (s *ModelOptNVFP4Source) Weight(name string, want compute.Dtype) (compute.Tensor, error) {
 	if s == nil {
 		return compute.Tensor{}, ErrModelOptNVFP4SourceClosed

@@ -10,8 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Forward math is production V4.1 math with CPU-reference tensors/KV. Only
-// submission and one secondary KV cleanup failure are injected.
 type v41EndFaultBackend struct {
 	compute.Backend
 	beginOK bool
@@ -94,8 +92,6 @@ func TestV41PrefillEndFaultRetiresSession(t *testing.T) {
 				f()
 				out.returned = true
 			}()
-			// A panic (including legacy nil) returns through the recovery
-			// boundary. Goexit does not, and must never become a panic/result.
 			out.unwound = true
 		}()
 		<-done

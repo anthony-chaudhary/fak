@@ -9,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The fixture disables YaRN so the oracle needs only the reference's direct
-// complex conjugation. It does not call a production table or rotation helper.
 func v41InverseOutputOracle(input []float32, heads, headDim, rotaryDim, pos int, theta float64) []float32 {
 	out := append([]float32(nil), input...)
 	for h := 0; h < heads; h++ {
@@ -26,10 +24,6 @@ func v41InverseOutputOracle(input []float32, heads, headDim, rotaryDim, pos int,
 	return out
 }
 
-// This is a software wiring witness, not a hardware or full-model parity claim.
-// It exercises all four post-contraction callers, including suffix and restored
-// continuation, and observes the exact operand handed to grouped projection.
-// The runtime estimate is provisional until executable qualification.
 // fak-test:runtime medium est=10s lane=default
 func TestV41InverseAttentionOutput(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {
@@ -71,8 +65,6 @@ func TestV41InverseAttentionOutput(t *testing.T) {
 				}
 				st.setSharedAttention(func(layer int, request v41SharedAttentionRequest) ([]float32, error) {
 					wantLayer, pos := requests/2, requests%2
-					// Cold prefill contracts both rows before projecting that layer;
-					// incremental calls still contract and project one row at a time.
 					wantProjections := wantLayer * 2
 					if requests >= 4 {
 						wantLayer, pos = requests%2, requests/2

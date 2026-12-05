@@ -12,9 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The outer recorder owns ordinary F32 dense/router tensors. Inside the
-// qualified expert scope, the inner recorder retains its packed-weight and
-// cohort ownership topology. All math remains CPU reference math.
 type v41EPNativeRouterBackend struct {
 	*v41EPPrefillTestBackend
 	owner                   sync.Mutex
@@ -126,7 +123,6 @@ func (b *v41EPNativeRouterBackend) Free(x compute.Tensor) {
 	} else if x.Backend() != b.v41EPPrefillTestBackend.Backend {
 		panic("native recorder rejected an unknown Free owner")
 	}
-	// Preserve inner pending/tile bookkeeping even for permitted CPU outputs.
 	b.v41EPPrefillTestBackend.Free(x)
 }
 
@@ -152,7 +148,6 @@ func (b *v41EPNativeRouterBackend) V41RouterTopK(logits, bias compute.Tensor, ro
 		b.requireOuter(bias)
 		correction = b.Backend.Read(bias)
 	}
-	// Internal CPU reads implement the recorder's math, not outer seam traffic.
 	values := b.Backend.Read(logits)
 	cfg := v41RouterConfig{Experts: experts, TopK: topK, SharedCount: 1, RouteScale: scale}
 	out := compute.V41RouterPicks{}
@@ -181,8 +176,6 @@ func (b *v41EPNativeRouterBackend) retired() error {
 	return nil
 }
 
-// The native recorder must accept ordinary uploaded cold-prefill panels while
-// keeping resident decode inputs single-row and retaining exact ownership.
 // fak-test:runtime fast est=20ms lane=default
 func TestV41EPNativeRouterRecorderPanel(t *testing.T) {
 	cfg := v41DefaultRouterConfig()
@@ -242,9 +235,6 @@ type v41EPNativeRouterResult struct {
 	failure error
 }
 
-// Actual canonical native-router selection inside distributed EP Step. These
-// are outer API boundary counts; the recorder still copies/reads CPU storage.
-// Existing 35-token controls cover panel boundaries separately.
 // fak-test:runtime medium est=10s lane=default
 func TestV41ExpertParallelNativeRouterTCP(t *testing.T) {
 	t.Setenv(v41DeferredBF16PublishEnv, "1")

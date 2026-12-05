@@ -25,8 +25,6 @@ type v41StepCohortResult struct {
 	err    error
 }
 
-// This operation-local receipt survives an unwind independently of return-value
-// assignment. A negative faultLane identifies a shared operation, not a lane.
 type v41StepCohortReceipt struct {
 	faultLane                int
 	sharedPanels, sharedRows int
@@ -39,32 +37,10 @@ func (r *v41StepCohortReceipt) atLane(lane int) {
 	}
 }
 
-// forwardV41StepCohort is an internal continuation driver, not a serving
-// admission capability or a shared-weight projection path. Each lane keeps its
-// own history, retained KV, source/index registry, Engram and mHC scratch.
-//
-// The caller supplies the SAME device-owner mutex used by its serial forwards,
-// prefill and other cohorts, and grants exclusive ownership of every Session
-// for the call. The owner must be unlocked on entry: TryLock declines a busy or
-// already-held owner rather than deadlocking a caller that still holds its
-// serial gate. One goroutine advances all lanes in layer-major order. This does
-// not make concurrent Session.Step calls safe unless those calls already use
-// that owner. No package-global or model-global lock is added.
-//
-// Admission examines the whole cohort before binding callbacks or beginning a
-// transaction. A declined backend recording window is a refusal, never consent
-// to enter somebody else's window. The layer window is flushed before ANY
-// head can commit; heads then run synchronously under the same device owner.
-// Cancellation aborts only its lane. An execution error aborts all remaining
-// uncommitted lanes, and a panic retains its original type. Neither is replayed.
 func (m *Model) forwardV41StepCohort(owner *sync.Mutex, lanes []v41StepCohortLane) (results []v41StepCohortResult, err error) {
 	return m.forwardV41StepCohortWithHead(owner, lanes, false)
 }
 
-// forwardV41StepCohortSharedHead uses one actual backend projection over the
-// prepared surviving rows. Unsupported head dtype/layout declines before Begin.
-// The caller has the same exclusive-session and shared-device-owner obligations
-// as forwardV41StepCohort; this is not yet a serving admission entrypoint.
 func (m *Model) forwardV41StepCohortSharedHead(owner *sync.Mutex, lanes []v41StepCohortLane) ([]v41StepCohortResult, error) {
 	return m.forwardV41StepCohortWithHead(owner, lanes, true)
 }
@@ -103,9 +79,6 @@ func (m *Model) forwardV41StepCohortWithHead(owner *sync.Mutex, lanes []v41StepC
 	return results, err
 }
 
-// forwardV41StepCohortOwned does not acquire, bind, or release a domain. Both
-// callers retain that responsibility, including boundary guards and teardown.
-// Results belong to the caller so a later panic cannot hide an earlier commit.
 func (m *Model) forwardV41StepCohortOwned(scope *backendExecutionScope, lanes []v41StepCohortLane, sharedHead bool, results []v41StepCohortResult, receipt *v41StepCohortReceipt) (err error) {
 	if scope == nil || !scope.live || len(results) != len(lanes) {
 		panic("model: invalid owned V4.1 cohort scope")
@@ -142,8 +115,6 @@ func (m *Model) forwardV41StepCohortOwned(scope *backendExecutionScope, lanes []
 			return nil
 		}
 
-		// Close the recording window once on success, error or panic. Mark it
-		// closed BEFORE End so even a panicking End cannot cause a duplicate End.
 		var end func() error
 		receipt.atLane(-1)
 		if backend, ok := lanes[0].session.Backend.(compute.V41StepBatchBackend); ok && os.Getenv(v41StepBatchEnv) != "0" {
@@ -223,10 +194,6 @@ func (m *Model) forwardV41StepCohortOwned(scope *backendExecutionScope, lanes []
 	return err
 }
 
-// Exact Model and pointer Backend identities bind configuration and immutable
-// weights, rather than trusting equal names. Only session-created/restored
-// states are supported; rejecting shared state objects catches an accidental
-// shallow lane clone before any ring or source publication is touched.
 func (m *Model) v41StepCohortAdmit(lanes []v41StepCohortLane) error {
 	decline := func(reason string) error { return fmt.Errorf("%w: %s", errV41StepCohortDeclined, reason) }
 	if m == nil || len(lanes) < 2 || !m.Cfg.IsDeepSeekV41() {
@@ -287,9 +254,6 @@ func (m *Model) v41StepCohortAdmit(lanes []v41StepCohortLane) error {
 	return nil
 }
 
-// v41AbortStepCohort drains every lane even when releasing one lane's resources
-// panics. It preserves an existing panic or returned error; absent either, the
-// first cleanup panic escapes after all journals and stats have been processed.
 func v41AbortStepCohort(txs []*v41StepTransaction, results []v41StepCohortResult, err *error, complete bool) {
 	failed := !complete || *err != nil
 	var cleanupPanic any
@@ -312,9 +276,6 @@ func v41AbortStepCohort(txs []*v41StepTransaction, results []v41StepCohortResult
 	}
 }
 
-// v41FinishStepCohort closes the recording window once while preserving an
-// earlier returned error as well as an earlier panic. A standalone End panic
-// still escapes and is handled by the outer all-lane abort and owner release.
 func v41FinishStepCohort(finish func() error, err *error, complete bool) {
 	if !complete {
 		defer func() { _ = recover() }()

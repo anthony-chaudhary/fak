@@ -11,39 +11,10 @@ import (
 	"unsafe"
 )
 
-// expert_fill_microbench_test.go — the page-in GB/s instrument for the P2 one-copy ring fill
-// (docs/benchmarks/receipts/halo-v41-100-30/, DS4.1 Q1). It is a MEASUREMENT harness, not a
-// correctness witness: the correctness witnesses are the expert checkpoint tier tests, and this
-// exists so the read path's throughput claim is reproducible on any host with a disk rather than
-// asserted from a single strix3 run.
-//
-// Why it is a Go benchmark and not a shell probe. The ticket's witness is "page-in GB/s
-// microbench". A throughput number is only comparable when the unit of work and the shape of the
-// reads are fixed, so this file pins both: the unit is one ~4.27 MB expert stride (the size the
-// strix3 slice-1 receipt measured at 1.19 ms), and the destination is a genuinely 2 MiB-aligned
-// buffer — the alignment the P2 port targets, because an unaligned destination can split a request
-// across pages the kernel must then stitch.
-//
-// It compares the two shapes the port sits between, on the SAME bytes and the SAME traversal
-// order, so the only variable is concurrency:
-//
-//   - serial: one stride at a time (the queue-depth-one baseline P2 step 1 replaced).
-//   - pool:   the layer's misses dispatched in ascending file-offset order through a bounded
-//     worker pool, which is what ExpertCheckpointTier.Prefetch does for a real tier.
-//
-// Run with:
-//
-//	go test ./internal/model -run XXX -bench ExpertFillPageIn -benchtime 3x -count=1
-//
 // fak-test:runtime slow est=8s lane=default
 
-// expertFillStrideBytes is one checkpoint expert projection's stride on the V4.1 Flash Q2_K
-// artifact, the 4.27 MB unit both the slice-1 receipt and this microbench are stated in.
 const expertFillStrideBytes = 4_269_056
 
-// expertFillAligned returns a stride-length slice whose base address is 2 MiB-aligned, by
-// over-allocating and rounding the pointer up. This is the destination shape the P2 port targets;
-// a plain make() is only 8- or 16-byte aligned on most allocators.
 func expertFillAligned(stride int) []byte {
 	const align = 1 << 21
 	backing := make([]byte, stride+align)
@@ -52,17 +23,11 @@ func expertFillAligned(stride int) []byte {
 	return backing[off : off+stride]
 }
 
-// expertFillPageInStride reads stride bytes at off into a caller-owned, 2 MiB-aligned destination.
-// Buffered (no O_DIRECT): the warm path the slice-1 receipt measured is page-cache served, and
-// O_DIRECT would measure the device under a different contract.
 func expertFillPageInStride(f *os.File, off int64, dst []byte) error {
 	_, err := f.ReadAt(dst, off)
 	return err
 }
 
-// expertFillTempSlab writes nStrides synthetic expert strides to a temp file and returns it open
-// for reading. The bytes are deterministic and irrelevant — this measures the read path, not the
-// model — but they are written so the read is a genuine disk read rather than a sparse hole.
 func expertFillTempSlab(tb testing.TB, nStrides int) (*os.File, int64) {
 	tb.Helper()
 	f, err := os.CreateTemp(tb.TempDir(), "expert-fill-*.slab")
@@ -99,9 +64,6 @@ func expertFillTempSlab(tb testing.TB, nStrides int) (*os.File, int64) {
 	return f, info.Size()
 }
 
-// expertFillAscendingOffsets returns the ascending absolute offsets of nStrides strides. Both
-// benchmark arms consume THIS slice in the same order, so the only difference between arms is
-// concurrency, never traversal direction.
 func expertFillAscendingOffsets(nStrides int) []int64 {
 	offs := make([]int64, nStrides)
 	for i := range offs {
@@ -114,7 +76,6 @@ func expertFillGBps(bytes int64, d time.Duration) float64 {
 	return float64(bytes) / d.Seconds() / 1e9
 }
 
-// BenchmarkExpertFillPageInSerial is the queue-depth-one baseline: one stride at a time.
 func BenchmarkExpertFillPageInSerial(b *testing.B) {
 	const strides = 24
 	f, _ := expertFillTempSlab(b, strides)
@@ -132,8 +93,6 @@ func BenchmarkExpertFillPageInSerial(b *testing.B) {
 	}
 }
 
-// BenchmarkExpertFillPageInSortedPool is the port's shape: ascending offsets through a bounded
-// pool, one aligned destination per in-flight read.
 func BenchmarkExpertFillPageInSortedPool(b *testing.B) {
 	const strides = 24
 	f, _ := expertFillTempSlab(b, strides)
@@ -148,10 +107,6 @@ func BenchmarkExpertFillPageInSortedPool(b *testing.B) {
 	}
 }
 
-// expertFillSortedPool reads every offset in ascending order, at most workers at a time, each
-// into its own 2 MiB-aligned destination. This is the read shape ExpertCheckpointTier.Prefetch
-// drives; the tier's own version wraps it in the load/publication handoff this microbench omits
-// because it measures IO, not publication.
 func expertFillSortedPool(f *os.File, offs []int64, workers int) error {
 	if workers < 1 {
 		workers = 1
@@ -186,10 +141,6 @@ func expertFillSortedPool(f *os.File, offs []int64, workers int) error {
 	return werr
 }
 
-// TestExpertFillMicrobenchReceiptLine prints a machine-readable line the receipt writer can paste
-// verbatim, so the committed witness and the hardware receipt share one format. It is a
-// MEASUREMENT, not a pass/fail gate: a throughput floor asserted against a warm page cache on a
-// shared host is a flake, so this test only proves the harness runs and reports.
 // fak-test:runtime medium est=2s lane=default
 func TestExpertFillMicrobenchReceiptLine(t *testing.T) {
 	const strides = 16
@@ -221,11 +172,6 @@ func TestExpertFillMicrobenchReceiptLine(t *testing.T) {
 		pool.Seconds()*1000/float64(strides), expertFillGBps(total, serial))
 }
 
-// TestExpertFillOrderingIsDeterministic proves the ordering half of the port has a deterministic
-// unit witness independent of timing: the offsets a fill consumes are ascending, so a fill that
-// trusted arrival order would fail this. (The concurrency half is witnessed by the tier test
-// TestExpertCheckpointPrefetchBoundsConcurrency, and the ascending dispatch order by
-// TestExpertCheckpointPrefetchDispatchesAscendingOffsets.)
 // fak-test:runtime fast est=100ms lane=default
 func TestExpertFillOrderingIsDeterministic(t *testing.T) {
 	offs := expertFillAscendingOffsets(24)

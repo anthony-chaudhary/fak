@@ -29,7 +29,6 @@ func TestModelMaxLoopsReadsCapabilityMatrix(t *testing.T) {
 // fak-test:runtime fast est=5ms lane=default
 func TestResolveLoopDepthEffortAndPolicyClamp(t *testing.T) {
 	stubModelMaxLoops(t, map[string]int{"looped-stub": 8})
-	// A varloop checkpoint (trained 1 of max 8) keeps the effort tier table.
 	stubModelTrainedLoops(t, map[string]int{"looped-stub": 1})
 	capAt := func(n int) *policy.LoopDepthRule { return &policy.LoopDepthRule{MaxLoopDepth: n} }
 	cases := []struct {

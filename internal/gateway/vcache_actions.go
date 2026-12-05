@@ -7,10 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/vcacheobserve"
 )
 
-// handleFakVCacheActions serves the live provider-cache action planner over the
-// same rolling turn window that backs /v1/fak/vcache/score. It is read-only:
-// heartbeat/explicit-cache rows remain gated until a caller has provider
-// capability and byte-identical prefix evidence.
 func (s *Server) handleFakVCacheActions(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return

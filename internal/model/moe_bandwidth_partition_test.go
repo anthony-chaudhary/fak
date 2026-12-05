@@ -31,12 +31,6 @@ func TestOptimalMissPartitionRatio(t *testing.T) {
 }
 
 func TestSolveBandwidthPartition_BalancedSplit(t *testing.T) {
-	// 25 GB/s PCIe vs 50 GB/s CPU -> 1/3 PCIe, 2/3 CPU.
-	// 6 misses of 100 MB each.
-	// Expected optimal split: 2 experts to PCIe, 4 experts to CPU.
-	// PCIe time: 2 * 0.1 GB / 25 GB/s = 0.008s.
-	// CPU time: 4 * 0.1 GB / 50 GB/s = 0.008s.
-	// Skew: 0.0s.
 	profile := MoEBandwidthProfile{
 		PCIeBandwidthBytesPerSec: 25e9,
 		CPUBandwidthBytesPerSec:  50e9,
@@ -65,7 +59,6 @@ func TestSolveBandwidthPartition_BalancedSplit(t *testing.T) {
 		t.Errorf("got %d CPU experts, want 4", len(split.CPUExperts))
 	}
 
-	// Verify the top recencies (600, 500) went to PCIe
 	if split.PCIeExperts[0].ExpertID != 15 || split.PCIeExperts[1].ExpertID != 14 {
 		t.Errorf("PCIe experts = %v, want experts 15 and 14", split.PCIeExperts)
 	}
@@ -84,7 +77,6 @@ func TestSolveBandwidthPartition_RecencyOrderingAndTieBreak(t *testing.T) {
 		HostCPUEnabled:           true,
 	}
 
-	// 4 misses: two with Recency=500 (Expert 3 and Expert 1), two with Recency=100.
 	misses := []MoEMissCandidate{
 		{ExpertID: 3, Recency: 500},
 		{ExpertID: 4, Recency: 100},
@@ -101,11 +93,9 @@ func TestSolveBandwidthPartition_RecencyOrderingAndTieBreak(t *testing.T) {
 		t.Fatalf("expected 2 PCIe and 2 CPU, got %d and %d", len(split.PCIeExperts), len(split.CPUExperts))
 	}
 
-	// Tie-break between ID 1 and ID 3 (both Recency 500) should order ID 1 before ID 3
 	if split.PCIeExperts[0].ExpertID != 1 || split.PCIeExperts[1].ExpertID != 3 {
 		t.Errorf("expected PCIe experts [1, 3], got %v", split.PCIeExperts)
 	}
-	// Tie-break between ID 2 and ID 4 (both Recency 100) should order ID 2 before ID 4
 	if split.CPUExperts[0].ExpertID != 2 || split.CPUExperts[1].ExpertID != 4 {
 		t.Errorf("expected CPU experts [2, 4], got %v", split.CPUExperts)
 	}
@@ -194,8 +184,6 @@ func TestSolveBandwidthPartition_Validation(t *testing.T) {
 }
 
 func TestSolveBandwidthPartition_OptimalityCheck(t *testing.T) {
-	// For asymmetric bandwidths (e.g. 18 GB/s PCIe vs 65 GB/s CPU, 8 misses),
-	// verify that the returned m* has max(T_pcie, T_cpu) <= any other choice of m in [0, 8].
 	profile := MoEBandwidthProfile{
 		PCIeBandwidthBytesPerSec:      18e9,
 		CPUBandwidthBytesPerSec:       65e9,

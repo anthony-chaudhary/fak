@@ -39,7 +39,6 @@ func TestStreamUpstreamFailurePostCommitTypedEvent(t *testing.T) {
 	t.Setenv("FAK_PLANNER_MAX_ATTEMPTS", "2")
 	gw := httptest.NewServer(srv.Handler())
 	t.Cleanup(gw.Close)
-	// Unblock the upstream before Close waits for a request on an assertion failure.
 	t.Cleanup(unblock)
 	client := &http.Client{Timeout: 15 * time.Second}
 	started := time.Now()
@@ -69,8 +68,6 @@ func TestStreamUpstreamFailurePostCommitTypedEvent(t *testing.T) {
 	if elapsed := time.Since(started); elapsed < 250*time.Millisecond {
 		t.Fatalf("upstream released after %s, want at least the 250ms commit grace", elapsed)
 	}
-	// The first request loses its connection; a transport retry must then dial
-	// a closed listener and produce the stable unreachable classification.
 	if err := up.Listener.Close(); err != nil {
 		t.Fatal(err)
 	}

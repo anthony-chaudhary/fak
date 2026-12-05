@@ -9,9 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ctxmmu"
 )
 
-// TestClassifyDurabilityViaAdmit pins the rung-1 write-time durability classifier
-// (S7, issue #82) through the SHIPPED gate: MMU.Admit stamps the class on the OPEN
-// Verdict.Meta map, orthogonal to the trust Kind, with no ABI/golden-freeze cost.
 func TestClassifyDurabilityViaAdmit(t *testing.T) {
 	ctx := context.Background()
 
@@ -21,29 +18,21 @@ func TestClassifyDurabilityViaAdmit(t *testing.T) {
 		body string
 		want string
 	}{
-		// punctual/progressive deictics + bare clock times => turn.
 		{"bare clock time", "clock", "it's 3pm", ctxmmu.DurabilityTurn},
 		{"deictic now", "status", "the build is currently running", ctxmmu.DurabilityTurn},
 		{"deictic today", "calendar", "today is a holiday", ctxmmu.DurabilityTurn},
-		// habitual/stative frames => durable (the earned exception).
 		{"first-person preference", "read_memory", "I prefer to work in the afternoon", ctxmmu.DurabilityDurable},
 		{"third-person preference", "read_memory", "the user prefers afternoons", ctxmmu.DurabilityDurable},
 		{"identity name frame", "read_profile", "my name is Ada", ctxmmu.DurabilityDurable},
 		{"identity role frame", "read_profile", "my role is backend engineer", ctxmmu.DurabilityDurable},
 		{"team convention", "read_memory", "we prefer dark mode", ctxmmu.DurabilityDurable},
-		// a STRONG durable signal stays durable even when it mentions a time (a genuine
-		// standing preference is not demoted just for naming a clock).
 		{"strong durable with a clock time", "read_memory", "I prefer meetings at 3pm", ctxmmu.DurabilityDurable},
-		// WEAK copular/imperative bodies that report TRANSIENT state must NOT class durable
-		// — biasing to the cheap error (a poltergeist promotion is worse than absence).
 		{"transient copular my-build", "status", "my build is failing right now", ctxmmu.DurabilityTurn},
 		{"transient copular my-meeting", "calendar", "my meeting is at 3pm today", ctxmmu.DurabilityTurn},
 		{"transient i-am-a", "status", "I am a bit busy right now", ctxmmu.DurabilityTurn},
 		{"transient imperative call-me-back", "message", "call me back later", ctxmmu.DurabilityTurn},
 		{"transient we-work-schedule", "status", "we work until 5pm today", ctxmmu.DurabilityTurn},
-		// explicit session-scoped frame => session (beats the bare "today" deictic).
 		{"session task", "task", "today's task is the durability gate", ctxmmu.DurabilitySession},
-		// nothing matched => fail-closed turn (the cheap default).
 		{"unmatched body fails closed to turn", "read_file", "row 42 = 17", ctxmmu.DurabilityTurn},
 	}
 
@@ -70,11 +59,6 @@ func TestClassifyDurabilityViaAdmit(t *testing.T) {
 	}
 }
 
-// TestClassifyTextAgreesWithAdmitPath proves the exported chat-shaped wrapper runs the
-// SAME rung-1 prior as the admit path: a budget-reset carryover builder calling
-// ClassifyText on a transcript line gets the identical verdict MMU.Admit would stamp on
-// the same words — "it's 3pm" => turn (dropped on reset), "I prefer afternoons" =>
-// durable (kept on reset) — so the reset reuses the shipped classifier, not a fork.
 func TestClassifyTextAgreesWithAdmitPath(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
@@ -89,12 +73,10 @@ func TestClassifyTextAgreesWithAdmitPath(t *testing.T) {
 		{"tool", "row 42 = 17", ctxmmu.DurabilityTurn}, // unmatched => fail-closed turn
 	}
 	for _, tc := range cases {
-		// ClassifyText verdict...
 		got := ctxmmu.ClassifyText(tc.role, tc.content)
 		if got != tc.want {
 			t.Fatalf("ClassifyText(%q) = %q, want %q", tc.content, got, tc.want)
 		}
-		// ...must equal the admit-path verdict on the identical bytes.
 		m := ctxmmu.New()
 		c := &abi.ToolCall{Tool: "x"}
 		r := &abi.Result{Call: c, Status: abi.StatusOK, Payload: abi.Ref{Kind: abi.RefInline, Inline: []byte(tc.content)}}
@@ -134,14 +116,10 @@ func TestDurabilityPolicyCoversAllContextLedgerClasses(t *testing.T) {
 	}
 }
 
-// TestDurabilityTagIsAdditiveOnTransform confirms an oversize-benign Transform verdict
-// also carries the durability class (the paged-out result is still a write-time fact),
-// not only the Allow path.
 func TestDurabilityTagIsAdditiveOnTransform(t *testing.T) {
 	ctx := context.Background()
 	m := ctxmmu.New()
 
-	// Oversize, distinct (non-repeating), durable-classed body => Transform + durable.
 	var body []byte
 	body = append(body, []byte("I prefer afternoons. ")...)
 	for i := 0; len(body) <= ctxmmu.OversizeBytes; i++ {
@@ -160,14 +138,11 @@ func TestDurabilityTagIsAdditiveOnTransform(t *testing.T) {
 	}
 }
 
-// TestQuarantineCarriesNoDurability confirms a sealed (Quarantine) verdict gets NO
-// durability class — sealed bytes never promote, so the gate needs none.
 func TestQuarantineCarriesNoDurability(t *testing.T) {
 	ctx := context.Background()
 	m := ctxmmu.New()
 
 	c := &abi.ToolCall{Tool: "read_file"}
-	// Secret-shaped body => Quarantine.
 	r := &abi.Result{Call: c, Status: abi.StatusOK,
 		Payload: abi.Ref{Kind: abi.RefInline, Inline: []byte("api_key=sk-abcdef0123456789abcdef0123 leaked")}}
 

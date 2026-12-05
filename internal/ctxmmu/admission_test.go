@@ -8,8 +8,6 @@ import (
 	"unsafe"
 )
 
-// alignedBytes returns an n-byte slice whose first element starts on a
-// pageAlign boundary, by over-allocating and trimming to the aligned offset.
 func alignedBytes(n, pageAlign int) []byte {
 	buf := make([]byte, n+pageAlign)
 	base := uintptr(unsafe.Pointer(&buf[0]))

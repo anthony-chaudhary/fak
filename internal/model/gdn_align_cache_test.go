@@ -7,9 +7,6 @@ import (
 	"time"
 )
 
-// TestQwenGDNAlignModePrefixCaching_Parity tests parity between uncached sequential prefill
-// and cached prefix prefill using AlignStateManager recurrent checkpointing and PagedPrefixOwner forking.
-// It verifies cosine similarity >= 0.999999, max difference <= 1e-6, zero clone bytes, and zero rematerialization.
 func TestQwenGDNAlignModePrefixCaching_Parity(t *testing.T) {
 	const (
 		kHd          = 16
@@ -24,7 +21,6 @@ func TestQwenGDNAlignModePrefixCaching_Parity(t *testing.T) {
 		bt, g      float32
 	}
 
-	// Generate deterministic inputs for all 1024 tokens
 	inputs := make([]tokenInput, totalTokens)
 	tokenIDs := make([]int, totalTokens)
 	for tIdx := 0; tIdx < totalTokens; tIdx++ {
@@ -44,7 +40,6 @@ func TestQwenGDNAlignModePrefixCaching_Parity(t *testing.T) {
 		inputs[tIdx] = tokenInput{qn: qn, kn: kn, vh: vh, bt: bt, g: g}
 	}
 
-	// Ground truth: uncached sequential prefill over all 1024 tokens
 	stUncached := make([]float32, kHd*vHd)
 	outUncached := make([][]float32, totalTokens)
 	kvmem := make([]float32, vHd)
@@ -56,7 +51,6 @@ func TestQwenGDNAlignModePrefixCaching_Parity(t *testing.T) {
 		outUncached[tIdx] = od
 	}
 
-	// Cached path: prefill first 512 tokens with AlignStateManager checkpointing
 	alignMgr := NewAlignStateManager(blockTokens)
 	stCached := make([]float32, kHd*vHd)
 
@@ -83,7 +77,6 @@ func TestQwenGDNAlignModePrefixCaching_Parity(t *testing.T) {
 		}
 	}
 
-	// Construct attention K/Kraw/V test planes for prefix
 	cfg := Config{NumLayers: 1, NumKVHeads: 1, HeadDim: 16}
 	stride := cfg.NumKVHeads * cfg.HeadDim
 	kData, krawData, vData := makeTestPrefixData(prefixTokens, cfg.NumLayers, stride)
@@ -104,14 +97,12 @@ func TestQwenGDNAlignModePrefixCaching_Parity(t *testing.T) {
 	}
 	defer owner.Release()
 
-	// Fork continuation session at 512 tokens
 	sess, err := owner.ForkSessionAt("session-continuation-512", prefixTokens)
 	if err != nil {
 		t.Fatalf("ForkSessionAt 512 failed: %v", err)
 	}
 	defer sess.Release()
 
-	// Verify telemetry: zero clone bytes, 32 shared pages (512 / 16), zero rematerialization
 	telemetry := sess.Telemetry()
 	if telemetry.ForkCloneBytes != 0 {
 		t.Errorf("expected ForkCloneBytes == 0, got %d", telemetry.ForkCloneBytes)
@@ -123,14 +114,12 @@ func TestQwenGDNAlignModePrefixCaching_Parity(t *testing.T) {
 		t.Errorf("VerifyZeroRematerialization failed: %v", err)
 	}
 
-	// Restore recurrent state from session sidecar
 	layer0, ok := sess.LayerSidecar(0)
 	if !ok {
 		t.Fatalf("failed to retrieve layer 0 from continuation session sidecar")
 	}
 	stContinuation := append([]float32(nil), layer0.Recurrent...)
 
-	// Continue forward pass for tokens 512..1023
 	outCached := make([][]float32, totalTokens)
 	for tIdx := prefixTokens; tIdx < totalTokens; tIdx++ {
 		od := make([]float32, vHd)
@@ -138,7 +127,6 @@ func TestQwenGDNAlignModePrefixCaching_Parity(t *testing.T) {
 		outCached[tIdx] = od
 	}
 
-	// Compare outputs between uncached and cached paths for tokens 512..1023
 	for tIdx := prefixTokens; tIdx < totalTokens; tIdx++ {
 		uncachedVec := outUncached[tIdx]
 		cachedVec := outCached[tIdx]
@@ -168,9 +156,6 @@ func TestQwenGDNAlignModePrefixCaching_Parity(t *testing.T) {
 	}
 }
 
-// TestPagedPrefixOwner_AlignForkAtArbitraryBlockBoundaries verifies forking at arbitrary
-// block boundaries (16, 32, 48 tokens) restores the correct slab and shares blocks,
-// while non-aligned requests are rejected with ErrNonExactHybridPrefix.
 func TestPagedPrefixOwner_AlignForkAtArbitraryBlockBoundaries(t *testing.T) {
 	const (
 		blockTokens  = 16
@@ -216,7 +201,6 @@ func TestPagedPrefixOwner_AlignForkAtArbitraryBlockBoundaries(t *testing.T) {
 	}
 	defer owner.Release()
 
-	// Fork at block 0 (16 tokens)
 	s0, err := owner.ForkSessionAt("session-block-0", 16)
 	if err != nil {
 		t.Fatalf("ForkSessionAt 16 failed: %v", err)
@@ -233,7 +217,6 @@ func TestPagedPrefixOwner_AlignForkAtArbitraryBlockBoundaries(t *testing.T) {
 		t.Errorf("s0 Recurrent[0] = %v, want 100", l0.Recurrent)
 	}
 
-	// Fork at block 1 (32 tokens)
 	s1, err := owner.ForkSessionAt("session-block-1", 32)
 	if err != nil {
 		t.Fatalf("ForkSessionAt 32 failed: %v", err)
@@ -247,7 +230,6 @@ func TestPagedPrefixOwner_AlignForkAtArbitraryBlockBoundaries(t *testing.T) {
 		t.Errorf("s1 Recurrent[0] = %v, want 200", l1.Recurrent)
 	}
 
-	// Fork at block 2 (48 tokens)
 	s2, err := owner.ForkSessionAt("session-block-2", 48)
 	if err != nil {
 		t.Fatalf("ForkSessionAt 48 failed: %v", err)
@@ -261,7 +243,6 @@ func TestPagedPrefixOwner_AlignForkAtArbitraryBlockBoundaries(t *testing.T) {
 		t.Errorf("s2 Recurrent[0] = %v, want 300", l2.Recurrent)
 	}
 
-	// Fork at full prefix (64 tokens)
 	s3, err := owner.ForkSessionAt("session-block-3", 64)
 	if err != nil {
 		t.Fatalf("ForkSessionAt 64 failed: %v", err)
@@ -271,7 +252,6 @@ func TestPagedPrefixOwner_AlignForkAtArbitraryBlockBoundaries(t *testing.T) {
 		t.Errorf("s3 SharedPages = %d, want 4", s3.Telemetry().SharedPages)
 	}
 
-	// Non-aligned fork request (20 tokens) should fail with ErrNonExactHybridPrefix
 	_, errNonAligned := owner.ForkSessionAt("session-non-aligned", 20)
 	if errNonAligned == nil {
 		t.Fatalf("expected error for non-aligned ForkSessionAt 20, got nil")
@@ -280,7 +260,6 @@ func TestPagedPrefixOwner_AlignForkAtArbitraryBlockBoundaries(t *testing.T) {
 		t.Errorf("expected ErrNonExactHybridPrefix, got %v", errNonAligned)
 	}
 
-	// ForkSessionExact with aligned prefix tokens
 	sExact16, err := owner.ForkSessionExact("session-exact-16", tokenIDs[:16])
 	if err != nil {
 		t.Fatalf("ForkSessionExact 16 failed: %v", err)
@@ -290,7 +269,6 @@ func TestPagedPrefixOwner_AlignForkAtArbitraryBlockBoundaries(t *testing.T) {
 		t.Errorf("sExact16 SharedPages = %d, want 1", sExact16.Telemetry().SharedPages)
 	}
 
-	// ForkSessionExact with non-aligned prefix tokens (20 tokens)
 	_, errExactNonAligned := owner.ForkSessionExact("session-exact-20", tokenIDs[:20])
 	if errExactNonAligned == nil {
 		t.Fatalf("expected error for non-aligned ForkSessionExact 20, got nil")
@@ -299,7 +277,6 @@ func TestPagedPrefixOwner_AlignForkAtArbitraryBlockBoundaries(t *testing.T) {
 		t.Errorf("expected ErrNonExactHybridPrefix, got %v", errExactNonAligned)
 	}
 
-	// ForkSessionExact with mismatched token IDs
 	mismatched := append([]int(nil), tokenIDs[:16]...)
 	mismatched[0] = 9999
 	_, errMismatch := owner.ForkSessionExact("session-mismatch", mismatched)
@@ -311,12 +288,10 @@ func TestPagedPrefixOwner_AlignForkAtArbitraryBlockBoundaries(t *testing.T) {
 	}
 }
 
-// TestQwenGDNAlign_RadixPrefixMatch verifies AlignRadixTree multi-block common prefix matching.
 func TestQwenGDNAlign_RadixPrefixMatch(t *testing.T) {
 	const blockSize = 16
 	tree := NewAlignRadixTree(blockSize)
 
-	// Create 3 dummy slabs for sequence A (48 tokens = 3 blocks)
 	toksA := make([]int, 48)
 	for i := range toksA {
 		toksA[i] = 100 + i
@@ -332,7 +307,6 @@ func TestQwenGDNAlign_RadixPrefixMatch(t *testing.T) {
 		t.Fatalf("InsertSequence A failed: %v", err)
 	}
 
-	// Sequence B: shares first 32 tokens (blocks 0 and 1) with A, divergent block 2
 	toksB := make([]int, 48)
 	copy(toksB[:32], toksA[:32])
 	for i := 32; i < 48; i++ {
@@ -349,7 +323,6 @@ func TestQwenGDNAlign_RadixPrefixMatch(t *testing.T) {
 		t.Fatalf("InsertSequence B failed: %v", err)
 	}
 
-	// Query 1: full match sequence A (48 tokens)
 	matchedBlocks, matchedTokens, slab := tree.MatchLongestPrefix(toksA)
 	if matchedBlocks != 3 || matchedTokens != 48 || slab == nil {
 		t.Fatalf("query A: expected 3 blocks, 48 tokens, got %d blocks, %d tokens, slab=%v",
@@ -359,7 +332,6 @@ func TestQwenGDNAlign_RadixPrefixMatch(t *testing.T) {
 		t.Errorf("query A slab mismatch: BlockIndex=%d, val=%v", slab.BlockIndex, slab.Layers[0].Recurrent[0])
 	}
 
-	// Query 2: full match sequence B (48 tokens)
 	matchedBlocks, matchedTokens, slab = tree.MatchLongestPrefix(toksB)
 	if matchedBlocks != 3 || matchedTokens != 48 || slab == nil {
 		t.Fatalf("query B: expected 3 blocks, 48 tokens, got %d blocks, %d tokens", matchedBlocks, matchedTokens)
@@ -368,7 +340,6 @@ func TestQwenGDNAlign_RadixPrefixMatch(t *testing.T) {
 		t.Errorf("query B slab mismatch: BlockIndex=%d, val=%v", slab.BlockIndex, slab.Layers[0].Recurrent[0])
 	}
 
-	// Query 3: partial sequence matching 2 blocks (32 tokens)
 	query2Blocks := toksA[:32]
 	matchedBlocks, matchedTokens, slab = tree.MatchLongestPrefix(query2Blocks)
 	if matchedBlocks != 2 || matchedTokens != 32 || slab == nil {
@@ -378,7 +349,6 @@ func TestQwenGDNAlign_RadixPrefixMatch(t *testing.T) {
 		t.Errorf("query 2 blocks slab index = %d, want 1", slab.BlockIndex)
 	}
 
-	// Query 4: sequence with unaligned extra tokens (25 tokens) -> should match exactly 1 block (16 tokens)
 	queryUnaligned := toksA[:25]
 	matchedBlocks, matchedTokens, slab = tree.MatchLongestPrefix(queryUnaligned)
 	if matchedBlocks != 1 || matchedTokens != 16 || slab == nil {
@@ -388,7 +358,6 @@ func TestQwenGDNAlign_RadixPrefixMatch(t *testing.T) {
 		t.Errorf("query unaligned slab index = %d, want 0", slab.BlockIndex)
 	}
 
-	// Query 5: completely divergent sequence
 	divergent := []int{555, 666, 777, 888, 999, 111, 222, 333, 444, 555, 666, 777, 888, 999, 111, 222}
 	matchedBlocks, matchedTokens, slab = tree.MatchLongestPrefix(divergent)
 	if matchedBlocks != 0 || matchedTokens != 0 || slab != nil {
@@ -397,7 +366,6 @@ func TestQwenGDNAlign_RadixPrefixMatch(t *testing.T) {
 	}
 }
 
-// TestQwenGDNAlign_CopyForwardBoundary verifies that Step triggers checkpointing and copy-forward on boundary crossing.
 func TestQwenGDNAlign_CopyForwardBoundary(t *testing.T) {
 	const blockSize = 16
 	mgr := NewAlignStateManager(blockSize)
@@ -414,7 +382,6 @@ func TestQwenGDNAlign_CopyForwardBoundary(t *testing.T) {
 		},
 	}
 
-	// Step tokens 1..15 (no boundary crossing)
 	for step := 1; step < blockSize; step++ {
 		checkpointed, blkIdx, err := mgr.Step(1, layers, tokenIDs[:step])
 		if err != nil {
@@ -428,7 +395,6 @@ func TestQwenGDNAlign_CopyForwardBoundary(t *testing.T) {
 		}
 	}
 
-	// Step token 16 (crosses block 0 boundary)
 	checkpointed, blkIdx, err := mgr.Step(1, layers, tokenIDs[:blockSize])
 	if err != nil {
 		t.Fatalf("Step 16 failed: %v", err)
@@ -451,7 +417,6 @@ func TestQwenGDNAlign_CopyForwardBoundary(t *testing.T) {
 		t.Errorf("slab0 recurrent val = %v, want 1.0", slab0.Layers[0].Recurrent[0])
 	}
 
-	// Mutate active layers for subsequent steps — ensure frozen slab is not corrupted (copy-forward invariant)
 	layers[0].Recurrent[0] = 999.0
 	checkpointed, blkIdx, err = mgr.Step(1, layers, tokenIDs[:blockSize+1])
 	if err != nil {
@@ -461,13 +426,11 @@ func TestQwenGDNAlign_CopyForwardBoundary(t *testing.T) {
 		t.Fatalf("Step 17: unexpected checkpoint")
 	}
 
-	// Verify slab 0 was not affected by mutation of active state
 	slab0After, _ := mgr.GetSlab(0)
 	if slab0After.Layers[0].Recurrent[0] != 1.0 {
 		t.Fatalf("slab0 corrupted after active mutation: got %v, want 1.0", slab0After.Layers[0].Recurrent[0])
 	}
 
-	// Step remaining 15 tokens to reach 32 (block 1 boundary)
 	checkpointed, blkIdx, err = mgr.Step(15, layers, tokenIDs[:32])
 	if err != nil {
 		t.Fatalf("Step to 32 failed: %v", err)
@@ -479,7 +442,6 @@ func TestQwenGDNAlign_CopyForwardBoundary(t *testing.T) {
 		t.Fatalf("expected HasCheckpoint(1) == true")
 	}
 
-	// Verify Stats
 	stats := mgr.Stats()
 	if stats.BlockSize != blockSize {
 		t.Errorf("stats.BlockSize = %d, want %d", stats.BlockSize, blockSize)
@@ -494,7 +456,6 @@ func TestQwenGDNAlign_CopyForwardBoundary(t *testing.T) {
 		t.Errorf("stats.TotalBytes = %d, want > 0", stats.TotalBytes)
 	}
 
-	// Verify RestoreAtTokens
 	restored, err := mgr.RestoreAtTokens(16)
 	if err != nil {
 		t.Fatalf("RestoreAtTokens(16) failed: %v", err)
@@ -503,12 +464,10 @@ func TestQwenGDNAlign_CopyForwardBoundary(t *testing.T) {
 		t.Errorf("restored state mismatch: got %v, want 1.0", restored[0].Recurrent[0])
 	}
 
-	// Unaligned RestoreAtTokens should error
 	if _, err := mgr.RestoreAtTokens(20); err == nil {
 		t.Fatalf("expected error on unaligned RestoreAtTokens(20), got nil")
 	}
 
-	// Step with tokensDelta == 0 should be a no-op even if on a boundary
 	checkpointed, blkIdx, err = mgr.Step(0, layers, nil)
 	if err != nil {
 		t.Fatalf("Step(0) failed: %v", err)
@@ -518,8 +477,6 @@ func TestQwenGDNAlign_CopyForwardBoundary(t *testing.T) {
 	}
 }
 
-// TestQwenGDNAlign_TTFTReduction_1024Tokens proves TTFT (Time To First Token) reduction
-// on a repeated 1,024-token prompt prefix.
 func TestQwenGDNAlign_TTFTReduction_1024Tokens(t *testing.T) {
 	const (
 		kHd          = 16
@@ -558,7 +515,6 @@ func TestQwenGDNAlign_TTFTReduction_1024Tokens(t *testing.T) {
 		}
 	}
 
-	// 1. Establish cached prefix state with AlignStateManager across 1024 tokens
 	alignMgr := NewAlignStateManager(blockTokens)
 	stPrefix := make([]float32, kHd*vHd)
 	kvmem := make([]float32, vHd)
@@ -596,7 +552,6 @@ func TestQwenGDNAlign_TTFTReduction_1024Tokens(t *testing.T) {
 	}
 	defer owner.Release()
 
-	// 2. Measure uncached TTFT: full re-prefill of 1024 prompt tokens + 1 continuation token
 	odUncached := make([]float32, vHd)
 	var uncachedDuration int64
 	for it := 0; it < iterations; it++ {
@@ -609,7 +564,6 @@ func TestQwenGDNAlign_TTFTReduction_1024Tokens(t *testing.T) {
 		uncachedDuration += makeTestTimestamp() - start
 	}
 
-	// 3. Measure cached TTFT: ForkSessionAt(1024) and evaluate ONLY 1 continuation token
 	odCached := make([]float32, vHd)
 	var cachedDuration int64
 	var lastSession *PagedPrefixSession
@@ -626,7 +580,6 @@ func TestQwenGDNAlign_TTFTReduction_1024Tokens(t *testing.T) {
 		}
 		stContinuation := append([]float32(nil), layer0.Recurrent...)
 		clear(odCached)
-		// Only evaluate token 1024
 		ScalarHeadStep(stContinuation, inputs[1024].qn, inputs[1024].kn, inputs[1024].vh, inputs[1024].bt, inputs[1024].g, odCached, kvmem, delta)
 		cachedDuration += makeTestTimestamp() - start
 
@@ -639,7 +592,6 @@ func TestQwenGDNAlign_TTFTReduction_1024Tokens(t *testing.T) {
 		defer lastSession.Release()
 	}
 
-	// 4. Verify numerical parity on the first generated continuation token (token 1024)
 	for d := 0; d < vHd; d++ {
 		diff := math.Abs(float64(odUncached[d] - odCached[d]))
 		if diff > 1e-6 {
@@ -648,7 +600,6 @@ func TestQwenGDNAlign_TTFTReduction_1024Tokens(t *testing.T) {
 		}
 	}
 
-	// 5. Verify zero-copy telemetry
 	telemetry := lastSession.Telemetry()
 	if telemetry.ForkCloneBytes != 0 {
 		t.Errorf("expected ForkCloneBytes == 0, got %d", telemetry.ForkCloneBytes)
@@ -661,7 +612,6 @@ func TestQwenGDNAlign_TTFTReduction_1024Tokens(t *testing.T) {
 		t.Errorf("VerifyZeroRematerialization failed: %v", err)
 	}
 
-	// 6. Prove TTFT reduction: cached TTFT must be strictly faster than uncached prefill
 	if cachedDuration >= uncachedDuration {
 		t.Fatalf("TTFT reduction unmet: cachedDuration (%d ns) >= uncachedDuration (%d ns)",
 			cachedDuration, uncachedDuration)

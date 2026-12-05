@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// TestParForWorkCoversEveryIndexOnce pins parForWork's contract on both sides of
-// parElemThreshold: every index in [0,n) is visited exactly once, and below the cutoff the body
-// runs as ONE inline call body(0,n) (no pool dispatch), which is what makes the swap from parFor
-// bit-identical for the per-index-independent prefill fan-outs (#13694).
 func TestParForWorkCoversEveryIndexOnce(t *testing.T) {
 	old := NumWorkers()
 	defer SetWorkers(old)
@@ -51,10 +47,6 @@ func TestParForWorkCoversEveryIndexOnce(t *testing.T) {
 	}
 }
 
-// BenchmarkPrefillElementwiseSerialVsParFor measures the per-layer elementwise fan-outs of a
-// short-prompt prefill (RMSNorm over P rows of H, and a residual add over P*I) run serially vs
-// through parFor, at Qwen2.5-7B widths (H=3584, I=18944). It is the evidence for
-// parElemThreshold: below the cutoff the fork/join barrier costs more than the work it splits.
 func BenchmarkPrefillElementwiseSerialVsParFor(b *testing.B) {
 	const H, I = 3584, 18944
 	workers := currentWorkerCount()

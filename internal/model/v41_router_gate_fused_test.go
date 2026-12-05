@@ -9,9 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41RouterGateRecorder is a CPU-backed device that offers the separate
-// projection + router primitives and the fused router gate, and counts which
-// ran. It records ownership, not device performance.
 type v41RouterGateRecorder struct {
 	compute.Backend
 	mu                                             sync.Mutex

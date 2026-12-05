@@ -8,9 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// graphInheritedFailureLocked propagates graph-only invalidity across a COW
-// clone. The containing state lock is held; a replacement owner cannot erase a
-// failed mutation of the physical pair from which it was copied.
 func (l *qwen35HALLayerState) graphInheritedFailureLocked() bool {
 	if l.owner == nil {
 		return false
@@ -20,10 +17,6 @@ func (l *qwen35HALLayerState) graphInheritedFailureLocked() bool {
 	return l.owner.graphInvalid || l.owner.graphMutating
 }
 
-// An epoch counts model-owned mutation attempts, not tokens or successful GPU
-// completions. Every ordinary decode/sequence callback advances it before work.
-// Eager execution retains its existing failure policy; only graph admission is
-// made sticky-false here. Replacing a physical owner starts a distinct identity.
 func (o *qwen35HALLayerOwner) graphMutationBeginLocked() {
 	if o.graphMutating || o.graphEpoch == ^uint64(0) {
 		o.graphInvalid = true
@@ -40,12 +33,6 @@ func (o *qwen35HALLayerOwner) graphMutationFinishLocked(normalSuccess bool) {
 	o.graphMutating = false
 }
 
-// qwen35GraphBinding is an immutable selection receipt, not a graph owner or a
-// physical allocation lease. It retains Go identity/metadata without increasing
-// recurrent refs (which would force COW). Only the session owns physical state.
-// No serving route consumes this receipt yet; hybrid capture-once stays excluded.
-// A future native replay transaction must account for its own epoch transition,
-// checked completion and retirement before it can consume this model gate.
 type qwen35GraphBinding struct {
 	session  *Session
 	model    *Model
@@ -73,8 +60,6 @@ type qwen35GraphTensorBinding struct {
 	shape   []int
 }
 
-// Graph targets are pointer-backed identities. Refuse noncomparable or typed-nil
-// implementations rather than panic in interface equality or infer value identity.
 func qwen35GraphSamePointer(a, b any) bool {
 	if a == nil || b == nil {
 		return false
@@ -98,15 +83,10 @@ func qwen35GraphGeometry(cfg Config) [5]int {
 	return [5]int{cfg.LinearNumKeyHeads, cfg.LinearNumValueHeads, cfg.LinearKeyHeadDim, cfg.LinearValueHeadDim, cfg.LinearConvKernelDim}
 }
 
-// Consult the already-held public recording scope; never acquire its
-// non-reentrant mutex. A receipt can be checked in a later operation's live scope
-// only when that scope owns the same domain and is bound to the same session.
 func qwen35GraphLiveDomain(s *Session) *sync.Mutex {
 	if s == nil || s.M == nil || s.halClosed || s.halFailure != nil || !qwen35GraphSamePointer(s.Backend, s.Backend) {
 		return nil
 	}
-	// Reject typed-nil and non-pointer receivers before invoking a capability;
-	// a nonnil interface alone does not establish a safe method receiver.
 	scope := s.backendExecutionScope
 	if scope == nil || !scope.live || scope.owner == nil {
 		return nil
@@ -118,9 +98,6 @@ func qwen35GraphLiveDomain(s *Session) *sync.Mutex {
 	return scope.owner
 }
 
-// bindQwen35GraphOwned observes private, ready physical state under the live
-// public operation scope. Missing owners, incomplete layer inventories and
-// mismatched F32 state geometry refuse binding without adopting or cloning data.
 func (s *Session) bindQwen35GraphOwned() (*qwen35GraphBinding, bool) {
 	domain := qwen35GraphLiveDomain(s)
 	if domain == nil || !s.M.Cfg.IsQwen35Hybrid() || s.M.Cfg.NumLayers <= 0 || s.qwen35HAL == nil ||
@@ -170,8 +147,6 @@ func (s *Session) bindQwen35GraphOwned() (*qwen35GraphBinding, bool) {
 		if !ok || qwen35GraphSamePointer(entry.conv.buffer, entry.recurrent.buffer) {
 			return nil, false
 		}
-		// The model receipt excludes repeated physical handles across all layer roles;
-		// native pointer/range alias checks remain a separate backend obligation.
 		for _, old := range b.layers {
 			if old.owner == entry.owner || qwen35GraphSamePointer(old.conv.buffer, entry.conv.buffer) ||
 				qwen35GraphSamePointer(old.conv.buffer, entry.recurrent.buffer) || qwen35GraphSamePointer(old.recurrent.buffer, entry.conv.buffer) ||
@@ -187,10 +162,6 @@ func (s *Session) bindQwen35GraphOwned() (*qwen35GraphBinding, bool) {
 	return b, true
 }
 
-// matchesOwned never refreshes epochs, owner selection or tensor descriptors.
-// An observed mismatch under the live domain permanently invalidates this receipt.
-// Expired/missing scopes cannot validate or mutate it. Normal in-place mutation is
-// expected to make a receipt stale; a new binding is required, not content equality.
 func (b *qwen35GraphBinding) matchesOwned(s *Session) bool {
 	domain := qwen35GraphLiveDomain(s)
 	if b == nil || domain == nil || domain != b.domain {

@@ -1,51 +1,13 @@
 package model
 
-// family_cpu_oracle_test.go — the weight-free, checkpoint-independent CPU numeric
-// oracle for non-Llama families (#1271 Lane 1, support-maturity epic #1243).
-//
-// The gap it closes: family_conformance_test.go proves STRUCTURE (the forward runs,
-// shapes are right) and oracle_test.go proves NUMERICS against a real HF export —
-// but the export lives in .cache/ and SKIPs in CI, so a non-Llama family's numeric
-// claim is asserted, not proven, in CI (covmatrix PROOF-PATH-ONLY, rung M3). This
-// file is the M4 witness style the honesty fence names for the cpu cell: a numeric
-// reference the production forward did NOT define, runnable on a bare CI box.
-//
-// Independence discipline: the reference below is a plain scalar transcription of
-// the FAMILY's semantics as HuggingFace defines them (for OLMo2:
-// transformers/models/olmo2/modeling_olmo2.py — q/k RMSNorm over the FULL projection
-// width after projection and before RoPE, rotate_half RoPE, causal GQA softmax
-// attention, SwiGLU MLP, and the Post-Norm placement x += norm(body(x)) using
-// post_attention_layernorm / post_feedforward_layernorm). It deliberately reuses
-// NONE of the production machinery: tensors are decoded from the manifest bytes
-// directly, matmuls/norms/softmax are naive in-order scalar loops, and the block
-// dataflow is hardcoded to the family's published topology rather than routed
-// through cfg.BlockTopology. A wiring bug in derivation, norm routing, qk-norm
-// width, RoPE, GQA grouping, or residual placement therefore diverges the two
-// sides by O(0.01..1) — far above the reduction-order tolerance.
-//
-// The fixture is built with synthBuildRaw on the family's REAL tensor names (OLMo2
-// has no input_layernorm; it carries post_attention + post_feedforward norms) and,
-// unlike NewSynthetic, gives every norm weight a distinct NON-UNIT gain so weight
-// application and norm-tensor routing are numerically live, not masked by 1.0.
-//
-// Adding a family = a fixture builder + a reference forward transcribed from that
-// family's HF modeling file, then flip its covmatrix OracleInCI bit in the same
-// commit. Do NOT flip the bit without the reference — that is exactly the
-// self-reported promotion docs/standards/support-maturity-honesty-fence.md forbids.
-
 import (
 	"encoding/binary"
 	"math"
 	"testing"
 )
 
-// cpuOracleTol is the numeric gate between the production forward (fdot 8-accumulator
-// reductions) and the in-order scalar reference. Reduction-order drift on these tiny
-// dims is ~1e-6; any semantic divergence lands orders of magnitude above this.
 const cpuOracleTol = 1e-4
 
-// cpuOracleTensor decodes one named f32 tensor straight from the manifest bytes —
-// independent of the production tensor() view path.
 func cpuOracleTensor(t *testing.T, m *Model, name string) []float32 {
 	t.Helper()
 	meta, ok := m.manifest[name]
@@ -60,7 +22,6 @@ func cpuOracleTensor(t *testing.T, m *Model, name string) []float32 {
 	return out
 }
 
-// cpuOracleMatVec is the naive HF Linear: y[o] = sum_i W[o][i] * x[i], W row-major [out,in].
 func cpuOracleMatVec(w, x []float32, out, in int) []float32 {
 	y := make([]float32, out)
 	for o := 0; o < out; o++ {
@@ -74,7 +35,6 @@ func cpuOracleMatVec(w, x []float32, out, in int) []float32 {
 	return y
 }
 
-// cpuOracleRMSNorm is the plain HF RMSNorm: x / sqrt(mean(x^2)+eps) * w.
 func cpuOracleRMSNorm(x, w []float32, eps float32) []float32 {
 	var ss float32
 	for _, v := range x {
@@ -88,8 +48,6 @@ func cpuOracleRMSNorm(x, w []float32, eps float32) []float32 {
 	return out
 }
 
-// cpuOracleRope rotates one head vector in place at position pos with HF's
-// non-interleaved rotate_half convention: inv_freq[j] = theta^(-2j/hd).
 func cpuOracleRope(hv []float32, pos, hd int, theta float64) {
 	half := hd / 2
 	for j := 0; j < half; j++ {
@@ -121,8 +79,6 @@ func cpuOracleSoftmax(s []float32) {
 
 func cpuOracleSilu(z float32) float32 { return z / (1 + float32(math.Exp(float64(-z)))) }
 
-// olmo2OracleCfg is the tiny OLMo2 fixture config. nH*hd (32) deliberately differs
-// from HiddenSize (24) so a projection-width/hidden-width conflation cannot cancel.
 func olmo2OracleCfg() Config {
 	return Config{
 		HiddenSize:        24,
@@ -139,11 +95,6 @@ func olmo2OracleCfg() Config {
 	}
 }
 
-// newOlmo2OracleModel builds the fixture on OLMo2's REAL tensor roster: q/k/v/o
-// projections, FULL-projection-width q_norm/k_norm, post_attention_layernorm +
-// post_feedforward_layernorm (and no input_layernorm — OLMo2 has none). Norm
-// weights get distinct non-unit gains in (0.75, 1.25) so gain application is
-// numerically observable; matmul weights use the shared deterministic LCG fill.
 func newOlmo2OracleModel() *Model {
 	cfg := olmo2OracleCfg()
 	nH, nKV, hd := cfg.NumHeads, cfg.NumKVHeads, cfg.HeadDim
@@ -188,9 +139,6 @@ func isCPUOracleNormWeight(name string) bool {
 	return name == "model.norm.weight"
 }
 
-// olmo2Reference runs the independent OLMo2 forward: per-position logits for ids.
-// Every step below is the HF Olmo2 dataflow, hardcoded — NOT routed through
-// cfg.BlockTopology or the production sublayer composition.
 func olmo2Reference(t *testing.T, m *Model, ids []int) [][]float32 {
 	t.Helper()
 	cfg := m.Cfg
@@ -221,13 +169,10 @@ func olmo2Reference(t *testing.T, m *Model, ids []int) [][]float32 {
 		wu := cpuOracleTensor(t, m, p+"mlp.up_proj.weight")
 		wd := cpuOracleTensor(t, m, p+"mlp.down_proj.weight")
 
-		// --- attention sub-layer, Post-Norm: x += postAttnNorm(attn(x)) ---
 		q := make([][]float32, seq)
 		k := make([][]float32, seq)
 		v := make([][]float32, seq)
 		for tt := 0; tt < seq; tt++ {
-			// HF Olmo2Attention: q_norm/k_norm are RMSNorms over the FULL projection
-			// width (num_heads*head_dim), applied after projection, before RoPE.
 			q[tt] = cpuOracleRMSNorm(cpuOracleMatVec(wq, x[tt], nH*hd, H), qnw, eps)
 			k[tt] = cpuOracleRMSNorm(cpuOracleMatVec(wk, x[tt], nKV*hd, H), knw, eps)
 			v[tt] = cpuOracleMatVec(wv, x[tt], nKV*hd, H)
@@ -269,7 +214,6 @@ func olmo2Reference(t *testing.T, m *Model, ids []int) [][]float32 {
 			}
 		}
 
-		// --- MLP sub-layer, Post-Norm: x += postFFNNorm(SwiGLU(x)) ---
 		for tt := 0; tt < seq; tt++ {
 			gate := cpuOracleMatVec(wg, x[tt], I, H)
 			up := cpuOracleMatVec(wu, x[tt], I, H)
@@ -304,17 +248,11 @@ func cpuOracleMaxAbsDiff(a, b []float32) float64 {
 	return mx
 }
 
-// TestOlmo2CPUNumericOracle is the OLMo2×cpu M4 witness: the production forward
-// (Forward, and the cached Prefill/Step decode path) must reproduce the independent
-// HF-semantics reference on every position within cpuOracleTol. This is the CI
-// numeric oracle covmatrix.OracleInCI cites for OLMo2 — if this test reds, the
-// honesty fence demotes the cell back to M3 (drop the covmatrix bit with it).
 func TestOlmo2CPUNumericOracle(t *testing.T) {
 	m := newOlmo2OracleModel()
 	if err := m.Cfg.deriveConfigAxes(configJSONHints{}); err != nil {
 		t.Fatalf("deriveConfigAxes: %v", err)
 	}
-	// The derivation must land the published OLMo2 axes — the reference hardcodes them.
 	if m.Cfg.BlockTopology != PostNorm {
 		t.Fatalf("olmo2 derived topology = %v, want PostNorm", m.Cfg.BlockTopology)
 	}
@@ -325,7 +263,6 @@ func TestOlmo2CPUNumericOracle(t *testing.T) {
 	ids := []int{3, 17, 5, 23, 41, 2, 19}
 	ref := olmo2Reference(t, m, ids)
 
-	// Full-prefill Forward: every position must match the reference.
 	act := m.Forward(ids)
 	for tt := range ids {
 		if d := cpuOracleMaxAbsDiff(act.Logits[tt], ref[tt]); d > cpuOracleTol {
@@ -333,9 +270,6 @@ func TestOlmo2CPUNumericOracle(t *testing.T) {
 		}
 	}
 
-	// Cached decode path: Prefill then Step must match the reference at the same
-	// positions (the reference is cacheless, so Step(id) at position len(ids) is
-	// compared against a reference run over the extended prompt).
 	s := m.NewSession()
 	pf := s.Prefill(ids)
 	if d := cpuOracleMaxAbsDiff(pf, ref[len(ids)-1]); d > cpuOracleTol {
@@ -349,11 +283,6 @@ func TestOlmo2CPUNumericOracle(t *testing.T) {
 	}
 }
 
-// qwenOracleCfg is the tiny Qwen2/3.x fixture config. The Qwen2/3.x covmatrix family
-// spans two HF lineages with different distinctive axes — Qwen2/2.5 carries q/k/v
-// projection BIASES (attention_bias legacy default), Qwen3 carries PER-HEAD qk-norm
-// (RMSNorm(head_dim), unlike OLMo2's full-projection-width norm) — so the oracle
-// runs one fixture per lineage through the shared PreNorm reference below.
 func qwenOracleCfg(modelType string) Config {
 	return Config{
 		HiddenSize:        24,
@@ -370,9 +299,6 @@ func qwenOracleCfg(modelType string) Config {
 	}
 }
 
-// newQwenOracleModel builds the fixture on the Qwen tensor roster (Llama names +
-// the lineage's distinctive tensors): projection biases for qwen2, per-head
-// q_norm/k_norm (length head_dim) for qwen3.
 func newQwenOracleModel(modelType string) *Model {
 	cfg := qwenOracleCfg(modelType)
 	nH, nKV, hd := cfg.NumHeads, cfg.NumKVHeads, cfg.HeadDim
@@ -421,11 +347,6 @@ func newQwenOracleModel(modelType string) *Model {
 	return &Model{Cfg: cfg, manifest: man, raw: raw}
 }
 
-// qwenReference runs the independent Qwen2/3 forward: the HF Qwen dataflow is the
-// Llama PreNorm block — x += attn(rmsnorm(x)), x += SwiGLU(rmsnorm(x)) — with the
-// lineage axes applied explicitly: projection bias added after each q/k/v matmul
-// (Qwen2), per-head RMSNorm(head_dim) on q and k after projection, before RoPE
-// (Qwen3). Hardcoded dataflow, production machinery unused.
 func qwenReference(t *testing.T, m *Model, ids []int, qwen3 bool) [][]float32 {
 	t.Helper()
 	cfg := m.Cfg
@@ -460,7 +381,6 @@ func qwenReference(t *testing.T, m *Model, ids []int, qwen3 bool) [][]float32 {
 		wu := cpuOracleTensor(t, m, p+"mlp.up_proj.weight")
 		wd := cpuOracleTensor(t, m, p+"mlp.down_proj.weight")
 
-		// --- attention sub-layer, Pre-Norm: x += attn(rmsnorm(x)) ---
 		q := make([][]float32, seq)
 		k := make([][]float32, seq)
 		v := make([][]float32, seq)
@@ -470,7 +390,6 @@ func qwenReference(t *testing.T, m *Model, ids []int, qwen3 bool) [][]float32 {
 			k[tt] = cpuOracleMatVec(wk, xn, nKV*hd, H)
 			v[tt] = cpuOracleMatVec(wv, xn, nKV*hd, H)
 			if qwen3 {
-				// HF Qwen3: RMSNorm(head_dim) per head on q and k, before RoPE.
 				qnw := cpuOracleTensor(t, m, p+"self_attn.q_norm.weight")
 				knw := cpuOracleTensor(t, m, p+"self_attn.k_norm.weight")
 				for h := 0; h < nH; h++ {
@@ -480,7 +399,6 @@ func qwenReference(t *testing.T, m *Model, ids []int, qwen3 bool) [][]float32 {
 					copy(k[tt][h*hd:(h+1)*hd], cpuOracleRMSNorm(k[tt][h*hd:(h+1)*hd], knw, eps))
 				}
 			} else {
-				// HF Qwen2: q/k/v projections carry biases.
 				addVec(q[tt], cpuOracleTensor(t, m, p+"self_attn.q_proj.bias"))
 				addVec(k[tt], cpuOracleTensor(t, m, p+"self_attn.k_proj.bias"))
 				addVec(v[tt], cpuOracleTensor(t, m, p+"self_attn.v_proj.bias"))
@@ -522,7 +440,6 @@ func qwenReference(t *testing.T, m *Model, ids []int, qwen3 bool) [][]float32 {
 			}
 		}
 
-		// --- MLP sub-layer, Pre-Norm: x += SwiGLU(rmsnorm(x)) ---
 		for tt := 0; tt < seq; tt++ {
 			xn := cpuOracleRMSNorm(x[tt], postNorm, eps)
 			gate := cpuOracleMatVec(wg, xn, I, H)
@@ -546,9 +463,6 @@ func qwenReference(t *testing.T, m *Model, ids []int, qwen3 bool) [][]float32 {
 	return logits
 }
 
-// TestQwenCPUNumericOracle is the Qwen2/3.x×cpu M4 witness: one lineage fixture per
-// distinctive axis (qwen2 projection bias, qwen3 per-head qk-norm), each gated
-// against the independent reference on prefill (every position) and decode.
 func TestQwenCPUNumericOracle(t *testing.T) {
 	for _, lineage := range []struct {
 		modelType string
@@ -597,8 +511,6 @@ func TestQwenCPUNumericOracle(t *testing.T) {
 	}
 }
 
-// TestQwenCPUNumericOracleIsSensitive proves the Qwen reference comparison is
-// non-vacuous: perturbing one qwen3 k_norm gain must red the gate.
 func TestQwenCPUNumericOracleIsSensitive(t *testing.T) {
 	m := newQwenOracleModel("qwen3")
 	if err := m.Cfg.deriveConfigAxes(configJSONHints{}); err != nil {
@@ -623,9 +535,6 @@ func TestQwenCPUNumericOracleIsSensitive(t *testing.T) {
 	}
 }
 
-// TestOlmo2CPUNumericOracleIsSensitive proves the oracle is non-vacuous: perturbing
-// ONE weight element must move the compared logits by far more than the tolerance.
-// A comparison that stays green under a perturbed fixture would be a fake witness.
 func TestOlmo2CPUNumericOracleIsSensitive(t *testing.T) {
 	m := newOlmo2OracleModel()
 	if err := m.Cfg.deriveConfigAxes(configJSONHints{}); err != nil {
@@ -634,8 +543,6 @@ func TestOlmo2CPUNumericOracleIsSensitive(t *testing.T) {
 	ids := []int{3, 17, 5, 23, 41, 2, 19}
 	ref := olmo2Reference(t, m, ids)
 
-	// Perturb one q_proj element of layer 0 in the RAW fixture bytes, then re-run
-	// the production forward against the UNPERTURBED reference.
 	meta := m.manifest["model.layers.0.self_attn.q_proj.weight"]
 	orig := math.Float32frombits(binary.LittleEndian.Uint32(m.raw[meta.Offset:]))
 	binary.LittleEndian.PutUint32(m.raw[meta.Offset:], math.Float32bits(orig+0.5))

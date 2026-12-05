@@ -15,7 +15,6 @@ func TestMagnitude3RoundingCellWidthAndAdmission(t *testing.T) {
 	}
 
 	baseline := []float64{1.0, -2.0, 0.5, 4.0}
-	// Small perturbation within ~1 ULP of FP16: ratio ~ sqrt(12) ≈ 3.46 <= 8.0.
 	within := []float64{
 		1.0 + wFP16*0.5,
 		-2.0 - wFP16*0.5,
@@ -30,7 +29,6 @@ func TestMagnitude3RoundingCellWidthAndAdmission(t *testing.T) {
 		t.Fatalf("expected admitted with default alpha, got %+v", res)
 	}
 
-	// Large perturbation: should be rejected.
 	outside := []float64{1.1, -2.0, 0.5, 4.0}
 	resBad, err := AdmitNumericalCandidate(outside, baseline, DTypeFP16, DefaultAdmissionAlpha)
 	if err != nil {
@@ -42,7 +40,6 @@ func TestMagnitude3RoundingCellWidthAndAdmission(t *testing.T) {
 }
 
 func TestMagnitude3NonFiniteAndExactDTypes(t *testing.T) {
-	// Matching NaN/Inf bit patterns are admitted.
 	nan := math.NaN()
 	inf := math.Inf(1)
 	resMatch, err := AdmitNumericalCandidate([]float64{nan, inf, 1.0}, []float64{nan, inf, 1.0}, DTypeBF16, 8)
@@ -53,7 +50,6 @@ func TestMagnitude3NonFiniteAndExactDTypes(t *testing.T) {
 		t.Fatalf("expected non-finite match to admit, got %+v", resMatch)
 	}
 
-	// Mismatched Inf vs finite must reject.
 	resMismatch, err := AdmitNumericalCandidate([]float64{inf, 1.0}, []float64{1.0, 1.0}, DTypeBF16, 8)
 	if err != nil {
 		t.Fatalf("AdmitNumericalCandidate nonfinite mismatch: %v", err)
@@ -62,7 +58,6 @@ func TestMagnitude3NonFiniteAndExactDTypes(t *testing.T) {
 		t.Fatalf("expected non-finite mismatch rejection, got %+v", resMismatch)
 	}
 
-	// Int8 requires exact equality.
 	resIntBad, err := AdmitNumericalCandidate([]float64{1, 2}, []float64{1, 3}, DTypeInt8, 8)
 	if err != nil {
 		t.Fatalf("AdmitNumericalCandidate int8: %v", err)

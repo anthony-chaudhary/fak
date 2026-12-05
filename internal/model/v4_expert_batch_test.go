@@ -22,7 +22,6 @@ func TestV4ExpertBatchReadsExactlySelectedGroupsUnderCap(t *testing.T) {
 			}
 		}
 	}
-	// A routed expert on another layer must not satisfy a layer-0 selection.
 	tensors["model.layers.1.ffn.experts.0.w1.weight"] = tinySTTensor{dtype: "U8", shape: []int{2}, data: []byte{99, 1}}
 
 	buf := tinySafetensorsBytes(t, tensors)

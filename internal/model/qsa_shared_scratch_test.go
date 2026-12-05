@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// TestQSASharedScratchSizeCoversBudgetSum pins the sizing contract: the one
-// hoisted buffer spans exactly maxBatchedTokens rows of
-// (indexerBudget + compressRatio) int32 elements — the per-token sum of the
-// two budgets — and every row is individually addressable with no slack and
-// no overflow.
 func TestQSASharedScratchSizeCoversBudgetSum(t *testing.T) {
 	const rows, indexerBudget, compressRatio = 8, 5, 3
 	s, err := NewQSASharedScratch(rows, indexerBudget, compressRatio)
@@ -25,7 +20,6 @@ func TestQSASharedScratchSizeCoversBudgetSum(t *testing.T) {
 	if got := s.Len(); got != rows*(indexerBudget+compressRatio) {
 		t.Fatalf("Len() = %d, want %d", got, rows*(indexerBudget+compressRatio))
 	}
-	// Fill every cell through the bounded Row view and read it back.
 	for i := 0; i < rows; i++ {
 		row, err := s.Row(i)
 		if err != nil {
@@ -51,10 +45,6 @@ func TestQSASharedScratchSizeCoversBudgetSum(t *testing.T) {
 	}
 }
 
-// TestQSASharedScratchLayerViewsAliasSharedBuffer pins the core borrow:
-// concurrent layer uses within one step do NOT get private copies — every QSA
-// layer view aliases the single hoisted buffer, so a write through one layer's
-// view is visible through every other layer's view.
 func TestQSASharedScratchLayerViewsAliasSharedBuffer(t *testing.T) {
 	s, err := NewQSASharedScratch(4, 2, 1)
 	if err != nil {
@@ -74,8 +64,6 @@ func TestQSASharedScratchLayerViewsAliasSharedBuffer(t *testing.T) {
 			t.Fatalf("LayerView(%d) does not alias the shared buffer (&view[0]=%p, want %p)", l, &views[i][0], base)
 		}
 	}
-	// Write through one layer's view; the marker must be visible through all
-	// others — aliasing, not copying.
 	views[2][5] = -7
 	for i, l := range layers {
 		if i == 2 {
@@ -85,15 +73,11 @@ func TestQSASharedScratchLayerViewsAliasSharedBuffer(t *testing.T) {
 			t.Fatalf("marker written through LayerView(7) not visible through LayerView(%d): %d", l, views[i][5])
 		}
 	}
-	// A negative layer index is a programming error: it gets no workspace.
 	if v := s.LayerView(-1); v != nil {
 		t.Fatalf("LayerView(-1) = non-nil (%d elements), want nil", len(v))
 	}
 }
 
-// TestQSASharedScratchDrafterReusesSharedBuffer pins the MTP-drafter half of
-// the borrow: the drafter's view is the same backing array the layers use,
-// not a private copy.
 func TestQSASharedScratchDrafterReusesSharedBuffer(t *testing.T) {
 	s, err := NewQSASharedScratch(2, 3, 2)
 	if err != nil {
@@ -113,9 +97,6 @@ func TestQSASharedScratchDrafterReusesSharedBuffer(t *testing.T) {
 	}
 }
 
-// TestQSASharedScratchSentinels pins the closed refusal contract: unusable
-// dimensions and out-of-range rows refuse with the package sentinels, matched
-// with errors.Is.
 func TestQSASharedScratchSentinels(t *testing.T) {
 	cases := []struct {
 		name          string

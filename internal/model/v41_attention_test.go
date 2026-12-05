@@ -1,19 +1,5 @@
 package model
 
-// v41_attention_test.go — the independent witness for the DeepSeek V4.1 CED/CSA2
-// compressed/shared attention seam (issue #12896, leaf of parent #12640). It
-// exercises the seam this leaf adds: the compressed contraction over a pooled KV
-// stream (V41AttentionCompressedForward) with block-causal visibility, the
-// shared KV/index source-layer resolution, the fail-closed refusal of an
-// unimplemented compress ratio, and Prefill/Step continuity.
-//
-// Independence discipline (family_cpu_oracle_test.go). The compressed-attention
-// oracle below reuses NONE of the production contraction machinery that it is
-// checking — not V41AttentionCompressedForward, not v41CompressedCausalMask,
-// not V41SparseAttentionSink. It hardcodes the reference's scalar dataflow over
-// the fixture's own rows, so it is a genuine cross-implementation comparison,
-// not a production-vs-production tautology.
-
 import (
 	"errors"
 	"math"
@@ -21,10 +7,6 @@ import (
 	"testing"
 )
 
-// v41AttentionCompressedConfig is the reduced fixture's compressed/shared
-// schedule: layer 0 is a compressed KV+index source (ratio 2), which the seam
-// must execute as a real pooled contraction. The compressor and indexer tensors
-// are supplied by v41AttentionModel.
 func v41AttentionCompressedConfig(t *testing.T) Config {
 	t.Helper()
 	cfg := v41TestReducedConfig(t, 1, V41RouterExperts)
@@ -47,8 +29,6 @@ func v41AttentionCompressedConfig(t *testing.T) Config {
 	return cfg
 }
 
-// v41AttentionModel builds a reduced V4.1 model whose layer 0 is a compressed
-// KV+index source, wired with the compressor and indexer tensors the seam reads.
 func v41AttentionModel(t *testing.T) *Model {
 	t.Helper()
 	m := v41ReducedModel(t)
@@ -84,8 +64,6 @@ func v41AttentionModel(t *testing.T) *Model {
 	return m
 }
 
-// v41OracleCompressedForward is the independent scalar reference for the CED/CSA2
-// compressed contraction. It shares no code with V41AttentionCompressedForward.
 func v41OracleCompressedForward(t *testing.T, ratio int, q, rows [][]float32, sink []float32, scale float32) [][]float32 {
 	t.Helper()
 	seq := len(q)
@@ -139,9 +117,6 @@ func v41OracleCompressedForward(t *testing.T, ratio int, q, rows [][]float32, si
 	return out
 }
 
-// TestV41AttentionCompressedOracleMatches is the #12896 scalar-oracle witness:
-// the production compressed contraction matches an independent scalar
-// transcription on a reduced fixture, including the block-causal boundary.
 func TestV41AttentionCompressedOracleMatches(t *testing.T) {
 	const (
 		ratio  = 2
@@ -185,17 +160,11 @@ func TestV41AttentionCompressedOracleMatches(t *testing.T) {
 		}
 	}
 
-	// The block-causal boundary: group g is visible only once its last position
-	// (g+1)*ratio-1 has closed, so at pos 0 no group is visible and the
-	// contraction must return an all-zero row (the reference's finite bound).
-	// At pos ratio-1 (== 1) group 0 has just closed and IS visible.
 	for j := 0; j < heads*hd; j++ {
 		if got[j] != 0 {
 			t.Fatalf("pos 0 (before any group closes) out[%d] = %g, want 0", j, got[j])
 		}
 	}
-	// Conversely, the first closed group IS visible at pos ratio-1 and produces a
-	// non-zero row, so the zero above is the causal boundary, not a dead path.
 	nonzero := false
 	for j := 0; j < heads*hd; j++ {
 		if got[(ratio-1)*heads*hd+j] != 0 {
@@ -208,8 +177,6 @@ func TestV41AttentionCompressedOracleMatches(t *testing.T) {
 	}
 }
 
-// TestV41AttentionSharedSourceResolution witnesses the shared KV/index
-// source-layer resolution the seam adds.
 func TestV41AttentionSharedSourceResolution(t *testing.T) {
 	t.Run("role schedule", func(t *testing.T) {
 		cfg := v41AttentionCompressedConfig(t)
@@ -280,8 +247,6 @@ func TestV41AttentionSharedSourceResolution(t *testing.T) {
 	})
 }
 
-// A zero-ratio layer never enters the reference's compressed branch. Shared
-// publications survive it unchanged for later nonzero-ratio readers.
 // fak-test:runtime fast est=5ms lane=default
 func TestV41AttentionRatioZeroIgnoresSharedState(t *testing.T) {
 	cfg := v41AttentionCompressedConfig(t)
@@ -296,7 +261,6 @@ func TestV41AttentionRatioZeroIgnoresSharedState(t *testing.T) {
 	if roles[0] != V41AttentionRoleKVSource || roles[1] != V41AttentionRolePerLayer || roles[2] != V41AttentionRoleReader {
 		t.Fatalf("source/window/reader roles = %v", roles)
 	}
-	// A stale role supplied by a caller must not revive compressed participation.
 	roles[1] = V41AttentionRoleReader
 	plain, err := v41AttentionPlanFor(cfg, 1, roles)
 	if err != nil || plain.Role != V41AttentionRolePerLayer || plain.KVSourceLayer != -1 || plain.IndexSourceLayer != -1 || plain.CandidateSource != -1 || plain.TopKWidth != 0 || plain.CandidateTopKBlock != 0 || plain.CandidateBlockSize != 0 {
@@ -332,8 +296,6 @@ func TestV41AttentionRatioZeroIgnoresSharedState(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := &Model{Cfg: cfg}
-	// Even an explicitly stale list descriptor and invalid local IDs are ignored
-	// for ratio zero; they must neither be validated nor overwrite the registry.
 	stale := plain
 	stale.KVSourceLayer, stale.IndexSourceLayer, stale.CandidateSource, stale.TopKWidth = 0, 0, 0, 2
 	if rows, err := m.v41AttentionIndexList(stale, &v41ForwardState{attn: st}, []int32{99}, hd, 0, 2); err != nil || rows != nil {
@@ -360,11 +322,6 @@ func TestV41AttentionRatioZeroIgnoresSharedState(t *testing.T) {
 	}
 }
 
-// TestV41AttentionUnimplementedRatioFailsClosed witnesses the fail-closed
-// discipline: a compress ratio the reduced assembly cannot represent as a V4.1
-// CED/CSA2 contraction must refuse with a typed error wrapping
-// ErrV41ForwardStage, never silently pool at a different width or fall through
-// to the generic per-layer Q/K/V attention.
 func TestV41AttentionUnimplementedRatioFailsClosed(t *testing.T) {
 	if !v41AttentionRatioImplemented(2) || !v41AttentionRatioImplemented(0) || !v41AttentionRatioImplemented(1) {
 		t.Fatal("the plan/contraction primitives must represent the published ratios 0/1/2")
@@ -393,10 +350,6 @@ func TestV41AttentionUnimplementedRatioFailsClosed(t *testing.T) {
 	}
 }
 
-// TestV41AttentionPrefillStepDeterministic witnesses that the compressed/shared
-// seam is deterministic across a two-token Prefill followed by a Step: the
-// Step's logits equal a single longer Forward's last-position logits, and two
-// identical runs produce bit-identical output.
 func TestV41AttentionPrefillStepDeterministic(t *testing.T) {
 	m := v41AttentionModel(t)
 	if err := m.v41ForwardAdmitted(); err != nil {
@@ -429,21 +382,12 @@ func TestV41AttentionPrefillStepDeterministic(t *testing.T) {
 	}
 }
 
-// TestV41AttentionSourcePublishReaderReuse is the end-to-end witness for the
-// shared KV/index publication pair on a 2-layer schedule: layer 0 is a
-// compressed source, layer 1 is a reader. It drives the exact seam functions
-// the forward runs — v41AttentionSourceUpdates (the source's publication) and
-// v41AttentionIndexList (the reader's reuse) — through a real
-// V41AttentionState, proving the reader consumes the source's published rows
-// and selection rather than recomputing them, and that a reader whose source
-// published nothing fails closed with a typed error.
 func TestV41AttentionSourcePublishReaderReuse(t *testing.T) {
 	cfg := v41AttentionCompressedConfig(t)
 	cfg.NumLayers = 2
 	cfg.DeepSeekV41.CompressRatios = []int{2, 2}
 	cfg.DeepSeekV41.KVSourceLayerIDs = []int{0}
 	cfg.DeepSeekV41.IndexSourceLayerIDs = []int{0}
-	// A model shell is enough: these seam functions read only cfg and the state.
 	m := &Model{Cfg: cfg}
 
 	roles := v41AttentionRoles(cfg)
@@ -462,8 +406,6 @@ func TestV41AttentionSourcePublishReaderReuse(t *testing.T) {
 		t.Fatalf("layer 1 role = %v, want reader", readerPlan.Role)
 	}
 
-	// The source publishes two completed compressed rows. The pooled rows are the
-	// source's own output; the update carries them for later readers.
 	const hd = 4
 	pooled := [][]float32{{1, 2, 3, 4}, {5, 6, 7, 8}}
 	latents := [][]float32{{0.1, 0.2, 0.3, 0.4}, {0.5, 0.6, 0.7, 0.8}}
@@ -478,7 +420,6 @@ func TestV41AttentionSourcePublishReaderReuse(t *testing.T) {
 	if err := st.Prefill(pooled, updates); err != nil {
 		t.Fatalf("source Prefill: %v", err)
 	}
-	// The reader resolves the source's published rows and reads them byte-equal.
 	rows, ok := st.KVSourceRows(srcPlan.Layer)
 	if !ok || len(rows) != len(pooled) {
 		t.Fatalf("reader KVSourceRows = (%v,%v), want %d rows", rows, ok, len(pooled))
@@ -491,8 +432,6 @@ func TestV41AttentionSourcePublishReaderReuse(t *testing.T) {
 		}
 	}
 
-	// The source's own local selection is the authority; v41AttentionIndexList
-	// replicates it across the published positions at the resolved stride.
 	local := []int32{0, 1}
 	indexList, err := m.v41AttentionIndexList(srcPlan, nil, local, hd, len(pooled), 2)
 	if err != nil {
@@ -509,8 +448,6 @@ func TestV41AttentionSourcePublishReaderReuse(t *testing.T) {
 		}
 	}
 
-	// The reader reuses the source's published top-k selection. Publish it (as
-	// the forward does for an index source) and confirm the reader resolves it.
 	pubRows := [][]int32{{0, 1}, {0, 1}}
 	if err := st.PublishTopK(srcPlan.Ratio, pubRows); err != nil {
 		t.Fatal(err)
@@ -528,8 +465,6 @@ func TestV41AttentionSourcePublishReaderReuse(t *testing.T) {
 		}
 	}
 
-	// Fail closed: a reader whose source published no top-k selection must refuse
-	// rather than silently contract against an empty index list.
 	empty, err2 := NewV41AttentionState(hd, 8)
 	if err2 != nil {
 		t.Fatal(err2)
@@ -539,8 +474,6 @@ func TestV41AttentionSourcePublishReaderReuse(t *testing.T) {
 	}
 }
 
-// TestV41AttentionCompressedGeometry validates declared extents before any mask
-// allocation or contraction. Overflow cases carry only zero or four query values.
 // fak-test:runtime fast est=10ms
 func TestV41AttentionCompressedGeometry(t *testing.T) {
 	maxInt := int(^uint(0) >> 1)
@@ -574,8 +507,6 @@ func TestV41AttentionCompressedGeometry(t *testing.T) {
 		})
 	}
 
-	// Two completed rows remain available while causality admits them one at a
-	// time. The independent scalar oracle also covers the zero-visible prefix.
 	q := [][]float32{{1}, {1}, {1}, {1}}
 	rows := [][]float32{{2}, {3}}
 	sink := []float32{0}

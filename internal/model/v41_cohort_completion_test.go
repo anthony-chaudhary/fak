@@ -106,7 +106,6 @@ func TestV41OwnedCohortPreservesIncompleteUnwind(t *testing.T) {
 						boundaryReturned = true
 					}()
 					<-done
-					// Detach the fixture's synthetic scope before ordinary session cleanup.
 					scope.live = false
 					for _, lane := range lanes {
 						lane.session.backendExecutionScope = nil

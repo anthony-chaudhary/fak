@@ -6,9 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The production constructor, demand path, and Close must bound request bookkeeping even
-// when device weights remain hot for the entire model lifetime. This test also compiles
-// against the unrepaired implementation: retained memberships then grow to 3 * requests.
 // fak-test:runtime fast est=5s lane=default
 func TestModelSharedExpertRingRequestLedgerBounded(t *testing.T) {
 	t.Parallel()
@@ -43,8 +40,6 @@ func TestModelSharedExpertRingRequestLedgerBounded(t *testing.T) {
 	if st.DistinctServes != 3*requests || st.SharedResidencies != 3 || st.CrossAgentHits != 6*(requests-1) || st.Demands != 6*requests || st.Ring.Hits != 6*requests-3 || st.Refusals != 0 || st.PageInBytes != f.budget {
 		t.Fatalf("request history accounting changed: %+v", st)
 	}
-	// Inspect retained identity membership, not process RSS or fixture allocations. No new
-	// implementation types are referenced, so this assertion is usable on the exact base.
 	sh.mu.Lock()
 	retained := 0
 	for _, set := range sh.ledger.served {
@@ -78,9 +73,6 @@ func modelLedgerCheckOutput(t *testing.T, got, want []float32) {
 	}
 }
 
-// Stable public identities retain historical deduplication. An explicit name equal to a
-// former automatic label is still a distinct identity, including for payer attribution.
-// Eviction starts a fresh accounting span for both identity kinds.
 // fak-test:runtime fast est=1s lane=default
 func TestModelSharedExpertRingNamedLedgerIdentity(t *testing.T) {
 	t.Parallel()
@@ -133,8 +125,6 @@ func TestModelSharedExpertRingNamedLedgerIdentity(t *testing.T) {
 	stable.Close()
 	check(9, 3, 24)
 
-	// The fixture fits exactly one expert. Another expert evicts the old three
-	// projections; demanding the original again must start fresh history.
 	evictor := f.session(t)
 	forward(evictor, 1, 1)
 	forward(evictor, 0, 1)
@@ -149,7 +139,6 @@ func TestModelSharedExpertRingNamedLedgerIdentity(t *testing.T) {
 	}
 }
 
-// Live automatic agents still need independent deduplication while their requests overlap.
 // fak-test:runtime fast est=1s lane=default
 func TestModelSharedExpertRingLiveLedgerDedup(t *testing.T) {
 	t.Parallel()

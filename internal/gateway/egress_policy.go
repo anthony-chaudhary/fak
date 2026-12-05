@@ -1,7 +1,3 @@
-// Adapted from opensandbox-group/OpenSandbox specs/egress-api.yaml:1
-// Clean-room Go policy evaluation and credential-vault placeholder substitution
-// at the gateway egress boundary; no proxy server or hosted runtime coupling.
-
 package gateway
 
 import (
@@ -33,8 +29,6 @@ const (
 	EgressDeny  EgressAction = "deny"
 )
 
-// EgressRule is one ordered outbound policy rule matching either a CIDR/IP
-// (normalized to netip.Prefix) or an exact/wildcard domain name.
 type EgressRule struct {
 	Action EgressAction
 	Target string
@@ -77,8 +71,6 @@ type compiledEgressRule struct {
 	ports   map[uint16]struct{}
 }
 
-// EgressPolicy evaluates outbound egress requests against ordered CIDR and
-// domain/wildcard rules under a strict default-deny posture.
 type EgressPolicy struct {
 	defaultAction EgressAction
 	rules         []compiledEgressRule
@@ -125,10 +117,6 @@ func NewEgressPolicy(cfg EgressPolicyConfig) (*EgressPolicy, error) {
 	}, nil
 }
 
-// ParseEgressDestination parses and normalizes host/IP and optional port
-// ("example.com:443", "[2001:db8::1]:443", "::1", "10.0.0.1:8080"), rejecting
-// invalid ports, URL userinfo/paths, IPv6 zone IDs, and unmapping IPv4-mapped
-// IPv6 addresses so IPv4 CIDR rules cannot be bypassed via ::ffff:a.b.c.d.
 func ParseEgressDestination(target string) (EgressDestination, error) {
 	s := strings.TrimSpace(target)
 	if s == "" {
@@ -340,8 +328,6 @@ func (m egressTargetMatcher) matches(dest EgressDestination) bool {
 	return dest.Host == m.domain
 }
 
-// Evaluate checks target against the compiled policy in rule order. A nil policy
-// or empty/invalid target fails closed.
 func (p *EgressPolicy) Evaluate(target string) (EgressDecision, error) {
 	dest, err := ParseEgressDestination(target)
 	if err != nil {
@@ -387,8 +373,6 @@ func (p *EgressPolicy) Evaluate(target string) (EgressDecision, error) {
 	}, nil
 }
 
-// VaultCredential registers one secret placeholder and the destination hosts it
-// is authorized to be injected toward at the gateway egress boundary.
 type VaultCredential struct {
 	Name         string
 	Placeholder  string
@@ -418,17 +402,12 @@ func (c *compiledVaultCredential) allowsDestination(dest EgressDestination) bool
 	return false
 }
 
-// EgressCredentialVault holds credential placeholders and injects real secret
-// values only when resolving at an authorized egress destination. Safe for
-// concurrent use.
 type EgressCredentialVault struct {
 	mu           sync.RWMutex
 	byToken      map[string]*compiledVaultCredential
 	placeholders []string // sorted longest-first for deterministic single-pass scanning
 }
 
-// NewEgressCredentialVault validates and stores creds. Empty secrets, missing
-// AllowedHosts, or duplicate placeholders fail closed.
 func NewEgressCredentialVault(creds ...VaultCredential) (*EgressCredentialVault, error) {
 	v := &EgressCredentialVault{
 		byToken: make(map[string]*compiledVaultCredential, len(creds)),
@@ -494,8 +473,6 @@ func (v *EgressCredentialVault) Add(cred VaultCredential) error {
 	return nil
 }
 
-// ResolvePlaceholder resolves a single placeholder token for target, failing
-// closed on invalid target, unknown placeholder, or unauthorized destination host.
 func (v *EgressCredentialVault) ResolvePlaceholder(target, placeholder string) (string, error) {
 	dest, err := ParseEgressDestination(target)
 	if err != nil {
@@ -516,9 +493,6 @@ func (v *EgressCredentialVault) ResolvePlaceholder(target, placeholder string) (
 	return cred.secret, nil
 }
 
-// Substitute performs single-pass fail-closed substitution of credential
-// placeholders in input for target. Any unregistered {{...}} token or host
-// mismatch returns an error without revealing secret values.
 func (v *EgressCredentialVault) Substitute(target, input string) (string, error) {
 	dest, err := ParseEgressDestination(target)
 	if err != nil {
@@ -555,8 +529,6 @@ func (v *EgressCredentialVault) Substitute(target, input string) (string, error)
 			}
 		}
 
-		// Also scan for generic {{...}} tokens so unresolved placeholders fail closed
-		// instead of leaking through to an outbound request.
 		if genIdx, genTok, found := findGenericPlaceholder(input, cursor); found {
 			if matchPos < 0 || genIdx < matchPos {
 				matchPos = genIdx
@@ -589,9 +561,6 @@ func (v *EgressCredentialVault) Substitute(target, input string) (string, error)
 	return b.String(), nil
 }
 
-// SubstituteHeaders returns a fresh header map with all placeholder tokens
-// resolved for target, or an error if any header contains a missing or
-// disallowed-host placeholder.
 func (v *EgressCredentialVault) SubstituteHeaders(target string, headers map[string]string) (map[string]string, error) {
 	if _, err := ParseEgressDestination(target); err != nil {
 		return nil, err
@@ -651,15 +620,11 @@ func isPlaceholderName(inner string) bool {
 	return true
 }
 
-// EgressBoundary pairs an EgressPolicy with an EgressCredentialVault so
-// policy enforcement precedes credential injection on every outbound call.
 type EgressBoundary struct {
 	Policy *EgressPolicy
 	Vault  *EgressCredentialVault
 }
 
-// AuthorizeAndSubstituteHeaders enforces policy first (failing closed on deny
-// or nil policy) and only then resolves credential placeholders for target.
 func (b *EgressBoundary) AuthorizeAndSubstituteHeaders(target string, headers map[string]string) (EgressDecision, map[string]string, error) {
 	if b == nil || b.Policy == nil {
 		dec, err := (*EgressPolicy)(nil).Evaluate(target)

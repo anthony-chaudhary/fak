@@ -10,9 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41Q2KEmbeddingTestRaw builds a Q2_K table that exercises the zero-sign and
-// rounding corners: negative d, zero scale/min nibbles, an f16 subnormal min
-// and both signs of a zero min.
 func v41Q2KEmbeddingTestRaw(vocab, hidden int, seed int64) []byte {
 	rng := rand.New(rand.NewSource(seed))
 	blocks := vocab * hidden / qkK
@@ -32,8 +29,6 @@ func v41Q2KEmbeddingTestRaw(vocab, hidden int, seed int64) []byte {
 	return raw
 }
 
-// v41Q2KEmbeddingShaderOracle mirrors the shader's per-element index mapping and
-// operation order, independent of the host super-block loop it must equal.
 func v41Q2KEmbeddingShaderOracle(raw []byte, hidden int, ids []int) []float32 {
 	out := make([]float32, len(ids)*hidden)
 	rowBytes := hidden / qkK * q2kBlockBytes
@@ -106,10 +101,6 @@ func (b *v41Q2KEmbeddingTestBackend) Free(x compute.Tensor) {
 	b.v41DenseTestBackend.Free(x)
 }
 
-// Refs #13668. A Q2_K token table gathers on the device without an F32 table:
-// the panel equals the host Q2_K dequantization bit for bit (signed zeros
-// included), the packed table is staged once, a selected failure fails closed,
-// and other packed formats keep a typed device-only refusal.
 // fak-test:runtime fast est=500ms lane=default
 func TestV41Q2KEmbeddingGatherDeviceDispatch(t *testing.T) {
 	const vocab, hidden = 11, 512

@@ -26,12 +26,6 @@ const (
 	dflash2MaxReadElements      = 1 << 16
 )
 
-// dflash2Weights owns an immutable BF16 sidecar, not a target Model. Opening it
-// does not admit execution: the future drafter must separately bind the exact
-// target weights, tokenizer, template, feature taps, and borrowed embedding/head.
-// The file must remain immutable until Close. Concurrent reads are supported;
-// Close waits for readers, closes the file once, and rejects subsequent reads.
-// No tensor or complete checkpoint is expanded into a persistent f32 allocation.
 type dflash2Weights struct {
 	mu       sync.RWMutex
 	r        io.ReaderAt
@@ -53,9 +47,6 @@ type dflash2WeightContract struct {
 	shapes    map[string][]int
 }
 
-// qwen38DFlash2WeightContract describes the stock five-layer Z Lab artifact at
-// the revision above, not a generic Qwen causal LM or a classic MTP head.
-// Shapes are source-derived and are checked against the actual file on open.
 func qwen38DFlash2WeightContract() dflash2WeightContract {
 	shapes := map[string][]int{
 		"fc.weight":          {5120, 25600},
@@ -105,9 +96,6 @@ func openQwen38DFlash2Weights(ctx context.Context, path string) (*dflash2Weights
 	return newDFlash2Weights(ctx, f, st.Size(), f, qwen38DFlash2WeightContract())
 }
 
-// newDFlash2Weights owns closer on both success and failure. The configurable
-// private contract permits tiny loader tests; the production opener above always
-// supplies the pinned stock contract. Parsing, hashing, and reads remain bounded.
 func newDFlash2Weights(ctx context.Context, r io.ReaderAt, size int64, closer io.Closer, contract dflash2WeightContract) (_ *dflash2Weights, err error) {
 	keep := false
 	defer func() {
@@ -136,8 +124,6 @@ func newDFlash2Weights(ctx context.Context, r io.ReaderAt, size int64, closer io
 	if headerBytes == 0 || headerBytes > dflash2MaxHeaderBytes || headerBytes > uint64(size-8) {
 		return nil, fmt.Errorf("dflash2: header exceeds bounded file contract")
 	}
-	// Keep the already bounded length: do not reread it through an allocator
-	// whose limit is the entire checkpoint size. Reuse native header validation.
 	header := make([]byte, 8+int(headerBytes))
 	copy(header, length[:])
 	if n, err := r.ReadAt(header[8:], 8); err != nil || n != len(header)-8 {
@@ -153,8 +139,6 @@ func newDFlash2Weights(ctx context.Context, r io.ReaderAt, size int64, closer io
 		return nil, err
 	}
 	h := sha256.New()
-	// Authenticate exactly the header we parsed, rather than a second read that
-	// could differ. The immutable-file lifetime precondition still applies.
 	_, _ = h.Write(header)
 	section := io.NewSectionReader(r, sf.dataBase, size-sf.dataBase)
 	buf := make([]byte, 64<<10)
@@ -234,17 +218,10 @@ func dflash2ValidateTensors(sf *safetensorsFile, shapes map[string][]int) (map[s
 	return tensors, nil
 }
 
-// ReadBF16 widens one bounded, contiguous row/span without exposing file storage.
-// An error leaves dst unchanged. Successful reads may execute concurrently into
-// caller-owned, disjoint destinations. The caller owns synchronization of dst.
 func (w *dflash2Weights) ReadBF16(ctx context.Context, name string, first int64, dst []float32) error {
 	return w.readBF16WithScratch(ctx, name, first, dst, nil)
 }
 
-// readBF16WithScratch keeps the same bounded, failure-atomic read contract.
-// A nonnil caller-owned scratch buffer avoids allocation; it may change on
-// failure and must not be shared by concurrent calls or alias dst, including
-// through unsafe conversions. No buffer is retained.
 func (w *dflash2Weights) readBF16WithScratch(ctx context.Context, name string, first int64, dst []float32, scratch []byte) error {
 	if ctx == nil {
 		return fmt.Errorf("dflash2: context is required")
@@ -301,17 +278,11 @@ func (w *dflash2Weights) Close() error {
 }
 
 var (
-	// ErrDFlash2SidecarUnavailable marks a pinned sidecar that cannot be
-	// opened or authenticated for a load. Callers surface it verbatim: the
-	// serial verify route stays visible instead of a silent host fallback.
 	ErrDFlash2SidecarUnavailable = errors.New("dflash2: sidecar artifact unavailable")
 	// ErrDFlash2SidecarReleased marks a handle retired by its last release.
 	ErrDFlash2SidecarReleased = errors.New("dflash2: sidecar handle released")
 )
 
-// dflash2RetainSidecarOpener opens and authenticates one sidecar file. The
-// private test seam lets the retention lifecycle run against a tiny real
-// file instead of the 3.8 GiB stock artifact.
 var dflash2RetainSidecarOpener = openQwen38DFlash2Weights
 
 type qwen38DFlash2SidecarEntry struct {
@@ -319,31 +290,17 @@ type qwen38DFlash2SidecarEntry struct {
 	refs int
 }
 
-// dflash2SidecarRetention retains the pinned BF16 sidecar once per load:
-// every retained handle shares the single authenticated reader, and the last
-// release closes the file. The key is the cleaned absolute path; the file
-// must remain immutable for the whole load, matching the stock opener.
 var dflash2SidecarRetention = struct {
 	sync.Mutex
 	entries map[string]*qwen38DFlash2SidecarEntry
 }{entries: map[string]*qwen38DFlash2SidecarEntry{}}
 
-// Qwen38DFlash2Sidecar is one retained reference to the pinned stock BF16
-// sidecar. A load retains it once and releases it when the load retires;
-// requests borrow it through the WithSidecar constructors and never close it.
-// Handles are independent: releasing one leaves the others and the shared
-// reader untouched until the last release.
 type Qwen38DFlash2Sidecar struct {
 	mu       sync.Mutex
 	path     string
 	released bool
 }
 
-// RetainQwen38DFlash2Sidecar opens and authenticates the pinned sidecar once
-// per load and returns one retained reference. Concurrent retains of the same
-// path share the single open; only the first pays the full hash. An
-// unavailable, corrupt, or non-absolute artifact fails with
-// ErrDFlash2SidecarUnavailable before any handle escapes.
 func RetainQwen38DFlash2Sidecar(ctx context.Context, path string) (*Qwen38DFlash2Sidecar, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("%w: context required", ErrDFlash2SidecarUnavailable)
@@ -382,9 +339,6 @@ func (s *Qwen38DFlash2Sidecar) Path() string {
 	return s.path
 }
 
-// Release retires one retained reference. The last release closes the file
-// and drops the entry; earlier releases leave the shared reader live. A
-// second release of the same handle fails with ErrDFlash2SidecarReleased.
 func (s *Qwen38DFlash2Sidecar) Release() error {
 	if s == nil {
 		return nil
@@ -411,10 +365,6 @@ func (s *Qwen38DFlash2Sidecar) Release() error {
 	return entry.w.Close()
 }
 
-// borrow hands out the shared reader while at least one reference lives. It
-// takes no reference: the owning load already holds one. A released or
-// vanished entry refuses with ErrDFlash2SidecarReleased; nothing reopens the
-// artifact behind a caller's back.
 func (s *Qwen38DFlash2Sidecar) borrow() (*dflash2Weights, error) {
 	if s == nil {
 		return nil, ErrDFlash2SidecarReleased

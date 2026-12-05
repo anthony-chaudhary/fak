@@ -7,37 +7,6 @@ import (
 	"strings"
 )
 
-// deepseek_budget.go — DeepSeek V4 long-context memory/compute BUDGET calculator
-// (#3015, under the DeepSeek V4 support program #3006).
-//
-// This is a DETERMINISTIC estimator, NOT a benchmark. It turns DeepSeek's
-// paper-claimed and card-documented model constants into per-context-length
-// weight-storage and compute-proxy budgets so fak can reason about what a 1M
-// context COSTS before ever claiming to serve it natively.
-//
-// PROVENANCE DISCIPLINE is the load-bearing property. Every emitted number carries
-// exactly one label from a CLOSED set, and the calculator FAILS CLOSED if it cannot
-// honestly attach one:
-//
-//   - SOURCE_DOCUMENTED: a constant published by DeepSeek or the HF model card
-//     (total/active parameter counts, the 1M context ceiling, precision widths).
-//   - PAPER_CLAIMED: a RELATIVE ratio DeepSeek's V4 paper asserts versus V3.2 (the
-//     27%/10% FLOP and 10%/7% KV reductions at 1M). DeepSeek's OWN claim — never a
-//     fak measurement, and never multiplied into an absolute fak number without a
-//     witnessed baseline.
-//   - MODELED: a value this calculator DERIVES from documented constants under a
-//     stated assumption (e.g. an FP4/FP8 mixed-precision weight-storage bound).
-//   - WITNESSED: a value fak measured under its own gateway path. NONE exist yet;
-//     this deterministic calculator NEVER emits this label — a witnessed row can
-//     only come from the #3013/#3014 serving telemetry.
-//
-// The honest-refusal rule (ClaimNativeSupport) is the whole point of the seam: no
-// row and no report may assert "1M native support" while every load-bearing number
-// is MODELED or PAPER_CLAIMED. The claim is REFUSED until resident-memory,
-// cache-layout, and throughput WITNESSES exist. See the paper's ratios recorded
-// here as PAPER_CLAIMED, not as fak benchmarks — they are not a fak result until
-// measured under fak.
-
 // DeepSeekBudgetProvenance is the closed label vocabulary above.
 type DeepSeekBudgetProvenance string
 
@@ -60,9 +29,6 @@ var validBudgetProvenance = map[DeepSeekBudgetProvenance]bool{
 	ProvenanceWitnessed:        true,
 }
 
-// DeepSeekBudgetProvenanceValid reports whether label is a member of the closed
-// provenance vocabulary (and non-empty). The report's own invariant test uses it to
-// FAIL if any emitted row is unlabeled or carries an off-vocabulary label.
 func DeepSeekBudgetProvenanceValid(label DeepSeekBudgetProvenance) bool {
 	return validBudgetProvenance[label]
 }
@@ -84,20 +50,13 @@ const (
 	DeepSeekV4FlashKVRatioVsV32   = 0.07 // V4 Flash uses 7% of V3.2 KV cache.
 	DeepSeekV4FlashFLOPRatioVsV32 = 0.10 // V4 Flash uses 10% of V3.2 single-token FLOPs.
 
-	// Precision widths (bytes per parameter). FP4 = 4 bits, FP8 = 8 bits. The HF card
-	// lists V4 Pro as FP4 (MoE experts) + FP8 (most other params) mixed, so the true
-	// resident weight size sits between the all-FP4 floor and the all-FP8 ceiling.
 	bytesPerParamFP4 = 0.5
 	bytesPerParamFP8 = 1.0
 
-	// DeepSeekBudgetSourceV4Paper / ...V4ProCard name the provenance sources, in the
-	// same source-string convention deepseek_pricing.go uses.
 	DeepSeekBudgetSourceV4Paper   = "https://arxiv.org/html/2606.19348v1"
 	DeepSeekBudgetSourceV4ProCard = "https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro"
 )
 
-// deepSeekBudgetNote is the honest header the report always carries: the paper's
-// relative ratios are DeepSeek's claims, not fak benchmarks, until measured under fak.
 const deepSeekBudgetNote = "DeepSeek's relative KV/FLOP ratios (PAPER_CLAIMED) are DeepSeek's own vs-V3.2 figures, " +
 	"NOT a fak benchmark. No row is WITNESSED until measured under fak's gateway path (#3013/#3014). " +
 	"Absolute long-context KV is only estimated (MODELED) when a witnessed V3.2 per-token KV baseline is supplied."
@@ -116,10 +75,6 @@ type DeepSeekModelSpec struct {
 	Sources           []string                 `json:"sources"`
 }
 
-// deepSeekBudgetSpecFor resolves the built-in V4 budget spec for a model id. It
-// FAILS CLOSED exactly like DeepSeekCachePricingFor: only the two current V4 tiers
-// (and the documented pre-V4 aliases mapping to the flash tier) resolve; any other
-// id returns ok=false so no caller budgets off a guessed or stale row.
 func deepSeekBudgetSpecFor(model string) (DeepSeekModelSpec, bool) {
 	switch strings.ToLower(strings.TrimSpace(model)) {
 	case "deepseek-v4-pro":
@@ -150,29 +105,13 @@ func deepSeekBudgetSpecFor(model string) (DeepSeekModelSpec, bool) {
 	return DeepSeekModelSpec{}, false
 }
 
-// BudgetInputs tunes the deterministic budget. The zero value is a valid,
-// maximally-honest default: default context buckets, and KV left ratio-only
-// (no absolute long-context KV invented without a witnessed baseline).
 type BudgetInputs struct {
-	// V32KVBytesPerToken, if > 0, is a DeepSeek-V3.2-class KV-cache size per context
-	// token (bytes). Supplying it turns the paper's PAPER_CLAIMED KV ratio into a
-	// MODELED absolute per-context KV estimate (ratio × baseline × tokens). Left 0,
-	// the calculator REFUSES to invent an absolute long-context memory number.
 	V32KVBytesPerToken float64
-	// Contexts overrides the default context-length buckets (tokens). Values above a
-	// model's documented context ceiling are dropped.
-	Contexts []int
+	Contexts           []int
 }
 
-// defaultBudgetContexts are the 4K / 32K / 128K / 512K / 1M buckets the #3015 scope
-// names, clamped per model to the documented context ceiling. The top bucket is the
-// decimal 1,000,000-token ceiling itself (DeepSeekV4MaxContextTokens), not 2^20, so
-// the "1M" row is actually emitted rather than clamped away as over-ceiling.
 var defaultBudgetContexts = []int{4096, 32768, 131072, 524288, DeepSeekV4MaxContextTokens}
 
-// WeightStorageBudget bounds resident weight size for the FP4+FP8 mixed layout. The
-// exact expert/dense split is not published, so the calculator emits documented
-// bounds instead of a fabricated point estimate.
 type WeightStorageBudget struct {
 	FloorBytes   float64                  `json:"floor_bytes"`   // all-FP4 lower bound
 	CeilingBytes float64                  `json:"ceiling_bytes"` // all-FP8 upper bound
@@ -180,8 +119,6 @@ type WeightStorageBudget struct {
 	Note         string                   `json:"note"`
 }
 
-// ComputeBudget is the activated-parameter single-token compute proxy plus the
-// paper's claimed relative FLOP reduction (kept separate, never multiplied in).
 type ComputeBudget struct {
 	ActiveParamFLOPsPerToken float64                  `json:"active_param_flops_per_token"` // 2N proxy over active params
 	Provenance               DeepSeekBudgetProvenance `json:"provenance"`
@@ -190,8 +127,6 @@ type ComputeBudget struct {
 	Note                     string                   `json:"note"`
 }
 
-// ContextBudgetRow is one context-length bucket's KV budget. AbsoluteKVBytes is only
-// populated (and only MODELED, never WITNESSED) when a V3.2 KV baseline was supplied.
 type ContextBudgetRow struct {
 	ContextTokens     int                      `json:"context_tokens"`
 	KVRatioVsV32      float64                  `json:"kv_ratio_vs_v32"`
@@ -201,9 +136,6 @@ type ContextBudgetRow struct {
 	Note              string                   `json:"note"`
 }
 
-// NativeSupportClaim is the honest-refusal verdict. Granted is true only when the
-// three load-bearing witnesses exist; the deterministic calculator supplies none,
-// so a default report ALWAYS refuses.
 type NativeSupportClaim struct {
 	Model            string   `json:"model"`
 	Claim            string   `json:"claim"`
@@ -223,8 +155,6 @@ type DeepSeekBudgetReport struct {
 	NativeSupport NativeSupportClaim  `json:"native_support"`
 }
 
-// DeepSeekBudget builds the deterministic long-context budget for a model id. It
-// FAILS CLOSED (ok=false) for any id outside the built-in V4 table.
 func DeepSeekBudget(model string, in BudgetInputs) (DeepSeekBudgetReport, bool) {
 	spec, ok := deepSeekBudgetSpecFor(model)
 	if !ok {
@@ -264,8 +194,6 @@ func DeepSeekBudget(model string, in BudgetInputs) (DeepSeekBudgetReport, bool) 
 			Note:          "KV ratio-only: no absolute KV without a witnessed V3.2 baseline.",
 		}
 		if in.V32KVBytesPerToken > 0 {
-			// A supplied baseline turns the paper ratio into a MODELED absolute — still
-			// a model (ratio × baseline), never WITNESSED for the V4 tier itself.
 			row.AbsoluteKVBytes = spec.KVCacheRatioVsV32 * in.V32KVBytesPerToken * float64(tokens)
 			row.Provenance = ProvenanceModeled
 			row.Note = "absolute KV = paper KV ratio × supplied V3.2 per-token baseline × context tokens (MODELED)."
@@ -287,17 +215,12 @@ func DeepSeekBudget(model string, in BudgetInputs) (DeepSeekBudgetReport, bool) 
 	return report, true
 }
 
-// claimNativeSupport is the honest-refusal kernel. The deterministic report carries
-// no witnessed rows, so it enumerates the three missing witnesses and REFUSES the
-// "1M native support" claim rather than launder MODELED/PAPER_CLAIMED numbers into one.
 func (r DeepSeekBudgetReport) claimNativeSupport() NativeSupportClaim {
 	var missing []string
 	if !r.hasWitnessedRow() {
 		// Resident-memory witness: any absolute-memory row proven under fak.
 		missing = append(missing, "resident-memory witness (measured KV/weights under fak)")
 	}
-	// Cache-layout and throughput witnesses are structurally absent from a
-	// deterministic estimate — they can only come from serving telemetry.
 	missing = append(missing,
 		"cache-layout witness (observed hybrid KV / state-cache behavior)",
 		"throughput witness (measured TTFT/TPOT at the target context)")
@@ -315,9 +238,6 @@ func (r DeepSeekBudgetReport) claimNativeSupport() NativeSupportClaim {
 	}
 }
 
-// hasWitnessedRow reports whether any emitted row carries the WITNESSED label. The
-// deterministic calculator never emits it, so this is always false today — but the
-// refusal kernel is written to flip automatically once a witnessed row appears.
 func (r DeepSeekBudgetReport) hasWitnessedRow() bool {
 	for _, row := range r.Rows() {
 		if row.Provenance == ProvenanceWitnessed {
@@ -327,15 +247,11 @@ func (r DeepSeekBudgetReport) hasWitnessedRow() bool {
 	return false
 }
 
-// BudgetProvenanceRow is one flattened (name, provenance) pair for the every-row
-// -is-labeled invariant. The acceptance test asserts every row here is labeled.
 type BudgetProvenanceRow struct {
 	Name       string
 	Provenance DeepSeekBudgetProvenance
 }
 
-// Rows flattens every provenance-bearing figure in the report into a single list so
-// a caller (and the invariant test) can assert NO row is emitted unlabeled.
 func (r DeepSeekBudgetReport) Rows() []BudgetProvenanceRow {
 	rows := []BudgetProvenanceRow{
 		{Name: "spec.params", Provenance: r.Spec.Provenance},
@@ -358,9 +274,6 @@ func (r DeepSeekBudgetReport) RenderJSON() ([]byte, error) {
 	return json.MarshalIndent(r, "", "  ")
 }
 
-// RenderMarkdown emits the report as a provenance-labeled markdown page: the honest
-// header note, the spec, the weight-storage bounds, the compute proxy, a per-context
-// KV table with a provenance column per row, and the native-support refusal line.
 func (r DeepSeekBudgetReport) RenderMarkdown() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# DeepSeek %s — long-context budget (MODELED)\n\n", r.Model)

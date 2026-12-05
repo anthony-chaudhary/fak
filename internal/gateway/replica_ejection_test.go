@@ -10,14 +10,11 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// fakeClock is a manually advanced membership clock.
 type fakeClock struct{ t time.Time }
 
 func (c *fakeClock) now() time.Time          { return c.t }
 func (c *fakeClock) advance(d time.Duration) { c.t = c.t.Add(d) }
 
-// ejectionFleet registers w1/w2 healthy under default hysteresis (HealthyAfter=1,
-// UnhealthyAfter=2) and default ejection seeds (30s base, 5m cap) on a fake clock.
 func ejectionFleet(t *testing.T) (*FleetMembership, *scriptedProbe, *fakeClock) {
 	t.Helper()
 	sp := newScriptedProbe()
@@ -38,8 +35,6 @@ func healthOf(t *testing.T, m *FleetMembership, id string) WorkerHealth {
 	return s.Health
 }
 
-// ejectByDispatch drives UnhealthyAfter transport failures against id so it
-// crosses to unhealthy, which opens an ejection window.
 func ejectByDispatch(t *testing.T, m *FleetMembership, id string) {
 	t.Helper()
 	for i := 0; i < m.unhealthyAfter; i++ {
@@ -50,7 +45,6 @@ func ejectByDispatch(t *testing.T, m *FleetMembership, id string) {
 	}
 }
 
-// ejectionWindow is how long a successful probe stays unable to re-admit id.
 func ejectionWindow(m *FleetMembership, id string) time.Duration {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -74,7 +68,6 @@ func TestReplicaEjectionNthDispatchFailureEjectsForBase(t *testing.T) {
 		t.Fatalf("first ejection window = %s, want %s", got, defaultEjectBase)
 	}
 
-	// The 5s probe tick answers OK but cannot cut the window short.
 	for elapsed := fleetHealthInterval; elapsed < defaultEjectBase; elapsed += fleetHealthInterval {
 		clk.advance(fleetHealthInterval)
 		m.ProbeOnce(ctx)
@@ -111,7 +104,6 @@ func TestReplicaEjectionRepeatEscalatesAndCaps(t *testing.T) {
 		}
 	}
 
-	// A quiet period of at least the cap resets the escalation to the base window.
 	clk.advance(defaultEjectMax)
 	ejectByDispatch(t, m, "w1")
 	if got := ejectionWindow(m, "w1"); got != defaultEjectBase {
@@ -131,7 +123,6 @@ func TestReplicaEjectionBusyAndProbeFailuresDoNotEject(t *testing.T) {
 		t.Fatalf("busy 503s ejected w1 (health %s)", h)
 	}
 
-	// A probe-driven outage keeps the pre-existing contract: the next OK probe re-admits.
 	sp.set("w2", false)
 	m.ProbeOnce(ctx)
 	m.ProbeOnce(ctx)
@@ -153,14 +144,12 @@ func TestReplicaEjectionBusyAndProbeFailuresDoNotEject(t *testing.T) {
 func TestFleetMembershipFailOpenWhenEveryHolderUnhealthy(t *testing.T) {
 	m, _, _ := ejectionFleet(t)
 
-	// One healthy peer left: no fail-open, placement stays on the healthy one.
 	ejectByDispatch(t, m, "w1")
 	cands, err := m.CandidatesForModel("")
 	if err != nil || len(cands) != 1 || cands[0].ID != "w2" {
 		t.Fatalf("one ejected: candidates = %v, %v; want [w2]", cands, err)
 	}
 
-	// Every holder unhealthy (both ejected): admit them all instead of an outage.
 	ejectByDispatch(t, m, "w2")
 	cands, err = m.CandidatesForModel("")
 	if err != nil || len(cands) != 2 {
@@ -177,7 +166,6 @@ func TestFleetMembershipFailOpenWhenEveryHolderUnhealthy(t *testing.T) {
 	}
 	r.Release()
 
-	// Fail-open still tries each worker once and then returns the typed verdict.
 	var tried []string
 	_, err = m.Dispatch(context.Background(), func(_ context.Context, spec WorkerSpec) error {
 		tried = append(tried, spec.ID)
@@ -191,18 +179,12 @@ func TestFleetMembershipFailOpenWhenEveryHolderUnhealthy(t *testing.T) {
 	}
 }
 
-// escalating ejection state machine — N-1 consecutive failures do not eject, the
-// Nth ejects for the base window, repeats escalate one step up to the cap,
-// 500/504 responses never increment the failure streak, and an all-ejected pool
-// still returns a replica (fail-open).
-//
 // fak-test:runtime fast est=10ms lane=default
 func TestReplicaEjectionEscalation(t *testing.T) {
 	m, _, clk := ejectionFleet(t)
 	ctx := context.Background()
 	n := m.unhealthyAfter // N: consecutive counted failures that cross to unhealthy
 
-	// N-1 consecutive failures do not eject; the Nth ejects for the base window.
 	for i := 0; i < n-1; i++ {
 		m.markDispatchFailure("w1", io.ErrUnexpectedEOF)
 	}
@@ -220,7 +202,6 @@ func TestReplicaEjectionEscalation(t *testing.T) {
 		t.Fatalf("first ejection window = %s, want %s", got, defaultEjectBase)
 	}
 
-	// A repeat ejection escalates one step and caps at the maximum window.
 	for step := 2; ; step++ {
 		clk.advance(ejectionWindow(m, "w1")) // expire the current window exactly
 		m.ProbeOnce(ctx)                     // re-admit right at the window edge
@@ -242,8 +223,6 @@ func TestReplicaEjectionEscalation(t *testing.T) {
 		}
 	}
 
-	// A 500 or 504 response never increments the failure streak: request-specific
-	// errors and slow-but-working timeouts are not evidence the replica is broken.
 	for i := 0; i < 3*n; i++ {
 		m.markDispatchFailure("w2", &agent.UpstreamStatusError{Status: 500})
 		m.markDispatchFailure("w2", &agent.UpstreamStatusError{Status: 504})
@@ -261,7 +240,6 @@ func TestReplicaEjectionEscalation(t *testing.T) {
 		t.Fatalf("500/504 responses opened a %s ejection window, want none", got)
 	}
 
-	// With every replica ejected, selection still returns a replica (fail-open).
 	ejectByDispatch(t, m, "w2") // w1 is inside its capped window from above
 	cands, err := m.CandidatesForModel("")
 	if err != nil || len(cands) != 2 {
@@ -272,18 +250,11 @@ func TestReplicaEjectionEscalation(t *testing.T) {
 	}
 }
 
-// machine wired into the live fleet health loop — an ejected replica leaves
-// rotation for its window and returns when it expires, an all-ejected fleet keeps
-// returning replicas, and the flat unhealthyAfter hysteresis remains the fallback
-// when no dispatch ejection engages.
-//
 // fak-test:runtime fast est=10ms lane=default
 func TestReplicaEjectionMembershipWiring(t *testing.T) {
 	m, sp, clk := ejectionFleet(t)
 	ctx := context.Background()
 
-	// An ejected replica leaves rotation for its window and returns when it
-	// expires: live probe ticks keep answering OK but cannot pull it back in.
 	ejectByDispatch(t, m, "w1")
 	ticks := 3
 	for i := 0; i < ticks; i++ {
@@ -308,8 +279,6 @@ func TestReplicaEjectionMembershipWiring(t *testing.T) {
 		t.Fatalf("after window expiry: admissible = %v, want both back in rotation", admIDs(adm))
 	}
 
-	// An all-ejected fleet keeps returning replicas (fail-open); rotation never
-	// empties even though no replica is admissible.
 	ejectByDispatch(t, m, "w1")
 	ejectByDispatch(t, m, "w2")
 	spec, ok := m.Pick()
@@ -327,9 +296,6 @@ func TestReplicaEjectionMembershipWiring(t *testing.T) {
 		t.Fatalf("all ejected: Dispatch = %q, %v; want served fail-open", served.ID, err)
 	}
 
-	// The flat unhealthyAfter hysteresis remains the fallback when no dispatch
-	// ejection engages: a probe-driven outage crosses on N failed probes, opens no
-	// ejection window, and the next OK probe re-admits under healthyAfter.
 	fresh := NewFleetMembership(MembershipConfig{Probe: sp.probe, Now: clk.now})
 	mustAdd(t, fresh, WorkerSpec{ID: "p1"})
 	sp.set("p1", true)

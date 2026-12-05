@@ -6,22 +6,9 @@ import (
 	"testing"
 )
 
-// dsa_indexer_share_test.go — witnesses the layer-group-scoped DSA light-indexer
-// selection cache (dsa_indexer_share.go). The contract under test is the mlx-lm
-// GLM-5.2 cross-layer indexer sharing port: aliasing layers in a group share ONE
-// top-k selection per step, and a layer outside the group never shares it.
-//
-// The "must fail if each layer recomputes independently" property is pinned by
-// counting computations: a per-layer recompute would drive Computes() to the layer
-// count, not 1.
-
-// dsaShareFixture is a small, unambiguous indexer input: distinct scores per key
-// position so the top-k selection is deterministic and has no unintended ties.
 func dsaShareFixture() (scores [][]float64, queryPositions, keyPositions []int, topK int) {
 	keyPositions = []int{0, 1, 2, 3, 4, 5}
 	queryPositions = []int{5}
-	// Key 3 scores highest, then 1, then 5; the rest are lower. topK=3 selects
-	// {3, 1, 5} in score order.
 	scores = [][]float64{{10, 40, 5, 90, 20, 30}}
 	topK = 3
 	return scores, queryPositions, keyPositions, topK
@@ -31,7 +18,6 @@ func TestDsaIndexerShareAliasingLayersGetIdenticalSelection(t *testing.T) {
 	scores, qPos, kPos, topK := dsaShareFixture()
 	cache := newDSAIndexerGroupCache()
 
-	// Four layers alias the same light indexer in group "layers-0-3" at step 7.
 	const group = "layers-0-3"
 	const step = 7
 	var first, broadcast [][]int
@@ -53,8 +39,6 @@ func TestDsaIndexerShareAliasingLayersGetIdenticalSelection(t *testing.T) {
 		broadcast = sel
 	}
 
-	// The broadcast must be a clone: mutating one layer's view cannot corrupt a
-	// sibling's or the cached entry.
 	first[0][0] = 999
 	again, ok := cache.Select(group, step, scores, qPos, kPos, topK)
 	if !ok {
@@ -64,8 +48,6 @@ func TestDsaIndexerShareAliasingLayersGetIdenticalSelection(t *testing.T) {
 		t.Fatalf("cached selection aliases a caller's mutable slice: %v", again)
 	}
 
-	// The compute path and the broadcast path clone separately, so a view an
-	// aliasing layer received from the cache needs its own mutation check.
 	broadcast[0][0] = 999
 	after, ok := cache.Select(group, step, scores, qPos, kPos, topK)
 	if !ok {
@@ -87,8 +69,6 @@ func TestDsaIndexerShareComputesOncePerGroupPerStep(t *testing.T) {
 			t.Fatalf("layer %d selection failed", layer)
 		}
 	}
-	// Eight aliasing layers, one group, one step => exactly one computation. A
-	// per-layer recompute would report 8 here.
 	if got := cache.Computes(); got != 1 {
 		t.Fatalf("computes = %d, want 1 (aliasing layers must share one selection)", got)
 	}
@@ -105,14 +85,12 @@ func TestDsaIndexerShareNewStepRecomputes(t *testing.T) {
 	if got := cache.Computes(); got != 1 {
 		t.Fatalf("computes after step 7 = %d, want 1", got)
 	}
-	// Same group, new step: the cached entry is stale, so it recomputes.
 	if _, ok := cache.Select(group, 8, scores, qPos, kPos, topK); !ok {
 		t.Fatal("step 8 selection failed")
 	}
 	if got := cache.Computes(); got != 2 {
 		t.Fatalf("computes after new step = %d, want 2 (new step must recompute)", got)
 	}
-	// Re-selecting the SAME new step is a hit again.
 	if _, ok := cache.Select(group, 8, scores, qPos, kPos, topK); !ok {
 		t.Fatal("step 8 re-selection failed")
 	}
@@ -128,8 +106,6 @@ func TestDsaIndexerShareChangedGroupKeyRecomputes(t *testing.T) {
 	if _, ok := cache.Select("layers-0-3", 7, scores, qPos, kPos, topK); !ok {
 		t.Fatal("group A selection failed")
 	}
-	// A different group id is a different key: it must compute its own selection,
-	// not inherit group A's.
 	if _, ok := cache.Select("layers-4-7", 7, scores, qPos, kPos, topK); !ok {
 		t.Fatal("group B selection failed")
 	}
@@ -143,7 +119,6 @@ func TestDsaIndexerShareLayerOutsideGroupDoesNotShare(t *testing.T) {
 	cache := newDSAIndexerGroupCache()
 
 	const step = 7
-	// Group A: two aliasing layers share one selection.
 	if _, ok := cache.Select("layers-0-3", step, scores, qPos, kPos, topK); !ok {
 		t.Fatal("group A layer 0 failed")
 	}
@@ -154,11 +129,6 @@ func TestDsaIndexerShareLayerOutsideGroupDoesNotShare(t *testing.T) {
 		t.Fatalf("group A computes = %d, want 1", got)
 	}
 
-	// A layer outside the group presents a different group id. It must NOT be
-	// served group A's cached selection: it computes its own (a second compute),
-	// and its digest is its own entry, not group A's.
-	// Its indexer scores differ, so being handed group A's selection is visible
-	// in the result and not only in the compute counter.
 	outsideScores := [][]float64{{90, 40, 5, 10, 20, 30}}
 	outside, ok := cache.Select("layers-8-11", step, outsideScores, qPos, kPos, topK)
 	if !ok {
@@ -176,7 +146,6 @@ func TestDsaIndexerShareLayerOutsideGroupDoesNotShare(t *testing.T) {
 	if want := [][]int{{0, 1, 5}}; !reflect.DeepEqual(outside, want) {
 		t.Fatalf("outside-group selection = %v, want its own %v", outside, want)
 	}
-	// Group A's entry is untouched by the outside layer's compute.
 	groupA, ok := cache.Select("layers-0-3", step, scores, qPos, kPos, topK)
 	if !ok || !reflect.DeepEqual(groupA, [][]int{{3, 1, 5}}) {
 		t.Fatalf("group A selection after outside compute = %v (ok=%v), want [[3 1 5]]", groupA, ok)
@@ -261,8 +230,6 @@ func TestDsaIndexerShareGroupFromArchDescriptor(t *testing.T) {
 	scores, qPos, kPos, topK := dsaShareFixture()
 	const step = 3
 
-	// Layers 1 and 2 alias layer 0's indexer; layer 3 runs its own, layer 4
-	// aliases that one.
 	cfg := Config{NumLayers: 5, IndexerTypes: []string{"full", "shared", "shared", "full", "shared"}}
 	wantGroups := []string{"indexer-layer-0", "indexer-layer-0", "indexer-layer-0", "indexer-layer-3", "indexer-layer-3"}
 	for layer, want := range wantGroups {
@@ -282,13 +249,10 @@ func TestDsaIndexerShareGroupFromArchDescriptor(t *testing.T) {
 			t.Fatalf("layer %d selection = %v, %v; want %v", layer, got, ok, want)
 		}
 	}
-	// Five layers, two indexer groups: the aliasing layers consumed the group
-	// selection and only the two full layers computed.
 	if got := cache.Computes(); got != 2 {
 		t.Fatalf("computes = %d, want 2", got)
 	}
 
-	// Every layout the descriptor cannot satisfy refuses and caches nothing.
 	for name, tc := range map[string]struct {
 		cfg   Config
 		layer int
@@ -315,8 +279,6 @@ func TestDsaIndexerShareGroupFromArchDescriptor(t *testing.T) {
 			t.Fatalf("%s: a refused layer computed a selection", name)
 		}
 	}
-	// A dense head is a legal plan: the layers after it still resolve, and a
-	// layer the plan does not list defaults to its own full indexer.
 	densePlan := Config{NumLayers: 4, IndexerTypes: []string{"dense", "full", "shared"}}
 	for layer, want := range map[int]string{1: "indexer-layer-1", 2: "indexer-layer-1", 3: "indexer-layer-3"} {
 		if got, ok := dsaIndexerGroupForLayer(densePlan, layer); !ok || got != want {

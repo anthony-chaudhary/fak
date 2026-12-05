@@ -2,11 +2,6 @@ package model
 
 import "testing"
 
-// TestPrefillExpertWarmEnvWiring pins the production wiring of the packed-prefill
-// expert warm hook: the ring/offload setup arms it only under PrefillExpertWarmEnv,
-// an armed hook fires once per layer in order on both packed lanes and asks for
-// layer+1's last realized picks, and with the env off nothing is armed, nothing
-// fires and logits stay bit-identical.
 func TestPrefillExpertWarmEnvWiring(t *testing.T) {
 	cfg := layerMajorTestConfig()
 	const B, P = 2, 4
@@ -57,7 +52,6 @@ func TestPrefillExpertWarmEnvWiring(t *testing.T) {
 				}
 				ws = append(ws, w)
 			}
-			// Seed a realized routing for every layer so each fire has a layer+1 set.
 			var layers, asked []int
 			ws[0].observe = func(l int, next []routePick) {
 				layers = append(layers, l)
@@ -96,8 +90,6 @@ func TestPrefillExpertWarmEnvWiring(t *testing.T) {
 	}
 }
 
-// TestPrefillExpertWarmEnvNeedsRing pins that the env alone arms nothing: a session
-// with no expert ring budget stays disarmed.
 func TestPrefillExpertWarmEnvNeedsRing(t *testing.T) {
 	t.Setenv(PrefillExpertWarmEnv, "on")
 	s := NewSynthetic(layerMajorTestConfig()).NewSession()

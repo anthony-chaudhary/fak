@@ -10,8 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// CPU storage with an explicit outer owner witnesses the existing inverse
-// callback and Session lifecycle. It does not qualify device arithmetic.
 type v41InverseRetirementRecorder struct {
 	*v41DenseTestBackend
 	inverseLive                  map[compute.Buffer]bool
@@ -84,9 +82,6 @@ func v41InverseRetirementResidentOnly(t *testing.T, s *Session, b *v41InverseRet
 	}
 }
 
-// The unchanged public consumers must latch the original wrapped typed panic,
-// retire their captured owner and reject replay after rollback, even if Close
-// faults. This test uses only APIs present on the parent revision.
 // fak-test:runtime medium est=2s lane=default
 func TestV41InverseOutputRetiresIncomingForwardError(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {
@@ -99,13 +94,9 @@ func TestV41InverseOutputRetiresIncomingForwardError(t *testing.T) {
 				b := &v41InverseRetirementRecorder{v41DenseTestBackend: newV41DenseTestBackend(), inverseLive: map[compute.Buffer]bool{}, inverseTables: map[compute.Buffer]bool{}}
 				s := v41DenseTestSession(t, m, b)
 				peer := v41DenseTestSession(t, m, b)
-				// LIFO: disarm before either registered Session.Close, including
-				// a parent-arm assertion failure before retirement takes place.
 				t.Cleanup(func() { b.closePanic = nil })
 				for _, session := range []*Session{s, peer} {
 					v41InverseOutputOnly(session)
-					// The Rows interface also binds index-query rotation; isolate
-					// the inverse consumer and require its classed input sites.
 					session.v41State().gatherOps.indexRoPE = nil
 				}
 				v41GroupedParity(t, s.Prefill([]int{1, 2}), lastLogits(m.Forward([]int{1, 2})), 1e-4)

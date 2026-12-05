@@ -13,7 +13,6 @@ func TestExtractGLM5NextVisionPatches(t *testing.T) {
 	const patchSize = 14
 	const patchPixels = 14 * 14 * 3
 
-	// 28x28 with patch size 14 -> 2x2 = 4 patches
 	img := make([]float32, imgH*imgW*3)
 	for i := range img {
 		img[i] = float32(i)
@@ -24,23 +23,18 @@ func TestExtractGLM5NextVisionPatches(t *testing.T) {
 		t.Fatalf("len(patches) = %d, want %d", len(patches), 4*patchPixels)
 	}
 
-	// Verify top-left pixel of top-left patch matches img[0]
 	if patches[0] != img[0] {
 		t.Fatalf("patches[0] = %g, want %g", patches[0], img[0])
 	}
 }
 
 func TestMergeGLM5NextVisionTokens(t *testing.T) {
-	// Full canonical GLM-5.3-Flash scale:
-	// 32 x 32 patches, visionDim = 1024
-	// Merged 2x2 -> 16 x 16 = 256 tokens, mergedDim = 4 * 1024 = 4096
 	const gridH = 32
 	const gridW = 32
 	const visionDim = 1024
 	const mergeSize = 2
 
 	patchFeatures := make([]float32, gridH*gridW*visionDim)
-	// Fill patch (0, 0) with 1.0, patch (0, 1) with 2.0, patch (1, 0) with 3.0, patch (1, 1) with 4.0
 	for d := 0; d < visionDim; d++ {
 		patchFeatures[(0*gridW+0)*visionDim+d] = 1.0
 		patchFeatures[(0*gridW+1)*visionDim+d] = 2.0
@@ -50,7 +44,6 @@ func TestMergeGLM5NextVisionTokens(t *testing.T) {
 
 	merged := MergeGLM5NextVisionTokens(patchFeatures, gridH, gridW, visionDim, mergeSize)
 
-	// 256 tokens * 4096 dimensions
 	expectedTokens := 256
 	expectedDim := 4096
 	if len(merged) != expectedTokens*expectedDim {
@@ -58,7 +51,6 @@ func TestMergeGLM5NextVisionTokens(t *testing.T) {
 			len(merged), expectedTokens*expectedDim, expectedTokens, expectedDim)
 	}
 
-	// Token 0 must contain concatenated patches (0,0), (0,1), (1,0), (1,1)
 	tok0 := merged[:expectedDim]
 	for d := 0; d < visionDim; d++ {
 		if tok0[0*visionDim+d] != 1.0 ||
@@ -70,7 +62,6 @@ func TestMergeGLM5NextVisionTokens(t *testing.T) {
 	}
 }
 
-// GLM5NextVisionReceipt schema for Issue #9442.
 type GLM5NextVisionReceipt struct {
 	Schema               string `json:"schema"`
 	Issue                int    `json:"issue"`
@@ -98,19 +89,16 @@ func TestGLM5NextNativeVisionPipeline(t *testing.T) {
 		img[i] = float32(i%255) / 255.0
 	}
 
-	// 1. Extract patches
 	patches := ExtractGLM5NextVisionPatches(img, imgH, imgW, cfg.PatchSize)
 	if len(patches) != gridH*gridW*(cfg.PatchSize*cfg.PatchSize*3) {
 		t.Fatalf("unexpected patch extraction length: %d", len(patches))
 	}
 
-	// 2. Synthetic vision encoder features [gridH * gridW * visionDim]
 	patchFeatures := make([]float32, gridH*gridW*cfg.VisionDim)
 	for i := range patchFeatures {
 		patchFeatures[i] = float32(i%17) * 0.1
 	}
 
-	// 3. 2x2 Spatial merge -> (gridH/2) * (gridW/2) tokens
 	merged := MergeGLM5NextVisionTokens(patchFeatures, gridH, gridW, cfg.VisionDim, cfg.SpatialMergeSize)
 	numTokens := (gridH / cfg.SpatialMergeSize) * (gridW / cfg.SpatialMergeSize)
 	mergedDim := cfg.SpatialMergeSize * cfg.SpatialMergeSize * cfg.VisionDim
@@ -118,20 +106,17 @@ func TestGLM5NextNativeVisionPipeline(t *testing.T) {
 		t.Fatalf("merged token length mismatch: %d != %d", len(merged), numTokens*mergedDim)
 	}
 
-	// 4. Project into language model hidden dimension
 	projParams := NewGLM5NextVisionProjectorParams(mergedDim, cfg.OutHiddenSize)
 	projected := ProjectGLM5NextVisionTokens(merged, numTokens, projParams)
 	if len(projected) != numTokens*cfg.OutHiddenSize {
 		t.Fatalf("projected tokens length mismatch: %d != %d", len(projected), numTokens*cfg.OutHiddenSize)
 	}
 
-	// Verify budget estimation
 	budget := EstimateGLM5NextImageTokenBudget(448, 448)
 	if budget != 258 { // 256 tiles + 2 delimiters
 		t.Fatalf("expected 258 image token budget, got %d", budget)
 	}
 
-	// 5. Emit witness receipt
 	receipt := GLM5NextVisionReceipt{
 		Schema:               "fak-native-vision-pipeline/v1",
 		Issue:                9442,

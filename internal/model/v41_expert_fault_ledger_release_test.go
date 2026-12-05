@@ -6,10 +6,6 @@ import (
 	"weak"
 )
 
-// A V4.1 forward installs a fault ledger for its model; the registry must not
-// keep that model reachable once every other reference is gone, or every
-// reloaded serving model and every test fixture stays resident for the life of
-// the process.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41ExpertFaultLedgerDoesNotRetainModel(t *testing.T) {
 	m := &Model{}

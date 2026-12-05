@@ -6,20 +6,6 @@ import (
 	"testing"
 )
 
-// v41_mhc_overlap_test.go — witness for the sglang pre-mix hand-off adaptation
-// attention mHC mix stats and pre-collapse are staged during the current role
-// layer's FFN window tail and consumed at the next layer's head instead of
-// opening that layer's window serially. A pure scheduling change: every value
-// pinned below is bit-identical to the serial control; only the event order
-// moves, and the total coefficient work across the two-layer span is unchanged.
-//
-// Design reference (ADAPT): sgl-project/sglang
-// hyper-connection -- the lag that lets step 1 run beside steps 2-3".
-
-// v41MHCOverlapRoleModel builds a two-layer full-geometry V4.1 fixture whose
-// consecutive layers are both ratio-2 source/index-source role layers, so the
-// pre-mix hand-off has a consumer at layer 1. Plain F32 experts keep the step
-// on the host reference path.
 func v41MHCOverlapRoleModel(t *testing.T) *Model {
 	t.Helper()
 	cfg := v41TestReducedConfig(t, 2, V41RouterExperts)
@@ -120,8 +106,6 @@ func v41MHCOverlapRoleModel(t *testing.T) *Model {
 	return m
 }
 
-// v41MHCOverlapEventCounts counts the closed mHC observability vocabulary a
-// role step emits: the projection fact and the stream-panel facts.
 func v41MHCOverlapEventCounts(stages []string) map[string]int {
 	counts := map[string]int{}
 	for _, stage := range stages {
@@ -146,9 +130,6 @@ type v41MHCOverlapOutcome struct {
 	t0, t1     []string
 }
 
-// v41MHCOverlapRunSerial drives the two role layers through the seam with the
-// hand-off disabled: layer 1 opens its window with its own projection, split
-// and pre-collapse.
 func v41MHCOverlapRunSerial(t *testing.T, m *Model, plan0, plan1 V41AttentionPlan, pos int) v41MHCOverlapOutcome {
 	t.Helper()
 	outcome := v41MHCOverlapOutcome{}
@@ -177,11 +158,6 @@ func v41MHCOverlapRunSerial(t *testing.T, m *Model, plan0, plan1 V41AttentionPla
 	return outcome
 }
 
-// v41MHCOverlapRunOverlapped drives the same fixed trace with the hand-off
-// enabled: layer 0's FFN window tail publishes layer 1's attention mix stats
-// and pre-collapse into the carry, and layer 1's head consumes them. It also
-// returns the published slot contents and the post-layer-0 panel/pre row the
-// publication was computed from.
 func v41MHCOverlapRunOverlapped(t *testing.T, m *Model, plan0, plan1 V41AttentionPlan, pos int) (v41MHCOverlapOutcome, v41MHCMix, []float32, [][]float32, []float32) {
 	t.Helper()
 	outcome := v41MHCOverlapOutcome{}
@@ -238,9 +214,6 @@ func TestV41MHCOverlapCoefficientParity(t *testing.T) {
 	serial := v41MHCOverlapRunSerial(t, m, plan0, plan1, pos)
 	overlapped, stagedMix, stagedCollapsed, panel, preRow := v41MHCOverlapRunOverlapped(t, m, plan0, plan1, pos)
 
-	// Serial oracle for layer 1's attention coefficients, straight from the
-	// pinned primitives: project the post-layer-0 panel, split, pre-collapse.
-	// The same calls and arguments the serial seam would run at layer 1's head.
 	H := cfg.HiddenSize
 	eps := float32(cfg.RMSNormEps)
 	flat, transposed, ok := m.v41MHCWeightLayout(1)
@@ -261,15 +234,11 @@ func TestV41MHCOverlapCoefficientParity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("oracle split: %v", err)
 	}
-	// The host seam (nil device) keeps the pre-collapse unrounded, exactly as
-	// the serial role preparation does; only the device seam rounds here.
 	wantCollapsed, err := v41MHCPreObserved(panel, preRow, nil)
 	if err != nil {
 		t.Fatalf("oracle pre-collapse: %v", err)
 	}
 
-	// Coefficient parity: the staged hand-off is bit-identical to the serial
-	// arithmetic on the same panel and pre row.
 	if !reflect.DeepEqual(stagedMix, wantMix) {
 		t.Fatalf("staged coefficients diverge from the serial control: pre=%v post=%v comb=%v", stagedMix.pre, stagedMix.post, stagedMix.comb)
 	}
@@ -277,8 +246,6 @@ func TestV41MHCOverlapCoefficientParity(t *testing.T) {
 		t.Fatalf("staged pre-collapse diverges from the serial control: got %v want %v", stagedCollapsed[:4], wantCollapsed[:4])
 	}
 
-	// Scheduling never changes numerics: layer 0's output and the two-layer
-	// end point agree bit-for-bit between regimes.
 	if !reflect.DeepEqual(serial.x1, overlapped.x1) || !reflect.DeepEqual(serial.s1, overlapped.s1) {
 		t.Fatal("layer 0 output differs between the serial and overlapped schedules")
 	}
@@ -286,14 +253,6 @@ func TestV41MHCOverlapCoefficientParity(t *testing.T) {
 		t.Fatal("two-layer end point differs between the serial and overlapped schedules")
 	}
 
-	// Ordered observability: the next sublayer's coefficient work moved from
-	// layer 1's window head into layer 0's FFN window tail. Per-step closed
-	// counts: the observed seam reports the attention preparation's
-	// projection + split + pre-collapse (one projection, two stream facts) and
-	// the final post-mix's stream fact; the FFN sublayer's own coefficient
-	// work runs through the unobserved seam, so the hand-off adds exactly one
-	// projection and two stream facts to layer 0's step and removes the whole
-	// attention-preparation block from layer 1's.
 	check := func(got, want map[string]int, where string) {
 		t.Helper()
 		if len(got) != len(want) {
@@ -310,8 +269,6 @@ func TestV41MHCOverlapCoefficientParity(t *testing.T) {
 	check(v41MHCOverlapEventCounts(overlapped.t0), map[string]int{"mhc-projection": 2, "mhc-streams": 5}, "overlapped layer 0 step")
 	check(v41MHCOverlapEventCounts(overlapped.t1), map[string]int{"mhc-streams": 1}, "overlapped layer 1 step")
 
-	// Total coefficient work across the span is invariant: overlap reschedules
-	// it, it does not add or drop any.
 	sum := func(a, b []string) map[string]int {
 		total := v41MHCOverlapEventCounts(a)
 		for k, v := range v41MHCOverlapEventCounts(b) {
@@ -323,9 +280,6 @@ func TestV41MHCOverlapCoefficientParity(t *testing.T) {
 		t.Fatalf("total coefficient work changed: serial=%v overlapped=%v", sum(serial.t0, serial.t1), sum(overlapped.t0, overlapped.t1))
 	}
 
-	// Within layer 0's overlapped window the staged projection precedes the
-	// staged split and pre-collapse: the last projection sits before the last
-	// two stream facts, inside this layer's trace.
 	lastProj, lastStream := -1, -1
 	for i, stage := range overlapped.t0 {
 		if stage == "mhc-projection" {
@@ -453,14 +407,12 @@ func TestV41MHCOverlapGuards(t *testing.T) {
 		if _, _, ok := c.takeStagedAttention(1); ok {
 			t.Fatal("hand-off consumed more than once")
 		}
-		// Cursor drift: a step advanced past the publication's cursor.
 		c.nextLayer = 1
 		c.stageAttention(1, mix, []float32{0.5})
 		c.nextLayer = 2
 		if _, _, ok := c.takeStagedAttention(1); ok {
 			t.Fatal("hand-off accepted after the cursor moved on")
 		}
-		// Malformed shape: the stored coefficients fail the closed contract.
 		c.nextLayer = 1
 		bad := mix
 		bad.comb = bad.comb[:15]

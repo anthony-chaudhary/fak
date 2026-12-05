@@ -1,17 +1,5 @@
 //go:build cuda && awqcuda
 
-// awq_cuda.go — CUDA-accelerated AWQ matmul. Compiled ONLY under `-tags "cuda awqcuda"`.
-// This module provides GPU acceleration for AWQ 4-bit quantized weights when the
-// CUDA backend is available.
-//
-// NOTE: this file uses cgo (import "C"). Go forbids a package that uses cgo from also
-// containing Go (Plan 9) assembly files, and internal/model ships SIMD .s kernels
-// (fdot/quant/saxpy). So a plain `-tags cuda` build of any binary that imports
-// internal/model (e.g. cmd/fak, for `fak serve --backend cuda`) would fail to compile
-// with this file in. It is therefore gated behind an EXTRA `awqcuda` tag: the GPU
-// serving path (the compute.Backend HAL, Q8/F32) needs none of it and runs under a
-// plain `-tags cuda` build; AWQ-on-GPU stays opt-in via `-tags "cuda awqcuda"`.
-
 package model
 
 import (
@@ -26,11 +14,6 @@ import (
 */
 import "C"
 
-// awqUploadDeviceBuffers allocates the four device buffers the AWQ GEMV/GEMM kernels
-// share (quantized weight, per-row scales, input activations, output), uploads the
-// weight/scales/input from host memory, and leaves the output buffer allocated but
-// untouched (the kernel writes it). yLen is the element count to allocate for the
-// output. Shared by awqMatRowsCUDA (GEMV) and awqGemmCUDA (GEMM).
 func awqUploadDeviceBuffers(qt *awqTensor, x []float32, yLen int) (dW, dScales, dX, dY unsafe.Pointer) {
 	// Allocate device memory
 	dW = C.fcuda_malloc(C.size_t(len(qt.raw)))
@@ -46,8 +29,6 @@ func awqUploadDeviceBuffers(qt *awqTensor, x []float32, yLen int) (dW, dScales, 
 	return dW, dScales, dX, dY
 }
 
-// awqFreeDeviceBuffers frees the four device buffers awqUploadDeviceBuffers
-// allocated, in the same order they were allocated.
 func awqFreeDeviceBuffers(dW, dScales, dX, dY unsafe.Pointer) {
 	C.fcuda_free(dW)
 	C.fcuda_free(dScales)
@@ -55,8 +36,6 @@ func awqFreeDeviceBuffers(dW, dScales, dX, dY unsafe.Pointer) {
 	C.fcuda_free(dY)
 }
 
-// awqMatRowsCUDA computes y = AWQ @ x on GPU where AWQ is a 4-bit quantized tensor.
-// This is a direct cgo call to the CUDA kernel for AWQ matrix-vector multiplication.
 func awqMatRowsCUDA(qt *awqTensor, x []float32) []float32 {
 	out, in := qt.out, qt.in
 	y := make([]float32, out)

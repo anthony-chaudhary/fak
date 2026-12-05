@@ -5,8 +5,6 @@ import (
 	"fmt"
 )
 
-// ParamRule defines normalization, default, and numeric range bounds for one
-// provider parameter.
 type ParamRule struct {
 	TargetName string
 	Default    any
@@ -18,8 +16,6 @@ type ParamRule struct {
 // ErrParamValidation is returned when a required parameter is missing or out of bounds.
 var ErrParamValidation = errors.New("gateway: parameter validation failed")
 
-// NormalizeProviderParams applies defaults, key renames, and range checks for
-// a declarative provider parameter schema.
 func NormalizeProviderParams(input map[string]any, rules map[string]ParamRule) (map[string]any, error) {
 	out := make(map[string]any, len(rules))
 	for srcName, rule := range rules {

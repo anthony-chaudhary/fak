@@ -79,7 +79,6 @@ func TestAttentionStateRows(t *testing.T) {
 			}
 		}
 		s.publish(pos, pending)
-		// Publishing copies, never retains the current projection buffers.
 		pending[0].k[0] = -999
 		for l, spec := range specs {
 			start := 0
@@ -231,7 +230,6 @@ func TestGemma4CachedContinuation(t *testing.T) {
 		}
 		want := m.Forward(ids[:6]).Logits[5]
 		gemma4CachedBits(t, target.Step(ids[5]), want)
-		// The other independent snapshot can roll back a healthy diverged branch.
 		if err := p.Restore(target); err != nil {
 			t.Fatal(err)
 		}
@@ -270,8 +268,6 @@ func TestGemma4CachedContinuation(t *testing.T) {
 		}
 		broken := NewSyntheticGemma4(tinyGemma4ReuseCfg())
 		b := gemma4CachedSession(t, broken, 12)
-		// A real missing projection fails after embedding, inside the selected
-		// body; no test-only production hook or recovery fallback is involved.
 		name := layerName(1, "self_attn.q_proj.weight")
 		old := broken.manifest[name]
 		delete(broken.manifest, name)

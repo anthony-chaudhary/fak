@@ -2,12 +2,6 @@
 
 package model
 
-// q4kGemmGroupCPU reuses one activation quantization across same-width resident
-// projections (notably gate/up). It does not group or replace the weight kernels:
-// Profiling retains the per-target caller path so its MAC attribution is intact.
-// Every target uses the same extract-once dispatcher as q4kGemmInto, including its
-// architecture, GEMM-mode and affine-min reduction choices. The panel is read-only
-// until all synchronous target calls finish; outputs remain separately owned.
 func (s *Session) q4kGemmGroupCPU(names []string, X []float32, P int) [][]float32 {
 	if s == nil || s.M == nil || s.M.prism != nil || qprofOn || !qgemmGroup || P <= 1 ||
 		!q4kSDOTEnabled() || !q4kExtractOnceGemmEnabled() {
@@ -28,8 +22,6 @@ func (s *Session) q4kGemmGroupCPU(names []string, X []float32, P int) [][]float3
 	if members < 2 || in != len(X)/P || len(X)%P != 0 {
 		return nil
 	}
-	// Keep the ordinary raw-residency guard, before allocating shared scratch or
-	// publishing any output. A missing CPU payload is not a numerical fallback.
 	for _, name := range names {
 		if qt := s.M.q4kw[name]; qt != nil {
 			qt.requireRawCPU("prefill GEMM")

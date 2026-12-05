@@ -25,10 +25,6 @@ type GraphDedupReceipt struct {
 	Digest            string              `json:"digest"`
 }
 
-// DeduplicateGraphFunctions merges structurally equivalent graph functions bottom-up.
-// Leaves are deduplicated first, cascading representative rewrites into callers so that
-// higher-level callers that differ only in callee names become equivalent and merge.
-// The lexicographically smallest function name is selected as representative.
 func DeduplicateGraphFunctions(program GraphInlineProgram) (GraphInlineProgram, GraphDedupReceipt, error) {
 	functions, referenced, err := validateAndIndexFunctions(program)
 	if err != nil {

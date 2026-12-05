@@ -5,13 +5,6 @@ import (
 	"testing"
 )
 
-// TestBatchFromPrefixMatchesIndependentPrefill is the correctness rung for the cross-agent
-// KV-reuse path (NewBatchFromPrefix): a batch whose users are CLONES of a once-computed
-// prefix must decode, for every user, BIT-FOR-BIT identically to a batch whose users each
-// prefilled that whole prefix independently. That is the whole claim — skipping C-1 of the C
-// prefix prefills costs zero numerics, because the clone is exact. It composes two already
-// proven rungs (clone == prefill-prefix from TestKVPrefixReuseMatchesRecompute; StepBatch ==
-// serial Step from TestBatchedDecodeMatchesSerial), so it holds for any weights.
 func TestBatchFromPrefixMatchesIndependentPrefill(t *testing.T) {
 	cfg := Config{
 		HiddenSize: 64, NumLayers: 3, NumHeads: 4, NumKVHeads: 2, HeadDim: 16,
@@ -22,14 +15,11 @@ func TestBatchFromPrefixMatchesIndependentPrefill(t *testing.T) {
 	V := cfg.VocabSize
 	B := 4
 
-	// A shared prefix (the "system prompt + tool schemas" every agent shares).
 	prefix := make([]int, 11)
 	for i := range prefix {
 		prefix[i] = (i*37 + 9) % V
 	}
 
-	// Batch A: each of B users prefills the FULL prefix independently (the work llama.cpp
-	// must repeat per slot).
 	bsA := m.NewBatchSession(B)
 	promptsA := make([][]int, B)
 	for b := range promptsA {
@@ -37,7 +27,6 @@ func TestBatchFromPrefixMatchesIndependentPrefill(t *testing.T) {
 	}
 	bsA.PrefillEach(promptsA)
 
-	// Batch B: prefill the prefix ONCE, clone into all B users (the fak cross-agent path).
 	base := m.NewSession()
 	base.Prefill(prefix)
 	bsB := m.NewBatchFromPrefixReserve(base.Cache, B, 6)
@@ -59,7 +48,6 @@ func TestBatchFromPrefixMatchesIndependentPrefill(t *testing.T) {
 		}
 	}
 
-	// Decode both with the same per-user (distinct) token streams; assert bit-equality.
 	ids := make([]int, B)
 	for b := range ids {
 		ids[b] = (b*13 + 3) % V
@@ -147,17 +135,6 @@ func TestPrefillEachRectangularMatchesSerial(t *testing.T) {
 	}
 }
 
-// TestBatchedDecodeMatchesSerial is the load-bearing correctness rung for multi-user
-// batching: decoding B users together via StepBatch must produce, for EVERY user, logits
-// and a KV-cache state that are BIT-FOR-BIT identical to decoding that user alone through
-// the serial Session.Step. This is what proves the batch shares only the weight STREAM, not
-// any state — no cross-user contamination, each user's causal attention reads only its own
-// history — so the ~B× throughput is bought without spending a single bit of the proven
-// numerics (the same discipline as TestPrefillBatchedMatchesSerial, on the decode axis).
-//
-// Synthetic weights (no HF export needed) suffice: the property is structural — matMulBatch
-// row b == parMatRows for user b (TestParallelMatchesSerial), and the per-user attention
-// replays tokenHidden's exact scalar arithmetic — so it holds for ANY weights.
 func TestBatchedDecodeMatchesSerial(t *testing.T) {
 	cfg := Config{
 		HiddenSize: 64, NumLayers: 3, NumHeads: 4, NumKVHeads: 2, HeadDim: 16,
@@ -168,8 +145,6 @@ func TestBatchedDecodeMatchesSerial(t *testing.T) {
 	V := cfg.VocabSize
 	B := 5
 
-	// Distinct prompts of distinct lengths => users sit at distinct absolute positions, so
-	// the per-user RoPE / per-user cache-length attention paths are all exercised at once.
 	prompts := make([][]int, B)
 	for b := 0; b < B; b++ {
 		n := 3 + b*2
@@ -180,7 +155,6 @@ func TestBatchedDecodeMatchesSerial(t *testing.T) {
 		prompts[b] = p
 	}
 
-	// Reference: B independent serial sessions.
 	ref := make([]*Session, B)
 	refLogits := make([][]float32, B)
 	for b := 0; b < B; b++ {
@@ -188,7 +162,6 @@ func TestBatchedDecodeMatchesSerial(t *testing.T) {
 		refLogits[b] = ref[b].Prefill(prompts[b])
 	}
 
-	// Batch: one BatchSession over the same prompts.
 	bs := m.NewBatchSession(B)
 	batLogits := bs.PrefillEach(prompts)
 
@@ -207,8 +180,6 @@ func TestBatchedDecodeMatchesSerial(t *testing.T) {
 		}
 	}
 
-	// Decode several steps in lockstep, feeding the SAME deterministic per-user token each
-	// step to both paths, comparing the logits they produce for that identical input state.
 	steps := 6
 	assertBatchBitEqual(0) // post-prefill distributions
 	for s := 0; s < steps; s++ {
@@ -223,9 +194,6 @@ func TestBatchedDecodeMatchesSerial(t *testing.T) {
 		assertBatchBitEqual(s + 1)
 	}
 
-	// The KV caches must also be byte-for-byte equal per user (K, Kraw, V, pos) — a batched
-	// step that built a subtly different cache would silently break per-user Evict/Clone even
-	// if the logits matched.
 	for b := 0; b < B; b++ {
 		rc, bc := ref[b].Cache, bs.Seqs[b].Cache
 		if bc.Len() != rc.Len() {
@@ -256,20 +224,6 @@ func TestBatchedDecodeMatchesSerial(t *testing.T) {
 	}
 }
 
-// TestBatchedDecodeQMatchesF32 gates the Q8_0 multi-user decode the same honest way the
-// prefill Q8 path is gated. It is NOT bit-identical to the serial qdot8 decode (the tile GEMM
-// reduces in a different lane order), so the gate is faithfulness to f32, not bit-equality:
-//
-//   - the DECISIVE first generated token (last-position argmax on the REAL prompt, where the
-//     distribution is confident) must equal f32, per user — the same bar TestQuantMatchesF32Logits
-//     uses, applied to the batched path;
-//   - across teacher-forced decode steps fed the HF GREEDY continuation (in-distribution, so
-//     argmax is meaningful — feeding arbitrary tokens would drive the model into low-confidence
-//     states where a lossless model would also flip near-ties), top-1 agreement with f32 must
-//     stay high (>=0.80, mirroring TestQuantTeacherForcedAgreement) and mean logit-cosine >=0.99.
-//
-// A real batching bug (cross-user mixing, wrong panel stride, wrong per-user position) would
-// crater cosine and flip the decisive first token; a faithful Q8 batch nicks neither.
 func TestBatchedDecodeQMatchesF32(t *testing.T) {
 	m, doc := loadFixture(t)
 	m.Quantize()
@@ -293,7 +247,6 @@ func TestBatchedDecodeQMatchesF32(t *testing.T) {
 		t.Skip("oracle has no greedy continuation to teacher-force")
 	}
 
-	// f32 reference: independent serial sessions.
 	ref := make([]*Session, B)
 	refLogits := make([][]float32, B)
 	for b := 0; b < B; b++ {
@@ -301,12 +254,10 @@ func TestBatchedDecodeQMatchesF32(t *testing.T) {
 		refLogits[b] = ref[b].Prefill(prompts[b])
 	}
 
-	// Q8 batch over the same prompts.
 	bs := m.NewBatchSession(B)
 	bs.SetQuant(true)
 	batLogits := bs.PrefillEach(prompts)
 
-	// Decisive gate: the first generated token must match f32 for every user.
 	for b := 0; b < B; b++ {
 		amF, amQ := argmax(refLogits[b]), argmax(batLogits[b])
 		cs := cosine(batLogits[b], refLogits[b])
@@ -314,17 +265,11 @@ func TestBatchedDecodeQMatchesF32(t *testing.T) {
 		if amF != amQ {
 			t.Errorf("user %d first-token Q8-batch argmax %d != f32 argmax %d", b, amQ, amF)
 		}
-		// 0.993 floor (was 0.995): the first token is produced by the FMA-folded prefill
-		// GEMM, which is MORE accurate to the true GEMM than the f32-fak fdot it's compared
-		// against (q8bench: lower last-logit max|Δ| vs the HF oracle on every prompt, argmax
-		// exact 25/25). See TestQuantMatchesF32Logits for the full rationale. The argmax bar
-		// above is the authoritative gate and is unchanged.
 		if cs < 0.993 {
 			t.Errorf("user %d first-token Q8-batch-vs-f32 cosine %.6f < 0.993", b, cs)
 		}
 	}
 
-	// Teacher-forced decode steps fed the HF greedy continuation.
 	agree, total := 0, 0
 	var cosSum, cosMin float64 = 0, 1
 	for s := 0; s < steps; s++ {
@@ -545,9 +490,6 @@ func TestPrefillNoLogitsFallbackMatchesPrefillState(t *testing.T) {
 	assertFloat32BitsEqual(t, "single-user batch next logits", wantOne.StepBatch([]int{53})[0], gotOne.StepBatch([]int{53})[0])
 }
 
-// TestGenerateBatchMatchesSerial proves the lockstep greedy GenerateBatch yields, per user,
-// the SAME token sequence as serial Session.Generate — the end-to-end multi-user serving loop
-// is output-identical to running each user alone, just with a shared weight stream per step.
 func TestGenerateBatchMatchesSerial(t *testing.T) {
 	cfg := Config{
 		HiddenSize: 64, NumLayers: 2, NumHeads: 4, NumKVHeads: 2, HeadDim: 16,
@@ -585,25 +527,6 @@ func TestGenerateBatchMatchesSerial(t *testing.T) {
 	}
 }
 
-// TestRaggedBatchIdleLaneSkip is the load-bearing witness for the ragged-batch / idle-lane-skip
-// lever (#520): StepBatchActive compacts the batch dimension to the active lanes so a fleet
-// with K idle lanes does (C−K)/C of the full decode work, while staying bit-exact. It pins four
-// properties, each of which a naive "decode all lanes and discard the idle outputs" stub would
-// FAIL:
-//
-//  1. WORK — the projection MAC count of a ragged step is EXACTLY (C−K)/C of the full batch
-//     (an exact integer ratio; the compaction truly skipped the idle lanes' weight work).
-//  2. ALL-ACTIVE — StepBatchActive with every lane active is byte-identical to StepBatch (the
-//     existing TestBatchedDecodeMatchesSerial invariant, now via the ragged entry point).
-//  3. ACTIVE BIT-EXACT — every active lane's logits + KV cache are bit-for-bit identical to a
-//     full StepBatch reference, over multiple steps (no cross-lane contamination, compaction
-//     changed only which rows shared the weight stream).
-//  4. IDLE UNTOUCHED — idle lanes get nil logits and their KV cache is byte-identical to its
-//     pre-step state (no append, no position advance) so they re-activate cleanly later, and
-//     per-agent KV ownership (Evict/Clone) is preserved.
-//
-// Synthetic weights suffice: the properties are structural (matMulBatch row b == serial for
-// user b; lanes are independent), the same argument TestBatchedDecodeMatchesSerial relies on.
 func TestRaggedBatchIdleLaneSkip(t *testing.T) {
 	cfg := Config{
 		HiddenSize: 64, NumLayers: 3, NumHeads: 4, NumKVHeads: 2, HeadDim: 16,
@@ -624,8 +547,6 @@ func TestRaggedBatchIdleLaneSkip(t *testing.T) {
 			active[b] = true
 		}
 	}
-	// Distinct prompts of distinct lengths => users sit at distinct absolute positions, so the
-	// per-user RoPE / per-user cache-length attention paths are all exercised at once.
 	prompts := make([][]int, C)
 	for b := 0; b < C; b++ {
 		n := 3 + b*2
@@ -636,7 +557,6 @@ func TestRaggedBatchIdleLaneSkip(t *testing.T) {
 		prompts[b] = p
 	}
 
-	// --- (1) WORK: K idle lanes do exactly (C−K)/C of the full-batch projection work. ---
 	fullBs := m.NewBatchSession(C)
 	fullBs.PrefillEach(prompts)
 	ragBs := m.NewBatchSession(C)
@@ -652,13 +572,11 @@ func TestRaggedBatchIdleLaneSkip(t *testing.T) {
 	}
 	ragBs.StepBatchActive(ids, active)
 	raggedMACs := ragBs.LastStepMACs()
-	// Exact integer ratio: raggedMACs / fullMACs == (C-K) / C.
 	if raggedMACs*int64(C) != fullMACs*int64(C-K) {
 		t.Fatalf("work ratio broken: ragged=%d full=%d, want exactly %d/%d of full (got %.4f)",
 			raggedMACs, fullMACs, C-K, C, float64(raggedMACs)/float64(fullMACs))
 	}
 
-	// --- (2) ALL-ACTIVE: StepBatchActive(all true) is byte-identical to StepBatch. ---
 	aBs := m.NewBatchSession(C)
 	aBs.PrefillEach(prompts)
 	bBs := m.NewBatchSession(C)
@@ -676,16 +594,10 @@ func TestRaggedBatchIdleLaneSkip(t *testing.T) {
 		t.Fatalf("all-active MACs %d != StepBatch MACs %d", bBs.LastStepMACs(), aBs.LastStepMACs())
 	}
 
-	// --- (3)+(4) ACTIVE BIT-EXACT over many steps, IDLE lanes untouched. ---
-	// Reference: a full StepBatch every step (advances ALL lanes). Ragged: StepBatchActive
-	// (advances only the active lanes). Active lanes are INDEPENDENT of the idle ones (own
-	// cache, own attention), so they stay bit-identical to the reference even though the idle
-	// lanes diverge (reference advances them, ragged leaves them frozen).
 	refBs := m.NewBatchSession(C)
 	refBs.PrefillEach(prompts)
 	stepBs := m.NewBatchSession(C)
 	stepBs.PrefillEach(prompts)
-	// Snapshot the idle lanes' caches BEFORE the loop; they must never change under the ragged path.
 	idleSnap := make(map[int]*KVCache)
 	for _, b := range idle {
 		idleSnap[b] = stepBs.Seqs[b].Cache.Clone()
@@ -698,7 +610,6 @@ func TestRaggedBatchIdleLaneSkip(t *testing.T) {
 		}
 		refLogits := refBs.StepBatch(next)
 		ragLogits := stepBs.StepBatchActive(next, active)
-		// active lanes: bit-identical logits + cache to the full-batch reference
 		for b := 0; b < C; b++ {
 			if !active[b] {
 				continue
@@ -706,7 +617,6 @@ func TestRaggedBatchIdleLaneSkip(t *testing.T) {
 			assertFloat32BitsEqual(t, "step "+itoa(s)+" active lane "+itoa(b)+" logits", refLogits[b], ragLogits[b])
 			assertKVCacheBitsEqual(t, "step "+itoa(s)+" active lane "+itoa(b)+" cache", refBs.Seqs[b].Cache, stepBs.Seqs[b].Cache)
 		}
-		// idle lanes: nil logits, cache frozen byte-for-byte to the pre-loop snapshot
 		for _, b := range idle {
 			if ragLogits[b] != nil {
 				t.Fatalf("step %d idle lane %d got logits (len %d), want nil", s, b, len(ragLogits[b]))
@@ -714,7 +624,6 @@ func TestRaggedBatchIdleLaneSkip(t *testing.T) {
 			assertKVCacheBitsEqual(t, "step "+itoa(s)+" idle lane "+itoa(b)+" cache (must be untouched)", idleSnap[b], stepBs.Seqs[b].Cache)
 		}
 	}
-	// After the loop the active lanes advanced `steps` tokens; the idle lanes did not advance at all.
 	for b := 0; b < C; b++ {
 		got := stepBs.Seqs[b].Cache.Len()
 		want := len(prompts[b])
@@ -727,10 +636,6 @@ func TestRaggedBatchIdleLaneSkip(t *testing.T) {
 	}
 }
 
-// TestRaggedBatchIdleLaneSkipQ8 confirms the compaction applies to the Q8_0 decode lane too:
-// the projection MAC ratio is still exactly (C−K)/C. (The Q8 path is not bit-identical to
-// serial by design — see TestBatchedDecodeQMatchesF32 — so this witness is the work ratio
-// alone, not a bit-equality gate.)
 func TestRaggedBatchIdleLaneSkipQ8(t *testing.T) {
 	cfg := Config{
 		HiddenSize: 64, NumLayers: 2, NumHeads: 4, NumKVHeads: 2, HeadDim: 16,

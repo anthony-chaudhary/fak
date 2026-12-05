@@ -26,8 +26,6 @@ func TestV41IndexTopKHeapPreservesSelection(t *testing.T) {
 		{"all", 9, len(logits), mask},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Independent full stable sort: ascending input positions supply
-			// the tie break, without the production rank comparator or heap.
 			positions := make([]int, len(logits))
 			masked := slices.Clone(logits)
 			for i := range positions {
@@ -62,8 +60,6 @@ func TestV41IndexTopKHeapPreservesSelection(t *testing.T) {
 			}
 		})
 	}
-	// A discarded, masked, causally invisible NaN must still reject the call
-	// before emitting the host-arm event, including the zero-selection case.
 	bad := slices.Clone(logits)
 	bad[len(bad)-1] = float32(math.NaN())
 	for _, k := range []int{0, 4} {

@@ -7,24 +7,14 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Fail-closed refusals of the session's device KV mirror (#13821). Each is
-// surfaced through the selected shared-attention operation error; none permits
-// host replay.
 var (
 	errV41ResidentKVDesync   = errors.New("model: V4.1 resident KV mirror is out of step with the host ring")
 	errV41ResidentKVBackend  = errors.New("model: V4.1 resident KV backend operation failed")
 	errV41ResidentKVCapacity = errors.New("model: V4.1 resident KV request exceeds the mirror capacity")
 )
 
-// v41ResidentKVDisabled keeps every decode step on the per-call upload path.
-// Tests flip it to compare the two paths; production leaves it false.
 var v41ResidentKVDisabled bool
 
-// v41ResidentKVView names where a decode step's flat KV rows live. Flat rows
-// [0, windowRows) are the window keys firstKey..pos, the last being this step's
-// new row; the remaining compressedRows rows are compressed groups 0..n-1. The
-// host ring stays the source of truth: the mirror only ever receives rows from
-// the request's flat KV or synchronously borrowed row view.
 type v41ResidentKVView struct {
 	owner          *V41AttentionState
 	pos            int
@@ -35,10 +25,6 @@ type v41ResidentKVView struct {
 	sinkKey        string
 }
 
-// v41ResidentKVLayer mirrors one layer: a key-addressed ring of ringRows+1
-// slots (slot = key % (ringRows+1), so the new row never evicts a visible key)
-// and an append-only compressed log. nextPos is the position the mirror expects
-// next; any other position, or a different host state, reseeds from the flat KV.
 type v41ResidentKVLayer struct {
 	owner    *V41AttentionState
 	nextPos  int
@@ -67,8 +53,6 @@ func v41ResidentKVKey(layer int, part string) string {
 	return fmt.Sprintf("v41-resident-kv/%d/%s", layer, part)
 }
 
-// adopt registers a mirror tensor with the session so Close frees it, freeing
-// any tensor it replaces.
 func (r *v41ResidentKV) adopt(key string, t compute.Tensor) {
 	if old, ok := r.s.halW[key]; ok && old.Buf() != t.Buf() {
 		if _, borrowed := r.s.borrowedHALW[key]; !borrowed {
@@ -98,8 +82,6 @@ func (r *v41ResidentKV) copyRows(dst compute.Tensor, dstRow int, src compute.Ten
 	return nil
 }
 
-// write uploads flat rows [from, from+rows) once and copies them to dst at
-// dstRow. The staging tensor is released before returning.
 func (r *v41ResidentKV) write(dst compute.Tensor, dstRow int, kv []float32, rowKV *v41SharedAttentionRows, width, from, rows int) error {
 	var values []float32
 	if rowKV == nil {
@@ -116,8 +98,6 @@ func (r *v41ResidentKV) write(dst compute.Tensor, dstRow int, kv []float32, rowK
 	return r.copyRows(dst, dstRow, staged, 0, rows)
 }
 
-// panel returns a fresh caller-owned [len(sourceRows), width] device panel of
-// the selected flat rows, uploading only rows the mirror does not yet hold.
 func (r *v41ResidentKV) panel(layer int, view *v41ResidentKVView, kv []float32, rowKV *v41SharedAttentionRows, width int, sourceRows []int) (compute.Tensor, error) {
 	flatRows := len(kv) / width
 	shapeOK := len(kv) == flatRows*width
@@ -153,8 +133,6 @@ func (r *v41ResidentKV) panel(layer int, view *v41ResidentKVView, kv []float32, 
 		}
 		r.layers[layer] = m
 	}
-	// The mirror now matches the host up to pos. Mark it unusable until this
-	// step's writes land, so a failure below can never leave a stale ring live.
 	m.nextPos = -1
 	for at := 0; at < view.windowRows; {
 		key := view.firstKey + at

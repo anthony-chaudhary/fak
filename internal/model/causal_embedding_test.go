@@ -48,8 +48,6 @@ func TestCausalEmbeddingFinalNormPoolingAndHeadBypass(t *testing.T) {
 				t.Fatalf("%s coordinate %d: %g", pooling, j, v)
 			}
 		}
-		// This head cannot satisfy a vocabulary projection. Hidden-only execution
-		// must remain identical and does not need an LM-head tensor at all.
 		m.manifest["lm_head.weight"] = tensorMeta{Dtype: "F32", Shape: []int{1, 1}, Offset: 0, Nbytes: 4}
 		again, err := m.CausalEmbedding(context.Background(), ids, pooling)
 		if err != nil || !reflect.DeepEqual(got, again) {

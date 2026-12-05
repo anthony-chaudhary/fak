@@ -9,10 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compactcohere"
 )
 
-// TestInboundProtectedPrefixDigestIsContentFree proves the digest is a HASH, never the bytes: it is
-// a fixed-width hex string that does not contain the prompt content, is stable for the same prefix,
-// and CHANGES when the protected prefix changes (the harness-rewrite signal). A body with no
-// cache_control breakpoint has no stable cached head, so it digests to "".
 func TestInboundProtectedPrefixDigestIsContentFree(t *testing.T) {
 	secret := "SUPER-SECRET-SYSTEM-PROMPT-TEXT"
 	body := `{"system":[{"type":"text","text":"` + secret + `","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"hi"}]}`
@@ -28,30 +24,24 @@ func TestInboundProtectedPrefixDigestIsContentFree(t *testing.T) {
 		t.Fatalf("digest leaks content: %q", d)
 	}
 
-	// Stable: same prefix bytes -> same digest (idempotent across turns).
 	if d2 := inboundProtectedPrefixDigest([]byte(body)); d2 != d {
 		t.Fatalf("digest not stable: %q != %q", d2, d)
 	}
 
-	// A changed protected prefix (the harness rewriting its own head) -> a different digest.
 	rewritten := `{"system":[{"type":"text","text":"REWRITTEN-SUMMARY","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"hi"}]}`
 	if dr := inboundProtectedPrefixDigest([]byte(rewritten)); dr == d || dr == "" {
 		t.Fatalf("rewritten prefix must yield a different non-empty digest; got %q (orig %q)", dr, d)
 	}
 
-	// No breakpoint -> no stable cached head -> "".
 	noBP := `{"messages":[{"role":"user","content":"hi"}]}`
 	if dn := inboundProtectedPrefixDigest([]byte(noBP)); dn != "" {
 		t.Fatalf("no cache_control breakpoint must digest to \"\"; got %q", dn)
 	}
-	// Empty body -> "".
 	if inboundProtectedPrefixDigest(nil) != "" {
 		t.Fatal("nil body must digest to \"\"")
 	}
 }
 
-// TestFakBailReasonForMapping pins the #1132 reason mapping: a clean fire ("") and a healthy
-// under_budget no-op both map to "" (no bail); any other reason passes through as a real bail.
 func TestFakBailReasonForMapping(t *testing.T) {
 	if got := fakBailReasonFor(agent.CompactReasonNone); got != "" {
 		t.Fatalf("clean fire must map to \"\"; got %q", got)
@@ -70,14 +60,10 @@ func TestFakBailReasonForMapping(t *testing.T) {
 	}
 }
 
-// TestObserveBuildsTurnObservationAndCountsStable proves a served turn is folded into a real
-// compactcohere coordinator (the Decision comes back) and that the shared accumulators increment —
-// the seam actually drives the shipped decision surface, not a stub.
 func TestObserveBuildsTurnObservationAndCountsStable(t *testing.T) {
 	h := newHarnessCoherenceMetrics(compactcohere.DefaultProviderCacheTTL)
 	now := time.Unix(1_000_000, 0)
 
-	// First turn on a fresh prefix: stable (nothing to compare against), block-by-default posture.
 	d := h.observe("trace-A", now, "digestX", false, "", false, false, 100, 0, 0)
 	if d.Event != compactcohere.EventStable {
 		t.Fatalf("first turn event = %q, want stable", d.Event)
@@ -97,9 +83,6 @@ func TestObserveBuildsTurnObservationAndCountsStable(t *testing.T) {
 	}
 }
 
-// TestHarnessRewriteCountedOnPrefixDigestDelta is the core #1132 inference: fak forwards the inbound
-// protected prefix verbatim, so a CHANGED inbound-prefix digest across turns can only be the harness
-// rewriting its own history. The seam must attribute it to harness_rewrite and count the burst.
 func TestHarnessRewriteCountedOnPrefixDigestDelta(t *testing.T) {
 	h := newHarnessCoherenceMetrics(compactcohere.DefaultProviderCacheTTL)
 	now := time.Unix(2_000_000, 0)
@@ -126,20 +109,14 @@ func TestHarnessRewriteCountedOnPrefixDigestDelta(t *testing.T) {
 	}
 }
 
-// TestQuarantineAtRiskCounted proves the trust-hole signal: a fak-sealed (quarantined) span that
-// PRECEDES a harness rewrite may have been folded into the harness's summary, surviving the kernel's
-// quarantine. The seam must raise and count quarantine_at_risk exactly on that ordering.
 func TestQuarantineAtRiskCounted(t *testing.T) {
 	h := newHarnessCoherenceMetrics(compactcohere.DefaultProviderCacheTTL)
 	now := time.Unix(3_000_000, 0)
 
-	// Turn 1: fak seals a span (sealed=true) on a stable prefix — the exposure begins.
 	d1 := h.observe("trace-C", now, "digest-1", false, "", false, true /*sealed*/, 400, 0, 0)
 	if d1.QuarantineAtRisk {
 		t.Fatal("no rewrite yet — quarantine_at_risk must not fire on the seal turn alone")
 	}
-	// Turn 2: the harness rewrites its history (prefix digest changed). The earlier seal may now be
-	// inside the harness summary -> quarantine_at_risk.
 	now = now.Add(time.Second)
 	d2 := h.observe("trace-C", now, "digest-2-DIFFERENT", false, "", false, false, 0, 900, 0)
 	if d2.Event != compactcohere.EventHarnessRewrite {
@@ -154,18 +131,11 @@ func TestQuarantineAtRiskCounted(t *testing.T) {
 	}
 }
 
-// TestRenderMetricsEmitsHarnessCoherenceFamily proves the metric family reaches /metrics with the
-// shared accumulators behind it: after folding a stable turn, a harness rewrite, and a
-// quarantine-at-risk through a REAL Server's gatewayMetrics, the rendered scrape carries the family
-// with the witnessed counts — and the operator-line summary folds the SAME numbers (so the two
-// views can never disagree, the explicit #1132 requirement).
 func TestRenderMetricsEmitsHarnessCoherenceFamily(t *testing.T) {
 	srv := newTestServer(t)
 	now := time.Unix(4_000_000, 0)
 
-	// Turn 1: seal a span on a stable prefix.
 	srv.metrics.observeHarnessCoherence("t", now, "dig-1", false, "", false, true, 300, 0, 0)
-	// Turn 2: the harness rewrites the prefix -> harness_rewrite + quarantine_at_risk + burst.
 	now = now.Add(time.Second)
 	srv.metrics.observeHarnessCoherence("t", now, "dig-2", false, "", false, false, 0, 700, 0)
 
@@ -185,7 +155,6 @@ func TestRenderMetricsEmitsHarnessCoherenceFamily(t *testing.T) {
 		}
 	}
 
-	// The operator-line summary folds the SAME accumulators -> agreement by construction.
 	sum := srv.metrics.harnessCoherenceSummary()
 	if sum.ObservedTurns != 2 || sum.HarnessRewrites != 1 || sum.QuarantineAtRisk != 1 || sum.BurstsObserved != 1 {
 		t.Fatalf("summary disagrees with metrics: %+v", sum)
@@ -198,13 +167,9 @@ func TestRenderMetricsEmitsHarnessCoherenceFamily(t *testing.T) {
 	}
 }
 
-// TestPostureYieldsAfterFakBailStreak proves the standing posture is actually driven by the
-// coordinator's yield logic: a sustained fak-compaction bail streak flips the posture to allow (hand
-// the harness net back), and the rendered posture gauge follows.
 func TestPostureYieldsAfterFakBailStreak(t *testing.T) {
 	srv := newTestServer(t)
 	now := time.Unix(5_000_000, 0)
-	// DefaultBailStreakToYield (3) consecutive real bails -> allow.
 	for i := 0; i < compactcohere.DefaultBailStreakToYield; i++ {
 		now = now.Add(time.Second)
 		srv.metrics.observeHarnessCoherence("y", now, "dig", false, agent.CompactReasonPrefixMismatch, false, false, 0, 0, 0)
@@ -217,9 +182,6 @@ func TestPostureYieldsAfterFakBailStreak(t *testing.T) {
 	}
 }
 
-// TestResolveCtxYieldCeiling pins the FAK_CTX_YIELD_CEILING parse: empty / non-numeric /
-// non-positive all fall back to the ~160k default (the terms are always on); a valid positive
-// value is honored verbatim.
 func TestResolveCtxYieldCeiling(t *testing.T) {
 	cases := []struct {
 		raw  string
@@ -240,17 +202,10 @@ func TestResolveCtxYieldCeiling(t *testing.T) {
 	}
 }
 
-// TestResidentCeilingYieldsAndRendersMetrics proves the #3158 resident-token ceiling drives the
-// standing posture and the new metric surface: a resident window that sits over the ceiling for a
-// streak flips the posture to allow (fak is not bounding the window), and the over_ceiling /
-// resident_tokens / reset_fired families reach /metrics with the witnessed values.
 func TestResidentCeilingYieldsAndRendersMetrics(t *testing.T) {
 	srv := newTestServer(t)
 	now := time.Unix(6_000_000, 0)
 
-	// Feed DefaultCeilingStreakToYield turns whose resident window (cache_read alone here) exceeds
-	// the ~160k ceiling on a stable, warm prefix (same digest, sub-TTL gap ⇒ neither a rewrite nor
-	// a cold-ttl). Each turn is over the ceiling; the streak forces the yield.
 	const over = 200_000
 	var d compactcohere.Decision
 	for i := 0; i < compactcohere.DefaultCeilingStreakToYield; i++ {

@@ -14,8 +14,6 @@ func TestQwen35MTPSampledRound(t *testing.T) {
 	prompt := []int{0, 1}
 	cfg := Qwen38SamplerConfig{Temperature: 0.8, TopP: 1, Seed: 17, Seq: 11}
 	samePlan := func(got, want SpecRejectionPlan) bool {
-		// Plan's defensive copy may represent an empty token sequence as nil;
-		// the pure planner reserves a nonnil empty slice. Compare their values.
 		got.AcceptedTokens = append([]int(nil), got.AcceptedTokens...)
 		want.AcceptedTokens = append([]int(nil), want.AcceptedTokens...)
 		return reflect.DeepEqual(got, want)
@@ -55,8 +53,6 @@ func TestQwen35MTPSampledRound(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := d.sampler.CheckpointRNG()
-		// The raw-zero last coordinate has one reachable fallback grid point.
-		// Refuse the WHOLE row before any draw, not just that unlucky outcome.
 		if d.admitSampledProposalRow([]float32{0, 0, 0}, []float32{0.1, 0.8999999, 0}) {
 			t.Fatal("conditioned zero-q fallback row admitted")
 		}
@@ -66,8 +62,6 @@ func TestQwen35MTPSampledRound(t *testing.T) {
 		if d.sampler.CheckpointRNG() != before {
 			t.Fatal("row admission consumed randomness")
 		}
-		// Fault-inject an unsupported FIRST row: no proposal draw or target
-		// transaction is allowed, and the safe target-only marker is explicit.
 		d.lastLogits = []float32{float32(math.NaN()), 0, 0}
 		if _, err := d.BeginSampledRound(ctx, prompt, boundary, 37, 0); !errors.Is(err, ErrQwen35MTPSampledNoProposal) {
 			t.Fatalf("first-row refusal = %v", err)
@@ -75,8 +69,6 @@ func TestQwen35MTPSampledRound(t *testing.T) {
 		if d.sampler.CheckpointRNG() != before || d.Err() != nil {
 			t.Fatal("clean first-row refusal changed RNG or latched an error")
 		}
-		// A later unsupported row must retain the valid earlier sample. It
-		// must not abort the whole round and restart from the original boundary.
 		d.lastLogits = []float32{0, 0, 0}
 		qwen35MTPSetFixedDraftLogits(d, []float32{float32(math.NaN()), 0, 0})
 		d.sampler.PRNG().NextFloat32()
@@ -169,8 +161,6 @@ func TestQwen35MTPSampledRound(t *testing.T) {
 			serial := serialTarget(t, d)
 			assertQwen35MTPTargetStateEqual(t, d.target, serial)
 
-			// This replay uses the actual MTP forward and target transaction,
-			// not fabricated q rows or a replacement verifier callback.
 			replay, err := d.BeginSampledRound(ctx, prompt, boundary, 37, 5)
 			if err != nil {
 				t.Fatal(err)
@@ -198,7 +188,6 @@ func TestQwen35MTPSampledRound(t *testing.T) {
 			if err := replay.Abort(); err != nil {
 				t.Fatalf("terminal abort: %v", err)
 			}
-			// The correction is deliberately still unevaluated at Commit.
 			assertFloat32BitsEqual(t, "sampled correction continuation", d.target.Step(plan.CorrectionToken), serial.Step(plan.CorrectionToken))
 		})
 	}
@@ -253,8 +242,6 @@ func TestQwen35MTPSampledRound(t *testing.T) {
 			t.Fatal("fixture found no full-acceptance keyed decision")
 		}
 		first := round.Plan().AcceptedTokens[0]
-		// Model one token already emitted, followed by cancellation/max-budget.
-		// The terminal state must retain it and discard the second accepted token.
 		cancel()
 		got, err := round.Commit(1)
 		if err != nil {

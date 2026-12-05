@@ -10,9 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/cohortbatch"
 )
 
-// ErrCohortMemoryBudget is returned when a cohort's combined KV position
-// reservation exceeds CohortEngineConfig.MaxCohortTokens before any row starts,
-// allowing cohortbatch.Engine to split or halve down to scalar.
 var ErrCohortMemoryBudget = errors.New("model cohort: memory budget exceeded")
 
 // CohortMemoryError records a cohort memory-budget refusal before execution.
@@ -28,8 +25,6 @@ func (e *CohortMemoryError) Error() string {
 
 func (e *CohortMemoryError) Unwrap() error { return ErrCohortMemoryBudget }
 
-// CohortEngineConfig configures a generic continuous-batching CohortEngine over
-// any *Model.
 type CohortEngineConfig struct {
 	Admission             cohortbatch.AdmissionConfig
 	ContextTokens         int
@@ -38,24 +33,18 @@ type CohortEngineConfig struct {
 	HoLBackfillExplicit   bool
 	InitialDecodeHeadroom int
 	HeadroomDisabled      bool
-	// MaxCohortTokens bounds total concurrent reserved KV positions across a
-	// cohort; 0 disables the cap (derived from MemoryBudgetBytes/KVBytesPerToken
-	// if both are positive).
-	MaxCohortTokens   int
-	MemoryBudgetBytes int64
-	KVBytesPerToken   int64
-	LoneCohort        bool
-	Ledger            *cohortbatch.ByteLedger
-	PrefixHitWatch    *cohortbatch.PrefixHitWatch
-	OnPrefixAlert     func(string)
-	NewSession        func(m *Model) (*Session, error)
-	Trace             bool
-	TraceWriter       io.Writer
+	MaxCohortTokens       int
+	MemoryBudgetBytes     int64
+	KVBytesPerToken       int64
+	LoneCohort            bool
+	Ledger                *cohortbatch.ByteLedger
+	PrefixHitWatch        *cohortbatch.PrefixHitWatch
+	OnPrefixAlert         func(string)
+	NewSession            func(m *Model) (*Session, error)
+	Trace                 bool
+	TraceWriter           io.Writer
 }
 
-// CohortRequest describes one generation request submitted to CohortEngine.
-// When Sample is nil, greedy argmax is used; when non-nil, per-request sampling
-// runs on the row's logits — both greedy and sampled requests co-batch together.
 type CohortRequest struct {
 	Prompt    []int
 	MaxTokens int
@@ -73,9 +62,6 @@ type CohortGeneration struct {
 	Width              int
 }
 
-// CohortEngine runs adaptive continuous-batching cohorts across any *Model
-// via BatchSession.StepBatchActive (for PreNorm dense models) with automatic
-// per-lane serial fallback inside BatchSession for other architectures.
 type CohortEngine struct {
 	m          *Model
 	cfg        CohortEngineConfig
@@ -414,13 +400,6 @@ func (ce *CohortEngine) runBatchAdmitting(
 				}
 				continue
 			}
-			// New lane already holds post-prefill logits; step its first token?
-			// Emit/pick happens at the top of the next loop, so wait to step it
-			// until it has emitted its first token. Keep a nil-logits marker?
-			// Simpler: let it enter active with needsStep=false for this round!
-			// Even simpler: sample+emit its first token? No, keep loop uniform:
-			// record that it must skip StepBatchActive once by holding it in pendingJoin
-			// or sampling immediately on the next iteration via a flag.
 			lane.nextTok = -1 // sentinel: prefill logits ready, skip this StepBatchActive
 			active = append(active, lane)
 		}

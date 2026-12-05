@@ -159,18 +159,6 @@ func TestV4ShardedExpertSourceMissingIndexedTensorFailsBeforePayloadRead(t *test
 	}
 }
 
-// v4ReadAtProbe wraps an io.ReaderAt and records the maximum number of ReadAt calls it ever saw
-// in flight at once. It is the witness for the batch readahead: the serial batch path issues one
-// ReadAt at a time (peak 1), whereas a batch readahead fans the whole batch across the shared
-// ReadRanges workers so the peak rises above 1.
-//
-// The overlap is observed through a synchronization barrier, not a wall-clock sample. A reader that
-// arrives while fewer than `want` reads are in flight waits on a condvar until the `want`-th read
-// arrives (the fan-out case: every worker is already running, so the barrier releases
-// deterministically) or `hold` elapses (the genuinely serial case: the lone reader proceeds alone,
-// so a regression still reports peak 1 instead of deadlocking). A fixed spin-loop window was too
-// short to overlap the goroutines on the WSL drvfs /mnt/c path even though ReadRanges does spawn
-// them, which made the assertion filesystem/scheduler dependent.
 type v4ReadAtProbe struct {
 	inner io.ReaderAt
 	want  int
@@ -182,8 +170,6 @@ type v4ReadAtProbe struct {
 	reads    int
 }
 
-// v4ReadAtProbeHold bounds how long a lone reader waits for peers. It is only reached on the
-// serial-regression path; a real fan-out satisfies the barrier as soon as the peers are scheduled.
 const v4ReadAtProbeHold = 250 * time.Millisecond
 
 func newV4ReadAtProbe(inner io.ReaderAt, want int) *v4ReadAtProbe {
@@ -203,7 +189,6 @@ func (p *v4ReadAtProbe) ReadAt(b []byte, off int64) (int, error) {
 	}
 	p.reads++
 	if p.inFlight >= p.want {
-		// The expected fan-out is reached: release every held reader at once.
 		p.cond.Broadcast()
 	} else {
 		p.waitForPeersLocked()
@@ -219,9 +204,6 @@ func (p *v4ReadAtProbe) ReadAt(b []byte, off int64) (int, error) {
 	return n, err
 }
 
-// waitForPeersLocked blocks until `want` reads are concurrently in flight, or until the hold
-// elapses. Called with p.mu held; returns with p.mu held. The bounded hold is driven by a timer
-// goroutine so the wait never depends on how long the underlying ReadAt itself takes.
 func (p *v4ReadAtProbe) waitForPeersLocked() {
 	timedOut := false
 	timer := time.AfterFunc(v4ReadAtProbeHold, func() {
@@ -235,7 +217,6 @@ func (p *v4ReadAtProbe) waitForPeersLocked() {
 		p.cond.Wait()
 	}
 	if timedOut {
-		// Release any peer still held behind this reader so the serial path cannot wedge.
 		p.cond.Broadcast()
 	}
 }
@@ -267,7 +248,6 @@ func TestV4ShardedExpertBatchIssuesReadAheadAndIsByteIdentical(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Baseline bytes via the unchanged serial path.
 	base, err := newV4ShardedExpertSource(dir, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -284,7 +264,6 @@ func TestV4ShardedExpertBatchIssuesReadAheadAndIsByteIdentical(t *testing.T) {
 	}
 	defer s.Close()
 
-	// Resolve both shards first, then wrap each payload reader in a probe.
 	if _, err := s.read(a1); err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +285,6 @@ func TestV4ShardedExpertBatchIssuesReadAheadAndIsByteIdentical(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Byte-identity against the serial baseline.
 	if len(got.Tensors) != len(wantBatch.Tensors) {
 		t.Fatalf("tensor count=%d want %d", len(got.Tensors), len(wantBatch.Tensors))
 	}
@@ -320,8 +298,6 @@ func TestV4ShardedExpertBatchIssuesReadAheadAndIsByteIdentical(t *testing.T) {
 		}
 	}
 
-	// Readahead: at least one probe saw two payload reads in flight at once. The serial path is
-	// physically incapable of this.
 	peak, reads := 0, 0
 	for _, p := range probes {
 		if p.Peak() > peak {

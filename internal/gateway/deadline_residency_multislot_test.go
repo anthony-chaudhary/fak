@@ -13,9 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/pkg/deadlineadmit"
 )
 
-// fakeLlamaSlots is a llama-server upstream run with --parallel 4: a chat
-// completion runs on the slot its id_slot names (else slot 0) and becomes that
-// slot's next task; GET /slots reports every slot's last task and prompt.
 type fakeLlamaSlots struct {
 	mu        sync.Mutex
 	nextID    int
@@ -68,7 +65,6 @@ func (f *fakeLlamaSlots) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// slotSent returns the id_slot completion n (0-based) carried.
 func (f *fakeLlamaSlots) slotSent(t *testing.T, n int) int {
 	t.Helper()
 	f.mu.Lock()
@@ -79,7 +75,6 @@ func (f *fakeLlamaSlots) slotSent(t *testing.T, n int) int {
 	return f.sent[n]
 }
 
-// runOnSlot runs another client's task on slot, evicting what it held.
 func (f *fakeLlamaSlots) runOnSlot(slot int) {
 	f.mu.Lock()
 	f.nextID++
@@ -96,11 +91,7 @@ func multiSlotHaloServer(t *testing.T, f *fakeLlamaSlots, softSlot bool) *Server
 	p := agent.NewHTTPPlanner(up.URL+"/v1", "halo", "")
 	p.LlamaSlotAffinity = true
 	p.LlamaSoftSlot = softSlot
-	// This policy fixture intentionally matches its 600-second client budget.
-	// The separate prepared-call regression retains the shorter-watchdog refusal.
 	srv.firstTokenWatchdog = func() time.Duration { return 600 * time.Second }
-	// Prime real asynchronous capability publication outside the gateway, so
-	// warmup cannot publish a different conversation's residency evidence.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for {

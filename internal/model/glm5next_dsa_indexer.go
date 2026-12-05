@@ -5,14 +5,6 @@ import (
 	"sort"
 )
 
-// SelectGLM5NextDSATopK scores query index against downsampled key blocks and selects top-K block indices:
-// qIdx: [numIndexHeads * indexHeadDim] = [32 * 128]
-// downsampledKeys: [totalBlocks * numIndexHeads * indexHeadDim]
-// currentBlock: the block index containing the current token (t / blockStride).
-// Causal mask: block b > currentBlock is forbidden.
-// Local window: currentBlock is always retained.
-// topK: max number of blocks to select (e.g. 2048).
-// Returns slice of selected block indices sorted ascending.
 func SelectGLM5NextDSATopK(
 	qIdx []float32,
 	downsampledKeys []float32,

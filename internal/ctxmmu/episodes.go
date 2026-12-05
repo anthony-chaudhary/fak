@@ -84,8 +84,6 @@ func (d EpisodeDigest) String() string {
 		d.Type, d.ToolCallCount, d.TokenCount, len(d.DiscoveredFiles), len(d.KeyErrors))
 }
 
-// CASStore provides thread-safe, Content-Addressed Storage for paged-out tool output chatter
-// with tamper-evident SHA-256 validation and optional blobfs NVMe backing.
 type CASStore struct {
 	mu      sync.RWMutex
 	entries map[string][]byte
@@ -117,8 +115,6 @@ func (s *CASStore) SetDiskStore(store *blobfs.Store) {
 	s.mu.Unlock()
 }
 
-// EvictInMemory drops RAM-cached entries from the CASStore while preserving
-// anything persisted on the attached blobfs disk store.
 func (s *CASStore) EvictInMemory() {
 	if s == nil {
 		return
@@ -177,8 +173,6 @@ func countLines(data []byte) int {
 	return n
 }
 
-// Put stores data into the CAS store keyed by its SHA-256 digest and returns a formatted CAS stub string.
-// Format: `[CAS:sha256:<hash> <lines> lines paged out; summary: <summary>]`.
 func (s *CASStore) Put(data []byte, summary string) (string, error) {
 	if s == nil {
 		return "", errors.New("ctxmmu: nil CAS store")
@@ -218,8 +212,6 @@ func (s *CASStore) Put(data []byte, summary string) (string, error) {
 	return stub, nil
 }
 
-// Get retrieves the original body bytes from the CAS store by reference, validating that
-// the stored payload's SHA-256 digest matches the expected hash.
 func (s *CASStore) Get(casRef string) ([]byte, bool, error) {
 	if s == nil {
 		return nil, false, errors.New("ctxmmu: nil CAS store")
@@ -356,8 +348,6 @@ type EpisodeTurnRecord struct {
 	PagedOut    bool     `json:"paged_out"`
 }
 
-// EpisodeTracker is a state machine that tracks semantic episodes, records turn outputs,
-// compiles immutable digests upon episode transitions, and pages out verbose tool chatter to CAS.
 type EpisodeTracker struct {
 	mu                   sync.RWMutex
 	store                *CASStore
@@ -419,8 +409,6 @@ func (et *EpisodeTracker) EpisodeIndex() int {
 	return et.episodeIndex
 }
 
-// RecordTurn adds an EpisodeTurnRecord to the current episode, tracking discovered files, target lines,
-// errors, and token estimations.
 func (et *EpisodeTracker) RecordTurn(rec EpisodeTurnRecord) (EpisodeTurnRecord, error) {
 	if et == nil {
 		return rec, errors.New("ctxmmu: nil EpisodeTracker")
@@ -500,8 +488,6 @@ func (et *EpisodeTracker) RecordPositiveTurn(t TurnRecord) (EpisodeTurnRecord, e
 	})
 }
 
-// Transition advances the state machine to next EpisodeType, compiling an immutable EpisodeDigest
-// for the outgoing episode and paging out verbose tool outputs to CAS stubs.
 func (et *EpisodeTracker) Transition(next EpisodeType) (EpisodeDigest, error) {
 	if et == nil {
 		return EpisodeDigest{}, errors.New("ctxmmu: nil EpisodeTracker")
@@ -665,8 +651,6 @@ func (et *EpisodeTracker) ResolveCAS(ref string) ([]byte, error) {
 	return store.ResolveCAS(ref)
 }
 
-// CompactPages compacts a slice of TokenPage by paging out verbose middle-turn tool outputs
-// into CAS stubs while strictly preserving prefix warm pages.
 func (et *EpisodeTracker) CompactPages(pages []TokenPage) ([]TokenPage, CompactionReport, error) {
 	if et == nil {
 		return pages, CompactionReport{}, errors.New("ctxmmu: nil EpisodeTracker")

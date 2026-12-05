@@ -13,14 +13,6 @@ import (
 	"strings"
 )
 
-// This file closes an honesty gap the adversarial review caught: weights.go reads a
-// torch-DECODED weights.f32, so the bf16->f32 decode is done in Python, not Go —
-// "Go diffs torch's decode against itself" is a tautology. Here is a pure-Go
-// safetensors reader + bf16/f16->f32 decoder, so the WEIGHTS are Go-authored too.
-// Its witness (safetensors_test.go) is bitwise equality to the torch export: bf16->f32
-// is a lossless 16-bit widening, and f16->f32 is the exact IEEE-754 half widening
-// production fp16 checkpoints need.
-
 type stEntry struct {
 	Dtype       string `json:"dtype"`
 	Shape       []int  `json:"shape"`
@@ -33,23 +25,14 @@ type safetensorsFile struct {
 	hdr      map[string]json.RawMessage
 	dataBase int64
 	size     int64
-	// data is the read-only memory-mapped file bytes when the file was opened via mmap, else
-	// nil. When set, tensorBytes returns a zero-copy slice into it instead of a per-tensor
-	// heap ReadAt, so a single-file checkpoint is never fully resident in the process heap.
-	data []byte
+	data     []byte
 }
 
-// unmarshalUniqueJSON preserves encoding/json's syntax, depth and destination
-// checks, but rejects repeated object keys before map decoding can hide them.
-// The key walk is shared by tensor headers, shard indices and quantization
-// metadata. It retains only keys of currently open objects, not a decoded tree.
 func unmarshalUniqueJSON(raw []byte, dst any) error {
 	if !json.Valid(raw) {
 		return json.Unmarshal(raw, dst)
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
-	// Numbers in ignored metadata need not fit in float64. Only the destination
-	// decoder may impose a numeric type/range, as it did before this key check.
 	d.UseNumber()
 	var value func() error
 	value = func() error {
@@ -93,10 +76,6 @@ func unmarshalUniqueJSON(raw []byte, dst any) error {
 	return json.Unmarshal(raw, dst)
 }
 
-// openSafetensorsFile opens a single-file safetensors checkpoint, preferring a read-only
-// memory map (zero-copy per-tensor slices, the whole file never resident in the process heap)
-// and falling back to os.Open + per-tensor ReadAt where mmap is unavailable or fails. Both
-// paths produce a byte-identical decode (TestLoadSafetensorsMmapMatchesReadFile).
 func openSafetensorsFile(path string) (*safetensorsFile, error) {
 	if sf, err := openSafetensorsFileMmap(path); err == nil {
 		return sf, nil
@@ -104,8 +83,6 @@ func openSafetensorsFile(path string) (*safetensorsFile, error) {
 	return openSafetensorsFileReadAt(path)
 }
 
-// openSafetensorsFileMmap forces the memory-mapped path; it returns errMmapUnsupported (or a
-// header-parse error) when the file cannot be mapped/parsed, never silently falling back.
 func openSafetensorsFileMmap(path string) (*safetensorsFile, error) {
 	data, closer, err := mmapOpen(path)
 	if err != nil {
@@ -114,9 +91,6 @@ func openSafetensorsFileMmap(path string) (*safetensorsFile, error) {
 	return newSafetensorsFileMmap(data, closer)
 }
 
-// openSafetensorsFileReadAt forces the portable os.Open + ReadAt path (one transient tensor
-// buffer at a time, never the whole file). This is the fallback used on platforms without an
-// mmap impl and the historical behaviour the mmap path is proven byte-identical against.
 func openSafetensorsFileReadAt(path string) (*safetensorsFile, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -130,9 +104,6 @@ func openSafetensorsFileReadAt(path string) (*safetensorsFile, error) {
 	return newSafetensorsFile(f, st.Size(), f)
 }
 
-// newSafetensorsFileMmap parses the header out of the mapped bytes and records them so
-// tensorBytes can return zero-copy slices. closer munmaps the region; newSafetensorsFile
-// closes it on a header-parse error, so there is no leak on the error path.
 func newSafetensorsFileMmap(data []byte, closer io.Closer) (*safetensorsFile, error) {
 	sf, err := newSafetensorsFile(bytes.NewReader(data), int64(len(data)), closer)
 	if err != nil {
@@ -187,8 +158,6 @@ func newSafetensorsFile(r io.ReaderAt, size int64, closer io.Closer) (*safetenso
 	return &safetensorsFile{r: r, closer: closer, hdr: hdr, dataBase: 8 + int64(hlen), size: size}, nil
 }
 
-// Close releases the underlying file or memory map (munmap on the mmap path, file
-// close otherwise); it is a no-op when the file holds no closer.
 func (sf *safetensorsFile) Close() error {
 	if sf.closer == nil {
 		return nil
@@ -207,12 +176,6 @@ func (sf *safetensorsFile) tensorBytes(e stEntry) ([]byte, error) {
 		return nil, fmt.Errorf("safetensors: tensor too large")
 	}
 	if sf.data != nil {
-		// Zero-copy: slice directly into the read-only mmap. safetensorsDataBounds already
-		// proved [start,end) is within the file, so len(sf.data)==sf.size makes this in-range.
-		// The three-index cap stops any downstream append from scribbling past this tensor
-		// into the next one's bytes. Every consumer only READS this slice (decoding/quantizing
-		// into freshly-allocated owned memory) before the next tensor, so the source is freed
-		// before the next — the single-file analogue of LoadSafetensorsQuantDir's per-shard free.
 		return sf.data[start:end:end], nil
 	}
 	b := make([]byte, int(n))
@@ -303,9 +266,6 @@ func decodeSafetensorF32(name string, e stEntry, src []byte) ([]byte, error) {
 	}
 }
 
-// LoadSafetensors reads a HuggingFace .safetensors file in Go (header + bf16 decode),
-// streaming one source tensor at a time into the resident f32 Model. No torch in the loop.
-// Tied embeddings are handled by Model.lmHead (no lm_head tensor in the file).
 func LoadSafetensors(path string, cfg Config) (*Model, error) {
 	if err := refuseDeepSeekV41Native(cfg); err != nil {
 		return nil, err
@@ -318,9 +278,6 @@ func LoadSafetensors(path string, cfg Config) (*Model, error) {
 	return loadSafetensorsFile(sf, cfg)
 }
 
-// LoadSafetensorsDir loads a HuggingFace snapshot directory. If the directory has a
-// model.safetensors.index.json weight map, each shard is streamed into the same packed f32
-// Model representation as LoadSafetensors; otherwise it falls back to model.safetensors.
 func LoadSafetensorsDir(dir string, cfg Config) (*Model, error) {
 	if err := refuseDeepSeekV41Native(cfg); err != nil {
 		return nil, err
@@ -346,11 +303,6 @@ func LoadSafetensorsDirFiltered(dir string, cfg Config, wanted []string) (*Model
 	return loadSafetensorsDirFiltered(dir, cfg, openSafetensorsFile, wanted)
 }
 
-// safetensorsIndexShards reads a model.safetensors.index.json at idxPath and returns the
-// SORTED set of distinct shard files it references plus the raw name->shard weight map (so
-// callers can derive whole-model properties such as the tied-head bit from the weight names).
-// It is the shared index-discovery step for the f32 (loadSafetensorsDir) and quant
-// (loadSafetensorsQuantDir) shard loaders.
 func safetensorsIndexShards(idxPath string) (shards []string, weightMap map[string]string, err error) {
 	ib, err := os.ReadFile(idxPath)
 	if err != nil {
@@ -374,26 +326,12 @@ func safetensorsIndexShards(idxPath string) (shards []string, weightMap map[stri
 	return shards, index.WeightMap, nil
 }
 
-// safetensorsShardSelection is the outcome of narrowing a safetensors index's weight map
-// to the shards a partial load actually needs.
 type safetensorsShardSelection struct {
 	// Shards is the sorted, minimal set of shard files that hold at least one wanted key.
-	Shards []string
-	// Missing lists the wanted keys/prefixes that matched no index entry, sorted. A
-	// non-empty Missing means the caller asked for weights the checkpoint does not carry;
-	// the loader reports it rather than silently loading a model with holes.
+	Shards  []string
 	Missing []string
 }
 
-// selectSafetensorsShards narrows a safetensors index weight map (tensor name -> shard
-// file) to the minimal set of shard files that hold a wanted key. A wanted entry matches
-// an index key when it equals the key or is a prefix of it, so a draft's "mtp.0." prefix
-// draft/MTP load opens only the shards holding draft keys instead of every shard of a
-// large index, while the full-load path is untouched.
-//
-// An empty or nil wanted set selects EVERY shard, so the full-load path is byte-for-byte
-// unchanged. Wanted entries that match no index key are returned in Missing rather than
-// silently dropped.
 func selectSafetensorsShards(weightMap map[string]string, wanted []string) safetensorsShardSelection {
 	if len(wanted) == 0 {
 		seen := make(map[string]bool, len(weightMap))
@@ -436,11 +374,6 @@ func loadSafetensorsDir(dir string, cfg Config, open safetensorsFileOpener) (*Mo
 	return loadSafetensorsDirFiltered(dir, cfg, open, nil)
 }
 
-// loadSafetensorsDirFiltered is loadSafetensorsDir with a wanted-key filter. When wanted
-// is non-empty only the shards holding a wanted key are opened (the draft/MTP load path),
-// so a checkpoint whose draft keys concentrate in a few shards never opens the rest. A
-// nil/empty wanted set opens every shard, so the full-load path is unchanged. The
-// whole-model derivation still sees the full index; only the OPEN set is filtered.
 func loadSafetensorsDirFiltered(dir string, cfg Config, open safetensorsFileOpener, wanted []string) (*Model, error) {
 	if err := refuseDeepSeekV41Native(cfg); err != nil {
 		return nil, err
@@ -475,8 +408,6 @@ func loadSafetensorsDirFiltered(dir string, cfg Config, open safetensorsFileOpen
 			return nil, fmt.Errorf("shard %s: %w", shard, err)
 		}
 	}
-	// HF layout in, so the Cohere rotary re-layout applies here (cohere_rotary.go); the
-	// GGUF loader calls newModel directly because ggufload already normalized its side.
 	return newHFCheckpointModel(cfg, man, raw)
 }
 
@@ -496,8 +427,6 @@ func loadSafetensorsFile(sf *safetensorsFile, cfg Config) (*Model, error) {
 	if err := refuseDeepSeekV41Native(cfg); err != nil {
 		return nil, err
 	}
-	// Decode every tensor into one packed f32 buffer + manifest, mirroring the torch
-	// export's layout (offset = running byte position) so Model.tensor works as-is.
 	man := map[string]tensorMeta{}
 	var raw []byte
 	off := 0
@@ -507,14 +436,6 @@ func loadSafetensorsFile(sf *safetensorsFile, cfg Config) (*Model, error) {
 	return newHFCheckpointModel(cfg, man, raw)
 }
 
-// RetainMTP is the GLM-5.2 self-speculation substrate scaffold flag (#3078/#3197). When false
-// (the default) the load path DROPS the multi-token-prediction ("mtp.") head exactly as before,
-// so every non-scaffold load is byte-identical. When set, the mtp head is RETAINED at load — its
-// tensors survive skipLoadTensor / quantSourceTensorName so the spec-decode verify pass can reach
-// them — while the vision tower is always still dropped. It is a package-level opt-in toggle
-// (deliberately global, so both the safetensors and GGUF loaders read a single source of truth
-// without a config.go struct change); tests set it and reset it with defer. Promote it to a
-// per-load model.Config field once the forward wiring lands and config.go is in scope.
 var RetainMTP bool
 
 func init() {
@@ -528,9 +449,6 @@ func SetRetainMTP(retain bool) {
 	RetainMTP = retain
 }
 
-// shouldRetainMTP reports whether MTP head tensors should be retained at load.
-// It returns true if RetainMTP is true, or if strings.ToLower(strings.TrimSpace(os.Getenv("FAK_SPECULATIVE"))) == "mtp"
-// or strings.ToLower(strings.TrimSpace(os.Getenv("SPECULATIVE"))) == "mtp".
 func shouldRetainMTP(cfg Config) bool {
 	if RetainMTP {
 		return true
@@ -542,14 +460,6 @@ func shouldRetainMTP(cfg Config) bool {
 	return false
 }
 
-// skipLoadTensor drops tensors the text forward never reads BEFORE they are decoded into
-// the f32 buffer. For Qwen3.5/Qwen3-Next that is the vision tower ("model.visual.") and the
-// multi-token-prediction head ("mtp."), which together would otherwise expand to several
-// GB of f32 and OOM the load on a memory-tight box. The same two tensor families exist in
-// GLM-5.2 (glm_moe_dsa): a multimodal vision encoder and an MTP head for speculative
-// decoding, neither read by the text causal-LM forward pass, so the skip is generalized to
-// any model whose config marks it mtp-bearing. No-op for a plain Llama/Qwen dense checkpoint.
-// The vision tower is always dropped; the mtp head is dropped unless shouldRetainMTP retains it.
 func skipLoadTensor(cfg Config, name string) bool {
 	if !cfg.dropsMtpAndVisualAtLoad() {
 		return false
@@ -563,24 +473,12 @@ func skipLoadTensor(cfg Config, name string) bool {
 	return false
 }
 
-// dropsMtpAndVisualAtLoad reports whether the load path should drop the vision tower and
-// MTP-head tensors before decoding. True for Qwen3.5/Qwen3-Next hybrid checkpoints (the
-// original OOM-avoidance gate), for GLM-family checkpoints, and for MiniMax-M3, which
-// carry a multimodal vision encoder plus an MTP speculative-decoding head that the text
-// forward never reads. False for every dense Llama/Qwen/Mistral/etc. checkpoint, so the
-// load path there is unchanged.
 func (c Config) dropsMtpAndVisualAtLoad() bool {
 	return c.IsQwen35Hybrid() || c.isQwen35TextFamily() || c.isGLM() || c.isMiniMax() || c.HasMTPHead()
 }
 
 func appendSafetensorsFileInto(sf *safetensorsFile, man map[string]tensorMeta, raw *[]byte, off *int, cfg Config) error {
 	names := safetensorsTensorNames(sf.hdr)
-	// Pre-size the f32 buffer to the exact decoded total so the per-tensor appends never
-	// reallocate. Without this, append's grow-and-copy transiently holds two copies of a
-	// multi-GB buffer and OOMs the load on a memory-tight box: a dense Qwen2.5-1.5B
-	// (~6.2 GB f32) reached 15.8 GB RSS and was OOM-killed under WSL's 15 GB. A header whose
-	// total passes f32ExpansionLimit must alias data_offsets; it skips the pre-size and falls
-	// back to append growth instead of reserving more than the file can decode to.
 	if need, ok := safetensorsF32AppendBytes(sf, cfg, names, sf.f32ExpansionLimit()); ok &&
 		need <= math.MaxInt-len(*raw) && cap(*raw)-len(*raw) < need {
 		grown := make([]byte, len(*raw), len(*raw)+need)
@@ -633,12 +531,6 @@ func appendSafetensorsFileInto(sf *safetensorsFile, man map[string]tensorMeta, r
 				continue
 			}
 		}
-		// FP8 e4m3 128x128 block-scale weight paired with a `weight_scale_inv` companion —
-		// the DeepSeek-V3/V4 / GLM-FP8 layout (#4360). Gate on the cheap map lookup for the
-		// companion (no per-tensor unmarshal on the common non-fp8 path); only then confirm
-		// the weight is F8_E4M3 and decode per-128x128 tile to f32, consuming the scale so it
-		// is not loaded as a spurious standalone tensor. Sorted name order guarantees the
-		// weight is visited before its `_scale_inv` companion, so the consume always lands.
 		if scaleRaw, ok := sf.hdr[name+"_scale_inv"]; ok {
 			var we stEntry
 			if err := json.Unmarshal(sf.hdr[name], &we); err != nil {
@@ -682,12 +574,6 @@ func appendSafetensorsFileInto(sf *safetensorsFile, man map[string]tensorMeta, r
 	return nil
 }
 
-// safetensorsF32AppendBytes returns the f32 bytes appendSafetensorsFileInto's decode loop
-// appends for sf, mirroring its skips and its MXFP4 (_blocks+_scales) and FP8
-// (weight+_scale_inv) pairings. A tensor counts only when its in-file payload matches its
-// declared geometry; a malformed tensor counts zero and the decode loop returns its error in
-// tensor order (fak#12603). Per-tensor checks cannot see data_offsets that alias one span, so
-// ok is false once the total passes limit and the caller skips the pre-size.
 func safetensorsF32AppendBytes(sf *safetensorsFile, cfg Config, names []string, limit int) (int, bool) {
 	total := 0
 	consumed := map[string]bool{}
@@ -724,8 +610,6 @@ func safetensorsF32AppendBytes(sf *safetensorsFile, cfg Config, names []string, 
 	return total, true
 }
 
-// f32ExpansionLimit bounds the f32 bytes disjoint tensors can decode to: 8x the payload, the
-// widest expansion (an MXFP4 byte holds two values that each become a 4-byte f32).
 func (sf *safetensorsFile) f32ExpansionLimit() int {
 	payload := sf.size - sf.dataBase
 	if payload <= 0 {
@@ -797,10 +681,6 @@ func skipSafetensorsTensor(name string, e stEntry) bool {
 		strings.HasSuffix(name, ".attention.bias")
 }
 
-// decodeAppendF32Tensor parses tensor `name`'s safetensors entry, decodes its bytes
-// to f32, and appends it into (man, raw, off) as a flat-f32 tensor — the common tail
-// of the per-file load loops. It returns skipped=true (with no store) when the entry
-// is one skipSafetensorsTensor drops, so the caller can `continue`.
 func decodeAppendF32Tensor(sf *safetensorsFile, name string, man map[string]tensorMeta, raw *[]byte, off *int) (skipped bool, err error) {
 	var e stEntry
 	if err := json.Unmarshal(sf.hdr[name], &e); err != nil {
@@ -813,11 +693,6 @@ func decodeAppendF32Tensor(sf *safetensorsFile, name string, man map[string]tens
 	if err != nil {
 		return false, fmt.Errorf("safetensors: tensor %s: %w", name, err)
 	}
-	// Reject a tensor whose declared geometry disagrees with its payload length before it
-	// is stored under the declared shape: a header can claim shape [16 32] F32 (2048 bytes)
-	// while data_offsets cover only part of that, and decoding the short payload as the full
-	// shape turns a malformed checkpoint into a later out-of-bounds index (fak#12603). Dtypes
-	// this loader cannot size-check fall through to decodeSafetensorF32's dtype error.
 	if safetensorsWidthKnown(e.Dtype) {
 		want, ok := safetensorsShapeBytes(e)
 		if !ok {
@@ -837,8 +712,6 @@ func decodeAppendF32Tensor(sf *safetensorsFile, name string, man map[string]tens
 	return false, nil
 }
 
-// safetensorsWidthKnown reports whether dtype has a fixed element width this loader can
-// size-check (BF16/F16/F32), distinguishing an unknown dtype from a shape that overflows.
 func safetensorsWidthKnown(dtype string) bool {
 	switch dtype {
 	case "BF16", "F16", "F32":
@@ -848,9 +721,6 @@ func safetensorsWidthKnown(dtype string) bool {
 	}
 }
 
-// safetensorsShapeBytes returns the payload byte count implied by a tensor entry's declared
-// dtype and shape. ok is false when the shape product overflows int or the dtype has no fixed
-// element width here (callers decide separately whether that is an error).
 func safetensorsShapeBytes(e stEntry) (int, bool) {
 	var width int
 	switch e.Dtype {
@@ -946,16 +816,10 @@ func checkedShapeProduct(dims ...int) (int, bool) {
 	return n, true
 }
 
-// decodeBF16 widens little-endian bf16 to little-endian f32. bf16 is the top 16 bits
-// of an IEEE-754 f32, so the widening is lossless: f32bits = uint32(bf16) << 16. This
-// is exactly what torch's .float() does, hence bitwise-identical (incl. inf/nan/subnormal).
 func decodeBF16(b []byte) []byte {
 	return decode16(b, func(u16 uint16) uint32 { return uint32(u16) << 16 })
 }
 
-// decode16 widens a little-endian 16-bit float slice to little-endian f32 using conv to
-// turn each 16-bit pattern into its f32 bit pattern. The bf16 and f16 decoders differ only
-// in conv (a shift vs the explicit f16 layout), so they share this loop.
 func decode16(b []byte, conv func(uint16) uint32) []byte {
 	n := len(b) / 2
 	out := make([]byte, n*4)
@@ -966,9 +830,6 @@ func decode16(b []byte, conv func(uint16) uint32) []byte {
 	return out
 }
 
-// decodeF16 widens little-endian IEEE-754 binary16 to little-endian f32. Unlike bf16,
-// f16 has a different exponent bias and subnormal layout, so the conversion is explicit
-// instead of a shift.
 func decodeF16(b []byte) []byte {
 	return decode16(b, F16BitsToF32Bits)
 }

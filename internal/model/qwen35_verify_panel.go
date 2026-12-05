@@ -7,17 +7,10 @@ import (
 
 const qwen35VerifyPanelMemoryLimit = 256 << 20
 
-// qwen35VerifyPanel evaluates only the draft suffix through batched layer projections.
-// It borrows the live session, including recurrent state. Its caller must hold a
-// PrefixSnapshot until acceptance, and restore it on any execution error or panic.
-// observe receives the actual normalized input row count at each layer boundary.
 func (s *Session) qwen35VerifyPanel(ids []int, observe func(layer, rows int)) ([][]float32, error) {
 	if err := s.admitQwen35VerifyPanel(ids); err != nil {
 		return nil, err
 	}
-	// The panel gathers row embeddings through embedRows(), which refuses to expand a
-	// packed (Q2_K/Q4_K) embedding store. Decline rather than panic so a packed-embedding
-	// model fails open to the sequential verifier.
 	if s.M != nil && s.M.Q2KEmbedding != nil {
 		return nil, targetVerificationDowngrade("incremental panel needs the whole embedding table, unavailable on a packed store")
 	}
@@ -101,8 +94,6 @@ func (s *Session) admitQwen35VerifyPanel(ids []int) error {
 			return targetVerificationDowngrade("incremental draft token outside vocabulary")
 		}
 	}
-	// Bound all arithmetic before deriving products. This is an activation/cache-growth
-	// estimate, excluding resident weights, the existing cache and caller snapshots.
 	for _, dimension := range []int{cfg.HiddenSize, cfg.IntermediateSize, cfg.VocabSize, cfg.NumLayers, cfg.NumHeads, cfg.NumKVHeads, cfg.HeadDim, cfg.LinearNumKeyHeads, cfg.LinearNumValueHeads, cfg.LinearKeyHeadDim, cfg.LinearValueHeadDim, cfg.LinearConvKernelDim} {
 		if dimension < 1 || dimension > 1<<20 {
 			return targetVerificationDowngrade("incremental panel geometry outside bounded native envelope")

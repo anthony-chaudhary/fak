@@ -17,9 +17,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// This is a real loopback HTTP handler/stream witness with a scripted planner,
-// not GPU scheduling or throughput evidence. The writer barrier makes a stalled
-// downstream deterministic; no network-speed or sleep-based speedup threshold.
 type chatWriterBarrier struct {
 	http.ResponseWriter
 	mode                    string
@@ -101,8 +98,6 @@ func (w *chatWriterBarrier) FlushError() error {
 
 func (w *chatWriterBarrier) Flush() { _ = w.FlushError() }
 
-// A shared emission lock models the caller-side serialization the real native
-// decode loop has around its sink call. It does not simulate model arithmetic.
 type chatSharedSinkPlanner struct {
 	mu       sync.Mutex
 	barrier  *chatWriterBarrier

@@ -58,8 +58,6 @@ func TestModelWeightRetirementPreservesIncompleteClose(t *testing.T) {
 						{immutableWeightRecordingBackend: newImmutableWeightRecordingBackend(), entered: make(chan struct{}), release: make(chan struct{})},
 						{immutableWeightRecordingBackend: newImmutableWeightRecordingBackend()},
 					}
-					// Real sessions pin the model and stage under the real backend owner.
-					// Their Close must leave all four immutable handles to CloseWeights.
 					for _, be := range backends {
 						s, err := m.NewBackendSessionChecked(be)
 						if err != nil {
@@ -155,8 +153,6 @@ func TestModelWeightRetirementPreservesIncompleteClose(t *testing.T) {
 					}
 					repeated := m.CloseWeights()
 					if failed {
-						// Runtime type checks keep the test-only RED compatible with the
-						// old API while still checking the candidate's typed refusal.
 						for _, err := range []error{follower.err, repeated} {
 							if err == nil || reflect.TypeOf(err).String() != "*model.ModelWeightRetirementIncompleteError" || err.Error() != "model: weight retirement did not complete" {
 								t.Fatalf("incomplete retirement reported success or wrong error: %T %v", err, err)

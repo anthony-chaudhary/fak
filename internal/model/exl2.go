@@ -1,50 +1,5 @@
 package model
 
-// exl2.go — EXL2 (ExLlamaV2) mixed-precision weight format [issue #299, A-003].
-//
-// EXL2 is ExLlamaV2's quantization format (a safetensors container, NOT a
-// llama.cpp/GGUF format — the migrated tracker mislabels it). Its defining
-// feature over a fixed-bit format like AWQ (awq_group.go) is MIXED PRECISION:
-// the input axis of each linear is partitioned into groups, and each group is
-// quantized at its OWN bit width (2/3/4/5/6/8 bpw) chosen to hit a target
-// average bits-per-weight while protecting salient channels. On disk a real
-// ExLlamaV2 export stores, per linear "<name>":
-//
-//	<name>.q_weight     int32   bit-stream of the per-group variable-width codes
-//	<name>.q_scale      f16     per-(output, group) scale multiplier
-//	<name>.q_scale_max  f16     per-group scale maximum (the two-level scale)
-//	<name>.q_groups     int16   [2*G]   (bits, size) pair per input-axis group
-//	<name>.q_invperm    int32   [in]    inverse act-order permutation over inputs
-//	<name>.bias         f16     optional
-//
-// This file implements that storage+dequant contract end to end, so EXL2
-// weights stream off a memory-mapped checkpoint (openSafetensorsFile, the same
-// zero-copy mmap path AWQ/safetensors use — "mmap-based weight streaming") and
-// dequantize into the row-parallel GEMV/GEMM the rest of the kernel consumes
-// ("integration with existing compute backends"):
-//
-//	w[o, invperm[i]] = scale[o,g] * (code[o,i] - 2^(bits_g - 1)),   g = group(i)
-//	scale[o,g]       = q_scale[o,g] * q_scale_max[g]
-//
-//   - code[o,i] is the unsigned bits_g-bit code for output channel o, storage
-//     input column i, packed LSB-first into the q_weight uint32 stream
-//   - 2^(bits_g - 1) is the per-group symmetric center (mid-tread zero-point)
-//   - invperm maps a storage column back to its logical input channel, undoing
-//     the act-order reordering EXL2 applies so high-salience channels group well
-//
-// HONESTY BOUNDARY (mirrors the AWQ-group "absent oracle fixture" discipline,
-// awq_group.go): what is witnessed ON-HOST (exl2_test.go) is that (1) the
-// variable-width bit packer round-trips bijectively across word boundaries for
-// every bpw, (2) the per-group bit widths and offsets recover from q_groups,
-// (3) the act-order inverse permutation round-trips, and (4) load+dequant+GEMV
-// agrees with an FP32 baseline to cosine >= 0.995 with matching argmax. What is
-// NOT yet validated, and needs a real ExLlamaV2 checkpoint + the upstream source
-// (host-gated, no fixture or GPU offline): the exact GPU-tile shuffle ExLlamaV2
-// applies inside q_weight, and its native 4-bit packing of q_scale (read here as
-// f16). The three live-model acceptance bars of #299 — load a real EXL2 model,
-// memory <= llama.cpp EXL2, decode parity within 10% — depend on those and a GPU
-// node, and remain explicitly open. The dequant MECHANISM is what ships here.
-
 import (
 	"encoding/binary"
 	"encoding/json"
@@ -55,20 +10,12 @@ import (
 	"strings"
 )
 
-// exl2Group describes one input-axis group of an EXL2 tensor: its quantization
-// bit width and where it begins in the (storage-order) input dimension.
 type exl2Group struct {
 	bits int // 2,3,4,5,6,8 — the per-group bpw, the mixed-precision knob
 	off  int // first storage input column of this group
 	size int // number of input columns in this group
 }
 
-// exl2Tensor is a resident EXL2 mixed-precision weight matrix [out, in]. Codes
-// are packed LSB-first per output row into rowWords uint32 words; a group may use
-// a different bit width than its neighbours, so the packing is a bit-stream, not
-// a fixed nibble layout. scales are [out*nGroups] per (output channel, group).
-// invPerm (len in) maps a storage column to its logical input channel; nil means
-// the identity (no act-order reorder).
 type exl2Tensor struct {
 	out, in  int
 	groups   []exl2Group
@@ -82,8 +29,6 @@ type exl2Tensor struct {
 // nGroups is the number of input-axis groups (the mixed-precision partition).
 func (qt *exl2Tensor) nGroups() int { return len(qt.groups) }
 
-// exl2RowBits returns the total number of code bits in one output row (sum over
-// groups of size*bits), and the uint32 word count that holds them.
 func exl2RowBits(groups []exl2Group) (bits, words int) {
 	for _, g := range groups {
 		bits += g.size * g.bits
@@ -92,9 +37,6 @@ func exl2RowBits(groups []exl2Group) (bits, words int) {
 	return bits, words
 }
 
-// exl2WriteBits writes the low `bits` bits of code into the per-row word slice at
-// bit position bitpos, LSB-first, spanning a word boundary when needed. bits<=8
-// (the max EXL2 bpw) so a code straddles at most two words.
 func exl2WriteBits(words []uint32, bitpos, bits, code int) {
 	w := bitpos >> 5
 	off := bitpos & 31
@@ -104,9 +46,6 @@ func exl2WriteBits(words []uint32, bitpos, bits, code int) {
 	}
 }
 
-// exl2ReadBits reads `bits` bits LSB-first at bitpos, the inverse of
-// exl2WriteBits. The off>0 guard on the high-word read keeps the shift in range
-// (off+bits>32 with bits<=8 implies off>=25, so 32-off is in [1,7]).
 func exl2ReadBits(words []uint32, bitpos, bits int) int {
 	w := bitpos >> 5
 	off := bitpos & 31
@@ -118,13 +57,8 @@ func exl2ReadBits(words []uint32, bitpos, bits int) int {
 	return int(v & mask)
 }
 
-// exl2Center is the symmetric mid-tread zero-point for a bits-wide code: a code
-// of 2^(bits-1) dequantizes to 0.
 func exl2Center(bits int) int { return 1 << uint(bits-1) }
 
-// exl2DequantRow writes the dequantized float32 weights of output channel o into
-// dst (len >= in), scattering each storage column through invPerm into its
-// logical input position. dst[invperm[i]] = scale[o,g] * (code - center).
 func exl2DequantRow(dst []float32, qt *exl2Tensor, o int) {
 	row := qt.codes[o*qt.rowWords : (o+1)*qt.rowWords]
 	sc := qt.scales[o*qt.nGroups() : (o+1)*qt.nGroups()]
@@ -143,9 +77,6 @@ func exl2DequantRow(dst []float32, qt *exl2Tensor, o int) {
 	}
 }
 
-// exl2MatRows is the EXL2 GEMV: y[o] = dot(weight row o, x). Each row is
-// dequantized on the fly and dotted against x, row-parallel like the AWQ/Q4_K
-// matmul kernels.
 func exl2MatRows(qt *exl2Tensor, x []float32) []float32 {
 	y := make([]float32, qt.out)
 	exl2MatRowsInto(qt, x, y)
@@ -171,9 +102,6 @@ func exl2MatRange(qt *exl2Tensor, x, y []float32, lo, hi int) {
 	}
 }
 
-// exl2Gemm is the EXL2 PREFILL GEMM: Y[t*out+o] = dot(row o, X[t*in:(t+1)*in])
-// for all t in [0,P). Each weight row is dequantized once and reused across all
-// P activation rows, amortizing the dequant cost.
 func exl2Gemm(qt *exl2Tensor, X []float32, P int) []float32 {
 	Y := make([]float32, P*qt.out)
 	exl2GemmInto(qt, X, P, Y)
@@ -202,9 +130,6 @@ func exl2GemmRange(qt *exl2Tensor, X []float32, P int, Y []float32, lo, hi int) 
 	}
 }
 
-// exl2BuildColGroup expands the group partition into a per-column group index and
-// validates that the groups tile the input axis contiguously [0,in) with no gap
-// or overlap. It is the single place a malformed q_groups is rejected.
 func exl2BuildColGroup(groups []exl2Group, in int) ([]int32, error) {
 	colGroup := make([]int32, in)
 	next := 0
@@ -234,8 +159,6 @@ func exl2BuildColGroup(groups []exl2Group, in int) ([]int32, error) {
 	return colGroup, nil
 }
 
-// newEXL2Tensor assembles a resident tensor from its parts, validating the group
-// tiling, the scale count, the row-word count, and the permutation.
 func newEXL2Tensor(out, in int, groups []exl2Group, invPerm []int32, codes []uint32, scales []float32) (*exl2Tensor, error) {
 	colGroup, err := exl2BuildColGroup(groups, in)
 	if err != nil {
@@ -266,13 +189,6 @@ func newEXL2Tensor(out, in int, groups []exl2Group, invPerm []int32, codes []uin
 	}, nil
 }
 
-// exl2Quantize packs a row-major FP32 weight matrix w [out, in] into the EXL2
-// mixed-precision format under groupBits[g]/groupSizes[g] (a contiguous partition
-// of the input axis) and the optional act-order permutation perm (storage column
-// -> logical channel, i.e. invPerm). Each group gets a per-(out,group) symmetric
-// scale; codes are round-to-nearest within the group. This is the in-Go EXL2
-// quantizer the round-trip witness packs with; a real ExLlamaV2 export produces
-// an equivalent layout offline. perm may be nil for the identity.
 func exl2Quantize(w []float32, out, in int, groupBits, groupSizes []int, perm []int32) (*exl2Tensor, error) {
 	if len(groupBits) != len(groupSizes) {
 		return nil, fmt.Errorf("exl2: groupBits len %d != groupSizes len %d", len(groupBits), len(groupSizes))
@@ -290,8 +206,6 @@ func exl2Quantize(w []float32, out, in int, groupBits, groupSizes []int, perm []
 	if len(w) != out*in {
 		return nil, fmt.Errorf("exl2: weight len %d != out*in %d", len(w), out*in)
 	}
-	// fwd[logical channel] = storage column, the inverse of perm, so we can read
-	// the logical weight value for each storage column during packing.
 	fwd := make([]int, in)
 	if perm != nil {
 		if len(perm) != in {
@@ -358,14 +272,6 @@ func exl2Quantize(w []float32, out, in int, groupBits, groupSizes []int, perm []
 	return newEXL2Tensor(out, in, groups, perm, codes, scales)
 }
 
-// ---- EXL2Model: the resident EXL2 checkpoint --------------------------------
-
-// EXL2Model is a loaded EXL2 checkpoint: the parsed config plus the per-linear
-// resident mixed-precision tensors. It is intentionally a standalone type rather
-// than the shared *Model — the EXL2 dequant feeds the same row-parallel GEMV/GEMM
-// (exl2MatRows/exl2Gemm) the rest of the kernel uses, so "integration with the
-// compute backends" needs no coupling to Model's f32/Q8/Q4/AWQ stores. A host that
-// wants EXL2 tensors on a *Model can copy Tensors() into a Model.exl2w field.
 type EXL2Model struct {
 	Cfg Config
 	w   map[string]*exl2Tensor
@@ -388,8 +294,6 @@ func (m *EXL2Model) Shape(name string) (out, in, nGroups int) {
 	return 0, 0, 0
 }
 
-// tensor returns the resident EXL2 tensor for a name (panics if absent — the
-// caller is expected to gate on Has first, matching the awq accessor contract).
 func (m *EXL2Model) tensor(name string) *exl2Tensor {
 	qt, ok := m.w[name]
 	if !ok {
@@ -398,9 +302,6 @@ func (m *EXL2Model) tensor(name string) *exl2Tensor {
 	return qt
 }
 
-// MatRows is the EXL2 GEMV for a named linear: y = W·x, dequantizing on the fly
-// through the same row-parallel kernel the f32/AWQ paths use. This is the compute
-// integration seam an inference loop calls per matmul.
 func (m *EXL2Model) MatRows(name string, x []float32) []float32 {
 	return exl2MatRows(m.tensor(name), x)
 }
@@ -410,11 +311,6 @@ func (m *EXL2Model) Gemm(name string, X []float32, P int) []float32 {
 	return exl2Gemm(m.tensor(name), X, P)
 }
 
-// ---- EXL2 loader (safetensors container + metadata parse) -------------------
-
-// IsEXL2Dir reports whether dir looks like an ExLlamaV2 (EXL2) export: a
-// model.safetensors whose header carries at least one ".q_weight" tensor (the
-// EXL2 quantized-linear marker, distinct from AutoAWQ's ".qweight").
 func IsEXL2Dir(dir string) bool {
 	sf, err := openSafetensorsFile(filepath.Join(dir, "model.safetensors"))
 	if err != nil {
@@ -429,16 +325,6 @@ func IsEXL2Dir(dir string) bool {
 	return false
 }
 
-// LoadEXL2 loads an ExLlamaV2 (EXL2) export from a directory containing a
-// config.json and a model.safetensors. Every "<name>.q_weight" is paired with its
-// sibling q_groups/q_invperm/q_scale/q_scale_max tensors and built into a resident
-// exl2Tensor. Weights stream off the memory-mapped checkpoint (openSafetensorsFile)
-// — the whole file is never resident in the process heap.
-//
-// See the file header for the HONESTY BOUNDARY: this reads the EXL2 container and
-// metadata and the q_weight bit-stream under fak's resident layout; matching a real
-// ExLlamaV2 q_weight byte-for-byte (its GPU-tile shuffle + native 4-bit q_scale
-// packing) is host-gated on a real checkpoint and remains open.
 func LoadEXL2(dir string) (*EXL2Model, error) {
 	cfgPath := filepath.Join(dir, "config.json")
 	var cfg Config
@@ -482,9 +368,6 @@ func loadEXL2Safetensors(sf *safetensorsFile, cfg Config) (*EXL2Model, error) {
 	return &EXL2Model{Cfg: cfg, w: exl2w}, nil
 }
 
-// loadEXL2Tensor reads one linear's EXL2 tensor set and builds the resident form.
-// q_groups is int16 [2*G] of (bits, size) pairs; q_invperm is int32 [in]; q_scale
-// is f16 [out*G]; q_scale_max is f16 [G]; q_weight is the int32 code bit-stream.
 func loadEXL2Tensor(sf *safetensorsFile, base string) (*exl2Tensor, error) {
 	groups, in, err := exl2ReadGroups(sf, base+".q_groups")
 	if err != nil {
@@ -527,13 +410,6 @@ func loadEXL2Tensor(sf *safetensorsFile, base string) (*exl2Tensor, error) {
 	return newEXL2Tensor(out, in, groups, invPerm, codes, scales)
 }
 
-// exl2ReadGroups parses q_groups into the group partition and returns the total
-// input width. The resident contract is int16 [2*G] of (bits, size) pairs:
-// q_groups[2g] is the group's bit width, q_groups[2g+1] is its input-column count;
-// offsets are the running cumulative sum, so the groups tile [0,in) contiguously.
-// (A real ExLlamaV2 q_groups stores (bits, q_weight-row-offset) against a fixed
-// config group_size — the transform onto this contiguous (bits,size) form needs a
-// real checkpoint to align, part of the host-gated boundary in the file header.)
 func exl2ReadGroups(sf *safetensorsFile, name string) ([]exl2Group, int, error) {
 	raw, e, err := exl2TensorRaw(sf, name)
 	if err != nil {
@@ -564,11 +440,6 @@ func exl2ReadGroups(sf *safetensorsFile, name string) ([]exl2Group, int, error) 
 	return groups, off, nil
 }
 
-// exl2ReadU32Words reads an I32/U32 tensor's raw bytes into little-endian uint32
-// words: it fetches the bytes, checks the dtype is I32/U32 and the byte length is a
-// multiple of 4, then decodes. The caller validates the word count against its own
-// expectation (so it can phrase that error precisely). Shared by exl2ReadInvPerm /
-// exl2ReadCodes.
 func exl2ReadU32Words(sf *safetensorsFile, name string) ([]uint32, error) {
 	raw, e, err := exl2TensorRaw(sf, name)
 	if err != nil {
@@ -588,8 +459,6 @@ func exl2ReadU32Words(sf *safetensorsFile, name string) ([]uint32, error) {
 	return words, nil
 }
 
-// exl2ReadInvPerm parses q_invperm (int32 [in]) into the inverse act-order
-// permutation. A length mismatch against the group-derived `in` is an error.
 func exl2ReadInvPerm(sf *safetensorsFile, name string, in int) ([]int32, error) {
 	words, err := exl2ReadU32Words(sf, name)
 	if err != nil {

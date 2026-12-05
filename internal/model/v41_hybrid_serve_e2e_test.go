@@ -10,13 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute/hostiq"
 )
 
-// v41_hybrid_serve_e2e_test.go: end-to-end witnesses for the static hybrid placement decode
-// path (ticket ds41-hybrid-serve-20261202, lane P3). Everything runs on the CPU pinned-slate
-// fixture; no device is needed. The expert matrices are deterministic IQ2_XXS hostiq
-// matrices, so the host path is exercised with real q8-contract arithmetic.
-
-// v41HybridE2EMatrices returns deterministic hostiq expert matrices keyed by (layer, expert).
-// The same seed gives the same weights, so two fixture builds see identical experts.
 func v41HybridE2EMatrices(t *testing.T, m *Model) v41HostExpertMatsFunc {
 	t.Helper()
 	rng := rand.New(rand.NewSource(0x5e4f))
@@ -41,10 +34,6 @@ func v41HybridE2EMatrices(t *testing.T, m *Model) v41HostExpertMatsFunc {
 	}
 }
 
-// v41HybridE2ERefKernel is an independent host reference for one routed expert. It uses the
-// scalar hostiq row reference (RefQ8KRow) for every projection, not the pooled MulMatIDQ8
-// kernel, so the comparison covers the kernel's integer math, the SwiGLU clamp, and the
-// intermediate quantization. The input row is the production q8 contract row.
 type v41HybridE2ERefKernel struct {
 	mats  v41HostExpertMatsFunc
 	limit float32
@@ -81,8 +70,6 @@ func (k v41HybridE2ERefKernel) ExpertForwardQ8(layer, expert int, x v41Q8Row) ([
 	return y, nil
 }
 
-// v41HybridE2EDecode builds a fresh fixture, installs the placement and kernel when given,
-// and runs a greedy decode. It returns the per-step logits and the model.
 func v41HybridE2EDecode(t *testing.T, placement *V41StaticPlacementOutcome, kern func(*Model) v41HostQ8ExpertKernel, steps int) ([][]float32, *Model) {
 	t.Helper()
 	m := v41PinnedSlateFixture(t, false)
@@ -112,18 +99,12 @@ func v41HybridE2EAllHost(layers int) *V41StaticPlacementOutcome {
 	return p
 }
 
-// TestV41HybridServeDecodeHostLayersMatchReference: with every layer forced host-placed, the
-// 4-step greedy decode through the hostiq kernel is bit-identical to the same decode through
-// the independent scalar reference kernel, the host path ran on every layer, and no fallback
-// was taken. The hybrid output must also differ from the flag-off route, which proves the host
-// path changes the decode rather than silently falling back.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime fast est=2s lane=default
 func TestV41HybridServeDecodeHostLayersMatchReference(t *testing.T) {
 	const steps = 4
 	layers := 3
 
-	// Flag-off control: the existing route, no hybrid state.
 	t.Setenv(V41StaticPlacementEnvVar, "")
 	control, _ := v41HybridE2EDecode(t, nil, nil, steps)
 	t.Setenv(V41StaticPlacementEnvVar, "1")
@@ -167,9 +148,6 @@ func TestV41HybridServeDecodeHostLayersMatchReference(t *testing.T) {
 	}
 }
 
-// TestV41HybridServeMixedPlacementKeepsDeviceRoute: device-placed layers fall through to the
-// existing route while host-placed layers take the q8 host path. The mixed decode is
-// bit-identical to the same placement evaluated by the scalar reference kernel.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime fast est=1s lane=default
 func TestV41HybridServeMixedPlacementKeepsDeviceRoute(t *testing.T) {
@@ -192,10 +170,6 @@ func TestV41HybridServeMixedPlacementKeepsDeviceRoute(t *testing.T) {
 	}
 }
 
-// TestV41HybridServeFlagUnsetIsTrunk: with FAK_V41_STATIC_PLACEMENT unset, a decode is
-// bit-identical whether or not hybrid state is installed, and no hybrid counter moves. With
-// the flag set but no placement loaded, the decode also equals trunk and every layer counts as
-// fallback_no_placement.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime fast est=2s lane=default
 func TestV41HybridServeFlagUnsetIsTrunk(t *testing.T) {

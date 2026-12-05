@@ -1,29 +1,5 @@
 package model
 
-// kimik31_kda_chunked_test.go — parity tests for the chunk-reformulated KDA
-// prefill (ticket #14371 spine). Three pins:
-//
-//  1. chunkSize==1 is BIT-EXACT vs ForwardKimiK31KDAPrefillSeq (the length-1
-//     chunk delegates to the oracle's own step, so the chunk plumbing —
-//     projections, conv, gates, readout, output layout, state carry — is
-//     proven exact, isolating any size>=2 mismatch to the reformulated math).
-//  2. chunkSize in {2,4,8,16} matches the scan within the measured float32
-//     re-association tolerance (the chunk form factors the per-token decay
-//     out of the state sums; see the chunk invariant in kimik31_kda_chunked.go).
-//  3. the chunked outputs also match the independent float64 naive
-//     transcription (kimik31_kda_naive_test.go) on the tiny fixture, the same
-//     oracle the scan itself is pinned against.
-//
-// MEASURED TOLERANCE (tiny 2x2 and synthetic 8x16 shapes, safe-gate and
-// softplus forms, chunks 2/4/8/16/oversize): max relative output delta
-// <= 1.32e-6 and max relative final-state delta <= 1.2e-7 against the scan
-// (scale max(1,|want|) per element, the kimiK31KDAClose measure; the run's
-// actual maxima are printed by the t.Logf in
-// TestKimiK31KDAChunkedPrefillMatchesScan so the bound stays re-derivable).
-// The test asserts 1e-4 / 1e-3 — two orders of headroom over the measured
-// bound — so a future edit that genuinely breaks the reformulation trips the
-// test while ordinary float32 re-association noise never does.
-
 import (
 	"math"
 	"math/rand"
@@ -66,8 +42,6 @@ func TestKimiK31KDAChunkedPrefillChunk1EqualsScan(t *testing.T) {
 	}
 }
 
-// chunkedMaxRel reports max_i |got-want| / max(1,|want|) — the same measure
-// kimiK31KDAClose asserts with, aggregated over a slice.
 func chunkedMaxRel(got, want []float32) float64 {
 	if len(got) != len(want) {
 		return math.Inf(1)
@@ -83,10 +57,6 @@ func chunkedMaxRel(got, want []float32) float64 {
 	return worst
 }
 
-// synthKimiK31KDAParams builds a deterministic pseudo-random KDA fixture at
-// an arbitrary geometry (validated by the caller via ValidateKimiK31KDAParams)
-// so the chunk reformulation is exercised beyond the hand-verifiable tiny
-// shape without staging a K3.1 checkpoint.
 func synthKimiK31KDAParams(nh, d, hid, kernel int, lb float32, seed int64) KimiK31KDAParams {
 	rng := rand.New(rand.NewSource(seed))
 	rnd := func(scale float32) float32 { return float32(rng.Float64()*2-1) * scale }

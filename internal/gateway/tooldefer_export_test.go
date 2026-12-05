@@ -7,11 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// tooldefer_export_test.go witnesses the #3532 A/B export contract: the canonical body
-// decodes and carries the whole registry, the REAL transform fires over it, the ablated
-// arm is the verbatim input, the resident-def partition is exact, and everything outside
-// tools[] is byte-identical across the arms (the cache-safety invariant).
-
 func TestCanonicalDeferABBodyDecodesAndCarriesRegistry(t *testing.T) {
 	body := CanonicalDeferABBody()
 	req, err := agent.DecodeAnthropicMessagesRequest(body)
@@ -22,7 +17,6 @@ func TestCanonicalDeferABBodyDecodesAndCarriesRegistry(t *testing.T) {
 	if len(req.Tools) != wantTools {
 		t.Fatalf("canonical body tools=%d, want %d (registry + 2 hot)", len(req.Tools), wantTools)
 	}
-	// last element must carry the cache_control anchor the transform re-anchors from.
 	elems := toolsOf(t, body)
 	last := elems[len(elems)-1]
 	if _, ok := last["cache_control"]; !ok {
@@ -45,7 +39,6 @@ func TestDeferColdToolsABFiresOverRegistry(t *testing.T) {
 	if bytes.Equal(arms.Armed, arms.Ablated) {
 		t.Fatalf("armed arm must differ from ablated (defer_loading + injected search tool)")
 	}
-	// the armed body GROWS — defer_loading keys + the search tool are net-added bytes.
 	if len(arms.Armed) <= len(arms.Ablated) {
 		t.Fatalf("armed bytes %d must exceed ablated %d (defer_loading is not a byte shrink)", len(arms.Armed), len(arms.Ablated))
 	}
@@ -80,7 +73,6 @@ func TestNonToolsByteIdenticalHoldsAcrossArms(t *testing.T) {
 	if !NonToolsByteIdentical(arms.Ablated, arms.Armed) {
 		t.Fatalf("non-tools body bytes must be identical across arms (cache-prefix invariant)")
 	}
-	// negative control: perturb a non-tools byte and the invariant must break.
 	perturbed := bytes.Replace(arms.Ablated, []byte(`"SYS-PROMPT"`), []byte(`"SYS-PROMPTX"`), 1)
 	if NonToolsByteIdentical(perturbed, arms.Armed) {
 		t.Fatalf("perturbing the system prompt must break non-tools byte-identity")
@@ -97,8 +89,6 @@ func TestDeferColdToolsABDeterministic(t *testing.T) {
 }
 
 func TestDeferColdToolsABStandDownIsIdentity(t *testing.T) {
-	// an already-deferred body (carries a tool_search_tool) must stand down: identity
-	// with a named reason, never a double-apply.
 	arms := DeferColdToolsAB(DeferColdToolsAB(CanonicalDeferABBody()).Armed)
 	if arms.Changed {
 		t.Fatalf("re-arming an already-deferred body must stand down, got Changed")

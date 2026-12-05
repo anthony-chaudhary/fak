@@ -1,15 +1,5 @@
 package model
 
-// v41_engram_acquire.go — the load-time cost of binding a V4.1 Engram table.
-//
-// NewV41AcquiredEngramRowSource binds what it observes, once, under the tree
-// scheme (v41_engram_digest_tree.go): over the Q2_K blocks when the reader names
-// them, so the published table is hashed at checkpoint size on a bounded leaf
-// pool and never dequantized to be bound. The flat "sha256:" form below is the scheme
-// acquisition bound before; it stays the verifier for bindings that carry it.
-// Its chunk reads run ahead on a bounded worker pool while one goroutine hashes
-// them in extent order, so it is the serial form's byte-for-byte.
-
 import (
 	"crypto/sha256"
 	"encoding/hex"
@@ -24,9 +14,6 @@ const (
 	v41EngramDigestMaxWorkers = 8
 )
 
-// v41EngramDigestWorkers sizes the read-ahead pool: one worker per available
-// core up to a fixed cap, never more than the extent has chunks. Host memory is
-// bounded by 2 chunks per worker (16 MiB at the cap).
 func v41EngramDigestWorkers(size int64) int {
 	chunks := (size + v41EngramDigestChunk - 1) / v41EngramDigestChunk
 	w := runtime.GOMAXPROCS(0)
@@ -48,10 +35,6 @@ type v41EngramDigestChunkResult struct {
 	err error
 }
 
-// v41EngramDigestExtentWorkers is v41EngramDigestExtent with an explicit pool
-// size. Chunk k is read by worker k%workers into one of that worker's two
-// buffers; the hasher consumes chunk results strictly in k order, so both the
-// digest and the first reported read error are the serial loop's.
 func v41EngramDigestExtentWorkers(reader io.ReaderAt, offset, size int64, workers int) (string, error) {
 	if size <= 0 {
 		return "", fmt.Errorf("extent size %d must be positive", size)
@@ -142,14 +125,6 @@ func v41EngramDigestExtentSerial(reader io.ReaderAt, offset, size int64) (string
 	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// NewV41AcquiredEngramRowSource is the loader's acquisition-time form of
-// NewV41VerifiedEngramRowSource: the binding names the shard, extent, row count
-// and row width, and its Digest must be empty, because the content address is
-// what this constructor observes. The extent is hashed exactly once, under the
-// tree scheme (over the encoded extent when the reader names one), and the
-// returned source carries the completed binding (V41EngramBinding), so the
-// loader no longer hashes the extent to build a binding and again to verify it.
-// Geometry is refused before any payload byte is read.
 func NewV41AcquiredEngramRowSource(reader io.ReaderAt, shard V41EngramShard, binding V41EngramArtifactBinding) (V41EngramRowSource, error) {
 	if strings.TrimSpace(binding.Digest) != "" {
 		return nil, &V41EngramStreamError{Kind: V41EngramStreamGeometry, Row: -1, Shard: shard.ID,

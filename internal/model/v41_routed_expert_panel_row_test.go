@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// CPU orchestration recorder. Its temporary host-backed rows are fixture
-// implementation details, not device row gathers or hardware timing evidence.
 type v41ExpertPanelRowWitness struct {
 	*v41ExpertGateUp32Witness
 	enabledRows        bool

@@ -11,9 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// TestV41ColdCohortCUDA is the physical CUDA witness for the model primitive.
-// It uses the same supported layered V4.1 fixture as prefix-snapshot CUDA
-// qualification and compares the cohort to independent ordinary cold Prefill.
 // fak-test:justify why=integration when=changed:internal/model/**
 // fak-test:runtime slow est=60s lane=optin
 func TestV41ColdCohortCUDA(t *testing.T) {
@@ -76,8 +73,6 @@ func TestV41ColdCohortCUDA(t *testing.T) {
 	}
 }
 
-// v41ColdBitwiseEqual compares continuation snapshots recursively while treating
-// floating-point values by payload bits, so +0/-0 cannot pass as equal.
 func v41ColdBitwiseEqual(a, b any) bool {
 	return v41ColdBitwiseValue(reflect.ValueOf(a), reflect.ValueOf(b), make(map[[2]uintptr]bool))
 }

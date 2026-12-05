@@ -15,9 +15,6 @@ import (
 
 const remoteMaintenanceTool = "fak_remote_maintenance"
 
-// SetRemoteMaintenanceAuthority installs the trusted host authority used by the
-// native maintenance entry point. A nil authority restores lazy loading from
-// the operator-owned default configuration.
 func (s *Server) SetRemoteMaintenanceAuthority(authority remotemaint.Authority) {
 	if s == nil {
 		return
@@ -46,8 +43,6 @@ func (s *Server) remoteMaintenanceAuthorityForCall() (remotemaint.Authority, err
 }
 
 func validateRemoteMaintenanceRequest(ctx context.Context, call *abi.ToolCall) (remotemaint.Request, error) {
-	// read_only is an untrusted syscall hint. This operation always carries
-	// mutating flags on the actual kernel call that Decide sees.
 	if call.Meta == nil {
 		call.Meta = make(map[string]string)
 	}
@@ -88,9 +83,6 @@ func (s *Server) remoteMaintenanceScopeCalls(ctx context.Context, wireCall *abi.
 			return nil, fmt.Errorf("resolver: %w", err)
 		}
 		scopeCall := *wireCall
-		// The original wire alias has already earned kernel ALLOW before this
-		// helper is reached. Canonicalize only the derived trusted-scope call so
-		// write-shaped path floors cannot be skipped by a policy-recognized alias.
 		scopeCall.Tool = remoteMaintenanceTool
 		scopeCall.Args = ref
 		scopeCall.Meta = make(map[string]string, len(wireCall.Meta)+4)
@@ -198,8 +190,6 @@ func (s *Server) syscallRemoteMaintenance(ctx context.Context, call *abi.ToolCal
 		result.Meta["remote_maintenance_backup"] = string(receipt.BackupDisposition)
 	}
 	admissionCtx := remotemaintresult.Bind(ctx, scopeCall, knownGrant, body)
-	// Payload.Inline aliases body: hash before admission so an in-place result
-	// mutation cannot also alter the trusted comparison baseline.
 	validatedReceiptHash := sha256.Sum256(body)
 	admitted := s.k.AdmitResult(admissionCtx, scopeCall, result)
 	boundResultChanged := (knownGrant.Reservation != nil || knownGrant.Operation == remotemaint.OperationSystemdProfileReadback) &&
@@ -220,10 +210,6 @@ func (s *Server) syscallRemoteMaintenance(ctx context.Context, call *abi.ToolCal
 		result.Meta["remote_maintenance_result_admission_reason"] = abi.ReasonName(admitted.Reason)
 	}
 	if admitted.Kind == abi.VerdictDeny || boundResultChanged {
-		// Execution was already attempted. Keep the original authorization and
-		// replace a denied or altered typed observation result with identity known
-		// from Prepared before the effect boundary. Neither the rejected body nor
-		// the original effect receipt is restored around result admission.
 		receipt = safeUnknownReceipt
 		body, marshalErr := json.Marshal(receipt)
 		if marshalErr != nil {
@@ -239,12 +225,7 @@ func (s *Server) syscallRemoteMaintenance(ctx context.Context, call *abi.ToolCal
 		result.Meta["remote_maintenance_backup"] = string(receipt.BackupDisposition)
 		result.Meta["remote_maintenance_effect"] = "attempted_unknown"
 	}
-	// AdmitResult may replace the payload with a quarantine pointer, a transform,
-	// or a deny-as-value. Resolve only the post-admission Result; never retain the
-	// original receipt bytes as a side channel around that floor.
 	envelope := &ResultEnvelope{Status: statusName(result.Status), Content: string(resolveBytes(ctx, result.Payload)), Meta: result.Meta}
-	// The wire verdict is the pre-effect authorization. Result admission remains
-	// separately visible in the envelope metadata and never rewrites that fact.
 	wireVerdict := renderVerdict(verdict, nil)
 	if executionError || admitted.Kind == abi.VerdictDeny {
 		wireVerdict.Detail = map[string]string{
@@ -265,9 +246,6 @@ func remoteMaintenanceUnknownEffectReceipt(grant remotemaint.Grant, startedAt, e
 	}
 }
 
-// callRemoteMaintenance is the direct MCP bridge. The direct tool and a nested
-// fak_syscall therefore share the same kernel decision, execution, and result
-// admission path.
 func (s *Server) callRemoteMaintenance(ctx context.Context, raw json.RawMessage) (SyscallResponse, error) {
 	traceID := s.traceFor("")
 	s.bindTraceOwner(traceID, principalFromContext(ctx))

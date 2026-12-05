@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// qsaTestFixture is the fixed tile fixture the QSA oracle runs over: two query
-// rows, four KV tiles, head dim 4. Query row 0 aligns with key tile 0 and row
-// 1 with key tile 1, so the top-2 selection is [0,1] and [1,0] respectively.
 func qsaTestFixture() (QSAParams, QSAFixture) {
 	params := QSAParams{TopK: 2, HeadDim: 4, SoftmaxScale: 1}
 	fixture := QSAFixture{
@@ -32,8 +29,6 @@ func qsaTestFixture() (QSAParams, QSAFixture) {
 	return params, fixture
 }
 
-// qsaReversedBackend wraps the oracle but advertises the core-attention phase
-// before the indexer-selection phase, so RunQSA must refuse it.
 type qsaReversedBackend struct{ *QSAOracle }
 
 func (b *qsaReversedBackend) Plan(params QSAParams, fixture QSAFixture) (QSAPlan, error) {
@@ -45,10 +40,6 @@ func (b *qsaReversedBackend) Plan(params QSAParams, fixture QSAFixture) (QSAPlan
 	return plan, nil
 }
 
-// TestQSABackend pins the Qwen3.8 QSA pluggable sparse-attention backend
-// contract: the params/plan object shape, the
-// indexer-selection-then-core-attention phase order, pluggable
-// registration/swap, and the fail-closed refusal on an unregistered backend.
 func TestQSABackend(t *testing.T) {
 	t.Run("params/plan object shape", func(t *testing.T) {
 		oracle := NewQSAOracle()
@@ -69,7 +60,6 @@ func TestQSABackend(t *testing.T) {
 		if !plan.valid() {
 			t.Fatalf("plan.valid() = false, want true for a positive-budget plan")
 		}
-		// A zero-sized budget must fail closed at the params seam.
 		bad := params
 		bad.TopK = 0
 		if _, err := oracle.Plan(bad, fixture); !errors.Is(err, ErrQSAParams) {
@@ -93,7 +83,6 @@ func TestQSABackend(t *testing.T) {
 				t.Fatalf("plan.Phases[%d] = %v, want %v", i, p, want[i])
 			}
 		}
-		// A reversed program must be refused before any phase runs.
 		reversed := &qsaReversedBackend{QSAOracle: oracle}
 		if _, err := RunQSA(reversed, params, fixture); !errors.Is(err, ErrQSAPhaseOrder) {
 			t.Fatalf("RunQSA(reversed) error = %v, want ErrQSAPhaseOrder", err)
@@ -113,13 +102,10 @@ func TestQSABackend(t *testing.T) {
 		if got != oracle {
 			t.Fatalf("Lookup = %p, want the registered oracle %p", got, oracle)
 		}
-		// Run the two-phase program through the looked-up backend.
 		params, fixture := qsaTestFixture()
 		if _, err := RunQSA(got, params, fixture); err != nil {
 			t.Fatalf("RunQSA(registered) error = %v", err)
 		}
-		// Swap in a second implementation under the same path; the lookup must
-		// now return the replacement.
 		second := NewQSAOracle()
 		if err := reg.Swap(QSAPluggableBackendPath, second); err != nil {
 			t.Fatalf("Swap error = %v", err)
@@ -131,7 +117,6 @@ func TestQSABackend(t *testing.T) {
 		if after != second {
 			t.Fatalf("Lookup after swap = %p, want the replacement %p", after, second)
 		}
-		// A swap to a path with no current registration must fail closed.
 		if err := reg.Swap("qwen38/qsa-pluggable-backend-v9", second); !errors.Is(err, ErrQSAUnregisteredBackend) {
 			t.Fatalf("Swap(unregistered) error = %v, want ErrQSAUnregisteredBackend", err)
 		}
@@ -143,7 +128,6 @@ func TestQSABackend(t *testing.T) {
 		if !errors.Is(err, ErrQSAUnregisteredBackend) {
 			t.Fatalf("Lookup(unregistered) error = %v, want ErrQSAUnregisteredBackend", err)
 		}
-		// A nil backend and an empty path must both be refused at registration.
 		if err := reg.Register(nil); !errors.Is(err, ErrQSAParams) {
 			t.Fatalf("Register(nil) error = %v, want ErrQSAParams", err)
 		}
@@ -186,9 +170,6 @@ func TestQSABackend(t *testing.T) {
 				t.Fatalf("output row %d dim = %d, want %d", row, len(out[row]), params.HeadDim)
 			}
 		}
-		// Row 0 attends more to tile 0 than tile 1; the two selected value
-		// tiles span dims 0 and 1, so their weights sum to 1 and the
-		// unselected tiles (dims 2,3) contribute nothing.
 		if out[0][0] <= out[0][1] {
 			t.Fatalf("out[0] = %v, want dim0 > dim1 (tile 0 dominates)", out[0])
 		}

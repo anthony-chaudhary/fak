@@ -8,20 +8,11 @@ import (
 	"testing"
 )
 
-// TestAppendSafetensorsFP8BlockScale witnesses the #4360 load-loop wiring end to end:
-// a float8_e4m3fn weight paired with an F32 `weight_scale_inv` companion is dequantized
-// per 128x128 block into a resident f32 tensor, and the scale companion is CONSUMED —
-// it must not survive as a spurious standalone tensor in the manifest. The weight/scale
-// values reuse the single-block golden from TestDecodeFP8BlockScaleSingleBlock
-// (weight [[1,2],[0.5,-1]] * scaleInv 3 = [[3,6],[1.5,-3]]) so a decode regression here
-// and in the pure-math test fail together rather than drifting apart.
 func TestAppendSafetensorsFP8BlockScale(t *testing.T) {
 	const wName = "model.layers.0.self_attn.q_proj.weight"
 	const sName = wName + "_scale_inv"
 	tensors := map[string]stTestTensor{
-		// [[1.0, 2.0], [0.5, -1.0]] as float8_e4m3fn bytes.
 		wName: {dtype: "F8_E4M3", shape: []int{2, 2}, data: []byte{0x38, 0x40, 0x30, 0xB8}},
-		// One f32 scale for the single 128x128 block covering the whole 2x2 weight.
 		sName: {dtype: "F32", shape: []int{1, 1}, data: f32Bytes([]float32{3.0})},
 	}
 	path := filepath.Join(t.TempDir(), "model.safetensors")
@@ -39,11 +30,9 @@ func TestAppendSafetensorsFP8BlockScale(t *testing.T) {
 		t.Fatalf("appendSafetensorsFileInto: %v", err)
 	}
 
-	// The scale companion is consumed, never loaded as its own tensor.
 	if _, ok := man[sName]; ok {
 		t.Fatalf("scale companion %s leaked into the manifest as a standalone tensor", sName)
 	}
-	// The fp8 weight is present as a dequantized f32 [2,2] tensor.
 	meta, ok := man[wName]
 	if !ok {
 		t.Fatalf("fp8 weight %s missing from manifest", wName)
@@ -66,8 +55,6 @@ func TestAppendSafetensorsFP8BlockScale(t *testing.T) {
 	}
 }
 
-// leU32 reads a little-endian uint32 from b without pulling encoding/binary into this
-// test file for a single use.
 func leU32(b []byte) uint32 {
 	return uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 | uint32(b[3])<<24
 }

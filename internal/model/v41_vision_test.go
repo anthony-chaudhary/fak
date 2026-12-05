@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// TestV41VisionRetainedAsTypedMarker proves the official checkpoint's
-// vision_config is DETECTED and retained as a fail-closed marker, and that a
-// V4.1 vision request is refused with the typed error — never silently routed
-// through the text-only forward.
 func TestV41VisionRetainedAsTypedMarker(t *testing.T) {
 	_, cfg := readDeepSeekV41Config(t)
 	if !cfg.IsDeepSeekV41() {
@@ -38,8 +34,6 @@ func TestV41VisionRetainedAsTypedMarker(t *testing.T) {
 	}
 }
 
-// TestV41VisionImageTokenAloneIsAMarker proves a wrapper-declared image token
-// with no retained vision_config metadata still fails closed.
 func TestV41VisionImageTokenAloneIsAMarker(t *testing.T) {
 	_, cfg := readDeepSeekV41Config(t)
 	if cfg.ImageTokenID == 0 {
@@ -55,9 +49,6 @@ func TestV41VisionImageTokenAloneIsAMarker(t *testing.T) {
 	}
 }
 
-// TestV41VisionTextOnlyUnaffected proves the vision hook is inert when no
-// vision is requested, and for every non-V4.1 family, so the text path is
-// byte-for-byte unchanged.
 func TestV41VisionTextOnlyUnaffected(t *testing.T) {
 	textOnly := Config{ModelType: "deepseek_v41_text"}
 	if textOnly.HasDeepSeekV41Vision() {
@@ -77,8 +68,6 @@ func TestV41VisionTextOnlyUnaffected(t *testing.T) {
 	}
 }
 
-// TestV41VisionRoundTripsThroughJSON proves the vision marker survives a
-// Config JSON round trip (no silent capability gain or loss).
 func TestV41VisionRoundTripsThroughJSON(t *testing.T) {
 	_, cfg := readDeepSeekV41Config(t)
 	encoded, err := json.Marshal(cfg)
@@ -97,10 +86,6 @@ func TestV41VisionRoundTripsThroughJSON(t *testing.T) {
 	}
 }
 
-// TestV41DSparkRetainedAsTypedMarker proves the official checkpoint's dspark_
-// metadata is DETECTED and retained as a fail-closed marker, and that a V4.1
-// DSpark request is refused with the typed error — speculation never silently
-// runs through the plain autoregressive forward.
 func TestV41DSparkRetainedAsTypedMarker(t *testing.T) {
 	_, cfg := readDeepSeekV41Config(t)
 	if !cfg.IsDeepSeekV41() {
@@ -133,10 +118,6 @@ func TestV41DSparkRetainedAsTypedMarker(t *testing.T) {
 	}
 }
 
-// TestV41DSparkNextNHeadAloneIsAMarker closes the counterexample found in
-// adversarial review: a V4.1 config that declares num_nextn_predict_layers (the
-// MTP head count) but no dspark_* block must STILL fail closed rather than slip
-// through as text-only.
 func TestV41DSparkNextNHeadAloneIsAMarker(t *testing.T) {
 	c := Config{ModelType: "deepseek_v41_text", DeepSeekV41: &DeepSeekV41Config{
 		WrapperModelType: "deepseek_v41",
@@ -151,9 +132,6 @@ func TestV41DSparkNextNHeadAloneIsAMarker(t *testing.T) {
 	}
 }
 
-// TestV41DSparkSubordinateFieldAloneIsAMarker closes the second half of the
-// counterexample: a lone dspark_noise_token_id (or any subordinate dspark_
-// field) must also fail closed.
 func TestV41DSparkSubordinateFieldAloneIsAMarker(t *testing.T) {
 	for name, d := range map[string]*DeepSeekV41DSparkConfig{
 		"noise token":     {NoiseTokenID: 128799},
@@ -173,8 +151,6 @@ func TestV41DSparkSubordinateFieldAloneIsAMarker(t *testing.T) {
 	}
 }
 
-// TestV41DSparkTextOnlyUnaffected proves the DSpark hook is inert when no
-// DSpark is requested, and for every non-V4.1 family.
 func TestV41DSparkTextOnlyUnaffected(t *testing.T) {
 	textOnly := Config{ModelType: "deepseek_v41_text"}
 	if textOnly.HasDeepSeekV41DSpark() {
@@ -194,8 +170,6 @@ func TestV41DSparkTextOnlyUnaffected(t *testing.T) {
 	}
 }
 
-// TestV41DSparkRoundTripsThroughJSON proves the DSpark marker survives a
-// Config JSON round trip.
 func TestV41DSparkRoundTripsThroughJSON(t *testing.T) {
 	_, cfg := readDeepSeekV41Config(t)
 	encoded, err := json.Marshal(cfg)
@@ -214,9 +188,6 @@ func TestV41DSparkRoundTripsThroughJSON(t *testing.T) {
 	}
 }
 
-// TestV41HooksClaimNoCapability pins the gold-plating boundary: the hooks carry
-// no execution surface. The official config is admitted as a text-only shape,
-// and the ONLY V4.1-requested paths are typed refusals.
 func TestV41HooksClaimNoCapability(t *testing.T) {
 	_, cfg := readDeepSeekV41Config(t)
 	var vision, dspark bool

@@ -9,17 +9,11 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// TestCapacityAwarePolicyNormalizedLoad pins the borrowed heterogeneous-capacity
-// rule: placement cost is load/CAPACITY, not raw load. A replica with half the
-// learned throughput must win on twice the raw load when its normalized cost is
-// lower, and lose when it is higher.
 func TestCapacityAwarePolicyNormalizedLoad(t *testing.T) {
 	p := NewCapacityAwarePolicy(nil)
-	// fast learns 40 tok/s; slow learns 10 tok/s.
 	p.ObserveServedOutput("fast", 400, 10*time.Second)
 	p.ObserveServedOutput("slow", 100, 10*time.Second)
 
-	// fast carries load 1 (cost 1/40 = 0.025); slow carries load 2 (cost 2/10 = 0.2).
 	load := func(name string) int {
 		if name == "fast" {
 			return 1
@@ -31,8 +25,6 @@ func TestCapacityAwarePolicyNormalizedLoad(t *testing.T) {
 		t.Fatalf("expected faster replica despite higher raw load, got %q (ok=%v)", got.Name, ok)
 	}
 
-	// Inverting the loads inverts the verdict: slow now has load 1 (0.1) vs
-	// fast's load 4 (0.1) — equal scores fall to the lower raw load.
 	loadInv := func(name string) int {
 		if name == "fast" {
 			return 4
@@ -45,9 +37,6 @@ func TestCapacityAwarePolicyNormalizedLoad(t *testing.T) {
 	}
 }
 
-// TestCapacityAwarePolicyKVPenalty pins the (1 + α·kvUsed²) pressure factor: at
-// equal load and capacity, the replica with the fuller KV cache loses, and the
-// penalty grows with the SQUARE of usage.
 func TestCapacityAwarePolicyKVPenalty(t *testing.T) {
 	kv := map[string]float64{"calm": 0.1, "hot": 0.6}
 	p := NewCapacityAwarePolicy(func(name string) (float64, bool) {
@@ -62,7 +51,6 @@ func TestCapacityAwarePolicyKVPenalty(t *testing.T) {
 		t.Fatalf("expected lower-KV-pressure replica, got %q (ok=%v)", got.Name, ok)
 	}
 
-	// Both equally pressured: the factor cancels and the name tiebreak decides.
 	kv["calm"] = 0.4
 	kv["hot"] = 0.4
 	got, ok = p.Pick([]PlannerReplica{{Name: "hot"}, {Name: "calm"}}, nil, func(string) int { return 1 })
@@ -71,10 +59,6 @@ func TestCapacityAwarePolicyKVPenalty(t *testing.T) {
 	}
 }
 
-// TestCapacityAwarePolicyCriticalFreeKVVeto pins the critical-free-KV guard: a
-// replica whose free-KV fraction drops below the floor scores +Inf and is
-// skipped even at zero load; when EVERY candidate is vetoed the dispatch still
-// places on the least-loaded last resort instead of stranding the request.
 func TestCapacityAwarePolicyCriticalFreeKVVeto(t *testing.T) {
 	healthy := map[string]float64{"sick": 0.97, "well": 0.3} // sick: 3% free < 5% floor
 	p := NewCapacityAwarePolicy(func(name string) (float64, bool) {
@@ -89,7 +73,6 @@ func TestCapacityAwarePolicyCriticalFreeKVVeto(t *testing.T) {
 		t.Fatalf("expected vetoed replica skipped in favor of healthy one, got %q (ok=%v)", got.Name, ok)
 	}
 
-	// All candidates below the floor: still place, on the least-loaded.
 	allSick := map[string]float64{"sick": 0.97, "worse": 0.99}
 	pAll := NewCapacityAwarePolicy(func(name string) (float64, bool) {
 		v, ok := allSick[name]
@@ -108,19 +91,10 @@ func TestCapacityAwarePolicyCriticalFreeKVVeto(t *testing.T) {
 	}
 }
 
-// TestCapacityAwarePolicyUnknownCapacityBaseline pins the cold-start contract:
-// a replica without observations is imputed at the cohort's mean learned
-// capacity, so it competes on the same scale as proven replicas. Here the
-// unproven replica wins only because its imputed capacity normalizes its load
-// below the proven replica's cost — raw-load scoring would have picked the
-// other way.
 func TestCapacityAwarePolicyUnknownCapacityBaseline(t *testing.T) {
 	p := NewCapacityAwarePolicy(nil)
-	// Only "proven" has observations: 40 tok/s. "fresh" is unknown and is
-	// imputed at the cohort baseline (40).
 	p.ObserveServedOutput("proven", 400, 10*time.Second)
 
-	// proven: load 4 / 40 = 0.1. fresh: load 1 / 40 (imputed) = 0.025.
 	got, ok := p.Pick([]PlannerReplica{{Name: "proven"}, {Name: "fresh"}}, nil, func(name string) int {
 		if name == "proven" {
 			return 4
@@ -131,7 +105,6 @@ func TestCapacityAwarePolicyUnknownCapacityBaseline(t *testing.T) {
 		t.Fatalf("expected baseline-imputed unknown replica to beat raw-load intuition, got %q (ok=%v)", got.Name, ok)
 	}
 
-	// No observations anywhere: every score degrades to raw load, ties by name.
 	pEmpty := NewCapacityAwarePolicy(nil)
 	got, ok = pEmpty.Pick([]PlannerReplica{{Name: "zeta"}, {Name: "alpha"}}, nil, func(name string) int {
 		if name == "zeta" {
@@ -144,10 +117,6 @@ func TestCapacityAwarePolicyUnknownCapacityBaseline(t *testing.T) {
 	}
 }
 
-// TestCapacityAwarePolicyDeterministicTieBreak pins closed-form determinism:
-// identical inputs yield the lexicographically smaller name, repeated picks
-// agree, and an empty candidate set declines so the keyed rendezvous fallback
-// takes over.
 func TestCapacityAwarePolicyDeterministicTieBreak(t *testing.T) {
 	p := NewCapacityAwarePolicy(nil)
 	p.ObserveServedOutput("b", 200, 10*time.Second)
@@ -169,8 +138,6 @@ func TestCapacityAwarePolicyDeterministicTieBreak(t *testing.T) {
 	}
 }
 
-// holdingPlanner blocks inside Complete until its gate closes, holding the
-// dispatch's reservation (and thus its inflight load) for the call's duration.
 type holdingPlanner struct {
 	name    string
 	gate    chan struct{}
@@ -208,17 +175,9 @@ func (h *holdingPlanner) Complete(ctx context.Context, messages []agent.Message,
 		close(h.started[idx])
 	}
 	<-h.gate
-	// The planner answers with its own name so the test can witness which
-	// replica served the turn (the dispatch does not stamp completions).
 	return &agent.Completion{Message: agent.Message{Role: agent.RoleAssistant, Content: h.name}, Usage: agent.Usage{CompletionTokens: 10}}, nil
 }
 
-// TestReplicaDispatchCapacitySteeringEndToEnd pins the closed contract through
-// the full dispatch path: with two turns held in flight (one per replica), the
-// third turn must route by LEARNED CAPACITY-NORMALIZED load, not raw load or
-// name. r0 is seeded slow (10 tok/s) and r1 fast (40 tok/s); both carry equal
-// raw load, so only the borrowed load/capacity rule can pick r1 — a raw-load
-// or name tiebreak would pick r0.
 func TestReplicaDispatchCapacitySteeringEndToEnd(t *testing.T) {
 	h0 := newHoldingPlanner("r0", 1)
 	h1 := newHoldingPlanner("r1", 2)
@@ -246,7 +205,6 @@ func TestReplicaDispatchCapacitySteeringEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	mem.ProbeOnce(ctx)
 
-	// Seed the learned capacities: r0 slow, r1 fast.
 	p.ObserveServedOutput("r0", 100, 10*time.Second) // 10 tok/s
 	p.ObserveServedOutput("r1", 400, 10*time.Second) // 40 tok/s
 

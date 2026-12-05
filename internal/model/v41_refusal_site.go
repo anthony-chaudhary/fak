@@ -2,20 +2,12 @@ package model
 
 import "errors"
 
-// V41RefusalSite locates a typed V4.1 forward refusal so a caller (planner
-// recovery, warmup readiness) can report where it stopped without parsing prose.
-// Kind is the closed error class; Stage and Layer come from the outermost typed
-// error that carries them, refined by a wrapped stage error. Layer is -1 for a
-// model-global or unlocated refusal.
 type V41RefusalSite struct {
 	Kind  string `json:"kind"`
 	Stage string `json:"stage,omitempty"`
 	Layer int    `json:"layer"`
 }
 
-// V41RefusalSiteOf reports the site of a typed V4.1 forward refusal anywhere in
-// err's chain: a stage refusal, the prefill-latency refusal, a backend forward
-// operation, or a selected V4.1 operation error. ok is false for any other error.
 func V41RefusalSiteOf(err error) (site V41RefusalSite, ok bool) {
 	site.Layer = -1
 	located := false

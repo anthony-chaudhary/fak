@@ -67,24 +67,8 @@ func ValidDraftRejectionReason(r DraftRejectionReason) bool {
 	}
 }
 
-// Qwen38MTPMaxConcurrentStreams is the load-aware ceiling on active decode
-// streams for which the composite draft policy selects MTP self-speculation.
-// The boundary is one stream, fixed by the controlled strix1 exclusive-lease
-// sweep of MTP draft length against concurrency on 2026-10-10 (aggregate
-// decode t/s, mean of 3 reps): at c=1 static n=2 lifted independent decode
-// from 18.7 to 29.6 t/s (+58%); at c=2 the same n=2 arm was break-even
-// (32.4 to 32.7, +1%, inside the 2-8% rep spread) with only n=1 showing a
-// small gain; at c=4 speculation-off won outright (48.2 vs 33.3, -31%), and
-// the shared-prefix workload repeated the shape (c=1 all MTP arms positive,
-// c=4 none best at 48.9). Draft acceptance did not fall with concurrency, so
-// the multi-stream loss is verify cost, not worse drafts. Selecting MTP above
-// one in-flight decode stream therefore costs aggregate throughput and is
-// declined under DraftRejectionConcurrencyExceeded instead.
 const Qwen38MTPMaxConcurrentStreams = 1
 
-// Qwen38MTPConcurrencyExceeded is the downgrade reason recorded on a
-// target-only receipt when MTP was declined because active decode
-// concurrency exceeded Qwen38MTPMaxConcurrentStreams.
 const Qwen38MTPConcurrencyExceeded Qwen38MTPDowngradeReason = "decode_concurrency_exceeded"
 
 // RejectedDraftSource records a rejected alternative alongside its typed rejection reason.
@@ -134,18 +118,15 @@ type DraftCandidateState struct {
 
 // Qwen38DraftPolicyInput contains contextual signals used to adjudicate draft source selection.
 type Qwen38DraftPolicyInput struct {
-	Prompt            PromptCharacteristics               `json:"prompt"`
-	Cache             CacheCharacteristics                `json:"cache"`
-	Candidates        map[DraftSource]DraftCandidateState `json:"candidates"`
-	MTPEligibility    *Qwen38MTPEligibility               `json:"mtp_eligibility,omitempty"`
-	AllowStacked      bool                                `json:"allow_stacked"`
-	ExplicitStackAuth bool                                `json:"explicit_stack_auth"`
-	MinAcceptanceRate float64                             `json:"min_acceptance_rate"`
-	OperatorEnabled   bool                                `json:"operator_enabled"`
-	// ActiveDecodeStreams reports how many decode streams are in flight on the
-	// serving node. Zero means the caller did not report a load signal; the
-	// policy then applies no load-based decline (legacy behavior).
-	ActiveDecodeStreams int `json:"active_decode_streams"`
+	Prompt              PromptCharacteristics               `json:"prompt"`
+	Cache               CacheCharacteristics                `json:"cache"`
+	Candidates          map[DraftSource]DraftCandidateState `json:"candidates"`
+	MTPEligibility      *Qwen38MTPEligibility               `json:"mtp_eligibility,omitempty"`
+	AllowStacked        bool                                `json:"allow_stacked"`
+	ExplicitStackAuth   bool                                `json:"explicit_stack_auth"`
+	MinAcceptanceRate   float64                             `json:"min_acceptance_rate"`
+	OperatorEnabled     bool                                `json:"operator_enabled"`
+	ActiveDecodeStreams int                                 `json:"active_decode_streams"`
 }
 
 // Qwen38DraftPolicyReceipt witnesses the deterministic draft source decision.
@@ -209,15 +190,8 @@ func (r Qwen38DraftPolicyReceipt) Validate() error {
 	return nil
 }
 
-// ErrDraftDeclinedConcurrency is the sentinel error reported when the
-// composite draft policy declines MTP self-speculation because active decode
-// concurrency exceeds Qwen38MTPMaxConcurrentStreams. Callers match it with
-// errors.Is against receipts produced by SelectDraftSource.
 var ErrDraftDeclinedConcurrency = errors.New("model: mtp draft declined: active decode concurrency exceeds threshold")
 
-// MTPDeclineError returns the typed error describing this receipt's MTP
-// rejection, if any. It wraps ErrDraftDeclinedConcurrency when MTP was
-// rejected under DraftRejectionConcurrencyExceeded and nil otherwise.
 func (r Qwen38DraftPolicyReceipt) MTPDeclineError() error {
 	for i := range r.Rejected {
 		rej := &r.Rejected[i]
@@ -228,8 +202,6 @@ func (r Qwen38DraftPolicyReceipt) MTPDeclineError() error {
 	return nil
 }
 
-// Qwen38CompositeDraftPolicy manages deterministic selection and mutual exclusion
-// across multiple native draft sources.
 type Qwen38CompositeDraftPolicy struct {
 	mu                sync.RWMutex
 	MinAcceptanceRate float64
@@ -431,8 +403,6 @@ func resolveQwen38DraftSelection(evals map[DraftSource]qwen38DraftEvaluation, al
 		return sel
 	}
 
-	// Mutual exclusion priority ladder: MTP (neural model-native), then
-	// PromptLookup (retrieval-assisted), then NGram (statistical lexical).
 	if evals[DraftSourceMTP].eligible {
 		sel.chosenSource = DraftSourceMTP
 		sel.engine = Qwen38EngineMTP

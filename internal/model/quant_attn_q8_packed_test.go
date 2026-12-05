@@ -28,8 +28,6 @@ func q8PackedFixture(grp, hd, positions int) (*KVCache, []float32) {
 	return cache, q
 }
 
-// Independent reference: materialize with the old cache reader, and use existing
-// score and value helpers. Never use a packed helper to construct expected data.
 func q8PackedReference(cache *KVCache, q []float32, grp, hd, window int, scoreDot func([]float32, []float32) float32) ([]float32, [][]float32) {
 	keys, values := cache.attentionRows(0)
 	nH, w, nPos := len(q)/hd, cache.kvStride(), cache.kvLen(0)
@@ -60,8 +58,6 @@ func q8PackedNear(t *testing.T, got, want []float32, atol, rtol float64) {
 	}
 }
 
-// Reject nonfinite references as well as results: NaN comparisons and an
-// infinite relative tolerance must never turn a broken oracle into a pass.
 func q8PackedFiniteClose(got, want float32, atol, rtol float64) bool {
 	g, w := float64(got), float64(want)
 	if math.IsNaN(g) || math.IsInf(g, 0) || math.IsNaN(w) || math.IsInf(w, 0) {
@@ -116,7 +112,6 @@ func TestQ8PackedAttentionReference(t *testing.T) {
 								}
 							}
 							seen[head] = append([]float32(nil), weights...)
-							// Must not corrupt the consumer's post-softmax score scratch.
 							for i := range weights {
 								weights[i] = -999
 								keys[i] = -999
@@ -188,7 +183,6 @@ func TestQ8PackedAttentionDeclineNoTouch(t *testing.T) {
 }
 
 func TestQ8PackedHeadDonorBlockMapping(t *testing.T) {
-	// Include -128 even though the current producer usually uses [-127,127].
 	keys := kvPackedRow{width: 64, codes: make([]int8, 128), scales: []float32{0.5, 0, -0.25, 2}}
 	for i := range keys.codes {
 		keys.codes[i] = int8(i * 7)
@@ -227,8 +221,6 @@ func BenchmarkQ8PackedAttention(b *testing.B) {
 	}
 }
 
-// The failed scalar consumer passed loose local tolerances yet failed Session
-// logits. Pin the actual native attention branch, not a rewritten dot oracle.
 func TestQ8PackedAttentionNativeOrder(t *testing.T) {
 	for _, grp := range []int{1, 3, 7} {
 		for _, hd := range []int{32, 64, 128} {

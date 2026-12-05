@@ -8,8 +8,6 @@ import (
 	"strings"
 )
 
-// DirectionSteer is a default-off residual-stream injection at one layer and
-// absolute decode position. Direction must be unit length; Apply adds Alpha*d.
 type DirectionSteer struct {
 	Layer     int
 	Position  int

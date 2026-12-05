@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// This exercises the real host hash/gather/decode/projection/injection path.
-// Only final residual publication is checked: finite extreme keys and the
-// established intermediate arithmetic remain admitted. Earlier finite writes
-// are transient and need not roll back within this private injection helper.
 // fak-test:runtime medium est=1s lane=default
 func TestV41EngramFinalPublicationFinite(t *testing.T) {
 	maxBF16 := math.Float32frombits(0x7f7f0000)
@@ -31,9 +27,6 @@ func TestV41EngramFinalPublicationFinite(t *testing.T) {
 			stage := m.v41EngramStageFor()
 			cacheIndex := stage.cacheIndex(mode.layer)
 			in, out := stage.columns*stage.headDim, (stage.hc+1)*H
-			// Every gathered packed row is [1,0,...]. A literal column-zero
-			// matrix makes the actual host contraction return the chosen finite
-			// keys/value without replacing any production projection callback.
 			sources := make([]V41EngramRowSource, len(layout.Rows))
 			for layer, rows := range layout.Rows {
 				packed := make([]byte, int(rows)*V41EngramPackedRowBytes)
@@ -118,8 +111,6 @@ func TestV41EngramFinalPublicationFinite(t *testing.T) {
 					}
 					target[H-1] = tc.initial
 					beforeFirst := target[0]
-					// Positive epsilon, unit keys and zero gains give exactly the
-					// bounded zero-dot gate even when a residual square overflows.
 					err = m.v41EngramInject(mode.layer, x, streams, mode.full, ids, 1e-5)
 					nonfinite := 0
 					all := x[0]

@@ -7,12 +7,6 @@ import (
 	"testing"
 )
 
-// expert_cpu_miss_test.go — adversarial tests authored independently from the
-// ticket 3343 (DS4.1 P7) spec + exported API contract. These probe omitted edges
-// on purpose: disabled-path neutrality, per-layer cap/overflow, quality-label
-// monotonicity, ledger reconciliation, unknown-before-measurement, nil safety,
-// UMA validation + arithmetic, and NLL/perplexity delta finiteness.
-
 const ecm3343Tol = 1e-9
 
 func ecm3343Approx(t *testing.T, name string, got, want float64) {
@@ -47,8 +41,6 @@ func ecm3343RecencySet(c []MoEMissCandidate) map[int]int64 {
 	return m
 }
 
-// --- mode parsing / string ---------------------------------------------------
-
 func TestExpertCPUMissModeParsing3343(t *testing.T) {
 	cases := []struct {
 		in   string
@@ -59,8 +51,6 @@ func TestExpertCPUMissModeParsing3343(t *testing.T) {
 		{"off", ExpertCPUMissOff, true},
 		{"OFF", ExpertCPUMissOff, true},
 		{"Off", ExpertCPUMissOff, true},
-		// Leading/trailing whitespace is trimmed by design (strings.TrimSpace,
-		// matching the repo's env-var convention), so these are accepted.
 		{" exact", ExpertCPUMissExact, true},
 		{"exact", ExpertCPUMissExact, true},
 		{"EXACT", ExpertCPUMissExact, true},
@@ -114,10 +104,7 @@ func TestExpertMissQualityString3343(t *testing.T) {
 	}
 }
 
-// --- disabled-path neutrality -----------------------------------------------
-
 func TestExpertCPUMissDisabledNeutrality3343(t *testing.T) {
-	// Deliberately invalid profile: the disabled path must not validate it.
 	badProfile := MoEBandwidthProfile{
 		PCIeBandwidthBytesPerSec:      -1,
 		CPUBandwidthBytesPerSec:       -2,
@@ -176,12 +163,7 @@ func TestExpertCPUMissEnabledValidatesProfile3343(t *testing.T) {
 	}
 }
 
-// --- per-layer cap and exact partition --------------------------------------
-
 func TestExpertCPUMissCapPartition3343(t *testing.T) {
-	// PCIe bandwidth is intentionally tiny and CPU bandwidth huge so the solver
-	// routes every miss to the CPU; the cap is then the only thing shaping the
-	// realized partition. Overflow (lowest recency) must return to the stream.
 	prof := MoEBandwidthProfile{
 		PCIeBandwidthBytesPerSec: 1.0,
 		CPUBandwidthBytesPerSec:  1e9,
@@ -219,7 +201,6 @@ func TestExpertCPUMissCapPartition3343(t *testing.T) {
 				t.Fatalf("StreamExperts len = %d, want %d (%+v)", len(plan.StreamExperts), tc.wantStream, plan.StreamExperts)
 			}
 
-			// Exact partition: union is a multiset equal to the input, no duplicates.
 			cpu := ecm3343RecencySet(plan.CPUExperts)
 			stream := ecm3343RecencySet(plan.StreamExperts)
 			if len(cpu) != len(plan.CPUExperts) || len(stream) != len(plan.StreamExperts) {
@@ -234,7 +215,6 @@ func TestExpertCPUMissCapPartition3343(t *testing.T) {
 				}
 			}
 
-			// Cap enforced -> overflow keeps the highest-recency CPU experts.
 			if tc.wantStream > 0 {
 				minCPU := int64(math.MaxInt64)
 				for _, c := range plan.CPUExperts {
@@ -249,7 +229,6 @@ func TestExpertCPUMissCapPartition3343(t *testing.T) {
 				}
 			}
 
-			// EstimatedCompletionSec must be recomputed at the realized split.
 			wantCompletion := math.Max(plan.EstimatedCPUTimeSec, plan.EstimatedStreamTimeSec)
 			ecm3343Approx(t, "EstimatedCompletionSec", plan.EstimatedCompletionSec, wantCompletion)
 
@@ -258,8 +237,6 @@ func TestExpertCPUMissCapPartition3343(t *testing.T) {
 		})
 	}
 }
-
-// --- quality labels: exact default, non-exact propagation, never upgrade ----
 
 func TestExpertCPUMissQualityLabels3343(t *testing.T) {
 	prof := MoEBandwidthProfile{
@@ -294,8 +271,6 @@ func TestExpertCPUMissQualityLabels3343(t *testing.T) {
 		t.Errorf("non-exact plan.QualityLabel() = %v, want NonExact", got)
 	}
 
-	// Controller Stats reports non-exact iff Policy.NonExact; label must never
-	// be silently upgraded back to exact.
 	cExact := &ExpertCPUMissController{Policy: ExpertCPUMissPolicy{Mode: ExpertCPUMissExact, Profile: prof}}
 	cExact.Observe(ExpertCPUMissExact, 1000, 0)
 	if got := cExact.Stats().QualityLabel; got != "exact" {
@@ -308,15 +283,12 @@ func TestExpertCPUMissQualityLabels3343(t *testing.T) {
 	}
 }
 
-// --- ledger reconciliation ---------------------------------------------------
-
 func TestExpertCPUMissLedgerReconciles3343(t *testing.T) {
 	led := &ExpertCPUMissLedger{}
 	if !led.Reconciles() {
 		t.Errorf("fresh ledger Reconciles() = false, want true")
 	}
 
-	// exactly one accepted outcome each, plus every documented refusal.
 	led.Observe(ExpertCPUMissExact, 100, 0)  // CPUComputed
 	led.Observe(ExpertCPUMissOff, 0, 200)    // Streamed
 	led.Observe(ExpertCPUMissExact, 0, 0)    // Hits
@@ -363,7 +335,6 @@ func TestExpertCPUMissLedgerMillisPerToken3343(t *testing.T) {
 		t.Errorf("MillisPerToken with negative tokens known, want unknown")
 	}
 
-	// 3 accepted CPU exact observations of 2ms each = 6ms total, token=2 => 3ms.
 	led.Observe(ExpertCPUMissExact, 2_000_000, 0)
 	led.Observe(ExpertCPUMissExact, 2_000_000, 0)
 	led.Observe(ExpertCPUMissExact, 2_000_000, 0)
@@ -373,13 +344,10 @@ func TestExpertCPUMissLedgerMillisPerToken3343(t *testing.T) {
 	}
 	ecm3343Approx(t, "MillisPerToken", got, 3.0)
 
-	// tokens>0 but Lookups==0 stays unknown.
 	if _, ok := (&ExpertCPUMissLedger{}).MissPathMillisPerToken(5); ok {
 		t.Errorf("MillisPerToken known with Lookups==0, want unknown")
 	}
 }
-
-// --- nil safety --------------------------------------------------------------
 
 func TestExpertCPUMissNilSafety3343(t *testing.T) {
 	var c *ExpertCPUMissController
@@ -390,12 +358,9 @@ func TestExpertCPUMissNilSafety3343(t *testing.T) {
 	ecm3343NoPanic(t, "nil controller Observe", func() { c.Observe(ExpertCPUMissExact, 1, 0) })
 	ecm3343NoPanic(t, "nil controller Plan", func() { _, _ = c.Plan(0, []MoEMissCandidate{{ExpertID: 1}}) })
 
-	// Observe has a pointer receiver and is expected to tolerate nil.
 	var led *ExpertCPUMissLedger
 	ecm3343NoPanic(t, "nil ledger Observe", func() { led.Observe(ExpertCPUMissExact, 1, 0) })
 }
-
-// --- UMA bandwidth sharing ---------------------------------------------------
 
 func TestUMABandwidthSharingValidation3343(t *testing.T) {
 	cases := []struct {
@@ -442,13 +407,6 @@ func TestUMABandwidthSharingArithmetic3343(t *testing.T) {
 		{Label: "conc-1", CPUBytes: 25e9, CPUNanos: 1e9, GPUBytes: 10e9, GPUNanos: 1e9, Concurrent: true},
 		{Label: "conc-2", CPUBytes: 30e9, CPUNanos: 1e9, Concurrent: true},
 	}
-	// Hand-computed:
-	//   soloCPU = max(50, 0) = 50 GB/s
-	//   soloGPU = max(0, 20) = 20 GB/s
-	//   concCPU = max(25, 30) = 30 GB/s
-	//   concGPU = max(10, 0) = 10 GB/s
-	//   ratios  = 30/50 = 0.6 ; 10/20 = 0.5
-	//   shared  = (25+10+30)e9 bytes / (1+1)e9 ns * 1e9 = 32.5 GB/s
 	receipt, err := MeasureUMABandwidthSharing(samples)
 	if err != nil {
 		t.Fatalf("MeasureUMABandwidthSharing: %v", err)
@@ -472,7 +430,6 @@ func TestUMABandwidthSharingArithmetic3343(t *testing.T) {
 }
 
 func TestUMABandwidthSharingZeroSolo3343(t *testing.T) {
-	// No solo samples: solo rates are 0 and ratios must be 0 rather than NaN/Inf.
 	samples := []UMABandwidthSharingSample{
 		{Label: "conc-a", CPUBytes: 10e9, CPUNanos: 1e9, GPUBytes: 5e9, GPUNanos: 1e9, Concurrent: true},
 		{Label: "conc-b", CPUBytes: 20e9, CPUNanos: 1e9, GPUBytes: 8e9, GPUNanos: 1e9, Concurrent: true},
@@ -487,25 +444,19 @@ func TestUMABandwidthSharingZeroSolo3343(t *testing.T) {
 	if receipt.CPUContentionRatio != 0 || receipt.GPUContentionRatio != 0 {
 		t.Errorf("ratios = (%v,%v), want (0,0)", receipt.CPUContentionRatio, receipt.GPUContentionRatio)
 	}
-	// max over concurrent: cpu=20, gpu=8; max nanos both 1e9.
 	ecm3343Approx(t, "ConcurrentCPUGbps", receipt.ConcurrentCPUGbps, 20)
 	ecm3343Approx(t, "ConcurrentGPUGbps", receipt.ConcurrentGPUGbps, 8)
-	// shared = sum(conc bytes)/sum(max(cpu,gpu) nanos) = (10+5+20+8)e9 / 2e9 = 21.5.
 	ecm3343Approx(t, "SharedBandwidthGbps", receipt.SharedBandwidthGbps, 21.5)
 }
 
-// --- NLL / perplexity quality panel -----------------------------------------
-
 func TestMissQualityPanelDelta3343(t *testing.T) {
 	known := MissQualityPanel{BaselineNLL: 10, BaselineTokens: 5, CandidateNLL: 12, CandidateTokens: 4}
-	// NLL/token: 12/4 - 10/5 = 3 - 2 = 1.
 	dNLL, ok := known.NLLDeltaPerToken()
 	if !ok {
 		t.Fatalf("NLLDeltaPerToken known = false, want true")
 	}
 	ecm3343Approx(t, "NLLDeltaPerToken", dNLL, 1.0)
 
-	// perplexity delta = exp(3) - exp(2).
 	dPPL, ok := known.PerplexityDelta()
 	if !ok {
 		t.Fatalf("PerplexityDelta known = false, want true")
@@ -548,7 +499,6 @@ func TestMissQualityPanelDelta3343(t *testing.T) {
 }
 
 func TestQualityPanelLabelAndConstruction3343(t *testing.T) {
-	// NLL = -sumLogprob; tokens must be clamped at 0; label carried verbatim.
 	q := NewMissQualityPanel(-10, 5, -12, 4, ExpertMissQualityExact)
 	if q.Panel.BaselineNLL != 10 || q.Panel.CandidateNLL != 12 {
 		t.Errorf("constructed NLL = (%v,%v), want (10,12)", q.Panel.BaselineNLL, q.Panel.CandidateNLL)
@@ -563,7 +513,6 @@ func TestQualityPanelLabelAndConstruction3343(t *testing.T) {
 		t.Errorf("exact panel Exact=%v Verdict=%v, want true/true", q.Exact(), q.Verdict())
 	}
 
-	// Negative tokens clamp to 0.
 	clamped := NewMissQualityPanel(-10, -5, -12, 3, ExpertMissQualityExact)
 	if clamped.Panel.BaselineTokens != 0 {
 		t.Errorf("clamped BaselineTokens = %d, want 0", clamped.Panel.BaselineTokens)
@@ -575,7 +524,6 @@ func TestQualityPanelLabelAndConstruction3343(t *testing.T) {
 		t.Errorf("clamped NLLDeltaPerToken known = true, want false (base tokens 0)")
 	}
 
-	// Label never upgraded: a non-exact panel stays non-exact and inadmissible.
 	ne := NewMissQualityPanel(-10, 5, -12, 4, ExpertMissQualityNonExact)
 	if ne.Label != ExpertMissQualityNonExact {
 		t.Errorf("non-exact label = %v, want non-exact", ne.Label)
@@ -587,8 +535,6 @@ func TestQualityPanelLabelAndConstruction3343(t *testing.T) {
 		t.Errorf("non-exact panel Verdict() = true, want false (not admissible as exact evidence)")
 	}
 }
-
-// --- env-flag binding (DoD item 2) -----------------------------------------
 
 func TestExpertCPUMissEnvFlag3343(t *testing.T) {
 	cases := []struct {
@@ -643,8 +589,6 @@ func TestExpertCPUMissEnvFlag3343(t *testing.T) {
 	}
 }
 
-// --- the swapped-channel regression guard ------------------------------------
-
 func TestExpertCPUMissChannelTimesNotSwapped3343(t *testing.T) {
 	profile := MoEBandwidthProfile{
 		PCIeBandwidthBytesPerSec: 2e9,
@@ -671,8 +615,6 @@ func TestExpertCPUMissChannelTimesNotSwapped3343(t *testing.T) {
 		}
 		seen[m.ExpertID] = true
 	}
-	// Independent arithmetic from the profile and the realized counts. A swap of the
-	// two plan fields fails both of these.
 	wantStream := float64(len(plan.StreamExperts)) * float64(profile.ExpertSizeBytes) / profile.PCIeBandwidthBytesPerSec
 	wantCPU := float64(len(plan.CPUExperts)) * float64(profile.ExpertSizeBytes) / profile.CPUBandwidthBytesPerSec
 	ecm3343Approx(t, "EstimatedStreamTimeSec", plan.EstimatedStreamTimeSec, wantStream)
@@ -681,8 +623,6 @@ func TestExpertCPUMissChannelTimesNotSwapped3343(t *testing.T) {
 		t.Fatalf("degenerate asymmetric profile: times equal, cannot detect a swap")
 	}
 }
-
-// --- refused rows contribute nothing to the ms/token numerator ---------------
 
 func TestExpertCPUMissRefusedDoesNotContaminate3343(t *testing.T) {
 	var refusedOnly ExpertCPUMissLedger
@@ -706,8 +646,6 @@ func TestExpertCPUMissRefusedDoesNotContaminate3343(t *testing.T) {
 	}
 	ecm3343Approx(t, "MissPathMillisPerToken", ms, 1000.0/1e6)
 }
-
-// --- Verdict requires an actually measured panel ------------------------------
 
 func TestQualityPanelVerdictRequiresMeasurement3343(t *testing.T) {
 	var zero QualityPanel

@@ -4,9 +4,6 @@ import (
 	"time"
 )
 
-// Qwen35MTPRunReceipt measures one production invocation. Stage times partition
-// TotalNanoseconds; transaction timings overlap those stages and must not be added
-// to them. Memory and artifact identity belong to the enclosing process runner.
 type Qwen35MTPRunReceipt struct {
 	Engine           string                      `json:"engine"`
 	Depth            int                         `json:"depth"`

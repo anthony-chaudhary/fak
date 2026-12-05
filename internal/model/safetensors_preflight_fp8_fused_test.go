@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// The FP8 decoded fallback splits valid fused projections into Q8 parts; their
-// packed source name is not itself an ordinary isQuantWeight match.
 // fak-test:runtime fast est=20ms lane=default
 func TestSafetensorsPreflightFP8FusedProjectionMatchesLoader(t *testing.T) {
 	cfg := Config{ModelType: "llama", NumLayers: 1, HiddenSize: 32, IntermediateSize: 64, NumHeads: 2, NumKVHeads: 1, HeadDim: 16}
@@ -68,8 +66,6 @@ func TestSafetensorsPreflightFP8FusedProjectionMatchesLoader(t *testing.T) {
 			t.Fatalf("missing plan row %s", tc.name)
 		}
 
-		// Compare against the actual FP8 decode/split path with bounded zero
-		// weights and a real F32 scale, not another copy of the shape formula.
 		weightEntry := stEntry{Dtype: "F8_E4M3", Shape: tc.shape}
 		scaleEntry := stEntry{Dtype: "F32", Shape: []int{1, 1}}
 		hdr := map[string]json.RawMessage{}

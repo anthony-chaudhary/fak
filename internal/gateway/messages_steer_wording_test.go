@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// A refusal that is not a security-policy block (an unknown tool) must not be named as
-// one in the loop steer. Only POLICY_BLOCK and DEFAULT_DENY refusals license the policy
-// wording.
 func TestRepetitionLoopSteerNamesPolicyOnlyForPolicyRefusals(t *testing.T) {
 	steer := repetitionLoopSteer(neutralTail("[fak] Allowed next step for 1 refused tool call(s): Workflow (UNKNOWN_TOOL/TERMINAL)."), "", "test-model")
 	if steer == nil {
@@ -18,8 +15,6 @@ func TestRepetitionLoopSteerNamesPolicyOnlyForPolicyRefusals(t *testing.T) {
 	}
 }
 
-// Claude Code's placeholder replays of rewritten tool_use turns are not model prose, so
-// a run of them must not count as a degenerate verbatim repeat and end a healthy run.
 func TestRepetitionLoopSteerIgnoresClientPlaceholderTurns(t *testing.T) {
 	for _, placeholder := range []string{"[Tool use interrupted]", "(no content)"} {
 		if steer := repetitionLoopSteer(neutralTail(placeholder), "", "test-model"); steer != nil {

@@ -9,21 +9,11 @@ import (
 )
 
 var (
-	// ErrV41BatchUnavailable is a preselection refusal. A caller may separately
-	// choose public Session.Step, which must acquire its own execution owner.
 	ErrV41BatchUnavailable = errors.New("model: V4.1 shared-head batch unavailable")
-	// ErrV41BatchBusy means no domain was acquired and no forward was attempted.
-	// It is a scheduling deferral, never permission to run an unowned fallback.
-	ErrV41BatchBusy = errors.New("model: V4.1 backend execution owner is busy")
-	// ErrV41BatchAborted identifies an uncommitted peer stopped by a batch-level
-	// failure. The call's error carries the cause without blaming that peer.
-	ErrV41BatchAborted = errors.New("model: V4.1 batch peer aborted")
+	ErrV41BatchBusy        = errors.New("model: V4.1 backend execution owner is busy")
+	ErrV41BatchAborted     = errors.New("model: V4.1 batch peer aborted")
 )
 
-// V41BatchLane identifies one chosen-token continuation. IDs must be unique in
-// the call; they are returned unchanged, independent of cancellation compaction.
-// A nil Context has the same meaning as context.Background(). The caller must
-// retain exclusive Session use until this synchronous operation returns.
 type V41BatchLane struct {
 	ID      uint64
 	Context context.Context
@@ -31,9 +21,6 @@ type V41BatchLane struct {
 	Token   int
 }
 
-// V41BatchLaneResult describes the actual transaction outcome. Committed is
-// authoritative even on failure: an already-appended token must not be replayed.
-// A failed cleanup can leave Committed true with nil Logits and a non-nil Err.
 type V41BatchLaneResult struct {
 	ID        uint64
 	Logits    []float32
@@ -41,11 +28,6 @@ type V41BatchLaneResult struct {
 	Committed bool
 }
 
-// V41BatchResult preserves input order and an operation-local execution receipt.
-// Selected forbids replay of the call even if all lanes were rolled back.
-// SharedHeadPanels/Rows count completed rows>=2 projections, including rows
-// canceled after projection. They exclude scalar heads and failed projections;
-// they are neither an admission estimate nor a physical-throughput measurement.
 type V41BatchResult struct {
 	Lanes            []V41BatchLaneResult
 	Selected         bool
@@ -53,15 +35,6 @@ type V41BatchResult struct {
 	SharedHeadRows   int
 }
 
-// StepV41Batch attempts one shared-head continuation of two to four compatible,
-// seeded V4.1 Sessions. It requires both a real backend recording-domain owner
-// and explicit exact-shape shared-head capability. It never performs fallback.
-// Existing StepBatch/StepBatchActive and serving admission are unchanged.
-//
-// Cancellation is checked under ownership and at transaction boundaries; this
-// call always joins synchronous device work and rollback before releasing the
-// owner. Selected operation errors become results after cleanup. Unclassified
-// panics retain their original identity and never authorize replay.
 func (m *Model) StepV41Batch(input []V41BatchLane) (out V41BatchResult, err error) {
 	out.Lanes = make([]V41BatchLaneResult, len(input))
 	lanes := make([]v41StepCohortLane, len(input))
@@ -137,9 +110,6 @@ func (m *Model) StepV41Batch(input []V41BatchLane) (out V41BatchResult, err erro
 	return out, err
 }
 
-// Boundary duties mirror Step -> stepV41, inside the same device scope as the
-// cohort. Only the faulting lane receives the selected-indexer guard; applying
-// its panic to every Session would retire innocent, possibly committed peers.
 func (m *Model) stepV41BatchOwned(scope *backendExecutionScope, lanes []v41StepCohortLane, results []v41StepCohortResult, receipt *v41StepCohortReceipt) (err error) {
 	keepAlive := make([]func(), 0, len(lanes))
 	complete := false
@@ -171,8 +141,6 @@ func (m *Model) stepV41BatchOwned(scope *backendExecutionScope, lanes []v41StepC
 			m.v41SetExpertFaultPhase(V41PhaseDecode)
 			defer func() {
 				defer m.v41SetExpertFaultPhase(V41PhaseUnknown)
-				// The owned core has already drained every transaction, so this remains
-				// accurate when a later lane failed after an earlier history append.
 				for _, result := range results {
 					if result.stats.Committed {
 						// A committed lane remains observed work even if cleanup later fails.
@@ -190,8 +158,6 @@ func (m *Model) stepV41BatchOwned(scope *backendExecutionScope, lanes []v41StepC
 	}()
 	present := !bodyComplete
 	lane := receipt.faultLane
-	// Promote only an ordinary returned selected-indexer error. A present nil
-	// panic is still an unclassified unwind, never an absent payload.
 	var selectedScore *V41IndexerScoreOperationError
 	if !present && errors.As(err, &selectedScore) {
 		primary, present = err, true

@@ -95,7 +95,6 @@ func TestV41HostArmMHCProjectionScalar(t *testing.T) {
 			if !reflect.DeepEqual(events, wantEvents) {
 				t.Fatalf("events %v != %v", events, wantEvents)
 			}
-			// Cached weight reuse still executes and observes the contraction.
 			events = nil
 			again, err := project(input)
 			if err != nil {
@@ -140,7 +139,6 @@ func TestV41HostArmMHCProjectionAdmission(t *testing.T) {
 	if len(events) != 0 {
 		t.Fatalf("pre-arithmetic refusals emitted %v", events)
 	}
-	// A selected decline followed by actual scalar fallback must be counted.
 	scratch.mhcProjection = func(int, []float32, int, float32, bool, bool) ([]float32, v41DenseProjectionOutcome, error) {
 		return nil, v41ProjectionDeclined, nil
 	}
@@ -221,7 +219,6 @@ func TestV41HostArmMHCProjectionSelected(t *testing.T) {
 				if outcome != v41ProjectionHandled || err != nil || b.attempts != 1 {
 					t.Fatalf("selected outcome %v: %v; attempts %d", outcome, err, b.attempts)
 				}
-				// The observer changes no bits in the existing selected callback.
 				s.hostStageObserver = nil
 				want, again, e := s.v41MHCProjectionFunc()(0, input, H, 1e-8, tc.full, false)
 				if e != nil || again != v41ProjectionHandled {

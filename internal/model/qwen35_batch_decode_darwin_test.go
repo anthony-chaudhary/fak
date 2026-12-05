@@ -101,10 +101,6 @@ func qwen35HybridQ4KStepBatchActiveMatchesSerial(t *testing.T, active []bool) {
 	}
 }
 
-// fillQwen35BatchQ4KFixture adds the resident output head required by the
-// production batch preflight. fillQ4KMajority intentionally covers projection
-// weights only; serial Q4_K decode can use another resident head format, while
-// the native B-row path requires one Q4_K head for its shared final dispatch.
 func fillQwen35BatchQ4KFixture(t *testing.T, m *Model, cfg Config) {
 	t.Helper()
 	fillQ4KMajority(t, m, cfg)
@@ -125,10 +121,7 @@ func qwen35BatchPreparedSession(t *testing.T, m *Model, prompt []int) *Session {
 	t.Helper()
 	s := m.NewSession()
 	s.Q4K, s.MetalQ4K = true, true
-	// Build independent host state first, then seed an equally independent device owner.
 	_ = s.Prefill(prompt)
-	// Enable admits a restored prefix by seeding its own owners, so probe that
-	// contract on a twin and keep s for the hand-seeded decode owners below.
 	probe := m.NewSession()
 	probe.Q4K, probe.MetalQ4K = true, true
 	_ = probe.Prefill(prompt)
@@ -237,9 +230,6 @@ func qwen35BatchCompareSession(t *testing.T, lane int, want, got *Session) {
 	}
 }
 
-// NewQwen35HybridQ4KMetalFixture exposes the already-bounded real Metal fixture
-// to cross-package integration tests. It uses the same mixed Q4_K/Q8 weights and
-// topology as TestQwen35HybridQ4KStepBatchActiveMatchesSerial.
 func NewQwen35HybridQ4KMetalFixture(t *testing.T) *Model {
 	t.Helper()
 	cfg := qwen35HybridQ4KTestCfg()

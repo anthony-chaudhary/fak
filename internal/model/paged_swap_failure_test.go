@@ -44,7 +44,6 @@ func TestPagedKVRestoreFromHostOwnership(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Restore reuses block one while block zero remains live.
 			pool.Release(pool.Alloc())
 			restored, err := pool.RestoreFromHost(tc.data)
 			if tc.wantError {
@@ -81,7 +80,6 @@ func TestPagedKVRestoreFromHostOwnership(t *testing.T) {
 			if pool.PhysicalBlocks() != 1 || pool.FreeBlocks() != tc.wantBlocks-1 {
 				t.Errorf("unwind left live/free=%d/%d, want 1/%d", pool.PhysicalBlocks(), pool.FreeBlocks(), tc.wantBlocks-1)
 			}
-			// Reallocation must not clear or overwrite the victim's live payload.
 			next := pool.NewSequence()
 			next.AppendRaw([][]float32{{91}}, [][]float32{{92}}, [][]float32{{-91}})
 			defer next.Free()

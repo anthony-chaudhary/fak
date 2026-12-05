@@ -679,7 +679,6 @@ func TestSpecDecodeGreedyQwen35MTPDepthNDeterministicAcceptance(t *testing.T) {
 }
 
 func TestDraftVocabTruncation_CorrectTokenIDs(t *testing.T) {
-	// 1. Verify DraftVocabFilter standalone structure and indexing.
 	subset := []int{5, 12, 100, 2048, 40000, 240000}
 	filter := NewDraftVocabFilter(subset)
 	if filter == nil {
@@ -710,16 +709,13 @@ func TestDraftVocabTruncation_CorrectTokenIDs(t *testing.T) {
 		t.Fatalf("RemapIndex(out_of_bounds) = %d, want -1", got)
 	}
 
-	// 2. Verify argmax within subset remapping to full vocabulary token ID.
 	subsetLogits := []float32{-10.0, 5.2, 0.1, 8.4, 2.0, -1.0}
-	// Max logit is at index 3 (value 8.4), corresponding to token 2048.
 	wantTokenID := 2048
 	gotTokenID := filter.Argmax(subsetLogits)
 	if gotTokenID != wantTokenID {
 		t.Fatalf("filter.Argmax = %d, want %d", gotTokenID, wantTokenID)
 	}
 
-	// 3. Verify forward projection and draft steps with synthetic model.
 	m := qwen35MTPEnabledSyntheticModel(t)
 	target := m.NewSession()
 	target.captureTargetHidden = true
@@ -733,8 +729,6 @@ func TestDraftVocabTruncation_CorrectTokenIDs(t *testing.T) {
 	}
 	t.Cleanup(d.Close)
 
-	// Synthetic model VocabSize is 3: token IDs are 0, 1, 2.
-	// Truncate to subset {0, 2}
 	d.WithDraftVocabFilter([]int{0, 2})
 	if d.DraftVocabFilter() == nil || d.DraftVocabFilter().Len() != 2 {
 		t.Fatalf("session DraftVocabFilter length = %v, want 2", d.DraftVocabFilter())
@@ -753,7 +747,6 @@ func TestDraftVocabTruncation_CorrectTokenIDs(t *testing.T) {
 		}
 	}
 
-	// 4. Verify end-to-end speculative decode with Qwen35MTPDraftConfig.
 	target2 := m.NewSession()
 	t.Cleanup(target2.Close)
 	cfg := Qwen35MTPDraftConfig{
@@ -770,27 +763,23 @@ func TestDraftVocabTruncation_CorrectTokenIDs(t *testing.T) {
 }
 
 func TestDraftVocabTruncation_FallbackAndBoundaries(t *testing.T) {
-	// 1. Test coverage threshold logic.
 	filter := NewDraftVocabFilterWithThreshold([]int{10, 20, 30}, 0.8)
 	if filter.CoverageThreshold != 0.8 {
 		t.Fatalf("CoverageThreshold = %f, want 0.8", filter.CoverageThreshold)
 	}
 
-	// High-confidence distribution: token 20 clearly dominates.
 	highConf := []float32{1.0, 10.0, 1.0}
 	tok, prob, ok := filter.ArgmaxWithProb(highConf)
 	if !ok || tok != 20 || prob < 0.8 {
 		t.Fatalf("high confidence ArgmaxWithProb = (%d, %f, %v), want (20, >=0.8, true)", tok, prob, ok)
 	}
 
-	// Low-confidence distribution: probability spread evenly, max prob < 0.8.
 	lowConf := []float32{2.0, 2.1, 2.0}
 	tok, prob, ok = filter.ArgmaxWithProb(lowConf)
 	if ok || tok != 20 || prob >= 0.8 {
 		t.Fatalf("low confidence ArgmaxWithProb = (%d, %f, %v), want (20, <0.8, false)", tok, prob, ok)
 	}
 
-	// 2. Test fallback to standard decode when probability is below threshold in session.
 	m := qwen35MTPEnabledSyntheticModel(t)
 	target := m.NewSession()
 	target.captureTargetHidden = true
@@ -804,7 +793,6 @@ func TestDraftVocabTruncation_FallbackAndBoundaries(t *testing.T) {
 	}
 	t.Cleanup(d.Close)
 
-	// Set impossible coverage threshold -> forces clean fallback/rejection (empty draft).
 	d.WithDraftVocabFilterThreshold([]int{0, 1, 2}, 0.99999)
 	draft := d.Propose(prompt)
 	if draft != nil {
@@ -813,20 +801,16 @@ func TestDraftVocabTruncation_FallbackAndBoundaries(t *testing.T) {
 	if err := d.Err(); err != nil {
 		t.Fatalf("fallback latched error unexpectedly: %v", err)
 	}
-	// Target cache must not be mutated by fallback.
 	if target.Cache.Len() != len(prompt) {
 		t.Fatalf("target cache length = %d, want %d", target.Cache.Len(), len(prompt))
 	}
 
-	// 3. Test filter bypassed: when candidate token is outside truncated subset.
 	d2, err := NewQwen35MTPDraftSession(target, 2)
 	if err != nil {
 		t.Fatalf("NewQwen35MTPDraftSession: %v", err)
 	}
 	t.Cleanup(d2.Close)
-	// Filter covers only token 0
 	d2.WithDraftVocabFilter([]int{0})
-	// Full logits where token 2 wins -> filter bypassed with un-covered token
 	fullLogits := []float32{0.0, 0.0, 10.0}
 	cand, ok := d2.selectCandidate(fullLogits)
 	if ok {
@@ -836,7 +820,6 @@ func TestDraftVocabTruncation_FallbackAndBoundaries(t *testing.T) {
 		t.Fatalf("selectCandidate cand = %d, want 2", cand)
 	}
 
-	// 4. Test boundary conditions.
 	if nilFilter := NewDraftVocabFilter(nil); nilFilter != nil {
 		t.Fatalf("NewDraftVocabFilter(nil) = %v, want nil", nilFilter)
 	}
@@ -844,7 +827,6 @@ func TestDraftVocabTruncation_FallbackAndBoundaries(t *testing.T) {
 		t.Fatalf("NewDraftVocabFilter([]) = %v, want nil", emptyFilter)
 	}
 
-	// Out of bounds token handling in parMatRowsSubset:
 	w := []float32{1, 2, 3, 4} // 2 tokens, hidden size 2
 	x := []float32{1, 1}
 	oobSubset := []int{-1, 0, 1, 5}
@@ -867,12 +849,10 @@ func TestDraftVocabTruncation_FallbackAndBoundaries(t *testing.T) {
 }
 
 func TestDraftVocabTruncation_Speedup(t *testing.T) {
-	// Micro-benchmark matrix projection: 40k subset vs full 248k vocabulary.
 	const fullVocab = 248000
 	const subsetVocab = 40000
 	const hiddenSize = 64
 
-	// 1. Verify arithmetic FLOPs reduction: 248k vs 40k is 6.2x lower FLOPs.
 	fullFLOPs := int64(2) * fullVocab * hiddenSize
 	subsetFLOPs := int64(2) * subsetVocab * hiddenSize
 	flopRatio := float64(fullFLOPs) / float64(subsetFLOPs)
@@ -893,11 +873,9 @@ func TestDraftVocabTruncation_Speedup(t *testing.T) {
 		subset[i] = i
 	}
 
-	// Warm-up both paths.
 	_ = parMatRows(w, x, fullVocab, hiddenSize)
 	_ = parMatRowsSubset(w, x, subset, hiddenSize)
 
-	// Measure full 248k projection and 40k subset projection over multiple iterations.
 	const iters = 8
 	var bestSpeedup float64
 	var bestFull, bestSub time.Duration
@@ -927,8 +905,6 @@ func TestDraftVocabTruncation_Speedup(t *testing.T) {
 	t.Logf("248k full projection (%d iters): %v, 40k subset projection (%d iters): %v, speedup: %.2fx (FLOP reduction: %.2fx)",
 		iters, bestFull, iters, bestSub, bestSpeedup, flopRatio)
 
-	// Wall-clock speedup on a shared host is load, not a verdict; BenchmarkDraftVocabTruncation_40k_vs_248k
-	// measures it. The subset projection must equal the full projection on the kept rows.
 	full := parMatRows(w, x, fullVocab, hiddenSize)
 	sub := parMatRowsSubset(w, x, subset, hiddenSize)
 	if len(sub) != len(subset) {
@@ -1000,7 +976,6 @@ func TestDraftVocabAllMaskedRefusalAndLegacyControls(t *testing.T) {
 		{"finite-after-mask", []int{4, 5}, []float32{negInf, -3}, 0, 5, 1, true},
 		{"finite-tie-first", []int{5, 4}, []float32{2, 2}, .5, 5, .5, true},
 		{"finite-tie-threshold", []int{5, 4}, []float32{2, 2}, .75, 5, .5, false},
-		// These are compatibility controls, not endorsements of a wider IEEE policy.
 		{"legacy-nan-first", []int{4, 5}, []float32{float32(math.NaN()), 1}, 0, 4, 0, true},
 		{"legacy-nan-after-mask", []int{4, 5}, []float32{negInf, float32(math.NaN())}, 0, 4, 0, true},
 		{"legacy-positive-infinity", []int{4, 5}, []float32{1, float32(math.Inf(1))}, 0, 5, 0, true},

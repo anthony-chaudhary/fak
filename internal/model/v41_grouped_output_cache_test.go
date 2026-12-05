@@ -60,8 +60,6 @@ func TestV41GroupedOutputScalarCachedWeights(t *testing.T) {
 	call(s)
 	borrower.cacheGeometryEpoch++ // Request geometry does not retire immutable weights.
 	call(borrower)
-	// Re-adoption must also work during deferred model close while this session
-	// retains its lifetime pin; no new session or owner is admitted here.
 	borrower.halW, borrower.borrowedHALW = map[string]compute.Tensor{}, nil
 	var active *WeightSessionsActiveError
 	if err := m.CloseWeights(); !errors.As(err, &active) {
@@ -119,8 +117,6 @@ func TestV41GroupedOutputScalarCachedMissPrevalidation(t *testing.T) {
 	}
 	key := fmt.Sprintf("v41-grouped:%s:%v:%d:%d:%d", name, a.dtype, 0, c.OLoraRank, groupIn)
 	weight := s.cachedImmutableWeight(key, key, func() compute.Tensor { return b.Upload(host, a.dtype) })
-	// Only the first A group is resident. The remaining A group is a valid
-	// miss; the late B miss must fail before either is uploaded or multiplied.
 	q := m.kqw[layerName(0, "attn.wo_b.weight")]
 	binary.LittleEndian.PutUint16(q.raw[q.kind.blockBytes()-2:], 0x7c00)
 	borrower := v41DenseTestSession(t, m, b)
@@ -145,8 +141,6 @@ func TestV41GroupedOutputScalarCachedMissPrevalidation(t *testing.T) {
 	}
 }
 
-// Any backend method call panics through the nil embedded interface. Lookup
-// needs only exact pointer identity and must not query capabilities or stage.
 type immutableLookupBackend struct{ compute.Backend }
 
 // fak-test:runtime fast est=1s lane=default

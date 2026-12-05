@@ -25,8 +25,6 @@ func TestV41DecodeSharedResidentOwned(t *testing.T) {
 		return s, scratch, b
 	}
 	owned := func(s *Session, run func()) {
-		// The CPU recorder has no advertised device domain. Bind it to an
-		// explicitly held private scope, as backendExecutionScope permits.
 		scope := &backendExecutionScope{owner: &sync.Mutex{}, live: true}
 		scope.owner.Lock()
 		scope.bind(s)
@@ -110,8 +108,6 @@ func TestV41DecodeSharedResidentOwned(t *testing.T) {
 	})
 }
 
-// Both controls use the same F32 add. The recorder checks that neither operand
-// was freed and records operand order without counting inspection as readback.
 func (b *v41ColdSharedRecorder) AddInPlace(acc, shared compute.Tensor) {
 	if b.freed[acc.Buf()] != 0 || b.freed[shared.Buf()] != 0 {
 		panic("shared add consumed a released tensor")

@@ -16,10 +16,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/vdso"
 )
 
-// writeDenyAllMetrics renders the deny-all stop family: the cumulative count of turns the
-// floor refused entirely (forcing an unchosen end_turn) and the live consecutive-run gauge
-// the guard Stop-hook polls. Both are 0 on a healthy session, so the surface stays quiet
-// until the floor actually refuses a whole turn.
 func (m *gatewayMetrics) writeDenyAllMetrics(b *strings.Builder) {
 	stops, consec := m.denyAllSnapshot()
 	sameConsec := m.denyAllSameSnapshot()
@@ -50,27 +46,6 @@ func (m *gatewayMetrics) writeDenyAllMetrics(b *strings.Builder) {
 		int64(m.fakVerbCallsSnapshot()))
 }
 
-// writeSessionMetrics renders the fak_sessions{state} gauge (#1204): a read-time fold
-// of the live session registry (C1 — the same listSessions snapshot /v1/fak/sessions
-// and /debug/vars project) into a per-state count, so "how many sessions are running,
-// by state" is scrapeable, not narratable. The fold is read-time off the live snapshot
-// (never a per-turn increment), so a registry that GCs a session naturally decrements
-// its bucket at the next scrape — no leaked counts, no stale descriptor.
-//
-// A nil listSessions injection (the default serve path) suppresses the family entirely
-// — the same fail-closed posture as GET /v1/fak/sessions — rather than emitting a
-// phantom all-zero surface. Every state in the closed vocabulary is always emitted
-// (0 when absent) so a dashboard series does not flap as sessions transition; a session
-// whose Run token is empty or outside the closed set is bucketed as "unknown" and
-// emitted only when nonzero, so registry drift is legible without leaking a count past
-// the closed surface.
-//
-// fak_session_liveness_class (#1204 acceptance) is intentionally NOT emitted here. That
-// gauge is fed from #750's two-heartbeat witness, which ships in internal/taskmgr as a
-// per-TASK LivenessClass (live|idle|stalled) and is not yet wired onto the gateway's
-// per-SESSION plane (#750 P6.1 remains open). Projecting a session-level
-// alive/stalled/degraded breakdown ahead of that wiring would fabricate a number; it is
-// deferred until #750's witness reaches the session registry.
 func (s *Server) writeSessionMetrics(b *strings.Builder) {
 	if s.listSessions == nil {
 		return
@@ -106,12 +81,6 @@ func (s *Server) writeSessionMetrics(b *strings.Builder) {
 	}
 }
 
-// writeSpendGovernorMetrics renders the control-plane SPEND-CAP breach counter (#3273):
-// each time a scope (tenant/team/agent/session) crossed its versioned budget and the
-// kernel hard-paused/killed it, keyed by scope and action. A nil governor (the default
-// serve path) suppresses the family entirely; once attached it declares HELP/TYPE and
-// emits a row per (scope, action) that has fired, so the panel stays quiet until a real
-// breach and never fabricates a phantom zero.
 func (s *Server) writeSpendGovernorMetrics(b *strings.Builder) {
 	s.admissionMu.RLock()
 	g := s.spendGovernor
@@ -130,10 +99,6 @@ func (s *Server) writeSpendGovernorMetrics(b *strings.Builder) {
 }
 
 func writeInflightRequestMetrics(b *strings.Builder, m *gatewayMetrics) {
-	// Live-request visibility: derived from the in-flight registry at scrape time.
-	// max_age is the oldest currently-running request's age (0 when idle); it
-	// surfaces a slow or wedged request at the next scrape, where the completion-
-	// time histograms would show nothing until the request finally returned.
 	byRoute, maxAge := m.inflightSnapshot(time.Now())
 	writeHelpType(b, "fak_gateway_inflight_max_age_seconds", "Age of the oldest HTTP request currently in flight (0 when idle).", "gauge")
 	fmt.Fprintf(b, "fak_gateway_inflight_max_age_seconds %s\n", promFloat(maxAge))
@@ -181,10 +146,6 @@ func writeOperationMetrics(b *strings.Builder, opRows []operationMetricSnapshot)
 }
 
 func (s *Server) writeRungMetrics(b *strings.Builder) {
-	// Per-rung decision distribution (issue #693): which adjudication rung actually
-	// decided each call, bucketed by (rung, kind, reason). Passive — re-derived off the
-	// hot path; a vDSO-served call (no adjudication) lands in rung="vdso". Drill down on
-	// one call with `fak preflight --explain`. nil (older construction) suppresses it.
 	if s.rungObs == nil {
 		return
 	}
@@ -261,24 +222,14 @@ func (s *Server) renderMetrics() string {
 
 	writeScopeRefusalMetrics(&b, m)
 	writeToolCallParseMetrics(&b, m)
-	// dispatch_engine is the abi engine fak_syscall dispatches to — a CAPABILITY
-	// IDENTITY, NOT a serving mode. It is paired with planner, the /v1/* backend
-	// that actually answers chat, so a scrape can tell the two orthogonal axes
-	// apart. The label was named "engine" alone, which read as "this deployment
-	// serves mock text" on a live proxy serve; rename is deliberate (this metric
-	// is a static build label, not a per-turn counter series).
 	writeHelpType(&b, "fak_gateway_build_info", "Static fak gateway build and runtime labels: dispatch_engine = abi engine fak_syscall dispatches to (capability identity, not a serving mode); planner = /v1/chat/completions serving-mode backend.", "gauge")
 	fmt.Fprintf(&b, "fak_gateway_build_info{version=\"%s\",dispatch_engine=\"%s\",planner=\"%s\",model=\"%s\",vdso=\"%s\"} 1\n",
 		promQuote(s.version), promQuote(s.engineID), promQuote(plannerKind(s.planner)), promQuote(s.model), promQuote(strconv.FormatBool(s.k.VDSOEnabled())))
 
 	writeHttpRequestMetrics(&b, httpRows)
 
-	// Upstream-error visibility (the metric twin of the per-turn FAILED debug line): WHY turns
-	// failed this session, by coarse kind.
 	m.writeUpstreamErrorMetrics(&b)
 
-	// In-kernel background-loop runtime: per-loop tick/error/panic/restart counters,
-	// last-tick gauge, and liveness — the proof the kernel's loops keep progressing.
 	s.writeBgloopMetrics(&b)
 
 	writeOperationMetrics(&b, opRows)
@@ -301,11 +252,6 @@ func (s *Server) renderMetrics() string {
 	}
 	fmt.Fprintf(&b, "fak_gateway_vdso_hit_ratio %s\n", promFloat(ratio))
 	writeVDSOMetrics(&b)
-	// Unified cache-stream family (fak_cache_*): the per-(plane,tier,kind) fold over
-	// the cachemeta.Entry stream, fed live by the vDSO tier-2 cache-event sink wired
-	// in New. It sits beside the per-cache fak_vdso_* family above; the snapshot
-	// carries its own HELP/TYPE lines, so it concatenates cleanly. A Server without a
-	// stream (older construction paths) emits nothing rather than a phantom series.
 	if s.cacheStream != nil {
 		b.WriteString(s.cacheStream.Snapshot().Prometheus())
 	}
@@ -361,13 +307,6 @@ func (s *Server) renderMetrics() string {
 	s.writeTenantAdmissionMetrics(&b)    // #14453: per-tenant admission shed counters (fak_tenant_admission_shed_total), when a tenant gate is wired
 	s.writePreemptionMetrics(&b)         // #31: native KV preemption/swap/recompute family, when a preemptor is wired
 
-	// Fleet-value (hero-axis) KPIs, derived live from the kernel counters + the
-	// inference accumulators above. fak's product axis is agent-fleet serving
-	// efficiency (HERO-BENCHMARK), and these are the per-node ingredients of that
-	// headline: turns the kernel saved (engine round-trips + retry turns avoided),
-	// context-window pollutions it blocked, and the wall-clock agents were served.
-	// agentSeconds is the time spent generating completions plus adjudicating/
-	// dispatching kernel operations — the denominator for a live per-second view.
 	var opSecs float64
 	for _, row := range opRows {
 		opSecs += row.val.sum
@@ -511,10 +450,6 @@ func (m *gatewayMetrics) writeRequestMemoryAggregateMetrics(b *strings.Builder) 
 		fmt.Fprintf(b, "fak_gateway_in_kernel_request_memory_observations_total{backend=\"%s\"} %d\n",
 			promQuote(backend), snap.observed[backend])
 	}
-	// The plan / token / fit families each publish several metrics over the SAME rows,
-	// so each family renders its label set once here. Building the labels in one place
-	// is what keeps the members of a family label-identical — a Prometheus consumer that
-	// joins plan_bytes_total against plan_observations_total needs exactly that.
 	planLabels := func(row requestMemoryPlanSnapshot) string {
 		k := row.key
 		return fmt.Sprintf("backend=\"%s\",class=\"%s\",scope=\"%s\",dtype=\"%s\"",
@@ -543,9 +478,6 @@ func (m *gatewayMetrics) writeRequestMemoryAggregateMetrics(b *strings.Builder) 
 		snap.fits, fitLabels, func(r requestMemoryFitSnapshot) any { return r.observations })
 	writeKeyedFamily(b, "fak_gateway_in_kernel_request_memory_fit_want_high_water_bytes", "Largest observed planned in-kernel request memory bytes by backend and scope.", "gauge",
 		snap.fits, fitLabels, func(r requestMemoryFitSnapshot) any { return r.wantHighWater })
-	// The margin family is NOT a writeKeyedFamily call: a scope whose capacity is unknown
-	// has no margin at all, and publishing 0 for it would read as a measured zero headroom.
-	// Skipping the row is the distinction, so it keeps its own loop.
 	writeHelpType(b, "fak_gateway_in_kernel_request_memory_fit_margin_low_water_bytes", "Smallest observed headroom-adjusted fit margin for known-capacity in-kernel requests, by backend and scope. Omitted for scopes whose capacity was unknown.", "gauge")
 	for _, row := range snap.fits {
 		if !row.marginKnown {
@@ -585,12 +517,6 @@ func (s *Server) writeInKernelOOMRetryMetrics(b *strings.Builder) {
 	}
 }
 
-// writeDeviceWeightMemoryMetrics emits the device weight-memory family of a local backend that
-// reports it: the bump-only weight arena (whose reserved bytes return only when every arena buffer
-// dies, so a flat series across prompts is the healthy shape) and paged-weight page-ins split by
-// whether they reused an evicted device buffer or allocated fresh memory. A ring that churns inside
-// its budget settles on reuse; a fresh count that keeps climbing means pages are not coming back.
-// A backend without the counters emits nothing.
 func (s *Server) writeDeviceWeightMemoryMetrics(b *strings.Builder) {
 	if s == nil || s.planner == nil {
 		return
@@ -621,24 +547,6 @@ func (s *Server) writeDeviceWeightMemoryMetrics(b *strings.Builder) {
 	}
 }
 
-// writeMoEResidencyMetrics emits the activated-expert residency family (R6, #5617): what a serve
-// that declared an expert budget actually paid to keep the top-k experts resident.
-//
-// Two silences are deliberate. A proxy planner does not implement the reporter, and a local planner
-// whose operator declared no budget never builds a ring — both emit nothing at all, because a
-// scrape of `fak_gateway_moe_expert_staging_total 0` is indistinguishable from a ring that ran and
-// missed everything, and the whole point of this family is telling those apart.
-//
-// The series are the raw counters plus the gauges that are NOT recoverable from them. Hit rate,
-// refusal rate and bytes-per-token are deliberately absent: each is a ratio of two counters here,
-// so PromQL derives them at the resolution the operator asks for rather than at whatever window
-// this process happened to accumulate. Budget and peak cannot be derived, and the placement/shape
-// gauges describe the most recent request only — the same last-request framing the request-memory
-// plan above uses, because drift against a pin set does not sum across requests.
-// writeV41RoutedDispatchMetrics emits the V4.1 batched routed-layer dispatch
-// counters per forward phase (fak#13820). Divided by the phase token counter
-// this is the routed dispatches each token cost: 5 per layer on the id arm, 6
-// per pick on the per-pick arm. Model-lifetime counters, replaced per fold.
 func writeV41RoutedDispatchMetrics(b *strings.Builder, phases *agent.V41PhaseLifetimeSnapshot) {
 	if phases == nil || phases.Routed.Prefill.RoutedLayers+phases.Routed.Decode.RoutedLayers == 0 {
 		return
@@ -676,12 +584,6 @@ func writeV41RoutedDispatchMetrics(b *strings.Builder, phases *agent.V41PhaseLif
 	}
 }
 
-// writeV41CohortExpertUnionMetrics emits the V4.1 decode-cohort expert-union
-// outcomes (FAK_V41_COHORT_EXPERT_UNION) and the shared-rows histogram that
-// sizes the overlap gate. It stays silent until a cohort first builds a union,
-// so a scrape never reads "measured as zero" for a model that never batched.
-// declined_admission counts every routed-cohort lease decline (expert ring fit,
-// backend or weight capability, routing payload), not ring sizing alone.
 func writeV41CohortExpertUnionMetrics(b *strings.Builder, snap model.V41CohortExpertUnionCounters) {
 	var shared uint64
 	for _, n := range snap.SharedRows {
@@ -854,22 +756,6 @@ func sortedRequestMemoryCapacities(in []agent.RequestMemoryCapacity) []agent.Req
 	return out
 }
 
-// writeVDSOMetrics renders vDSO fast-path effectiveness from the live vdso.Default
-// stats API — the SAME process-global instance the kernel consults on the fast path
-// and the coherence feed subscribes to. The kernel's fak_kernel_vdso_hits_total above
-// counts submissions the fast path served; these gauges instead report the cache's OWN
-// view: how often a lookup hit, how many entries it has filled, and how often a write
-// stranded cached reads.
-//
-// Two of the issue's three asks are rendered from a direct accessor; two are rendered
-// from the nearest exported signal because the vDSO does not expose them:
-//   - hit rate    -> Stats() hitRate, a direct accessor.
-//   - entry count -> Stats() fills is the CUMULATIVE number of entries stored. The vDSO
-//     does not export the live cache occupancy (len of the tier-2 map), so this is the
-//     fills counter, not a current-size gauge.
-//   - eviction rate -> the vDSO does not export a per-entry LRU-eviction counter. The
-//     nearest exported invalidation signal is Mutations(): write-shaped completions
-//     that strand cached reads by bumping the world/scope epoch. Reported as such.
 func writeVDSOMetrics(b *strings.Builder) {
 	lookups, hits, fills, hitRate := vdso.Default.Stats()
 	writeHelpType(b, "fak_vdso_lookups_total", "vDSO fast-path lookups attempted (tier-1/2/3 consulted).", "counter")
@@ -883,10 +769,6 @@ func writeVDSOMetrics(b *strings.Builder) {
 	writeHelpType(b, "fak_vdso_invalidations_total", "Write-shaped completions that stranded cached reads (the vDSO exports no per-entry LRU-eviction counter; this is the nearest invalidation signal).", "counter")
 	fmt.Fprintf(b, "fak_vdso_invalidations_total %d\n", vdso.Default.Mutations())
 
-	// Miss attribution: every lookup that returned no local answer, by reason — so a
-	// low hit rate is explainable (write-shaped tools vs missing readOnly/idempotent
-	// hints vs genuine cache churn) instead of collapsing to a bare miss. This is the
-	// aggregate complement to the per-call decision trace (fak preflight --explain).
 	writeHelpType(b, "fak_vdso_misses_total", "vDSO fast-path lookups that returned no local answer, by reason (DESTRUCTIVE: write-shaped tool, never cacheable; MISSING_HINTS: no readOnly/idempotent hint; RESOURCE_MISNAMED: read cannot name its entity; WITNESS_REVOKED: entry's external witness was refuted; NOT_CACHED: cacheable but unfilled or epoch-stranded).", "counter")
 	misses := vdso.Default.MissReasons()
 	missReasons := make([]string, 0, len(misses))
@@ -898,20 +780,10 @@ func writeVDSOMetrics(b *strings.Builder) {
 		fmt.Fprintf(b, "fak_vdso_misses_total{reason=\"%s\"} %d\n", promQuote(r), misses[r])
 	}
 
-	// Emission drops: a tier-2 key that fails FromVDSOKey parsing silently shrinks
-	// the cache-event stream unless this is watched (#1939).
 	writeHelpType(b, "fak_vdso_cachemeta_emit_dropped_total", "cachemeta cache-event emissions dropped because the tier-2 key failed to parse (FromVDSOKey error), by reason.", "counter")
 	fmt.Fprintf(b, "fak_vdso_cachemeta_emit_dropped_total{reason=\"key_parse\"} %d\n", vdso.Default.EmitDropped())
 }
 
-// writeBlobMetrics renders the content-addressed blob store (internal/blob) — the ONE
-// CAS the vDSO tier-2 cache AND the context-MMU page-out share, so it is the
-// cross-cache footprint/dedup/eviction surface a level below the per-cache families
-// above. The store kept concurrency-safe KPI taps (Stats/Resident/MaxBytes) but
-// emitted no metrics; this lights them up so an operator can see resident footprint,
-// content-dedup effectiveness, and whether the byte bound is actually evicting — a
-// rising fak_blob_evicted_total while the resident gauges plateau is the
-// leak-absorbed-by-the-bound signal the store's own doc comment calls out.
 func writeBlobMetrics(b *strings.Builder) {
 	puts, dedupHits, resolves := blob.Default.Stats()
 	residentBlobs, residentBytes, evicted := blob.Default.Resident()
@@ -934,14 +806,6 @@ func writeBlobMetrics(b *strings.Builder) {
 	fmt.Fprintf(b, "fak_blob_dedup_ratio %s\n", promFloat(ratio))
 }
 
-// writeKVPrefixMetrics renders the in-kernel KV-prefix reuse family from the process-global
-// cacheobs.Default tap (fed by the planner on every served in-kernel turn). It is the LIVE
-// measurement of the frozen-trajectory cache cliff (docs/explainers/frozen-trajectory-cache-cliff.md):
-// the reuse ratio is the realized cache-hit, and the per-regime turn buckets show when turns
-// leave the frozen append-only regime. This is the LOCAL-KV analogue of the provider-side
-// fak_gateway_inference_cached_prompt_* family — distinct signal (the in-kernel RadixAttention
-// prefix match, not a remote provider's cache_read), so the two never double-count. On a pure
-// proxy workload (no in-kernel model) the tap is never fed and these series stay 0.
 func writeKVPrefixMetrics(b *strings.Builder) {
 	s := cacheobs.Default.Snapshot()
 	writeHelpType(b, "fak_gateway_kv_prefix_tier_accesses_rejected_total",
@@ -961,11 +825,6 @@ func writeKVPrefixMetrics(b *strings.Builder) {
 	writeHelpType(b, "fak_gateway_kv_prefix_reuse_ratio",
 		"Realized in-kernel KV-prefix cache-hit: reused / prompt tokens across served turns (0 until the first turn). A single append-only agent climbs toward ~1 (the frozen ceiling); flexibility, cold fan-out, or a divergent prefix drives it down — the frozen-trajectory cache cliff, measured live.", "gauge")
 	fmt.Fprintf(b, "fak_gateway_kv_prefix_reuse_ratio %s\n", promFloat(s.ReuseRatio))
-	// The provenance split (#3896, vLLM's by_source axis): the SAME prompt tokens decomposed by
-	// WHERE each was served from, orthogonal to the reuse-depth family above. The three buckets
-	// sum to the by-source prompt tokens (parts == total). external_kv_transfer stays 0 until a
-	// remote / disaggregated KV tier feeds the planner — the live witness that disaggregation is
-	// not yet wired, and the exact series that lights up the moment it is.
 	src := cacheobs.Default.SourceSnapshot()
 	writeHelpType(b, "fak_gateway_kv_prefix_prompt_tokens_by_source_total",
 		"In-kernel prompt tokens by PROVENANCE (#3896). source=\"local_compute\": recomputed here (a miss); source=\"local_cache_hit\": served from a locally-resident KV prefix (the RadixAttention match); source=\"external_kv_transfer\": pulled across the fabric from the external / disaggregated KV tier. Sums to the by-source prompt tokens; external_kv_transfer is 0 until a remote tier feeds the planner. Orthogonal to fak_gateway_kv_prefix_reused_tokens_total (which splits by depth, not source).", "counter")
@@ -974,10 +833,6 @@ func writeKVPrefixMetrics(b *strings.Builder) {
 	fmt.Fprintf(b, "fak_gateway_kv_prefix_prompt_tokens_by_source_total{source=\"external_kv_transfer\"} %d\n", src.ExternalTransferTokens)
 }
 
-// writeCacheAttributionMetrics renders the owner/mechanism split for cache-like value. The
-// token-equivalent series are gauges because the provider write-premium mechanism can be
-// negative until later reads repay it. VDSO is deliberately a separate avoided-call counter:
-// the current witness is a skipped engine round-trip, not a prompt-token amount.
 func writeCacheAttributionMetrics(b *strings.Builder, s MechanismSavings) {
 	writeHelpType(b, "fak_cache_saved_by_owner", "Cache-like token-equivalent saving by owner. owner=\"provider\" is OBSERVED provider prompt-cache net (read rebate minus write premium); owner=\"fak\" is WITNESSED fak-authored token savings (compaction shed + in-kernel KV-prefix reuse).", "gauge")
 	fmt.Fprintf(b, "fak_cache_saved_by_owner{owner=\"provider\"} %s\n", promFloat(s.ProviderTokenEquiv()))
@@ -1004,16 +859,3 @@ func writeCacheAttributionMetrics(b *strings.Builder, s MechanismSavings) {
 }
 
 const kvStatsCacheTTL = 2 * time.Second
-
-// kvMemoryStatsOnce returns the planner's KV memory snapshot, memoized for
-// kvStatsCacheTTL. ok=false when the planner does not implement KVMemoryReporter.
-// Called once per scrape and shared by writeKVMemoryMetricsWithStats and
-// writeServingMetricsWithStats so the expensive reporter runs at most once per
-// scrape and at most once per TTL. The reporter runs outside kvStatsMu: a
-// concurrent miss is not coalesced (each concurrent scrape probes once), but no
-// caller ever holds the lock across the probe.
-//
-// The TTL is stamped at probe COMPLETION, not start. The probe can itself take
-// longer than the TTL on a ROCm box (hipMemGetInfo under load); stamping the
-// start would make the entry already-expired when written and re-probe on every
-// scrape, defeating the cache exactly where it is needed.

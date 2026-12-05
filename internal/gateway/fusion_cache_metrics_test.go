@@ -15,10 +15,6 @@ func metricLines(text string) map[string]bool {
 	return lines
 }
 
-// TestFusionCacheAdvantageRatioAgainstBaselines pins the advantage arithmetic: saved and
-// ratio versus no reuse and versus a same-session-only cache, with an unreported turn
-// excluded from both sides rather than counted as a miss.
-//
 // fak-test:runtime fast est=50ms
 func TestFusionCacheAdvantageRatioAgainstBaselines(t *testing.T) {
 	var a prefixReuseAttribution
@@ -49,9 +45,6 @@ func TestFusionCacheAdvantageRatioAgainstBaselines(t *testing.T) {
 	}
 }
 
-// TestFusionCacheSeriesOnOperatorMetrics is the today-gap witness: /metrics carries the
-// fak_gateway_fusion_cache_* family by default.
-//
 // fak-test:runtime fast est=2s
 func TestFusionCacheSeriesOnOperatorMetrics(t *testing.T) {
 	ts := principalTestServer(t, &scopeCapturePlanner{usage: [][2]int{{100, 0}, {100, 60}}}, "tenant-a")

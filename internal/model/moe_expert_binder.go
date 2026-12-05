@@ -62,8 +62,6 @@ func DetectMoEFamily(cfg Config) MoEFamily {
 	}
 }
 
-// MoELayerIndices returns the ascending transformer layer indices that carry
-// routed MoE experts for cfg.
 func MoELayerIndices(cfg Config) []int {
 	if !cfg.IsMoE() || cfg.NumLayers <= 0 {
 		return nil
@@ -96,8 +94,6 @@ func MoELayerIndices(cfg Config) []int {
 	return out
 }
 
-// MoEExpertBinderConfig configures a model-agnostic MoEExpertBinder over a
-// compute.ExpertPtrHAL and dynamic VRAM/HostRAM sizing budget.
 type MoEExpertBinderConfig struct {
 	Model               Config
 	Family              MoEFamily
@@ -113,8 +109,6 @@ type MoEExpertBinderConfig struct {
 	Tier3RAMSlots       int
 }
 
-// MoEExpertBinderSizing reports the computed VRAM and mapped-host memory
-// breakdown for an MoEExpertBinder.
 type MoEExpertBinderSizing struct {
 	Family               MoEFamily
 	NumMoELayers         int
@@ -131,8 +125,6 @@ type MoEExpertBinderSizing struct {
 	AllResident          bool
 }
 
-// MoEExpertBinderStats holds cumulative hit, miss, refill, and blocked-eviction
-// counters for an MoEExpertBinder or a single layer.
 type MoEExpertBinderStats struct {
 	Hits            int64
 	Misses          int64
@@ -155,10 +147,6 @@ type moeLayerBinding struct {
 	bound       bool
 }
 
-// MoEExpertBinder wires model-level MoE topology (Qwen3-MoE, DeepSeek, GLM-MoE,
-// Mixtral) to compute.MultiLayerExpertSlotPool and compute.ExpertPtrHAL,
-// performing pre-GEMV LRU refills and indirect pointer-table patches before
-// expert MatVec dispatch.
 type MoEExpertBinder struct {
 	family      MoEFamily
 	cfg         Config
@@ -178,8 +166,6 @@ type MoEExpertBinder struct {
 	closed  bool
 }
 
-// NewMoEExpertBinder validates cfg, computes dynamic VRAM/HostRAM sizing, and
-// initializes per-layer LRU tracking over compute.MultiLayerExpertSlotPool.
 func NewMoEExpertBinder(cfg MoEExpertBinderConfig) (*MoEExpertBinder, error) {
 	if !cfg.Model.IsMoE() {
 		return nil, fmt.Errorf("moe_expert_binder: model is not MoE (NumExperts=%d)", cfg.Model.NumExperts)
@@ -270,17 +256,12 @@ func NewMoEExpertBinder(cfg MoEExpertBinderConfig) (*MoEExpertBinder, error) {
 	}, nil
 }
 
-// SetRefillSource configures an optional pluggable compute.ExpertRefillSource
-// (UVA/H2D, PCIe P2P, GPUDirect RDMA, or GPUDirect Storage cuFile). Passing nil
-// reverts refills to the default ExpertPtrHAL copy path.
 func (b *MoEExpertBinder) SetRefillSource(src compute.ExpertRefillSource) {
 	b.refillMu.Lock()
 	defer b.refillMu.Unlock()
 	b.refillSource = src
 }
 
-// RefillSource returns the currently configured ExpertRefillSource, or nil if
-// the default ExpertPtrHAL copy path is active.
 func (b *MoEExpertBinder) RefillSource() compute.ExpertRefillSource {
 	b.refillMu.RLock()
 	defer b.refillMu.RUnlock()
@@ -317,16 +298,12 @@ func (b *MoEExpertBinder) IsMoELayer(layer int) bool {
 	return ok
 }
 
-// MoELayers returns a copy of the ascending transformer layer indices managed
-// by this binder.
 func (b *MoEExpertBinder) MoELayers() []int {
 	out := make([]int, len(b.moeLayers))
 	copy(out, b.moeLayers)
 	return out
 }
 
-// LayerResidentCapacity returns the number of VRAM-resident expert slots
-// allocated for transformer layer, or 0 if layer is not an MoE layer.
 func (b *MoEExpertBinder) LayerResidentCapacity(layer int) int {
 	ord, ok := b.layerToMoE[layer]
 	if !ok {
@@ -335,9 +312,6 @@ func (b *MoEExpertBinder) LayerResidentCapacity(layer int) int {
 	return b.layerBinding[ord].pool.ExpertLimit()
 }
 
-// BindLayer registers the mapped-host fallback addresses (len == NumExperts)
-// and VRAM slot addresses (len >= LayerResidentCapacity(layer)) for layer,
-// warm-fills the initial resident experts, and writes the HAL pointer table.
 func (b *MoEExpertBinder) BindLayer(layer int, mappedAddrs, vramAddrs []compute.ExpertSlotAddr) error {
 	b.closeMu.RLock()
 	defer b.closeMu.RUnlock()
@@ -412,8 +386,6 @@ func (b *MoEExpertBinder) BindLayer(layer int, mappedAddrs, vramAddrs []compute.
 	return nil
 }
 
-// BindLayerTensors is a convenience wrapper around BindLayer that derives
-// strided ExpertSlotAddr views from contiguous mapped-host and VRAM tensors.
 func (b *MoEExpertBinder) BindLayerTensors(layer int, mappedBacking, vramBacking compute.Tensor) error {
 	lb, err := b.bindingFor(layer)
 	if err != nil {
@@ -444,10 +416,6 @@ func (b *MoEExpertBinder) BindLayerTensors(layer int, mappedBacking, vramBacking
 	return b.BindLayer(layer, mappedAddrs, vramAddrs)
 }
 
-// PrepareExpertPtrs records routed expert accesses for layer, copies any
-// admitted misses from mapped-host to their evicted VRAM slots, syncs the
-// expert stream, and patches the HAL pointer table. It returns the number of
-// refills applied.
 func (b *MoEExpertBinder) PrepareExpertPtrs(layer int, ids []int32) (int, error) {
 	b.closeMu.RLock()
 	defer b.closeMu.RUnlock()
@@ -465,9 +433,6 @@ func (b *MoEExpertBinder) PrepareExpertPtrs(layer int, ids []int32) (int, error)
 	return b.prepareLocked(lb, ids, compute.ExpertStreamCompute)
 }
 
-// PrefetchNextLayer schedules L+1 expert refills on compute.ExpertStreamPrefetch
-// while enforcing the 2-stream slot-pinning contract so in-flight pinned slots
-// cannot be evicted.
 func (b *MoEExpertBinder) PrefetchNextLayer(layer int, ids []int32) (int, error) {
 	b.closeMu.RLock()
 	defer b.closeMu.RUnlock()
@@ -485,8 +450,6 @@ func (b *MoEExpertBinder) PrefetchNextLayer(layer int, ids []int32) (int, error)
 	return b.prepareLocked(lb, ids, compute.ExpertStreamPrefetch)
 }
 
-// PinLayerExperts pins the currently resident VRAM slots for ids on
-// compute.ExpertStreamCompute and returns the deduplicated pinned slot indices.
 func (b *MoEExpertBinder) PinLayerExperts(layer int, ids []int32) ([]int, error) {
 	b.closeMu.RLock()
 	defer b.closeMu.RUnlock()
@@ -552,8 +515,6 @@ func (b *MoEExpertBinder) LayerSlotPinRefCount(layer, slot int) (int, error) {
 	return lb.pins.RefCount(slot), nil
 }
 
-// LayerTier3Coordinator returns the optional compute.ExpertTier3Coordinator
-// attached to transformer layer, or nil if Tier-3 overflow is disabled.
 func (b *MoEExpertBinder) LayerTier3Coordinator(layer int) (*compute.ExpertTier3Coordinator, error) {
 	lb, err := b.bindingFor(layer)
 	if err != nil {
@@ -819,8 +780,6 @@ func (b *MoEExpertBinder) prepareLocked(lb *moeLayerBinding, ids []int32, stream
 	return len(refills), nil
 }
 
-// ExpertMatVec runs pre-GEMV LRU refill and pointer-table patching for ids[:k]
-// and dispatches ExpertMatVecIndirect through the bound ExpertPtrHAL.
 func (b *MoEExpertBinder) ExpertMatVec(
 	layer int,
 	expertRows, inCols int,
@@ -878,8 +837,6 @@ func (b *MoEExpertBinder) LayerEntries(layer int) ([]compute.ExpertSlotAddr, err
 	return out, nil
 }
 
-// Stats returns cumulative hit, miss, refill, and blocked-eviction counters
-// across all MoE layers managed by this binder.
 func (b *MoEExpertBinder) Stats() MoEExpertBinderStats {
 	st := b.mp.TotalStats()
 	return MoEExpertBinderStats{
@@ -890,8 +847,6 @@ func (b *MoEExpertBinder) Stats() MoEExpertBinderStats {
 	}
 }
 
-// LayerStats returns the hit, miss, refill, and blocked-eviction counters for
-// transformer layer.
 func (b *MoEExpertBinder) LayerStats(layer int) (MoEExpertBinderStats, error) {
 	lb, err := b.bindingFor(layer)
 	if err != nil {
@@ -906,8 +861,6 @@ func (b *MoEExpertBinder) LayerStats(layer int) (MoEExpertBinderStats, error) {
 	}, nil
 }
 
-// ResetStats zeroes hit, miss, refill, and blocked-eviction counters across
-// all MoE layers without altering expert residency.
 func (b *MoEExpertBinder) ResetStats() {
 	for _, lb := range b.layerBinding {
 		lb.pool.ResetStats()

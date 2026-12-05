@@ -31,7 +31,6 @@ func (h *recordingControlIngress) ServeHTTP(w http.ResponseWriter, r *http.Reque
 
 func newControlIngressServer(t *testing.T, ingress ControlIngress, requireKey string, keyPrincipals map[string]string, allowLAN bool) *Server {
 	t.Helper()
-	// Sibling tests reset the ABI registry; declare this fixture's engine dependency.
 	abi.RegisterEngine("mock", engine.MockEngine)
 	srv, err := New(Config{
 		EngineID:       "mock",
@@ -117,9 +116,6 @@ func TestControlIngressCredentialDoorsRequireConfiguredIngress(t *testing.T) {
 		wantStatus    int
 	}{
 		{name: "require_key", requireKey: "operator-secret", validKey: "operator-secret", wantStatus: http.StatusServiceUnavailable},
-		// The scoped tenant key never reaches the host-wide operator plane
-		// (#14448): withAuth answers 403 scope_forbidden before the ingress
-		// door is ever consulted.
 		{name: "keyset", keyPrincipals: map[string]string{"tenant-secret": "tenant-a"}, validKey: "tenant-secret", wantStatus: http.StatusForbidden},
 	}
 	for _, door := range doors {
@@ -156,8 +152,6 @@ func TestControlIngressCredentialDoorsAuthenticateBeforeDispatch(t *testing.T) {
 		wantDispatch  int // ingress calls after the valid-credential request
 	}{
 		{name: "require_key", requireKey: "operator-secret", validKey: "operator-secret", wantValid: http.StatusNoContent, wantDispatch: 1},
-		// The operator-plane gate (#14448) refuses the scoped tenant key in
-		// withAuth, before the ingress door: 403 scope_forbidden, no dispatch.
 		{name: "keyset", keyPrincipals: map[string]string{"tenant-secret": "tenant-a"}, validKey: "tenant-secret", wantValid: http.StatusForbidden, wantDispatch: 0},
 	}
 	methods := []struct {

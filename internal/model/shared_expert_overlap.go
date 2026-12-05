@@ -17,8 +17,6 @@ type SharedExpertOverlapReceipt struct {
 	IdenticalOutput bool   `json:"identical_output"`
 }
 
-// OverlappedMoeExecution executes the data-independent shared expert concurrently on a side stream
-// with asynchronous routed expert dispatch/combine, hiding communication latency behind shared compute.
 func OverlappedMoeExecution(
 	routedFn func() ([]float32, error),
 	sharedFn func() ([]float32, error),

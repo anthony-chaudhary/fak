@@ -101,8 +101,6 @@ func TestRectPrefillBuiltinKVReuse(t *testing.T) {
 		}
 	}
 
-	// A single worker should decode each cache once, not P*nKV times. Both
-	// score scratch owners are warmed before counting; no timing assertion.
 	if err := SetWorkers(1); err != nil {
 		t.Fatal(err)
 	}
@@ -122,8 +120,6 @@ func TestRectPrefillBuiltinKVReuse(t *testing.T) {
 	newRun()
 	beforeAllocs := testing.AllocsPerRun(1, oldRun)
 	afterAllocs := testing.AllocsPerRun(1, newRun)
-	// Every removed decode allocated at least K and V; the row temporary is
-	// deliberately not counted in this lower bound.
 	if beforeAllocs-afterAllocs < float64(2*len(caches)*(P*cfg.NumKVHeads-1)) {
 		t.Fatalf("whole-layer decode allocations not removed: old=%g new=%g", beforeAllocs, afterAllocs)
 	}
@@ -171,7 +167,6 @@ func TestRectPrefillGenericCallbackKeepsFreshKVReads(t *testing.T) {
 	calls := 0
 	score := func(q, key []float32) float32 {
 		if calls == 0 {
-			// Only the generic callback path permits this inter-unit mutation.
 			c.vQ8[0] = replacement.vQ8[0]
 		}
 		calls++

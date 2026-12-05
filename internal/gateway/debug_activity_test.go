@@ -8,15 +8,8 @@ import (
 	"time"
 )
 
-// activityWireKeys are the four /debug/vars session-row fields the activity cell adds
-// (#2627). A pre-activity row must carry none of them so the wire shape is byte-identical
-// to before the change.
 var activityWireKeys = []string{"last_tool", "spawn_count", "inflight_seconds", "idle_seconds"}
 
-// TestDebugSessionsZeroActivityWireUnchanged is the golden witness: a live session with no
-// recorded activity projects a row that omits every new field, so the /debug/vars wire
-// shape for a pre-activity session is unchanged. Proven for both a wired-but-empty
-// registry and a nil one (a bare Server), since both must fail safe to "omit".
 func TestDebugSessionsZeroActivityWireUnchanged(t *testing.T) {
 	srv := newTestServer(t)
 	srv.listSessions = func(context.Context) []SessionState {
@@ -46,10 +39,6 @@ func TestDebugSessionsZeroActivityWireUnchanged(t *testing.T) {
 	assertNoActivityKeys(t, "nil registry")
 }
 
-// TestDebugSessionsProjectsActivity proves the projection joins the per-trace record onto
-// the matching session row: last_tool and idle age appear once a call is admitted, the
-// stopped session is dropped, and its record is folded from the registry (bounded lifecycle
-// on the read path).
 func TestDebugSessionsProjectsActivity(t *testing.T) {
 	srv := newTestServer(t)
 	srv.listSessions = func(context.Context) []SessionState {
@@ -61,11 +50,9 @@ func TestDebugSessionsProjectsActivity(t *testing.T) {
 	}
 	now := time.Unix(3_000_000, 0)
 
-	// main admitted an Edit 20s ago; child holds an open turn and has spawned once.
 	srv.activity.stampProposed("main", "Edit", now.Add(-20*time.Second))
 	srv.activity.stampProposed("child", "Task", now.Add(-40*time.Second))
 	srv.activity.beginTurn("child", now.Add(-6*time.Second))
-	// A record for the stopped session must be folded by retain on the read below.
 	srv.activity.stampProposed("done", "Read", now.Add(-1*time.Second))
 
 	rows := srv.debugSessions(context.Background(), now)
@@ -93,7 +80,6 @@ func TestDebugSessionsProjectsActivity(t *testing.T) {
 		t.Errorf("child holds an open turn: want inflight=6 idle=0, got inflight=%d idle=%d", child.InflightSeconds, child.IdleSeconds)
 	}
 
-	// The stopped session's record was folded — a later stamp+read must not resurrect it.
 	if _, ok := srv.activity.snapshot("done", now); ok {
 		t.Error("stopped session's activity record must be folded by retain")
 	}

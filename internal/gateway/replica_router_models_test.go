@@ -6,22 +6,12 @@ import (
 	"testing"
 )
 
-// Issue #5635, router half. newProxyPlanner hands the SAME model string to every
-// configured base URL, so the router's placement path had no way to keep a request
-// off a replica serving something else. With membership carrying per-worker Models
-// the router's candidate set is filtered by model BEFORE health, and the two empty
-// outcomes stay typed apart.
-
-// modelFleet builds a membership whose worker ids match replica names, each labeled
-// with the model it holds, all probed healthy.
 func modelFleet(t *testing.T, holdings map[string][]string) *FleetMembership {
 	t.Helper()
 	m := NewFleetMembership(MembershipConfig{
 		HealthyAfter: 1, UnhealthyAfter: 2,
 		Probe: func(context.Context, WorkerSpec) bool { return true },
 	})
-	// Deterministic registration order: glm-w before qwen-w, matching the replica
-	// order the tests declare.
 	for _, id := range []string{"glm-w", "qwen-w"} {
 		if models, ok := holdings[id]; ok {
 			mustAdd(t, m, WorkerSpec{ID: id, Endpoint: id, Models: models})
@@ -45,9 +35,6 @@ func glmQwenRouter(t *testing.T, model string) (*ReplicaDispatch, *replicaDispat
 	return router, glm, qwen
 }
 
-// TestReplicaDispatchRoutesOnlyToWorkersHoldingItsModel is the router-level form of the
-// bug: a heterogeneous fleet must never serve this router's model from the worker
-// holding the other one.
 func TestReplicaDispatchRoutesOnlyToWorkersHoldingItsModel(t *testing.T) {
 	router, glm, qwen := glmQwenRouter(t, "glm-4.6")
 	router.WithMembership(modelFleet(t, map[string][]string{
@@ -70,9 +57,6 @@ func TestReplicaDispatchRoutesOnlyToWorkersHoldingItsModel(t *testing.T) {
 	}
 }
 
-// TestReplicaDispatchModelVerdictIsDistinctFromOutage pins that the router propagates
-// membership's two verdicts unmerged — the single most expensive confusion in this
-// area is a configuration mistake that reads as a fleet outage.
 func TestReplicaDispatchModelVerdictIsDistinctFromOutage(t *testing.T) {
 	ctx := context.Background()
 
@@ -89,7 +73,6 @@ func TestReplicaDispatchModelVerdictIsDistinctFromOutage(t *testing.T) {
 		if errors.Is(err, ErrNoHealthyWorker) {
 			t.Fatalf("router merged the configuration verdict into the outage verdict: %v", err)
 		}
-		// Nothing was dialed on the way to that verdict.
 		if c, _ := glm.counts(); c != 0 {
 			t.Fatalf("glm planner dialed %d time(s) for an unheld model", c)
 		}
@@ -144,16 +127,12 @@ func TestReplicaDispatchModelVerdictIsDistinctFromOutage(t *testing.T) {
 		if errors.Is(err, ErrNoWorkerForModel) {
 			t.Fatalf("an outage was typed as a configuration fault: %v", err)
 		}
-		// And it did NOT quietly fall through to the healthy wrong-model upstream.
 		if c, _ := qwen.counts(); c != 0 {
 			t.Fatalf("router fell through to the qwen upstream %d time(s)", c)
 		}
 	})
 }
 
-// TestReplicaDispatchUnlabeledMembershipIsUnchanged is the compatibility arm at the
-// router seam: membership registered the pre-labeling way (no Models) keeps the exact
-// health-gated round-robin the router has always had.
 func TestReplicaDispatchUnlabeledMembershipIsUnchanged(t *testing.T) {
 	router, _, _ := glmQwenRouter(t, "fleet")
 	router.WithMembership(modelFleet(t, map[string][]string{
@@ -166,9 +145,6 @@ func TestReplicaDispatchUnlabeledMembershipIsUnchanged(t *testing.T) {
 	}
 }
 
-// pickFirstPolicy is a minimal PickPolicy that always takes the first candidate the
-// router offers it — enough to prove the model filter narrows the CANDIDATE SET the
-// policy sees, not just the round-robin fallback.
 type pickFirstPolicy struct{ saw [][]string }
 
 func (p *pickFirstPolicy) Pick(candidates []PlannerReplica, _ []string, _ func(string) int) (PlannerReplica, bool) {
@@ -183,9 +159,6 @@ func (p *pickFirstPolicy) Pick(candidates []PlannerReplica, _ []string, _ func(s
 	return candidates[0], true
 }
 
-// TestReplicaDispatchPolicyPathIsModelFiltered covers the second placement path: a
-// cache-aware policy must be offered only candidates that hold the router's model,
-// and must never be consulted at all when nothing holds it.
 func TestReplicaDispatchPolicyPathIsModelFiltered(t *testing.T) {
 	ctx := context.Background()
 	holdings := map[string][]string{"glm-w": {"glm-4.6"}, "qwen-w": {"qwen3-32b"}}
@@ -203,7 +176,6 @@ func TestReplicaDispatchPolicyPathIsModelFiltered(t *testing.T) {
 		t.Fatalf("policy path dialed the qwen upstream %d time(s)", c)
 	}
 
-	// An unheld model short-circuits to the typed verdict before the policy runs.
 	unheld, _, _ := glmQwenRouter(t, "llama-3.1-70b")
 	pol2 := &pickFirstPolicy{}
 	unheld.WithMembership(modelFleet(t, holdings)).WithPickPolicy(pol2)

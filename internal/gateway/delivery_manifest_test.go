@@ -10,16 +10,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/egressfloor"
 )
 
-// TestManifestDeliverySenderEndToEnd is #4392's live-path witness: it drives one outbound
-// platform message end-to-end through a sender BUILT FROM A POLICY MANIFEST and a file-backed
-// witness ledger — the two pieces #2850 deferred. It proves the promotion residual is closed:
-// the allowlist is operator-configured (loaded from egress.delivery_allow, not code-baked),
-// every decision persists a witness line to disk BEFORE send, a deny resolves to DELIVERY_BLOCK
-// through the abi vocabulary, and only the redacted body of an ALLOWED message reaches the wire.
 func TestManifestDeliverySenderEndToEnd(t *testing.T) {
-	// Re-register the delivery reason vocabulary (a sibling test may have called
-	// abi.ResetForTest, which wipes dynamically registered reasons). This is the same
-	// contract gateway's init() wires in production.
 	for _, pr := range egressfloor.DeliveryReasonPairs {
 		abi.RegisterReason(pr.Code, pr.Name)
 	}
@@ -52,8 +43,6 @@ func TestManifestDeliverySenderEndToEnd(t *testing.T) {
 		t.Fatalf("manifest sender construction failed: %v", err)
 	}
 
-	// 1) Allowed destination (loaded from the manifest) carrying a secret: it must reach the
-	// transport exactly once, in redacted form.
 	recOK, err := sender.Send(egressfloor.Delivery{
 		Platform:    egressfloor.PlatformSlack,
 		Destination: "C0OPS",
@@ -75,7 +64,6 @@ func TestManifestDeliverySenderEndToEnd(t *testing.T) {
 		t.Fatalf("transport must receive the redacted body, got %q", sends[0].body)
 	}
 
-	// 2) Off-allowlist destination: denied, DELIVERY_BLOCK, never transported.
 	recDeny, err := sender.Send(egressfloor.Delivery{
 		Platform:    egressfloor.PlatformDiscord, // absent from the manifest
 		Destination: "haxor",
@@ -94,7 +82,6 @@ func TestManifestDeliverySenderEndToEnd(t *testing.T) {
 		t.Fatalf("deny must resolve to %s in audit output, got %q", egressfloor.ReasonDeliveryBlockName, got)
 	}
 
-	// 3) The ledger persisted BOTH decisions, before send, with no raw secret.
 	if err := ledger.Err(); err != nil {
 		t.Fatalf("ledger persistence error: %v", err)
 	}
@@ -117,9 +104,6 @@ func TestManifestDeliverySenderEndToEnd(t *testing.T) {
 	}
 }
 
-// TestDeliveryPolicyFromManifest covers the manifest loader's edges: the deny-by-default
-// posture for an absent/empty allowlist, a hard error on malformed JSON (an operator typo must
-// surface, not silently deny everything), and a faithful platform->destination parse.
 func TestDeliveryPolicyFromManifest(t *testing.T) {
 	t.Run("absent or empty key is deny-by-default (permits nothing)", func(t *testing.T) {
 		for _, raw := range []string{"", "{}", `{"egress":{}}`, `{"egress":{"delivery_allow":{}}}`} {

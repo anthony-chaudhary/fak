@@ -2,11 +2,6 @@ package model
 
 import "fmt"
 
-// PruneAndCompactTreeKV keeps one accepted path from a tree verification panel.
-// acceptedPath contains strictly increasing, panel-relative row indices. Tree
-// verification must have written each selected row with the logical position it
-// will occupy on the accepted linear path; this operation deliberately does not
-// apply RoPE again.
 func PruneAndCompactTreeKV(cache *KVCache, prefixLen int, acceptedPath []int, treeSize int) error {
 	if cache == nil {
 		return fmt.Errorf("model: cannot compact a nil KV cache")
@@ -81,9 +76,6 @@ func PruneAndCompactTreeKV(cache *KVCache, prefixLen int, acceptedPath []int, tr
 	return nil
 }
 
-// PruneAndCompactPagedTreeKV is the paged-layout companion. It preserves COW
-// forks, copying a physical page only when an accepted row overwrites a shared
-// destination page, then releases every now-unused trailing page.
 func PruneAndCompactPagedTreeKV(cache *PagedKV, prefixLen int, acceptedPath []int, treeSize int) error {
 	if cache == nil || cache.pool == nil {
 		return fmt.Errorf("model: cannot compact a nil paged KV cache")
@@ -147,8 +139,6 @@ func PruneAndCompactPagedTreeKV(cache *PagedKV, prefixLen int, acceptedPath []in
 		return fmt.Errorf("model: paged tree KV compaction cannot reserve %d COW blocks", sharedDestinations)
 	}
 
-	// Claim every shared destination page before the first row write. Pages whose
-	// rows stay in place need no write and remain shared.
 	for j, node := range acceptedPath {
 		dst, src := prefixLen+j, prefixLen+node
 		if dst == src {

@@ -122,9 +122,6 @@ func (b *indexSelectCompletionBackend) Free(x compute.Tensor) {
 	}
 }
 
-// Exercise actual score computation and the selected index consumer. A lost
-// read panic becomes its width refusal, while a lost cleanup panic can leave a
-// valid row. Neither observation is a successful full-forward claim.
 // fak-test:runtime fast est=50ms lane=default
 func TestV41IndexSelectCompletion(t *testing.T) {
 	v41SelectedRetirementCPU(t)

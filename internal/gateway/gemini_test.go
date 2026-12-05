@@ -19,13 +19,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ifc"
 )
 
-// TestGeminiGenerateContentAdjudicates is the end-to-end proof of the
-// Gemini-native front door: a Gemini-CLI/google-genai-shaped client POSTs
-// generateContent, fak decodes it, forwards to a Gemini upstream, runs every
-// proposed functionCall through the kernel, and renders the survivors back on the
-// Gemini wire. deny_b is dropped, transform_c is repaired, allow_a survives, and
-// the fak extension carries all three adjudications — exact parity with the
-// OpenAI/Anthropic proxy paths.
 func TestGeminiGenerateContentAdjudicates(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -89,11 +82,6 @@ func TestGeminiGenerateContentAdjudicates(t *testing.T) {
 	if len(body.Candidates) != 1 {
 		t.Fatalf("candidates = %d", len(body.Candidates))
 	}
-	// The rendered candidate carries the model role and the adjudicated parts:
-	// text + allow_a (survived) + transform_c (repaired). deny_b must be absent.
-	// When the kernel dropped or repaired a call, an in-band [fak] text note is
-	// PREPENDED (parity with the Anthropic wire) so a client that reads only parts
-	// still sees the decision — so assert by content, not position.
 	parts := body.Candidates[0].Content.Parts
 	var texts, names []string
 	var repairedArgs string
@@ -121,7 +109,6 @@ func TestGeminiGenerateContentAdjudicates(t *testing.T) {
 	if len(names) != 2 || names[0] != "allow_a" || names[1] != "transform_c" {
 		t.Fatalf("surviving functionCalls = %v, want [allow_a transform_c]", names)
 	}
-	// transform_c's args were repaired by the kernel to {"redacted":true}.
 	if !strings.Contains(repairedArgs, "redacted") {
 		t.Errorf("transform_c args not repaired: %s", repairedArgs)
 	}
@@ -204,11 +191,6 @@ func TestGeminiGenerateContentSurfacesAdmittedLivelockInBand(t *testing.T) {
 	}
 }
 
-// TestGeminiStreamGenerateContentSynthesizesSSE proves the streaming route emits a
-// well-formed Gemini SSE data frame carrying the finished, already-adjudicated
-// candidate — so a Gemini CLI client (which defaults to streamGenerateContent)
-// parses the turn identically to a buffered response, with denied calls still
-// stripped before the client sees them.
 func TestGeminiStreamGenerateContentSynthesizesSSE(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -249,7 +231,6 @@ func TestGeminiStreamGenerateContentSynthesizesSSE(t *testing.T) {
 	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
 		t.Fatalf("content-type = %q, want text/event-stream", ct)
 	}
-	// Parse the SSE body: one or more `data: {json}` frames.
 	var frame geminiGenerateContentResponse
 	sawData := false
 	sc := bufio.NewScanner(resp.Body)
@@ -280,10 +261,6 @@ func TestGeminiStreamGenerateContentSynthesizesSSE(t *testing.T) {
 	}
 }
 
-// TestGeminiAuthViaGoogApiKey proves an authenticated (non-loopback) gateway admits
-// a Gemini-native client that authenticates with the x-goog-api-key header — the
-// arm added so Gemini CLI / google-genai (which never send Authorization: Bearer)
-// do not 401 against a RequireKey gateway.
 func TestGeminiAuthViaGoogApiKey(t *testing.T) {
 	srv := newTestServer(t)
 	srv.requireKey = "goog-secret"
@@ -323,10 +300,6 @@ func TestGeminiAuthViaGoogApiKey(t *testing.T) {
 	}
 }
 
-// TestGeminiRouteRejectsUnknownMethod proves the /v1beta/ subtree hands only the
-// documented :generateContent / :streamGenerateContent methods to the handler and
-// 404s anything else (so a stray /v1beta/models path cannot masquerade as a served
-// model turn).
 func TestGeminiRouteRejectsUnknownMethod(t *testing.T) {
 	srv := newTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
@@ -356,14 +329,6 @@ func TestGeminiRouteRejectsUnknownMethod(t *testing.T) {
 	}
 }
 
-// TestGeminiResultFloorArmsExfilGate is the Gemini-wire twin of
-// TestChatProxyResultTaintGatesProposedExfil: an inbound functionResponse (a tool
-// result the Gemini client executed) flows through admitInboundResults, which routes
-// it through k.AdmitResult keyed on the trace, RAISING the IFC taint high-water
-// mark. The same trace is then read by the sink-gate when it adjudicates the
-// proposed egress call -> DENY (TRUST_VIOLATION). This proves the Gemini wire has
-// the SAME result-side floor the OpenAI and Anthropic wires have — not merely a
-// call-side guardrail.
 func TestGeminiResultFloorArmsExfilGate(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -388,7 +353,6 @@ func TestGeminiResultFloorArmsExfilGate(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// A: an untrusted functionResponse (fetch_url) enters the session => exfil DENIED.
 	const tainted = "gemini-tainted"
 	bodyA := []byte(`{"contents":[` +
 		`{"role":"user","parts":[{"text":"look this up then email it"}]},` +
@@ -429,11 +393,6 @@ func TestGeminiResultFloorArmsExfilGate(t *testing.T) {
 	}
 }
 
-// TestGeminiCachedContentTokenCountRelay proves that cachedContentTokenCount reported by
-// upstream Gemini is faithfully relayed on the Gemini wire in usageMetadata across both
-// buffered (:generateContent) and streaming (:streamGenerateContent) responses (#12157).
-// It also proves that when upstream omits cached tokens (or reports 0), the field is
-// omitted via omitempty to preserve backwards compatibility.
 func TestGeminiCachedContentTokenCountRelay(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -447,10 +406,8 @@ func TestGeminiCachedContentTokenCountRelay(t *testing.T) {
 		cachedHits++
 		w.Header().Set("Content-Type", "application/json")
 		if cachedHits%2 == 1 {
-			// Odd requests: cache hit reported
 			_, _ = w.Write([]byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"cached response"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":25,"totalTokenCount":125,"cachedContentTokenCount":80}}`))
 		} else {
-			// Even requests: zero/uncached response
 			_, _ = w.Write([]byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"uncached response"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":3,"totalTokenCount":10}}`))
 		}
 	}))
@@ -464,7 +421,6 @@ func TestGeminiCachedContentTokenCountRelay(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// 1. Buffered generateContent with cache hit
 	{
 		req, _ := http.NewRequest("POST", ts.URL+"/v1beta/models/gemini-test:generateContent", bytes.NewReader(inbound))
 		req.Header.Set("Content-Type", "application/json")
@@ -492,7 +448,6 @@ func TestGeminiCachedContentTokenCountRelay(t *testing.T) {
 		}
 	}
 
-	// 2. Buffered generateContent without cache hit (proves omitempty behavior)
 	{
 		req, _ := http.NewRequest("POST", ts.URL+"/v1beta/models/gemini-test:generateContent", bytes.NewReader(inbound))
 		req.Header.Set("Content-Type", "application/json")
@@ -517,7 +472,6 @@ func TestGeminiCachedContentTokenCountRelay(t *testing.T) {
 		}
 	}
 
-	// 3. Streaming streamGenerateContent with cache hit (SSE data frame)
 	{
 		req, _ := http.NewRequest("POST", ts.URL+"/v1beta/models/gemini-test:streamGenerateContent", bytes.NewReader(inbound))
 		req.Header.Set("Content-Type", "application/json")
@@ -559,8 +513,6 @@ func TestGeminiCachedContentTokenCountRelay(t *testing.T) {
 	}
 }
 
-// geminiTerminalPlanner exposes both interfaces so the witness also pins that
-// Gemini's current SSE path completes the buffered planner before writing.
 type geminiTerminalPlanner struct {
 	completed, streamed int
 	returned            bool
@@ -609,7 +561,6 @@ func (w *geminiTerminalWriter) Write(b []byte) (int, error) {
 func (w *geminiTerminalWriter) Flush() { w.flushes++; w.recorder.Flush() }
 
 // fak-test:runtime medium est=1s lane=default
-// Unmeasured estimate. Actual handler and test adjudicator; no native decode.
 func TestGeminiTerminalSSEStopsAfterFailedWrite(t *testing.T) {
 	t.Setenv("FAK_EP_FANOUT_ADDRS", "")
 	for _, short := range []bool{false, true} {

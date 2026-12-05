@@ -49,7 +49,6 @@ func TestQwen38MTP_KillSwitch_LiveRollbackDrill(t *testing.T) {
 func TestQwen38MTP_KillSwitch_StateTransitionsAndReenablePolicy(t *testing.T) {
 	ks := NewQwen38MTPKillSwitch()
 
-	// Initial status
 	if ks.IsEngaged() {
 		t.Fatal("kill switch should initialize disengaged")
 	}
@@ -58,7 +57,6 @@ func TestQwen38MTP_KillSwitch_StateTransitionsAndReenablePolicy(t *testing.T) {
 		t.Fatalf("CheckEligible expected true, got %v, %v", eligible, reason)
 	}
 
-	// Engage
 	if err := ks.Engage("test operator intervention"); err != nil {
 		t.Fatalf("Engage failed: %v", err)
 	}
@@ -71,14 +69,12 @@ func TestQwen38MTP_KillSwitch_StateTransitionsAndReenablePolicy(t *testing.T) {
 		t.Fatalf("CheckEligible while engaged expected false and disabled_by_policy, got %v, %v", eligible, reason)
 	}
 
-	// Admit check
 	in := &Qwen38MTPEligibilityInput{OperatorEnabled: true}
 	admitted, admReason := ks.Admit(in)
 	if admitted || admReason != Qwen38MTPDisabledByPolicy || in.OperatorEnabled {
 		t.Fatalf("Admit failed to enforce kill switch: admitted=%v, reason=%v, in.OperatorEnabled=%v", admitted, admReason, in.OperatorEnabled)
 	}
 
-	// Re-enabling without policy permission fails closed
 	if err := ks.Disengage(false); err == nil {
 		t.Fatal("expected Disengage(false) to fail closed")
 	}
@@ -86,7 +82,6 @@ func TestQwen38MTP_KillSwitch_StateTransitionsAndReenablePolicy(t *testing.T) {
 		t.Fatal("kill switch should remain engaged after failed disengage attempt")
 	}
 
-	// Re-enabling with policy permission succeeds
 	if err := ks.Disengage(true); err != nil {
 		t.Fatalf("Disengage(true) failed: %v", err)
 	}
@@ -114,7 +109,6 @@ func TestQwen38MTP_KillSwitch_InFlightRegistrationRollback(t *testing.T) {
 	_, unreg := ks.RegisterTransaction(tx)
 	defer unreg()
 
-	// Begin speculative round and mutate state
 	_, err := tx.BeginRound()
 	if err != nil {
 		t.Fatalf("BeginRound failed: %v", err)
@@ -126,7 +120,6 @@ func TestQwen38MTP_KillSwitch_InFlightRegistrationRollback(t *testing.T) {
 		t.Fatalf("AppendStep failed: %v", err)
 	}
 
-	// Engage kill switch: should trigger immediate rollback and downgrade
 	if err := ks.Engage("operator cutoff"); err != nil {
 		t.Fatalf("Engage failed: %v", err)
 	}
@@ -146,7 +139,6 @@ func TestQwen38MTP_KillSwitch_InFlightRegistrationRollback(t *testing.T) {
 		t.Fatal("rolledBackState is not bit-exact equal to baseline state")
 	}
 
-	// Registering a new transaction while kill switch is engaged immediately aborts it
 	tx2 := NewMTPTransactionWithState(baselineState, txCfg)
 	_, unreg2 := ks.RegisterTransaction(tx2)
 	defer unreg2()

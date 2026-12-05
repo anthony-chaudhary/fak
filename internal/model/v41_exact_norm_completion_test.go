@@ -172,9 +172,6 @@ func (b *exactNormCompletionBackend) Free(x compute.Tensor) {
 	}
 }
 
-// The actual ratio-two pool must fail closed when its selected exact operation
-// or transient retirement unwinds. The separately reviewed compressor outer
-// completion repair is an explicit prerequisite for preserving unknown nil.
 // fak-test:runtime fast est=500ms lane=default
 func TestV41ExactNormCompletion(t *testing.T) {
 	v41SelectedRetirementCPU(t)
@@ -209,7 +206,6 @@ func TestV41ExactNormCompletion(t *testing.T) {
 						}
 						b.armed = false
 						s.Close()
-						// A cleanup Goexit may interrupt the historical reverse loop.
 						for _, x := range []compute.Tensor{b.output, b.activation} {
 							if x.Buf() != nil && b.frees[x.Buf()] == 0 {
 								b.Free(x)

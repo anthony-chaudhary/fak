@@ -6,10 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ctxmmu"
 )
 
-// TestEphemeralFactRefusedForDurableMemory is the done-condition witness for #1592:
-// a timestamp observation, a current-step observation, and a mood observation are each
-// refused by default (no explicit reclassification) — the write-time gate must not let
-// any of them cross into durable memory.
 func TestEphemeralFactRefusedForDurableMemory(t *testing.T) {
 	cases := []struct {
 		name string
@@ -37,10 +33,6 @@ func TestEphemeralFactRefusedForDurableMemory(t *testing.T) {
 	}
 }
 
-// TestEphemeralFactAllowedWithExplicitReclassification proves the gate's default is
-// overridable "unless explicitly reclassified" (#1592's done condition): the SAME three
-// fixtures that were refused above are allowed once a caller supplies an explicit
-// Reclassification (explicit consent, user confirmation, or an established pattern).
 func TestEphemeralFactAllowedWithExplicitReclassification(t *testing.T) {
 	fixtures := []string{"it's 3pm", "I'm on step 4", "I am tired today"}
 	overrides := []ctxmmu.Reclassification{
@@ -62,10 +54,6 @@ func TestEphemeralFactAllowedWithExplicitReclassification(t *testing.T) {
 	}
 }
 
-// TestEphemeralGateAllowsGenuineDurableFacts proves the gate does not over-refuse: an
-// observation that already classifies durable on its own tense (a stated preference,
-// an identity fact) is allowed with NO reclassification needed at all — the gate only
-// bites situational facts, never ordinary durable writes.
 func TestEphemeralGateAllowsGenuineDurableFacts(t *testing.T) {
 	cases := []string{
 		"I prefer concise answers",
@@ -83,9 +71,6 @@ func TestEphemeralGateAllowsGenuineDurableFacts(t *testing.T) {
 	}
 }
 
-// TestClassifySituationalNamesTheRightShape pins ClassifySituational's own verdict
-// (independent of the gate) for the issue's three named fixture categories plus the
-// catch-all "other" bucket and the "not situational at all" bucket.
 func TestClassifySituationalNamesTheRightShape(t *testing.T) {
 	cases := []struct {
 		text string
@@ -107,9 +92,6 @@ func TestClassifySituationalNamesTheRightShape(t *testing.T) {
 	}
 }
 
-// TestReclassificationStringNeverEmpty guards the audit-render contract: every
-// Reclassification value (including an out-of-range one) renders a non-empty string,
-// so a log line can never carry a blank override field.
 func TestReclassificationStringNeverEmpty(t *testing.T) {
 	vals := []ctxmmu.Reclassification{
 		ctxmmu.ReclassifyNone,

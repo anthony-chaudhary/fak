@@ -31,9 +31,6 @@ type exactQwen38Fixture struct {
 	closed       bool
 }
 
-// TestExactQwen38HybridQ4KStepBatchActiveMatchesSerial is the bounded, development-only
-// exact-topology witness for #10137. It uses the production batch runner and genuine native
-// quant/state owners, but deliberately does not load a GGUF or make a throughput claim.
 func TestExactQwen38HybridQ4KStepBatchActiveMatchesSerial(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("Metal unavailable")
@@ -113,11 +110,8 @@ func exactQwen38FixturePhysicalBytes(cfg Config) int64 {
 	for _, s := range q4Shapes {
 		weights += q4Bytes(s)
 	}
-	// At the comparison peak B8 owns 8*48 states and one independent serial oracle owns
-	// another 48. The runner's persistent state is two private Metal buffers per owner.
 	perOwner := int64(((cfg.LinearConvKernelDim-1)*convDim + nV*kHd*vHd) * 4)
 	gdnPeak := int64((8+1)*48) * perOwner
-	// Host-only tensors: embeddings, layer norms, full-attention q/k norms, and GDN constants.
 	manifest := int64(cfg.VocabSize*cfg.HiddenSize+cfg.HiddenSize) * 4
 	for l := 0; l < cfg.NumLayers; l++ {
 		manifest += int64(2*cfg.HiddenSize) * 4
@@ -127,8 +121,6 @@ func exactQwen38FixturePhysicalBytes(cfg Config) int64 {
 			manifest += int64(cfg.NumHeads*cfg.HeadDim+cfg.NumKVHeads*cfg.HeadDim) * 4
 		}
 	}
-	// Full-attention KV for nine-token prefixes plus one step, three forms (K/Kraw/V),
-	// and a conservative 128 MiB allowance for the largest B8 transient panels/readbacks.
 	kvPeak := int64(8*16*10*3*cfg.NumKVHeads*cfg.HeadDim) * 4
 	return weights + gdnPeak + manifest + kvPeak + 128<<20
 }

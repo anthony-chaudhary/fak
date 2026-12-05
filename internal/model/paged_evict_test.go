@@ -7,15 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/cachemeta"
 )
 
-// paged_evict_test.go — the #33 proof gate: a mid-span Evict on the paged/block KV layout
-// (paged_evict.go) is BIT-IDENTICAL to the contiguous KVCache.Evict (kvcache.go), and the
-// re-RoPE of shifted survivors does not corrupt a copy-on-write-shared sibling. All on real
-// float32 KV with no GPU, mirroring evict_test.go's contiguous bit-exactness proof.
-
-// pagedEvictCfg is the layer-specific-RoPE-theta config evict_test.go uses to stress the
-// reposition: two layers with different theta means a survivor moved to a new position must be
-// re-rotated per layer, so a composed-rotation bug (the thing the Kraw plane prevents) would
-// show up as a non-zero bit diff.
 func pagedEvictCfg() Config {
 	return Config{
 		HiddenSize:        32,
@@ -32,9 +23,6 @@ func pagedEvictCfg() Config {
 	}
 }
 
-// snapshotCacheToPaged copies a contiguous KVCache verbatim into a 3-plane paged sequence,
-// token by token (K, pre-RoPE Kraw, V), so the paged copy starts byte-identical to the
-// contiguous one — the fair starting point for proving Evict agrees on both layouts.
 func snapshotCacheToPaged(pool *PagedKVPool, c *KVCache) *PagedKV {
 	nL, w := pool.nLayers, c.kvStride()
 	s := pool.NewSequence()
@@ -52,10 +40,6 @@ func snapshotCacheToPaged(pool *PagedKVPool, c *KVCache) *PagedKV {
 	return s
 }
 
-// churnNonContiguous allocates then frees alternating decoy blocks so the pool's free list
-// hands the next sequence physically NON-CONTIGUOUS, out-of-logical-order block ids — the
-// property that makes "physical position != logical position" real instead of an accident of a
-// fresh pool. Returns the live decoy ids the caller leaves held.
 func churnNonContiguous(pool *PagedKVPool) []int {
 	var decoy []int
 	for i := 0; i < 6; i++ {
@@ -81,11 +65,6 @@ func tableAscending(table []int) bool {
 	return true
 }
 
-// TestPagedEvictBitIdenticalToContiguous is the #33 acceptance witness: a mid-span evict on a
-// NON-CONTIGUOUS paged layout produces a cache (K, Kraw, V) and next-token logits that are
-// byte-for-byte identical to the contiguous KVCache.Evict on the same data. The span is
-// deliberately not block-aligned (blockTokens=4, evict positions [2,5)) so survivors cross
-// block boundaries and must be re-RoPE'd at new logical positions.
 func TestPagedEvictBitIdenticalToContiguous(t *testing.T) {
 	cfg := pagedEvictCfg()
 	m := NewSynthetic(cfg)
@@ -93,11 +72,9 @@ func TestPagedEvictBitIdenticalToContiguous(t *testing.T) {
 	all := []int{3, 17, 5, 23, 41, 2, 19} // 7 tokens
 	const from, n = 2, 3                  // middle span [2,5); survivors {0,1,5,6} -> {0,1,2,3}
 
-	// Contiguous reference.
 	cs := m.NewSession()
 	cs.Prefill(all)
 
-	// Paged copy on a churned (non-contiguous) pool.
 	pool := NewPagedKVPoolWithRaw(cfg, 4)
 	churnNonContiguous(pool)
 	seq := snapshotCacheToPaged(pool, cs.Cache)
@@ -105,14 +82,12 @@ func TestPagedEvictBitIdenticalToContiguous(t *testing.T) {
 		t.Fatalf("weak setup: page table %v is physically contiguous; the proof must exercise non-contiguous blocks", seq.table)
 	}
 
-	// Sanity: the snapshot is faithful BEFORE eviction.
 	for l := 0; l < cfg.NumLayers; l++ {
 		assertFloat32BitsEqual(t, "pre-evict K l"+itoa(l), cs.Cache.K[l], seq.GatherK(l))
 		assertFloat32BitsEqual(t, "pre-evict Kraw l"+itoa(l), cs.Cache.Kraw[l], seq.GatherKraw(l))
 		assertFloat32BitsEqual(t, "pre-evict V l"+itoa(l), cs.Cache.V[l], seq.GatherV(l))
 	}
 
-	// Evict the same middle span on both layouts.
 	rc := cs.Cache.Evict(from, n)
 	rp := seq.Evict(from, n, cfg)
 	if rc != rp || rc != n {
@@ -122,14 +97,12 @@ func TestPagedEvictBitIdenticalToContiguous(t *testing.T) {
 		t.Fatalf("post-evict len mismatch: contiguous=%d paged=%d", cs.Cache.Len(), seq.Len())
 	}
 
-	// The load-bearing claim: paged Evict == contiguous Evict, bit-for-bit, every layer.
 	for l := 0; l < cfg.NumLayers; l++ {
 		assertFloat32BitsEqual(t, "paged-evict K l"+itoa(l), cs.Cache.K[l], seq.GatherK(l))
 		assertFloat32BitsEqual(t, "paged-evict Kraw l"+itoa(l), cs.Cache.Kraw[l], seq.GatherKraw(l))
 		assertFloat32BitsEqual(t, "paged-evict V l"+itoa(l), cs.Cache.V[l], seq.GatherV(l))
 	}
 
-	// End-to-end: decode the same next token from each evicted cache; logits must be identical.
 	rebuilt := NewKVCache(cfg)
 	for l := 0; l < cfg.NumLayers; l++ {
 		rebuilt.K[l] = seq.GatherK(l)
@@ -147,10 +120,6 @@ func TestPagedEvictBitIdenticalToContiguous(t *testing.T) {
 	assertFloat32BitsEqual(t, "post-evict next-token logits", wantLogits, gotLogits)
 }
 
-// TestPagedEvictCOWLeavesForkedParentUnchanged proves the one constraint paging adds over the
-// contiguous layout: the survivor re-RoPE MUTATES K, so a sequence that Fork()ed (and so shares
-// physical blocks copy-on-write) and did NOT evict must be left byte-for-byte unchanged. The
-// evicting fork rebuilds into fresh private blocks; the parent keeps its own bytes.
 func TestPagedEvictCOWLeavesForkedParentUnchanged(t *testing.T) {
 	cfg := pagedEvictCfg()
 	m := NewSynthetic(cfg)
@@ -167,7 +136,6 @@ func TestPagedEvictCOWLeavesForkedParentUnchanged(t *testing.T) {
 		t.Fatalf("Fork copied bytes: PhysicalBlocks=%d, want %d (shared)", pb, parent.Blocks())
 	}
 
-	// Snapshot the parent's bytes before the child evicts.
 	parentK := make([][]float32, cfg.NumLayers)
 	parentKraw := make([][]float32, cfg.NumLayers)
 	parentV := make([][]float32, cfg.NumLayers)
@@ -180,7 +148,6 @@ func TestPagedEvictCOWLeavesForkedParentUnchanged(t *testing.T) {
 	child.Evict(from, n, cfg)
 	cs.Cache.Evict(from, n)
 
-	// Parent untouched by the child's re-RoPE (copy-on-write held).
 	for l := 0; l < cfg.NumLayers; l++ {
 		assertFloat32BitsEqual(t, "parent K unchanged l"+itoa(l), parentK[l], parent.GatherK(l))
 		assertFloat32BitsEqual(t, "parent Kraw unchanged l"+itoa(l), parentKraw[l], parent.GatherKraw(l))
@@ -190,7 +157,6 @@ func TestPagedEvictCOWLeavesForkedParentUnchanged(t *testing.T) {
 		t.Fatalf("parent length changed by child evict: %d != %d", parent.Len(), len(all))
 	}
 
-	// Child still equals the contiguous evicted cache.
 	for l := 0; l < cfg.NumLayers; l++ {
 		assertFloat32BitsEqual(t, "child K == contiguous l"+itoa(l), cs.Cache.K[l], child.GatherK(l))
 		assertFloat32BitsEqual(t, "child V == contiguous l"+itoa(l), cs.Cache.V[l], child.GatherV(l))

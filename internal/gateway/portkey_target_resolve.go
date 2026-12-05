@@ -54,8 +54,6 @@ var (
 
 const defaultMaxTargetDepth = 16
 
-// ResolveTargets flattens a recursive TargetNode tree into ordered leaf targets,
-// inheriting parent config fields when child fields are unset.
 func ResolveTargets(root *TargetNode) ([]ResolvedTarget, error) {
 	if root == nil {
 		return nil, ErrNoLeafTargets

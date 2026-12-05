@@ -9,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Independent quotient/remainder RNE oracle. uint16 increment deliberately
-// wraps, including NaN payloads whose raw host helper wraps to finite zero.
 func v41BF16BoundaryOracle(bits uint32) uint32 {
 	upper, lower := uint16(bits>>16), uint16(bits)
 	if lower > 0x8000 || (lower == 0x8000 && upper&1 != 0) {
@@ -22,8 +20,6 @@ func v41BF16BoundaryOracle(bits uint32) uint32 {
 // fak-test:runtime fast est=20ms lane=default
 func TestV41BF16BoundaryBitContract(t *testing.T) {
 	t.Parallel()
-	// Every upper word, with both sides of the midpoint and carry extrema,
-	// covers signs, all exponents, both tie parities, subnormals and NaN wrap.
 	for high := uint32(0); high <= 0xffff; high++ {
 		for _, low := range []uint32{0, 1, 0x7fff, 0x8000, 0x8001, 0xfffe, 0xffff} {
 			word := high<<16 | low
@@ -122,8 +118,6 @@ func (b *v41BF16BoundaryRecorder) Free(x compute.Tensor) {
 	b.v41DenseTestBackend.Free(x)
 }
 
-// CPU storage proves the production final-norm call chain and failure ownership,
-// never physical execution. The two BF16 publications stay outside F32 RMSNorm.
 // fak-test:runtime medium est=2s lane=default
 func TestV41BF16BoundaryFinalNormDispatch(t *testing.T) {
 	if compute.Default().Name() != "cpu-ref" || compute.Default().Caps().DeviceMemory {
@@ -143,8 +137,6 @@ func TestV41BF16BoundaryFinalNormDispatch(t *testing.T) {
 	if b.boundaryCalls != 6 || b.boundaryUploads != 6 || b.boundaryReads != 6 || b.freeAttempts != 12 || len(b.boundaryLive) != 0 {
 		t.Fatal("decode failed to preserve two owned BF16 publications per token")
 	}
-	// Prefix restore requires the same backend identity. Close the source after
-	// restoring to prove the callback binds to the destination session.
 	snap, err := s.PrefixSnapshot()
 	if err != nil {
 		t.Fatal(err)
@@ -235,7 +227,6 @@ func TestV41BF16BoundaryOwnershipAndRefusal(t *testing.T) {
 	}
 }
 
-// The witness spine does not remove any global host-operation admission gate.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41BF16BoundaryRetainsDeviceOnlyGate(t *testing.T) {
 	if compute.Default().Name() != "cpu-ref" || compute.Default().Caps().DeviceMemory {

@@ -118,9 +118,6 @@ func newNativeExactCommandServer(t *testing.T, grants []string) *Server {
 	t.Helper()
 	agent.Configure()
 	abi.RegisterRegionBackend(inlineBackend{})
-	// Pin the legacy strict lease-admission posture explicitly: the zero-value
-	// mode now resolves to open, which would admit the ungranted unknown-footprint
-	// Bash calls these witnesses refuse.
 	srv, err := New(Config{
 		EngineID:                   "localtools",
 		Model:                      "test-model",
@@ -148,8 +145,6 @@ func TestNativeExactCommandGrantChatAdjudication(t *testing.T) {
 	defaultCalls := nativeBashCalls(t, granted, focusedDefault)
 	kept, adjs, dropped, served, hits := defaultSrv.adjudicateProposedServed(defaultCtx,
 		defaultCalls, "default-chat-proposal")
-	// Positive read-only CLI proposals do not require a lease. An exact native
-	// command grant must not be needed for, or widen, that existing read path.
 	if len(kept) != 1 || kept[0] != defaultCalls[1] || dropped != 1 || served != "" || hits != 0 {
 		t.Fatalf("default chat adjudication kept=%+v dropped=%d served=%q hits=%d, want only the positive read proposal retained", kept, dropped, served, hits)
 	}
@@ -176,8 +171,6 @@ func TestNativeExactCommandGrantChatAdjudication(t *testing.T) {
 
 // fak-test:runtime fast est=5s
 func TestNativeExactCommandGrantOwnedGateway(t *testing.T) {
-	// go version is in the focused default allowlist, so the probe must be a
-	// command the defaults do not admit.
 	const granted = "go env GOPATH"
 
 	defaults, _ := runNativeExactCommands(t, Config{}, granted, "git status --short")
@@ -190,9 +183,6 @@ func TestNativeExactCommandGrantOwnedGateway(t *testing.T) {
 
 	grants := []string{granted}
 	cfg := Config{NativeExactAllowedCommands: grants}
-	// New must retain its own immutable copy. Mutating the caller's Config after New
-	// is witnessed behaviorally below: the original stays allowed and the mutation
-	// does not become a new grant.
 	agent.Configure()
 	abi.RegisterRegionBackend(inlineBackend{})
 	cfg.EngineID, cfg.Model, cfg.VDSO, cfg.Native = "localtools", "test-model", true, true
@@ -242,13 +232,6 @@ func TestNativeBashCommandTimeoutOwnedGateway(t *testing.T) {
 	}
 }
 
-// nativeTimeoutChildSelector is the argv marker that identifies THIS test binary as
-// the owned-Bash timeout child. The signal cannot travel in the environment: the
-// code-tool Bash engine starts every child from the allowlisted minimal host env
-// (internal/envchild, #14450), so a FAK_* variable the owner sets never reaches the
-// child. A child that silently skipped its sleep would exit in single-digit
-// milliseconds and the 20ms server ceiling would never fire on a fast host, which
-// reports "no timeout" for a server that is in fact honouring its ceiling.
 const nativeTimeoutChildSelector = "-test.run=TestNativeBashCommandTimeoutChild"
 
 func quoteNativeTimeoutCommand(path string) string {
@@ -273,8 +256,5 @@ func TestNativeBashCommandTimeoutChild(t *testing.T) {
 		}
 		return
 	}
-	// Stay alive well past the owner's ceiling so the kill is unambiguous even on a
-	// loaded CI runner; the owner terminates this process at ~20ms, so the full
-	// sleep only elapses if the ceiling failed to fire.
 	time.Sleep(1 * time.Second)
 }

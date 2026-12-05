@@ -9,17 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41_device_q8_stager_cuda.go: the CUDA stager for the device q8 path (ticket
-// ds41-q8c-expert-ptrs-20261202). Pinned ring residents are separate device allocations, so the
-// fixed-stride kernel cannot address them. This stager builds, once per device layer, three device
-// arrays of NExpert per-expert base pointers (gate, up, down) that fcuda_v41q8c_mmid_pt reads per pick.
-// It also owns the per-layer arenas (X, Ids, PW, scratch, H, Out) that each call stages into.
-//
-// Lifetime. The tables address pinned residents. A pinned resident is never evicted, so a table
-// built at install stays valid until the stager is released. Arenas grow on demand and are freed
-// only when a larger shape replaces them. Every device call is synchronous (a checked H2D before the
-// launch, a checked D2H after it), so an arena is never reused while a kernel still reads it.
-
 // v41Q8LayerDev is the device state of one device-placed layer.
 type v41Q8LayerDev struct {
 	fmt                 compute.V41Q8CFormat
@@ -39,9 +28,6 @@ type v41DeviceQ8CUDAStager struct {
 	binder *MoEExpertBinder
 }
 
-// v41NewDeviceQ8Stager builds the device tables and arenas for layers. Each layer must be fully
-// pinned: the caller passes only layers whose every (expert, projection) key is resident on ring.
-// A failed layer releases what was built and returns the error, so no partial state survives.
 func v41NewDeviceQ8Stager(m *Model, be compute.Backend, ring *pagedRing, layers []int) (v41DeviceQ8Stager, error) {
 	if len(layers) == 0 {
 		return nil, nil
@@ -69,9 +55,6 @@ func v41NewDeviceQ8Stager(m *Model, be compute.Backend, ring *pagedRing, layers 
 	return s, nil
 }
 
-// v41Q8BuildLayer resolves every routed projection of one layer to its pinned device pointer and
-// uploads the three pointer tables. It fails closed on a missing resident, a mixed format or a
-// shape that does not match the hybrid geometry.
 func (m *Model) v41Q8BuildLayer(be compute.Backend, ring *pagedRing, layer int) (*v41Q8LayerDev, error) {
 	nExpert := m.Cfg.NumExperts
 	hidden := m.Cfg.HiddenSize
@@ -136,8 +119,6 @@ func (m *Model) v41Q8BuildLayer(be compute.Backend, ring *pagedRing, layer int) 
 	return L, nil
 }
 
-// reserve grows the arena to hold rows tokens of k picks. It never shrinks, so decode (rows=1)
-// allocates once and later calls reuse the buffers.
 func (L *v41Q8LayerDev) reserve(rows, k int) error {
 	if L.x != nil && rows <= L.rows && k <= L.k {
 		return nil
@@ -211,8 +192,6 @@ func (s *v41DeviceQ8CUDAStager) release() {
 	s.layers = nil
 }
 
-// Stage uploads the call's rows and picks into the layer arena and returns the layer args. The
-// device quantizes X itself, so only the normalized hidden rows and the router output cross the bus.
 func (s *v41DeviceQ8CUDAStager) Stage(call v41DeviceQ8Call) (v41DeviceQ8Args, error) {
 	L := s.layers[call.Layer]
 	if L == nil {

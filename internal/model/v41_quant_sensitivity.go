@@ -5,40 +5,6 @@ import (
 	"strings"
 )
 
-// v41_quant_sensitivity.go â€” the per-tensor-class MINIMUM-PRECISION (floor) map
-// for the DeepSeek V4.1 Flash tensor layout, and the fail-closed re-quant
-// admission guard that composes beside v4quant_admit.go's precision-family gate
-// (issue #12932, parent track #12640).
-//
-// v4quant_admit.go answers "is this tensor's declared precision the one its class
-// was trained at?" (FP4 experts must be FP4, not FP8, and so on). It does NOT
-// answer the re-quantization question: "may this already-4-bit tensor be crushed
-// further to IQ2_XXS / Q2_K without destroying an architecturally sensitive
-// group?" The official V4.1-Flash checkpoint is already natively MXFP4/MXFP8, so
-// a re-quant that stacks 2-bit error on top of 4-bit error is the unsafe
-// operating point the parent track names. This file is the metadata-only guard
-// that refuses it BEFORE any bytes move.
-//
-// Two pieces ship together, exactly as the issue describes:
-//
-//  1. THE DATA â€” v41SensitivityFloors: one min-safe floor per sensitivity group,
-//     keyed to V4TensorClass where a V4 class exists and to a small set of
-//     v41-only markers (Engram hash tables, Engram gate rows, hyper-connection
-//     combine matrices, ViT tower) that the existing classifier does not name.
-//  2. THE GUARD â€” admitRequantTensor: a pure per-tensor decision over a
-//     checkpoint tensor index (name + dtype + shape), returning a typed
-//     fail-closed refusal naming the tensor, class, floor, and proposed format.
-//
-// This mirrors v4quant_admit.go's posture: no weight I/O, no GEMM, no format
-// decoder (the IQ2_XXS/IQ3_XXS/Q2_K dequant implementations are NOT here), no
-// GPU/ROCm/AVX work, no whole-model quality claim. Unclassifiable tensor or
-// unknown format tag refuses closed; there is no default-admit.
-
-// V41RequantFormat is the closed set of re-quantization operating points a
-// proposal may name. It is deliberately separate from V4Precision (which
-// describes a checkpoint's ACTUAL precision family): a re-quant proposal is a
-// TARGET format a conversion would write, and the guard ranks those targets by
-// effective bits against a class floor. An unknown tag is never admitted.
 type V41RequantFormat string
 
 const (
@@ -54,10 +20,6 @@ const (
 	V41FormatQ2_K    V41RequantFormat = "Q2_K"    // ~2.6 bpw
 )
 
-// v41RequantFormatBits is the closed set's effective-bits table. The values are
-// the canonical bpw of each ggml/gguf format used to RANK a proposal against a
-// floor; they are a deterministic ordering key, not a measured compression
-// ratio. An unknown tag has no entry and therefore no rank (fail closed).
 func v41RequantFormatBits(f V41RequantFormat) (float64, bool) {
 	switch f {
 	case V41FormatQ8_0:
@@ -84,11 +46,6 @@ func v41RequantFormatBits(f V41RequantFormat) (float64, bool) {
 	return 0, false
 }
 
-// v41SensitiveGroup is the fine-grained sensitivity grouping the floor map keys
-// on. It is a SUPERSET of V4TensorClass: every V4 class maps to a group, and the
-// groups the existing classifier folds together (or does not name at all) are
-// split out here â€” Engram hash tables and gate rows, hyper-connection combine
-// matrices, and the ViT tower.
 type v41SensitiveGroup string
 
 const (
@@ -104,11 +61,6 @@ type v41Floor struct {
 	Why    string
 }
 
-// v41SensitivityFloors is THE DATA: the min-safe re-quant floor for the
-// fine-grained groups the V4 classifier does not name. A proposal BELOW its
-// group's floor is refused; a proposal at or above the floor is admissible from
-// the floor's point of view (the existing precision gate still governs whether
-// the declared dtype is legal for the class).
 var v41SensitivityFloors = map[v41SensitiveGroup]v41Floor{
 	v41GroupEngramTable: {V41FormatFP8, "Engram n-gram memory is written to the residual via a learned gate; low-bit corruption degrades long-context recall"},
 	v41GroupEngramGate:  {V41FormatFP8, "learned Engram write gate; a low-bit gate mis-gates memory writes"},
@@ -120,8 +72,6 @@ var v41SensitivityFloors = map[v41SensitiveGroup]v41Floor{
 func v41ClassFloors(class V4TensorClass) (v41Floor, bool) {
 	switch class {
 	case V4ClassRoutedExpert:
-		// up/gate tolerate ~3-bit; down-proj is separated out by the
-		// suffix-sensitive form in v41FloorFor. Default (up/gate) floor: IQ3_XXS.
 		return v41Floor{V41FormatIQ3_XXS, "routed-expert up/gate tolerate ~3-bit; never IQ2_XXS"}, true
 	case V4ClassIndexerQK:
 		return v41Floor{V41FormatFP4, "indexer QK path: best-512 selection corrupts under low-bit, misrouting attention"}, true
@@ -147,12 +97,6 @@ func v41ClassFloors(class V4TensorClass) (v41Floor, bool) {
 	return v41Floor{}, false
 }
 
-// classifyV41SensitivityGroup places a canonical HF safetensors tensor name in a
-// sensitivity group. It first peels the v41-only markers (Engram, hyper-conn,
-// vision) BEFORE falling through to classifyV4Tensor, so e.g. an Engram table
-// that the V4 classifier would leave unplaced becomes a keyed group. Returns
-// ok=false for a name it cannot place â€” the caller turns that into a fail-closed
-// refusal.
 func classifyV41SensitivityGroup(name string) (v41SensitiveGroup, V4TensorClass, bool) {
 	lower := strings.ToLower(name)
 
@@ -160,8 +104,6 @@ func classifyV41SensitivityGroup(name string) (v41SensitiveGroup, V4TensorClass,
 	if strings.HasPrefix(name, "model.visual.") {
 		return v41GroupVision, V4ClassVision, true
 	}
-	// Engram group: layer tensors carry "engram" in the path. Split the learned
-	// write gate from the n-gram hash table (the ~203 GB share).
 	if strings.Contains(lower, "engram") {
 		if strings.Contains(lower, "gate") {
 			return v41GroupEngramGate, V4ClassRoutedExpert, true
@@ -180,24 +122,14 @@ func classifyV41SensitivityGroup(name string) (v41SensitiveGroup, V4TensorClass,
 	return v41SensitiveGroup(class), class, true
 }
 
-// v41FloorFor resolves the min-safe floor for a tensor name. Engram tables and
-// their gate share the engram-class floor; routed-expert down-proj is floored
-// strictly higher (never below trained FP4) than up/gate. Returns ok=false for
-// an unplaceable name.
 func v41FloorFor(name string) (v41SensitiveGroup, V4TensorClass, v41Floor, bool) {
 	group, class, ok := classifyV41SensitivityGroup(name)
 	if !ok {
 		return "", "", v41Floor{}, false
 	}
-	// The dedicated v41-only groups (Engram tables/gate, hyper-connection, ViT)
-	// carry their own floor and MUST NOT be dragged into the routed-expert
-	// class special-case below — an Engram table is ~203 GB of n-gram memory,
-	// not a routed expert.
 	if fl, ok := v41SensitivityFloors[group]; ok {
 		return group, class, fl, true
 	}
-	// Routed-expert down-projection is the strictest expert floor: never below
-	// the trained FP4. Everything else in the expert class floors at IQ3_XXS.
 	if class == V4ClassRoutedExpert {
 		lower := strings.ToLower(name)
 		if strings.Contains(lower, "down") {
@@ -212,25 +144,16 @@ func v41FloorFor(name string) (v41SensitiveGroup, V4TensorClass, v41Floor, bool)
 	return group, class, fl, true
 }
 
-// V41SensitivityFloor reports the min-safe re-quant floor for a sensitivity
-// group. It FAILS CLOSED on an unplaced group: ok=false means the caller must
-// refuse rather than assume a default.
 func V41SensitivityFloor(group v41SensitiveGroup) (V41RequantFormat, string, bool) {
 	if fl, ok := v41SensitivityFloors[group]; ok {
 		return fl.Format, fl.Why, true
 	}
-	// A group with no explicit v41 floor falls back to the V4 class floor, which
-	// is total over classes. Anything else refuses closed.
 	if fl, ok := v41ClassFloors(V4TensorClass(group)); ok {
 		return fl.Format, fl.Why, true
 	}
 	return "", "", false
 }
 
-// UnsupportedRequantError is the typed, fail-closed refusal the re-quant
-// admission guard returns. It is the re-quant sibling of
-// UnsupportedFP4TensorError: it names the tensor, its class/group, the floor
-// that binds it, and the proposed format that fell below the floor.
 type UnsupportedRequantError struct {
 	Tensor   string
 	Class    V4TensorClass
@@ -263,16 +186,6 @@ type V41RequantVerdict struct {
 	Reason      string            `json:"reason,omitempty"`
 }
 
-// admitRequantTensor is the pure per-tensor kernel: classify the tensor into a
-// sensitivity group, resolve the group floor, rank the proposed format against
-// it, and decide ADMIT / SKIP / REFUSE. It fails closed on:
-//   - a tensor name it cannot place,
-//   - a proposed format tag outside the closed set,
-//   - a proposed format below the class floor,
-//   - a group with no declared floor.
-//
-// The ViT tower is SKIPped exactly as the load path drops it (its dtype is never
-// asserted); every other group is floored.
 func admitRequantTensor(t V4TensorMeta, proposed V41RequantFormat) (V41RequantVerdict, *UnsupportedRequantError) {
 	proposedBits, knownFormat := v41RequantFormatBits(proposed)
 	if !knownFormat {

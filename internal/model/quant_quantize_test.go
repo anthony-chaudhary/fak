@@ -5,13 +5,6 @@ import (
 	"testing"
 )
 
-// TestQuantizeRowAsmMatchesScalar pins quantizeRowQ8 (the AVX-512 kernel when present) to the
-// scalar reference quantizeRowQ8scalar BIT-FOR-BIT: identical codes and identical scale bits.
-// The activation quantizer feeds the GEMM, so any divergence would shift the Q8 logits; this
-// keeps the kernel from spending the correctness budget the FAK_QPROFILE optimization was not
-// allowed to touch. Inputs deliberately include zero blocks (d==0), denormals (d underflows
-// to 0), all-negative blocks, large dynamic range, and values landing exactly on the
-// round-half boundary (x*inv == k+0.5), which exercises every branch of q8round.
 func TestQuantizeRowAsmMatchesScalar(t *testing.T) {
 	rows := [][]float32{
 		mkVec(32, 12345),    // 1 block, generic
@@ -45,9 +38,6 @@ func TestQuantizeRowAsmMatchesScalar(t *testing.T) {
 	}
 }
 
-// TestQuantizeVecQ8MatchesScalar pins the decode activation quantizer to the same scalar
-// reference as the prefill panel quantizer. A future arm64 NEON implementation should only
-// change quantizeRowQ8's dispatch target; this gate keeps the decode-facing q8Vec bit-exact.
 func TestQuantizeVecQ8MatchesScalar(t *testing.T) {
 	rows := [][]float32{
 		mkVec(32, 1212),
@@ -127,11 +117,8 @@ func denormRow(n int) []float32 {
 	return v
 }
 
-// halfBoundaryRow builds a block whose max is 127*step so inv is a clean power-of-two-ish
-// scale and several entries land exactly on k+0.5 / -(k+0.5) after x*inv.
 func halfBoundaryRow() []float32 {
 	v := make([]float32, 32)
-	// amax = 127 so d = 1, inv = 1; then any half-integer value hits the round-half branch.
 	v[0] = 127
 	for i := 1; i < 32; i++ {
 		v[i] = float32(i) - 64.5 // ..., -63.5, -62.5, ... exact half-integers

@@ -11,17 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/polymodel"
 )
 
-// expertRingOwnedTransferFence opts an existing classed fence into checked
-// retirement. Both descriptor owners must be the exact source/destination
-// Tensors. The provider must independently retain or quarantine failed/unknown
-// transfers, even after the execution scope releases its mutex. Ring reachability
-// is not a native retain, and a failed scope drain does not keep that mutex held.
-//
-// RetireOwnedTransfer accepts the helper's one-time retention handoff. It may
-// release transfer-specific retains/pins, never the destination being published.
-// Two owner slots need not represent two native retain counts. An error or panic
-// leaves handoff ownership uncertain; the ring retains the descriptor and never
-// retries that callback. This does not qualify any legacy/native Fence provider.
 type expertRingOwnedTransferFence interface {
 	OwnedTransfer() *compute.OwnedTransfer
 	RetireOwnedTransfer(compute.OwnedTransferDescriptor) error
@@ -43,8 +32,6 @@ type expertRingTransfer struct {
 	failure      error
 }
 
-// Keep the pending value's Fence observation contract. Done only queries
-// visibility; it never waits or performs the provider's retirement handoff.
 func (p *expertRingTransfer) Done() bool {
 	if p.failure != nil {
 		return false
@@ -89,9 +76,6 @@ func (p *expertRingTransfer) refused(err error) error {
 	return &expertRingTransferError{id: p.id, err: err}
 }
 
-// Binding uses backing identity, not equal values or geometry. Conservatively
-// refuse non-pointer buffers: this optional ownership extension needs a stable
-// storage identity and must not guess identity from an opaque value.
 func expertRingSameTensor(a, b compute.Tensor) bool {
 	x, y := reflect.ValueOf(a.Buf()), reflect.ValueOf(b.Buf())
 	return x.IsValid() && y.IsValid() && x.Kind() == reflect.Pointer &&
@@ -213,9 +197,6 @@ func (p *expertRingTransfer) observe() (bool, error) {
 	return overlapped, nil
 }
 
-// Settle the actual policy's victims before either policy implementation mutates
-// membership. Pool preview preserves LRU after repins; value-aware ranking has
-// its own existing, non-mutating selector. No independent eviction clock is added.
 func (r *pagedRing) settleAdmissionVictims(m polymodel.Model) error {
 	if len(r.pending) == 0 || m.WeightBytes <= r.pool.Budget()-r.pool.Used() {
 		return nil // No pending victim can be freed by this admission.
@@ -259,8 +240,6 @@ func (r *pagedRing) settleStaged(id polymodel.ModelID, demand bool) error {
 	return nil
 }
 
-// Failed admission can leave an unadmitted transfer. Its record stays reachable
-// until completion and Free both return; an uncertain Free is never retried.
 func (r *pagedRing) rollbackStaged(id polymodel.ModelID, tensor compute.Tensor) (err error) {
 	p := r.pending[id]
 	if p != nil {
@@ -280,8 +259,6 @@ func (r *pagedRing) rollbackStaged(id polymodel.ModelID, tensor compute.Tensor) 
 	return nil
 }
 
-// Attempt every pending retirement before propagating the first error/panic.
-// Provider quarantine remains authoritative when the enclosing scope unlocks.
 func (r *pagedRing) drainTransfers() {
 	var first any
 	failed := false

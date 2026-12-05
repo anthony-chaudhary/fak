@@ -179,7 +179,6 @@ func TestMetalMTPP4TransactionAcceptanceMatrix(t *testing.T) {
 					t.Fatalf("row %d argmax=%d want %d", i, argmax(rows[i]), argmax(serialRows[i]))
 				}
 			}
-			// Reset the serial oracle to the accepted prefix only.
 			serial.Close()
 			serial, _ = newPreparedMetalMTPPanelSession(t, m)
 			var wantBoundary []float32

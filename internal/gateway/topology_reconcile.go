@@ -16,9 +16,6 @@ import (
 
 const TopologyShadowSchema = "fak-topology-shadow/1"
 
-// TopologyShadowInput is an explicitly supplied evidence document. It is not a
-// live inventory collector or authority to launch/drain capacity. Only queue/KV
-// objectives are accepted here; measured curves remain owned by RuntimeSearch.
 type TopologyShadowInput struct {
 	Schema          string                               `json:"schema"`
 	Search          inferencetopology.RuntimeSearchInput `json:"search"`
@@ -70,8 +67,6 @@ func validateTopologyShadow(in TopologyShadowInput) error {
 		}
 		seen[key] = true
 	}
-	// Validate structural/search budgets even when all curves are expired. The
-	// search owns identity and capability validation; this never upgrades evidence.
 	_, err := inferencetopology.SearchRuntimeTopology(context.Background(), in.Search, time.Now())
 	return err
 }
@@ -84,9 +79,6 @@ type topologyShadowController struct {
 	observe   func(TopologyShadowReport)
 }
 
-// SetTopologyShadow installs bounded supplied observations before serving. The
-// deep copy prevents caller mutation. No new membership registry is created.
-// The observer runs only on the existing background health loop, never dispatch.
 func (s *Server) SetTopologyShadow(in TopologyShadowInput, observe func(TopologyShadowReport)) error {
 	if s == nil {
 		return errors.New("topology shadow: nil server")
@@ -111,8 +103,6 @@ func (s *Server) SetTopologyShadow(in TopologyShadowInput, observe func(Topology
 	return nil
 }
 
-// ReconcileTopologyShadow uses the same server membership as ordinary dispatch.
-// It is safe for explicit deterministic ticks and the existing serve lifecycle.
 func (s *Server) ReconcileTopologyShadow(ctx context.Context, now time.Time) (TopologyShadowReport, bool) {
 	s.fleetMu.Lock()
 	c, m := s.topologyShadow, s.fleet
@@ -141,8 +131,6 @@ func (s *Server) ReconcileTopologyShadow(ctx context.Context, now time.Time) (To
 		if option == nil {
 			known = false
 		} else {
-			// Slot capacity is accepted measured evidence, not an upstream tuning
-			// constant. Explicit safety policy cannot request above measured bounds.
 			if obj.QueueHigh > chosen.Config.Slots || obj.MaxReplicas > len(option.Topology.Configured.Groups) {
 				known = false
 				report.Reason = "policy_exceeds_measured_capacity"
@@ -186,8 +174,6 @@ func (s *Server) ReconcileTopologyShadow(ctx context.Context, now time.Time) (To
 					if !p.Known {
 						groupKnown = false
 					}
-					// PP/EP ranks can describe the same logical request. Use bottleneck
-					// pressure within a group, never sum replicated stage observations.
 					groupQueue = max(groupQueue, p.QueueDepth)
 					groupKV = max(groupKV, p.KVUtilization)
 				}

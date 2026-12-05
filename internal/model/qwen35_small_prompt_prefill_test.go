@@ -7,15 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 )
 
-// qwen35_small_prompt_prefill_test.go pins the #13694 short-prompt floor levers that
-// live in internal/model: the fresh-prompt batched-prefill threshold on the Metal
-// resident session and the per-prefill Q4_K GEMM route observation the inkernel_chat
-// line reports.
-// [SW-VERIFIED] — Go-only, no GPU.
-
-// TestQwen35MetalResidentPrefillGateAdmitsSmallPrompt pins the gate predicate: a fresh
-// 2..15-token prompt on the Metal resident session takes the batched hybrid prefill,
-// while every other session keeps the historical 16-token amortization threshold.
 // fak-test:runtime fast est=10ms lane=default
 func TestQwen35MetalResidentPrefillGateAdmitsSmallPrompt(t *testing.T) {
 	cfg := qwen35HybridQ4KTestCfg()
@@ -59,9 +50,6 @@ func TestQwen35MetalResidentPrefillGateAdmitsSmallPrompt(t *testing.T) {
 	}
 }
 
-// TestQwen35MetalResidentPrefillPredicateRequiresResidentMetal pins which sessions get
-// the lowered threshold: only the backend-nil resident-Q4_K session with MetalQ4K on a
-// live Metal device. A device-HAL session or a CPU Q4_K session keeps 16.
 // fak-test:runtime fast est=2s lane=default
 func TestQwen35MetalResidentPrefillPredicateRequiresResidentMetal(t *testing.T) {
 	m := NewSynthetic(qwen35HybridQ4KTestCfg())
@@ -84,12 +72,6 @@ func TestQwen35MetalResidentPrefillPredicateRequiresResidentMetal(t *testing.T) 
 	}
 }
 
-// TestQwen35HybridSmallPromptPrefillMatchesTokenLoop is the small-P numerical parity
-// gate for the batched resident-Q4_K hybrid prefill the lowered threshold now selects:
-// at P in {2,3,9,15} (P=2 sits exactly at the conv history depth K-1) the batched body
-// must build the same logits and KV/linear state as the per-token decode loop, with the
-// same tolerances TestPrefillQwen35HybridQ4KMatchesTokenLoop documents for P=16. The CPU
-// session's public Prefill must still take the token loop below 16 (threshold unchanged).
 // fak-test:runtime medium est=30s lane=default
 func TestQwen35HybridSmallPromptPrefillMatchesTokenLoop(t *testing.T) {
 	setQ4KSDOTForTest(false)
@@ -139,9 +121,6 @@ func TestQwen35HybridSmallPromptPrefillMatchesTokenLoop(t *testing.T) {
 	}
 }
 
-// TestQwen35PrefillGEMMObservationRecordsRoute pins the per-prefill Q4_K GEMM route
-// observation: distinct routes join in first-seen order, a reset clears it, and the CPU
-// batched hybrid prefill reports "cpu".
 // fak-test:runtime medium est=10s lane=default
 func TestQwen35PrefillGEMMObservationRecordsRoute(t *testing.T) {
 	var nilSession *Session

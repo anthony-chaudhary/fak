@@ -2,7 +2,6 @@ package model
 
 import "testing"
 
-// Explicit detachment is reversible while the session is live.
 // fak-test:runtime fast est=1ms lane=default
 func TestBranchCacheDetachAllowsLiveReattachment(t *testing.T) {
 	s := &Session{}

@@ -6,17 +6,12 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// MoEPrefillWave holds one slot-bounded wave of unique MoE experts and the
-// routed (pair index, expert ID) entries served by that wave.
 type MoEPrefillWave struct {
 	Experts []int32
 	Pairs   []int
 	IDs     []int32
 }
 
-// PlanPrefillWaves partitions hostIDs into waves of at most lb.pool.ExpertLimit()
-// unique experts, placing already-resident experts in Wave 0 first so cached
-// experts are hit before any eviction occurs.
 func (b *MoEExpertBinder) PlanPrefillWaves(layer int, hostIDs []int32) ([]MoEPrefillWave, error) {
 	return b.planPrefillWaves(layer, hostIDs, false)
 }
@@ -99,9 +94,6 @@ func (b *MoEExpertBinder) planPrefillWaves(layer int, hostIDs []int32, halfPool 
 	return waves, nil
 }
 
-// PreparePrefillWave bulk-DMAs missed experts in wave into layer's VRAM slot
-// pool on stream, patches the HAL pointer table, and returns each wave entry's
-// resolved VRAM slot index (or -1 if not resident).
 func (b *MoEExpertBinder) PreparePrefillWave(layer int, wave MoEPrefillWave, stream compute.ExpertRefillStream) ([]int32, int, error) {
 	b.closeMu.RLock()
 	defer b.closeMu.RUnlock()

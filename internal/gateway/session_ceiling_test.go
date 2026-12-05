@@ -1,12 +1,5 @@
 package gateway
 
-// Tests for the deployment-boundary SESSION SATURATION signal (#3425). The contract:
-// a configured ceiling (FAK_MAX_SESSIONS) yields a live saturation readout and a
-// /metrics gauge, and past the ceiling a NEW session is backpressured with the closed
-// reason SESSION_CEILING_SATURATED — while a trace already resident in the registry is
-// NEVER refused (an in-flight loop is never sacrificed to admit a new one). All run
-// under `go test ./internal/gateway -run TestSessionCeiling` (the dos.toml floor).
-
 import (
 	"context"
 	"encoding/json"
@@ -17,8 +10,6 @@ import (
 )
 
 func TestSessionCeilingSaturationUnboundedInert(t *testing.T) {
-	// A zero/negative ceiling is unbounded: no saturation, and every admission (new or
-	// resident) is allowed — the historical fail-open path.
 	for _, ceiling := range []int{0, -1} {
 		sat := sessionSaturation(9, ceiling)
 		if sat.Bounded {
@@ -44,7 +35,6 @@ func TestSessionCeilingSaturationRatioHeadroom(t *testing.T) {
 	if sat.Headroom != 1 {
 		t.Fatalf("Headroom = %d, want 1", sat.Headroom)
 	}
-	// Over-ceiling: ratio > 1, headroom floored at 0 (never negative).
 	over := sessionSaturation(6, 4)
 	if over.Ratio != 1.5 || over.Headroom != 0 {
 		t.Fatalf("over-ceiling readout = %+v, want ratio=1.5 headroom=0", over)
@@ -52,8 +42,6 @@ func TestSessionCeilingSaturationRatioHeadroom(t *testing.T) {
 }
 
 func TestSessionCeilingNeverSacrificesInFlight(t *testing.T) {
-	// At exactly the ceiling: a NEW (non-resident) session is refused, but a session
-	// already resident in the registry is still admitted — no in-flight loop is dropped.
 	full := sessionSaturation(4, 4)
 	if full.admitNewSession(false) {
 		t.Fatal("a new session at the ceiling must be refused")
@@ -61,7 +49,6 @@ func TestSessionCeilingNeverSacrificesInFlight(t *testing.T) {
 	if !full.admitNewSession(true) {
 		t.Fatal("a RESIDENT session at the ceiling must still be admitted (never sacrifice in-flight)")
 	}
-	// Below the ceiling a new session is admitted.
 	if !sessionSaturation(3, 4).admitNewSession(false) {
 		t.Fatal("a new session below the ceiling must be admitted")
 	}
@@ -69,12 +56,10 @@ func TestSessionCeilingNeverSacrificesInFlight(t *testing.T) {
 
 func TestSessionCeilingServerRefusal(t *testing.T) {
 	ctx := context.Background()
-	// Two sessions already resident; ceiling of 2 → the box is full.
 	s := &Server{listSessions: func(context.Context) []SessionState {
 		return []SessionState{{TraceID: "gw-1", Run: "running"}, {TraceID: "gw-2", Run: "running"}}
 	}}
 
-	// No ceiling configured → inert: never refuses, even a brand-new trace.
 	t.Setenv(envMaxSessions, "")
 	if ref := s.sessionCeilingRefusal(ctx, "gw-new"); ref != nil {
 		t.Fatalf("unbounded ceiling must not refuse, got %+v", ref)
@@ -83,7 +68,6 @@ func TestSessionCeilingServerRefusal(t *testing.T) {
 		t.Fatal("unbounded ceiling must report Bounded=false")
 	}
 
-	// Ceiling reached (2 live, ceiling 2): a NEW trace is refused with the closed reason.
 	t.Setenv(envMaxSessions, "2")
 	ref := s.sessionCeilingRefusal(ctx, "gw-new")
 	if ref == nil {
@@ -92,11 +76,9 @@ func TestSessionCeilingServerRefusal(t *testing.T) {
 	if ref.Reason != ReasonSessionCeilingSaturated {
 		t.Fatalf("refusal reason = %q, want %q", ref.Reason, ReasonSessionCeilingSaturated)
 	}
-	// A trace already resident is NEVER refused, even at the ceiling.
 	if got := s.sessionCeilingRefusal(ctx, "gw-1"); got != nil {
 		t.Fatalf("resident session must not be refused at the ceiling, got %+v", got)
 	}
-	// The live readout reflects the configured ceiling.
 	sat := s.sessionSaturationNow(ctx)
 	if !sat.Bounded || sat.Ceiling != 2 || sat.Live != 2 || sat.Ratio != 1.0 {
 		t.Fatalf("saturation = %+v, want bounded ceiling=2 live=2 ratio=1.0", sat)
@@ -108,7 +90,6 @@ func TestSessionCeilingMetricsGauge(t *testing.T) {
 		return []SessionState{{TraceID: "gw-1"}, {TraceID: "gw-2"}}
 	}}
 
-	// Unarmed (no ceiling): the family is absent entirely — quiet until armed.
 	t.Setenv(envMaxSessions, "")
 	var off strings.Builder
 	s.writeSessionSaturationMetrics(&off)
@@ -116,7 +97,6 @@ func TestSessionCeilingMetricsGauge(t *testing.T) {
 		t.Fatalf("unarmed gauge must emit nothing, got %q", off.String())
 	}
 
-	// Armed: the ceiling/live/saturation gauges appear with the derived values.
 	t.Setenv(envMaxSessions, "4")
 	var on strings.Builder
 	s.writeSessionSaturationMetrics(&on)
@@ -132,11 +112,6 @@ func TestSessionCeilingMetricsGauge(t *testing.T) {
 	}
 }
 
-// TestSessionCeilingReadinessField witnesses the OTHER half of the saturation signal
-// (#3425): the readout is a field on the readiness surface (/healthz), not only a
-// /metrics gauge — so an operator or autoscaler probing readiness sees headroom. Being
-// AT the ceiling must not flip ok:false: the deployment is healthy, it just sheds NEW
-// sessions while the in-flight loops run untouched.
 func TestSessionCeilingReadinessField(t *testing.T) {
 	s := &Server{listSessions: func(context.Context) []SessionState {
 		return []SessionState{{TraceID: "gw-1"}, {TraceID: "gw-2"}}
@@ -153,13 +128,11 @@ func TestSessionCeilingReadinessField(t *testing.T) {
 		return body
 	}
 
-	// Unarmed (no ceiling): the field is absent entirely — historical payload.
 	t.Setenv(envMaxSessions, "")
 	if _, ok := probe(t)["session_saturation"]; ok {
 		t.Fatal("unbounded deployment must not carry session_saturation on /healthz")
 	}
 
-	// Armed and exactly AT the ceiling: the field reports the readout, ok stays true.
 	t.Setenv(envMaxSessions, "2")
 	body := probe(t)
 	if body["ok"] != true {
@@ -177,11 +150,6 @@ func TestSessionCeilingReadinessField(t *testing.T) {
 	}
 }
 
-// TestSessionCeilingReasonDeclaredInDosToml is the closed-vocabulary conformance
-// witness (#3425): the reason the runtime emits at the saturation boundary MUST be a
-// declared, refusable dos.toml [reasons] table, or `dos_check_reason
-// SESSION_CEILING_SATURATED` returns known=false / UNCLASSIFIED — the free-text drift
-// the closed vocabulary exists to kill. It reuses the package-local dos-reason helpers.
 func TestSessionCeilingReasonDeclaredInDosToml(t *testing.T) {
 	content := readRepoDosTomlForReversibility(t)
 	header := "[reasons." + ReasonSessionCeilingSaturated + "]"

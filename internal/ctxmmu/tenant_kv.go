@@ -33,17 +33,10 @@ var (
 type TenantQuotaPolicy string
 
 const (
-	// TenantQuotaEvict evicts resident entries belonging to the same tenant (role-then-LRU)
-	// to fit within that tenant's byte quota; single entries larger than the quota are refused.
-	TenantQuotaEvict TenantQuotaPolicy = "evict"
-	// TenantQuotaRefuse refuses admissions that would push the tenant above its byte quota
-	// without evicting resident entries.
+	TenantQuotaEvict  TenantQuotaPolicy = "evict"
 	TenantQuotaRefuse TenantQuotaPolicy = "refuse"
 )
 
-// DeriveTenantKVIdentity derives a collision-resistant KV/prefix identity key from
-// both tenant scope and token sequence content ("kv1_<64hex>"). Identical token
-// sequences under different tenants never produce the same identity key.
 func DeriveTenantKVIdentity(tenant string, tokens []int) (string, error) {
 	if strings.TrimSpace(tenant) == "" {
 		return "", ErrTenantRequired
@@ -63,9 +56,6 @@ func DeriveTenantKVIdentity(tenant string, tokens []int) (string, error) {
 	return "kv1_" + hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// DeriveTenantPrefixBytesIdentity derives a collision-resistant KV/prefix identity key
-// from both tenant scope and raw prefix bytes ("kv1_<64hex>"). Identical prefix bytes
-// under different tenants never produce the same identity key.
 func DeriveTenantPrefixBytesIdentity(tenant string, prefix []byte) (string, error) {
 	if strings.TrimSpace(tenant) == "" {
 		return "", ErrTenantRequired
@@ -222,8 +212,6 @@ func (c *TieredPromptCache) TenantBytes(tenant string) int64 {
 	return c.tenantBytes[ref]
 }
 
-// evictOneForTenantLocked evicts a single victim belonging strictly to tenantRef
-// in role-then-LRU order (assistant -> user -> system), returning the evicted entry and bytes.
 func (c *TieredPromptCache) evictOneForTenantLocked(tenantRef string) (*PromptEntry, int64, bool) {
 	var targetID string
 	for _, list := range [][]string{c.assistantLRU, c.userLRU, c.systemLRU} {
@@ -253,9 +241,6 @@ func (c *TieredPromptCache) evictOneForTenantLocked(tenantRef string) (*PromptEn
 	return entry, evictedBytes, true
 }
 
-// enforceTenantQuotaLocked ensures admitting byteSize (optionally replacing reclaimBytes
-// from an existing same-tenant entry) satisfies tenantRef's byte quota, evicting same-tenant
-// entries or refusing according to TenantQuotaPolicy.
 func (c *TieredPromptCache) enforceTenantQuotaLocked(tenantRef, identityKey string, byteSize, reclaimBytes int64) (KVReceipt, error) {
 	return c.enforceTenantQuotaWithIDLocked(tenantRef, identityKey, "", byteSize, reclaimBytes)
 }
@@ -357,8 +342,6 @@ func trieMatchesMode(tr *PromptTrie, tokens []int, mode crossTenantMatchMode) bo
 	}
 }
 
-// hasCrossTenantPrefixMatchLocked checks (read-only, without mutating recency or returning
-// foreign state) whether another tenant scope holds a matching prefix for tokens.
 func (c *TieredPromptCache) hasCrossTenantPrefixMatchLocked(tenantRef string, tokens []int, mode crossTenantMatchMode) bool {
 	if len(tokens) == 0 {
 		return false
@@ -401,14 +384,10 @@ func (c *TieredPromptCache) entryBytesPerTokLocked(entry *PromptEntry) int64 {
 	return 2
 }
 
-// PutForTenant inserts a tenant-isolated KV/prefix entry, enforcing per-tenant byte quotas
-// and emitting a neutral KVReceipt.
 func (c *TieredPromptCache) PutForTenant(tenant string, role PromptRole, tokens []int, buffer *CacheBuffer) (*PromptEntry, KVReceipt, error) {
 	return c.PutWithIDForTenant(tenant, "", role, tokens, buffer)
 }
 
-// PutWithIDForTenant inserts a tenant-isolated KV/prefix entry under an explicit ID,
-// refusing cross-tenant ID collisions, enforcing per-tenant byte quotas, and emitting a neutral KVReceipt.
 func (c *TieredPromptCache) PutWithIDForTenant(tenant, id string, role PromptRole, tokens []int, buffer *CacheBuffer) (*PromptEntry, KVReceipt, error) {
 	identityKey, err := DeriveTenantKVIdentity(tenant, tokens)
 	if err != nil {
@@ -417,8 +396,6 @@ func (c *TieredPromptCache) PutWithIDForTenant(tenant, id string, role PromptRol
 	return c.putWithIdentityLockedOrAcquire(tenant, id, identityKey, role, tokens, buffer)
 }
 
-// PutPrefixBytesForTenant inserts raw prefix bytes under a tenant-isolated KV identity,
-// charging exact byte footprint against the tenant's quota and emitting a neutral KVReceipt.
 func (c *TieredPromptCache) PutPrefixBytesForTenant(tenant string, role PromptRole, prefix []byte) (*PromptEntry, KVReceipt, error) {
 	identityKey, err := DeriveTenantPrefixBytesIdentity(tenant, prefix)
 	if err != nil {
@@ -591,9 +568,6 @@ func (c *TieredPromptCache) putForTenantLocked(tenantRef, id, identityKey string
 	return entry, rec, nil
 }
 
-// GetForTenant performs a tenant-isolated exact-match lookup. If another tenant holds
-// the identical token sequence, reuse is refused across the tenant boundary and a
-// neutral refused_cross_tenant receipt + contention metric are emitted.
 func (c *TieredPromptCache) GetForTenant(tenant string, tokens []int) (*PromptEntry, KVReceipt, bool) {
 	identityKey, err := DeriveTenantKVIdentity(tenant, tokens)
 	if err != nil {
@@ -655,8 +629,6 @@ func (c *TieredPromptCache) GetForTenant(tenant string, tokens []int) (*PromptEn
 	return nil, KVReceipt{}, false
 }
 
-// GetLongestPrefixForTenant performs a tenant-isolated longest-prefix lookup.
-// Reuse across tenant boundaries is strictly refused and recorded as contention.
 func (c *TieredPromptCache) GetLongestPrefixForTenant(tenant string, tokens []int) (*PromptEntry, int, KVReceipt, bool) {
 	identityKey, err := DeriveTenantKVIdentity(tenant, tokens)
 	if err != nil {
@@ -835,10 +807,6 @@ func (c *TieredPromptCache) DeleteForTenant(tenant string, tokens []int) bool {
 	return true
 }
 
-// AdmitTenantKV performs atomic tenant-isolated reuse-or-charge for a token prefix:
-//   - exact same-tenant match -> reuses in place (ChargedBytes == 0, Outcome == KVOutcomeReused);
-//   - partial same-tenant prefix match -> reuses matched prefix bytes and charges only the suffix while caching the extended entry;
-//   - cold in tenant scope -> records cross-tenant contention if another tenant held a matching prefix, then charges the full entry against tenant's quota.
 func (c *TieredPromptCache) AdmitTenantKV(tenant string, role PromptRole, tokens []int, buffer *CacheBuffer) (*PromptEntry, KVReceipt, error) {
 	identityKey, err := DeriveTenantKVIdentity(tenant, tokens)
 	if err != nil {
@@ -847,8 +815,6 @@ func (c *TieredPromptCache) AdmitTenantKV(tenant string, role PromptRole, tokens
 	return c.admitTenantWithIdentity(tenant, identityKey, role, tokens, buffer)
 }
 
-// AdmitTenantPrefixBytes performs atomic tenant-isolated reuse-or-charge for raw prefix bytes,
-// accounting exact byte footprint against the tenant's byte quota and emitting neutral receipts.
 func (c *TieredPromptCache) AdmitTenantPrefixBytes(tenant string, role PromptRole, prefix []byte) (*PromptEntry, KVReceipt, error) {
 	identityKey, err := DeriveTenantPrefixBytesIdentity(tenant, prefix)
 	if err != nil {

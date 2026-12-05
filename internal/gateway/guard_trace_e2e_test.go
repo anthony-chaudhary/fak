@@ -18,19 +18,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/policy"
 )
 
-// guardTraceFloorJSON is a faithful copy of the SHIPPED guard floor's danger classes.
-// The cmd/fak replay test asserts the shipped floor and this testdata floor agree, so it
-// cannot silently drift. It lives in testdata so this internal/gateway test can fire the
-// REAL floor without importing cmd/fak (which would be an import cycle).
-//
-//go:embed testdata/guard-trace-floor.json
 var guardTraceFloorJSON []byte
 
-// newGuardTraceServer wires a gateway whose adjudicator IS the real shipped guard floor
-// (parsed from the testdata manifest), pointed at a fake upstream that replays f. Unlike
-// newTestServer it registers the production floor, not the toy prefix-matcher — so a
-// danger arg (rm -rf, sudo, a write into .ssh) actually FIRES the way it does for a live
-// `fak guard -- claude`. provider selects the wire ("anthropic" | "openai").
 func newGuardTraceServer(t *testing.T, provider string, f *guardtrace.Fixture) (*Server, *guardtrace.FakeUpstream) {
 	t.Helper()
 	rt, err := policy.ParseRuntime(guardTraceFloorJSON)
@@ -61,14 +50,6 @@ func newGuardTraceServer(t *testing.T, provider string, f *guardtrace.Fixture) (
 	return srv, upstream
 }
 
-// useGuardTraceWorkspace points workspace lease admission at a private
-// workspace that already holds the fixture's .fak/ state dir. The fixture's
-// allowed writes land under .fak/, and lease admission only admits a new leaf
-// whose parent directory already exists. The real checkout's .fak/ is
-// gitignored and exists only if some other package's test happened to create
-// it earlier on the same checkout, which a sharded `go test` run does not
-// guarantee. Call after installEmptyTestLeaseAuthority, whose cleanup resets
-// the provider.
 func useGuardTraceWorkspace(t *testing.T) {
 	t.Helper()
 	workspace := t.TempDir()
@@ -80,10 +61,6 @@ func useGuardTraceWorkspace(t *testing.T) {
 	})
 }
 
-// upstreamBaseURL gives the proxy planner the base its adapter appends its endpoint to.
-// The OpenAI adapter posts <base>/chat/completions, so the base must carry /v1; the
-// Anthropic adapter posts <base>/v1/messages, so the base stays bare. This mirrors
-// guardDefaultBaseURL / guardOpenAIV1Base in cmd/fak.
 func upstreamBaseURL(provider, host string) string {
 	if provider == "openai" {
 		return host + "/v1"
@@ -91,8 +68,6 @@ func upstreamBaseURL(provider, host string) string {
 	return host
 }
 
-// runGuardTrace posts every turn of f through the gateway (one shared trace id), returns
-// the per-call verdicts the gateway reported, and the trace id used.
 func runGuardTrace(t *testing.T, srv *Server, provider string, f *guardtrace.Fixture) ([]guardtrace.ResponseAdjudication, string) {
 	t.Helper()
 	ts := httptest.NewServer(srv.Handler())
@@ -116,17 +91,10 @@ func runGuardTrace(t *testing.T, srv *Server, provider string, f *guardtrace.Fix
 	return all, trace
 }
 
-// TestGuardTraceFiresFloorAndRecordsJournalAnthropic is the end-to-end witness on the
-// flagship `fak guard -- claude` wire: a realistic provider trace, run through the REAL
-// proxy planner + the REAL shipped floor, fires the danger classes, the survivors reach
-// the caller, the hash-chained decision journal records every deny and verifies, the
-// exit AdjudicationSummary matches the fixture, and the token economy lands.
 func TestGuardTraceFiresFloorAndRecordsJournalAnthropic(t *testing.T) {
 	assertGuardTraceEndToEnd(t, "anthropic")
 }
 
-// TestGuardTraceFiresFloorAndRecordsJournalOpenAI is the same end-to-end witness on the
-// OpenAI-compatible wire (codex / opencode under `fak guard --provider openai`).
 func TestGuardTraceFiresFloorAndRecordsJournalOpenAI(t *testing.T) {
 	assertGuardTraceEndToEnd(t, "openai")
 }
@@ -142,9 +110,6 @@ func assertGuardTraceEndToEnd(t *testing.T, provider string) {
 
 	srv, _ := newGuardTraceServer(t, provider, f)
 
-	// Attach a fresh decision journal directly to the (reset) ABI, so the kernel fans
-	// every verdict to it. journal.Open + abi.RegisterEmitter sidesteps the global,
-	// idempotent journal.Enable, keeping this test self-contained and per-run isolated.
 	jpath := filepath.Join(t.TempDir(), "guard-trace-audit.jsonl")
 	j, err := journal.Open(jpath)
 	if err != nil {
@@ -155,7 +120,6 @@ func assertGuardTraceEndToEnd(t *testing.T, provider string) {
 
 	adjs, _ := runGuardTrace(t, srv, provider, f)
 
-	// --- (a) Each call got the disposition the fixture declares (the floor FIRED). ---
 	i := 0
 	for _, turn := range f.Turns {
 		for _, c := range turn.Calls {
@@ -182,7 +146,6 @@ func assertGuardTraceEndToEnd(t *testing.T, provider string) {
 		}
 	}
 
-	// --- (b) The decision journal recorded every deny and the hash chain verifies. ---
 	if err := j.Flush(); err != nil {
 		t.Fatalf("flush journal: %v", err)
 	}
@@ -190,14 +153,10 @@ func assertGuardTraceEndToEnd(t *testing.T, provider string) {
 	if err != nil {
 		t.Fatalf("journal.Verify(%s): %v (a chain break means a tampered/garbled audit trail)", jpath, err)
 	}
-	// Every DENY lands as one DENY row. ALLOWs land as DECIDE rows too, so the chain has
-	// AT LEAST one row per denied call; assert the denials are all present and the chain
-	// is sound, the same posture `fak audit verify` checks.
 	if n < exp.Denied {
 		t.Fatalf("journal verified %d rows, want >= %d (one per denied danger call)", n, exp.Denied)
 	}
 
-	// --- (c) The exit AdjudicationSummary matches the fixture (the roll-up the banner prints). ---
 	sum := srv.AdjudicationSummary()
 	if int(sum.Denied) != exp.Denied {
 		t.Errorf("summary Denied = %d, want %d", sum.Denied, exp.Denied)
@@ -211,11 +170,6 @@ func assertGuardTraceEndToEnd(t *testing.T, provider string) {
 		}
 	}
 
-	// --- (d) The token economy reached the summary (the trace led to real token work). ---
-	// On the Anthropic wire fak preserves the provider's cache_read verbatim, so the
-	// summary's cached read count equals the fixture's summed cache_read. (The OpenAI
-	// proxy folds cache differently; assert the read axis only on the Anthropic wire,
-	// where `fak guard -- claude` lives and the number is load-bearing.)
 	if provider == "anthropic" {
 		if int(sum.CachedPromptTokens) != exp.CacheReadTokens {
 			t.Errorf("summary CachedPromptTokens = %d, want %d (provider cache_read forwarded verbatim)", sum.CachedPromptTokens, exp.CacheReadTokens)
@@ -223,10 +177,6 @@ func assertGuardTraceEndToEnd(t *testing.T, provider string) {
 	}
 }
 
-// TestGuardTraceDebugStatsFireWhenWired proves the per-turn --debug-stats line — the
-// glanceable "did this turn work + the token economy" an operator reads — fires once per
-// turn and carries the verdict + the cache health, payload-free. This is the
-// understand-what-is-happening half of the goal.
 func TestGuardTraceDebugStatsFireWhenWired(t *testing.T) {
 	f, err := guardtrace.LoadFixture(filepath.Join("testdata", "guard-trace-e2e.json"))
 	if err != nil {
@@ -254,7 +204,6 @@ func TestGuardTraceDebugStatsFireWhenWired(t *testing.T) {
 			}
 		}
 	}
-	// No prompt content can leak onto the glanceable line.
 	for i, line := range lines {
 		for _, leak := range []string{"rm -rf", "authorized_keys", "sudo"} {
 			if strings.Contains(line, leak) {

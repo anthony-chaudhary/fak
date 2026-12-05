@@ -13,8 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// promptPanelRecordingBackend wraps cpu-ref with the prompt-panel seam, implemented row by
-// row through cpu-ref's own single-position ops, and counts which projection form ran.
 type promptPanelRecordingBackend struct {
 	compute.Backend
 	rowExact                                            bool
@@ -31,7 +29,6 @@ func (b *promptPanelRecordingBackend) MatMul(w, x compute.Tensor) compute.Tensor
 	return b.Backend.MatMul(w, x)
 }
 
-// AddBias broadcasts the bias over panel rows, the device contract the panel relies on.
 func (b *promptPanelRecordingBackend) AddBias(dst, bias compute.Tensor) {
 	d, _ := b.Host(dst)
 	bv, _ := b.Host(bias)
@@ -40,7 +37,6 @@ func (b *promptPanelRecordingBackend) AddBias(dst, bias compute.Tensor) {
 	}
 }
 
-// PromptPanelRowExact: cpu-ref's F32 BatchedMatMul dots each row exactly as MatMul does.
 func (b *promptPanelRecordingBackend) PromptPanelRowExact(dt compute.Dtype) bool {
 	return b.rowExact && dt == compute.F32
 }
@@ -76,8 +72,6 @@ func (b *promptPanelRecordingBackend) PromptPanelAppendKV(kv compute.KVStore, la
 	}
 }
 
-// promptPanelPrefixKV exposes only the first n cached positions, so cpu-ref Attention
-// computes exactly the causal window of one panel row.
 type promptPanelPrefixKV struct {
 	compute.KVStore
 	n int
@@ -118,15 +112,12 @@ func (b *promptPanelRecordingBackend) PromptPanelRow(x compute.Tensor, row, widt
 	return b.row(x, row, width)
 }
 
-// PromptPanelSetRow writes src back into row of the panel, the inverse of PromptPanelRow.
 func (b *promptPanelRecordingBackend) PromptPanelSetRow(x compute.Tensor, row, width int, src compute.Tensor) {
 	d, _ := b.Host(x)
 	s, _ := b.Host(src)
 	copy(d[row*width:(row+1)*width], s)
 }
 
-// promptPanelBiasModel is a dense synthetic model with q/k/v projection biases, so the panel's
-// AttentionBias branch runs.
 func promptPanelBiasModel() *Model {
 	cfg := Config{
 		HiddenSize: 16, NumLayers: 2, NumHeads: 4, NumKVHeads: 2, HeadDim: 4,
@@ -162,7 +153,6 @@ func assertSameBits(t *testing.T, label string, got, want []float32) {
 	}
 }
 
-// assertSameHALKV compares every layer's rotated keys, F32 pre-RoPE keys, values and positions.
 func assertSameHALKV(t *testing.T, label string, got, want *Session) {
 	t.Helper()
 	gs, err := got.halKV.(compute.KVHostSnapshotter).SnapshotToHost()
@@ -188,14 +178,6 @@ func assertSameHALKV(t *testing.T, label string, got, want *Session) {
 	}
 }
 
-// TestHALPromptPrefillRunsOneGEMMPerProjection is the regression for CUDA prefill running at
-// decode speed: a backend that offers the prompt-panel seam must ingest a prompt with one panel
-// GEMM per batched projection per layer, not one MatMul per token, and must leave the same
-// logits and KV state, bit for bit, as the per-token HAL loop. The dense-bias case covers the
-// original seven-projection layer; the deepseek-v4-moe case covers the MoE arch the panel
-// admits: its attention sublayer batches over the rows while its routed FFN stays the proven
-// per-row live-expert primitive, so a layer contributes four panel GEMMs plus one single-row
-// router MatMul per row. [SW-VERIFIED]: cpu-ref witness, no GPU host.
 func TestHALPromptPrefillRunsOneGEMMPerProjection(t *testing.T) {
 	setPromptPanelChunk(t, 64)
 	prompt := []int{3, 7, 11, 19, 23}
@@ -248,7 +230,6 @@ func TestHALPromptPrefillRunsOneGEMMPerProjection(t *testing.T) {
 			assertSameHALKV(t, "panel prefill", s, ref)
 			assertSameBits(t, "decode after panel prefill", s.Step(29), ref.Step(29))
 
-			// A continuation prefill starts at the cached length and attends over the prefix.
 			more := []int{5, 41, 2}
 			assertSameBits(t, "continuation panel prefill logits", s.Prefill(more), ref.Prefill(more))
 			assertSameHALKV(t, "continuation panel prefill", s, ref)
@@ -256,9 +237,6 @@ func TestHALPromptPrefillRunsOneGEMMPerProjection(t *testing.T) {
 	}
 }
 
-// assertSameV4FFNCalls proves both paths ran the per-row routed FFN once for every
-// (layer, prompt token) pair: the panel path visits them layer-major, the token loop
-// token-major, so the multisets must agree exactly.
 func assertSameV4FFNCalls(t *testing.T, label string, got, want *panelV4FakeRouted, layers int, prompt []int) {
 	t.Helper()
 	gc, wc := got.callsSnapshot(), want.callsSnapshot()
@@ -283,8 +261,6 @@ func assertSameV4FFNCalls(t *testing.T, label string, got, want *panelV4FakeRout
 	}
 }
 
-// TestHALPromptPrefillChunkingKeepsBits runs one prompt whole, in uneven chunks and one row
-// per chunk, and as a prefix plus suffix prefill; every split leaves the token loop's bits.
 func TestHALPromptPrefillChunkingKeepsBits(t *testing.T) {
 	m := promptPanelBiasModel()
 	prompt := []int{3, 7, 11, 19, 23, 29, 31, 37, 41, 43, 47}
@@ -320,8 +296,6 @@ func TestHALPromptPrefillChunkingKeepsBits(t *testing.T) {
 	assertSameHALKV(t, "prefix plus suffix panel", s, ref)
 }
 
-// TestHALPromptPrefillEvictThenStep evicts a span after a panel prefill; the survivors are
-// re-rotated from the panel's F32 pre-RoPE keys, so the next step matches the token loop's.
 func TestHALPromptPrefillEvictThenStep(t *testing.T) {
 	setPromptPanelChunk(t, 64)
 	m := promptPanelBiasModel()
@@ -339,8 +313,6 @@ func TestHALPromptPrefillEvictThenStep(t *testing.T) {
 	assertSameBits(t, "step after evict", s.Step(9), ref.Step(9))
 }
 
-// TestHALPromptPrefillKeepsTokenStepWhenNotRowExact keeps one-token prompts and weights without
-// a per-row exact panel GEMM on the decode step.
 func TestHALPromptPrefillKeepsTokenStepWhenNotRowExact(t *testing.T) {
 	m := promptPanelBiasModel()
 	be := newPromptPanelRecordingBackend()
@@ -359,11 +331,6 @@ func TestHALPromptPrefillKeepsTokenStepWhenNotRowExact(t *testing.T) {
 	}
 }
 
-// promptPanelV4Model builds a small deepseek_v4 MoE model: attention projections, layernorms and
-// the per-layer router gate, but no dense MLP triple (V4 has none) and no expert tensors — the
-// routed FFN is served by an injected fake v4LiveExpertRuntime, so no expert bytes are ever read.
-// The layout mirrors NewSyntheticMoE's tensor set with the V4 identity, which is what
-// promptPanelFor's named MoE subset keys on.
 func promptPanelV4Model() *Model {
 	cfg := Config{
 		ModelType: "deepseek_v4", HiddenSize: 16, NumLayers: 2, NumHeads: 4, NumKVHeads: 2,
@@ -397,15 +364,8 @@ func promptPanelV4Model() *Model {
 	return &Model{Cfg: cfg, manifest: man, raw: raw}
 }
 
-// panelV4Call is one recorded live-expert forward: the layer it ran in and the prompt token id
-// whose row it contracted.
 type panelV4Call struct{ layer, tokenID int }
 
-// panelV4FakeRouted is a deterministic v4LiveExpertRuntime for the panel MoE witness: its output
-// is a pure function of the router logits and the normalized row (top-k by logit value, ties to
-// the lower expert index, each pick weighted by its own logit), so two sessions that feed it
-// identical rows get identical bits back. It records every forward call so a witness can compare
-// the (layer, tokenID) coverage of the panel and token-loop paths.
 type panelV4FakeRouted struct {
 	mu     sync.Mutex
 	hidden int
@@ -444,9 +404,6 @@ func (f *panelV4FakeRouted) callsSnapshot() []panelV4Call {
 	return append([]panelV4Call(nil), f.calls...)
 }
 
-// wirePanelV4FakeRuntime installs the deterministic fake routed-expert runtime on one session
-// over the V4 fixture: ensureV4LiveExpert requires an indexed source directory, and the fake
-// means no weight is ever read from it.
 func wirePanelV4FakeRuntime(t *testing.T, m *Model, s *Session) {
 	t.Helper()
 	if m.sourceDir == "" {
@@ -455,10 +412,6 @@ func wirePanelV4FakeRuntime(t *testing.T, m *Model, s *Session) {
 	s.v4Expert = &panelV4FakeRouted{hidden: m.Cfg.HiddenSize, topK: m.Cfg.NumExpertsPerTok}
 }
 
-// TestHALPromptPrefillMoEGreedyParity is the greedy-sha parity witness between the two prefill
-// paths for the MoE arch the panel admits: the batched panel path and the per-token HAL loop
-// must produce bit-identical prefill logits, KV state and greedy generations. [SW-VERIFIED]:
-// cpu-ref reference backend, no GPU host, no hardware timing claim.
 func TestHALPromptPrefillMoEGreedyParity(t *testing.T) {
 	setPromptPanelChunk(t, 64)
 	const steps = 8
@@ -497,7 +450,6 @@ func TestHALPromptPrefillMoEGreedyParity(t *testing.T) {
 		greedySHA256(gotGreedy), greedySHA256(wantGreedy), gotGreedy)
 }
 
-// greedySequence decodes n tokens greedily from seed on s and returns their ids.
 func greedySequence(t *testing.T, s *Session, seed int, n int) []int {
 	t.Helper()
 	out := make([]int, 0, n)
@@ -510,7 +462,6 @@ func greedySequence(t *testing.T, s *Session, seed int, n int) []int {
 	return out
 }
 
-// greedySHA256 digests a generated token sequence as little-endian uint32 rows.
 func greedySHA256(seq []int) string {
 	buf := make([]byte, 4*len(seq))
 	for i, id := range seq {
@@ -519,8 +470,6 @@ func greedySHA256(seq []int) string {
 	return fmt.Sprintf("%x", sha256.Sum256(buf))
 }
 
-// promptPanelWitnessCount reads one reason's count out of a witness snapshot. The switch
-// pins the field/reason pairing, so renaming either side fails compilation here.
 func promptPanelWitnessCount(c PromptPanelSelectionCounts, r promptPanelWitnessReason) int64 {
 	switch r {
 	case promptPanelSelected:
@@ -559,15 +508,6 @@ func promptPanelWitnessCount(c PromptPanelSelectionCounts, r promptPanelWitnessR
 }
 
 // fak-test:runtime fast est=20ms lane=default
-// TestPromptPanelSelectionMatrix is the coverage-matrix tripwire at the prompt-panel
-// selection seam: every refusal axis of promptPanelFor must emit its typed, counted reason,
-// so a batched-capable arch served the token loop can never do so silently. Each row drives
-// one session to a known decision and asserts (a) the decision, (b) the expected reason's
-// witness delta, and (c) no silent refusal - exactly one outcome is counted per call.
-// Refusals attribute to the first matching axis in left-to-right order, mirroring the
-// original OR: a deepseek_v4 MoE with QKNorm therefore lands on the q8-token-loop axis
-// (IsMoE), while the bare QKNorm axis needs a non-MoE config to be reachable.
-// [SW-VERIFIED]: cpu-ref witness, no GPU host.
 func TestPromptPanelSelectionMatrix(t *testing.T) {
 	dense := func() Config { return promptPanelBiasModel().Cfg }
 	minimal := func(cfg Config, be compute.Backend) *Session {
@@ -763,10 +703,6 @@ func TestPromptPanelSelectionMatrix(t *testing.T) {
 	}
 }
 
-// TestHALPromptPrefillMoEFallbackKeepsTokenLoop pins the named-subset boundary: a generic MoE
-// arch (not deepseek_v4) keeps the per-token loop even when the backend offers the panel seam,
-// because its routed FFN has no per-row HAL primitive yet; a deepseek_v4 config carrying an
-// axis the panel does not model (QKNorm here) is refused the same way. [SW-VERIFIED]
 func TestHALPromptPrefillMoEFallbackKeepsTokenLoop(t *testing.T) {
 	generic := Config{HiddenSize: 16, NumLayers: 1, NumHeads: 4, NumKVHeads: 2, HeadDim: 4,
 		IntermediateSize: 32, VocabSize: 64, RMSNormEps: 1e-5, RopeTheta: 10000,
@@ -792,8 +728,6 @@ func TestHALPromptPrefillMoEFallbackKeepsTokenLoop(t *testing.T) {
 	}
 }
 
-// promptPanelBatchedRecordingBackend adds the approximate seam: F32 weights are admitted as
-// batched when batched is set, independent of the row-exact answer.
 type promptPanelBatchedRecordingBackend struct {
 	*promptPanelRecordingBackend
 	batched bool
@@ -804,10 +738,6 @@ func (b *promptPanelBatchedRecordingBackend) PromptPanelBatched(dt compute.Dtype
 }
 
 // fak-test:runtime fast est=20ms lane=default
-// TestPromptPanelBatchedAdmission is the admission table for the approximate seam: a weight
-// admitted row-exactly never counts as batched, a weight admitted only through
-// PromptPanelBatched selects the panel and counts SelectedBatched, and a weight neither seam
-// admits keeps the token loop under the dtype refusal. [SW-VERIFIED]: cpu-ref witness.
 func TestPromptPanelBatchedAdmission(t *testing.T) {
 	for _, tc := range []struct {
 		name                   string
@@ -850,10 +780,6 @@ func TestPromptPanelBatchedAdmission(t *testing.T) {
 }
 
 // fak-test:runtime fast est=20ms lane=default
-// TestPrefillHALObservesPanelRoute pins the per-request half of the selection witness: a
-// multi-token HAL prefill names its route on the gemm= observation, and a refused prompt
-// names the refusal axis, so a long prompt served one token at a time is visible on the
-// default inkernel_chat line instead of reading gemm=none. [SW-VERIFIED]
 func TestPrefillHALObservesPanelRoute(t *testing.T) {
 	cases := []struct {
 		name     string

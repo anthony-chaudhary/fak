@@ -1,12 +1,5 @@
 //go:build vulkan && (windows || linux) && cgo
 
-// Physical opt-in witness on any Vulkan device (Halo 8060S or a discrete card).
-// The router module is not in the trusted shader registry yet, so compile it
-// into the runtime SPIR-V directory first:
-//   glslc -O --target-env=vulkan1.2 -fshader-stage=comp internal/compute/shaders/v41_router_topk.comp -o "$FAK_VULKAN_SPIRV/v41_router_topk.spv"
-//   FAK_VULKAN_REQUIRE_DEVICE=1 go test -tags vulkan ./internal/model -run '^TestV41RouterTopKVulkan$' -count=1 -timeout=5m
-// The backend is process-shared, so this witness runs serially.
-
 package model
 
 import (
@@ -62,7 +55,6 @@ func TestV41RouterTopKVulkan(t *testing.T) {
 	}
 	const rows = 256
 	worst := 0.0
-	// The digest binds every device pick bit, so two router builds compare exactly.
 	digest := sha256.New()
 	word := func(v uint32) { _ = binary.Write(digest, binary.LittleEndian, v) }
 	for _, full := range []bool{false, true} {
@@ -137,7 +129,6 @@ func TestV41RouterTopKVulkan(t *testing.T) {
 	if !errors.As(err, &route) || route.Field != "logits" || !s.BackendSessionClosed() {
 		t.Fatalf("non-finite logit: %v", err)
 	}
-	// Two faults in different lanes: the lower expert's earlier stage wins.
 	two, twoBias := v41RouterFixture(rng)
 	two[300], two[77] = float32(math.NaN()), float32(math.Inf(1))
 	lt := uploadHostF32Class(be, []int{1, cfg.Experts}, two, compute.MemoryActivation, "V4.1 router witness")
@@ -155,8 +146,6 @@ func TestV41RouterTopKVulkan(t *testing.T) {
 	t.Logf("V41_ROUTER_TOPK_COMPLETE rows=%d max_abs_weight_delta=%.3g picks_sha256=%x", rows, worst, digest.Sum(nil))
 }
 
-// BenchmarkV41RouterTopKVulkanDecodeRow times one decode-shape route (rows=1),
-// including its submit and pick readback, on an actual Vulkan device.
 func BenchmarkV41RouterTopKVulkanDecodeRow(b *testing.B) {
 	be, ok := compute.Lookup("vulkan")
 	if !ok || be == nil || be.Name() != "vulkan" || !be.Caps().DeviceMemory {

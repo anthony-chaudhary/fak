@@ -1,19 +1,5 @@
 package gateway
 
-// ep_completions_stall_test.go — the legacy-completions sibling of
-// ep_stream_stall_test.go (#5514).
-//
-// #5399 gave POST /v1/chat/completions an EARLY SSE preamble so a stream:true turn
-// served by the BUFFERED path proves the socket alive before the decode starts. The
-// legacy text-completion wire (POST /v1/completions) shares the same served path and
-// the same Complete-only planners, but wrote its first byte — status line, headers,
-// first chunk — only after completeServed returned, so it kept the identical stall.
-//
-// These tests model that topology in-process with no weights and no device, reusing
-// collectivePlanner (a Complete-ONLY planner that parks in a modeled per-step
-// collective) and the SSE tap from ep_stream_stall_test.go. Every wait is bounded, so
-// they can fail loudly but never hang a suite.
-
 import (
 	"encoding/json"
 	"net/http"
@@ -26,10 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// decodeCompletionSSEChunk parses one legacy `text_completion` SSE line. It is the
-// text-wire counterpart of decodeSSEChunk: the legacy chunk carries a bare `text`
-// per choice rather than a chat `delta`, which is exactly the shape difference this
-// route must PRESERVE while it adopts the chat route's preamble timing.
 func decodeCompletionSSEChunk(t *testing.T, line string) CompletionStreamResponse {
 	t.Helper()
 	data, ok := strings.CutPrefix(line, "data: ")
@@ -43,15 +25,6 @@ func decodeCompletionSSEChunk(t *testing.T, line string) CompletionStreamRespons
 	return chunk
 }
 
-// TestCompletionsStreamingEmitsPreambleBeforeCollectiveJoin is the #5514 witness. A
-// legacy-completions client asks for stream:true against a Complete-only planner that
-// parks in the modeled collective. Before that collective is released the client must
-// ALREADY hold the status line, the SSE headers, and an opening `text_completion`
-// chunk — otherwise a multi-rank decode is indistinguishable from a dead socket for
-// its whole duration, the same 1120+ second window the chat fix removed.
-//
-// Against the pre-fix gateway nothing reaches the client until completeServed returns
-// (writeCompletionStream is what wrote the headers), so the preamble waits fail here.
 func TestCompletionsStreamingEmitsPreambleBeforeCollectiveJoin(t *testing.T) {
 	planner := newCollectivePlanner("test-model", "rank0 decoded through the collective", nil)
 	var releaseOnce sync.Once
@@ -61,9 +34,6 @@ func TestCompletionsStreamingEmitsPreambleBeforeCollectiveJoin(t *testing.T) {
 	srv.planner = planner
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	// Registered AFTER ts.Close so LIFO cleanup frees the parked decode FIRST: a failing
-	// run tears down immediately instead of waiting out the modeled collective's own
-	// hard bound while httptest.Server.Close blocks on the live connection.
 	t.Cleanup(release)
 
 	body, err := json.Marshal(CompletionRequest{
@@ -75,8 +45,6 @@ func TestCompletionsStreamingEmitsPreambleBeforeCollectiveJoin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// tapChatStream is wire-agnostic: it POSTs a body and hands back the response head
-	// and each SSE line as they arrive. Point it at the legacy route.
 	tap := tapChatStream(ts.URL+"/v1/completions", body)
 
 	resp := tap.waitHead(t, epStallBudget,
@@ -90,9 +58,6 @@ func TestCompletionsStreamingEmitsPreambleBeforeCollectiveJoin(t *testing.T) {
 
 	opening := decodeCompletionSSEChunk(t, tap.waitFrame(t, epStallBudget,
 		"no first SSE byte before the modeled collective join — the #5514 legacy-completions stall"))
-	// Schema, not shape-drift: the preamble chunk must still be a legacy text_completion
-	// object with a `text` field. Emitting a chat-shaped frame here would "fix" the
-	// stall by breaking every real legacy client.
 	if opening.Object != "text_completion" {
 		t.Fatalf("opening object = %q, want text_completion", opening.Object)
 	}
@@ -112,16 +77,12 @@ func TestCompletionsStreamingEmitsPreambleBeforeCollectiveJoin(t *testing.T) {
 		t.Fatalf("opening id = %q, want the legacy cmpl- prefix", opening.ID)
 	}
 
-	// The preamble is not a race against a no-op planner: the decode really is parked
-	// inside the modeled collective at this point, and only this test can free it.
 	select {
 	case <-planner.joined:
 	case <-time.After(epStallBudget):
 		t.Fatal("the modeled decode never entered the collective — the repro is not exercising the buffered path")
 	}
 
-	// Release the collective: the turn now exists and the rest of the stream must land,
-	// byte-identical to what the pre-preamble writer produced.
 	release()
 	rest := tap.drain(t, 15*time.Second)
 	var text strings.Builder
@@ -164,12 +125,6 @@ func TestCompletionsStreamingEmitsPreambleBeforeCollectiveJoin(t *testing.T) {
 	}
 }
 
-// TestCompletionsStreamingPostPreambleUpstreamErrorIsSSEErrorEvent covers the cost of
-// opening the legacy stream early: once the 200 and the SSE headers are on the wire
-// the handler can no longer answer with a real HTTP status, so an upstream failure
-// landing AFTER the preamble has to arrive as an OpenAI-shaped SSE error event
-// followed by [DONE] — never a silently truncated stream, and never the upstream's
-// raw body.
 func TestCompletionsStreamingPostPreambleUpstreamErrorIsSSEErrorEvent(t *testing.T) {
 	const upstreamSecret = "raw-upstream-body-must-not-cross-the-boundary"
 	planner := newCollectivePlanner("test-model", "", &agent.UpstreamStatusError{
@@ -184,7 +139,6 @@ func TestCompletionsStreamingPostPreambleUpstreamErrorIsSSEErrorEvent(t *testing
 	srv.planner = planner
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	// See the sibling test: LIFO order frees the parked decode before Close waits on it.
 	t.Cleanup(release)
 
 	body, err := json.Marshal(CompletionRequest{

@@ -19,15 +19,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/perfledger"
 )
 
-// perf_ledger_served_test.go — the per-request perf row witnessed from a SERVED
-// request over a real TCP listener, not from a hand call into the metrics fold.
-// Each case boots the gateway behind httptest.NewServer with the durable ledger
-// attached, drives /v1/chat/completions the way a client does (buffered and
-// streamed), then reads the row back three ways: /v1/fak/perf/recent, the
-// compact line, and the JSONL file `fak perf` tails with the server down.
-
 // fak-test:runtime fast est=3s lane=default — synthetic in-kernel model on the CPU
-// reference path plus a loopback upstream; no weights, no network.
 
 type perfServedHarness struct {
 	t    *testing.T
@@ -94,7 +86,6 @@ func (h *perfServedHarness) compact() string {
 	return strings.TrimSpace(string(raw))
 }
 
-// durable closes the writer and returns what `fak perf` would read off disk.
 func (h *perfServedHarness) durable() []perfledger.Record {
 	h.t.Helper()
 	if err := h.w.Close(); err != nil {
@@ -261,12 +252,10 @@ func TestPerfLedgerServedNativeTurnsCarryEngineAnatomy(t *testing.T) {
 	if wantTTFTMeasured < 2 {
 		t.Fatalf("ordinary cohort lost measured TTFT: measured=%d", wantTTFTMeasured)
 	}
-	// Preserve the full live timing for the durable round-trip comparison.
 	liveStrictTimingJSON, err := json.Marshal(rep.Records[2].NativeTiming)
 	if err != nil {
 		t.Fatalf("marshal full live strict row timing: %v", err)
 	}
-	// Host-work fields sample process CPU, which is not receipt-derived.
 	strictTiming := *rep.Records[2].NativeTiming
 	strictTiming.CPUMSPerToken, strictTiming.HostShare, strictTiming.HostResultBookkeeping = nil, nil, nil
 	strictTimingJSON, err := json.Marshal(&strictTiming)

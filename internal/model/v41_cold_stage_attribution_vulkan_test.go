@@ -1,11 +1,5 @@
 //go:build vulkan && (windows || linux) && cgo
 
-// Run from the repository root with the coupled shader bundle:
-// FAK_VULKAN_SPIRV="$PWD/internal/compute/spirv" FAK_VULKAN_REQUIRE_DEVICE=1 FAK_VULKAN_DISPATCH_PROFILE=1 go test -tags vulkan ./internal/model -run '^TestV41ColdStageAttributionVulkan$' -count=1 -v
-// Without FAK_VULKAN_DISPATCH_PROFILE=1 the rows still close and the always-on
-// device_submits still name each stage's submits; the profiler's dispatch and
-// submit counts are then flagged not live instead of reading as zero work.
-
 package model
 
 import (
@@ -15,12 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// TestV41ColdStageAttributionVulkan is the device half of the stage witness:
-// on a real Vulkan backend the stage rows of a cold prefill and of each decode
-// step close exactly on the backend's own BackendExecutionDelta, always-on
-// submit and DeviceWork totals, every row's always-on submits equal the
-// profiler's when it is on, the routed and attention stages own device work,
-// and attribution leaves every logit bit-identical.
 // fak-test:justify why=integration when=changed:internal/model/v41_cold_stage_attribution*.go,internal/compute/vulkan_backend_counters.go
 // fak-test:runtime slow est=20s lane=optin
 func TestV41ColdStageAttributionVulkan(t *testing.T) {

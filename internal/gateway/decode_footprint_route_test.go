@@ -114,8 +114,6 @@ func TestDecodeFootprintLiveRouteAvoidsMateriallyLargerBooking(t *testing.T) {
 	if want := `fak_gateway_fleet_worker_booked_output_blocks{worker="w1"} 256`; !strings.Contains(metrics.String(), want) {
 		t.Fatalf("fleet metrics missing live booked output %q\n%s", want, metrics.String())
 	}
-	// Equalize request count. Both workers also hold the same prefix; only the
-	// anticipated output booking should distinguish their live route scores.
 	if err := membership.Acquire("w2"); err != nil {
 		t.Fatalf("sentinel Acquire(w2): %v", err)
 	}

@@ -20,7 +20,6 @@ func TestPagedKVForkMeasuredProvesZeroCloneAndCOW(t *testing.T) {
 		t.Fatalf("physical blocks after fork = %d, want %d", pool.PhysicalBlocks(), before)
 	}
 
-	// The first divergent write copies only the shared tail block, not the prefix.
 	K := make([][]float32, pool.nLayers)
 	V := make([][]float32, pool.nLayers)
 	for i := range K {

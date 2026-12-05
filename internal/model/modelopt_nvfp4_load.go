@@ -8,21 +8,12 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// nvfp4Weight is one resident ModelOpt NVFP4 projection: the packed weight is
-// owned by be, which must implement compute.NVFP4MatMulBackend.
 type nvfp4Weight struct {
 	be      compute.Backend
 	w       compute.Tensor
 	out, in int
 }
 
-// LoadModelOptNVFP4Dir loads a ModelOpt NVFP4 safetensors directory (sharded or
-// single-file). Float tensors land in the f32 manifest; every packed NVFP4
-// triple becomes a resident projection owned by be (compute.Default() when nil)
-// and is served through compute.MatMulNVFP4 by residentMatRows. A backend
-// without the native W4A4 capability, or one whose policy refuses it (e.g. an
-// sm_120 device below cuBLAS 12.8.4), is refused at load with
-// compute.ErrNVFP4GEMMUnsupported rather than silently widened.
 func LoadModelOptNVFP4Dir(dir string, be compute.Backend) (*Model, error) {
 	var cfg Config
 	if err := readJSON(filepath.Join(dir, "config.json"), &cfg); err != nil {
@@ -37,9 +28,6 @@ func LoadModelOptNVFP4Dir(dir string, be compute.Backend) (*Model, error) {
 	} else if !ok {
 		return nil, fmt.Errorf("%w: %s declares no ModelOpt NVFP4 quantization", ErrModelOptNVFP4Config, dir)
 	}
-	// A detected mixed NVFP4+MXFP8 declaration refuses before any tensor is
-	// quantized or resident: mixed-precision execution is not wired yet
-	// (fak#14364, fak#14365).
 	if mopt.Mixed != nil {
 		return nil, refuseModelOptMixed(mopt.Mixed)
 	}
@@ -96,8 +84,6 @@ func sortedShardKeys(m map[string]*ModelOptNVFP4Source) []string {
 	return keys
 }
 
-// admitNVFP4Projection proves be executes a W4A4 product before any weight is
-// uploaded, so an unsupported device fails at load with a typed error.
 func admitNVFP4Projection(be compute.Backend) error {
 	if _, ok := be.(compute.NVFP4MatMulBackend); !ok {
 		return fmt.Errorf("%w: backend %q has no native NVFP4 W4A4 capability", compute.ErrNVFP4GEMMUnsupported, be.Name())
@@ -122,10 +108,6 @@ func admitNVFP4Projection(be compute.Backend) error {
 	return nil
 }
 
-// nvfp4MatRows computes y = W·x for one token: x is quantized to NVFP4 with a
-// dynamic per-tensor global scale (ModelOpt's static input_scale is not yet
-// consumed) and multiplied through compute.MatMulNVFP4. Errors, including
-// ErrNVFP4GEMMUnsupported, panic like every other resident-dispatch failure.
 func nvfp4MatRows(name string, qt *nvfp4Weight, x []float32) []float32 {
 	host, err := compute.QuantizeNVFP4(qt.be, []int{1, qt.in}, x[:qt.in])
 	if err != nil {

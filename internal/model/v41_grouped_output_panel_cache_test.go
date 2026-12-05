@@ -10,7 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// An ordinary ReaderAt deliberately offers no mapped view or retained payload.
 type v41GroupedPanelCacheReader struct {
 	data         []byte
 	calls, bytes int
@@ -111,8 +110,6 @@ func TestV41GroupedOutputPanelCachedWeights(t *testing.T) {
 				t.Fatalf("staged weights=%d, want %d", len(weights), c.OGroups+1)
 			}
 			borrower := v41DenseTestSession(t, m, b)
-			// Poisoning only the already-copied host view witnesses skipped
-			// rescanning; this does not make mutation of model weights supported.
 			var restoreHost func()
 			if !packed {
 				a := m.tensor(layerName(0, "attn.wo_a.weight"))
@@ -126,7 +123,6 @@ func TestV41GroupedOutputPanelCachedWeights(t *testing.T) {
 			call(s)                // Session-local hit.
 			s.cacheGeometryEpoch++ // Cache rebuild leaves immutable weights intact.
 			call(s)
-			// A discarded local memo must resolve the live model-owned handle.
 			s.halW, s.borrowedHALW = map[string]compute.Tensor{}, nil
 			call(s)
 			call(borrower) // Empty session memo, existing model/backend residency.
@@ -149,7 +145,6 @@ func TestV41GroupedOutputPanelCachedWeights(t *testing.T) {
 			if restoreHost != nil {
 				restoreHost()
 			}
-			// The same name, dtype and geometry cannot reuse another backend's handle.
 			otherBackend := newV41GroupedPanelQuantRecorder()
 			otherSession := v41DenseTestSession(t, m, otherBackend)
 			call(otherSession)

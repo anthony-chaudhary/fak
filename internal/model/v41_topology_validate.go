@@ -7,13 +7,6 @@ import (
 
 var errV41TopologyIndexCrossesKV = errors.New("index source segment crosses a kv source boundary")
 
-// v41ValidateSharedTopology refuses a shared-attention schedule in which a
-// compressed layer reuses an index selection computed over a different KV
-// stream than the one it attends: kvOwner(indexSource(l)) must equal kvOwner(l)
-// (DeepInfer cross_layer.py _validate_map_refines). fak's index keys are owned
-// by the KV sources, so the index-topk ⊆ index-K ⊆ KV chain is one check.
-// Resolution reuses the forward's planner; ratio admission stays with it.
-// Adapted from DeepInfer at 774ce244; see third_party/deepinfer-v41-admission/NOTICE.
 func v41ValidateSharedTopology(c Config, d41 *DeepSeekV41Config) error {
 	if d41 == nil || len(d41.KVSourceLayerIDs) == 0 {
 		return nil

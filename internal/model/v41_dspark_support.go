@@ -8,27 +8,6 @@ import (
 	"strings"
 )
 
-// Support-GGUF names and invariants adapted from antirez/ds4
-// Copyright (c) 2023-2026 The ggml authors; Copyright (c) 2023 DeepSeek.
-// Permission is hereby granted, free of charge, to any person obtaining a copy
-// of this software and associated documentation files (the "Software"), to deal
-// in the Software without restriction, including without limitation the rights
-// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
-// of the Software, and to permit persons to whom the Software is furnished to do
-// so, subject to the following conditions: The above copyright notice and this
-// permission notice shall be included in all copies or substantial portions of
-// the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-// EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-// MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO
-// EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES
-// OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
-// ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-// DEALINGS IN THE SOFTWARE.
-
-// V41DSparkGGUFHeader is a header-only storage declaration. Tensor Shape uses
-// source-axis order (the reverse of GGUF dimensions). No field certifies source
-// weight equivalence: lossless F16 expansion and MXFP4 repacking require an
-// independent original-weight audit, which this header cannot supply.
 type V41DSparkGGUFHeader struct {
 	Architecture, TargetArchitecture, SourceConfig, WeightEncoding string
 	TargetLayerIDs                                                 []int
@@ -36,8 +15,6 @@ type V41DSparkGGUFHeader struct {
 	Tensors                                                        []V41TensorRef
 }
 
-// ValidateV41DSparkGGUFHeader checks the supported three-stage artifact header;
-// success is neither weight-provenance approval nor execution admission.
 func ValidateV41DSparkGGUFHeader(h V41DSparkGGUFHeader) (Config, error) {
 	fail := func(reason string) (Config, error) {
 		return Config{}, fmt.Errorf("%w: support GGUF %s", ErrV41DSparkArtifact, reason)
@@ -61,10 +38,6 @@ func ValidateV41DSparkGGUFHeader(h V41DSparkGGUFHeader) (Config, error) {
 	if err := json.Unmarshal([]byte(h.SourceConfig), &source); err != nil || source.ModelType != "deepseek_v41" || source.Text.Layers < 1 || source.Text.Layers > 4096 || !slices.Equal(source.Quant.Block, []int{32, 32}) {
 		return fail("invalid bounded V4.1 source config or native FP8 block shape")
 	}
-	// Config.UnmarshalJSON normally overlays wrapper fields onto text_config.
-	// This donor takes geometry only from text_config, so refuse unexpected
-	// wrapper axes before invoking that parser rather than validating one
-	// geometry and silently constructing another.
 	var wrapper map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(h.SourceConfig), &wrapper); err != nil {
 		return fail("invalid source wrapper")
@@ -92,9 +65,6 @@ func ValidateV41DSparkGGUFHeader(h V41DSparkGGUFHeader) (Config, error) {
 			return fail("scalar metadata disagrees with source config: " + k)
 		}
 	}
-	// Existing native inventory supplies checked geometry and original roles.
-	// Its stage=3/block=5/hc=4 constraints intentionally remain stricter than
-	// the converter's generic block<=window check.
 	inv, err := DeepSeekV41DSparkInventory(cfg)
 	if err != nil {
 		return Config{}, err

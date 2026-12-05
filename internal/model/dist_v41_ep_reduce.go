@@ -10,13 +10,8 @@ import (
 	"time"
 )
 
-// This op is deliberately distinct from generic AllGather/AllReduce. Mixing
-// protocol generations or collective kinds is a terminal group error.
 const opV41EPReduce distOp = 4
 
-// v41EPReduction is private to the exact V4.1 path. The root invokes sum on
-// its calling goroutine, inside the Session's existing backend execution scope.
-// DistComm does not acquire a backend owner or invoke any follower callback.
 type v41EPReduction struct {
 	owners TPPlan
 	digest [32]byte
@@ -73,8 +68,6 @@ func (c *v41ExpertParallelCollective) reduce(part []float32, round v41EPReductio
 	if err = c.g.v41EPDeadline(time.Time{}); err != nil {
 		return nil, err
 	}
-	// Count completed application frames only, including length/op/vector and
-	// identity/status headers. TCP/IP overhead and failed partial I/O are absent.
 	replyBytes := uint64(9 + 4*(v41EPHeaderWords+round.width))
 	if c.g.Rank() == 0 {
 		c.sentBytes.Add(uint64(c.g.Size()-1) * replyBytes)
@@ -96,8 +89,6 @@ func (c *v41ExpertParallelCollective) reduceRoot(part []float32, plan TPPlan, ro
 		shard, conn := plan.Shards[rank], c.g.workers[rank]
 		row, err := readV41EPVector(conn, shard.Width(), true)
 		if err != nil {
-			// A rejected frame may be only partly consumed. Close that socket
-			// immediately so its sender cannot remain blocked on the remainder.
 			_ = conn.Close()
 			if cause == nil {
 				cause = fmt.Errorf("owner %d frame: %w", rank, err)
@@ -110,8 +101,6 @@ func (c *v41ExpertParallelCollective) reduceRoot(part []float32, plan TPPlan, ro
 	if cause == nil {
 		result, cause = round.reduce(gathered, plan)
 	}
-	// Both verdicts bind the entire round identity. Failure carries no result
-	// and no backend error/panic text; the original cause stays on its owner.
 	words := v41EPHeaderWords
 	if cause == nil {
 		words += round.width
@@ -135,8 +124,6 @@ func (c *v41ExpertParallelCollective) reduceRoot(part []float32, plan TPPlan, ro
 	return result, nil
 }
 
-// Keep panic identity private and intact while the root first sends a generic
-// failure verdict. The owning reduce boundary aborts/latches, then rethrows it.
 type v41EPRootPanic struct{ value any }
 
 func (*v41EPRootPanic) Error() string { return "exact root sum panicked" }
@@ -146,8 +133,6 @@ func (p *v41EPRootPanic) Unwrap() error {
 }
 
 func (r v41EPReduction) reduce(gathered []float32, plan TPPlan) (row []float32, err error) {
-	// A selected root backend can return or panic. Either must reach peers as
-	// a failure verdict before sockets close, without replay or another sum.
 	complete := false
 	defer func() {
 		if value := recover(); !complete {
@@ -177,9 +162,6 @@ func (r v41EPReduction) reduce(gathered []float32, plan TPPlan) (row []float32, 
 	return row, err
 }
 
-// The generic frame readers intentionally retain their existing semantics.
-// Only this typed protocol rejects oversized, short and trailing-byte frames
-// before allocation and requires exactly the advertised vector length.
 func readV41EPVector(conn net.Conn, words int, exact bool) ([]float32, error) {
 	if words < v41EPHeaderWords || words > v41EPMaxWords {
 		return nil, fmt.Errorf("invalid exact frame bound")

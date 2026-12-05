@@ -17,8 +17,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ratelimit"
 )
 
-// Counts are scalars in tiny HTTP bodies. Both initial requests reach the provider
-// before either may settle, so a configured cap cannot prevent the overflow setup.
 // fak-test:runtime fast est=1s
 func TestProviderOutputAccumulationRefusesNextRequest(t *testing.T) {
 	t.Setenv("FAK_PROVIDER_EXTRA_BODY_JSON", "")
@@ -134,8 +132,6 @@ func TestProviderOutputAccumulationRefusesNextRequest(t *testing.T) {
 			}
 			workers.Wait()
 			settled := gate.Snapshot()
-			// Exercise the actual next admission before asserting the captured counter,
-			// so the causal baseline witnesses the reopened window, not just arithmetic.
 			next := post()
 			if next.err != nil {
 				t.Fatal(next.err)

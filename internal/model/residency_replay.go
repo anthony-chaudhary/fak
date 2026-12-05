@@ -32,9 +32,6 @@ type ResidencyReplayReceipt struct {
 	Rollback               string         `json:"rollback"`
 }
 
-// ReplayResidency reuses shared bases while bounding resident deltas. The oldest
-// delta is evicted first; base eviction is avoided whenever one shared base plus
-// the arriving delta fits, preventing adapter churn from forcing base reloads.
 func ReplayResidency(arrivals []ResidencyArrival, capacity int64) (ResidencyReplayReceipt, error) {
 	if capacity < 0 {
 		return ResidencyReplayReceipt{}, fmt.Errorf("model: negative residency capacity")

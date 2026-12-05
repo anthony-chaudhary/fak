@@ -170,7 +170,6 @@ func TestAuthGateAllowLAN(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. LAN caller (192.168.1.100) without token -> admitted (200 OK)
 	recLAN := httptest.NewRecorder()
 	reqLAN := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 	reqLAN.RemoteAddr = "192.168.1.100:12345"
@@ -179,7 +178,6 @@ func TestAuthGateAllowLAN(t *testing.T) {
 		t.Errorf("LAN caller without token = %d, want 200 OK", recLAN.Code)
 	}
 
-	// 2. LAN caller (10.0.0.5) to root / without token -> admitted (200 OK)
 	recLANHome := httptest.NewRecorder()
 	reqLANHome := httptest.NewRequest(http.MethodGet, "/", nil)
 	reqLANHome.RemoteAddr = "10.0.0.5:12345"
@@ -188,7 +186,6 @@ func TestAuthGateAllowLAN(t *testing.T) {
 		t.Errorf("LAN caller to / without token = %d, want 200 OK", recLANHome.Code)
 	}
 
-	// 3. WAN caller (203.0.113.8) without token -> rejected (401 Unauthorized)
 	recWAN := httptest.NewRecorder()
 	reqWAN := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 	reqWAN.RemoteAddr = "203.0.113.8:12345"
@@ -197,7 +194,6 @@ func TestAuthGateAllowLAN(t *testing.T) {
 		t.Errorf("WAN caller without token = %d, want 401 Unauthorized", recWAN.Code)
 	}
 
-	// 4. WAN caller (203.0.113.8) WITH token -> admitted (200 OK)
 	recWANAuthed := httptest.NewRecorder()
 	reqWANAuthed := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 	reqWANAuthed.Header.Set("Authorization", "Bearer secret-key-123")

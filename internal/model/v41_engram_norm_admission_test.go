@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// The GGUF ships the Engram mixing norms as [hc][hidden]; admission accepts that
-// rank-2 declaration by cell count, as the consumer reads it, and still refuses a
-// wrong cell count at the Engram stage.
 // fak-test:justify why=regression when=changed:internal/model/**
 // fak-test:runtime fast est=100ms lane=default
 func TestV41EngramNormsAdmittedByCellCount(t *testing.T) {

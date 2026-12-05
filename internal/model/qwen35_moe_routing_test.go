@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// qwen35MoEBaseTensors builds the minimal attention + router + per-expert SwiGLU tensor
-// set for a one-layer E-expert MoE model, mirroring the harness in TestMoERoutingHandComputed.
-// Callers append the shared-expert tensors (or not) to exercise the qwen3_5_moe branch.
 func qwen35MoEBaseTensors(H, I, E int, router []float32) []NamedTensorF32 {
 	tensors := []NamedTensorF32{
 		{Name: "model.embed_tokens.weight", Shape: []int{4, H}, Data: make([]float32, 4*H)},
@@ -32,8 +29,6 @@ func qwen35MoEBaseTensors(H, I, E int, router []float32) []NamedTensorF32 {
 	return tensors
 }
 
-// refRoutedDelta hand-computes the routed-experts-only weighted sum for xn=[1,1] with the
-// router rows used below (top-2 = e1 then e0, norm_topk_prob renormalizing the gate weights).
 func refRoutedDelta(H, I int) []float64 {
 	logits := []float64{2, 3, 2, -2}
 	mx := 3.0
@@ -95,20 +90,14 @@ func parsedQwen35MoETestConfig(t *testing.T) Config {
 	return cfg
 }
 
-// TestQwen35MoEAbsentNormalizationUsesProductionRouting is the issue's named
-// acceptance witness for absent config normalization through route and moeFFN.
 func TestQwen35MoEAbsentNormalizationUsesProductionRouting(t *testing.T) {
 	testQwen35MoEProductionRoutingAndSharedExpert(t)
 }
 
-// TestQwen35MoESharedExpertAdded keeps the shared-expert acceptance surface explicit.
 func TestQwen35MoESharedExpertAdded(t *testing.T) {
 	testQwen35MoEProductionRoutingAndSharedExpert(t)
 }
 
-// testQwen35MoEProductionRoutingAndSharedExpert is a bounded synthetic production-path
-// regression: a parsed qwen3_5_moe config must normalize routed weights and add its
-// always-on, sigmoid-gated shared expert. It is not a full-checkpoint or external-oracle witness.
 func testQwen35MoEProductionRoutingAndSharedExpert(t *testing.T) {
 	t.Helper()
 	const H, I, E, K, SI = 2, 2, 4, 2, 2
@@ -135,7 +124,6 @@ func testQwen35MoEProductionRoutingAndSharedExpert(t *testing.T) {
 	routedGot := moeFFN{}.apply(routedOnly, 0, xn, f32Kernel{routedOnly})
 
 	tensors := append([]NamedTensorF32(nil), baseTensors...)
-	// Shared expert (SwiGLU at width SI) + scalar hidden->1 sigmoid gate.
 	tensors = append(tensors,
 		NamedTensorF32{Name: qwen35SharedExpertName(0, "gate_proj.weight"), Shape: []int{SI, H}, Data: []float32{0.5, 0, 0, 0.5}},
 		NamedTensorF32{Name: qwen35SharedExpertName(0, "up_proj.weight"), Shape: []int{SI, H}, Data: []float32{0.4, 0, 0, 0.4}},
@@ -147,9 +135,6 @@ func testQwen35MoEProductionRoutingAndSharedExpert(t *testing.T) {
 		t.Fatalf("build model: %v", err)
 	}
 
-	// Hand-computed shared-expert reference on xn=[1,1]:
-	//   g = 0.5, u = 0.4 (per channel); silu(g)*u; down scales by 0.6.
-	//   gate scalar = sigmoid(0.25*1 + 0.25*1) = sigmoid(0.5).
 	gate := 1.0 / (1.0 + math.Exp(-0.5))
 	sharedCh := 0.6 * ((0.5 / (1 + math.Exp(-0.5))) * 0.4)
 	want := refRoutedDelta(H, I)
@@ -166,15 +151,11 @@ func testQwen35MoEProductionRoutingAndSharedExpert(t *testing.T) {
 			t.Fatalf("shared additive delta[%d] = %v, want %v", i, got[i]-routedGot[i], gate*sharedCh)
 		}
 	}
-	// Shared contribution must be non-zero (else the test would pass even if the branch were dead).
 	if gate*sharedCh < 1e-6 {
 		t.Fatalf("reference shared contribution is ~0 (%v); test would be vacuous", gate*sharedCh)
 	}
 }
 
-// TestQwen35MoENoSharedExpertUnchanged proves the shared-expert branch is presence-guarded:
-// a checkpoint WITHOUT the singular shared_expert_gate tensor returns the routed-only sum,
-// so Mixtral / Qwen3-MoE stay byte-for-byte unchanged.
 func TestQwen35MoENoSharedExpertUnchanged(t *testing.T) {
 	const H, I, E, K = 2, 2, 4, 2
 	cfg := Config{

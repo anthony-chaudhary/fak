@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// Independent copy of the original serial codec; do not use the new block leaf.
 func serialKVQ8BulkReference(src []float32) KVQuantQ8_0 {
 	q := KVQuantQ8_0{N: len(src)}
 	if len(src) == 0 {
@@ -136,7 +135,6 @@ func TestPackedKVPrefillBulkAppendKeepsPrefixAndOwnership(t *testing.T) {
 	if p.len() != rows+2 || !slices.Equal(panel, before) {
 		t.Fatal("bulk append changed positions or input")
 	}
-	// Cache append owns its completed packing, not the projection panel.
 	clear(panel)
 	assertKVQ8BulkBits(t, KVQuantQ8_0{N: len(p.codes), Scale: p.scales, Codes: p.codes}, want)
 }
@@ -152,7 +150,6 @@ func TestPackedKVReservedBulkReusesOnlyOwnedCapacity(t *testing.T) {
 		p.appendRow(prefix)
 		if reserve {
 			p.reserve(rows)
-			// A previous truncation may leave nonzero bytes in spare capacity.
 			for i := len(p.codes); i < cap(p.codes); i++ {
 				p.codes[:cap(p.codes)][i] = 91
 			}
@@ -177,7 +174,6 @@ func TestPackedKVReservedBulkReusesOnlyOwnedCapacity(t *testing.T) {
 			t.Fatalf("reserved admission=%t want%t", got, reserve)
 		}
 		if !reserve {
-			// No-capacity refusal must leave the old allocation/growth route.
 			if len(p.codes) != width || len(p.scales) != width/32 {
 				t.Fatal("capacity decline published a tail")
 			}
@@ -202,7 +198,6 @@ func TestPackedKVReservedBulkAliasKeepsDefensiveSnapshot(t *testing.T) {
 	for i := range backing {
 		backing[i] = float32(i%29-14) / 13
 	}
-	// The input overlaps the future scale tail through a legal float32 view.
 	src := backing[len(p.scales) : len(p.scales)+width]
 	beforeCodes, beforeScales := slices.Clone(p.codes[:cap(p.codes)]), slices.Clone(backing)
 	want := serialKVQ8BulkReference(src)

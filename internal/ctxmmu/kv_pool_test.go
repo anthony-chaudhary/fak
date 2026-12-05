@@ -9,20 +9,12 @@ import (
 	"time"
 )
 
-// TestDecoupledKVPoolPaging tests and witnesses Acceptance Criteria 1 & 2 from Issue #12191:
-// - AC1: Dynamically maps non-contiguous physical pages to sequence tokens across GQA and MLA topologies.
-// - AC2: Block allocator executes page allocation and deallocation in O(1) time with reference counting.
-// - Address translation verification: Translate(seqID, tokenPos) matches physical block and offset.
-// - Exact KV data read/write roundtrip verification for both GQA and MLA.
-// - Zero static over-allocation / fragmentation check.
-// - Memory pressure hooks, LRU eviction, and swap out/in verification.
 func TestDecoupledKVPoolPaging(t *testing.T) {
 	t.Run("AC2_BlockAllocator_O1_RefCounting", func(t *testing.T) {
 		const totalBlocks = 64
 		const blockSize = 4096
 		alloc := NewPhysicalBlockAllocator(totalBlocks, blockSize)
 
-		// Initial state verification
 		if alloc.AllocatedCount() != 0 {
 			t.Fatalf("expected 0 allocated blocks, got %d", alloc.AllocatedCount())
 		}
@@ -36,7 +28,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			t.Fatalf("expected block size %d, got %d", blockSize, alloc.BlockSize())
 		}
 
-		// O(1) page allocation verification across all blocks
 		allocated := make([]*PhysicalBlock, totalBlocks)
 		startAlloc := time.Now()
 		for i := 0; i < totalBlocks; i++ {
@@ -62,7 +53,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 		avgAllocNs := allocDuration.Nanoseconds() / int64(totalBlocks)
 		t.Logf("AC2: O(1) allocation verified: avg %d ns/block across %d blocks", avgAllocNs, totalBlocks)
 
-		// Pool is full: next allocation must return ErrNoFreeBlocks
 		if _, err := alloc.Allocate(); !errors.Is(err, ErrNoFreeBlocks) {
 			t.Fatalf("expected ErrNoFreeBlocks on full allocator, got %v", err)
 		}
@@ -70,7 +60,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			t.Fatalf("expected full allocator state, got allocated=%d free=%d", alloc.AllocatedCount(), alloc.FreeCount())
 		}
 
-		// Reference counting verification
 		targetBlock := allocated[0]
 		if ref := targetBlock.Retain(); ref != 2 {
 			t.Fatalf("expected refCount 2 after Retain, got %d", ref)
@@ -89,7 +78,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 		}
 		_ = targetBlock.Release()
 
-		// Touch and LastAccess verification
 		oldAccess := targetBlock.LastAccess()
 		time.Sleep(2 * time.Millisecond)
 		targetBlock.Touch()
@@ -97,7 +85,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			t.Fatalf("expected LastAccess to advance after Touch: old=%d, new=%d", oldAccess, targetBlock.LastAccess())
 		}
 
-		// Swapped status verification
 		targetBlock.SetSwapped(true)
 		if !targetBlock.Swapped() {
 			t.Fatalf("expected Swapped() to be true")
@@ -107,7 +94,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			t.Fatalf("expected Swapped() to be false")
 		}
 
-		// O(1) deallocation verification with non-contiguous free pattern (evens first)
 		startFree := time.Now()
 		for i := 0; i < totalBlocks; i += 2 {
 			ok, err := alloc.Free(i)
@@ -126,13 +112,11 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			t.Fatalf("expected %d free, got %d", totalBlocks/2, alloc.FreeCount())
 		}
 
-		// Double-free must return false, nil without corrupting state
 		ok, err := alloc.Free(0)
 		if err != nil || ok {
 			t.Fatalf("expected double-free to return ok=false err=nil, got ok=%v err=%v", ok, err)
 		}
 
-		// Invalid block IDs
 		if _, err := alloc.Free(-1); !errors.Is(err, ErrInvalidBlockID) {
 			t.Fatalf("expected ErrInvalidBlockID for -1, got %v", err)
 		}
@@ -149,7 +133,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			t.Fatalf("expected to get active block 1, got b=%v err=%v", b, err)
 		}
 
-		// Re-allocate freed slots
 		for i := 0; i < totalBlocks/2; i++ {
 			b, err := alloc.Allocate()
 			if err != nil {
@@ -163,7 +146,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			t.Fatalf("expected 0 free blocks after refilling pool, got %d", alloc.FreeCount())
 		}
 
-		// LRU Recycling check
 		alloc.blocks[4].refCount.Store(0)
 		alloc.blocks[10].refCount.Store(0)
 		reclaimed, err := alloc.RecycleLRU(2)
@@ -201,7 +183,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			t.Fatalf("expected GQA topology, got %s", pool.Config().Topology)
 		}
 
-		// Zero static over-allocation before appending tokens
 		seq1, err := pool.CreateSequence("seq-gqa-1")
 		if err != nil {
 			t.Fatalf("CreateSequence seq1 failed: %v", err)
@@ -213,40 +194,32 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			t.Fatalf("expected 0 tokens initially, got %d", seq1.Tokens())
 		}
 
-		// Create interleaved sequences to force non-contiguous physical page backing
 		seq2, err := pool.CreateSequence("seq-gqa-2")
 		if err != nil {
 			t.Fatalf("CreateSequence seq2 failed: %v", err)
 		}
 		_ = seq2
 
-		// seq1 takes page 0
 		if err := pool.AppendTokens("seq-gqa-1", 16); err != nil {
 			t.Fatalf("AppendTokens seq1 failed: %v", err)
 		}
-		// seq2 takes page 1
 		if err := pool.AppendTokens("seq-gqa-2", 16); err != nil {
 			t.Fatalf("AppendTokens seq2 failed: %v", err)
 		}
-		// seq1 takes page 2
 		if err := pool.AppendTokens("seq-gqa-1", 16); err != nil {
 			t.Fatalf("AppendTokens seq1 failed: %v", err)
 		}
-		// seq2 takes page 3
 		if err := pool.AppendTokens("seq-gqa-2", 16); err != nil {
 			t.Fatalf("AppendTokens seq2 failed: %v", err)
 		}
-		// seq1 takes page 4
 		if err := pool.AppendTokens("seq-gqa-1", 16); err != nil {
 			t.Fatalf("AppendTokens seq1 failed: %v", err)
 		}
 
-		// Release seq2 to create holes [1, 3] in physical space
 		if err := pool.ReleaseSequence("seq-gqa-2"); err != nil {
 			t.Fatalf("ReleaseSequence seq2 failed: %v", err)
 		}
 
-		// seq3 should reclaim the holes [1, 3]
 		seq3, err := pool.CreateSequence("seq-gqa-3")
 		if err != nil {
 			t.Fatalf("CreateSequence seq3 failed: %v", err)
@@ -255,7 +228,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			t.Fatalf("AppendTokens seq3 failed: %v", err)
 		}
 
-		// Verify non-contiguous page mappings for seq1 and seq3
 		seq1Pages := seq1.Pages()
 		physicalSlots := func(ids []int) []int {
 			slots := make([]int, len(ids))
@@ -281,7 +253,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 		}
 		t.Logf("AC1: Non-contiguous physical page mapping verified: seq1=%v, seq3=%v", seq1Slots, seq3Slots)
 
-		// Address translation verification: Translate(seqID, tokenPos)
 		totalTokensSeq1 := seq1.Tokens()
 		if totalTokensSeq1 != 48 {
 			t.Fatalf("expected 48 tokens in seq1, got %d", totalTokensSeq1)
@@ -302,7 +273,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			}
 		}
 
-		// Out-of-bounds translation checks
 		if _, _, err := pool.Translate("seq-gqa-1", -1); !errors.Is(err, ErrTokenOutOfBounds) {
 			t.Fatalf("expected ErrTokenOutOfBounds for pos -1, got %v", err)
 		}
@@ -313,8 +283,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			t.Fatalf("expected ErrSequenceNotFound for unknown seq, got %v", err)
 		}
 
-		// Exact KV data read/write roundtrip verification for GQA
-		// GQA KV stride: NumKVHeads * HeadDim * DTypeBytes = 4 * 64 * 2 = 512 bytes
 		const kvStride = 4 * 64 * 2
 		testTokens := []int{0, 15, 16, 31, 32, 47} // boundary tokens across pages 0, 1, 2
 		for layer := 0; layer < cfg.NumLayers; layer++ {
@@ -346,7 +314,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 		t.Logf("AC1: Exact GQA KV read/write roundtrip verified across all %d layers and %d token positions",
 			cfg.NumLayers, len(testTokens))
 
-		// Invalid layer index checks
 		dummyKV := make([]byte, kvStride)
 		if err := pool.WriteTokenKV("seq-gqa-1", 0, -1, dummyKV, dummyKV); !errors.Is(err, ErrInvalidLayer) {
 			t.Fatalf("expected ErrInvalidLayer for layer -1, got %v", err)
@@ -372,7 +339,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			Topology:      KVTopologyMLA,
 			TotalPages:    64,
 		}
-		// MLA PageBytes: TokensPerPage * NumLayers * (KVLoraRank + QKRopeHeadDim) * DTypeBytes
 		expectedPageBytes := 16 * 4 * (128 + 32) * 2 // 20,480 bytes
 		if cfg.PageBytes() != expectedPageBytes {
 			t.Fatalf("expected PageBytes %d for MLA, got %d", expectedPageBytes, cfg.PageBytes())
@@ -391,7 +357,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			t.Fatalf("CreateSequence seqMLA failed: %v", err)
 		}
 
-		// Append 40 tokens (needs ceil(40/16) = 3 pages)
 		if err := pool.AppendTokens("seq-mla-1", 40); err != nil {
 			t.Fatalf("AppendTokens seqMLA failed: %v", err)
 		}
@@ -402,7 +367,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			t.Fatalf("expected 40 tokens, got %d", seqMLA.Tokens())
 		}
 
-		// Address translation verification for MLA
 		for pos := 0; pos < 40; pos++ {
 			bID, offset, err := pool.Translate("seq-mla-1", pos)
 			if err != nil {
@@ -416,9 +380,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			}
 		}
 
-		// Exact KV data read/write roundtrip verification for MLA
-		// MLA rankBytes: KVLoraRank * 2 = 256 bytes
-		// MLA ropeBytes: QKRopeHeadDim * 2 = 64 bytes
 		const rankBytes = 128 * 2
 		const ropeBytes = 32 * 2
 		testPositions := []int{0, 15, 16, 31, 32, 39}
@@ -467,8 +428,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			t.Fatalf("failed to create KVPool: %v", err)
 		}
 
-		// Create 10 sequences with 0 tokens.
-		// Zero static over-allocation: physical allocation must remain strictly 0.
 		for i := 0; i < 10; i++ {
 			seqID := fmt.Sprintf("idle-seq-%d", i)
 			if _, err := pool.CreateSequence(seqID); err != nil {
@@ -482,12 +441,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			t.Fatalf("expected 0 logical tokens, got %d", pool.LogicalTokensAllocated())
 		}
 
-		// Dynamically append variable tokens to sequences:
-		// seq-0: 10 tokens -> 1 page
-		// seq-1: 25 tokens -> 2 pages
-		// seq-2: 40 tokens -> 3 pages
-		// seq-3: 16 tokens -> 1 page
-		// seq-4: 32 tokens -> 2 pages
 		tokenAssignments := []int{10, 25, 40, 16, 32}
 		expectedPagesTotal := 1 + 2 + 3 + 1 + 2 // 9 pages
 		expectedTokensTotal := 10 + 25 + 40 + 16 + 32
@@ -505,8 +458,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			t.Fatalf("expected %d logical tokens, got %d", expectedTokensTotal, pool.LogicalTokensAllocated())
 		}
 
-		// Interleaved release to verify non-fragmented recycling:
-		// Release seq-1 (2 pages) and seq-3 (1 page)
 		if err := pool.ReleaseSequence("idle-seq-1"); err != nil {
 			t.Fatalf("Release idle-seq-1 failed: %v", err)
 		}
@@ -518,7 +469,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			t.Fatalf("expected %d pages after release, got %d", expectedAfterRelease, pool.PhysicalBlocksAllocated())
 		}
 
-		// New sequence allocation reclaims the freed holes
 		newSeq, err := pool.CreateSequence("reclaimed-seq")
 		if err != nil {
 			t.Fatalf("CreateSequence reclaimed-seq failed: %v", err)
@@ -531,7 +481,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 		}
 		_ = newSeq
 
-		// Release all remaining sequences and verify zero leaks
 		for i := 0; i < 10; i++ {
 			seqID := fmt.Sprintf("idle-seq-%d", i)
 			_ = pool.ReleaseSequence(seqID)
@@ -561,7 +510,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			t.Fatalf("failed to create KVPool: %v", err)
 		}
 
-		// Pressure hook verification
 		var capturedPressure float64
 		hookInvoked := false
 		pool.RegisterPressureHook(func(p float64) {
@@ -578,7 +526,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			t.Fatalf("expected captured pressure %f, got %f", testPressure, capturedPressure)
 		}
 
-		// Swap out and swap in verification
 		seqSwap, err := pool.CreateSequence("seq-swap")
 		if err != nil {
 			t.Fatalf("CreateSequence seq-swap failed: %v", err)
@@ -594,12 +541,10 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			t.Fatalf("WriteTokenKV failed: %v", err)
 		}
 
-		// Swap out page 0
 		if err := pool.SwapBlock("seq-swap", 0); err != nil {
 			t.Fatalf("SwapBlock page 0 failed: %v", err)
 		}
 
-		// Direct access to swapped page must fail with ErrBlockSwapped
 		if _, _, err := pool.ReadTokenKV("seq-swap", 5, 0); !errors.Is(err, ErrBlockSwapped) {
 			t.Fatalf("expected ErrBlockSwapped on read, got %v", err)
 		}
@@ -607,14 +552,12 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			t.Fatalf("expected ErrBlockSwapped on write, got %v", err)
 		}
 
-		// Page 1 (token 20) was NOT swapped, must remain accessible
 		dummyK := bytes.Repeat([]byte{0x11}, kvSize)
 		dummyV := bytes.Repeat([]byte{0x22}, kvSize)
 		if err := pool.WriteTokenKV("seq-swap", 20, 0, dummyK, dummyV); err != nil {
 			t.Fatalf("WriteTokenKV to non-swapped page 1 failed: %v", err)
 		}
 
-		// Swap in page 0 and verify data integrity
 		if err := pool.SwapInBlock("seq-swap", 0); err != nil {
 			t.Fatalf("SwapInBlock page 0 failed: %v", err)
 		}
@@ -626,13 +569,10 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			t.Fatalf("data mismatch after swap in roundtrip")
 		}
 
-		// Attempting SwapIn on non-swapped page returns ErrSwapNotFound
 		if err := pool.SwapInBlock("seq-swap", 1); !errors.Is(err, ErrSwapNotFound) {
 			t.Fatalf("expected ErrSwapNotFound for non-swapped page, got %v", err)
 		}
 
-		// EvictLRU verification
-		// seq-swap has 2 pages. Add another sequence with 2 pages.
 		seqLRU, err := pool.CreateSequence("seq-lru")
 		if err != nil {
 			t.Fatalf("CreateSequence seq-lru failed: %v", err)
@@ -641,8 +581,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			t.Fatalf("AppendTokens seq-lru failed: %v", err)
 		}
 
-		// Touch page 1 of seq-swap and all pages of seq-lru with distinct timestamps
-		// so that page 0 of seq-swap is deterministically the oldest resident page.
 		time.Sleep(2 * time.Millisecond)
 		_ = pool.WriteTokenKV("seq-swap", 20, 0, dummyK, dummyV)
 		time.Sleep(2 * time.Millisecond)
@@ -657,11 +595,9 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 			t.Fatalf("expected 1 block evicted, got %d", evicted)
 		}
 
-		// The older page of seq-swap (page 0) was swapped out
 		if _, _, err := pool.ReadTokenKV("seq-swap", 0, 0); !errors.Is(err, ErrBlockSwapped) {
 			t.Fatalf("expected oldest page of seq-swap to be swapped out, got %v", err)
 		}
-		// Page 1 of seq-swap was accessed more recently and must remain resident
 		if _, _, err := pool.ReadTokenKV("seq-swap", 20, 0); err != nil {
 			t.Fatalf("expected page 1 of seq-swap to remain resident, got %v", err)
 		}
@@ -671,14 +607,6 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 	})
 }
 
-// TestKVPoolCopyOnWriteSharing tests and witnesses Acceptance Criterion 3 from Issue #12191:
-//   - AC3: Zero duplicate physical pages allocated for shared prompt prefixes (DuplicatePhysicalPagesAllocated() == 0).
-//   - Fork child sequences from parent prefix.
-//   - Verify CoW: when child branches append or mutate tokens, only the diverging block is duplicated,
-//     while parent and sibling prefix blocks remain shared and unaltered.
-//   - Verify multi-agent concurrent serving achieves >= 3x concurrent sequence capacity compared to
-//     static pre-allocation (CapacityGainRatio >= 3.0).
-//   - Verify proper reference decrement and page recycling on sequence release.
 func TestKVPoolCopyOnWriteSharing(t *testing.T) {
 	t.Run("AC3_ZeroDuplicatePages_ForkPrefix", func(t *testing.T) {
 		cfg := KVPoolConfig{
@@ -695,7 +623,6 @@ func TestKVPoolCopyOnWriteSharing(t *testing.T) {
 			t.Fatalf("failed to create KVPool: %v", err)
 		}
 
-		// Parent sequence setup with 48 prompt tokens (3 physical pages)
 		parentID := "coord-shared-prefix"
 		parentSeq, err := pool.CreateSequence(parentID)
 		if err != nil {
@@ -708,7 +635,6 @@ func TestKVPoolCopyOnWriteSharing(t *testing.T) {
 			t.Fatalf("expected 3 physical pages for parent prompt, got %d", pool.PhysicalBlocksAllocated())
 		}
 
-		// Write distinct deterministic prompt KV data to all 3 pages
 		const kvStride = 4 * 64 * 2
 		for layer := 0; layer < cfg.NumLayers; layer++ {
 			for pos := 0; pos < 48; pos++ {
@@ -729,7 +655,6 @@ func TestKVPoolCopyOnWriteSharing(t *testing.T) {
 			t.Fatalf("expected 3 pages in parent, got %d", len(parentPages))
 		}
 
-		// Fork 3 subagent child sequences from the parent prefix
 		childIDs := []string{"subagent-worker-1", "subagent-worker-2", "subagent-worker-3"}
 		children := make([]*KVSequence, len(childIDs))
 		for i, childID := range childIDs {
@@ -740,7 +665,6 @@ func TestKVPoolCopyOnWriteSharing(t *testing.T) {
 			children[i] = child
 		}
 
-		// Acceptance Criterion 3: Zero duplicate physical pages allocated on fork
 		if pool.DuplicatePhysicalPagesAllocated() != 0 {
 			t.Fatalf("AC3 violated: expected 0 duplicate physical pages, got %d", pool.DuplicatePhysicalPagesAllocated())
 		}
@@ -748,7 +672,6 @@ func TestKVPoolCopyOnWriteSharing(t *testing.T) {
 			t.Fatalf("AC3 violated: expected physical allocation to remain 3, got %d", pool.PhysicalBlocksAllocated())
 		}
 
-		// Verify page table sharing: all children point to the exact same physical block IDs
 		for i, child := range children {
 			if !reflect.DeepEqual(child.Pages(), parentPages) {
 				t.Fatalf("child %d page table mismatch: expected %v, got %v", i, parentPages, child.Pages())
@@ -758,7 +681,6 @@ func TestKVPoolCopyOnWriteSharing(t *testing.T) {
 			}
 		}
 
-		// Verify reference counts: each physical block must have refCount == 4 (parent + 3 children)
 		for _, bID := range parentPages {
 			b, err := pool.Allocator().GetBlock(bID)
 			if err != nil {
@@ -770,9 +692,6 @@ func TestKVPoolCopyOnWriteSharing(t *testing.T) {
 		}
 		t.Logf("AC3: Zero duplicate physical pages verified: parent and 3 children share blocks %v (refCount=4)", parentPages)
 
-		// CoW Mutation Isolation verification:
-		// subagent-worker-1 mutates token 20 (page index 1).
-		// Only page 1 must be duplicated; page 0 and page 2 must remain shared!
 		origBlock1 := parentPages[1]
 		mutatedKey := bytes.Repeat([]byte{0xCA}, kvStride)
 		mutatedVal := bytes.Repeat([]byte{0xFE}, kvStride)
@@ -781,7 +700,6 @@ func TestKVPoolCopyOnWriteSharing(t *testing.T) {
 			t.Fatalf("WriteTokenKV on child-1 failed: %v", err)
 		}
 
-		// Physical blocks allocated should now be exactly 3 + 1 = 4 (only diverging block duplicated)
 		if pool.PhysicalBlocksAllocated() != 4 {
 			t.Fatalf("CoW violation: expected 4 physical blocks allocated, got %d", pool.PhysicalBlocksAllocated())
 		}
@@ -797,7 +715,6 @@ func TestKVPoolCopyOnWriteSharing(t *testing.T) {
 			t.Fatalf("expected page 2 to remain shared, got %d vs %d", child1Pages[2], parentPages[2])
 		}
 
-		// Verify parent and other children are completely unaltered
 		if !reflect.DeepEqual(parentSeq.Pages(), parentPages) {
 			t.Fatalf("parent page table was corrupted after child mutation: %v", parentSeq.Pages())
 		}
@@ -808,10 +725,6 @@ func TestKVPoolCopyOnWriteSharing(t *testing.T) {
 			t.Fatalf("child-3 page table was corrupted after child-1 mutation: %v", children[2].Pages())
 		}
 
-		// Data isolation check:
-		// - child 1 reads mutated data at token 20
-		// - parent reads original prompt data at token 20
-		// - child 2 reads original prompt data at token 20
 		c1K, c1V, err := pool.ReadTokenKV("subagent-worker-1", 20, 0)
 		if err != nil {
 			t.Fatalf("ReadTokenKV child-1 failed: %v", err)
@@ -844,10 +757,6 @@ func TestKVPoolCopyOnWriteSharing(t *testing.T) {
 		}
 		t.Logf("CoW Mutation isolation verified: child-1 mutated page 1 independently; parent and siblings unaltered")
 
-		// CoW Append Divergence verification:
-		// subagent-worker-2 appends 16 tokens.
-		// Since last page (page 2) was shared (refCount > 1), AppendTokens CoW duplicates page 2
-		// and allocates page 3 for new tokens.
 		if err := pool.AppendTokens("subagent-worker-2", 16); err != nil {
 			t.Fatalf("AppendTokens child-2 failed: %v", err)
 		}
@@ -858,7 +767,6 @@ func TestKVPoolCopyOnWriteSharing(t *testing.T) {
 			t.Fatalf("parent token count changed: expected 48, got %d", parentSeq.Tokens())
 		}
 
-		// Write new data to child-2 at appended token 50
 		newTokenK := bytes.Repeat([]byte{0x55}, kvStride)
 		newTokenV := bytes.Repeat([]byte{0x66}, kvStride)
 		if err := pool.WriteTokenKV("subagent-worker-2", 50, 0, newTokenK, newTokenV); err != nil {
@@ -872,7 +780,6 @@ func TestKVPoolCopyOnWriteSharing(t *testing.T) {
 			t.Fatalf("child-2 appended token readback mismatch")
 		}
 
-		// Parent and child-3 cannot read token 50
 		if _, _, err := pool.ReadTokenKV(parentID, 50, 0); !errors.Is(err, ErrTokenOutOfBounds) {
 			t.Fatalf("expected ErrTokenOutOfBounds on parent pos 50, got %v", err)
 		}
@@ -883,11 +790,6 @@ func TestKVPoolCopyOnWriteSharing(t *testing.T) {
 	})
 
 	t.Run("MultiAgent_CapacityGainRatio_GTE_3x", func(t *testing.T) {
-		// Multi-agent concurrent serving capacity test:
-		// 1 coordinator sequence with 128 shared system prompt tokens (8 pages).
-		// 10 concurrent leaf subagents forked from the coordinator.
-		// Each leaf subagent decodes 16 private completion tokens.
-		// Max sequence context limit: 512 tokens.
 		cfg := KVPoolConfig{
 			TokensPerPage: 16,
 			NumLayers:     4,
@@ -920,36 +822,28 @@ func TestKVPoolCopyOnWriteSharing(t *testing.T) {
 			if _, err := pool.ForkSequence(coordID, subID); err != nil {
 				t.Fatalf("ForkSequence %s failed: %v", subID, err)
 			}
-			// Each subagent decodes 16 tokens (diverges from parent)
 			if err := pool.AppendTokens(subID, 16); err != nil {
 				t.Fatalf("AppendTokens %s failed: %v", subID, err)
 			}
 		}
 
-		// CapacityGainRatio verification
-		// Baseline static pre-allocation: 11 sequences * 512 tokens = 5,632 tokens (352 pages)
-		// CoW Paged allocation: 8 prompt pages + 10 * 2 divergent pages = 28 pages (448 tokens)
-		// Expected gain: 5632 / 448 = 12.57x >= 3.0x
 		gainRatio := pool.CapacityGainRatio(maxSeqLen)
 		t.Logf("Multi-agent concurrent serving CapacityGainRatio(maxSeqLen=%d) = %.2fx", maxSeqLen, gainRatio)
 		if gainRatio < 3.0 {
 			t.Fatalf("requirement violated: CapacityGainRatio must be >= 3.0, got %.2f", gainRatio)
 		}
 
-		// Dynamic gain ratio (based on actual allocated logical tokens, not static max)
 		dynamicGain := pool.CapacityGainRatio(0)
 		t.Logf("Dynamic CapacityGainRatio(0) = %.2fx", dynamicGain)
 		if dynamicGain < 3.0 {
 			t.Fatalf("requirement violated: Dynamic CapacityGainRatio must be >= 3.0, got %.2f", dynamicGain)
 		}
 
-		// Page recycling verification on sequence release
 		initialAllocated := pool.PhysicalBlocksAllocated()
 		if initialAllocated == 0 {
 			t.Fatalf("expected positive allocated blocks")
 		}
 
-		// Release leaf sequences one by one
 		for i := 0; i < numSubagents; i++ {
 			subID := fmt.Sprintf("subagent-leaf-%d", i)
 			if err := pool.ReleaseSequence(subID); err != nil {
@@ -957,12 +851,10 @@ func TestKVPoolCopyOnWriteSharing(t *testing.T) {
 			}
 		}
 
-		// Only the parent's 8 shared prompt pages should remain
 		if pool.PhysicalBlocksAllocated() != 8 {
 			t.Fatalf("expected 8 physical pages remaining after all leaves released, got %d", pool.PhysicalBlocksAllocated())
 		}
 
-		// Release coordinator sequence: all 8 prompt pages should be recycled
 		if err := pool.ReleaseSequence(coordID); err != nil {
 			t.Fatalf("ReleaseSequence coord failed: %v", err)
 		}
@@ -977,7 +869,6 @@ func TestKVPoolCopyOnWriteSharing(t *testing.T) {
 			t.Fatalf("expected 0 logical tokens, got %d", pool.LogicalTokensAllocated())
 		}
 
-		// Releasing an already released sequence must return ErrSequenceNotFound
 		if err := pool.ReleaseSequence(coordID); !errors.Is(err, ErrSequenceNotFound) {
 			t.Fatalf("expected ErrSequenceNotFound for released sequence, got %v", err)
 		}

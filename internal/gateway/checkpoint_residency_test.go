@@ -11,7 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model"
 )
 
-// A streamed model can fault its host checkpoint without admitting a device ring.
 // fak-test:runtime fast est=100ms lane=default
 func TestCheckpointResidencyDefaultDebugReaderEmitsBoundedModelLifetimeSnapshot(t *testing.T) {
 	srv := newTestServer(t)
@@ -73,7 +72,6 @@ func TestCheckpointResidencyAbsentSnapshotStaysOffWire(t *testing.T) {
 	}
 }
 
-// [SW-VERIFIED] An empty tier proves source wiring, not checkpoint IO or Flash throughput.
 // fak-test:runtime fast est=200ms lane=default
 func TestCheckpointResidencyOrdinaryNativeRequestReachesDefaultDebugReader(t *testing.T) {
 	t.Setenv("FAK_INKERNEL_RADIX", "off")

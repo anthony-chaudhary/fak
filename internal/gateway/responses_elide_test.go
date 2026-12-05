@@ -15,9 +15,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// TestResponsesElideOlderToolOutputs proves tool outputs > 1024 bytes in older turns
-// are replaced with fak_context_restore markers while the most recent 4 tool results
-// remain intact.
 func TestResponsesElideOlderToolOutputs(t *testing.T) {
 	t.Setenv("FAK_RESPONSES_ELIDE_THRESHOLD", "1024")
 	srv := newTestServer(t)
@@ -46,7 +43,6 @@ func TestResponsesElideOlderToolOutputs(t *testing.T) {
 		t.Fatalf("expected %d messages, got %d", len(messages), len(elided))
 	}
 
-	// Tool 0 should be elided with canonical marker.
 	sum := sha256.Sum256([]byte(bigOutput))
 	digest := hex.EncodeToString(sum[:])
 	wantMarker := fmt.Sprintf("...[fak: tool output elided (len=%d bytes); recover original via fak_context_restore id=sha256:%s]...", len(bigOutput), digest)
@@ -54,26 +50,21 @@ func TestResponsesElideOlderToolOutputs(t *testing.T) {
 		t.Fatalf("tool 0 output = %q, want marker %q", elided[1].Content, wantMarker)
 	}
 
-	// Tool 1 was <= 1024 bytes, should remain intact.
 	if elided[3].Content != smallOutput {
 		t.Fatalf("tool 1 output = %q, want %q", elided[3].Content, smallOutput)
 	}
 
-	// Tools 2..5 are the recent 4 tool messages, should remain intact even though > 1024 bytes.
 	for i, idx := range []int{5, 7, 9, 11} {
 		if elided[idx].Content != bigOutput {
 			t.Fatalf("recent tool %d (msg index %d) was elided: %q", i, idx, elided[idx].Content)
 		}
 	}
 
-	// Caller's original messages slice must not be mutated in place.
 	if messages[1].Content != bigOutput {
 		t.Fatal("caller transcript was mutated in place")
 	}
 }
 
-// TestResponsesElideRoundTripRestoreStash proves fak_context_restore pages back
-// the exact byte-identical tool output from the in-memory stash.
 func TestResponsesElideRoundTripRestoreStash(t *testing.T) {
 	t.Setenv("FAK_RESPONSES_ELIDE_THRESHOLD", "1024")
 	srv := newTestServer(t)
@@ -102,7 +93,6 @@ func TestResponsesElideRoundTripRestoreStash(t *testing.T) {
 	markerID := match[1]
 	cleanDigest := strings.TrimPrefix(markerID, "sha256:")
 
-	// 1. Restore via srv.restoreContext with sha256: prefix.
 	res, err := srv.restoreContext("", ContextRestoreRequest{ID: markerID, TraceID: trace})
 	if err != nil {
 		t.Fatalf("restoreContext with %s failed: %v", markerID, err)
@@ -111,7 +101,6 @@ func TestResponsesElideRoundTripRestoreStash(t *testing.T) {
 		t.Fatalf("restored bytes mismatch: got %d bytes, want %d bytes", len(res.Bytes), len(origOutput))
 	}
 
-	// 2. Restore via srv.restoreContext with bare hex digest.
 	resClean, err := srv.restoreContext("", ContextRestoreRequest{ID: cleanDigest, TraceID: trace})
 	if err != nil {
 		t.Fatalf("restoreContext with %s failed: %v", cleanDigest, err)
@@ -120,20 +109,16 @@ func TestResponsesElideRoundTripRestoreStash(t *testing.T) {
 		t.Fatalf("restored bytes mismatch for clean digest: got %d bytes, want %d bytes", len(resClean.Bytes), len(origOutput))
 	}
 
-	// 3. Restore via callMCPTool.
 	mcpRes := callMCPTool[CtxRestoreResult](t, srv, "fak_context_restore", map[string]any{"id": markerID, "trace_id": trace})
 	if mcpRes.Bytes != origOutput {
 		t.Fatalf("MCP restored bytes mismatch: got %d bytes, want %d bytes", len(mcpRes.Bytes), len(origOutput))
 	}
 }
 
-// TestResponsesElideRoundTripRestoreCAS proves large tool outputs (>= 32 KiB)
-// are persisted to durable CAS and can be restored even when the per-trace memory stash misses.
 func TestResponsesElideRoundTripRestoreCAS(t *testing.T) {
 	srv := newTestServer(t)
 	const trace = "t-responses-cas-roundtrip"
 
-	// 35 KiB payload >= 32 KiB threshold.
 	origOutput := "LARGE_CAS_TOOL_PAYLOAD: " + strings.Repeat("Z", 35<<10)
 	messages := []agent.Message{
 		{Role: agent.RoleTool, ToolCallID: "call_big", Content: origOutput},
@@ -153,7 +138,6 @@ func TestResponsesElideRoundTripRestoreCAS(t *testing.T) {
 	markerID := match[1]
 	cleanDigest := strings.TrimPrefix(markerID, "sha256:")
 
-	// Restore using an unknown trace ("t-cas-miss-stash") to force a stash miss and CAS resolution.
 	res, err := srv.restoreContext("", ContextRestoreRequest{ID: cleanDigest, TraceID: "t-cas-miss-stash"})
 	if err != nil {
 		t.Fatalf("CAS restore failed on stash miss: %v", err)
@@ -163,7 +147,6 @@ func TestResponsesElideRoundTripRestoreCAS(t *testing.T) {
 	}
 }
 
-// TestResponsesElideHttpIntegration proves elision runs through POST /v1/responses.
 func TestResponsesElideHttpIntegration(t *testing.T) {
 	t.Setenv("FAK_RESPONSES_ELIDE_THRESHOLD", "1024")
 	srv := newTestServer(t)
@@ -195,12 +178,10 @@ func TestResponsesElideHttpIntegration(t *testing.T) {
 		t.Fatalf("expected 200 completed, got status=%d resp=%+v", status, resp)
 	}
 
-	// Inspect the messages captured by the planner.
 	if len(planner.messages) < 6 {
 		t.Fatalf("expected >= 6 messages forwarded to planner, got %d", len(planner.messages))
 	}
 
-	// c0 was an older tool result exceeding 1024 bytes; it must have been elided.
 	var c0Msg *agent.Message
 	for i := range planner.messages {
 		if planner.messages[i].ToolCallID == "c0" {
@@ -240,18 +221,11 @@ func TestResponsesElideToolAlignment(t *testing.T) {
 	}
 }
 
-// TestResponsesSubturnHistoricalToolElisionPreventsPrematureYield verifies that when
-// historical tool outputs exceed 160k tokens un-elided, running tool result elision
-// compresses context below the threshold so shouldYieldResponsesSubturn does NOT prematurely yield.
 func TestResponsesSubturnHistoricalToolElisionPreventsPrematureYield(t *testing.T) {
 	srv := newTestServer(t)
 	const trace = "t-responses-subturn-elide-prevent-yield"
 	t.Setenv("FAK_RESPONSES_SUBTURN_YIELD", "true")
 
-	// 1. Build a multi-step conversation: 1 user turn followed by 32 tool calls and outputs.
-	// 28 historical tool calls have oversized outputs (24,000 chars ~ 6,000 tokens each),
-	// totaling > 672,000 chars (> 168,000 tokens), which exceeds the 160,000 token default threshold.
-	// 4 recent tool calls have small outputs (400 chars each) and represent the active working set.
 	const (
 		historicalCount = 28
 		recentCount     = 4
@@ -331,8 +305,6 @@ func TestResponsesSubturnHistoricalToolElisionPreventsPrematureYield(t *testing.
 		t.Fatalf("marshal rawInputItems: %v", err)
 	}
 
-	// 2. Witness the defect: before elision, shouldYieldResponsesSubturn trips prematurely.
-	// Both token count (>168k tokens >= 160k threshold) and tool call count (32 >= 30) are met.
 	shouldYieldUnelided, estTokensUnelided, callsUnelided := shouldYieldResponsesSubturn(unelidedMsgs, toolDefs, nil)
 	if !shouldYieldUnelided {
 		t.Fatalf("expected un-elided messages to trip yield valve (est_tokens=%d, tool_calls=%d)", estTokensUnelided, callsUnelided)
@@ -341,20 +313,16 @@ func TestResponsesSubturnHistoricalToolElisionPreventsPrematureYield(t *testing.
 		t.Fatalf("expected un-elided estTokens >= %d, got %d", DefaultMaxSubturnTokens, estTokensUnelided)
 	}
 
-	// Also verify that passing un-elided rawInput trips the valve even if messages were somehow elided.
 	shouldYieldWithRaw, estWithRaw, _ := shouldYieldResponsesSubturn(nil, toolDefs, rawInputBytes)
 	if !shouldYieldWithRaw || estWithRaw < DefaultMaxSubturnTokens {
 		t.Fatalf("expected rawInput with length %d to trip threshold, got yield=%v estTokens=%d", len(rawInputBytes), shouldYieldWithRaw, estWithRaw)
 	}
 
-	// 3. Apply tool result elision: older tool results are stashed and replaced with CAS stubs,
-	// while the recent 4 tool results remain intact.
 	elidedMsgs := srv.maybeElideResponsesToolResults(trace, unelidedMsgs)
 	if len(elidedMsgs) != len(unelidedMsgs) {
 		t.Fatalf("expected %d messages after elision, got %d", len(unelidedMsgs), len(elidedMsgs))
 	}
 
-	// Verify historical tool outputs were elided to small CAS reference markers.
 	historicalElidedCount := 0
 	for _, m := range elidedMsgs {
 		if m.Role == agent.RoleTool && strings.HasPrefix(m.Content, "...[fak: tool output elided") {
@@ -365,8 +333,6 @@ func TestResponsesSubturnHistoricalToolElisionPreventsPrematureYield(t *testing.
 		t.Fatalf("expected %d historical tool outputs elided, got %d", historicalCount, historicalElidedCount)
 	}
 
-	// 4. Witness the fix: with tool result elision run first and nil rawInput,
-	// context tokens compress from >168k to <3k tokens, so shouldYieldResponsesSubturn does NOT yield.
 	shouldYieldElided, estTokensElided, callsElided := shouldYieldResponsesSubturn(elidedMsgs, toolDefs, nil)
 	if shouldYieldElided {
 		t.Fatalf("expected elided messages NOT to yield: est_tokens=%d tool_calls=%d", estTokensElided, callsElided)
@@ -378,9 +344,6 @@ func TestResponsesSubturnHistoricalToolElisionPreventsPrematureYield(t *testing.
 		t.Fatalf("expected %d tool calls counted, got %d", totalToolCalls, callsElided)
 	}
 
-	// 5. Integration witness via HTTP POST /v1/responses:
-	// The real gateway route must run maybeElideResponsesToolResults before shouldYieldResponsesSubturn
-	// and pass nil rawInput, allowing the request to proceed to the upstream planner rather than yielding.
 	planner := &capturingResponsesPlanner{
 		comp: &agent.Completion{
 			FinishReason: "stop",
@@ -415,7 +378,6 @@ func TestResponsesSubturnHistoricalToolElisionPreventsPrematureYield(t *testing.
 		t.Fatalf("expected status 200, got %d", httpResp.StatusCode)
 	}
 
-	// Must NOT set the sub-turn yield header.
 	if got := httpResp.Header.Get(SubturnYieldHeader); got == "true" {
 		t.Fatalf("premature yield valve activated on HTTP wire: header %s = %q", SubturnYieldHeader, got)
 	}
@@ -425,7 +387,6 @@ func TestResponsesSubturnHistoricalToolElisionPreventsPrematureYield(t *testing.
 		t.Fatalf("decode responsesResponse: %v", err)
 	}
 
-	// Must NOT return the synthetic compaction prompt.
 	if resp.OutputText == SubturnYieldMessage {
 		t.Fatalf("expected planner completion, but got SubturnYieldMessage: %q", resp.OutputText)
 	}

@@ -90,8 +90,6 @@ type AdvisoryCall struct {
 	Advice int     `json:"advice"`
 }
 
-// EngramTelemetry provides real-time telemetry on paging efficiency, RSS footprint,
-// and NVMe read amplification reduction.
 type EngramTelemetry struct {
 	ResidentBytes           uint64  `json:"resident_bytes"`
 	ResidentPages           uint64  `json:"resident_pages"`
@@ -117,10 +115,6 @@ type pageEntry struct {
 	next   *pageEntry
 }
 
-// EngramPager manages lazy batched row readahead for SSD-backed embedding tables.
-// It applies MADV_RANDOM to eliminate wasteful 128 KiB OS readahead, pre-fetches
-// exact micro-batch row footprints via batched MADV_WILLNEED, and enforces strict
-// resident RAM limits (<= 2.0 GiB RSS) via LRU-clock MADV_DONTNEED eviction.
 type EngramPager struct {
 	mu         sync.Mutex
 	life       sync.RWMutex
@@ -201,9 +195,6 @@ func NewEngramPager(cfg EngramPagerConfig) (*EngramPager, error) {
 	return p, nil
 }
 
-// PrefetchUbatchRows deduplicates and sorts row offsets for the upcoming micro-batch,
-// coalesces contiguous page intervals, and issues batched madvise(MADV_WILLNEED) hints
-// over aligned page boundaries.
 func (p *EngramPager) PrefetchUbatchRows(ctx context.Context, rowIndices []uint64) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -274,9 +265,6 @@ func (p *EngramPager) rowPages(rows []uint64) []uint64 {
 	return pages
 }
 
-// acquirePage reserves ownership under the global mutex, then faults and
-// publishes bytes under the page mutex. Unrelated pages and telemetry proceed
-// while a disk read is blocked. Returned entries hold their byte mutex.
 func (p *EngramPager) acquirePage(pg uint64, prefetch bool) (*pageEntry, error) {
 	p.mu.Lock()
 	if p.closed {
@@ -371,8 +359,6 @@ func (p *EngramPager) GatherRows(rowIndices []uint64, out []byte) error {
 	return nil
 }
 
-// WriteRow locks affected page ownership in ascending order. File writes and
-// byte mutation never hold the global LRU/telemetry mutex.
 func (p *EngramPager) WriteRow(rowIdx uint64, data []byte) error {
 	p.life.RLock()
 	defer p.life.RUnlock()
@@ -435,9 +421,6 @@ func (p *EngramPager) loadPageData(pg uint64) []byte {
 	return data
 }
 
-// enforceResidentLimit mutates only bookkeeping; callers run returned advice
-// outside p.mu. Pinned in-flight pages cannot be evicted and reloaded under a
-// different byte mutex. The budget is restored when their last user releases.
 func (p *EngramPager) enforceResidentLimit() []uint64 {
 	var evicted []uint64
 	if p.cfg.PinFullRAM {
@@ -493,8 +476,6 @@ func (p *EngramPager) ResidentBytes() uint64 {
 	return p.currentResidentBytes
 }
 
-// ReadAmplificationRatio returns the actual NVMe read amplification ratio
-// (NVMeReadBytes / TotalGatheredBytes).
 func (p *EngramPager) ReadAmplificationRatio() float64 {
 	p.mu.Lock()
 	defer p.mu.Unlock()

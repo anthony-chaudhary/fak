@@ -2,9 +2,6 @@ package ctxmmu
 
 import "testing"
 
-// TestMMUCloseReleasesGlobalRegistries pins that (*MMU).Close removes the
-// instance from activeMMUs and all three lazy per-MMU global tables, and is
-// idempotent and nil-safe.
 func TestMMUCloseReleasesGlobalRegistries(t *testing.T) {
 	activeMMUsMu.RLock()
 	baseActive := len(activeMMUs)
@@ -35,7 +32,6 @@ func TestMMUCloseReleasesGlobalRegistries(t *testing.T) {
 	for _, m := range mmus {
 		m.Close()
 	}
-	// Idempotent second close must not panic or corrupt slices.
 	mmus[0].Close()
 
 	activeMMUsMu.RLock()

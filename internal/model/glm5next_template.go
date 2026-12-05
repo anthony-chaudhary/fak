@@ -25,10 +25,6 @@ type GLM5NextMessage struct {
 	Thinking string // optional reasoning content for assistant turns
 }
 
-// FormatGLM5NextPrompt renders a slice of messages into the canonical GLM-5.3-Flash prompt string.
-// Every prompt begins with "[gMASK]<sop>".
-// Messages are rendered with role delimiters (<|system|>, <|user|>, <|assistant|>, <|observation|>).
-// If addAssistantPrefix is true, an open "<|assistant|>\n" token is appended for completion generation.
 func FormatGLM5NextPrompt(messages []GLM5NextMessage, addAssistantPrefix bool) string {
 	var sb strings.Builder
 	sb.WriteString(GLM5NextTokenGMask)
@@ -79,8 +75,6 @@ func FormatGLM5NextPrompt(messages []GLM5NextMessage, addAssistantPrefix bool) s
 	return sb.String()
 }
 
-// ParseGLM5NextAssistantResponse parses raw generated text from the model,
-// separating reasoning content inside <|thought|>...<|thought|> from final content.
 func ParseGLM5NextAssistantResponse(raw string) (thinking, content string) {
 	if strings.Contains(raw, GLM5NextTokenThought) {
 		parts := strings.Split(raw, GLM5NextTokenThought)

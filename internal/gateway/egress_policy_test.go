@@ -31,7 +31,6 @@ func TestEgressPolicyDefaultDeny(t *testing.T) {
 		t.Fatal("non-deny DefaultAction must fail closed")
 	}
 
-	// Port-scoped allow rule must still deny unmatched ports and unspecified port 0.
 	portPol, err := NewEgressPolicy(EgressPolicyConfig{
 		Rules: []EgressRule{{Action: EgressAllow, Target: "api.openai.com", Ports: []uint16{443}}},
 	})
@@ -53,8 +52,6 @@ func TestEgressPolicyDefaultDeny(t *testing.T) {
 func TestEgressPolicyCIDRAllowDenyPrecedence(t *testing.T) {
 	pol, err := NewEgressPolicy(EgressPolicyConfig{
 		Rules: []EgressRule{
-			// Allow a single exception inside the denied /16, deny the rest of /16,
-			// allow the remainder of /8, and allow an IPv6 prefix.
 			{Action: EgressAllow, Target: "10.1.2.3/32"},
 			{Action: EgressDeny, Target: "10.1.0.0/16"},
 			{Action: EgressAllow, Target: "10.0.0.0/8"},
@@ -200,7 +197,6 @@ func TestEgressPolicyVaultSubstitutionAndRefusals(t *testing.T) {
 		t.Fatalf("NewEgressCredentialVault: %v", err)
 	}
 
-	// String representation must never leak Secret.
 	credStr := (VaultCredential{Name: "openai_key", Secret: rawSecret, AllowedHosts: []string{"api.openai.com"}}).String()
 	if strings.Contains(credStr, rawSecret) {
 		t.Fatalf("VaultCredential.String leaked secret: %q", credStr)
@@ -218,7 +214,6 @@ func TestEgressPolicyVaultSubstitutionAndRefusals(t *testing.T) {
 	}
 	boundary := &EgressBoundary{Policy: pol, Vault: vault}
 
-	// Authorized host substitutes placeholder cleanly without re-expanding secret contents.
 	dec, hdrs, err := boundary.AuthorizeAndSubstituteHeaders("api.openai.com:443", map[string]string{
 		"Authorization": "Bearer {{OPENAI_KEY}}",
 		"Content-Type":  "application/json",
@@ -230,7 +225,6 @@ func TestEgressPolicyVaultSubstitutionAndRefusals(t *testing.T) {
 		t.Fatalf("Authorization = %q, want substituted secret", hdrs["Authorization"])
 	}
 
-	// IPv4-mapped IPv6 within allowed CIDR succeeds.
 	_, hdrsIP, err := boundary.AuthorizeAndSubstituteHeaders("[::ffff:10.20.1.5]:443", map[string]string{
 		"X-Api-Key": "{{OPENAI_KEY}}",
 	})
@@ -238,7 +232,6 @@ func TestEgressPolicyVaultSubstitutionAndRefusals(t *testing.T) {
 		t.Fatalf("CIDR-authorized IPv6-mapped substitution failed: %+v, %v", hdrsIP, err)
 	}
 
-	// Missing placeholder fails closed even on authorized host.
 	if _, _, err := boundary.AuthorizeAndSubstituteHeaders("api.openai.com:443", map[string]string{
 		"Authorization": "Bearer {{OPENAI_KEY}}",
 		"X-Backup":      "Bearer {{MISSING_KEY}}",
@@ -246,28 +239,24 @@ func TestEgressPolicyVaultSubstitutionAndRefusals(t *testing.T) {
 		t.Fatalf("expected ErrVaultPlaceholderMissing, got %v", err)
 	}
 
-	// Disallowed host fails closed even when egress policy allows that host, without leaking secret.
 	if _, _, err := boundary.AuthorizeAndSubstituteHeaders("evil.example.com:443", map[string]string{
 		"Authorization": "Bearer {{OPENAI_KEY}}",
 	}); !errors.Is(err, ErrVaultHostDisallowed) || strings.Contains(err.Error(), rawSecret) {
 		t.Fatalf("expected ErrVaultHostDisallowed without secret leak, got %v", err)
 	}
 
-	// Disallowed egress destination fails at policy stage before vault lookup.
 	if _, _, err := boundary.AuthorizeAndSubstituteHeaders("blocked.example.com:443", map[string]string{
 		"Authorization": "Bearer {{OPENAI_KEY}}",
 	}); !errors.Is(err, ErrEgressDenied) {
 		t.Fatalf("expected ErrEgressDenied, got %v", err)
 	}
 
-	// Invalid host/port fails closed without touching secrets.
 	if _, _, err := boundary.AuthorizeAndSubstituteHeaders("api.openai.com:99999", map[string]string{
 		"Authorization": "Bearer {{OPENAI_KEY}}",
 	}); !errors.Is(err, ErrEgressInvalidTarget) {
 		t.Fatalf("expected ErrEgressInvalidTarget, got %v", err)
 	}
 
-	// Vault constructor rejects empty secret or missing AllowedHosts.
 	if _, err := NewEgressCredentialVault(VaultCredential{Name: "empty", Secret: "", AllowedHosts: []string{"api.openai.com"}}); err == nil {
 		t.Fatal("expected error for empty Secret")
 	}

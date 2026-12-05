@@ -7,12 +7,6 @@ import (
 	"testing"
 )
 
-// TestQdot8NEONMatchesScalar pins the arm64 NEON SDOT kernel to the scalar reference
-// bit-for-bit (Float32bits equality) — the asm correctness anchor for the quantized decode
-// path on Apple Silicon, the arm64 twin of TestQdot8KernelsMatchScalar. Integer block sums
-// are associative with no overflow, so SDOT computes the same int32 isum, and the per-block
-// float combine matches qdot8scalar's order exactly. Skips on an arm64 part without
-// FEAT_DotProd (where the dispatcher uses scalar and the kernel must not be invoked).
 func TestQdot8NEONMatchesScalar(t *testing.T) {
 	if !detectDotProd() {
 		t.Skip("FEAT_DotProd (asimddp) not available — NEON kernel inactive, scalar path only")

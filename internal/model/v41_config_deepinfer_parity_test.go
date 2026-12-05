@@ -10,8 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// deepInferSourceMap transcribes DeepInfer's _source_map: every layer from the
-// smallest declared source up to n maps to the nearest source not after it.
 func deepInferSourceMap(ids []int, n int) map[int]int {
 	sorted := append([]int(nil), ids...)
 	sort.Ints(sorted)
@@ -35,11 +33,6 @@ func deepInferMapped(m map[int]int, layer int) int {
 	return -1
 }
 
-// DeepInfer derivation rules applied to fak's committed dba1be0a fixture: a
-// transcription of DeepInfer's config derivation is compared with fak's V4.1
-// plan resolution, rotary policy and derived widths. This is test-only evidence
-// for a later wiring decision; it makes no claim about the 1017 config.
-// Adapted from DeepInfer at 774ce244; see third_party/deepinfer-v41-parity/NOTICE.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime fast est=5ms lane=default
 func TestV41ConfigDerivationMatchesDeepInfer(t *testing.T) {
@@ -104,8 +97,6 @@ func TestV41ConfigDerivationMatchesDeepInfer(t *testing.T) {
 			t.Fatalf("map domains kv=%d index=%d want %d", len(kv), len(index), n-2)
 		}
 		for l := 0; l < n; l++ {
-			// DeepInfer maps ratio-0 layers too, while fak resolves no source for
-			// them, so the maps agree only while every mapped layer is compressed.
 			if _, mapped := kv[l]; mapped && v41CompressRatioAt(cfg, l) == 0 {
 				t.Fatalf("premise: mapped layer %d has ratio 0", l)
 			}
@@ -132,9 +123,6 @@ func TestV41ConfigDerivationMatchesDeepInfer(t *testing.T) {
 		if _, declared := fixture.Text["index_k_source_layer_ids"]; declared {
 			t.Fatal("premise: fixture declares index_k_source_layer_ids")
 		}
-		// fak takes index keys from the KV source (applyDeepSeek41Topology in
-		// internal/ggufload/deepseek41.go), so the index-K map has no separate
-		// fak field and is compared with KVSourceLayer.
 		indexK := deepInferSourceMap(m.KVSourceLayerIDs, n)
 		for l := 0; l < n; l++ {
 			same(t, "index-K source", l, plans[l].KVSourceLayer, deepInferMapped(indexK, l))
@@ -164,8 +152,6 @@ func TestV41ConfigDerivationMatchesDeepInfer(t *testing.T) {
 		if len(m.CompressRatios) != total || total != 43 {
 			t.Fatalf("compress_ratios=%d layers=%d nextn=%d", len(m.CompressRatios), n, m.DSpark.NextNPredictLayers)
 		}
-		// DeepInfer's DFlash specs take base theta whatever their ratio; fak
-		// reads the ratio, so the two agree only while the nextn ratios are 0.
 		if !reflect.DeepEqual(m.CompressRatios[n:], []int{0, 0, 0}) {
 			t.Fatalf("premise: nextn ratios=%v", m.CompressRatios[n:])
 		}
@@ -213,8 +199,6 @@ func TestV41ConfigDerivationMatchesDeepInfer(t *testing.T) {
 		same(t, "boundary kv map", nPrefill, kv[nPrefill], nPrefill)
 		same(t, "boundary role", nPrefill, roles[nPrefill], V41AttentionRoleKVSource)
 		same(t, "boundary kv source", nPrefill, plans[nPrefill].KVSourceLayer, nPrefill)
-		// Layers at or past the boundary are YOCO consumers; past it they read
-		// the boundary's KV stream.
 		for l := nPrefill + 1; l < n; l++ {
 			same(t, "consumer", l, [2]any{plans[l].Role, plans[l].KVSourceLayer}, [2]any{V41AttentionRoleReader, nPrefill})
 		}

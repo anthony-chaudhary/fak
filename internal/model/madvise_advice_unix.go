@@ -4,14 +4,6 @@ package model
 
 import "golang.org/x/sys/unix"
 
-// madvise_advice_unix.go - the OS shim that translates the model-local PageAdvice vocabulary
-// (#1302) into a real madvise constant and issues it over a mapped expert range. It mirrors
-// madviseWillneed (madvise_unix.go) in every discipline: the start is rounded DOWN to a page
-// boundary because madvise requires a page-aligned address, every error is swallowed (a failed
-// hint only forfeits an IO optimization, never correctness), and the return is only whether a
-// hint was issued. It goes through golang.org/x/sys/unix rather than the stdlib syscall because
-// syscall.Madvise is undefined on several tagged targets (notably darwin/arm64), whereas
-// unix.Madvise is uniform across every platform in the build constraint above.
 func madviseAdvice(data []byte, off, length int, advice PageAdvice) bool {
 	if length <= 0 || off < 0 || off >= len(data) {
 		return false

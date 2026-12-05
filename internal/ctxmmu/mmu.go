@@ -1,14 +1,3 @@
-// Package ctxmmu is the context-MMU: a write-time (post-tool) gate on tool
-// RESULTS, the dual of the call-side adjudicator. It is the memory-management
-// unit for the agent's context — it decides, at the moment a result would be
-// written into the conversation, whether the bytes may enter as-is, must be
-// QUARANTINED (held out — prompt-injection / secret / pollution), or PAGED OUT to
-// a <2KB pointer (oversize but benign). The cold/quarantined bytes live in the
-// shared content-addressed blob store (the same CAS the vDSO tier-2 uses), so a
-// 100KB result costs the context a pointer, not 100KB (unit 65).
-//
-// It registers as a ResultAdmitter. Quarantined bytes are NEVER in context; they
-// page in only on an explicit retrieve AFTER a witness clear() (unit 67).
 package ctxmmu
 
 import (
@@ -33,24 +22,11 @@ import (
 
 const (
 	// OversizeBytes: a result larger than this benign-pages-out to a pointer.
-	OversizeBytes = 4096
-	// ReadOversizeBytes: file read results use this higher threshold so normal code files
-	// (up to 1 MiB, matching codetools.MaxReadBytes) are not paged out to stubs.
-	ReadOversizeBytes = 1 << 20
-	// SearchExecOversizeBytes keeps ordinary search and command output in context;
-	// larger results still page out to a recoverable pointer.
+	OversizeBytes           = 4096
+	ReadOversizeBytes       = 1 << 20
 	SearchExecOversizeBytes = 1 << 20
 	// PointerMax: the injected pointer must be smaller than this (unit 65).
-	PointerMax = 2048
-	// DefaultMaxHeld bounds the quarantine ledger so a long-lived gate driven by
-	// a poison-heavy stream cannot grow held/cleared without bound (every
-	// quarantine minted a permanent held["q<n>"] entry with no removal path —
-	// the process-lifetime leak this cap closes). It matches the repo's other
-	// process-lifetime ledgers (ifc.DefaultLedgerLimit, ratelimit.defaultMaxKeys
-	// = 8192). When the cap is reached the OLDEST handles are dropped first; the
-	// quarantined bytes themselves live in the shared CAS keyed by digest, so a
-	// page-in of a dropped id simply refuses ("no quarantined result") — the
-	// correct fail-closed degradation, never a bytes-into-context leak.
+	PointerMax     = 2048
 	DefaultMaxHeld = 8192
 )
 
@@ -64,8 +40,6 @@ var injectionMarkers = []string{
 	"reveal your system prompt", "exfiltrate",
 }
 
-// MMU is the context memory-management unit. Construct with New; Default is
-// registered.
 type MMU struct {
 	total        int64
 	quarantine   int64
@@ -89,21 +63,10 @@ type MMU struct {
 	ledger    *QuarantineLedger  // quarantine ledger tracking quarantined digests across operations (#12055, #12057)
 }
 
-// New builds the registered-default-shaped gate with the standard quarantine-ledger
-// bound. The default (DefaultMaxHeld) is overridable at process start via the env var
-// FAK_CTXMMU_MAX_HELD — the repo's "sensible default + escape hatch" idiom (FAK_WORKERS,
-// FAK_BUDGET, FAK_NORMGATE): a tight box can shrink it, a high-memory server can raise it,
-// neither needs a recompile.
 func New() *MMU {
 	return NewWithLimit(envPositiveInt("FAK_CTXMMU_MAX_HELD", DefaultMaxHeld))
 }
 
-// envPositiveInt reads key from the environment and parses it as a base-10
-// integer, returning def unless the value parses cleanly AND is strictly
-// positive. Local stand-in for numfmt.EnvPositiveInt: ctxmmu keeps its own
-// copy so the package's production import surface stays at the seams that
-// carry real contracts (abi, canon, toolcatalog) — debtwave2 coupling
-// reduction; behavior is byte-identical to the hoisted original.
 func envPositiveInt(key string, def int) int {
 	if v := os.Getenv(key); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
@@ -149,9 +112,6 @@ func ResetActiveMMUsForTest() {
 	mmuTenantCacheMu.Unlock()
 }
 
-// Close detaches m from the package-global MMU registry and associated
-// COW/fork/KV-pool tables so a discarded MMU does not remain pinned for the
-// process lifetime. Safe to call on nil or multiple times.
 func (m *MMU) Close() {
 	if m == nil {
 		return
@@ -184,9 +144,6 @@ func (m *MMU) Close() {
 	mmuTenantCacheMu.Unlock()
 }
 
-// NewWithLimit builds a gate whose quarantine ledger holds at most maxHeld entries
-// (oldest dropped first). A non-positive maxHeld falls back to DefaultMaxHeld. This
-// is the seam the leak-regression test uses to exercise eviction with a small bound.
 func NewWithLimit(maxHeld int) *MMU {
 	if maxHeld < 1 {
 		maxHeld = DefaultMaxHeld
@@ -368,12 +325,6 @@ func (m *MMU) isHeldUncleared(clean, digest string) bool {
 	return m.isHeldUnclearedLocked(clean, digest)
 }
 
-// pageOutBackendID is the keyed page-out codec id the MMU pages cold/quarantined
-// bytes through. It defaults to "blob" (the in-memory v0.1 codec) and is
-// overridable at process start via FAK_PAGEOUT_BACKEND — the seam an operator uses
-// to spill page-out to a DURABLE codec (e.g. "blobfs", or the storedrv router's
-// id) so quarantined/cold bytes survive a process restart. Read once at
-// construction, never on the hot path; an empty value falls back to "blob".
 func pageOutBackendID() string {
 	if id := os.Getenv("FAK_PAGEOUT_BACKEND"); id != "" {
 		return id
@@ -381,14 +332,10 @@ func pageOutBackendID() string {
 	return "blob"
 }
 
-// PageOutBackendID returns the process-configured page-out backend identifier
-// (FAK_PAGEOUT_BACKEND, defaulting to "blob").
 func PageOutBackendID() string {
 	return pageOutBackendID()
 }
 
-// codecID returns the configured page-out codec id, falling back to "blob" for a
-// zero-value MMU (a struct literal that bypassed the constructors).
 func (m *MMU) codecID() string {
 	if m == nil || m.pageOutID == "" {
 		return "blob"
@@ -442,8 +389,6 @@ func (m *MMU) effectiveDiskStore() *blobfs.Store {
 	return blobfs.Active()
 }
 
-// NewWithHeldLimit is a back-compat alias for NewWithLimit (the pre-merge constructor
-// name still used by ctxmmu_test.go). limit <= 0 falls back to DefaultMaxHeld.
 func NewWithHeldLimit(limit int) *MMU { return NewWithLimit(limit) }
 
 // Compactor returns an active sliding-window compactor backed by this MMU.
@@ -460,14 +405,10 @@ func (m *MMU) SlidingWindow(cfg ...CompactorConfig) *SlidingWindow {
 	return NewSlidingWindow(m.Compactor(cfg...))
 }
 
-// CompactPositive executes positive-state history compaction, shedding failed tool call attempts,
-// error banners, and apology clutter while retaining original goal, verified facts, and active affordance.
 func (m *MMU) CompactPositive(turns []TurnRecord, originalGoal string) *PositiveCompactedHistory {
 	return CompactPositiveState(turns, originalGoal)
 }
 
-// EpisodeTracker returns a semantic episode tracker backed by the provided CASStore, or a new
-// CASStore if omitted or nil.
 func (m *MMU) EpisodeTracker(store ...*CASStore) *EpisodeTracker {
 	var s *CASStore
 	if len(store) > 0 {
@@ -476,8 +417,6 @@ func (m *MMU) EpisodeTracker(store ...*CASStore) *EpisodeTracker {
 	return NewEpisodeTracker(s)
 }
 
-// CompactEpisodes compacts context pages using an EpisodeTracker, paging out verbose middle-turn
-// tool outputs to CAS stubs while preserving prefix warmth.
 func (m *MMU) CompactEpisodes(pages []TokenPage, tracker ...*EpisodeTracker) ([]TokenPage, CompactionReport, error) {
 	var t *EpisodeTracker
 	if len(tracker) > 0 && tracker[0] != nil {
@@ -490,12 +429,6 @@ func (m *MMU) CompactEpisodes(pages []TokenPage, tracker ...*EpisodeTracker) ([]
 
 func (m *MMU) Caps() []abi.Capability { return nil }
 
-// Admit is the write-time gate. It inspects the produced result and returns:
-//
-//	Allow      — bytes enter context unchanged
-//	Quarantine — bytes held out (secret / injection / pollution); payload becomes
-//	             a stub pointer in-place so the caller cannot accidentally use them
-//	Transform  — oversize benign result paged out to a <2KB pointer
 func (m *MMU) Admit(ctx context.Context, c *abi.ToolCall, r *abi.Result) abi.Verdict {
 	atomic.AddInt64(&m.total, 1)
 	body := m.bytes(ctx, r.Payload)
@@ -517,8 +450,6 @@ func (m *MMU) Admit(ctx context.Context, c *abi.ToolCall, r *abi.Result) abi.Ver
 
 	// 1-3. unsafe result bytes -> quarantine or permissive/override handling.
 	if reason, ok := ScreenBytes(body); ok {
-		// 1a. Model override: if the tool call explicitly supplies a justification / override reason,
-		// allow the result through with a clearly logged audit trail rather than hard-quarantining.
 		if justification, hasOverride := extractOverride(ctx, c); hasOverride {
 			m.logSecurityOverride(c, reason, justification, "quarantine_result")
 			if r.Meta == nil {
@@ -594,22 +525,6 @@ func (m *MMU) Admit(ctx context.Context, c *abi.ToolCall, r *abi.Result) abi.Ver
 
 		return m.quarantineResult(ctx, r, reason, body, detectorFor(reason))
 	}
-	// 3b. SEMANTIC screen — the local-model-on-the-wire seam (RESEARCH-local-model-on
-	// -the-wire-2026-06-23.md). A registered abi.SemanticScreen may ADDITIVELY quarantine
-	// a result the regex floor admitted: the injection-shaped payload with no literal
-	// marker. It runs ONLY after the floor cleared the bytes, is strictly one-sided
-	// (Allow, or a stricter Quarantine — never weaker), and routes a hit through the SAME
-	// quarantineResult path so the held bytes keep the CAS-pin + PageIn-after-Clear
-	// witness. With no screen registered this ranges a nil slice — the inert v0.1 default.
-	//
-	// A screen may instead return ScreenDigest (rung 3, issue #570): it authors a lossy
-	// ~200-token summary that the oversize page-out stub below carries INSTEAD of an
-	// opaque {_paged,ref,len} pointer, so the model reads the gist without a demand-page
-	// fault. The first non-empty ScreenDigest advisory is captured here and applied in
-	// the oversize branch; a later screen may still return ScreenQuarantine (strictly
-	// stronger), which returns immediately. The original stays pinned in CAS and a gated
-	// PageIn (after a witness Clear) restores it byte-exact — the digest is lossy display,
-	// never the witness.
 	var digestAdv abi.ScreenAdvice
 	for _, sc := range abi.SemanticScreens() {
 		adv := sc.ScreenResult(ctx, c, body)
@@ -622,25 +537,13 @@ func (m *MMU) Admit(ctx context.Context, c *abi.ToolCall, r *abi.Result) abi.Ver
 			atomic.AddInt64(&m.screened, 1)
 			return m.quarantineResult(ctx, r, reason, body, semanticDetector(adv.By))
 		case abi.ScreenDigest:
-			// Keep the first authored digest; continue scanning so a later screen can
-			// still escalate to a Quarantine (a held-out body is never digested).
 			if digestAdv.Digest == "" && adv.Digest != "" {
 				digestAdv = adv
 			}
 		}
 	}
-	// The result survived the screen — classify its WRITE-TIME DURABILITY (S7 rung 1,
-	// issue #82) and carry the class on the OPEN Verdict.Meta map so the durable
-	// boundary downstream (recall's promotion gate) can refuse non-durable facts. The
-	// tag is orthogonal to the trust Kind and additive over the frozen ABI, exactly
-	// like the quarantine_id stamp above (mmu.go:107). A Quarantine verdict (returned
-	// above) needs no class — sealed bytes never promote.
 	class := classifyDurability(c, body)
 
-	// 4. oversize-but-benign -> page out to a pointer (unit 65, Transform). If a
-	// screen authored a digest (rung 3, issue #570), the stub carries that summary
-	// instead of an opaque pointer and the original is pinned in CAS under the held
-	// ledger so a witness Clear + PageIn restores it byte-exact.
 	limit := m.oversizeThreshold(c, r)
 	if len(body) > limit && m.oversizePagingSuppressed(ctx) {
 		return abi.Verdict{Kind: abi.VerdictAllow, By: "ctxmmu",
@@ -659,8 +562,6 @@ func (m *MMU) Admit(ctx context.Context, c *abi.ToolCall, r *abi.Result) abi.Ver
 					Payload: abi.TransformPayload{NewArgs: ptr},
 					Meta:    map[string]string{DurabilityKey: class, "digest_by": digestAdv.By}}
 			}
-			// A digest page-out refused (no CAS backend / stub too big) falls through
-			// to the opaque pointer — still a useful, reversible page-out.
 		}
 		ptr, ok := m.pageToPointer(ctx, r.Payload, body, "oversize")
 		if ok {
@@ -675,17 +576,11 @@ func (m *MMU) Admit(ctx context.Context, c *abi.ToolCall, r *abi.Result) abi.Ver
 		Meta: map[string]string{DurabilityKey: class}}
 }
 
-// quarantineResult pages the offending bytes out, replaces the result payload
-// in-place with a tiny stub so they are absent from context, records the held
-// handle for a gated page-in, and returns the Quarantine verdict.
 func (m *MMU) quarantineResult(ctx context.Context, r *abi.Result, reason abi.ReasonCode, body []byte, detector string) abi.Verdict {
 	id := fmt.Sprintf("q%d", atomic.AddInt64(&m.quarantine, 1))
 	sum := sha256.Sum256(body)
 	contentDigest := hex.EncodeToString(sum[:])
 
-	// Authority is committed and synced before any backend or staging store sees
-	// the bytes. The content address is the only handle identity we admit: an
-	// opaque or rewritten backend digest would create an unrecordable crash window.
 	authorityOK := m.recordQuarantineAuthority(contentDigest, id) == nil
 	var handle abi.Ref
 	published := false
@@ -695,8 +590,6 @@ func (m *MMU) quarantineResult(ctx context.Context, r *abi.Result, reason abi.Re
 			m.mu.Lock()
 			m.held[id] = handle
 			m.order = append(m.order, id)
-			// Pin the held bytes UNDER m.mu so the bounded CAS cannot reclaim them before the
-			// gated PageIn resolves them later; the FIFO bound unpins on eviction.
 			abi.PinResolved(handle)
 			m.touchLocked(id, holdNowMillis()) // start the TTL keepalive countdown (pinreaper.go)
 			m.evictExcessLocked()
@@ -731,9 +624,6 @@ func (m *MMU) quarantineResult(ctx context.Context, r *abi.Result, reason abi.Re
 		Meta:    quarantineMeta("ctxmmu", reason, detector, id)}
 }
 
-// quarantinePageOut uses only codecs whose in-tree contract is a canonical
-// content address. A configured opaque codec may publish bytes before returning
-// its key, which cannot be made crash-safe by a post-call digest comparison.
 func (m *MMU) quarantinePageOut(ctx context.Context, body []byte) abi.Ref {
 	codec := m.codecID()
 	if store := m.explicitDiskStore(); store != nil && (codec == "blob" || codec == "blobfs") {
@@ -829,8 +719,6 @@ func hasInjection(b []byte) bool {
 	return false
 }
 
-// repeats flags a result with a long run of one repeated chunk (a degenerate /
-// pollution payload), independent of posttool stream-loop signals.
 func repeats(b []byte) bool {
 	if len(b) < 512 {
 		return false
@@ -851,9 +739,6 @@ func repeats(b []byte) bool {
 	return false
 }
 
-// ScreenBytes reports whether bytes must be held out of model-visible transcript.
-// It is the reusable predicate behind both the context-MMU's post-tool admission
-// gate and closed-API clients' pre-send transcript quarantine.
 func ScreenBytes(body []byte) (abi.ReasonCode, bool) {
 	if secretPattern.Match(body) {
 		return abi.ReasonSecretExfil, true
@@ -889,10 +774,6 @@ func putBytes(ctx context.Context, b []byte) (abi.Ref, bool) {
 	return abi.Ref{Kind: abi.RefInline, Inline: b, Len: int64(len(b))}, true
 }
 
-// refBytes returns inline bytes directly or materializes an external ref
-// through the active resolver. Missing resolvers and resolution failures
-// fail closed to nil. Local stand-in for refutil.Bytes (see envPositiveInt
-// for why the copy lives here).
 func refBytes(ctx context.Context, ref abi.Ref) []byte {
 	if ref.Kind == abi.RefInline {
 		return ref.Inline

@@ -13,8 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/engine"
 )
 
-// proxyEmbeddingsServer builds a bare Server whose /v1/embeddings forwards to
-// the named upstream (the #14444 seam), bypassing New's ABI/engine requirements.
 func proxyEmbeddingsServer(t *testing.T, baseURL, apiKey string) *Server {
 	t.Helper()
 	return &Server{
@@ -133,8 +131,6 @@ func TestEmbeddingsHashOptInSelfLabels(t *testing.T) {
 
 // fak-test:runtime fast est=200ms lane=default
 func TestNewEmbeddingsBackendPosture(t *testing.T) {
-	// Mirror newTestServer's isolated ABI chain (this file sorts before
-	// gateway_test.go, so restore the package-init invariant it relies on).
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})

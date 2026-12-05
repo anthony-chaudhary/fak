@@ -12,12 +12,6 @@ import (
 	"testing"
 )
 
-// glm5NextTestModel builds a reduced-geometry GLM-5.3-Flash text model through
-// the REAL admission + binding path (NewFromF32Tensors -> newModel -> the
-// glm5_next branch), with the canonical checkpoint tensor names under the
-// model.language_model. prefix and every per-cadence tensor the engine forward
-// reads. Geometry is shrunk (hidden 32, 8 layers, 6 experts) but the structure
-// is the pinned one: 3:1 KDA:DSA cadence, dense-then-MoE MLP, mHC streams.
 func glm5NextTestModel(t *testing.T, layers int) *Model {
 	t.Helper()
 	const (
@@ -202,14 +196,12 @@ func TestGLM5NextEngineForwardAdmitsAndRuns(t *testing.T) {
 			t.Fatalf("logits[%d] not finite", i)
 		}
 	}
-	// The per-layer trace carries the embedding entry plus one row per layer.
 	if len(act.Hidden) != m.Cfg.NumLayers+1 {
 		t.Fatalf("Hidden layers = %d, want %d", len(act.Hidden), m.Cfg.NumLayers+1)
 	}
 	if len(act.Hidden[0]) != len(ids)*m.Cfg.HiddenSize {
 		t.Fatalf("embed band len = %d, want %d", len(act.Hidden[0]), len(ids)*m.Cfg.HiddenSize)
 	}
-	// The forward must not be a no-op: logits differ across positions.
 	same := true
 	for i := range act.Logits[0] {
 		if act.Logits[0][i] != act.Logits[1][i] {
@@ -223,8 +215,6 @@ func TestGLM5NextEngineForwardAdmitsAndRuns(t *testing.T) {
 	writeGLM5NextEngineForwardReceipt(t, m)
 }
 
-// GLM5NextEngineForwardReceipt is the rung witness for the weights-bound
-// native engine forward (epic #9433 native track, engine rung).
 type GLM5NextEngineForwardReceipt struct {
 	Schema         string         `json:"schema"`
 	Engine         string         `json:"engine"`
@@ -313,8 +303,6 @@ func TestGLM5NextSessionSnapshotRestore(t *testing.T) {
 		hidden := s.Step(m.glm5NextEmbed([]int{id})[0])
 		continued = append(continued, s.Logits(hidden))
 	}
-	// A fresh session replaying the prefix, then restoring, must produce the
-	// identical continuation — the snapshot owns the full recurrent + cache.
 	fresh, err := NewGLM5NextSession(m)
 	if err != nil {
 		t.Fatalf("fresh session: %v", err)
@@ -375,7 +363,6 @@ func TestGLM5NextEngineManifestRefusalNamesMissingTensor(t *testing.T) {
 	if !strings.Contains(err.Error(), "lm_head.weight") {
 		t.Fatalf("refusal must name the missing tensor, got: %v", err)
 	}
-	// A DSA layer missing its indexer tensors must be named too.
 	cfg.NumLayers = 4
 	cfg.FirstKDenseReplace = 1
 	man["lm_head.weight"] = tensorMeta{Dtype: "f32", Shape: []int{8, 8}}
@@ -397,7 +384,6 @@ func TestGLM5NextClassifyForwardPathWithManifest(t *testing.T) {
 	if kind != ForwardGLM5Next {
 		t.Fatalf("ClassifyForwardPath = %q, want %q", kind, ForwardGLM5Next)
 	}
-	// And the nil-manifest classification keeps the typed refusal.
 	_, err = ClassifyForwardPath(m.Cfg, nil)
 	if err == nil {
 		t.Fatalf("expected typed refusal for nil manifest")
@@ -408,8 +394,6 @@ func TestGLM5NextClassifyForwardPathWithManifest(t *testing.T) {
 }
 
 func TestGLM5NextMoERouterTopK(t *testing.T) {
-	// The router must select exactly topK experts per token and normalize the
-	// routed weights (norm_topk_prob) before the routed_scaling factor.
 	m := glm5NextTestModel(t, 8)
 	d := glm5NextDimsFromCfg(m.Cfg)
 	if d.numExperts != 6 || d.topK != 2 || !d.normTopk || d.routedScaling != 2.5 {
@@ -424,10 +408,6 @@ func TestGLM5NextMoERouterTopK(t *testing.T) {
 }
 
 func TestGLM5NextPrefixCausality(t *testing.T) {
-	// Causality witness: appending a later token must not change any earlier
-	// position's logits. The KDA recurrence is causal by construction; the DSA
-	// indexer and sparse attention must be too (a future-visible key would
-	// shift the top-k selection and the softmax).
 	m := glm5NextTestModel(t, 8)
 	prefix := []int{2, 4, 6, 8}
 	short := m.Forward(prefix)
@@ -443,9 +423,6 @@ func TestGLM5NextPrefixCausality(t *testing.T) {
 }
 
 func TestGLM5NextBatchedSessionFailsLoudly(t *testing.T) {
-	// The KV/HAL batched substrate does not own the KDA/DSA/mHC state; a glm5
-	// model reaching it must fail loudly, never silently run the generic GQA
-	// loop and emit wrong logits.
 	m := glm5NextTestModel(t, 8)
 	s := m.NewSession()
 	for _, call := range []struct {

@@ -20,13 +20,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/tokenizer"
 )
 
-// chaosSocketDialer records the TCP connections its client dials so a test can
-// close the socket itself. resp.Body.Close alone does not disconnect: net/http's
-// client transport keeps the connection until its write-wait (up to
-// maxWriteWaitBeforeConnReuse, 50ms) resolves, so the server observes the
-// disconnect ~50ms late. A raw socket close is observed by the server in
-// tens of microseconds (measured on the Go 1.27.3 toolchain), so the abrupt-close
-// tests close the socket directly.
 type chaosSocketDialer struct {
 	mu    sync.Mutex
 	conns []net.Conn
@@ -47,7 +40,6 @@ func (d *chaosSocketDialer) client() *http.Client {
 	}}
 }
 
-// abruptClose closes every recorded client socket immediately.
 func (d *chaosSocketDialer) abruptClose() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -126,10 +118,6 @@ func (g *disconnectChaosGen) Generate(ctx context.Context, _ []int, maxNew int, 
 	return agent.Inkling2LoopGeneration{Generated: int(g.emitted.Load())}, nil
 }
 
-// TestDisconnectChaosAbruptSSECloseDrainsInflight verifies Gate 3 (Mid-Stream
-// Disconnect / Cancellation Chaos): an abrupt client socket close on an active
-// SSE stream without an explicit client-side context cancel terminates the
-// decode loop promptly and drains fak_gateway_inflight_requests to 0 within <2s.
 func TestDisconnectChaosAbruptSSECloseDrainsInflight(t *testing.T) {
 	tok := newDisconnectChaosTokenizer(t)
 	prefixIDs, err := tok.Encode("<|message_model|><|content_text|>")

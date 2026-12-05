@@ -9,11 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41IndexWeightScaleFunc returns BF16(F32(weights[h]*scale)) for finite
-// widened-BF16 index weights, computed on the device: one exact binary32
-// multiply on the strict scalar module, then the ordinary checked BF16
-// publication of the resident product before its single readback. It never
-// declines after selection; a failure retires the session without host replay.
 type v41IndexWeightScaleFunc func(layer int, weights []float32, scale float32) ([]float32, error)
 
 var ErrV41IndexWeightScaleOperation = errors.New("model: selected V4.1 indexer weight scale failed")
@@ -33,14 +28,8 @@ func (e *V41IndexWeightScaleOperationError) Is(target error) bool {
 
 var errV41IndexWeightScaleResult = errors.New("model: invalid V4.1 indexer weight scale result")
 
-// v41IndexWeightScaleCalls counts completed device scale seams only while a
-// test has switched the BF16 witness on.
 var v41IndexWeightScaleCalls atomic.Int64
 
-// v41IndexWeightScaleFunc binds the seam when the backend admits the strict
-// scalar module and the ordinary BF16 publication at the index head count.
-// Missing capability keeps the host multiply before selection. Backend
-// identity is immutable for the Session lifetime.
 func (s *Session) v41IndexWeightScaleFunc() v41IndexWeightScaleFunc {
 	if s == nil || s.M == nil || s.Backend == nil || !s.Backend.Caps().DeviceMemory ||
 		!backendHasComparableIdentity(s.Backend) ||
@@ -70,8 +59,6 @@ func (s *Session) v41IndexWeightScaleFunc() v41IndexWeightScaleFunc {
 			if s.halClosed {
 				return
 			}
-			// A secondary Close panic must not replace the selected failure
-			// or leave this session eligible for another operation.
 			defer func() { s.halClosed = true; _ = recover() }()
 			s.closeBackendOwned()
 		}
@@ -117,8 +104,6 @@ func (s *Session) v41IndexWeightScaleFunc() v41IndexWeightScaleFunc {
 		func() {
 			defer func() { primary = recover() }()
 			result, cause = func() (result []float32, cause error) {
-				// The projection boundary already published finite widened BF16; any
-				// other payload is outside this seam and is never multiplied.
 				if len(weights) != heads || !finite32(scale) || !v41BF16Widened(weights) {
 					return nil, closeFailure(errV41IndexWeightScaleResult)
 				}
@@ -157,9 +142,6 @@ func (s *Session) v41IndexWeightScaleFunc() v41IndexWeightScaleFunc {
 							len(input.Shape) != 1 || input.Shape[0] != heads {
 							return nil, errV41IndexWeightScaleResult
 						}
-						// The optional combined operation retains this callback's existing
-						// scalar/publication admission and the ordinary deferred-read policy.
-						// A refusal precedes its dispatch; selected errors never replay.
 						if fused, ok := backend.(compute.V41IndexScaleBF16Backend); ok {
 							if deferred, admitted := v41DeferredBF16Publisher(backend, heads); admitted && fused.SupportsV41IndexScaleBF16(input, scale) {
 								stage = "exact multiply and scaled weight publication"
@@ -186,8 +168,6 @@ func (s *Session) v41IndexWeightScaleFunc() v41IndexWeightScaleFunc {
 									v41BF16ResidentCalls.Add(1)
 									v41BF16DeferredCalls.Add(1)
 								}
-								// The validated status is the last owned allocation. The read
-								// consumes it even on transport failure; do not retry its Free.
 								owned = owned[:len(owned)-1]
 								stage = "scaled weight readback"
 								read, verdict, err := v41ReadDeferredBF16(deferred, published, status)
@@ -220,8 +200,6 @@ func (s *Session) v41IndexWeightScaleFunc() v41IndexWeightScaleFunc {
 							len(product.Shape) != 1 || product.Shape[0] != heads {
 							return nil, errV41IndexWeightScaleResult
 						}
-						// The scaled weight publishes while still resident, so the F32
-						// product never reaches the host unrounded.
 						stage = "scaled weight publication"
 						published, status, deferred, err := s.v41PublishResidentBF16Deferred(product, compute.V41BF16PublishIndexerScaledWeight)
 						if err != nil {

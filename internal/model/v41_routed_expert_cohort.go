@@ -14,9 +14,6 @@ type v41RoutedGroupGatherer interface {
 	V41RoutedExpertGroupGather(spans []compute.V41RowSpan, width int) (compute.Tensor, error)
 }
 
-// v41SameRoutedTripleRun returns how many rows from start (bounded by end) share the first
-// row's gate, up and down weight handles. Mixed triples end the run, so the grouped union
-// path never projects a row through another row's expert.
 func v41SameRoutedTripleRun(triples [][3]compute.Tensor, start, end int) int {
 	if start < 0 || start >= end || end > len(triples) {
 		return 0
@@ -35,13 +32,6 @@ func v41SameRoutedTensorHandle(a, b compute.Tensor) bool {
 	return a.Buf() != nil && a.Buf() == b.Buf() && a.Dtype == b.Dtype
 }
 
-// v41GroupedGEMMAdmitted reports whether `rows` rows through weight w may run as one
-// BatchedMatMul while staying bit-identical to the per-row MatMul route. Q2_K is admitted
-// only when the token-panel kernel (which preserves the pinned q2k_matvec reduction tree)
-// admits the width; plain multi-row Q2_K uses a different reduction order and declines.
-// Q4_K is admitted below the wide-row wave32 threshold and at or under the mm_cm1 matvec
-// boundary so the fp16 tiled GEMM never fires. Every other dtype declines and keeps the
-// historical per-row scalar path.
 func v41GroupedGEMMAdmitted(be compute.Backend, w compute.Tensor, rows int) bool {
 	switch w.Dtype {
 	case compute.Q2_K:
@@ -54,16 +44,10 @@ func v41GroupedGEMMAdmitted(be compute.Backend, w compute.Tensor, rows int) bool
 	}
 }
 
-// v41RoutedExpertCohort keeps the expert-major row order and shares the final
-// status/output fence. An explicitly available Q2_K token tile may share only
-// gate/up; scalar activation/down retain their row order. The ID panel's
-// explicit opt-in takes precedence; this path selects no ID-table kernel.
 func (s *Session) v41RoutedExpertCohort(layer int, stem string, inputs [][]float32, weights []float32) ([][]float32, v41RoutedExpertOutcome, error) {
 	return s.v41RoutedExpertCohortRetained(layer, stem, inputs, weights, nil)
 }
 
-// A retained call transfers only checked publications. The layer owner remains
-// responsible even if a later cohort-temporary or weight-release cleanup fails.
 func (s *Session) v41RoutedExpertCohortRetained(layer int, stem string, inputs [][]float32, weights []float32, handoff *v41RoutedOutputHandoff) (result [][]float32, outcome v41RoutedExpertOutcome, cause error) {
 	return s.v41RoutedExpertCohortInputs(layer, stem, inputs, weights, handoff, nil)
 }
@@ -72,16 +56,10 @@ func (s *Session) v41RoutedExpertCohortInputs(layer int, stem string, inputs [][
 	return s.v41RoutedExpertCohortAdmitted(layer, stem, inputs, weights, handoff, input, false)
 }
 
-// v41RoutedExpertCohortPrefillUnion runs one cold-prefill cohort through the grouped-union
-// arm. It takes no handoffs by construction: the union arm uploads its own activations and
-// returns host rows, so retained output and input ownership never mix with union options.
-// Every row of one cohort shares the admitted expert triple; the caller groups by expert.
 func (s *Session) v41RoutedExpertCohortPrefillUnion(layer int, stem string, inputs [][]float32, weights []float32) (result [][]float32, outcome v41RoutedExpertOutcome, cause error) {
 	return s.v41RoutedExpertCohortAdmitted(layer, stem, inputs, weights, nil, nil, true)
 }
 
-// v41PrefillUnionOptions binds one admitted expert triple to every prefill row. Cold rows are
-// distinct tokens, so each row keys its own activation upload, and no row carries a sum.
 func (s *Session) v41PrefillUnionOptions(rows int, triple [3]compute.Tensor) *v41ExpertCohortOptions {
 	opts := &v41ExpertCohortOptions{triples: make([][3]compute.Tensor, rows), inputKeys: make([]int, rows), prefill: true}
 	for r := range opts.triples {
@@ -112,8 +90,6 @@ func (s *Session) v41RoutedExpertCohortAdmitted(layer int, stem string, inputs [
 	if !ok || !deferred.SupportsV41DeferredStatus(I) || !havePublication || !publication.SupportsV41BF16Publish(H) {
 		return nil, v41RoutedExpertDeclined, nil
 	}
-	// Admission may decline, never report a later row's payload fault ahead of
-	// the scalar path. Every admitted input publication is already the identity.
 	for r, input := range inputs {
 		if len(input) != H || !v41BF16Widened(input) || !finite32(weights[r]) {
 			return nil, v41RoutedExpertDeclined, nil
@@ -128,8 +104,6 @@ func (s *Session) v41RoutedExpertCohortAdmitted(layer int, stem string, inputs [
 	stage := "gate/up"
 	retire := func(err error) error {
 		if handoff != nil {
-			// Retire only after all retained rows have had a release attempt.
-			// The selected compute/validation fault remains primary.
 			handoff.owner.release(0, true)
 		}
 		if s.halFailure == nil {
@@ -198,8 +172,6 @@ func (s *Session) v41RoutedExpertCohortAdmitted(layer int, stem string, inputs [
 		if !errors.As(cause, &numeric) {
 			cause = retire(cause)
 		} else if recordingFailed {
-			// The earlier numeric verdict remains the returned primary, but a
-			// speculative selected failure still makes this session unusable.
 			retire(cause)
 		}
 		return nil, outcome, cause
@@ -220,8 +192,6 @@ type v41ExpertCohortOptions struct {
 	prefill   bool
 }
 
-// historical reports whether a cohort uses the historical (env-off) route: nil options
-// (cold prefill / scalar) or prefill-union options whose union arm declined the chunk.
 func (o *v41ExpertCohortOptions) historical() bool { return o == nil || o.prefill }
 
 func (s *Session) v41RunExpertCohortSelected(deferred compute.V41DeferredStatusBackend, gateW, upW, downW compute.Tensor, inputs [][]float32, weights []float32, limit float32, layer int, stage *string, recordingFailed *bool, options *v41ExpertCohortOptions) ([][]float32, error) {
@@ -1241,8 +1211,6 @@ func (s *Session) v41RunExpertCohortInputs(deferred compute.V41DeferredStatusBac
 	return out, err
 }
 
-// Only the canonical typed read result can authorize this transfer. Legacy
-// readers and owned decode paths retain their independent defensive copy.
 func v41CohortHostRow(row []float32, independent bool) []float32 {
 	if independent {
 		return row
@@ -1250,8 +1218,6 @@ func v41CohortHostRow(row []float32, independent bool) []float32 {
 	return append([]float32(nil), row...)
 }
 
-// The first candidate admits one bounded cold panel. Larger prompts retain the
-// historical route; no cache or device tensor survives this grouped layer.
 const (
 	v41RoutedInputMaxBytes = 30 << 20
 	v41RoutedInputMaxRows  = 1536
@@ -1295,8 +1261,6 @@ func newV41RoutedInputOwnerPacked(s *Session, layer int, inputs [][]float32, pac
 			return nil
 		}
 	}
-	// The admitted row/byte bound above also bounds this multiplication. Only
-	// the exact request-owned row backing is reusable, never equal-valued data.
 	if len(packed) != len(inputs)*width {
 		packed = nil
 	} else {
@@ -1342,8 +1306,6 @@ func (h *v41RoutedInputHandoff) valid(s *Session, layer int, inputs [][]float32)
 	return true
 }
 
-// claim excludes weight/output aliases before ownership moves to the layer.
-// The gather allocation belongs to the calling row even on a selected error.
 func (h *v41RoutedInputHandoff) gather(first, count int, claim func(compute.Tensor) bool) (compute.Tensor, error) {
 	o := h.owner
 	if !o.live() || first < 0 || count <= 0 || first > len(h.rows)-count {
@@ -1381,8 +1343,6 @@ func (h *v41RoutedInputHandoff) gather(first, count int, claim func(compute.Tens
 	return x, nil
 }
 
-// Detach before invoking backend code. A single buffer needs one release even
-// when Free panics; selected retirement and normal layer finish are idempotent.
 func (o *v41RoutedInputOwner) release() (cleanup v41RoutedOutputCleanup) {
 	if o == nil || o.closed {
 		return cleanup
@@ -1401,8 +1361,6 @@ func (o *v41RoutedInputOwner) release() (cleanup v41RoutedOutputCleanup) {
 		p := recover()
 		if !complete {
 			cleanup = v41RoutedOutputCleanup{value: p, present: true}
-			// Goexit cannot return the cleanup receipt to finish/drain.
-			// The detached owner must retire while unwinding instead.
 			if p == nil {
 				if o.session.halFailure == nil {
 					o.session.halFailure = &BackendForwardOperationError{Backend: o.backend.Name(), Forward: ForwardPathKind("deepseek41"), Path: "v41-routed-input", Layer: o.layer, Stage: "cleanup", Cause: errors.New("model: incomplete routed input release")}

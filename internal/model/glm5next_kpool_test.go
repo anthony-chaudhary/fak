@@ -12,13 +12,11 @@ func TestDownsampleGLM5NextDSAKeys(t *testing.T) {
 	t.Run("exact 4x reduction", func(t *testing.T) {
 		const seqLen = 8
 		keys := make([]float32, seqLen*dim)
-		// Block 0 (tokens 0..3) has value 2.0
 		for t := 0; t < 4; t++ {
 			for d := 0; d < dim; d++ {
 				keys[t*dim+d] = 2.0
 			}
 		}
-		// Block 1 (tokens 4..7) has value 6.0
 		for t := 4; t < 8; t++ {
 			for d := 0; d < dim; d++ {
 				keys[t*dim+d] = 6.0
@@ -30,7 +28,6 @@ func TestDownsampleGLM5NextDSAKeys(t *testing.T) {
 			t.Fatalf("len(pooled) = %d, want %d", len(pooled), 2*dim)
 		}
 
-		// Block 0 mean = 2.0, Block 1 mean = 6.0
 		for d := 0; d < dim; d++ {
 			if math.Abs(float64(pooled[d]-2.0)) > 1e-6 {
 				t.Fatalf("block 0 pooled[%d] = %g, want 2.0", d, pooled[d])
@@ -49,7 +46,6 @@ func TestDownsampleGLM5NextDSAKeys(t *testing.T) {
 				keys[t*dim+d] = 4.0
 			}
 		}
-		// Tokens 4, 5, 6
 		for d := 0; d < dim; d++ {
 			keys[4*dim+d] = 1.0
 			keys[5*dim+d] = 2.0

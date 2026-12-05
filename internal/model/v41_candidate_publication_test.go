@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// This is a source-derived contract witness, not an executed Python/TileLang
-// differential. Only the named deterministic-tie case exercises Fak's tie
-// policy. The newest-block pin makes the source distinction observable with
-// only four keys.
 // fak-test:runtime fast est=10ms lane=default
 func TestV41CandidatePublicationContract(t *testing.T) {
 	t.Parallel()
@@ -44,8 +40,6 @@ func TestV41CandidatePublicationContract(t *testing.T) {
 			t.Fatalf("query %d mask accessor aliases publication", position)
 		}
 	}
-	// Later layers prefer excluded key 0. Query 2 cannot see key 3 despite its
-	// high score and its true bit within the pinned, partly visible block.
 	for _, tc := range []struct {
 		position int
 		logits   []float32
@@ -61,8 +55,6 @@ func TestV41CandidatePublicationContract(t *testing.T) {
 			t.Fatalf("consumer query %d: rows %v err=%v, want %v", tc.position, got, err, tc.want)
 		}
 	}
-	// Mutating source inputs cannot alter retained masks. Final source IDs stay
-	// separate from masks and can be handed directly to an ordinary reader.
 	scores[0][0], scores[3][0] = -100, -100
 	sourceRows[3][0] = -1
 	if got, _ := p.mask(3); !reflect.DeepEqual(got, []bool{false, false, true, true}) {
@@ -249,7 +241,6 @@ func TestV41CandidatePublicationContract(t *testing.T) {
 				}
 			})
 		}
-		// A zero selection budget is valid and distinct from a disabled source.
 		p, rows, err := v41SelectCandidateSource(ref, good, 1, 2, 0, 0)
 		if err != nil || p == nil || len(rows) != 3 {
 			t.Fatalf("zero top-k rejected: %v %v %v", p, rows, err)

@@ -1,11 +1,5 @@
 package gateway
 
-// metrics_http_request_snapshot_test.go — #12759: the per-request read surface
-// GET /v1/fak/observation/requests. Mirrors the observation_test.go posture:
-// auth via the read-scoped bearer off loopback, wire decoded into a local
-// struct so the JSON contract (schema / count / requests) is pinned, and the
-// live-request registry driven directly through beginInflight/endInflight.
-
 import (
 	"encoding/json"
 	"net/http"
@@ -20,11 +14,10 @@ type observationRequestsWireTest struct {
 	Count     int    `json:"count"`
 	Truncated int    `json:"truncated"`
 	Requests  []struct {
-		ID         uint64 `json:"id"`
-		Route      string `json:"route"`
-		State      string `json:"state"`
-		StartAgeMs int64  `json:"start_age_ms"`
-		// progress=1 opt-in fields; decoded but only asserted on progress reads.
+		ID                uint64 `json:"id"`
+		Route             string `json:"route"`
+		State             string `json:"state"`
+		StartAgeMs        int64  `json:"start_age_ms"`
 		PrefillProgress   int64  `json:"prefill_progress"`
 		DecodeProgress    int64  `json:"decode_progress"`
 		LastProgressAgeMs *int64 `json:"last_progress_age_ms"`
@@ -90,7 +83,6 @@ func TestObservationRequestsSnapshot(t *testing.T) {
 	t.Run("two inflight entries carry their routes", func(t *testing.T) {
 		srv := newObservationTestServer(t)
 		base := time.Now()
-		// Registry order = start order: id1 started before id2.
 		id1 := srv.metrics.beginInflight("/v1/chat/completions", base.Add(-5*time.Second))
 		id2 := srv.metrics.beginInflight("/v1/fak/syscall", base.Add(-1*time.Second))
 		defer func() {
@@ -114,8 +106,6 @@ func TestObservationRequestsSnapshot(t *testing.T) {
 		if got := wire.Requests[1].StartAgeMs; got < 990 {
 			t.Fatalf("newest start_age_ms = %d, want >= ~1000 (started 1s ago)", got)
 		}
-		// Payload-free floor: identity + route + state + timing, nothing else,
-		// and never prompt/PII content on the wire.
 		for i, row := range wire.Requests {
 			if row.Route == "" || row.ID == 0 || row.State != "active" {
 				t.Fatalf("row %d missing identity/route/state: %+v", i, row)
@@ -178,7 +168,6 @@ func TestObservationRequestsSnapshot(t *testing.T) {
 		if env.Truncated != 40 {
 			t.Fatalf("truncated = %d, want 40", env.Truncated)
 		}
-		// Newest-kept: first row (oldest survivor) younger than the last row.
 		if env.Requests[0].StartAgeMs >= env.Requests[len(env.Requests)-1].StartAgeMs && env.Requests[0].StartAgeMs <= 100 {
 			t.Fatalf("capped snapshot is not newest-kept: first age %d, last age %d", env.Requests[0].StartAgeMs, env.Requests[len(env.Requests)-1].StartAgeMs)
 		}
@@ -187,8 +176,6 @@ func TestObservationRequestsSnapshot(t *testing.T) {
 	t.Run("method and nil-registry posture", func(t *testing.T) {
 		srv := newObservationTestServer(t)
 		h := srv.Handler()
-		// Loopback peer: the read-scoped exemption admits the request so the
-		// handler's own method gate (not auth) produces the 405.
 		reqPost := httptest.NewRequest(http.MethodPost, "/v1/fak/observation/requests", nil)
 		reqPost.RemoteAddr = "127.0.0.1:54321"
 		rec := httptest.NewRecorder()
@@ -205,20 +192,13 @@ func TestObservationRequestsSnapshot(t *testing.T) {
 	})
 }
 
-// TestObservationRequestsProgressMerge is the progress=1 opt-in witness: the
-// ProgressHeartbeat ticks (Touch at the prefill/decode boundary, decode ticks
-// per content event) merge onto the SAME row the poll reads, and the
-// last_progress_age refreshes instead of freezing.
 func TestObservationRequestsProgressMerge(t *testing.T) {
 	srv := newObservationTestServer(t)
 	m := srv.metrics
 	id := m.beginInflight("/v1/chat/completions", time.Now().Add(-time.Second))
 	defer m.endInflight(id)
 
-	// Direct-set ticks provenance equivalent to what the heartbeat path folds:
 	m.SetInflightProgress(id, 1, 3)
-	// Age the first tick well past HTTP round-trip latency so the touch check
-	// below compares against a margin the loaded runner cannot erase.
 	time.Sleep(50 * time.Millisecond)
 
 	wire, _ := getObservationRequestsQuery(t, srv, "progress=1")
@@ -236,7 +216,6 @@ func TestObservationRequestsProgressMerge(t *testing.T) {
 		t.Fatalf("last_progress_age_ms = %d, want >= 0", *row.LastProgressAgeMs)
 	}
 
-	// No progress=1 -> the fields vanish entirely (wire-shape parity).
 	plain, raw := getObservationRequests(t, srv)
 	for i, r2 := range plain.Requests {
 		if r2.PrefillProgress != 0 || r2.DecodeProgress != 0 || r2.LastProgressAgeMs != nil {
@@ -247,7 +226,6 @@ func TestObservationRequestsProgressMerge(t *testing.T) {
 		t.Fatalf("default envelope must omit progress keys entirely:\n%s", raw)
 	}
 
-	// Touch refreshes liveness without tick counts.
 	m.TouchInflightProgress(id)
 	touched, _ := getObservationRequestsQuery(t, srv, "progress=1")
 	if touched.Requests[0].LastProgressAgeMs == nil {
@@ -258,8 +236,6 @@ func TestObservationRequestsProgressMerge(t *testing.T) {
 	}
 }
 
-// TestObservationRequestsSchemaAndShape pins the exact schema string, the
-// byte-stable top-level key order, and the sub-100ms age floor.
 func TestObservationRequestsSchemaAndShape(t *testing.T) {
 	srv := newObservationTestServer(t)
 	m := srv.metrics
@@ -270,21 +246,16 @@ func TestObservationRequestsSchemaAndShape(t *testing.T) {
 	if !strings.HasPrefix(string(raw), "{\"schema\":\"fak.observation.requests.v1\",\"count\":") {
 		t.Fatalf("schema/count prefix wrong or reordered:\n%s", raw)
 	}
-	// Byte-stable field order inside a row: id, route, state, start_age_ms.
 	if !strings.Contains(string(raw), "\"requests\":[{\"id\":") || !strings.Contains(string(raw), ",\"route\":\"/v1/chat/completions\",\"state\":\"active\",\"start_age_ms\":") {
 		t.Fatalf("row key order drifted from id,route,state,start_age_ms:\n%s", raw)
 	}
 
 	wire, _ := getObservationRequests(t, srv)
-	// Age floor: the row was registered microseconds ago; the floor keeps the
-	// answer off the flaky 0 while still being honest order-of-magnitude.
 	if wire.Requests[0].StartAgeMs < 100 {
 		t.Fatalf("start_age_ms = %d, want >= 100 floor", wire.Requests[0].StartAgeMs)
 	}
 }
 
-// TestObservationRequestsDeadID pins endInflight/removal semantics: progress
-// folded onto a retired id never resurrects a row.
 func TestObservationRequestsDeadID(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 	id := m.beginInflight("/v1/chat/completions", time.Now())

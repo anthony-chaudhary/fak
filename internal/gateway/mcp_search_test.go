@@ -17,7 +17,6 @@ func TestMCPGrepAndGlob(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 
-	// 1. Create a temporary workspace root with sample files
 	root := t.TempDir()
 	subdir := filepath.Join(root, "subdir")
 	if err := os.MkdirAll(subdir, 0o755); err != nil {
@@ -32,7 +31,6 @@ func TestMCPGrepAndGlob(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Register confined search engines to the workspace root
 	if _, err := RegisterSearchEngines(root); err != nil {
 		t.Fatalf("RegisterSearchEngines: %v", err)
 	}
@@ -44,9 +42,6 @@ func TestMCPGrepAndGlob(t *testing.T) {
 	defer srv.Close()
 	ctx := context.Background()
 
-	// -------------------------------------------------------------
-	// 1. Single fak_grep call via handleMethod / dispatchRPC (<10ms)
-	// -------------------------------------------------------------
 	grepRPC := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"fak_grep","arguments":{"pattern":"needle"}}}`
 	startGrep := time.Now()
 	respGrep := srv.dispatchRPC(ctx, []byte(grepRPC))
@@ -61,7 +56,6 @@ func TestMCPGrepAndGlob(t *testing.T) {
 	var grepSyscall FakSearchResponse
 	decodeMCPText(t, respGrep.Result, &grepSyscall)
 	if grepSyscall.Receipt == nil {
-		// Also inspect inside Result.Content if top-level Receipt is empty
 		var body map[string]any
 		if grepSyscall.Result != nil {
 			_ = json.Unmarshal([]byte(grepSyscall.Result.Content), &body)
@@ -95,9 +89,6 @@ func TestMCPGrepAndGlob(t *testing.T) {
 		t.Errorf("receipt matches = %d, want 2 (needle in fileA and fileB)", matchesCount)
 	}
 
-	// -------------------------------------------------------------
-	// 2. Single fak_glob call via handleMethod / dispatchRPC (<10ms)
-	// -------------------------------------------------------------
 	globRPC := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fak_glob","arguments":{"pattern":"**/*.go"}}}`
 	startGlob := time.Now()
 	respGlob := srv.dispatchRPC(ctx, []byte(globRPC))
@@ -139,9 +130,6 @@ func TestMCPGrepAndGlob(t *testing.T) {
 		t.Errorf("receipt files = %d, want 1 (*.go -> fileB.go)", filesCount)
 	}
 
-	// -------------------------------------------------------------
-	// 3. Path confinement: calling with path "../../" outside workspace
-	// -------------------------------------------------------------
 	escapeGrepRPC := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"fak_grep","arguments":{"pattern":"needle","path":"../../"}}}`
 	respEscapeGrep := srv.dispatchRPC(ctx, []byte(escapeGrepRPC))
 	if respEscapeGrep != nil && respEscapeGrep.Error == nil {
@@ -182,10 +170,6 @@ func TestMCPGrepAndGlob(t *testing.T) {
 		}
 	}
 
-	// -------------------------------------------------------------
-	// 4. Batch form support (#11500)
-	// -------------------------------------------------------------
-	// 4a. fak_grep with patterns: []string
 	batchPatternsGrepRPC := `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"fak_grep","arguments":{"patterns":["world","package"]}}}`
 	respBatchGrep := srv.dispatchRPC(ctx, []byte(batchPatternsGrepRPC))
 	if respBatchGrep == nil || respBatchGrep.Error != nil {
@@ -200,7 +184,6 @@ func TestMCPGrepAndGlob(t *testing.T) {
 		t.Fatalf("batch items missing receipts: %+v", batchGrepResp)
 	}
 
-	// 4b. fak_grep with queries: []mcpGrepQuery
 	batchQueriesGrepRPC := `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"fak_grep","arguments":{"queries":[{"pattern":"world"},{"pattern":"needle","glob":"*.go"}]}}}`
 	respQueriesGrep := srv.dispatchRPC(ctx, []byte(batchQueriesGrepRPC))
 	if respQueriesGrep == nil || respQueriesGrep.Error != nil {
@@ -212,7 +195,6 @@ func TestMCPGrepAndGlob(t *testing.T) {
 		t.Fatalf("expected 2 query batch results, got %d", len(queriesGrepResp.Results))
 	}
 
-	// 4c. fak_glob with patterns: []string
 	batchGlobRPC := `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"fak_glob","arguments":{"patterns":["*.txt","**/*.go"]}}}`
 	respBatchGlob := srv.dispatchRPC(ctx, []byte(batchGlobRPC))
 	if respBatchGlob == nil || respBatchGlob.Error != nil {

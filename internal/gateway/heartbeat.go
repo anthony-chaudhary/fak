@@ -1,8 +1,5 @@
 package gateway
 
-// heartbeat.go — stall heartbeat distinguishing a wedged stream (connected, zero
-// forward progress past StallTimeout) from a slow-but-live stream (fak#13160).
-
 import (
 	"context"
 	"errors"
@@ -53,11 +50,7 @@ type HeartbeatSignal struct {
 
 // StallHeartbeatConfig configures liveness emission and stall detection.
 type StallHeartbeatConfig struct {
-	// Interval is the heartbeat cadence and the threshold above which an idle-between-tokens
-	// stream is reported as SLOW (still live) until StallTimeout is reached.
-	Interval time.Duration
-	// StallTimeout is the maximum duration without forward progress while connected
-	// before the stream is flagged STALLED. Normalized to at least 2*Interval when unset/smaller.
+	Interval     time.Duration
 	StallTimeout time.Duration
 	// Now overrides time.Now for deterministic tests.
 	Now func() time.Time
@@ -65,8 +58,6 @@ type StallHeartbeatConfig struct {
 	OnSignal func(HeartbeatSignal)
 }
 
-// StallHeartbeat tracks forward stream progress independently from raw socket/wire
-// keepalives so a wedged upstream is distinguished from a slow token producer.
 type StallHeartbeat struct {
 	mu           sync.Mutex
 	interval     time.Duration
@@ -122,8 +113,6 @@ func (h *StallHeartbeat) now() time.Time {
 	return time.Now()
 }
 
-// RecordProgress records genuine forward semantic progress (tokens/chunks/events).
-// Positive progress resets the stall timer.
 func (h *StallHeartbeat) RecordProgress(units int64) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -139,9 +128,6 @@ func (h *StallHeartbeat) RecordProgress(units int64) {
 	h.lastWireAt = now
 }
 
-// RecordWireKeepalive records transport-level connection activity (e.g. TCP/HTTP2 ping
-// or empty frame) WITHOUT advancing forward progress, proving the peer is still
-// connected even if generation has wedged.
 func (h *StallHeartbeat) RecordWireKeepalive() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -226,8 +212,6 @@ func (h *StallHeartbeat) Err() error {
 	return nil
 }
 
-// Run emits periodic HeartbeatSignals every Interval until ctx is canceled, Close is
-// called, or the stream transitions to STALLED (emitting the terminal STALLED signal).
 func (h *StallHeartbeat) Run(ctx context.Context) <-chan HeartbeatSignal {
 	out := make(chan HeartbeatSignal, 8)
 	go func() {

@@ -42,8 +42,6 @@ func pinnedPreflightSource(values ...float32) compute.Tensor {
 	return compute.NewF32(compute.Default(), []int{len(values)}, values)
 }
 
-// Four bounded rows cover both victim policies, synchronous/delayed transfers,
-// demand/hint refusal and private/shared accounting without a Cartesian suite.
 // fak-test:runtime fast est=10ms lane=default
 func TestPagedRingPinnedMissSkipsStaging(t *testing.T) {
 	for _, tc := range []struct {
@@ -147,8 +145,6 @@ func TestPagedRingPinnedMissSkipsStaging(t *testing.T) {
 				t.Fatal("demand/hint refusal did not reconcile in the shared ledger")
 			}
 
-			// Once the hold ends, the same request is feasible. Preserve upload
-			// before victim cleanup, and settle all delayed transfers normally.
 			r.release("held")
 			if _, ok := r.stage("next", mk, compute.F32, 8, false); !ok {
 				t.Fatal("released fitting control was refused")
@@ -221,8 +217,6 @@ func TestPagedRingPinnedPreflightPreservesNestedAndDurableHolds(t *testing.T) {
 	}
 }
 
-// The early refusal avoids only the doomed ring upload. Existing HAL fallback
-// remains permanent and unbounded, builds/uploads once, then memoizes the handle.
 // fak-test:runtime fast est=10ms lane=default
 func TestExpertHALPinnedPreflightRetainsPermanentFallback(t *testing.T) {
 	rec := &pinnedPreflightBackend{Backend: compute.Default()}

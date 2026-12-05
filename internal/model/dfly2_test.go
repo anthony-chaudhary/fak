@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: Apache-2.0
-
 package model
 
 import (
@@ -225,8 +223,6 @@ func TestDFly2ConfigParsing(t *testing.T) {
 	})
 }
 
-// denseOracleAttention computes brute-force masked softmax attention over
-// [context | draft] without sparse index lists, serving as the reference oracle.
 func denseOracleAttention(
 	q, draftK, draftV []float32,
 	targetKV DFly2TargetKVView,
@@ -348,7 +344,6 @@ func TestDFly2SparseShareParity(t *testing.T) {
 		draftK[i] = float32((i%6)-2) * 0.15
 		draftV[i] = float32((i%4)-1) * 0.2
 	}
-	// Candidate 4 overlaps local window [4,6); candidate 7 >= anchorPos (excluded); 1 duplicated.
 	topK := []int32{1, 4, 1, 7, 2}
 	sink := []float32{0.1, -0.2, 0.3, 0.0}
 
@@ -376,7 +371,6 @@ func TestDFly2SparseShareParity(t *testing.T) {
 			t.Fatalf("DFly2SharedSparseAttention(causal=%v): %v", causal, err)
 		}
 
-		// Brute-force oracle over exact allowed positions {1, 2, 4, 5} + block positions.
 		allowed := make([][]bool, blockSize)
 		for qi := 0; qi < blockSize; qi++ {
 			row := make([]bool, ctxLen+blockSize)
@@ -408,7 +402,6 @@ func TestDFly2SparseShareParity(t *testing.T) {
 }
 
 func TestDFly2TopKCapAndGuards(t *testing.T) {
-	// Top-k cap truncates beyond TopK without error.
 	indices, err := BuildDFly2SparseKVIndices([]int32{0, 1, 2, 3, 4}, DFly2IndexShareOptions{
 		AnchorPos: 5,
 		CtxLen:    6,
@@ -418,12 +411,10 @@ func TestDFly2TopKCapAndGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error with TopK cap: %v", err)
 	}
-	// Expect 2 context slots (0, 1) + 2 block slots (6, 7).
 	if len(indices[0]) != 4 || indices[0][0] != 0 || indices[0][1] != 1 || indices[0][2] != 6 || indices[0][3] != 7 {
 		t.Fatalf("unexpected capped indices: %v", indices[0])
 	}
 
-	// Out-of-bounds index guard.
 	if _, err := BuildDFly2SparseKVIndices([]int32{0, 6}, DFly2IndexShareOptions{
 		AnchorPos: 5,
 		CtxLen:    6,
@@ -441,7 +432,6 @@ func TestDFly2TopKCapAndGuards(t *testing.T) {
 		t.Fatal("expected negative (< -1) index error, got nil")
 	}
 
-	// Empty index list is valid and attends only to block tokens.
 	emptyIdx, err := BuildDFly2SparseKVIndices(nil, DFly2IndexShareOptions{
 		AnchorPos: 4,
 		CtxLen:    4,
@@ -455,7 +445,6 @@ func TestDFly2TopKCapAndGuards(t *testing.T) {
 		t.Fatalf("unexpected empty-index rows: %v", emptyIdx)
 	}
 
-	// Attention out-of-bounds guard.
 	targetKV := DFly2TargetKVView{SeqLen: 2, Width: 2, IsLatent: true, Latents: []float32{1, 0, 0, 1}}
 	if _, err := DFly2SharedSparseAttention(
 		[]float32{1, 0, 0, 1},
@@ -470,7 +459,6 @@ func TestDFly2TopKCapAndGuards(t *testing.T) {
 }
 
 func TestDFly2ZeroDraftKVAllocationAndForwardBlock(t *testing.T) {
-	// Verify DFly2Reference struct holds zero draft KV cache fields.
 	rt := reflect.TypeOf(DFly2Reference{})
 	for i := 0; i < rt.NumField(); i++ {
 		if rt.Field(i).Type.Kind() == reflect.Slice || rt.Field(i).Type.Kind() == reflect.Array {

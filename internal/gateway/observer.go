@@ -11,26 +11,6 @@ import (
 	"time"
 )
 
-// observer.go — the stratified ASYNC observer rung on the result-admission chain (#2434).
-//
-// A blocking abi.ResultAdmitter (internal/abi/registry.go) sits ON the turn path: it
-// returns a Verdict, so it can change (quarantine/transform) the admitted bytes, and it
-// runs synchronously, so a slow one lags the turn. That is the right shape for a floor;
-// it is the WRONG shape for observability (a PostToolUse-style notifier). This adds the
-// missing stratum: a ResultObserver is handed a READ-ONLY COPY of the result AFTER the
-// blocking chain has settled, delivered async off the turn path, under a per-rung latency
-// budget and sample rate. The type enforces what a hook harness enforces only by
-// convention — an observer that structurally cannot block (Observe runs on its own
-// goroutine, its return is never awaited by the turn) and cannot mutate (it holds a copy
-// by value, never a handle to the live message). A flaky observer that fails N times in a
-// window is auto-disabled and journals HOOK_UNHEALTHY, so it degrades LOUDLY instead of
-// silently lagging the fleet forever.
-
-// ObservedResult is the read-only snapshot handed to a ResultObserver after the blocking
-// result-admission chain settles. Every field is a value (string), and the whole struct
-// is passed BY VALUE, so an observer receives its own copy: it structurally cannot reach
-// back and change the admitted bytes the turn path has already forwarded. Strings are
-// immutable in Go, so even the payload cannot be mutated through this handle.
 type ObservedResult struct {
 	// TraceID is the per-session trace the result was admitted under.
 	TraceID string
@@ -40,25 +20,14 @@ type ObservedResult struct {
 	Tool string
 	// ResultDigest is the content digest the admission ledger keyed on (screen-once identity).
 	ResultDigest string
-	// Verdict is the wire verdict KIND the blocking chain settled on (ALLOW/QUARANTINE/
-	// TRANSFORM/DENY/...).
-	Verdict string
+	Verdict      string
 	// Content is a copy of the admitted (post-chain, possibly paged-out) bytes.
 	Content string
 }
 
-// ResultObserver is a NON-BLOCKING observability rung on the result-admission chain — the
-// post-tool dual of abi.ResultAdmitter, minus the two powers an admitter holds: it returns
-// no verdict (so it cannot change the admitted result) and it runs async off the turn path
-// (so it cannot block it). A failing Observe counts only against the observer's own health
-// budget (auto-disable), never against the result.
 type ResultObserver interface {
 	// ObserverID names this observer in /metrics and the HOOK_UNHEALTHY journal row.
 	ObserverID() string
-	// Observe is invoked async, off the turn path, with a read-only copy of one admitted
-	// result. A returned error — or a run that overruns the rung's latency budget — counts
-	// toward the failure window that auto-disables a flaky observer; it can NEVER change the
-	// admitted bytes.
 	Observe(ctx context.Context, r ObservedResult) error
 }
 
@@ -71,8 +40,6 @@ const (
 	defaultObserverBudget = 50 * time.Millisecond
 )
 
-// observerRung is one registered observer plus its per-rung budget, sample rate, and health
-// state. It is never handed to callers; the stratum owns it.
 type observerRung struct {
 	obs        ResultObserver
 	budget     time.Duration
@@ -84,10 +51,6 @@ type observerRung struct {
 	disabled  bool
 }
 
-// shouldSample decides whether this candidate result is delivered, deterministically: the
-// rate is accumulated and a delivery is emitted each time it crosses a whole unit. rate<=0
-// never delivers; rate>=1 always delivers; rate=0.5 delivers every other candidate. No RNG,
-// so a test can assert an exact delivery count.
 func (r *observerRung) shouldSample() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -111,10 +74,6 @@ func (r *observerRung) isDisabled() bool {
 	return r.disabled
 }
 
-// observerStratum holds the registered observer rungs and their shared health policy plus a
-// self-contained metric surface (a lag histogram + a per-observer auto-disable counter),
-// rendered by writeMetrics the same way resumeProj renders its own family. It is nil-safe:
-// every method no-ops on a nil receiver so a bare Server (built without New) is unaffected.
 type observerStratum struct {
 	mu    sync.Mutex
 	rungs []*observerRung
@@ -145,12 +104,8 @@ func newObserverStratum(journalPath string, logf func(string, ...any)) *observer
 	}
 }
 
-// observerJournalPath is the HOOK_UNHEALTHY journal sink, mirroring reframeJournalPath: an
-// empty path (the default) keeps the journal disabled; a write failure is telemetry-only.
 func observerJournalPath() string { return os.Getenv("FAK_OBSERVER_JOURNAL") }
 
-// register adds an observer rung. A non-positive budget falls back to the default; a
-// non-positive sample rate means the observer never fires (registered but dormant).
 func (st *observerStratum) register(obs ResultObserver, budget time.Duration, sampleRate float64) {
 	if st == nil || obs == nil {
 		return
@@ -163,10 +118,6 @@ func (st *observerStratum) register(obs ResultObserver, budget time.Duration, sa
 	st.mu.Unlock()
 }
 
-// RegisterResultObserver adds a non-blocking async observer to the result-admission chain
-// (#2434). budget is the per-observe latency ceiling (an overrun counts toward auto-disable);
-// sampleRate in (0,1] is the deterministic fraction of admitted results delivered. Nil-safe;
-// lazily builds the stratum so a directly-constructed Server (tests) can register too.
 func (s *Server) RegisterResultObserver(obs ResultObserver, budget time.Duration, sampleRate float64) {
 	if s == nil {
 		return
@@ -177,9 +128,6 @@ func (s *Server) RegisterResultObserver(obs ResultObserver, budget time.Duration
 	s.observers.register(obs, budget, sampleRate)
 }
 
-// dispatch hands each enabled, sampled observer a read-only copy of the settled results,
-// async and off the turn path. It returns immediately; the observes run on their own
-// goroutines. A nil stratum or an empty set is a no-op.
 func (st *observerStratum) dispatch(ctx context.Context, results []ObservedResult) {
 	if st == nil || len(results) == 0 {
 		return
@@ -201,8 +149,6 @@ func (st *observerStratum) dispatch(ctx context.Context, results []ObservedResul
 	}
 }
 
-// wait blocks until every dispatched observe has finished. Test-only synchronization: the
-// production turn path never calls it (delivery is fire-and-forget off the turn).
 func (st *observerStratum) wait() {
 	if st == nil {
 		return
@@ -225,8 +171,6 @@ func (st *observerStratum) deliver(ctx context.Context, rung *observerRung, r Ob
 	}
 }
 
-// safeObserve runs the observer and converts a panic into an error: a buggy observer must
-// degrade against its own health budget, never crash the process from its goroutine.
 func safeObserve(ctx context.Context, obs ResultObserver, r ObservedResult) (err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
@@ -236,9 +180,6 @@ func safeObserve(ctx context.Context, obs ResultObserver, r ObservedResult) (err
 	return obs.Observe(ctx, r)
 }
 
-// noteFailure records one failure instant, prunes those older than the window, and reports
-// whether this failure crossed the auto-disable threshold (and the rung was not already
-// disabled) — so disable side effects fire exactly once.
 func (st *observerStratum) noteFailure(rung *observerRung) (justDisabled bool) {
 	now := st.now()
 	rung.mu.Lock()
@@ -262,9 +203,6 @@ func (st *observerStratum) noteFailure(rung *observerRung) (justDisabled bool) {
 	return false
 }
 
-// disable bumps the per-observer auto-disable counter, writes a HOOK_UNHEALTHY journal row
-// naming the observer id, and logs the event. Called exactly once per rung (noteFailure
-// gates it).
 func (st *observerStratum) disable(rung *observerRung, traceID string, cause error, overBudget bool, elapsed time.Duration) {
 	id := rung.obs.ObserverID()
 	st.metricsMu.Lock()
@@ -300,8 +238,6 @@ func (st *observerStratum) disable(rung *observerRung, traceID string, cause err
 	}
 }
 
-// observerHealthRow is one HOOK_UNHEALTHY journal record. The observer id is always named
-// so an operator can tell WHICH notifier degraded, not just that one did.
 type observerHealthRow struct {
 	Event      string  `json:"event"`
 	ObserverID string  `json:"observer_id"`
@@ -339,10 +275,6 @@ func (st *observerStratum) recordLag(d time.Duration) {
 	st.metricsMu.Unlock()
 }
 
-// writeMetrics renders the two families the issue asks for, always declaring HELP/TYPE so a
-// panel exists from the first scrape (the dogfood-at-zero posture the deny-all family keeps):
-//   - fak_gateway_observer_lag_seconds  — async observer delivery-latency distribution.
-//   - fak_gateway_observer_disabled_total{observer} — times each observer auto-disabled.
 func (st *observerStratum) writeMetrics(b *strings.Builder) {
 	if st == nil {
 		return
@@ -379,8 +311,6 @@ func (st *observerStratum) writeMetrics(b *strings.Builder) {
 		seen[id] = true
 		fmt.Fprintf(b, "fak_gateway_observer_disabled_total{observer=\"%s\"} %d\n", promQuote(id), disabled[id])
 	}
-	// An observer that tripped but is no longer registered still reports its count so a
-	// disable is never silently dropped from the surface.
 	extra := make([]string, 0)
 	for id := range disabled {
 		if !seen[id] {

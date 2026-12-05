@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// The cold producer must construct only the final retained ring, without
-// changing public empty-state readiness, validation, or continuation positions.
 func TestV41TemporalSeedTarget(t *testing.T) {
 	rows := v41DecodeRows(141, 2)
 	carriers := [][]float32{{3, 4, 5}}
@@ -36,7 +34,6 @@ func TestV41TemporalSeedTarget(t *testing.T) {
 	if target.nextWindowPos != 141 || target.nextCompressRow != 141 || !reflect.DeepEqual(target.PartialGroupPositions(), []int{140}) {
 		t.Fatal("absolute continuation positions changed")
 	}
-	// The final ring and partial carriers still own their bytes.
 	rows[140][0], carriers[0][0] = -99, -99
 	if target.window[140%v41WindowSize][0] == -99 || target.partialInputs[0][0] == -99 {
 		t.Fatal("seed retained borrowed input")

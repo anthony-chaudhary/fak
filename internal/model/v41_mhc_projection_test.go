@@ -235,10 +235,6 @@ func TestV41MHCProjectionDefaultExportedLedger(t *testing.T) {
 	}
 }
 
-// v41MHCSignedQ2Fixture rescales the shared Q2_K fixture (d=1, min=0) to
-// signed weights near the F32 fixture's scale. The shared fixture's weights
-// reach 45, so every post coefficient saturates at 2 and the HC streams
-// become bit-identical after layer one, hiding stream independence.
 func v41MHCSignedQ2Fixture(out, in int, seed uint64) *kQuantTensor {
 	q := q2kFixtureTensor(out, in, seed)
 	const f16OneSixtyFourth = 0x2400
@@ -336,7 +332,6 @@ func TestV41MHCProjectionRawFullAndReduced(t *testing.T) {
 				t.Fatal("raw mHC fixture lost HC4 geometry")
 			}
 			hc := m.Cfg.DeepSeekV41.HCMult
-			// Each stream has a pre/post coefficient and a residual coefficient for every stream pair.
 			coefficientWidth := 2*hc + hc*hc
 			in := 4 * m.Cfg.HiddenSize
 			if scenario.reduced {
@@ -350,8 +345,6 @@ func TestV41MHCProjectionRawFullAndReduced(t *testing.T) {
 				t.Cleanup(host.Close)
 			} else {
 				hostBackend := newV41MHCProjBackend(in, scenario.dtype == "Q2_K")
-				// Storage transpose is now eligible; make the host control's
-				// capability decline explicit instead of relying on orientation.
 				hostBackend.deny = scenario.dtype == "F32"
 				host = v41EngProjSession(t, control, hostBackend)
 			}
@@ -652,7 +645,6 @@ func TestV41MHCProjectionHostReturnedWeightSpanOnFailure(t *testing.T) {
 	t.Parallel()
 	m := v41MHCProjVariant(t, "F32", true, false, 2)
 	b := newV41MHCProjBackend(4*m.Cfg.HiddenSize, false)
-	// This is a host-fallback contract. Transposed F32 itself is eligible now.
 	b.deny = true
 	s := v41EngProjSession(t, m, b)
 	meta := m.manifest[layerName(1, "mhc.mixes.weight")]
@@ -669,7 +661,6 @@ func TestV41MHCProjectionHostReturnedWeightSpanOnFailure(t *testing.T) {
 		}
 	}
 	coefficients, projectErr := v41MHCProjectFull(weights, streams, m.Cfg.HiddenSize, float32(m.Cfg.RMSNormEps), true)
-	// The input streams require pre/post vectors and a square residual-mixing matrix.
 	if projectErr != nil || len(coefficients) != 2*len(streams)+len(streams)*len(streams) {
 		t.Fatal("parent host raw projection did not complete its coefficient vector")
 	}

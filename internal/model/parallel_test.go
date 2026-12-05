@@ -8,12 +8,7 @@ import (
 	"time"
 )
 
-// TestParallelMatchesSerial pins parMatRows and matMulBatch to the serial matRows
-// reference BIT-FOR-BIT (not within tolerance). This is the contract that lets the
-// performance lane keep every exact fak-vs-fak rung (R2 max|Δ|=0, R14 d==0) green: the
-// parallel/batched ops reorder WORK, never a single dot-product's reduction.
 func TestParallelMatchesSerial(t *testing.T) {
-	// deterministic pseudo-random weights/inputs (no rng dependency)
 	mk := func(n int, seed uint64) []float32 {
 		v := make([]float32, n)
 		s := seed
@@ -37,7 +32,6 @@ func TestParallelMatchesSerial(t *testing.T) {
 					c.out, c.in, o, ser[o], par[o])
 			}
 		}
-		// batched: every (t,o) must equal the per-row serial result for that t's input.
 		P := 5
 		X := mk(P*c.in, uint64(c.in*7+3))
 		bat := matMulBatch(w, X, c.out, c.in, P)

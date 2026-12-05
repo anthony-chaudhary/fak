@@ -1,52 +1,5 @@
 package model
 
-// v4_flash_oracle_test.go — the weight-free, checkpoint-independent CPU numeric
-// oracle for the DeepSeek-V4-Flash-0731 component equations. Companion to
-// family_cpu_oracle_test.go, which states the independence doctrine, and to
-// v4_router_test.go / v4_quant_decode_test.go / v4_expert_compose_test.go, which
-// cover the production arms.
-//
-// Scope and provenance. The reference below is a plain in-order scalar
-// transcription of the pinned official artifact
-// deepseek-ai/DeepSeek-V4-Flash-0731 @ revision
-// inference/kernel.py). It reuses NONE of the production machinery — not
-// v4HashRoute, not v4ScoredRoute, not decodeV4ExpertQuant, not
-// composeV4RoutedExperts, not v4SiLU, and not cpuOracle*. Every matmul, norm,
-// sigmoid, softmax and Sinkhorn sweep is a naive scalar loop transcribed here.
-// The nibble order and E2M1 value table were read off the production
-// decodeV4ExpertQuant implementation ONLY to pin the contract; that production
-// reference is NOT independently cross-checked here at the fixture level — the
-// production cross-check lives in v4_quant_decode_test.go. The oracle decoder
-// re-implements the layout by hand.
-//
-// What is covered: this oracle transcribes four pinned component equations.
-// Three sit against an existing production seam (scored/hash routing, packed
-// FP4+E8M0 decode, the per-layer compression schedule); two are forward-looking
-// (four-stream mHC pre/post mixing with 20-iteration Sinkhorn, and the
-// eight-group low-rank output projection) whose production forward paths do not
-// exist yet. For those two the oracle is a transcription/regression pin, not a
-// cross-implementation comparison.
-//
-//	A. sqrt-softplus routing for later (scored) layers: top-6 by
-//	   sqrt(softplus(z)), weights = score/sum(score)*route_scale.
-//	B. four-stream mHC mixing (pre/post) plus the 20-iteration Sinkhorn
-//	   normalization of the comb[dest][source] 4x4 matrix, and the
-//	   collapse/apply step.
-//	C. packed FP4 (E2M1) dequantization with a per-32-value E8M0 scale.
-//	D. grouped low-rank output projection (per-group split then a single
-//	   concatenated up-projection).
-//
-// What is deliberately NOT covered: the full Session.Prefill / Session.Step
-// native V4 forward does not exist yet (deepseek_v4 is excluded from
-// usesMLAMoELayout), so the integration arm is escalated separately and this
-// file stays at the component boundary.
-//
-// Independence + anti-vacuity: the checked-in fixture holds expected outputs
-// produced by the scalar transcription in this file; the oracle is compared to
-// the fixture within cpuOracleTol, and separate tests prove the load-bearing
-// axes (routing selection, Sinkhorn orientation, the pre-only +hc_eps, the
-// per-group output split) move the result by far more than the tolerance.
-
 import (
 	"encoding/json"
 	"math"
@@ -58,12 +11,6 @@ import (
 
 const v4FlashOracleRevision = "7872f01b1d1fe23eabc4c98b48bffcef5a386062"
 
-// ---------------------------------------------------------------------------
-// Deterministic input generation (fixed LCG, no math/rand, no randomness)
-// ---------------------------------------------------------------------------
-
-// oracleV4FlashLCG returns a deterministic stream in [-1, 1) from a fixed
-// 64-bit linear congruential state. Same seed -> same inputs on every run.
 func oracleV4FlashLCG(seed uint64) func() float64 {
 	state := seed
 	const mul = 6364136223846793005
@@ -83,25 +30,15 @@ func oracleV4FlashFill(n int, seed uint64, scale float64) []float64 {
 	return out
 }
 
-// ---------------------------------------------------------------------------
-// A. sqrt-softplus routing (later scored layers)
-// ---------------------------------------------------------------------------
-
-// oracleV4FlashScore is sqrt(softplus(z)) with the overflow-safe softplus
-// max(z,0)+log1p(exp(-abs(z))), transcribed from the pinned Gate.forward.
 func oracleV4FlashScore(z float64) float64 {
 	return math.Sqrt(math.Max(z, 0) + math.Log1p(math.Exp(-math.Abs(z))))
 }
 
-// oracleV4FlashScoredRoute selects topK experts by descending sqrt-softplus
-// score (lower index wins ties) and returns weights normalized over the
-// selected scores and scaled by routeScale. No production helper is called.
 func oracleV4FlashScoredRoute(logits []float64, topK int, routeScale float64) ([]int, []float64) {
 	idx := make([]int, len(logits))
 	for i := range idx {
 		idx[i] = i
 	}
-	// Deterministic insertion sort: descending score, then lower index.
 	for i := 1; i < len(idx); i++ {
 		for j := i; j > 0; j-- {
 			a, b := idx[j-1], idx[j]
@@ -124,9 +61,6 @@ func oracleV4FlashScoredRoute(logits []float64, topK int, routeScale float64) ([
 	return picks, weights
 }
 
-// oracleV4FlashHashWeights re-derives the hash-layer weight rule: score the
-// logits AT the supplied expert ids, normalize, scale. Selection comes from the
-// tid2eid table, not the logits, which is the hash/scored distinction.
 func oracleV4FlashHashWeights(logits []float64, expertIDs []int, routeScale float64) []float64 {
 	var sum float64
 	for _, id := range expertIDs {
@@ -139,10 +73,6 @@ func oracleV4FlashHashWeights(logits []float64, expertIDs []int, routeScale floa
 	return w
 }
 
-// ---------------------------------------------------------------------------
-// B. four-stream mHC mixing + Sinkhorn
-// ---------------------------------------------------------------------------
-
 const (
 	oracleV4FlashHCMult        = 4
 	oracleV4FlashHCEps         = 1e-6
@@ -152,7 +82,6 @@ const (
 	oracleV4FlashMixVecWidth   = oracleV4FlashHCMult * oracleV4FlashStreamDim
 )
 
-// oracleV4FlashFlattenStreams lays the four width-d streams end to end.
 func oracleV4FlashFlattenStreams(x [][]float64) []float64 {
 	out := make([]float64, 0, len(x)*len(x[0]))
 	for _, s := range x {
@@ -161,9 +90,6 @@ func oracleV4FlashFlattenStreams(x [][]float64) []float64 {
 	return out
 }
 
-// oracleV4FlashMHCProjection computes the 24 mix coefficients (pre|post|comb)
-// from the flattened streams and hc_fn, applying the 1/sqrt(mean(x^2)+eps)
-// input scale. Warm/kernel.py: mixes = linear(xflat, hc_fn) * rsqrt.
 func oracleV4FlashMHCProjection(xflat, hcFn []float64, mixWidth, flatWidth int, rmsEps float64) []float64 {
 	var ss float64
 	for _, v := range xflat {
@@ -184,8 +110,6 @@ func oracleV4FlashMHCProjection(xflat, hcFn []float64, mixWidth, flatWidth int, 
 
 func oracleV4FlashSigmoid(v float64) float64 { return 1 / (1 + math.Exp(-v)) }
 
-// oracleV4FlashMixesToPrePostComb splits the 24 mixes into pre[4], post[4],
-// comb[4][4] using the pinned layout indices, including the pre-only +hc_eps.
 func oracleV4FlashMixesToPrePostComb(mixes, hcScale, hcBase []float64, hcMult int, preEps bool) (pre, post []float64, comb [][]float64) {
 	pre = make([]float64, hcMult)
 	post = make([]float64, hcMult)
@@ -204,15 +128,6 @@ func oracleV4FlashMixesToPrePostComb(mixes, hcScale, hcBase []float64, hcMult in
 	return pre, post, comb
 }
 
-// oracleV4FlashSinkhornApply runs the pinned normalization: the full executed
-// sequence is an initial row-softmax over k (with +eps applied after the
-// softmax), then one column normalization, then (iters-1) alternating row/column
-// iterations — for iters=20 that is 20 row passes and 20 column passes total.
-// The returned schedule records only from the first column normalization
-// onward (the initial row-softmax is deliberately NOT recorded as a pass
-// entry), so it is exactly ["col", "row", "col", ...] with length 2*iters-1.
-// The exact iteration contract can therefore be pinned structurally without
-// changing the executed math.
 func oracleV4FlashSinkhornApply(comb [][]float64, iters int, eps float64) []string {
 	n := len(comb)
 	passes := make([]string, 0, 2*iters)
@@ -277,9 +192,6 @@ func oracleV4FlashSinkhornApply(comb [][]float64, iters int, eps float64) []stri
 	return passes
 }
 
-// oracleV4FlashMHCApply is the pinned application: collapse the four streams
-// with pre, then write each destination stream j from post[j] * collapsed plus
-// the source contribution sum_k comb[j][k] * residual[k].
 func oracleV4FlashMHCApply(x [][]float64, pre, post []float64, comb [][]float64, transposeComb bool) (collapsed, y []float64) {
 	d := len(x[0])
 	collapsed = make([]float64, d)
@@ -305,12 +217,6 @@ func oracleV4FlashMHCApply(x [][]float64, pre, post []float64, comb [][]float64,
 	return collapsed, y
 }
 
-// ---------------------------------------------------------------------------
-// C. packed FP4 (E2M1) with E8M0 scale
-// ---------------------------------------------------------------------------
-
-// oracleV4FlashE2M1 is the E2M1 finite value table indexed by one nibble,
-// transcribed by hand (low nibble = even index, high nibble = odd index).
 func oracleV4FlashE2M1(nibble int) float64 {
 	table := [16]float64{
 		0, 0.5, 1, 1.5, 2, 3, 4, 6,
@@ -319,9 +225,6 @@ func oracleV4FlashE2M1(nibble int) float64 {
 	return table[nibble]
 }
 
-// oracleV4FlashDecodeFP4 unpacks row-major packedWeight [rows, weightCols]
-// (2 nibbles/byte along K, low nibble first) with one E8M0 scale per 16 packed
-// bytes (32 unpacked values), scale = 2^(byte-127).
 func oracleV4FlashDecodeFP4(packedWeight, scales []byte, rows, weightCols, scaleCols int) []float64 {
 	unpackedCols := weightCols * 2
 	out := make([]float64, rows*unpackedCols)
@@ -338,14 +241,6 @@ func oracleV4FlashDecodeFP4(packedWeight, scales []byte, rows, weightCols, scale
 	return out
 }
 
-// ---------------------------------------------------------------------------
-// D. grouped low-rank output projection
-// ---------------------------------------------------------------------------
-
-// oracleV4FlashOProj applies per-group down projections woA[g] (each
-// [oLora][groupIn]) to o[g], concatenates the group latents, then applies the
-// single woB ([outDim][groups*oLora]). The per-group split is explicit so a
-// group-orientation bug diverges.
 func oracleV4FlashOProj(o, woA, woB []float64, groups, groupIn, oLora, outDim int) (concat, out []float64) {
 	concat = make([]float64, 0, groups*oLora)
 	for g := 0; g < groups; g++ {
@@ -371,12 +266,6 @@ func oracleV4FlashOProj(o, woA, woB []float64, groups, groupIn, oLora, outDim in
 	return concat, out
 }
 
-// ---------------------------------------------------------------------------
-// Compress schedule (transcribed literal)
-// ---------------------------------------------------------------------------
-
-// oracleV4FlashCompressSchedule is the pinned per-layer compression ratio for
-// the 43 decoder layers plus the 3 MTP layers (indices 43..45 are ratio 0).
 func oracleV4FlashCompressSchedule() []int {
 	return []int{
 		0, 0, 4, 128, 4, 128, 4, 128, 4, 128, 4, 128, 4, 128, 4, 128,
@@ -385,12 +274,6 @@ func oracleV4FlashCompressSchedule() []int {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Fixture aggregation
-// ---------------------------------------------------------------------------
-
-// oracleV4FlashFixture is the full computed component-oracle bundle that is
-// cross-checked against the checked-in expected-values JSON.
 type oracleV4FlashFixture struct {
 	Revision string                  `json:"revision"`
 	Seed     uint64                  `json:"seed"`
@@ -452,7 +335,6 @@ func oracleV4FlashComputeFixture() oracleV4FlashFixture {
 	fx.Revision = v4FlashOracleRevision
 	fx.Seed = seed
 
-	// A. routing: 256 logits, top-6, scale 1.5.
 	logits := oracleV4FlashFill(256, seed+1, 2.0)
 	idx, w := oracleV4FlashScoredRoute(logits, 6, 1.5)
 	hashIDs := []int{7, 40, 3, 200, 111, 255}
@@ -466,7 +348,6 @@ func oracleV4FlashComputeFixture() oracleV4FlashFixture {
 		HashW:     oracleV4FlashHashWeights(logits, hashIDs, 1.5),
 	}
 
-	// B. mHC: hc_mult 4, stream dim 3.
 	const mixWidth = 24
 	const flatWidth = oracleV4FlashMixVecWidth
 	streams := make([][]float64, oracleV4FlashHCMult)
@@ -492,7 +373,6 @@ func oracleV4FlashComputeFixture() oracleV4FlashFixture {
 		Applied:   applied,
 	}
 
-	// C. FP4: one row of 32 packed bytes, two E8M0 scale bytes.
 	rows, weightCols, scaleCols := 1, 32, 2
 	packed := make([]byte, rows*weightCols)
 	scales := make([]byte, rows*scaleCols)
@@ -512,7 +392,6 @@ func oracleV4FlashComputeFixture() oracleV4FlashFixture {
 		Decoded:    oracleV4FlashDecodeFP4(packed, scales, rows, weightCols, scaleCols),
 	}
 
-	// D. grouped output projection: 8 groups.
 	const groups, groupIn, oLora, outDim = 8, 4, 3, 8
 	o := oracleV4FlashFill(groups*groupIn, seed+40, 1.0)
 	woA := oracleV4FlashFill(groups*oLora*groupIn, seed+41, 0.5)
@@ -528,7 +407,6 @@ func oracleV4FlashComputeFixture() oracleV4FlashFixture {
 		Out:     out,
 	}
 
-	// Compress schedule.
 	sched := oracleV4FlashCompressSchedule()
 	fx.Compress = oracleV4FlashSched{Count: len(sched), Schedule: sched}
 	return fx
@@ -571,12 +449,6 @@ func oracleV4FlashHexVal(t *testing.T, c byte) byte {
 	return 0
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
-// TestV4FlashOracleFixtureValues is the primary witness: the independent scalar
-// oracle must reproduce every checked-in expected value within cpuOracleTol.
 func TestV4FlashOracleFixtureValues(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("testdata", "deepseek_v4_flash_oracle_expected.json"))
 	if err != nil {
@@ -592,7 +464,6 @@ func TestV4FlashOracleFixtureValues(t *testing.T) {
 
 	got := oracleV4FlashComputeFixture()
 
-	// A. routing.
 	if want.Route.TopK != 6 || want.Route.Scale != 1.5 {
 		t.Fatalf("fixture route top_k=%d scale=%v, want 6/1.5", want.Route.TopK, want.Route.Scale)
 	}
@@ -600,7 +471,6 @@ func TestV4FlashOracleFixtureValues(t *testing.T) {
 	oracleV4FlashAssertFloats(t, "route.weights", got.Route.Weights, want.Route.Weights)
 	oracleV4FlashAssertFloats(t, "route.hash_weights", got.Route.HashW, want.Route.HashW)
 
-	// B. mHC.
 	oracleV4FlashAssertFloats(t, "mhc.pre", got.MHC.Pre, want.MHC.Pre)
 	oracleV4FlashAssertFloats(t, "mhc.post", got.MHC.Post, want.MHC.Post)
 	oracleV4FlashAssertMatrix(t, "mhc.comb", got.MHC.Comb, want.MHC.Comb)
@@ -610,25 +480,19 @@ func TestV4FlashOracleFixtureValues(t *testing.T) {
 		t.Fatalf("fixture mhc hc_mult=%d sinkhorn=%d, want 4/20", want.MHC.HCMult, want.MHC.SinkhornN)
 	}
 
-	// C. FP4.
 	packed := oracleV4FlashUnhex(t, want.FP4.WeightHex)
 	scales := oracleV4FlashUnhex(t, want.FP4.ScaleHex)
 	dec := oracleV4FlashDecodeFP4(packed, scales, want.FP4.Rows, want.FP4.WeightCols, want.FP4.ScaleCols)
 	oracleV4FlashAssertFloats(t, "fp4.decoded", got.FP4.Decoded, dec)
 	oracleV4FlashAssertFloats(t, "fp4.decoded(self)", got.FP4.Decoded, want.FP4.Decoded)
 
-	// D. grouped output projection.
 	oracleV4FlashAssertFloats(t, "oproj.o", got.OProj.O, want.OProj.O)
 	oracleV4FlashAssertFloats(t, "oproj.concat", got.OProj.Concat, want.OProj.Concat)
 	oracleV4FlashAssertFloats(t, "oproj.out", got.OProj.Out, want.OProj.Out)
 
-	// Compress schedule.
 	oracleV4FlashAssertInts(t, "compress.schedule", got.Compress.Schedule, want.Compress.Schedule)
 }
 
-// TestV4FlashOracleRouteNonVacuous proves the routing oracle's selection axis
-// is live: a wrong selection (e.g. raw-logit top-k instead of sqrt-softplus)
-// changes both the chosen experts and the normalized weights.
 func TestV4FlashOracleRouteNonVacuous(t *testing.T) {
 	logits := oracleV4FlashFill(256, 20260913, 2.0)
 	const topK = 6
@@ -652,9 +516,6 @@ func TestV4FlashOracleRouteNonVacuous(t *testing.T) {
 			t.Fatalf("indices not in descending score order: %v", idx)
 		}
 	}
-	// sqrt(softplus) is strictly monotonic, so selection order is invariant;
-	// the LIVE axis is the weight transform. A wrong-but-plausible
-	// softmax-over-raw-logits weighting must move the weights.
 	var denom float64
 	mx := logits[idx[0]]
 	for _, e := range idx {
@@ -677,8 +538,6 @@ func TestV4FlashOracleRouteNonVacuous(t *testing.T) {
 	}
 }
 
-// TestV4FlashOracleSinkhornDoublyStochasticish asserts the 20-iteration
-// Sinkhorn matrix has row and column sums near 1.
 func TestV4FlashOracleSinkhornDoublyStochasticish(t *testing.T) {
 	const mixWidth = 24
 	const flatWidth = oracleV4FlashMixVecWidth
@@ -709,9 +568,6 @@ func TestV4FlashOracleSinkhornDoublyStochasticish(t *testing.T) {
 	}
 }
 
-// TestV4FlashOracleMHCCombOrientation proves the comb[dest][source] orientation
-// is live: transposing the combination matrix moves the applied result by well
-// over the tolerance.
 func TestV4FlashOracleMHCCombOrientation(t *testing.T) {
 	const mixWidth = 24
 	const flatWidth = oracleV4FlashMixVecWidth
@@ -732,10 +588,6 @@ func TestV4FlashOracleMHCCombOrientation(t *testing.T) {
 	}
 }
 
-// TestV4FlashOracleMHCPreEps proves the pre-only +hc_eps is observable:
-// dropping it moves the collapsed (and downstream applied) result by more than
-// the tolerance. The fixture streams are scaled so the additive eps is not
-// swamped by the tolerance; post correctly carries no eps.
 func TestV4FlashOracleMHCPreEps(t *testing.T) {
 	const mixWidth = 24
 	const flatWidth = oracleV4FlashMixVecWidth
@@ -754,8 +606,6 @@ func TestV4FlashOracleMHCPreEps(t *testing.T) {
 			t.Fatalf("pre[%d] does not differ from its no-eps form by exactly hc_eps", j)
 		}
 	}
-	// The four pre values include +hc_eps each, so the collapsed difference is
-	// hc_eps * sum_j x[j][k], which the 2000x stream scale makes >> 1e-4.
 	_ = oracleV4FlashSinkhornApply(combA, oracleV4FlashSinkhornIters, oracleV4FlashHCEps)
 	_ = oracleV4FlashSinkhornApply(combB, oracleV4FlashSinkhornIters, oracleV4FlashHCEps)
 	_, withEps := oracleV4FlashMHCApply(streams, preEps, post, combA, false)
@@ -765,10 +615,6 @@ func TestV4FlashOracleMHCPreEps(t *testing.T) {
 	}
 }
 
-// TestV4FlashOracleSinkhornIterationCount pins the exact schedule: one
-// column pass plus (iters-1) alternating row/column passes. The returned pass
-// sequence must be exactly ["col", "row", "col", ...] with one initial column
-// pass and iters-1 row passes and iters-1 column passes in total.
 func TestV4FlashOracleSinkhornIterationCount(t *testing.T) {
 	build := func() [][]float64 {
 		return [][]float64{
@@ -805,8 +651,6 @@ func TestV4FlashOracleSinkhornIterationCount(t *testing.T) {
 	if rows != oracleV4FlashSinkhornIters-1 || cols != oracleV4FlashSinkhornIters {
 		t.Fatalf("row passes = %d, col passes = %d, want %d and %d", rows, cols, oracleV4FlashSinkhornIters-1, oracleV4FlashSinkhornIters)
 	}
-	// Fewer iterations must leave a different matrix (proving iters is not
-	// ignored), even though a converged matrix changes little between n and n+1.
 	a := build()
 	oracleV4FlashSinkhornApply(a, 1, oracleV4FlashHCEps)
 	b := build()
@@ -816,12 +660,7 @@ func TestV4FlashOracleSinkhornIterationCount(t *testing.T) {
 	}
 }
 
-// TestV4FlashOracleFP4Decode pins the nibble order and E8M0 scale: a byte with
-// low nibble 0x7 (value 6) and high nibble 0x0 (0) at scale exponent +3 must
-// decode to [48, 0, ...]. It also checks a negative nibble and the 32-value
-// scale boundary.
 func TestV4FlashOracleFP4Decode(t *testing.T) {
-	// 32 packed bytes -> 64 values, 2 scale bytes. First 16 bytes share scale 0.
 	packed := make([]byte, 32)
 	packed[0] = 0x70           // low=0 -> value 0, high=7 -> value 6 (unsigned)
 	packed[1] = 0x0f           // low=15 -> -6, high=0 -> 0
@@ -840,15 +679,11 @@ func TestV4FlashOracleFP4Decode(t *testing.T) {
 	if got[3] != 0 {
 		t.Errorf("decoded[3] = %v, want 0 (high nibble 0)", got[3])
 	}
-	// Boundary: value index 32 is the first packedCol whose /16 == 1, so it
-	// picks up scale[1] = 2^0. packed[16] drives decoded[32]/[33].
 	if got[32] != 0 || got[33] != 6 {
 		t.Errorf("boundary decoded[32..33] = %v,%v, want 0,6 (scale 2^0)", got[32], got[33])
 	}
 }
 
-// TestV4FlashOracleOProjGroupSplit proves the per-group split is live: using a
-// single flat matmul that ignores the group boundary changes the result.
 func TestV4FlashOracleOProjGroupSplit(t *testing.T) {
 	const groups, groupIn, oLora, outDim = 8, 4, 3, 8
 	o := oracleV4FlashFill(groups*groupIn, 20260923, 1.0)
@@ -856,8 +691,6 @@ func TestV4FlashOracleOProjGroupSplit(t *testing.T) {
 	woB := oracleV4FlashFill(outDim*groups*oLora, 20260925, 0.5)
 	_, grouped := oracleV4FlashOProj(o, woA, woB, groups, groupIn, oLora, outDim)
 
-	// Wrong-but-plausible: treat the group down-projection as one flat matmul
-	// over the full head axis, reusing the same stored weights.
 	flat := make([]float64, groups*oLora)
 	for r := 0; r < groups*oLora; r++ {
 		row := woA[r*groupIn : (r+1)*groupIn]
@@ -881,10 +714,6 @@ func TestV4FlashOracleOProjGroupSplit(t *testing.T) {
 	}
 }
 
-// TestV4FlashOracleCompressSchedule pins the exact schedule interpretation:
-// 46 entries, indices 0..42 decoder layers, 43..45 MTP ratio-0, layers 0,1
-// ratio-0, odd layers 3..41 ratio-128, the rest ratio-4. It also checks the
-// transcribed literal matches the production table by position.
 func TestV4FlashOracleCompressSchedule(t *testing.T) {
 	sched := oracleV4FlashCompressSchedule()
 	if len(sched) != 46 { //boundarylint:ignore CHANGE_DETECTOR_TEST V4 Flash published schedule length: 43 decoder + 3 MTP layers
@@ -908,8 +737,6 @@ func TestV4FlashOracleCompressSchedule(t *testing.T) {
 			t.Errorf("MTP layer %d ratio = %d, want 0", l, sched[l])
 		}
 	}
-	// Cross-check the transcribed literal against the production table by
-	// position. Reading the var by name is allowed; calling a helper is not.
 	if len(deepSeekV4FlashCompressRatios) != len(sched) {
 		t.Fatalf("production schedule length = %d, oracle = %d", len(deepSeekV4FlashCompressRatios), len(sched))
 	}
@@ -919,10 +746,6 @@ func TestV4FlashOracleCompressSchedule(t *testing.T) {
 		}
 	}
 }
-
-// ---------------------------------------------------------------------------
-// Assertion helpers (test-local, oracleV4Flash-prefixed)
-// ---------------------------------------------------------------------------
 
 func oracleV4FlashAssertInts(t *testing.T, name string, got, want []int) {
 	t.Helper()

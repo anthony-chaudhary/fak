@@ -8,14 +8,6 @@ import (
 	"sync"
 )
 
-// MTPHead isolates native Multi-Token Prediction (MTP) head weights for Qwen3.8.
-//
-// Qwen3.8 bundles an MTP head consisting of:
-// - mtp.pre_fc_norm_embedding (RMSNorm on next-token embedding)
-// - mtp.pre_fc_norm_hidden (RMSNorm on trunk hidden state)
-// - mtp.fc (linear projection combining embedding and hidden state: 2H -> H)
-// - mtp.layers.0 (single full-attention Qwen3.8 decoder layer)
-// - mtp.norm (final RMSNorm before shared lm_head)
 type MTPHead struct {
 	Weights map[string][]float32
 	FC      []float32
@@ -45,8 +37,6 @@ func NewMTPHead(weights map[string][]float32) *MTPHead {
 	return h
 }
 
-// IsolateMTPHead separates all "mtp.*" keys from weights into a dedicated MTPHead
-// and returns the MTPHead along with trunk weights (with mtp.* stripped).
 func IsolateMTPHead(weights map[string][]float32) (*MTPHead, map[string][]float32) {
 	mtpWeights := make(map[string][]float32)
 	trunkWeights := make(map[string][]float32)
@@ -66,8 +56,6 @@ func ExtractMTPHead(weights map[string][]float32) *MTPHead {
 	return head
 }
 
-// InjectMTPHead injects an MTPHead into sanitized trunk weights without modifying
-// or corrupting trunk normalization scales. It returns a merged weight map.
 func InjectMTPHead(trunkWeights map[string][]float32, head *MTPHead) map[string][]float32 {
 	headLen := 0
 	if head != nil {
@@ -99,9 +87,6 @@ func isTrunkNormKey(name string) bool {
 	return false
 }
 
-// shouldShiftNorm verifies whether a norm tensor is zero-centered and requires
-// the +1.0 shift. If it has already been shifted (mean around 1.0), it returns false
-// to prevent double-shift corruption.
 func shouldShiftNorm(data []float32) bool {
 	if len(data) == 0 {
 		return false
@@ -111,23 +96,12 @@ func shouldShiftNorm(data []float32) bool {
 		sum += float64(x)
 	}
 	mean := sum / float64(len(data))
-	// In zero-centered RMSNorm, unshifted weights have mean ≈ 0.0 (typically [-0.4, 0.4]).
-	// Once shifted by +1.0, weights have mean ≈ 1.0 (typically [0.6, 1.4]).
 	if mean >= 0.6 && mean <= 1.4 {
 		return false
 	}
 	return true
 }
 
-// SanitizeTrunkNorms sanitizes trunk norm weights by applying a +1.0 shift exactly once,
-// protecting trunk norms from the double-shift corruption bug when MTP keys are present.
-//
-// In Qwen3.8 checkpoints, trunk RMSNorm weights are stored in zero-centered form (w),
-// requiring a +1.0 offset (1+w) for standard RMSNorm computation. However, production
-// MTP weights already have norm offsets baked in. When MTP keys are present during
-// unisolated sanitization, naive loaders mistakenly apply +1.0 twice to trunk norms.
-// SanitizeTrunkNorms isolates MTP keys before sanitization and ensures trunk norms
-// are shifted exactly once (+1.0).
 func SanitizeTrunkNorms(weights map[string][]float32) map[string][]float32 {
 	// 1. Isolate MTP keys to prevent them from interfering with trunk norm sanitization.
 	_, trunk := IsolateMTPHead(weights)
@@ -147,8 +121,6 @@ func SanitizeTrunkNorms(weights map[string][]float32) map[string][]float32 {
 	return out
 }
 
-// RejectionSampler implements speculative rejection sampling using the
-// Leviathan-Chen formula (Leviathan et al., 2023; Chen et al., 2023).
 type RejectionSampler struct {
 	mu            sync.Mutex
 	totalDrafted  int64
@@ -160,8 +132,6 @@ type RejectionSampler struct {
 	keyedDraws    int    // monotonic per-request draw counter for the legacy keyed seam
 }
 
-// NewRejectionSampler creates a RejectionSampler. If randSource is nil,
-// math/rand.Float32 is used.
 func NewRejectionSampler(randSource func() float32) *RejectionSampler {
 	if randSource == nil {
 		randSource = rand.Float32
@@ -171,9 +141,6 @@ func NewRejectionSampler(randSource func() float32) *RejectionSampler {
 	}
 }
 
-// AcceptanceProbability computes the Leviathan-Chen acceptance probability:
-//
-//	P(accept) = min(1, P_target(x) / P_draft(x))
 func (s *RejectionSampler) AcceptanceProbability(pTarget, pDraft float32) float32 {
 	if pDraft <= 0 {
 		if pTarget > 0 {
@@ -191,11 +158,6 @@ func (s *RejectionSampler) AcceptanceProbability(pTarget, pDraft float32) float3
 	return ratio
 }
 
-// ResidualDistribution computes the normalized residual distribution on rejection:
-//
-//	P_residual(x) = max(0, P_target(x) - P_draft(x)) / sum_y max(0, P_target(y) - P_draft(y))
-//
-// If the distributions are identical (denominator <= 0), it falls back to pTarget.
 func (s *RejectionSampler) ResidualDistribution(pTarget, pDraft []float32) []float32 {
 	n := len(pTarget)
 	if len(pDraft) < n {
@@ -250,10 +212,6 @@ func (s *RejectionSampler) SampleFromDistribution(dist []float32, r float32) int
 	return len(dist) - 1
 }
 
-// Sample draws a token index from dist using the sampler's random source.
-// When a per-request key is armed it draws from that keyed stream instead, so
-// the sampled token is a function of the request identity and a monotonic step
-// counter rather than the shared source (see SetRequestKey).
 func (s *RejectionSampler) Sample(dist []float32) int {
 	key, keyed, step := s.nextKeyedStep()
 	if !keyed {
@@ -271,11 +229,6 @@ type TokenVerificationResult struct {
 	ResidualDist     []float32
 }
 
-// VerifyToken verifies a single draft token under Leviathan-Chen rejection sampling:
-//
-//	P(accept) = min(1, P_target(x) / P_draft(x))
-//
-// If randVal >= 0, it is used for the accept decision; otherwise s.randSource() is called.
 func (s *RejectionSampler) VerifyToken(token int, pTarget, pDraft []float32, randVal float32) TokenVerificationResult {
 	s.mu.Lock()
 	s.totalDrafted++
@@ -336,9 +289,6 @@ type DraftVerificationResult struct {
 	ReplacementToken int // valid if RejectedAt >= 0
 }
 
-// VerifyDraftSequence verifies a sequence of draft tokens against per-position target
-// and draft distributions. The first rejected token halts the draft and triggers residual
-// sampling.
 func (s *RejectionSampler) VerifyDraftSequence(
 	draftTokens []int,
 	pTargets [][]float32,
@@ -388,12 +338,6 @@ func (s *RejectionSampler) VerifyDraftSequence(
 	return res
 }
 
-// SetRequestKey arms a per-request keyed coin stream. An empty requestID clears
-// the key and restores the legacy randSource path (no reproducibility claim is
-// made without a key -- fail-closed at the CLAIM level).
-//
-// Arming a key also resets the monotonic draw counter the legacy Sample/VerifyToken
-// seam uses as its step, so a request replay starts from a known point.
 func (s *RejectionSampler) SetRequestKey(requestID string) {
 	key := HashRequestID(requestID)
 	s.mu.Lock()
@@ -410,10 +354,6 @@ func (s *RejectionSampler) KeyedOn() bool {
 	return s.keyed
 }
 
-// VerifyDraftSequenceKeyedStep is the keyed accept coin for one draft position:
-// the value the Keyed-armed sequence path would use at (domain, step) for the
-// sampler's armed request key. It is exported for tests and diagnostics that
-// need to inspect the keyed draw without re-deriving the key.
 func (s *RejectionSampler) VerifyDraftSequenceKeyedStep(domain DomainTag, step int) (float32, bool) {
 	key, keyed := s.keyState()
 	if !keyed {
@@ -422,15 +362,10 @@ func (s *RejectionSampler) VerifyDraftSequenceKeyedStep(domain DomainTag, step i
 	return KeyedUniform(key, domain, step), true
 }
 
-// KeyedStep is the interface-friendly alias of VerifyDraftSequenceKeyedStep: it
-// reports the keyed draw at (domain, step) for the armed request, or ok=false
-// when no key is armed.
 func (s *RejectionSampler) KeyedStep(domain DomainTag, step int) (float32, bool) {
 	return s.VerifyDraftSequenceKeyedStep(domain, step)
 }
 
-// KeyedStepU is KeyedStep taking the domain as a plain uint64, so callers in
-// packages (or tests) that must not name DomainTag can still read the keyed draw.
 func (s *RejectionSampler) KeyedStepU(domain uint64, step int) (float32, bool) {
 	return s.VerifyDraftSequenceKeyedStep(DomainTag(domain), step)
 }
@@ -447,11 +382,6 @@ func (s *RejectionSampler) keyState() (uint64, bool) {
 	return s.requestKey, s.keyed
 }
 
-// nextKeyedStep returns the armed key, whether it is active, and a monotonic
-// draw counter used as the keyed step for the legacy Sample/VerifyToken seam.
-// The counter is a function of how many draws THIS request has made, so it is
-// slot-free: replaying the same request in a different batch slot repeats the
-// counter from 0 and therefore the same coin sequence.
 func (s *RejectionSampler) nextKeyedStep() (uint64, bool, int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -463,8 +393,6 @@ func (s *RejectionSampler) nextKeyedStep() (uint64, bool, int) {
 	return s.requestKey, true, step
 }
 
-// SampleKeyed draws a token from dist using the keyed stream for (domain, step).
-// When no key is armed it falls back to the legacy Sample(dist) path.
 func (s *RejectionSampler) SampleKeyed(dist []float32, domain DomainTag, step int) int {
 	key, keyed := s.keyState()
 	if !keyed {
@@ -473,9 +401,6 @@ func (s *RejectionSampler) SampleKeyed(dist []float32, domain DomainTag, step in
 	return s.SampleFromDistribution(dist, KeyedUniform(key, domain, step))
 }
 
-// VerifyTokenKeyed is VerifyToken with the accept coin drawn from the keyed
-// stream for (domain, step) when a key is armed; otherwise it defers to
-// VerifyToken's legacy randSource/randVal path.
 func (s *RejectionSampler) VerifyTokenKeyed(token int, pTarget, pDraft []float32, domain DomainTag, step int) TokenVerificationResult {
 	key, keyed := s.keyState()
 	if !keyed {
@@ -484,9 +409,6 @@ func (s *RejectionSampler) VerifyTokenKeyed(token int, pTarget, pDraft []float32
 	return s.verifyTokenWithCoin(token, pTarget, pDraft, KeyedUniform(key, domain, step))
 }
 
-// verifyTokenWithCoin is VerifyToken with an explicit accept coin, so the keyed
-// path can share the exact accept rule (accept iff coin <= alpha) without
-// re-deriving it. No randSource call is made.
 func (s *RejectionSampler) verifyTokenWithCoin(token int, pTarget, pDraft []float32, coin float32) TokenVerificationResult {
 	s.mu.Lock()
 	s.totalDrafted++
@@ -529,13 +451,6 @@ func (s *RejectionSampler) verifyTokenWithCoin(token int, pTarget, pDraft []floa
 	}
 }
 
-// nextResidualCoin supplies the residual draw for the keyed single-token path.
-// Callers that need a specific (request, step) keyed residual use
-// VerifyDraftSequenceKeyed/SampleKeyed; this fallback keeps VerifyTokenKeyed
-// self-contained by reusing the armed key with the residual domain and a step
-// derived from the rejected draft token. Keying on the token (rather than a
-// fixed step 0) keeps two distinct rejections under the same request on distinct
-// coins; it is still slot-free -- the physical batch slot is not an input.
 func (s *RejectionSampler) nextResidualCoin(token int) float32 {
 	key, keyed := s.keyState()
 	if keyed {
@@ -544,13 +459,6 @@ func (s *RejectionSampler) nextResidualCoin(token int) float32 {
 	return s.randSource()
 }
 
-// VerifyDraftSequenceKeyed is VerifyDraftSequence with every accept coin and the
-// bonus/replacement draws taken from the per-request keyed stream. Same accept
-// rule (Leviathan-Chen, accept iff randVal <= alpha) -- only the coin SOURCE changes.
-//
-// The physical batch slot never enters the key: the key is
-// (requestKey, domain, step) only, so preemption/re-admission into a different
-// slot yields a byte-identical accepted-token sequence.
 func (s *RejectionSampler) VerifyDraftSequenceKeyed(
 	draftTokens []int,
 	pTargets [][]float32,
@@ -631,14 +539,6 @@ func (s *RejectionSampler) Reset() {
 	s.totalRejected = 0
 }
 
-// EffectiveDistribution calculates the exact theoretical output distribution
-// resulting from Leviathan-Chen rejection sampling:
-//
-//	P_effective(x) = P_draft(x) * min(1, P_target(x) / P_draft(x)) + (1 - alpha_total) * P_residual(x)
-//
-// where alpha_total = sum_y min(P_target(y), P_draft(y)).
-//
-// Leviathan & Chen (2023) Theorem 1 proves that P_effective(x) == P_target(x) for all x.
 func (s *RejectionSampler) EffectiveDistribution(pTarget, pDraft []float32) []float32 {
 	n := len(pTarget)
 	if len(pDraft) < n {
@@ -670,8 +570,6 @@ func (s *RejectionSampler) EffectiveDistribution(pTarget, pDraft []float32) []fl
 	return effective
 }
 
-// VerifyDistributionConsistency checks whether the effective rejection-sampled distribution
-// matches pTarget within the specified tolerance.
 func (s *RejectionSampler) VerifyDistributionConsistency(pTarget, pDraft []float32, tol float32) error {
 	effective := s.EffectiveDistribution(pTarget, pDraft)
 	for i := range effective {

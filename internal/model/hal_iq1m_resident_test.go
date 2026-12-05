@@ -6,8 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// iq1mMixedExpertModel keeps the existing IQ2_XS gate/up fixture and replaces
-// only down with finite-scale, native IQ1_M bytes from the pinned host fixture.
 func iq1mMixedExpertModel(t *testing.T) (*Model, [3]string) {
 	t.Helper()
 	m, names := iq2ResidentExpertModel(t, kindIQ2XS)
@@ -18,9 +16,6 @@ func iq1mMixedExpertModel(t *testing.T) (*Model, [3]string) {
 	return m, names
 }
 
-// This is a real consumer/CPU-recorded operator witness, not CUDA qualification.
-// It compiles on the frozen IQ2 parent: that parent falls back to CPU and fails
-// the positive operator/upload assertions rather than failing to build.
 // fak-test:runtime fast est=100ms lane=default
 func TestIQ1MResidentExpertBackendRoute(t *testing.T) {
 	if SupportsHALKQuant(kindIQ1M) || SupportsHALKQuant(kindIQ2XS) {
@@ -36,7 +31,6 @@ func TestIQ1MResidentExpertBackendRoute(t *testing.T) {
 		for _, name := range names {
 			budget += kQuantResidentBytes(m.kqw[name])
 		}
-		// Two 74-byte IQ2_XS and one 56-byte IQ1_M super-block per row.
 		if budget != 256*(2*74+56) {
 			t.Fatalf("mixed packed budget=%d", budget)
 		}
@@ -65,8 +59,6 @@ func TestIQ1MResidentExpertBackendRoute(t *testing.T) {
 			rec := &expertHALRecordingBackend{Backend: compute.Default(), uploads: map[compute.Dtype]int{}}
 			var be compute.Backend = &iq2MarkerOnlyBackend{Backend: rec}
 			if mode == "marker-only" {
-				// Legacy Q2_K gate/up must not hide a missing IQ1_M promise:
-				// the third operand, not an earlier IQ2 refusal, must stop staging.
 				down := m.kqw[names[2]]
 				m, names = q2kExpertModel(t)
 				m.kqw[names[2]] = down

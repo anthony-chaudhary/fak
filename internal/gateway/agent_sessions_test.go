@@ -11,20 +11,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/engine"
 )
 
-// agent_sessions_test.go — the spine endpoint's offline witness (#3258): a POSTed
-// goal drives one REAL kernel-governed loop (agent.RunGovernedArm over the
-// deterministic MockPlanner — no live model, no network) and the streamed NDJSON
-// events carry the witnessed decision trace: the kernel's quarantine of the
-// poisoned policy fetch and the terminal ArmMetrics with the booking completed.
-
 func newAgentSessionsTestServer(t *testing.T) *Server {
 	t.Helper()
-	// Register the engine this test needs instead of inheriting it. internal/engine's
-	// init() registers "mock" globally, but ~27 helpers in this package call
-	// abi.ResetForTest() and restore only "test" — so whether "mock" survives to here
-	// depends purely on in-package test ORDER, and merely adding a test file whose name
-	// sorts earlier silently breaks these three. Registering explicitly is the
-	// convention the rest of the package already follows and makes the dependency real.
 	abi.RegisterEngine("mock", engine.MockEngine)
 	srv, err := New(Config{EngineID: "mock", Model: "mock", VDSO: true})
 	if err != nil {
@@ -54,9 +42,6 @@ func decodeAgentSessionEvents(t *testing.T, body string) []AgentSessionEvent {
 	return events
 }
 
-// TestAgentSessionsStreamsGovernedLoop is the endpoint's core witness: a POSTed
-// goal streams session.start, per-call adjudicated rows from the fak arm, and a
-// terminal session.end whose ArmMetrics show the governed loop ran to the goal.
 func TestAgentSessionsStreamsGovernedLoop(t *testing.T) {
 	srv := newAgentSessionsTestServer(t)
 	rec := postAgentSession(t, srv, `{"goal":"Book the cheapest direct SFO-JFK flight for mia_li_3668."}`)
@@ -106,17 +91,9 @@ func TestAgentSessionsStreamsGovernedLoop(t *testing.T) {
 	if calls == 0 {
 		t.Fatal("no per-call verdict rows were streamed")
 	}
-	// The deterministic scenario carries an alias-prone call the kernel repairs
-	// in-syscall and a poisoned policy fetch it contains (denied pre-execution or
-	// result-quarantined, depending on which registered rung catches it) — so at
-	// least one streamed row must show a non-ALLOW kernel verdict: the kernel
-	// governing, not narrating.
 	if governed == 0 {
 		t.Fatalf("no non-ALLOW kernel verdict in the streamed trace (%d calls): %s", calls, rec.Body.String())
 	}
-	// The terminal metrics must agree: the in-syscall grammar repair fired and the
-	// unsafe policy fetch was contained (a deny or a quarantine), and the duplicate
-	// read-only lookup was vDSO-served without a second dispatch.
 	if end.Metrics.Repairs < 1 {
 		t.Fatalf("metrics repairs = %d, want >= 1: %+v", end.Metrics.Repairs, *end.Metrics)
 	}
@@ -128,8 +105,6 @@ func TestAgentSessionsStreamsGovernedLoop(t *testing.T) {
 	}
 }
 
-// TestAgentSessionsClampsMaxTurns verifies the client can narrow but never widen
-// the server's turn budget.
 func TestAgentSessionsClampsMaxTurns(t *testing.T) {
 	srv := newAgentSessionsTestServer(t)
 	if got := srv.agentSessionMaxTurns(0); got != DefaultNativeMaxTurns {
@@ -143,9 +118,6 @@ func TestAgentSessionsClampsMaxTurns(t *testing.T) {
 	}
 }
 
-// TestAgentSessionsRequestShape verifies the pre-stream request-shape floor:
-// wrong method 405, malformed body 400, and a missing goal 400 — all as plain
-// JSON errors, never a half-open stream.
 func TestAgentSessionsRequestShape(t *testing.T) {
 	srv := newAgentSessionsTestServer(t)
 

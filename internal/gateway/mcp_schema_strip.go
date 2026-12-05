@@ -6,9 +6,6 @@ import (
 	"io"
 )
 
-// StripToolDescriptorSchemas returns a shallow-copied slice of MCP tool descriptors
-// with "$schema" and "additionalProperties" stripped recursively from each tool's
-// inputSchema. Input descriptors are not mutated.
 func StripToolDescriptorSchemas(rawList []map[string]any) []map[string]any {
 	if len(rawList) == 0 {
 		return rawList
@@ -50,9 +47,6 @@ func stripAnyInputSchema(schemaRaw any) any {
 	return stripped
 }
 
-// StripSchemaKeywordsJSON strips "$schema" and, when stripAdditionalProperties is true,
-// "additionalProperties" recursively from a JSON Schema payload while preserving
-// integer precision and HTML characters.
 func StripSchemaKeywordsJSON(raw json.RawMessage, stripAdditionalProperties bool) json.RawMessage {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return raw

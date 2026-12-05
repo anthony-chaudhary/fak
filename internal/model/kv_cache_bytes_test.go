@@ -21,7 +21,6 @@ func TestCPUCacheClonePayloadIncludesNestedState(t *testing.T) {
 	c.K[0] = make([]float32, 3, 9)
 	c.K[0][0] = 7
 	c.linear = &linearAttnCache{layers: []linearAttnLayerState{{conv: [][]float32{{1, 2, 3}}, recurrent: [][]float32{{4, 5, 6, 7, 8}}}}}
-	// Nine reserved K floats plus eight nested state floats; clone keeps three K floats.
 	sizer := requireCPUPayloadSizer(t, c)
 	if got := sizer.OwnedPayloadBytes(); got != 68 {
 		t.Fatalf("owned bytes=%d want68", got)

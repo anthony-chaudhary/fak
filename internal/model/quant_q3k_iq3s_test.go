@@ -11,11 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Goldens are SHA-256 of 1024 little-endian f32 values emitted by the actual
-// llama.cpp Q3_K / IQ3_S C row dequantizers and IQ3_S codebook from
-// cc -O0 -ffp-contract=off. Input bytes are
-// (i*37+11)%256 for four 110-byte blocks, with each fp16 scale replaced by 0x3c00.
-// The oracle was run before extraction; it does not call these Go decoders.
 func TestQ3KIQ3SNativeReference(t *testing.T) {
 	const rows, cols = 2, 512
 	for _, tc := range []struct {
@@ -57,7 +52,6 @@ func TestQ3KIQ3SNativeReference(t *testing.T) {
 				x[i] = float32((i*7)%23-11) / 32
 			}
 			want := make([]float32, 2*rows)
-			// Independent fixed-order dot of the complete f32 oracle-checked matrix.
 			for token := 0; token < 2; token++ {
 				for row := 0; row < rows; row++ {
 					for b := 0; b < 2; b++ {
@@ -82,11 +76,6 @@ func TestQ3KIQ3SNativeReference(t *testing.T) {
 			if len(s.halW) != 0 {
 				t.Fatal("unsupported packed type was staged to device")
 			}
-			// A backend advertising routed K-quants must decline formats whose packed
-			// device staging is unsupported, leaving actual execution on the native host.
-			// Q3_K gained a device kernel in fak#13677, so its subtest exercises the
-			// admitted path above and only a genuinely non-HAL kind (IQ3_S here) still
-			// pins the decline.
 			if !SupportsHALKQuant(tc.kind) {
 				be := &expertHALRecordingBackend{Backend: compute.Default(), uploads: map[compute.Dtype]int{}}
 				s.Backend = be

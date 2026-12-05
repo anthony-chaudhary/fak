@@ -87,7 +87,6 @@ func TestRuntimeSnapshotIdentityHandler(t *testing.T) {
 	if x.Warm.LoadBinding != "UNKNOWN" || x.Warm.LoadBindingReason != "warm_receipt_has_no_load_id" || x.Warm.RuntimeGeneration == x.LoadID {
 		t.Fatal("independent warm generation was promoted to load-bound evidence")
 	}
-	// No request body, prompt, tools, token IDs or complete warm receipt is exported.
 	for _, forbidden := range []string{`"stable_tokens"`, `"token_ids"`, `"tool_policy_digest"`, `"requested_tokens"`} {
 		if strings.Contains(raw, forbidden) {
 			t.Fatalf("unexpected payload field %s", forbidden)

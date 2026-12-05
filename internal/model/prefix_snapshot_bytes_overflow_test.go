@@ -8,8 +8,6 @@ import (
 // fak-test:runtime fast est=1ms lane=default
 func TestPrefixSnapshotV41NestedBytesSaturate(t *testing.T) {
 	t.Parallel()
-	// Inject cached publication receipts instead of allocating enormous rows.
-	// Each state's receipt fits; their sum with history exceeds int64.
 	state := func(bytes int64) *V41AttentionState {
 		return &V41AttentionState{
 			publicationPrefix: &v41PublicationPrefix{kvBytes: bytes},
@@ -27,7 +25,6 @@ func TestPrefixSnapshotV41NestedBytesSaturate(t *testing.T) {
 	if got := snap.v41ResidentBytes(); got != math.MaxInt64 {
 		t.Fatalf("nested V4.1 bytes = %d, want saturated %d", got, int64(math.MaxInt64))
 	}
-	// Adding the host position must not wrap the saturated continuation charge.
 	if got := snap.ResidentBytes(); got != math.MaxInt64 {
 		t.Fatalf("complete snapshot bytes = %d, want saturated %d", got, int64(math.MaxInt64))
 	}

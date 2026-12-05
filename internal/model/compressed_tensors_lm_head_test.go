@@ -23,8 +23,6 @@ func TestCompressedTensorsLMHeadTensorQ8(t *testing.T) {
 			tensors[name] = tinySTTensor{"F32", []int{32}, f32TestBytes(repeatFloat32(32, 1))}
 		}
 		codes, decoded := make([]byte, 32*32), make([]float32, 32*32)
-		// Independent exact E4M3FN values; the expected model uses the ordinary
-		// F32-to-Q8 loader, never the candidate's lookup or scale conversion.
 		pattern := []byte{0x38, 0x40, 0x30, 0xb8, 0x00}
 		values := []float32{1, 2, 0.5, -1, 0}
 		for i := range codes {
@@ -135,7 +133,6 @@ func TestCompressedTensorsLMHeadTensorQ8(t *testing.T) {
 				t.Fatalf("target=%q ignore=%q: %v %v", tc.target, tc.ignore, got, err)
 			}
 		}
-		// An unmentioned or ignored float head retains the ordinary loader path.
 		for _, raw := range []string{
 			strings.Replace(descriptor, `["lm_head"]`, `["Linear"]`, 1),
 			strings.Replace(descriptor, `"format":`, `"ignore":["lm_head"],"format":`, 1),
@@ -228,8 +225,6 @@ func TestCompressedTensorsLMHeadTensorQ8(t *testing.T) {
 				}
 				dir := write(cfg, tensors, tc == "cross-shard")
 				if tc == "cross-shard" {
-					// The index is valid and both payloads exist, but no shard owns
-					// the complete pair. Do not borrow a scale from another shard.
 					path := filepath.Join(dir, "model.safetensors.index.json")
 					raw, err := os.ReadFile(path)
 					if err != nil {

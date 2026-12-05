@@ -8,10 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Reuse the query norm recorder with the KV gain as its selected identity. It
-// counts only this norm's uploads/readbacks and poisons its output on Free.
-// cpu-ref arithmetic establishes dispatch and lifetime semantics, not physical
-// device qualification or a throughput gain.
 // fak-test:runtime medium est=5s lane=default
 func TestV41KVNormDeviceDispatch(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {
@@ -52,8 +48,6 @@ func TestV41KVNormDeviceDispatch(t *testing.T) {
 			if weight.Buf() == nil || s.halW[layerName(0, leaf)].Buf() != weight.Buf() || !reflect.DeepEqual(b.gain, m.tensor(layerName(0, leaf))) {
 				t.Fatal("KV norm did not reuse its cached learned gain")
 			}
-			// A direct oracle catches a wrong norm even if later attention masks
-			// it. Free poisoning detects borrowed, rather than owned, readback.
 			input := append([]float32(nil), b.input...)
 			got, err := s.v41State().kvNorm.normFunc()(0, input)
 			if err != nil {
@@ -64,8 +58,6 @@ func TestV41KVNormDeviceDispatch(t *testing.T) {
 				t.Fatal("KV norm changed its host input or latent width")
 			}
 
-			// Restore onto the same backend, close the source, then append via
-			// suffix prefill. A captured source closure would use a closed session.
 			snap, err := s.PrefixSnapshot()
 			if err != nil {
 				t.Fatal(err)

@@ -10,9 +10,6 @@ const v41DenseHostStage = "v41-dense-projection"
 
 func init() { compute.DeclareHostFallbackStage(hostFallbackLabel(HostStage(v41DenseHostStage))) }
 
-// HostStages returns a detached, sorted session-lifetime observation. It records
-// successful dense host work under an explicit bypass, not unbound operations,
-// selected-device failures, or a completeness claim about other V4.1 stages.
 func (s *Session) HostStages() []string {
 	if s == nil {
 		return nil
@@ -40,9 +37,6 @@ func (s *Session) noteV41DenseHostSuccess() {
 	compute.CountHostFallback(hostFallbackLabel(HostStage(v41DenseHostStage)))
 }
 
-// v41ObserveDenseHost is installed only on admitted portable bring-up sessions.
-// It preserves selected-operation outcomes and runs the existing host arm once
-// only when the ordinary callback declined. No selected error is replayed.
 func (s *Session) v41ObserveDenseHost(project v41DenseProjectionFunc) v41DenseProjectionFunc {
 	return func(layer int, leaf string, panel []float32, out, in, rows int) ([]float32, v41DenseProjectionOutcome, error) {
 		if project != nil {

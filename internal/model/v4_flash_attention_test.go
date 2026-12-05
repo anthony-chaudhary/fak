@@ -6,27 +6,6 @@ import (
 	"testing"
 )
 
-// v4_flash_attention_test.go - the bounded ratio-0 tracer witness for
-// DeepSeek-V4-Flash-0731 per-layer attention (parent #12636).
-//
-// The published contract gives every layer a 128-token sliding window and ONE
-// per-layer compression ratio. Ratio 0 is the pure window layer and is the
-// smallest token tracer. Ratios 4 and 128 additionally carry compressor state
-// that is not implemented yet. This file witnesses three invariants:
-//
-//  1. regime classification: ratio 0 -> window-only tracer, 4/128 ->
-//     compressed (unimplemented), anything else -> invalid.
-//  2. fail-closed dispatch: a V4 session whose layers carry an unimplemented
-//     compression ratio must REFUSE to run before any prefill/decode, rather
-//     than silently falling through to the generic sliding-window Q/K/V path.
-//  3. direct Prefill, PrefillNoLogits and Step apply the same refusal before
-//     forward state or GPU keepalive begins. Empty prefills remain no-ops and
-//     the already-admitted ratio-0/non-Flash paths remain available.
-
-// v4FlashTracerConfig is a small synthetic DeepSeek-V4 config carrying the
-// published per-layer compression schedule shape. Dims are miniature so the
-// synthetic model is cheap; the identity and the ratio schedule are what the
-// attention gate keys on.
 func v4FlashTracerConfig(ratios []int) Config {
 	cfg := Config{
 		ModelType:         "deepseek_v4",
@@ -50,7 +29,6 @@ func v4FlashTracerConfig(ratios []int) Config {
 	return cfg
 }
 
-// TestV4FlashAttentionRegimeClassification pins the closed classification map.
 func TestV4FlashAttentionRegimeClassification(t *testing.T) {
 	cases := []struct {
 		ratio int
@@ -73,11 +51,6 @@ func TestV4FlashAttentionRegimeClassification(t *testing.T) {
 	}
 }
 
-// TestV4FlashRefusesUnimplementedCompressionBeforeGenerate is the load-bearing
-// fail-closed gate. A session over a config whose schedule carries ratio 4/128
-// must return the typed unimplemented error from GenerateContext, with zero
-// tokens emitted, BEFORE any prefill/decode. Falling through to the generic
-// sliding-window path is the exact defect this gate forbids.
 func TestV4FlashRefusesUnimplementedCompressionBeforeGenerate(t *testing.T) {
 	cfg := v4FlashTracerConfig([]int{0, 4, 128})
 	m := NewSynthetic(cfg)
@@ -95,9 +68,6 @@ func TestV4FlashRefusesUnimplementedCompressionBeforeGenerate(t *testing.T) {
 	}
 }
 
-// TestV4FlashRatioZeroTracerRunsThroughWindowPath proves the ratio-0 tracer is
-// admitted: an all-zero schedule generates without the compressed refusal, and
-// the session cache advances (the window attention path executed).
 func TestV4FlashRatioZeroTracerRunsThroughWindowPath(t *testing.T) {
 	cfg := v4FlashTracerConfig([]int{0, 0, 0, 0})
 	m := NewSynthetic(cfg)
@@ -118,8 +88,6 @@ func TestV4FlashRatioZeroTracerRunsThroughWindowPath(t *testing.T) {
 	}
 }
 
-// TestV4FlashInvalidRatioFailsClosed: a schedule outside {0,4,128} is malformed
-// metadata and must refuse with the typed error rather than run.
 func TestV4FlashInvalidRatioFailsClosed(t *testing.T) {
 	cfg := v4FlashTracerConfig([]int{0, 5})
 	s := NewSynthetic(cfg).NewSession()
@@ -128,8 +96,6 @@ func TestV4FlashInvalidRatioFailsClosed(t *testing.T) {
 	}
 }
 
-// TestV4FlashGateLeavesNonV4FamiliesAlone: a Llama-shaped model with no
-// compression schedule must not be refused by the V4 gate.
 func TestV4FlashGateLeavesNonV4FamiliesAlone(t *testing.T) {
 	cfg := swaTestCfg()
 	cfg.ModelType = "llama"
@@ -140,18 +106,7 @@ func TestV4FlashGateLeavesNonV4FamiliesAlone(t *testing.T) {
 	}
 }
 
-// TestV4FlashRatioScheduleIsSingleSourced pins the #1714 invariant: the closed
-// set of admitted Flash 0731 compression ratios is DERIVED from the declared
-// schedule (deepSeekV4FlashCompressRatios), never a second hardcoded literal.
-//
-// The official DeepSeek V4.1 config publishes compress_ratios drawn from
-// {0,1,2} - a DIFFERENT closed set. Before single-sourcing, both the attention
-// regime and the KV layout carried their own "{0,4,128}" literal, so a reader
-// (or a later edit) could change one and silently diverge from the admitted
-// schedule. This witness fixes the derivation and the cross-family separation.
 func TestV4FlashRatioScheduleIsSingleSourced(t *testing.T) {
-	// Membership is derived exactly from the declared schedule: every declared
-	// ratio is admitted, nothing else in a wide probe range is.
 	declared := make(map[int]bool)
 	for _, r := range deepSeekV4FlashCompressRatios {
 		declared[r] = true
@@ -163,8 +118,6 @@ func TestV4FlashRatioScheduleIsSingleSourced(t *testing.T) {
 		}
 	}
 
-	// The derived closed set is exactly {0,4,128} for the 0731 schedule and is
-	// a subset of the declared schedule.
 	set := V4FlashRatioScheduleClosedSet()
 	if len(set) != 3 || set[0] != 0 || set[1] != 4 || set[2] != 128 {
 		t.Fatalf("Flash 0731 derived closed set = %v, want [0 4 128]", set)
@@ -175,8 +128,6 @@ func TestV4FlashRatioScheduleIsSingleSourced(t *testing.T) {
 		}
 	}
 
-	// Cross-family separation: the V4.1 official ratios (1 and 2) are NOT Flash
-	// 0731 members, and the Flash 0731 compressed ratios are not V4.1 members.
 	for _, v41Ratio := range []int{1, 2} {
 		if V4FlashScheduleAdmitsRatio(v41Ratio) {
 			t.Fatalf("V4.1 ratio %d wrongly admitted by the Flash 0731 closed set", v41Ratio)
@@ -192,9 +143,6 @@ func TestV4FlashRatioScheduleIsSingleSourced(t *testing.T) {
 	}
 }
 
-// TestV4FlashDirectEntriesRefuseBeforeMutation closes the direct-entry gap
-// recorded by #12935. Every call uses the existing session API, so this same
-// witness can run on the parent without introducing candidate-only symbols.
 // fak-test:runtime fast est=100ms
 func TestV4FlashDirectEntriesRefuseBeforeMutation(t *testing.T) {
 	begin, end := 0, 0
@@ -273,8 +221,6 @@ func TestV4FlashDirectEntriesRefuseBeforeMutation(t *testing.T) {
 	})
 }
 
-// These are the existing generic tracer paths, not a claim that compressed
-// Flash attention or the complete V4 Pro architecture has been implemented.
 // fak-test:runtime fast est=100ms
 func TestV4FlashDirectEntriesPreserveAdmittedPaths(t *testing.T) {
 	for _, kind := range []string{"ratio-zero", "no-schedule", "non-v4"} {
@@ -301,8 +247,6 @@ func TestV4FlashDirectEntriesPreserveAdmittedPaths(t *testing.T) {
 			}
 		})
 	}
-	// V4.1 owns a distinct forward and ratio contract. Classify it without
-	// manufacturing V4.1 weights for this generic tracer fixture.
 	cfg := v4FlashTracerConfig([]int{0, 1, 2})
 	cfg.ModelType = "deepseek_v41"
 	s := &Session{M: &Model{Cfg: cfg}}

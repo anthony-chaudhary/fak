@@ -11,9 +11,6 @@ import (
 
 const mib = int64(1) << 20
 
-// qwen38BandConfig is the Qwen3.8-27B geometry the band planner is sized for: 64 layers
-// in [linear, linear, linear, full] periods, 4 KV heads of 256, and the GDN shapes that
-// give 149.6 MiB of recurrent state over the 48 linear layers (FIT.md arithmetic).
 func qwen38BandConfig() Config {
 	cfg := Config{
 		NumLayers: 64, HiddenSize: 5120, NumKVHeads: 4, HeadDim: 256,
@@ -31,8 +28,6 @@ func qwen38BandConfig() Config {
 	return cfg
 }
 
-// qwen38Q4KMCosts approximates the Q4_K_M file: ~232 MiB per layer, a 682 MiB Q4_K
-// embedding and a 1,040 MiB Q6_K head, which sums close to the 16,314 MiB GGUF.
 func qwen38Q4KMCosts(t *testing.T, ctx int) (Config, DeviceBandCosts) {
 	t.Helper()
 	cfg := qwen38BandConfig()
@@ -70,7 +65,6 @@ func TestHybridDeviceBandCostsMatchesFitArithmetic(t *testing.T) {
 	if full != 16 {
 		t.Fatalf("full-attention layers = %d, want 16", full)
 	}
-	// 16 rows x 3 tensors x 4 heads x 256 x 4 B = 196,608 B per token (FIT.md).
 	if want := int64(8192) * 196608; kv != want {
 		t.Fatalf("KV at 8192 tokens = %d, want %d", kv, want)
 	}
@@ -82,9 +76,6 @@ func TestHybridDeviceBandCostsMatchesFitArithmetic(t *testing.T) {
 	}
 }
 
-// laptopBudgets is the target box: the RTX 4070 Laptop (8 GiB, ~7 GiB free beside the
-// display) as device 0 and two eGPUs as devices 1 and 2. The eGPU size is a parameter
-// because the cards were first reported as 12 GiB and later enumerated as 16 GiB.
 func laptopBudgets(egpuGiB int64) []DeviceBudget {
 	gib := int64(1) << 30
 	return []DeviceBudget{
@@ -104,8 +95,6 @@ func assertBandInvariants(t *testing.T, cfg Config, costs DeviceBandCosts, plan 
 		if b.Stage.Hi-b.Stage.Lo <= 0 {
 			t.Fatalf("band %d empty", i)
 		}
-		// Hybrid cuts land right after a full-attention layer, so KV and GDN state of a
-		// period never straddle two devices and every band has full-attention rows.
 		if !costs.Layers[b.Stage.Hi-1].FullAttention {
 			t.Fatalf("band %d [%d,%d) ends on a linear-attention layer", i, b.Stage.Lo, b.Stage.Hi)
 		}
@@ -144,7 +133,6 @@ func TestPlanDeviceBandsLaptopThreeDevices(t *testing.T) {
 				t.Fatalf("band %d on device %d, want pipeline order %d", i, b.Device, devs[i].Device)
 			}
 		}
-		// The 8 GiB card must carry fewer layers than either larger eGPU.
 		small := plan.Bands[0].Stage.Hi - plan.Bands[0].Stage.Lo
 		for _, b := range plan.Bands[1:] {
 			if small >= b.Stage.Hi-b.Stage.Lo {
@@ -161,12 +149,10 @@ func TestPlanDeviceBandsLaptopThreeDevices(t *testing.T) {
 func TestPlanDeviceBandsRefusesWhenNoSplitFits(t *testing.T) {
 	cfg, costs := qwen38Q4KMCosts(t, 8192)
 	gib := int64(1) << 30
-	// One 16 GiB card cannot hold Q4_K_M (FIT.md: short by ~3.3 GiB).
 	_, err := PlanDeviceBands(cfg, costs, []DeviceBudget{{Device: 1, FreeBytes: 15 * gib}}, DeviceBandOptions{})
 	if !errors.Is(err, ErrDeviceBandsDoNotFit) {
 		t.Fatalf("single eGPU err = %v, want ErrDeviceBandsDoNotFit", err)
 	}
-	// Two 8 GiB-class cards are still short once KV, GDN state and fixed bytes land.
 	_, err = PlanDeviceBands(cfg, costs, []DeviceBudget{{Device: 0, FreeBytes: 7 * gib}, {Device: 1, FreeBytes: 7 * gib}}, DeviceBandOptions{})
 	if !errors.Is(err, ErrDeviceBandsDoNotFit) {
 		t.Fatalf("two small cards err = %v, want ErrDeviceBandsDoNotFit", err)
@@ -186,7 +172,6 @@ func TestPlanDeviceBandsRejectsInvalidRequests(t *testing.T) {
 		"duplicate device": {[]DeviceBudget{{Device: 1, FreeBytes: gib}, {Device: 1, FreeBytes: gib}}, DeviceBandOptions{}, ErrDeviceBandsInvalid},
 		"zero free":        {[]DeviceBudget{{Device: 0, FreeBytes: 0}}, DeviceBandOptions{}, ErrDeviceBandsInvalid},
 		"bad headroom":     {[]DeviceBudget{{Device: 0, FreeBytes: gib}}, DeviceBandOptions{Headroom: 1.5}, ErrDeviceBandsInvalid},
-		// 64 layers in 16 periods give 16 legal bands at most.
 		"too many devices": {manyDevices(17, 40*gib), DeviceBandOptions{}, ErrDeviceBandsTooFewCut},
 	}
 	for name, tc := range cases {
@@ -235,7 +220,6 @@ func TestPlanDeviceBandsIsMinMaxOptimal(t *testing.T) {
 		if (err == nil) != (want <= 1) {
 			t.Fatalf("trial %d: fit verdict err=%v disagrees with optimum %v", trial, err, want)
 		}
-		// A dense model may cut at every boundary and charges KV to every layer.
 		for i, b := range plan.Bands {
 			if b.LinearLayers != 0 || b.FullAttentionLayers != b.Stage.Hi-b.Stage.Lo {
 				t.Fatalf("trial %d band %d: dense layers miscounted", trial, i)
@@ -244,7 +228,6 @@ func TestPlanDeviceBandsIsMinMaxOptimal(t *testing.T) {
 	}
 }
 
-// bruteForceMinMax enumerates every legal split and returns the best max utilization.
 func bruteForceMinMax(cfg Config, costs DeviceBandCosts, devs []DeviceBudget, headroom float64) float64 {
 	cuts := legalBandCuts(cfg, costs)
 	n, D := len(costs.Layers), len(devs)

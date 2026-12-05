@@ -8,7 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// CPU-backed operation/ownership recorder, not a physical accelerator witness.
 type v41GroupedResidentRecorder struct {
 	futureWeight compute.Tensor
 	malformed    string
@@ -139,7 +138,6 @@ func (b *v41GroupedResidentRecorder) V41RowLogGather(spans []compute.V41RowSpan,
 	}
 	var values []float32
 	for _, span := range spans {
-		// Backend-internal copies; deliberately do not call the host Read API.
 		x := b.Backend.Read(span.Src)
 		values = append(values, x[span.Row*width:(span.Row+span.Rows)*width]...)
 	}

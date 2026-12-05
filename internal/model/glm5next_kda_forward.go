@@ -1,7 +1,5 @@
 package model
 
-// GLM5NextKDAParams holds the projection and filter weights for one KDA layer.
-// Adapted from HuggingFace Transformers (transformers/models/glm5_next) under Apache-2.0 license.
 type GLM5NextKDAParams struct {
 	ConvQ      *GLM5NextKDAConvFilter
 	ConvK      *GLM5NextKDAConvFilter
@@ -17,11 +15,6 @@ type GLM5NextKDAParams struct {
 	RMSNormEps float32
 }
 
-// ForwardGLM5NextKDADecode runs a single-token step through KDA layer:
-// 1. Convolves Q, K, V
-// 2. Computes decay alpha and learning rate beta
-// 3. Updates recurrent state and computes attention output
-// 4. Modulates and projects output to hidden dimension
 func ForwardGLM5NextKDADecode(
 	st *GLM5NextKDALayerState,
 	params GLM5NextKDAParams,
@@ -70,10 +63,6 @@ func kdaMatVecMul(W, x []float32, outDim, inDim int) []float32 {
 	return out
 }
 
-// ForwardGLM5NextKDALayerStep executes a complete single-token step for a KDA layer:
-// 1. If in-projections (Wq, Wk, Wv) are present, applies RMSNorm to x and projects to Q, K, V, decayLogits, modLogits.
-// 2. If in-projections are empty, handles input appropriately (using x directly or sliced).
-// 3. Runs ForwardGLM5NextKDADecode and returns projected output [hiddenSize].
 func ForwardGLM5NextKDALayerStep(
 	st *GLM5NextKDALayerState,
 	params GLM5NextKDAParams,
@@ -136,8 +125,6 @@ func ForwardGLM5NextKDALayerStep(
 	return ForwardGLM5NextKDADecode(st, params, qRaw, kRaw, vRaw, decayLogits, modLogits, eps)
 }
 
-// ForwardGLM5NextKDALayerPrefillSeq processes a sequence of T tokens through ForwardGLM5NextKDALayerStep,
-// updating st and returning concatenated outputs [T * hiddenSize].
 func ForwardGLM5NextKDALayerPrefillSeq(
 	st *GLM5NextKDALayerState,
 	params GLM5NextKDAParams,
@@ -158,8 +145,6 @@ func ForwardGLM5NextKDALayerPrefillSeq(
 	return out
 }
 
-// ForwardGLM5NextKDAPrefill processes a sequence of T tokens through the KDA layer,
-// updating st and returning output sequence [T * hiddenSize].
 func ForwardGLM5NextKDAPrefill(
 	st *GLM5NextKDALayerState,
 	params GLM5NextKDAParams,

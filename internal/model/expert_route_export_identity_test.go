@@ -205,8 +205,6 @@ func TestExpertRouteTraceTruncatedFinalRecord(t *testing.T) {
 			t.Fatalf("truncated record error = %v, want ErrExpertRouteTrace", err)
 		}
 	}
-	// A prefix ending at a complete JSONL record is a valid shorter trace. The schema
-	// has no terminal marker, so the reader cannot infer intended capture completeness.
 	trace := expertRouteIdentityRead(t, prefix)
 	if len(trace.Events) != 1 || trace.Events[0].Token != 0 || !reflect.DeepEqual(trace.Events[0].Experts, []int{3}) {
 		t.Fatalf("whole-record prefix events = %v, want the one complete route", trace.Events)

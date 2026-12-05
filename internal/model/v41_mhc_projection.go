@@ -86,8 +86,6 @@ func (m *Model) v41MHCProjectorNamedObserved(l int, leaf string, H int, eps floa
 			loaded = true
 		}
 		if full {
-			// The producer already owns a flat four-stream row. Consume it
-			// read-only rather than splitting and copying the same 4H values.
 			y, err := v41MHCProjectFlatObserved(weight, input, eps, transposed, observe)
 			if err != nil {
 				return nil, v41StageErr(v41StageMHC, l, err)
@@ -147,8 +145,6 @@ func (s *Session) v41MHCProjectionFuncNamed(leaf string) v41MHCProjectionFunc {
 			return nil, v41ProjectionDeclined, nil
 		}
 		if transposed {
-			// Only the full-profile resident F32 manifest is reoriented here.
-			// Packed transposes need a separate dtype/layout contract.
 			if !full || out != width || in != v41MHCMixWidth || !s.M.has(name) {
 				return nil, v41ProjectionDeclined, nil
 			}
@@ -173,8 +169,6 @@ func (s *Session) v41MHCProjectionFuncNamed(leaf string) v41MHCProjectionFunc {
 		var payloadFailure error
 		defer func() {
 			if r := recover(); r != nil {
-				// getOrStage has released its cache lock before this boundary
-				// closes the session on a source-validation failure.
 				if payloadFailure != nil {
 					result, outcome, cause = nil, v41ProjectionError, closeFailure(payloadFailure)
 					return
@@ -197,8 +191,6 @@ func (s *Session) v41MHCProjectionFuncNamed(leaf string) v41MHCProjectionFunc {
 					result, outcome, cause = nil, v41ProjectionError, closeFailure(err)
 					return
 				}
-				// Preserve unclassified panic identity, but never leave the
-				// selected session reusable after an unclassified device failure.
 				err, ok := r.(error)
 				if !ok {
 					err = fmt.Errorf("unclassified backend panic: %v", r)
@@ -212,8 +204,6 @@ func (s *Session) v41MHCProjectionFuncNamed(leaf string) v41MHCProjectionFunc {
 			layout = "transposed-f32"
 		}
 		key := fmt.Sprintf("v41-mhc:%s:%v:%d:%d:%s", name, w.dtype, v41MHCMixWidth, width, layout)
-		// Reorient only on a cache miss, including the model-owned cache shared
-		// by restored/forked sessions. The host copy is bounded by 24*4H F32s.
 		weight := s.cachedImmutableWeight(key, key, func() compute.Tensor {
 			rows, cols := v41MHCMixWidth, width
 			if transposed {
@@ -272,8 +262,6 @@ func (s *Session) v41MHCProjectionFuncNamed(leaf string) v41MHCProjectionFunc {
 					return nil, errV41ProjectionResult
 				}
 			}
-			// Read can alias backend-owned storage. Own the coefficients before
-			// the host RMS scale and before the output tensor is released.
 			values = append([]float32(nil), values...)
 			if full {
 				s.observeHostArm("rms-norm")

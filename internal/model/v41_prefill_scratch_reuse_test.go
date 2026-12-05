@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// Real CPU Q4_K checkpoint-tier weights exercise the ordinary warm serial
-// Session prefill route. This measures allocation, not hardware throughput.
 // fak-test:justify why=regression when=changed:internal/model/**
 // fak-test:runtime medium est=5s lane=default
 func TestV41SuffixPrefillReusesProjectionScratch(t *testing.T) {
@@ -96,9 +94,6 @@ func TestV41SuffixPrefillReusesProjectionScratch(t *testing.T) {
 			if read() != 2*len(suffix) || actualReads != legacyReads {
 				t.Fatalf("scratch reuse changed execution: steps=%d reads=%d/%d", read(), actualReads, legacyReads)
 			}
-			// The reference omits the public wrapper's extra admission, so
-			// comparing against it is conservative. Require half the exact
-			// redundant expert-expansion bytes, not a timing or noise threshold.
 			redundant := uint64(len(suffix)-1) * 3 * uint64(m.Cfg.HiddenSize) * uint64(m.Cfg.MoEIntermediateSize) * 4
 			if legacyBytes <= actualBytes || legacyBytes-actualBytes < redundant/2 {
 				t.Fatalf("per-token scratch still discarded: actual=%d fresh=%d expected saved >=%d", actualBytes, legacyBytes, redundant/2)
@@ -111,8 +106,6 @@ func TestV41SuffixPrefillReusesProjectionScratch(t *testing.T) {
 			}
 			equalState(t, actual, reference)
 			saved := append([]float32(nil), got...)
-			// A second chunk starts a new call-scoped scratch, while its state
-			// continues the first chunk. No projection buffer belongs to KV.
 			tail := []int{4, 5, 6}
 			nextGot := runActual(tail)
 			nextWant := v41SuffixFreshScratchReference(reference, tail, wantLogits)
@@ -140,8 +133,6 @@ func TestV41SuffixPrefillReusesProjectionScratch(t *testing.T) {
 		}
 		st.expertGateUp = func(int, string, []float32) ([]float32, v41ExpertGateUpOutcome, error) {
 			firstCalls++
-			// Decline to the real host math for token one, but replace the
-			// binding for token two. A reused scratch must rebind each token.
 			st.expertGateUp = fail
 			return nil, v41GateUpDeclined, nil
 		}
@@ -159,9 +150,6 @@ func TestV41SuffixPrefillReusesProjectionScratch(t *testing.T) {
 	})
 }
 
-// This is the immutable e745 prefillV41Suffix body, with only its declaration
-// adapted to a test free function. It keeps the real per-token transaction,
-// batch, selected-failure/refold and accounting behavior, not replacement math.
 func v41SuffixFreshScratchReference(s *Session, ids []int, wantLogits bool) []float32 {
 	st := s.v41State()
 	startLen := len(st.history)

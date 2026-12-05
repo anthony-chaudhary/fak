@@ -2,10 +2,6 @@ package model
 
 import "github.com/anthony-chaudhary/fak/internal/compute"
 
-// The ordinary callback and its optional canonical core form one immutable
-// binding. Replacing a callback never transfers permission to borrow inputs,
-// even when the replacement is the same function or wraps the old callback.
-// State/scratch copies share this binding; prefix snapshots omit it.
 type v41IndexerScoreBinding struct {
 	ordinary v41IndexerScoreFunc
 	native   v41BoundIndexerScore
@@ -66,8 +62,6 @@ func (b *v41IndexerScoreBinding) nativeOwner(m *Model, st *v41ForwardState, scra
 		s.v41Forward == nil || s.v41Forward.callbackOwner != s || s.v41Forward.indexerScoreBinding != b {
 		return nil
 	}
-	// The public execution boundary has already acquired this backend's owner.
-	// Checking capability and membership does not probe or re-admit the scorer.
 	if _, ok := n.backend.(compute.ForwardExecutionOwnerBackend); !ok {
 		return nil
 	}
@@ -83,9 +77,6 @@ func (b *v41IndexerScoreBinding) nativeOwner(m *Model, st *v41ForwardState, scra
 	return nil
 }
 
-// A borrow belongs only to the synchronous cold query loop. It contains no
-// input storage or device tensor. The current query freezes its prefix before
-// projections, then rechecks authority after health immediately before scoring.
 type v41IndexerScoreBorrow struct {
 	binding *v41IndexerScoreBinding
 	model   *Model
@@ -118,19 +109,12 @@ func (b *v41IndexerScoreBorrow) resolve(keys []float32) (v41IndexerScoreFunc, []
 	if b.valid() {
 		return b.binding.scoreFunc(), keys, v41IndexerScoreKeys{borrow: b, frozen: keys}
 	}
-	// Never re-read source rows after projections/health have run, or dispatch
-	// a replacement callback. One revoked query needs one exact prefix copy;
-	// its peak is panel + visible prefix, at most two complete panel payloads.
-	// The caller drops the panel before the next query, preventing accumulation.
 	b.revoked = true
 	private := make([]float32, len(keys))
 	copy(private, keys)
 	return b.binding.scoreFunc(), private, v41IndexerScoreKeys{}
 }
 
-// The value carrier is local to one query. It does not retain input storage in
-// the binding, Session or continuation state. A zero carrier is the unchanged
-// ordinary path, including a prefix already made private after health.
 type v41IndexerScoreKeys struct {
 	borrow *v41IndexerScoreBorrow
 	frozen []float32
@@ -143,9 +127,6 @@ func (k v41IndexerScoreKeys) beforeUpload(ordinary []float32) []float32 {
 	if k.borrow.valid() {
 		return k.frozen
 	}
-	// Admission and query upload are existing callbacks and may revoke the
-	// earlier decision. Preserve its pre-projection snapshot, copy just once,
-	// and permanently end borrowing for this cold query loop.
 	k.borrow.revoked = true
 	private := make([]float32, len(k.frozen))
 	copy(private, k.frozen)

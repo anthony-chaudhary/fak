@@ -6,10 +6,6 @@ import (
 	"sort"
 )
 
-// MixedPrecisionObservation is one measured fak-native format at a fixed
-// workload envelope. PhysicalBytes must include weights, metadata, codebooks,
-// residuals, padding, and any other resident representation bytes. UnpackBytes
-// accounts for bytes materialized or moved while decoding the observation.
 type MixedPrecisionObservation struct {
 	Name              string  `json:"name"`
 	NominalBits       int     `json:"nominal_bits"`
@@ -35,8 +31,6 @@ type MixedPrecisionCost struct {
 	JoulesPerAccepted    float64 `json:"joules_per_accepted_token"`
 }
 
-// MixedPrecisionCandidate records either comparable accounting or the reason
-// an observation could not enter selection.
 type MixedPrecisionCandidate struct {
 	Observation MixedPrecisionObservation `json:"observation"`
 	Cost        MixedPrecisionCost        `json:"cost"`
@@ -44,9 +38,6 @@ type MixedPrecisionCandidate struct {
 	Reason      string                    `json:"reason,omitempty"`
 }
 
-// MixedPrecisionSelection is an auditable selection receipt. Ranking is by
-// physical bytes per accepted token, then time, energy, sensitivity, name, and
-// nominal bits. Nominal width is deliberately only the final tie breaker.
 type MixedPrecisionSelection struct {
 	Schema           string                    `json:"schema"`
 	Engine           string                    `json:"engine"`
@@ -56,8 +47,6 @@ type MixedPrecisionSelection struct {
 	Candidates       []MixedPrecisionCandidate `json:"candidates"`
 }
 
-// SelectMixedPrecision selects the lowest measured physical-byte cost that
-// satisfies the supplied sensitivity and occupancy envelope.
 func SelectMixedPrecision(observations []MixedPrecisionObservation, maxSensitivity, minimumOccupancy float64) (MixedPrecisionSelection, error) {
 	if len(observations) == 0 || !mixedPrecisionFinite(maxSensitivity) || maxSensitivity < 0 ||
 		!mixedPrecisionFinite(minimumOccupancy) || minimumOccupancy < 0 || minimumOccupancy > 1 {

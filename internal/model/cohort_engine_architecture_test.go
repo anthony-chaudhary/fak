@@ -27,8 +27,6 @@ func cohortQ8CompatibleFamilyModel(t *testing.T, family string) *Model {
 		t.Fatalf("unsupported Q8 family fixture %q", family)
 	}
 
-	// Q8_0 reductions are blocked in 32s. Preserve each family's architecture
-	// axes while widening only the tiny oracle's reduction dimensions.
 	cfg.HiddenSize = 32
 	cfg.IntermediateSize = 64
 	cfg.VocabSize = 53

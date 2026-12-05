@@ -7,8 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// sharedExpertFakeRouted is a minimal v4LiveExpertRuntime that returns a fixed
-// routed vector, so the test isolates the shared-expert contribution.
 type sharedExpertFakeRouted struct {
 	hidden int
 	out    []float32
@@ -30,7 +28,6 @@ const (
 	sharedTestLayer = 0
 )
 
-// xSharedProbe is length HiddenSize for the admitted Flash profile.
 func sharedTestProbe(cfg Config) []float32 {
 	x := make([]float32, cfg.HiddenSize)
 	for i := range x {
@@ -39,9 +36,6 @@ func sharedTestProbe(cfg Config) []float32 {
 	return x
 }
 
-// v4SharedExpertTestFixture builds the pinned Flash-profile model with a routed
-// gate and (optionally) the shared-expert w1/w2/w3 weights in the f32 manifest.
-// It uses the official admitted Flash geometry so NewFromF32Tensors admits it.
 func v4SharedExpertTestFixture(t *testing.T, withShared bool) (Config, *Model) {
 	t.Helper()
 	_, cfg := readDeepSeekV4FlashConfig(t)
@@ -70,13 +64,10 @@ func v4SharedExpertTestFixture(t *testing.T, withShared bool) (Config, *Model) {
 	if err != nil {
 		t.Fatalf("NewFromF32Tensors: %v", err)
 	}
-	// ensureV4LiveExpert requires an indexed source directory before it honors
-	// the test runtime; the fake v4Expert means no weights are ever read from it.
 	m.sourceDir = t.TempDir()
 	return cfg, m
 }
 
-// sharedExpertProjection fills a [rows, cols] matrix with small exact values.
 func sharedExpertProjection(rows, cols int, scale float32) []float32 {
 	out := make([]float32, rows*cols)
 	for i := range out {
@@ -85,8 +76,6 @@ func sharedExpertProjection(rows, cols int, scale float32) []float32 {
 	return out
 }
 
-// sharedExpertOracle is an independent host computation of the shared expert's
-// contribution using the pinned asymmetric SwiGLU clamp.
 func sharedExpertOracle(x, w1, w2, w3 []float32, intermediate, hidden int, limit float32) []float32 {
 	out := make([]float32, hidden)
 	for h := 0; h < intermediate; h++ {
@@ -134,9 +123,6 @@ func TestV4SharedExpertAddsToRoutedOutput(t *testing.T) {
 	defer be.Free(gotTensor)
 	got := be.Read(gotTensor)
 
-	// Independent oracle: shared expert computed inline, then the pinned helper
-	// combines routed+shared. Before the fix the shared expert is never executed,
-	// so the live output would equal routed alone and this differs.
 	w1 := m.tensor(v4SharedExpertName(sharedTestLayer, "w1"))
 	w2 := m.tensor(v4SharedExpertName(sharedTestLayer, "w2"))
 	w3 := m.tensor(v4SharedExpertName(sharedTestLayer, "w3"))
@@ -148,8 +134,6 @@ func TestV4SharedExpertAddsToRoutedOutput(t *testing.T) {
 	if !closeSlice(got, want, 1e-4) {
 		t.Fatalf("live FFN mismatch: got[0:3]=%v want[0:3]=%v shared[0:3]=%v", got[:3], want[:3], shared[:3])
 	}
-	// Guard against a vacuous pass: the combined output must actually differ
-	// from the routed-only vector.
 	if closeSlice(got, routed, 1e-3) {
 		t.Fatalf("shared expert did not change the routed output: got[0:3]=%v", got[:3])
 	}

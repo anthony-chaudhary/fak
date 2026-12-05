@@ -7,27 +7,7 @@ import (
 	"sync/atomic"
 )
 
-// paged_prefix_cow.go — Exact-boundary Qwen Metal prefix block sharing with measured copy-on-write (#9499, M7).
-//
-// For multi-session agent requests with identical prefixes, avoid deep-cloning full contiguous KV caches.
-// Instead, share immutable reference-counted attention K/Kraw/V page blocks at an exact token boundary
-// (fork_clone_bytes = 0) and copy only the mutable recurrent/convolution sidecar state.
-//
-// Key invariants:
-//  1. PagedPrefixOwner holds immutable page blocks at an exact token boundary.
-//  2. Fork session from prefix shares attention blocks without cloning (fork_clone_bytes = 0), increments
-//     refcounts, and clones only the mutable recurrent/convolution sidecar state.
-//  3. Tail-only COW: continuation past the prefix boundary writes only newly allocated tail blocks, leaving
-//     shared prefix blocks untouched. Mutation of a shared block triggers copy-on-write for only that page.
-//  4. Session release decrements refcounts on shared blocks, freeing underlying Metal/host pages only when
-//     refcount drops to zero.
-//  5. Telemetry tracks shared_pages, fork_clone_bytes, cow_bytes, recurrent_sidecar_bytes, and verifies
-//     zero full-cache rematerialization.
-
 var (
-	// ErrNonExactHybridPrefix indicates that a prefix request does not match the exact
-	// token boundary required for Qwen hybrid recurrent state sharing, triggering a typed
-	// fallback to re-prefill.
 	ErrNonExactHybridPrefix = errors.New("model: non-exact hybrid prefix boundary requires re-prefill")
 
 	// ErrSessionReleased indicates an operation was attempted on an already-released session.
@@ -40,9 +20,6 @@ var (
 	ErrFullMaterializationForbidden = errors.New("model: full cache rematerialization forbidden by paged prefix COW policy")
 )
 
-// NonExactHybridFallbackError is the typed refusal emitted when prefix sharing cannot be
-// satisfied at the requested boundary for a Qwen hybrid model. Callers must handle this by
-// falling back to re-prefilling rather than panicking.
 type NonExactHybridFallbackError struct {
 	ExpectedTokens  int
 	RequestedTokens int
@@ -58,8 +35,6 @@ func (e *NonExactHybridFallbackError) Is(target error) bool {
 	return target == ErrNonExactHybridPrefix
 }
 
-// PagedPrefixTelemetry captures falsifiable metrics on prefix sharing, copy-on-write
-// behavior, sidecar duplication, and rematerialization avoidance.
 type PagedPrefixTelemetry struct {
 	SharedPages              int   `json:"shared_pages"`
 	ForkCloneBytes           int64 `json:"fork_clone_bytes"`
@@ -69,8 +44,6 @@ type PagedPrefixTelemetry struct {
 	RematerializedBytes      int64 `json:"rematerialized_bytes"`
 }
 
-// VerifyZeroRematerialization verifies that no full-cache cloning or page-to-contiguous
-// rematerialization occurred during session lifecycle.
 func (t PagedPrefixTelemetry) VerifyZeroRematerialization() error {
 	if t.FullMaterializationBytes != 0 {
 		return fmt.Errorf("model: full cache materialization detected: %d bytes (want 0)", t.FullMaterializationBytes)
@@ -81,8 +54,6 @@ func (t PagedPrefixTelemetry) VerifyZeroRematerialization() error {
 	return nil
 }
 
-// PagedPrefixBlock represents one physical page block holding attention K, Kraw, and V
-// tensors for a fixed number of tokens across layers.
 type PagedPrefixBlock struct {
 	id        int
 	tokens    int
@@ -140,8 +111,6 @@ func (b *PagedPrefixBlock) WriteToken(tok int, k, kraw, v [][]float32) {
 	}
 }
 
-// PagedBlockPool manages physical allocation, reference counting, and lifecycle
-// of Metal/host attention page blocks.
 type PagedBlockPool struct {
 	mu                  sync.Mutex
 	cfg                 Config
@@ -331,8 +300,6 @@ type PagedPrefixOwnerConfig struct {
 	AlignManager *AlignStateManager
 }
 
-// PagedPrefixOwner holds immutable, reference-counted page blocks for attention K/Kraw/V
-// tensors at an exact token boundary, plus the fixed recurrent/convolution sidecar state.
 type PagedPrefixOwner struct {
 	mu           sync.Mutex
 	prefixTokens int
@@ -349,9 +316,6 @@ type PagedPrefixOwner struct {
 	alignMgr     *AlignStateManager
 }
 
-// NewPagedPrefixOwner constructs a sealed, immutable prefix owner. A supplied pool
-// determines the block size: non-positive BlockTokens adopts it, while a positive
-// BlockTokens must match. Without a pool, non-positive BlockTokens defaults to 16.
 func NewPagedPrefixOwner(params PagedPrefixOwnerConfig) (*PagedPrefixOwner, error) {
 	tokens := params.Tokens
 	if tokens <= 0 && len(params.TokenIDs) > 0 {
@@ -520,8 +484,6 @@ func (o *PagedPrefixOwner) ForkSession(sessionID string) (*PagedPrefixSession, e
 	return o.forkInternal(sessionID, o.prefixTokens)
 }
 
-// ForkSessionAt forks a continuation session if requestedTokens matches the exact prefix boundary,
-// or an intermediate block boundary when an aligned recurrent state checkpoint is available.
 func (o *PagedPrefixOwner) ForkSessionAt(sessionID string, requestedTokens int) (*PagedPrefixSession, error) {
 	o.mu.Lock()
 	prefixTokens := o.prefixTokens
@@ -549,8 +511,6 @@ func (o *PagedPrefixOwner) ForkSessionAt(sessionID string, requestedTokens int) 
 	}
 }
 
-// ForkSessionExact forks a continuation session if requestedTokenIDs matches the exact prefix,
-// or an intermediate block boundary prefix when an aligned recurrent state checkpoint is available.
 func (o *PagedPrefixOwner) ForkSessionExact(sessionID string, requestedTokenIDs []int) (*PagedPrefixSession, error) {
 	o.mu.Lock()
 	prefixTokens := o.prefixTokens
@@ -675,8 +635,6 @@ func (o *PagedPrefixOwner) forkInternalWithSidecar(sessionID string, tokens int,
 	return sess, nil
 }
 
-// PagedPrefixSession represents an active continuation context for an agent request,
-// backed by shared immutable prefix blocks with tail-only copy-on-write allocation.
 type PagedPrefixSession struct {
 	mu                       sync.Mutex
 	sessionID                string
@@ -811,8 +769,6 @@ func (s *PagedPrefixSession) ensureOwned(li int) error {
 	return nil
 }
 
-// Append appends a token past the prefix boundary. Tail blocks are allocated as needed;
-// shared blocks remain untouched.
 func (s *PagedPrefixSession) Append(k, kraw, v [][]float32) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -839,8 +795,6 @@ func (s *PagedPrefixSession) Append(k, kraw, v [][]float32) error {
 	return nil
 }
 
-// MutateToken writes new K/Kraw/V values to position pos, triggering Copy-On-Write
-// if pos falls within a shared block.
 func (s *PagedPrefixSession) MutateToken(pos int, k, kraw, v [][]float32) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -5,10 +5,6 @@ import (
 	"testing"
 )
 
-// TestEvictUnreferencedSessions_UnreferencedOnly proves the M3 unreferenced-only
-// session eviction rule: a referenced (refCount>0) session's warm pages are never
-// evicted while unreferenced sessions' KV can still be reclaimed, even when the
-// eviction pressure exceeds the unreferenced supply.
 func TestEvictUnreferencedSessions_UnreferencedOnly(t *testing.T) {
 	const total = 10
 
@@ -30,9 +26,6 @@ func TestEvictUnreferencedSessions_UnreferencedOnly(t *testing.T) {
 		return pool
 	}
 
-	// makeColdSupply allocates n physical blocks and drops their refcount to 0
-	// while leaving them allocated — the exact state a released session's KV is in
-	// before reclamation. Returns their allocation IDs.
 	makeColdSupply := func(t *testing.T, pool *KVPool, n int) []int {
 		t.Helper()
 		ids := make([]int, 0, n)
@@ -52,7 +45,6 @@ func TestEvictUnreferencedSessions_UnreferencedOnly(t *testing.T) {
 	t.Run("PressureExceedsUnreferencedSupply_WarmStaysResident", func(t *testing.T) {
 		pool := newPool(t)
 
-		// Warm referenced session: one page, refCount=1.
 		seq, err := pool.CreateSequence("warm")
 		if err != nil {
 			t.Fatalf("CreateSequence warm failed: %v", err)
@@ -73,22 +65,18 @@ func TestEvictUnreferencedSessions_UnreferencedOnly(t *testing.T) {
 			t.Fatalf("warm block refCount = %d, want 1", warmBlock.RefCount())
 		}
 
-		// Cold unreferenced supply: 3 allocated blocks at refCount 0.
 		coldIDs := makeColdSupply(t, pool, 3)
 
-		// Sanity: 1 warm + 3 cold allocated, 6 free.
 		if got := pool.PhysicalBlocksAllocated(); got != 4 {
 			t.Fatalf("allocated = %d, want 4", got)
 		}
 
-		// Eviction pressure (5) EXCEEDS the unreferenced supply (3).
 		const target = 5
 		reclaimed, err := pool.EvictUnreferencedSessions(target)
 		if err != nil {
 			t.Fatalf("EvictUnreferencedSessions failed: %v", err)
 		}
 
-		// Reclaimed must be capped at the unreferenced supply, strictly below target.
 		if reclaimed != 3 {
 			t.Fatalf("reclaimed = %d, want 3 (capped at unreferenced supply)", reclaimed)
 		}
@@ -96,8 +84,6 @@ func TestEvictUnreferencedSessions_UnreferencedOnly(t *testing.T) {
 			t.Fatalf("reclaimed = %d reached target %d; warm KV was evicted", reclaimed, target)
 		}
 
-		// The referenced session's warm page must stay resident: still allocated,
-		// still referenced, and NOT swapped out.
 		warmBlock, err = pool.Allocator().GetBlock(warmID)
 		if err != nil {
 			t.Fatalf("warm block was evicted: GetBlock(warm) = %v", err)
@@ -115,7 +101,6 @@ func TestEvictUnreferencedSessions_UnreferencedOnly(t *testing.T) {
 			t.Fatalf("warm token no longer translatable after eviction: %v", err)
 		}
 
-		// Every cold block must have been reclaimed (freed).
 		for _, id := range coldIDs {
 			if _, err := pool.Allocator().GetBlock(id); !errors.Is(err, ErrBlockNotFound) {
 				t.Fatalf("cold block %d still allocated after eviction, err=%v", id, err)
@@ -126,7 +111,6 @@ func TestEvictUnreferencedSessions_UnreferencedOnly(t *testing.T) {
 	t.Run("OnlyReferencedSessionsRemain_ReclaimsZero", func(t *testing.T) {
 		pool := newPool(t)
 
-		// A single referenced session, no unreferenced supply.
 		if _, err := pool.CreateSequence("warm"); err != nil {
 			t.Fatalf("CreateSequence failed: %v", err)
 		}
@@ -139,7 +123,6 @@ func TestEvictUnreferencedSessions_UnreferencedOnly(t *testing.T) {
 		}
 		warmID := warmSeq.Pages()[0]
 
-		// Pressure far exceeds any (zero) unreferenced supply.
 		reclaimed, err := pool.EvictUnreferencedSessions(8)
 		if err != nil {
 			t.Fatalf("EvictUnreferencedSessions failed: %v", err)
@@ -148,7 +131,6 @@ func TestEvictUnreferencedSessions_UnreferencedOnly(t *testing.T) {
 			t.Fatalf("reclaimed = %d with only referenced sessions, want 0", reclaimed)
 		}
 
-		// Warm KV stays resident.
 		b, err := pool.Allocator().GetBlock(warmID)
 		if err != nil {
 			t.Fatalf("warm block evicted: %v", err)

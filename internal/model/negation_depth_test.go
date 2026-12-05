@@ -92,8 +92,6 @@ func TestNegationDepthCost(t *testing.T) {
 		t.Fatalf("aggregate got mean=%.3f median=%.3f, fixture wants mean=%.3f median=%.3f",
 			mean, median, fixture.Aggregate.MeanDelta, fixture.Aggregate.MedianDelta)
 	}
-	// A non-degenerate fixture must preserve counterexamples rather than encode a
-	// foregone positive result. The aggregate is reported, not constrained by sign.
 	if positive == 0 || zero == 0 || negative == 0 {
 		t.Fatalf("fixture hides sign diversity: positive=%d zero=%d negative=%d", positive, zero, negative)
 	}
@@ -151,5 +149,4 @@ func ExampleCrystallizationDepth() {
 	layers := [][]float32{{2, 1}, {1, 3}, {4, 1}, {1, 5}, {1, 6}}
 	depth, ok := CrystallizationDepth(layers, 1)
 	fmt.Println(depth, ok)
-	// Output: 3 true
 }

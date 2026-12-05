@@ -56,7 +56,6 @@ func TestDebugRetainedReleaseUsesExistingAuthenticatedRoute(t *testing.T) {
 	if denied.Code != http.StatusUnauthorized || p.calls != 0 {
 		t.Fatalf("status=%d calls=%d", denied.Code, p.calls)
 	}
-	// Existing UI/default polling and explicit disable do not query native state.
 	for _, path := range []string{"/debug/vars", "/debug/vars?retained_release=0"} {
 		request := httptest.NewRequest(http.MethodGet, path, nil)
 		request.Header.Set("Authorization", "Bearer secret-for-test")

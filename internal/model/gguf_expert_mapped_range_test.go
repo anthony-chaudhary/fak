@@ -28,13 +28,6 @@ func (r *mappedExpertReader) ReadOnlyRange(off, size int64) ([]byte, error) {
 	return r.data[off : off+size : off+size], nil
 }
 
-// TestExpertCheckpointFaultAllocationCeilingPerQuant pins that EVERY admitted
-// k-quant's mapped routed-expert fault owns no projection-heap copy, not only
-// Q2_K/Q3_K (fak#13871). A mapped reader plus a borrow-safe backend at host
-// budget 0 must take the alias path, so its fault allocates exactly one fewer
-// buffer than the byte-identical owned (non-mapped) fault - the stride-sized
-// copy itself. On the pre-fix parent the Q4_K/Q5_K/Q6_K rows were red: both
-// paths copied, so the difference collapsed to zero.
 // fak-test:runtime fast est=100ms lane=model
 func TestExpertCheckpointFaultAllocationCeilingPerQuant(t *testing.T) {
 	const runs = 50

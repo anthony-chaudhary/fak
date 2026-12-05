@@ -6,10 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/guardvars"
 )
 
-// debugTokenSavingsVars is the bounded, privacy-safe answer to four operator
-// questions: is each default armed, did it actually fire, why did it bail, and
-// what one-line rollback restores the baseline. It contains no prompt, path,
-// tool argument, trace, or result content.
 type debugTokenSavingsVars struct {
 	NativeMCPFilter debugTokenSavingLever `json:"native_mcp_filter"`
 	ColdToolDefer   debugTokenSavingLever `json:"cold_tool_defer"`

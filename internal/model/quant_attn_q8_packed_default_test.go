@@ -4,7 +4,6 @@ package model
 
 import "testing"
 
-// This checks actual build selection, not numerical or performance qualification.
 func TestQ8PackedDefaultOff(t *testing.T) {
 	if q8PackedDecodeExperimental {
 		t.Fatal("packed Q8 control does not match the selected build posture")

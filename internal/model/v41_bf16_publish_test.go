@@ -9,19 +9,13 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// A cpu-ref-backed recorder for the ordinary BF16 publication (and the
-// attention pair it shares a module with). It witnesses the Session wiring,
-// ownership and site policy, not a physical Vulkan command.
 type v41BF16PublishRecorder struct {
 	*v41DenseTestBackend
 	sites   []uint32
 	calls   int
 	faultAt int
 	fault   error
-	// self names the outermost recorder when another recorder embeds this
-	// one, so fresh tensors carry the session backend's identity.
-	self compute.Backend
-	// A bound ledger adds the deferred-status publication.
+	self    compute.Backend
 	*v41DeferredLedger
 }
 
@@ -77,8 +71,6 @@ func (b *v41BF16PublishRecorder) UploadClass(x compute.Tensor, dt compute.Dtype,
 	return compute.NewF32(b.owner(), append([]int(nil), x.Shape...), append([]float32(nil), b.Backend.Read(x)...))
 }
 
-// v41BF16PublishRows are finite rows that are not widened BF16, so a bound
-// publication must round them: ties both ways, subnormals and signed zero.
 func v41BF16PublishRow(n int) []float32 {
 	words := []uint32{0x3f808000, 0x3f818000, 0xbf818000, 0x00018000, 0x80000000, 0x7e7f7fff, 0x3f807fff}
 	row := make([]float32, n)
@@ -96,8 +88,6 @@ func v41BF16PublishHostRounds(t *testing.T, run func()) int64 {
 	return v41HostBF16Rounds.Load()
 }
 
-// Every helper routes through the bound publication without a host round, is
-// bit-exact against its host arm, and copies an already widened row unchanged.
 // fak-test:runtime fast est=200ms lane=default
 func TestV41BF16PublishHelpersRoundOnDevice(t *testing.T) {
 	m := v41FullStepPatchedNorms(t)
@@ -216,9 +206,6 @@ func TestV41BF16PublishSiteTableIsClosed(t *testing.T) {
 	}
 }
 
-// A real full-profile session publishes through the bound seam and keeps the
-// host reference's logits; device-only admission binds the bf16-boundary row
-// only when both the ordinary and attention publications are available.
 // fak-test:runtime medium est=5s lane=default
 func TestV41BF16PublishSession(t *testing.T) {
 	v41AttentionBF16RequireCPU(t)
@@ -257,9 +244,6 @@ func TestV41BF16PublishSession(t *testing.T) {
 			attentionOutputs++
 		}
 	}
-	// This fixture's collapse is already BF16, so input publication is an
-	// owned identity copy. Every token still normalizes and publishes its output.
-	// TestV41AttentionBF16InputIdentity covers non-BF16 and invalid input dispatch.
 	if want := 3 * m.Cfg.NumLayers; attentionInputs != want || attentionOutputs != want {
 		t.Fatalf("attention inputs=%d outputs=%d, want %d each", attentionInputs, attentionOutputs, want)
 	}
@@ -277,8 +261,6 @@ func TestV41BF16PublishSession(t *testing.T) {
 	}
 }
 
-// Under device-only, an unbound publication refuses typed and retires the
-// session; a selected publication failure retires it without host replay.
 // fak-test:runtime fast est=200ms lane=default
 func TestV41BF16PublishFailsClosed(t *testing.T) {
 	m := v41FullStepPatchedNorms(t)
@@ -357,7 +339,6 @@ func TestV41BF16PublishFaultPredicates(t *testing.T) {
 	if _, bad := v41BF16PublishFault([]float32{1, -0, 0x1p-130}); bad {
 		t.Fatal("finite representable row reported a fault")
 	}
-	// The mHC refusal matches the host publication's typed error and index.
 	for _, row := range [][]float32{{1, float32(math.Inf(1))}, {math.Float32frombits(0x7f7f8000), float32(math.NaN())}} {
 		_, hostErr := v41MHCBF16(3, row)
 		if got := v41MHCBF16Refusal(3, row); hostErr == nil || got == nil || got.Error() != hostErr.Error() || !errors.Is(got, ErrV41ForwardStage) {

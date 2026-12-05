@@ -30,9 +30,6 @@ func qwen35P32DeviceKVExpectedTransferBytes(m *Model) (upload, readback uint64) 
 	}
 	elements += len(m.tensor("model.norm.weight"))
 	upload = uint64(elements) * 4
-	// The admitted device-KV panel reuses its resident prefix. Its graph receipt
-	// reads back only the terminal hidden row; host-cache reconciliation is
-	// accounted for separately by the enclosing prefill.
 	return upload, uint64(cfg.HiddenSize) * 4
 }
 
@@ -108,8 +105,6 @@ func TestMetalQwen35StateIdentityControlAndSequenceSelectorIndependent(t *testin
 	if candidateIdentity.FullAttentionLayers != controlIdentity.FullAttentionLayers || candidateIdentity.GDNLayers != controlIdentity.GDNLayers || candidateIdentity.StateCount != controlIdentity.StateCount {
 		t.Fatalf("selector changed identity coverage: control=%+v candidate=%+v", controlIdentity, candidateIdentity)
 	}
-	// State digests deliberately are not compared across arms. The identity is
-	// exact provenance within one arm; the hardware campaign owns parity.
 	finalReceipt := candidate.Qwen35MetalForwardSequenceReceipt()
 	if finalReceipt.StateIdentity == nil || finalReceipt.StateIdentity.BindingSHA256 != candidateIdentity.BindingSHA256 {
 		t.Fatalf("candidate forward receipt did not retain the finalized identity: %+v", finalReceipt)
@@ -294,8 +289,6 @@ func TestMetalQwen35BackendNilP32AppendUsesResidentPrefixAndOwners(t *testing.T)
 	if !secondReceipt.Available || secondReceipt.Tokens != 32 || secondReceipt.CommandBuffers != 1 || secondReceipt.TerminalWaits != 1 || secondReceipt.TerminalReadbacks != 1 || !secondReceipt.Committed || !secondReceipt.CompletedWait {
 		t.Fatalf("appended P32 receipt=%+v", secondReceipt)
 	}
-	// Device counters describe this prefill invocation; the cache and chunk
-	// assertions below cover both calls' cumulative state.
 	if got.q4kHybridPrefillDevicePanels != 1 || got.q4kHybridPrefillDeviceRows != 32 {
 		t.Fatalf("appended P32 device-KV panels=%d rows=%d, want 1/32", got.q4kHybridPrefillDevicePanels, got.q4kHybridPrefillDeviceRows)
 	}
@@ -393,8 +386,6 @@ func TestMetalQwen35GDNProductionPrefillContinuityAndDecodeHandoff(t *testing.T)
 	}
 
 	ref := m.NewSession()
-	// Keep projection placement identical in both arms. The only delta is the
-	// historical host recurrence versus the resident GDN sequence operation.
 	ref.Q4K, ref.MetalQ4K = true, true
 	ref.PrefillNoLogits(prompt[:64])
 	wantLogits := ref.Prefill(prompt[64:])

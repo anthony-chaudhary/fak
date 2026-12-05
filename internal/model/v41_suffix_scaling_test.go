@@ -11,9 +11,6 @@ import (
 
 // fak-test:justify why=regression when=changed:internal/model/**
 // fak-test:runtime slow est=120s lane=optin
-// Synthetic weights execute Session.Prefill, including its actual suffix route,
-// followed by Session.Step. Full-profile means the production full-geometry
-// branch, not the published 40-layer checkpoint or physical GPU qualification.
 func TestV41SuffixScaling(t *testing.T) {
 	for _, profile := range []string{"reduced_boundary", "full_compressed_engram", "streamed_experts"} {
 		sizes := []int{16, 128}
@@ -246,8 +243,6 @@ func TestV41SuffixAdmissionLaterChunkFailure(t *testing.T) {
 	if !errors.Is(err, sentinel) || calls != 514 {
 		t.Fatalf("next chunk failure=%v embedding calls=%d", err, calls)
 	}
-	// Balanced chunks are513+512. A selected second-chunk failure cannot replay
-	// the prefix or erase the first chunk's already-committed positions.
 	committed := append(append([]int(nil), prefix...), suffix[:513]...)
 	v41RequireCursors(t, s, committed)
 	s.v41Forward.gatherOps = nil
@@ -275,8 +270,6 @@ func TestV41SuffixAdmissionClockMutation(t *testing.T) {
 		meta := m.manifest[name]
 		meta.Shape = []int{m.Cfg.HiddenSize + 1}
 		m.manifest[name] = meta
-		// nowLocked already holds the ledger lock; restore the default without
-		// recursively entering the public test setter.
 		ledger.nowNanos = nil
 		return 1
 	})
@@ -287,13 +280,9 @@ func TestV41SuffixAdmissionClockMutation(t *testing.T) {
 	v41RequireCursors(t, s, prefix)
 }
 
-// Frozen pre-change ubatch assembly, receiver syntax renamed only. This
-// isolates admission reuse from the expert batching that already existed.
 func v41LegacySuffixUbatchBody(s *Session, ids []int, wantLogits bool) (logits []float32, err error) {
 	m, st := s.M, s.v41State()
 	txs := make([]*v41StepTransaction, 0, len(ids))
-	// Uncommitted positions roll back newest first, so every layer's journal
-	// restores the cursor and ring row it staged.
 	defer func() {
 		for k := len(txs) - 1; k >= 0; k-- {
 			txs[k].abortAfterFailure()
@@ -302,8 +291,6 @@ func v41LegacySuffixUbatchBody(s *Session, ids []int, wantLogits bool) (logits [
 	base := st.history
 	view := append(base[:len(base):len(base)], ids...)
 	for k, id := range ids {
-		// A step takes its position and Engram context from history; each
-		// position begins as if the earlier suffix positions had committed.
 		st.history = view[:len(base)+k]
 		tx, berr := m.beginV41Step(id, st, &v41ProjScratch{})
 		st.history = base

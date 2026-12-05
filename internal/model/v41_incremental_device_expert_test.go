@@ -189,8 +189,6 @@ func TestV41IncrementalDeviceExpertSessionRoutes(t *testing.T) {
 					phase = "prefill"
 					ids = []int{4, 5}
 				}
-				// Phase ledgers are model-lifetime totals; cold full-geometry
-				// prefill already records the seeded prefix's device callbacks.
 				phaseBefore := v41IncrementalExpertPhase(t, m, phase)
 				var got []float32
 				if suffix {
@@ -219,7 +217,6 @@ func TestV41IncrementalDeviceExpertSessionRoutes(t *testing.T) {
 				history := append(append([]int{1, 2, 3}, ids...), 6)
 				cold := v41IncrementalExpertFixture(t, role, false).Forward(history)
 				assertV41LogitsClose(t, continued, lastLogits(cold), "subsequent incremental expert Step vs cold host oracle")
-				// A separate incremental composition exposes the actual materialization scratch.
 				scratch := &v41ProjScratch{}
 				if _, _, err := m.forwardV41Step(4, scratchState, scratch); err != nil {
 					t.Fatal(err)
@@ -292,7 +289,6 @@ func TestV41IncrementalDeviceExpertClosedOutcomes(t *testing.T) {
 					t.Errorf("selected failure callback count %s=%g, want 1", key, p[key])
 				}
 				st.expertGateUp, st.expertDown = gate, down
-				// Decline is a closed fallback, with no handled dispatch receipt.
 				st.expertGateUp = func(int, string, []float32) ([]float32, v41ExpertGateUpOutcome, error) {
 					return nil, v41GateUpDeclined, nil
 				}
@@ -412,8 +408,6 @@ func TestV41IncrementalDeviceExpertSelectedStageCause(t *testing.T) {
 	}
 }
 
-// Full-only dtype staging deliberately uses host activation after two device
-// projection readbacks. The generic/reduced device SwiGLU ledgers stay intact.
 // fak-test:runtime slow est=30s lane=default
 func TestV41FullRoutedSessionBF16Ledger(t *testing.T) {
 	for _, role := range []bool{false, true} {
@@ -424,8 +418,6 @@ func TestV41FullRoutedSessionBF16Ledger(t *testing.T) {
 				defer func() { v41ForceTokenMajor = previous }()
 				m := v41IncrementalExpertFixture(t, true, false)
 				if !role {
-					// Retain full width and actual quant expert stores while
-					// selecting plain attention rather than a compressed source.
 					m.Cfg.DeepSeekV41.CompressRatios = []int{0}
 					m.Cfg.DeepSeekV41.IndexSourceLayerIDs = nil
 					m.Cfg.DeepSeekV41.KVSourceLayerIDs = nil
@@ -470,8 +462,6 @@ func TestV41FullRoutedSessionBF16Ledger(t *testing.T) {
 					after := v41ClampedActivationPhase(t, m, phase)
 					now := v41IncrementalExpertPhase(t, m, phase)
 					rows := len(next) * m.Cfg.NumExpertsPerTok * m.Cfg.NumLayers
-					// Cold host Forward above charges contraction but never this device
-					// projection-readback/activation ledger.
 					if after["expert_activation_device_calls"]-before["expert_activation_device_calls"] != 0 || after["expert_activation_host_calls"]-before["expert_activation_host_calls"] != float64(rows) || after["expert_activation_readback_bytes"]-before["expert_activation_readback_bytes"] != float64(8*rows*m.Cfg.MoEIntermediateSize) {
 						t.Fatalf("role=%t tokenMajor=%t suffix=%t activation before=%v after=%v", role, tokenMajor, suffix, before, after)
 					}
@@ -484,7 +474,6 @@ func TestV41FullRoutedSessionBF16Ledger(t *testing.T) {
 	}
 }
 
-// CPU recorder injects native error representations at real selected adapter calls.
 type v41RoutedFailureBackend struct {
 	*v41HalSeamBackend
 	armed                            bool
@@ -533,7 +522,6 @@ func (b *v41RoutedFailureBackend) Free(x compute.Tensor) {
 	b.v41HalSeamBackend.Free(x)
 }
 
-// Unmeasured estimate. Source contracts only, no physical native failure claim.
 // fak-test:runtime slow est=30s lane=default
 func TestV41RoutedSelectedFailuresRetireSession(t *testing.T) {
 	for _, tc := range []struct {
@@ -638,7 +626,6 @@ func TestV41RoutedSelectedFailuresRetireSession(t *testing.T) {
 	}
 }
 
-// Unmeasured estimate; missing expert admission remains an ordinary decline.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41RoutedUnservableExpertStillDeclines(t *testing.T) {
 	m := v41IncrementalExpertFixture(t, true, false)

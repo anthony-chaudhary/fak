@@ -48,7 +48,6 @@ func (a execCommandVerdictAdjudicator) Adjudicate(ctx context.Context, call *abi
 func TestFakSyscallExecCommandRefusesUnclaimedCommandRoute(t *testing.T) {
 	wrong := &generatedResultEngine{}
 	srv := newTestServer(t)
-	// The legacy permissive bool no longer drives admission; pin the resolved mode.
 	srv.workspaceAdmissionMode = WorkspaceAdmissionPermissive
 	abi.RegisterEngine("test", wrong)
 	registerTestAdjudicator(t, 5, execCommandAllowAdjudicator{})
@@ -98,7 +97,6 @@ func (e *commandResultEngine) Complete(context.Context, *abi.ToolCall) (*abi.Res
 func execCommandFixture(t *testing.T, wrong *generatedResultEngine) (*Server, string, string) {
 	t.Helper()
 	srv := newTestServer(t)
-	// The legacy permissive bool no longer drives admission; pin the resolved mode.
 	srv.workspaceAdmissionMode = WorkspaceAdmissionPermissive
 	abi.RegisterEngine("test", wrong)
 	registerTestAdjudicator(t, 5, execCommandAllowAdjudicator{})
@@ -193,7 +191,6 @@ func TestFakSyscallExecCommandRejectsDispatchingNonAllowVerdicts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			wrongDefault := &generatedResultEngine{}
 			srv := newTestServer(t)
-			// The legacy permissive bool no longer drives admission; pin the resolved mode.
 			srv.workspaceAdmissionMode = WorkspaceAdmissionPermissive
 			abi.RegisterEngine("test", wrongDefault)
 			registerTestAdjudicator(t, 5, execCommandVerdictAdjudicator{original: tc.original, adapted: tc.adapted})
@@ -224,7 +221,6 @@ func TestFakSyscallExecCommandRejectsDispatchingNonAllowVerdicts(t *testing.T) {
 func TestFakSyscallExecCommandPolicyDenyCannotExecute(t *testing.T) {
 	wrongDefault := &generatedResultEngine{}
 	srv := newTestServer(t)
-	// The legacy permissive bool no longer drives admission; pin the resolved mode.
 	srv.workspaceAdmissionMode = WorkspaceAdmissionPermissive
 	abi.RegisterEngine("test", wrongDefault)
 	registerTestAdjudicator(t, 5, execCommandVerdictAdjudicator{original: abi.VerdictDeny, adapted: abi.VerdictAllow})
@@ -377,7 +373,6 @@ func TestFakSyscallExecCommandRejectsInvalidArguments(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			wrongDefault := &generatedResultEngine{}
 			srv := newTestServer(t)
-			// The legacy permissive bool no longer drives admission; pin the resolved mode.
 			srv.workspaceAdmissionMode = WorkspaceAdmissionPermissive
 			abi.RegisterEngine("test", wrongDefault)
 			registerTestAdjudicator(t, 5, execCommandAllowAdjudicator{})

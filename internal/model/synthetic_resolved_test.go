@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// The resolved builder hoists the per-name fill decision out of the element loop;
-// it must emit the same LCG sequence and bytes as the per-element builder.
 // fak-test:runtime fast est=10ms
 func TestSynthBuildRawResolvedMatchesPerElement(t *testing.T) {
 	tensors := []synthTensor{

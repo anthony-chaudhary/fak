@@ -13,8 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Refs #13768. The session keeps the native backend itself: callback wrappers
-// only observe physical counters and returned rows, never emulate a backend.
 type v41NormRoPEHaloObserver struct {
 	t       *testing.T
 	backend compute.Backend
@@ -72,8 +70,6 @@ func (w *v41NormRoPEHaloObserver) norm(s *Session, name, kind string, input []fl
 	for i, v := range input {
 		want[i] = float32(float64(v) * inv * float64(gain[i]))
 	}
-	// This witness owns a fresh model and its first device session: an absent
-	// memo also means no shared immutable gain was staged by another session.
 	_, warm := s.halW[name]
 	before, pb := w.snapshot(), w.profile.VulkanDebugDispatchProfileSnapshot()
 	result, err := run()
@@ -174,14 +170,9 @@ func v41NormRoPEHaloIsolate(st *v41ForwardState) {
 	st.setRoutedSum(nil)
 	st.sharedAdd = nil
 	st.gatherOps, st.mhcDevice = nil, nil
-	// The final-norm BF16 pair binds the ordinary publication; this witness
-	// budgets only its five callbacks' dispatches.
 	st.setBF16Boundary(nil)
 }
 
-// FAK_VULKAN_REQUIRE_DEVICE=1 FAK_VULKAN_DISPATCH_PROFILE=1 with the Halo SPIRV
-// bundle selects this serial physical witness. No checkpoint/performance claim.
-// Runtime estimate only, unmeasured.
 // fak-test:runtime slow est=30s lane=optin
 func TestV41NormRoPECallbacksHalo(t *testing.T) {
 	if os.Getenv("FAK_VULKAN_REQUIRE_DEVICE") != "1" {
@@ -249,9 +240,6 @@ func TestV41NormRoPECallbacksHalo(t *testing.T) {
 		}
 	}()
 	st, hs := s.v41State(), host.v41State()
-	// Ordinary registry V8 includes the exact RMSNorm module. Its availability
-	// still requires the selected device's FloatControls and width/eps domain;
-	// generic RMSNorm or a backend name alone does not qualify these callbacks.
 	exact, ok := be.(compute.V41ExactRMSNormBackend)
 	if !ok {
 		t.Fatal("current Vulkan backend is missing the exact RMSNorm capability interface")
@@ -272,8 +260,6 @@ func TestV41NormRoPECallbacksHalo(t *testing.T) {
 	}
 	v41NormRoPEHaloIsolate(st)
 	v41NormRoPEHaloIsolate(hs)
-	// Keep this witness's original five-callback scope. Neither attention-input
-	// normalization nor exact compressor/index-key execution is qualified here.
 	if st.attentionNormFunc() != nil || hs.attentionNormFunc() != nil || st.compressorNorm != nil || hs.compressorNorm != nil || st.indexKeyNorm != nil || hs.indexKeyNorm != nil {
 		t.Fatal("five-callback witness did not isolate adjacent normalization seams")
 	}
@@ -336,7 +322,6 @@ func TestV41NormRoPECallbacksHalo(t *testing.T) {
 				t.Fatalf("%s calls=%d want=%d", name, w.calls[name], total*m.Cfg.NumLayers)
 			}
 		}
-		// Cold forward computes every head; incremental Step/suffix also computes one head per token.
 		if w.calls["final_norm"] != total {
 			t.Fatalf("final callbacks=%d want=%d", w.calls["final_norm"], total)
 		}

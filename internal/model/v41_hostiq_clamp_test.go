@@ -7,9 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute/hostiq"
 )
 
-// TestHostIQLayerSwiGLULimitMatchesClampedReference drives gate and up past
-// swiglu_limit = 10 and checks the limited forward against a step reference that
-// applies the device clamp (hostiq.SwiGLUClamped) before the q8c SwiGLU.
 func TestHostIQLayerSwiGLULimitMatchesClampedReference(t *testing.T) {
 	rng := rand.New(rand.NewSource(11))
 	const dModel, ffn, tokens, k, nExp = 512, 256, 2, 2, 2
@@ -42,7 +39,6 @@ func TestHostIQLayerSwiGLULimitMatchesClampedReference(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Step reference: the q8 contract of CONTRACT.md section 4 with the device clamp.
 	nb := dModel / hostiq.BlockWeights
 	xq, err := hostiq.QuantizeTokens(x, tokens, dModel)
 	if err != nil {
@@ -96,8 +92,6 @@ func TestHostIQLayerSwiGLULimitMatchesClampedReference(t *testing.T) {
 	}
 }
 
-// TestHostIQLayerSwiGLULimitZeroAndLargeAreNoClamp checks that limit 0 matches the
-// unclamped forward and a limit above every activation does too.
 func TestHostIQLayerSwiGLULimitZeroAndLargeAreNoClamp(t *testing.T) {
 	rng := rand.New(rand.NewSource(12))
 	const dModel, ffn, tokens, k, nExp = 512, 256, 2, 2, 2

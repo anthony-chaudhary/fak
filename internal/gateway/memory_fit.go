@@ -32,13 +32,6 @@ func requestMemoryFitRows(plan []agent.RequestMemoryDemand, caps []agent.Request
 	return memoryFitRows(wants, capByScope, headroom)
 }
 
-// fitWants sums positive demand bytes per scope. Shared by the model-load and
-// request-memory fit paths, which carry structurally identical demand rows.
-//
-// The saturating add and the fractional-headroom rule below are the same rules the
-// in-kernel planner applies to these same quantities, so they live once in
-// internal/agent (SaturatingAddBytes / ApplyByteHeadroom): the planner's budget and this
-// rendered fit view must not drift at the overflow ceiling or on a bogus headroom ratio.
 func fitWants[T any](plan []T, of func(T) (scope string, bytes int64)) map[string]int64 {
 	wants := map[string]int64{}
 	for _, row := range plan {
@@ -52,8 +45,6 @@ func fitWants[T any](plan []T, of func(T) (scope string, bytes int64)) map[strin
 	return wants
 }
 
-// fitCapsByScope indexes capacity rows by scope. FreeKnown is gated on Known to
-// match the prior inline behavior on both fit paths.
 func fitCapsByScope[T any](caps []T, of func(T) (scope string, total, free int64, known, freeKnown bool)) map[string]fitCapacity {
 	capByScope := map[string]fitCapacity{}
 	for _, cap := range caps {

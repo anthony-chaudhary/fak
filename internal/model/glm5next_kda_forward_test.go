@@ -39,7 +39,6 @@ func TestForwardGLM5NextKDAPrefillEqualsStepwiseDecode(t *testing.T) {
 		params.Wout[i] = rng.Float32()*0.2 - 0.1
 	}
 
-	// Generate input sequence
 	randSeq := func(size int) []float32 {
 		s := make([]float32, size)
 		for i := range s {
@@ -54,11 +53,9 @@ func TestForwardGLM5NextKDAPrefillEqualsStepwiseDecode(t *testing.T) {
 	decaySeq := randSeq(T * numHeads)
 	modSeq := randSeq(T * featureDim)
 
-	// 1. Prefill pass
 	stPrefill := NewGLM5NextKDALayerState(numHeads, headDim, convWindow)
 	outPrefill := ForwardGLM5NextKDAPrefill(stPrefill, params, qSeq, kSeq, vSeq, decaySeq, modSeq, T, 1e-6)
 
-	// 2. Decode pass token-by-token
 	stDecode := NewGLM5NextKDALayerState(numHeads, headDim, convWindow)
 	outDecode := make([]float32, T*hiddenSize)
 	for step := 0; step < T; step++ {
@@ -72,7 +69,6 @@ func TestForwardGLM5NextKDAPrefillEqualsStepwiseDecode(t *testing.T) {
 		copy(outDecode[step*hiddenSize:(step+1)*hiddenSize], tokOut)
 	}
 
-	// 3. Verify bit-for-bit equality of output hidden states across all positions
 	if len(outPrefill) != len(outDecode) {
 		t.Fatalf("lengths mismatch: prefill=%d decode=%d", len(outPrefill), len(outDecode))
 	}
@@ -85,14 +81,12 @@ func TestForwardGLM5NextKDAPrefillEqualsStepwiseDecode(t *testing.T) {
 		}
 	}
 
-	// 4. Verify bit-for-bit equality of final recurrent state S
 	for i := range stPrefill.S {
 		if math.Float32bits(stPrefill.S[i]) != math.Float32bits(stDecode.S[i]) {
 			t.Fatalf("recurrent matrix S mismatch at %d: prefill=%g decode=%g", i, stPrefill.S[i], stDecode.S[i])
 		}
 	}
 
-	// 5. Verify bit-for-bit equality of conv buffers
 	for i := range stPrefill.ConvQ {
 		if math.Float32bits(stPrefill.ConvQ[i]) != math.Float32bits(stDecode.ConvQ[i]) {
 			t.Fatalf("ConvQ mismatch at %d: prefill=%g decode=%g", i, stPrefill.ConvQ[i], stDecode.ConvQ[i])

@@ -16,11 +16,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// End-to-end resident CUDA prefill of a synthetic one-period Qwen3.8-27B model: 3 GDN + 1
-// full-attention layer at the 27B axes with Q8 weights, a reduced vocabulary and no q/k norm.
-// It fits an 8 GB card where the 64-layer model does not, so it is the token-time arm for
-// GDN prompt-kernel changes (#9359). Each rep is a fresh session; it logs prefill tok/s and
-// a logits digest, which must match across reps and across bitwise-equal kernel arms.
 // fak-test:runtime slow est=20s lane=optin
 func TestCUDAQwen38PeriodPrefillTiming(t *testing.T) {
 	if os.Getenv("FAK_GDN_E2E_BENCH") != "1" {
@@ -87,8 +82,6 @@ func TestCUDAQwen38PeriodPrefillTiming(t *testing.T) {
 	t.Logf("E2E_SUMMARY tokens=%d reps=%d median_prefill_tok_s=%.3f digest=%s", tokens, reps, samples[len(samples)/2], digest)
 }
 
-// qwen38OnePeriodSyntheticConfig is one 3:1 period of the Qwen3.8-27B hybrid at the 27B axes with
-// a reduced vocabulary and no q/k norm; the 64-layer model repeats it 16 times.
 func qwen38OnePeriodSyntheticConfig() Config {
 	return Config{
 		Name:                  "Qwen3.8-27B one-period synthetic",

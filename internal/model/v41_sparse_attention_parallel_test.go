@@ -57,8 +57,6 @@ func TestV41SparseSinkParallelHeads(t *testing.T) {
 	if !slices.Equal(q, q0) || !slices.Equal(kv, kv0) || !slices.Equal(idx, idx0) || !slices.Equal(sink, sink0) {
 		t.Fatal("input mutation")
 	}
-	// Competing failures must still report the earliest head, and no callback
-	// may run when any contraction fails. All inputs remain finite.
 	opt.TopKLength = nil
 	for i := range kv {
 		kv[i] = 2
@@ -120,27 +118,19 @@ func TestV41SparseSinkParallelInverseOrderAndFinalValidation(t *testing.T) {
 	}
 }
 
-// Frozen pre-change scalar contraction: independent scheduling/error-order oracle.
 func v41SparseSinkSerialOracle(q, sink []float32, idx []int32, opt V41SparseAttentionSinkOptions, rows v41SparseSinkRows) ([]float32, error) {
 	negInf := float32(math.Inf(-1))
 	o := make([]float32, opt.B*opt.M*opt.Heads*opt.HeadDim)
-	// Each head reuses its rounded scores and then its exponential terms. The
-	// inputs stay read-only until contraction ends, so recomputing either in
-	// later passes only repeats work. Masked slots are never read from scratch.
-	// Bound scratch by the existing index payload even for overflowed shapes.
 	terms := make([]float32, min(opt.TopK, len(idx)))
 	for b := 0; b < opt.B; b++ {
 		for m := 0; m < opt.M; m++ {
 			idxBase := (b*opt.M + m) * opt.TopK
-			// validCount is the number of leading slots that count; slots at
-			// index >= validCount are padding and contribute nothing.
 			validCount := opt.TopK
 			if opt.TopKLength != nil {
 				validCount = int(opt.TopKLength[b*opt.M+m])
 			}
 			for h := 0; h < opt.Heads; h++ {
 				qBase := ((b*opt.M+m)*opt.Heads + h) * opt.HeadDim
-				// Stage 1: max over valid scaled scores, seeded with the sink.
 				maxScore := negInf
 				if sink != nil {
 					maxScore = sink[h]
@@ -165,11 +155,8 @@ func v41SparseSinkSerialOracle(q, sink []float32, idx []int32, opt V41SparseAtte
 					}
 				}
 				if maxScore == negInf {
-					// No valid row and no sink: the reference's finite bound
-					// yields an all-zero output row.
 					continue
 				}
-				// Stage 2: softmax denominator with the sink included.
 				var sum float32
 				if sink != nil {
 					sum = exp32(sink[h] - maxScore)
@@ -179,8 +166,6 @@ func v41SparseSinkSerialOracle(q, sink []float32, idx []int32, opt V41SparseAtte
 					if row < 0 {
 						continue
 					}
-					// Match the rounded float32 score used by the maximum pass.
-					// A finite score gap may round to -Inf; exp(-Inf)=0 is valid.
 					term := exp32(terms[i] - maxScore)
 					if !finite32(term) {
 						return nil, sparseSinkNonFinite(v41SinkStageSoftmax, b, m, h, row, -1, term)
@@ -194,7 +179,6 @@ func v41SparseSinkSerialOracle(q, sink []float32, idx []int32, opt V41SparseAtte
 				if sum == 0 {
 					continue
 				}
-				// Stage 3: weighted value sum, normalized by the denominator.
 				oBase := qBase
 				for i := 0; i < validCount; i++ {
 					row := int(idx[idxBase+i])
@@ -228,8 +212,6 @@ func v41SparseSinkSerialOracle(q, sink []float32, idx []int32, opt V41SparseAtte
 				}
 			}
 		}
-		// A callback can retain a previously supplied tail. Validate the final
-		// tensor after every callback has returned, not only its latest tail.
 		for i, value := range o {
 			if !finite32(value) {
 				head := i / opt.HeadDim

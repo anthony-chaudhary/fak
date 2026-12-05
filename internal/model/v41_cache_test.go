@@ -42,7 +42,6 @@ func v41CacheReadConfig(t *testing.T) Config {
 	return cfg
 }
 
-// [SW-VERIFIED] Expert cache eviction is bounded and deterministic.
 func TestV41CacheExpertEvictionBounded(t *testing.T) {
 	const payload = 128
 	opts := V41ExpertCacheOptions{BudgetBytes: 2 * payload, MaxEntries: 2}
@@ -74,7 +73,6 @@ func TestV41CacheExpertEvictionBounded(t *testing.T) {
 	}
 }
 
-// [SW-VERIFIED] Replaying an identical script on fresh caches is byte-identical.
 func TestV41CacheDeterministicReplay(t *testing.T) {
 	script := []func(c *V41ExpertCache){
 		func(c *V41ExpertCache) { _ = c.Put(0, 0, []byte("alpha")) },
@@ -111,7 +109,6 @@ func TestV41CacheDeterministicReplay(t *testing.T) {
 	}
 }
 
-// [SW-VERIFIED] Engram hit/miss accounting; UsefulBytes excludes prefetch bytes.
 func TestV41CacheEngramRowStats(t *testing.T) {
 	const rowBytes = 16
 	src := &v41CacheFakeEngram{rows: 64, rowBytes: rowBytes}
@@ -156,7 +153,6 @@ func TestV41CacheEngramRowStats(t *testing.T) {
 	}
 }
 
-// [SW-VERIFIED] Page amplification is measured; prefetch traffic is counted.
 func TestV41CachePageAmplification(t *testing.T) {
 	t.Run("prefetch amplifies", func(t *testing.T) {
 		src := &v41CacheFakeEngram{rows: 256, rowBytes: 8}
@@ -201,7 +197,6 @@ func TestV41CachePageAmplification(t *testing.T) {
 	})
 }
 
-// [SW-VERIFIED] Prefetch cannot grow resident memory beyond the budget.
 func TestV41CachePrefetchBounded(t *testing.T) {
 	const rowBytes = 16
 	src := &v41CacheFakeEngram{rows: 1024, rowBytes: rowBytes}
@@ -244,13 +239,6 @@ func TestV41CachePrefetchBounded(t *testing.T) {
 	}
 }
 
-// TestV41EngramRowCacheWidthContract pins the bounded defect of fak#13671: the row
-// cache declared its own RowBytes without ever comparing it to the source's actual
-// width, so a cache could be constructed whose stride disagrees with the backing
-// table and every subsequent read would be misaligned. Construction must refuse the
-// mismatch (and a nonpositive source width) by structure, before allocating the inner
-// cache or issuing any ReadRows. Existing validation order is preserved: a budget too
-// small for one declared row is reported first, before the width comparison.
 func TestV41EngramRowCacheWidthContract(t *testing.T) {
 	const rowBytes = 16
 	cases := []struct {
@@ -265,8 +253,6 @@ func TestV41EngramRowCacheWidthContract(t *testing.T) {
 		{"source wider than declared", rowBytes, rowBytes - 1, rowBytes * 8, "does not match"},
 		{"nonpositive source width", 0, rowBytes, rowBytes * 8, "does not match"},
 		{"negative source width", -4, rowBytes, rowBytes * 8, "does not match"},
-		// Budget is checked before width, so a too-small budget error wins even when
-		// the widths also disagree.
 		{"budget precedence over mismatch", 8, rowBytes, 4, "budget"},
 	}
 	for _, tc := range cases {
@@ -293,7 +279,6 @@ func TestV41EngramRowCacheWidthContract(t *testing.T) {
 					t.Fatalf("error %q does not name %q", err.Error(), tc.wantErr)
 				}
 			}
-			// No construction path may read rows: invalid geometry never touches IO.
 			if src.reads != 0 {
 				t.Fatalf("construction performed %d row read(s)", src.reads)
 			}
@@ -301,7 +286,6 @@ func TestV41EngramRowCacheWidthContract(t *testing.T) {
 	}
 }
 
-// [SW-VERIFIED] Geometry resolves per Engram layer index; bad inputs error.
 func TestV41CacheGeometryFromConfig(t *testing.T) {
 	cfg := v41CacheReadConfig(t)
 	if cfg.DeepSeekV41 == nil {
@@ -334,16 +318,9 @@ func TestV41CacheGeometryFromConfig(t *testing.T) {
 	}
 }
 
-// TestV41EngramRowCacheDemandRetention pins the bounded defect of fak#13703: on a
-// demand miss the row cache reads the row, returns it, and never stores it, so a
-// second demand for the same row is another miss and another source read. The row
-// the caller just paid to fault must be retained in the bounded inner cache, so a
-// revisit is a RAM hit. Residency stays bounded by BudgetBytes; an evicted row is
-// re-faulted rather than served stale.
 func TestV41EngramRowCacheDemandRetention(t *testing.T) {
 	const rowBytes = 16
 
-	// (1) The demanded row is retained: a second Row(idx) is a hit with no new read.
 	t.Run("second demand is a hit", func(t *testing.T) {
 		src := &v41CacheFakeEngram{rows: 64, rowBytes: rowBytes}
 		c, err := NewV41EngramRowCache(src, V41EngramRowCacheOptions{
@@ -378,7 +355,6 @@ func TestV41EngramRowCacheDemandRetention(t *testing.T) {
 		}
 	})
 
-	// (2) Residency stays bounded; an evicted demanded row is re-faulted, not stale.
 	t.Run("evicted demand is re-faulted", func(t *testing.T) {
 		src := &v41CacheFakeEngram{rows: 64, rowBytes: rowBytes}
 		c, err := NewV41EngramRowCache(src, V41EngramRowCacheOptions{
@@ -387,7 +363,6 @@ func TestV41EngramRowCacheDemandRetention(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewV41EngramRowCache: %v", err)
 		}
-		// First demand faults row 0; the immediate revisit is a hit.
 		if _, err := c.Row(0); err != nil {
 			t.Fatalf("Row(0): %v", err)
 		}
@@ -397,7 +372,6 @@ func TestV41EngramRowCacheDemandRetention(t *testing.T) {
 		if src.reads != 1 {
 			t.Fatalf("reads=%d want 1 (revisit must be a hit)", src.reads)
 		}
-		// Row 1 fits only by evicting row 0; the subsequent revisit of 0 re-faults.
 		if _, err := c.Row(1); err != nil {
 			t.Fatalf("Row(1): %v", err)
 		}

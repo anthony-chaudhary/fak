@@ -5,24 +5,6 @@ import (
 	"testing"
 )
 
-// prefill_quant_test.go — witness for #12274: deferred prefill KV quantization.
-//
-// The batched prefill lane appends P positions' K/V rows per layer through
-// KVCache.appendBatchedKV. Before this leaf the quantized branch re-encoded each
-// row in turn (P QuantizeKVQ8_0 calls and P Scale/Codes allocations per layer,
-// per step) inside the prefill hot loop. The fix routes the whole panel through
-// kvPackedRow.appendRowsBulk, one bulk conversion pass.
-//
-// The witness has two arms:
-//  1. TestDeferredPrefillQuantizationBulkMatchesPerRow — proves the deferred bulk
-//     conversion is byte-identical to the historical per-row encode (no drift).
-//  2. TestDeferredPrefillQuantizationPrefillIsStable — proves the real batched
-//     prefill lane still packs q8 rows and produces a stable, non-degenerate
-//     result over the deferred path.
-
-// perRowBaseline encodes the same panel through the historical one-row-at-a-time
-// path (the shape appendBatchedKV used before #12274), so the bulk path can be
-// diffed against it exactly.
 func perRowBaseline(rows, width int, panel []float32) kvPackedRow {
 	var p kvPackedRow
 	p.width = width
@@ -32,10 +14,6 @@ func perRowBaseline(rows, width int, panel []float32) kvPackedRow {
 	return p
 }
 
-// BenchmarkDeferredPrefillQuantizationBulk measures the deferred bulk conversion
-// against the historical per-row encode over one representative prefill panel. It
-// exists so the #12274 claim ("one bulk pass instead of p per-row passes") is a
-// measured number with a date/commit, not a prose assertion.
 func BenchmarkDeferredPrefillQuantizationBulk(b *testing.B) {
 	const rows, width = 512, 128
 	rng := rand.New(rand.NewSource(12274))
@@ -59,11 +37,6 @@ func BenchmarkDeferredPrefillQuantizationBulk(b *testing.B) {
 	})
 }
 
-// TestDeferredPrefillQuantizationBulkMatchesPerRow is the focused regression: the
-// deferred bulk encode must produce the very codes and scales the per-row encode
-// did. Width divides the 32-element Q8_0 block evenly in every supported geometry,
-// so block boundaries stay aligned across rows and the deferred pass is exact, not
-// an approximation.
 func TestDeferredPrefillQuantizationBulkMatchesPerRow(t *testing.T) {
 	const rows, width = 6, 32 // width == KVQuantQ8_0BlockSize
 	rng := rand.New(rand.NewSource(12274))
@@ -98,9 +71,6 @@ func TestDeferredPrefillQuantizationBulkMatchesPerRow(t *testing.T) {
 	}
 }
 
-// TestDeferredPrefillQuantizationMultiRowWidths exercises the bulk path across the
-// supported head_dim widths (each a multiple of the 32-element block) so the
-// block-alignment premise the exactness rests on is actually covered.
 func TestDeferredPrefillQuantizationMultiRowWidths(t *testing.T) {
 	for _, width := range []int{32, 64, 128, 256} {
 		const rows = 5
@@ -132,11 +102,6 @@ func TestDeferredPrefillQuantizationMultiRowWidths(t *testing.T) {
 	}
 }
 
-// TestDeferredPrefillQuantizationPrefillIsStable runs the real quantized rectangular
-// batch-prefill lane and asserts the deferred path still packs q8 KV rows (f32
-// slices stay nil, kvLen advances) and returns a byte-stable result across two
-// identical runs — the "output token identity vs baseline" criterion, held on the
-// live path rather than only the codec unit.
 func TestDeferredPrefillQuantizationPrefillIsStable(t *testing.T) {
 	cfg := q8TestConfig()
 	cfg.VocabSize = 64

@@ -5,8 +5,6 @@ import (
 	"sync"
 )
 
-// TraceEventSpan represents a single replayable event on a named stream with
-// [StartNS, EndNS] execution bounds.
 type TraceEventSpan struct {
 	ID       string
 	StreamID string
@@ -14,10 +12,6 @@ type TraceEventSpan struct {
 	EndNS    int64
 }
 
-// InferCrossStreamPredecessors builds an interval-frontier dependency map from
-// event ID to sorted predecessor event IDs on other streams. For each event e,
-// the predecessor on each other stream is the latest-ending event on that
-// stream whose EndNS <= e.StartNS.
 func InferCrossStreamPredecessors(events []TraceEventSpan) map[string][]string {
 	out := make(map[string][]string, len(events))
 	if len(events) == 0 {
@@ -64,8 +58,6 @@ func InferCrossStreamPredecessors(events []TraceEventSpan) map[string][]string {
 	return out
 }
 
-// ReplayBarrierCoordinator coordinates deterministic cross-stream DAG
-// completion for finite-lifecycle agentic trace replay.
 type ReplayBarrierCoordinator struct {
 	mu         sync.Mutex
 	deps       map[string][]string
@@ -73,8 +65,6 @@ type ReplayBarrierCoordinator struct {
 	completed  map[string]bool
 }
 
-// NewReplayBarrierCoordinator initializes a barrier coordinator from a
-// dependency map (eventID -> predecessor IDs).
 func NewReplayBarrierCoordinator(deps map[string][]string) *ReplayBarrierCoordinator {
 	c := &ReplayBarrierCoordinator{
 		deps:       make(map[string][]string, len(deps)),
@@ -108,8 +98,6 @@ func (c *ReplayBarrierCoordinator) isReadyLocked(eventID string) bool {
 	return true
 }
 
-// MarkCompleted records eventID as completed and returns a sorted slice of
-// dependent event IDs that are now ready and not yet completed.
 func (c *ReplayBarrierCoordinator) MarkCompleted(eventID string) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -8,12 +8,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41BF16BoundaryFunc publishes an owned widened-BF16 row. Nil retains the
-// existing finite-only host boundary; a selected callback never declines.
 type v41BF16BoundaryFunc func(layer int, site string, values []float32) ([]float32, error)
 
-// ErrV41BF16BoundaryOperation identifies a selected BF16 copy failure, even
-// when its cause is a stage sentinel that older continuations can replay.
 var ErrV41BF16BoundaryOperation = errors.New("model: selected V4.1 BF16 boundary failed")
 
 type V41BF16BoundaryOperationError struct {
@@ -35,8 +31,6 @@ var errV41BF16BoundaryResult = errors.New("model: invalid V4.1 BF16 boundary res
 
 func v41BF16BoundaryCopy(layer int, site string, values []float32, round v41BF16BoundaryFunc) ([]float32, error) {
 	if round != nil {
-		// Input validation is owned by the selected session callback, so a bad
-		// payload retires that session as well as refusing this publication.
 		out, err := round(layer, site, values)
 		if err != nil {
 			return nil, &V41BF16BoundaryOperationError{Layer: layer, Site: site, Cause: err}
@@ -59,12 +53,6 @@ func v41BF16BoundaryCopy(layer int, site string, values []float32, round v41BF16
 	return out, nil
 }
 
-// This is a host-to-device copy boundary, not a residency claim: N values cost
-// 4N upload bytes, 4N readback bytes, and 8N live device bytes across distinct
-// input/output allocations. Two final-norm publications cost 16N transfer
-// bytes in total; the existing norm's own transfers are additional.
-// Ordinary Vulkan builds do not implement the experimental backend interface;
-// they publish every boundary through v41BF16PublishFunc instead.
 func (s *Session) v41BF16BoundaryFunc() v41BF16BoundaryFunc {
 	if s == nil || s.M == nil || s.Backend == nil || !s.Backend.Caps().DeviceMemory ||
 		!compute.BackendSupportsDeviceWeightDtype(s.Backend, compute.F32) {
@@ -183,8 +171,6 @@ func (s *Session) v41BF16BoundaryFunc() v41BF16BoundaryFunc {
 					return nil, errV41BF16BoundaryResult
 				}
 			}
-			// Read may expose backend scratch. Own before either Free or the
-			// next normalization/rounding operation can reuse that storage.
 			return append([]float32(nil), read...), nil
 		}
 		result, cause = run()

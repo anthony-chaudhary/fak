@@ -12,8 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/recall"
 )
 
-// TestMCPMemoryRunApplyFailsClosedBeforePersist proves the public MCP route cannot
-// apply a storage mutation while it has no act-bound lease epoch.
 func TestMCPMemoryRunApplyFailsClosedBeforePersist(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

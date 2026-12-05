@@ -7,13 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/mixedprecision"
 )
 
-// The tests below are written ADVERSARIALLY against the ticket-13100 INTERFACE_SPEC
-// only. None of them may touch non-test source; if the implementation is missing the
-// package will fail to compile and that compile error is the honest witness.
-
-// widestFirst is the independent ordering the spec pins (widest -> narrowest). It is
-// hardcoded here so a numeric-order regression in the enum cannot hide behind a
-// self-referential table.
 var widestFirst = []Level{
 	LevelF32,
 	LevelF16,
@@ -38,7 +31,6 @@ func precisionScheduleTestPoints(layers int) []Point {
 	return points
 }
 
-// 1. TOTALITY: UniformSchedule admits every point (layer 0..7, all roles, both phases).
 func TestPrecisionScheduleTotality(t *testing.T) {
 	points := precisionScheduleTestPoints(8)
 	if len(points) < 176 {
@@ -62,7 +54,6 @@ func TestPrecisionScheduleTotality(t *testing.T) {
 	}
 }
 
-// 2. VOCABULARY: String/ParseLevel round-trip, unknown/empty refuse, order preserved.
 func TestPrecisionScheduleLevelVocabularyRoundTrip(t *testing.T) {
 	tags := []string{"f32", "f16", "bf16", "fp8", "q8_0", "q4_k", "q4_0", "fp4", "i4"}
 	if len(tags) != len(widestFirst) {
@@ -91,7 +82,6 @@ func TestPrecisionScheduleLevelVocabularyRoundTrip(t *testing.T) {
 	}
 }
 
-// 3. ROLE: exactly the 11 declared roles are valid; ParseRole refuses unknowns.
 func TestPrecisionScheduleRoleValidity(t *testing.T) {
 	declared := []Role{
 		RoleWeight,
@@ -145,7 +135,6 @@ func TestPrecisionScheduleRoleValidity(t *testing.T) {
 	}
 }
 
-// 4. STATIC fail-closed: present point admits, absent point is an explicit (LevelF32,false).
 func TestPrecisionScheduleStaticFailClosed(t *testing.T) {
 	present := Point{Layer: 1, Role: RoleWeight, Phase: PhasePrefill}
 	absent := Point{Layer: 2, Role: RoleHead, Phase: PhaseDecode}
@@ -165,7 +154,6 @@ func TestPrecisionScheduleStaticFailClosed(t *testing.T) {
 	}
 }
 
-// 5. ADAPTER EQUIVALENCE: ScheduleFromAssignments reproduces each assignment in BOTH phases.
 func TestPrecisionScheduleFromAssignmentsReproducesAssignments(t *testing.T) {
 	moduleRole := map[string]Role{
 		"layer.0.mlp":       RoleWeight,
@@ -260,14 +248,12 @@ func TestPrecisionScheduleFromAssignmentsReproducesAssignments(t *testing.T) {
 		t.Fatalf("test did not exercise a lower-precision assignment")
 	}
 
-	// High-sensitivity modules must have stayed wide: layer 0 attention K is f32.
 	kPoint := Point{Layer: 0, Role: RoleKVK, Phase: PhaseDecode}
 	if got, ok := sched.LevelFor(kPoint); !ok || got != LevelF32 {
 		t.Fatalf("high-sensitivity layer.0.attn.k = (%s,%v), want (%s,true)", got, ok, LevelF32)
 	}
 }
 
-// 6. EXPLICIT REFUSAL: unknown role and unsupported level refuse with a reason and a receipt entry.
 func TestPrecisionScheduleExplicitRefusalTable(t *testing.T) {
 	knownPoint := Point{Layer: 0, Role: RoleWeight, Phase: PhaseDecode}
 	admitMap := map[Point]Level{knownPoint: LevelQ8_0}
@@ -288,7 +274,6 @@ func TestPrecisionScheduleExplicitRefusalTable(t *testing.T) {
 			point: knownPoint,
 		},
 		{
-			// An out-of-enum KV tier must refuse rather than being laundered into F32.
 			name:  "unknown-kv-tier",
 			sched: ScheduleKVPrecision(compute.KVPrecision(200), LevelF32),
 			point: Point{Layer: 0, Role: RoleKVK, Phase: PhaseDecode},
@@ -318,7 +303,6 @@ func TestPrecisionScheduleExplicitRefusalTable(t *testing.T) {
 	}
 }
 
-// 7. RECEIPT: DistinctLevels counts distinct admitted levels; Levels is first-seen order.
 func TestPrecisionScheduleReceiptDistinctLevels(t *testing.T) {
 	r := &LevelReceipt{}
 	if r.DistinctLevels() != 0 {
@@ -343,7 +327,6 @@ func TestPrecisionScheduleReceiptDistinctLevels(t *testing.T) {
 	}
 }
 
-// 8. DEFAULT-UNSET UNCHANGED: no schedule behaves byte-identically to today's path.
 func TestPrecisionScheduleDefaultUnsetUnchanged(t *testing.T) {
 	m := dynamicPrecisionSyntheticModel()
 	m.Quantize()
@@ -369,8 +352,6 @@ func TestPrecisionScheduleDefaultUnsetUnchanged(t *testing.T) {
 	assertKVCacheBitsEqual(t, "default-unset step", want.Cache, got.Cache)
 }
 
-// 9. MULTI-LEVEL FORWARD WITNESS: one pass runs >= 2 distinct levels with a receipt,
-// and the argmax agrees with the all-F32 reference.
 func TestPrecisionScheduleMultiLevelForwardWitness(t *testing.T) {
 	m := dynamicPrecisionSyntheticModel()
 	m.Quantize()
@@ -393,13 +374,9 @@ func TestPrecisionScheduleMultiLevelForwardWitness(t *testing.T) {
 		{Layer: 0, Role: RoleWeight, Phase: PhasePrefill},
 		{Layer: 1, Role: RoleWeight, Phase: PhasePrefill},
 	}
-	// The executor runs each point's forward closure at the level the schedule decided,
-	// so the levels below are the levels the pass ACTUALLY ran, not a decision side-note.
 	ran := map[Level]int{}
 	rec, distinct := got.RunScheduledPass(points, func(p Point, level Level) []float32 {
 		ran[level]++
-		// Execute the real forward arithmetic for this point at its decided level:
-		// F32 widens (Quant off), Q8_0 keeps the quantized path.
 		wasQuant := got.Quant
 		got.Quant = level == LevelQ8_0
 		logits := got.Prefill(prompt)
@@ -412,8 +389,6 @@ func TestPrecisionScheduleMultiLevelForwardWitness(t *testing.T) {
 	if distinct < 2 || rec.DistinctLevels() < 2 {
 		t.Fatalf("distinct levels = %d (receipt %d), want >= 2", distinct, rec.DistinctLevels())
 	}
-	// Falsification-resistant: every distinct level named by the receipt must be a level
-	// the executor actually RAN. Deleting the schedule would make len(ran)==0 and this fail.
 	if len(ran) < 2 {
 		t.Fatalf("executor ran %d distinct levels, want >= 2 (schedule was not executed)", len(ran))
 	}
@@ -448,17 +423,12 @@ func TestPrecisionScheduleMultiLevelForwardWitness(t *testing.T) {
 	}
 }
 
-// TestPrecisionScheduleScheduledPassWithoutSinkIsComplete guards the case where the caller
-// never installs a Session receipt sink: the RETURNED receipt must still name every admitted
-// level the pass spanned. Regression for a pass that executed two distinct levels yet
-// returned DistinctLevels()==0 when no sink was set.
 func TestPrecisionScheduleScheduledPassWithoutSinkIsComplete(t *testing.T) {
 	m := dynamicPrecisionSyntheticModel()
 	m.Quantize()
 
 	s := m.NewSession()
 	s.Quant = true
-	// Deliberately NO s.PrecisionReceipt: the returned receipt is the only record.
 	s.PrecisionSchedule = StaticSchedule(map[Point]Level{
 		{Layer: 0, Role: RoleWeight, Phase: PhasePrefill}: LevelF32,
 		{Layer: 1, Role: RoleWeight, Phase: PhasePrefill}: LevelQ8_0,
@@ -486,7 +456,5 @@ func TestPrecisionScheduleScheduledPassWithoutSinkIsComplete(t *testing.T) {
 		t.Fatalf("sink-less receipt Levels() = %v, want the two admitted levels", rec.Levels())
 	}
 }
-
-// --- local helpers (test-only, no source edits) ------------------------------
 
 const hex64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"

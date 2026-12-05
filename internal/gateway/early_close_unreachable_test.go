@@ -13,8 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/abi"
 )
 
-// startAcceptThenClose stands in for an ssh -L tunnel whose far end has no server:
-// every connection is accepted and closed before a single response byte is written.
 func startAcceptThenClose(t *testing.T) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -34,8 +32,6 @@ func startAcceptThenClose(t *testing.T) string {
 	return ln.Addr().String()
 }
 
-// startAcceptThenSilent accepts connections and never answers them. Each held connection
-// is released when ctx ends, so a test can stop the upstream without leaking goroutines.
 func startAcceptThenSilent(t *testing.T, ctx context.Context) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -78,10 +74,6 @@ func newAcceptThenCloseGateway(t *testing.T, addr string) *httptest.Server {
 	return ts
 }
 
-// TestMessagesAcceptThenCloseFailsFastAsUpstreamUnreachable: a dead upstream that accepts
-// then closes must fail well under 3 s. The non-streaming path answers 502 upstream_unreachable.
-// The streaming path has already committed 200 and message_start before the upstream call
-// (keep-alive contract), so its failure arrives as an in-band error frame instead.
 func TestMessagesAcceptThenCloseFailsFastAsUpstreamUnreachable(t *testing.T) {
 	ts := newAcceptThenCloseGateway(t, startAcceptThenClose(t))
 	for _, stream := range []string{"true", "false"} {
@@ -113,8 +105,6 @@ func TestMessagesAcceptThenCloseFailsFastAsUpstreamUnreachable(t *testing.T) {
 	}
 }
 
-// TestMessagesAcceptThenSilentStaysPending: an upstream that accepts but never answers is
-// slow prefill, not a dead upstream, so the request must still be pending at 10 s.
 func TestMessagesAcceptThenSilentStaysPending(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

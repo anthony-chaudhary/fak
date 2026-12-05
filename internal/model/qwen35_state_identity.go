@@ -24,9 +24,6 @@ const (
 	Qwen35MetalStateRoleGDNRecurrent = "gdn_recurrent"
 )
 
-// Qwen35MetalStateDigest identifies one already-host state slice without
-// exposing its contents. Equality is meaningful only within one arm and token
-// lineage; the hardware campaign retains the tolerant cross-arm oracle.
 type Qwen35MetalStateDigest struct {
 	Layer    int    `json:"layer"`
 	Role     string `json:"role"`
@@ -34,10 +31,6 @@ type Qwen35MetalStateDigest struct {
 	SHA256   string `json:"sha256"`
 }
 
-// Qwen35MetalStateIdentityReceipt binds a fresh exact-P32 Metal observation to
-// one opaque session owner and exact token lineage. Digest accounting covers
-// every canonical byte fed to SHA-256. GDN transfer accounting names the
-// existing final snapshot/seed work; hashing never adds a device readback.
 type Qwen35MetalStateIdentityReceipt struct {
 	Schema              string                   `json:"schema"`
 	Available           bool                     `json:"available"`
@@ -106,8 +99,6 @@ func newQwen35MetalStateIdentityObservation(tokenIDs []int) (*qwen35MetalStateId
 	}, nil
 }
 
-// EnableQwen35MetalStateIdentityReceipt opts one fresh exact-P32 Metal session
-// into state observation. It is independent of the sequence selector.
 func (s *Session) EnableQwen35MetalStateIdentityReceipt(tokenIDs []int) error {
 	if s == nil || s.M == nil || !s.M.Cfg.IsQwen35Hybrid() {
 		return &Qwen35MetalStateIdentityUnavailableError{Reason: "session is not a Qwen hybrid"}
@@ -129,8 +120,6 @@ func (s *Session) EnableQwen35MetalStateIdentityReceipt(tokenIDs []int) error {
 	return nil
 }
 
-// ResetQwen35MetalStateIdentityReceipt clears request observation only. It does
-// not reset KV, GDN owners, selection, or execution state.
 func (s *Session) ResetQwen35MetalStateIdentityReceipt() {
 	if s != nil {
 		s.qwen35MetalStateIdentity = nil
@@ -150,9 +139,6 @@ func cloneQwen35MetalStateIdentityReceipt(src Qwen35MetalStateIdentityReceipt) Q
 	return src
 }
 
-// FinalizeQwen35MetalStateIdentityReceipt seals the selector-off control arm
-// from its already-host KV and GDN state. The sequence arm is sealed by the GDN
-// finalizer so it can reuse those existing snapshots without another readback.
 func (s *Session) FinalizeQwen35MetalStateIdentityReceipt() (bool, error) {
 	if s == nil || s.qwen35MetalStateIdentity == nil {
 		return false, nil
@@ -431,8 +417,6 @@ func boolU64(v bool) uint64 {
 	return 0
 }
 
-// ValidateQwen35MetalStateIdentityReceipt fails closed on structural mutation
-// without requiring or exposing the tensor contents used to author the digests.
 func ValidateQwen35MetalStateIdentityReceipt(receipt Qwen35MetalStateIdentityReceipt) error {
 	if !receipt.Available || receipt.Schema != Qwen35MetalStateIdentitySchema || receipt.Tokens != 32 {
 		return fmt.Errorf("model: invalid Qwen Metal state identity header")

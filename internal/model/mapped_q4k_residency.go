@@ -7,13 +7,6 @@ import (
 	"strings"
 )
 
-// RetainMappedQ4KResidency prepares an ordinary resident model from the
-// lifetime-transferring dense loader, before publication or session creation.
-// Valid mapped payloads remain shared by CPU and Metal; other payloads are read
-// into owned, page-aligned storage. Models with a positive dense bound or an
-// expert streaming tier are refused. Callers must keep explicit streaming loads
-// on their original path, including the zero-budget stream-through policy.
-// A failed read leaves all tensor state and checkpoint ownership unchanged.
 func (m *Model) RetainMappedQ4KResidency() error {
 	if m == nil {
 		return fmt.Errorf("model: cannot retain mapped Q4_K residency on a nil model")
@@ -63,8 +56,6 @@ func (m *Model) RetainMappedQ4KResidency() error {
 			return fmt.Errorf("model: retain mapped Q4_K residency for %s: %w", weight.name, err)
 		}
 	}
-	// The dense descriptor loader also defers eligible non-Q4 K-quants. Prepare
-	// them here so this resident selection preserves their eager CPU residency.
 	for i := range prepared {
 		weight := &prepared[i]
 		if weight.q4k != nil {
@@ -84,9 +75,6 @@ func mappedResidentPayload(lazy *LazyQ4KRange) ([]byte, error) {
 		end := offset + lazy.Bytes
 		return span[offset:end:end], nil
 	}
-	// The shared materializer is format-agnostic: it reads only the range's
-	// byte count and offset. Use a fresh tensor and copied descriptor so reader
-	// validation cannot mutate the unpublished Q4 or K-quant tensor state.
 	tensor := q4kTensor{}
 	if lazy != nil {
 		source := *lazy
@@ -121,8 +109,6 @@ type mappedResidentWeightCloser struct {
 }
 
 func (c *mappedResidentWeightCloser) Close() error {
-	// CloseWeights has already detached sessions and released native handles.
-	// Drop CPU views before the checkpoint owner unmaps their shared backing.
 	for _, weight := range c.weights {
 		if weight.q4k != nil {
 			weight.q4k.raw, weight.q4k.lazy = nil, nil
@@ -134,8 +120,6 @@ func (c *mappedResidentWeightCloser) Close() error {
 	return c.owner.Close()
 }
 
-// MappedQ4KResidencyPlan summarizes which Q4_K / k-quant tensors were pinned hot
-// in mapped/aligned storage and which cold tensors remain lazy-streamed.
 type MappedQ4KResidencyPlan struct {
 	BudgetBytes   int64
 	PinnedBytes   int64
@@ -144,8 +128,6 @@ type MappedQ4KResidencyPlan struct {
 	StreamedNames []string
 }
 
-// isHotQ4KProjectionName reports whether name is a hot attention, shared-MLP,
-// or head/embedding projection that should be pinned before cold routed/layer tensors.
 func isHotQ4KProjectionName(name string) bool {
 	if name == "lm_head.weight" || name == tiedEmbeddingName || name == "token_embd.weight" || name == "output.weight" {
 		return true
@@ -162,11 +144,6 @@ func isHotQ4KProjectionName(name string) bool {
 	return false
 }
 
-// RetainMappedQ4KHotResidency pins hot Q4_K_M attention, shared-MLP, and head
-// projections up to budgetBytes while leaving cold layers lazy for streaming.
-// If budgetBytes <= 0 and m.denseResidentBoundBytes > 0, m.denseResidentBoundBytes
-// is used as the ceiling; if both are <= 0, all hot projections are pinned and
-// cold projections remain lazy-streamed.
 func (m *Model) RetainMappedQ4KHotResidency(budgetBytes int64) (MappedQ4KResidencyPlan, error) {
 	var plan MappedQ4KResidencyPlan
 	if m == nil {

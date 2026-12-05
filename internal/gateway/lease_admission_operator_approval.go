@@ -7,10 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/adjudicator"
 )
 
-// operatorApprovedLeaseOverride admits a call the operator approved (the floor
-// verdict carries posture=operator-approved) past a lease-admission DEFAULT_DENY,
-// recording the would-deny the same way the permissive workspace setting does.
-// A lease refusal with any other reason (a peer owns the tree) still stands.
 func operatorApprovedLeaseOverride(kernel abi.Verdict, wv *WireVerdict, lease WireVerdict) bool {
 	if kernel.Meta["posture"] != adjudicator.PostureOperatorApproved || lease.Reason != abi.ReasonName(abi.ReasonDefaultDeny) {
 		return false
@@ -27,8 +23,6 @@ func operatorApprovedLeaseOverride(kernel abi.Verdict, wv *WireVerdict, lease Wi
 	return true
 }
 
-// offerOperatorApproval stamps a lease-admission DEFAULT_DENY with the approval
-// id an operator could grant for this exact call.
 func offerOperatorApproval(lease *WireVerdict, tool, rawArgs string) {
 	if lease.Reason != abi.ReasonName(abi.ReasonDefaultDeny) {
 		return

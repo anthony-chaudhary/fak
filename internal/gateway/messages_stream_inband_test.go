@@ -1,13 +1,5 @@
 package gateway
 
-// messages_stream_inband_test.go — the gateway half of #5491, driven end to end through the
-// real handler exactly as the reported failure arrives: a client asks the flagship
-// `fak guard -- claude` passthrough to stream, and the upstream answers HTTP 200 +
-// text/event-stream and then refuses IN-BAND with an SSE `error` frame before any
-// message_start. Nothing has reached the client at that point, so the response is still fak's
-// to choose — and what it chooses must be the upstream's own signal, not a hardcoded 502 that
-// also cut off every second chance.
-
 import (
 	"io"
 	"net/http"
@@ -19,16 +11,11 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/abi"
 )
 
-// inBandRefusalFrames is the reported wire shape: a well-formed SSE `error` frame as the FIRST
-// event of an accepted (200) stream.
 func inBandRefusalFrames(errType string) string {
 	return "event: error\n" +
 		`data: {"type":"error","error":{"type":"` + errType + `","message":"Overloaded"}}` + "\n\n"
 }
 
-// writeInBandRefusal answers 200 + text/event-stream and immediately refuses. Retry-After: 0 is
-// a test-speed lever only (the retry loop honors it exactly as it does on a 429/503), so the
-// pinned attempt budget is spent without sleeping.
 func writeInBandRefusal(w http.ResponseWriter, errType string) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Retry-After", "0")
@@ -44,12 +31,6 @@ func inBandStreamInbound() []byte {
 		`"messages":[{"role":"user","content":"say hello"}]}`)
 }
 
-// The reported bug, end to end. A transient in-band refusal must be RETRIED across the pinned
-// budget (three upstream hits, not one), and once the budget is genuinely spent the client must
-// see the upstream's OWN condition — HTTP 529 / overloaded_error / upstream_overloaded — so a
-// wrapped client that backs off on an overload has something to branch on. Before the fix this
-// was one upstream hit and a hardcoded 502 whose errType(502) told the client `server_error`:
-// the gateway crashed, as far as anyone downstream could tell.
 func TestMessagesStreamInBandRefusalRetriesAndSurfacesUpstreamSignal(t *testing.T) {
 	t.Setenv("FAK_PLANNER_MAX_ATTEMPTS", "3")
 	t.Setenv("FAK_PLANNER_RETRY_BUDGET", "0")
@@ -89,8 +70,6 @@ func TestMessagesStreamInBandRefusalRetriesAndSurfacesUpstreamSignal(t *testing.
 	}
 }
 
-// The negative fence at the gateway: an in-band REQUEST error is not transient, so it surfaces
-// on the first try with its real status — no retry burst, and a 400 that reads as a 400.
 func TestMessagesStreamInBandRequestErrorSurfacesOnce(t *testing.T) {
 	t.Setenv("FAK_PLANNER_MAX_ATTEMPTS", "3")
 	t.Setenv("FAK_PLANNER_RETRY_BUDGET", "0")
@@ -126,10 +105,6 @@ func TestMessagesStreamInBandRequestErrorSurfacesOnce(t *testing.T) {
 	}
 }
 
-// The fallback half of #5491. An `error` frame this build cannot classify carries no status to
-// surface, so it must take the SAME door every other pre-start failure takes: the turn falls
-// back to the buffered path and the client still gets its turn — instead of being cut off by
-// the `wroteError` flag, which made the hardcoded 502 the one and only outcome.
 func TestMessagesStreamUnclassifiedInBandRefusalFallsBackToBuffered(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})

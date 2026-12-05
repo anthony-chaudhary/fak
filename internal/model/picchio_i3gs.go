@@ -16,8 +16,6 @@ const (
 	picchioI3ScaleFloor = 1e-8
 )
 
-// QuantizeI3GS64 quantizes a row-major float32 matrix [rows, cols] into INT3 gs64
-// bit-planes (24 bytes/group) and per-group float32 scales. cols must be a multiple of 64.
 func QuantizeI3GS64(src []float32, rows, cols int) (planes []byte, scales []float32, err error) {
 	if rows <= 0 || cols <= 0 || cols%PicchioI3GroupSize != 0 {
 		return nil, nil, fmt.Errorf("model: invalid i3gs64 shape [%d,%d]", rows, cols)

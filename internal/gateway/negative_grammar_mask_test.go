@@ -7,11 +7,6 @@ import (
 )
 
 func TestGrammarMaskMonotonicityWitness(t *testing.T) {
-	// First witness requirements (#9925):
-	// 1. Seed -inf outside tokenizer vocabulary (e.g. padded vocabulary tail).
-	// 2. Apply grammar masks (including masks that mistakenly mark padded tokens as valid).
-	// 3. Assert no previously impossible (-inf) token becomes finite under any grammar state.
-	// 4. Verification that valid tokens are properly filtered.
 
 	vocabSize := 1024
 	tokenizerVocabLimit := 1000

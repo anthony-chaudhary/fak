@@ -34,10 +34,6 @@ func (b *ringPreUploadAsyncBackend) UploadAsync(src compute.Tensor, dtype comput
 	return t, f
 }
 
-// The ring must reject an oversized miss before building its source or issuing a
-// doomed upload. This checks the actual lifecycle, not only the post-Free ledger.
-// The caller's permanent/host fallback and successful-miss allocation order are
-// deliberately outside this contract; this is not a session-wide memory bound.
 // fak-test:runtime fast est=10ms lane=default
 func TestPagedRingOversizedMissSkipsUpload(t *testing.T) {
 	for _, tc := range []struct {
@@ -67,7 +63,6 @@ func TestPagedRingOversizedMissSkipsUpload(t *testing.T) {
 					t.Fatal(err)
 				}
 				r = sh.ring
-				// Ring primitives are called under the shared owner's lock.
 				sh.mu.Lock()
 				defer sh.mu.Unlock()
 			}
@@ -94,8 +89,6 @@ func TestPagedRingOversizedMissSkipsUpload(t *testing.T) {
 				builds++
 				return compute.NewF32(compute.Default(), []int{3}, []float32{3, 4, 5})
 			}
-			// Include the int64 ceiling: the guard must not add byte counts
-			// and overflow while deciding a guaranteed oversized miss.
 			oversizedBytes := int64(12)
 			if tc.async {
 				oversizedBytes = int64(^uint64(0) >> 1)
@@ -119,8 +112,6 @@ func TestPagedRingOversizedMissSkipsUpload(t *testing.T) {
 				t.Fatal("oversized refusal was not reconciled in the shared ledger")
 			}
 
-			// Existing residents have immutable pool descriptors. A repeated key
-			// remains a hit even if a caller supplies different byte metadata.
 			hit, ok := r.stage("warm", mk, compute.F32, 12, false)
 			if !ok || hit.Buf() != warm.Buf() || builds != 0 || rec.uploads != 2 || rec.frees != 1 || r.hit != 1 || r.refused != 1 {
 				t.Fatal("oversized-miss guard changed the existing-resident hit path")

@@ -32,7 +32,6 @@ func TestGatewayArmsEndpoints(t *testing.T) {
 
 	mux := srv.Handler()
 
-	// 1. GET /v1/fak/arms initially empty
 	req := httptest.NewRequest("GET", "/v1/fak/arms", nil)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
@@ -48,7 +47,6 @@ func TestGatewayArmsEndpoints(t *testing.T) {
 		t.Errorf("expected 0 arms, got %d", snap.TotalArms)
 	}
 
-	// 2. POST /v1/fak/arms/lease to acquire a lease
 	leaseReqBody := researcharm.LeaseRequest{
 		ArmID:       "bench-arm",
 		Mode:        researcharm.LeaseModeShared,
@@ -75,7 +73,6 @@ func TestGatewayArmsEndpoints(t *testing.T) {
 		t.Errorf("expected token in lease response")
 	}
 
-	// 3. GET /v1/fak/arms/lease to list active leases
 	req = httptest.NewRequest("GET", "/v1/fak/arms/lease", nil)
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
@@ -90,7 +87,6 @@ func TestGatewayArmsEndpoints(t *testing.T) {
 		t.Errorf("expected 1 lease for bench-arm, got %+v", leases)
 	}
 
-	// 4. POST /v1/fak/arms/limits
 	limReqBody := researcharm.LimitRequest{
 		ArmID:          "bench-arm",
 		MaxConcurrency: 4,
@@ -104,7 +100,6 @@ func TestGatewayArmsEndpoints(t *testing.T) {
 		t.Fatalf("expected 200, got %d", rec.Code)
 	}
 
-	// 5. DELETE /v1/fak/arms/lease to release
 	req = httptest.NewRequest("DELETE", "/v1/fak/arms/lease?id="+acquiredLease.ID+"&token="+acquiredLease.Token, nil)
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
@@ -120,7 +115,6 @@ func TestGatewayArmsThrottling(t *testing.T) {
 
 	mux := srv.Handler()
 
-	// Acquire and occupy the 1 concurrency slot for arm "arm-throttle"
 	reqManual := httptest.NewRequest("POST", "/manual", nil)
 	reqManual.Header.Set("X-Fak-Project-Arm", "arm-throttle")
 	l1, err := coord.Admit(context.Background(), reqManual, "/manual", "trace-manual")
@@ -129,7 +123,6 @@ func TestGatewayArmsThrottling(t *testing.T) {
 	}
 	defer l1.Done(0, nil)
 
-	// Send request with same arm "arm-throttle" -> should fail with 429 Too Many Requests
 	chatBody := map[string]any{
 		"model": "fak-mock",
 		"messages": []map[string]string{
@@ -151,10 +144,6 @@ func TestGatewayArmsThrottling(t *testing.T) {
 	}
 }
 
-// TestGatewayArmsThrottlingQueuesWhenWaitConfigured witnesses #14357: with an
-// arm admission wait configured, a request that arrives at a saturated arm
-// queues for a freed slot instead of taking the immediate 429 — and succeeds
-// once the slot frees.
 func TestGatewayArmsThrottlingQueuesWhenWaitConfigured(t *testing.T) {
 	srv := newArmsTestServer(t)
 	coord := researcharm.NewCoordinator(1) // Limit = 1 request per arm
@@ -188,7 +177,6 @@ func TestGatewayArmsThrottlingQueuesWhenWaitConfigured(t *testing.T) {
 		mux.ServeHTTP(rec, req)
 	}()
 
-	// Let the proxied request queue on the saturated arm, then free the slot.
 	time.Sleep(200 * time.Millisecond)
 	l1.Done(0, nil)
 
@@ -208,7 +196,6 @@ func TestGatewayArmsExclusiveLease(t *testing.T) {
 	coord := researcharm.NewCoordinator(10)
 	srv.SetResearchArmCoordinator(coord)
 
-	// Acquire exclusive lease for arm "owner-arm"
 	_, err := coord.AcquireLease(researcharm.LeaseRequest{
 		ArmID: "owner-arm",
 		Mode:  researcharm.LeaseModeExclusive,
@@ -220,7 +207,6 @@ func TestGatewayArmsExclusiveLease(t *testing.T) {
 
 	mux := srv.Handler()
 
-	// Request from "other-arm" should fail with 429
 	chatBody := map[string]any{
 		"model": "fak-mock",
 		"messages": []map[string]string{
@@ -238,7 +224,6 @@ func TestGatewayArmsExclusiveLease(t *testing.T) {
 		t.Fatalf("expected 429 Too Many Requests on exclusive hold, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// Request from "owner-arm" should succeed
 	reqOwner := httptest.NewRequest("POST", "/v1/chat/completions", bytes.NewReader(bodyBytes))
 	reqOwner.Header.Set("Content-Type", "application/json")
 	reqOwner.Header.Set("X-Fak-Project-Arm", "owner-arm")

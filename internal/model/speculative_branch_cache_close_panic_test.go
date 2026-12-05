@@ -22,12 +22,10 @@ func (b *branchCacheClosePanicBackend) FlushBatch() {
 	panic(b.fault)
 }
 
-// Retirement must precede fallible teardown: sync.Once does not retry a panic.
 // fak-test:runtime fast est=1ms lane=default
 func TestSessionCloseDetachesBranchCacheBeforeCleanupPanic(t *testing.T) {
 	fault := errors.New("branch-cache close cleanup")
 	be := &branchCacheClosePanicBackend{Backend: compute.Default(), fault: fault}
-	// No model pin or device allocations: this isolates the registry lifetime.
 	s := &Session{Backend: be}
 	t.Cleanup(func() { DetachBranchCache(s) })
 	cache := NewSpeculativeBranchCache(SpeculativeBranchCacheConfig{MaxEntries: 1})

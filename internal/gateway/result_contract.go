@@ -10,10 +10,6 @@ import (
 
 const reasonResultShapeMismatch = "RESULT_SHAPE_MISMATCH"
 
-// resultContractAdmission validates raw result bytes against the originating
-// tool's complete output contract. It is pure and runs before ordinary result
-// admission, so a malformed value can only cross the boundary as a quarantine
-// stub. The returned receipt contains shape only, never result contents.
 func resultContractAdmission(tool string, tools []agent.ToolDef, raw string) (*toolshape.ResultShapeReceipt, *WireVerdict, string) {
 	var parameters json.RawMessage
 	for i := range tools {

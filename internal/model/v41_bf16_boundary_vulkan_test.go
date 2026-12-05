@@ -16,11 +16,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// A reviewed record binds configured artifact files to the candidate and build
-// commands under immutable-artifact execution. It is not a runtime attestation
-// of module bytes already loaded into Vulkan before this test started.
-// The expected record digest and revision come from the external review, not
-// from fields a test hashes and then trusts in its own freshly made document.
 type v41BF16BoundaryBuildRecord struct {
 	Schema         string   `json:"schema"`
 	SourceRevision string   `json:"source_revision"`
@@ -75,8 +70,6 @@ func v41BF16BoundaryProvenance(t *testing.T) {
 	if bundle == "" {
 		t.Fatal("explicit reviewed shader bundle required")
 	}
-	// Reviewed CGO_LDFLAGS may point at a scratch directory. Bind that explicit
-	// archive choice, never force generated artifacts into the source checkout.
 	archive := os.Getenv("FAK_V41_BF16_BOUNDARY_WITNESS_ARCHIVE")
 	if !filepath.IsAbs(archive) || filepath.Clean(record.Files["native_archive"].Path) != filepath.Clean(archive) {
 		t.Fatal("record does not name the explicitly reviewed witness archive")
@@ -109,12 +102,6 @@ func v41BF16BoundaryProvenance(t *testing.T) {
 	t.Logf("reviewed BF16 witness source=%s record_sha256=%s", revision, expected)
 }
 
-// Deferred physical witness source. The tag selects a distinct archive whose
-// witness-only symbols are absent in production, so wrong-archive linking fails.
-// The reviewed record must cover the freshly built test binary, source, shim,
-// header and optional module. It does not promote a trusted bundle registry.
-// Bound: one raw 26-word dispatch, one 4096-value model-seam dispatch, and a
-// synthetic two-token prefill plus one decode. There is no full-checkpoint claim.
 // fak-test:runtime integration est=30s lane=optin
 func TestV41BF16BoundaryVulkan(t *testing.T) {
 	if os.Getenv("FAK_VULKAN_REQUIRE_DEVICE") != "1" || os.Getenv("FAK_VULKAN_EXPECT_DEVICE") == "" || os.Getenv("FAK_VULKAN_DISPATCH_PROFILE") != "1" {
@@ -134,7 +121,6 @@ func TestV41BF16BoundaryVulkan(t *testing.T) {
 		t.Fatal("witness-tagged module was not admitted")
 	}
 	snapshot := func() compute.BackendExecutionSnapshot {
-		// Free parks rows in the backend reuse pool; drain it so live bytes count owned allocations only.
 		if pool, ok := be.(interface{ Trim() }); ok {
 			pool.Trim()
 		}
@@ -144,7 +130,6 @@ func TestV41BF16BoundaryVulkan(t *testing.T) {
 		}
 		return value
 	}
-	// Raw primitive matches host bit semantics even for NaN patterns that wrap.
 	words := []uint32{0, 0x80000000, 1, 0x80000001, 0x7fff, 0x8000, 0x8001, 0x18000, 0x818000, 0x3f807fff, 0x3f808000, 0x3f808001, 0x3f818000, 0xbf808000, 0xbf818000, 0x7f7f7fff, 0x7f7f8000, 0xff7f8000, 0x7f800000, 0xff800000, 0x7f800001, 0x7fc00000, 0x7fffffff, 0xff800001, 0xffc01234, 0xffffffff}
 	values := make([]float32, len(words))
 	for i, word := range words {
@@ -166,7 +151,6 @@ func TestV41BF16BoundaryVulkan(t *testing.T) {
 			t.Fatalf("raw word %08x mismatch: %08x", words[i], math.Float32bits(value))
 		}
 	}
-	// The finite-only model boundary owns the result and checks exact transfers.
 	s := &Session{M: &Model{}, Backend: be, halW: map[string]compute.Tensor{}}
 	defer s.Close()
 	row := make([]float32, 4096)
@@ -193,7 +177,6 @@ func TestV41BF16BoundaryVulkan(t *testing.T) {
 			t.Fatalf("finite copy lane %d mismatch", i)
 		}
 	}
-	// Exercise the real production consumer with every other seam identical.
 	m := v41FullStepPatchedNorms(t)
 	device, err := m.NewBackendSessionChecked(be)
 	if err != nil {

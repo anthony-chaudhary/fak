@@ -35,19 +35,6 @@ func (p *scriptedAnthropicSubagentPlanner) Complete(_ context.Context, msgs []ag
 	return comp, nil
 }
 
-// TestAnthropicMessagesSubagentDepthFoldAndPrefixReuseE2E is the E2E HTTP witness on
-// /v1/messages proving four mechanisms hold together under varying Claude Code
-// x-anthropic-billing-header system blocks:
-//  1. Coordinator (depth 0) spawns a subagent tool call and warms the cache.
-//  2. Subagent (depth 1 via X-Fak-Session-Depth) reuses the coordinator's prefix via
-//     Usage.CacheReadInputTokens (cross_session + crossAgentReuseLedger) while its
-//     nested spawn is refused by SubagentDepthRule (SUBAGENT_DEPTH_EXCEEDED) and its
-//     read call is allowed.
-//  3. Coordinator turn 2 (with a fresh billing header) keeps the same conversationKey
-//     (same_session reuse) and has an unwitnessed subagent done-claim folded as
-//     RESIDUAL / LOOP_DONE_UNWITNESSED by subagentDoneVerdict.
-//  4. Coordinator turn 3 with a witnessed subagent result (commit marker) folds clean.
-//
 // fak-test:runtime fast est=2s
 func TestAnthropicMessagesSubagentDepthFoldAndPrefixReuseE2E(t *testing.T) {
 	inKernelMeta := func(prompt, cached int) *cachemeta.Entry {
@@ -62,7 +49,6 @@ func TestAnthropicMessagesSubagentDepthFoldAndPrefixReuseE2E(t *testing.T) {
 
 	planner := &scriptedAnthropicSubagentPlanner{
 		turns: []*agent.Completion{
-			// Turn 1: coordinator (depth 0) cold cache write, spawns "task".
 			{
 				Model: "claude-local",
 				Message: agent.Message{
@@ -79,8 +65,6 @@ func TestAnthropicMessagesSubagentDepthFoldAndPrefixReuseE2E(t *testing.T) {
 					CacheCreationInputTokens: 80,
 				},
 			},
-			// Turn 2: subagent (depth 1) reuses 70 tokens via CacheReadInputTokens only;
-			// proposes nested "task" (must be refused) and "fak_read" (must be allowed).
 			{
 				Model: "claude-local",
 				Message: agent.Message{
@@ -98,8 +82,6 @@ func TestAnthropicMessagesSubagentDepthFoldAndPrefixReuseE2E(t *testing.T) {
 					CacheReadInputTokens: 70,
 				},
 			},
-			// Turn 3: coordinator folds unwitnessed subagent result; 110 tokens reused
-			// from its own Turn 1 footprint (115) -> same_session.
 			{
 				Model: "claude-local",
 				Message: agent.Message{
@@ -114,7 +96,6 @@ func TestAnthropicMessagesSubagentDepthFoldAndPrefixReuseE2E(t *testing.T) {
 					CacheReadInputTokens: 110,
 				},
 			},
-			// Turn 4: coordinator folds witnessed subagent result (commit marker).
 			{
 				Model: "claude-local",
 				Message: agent.Message{
@@ -184,7 +165,6 @@ func TestAnthropicMessagesSubagentDepthFoldAndPrefixReuseE2E(t *testing.T) {
 	const toolsJSON = `[{"name":"task","input_schema":{"type":"object"}},{"name":"fak_read","input_schema":{"type":"object"}}]`
 	const sessionID = "launch-anthropic-e2e"
 
-	// Turn 1: coordinator (depth 0, billing header A).
 	turn1 := postMsg(`{
 		"model":"claude-local",
 		"max_tokens":128,
@@ -211,7 +191,6 @@ func TestAnthropicMessagesSubagentDepthFoldAndPrefixReuseE2E(t *testing.T) {
 		t.Fatalf("turn1 (depth 0) dropped root task spawn: content=%+v", turn1.Content)
 	}
 
-	// Turn 2: subagent (depth 1, billing header B).
 	turn2 := postMsg(`{
 		"model":"claude-local",
 		"max_tokens":128,
@@ -249,7 +228,6 @@ func TestAnthropicMessagesSubagentDepthFoldAndPrefixReuseE2E(t *testing.T) {
 		t.Fatalf("turn2 missing DENY/%s adjudication for task: %+v", ReasonSubagentDepthExceeded, turn2.Fak.Adjudications)
 	}
 
-	// Turn 3: coordinator folds unwitnessed subagent completion claim (billing header C).
 	turn3 := postMsg(`{
 		"model":"claude-local",
 		"max_tokens":128,
@@ -274,12 +252,6 @@ func TestAnthropicMessagesSubagentDepthFoldAndPrefixReuseE2E(t *testing.T) {
 			ra3.Verdict, ReasonLoopBodyUnwitnessed, subagentFoldBy)
 	}
 
-	// Check /metrics and crossAgentReuseLedger after Turn 3:
-	// - Turn 1: cold (100 resident prompt, 0 matched)
-	// - Turn 2: cross_session (90 resident prompt, 70 matched via CacheReadInputTokens)
-	// - Turn 3: same_session (140 resident prompt, 110 matched via CacheReadInputTokens)
-	// Varying x-anthropic-billing-header blocks must NOT split Turn 1 and Turn 3 into
-	// different conversationKeys.
 	resp, err := http.Get(ts.URL + "/metrics")
 	if err != nil {
 		t.Fatal(err)
@@ -309,7 +281,6 @@ func TestAnthropicMessagesSubagentDepthFoldAndPrefixReuseE2E(t *testing.T) {
 		}
 	}
 
-	// Turn 4: coordinator folds a WITNESSED subagent completion claim (git commit marker).
 	turn4 := postMsg(`{
 		"model":"claude-local",
 		"max_tokens":128,
@@ -333,7 +304,6 @@ func TestAnthropicMessagesSubagentDepthFoldAndPrefixReuseE2E(t *testing.T) {
 		}
 	}
 
-	// Verify billing-header stripping reached the planner on every turn.
 	planner.mu.Lock()
 	defer planner.mu.Unlock()
 	if len(planner.messages) != 4 {

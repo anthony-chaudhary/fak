@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// Real compressed source/reader execution witnesses capture after a cache restore.
-// The estimate is unmeasured; this establishes ownership, not physical speed.
 // fak-test:runtime medium est=1s lane=default
 func TestV41RecaptureImmutablePrefix(t *testing.T) {
 	m := v41CompressorTestFixtureIndex(t, 128)
@@ -114,8 +112,6 @@ func TestV41RecaptureImmutablePrefix(t *testing.T) {
 		t.Fatal("public Clone exposed captured payload for mutation")
 	}
 	public.Close()
-	// Successful admission flattens descriptors, keeping old sealed payload and
-	// moving only this capture's copied overlays into its new immutable owner.
 	base := recaptured.v41.attn.publicationPrefix
 	local := recaptured.v41.attn.kvPublications[second]
 	recaptured.PrepareForCache()

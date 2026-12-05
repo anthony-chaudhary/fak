@@ -1,10 +1,5 @@
 package model
 
-// Audit witness tests for exact proposal-distribution (effective q) acceptance
-// and request/position-keyed draws in the ordinary drafting path:
-// BuildSpecRejectionPlan over TargetProbabilityRows with UnitCDF24 draft
-// evidence is the weighted route the serve-path sampled MTP round uses.
-//
 // fak-test:runtime medium est=3s lane=default
 
 import (
@@ -13,9 +8,6 @@ import (
 	"testing"
 )
 
-// effectiveQLogProbs mirrors the drafter's own LogProbs construction
-// (qwen35_mtp_draft.go proposalTokenEvidence): float32 log of each processed-q
-// probability, -Inf where the probability is zero.
 func effectiveQLogProbs(q []float32) []float32 {
 	out := make([]float32, len(q))
 	for i, p := range q {
@@ -28,8 +20,6 @@ func effectiveQLogProbs(q []float32) []float32 {
 	return out
 }
 
-// effectiveQEvidence builds one admissible stochastic draft evidence row bound
-// to token under processed distribution q, exactly as the sampled drafter does.
 func effectiveQEvidence(token int, q []float32) DraftTokenEvidence {
 	return DraftTokenEvidence{
 		Token:       token,
@@ -40,8 +30,6 @@ func effectiveQEvidence(token int, q []float32) DraftTokenEvidence {
 	}
 }
 
-// effectiveQTargetRow wraps full-vocabulary target weights with the mass they
-// actually sum to, so validateSpecProbabilityRow sees an exact match.
 func effectiveQTargetRow(weights []float64) SpecProbabilityRow {
 	row := SpecProbabilityRow{Weights: append([]float64(nil), weights...)}
 	for _, w := range row.Weights {
@@ -50,8 +38,6 @@ func effectiveQTargetRow(weights []float64) SpecProbabilityRow {
 	return row
 }
 
-// effectiveQKey folds a seed to a non-zero request key the way the planner's
-// sampledMTPRequestKey does (zero is the unkeyed sentinel).
 func effectiveQKey(seed uint64) uint64 {
 	key := SplitMix64(seed)
 	if key == 0 {
@@ -60,20 +46,12 @@ func effectiveQKey(seed uint64) uint64 {
 	return key
 }
 
-// TestEffectiveQNegativeControlMisreportedQChangesAcceptance is the negative
-// control: a deliberately misreported q must change the acceptance decision,
-// the reported acceptance probability, and the outcome distribution. If the
-// math ignored q, both plans would agree.
 func TestEffectiveQNegativeControlMisreportedQChangesAcceptance(t *testing.T) {
 	const vocab = 4
 	pBoundary := effectiveQTargetRow([]float64{0.5, 0.3, 0.15, 0.05})
 	pBonus := effectiveQTargetRow([]float64{0.2, 0.2, 0.3, 0.3})
 
-	// True effective q: the distribution the drafter actually sampled from.
-	// alpha = min(1, 0.5/0.4) = 1, so the drafted token always accepts.
 	qTrue := []float32{0.4, 0.3, 0.2, 0.1}
-	// Deliberately misreported q: overstates the drafted token.
-	// alpha ~= min(1, 0.5/0.9) ~= 0.5556.
 	qWrong := []float32{0.9, 0.05, 0.04, 0.01}
 
 	build := func(q []float32, key uint64, step int) (SpecRejectionPlan, error) {
@@ -96,8 +74,6 @@ func TestEffectiveQNegativeControlMisreportedQChangesAcceptance(t *testing.T) {
 		t.Fatalf("misreported-q acceptance probability = %v, want ~0.5556; q is not entering the ratio", alphaWrong)
 	}
 
-	// Find a request key whose accept coin falls strictly between the two
-	// alphas: accepted under the true q, rejected under the misreported q.
 	var key uint64
 	for seed := uint64(1); ; seed++ {
 		candidate := effectiveQKey(seed)
@@ -126,8 +102,6 @@ func TestEffectiveQNegativeControlMisreportedQChangesAcceptance(t *testing.T) {
 	if planWrong.RejectedAt != 0 || len(planWrong.AcceptedTokens) != 0 {
 		t.Fatalf("misreported-q plan = %+v, want rejection at position 0", planWrong)
 	}
-	// The lossless residual (p - q)+ has zero mass on the drafted token under
-	// the misreported q, so the correction must come from another token.
 	if planWrong.CorrectionToken < 0 || planWrong.CorrectionToken >= vocab || planWrong.CorrectionToken == 0 {
 		t.Fatalf("misreported-q correction token = %d, want one of {1,2,3}", planWrong.CorrectionToken)
 	}
@@ -136,8 +110,6 @@ func TestEffectiveQNegativeControlMisreportedQChangesAcceptance(t *testing.T) {
 			planTrue.AcceptProb[0], planWrong.AcceptProb[0])
 	}
 
-	// Distribution check: across many independent positions the accept fraction
-	// must move with q (all accepted under the true q, ~alphaWrong under the lie).
 	const positions = 512
 	acceptedTrue, acceptedWrong := 0, 0
 	for i := 0; i < positions; i++ {
@@ -167,10 +139,6 @@ func TestEffectiveQNegativeControlMisreportedQChangesAcceptance(t *testing.T) {
 	}
 }
 
-// TestEffectiveQDrawKeyingPermutationAndBatchWidthInvariance pins the
-// request/position keying contract: a request's plan depends only on its own
-// request key, step offset, and distributions -- never on which other requests
-// share the batch, their order, or the batch width.
 func TestEffectiveQDrawKeyingPermutationAndBatchWidthInvariance(t *testing.T) {
 	type req struct {
 		name string
@@ -251,8 +219,6 @@ func TestEffectiveQDrawKeyingPermutationAndBatchWidthInvariance(t *testing.T) {
 		t.Fatalf("distinct requests produced identical plans; shared state suspected")
 	}
 
-	// Direct coin independence: drawing every one of B's coins in between does
-	// not move A's coin.
 	coinBefore := KeyedUniform64(a.key, DomainAcceptCoin, 0)
 	for domain := DomainTag(0x1); domain <= DomainTag(0x4); domain++ {
 		for step := 0; step < 8; step++ {
@@ -265,10 +231,6 @@ func TestEffectiveQDrawKeyingPermutationAndBatchWidthInvariance(t *testing.T) {
 	}
 }
 
-// TestEffectiveQGridLawMatchesProducerDraws sweeps the full 2^24 draw grid and
-// proves expandDraftSamplingLaw -- the q the acceptance ratio consumes --
-// assigns each token exactly the mass the producer's SampleFromDistribution
-// actually realizes over its 24-bit uniform draws.
 func TestEffectiveQGridLawMatchesProducerDraws(t *testing.T) {
 	v, err := NewQwen38SampledSpeculativeVerifier(Qwen38SamplerConfig{Temperature: 1, TopP: 1})
 	if err != nil {

@@ -10,9 +10,6 @@ import (
 	"time"
 )
 
-// raceEnabled reports whether the test binary was built with -race. The race detector injects
-// scheduling points that defeat GOMAXPROCS(1) serialization, so the ordering test must skip
-// under it rather than assert a dispatch order the runtime no longer preserves.
 func raceEnabled() bool {
 	bi, ok := debug.ReadBuildInfo()
 	if !ok {
@@ -26,25 +23,12 @@ func raceEnabled() bool {
 	return false
 }
 
-// expert_one_copy_fill_test.go — independent adversarial witnesses for the checkpoint expert
-// tier's one-copy read-span identity accessor and its Prefetch dedupe / ascending-dispatch /
-// bounded-concurrency contract.
-//
-// These tests are written from the contract alone. They probe the edges a straightforward
-// implementation may omit: e == -1 and e == Experts, duplicate names in one Prefetch call,
-// dispatch ordering under a serialized reader, and the concurrency ceiling with every name
-// on a distinct expert (so nothing is coalesced). Nothing here reads the implementation.
-
-// newOneCopyBlob returns deterministic non-repeating bytes, so a wrong byte range can never
-// coincidentally equal the right one.
 func newOneCopyBlob(n int, seed int64) []byte {
 	blob := make([]byte, n)
 	rand.New(rand.NewSource(seed)).Read(blob)
 	return blob
 }
 
-// orderReaderAt is an io.ReaderAt that records every request offset in arrival order under a
-// mutex, holds each read briefly, and tracks peak overlap.
 type orderReaderAt struct {
 	r        *bytes.Reader
 	mu       sync.Mutex
@@ -70,10 +54,6 @@ func (o *orderReaderAt) ReadAt(p []byte, off int64) (int, error) {
 	return n, err
 }
 
-// immediateReaderAt records each offset the instant ReadAt is entered and never yields before
-// recording. Combined with GOMAXPROCS(1) it serializes the read goroutines so their recording
-// order reflects the tier's dispatch order rather than scheduler luck. (Under GOMAXPROCS>1 a
-// mutex-holding variant still reordered, because sync.Mutex handoff is not FIFO.)
 type immediateReaderAt struct {
 	r       *bytes.Reader
 	mu      sync.Mutex
@@ -94,8 +74,6 @@ func (o *orderReaderAt) recorded() ([]int64, int) {
 	return cp, o.peak
 }
 
-// oneCopyGateTier builds one fused gate projection with `experts` experts and a reader we
-// control, so every expert name maps to a distinct byte range and nothing can coalesce.
 func oneCopyGateTier(t *testing.T, experts int, sleep time.Duration, seed int64) (*ExpertCheckpointTier, *orderReaderAt, []byte, int64) {
 	t.Helper()
 	const H = 256
@@ -113,9 +91,6 @@ func oneCopyGateTier(t *testing.T, experts int, sleep time.Duration, seed int64)
 	return tier, src, blob, stride
 }
 
-// oneCopyFusedTierBeforeReader builds the full three-projection layout (gate/up/down, 4 experts)
-// behind a caller-supplied reader, matching the fused offsets AddShard expects. It returns the
-// tier and the blob so byte tests can slice it.
 func oneCopyFusedTierBeforeReader(t *testing.T, r *immediateReaderAt) (*ExpertCheckpointTier, []byte, int64) {
 	t.Helper()
 	const H, E = 256, 4
@@ -136,8 +111,6 @@ func oneCopyFusedTierBeforeReader(t *testing.T, r *immediateReaderAt) (*ExpertCh
 	return tier, blob, stride
 }
 
-// TestExpertReadSpanIdentity pins the exact byte range accessor. It must be the fused slab's
-// offset plus e strides, with size equal to one stride, and it must move no payload bytes.
 // fak-test:runtime fast est=300ms lane=default
 func TestExpertReadSpanIdentity(t *testing.T) {
 	fix := newGGUFExpertFixture(t)
@@ -168,12 +141,10 @@ func TestExpertReadSpanIdentity(t *testing.T) {
 			t.Fatalf("expertReadSpan(%s, %d) size = %d, want stride %d", d.Name, e, size, wantStride)
 		}
 	}
-	// The accessor is a directory lookup; the fixture reader must not have seen a single read.
 	if len(rec.calls) != 0 {
 		t.Fatalf("expertReadSpan moved %d payload reads, want 0", len(rec.calls))
 	}
 
-	// Cross-check against the resident slice the streamed read is supposed to reproduce.
 	off, size, ok := src.expertReadSpan(d.Name, 2)
 	if !ok {
 		t.Fatal("expertReadSpan(down, 2) declined")
@@ -184,8 +155,6 @@ func TestExpertReadSpanIdentity(t *testing.T) {
 	}
 }
 
-// TestExpertReadSpanRejectsUnknownAndOutOfRange probes the ok=false boundaries: an unknown
-// tensor, e = -1, and e == Experts (the first out-of-range index).
 // fak-test:runtime fast est=300ms lane=default
 func TestExpertReadSpanRejectsUnknownAndOutOfRange(t *testing.T) {
 	fix := newGGUFExpertFixture(t)
@@ -218,14 +187,11 @@ func TestExpertReadSpanRejectsUnknownAndOutOfRange(t *testing.T) {
 		})
 	}
 
-	// The last valid expert must still be accepted, so the boundary is exclusive, not off-by-one.
 	if _, _, ok := src.expertReadSpan(d.Name, d.Experts-1); !ok {
 		t.Fatalf("expertReadSpan(%s, %d) declined the last valid expert", d.Name, d.Experts-1)
 	}
 }
 
-// TestExpertCheckpointPrefetchDedupesRepeatedName repeats one name three times in a single
-// call: exactly one read must start and the return value must count it once.
 // fak-test:runtime fast est=300ms lane=default
 func TestExpertCheckpointPrefetchDedupesRepeatedName(t *testing.T) {
 	tier, src, _, _ := oneCopyGateTier(t, 1, 5*time.Millisecond, 3)
@@ -245,19 +211,11 @@ func TestExpertCheckpointPrefetchDedupesRepeatedName(t *testing.T) {
 		t.Fatalf("Stats().Prefetched = %d, want 1", st.Prefetched)
 	}
 
-	// And the one read must actually serve a later demand.
 	if _, err := tier.fault(name); err != nil {
 		t.Fatalf("fault after a deduped prefetch: %v", err)
 	}
 }
 
-// TestExpertCheckpointPrefetchDispatchesAscendingOffsets feeds names in reverse offset order
-// in a single Prefetch call and asserts the reader observed strictly ascending byte offsets.
-//
-// Global order is only observable when the work is serialized, so runtime.GOMAXPROCS is pinned
-// to 1 and the reader records without yielding: the read goroutines then run in the order the
-// tier dispatched them. The reversed input makes the assertion non-trivial — an unsorted tier
-// would record the reversed offsets and fail immediately.
 // fak-test:runtime fast est=300ms lane=default
 func TestExpertCheckpointPrefetchDispatchesAscendingOffsets(t *testing.T) {
 	if raceEnabled() {
@@ -269,7 +227,6 @@ func TestExpertCheckpointPrefetchDispatchesAscendingOffsets(t *testing.T) {
 	src := &immediateReaderAt{}
 	tier, _, _ := oneCopyFusedTierBeforeReader(t, src)
 
-	// Reverse of the ascending-offset order: down e3..e0, up e3..e0, gate e3..e0.
 	var names []string
 	for _, proj := range []string{"down", "up", "gate"} {
 		for e := 3; e >= 0; e-- {
@@ -293,16 +250,11 @@ func TestExpertCheckpointPrefetchDispatchesAscendingOffsets(t *testing.T) {
 				i, offsets[i], offsets[i-1], offsets)
 		}
 	}
-	// The first dispatch must be the globally smallest span, which the reversed input makes
-	// non-trivial: gate expert 0 at offset 0.
 	if offsets[0] != 0 {
 		t.Fatalf("first dispatched offset = %d, want 0 (gate expert 0); reversed input was not sorted", offsets[0])
 	}
 }
 
-// TestExpertCheckpointPrefetchBoundsConcurrency launches 32 names on 32 distinct experts and
-// asserts the peak in-flight count never exceeds 8, while proving the bound is not silently
-// one by requiring genuine overlap.
 // fak-test:runtime medium est=1s lane=default
 func TestExpertCheckpointPrefetchBoundsConcurrency(t *testing.T) {
 	const n = 32
@@ -329,9 +281,6 @@ func TestExpertCheckpointPrefetchBoundsConcurrency(t *testing.T) {
 	}
 }
 
-// TestExpertCheckpointPrefetchPreservesBytesAfterDedupe feeds duplicates and fresh names in
-// one call, then faults each distinct name and compares the served bytes with the checkpoint
-// blob. This guards that dedupe and offset-sorting did not corrupt the one-shot handoff.
 // fak-test:runtime fast est=300ms lane=default
 func TestExpertCheckpointPrefetchPreservesBytesAfterDedupe(t *testing.T) {
 	tier, _, blob, stride := oneCopyGateTier(t, 4, 5*time.Millisecond, 9)

@@ -7,18 +7,6 @@ import (
 	"testing"
 )
 
-// TestV41FailClosed covers the admission seam hardened by issue #12902: every
-// loader and forward-selection entrypoint that can receive a V4.1 config must
-// return the typed ErrV41NativeUnsupported rather than reaching a generic path
-// or folding partial weights. Complement of the metadata tests in
-// v41_config_test.go, which pin the config guard itself.
-
-// TestV41FailClosedQuantBuilderRefusesBeforeWeights covers the quant-on-load
-// builder the GGUF path (internal/ggufload) reaches via QuantModel/QuantModelQ4K.
-// That path never passes through newModel/NewFromF32Tensors, so before this guard
-// a GGUF declaring general.architecture="deepseek_v41" could build a *Model and
-// reach a generic forward. Every mutator plus Build must refuse, and no tensor may
-// be folded into the model.
 func TestV41FailClosedQuantBuilderRefusesBeforeWeights(t *testing.T) {
 	_, cfg := readDeepSeekV41Config(t)
 
@@ -71,11 +59,6 @@ func TestV41FailClosedQuantBuilderRefusesBeforeWeights(t *testing.T) {
 	})
 }
 
-// TestV41FailClosedCanonicalMTPMutatorsRefuse proves the two canonical-MTP
-// mutators, which write directly to the resident stores, still refuse a V4.1
-// config. They are otherwise gated only on isQwen35TextFamily(), and a crafted
-// V4.1 config that also declares a linear_attention LayerTypes entry satisfies
-// that predicate — so without the refusal these would fold weights for V4.1.
 func TestV41FailClosedCanonicalMTPMutatorsRefuse(t *testing.T) {
 	base := Config{
 		ModelType:                 "deepseek_v41",
@@ -95,10 +78,6 @@ func TestV41FailClosedCanonicalMTPMutatorsRefuse(t *testing.T) {
 		t.Fatal("probe config does not satisfy the canonical-MTP precondition — test would be vacuous")
 	}
 
-	// Exact payload sizes for the declared shapes, so a guard-removed run would
-	// SUCCEED and fold weights (proving these tests witness the guard, not a
-	// shape/length rejection): Q4_K [256,256] = (65536/256)*144 bytes; Q8_0
-	// [256,512] = (131072/32)*34 bytes.
 	q4kRaw := make([]byte, (256*256/qkK)*q4kBlockBytes)
 	q8Raw := make([]byte, (256*512/kindQ8_0.blockWeights())*kindQ8_0.blockBytes())
 	q6kRaw := make([]byte, (256*512/qkK)*kindQ6K.blockBytes())
@@ -122,16 +101,12 @@ func TestV41FailClosedCanonicalMTPMutatorsRefuse(t *testing.T) {
 	}
 }
 
-// TestV41FailClosedAWQLoaderRefusesBeforeWeightIO covers LoadAWQ, which reads
-// config.json and builds a *Model directly, bypassing newModel. It must refuse
-// from the config alone, before opening model.safetensors/pytorch_model.bin.
 func TestV41FailClosedAWQLoaderRefusesBeforeWeightIO(t *testing.T) {
 	raw, _ := readDeepSeekV41Config(t)
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// A sentinel weight file: if the loader refuses from the config, this is never read.
 	weightText := []byte("this is not a valid weight container; reaching it is the failure")
 	if err := os.WriteFile(filepath.Join(dir, "model.safetensors"), weightText, 0o644); err != nil {
 		t.Fatal(err)
@@ -141,8 +116,6 @@ func TestV41FailClosedAWQLoaderRefusesBeforeWeightIO(t *testing.T) {
 	}
 }
 
-// TestV41FailClosedClassifyForwardPathRefusesGeneric covers the forward-selection
-// seam: a V4.1 config must not classify as the generic ForwardAttnSeqGQA path.
 func TestV41FailClosedClassifyForwardPathRefusesGeneric(t *testing.T) {
 	_, cfg := readDeepSeekV41Config(t)
 	path, err := ClassifyForwardPath(cfg, nil)
@@ -162,9 +135,6 @@ func TestV41FailClosedClassifyForwardPathRefusesGeneric(t *testing.T) {
 	})
 }
 
-// TestV41FailClosedAllF32AndQuantLoadersReject widens the loader matrix in
-// v41_config_test.go to every public f32/quant entrypoint, and proves the weight
-// opener is never reached: the config-only directory holds no weights at all.
 func TestV41FailClosedAllF32AndQuantLoadersReject(t *testing.T) {
 	raw, cfg := readDeepSeekV41Config(t)
 	configOnly := t.TempDir()
@@ -203,9 +173,6 @@ func TestV41FailClosedAllF32AndQuantLoadersReject(t *testing.T) {
 	}
 }
 
-// panicAsError runs fn and returns the recovered panic as an error, or nil if fn
-// returned normally. Forward entrypoints fail closed by panicking (the requirePreNorm
-// convention), so the negative witness recovers the value and checks errors.Is.
 func panicAsError(fn func()) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -221,12 +188,6 @@ func panicAsError(fn func()) (err error) {
 	return nil
 }
 
-// TestV41FailClosedForwardEntrypoints covers the last unguarded V4.1 seam (#12967): a
-// *Model built directly in memory (bypassing every loader) must refuse at Model.Forward,
-// Session.Prefill and Session.Step with the typed ErrV41NativeUnsupported rather than
-// running the generic layer()/token loop over V4.1 geometry and emitting partial logits.
-// The config carries no weights, so a guard-removed run would fault on missing tensors
-// (not silently succeed) — either way the absence of the typed refusal fails the test.
 func TestV41FailClosedForwardEntrypoints(t *testing.T) {
 	_, cfg := readDeepSeekV41Config(t)
 	m := &Model{Cfg: cfg}

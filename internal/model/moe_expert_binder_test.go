@@ -169,8 +169,6 @@ func TestMoEExpertBinderMultiFamilyBindingAndSizing(t *testing.T) {
 				}
 			}
 
-			// Bind and execute one MatVec on the last MoE layer using small F32 tensors.
-			// Re-create a byte-exact binder matching F32 tensor size (expertRows*inCols*4).
 			elemBytes := int64(expertRows * inCols * 4)
 			execBinder, err := NewMoEExpertBinder(MoEExpertBinderConfig{
 				Model:          tc.cfg,
@@ -227,7 +225,6 @@ func TestMoEExpertBinderPreGEMVRefillParityF32(t *testing.T) {
 	)
 	expertBytes := int64(expertRows * inCols * 4)
 
-	// Budget: 1 MoE layer with 2 resident VRAM slots (experts 0, 1 warm-filled).
 	binder, err := NewMoEExpertBinder(MoEExpertBinderConfig{
 		Model: Config{
 			ModelType:        "qwen3_moe",
@@ -261,7 +258,6 @@ func TestMoEExpertBinderPreGEMVRefillParityF32(t *testing.T) {
 		t.Fatalf("BindLayerTensors: %v", err)
 	}
 
-	// Build a pure mapped-host reference table on CPUExpertPtrOracle for parity.
 	refTbl, err := oracle.AllocPtrTable(nExperts)
 	if err != nil {
 		t.Fatalf("AllocPtrTable: %v", err)
@@ -310,7 +306,6 @@ func TestMoEExpertBinderPreGEMVRefillParityF32(t *testing.T) {
 		}
 	}
 
-	// Verify pointer table entries reflect final resident experts {0, 5} and mapped {1, 2, 3, 4}.
 	entries, err := binder.LayerEntries(0)
 	if err != nil {
 		t.Fatalf("LayerEntries: %v", err)
@@ -428,7 +423,6 @@ func TestMoEExpertBinderStatsEvictionBlockedAndReset(t *testing.T) {
 	)
 	expertBytes := int64(expertRows * inCols * 4)
 
-	// 2 MoE layers, 2 resident slots per layer, admitThreshold=1.
 	binder, err := NewMoEExpertBinder(MoEExpertBinderConfig{
 		Model: Config{
 			ModelType:        "glm4_moe",
@@ -455,14 +449,11 @@ func TestMoEExpertBinderStatsEvictionBlockedAndReset(t *testing.T) {
 		}
 	}
 
-	// Batch on layer 0 uses both resident experts {0, 1} plus cold expert {4}:
-	// eviction of {0, 1} is blocked, so 4 stays on mapped-host fallback.
 	x := make([]float32, 3*inCols)
 	y := make([]float32, 3*expertRows)
 	if err := binder.ExpertMatVec(0, expertRows, inCols, compute.F32, []int32{0, 1, 4}, x, inCols, y, 3, nil, nil); err != nil {
 		t.Fatalf("ExpertMatVec layer 0: %v", err)
 	}
-	// Layer 1 has 1 hit (0) and 1 refill (2).
 	if err := binder.ExpertMatVec(1, expertRows, inCols, compute.F32, []int32{0, 2}, x[:2*inCols], inCols, y[:2*expertRows], 2, nil, nil); err != nil {
 		t.Fatalf("ExpertMatVec layer 1: %v", err)
 	}
@@ -611,12 +602,10 @@ func TestMoEExpertBinderSetRefillSourceAndTwoStreamPinning(t *testing.T) {
 			t.Fatalf("BindLayerTensors(%d): %v", l, err)
 		}
 	}
-	// Warm-fill copied 2 slots per layer = 4 copies, 2 syncs.
 	if spy.copies != 4 || spy.syncs != 2 {
 		t.Fatalf("after warm-fill: copies=%d syncs=%d, want (4, 2)", spy.copies, spy.syncs)
 	}
 
-	// Pin both resident slots (experts 0, 1 -> slots 0, 1) on layer 0 for in-flight compute.
 	pinnedSlots, err := binder.PinLayerExperts(0, []int32{0, 1})
 	if err != nil {
 		t.Fatalf("PinLayerExperts: %v", err)
@@ -628,8 +617,6 @@ func TestMoEExpertBinderSetRefillSourceAndTwoStreamPinning(t *testing.T) {
 		t.Fatalf("LayerSlotPinRefCount(0, 0) = (%d, %v), want (1, nil)", rc, err)
 	}
 
-	// Prefetching a cold expert (2) into layer 0 while all slots are pinned must
-	// be blocked with ErrSlotPinnedInFlight and must NOT issue a refill copy.
 	copiesBefore := spy.copies
 	if _, err := binder.PrefetchNextLayer(0, []int32{2}); !errors.Is(err, compute.ErrSlotPinnedInFlight) {
 		t.Fatalf("PrefetchNextLayer while pinned = %v, want ErrSlotPinnedInFlight", err)
@@ -638,7 +625,6 @@ func TestMoEExpertBinderSetRefillSourceAndTwoStreamPinning(t *testing.T) {
 		t.Fatalf("spy.copies changed during blocked prefetch: %d -> %d", copiesBefore, spy.copies)
 	}
 
-	// Unpin layer 0 slots; prefetching cold expert 3 on ExpertStreamPrefetch now succeeds.
 	if err := binder.UnpinLayerSlots(0, pinnedSlots); err != nil {
 		t.Fatalf("UnpinLayerSlots: %v", err)
 	}
@@ -657,15 +643,12 @@ func TestMoEExpertBinderSetRefillSourceAndTwoStreamPinning(t *testing.T) {
 		t.Fatalf("last refill stream = %v, want ExpertStreamPrefetch", spy.streams[len(spy.streams)-1])
 	}
 
-	// Clearing SetRefillSource(nil) reverts cleanly to the default HAL path.
 	binder.SetRefillSource(nil)
 	if _, err := binder.PrepareExpertPtrs(1, []int32{3}); err != nil {
 		t.Fatalf("PrepareExpertPtrs after SetRefillSource(nil): %v", err)
 	}
 }
 
-// TestMoEExpertBinderHasProductionCallers locks that MoEExpertBinder is wired
-// into non-test production code in internal/model/ rather than remaining test-only.
 func TestMoEExpertBinderHasProductionCallers(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	if err != nil {
@@ -702,7 +685,6 @@ func TestMoEExpertBinderTier3OverflowHook(t *testing.T) {
 	)
 	expertBytes := int64(expertRows * inCols * 4)
 
-	// Disabled by default: LayerTier3Coordinator returns nil.
 	disabledBinder, err := NewMoEExpertBinder(MoEExpertBinderConfig{
 		Model: Config{
 			ModelType:        "qwen3_moe",
@@ -724,7 +706,6 @@ func TestMoEExpertBinderTier3OverflowHook(t *testing.T) {
 		t.Fatalf("disabled LayerTier3Coordinator(0) = (%v, %v), want (nil, nil)", coord, err)
 	}
 
-	// Enabled with 2 VRAM slots, 2 Host RAM slots, 2 NVMe experts.
 	binder, err := NewMoEExpertBinder(MoEExpertBinderConfig{
 		Model: Config{
 			ModelType:        "qwen3_moe",
@@ -764,8 +745,6 @@ func TestMoEExpertBinderTier3OverflowHook(t *testing.T) {
 		t.Fatalf("BindLayerTensors: %v", err)
 	}
 
-	// Access cold NVMe expert 4 and Host RAM expert 2; Tier3Coordinator should
-	// record hits/promotions and preserve tier capacity invariants.
 	if _, err := binder.PrepareExpertPtrs(0, []int32{2, 4}); err != nil {
 		t.Fatalf("PrepareExpertPtrs: %v", err)
 	}

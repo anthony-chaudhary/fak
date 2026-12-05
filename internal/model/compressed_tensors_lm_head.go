@@ -1,18 +1,5 @@
 package model
 
-// Explicit head targeting and weight_scale layout are adapted from SGLang:
-// and schemes/compressed_tensors_w8a16_fp8.py at the same revision.
-// SPDX-License-Identifier: Apache-2.0
-// SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-// Copyright 2023-2024 SGLang Team
-//
-// Modified for Fak: admit only an explicitly named untied, tensor-scaled
-// E4M3FN head with floating-point body weights, then convert bounded blocks
-// into the existing Q8 runtime. This is partial fak#12417, not native FP8
-// execution, channel/INT4 support, or KV-cache scheme support. The pinned
-// upstream's channel-only W8A16 descriptor is rejected by its earlier scheme
-// branch; do not infer channel admission from the shared scale parameter code.
-
 import (
 	"bytes"
 	"encoding/binary"
@@ -44,8 +31,6 @@ func compressedHeadMetadataPresent(b json.RawMessage) bool {
 	return len(b) != 0 && !bytes.Equal(bytes.TrimSpace(b), []byte("null"))
 }
 
-// Use the upstream's name-only exact/dotted-suffix/re.match contract. In
-// particular the module-type target "Linear" cannot activate an LM head.
 func compressedHeadTargetMatches(target string) (bool, error) {
 	const layer = "lm_head"
 	if strings.HasPrefix(target, "re:") {
@@ -166,8 +151,6 @@ func quantizeCompressedTensorsLMHead(hdr map[string]json.RawMessage, tensorBytes
 	if scale <= 0 || math.IsNaN(float64(scale)) || math.IsInf(float64(scale), 0) {
 		return fmt.Errorf("safetensors: compressed-tensors head scale must be finite and positive")
 	}
-	// Validate all products before allocating/publishing resident state. This
-	// also catches E4M3FN NaN codes and finite scales that overflow multiplication.
 	for _, code := range weight {
 		v := fp8E4M3Lookup(code) * scale
 		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {

@@ -6,9 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v4CollectiveExpertTransport binds V4 rank dispatch to the existing device
-// collective seam. Each rank evaluates only its owned picks; the collective
-// sums those rank-local partials in one deterministic reduction.
 type v4CollectiveExpertTransport struct {
 	backend   compute.Backend
 	placement V4ExpertPlacement
@@ -24,12 +21,6 @@ func newV4CollectiveExpertTransport(be compute.Backend, placement V4ExpertPlacem
 	return &v4CollectiveExpertTransport{backend: be, placement: placement}, nil
 }
 
-// uploadRank places rank r's partial on rank r's device when the backend exposes the
-// optional compute.RankUploader seam, exactly as BackendCollective.uploadRankF32 does.
-// This is not cosmetic: a real device collective validates that parts[r] is RESIDENT on
-// device r (the CUDA AllReduceSum rejects "rank r tensor is resident on device 0, want
-// device r"), so the generic device-0 Upload cannot drive a multi-GPU reduction. On
-// cpu-ref — which has no RankUploader — Upload is the identity and this is unchanged.
 func (t *v4CollectiveExpertTransport) uploadRank(rank int, data []float32) (compute.Tensor, error) {
 	host := compute.NewF32(t.backend, []int{len(data)}, data)
 	if up, ok := t.backend.(compute.RankUploader); ok {
@@ -38,11 +29,6 @@ func (t *v4CollectiveExpertTransport) uploadRank(rank int, data []float32) (comp
 	return t.backend.Upload(host, compute.F32), nil
 }
 
-// placeRankPart uploads one rank's partial through uploadRank, records it in parts[rank]
-// and marks the slot allocated so the deferred Free reclaims it. `what` names the upload in
-// the error text ("upload" for a rank that actually had picks, "zero-fill upload" for the
-// padding rank), so both callers keep the exact message they printed when each carried its
-// own copy of this block.
 func (t *v4CollectiveExpertTransport) placeRankPart(parts []compute.Tensor, allocated []bool, rank int, partial []float32, what string) error {
 	up, err := t.uploadRank(rank, partial)
 	if err != nil {

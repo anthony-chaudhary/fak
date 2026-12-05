@@ -8,7 +8,6 @@ import (
 func TestQwen38MTP_Policy_DeterministicSelection(t *testing.T) {
 	policy := NewQwen38CompositeDraftPolicy()
 
-	// 1. All eligible -> MTP selected deterministically as primary, others rejected under mutual exclusion.
 	inputAllEligible := Qwen38DraftPolicyInput{
 		OperatorEnabled: true,
 		Prompt: PromptCharacteristics{
@@ -75,13 +74,11 @@ func TestQwen38MTP_Policy_DeterministicSelection(t *testing.T) {
 		}
 	}
 
-	// Prove determinism: running identical input returns identical output
 	receipt2 := policy.SelectDraftSource(inputAllEligible)
 	if receipt1.ChosenSource != receipt2.ChosenSource || receipt1.Engine != receipt2.Engine || len(receipt1.Rejected) != len(receipt2.Rejected) {
 		t.Fatalf("non-deterministic selection across consecutive invocations")
 	}
 
-	// 2. MTP unhealthy -> fallback to PromptLookup
 	inputMTPUnhealthy := inputAllEligible
 	mtpCandidate := inputMTPUnhealthy.Candidates[DraftSourceMTP]
 	mtpCandidate.Health = DraftSourceHealth{Healthy: false, Detail: "memory pressure or device fault"}
@@ -98,7 +95,6 @@ func TestQwen38MTP_Policy_DeterministicSelection(t *testing.T) {
 		t.Fatalf("receiptPL.Engine = %q, want %q", receiptPL.Engine, Qwen38EngineTargetDecode)
 	}
 
-	// 3. MTP and PromptLookup ineligible -> fallback to NGram
 	inputNGramOnly := inputMTPUnhealthy
 	plCandidate := inputNGramOnly.Candidates[DraftSourcePromptLookup]
 	plCandidate.Eligible = false
@@ -115,7 +111,6 @@ func TestQwen38MTP_Policy_DeterministicSelection(t *testing.T) {
 		t.Fatalf("receiptNG.Engine = %q, want %q", receiptNG.Engine, Qwen38EngineTargetDecode)
 	}
 
-	// 4. All ineligible -> fallback to Target-only (DraftSourceNone)
 	inputNone := inputNGramOnly
 	ngCandidate := inputNone.Candidates[DraftSourceNGram]
 	ngCandidate.Eligible = false
@@ -218,7 +213,6 @@ func TestQwen38MTP_Policy_LowAcceptanceDowngrade(t *testing.T) {
 func TestQwen38MTP_Policy_PromptAndCacheConstraints(t *testing.T) {
 	policy := NewQwen38CompositeDraftPolicy()
 
-	// Short prompt, cold cache, no repetitions -> PromptLookup and NGram rejected under prompt/cache invariants
 	input := Qwen38DraftPolicyInput{
 		OperatorEnabled: true,
 		Prompt: PromptCharacteristics{
@@ -268,7 +262,6 @@ func TestQwen38MTP_Policy_PromptAndCacheConstraints(t *testing.T) {
 func TestQwen38MTP_Policy_StackingRules(t *testing.T) {
 	policy := NewQwen38CompositeDraftPolicy()
 
-	// Case 1: AllowStacked requested on input, but ExplicitStackAuth is false -> rejects stacking
 	inputNoAuth := Qwen38DraftPolicyInput{
 		OperatorEnabled:   true,
 		AllowStacked:      true,
@@ -307,7 +300,6 @@ func TestQwen38MTP_Policy_StackingRules(t *testing.T) {
 		t.Fatalf("receipt1.ChosenSource = %q, want %q", receipt1.ChosenSource, DraftSourcePromptLookup)
 	}
 
-	// Case 2: AllowStacked requested with ExplicitStackAuth = true -> stacks PromptLookup and NGram
 	inputAuth := inputNoAuth
 	inputAuth.ExplicitStackAuth = true
 
@@ -345,7 +337,6 @@ func TestQwen38MTP_Policy_LoadAwareConcurrency(t *testing.T) {
 		}
 	}
 
-	// Exactly one decode stream in flight: MTP selected as primary.
 	receipt1 := policy.SelectDraftSource(mtpOnly(1))
 	if err := receipt1.Validate(); err != nil {
 		t.Fatalf("receipt1.Validate() error = %v", err)
@@ -360,7 +351,6 @@ func TestQwen38MTP_Policy_LoadAwareConcurrency(t *testing.T) {
 		t.Fatalf("receipt1.MTPDeclineError() = %v, want nil at one stream", receipt1.MTPDeclineError())
 	}
 
-	// Above the threshold: MTP declined with the typed concurrency reason.
 	for _, streams := range []int{2, 4} {
 		receipt := policy.SelectDraftSource(mtpOnly(streams))
 		if err := receipt.Validate(); err != nil {
@@ -393,7 +383,6 @@ func TestQwen38MTP_Policy_LoadAwareConcurrency(t *testing.T) {
 		}
 	}
 
-	// Unreported load (zero streams) preserves legacy behavior: MTP selectable.
 	receiptLegacy := policy.SelectDraftSource(mtpOnly(0))
 	if err := receiptLegacy.Validate(); err != nil {
 		t.Fatalf("receiptLegacy.Validate() error = %v", err)
@@ -402,7 +391,6 @@ func TestQwen38MTP_Policy_LoadAwareConcurrency(t *testing.T) {
 		t.Fatalf("receiptLegacy.ChosenSource = %q, want %q", receiptLegacy.ChosenSource, DraftSourceMTP)
 	}
 
-	// Fallback preserved: a concurrency-declined MTP yields to an eligible lexical source.
 	inputFallback := mtpOnly(4)
 	inputFallback.Prompt = PromptCharacteristics{
 		TokenCount:     128,

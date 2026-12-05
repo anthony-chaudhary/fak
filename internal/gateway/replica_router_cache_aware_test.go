@@ -15,7 +15,6 @@ func cacheAwareTestRouter(t *testing.T) *ReplicaDispatch {
 	return router
 }
 
-// Option off: pick() is exactly the HRW rendezvous.
 func TestReplicaCacheAwareOffIsHRW(t *testing.T) {
 	r := cacheAwareTestRouter(t)
 	for _, p := range [][]string{nil, {"a"}, {"a", "b"}, {"x", "y", "z"}} {
@@ -27,7 +26,6 @@ func TestReplicaCacheAwareOffIsHRW(t *testing.T) {
 	}
 }
 
-// Option on: a matched prefix routes to its owner on every repeat.
 func TestReplicaCacheAwareOnRoutesMatchedPrefixToOwner(t *testing.T) {
 	r := cacheAwareTestRouter(t).WithCacheAwareRouting(SkewThreshold{})
 	prefix := []string{"sys", "turn1"}
@@ -43,7 +41,6 @@ func TestReplicaCacheAwareOnRoutesMatchedPrefixToOwner(t *testing.T) {
 	}
 }
 
-// Skew beyond both thresholds drops locality and falls back to least-loaded.
 func TestReplicaCacheAwareSkewFallsBackToLeastLoaded(t *testing.T) {
 	r := cacheAwareTestRouter(t)
 	p := NewCacheAwarePolicy(NewPrefixResidencyIndex(8), DefaultSkewThreshold())

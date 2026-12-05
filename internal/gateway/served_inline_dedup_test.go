@@ -1,32 +1,5 @@
 package gateway
 
-// served_inline_dedup_test.go — the WITNESSED measurement for issue #1350:
-// "measure the real proxy-dedup hit-rate (served_inline) on an agent trace".
-//
-// We shipped the mechanism (serve duplicate read-only tool calls inline from the
-// vDSO: 36122bc9) and the proxy cache-warming that makes it fire on a pure proxy
-// (f2d1bec5), and we count fak_gateway_served_inline_total — but until now had NO
-// measurement of how often it actually fires on a real read pattern. The headline
-// value (saving the EXECUTION of duplicate/repeat reads) was a reasoned claim with a
-// zero baseline. This replays a named, reproducible coding-session trace through the
-// REAL served-inline seam (admitInboundResults -> adjudicateProposedServed, the exact
-// per-turn order messages.go drives) and reads out the dedup rate, decomposed by win
-// class, plus a recommendation on whether --vdso-proxy-fill should default on.
-//
-// PROVENANCE (net-true doctrine, docs/standards/net-true-value.md):
-//   - The SERVE is WITNESSED: fak's real adjudication seam actually served these calls
-//     in-process (not a model of what it would do). A served hit drops the tool_use so
-//     the client never re-runs it — it saves the EXECUTION (the client tool round-trip),
-//     NOT the surviving call's tokens (the honesty fence from the served-inline commit).
-//   - The TRACE redundancy is MODELED: a representative constructed transcript with a
-//     named, reproducible read pattern (the three win classes + non-repeated reads +
-//     one write + one force-fresh). The promotion path is to feed the SAME harness a
-//     captured real /v1/messages session; the invalidating assumption is the tool-NAMING
-//     regime (see the claude-native arm below), which flips the real-Claude-Code rate to 0.
-//
-// Re-run: `go test ./internal/gateway -run TestServedInlineDedup -count=1`
-// Regenerate the committed report: `UPDATE_GOLDEN=1 go test ./internal/gateway -run TestServedInlineDedup`
-
 import (
 	"bytes"
 	"context"
@@ -40,8 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// dedupTraceCall is one proposed tool call in the modeled transcript. write=true marks
-// a write-shaped tool (never vDSO-eligible); fresh=true sets the _fak_fresh escape hatch.
 type dedupTraceCall struct {
 	tool  string
 	args  string
@@ -49,22 +20,10 @@ type dedupTraceCall struct {
 	fresh bool
 }
 
-// dedupTraceTurn is one model turn: the calls it proposes. In the real /v1/messages
-// flow the client runs the kept calls and returns their results, which admitInboundResults
-// warms into the vDSO for the NEXT turn — exactly what the harness replays below.
 type dedupTraceTurn struct {
 	calls []dedupTraceCall
 }
 
-// representativeCodingTrace is the named, reproducible read pattern the report measures.
-// It uses READ-ONLY-SHAPED tool names (get_/read_/search_/list_/... — the readOnlyPrefix
-// family the serve gate recognizes) so the mechanism CAN fire; the claude-native arm below
-// re-runs the same shape under Read/Grep/Glob names to witness the name gate. It embeds:
-//   - W3 cross-turn re-read: a file/dir/search re-proposed in a later turn after the client
-//     already returned its result (the win the mechanism is built for).
-//   - W1/W2 within-turn parallel/same-call-twice: two identical reads in ONE turn while the
-//     cache is cold — the mechanism has no prior fill to serve from, so both survive.
-//   - non-repeated reads (the denominator) + one write (ineligible) + one force-fresh re-read.
 var representativeCodingTrace = []dedupTraceTurn{
 	{calls: []dedupTraceCall{ // turn 1: first exploration — all cold, all client-run.
 		{tool: "list_dir", args: `{"path":"."}`},
@@ -95,8 +54,6 @@ var representativeCodingTrace = []dedupTraceTurn{
 	}},
 }
 
-// win-class labels for the decomposition (structural, derived from the trace, not from
-// the measured outcome — so the report can say "class X was proposed N times, served M").
 const (
 	winFirstOccurrence = "first_occurrence"     // a (tool,args) not seen earlier — never served (expected).
 	winCrossTurnReread = "cross_turn_reread"    // W3: a repeat whose result a PRIOR turn already returned.
@@ -138,19 +95,12 @@ type servedInlineDedupReport struct {
 	Invalidating   string              `json:"invalidating_assumption"`
 }
 
-// round4 rounds to 4 decimals so the golden JSON is stable across platforms.
 func round4dedup(f float64) float64 {
 	return float64(int64(f*10000+0.5)) / 10000
 }
 
-// classifyTrace assigns each read-only-shaped proposed call a structural win class, keyed
-// by (turnIdx, callIdx). Write-shaped calls are excluded (not vDSO-eligible). The class is
-// derived from the trace shape alone — whether a (tool,args) repeats an earlier call, and
-// whether that earlier call was in a prior turn (its result already returned) or the same
-// turn (still cold).
 func classifyTrace(turns []dedupTraceTurn) map[[2]int]string {
 	out := map[[2]int]string{}
-	// key -> the (turnIdx,callIdx) of its first appearance, used to tell prior-turn from same-turn.
 	firstTurn := map[string]int{}
 	for ti, turn := range turns {
 		seenThisTurn := map[string]bool{}
@@ -178,8 +128,6 @@ func classifyTrace(turns []dedupTraceTurn) map[[2]int]string {
 	return out
 }
 
-// normalizeArgs strips the _fak_fresh marker so a force-fresh re-read still keys to the
-// same (tool,args) as its warm original for classification purposes.
 func normalizeArgs(args string) string {
 	var m map[string]json.RawMessage
 	if json.Unmarshal([]byte(args), &m) != nil {
@@ -201,9 +149,6 @@ func normalizeArgs(args string) string {
 	return b.String()
 }
 
-// replayDedupTrace drives the trace through the real served-inline seam and returns the
-// per-regime measurement. rename maps a read-only-shaped tool name to the name actually
-// proposed on the wire (identity for the eligible regime; Read/Grep/... for the native one).
 func replayDedupTrace(t *testing.T, turns []dedupTraceTurn, classes map[[2]int]string, rename map[string]string) regimeResult {
 	t.Helper()
 	srv, _ := newProxyFillServer(t)
@@ -221,8 +166,6 @@ func replayDedupTrace(t *testing.T, turns []dedupTraceTurn, classes map[[2]int]s
 	}
 
 	for ti, turn := range turns {
-		// Build the model's proposed calls for this turn with stable IDs so we can diff
-		// which survived to the wire (kept) from which were served inline (dropped).
 		var calls []agent.ToolCall
 		idToPos := map[string][2]int{}
 		for ci, c := range turn.calls {
@@ -232,8 +175,6 @@ func replayDedupTrace(t *testing.T, turns []dedupTraceTurn, classes map[[2]int]s
 			idToPos[id] = [2]int{ti, ci}
 		}
 
-		// The real per-turn order: proposed calls are adjudicated against the CURRENT vDSO
-		// (warmed by prior turns), a fresh hit is served inline and dropped from kept.
 		kept, _, _, _, servedHits := srv.adjudicateProposedServed(ctx, calls, "dedup-trace")
 
 		keptID := map[string]bool{}
@@ -261,9 +202,6 @@ func replayDedupTrace(t *testing.T, turns []dedupTraceTurn, classes map[[2]int]s
 			t.Fatalf("turn %d: served-by-diff %d != servedHits %d (kept/served accounting drifted)", ti, servedCount, servedHits)
 		}
 
-		// The client runs every KEPT read-only call and returns its result; feed those back
-		// through admitInboundResults so the proxy-fill warms the vDSO for later turns —
-		// exactly the loop f2d1bec5 closed. Served calls produced no execution (already warm).
 		var inbound []agent.Message
 		inbound = append(inbound, agent.Message{Role: agent.RoleUser, Content: "go"})
 		var toolResults []agent.Message
@@ -306,7 +244,6 @@ func itoaDedup(i int) string {
 	return string(b[n:])
 }
 
-// buildServedInlineDedupReport folds both regimes into the committed report.
 func buildServedInlineDedupReport(t *testing.T) servedInlineDedupReport {
 	t.Helper()
 	classes := classifyTrace(representativeCodingTrace)
@@ -314,8 +251,6 @@ func buildServedInlineDedupReport(t *testing.T) servedInlineDedupReport {
 	eligible := replayDedupTrace(t, representativeCodingTrace, classes, nil)
 	eligible.ToolNameShape = "read-only-prefixed (get_/read_/search_/list_/lookup_/find_/calc)"
 
-	// Claude Code native tool names do NOT match readOnlyPrefix, so the serve gate rejects
-	// every one — the honest reason the rate is 0 on the dominant path today.
 	native := replayDedupTrace(t, representativeCodingTrace, classes, map[string]string{
 		"read_file": "Read", "search_code": "Grep", "list_dir": "Glob", "get_config": "ReadConfig",
 	})
@@ -363,13 +298,9 @@ func buildServedInlineDedupReport(t *testing.T) servedInlineDedupReport {
 	}
 }
 
-// TestServedInlineDedupMeasurement is the re-runnable witness for #1350. It replays the
-// named trace through the real seam, asserts the honest invariants the report rests on,
-// and regenerates the committed golden report (UPDATE_GOLDEN=1).
 func TestServedInlineDedupMeasurement(t *testing.T) {
 	r := buildServedInlineDedupReport(t)
 
-	// Eligible-name regime: the mechanism serves the cross-turn re-reads, and ONLY those.
 	e := r.EligibleRegime
 	if e.ReadOnlyProposed == 0 {
 		t.Fatal("eligible regime measured zero read-only-proposed calls — trace is empty")
@@ -393,13 +324,10 @@ func TestServedInlineDedupMeasurement(t *testing.T) {
 		t.Fatalf("served_inline %d != cross-turn re-reads served %d — an unexpected class was served", e.ServedInline, e.ByWinClass[winCrossTurnReread].Served)
 	}
 
-	// Claude-native-name regime: the read-only NAME gate rejects Read/Grep/Glob, so the SAME
-	// redundant read pattern serves ZERO — the finding that answers "should it default on?".
 	if r.ClaudeNative.ServedInline != 0 {
 		t.Fatalf("claude-native regime served %d inline; want 0 (Read/Grep/Glob are not read-only-prefixed)", r.ClaudeNative.ServedInline)
 	}
 
-	// Net-true hygiene: the report names provenance, assumptions, and promotion/demotion.
 	if r.Provenance["serve"] == "" || r.Provenance["trace"] == "" {
 		t.Error("report must label serve (WITNESSED) and trace (MODELED) provenance")
 	}

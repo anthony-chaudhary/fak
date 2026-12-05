@@ -8,14 +8,10 @@ import (
 	"testing"
 )
 
-// TestV41RopeMetadataAdmission reaches the real forward admission gate without
-// allocating weights. The nonempty placeholder manifest passes the weightless
-// fence; malformed rotary metadata must refuse before any tensor is inspected.
 // fak-test:runtime fast est=5ms lane=default
 func TestV41RopeMetadataAdmission(t *testing.T) {
 	config := func(ratio int) Config {
 		return Config{
-			// A valid ordinary base must not hide corrupt compressed metadata.
 			ModelType: "deepseek41", NumLayers: 1, HeadDim: 32, RopeTheta: 10000,
 			DeepSeekV41: &DeepSeekV41Config{
 				CompressRatios: []int{ratio}, CompressRopeTheta: 160000,
@@ -49,8 +45,6 @@ func TestV41RopeMetadataAdmission(t *testing.T) {
 		}
 	}
 
-	// Valid active bases pass. An unused base or unreachable suffix does not
-	// become an execution requirement for a deliberately narrowed fixture.
 	for _, ratio := range []int{0, 1, 2} {
 		cfg := config(ratio)
 		if ratio == 0 {

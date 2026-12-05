@@ -178,9 +178,6 @@ func TestMetalQ8ExactPromotionRollbackConcurrencyAndTeardown(t *testing.T) {
 	}
 }
 
-// TestEagerMetalQ8ResidencyPromotesAtLoad pins part A: an exact Qwen3.8 hybrid on Apple Silicon
-// publishes its full 272-projection no-copy Q8 band at LOAD time (before any prefill), so the
-// startup probe reads a non-zero metal_live_q8_weights and the first request is fully resident.
 func TestEagerMetalQ8ResidencyPromotesAtLoad(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
@@ -197,7 +194,6 @@ func TestEagerMetalQ8ResidencyPromotesAtLoad(t *testing.T) {
 	if err, attempted := m.MetalQ8ResidencyError(); attempted || err != nil {
 		t.Fatalf("successful promotion reported attempted=%v err=%v", attempted, err)
 	}
-	// Idempotent: a second eager call must not double-publish.
 	if err := m.EagerMetalQ8Residency(); err != nil {
 		t.Fatalf("second eager promotion: %v", err)
 	}
@@ -210,9 +206,6 @@ func TestEagerMetalQ8ResidencyPromotesAtLoad(t *testing.T) {
 	}
 }
 
-// TestEagerMetalQ8ResidencyFailureSurfacesReason pins part B: when the no-copy band cannot be built
-// (here a deliberately non-page-aligned owner), the eager call returns a fail-closed reason and
-// MetalQ8ResidencyError reports it as attempted — a metal_live_q8_weights=0 is never silent.
 func TestEagerMetalQ8ResidencyFailureSurfacesReason(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
@@ -244,8 +237,6 @@ func TestEagerMetalQ8ResidencyFailureSurfacesReason(t *testing.T) {
 	}
 }
 
-// TestEagerMetalQ8ResidencyNoopWhenNotExact proves the guard: a non-exact model is a no-op (no
-// slots, no error), so callers may invoke the hook unconditionally on any Metal-armed model.
 func TestEagerMetalQ8ResidencyNoopWhenNotExact(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")

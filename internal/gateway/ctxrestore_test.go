@@ -18,12 +18,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ctxplan"
 )
 
-// ctxrestore_test.go — witnesses for the restore-by-ID recovery edge: a stashed originating task
-// pages back in by its content-address handle, the trust gate refuses a sealed/tombstoned span, and
-// an unknown id is a miss. Round-trips the same digest→bytes contract the compaction path feeds.
-
-// TestRestoreRoundTrips: stash a dropped originating task under its handle, then restore it — the
-// bytes come back verbatim, the excerpt echoes, and the provenance is WITNESSED.
 func TestRestoreRoundTrips(t *testing.T) {
 	srv := newTestServer(t)
 	const trace = "t-restore"
@@ -50,8 +44,6 @@ func TestRestoreRoundTrips(t *testing.T) {
 	}
 }
 
-// TestRestoreMissUnknownID: an id the trace never stashed is a MISS (not a refusal) — the caller can
-// tell "never had it" from "the gate held".
 func TestRestoreMissUnknownID(t *testing.T) {
 	srv := newTestServer(t)
 	srv.stashRestore("t-miss", ctxplan.Digest([]byte("a")), "a", []byte("a"))
@@ -60,15 +52,11 @@ func TestRestoreMissUnknownID(t *testing.T) {
 	if !errors.Is(err, ErrRestoreMiss) {
 		t.Fatalf("unknown id err = %v, want ErrRestoreMiss", err)
 	}
-	// A trace that never stashed anything is likewise a miss, not a panic.
 	if _, err := srv.restoreContext("", ContextRestoreRequest{ID: "x", TraceID: "never"}); !errors.Is(err, ErrRestoreMiss) {
 		t.Fatalf("unknown trace err = %v, want ErrRestoreMiss", err)
 	}
 }
 
-// TestRestoreTrustGateRefuses: a sealed or tombstoned entry is REFUSED (never resurrected), and the
-// refusal carries the specific ctxplan sentinel so a caller can branch on which gate held. Restore
-// must not defeat the suppression that dropped the span.
 func TestRestoreTrustGateRefuses(t *testing.T) {
 	srv := newTestServer(t)
 	const trace = "t-gate"
@@ -77,7 +65,6 @@ func TestRestoreTrustGateRefuses(t *testing.T) {
 	srv.stashRestore(trace, sealedID, "s", []byte("sealed"))
 	srv.stashRestore(trace, tombID, "t", []byte("tomb"))
 
-	// Flip the gates directly on the stashed entries (the operator context-control action).
 	srv.ctxRestoreMu.Lock()
 	for i := range srv.ctxRestore[trace].entries {
 		switch srv.ctxRestore[trace].entries[i].id {
@@ -99,7 +86,6 @@ func TestRestoreTrustGateRefuses(t *testing.T) {
 	}
 }
 
-// TestRestoreEmptyIDRejected: a call with no id is a plain argument error, not a miss.
 func TestRestoreEmptyIDRejected(t *testing.T) {
 	srv := newTestServer(t)
 	if _, err := srv.restoreContext("", ContextRestoreRequest{ID: "  ", TraceID: "t"}); err == nil {
@@ -107,8 +93,6 @@ func TestRestoreEmptyIDRejected(t *testing.T) {
 	}
 }
 
-// TestStashRestoreSafeNoops: nil/empty inputs are safe no-ops (nothing callable to stash), so the
-// compaction path can feed them unconditionally.
 func TestStashRestoreSafeNoops(t *testing.T) {
 	srv := newTestServer(t)
 	srv.stashRestore("", "id", "x", []byte("x")) // empty trace
@@ -119,9 +103,6 @@ func TestStashRestoreSafeNoops(t *testing.T) {
 	}
 }
 
-// TestStashRestoreCompressesLargePayload (#5164): a payload at/above the compression floor is held
-// deflated in the stash (smaller resident bytes, compressed flag set) yet restores VERBATIM, and
-// enumeration still reports the true (uncompressed) span size. A small text turn stays verbatim.
 func TestStashRestoreCompressesLargePayload(t *testing.T) {
 	srv := newTestServer(t)
 	const trace = "t-compress"
@@ -154,7 +135,6 @@ func TestStashRestoreCompressesLargePayload(t *testing.T) {
 	}
 	srv.ctxRestoreMu.Unlock()
 
-	// The restored bytes are verbatim — compression is a resident-form detail, never a lossy one.
 	got, err := srv.restoreContext("", ContextRestoreRequest{ID: bigID, TraceID: trace})
 	if err != nil {
 		t.Fatalf("restore compressed entry: %v", err)
@@ -163,7 +143,6 @@ func TestStashRestoreCompressesLargePayload(t *testing.T) {
 		t.Fatalf("restored bytes differ from the dropped turn (len %d vs %d)", len(got.Bytes), len(big))
 	}
 
-	// Enumeration reports the TRUE span size, not the deflated stored size.
 	spans, err := srv.contextSpans("", ContextSpansRequest{TraceID: trace})
 	if err != nil {
 		t.Fatalf("spans: %v", err)
@@ -175,13 +154,7 @@ func TestStashRestoreCompressesLargePayload(t *testing.T) {
 	}
 }
 
-// TestStashRestoreMediaCap (#5164): media-class (large) entries overflow against the smaller
-// media-specific cap, oldest-media-out, while text entries are untouched — an image-heavy session
-// cannot fill all eight flat slots with full-size blobs.
 func TestStashRestoreMediaCap(t *testing.T) {
-	// Witness the RAM cap in isolation: with the durable media CAS (#5163) on, an evicted media
-	// entry is deliberately still restorable from disk — that contract has its own witness in
-	// ctxrestore_cas_test.go. This test is about the in-memory stash bound.
 	t.Setenv(ctxRestoreCASEnvDir, "off")
 	srv := newTestServer(t)
 	const trace = "t-mediacap"
@@ -198,7 +171,6 @@ func TestStashRestoreMediaCap(t *testing.T) {
 		srv.stashRestore(trace, id, "an image turn", blob)
 	}
 
-	// The oldest media entry was reclaimed; the newer ones and the text entry survive.
 	if _, err := srv.restoreContext("", ContextRestoreRequest{ID: mediaIDs[0], TraceID: trace}); !errors.Is(err, ErrRestoreMiss) {
 		t.Fatalf("oldest media entry err = %v, want ErrRestoreMiss (reclaimed by the media cap)", err)
 	}
@@ -218,8 +190,6 @@ func TestStashRestoreMediaCap(t *testing.T) {
 	srv.ctxRestoreMu.Unlock()
 }
 
-// TestRestoreOverMCP proves the cold restore schema remains discoverable through
-// fak_tools_search and callable end-to-end after default-on tool filtering.
 func TestRestoreOverMCP(t *testing.T) {
 	srv := newTestServer(t)
 	search, err := srv.toolsSearch(ToolsSearchRequest{Query: "context restore", DetailLevel: "name"})
@@ -250,10 +220,6 @@ func TestRestoreOverMCP(t *testing.T) {
 	}
 }
 
-// TestRestoreDigestSchemeMatchesCtxplan: the handle the gateway keys on is the SAME 64-char sha256
-// hex the ctxplan.Digest scheme produces — proving compaction handles and ctxplan handles share one
-// address space. (agent.originatingTaskDigestID is unexported; ctxplan.Digest is the shared public
-// scheme, and both sha256-hex the same bytes.)
 func TestRestoreDigestSchemeMatchesCtxplan(t *testing.T) {
 	b := []byte(`{"role":"user","content":"x"}`)
 	if got := ctxplan.Digest(b); len(got) != 64 { //boundarylint:ignore CHANGE_DETECTOR_TEST sha256 hex is a fixed 64-char width
@@ -261,10 +227,6 @@ func TestRestoreDigestSchemeMatchesCtxplan(t *testing.T) {
 	}
 }
 
-// TestMCPPagedResultBoundedRetrieval proves that paged MMU result refs exposed at the MCP boundary
-// advertise an actionable retrieval call, accept explicit range/limit bounds across subsequent slices,
-// return valid continuation handles, reconstruct byte-exact content, and refuse cross-principal
-// or unknown ref disclosure (#11551).
 func TestMCPPagedResultBoundedRetrieval(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -281,8 +243,6 @@ func TestMCPPagedResultBoundedRetrieval(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// 1. Force paging over MCP loopback.
-	// We send a tool result > 16 KiB (oversize threshold) via fak_admit under trace "alice-trace" with principal "alice".
 	const line = "0123456789abcdefghij\n"         // 21 bytes
 	originalContent := strings.Repeat(line, 1500) // 31,500 bytes (> 16 KiB)
 
@@ -350,7 +310,6 @@ func TestMCPPagedResultBoundedRetrieval(t *testing.T) {
 		t.Fatalf("expected non-empty ref in %+v", pagedStub)
 	}
 
-	// Verify enriched retrieval call in paged response
 	retrievalCall, ok := pagedStub["retrieval"].(map[string]any)
 	if !ok {
 		t.Fatalf("paged response missing advertised retrieval call: %+v", pagedStub)
@@ -370,8 +329,6 @@ func TestMCPPagedResultBoundedRetrieval(t *testing.T) {
 		t.Fatalf("retrieval id = %v, want %v", retrievalArgs["id"], ref)
 	}
 
-	// 2. Follow the advertised bounded retrieval for two slices.
-	// Slice 1: call fak_context_restore with advertised args
 	slice1ReqBody, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      2,
@@ -401,7 +358,6 @@ func TestMCPPagedResultBoundedRetrieval(t *testing.T) {
 	var slice1 CtxRestoreResult
 	decodeMCPResult(t, rpcResp1.Result, &slice1)
 
-	// Check output bounds and continuation on slice 1
 	limitVal := int(retrievalArgs["limit"].(float64))
 	if len(slice1.Bytes) > limitVal {
 		t.Fatalf("slice1 bytes len = %d, exceeds limit %d", len(slice1.Bytes), limitVal)
@@ -422,7 +378,6 @@ func TestMCPPagedResultBoundedRetrieval(t *testing.T) {
 		t.Fatalf("slice1 next_offset = %d, want %d", slice1.NextOffset, len(slice1.Bytes))
 	}
 
-	// Slice 2: follow continuation
 	slice2ReqBody, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      3,
@@ -452,7 +407,6 @@ func TestMCPPagedResultBoundedRetrieval(t *testing.T) {
 	var slice2 CtxRestoreResult
 	decodeMCPResult(t, rpcResp2.Result, &slice2)
 
-	// Check output bounds and continuation on slice 2
 	if slice2.HasMore {
 		t.Fatal("slice2 expected has_more = false")
 	}
@@ -466,13 +420,11 @@ func TestMCPPagedResultBoundedRetrieval(t *testing.T) {
 		t.Fatalf("slice2 total_bytes = %d, want %d", slice2.TotalBytes, len(originalContent))
 	}
 
-	// Byte-compare reconstructed content
 	reconstructed := slice1.Bytes + slice2.Bytes
 	if reconstructed != originalContent {
 		t.Fatalf("reconstructed content mismatch: len got %d, want %d", len(reconstructed), len(originalContent))
 	}
 
-	// 3. Confirm unknown ref cannot disclose content
 	unknownReqBody, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      4,
@@ -499,8 +451,6 @@ func TestMCPPagedResultBoundedRetrieval(t *testing.T) {
 		t.Fatal("unknown ref expected JSON-RPC error, got success")
 	}
 
-	// 4. Confirm cross-principal ref cannot disclose content
-	// 4a. Cross-principal under alice's trace
 	crossReqBody, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      5,
@@ -530,7 +480,6 @@ func TestMCPPagedResultBoundedRetrieval(t *testing.T) {
 		t.Fatalf("cross-principal error message = %q, expected refusal/READ_SCOPE_DENIED", rpcRespCross.Error.Message)
 	}
 
-	// 4b. Cross-principal under bob's own trace
 	crossBobTraceBody, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      6,
@@ -609,7 +558,6 @@ func TestRestoreContextIncrementsCompactionRestoredTurns(t *testing.T) {
 		t.Fatalf("CompactionRestoredTurns after 1 restore = %d, want 1", got)
 	}
 
-	// An error / miss should not increment the counter
 	_, _ = srv.restoreContext("", ContextRestoreRequest{ID: "deadbeef", TraceID: trace})
 	if got := srv.AdjudicationSummary().CompactionRestoredTurns; got != 1 {
 		t.Fatalf("CompactionRestoredTurns after miss = %d, want 1", got)
@@ -635,7 +583,6 @@ func TestFakRead_PagedRefImmediatelyRestorableWithBounds(t *testing.T) {
 	dir := t.TempDir()
 	agent.RegisterReadEngine(dir)
 
-	// Write a file of ~16 KiB (> 4096).
 	filePath := filepath.Join(dir, "large.txt")
 	line := "0123456789abcdef0123456789abcdef\n" // 33 bytes
 	fileData := strings.Repeat(line, 500)        // 16,500 bytes
@@ -686,8 +633,6 @@ func TestFakRead_PagedRefImmediatelyRestorableWithBounds(t *testing.T) {
 		t.Fatalf("retrieval_call[id] = %v, want %v", rc["id"], ref)
 	}
 
-	// Restore full content via srv.restoreContext or srv.ResolveRestorableContext:
-	// assert exact bytes match original content.
 	fullRes, err := srv.ResolveRestorableContext("", ContextRestoreRequest{ID: ref, TraceID: traceID})
 	if err != nil {
 		t.Fatalf("ResolveRestorableContext full: %v", err)
@@ -700,8 +645,6 @@ func TestFakRead_PagedRefImmediatelyRestorableWithBounds(t *testing.T) {
 		t.Fatalf("stub size = %v, want len(originalContent) = %d", pagedStub["size"], len(originalContent))
 	}
 
-	// Restore bounded slice with Offset: 0, Limit: 1000:
-	// assert len(slice1.Bytes) == 1000, slice1.HasMore == true, slice1.NextOffset == 1000, slice1.Bytes == originalContent[:1000].
 	const restoreLimit = 1000
 	slice1, err := srv.ResolveRestorableContext("", ContextRestoreRequest{
 		ID:      ref,
@@ -728,8 +671,6 @@ func TestFakRead_PagedRefImmediatelyRestorableWithBounds(t *testing.T) {
 		t.Fatal("slice1.ContinuationToken is empty")
 	}
 
-	// Restore bounded slice with ContinuationToken: slice1.ContinuationToken, Limit: 1000:
-	// assert slice2.Bytes == originalContent[1000:2000].
 	slice2, err := srv.ResolveRestorableContext("", ContextRestoreRequest{
 		ID:                ref,
 		TraceID:           traceID,
@@ -743,7 +684,6 @@ func TestFakRead_PagedRefImmediatelyRestorableWithBounds(t *testing.T) {
 		t.Fatalf("slice2.Bytes does not match originalContent[1000:2000]")
 	}
 
-	// Also test via MCP HTTP endpoint /mcp tool call for fak_context_restore.
 	mcpCall := map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,

@@ -8,18 +8,11 @@ import (
 	"testing"
 )
 
-// v41EngramTestDigest is the content address of a byte slice in the same
-// "sha256:<hex>" form the binding carries.
 func v41EngramTestDigest(b []byte) string {
 	sum := sha256.Sum256(b)
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// TestV41EngramVerifiedBindingRejectsWrongShard is the loader-bound negative
-// fixture required before #12909 removes native admission refusal: a reader whose
-// bytes do not match the pinned checkpoint-index shard's declared digest must be
-// refused at construction, so a wrong shard/range can never reach Engram
-// projection or Prefill/Step.
 func TestV41EngramVerifiedBindingRejectsWrongShard(t *testing.T) {
 	packed := streamTestPackedRows(8)
 	wrong := streamTestPackedRows(8)
@@ -32,28 +25,21 @@ func TestV41EngramVerifiedBindingRejectsWrongShard(t *testing.T) {
 		Rows:   8,
 		Digest: v41EngramTestDigest(packed),
 	}
-	// The index-requested shard identity is what the loader intends to open; the
-	// binding is what it observed. In the healthy case they agree.
 	shard := V41EngramShard{
 		ID: binding.Shard, ExpectedID: binding.Shard,
 		Offset: binding.Offset, Size: binding.Size, Rows: binding.Rows,
 	}
 
-	// The matching bytes are admitted.
 	if _, err := NewV41VerifiedPackedEngramRowSource(bytes.NewReader(packed), shard, binding); err != nil {
 		t.Fatalf("matching shard bytes were refused: %v", err)
 	}
 
-	// A reader whose bytes differ from the declared digest is refused BEFORE any
-	// row is served, so a wrong shard cannot reach the Engram projection.
 	_, err := NewV41VerifiedPackedEngramRowSource(bytes.NewReader(wrong), shard, binding)
 	var typed *V41EngramStreamError
 	if !errors.As(err, &typed) || typed.Kind != V41EngramStreamBindingMismatch {
 		t.Fatalf("wrong shard bytes: err=%v, want typed kind %q", err, V41EngramStreamBindingMismatch)
 	}
 
-	// A wrong declared extent (shard name or offset/length) is refused even when
-	// the reader's bytes happen to hash correctly over a different range.
 	badShard := shard
 	badShard.ID, badShard.ExpectedID = "layer-2.safetensors", "layer-2.safetensors"
 	if _, err := NewV41VerifiedPackedEngramRowSource(bytes.NewReader(packed), badShard, binding); !errors.As(err, &typed) || typed.Kind != V41EngramStreamShardMismatch {
@@ -69,8 +55,6 @@ func TestV41EngramVerifiedBindingRejectsWrongShard(t *testing.T) {
 		t.Fatalf("shard extent/rows disagreeing with binding: err=%v, want a typed refusal", err)
 	}
 
-	// A binding for a different offset over the same bytes is refused: a range
-	// shifted within the shard must not be admitted under the wrong identity.
 	shifted := binding
 	shifted.Offset = V41EngramPackedRowBytes
 	if shifted.Size+shifted.Offset > int64(len(packed)) {
@@ -85,12 +69,6 @@ func TestV41EngramVerifiedBindingRejectsWrongShard(t *testing.T) {
 	}
 }
 
-// TestV41EngramVerifiedSourceReachesForward proves a verified source is a
-// drop-in for the unverified one on the ordinary Forward path: the same reduced
-// V4.1 model whose Engram stage is wired with a digest-checked row source yields
-// byte-identical logits to the unverified construction, and the verified source
-// reports its binding while a plain one does not. It is the positive half of the
-// loader-bound witness — the negative half is the wrong-shard fixture above.
 func TestV41EngramVerifiedSourceReachesForward(t *testing.T) {
 	mUnverified, layout := v41ReducedEngramModel(t)
 	plain, _ := V41EngramBinding(nil)
@@ -104,8 +82,6 @@ func TestV41EngramVerifiedSourceReachesForward(t *testing.T) {
 		t.Fatalf("unverified Forward returned %v positions", want)
 	}
 
-	// Rebuild the identical model, but wire the stage with a source admitted only
-	// after its bytes matched a loader binding over the synthetic shard.
 	mVerified, layoutV := v41ReducedEngramModel(t)
 	if layoutV.Rows[0] != layout.Rows[0] {
 		t.Fatalf("fixture layout changed: %d vs %d", layoutV.Rows[0], layout.Rows[0])

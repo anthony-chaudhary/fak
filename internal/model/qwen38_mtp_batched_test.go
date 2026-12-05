@@ -126,7 +126,6 @@ func TestQwen38MTP_Batched_PartialAccept(t *testing.T) {
 		logits = ref.Step(draft[i])
 	}
 
-	// Corrupt the 3rd draft token (index 2) so only 2 match
 	originalToken2 := draft[2]
 	draft[2] = (draft[2] + 7) % m.Cfg.VocabSize
 	if draft[2] == originalToken2 {
@@ -160,12 +159,10 @@ func TestQwen38MTP_Batched_PartialAccept(t *testing.T) {
 		t.Fatalf("bonus token=%d, want -1 on partial accept", receipt.BonusToken)
 	}
 
-	// Check target cache length: exactly prompt + 2 accepted tokens
 	if target.Cache.Len() != len(prompt)+2 {
 		t.Fatalf("target cache length=%d, want %d", target.Cache.Len(), len(prompt)+2)
 	}
 
-	// Compare target state with independent reference that stepped exactly the 2 accepted tokens
 	expectedRef := m.NewSession()
 	expectedRef.captureTargetHidden = true
 	t.Cleanup(expectedRef.Close)
@@ -188,7 +185,6 @@ func TestQwen38MTP_Batched_TotalRejection_ExactRollback(t *testing.T) {
 
 	expected0 := argmaxF32(boundary)
 	draft := make([]int, depth)
-	// Corrupt first draft token so divergence is immediate at index 0
 	draft[0] = (expected0 + 11) % m.Cfg.VocabSize
 	if draft[0] == expected0 {
 		draft[0] = (expected0 + 23) % m.Cfg.VocabSize
@@ -220,7 +216,6 @@ func TestQwen38MTP_Batched_TotalRejection_ExactRollback(t *testing.T) {
 		t.Fatalf("accepted tokens=%v, want empty", receipt.AcceptedTokens)
 	}
 
-	// Verify exact rollback with zero state leaks
 	if target.Cache.Len() != len(prompt) {
 		t.Fatalf("target cache length=%d, want %d", target.Cache.Len(), len(prompt))
 	}
@@ -291,7 +286,6 @@ func TestQwen38MTP_Batched_DowngradeHandling(t *testing.T) {
 	t.Cleanup(target.Close)
 	boundary := target.Prefill(prompt)
 
-	// F16 unsupported on one-operation verify -> triggers typed downgrade
 	target.F16 = true
 
 	receipt, err := VerifyMTPBlockBatched(target, draft, boundary)
@@ -318,7 +312,6 @@ func TestQwen38MTP_Batched_DowngradeHandling(t *testing.T) {
 		t.Fatalf("receipt validation failed: %v", err)
 	}
 
-	// Verify that despite downgrade, acceptance was correctly calculated
 	if receipt.AcceptedCount != depth {
 		t.Fatalf("accepted count=%d, want %d", receipt.AcceptedCount, depth)
 	}

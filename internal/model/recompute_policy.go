@@ -2,8 +2,6 @@ package model
 
 import "fmt"
 
-// RecomputeCandidate describes one deterministic intermediate whose stored bytes can
-// be replaced by arithmetic. All costs are per accepted token in the same envelope.
 type RecomputeCandidate struct {
 	Name               string  `json:"name"`
 	StoredBytes        int64   `json:"stored_bytes"`
@@ -34,8 +32,6 @@ type RecomputeDecision struct {
 	Rollback                string  `json:"rollback"`
 }
 
-// DecideRecompute keeps only candidates where both measured time and energy models
-// improve. A disagreement rejects the optimization instead of hiding a reversal shape.
 func DecideRecompute(c RecomputeCandidate, acceptedTokens int) (RecomputeDecision, error) {
 	if c.Name == "" || c.StoredBytes < 0 || c.ReadBytes < 0 || c.RecomputeFLOPs < 0 || c.MemoryJoules < 0 || c.ComputeJoules < 0 || c.MemoryNanoseconds < 0 || c.ComputeNanoseconds < 0 || acceptedTokens < 0 {
 		return RecomputeDecision{}, fmt.Errorf("model: invalid recompute envelope")

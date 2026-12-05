@@ -4,10 +4,6 @@ import (
 	"fmt"
 )
 
-// PrefillMultimodal governs and ingests an expanded text+image prompt into a fresh
-// ordinary f32 CPU session. It returns last-row logits, leaving the session ready for
-// normal Step decode. Prefix reuse is intentionally a caller concern: image rows must
-// never be restored from a token-only prefix snapshot.
 func (s *Session) PrefillMultimodal(req MultimodalRequest, imageTokenID int) ([]float32, MultimodalVerdict, error) {
 	if s == nil || s.M == nil {
 		return nil, MultimodalVerdict{}, fmt.Errorf("%w: nil multimodal session", ErrMultimodalDenied)

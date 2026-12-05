@@ -8,7 +8,6 @@ import (
 	"testing"
 )
 
-// GLM5NextTextDecodeReceipt schema for Issue #9440.
 type GLM5NextTextDecodeReceipt struct {
 	Schema           string         `json:"schema"`
 	Issue            int            `json:"issue"`
@@ -26,13 +25,11 @@ type GLM5NextTextDecodeReceipt struct {
 }
 
 func TestGLM5NextNativeTextDecodeSession(t *testing.T) {
-	// 1. Validate FP8 manifest
 	fp8Manifest := generateSyntheticGLM5NextManifest()
 	if err := ValidateGLM5NextManifest(fp8Manifest); err != nil {
 		t.Fatalf("FP8 manifest validation failed: %v", err)
 	}
 
-	// 2. Chat template rendering with reasoning and tools
 	messages := []GLM5NextMessage{
 		{Role: "system", Content: "You are an expert autonomous coding agent."},
 		{Role: "user", Content: "Calculate Fibonacci(10)."},
@@ -47,20 +44,17 @@ func TestGLM5NextNativeTextDecodeSession(t *testing.T) {
 		t.Fatalf("expected thought blocks in formatted prompt, got %q", prompt)
 	}
 
-	// Splice image tokens
 	spliced := SpliceGLM5NextImageTokens(prompt, "<image>", 1)
 	if !strings.Contains(spliced, GLM5NextTokenBeginImage) || !strings.Contains(spliced, GLM5NextTokenEndImage) {
 		t.Fatalf("expected spliced image delimiters in prompt")
 	}
 
-	// 3. Native deterministic prefill and decode
 	const hiddenSize = 16
 	const numHeads = 2
 	const headDim = 8
 	const convWindow = 4
 	state := NewGLM5Next4LayerOracleState(numHeads, headDim, convWindow)
 
-	// Prefill 5 tokens
 	const T = 5
 	xSeq := make([]float32, T*hiddenSize)
 	for i := range xSeq {
@@ -74,7 +68,6 @@ func TestGLM5NextNativeTextDecodeSession(t *testing.T) {
 		t.Fatalf("expected TotalTokens=%d, got %d", T, state.TotalTokens)
 	}
 
-	// Decode 3 tokens
 	nextToken := make([]float32, hiddenSize)
 	copy(nextToken, prefillOut[(T-1)*hiddenSize:])
 	for step := 0; step < 3; step++ {
@@ -88,13 +81,11 @@ func TestGLM5NextNativeTextDecodeSession(t *testing.T) {
 		t.Fatalf("expected TotalTokens=%d, got %d", T+3, state.TotalTokens)
 	}
 
-	// 4. Verify state cleanup
 	state.Reset()
 	if state.TotalTokens != 0 {
 		t.Fatalf("expected clean state after Reset")
 	}
 
-	// 5. Emit witness receipt
 	receipt := GLM5NextTextDecodeReceipt{
 		Schema:           "fak-native-decode-session/v1",
 		Issue:            9440,

@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// TestNativeCacheAccountingConservesTokens pins the three valid shapes required
-// by the leaf: a cold request computes the whole prompt, an exact hit restores
-// the whole prompt, and a partial hit splits it. Every valid example must
-// conserve restored+computed == total prompt.
 func TestNativeCacheAccountingConservesTokens(t *testing.T) {
 	cold := &NativeCacheAccounting{
 		Operation:         NativeCacheCold,
@@ -58,9 +54,6 @@ func TestNativeCacheAccountingConservesTokens(t *testing.T) {
 	}
 }
 
-// TestNativeCacheAccountingRefusesInconsistentCounters pins the negative cases:
-// a block that does not conserve, a negative counter, an over-restored block,
-// and unknown closed-vocabulary values are all refused with the typed sentinel.
 func TestNativeCacheAccountingRefusesInconsistentCounters(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -159,9 +152,6 @@ func TestNativeCacheAccountingRefusesInconsistentCounters(t *testing.T) {
 	}
 }
 
-// TestNativeCacheAccountingStartupPrimeIsZeroWork pins that a startup-prime
-// receipt generates no tokens, refuses a nonzero generated count, and can never
-// be read as a demand throughput sample.
 func TestNativeCacheAccountingStartupPrimeIsZeroWork(t *testing.T) {
 	prime := &NativeCacheAccounting{
 		Operation:         NativeCacheStartupPrime,
@@ -195,9 +185,6 @@ func TestNativeCacheAccountingStartupPrimeIsZeroWork(t *testing.T) {
 	}
 }
 
-// TestNativeInferenceReceiptNativeCacheAccountingOptional pins serialization
-// compatibility: an absent block leaves the JSON unchanged, and a present block
-// round-trips through the receipt without losing any field.
 func TestNativeInferenceReceiptNativeCacheAccountingOptional(t *testing.T) {
 	base := NativeInferenceReceipt{TokenIDs: []int{7}, Model: "test", Engine: "fak-native"}
 	without, err := json.Marshal(base)

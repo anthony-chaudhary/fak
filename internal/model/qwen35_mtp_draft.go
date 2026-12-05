@@ -10,8 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/polymodel"
 )
 
-// Qwen35MTPMaxDraftDepth is the first production admission envelope for the
-// single retained Qwen3.8 MTP head. Larger depths remain an explicit ordinary
 // fak-native target-decode downgrade until they have their own bounded witness.
 const Qwen35MTPMaxDraftDepth = 4
 
@@ -30,10 +28,6 @@ type Qwen35MTPDraftConfig struct {
 	SamplerConfig     *Qwen38SamplerConfig
 }
 
-// Qwen35MTPDraftSession owns one native MTP forward/cache and generates an
-// ordered greedy draft block. Committed positions are always caught up from
-// target hidden history. Only the unevaluated suffix feeds each MTP output
-// hidden into the next MTP step.
 type Qwen35MTPDraftSession struct {
 	target            *Session
 	backend           compute.Backend
@@ -52,11 +46,6 @@ type Qwen35MTPDraftSession struct {
 	sampledRound      *Qwen35MTPSampledRound
 }
 
-// NewQwen35MTPDraftSession binds a native Qwen3.8 MTP cache to the target's
-// backend. Prefer constructing it on a fresh target before Prefill: successful
-// construction enables exact raw-hidden capture for the prompt and subsequent
-// target steps. A warm target is accepted only when complete captured hidden
-// rows and token lineage already cover its resident prefix.
 func NewQwen35MTPDraftSession(target *Session, depth int) (*Qwen35MTPDraftSession, error) {
 	var be compute.Backend
 	if target != nil {
@@ -65,11 +54,6 @@ func NewQwen35MTPDraftSession(target *Session, depth int) (*Qwen35MTPDraftSessio
 	return newQwen35MTPDraftSession(target, depth, be)
 }
 
-// NewQwen35MTPDraftSessionWithBackend binds the retained draft head to an
-// explicit resident backend. A CPU target may use this form with a distinct
-// draft backend; a device target must use its own backend. As with the default
-// constructor, successful setup enables raw-hidden capture on a fresh target,
-// while a warm target must already carry complete captured history.
 func NewQwen35MTPDraftSessionWithBackend(target *Session, depth int, be compute.Backend) (*Qwen35MTPDraftSession, error) {
 	if be == nil {
 		return nil, &compute.UnsupportedQwen35MTPDraftError{Path: compute.Qwen35MTPDraftPath, Stage: "backend admission", Reason: "a non-nil backend is required"}
@@ -108,8 +92,6 @@ func newQwen35MTPDraftSession(target *Session, depth int, be compute.Backend) (*
 	}, nil
 }
 
-// NewQwen35MTPDraftSessionWithConfig binds a fresh native Qwen3.8 MTP draft session with
-// explicit configuration.
 func NewQwen35MTPDraftSessionWithConfig(target *Session, cfg Qwen35MTPDraftConfig) (*Qwen35MTPDraftSession, error) {
 	d, err := NewQwen35MTPDraftSession(target, cfg.Depth)
 	if err != nil {
@@ -121,8 +103,6 @@ func NewQwen35MTPDraftSessionWithConfig(target *Session, cfg Qwen35MTPDraftConfi
 			d.Close()
 			return nil, err
 		}
-		// Greedy sampler configuration is deliberately identical to the nil
-		// sampler path, including its model-softmax evidence provenance.
 		if !sampler.greedy() {
 			d.sampler = sampler
 		}
@@ -156,15 +136,10 @@ func (d *Qwen35MTPDraftSession) WithDraftVocabFilterThreshold(subset []int, thre
 	return d
 }
 
-// SetDraftVocabFilter sets the draft vocabulary filter on the session and its underlying forward head.
-// Updating it after committed processing defers a draft-only rebuild and replay
-// to the next proposal, after any speculative checkpoint has been restored.
 func (d *Qwen35MTPDraftSession) SetDraftVocabFilter(filter *DraftVocabFilter) {
 	if d == nil {
 		return
 	}
-	// Cached logits use the previous projection coordinates. Defer rebuilding
-	// until Propose has restored and released any speculative checkpoint.
 	if len(d.processed) > 0 {
 		d.filterDirty = true
 	}
@@ -281,8 +256,6 @@ func (d *Qwen35MTPDraftSession) selectSampledCandidateWithAdmission(logits []flo
 		return -1, nil, false
 	}
 	if exactLaw && !d.admitSampledProposalRow(logits, q) {
-		// This gate is independent of the next RNG draw. A refusal truncates
-		// growth, never discards an earlier valid sampled prefix.
 		return -1, nil, false
 	}
 	rngCheckpoint := d.sampler.CheckpointRNG()
@@ -312,8 +285,6 @@ func (d *Qwen35MTPDraftSession) admitSampledProposalRow(logits, q []float32) boo
 	if d.effectiveThreshold() > 0 || d.vocabFilter != nil && len(d.vocabFilter.Subset) > 0 && len(logits) != len(d.vocabFilter.Subset) {
 		return false
 	}
-	// The first raw-positive coordinate is reachable under the unit CDF law.
-	// Use it only to validate ALL evidence before drawing the actual token.
 	coordinate := -1
 	for i, probability := range q {
 		if probability > 0 {
@@ -343,16 +314,11 @@ func (d *Qwen35MTPDraftSession) admitSampledProposalRow(logits, q []float32) boo
 	return err == nil
 }
 
-// Propose returns exactly the admitted depth unless a runtime failure is
-// latched. The returned slice never aliases session-owned state.
 func (d *Qwen35MTPDraftSession) Propose(committed []int) []int {
 	draft, _ := d.propose(committed, false, false)
 	return draft
 }
 
-// ProposeWithEvidence also returns the processed draft log-probability row
-// that selected each token. Evidence is all-or-nothing and never aliases
-// session state. Greedy callers may continue to use Propose.
 func (d *Qwen35MTPDraftSession) ProposeWithEvidence(committed []int) (draft []int, evidence []DraftTokenEvidence) {
 	return d.propose(committed, true, false)
 }
@@ -369,8 +335,6 @@ func (d *Qwen35MTPDraftSession) proposeWithLimit(committed []int, collectEvidenc
 	if maxDraft > 0 {
 		depth = min(depth, maxDraft)
 	}
-	// A live sampled round owns both the proposal checkpoint and its RNG draw.
-	// Starting another proposal would invalidate its commit/abort boundary.
 	if d.sampledRound != nil {
 		return nil, nil
 	}
@@ -399,9 +363,6 @@ func (d *Qwen35MTPDraftSession) proposeWithLimit(committed []int, collectEvidenc
 			evidence = nil
 		}
 		commitRNG = draft != nil
-		// A failed or empty proposal is locally abortable. A returned proposal
-		// commits its RNG advances because the consumer exposes no later commit
-		// callback; rolling back after consumer rejection would require that API.
 		if d.sampler != nil && !commitRNG {
 			d.sampler.RollbackRNG(rngCheckpoint)
 		}
@@ -607,8 +568,6 @@ func (d *Qwen35MTPDraftSession) Err() error {
 	return d.runtimeErr
 }
 
-// Close releases the proposal checkpoint and native MTP cache. It is
-// idempotent.
 func (d *Qwen35MTPDraftSession) Close() {
 	if d == nil || d.closed {
 		return
@@ -772,13 +731,6 @@ func (d *Qwen35MTPDraftSession) latch(stage string, pos int, cause error) {
 	}
 }
 
-// qwen35MTPForwardFeedback returns the normalized MTP output hidden as well as
-// logits. The hidden is the next speculative step's recurrent input; the draft
-// layer's KV advances at the same position.
-//
-// Mechanism provenance (semantic adaptation; no source copied): vLLM
-// hidden and feeds it through AutoRegressiveSpeculator; SGLang
-// reference-only and likewise feeds each Qwen3.5 draft hidden to the next step.
 func qwen35MTPForwardFeedback(f *Qwen35MTPForward, pos int, priorHidden, currentEmbedding []float32) (feedback, logits []float32, err error) {
 	if f == nil {
 		return nil, nil, qwen35MTPStateError("forward state", "initialized Qwen35MTPForward", "nil")
@@ -820,9 +772,6 @@ func qwen35MTPForwardFeedbackOwned(f *Qwen35MTPForward, pos int, priorHidden, cu
 	return append([]float32(nil), feedback...), f.projectHeadOwned(feedback), nil
 }
 
-// SpecDecodeGreedyQwen35MTPDepthN is the bounded fak-native Qwen3.8 depth-N
-// entry. It never selects, links, launches, or recovers through an external
-// inference runtime.
 func SpecDecodeGreedyQwen35MTPDepthN(target *Session, prompt []int, n, depth int) (polymodel.SpecDecodeRun, error) {
 	return specDecodeGreedyQwen35MTPDepthN(target, prompt, n, depth, NewQwen35MTPDraftSession)
 }
@@ -991,12 +940,6 @@ func specDecodeGreedyQwen35MTPDepthNMeasured(target *Session, prompt []int, n, d
 	return run, nil
 }
 
-// qwen35MTPMetalTargetCapturesRawHidden reports whether a Metal-resident target
-// session can supply the exact pre-final-norm residual the MTP drafter consumes.
-// Metal sessions carry Backend == nil and route Prefill/Step through the
-// metal_prefill_hybrid / resident-decode paths, which read the raw residual back
-// (captureTargetHidden) before the final norm. A session without an active
-// capture or without the hybrid Qwen3.8 layout cannot satisfy the contract.
 func qwen35MTPMetalTargetCapturesRawHidden(target *Session) bool {
 	if target == nil || target.M == nil || target.Cache == nil {
 		return false
@@ -1031,10 +974,6 @@ func validateQwen35MTPDepthNTarget(target *Session, depth int, requireFresh bool
 			return err
 		}
 	} else if target.Quant || target.Q4 || target.Q4K || target.F16 || target.GPTQ || target.PrecisionPolicy != nil {
-		// The f32-only restriction predates the resident Metal raw-hidden capture
-		// path. Metal sessions (Backend == nil, Metal/MetalQ4K flags) read the
-		// exact pre-final-norm residual back via qwen35MTPMetalTargetCapturesRawHidden,
-		// so a quantized Metal target is admissible when that capture is available.
 		if !qwen35MTPMetalTargetCapturesRawHidden(target) {
 			return &Qwen35MTPSpecDecodeUnsupportedError{Reason: "only the native f32 target path or the resident Metal raw-hidden capture path supports exact pre-final-norm hidden capture; this quant format remains unsupported"}
 		}
@@ -1052,9 +991,6 @@ func validateQwen35MTPDepthNTarget(target *Session, depth int, requireFresh bool
 	return nil
 }
 
-// SpecDecodeGreedyQwen35MTPDepthNWithReceipt executes the same production loop
-// as SpecDecodeGreedyQwen35MTPDepthN, retaining failed as well as successful
-// attempts. It makes no artifact, memory-headroom, or speedup claim.
 func SpecDecodeGreedyQwen35MTPDepthNWithReceipt(target *Session, prompt []int, n, depth int) (polymodel.SpecDecodeRun, Qwen35MTPRunReceipt, error) {
 	started := time.Now()
 	m := &qwen35MTPRunMeter{start: started, last: started, stage: "setup", receipt: Qwen35MTPRunReceipt{

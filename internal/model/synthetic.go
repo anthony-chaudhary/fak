@@ -12,19 +12,12 @@ type synthTensor struct {
 	shape []int
 }
 
-// synthBuildRaw turns a synthetic tensor list into the flat-f32 manifest+raw the
-// real Load path produces, filling each element from fill(name, next). next is a
-// fixed-seed LCG in [-1,1) shared across the whole checkpoint, so the bytes are
-// deterministic; fill decides whether a given tensor is a fixed constant (norm/bias
-// inits) or a scaled LCG draw. Shared by every NewSynthetic* constructor.
 func synthBuildRaw(tensors []synthTensor, fill func(name string, next func() float32) float32) (map[string]tensorMeta, []byte) {
 	return synthBuildRawResolved(tensors, func(name string) synthElemFill {
 		return synthElemFill{custom: func(next func() float32) float32 { return fill(name, next) }}
 	})
 }
 
-// synthElemFill is one tensor's fill policy, resolved once by name: a constant (no LCG
-// draw), scale*next(), or an arbitrary per-element custom function.
 type synthElemFill struct {
 	value  float32
 	scale  float32
@@ -46,10 +39,6 @@ func synthMatmulFillFor(name string) synthElemFill {
 	return synthScaledFill(0.1)
 }
 
-// synthBuildRawResolved is synthBuildRaw with the name-dependent fill decision hoisted
-// out of the element loop: resolve runs once per tensor rather than once per element,
-// which dominated large V4.1 fixture construction. The LCG sequence and bytes are
-// identical to synthBuildRaw for an equivalent fill.
 func synthBuildRawResolved(tensors []synthTensor, resolve func(name string) synthElemFill) (map[string]tensorMeta, []byte) {
 	man := make(map[string]tensorMeta, len(tensors))
 	off := 0
@@ -92,9 +81,6 @@ func synthBuildRawResolved(tensors []synthTensor, resolve func(name string) synt
 	return man, raw
 }
 
-// synthMatmulFill returns the deterministic [-scale, scale] LCG draw used for every
-// non-norm (matmul) tensor in a synthetic checkpoint. Embeddings use a wider scale so
-// distinct ids separate cleanly. Shared by the NewSynthetic* fill closures.
 func synthMatmulFill(name string, next func() float32) float32 {
 	scale := float32(0.1)
 	if strings.Contains(name, "embed_tokens") {
@@ -103,28 +89,6 @@ func synthMatmulFill(name string, next func() float32) float32 {
 	return next() * scale
 }
 
-// NewSynthetic builds an in-memory Model with deterministic pseudo-random weights
-// for an arbitrary (small) Config — no files, no torch, no 538MB HF export.
-//
-// It exists because the cache mechanics this package proves — append, evict,
-// re-RoPE, renumber — are correct for ANY weights: the property "an evicted span
-// leaves the cache byte-identical to a run that never saw it" is structural, not
-// numeric. So a tiny synthetic checkpoint exercises the KV-quarantine *wiring*
-// (e.g. internal/kvmmu) deterministically on a CI box that has no model weights,
-// while the oracle test (internal/model/oracle_test.go) separately proves the
-// *numerics* equal HuggingFace on the real SmolLM2/Qwen export.
-//
-// This is NOT a real checkpoint: the logits are meaningless. What is faithful is
-// the data layout (the same flat-f32 manifest+raw that Load produces, read by the
-// same m.tensor() views), so a Session built on it runs the KV-CACHE path —
-// Prefill / token / Step / Evict — through the identical code the HF-verified
-// model uses. (The cacheless full-prefill Forward reads the same layout but is
-// not the path the KV-quarantine bridge or its witness exercise.)
-//
-// Norm weights are set to exactly 1.0 (so RMSNorm is well-conditioned); all other
-// tensors are filled in [-scale, scale] from a fixed-seed LCG, so distinct token
-// ids produce distinct hidden states (a poisoned span genuinely perturbs decode —
-// which is what makes a KV-eviction witness non-vacuous).
 func NewSynthetic(cfg Config) *Model {
 	nH, nKV, hd := cfg.NumHeads, cfg.NumKVHeads, cfg.HeadDim
 	H, I, V := cfg.HiddenSize, cfg.IntermediateSize, cfg.VocabSize
@@ -245,12 +209,6 @@ func NewSyntheticQwen38MTP() *Model {
 	return m
 }
 
-// NewSyntheticMoE builds an in-memory MoE Model: the same layout as NewSynthetic
-// but each layer carries a router (mlp.gate.weight) plus NumExperts expert SwiGLU
-// triples (mlp.experts.<e>.{gate,up,down}_proj.weight) instead of one dense FFN.
-// It needs cfg.NumExperts>0; cfg.NumExpertsPerTok is the top-k. Used by the MoE
-// wiring test so the router -> top-k -> per-expert -> weighted-sum dataflow runs
-// with no real Mixtral/Qwen3-MoE download.
 func NewSyntheticMoE(cfg Config) *Model {
 	if cfg.NumExperts <= 0 {
 		panic("model: NewSyntheticMoE needs cfg.NumExperts > 0")
@@ -302,33 +260,10 @@ func NewSyntheticMoE(cfg Config) *Model {
 	return &Model{Cfg: cfg, manifest: man, raw: raw}
 }
 
-// NewSyntheticGLMDsa builds an in-memory GLM-MoE-DSA Model — the same flat-f32
-// manifest+raw layout Load produces, but with the MLA attention (q_a/q_b/kv_a/kv_b)
-// + Dynamic-Sparse-Attention indexer tensor set instead of the Llama q/k/v_proj.
-// It exists so a runnable GLM-DSA generation path (cmd/pipelinegen -selfcheck, and
-// any non-test driver) can exercise the native DSA forward + the pipeline-parallel
-// handoff with NO external checkpoint — the test fixture that builds this tensor
-// set lives in _test.go and cannot be imported from cmd/.
-//
-// It builds the DENSE FFN form (one mlp.{gate,up,down}_proj per layer); the router
-// path is not needed to make the model runnable and the dense MLP keeps the cfg
-// minimal. The indexer block is emitted ONLY on full-indexer layers: a shared
-// layer reuses the previous full layer's top-k and reads no indexer weight (see
-// glmDsaAttnSeqShared / glmDsaAttentionStep), so emitting them there would be dead
-// weight. Embeddings are tied (no lm_head). cfg.IndexerTypes must have one entry
-// per layer and layer 0 must be "full" (a leading shared layer has no predecessor
-// index and the forward path rejects it).
-//
-// Like NewSynthetic the logits are meaningless; what is faithful is the layout and
-// the GLM-DSA *code path* it drives. Norm weights (every *_layernorm.weight, the
-// indexer k_norm.weight, model.norm.weight) init to 1.0; k_norm.bias to 0.0; all
-// matmul weights to a deterministic LCG in [-scale, scale].
 func NewSyntheticGLMDsa(cfg Config) *Model {
 	if !cfg.usesMLAMoELayout() {
 		panic("model: NewSyntheticGLMDsa needs a glm_moe_dsa or deepseek2 cfg (ModelType/Architectures)")
 	}
-	// The per-layer full/shared schedule is a DSA-indexer concept (GLM-5.2, IndexNHeads>0). A
-	// deepseek2 dense-MLA cfg carries no indexer, so it needs no IndexerTypes; every layer is dense.
 	if cfg.IndexNHeads > 0 && len(cfg.IndexerTypes) != cfg.NumLayers {
 		panic("model: NewSyntheticGLMDsa needs len(IndexerTypes) == NumLayers")
 	}
@@ -355,8 +290,6 @@ func NewSyntheticGLMDsa(cfg Config) *Model {
 		add(ap+"kv_a_layernorm.weight", cfg.KVLoraRank)
 		add(ap+"kv_b_proj.weight", nH*(cfg.QKNopeHeadDim+cfg.VHeadDim), cfg.KVLoraRank)
 		add(ap+"o_proj.weight", H, nH*cfg.VHeadDim)
-		// Indexer weights live only on full layers of a DSA-indexer model (IndexNHeads>0);
-		// a deepseek2 dense-MLA synthetic emits none (shared layers reuse the index).
 		if cfg.IndexNHeads > 0 && glmDsaIndexerIsFull(cfg, l) {
 			add(ap+"indexer.wq_b.weight", cfg.IndexNHeads*cfg.IndexHeadDim, cfg.QLoraRank)
 			add(ap+"indexer.wk.weight", cfg.IndexHeadDim, H)

@@ -67,7 +67,6 @@ func TestHybridSpecStateRestoresContentAndRejectsUnsafeCheckpoint(t *testing.T) 
 	}
 	checkpoint := state.Begin()
 
-	// Mutating caller-owned and returned buffers must not corrupt a checkpoint.
 	kv := []byte{3, 4}
 	recurrent := []byte{13, 14}
 	if err := state.Append(kv, recurrent); err != nil {

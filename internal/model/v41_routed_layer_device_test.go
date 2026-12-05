@@ -10,9 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41RoutedLayerTestBackend adds a cpu-ref deferred-status recorder to the
-// fused routed seam's recorder. Statuses are host verdicts, so a session
-// through it is a wiring and ordering witness only (#13820).
 type v41RoutedLayerTestBackend struct {
 	*v41RoutedSwiGLUTestBackend
 	deferredReads    int
@@ -30,8 +27,6 @@ func newV41RoutedLayerTestBackend() *v41RoutedLayerTestBackend {
 
 func (b *v41RoutedLayerTestBackend) SupportsV41DeferredStatus(count int) bool { return count > 0 }
 
-// V41RoutedSwiGLU keeps the per-pick seam's weight-keyed faults equal to the
-// deferred ones, so both routes see the same injected verdicts.
 func (b *v41RoutedLayerTestBackend) V41RoutedSwiGLU(gate, up compute.Tensor, limit, weight float32) (compute.Tensor, error) {
 	if fault := b.activationFaults[weight]; fault != nil {
 		b.calls++
@@ -104,23 +99,11 @@ func (b *v41RoutedLayerTestBackend) V41ReadDeferred(statuses []compute.V41Deferr
 	return verdicts, values, nil
 }
 
-// v41DeviceParityBlockAligned widens the hidden and expert widths to one k-quant
-// super-block (256), the narrowest geometry that carries real Q2_K/Q3_K experts.
 func v41DeviceParityBlockAligned(cfg *Config) {
 	cfg.HiddenSize = qkK
 	cfg.MoEIntermediateSize = qkK
 }
 
-// v41DeviceParityPinnedExperts replaces every routed expert with the pinned
-// DeepSeek-V4.1-Flash Q2_K slate's dtypes: Q2_K gate/up and Q3_K down. The checkpoint has
-// no F32 experts, and the device-only routed seam stages only the quantized kinds a
-// device kernel serves, so an F32 slate would test a route the real model never takes.
-//
-// Quantized GEMMs and BF16 publications drift by about one BF16 ulp between host and
-// device, and the random router had near-ties at its top-k boundary: one flipped
-// selection (layer 2, expert 287 vs 321) moved later logits by 5%. That is tie-breaking,
-// not device arithmetic, so the selection-only correction bias spaces experts a unit
-// apart, which no score drift can cross; routing weights still come from the scores.
 func v41DeviceParityPinnedExperts(t *testing.T, m *Model) {
 	t.Helper()
 	H, I := m.Cfg.HiddenSize, m.Cfg.MoEIntermediateSize
@@ -146,8 +129,6 @@ func v41DeviceParityPinnedExperts(t *testing.T, m *Model) {
 	}
 }
 
-// v41PinnedSlateFixture is the b98e317bb18 whole-forward slate: three layers,
-// Engram on 0 and 2, block-aligned Q2_K gate/up and Q3_K down experts.
 func v41PinnedSlateFixture(t *testing.T, compressed bool) *Model {
 	t.Helper()
 	m, _ := v41IncrementalEngramFixtureWith(t, compressed, v41DeviceParityBlockAligned)
@@ -167,9 +148,6 @@ func v41RoutedLayerSteps(t *testing.T, s *Session, prompt []int, steps int) [][]
 	return append(out, append([]float32(nil), last...))
 }
 
-// The batched routed layer is the per-pick fused seam and routed sum bit for
-// bit: every decode step's logits are identical, the batched session issues
-// the same activations, and it fences once per layer per step.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime slow est=30s lane=default
 func TestV41RoutedLayerBatchMatchesPerPick(t *testing.T) {
@@ -247,8 +225,6 @@ func TestV41RoutedLayerEnvDisables(t *testing.T) {
 	}
 }
 
-// v41RoutedLayerFaultPicks gives every slot a distinct route weight, so a
-// weight-keyed fault names exactly one pick.
 func v41RoutedLayerFaultPicks(m *Model) ([]routePick, []float32) {
 	picks := make([]routePick, m.Cfg.NumExpertsPerTok)
 	for slot := range picks {
@@ -261,8 +237,6 @@ func v41RoutedLayerFaultPicks(m *Model) ([]routePick, []float32) {
 	return picks, x
 }
 
-// v41RoutedLayerSerial runs the per-pick fused seam over picks in slot order
-// and returns the first error and the slot that raised it.
 func v41RoutedLayerSerial(t *testing.T, m *Model, s *Session, picks []routePick, x []float32) (int, error) {
 	t.Helper()
 	routed := s.v41RoutedExpertFunc()
@@ -281,9 +255,6 @@ func v41RoutedLayerSerial(t *testing.T, m *Model, s *Session, picks []routePick,
 	return -1, nil
 }
 
-// A fault in pick k surfaces as the typed error the per-pick loop raises when
-// it stops at pick k; with several faulting picks the lowest slot wins, and a
-// numeric verdict never closes the session while a backend verdict does.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=5s lane=default
 func TestV41RoutedLayerFaultAttribution(t *testing.T) {
@@ -351,12 +322,8 @@ func TestV41RoutedLayerFaultAttribution(t *testing.T) {
 				t.Fatalf("numeric verdict err=%v closed=%t, want stage %q", err, s.BackendSessionClosed(), c.stage)
 			}
 			if c.publishAt > 0 {
-				// The per-pick seam rounds the down output on the host for this
-				// backend, so a publication verdict has no serial counterpart.
 				return
 			}
-			// The per-pick loop over the same injected verdicts stops at the same
-			// pick with the same typed error.
 			serialModel := v41IncrementalExpertFixture(t, true, false)
 			serial := newV41RoutedLayerTestBackend()
 			arm(serial)
@@ -374,9 +341,6 @@ func TestV41RoutedLayerFaultAttribution(t *testing.T) {
 	}
 }
 
-// v41PagedExpertWindowBytes measures one fixture expert's three-projection resident cost —
-// the unit the K-of-E window's budget is stated in. The fixture experts are uniform in shape,
-// so expert 0 prices them all.
 func v41PagedExpertWindowBytes(t *testing.T, m *Model) int64 {
 	t.Helper()
 	stem := "ffn.experts." + itoa(0)
@@ -394,10 +358,6 @@ func v41PagedExpertWindowBytes(t *testing.T, m *Model) int64 {
 	return expert
 }
 
-// The rejection probe the port owes: force the K-of-E window BELOW the distinct-expert set a
-// walk touches and observe the miss-upload path selected — every tight step stays Handled on the
-// device (never a silent host fallback), misses page in through the ring's ordinary demand path,
-// and the ledger's hits/misses/waves agree with the ring's own counters.
 // fak-test:runtime medium est=5s lane=default
 func TestPagedExpertTightWindowPagesInNeverHostFallback(t *testing.T) {
 	t.Setenv(v41PagedExpertsEnv, "1")
@@ -413,8 +373,6 @@ func TestPagedExpertTightWindowPagesInNeverHostFallback(t *testing.T) {
 		t.Fatal("batched routed layer unbound")
 	}
 	k := m.Cfg.NumExpertsPerTok
-	// Window holds exactly one step's picks: per-layer demand always fits (handled), but a walk
-	// touching more distinct experts than K cannot stay resident — later picks must miss.
 	s.ExpertRingBytes = v41PagedExpertWindowBytes(t, m) * int64(k)
 	x := make([]float32, m.Cfg.HiddenSize)
 	for i := range x {
@@ -457,10 +415,6 @@ func TestPagedExpertTightWindowPagesInNeverHostFallback(t *testing.T) {
 	}
 }
 
-// The parity the port owes: decided layers stay bit-identical to undecided ones. At fixed seed
-// and identical rings, the paged-window session's logits equal both the plain-ring session's and
-// the truly unpaged baseline's across prefill plus decode steps, while only the opted-in session
-// records a split.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime slow est=30s lane=default
 func TestPagedExpertWindowKeepsLogitsBitIdentical(t *testing.T) {
@@ -509,8 +463,6 @@ func TestPagedExpertWindowKeepsLogitsBitIdentical(t *testing.T) {
 	}
 }
 
-// A ring that pins one expert at a time but not a whole layer declines the
-// batch before any device work, and the per-pick loop still runs.
 // fak-test:runtime medium est=5s lane=default
 func TestV41RoutedLayerDeclinesWhenRingCannotPinLayer(t *testing.T) {
 	m := v41IncrementalExpertFixture(t, true, false)
@@ -544,9 +496,6 @@ func TestV41RoutedLayerDeclinesWhenRingCannotPinLayer(t *testing.T) {
 	}
 }
 
-// v41RoutedStageCountingBackend counts projection uploads: every routed-expert
-// weight is a matrix, and the layer's activation, accumulator and status
-// uploads are vectors.
 type v41RoutedStageCountingBackend struct {
 	*v41RoutedLayerTestBackend
 	weightUploads int
@@ -559,9 +508,6 @@ func (b *v41RoutedStageCountingBackend) Upload(t compute.Tensor, dt compute.Dtyp
 	return b.v41RoutedLayerTestBackend.Upload(t, dt)
 }
 
-// The grouped assignment is the upstream sorted path's read pattern: one read
-// per expert. The naive assignment is one read per pick. Expectations are
-// written out by hand from that rule.
 // fak-test:runtime fast est=1s lane=default
 func TestSortedMoEDispatchStageLeaders(t *testing.T) {
 	a, b, c := [3]string{"a1", "a3", "a2"}, [3]string{"b1", "b3", "b2"}, [3]string{"c1", "c3", "c2"}
@@ -577,9 +523,6 @@ func TestSortedMoEDispatchStageLeaders(t *testing.T) {
 	}
 }
 
-// Host-resident expert weights select the grouped assignment, which uploads
-// each routed expert's triple once per step; without the marker the layer
-// keeps one upload per pick. Both produce the same bits.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=5s lane=default
 func TestSortedMoEDispatchBranchSelection(t *testing.T) {
@@ -587,8 +530,7 @@ func TestSortedMoEDispatchBranchSelection(t *testing.T) {
 		name      string
 		configure func(s *Session, picks []routePick)
 		marker    bool
-		// uploads maps (picks, distinct experts) to the expected projection uploads.
-		uploads func(picks, distinct int) int
+		uploads   func(picks, distinct int) int
 	}
 	perExpert := func(_, distinct int) int { return 3 * distinct }
 	perPick := func(picks, _ int) int { return 3 * picks }
@@ -603,8 +545,6 @@ func TestSortedMoEDispatchBranchSelection(t *testing.T) {
 			s.CPUOffloadExperts = true
 			s.spillOnHost = func(string) bool { return false }
 		}, false, perPick},
-		// A device-resident session memoizes each staged projection, so its
-		// naive assignment re-reads nothing.
 		{"device_resident_naive", func(*Session, []routePick) {}, false, perExpert},
 	}
 	for _, repeated := range []bool{true, false} {

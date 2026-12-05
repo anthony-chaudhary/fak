@@ -8,16 +8,11 @@ import (
 	"strings"
 )
 
-// DirectionContrast is one matched positive/negative residual pair captured at
-// the same layer and site. FitDirectionReader averages each side before fitting.
 type DirectionContrast struct {
 	Positive []float32
 	Negative []float32
 }
 
-// DirectionReader is the model-independent read/write coordinate consumed by a
-// residual-state operator. Implementations expose fit metadata, project a state,
-// and steer only at the layer where the direction was fitted.
 type DirectionReader interface {
 	Name() string
 	Layer() int
@@ -26,9 +21,6 @@ type DirectionReader interface {
 	Steer(layer int, alpha float32, hidden []float32) error
 }
 
-// FittedDirection is a named, reloadable unit direction. Scale is the L2 norm
-// of the unnormalized difference-of-means and records the fit's natural size;
-// Vector is normalized so Read and Steer use coefficient units consistently.
 type FittedDirection struct {
 	Schema   string    `json:"schema"`
 	Concept  string    `json:"name"`
@@ -46,8 +38,6 @@ var (
 	ErrDirectionWidth = errors.New("model: hidden width does not match direction")
 )
 
-// FitDirectionReader fits a named unit direction from matched contrast pairs.
-// It is deterministic for a fixed ordered fixture set and performs no random fitting.
 func FitDirectionReader(name string, layer int, pairs []DirectionContrast) (*FittedDirection, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -132,8 +122,6 @@ func (d *FittedDirection) Steer(layer int, alpha float32, hidden []float32) erro
 	return nil
 }
 
-// MarshalDirectionReader emits the stable public representation consumed by
-// LoadDirectionReader. The concrete type remains hidden behind the Reader seam.
 func MarshalDirectionReader(reader DirectionReader) ([]byte, error) {
 	d, ok := reader.(*FittedDirection)
 	if !ok || validateFittedDirection(d) != nil {

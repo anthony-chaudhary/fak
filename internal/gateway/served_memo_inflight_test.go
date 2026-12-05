@@ -1,9 +1,5 @@
 package gateway
 
-// served_memo_inflight_test.go - #3947 round-4 gap. A served-hit probe verdict must not be
-// reused at fall-through when another adjudication completed while the probe was in flight,
-// even when that sibling completed before the probe returned.
-
 import (
 	"context"
 	"sync/atomic"
@@ -13,10 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// inflightSiblingAdj answers TRANSFORM once transform is set, like countingServedAdj. When
-// armed, its first Adjudicate call completes a sibling adjudication on srv while the served
-// probe is still inside the kernel, so the sibling's generation advance lands before the
-// probe's verdict is returned to admitServedHit.
 type inflightSiblingAdj struct {
 	srv       *Server
 	calls     *atomic.Int32
@@ -38,10 +30,6 @@ func (a *inflightSiblingAdj) Adjudicate(ctx context.Context, c *abi.ToolCall) ab
 	return abi.Verdict{Kind: abi.VerdictTransform, By: "test-inflight", Payload: abi.TransformPayload{NewArgs: ref}}
 }
 
-// TestServedHitMemoReadjudicatesAfterInflightAdjudication: a served TRANSFORM hit whose probe
-// overlapped a sibling adjudication must not reuse the probe verdict. The sibling may have
-// changed stateful rules the probe never saw, so the fall-through adjudicates afresh: the
-// probe costs one adjudication and the fresh re-adjudication costs one more.
 func TestServedHitMemoReadjudicatesAfterInflightAdjudication(t *testing.T) {
 	calls := &atomic.Int32{}
 	transform := &atomic.Bool{}

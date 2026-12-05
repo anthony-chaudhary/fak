@@ -7,9 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// This private cold composer changes only complete ratio-two producer groups.
-// Ordinary/replaced callbacks, incomplete tails and incremental Step keep their
-// scalar calls. Projection results stay F32 until the existing pool/norm tail.
 func (m *Model) v41ColdCompressedRows(l, ratio int, kvRows, inputs [][]float32, full bool, st *v41ForwardState, scratch *v41ProjScratch) ([][]float32, error) {
 	legacy := func() ([][]float32, error) {
 		return m.v41CompressedRowsWithDeviceOps(l, ratio, kvRows, inputs, scratch.denseProjection(), scratch.compressorNorm, scratch.gatherOps.compressorPoolFunc())
@@ -39,8 +36,6 @@ func (m *Model) v41ColdCompressedRows(l, ratio int, kvRows, inputs [][]float32, 
 	}
 	pool.bindGatedPool(l, scratch.gatherOps.compressorPoolFunc())
 	gain, eps := m.tensor(layerName(l, "attn.compressor.norm.weight")), float32(m.Cfg.RMSNormEps)
-	// PushNormalized checks these operands even on a group's first row. An
-	// invalid tail must not move behind the second row's speculative projection.
 	validPoolOperands := func() bool {
 		if len(gain) != width || !finite32(eps) || eps <= 0 {
 			return false
@@ -141,8 +136,6 @@ func (m *Model) v41PrepareColdCompressor(l int, inputs [][]float32, st *v41Forwa
 		return nil, nil
 	}
 	H, width := m.Cfg.HiddenSize, v41CompressorWidth(m.Cfg)
-	// A later malformed payload must retain its original scalar failure site.
-	// Metadata admission performs no staging, publication or projection.
 	for _, input := range inputs {
 		if len(input) != H {
 			return nil, nil
@@ -156,8 +149,6 @@ func (m *Model) v41PrepareColdCompressor(l int, inputs [][]float32, st *v41Forwa
 	pair := &v41ColdCompressorPair{s: s, model: m, layer: l, backend: backend, read: read, valid: valid}
 	for i, leaf := range v41ColdCompressorLeaves {
 		layout, ok := m.v41HeadLayoutSnapshot(layerName(l, leaf), width, H, false)
-		// Quantized P>1 contractions can select different cooperative kernels.
-		// Dtype support alone does not certify their scalar arithmetic contract.
 		if !ok || layout.dtype != compute.F32 {
 			return nil, nil
 		}
@@ -191,9 +182,6 @@ func (p *v41ColdCompressorPair) failure(leaf int, stage string, cause error) err
 	return v41ProjectionOperationErr(p.layer, v41ColdCompressorLeaves[leaf], s.halFailure)
 }
 
-// Physical dispatch is leaf-major. Numeric verdicts remain row-major; a later
-// recording/cleanup fault cannot hide an earlier known arithmetic failure.
-// Transport failure makes every numeric verdict unknown. No issued work replays.
 func (p *v41ColdCompressorPair) project(inputs [][]float32) (result [2][]float32, err error) {
 	s, backend := p.s, p.backend
 	H, width := p.model.Cfg.HiddenSize, v41CompressorWidth(p.model.Cfg)
@@ -252,8 +240,6 @@ func (p *v41ColdCompressorPair) project(inputs [][]float32) (result [2][]float32
 	}
 	release := func() {
 		released = true
-		// Schedule every release before invoking any backend method. Goexit in
-		// the drain or one Free still runs all remaining defers and retirement.
 		for i := range owned {
 			item := owned[i]
 			defer func() {
@@ -337,8 +323,6 @@ func (p *v41ColdCompressorPair) project(inputs [][]float32) (result [2][]float32
 			setFailure(leaf, stage, errV41ProjectionResult, nil)
 		}
 	}
-	// A failed/malformed first contraction may still have recorded work. Fence
-	// through the valid activation when no valid output can be read.
 	drain := drainRows()
 	if len(drain) > 0 {
 		func() {

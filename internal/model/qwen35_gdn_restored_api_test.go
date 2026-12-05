@@ -5,12 +5,6 @@ import (
 	"testing"
 )
 
-// Tests for the owner->host synchronization API added with the restored-prefix
-// seeding (#12742); the shared doubles live in qwen35_gdn_restored_seed_test.go.
-
-// Finalize writes the validated owner state into the host cache before
-// promotion, so a promotion (seed) failure leaves a correct host cache, and a
-// snapshot failure records sequenceFailure so later reads fail closed.
 func TestQwen35GDNFinalizeNeverLeavesStaleHostState(t *testing.T) {
 	t.Run("promotion seed failure", func(t *testing.T) {
 		b := newStatefulGDNBackend()
@@ -66,8 +60,6 @@ func TestQwen35GDNFinalizeNeverLeavesStaleHostState(t *testing.T) {
 	})
 }
 
-// The P4 MTP round checkpoints GDN through its own state, so its target
-// snapshot must not read resident owners; the generic snapshot still does.
 func TestQwen35GDNHostOnlySnapshotSkipsOwnerReadback(t *testing.T) {
 	b := newStatefulGDNBackend()
 	installStatefulGDNFactory(t, b)
@@ -124,7 +116,6 @@ func TestQwen35GDNPrefixSnapshotCarriesLiveOwnerState(t *testing.T) {
 	owners := append([]Qwen35GDNAuxState(nil), s.qwen35HAL.sequenceLayers...)
 	stale := s.Cache.Clone()
 
-	// Sequence phase: owners advanced, host copy untouched.
 	want := advanceOwners(s, b, 1)
 	snap, err := s.PrefixSnapshot()
 	if err != nil {
@@ -143,8 +134,6 @@ func TestQwen35GDNPrefixSnapshotCarriesLiveOwnerState(t *testing.T) {
 	assertHostLinearEquals(t, "restored plain session", m.Cfg, plain.Cache, want)
 	plain.Close()
 
-	// Finalize promotes AND writes the finalized state into the host cache, so a
-	// bare host KV clone at the admission boundary carries it.
 	want = advanceOwners(s, b, 2)
 	if executed, err := s.FinalizeQwen35MetalGDNPreprojectedSequence(); err != nil || !executed {
 		t.Fatalf("finalize executed=%v err=%v", executed, err)
@@ -154,7 +143,6 @@ func TestQwen35GDNPrefixSnapshotCarriesLiveOwnerState(t *testing.T) {
 	}
 	assertHostLinearEquals(t, "finalized host cache", m.Cfg, s.Cache, want)
 
-	// Decode phase: owners advance again; snapshot and explicit sync both see it.
 	want = advanceOwners(s, b, 3)
 	snap, err = s.PrefixSnapshot()
 	if err != nil {
@@ -170,7 +158,6 @@ func TestQwen35GDNPrefixSnapshotCarriesLiveOwnerState(t *testing.T) {
 		t.Fatal("host sync released resident decode")
 	}
 
-	// Demotion before a batched host prefill hands state back and releases owners.
 	want = advanceOwners(s, b, 4)
 	if err := s.demoteQwen35ResidentGDNDecodeToHost(); err != nil {
 		t.Fatal(err)

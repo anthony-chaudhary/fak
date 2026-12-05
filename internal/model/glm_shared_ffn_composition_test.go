@@ -5,18 +5,6 @@ import (
 	"testing"
 )
 
-// glm_shared_ffn_composition_test.go pins the migration of glmSharedExperts onto the
-// shared ffn.Gated ordered activation+down projection (fak#13447). The shared-expert
-// tail used to carry its own act(g)*u loop; it now delegates that ordered activation
-// sequence and the single down projection to the ffn package, while the production
-// caller keeps ownership of the gate/up projection kernel and the prepared down input.
-// The migration must be numerically invisible: bit-for-bit identical output for the
-// real adapter over the real GLM checkpoint geometry.
-
-// legacyGLMSharedExperts is the PRE-#13447 body, transcribed verbatim from the commit
-// before the migration. It is the independent original-arithmetic oracle: the migrated
-// production glmSharedExperts is compared against it with math.Float32bits over the same
-// model, weights, and inputs.
 func legacyGLMSharedExperts(m *Model, layer int, xn any, mat matKernel) []float32 {
 	cfg := m.Cfg
 	H := cfg.HiddenSize
@@ -33,11 +21,6 @@ func legacyGLMSharedExperts(m *Model, layer int, xn any, mat matKernel) []float3
 	return mat.mul(prefix+"down_proj.weight", mat.prep(g), H, I)
 }
 
-// TestGLMSharedExpertsFFNGatedParity proves the migrated glmSharedExperts is
-// bit-identical to the pre-refactor loop over a real GLM DSA model's shared-expert
-// weights, on the real matKernel the adapter uses (residentKernel). It exercises the
-// real consumer path (glmSharedExperts) rather than a bare helper, and compares the
-// signed-zero and NaN-carrying behavior with math.Float32bits, not a tolerance.
 func TestGLMSharedExpertsFFNGatedParity(t *testing.T) {
 	path, cfg := writeTinyGLMDsaSafetensorsFixture(t, "F32", true, false, true /*withMoE*/, true /*withSharedExperts*/)
 	m, err := LoadSafetensors(path, cfg)
@@ -59,7 +42,6 @@ func TestGLMSharedExpertsFFNGatedParity(t *testing.T) {
 	}
 	mat := residentKernel{m}
 
-	// Multiple inputs catch loop-order differences across more than one activation.
 	for _, tc := range []struct {
 		name string
 		vals []float32
@@ -92,7 +74,6 @@ func TestGLMSharedExpertsFFNGatedParity(t *testing.T) {
 	}
 }
 
-// rampHidden builds a HiddenSize vector from a per-index formula.
 func rampHidden(hidden int, f func(int) float32) []float32 {
 	x := make([]float32, hidden)
 	for i := range x {

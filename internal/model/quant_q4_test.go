@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// TestQ4BlockRoundTrip pins quantizeQ4Block/dequantQ4Block as exact inverses on the codes:
-// quantize then dequant must reproduce each weight to within one 4-bit quantum (d), and a
-// zero block must round-trip to exactly zero. This is the safety net that catches any
-// packing/sign error in the int4 format without needing a 27B run.
 func TestQ4BlockRoundTrip(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	src := make([]float32, qBlk4)
@@ -33,8 +29,6 @@ func TestQ4BlockRoundTrip(t *testing.T) {
 		}
 		d := quantizeQ4Block(nib, src)
 		dequantQ4Block(got, d, nib)
-		// Max reconstruction error is bounded by the quantum d/2 (round-to-nearest) plus
-		// the clamp at the ±7 range; allow a small margin.
 		bound := d*0.5 + 1e-6
 		for i := range src {
 			if math.Abs(float64(src[i]-got[i])) > float64(bound) {
@@ -47,8 +41,6 @@ func TestQ4BlockRoundTrip(t *testing.T) {
 	}
 }
 
-// TestQ4MatRowsMatchesF32 checks the int4 GEMV against the f32 reference within the Q4
-// tolerance, over a realistic weight shape (hidden-wide reduction dim) and a random row.
 func TestQ4MatRowsMatchesF32(t *testing.T) {
 	const out, in = 64, 512 // in is a multiple of qBlk4
 	rng := rand.New(rand.NewSource(7))
@@ -64,11 +56,6 @@ func TestQ4MatRowsMatchesF32(t *testing.T) {
 	yQ4 := q4MatRows(qt, x)
 	yRef := matRows(w, x, out, in)
 
-	// Absolute error normalized by the RMS of the f32 reference — a well-conditioned Q4
-	// accuracy metric (per-row relative is ill-conditioned: any row whose reference dot is
-	// ~0 makes the relative error explode even though the int4 dot is fine). Q4_0 adds ~one
-	// quantum per weight, so the dot error grows like sqrt(in)*quantum; this bound proves
-	// correctness (no packing/sign bug) without pinning a quality number.
 	var sumSq, maxAbs float64
 	for o := 0; o < out; o++ {
 		sumSq += float64(yRef[o]) * float64(yRef[o])
@@ -86,7 +73,6 @@ func TestQ4MatRowsMatchesF32(t *testing.T) {
 	}
 }
 
-// TestQ4KernelMatchesQ4MatRows pins the matKernel wrapper to the direct GEMV.
 func TestQ4KernelMatchesQ4MatRows(t *testing.T) {
 	const out, in = 16, 64
 	w := make([]float32, out*in)

@@ -82,7 +82,6 @@ func mhcLoaderFixtures(t *testing.T) (string, []byte, []byte, []float32) {
 	deviceBytes := append([]byte(nil), original...)
 	binary.LittleEndian.PutUint32(deviceBytes[dtypeAt:], uint32(ggufload.TensorQ2_K))
 	copy(deviceBytes[targetOffset:], packed)
-	// Retain the following GGUF offsets: the replaced F32 tail is legal unused tensor-data padding, not a model metadata transplant.
 	write := func(filename string, data []byte) string {
 		path := filepath.Join(t.TempDir(), filename)
 		if err := os.WriteFile(path, data, 0o600); err != nil {
@@ -231,7 +230,6 @@ func mhcLoaderDelta(after, before map[string]float64) map[string]float64 {
 	return out
 }
 
-// The complete GGUF is about 10 MiB and loaded twice, retaining the existing Engram table plus 384 tiny experts; the full HC4 mHC leaf is 2016 packed bytes versus 24576 F32 bytes.
 // fak-test:justify why=integration when=changed:internal/**
 // fak-test:runtime medium est=5s lane=default
 func TestV41MHCProjectionGGUFLoaderToDefaultSession(t *testing.T) {
@@ -266,7 +264,6 @@ func TestV41MHCProjectionGGUFLoaderToDefaultSession(t *testing.T) {
 	}
 	hc := m.Cfg.DeepSeekV41.HCMult
 	inputWidth := hc * m.Cfg.HiddenSize
-	// Each stream has a pre/post coefficient and a residual coefficient for every stream pair.
 	coefficientWidth := 2*hc + hc*hc
 	b, hostBackend := newMHCLoaderBackend(packed, engram), newMHCLoaderBackend(packed, engram)
 	hostBackend.declineQ2 = true

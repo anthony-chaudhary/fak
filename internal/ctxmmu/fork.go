@@ -16,8 +16,6 @@ const (
 	// RDNA35TargetArch identifies the AMD RDNA 3.5 APU target (gfx1150 / gfx1151).
 	RDNA35TargetArch = "RDNA 3.5 / gfx1151 (UMA)"
 
-	// RDNA35GPUVABase is the canonical 64-bit base virtual address for coherent UMA KV page tables.
-	// On UMA APUs, the unified system DRAM is coherent between CPU Context MMU and RDNA 3.5 GPU shaders.
 	RDNA35GPUVABase uint64 = 0x0000_7f00_0000_0000
 
 	// AppleSiliconMetalTargetArch identifies Apple Silicon unified memory architecture with Metal 4 compute.
@@ -52,15 +50,11 @@ var (
 	ErrIndexOutOfBounds   = errors.New("ctxmmu: token index out of bounds")
 )
 
-// SessionForker defines zero-copy subagent prefix branching via copy-on-write
-// page tables over unified memory architecture (UMA) on AMD RDNA 3.5 APUs.
 type SessionForker interface {
 	ForkSession(parentID string, childID string) (*ForkedSession, error)
 	ReleaseSession(sessionID string) error
 }
 
-// PhysicalKVBlock represents one coherent physical KV cache page block in host DRAM
-// mapped directly into RDNA 3.5 GPU virtual address space without PCIe or host-to-device transfers.
 type PhysicalKVBlock struct {
 	ID                uint64   `json:"id"`
 	Granularity       int      `json:"granularity"` // 16 or 64 tokens
@@ -412,8 +406,6 @@ func (m *ForkManager) RegisterSession(sessionID string, granularity int) (*Forke
 	return sess, nil
 }
 
-// ForkSession performs zero-copy subagent prefix branching via copy-on-write page tables.
-// Page table pointers are replicated in O(1) time without copying physical KV blocks.
 func (m *ForkManager) ForkSession(parentID string, childID string) (*ForkedSession, error) {
 	start := time.Now()
 
@@ -499,8 +491,6 @@ func (m *ForkManager) ForkSession(parentID string, childID string) (*ForkedSessi
 	return child, nil
 }
 
-// ReleaseSession releases a session and decrements refcounts on its physical page blocks.
-// Physical blocks are safely reclaimed when their reference count drops to zero.
 func (m *ForkManager) ReleaseSession(sessionID string) error {
 	if sessionID == "" {
 		return ErrInvalidSessionID
@@ -755,9 +745,6 @@ func (s *ForkedSession) releaseInternal() error {
 	return nil
 }
 
-// AppendTokens appends tokens to this session's virtual context.
-// If the final block is shared with other sessions, Copy-On-Write (COW) ensures
-// that a new private physical block is allocated without mutating shared blocks.
 func (s *ForkedSession) AppendTokens(tokens ...int32) error {
 	if len(tokens) == 0 {
 		return nil
@@ -880,9 +867,6 @@ func (s *ForkedSession) AppendTokens(tokens ...int32) error {
 	return nil
 }
 
-// MutateToken mutates a token at the specified token index in the session.
-// If the target block is shared, it triggers Copy-On-Write (COW) so that
-// other sessions holding the block remain unmodified.
 func (s *ForkedSession) MutateToken(tokenIndex int, newToken int32) error {
 	if tokenIndex < 0 {
 		return ErrIndexOutOfBounds
@@ -957,10 +941,6 @@ func (s *ForkedSession) MutateToken(tokenIndex int, newToken int32) error {
 
 	return ErrIndexOutOfBounds
 }
-
-// -----------------------------------------------------------------------------
-// MMU SessionForker Integration
-// -----------------------------------------------------------------------------
 
 var (
 	defaultForkManager = NewForkManager()

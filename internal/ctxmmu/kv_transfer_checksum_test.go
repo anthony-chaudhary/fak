@@ -10,11 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ctxmmu"
 )
 
-// TestKVTransferChecksum pins the borrowed SGLang design (disaggregation/
-// checksum.py @1b78083): an adler32 over the page-index vector computed at the
-// transfer source and verified at the destination, default-off behind the
-// transfer opt-in. The contract is closed: fixed vectors, fixed sums, sentinel
-// errors via errors.Is, and a byte-exact disabled wire form.
 func TestKVTransferChecksum(t *testing.T) {
 	source := []uint64{7, 42, 99, 1000, 4095}
 	tampered := []uint64{7, 42, 98, 1000, 4095} // one page ID swapped

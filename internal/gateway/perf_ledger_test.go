@@ -48,7 +48,6 @@ func TestPerfLedgerServedTurnEmitsOneRowAndSurvivesRestart(t *testing.T) {
 	w := perfledger.OpenWriter(path, perfledger.DefaultMaxBytes)
 	srv.SetPerfLedger(w, seed, capped)
 
-	// The same fold a served turn reaches (messages_stream_passthrough.go).
 	srv.metrics.observeInferenceServedTimed(localitySelfHosted, "", 1000, 201, 500, 0, "end_turn", 5*time.Second, time.Second)
 
 	if err := w.Close(); err != nil {
@@ -72,7 +71,6 @@ func TestPerfLedgerServedTurnEmitsOneRowAndSurvivesRestart(t *testing.T) {
 		t.Fatalf("row timings = e2e %v ttft %v prefill %v decode %v", got.E2EMS, got.TTFTMS, got.PrefillTPS, got.DecodeTPS)
 	}
 
-	// Restart: a fresh server seeded from the file serves the prior row.
 	srv2 := newTestServer(t)
 	seed2, capped2 := perfledger.ReadTail(path)
 	srv2.SetPerfLedger(nil, seed2, capped2)
@@ -84,7 +82,6 @@ func TestPerfLedgerServedTurnEmitsOneRowAndSurvivesRestart(t *testing.T) {
 	if rep.Window.Requests != 1 || rep.Window.RetainedCap != perfledger.RingCap || rep.Window.Capped {
 		t.Fatalf("window = %+v", rep.Window)
 	}
-	// Records carry a *GPUBusyPercent pointer; compare the pointed-to values, not addresses.
 	if len(rep.Records) != 1 || !reflect.DeepEqual(rep.Records[0], got) {
 		t.Fatalf("restart records = %+v, want [%+v]", rep.Records, got)
 	}
@@ -102,8 +99,6 @@ func TestPerfLedgerServedTurnEmitsOneRowAndSurvivesRestart(t *testing.T) {
 func TestPerfLedgerHTTPChatTurnRecordsExactlyOneRow(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "gateway-perf.jsonl")
 	srv := newTestServer(t)
-	// A mock turn can finish inside one tick of Windows' coarse wall clock, which
-	// measures e2e as exactly 0; hold the turn long enough to be observable.
 	srv.planner = perfDelayedPlanner{inner: srv.planner, d: 20 * time.Millisecond}
 	w := perfledger.OpenWriter(path, perfledger.DefaultMaxBytes)
 	srv.SetPerfLedger(w, nil, false)

@@ -8,31 +8,12 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41IndexKeyNormFunc normalizes a newly projected indexer.wk row with its
-// learned gain and returns owned, finite F32 values. This seam has no BF16
-// casts and no decline outcome: a selected failure must not replay on the host.
 type v41IndexKeyNormFunc func(layer int, input, gain []float32, eps float32) ([]float32, error)
 
-// v41IndexKeyNormBackend is an index-specific exact-publication qualification,
-// not generic RMSNorm availability. A true result promises bit-identical host
-// RMSNorm results over the full finite input and learned-gain domain at width
-// and eps, including unchanged published index vectors and discontinuous top-k
-// choices. A finite corpus cannot establish that full-domain promise. A narrower
-// artifact/gain qualification needs a separate admission identity.
-//
-// Ordinary Vulkan intentionally does not implement this capability: its generic
-// RMSNorm reduction is not bit-exact. Backend name/Class/Caps, compressor
-// qualification and CPU recorders do not qualify it. Vulkan binds this seam
-// only through compute.V41ExactRMSNormBackend (Ref #13668).
 type v41IndexKeyNormBackend interface {
 	SupportsV41IndexKeyNorm(width int, eps float32) bool
 }
 
-// v41ExactRMSNormFunc binds the backend's dedicated bit-exact RMSNorm, the only
-// device route that keeps the full-domain exact-publication promise both the
-// compressor and index-key seams make. It returns nil unless the backend
-// qualifies this width and eps. Each row uploads and reads back once; only the
-// immutable learned gain is cached.
 func (s *Session) v41ExactRMSNormFunc(width int, eps float32) v41RMSNormFunc {
 	if s == nil || s.M == nil || s.Backend == nil || !s.Backend.Caps().DeviceMemory ||
 		s.M.Cfg.LayerNorm || s.M.Cfg.NormGain1p || !compute.BackendSupportsDeviceWeightDtype(s.Backend, compute.F32) ||
@@ -118,8 +99,6 @@ func (s *Session) v41ExactRMSNormFunc(width int, eps float32) v41RMSNormFunc {
 					var owned []compute.Tensor
 					bodyCompleted := false
 					defer func() {
-						// Recover only each cleanup attempt, never the active body unwind.
-						// On success, the first present release panic also includes nil.
 						failed := !bodyCompleted || cause != nil
 						var cleanupPanic any
 						cleanupPresent := false
@@ -148,9 +127,6 @@ func (s *Session) v41ExactRMSNormFunc(width int, eps float32) v41RMSNormFunc {
 						owned = append(owned, x)
 						stage = "rmsnorm"
 						y, err := operation.V41ExactRMSNorm(x, weight, eps)
-						// Only a fresh output on this backend transfers transient ownership.
-						// Aliases retain their existing activation/model owner; a foreign
-						// tensor must never be read or freed through this backend.
 						fresh := y.Buf() != nil && y.Backend() == s.Backend && y.Buf() != x.Buf() && y.Buf() != weight.Buf()
 						if fresh {
 							owned = append(owned, y)
@@ -162,9 +138,6 @@ func (s *Session) v41ExactRMSNormFunc(width int, eps float32) v41RMSNormFunc {
 							return nil, errV41ProjectionResult
 						}
 						stage = "readback"
-						// Reuse the sealed owned-read path used by ordinary RMSNorm.
-						// Wrappers and host buffers retain their defensive copy; the
-						// canonical device row survives the transient tensor releases.
 						values, valid := compute.ReadV41RMSNormOutput(s.Backend, y, width)
 						if !valid {
 							return nil, errV41ProjectionResult
@@ -252,8 +225,6 @@ func (s *Session) v41IndexKeyNormFunc() v41IndexKeyNormFunc {
 					result, cause = nil, closeFailure(err)
 					return
 				}
-				// Preserve the common helper's latch and an unknown panic's
-				// identity while preventing reuse of this selected session.
 				if !s.halClosed {
 					err, ok := r.(error)
 					if !ok {
@@ -273,8 +244,6 @@ func (s *Session) v41IndexKeyNormFunc() v41IndexKeyNormFunc {
 			}
 		}
 
-		// The shared helper resolves operands from the model. Check bit identity
-		// so it cannot silently substitute different gain/epsilon operands.
 		stage = "canonical operands"
 		name := layerName(layer, "indexer.k_norm.weight")
 		meta, present := s.M.manifest[name]
@@ -297,8 +266,6 @@ func (s *Session) v41IndexKeyNormFunc() v41IndexKeyNormFunc {
 		stage = "rmsnorm"
 		values, err := normalize(name, input, width, "v41-index-key-norm", layer)
 		if err != nil {
-			// The shared helper already owns the close/latch and validates and
-			// retains its readback. Add the marker required by token rollback.
 			return nil, v41IndexKeyNormOperationErr(layer, err)
 		}
 		return values, nil

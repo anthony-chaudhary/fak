@@ -5,16 +5,12 @@ import (
 	"time"
 )
 
-// TestSessionEndpointsRoundTripsThroughDebugVars is the witness for the live accounts+nodes
-// status area: a provider the host sets comes back on /debug/vars, an unset provider omits
-// the block, and a provider with nothing to report also omits it (never an empty object).
 func TestSessionEndpointsRoundTripsThroughDebugVars(t *testing.T) {
 	srv := newTestServer(t)
 	if got := srv.debugVars(time.Now()).Endpoints; got != nil {
 		t.Fatalf("endpoints before SetSessionEndpointsProvider = %+v, want nil (omitted)", got)
 	}
 
-	// A provider that reports nothing must still omit the block.
 	srv.SetSessionEndpointsProvider(func() SessionEndpoints { return SessionEndpoints{} })
 	if got := srv.debugVars(time.Now()).Endpoints; got != nil {
 		t.Fatalf("endpoints for an empty provider = %+v, want nil (omitted)", got)
@@ -42,15 +38,12 @@ func TestSessionEndpointsRoundTripsThroughDebugVars(t *testing.T) {
 		t.Fatalf("endpoints.Nodes = %+v, want a kernel + a serving node", got.Nodes)
 	}
 
-	// Detaching restores the omitted state.
 	srv.SetSessionEndpointsProvider(nil)
 	if got := srv.debugVars(time.Now()).Endpoints; got != nil {
 		t.Fatalf("endpoints after detach = %+v, want nil", got)
 	}
 }
 
-// TestSessionHarnessRoundTripsThroughDebugVars pins the harness block's provider seam and
-// its unsampled-omit gate (Samples <= 0 → block absent, never an all-zero object).
 func TestSessionHarnessRoundTripsThroughDebugVars(t *testing.T) {
 	srv := newTestServer(t)
 	if got := srv.debugVars(time.Now()).Harness; got != nil {
@@ -69,7 +62,6 @@ func TestSessionHarnessRoundTripsThroughDebugVars(t *testing.T) {
 	}
 }
 
-// TestEndpointsAndHarnessSafeOnNilServer pins the shared nil-Server contract.
 func TestEndpointsAndHarnessSafeOnNilServer(t *testing.T) {
 	var srv *Server
 	srv.SetSessionEndpointsProvider(func() SessionEndpoints { return SessionEndpoints{} })

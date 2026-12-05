@@ -2,18 +2,6 @@ package model
 
 import "testing"
 
-// batch_prefill_q8_test.go — regression witness for #12981: the quantized rectangular
-// batch-prefill lane (prefillEachRectQ) must be q8-KV-safe. Before the fix it appended
-// raw f32 K/V rows into c.K/c.V, which are nil on a KVPrecisionQ8_0 cache, and its
-// attention read those f32 slices directly — a quantized session would silently lose its
-// KV state. The lane now writes through appendBatchedKV (packing q8 rows) and reads
-// through attentionRows (dequantizing on q8), so a quantized batch prefill packs rows
-// instead of appending to a nil slice.
-
-// TestBatchRectPrefillQ8PacksKVRows is the focused regression: run the real
-// BatchSession.PrefillEach rectangular fast path over Q8 caches and assert the KV rows
-// were actually PACKED (kvLen advances, quantized stays true, f32 slices stay nil), with
-// an f32 control arm confirming the unchanged lane still fills the f32 slices.
 func TestBatchRectPrefillQ8PacksKVRows(t *testing.T) {
 	cfg := q8TestConfig()
 	cfg.VocabSize = 64
@@ -21,8 +9,6 @@ func TestBatchRectPrefillQ8PacksKVRows(t *testing.T) {
 	cfg.EOSTokenID = -1
 	cfg.TieWordEmbeddings = true
 
-	// Premise: this geometry routes to the rectangular quantized lane, so the test is
-	// not vacuous.
 	if !batchRectFastPathOK(cfg, true) {
 		t.Fatal("premise broken: config no longer routes to prefillEachRectQ")
 	}
@@ -44,11 +30,9 @@ func TestBatchRectPrefillQ8PacksKVRows(t *testing.T) {
 	m := NewSynthetic(cfg)
 	m.Quantize()
 
-	// --- Q8 arm -------------------------------------------------------------
 	bs := m.NewBatchSession(B)
 	bs.SetQuant(true)
 	for b := 0; b < B; b++ {
-		// Re-realize each lane's cache at q8_0 (the state a quantized session runs over).
 		bs.Seqs[b].Cache = NewKVCacheWithPrecision(cfg, KVPrecisionQ8_0)
 	}
 
@@ -80,7 +64,6 @@ func TestBatchRectPrefillQ8PacksKVRows(t *testing.T) {
 		}
 	}
 
-	// --- f32 control arm ----------------------------------------------------
 	f32 := m.NewBatchSession(B)
 	f32.SetQuant(true) // route through the quantized lane; only the CACHE precision differs
 	f32Logits := f32.PrefillEach(prompts)
@@ -106,7 +89,6 @@ func TestBatchRectPrefillQ8PacksKVRows(t *testing.T) {
 	}
 }
 
-// layerProbe returns a valid layer index to inspect for nil f32 slices.
 func layerProbe(cfg Config) int {
 	if cfg.NumLayers > 0 {
 		return 0

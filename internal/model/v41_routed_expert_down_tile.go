@@ -2,11 +2,6 @@ package model
 
 import "github.com/anthony-chaudhary/fak/internal/compute"
 
-// Down tiling is explicitly opt-in through the native capability. Each tile
-// records its weighted, BF16-published activation rows before issuing any down.
-// Thus a later activation recording failure can precede an unissued earlier
-// scalar down. Only actually issued statuses participate in fault selection;
-// no hypothetical verdict, prefix repair, or selected replay is permitted.
 type v41ExpertDownTile struct {
 	backend compute.V41Q3KTokenPanelBackend
 	copies  compute.V41RowLogBackend
@@ -34,8 +29,6 @@ func newV41ExpertDownTile(be compute.Backend, weight compute.Tensor, count int) 
 	return &v41ExpertDownTile{backend: panel, copies: copies, weight: weight}
 }
 
-// The activations stay borrowed from the cohort. Every fresh packed/panel/row
-// tensor transfers to its existing owner, including partial error results.
 func (p *v41ExpertDownTile) project(activations []compute.Tensor, inter, hidden int, own func(compute.Tensor) bool, valid func(compute.Tensor, int) bool) (compute.Tensor, error) {
 	spans := make([]compute.V41RowSpan, len(activations))
 	for row, activation := range activations {
@@ -57,8 +50,6 @@ func (p *v41ExpertDownTile) project(activations []compute.Tensor, inter, hidden 
 	return p.projectPacked(x, len(activations), inter, hidden, own, valid)
 }
 
-// The packed activation has already transferred to the cohort owner. It is
-// borrowed here and must not be registered or released a second time.
 func (p *v41ExpertDownTile) projectPacked(x compute.Tensor, rows, inter, hidden int, own func(compute.Tensor) bool, valid func(compute.Tensor, int) bool) (compute.Tensor, error) {
 	if !valid(x, rows*inter) {
 		return compute.Tensor{}, errV41ExpertResult

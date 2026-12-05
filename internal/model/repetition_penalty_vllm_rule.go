@@ -5,8 +5,6 @@ import (
 	"math"
 )
 
-// RepetitionPenaltyValidationError represents an HTTP 400 validation failure
-// for repetition_penalty and temperature combinations.
 type RepetitionPenaltyValidationError struct {
 	StatusCode int
 	Field      string

@@ -1,23 +1,5 @@
 package model
 
-// v41_activation_trace_test.go -- the #13325 witness for the bounded V4.1
-// activation-checkpoint producer.
-//
-// The test is deliberately built on PRE-EXISTING API only (computetrace's
-// Enable/Artifact/CompareActivationTraces plus the reduced model fixture), so it
-// compiles against the parent commit and fails at RUNTIME there: no V4.1 forward
-// emits activation samples on the parent, so the enabled trace is empty and every
-// stage assertion below fails closed. That red-then-green runtime symptom is the
-// land gate's required witness, not a compile error.
-//
-// It drives the real Model.Forward path (forwardV41 -> v41Layer) and asserts the
-// four boundary identities the producer must emit -- q_latent, kv_latent,
-// attention_projected, moe_sum -- with their expected widths, a stable
-// deterministic sample-index pattern, and bound provenance. An independently
-// perturbed copy of one expected attention checkpoint must be reported as the
-// FIRST sampled divergence, and a cap-truncated trace must be INCOMPARABLE rather
-// than read as agreement.
-
 import (
 	"testing"
 

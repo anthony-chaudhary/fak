@@ -23,7 +23,6 @@ func v41FlashQualificationFixture() v41SharedAttentionRequest {
 		plain: V41SparseAttentionSinkOptions{B: 1, M: 1, Heads: 64, HeadDim: 512, N: 2, TopK: 4, Softmax: 0.125}}
 }
 
-// These are packing/ownership witnesses, not model numerical or GPU witnesses.
 // fak-test:runtime fast est=20ms lane=default
 func TestV41FlashQualificationCompactSnapshot(t *testing.T) {
 	r := v41FlashQualificationFixture()
@@ -103,8 +102,6 @@ func TestV41FlashQualificationRejectsMaskedMalformedAndBF16Overflow(t *testing.T
 	}
 }
 
-// Only qualification refusal is exercised; embedded backend operations must
-// never be used. Name can hold failure attribution to witness overlap safely.
 type v41FlashQualificationIdentityBackend struct {
 	compute.Backend
 	entered, release chan struct{}

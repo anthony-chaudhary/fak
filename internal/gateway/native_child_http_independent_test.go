@@ -81,7 +81,6 @@ func (p *servedChildIndependentPlanner) Complete(ctx context.Context, messages [
 			return final("child-result:" + name)
 		case <-ctx.Done():
 			p.cancelled <- name
-			// Model outstanding child effects: parent cleanup must join this exit.
 			<-gate
 			return nil, ctx.Err()
 		}
@@ -204,8 +203,6 @@ func TestNativeHTTPChildTasksAreRequestScopedAndJoined(t *testing.T) {
 					req, _ := http.NewRequestWithContext(reqCtx, http.MethodPost, ts.URL+"/v1/messages", bytes.NewReader(body))
 					req.Header.Set("Content-Type", "application/json")
 					req.Header.Set("X-Trace-Id", fmt.Sprintf("served-child-independent-%t-%t-%s", cancelAlpha, stream, name))
-					// Direct HTTP handler dispatch lets this witness observe server cleanup,
-					// which a cancelled network client cannot wait for.
 					if requestCancel {
 						recorder := httptest.NewRecorder()
 						srv.Handler().ServeHTTP(recorder, req)

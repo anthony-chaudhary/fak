@@ -7,8 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model/ffn"
 )
 
-// v41LayerMoEInput carries the attention-half results of one v41Layer into its
-// MoE half.
 type v41LayerMoEInput struct {
 	l         int
 	x         [][]float32
@@ -30,20 +28,14 @@ type v41LayerMoEInput struct {
 	attnOut   [][]float32
 }
 
-// v41LayerFFNPanel is the normalized FFN input panel shared by the router,
-// every routed expert, and the shared expert.
 type v41LayerFFNPanel struct {
-	inputs   [][]float32
-	flat     []float32
-	residual [][][]float32
-	mixes    []v41MHCMix
-	// Only v41LayerFFNInputs can grant reuse of its allocating host producer.
-	// Direct/borrowed panels and any selected-device producer retain copies.
+	inputs            [][]float32
+	flat              []float32
+	residual          [][][]float32
+	mixes             []v41MHCMix
 	hostResidualOwned bool
 }
 
-// v41LayerMoE runs the router, the routed and shared experts, and the mHC
-// post-mix for one layer, then publishes the next streams.
 func (m *Model) v41LayerMoE(in v41LayerMoEInput) error {
 	stages := in.st.coldStageRecorder()
 	stages.enter(V41ColdStageFFNIn)
@@ -65,10 +57,6 @@ func (m *Model) v41LayerMoE(in v41LayerMoEInput) error {
 	return m.v41LayerSharedExpertAndPost(in, panel, routedByToken)
 }
 
-// v41LayerFFNInputs resets the layer-scoped expert cache, so its working set
-// is exactly this layer's routed experts (#13296), and builds the normalized
-// FFN panel. Device normalization uploads and reads back only once per
-// layer/token; grouped contraction consumes this same panel.
 func (m *Model) v41LayerFFNInputs(in v41LayerMoEInput) (v41LayerFFNPanel, error) {
 	l, H, scratch := in.l, in.H, in.scratch
 	seq := len(in.x)
@@ -121,9 +109,6 @@ func (m *Model) v41LayerFFNInputs(in v41LayerMoEInput) (v41LayerFFNPanel, error)
 		if in.resident != nil {
 			xn, err = m.v41FFNNormWithPublish(l, ffnCollapsed[t], in.eps, scratch.ffnNorm.normFunc(), scratch.gatherOps.bf16PublishFunc())
 		} else if in.full {
-			// Match the producer's device snapshot before any projection/norm
-			// callback can rebind it. Its host post allocates independent rows;
-			// callbacks see only a flattened copy or a separate collapsed row.
 			panel.hostResidualOwned = panel.hostResidualOwned && (scratch.mhcCarry == nil || scratch.mhcCarry.device == nil)
 			panel.residual[t], panel.mixes[t], xn, err = m.v41FullFFNInput(l, in.streams[t], in.hcByPos[t], in.attnOut[t], projectFFN, scratch)
 		} else {
@@ -149,8 +134,6 @@ func (m *Model) v41LayerFFNInputs(in v41LayerMoEInput) (v41LayerFFNPanel, error)
 			start, end := t*H, (t+1)*H
 			copy(panel.flat[start:end], xn)
 			if in.full {
-				// Router and routed experts consume the same immutable panel.
-				// Cap each row so an append cannot overwrite its neighbour.
 				panel.inputs[t] = panel.flat[start:end:end]
 			}
 		}
@@ -158,8 +141,6 @@ func (m *Model) v41LayerFFNInputs(in v41LayerMoEInput) (v41LayerFFNPanel, error)
 	return panel, nil
 }
 
-// v41LayerRoute projects the normalized panel through the router and routes
-// each position in order.
 func (m *Model) v41LayerRoute(in v41LayerMoEInput, panel v41LayerFFNPanel) ([][]routePick, error) {
 	cfg := m.Cfg
 	l, H, scratch := in.l, in.H, in.scratch
@@ -172,9 +153,6 @@ func (m *Model) v41LayerRoute(in v41LayerMoEInput, panel v41LayerFFNPanel) ([][]
 	var panelPicks [][]routePick
 	panelRouted := false
 	for t := 0; t < seq; t++ {
-		// Keep the first successful route/emission at its original boundary,
-		// including lazy process trace initialization and observer side effects.
-		// Only the remaining rows may share selected router completions.
 		if t == 1 {
 			panelPicks, panelRouted, err = m.v41ColdRouterPanel(l, routerPanel[cfg.NumExperts:], in.gateBias, seq-1, in.routeCfg, in.full, scratch)
 			if err != nil {
@@ -197,16 +175,6 @@ func (m *Model) v41LayerRoute(in v41LayerMoEInput, panel v41LayerFFNPanel) ([][]
 	return perTokenPicks, nil
 }
 
-// v41LayerRoutedContraction contracts every routed pick into a per-token sum.
-//
-// #13304: a multi-token prefill panel is contracted EXPERT-MAJOR when its
-// routed union exceeds the layer cache. The grouped path materializes one
-// expert triple, contracts every (token, slot) row assigned to it, releases
-// it, then replays each token's weighted sum in original slot order -- so a
-// panel whose alternating routes re-read the same experts faults each distinct
-// projection once, and peak retained expert materialization stays one triple.
-// When the union fits the layer cache the two paths are equivalent; the
-// single-token path keeps the historical token-major stream byte-for-byte.
 func (m *Model) v41LayerRoutedContraction(in v41LayerMoEInput, ffnInputs [][]float32, perTokenPicks [][]routePick) ([][]float32, error) {
 	return m.v41LayerRoutedContractionPacked(in, ffnInputs, perTokenPicks, nil)
 }
@@ -238,8 +206,6 @@ func (m *Model) v41LayerRoutedContractionPacked(in v41LayerMoEInput, ffnInputs [
 		in.st = st
 	}
 	if in.full && in.resident == nil && seq > 1 {
-		// Fused multi-row routed prefill (FAK_V41_PREFILL_EXPERT_PANEL=1 only). A decline
-		// is counted and falls through to the historical contraction below.
 		routedByToken, handled, err := m.v41PrefillRoutedFused(in, st, ffnInputs, perTokenPicks)
 		if err != nil {
 			return nil, err
@@ -249,19 +215,9 @@ func (m *Model) v41LayerRoutedContractionPacked(in v41LayerMoEInput, ffnInputs [
 		}
 	}
 	if seq > 1 && !v41ForceTokenMajor {
-		// #13511: thread the session's optional device gate/up callback into the
-		// grouped (expert-major) contraction too, so a multi-token prefill offers
-		// each routed row to the same device seam the token-major arm uses
-		// (#13358). A nil callback (Model.Forward, or no device backend) keeps the
-		// grouped path byte-for-byte.
 		return m.v41ContractRoutedGroupedFreshPacked(l, ffnInputs, perTokenPicks, scratch, cfg, st, packed)
 	}
 	routedByToken := make([][]float32, seq)
-	// The multi-token token-major arm (test-forced, or a panel that the grouped
-	// path did not take) contracts each pick through the row-parallel twin; the
-	// seq == 1 decode fallback keeps the package-level serial contraction,
-	// because three tiny expert GEMVs per pick would pay the parFor dispatch
-	// barrier with no bandwidth to reclaim.
 	contract := v41SwiGLU
 	if seq > 1 {
 		contract = v41SwiGLUParallel
@@ -310,13 +266,6 @@ func (m *Model) v41LayerRoutedTokenFull(in v41LayerMoEInput, xn []float32, picks
 	return v41FullRoutedSumWith(l, picks, outputs, in.H, scratch.routedSumFunc())
 }
 
-// v41LayerRoutedPickHost accumulates one reduced-path pick into routed.
-//
-// #13358: the pick is offered to the session's optional device gate/up seam
-// first. A handled result returns the I-wide fused intermediate from the
-// backend, so the host down contraction runs over it WITHOUT materializing the
-// gate/up f32 weights. A decline (or no callback) keeps the historical host
-// triple byte-for-byte. A selected device failure must surface.
 func (m *Model) v41LayerRoutedPickHost(in v41LayerMoEInput, xn []float32, pick routePick, routed []float32, contract func(w1, w3, w2, x []float32, inter, dim int, cfg Config) []float32) error {
 	cfg := m.Cfg
 	l, H, st, scratch := in.l, in.H, in.st, in.scratch
@@ -327,9 +276,6 @@ func (m *Model) v41LayerRoutedPickHost(in v41LayerMoEInput, xn []float32, pick r
 		case v41GateUpError:
 			return v41StageErr(v41StageMoE, l, gerr)
 		case v41GateUpHandled:
-			// #13704: offer the I-wide intermediate to the device down seam. When
-			// it handles, all three projections ran on the backend and no host
-			// expert GEMM remains; a decline keeps the host f32 down contraction.
 			if st.expertDown != nil {
 				yd, dOutcome, derr := st.expertDown(l, stem, h)
 				switch dOutcome {
@@ -369,10 +315,6 @@ func (m *Model) v41LayerRoutedPickHost(in v41LayerMoEInput, xn []float32, pick r
 	if err != nil {
 		return err
 	}
-	// #13299: time the routed-expert contraction separately from the
-	// fault/dequant that produced its weights, so the ledger can attribute the
-	// 492 s first token (fak#13294) to scalar contraction vs tier IO. Inert with
-	// no clock.
 	contractOpen := m.v41NowNanos()
 	y := contract(w1, w3, w2, xn, cfg.MoEIntermediateSize, H, cfg)
 	if contractOpen != 0 {
@@ -384,8 +326,6 @@ func (m *Model) v41LayerRoutedPickHost(in v41LayerMoEInput, xn []float32, pick r
 	return nil
 }
 
-// v41LayerSharedExpertAndPost adds the shared expert to each routed sum, runs
-// the mHC post-mix, and publishes the next streams once every row succeeded.
 func (m *Model) v41LayerSharedExpertAndPost(in v41LayerMoEInput, panel v41LayerFFNPanel, routedByToken [][]float32) error {
 	cfg := m.Cfg
 	l, H, st, scratch, resident := in.l, in.H, in.st, in.scratch, in.resident
@@ -443,8 +383,6 @@ func (m *Model) v41LayerSharedExpertAndPost(in v41LayerMoEInput, panel v41LayerF
 		if err != nil {
 			return v41StageErr(v41StageMoE, l, err)
 		}
-		// #13325 moe_sum: captured BEFORE the delta/residual mixing so an
-		// expert-contraction fault is distinguishable from an mHC post-mix fault.
 		in.trace.record(l, t, v41TraceStageMoESum, moe)
 
 		if resident != nil {

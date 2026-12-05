@@ -6,23 +6,13 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ctxmmu"
 )
 
-// The model adapter satisfies the policy seam without a production upward import.
 var _ ctxmmu.ExpertResidencyAdvisor = (*ExpertHotSetAdvisor)(nil)
 
-// expert_hot_set_advisor_test.go — witnesses for ExpertHotSetAdvisor (expert_hot_set_advisor.go),
-// the exported integration point that feeds ExpertHotSetLearner into ctxmmu's expert-residency
-// decisions: the band Admit answers with must be the EXACT band Learn() commits under, and every
-// other method must forward to the learner without drift.
-
-// TestAdvisorAdmitMirrorsLearnBand pins the gate/commit agreement on both arms of the band: at
-// victim heat 100 with the default 0.25 margin the threshold is 100 + 25 + 4 = 129, so a
-// challenger at exactly 129 stays out (Learn keeps the incumbent) while 130 clears it.
 func TestAdvisorAdmitMirrorsLearnBand(t *testing.T) {
 	const vHeat = 100.0
 	l := NewExpertHotSetLearner(1, DefaultExpertHotSetHysteresis)
 	a := &ExpertHotSetAdvisor{l: l}
 
-	// The incumbent: committed at heat 100.
 	l.Observe(0, 0)
 	for i := 0; i < 99; i++ {
 		l.Observe(0, 0)
@@ -31,7 +21,6 @@ func TestAdvisorAdmitMirrorsLearnBand(t *testing.T) {
 		t.Fatalf("seed learn = %+v, want the single fill of (0,0)", swaps)
 	}
 
-	// Challenger at exactly the threshold: Learn must keep the incumbent, Admit must refuse.
 	l.Observe(0, 1)
 	for i := 0; i < 128; i++ { // heat 129 total on (0,1): 1 + 128
 		l.Observe(0, 1)
@@ -45,7 +34,6 @@ func TestAdvisorAdmitMirrorsLearnBand(t *testing.T) {
 	if a.Admit(129, vHeat) {
 		t.Fatal("Admit(129, 100) = true, want false (inside the band)")
 	}
-	// One past the threshold: Learn displaces, Admit admits.
 	l.Observe(0, 1) // heat 130
 	if swaps := l.Learn(); len(swaps) != 1 || swaps[0].OutExpert != 0 || swaps[0].InExpert != 1 {
 		t.Fatalf("learn past threshold = %+v, want one displacement of (0,0) by (0,1)", swaps)
@@ -55,8 +43,6 @@ func TestAdvisorAdmitMirrorsLearnBand(t *testing.T) {
 	}
 }
 
-// TestAdvisorHotSetAdaptsOrderAndShape witnesses the HotSet adaptation: the learner's total order
-// survives into the ctxmmu shape, and WeightBytes is 0 (the learner tracks activations, not bytes).
 func TestAdvisorHotSetAdaptsOrderAndShape(t *testing.T) {
 	l := NewExpertHotSetLearner(3, DefaultExpertHotSetHysteresis)
 	a := &ExpertHotSetAdvisor{l: l}
@@ -81,8 +67,6 @@ func TestAdvisorHotSetAdaptsOrderAndShape(t *testing.T) {
 	}
 }
 
-// TestAdvisorObservedCountForwards pins ObservedCount to the learner's observed population, not
-// the committed set.
 func TestAdvisorObservedCountForwards(t *testing.T) {
 	a := NewExpertHotSetAdvisor(2, DefaultExpertHotSetHysteresis)
 	for e := 0; e < 7; e++ {
@@ -96,9 +80,6 @@ func TestAdvisorObservedCountForwards(t *testing.T) {
 	}
 }
 
-// TestAdvisorResidentPartitionForwards witnesses MarkResident/ClearResident reaching the learner's
-// ranking partition: a marked unit sorts ahead of a hotter unmarked one, and clearing it restores
-// the heat-only order.
 func TestAdvisorResidentPartitionForwards(t *testing.T) {
 	a := NewExpertHotSetAdvisor(2, DefaultExpertHotSetHysteresis)
 	for i := 0; i < 10; i++ {
@@ -111,7 +92,6 @@ func TestAdvisorResidentPartitionForwards(t *testing.T) {
 	if got := a.HotSet()[0]; got.Layer != 0 || got.Expert != 0 {
 		t.Fatalf("hot-set head = (%d,%d), want (0,0) by heat before any resident mark", got.Layer, got.Expert)
 	}
-	// Mark the cooler unit resident: it must now lead even against higher heat.
 	a.MarkResident(0, 1)
 	if got := a.HotSet()[0]; got.Layer != 0 || got.Expert != 1 {
 		t.Fatalf("hot-set head after MarkResident = (%d,%d), want (0,1) (resident first)", got.Layer, got.Expert)
@@ -122,8 +102,6 @@ func TestAdvisorResidentPartitionForwards(t *testing.T) {
 	}
 }
 
-// TestAdvisorNilSafety pins the closed contract on a nil advisor: every method degrades to the
-// empty answer rather than panicking or fabricating a decision.
 func TestAdvisorNilSafety(t *testing.T) {
 	var a *ExpertHotSetAdvisor
 	if a.Heat(0, 0) != 0 {

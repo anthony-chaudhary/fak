@@ -9,7 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// weightResidencyPlanner is a local-planner fake that reports resident weight bytes.
 type weightResidencyPlanner struct {
 	kvMemoryStatsPlanner
 	wr agent.WeightResidency

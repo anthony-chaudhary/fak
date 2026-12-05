@@ -79,10 +79,6 @@ func (s *Server) ControlManager() *control.Manager {
 	return mgr
 }
 
-// handleControlConfig serves GET /v1/control/config and PATCH /v1/control/config (and their /v1/fak/... twins).
-// GET returns the active ScalarConfig and current ConfigEpoch with X-Fak-Config-Epoch.
-// PATCH validates and applies partial updates atomically, increments ConfigEpoch, and returns
-// the updated configuration with X-Fak-Config-Epoch and X-Fak-Witness headers.
 func (s *Server) handleControlConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -172,8 +168,6 @@ func (req ControlApplyRequest) toControlPatch() control.ConfigPatch {
 	}
 }
 
-// handleControlApply handles POST /v1/control/apply and POST /v1/fak/control/apply.
-// Supports ?dry_run=true query parameter or dry_run field in payload.
 func (s *Server) handleControlApply(w http.ResponseWriter, r *http.Request) {
 	mgr := s.ControlManager()
 	if mgr == nil {

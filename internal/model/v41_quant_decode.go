@@ -12,24 +12,12 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41FP8BlockDim and v41KVLoraRank are shared checkpoint constants declared in
-// v41_inventory.go (the packed-tensor inventory landed via #12892); this decode
-// path reuses them so the two V4.1 files cannot drift.
-
 // v41DenseFP8Role is a V4.1 dense FP8 weight role and its published [O,I] shape.
 type v41DenseFP8Role struct {
 	weightName string
 	shape      [2]int
 }
 
-// v41DenseFP8RoleForName maps a V4.1 dense tensor (or its .scale sibling) to the
-// published [O,I] weight shape, derived from the admitted config geometry:
-// hidden 5120, q_lora_rank 1280, o_lora_rank 1024 and o_groups 8 give
-// wq_a [q_lora,hidden], wq_b [num_heads*head_dim,q_lora], wkv [v41KVLoraRank,hidden],
-// wo_a [o_lora*o_groups,num_heads*head_dim/o_groups] (the pinned checkpoint stores
-// the grouped form, #14028), wo_b [hidden,o_lora*o_groups] and the shared
-// expert w1/w3 [moe_intermediate,hidden] / w2 [hidden,moe_intermediate].
-// A non-integral num_heads % o_groups split fails closed for wo_a.
 func v41DenseFP8RoleForName(name string, cfg Config) (v41DenseFP8Role, bool, error) {
 	weightName := name
 	if strings.HasSuffix(name, ".scale") {
@@ -83,12 +71,6 @@ func v41DenseFP8RoleForName(name string, cfg Config) (v41DenseFP8Role, bool, err
 	return v41DenseFP8Role{weightName: weightName, shape: shape}, true, nil
 }
 
-// quantizeV41DenseFP8TensorInto consumes the V4.1 dense FP8 pair (E4M3 weight +
-// raw F8_E8M0 sibling scale, one scale per 32x32 tile). It mirrors
-// quantizeV4DenseFP8TensorInto: the scale sorts first and validates/deferrs the
-// pair, the weight visit decodes once and installs the Q8 resident tensor. It is
-// fail-closed: a non-V4.1 config is left untouched, and an unknown role is not
-// admitted to any generic dequant path.
 func quantizeV41DenseFP8TensorInto(
 	name string,
 	hdr map[string]json.RawMessage,
@@ -173,11 +155,6 @@ func v41DenseFP8PairEntries(weightName, scaleName string, wantWeight [2]int, hdr
 	return weightEntry, scaleEntry, nil
 }
 
-// decodeV41DenseFP8 dequantizes a rank-2 [O,I] float8_e4m3fn weight stored with
-// one raw F8_E8M0 scale byte per 32x32 tile (scale shape
-// [ceil(O/32),ceil(I/32)]). It validates shape and length, rejects E4M3 NaN/Inf
-// and the E8M0 0xff NaN byte, and refuses any non-finite product before
-// returning. name is error context only.
 func decodeV41DenseFP8(name string, shape []int, weights, scales []byte) ([]float32, error) {
 	if len(shape) != 2 {
 		return nil, fmt.Errorf("safetensors: V4.1 dense weight %s shape %v, want rank-2", name, shape)
@@ -225,8 +202,6 @@ func decodeV41DenseFP8(name string, shape []int, weights, scales []byte) ([]floa
 	return out, nil
 }
 
-// v41ExpertQuantSpec is the packed [rows,cols] weight and [rows,cols] scale
-// geometry of one V4.1 routed-expert projection.
 type v41ExpertQuantSpec struct {
 	weightRows int
 	weightCols int
@@ -234,10 +209,6 @@ type v41ExpertQuantSpec struct {
 	scaleCols  int
 }
 
-// v41ExpertQuantSpecs pins the V4.1 routed-expert MXFP4 geometry derived from
-// MoE intermediate 2304 and hidden 5120: w1/w3 [2304,5120/2] and w2
-// [5120,2304/2], each packed weight byte carrying two E2M1 nibbles and one
-// E8M0 byte scaling 16 packed bytes / 32 unpacked K values.
 var v41ExpertQuantSpecs = map[string]v41ExpertQuantSpec{
 	"w1": {weightRows: 2304, weightCols: 2560, scaleRows: 2304, scaleCols: 160},
 	"w2": {weightRows: 5120, weightCols: 1152, scaleRows: 5120, scaleCols: 72},
@@ -256,11 +227,6 @@ func selectV41ExpertQuantSpec(projection string, weightShape, scaleShape []int) 
 	return v41ExpertQuantSpec{}, false
 }
 
-// decodeV41ExpertQuant is the scalar reference decoder for V4.1 routed experts.
-// It mirrors decodeV4ExpertQuant: packed I8 bytes hold low-nibble val0 and
-// high-nibble val1 of the OCP E2M1 table, and one F8_E8M0 byte scales each group
-// of 32 unpacked K values. The destination is allocated only after every
-// metadata, length and E8M0 scale byte validates.
 func decodeV41ExpertQuant(weightName, scaleName string, weightEntry, scaleEntry stEntry, weights, scales []byte) ([]byte, []int, error) {
 	stem, projection, err := parseV41ExpertQuantWeightName(weightName)
 	if err != nil {
@@ -345,31 +311,6 @@ func parseV41ExpertQuantWeightName(name string) (stem, projection string, err er
 	return "", "", v4QuantMetadataf("V4.1 weight name %q has unsupported suffix or identity", name)
 }
 
-// ---- Routed-expert packed source ownership + byte-in device matmul -------------
-//
-// The dense V4.1 path installs decoded FP8 into m.q8w. The routed-expert tier is
-// different in two ways that matter to decode throughput:
-//
-//  1. The expert weight dominates the byte stream (top-6 of 384 experts x 3 matrices
-//     x 5120 x 2304 x 40 layers), so its information-carrying representation must
-//     stay PACKED. Expanding it to f32 (the scalar decodeV41ExpertQuant reference
-//     above) is a full-checkpoint dequantization that would multiply resident bytes
-//     ~4x and defeat the residency budget.
-//  2. The matmul must run on the DEVICE. A scalar loop on the expert tier is exactly
-//     the memory-bound roofline regression the keystone exists to remove.
-//
-// So this store holds the checkpoint's OWN packed bytes (E4M3 for FP8, I8-packed
-// E2M1 for MXFP4) plus the raw E8M0 scale bytes, keyed by projection name, and the
-// device matmul below hands them unchanged to compute's RoutedExpertDeviceKernel.
-// These are model-owned HOST copies. The byte-in call does not establish an
-// uploaded RoutedExpertResidentWeight. installV41ExpertQuantDevice stores the
-// packed pair rather than a Q8 tensor and never calls decodeV41ExpertQuant /
-// decodeV41DenseFP8 (no f32 materialization).
-
-// v41ExpertDeviceWeight is one immutable host-owned routed-expert projection in its PACKED
-// checkpoint form: weight bytes and raw E8M0 scale bytes, plus the geometry needed to
-// size the device kernel. dtype is the checkpoint dtype string ("F8_E4M3" for the FP8
-// block-32 path, "I8" for the MXFP4 nibble path), which selects the device kernel.
 type v41ExpertDeviceWeight struct {
 	projection string
 	dtype      string
@@ -379,19 +320,13 @@ type v41ExpertDeviceWeight struct {
 	source     *v41ExpertFaultIn
 }
 
-// v41ExpertDeviceInstall retains copied host-packed bytes, not device handles.
-// Model views sharing a weightCloserState share this store and its retirement.
-// The closer mutex precedes mu whenever both are needed; backend callbacks run
-// after both locks are released.
 type v41ExpertDeviceInstall struct {
 	mu              sync.RWMutex
 	weights         map[string]*v41ExpertDeviceWeight
 	packedPreserved bool
-	// Source-backed projections share one bounded staging slab. The synchronous
-	// byte-in backend may borrow it only while faultMu is held.
-	faultMu     sync.Mutex
-	faultBudget int
-	faultSlab   []byte
+	faultMu         sync.Mutex
+	faultBudget     int
+	faultSlab       []byte
 }
 
 func v41ExpertDeviceStore(m *Model, create bool) *v41ExpertDeviceInstall {
@@ -420,9 +355,6 @@ func v41ExpertDeviceStore(m *Model, create bool) *v41ExpertDeviceInstall {
 	return owner.v41ExpertPacked
 }
 
-// releaseV41ExpertPackedStore drops the owner's references at final weight
-// retirement. An already-started byte-in call may retain its immutable weight
-// pointer until it returns; this is not synchronous reclamation of every reader.
 func (owner *weightCloserState) releaseV41ExpertPackedStore() {
 	owner.mu.Lock()
 	store := owner.v41ExpertPacked
@@ -439,12 +371,6 @@ func (owner *weightCloserState) releaseV41ExpertPackedStore() {
 	}
 }
 
-// installV41ExpertQuantDevice validates one V4.1 routed-expert (weight, scale) pair and
-// installs its PACKED host bytes into the model's weight-lifetime store. It mirrors the dense
-// quantizeV41DenseFP8TensorInto install (m.q8w[weightName]) but preserves the packed
-// representation: MXFP4 (I8 code nibbles + F8_E8M0) is stored verbatim, with NO call to
-// decodeV41ExpertQuant and therefore NO full-checkpoint dequantization. name is the
-// .weight tensor name; scaleName its .scale sibling.
 func installV41ExpertQuantDevice(
 	weightName, scaleName string,
 	weightEntry, scaleEntry stEntry,
@@ -489,8 +415,6 @@ func installV41ExpertQuantDevice(
 	if !ok {
 		return v4QuantMetadataf("V4.1 device install %s unpacked shape overflows", weightName)
 	}
-	// Use the same initialization and close lock as CloseWeights: a concurrent
-	// first install cannot publish another owner or resurrect a retired store.
 	owner := m.ensureWeightCloser()
 	owner.mu.Lock()
 	defer owner.mu.Unlock()
@@ -507,8 +431,6 @@ func installV41ExpertQuantDevice(
 	if store.weights[weightName] != nil {
 		return v4QuantMetadataf("V4.1 device install %s: routed expert already installed", weightName)
 	}
-	// Preserve the packed checkpoint bytes verbatim (copy so the caller's slab can be
-	// released); this is the "no full-checkpoint dequantization" invariant.
 	store.weights[weightName] = &v41ExpertDeviceWeight{
 		projection: projection,
 		dtype:      weightEntry.Dtype,
@@ -521,8 +443,6 @@ func installV41ExpertQuantDevice(
 	return nil
 }
 
-// V41ExpertDeviceInstalled reports retained host-packed bytes without f32
-// expansion. It does not establish that a device-resident handle was uploaded.
 func (m *Model) V41ExpertDeviceInstalled(weightName string) bool {
 	store := v41ExpertDeviceStore(m, false)
 	if store == nil {
@@ -533,8 +453,6 @@ func (m *Model) V41ExpertDeviceInstalled(weightName string) bool {
 	return store.weights[weightName] != nil
 }
 
-// V41ExpertDevicePackedPreserved reports whether the install path kept every expert's
-// packed bytes (never materializing f32). False before any install.
 func (m *Model) V41ExpertDevicePackedPreserved() bool {
 	store := v41ExpertDeviceStore(m, false)
 	if store == nil {
@@ -545,13 +463,6 @@ func (m *Model) V41ExpertDevicePackedPreserved() bool {
 	return store.packedPreserved
 }
 
-// V41ExpertDeviceMatmul runs one installed routed-expert projection's GEMV on the
-// device backend be. It is the roofline callable from expert decode: it hands the
-// PACKED weight + E8M0 scale bytes to compute's RoutedExpertDeviceKernel and returns
-// the device result. When be implements no such kernel, compute returns
-// compute.ErrExpertDeviceKernelAbsent and this propagates it wrapped — the call FAILS
-// CLOSED and NEVER falls back to the scalar decodeV41ExpertQuant path. Returns
-// ErrV4ExpertQuantMetadata when the named expert was not installed.
 func (m *Model) V41ExpertDeviceMatmul(weightName string, be compute.Backend, x []float32) ([]float32, error) {
 	store := v41ExpertDeviceStore(m, false)
 	if store == nil {

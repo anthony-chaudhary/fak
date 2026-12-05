@@ -44,9 +44,6 @@ type KVPrefetchReceipt struct {
 	Rollback               string           `json:"rollback"`
 }
 
-// EvaluateKVPrefetch applies one bounded policy to a frozen next-use trace. Prediction
-// uses only position, recency, retrieval, and prior-attention signals; Needed is read
-// only after selection to score the receipt.
 func EvaluateKVPrefetch(policy KVPrefetchPolicy, candidates []KVPrefetchCandidate, budgetBytes int64, maxWasteRatio float64, acceptedTokens int) (KVPrefetchReceipt, error) {
 	if budgetBytes < 0 || maxWasteRatio < 0 || maxWasteRatio > 1 || acceptedTokens < 0 {
 		return KVPrefetchReceipt{}, fmt.Errorf("model: invalid KV prefetch envelope")

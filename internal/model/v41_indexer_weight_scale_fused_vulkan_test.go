@@ -10,13 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// TestV41IndexWeightScaleFusedVulkan observes the actual bound model callback,
-// without the preceding projection publication. On this pinned path, one
-// dispatch distinguishes fused scale/publication from the two-dispatch scalar
-// fallback. The optional module must be enabled before backend initialization;
-// setting an environment variable after initialization cannot create it.
-// Run serially with the reviewed shader bundle and an independently identified
-// device. This narrow seam witness does not qualify full-model inference.
 // fak-test:runtime integration est=5s lane=optin
 func TestV41IndexWeightScaleFusedVulkan(t *testing.T) {
 	if os.Getenv("FAK_V41_INDEX_SCALE_BF16") != "1" {
@@ -47,8 +40,6 @@ func TestV41IndexWeightScaleFusedVulkan(t *testing.T) {
 		}
 	}()
 
-	// All inputs are already finite widened BF16. Include signed zero and a
-	// subnormal, while retaining nonzero normal values as an anti-vacuity check.
 	words := []uint32{0x80000000, 0x00010000, 0x3fc00000, 0xc0400000}
 	values := make([]float32, heads)
 	for i := range values {
@@ -79,8 +70,6 @@ func TestV41IndexWeightScaleFusedVulkan(t *testing.T) {
 		if _, admitted := v41DeferredBF16Publisher(be, heads); !admitted {
 			t.Fatal("backend refused the deferred read required by fused selection")
 		}
-		// Probe the real backend with owned device storage outside the measured
-		// window. The callback will independently admit its own uploaded input.
 		func() {
 			input := uploadHostF32Class(be, []int{heads}, values, compute.MemoryActivation, "fused index scale witness admission")
 			defer be.Free(input)

@@ -1,33 +1,11 @@
 package model
 
-// v41_decoder_test.go — the witness for the DeepSeek V4.1 decoder OUTPUT TAIL
-// and the ordinary Prefill/Step dispatch seam (issue #12909). It proves three
-// properties:
-//
-//  1. Determinism: a Prefill followed by Step (which reuses the continuation
-//     state) is bit-identical to a single Prefill over the grown history, and
-//     two independent decoders are bit-identical.
-//  2. Tail agreement: the leaf explicit output tail (final norm + output head)
-//     is bit-identical to the assembly shared tail on the same hidden row, so
-//     the decoder owns no second arithmetic transcription.
-//  3. Fail-closed: a malformed geometry, a malformed token id, a wrong-width
-//     tail row, and a weightless model each return a typed error with NO
-//     logits — never a silently-degraded result.
-//
-// Geometry. Two derivations exist: V41DecoderGeometryFor enforces the PINNED
-// 40-layer / width-5120 official envelope; v41DecoderGeometryOf admits any
-// internally-consistent V4.1 geometry and rejects malformed axes. The runtime
-// seam uses the latter so the tiny reduced fixture is runnable; the guard test
-// pins the former against the reduced envelope.
-
 import (
 	"errors"
 	"math"
 	"testing"
 )
 
-// v41DecoderPinnedConfig is the pinned-envelope config (depth 40, width 5120)
-// used to witness V41DecoderGeometryFor admission. It carries no weights.
 func v41DecoderPinnedConfig(t *testing.T) Config {
 	t.Helper()
 	_, cfg := readDeepSeekV41Config(t)
@@ -46,9 +24,6 @@ func v41DecoderPinnedConfig(t *testing.T) Config {
 	return cfg
 }
 
-// v41DecoderTailModel builds a tail-only Model (final norm + head + tied
-// embedding) at the reduced fixture width so Tail can be exercised without a
-// full assembly weight set.
 func v41DecoderTailModel(t *testing.T) *Model {
 	t.Helper()
 	cfg := v41TestReducedConfig(t, 1, V41RouterExperts)
@@ -83,9 +58,6 @@ func v41DecoderEqual(t *testing.T, name string, got, want []float32) {
 	}
 }
 
-// TestV41DecoderGeometryGuard pins the 40-layer / width-5120 envelope: the
-// published axes admit, and the reduced fixture, a short depth, a narrow width,
-// and a non-V4.1 config each fail closed with ErrV41DecoderGeometry.
 func TestV41DecoderGeometryGuard(t *testing.T) {
 	good := v41DecoderPinnedConfig(t)
 	if _, err := V41DecoderGeometryFor(good); err != nil {
@@ -116,8 +88,6 @@ func TestV41DecoderGeometryGuard(t *testing.T) {
 		t.Fatalf("non-V4.1 geometry err = %v, want ErrV41DecoderGeometry", err)
 	}
 
-	// v41DecoderGeometryOf admits the reduced fixture (internally consistent)
-	// but still rejects a malformed axis.
 	if _, err := v41DecoderGeometryOf(reduced); err != nil {
 		t.Fatalf("reduced geometry rejected by runtime derivation: %v", err)
 	}
@@ -128,10 +98,6 @@ func TestV41DecoderGeometryGuard(t *testing.T) {
 	}
 }
 
-// TestV41DecoderTailMatchesSharedTail proves the leaf output tail (explicit
-// final norm + head) is bit-identical to the assembly shared tail
-// (m.logitsFromHidden) on the same hidden row, so Prefill/Step logits carry the
-// same arithmetic as Model.Forward.
 func TestV41DecoderTailMatchesSharedTail(t *testing.T) {
 	m := v41DecoderTailModel(t)
 	x := make([]float32, m.Cfg.HiddenSize)
@@ -150,9 +116,6 @@ func TestV41DecoderTailMatchesSharedTail(t *testing.T) {
 	v41DecoderEqual(t, "output tail vs shared tail", got, want)
 }
 
-// TestV41DecoderPrefillStepDeterminism is the core acceptance witness: Prefill
-// then Step (reusing the continuation state) equals a single Prefill over the
-// grown history, and two independent decoders are bit-identical.
 func TestV41DecoderPrefillStepDeterminism(t *testing.T) {
 	m := v41ReducedModel(t)
 	prompt := []int{1, 3, 5}
@@ -176,8 +139,6 @@ func TestV41DecoderPrefillStepDeterminism(t *testing.T) {
 		t.Fatalf("history = %v, want prompt+%d", got, next)
 	}
 
-	// A fresh decoder over the SAME grown history in ONE Prefill must produce
-	// the identical tail logits: Step is exactly a longer Prefill.
 	tail, err := NewV41TextDecoder(m)
 	if err != nil {
 		t.Fatalf("NewV41TextDecoder(2): %v", err)
@@ -188,7 +149,6 @@ func TestV41DecoderPrefillStepDeterminism(t *testing.T) {
 	}
 	v41DecoderEqual(t, "Step vs single full Prefill", stepLogits, full)
 
-	// Determinism across two independent sessions.
 	b, err := NewV41TextDecoder(m)
 	if err != nil {
 		t.Fatalf("NewV41TextDecoder(3): %v", err)
@@ -203,13 +163,9 @@ func TestV41DecoderPrefillStepDeterminism(t *testing.T) {
 	v41DecoderEqual(t, "deterministic Step", stepLogits, stepB)
 }
 
-// TestV41DecoderFailsClosed proves the decoder never returns logits for
-// malformed input: a bad token id, a Step before any Prefill, a wrong-width
-// tail row, and a weightless model each return a typed error and no logits.
 func TestV41DecoderFailsClosed(t *testing.T) {
 	m := v41ReducedModel(t)
 
-	// Malformed prompt id (negative and out of vocabulary).
 	d, err := NewV41TextDecoder(m)
 	if err != nil {
 		t.Fatalf("NewV41TextDecoder: %v", err)
@@ -227,7 +183,6 @@ func TestV41DecoderFailsClosed(t *testing.T) {
 		}
 	}
 
-	// Step before any Prefill is refused rather than conditioning on nothing.
 	fresh, err := NewV41TextDecoder(m)
 	if err != nil {
 		t.Fatalf("NewV41TextDecoder(fresh): %v", err)
@@ -236,7 +191,6 @@ func TestV41DecoderFailsClosed(t *testing.T) {
 		t.Fatalf("Step-before-Prefill = (%v, %v), want (nil, ErrV41DecoderGeometry)", logits, err)
 	}
 
-	// A malformed Step id after a valid Prefill.
 	if _, err := d.Prefill([]int{1}); err != nil {
 		t.Fatalf("Prefill: %v", err)
 	}
@@ -244,18 +198,15 @@ func TestV41DecoderFailsClosed(t *testing.T) {
 		t.Fatalf("malformed Step = (%v, %v), want (nil, ErrV41DecoderToken)", logits, err)
 	}
 
-	// Wrong-width tail row.
 	if _, err := d.Tail(make([]float32, m.Cfg.HiddenSize-1)); !errors.Is(err, ErrV41DecoderGeometry) {
 		t.Fatalf("short tail err = %v, want ErrV41DecoderGeometry", err)
 	}
 
-	// Non-V4.1 model refuses construction.
 	plain := &Model{Cfg: Config{ModelType: "llama", HiddenSize: 32, VocabSize: 4}}
 	if _, err := NewV41TextDecoder(plain); !errors.Is(err, ErrV41DecoderGeometry) {
 		t.Fatalf("non-V4.1 construct err = %v, want ErrV41DecoderGeometry", err)
 	}
 
-	// A weightless V4.1 model refuses the forward through the assembly admission.
 	weightless := &Model{Cfg: v41DecoderPinnedConfig(t)}
 	wd, err := NewV41TextDecoder(weightless)
 	if err != nil {

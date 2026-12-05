@@ -19,9 +19,6 @@ func (c *GLM5NextDSALayerBuffer) Clone() *GLM5NextDSALayerBuffer {
 	}
 }
 
-// GLM5NextHybridState manages the complete hybrid state across all 45 layers of GLM-5.3-Flash:
-// - 34 KDA recurrent linear attention layers
-// - 11 DSA sparse attention token layers
 type GLM5NextHybridState struct {
 	KDA        *GLM5NextKDAState
 	DSABuffers map[int]*GLM5NextDSALayerBuffer

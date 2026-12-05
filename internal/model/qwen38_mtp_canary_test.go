@@ -67,7 +67,6 @@ func TestQwen38MTP_Canary_InsideCertifiedEnvelope(t *testing.T) {
 		t.Fatalf("DowngradeReason = %q, want %q", dec.DowngradeReason, Qwen38MTPEligible)
 	}
 
-	// Test F32 and cpu-native backend inside envelope
 	reqF32 := req
 	reqF32.Envelope.Format = Qwen38MTPFormatF32
 	reqF32.Envelope.Backend = Qwen38MTPBackendCPU
@@ -206,16 +205,13 @@ func TestQwen38MTP_Canary_CircuitBreakerTripOnDivergence(t *testing.T) {
 	req.EvidenceReceiptID = "circuit-receipt"
 	registerQwen38CanaryTestEvidence(t, mgr, req.EvidenceReceiptID, req.Envelope)
 
-	// 1. Before divergence: default-on is active
 	dec1 := mgr.EvaluateCanary(req)
 	if !dec1.CanaryDefaultOn || dec1.Engine != Qwen38EngineMTP {
 		t.Fatalf("expected initial default-on, got %v", dec1.CanaryDefaultOn)
 	}
 
-	// 2. Correctness divergence occurs!
 	mgr.RecordDivergence("speculative token argmax diverged from target logits at pos 42")
 
-	// 3. Verify circuit breaker state
 	status, reason := mgr.CircuitStatus()
 	if status != CanaryCircuitTripped {
 		t.Fatalf("circuit status = %q, want %q", status, CanaryCircuitTripped)
@@ -224,7 +220,6 @@ func TestQwen38MTP_Canary_CircuitBreakerTripOnDivergence(t *testing.T) {
 		t.Fatal("expected non-empty circuit trip reason")
 	}
 
-	// 4. Subsequent requests inside envelope must be revoked and downgraded to target-only decode
 	dec2 := mgr.EvaluateCanary(req)
 	if dec2.CanaryDefaultOn {
 		t.Fatal("CanaryDefaultOn remained true after circuit breaker trip")
@@ -239,7 +234,6 @@ func TestQwen38MTP_Canary_CircuitBreakerTripOnDivergence(t *testing.T) {
 		t.Fatalf("dec2.DowngradeReason = %q, want %q", dec2.DowngradeReason, Qwen38MTPCorrectnessDiverged)
 	}
 
-	// 5. Reset restores canary operation
 	mgr.ResetCircuitBreaker()
 	dec3 := mgr.EvaluateCanary(req)
 	if !dec3.CanaryDefaultOn || dec3.Engine != Qwen38EngineMTP {
@@ -294,14 +288,12 @@ func TestQwen38MTP_Canary_ReceiptValidation(t *testing.T) {
 		t.Fatalf("receipt.Validate() failed: %v", err)
 	}
 
-	// Verify invalid receipt rejected: speedup <= 1.0 on default-on
 	invalidReceipt := *receipt
 	invalidReceipt.Speedup = 0.95
 	if err := invalidReceipt.Validate(); err == nil {
 		t.Fatal("expected error on speedup <= 1.0 for default-on canary receipt")
 	}
 
-	// Verify invalid receipt rejected: divergence > 0 on default-on
 	invalidReceipt2 := *receipt
 	invalidReceipt2.DivergenceCount = 1
 	if err := invalidReceipt2.Validate(); err == nil {

@@ -8,9 +8,6 @@ import (
 	"testing"
 )
 
-// This counts the allocations of the actual full-model validator, then proves
-// that the admitted transaction avoids exactly one such scan. The paired paths
-// retain embedding and journal setup; no global admission probe is installed.
 // fak-test:runtime fast est=1s lane=default
 func TestV41CohortSingleAdmission(t *testing.T) {
 	m := v41IncrementalPlainModel(t, 2)

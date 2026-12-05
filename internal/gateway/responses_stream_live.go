@@ -1,26 +1,5 @@
 package gateway
 
-// responses_stream_live.go gives POST /v1/responses a LIVE passthrough: when the
-// downstream client sent stream:true and the planner can stream the wire live, the
-// Responses SSE events are emitted incrementally as upstream content fragments
-// arrive, instead of waiting for the whole buffered turn. The synthesized path
-// (writeResponsesStream in responses.go) stays untouched as the fallback and is the
-// schema authority: this file emits the SAME event names, reuses the SAME JSON
-// envelope structs (responsesResponse / responsesOutputItem / responsesContentPart)
-// and the SAME sequence-number discipline (running count from 0, terminal
-// response.completed or response.incomplete, no [DONE]).
-//
-// The kernel's adjudication invariant is preserved by construction even when tools
-// ARE offered, exactly as on the chat wire: the liftGuard withholds any text-form
-// tool-call dialect from the live stream (stream_lift_guard.go), CompleteStream
-// HOLDS the structured tool-call deltas off-wire, adjudicateProposedServed runs the
-// capability floor on the accumulated set, and only surviving calls are emitted —
-// after the message item closes. Streamed content is the model's own prose, which
-// the buffered path forwards verbatim too.
-//
-// This mirrors streamChatLive (stream_proxy.go) and streamAnthropicPlannerLive
-// (messages_stream_planner.go) step for step; only the dialect is Responses.
-
 import (
 	"context"
 	"errors"
@@ -30,20 +9,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// responsesLiveGate is the optional planner capability that answers whether the
-// planner's provider wire can deliver a LIVE token stream for a Responses turn
-// (W1's agent.ResponsesWireStreamsLive). The in-kernel planner streams live under
-// its own sink and does not implement the gate; a planner that does implement it
-// must resolve its provider for the fail-closed check below.
 type responsesLiveGate interface {
 	ResponsesWireStreamsLive(provider agent.Provider, streamGate bool) bool
 }
 
-// plannerWireProvider types the planner's provider out without reaching into
-// agent.WireProfileFor: HTTPPlanner carries a public Provider field; anything else
-// may expose an optional Provider() method. ok=false means the provider is
-// unknowable — the gate check is then skipped and the planner is treated as
-// live-capable (the InKernelPlanner case).
 func plannerWireProvider(p agent.Planner) (agent.Provider, bool) {
 	if hp, isHTTP := p.(*agent.HTTPPlanner); isHTTP {
 		return hp.Provider, true
@@ -55,9 +24,6 @@ func plannerWireProvider(p agent.Planner) (agent.Provider, bool) {
 	return "", false
 }
 
-// plannerForcesResponsesStream reads the selected planner's force flag, not the
-// boot account's. This only informs existing optional live gates; it does not
-// expand StreamingSupported or enable a new provider wire.
 func plannerForcesResponsesStream(planner agent.Planner) bool {
 	if hp, ok := planner.(*agent.HTTPPlanner); ok {
 		return hp.ForceResponsesStream
@@ -68,11 +34,6 @@ func plannerForcesResponsesStream(planner agent.Planner) bool {
 	return false
 }
 
-// responsesLiveTurn is the stabilized model-input bundle for one live Responses
-// stream: the SAME messages slice the buffered completeServed call would receive
-// (post admission, canonicalization, elision, compaction), the canonicalized tool
-// defs, and the sampling contract the buffered turn samples under. Bundled so the
-// function signature stays within the small-parameter discipline.
 type responsesLiveTurn struct {
 	messages   []agent.Message
 	tools      []agent.ToolDef
@@ -81,14 +42,6 @@ type responsesLiveTurn struct {
 	serviceTier clientServiceTier
 }
 
-// streamResponsesLive streams POST /v1/responses LIVE over the planner's
-// StreamingPlanner seam. It returns false only when the request cannot take the
-// live path (planner cannot stream under the W1 gate, no flusher) and NOTHING has
-// been written — the caller falls through to the buffered path, which synthesizes
-// the same events. Once it admits the turn or writes anything, it owns the request
-// and returns true. persistResponse is the buffered path's continuation-store
-// closure, called with the final response, whose id is the one response.created
-// advertised.
 type responsesLiveEvent struct {
 	Type           string            `json:"type"`
 	SequenceNumber int               `json:"sequence_number"`

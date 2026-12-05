@@ -908,9 +908,6 @@ func TestSafetensorsStreamRejectsMalformedPayloads(t *testing.T) {
 	}
 }
 
-// A dense checkpoint (no mtp/vision drop) must still get one exact pre-size: cap == len
-// proves no append regrow, whose transient second copy OOM-killed a dense Qwen2.5-1.5B load.
-// The skipped GPT-NeoX U8 attention mask is excluded from the size, not just from decode.
 // fak-test:runtime fast est=1ms lane=default
 func TestAppendSafetensorsPreSizesDenseCheckpointExactly(t *testing.T) {
 	cfg := Config{ModelType: "gpt_neox"}
@@ -939,9 +936,6 @@ func TestAppendSafetensorsPreSizesDenseCheckpointExactly(t *testing.T) {
 	}
 }
 
-// The pre-size trusts a header shape only once its in-file payload matches, so a hostile
-// dense header (huge declared shape, 4-byte payload) reserves nothing and still fails with
-// the decode loop's clean error rather than a fatal multi-GB allocation.
 // fak-test:runtime fast est=1ms lane=default
 func TestAppendSafetensorsPreSizeBoundedByPayload(t *testing.T) {
 	cfg := Config{}
@@ -964,9 +958,6 @@ func TestAppendSafetensorsPreSizeBoundedByPayload(t *testing.T) {
 	}
 }
 
-// Per-tensor payload checks cannot see aliasing: hundreds of entries sharing one data span
-// would each count in full. The pre-size must stay within 8x the file payload and the load
-// must fail with exactly the error the first malformed tensor gives on its own.
 // fak-test:runtime fast est=5ms lane=default
 func TestAppendSafetensorsPreSizeBoundedUnderAliasedOffsets(t *testing.T) {
 	const span = 1024
@@ -996,8 +987,6 @@ func TestAppendSafetensorsPreSizeBoundedUnderAliasedOffsets(t *testing.T) {
 	}
 }
 
-// MXFP4 blocks decode to 8 f32 bytes per packed byte and FP8 weights to 4; their consumed
-// _scales/_scale_inv companions append nothing. cap == len proves the pre-size mirrors both.
 // fak-test:runtime fast est=1ms lane=default
 func TestAppendSafetensorsPreSizesPairedFormatsExactly(t *testing.T) {
 	cfg := Config{}

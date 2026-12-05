@@ -42,8 +42,6 @@ type HeldReply struct {
 	Disconnects int
 }
 
-// RetryGraceHoldManager holds paused replies across transient disconnects for
-// up to the configured grace duration.
 type RetryGraceHoldManager struct {
 	mu    sync.Mutex
 	grace time.Duration
@@ -51,8 +49,6 @@ type RetryGraceHoldManager struct {
 	held  map[string]*HeldReply
 }
 
-// NewRetryGraceHoldManager creates a manager with the given grace duration.
-// If nowFn is nil, time.Now is used.
 func NewRetryGraceHoldManager(grace time.Duration, nowFn func() time.Time) *RetryGraceHoldManager {
 	if nowFn == nil {
 		nowFn = time.Now

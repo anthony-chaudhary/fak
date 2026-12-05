@@ -16,10 +16,6 @@ func v41HostOpNames(ops []v41HostOp) []string {
 	return names
 }
 
-// Ref #13668. An empty static inventory is not admission: a backend that
-// leaves a used op's seam unbound would run it on the host, so device-only
-// refuses with the typed inventory error naming that op. A backend without
-// score admission stays refused even when another backend can bind the seam.
 // fak-test:runtime medium est=2s lane=default
 func TestV41DeviceOnlyRefusesUnboundIndexerScore(t *testing.T) {
 	saved := v41DeviceOnlyHostOps
@@ -91,17 +87,12 @@ func TestV41DeviceOnlyAdmissionJoinsInventoryAndBindings(t *testing.T) {
 	}
 }
 
-// This witnesses admission and teardown with a cpu-ref recorder. It does not
-// qualify any device kernel. Other inventory/bindings are cleared only inside
-// this test to isolate the conditional LoRA blocker after checking static rows.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41DeviceOnlyHostInventoryAndLoRAAdmission(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {
 		t.Fatal("admission witness requires the cpu-ref recorder; no physical device is qualified")
 	}
 	t.Run("static-inventory", func(t *testing.T) {
-		// Every V4.1 forward op now has a device seam; admission rests on the
-		// binding table alone.
 		if len(v41DeviceOnlyHostOps) != 0 {
 			t.Fatalf("static host inventory = %v, want drained", v41HostOpNames(v41DeviceOnlyHostOps))
 		}

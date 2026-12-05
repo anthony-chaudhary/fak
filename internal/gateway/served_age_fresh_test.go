@@ -1,11 +1,5 @@
 package gateway
 
-// served_age_fresh_test.go — the two model-facing freshness affordances on top of the
-// served-inline vDSO path:
-//   1. a tier-2 served result tells the model HOW STALE it is ("~Nm old"), and
-//   2. the model can FORCE A FRESH read by re-calling with "_fak_fresh": true, which
-//      bypasses the cache probe so the call passes through to the client to actually run.
-
 import (
 	"strings"
 	"testing"
@@ -14,9 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/vdso"
 )
 
-// TestCacheAgeLabel is a pure-function test of the age renderer — no clock, no server, so
-// it is fully deterministic. It proves the coarse seconds/minutes/hours buckets and that a
-// missing/absent age_ms (tier-1 pure, tier-3 static, or a non-vdso caller) renders no age.
 func TestCacheAgeLabel(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -41,8 +32,6 @@ func TestCacheAgeLabel(t *testing.T) {
 	}
 }
 
-// TestServedToolLineRendersAgeAndFreshHint proves the tier-2 served line names the age AND
-// advertises the force-fresh marker, while a no-age (tier-1/3) line stays the plain form.
 func TestServedToolLineRendersAgeAndFreshHint(t *testing.T) {
 	withAge := servedToolLine("get_doc", []byte(`{"x":1}`), map[string]string{"age_ms": "180000"})
 	if !strings.Contains(withAge, "~3m old") {
@@ -61,7 +50,6 @@ func TestServedToolLineRendersAgeAndFreshHint(t *testing.T) {
 	}
 }
 
-// TestCallRequestsFresh is a pure-function test of the force-fresh marker parse.
 func TestCallRequestsFresh(t *testing.T) {
 	cases := []struct {
 		args string
@@ -82,16 +70,11 @@ func TestCallRequestsFresh(t *testing.T) {
 	}
 }
 
-// TestForceFreshBypassesServedInline is the end-to-end loop: warm the vDSO, then a
-// re-proposed read WITH the _fak_fresh marker must NOT be served inline — it passes
-// through as a surviving tool_use the client actually runs. A re-proposal WITHOUT the
-// marker is served inline (the contrast that proves the marker is what bypasses).
 func TestForceFreshBypassesServedInline(t *testing.T) {
 	srv, _ := newSharingServer(t, vdso.Global)
 	const tool = "get_doc"
 	warmServedRead(t, srv, tool, `{"id":"x"}`) // fills tier-2
 
-	// Without the marker: served inline (the call is dropped, answered from cache).
 	plain := proposeMessagesTurn(t, srv, []agent.ToolCall{
 		{ID: "c1", Type: "function", Function: agent.Func{Name: tool, Arguments: `{"id":"x"}`}},
 	})
@@ -99,7 +82,6 @@ func TestForceFreshBypassesServedInline(t *testing.T) {
 		t.Fatalf("plain re-read should be served inline (0 tool_use), got %d", tu)
 	}
 
-	// With the marker: bypass the cache, the call survives as a tool_use the client runs.
 	fresh := proposeMessagesTurn(t, srv, []agent.ToolCall{
 		{ID: "c2", Type: "function", Function: agent.Func{Name: tool, Arguments: `{"id":"x","_fak_fresh":true}`}},
 	})

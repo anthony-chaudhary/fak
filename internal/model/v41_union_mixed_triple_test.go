@@ -6,9 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41MixedGroupWitness admits a chosen i-quant dtype set for the grouped projection. Its
-// projection is the union witness's per-row MatMul loop, so a grouped projection and a per-row
-// projection both reduce exactly as the control arm's MatMul, bit for bit.
 type v41MixedGroupWitness struct {
 	*v41UnionGroupWitness
 	admit map[compute.Dtype]bool
@@ -18,19 +15,16 @@ func (b *v41MixedGroupWitness) V41RoutedExpertGroupAvailable(dtype compute.Dtype
 	return b.admit[dtype] && rows >= 2 && rows <= 8
 }
 
-// v41MixedKinds maps each i-quant dtype under test to its kQuant kind for raw byte generation.
 var v41MixedKinds = map[compute.Dtype]kQuantKind{
 	compute.IQ2_XXS: kindIQ2XXS,
 	compute.IQ2_XS:  kindIQ2XS,
 	compute.IQ1_M:   kindIQ1M,
 }
 
-// v41MixedProjection builds one native i-quant weight of dtype dt with shape [out,in].
 func v41MixedProjection(dt compute.Dtype, out, in int, seed uint64) compute.Tensor {
 	return compute.NewRawIQ(compute.Default(), dt, []int{out, in}, makeIQ12Raw(v41MixedKinds[dt], out, in, seed))
 }
 
-// v41MixedExpert builds one expert whose gate, up and down projections carry the given dtypes.
 func v41MixedExpert(H, I int, dts [3]compute.Dtype, seed uint64) [3]compute.Tensor {
 	return [3]compute.Tensor{
 		v41MixedProjection(dts[0], I, H, seed),
@@ -39,7 +33,6 @@ func v41MixedExpert(H, I int, dts [3]compute.Dtype, seed uint64) [3]compute.Tens
 	}
 }
 
-// v41MixedRows returns n identical-triple rows plus their inputs and weights.
 func v41MixedRows(triple [3]compute.Tensor, n, H int) ([][3]compute.Tensor, [][]float32, []float32) {
 	triples := make([][3]compute.Tensor, n)
 	inputs := make([][]float32, n)
@@ -55,13 +48,10 @@ func v41MixedRows(triple [3]compute.Tensor, n, H int) ([][3]compute.Tensor, [][]
 	return triples, inputs, weights
 }
 
-// projectionCounters snapshots the union per-projection counters and the grouped totals.
 func projectionCounters() map[string]int64 {
 	return v41GroupedPathSnapshot()
 }
 
-// Mixed triples stay bit-identical to the per-row arm for every admission pattern: all three
-// grouped, one projection per row, and none admitted (the chunk declines and runs per row).
 // fak-test:runtime fast est=500ms lane=default
 func TestV41UnionMixedTripleBitIdenticalPerProjection(t *testing.T) {
 	const H, I = 256, 256
@@ -92,8 +82,6 @@ func TestV41UnionMixedTripleBitIdenticalPerProjection(t *testing.T) {
 	}
 }
 
-// Each per-row projection increments its own union counter exactly once per chunk, and the
-// grouped projections count through union_projections as before.
 // fak-test:runtime fast est=300ms lane=default
 func TestV41UnionPerProjectionCountersAttributeEachFallback(t *testing.T) {
 	const H, I = 256, 256
@@ -134,9 +122,6 @@ func TestV41UnionPerProjectionCountersAttributeEachFallback(t *testing.T) {
 	}
 }
 
-// A chunk whose three projections are all refused declines before any upload, dispatch or
-// record: no grouped projection runs, no union chunk is counted, and the output matches the
-// per-row arm bit for bit.
 // fak-test:runtime fast est=300ms lane=default
 func TestV41UnionDeclinedChunkTouchesNothing(t *testing.T) {
 	const H, I = 256, 256

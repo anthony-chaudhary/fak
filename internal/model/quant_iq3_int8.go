@@ -1,9 +1,5 @@
 package model
 
-// quant_iq3_int8.go is the portable default-off decode spine for issue #4628.
-// The source GGUF must already contain IQ3_XXS blocks for the complete dense MLP
-// gate/up/down band. There is intentionally no encoder and no Q4->IQ3 conversion.
-
 import (
 	"encoding/binary"
 	"fmt"
@@ -16,8 +12,6 @@ import (
 
 var w3MLPProjections = [...]string{"gate", "up", "down"}
 
-// W3MLPRequested reports the opt-in load selection. Only the documented truthy
-// spellings enable it; every other value preserves the historical default.
 func W3MLPRequested() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("FAK_W3_MLP"))) {
 	case "1", "on", "true":
@@ -27,9 +21,6 @@ func W3MLPRequested() bool {
 	}
 }
 
-// ResidentW3MLPEligible admits only exact dense Qwen3.5-family hybrid MLP
-// projection names. It rejects attention, experts/shared experts/router, vision,
-// MTP, biases, lookalikes, out-of-range layers, non-hybrid architectures, and MoE.
 func ResidentW3MLPEligible(cfg Config, canon string) bool {
 	if !cfg.IsQwen35Hybrid() || cfg.IsMoE() || cfg.NumLayers <= 0 {
 		return false
@@ -61,8 +52,6 @@ func residentW3MLPName(layer int, projection string) string {
 	return fmt.Sprintf("model.layers.%d.mlp.%s_proj.weight", layer, projection)
 }
 
-// ValidateResidentW3MLP fails closed unless every layer has exactly one tagged
-// IQ3_XXS gate/up/down tensor and no tensor outside that band carries the tag.
 func (m *Model) ValidateResidentW3MLP() error {
 	expected := 3 * m.Cfg.NumLayers
 	observed := m.ResidentW3MLPCount()
@@ -106,8 +95,6 @@ func (m *Model) ValidateResidentW3MLP() error {
 	return nil
 }
 
-// ResidentW3MLPCount is a load/read-back diagnostic; W3 tensors are a tagged
-// subset of the existing resident k-quant store, not a second weight copy.
 func (m *Model) ResidentW3MLPCount() int {
 	count := 0
 	for _, qt := range m.kqw {
@@ -124,9 +111,6 @@ func (m *Model) HasResidentW3MLP(name string) bool {
 	return qt != nil && qt.w3MLP && qt.kind == kindIQ3XXS
 }
 
-// iq3xxsReduceRowScalar writes one exact integer dot per 32-wide IQ3_XXS
-// sub-block. IQ3_XXS is symmetric, so unlike Q4_K it needs no activation-sum
-// correction. Integer bounds fit comfortably in int32.
 func iq3xxsReduceRowScalar(row []byte, nblk int, qx []int8, IS []int32) {
 	for b := 0; b < nblk; b++ {
 		blk := row[b*iq3xxsBlockBytes : (b+1)*iq3xxsBlockBytes]
@@ -159,14 +143,10 @@ func iq3xxsReduceRowScalar(row []byte, nblk int, qx []int8, IS []int32) {
 	}
 }
 
-// iq3xxsReduceRow is the portable spine's dispatch point. Architecture-specific
-// acceleration can replace this body only with an exact reducer witness.
 func iq3xxsReduceRow(row []byte, nblk int, qx []int8, IS []int32) {
 	iq3xxsReduceRowScalar(row, nblk, qx, IS)
 }
 
-// iq3xxsCombineRow applies the IQ3 per-sub-block scales to the exact integer
-// reductions in a fixed block/sub-block order shared by every future arch tier.
 func iq3xxsCombineRow(row []byte, nblk int, dx []float32, IS []int32) float32 {
 	var acc float32
 	for b := 0; b < nblk; b++ {
@@ -183,8 +163,6 @@ func iq3xxsCombineRow(row []byte, nblk int, dx []float32, IS []int32) float32 {
 	return acc
 }
 
-// iq3xxsMatRowsRangeInt8 is the row-range decode GEMV body. Scratch is
-// allocated once per worker range and reused for every row.
 func iq3xxsMatRowsRangeInt8(qt *kQuantTensor, qv q8Vec, y []float32, lo, hi int) {
 	iq3xxsMatRowsRangeInt8Raw(qt.raw, qt, qv, y, lo, hi)
 }

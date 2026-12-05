@@ -9,8 +9,6 @@ import (
 	"sync"
 )
 
-// mappedQ4KSpanOwner preserves the platform-neutral API shape. Unsupported
-// platforms never construct one; callers receive mappedQ4KSpanUnavailableError.
 type mappedQ4KSpanOwner struct {
 	file          *os.File
 	mapped        []byte

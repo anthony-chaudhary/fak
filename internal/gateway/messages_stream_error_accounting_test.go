@@ -67,8 +67,6 @@ func TestMessagesStreamProviderErrorAccounting(t *testing.T) {
 				case "completed":
 					frames = completed
 				case "error_then_frames":
-					// A terminal provider error must stop consumption even if a peer
-					// appends more text, a second error, or a success terminator.
 					frames += warmContinueTailFrames + providerFrame
 				case "continuation_error":
 					frames = warmContinueTailFrames[:tailAt] + providerFrame

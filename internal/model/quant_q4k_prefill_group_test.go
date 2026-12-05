@@ -71,7 +71,6 @@ func TestQ4KPrefillGroupSharesActivationWithoutChangingTargets(t *testing.T) {
 		if s.Q4KPrefillGEMMObservation() != Q4KPrefillGEMMCPU {
 			t.Fatal("group did not retain the CPU route observation")
 		}
-		// Replacing one result cell cannot alias another target or caller input.
 		upFirst := got[2][0]
 		got[0][0]++
 		if math.Float32bits(got[2][0]) != math.Float32bits(upFirst) {

@@ -22,9 +22,6 @@ func qwen35DevicePanelAdvertised(s *Session) bool {
 	return ok
 }
 
-// verifyQwen35DevicePanel advances the live device KV and recurrent state with
-// one bounded sequence invocation and reads back only its K logits rows. Its
-// caller owns the pre-round PrefixSnapshot and must commit or restore it.
 func (s *Session) verifyQwen35DevicePanel(ids []int, boundaryLogits []float32) (rows [][]float32, receipt TargetVerificationReceipt, err error) {
 	rows, checkpoint, receipt, err := s.verifyQwen35DevicePanelTransaction(ids, boundaryLogits, false)
 	if checkpoint != nil {
@@ -33,15 +30,10 @@ func (s *Session) verifyQwen35DevicePanel(ids []int, boundaryLogits []float32) (
 	return rows, receipt, err
 }
 
-// verifyQwen35DevicePanelTransaction optionally transfers an independently
-// owned prefix-replay checkpoint to the target transaction. An older backend
-// continues to use the exact restore plus full-Step commit path.
 func (s *Session) verifyQwen35DevicePanelTransaction(ids []int, boundaryLogits []float32, capturePrefixReplay bool) (rows [][]float32, prefixReplay compute.Qwen35SequencePrefixReplay, receipt TargetVerificationReceipt, err error) {
 	return s.verifyQwen35DeviceFeaturePanel(ids, boundaryLogits, capturePrefixReplay, nil)
 }
 
-// A feature transaction adopts replay ownership before any result validation or
-// host read. Its outer completion guard also covers request/scope retirement.
 func (s *Session) verifyQwen35DeviceFeaturePanel(ids []int, boundaryLogits []float32, capturePrefixReplay bool, features *qwen35TargetFeatureTransaction) (rows [][]float32, prefixReplay compute.Qwen35SequencePrefixReplay, receipt TargetVerificationReceipt, err error) {
 	defer func() {
 		if features != nil {
@@ -169,8 +161,6 @@ func (s *Session) verifyQwen35DeviceFeaturePanel(ids []int, boundaryLogits []flo
 		request.States = states
 		r, e := seq.Qwen35SequencePrefill(request)
 		if features != nil {
-			// mutateSequence may release old COW owners before returning. Adopt
-			// here so even an interrupted COW release cannot orphan this owner.
 			features.tx.prefixReplay = r.PrefixReplay
 		}
 		return r, e
@@ -213,8 +203,6 @@ func (s *Session) verifyQwen35DeviceFeaturePanel(ids []int, boundaryLogits []flo
 		receipt.Accounting.TargetVerification = measuredSpeculativeCost(started)
 		return nil, prefixReplay, receipt, fmt.Errorf("model: Qwen3.8 device verification read %d logits, want %d", len(flat), len(ids)*vocab)
 	}
-	// rows below retain one host copy after the backend tensor is retired. This
-	// is known live result memory, not a process-peak or transfer-bandwidth claim.
 	receipt.Accounting.KnownMemoryBytes += int64(len(flat)) * 4
 	rows = make([][]float32, len(ids))
 	for i := range rows {
@@ -241,9 +229,6 @@ func (s *Session) verifyQwen35DeviceFeaturePanel(ids []int, boundaryLogits []flo
 	return rows, prefixReplay, receipt, nil
 }
 
-// qwen35TargetHiddenPrefixReplay couples the compute-side recurrent/KV cut with
-// the host copy of MTP's raw target-hidden history. Full acceptance never calls
-// CommitPrefix; zero acceptance and abort restore the transaction snapshot.
 type qwen35TargetHiddenPrefixReplay struct {
 	inner  compute.Qwen35SequencePrefixReplay
 	target *Session

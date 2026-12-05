@@ -7,21 +7,9 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ctxmmu"
 )
 
-// TestCOWSubagentPrefixSharingWitness is the deterministic witness for #12313:
-// forking 8 subagent session branches off one coordinator prefix must share the
-// resident KV page blocks with zero duplicate physical allocations, and the
-// zero-copy savings must be reported through the ctxmmu subagent telemetry.
-//
-// It pins three falsifiable properties of the physical sharing after the fork
-// storm:
-//  1. >80% of each subagent's page blocks are shared with the parent/peers,
-//  2. zero duplicate physical page blocks were allocated by the forks,
-//  3. the reported DeduplicatedBytes/DedupRatio/PrefixHitRate agree with the
-//     observed block identity, so the telemetry cannot drift from the memory.
 func TestCOWSubagentPrefixSharingWitness(t *testing.T) {
 	table := ctxmmu.NewCOWPageTable()
 
-	// 32k-token coordinator prefix = 512 blocks at the default 64-token capacity.
 	const prefixTokens = 32768
 	const numSubagents = 8
 
@@ -43,7 +31,6 @@ func TestCOWSubagentPrefixSharingWitness(t *testing.T) {
 		t.Fatalf("expected 512 resident prefix blocks, got %d", initialBlocks)
 	}
 
-	// Fork the subagents through the telemetry-bearing seam.
 	var totalSharedPages int
 	children := make([]*ctxmmu.SessionBranch, 0, numSubagents)
 	for i := 0; i < numSubagents; i++ {
@@ -69,7 +56,6 @@ func TestCOWSubagentPrefixSharingWitness(t *testing.T) {
 		totalSharedPages += telem.SharedPages
 	}
 
-	// Property 1: >80% shared pages per subagent over the physical block count.
 	for i, child := range children {
 		total := child.PageCount()
 		if total == 0 {
@@ -81,7 +67,6 @@ func TestCOWSubagentPrefixSharingWitness(t *testing.T) {
 		}
 	}
 
-	// Property 2: zero duplicate allocations across the whole fork storm.
 	if got := table.PhysicalBlockCount(); got != initialBlocks {
 		t.Fatalf("fork storm allocated %d duplicate physical blocks (was %d)", got, initialBlocks)
 	}
@@ -92,7 +77,6 @@ func TestCOWSubagentPrefixSharingWitness(t *testing.T) {
 		t.Fatalf("DuplicatePhysicalPagesAllocated = %d, want 0", got)
 	}
 
-	// Property 3: aggregate telemetry agrees with observed sharing.
 	report := table.SubagentSharingReport()
 	if report.ForkedSubagents != numSubagents {
 		t.Fatalf("report.ForkedSubagents = %d, want %d", report.ForkedSubagents, numSubagents)

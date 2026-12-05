@@ -7,13 +7,6 @@ import (
 	"testing"
 )
 
-// TestQ4KReduceAsmMatchesScalar pins the AVX2 reduction kernel to the scalar reference on the
-// integer reductions it owns (IS = Σ nibble*qx, SS = Σ qx), bit-for-bit. This is the whole asm
-// correctness story for the resident-Q4_K int8 path: the float combine is shared Go, so once the
-// int32 reductions match, the full asm-path dot equals the scalar-int8-path dot exactly. VPMADDWD
-// and the ones-vector sum are associative with no overflow on these ranges, so any lane order
-// yields the same int32 — a mismatch here means a real unpack/sign/ordering bug in the asm. Skips
-// on a CPU without AVX2 (where the dispatcher never calls the asm).
 func TestQ4KReduceAsmMatchesScalar(t *testing.T) {
 	if !detectAVX2() {
 		t.Skip("AVX2 not available — q4k asm inactive")
@@ -59,9 +52,6 @@ func TestQ4KReduceAsmMatchesScalar(t *testing.T) {
 	t.Logf("q4k AVX2 reduce bit-identical to scalar across %d rows x %d sub-blocks (tier=%d)", out, nblk*8, qtier)
 }
 
-// TestQ4KReduceVNNIMatchesScalar pins the AVX512-VNNI Q4_K reducer (one VPDPBUSD per sub-block dot)
-// bit-for-bit to the scalar reference, the same discipline as the AVX2 path. Skips on a CPU without
-// AVX512-VNNI (where the dispatcher never reaches it).
 func TestQ4KReduceVNNIMatchesScalar(t *testing.T) {
 	if !(detectAVX512() && detectAVX512VNNI()) {
 		t.Skip("AVX512-VNNI not available — q4k VNNI reducer inactive")

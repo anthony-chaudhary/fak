@@ -6,37 +6,11 @@ import (
 	"strings"
 )
 
-// v4quant_admit.go — the per-tensor precision ADMISSION gate for DeepSeek V4's
-// mixed-precision checkpoint (issue #3019, parent epic #3006; plan doc
-// docs/deepseek/v4-fp4-quant-support-plan.md).
-//
-// V4 is not "another FP8 model": its routed MoE expert weights and its attention
-// lightning-indexer QK path are FP4 (NVFP4/E2M1, trained with FP4-QAT), most other
-// parameters are FP8, and a few (norms, embeddings, biases) stay high precision.
-// This file is the plan's "first landable witness": a metadata-only detector that
-// classifies every tensor into a V4 tensor class, asserts the precision that class
-// is expected to carry, and — the property fak did NOT have before — FAILS CLOSED on
-// an unrecognized FP4 tensor class instead of silently mis-loading it.
-//
-// Nothing here reads weights, runs a GEMM, or decodes an FP4 nibble: admission is
-// pure bookkeeping over a checkpoint's tensor INDEX (names + dtypes + shapes), the
-// exact thing the acceptance asks a Go fixture to parse "without downloading full
-// weights". The tensor names mirror the canonical HuggingFace safetensors convention
-// the real loader already routes (isQuantWeight, safetensors_quant.go), so the class
-// map is one description of that same layout — TestV4AdmitConsistentWithQuantGate
-// pins the agreement rather than letting this drift into a second guess.
-
-// V4Precision is the closed set of precisions a V4 tensor may carry. FP4 and FP8 are
-// the two the checkpoint actually mixes; V4High covers tensors kept in bf16/f16/f32
-// (norms, embeddings, small biases); V4PrecisionUnknown is the fail-closed sentinel a
-// caller must never admit.
 type V4Precision string
 
 const (
 	// V4FP4 — 4-bit (NVFP4/E2M1) weights: routed MoE experts and the indexer QK path.
 	V4FP4 V4Precision = "FP4"
-	// V4FP8 — 8-bit (E4M3/E5M2) weights: attention projections, shared experts, router,
-	// dense FFN, and (when untied) the LM head.
 	V4FP8 V4Precision = "FP8"
 	// V4High — kept at bf16/f16/f32: norms, layernorms, embeddings, correction bias.
 	V4High V4Precision = "HIGH"
@@ -44,11 +18,6 @@ const (
 	V4PrecisionUnknown V4Precision = "UNKNOWN"
 )
 
-// v4DtypePrecision maps a checkpoint dtype tag to the precision family the admission
-// table reasons about. It recognizes the HF safetensors FP8 tags, the FP4 tags a V4
-// NVFP4 checkpoint carries (or the logical F4_E2M1 the metadata fixture uses), and the
-// high-precision float tags. Anything else is V4PrecisionUnknown so an unforeseen tag
-// fails closed rather than being waved through as some default.
 func v4DtypePrecision(dtype string) V4Precision {
 	switch strings.ToUpper(strings.TrimSpace(dtype)) {
 	case "F8_E4M3", "F8_E5M2", "FP8", "E4M3", "E5M2":
@@ -61,14 +30,6 @@ func v4DtypePrecision(dtype string) V4Precision {
 	return V4PrecisionUnknown
 }
 
-// V4TensorClass partitions a V4 checkpoint's tensors for the admission table
-// (docs/deepseek/v4-fp4-quant-support-plan.md, "Per-tensor precision admission
-// table"). The plan enumerates eight classes; V4ClassDenseFFN and V4ClassEmbedding
-// are added so a FULL checkpoint (which has dense-MLP layers and an embedding matrix,
-// both FP8/HIGH) classifies completely instead of tripping the fail-closed path on a
-// perfectly legitimate non-FP4 weight, and V4ClassVision mirrors the loader's dropped
-// multimodal tower. The FP4-bearing classes remain exactly the two the plan names:
-// routed experts and the indexer QK path.
 type V4TensorClass string
 
 const (
@@ -85,11 +46,6 @@ const (
 	V4ClassVision       V4TensorClass = "vision"        // model.visual.* multimodal tower (dropped)   → SKIP
 )
 
-// v4ExpectedPrecisions is the closed allow-set of precisions a class may carry. A
-// declared precision outside its class's set is a fail-closed refusal — that is what
-// catches the "treat V4 as just another FP8 model" mistake (a routed expert that came
-// in FP8) as well as an FP4 tensor landing in a class that must not be FP4. Classes
-// the plan marks "FP8 / kept f32" carry both FP8 and HIGH in their set.
 func v4ExpectedPrecisions(class V4TensorClass) []V4Precision {
 	switch class {
 	case V4ClassRoutedExpert, V4ClassIndexerQK:
@@ -103,14 +59,6 @@ func v4ExpectedPrecisions(class V4TensorClass) []V4Precision {
 	case V4ClassEmbedding:
 		return []V4Precision{V4High}
 	case V4ClassMTP:
-		// A RETAINED MTP/draft head (RetainMTP) is a LOADED tensor, and it is FLOORED to a
-		// non-FP4 minimum: a draft head admitted at FP4/int4 collapses self-speculation
-		// acceptance, so speculation would decode no faster (often slower) than a plain
-		// forward. FP8 is the floor; HIGH is fine above it. When RetainMTP is clear the head
-		// is SKIPPED before this allow-set is ever consulted, so this floor only bites a
-		// retained head (#4353). The floor is set by DRAFT-ACCEPTANCE, not GEMV-cosine: the
-		// measured acceptance numbers that justify FP8-as-floor are DGX-gated (real GLM-5.2
-		// self-spec decode, parent epic #3006); the floor itself is the composable code here.
 		return []V4Precision{V4FP8, V4High}
 	case V4ClassVision:
 		// Vision tower is always dropped at load; its dtype is never asserted.
@@ -119,29 +67,13 @@ func v4ExpectedPrecisions(class V4TensorClass) []V4Precision {
 	return nil
 }
 
-// classifyV4Tensor maps a canonical HF safetensors tensor name to its V4 class. The
-// ordering is significant: the most specific markers (MTP module, the indexer QK
-// path, routed vs shared experts) are tested before the generic attention / dense-FFN
-// / norm fall-throughs, so e.g. an indexer projection is never mistaken for a plain
-// attention weight. Returns ok=false for a name it cannot place — the caller turns
-// that into a fail-closed refusal.
 func classifyV4Tensor(name string) (V4TensorClass, bool) {
 	switch {
-	// Tensors the loader drops at load time (skipLoadTensor / quantSourceTensorName in
-	// safetensors.go / safetensors_quant.go): the multimodal vision tower (always) and
-	// the MTP / speculative-decoding head (unless RetainMTP). Mirror the loader's EXACT
-	// prefixes so the admission gate SKIPs precisely what the loader drops — a canonical
-	// mtp.* / model.visual.* tensor must never trip the fail-closed path. The dot-prefixed
-	// hand-rolled markers a first cut used (".eh_proj.", ".mtp.", "nextn", …) missed the
-	// loader's top-level "mtp." prefix and are replaced by it. TestV4AdmitAgreesWithLoaderDrop
-	// pins this against skipLoadTensor itself.
 	case strings.HasPrefix(name, "model.visual."):
 		return V4ClassVision, true
 	case strings.HasPrefix(name, "mtp."):
 		return V4ClassMTP, true
 
-	// Attention lightning-indexer QK path (FP4). Its own k_norm stays high precision,
-	// so peel that off into the norm class before claiming the indexer QK class.
 	case strings.Contains(name, ".self_attn.indexer."):
 		if strings.Contains(name, "_norm") {
 			return V4ClassNorm, true
@@ -154,8 +86,6 @@ func classifyV4Tensor(name string) (V4TensorClass, bool) {
 	case strings.Contains(name, ".mlp.shared_experts."), strings.Contains(name, ".ffn.shared_experts."):
 		return V4ClassSharedExpert, true
 
-	// MoE router / gate weight (FP8). The e_score_correction_bias is a small f32
-	// vector handled by the norm/keep bucket below, not here.
 	case strings.HasSuffix(name, ".mlp.gate.weight"), strings.HasSuffix(name, ".ffn.gate.weight"):
 		return V4ClassRouter, true
 
@@ -195,9 +125,6 @@ func classifyV4Tensor(name string) (V4TensorClass, bool) {
 	return "", false
 }
 
-// V4TensorMeta is one row of a checkpoint's tensor index: enough to admit against,
-// and nothing more. It is exactly what a safetensors header or an HF tensor-index
-// JSON carries per tensor — no data pointer, no bytes.
 type V4TensorMeta struct {
 	Name  string `json:"name"`
 	Dtype string `json:"dtype"`
@@ -211,9 +138,7 @@ const (
 	// V4Admit — recognized class whose declared dtype is within the class's allow-set.
 	V4Admit V4Disposition = "ADMIT"
 	// V4Skip — recognized but intentionally not loaded (the MTP/nextn module).
-	V4Skip V4Disposition = "SKIP"
-	// V4Refuse — fail closed: an unknown class, an unknown dtype, or a precision the
-	// tensor's class does not permit.
+	V4Skip   V4Disposition = "SKIP"
 	V4Refuse V4Disposition = "REFUSE"
 )
 
@@ -226,14 +151,6 @@ type V4TensorVerdict struct {
 	Reason      string        `json:"reason,omitempty"`
 }
 
-// UnsupportedFP4TensorError is the typed, fail-closed refusal the V4 quant admission
-// gate returns when it meets a tensor it cannot safely place: an FP4-typed tensor
-// whose name classifies into no known FP4-bearing class (the headline "unrecognized
-// FP4 tensor class" the #3019 acceptance requires), a tensor whose declared precision
-// is outside its class's allow-set, or a tensor carrying a dtype tag the loader does
-// not recognize at all. It is the FP4 sibling of arch_support.go's UnsupportedArchError
-// (a named LOAD-time refusal, not a mid-request panic) but keeps its own message so a
-// caller can tell a quant-admission refusal from an unsupported-forward refusal.
 type UnsupportedFP4TensorError struct {
 	// Tensor is the offending tensor name.
 	Tensor string
@@ -241,9 +158,7 @@ type UnsupportedFP4TensorError struct {
 	Dtype string
 	// Class is the class it was placed in, or "" if it could not be classified.
 	Class V4TensorClass
-	// Why is the specific fail-closed reason (unrecognized class / precision mismatch /
-	// unknown dtype).
-	Why string
+	Why   string
 }
 
 func (e *UnsupportedFP4TensorError) Error() string {
@@ -257,10 +172,6 @@ func (e *UnsupportedFP4TensorError) Error() string {
 		" fails closed (issue #3019); see docs/deepseek/v4-fp4-quant-support-plan.md."
 }
 
-// admitV4Tensor is the pure per-tensor kernel: classify, resolve the declared
-// precision, and decide ADMIT / SKIP / REFUSE. A REFUSE verdict carries a non-nil
-// *UnsupportedFP4TensorError so a caller can both inspect the verdict and return the
-// typed error.
 func admitV4Tensor(t V4TensorMeta) (V4TensorVerdict, *UnsupportedFP4TensorError) {
 	prec := v4DtypePrecision(t.Dtype)
 	class, ok := classifyV4Tensor(t.Name)
@@ -273,10 +184,6 @@ func admitV4Tensor(t V4TensorMeta) (V4TensorVerdict, *UnsupportedFP4TensorError)
 		err := &UnsupportedFP4TensorError{Tensor: t.Name, Dtype: t.Dtype, Why: why}
 		return V4TensorVerdict{Name: t.Name, Precision: prec, Disposition: V4Refuse, Reason: why}, err
 	}
-	// The vision tower is ALWAYS dropped. The MTP head is dropped by default too, but when
-	// RetainMTP retains it for self-speculation it becomes a LOADED tensor that must clear
-	// the non-FP4 precision FLOOR below (#4353) instead of being skipped — a retained draft
-	// head is only worth keeping if it was not quantized into speculation-collapsing FP4.
 	if class == V4ClassVision || (class == V4ClassMTP && !RetainMTP) {
 		reason := "MTP speculative-decode head dropped by default (retain via RetainMTP)"
 		if class == V4ClassVision {
@@ -319,15 +226,8 @@ func v4JoinPrecisions(ps []V4Precision) string {
 	return strings.Join(parts, "|")
 }
 
-// v4Quote quotes a dtype tag for an error message without pulling the stdlib strconv
-// into this file's import set for a single use.
 func v4Quote(s string) string { return "\"" + s + "\"" }
 
-// V4AdmitReport is the whole-checkpoint admission result: the per-class tensor counts,
-// the per-class precisions actually observed, the skipped (MTP) tensors, and — when
-// the checkpoint fails closed — the first refusing verdict. It is JSON-serializable so
-// a follow-on ticket (the FP4 dequant/GEMM work) can consume the admitted class map as
-// its worklist.
 type V4AdmitReport struct {
 	Model        string                     `json:"model,omitempty"`
 	TotalTensors int                        `json:"total_tensors"`
@@ -339,15 +239,6 @@ type V4AdmitReport struct {
 	Refusal      *V4TensorVerdict           `json:"refusal,omitempty"`
 }
 
-// AdmitV4Checkpoint runs the admission gate over an entire tensor index and FAILS
-// CLOSED on the first tensor it cannot place: it returns the partial report plus a
-// typed *UnsupportedFP4TensorError the moment any tensor refuses, rather than
-// admitting the rest of a checkpoint whose precision contract is already broken. On a
-// fully-admissible index it returns a report with OK=true and a nil error.
-//
-// This is the acceptance witness for #3019: hand it the metadata parsed from a V4
-// tensor index (no weights) and it either produces the per-class admission map or
-// names exactly which tensor made the checkpoint unloadable and why.
 func AdmitV4Checkpoint(model string, tensors []V4TensorMeta) (V4AdmitReport, error) {
 	rep := V4AdmitReport{
 		Model:        model,

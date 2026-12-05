@@ -6,9 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41UnionNoPanelBackend exposes only the cohort, status, row-log and grouped interfaces.
-// Its method set lacks the four V4.1 panel interfaces, so the union arm must decline with
-// no_swiglu_panel and the cohort must produce the per-row bits.
 type v41UnionNoPanelBackend struct {
 	compute.Backend
 	compute.V41DeferredStatusBackend

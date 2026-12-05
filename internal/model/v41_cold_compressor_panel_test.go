@@ -13,8 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The recorder executes the actual CPU reference contractions through the
-// production Session. Counts are structural evidence, never device timing.
 type v41ColdCompressorRecorder struct {
 	*v41CompressorTestBackend
 	s          *Session
@@ -144,9 +142,6 @@ func (b *v41ColdCompressorRecorder) Free(x compute.Tensor) {
 
 func (b *v41ColdCompressorRecorder) assertNoTransients(t *testing.T) {
 	t.Helper()
-	// The inherited recorder also tracks one-dimensional immutable weights.
-	// Session retirement leaves their model owner alive; exclude only handles
-	// currently registered to that exact model/backend, including after failure.
 	live := make(map[compute.Buffer]bool, len(b.live))
 	for buffer := range b.live {
 		live[buffer] = true

@@ -10,31 +10,18 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Test-only witnesses. Production pays one atomic load per host round: the
-// counters move only while a test has switched the witness on.
 var (
 	v41HostBF16Witness   atomic.Bool
 	v41HostBF16Rounds    atomic.Int64
 	v41BF16PublishCalls  atomic.Int64
 	v41BF16ResidentCalls atomic.Int64
 	v41BF16DeferredCalls atomic.Int64
-	// Panel calls/rows count completed transport with a valid status envelope,
-	// including attributed numeric faults. The fused scalar KV chain counts its
-	// two completed BF16 dispatches immediately after successful transport,
-	// including malformed-envelope and later raw faults; scalar short-circuit
-	// counts can therefore differ. These measure work, not accepted publications.
-	// PanelCalls is a subset of PublishCalls, never an additional total.
-	v41BF16PanelCalls atomic.Int64
-	v41BF16PanelRows  atomic.Int64
+	v41BF16PanelCalls    atomic.Int64
+	v41BF16PanelRows     atomic.Int64
 )
 
-// v41DeferredBF16PublishEnv keeps every ordinary publication on its synchronous
-// status readback when set to "0", so the deferred read stays one switch away
-// for A/B and bisection.
 const v41DeferredBF16PublishEnv = "FAK_V41_DEFERRED_BF16_PUBLISH"
 
-// enableV41BF16Witness zeroes the host-round and device-publication counters and
-// turns them on until the returned stop runs.
 func enableV41BF16Witness() (stop func()) {
 	v41HostBF16Rounds.Store(0)
 	v41BF16PublishCalls.Store(0)
@@ -47,8 +34,6 @@ func enableV41BF16Witness() (stop func()) {
 	return func() { v41HostBF16Witness.Store(false) }
 }
 
-// v41BF16Widened reports whether every value is finite widened BF16. RNE is the
-// identity on such a row, so publishing it performs no arithmetic.
 func v41BF16Widened(values []float32) bool {
 	for _, v := range values {
 		if math.Float32bits(v)&0xffff != 0 || !finite32(v) {
@@ -58,15 +43,11 @@ func v41BF16Widened(values []float32) bool {
 	return true
 }
 
-// v41BF16Overflows is the bit test for a finite F32 whose BF16 RNE is infinite:
-// every magnitude from the tie above the largest finite BF16 up to infinity.
 func v41BF16Overflows(value float32) bool {
 	magnitude := math.Float32bits(value) & 0x7fffffff
 	return magnitude >= 0x7f7f8000 && magnitude < 0x7f800000
 }
 
-// v41BF16PublishFault returns the lowest index a BF16 publication refuses
-// (nonfinite, or finite with an infinite RNE) without rounding anything.
 func v41BF16PublishFault(values []float32) (int, bool) {
 	for i, v := range values {
 		if !finite32(v) || v41BF16Overflows(v) {
@@ -76,16 +57,10 @@ func v41BF16PublishFault(values []float32) (int, bool) {
 	return 0, false
 }
 
-// v41PublishBF16 returns an owned widened-BF16 copy of values. An already
-// widened row is copied unchanged; otherwise a bound publication rounds on the
-// device and a nil publication keeps the caller's host rounding.
 func v41PublishBF16(layer int, site string, values []float32, publish v41BF16BoundaryFunc, host func([]float32) ([]float32, error)) ([]float32, error) {
 	return v41PublishBF16Input(layer, site, values, publish, host, false)
 }
 
-// v41PublishBF16Input may transfer the input only when it is already widened
-// and the caller exclusively owns that fresh allocation. Ordinary callers
-// retain defensive copies; selected publication callbacks are unchanged.
 func v41PublishBF16Input(layer int, site string, values []float32, publish v41BF16BoundaryFunc, host func([]float32) ([]float32, error), owned bool) ([]float32, error) {
 	if v41BF16Widened(values) {
 		if owned {
@@ -101,8 +76,6 @@ func v41PublishBF16Input(layer int, site string, values []float32, publish v41BF
 	return v41BF16BoundaryCopy(layer, site, values, publish)
 }
 
-// v41LatentNormBF16Publish is v41LatentNormBF16Copy routed through the session's
-// ordinary device publication when one is bound.
 func v41LatentNormBF16Publish(layer int, leaf, phase string, values []float32, publish v41BF16BoundaryFunc) ([]float32, error) {
 	return v41LatentNormBF16PublishObserved(layer, leaf, phase, values, publish, nil)
 }
@@ -158,8 +131,6 @@ var v41BF16PublishSites = map[string]uint32{
 	"attn.compressor.norm.weight output":        compute.V41BF16PublishCompressorNormOutput,
 }
 
-// v41BF16PublishSiteID is the closed model-side site table: final-norm sites
-// belong to layer -1, every other site to a configured decoder layer.
 func v41BF16PublishSiteID(layer, layers int, site string) uint32 {
 	if layer == -1 {
 		switch site {
@@ -176,11 +147,6 @@ func v41BF16PublishSiteID(layer, layers int, site string) uint32 {
 	return v41BF16PublishSites[site]
 }
 
-// v41BF16PublishFunc binds the ordinary checked BF16 publication for every
-// full-profile boundary except the attention-input norm, which keeps its own
-// entry. Missing capability retains the host rounding before selection; a
-// selected failure retires this Session without host replay. Backend identity is
-// immutable for the Session lifetime; restored state binds a new closure.
 func (s *Session) v41BF16PublishFunc() v41BF16BoundaryFunc {
 	return s.v41BindBF16Publication().publicationFunc()
 }
@@ -290,8 +256,6 @@ func (s *Session) v41BindBF16Publication() *v41BF16PublicationBinding {
 				len(input.Shape) != 1 || input.Shape[0] != len(values) {
 				return nil, errV41BF16BoundaryResult
 			}
-			// The device validates every word; a nonfinite input or rounded overflow
-			// is attributed to its lowest index and the output is withheld.
 			stage = "checked publication"
 			if deferred, ok := v41DeferredBF16Publisher(backend, len(values)); ok {
 				out, status, err := deferred.V41BF16PublishDeferred(input, siteID)
@@ -359,8 +323,6 @@ func (s *Session) v41BindBF16Publication() *v41BF16PublicationBinding {
 	return &v41BF16PublicationBinding{ordinary: ordinary, core: core, owner: s, model: model, backend: backend}
 }
 
-// v41DeferredBF16Publisher returns the backend's deferred-status publication
-// for a count-element row, unless FAK_V41_DEFERRED_BF16_PUBLISH=0.
 func v41DeferredBF16Publisher(backend compute.Backend, count int) (compute.V41DeferredStatusBackend, bool) {
 	deferred, ok := compute.ResolveV41DeferredStatus(backend)
 	if !ok || os.Getenv(v41DeferredBF16PublishEnv) == "0" || !deferred.SupportsV41DeferredStatus(count) {
@@ -369,11 +331,6 @@ func v41DeferredBF16Publisher(backend compute.Backend, count int) (compute.V41De
 	return deferred, true
 }
 
-// v41RoutedDeferredBF16Publisher is the routed-cohort variant: it resolves through the
-// routed seam. In builds without the full-producer provider the answer equals
-// v41DeferredBF16Publisher. In full-qualification builds the seam admits the full producer
-// only under FAK_CUDA_V41_ROUTED_LAYER=on or FAK_CUDA_V41_GROUPED_UNION=on. This function
-// reads neither env; the backend's compute gate refuses, and the cohort keeps its scalar path.
 func v41RoutedDeferredBF16Publisher(backend compute.Backend, count int) (compute.V41DeferredStatusBackend, bool) {
 	deferred, ok := compute.ResolveV41RoutedDeferredStatus(backend)
 	if !ok || os.Getenv(v41DeferredBF16PublishEnv) == "0" || !deferred.SupportsV41DeferredStatus(count) {
@@ -382,11 +339,6 @@ func v41RoutedDeferredBF16Publisher(backend compute.Backend, count int) (compute
 	return deferred, true
 }
 
-// v41ReadDeferredBF16 reads one deferred publication's status record and row
-// behind one host fence; the record is freed either way. verdict is exactly the
-// error the synchronous publication returns for the same record, and the row
-// is withheld unless it is nil. err is a transport or protocol failure that
-// leaves the verdict unknown.
 func v41ReadDeferredBF16(deferred compute.V41DeferredStatusBackend, out compute.Tensor, status compute.V41DeferredStatus) (row []float32, verdict, err error) {
 	verdicts, rows, err := deferred.V41ReadDeferred([]compute.V41DeferredStatus{status}, []compute.Tensor{out})
 	if err != nil {
@@ -412,12 +364,6 @@ func v41ResidentBF16Count(t compute.Tensor) (int, bool) {
 	return count, len(t.Shape) > 0
 }
 
-// v41PublishResidentBF16Deferred is v41PublishResidentBF16 without its status
-// readback (#13820): the record stays on the device until v41ReadResidentBF16
-// reads it beside the published row behind one fence. It is selected only
-// where v41PublishResidentBF16 would publish; ok=false leaves the caller on
-// that synchronous form. On success the caller owns the tensor and reads it
-// only through v41ReadResidentBF16, which consumes the status.
 func (s *Session) v41PublishResidentBF16Deferred(t compute.Tensor, site uint32) (compute.Tensor, compute.V41DeferredStatus, bool, error) {
 	operation, ok := s.Backend.(compute.V41BF16PublishBackend)
 	count, valid := v41ResidentBF16Count(t)
@@ -461,18 +407,12 @@ func (s *Session) v41ReadResidentBF16(out compute.Tensor, status compute.V41Defe
 	return v41ReadDeferredBF16(deferred, out, status)
 }
 
-// v41PublishResidentBF16 publishes a device-resident F32 [N] result before its
-// one readback, so a selected seam never rounds on the host. ok=false means the
-// backend lacks the ordinary operation and the caller keeps its host rounding.
-// The returned tensor is fresh and owned by the caller.
 func (s *Session) v41PublishResidentBF16(t compute.Tensor, site uint32) (compute.Tensor, bool, error) {
 	operation, ok := s.Backend.(compute.V41BF16PublishBackend)
 	count, valid := v41ResidentBF16Count(t)
 	if !ok || !valid || !operation.SupportsV41BF16Publish(count) {
 		return compute.Tensor{}, false, nil
 	}
-	// The publication is elementwise, so a multi-dimensional row-major result is
-	// published through a flat [N] view of the same storage.
 	flat := t
 	flat.Shape = []int{count}
 	out, err := operation.V41BF16Publish(flat, site)
@@ -494,9 +434,6 @@ func (s *Session) v41PublishResidentBF16(t compute.Tensor, site uint32) (compute
 	return out, true, nil
 }
 
-// v41DeviceOnlyBF16Bound reports whether every reachable BF16 boundary
-// publishes on the device: the ordinary publication plus, on the full profile,
-// the attention-input pair, which keeps its own checked entry.
 func v41DeviceOnlyBF16Bound(s *Session) bool {
 	if s == nil || s.M == nil {
 		return false
@@ -508,8 +445,6 @@ func v41DeviceOnlyBF16Bound(s *Session) bool {
 	return !full || s.v41AttentionBF16Func() != nil
 }
 
-// Shared by ordinary row publication and the sealed panel result. The typed
-// boundary, stage, sticky failure and completion-safe close stay identical.
 func (s *Session) v41CloseSelectedBF16Failure(primary error) {
 	if s.halFailure == nil {
 		s.halFailure = primary

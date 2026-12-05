@@ -1,32 +1,5 @@
 package gateway
 
-// The #2889 first slice (Hermes-inspiration epic #2871): a subagent SCRIPT calls
-// fak_syscall in a loop over the gateway's JSON-RPC wire, collapsing a 5-step
-// pipeline into ONE model turn. Hermes gets the context saving by letting a
-// script call tools via RPC (tools/delegate_tool.py + gateway JSON-RPCs); fak
-// gets the SAME saving without dropping the floor, because the RPC target is the
-// kernel — every scripted call is still individually adjudicated and journaled
-// as its own tool process.
-//
-// The frames below are byte-identical to what an external script writes on the
-// stdio wire: dispatchRPC is the same function ServeStdio feeds one line at a
-// time, so this file IS the minimal script-calls-fak_syscall-in-a-loop example.
-// The chaining (step i consumes step i-1's output) happens in the script, never
-// in model context.
-//
-// gen/next bookkeeping (#2889):
-//   - Promotion evidence (toward now): this contract green + the logged token
-//     readout below; promotion needs a real subagent script against a live
-//     gateway with provider-OBSERVED input tokens replacing the ESTIMATED
-//     divisor.
-//   - Demotion/retirement evidence: provider-observed accounting showing the
-//     one-turn saving does not materialize, or a native MCP batch/pipeline verb
-//     obsoleting the loop shape.
-//   - Invalidating assumption: the baseline prices every model turn as a full
-//     resend of the tool-schema floor plus prior exchanges with NO provider
-//     prompt caching; strong prefix caching shrinks the baseline's marginal
-//     cost and would overstate the saving measured here.
-
 import (
 	"context"
 	"encoding/json"
@@ -40,17 +13,12 @@ import (
 
 const scriptedPipelineSteps = 5
 
-// scriptedPipelineRun is the wire evidence of one scripted loop: the exact bytes
-// the script wrote and read per step, plus each step's decoded kernel response.
 type scriptedPipelineRun struct {
 	reqBytes  []int
 	respBytes []int
 	responses []SyscallResponse
 }
 
-// runScriptedSyscallPipeline plays the subagent script: five fak_syscall frames
-// through the real dispatch path in one process turn, each step threading the
-// previous step's executed output into its arguments.
 func runScriptedSyscallPipeline(t *testing.T, srv *Server) scriptedPipelineRun {
 	t.Helper()
 	var run scriptedPipelineRun
@@ -92,9 +60,6 @@ func runScriptedSyscallPipeline(t *testing.T, srv *Server) scriptedPipelineRun {
 	return run
 }
 
-// Each scripted call is individually adjudicated AND journaled as its own tool
-// process — the floor the script-calls-RPC shape must keep (the #2880-#2882
-// bypass risk is exactly a scripted path that skips this).
 func TestScriptedSyscallPipelineOneTurnEachCallAdjudicated(t *testing.T) {
 	journal := mcpToolprocTestJournal(t)
 	srv := newTestServer(t)
@@ -148,18 +113,6 @@ func TestScriptedSyscallPipelineOneTurnEachCallAdjudicated(t *testing.T) {
 	}
 }
 
-// The measured context-token saving of the one-turn scripted pipeline vs the
-// turn-per-step baseline — the #2889 witness. Every byte in the comparison is
-// wire-witnessed from THIS run (the script's own frames, plus the live
-// tools/list schema block as the per-turn floor a harness re-sends every model
-// turn); tokens use the house ~4-bytes/token ESTIMATED divisor and are labeled
-// as such, never as observed usage.
-//
-// Baseline (turn-per-step): 5 model turns; turn i's input re-reads the floor
-// plus every prior request/response exchange (they live in the transcript).
-// Scripted (one turn): the floor once, plus — conservatively — all five
-// exchanges charged into context once; in reality the script's RPC traffic
-// never enters the model window at all.
 func TestScriptedSyscallPipelineContextTokenSaving(t *testing.T) {
 	mcpToolprocTestJournal(t) // keep the tool-process journal in a temp dir
 	srv := newTestServer(t)
@@ -195,8 +148,6 @@ func TestScriptedSyscallPipelineContextTokenSaving(t *testing.T) {
 	if scripted >= baseline {
 		t.Fatalf("scripted one-turn cost %d >= baseline %d — the collapse saved nothing", scripted, baseline)
 	}
-	// Demonstration floor, not physics: with the real registry floor the saving
-	// lands near 80%; even a floor comparable to the exchange bytes stays >50%.
 	if pct < 50 {
 		t.Fatalf("saving = %.1f%%, below the 50%% demonstration floor (floor=%dB, exchanges=%dB)", pct, floor, hist)
 	}

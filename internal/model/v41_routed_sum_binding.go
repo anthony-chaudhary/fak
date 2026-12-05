@@ -2,8 +2,6 @@ package model
 
 import "github.com/anthony-chaudhary/fak/internal/compute"
 
-// Ordinary callbacks and native authority travel together as one immutable
-// binding. Assigning or wrapping an ordinary function never transfers authority.
 type v41RoutedSumBinding struct {
 	ordinary v41RoutedSumFunc
 	native   *v41RoutedSumAuthority
@@ -62,12 +60,6 @@ func (scratch *v41ProjScratch) copyRoutedSumFrom(st *v41ForwardState) {
 	scratch.routedSumBinding = st.routedSumBinding
 }
 
-// Mint provenance at the factory, never by attaching it to a supplied closure.
-// The ordinary callback keeps its historical dynamic-session behavior. Native
-// use additionally requires the exact backend/model/geometry seen by this
-// factory to remain live. The cold cohort binds its projection/deferred-status
-// interfaces afresh from that same backend; no cached projection closure is
-// inferred to be canonical from callbackOwner or function identity.
 func (s *Session) v41CanonicalRoutedSumBinding() *v41RoutedSumBinding {
 	if s == nil || s.M == nil || !backendHasComparableIdentity(s.Backend) {
 		return newV41RoutedSumBinding(s.v41RoutedSumFunc())
@@ -92,8 +84,6 @@ func (scratch *v41ProjScratch) routedOutputOwner(s *Session, layer, width int, p
 	}
 	authority := scratch.routedSumBinding.native
 	owner := newV41RoutedOutputOwner(s, layer, width, picks)
-	// Capability probes may run backend code. They cannot transfer an old
-	// factory's authority to a replacement backend, geometry or live scope.
 	if owner != nil && (!authority.current(s) || !owner.live()) {
 		owner.release(0, true) // metadata only: no publication has transferred
 		return nil

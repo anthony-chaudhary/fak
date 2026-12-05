@@ -9,24 +9,16 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41OracleScore independently recomputes sqrt(softplus(z)) from the formula in
-// the contract. It deliberately does NOT call any production router helper.
 func v41OracleScore(z float32) float64 {
 	zf := float64(z)
 	softplus := math.Max(zf, 0) + math.Log1p(math.Exp(-math.Abs(zf)))
 	return math.Sqrt(softplus)
 }
 
-// v41OracleSelectionScore is the score the production top-k ranks by:
-// unbiased sqrt(softplus) plus the per-expert correction bias.
 func v41OracleSelectionScore(z, bias float32) float64 {
 	return v41OracleScore(z) + float64(bias)
 }
 
-// v41OracleTopK is an insertion-based top-k over the full width that ranks by
-// descending selection score with the lower expert index winning ties. It is
-// written from scratch here so the expected expert set is independent of the
-// production sort.
 func v41OracleTopK(logits, correctionBias []float32, k int) []int {
 	selected := make([]int, 0, k)
 	for i := range logits {
@@ -131,12 +123,9 @@ func TestV41RouterTop6SelectionMatchesIndependentOracle(t *testing.T) {
 	for i := range logits {
 		logits[i] = -8
 	}
-	// Natural top block, exactly six-way tied on selection score.
 	for i := 100; i <= 105; i++ {
 		logits[i] = 5
 	}
-	// Bias lifts expert 200 above the natural block; without bias it would not
-	// be selected, which proves selection uses score+bias.
 	logits[200] = 1
 	bias[200] = 3
 
@@ -159,7 +148,6 @@ func TestV41RouterTop6SelectionMatchesIndependentOracle(t *testing.T) {
 		}
 	}
 
-	// Bias must have changed selection versus pure unbiased score.
 	pure := v41OracleTopK(logits, nil, V41RouterTopK)
 	if reflect.DeepEqual(pure, order) {
 		t.Fatalf("bias did not change selection: pure=%v biased=%v", pure, order)
@@ -185,7 +173,6 @@ func TestV41RouterTop6SelectionMatchesIndependentOracle(t *testing.T) {
 		}
 	}
 
-	// Returned picks must be sorted by descending selection score.
 	prev := math.Inf(1)
 	for _, p := range picks {
 		s := v41OracleSelectionScore(logits[p.expert], bias[p.expert])
@@ -198,8 +185,6 @@ func TestV41RouterTop6SelectionMatchesIndependentOracle(t *testing.T) {
 
 func TestV41RouterSelectedWeightNormalizationAndRouteScale(t *testing.T) {
 	cfg := v41TestCfg()
-	// Exactly six controlled experts are selected; the rest sit far below the
-	// selection threshold. The oracle finds them independently.
 	logits := make([]float32, V41RouterExperts)
 	for i := range logits {
 		logits[i] = -30
@@ -270,7 +255,6 @@ func TestV41RouterSharedExpertAddedOnEveryToken(t *testing.T) {
 		}
 	}
 
-	// All-zero routed accumulator: the shared term must survive alone.
 	zeros := []float32{0, 0, 0, 0}
 	got3, err := v41SharedExpertAdd(zeros, shared, cfg)
 	if err != nil {
@@ -375,8 +359,6 @@ func TestV41RouterInvalidInputsFailExplicitly(t *testing.T) {
 		v41WantClosed(t, err, "NaN bias")
 	})
 
-	// softplus underflows to zero for very negative finite logits, so every
-	// selected unbiased score is 0 and the normalization sum is <= 0.
 	t.Run("normalization sum <= 0", func(t *testing.T) {
 		logits := make([]float32, V41RouterExperts)
 		for i := range logits {
@@ -387,9 +369,6 @@ func TestV41RouterInvalidInputsFailExplicitly(t *testing.T) {
 	})
 }
 
-// v41OracleSharedAdd independently performs the routed-plus-shared combine the
-// wrapper advertises: out[i] = routed[i] + shared[i] in increasing index order,
-// written from scratch here so the expected bits do not depend on ffn.AddScaled.
 func v41OracleSharedAdd(routed, shared []float32) []float32 {
 	out := make([]float32, len(routed))
 	for i := range routed {
@@ -398,12 +377,6 @@ func v41OracleSharedAdd(routed, shared []float32) []float32 {
 	return out
 }
 
-// TestV41SharedExpertAddScaledParity pins bit-for-bit equality between the
-// migrated wrapper (which delegates its accumulation to ffn.AddScaled) and an
-// independent original-arithmetic oracle, plus the signed-zero, single-output-
-// allocation, input-ownership and error-order invariants the migration must
-// preserve. It exercises the real v41SharedExpertAdd adapter its V4.1 forward and
-// live-expert callers use, not a helper in isolation.
 func TestV41SharedExpertAddScaledParity(t *testing.T) {
 	cfg := v41TestCfg()
 
@@ -458,7 +431,6 @@ func TestV41SharedExpertAddScaledParity(t *testing.T) {
 				t.Fatalf("shared mutated at %d: %v want %v", i, shared[i], sharedCopy[i])
 			}
 		}
-		// A fresh backing array: mutating the output must not alias an input.
 		got[0] = -12345
 		if routed[0] != routedCopy[0] || shared[0] != sharedCopy[0] {
 			t.Fatal("output aliases an input operand")
@@ -476,8 +448,6 @@ func TestV41SharedExpertAddScaledParity(t *testing.T) {
 		nan := float32(math.NaN())
 		inf := float32(math.Inf(1))
 
-		// Input validation runs before any accumulation: routed is checked at
-		// each index before shared, so a NaN in routed wins at the same index.
 		_, err := v41SharedExpertAdd([]float32{nan, 1}, []float32{inf, 1}, cfg)
 		var typed *v4RouteError
 		if !errors.As(err, &typed) {
@@ -487,8 +457,6 @@ func TestV41SharedExpertAddScaledParity(t *testing.T) {
 			t.Fatalf("field=%q reason=%q want routed at 0", typed.Field, typed.Reason)
 		}
 
-		// First non-finite *result* is reported in increasing index order by the
-		// post-accumulation scan, after ffn.AddScaled has run.
 		big := float32(math.MaxFloat32)
 		_, err = v41SharedExpertAdd([]float32{1, big, 1}, []float32{1, big, 1}, cfg)
 		if !errors.As(err, &typed) {
@@ -500,15 +468,10 @@ func TestV41SharedExpertAddScaledParity(t *testing.T) {
 	})
 }
 
-// v41FullRouteNormalizationOracle keeps selection independent (insertion top-k)
-// and stages the full profile's F32 denominator, division and scale separately.
-// The thresholded scalar formula is independent from the stable production
-// expression. This is not a GPU transcendental, denormal or reduction oracle.
 func v41FullRouteNormalizationOracle(logits, bias []float32, topK int, scale float32) ([]int, []float64) {
 	scores := make([]float32, len(logits))
 	choice := make([]float32, len(logits))
 	for i, z := range logits {
-		// Independent thresholded softplus formula; staged tensor publication.
 		softplus := z
 		if z <= 20 {
 			softplus = float32(math.Log1p(math.Exp(float64(z))))
@@ -550,7 +513,6 @@ func v41FullRouteNormalizationOracle(logits, bias []float32, topK int, scale flo
 	return picks, weights
 }
 
-// Runtime estimate only; unmeasured.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41FullRouteNormalizationEpsilon(t *testing.T) {
 	t.Parallel()
@@ -606,11 +568,6 @@ func TestV41FullRouteNormalizationEpsilon(t *testing.T) {
 	}
 }
 
-// Actual full Prefill and both incremental branches must accept finite zero-score
-// rows, using -120 logits whose legacy F64 softplus/sqrt remains nonzero.
-// Callback gate logits are F32; unique correction biases fix the winners.
-// A handled down callback observes the zero weighted operand before contraction.
-// Runtime estimate only; unmeasured.
 // fak-test:runtime medium est=3s lane=default
 func TestV41FullRouteZeroScoresLiveOwners(t *testing.T) {
 	for _, role := range []bool{false, true} {
@@ -688,7 +645,6 @@ func TestV41FullRouteZeroScoresLiveOwners(t *testing.T) {
 	}
 }
 
-// Runtime estimate only; unmeasured.
 // fak-test:runtime medium est=2s lane=default
 func TestV41FullRouteSoftplusPublication(t *testing.T) {
 	t.Parallel()
@@ -728,8 +684,6 @@ func TestV41FullRouteSoftplusPublication(t *testing.T) {
 			t.Fatal("positive extreme lost finite routing mass")
 		}
 	}
-	// Actual routed consumer: unit fused activation and identity-like down expose
-	// the spurious nonzero route mass even after the BF16 weighted-input cast.
 	m := v41IncrementalExpertFixture(t, true, false)
 	input := make([]float32, m.Cfg.HiddenSize)
 	seen := false
@@ -753,8 +707,6 @@ func TestV41FullRouteSoftplusPublication(t *testing.T) {
 	if err != nil || !seen {
 		t.Fatalf("live routed consumer unseen or failed: %v", err)
 	}
-	// Reconstruct the previous full score + epsilon, rather than reduced weights:
-	// the omitted publication produces a small positive BF16 operand, not zero.
 	legacyScore := v41SqrtSoftplus(-120)
 	var sum float32
 	for i := 0; i < cfg.TopK; i++ {

@@ -187,8 +187,6 @@ type EvictorStats struct {
 	LastBlockedTime  time.Time `json:"last_blocked_time,omitempty"`
 }
 
-// IdleGatedEvictor checks if server idleness condition is met before executing background KV tier eviction or pruning,
-// preventing mid-turn race conditions.
 type IdleGatedEvictor struct {
 	mu        sync.Mutex
 	checker   IdlenessChecker
@@ -216,8 +214,6 @@ func NewIdleGatedEvictor(checker IdlenessChecker, evictor KVEvictor, opts ...Evi
 	}
 }
 
-// TryEvict attempts an eviction immediately if the server is idle.
-// If active requests > cfg.MaxActiveAllowed or !checker.IsIdle(), it refuses and returns ErrEvictionBlockedBusy.
 func (e *IdleGatedEvictor) TryEvict(ctx context.Context) (EvictionResult, error) {
 	start := time.Now()
 	e.statsMu.Lock()

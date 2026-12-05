@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// TestClassifyDecode pins the #4247 coherence policy: the three degenerate
-// shapes the issue names are rejected, and benign small-model output — including
-// short replies — stays coherent. Pure classifier, no live model needed.
 func TestClassifyDecode(t *testing.T) {
 	cases := []struct {
 		name string
@@ -38,21 +35,13 @@ func TestClassifyDecode(t *testing.T) {
 	}
 }
 
-// TestHealthzRejectsDegenerateStartupDecode captures the SERVED /healthz response
-// (the issue's proof bar): a degenerate boot decode flips ok:false with a reason,
-// benign output stays ready, and a never-probed serve is unaffected. This test
-// fails before the handleHealth wiring (ok stays true, no degenerate_decode block)
-// and passes after.
 func TestHealthzRejectsDegenerateStartupDecode(t *testing.T) {
-	// benign decode stays ready.
 	benign := &Server{}
 	benign.SetStartupDecodeProbe("The answer is 4.")
 	if body := healthzBody(t, benign); body["ok"] != true {
 		t.Fatalf("benign startup decode: /healthz ok = %v, want true", body["ok"])
 	}
 
-	// degenerate decode flips ready -> not ready with a 503 status, and the reason
-	// captured: a proxy client must not route on this body.
 	bad := &Server{}
 	bad.SetStartupDecodeProbe("!!!!!!!!")
 	code, body := healthzStatus(t, bad)
@@ -70,13 +59,11 @@ func TestHealthzRejectsDegenerateStartupDecode(t *testing.T) {
 		t.Fatalf("degenerate_decode.kind = %v, want %q", dd["kind"], decodePunctuation)
 	}
 
-	// a serve that never ran the probe (proxy/mock) is unaffected.
 	unprobed := &Server{}
 	if body := healthzBody(t, unprobed); body["ok"] != true {
 		t.Fatalf("unprobed serve: /healthz ok = %v, want true", body["ok"])
 	}
 
-	// a repeated-single-token decode is rejected under its own kind.
 	repeat := &Server{}
 	repeat.SetStartupDecodeProbe("the the the the the")
 	rcode, rb := healthzStatus(t, repeat)
@@ -91,10 +78,6 @@ func TestHealthzRejectsDegenerateStartupDecode(t *testing.T) {
 	}
 }
 
-// healthzBody serves GET /healthz through the real handler and returns the
-// decoded JSON body, requiring the READY status (200) — the served readiness
-// response the issue asks the test to capture. healthzStatus is the not-ready
-// counterpart that also lets a test pin the HTTP status of an ok:false body.
 func healthzBody(t *testing.T, s *Server) map[string]any {
 	t.Helper()
 	code, body := healthzStatus(t, s)
@@ -104,8 +87,6 @@ func healthzBody(t *testing.T, s *Server) map[string]any {
 	return body
 }
 
-// healthzStatus serves GET /healthz through the real handler and returns the
-// status code and decoded body without asserting readiness.
 func healthzStatus(t *testing.T, s *Server) (int, map[string]any) {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)

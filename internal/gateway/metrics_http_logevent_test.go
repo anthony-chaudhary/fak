@@ -10,11 +10,6 @@ import (
 	"time"
 )
 
-// legacyGatewayOperationJSON is the map[string]any encoding logGatewayOperation used
-// before #4969 replaced it with a struct. It is kept HERE, in the test, as the oracle
-// the new encoder must reproduce byte-for-byte: the struct swap is a pure allocation
-// optimization on the request path, so any observable change in the emitted log line
-// would be a regression for every consumer parsing the JSON stream.
 func legacyGatewayOperationJSON(operation, traceID, tool string, v WireVerdict, opErr error, dur time.Duration) []byte {
 	verdict := v.Kind
 	if opErr != nil && verdict == "" {
@@ -47,12 +42,6 @@ func legacyGatewayOperationJSON(operation, traceID, tool string, v WireVerdict, 
 	return b
 }
 
-// TestGatewayOperationLogIsByteIdenticalToLegacyMapForm is the failure-class proof for
-// the #4969 request-path allocation cut. logGatewayOperation now marshals a struct
-// instead of a map[string]any; encoding/json sorts MAP keys but emits STRUCT fields in
-// declaration order, so a field declared out of alphabetical order (or a stray
-// omitempty on an always-present field) would silently reorder or drop a key in the
-// live log stream. This pins the real captured bytes against the pre-#4969 oracle.
 func TestGatewayOperationLogIsByteIdenticalToLegacyMapForm(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -106,8 +95,6 @@ func TestGatewayOperationLogIsByteIdenticalToLegacyMapForm(t *testing.T) {
 			dur:       time.Microsecond,
 		},
 		{
-			// encoding/json HTML-escapes <, > and & by default. The struct path must not
-			// quietly change that for a tool name or reason carrying markup.
 			name:      "html_escaping_and_quotes_preserved",
 			operation: "adjudicate",
 			traceID:   "trace-5",
@@ -116,8 +103,6 @@ func TestGatewayOperationLogIsByteIdenticalToLegacyMapForm(t *testing.T) {
 			dur:       42 * time.Microsecond,
 		},
 		{
-			// duration_ms is float64(micros)/1000.0 — pin the float formatting, which is
-			// where a hand-rolled encoder would most easily drift.
 			name:      "sub_millisecond_float_formatting",
 			operation: "adjudicate",
 			traceID:   "trace-6",
@@ -137,7 +122,6 @@ func TestGatewayOperationLogIsByteIdenticalToLegacyMapForm(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			// Capture what the LIVE path actually writes, not a re-derived copy.
 			var got string
 			srv := &Server{logf: func(format string, args ...any) {
 				got = strings.TrimSpace(fmt.Sprintf(format, args...))
@@ -148,7 +132,6 @@ func TestGatewayOperationLogIsByteIdenticalToLegacyMapForm(t *testing.T) {
 			if got != want {
 				t.Fatalf("gateway_operation log line drifted from the pre-#4969 map form:\n got: %s\nwant: %s", got, want)
 			}
-			// Belt and braces: it must still be parseable JSON naming this event.
 			var back map[string]any
 			if err := json.Unmarshal([]byte(got), &back); err != nil {
 				t.Fatalf("emitted log line is not valid JSON: %v (%s)", err, got)
@@ -160,26 +143,11 @@ func TestGatewayOperationLogIsByteIdenticalToLegacyMapForm(t *testing.T) {
 	}
 }
 
-// countingError counts how many times its Error() string is demanded. It is the probe
-// that makes the sinkless path observable: logGatewayOperation reads opErr.Error() ONLY
-// while BUILDING the event, so the call count separates the two outcomes that produce
-// the same (empty) output — "returned before doing the work" and "did the work, then
-// threw it away". Nothing else can tell them apart, because with no sink there is by
-// definition nothing to inspect.
 type countingError struct{ n int }
 
 func (e *countingError) Error() string { e.n++; return "boom" }
 
-// TestGatewayOperationLogSkippedWithoutSink pins the cheap exit: a Server with no log
-// sink must not build or marshal the event at all. Every gateway operation calls this
-// on the request path, so a guard that ran AFTER the map build + json.Marshal would be
-// an allocation on every adjudication of every unsunk server — invisible in output,
-// visible only in cost.
 func TestGatewayOperationLogSkippedWithoutSink(t *testing.T) {
-	// Control first: with a sink the probe MUST be consulted and a line MUST be
-	// written. Without this, the zero-count assertions below would also hold for a
-	// probe the production path never touches under ANY input — an assertion that
-	// cannot fail is the same vacuum in a costume.
 	probe := &countingError{}
 	lines := 0
 	sunk := &Server{logf: func(format string, args ...any) { lines++; _ = fmt.Sprintf(format, args...) }}
@@ -191,9 +159,6 @@ func TestGatewayOperationLogSkippedWithoutSink(t *testing.T) {
 		t.Fatal("with a sink: Error() was never called, so the probe witnesses nothing and the skip assertions below are vacuous")
 	}
 
-	// The two sinkless shapes. Neither may panic (a nil receiver is reachable: the
-	// helper is called on servers that were never given a logger), neither can write
-	// anywhere, and neither may BUILD the event first.
 	for _, tc := range []struct {
 		name string
 		srv  *Server
@@ -203,8 +168,6 @@ func TestGatewayOperationLogSkippedWithoutSink(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &countingError{}
-			// Every optional field is populated so a build would touch the most work
-			// possible — and the error field, which is the one the probe watches.
 			tc.srv.logGatewayOperation("adjudicate", "  t  ", "x",
 				WireVerdict{Kind: "DENY", Reason: "POLICY_BLOCK", By: "monitor", Disposition: "TERMINAL"},
 				p, time.Microsecond)
@@ -215,7 +178,6 @@ func TestGatewayOperationLogSkippedWithoutSink(t *testing.T) {
 	}
 }
 
-// Exact baseline operation method; includes the same guards, audit and sink call.
 func (s *Server) legacyGatewayOperationLog(operation, traceID, tool string, v WireVerdict, opErr error, dur time.Duration) {
 	if s == nil {
 		return

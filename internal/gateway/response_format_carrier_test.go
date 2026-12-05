@@ -30,9 +30,6 @@ func TestChatResponseFormatCarrierRejectsBeforeDispatch(t *testing.T) {
 		return `{"description":"` + strings.Repeat("a", n-len(base)) + `","properties":{}}`
 	}
 	nested := func(depth int) string {
-		// Data keywords count toward resource depth just like schema keywords do.
-		// The required properties member sits beside the data brackets without
-		// raising the maximum nesting level.
 		if depth < 2 {
 			return `{"properties":1}`
 		}
@@ -126,7 +123,6 @@ func TestChatResponseFormatCarrierRejectsBeforeDispatch(t *testing.T) {
 					t.Setenv("FAK_GATEWAY_JSON_SCHEMA_MAX_BYTES", tc.maxBytes)
 					t.Setenv("FAK_GATEWAY_JSON_SCHEMA_MAX_DEPTH", tc.maxDepth)
 					beforeUpstream, beforeFollower := upstreamHits.Load(), followerHits.Load()
-					// Preserve raw schema whitespace so the byte-cap cases exercise wire bytes.
 					request := `{"model":"m","messages":[{"role":"user","content":"hi"}],"response_format":` + tc.format + `,"stream":` + strconv.FormatBool(tc.stream)
 					if tc.tools != nil {
 						request += `,"tools":` + string(tc.tools)

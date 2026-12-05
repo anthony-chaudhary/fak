@@ -6,8 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The KV owner admits the cache write and returns the rotated query. A false
-// result must precede effects; an error is terminal even if selected is false.
 type qwen35FusedQKAppender interface {
 	AppendQKNormRoPE(q, k, v, qGain, kGain compute.Tensor, layer, position, heads, rotary int, epsilon float32, theta float64) (query compute.Tensor, selected bool, err error)
 }

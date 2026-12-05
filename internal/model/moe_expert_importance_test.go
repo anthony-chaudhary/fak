@@ -11,7 +11,6 @@ func TestMoEExpertImportanceTracker_RanksDeadAndLowEnergyExpertsFirst(t *testing
 		t.Fatalf("NewMoEExpertImportanceTracker: %v", err)
 	}
 
-	// Token 1: experts 0 and 2 routed, strong activation on 0, weak on 2.
 	if err := tracker.ObserveToken(
 		[]float64{3.0, -2.0, 2.0, -4.0},
 		map[int][]float64{
@@ -22,7 +21,6 @@ func TestMoEExpertImportanceTracker_RanksDeadAndLowEnergyExpertsFirst(t *testing
 		t.Fatalf("ObserveToken 1: %v", err)
 	}
 
-	// Token 2: experts 0 and 1 routed, strong activation on 0 and 1.
 	if err := tracker.ObserveToken(
 		[]float64{2.5, 2.2, -1.5, -5.0},
 		map[int][]float64{
@@ -33,9 +31,6 @@ func TestMoEExpertImportanceTracker_RanksDeadAndLowEnergyExpertsFirst(t *testing
 		t.Fatalf("ObserveToken 2: %v", err)
 	}
 
-	// Expert 3 was never routed and has negligible softmax mass.
-	// Expert 2 was routed once with small activation.
-	// Expect removal order for 2 experts: [3, 2].
 	remove, err := tracker.RankForRemoval(2)
 	if err != nil {
 		t.Fatalf("RankForRemoval: %v", err)
@@ -57,7 +52,6 @@ func TestMoEExpertImportanceTracker_RanksDeadAndLowEnergyExpertsFirst(t *testing
 }
 
 func TestMoEExpertImportanceTracker_ActivationBlendBreaksSoftmaxTie(t *testing.T) {
-	// Pure activation blend (SoftmaxWeight=0) should rank by routed activation L2.
 	tracker, err := NewMoEExpertImportanceTracker(2, 1, MoEExpertImportanceConfig{SoftmaxWeight: 0.0})
 	if err != nil {
 		t.Fatalf("NewMoEExpertImportanceTracker: %v", err)

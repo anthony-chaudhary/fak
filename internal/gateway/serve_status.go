@@ -8,9 +8,6 @@ import (
 
 const serveStatusSchema = "fak.serve.status.v1"
 
-// ServeStatusSnapshot is the JSON document returned by GET /v1/serve/status.
-// It surfaces the solved Inkling-2 serving envelope and live cohort/autotune
-// counters for operator observability and router admission probes.
 type ServeStatusSnapshot struct {
 	Schema                  string `json:"schema"`
 	Model                   string `json:"model,omitempty"`
@@ -29,8 +26,6 @@ type ServeStatusSnapshot struct {
 	CheckpointUnavailableTotal uint64 `json:"checkpoint_unavailable_total,omitempty"`
 }
 
-// SetServeStatusProvider installs (or clears with nil) the live serve-status
-// snapshot provider for /v1/serve/status and /metrics.
 func (s *Server) SetServeStatusProvider(fn func() ServeStatusSnapshot) {
 	if s == nil {
 		return

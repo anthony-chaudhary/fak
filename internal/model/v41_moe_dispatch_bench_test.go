@@ -11,17 +11,6 @@ import (
 	"testing"
 )
 
-// v41_moe_dispatch_bench_test.go — the V4.1-shape synthetic MoE expert-dispatch
-// driver. It proves the exact V4.1 routed geometry (384 experts / top-6 / 2304 MoE
-// width / hidden 5120 / route scale 1.5) drives the routing and per-layer dispatch
-// path with NO V4.1 weights: experts are synthetic Q4_K tensors, the token logits
-// are deterministic. The benchmark reports a per-layer scheduling cost at the real
-// width (6 routed experts' gate GEMVs of [2304,5120]) so the naive looped dispatch
-// and a batched/grouped dispatch are directly comparable.
-//
-// Run: go test ./internal/model/ -run 'V41MoEDispatch' -count=1
-// Bench: go test ./internal/model/ -run '^$' -bench 'V41MoEDispatch' -benchtime=1x
-
 const (
 	v41MoEDispatchFixtureSchema = "fak-v41-moe-dispatch-fixture/1"
 	v41MoEDispatchHiddenSize    = 5120
@@ -29,12 +18,8 @@ const (
 	v41MoEDispatchLogitsSeed    = 0x41dec0de
 )
 
-// v41MoEDispatchFixtureSHA256 pins the fixture bytes so any geometry/layer edit
-// is a witnessed, deliberate change rather than silent drift.
 const v41MoEDispatchFixtureSHA256 = "6cb6b1d04df59e1e1185a33589883a225a24402760575dbae75cd0826f3b05b8"
 
-// v41MoEDispatchFixtureSource derives the fixture provenance from the pinned
-// checkpoint identity so a revision bump can never desync the fixture silently.
 var v41MoEDispatchFixtureSource = DeepSeekV41FlashModelID + "@" + DeepSeekV41FlashRevision
 
 type v41MoEDispatchGeometry struct {
@@ -74,9 +59,6 @@ func readV41MoEDispatchFixture(t *testing.T) ([]byte, v41MoEDispatchFixture) {
 	return raw, fx
 }
 
-// TestV41MoEDispatchFixtureMatchesPinnedConfig witnesses the fixture shape against
-// the pinned geometry AND against the real official config parsed through
-// v41RouterConfigFromConfig — so the synthetic driver can never silently drift.
 func TestV41MoEDispatchFixtureMatchesPinnedConfig(t *testing.T) {
 	if V41RouterExperts != 384 || V41RouterTopK != 6 || V41RouterSharedCount != 1 ||
 		V41RouterMoEWidth != 2304 || V41RouterRouteScale != 1.5 {
@@ -85,8 +67,6 @@ func TestV41MoEDispatchFixtureMatchesPinnedConfig(t *testing.T) {
 	}
 
 	raw, fx := readV41MoEDispatchFixture(t)
-	// Pin the fixture bytes: any edit to the geometry or layer entries changes
-	// this digest, so the synthetic shape can never drift unnoticed.
 	digest := v41MoEDispatchSHA256(raw)
 	if digest != v41MoEDispatchFixtureSHA256 {
 		t.Fatalf("fixture digest=%s want %s", digest, v41MoEDispatchFixtureSHA256)
@@ -127,8 +107,6 @@ func TestV41MoEDispatchFixtureMatchesPinnedConfig(t *testing.T) {
 		cfg.SharedCount != g.NSharedExperts || cfg.RouteScale != float32(g.RoutedScalingFactor) {
 		t.Fatalf("fixture geometry %+v disagrees with official router config %+v", g, cfg)
 	}
-	// Cross-check the fixture against the parsed OFFICIAL config directly, not
-	// just the constants it was derived from — this is the real drift witness.
 	if official.NumExperts != g.NumExperts {
 		t.Fatalf("official num_experts=%d fixture=%d", official.NumExperts, g.NumExperts)
 	}
@@ -166,8 +144,6 @@ func TestV41MoEDispatchFixtureMatchesPinnedConfig(t *testing.T) {
 				t.Fatalf("layer %d dispatch_cost_us=%g must be non-negative", l.Layer, l.DispatchCost)
 			}
 		}
-		// The whole point is a per-layer label at the real 40-layer depth, not a
-		// full-model run: verify the last layer is represented.
 		if !seen[lastNode] {
 			t.Fatalf("fixture layers %v omit last layer %d", fx.Layers, lastNode)
 		}
@@ -187,8 +163,6 @@ func TestV41MoEDispatchFixtureMatchesPinnedConfig(t *testing.T) {
 	})
 }
 
-// TestV41MoEDispatchAtV41Shape drives v41Route at the exact V4.1 geometry with
-// deterministic synthetic logits and asserts the top-6 contract holds.
 func TestV41MoEDispatchAtV41Shape(t *testing.T) {
 	_, fx := readV41MoEDispatchFixture(t)
 	cfg := v41RouterConfig{
@@ -233,7 +207,6 @@ func TestV41MoEDispatchAtV41Shape(t *testing.T) {
 		t.Fatalf("selected weight sum=%g must be finite and positive", sum)
 	}
 
-	// Determinism: same seed -> byte-identical picks across calls.
 	again, err := v41Route(v41MoEDispatchSyntheticLogits(V41RouterExperts, v41MoEDispatchLogitsSeed), nil, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -245,10 +218,6 @@ func TestV41MoEDispatchAtV41Shape(t *testing.T) {
 	}
 }
 
-// BenchmarkV41MoEDispatchPerLayer times one MoE layer's selected-expert dispatch at
-// the V4.1 width. It routes a synthetic token, keeps only the 6 selected experts'
-// gate tensors [2304,5120] (NOT all 384 — that would be gigabytes), and times them
-// as 6 separate GEMVs ("looped") vs one fused [6*2304,5120] GEMV ("batched").
 func BenchmarkV41MoEDispatchPerLayer(b *testing.B) {
 	b.Run("looped", func(b *testing.B) {
 		v41MoEBenchDispatch(b, V41RouterTopK, V41RouterMoEWidth, v41MoEDispatchHiddenSize, false)
@@ -258,8 +227,6 @@ func BenchmarkV41MoEDispatchPerLayer(b *testing.B) {
 	})
 }
 
-// v41MoEBenchDispatch mirrors benchGLMExpertDispatch's looped/batched arms at the
-// V4.1 K=6, MI=2304, H=5120 geometry and reports per-layer ms and resident weight.
 func v41MoEBenchDispatch(b *testing.B, K, MI, H int, batched bool) {
 	if err := (&v41RouterConfig{Experts: V41RouterExperts, TopK: V41RouterTopK,
 		SharedCount: V41RouterSharedCount, RouteScale: V41RouterRouteScale}).validate(); err != nil {
@@ -271,8 +238,6 @@ func v41MoEBenchDispatch(b *testing.B, K, MI, H int, batched bool) {
 	for i := range x {
 		x[i] = float32(rng.NormFloat64())
 	}
-	// Route a synthetic token, then restrict the timed set to the picked experts —
-	// this is real dispatch work at the real shape without materializing 384 tensors.
 	logits := v41MoEDispatchSyntheticLogits(V41RouterExperts, v41MoEDispatchLogitsSeed)
 	picks, err := v41Route(logits, nil, v41DefaultRouterConfig())
 	if err != nil {
@@ -311,8 +276,6 @@ func v41MoEBenchDispatch(b *testing.B, K, MI, H int, batched bool) {
 	b.ReportMetric(perLayerMs, "ms/layer")
 }
 
-// v41MoEDispatchSyntheticLogits is a fixed-seed, allocation-light logit generator
-// so the routing witness is identical on every run and needs no V4.1 weights.
 func v41MoEDispatchSyntheticLogits(n int, seed uint64) []float32 {
 	s := seed
 	out := make([]float32, n)

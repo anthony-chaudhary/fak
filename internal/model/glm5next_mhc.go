@@ -13,12 +13,6 @@ type GLM5NextMHCParams struct {
 	ResidualScale float32
 }
 
-// ApplyGLM5NextMHC executes the manifold-constrained hidden channel transformation:
-//  1. Up-projection: z = WUp * x (shape HCMult * HiddenSize)
-//  2. Manifold projection: partitions z into HCMult groups of size HiddenSize;
-//     for each group g, bounds L2 norm <= 1.0 (manifold sphere constraint).
-//  3. Down-projection: y = WDown * z_manifold (shape HiddenSize)
-//  4. Residual fusion: out = x + ResidualScale * y
 func ApplyGLM5NextMHC(x []float32, params GLM5NextMHCParams, eps float32) []float32 {
 	hiddenSize := params.HiddenSize
 	hcMult := params.HCMult

@@ -1,12 +1,5 @@
 package model
 
-// awq_group_test.go — oracle tests for the REAL AutoAWQ group-wise asymmetric
-// 4-bit path (awq_group.go). The headline witness, TestAWQGroupOracleFP32, is the
-// issue #5 host-tractable Acceptance: dequant+GEMM of an AWQ-quantized weight
-// matrix must agree with the FP32 baseline to cosine >= 0.995 with a matching
-// argmax. The GPU "decode within 2x llama.cpp" Acceptance bullet is a perf
-// measurement and is deferred to a GPU bench node — it is NOT claimed here.
-
 import (
 	"encoding/binary"
 	"fmt"
@@ -18,8 +11,6 @@ import (
 	"testing"
 )
 
-// TestAWQGroupPackUnpackRoundTrip witnesses that the AutoAWQ int32 nibble-reorder
-// (awqPackOrder) is bijective: random 4-bit codes survive pack->unpack unchanged.
 func TestAWQGroupPackUnpackRoundTrip(t *testing.T) {
 	rng := rand.New(rand.NewSource(0x5))
 	for trial := 0; trial < 64; trial++ {
@@ -39,13 +30,9 @@ func TestAWQGroupPackUnpackRoundTrip(t *testing.T) {
 	}
 }
 
-// TestAWQGroupDequantRow witnesses the group-wise asymmetric dequant arithmetic:
-// weight[o,i] = (code - zero[g]) * scale[g], with a different scale/zero per group.
 func TestAWQGroupDequantRow(t *testing.T) {
-	// out=1, in=4, groupSize=2 -> 2 groups.
 	qt := &awqGroupTensor{
 		out: 1, in: 4, groupSize: 2, nGroups: 2,
-		// codes row 0: i0=3,i1=5 (byte 0x53), i2=8,i3=15 (byte 0xf8)
 		codes:  []byte{0x53, 0xf8},
 		scales: []float32{0.5, 2.0}, // group0 scale 0.5, group1 scale 2.0
 		zeros:  []uint8{4, 8},       // group0 zero 4, group1 zero 8
@@ -65,8 +52,6 @@ func TestAWQGroupDequantRow(t *testing.T) {
 	}
 }
 
-// TestAWQGroupQuantizeRoundTrip witnesses that a value quantized then dequantized
-// returns within one quantization step (scale) of itself — the basic RTN bound.
 func TestAWQGroupQuantizeRoundTrip(t *testing.T) {
 	rng := rand.New(rand.NewSource(0x99))
 	out, in, gs := 4, 64, 32
@@ -90,11 +75,6 @@ func TestAWQGroupQuantizeRoundTrip(t *testing.T) {
 	}
 }
 
-// awqSyntheticLayer builds a realistic-ish layer: heavy-tailed weights (product of
-// two normals ≈ the excess kurtosis of real transformer weights) and an activation
-// magnitude profile mag[i] with a salient minority of high-energy input channels —
-// the structure AWQ's activation-aware scaling exploits. mag is a property of the
-// layer, shared by calibration and evaluation activations (which dims carry energy).
 func awqSyntheticLayer(rng *rand.Rand, out, in, nSalient int, salMag float64) (w []float32, mag []float64) {
 	w = make([]float32, out*in)
 	for i := range w {
@@ -116,7 +96,6 @@ func awqSyntheticLayer(rng *rand.Rand, out, in, nSalient int, salMag float64) (w
 	return w, mag
 }
 
-// awqActVector draws one activation row from the layer's magnitude profile.
 func awqActVector(rng *rand.Rand, mag []float64) []float32 {
 	x := make([]float32, len(mag))
 	for i := range x {
@@ -137,22 +116,6 @@ func fp32MatVec(w, x []float32, out, in int) []float32 {
 	return y
 }
 
-// TestAWQGroupOracleFP32 is the issue #5 host-tractable Acceptance witness for the
-// real group-wise asymmetric AWQ path. Two claims, each measured the way it is
-// physically meaningful:
-//
-//   - FIDELITY: over a held-out batch of activations, the AWQ 4-bit GEMV reproduces
-//     the FP32 baseline logits to mean cosine >= 0.995, and AWQ's activation-aware
-//     calibration beats plain round-to-nearest at the same 4 bits (RTN misses the
-//     bar on this realistic heavy-tailed + salient-channel data).
-//   - GREEDY-TOKEN PRESERVATION: a CONFIDENT prediction (an output strongly tuned to
-//     the salient, AWQ-protected channels) keeps its argmax under quantization. We
-//     check decisive predictions because the argmax of two near-tied logits is
-//     genuinely ambiguous and flips under ANY 4-bit perturbation, AWQ or not — that
-//     is sampling noise in the synthetic logits, not a quantization defect.
-//
-// The GPU "decode within 2x llama.cpp AWQ on same hardware" Acceptance bullet is a
-// perf measurement and is NOT claimed here — it is deferred to a GPU bench node.
 func TestAWQGroupOracleFP32(t *testing.T) {
 	const (
 		out      = 256
@@ -172,8 +135,6 @@ func TestAWQGroupOracleFP32(t *testing.T) {
 		}
 	}
 
-	// Calibration batch (distinct from the eval inputs): drives AWQ's alpha search and
-	// the per-input salience. Real AutoAWQ calibrates on a held-out set, not the eval.
 	Xc := make([]float32, nCalib*in)
 	calib := make([]float32, in)
 	for r := 0; r < nCalib; r++ {
@@ -190,8 +151,6 @@ func TestAWQGroupOracleFP32(t *testing.T) {
 	qt, scaleVec, alpha := awqGroupQuantizeSearch(w, out, in, gs, calib, Xc, nCalib, nil)
 	rtn, _ := awqGroupQuantize(w, out, in, gs, nil, 0) // plain round-to-nearest, same 4 bits
 
-	// FIDELITY: mean cosine over held-out eval activations. The identity
-	// (W∘s)·(x⊘s) == W·x means AWQ's only error is the 4-bit quantization of W∘s.
 	var sumAWQ, sumRTN, minAWQ float64
 	minAWQ = 2
 	for e := 0; e < nEval; e++ {
@@ -220,10 +179,6 @@ func TestAWQGroupOracleFP32(t *testing.T) {
 	t.Logf("fidelity: AWQ mean cosine=%.5f (min=%.5f, alpha=%.2f) vs RTN mean=%.5f",
 		meanAWQ, minAWQ, alpha, meanRTN)
 
-	// GREEDY-TOKEN PRESERVATION: a confident prediction survives quantization. Output
-	// `win` is strongly tuned to the salient (AWQ-protected) channels; the decisive
-	// input drives those channels positive, so `win` is the clear FP32 argmax — and
-	// AWQ keeps it.
 	wDec := make([]float32, out*in)
 	copy(wDec, w)
 	const win = 0
@@ -252,7 +207,6 @@ func TestAWQGroupOracleFP32(t *testing.T) {
 			argmaxF32(awqDec), argmaxF32(baseDec))
 	}
 
-	// The prefill GEMM path must agree with the per-token GEMV path bit-for-bit.
 	const P = 3
 	X := make([]float32, P*in)
 	for tkn := 0; tkn < P; tkn++ {
@@ -268,10 +222,6 @@ func TestAWQGroupOracleFP32(t *testing.T) {
 	}
 }
 
-// TestAWQGroupLoaderRoundTrip witnesses the LoadAWQ group path end to end: it
-// builds an in-memory AutoAWQ-format safetensors file (qweight/qzeros/scales in
-// the real on-disk packing/shape), loads it, and confirms the resident tensor
-// dequantizes to the exact (code - zero) * scale values it was built from.
 func TestAWQGroupLoaderRoundTrip(t *testing.T) {
 	rng := rand.New(rand.NewSource(0x10ade))
 	const (
@@ -281,7 +231,6 @@ func TestAWQGroupLoaderRoundTrip(t *testing.T) {
 	)
 	nGroups := in / gs
 
-	// Ground-truth codes/zeros/scales we will reconstruct after a load.
 	codes := make([][]uint8, in) // codes[i][o]
 	for i := range codes {
 		codes[i] = make([]uint8, out)
@@ -300,7 +249,6 @@ func TestAWQGroupLoaderRoundTrip(t *testing.T) {
 		}
 	}
 
-	// Pack into AutoAWQ on-disk layout.
 	colsW := out / 8
 	qw := make([]uint32, in*colsW)
 	for i := 0; i < in; i++ {
@@ -409,7 +357,6 @@ func TestAWQGroupLoaderRejectsPartialPackedWords(t *testing.T) {
 	}
 }
 
-// u32TestBytes serializes a uint32 slice to little-endian I32 safetensors bytes.
 func u32TestBytes(vals []uint32) []byte {
 	b := make([]byte, len(vals)*4)
 	for i, v := range vals {
@@ -418,9 +365,6 @@ func u32TestBytes(vals []uint32) []byte {
 	return b
 }
 
-// writeAWQGroupSafetensors writes an AutoAWQ-format export (model.safetensors with
-// a "proj.{qweight,qzeros,scales}" triple + a minimal config.json) into dir, so the
-// LoadAWQ group path can be exercised end to end against real on-disk shapes/dtypes.
 func writeAWQGroupSafetensors(t *testing.T, dir string, in, out, gs int, qw, qz []uint32, sc []float32) {
 	t.Helper()
 	colsW := out / 8

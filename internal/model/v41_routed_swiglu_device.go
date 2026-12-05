@@ -7,10 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41RoutedExpertOutcome is the closed result vocabulary of one
-// v41RoutedExpertFunc call: declined leaves the pick to the gate/up and down
-// seams (or the host triple), handled returns the H-wide down output, and
-// error is a selected failure that must surface, never a decline.
 type v41RoutedExpertOutcome uint8
 
 const (
@@ -19,18 +15,8 @@ const (
 	v41RoutedExpertError
 )
 
-// v41RoutedExpertFunc runs one full-profile routed expert on the device: the
-// gate/up GEMMs, the fused BF16 clamp-SwiGLU route-weight publication
-// (compute.V41RoutedSwiGLUBackend) and the down GEMM, with the I-wide
-// activation resident between them (Ref #13815). x is the BF16-published
-// expert input. On handled it returns the H-wide down output, already published
-// as BF16 on a backend with the ordinary publication; the caller's own BF16
-// publication is then the identity.
 type v41RoutedExpertFunc func(layer int, stem string, x []float32, weight float32) ([]float32, v41RoutedExpertOutcome, error)
 
-// v41RoutedExpertFunc binds either the fused resident routed expert or the packed
-// expert GEMV path. Per-pick native-weight admission remains a decline; selecting
-// any packed projection makes missing siblings and kernel failures fail closed.
 func (s *Session) v41RoutedExpertFunc() v41RoutedExpertFunc {
 	if s == nil || s.M == nil || s.Backend == nil || !s.Backend.Caps().DeviceMemory {
 		return nil
@@ -60,8 +46,6 @@ func (s *Session) v41RoutedExpertFunc() v41RoutedExpertFunc {
 			s.closeBackendOwned()
 			return closed
 		}
-		// Admission stages native expert weights, so its failures belong to this
-		// selected callback, like the GEMM, activation and readback failures.
 		convertPanic := func(r any) {
 			err, isErr := r.(error)
 			if isErr {
@@ -184,8 +168,6 @@ func (s *Session) v41RoutedExpertFunc() v41RoutedExpertFunc {
 				activation, err := op.V41RoutedSwiGLU(g, u, limit, weight)
 				var fault *compute.V41RoutedSwiGLUFault
 				if errors.As(err, &fault) {
-					// A numeric verdict on the projections, typed exactly as the host
-					// publication would report it. Nothing was published.
 					faultStage := "gate/up"
 					if fault.Stage == compute.V41RoutedSwiGLUStageDownOperand {
 						faultStage = "down"
@@ -200,9 +182,6 @@ func (s *Session) v41RoutedExpertFunc() v41RoutedExpertFunc {
 				stage = "down"
 				out := s.Backend.MatMul(downW, activation)
 				defer s.Backend.Free(out)
-				// The down output is published as BF16 on the device before its one
-				// readback; a backend without the ordinary publication keeps the caller's
-				// host rounding. An overflow is the same numeric verdict the host reports.
 				read := out
 				if published, ok, err := s.v41PublishResidentBF16(out, compute.V41BF16PublishRoutedDown); ok {
 					var numeric *compute.V41BF16CheckedArithmeticError
@@ -231,9 +210,6 @@ func (s *Session) v41RoutedExpertFunc() v41RoutedExpertFunc {
 	}
 }
 
-// v41DeviceOnlyRoutedExpert is the device-only routed-expert wrapper (see
-// v41BindDeviceOnlyDeclineRefusals): an unbound or declining fused seam refuses
-// typed, so the host clamp and SwiGLU arm is unreachable under device-only.
 func v41DeviceOnlyRoutedExpert(s *Session, f v41RoutedExpertFunc) v41RoutedExpertFunc {
 	return func(layer int, stem string, x []float32, weight float32) ([]float32, v41RoutedExpertOutcome, error) {
 		if s != nil && s.M != nil {
@@ -254,10 +230,6 @@ func v41DeviceOnlyRoutedExpert(s *Session, f v41RoutedExpertFunc) v41RoutedExper
 	}
 }
 
-// v41DeviceOnlyRoutedSwiGLUBound reports whether this session runs the routed
-// clamp and SwiGLU on the device. The full profile needs the fused routed seam;
-// the reduced profile clamps through the generic device activation, which needs
-// SwiGLUWithLimit for a positive finite limit and none otherwise.
 func v41DeviceOnlyRoutedSwiGLUBound(s *Session) bool {
 	if s == nil || s.M == nil || s.Backend == nil {
 		return false

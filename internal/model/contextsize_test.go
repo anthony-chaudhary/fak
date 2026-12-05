@@ -34,8 +34,6 @@ func TestContextSizeConfigQwen35ChargesCompactKVAndFixedState(t *testing.T) {
 		t.Fatalf("planned token-indexed KV layers = %d, want one full-attention layer", got.KV.NumLayers)
 	}
 
-	// Per recurrent layer: 3*4*4 recurrent floats plus two conv rows of
-	// (2*(2*4) + 3*4) floats. Three recurrent layers, four bytes per float.
 	const wantFixed = int64(3 * (3*4*4 + 2*(2*(2*4)+3*4)) * 4)
 	if len(got.SessionState) != 1 {
 		t.Fatalf("session-state plan = %#v, want one fixed recurrent/conv demand", got.SessionState)
@@ -117,18 +115,15 @@ func TestContextSizeConfigQwen38_20kContext(t *testing.T) {
 	cfg := qwen38ContextPlanConfig()
 	got := cfg.ContextSizeConfig()
 
-	// 1. MaxPositionEmbeddings = 20000
 	if got.MaxContext != 20000 {
 		t.Fatalf("MaxContext = %d, want 20000", got.MaxContext)
 	}
 
-	// 2. KV layer count is exactly 16 (not 64)
 	const wantFullLayers = 16
 	if got.KV.NumLayers != wantFullLayers {
 		t.Fatalf("planned token-indexed KV layers = %d, want %d (16 full_attention layers out of 64)", got.KV.NumLayers, wantFullLayers)
 	}
 
-	// 3. Recurrent state is fixed O(1) size (independent of context length)
 	const wantLinearLayers = 48
 	const wantRecurrent = int64(wantLinearLayers * 48 * 128 * 128 * 4) // 150,994,944 bytes
 	const convDim = 2*(16*128) + (48 * 128)                            // 10,240 floats
@@ -143,7 +138,6 @@ func TestContextSizeConfigQwen38_20kContext(t *testing.T) {
 		t.Fatalf("session-state demand = %#v, want %d-byte f32 Qwen recurrent/conv state", d, wantFixed)
 	}
 
-	// Verify O(1) scaling: recurrent/conv session state bytes do not change across token counts.
 	for _, tok := range []int{0, 100, 1000, 10000, 20000} {
 		p := got.PerContextMemoryPlan(tok)
 		var foundState bool
@@ -160,7 +154,6 @@ func TestContextSizeConfigQwen38_20kContext(t *testing.T) {
 		}
 	}
 
-	// 4. Total memory plan at 20,000 tokens correctly projects KV bytes and recurrent state bytes.
 	const tokens = 20000
 	const wantKV = int64(tokens * wantFullLayers * 4 * 256 * 3 * 4) // 3,932,160,000 bytes
 	plan := got.PerContextMemoryPlan(tokens)

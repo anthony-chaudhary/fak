@@ -49,7 +49,6 @@ func FuzzFakAdjudicateReceiptInvariants(f *testing.F) {
 				t.Fatalf("kind=%q repaired=%q", response.Verdict.Kind, response.RepairedArguments)
 			}
 		}
-		// Arguments are inputs to the kernel, never echoed by this pre-execution surface.
 		for _, leak := range []string{"sk-seed", `C:\\private`} {
 			if strings.Contains(string(encoded), leak) {
 				t.Fatalf("response leaked fixture %q: %s", leak, encoded)

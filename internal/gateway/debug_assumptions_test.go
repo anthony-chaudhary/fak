@@ -37,10 +37,6 @@ func TestDebugVarsMirrorsActiveSessionAssumptions(t *testing.T) {
 	}
 }
 
-// TestDebugVarsMirrorsLiveSessions pins the /debug/vars sessions block: every
-// non-stopped session becomes one row carrying its sub-agent lineage
-// (parent/generation), remaining budget axes, live wall-clock, and assumption
-// count — and a stopped session is dropped, matching the assumptions mirror.
 func TestDebugVarsMirrorsLiveSessions(t *testing.T) {
 	srv := newTestServer(t)
 	srv.listSessions = func(context.Context) []SessionState {
@@ -88,9 +84,6 @@ func TestDebugVarsMirrorsLiveSessions(t *testing.T) {
 	}
 }
 
-// TestDebugVarsSessionsNilWithoutRegistry pins the fail-quiet contract: a gateway with
-// no session registry wired (listSessions == nil) omits the block rather than
-// fabricating an empty-but-present one.
 func TestDebugVarsSessionsNilWithoutRegistry(t *testing.T) {
 	srv := newTestServer(t)
 	srv.listSessions = nil

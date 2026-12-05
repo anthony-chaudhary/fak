@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// Dense E8M0 scales sort before their weights. Even that first visit must
-// validate a same-shard owner, not silently describe an orphan scale as Q8.
 // fak-test:runtime fast est=20ms lane=default
 func TestSafetensorsPreflightDenseScaleOwnerMatchesLoader(t *testing.T) {
 	const weight = "layers.0.attn.wq_a.weight"
@@ -78,9 +76,6 @@ func TestSafetensorsPreflightDenseScaleOwnerMatchesLoader(t *testing.T) {
 					}
 				}
 
-				// Invoke the real loader's scale-first visit, not a copied validator.
-				// It validates/defer pairs using metadata only, including V4.1's
-				// not-yet-admitted implementation; no decoder or GPU is exercised.
 				hdr := map[string]json.RawMessage{}
 				for name, spec := range local {
 					hdr[name], err = json.Marshal(stEntry{Dtype: spec.dtype, Shape: spec.dims})

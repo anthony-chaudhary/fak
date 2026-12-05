@@ -14,11 +14,6 @@ import (
 	"time"
 )
 
-// End-to-end resident CUDA decode of the synthetic one-period Qwen3.8-27B model (see
-// qwen38OnePeriodSyntheticConfig): the token-time arm for GDN decode-kernel changes (#9359).
-// Each rep is a fresh session that prefills the same prompt, then greedily decodes; it logs
-// decode tok/s and a digest of every decode step's logits, which must match across reps and
-// across bitwise-equal kernel arms. Every step must run all three GDN layers on the device.
 // fak-test:runtime slow est=25s lane=optin
 func TestCUDAQwen38PeriodDecodeTiming(t *testing.T) {
 	if os.Getenv("FAK_GDN_E2E_DECODE_BENCH") != "1" {

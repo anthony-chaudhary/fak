@@ -88,8 +88,6 @@ func TestInkling2LoopRejectsCoercionBeforeExecution(t *testing.T) {
 	}
 }
 
-// The generic Config decode flattens text_config into an ordinary-looking MoE;
-// classification must refuse rather than pick a generic forward.
 func TestInkling2LoopGenericConfigClassifiesAsRefusal(t *testing.T) {
 	for _, path := range []string{inkling2MiniConfigPath, inkling2VarloopConfigPath} {
 		data, err := os.ReadFile(path)
@@ -116,7 +114,6 @@ func TestInkling2LoopVarloopPassesAndDSparkTapGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Load-time override 1..5 is accepted on varloop checkpoints.
 	for _, n := range []int{1, 2, 3, 4, 5} {
 		loaded, err := varloopCfg.WithLoadPasses(n)
 		if err != nil {
@@ -130,7 +127,6 @@ func TestInkling2LoopVarloopPassesAndDSparkTapGuard(t *testing.T) {
 		t.Fatal("WithLoadPasses(0) should fail")
 	}
 
-	// Per-request passes <= loaded (5) are accepted; > loaded are refused.
 	loaded5, err := varloopCfg.WithLoadPasses(5)
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +140,6 @@ func TestInkling2LoopVarloopPassesAndDSparkTapGuard(t *testing.T) {
 		t.Fatalf("WithRequestPasses(6) = %v, want Inkling2LoopPassesError(6, 5)", err)
 	}
 
-	// DSpark tap guard: passes=3 (48 visits) fits [5,23,41,48], passes=1 (24 visits) does not.
 	if err := varloopCfg.DSparkTapAllowed(3); err != nil {
 		t.Fatalf("DSparkTapAllowed(3) unexpected error: %v", err)
 	}
@@ -152,7 +147,6 @@ func TestInkling2LoopVarloopPassesAndDSparkTapGuard(t *testing.T) {
 		t.Fatal("DSparkTapAllowed(1) should refuse when MTP taps exceed 24 visits")
 	}
 
-	// Non-varloop checkpoint refuses load-time or per-request pass changes.
 	fixedCfg, err := LoadInkling2LoopConfig(inkling2MiniConfigPath)
 	if err != nil {
 		t.Fatal(err)

@@ -5,19 +5,6 @@ import (
 	"testing"
 )
 
-// TestSpecDecodeSamplerExposesPerRequestCoin performs the red-then-green symptom
-// check for #13146 on code paths that compile at BOTH the parent and the fix.
-//
-// It asserts the required guarantee structurally, then behaviourally:
-//
-//	STRUCTURAL: the sampler must be keyable per request. At the parent commit
-//	  RejectionSampler has no SetRequestKey, so the assertion fails -> RED.
-//	  At the fix the assertion holds -> the capability exists.
-//
-//	BEHAVIOURAL: once keyed, one request's draws must not perturb a co-resident
-//	  request's verdict sequence. The parent's only randomness is a shared
-//	  randSource, so two requests sharing it interfere; the keyed path decouples
-//	  them.
 func TestSpecDecodeSamplerExposesPerRequestCoin(t *testing.T) {
 	pTarget := []float32{0.4, 0.6}
 	pDraft := []float32{0.8, 0.2}

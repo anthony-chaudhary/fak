@@ -10,8 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 )
 
-// denseDecodeGraphTestCfg is a dense Qwen2-shaped PreNorm SwiGLU config: GQA (4 query
-// heads over 2 KV heads, hd=64), q/k/v projection bias, no softcap, so the route admits it.
 func denseDecodeGraphTestCfg() Config {
 	return Config{
 		HiddenSize: 256, NumLayers: 2, NumHeads: 4, NumKVHeads: 2, HeadDim: 64,
@@ -21,19 +19,11 @@ func denseDecodeGraphTestCfg() Config {
 }
 
 type denseDecodeGraphVariant struct {
-	name string
-	// q6 makes v_proj, down_proj and the LM head resident Q6_K instead of Q4_K, the
-	// Qwen2.5 Q4_K_M mix.
-	q6 bool
-	// q8 makes k_proj and the LM head resident Q8_0 (the Q8 projection and Q8 head
-	// branches), and allBias adds o_proj/gate/up/down biases to the q/k/v ones.
+	name        string
+	q6          bool
 	q8, allBias bool
 }
 
-// newDenseDecodeGraphTestModel builds a deterministic dense model whose seven layer
-// projections and untied LM head are resident Q4_K (or the Q6_K mix). Two calls build
-// byte-identical models, which the parity tests need because a Metal session may free
-// its model's CPU copy (single residency).
 func newDenseDecodeGraphTestModel(t *testing.T, cfg Config, v denseDecodeGraphVariant) *Model {
 	t.Helper()
 	extra := map[string][]int{}
@@ -50,8 +40,6 @@ func newDenseDecodeGraphTestModel(t *testing.T, cfg Config, v denseDecodeGraphVa
 	}
 	m := newSyntheticExtra(cfg, extra)
 	if v.allBias {
-		// Scale the o_proj/MLP biases from the synthetic ±0.1 to ±2 so a dropped or
-		// misnamed bias moves the logits past the parity gate instead of hiding in it.
 		for l := 0; l < cfg.NumLayers; l++ {
 			for _, suffix := range []string{"self_attn.o_proj.bias", "mlp.gate_proj.bias", "mlp.up_proj.bias", "mlp.down_proj.bias"} {
 				meta := m.manifest[layerName(l, suffix)]
@@ -103,15 +91,11 @@ func newDenseDecodeGraphTestModel(t *testing.T, cfg Config, v denseDecodeGraphVa
 			name := layerName(l, "self_attn.k_proj.weight")
 			m.q8w[name] = quantizeQ8(m.tensor(name), kvw, cfg.HiddenSize)
 		}
-		// An untied Q8_0 head held only in q8w (the Qwen2.5-7B lean-load shape); its
-		// values come from the embedding, which is [vocab, hidden] like the head.
 		m.q8w["lm_head.weight"] = quantizeQ8(m.tensor("model.embed_tokens.weight"), cfg.VocabSize, cfg.HiddenSize)
 	}
 	return m
 }
 
-// denseTestQ6K is randomQ6KTensor with the f16 super-block scale pinned near 5e-4 so the
-// dequantized weights stay O(1) like the bounded Q4_K projections.
 func denseTestQ6K(out, in int, seed int64) *kQuantTensor {
 	qt := randomQ6KTensor(out, in, seed)
 	for b := 0; b < len(qt.raw)/q6kBlockBytes; b++ {
@@ -168,11 +152,6 @@ func requireDenseDecodeKVClose(t *testing.T, label string, cpu, gpu *KVCache) {
 	}
 }
 
-// TestMetalDenseQ4KDecodeGraphMatchesCPU is the dense decode graph's parity and
-// single-command-buffer gate: a MetalQ4K session decoding through the graph must match
-// the CPU Q4_K blockStep session token-for-token (argmax, logits cosine, KV rows) and
-// commit at most two command buffers per decoded token.
-//
 // fak-test:runtime slow est=10s
 func TestMetalDenseQ4KDecodeGraphMatchesCPU(t *testing.T) {
 	if !metalgemm.Available() {
@@ -224,10 +203,6 @@ func TestMetalDenseQ4KDecodeGraphMatchesCPU(t *testing.T) {
 	}
 }
 
-// TestMetalDenseQ4KDecodeGraphKillSwitch pins FAK_DENSE_Q4K_DECODE_GRAPH=0: the token
-// takes the historical per-op path (more than two command buffers) and the receipt
-// records the decline.
-//
 // fak-test:runtime integration est=1s lane=default
 func TestMetalDenseQ4KDecodeGraphKillSwitch(t *testing.T) {
 	if !metalgemm.Available() {
@@ -248,12 +223,6 @@ func TestMetalDenseQ4KDecodeGraphKillSwitch(t *testing.T) {
 	}
 }
 
-// TestMetalDenseQ4KDecodeGraphFailOpenAndCoherence covers the mirror lifecycle against
-// the CPU reference: an injected post-submit failure replays through blockStep exactly
-// once (no double append) with correct logits, Evict, RestoreSpan and a speculative
-// rollback (Truncate) each invalidate and reseed the mirror, and a long decode crosses the mirror's capacity
-// and regrows it, all while staying in parity.
-//
 // fak-test:runtime slow est=15s
 func TestMetalDenseQ4KDecodeGraphFailOpenAndCoherence(t *testing.T) {
 	if !metalgemm.Available() {
@@ -263,8 +232,6 @@ func TestMetalDenseQ4KDecodeGraphFailOpenAndCoherence(t *testing.T) {
 	setQ4KSDOTForTest(false)
 	t.Cleanup(func() { setQ4KSDOTForTest(true) })
 	cfg := denseDecodeGraphTestCfg()
-	// A 64-token context window caps the first mirror at 64 rows, so the long decode
-	// below crosses it (and regrows geometrically past the window) in ~50 steps.
 	cfg.MaxPositionEmbeddings = 64
 	v := denseDecodeGraphVariant{name: "q4k"}
 	cpu := newDenseDecodeGraphSession(t, cfg, v, false)
@@ -281,8 +248,6 @@ func TestMetalDenseQ4KDecodeGraphFailOpenAndCoherence(t *testing.T) {
 		t.Fatalf("warm receipt %+v", r)
 	}
 
-	// Injected post-submit failure: the graph commits and completes but reports failure
-	// before any host mutation, so blockStep replays the token and appends it once.
 	gpu.denseDecodeState().injectPostSubmitFailure = true
 	before := gpu.Cache.Len()
 	step("injected", argmaxF(cpuLg))
@@ -299,7 +264,6 @@ func TestMetalDenseQ4KDecodeGraphFailOpenAndCoherence(t *testing.T) {
 		t.Fatalf("post-failure reseed receipt %+v", r)
 	}
 
-	// Evict compacts rows and re-RoPEs the survivors: the mirror must reseed.
 	cpu.Cache.Evict(2, 3)
 	gpu.Cache.Evict(2, 3)
 	step("after evict", argmaxF(cpuLg))
@@ -308,10 +272,6 @@ func TestMetalDenseQ4KDecodeGraphFailOpenAndCoherence(t *testing.T) {
 	}
 	requireDenseDecodeKVClose(t, "after evict", cpu.Cache, gpu.Cache)
 
-	// RestoreSpan reinstates evicted rows; both caches evict then restore the same span
-	// (the generation bumps on each), and the next token reseeds once. It runs before the
-	// rollback below because Truncate leaves the token lineage SerializeSpan requires
-	// longer than the resident rows.
 	for _, c := range []*KVCache{cpu.Cache, gpu.Cache} {
 		blob, err := c.SerializeSpan(1, 2)
 		if err != nil {
@@ -328,8 +288,6 @@ func TestMetalDenseQ4KDecodeGraphFailOpenAndCoherence(t *testing.T) {
 	}
 	requireDenseDecodeKVClose(t, "after restore", cpu.Cache, gpu.Cache)
 
-	// Speculative rollback truncates both caches; the mirror's mutation generation no
-	// longer matches, so the next token reseeds from the truncated host cache.
 	cpu.RollbackSpeculative(3)
 	gpu.RollbackSpeculative(3)
 	step("after rollback", (argmaxF(cpuLg)+1)%cfg.VocabSize)
@@ -338,7 +296,6 @@ func TestMetalDenseQ4KDecodeGraphFailOpenAndCoherence(t *testing.T) {
 	}
 	requireDenseDecodeKVClose(t, "after rollback", cpu.Cache, gpu.Cache)
 
-	// A long greedy decode crosses the initial capacity and regrows the mirror.
 	startCap := gpu.DenseQ4KDecodeGraphReceipt().DeviceKVCapacity
 	for gpu.Cache.Len() <= startCap {
 		step("long", argmaxF(cpuLg))
@@ -352,16 +309,12 @@ func TestMetalDenseQ4KDecodeGraphFailOpenAndCoherence(t *testing.T) {
 	}
 	requireDenseDecodeKVClose(t, "after growth", cpu.Cache, gpu.Cache)
 
-	// Close frees the mirror.
 	gpu.Close()
 	if st := gpu.denseDecode; st == nil || st.kv != nil {
 		t.Fatal("Session.Close did not free the dense decode device KV mirror")
 	}
 }
 
-// TestMetalDenseQ4KDecodeGraphKVBudgetDeclines pins the budget bound: a context that no
-// longer fits the device KV budget declines to blockStep and stays correct.
-//
 // fak-test:runtime integration est=2s lane=default
 func TestMetalDenseQ4KDecodeGraphKVBudgetDeclines(t *testing.T) {
 	if !metalgemm.Available() {
@@ -388,10 +341,6 @@ func TestMetalDenseQ4KDecodeGraphKVBudgetDeclines(t *testing.T) {
 	}
 }
 
-// TestMetalDenseQ4KDecodeGraphCachesNotReadyVerdict pins that a model the graph cannot
-// serve is scanned once per session: the failed readiness verdict is cached, so later
-// tokens decline with the same reason without re-resolving every projection.
-//
 // fak-test:runtime integration est=1s lane=default
 func TestMetalDenseQ4KDecodeGraphCachesNotReadyVerdict(t *testing.T) {
 	if !metalgemm.Available() {
@@ -400,7 +349,6 @@ func TestMetalDenseQ4KDecodeGraphCachesNotReadyVerdict(t *testing.T) {
 	defer metalgemm.ResetQ4K()
 	cfg := denseDecodeGraphTestCfg()
 	s := newDenseDecodeGraphSession(t, cfg, denseDecodeGraphVariant{name: "q4k"}, true)
-	// An f32 head (no resident Q4_K/Q6_K/Q8 store) is one the graph cannot encode.
 	delete(s.M.q4kw, "lm_head.weight")
 	lg := s.Prefill(denseDecodeGraphPrompt(cfg, 6))
 	lg = s.Step(argmaxF(lg))
@@ -411,7 +359,6 @@ func TestMetalDenseQ4KDecodeGraphCachesNotReadyVerdict(t *testing.T) {
 	if st == nil || st.notReadyModel != s.M || st.notReadyReason != denseDeclineHead || st.readyModel != nil {
 		t.Fatalf("not-ready verdict not cached: %+v", st)
 	}
-	// A cached verdict is served as-is: poison it and the next token must report it.
 	st.notReadyReason = denseDeclineTensors
 	s.Step(argmaxF(lg))
 	if r := s.DenseQ4KDecodeGraphReceipt(); r.DeclineReason != denseDeclineTensors || r.DeclineCounts[denseDeclineHead] != 1 {

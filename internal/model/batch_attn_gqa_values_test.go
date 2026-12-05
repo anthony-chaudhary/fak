@@ -74,9 +74,6 @@ func assertGQAValueBits(t *testing.T, label string, got, want []float32) {
 }
 
 func sameGQAArithmeticResult(got, want float32) bool {
-	// Register allocation can select either NaN operand's payload for a
-	// commutative operation, including under race instrumentation. Every
-	// non-NaN bit, including zero and infinity signs, remains part of parity.
 	return math.Float32bits(got) == math.Float32bits(want) ||
 		(math.IsNaN(float64(got)) && math.IsNaN(float64(want)))
 }
@@ -192,7 +189,6 @@ func TestSplitKGQAValuesExceptionalBits(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, grp := range []int{3, 4, 7, 8} {
-				// hd=1 makes the exceptional score/value fixture transparent.
 				rows := decodeKVRows{w: 1, hd: 1, kf: tc.score, vf: tc.value}
 				a := decodeAttnStepArgs{nPos: len(tc.score), nH: grp, grp: grp, hd: 1, scale: 1, sinks: tc.sink, softcap: tc.cap}
 				q := make([]float32, grp)
@@ -206,8 +202,6 @@ func TestSplitKGQAValuesExceptionalBits(t *testing.T) {
 	}
 }
 
-// Uses real production KVCache Q8 decoding and the real parallel unit scheduler.
-// This integration test is deliberately not included in the serial F32 component.
 // fak-test:runtime medium est=5s lane=default
 func TestBlockStepSplitKGQAValuesQ8ParallelBits(t *testing.T) {
 	for _, grp := range []int{3, 4, 7, 8} {
@@ -222,8 +216,6 @@ func TestBlockStepSplitKGQAValuesQ8ParallelBits(t *testing.T) {
 	}
 }
 
-// This checks the real attnDecodeStep consumer and its existing split-K selection.
-// It does not substitute a new route or test-only dispatch flag.
 // fak-test:runtime medium est=2s lane=default
 func TestBlockStepSplitKGQAValuesRouteBits(t *testing.T) {
 	pinSplitK(t, true, 32)
@@ -297,7 +289,6 @@ func BenchmarkSplitKGQAValues(b *testing.B) {
 	}
 }
 
-// Exact pre-change materialized body, renamed only. Fak base e519243109923b13
 func splitKGQAValuesBaseline(attnOut, q, scores []float32, rows decodeKVRows, a decodeAttnStepArgs, sc *splitKDecodeScratch, nw, chunk, nChunks int) []float32 {
 	nKV, grp, hd := a.nH/a.grp, a.grp, a.hd
 	units := nKV * nChunks
@@ -356,9 +347,6 @@ func splitKGQAValuesBaseline(attnOut, q, scores []float32, rows decodeKVRows, a 
 	}
 	runDecodeUnits(units, nw, unit)
 
-	// Log-sum-exp merge: softmax over the whole span is exp(s-M)/D with M the global
-	// max and D = sum_c exp(m_c-M)*sum_c (+ exp(sink-M) for a sink layer), so each
-	// chunk's unnormalized partial is scaled by exp(m_c-M)/D and summed.
 	for h := 0; h < a.nH; h++ {
 		kvh, g := h/grp, h%grp
 		mxAll := float32(math.Inf(-1))

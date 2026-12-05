@@ -106,13 +106,9 @@ func TestGPTOSSExpertMaterializationTransposesInterleavedWeights(t *testing.T) {
 		ModelType:        "gpt_oss",
 	}
 	gateUp := []float32{
-		// expert 0, hidden 0: gate0, up0, gate1, up1, gate2, up2
 		1, 101, 2, 102, 3, 103,
-		// expert 0, hidden 1
 		4, 104, 5, 105, 6, 106,
-		// expert 1, hidden 0
 		11, 111, 12, 112, 13, 113,
-		// expert 1, hidden 1
 		14, 114, 15, 115, 16, 116,
 	}
 	gateUpBias := []float32{
@@ -120,11 +116,9 @@ func TestGPTOSSExpertMaterializationTransposesInterleavedWeights(t *testing.T) {
 		17, 117, 18, 118, 19, 119,
 	}
 	down := []float32{
-		// expert 0, intermediate rows [I,H]
 		201, 202,
 		203, 204,
 		205, 206,
-		// expert 1
 		211, 212,
 		213, 214,
 		215, 216,

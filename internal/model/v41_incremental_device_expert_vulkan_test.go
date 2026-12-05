@@ -1,9 +1,5 @@
 //go:build vulkan && (windows || linux) && cgo
 
-// Physical opt-in witness on Linux or Windows with Vulkan and cgo:
-// FAK_VULKAN_REQUIRE_DEVICE=1 FAK_VULKAN_DISPATCH_PROFILE=1 go test -tags vulkan ./internal/model -run '^TestV41IncrementalDeviceExpertHalo$' -count=1 -timeout=5m
-// The backend is process-shared, so this witness deliberately runs serially.
-
 package model
 
 import (
@@ -15,10 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// matmuls counts only MatMuls issued inside the session's routed-expert
-// callbacks. Since 5ca8cf34e5 the dense, router, shared-expert and head
-// projections also dispatch device MatMuls through v41ProjectionRows; those
-// are counted apart so the 3-per-routed-row expert contract stays exact.
 type v41IncrementalHaloBackend struct {
 	compute.Backend
 	inExpert     bool

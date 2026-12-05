@@ -1,35 +1,5 @@
 package model
 
-// v41_index_reader_step_test.go - independent regression for fak#13309: publish
-// one V4.1 compressed index row alongside its KV latent and consume it through
-// the reader seam.
-//
-// This witness is written from the ISSUE CONTRACT, not from the implementation.
-// It drives the public seams only (appendCompressorSourceIndex and
-// v41IndexReaderStep) and takes its ORACLE from the production full-sequence
-// path (v41CompressedRows, the assembly's own pooling authority) plus an
-// independently supplied index projection whose value is known from the
-// contract:
-//
-//  1. one projection per emitted row: projectIndex runs exactly n/ratio times
-//     total, exactly once per completed group, and never for an incomplete one;
-//  2. exact parity: the published KV latent equals the row v41CompressedRows
-//     emits for the same group, and the published index key equals an
-//     independently recomputed matRows projection of that row;
-//  3. exact source/range identity: IndexKeys(sourceLayer) returns rows in group
-//     order at the right [start,end), and the reader seam returns the matching
-//     row for the group-closing position;
-//  4. transactional refusal: missing, stale, duplicate/out-of-order and
-//     wrong-source publications each refuse with ErrV41ForwardStage and leave
-//     reader state unmutated;
-//  5. an incomplete group emits nothing and calls projectIndex zero times.
-//
-// Independence discipline. Expected KV rows come from the production
-// v41CompressedRows (the assembly's pooling oracle), never from a hand-copied
-// re-derivation; expected index rows come from a from-scratch float64 dot in
-// this file (v41IRRefProject), never from matRows. Scope honesty: test-only,
-// [SW-VERIFIED]; no checkpoint, no hardware, no throughput claim.
-
 import (
 	"errors"
 	"math"
@@ -37,12 +7,6 @@ import (
 	"testing"
 )
 
-// v41IRFixtureValues builds a ratio-2 compressed source fixture with
-// non-symmetric inputs and a distinct index projection so a wrong group
-// identity, a wrong covered range, a wrong pooling order or an aliased index row
-// is observable. Ratio 2 is the only compressed regime the reduced assembly
-// implements (v41AttentionRatioImplemented), so the fixture stays on the real
-// production plan path.
 func v41IRFixtureValues() v41SRFixture {
 	H, W := 64, 32
 	ratio := 2
@@ -82,10 +46,6 @@ func v41IRFixtureValues() v41SRFixture {
 	}
 }
 
-// v41IRRefProject independently reproduces one row of a row-major [out x in]
-// float64 dot. It shares no code with matRows, so the expected index key is a
-// cross-implementation comparison rather than a production-vs-production
-// tautology.
 func v41IRRefProject(w, x []float32, out, in int) []float64 {
 	y := make([]float64, out)
 	for o := 0; o < out; o++ {
@@ -98,28 +58,16 @@ func v41IRRefProject(w, x []float32, out, in int) []float64 {
 	return y
 }
 
-// v41IRProjector is the matRows-shaped projection closure the source seam
-// expects. It mirrors the exact projection v41CompressedRows applies.
 func v41IRProjector(w []float32, width, hidden int) func([]float32) ([]float32, error) {
 	return func(in []float32) ([]float32, error) {
 		return matRows(w, in, width, hidden), nil
 	}
 }
 
-// v41IRProdEps is the compressor RMSNorm epsilon the production full-sequence
-// path uses (v41CompressedRows reads cfg.RMSNormEps). The source seam must be
-// driven with the SAME epsilon for its KV row to equal the production oracle
-// exactly: the learned-normalization tail is a BF16 boundary, so a different
-// epsilon changes the last bits of the pooled row. The fixture's own Eps field
-// belongs to the independent scalar reference, not to the production parity arm.
 func v41IRProdEps(m *Model) float32 {
 	return float32(m.Cfg.RMSNormEps)
 }
 
-// v41IRIndexWeight is the distinct index-key projection weight: row-major
-// [Width x Width], applied to a pooled row of width Width. It is diagonal-dominant
-// with a small off-diagonal so the projected row is sensitive to every input
-// element and cannot be mistaken for the pooled row itself.
 func v41IRIndexWeight(width int) []float32 {
 	w := make([]float32, width*width)
 	for r := 0; r < width; r++ {
@@ -135,9 +83,6 @@ func v41IRIndexWeight(width int) []float32 {
 	return w
 }
 
-// v41IRAtomicIndexCall is the shared projection closure used by the counting
-// subtests. It increments a counter exactly once per invocation and returns the
-// matRows projection through the index weight.
 func v41IRAtomicIndexCall(w []float32, width int, calls *int64) func([]float32) ([]float32, error) {
 	return func(in []float32) ([]float32, error) {
 		atomic.AddInt64(calls, 1)
@@ -145,8 +90,6 @@ func v41IRAtomicIndexCall(w []float32, width int, calls *int64) func([]float32) 
 	}
 }
 
-// TestV41IndexReaderStep is the fak#13309 acceptance witness. See the file
-// header for what it proves and the independence discipline it follows.
 func TestV41IndexReaderStep(t *testing.T) {
 	f := v41IRFixtureValues()
 	if f.Ratio != 2 {
@@ -164,9 +107,6 @@ func TestV41IndexReaderStep(t *testing.T) {
 	t.Run("transactional refusals", func(t *testing.T) { v41IRCheckRefusals(t, m, f) })
 }
 
-// v41IRCheckOneProjectionPerRow proves the index projection runs exactly once per
-// COMPLETED group and zero times for an incomplete one. The counter is an atomic
-// shared to the closure so the count is observed at the seam boundary.
 func v41IRCheckOneProjectionPerRow(t *testing.T, m *Model, f v41SRFixture) {
 	t.Helper()
 	state, err := NewV41AttentionState(f.Width, f.Ratio)
@@ -207,16 +147,11 @@ func v41IRCheckOneProjectionPerRow(t *testing.T, m *Model, f v41SRFixture) {
 	if got := atomic.LoadInt64(&calls); got != int64(wantGroups) {
 		t.Fatalf("projectIndex called %d times total, want exactly %d (n/ratio)", got, wantGroups)
 	}
-	// Older compressed rows are never reprojected: the count equals the emitted
-	// group count, not the position count.
 	if got := atomic.LoadInt64(&calls); got == int64(len(f.Inputs)) {
 		t.Fatalf("projectIndex called once per position (%d); older rows were reprojected", got)
 	}
 }
 
-// v41IRCheckParity proves the published KV latent equals the production
-// v41CompressedRows row for the same group, and the published index key equals an
-// independently recomputed projection of that row.
 func v41IRCheckParity(t *testing.T, m *Model, f v41SRFixture) {
 	t.Helper()
 	state, err := NewV41AttentionState(f.Width, f.Ratio)
@@ -253,8 +188,6 @@ func v41IRCheckParity(t *testing.T, m *Model, f v41SRFixture) {
 		if !rowsEqual(latent, wantKV) {
 			t.Fatalf("pos=%d published KV latent does not match production v41CompressedRows", pos)
 		}
-		// The index key is an independent projection of the pooled row. Its
-		// expected values come from a from-scratch float64 dot, not matRows.
 		wantIdx := v41IRRefProject(idxW, wantKV, f.Width, f.Width)
 		if len(indexKey) != f.Width {
 			t.Fatalf("pos=%d index key width %d, want %d", pos, len(indexKey), f.Width)
@@ -264,8 +197,6 @@ func v41IRCheckParity(t *testing.T, m *Model, f v41SRFixture) {
 				t.Fatalf("pos=%d index key[%d]=%v, independent reference %v", pos, d, indexKey[d], wantIdx[d])
 			}
 		}
-		// The index key must be a DISTINCT operand from the KV row: a projection
-		// weight that is not the identity means the two rows cannot be equal.
 		if rowsEqual(indexKey, latent) {
 			t.Fatalf("pos=%d index key aliases the KV latent; the operands are not distinct", pos)
 		}
@@ -280,8 +211,6 @@ func v41IRCheckParity(t *testing.T, m *Model, f v41SRFixture) {
 	}
 }
 
-// v41IRCheckIncompleteEmitsNothing proves an incomplete group emits neither a
-// latent nor an index key and never calls projectIndex.
 func v41IRCheckIncompleteEmitsNothing(t *testing.T, m *Model, f v41SRFixture) {
 	t.Helper()
 	state, err := NewV41AttentionState(f.Width, f.Ratio)
@@ -294,7 +223,6 @@ func v41IRCheckIncompleteEmitsNothing(t *testing.T, m *Model, f v41SRFixture) {
 	projKV := v41IRProjector(f.WKV, f.Width, f.Hidden)
 	projScore := v41IRProjector(f.WGate, f.Width, f.Hidden)
 
-	// Ratio-1 positions are strictly inside the first group; none may emit.
 	for pos := 0; pos < f.Ratio-1; pos++ {
 		latent, indexKey, emitted, start, end, err := state.appendCompressorSourceIndex(
 			0, f.Ratio, pos, f.Inputs[pos], mustPool(t, f.Ratio, f.Width),
@@ -323,9 +251,6 @@ func v41IRCheckIncompleteEmitsNothing(t *testing.T, m *Model, f v41SRFixture) {
 	}
 }
 
-// v41IRCheckSourceAndRangeIdentity proves IndexKeys returns the published rows in
-// group order at the correct [start,end), and the reader seam returns the
-// matching row for each group-closing position.
 func v41IRCheckSourceAndRangeIdentity(t *testing.T, m *Model, f v41SRFixture) {
 	t.Helper()
 	state, err := NewV41AttentionState(f.Width, f.Ratio)
@@ -337,8 +262,6 @@ func v41IRCheckSourceAndRangeIdentity(t *testing.T, m *Model, f v41SRFixture) {
 	projKV := v41IRProjector(f.WKV, f.Width, f.Hidden)
 	projScore := v41IRProjector(f.WGate, f.Width, f.Hidden)
 
-	// Each published row is captured at its own [start,end) so range identity is
-	// asserted against the seam's returned key, not a positional guess.
 	type pub struct {
 		row   []float32
 		start int
@@ -377,8 +300,6 @@ func v41IRCheckSourceAndRangeIdentity(t *testing.T, m *Model, f v41SRFixture) {
 		}
 	}
 
-	// The reader seam resolves the group-closing position to exactly the matching
-	// published row.
 	for i := range published {
 		pos := published[i].end - 1
 		got, err := m.v41IndexReaderStep(0, 0, pos, state)
@@ -388,7 +309,6 @@ func v41IRCheckSourceAndRangeIdentity(t *testing.T, m *Model, f v41SRFixture) {
 		if !rowsEqual(got, published[i].row) {
 			t.Fatalf("reader seam pos=%d returned a row that does not match group %d", pos, i)
 		}
-		// A returned copy must not alias the publication's backing array.
 		if len(got) > 0 {
 			before := got[0]
 			got[0] = before + 1
@@ -403,13 +323,9 @@ func v41IRCheckSourceAndRangeIdentity(t *testing.T, m *Model, f v41SRFixture) {
 	}
 }
 
-// v41IRCheckRefusals proves the reader seam refuses missing, stale,
-// duplicate/out-of-order and wrong-source publications with the typed
-// ErrV41ForwardStage, and that each refusal is a pure read (state unchanged).
 func v41IRCheckRefusals(t *testing.T, m *Model, f v41SRFixture) {
 	t.Helper()
 
-	// ---- missing publication ----
 	empty, err := NewV41AttentionState(f.Width, f.Ratio)
 	if err != nil {
 		t.Fatalf("NewV41AttentionState: %v", err)
@@ -418,7 +334,6 @@ func v41IRCheckRefusals(t *testing.T, m *Model, f v41SRFixture) {
 		t.Fatalf("missing publication error = %v, want ErrV41ForwardStage", err)
 	}
 
-	// ---- stale publication ----
 	stale, err := NewV41AttentionState(f.Width, f.Ratio)
 	if err != nil {
 		t.Fatalf("NewV41AttentionState: %v", err)
@@ -427,8 +342,6 @@ func v41IRCheckRefusals(t *testing.T, m *Model, f v41SRFixture) {
 	projectIndex := v41IRProjector(idxW, f.Width, f.Width)
 	projKV := v41IRProjector(f.WKV, f.Width, f.Hidden)
 	projScore := v41IRProjector(f.WGate, f.Width, f.Hidden)
-	// Publish exactly one group (positions 0..ratio-1), then ask the reader for
-	// the SECOND group-closing position: the publication ends behind it.
 	for pos := 0; pos < f.Ratio; pos++ {
 		if _, _, _, _, _, err := stale.appendCompressorSourceIndex(
 			0, f.Ratio, pos, f.Inputs[pos], mustPool(t, f.Ratio, f.Width),
@@ -444,7 +357,6 @@ func v41IRCheckRefusals(t *testing.T, m *Model, f v41SRFixture) {
 		t.Fatalf("refused stale read mutated indexPublishedEnd %d -> %d", staleEnd, stale.indexPublishedEnd[0])
 	}
 
-	// ---- wrong source layer ----
 	full, err := NewV41AttentionState(f.Width, f.Ratio)
 	if err != nil {
 		t.Fatalf("NewV41AttentionState: %v", err)
@@ -456,21 +368,16 @@ func v41IRCheckRefusals(t *testing.T, m *Model, f v41SRFixture) {
 			t.Fatalf("full seed pos=%d: %v", pos, err)
 		}
 	}
-	// The layer's plan declares source 0; naming source 1 must refuse rather than
-	// read another layer's stream.
 	if _, err := m.v41IndexReaderStep(0, 1, f.Ratio-1, full); !errors.Is(err, ErrV41ForwardStage) {
 		t.Fatalf("wrong source layer error = %v, want ErrV41ForwardStage", err)
 	}
 
-	// ---- duplicate/out-of-order publication (a hole in the contiguous set) ----
 	holed, err := NewV41AttentionState(f.Width, f.Ratio)
 	if err != nil {
 		t.Fatalf("NewV41AttentionState: %v", err)
 	}
 	holed.indexPublishedEnd[0] = 2
 	holed.indexPublications[v41AttentionPublicationKey{sourceLayer: 0, start: 0, end: 1}] = []float32{1, 1, 1}
-	// Row at start=1 missing: IndexKeys detects the hole and the reader refuses,
-	// even though indexPublishedEnd already claims to cover the range.
 	if _, ok := holed.IndexKeys(0); ok {
 		t.Fatal("IndexKeys accepted a set with a hole; the contiguity oracle is not load-bearing")
 	}
@@ -478,7 +385,6 @@ func v41IRCheckRefusals(t *testing.T, m *Model, f v41SRFixture) {
 		t.Fatalf("hole-in-publication error = %v, want ErrV41ForwardStage", err)
 	}
 
-	// The refusals above must not have mutated the reader-visible state.
 	for _, st := range []*V41AttentionState{empty, stale, full, holed} {
 		if st.partialInputs == nil && st.partialPositions == nil {
 			continue

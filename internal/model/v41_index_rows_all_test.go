@@ -10,7 +10,6 @@ import (
 	"testing"
 )
 
-// Preserve the prior full-sort algorithm as the focused equivalence oracle.
 func v41IndexRowsAllSortedOracle(logits []float32, compressLen, topK, offset int, candidates []bool) ([]int32, error) {
 	if compressLen < 0 || compressLen > len(logits) {
 		return nil, fmt.Errorf("v41 index rows: compress length %d outside [0,%d]", compressLen, len(logits))

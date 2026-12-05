@@ -6,12 +6,6 @@ import (
 	"time"
 )
 
-// #2182: each FAK_ABLATE_* wire-lever env token must map to the runtime lever it names at
-// gateway construction, COMPOSING with (never replacing) the Config flag — the same
-// `cfg.X || envEnabled(...)` pattern CacheTTL1H ships. These tests pin the mapping for the
-// three tokens this issue wires (bp_plan, prefix_guard, uncached_trim); ttl_1h was already
-// wired and keeps its own coverage.
-
 func newAblateLeverServer(t *testing.T, cfg Config) *Server {
 	t.Helper()
 	if cfg.EngineID == "" {
@@ -35,7 +29,6 @@ func TestAblateBPPlanEnvArmsVCacheAnchor(t *testing.T) {
 	if s := newAblateLeverServer(t, Config{}); !s.vcacheAnchor {
 		t.Fatalf("FAK_ABLATE_BP_PLAN=1 did not arm the PlaceAnthropicCacheBreakpoint pre-flight (vcacheAnchor)")
 	}
-	// Compose, not replace: the guard flag alone still arms the lever with the env unset.
 	t.Setenv("FAK_ABLATE_BP_PLAN", "")
 	if s := newAblateLeverServer(t, Config{VCacheAnchor: true}); !s.vcacheAnchor {
 		t.Fatalf("Config.VCacheAnchor no longer arms the lever once the ablation env is wired")
@@ -65,18 +58,11 @@ func TestAblateUncachedTrimEnvArmsElideDefault(t *testing.T) {
 		t.Fatalf("FAK_ABLATE_UNCACHED_TRIM=1 armed elideResultBytes=%d, want the documented default %d",
 			s.elideResultBytes, DefaultElideResultBytes)
 	}
-	// An explicit configured threshold wins verbatim over the arm's default.
 	if s := newAblateLeverServer(t, Config{ElideResultBytes: 1234}); s.elideResultBytes != 1234 {
 		t.Fatalf("explicit ElideResultBytes=1234 became %d under the ablation env", s.elideResultBytes)
 	}
 }
 
-// TestPrefixGuardWitnessesDeterminism drives the armed guard through the same per-turn seam
-// both live passthrough finalizers use and checks the verdict fold: an un-anchored turn is
-// unknown, the first anchored digest primes the baseline (stable), a repeat is stable, and a
-// diverging digest is one mutation that re-primes the baseline. The rendered
-// fak_prefix_guard_* family must carry the same counts (the metric-family witness the
-// ablation arm reads).
 func TestPrefixGuardWitnessesDeterminism(t *testing.T) {
 	t.Setenv("FAK_ABLATE_PREFIX_GUARD", "1")
 	s := newAblateLeverServer(t, Config{})
@@ -105,9 +91,6 @@ func TestPrefixGuardWitnessesDeterminism(t *testing.T) {
 	}
 }
 
-// TestPrefixGuardOffFoldsNothing pins the no-default-flip contract: with neither the config
-// flag nor the ablation env set, the guard folds nothing and the family stays at its
-// emit-at-0 zeros — the arm's off-baseline really is a no-op.
 func TestPrefixGuardOffFoldsNothing(t *testing.T) {
 	s := newAblateLeverServer(t, Config{})
 	s.observeHarnessCoherenceAndArm("trace-1", time.Now(), "aaa", false, "", false, false, 0, 0, 0)

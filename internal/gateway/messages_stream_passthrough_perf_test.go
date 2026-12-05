@@ -1,16 +1,5 @@
 package gateway
 
-// Reproduction + regression tests for #14110: the Anthropic RAW streaming
-// passthrough used to stamp its durable perf row with the CLIENT-REQUESTED model
-// id, so a router alias serving a different checkpoint left rows that could not
-// answer "which model actually ran"; and a turn whose upstream never reported a
-// token count read as a free 0/0 turn instead of "unobserved".
-//
-// Every assertion here drives the bug through APIs the pre-fix tree already has
-// (the /v1/messages relay, the durable ledger file, the perf Report shape), so
-// the red-then-green symptom witness can overlay this file onto the parent and
-// watch it fail there.
-
 import (
 	"bytes"
 	"encoding/json"
@@ -26,8 +15,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/perfledger"
 )
 
-// newAnthropicPassthroughServer stands up a gateway fronting an Anthropic-wire
-// upstream that replays sse verbatim, with a durable perf ledger under dir.
 func newAnthropicPassthroughServer(t *testing.T, sse string, dir string) (*Server, *perfledger.Writer) {
 	t.Helper()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +37,6 @@ func newAnthropicPassthroughServer(t *testing.T, sse string, dir string) (*Serve
 	return srv, w
 }
 
-// postStreamedMessages posts one streamed /v1/messages turn for reqModel.
 func postStreamedMessages(t *testing.T, h http.Handler, reqModel string) {
 	t.Helper()
 	inbound := []byte(`{"model":"` + reqModel + `","max_tokens":64,"stream":true,` +
@@ -65,8 +51,6 @@ func postStreamedMessages(t *testing.T, h http.Handler, reqModel string) {
 	}
 }
 
-// lastPerfRow closes the ledger and returns its final row plus the raw JSON of
-// that row (for fields the typed Record may not name yet).
 func lastPerfRow(t *testing.T, w *perfledger.Writer, path string) (perfledger.Record, map[string]any) {
 	t.Helper()
 	if err := w.Close(); err != nil {
@@ -88,10 +72,6 @@ func lastPerfRow(t *testing.T, w *perfledger.Writer, path string) (perfledger.Re
 }
 
 // fak-test:runtime fast est=500ms lane=default
-// TestPassthroughPerfRowCarriesServedModelAndUsage is the #14110 reproduction:
-// the client asks for "test-model" (a router alias), the upstream reports it
-// actually served RadixArk/Qwen3.8-27B-NVFP4 with real usage — the durable row
-// must carry the SERVED name and the nonzero counts, not the requested alias.
 func TestPassthroughPerfRowCarriesServedModelAndUsage(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -139,10 +119,6 @@ func TestPassthroughPerfRowCarriesServedModelAndUsage(t *testing.T) {
 }
 
 // fak-test:runtime fast est=500ms lane=default
-// TestPassthroughPerfRowMarksUnreportedUsage proves the honest-marker half of
-// #14110: an upstream that relays content but never reports a token count leaves
-// a row whose zeros mean "unobserved", stamped usage_unreported instead of
-// masquerading as a free turn.
 func TestPassthroughPerfRowMarksUnreportedUsage(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -180,7 +156,6 @@ func TestPassthroughPerfRowMarksUnreportedUsage(t *testing.T) {
 	if v, present := raw["usage_unreported"]; !present || v != true {
 		t.Errorf("row must be marked usage_unreported=true: content flowed with no upstream usage (raw=%v)", v)
 	}
-	// The served model is still captured even when usage is absent.
 	if row.Model != "served-x" {
 		t.Errorf("row model = %q, want served-x", row.Model)
 	}

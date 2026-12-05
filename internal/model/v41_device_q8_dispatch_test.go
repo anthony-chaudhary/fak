@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// fakeV41DeviceQ8 is a CPU stand-in for the device dispatcher. It records every call and
-// returns Rows*Hidden sums filled with the sum of pick weights, so tests can see the layer
-// went through one dispatch and got its output back.
 type fakeV41DeviceQ8 struct {
 	calls []v41DeviceQ8Call
 	err   error
@@ -57,7 +54,6 @@ func TestV41DeviceQ8RefusalDecision(t *testing.T) {
 	}
 }
 
-// zeroF32 returns zero through a function so the NaN in the nan-weight case is not constant-folded away.
 func zeroF32() float32 { return 0 }
 
 func TestV41HybridDeviceRoutedGateCountersAndError(t *testing.T) {
@@ -70,18 +66,15 @@ func TestV41HybridDeviceRoutedGateCountersAndError(t *testing.T) {
 
 	m := &Model{}
 	m.Cfg.HiddenSize = dim
-	// No state installed: nothing handled, no panic.
 	if _, handled, _ := m.v41HybridDeviceRouted(0, hidden, picks); handled {
 		t.Fatal("nil hybrid state must not handle the layer")
 	}
 	m.v41Hybrid = newV41HybridServeState(placement, nil)
 
-	// Host-placed layer belongs to the host hook: not handled here, not counted here.
 	if _, handled, _ := m.v41HybridDeviceRouted(5, hidden, picks); handled {
 		t.Fatal("host layer must not take the device route")
 	}
 
-	// Device layer, no dispatcher bound: counted fallback, existing route kept.
 	noDisp := v41HybridCounter(v41HybridVarFallback + v41HybridReasonNoDispatcher)
 	if _, handled, _ := m.v41HybridDeviceRouted(0, hidden, picks); handled {
 		t.Fatal("unbound dispatcher must fall back")
@@ -90,7 +83,6 @@ func TestV41HybridDeviceRoutedGateCountersAndError(t *testing.T) {
 		t.Fatalf("fallback_no_device_dispatcher delta=%d want 1", got)
 	}
 
-	// Bound: one dispatch for all picks of the layer, output returned, counter advances.
 	fake := &fakeV41DeviceQ8{}
 	m.bindV41DeviceQ8(fake)
 	dev := v41HybridCounter(v41HybridVarDeviceQ8)
@@ -108,19 +100,16 @@ func TestV41HybridDeviceRoutedGateCountersAndError(t *testing.T) {
 		t.Fatalf("device_q8_calls delta=%d want 1", got)
 	}
 
-	// A non-finite weight is refused before the dispatcher sees it.
 	bad := []routePick{{expert: 1, weight: float32(zeroF32() / zeroF32())}}
 	if _, handled, _ := m.v41HybridDeviceRouted(0, hidden, bad); handled || len(fake.calls) != 1 {
 		t.Fatalf("nonfinite weight reached the dispatcher handled=%v calls=%d", handled, len(fake.calls))
 	}
 
-	// A dispatch error is returned, not swallowed.
 	fake.err = errors.New("device lost")
 	if _, handled, err := m.v41HybridDeviceRouted(0, hidden, picks); !handled || !errors.Is(err, ErrV41HybridRouting) {
 		t.Fatalf("dispatch error handled=%v err=%v want handled and ErrV41HybridRouting", handled, err)
 	}
 
-	// Flag off: nothing handled even with a dispatcher bound.
 	t.Setenv(V41Q8ContractEnvVar, "")
 	fake.err = nil
 	if _, handled, _ := m.v41HybridDeviceRouted(0, hidden, picks); handled {

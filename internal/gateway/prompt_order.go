@@ -18,12 +18,8 @@ var (
 	// reCompactionSummary matches <summary>...</summary> or <compaction_summary>...</compaction_summary> blocks.
 	reCompactionSummary = regexp.MustCompile(`(?is)<(?:summary|compaction_summary)>.*?</(?:summary|compaction_summary)>`)
 
-	// reVolatileLine matches standalone lines carrying ephemeral or dynamic session metadata,
-	// with optional leading markdown bullet prefixes (-, *, •).
 	reVolatileLine = regexp.MustCompile(`(?im)^\s*(?:[-*•]\s+)?(?:Today(?:'s date)?(?:\s+is|:)?|Current (?:date|time)(?:\s+is|:)?|Date:|Timestamp:|Working directory:|Current directory:|Workspace root:|CWD:|Git branch:|Current branch:|Git status:|Turn(?: count)?:|Current turn:|(?:Session(?: ID)?|Conversation ID|Run ID|Trace ID|Request ID):\s*[0-9a-zA-Z_.-]+|(?:PID|Process(?: ID)?):\s*\d+)[^\n]*$`)
 
-	// reVolatileTokenLine matches lines carrying ephemeral session tokens, RFC-4122 UUIDs,
-	// or ephemeral worktree/temp paths (.worktrees/<name>, /tmp/, /var/folders/).
 	reVolatileTokenLine = regexp.MustCompile(`(?:\bses_[0-9a-zA-Z]+\b|\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\b|(?:^|[\s"'(=:/\\])\.worktrees[\\/][^\s"'` + "`" + `]+|(?:^|[\s"'(=:])(?:/tmp/|/var/folders/)[^\s"'` + "`" + `]*)`)
 
 	// reVolatileInline matches inline clauses or sentences carrying dynamic timestamps or session info.
@@ -77,8 +73,6 @@ func CanonicalizeTools(tools []responsesTool) []responsesTool {
 	})
 }
 
-// CanonicalizeToolDefs sorts agent tool definitions deterministically (alphabetically by function name)
-// and canonicalizes each tool's Parameters JSON object keys recursively.
 func CanonicalizeToolDefs(tools []agent.ToolDef) []agent.ToolDef {
 	if len(tools) == 0 {
 		return tools
@@ -94,9 +88,6 @@ func CanonicalizeToolDefs(tools []agent.ToolDef) []agent.ToolDef {
 	})
 }
 
-// canonicalizeJSONRaw recursively sorts JSON object keys in raw while preserving
-// large integer precision via json.Decoder.UseNumber. Empty/nil inputs and non-JSON
-// payloads are returned unchanged.
 func canonicalizeJSONRaw(raw json.RawMessage) json.RawMessage {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return raw
@@ -132,10 +123,6 @@ func ExtractCompactionSummary(s string) (string, string) {
 	return cleaned, summary
 }
 
-// ExtractVolatileMetadata extracts ephemeral session metadata (timestamps, turn counters, session IDs,
-// working directories, git status blocks, and ephemeral paths/tokens) from standing instructions or
-// system prompt text, returning the cleaned text and extracted items.
-// Fenced code blocks (```) are preserved verbatim, and empty <env></env> shells are dropped.
 func ExtractVolatileMetadata(s string) (string, []string) {
 	var extracted []string
 
@@ -278,8 +265,6 @@ func cleanWhitespace(s string) string {
 	return strings.TrimSpace(s)
 }
 
-// RenderInvariantPrefix serializes Tier 0 (invariant standing instructions + canonically sorted tools)
-// into a deterministic byte stream starting from Byte Offset 0.
 func RenderInvariantPrefix(instructions string, tools []responsesTool) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("instructions:\n")
@@ -316,8 +301,6 @@ func EstimateTokensBytes(b []byte) int {
 	return (len(b) + 3) / 4
 }
 
-// ComputePrefixBlockAlignment computes the proportion of 1024-token blocks in post-compaction
-// prefix that align with 1024-token block boundaries of pre-compaction prefix.
 func ComputePrefixBlockAlignment(preCompactionPrefix, postCompactionPrefix []byte) float64 {
 	tokPost := EstimateTokensBytes(postCompactionPrefix)
 	if tokPost == 0 {
@@ -347,17 +330,6 @@ func ComputePrefixBlockAlignment(preCompactionPrefix, postCompactionPrefix []byt
 	return 1.0
 }
 
-// CanonicalizeResponsesPrefix stabilizes the prefix for Responses requests across compaction boundaries:
-// Tier 0 (Invariant Prefix at Byte Offset 0):
-//   - Base developer / system instructions (stripped of volatile metadata and compaction summary)
-//   - Alphabetically sorted canonical tool definitions
-//
-// Tier 1 (Pruned History & Summary):
-//   - Post-compaction summary block anchored strictly after Tier 0 as root of pruned history
-//   - Preserved recent turn sequence
-//   - Volatile session metadata relocated to suffix of latest user message
-//
-// Returns (stabilizedInstructions, sortedTools, stabilizedMessages, prefixReuseRatio).
 func CanonicalizeResponsesPrefix(
 	instructions string,
 	tools []responsesTool,
@@ -408,8 +380,6 @@ func CanonicalizeResponsesPrefix(
 
 	for i := startIdx; i < len(messages); i++ {
 		msg := messages[i]
-		// Summary tags in conversation or tool output are data, not permission to
-		// promote those bytes to system instructions before result admission.
 		trustedSummary := msg.Role == agent.RoleSystem || msg.Role == "developer"
 		if trustedSummary && summaryBlock == "" && reCompactionSummary.MatchString(msg.Content) {
 			cleaned, s := ExtractCompactionSummary(msg.Content)
@@ -540,8 +510,6 @@ type CanonicalizeStats struct {
 	CacheBreakpointTier     PromptTier   `json:"cache_breakpoint_tier"`
 }
 
-// DeterministicPromptCanonicalizer reorganizes prompt messages and tool definitions into
-// canonical tiers (Tiers 1-4 prefix, Tier 5 dynamic history) to maximize prefix cache reuse.
 type DeterministicPromptCanonicalizer struct {
 	StripVolatileEphemera bool
 	NormalizeTools        bool
@@ -571,8 +539,6 @@ func (c DeterministicPromptCanonicalizer) shouldInsertCacheBreakpoint() bool {
 	return true
 }
 
-// ClassifyPromptSection categorizes a prompt message into canonical tiers 1 to 5
-// based on message role and content markers.
 func ClassifyPromptSection(content string, role string) int {
 	r := strings.ToLower(strings.TrimSpace(role))
 	c := strings.ToLower(strings.TrimSpace(content))
@@ -1023,10 +989,6 @@ func normalizeToolDeclarationText(s string) string {
 	return s
 }
 
-// CanonicalizeMessages sorts messages into canonical 5 tiers (Tier 1 System -> Tier 2 Tools ->
-// Tier 3 Project Rules -> Tier 4 Repo Context -> Tier 5 Dynamic Turns), preserves the chronological
-// order of messages within Tier 5, hoists volatile ephemera out of Tiers 1-4 into Tier 5,
-// and returns the canonicalized messages along with a detailed CanonicalizeReport.
 func (c *DeterministicPromptCanonicalizer) CanonicalizeMessages(messages []agent.Message) ([]agent.Message, CanonicalizeReport) {
 	report := CanonicalizeReport{
 		OriginalCount: len(messages),
@@ -1054,9 +1016,6 @@ func (c *DeterministicPromptCanonicalizer) CanonicalizeMessages(messages []agent
 	return outMsgs, report
 }
 
-// CanonicalizePromptMessages canonicalizes messages and tools into prompt prefix tiers (1-4)
-// followed by dynamic history (Tier 5), sorting tools and hoisting volatile metadata,
-// and setting an explicit provider cache breakpoint at the prefix boundary (or longest stable prefix).
 func (c DeterministicPromptCanonicalizer) CanonicalizePromptMessages(
 	messages []agent.Message,
 	tools []responsesTool,
@@ -1224,8 +1183,6 @@ func (c DeterministicPromptCanonicalizer) CanonicalizePromptMessages(
 	return outMessages, sortedTools, stats
 }
 
-// CanonicalizePromptMessagesWithToolDefs canonicalizes messages and agent tool definitions into
-// canonical tiers, sorting tool definitions alphabetically by function name.
 func (c DeterministicPromptCanonicalizer) CanonicalizePromptMessagesWithToolDefs(
 	messages []agent.Message,
 	tools []agent.ToolDef,
@@ -1245,18 +1202,12 @@ func (c DeterministicPromptCanonicalizer) CanonicalizePromptMessagesWithToolDefs
 	return outMsgs, sortedTools, stats
 }
 
-// CanonicalizePromptOrder canonicalizes a slice of messages into the canonical
-// order (Tier 1 System -> Tier 2 Tools -> Tier 3 Project Rules -> Tier 4 Repo Context -> Tier 5 Dynamic Turns),
-// hoists volatile session metadata from static tiers to the dynamic suffix, and marks
-// an explicit provider cache breakpoint at the boundary of the stable prefix.
 func CanonicalizePromptOrder(messages []agent.Message) []agent.Message {
 	c := DefaultDeterministicPromptCanonicalizer()
 	out, _, _ := c.CanonicalizePromptMessages(messages, nil)
 	return out
 }
 
-// CanonicalizePromptOrder canonicalizes a slice of messages into the canonical
-// order using the receiver's configuration.
 func (c DeterministicPromptCanonicalizer) CanonicalizePromptOrder(messages []agent.Message) []agent.Message {
 	out, _, _ := c.CanonicalizePromptMessages(messages, nil)
 	return out

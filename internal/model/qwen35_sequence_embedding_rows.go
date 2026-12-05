@@ -7,9 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// qwen35EmbeddingRows gathers a bounded, ordered F32 embedding panel for a
-// sequence request. It validates the complete source and destination contract
-// before allocating or indexing either representation.
 func (s *Session) qwen35EmbeddingRows(ids []int) ([]float32, error) {
 	if s == nil || s.M == nil || s.Backend == nil {
 		return nil, fmt.Errorf("model: Qwen sequence embedding rows require a session, model, and backend")
@@ -88,9 +85,6 @@ func (s *Session) qwen35EmbeddingRows(ids []int) ([]float32, error) {
 	return rows, nil
 }
 
-// qwen35SequenceOutputHeadFits checks the representation lmHeadMatHAL will
-// actually stage. Row-gathering the input table is only safe when request
-// construction will not immediately replace it with an oversized F32 head.
 func (s *Session) qwen35SequenceOutputHeadFits() bool {
 	capper, ok := s.Backend.(weightBufferCapBackend)
 	if !ok || capper.MaxWeightBufferBytes() <= 0 {

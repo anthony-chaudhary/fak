@@ -12,30 +12,14 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// ErrModelOptNVFP4Config reports a ModelOpt quantization declaration fak does
-// not admit: a non-NVFP4/non-MIXED_PRECISION algorithm, a group outside the
-// NVFP4 (4-bit group-16) / MXFP8 (8-bit group-32) envelope, or a mixed group
-// whose weights and input_activations specs disagree.
 var ErrModelOptNVFP4Config = errors.New("model: unsupported ModelOpt quantization config")
 
-// ErrModelOptMixedGroupUnsupported reports a detected ModelOpt mixed-precision
-// (NVFP4 + MXFP8) checkpoint: fak detects and validates the declaration, but
-// mixed-precision execution is not wired yet (fak#14364, fak#14365), so the
-// loader refuses with this error before any tensor is quantized or resident.
 var ErrModelOptMixedGroupUnsupported = errors.New("model: ModelOpt mixed-precision group not executable (execution is not wired yet: fak#14364, fak#14365)")
 
-// ErrModelOptNVFP4Checkpoint reports a sharded ModelOpt NVFP4 checkpoint whose
-// layout the loader refuses (split triples, duplicate canonical names, missing
-// shards).
 var ErrModelOptNVFP4Checkpoint = errors.New("model: invalid ModelOpt NVFP4 checkpoint")
 
-// ModelOptMXFP8BlockSize is the block size of a ModelOpt MXFP8 group (8-bit
-// group-32, E8M0 scales), the second kind admitted in a MIXED_PRECISION
-// declaration alongside NVFP4's compute.NVFP4BlockSize.
 const ModelOptMXFP8BlockSize = 32
 
-// ModelOptMixedGroupKind names the quantization format of one ModelOpt
-// mixed-precision config group.
 type ModelOptMixedGroupKind string
 
 const (
@@ -50,9 +34,6 @@ type ModelOptMixedQuantSpec struct {
 	Dynamic   bool
 }
 
-// ModelOptMixedGroupSpec is one ModelOpt mixed-precision config group: the
-// format it quantizes (kind), how weights and optionally activations are
-// quantized, and how many layer targets it covers.
 type ModelOptMixedGroupSpec struct {
 	Name    string
 	Kind    ModelOptMixedGroupKind
@@ -61,19 +42,12 @@ type ModelOptMixedGroupSpec struct {
 	Targets int
 }
 
-// ModelOptMixedConfig is the parsed summary of a ModelOpt MIXED_PRECISION
-// declaration (config.json quant_method "modelopt_mixed" config_groups, or
-// hf_quant_config.json quant_algo "MIXED_PRECISION").
 type ModelOptMixedConfig struct {
 	QuantAlgo       string
 	Groups          []ModelOptMixedGroupSpec // sorted by group name
 	QuantizedLayers int
 }
 
-// ModelOptNVFP4Config is the admitted subset of a ModelOpt NVFP4 declaration.
-// A mixed NVFP4+MXFP8 declaration sets Mixed (and leaves GroupSize 0): fak
-// detects and validates it, but the loader refuses execution until
-// fak#14364/#14365 wire mixed-precision kernels.
 type ModelOptNVFP4Config struct {
 	QuantAlgo      string
 	GroupSize      int
@@ -88,8 +62,6 @@ type modelOptQuantDecl struct {
 	ExcludeModules []string `json:"exclude_modules"`
 }
 
-// modelOptQuantSpecDecl is one weights/input_activations spec inside a ModelOpt
-// mixed-precision group or quantized_layers entry.
 type modelOptQuantSpecDecl struct {
 	NumBits   int    `json:"num_bits"`
 	GroupSize int    `json:"group_size"`
@@ -98,24 +70,17 @@ type modelOptQuantSpecDecl struct {
 	Strategy  string `json:"strategy"`
 }
 
-// modelOptMixedGroupDecl is one config_groups entry of a ModelOpt
-// MIXED_PRECISION declaration (nvidia/Kimi-K3.1-Pro-NVFP4 shape).
 type modelOptMixedGroupDecl struct {
 	Weights          *modelOptQuantSpecDecl `json:"weights"`
 	InputActivations *modelOptQuantSpecDecl `json:"input_activations"`
 	Targets          []string               `json:"targets"`
 }
 
-// modelOptLayerQuantDecl is one quantized_layers entry of a MIXED_PRECISION
-// declaration.
 type modelOptLayerQuantDecl struct {
 	Weights          *modelOptQuantSpecDecl `json:"weights"`
 	InputActivations *modelOptQuantSpecDecl `json:"input_activations"`
 }
 
-// modelOptMixedDecl is the full ModelOpt quantization declaration superset: the
-// plain NVFP4 fields (embedded, so plain checkpoints parse unchanged) plus the
-// mixed-precision config_groups/quantized_layers/ignore payload.
 type modelOptMixedDecl struct {
 	modelOptQuantDecl
 	ConfigGroups    map[string]modelOptMixedGroupDecl `json:"config_groups"`
@@ -123,14 +88,6 @@ type modelOptMixedDecl struct {
 	Ignore          []string                          `json:"ignore"`
 }
 
-// ReadModelOptNVFP4Config detects a ModelOpt quantization declaration in dir. It
-// reads both forms vLLM's ModelOpt quantization config accepts: config.json
-// quantization_config {"quant_method":"modelopt","quant_algo":"NVFP4"} and the
-// hf_quant_config.json {"producer":{"name":"modelopt"},"quantization":{...}}.
-// A mixed NVFP4+MXFP8 declaration (config.json quant_method "modelopt_mixed"
-// with config_groups, or quant_algo "MIXED_PRECISION") also detects: ok is true
-// with Mixed summarizing the config groups. ok is false when neither file
-// declares ModelOpt quantization.
 func ReadModelOptNVFP4Config(dir string) (cfg ModelOptNVFP4Config, ok bool, err error) {
 	var decl *modelOptMixedDecl
 	if b, rerr := os.ReadFile(filepath.Join(dir, "config.json")); rerr == nil {
@@ -184,11 +141,6 @@ func ReadModelOptNVFP4Config(dir string) (cfg ModelOptNVFP4Config, ok bool, err 
 	}, true, nil
 }
 
-// readModelOptMixedConfig summarizes a MIXED_PRECISION declaration. Groups come
-// from config.json config_groups; an hf-only mixed checkpoint (no config.json
-// config_groups) still detects, with empty Groups, and is refused at load.
-// The plain top-level GroupSize check does not apply: mixed groups carry their
-// own per-group sizes (NVFP4 16, MXFP8 32).
 func readModelOptMixedConfig(decl *modelOptMixedDecl) (ModelOptNVFP4Config, bool, error) {
 	groups, err := parseModelOptMixedGroups(decl.ConfigGroups)
 	if err != nil {
@@ -205,9 +157,6 @@ func readModelOptMixedConfig(decl *modelOptMixedDecl) (ModelOptNVFP4Config, bool
 	}, true, nil
 }
 
-// modelOptMixedGroupKind maps a ModelOpt quant spec onto the mixed-precision
-// group kind fak admits: 4-bit group-16 is NVFP4, 8-bit group-32 is MXFP8;
-// anything else (including a non-float quant type) is refused.
 func modelOptMixedGroupKind(spec modelOptQuantSpecDecl) (ModelOptMixedGroupKind, error) {
 	if spec.Type != "" && !strings.EqualFold(spec.Type, "float") {
 		return "", fmt.Errorf("%w: quant type %q (only float is admitted)", ErrModelOptNVFP4Config, spec.Type)
@@ -223,9 +172,6 @@ func modelOptMixedGroupKind(spec modelOptQuantSpecDecl) (ModelOptMixedGroupKind,
 	}
 }
 
-// parseModelOptMixedGroups validates config_groups into a per-group summary
-// sorted by group name. A group's kind comes from its weights spec;
-// input_activations, when present, must resolve to the same kind.
 func parseModelOptMixedGroups(groups map[string]modelOptMixedGroupDecl) ([]ModelOptMixedGroupSpec, error) {
 	names := make([]string, 0, len(groups))
 	for name := range groups {
@@ -276,11 +222,6 @@ func modelOptMixedKindLabel(kind ModelOptMixedGroupKind) string {
 	}
 }
 
-// refuseModelOptMixed builds the typed load-time refusal for a detected ModelOpt
-// mixed-precision checkpoint, naming every group kind execution would need.
-// Detection and validation succeeded; mixed-precision execution is not wired
-// yet (fak#14364, fak#14365). Only the two admitted kinds can appear: the
-// parser refuses every other envelope before a summary exists.
 func refuseModelOptMixed(mixed *ModelOptMixedConfig) error {
 	if len(mixed.Groups) == 0 {
 		return fmt.Errorf("%w: MIXED_PRECISION declaration with no parsable config groups", ErrModelOptMixedGroupUnsupported)
@@ -309,9 +250,6 @@ func refuseModelOptMixed(mixed *ModelOptMixedConfig) error {
 	return fmt.Errorf("%w: %s", ErrModelOptMixedGroupUnsupported, strings.Join(parts, " + "))
 }
 
-// qwen35CanonicalWeightName maps a checkpoint tensor name onto the canonical
-// name the forward resolves, mirroring materializeQwen35Tensors for tensors that
-// never enter the f32 manifest. keep is false for tensors a text load drops.
 func qwen35CanonicalWeightName(cfg Config, name string) (canonical string, keep bool) {
 	if !cfg.IsQwen35Hybrid() {
 		return name, true
@@ -344,9 +282,6 @@ func qwen35CanonicalWeightName(cfg Config, name string) (canonical string, keep 
 	return name, true
 }
 
-// ModelOptNVFP4Checkpoint is a sharded ModelOpt NVFP4 checkpoint directory
-// exposed through compute.WeightSource under canonical (Qwen3.5/3.8-normalized)
-// tensor names. Each packed triple must live in one shard.
 type ModelOptNVFP4Checkpoint struct {
 	sources map[string]*ModelOptNVFP4Source // shard file -> source
 	byName  map[string]modelOptNVFP4Ref     // canonical weight name -> location
@@ -358,9 +293,6 @@ type modelOptNVFP4Ref struct {
 	base  string // checkpoint base name (no ".weight")
 }
 
-// OpenModelOptNVFP4Checkpoint opens dir's model.safetensors.index.json shards
-// (or a single model.safetensors) and indexes every NVFP4 triple by canonical
-// name. Tensors are read lazily by Weight.
 func OpenModelOptNVFP4Checkpoint(dir string, cfg Config, be compute.Backend) (*ModelOptNVFP4Checkpoint, error) {
 	shards, err := modelOptShardFiles(dir)
 	if err != nil {
@@ -468,9 +400,6 @@ func (c *ModelOptNVFP4Checkpoint) Weight(name string, want compute.Dtype) (compu
 	return c.sources[ref.shard].Weight(ref.base, want)
 }
 
-// ownsCheckpointTensor reports whether a checkpoint tensor belongs to an NVFP4
-// triple (packed weight, block/global scales, activation input_scale) and so must
-// not be widened into the f32 manifest.
 func (c *ModelOptNVFP4Checkpoint) ownsCheckpointTensor(name string) bool { return c.aux[name] }
 
 // Close releases every shard.

@@ -36,7 +36,6 @@ func TestReplicaPendingPrefixDisabledDefault(t *testing.T) {
 		t.Fatalf("CombinedOverlap with disabled pending = %d, want confirmed 1", got)
 	}
 
-	// With TTL=0, a cold burst spreads across idle replicas instead of herding onto w0.
 	base := NewCacheAwarePolicy(NewPrefixResidencyIndex(8), DefaultSkewThreshold())
 	pol := NewPendingPrefixPolicy(base, pending)
 	candidates := []PlannerReplica{{Name: "w0"}, {Name: "w1"}, {Name: "w2"}}
@@ -82,8 +81,6 @@ func TestReplicaPendingPrefixBurstConvergesUpToMaxFollowers(t *testing.T) {
 	loads := map[string]int{}
 	loadFn := func(name string) int { return loads[name] }
 
-	// 1st request places the cold stake; next MaxFollowers (3) requests follow that
-	// same replica -> total 4 consecutive picks on the first staker before spilling.
 	var picks []string
 	for i := 0; i < 5; i++ {
 		chosen, ok := pol.Pick(candidates, prefix, loadFn)
@@ -130,13 +127,11 @@ func TestReplicaPendingPrefixTTLExpiryReleasesStake(t *testing.T) {
 		t.Fatalf("active Len = %d, want 1", got)
 	}
 
-	// Just before expiry: stake remains active.
 	now = now.Add(1900 * time.Millisecond)
 	if got := pending.PendingOverlap("w0", []string{"b1", "b2", "other"}, 0); got != 2 {
 		t.Fatalf("prefix partial match before expiry = %d, want 2", got)
 	}
 
-	// Past TTL: stake expires and is released cleanly.
 	now = now.Add(200 * time.Millisecond)
 	if got := pending.PendingOverlap("w0", prefix, 0); got != 0 {
 		t.Fatalf("expired PendingOverlap = %d, want 0", got)
@@ -145,7 +140,6 @@ func TestReplicaPendingPrefixTTLExpiryReleasesStake(t *testing.T) {
 		t.Fatalf("expired Len = %d, want 0", got)
 	}
 
-	// Once expired, a cold request places on the least-loaded idle worker (w1) instead of busy w0.
 	base := NewCacheAwarePolicy(NewPrefixResidencyIndex(8), DefaultSkewThreshold())
 	pol := NewPendingPrefixPolicy(base, pending)
 	candidates := []PlannerReplica{{Name: "w0"}, {Name: "w1"}}
@@ -187,7 +181,6 @@ func TestReplicaPendingPrefixOverloadedOwnerSkipped(t *testing.T) {
 	pol := NewPendingPrefixPolicy(base, pending)
 	candidates := []PlannerReplica{{Name: "w0"}, {Name: "w1"}}
 
-	// With w0 at load=3 (<4), pending stake keeps request on w0 even though w1 has load=0.
 	chosen, ok := pol.Pick(candidates, prefix, func(name string) int {
 		if name == "w0" {
 			return 3
@@ -198,7 +191,6 @@ func TestReplicaPendingPrefixOverloadedOwnerSkipped(t *testing.T) {
 		t.Fatalf("owner below ConsultBelow should keep follower, got %q (ok=%v)", chosen.Name, ok)
 	}
 
-	// Once w0 reaches load=4 (>= ConsultBelow), pending is skipped and request goes to w1.
 	chosen, ok = pol.Pick(candidates, prefix, func(name string) int {
 		if name == "w0" {
 			return 4
@@ -250,7 +242,6 @@ func TestReplicaPendingPrefixCombinesMaxAndBoundsAndValidation(t *testing.T) {
 		t.Fatalf("CombinedOverlap should take max(confirmed=0, pending=4) = %d", got)
 	}
 
-	// MaxRecords=3 bounds total stakes cleanly.
 	for i := 0; i < 10; i++ {
 		pending.Record("w0", []string{fmt.Sprintf("k-%d", i)})
 	}

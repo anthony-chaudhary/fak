@@ -14,7 +14,6 @@ func TestQwen38MTP_ClonePreservesExactPrefix(t *testing.T) {
 	target.captureTargetHidden, serial.captureTargetHidden = true, true
 	boundary := target.Prefill([]int{0, 1})
 	serial.Prefill([]int{0, 1})
-	// A snapshot also preserves the cache's non-append mutation history.
 	target.Cache.mutGen, serial.Cache.mutGen = 7, 7
 
 	if cloneFloat32WithReserve(nil, 0) != nil {
@@ -28,7 +27,6 @@ func TestQwen38MTP_ClonePreservesExactPrefix(t *testing.T) {
 	}
 	for _, reserve := range []int{0, 4} {
 		cloned := target.Cache.CloneWithReserve(reserve)
-		// Compare against the actual, unnormalized prefix, never another clone.
 		if !reflect.DeepEqual(cloned, target.Cache) {
 			t.Fatalf("reserve %d changed raw prefix state", reserve)
 		}

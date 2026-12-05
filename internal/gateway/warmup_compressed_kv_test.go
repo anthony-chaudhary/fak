@@ -36,8 +36,6 @@ func TestWarmupCompressedKVAdapters(t *testing.T) {
 			s := newTestServer(t)
 			s.planner = &warmupReporterPlanner{MockPlanner: agent.NewMockPlanner("compressed"), stats: st}
 			ctl := compressedWarmupController(2)
-			// Bind directly here so the two fallback adapters are witnessed before
-			// SetAdmissionController or RunWarmup can populate the cached capacity.
 			s.admissionCtl = ctl
 			want := kvbudget.WarmupCapacity{UsableBytes: 1000000000, BytesPerToken: st.BytesPerToken, FixedBytesPerStream: st.FixedBytesPerStream, MaxConcurrentStreams: 2}
 			cap, ok := s.WarmupCapacity()
@@ -122,7 +120,6 @@ func TestWarmupCompressedKVRefusalFailsClosed(t *testing.T) {
 				t.Fatalf("uncached fixed refusal=%+v found=%v want=%s", derived, ok, tc.reason)
 			}
 			s.SetAdmissionController(ctl)
-			// A usable per-block fallback must not erase a known fixed-state refusal.
 			s.SetWarmupBlockCapacity(kvbudget.WarmupBlockCapacity{FittedBlocks: 10000, BlockTokens: 16})
 			derived, ok := s.WarmupDerivedBudget()
 			if ok || derived.Reason != tc.reason || derived.TokenBudget != 0 {
@@ -172,7 +169,6 @@ func TestWarmupCompressedKVPreservesBudgetPrecedence(t *testing.T) {
 		if explicit && (before.TokenBudget != 77 || before.TokenBudgetProvenance != "explicit") {
 			t.Fatalf("explicit budget overwritten: %+v", before)
 		}
-		// Explicit token limits do not authorize an impossible fixed-state fit.
 		s.SetWarmupCapacity(kvbudget.WarmupCapacity{UsableBytes: 1, BytesPerToken: st.BytesPerToken, FixedBytesPerStream: st.FixedBytesPerStream})
 		if err := s.fixedWarmupAdmissionError(); err == nil {
 			t.Fatal("fixed-state refusal escaped explicit/default budget")

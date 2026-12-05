@@ -10,9 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// dflash2Selected preserves historical selectors unless DFlash2 participates.
-// Explicit conflicting ambient selectors cannot turn a selected sidecar into an
-// ordinary planner, or silently substitute another speculation mechanism.
 func dflash2Selected(cfg Config) (bool, error) {
 	a, b := strings.ToLower(strings.TrimSpace(os.Getenv("FAK_SPECULATIVE"))), strings.ToLower(strings.TrimSpace(os.Getenv("SPECULATIVE")))
 	c := strings.ToLower(strings.TrimSpace(cfg.SpeculativeMode))
@@ -53,8 +50,6 @@ func validateDFlash2Config(cfg Config) error {
 	return cfg.DFlash2Target.ValidateBinding(cfg.InKernelModel, cfg.Tokenizer, cfg.Backend, cfg.InKernelQ4K, cfg.Metal)
 }
 
-// Construction cannot silently fall back if the admitted binding changes between
-// validation and planner creation. Requests see the exact binding error.
 type dflash2RefusedPlanner struct {
 	model string
 	err   error

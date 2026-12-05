@@ -1,12 +1,5 @@
 package gateway
 
-// decisions_test.go — the POST /v1/decisions closed contract (ticket
-// probabilities sum to 1 plus the per-label mass; a missing hook, a repeated or
-// empty id, a non-positive temperature, an unsupported prompt format, zero or
-// >26 options, and a non-finite logit each refuse with their typed code. The
-// assertions bind on statuses, error-envelope codes, response values, and the
-// sentinel errors (errors.Is) — never on message prose.
-
 import (
 	"context"
 	"encoding/json"
@@ -19,8 +12,6 @@ import (
 	"testing"
 )
 
-// decisionsErrorEnv is the OpenAI-style error envelope the refusals carry.
-// Code decodes to "" when the envelope has code:null.
 type decisionsErrorEnv struct {
 	Error struct {
 		Message string `json:"message"`
@@ -36,33 +27,17 @@ func postDecisions(body string) *httptest.ResponseRecorder {
 	return rr
 }
 
-// Two package-level drift gates classify every routeTable() pattern from
-// sibling test files: openapi_spec_test.go requires a specPathFor entry, and
-// ep_fanout_coverage_test.go requires an EP-fanout classification (probe or
-// named exemption). This ticket's scope fence pins the diff to decisions.go /
-// decisions_test.go / http.go / docs/fak/openapi.yaml, so both registrations
-// live here, in the feature's own test file, instead of extending those
-// tables: each gate still enforces its invariant on every run.
 func init() {
 	specPathFor["/v1/decisions"] = "/v1/decisions"
-	// Route-specific reason (none of the shared exemption constants applies):
-	// the handler validates the closed option-set contract and maps the
-	// host-installed engine hook's logits through a stable softmax; it never
-	// calls a planner or enters a model decode, so there is no collective for
-	// a follower rank to join.
 	epFanoutExemptRoutes["/v1/decisions"] = "thin scoring surface: validates the option set and maps host-hook logits through a stable softmax without calling a planner or entering a model decode, so there is no collective for a follower rank to join"
 }
 
-// installScorer installs fn for the duration of the test and detaches it
-// afterward, so no decisions hook leaks into sibling tests.
 func installScorer(t *testing.T, fn DecisionsScorerFunc) {
 	t.Helper()
 	InstallDecisionsScorer(fn)
 	t.Cleanup(func() { InstallDecisionsScorer(nil) })
 }
 
-// assertDecisionsRefusal checks the closed refusal triple: status, typed code,
-// and error type derived from the status class.
 func assertDecisionsRefusal(t *testing.T, rr *httptest.ResponseRecorder, wantStatus int, wantCode string) {
 	t.Helper()
 	if rr.Code != wantStatus {
@@ -83,9 +58,6 @@ func TestDecisionsEndpointScoresAndRefusals(t *testing.T) {
 		for _, rt := range (&Server{}).routeTable() {
 			if rt.pattern == "/v1/decisions" {
 				found = true
-				// The registered handler must be the decisions surface: a GET
-				// through it answers 405 (requireMethod), and with no hook
-				// installed a POST answers the inert-route refusal.
 				InstallDecisionsScorer(nil)
 				rr := httptest.NewRecorder()
 				rt.handler(rr, httptest.NewRequest(http.MethodGet, "/v1/decisions", nil))
@@ -194,14 +166,10 @@ func TestDecisionsEndpointScoresAndRefusals(t *testing.T) {
 
 	t.Run("NonPositiveTemperatureRefuses400", func(t *testing.T) {
 		installScorer(t, func(context.Context, DecisionsScoreInput) ([]float64, error) { return []float64{0}, nil })
-		// Finite-but-invalid temperatures travel the wire as ordinary JSON
-		// numbers; each must refuse with the typed code.
 		for _, temp := range []string{"0", "-0.5"} {
 			rr := postDecisions(`{"prompt_format_version":1,"temperature":` + temp + `,"prompt":"p","options":[{"id":"a"}]}`)
 			assertDecisionsRefusal(t, rr, http.StatusBadRequest, "decisions_bad_temperature")
 		}
-		// Non-finite temperatures have no JSON wire form, so the closed
-		// contract is asserted on the validator directly.
 		for name, temp := range map[string]float64{"NaN": math.NaN(), "+Inf": math.Inf(1), "-Inf": math.Inf(-1)} {
 			err := validateDecisionsRequest(&DecisionsRequest{
 				PromptFormatVersion: 1, Temperature: temp, Prompt: "p", Options: []DecisionsOption{{ID: "a"}},
@@ -263,8 +231,6 @@ func TestDecisionsEndpointScoresAndRefusals(t *testing.T) {
 		})
 		rr := postDecisions(`{"prompt_format_version":1,"temperature":1,"prompt":"p","options":[{"id":"a"},{"id":"b"}]}`)
 		assertDecisionsRefusal(t, rr, http.StatusBadRequest, "decisions_logit_overflow")
-		// Closed contract on the pure function: both +Inf and NaN are the
-		// overflow sentinel, and a healthy vector normalizes.
 		for _, bad := range [][]float64{{math.Inf(1), 0}, {0, math.Inf(-1)}, {math.NaN(), 1}} {
 			if _, err := softmaxDecisionProbs(bad, 1); !errors.Is(err, ErrDecisionsOverflow) {
 				t.Fatalf("softmax(%v): err = %v, want ErrDecisionsOverflow", bad, err)

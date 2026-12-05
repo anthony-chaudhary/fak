@@ -6,12 +6,6 @@ import (
 	"sync"
 )
 
-// gdn_align_cache.go — Align-mode recurrent state checkpointing and prefix caching
-// for Qwen3.5/3.8 GDN (Gated DeltaNet) linear attention layers.
-// Provenance: vllm-project/vllm-metal:PR#584-align-state (#12588).
-
-// RecurrentStateSlab holds an immutable snapshot of recurrent/convolution state
-// aligned to a block boundary.
 type RecurrentStateSlab struct {
 	BlockIndex int             `json:"block_index"`
 	TokenCount int             `json:"token_count"`
@@ -132,9 +126,6 @@ func (m *AlignStateManager) ActiveLayers() []GDNLayerState {
 	return cloneSidecar(m.activeLayers)
 }
 
-// Step advances the token counter and updates active state. On block boundaries (T > 0 && T % blockSize == 0),
-// it freezes the current state into slab B = (T/blockSize) - 1, inserts it into the slabs map,
-// and performs copy-forward so the active state is ready for block B+1.
 func (m *AlignStateManager) Step(tokensDelta int, currentLayers []GDNLayerState, tokenIDs []int) (checkpointed bool, blockIdx int, err error) {
 	if tokensDelta < 0 {
 		return false, -1, fmt.Errorf("model: tokensDelta must be non-negative, got %d", tokensDelta)
@@ -362,8 +353,6 @@ func (r *AlignRadixTree) InsertSequence(tokenIDs []int, slabs []*RecurrentStateS
 	return nil
 }
 
-// MatchLongestPrefix matches the longest block-aligned common prefix in the tree for the given token sequence.
-// Returns the number of matched blocks, the corresponding token count, and the slab at that block boundary.
 func (r *AlignRadixTree) MatchLongestPrefix(tokenIDs []int) (matchedBlocks int, matchedTokens int, slab *RecurrentStateSlab) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

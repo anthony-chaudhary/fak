@@ -50,8 +50,6 @@ type Qwen38MTPTokenAccounting struct {
 	Distribution []Qwen38MTPAcceptanceBucket `json:"distribution,omitempty"`
 }
 
-// Qwen38MTPLatencyNS records net end-to-end cost. Total must equal every phase,
-// including setup and recovery rather than reporting only the accelerated region.
 type Qwen38MTPLatencyNS struct {
 	Setup    uint64 `json:"setup"`
 	Draft    uint64 `json:"draft"`
@@ -62,8 +60,6 @@ type Qwen38MTPLatencyNS struct {
 	Total    uint64 `json:"total"`
 }
 
-// Qwen38MTPMemoryBytes records speculative workspace and peak live memory.
-// Peak is a high-water mark and therefore must cover, but does not add, phase workspaces.
 type Qwen38MTPMemoryBytes struct {
 	DraftWorkspace  uint64 `json:"draft_workspace"`
 	VerifyWorkspace uint64 `json:"verify_workspace"`
@@ -71,9 +67,6 @@ type Qwen38MTPMemoryBytes struct {
 	Peak            uint64 `json:"peak"`
 }
 
-// Qwen38MTPReceipt is the schema witness for a Qwen3.8 MTP decision or attempt.
-// Engine and FallbackEngine use a closed fak-native vocabulary; no llama.cpp or
-// unspecified execution path can validate.
 type Qwen38MTPReceipt struct {
 	SchemaVersion   string                   `json:"schema_version"`
 	Outcome         Qwen38MTPReceiptOutcome  `json:"outcome"`
@@ -89,8 +82,6 @@ type Qwen38MTPReceipt struct {
 	FailureReason   Qwen38MTPFailureReason   `json:"failure_reason,omitempty"`
 }
 
-// Validate rejects receipts that cannot prove a fully fak-native execution path
-// with internally consistent token and end-to-end cost accounting.
 func (r Qwen38MTPReceipt) Validate() error {
 	if r.SchemaVersion != Qwen38MTPReceiptSchema {
 		return fmt.Errorf("model: qwen3.8 MTP receipt schema %q, want %q", r.SchemaVersion, Qwen38MTPReceiptSchema)

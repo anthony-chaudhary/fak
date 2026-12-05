@@ -15,9 +15,6 @@ func v41RecordCombinedScans(t *testing.T) *int {
 	return &scanned
 }
 
-// The memo only removes rescans of immutable publications: outputs and
-// refusals match the unmemoized composer bit for bit, and scan work per step is
-// the window plus newly published rows, independent of the history length.
 // fak-test:runtime fast est=50ms lane=default
 func TestV41CombinedAttentionValidatedPrefix(t *testing.T) {
 	const dim, windowRows = 2, 3
@@ -164,9 +161,6 @@ func TestV41CombinedAttentionValidatedPrefix(t *testing.T) {
 	})
 }
 
-// The decode role step is the memo's caller: across consecutive positions it
-// skips exactly the rows earlier steps proved finite and stays bit-identical to
-// a run whose memo is cleared before every layer.
 // fak-test:runtime fast est=2s lane=default
 func TestV41RoleStepValidatedPrefix(t *testing.T) {
 	m := v41ReaderWidthFixture(t)

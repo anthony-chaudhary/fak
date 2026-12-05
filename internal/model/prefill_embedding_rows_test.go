@@ -122,8 +122,6 @@ func TestPrefillEmbeddingAdmissionDeclinesBeforeWrites(t *testing.T) {
 	m.prism.blockSize = oldBlock
 	oldProbe := tensorLookupProbe
 	t.Cleanup(func() { tensorLookupProbe = oldProbe })
-	// Retain lookup observer count/order by declining before even resolving the
-	// f32 view. The function type is inferred from the existing observer variable.
 	tensorLookupProbe = func(_ tensorLookupKind) { t.Fatal("fast admission invoked lookup observer") }
 	decline("lookup observer", prompts, P, H, 4)
 	tensorLookupProbe = oldProbe
@@ -133,8 +131,6 @@ func TestPrefillEmbeddingAdmissionDeclinesBeforeWrites(t *testing.T) {
 func TestPrefillEmbeddingRefusesEmbeddingAndTokenAliases(t *testing.T) {
 	m, prompts, P, H := prefillEmbeddingFixture(t, 0, false)
 	work := len(prompts) * P * H
-	// A real embedding view that is also the output would make row scheduling
-	// observable; keep the original sequential copy semantics instead.
 	manifest, raw := synthBuildRaw([]synthTensor{{"model.embed_tokens.weight", []int{len(prompts) * P, H}}}, func(_ string, next func() float32) float32 { return next() })
 	aliasModel := &Model{manifest: manifest, raw: raw}
 	t.Cleanup(func() { _ = aliasModel.CloseWeights() })
@@ -145,8 +141,6 @@ func TestPrefillEmbeddingRefusesEmbeddingAndTokenAliases(t *testing.T) {
 	}
 	assertFloat32BitsEqual(t, "declined embedding", before, embed)
 	dst := make([]float32, work)
-	// Deliberately adversarial cross-typed alias, used only to witness the
-	// address-only guard; production code never casts uintptr back to a pointer.
 	ids := unsafe.Slice((*int)(unsafe.Pointer(unsafe.SliceData(dst))), P)
 	input := [][]int{ids, prompts[1]}
 	if m.tryPrefillEmbedRectRows(dst, input, P, H, m.Cfg, 4) {
@@ -157,8 +151,6 @@ func TestPrefillEmbeddingRefusesEmbeddingAndTokenAliases(t *testing.T) {
 			t.Fatal("alias decline wrote output")
 		}
 	}
-	// Packed raw bytes are equally immutable. Size a genuine constructor-owned
-	// table so the adversarial destination view fits entirely inside its payload.
 	vocab := (work*4 + q2kBlockBytes - 1) / q2kBlockBytes
 	packed, err := NewQ2KEmbedding(make([]byte, vocab*q2kBlockBytes), vocab, H)
 	if err != nil {

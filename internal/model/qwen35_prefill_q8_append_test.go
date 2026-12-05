@@ -84,8 +84,6 @@ func TestQwen35HybridQ8RestoredSuffixStaysBatched(t *testing.T) {
 			checkPanel := func(tokens int) {
 				t.Helper()
 				profile := restored.PhaseProfiler.Snapshot("prefill", tokens, 0, 0)
-				// These phases are emitted by the real batched projection callers,
-				// not a test dispatch hook. The old cold-only gate emits no panels.
 				if got := phaseCalls(profile, "qwen35_linear_in_proj"); got != 3 {
 					t.Fatalf("linear projection panels = %d, want 3 (one per recurrent layer)", got)
 				}
@@ -165,8 +163,6 @@ func TestQwen35HybridQ8RestoredSuffixStaysBatched(t *testing.T) {
 				if got.Cache.Len() != 32 || got.Cache.kvLen(3) != 32 || len(got.Cache.K[3]) != 0 || len(got.Cache.V[3]) != 0 {
 					t.Fatal("packed prefix storage was not preserved and advanced")
 				}
-				// Only the full-attention layer owns packed rows. A recurrent
-				// layer's unused nil slices become empty slices when cloned.
 				for layer := 0; layer < 3; layer++ {
 					for _, rows := range []kvPackedRow{reference.Cache.kQ8[layer], reference.Cache.vQ8[layer], got.Cache.kQ8[layer], got.Cache.vQ8[layer]} {
 						if len(rows.codes) != 0 || len(rows.scales) != 0 {

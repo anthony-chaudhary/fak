@@ -1,29 +1,5 @@
 package model
 
-// v41_expert_budget_refusal_test.go — the #13280 witness for the bounded-residency
-// guard on the DeepSeek-V4.1 streamed routed-expert read path.
-//
-// A physical strix3 serve of the pinned V4.1 Flash Q2_K slate under
-// --cpu-offload-experts advanced into full streamed-expert staging and was then
-// OOM-killed by the host kernel (anon-rss ~37 GB) before the first token: the
-// routed-expert read materialized expert weights with no effective residency
-// bound. The tier's declared hostBytes was a cache budget, not a ceiling, because
-// a fault that Admit could not fit was handed to the caller anyway
-// (`return w, nil // stream-through`).
-//
-// The fix makes a POSITIVE hostBytes a real ceiling: a fault whose slab cannot be
-// made resident within it fails closed with a typed named refusal that wraps
-// ErrExpertCheckpointBudget (fak#13280) instead of handing out bytes past the
-// bound. hostBytes == 0 (the default, stream-through) is byte-for-byte unchanged.
-//
-// Test design. The refusal test deliberately asserts the closure through the
-// PARENT-existing surface only (errors.Is(err, ErrV41ForwardStage), the #13276/
-// #13278 contract, plus the error text naming the tensor and the budget) so the
-// SAME file compiles against the parent production shape and fails at RUNTIME
-// there: the parent stream-through returns nil and the fixture's budgeted slab
-// exceeds its budget. The sentinel/typed-operand assertions live in their own
-// test, which necessarily references the new symbols.
-
 import (
 	"bytes"
 	"errors"
@@ -32,15 +8,8 @@ import (
 	"testing"
 )
 
-// v41BudgetTierStride is one routed-expert projection's raw slab stride in the
-// reduced fixture: rows * (cols/qkK) * q4kBlockBytes with rows=cols=256, so
-// 256 * 1 * 144 = 36864 bytes for every one of w1/w3/w2.
 const v41BudgetTierStride = v41TierWidth * (v41TierWidth / qkK) * q4kBlockBytes
 
-// v41BudgetOnlyModel builds the reduced V4.1 fixture of v41TierOnlyModel but
-// attaches a tier with an explicit non-zero hostBytes budget. Every routed-expert
-// leaf is carried ONLY by that tier, so the forward's read path is forced through
-// the bounded admit. budget is the tier's declared residency ceiling in bytes.
 func v41BudgetOnlyModel(t *testing.T, budget int64) *Model {
 	t.Helper()
 	cfg := v41TestReducedConfig(t, 1, V41RouterExperts)
@@ -89,7 +58,6 @@ func v41BudgetOnlyModel(t *testing.T, budget int64) *Model {
 			ts{layerName(l, "ffn.shared_experts.w3.weight"), []int{I, H}},
 			ts{layerName(l, "ffn.shared_experts.w2.weight"), []int{H, I}},
 		)
-		// NOTE: no ffn.experts.<e>.* tensors -- the routed experts are tier-only.
 	}
 
 	man, raw := synthBuildRaw(tensors, func(name string, next func() float32) float32 {
@@ -141,19 +109,7 @@ func v41BudgetOnlyModel(t *testing.T, budget int64) *Model {
 	return m
 }
 
-// TestV41ExpertBudgetRefusalIsNamed is the #13280 acceptance witness: a tier whose
-// declared hostBytes budget is smaller than a single routed-expert projection's
-// slab cannot serve the forward's read within its bound, and the forward must
-// FAIL CLOSED with a typed, named refusal rather than panicking, streaming the
-// slab through anyway (parent behavior), or OOM-ing.
-//
-// It references only the parent-existing surface (errors.Is against
-// ErrV41ForwardStage, the #13276/#13278 named-refusal contract, plus the error
-// text) so it compiles against the parent production shape and fails at RUNTIME
-// there.
 func TestV41ExpertBudgetRefusalIsNamed(t *testing.T) {
-	// Half a projection: no single routed-expert slab can ever be made resident
-	// within this ceiling, so the very first fault must refuse.
 	budget := int64(v41BudgetTierStride / 2)
 	m := v41BudgetOnlyModel(t, budget)
 
@@ -178,9 +134,6 @@ func TestV41ExpertBudgetRefusalIsNamed(t *testing.T) {
 	}
 }
 
-// TestV41ExpertBudgetRefusalSentinel pins the typed contract of the new refusal:
-// it is reachable through errors.Is, it is the exported sentinel, and the typed
-// error carries the offending tensor and the budget that refused it.
 func TestV41ExpertBudgetRefusalSentinel(t *testing.T) {
 	budget := int64(v41BudgetTierStride / 2)
 	m := v41BudgetOnlyModel(t, budget)
@@ -207,13 +160,7 @@ func TestV41ExpertBudgetRefusalSentinel(t *testing.T) {
 	}
 }
 
-// TestV41ExpertBudgetBoundsResidency is the positive-side witness: a budget that
-// CAN hold a handful of slabs lets the forward complete, while the tier's resident
-// byte total never exceeds the declared ceiling. This is the invariant the parent
-// tier claimed but did not enforce on the handed-out path.
 func TestV41ExpertBudgetBoundsResidency(t *testing.T) {
-	// Four projections' worth: enough to run the reduced forward with eviction
-	// churn across the 6 routed experts, small enough that the ceiling bites.
 	budget := int64(4 * v41BudgetTierStride)
 	m := v41BudgetOnlyModel(t, budget)
 
@@ -243,10 +190,6 @@ func TestV41ExpertBudgetBoundsResidency(t *testing.T) {
 	}
 }
 
-// TestV41ExpertBudgetDefaultStreamThrough is the default-unchanged witness: the
-// historical hostBytes == 0 (stream-through) arm must still run the forward to
-// finite logits. The budget guard is gated entirely on budget > 0, so this path
-// is byte-for-byte the pre-#13280 behavior.
 func TestV41ExpertBudgetDefaultStreamThrough(t *testing.T) {
 	m := v41BudgetOnlyModel(t, 0)
 

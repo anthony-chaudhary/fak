@@ -19,7 +19,6 @@ func TestQwen38MTP_QualityCorpusDomains(t *testing.T) {
 		if len(p.Tokens) == 0 {
 			t.Fatalf("prompt %q has empty tokens", p.ID)
 		}
-		// Invariant: tokens must stay within vocabulary [0, 97) for synthetic test models
 		for i, tok := range p.Tokens {
 			if tok < 0 || tok >= 97 {
 				t.Fatalf("prompt %q token %d at index %d exceeds vocabulary [0, 97)", p.ID, tok, i)
@@ -28,7 +27,6 @@ func TestQwen38MTP_QualityCorpusDomains(t *testing.T) {
 		domainCounts[p.Domain]++
 	}
 
-	// Invariant: all 4 domains must have representative prompts
 	requiredDomains := []Qwen38CorpusDomain{
 		CorpusDomainCoding,
 		CorpusDomainAgentToolCall,
@@ -42,7 +40,6 @@ func TestQwen38MTP_QualityCorpusDomains(t *testing.T) {
 		}
 	}
 
-	// Invariant: LongContext domain prompt must have prefix > 4096 tokens
 	foundLong := false
 	for _, p := range corpus.Prompts {
 		if p.Domain == CorpusDomainLongContext {
@@ -63,8 +60,6 @@ func TestQwen38MTP_QualityCorpusDomains(t *testing.T) {
 	}
 }
 
-// Independent of every other test (own synthetic model, no env or globals), so it
-// overlaps the >4k-token long-context replay with the rest of the package.
 // fak-test:runtime slow est=30s lane=default
 func TestQwen38MTP_QualityGreedyBitExactParity(t *testing.T) {
 	t.Parallel()
@@ -83,7 +78,6 @@ func TestQwen38MTP_QualityGreedyBitExactParity(t *testing.T) {
 		t.Fatalf("receipt validation failed: %v", err)
 	}
 
-	// Invariant 1: Greedy output equality = 100% bit-exact match
 	if !receipt.BitExactMatch {
 		t.Fatal("expected 100% bit-exact match across all domains")
 	}
@@ -91,7 +85,6 @@ func TestQwen38MTP_QualityGreedyBitExactParity(t *testing.T) {
 		t.Fatalf("token match rate = %g, want 1.0", receipt.TokenMatchRate)
 	}
 
-	// Invariant 2: All 4 domains individually achieve bit-exact parity
 	for _, dm := range receipt.DomainMetrics {
 		if !dm.BitExactMatch || dm.TokenMatchRate != 1.0 {
 			t.Fatalf("domain %q failed bit-exact parity: exact=%v, rate=%g", dm.Domain, dm.BitExactMatch, dm.TokenMatchRate)
@@ -106,8 +99,6 @@ func TestQwen38MTP_QualityGreedyBitExactParity(t *testing.T) {
 	}
 }
 
-// Independent of every other test (own synthetic model, no env or globals), so it
-// overlaps the >4k-token long-context replay with the rest of the package.
 // fak-test:runtime slow est=30s lane=default
 func TestQwen38MTP_QualitySampledEnvelope(t *testing.T) {
 	t.Parallel()
@@ -129,17 +120,14 @@ func TestQwen38MTP_QualitySampledEnvelope(t *testing.T) {
 		t.Fatalf("receipt validation failed: %v", err)
 	}
 
-	// Invariant 1: Total Variation Distance <= threshold
 	if receipt.TotalVariationDistance > cfg.MaxTVDThreshold {
 		t.Fatalf("total variation distance %g exceeds threshold %g", receipt.TotalVariationDistance, cfg.MaxTVDThreshold)
 	}
 
-	// Invariant 2: Perplexity delta <= threshold
 	if receipt.PerplexityDelta > cfg.MaxPPLDelta {
 		t.Fatalf("perplexity delta %g exceeds threshold %g", receipt.PerplexityDelta, cfg.MaxPPLDelta)
 	}
 
-	// Invariant 3: Acceptance rate within expected bounds
 	if receipt.AcceptanceRate < cfg.MinAcceptRate {
 		t.Fatalf("acceptance rate %g below minimum %g", receipt.AcceptanceRate, cfg.MinAcceptRate)
 	}
@@ -176,28 +164,24 @@ func TestQwen38MTP_QualityReceiptValidation(t *testing.T) {
 		t.Fatalf("valid receipt failed validation: %v", err)
 	}
 
-	// 1. Invalid schema version
 	r1 := validReceipt
 	r1.SchemaVersion = "bad/schema/v1"
 	if err := r1.Validate(); err == nil {
 		t.Fatal("expected error for bad schema version")
 	}
 
-	// 2. Non-native engine
 	r2 := validReceipt
 	r2.Engine = Qwen38MTPEngine("llama.cpp")
 	if err := r2.Validate(); err == nil {
 		t.Fatal("expected error for non-native engine")
 	}
 
-	// 3. Missing domain
 	r3 := validReceipt
 	r3.DomainsCovered = []Qwen38CorpusDomain{CorpusDomainCoding, CorpusDomainAgentToolCall}
 	if err := r3.Validate(); err == nil {
 		t.Fatal("expected error for missing domains")
 	}
 
-	// 4. Greedy mismatch
 	r4 := validReceipt
 	r4.BitExactMatch = false
 	r4.TokenMatchRate = 0.95
@@ -205,7 +189,6 @@ func TestQwen38MTP_QualityReceiptValidation(t *testing.T) {
 		t.Fatal("expected error for greedy mismatch")
 	}
 
-	// 5. Sampled mode invalid TVD or NaN PPL
 	r5 := validReceipt
 	r5.EvaluationMode = "sampled"
 	r5.PerplexityDelta = math.NaN()
@@ -213,7 +196,6 @@ func TestQwen38MTP_QualityReceiptValidation(t *testing.T) {
 		t.Fatal("expected error for NaN perplexity delta")
 	}
 
-	// 6. Quality envelope failed flag
 	r6 := validReceipt
 	r6.QualityEnvelopePassed = false
 	if err := r6.Validate(); err == nil {

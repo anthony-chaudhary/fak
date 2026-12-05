@@ -20,8 +20,6 @@ func dflash2TinyGeometry() dflash2Geometry {
 	return dflash2Geometry{32, 64, 4, 2, 8, 97, 4, 4, 4, 9, 0, 1e-6, 10000, []int{0, 2, 3}}
 }
 
-// This is a real BF16 safetensors fixture for all81 weights, opened by the same
-// validated native owner as the stock artifact. It does not replace forward math.
 func dflash2TinyWeights(t *testing.T, g dflash2Geometry) *dflash2Weights {
 	return dflash2TinyWeightsWithValue(t, g, nil)
 }
@@ -136,7 +134,6 @@ func dflash2ReferenceFixture(t *testing.T) (*dflash2Reference, *Session, []float
 			t.Errorf("reference Close: %v", err)
 		}
 	})
-	// Teacher-force the known prompt; generation begins at its real logits.
 	prompt := []int{3, 7, 11}
 	tx, err := beginQwen35TargetFeatureTransaction(target, make([]float32, g.vocab), g.taps)
 	if err != nil {
@@ -224,7 +221,6 @@ func TestDFlash2ReferenceRoundFailureRestoresBothOwners(t *testing.T) {
 			trigger := f.w.tensors["layers.4.self_attn.k_proj.weight"].offset
 			fired := false
 			f.w.r = dflash2ReadObserver{original, func(offset int64) error {
-				// Fail late in draft-context commit, after the real target committed.
 				if !fired && offset == trigger && f.target.Cache.Len() > oldPosition {
 					fired = true
 					switch mode {
@@ -315,7 +311,6 @@ func TestDFlash2ReferenceProposalOwnershipLineageAndEOS(t *testing.T) {
 
 // fak-test:runtime fast est=10ms lane=default
 func TestDFlash2ReferenceConvolutionAndAbsoluteRoPE(t *testing.T) {
-	// Two channels share each dynamic coefficient; pre/post sides differ.
 	x := []float32{1, 2, 3, 4, 5, 6}
 	dynamic := []float32{2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37}
 	base := []float32{1, 2, 3, 4, 5, 6, 7, 8}
@@ -371,8 +366,6 @@ func TestDFlash2ReferenceRefusesIncompleteContextTail(t *testing.T) {
 		}
 		f.cache[layer] = old
 	}
-	// Even a legal late starting position cannot propose before its complete tail
-	// has been projected. Target lineage alone is insufficient.
 	for i := 0; i < 9; i++ {
 		f.target.Step(13 + i)
 	}
@@ -441,9 +434,6 @@ func dflash2OracleReference(t *testing.T) *dflash2Reference {
 	return f
 }
 
-// A separate scalar closed form, deliberately not using linear/norm/attention/
-// convolution helpers from the implementation. Five residual+SwiGLU stages are
-// visible even though the oracle's Q/K and dynamic kernels are zero.
 func dflash2FiveLayerClosedForm(x []float32, g dflash2Geometry, layers int) []float32 {
 	normalize := func(in []float32) []float32 {
 		out := make([]float32, len(in))
@@ -514,8 +504,6 @@ func TestDFlash2ReferenceIndependentFiveLayerAndAttentionOracle(t *testing.T) {
 	if discriminates < 1e-3 {
 		t.Fatal("oracle does not distinguish five layers from four")
 	}
-	// Eight committed context values, all three proposal positions visible.
-	// Later queries drop the oldest context keys under the sliding window.
 	stride := f.g.kvHeads * f.g.headDim
 	f.cache[0] = dflash2ContextKV{make([]float32, 8*stride), make([]float32, 8*stride)}
 	for row := 0; row < 8; row++ {
@@ -605,8 +593,6 @@ func TestDFlash2ReferenceIndependentMarkovSelectorOracle(t *testing.T) {
 // fak-test:runtime medium est=1s lane=default
 func TestDFlash2ReferenceFullEightTokenAcceptance(t *testing.T) {
 	m := qwen35TargetFeatureTestModel(t)
-	// Independent zero untied head makes exact greedy token0 without zeroing
-	// embeddings, attention, FFN or recurrent state. Set it before any owner opens.
 	m.Cfg.TieWordEmbeddings = false
 	bytes := m.Cfg.HiddenSize * m.Cfg.VocabSize * 4
 	offset := len(m.raw)

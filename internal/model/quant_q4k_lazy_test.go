@@ -189,8 +189,6 @@ func TestLazyQ4KMaterializationRejectsShortRead(t *testing.T) {
 	}
 }
 
-// chunkedProbeReaderAt records the size of every ReadAt so a test can witness that a
-// large lazy tensor is streamed through bounded windows rather than one whole-payload read.
 type chunkedProbeReaderAt struct {
 	data    []byte
 	reads   int
@@ -212,11 +210,6 @@ func (r *chunkedProbeReaderAt) ReadAt(p []byte, off int64) (int, error) {
 	return n, nil
 }
 
-// TestLazyQ4KChunkedMaterializeBoundedWindowAndByteIdentical pins the bounded-window
-// invariant for the non-mmap path: a payload larger than q4kMaterializeWindowBytes is
-// materialized byte-identically, while no single ReadAt is larger than the window, so the
-// peak transient host allocation beyond the page-aligned output is bounded by the window
-// rather than the tensor size.
 func TestLazyQ4KChunkedMaterializeBoundedWindowAndByteIdentical(t *testing.T) {
 	payloadLen := q4kMaterializeWindowBytes + q4kBlockBytes*3
 
@@ -246,9 +239,6 @@ func TestLazyQ4KChunkedMaterializeBoundedWindowAndByteIdentical(t *testing.T) {
 	}
 }
 
-// TestLazyQ4KMappedSpanZeroCopyByteIdentical pins the mmap seam: a validated mapped view is
-// returned directly, allocating nothing and performing zero ReadAt calls, and its bytes equal
-// the historical ReadAt payload.
 func TestLazyQ4KMappedSpanZeroCopyByteIdentical(t *testing.T) {
 	const offset = 32
 	payload := make([]byte, q4kBlockBytes)
@@ -277,8 +267,6 @@ func TestLazyQ4KMappedSpanZeroCopyByteIdentical(t *testing.T) {
 	}
 }
 
-// TestLazyQ4KMaterializeKeepsRawMemoization pins that a second call still returns the cached
-// resident copy without touching the reader again.
 func TestLazyQ4KMaterializeKeepsRawMemoization(t *testing.T) {
 	payload := make([]byte, q4kBlockBytes)
 	for i := range payload {
@@ -300,10 +288,6 @@ func TestLazyQ4KMaterializeKeepsRawMemoization(t *testing.T) {
 	}
 }
 
-// --- #13202 lazy k-quant materialization (Q2_K/Q3_K/Q5_K/Q6_K) ---
-
-// kQuantLazyRange builds a fake checkpoint blob holding nblk Q2_K/Q6_K super-blocks and
-// returns the payload plus a range that points at it with an unaligned prefix.
 func kQuantLazyLazyPayload(kind kQuantKind, out, in int) []byte {
 	nblk := in / kind.blockWeights()
 	payload := make([]byte, out*nblk*kind.blockBytes())
@@ -442,11 +426,6 @@ func TestLazyKQuantMaterializationRejectsShortRead(t *testing.T) {
 	}
 }
 
-// TestLazyKQuantCPUCGEMVMaterializesOnDemand is the #13216 RED->GREEN witness: the CPU GEMV over
-// a checkpoint-backed (lazy) k-quant tensor must MATERIALIZE the bounded range and compute, not
-// panic. Before the fix this path hit requireRawCPU's #13202 panic; after it, ensureRawCPU faults
-// the range into qt.raw and the GEMV produces exactly the resident-tensor result. Byte-identity
-// against the same payload held resident is the no-silent-zeros property.
 func TestLazyKQuantCPUCGEMVMaterializesOnDemand(t *testing.T) {
 	for _, kind := range []kQuantKind{kindQ2K, kindQ3K, kindQ5K, kindQ6K} {
 		payload := kQuantLazyLazyPayload(kind, 4, 256)
@@ -483,10 +462,6 @@ func TestLazyKQuantCPUCGEMVMaterializesOnDemand(t *testing.T) {
 	}
 }
 
-// TestLazyKQuantCPUGEMVStillFailsClosedOnUnmaterializable is the retained fail-closed half of the
-// #13202 contract: a lazy tensor whose range genuinely cannot be read (reader error) must still
-// panic with a named diagnostic from the CPU entry point — ensureRawCPU materializes or refuses,
-// it never silently reads nil raw and emits zeros.
 func TestLazyKQuantCPUGEMVStillFailsClosedOnUnmaterializable(t *testing.T) {
 	for _, kind := range []kQuantKind{kindQ2K, kindQ6K} {
 		qt := &kQuantTensor{
@@ -524,8 +499,6 @@ func TestLazyKQuantMaterializeKeepsRawMemoization(t *testing.T) {
 	}
 }
 
-// lazyKQuantSeamReaderAt counts payload reads so a test can witness that an exported
-// per-type lazy entry point stored a descriptor WITHOUT touching the checkpoint bytes.
 type lazyKQuantSeamReaderAt struct {
 	data  []byte
 	reads int
@@ -543,13 +516,6 @@ func (r *lazyKQuantSeamReaderAt) ReadAt(p []byte, off int64) (int, error) {
 	return n, nil
 }
 
-// TestAddLazyKQuantPerTypeExportsReachThePrimitive is the RED->GREEN witness for the
-// exported per-type lazy k-quant seam: AddLazyKQuant takes the unexported kQuantKind, so
-// it is unreachable outside package model. Each AddLazyKQuantQxK wrapper must delegate to
-// the primitive with the matching kind. This test drives each exported method with a
-// correctly-sized range, asserts KQuantLazy(name) is true and that NO payload byte was read
-// (the descriptor is held, not materialized), and asserts the fail-closed direction: a wrong
-// byte count panics through the exported method exactly as it does through the primitive.
 func TestAddLazyKQuantPerTypeExportsReachThePrimitive(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -582,8 +548,6 @@ func TestAddLazyKQuantPerTypeExportsReachThePrimitive(t *testing.T) {
 				t.Fatalf("%s: store read %d payload bytes, want 0 (descriptor only)", tc.name, reader.reads)
 			}
 
-			// Fail-closed: a payload-size mismatch panics in AddLazyKQuant, and the
-			// exported wrapper must reach that same panic rather than swallow it.
 			func() {
 				defer func() {
 					if recover() == nil {
@@ -597,14 +561,6 @@ func TestAddLazyKQuantPerTypeExportsReachThePrimitive(t *testing.T) {
 	}
 }
 
-// TestLazyKQuantCPUGEMVHonorsDenseResidentBound is the #13253 RED->GREEN witness that the
-// declared bounded streamed-dense working set has a genuine runtime consumer. Before the fix
-// WithStreamedDenseQ4KWorkingSet only recorded the budget; a lazy dense k-quant then
-// materialized + MEMOIZED its whole payload into qt.raw with nothing to stop retained dense
-// bytes from exceeding the declaration. After it, a bound attached to the model turns memoized
-// materialization into a fail-closed retention ceiling: the first payload fitting the bound
-// materializes and computes byte-identically to the resident tensor, and the next charge past
-// the bound panics by name instead of silently growing host anon-RSS.
 // fak-test:runtime fast est=5ms lane=default
 func TestLazyKQuantCPUGEMVHonorsDenseResidentBound(t *testing.T) {
 	kind := kindQ6K
@@ -633,8 +589,6 @@ func TestLazyKQuantCPUGEMVHonorsDenseResidentBound(t *testing.T) {
 	resident := &kQuantTensor{out: 4, in: 256, nblk: 1, kind: kind, raw: payload}
 	want := kQuantMatRows(resident, x)
 
-	// Sub-case GREEN/default-off: an UNBOUNDED model (no declaration) materializes two lazy
-	// tensors and computes byte-identically to the resident result — no new behavior.
 	t.Run("unbounded default-off", func(t *testing.T) {
 		unbounded := &Model{}
 		if unbounded.denseLedger() != nil {
@@ -659,8 +613,6 @@ func TestLazyKQuantCPUGEMVHonorsDenseResidentBound(t *testing.T) {
 		}
 	})
 
-	// Sub-case GREEN/bounded: the first payload fits exactly; the second exceeds the ceiling
-	// and materialization panics by name with #13253, never silently retaining past the bound.
 	t.Run("bounded refuses over-budget retention", func(t *testing.T) {
 		_, first := newLazy()
 		firstGot := kQuantMatRows(first, x)
@@ -676,7 +628,6 @@ func TestLazyKQuantCPUGEMVHonorsDenseResidentBound(t *testing.T) {
 			t.Fatalf("retained after first = %d, want %d", got, payloadLen)
 		}
 
-		// Second tensor shares the SAME ledger; its payload would double retained past bound.
 		secondReader := &chunkedProbeReaderAt{data: append([]byte(nil), payload...)}
 		second := &kQuantTensor{
 			out: 4, in: 256, nblk: 1, kind: kind,
@@ -690,7 +641,6 @@ func TestLazyKQuantCPUGEMVHonorsDenseResidentBound(t *testing.T) {
 		if !strings.Contains(msg, "dense resident bound") || !strings.Contains(msg, "#13253") {
 			t.Fatalf("bound panic = %q, want it to name the bound and #13253", msg)
 		}
-		// RED-proof: the refused charge must not retain, and retained must never exceed bound.
 		if len(second.raw) != 0 {
 			t.Fatalf("refused second materialization retained %d bytes, want none", len(second.raw))
 		}
@@ -710,8 +660,6 @@ type denseBoundPanicReaderAt struct{}
 
 func (denseBoundPanicReaderAt) ReadAt([]byte, int64) (int, error) { panic("fixture read panic") }
 
-// A one-byte deficit is refused from metadata even when adding the incoming
-// charge to retained would overflow int64. No large allocation is needed.
 // fak-test:runtime fast est=2ms lane=default
 func TestLazyKQuantDenseBoundPrechecksExactHeadroom(t *testing.T) {
 	payload := kQuantLazyLazyPayload(kindQ6K, 4, 256)
@@ -728,8 +676,6 @@ func TestLazyKQuantDenseBoundPrechecksExactHeadroom(t *testing.T) {
 	}
 }
 
-// Failed materialization must leave the whole budget reusable and unlock it,
-// including when a reader panics rather than returning an error.
 // fak-test:runtime fast est=2ms lane=default
 func TestLazyKQuantDenseBoundReadFailureReleasesBudget(t *testing.T) {
 	payload := kQuantLazyLazyPayload(kindQ6K, 4, 256)
@@ -758,8 +704,6 @@ func TestLazyKQuantDenseBoundReadFailureReleasesBudget(t *testing.T) {
 	}
 }
 
-// Concurrent cold callers share one budget transaction: aliases materialize
-// once, and distinct tensors cannot both allocate against one remaining slot.
 // fak-test:runtime fast est=5ms lane=default
 func TestLazyKQuantDenseBoundConcurrentMaterialization(t *testing.T) {
 	payload := kQuantLazyLazyPayload(kindQ6K, 4, 256)
@@ -870,10 +814,6 @@ func TestLazyKQuantDenseBoundConcurrentMaterialization(t *testing.T) {
 	})
 }
 
-// TestSetDenseResidentBoundRefusesNegativeAsUnbounded pins the option contract: a negative
-// declared budget is not silently accepted as a real ceiling — SetDenseResidentBound clamps it
-// to 0 (unbounded) and never creates a ledger, matching WithStreamedDenseQ4KWorkingSet's
-// refusal of a negative budget at resolution.
 func TestSetDenseResidentBoundRefusesNegativeAsUnbounded(t *testing.T) {
 	b := NewQuantBuilder(Config{HiddenSize: 256}, false)
 	b.SetDenseResidentBound(-4096)

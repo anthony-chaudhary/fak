@@ -5,9 +5,6 @@ import (
 	"time"
 )
 
-// governorQualityMetrics drives the LIVE loop the way a served turn does
-// (observeVCacheTurn -> observeVCacheGovernorDecision) so the rows under test are the same
-// rows a real `fak serve` session journals, not hand-built fixtures.
 func governorQualityMetrics(t *testing.T) *gatewayMetrics {
 	t.Helper()
 	m := newGatewayMetrics(time.Now())
@@ -20,8 +17,6 @@ func governorQualityMetrics(t *testing.T) *gatewayMetrics {
 	return m
 }
 
-// forgedDecision returns a valid verdict guaranteed to DIFFER from the recorded one, so a
-// tamper test always mutates the row no matter what the live loop happened to classify.
 func forgedDecision(current string) string {
 	if current == "lazy_rebuild" {
 		return "ride_natural"
@@ -29,8 +24,6 @@ func forgedDecision(current string) string {
 	return "lazy_rebuild"
 }
 
-// TestVCacheGovernorQualityScoresVerifiedChain is the "scorable" half of the #1492 QA bar:
-// a live-journaled window verifies end to end and produces a score over [0,1].
 func TestVCacheGovernorQualityScoresVerifiedChain(t *testing.T) {
 	m := governorQualityMetrics(t)
 	q := m.vcacheGovernorQualityVars()
@@ -73,8 +66,6 @@ func TestVCacheGovernorQualityScoresVerifiedChain(t *testing.T) {
 	}
 }
 
-// TestVCacheGovernorQualityRefusesEditedRow is the "non-forgeable" half: editing a decision
-// in place breaks that row's own hash, and the score fails closed to 0.0.
 func TestVCacheGovernorQualityRefusesEditedRow(t *testing.T) {
 	m := governorQualityMetrics(t)
 	recs := m.vcacheGovernorDecisionRecords()
@@ -98,9 +89,6 @@ func TestVCacheGovernorQualityRefusesEditedRow(t *testing.T) {
 	}
 }
 
-// TestVCacheGovernorQualityRefusesResignedRow closes the obvious attack on the previous
-// test: an attacker who edits a row AND recomputes its hash still cannot succeed, because
-// the successor's prev_hash no longer ties back. This is the property the chain buys.
 func TestVCacheGovernorQualityRefusesResignedRow(t *testing.T) {
 	m := governorQualityMetrics(t)
 	recs := m.vcacheGovernorDecisionRecords()
@@ -121,8 +109,6 @@ func TestVCacheGovernorQualityRefusesResignedRow(t *testing.T) {
 	}
 }
 
-// TestVCacheGovernorKeepBit pins the deterministic bit per verdict class, including the
-// fail-closed default for a verdict this scorer has not opted into.
 func TestVCacheGovernorKeepBit(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -160,11 +146,6 @@ func TestVCacheGovernorKeepBit(t *testing.T) {
 	}
 }
 
-// TestVCacheGovernorKeepBitCoversEveryVerdict reserves the fail-closed default for genuinely
-// UNKNOWN verdicts. Every decision the governor can emit must be scored on purpose: teach
-// vcachegov a new verdict without teaching the keep-bit switch about it and that verdict
-// would score 0 on every row, dragging the metric toward zero with no build error and no
-// failing test. This turns that silent collapse into a red test.
 func TestVCacheGovernorKeepBitCoversEveryVerdict(t *testing.T) {
 	for _, d := range vcacheGovernorDecisionOrder {
 		rec := vcacheGovernorDecisionRecord{Decision: string(d)}
@@ -179,8 +160,6 @@ func TestVCacheGovernorKeepBitCoversEveryVerdict(t *testing.T) {
 	}
 }
 
-// TestVCacheGovernorQualityDeterministic — the metric is a pure function of the rows, so
-// scoring the same window twice cannot drift. Without this the score is unfalsifiable.
 func TestVCacheGovernorQualityDeterministic(t *testing.T) {
 	m := governorQualityMetrics(t)
 	recs := m.vcacheGovernorDecisionRecords()
@@ -191,8 +170,6 @@ func TestVCacheGovernorQualityDeterministic(t *testing.T) {
 	}
 }
 
-// TestVCacheGovernorQualityOmittedWhenEmpty keeps the no-phantom guard the sibling vcache
-// blocks hold: no verdicts journaled => no block.
 func TestVCacheGovernorQualityOmittedWhenEmpty(t *testing.T) {
 	if q := vcacheGovernorQuality(nil); q != nil {
 		t.Fatalf("empty journal must omit the block, got %+v", q)
@@ -207,9 +184,6 @@ func TestVCacheGovernorQualityOmittedWhenEmpty(t *testing.T) {
 	}
 }
 
-// TestVCacheGovernorChainVerifiesMidWindowAnchor — the journal is a bounded ring, so after
-// drop-oldest the retained window legitimately starts mid-chain with a non-empty prev_hash.
-// That must verify, not read as tampering.
 func TestVCacheGovernorChainVerifiesMidWindowAnchor(t *testing.T) {
 	m := governorQualityMetrics(t)
 	recs := m.vcacheGovernorDecisionRecords()

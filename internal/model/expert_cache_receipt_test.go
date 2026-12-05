@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// populatedExpertCacheReceipt is a fully populated receipt at the pinned V4.1
-// text shape. It exists so the field-lock test can marshal a receipt that
-// touches every locked key.
 func populatedExpertCacheReceipt() ExpertCacheReceipt {
 	return ExpertCacheReceipt{
 		Schema:            ExpertCacheReceiptSchema,
@@ -36,10 +33,6 @@ func populatedExpertCacheReceipt() ExpertCacheReceipt {
 	}
 }
 
-// TestExpertCacheReceiptRequiredFields is the FIELD LOCK: a fully populated
-// receipt must carry every key in ExpertCacheRequiredFields and no others. If a
-// field is renamed, dropped, or added without updating the required-field list,
-// this fails - the schema cannot silently drift.
 func TestExpertCacheReceiptRequiredFields(t *testing.T) {
 	b, err := json.Marshal(populatedExpertCacheReceipt())
 	if err != nil {
@@ -59,8 +52,6 @@ func TestExpertCacheReceiptRequiredFields(t *testing.T) {
 	}
 }
 
-// TestExpertCacheReceiptSchemaConstant pins the wire-format identifier; other
-// suite leaves key their receipts and comparisons on this exact string.
 func TestExpertCacheReceiptSchemaConstant(t *testing.T) {
 	if ExpertCacheReceiptSchema != "fak.moe-expert-cache/v1" {
 		t.Fatalf("schema constant drifted: %q", ExpertCacheReceiptSchema)
@@ -71,9 +62,6 @@ func TestExpertCacheReceiptSchemaConstant(t *testing.T) {
 	}
 }
 
-// TestExpertCacheReceiptZeroHitRateUnknown pins the no-phantom-rate invariant: a
-// receipt with no measured access (zero denominator) must report
-// hit_rate_known=false, never a fabricated 0% hit rate.
 func TestExpertCacheReceiptZeroHitRateUnknown(t *testing.T) {
 	zero := ExpertCacheReceipt{Schema: ExpertCacheReceiptSchema, Measurement: ExpertCacheMeasurementSimulated}
 	if zero.HitRateKnown {
@@ -105,7 +93,6 @@ func TestExpertCacheReceiptZeroHitRateUnknown(t *testing.T) {
 	}
 }
 
-// TestExpertCacheHitRate pins the arithmetic and the known/unknown boundary.
 func TestExpertCacheHitRate(t *testing.T) {
 	cases := []struct {
 		hit, miss int64

@@ -1,6 +1,3 @@
-// SPDX-License-Identifier: Apache-2.0
-// SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-// License and notice: THIRD_PARTY_NOTICES.md ("vLLM").
 package gateway
 
 import (
@@ -45,9 +42,6 @@ func putDeltaBuf(bp *[]byte) {
 	deltaBufPool.Put(bp)
 }
 
-// These are per-request transport buffers, not model/context budgets. Even a
-// tiny/empty-fragment producer has a finite event budget. There is no queue wait
-// on the generator path: a client exceeding either bound fails its own stream.
 const (
 	streamPendingBytes  = 1 << 20
 	streamPendingEvents = 1024
@@ -58,11 +52,6 @@ var (
 	errStreamDelivery     = errors.New("downstream stream delivery failed")
 )
 
-// CoalescingSender decouples generation from delivery (#10725, inspired by vLLM
-// output_processor). Both budgets include the chunk currently being delivered;
-// a one-slot queue alone would not bound an ever-growing pending string.
-// Delivery must be interruptible by ctx (the live HTTP caller uses write deadlines).
-// Overflow and delivery failures terminate the stream explicitly, never as success.
 type CoalescingSender struct {
 	mu             sync.Mutex
 	pending        []DeltaChunk
@@ -78,8 +67,6 @@ type CoalescingSender struct {
 	done           chan struct{}
 }
 
-// NewCoalescingSender merges adjacent pending text deltas. Callers that require
-// per-fragment wire boundaries use the request-local preserving mode instead.
 func NewCoalescingSender(deliverFn func(DeltaChunk) error) *CoalescingSender {
 	return newCoalescingSender(context.Background(), false, deliverFn, nil)
 }
@@ -93,16 +80,12 @@ func newCoalescingSender(ctx context.Context, preserveChunks bool, deliverFn fun
 	return s
 }
 
-// Send never waits for network I/O. An accepted fragment is delivered in order
-// unless this stream explicitly fails; no successful completion silently drops it.
 func (s *CoalescingSender) Send(text string, tokens int) error {
 	return s.send(DeltaChunk{Text: text, Tokens: tokens})
 }
 
 func (s *CoalescingSender) activity() error { return s.send(DeltaChunk{held: true}) }
 
-// reasoning queues live reasoning text in the same order as content, on its own
-// delta field: it never merges with a content fragment.
 func (s *CoalescingSender) reasoning(text string) error {
 	if text == "" {
 		return nil
@@ -110,8 +93,6 @@ func (s *CoalescingSender) reasoning(text string) error {
 	return s.send(DeltaChunk{Text: text, reasoning: true})
 }
 
-// barrier queues an already-serialized protocol event in the same bounded order
-// as text. send clones its backing bytes; the caller retains no mutable loan.
 func (s *CoalescingSender) barrier(frame string) error {
 	return s.send(DeltaChunk{Text: frame, barrier: true})
 }
@@ -139,8 +120,6 @@ func (s *CoalescingSender) send(chunk DeltaChunk) error {
 	}
 	last := len(s.pending) - 1
 	hasLast := last >= s.pendingHead
-	// Held progress has no payload. Adjacent notifications can be coalesced,
-	// but never across a content fragment or with a content fragment.
 	if chunk.held && hasLast && s.pending[last].held {
 		s.mu.Unlock()
 		return nil
@@ -206,8 +185,6 @@ func (s *CoalescingSender) fail(err error) {
 	}
 }
 
-// Close joins the consumer, including concurrent/repeated callers, and returns
-// its first error. The delivery callback's I/O bound also bounds a final drain.
 func (s *CoalescingSender) Close() error {
 	if s == nil {
 		return nil
@@ -224,8 +201,6 @@ func (s *CoalescingSender) Close() error {
 
 func (s *CoalescingSender) drainConsumer(deliverFn func(DeltaChunk) error) {
 	defer func() {
-		// The async boundary must not turn an ordinary HTTP writer panic into a
-		// process-wide panic, or expose arbitrary panic contents to the client.
 		if recover() != nil {
 			s.fail(errStreamDelivery)
 		}

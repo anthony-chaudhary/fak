@@ -10,10 +10,6 @@ import (
 	"testing"
 )
 
-// dflash2CountingFileCloser counts Close calls AND closes the bound file, so
-// a retained handle's retirement releases the descriptor on every host. The
-// binding is swapped on reopen (one open per load) and Close is idempotent
-// per bound file.
 type dflash2CountingFileCloser struct {
 	mu    sync.Mutex
 	f     *os.File
@@ -38,10 +34,6 @@ func (c *dflash2CountingFileCloser) Close() error {
 	return bound.Close()
 }
 
-// dflash2RetentionFixture installs a tiny real sidecar file on disk and swaps
-// the retention opener seam so the lifecycle runs against it instead of the
-// 3.8 GiB stock artifact. The swap is restored on cleanup; tests that rely on
-// it must not run parallel to each other.
 func dflash2RetentionFixture(t *testing.T) (path string, closer *dflash2CountingFileCloser) {
 	t.Helper()
 	file, contract := dflash2TestFixture(t)
@@ -133,7 +125,6 @@ func TestDFlash2SidecarRetentionLifecycle(t *testing.T) {
 		t.Fatalf("double release err=%v want ErrDFlash2SidecarReleased", err)
 	}
 
-	// A fresh load after full retirement opens the artifact again.
 	third, err := RetainQwen38DFlash2Sidecar(context.Background(), path)
 	if err != nil {
 		t.Fatalf("retain after retirement: %v", err)
@@ -161,7 +152,6 @@ func TestDFlash2SidecarRetentionUnavailable(t *testing.T) {
 		t.Fatalf("failed retains registered a refcount: %d", n)
 	}
 
-	// A corrupted payload must authenticate as unavailable, not open.
 	corrupt, _ := dflash2TestFixture(t)
 	corrupt[len(corrupt)-1] ^= 1
 	badPath := filepath.Join(t.TempDir(), "corrupt.safetensors")
@@ -172,7 +162,6 @@ func TestDFlash2SidecarRetentionUnavailable(t *testing.T) {
 		t.Fatalf("corrupt artifact err=%v want ErrDFlash2SidecarUnavailable", err)
 	}
 
-	// Cancellation is a distinct class: it is not reported as unavailable.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := RetainQwen38DFlash2Sidecar(ctx, path); !errors.Is(err, context.Canceled) || errors.Is(err, ErrDFlash2SidecarUnavailable) {
@@ -231,9 +220,6 @@ func TestDFlash2SidecarBorrowAfterReleaseRefused(t *testing.T) {
 		t.Fatalf("borrow after release err=%v want ErrDFlash2SidecarReleased", err)
 	}
 
-	// A released sidecar refuses request construction before any target state
-	// moves: the caller retains the fresh session and the serial verify route
-	// stays visible. No silent reopen, no host fallback.
 	m := qwen35TargetFeatureTestModel(t)
 	target := m.NewSession()
 	t.Cleanup(target.Close)
@@ -248,8 +234,6 @@ func TestDFlash2SidecarBorrowAfterReleaseRefused(t *testing.T) {
 	}
 }
 
-// dflash2SidecarRefCount exposes the registry depth for assertions. It is a
-// test-only read of the package-private retention table.
 func dflash2SidecarRefCount(path string) int {
 	dflash2SidecarRetention.Lock()
 	defer dflash2SidecarRetention.Unlock()

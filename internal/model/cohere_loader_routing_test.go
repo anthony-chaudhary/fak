@@ -1,48 +1,5 @@
 package model
 
-// cohere_loader_routing_test.go — the ROUTING witness for the HF-source checkpoint
-// constructor. Companion to cohere_rotary.go, which implements the load-time Cohere
-// rotary re-layout, and to family_cohere_cpu_oracle_test.go, which proves that
-// constructor's numerics against an independent HuggingFace transcription.
-//
-// The gap this closes. The CPU oracle calls newHFCheckpointModel DIRECTLY, so it
-// witnesses the constructor but says nothing about whether production ever REACHES it.
-// Reverting any of the three HF-source call sites —
-//
-//	safetensors.go loadSafetensorsDir  (public LoadSafetensorsDir, sharded snapshot)
-//	safetensors.go loadSafetensorsFile (public LoadSafetensors, single .safetensors)
-//	weights.go     Load                (public Load, the export_oracle.py dir)
-//
-// back to newModel would silently restore the wrong rotary pairing on every real Cohere
-// download while the entire package stayed green: map those two files back to their
-// pre-change bytes and not one existing test reds. So this file drives each PUBLIC entry
-// point over an on-disk Cohere fixture and asserts the one thing only the
-// newHFCheckpointModel path produces — q/k (and the per-head q_norm/k_norm) rows in fak's
-// HALF-SPLIT component order instead of the INTERLEAVED order HuggingFace wrote.
-//
-// Two independent assertions per entry point, because either alone is escapable:
-//
-//   - LAYOUT. Every rotary-axis tensor of the loaded model must equal sigma(checkpoint
-//     bytes), where sigma is transcribed HERE from the HF convention (element 2j -> j,
-//     2j+1 -> j+head_dim/2) rather than obtained by calling interleavedToHalfSplitRows —
-//     so the expectation does not come out of the code under test. A reverted call site
-//     leaves the tensor byte-identical to the checkpoint, which the failure names.
-//   - LOGITS. The publicly loaded model's Forward must agree with a model built straight
-//     through newHFCheckpointModel on the same bytes. That is what makes the routing
-//     observable in production OUTPUT rather than only in the manifest; the rotary
-//     divergence it pins is worth ~1e-3 on this fixture, a thousand times the tolerance.
-//
-// The fixture is the oracle's own Cohere geometry (cohereOracleCfg / cohereOracleTensors)
-// with use_qk_norm ON, so the per-head q_norm/k_norm rows are on the component axis too
-// and head_dim 8 keeps the interleaved pairing (0,1),(2,3),... distinguishable from the
-// half-split pairing (0,4),(1,5),....
-//
-// NOT covered, deliberately: the GPTQ loader. gptq.go still calls newModel, exactly as
-// cohere_rotary.go's KNOWN RESIDUAL paragraph records — a quantized checkpoint keeps
-// q_proj/k_proj in its own decoded store rather than in the f32 blob this pass rewrites,
-// so routing it through newHFCheckpointModel would not fix it. When that is fixed it
-// needs its own witness, which is not this one.
-
 import (
 	"encoding/binary"
 	"encoding/json"
@@ -52,17 +9,11 @@ import (
 	"testing"
 )
 
-// cohereRoutingRow names one fixture tensor on the head-local component axis together
-// with how many f32 values one row on that axis spans: the input width for a [out,in]
-// projection weight, 1 for a per-head (heads, head_dim) norm weight.
 type cohereRoutingRow struct {
 	name     string
 	rowElems int
 }
 
-// cohereRoutingFixture builds the Cohere fixture and returns the derived config, the
-// manifest, and the PRISTINE checkpoint bytes in HuggingFace order. Nothing here has been
-// through a loader, so these bytes are what a real download presents.
 func cohereRoutingFixture(t *testing.T) (Config, map[string]tensorMeta, []byte) {
 	t.Helper()
 	cfg := cohereOracleCfg(true) // use_qk_norm on: q_norm/k_norm join the rotary axis
@@ -78,7 +29,6 @@ func cohereRoutingFixture(t *testing.T) (Config, map[string]tensorMeta, []byte) 
 	return cfg, man, raw
 }
 
-// cohereRoutingValues decodes one named f32 tensor out of a (manifest, raw) pair.
 func cohereRoutingValues(t *testing.T, man map[string]tensorMeta, raw []byte, name string) []float32 {
 	t.Helper()
 	meta, ok := man[name]
@@ -93,11 +43,6 @@ func cohereRoutingValues(t *testing.T, man map[string]tensorMeta, raw []byte, na
 	return out
 }
 
-// cohereRoutingHalfSplit is an INDEPENDENT transcription of the interleaved -> half-split
-// row permutation, written from Cohere's published convention and NOT by calling
-// interleavedToHalfSplitRows: within each head_dim-sized group of rows, source row 2j
-// becomes destination row j and source row 2j+1 becomes destination row j+head_dim/2.
-// rowElems is the width of one row.
 func cohereRoutingHalfSplit(src []float32, hd, rowElems int) []float32 {
 	out := make([]float32, len(src))
 	half := hd / 2
@@ -114,7 +59,6 @@ func cohereRoutingHalfSplit(src []float32, hd, rowElems int) []float32 {
 	return out
 }
 
-// cohereRoutingRotaryRoster is every fixture tensor the re-layout must touch.
 func cohereRoutingRotaryRoster(cfg Config) []cohereRoutingRow {
 	var rows []cohereRoutingRow
 	for l := 0; l < cfg.NumLayers; l++ {
@@ -128,8 +72,6 @@ func cohereRoutingRotaryRoster(cfg Config) []cohereRoutingRow {
 	return rows
 }
 
-// cohereRoutingSTTensors renders the fixture as an ordered safetensors tensor list in the
-// checkpoint's own HF order.
 func cohereRoutingSTTensors(t *testing.T, cfg Config, man map[string]tensorMeta, hf []byte) []stTensor {
 	t.Helper()
 	var out []stTensor
@@ -139,10 +81,6 @@ func cohereRoutingSTTensors(t *testing.T, cfg Config, man map[string]tensorMeta,
 	return out
 }
 
-// assertCohereRotaryRelayout is the LAYOUT half of the witness: every rotary-axis tensor
-// of the loaded model must be in half-split order. If it is still byte-identical to the
-// checkpoint, the loader called newModel and skipped the re-layout entirely — which is
-// exactly the regression this file exists to catch, so it is reported as such.
 func assertCohereRotaryRelayout(t *testing.T, got *Model, cfg Config, man map[string]tensorMeta, hf []byte) {
 	t.Helper()
 	hd := cfg.HeadDim
@@ -179,8 +117,6 @@ func assertCohereRotaryRelayout(t *testing.T, got *Model, cfg Config, man map[st
 	}
 }
 
-// assertCohereRoutingLogits is the LOGITS half: the publicly loaded model must produce the
-// same forward as one built straight through newHFCheckpointModel on the same bytes.
 func assertCohereRoutingLogits(t *testing.T, got *Model, cfg Config, man map[string]tensorMeta, hf []byte) {
 	t.Helper()
 	wantMan := make(map[string]tensorMeta, len(man))
@@ -195,9 +131,6 @@ func assertCohereRoutingLogits(t *testing.T, got *Model, cfg Config, man map[str
 	wantLogits := want.Forward(ids)
 	haveLogits := got.Forward(ids)
 	for pos := range ids {
-		// The two models hold identical tensor VALUES and run identical production code,
-		// so this should agree to the bit; the rotary divergence a reverted call site
-		// reintroduces is ~1e-3 on this fixture, a thousand times the bound below.
 		if d := cpuOracleMaxAbsDiff(haveLogits.Logits[pos], wantLogits.Logits[pos]); d > 1e-6 {
 			t.Fatalf("logits at position %d differ from the newHFCheckpointModel reference by %.3e — "+
 				"this entry point is not routed through the HF-checkpoint constructor", pos, d)
@@ -205,8 +138,6 @@ func assertCohereRoutingLogits(t *testing.T, got *Model, cfg Config, man map[str
 	}
 }
 
-// cohereRoutingSameF32 reports exact equality; the re-layout only permutes rows, so there
-// is no arithmetic and nothing to round.
 func cohereRoutingSameF32(a, b []float32) bool {
 	if len(a) != len(b) {
 		return false
@@ -219,7 +150,6 @@ func cohereRoutingSameF32(a, b []float32) bool {
 	return true
 }
 
-// cohereRoutingFirstDiff locates the first differing element so a failure is diagnosable.
 func cohereRoutingFirstDiff(a, b []float32) (int, float32, float32) {
 	for i := range a {
 		if i >= len(b) {
@@ -232,9 +162,6 @@ func cohereRoutingFirstDiff(a, b []float32) (int, float32, float32) {
 	return len(a), 0, 0
 }
 
-// cohereRoutingWriteExportDir writes the fixture in the export_oracle.py layout that
-// weights.go Load reads: config.json (through Config's own HF json tags, so decoding it
-// re-runs the real deriveConfigAxes), manifest.json, weights.f32.
 func cohereRoutingWriteExportDir(t *testing.T, cfg Config, man map[string]tensorMeta, hf []byte) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -258,9 +185,6 @@ func cohereRoutingWriteExportDir(t *testing.T, cfg Config, man map[string]tensor
 	return dir
 }
 
-// cohereRoutingWriteShardedDir writes the fixture as a two-shard HuggingFace snapshot with
-// a model.safetensors.index.json weight_map, so loadSafetensorsDir takes its SHARDED branch
-// rather than falling back to the single-file path.
 func cohereRoutingWriteShardedDir(t *testing.T, tensors []stTensor) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -292,10 +216,6 @@ func cohereRoutingWriteShardedDir(t *testing.T, tensors []stTensor) string {
 	return dir
 }
 
-// TestCohereHFLoadersRouteThroughHFCheckpointModel pins all three HF-source loader call
-// sites to newHFCheckpointModel by loading a Cohere fixture through the PUBLIC API. It
-// fails the moment any of them is reverted to newModel — the case no other test in this
-// package can see, because the oracle constructs its model directly.
 func TestCohereHFLoadersRouteThroughHFCheckpointModel(t *testing.T) {
 	cfg, man, hf := cohereRoutingFixture(t)
 	if !cfg.usesCohereInterleavedRope() {
@@ -308,7 +228,6 @@ func TestCohereHFLoadersRouteThroughHFCheckpointModel(t *testing.T) {
 		load func(t *testing.T) *Model
 	}{
 		{
-			// safetensors.go loadSafetensorsFile
 			name: "LoadSafetensors",
 			load: func(t *testing.T) *Model {
 				path := filepath.Join(t.TempDir(), "model.safetensors")
@@ -321,7 +240,6 @@ func TestCohereHFLoadersRouteThroughHFCheckpointModel(t *testing.T) {
 			},
 		},
 		{
-			// safetensors.go loadSafetensorsDir, sharded branch
 			name: "LoadSafetensorsDir",
 			load: func(t *testing.T) *Model {
 				m, err := LoadSafetensorsDir(cohereRoutingWriteShardedDir(t, tensors), cfg)
@@ -332,15 +250,12 @@ func TestCohereHFLoadersRouteThroughHFCheckpointModel(t *testing.T) {
 			},
 		},
 		{
-			// weights.go Load
 			name: "Load",
 			load: func(t *testing.T) *Model {
 				m, err := Load(cohereRoutingWriteExportDir(t, cfg, man, hf))
 				if err != nil {
 					t.Fatalf("Load: %v", err)
 				}
-				// Load decodes its own config, so guard the axes the forward reads: a
-				// config-decode drift must report as itself, not as a rotary failure.
 				if m.Cfg.HeadDim != cfg.HeadDim || m.Cfg.NumHeads != cfg.NumHeads ||
 					m.Cfg.NumKVHeads != cfg.NumKVHeads || m.Cfg.QKNorm != cfg.QKNorm ||
 					m.Cfg.QKNormPerHeadWeight != cfg.QKNormPerHeadWeight ||

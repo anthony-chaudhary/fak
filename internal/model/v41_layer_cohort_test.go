@@ -71,9 +71,6 @@ func (b *v41LayerCohortBackend) V41RouterTopK(logits, bias compute.Tensor, rows,
 	return out, nil
 }
 
-// Ordinary publication requires the outer Session backend identity. Reuse its
-// existing checked CPU recorder; expert tensors keep their borrowed weight's
-// cpu-ref identity, as required by the scalar expert protocol witness.
 func (b *v41LayerCohortBackend) UploadClass(x compute.Tensor, dt compute.Dtype, class compute.MemoryClass, site string) compute.Tensor {
 	if site == "V4.1 BF16 publication input" {
 		return b.ordinary.UploadClass(x, dt, class, site)
@@ -110,8 +107,6 @@ func (b *v41LayerCohortBackend) V41ReadDeferred(statuses []compute.V41DeferredSt
 				f()
 			}
 			if b.cohortFailure != nil {
-				// A deferred read consumes the recorded statuses even on a
-				// transport verdict; preserve that contract in this witness.
 				_, _, _ = b.v41ScalarCohortWitness.V41ReadDeferred(statuses, rows)
 				return nil, nil, b.cohortFailure
 			}
@@ -126,8 +121,6 @@ func TestV41LayerCohortTransactions(t *testing.T) {
 	t.Setenv(v41DeferredBF16PublishEnv, "1")
 	t.Setenv(v41RoutedIDEnv, "0")
 	t.Setenv(v41PrefillExpertPanelEnv, "0")
-	// Real block-aligned Q2_K gate/up + Q3_K down arithmetic, not fabricated
-	// cohort results. The host-resident provider is no hardware qualification.
 	m := v41PinnedSlateFixture(t, false)
 	defer m.CloseWeights()
 	newFixture := func(t *testing.T) (*v41LayerCohortBackend, []V41BatchLane, []*Session) {
@@ -180,8 +173,6 @@ func TestV41LayerCohortTransactions(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(refs[i].Close)
-			// Ordinary uploads in this recorder retain their inner cpu-ref owner.
-			// Keep both scripted callbacks, without the native router loan protocol.
 			for _, session := range []*Session{lanes[i].Session, refs[i]} {
 				st := session.v41State()
 				st.setDenseProjection(st.denseProjection())

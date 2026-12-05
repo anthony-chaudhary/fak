@@ -5,11 +5,6 @@ import (
 	"strings"
 )
 
-// writeFusionCacheMetrics prices observed prefix reuse against two baselines: no_reuse
-// (every prompt token prefilled) and same_session_only (a per-conversation prefix cache
-// that cannot share across sibling agents, the next-best alternative). Turns whose
-// upstream reported no cached count are excluded from both sides, so unknown is never
-// scored as a miss. The counters let a dashboard window the ratio with increase().
 func writeFusionCacheMetrics(b *strings.Builder, snap prefixReuseSnapshot) {
 	prompt := snap.reportedPromptTokens
 	reused := min(snap.sameTokens+snap.crossTokens, prompt)

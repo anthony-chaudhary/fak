@@ -33,13 +33,11 @@ func TestPLEConfig_DefaultInvariants(t *testing.T) {
 }
 
 func TestComputePLERowOffset(t *testing.T) {
-	// Head 0, Token 5 => row 5, offset 5 * 130 = 650
 	off0 := ComputePLERowOffset(5, 0, 20000000, 130)
 	if off0 != 650 {
 		t.Errorf("off0 = %d, want 650", off0)
 	}
 
-	// Head 1, Token 5 => row 20000005, offset = 20000005 * 130
 	off1 := ComputePLERowOffset(5, 1, 20000000, 130)
 	expectedOff1 := int64(20000005) * 130
 	if off1 != expectedOff1 {
@@ -55,29 +53,24 @@ func TestPrefetchPLEUBatchRows(t *testing.T) {
 	tokens := []int{10, 20, 30}
 	rows := PrefetchPLEUBatchRows(tokens, cfg)
 
-	// 3 tokens * 4 heads = 12 unique rows
 	if want := len(tokens) * cfg.NumHeads; len(rows) != want {
 		t.Fatalf("expected %d rows, got %d", want, len(rows))
 	}
 }
 
 func TestValidatePLEMemoryCarveout(t *testing.T) {
-	// Valid host-mapped with <= 2.0 GiB RSS
 	if err := ValidatePLEMemoryCarveout(true, false, 1024*1024*1024); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	// Violation: not host-mapped
 	if err := ValidatePLEMemoryCarveout(false, false, 1024*1024*1024); err == nil {
 		t.Fatal("expected error when hostMapped is false")
 	}
 
-	// Violation: uploaded to GTT
 	if err := ValidatePLEMemoryCarveout(true, true, 1024*1024*1024); err == nil {
 		t.Fatal("expected error when gttAllocated is true")
 	}
 
-	// Violation: RSS > 2.0 GiB
 	if err := ValidatePLEMemoryCarveout(true, false, int64(3)*1024*1024*1024); err == nil {
 		t.Fatal("expected error when RSS exceeds 2.0 GiB")
 	}

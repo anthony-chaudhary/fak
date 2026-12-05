@@ -41,8 +41,6 @@ func TestPrefillBatchedScoreScratchOwnershipAndParity(t *testing.T) {
 					for i := range prompt {
 						prompt[i] = (i*17 + 3) % cfg.VocabSize
 					}
-					// A continuation exercises nonzero base; the empty prefix covers
-					// growing rows below the local-window cap.
 					for _, prefix := range [][]int{nil, {2, 7, 11}} {
 						run := func(batched, mutate bool) (*Session, []float32, map[[3]int]row) {
 							m.SetAttnObserver(nil)
@@ -55,8 +53,6 @@ func TestPrefillBatchedScoreScratchOwnershipAndParity(t *testing.T) {
 							m.SetAttnObserver(func(l, pos, h int, kp []int, weights []float32) {
 								mu.Lock()
 								defer mu.Unlock()
-								// Retain the actual observer-owned slices: later scratch
-								// reuse must not overwrite any previously emitted row.
 								rows[[3]int{l, pos, h}] = row{kp, weights}
 								if mutate {
 									for i := range weights {
@@ -108,9 +104,6 @@ func TestPrefillBatchedScoreScratchOwnershipAndParity(t *testing.T) {
 	}
 }
 
-// Run this unchanged on the norm-adapter baseline and this candidate. End-to-end
-// allocation/time results include all prefill work and must not be called isolated
-// attention measurements. No benchmark result is asserted by this source packet.
 func BenchmarkPrefillBatchedScoreScratch(b *testing.B) {
 	oldWorkers := NumWorkers()
 	defer SetWorkers(oldWorkers)

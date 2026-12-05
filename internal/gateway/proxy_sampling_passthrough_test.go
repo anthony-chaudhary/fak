@@ -15,13 +15,6 @@ import (
 	"github.com/anthony-chaudhary/fak/pkg/harnesskit"
 )
 
-// TestProxiedChatSamplingReachesUpstream pins what a proxied OpenAI chat turn puts on
-// the upstream wire. A client that omits temperature must not be served greedy
-// decoding the gateway invented: Halo llama.cpp upstreams then repeated identical
-// tool-call bundles. Explicit sampling and repetition penalties must arrive intact,
-// as must the llama.cpp/vLLM extensions top_k, min_p and chat_template_kwargs that
-// Halo Qwen's recommended sampling and enable_thinking ride on, and the llama-server
-// speculative.n_max draft cap (0 included: it disables drafting for the request).
 func TestProxiedChatSamplingReachesUpstream(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -38,10 +31,6 @@ func TestProxiedChatSamplingReachesUpstream(t *testing.T) {
 		{name: "qwen-extensions", fields: `"top_k":20,"min_p":0.05,"chat_template_kwargs":{"enable_thinking":true},`,
 			want: map[string]any{"top_k": 20.0, "min_p": 0.05, "chat_template_kwargs": map[string]any{"enable_thinking": true}}},
 	}
-	// The exact body Pi (models.json samplingParams, Object.assign'd onto the request)
-	// and OpenCode (options.extraBody) send for Qwen 3.8, from the single harnesskit
-	// profile, plus enable_thinking. min_p:0 must survive as an explicit 0: llama.cpp
-	// defaults min_p to 0.05, so dropping the zero changes the served distribution.
 	profile := harnesskit.SamplingParams("Qwen3.8-27B-UD-Q2_K_XL")
 	if profile == nil {
 		t.Fatal("harnesskit has no Qwen 3.8 sampling profile")
@@ -128,10 +117,6 @@ func TestProxiedChatSamplingReachesUpstream(t *testing.T) {
 	}
 }
 
-// TestProxiedChatNegativeSpeculativeNMaxIsBadRequest pins that a negative
-// speculative.n_max is refused as an invalid_request_error before any upstream hop,
-// on both the buffered and the streamed wire.
-//
 // fak-test:runtime fast est=100ms lane=default
 func TestProxiedChatNegativeSpeculativeNMaxIsBadRequest(t *testing.T) {
 	for _, stream := range []bool{false, true} {

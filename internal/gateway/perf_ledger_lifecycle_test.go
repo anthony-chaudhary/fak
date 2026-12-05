@@ -27,7 +27,6 @@ func TestPerfLedgerLifecycleIdentityOnSuccessAndTimeout(t *testing.T) {
 		return src
 	}
 	first, later := request(), request()
-	// A replacement after admission must not relabel already-running requests.
 	srv.SetModelLoadProfile(&ModelLoadProfile{TotalSeconds: 2})
 	srv.metrics.recordPerfFailure(first, localitySelfHosted, perfledger.ErrorClientWriteTimeout, 0, time.Second, 0)
 	srv.metrics.recordPerf(localitySelfHosted, 128, 2, 0, "stop", time.Second, time.Millisecond, perfDetail{src: later})

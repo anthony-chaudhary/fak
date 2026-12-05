@@ -11,20 +11,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// responses_usage_test.go is the #4776 witness: the client-facing Responses wire
-// (POST /v1/responses) must preserve the UPSTREAM provider's
-// input_tokens_details.cached_tokens instead of silently dropping it to a fabricated
-// zero. Before the fix, responsesUsage carried only input/output/total, so a Codex
 // fak-route session recorded cached_input == 0 even when the gateway observed the
-// upstream cache hit — making route comparisons and provider-dollar accounting
-// misleading. These tests fail on the pre-fix three-field projection and pass after it.
 
-// TestResponsesUsageFromPreservesCachedInputDetails covers the four DoD fixtures at the
-// projection seam: an upstream cached hit, a WITNESSED zero (the provider reported a
-// counter whose value is 0), an OMITTED/unknown detail, and a local/in-kernel turn with
-// no provider counter. The witnessed zero renders `"cached_tokens":0` (present, not
-// dropped); the omitted and local cases drop the whole input_tokens_details subobject so
-// a consumer reads "unknown", never a fabricated measured zero.
 func TestResponsesUsageFromPreservesCachedInputDetails(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -72,7 +60,6 @@ func TestResponsesUsageFromPreservesCachedInputDetails(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// The input/output/total triple is always forwarded verbatim.
 			if ru.InputTokens != c.usage.PromptTokens || ru.OutputTokens != c.usage.CompletionTokens || ru.TotalTokens != c.usage.TotalTokens {
 				t.Fatalf("token triple not forwarded verbatim: wire=%+v from usage=%+v", ru, c.usage)
 			}
@@ -98,18 +85,9 @@ func TestResponsesUsageFromPreservesCachedInputDetails(t *testing.T) {
 	}
 }
 
-// TestResponsesRouteForwardsUpstreamCachedInputParity is the DoD parity fixture: the same
-// deterministic upstream Responses usage flows through (A) direct parsing via the real
-// inbound adapter and (B) POST /v1/responses, and the two must agree on input/output/total
-// AND cached_tokens at the Codex-visible wire. The raw-bytes assertion is the #4776 core:
-// the pre-fix three-field responsesUsage cannot carry input_tokens_details, so the wire
-// substring is absent before the change and present after.
 func TestResponsesRouteForwardsUpstreamCachedInputParity(t *testing.T) {
-	// A deterministic upstream Responses `usage` reporting a real prompt-cache hit —
-	// the exact shape internal/agent/adapters_test.go feeds ProviderOpenAIResponses.
 	const upstreamResponsesJSON = `{"status":"completed","output":[{"id":"msg_1","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":13,"output_tokens":2,"total_tokens":15,"input_tokens_details":{"cached_tokens":6}}}`
 
-	// Path A — direct parsing through the real inbound Responses adapter.
 	adapter, err := agent.NewTranscriptAdapter(agent.ProviderOpenAIResponses)
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +100,6 @@ func TestResponsesRouteForwardsUpstreamCachedInputParity(t *testing.T) {
 		t.Fatalf("direct-parsed cached tokens = %d, want 6", got)
 	}
 
-	// Path B — the same upstream usage through POST /v1/responses.
 	srv := newTestServer(t)
 	srv.planner = stubPlanner{comp: &agent.Completion{
 		Message:      agent.Message{Role: agent.RoleAssistant, Content: "ok"},
@@ -143,7 +120,6 @@ func TestResponsesRouteForwardsUpstreamCachedInputParity(t *testing.T) {
 		t.Fatalf("status = %d, want 200: %s", httpResp.StatusCode, raw)
 	}
 
-	// The #4776 wire witness: the cached-input detail reaches the Codex-visible bytes.
 	if !strings.Contains(string(raw), `"input_tokens_details":{"cached_tokens":6}`) {
 		t.Fatalf("Codex-visible wire dropped the cached-input detail (#4776): %s", raw)
 	}
@@ -165,10 +141,6 @@ func TestResponsesRouteForwardsUpstreamCachedInputParity(t *testing.T) {
 	}
 }
 
-// TestResponsesStreamTerminalEventCarriesCachedInputDetails proves the SSE contract:
-// intermediate events (response.created) MAY omit usage, but the terminal
-// response.completed event carries the SAME cache details as buffered mode — the wire
-// Codex actually reads to record cached input on a streamed turn.
 func TestResponsesStreamTerminalEventCarriesCachedInputDetails(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = stubPlanner{comp: &agent.Completion{
@@ -211,11 +183,9 @@ func TestResponsesStreamTerminalEventCarriesCachedInputDetails(t *testing.T) {
 	if created.Event == "" || completed.Event == "" {
 		t.Fatalf("missing created/completed events: %v", events)
 	}
-	// Intermediate event omits usage details (the created envelope zeroes usage).
 	if strings.Contains(created.Data, "input_tokens_details") {
 		t.Errorf("response.created must omit usage details, got: %s", created.Data)
 	}
-	// Terminal event carries the cache detail, identical to buffered mode.
 	if !strings.Contains(completed.Data, `"input_tokens_details":{"cached_tokens":800}`) {
 		t.Errorf("terminal response.completed dropped the cached-input detail (#4776): %s", completed.Data)
 	}

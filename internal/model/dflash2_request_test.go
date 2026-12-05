@@ -145,8 +145,6 @@ func TestDFlash2RequestStopPrefixEveryCount(t *testing.T) {
 			if round.Tokens()[0] != 0 {
 				t.Fatal("prepared IDs alias internal acceptance state")
 			}
-			// The stop policy picks a prefix before any publication. Zero models
-			// an EOS/budget stop before the anchor; no rejected suffix is emitted.
 			var published []int
 			tokens, err := round.Commit(context.Background(), accepted)
 			if err != nil || len(tokens) != accepted || len(published) != 0 {
@@ -352,8 +350,6 @@ func TestDFlash2RequestHALBootstrapAndStops(t *testing.T) {
 	if backend.tapReads != len(prompt)*len(g.taps) || backend.headMuls < len(prompt) || backend.q8Muls == 0 {
 		t.Fatal("bootstrap did not execute native packed target/tap operations")
 	}
-	// Build the expected draft tail from independent post-FFN observations in
-	// ordinary target execution, rather than reusing the capture implementation.
 	oracle, err := newDFlash2Reference(dflash2TinyWeights(t, g), plain, g, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -400,8 +396,6 @@ func TestDFlash2RequestHALBootstrapAndStops(t *testing.T) {
 		}
 		assertFloat32BitsEqual(t, "HAL committed boundary", want, q.logits)
 		gotState, wantState := dflash2HALState(t, target), dflash2HALState(t, plain)
-		// The existing transaction counts committed HAL decode steps; ordinary
-		// Step does not use those coordinator counters. Compare actual state.
 		gotState.step, gotState.warm, wantState.step, wantState.warm = 0, false, 0, false
 		if !reflect.DeepEqual(gotState, wantState) {
 			t.Fatal("HAL KV/recurrent/conv/lineage differs from plain continuation")
@@ -478,7 +472,6 @@ func TestDFlash2RequestCloseAndConcurrency(t *testing.T) {
 		q.mu.Unlock()
 		t.Fatal("in-flight bootstrap did not hold the request owner")
 	}
-	// A different request progresses while this one is held inside a weight read.
 	if err := peer.Bootstrap(context.Background(), []int{11, 13}); err != nil {
 		t.Fatal(err)
 	}
@@ -690,7 +683,6 @@ func requestCleanupFixture(t *testing.T) (*Qwen38DFlash2Request, *Session, *requ
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Failed-close tests explicitly retain and recover their quarantined owner.
 	t.Cleanup(func() {
 		b.freeHook, b.trimHook, b.readHook = nil, nil, nil
 		_ = q.Close()

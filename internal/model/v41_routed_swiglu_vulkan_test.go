@@ -1,9 +1,5 @@
 //go:build vulkan && (windows || linux) && cgo
 
-// Physical opt-in witness on Linux or Windows with Vulkan and cgo:
-// FAK_VULKAN_REQUIRE_DEVICE=1 go test -tags vulkan ./internal/model -run '^TestV41RoutedSwiGLUVulkan' -count=1 -timeout=10m
-// FAK_VULKAN_EXPECT_DEVICE=<substring> pins the device identity. A skip is no witness.
-
 package model
 
 import (
@@ -44,10 +40,6 @@ func v41RoutedSwiGLUVulkanBackend(t *testing.T) (compute.Backend, compute.V41Rou
 	return be, op
 }
 
-// v41RoutedOperandBounds is the host BF16 down operand over the device gate/up
-// outputs, and the interval the device lane must round into: Vulkan bounds exp
-// at 3+2|x| ULP and division at 2.5 ULP; add, multiply and the BF16 bit
-// rounding are exact. 2^-100 admits only the exp-overflow tail (|g| > 88.7).
 func v41RoutedOperandBounds(gate, up, limit, weight float32) (want, lo, hi float32) {
 	g, u := v41RoundBF16(gate), v41RoundBF16(up)
 	if limit > 0 {
@@ -60,10 +52,6 @@ func v41RoutedOperandBounds(gate, up, limit, weight float32) (want, lo, hi float
 }
 
 // fak-test:runtime slow est=30s lane=optin
-// Ref #13815. On the pinned layout (Q2_K gate/up, Q3_K down) the fused routed
-// expert is exactly the device down projection of its own fused operand, and
-// every operand lane is within the activation bound of the host BF16 clamp
-// SwiGLU over the same device gate/up GEMM outputs.
 func TestV41RoutedSwiGLUVulkanExpert(t *testing.T) {
 	be, op := v41RoutedSwiGLUVulkanBackend(t)
 	for _, limit := range []float64{10, 0.05} {
@@ -147,9 +135,6 @@ func TestV41RoutedSwiGLUVulkanExpert(t *testing.T) {
 }
 
 // fak-test:runtime slow est=60s lane=optin
-// Ref #13815. Every routed row of a full-profile session's prefill and decode
-// runs the fused activation on the device: no host activation and only the
-// 16-byte status readback per row.
 func TestV41RoutedSwiGLUVulkanSession(t *testing.T) {
 	be, _ := v41RoutedSwiGLUVulkanBackend(t)
 	m := v41IncrementalExpertFixture(t, true, false)

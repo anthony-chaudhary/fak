@@ -1,104 +1,5 @@
 package model
 
-// family_minimax_cpu_oracle_test.go — the weight-free, checkpoint-independent CPU
-// numeric oracle for the MiniMax-M3 "MiniMax Sparse Attention" (MSA) family.
-// Companion to family_cpu_oracle_test.go (which states the doctrine and owns the
-// shared scalar primitives), to family_cohere_cpu_oracle_test.go (the closest
-// structural template), and to family_gemma_cpu_oracle_test.go (the AxesAreLive
-// anti-vacuity pattern this file reuses).
-//
-// WHY THIS FAMILY IS DISTINCT (and therefore worth an oracle). MiniMax does NOT
-// resolve through the resolveSpecFor token switch the way gptneox/falcon/cohere do —
-// its covmatrix ResolverToken is empty. It resolves through CONFIG PREDICATES:
-// Config.isMiniMax() (a substring of archFamilyKey), Config.isMiniMaxSparseAttn(),
-// and the per-layer Config.isMSALayer(l). Those predicates fan out to four distinct
-// dispatch sites — forward.go's cacheless layerMiniMax, kv.go's cached
-// tokenHiddenMiniMax (Prefill/Step), moe.go's minimaxMoeFFN/minimaxDenseFFN, and
-// arch_support.go's ForwardMiniMax classification — and the MSA attention itself is
-// its own numeric code (minimaxMSAAttnSeq + minimaxIndexerProject +
-// minimaxIndexerSelectBlocks + minimaxSelectBlocks, with a cached twin in
-// minimax_m3_session.go and its own KV extension minimaxKVCache). It is NOT a silent
-// dense-Llama fall-through, so an oracle here tests real family-specific production
-// code rather than re-testing attnSeq under a new name.
-//
-// INDEPENDENCE DISCIPLINE, AND ITS HONEST LIMIT. The reference below is a plain
-// scalar transcription. It reuses NONE of the production machinery: tensors come out
-// of the fixture's own pristine HF-order bytes through this file's own offset table
-// (not m.manifest, which the loader mutates when it splits the batched/fused expert
-// rows), every matmul / norm / softmax / sigmoid / rotary is a naive in-order scalar
-// loop here, and the block dataflow is hardcoded to a minimaxOracleSpec whose fields
-// are derived by hand from the published HF rules — never read out of Config. Each
-// semantic claim below was read off an upstream HuggingFace modeling file, cited:
-//
-//   - ROUTER (transformers/models/minimax_m2/modeling_minimax_m2.py,
-//     MiniMaxM2TopKRouter.forward, corroborated by
-//     transformers/models/deepseek_v3/modeling_deepseek_v3.py,
-//     DeepseekV3MoE.route_tokens_to_experts): sigmoid on the router logits, then
-//     scores_for_choice = routing_weights + e_score_correction_bias, then topk on
-//     THAT, then `top_k_weights = routing_weights.gather(...)` — the weights are the
-//     RAW sigmoid, not the corrected score — then `/= sum`, then
-//     `* routed_scaling_factor` (the DeepSeek-V3 line; M2 has no such factor). Two
-//     independent upstream files agree, and this is exactly what glmRoute does with
-//     n_group == 1.
-//   - SHARED EXPERT (DeepseekV3MoE.forward): `hidden_states = hidden_states +
-//     self.shared_experts(residuals)` — ADDED to the routed weighted sum, over the
-//     SAME normalized input, and NOT multiplied by routed_scaling_factor (the factor
-//     is folded into topk_weights one line earlier, inside route_tokens_to_experts).
-//     This is the risk the lane brief names, and production is correct on it:
-//     minimaxMoeFFN.apply accumulates `delta[i] += shared[i]` unscaled.
-//   - SwiGLU-OAI (transformers/models/gpt_oss/modeling_gpt_oss.py,
-//     GptOssExperts._apply_gate): `gate.clamp(max=limit)`, `up.clamp(-limit, +limit)`,
-//     `glu = gate * sigmoid(gate * alpha)`, `(up + 1) * glu`. Upper clamp on the gate
-//     ONLY; symmetric clamp on up. MiniMax generalizes gpt-oss's fixed limit=7.0 /
-//     alpha=1.702 to configured swiglu_limit / swiglu_alpha.
-//   - PARTIAL ROTARY (MiniMaxM2RotaryEmbedding.compute_default_rope_parameters +
-//     apply_rotary_pos_emb + rotate_half): `dim = int(head_dim *
-//     partial_rotary_factor)` and inv_freq = 1/base**(arange(0,dim,2)/dim) — the
-//     DENOMINATOR IS THE ROTARY WIDTH, not head_dim (fak encodes this as
-//     invFreqDenom() == rotaryDim() for minimax). apply_rotary_pos_emb splits
-//     `q_rot, q_pass = q[..., :rotary_dim], q[..., rotary_dim:]`, rotates only q_rot
-//     with the NON-interleaved rotate_half (element j pairs with j+rotary_dim/2), and
-//     concatenates q_pass back untouched.
-//   - GEMMA-STYLE NORM GAIN (transformers/models/gemma3/modeling_gemma3.py
-//     Gemma3RMSNorm.forward: `output * (1.0 + self.weight.float())`). config.go turns
-//     this on for the whole minimax family (use_gemma_norm), so the reference applies
-//     (1+w) to the block norms, the final norm, the per-head qk-norm AND the
-//     lightning-indexer q/k norms — every norm, and no other scaling.
-//   - ATTENTION (MiniMaxM2Attention): causal GQA at head_dim**-0.5, softmax in fp32,
-//     qk-norm applied POST-projection and PRE-rotary, no ALiBi/sink/softcap.
-//
-// The one semantic this file CANNOT source from an upstream file is the MSA block
-// selector itself: transformers 5.10.2 (the newest available in this environment)
-// ships minimax and minimax_m2 but no minimax_m3_vl, and its nearest relatives
-// (glm_moe_dsa / deepseek_v4 lightning indexers) select individual KEYS, not blocks.
-// So the selector reference here is an independent re-IMPLEMENTATION of the
-// documented algorithm (per-index-head dot scores, max-pool into blocks of
-// index_block_size, force the always-on local window to +inf, fixed-count topk,
-// broadcast back onto keys) written from the algorithm rather than transcribed from
-// upstream code. It can catch an implementation/transcription defect in fak; it
-// cannot catch a spec misreading that fak and this file would share. That residual is
-// stated plainly rather than papered over — see the report note on the
-// TestMiniMaxCPUNumericOracleSparsityIsNonVacuous / ...AxesAreLive pair, which at
-// least pins the selector's OBSERVABLE effect (sparsity is real, and every selector
-// knob moves the answer).
-//
-// The fixture is built on MiniMax's REAL checkpoint layout — BATCHED experts
-// (mlp.experts.gate_up_proj.weight [E, 2I, H] and mlp.experts.down_proj.weight
-// [E, H, I], the MiniMaxM2Experts 3D parameters) and a FUSED shared expert
-// (mlp.shared_experts.gate_up_proj.weight [2*shared_I, H]) — and loaded through
-// newHFCheckpointModel, so production also exercises splitBatchedMoEExperts and
-// materializeMiniMaxSharedExperts on the way in. Geometry is deliberately
-// non-degenerate: nH*hd (32) != HiddenSize (24) so a projection/hidden conflation
-// cannot cancel; nKV (2) != nH (4) so a GQA grouping bug cannot cancel; rotary_dim (4)
-// < head_dim (8) so the partial-rotary pass-through is observable; index_head_dim (6)
-// differs from head_dim (8) and from rotary_dim so an indexer/main-branch conflation
-// cannot cancel; and the routed (10), dense (14) and shared (6) FFN widths are three
-// different numbers so a width mix-up cannot cancel. swiglu_limit is 0.25 rather than
-// the checkpoint's 7.0 because at this fixture's activation scale a limit of 7 never
-// binds and the clamp axis would be numerically inert (the same fixture-scaling note
-// the Gemma oracle makes about its soft-caps); swiglu_alpha is 1.9 rather than 1.702
-// so the axis is distinguishable from swigluOAIInPlace's zero-value fallback.
-
 import (
 	"encoding/binary"
 	"math"
@@ -106,17 +7,10 @@ import (
 	"testing"
 )
 
-// ---- independent scalar primitives -------------------------------------------------
-
-// minimaxOracleSigmoid is torch.sigmoid in f32.
 func minimaxOracleSigmoid(z float32) float32 {
 	return 1 / (1 + float32(math.Exp(float64(-z))))
 }
 
-// minimaxOracleRMSNorm is MiniMaxM3VLRMSNorm: x*rsqrt(mean(x^2)+eps) scaled by the
-// learned gain. gain1p selects the Gemma form (1+w) the family's use_gemma_norm turns
-// on; false is the plain-w Llama form, kept so the AxesAreLive gate can show the (1+w)
-// choice is not inert.
 func minimaxOracleRMSNorm(x, w []float32, eps float32, gain1p bool) []float32 {
 	var ss float32
 	for _, v := range x {
@@ -134,10 +28,6 @@ func minimaxOracleRMSNorm(x, w []float32, eps float32, gain1p bool) []float32 {
 	return out
 }
 
-// minimaxOracleRope rotates ONE vector in place at position pos with HF's PARTIAL
-// non-interleaved rotary: only the first rotaryDim components rotate (rotate_half pairs
-// j with j+rotaryDim/2), the tail is passed through, and the inverse frequency
-// denominator is rotaryDim — NOT len(hv). Deliberately not applyRopeRow.
 func minimaxOracleRope(hv []float32, pos, rotaryDim int, theta float64) {
 	if rotaryDim > len(hv) {
 		rotaryDim = len(hv)
@@ -152,9 +42,6 @@ func minimaxOracleRope(hv []float32, pos, rotaryDim int, theta float64) {
 	}
 }
 
-// minimaxOracleSwigluOAI is the OAI clamped gate: gate clamped ABOVE at limit, up
-// clamped symmetrically at ±limit, glu = gate*sigmoid(gate*alpha), out = (up+1)*glu.
-// limit <= 0 means "no clamp".
 func minimaxOracleSwigluOAI(g, u []float32, alpha, limit float32) []float32 {
 	out := make([]float32, len(g))
 	for i := range g {
@@ -175,16 +62,9 @@ func minimaxOracleSwigluOAI(g, u []float32, alpha, limit float32) []float32 {
 	return out
 }
 
-// ---- family semantics, hardcoded ---------------------------------------------------
-
-// minimaxOracleSpec is the MiniMax-M3 semantics the reference hardcodes. Every field is
-// derived HERE from the published HF rule, never read out of Config — that is what lets
-// the numeric comparison witness config.go's derivation as well as the kernels.
 type minimaxOracleSpec struct {
-	// sparse[l] is true when layer l is a minimax_m3_sparse (MSA) layer.
 	sparse []bool
-	// moe[l] is true when layer l carries a router (the first-k layers are dense).
-	moe []bool
+	moe    []bool
 
 	normGain1p bool // Gemma-style (1+w) on EVERY norm
 	qkNorm     bool // per-head RMSNorm on q/k, post-projection, pre-rotary
@@ -209,12 +89,8 @@ type minimaxOracleSpec struct {
 	sharedScaled        bool // WRONG variant: shared expert scaled by routed_scaling
 }
 
-// minimaxOracleSpecFor is the published MiniMax-M3 spec at this fixture's geometry.
 func minimaxOracleSpecFor() minimaxOracleSpec {
 	return minimaxOracleSpec{
-		// layer_types = [full_attention, minimax_m3_sparse, minimax_m3_sparse];
-		// layer 0 is also the first-k DENSE FFN layer (no router), as in the real
-		// 60-layer checkpoint whose moe_layer_freq leaves the first layers dense.
 		sparse:              []bool{false, true, true},
 		moe:                 []bool{false, true, true},
 		normGain1p:          true,
@@ -238,13 +114,6 @@ func minimaxOracleSpecFor() minimaxOracleSpec {
 	}
 }
 
-// ---- fixture -----------------------------------------------------------------------
-
-// minimaxOracleCfg is the tiny MiniMax-M3 fixture config. QKNorm, NormGain1p,
-// NormTopKProb and NSharedExperts are left ZERO on purpose so the test proves
-// deriveConfigAxes lands them for the family rather than the fixture asserting them by
-// hand. tie_word_embeddings is false (as the real M3 config is), so the fixture carries
-// a separate lm_head and the untied-head role is under test.
 func minimaxOracleCfg() Config {
 	return Config{
 		HiddenSize:             24,
@@ -276,10 +145,6 @@ func minimaxOracleCfg() Config {
 	}
 }
 
-// minimaxOracleTensors is MiniMax-M3's REAL tensor roster at the fixture geometry: a
-// dense first layer (no router, its own mlp.{gate,up,down}_proj at
-// dense_intermediate_size), MSA layers carrying the lightning indexer, BATCHED routed
-// experts, a FUSED shared expert, and an untied lm_head.
 func minimaxOracleTensors(cfg Config, sp minimaxOracleSpec) []synthTensor {
 	nH, nKV, hd := cfg.NumHeads, cfg.NumKVHeads, cfg.HeadDim
 	H, I, V, E := cfg.HiddenSize, cfg.IntermediateSize, cfg.VocabSize, cfg.NumExperts
@@ -331,11 +196,6 @@ func minimaxOracleTensors(cfg Config, sp minimaxOracleSpec) []synthTensor {
 	)
 }
 
-// minimaxOracleFixture holds the loaded production Model plus a PRISTINE copy of the
-// checkpoint bytes in HF order and this file's OWN name->offset table. The private table
-// matters: newHFCheckpointModel DELETES the batched/fused source rows from the manifest
-// when it splits them, so a reference that read m.manifest could not see the checkpoint
-// as HuggingFace wrote it.
 type minimaxOracleFixture struct {
 	m   *Model
 	hf  []byte
@@ -391,12 +251,6 @@ func newMinimaxOracleFixture(t *testing.T) *minimaxOracleFixture {
 	return &minimaxOracleFixture{m: m, hf: hf, off: off, n: cnt, sp: sp}
 }
 
-// ---- the independent reference -----------------------------------------------------
-
-// minimaxOracleSelect is the independent lightning-indexer block selection: per query,
-// the ascending admitted causal key positions. Written from the documented MSA algorithm
-// (see the header's honesty note about the missing upstream file), NOT by calling
-// minimaxIndexerSelect / minimaxSelectBlocks / msaBlockScores / msaSelectedKeyPositions.
 func minimaxOracleSelect(t *testing.T, f *minimaxOracleFixture, l int, xn [][]float32, sp minimaxOracleSpec) [][]int {
 	t.Helper()
 	cfg := f.m.Cfg
@@ -457,9 +311,6 @@ func minimaxOracleSelect(t *testing.T, f *minimaxOracleFixture, l int, xn [][]fl
 		}
 		cands := make([]cand, 0, len(score))
 		for b, s := range score {
-			// Always-on local window: scattered to +inf, then a FIXED-count topk — so a
-			// forced local block DISPLACES the lowest-scored block rather than adding to
-			// the set.
 			if sp.localBlocks > 0 && b <= qb && b >= qb-sp.localBlocks+1 {
 				s = math.Inf(1)
 			}
@@ -490,9 +341,6 @@ func minimaxOracleSelect(t *testing.T, f *minimaxOracleFixture, l int, xn [][]fl
 	return out
 }
 
-// minimaxOracleMoE is the independent SwiGLU-OAI MoE FFN for one position: the HF
-// sigmoid router (+ e_score_correction_bias for SELECTION only), top-k, renorm, routed
-// scaling, OAI-gated batched experts, plus the always-on shared expert ADDED unscaled.
 func minimaxOracleMoE(xn []float32, router, corr, gateUp, down, sGateUp, sDown []float32, cfg Config, sp minimaxOracleSpec) []float32 {
 	H, I, E := cfg.HiddenSize, cfg.IntermediateSize, cfg.NumExperts
 	sharedI := cfg.SharedIntermediateSize
@@ -563,10 +411,6 @@ func minimaxOracleMoE(xn []float32, router, corr, gateUp, down, sGateUp, sDown [
 	return out
 }
 
-// minimaxReference runs the independent MiniMax-M3 forward: per-position logits for ids.
-// Every step is the HF MiniMaxM3VL decoder dataflow, hardcoded — NOT routed through
-// cfg.BlockTopology, normCfg, composeSeqSublayer, applyQKNormCfg, applyRopeRow,
-// glmRoute, swigluOAIInPlace, ffnForLayer or the msa_index.go helpers.
 func minimaxReference(t *testing.T, f *minimaxOracleFixture, ids []int, sp minimaxOracleSpec) [][]float32 {
 	t.Helper()
 	cfg := f.m.Cfg
@@ -589,7 +433,6 @@ func minimaxReference(t *testing.T, f *minimaxOracleFixture, ids []int, sp minim
 		p := layerPrefix(l)
 		ap := p + "self_attn."
 
-		// --- attention sublayer (PreNorm: x += attn(norm(x))) ---
 		inNorm := tensor(p + "input_layernorm.weight")
 		xn := make([][]float32, seq)
 		for tt := 0; tt < seq; tt++ {
@@ -668,7 +511,6 @@ func minimaxReference(t *testing.T, f *minimaxOracleFixture, ids []int, sp minim
 			}
 		}
 
-		// --- FFN sublayer (PreNorm: x += ffn(norm(x))) ---
 		postNorm := tensor(p + "post_attention_layernorm.weight")
 		xm := make([][]float32, seq)
 		for tt := 0; tt < seq; tt++ {
@@ -721,31 +563,12 @@ func minimaxReference(t *testing.T, f *minimaxOracleFixture, ids []int, sp minim
 	return logits
 }
 
-// minimaxOracleIDs is the prompt. len(ids)=9 at index_block_size 2 gives 5 causal
-// blocks at the last position while index_topk_blocks is 2, so the block budget CANNOT
-// cover the causal range and the sparse path is genuinely exercised — with a short
-// prompt every query would attend its whole prefix and the oracle would be vacuous for
-// the very topology it claims to cover. TestMiniMaxCPUNumericOracleSparsityIsNonVacuous
-// pins that.
 var minimaxOracleIDs = []int{3, 17, 5, 23, 41, 2, 19, 7, 31}
 
-// ---- the witnesses -----------------------------------------------------------------
-
-// TestMiniMaxCPUNumericOracle is the MiniMax-MSA x cpu M4 witness: the production
-// cacheless Forward AND the cached Prefill/Step decode path must reproduce the
-// independent HF-semantics reference at every position within cpuOracleTol. It covers
-// the lightning-indexer block-sparse attention, the dense full_attention layer, partial
-// rotary, per-head qk-norm, Gemma-style (1+w) norms, the sigmoid MoE router with its
-// score-correction bias, the OAI-clamped SwiGLU experts, the always-on shared expert,
-// the first-k dense OAI MLP at dense_intermediate_size, and the untied head.
-//
-// If this test reds, the honesty fence demotes the cell back to M3 (drop the covmatrix
-// OracleInCI bit with it).
 func TestMiniMaxCPUNumericOracle(t *testing.T) {
 	f := newMinimaxOracleFixture(t)
 	cfg := f.m.Cfg
 
-	// The derivation must land the published MiniMax axes — the reference hardcodes them.
 	if !cfg.isMiniMaxSparseAttn() {
 		t.Fatal("minimax fixture did not derive isMiniMaxSparseAttn")
 	}
@@ -767,7 +590,6 @@ func TestMiniMaxCPUNumericOracle(t *testing.T) {
 	if cfg.rotaryDim() != f.sp.rotaryDim {
 		t.Fatalf("minimax derived rotaryDim = %d, want %d", cfg.rotaryDim(), f.sp.rotaryDim)
 	}
-	// The dispatch the whole oracle depends on: layer 0 dense-OAI MLP, layers 1-2 MoE.
 	for l := 0; l < cfg.NumLayers; l++ {
 		if got, want := cfg.isMSALayer(l), f.sp.sparse[l]; got != want {
 			t.Fatalf("layer %d isMSALayer = %v, want %v", l, got, want)
@@ -781,8 +603,6 @@ func TestMiniMaxCPUNumericOracle(t *testing.T) {
 			t.Fatalf("layer %d ffn = %T, want minimaxDenseFFN", l, ffn)
 		}
 	}
-	// The fixture must present the REAL fused/batched checkpoint layout, so the loader's
-	// splits are on the hot path of this comparison rather than bypassed.
 	if !f.m.has(layerName(1, "mlp.experts.0.gate_proj.weight")) {
 		t.Fatal("batched experts were not split — splitBatchedMoEExperts is not under test")
 	}
@@ -800,9 +620,6 @@ func TestMiniMaxCPUNumericOracle(t *testing.T) {
 		}
 	}
 
-	// Cached decode path: Prefill then Step must match the reference at the same
-	// positions (the reference is cacheless, so Step(id) at position len(ids) is compared
-	// against a reference run over the extended prompt).
 	s := f.m.NewSession()
 	pf := s.Prefill(ids)
 	if d := cpuOracleMaxAbsDiff(pf, ref[len(ids)-1]); d > cpuOracleTol {
@@ -816,13 +633,6 @@ func TestMiniMaxCPUNumericOracle(t *testing.T) {
 	}
 }
 
-// TestMiniMaxCPUNumericOracleSparsityIsNonVacuous proves the sparse topology the oracle
-// claims to cover is actually exercised at this fixture's sequence length: on an MSA
-// layer at least one query must admit a STRICT SUBSET of its causal prefix. Without
-// this, a prompt short enough for the block budget to cover every causal block would
-// make the MSA path numerically identical to dense GQA and the oracle would witness
-// nothing family-specific. Computed from the reference selector, so production cannot
-// satisfy it by agreeing with itself.
 func TestMiniMaxCPUNumericOracleSparsityIsNonVacuous(t *testing.T) {
 	f := newMinimaxOracleFixture(t)
 	cfg := f.m.Cfg
@@ -830,9 +640,6 @@ func TestMiniMaxCPUNumericOracleSparsityIsNonVacuous(t *testing.T) {
 	eps := float32(cfg.RMSNormEps)
 	ids := minimaxOracleIDs
 
-	// Feed the selector the same normalized layer-1 inputs the forward would see. Only
-	// the SHAPE of the admitted sets is under test here, so driving it from the
-	// embedding-level hidden is enough to prove the budget genuinely prunes.
 	embed := f.tensor(t, "model.embed_tokens.weight")
 	inNorm := f.tensor(t, layerPrefix(1)+"input_layernorm.weight")
 	xn := make([][]float32, len(ids))
@@ -859,10 +666,6 @@ func TestMiniMaxCPUNumericOracleSparsityIsNonVacuous(t *testing.T) {
 	}
 }
 
-// minimaxOracleAssertAxisLive proves one MiniMax-specific axis is not numerically inert
-// in this fixture: the reference under the HF spec must differ from the reference under
-// a deliberately WRONG spec by more than the tolerance. This compares reference to
-// reference, so it cannot be satisfied by anything production does.
 func minimaxOracleAssertAxisLive(t *testing.T, f *minimaxOracleFixture, base [][]float32, wrong minimaxOracleSpec, axis string) {
 	t.Helper()
 	alt := minimaxReference(t, f, minimaxOracleIDs, wrong)
@@ -878,13 +681,6 @@ func minimaxOracleAssertAxisLive(t *testing.T, f *minimaxOracleFixture, base [][
 	}
 }
 
-// TestMiniMaxCPUNumericOracleAxesAreLive is the anti-vacuity gate for the family axes a
-// size/scale choice could accidentally switch off. Each is mutated to the "wrong but
-// plausible" value — including the two silent-bug shapes the MiniMax lane is most
-// exposed to: the router normalization ORDER (selecting on the raw sigmoid instead of
-// the correction-biased score, or taking the pick weight from the corrected score
-// instead of the raw one) and the shared expert's placement (scaled by
-// routed_scaling_factor instead of added unscaled).
 func TestMiniMaxCPUNumericOracleAxesAreLive(t *testing.T) {
 	f := newMinimaxOracleFixture(t)
 	base := minimaxReference(t, f, minimaxOracleIDs, f.sp)
@@ -925,27 +721,6 @@ func TestMiniMaxCPUNumericOracleAxesAreLive(t *testing.T) {
 	}
 }
 
-// TestMiniMaxCPUNumericOracleIsSensitive proves the comparison is non-vacuous:
-// perturbing ONE raw fixture element in each distinct weight ROLE must move the compared
-// logits far beyond the tolerance. The lightning-indexer tensors, the router and its
-// score-correction bias, the batched routed experts, the fused shared expert and the
-// untied head are all included: a reference that ignored any of them — or that resolved
-// the head to the tied embedding — would stay green without these.
-//
-// Two roles need a perturbation site chosen with care, and the reason is worth stating
-// because it is a property of the model rather than of the test. Element 0 of
-// model.embed_tokens.weight is row 0 — the embedding of token id 0, which this prompt
-// never contains and which the untied lm_head does not reuse either, so it is genuinely
-// dead weight and perturbing it SHOULD be a no-op; the probe uses the row of the
-// prompt's first token instead. And the lightning indexer influences the output only
-// DISCRETELY, through which blocks it selects: its per-head q vector is RMSNormed, so a
-// perturbation cannot grow that head's score without bound, and a head that never wins
-// the cross-head max-pool cannot change any block ranking however hard it is pushed. A
-// sweep over all 12 rows of indexer q_proj at this fixture confirms the role is live
-// (7 of 12 rows flip a selection at delta 4, 11 of 12 at delta 100) while row 0 — the
-// element-0 site — is not among them, so the probe uses row 2, which flips a selection
-// at every delta tried. Neither adjustment weakens an assertion: the tolerance, the
-// comparison and the pass condition are unchanged.
 func TestMiniMaxCPUNumericOracleIsSensitive(t *testing.T) {
 	const H = 24 // minimaxOracleCfg().HiddenSize, i.e. the row stride of a [*, H] weight
 	for _, tc := range []struct {
@@ -954,8 +729,6 @@ func TestMiniMaxCPUNumericOracleIsSensitive(t *testing.T) {
 		elem   int
 		delta  float32
 	}{
-		// Row of token id 3, the prompt's first token — row 0 is a token this prompt
-		// never uses, and with an untied head nothing else reads it.
 		{"embed_tokens", "model.embed_tokens.weight", 3 * H, 0.5},
 		{"lm_head", "lm_head.weight", 0, 0.5},
 		{"final_norm", "model.norm.weight", 0, 0.5},
@@ -970,8 +743,6 @@ func TestMiniMaxCPUNumericOracleIsSensitive(t *testing.T) {
 		{"l0_dense_gate_proj", layerPrefix(0) + "mlp.gate_proj.weight", 0, 0.5},
 		{"l0_dense_up_proj", layerPrefix(0) + "mlp.up_proj.weight", 0, 0.5},
 		{"l0_dense_down_proj", layerPrefix(0) + "mlp.down_proj.weight", 0, 0.5},
-		// Row 2 of the indexer q projection: a row that does win the cross-head
-		// max-pool, so the discrete block selection actually moves. See the note above.
 		{"l1_indexer_q_proj", layerPrefix(1) + "self_attn.indexer.q_proj.weight", 2 * H, 4},
 		{"l1_indexer_k_proj", layerPrefix(1) + "self_attn.indexer.k_proj.weight", 0, 4},
 		{"l1_indexer_q_norm", layerPrefix(1) + "self_attn.indexer.q_norm.weight", 0, 4},
@@ -995,9 +766,6 @@ func TestMiniMaxCPUNumericOracleIsSensitive(t *testing.T) {
 			if tc.elem >= f.n[tc.tensor] {
 				t.Fatalf("probe element %d out of range for %q (%d elements)", tc.elem, tc.tensor, f.n[tc.tensor])
 			}
-			// Perturb one element of the role in the model's live bytes. The
-			// batched/fused rows were removed from the manifest by the loader's zero-copy
-			// splits, but the split views alias these very bytes, so this reaches them.
 			off := base + tc.elem
 			orig := math.Float32frombits(binary.LittleEndian.Uint32(f.m.raw[off*4:]))
 			binary.LittleEndian.PutUint32(f.m.raw[off*4:], math.Float32bits(orig+tc.delta))

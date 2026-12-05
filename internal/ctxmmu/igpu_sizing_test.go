@@ -6,14 +6,10 @@ import (
 	"testing"
 )
 
-// meminfoText renders a minimal /proc/meminfo sample with the given
-// MemAvailable value in kB.
 func meminfoText(memAvailableKiB int64) string {
 	return fmt.Sprintf("MemTotal:       32768000 kB\nMemFree:         1024000 kB\nMemAvailable:   %d kB\nBuffers:          512000 kB\nCached:          2048000 kB\n", memAvailableKiB)
 }
 
-// igpuSizingHarness pins the detector side and installs an injected meminfo
-// reader so the sizing path never depends on a real /proc/meminfo.
 type igpuSizingHarness struct {
 	t          *testing.T
 	integrated bool
@@ -92,8 +88,6 @@ func TestIGPUMemAvailableKVSizing(t *testing.T) {
 		maxTok = 1_000_000 // nominal ceiling above the byte limit
 	)
 
-	// Invariants (a) and (b): the estimate never lowers raw cudaFree and is
-	// capped at total for every physically possible input (cudaFree <= total).
 	estCases := []struct {
 		name     string
 		cudaFree int64
@@ -123,8 +117,6 @@ func TestIGPUMemAvailableKVSizing(t *testing.T) {
 		})
 	}
 
-	// End-to-end init on a pinned-integrated device: the pool fits the
-	// effective estimate through FitPoolToAvailableMemory.
 	scenarios := []struct {
 		name          string
 		cudaFree      int64
@@ -160,9 +152,6 @@ func TestIGPUMemAvailableKVSizing(t *testing.T) {
 		})
 	}
 
-	// Invariant (c): on a pinned-discrete device the init path is
-	// byte-identical to the unfitted baseline and the kernel probe is never
-	// consulted.
 	t.Run("init/discrete path byte identical baseline", func(t *testing.T) {
 		baseline, err := NewSharedTokenPoolWithCapacity(maxTok, total, bpt, 1.0)
 		if err != nil {

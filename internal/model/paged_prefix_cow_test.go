@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// Helper to construct predictable float32 K/Kraw/V test patterns.
 func makeTestTokenPlanes(nLayers, stride, pos int) (k, kraw, v [][]float32) {
 	k = make([][]float32, nLayers)
 	kraw = make([][]float32, nLayers)
@@ -50,7 +49,6 @@ func makeTestSidecar() []GDNLayerState {
 	}
 }
 
-// Test zero-copy fork: verify shared block identity and fork_clone_bytes == 0.
 func TestPagedPrefixCOW_ZeroCopyFork(t *testing.T) {
 	cfg := Config{NumLayers: 4, NumKVHeads: 2, HeadDim: 8}
 	const blockTokens = 16
@@ -82,14 +80,12 @@ func TestPagedPrefixCOW_ZeroCopyFork(t *testing.T) {
 		t.Fatalf("PageTable len = %d, want 2", len(owner.PageTable()))
 	}
 
-	// Fork child session
 	child, err := owner.ForkSession("session-agent-1")
 	if err != nil {
 		t.Fatalf("ForkSession failed: %v", err)
 	}
 	defer child.Release()
 
-	// 1. Verify shared block identity
 	if child.Len() != prefixTokens {
 		t.Fatalf("child.Len = %d, want %d", child.Len(), prefixTokens)
 	}
@@ -108,13 +104,11 @@ func TestPagedPrefixCOW_ZeroCopyFork(t *testing.T) {
 		if child.Block(i).ID() != owner.Block(i).ID() {
 			t.Fatalf("block ID method mismatch at logical page %d", i)
 		}
-		// Refcount should be 2 (owner + child)
 		if ref := child.Block(i).Refcount(); ref != 2 {
 			t.Fatalf("block %d refcount = %d, want 2", childTable[i], ref)
 		}
 	}
 
-	// 2. Verify telemetry: fork_clone_bytes == 0
 	telemetry := child.Telemetry()
 	if telemetry.ForkCloneBytes != 0 {
 		t.Fatalf("ForkCloneBytes = %d, want 0", telemetry.ForkCloneBytes)
@@ -133,7 +127,6 @@ func TestPagedPrefixCOW_ZeroCopyFork(t *testing.T) {
 		t.Fatalf("VerifyZeroRematerialization failed: %v", err)
 	}
 
-	// 3. Verify Gather reads correct values through shared blocks
 	gatheredK := child.GatherK(0)
 	if len(gatheredK) != prefixTokens*stride {
 		t.Fatalf("GatherK len = %d, want %d", len(gatheredK), prefixTokens*stride)
@@ -149,7 +142,6 @@ func TestPagedPrefixCOW_ZeroCopyFork(t *testing.T) {
 	}
 }
 
-// Test tail-only COW: verify mutation past prefix writes only new blocks while shared blocks retain identical content.
 func TestPagedPrefixCOW_TailOnlyCOW(t *testing.T) {
 	cfg := Config{NumLayers: 4, NumKVHeads: 2, HeadDim: 8}
 	const blockTokens = 16
@@ -172,7 +164,6 @@ func TestPagedPrefixCOW_TailOnlyCOW(t *testing.T) {
 	}
 	defer owner.Release()
 
-	// Snapshot owner's shared block 0 and block 1 data
 	ownerBlk0Copy := slices.Clone(owner.Block(0).Data())
 	ownerBlk1Copy := slices.Clone(owner.Block(1).Data())
 
@@ -182,7 +173,6 @@ func TestPagedPrefixCOW_TailOnlyCOW(t *testing.T) {
 	}
 	defer child.Release()
 
-	// 1. Continuation: child appends 8 tokens past prefix boundary (tokens 32..39)
 	for pos := 32; pos < 40; pos++ {
 		k, kraw, v := makeTestTokenPlanes(cfg.NumLayers, stride, pos)
 		if err := child.Append(k, kraw, v); err != nil {
@@ -197,11 +187,9 @@ func TestPagedPrefixCOW_TailOnlyCOW(t *testing.T) {
 	if len(childTable) != 3 {
 		t.Fatalf("child table length = %d, want 3", len(childTable))
 	}
-	// Shared blocks 0 and 1 remain identical in identity
 	if childTable[0] != owner.PageTable()[0] || childTable[1] != owner.PageTable()[1] {
 		t.Fatalf("shared prefix blocks diverged during tail append: child=%v, owner=%v", childTable, owner.PageTable())
 	}
-	// Tail block 2 is brand new
 	tailBlockID := childTable[2]
 	if tailBlockID == childTable[0] || tailBlockID == childTable[1] {
 		t.Fatalf("tail block %d collided with prefix blocks", tailBlockID)
@@ -210,7 +198,6 @@ func TestPagedPrefixCOW_TailOnlyCOW(t *testing.T) {
 		t.Fatalf("tail block refcount = %d, want 1", child.Block(2).Refcount())
 	}
 
-	// Verify owner still has only 2 blocks and its data is untouched
 	if len(owner.PageTable()) != 2 {
 		t.Fatalf("owner page table modified: len = %d", len(owner.PageTable()))
 	}
@@ -221,18 +208,15 @@ func TestPagedPrefixCOW_TailOnlyCOW(t *testing.T) {
 		t.Fatalf("owner block 1 was modified by child tail append")
 	}
 
-	// Tail append on block boundary requires 0 COW bytes (only new allocation)
 	if child.Telemetry().COWBytes != 0 {
 		t.Fatalf("tail append COWBytes = %d, want 0", child.Telemetry().COWBytes)
 	}
 
-	// 2. Mutation: child mutates token 5 (inside shared block 0)
 	mutatedK, mutatedKraw, mutatedV := makeTestTokenPlanes(cfg.NumLayers, stride, 9999)
 	if err := child.MutateToken(5, mutatedK, mutatedKraw, mutatedV); err != nil {
 		t.Fatalf("MutateToken failed: %v", err)
 	}
 
-	// Now COW must have triggered on logical block 0
 	newChildTable := child.PageTable()
 	if newChildTable[0] == owner.PageTable()[0] {
 		t.Fatalf("child block 0 still shares ID with owner after mutation")
@@ -241,29 +225,24 @@ func TestPagedPrefixCOW_TailOnlyCOW(t *testing.T) {
 		t.Fatalf("child COWBytes = %d, want > 0 after mutation", child.Telemetry().COWBytes)
 	}
 
-	// Block 1 is STILL shared
 	if newChildTable[1] != owner.PageTable()[1] {
 		t.Fatalf("block 1 should remain shared after mutating block 0")
 	}
 
-	// Owner's block 0 remains completely UNTOUCHED
 	if !slices.Equal(owner.Block(0).Data(), ownerBlk0Copy) {
 		t.Fatalf("owner block 0 data changed after child mutation")
 	}
 
-	// Verify child has mutated token 5
 	kPlane := child.Block(0).Get(0, planeK, 5)
 	if kPlane[0] != mutatedK[0][0] {
 		t.Fatalf("child token 5 not mutated: got %f, want %f", kPlane[0], mutatedK[0][0])
 	}
-	// Verify owner still has original token 5
 	ownerKPlane := owner.Block(0).Get(0, planeK, 5)
 	if ownerKPlane[0] == mutatedK[0][0] {
 		t.Fatalf("owner token 5 was corrupted by child mutation")
 	}
 }
 
-// Test refcount cleanup: verify all blocks are released cleanly after child and parent sessions close.
 func TestPagedPrefixCOW_RefcountCleanup(t *testing.T) {
 	cfg := Config{NumLayers: 4, NumKVHeads: 2, HeadDim: 8}
 	const blockTokens = 16
@@ -296,7 +275,6 @@ func TestPagedPrefixCOW_RefcountCleanup(t *testing.T) {
 		t.Fatalf("MetalPagesFreed = %d, want 0", pool.MetalPagesFreed())
 	}
 
-	// Fork child 1
 	child1, err := owner.ForkSession("child-1")
 	if err != nil {
 		t.Fatalf("ForkSession child1 failed: %v", err)
@@ -305,7 +283,6 @@ func TestPagedPrefixCOW_RefcountCleanup(t *testing.T) {
 		t.Fatalf("ActivePages after child1 fork = %d, want 2", pool.ActivePages())
 	}
 
-	// Fork child 2
 	child2, err := owner.ForkSession("child-2")
 	if err != nil {
 		t.Fatalf("ForkSession child2 failed: %v", err)
@@ -314,14 +291,12 @@ func TestPagedPrefixCOW_RefcountCleanup(t *testing.T) {
 		t.Fatalf("ActivePages after child2 fork = %d, want 2", pool.ActivePages())
 	}
 
-	// Shared blocks should now have refcount 3
 	for i := 0; i < 2; i++ {
 		if ref := owner.Block(i).Refcount(); ref != 3 {
 			t.Fatalf("block %d refcount = %d, want 3", i, ref)
 		}
 	}
 
-	// Child 1 appends into a new tail block (block 2)
 	k, kraw, v := makeTestTokenPlanes(cfg.NumLayers, stride, 32)
 	if err := child1.Append(k, kraw, v); err != nil {
 		t.Fatalf("child1 Append failed: %v", err)
@@ -330,7 +305,6 @@ func TestPagedPrefixCOW_RefcountCleanup(t *testing.T) {
 		t.Fatalf("ActivePages after tail alloc = %d, want 3", pool.ActivePages())
 	}
 
-	// 1. Release Child 1: private tail block 2 should be freed, shared blocks drop to refcount 2
 	if err := child1.Release(); err != nil {
 		t.Fatalf("child1 Release failed: %v", err)
 	}
@@ -349,7 +323,6 @@ func TestPagedPrefixCOW_RefcountCleanup(t *testing.T) {
 		}
 	}
 
-	// 2. Release Child 2: shared blocks drop to refcount 1, nothing freed yet
 	if err := child2.Release(); err != nil {
 		t.Fatalf("child2 Release failed: %v", err)
 	}
@@ -365,7 +338,6 @@ func TestPagedPrefixCOW_RefcountCleanup(t *testing.T) {
 		}
 	}
 
-	// 3. Release Owner: shared blocks drop to refcount 0 and are freed
 	if err := owner.Release(); err != nil {
 		t.Fatalf("owner Release failed: %v", err)
 	}
@@ -380,7 +352,6 @@ func TestPagedPrefixCOW_RefcountCleanup(t *testing.T) {
 	}
 }
 
-// Test sidecar isolation: verify recurrent state in child does not mutate parent.
 func TestPagedPrefixCOW_SidecarIsolation(t *testing.T) {
 	cfg := Config{NumLayers: 4, NumKVHeads: 2, HeadDim: 8}
 	const blockTokens = 16
@@ -411,14 +382,12 @@ func TestPagedPrefixCOW_SidecarIsolation(t *testing.T) {
 	}
 	defer child.Release()
 
-	// Mutate child's sidecar
 	newConv := []float32{99.1, 99.2, 99.3}
 	newRec := []float32{999.1, 999.2, 999.3, 999.4}
 	if err := child.UpdateLayerSidecar(0, newConv, newRec); err != nil {
 		t.Fatalf("UpdateLayerSidecar failed: %v", err)
 	}
 
-	// Verify owner sidecar is completely UNCHANGED
 	ownerState, ok := owner.LayerSidecar(0)
 	if !ok {
 		t.Fatalf("owner missing layer 0 sidecar")
@@ -436,7 +405,6 @@ func TestPagedPrefixCOW_SidecarIsolation(t *testing.T) {
 		t.Fatalf("owner Recurrent changed from initial: got %v, want %v", ownerState.Recurrent, sidecar[0].Recurrent)
 	}
 
-	// Verify child has mutated values
 	childState, ok := child.LayerSidecar(0)
 	if !ok {
 		t.Fatalf("child missing layer 0 sidecar")
@@ -449,7 +417,6 @@ func TestPagedPrefixCOW_SidecarIsolation(t *testing.T) {
 	}
 }
 
-// Test non-exact hybrid fallback: verify typed error is returned for non-exact boundaries.
 func TestPagedPrefixCOW_NonExactFallback(t *testing.T) {
 	cfg := Config{NumLayers: 4, NumKVHeads: 2, HeadDim: 8}
 	const blockTokens = 16
@@ -471,7 +438,6 @@ func TestPagedPrefixCOW_NonExactFallback(t *testing.T) {
 	}
 	defer owner.Release()
 
-	// 1. Fork at non-exact token count (e.g. 20 instead of 32)
 	_, err = owner.ForkSessionAt("non-exact-tokens", 20)
 	if err == nil {
 		t.Fatalf("ForkSessionAt(20) succeeded, want error")
@@ -487,7 +453,6 @@ func TestPagedPrefixCOW_NonExactFallback(t *testing.T) {
 		t.Fatalf("fallbackErr = %+v, want 32 vs 20", fallbackErr)
 	}
 
-	// 2. Fork with divergent token IDs
 	divergentTokens := append([]int(nil), tokenIDs...)
 	divergentTokens[15] = 9999
 	_, err = owner.ForkSessionExact("divergent", divergentTokens)
@@ -498,7 +463,6 @@ func TestPagedPrefixCOW_NonExactFallback(t *testing.T) {
 		t.Fatalf("err is not ErrNonExactHybridPrefix: %v", err)
 	}
 
-	// 3. Fork with exact matching token IDs succeeds
 	exactChild, err := owner.ForkSessionExact("exact", tokenIDs)
 	if err != nil {
 		t.Fatalf("ForkSessionExact with exact token IDs failed: %v", err)
@@ -509,7 +473,6 @@ func TestPagedPrefixCOW_NonExactFallback(t *testing.T) {
 	}
 }
 
-// Test zero rematerialization verification and refusal of full cache materialization.
 func TestPagedPrefixCOW_ZeroRematerialization(t *testing.T) {
 	cfg := Config{NumLayers: 4, NumKVHeads: 2, HeadDim: 8}
 	const blockTokens = 16
@@ -532,13 +495,11 @@ func TestPagedPrefixCOW_ZeroRematerialization(t *testing.T) {
 	}
 	defer child.Release()
 
-	// RematerializeContiguous must return ErrFullMaterializationForbidden
 	_, err = child.RematerializeContiguous()
 	if !errors.Is(err, ErrFullMaterializationForbidden) {
 		t.Fatalf("RematerializeContiguous error = %v, want ErrFullMaterializationForbidden", err)
 	}
 
-	// Receipt bridge
 	receipt := child.ToPrefixShareReceipt(10)
 	if receipt.ForkCloneBytes != 0 {
 		t.Fatalf("receipt ForkCloneBytes = %d, want 0", receipt.ForkCloneBytes)

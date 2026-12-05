@@ -93,7 +93,6 @@ func TestBeginServedAdmissionOrdersClientDeadlines(t *testing.T) {
 				base, cancel := context.WithCancel(context.Background())
 				cancels = append(cancels, cancel)
 				if req.id == "early" {
-					// An incoming parent may be tighter than the declared header.
 					base, cancel = context.WithDeadline(base, arrived.Add(5*time.Minute))
 					cancels = append(cancels, cancel)
 				}
@@ -101,8 +100,6 @@ func TestBeginServedAdmissionOrdersClientDeadlines(t *testing.T) {
 				if req.budgetMS != "" {
 					r.Header.Set("X-Fak-Deadline-Ms", req.budgetMS)
 				}
-				// Use the real HTTP ingress binder and served adapter, not a
-				// pre-filled SeqRequest that could hide missing caller wiring.
 				r, cancelDeadline := bindClientDeadline(r, arrived)
 				cancels = append(cancels, cancelDeadline)
 				started++
@@ -115,8 +112,6 @@ func TestBeginServedAdmissionOrdersClientDeadlines(t *testing.T) {
 				case <-time.After(2 * time.Second):
 					t.Fatal("served request never recorded a queued decision")
 				}
-				// Join the real Acquire's initial scheduling round before the
-				// next enqueue. No sleeps, fake comparator, or direct promotion.
 				ctl.mu.Lock()
 				waiting := len(ctl.waiting)
 				var queuedReq SeqRequest

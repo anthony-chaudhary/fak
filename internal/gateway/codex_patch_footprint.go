@@ -6,9 +6,6 @@ import (
 	"strings"
 )
 
-// adjudicateCodexPatchTool names only the structured patch tools whose payload
-// grammar is understood below. Substring matches would let unrelated "apply" tools
-// inherit file-write semantics they did not declare.
 func adjudicateCodexPatchTool(tool string) bool {
 	switch strings.ToLower(adjudicateToolBase(tool)) {
 	case "apply_patch", "patch":
@@ -18,9 +15,6 @@ func adjudicateCodexPatchTool(tool string) bool {
 	}
 }
 
-// adjudicateCodexPatchFootprint decodes the Codex input spelling and the legacy
-// patch spelling. Extra fields and disagreeing aliases are ambiguous effects and
-// therefore remain unknown rather than being masked by one apparently safe path.
 func adjudicateCodexPatchFootprint(rawArgs string) ([]string, bool) {
 	decoder := json.NewDecoder(strings.NewReader(rawArgs))
 	token, err := decoder.Token()
@@ -63,9 +57,6 @@ func adjudicateCodexPatchFootprint(rawArgs string) ([]string, bool) {
 	return parseCodexPatchFootprint(input)
 }
 
-// parseCodexPatchFootprint recognizes the complete effect-bearing header grammar.
-// It deliberately validates the surrounding patch shape as well: a valid-looking
-// first path cannot conceal a malformed or second, unaccounted mutation.
 func parseCodexPatchFootprint(patch string) ([]string, bool) {
 	patch = strings.ReplaceAll(patch, "\r\n", "\n")
 	if strings.ContainsRune(patch, '\r') {
@@ -153,9 +144,6 @@ func parseCodexPatchFootprint(patch string) ([]string, bool) {
 			if line == "" || !strings.Contains(" +-", line[:1]) {
 				return nil, false
 			}
-			// Codex's executor accepts a first hunk without an @@ locator when its
-			// body starts directly with context/add/delete lines. That body is the
-			// structural evidence an Update is non-empty; preserve it exactly.
 			updateHasHunk, updateBodyStarted = true, true
 		}
 	}

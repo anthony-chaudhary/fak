@@ -1,52 +1,16 @@
 package model
 
-// v41_latent_norm_parity_test.go — the independent numeric oracle for the V4.1
-// Q/KV latent norms through the FULL forward (fak#13322).
-//
-// WHY THIS EXISTS. The #13290 witness (v41_attn_latent_norm_test.go) proved the
-// norms are APPLIED on the full path, but its scalar oracle calls the production
-// helpers rmsnormCfg/matRows, so it is a production-vs-production tautology, and
-// its full-geometry fixture carries UNIT latent-norm gains (v41RawFullFlattenedMHC
-// fills attn.wq_a_norm.weight / attn.kv_norm.weight with 1.0). Unit gains cannot
-// distinguish a correct order from a wrong one, nor a real norm from a no-op.
-//
-// This leaf closes that gap with a genuinely independent scalar full-forward
-// oracle that
-//
-//  1. reads the fixture's own f32 bytes (cpuOracleTensor),
-//  2. transcribes the FULL-path dataflow — flattened four-stream mHC projection,
-//     the persistent residual streams, the causal sink contraction, the router
-//     and the shared expert — using only the weight-free scalar primitives
-//     cpuOracleMatVec / cpuOracleRMSNorm / cpuOracleRopeTailInterleaved and the
-//     oracleV41* scalar kernels; never rmsnormCfg, matRows, v41ProjMatRows,
-//     v41MHCProjectFull or V41SparseAttentionSink (the production machinery
-//     under test), and
-//  3. applies the pinned reference order
-//         qr = q_norm(wq_a(x)) ; q = wq_b(qr)
-//         kv = kv_norm(wkv(x)) ; rope on the tail
-//     over an opt-in fixture whose latent-norm gains are nonuniform and non-unit,
-//     so a missing norm, a mis-ordered norm or substituted unit gains each move
-//     the expected logits beyond tolerance.
-//
-// The reduced oracle remains unchanged. This full oracle follows the two-phase
-// mHC graph, carried coefficients, and BF16 publication boundaries.
-
 import (
 	"encoding/binary"
 	"math"
 	"testing"
 )
 
-// v41LatentNormPatchedMHC returns v41RawFullFlattenedMHC with nonuniform,
-// non-unit Q-latent and KV-latent gain vectors written into the two norm tensors.
-// The gains are deterministic and strictly increasing, so a scalar oracle that
-// drops or reorders the norm cannot coincidentally agree.
 func v41LatentNormPatchedMHC(t *testing.T) *Model {
 	t.Helper()
 	m := v41RawFullFlattenedMHC(t)
 	cfg := m.Cfg
 
-	// Non-unit, nonuniform gains: a smooth ramp strictly inside (0.5, 1.5).
 	qGain := make([]float32, cfg.QLoraRank)
 	for i := range qGain {
 		qGain[i] = float32(0.5 + float64(i)/float64(cfg.QLoraRank))
@@ -59,17 +23,12 @@ func v41LatentNormPatchedMHC(t *testing.T) *Model {
 	v41WriteTensorF32(t, m, layerName(0, "attn.wq_a_norm.weight"), qGain)
 	v41WriteTensorF32(t, m, layerName(0, "attn.kv_norm.weight"), kvGain)
 
-	// Guard the fixture itself: if either vector were all-ones the test would be
-	// vacuous (it could not tell the norm from its absence).
 	if v41AllOnes(qGain) || v41AllOnes(kvGain) {
 		t.Fatalf("latent-norm gains are unit; the fixture is not discriminating")
 	}
 	return m
 }
 
-// v41WriteTensorF32 overwrites a manifest tensor's raw f32 elements with vals.
-// It fails loudly on a width mismatch so a drifted fixture cannot silently
-// partial-write. Test-only; changes no production layout.
 func v41WriteTensorF32(t *testing.T, m *Model, name string, vals []float32) {
 	t.Helper()
 	meta, ok := m.manifest[name]
@@ -93,8 +52,6 @@ func v41AllOnes(v []float32) bool {
 	return true
 }
 
-// v41LatentNormOpts selects the negative control applied by the independent
-// oracle; the zero value is the correct pinned reference.
 type v41LatentNormOpts struct {
 	omitQ               bool // skip the Q latent norm (the pre-#13290 producer)
 	omitKV              bool // skip the KV latent norm
@@ -106,11 +63,6 @@ type v41LatentNormOpts struct {
 	graphStreamZero     bool // wrong: final head reads stream zero
 }
 
-// v41OracleMHCProjectFull transcribes the flattened four-stream mHC mix
-// projection: the four width-H streams laid end to end, ONE shared RMS over the
-// whole 4H flattened residual, and the 24 mix coefficients as the projection
-// scaled by that rsqrt. transposed selects the stored [4H, 24] orientation. It is
-// a naive scalar transcription, not v41MHCProjectFull.
 func v41OracleMHCProjectFull(wMix []float32, streams [][]float32, H int, eps float32, transposed bool) []float64 {
 	flatWidth := 4 * H
 	xflat := make([]float64, 0, flatWidth)
@@ -142,21 +94,12 @@ func v41OracleMHCProjectFull(wMix []float32, streams [][]float32, H int, eps flo
 	return mixes
 }
 
-// v41OracleForwardLatentNorm is the independent scalar reference for the FULL
-// V4.1 forward. See v41OracleForwardLatentNormHidden for the dataflow.
 func v41OracleForwardLatentNorm(t *testing.T, m *Model, ids []int, opts v41LatentNormOpts) [][]float32 {
 	t.Helper()
 	logits, _ := v41OracleForwardLatentNormHidden(t, m, ids, opts)
 	return logits
 }
 
-// v41OracleForwardLatentNormHidden is the independent scalar reference for the
-// FULL V4.1 forward. It reproduces v41Layer's full path (flattened mHC
-// projection, four persistent streams, causal sink contraction, router +
-// routed/shared experts, post-mix written back into all four streams) and
-// interposes the Q/KV latent norms at the pinned reference order. opts
-// perturbations are for negative controls. It also returns the post-stack hidden
-// state so a probe can localize a divergence to the layer body vs the head.
 func v41OracleForwardLatentNormHidden(t *testing.T, m *Model, ids []int, opts v41LatentNormOpts) ([][]float32, [][]float32) {
 	t.Helper()
 	cfg := m.Cfg
@@ -168,7 +111,6 @@ func v41OracleForwardLatentNormHidden(t *testing.T, m *Model, ids []int, opts v4
 
 	embed := tensor("model.embed_tokens.weight")
 	x := make([][]float32, seq)
-	// Full reference starts with four owned BF16 copies and one-hot carry.
 	carry := make([][]float32, seq)
 	streams := make([][][]float32, seq)
 	for tt, id := range ids {
@@ -240,7 +182,6 @@ func v41OracleForwardLatentNormHidden(t *testing.T, m *Model, ids []int, opts v4
 		shW3 := tensor(layerName(l, "ffn.shared_experts.w3.weight"))
 		shW2 := tensor(layerName(l, "ffn.shared_experts.w2.weight"))
 
-		// ---- mHC split over the persistent flattened four-stream residual ----
 		hcPre := make([][]float64, seq)
 		hcPost := make([][]float64, seq)
 		hcComb := make([][]float64, seq)
@@ -256,7 +197,6 @@ func v41OracleForwardLatentNormHidden(t *testing.T, m *Model, ids []int, opts v4
 			preByPos[tt] = v41AttentionInputNormOracle(v41GraphOracleCollapse(streams[tt], incoming), attnNorm, eps)
 		}
 
-		// ---- attention projections with the latent norms ----
 		qHeads := make([][]float32, seq)
 		kvRows := make([][]float32, seq)
 		for tt := 0; tt < seq; tt++ {
@@ -265,7 +205,6 @@ func v41OracleForwardLatentNormHidden(t *testing.T, m *Model, ids []int, opts v4
 			var q []float32
 			switch {
 			case opts.qAfterB:
-				// Wrong order: project first, then norm the up-projected query.
 				q = cpuOracleMatVec(wQB, qLat, nH*hd, cfg.QLoraRank)
 				q = v41AttentionInputNormOracle(q, gainOrUnit(v41GainPad(qGain, nH*hd)), eps)
 			default:
@@ -274,15 +213,12 @@ func v41OracleForwardLatentNormHidden(t *testing.T, m *Model, ids []int, opts v4
 				}
 				q = cpuOracleMatVec(wQB, qLat, nH*hd, cfg.QLoraRank)
 			}
-			// kv = kv_norm(wkv(x)) at the published latent rank, sliced to hd.
 			kv := v41LatentNormOracleBF16(cpuOracleMatVec(wKV, c, v41KVLoraRank, H))
 			if !opts.omitKV {
 				kv = v41AttentionInputNormOracle(kv, gainOrUnit(kvGain), eps)
 			}
 			kv = kv[:hd]
 			q = v41LatentNormOracleBF16(q)
-			// Independently resolve the pinned layer regime: plain layers disable
-			// YaRN, nonzero ratios use compressed theta, and both have unit amplitude.
 			cos, sin := v41OracleRopeTable(t, cfg, l, tt)
 			for h := 0; h < nH; h++ {
 				v41OracleRopeTailInterleaved(q[h*hd:(h+1)*hd], cos, sin, cfg.QKRopeHeadDim)
@@ -292,11 +228,6 @@ func v41OracleForwardLatentNormHidden(t *testing.T, m *Model, ids []int, opts v4
 			kvRows[tt] = v41LatentNormOracleBF16(kv)
 		}
 
-		// ---- causal sink contraction + grouped output ----
-		// Mirror V41SparseAttentionSink's PRECISION: the score dot and the
-		// weighted value accumulation are float32 (the production kernel keeps
-		// f32), so the independent oracle must not silently compute in float64
-		// and drift. Only the exp is promoted through float64, exactly as exp32.
 		attnOut := make([][]float32, seq)
 		for tt := 0; tt < seq; tt++ {
 			rows := tt + 1
@@ -336,7 +267,6 @@ func v41OracleForwardLatentNormHidden(t *testing.T, m *Model, ids []int, opts v4
 			attnOut[tt] = v41GroupedBF16Oracle(o, woA, woB, nH, hd, cfg.OGroups, cfg.OLoraRank, H)
 		}
 
-		// ---- router + routed/shared experts, then the mHC post-mix ----
 		for tt := 0; tt < seq; tt++ {
 			updated := v41GraphOraclePost(attnOut[tt], streams[tt], toF32(hcPost[tt]), toF32(hcComb[tt]))
 			ffnProjected := v41OracleMHCProjectFull(wFFN, updated, H, eps, m.manifest[layerName(l, "mhc.ffn_mixes.weight")].Shape[0] == 4*H)
@@ -348,7 +278,6 @@ func v41OracleForwardLatentNormHidden(t *testing.T, m *Model, ids []int, opts v4
 			router := cpuOracleMatVec(wGate, xn, cfg.NumExperts, H)
 			picks, weights := v41FullRouteNormalizationOracle(router, gateBias, cfg.NumExpertsPerTok, float32(routeScale))
 			routed32 := make([]float32, H)
-			// Official MoE visits expert IDs ascending, independent of route-slot order.
 			for e := 0; e < cfg.NumExperts; e++ {
 				for pi, pick := range picks {
 					if pick != e {
@@ -395,19 +324,12 @@ func v41OracleForwardLatentNormHidden(t *testing.T, m *Model, ids []int, opts v4
 	return logits, x
 }
 
-// v41OracleHiddenAfterLayers returns the post-stack hidden state the oracle would
-// feed into the final norm, for a probe that localizes a divergence.
 func v41OracleHiddenAfterLayers(t *testing.T, m *Model, ids []int) []float32 {
 	t.Helper()
 	_, x := v41OracleForwardLatentNormHidden(t, m, ids, v41LatentNormOpts{})
 	return x[0]
 }
 
-// v41OracleRopeTable is the independent transcription of the V4.1 rotary table:
-// inference/model.py:369-389,680-696 at the pinned dba1be0a revision. It shares
-// neither the production table builder nor the generic YaRN helpers. Arithmetic
-// follows the host's float64 table convention; this is semantic rather than
-// bitwise PyTorch float32 parity.
 func v41OracleRopeTable(t *testing.T, cfg Config, layer, p int) (cos, sin []float32) {
 	t.Helper()
 	theta := cfg.RopeTheta
@@ -467,10 +389,6 @@ func v41OracleRopeTable(t *testing.T, cfg Config, layer, p int) (cos, sin []floa
 	return cos, sin
 }
 
-// v41OracleInverseOutput transcribes the conjugate complex multiply at pinned
-// model.py:781, after attention contraction and before the grouped projection.
-// It uses the independent table oracle and explicit inverse equations, never
-// the production inverse helper or a production rotation routine.
 func v41OracleInverseOutput(t *testing.T, cfg Config, layer, pos int, out []float32) {
 	t.Helper()
 	if len(out) != cfg.NumHeads*cfg.HeadDim {
@@ -488,24 +406,16 @@ func v41OracleInverseOutput(t *testing.T, cfg Config, layer, pos int, out []floa
 	}
 }
 
-// v41OracleRopeTailInterleaved rotates only the last ropeDim components of hv in
-// the adjacent-pair (complex) convention, consuming the cos/sin table. It is the
-// independent transcription of the reference rotate, not applyRopeTailInterleaved.
 func v41OracleRopeTailInterleaved(hv, cos, sin []float32, ropeDim int) {
 	tail := len(hv) - ropeDim
 	for j := 0; j < ropeDim/2; j++ {
 		i := tail + 2*j
 		a, b := hv[i], hv[i+1]
-		// Pin each product to f32 (no FMA fusion), matching the production
-		// kernel's bit-determinism guarantee.
 		hv[i] = float32(a*cos[j]) - float32(b*sin[j])
 		hv[i+1] = float32(b*cos[j]) + float32(a*sin[j])
 	}
 }
 
-// v41GainPad extends a q-lora-width gain vector to width by cycling, for the
-// qAfterB negative control (a wrong-order oracle still needs a well-formed gain
-// of the up-projected query width).
 func v41GainPad(g []float32, width int) []float32 {
 	out := make([]float32, width)
 	for i := range out {
@@ -514,13 +424,6 @@ func v41GainPad(g []float32, width int) []float32 {
 	return out
 }
 
-// TestV41ForwardParityLatentNorm is the #13322 acceptance witness. It drives the
-// REAL Model.Forward over an opt-in full-geometry fixture whose Q/KV latent-norm
-// gains are nonuniform and non-unit, and requires the logits to agree with an
-// independent scalar oracle that reuses none of the production forward machinery.
-// Negative controls inside the oracle (omit Q norm, omit KV norm, wrong order,
-// unit gains) must each move the expected logits beyond tolerance, proving the
-// agreement is not vacuous.
 func TestV41ForwardParityLatentNorm(t *testing.T) {
 	m := v41LatentNormPatchedMHC(t)
 	prompts := [][]int{{0, 1}, {2, 3, 5}}
@@ -559,7 +462,6 @@ func TestV41ForwardParityLatentNorm(t *testing.T) {
 	})
 }
 
-// sysFlatten flattens a per-position logit matrix for the divergence check.
 func sysFlatten(rows [][]float32) []float32 {
 	var out []float32
 	for _, r := range rows {
@@ -568,8 +470,6 @@ func sysFlatten(rows [][]float32) []float32 {
 	return out
 }
 
-// v41LogitsDiverge reports whether any element of a differs from b by more than
-// tol (the inverse of v41LogitsClose, used to require a negative control to move).
 func v41LogitsDiverge(a, b []float32, tol float64) bool {
 	if len(a) != len(b) {
 		return true
@@ -582,8 +482,6 @@ func v41LogitsDiverge(a, b []float32, tol float64) bool {
 	return false
 }
 
-// These standalone scalar equations preserve the reference's F32 arithmetic
-// and BF16 publication points; they call no production mHC helper.
 func v41GraphOracleCollapse(streams [][]float32, pre []float32) []float32 {
 	out := make([]float32, len(streams[0]))
 	for h, row := range streams {

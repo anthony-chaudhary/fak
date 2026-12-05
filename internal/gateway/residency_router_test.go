@@ -10,17 +10,12 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// TestPrefixResidencyIndexFoldsTrackAEventStream is the AC-1 witness: the residency
-// index aggregates per-worker resident-prefix signal from a synthetic external-engine
-// KV-cache-event stream (the Track-A path — vLLM KV-events / SGLang radix signal lower
-// into KVCacheEvent), including evictions and the per-worker LRU bound.
 func TestPrefixResidencyIndexFoldsTrackAEventStream(t *testing.T) {
 	idx := NewPrefixResidencyIndex(2) // each worker retains 2 distinct resident prefixes
 	p1 := []string{"A", "B", "C"}
 	p2 := []string{"A", "B", "D"}
 	p3 := []string{"X"}
 
-	// A synthetic stream as an external engine would emit it.
 	stream := []KVCacheEvent{
 		{Worker: "w0", Op: ResidentAdd, Prefix: p1},
 		{Worker: "w1", Op: ResidentAdd, Prefix: p1},
@@ -29,7 +24,6 @@ func TestPrefixResidencyIndexFoldsTrackAEventStream(t *testing.T) {
 		idx.Ingest(ev)
 	}
 
-	// Longest resident leading run, not just exact membership.
 	if got := idx.Overlap("w0", []string{"A", "B", "C", "E"}); got != 3 {
 		t.Errorf("Overlap(w0, ABCE) = %d, want 3", got)
 	}
@@ -40,7 +34,6 @@ func TestPrefixResidencyIndexFoldsTrackAEventStream(t *testing.T) {
 		t.Errorf("Overlap(unseen, ABC) = %d, want 0", got)
 	}
 
-	// Admit p2 on w0 (held = {p1,p2}), then p3 evicts the LRU (p1) past capacity 2.
 	idx.Ingest(KVCacheEvent{Worker: "w0", Op: ResidentAdd, Prefix: p2})
 	if got := idx.Overlap("w0", p2); got != 3 {
 		t.Errorf("Overlap(w0, ABD) after admit = %d, want 3", got)
@@ -56,7 +49,6 @@ func TestPrefixResidencyIndexFoldsTrackAEventStream(t *testing.T) {
 		t.Errorf("Overlap(w0, X) = %d, want 1", got)
 	}
 
-	// An explicit eviction event removes the span from the routing view.
 	idx.Ingest(KVCacheEvent{Worker: "w0", Op: ResidentDrop, Prefix: p2})
 	if got := idx.Overlap("w0", p2); got != 0 {
 		t.Errorf("Overlap(w0, ABD) after ResidentDrop = %d, want 0", got)
@@ -67,9 +59,6 @@ type fakeResidentSource struct{ prefixes [][]string }
 
 func (f fakeResidentSource) ResidentPrefixes() [][]string { return f.prefixes }
 
-// TestPrefixResidencyIndexTrackBEmitter is the AC-5 witness: the native (Track-B)
-// emitter path — resident prefixes pulled from a native source (internal/radixkv via
-// the ResidentPrefixSource seam) — folds into the SAME index schema as Track A.
 func TestPrefixResidencyIndexTrackBEmitter(t *testing.T) {
 	idx := NewPrefixResidencyIndex(8)
 	src := fakeResidentSource{prefixes: [][]string{
@@ -88,10 +77,6 @@ func TestPrefixResidencyIndexTrackBEmitter(t *testing.T) {
 	}
 }
 
-// TestResidencyViewContractForPDSeed is the AC-4 witness: the index satisfies the
-// documented ResidencyView contract the P/D-orchestration seed consumes, ranking the
-// candidate workers best-overlap-first so the orchestrator can co-locate decode with
-// the replica holding the prefill KV.
 func TestResidencyViewContractForPDSeed(t *testing.T) {
 	var view ResidencyView = NewPrefixResidencyIndex(8) // compile-time contract check
 	idx := view.(*PrefixResidencyIndex)
@@ -109,11 +94,6 @@ func TestResidencyViewContractForPDSeed(t *testing.T) {
 	}
 }
 
-// TestCacheAwareRoutingBeatsRoundRobin is the AC-2 witness: power-of-two-choices
-// cache-aware routing MEASURABLY beats round-robin on prefix-cache hit rate on the
-// shared-prefix workload — a number from a measured run, not an asserted one. The
-// pinned values keep the committed witness reproducible (the same isolation the
-// existing TestKVAwareFleetRoutingHitRate gives the FleetCacheRouter row).
 func TestCacheAwareRoutingBeatsRoundRobin(t *testing.T) {
 	res := MeasureCacheAwareRouting(DefaultKVFleetWorkload)
 
@@ -127,8 +107,6 @@ func TestCacheAwareRoutingBeatsRoundRobin(t *testing.T) {
 	if res.Requests != wantRequests {
 		t.Fatalf("requests = %d, want %d (the standing workload stream)", res.Requests, wantRequests)
 	}
-	// Pin the deterministic measured rates so the committed witness cannot silently
-	// drift from the policy that produced them.
 	if d := res.RoundRobinHitRate - wantRRHit; d > eps || d < -eps {
 		t.Errorf("round-robin hit-rate = %.16f, want %.16f", res.RoundRobinHitRate, wantRRHit)
 	}
@@ -138,8 +116,6 @@ func TestCacheAwareRoutingBeatsRoundRobin(t *testing.T) {
 	if d := res.HitRateLift - wantLift; d > eps || d < -eps {
 		t.Errorf("hit-rate lift = %.16f, want %.16f", res.HitRateLift, wantLift)
 	}
-	// The whole point: cache-aware placement must beat the cache-blind baseline on the
-	// same stream and same residency mechanics, so the lift isolates the PICK policy.
 	if res.CacheAwareHitRate <= res.RoundRobinHitRate {
 		t.Errorf("cache-aware hit-rate %.4f must exceed round-robin %.4f",
 			res.CacheAwareHitRate, res.RoundRobinHitRate)
@@ -151,19 +127,11 @@ func TestCacheAwareRoutingBeatsRoundRobin(t *testing.T) {
 	t.Logf("measured cache-aware vs round-robin:\n%s", b)
 }
 
-// TestCacheAwareSkewFallbackAvoidsHerding is the AC-3 witness: past the documented skew
-// threshold the policy falls back to plain load-balancing, so a hot shared prefix's
-// traffic spreads instead of herding onto the one replica that first cached it. The
-// contrast arm (skew effectively disabled) shows that locality scoring ALONE herds —
-// which is exactly why the balancing-threshold fallback exists.
 func TestCacheAwareSkewFallbackAvoidsHerding(t *testing.T) {
 	workers := []string{"w0", "w1", "w2"}
 	hot := []string{"hot-shared-prefix"}
 	const n = 30
 
-	// route runs n requests for the hot prefix through a policy, modelling each pick as
-	// adding one unit of in-flight load to the chosen worker (an external load source
-	// the live router reads from membership), and returns the per-worker pick counts.
 	route := func(p *CacheAwarePolicy) map[string]int {
 		picks := map[string]int{}
 		ext := func(name string) int { return picks[name] }
@@ -177,8 +145,6 @@ func TestCacheAwareSkewFallbackAvoidsHerding(t *testing.T) {
 		return picks
 	}
 
-	// Skew fallback active (tight threshold): a 2-request load gap trips the balancing
-	// fallback, so traffic must spread across more than one worker.
 	withSkew := route(NewCacheAwarePolicy(NewPrefixResidencyIndex(8), SkewThreshold{AbsLoad: 2, RelLoad: 1.0}))
 	spread := 0
 	for _, c := range withSkew {
@@ -193,19 +159,12 @@ func TestCacheAwareSkewFallbackAvoidsHerding(t *testing.T) {
 		t.Errorf("skew fallback still herded all %d requests onto w0: %v", n, withSkew)
 	}
 
-	// Skew fallback effectively disabled (unreachable threshold): locality scoring alone
-	// herds every recurrence onto the first holder — the failure mode the fallback fixes.
 	noSkew := route(NewCacheAwarePolicy(NewPrefixResidencyIndex(8), SkewThreshold{AbsLoad: 1 << 30, RelLoad: 1 << 30}))
 	if noSkew["w0"] != n {
 		t.Errorf("without skew fallback the hot prefix should herd onto w0, got %v", noSkew)
 	}
 }
 
-// TestReplicaDispatchCacheAwarePolicyPinsByResidency is the AC-6 witness: the index +
-// scorer are reachable from the live ReplicaDispatch skeleton (build-on #45) — attaching
-// a CacheAwarePolicy makes pick() route each distinct request prefix to a stable home
-// replica (residency locality) rather than blind round-robin, while distinct prefixes
-// land on distinct homes (load spreading).
 func TestReplicaDispatchCacheAwarePolicyPinsByResidency(t *testing.T) {
 	a := &replicaDispatchTestPlanner{name: "r1"}
 	b := &replicaDispatchTestPlanner{name: "r2"}
@@ -231,8 +190,6 @@ func TestReplicaDispatchCacheAwarePolicyPinsByResidency(t *testing.T) {
 		return comp.Message.Content
 	}
 
-	// First touch of each conversation homes it; every later touch must return to the
-	// SAME replica because that replica now holds the prefix KV.
 	homeA := served(convoA)
 	homeB := served(convoB)
 	if homeA == homeB {
@@ -313,22 +270,18 @@ func TestSessionAffinityStickyMultiTurn(t *testing.T) {
 		{Name: "w2"},
 	}
 
-	// Turn 1: routes to w0 due to prefix overlap.
 	chosen, ok := p.PickWithAffinity(candidates, []string{"common", "prefix", "turn1"}, "sess-1", nil)
 	if !ok || chosen.Name != "w0" {
 		t.Fatalf("turn 1 pick = %q, ok = %v, want w0", chosen.Name, ok)
 	}
 
-	// Verify session affinity is recorded.
 	aff, ok := p.GetAffinity("sess-1")
 	if !ok || aff != "w0" {
 		t.Fatalf("session affinity = %q, ok = %v, want w0", aff, ok)
 	}
 
-	// Now seed w1 with another prefix so w1 would normally win for that prefix.
 	idx.Observe("w1", []string{"other", "prefix"})
 
-	// Turn 2 with sess-1: should stick to w0 even though w1 has better overlap for this prefix.
 	chosen2, ok := p.PickWithAffinity(candidates, []string{"other", "prefix"}, "sess-1", nil)
 	if !ok || chosen2.Name != "w0" {
 		t.Fatalf("turn 2 pick with session = %q, want sticky w0", chosen2.Name)
@@ -346,7 +299,6 @@ func TestSessionAffinityExpiration(t *testing.T) {
 		{Name: "w1"},
 	}
 
-	// Seed w0 so it is picked first.
 	p.Index().Observe("w0", []string{"prompt"})
 	chosen, ok := p.PickWithAffinity(candidates, []string{"prompt"}, "sess-exp", nil)
 	if !ok || chosen.Name != "w0" {
@@ -357,19 +309,15 @@ func TestSessionAffinityExpiration(t *testing.T) {
 		t.Fatalf("affinity = %q, want w0", aff)
 	}
 
-	// Advance time past TTL (2 minutes).
 	simTime = simTime.Add(3 * time.Minute)
 
-	// Now seed w1 with longer overlap for new request.
 	p.Index().Observe("w1", []string{"prompt", "extension"})
 
-	// Affinity expired, so it should re-evaluate and choose w1.
 	chosen2, ok := p.PickWithAffinity(candidates, []string{"prompt", "extension"}, "sess-exp", nil)
 	if !ok || chosen2.Name != "w1" {
 		t.Fatalf("post-expiry pick = %q, want w1", chosen2.Name)
 	}
 
-	// Affinity should be updated to w1.
 	if aff, ok := p.GetAffinity("sess-exp"); !ok || aff != "w1" {
 		t.Fatalf("updated affinity = %q, want w1", aff)
 	}
@@ -379,7 +327,6 @@ func TestSessionAffinityFallbackOnUnavailable(t *testing.T) {
 	p := NewCacheAwarePolicy(nil, DefaultSkewThreshold())
 	p.SetAffinity("sess-avail", "w0")
 
-	// Pinned worker w0 is removed from candidates (unavailable).
 	candidates := []PlannerReplica{
 		{Name: "w1"},
 		{Name: "w2"},
@@ -393,12 +340,10 @@ func TestSessionAffinityFallbackOnUnavailable(t *testing.T) {
 		t.Fatalf("chosen = %q, want w1 or w2", chosen.Name)
 	}
 
-	// Affinity is updated to the newly chosen available worker.
 	if aff, ok := p.GetAffinity("sess-avail"); !ok || aff != chosen.Name {
 		t.Fatalf("affinity after fallback = %q, want %q", aff, chosen.Name)
 	}
 
-	// When w0 returns, the session sticks to the updated affinity.
 	allCandidates := []PlannerReplica{
 		{Name: "w0"},
 		{Name: "w1"},
@@ -429,7 +374,6 @@ func TestSessionAffinityIndependentSessions(t *testing.T) {
 		t.Fatalf("sess-2 pick = %q, want w1", c2.Name)
 	}
 
-	// Clear only sess-1.
 	p.ClearAffinity("sess-1")
 	if _, ok := p.GetAffinity("sess-1"); ok {
 		t.Fatalf("sess-1 should be cleared")
@@ -467,7 +411,6 @@ func TestSessionAffinitySeverelySkewedFallback(t *testing.T) {
 	}
 	p.SetAffinity("sess-skew", "w0")
 
-	// w0 is severely overloaded (load 20 vs 0).
 	loadFunc := func(name string) int {
 		if name == "w0" {
 			return 20
@@ -480,7 +423,6 @@ func TestSessionAffinitySeverelySkewedFallback(t *testing.T) {
 		t.Fatalf("severely skewed affinity target should fall back to w1, got %q", chosen.Name)
 	}
 
-	// Affinity should now be updated to w1.
 	if aff, ok := p.GetAffinity("sess-skew"); !ok || aff != "w1" {
 		t.Fatalf("affinity after skew fallback = %q, want w1", aff)
 	}

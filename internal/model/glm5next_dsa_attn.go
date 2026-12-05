@@ -4,8 +4,6 @@ import (
 	"math"
 )
 
-// ExpandDSABlocksToTokens maps selected block indices to individual token indices.
-// For block b, token indices are [b*stride, min((b+1)*stride, totalTokens)).
 func ExpandDSABlocksToTokens(selectedBlocks []int, stride, totalTokens int) []int {
 	if stride <= 0 {
 		stride = 4
@@ -29,13 +27,6 @@ func ExpandDSABlocksToTokens(selectedBlocks []int, stride, totalTokens int) []in
 	return tokens
 }
 
-// ComputeGLM5NextDSASparseMixer computes multi-head sparse mixer over the set of selected tokens:
-// q: [numHeads * qkNopeHeadDim] for the current query token.
-// allK: [totalTokens * numHeads * qkNopeHeadDim] (No-PE keys)
-// allV: [totalTokens * numHeads * vHeadDim] (values)
-// selectedTokens: slice of token indices to attend to.
-// currentToken: index of current query (causal bound: tokens > currentToken are masked out).
-// Returns out: [numHeads * vHeadDim].
 func ComputeGLM5NextDSASparseMixer(
 	q []float32,
 	allK, allV []float32,

@@ -16,8 +16,6 @@ func TestQuantizeRowAVX2FiniteAndScalarSuffix(t *testing.T) {
 	qtier = tierAVX2
 	t.Cleanup(func() { qtier = old })
 	rows := [][]float32{mkVec(32, 12345), mkVec(576, 314159), negRow(64, 999), halfBoundaryRow(), mixedRow(), make([]float32, 96), denormRow(32)}
-	// These exceptional blocks follow a completed block. The first NaN/Inf or
-	// reciprocal-overflow block must remain untouched for scalar suffix replay.
 	for _, bits := range []uint32{0x7fc12345, 0x7f812345, 0xffc34567, 0x7f800000, 0xff800000, 0x00800000} {
 		x := mkVec(96, 987)
 		for i := 32; i < 64; i++ {

@@ -7,13 +7,6 @@ import (
 	"testing"
 )
 
-// quant_iquant_bench_test.go — the witnessed scalar→AVX2 microbench for the resident IQ3_XXS
-// decode dequant. Both benches dequantize one 4096-wide weight row's worth of super-blocks
-// (16 blocks) — the per-row work kQuantMatRowsRange pays before the f32 dot — calling the two
-// kernels directly. (qtier is init-resolved, so an env toggle can't switch paths at runtime;
-// calling the functions directly is also how the Q6_K f32/int8 benches isolate their kernels.)
-// The ratio Scalar_ns / AVX2_ns is the reported speedup.
-
 const iq3xxsBenchBlocks = 4096 / qkK // 16 super-blocks = one 4096-wide row
 
 var iq3xxsBenchSink float32 // defeats dead-code elimination of the dequant writes

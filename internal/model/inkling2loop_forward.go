@@ -9,8 +9,6 @@ import (
 	"sync"
 )
 
-// Inkling2LoopMatrix is a row-major weight W[rows][cols] that only exposes
-// dst = W·x, so a provider can keep rows packed and dequantize on the fly.
 type Inkling2LoopMatrix interface {
 	Rows() int
 	Cols() int
@@ -25,8 +23,6 @@ type Inkling2LoopExperts interface {
 	ExpertMatVec(expert int, dst, x []float32)
 }
 
-// Inkling2LoopMatVecJob is one Dst = W·X of a batch: Matrix, or expert Expert
-// of Experts when Matrix is nil.
 type Inkling2LoopMatVecJob struct {
 	Matrix  Inkling2LoopMatrix
 	Experts Inkling2LoopExperts
@@ -34,16 +30,10 @@ type Inkling2LoopMatVecJob struct {
 	Dst, X  []float32
 }
 
-// Inkling2LoopBatcher runs independent MatVecs together, so a device provider
-// pays one host round trip per batch instead of one per job.
 type Inkling2LoopBatcher interface {
 	MatVecBatch(jobs []Inkling2LoopMatVecJob)
 }
 
-// Inkling2LoopExpertMLP is an optional Batcher extension that runs a whole
-// routed MLP: sum_i weights[i] * (Down_e · situ(GateUp_e · x)) over e = top[i],
-// with the per-expert scales applied exactly as the host forward does. ok is
-// false when the provider cannot take these experts.
 type Inkling2LoopExpertMLP interface {
 	ExpertMLP(lw *Inkling2LoopLayerWeights, hp *Inkling2LoopHParams, top []int, weights, x []float32) (out []float32, ok bool)
 }
@@ -53,8 +43,6 @@ type Inkling2LoopEmbedding interface {
 	Row(token int, dst []float32)
 }
 
-// Inkling2LoopHParams are the scalar hyperparameters of the forward, read from
-// the checkpoint rather than pinned, so the varloop checkpoint shares the code.
 type Inkling2LoopHParams struct {
 	Hidden, Layers, Heads, KVHeads, HeadDim int
 	VocabUnpadded                           int
@@ -69,10 +57,6 @@ type Inkling2LoopHParams struct {
 	ExpertWeightsScale, FinalLogitSoftcap   float32
 }
 
-// Inkling2LoopLayerWeights are one physical layer. Conv weights are [channel][tap],
-// RelBias is [distance][RelLength], QClip is [head][HeadDim] and RelClip is
-// [head][RelLength]. AttnResQuery has no rows on layer 0, one on local layers
-// and three (Q, K, V) on global layers.
 type Inkling2LoopLayerWeights struct {
 	Wq, Wk, Wv, Wo, Gate, Rel, SinkProj     Inkling2LoopMatrix
 	KConvProj, VConvProj                    Inkling2LoopMatrix
@@ -86,8 +70,6 @@ type Inkling2LoopLayerWeights struct {
 	GateUpScale, DownScale                  []float32
 }
 
-// Inkling2LoopControllerWeights are the cross-pass controllers of one core layer,
-// indexed Q, K, V, FFN.
 type Inkling2LoopControllerWeights struct {
 	MsgQuery [4][]float32
 	Down     [4]Inkling2LoopMatrix
@@ -103,9 +85,7 @@ type Inkling2LoopWeights struct {
 	OutputResQuery []float32
 	Layers         []Inkling2LoopLayerWeights
 	Controllers    []Inkling2LoopControllerWeights // CoreEnd-CoreStart entries
-	// Batcher, when set, runs each group of independent MatVecs; nil runs them
-	// one by one (experts in parallel goroutines).
-	Batcher Inkling2LoopBatcher
+	Batcher        Inkling2LoopBatcher
 }
 
 const (
@@ -115,22 +95,15 @@ const (
 	inkling2CtrlFFN
 )
 
-// Inkling2LoopHost is the host reference forward: one token per Step, f32
-// activations, every layer visit with its own KV and short-conv state.
 type Inkling2LoopHost struct {
-	HP  Inkling2LoopHParams
-	W   *Inkling2LoopWeights
-	pos int
-	// per cache slot: keys/values [token][kvHeads*headDim], conv history
-	// [channel][kernel-1]
+	HP           Inkling2LoopHParams
+	W            *Inkling2LoopWeights
+	pos          int
 	keys, values [][][]float32
 	positions    [][]int
 	conv         [][]float32
 	// lastLoopKV keys K/V by physical layer instead of by visit.
-	lastLoopKV bool
-	// FeatureVisits are layer visits (loop passes counted) whose input partial
-	// Step copies into Features; visit Visits() is the final-norm output. They
-	// are the target features a DSpark draft reads.
+	lastLoopKV    bool
 	FeatureVisits []int
 	Features      [][]float32
 	// Optional damped RK sub-stepping and pass-shift probe (default nil = off).
@@ -139,9 +112,6 @@ type Inkling2LoopHost struct {
 	LastPassProbe *Inkling2LoopPassProbeReport
 }
 
-// NewInkling2LoopHost builds the host forward. An empty core (CoreStart ==
-// CoreEnd) with one pass is the loopless base graph (Inkling-2-Small): no
-// controllers, one cache slot per physical layer.
 func NewInkling2LoopHost(hp Inkling2LoopHParams, w *Inkling2LoopWeights) (*Inkling2LoopHost, error) {
 	if raw := os.Getenv("FAK_MODEL_LOOP_PASSES"); raw != "" {
 		if req, err := strconv.Atoi(raw); err == nil {
@@ -185,14 +155,6 @@ func NewInkling2LoopHost(hp Inkling2LoopHParams, w *Inkling2LoopWeights) (*Inkli
 // Slots is the number of layer visits per token (cache slots).
 func (h *Inkling2LoopHost) Slots() int { return len(h.conv) }
 
-// SetLastLoopKV makes the loop passes of one physical layer share a single K/V
-// history in which past tokens keep only their last pass's rows, so the cache
-// grows by Layers rows per token instead of Visits. Rows of one prompt panel
-// still attend each other at the same pass, so an empty-cache panel prefill
-// equals the per-visit cache. Across panels and in decode a token sees earlier
-// tokens at their last pass only, so results depend on where panels break and
-// differ slightly from the per-visit cache; hence the mode is opt-in.
-// Short-conv state stays per visit.
 func (h *Inkling2LoopHost) SetLastLoopKV(on bool) error {
 	if h.pos != 0 {
 		return fmt.Errorf("inkling2_loop host: KV mode is fixed once %d tokens are cached", h.pos)
@@ -210,8 +172,6 @@ func (h *Inkling2LoopHost) KVRows() int {
 	return n
 }
 
-// storeKV appends this position's row; under last-loop KV a later pass
-// replaces the row an earlier pass wrote for the same position instead.
 func (h *Inkling2LoopHost) storeKV(slot int, k, v []float32) {
 	if h.lastLoopKV {
 		pos := h.positions[slot]
@@ -267,8 +227,6 @@ func (h *Inkling2LoopHost) Step(token int) []float32 {
 	return h.PrefillToken(token, true)
 }
 
-// PrefillToken advances every recurrent slot and feature tap. Only the final
-// prompt row needs the output projection that predicts the first decode token.
 func (h *Inkling2LoopHost) PrefillToken(token int, final bool) []float32 {
 	hp := h.HP
 	cur := make([]float32, hp.Hidden)
@@ -484,8 +442,6 @@ func (h *Inkling2LoopHost) layer(slot, ip int, cur []float32, blocks *[][]float3
 	return inkling2Add(ffnInp, x)
 }
 
-// attend is causal attention for the newest token of one slot with the
-// relative-position bias table, a per-head sink logit and GQA sharing.
 func (h *Inkling2LoopHost) attend(slot int, q, r, sinks, relBias []float32, extent int, local bool) []float32 {
 	hp := h.HP
 	keys, values, positions := h.keys[slot], h.values[slot], h.positions[slot]
@@ -542,9 +498,6 @@ func (h *Inkling2LoopHost) attend(slot int, q, r, sinks, relBias []float32, exte
 	return out
 }
 
-// convolve is the causal short convolution with residual over channels
-// [offset, offset+len(cur)) of the slot's conv history. dynamic adds per-head
-// input-dependent taps laid out [head][tap].
 func (h *Inkling2LoopHost) convolve(slot int, cur, weight, dynamic []float32, heads, offset int) []float32 {
 	kn := h.HP.ConvKernel
 	past := kn - 1
@@ -663,8 +616,6 @@ func (h *Inkling2LoopHost) moe(lw *Inkling2LoopLayerWeights, x []float32) []floa
 	return out
 }
 
-// situ scales expert e's gate-up output and applies the situ activation
-// beta*tanh(g/beta)*sigmoid(g) * lb*tanh(u/lb).
 func (h *Inkling2LoopHost) situ(lw *Inkling2LoopLayerWeights, e int, gu []float32) []float32 {
 	hp := h.HP
 	width := hp.ExpertWidth
@@ -710,8 +661,6 @@ func (h *Inkling2LoopHost) run(jobs []Inkling2LoopMatVecJob) {
 	}
 }
 
-// inkling2Mix is depth attention: RMS-normalize each earlier block output and
-// cur, score them against query and return the softmax-weighted normalized sum.
 func inkling2Mix(blocks [][]float32, cur, query []float32) []float32 {
 	states := make([][]float32, 0, len(blocks)+1)
 	for _, b := range blocks {
@@ -740,8 +689,6 @@ func inkling2Mix(blocks [][]float32, cur, query []float32) []float32 {
 	return out
 }
 
-// controls batches the independent cross-pass projections at each dependency
-// boundary. inputs may share storage before the per-channel controls apply.
 func (h *Inkling2LoopHost) controls(inputs [][]float32, m *inkling2Messages, first int) {
 	down := make([]Inkling2LoopMatVecJob, len(inputs))
 	for i, cur := range inputs {
@@ -768,8 +715,6 @@ func (h *Inkling2LoopHost) controls(inputs [][]float32, m *inkling2Messages, fir
 	}
 }
 
-// inkling2Clip scales x (after an optional per-channel scale) down to an L2
-// norm of at most threshold, in place.
 func inkling2Clip(x, scale []float32, threshold float32) {
 	if scale != nil {
 		for i := range x {
@@ -857,8 +802,6 @@ func inkling2TopK(v []float32, k int) []int {
 	return idx
 }
 
-// Inkling2LoopDenseMatrix is an f32 row-major matrix, for tests and the small
-// F32/BF16 checkpoint tensors.
 type Inkling2LoopDenseMatrix struct {
 	R, C int
 	Data []float32

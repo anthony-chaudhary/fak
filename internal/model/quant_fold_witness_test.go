@@ -6,23 +6,6 @@ import (
 	"testing"
 )
 
-// quant_fold_witness_test.go — number-pinning witnesses for the shared helpers the
-// duplication-dedup pass introduced in this package. Each test recomputes the folded
-// path's result from an INDEPENDENT formulation (not by calling the helper the fold now
-// shares), so it fails if a fold moved a single code, scale or index rather than merely
-// moving statements.
-
-// TestQuantizeQ8MatchesIndependentBlockReference pins quantizeQ8's Q8_0 output — every
-// code and every block scale — against a reference written from the format definition
-// (amax over the 32-wide block, d = amax/127, code = round-half-away(x * 1/d), all-zero
-// codes when d == 0). quantizeQ8's per-block body now delegates to quantizeRowQ8scalar
-// instead of carrying its own copy of that math; this test would fail on any drift
-// between the two, including the d == 0 block where the old body skipped the write and
-// the shared kernel writes explicit zeros.
-//
-// The rounding is expressed as math.Round over the float32 product, which is the
-// formulation q8round documents itself equivalent to on |x| <= 127 — deliberately NOT
-// q8round's own truncate-then-inspect-the-fraction trick, so the two are independent.
 func TestQuantizeQ8MatchesIndependentBlockReference(t *testing.T) {
 	const out, in = 3, 4 * qBlk
 	w := make([]float32, out*in)
@@ -31,9 +14,7 @@ func TestQuantizeQ8MatchesIndependentBlockReference(t *testing.T) {
 			blk := i / qBlk
 			switch {
 			case blk == 1 && o == 0:
-				// an all-zero block: d == 0, codes must be zero
 			case blk == 2:
-				// exact ties at the code boundary: amax/127 * k + half a step
 				w[o*in+i] = float32(o+1) * 0.5 * float32((i%qBlk)-16)
 			default:
 				w[o*in+i] = float32((i*37+o*11)%251-125) * 0.017
@@ -100,11 +81,6 @@ func TestQuantizeQ8MatchesIndependentBlockReference(t *testing.T) {
 	}
 }
 
-// TestNewQ8TensorAllocatesZeroedStorage pins the allocation contract the Q4_K GEMM
-// extraction path depends on: nblk is taken as given (the extraction re-blocks a Q4_K
-// super-block into eight sub-blocks, so nblk != in/qBlk there), and both the codes and
-// the scales start at zero — which is what a d == 0 block encodes, so a producer may
-// skip writing one.
 func TestNewQ8TensorAllocatesZeroedStorage(t *testing.T) {
 	const out, in, nblk = 2, 96, 24 // nblk deliberately != in/qBlk (= 3)
 	qt := newQ8Tensor(out, in, nblk)
@@ -130,11 +106,6 @@ func TestNewQ8TensorAllocatesZeroedStorage(t *testing.T) {
 	}
 }
 
-// TestDecodeGroupIdxWordsSignExtendsPerWidth pins the g_idx word decode after the width
-// test was hoisted out of the element loop: a 4-byte width must read signed 32-bit words
-// and an 8-byte width signed 64-bit ones, over the SAME byte buffer shapes GPTQ ships for
-// I32/U32 and I64/U64. Negative words are included because the decode sign-extends, so a
-// width mix-up would surface as a garbage index rather than a length error.
 func TestDecodeGroupIdxWordsSignExtendsPerWidth(t *testing.T) {
 	want := []int{0, 1, 7, -1, -7, 2147483647}
 
@@ -162,8 +133,6 @@ func TestDecodeGroupIdxWordsSignExtendsPerWidth(t *testing.T) {
 		}
 	}
 
-	// The two widths must not be interchangeable: reading the 64-bit buffer as 32-bit
-	// words would interleave the high halves, so a lost width test cannot pass silently.
 	strided := make([]int, len(want))
 	decodeGroupIdxWords(strided, b64, 4)
 	same := true

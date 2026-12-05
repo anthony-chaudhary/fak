@@ -24,22 +24,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/toolplugin"
 )
 
-// MCP transport. The kernel is exposed as an MCP server speaking JSON-RPC 2.0,
-// hand-rolled on the stdlib (the repo is zero-dependency by design). The default
-// transport is stdio with newline-delimited frames — one JSON-RPC message per
-// line, the MCP stdio convention — which needs no listener and no auth surface.
-// /mcp serves the same dispatch over a single-request POST for an HTTP MCP client.
-//
-// Methods: initialize, tools/list, tools/call, ping (notifications/initialized is
-// accepted and ignored). The primary tools are:
-//
-//	fak_adjudicate — pre-execution verdict only (k.Decide): the production path for
-//	                 a client that executes its own tools.
-//	fak_syscall    — adjudicate + execute through the kernel engine (self-contained).
-//
-// A DENY is a valid adjudication RESULT (deny-as-value), never a JSON-RPC error;
-// JSON-RPC errors are reserved for protocol/internal faults.
-
 // JSON-RPC 2.0 error codes (the standard reserved set).
 const (
 	rpcParseError     = -32700
@@ -69,11 +53,6 @@ type rpcError struct {
 	Data    any    `json:"data,omitempty"`
 }
 
-// ServeStdio serves MCP over newline-delimited JSON-RPC on in/out until EOF or ctx
-// cancellation. Each input line is one request; each response is one line
-// (json.Encoder appends the newline). Notifications (no id) get no response. An
-// oversized frame is rejected PER-FRAME (an Invalid Request response) and the
-// session continues — one bad frame never tears down the loop.
 func (s *Server) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) error {
 	br := bufio.NewReader(in)
 	var encMu sync.Mutex
@@ -96,8 +75,6 @@ func (s *Server) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) er
 	// The MCP-over-stdio loop is ready to serve frames; close the boot timeline.
 	s.MarkReady()
 
-	// Single persistent reader goroutine per ServeStdio call so we never spawn
-	// a goroutine per JSON-RPC frame while still unblocking select on ctx.Done().
 	frames := make(chan readFrameResult, 1)
 	go func() {
 		for {
@@ -156,17 +133,12 @@ func (s *Server) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) er
 	}
 }
 
-// readFrameResult carries one readFrame result off the reader goroutine so the
-// stdio loop can select it against ctx.Done().
 type readFrameResult struct {
 	line    []byte
 	tooLong bool
 	err     error
 }
 
-// readFrame reads one newline-delimited frame, capping growth at max bytes. If the
-// frame exceeds max it keeps draining to the newline (without growing the buffer)
-// and returns tooLong=true, so the caller can reject that one frame and continue.
 func readFrame(br *bufio.Reader, max int) (line []byte, tooLong bool, err error) {
 	var buf []byte
 	over := false
@@ -211,10 +183,6 @@ func (s *Server) handleMCPHTTP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "request too large or unreadable")
 		return
 	}
-	// Lower the request's isolation principal (the auth proxy's X-Fak-Principal header) onto the
-	// context so read-self tool arms (fak_context_restore / fak_context_spans) can apply the C1
-	// scope floor. Absent a proxy (the no-RequireKey loopback) the principal is "" — the
-	// single-tenant default the floor reads as a self-read.
 	ctx := WithPrincipal(r.Context(), principalFor(r, ""))
 	if r.URL.Query().Get("strict") == "true" || r.Header.Get("X-Fak-Strict") == "true" {
 		ctx = withMCPStrict(ctx, true)
@@ -244,17 +212,12 @@ func isMCPStrictRequested(ctx context.Context) bool {
 	return v
 }
 
-// dispatchRPC parses one JSON-RPC frame and routes it. It returns nil for a
-// notification (no id) so the caller writes no response.
 func (s *Server) dispatchRPC(ctx context.Context, raw []byte) *rpcResponse {
 	var req rpcRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return &rpcResponse{JSONRPC: "2.0", Error: &rpcError{Code: rpcParseError, Message: "parse error"}}
 	}
 	if len(bytes.TrimSpace(req.ID)) == 0 {
-		// Notification: accept, no response. Lifecycle notifications feed the
-		// tool process table (seam 3): cancelled -> kill + revocation arm,
-		// progress -> pulse. Everything else stays a silent accept.
 		s.mcpToolprocNotify(req.Method, req.Params)
 		return nil
 	}
@@ -262,8 +225,6 @@ func (s *Server) dispatchRPC(ctx context.Context, raw []byte) *rpcResponse {
 		return &rpcResponse{JSONRPC: "2.0", ID: req.ID,
 			Error: &rpcError{Code: rpcInvalidRequest, Message: `jsonrpc must be "2.0"`}}
 	}
-	// Carry the request id so a tools/call arm can correlate a later
-	// notifications/cancelled back to the kernel call it spawned (seam 3).
 	ctx = mcpWithRequestID(ctx, req.ID)
 	result, rerr := s.handleMethod(ctx, req.Method, req.Params)
 	if rerr != nil {
@@ -327,18 +288,8 @@ func (s *Server) handleMCPToolsList(ctx context.Context, params json.RawMessage)
 	}, mcpCatalogTTLMillis, mcpCacheScopePublic), nil
 }
 
-// mcpProtocolVersions is the SINGLE source of truth for the MCP revisions whose
-// initialize/tools shape this hand-rolled server is wire-compatible with. The
-// negotiator (initializeResult) consults nothing else: supportedProtocols (the
-// fast membership set) and defaultProtocol (the answer for an unsupported
-// request) are both DERIVED from this list, so adding/removing a revision is a
-// one-line edit here. The first entry is the default — what we answer with when
-// the client requests a revision we do not support (so we never falsely claim
-// support for an arbitrary/future revision with different framing).
 var mcpProtocolVersions = []string{"2024-11-05", "2025-03-26", "2025-06-18"}
 
-// defaultProtocol and supportedProtocols are derived from mcpProtocolVersions —
-// never edit them directly; edit the list above.
 var defaultProtocol = mcpProtocolVersions[0]
 
 var supportedProtocols = func() map[string]bool {
@@ -355,17 +306,12 @@ func (s *Server) initializeResult(params json.RawMessage) map[string]any {
 		var p struct {
 			ProtocolVersion string `json:"protocolVersion"`
 		}
-		// Negotiate: adopt the client's version only if WE support it, else answer
-		// with our own — never echo an unknown revision back as if implemented.
 		if err := json.Unmarshal(params, &p); err == nil && supportedProtocols[p.ProtocolVersion] {
 			proto = p.ProtocolVersion
 		}
 	}
 	return map[string]any{
 		"protocolVersion": proto,
-		// Advertise all three MCP primitives this server implements so a spec-
-		// compliant client knows it may call resources/* and prompts/* (#213),
-		// not just tools/* — an unadvertised capability is one a client won't probe.
 		"capabilities": map[string]any{
 			"tools": map[string]any{},
 			"resources": map[string]any{
@@ -378,12 +324,6 @@ func (s *Server) initializeResult(params json.RawMessage) map[string]any {
 	}
 }
 
-// callTool handles tools/call. The MCP `arguments` object IS a SyscallRequest
-// ({tool, arguments, read_only}). A deny returns a normal tool result (deny-as-
-// value); only a protocol/build fault is a JSON-RPC error.
-// mcpUnmarshalParams decodes a JSON-RPC method's params into the given pointer,
-// returning the uniform "invalid <method> params: ..." rpcInvalidParams fault on a
-// malformed body. Shared by tools/call, resources/read, and prompts/get.
 func mcpUnmarshalParams(params json.RawMessage, into any, method string) *rpcError {
 	if err := json.Unmarshal(params, into); err != nil {
 		return &rpcError{Code: rpcInvalidParams, Message: "invalid " + method + " params: " + err.Error()}
@@ -391,11 +331,6 @@ func mcpUnmarshalParams(params json.RawMessage, into any, method string) *rpcErr
 	return nil
 }
 
-// mcpDecodeCall is the shared body of the tools/call arms that decode the
-// arguments into a typed request, run a server handler, and wrap the result as an
-// MCP tool result — a malformed body is rpcInvalidParams ("invalid <tool>
-// arguments: ..."), a handler error is rpcInvalidParams with the handler's own
-// message, and success is mcpToolResult(resp).
 func mcpDecodeCall[Req any](raw json.RawMessage, tool string, fn func(Req) (any, error)) (any, *rpcError) {
 	var req Req
 	if err := json.Unmarshal(raw, &req); err != nil {
@@ -729,21 +664,12 @@ func (s *Server) sessionReset(ctx context.Context, req SessionResetRequest) (Ses
 	return resp, nil
 }
 
-// decodeSyscallArgs parses the MCP tools/call `arguments` object into a SyscallRequest.
-// A malformed object yields the zero request (an empty tool name), which the kernel
-// rejects downstream — never a panic.
 func decodeSyscallArgs(raw json.RawMessage) SyscallRequest {
 	var req SyscallRequest
 	_ = json.Unmarshal(raw, &req)
 	return req
 }
 
-// fakRead runs a kernel-mediated file read for the fak_read MCP tool (#795). It builds a
-// read-only Read call (so the vDSO tier path is armed and the #795 per-path tag binds),
-// PINS the engine to the confined readEngine (agent.FakReadEngineID) so a cache MISS reads
-// the real file regardless of the gateway's configured chat engine, and runs the full
-// syscall boundary. On a vDSO hit k.Syscall serves the cached bytes with no engine
-// dispatch and no disk read; the per-path invalidator guarantees that hit is fresh.
 func (s *Server) fakRead(ctx context.Context, path, traceID, witness string) (WireVerdict, *ResultEnvelope, error) {
 	return s.fakReadWithOptions(ctx, path, 0, 0, false, traceID, witness)
 }
@@ -764,9 +690,6 @@ func (s *Server) fakReadWithOptions(ctx context.Context, path string, offset, li
 	if err != nil {
 		return WireVerdict{}, nil, err
 	}
-	// Pin the confined read engine: routeEngine left Engine "" (kernel default = the chat
-	// engine) or a model id, neither of which can read a file. k.Syscall honors a non-empty
-	// c.Engine, so this is what dispatches a miss to readEngine.
 	tc.Engine = agent.FakReadEngineID
 	started := time.Now()
 	r, v := s.k.Syscall(ctx, tc)
@@ -786,10 +709,6 @@ func (s *Server) fakReadWithOptions(ctx context.Context, path string, offset, li
 	return wv, env, nil
 }
 
-// unpageFakReadPayload resolves a paged-out MMU pointer back to the original payload bytes.
-// If ctxmmu paged out an oversize read result to a pointer stub ({"_paged":true,"ref":...}),
-// unpageFakReadPayload faults the original file-read JSON back in from CAS so the MCP client
-// receives the intended file content rather than an empty stub.
 func unpageFakReadPayload(ctx context.Context, payload []byte) []byte {
 	if len(payload) == 0 || !bytes.Contains(payload, []byte(`"_paged"`)) {
 		return payload
@@ -828,9 +747,6 @@ func unpageFakReadPayload(ctx context.Context, payload []byte) []byte {
 	return payload
 }
 
-// enrichPagedResultEnvelope inspects a tool result envelope and, if the result was paged
-// out by ctxmmu ({"_paged":true,"ref":...}), enriches the stub with the exact retrieval call
-// (fak_context_restore) so an MCP client can immediately perform bounded same-trace retrieval (#11551).
 func (s *Server) enrichPagedResultEnvelope(env *ResultEnvelope, traceID string) *ResultEnvelope {
 	if s == nil || env == nil || len(env.Content) == 0 || !strings.Contains(env.Content, `"_paged"`) {
 		return env
@@ -892,9 +808,6 @@ func (s *Server) enrichPagedResultEnvelope(env *ResultEnvelope, traceID string) 
 	return env
 }
 
-// fakReadReceipt adds the additive fak_read/1 receipt to the legacy JSON payload. Existing
-// file_path/content/error fields are preserved. The receipt is rebuilt after every syscall so
-// a cached payload can never falsely retain the cold-read outcome or its latency.
 func fakReadReceipt(payload []byte, r *abi.Result, duration time.Duration) []byte {
 	var body map[string]any
 	if json.Unmarshal(payload, &body) != nil {
@@ -935,9 +848,6 @@ func fakReadReceipt(payload []byte, r *abi.Result, duration time.Duration) []byt
 	return out
 }
 
-// mcpToolResult wraps a SyscallResponse as an MCP tool result: a single text
-// content block carrying the JSON. isError stays false — a deny is a successful
-// adjudication, surfaced in the verdict, not a tool failure.
 func mcpToolResult(v any) map[string]any {
 	return mcpToolResultSpan(v, toonCacheResident(v))
 }
@@ -948,11 +858,6 @@ func mcpToolResultWithError(v any, isError bool) map[string]any {
 	return result
 }
 
-// mcpToolResultSpan is mcpToolResult with the span's cache-residency made explicit —
-// the single wrap point every tool result leaves through. Behind FAK_TOON_WIRE
-// (default off) the text block may carry the payload TOON-encoded instead of JSON,
-// but ONLY when every toon.Decide gate proves a net win (#3067); on any skip the
-// text is the canonical JSON, byte-identical to what shipped before the wire existed.
 func mcpToolResultSpan(v any, cacheResident bool) map[string]any {
 	b, _ := json.Marshal(v)
 	text := string(b)
@@ -1052,8 +957,6 @@ func (td mcpToolDescriptor) toMap() map[string]any {
 	return m
 }
 
-// toolDescriptors is the tools/list payload. The inputSchema is a JSON Schema for
-// the {tool, arguments, read_only} shape both tools accept.
 func toolDescriptors() []map[string]any {
 	schema := json.RawMessage(`{"type":"object","properties":{"tool":{"type":"string","description":"the logical tool name to route through the kernel"},"arguments":{"anyOf":[{"type":"object","additionalProperties":false},{"type":"string"}],"description":"the tool arguments: a JSON object, or a JSON-encoded string"},"read_only":{"type":"boolean","description":"hint that the tool is read-only/idempotent (enables vDSO dedup)"},"trace_id":{"type":"string","description":"optional session trace id; omitted means the gateway mints one and returns it"},"witness":{"type":"string","description":"optional external world-state token the call is reading at"}},"required":["tool"],"additionalProperties":false}`)
 	tools := []map[string]any{
@@ -1213,17 +1116,12 @@ func toolDescriptors() []map[string]any {
 			Annotations: readOnlyToolAnnotations(),
 		}.toMap(),
 	}
-	// The scoped trajectory-query surface (#3550): trajquery over MCP with the same
-	// validate -> rewrite -> execute scope enforcement the CLI runs.
 	tj := trajqueryToolDescriptor()
 	tj["annotations"] = readOnlyToolAnnotations().toMap()
 	tools = append(tools, tj)
 	return append(tools, contextIntrospectionToolDescriptors()...)
 }
 
-// contextIntrospectionToolDescriptors is the tools/list tail covering the
-// managed-context introspection surface (value report, compacted-task restore,
-// restorable-span discovery). Split out of toolDescriptors as a cohesive concern.
 func contextIntrospectionToolDescriptors() []map[string]any {
 	return []map[string]any{
 		mcpToolDescriptor{
@@ -1285,8 +1183,6 @@ func contextIntrospectionToolDescriptors() []map[string]any {
 	}
 }
 
-// memoryInputSchema is the {driver|query, intent, k, budget, image_dir, apply} shape
-// shared by fak_memory_explain and fak_memory_run.
 var memoryInputSchema = json.RawMessage(`{
   "type": "object",
   "properties": {
@@ -1320,14 +1216,6 @@ type ToolsSearchResponse struct {
 	QueryPath        string           `json:"query_path,omitempty"`         // alias for compact_query_path
 }
 
-// toolsSearch is the tool_search_tool: lazy/on-demand tool-schema loading with
-// progressive disclosure. As of #3231 it ranks the FULL exposed registry
-// (including the cold tools absent from a deferred tools/list) through the
-// selfquery hybrid catalog (#3235) rather than a flat substring scan, so a
-// deferred schema is re-findable by intent — recall is the documented failure
-// mode of deferral. Results are returned best-first at the requested detail
-// level. As of #11552 it supports exact selected-tool schema lookup by tool/name
-// and bounded task-scoped discovery via compact query-limit cards.
 func (s *Server) toolsSearch(req ToolsSearchRequest) (ToolsSearchResponse, error) {
 	return SearchTools(s.exposedToolDescriptors(), req)
 }
@@ -1363,8 +1251,6 @@ func SearchTools(descriptors []map[string]any, req ToolsSearchRequest) (ToolsSea
 		selected = strings.TrimSpace(req.Name)
 	}
 
-	// Exact selected-tool schema lookup: if an explicit tool/name was requested,
-	// retrieve only that selected tool.
 	if selected != "" {
 		cleanSelected := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(selected, "mcp__fak_guard__"), "mcp__fak__"), "functions.")
 		t, ok := byName[selected]
@@ -1406,8 +1292,6 @@ func SearchTools(descriptors []map[string]any, req ToolsSearchRequest) (ToolsSea
 		}, nil
 	}
 
-	// If query exactly matches a known tool name and limit is 1 or query is a single token,
-	// fast-path the exact tool schema lookup.
 	trimmedQuery := strings.TrimSpace(req.Query)
 	if trimmedQuery != "" {
 		cleanQuery := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(trimmedQuery, "mcp__fak_guard__"), "mcp__fak__"), "functions.")

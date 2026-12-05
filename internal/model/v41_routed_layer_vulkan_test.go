@@ -1,10 +1,5 @@
 //go:build vulkan && (windows || linux) && cgo
 
-// Run serially from the repository root with the coupled shader bundle:
-// FAK_VULKAN_SPIRV="$PWD/internal/compute/spirv" FAK_VULKAN_REQUIRE_DEVICE=1 FAK_VULKAN_DISPATCH_PROFILE=1 go test -tags vulkan ./internal/model -run '^TestV41RoutedLayerBatchVulkan$' -count=1 -v -timeout=20m
-// Synthetic pinned Q2_K/Q3_K slate; per-step submits are logged, and only the
-// batched-vs-per-pick ordering is asserted, never a count or a wall time.
-
 package model
 
 import (
@@ -25,11 +20,6 @@ type v41RoutedLayerVulkanRun struct {
 	wallMS     []float64
 }
 
-// TestV41RoutedLayerBatchVulkan decodes the pinned slate on the device with
-// the batched routed layer off, on with per-pick dispatches, and on with the
-// id dispatches (#13820). Every prefill and decode logit is bitwise equal,
-// each batched decode step submits fewer times, and the id arm records fewer
-// compute dispatches than the per-pick batched arm.
 // fak-test:justify why=integration when=changed:internal/model/**
 // fak-test:runtime slow est=60s lane=optin
 func TestV41RoutedLayerBatchVulkan(t *testing.T) {
@@ -43,7 +33,6 @@ func TestV41RoutedLayerBatchVulkan(t *testing.T) {
 	if deferred, ok := be.(compute.V41DeferredStatusBackend); !ok || !deferred.SupportsV41DeferredStatus(qkK) {
 		t.Fatal("required Vulkan build lacks the deferred V4.1 status records")
 	}
-	// Keep the grouped-ID arm distinct from the newer fused routed kernels.
 	t.Setenv(v41RoutedFusedEnv, "0")
 	snap, profiled, err := compute.CaptureBackendExecutionSnapshot(be)
 	if err != nil {

@@ -1,20 +1,7 @@
 package model
 
-// A cold prefill projects one index layer's query (indexer.wq_b) and head
-// weights (indexer.weights_proj) as v41ProjPanelRowChunk-row panels, each just
-// before its first row is scored. Each row is bit-identical to its per-row
-// projection: the host panel is residentMatMulBatch, and a projection callback
-// is offered multi-row work only for f32 manifest weights, where the device
-// matmul's one-row and staged reductions share one operation order. Any other
-// case keeps that leaf on the per-row path, including every case in which the
-// per-row path would refuse, so each refusal keeps its site.
-
-// v41IndexerPanelDisabled keeps both projections on the per-row path. Tests
-// flip it to compare the two paths; production leaves it false.
 var v41IndexerPanelDisabled bool
 
-// v41IndexerPanelRow is one position's pre-projected raw rows. A nil field
-// keeps that projection on the per-row path.
 type v41IndexerPanelRow struct{ query, weights []float32 }
 
 type v41IndexerProjectionPanel struct {
@@ -28,8 +15,6 @@ type v41IndexerProjectionPanel struct {
 	qChunk, wChunk []float32
 }
 
-// v41IndexerProjectionPanels returns nil when neither leaf is admitted. It
-// performs no projection; row projects each chunk on first use.
 func (m *Model) v41IndexerProjectionPanels(l, seq int, qLatRows, preByPos [][]float32, scratch *v41ProjScratch) *v41IndexerProjectionPanel {
 	cfg := m.Cfg
 	heads, dim := cfg.IndexNHeads, cfg.IndexHeadDim
@@ -90,8 +75,6 @@ func (p *v41IndexerProjectionPanel) projectChunk(lo int) error {
 	return nil
 }
 
-// A selected device callback validates finiteness as a session-closing
-// payload fault, so a non-finite row stays on its own per-row call.
 func (m *Model) v41IndexerPanelAdmits(l int, leaf string, rows [][]float32, out, in int, device bool) bool {
 	name := layerName(l, leaf)
 	wr, wc, present := m.residentShape(name)
@@ -122,8 +105,6 @@ func (m *Model) v41IndexerPanelAdmits(l int, leaf string, rows [][]float32, out,
 	return true
 }
 
-// v41IndexQueryMayPublish is a superset of v41IndexQueryProjection's fused
-// projection-and-publication selection; those queries stay one row per call.
 func (m *Model) v41IndexQueryMayPublish(b *v41ProjectionRouteBinding, ops *v41DeviceGatherOps, width int) bool {
 	return b != nil && ops != nil && ops.bf16Publish != nil && b.nativeProjection.core != nil && b.nativeProjection.owner != nil &&
 		width == 8192 && m.Cfg.IndexNHeads == 64 && m.Cfg.IndexHeadDim == 128 && m.lora == nil && m.prism == nil

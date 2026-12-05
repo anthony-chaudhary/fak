@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// Shared MCP test helpers. Repository index tools moved to fak-dev, but runtime
-// feature/capability and context tool witnesses use the same call harness.
 func writeMCPIndexRepo(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()

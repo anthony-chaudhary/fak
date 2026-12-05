@@ -185,14 +185,12 @@ func TestFailoverCooldownSkipsPrimaryAndRecoversAfterExpiry(t *testing.T) {
 	srv := newTestFailoverGateway(t, roster, tracker)
 	handler := srv.Handler()
 
-	// Turn 1: primary returns 503 -> fails over to fallback and puts primary in cooldown.
 	rec1 := postChatCompletion(t, handler, "default")
 	if rec1.Code != http.StatusOK || !strings.Contains(rec1.Body.String(), "from-fallback") {
 		t.Fatalf("turn 1 status=%d body=%s", rec1.Code, rec1.Body.String())
 	}
 	hitsAfterFirst := primaryHits.Load()
 
-	// Turn 2 (10s later, still within 30s cooldown): primary is skipped completely!
 	now = now.Add(10 * time.Second)
 	rec2 := postChatCompletion(t, handler, "default")
 	if rec2.Code != http.StatusOK || !strings.Contains(rec2.Body.String(), "from-fallback") {
@@ -202,7 +200,6 @@ func TestFailoverCooldownSkipsPrimaryAndRecoversAfterExpiry(t *testing.T) {
 		t.Fatalf("expected primary to be skipped during cooldown; hits went %d -> %d", hitsAfterFirst, primaryHits.Load())
 	}
 
-	// Turn 3 (25s later -> 35s total, past 30s cooldown): primary is healthy again and tried first!
 	primaryStatus.Store(http.StatusOK)
 	now = now.Add(25 * time.Second)
 	rec3 := postChatCompletion(t, handler, "default")
@@ -323,7 +320,6 @@ func TestFailoverPrincipalIsolationExcludesUnauthorizedFallback(t *testing.T) {
 
 	srv := newTestFailoverGateway(t, roster, nil)
 
-	// tenant-a: only acct-a is admitted; acct-b fallback is excluded, so 503 never spills to tenant-b.
 	t.Setenv("FAK_PLANNER_MAX_ATTEMPTS", "1")
 	ctxA := WithPrincipal(context.Background(), "tenant-a")
 	bA, err := srv.bindChatRoute(ctxA, "shared-model")
@@ -337,7 +333,6 @@ func TestFailoverPrincipalIsolationExcludesUnauthorizedFallback(t *testing.T) {
 		t.Fatalf("tenant-b fallback was hit (%d times) for tenant-a request", tenantBHits.Load())
 	}
 
-	// tenant-c: neither account is admitted -> bindChatRoute fails (403 in prepareChatRoute).
 	ctxC := WithPrincipal(context.Background(), "tenant-c")
 	if _, err := srv.bindChatRoute(ctxC, "shared-model"); err == nil {
 		t.Fatalf("expected bindChatRoute to deny tenant-c")
@@ -368,8 +363,6 @@ func TestIsFailoverEligibleError(t *testing.T) {
 		{"503", &agent.UpstreamStatusError{Status: 503}, true},
 		{"504", &agent.UpstreamStatusError{Status: 504}, true},
 		{"template500", &agent.UpstreamStatusError{Status: 500, Body: `{"error":{"code":500,"message":"Jinja Exception: Unexpected message role."}}`}, false},
-		// Capacity signals stay failover-eligible even when the body mentions a template:
-		// the jinja skip is restricted to 500/422 render refusals.
 		{"template503_capacity", &agent.UpstreamStatusError{Status: 503, Body: `{"error":{"message":"upstream busy; jinja template cache warming"}}`}, true},
 		{"template429_capacity", &agent.UpstreamStatusError{Status: 429, Body: `{"error":{"message":"Jinja Exception: rate limited"}}`}, true},
 	}
@@ -815,7 +808,6 @@ func TestChatRouteFailoverContextOverflowStream(t *testing.T) {
 	}
 }
 
-// countingFailoverPlanner is a non-streaming candidate that counts upstream calls.
 type countingFailoverPlanner struct {
 	model string
 	calls *atomic.Int32

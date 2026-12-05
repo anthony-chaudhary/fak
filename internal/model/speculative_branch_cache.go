@@ -7,19 +7,6 @@ import (
 	"sync/atomic"
 )
 
-// speculative_branch_cache.go — candidate tree KV cache recycling and branch demotion (#12529).
-//
-// In tree-speculative decoding, candidate trees evaluate multiple alternative branches
-// in a single target forward pass. When a winning branch is selected, unaccepted sibling
-// branches would normally be destroyed immediately by evictKV, wasting 100% of the computed
-// KV activations.
-//
-// SpeculativeBranchCache intercepts unaccepted candidate branches before rollback and
-// demotes them into a strictly bounded LRU cache. When subsequent iterations revisit
-// candidate paths, cached KV activations and target logits are reclaimed with sub-5µs
-// lookup overhead, maintaining exact causal mask invariants and numerical parity while
-// saving >= 40% forward compute.
-
 // SpeculativeBranchCacheConfig configures capacity and limits for the branch cache.
 type SpeculativeBranchCacheConfig struct {
 	MaxEntries   int   `json:"max_entries"`    // maximum number of cached branches
@@ -116,8 +103,6 @@ func NewSpeculativeBranchCache(cfg SpeculativeBranchCacheConfig) *SpeculativeBra
 // sessionBranchCacheRegistry provides safe external attachment of a branch cache to a Session.
 var sessionBranchCacheRegistry sync.Map
 
-// AttachBranchCache associates a cache with a Session unless the session has retired.
-// A nil cache detaches without retiring an otherwise live session.
 func AttachBranchCache(s *Session, c *SpeculativeBranchCache) {
 	if s == nil {
 		return
@@ -153,8 +138,6 @@ func DetachBranchCache(s *Session) {
 	}
 }
 
-// retireBranchCache prevents later attachment without retaining a registry tombstone.
-// Called only inside the owned close boundary, before fallible resource teardown.
 func retireBranchCache(s *Session) {
 	s.branchCacheMu.Lock()
 	defer s.branchCacheMu.Unlock()
@@ -245,8 +228,6 @@ func (c *SpeculativeBranchCache) evictOldestLocked() {
 	c.stats.BytesUsed = c.bytesUsed
 }
 
-// PreserveUnacceptedBranches extracts KV activations and logits of unaccepted candidate branches
-// from the candidate tree and target session cache before they are rolled back.
 func (c *SpeculativeBranchCache) PreserveUnacceptedBranches(
 	target *Session,
 	committed []int,
@@ -270,8 +251,6 @@ func (c *SpeculativeBranchCache) PreserveUnacceptedBranches(
 		}
 	}
 
-	// Identify leaf nodes or branch endpoints that are unaccepted.
-	// A branch endpoint is either a tree leaf or an unaccepted node whose children are all unaccepted.
 	var branchEndpoints []int
 	for i, node := range tree.Nodes {
 		if isAccepted[i] {
@@ -613,8 +592,6 @@ func (c *SpeculativeBranchCache) ReclaimToSession(target *Session, prefixTokens 
 	return numTokens, true
 }
 
-// VerifyTreeWithBranchCache runs tree verification, checking the branch cache for already-evaluated
-// candidate branches to avoid redundant forward passes on repetitive branching.
 func (c *SpeculativeBranchCache) VerifyTreeWithBranchCache(
 	ctx context.Context,
 	target *Session,

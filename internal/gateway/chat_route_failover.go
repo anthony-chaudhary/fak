@@ -20,24 +20,16 @@ import (
 
 const defaultRouteCircuitCooldown = 30 * time.Second
 
-// CodeChatTemplateRequestRejected is the typed failover-skip code for a chat-template
-// (Jinja) render refusal: the request is deterministically invalid, so no sibling account
-// is tried and the primary is not cooled. It rides on the returned error and the skip log line.
 const CodeChatTemplateRequestRejected = "CHAT_TEMPLATE_REQUEST_REJECTED"
 
 type accountCircuitState struct {
-	failures      int
-	cooldownUntil time.Time
-	lastErr       string
-	// lastReason is the typed UPPER_SNAKE code of the most recent failure or skip
-	// (for example UPSTREAM_STATUS_503 or CHAT_TEMPLATE_REQUEST_REJECTED). It is
-	// cleared on success so status shows why the account is not healthy.
-	lastReason     string
-	totalAttempts  int64
-	totalFailovers int64
-	totalSuccesses int64
-	// totalTemplateSkips counts chat-template render refusals that were returned
-	// without failover or cooldown.
+	failures           int
+	cooldownUntil      time.Time
+	lastErr            string
+	lastReason         string
+	totalAttempts      int64
+	totalFailovers     int64
+	totalSuccesses     int64
 	totalTemplateSkips int64
 }
 
@@ -54,8 +46,6 @@ type routeCircuitSnapshot struct {
 	totalTemplateSkips int64
 }
 
-// routeCircuitTracker tracks per-account health, cooldown windows, and failover
-// counters across routed chat requests.
 type routeCircuitTracker struct {
 	mu          sync.Mutex
 	cooldown    time.Duration
@@ -154,8 +144,6 @@ func (t *routeCircuitTracker) recordFailure(accountID string, err error) {
 	}
 }
 
-// routeFailureReasonCode maps an upstream failure to a typed status code. The code
-// is operator-facing (router status and the home panel); the raw error stays in lastErr.
 func routeFailureReasonCode(err error) string {
 	if err == nil {
 		return "UPSTREAM_ERROR"
@@ -264,9 +252,6 @@ func (t *routeCircuitTracker) snapshot() routeCircuitSnapshot {
 	return out
 }
 
-// isFailoverEligibleError reports whether an upstream error is transient and
-// eligible for account failover. Client errors (400, 401, 403, 404, 422) and
-// caller-canceled contexts never fail over.
 func isFailoverEligibleError(err error) bool {
 	if err == nil {
 		return false
@@ -279,9 +264,6 @@ func isFailoverEligibleError(err error) bool {
 	}
 	var se *agent.UpstreamStatusError
 	if errors.As(err, &se) {
-		// A chat-template render refusal is deterministic input rejection: a sibling
-		// account renders the same template and refuses identically, so failover only
-		// burns calls and cools a healthy primary. See isChatTemplateRequestRejection.
 		if isChatTemplateRequestRejection(err) {
 			return false
 		}
@@ -312,10 +294,6 @@ func isFailoverEligibleError(err error) bool {
 	return errors.As(err, &ne)
 }
 
-// isChatTemplateRequestRejection reports whether err is a deterministic chat-template
-// render refusal (a 500 or 422 whose body carries the template-render signature). Capacity
-// statuses (429, 503, 529) are excluded even when their body mentions a template: those
-// are transient and must still fail over.
 func isChatTemplateRequestRejection(err error) bool {
 	var se *agent.UpstreamStatusError
 	if !errors.As(err, &se) {
@@ -327,24 +305,18 @@ func isChatTemplateRequestRejection(err error) bool {
 	return agent.IsChatTemplateRejected([]byte(se.Body))
 }
 
-// chatTemplateRejectedError is the typed return for a skipped chat-template refusal.
-// It unwraps to the upstream error, so status-based classification is unchanged.
 type chatTemplateRejectedError struct {
 	account string
 	cause   error
 }
 
 func (e *chatTemplateRejectedError) Error() string {
-	// The account is deliberately omitted: this text reaches callers. The skip log
-	// line and router status (template_skips, last_reason) carry the account.
 	return fmt.Sprintf("%s: upstream refused the rendered chat template; no failover: %v",
 		CodeChatTemplateRequestRejected, e.cause)
 }
 
 func (e *chatTemplateRejectedError) Unwrap() error { return e.cause }
 
-// skipChatTemplateRejection records the skip (counter plus structured log line) and
-// returns the typed error. Callers must not fail over or cool the account afterwards.
 func (p *failoverPlanner) skipChatTemplateRejection(cand failoverCandidate, err error) error {
 	if p.circuit != nil {
 		p.circuit.recordTemplateSkip(cand.target.Account)
@@ -354,9 +326,6 @@ func (p *failoverPlanner) skipChatTemplateRejection(cand failoverCandidate, err 
 	return &chatTemplateRejectedError{account: cand.target.Account, cause: err}
 }
 
-// isContextOverflowError reports whether err indicates the upstream rejected
-// the request because the prompt exceeded its context window, returning any
-// upstream-reported prompt token count when available.
 func isContextOverflowError(err error) (bool, int) {
 	if err == nil {
 		return false, 0
@@ -410,9 +379,6 @@ type failoverCandidate struct {
 	locality servingLocality
 }
 
-// failoverPlanner wraps an ordered list of admitted account planners for one
-// routed model, skipping cooling-down accounts first and enforcing residency
-// floors fail-closed before every dispatch.
 type failoverPlanner struct {
 	requestedModel string
 	residencyFloor string

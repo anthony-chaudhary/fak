@@ -8,18 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model/ffn"
 )
 
-// moe_host_batch_ffn_test.go pins the migration of batchedExpertDelta's per-expert
-// activation*up fusion onto the shared ffn.ApplyInPlace helper (fak#13450). The batched
-// host-expert tail used to carry its own activation-times-up loop over each expert's
-// intermediate row; it now delegates that loop to ffn. The migration must be numerically
-// invisible: gate/up row fusion, non-overlap ownership and the gate-weighted accumulation
-// order are unchanged.
-
-// legacyBatchedExpertDelta is the PRE-refactor body of batchedExpertDelta, transcribed as
-// the independent original-arithmetic oracle. It runs the per-expert q4k gate/up rows,
-// fuses them with the inline activation*up loop, projects through the k-quant down tensor
-// and accumulates in route order. The production batchedExpertDelta must match it bit for
-// bit, because every named operation runs in the identical order.
 func legacyBatchedExpertDelta(cfg Config, picks []routePick, gate, up []*q4kTensor, down []*kQuantTensor, xn, delta []float32) {
 	H := cfg.HiddenSize
 	MI := cfg.expertIntermediate()
@@ -37,9 +25,6 @@ func legacyBatchedExpertDelta(cfg Config, picks []routePick, gate, up []*q4kTens
 	}
 }
 
-// hostBatchFFNMkQ4K and hostBatchFFNMkQ5K build deterministic resident tensors for the
-// parity fixture, matching the shapes batchedExpertDelta consumes (gate/up are Q4_K q4k,
-// down is Q5_K kQuant).
 func hostBatchFFNMkQ4K(rng *rand.Rand, out, in int) *q4kTensor {
 	nblk := in / qkK
 	raw := make([]byte, out*nblk*q4kBlockBytes)
@@ -62,10 +47,6 @@ func hostBatchFFNMkQ5K(rng *rand.Rand, out, in int) *kQuantTensor {
 	return quantizeKQuantFromRaw(raw, out, in, kindQ5K)
 }
 
-// TestHostBatchedFFNApplyInPlaceParity proves the migrated batchedExpertDelta is bit-identical
-// to the pre-refactor inline loop over every expert's intermediate row, for SiLU and GeGLU
-// and for both int8-SDOT states, using math.Float32bits so signed zeros and NaN payloads must
-// match exactly. It exercises the real consumer (batchedExpertDelta), not a bare helper.
 func TestHostBatchedFFNApplyInPlaceParity(t *testing.T) {
 	const H, MI, K = 768, 512, 4 // realistic; qkK multiples
 	cases := []struct {
@@ -119,11 +100,6 @@ func TestHostBatchedFFNApplyInPlaceParity(t *testing.T) {
 	}
 }
 
-// TestHostBatchedFFNApplyInPlaceOwnership proves the delegated fusion keeps the gate row
-// in place and reads the up row without mutating it: ApplyInPlace's contract is that the
-// caller owns gate, up is read-only, and a successful call writes only gate. Byte-equality
-// of up before and after, plus the expected fused gate, pins the ownership the migration
-// must preserve.
 func TestHostBatchedFFNApplyInPlaceOwnership(t *testing.T) {
 	const MI = 64
 	cfg := Config{HiddenSize: 8, IntermediateSize: MI, MoEIntermediateSize: MI}
@@ -155,8 +131,6 @@ func TestHostBatchedFFNApplyInPlaceOwnership(t *testing.T) {
 	}
 }
 
-// TestHostBatchedFFNApplyInPlaceZeroAllocs pins the allocation invariant the hot decode
-// path depends on: the delegated fusion over a preallocated row allocates nothing.
 func TestHostBatchedFFNApplyInPlaceZeroAllocs(t *testing.T) {
 	const MI = 256
 	cfg := Config{HiddenSize: 8, IntermediateSize: MI, MoEIntermediateSize: MI}

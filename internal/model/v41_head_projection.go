@@ -11,9 +11,6 @@ type v41HeadLayout struct {
 	dtype   compute.Dtype
 }
 
-// v41HeadLayoutSnapshot owns the complete q8 metadata read, including head
-// resolution. Callers hold a model lifetime pin. Fixed non-Q8 layout/config is
-// published before serving; concurrent external layout mutation is unsupported.
 func (m *Model) v41HeadLayoutSnapshot(name string, out, in int, resolve bool) (v41HeadLayout, bool) {
 	q8Mu.RLock()
 	defer q8Mu.RUnlock()
@@ -64,9 +61,6 @@ func (m *Model) v41HeadLayoutSnapshot(name string, out, in int, resolve bool) (v
 	return v41HeadLayout{name: name, out: out, in: in, dtype: dtype}, true
 }
 
-// v41HeadProjectionDtype is the read-only admission used by serial projection
-// and the shared-head cohort. It selects the same resident format and block
-// layout without staging a weight, binding callbacks or opening a batch.
 func (s *Session) v41HeadProjectionDtype(name string, out, in int) (compute.Dtype, bool) {
 	if s == nil || s.M == nil || s.Backend == nil || !s.Backend.Caps().DeviceMemory {
 		return compute.F32, false
@@ -182,8 +176,6 @@ func (s *Session) v41HeadCloseFailure(stage string, cause error) error {
 		s.halFailure = &BackendForwardOperationError{Backend: s.Backend.Name(), Forward: ForwardPathKind("deepseek41"), Path: "v41-head-projection", Layer: -1, Stage: stage, Cause: cause}
 	}
 	if !s.halClosed {
-		// Teardown cannot replace the selected operation's primary failure or
-		// leave its owner eligible for another operation.
 		func() {
 			defer func() { s.halClosed = true; _ = recover() }()
 			s.closeBackendOwned()
@@ -243,10 +235,6 @@ func (m *Model) v41PackedHeadRows(name string, panel []float32, out, in, rows in
 	return y, nil
 }
 
-// v41ReleaseHeadTensors is deferred directly by the selected head operation.
-// It attempts every transient free, preserving the operation's earlier panic
-// or returned error. With no earlier failure, its first Free panic escapes so
-// the selected callback still retires its owner rather than reporting success.
 func v41ReleaseHeadTensors(backend compute.Backend, owned *[]compute.Tensor, err *error) {
 	primary := recover()
 	var cleanupPanic any

@@ -7,10 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/cacheobs"
 )
 
-// TestCacheBootSummary pins the startup cache-state banner line (epic #1072): idle at boot
-// (no served turn) names where reuse will appear and the metric family to scrape; once turns
-// accumulate it reports the WITNESSED realized reuse ratio, the absolute tokens saved, and the
-// per-regime split (#1076).
 func TestCacheBootSummary(t *testing.T) {
 	idle := cacheBootSummary(cacheobs.Stats{})
 	for _, want := range []string{"idle", "fak_gateway_kv_prefix_"} {

@@ -9,11 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// TestDeviceHopPipelineCUDAMatchesMonolithic runs the planned three-band hybrid pipeline
-// with every boundary crossing real CUDA devices (compute.CUDAHop) and requires logits
-// bit-identical to the monolithic forward, by the auto route and by forced pinned bounce.
-// With two devices the third band reuses device 0. Pending hardware step on the laptop.
-//
 // fak-test:runtime slow est=5s
 func TestDeviceHopPipelineCUDAMatchesMonolithic(t *testing.T) {
 	n, err := compute.CUDADeviceCount()

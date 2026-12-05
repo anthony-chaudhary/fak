@@ -9,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// CPU storage witnesses only routing, exact scalar operation order, and
-// ownership. The recorder's DeviceMemory claim is not a physical-device test.
 type v41LogitScaleRecorder struct {
 	*v41DenseTestBackend
 	scaleLive                    map[compute.Buffer]bool
@@ -107,8 +105,6 @@ func v41LogitScaleCheckBits(t *testing.T, got, want []float32) {
 	}
 }
 
-// Uses only existing Session/Config APIs and fixtures, so the unchanged test
-// compiles on its parent: the missing dispatch, not a new symbol, makes it red.
 // fak-test:runtime medium est=2s lane=default
 func TestV41LogitScaleSessionDispatch(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {
@@ -132,7 +128,6 @@ func TestV41LogitScaleSessionDispatch(t *testing.T) {
 				t.Fatalf("%08x * %08x = %08x want %08x", tc.input, tc.factor, got, tc.want)
 			}
 		}
-		// A nonzero float64 config may round to -0 in the existing F32 cast.
 		values := []float32{1, -1}
 		logitScaleInPlace(values, Config{LogitScale: -math.SmallestNonzeroFloat64})
 		v41LogitScaleCheckBits(t, values, []float32{math.Float32frombits(0x80000000), 0})
@@ -194,8 +189,6 @@ func TestV41LogitScaleSessionDispatch(t *testing.T) {
 				m = v41FullStepPatchedNorms(t)
 			}
 			m.Cfg.LogitScale = 0.0625
-			// The selected multiply must precede the unmodified host softcap
-			// and suppression; neither operation is claimed device-resident.
 			m.Cfg.LogitSoftcap, m.Cfg.SuppressTokens = 0.75, []int{1, -1, m.Cfg.VocabSize}
 			b := newV41LogitScaleRecorder()
 			s := v41DenseTestSession(t, m, b)
@@ -208,7 +201,6 @@ func TestV41LogitScaleSessionDispatch(t *testing.T) {
 				logitScaleInPlace(want, m.Cfg)
 				v41LogitScaleCheckBits(t, got, want)
 			}
-			// Cold Prefill selects only the final row's head and scale.
 			check(s.Prefill([]int{1, 2}), 1)
 			check(s.Step(3), 2)
 			if b.uploads != 2 || b.reads != 2 || b.frees != 4 || !s.v41IncrementalEligible() {
@@ -218,8 +210,6 @@ func TestV41LogitScaleSessionDispatch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Snapshots require the same physical backend identity. A distinct
-			// destination session still must replace the closed source owner.
 			target := v41DenseTestSession(t, m, b)
 			if err := snap.Restore(target); err != nil {
 				t.Fatal(err)
@@ -286,8 +276,6 @@ func TestV41LogitScaleSessionDispatch(t *testing.T) {
 			m.Cfg.LogitScale = 0.0625
 			b := newV41LogitScaleRecorder()
 			s := v41DenseTestSession(t, m, b)
-			// Disarm only at teardown, before the fixture's registered Close:
-			// a missing parent dispatch must fail this subtest without a cleanup panic.
 			t.Cleanup(func() { b.closePanic = nil })
 			s.Prefill([]int{1, 2})
 			if b.calls != 1 {

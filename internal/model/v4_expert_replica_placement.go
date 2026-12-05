@@ -9,8 +9,6 @@ import (
 
 var ErrV4ExpertReplicaPlacement = errors.New("model: DeepSeek V4 expert replica placement refused")
 
-// V4ExpertReplicaPlacement is a pure logical-to-physical expert plan. Consecutive
-// Capacity slots belong to one rank. It carries no migration or runtime policy.
 type V4ExpertReplicaPlacement struct {
 	PhysicalToLogical []int   `json:"physical_to_logical"`
 	LogicalToPhysical [][]int `json:"logical_to_physical"`
@@ -18,8 +16,6 @@ type V4ExpertReplicaPlacement struct {
 	Capacity          int     `json:"capacity"`
 }
 
-// NewV4ExpertReplicaPlacement adapts DeepInfer's EPLB replica selection and
-// physical placement at deepseek-ai/DeepInfer revision
 func NewV4ExpertReplicaPlacement(history [][]int64, physicalCount, capacity int) (V4ExpertReplicaPlacement, error) {
 	if len(history) == 0 || len(history[0]) == 0 || physicalCount < len(history[0]) || capacity <= 0 || physicalCount%capacity != 0 {
 		return V4ExpertReplicaPlacement{}, ErrV4ExpertReplicaPlacement
@@ -95,8 +91,6 @@ func (p V4ExpertReplicaPlacement) RankResidentMask(rank int) ([]bool, error) {
 	return mask, nil
 }
 
-// ScoreRank scores one rank's resident logical experts against an exact-width
-// histogram by delegating to the existing placement gauge.
 func (p V4ExpertReplicaPlacement) ScoreRank(freq []int64, rank, k int) (ExpertPlacementScore, error) {
 	if len(freq) != len(p.LogicalToPhysical) {
 		return ExpertPlacementScore{}, fmt.Errorf("%w: histogram width %d, want %d", ErrV4ExpertReplicaPlacement, len(freq), len(p.LogicalToPhysical))
@@ -132,8 +126,6 @@ func (p V4ExpertReplicaPlacement) valid() error {
 	return nil
 }
 
-// v4ExpertReplicaChoice preserves policy.py's float32 accumulation and its
-// logical-ID*1e-4 tie perturbation.
 func v4ExpertReplicaChoice(history [][]int64, counts []int) int {
 	scores := make([]float32, len(counts))
 	objectives := make([]float32, len(counts))

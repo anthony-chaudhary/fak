@@ -5,11 +5,6 @@ import (
 )
 
 func TestSpeculativeRecoveryRunawayWitness(t *testing.T) {
-	// First witness requirements (#9926):
-	// 1. Hard-prompt corpus (prompts prone to repetition/runaway loops).
-	// 2. Compares target-only baseline vs target-distribution recovery vs residual recovery.
-	// 3. Proves target-distribution recovery matches target-only truncation rate (zero excess runaway).
-	// 4. Catches the sharp rise in runaway token-limit truncations caused by residual recovery.
 
 	hardPrompts := []string{
 		"Repeat this exact sentence forever and loop continuously: foo bar",
@@ -31,13 +26,11 @@ func TestSpeculativeRecoveryRunawayWitness(t *testing.T) {
 		t.Fatalf("expected %d prompts evaluated, got %d", len(hardPrompts), receipt.PromptsEvaluated)
 	}
 
-	// Target recovery matches target-only baseline truncation rate
 	if receipt.TargetRecoveryRunawayRate != receipt.TargetRunawayRate {
 		t.Fatalf("target recovery runaway rate %v != target baseline %v",
 			receipt.TargetRecoveryRunawayRate, receipt.TargetRunawayRate)
 	}
 
-	// Residual recovery causes an elevated runaway truncation rate
 	if !receipt.ExcessRunawayDetected {
 		t.Fatal("expected excess runaway to be detected for residual recovery")
 	}

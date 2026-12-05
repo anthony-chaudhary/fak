@@ -1,33 +1,10 @@
 package model
 
-// minimax_m3_session.go — MiniMax-M3 "MiniMax Sparse Attention" (MSA) incremental
-// Session/KV-cache path (cached decode, prefix reuse, eviction). It is the MSA analogue
-// of glm_dsa_session.go: the cacheless full-prefill Forward (minimax_m3.go) ran the MSA
-// math over the whole sequence; this re-derives the SAME math one position at a time
-// against the kernel-owned KVCache, so a split Prefill/Step, PrefillNoLogits,
-// SessionFromPrefix, and greedy Generate all agree with the cacheless Forward
-// (TestMiniMaxM3MSASessionCacheMatchesCacheless / the optional HF oracle).
-//
-// MSA keeps the REAL uncompressed GQA K/V (NOT GLM's MLA latent), so the main K/V/Kraw
-// rows live in the ordinary KVCache.K/Kraw/V and reuse the proven softmax-KV eviction
-// (re-RoPE of a repositioned survivor). The only extra per-layer state MSA needs is the
-// lightning-indexer key: like GLM's IndexK/IndexKraw, the post-(k_norm,partial-RoPE) key
-// is cached per cached position so each step re-scores its freshly-projected indexer
-// query against the cached keys; the post-norm/pre-RoPE raw is kept so an Evict can
-// re-RoPE a repositioned survivor in a single rotation (minimaxKVCache below). A
-// full_attention layer caches no index key (it runs dense GQA), so its IndexK slot stays
-// empty and eviction skips it.
-
-// minimaxKVCache holds the per-layer lightning-indexer key cache for the MiniMax-M3 MSA
-// Session path. It lives beside the ordinary K/Kraw/V rows in KVCache (the main GQA K/V
-// uses those directly); only the sparse minimax_m3_sparse layers populate an entry.
 type minimaxKVCache struct {
 	IndexK    [][]float32 // [layer] -> flat IndexHeadDim per cached position (post k_norm + partial RoPE)
 	IndexKraw [][]float32 // [layer] -> the SAME entries post-k_norm, PRE-RoPE, so Evict can re-RoPE a survivor
 }
 
-// newMinimaxKVCache allocates the MSA index-key cache for a MiniMax-M3 sparse-attention
-// model, or nil for any other family (so the ordinary cache stays untouched).
 func newMinimaxKVCache(cfg Config) *minimaxKVCache {
 	if !cfg.isMiniMaxSparseAttn() {
 		return nil
@@ -94,11 +71,6 @@ func (c *minimaxKVCache) evict(cfg Config, from, end int) {
 	}
 }
 
-// rerotateSurvivor re-derives the cached index key for a survivor that compaction moved
-// to absolute position pos: copy the post-k_norm, pre-RoPE raw and apply partial RoPE at
-// the new position in a single rotation (bit-exact to a prefill that never saw the span),
-// exactly as the main K is re-RoPEd. A dense (full_attention) layer has no cached index
-// key, so its empty slot is skipped.
 func (c *minimaxKVCache) rerotateSurvivor(cfg Config, pos int) {
 	if c == nil {
 		return
@@ -117,11 +89,6 @@ func (c *minimaxKVCache) rerotateSurvivor(cfg Config, pos int) {
 	}
 }
 
-// requireMiniMaxSession lazily allocates the MSA index-key cache and fails closed on the
-// session modes the MSA path does not yet wire. The incremental MSA path is the CPU f32
-// resident path (it mirrors the cacheless f32 Forward bit-for-bit); the quantized, HAL,
-// Metal, and dynamic-precision paths are a separate gate, so they panic loudly rather than
-// silently running dense GQA on the sparse layers.
 func (s *Session) requireMiniMaxSession() {
 	if s.Quant || s.Q4 || s.Q4K || s.Backend != nil || s.Metal || s.MetalQ4K || s.PrecisionPolicy != nil {
 		panic("model: MiniMax-M3 MSA Session: only the CPU f32 resident path is wired " +
@@ -132,14 +99,6 @@ func (s *Session) requireMiniMaxSession() {
 	}
 }
 
-// tokenHiddenMiniMax runs ONE incremental decode step at absolute position pos through
-// every MiniMax-M3 decoder layer against this session's cache, appending this position's
-// main K/V (and, on sparse layers, the indexer key) and returning the post-final-norm
-// hidden. It is the single-position analogue of the cacheless layerMiniMax: a
-// full_attention layer runs dense causal GQA, a minimax_m3_sparse layer runs the
-// lightning-indexer block-sparse path, then the SwiGLU-OAI MoE FFN — each composed under
-// the same pre/post-norm topology (two sequential composeSublayer calls, exactly as
-// layerMiniMax composes its two whole-sequence sublayers).
 func (s *Session) tokenHiddenMiniMax(id, pos int) []float32 {
 	m, cfg := s.M, s.M.Cfg
 	H := cfg.HiddenSize
@@ -171,10 +130,6 @@ func (s *Session) tokenHiddenMiniMax(id, pos int) []float32 {
 	return m.finalNorm(x)
 }
 
-// minimaxDenseAttnStep runs the dense causal GQA sublayer for a full_attention MiniMax-M3
-// layer at one position over the cached K/V, mirroring the cacheless attnSeq dense path
-// (per-head qk-norm + partial RoPE, scaled-dot GQA, o_proj + bias) but appending this
-// position's K/Kraw/V to the kernel-owned cache and attending the full causal range.
 func (m *Model) minimaxDenseAttnStep(cache *KVCache, layer, pos int, xn, cos, sin []float32) []float32 {
 	cfg := m.Cfg
 	H, hd := cfg.HiddenSize, cfg.HeadDim
@@ -218,14 +173,6 @@ func (m *Model) minimaxDenseAttnStep(cache *KVCache, layer, pos int, xn, cos, si
 	return out
 }
 
-// minimaxMSAStep runs the MiniMax-M3 MSA (block-sparse GQA) sublayer for a sparse layer at
-// one position over the cached K/V: it projects the main q/k/v (per-head qk-norm + partial
-// RoPE, appended to the cache exactly like the dense path), appends this position's
-// lightning-indexer key to the index cache, re-scores a freshly-projected indexer query
-// against ALL cached index keys to choose the admitted causal key positions, and runs GQA
-// softmax over only those admitted keys. The selection math is byte-for-byte the cacheless
-// minimaxIndexerSelectBlocks/minimaxMSAAttnSeq, so a cached step agrees with the full
-// Forward.
 func (m *Model) minimaxMSAStep(cache *KVCache, layer, pos int, xn, cos, sin []float32) ([]float32, bool) {
 	cfg := m.Cfg
 	H, hd := cfg.HiddenSize, cfg.HeadDim
@@ -279,10 +226,6 @@ func (m *Model) minimaxMSAStep(cache *KVCache, layer, pos int, xn, cos, sin []fl
 	return out, true
 }
 
-// minimaxIndexerAppendKey projects this position's single shared lightning-indexer key
-// (self_attn.indexer.k_proj, one head of IndexHeadDim), RMS-norms it (k_norm), applies
-// partial RoPE, and appends both the post-RoPE key and its post-norm/pre-RoPE raw to the
-// index cache. It mirrors the k-side of the cacheless minimaxIndexerProject for one row.
 func (m *Model) minimaxIndexerAppendKey(msa *minimaxKVCache, layer, pos int, xn, cos, sin []float32) bool {
 	cfg := m.Cfg
 	H := cfg.HiddenSize
@@ -299,13 +242,6 @@ func (m *Model) minimaxIndexerAppendKey(msa *minimaxKVCache, layer, pos int, xn,
 	return len(msa.IndexK[layer]) == (pos+1)*idxDim && len(msa.IndexKraw[layer]) == (pos+1)*idxDim
 }
 
-// minimaxSelectCachedKeys projects this position's indexer query (IndexNHeads heads of
-// IndexHeadDim, q_norm + partial RoPE), scores it against EVERY cached index key, max-pools
-// per index head into blocks, merges those per-head block scores with max (HF amax over
-// index heads), selects the top-IndexTopKBlocks blocks with the always-on local window, and
-// broadcasts the block choice back onto the admitted causal key positions. It is the
-// single-query form of the cacheless minimaxIndexerSelectBlocks + minimaxIndexerSelect,
-// scoring against the CACHED keys rather than recomputing them, so the admitted set matches.
 func (m *Model) minimaxSelectCachedKeys(msa *minimaxKVCache, layer, pos int, xn, cos, sin []float32) ([]int, bool) {
 	cfg := m.Cfg
 	H := cfg.HiddenSize
@@ -331,8 +267,6 @@ func (m *Model) minimaxSelectCachedKeys(msa *minimaxKVCache, layer, pos int, xn,
 	for i := range keyPos {
 		keyPos[i] = i
 	}
-	// Block score = max over (all index heads, all keys in the block) — the per-head block
-	// max-pool (msaBlockScores) then the amax over index heads (the merge below).
 	merged := map[int]float64{}
 	for g := 0; g < nIdx; g++ {
 		scores := make([]float64, nKeys)

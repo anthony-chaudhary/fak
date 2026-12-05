@@ -263,11 +263,6 @@ func assertSameF32(t *testing.T, label string, got, want []float32) {
 		t.Fatalf("%s length mismatch: got %d want %d", label, len(got), len(want))
 	}
 	for i := range want {
-		// Byte-exact on amd64 (fmaCrossPathTol==0); within FMA noise on arches where gc
-		// auto-fuses multiply-add — the legacy session and the HAL backend are two distinct Go
-		// code paths over the same f32 math, so on arm64 they diverge sub-ULP (~1e-6), exactly
-		// like the reposition/profiler rungs (see fmatol_other_test.go). The token-level
-		// Generate check below stays exact, so a real divergence is still caught.
 		d := got[i] - want[i]
 		if d < 0 {
 			d = -d

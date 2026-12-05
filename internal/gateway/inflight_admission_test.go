@@ -1,10 +1,5 @@
 package gateway
 
-// inflight_admission_test.go — witness for the idiomatic Go re-expression of
-// TensorFold's opt-in in-flight request-count admission (borrow-port part-out
-// exhaustion, release-once, and the beginServedAdmission refusal/release matrix.
-// Software evidence only — no throughput or hardware claim.
-
 import (
 	"context"
 	"errors"
@@ -207,8 +202,6 @@ func TestInflightAdmissionLeasesRefusals(t *testing.T) {
 	t.Run("beginServedAdmission", func(t *testing.T) {
 		turn := servedSessionTurn{traceID: "inflight-wire", state: SessionState{Priority: 0}, maxTokens: 1}
 
-		// Global saturation: typed shed naming the global class, 429 mapping, and the
-		// hold riding the request's single lease-release path exactly once.
 		srv := newTestServer(t)
 		ig := NewInflightGate(InflightPolicy{MaxInflight: 1})
 		srv.SetInflightGate(ig)
@@ -240,8 +233,6 @@ func TestInflightAdmissionLeasesRefusals(t *testing.T) {
 			t.Fatalf("inflight after double lease Release = %d, want 0 — no double decrement", got)
 		}
 
-		// Per-key cap through the authenticated principal: org-a sheds at its cap while
-		// org-b is unaffected, and the shed names the key class.
 		srv2 := newTestServer(t)
 		ig2 := NewInflightGate(InflightPolicy{PerKey: map[string]int{"org-a": 1}})
 		srv2.SetInflightGate(ig2)
@@ -265,8 +256,6 @@ func TestInflightAdmissionLeasesRefusals(t *testing.T) {
 			t.Fatalf("inflight after both releases = %d, want 0", got)
 		}
 
-		// Later-stage refusal frees the hold charging nothing: the shared provider
-		// window refuses after the inflight gate admitted, so the hold must come back.
 		srv3 := newTestServer(t)
 		ig3 := NewInflightGate(InflightPolicy{MaxInflight: 4})
 		srv3.SetInflightGate(ig3)
@@ -284,8 +273,6 @@ func TestInflightAdmissionLeasesRefusals(t *testing.T) {
 			t.Fatalf("inflight after a later-stage refusal = %d, want 0 — the hold was freed charging nothing", got)
 		}
 
-		// Scheduler-slot refusal also frees the hold: the controller refuses an
-		// impossible envelope after the inflight gate admitted, so the hold must come back.
 		srv4 := newTestServer(t)
 		ig4 := NewInflightGate(InflightPolicy{MaxInflight: 4})
 		srv4.SetInflightGate(ig4)
@@ -300,7 +287,6 @@ func TestInflightAdmissionLeasesRefusals(t *testing.T) {
 			t.Fatalf("inflight after a scheduler refusal = %d, want 0 — the hold was freed charging nothing", got)
 		}
 
-		// No installed gate: byte-for-byte historical.
 		plain := newTestServer(t)
 		lease, err = plain.beginServedAdmission(context.Background(), turn, nil, nil, 1)
 		if err != nil || lease != nil {

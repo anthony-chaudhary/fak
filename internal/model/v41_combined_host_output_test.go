@@ -52,17 +52,6 @@ func (f v41CombinedHostFixture) compose(attend v41SharedAttentionFunc) ([]float3
 		f.window, f.compressed, f.ids, .125, attend)
 }
 
-// Independent fixture packing includes the same necessary index/row ownership
-// as the composer. The literal index schedule covers duplicate, padding and
-// future groups; this does not call the composer or add a synthetic clone.
-//
-// The control enters through the SAME v41SparseAttentionSinkResident seam the
-// composer's nil-callback arm uses (with a nil callback and nil resident view),
-// so the allocation comparison is apples-to-apples: both sides pay the identical
-// index/row packing and the identical host primitive. Comparing against the bare
-// V41SparseAttentionSink entry point instead measured a different call shape —
-// it skips the seam's request struct — and so reported a phantom +1 allocation
-// that was the seam boundary, not a redundant composer copy.
 func (f v41CombinedHostFixture) control() ([]float32, error) {
 	idx := make([]int32, len(f.wantIdx))
 	copy(idx, f.wantIdx)
@@ -86,9 +75,6 @@ func v41CombinedHostBits(t *testing.T, got, want []float32) {
 	}
 }
 
-// Host allocation and ordinary-callback ownership controls, followed by actual
-// source/reader Session Prefill and Step. Runtime is an unmeasured estimate.
-// No parallel execution: the incremental route observer is package-global.
 // fak-test:runtime medium est=10s lane=default
 func TestV41CombinedHostOutput(t *testing.T) {
 	t.Run("ownership", func(t *testing.T) {

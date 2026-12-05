@@ -86,11 +86,6 @@ func compareQwen35GDNVector(t *testing.T, label string, reference, device []floa
 	}
 }
 
-// TestCUDAQwen35GDNMultiStepMatchesModelCPU consumes the external #4789 CPU
-// corpus verbatim. It never constructs a Model or invokes the CPU oracle on the
-// CUDA node. Four distinct inputs start from the serialized zero state, fill and
-// roll the convolution window, and reuse the same in-place device state across a
-// Recycle boundary after every step.
 func TestCUDAQwen35GDNMultiStepMatchesModelCPU(t *testing.T) {
 	required := os.Getenv(cudaGDNRequiredEnv) == "1"
 	corpusPath, skip, err := selectQwen35GDNCorpus(required, os.Getenv(qwen35GDNCorpusPathEnv))

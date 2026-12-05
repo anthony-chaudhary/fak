@@ -2,19 +2,9 @@ package model
 
 import "fmt"
 
-// paged_glmdsa.go carries the GLM-MoE-DSA exact-span eviction cache onto paged rows.
-// GLM-DSA does not use the dense GQA K/V geometry that PagedKVPool assumes: attention K
-// and V have different strides, and the learned-indexer cache is stored as widened f32
-// values in []float64. This bridge keeps that layout honest by paging each row plane with
-// its own fixed-size block table, then applying the same single-rotation-from-raw
-// reposition rule as glmDsaKVCache.rerotateSurvivor.
-
 // PagedGLMDsaByteBudget is the maximum allowed byte allocation for paged GLM-DSA caches.
 var PagedGLMDsaByteBudget int64 = 64 << 30
 
-// PagedGLMDsaBudgetError is returned when paged GLM-DSA cache construction
-// violates dimension constraints, encounters multiplication overflow, or exceeds
-// the configured allocation budget.
 type PagedGLMDsaBudgetError struct {
 	Field     string
 	Requested int64
@@ -258,10 +248,6 @@ func newPagedGLMDsaKVCache(cfg Config, blockTokens int) (*pagedGLMDsaKVCache, er
 	return p, nil
 }
 
-// GLMDsaKVCacheToPaged snapshots a GLM-MoE-DSA KVCache into fixed-size paged row
-// blocks. It is the GLM-DSA counterpart of KVCacheToPaged: dense attention K/Kraw/V
-// and the learned-indexer K/Kraw planes are copied byte-for-byte into paged storage so
-// exact-span Evict can be proven without changing the live GLM decode loop.
 func GLMDsaKVCacheToPaged(c *KVCache, blockTokens int) (*pagedGLMDsaKVCache, error) {
 	if c == nil {
 		return nil, fmt.Errorf("model: cannot snapshot nil GLM-DSA KVCache")
@@ -320,9 +306,6 @@ func (p *pagedGLMDsaKVCache) Len() int {
 	return p.nTokens
 }
 
-// Evict removes [from, from+n) from paged GLM-DSA cache rows and re-rotates shifted
-// survivors from Kraw / IndexKraw at their new logical positions. It returns the number
-// of removed positions.
 func (p *pagedGLMDsaKVCache) Evict(from, n int) int {
 	if p == nil || from < 0 || n <= 0 || from >= p.nTokens {
 		return 0
@@ -401,8 +384,6 @@ func glmDsaReropeIndexKFromRaw(cfg Config, layer, pos int, kraw []float64) []flo
 	return float32To64(out)
 }
 
-// ToKVCache materializes the paged GLM-DSA rows back into a live KVCache with logical
-// positions relabeled to 0..Len-1, matching the contiguous Evict contract.
 func (p *pagedGLMDsaKVCache) ToKVCache() *KVCache {
 	c := NewKVCache(p.cfg)
 	for l := 0; l < p.cfg.NumLayers; l++ {

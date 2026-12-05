@@ -5,9 +5,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41IndexQueryProjection offers only the fixed canonical single-row projection
-// to the pool-only publication continuation. The projection still owns x/y and
-// finishes their cleanup before any published host result escapes.
 func (m *Model) v41IndexQueryProjection(layer int, input []float32, width, in int, project v41DenseProjectionFunc, b *v41ProjectionRouteBinding, ops *v41DeviceGatherOps) (result []float32, published bool, cause error) {
 	ordinary := func() ([]float32, bool, error) {
 		values, err := m.v41ProjMatRowsWithProjection(layer, "indexer.wq_b.weight", input, width, in, project)
@@ -67,8 +64,6 @@ func (m *Model) v41IndexQueryProjection(layer int, input []float32, width, in in
 			if primary == nil {
 				primary = fmt.Errorf("incomplete resident index-query projection publication")
 			}
-			// This fence intentionally does not recover: typed/nil panic and Goexit
-			// retain their original control flow while session retirement is scheduled.
 			if c.projectionCause != nil {
 				cause = s.v41DenseLeafCloseFailure(layer, "indexer.wq_b.weight", "readback", primary)
 			} else {
@@ -141,8 +136,6 @@ func (m *Model) v41IndexQueryProjection(layer int, input []float32, width, in in
 		complete = true
 		return raw, false, nil
 	}
-	// The projection core performed its original complete raw finite scan and
-	// shape checks before returning. No envelope interpretation happened earlier.
 	if len(raw) != 8192 || !c.rawValidated {
 		cause = closePublication("resident result", errV41ProjectionResult)
 		complete = true

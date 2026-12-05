@@ -1,18 +1,5 @@
 package gateway
 
-// keyset_test.go — org-scoped multi-key auth + principal attribution (#5332).
-//
-// Coverage:
-//   - newKeyset / keyset.lookup: half-specified bindings are dropped, keys are matched
-//     by digest (never held raw), empty/nil never match.
-//   - withAuth: a keyset key authenticates AND stamps its tenant principal; the single
-//     RequireKey stays anonymous ("" principal); a keyset alone still gates auth; the
-//     RequireKey-only path is unchanged; a spoofed key still 401s.
-//   - principalFor: the door-authenticated principal outranks a spoofed X-Fak-Principal
-//     header and body field.
-//   - handleFakEvents / the access log: each row/turn is attributed to the tenant that
-//     owns its trace, joinable by trace_id, without changing the persisted row schema.
-
 import (
 	"encoding/json"
 	"net/http"
@@ -32,9 +19,6 @@ func TestNewKeysetDropsHalfSpecifiedBindings(t *testing.T) {
 	if ks := newKeyset(map[string]string{}); ks != nil {
 		t.Fatalf("empty map must yield a nil keyset, got %+v", ks)
 	}
-	// A key with no principal, or a principal with no key, must NEVER authenticate — a
-	// half-specified binding falling back to the empty single-tenant principal would be
-	// a silent auth hole.
 	for name, m := range map[string]map[string]string{
 		"empty-principal": {"k": ""},
 		"empty-key":       {"": "org"},
@@ -45,7 +29,6 @@ func TestNewKeysetDropsHalfSpecifiedBindings(t *testing.T) {
 		}
 	}
 
-	// A mix keeps only the fully-specified bindings.
 	ks := newKeyset(map[string]string{
 		"k1":  "org-a",
 		"  ":  "skipped-empty-key",
@@ -58,7 +41,6 @@ func TestNewKeysetDropsHalfSpecifiedBindings(t *testing.T) {
 	if p, ok := ks.lookup("k1"); !ok || p != "org-a" {
 		t.Fatalf("lookup k1 = (%q,%v), want (org-a,true)", p, ok)
 	}
-	// Keys/principals are trimmed at construction.
 	if p, ok := ks.lookup("k3"); !ok || p != "org-c" {
 		t.Fatalf("lookup k3 (trimmed) = (%q,%v), want (org-c,true)", p, ok)
 	}
@@ -80,22 +62,17 @@ func TestKeysetLookupMatchesByDigest(t *testing.T) {
 	if p, ok := ks.lookup("key-b"); !ok || p != "org-b" {
 		t.Fatalf("lookup key-b = (%q,%v), want (org-b,true)", p, ok)
 	}
-	// An empty credential is not the empty-key tenant.
 	if _, ok := ks.lookup(""); ok {
 		t.Fatal("empty presented key must never match")
 	}
-	// A non-member key is a miss with no principal leaked.
 	if p, ok := ks.lookup("key-c"); ok || p != "" {
 		t.Fatalf("lookup unknown = (%q,%v), want (\"\",false)", p, ok)
 	}
-	// The raw key is hashed, not stored: presenting the digest's own text is not the key.
 	if _, ok := ks.lookup("6b3a55e0261b0304143f805a24924d0c1c44524821305f31d9277843b8a10f4e"); ok {
 		t.Fatal("a digest-shaped string must not authenticate as any key")
 	}
 }
 
-// principalEchoHandler is the terminal handler under withAuth: it echoes the
-// door-stamped isolation principal so a test can assert attribution.
 func principalEchoHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -153,8 +130,6 @@ func TestWithAuthKeysetAuthenticatesAndAttributes(t *testing.T) {
 }
 
 func TestWithAuthKeysetAloneGatesAuth(t *testing.T) {
-	// No single RequireKey — the keyset is the ONLY credential source, and it must still
-	// gate every non-exempt route.
 	srv, err := New(Config{
 		EngineID:      "mock",
 		Model:         "m",
@@ -179,7 +154,6 @@ func TestWithAuthKeysetAloneGatesAuth(t *testing.T) {
 }
 
 func TestWithAuthSingleKeyPathUnchanged(t *testing.T) {
-	// keyset == nil: behavior is exactly the prior single-RequireKey gate.
 	guarded, err := New(Config{EngineID: "mock", Model: "m", VDSO: true, RequireKey: "secret"})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -195,7 +169,6 @@ func TestWithAuthSingleKeyPathUnchanged(t *testing.T) {
 		t.Fatalf("missing single key must 401, got %d", rec.Code)
 	}
 
-	// No RequireKey and no keyset: open gate, every request reaches next.
 	open, err := New(Config{EngineID: "mock", Model: "m", VDSO: true})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -207,9 +180,6 @@ func TestWithAuthSingleKeyPathUnchanged(t *testing.T) {
 }
 
 func TestPrincipalForDoorPrincipalOutranksSpoof(t *testing.T) {
-	// A door-authenticated (keyset) principal in the context is authoritative over a
-	// client-supplied header/body, so a caller cannot present one key and claim another
-	// tenant.
 	req := httptest.NewRequest(http.MethodPost, "/v1/fak/changes", nil)
 	req.Header.Set("X-Fak-Principal", "victim-org")
 	req = req.WithContext(WithPrincipal(req.Context(), "org-a"))
@@ -217,7 +187,6 @@ func TestPrincipalForDoorPrincipalOutranksSpoof(t *testing.T) {
 		t.Fatalf("door principal must win over spoofed header/body, got %q", got)
 	}
 
-	// Without a door principal the header wins, then the body — the prior precedence.
 	hdrOnly := httptest.NewRequest(http.MethodPost, "/v1/fak/changes", nil)
 	hdrOnly.Header.Set("X-Fak-Principal", "hdr-org")
 	if got := principalFor(hdrOnly, "body-org"); got != "hdr-org" {
@@ -255,7 +224,6 @@ func TestHandleFakEventsAttributesPrincipalsByTrace(t *testing.T) {
 	if _, ok := resp.Principals["trace-b"]; ok {
 		t.Fatal("an unbound (single-tenant) trace must not appear in Principals")
 	}
-	// The event rows themselves are unchanged (schema untouched).
 	if len(resp.Events) != 2 {
 		t.Fatalf("want 2 drained rows, got %d", len(resp.Events))
 	}
@@ -312,7 +280,6 @@ func TestAccessLogAttributesPrincipalByTrace(t *testing.T) {
 		t.Fatalf("access-log principal = %v, want org-a", ev["principal"])
 	}
 
-	// An unbound trace leaves the line's shape unchanged (no principal key).
 	srv.logInferenceTurnWithContextEvent("trace-unbound", "anthropic", false, agent.Usage{}, "stop", time.Millisecond, false, false)
 	if _, ok := lastEvent()["principal"]; ok {
 		t.Fatal("an unbound trace must not carry a principal in the access log")

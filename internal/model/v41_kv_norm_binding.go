@@ -43,8 +43,6 @@ func (m *Model) v41KVNormWithBinding(layer int, input []float32, eps float32, b 
 	return m.v41KVNormInPlaceWithPublish(layer, input, eps, b.normFunc(), ops.bf16PublishFunc())
 }
 
-// try never mutates input before successful transport and input/raw/output
-// validation. Misses retain the original scalar call, including gain staging.
 func (b *v41KVNormBinding) try(m *Model, layer int, input []float32, eps float32, ops *v41DeviceGatherOps) (selected bool, cause error) {
 	if b == nil || b.owner == nil || m == nil || ops == nil || len(input) != v41KVLoraRank || layer < 0 || layer >= m.Cfg.NumLayers || eps != float32(m.Cfg.RMSNormEps) || !finite32(eps) || eps <= 0 || m.Cfg.LayerNorm || m.Cfg.NormGain1p {
 		return false, nil
@@ -135,9 +133,6 @@ func (b *v41KVNormBinding) try(m *Model, layer int, input []float32, eps float32
 			return false, nil
 		}
 		selected = true
-		// Both kernels have completed transport, even if an envelope or raw
-		// numerical check now fails. These diagnostic counts describe work,
-		// not two accepted logical publications.
 		if v41HostBF16Witness.Load() {
 			v41BF16PublishCalls.Add(2)
 			v41BF16PanelCalls.Add(2)

@@ -11,21 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// TestV41BackendPrefixSnapshotCUDA is the physical CUDA qualification witness
-// for V4.1 prefix reuse, the CUDA twin of TestV41BackendPrefixSnapshotVulkan.
-// A full-geometry session on the actual CUDA device captures a prefix through
-// the serving cache path (PrefixSnapshot, PrepareForCache, CloneForRestore),
-// restores it into a fresh session, and the restored branch must continue
-// bit-identically to the unsnapshotted source: suffix prefill and fixed-token
-// decode. Odd prefix lengths leave an incomplete compressor group and a partly
-// filled window ring, so the compressed-attention and compressor ring state is
-// covered; every per-session device binding must rebuild from the restored host
-// state rather than carry the source's.
-//
-// Unlike Vulkan, most V4.1 seams have no CUDA device arm yet and run on the
-// host, so a host fallback is logged rather than refused: the contract under
-// test is continuation equality on the CUDA backend identity, whatever mix of
-// device and host arms that backend executes today.
 // fak-test:justify why=integration when=changed:internal/model/**
 // fak-test:runtime slow est=60s lane=optin
 func TestV41BackendPrefixSnapshotCUDA(t *testing.T) {
@@ -120,9 +105,6 @@ func v41CUDAPrefixRestoreWitness(t *testing.T, be compute.Backend, compressed bo
 		t.Fatalf("a CUDA session closed its HAL (source=%v target=%v)", source.halFailure, target.halFailure)
 	}
 
-	// A cold session that prefills the whole prompt in one call is the
-	// no-reuse serving arm. Chunking may reorder accumulation, so it is logged
-	// rather than required to be bitwise.
 	cold, err := m.NewBackendSessionChecked(be)
 	if err != nil {
 		t.Fatal(err)

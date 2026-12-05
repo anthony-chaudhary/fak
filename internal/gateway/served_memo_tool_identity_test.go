@@ -9,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// toolIdentityAdj allows the restore call and denies the shell call, keyed on the
-// tool name the kernel actually receives. Anything else defers.
 type toolIdentityAdj struct{}
 
 func (toolIdentityAdj) Caps() []abi.Capability { return nil }
@@ -24,10 +22,6 @@ func (toolIdentityAdj) Adjudicate(_ context.Context, c *abi.ToolCall) abi.Verdic
 	return abi.Verdict{Kind: abi.VerdictDefer, By: "test"}
 }
 
-// TestServedMemoDoesNotCrossToolIdentity (#3947 escape): call A is a restore served
-// inline under id x, which leaves an ALLOW verdict in the per-turn memo. Call B reuses
-// the same id x and the same argument string but names the shell tool, which the
-// operator denies. B must be adjudicated for its own tool, not admitted on A's verdict.
 func TestServedMemoDoesNotCrossToolIdentity(t *testing.T) {
 	srv := newTestServer(t)
 	registerTestAdjudicator(t, 0, toolIdentityAdj{})
@@ -49,9 +43,6 @@ func TestServedMemoDoesNotCrossToolIdentity(t *testing.T) {
 	}
 }
 
-// TestServedMemoTakeIsKeyedOnPosition (#3947): the memo identity is the call's position
-// in the turn, not its tool-call id. A verdict is handed only to the position that
-// probed it, only for the same tool and policy arguments, and only once.
 func TestServedMemoTakeIsKeyedOnPosition(t *testing.T) {
 	v := servedVerdict{tool: "read", policyArgs: "a", wv: WireVerdict{Kind: "TRANSFORM"}}
 
@@ -77,11 +68,6 @@ func TestServedMemoTakeIsKeyedOnPosition(t *testing.T) {
 	}
 }
 
-// TestServedMemoEmptyIDFallThroughAdjudicatesOnce (#3947): a restore with an empty
-// tool-call id whose inline serve fails falls through to adjudicateProposed. The verdict
-// restoreExplicitDeny paid for must be reused there, so the call costs exactly one
-// adjudication. Before the empty-id key, the empty id was never remembered and the call
-// was adjudicated twice.
 func TestServedMemoEmptyIDFallThroughAdjudicatesOnce(t *testing.T) {
 	srv := newTestServer(t)
 	registerTestAdjudicator(t, 0, toolIdentityAdj{})

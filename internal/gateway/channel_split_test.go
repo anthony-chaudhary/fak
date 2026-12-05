@@ -8,8 +8,6 @@ import (
 
 func TestChannelSplit(t *testing.T) {
 	t.Parallel()
-	// The worker-facing views are directional by type: dispatch is receive-only,
-	// returns is send-only, so the worker cannot write dispatch or read its own returns.
 	cs := NewChannelSplit(1, 0)
 	if reflect.TypeOf(cs.Dispatch()).ChanDir() != reflect.RecvDir {
 		t.Fatal("Dispatch must be receive-only")
@@ -18,8 +16,6 @@ func TestChannelSplit(t *testing.T) {
 		t.Fatal("Returns must be send-only")
 	}
 
-	// A producer that never reads results must not stall dispatch: the worker's
-	// return send blocks only the worker, and dispatch of already-queued work continues.
 	cs = NewChannelSplit(4, 1)
 	for i := 0; i < 3; i++ {
 		cs.Submit(ChannelSplitJob{ID: i})

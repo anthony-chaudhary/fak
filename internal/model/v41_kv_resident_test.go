@@ -11,8 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Observer snapshots own their rows after the synchronous callback returns.
-// Keep this independent of the production row lookup and selection helpers.
 func v41TestAttentionFlatKV(r v41SharedAttentionRequest) []float32 {
 	if r.rowKV == nil {
 		return append([]float32(nil), r.kv...)
@@ -26,7 +24,6 @@ func v41TestAttentionFlatKV(r v41SharedAttentionRequest) []float32 {
 	return out
 }
 
-// CPU-storage contract witness; this does not qualify hardware throughput.
 // fak-test:runtime medium est=1s lane=default
 func TestV41CombinedResidentBorrowedRows(t *testing.T) {
 	prior := v41ResidentKVDisabled
@@ -94,7 +91,6 @@ func TestV41CombinedResidentBorrowedRows(t *testing.T) {
 			}
 		})
 	}
-	// Invalid future rows must still fail before masking or backend dispatch.
 	called := false
 	_, err := v41CombinedAttentionResident(0, 0, 2, 1, 2, []float32{1, 0}, nil,
 		[][]float32{{0, 1}}, [][]float32{{0, float32(math.NaN())}}, []int32{0}, 1,
@@ -109,7 +105,6 @@ func TestV41CombinedResidentBorrowedRows(t *testing.T) {
 
 	t.Run("restored_step_borrows_source_publications", func(t *testing.T) {
 		m := v41CompressorTestFixtureIndex(t, 128)
-		// The reader owns its query but must consume layer 0's KV and keys.
 		m.Cfg.DeepSeekV41.IndexSourceLayerIDs = []int{0, 1}
 		source := m.NewSession()
 		t.Cleanup(source.Close)
@@ -298,9 +293,6 @@ func TestV41CombinedResidentBorrowedRows(t *testing.T) {
 	})
 }
 
-// v41ResidentKVTestBackend adds a CPU-storage row log to the shared-attention
-// recorder. It tests mirror routing, transfer volume and failure typing only;
-// physical device behavior is TestV41DecodeResidentH2DVulkan.
 type v41ResidentKVTestBackend struct {
 	*v41SharedAttentionTestBackend
 	gathers  int
@@ -331,8 +323,6 @@ func (b *v41ResidentKVTestBackend) UploadClass(x compute.Tensor, dt compute.Dtyp
 	return b.own(x.Shape, values)
 }
 
-// V41SharedAttention repeats the recorder's rounded control over this
-// wrapper's own tensors.
 func (b *v41ResidentKVTestBackend) V41SharedAttention(q, kv, sink compute.Tensor, rows, heads, dim int, scale float32, mode compute.V41SharedAttentionMode, hasSink bool) (compute.Tensor, error) {
 	sinkWidth := 1
 	if hasSink {
@@ -435,7 +425,6 @@ func TestV41StepWindowKVOwnedGather(t *testing.T) {
 			for key := first; key <= pos; key++ {
 				keys = append(keys, int32(key))
 			}
-			// The previous gather first obtained owned inspection rows.
 			legacy := func() []float32 {
 				rows := state.retainedTailRows()
 				out := make([]float32, 0, len(keys)*len(current))
@@ -505,10 +494,6 @@ func v41ResidentKVDecode(t *testing.T, build func(*testing.T) *Model, ctx int, d
 	return run
 }
 
-// TestV41DecodeResidentH2D is the cpu-ref half of the #13821 witness: with the
-// session KV mirror on, steady per-step attention upload volume no longer
-// depends on context length, and logits equal the per-step upload path bit for
-// bit. Each fail-closed refusal keeps its sentinel.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=10s lane=default
 func TestV41DecodeResidentH2D(t *testing.T) {
@@ -527,7 +512,6 @@ func TestV41DecodeResidentH2D(t *testing.T) {
 				t.Logf("ctx=%d attention h2d bytes per step: mirror=%v upload=%v", ctx, on.h2d, off.h2d)
 				runs[ctx] = on
 			}
-			// Step 0 seeds the mirror; later steps carry only the query and new rows.
 			if a, b := runs[4].h2d[1:], runs[64].h2d[1:]; !reflect.DeepEqual(a, b) {
 				t.Fatalf("steady mirror upload bytes depend on context: ctx4=%v ctx64=%v", a, b)
 			}

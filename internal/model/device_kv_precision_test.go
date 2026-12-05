@@ -7,8 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// kv16RecordingBackend renames cpu-ref so the CUDA-only 16-bit admission runs without a
-// GPU; NewKV records the requested tier and hands cpu-ref an f32 config.
 type kv16RecordingBackend struct {
 	compute.Backend
 	name  string
@@ -118,8 +116,6 @@ func TestParseKVPrecisionBF16(t *testing.T) {
 	}
 }
 
-// Qwen3.5/3.8 hybrid full-attention planes live in the CUDA typed HAL store (the
-// recurrent Gated-DeltaNet state is not KV), so a 16-bit tier is realized there.
 // fak-test:runtime fast est=5ms lane=default
 func TestDeviceKVPrecisionCUDARealizesQwen35Hybrid(t *testing.T) {
 	t.Setenv("FAK_PAGED_KV", "")

@@ -8,39 +8,6 @@ import (
 	"time"
 )
 
-// verify.go — the single-pass batched + tree-attention VERIFY execution (rung #533 of the
-// poly-model serving epic #529; docs/serving/polymodel-prefill-share-plan.md §5/§7). It is
-// the throughput half that turns the already-shipped accept DECISION (internal/polymodel:
-// AcceptGreedy / AcceptTree) and bit-exact rollback (internal/spec: the ProvisionalSink +
-// model.KVCache.Evict) into a real single forward pass over the candidate tokens — instead
-// of one bandwidth-bound decode step per candidate.
-//
-// VerifyForward runs the P candidate tokens in ids through the model in ONE pass and
-// returns each panel position's next-token logits (post-head), so the caller takes argmax
-// per position and feeds the result to AcceptGreedy (chain) or AcceptTree (tree). Two
-// attention shapes share the one forward:
-//
-//   - CHAIN (the linear / greedy-speculation case): pos == nil and allow == nil. Each
-//     panel token attends causally to the committed prefix plus every earlier panel token
-//     (honoring the layer's sliding window), exactly like prefillBatched. The per-position
-//     logits AND the appended KV are bit-identical to P sequential Session.Step calls
-//     (VerifyForward shares prefillBatched's math, proven bit-exact to the per-token loop
-//     by TestPrefillBatchedMatchesSerial, and re-asserted directly by
-//     TestVerifyForwardMatchesSerial), so it is a lossless drop-in for the sequential verify.
-//   - TREE (the Medusa / EAGLE-2 / SpecInfer case): pos gives each panel token's absolute
-//     RoPE position and allow(q,k) reports whether panel query q may attend to panel key k.
-//     Siblings share a position (base+depth-1) and allow is the ancestor relation, so each
-//     node attends only to its ancestor chain + the committed prefix — tree-attention masks.
-//     The accepted path is then token-identical to plain greedy decode (its context at every
-//     depth IS the greedy context), witnessed in internal/spec.
-//
-// The committed prefix [0, base) is ALWAYS attended in both shapes (it is real context,
-// never masked). The supported regime is the plain f32 PreNorm path (standard GQA + RoPE,
-// no backend / quant / MoE / Alibi / SWA-hybrid / Qwen-hybrid / per-layer-RoPE) — the
-// regime internal/spec and cmd/polymodelbench use; for the chain, any other regime falls
-// back to P sequential Steps (still correct, still returns per-position logits, just not
-// single-pass). A tree (allow != nil) needs the masked attention and so requires the
-// supported regime (returns nil otherwise).
 func (s *Session) VerifyForward(ids []int, pos []int, allow func(q, k int) bool) [][]float32 {
 	P := len(ids)
 	if P == 0 {
@@ -89,10 +56,6 @@ const (
 	qwen38VerifyBoundaryTolerance           = float32(2e-5)
 )
 
-// verifyQwen35MTPPanel owns timing for the incremental production verifier.
-// The panel's 256 MiB admission estimate is a scratch/cache-growth bound, not
-// resident memory. Only actually retained transaction state enters KnownMemoryBytes;
-// process peak memory and the inclusive acceptance run remain separately measured.
 func (s *Session) verifyQwen35MTPPanel(ids []int, boundaryLogits []float32) (rows [][]float32, receipt TargetVerificationReceipt, err error) {
 	if qwen35DevicePanelAdvertised(s) {
 		return s.verifyQwen35DevicePanel(ids, boundaryLogits)
@@ -133,13 +96,9 @@ func (s *Session) verifyQwen35MTPPanel(ids []int, boundaryLogits []float32) (row
 	return rows, receipt, nil
 }
 
-// ErrTargetVerificationDowngrade marks a request that cannot be represented by
-// one proven target operation. The caller may explicitly retain ordinary
 // fak-native target decode; it must not count that N-step path as one verify.
 var ErrTargetVerificationDowngrade = errors.New("model: one-operation target verification downgraded")
 
-// TargetVerificationDowngradeError gives the typed reason for retaining
-// ordinary fak-native target decode. It never authorizes another runtime.
 type TargetVerificationDowngradeError struct {
 	Reason string
 }
@@ -157,12 +116,6 @@ func (e *TargetVerificationDowngradeError) Unwrap() error {
 
 type qwen38TargetForward func(*Model, []int) *Activations
 
-// VerifyForwardOneOperation evaluates a greedy draft chain only when the
-// complete panel is represented by one genuine fak-native target operation.
-// Unsupported shapes return a typed downgrade without silently executing N
-// Steps. The Qwen3.8 hybrid lane recomputes the exact token-lineage prefix and
-// draft through one cacheless native Forward; the transaction later restores
-// and replays only the accepted prefix, preserving live recurrent/KV state.
 func (s *Session) VerifyForwardOneOperation(ids []int, boundaryLogits []float32) (rows [][]float32, receipt TargetVerificationReceipt, err error) {
 	scope := s.beginBackendExecution()
 	defer scope.finishError(&err)
@@ -320,9 +273,6 @@ func maxAbsF32Delta(a, b []float32) float32 {
 	return max
 }
 
-// verifyForwardSequential is the always-correct chain fallback: P sequential Steps, each
-// returning that position's logits. It is the pre-#533 verify path (one step per
-// candidate), kept so VerifyForward never regresses a model the batched path does not cover.
 func (s *Session) verifyForwardSequential(ids []int) [][]float32 {
 	scope := s.beginBackendExecution()
 	defer scope.finish()
@@ -337,8 +287,6 @@ func (s *Session) verifyForwardSequentialOwned(ids []int) [][]float32 {
 	return out
 }
 
-// isMetalQwenHybridVerifyEnvelope reports whether s is inside the explicitly supported
-// Metal / native Qwen hybrid verification envelope.
 func isMetalQwenHybridVerifyEnvelope(s *Session) bool {
 	if s == nil || s.M == nil || s.Cache == nil {
 		return false
@@ -361,9 +309,6 @@ func isMetalQwenHybridVerifyEnvelope(s *Session) bool {
 	return true
 }
 
-// verifyForwardBatchedOK reports whether the single-pass batched verify path supports this
-// session. It covers both the standard plain PreNorm f32 path and the explicitly supported
-// Metal / quantized / native Qwen3.8 hybrid verification envelope.
 func verifyForwardBatchedOK(s *Session) bool {
 	if s == nil || s.M == nil || s.Cache == nil {
 		return false
@@ -375,24 +320,12 @@ func verifyForwardBatchedOK(s *Session) bool {
 		return false
 	}
 	cfg := s.M.Cfg
-	// s.prefillNeedsTokenLoop keeps every q8PrefillNeedsTokenLoop refusal except the MoE
-	// subset prefillBatchedMoEOK admits (attention batched, routed FFN per row through
-	// prefillRowFFN), and still sends an admitted MoE session with a tap, residual hook or
-	// target-hidden capture to the sequential Step loop that runs those observers.
 	if cfg.usesMLAMoELayout() || s.prefillNeedsTokenLoop() {
 		return false
 	}
 	return true
 }
 
-// verifyForwardBatched is the single-pass forward, structurally a generalization of
-// prefillBatched: the embed / projection / RoPE / MLP cores are identical, and the
-// attention is (a) the exact contiguous-causal loop from prefillBatched when allow == nil
-// (bit-identical, the chain) or (b) an explicit per-query allowed-key set when allow != nil
-// (the tree-attention mask). pos (nil ⇒ base..base+P-1) gives each panel token's absolute
-// RoPE position; the cache appends P positions with those absolute positions. The final
-// norm + head mirror Prefill's head(prefillBatched(...)) per panel token so the chain
-// logits are bit-identical to serial head(finalNorm(tokenHidden(...))).
 func (s *Session) verifyForwardBatched(ids []int, pos []int, allow func(q, k int) bool) [][]float32 {
 	dispatchWorkers := currentWorkerCount()
 	m, cfg := s.M, s.M.Cfg
@@ -425,8 +358,6 @@ func (s *Session) verifyForwardBatched(ids []int, pos []int, allow func(q, k int
 		cosP[q], sinP[q] = ropeRow(cfg, pos[q])
 	}
 
-	// The tree key set depends only on (q, mask), never on layer or head, so it is built
-	// once per call: allow is consulted P*P times instead of NumLayers*NumHeads*P*P.
 	var treeKeys [][]int
 	maxKeys := 0
 	if allow != nil {
@@ -449,11 +380,6 @@ func (s *Session) verifyForwardBatched(ids []int, pos []int, allow func(q, k int
 	for l := 0; l < cfg.NumLayers; l++ {
 		lp := func(str string) string { return layerName(l, str) }
 
-		// verifyForwardBatchedOK gates only on backend/quant/topology (q8PrefillNeedsTokenLoop),
-		// never on the norm kind, so a biased-LayerNorm family verifies through this lane. The
-		// documented contract above is bit-identity with serial head(finalNorm(tokenHidden(...))),
-		// and tokenHidden's blockStep passes n.preBias — so this call must too. rmsnormCfg's
-		// hard-coded nil would break exactly that contract.
 		Xn := make([]float32, P*H)
 		parFor(P, dispatchWorkers, func(lo, hi int) {
 			wIn := m.tensor(lp("input_layernorm.weight"))
@@ -471,8 +397,6 @@ func (s *Session) verifyForwardBatched(ids []int, pos []int, allow func(q, k int
 			m.applyLayerQKNorm(l, Q[q*nH*hd:(q+1)*nH*hd], K[q*w:(q+1)*w])
 		}
 
-		// Kraw (pre-RoPE, post-qk-norm K) stashed before roping K, exactly like the
-		// per-token path, so a later Evict can reposition a survivor in a single rotation.
 		Kraw := append([]float32(nil), K...)
 		parFor(P, dispatchWorkers, func(lo, hi int) {
 			for q := lo; q < hi; q++ {
@@ -482,8 +406,6 @@ func (s *Session) verifyForwardBatched(ids []int, pos []int, allow func(q, k int
 
 		Kl, Vl, Wl, attnOut := preparePrefillAttention(s.Cache, l, Kraw, K, V, cfg, P, nH, hd)
 		if allow == nil {
-			// CHAIN: byte-identical to prefillBatched's contiguous-causal attention — query
-			// q (absolute base+q) attends to cached keys [j0, base+q] inclusive.
 			parFor(P, dispatchWorkers, func(lo, hi int) {
 				for q := lo; q < hi; q++ {
 					nPos := base + q + 1
@@ -501,11 +423,6 @@ func (s *Session) verifyForwardBatched(ids []int, pos []int, allow func(q, k int
 				}
 			})
 		} else {
-			// TREE: query q attends to the committed prefix [0,base) plus the panel keys
-			// allow admits (its ancestor chain). The set is sparse and per-query; iterate
-			// it in index order for a deterministic reduction. Siblings are NOT ancestors
-			// of each other, so two candidate continuations never attend to one another —
-			// the structural difference from the chain.
 			parFor(P, dispatchWorkers, func(lo, hi int) {
 				scratch := make([]float32, maxKeys)
 				for q := lo; q < hi; q++ {
@@ -531,8 +448,6 @@ func (s *Session) verifyForwardBatched(ids []int, pos []int, allow func(q, k int
 			})
 		}
 
-		// The optional self_attn.o_proj.bias goes on before the residual, exactly as the
-		// per-token Step this lane is contracted to reproduce bit-for-bit does.
 		O := matMulBatch(m.tensor(lp("self_attn.o_proj.weight")), attnOut, H, nH*hd, P)
 		for q := 0; q < P; q++ {
 			m.addBiasIfPresent(O[q*H:(q+1)*H], lp("self_attn.o_proj.bias"))
@@ -542,9 +457,6 @@ func (s *Session) verifyForwardBatched(ids []int, pos []int, allow func(q, k int
 		}
 
 		if cfg.IsMoE() {
-			// prefillBatchedMoEOK admitted this arch: each panel row routes to its own
-			// top-k experts, so the FFN runs per row through blockStep's exact PreNorm
-			// sublayer on f32Kernel, the kernel the sequential Step fallback uses.
 			m.prefillRowFFN(l, X, P, H, eps, cfg, f32Kernel{m})
 			continue
 		}

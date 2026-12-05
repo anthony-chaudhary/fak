@@ -20,7 +20,6 @@ func (r *stubDFlashHeadRunner) DenoiseStep(in DFlashHeadStepInput) (DFlashHeadSt
 		if r.highConf {
 			conf[i] = 0.99
 		} else {
-			// Highest confidence at later positions so top-k selection is exercised.
 			conf[i] = float32(i+1) / float32(r.blockSize+1)
 		}
 	}

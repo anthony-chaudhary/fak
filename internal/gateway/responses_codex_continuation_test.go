@@ -13,31 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// responses_codex_continuation_test.go is the END-TO-END regression witness for the
-// guarded-Codex turn-2 HTTP 400 (#3865). The isolated adapter test
-// (agent.TestOpenAIResponsesContinuationKeepsCallIDOutOfItemID) proves the OUTBOUND
-// marshaler omits the item id; the gateway proxy tests prove the verdict pass runs on
-// the wire. NEITHER exercises the seam guarded Codex actually hits: a real Responses
-// continuation entering POST /v1/responses, canonicalized, and RE-MARSHALED to an
-// upstream that enforces OpenAI's real rule ("input[].id must begin with 'fc_'"). The
-// gateway proxy tests use a stub planner, so the outbound adapter — where the #3865 bug
-// lived — is never invoked. This test wires the REAL openAIResponsesAdapter planner to a
-// strict capture-upstream so the whole guarded-Codex round-trip is witnessed.
-//
-// Codex sends a function_call input item carrying BOTH id ("fc_...", the provider-owned
-// output-item id) AND call_id ("call_...", the result binder). Before #3865 the outbound
-// marshaler copied call_id into the item id, producing:
-//
-//	Invalid 'input[N].id': 'call_...'. Expected an ID that begins with 'fc'.
-//
-// which upstream answered 400 → the gateway surfaced a non-200 → Codex crashed on turn 2.
-// The strict upstream below reproduces that exact refusal, so this test goes RED without
-// the fix (gateway != 200) and GREEN with it.
-
-// strictResponsesUpstream mimics the load-bearing slice of OpenAI's Responses ingress
-// validation: any input item whose id is present but does not begin with "fc_" is a 400,
-// exactly as the live API rejected the pre-#3865 continuation. It records the last body it
-// received so the test can assert the outbound continuation shape directly.
 type strictResponsesUpstream struct {
 	mu       sync.Mutex
 	lastBody []byte
@@ -64,13 +39,11 @@ func (u *strictResponsesUpstream) handler() http.HandlerFunc {
 		}
 		for i, it := range req.Input {
 			if it.ID != "" && !strings.HasPrefix(it.ID, "fc_") {
-				// The exact refusal the live Responses API returns for a bad item id.
 				w.WriteHeader(http.StatusBadRequest)
 				fmt.Fprintf(w, `{"error":{"message":"Invalid 'input[%d].id': '%s'. Expected an ID that begins with 'fc'."}}`, i, it.ID)
 				return
 			}
 		}
-		// A minimal well-formed completed Responses turn ParseResponse accepts.
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"status":"completed","model":"gpt-5.6-sol","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`)
 	}
@@ -82,12 +55,6 @@ func (u *strictResponsesUpstream) body() []byte {
 	return u.lastBody
 }
 
-// TestResponsesGuardedCodexContinuationSurvivesStrictUpstream is the guarded-Codex
-// dogfood witness: a turn-2 Responses continuation (message → function_call{id:"fc_..",
-// call_id:"call_.."} → function_call_output) enters the gateway, is canonicalized, and is
-// re-marshaled to an upstream that enforces the real "id must begin with 'fc_'" rule. The
-// gateway must return 200 (Codex does not crash), and the captured outbound continuation
-// must preserve call_id while NOT smuggling the "call_.." value into the item id.
 func TestResponsesGuardedCodexContinuationSurvivesStrictUpstream(t *testing.T) {
 	upstream := &strictResponsesUpstream{}
 	up := httptest.NewServer(upstream.handler())
@@ -122,9 +89,6 @@ func TestResponsesGuardedCodexContinuationSurvivesStrictUpstream(t *testing.T) {
 		},
 	})
 
-	// Primary witness: the guarded-Codex continuation did NOT surface an upstream 400.
-	// Before #3865 the outbound item id was the "call_.." value, the strict upstream
-	// answered 400, and the gateway surfaced a non-200 here — the turn-2 crash.
 	if code != http.StatusOK {
 		t.Fatalf("gateway status = %d, want 200 (guarded-Codex turn-2 continuation must not 400 upstream); this is the #3865 crash if the outbound item id carries the call_ value", code)
 	}
@@ -132,10 +96,6 @@ func TestResponsesGuardedCodexContinuationSurvivesStrictUpstream(t *testing.T) {
 		t.Fatalf("response status = %q, want completed", resp.Status)
 	}
 
-	// Corroborating witness: inspect the exact bytes fak sent upstream. The function_call
-	// item must keep call_id and must NOT set an item id to the "call_.." value (the
-	// forbidden shape). fak discards the client-supplied "fc_" item id on ingress and
-	// omits it on egress, so the outbound id is empty here.
 	raw := upstream.body()
 	if len(raw) == 0 {
 		t.Fatal("upstream captured no body: the gateway never reached the real outbound adapter")

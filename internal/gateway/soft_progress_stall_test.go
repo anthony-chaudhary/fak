@@ -1,11 +1,5 @@
 package gateway
 
-// soft_progress_stall_test.go — #10638: the gateway side of the soft no-progress diagnostic.
-// The planner's SoftStallNotify hook (wired onto every reachable upstream in New) writes a
-// content-free, public-safe receipt — elapsed-since-progress, soft window, retry attempt — to
-// the incident directory BEFORE the hard client-survivable deadline ends the turn. This is the
-// durable evidence #10634's offline audit consumes, captured without killing a healthy turn.
-
 import (
 	"bufio"
 	"encoding/json"
@@ -18,7 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// readSoftStalls reads every JSON line of the soft-stall receipt log.
 func readSoftStalls(t *testing.T, dir string) []map[string]any {
 	t.Helper()
 	f, err := os.Open(filepath.Join(dir, "soft-stalls.jsonl"))
@@ -43,9 +36,6 @@ func readSoftStalls(t *testing.T, dir string) []map[string]any {
 	return out
 }
 
-// TestOnSoftProgressStallWritesContentFreeReceipt is the core gateway witness: the hook records
-// the elapsed silence, the soft window, and the retry attempt, marks the turn as still running,
-// and carries NO content-bearing key at all.
 func TestOnSoftProgressStallWritesContentFreeReceipt(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("FAK_STREAM_INCIDENT_DIR", dir)
@@ -83,7 +73,6 @@ func TestOnSoftProgressStallWritesContentFreeReceipt(t *testing.T) {
 	if v, ok := pkt["retry_attempt"].(float64); !ok || v != 3 {
 		t.Fatalf("retry_attempt = %v, want 3", pkt["retry_attempt"])
 	}
-	// The receipt must carry ONLY the bounded evidence keys — never a content-bearing field.
 	allowed := map[string]bool{
 		"schema": true, "class": true, "phase": true, "disposition": true,
 		"elapsed_since_progress_ms": true, "window_ms": true, "retry_attempt": true,
@@ -95,18 +84,12 @@ func TestOnSoftProgressStallWritesContentFreeReceipt(t *testing.T) {
 	}
 }
 
-// TestOnSoftProgressStallDisabledWithoutIncidentDir pins the off switch: with no incident dir
-// configured the hook is a silent no-op, so behavior is unchanged for a gateway nobody wired.
 func TestOnSoftProgressStallDisabledWithoutIncidentDir(t *testing.T) {
 	t.Setenv("FAK_STREAM_INCIDENT_DIR", "")
 	srv := newTestServer(t)
-	// Must not panic and must not create anything.
 	srv.onSoftProgressStall(agent.SoftProgressStall{ElapsedSinceProgress: time.Second, Window: time.Second, RetryAttempt: 1})
 }
 
-// TestNewWiresSoftStallNotifyOntoReachablePlanner proves the platform wiring: New attaches the
-// hook beside the other planner notifies, so a reachable HTTPPlanner really does emit the soft
-// diagnostic. Without this a correctly-built hook would never run.
 func TestNewWiresSoftStallNotifyOntoReachablePlanner(t *testing.T) {
 	srv, err := New(Config{
 		EngineID: "test",
@@ -135,9 +118,6 @@ func TestNewWiresSoftStallNotifyOntoReachablePlanner(t *testing.T) {
 	}
 }
 
-// TestNewConfiguredHTTPPlannerCarriesStreamSoftProgressTimeout pins the threading seam for the
-// soft diagnostic (#10638): the Config value rides onto the planner VERBATIM, so 0 keeps meaning
-// "derive from the hard window" and the negative off switch survives the hop.
 func TestNewConfiguredHTTPPlannerCarriesStreamSoftProgressTimeout(t *testing.T) {
 	for _, c := range []struct {
 		name string

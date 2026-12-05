@@ -13,14 +13,6 @@ import (
 	"testing"
 )
 
-// fillQ4KW populates m.q4kw for every named [out,in] projection with random-but-finite
-// Q4_K super-blocks whose d/min f16 scales are pinned to a SMALL magnitude so the
-// dequanted weights stay in the same ~0.1 band NewSynthetic uses (unconstrained random
-// blocks hit f16 exponent 30 and produce ~1e7 weights that blow the forward to Inf/NaN).
-// The values are NOT derived from the f32 manifest — they are arbitrary valid Q4_K blocks.
-// This is sufficient for a parity test between two paths that read the SAME q4kw store
-// (batched q4kGemm vs per-token q4kMatRows): both consume identical weight bytes, so the
-// comparison isolates the reduction-order / dispatch difference, not the quantization.
 func fillQ4KW(t *testing.T, m *Model, names [][2]any, seed int64) {
 	t.Helper()
 	rng := rand.New(rand.NewSource(seed))
@@ -31,8 +23,6 @@ func fillQ4KW(t *testing.T, m *Model, names [][2]any, seed int64) {
 	for _, nm := range names {
 		name := nm[0].(string)
 		out := nm[1].(int)
-		// `in` is read off the manifest shape (the f32 tensor's reduction dim), which the
-		// resident q4kTensor must match exactly.
 		meta, ok := m.manifest[name]
 		if !ok {
 			t.Fatalf("fillQ4KW: tensor %s missing from manifest", name)
@@ -51,9 +41,6 @@ func fillQ4KW(t *testing.T, m *Model, names [][2]any, seed int64) {
 	}
 }
 
-// randQ4KBlockBounded is randQ4KBlock with the two d/min f16 exponents forced into
-// [expMin,expMax] (biased exponent = exp+15), so the dequanted weights land in a chosen
-// magnitude band instead of the full f16 range. Used only by the prefill parity test.
 func randQ4KBlockBounded(rng *rand.Rand, blk []byte, expMin, expMax int) {
 	for i := range blk {
 		blk[i] = byte(rng.Intn(256))
@@ -71,18 +58,7 @@ func randQ4KBlockBounded(rng *rand.Rand, blk []byte, expMin, expMax int) {
 	}
 }
 
-// TestQ4KGemmMatchesMatRows pins the batched Q4_K GEMM to the decode GEMV: for every
-// (output row o, token t), q4kGemm[t*out+o] must be BIT-IDENTICAL to q4kMatRows(qt,
-// X[t])[o]. This is the load-bearing correctness contract for the resident-Q4_K prefill
-// (QWEN36-NATIVE-PERF-PLAN P3) — it proves the batched path's per-super-block dequant +
-// 4-accumulator dot + super-block ordering exactly matches the proven decode GEMV, so the
-// only change is compute amortization (each super-block dequantized once, reused across P
-// tokens), not arithmetic. A real dispatch/dequant/packing bug blows this up by orders of
-// magnitude; the comparison is exact (same arithmetic, only loop nesting differs).
 func TestQ4KGemmMatchesMatRows(t *testing.T) {
-	// q4kGemm now dispatches int8-vs-f32 on q4kSDOTEnabled (mirroring q4kMatRowsInto); this test
-	// pins the F32 reduction order vs the f32 GEMV, so force the f32 path. The int8 GEMM is held
-	// to the int8 GEMV separately by TestQ4KGemmInt8MatchesMatRowsInt8.
 	setQ4KSDOTForTest(false)
 	t.Cleanup(func() { setQ4KSDOTForTest(true) })
 	const out, in, P = 32, 768, 8 // in = 3 super-blocks/row; P prompt tokens
@@ -104,8 +80,6 @@ func TestQ4KGemmMatchesMatRows(t *testing.T) {
 
 	for tr := 0; tr < P; tr++ {
 		yRef := make([]float32, out)
-		// f32 scalar GEMV (the int8 SDOT decode path has its own tolerance gate; this test
-		// pins q4kGemm's f32 reduction order vs the f32 serial path, so both must be f32).
 		q4kMatRowsRange(qt, X[tr*in:(tr+1)*in], yRef, 0, out)
 		for o := 0; o < out; o++ {
 			got := Y[tr*out+o]
@@ -116,11 +90,6 @@ func TestQ4KGemmMatchesMatRows(t *testing.T) {
 	}
 }
 
-// TestQ4KGemmInt8ExtractOnceMatchesMatRowsInt8 pins the extract-once int8 batched GEMM to the
-// per-token int8 decode GEMV within reduction-order tolerance. The new path (#60) lowers Q4_K
-// nibbles to a temporary Q8-shaped tensor and runs qGemm8, whose deferred-reduction order differs
-// from q4kMatRowsRangeInt8's q4kCombineRow order. A real packing, scale, or affine-min bug still
-// blows this relative error up by orders of magnitude.
 func TestQ4KGemmInt8ExtractOnceMatchesMatRowsInt8(t *testing.T) {
 	const out, in, P = 32, 768, 8 // in = 3 super-blocks/row; P prompt tokens
 	nblk := in / qkK
@@ -144,7 +113,6 @@ func TestQ4KGemmInt8ExtractOnceMatchesMatRowsInt8(t *testing.T) {
 	yRef := make([]float32, out)
 	var sumSq, maxRel float64
 	for tr := 0; tr < P; tr++ {
-		// int8 decode GEMV reference: quantize this token's activation exactly as q4kGemm does.
 		qv := quantizeVecQ8(X[tr*in : (tr+1)*in])
 		q4kMatRowsRangeInt8(qt, qv, yRef, 0, out)
 		for o := 0; o < out; o++ {
@@ -166,12 +134,6 @@ func TestQ4KGemmInt8ExtractOnceMatchesMatRowsInt8(t *testing.T) {
 	t.Logf("q4kGemm extract-once int8 max-abs/RMS = %.3e", maxRel/rms)
 }
 
-// TestQ4KGemmExtractOnceSelectAMD64 proves the production prefill dispatcher reaches the
-// extract-once implementation when the existing approximate-int8 gate is active on amd64. The
-// direct extract-once result is an execution fingerprint: the legacy per-token reduction has a
-// different floating-point reduction order, so the test also requires this fixture to distinguish
-// the two routes. This test deliberately forces only the existing test gate; production remains
-// opt-in through FAK_KQ_INT8.
 func TestQ4KGemmExtractOnceSelectAMD64(t *testing.T) {
 	if runtime.GOARCH != "amd64" {
 		t.Skip("amd64 production selector witness")
@@ -237,8 +199,6 @@ func TestQ4KGemmExtractOnceAMD64TilesMatchFullExtraction(t *testing.T) {
 	qgemmMode = qgemmModeTile
 	t.Cleanup(func() { qgemmMode = priorMode })
 
-	// Both register-tile shapes have row/token tails. The small shape stays
-	// inline; the larger shape crosses the existing parallel-work threshold.
 	for _, shape := range [][2]int{{2, 1}, {17, 7}} {
 		out, P := shape[0], shape[1]
 		const in = 768
@@ -293,8 +253,6 @@ func TestQ4KGemmExtractOnceAMD64TilesMatchFullExtraction(t *testing.T) {
 	}
 }
 
-// TestQ4KGemmExtractOnceSelectAMD64Source keeps the extract-once selector and
-// bounded amd64 implementation reachable on architecture-independent readers.
 func TestQ4KGemmExtractOnceSelectAMD64Source(t *testing.T) {
 	amd64File := parseModelTestFile(t, "quant_amd64_q4k.go")
 	selector := findModelTestFunc(t, amd64File, "q4kExtractOnceGemmEnabled")
@@ -375,34 +333,15 @@ func countModelTestCalls(node ast.Node, name string) int {
 	return count
 }
 
-// TestPrefillBatchedQ4KMatchesSerial proves the resident-Q4_K batched prefill
-// (prefillBatchedQ4K) builds a KV cache consistent with the proven per-token Q4K decode
-// path (tokenHiddenQ via sessionQ4KKernel). The q4_k_m projection majority contributes
-// ZERO drift — q4kGemm is bit-identical to q4kMatRows per (o,t) (TestQ4KGemmMatchesMatRows)
-// — so any residual difference is the SAME attention RMSNorm/RoPE reduction-order surface
-// prefillBatchedQ already shares with tokenHiddenQ (fdot batched-attention scores vs the
-// per-token scalar dot), held here by cosine + relative max-abs rather than bit-identity.
-// A real dispatch/wiring bug (wrong name, wrong store, q4k/q8 mismatch) diverges O(1) per
-// layer and blows past these bounds by orders of magnitude.
 func TestPrefillBatchedQ4KMatchesSerial(t *testing.T) {
-	// Force the f32 decode path for the per-token reference, so this test compares the batched
-	// q4kGemm (f32) against the f32 serial GEMV — its original dispatch/wiring intent — rather
-	// than the int8 SDOT decode path's activation-quantization noise (gated separately by
-	// TestQ4KInt8DotMatchesF32). The decode default stays int8 in production; this is a test
-	// scoping knob, restored on cleanup.
 	setQ4KSDOTForTest(false)
 	t.Cleanup(func() { setQ4KSDOTForTest(true) })
-	// All reduction dims (H, nH*hd, I) must be multiples of qkK=256 for Q4_K. AttnSoftcap
-	// != 0 forces q8FastDecodeOK=false so the per-token reference routes through blockStep +
-	// sessionQ4KKernel (the Q4K decode path), matching what prefillBatchedQ4K dispatches.
 	cfg := Config{
 		HiddenSize: 256, NumLayers: 2, NumHeads: 4, NumKVHeads: 2, HeadDim: 64,
 		IntermediateSize: 256, VocabSize: 64, RMSNormEps: 1e-6, AttnSoftcap: 50.0, RopeTheta: 10000.0,
 	}
 	m := NewSynthetic(cfg)
 
-	// Populate q4kw for ALL 7 projections per layer. Both the batched and per-token paths
-	// read this store; the f32 manifest still feeds embeddings / norms / final-norm.
 	projs := [][2]any{}
 	for l := 0; l < cfg.NumLayers; l++ {
 		p := layerPrefix(l)
@@ -425,8 +364,6 @@ func TestPrefillBatchedQ4KMatchesSerial(t *testing.T) {
 		prompt[i] = (i*7 + 3) % cfg.VocabSize
 	}
 
-	// Per-token reference: the proven Q4K decode loop (blockStep + sessionQ4KKernel →
-	// q4kMatRows for every projection).
 	ref := m.NewSession()
 	ref.Q4K = true
 	var refHidden []float32
@@ -434,14 +371,10 @@ func TestPrefillBatchedQ4KMatchesSerial(t *testing.T) {
 		refHidden = ref.tokenHiddenQ(id, ref.Cache.Len())
 	}
 
-	// Batched: prefillBatchedQ4K (q4kGemm for every projection).
 	bat := m.NewSession()
 	bat.Q4K = true
 	batHidden := bat.prefillBatchedQ4K(prompt)
 
-	// Last-token hidden: cosine (the standard hidden-state metric — absolute scale is
-	// dominated by a few outlier dims) plus a loose max-abs. q4k projections are
-	// bit-identical, so the only drift is the attention/norm reduction order.
 	if cos := cosine(refHidden, batHidden); cos < 0.999 {
 		t.Fatalf("last-hidden cosine %.6f < 0.999 (batched Q4K vs per-token Q4K)", cos)
 	}
@@ -451,9 +384,6 @@ func TestPrefillBatchedQ4KMatchesSerial(t *testing.T) {
 	}
 	t.Logf("last-hidden cosine=%.6f max-abs=%.3e", cosine(refHidden, batHidden), mx)
 
-	// KV cache: same length + relative max-abs per layer. K/Kraw/V must all stay close;
-	// the q4k projections feeding them are bit-identical, so drift is purely the attention
-	// score reduction order propagating into which V rows get weighted.
 	if bat.Cache.Len() != ref.Cache.Len() {
 		t.Fatalf("cache len %d != %d", bat.Cache.Len(), ref.Cache.Len())
 	}
@@ -490,10 +420,6 @@ func TestPrefillBatchedQ4KMatchesSerial(t *testing.T) {
 	}
 }
 
-// TestPrefillBatchedQ4KDeterministic confirms the batched Q4_K prefill is reproducible:
-// the same prompt must yield byte-identical KV state across runs. This catches
-// non-deterministic parallel-reduction bugs (e.g. a per-worker accumulator that escapes
-// its range) that a single-run parity test would miss.
 func TestPrefillBatchedQ4KDeterministic(t *testing.T) {
 	cfg := Config{
 		HiddenSize: 256, NumLayers: 2, NumHeads: 4, NumKVHeads: 2, HeadDim: 64,
@@ -548,12 +474,6 @@ func TestPrefillBatchedQ4KDeterministic(t *testing.T) {
 	}
 }
 
-// TestQ4KGemmGroupDispatchDeclinesWithoutMetal is the default-path-untouched guard for the batched
-// prefill GEMM group: a session with MetalQ4K unset (every non-Apple-Silicon build, and the default
-// on Metal) MUST get nil from q4kGemmGroupDispatch, so the prefill caller falls back to the proven
-// per-weight proj. This runs on every platform (no build tag): on the pure-Go build it exercises the
-// metal_q4k_off.go stub; the Metal build's on-path also short-circuits on !s.MetalQ4K. It pins the
-// contract that the group batching is opt-in and never perturbs the shipping CPU prefill.
 func TestQ4KGemmGroupDispatchDeclinesWithoutMetal(t *testing.T) {
 	m := &Model{}
 	s := m.NewSession() // MetalQ4K defaults false
@@ -562,10 +482,6 @@ func TestQ4KGemmGroupDispatchDeclinesWithoutMetal(t *testing.T) {
 	}
 }
 
-// TestQ4KDecodeGroupDispatchDeclinesWithoutMetal is the decode twin of the prefill group guard:
-// Q4_K/Q8 Metal grouping is opt-in, so a default session must decline and let mulGroup use the
-// historical per-name CPU dispatch. This pins the pure-Go/non-Metal behavior while the Metal build
-// routes Q4_K and Q8 resident groups through the device.
 func TestQ4KDecodeGroupDispatchDeclinesWithoutMetal(t *testing.T) {
 	m := &Model{}
 	s := m.NewSession() // MetalQ4K defaults false
@@ -574,11 +490,6 @@ func TestQ4KDecodeGroupDispatchDeclinesWithoutMetal(t *testing.T) {
 	}
 }
 
-// TestPrefillBatchedQ4K_ResidentKQuantAndOnDemandQ8 pins issue #10601:
-//  1. A projection resident in kqw (e.g. self_attn.v_proj.weight loaded as Q6_K) must dispatch to
-//     kQuantGemmDispatch rather than falling through to m.q8 and panicking ("q8 tensor not built").
-//  2. Projections present in m.manifest (f32) but un-quantized (Model.Quantize was not called) must
-//     be quantized on demand into m.q8w by m.q8 rather than panicking.
 func TestPrefillBatchedQ4K_ResidentKQuantAndOnDemandQ8(t *testing.T) {
 	setQ4KSDOTForTest(false)
 	t.Cleanup(func() { setQ4KSDOTForTest(true) })
@@ -588,11 +499,7 @@ func TestPrefillBatchedQ4K_ResidentKQuantAndOnDemandQ8(t *testing.T) {
 		IntermediateSize: 256, VocabSize: 64, RMSNormEps: 1e-6, AttnSoftcap: 50.0, RopeTheta: 10000.0,
 	}
 	m := NewSynthetic(cfg)
-	// Crucial: do NOT call m.Quantize(). This models the FAK_Q4K=1 warmup where Quantize is skipped.
 
-	// Populate q4kw for majority projections, EXCEPT:
-	// - layer 0 self_attn.v_proj.weight (put in kqw as resident Q6_K)
-	// - layer 0 mlp.down_proj.weight (left in m.manifest as f32, neither in q4kw nor kqw)
 	projs := [][2]any{}
 	for l := 0; l < cfg.NumLayers; l++ {
 		p := layerPrefix(l)
@@ -614,7 +521,6 @@ func TestPrefillBatchedQ4K_ResidentKQuantAndOnDemandQ8(t *testing.T) {
 	}
 	fillQ4KW(t, m, projs, 99)
 
-	// Layer 0 v_proj in kqw (resident Q6_K):
 	vName := layerPrefix(0) + "self_attn.v_proj.weight"
 	vMeta := m.manifest[vName]
 	vOut, vIn := vMeta.Shape[0], vMeta.Shape[len(vMeta.Shape)-1]
@@ -631,7 +537,6 @@ func TestPrefillBatchedQ4K_ResidentKQuantAndOnDemandQ8(t *testing.T) {
 	}
 	m.kqw[vName] = quantizeKQuantFromRaw(vRaw, vOut, vIn, kindQ6K)
 
-	// Layer 0 down_proj remains only in m.manifest (un-quantized f32).
 	downName := layerPrefix(0) + "mlp.down_proj.weight"
 
 	prompt := make([]int, 8)
@@ -642,10 +547,6 @@ func TestPrefillBatchedQ4K_ResidentKQuantAndOnDemandQ8(t *testing.T) {
 	s := m.NewSession()
 	s.Q4K = true
 
-	// Before the fix, prefillBatchedQ4K panicked:
-	// 1. If v_proj was in kqw, it fell through to m.q8(vName), which panicked ("q8 tensor not built").
-	// 2. If down_proj was in manifest, m.q8(downName) panicked ("q8 tensor not built").
-	// With the fix, prefillBatchedQ4K must succeed without panic.
 	hidden := s.prefillBatchedQ4K(prompt)
 	if len(hidden) != cfg.HiddenSize {
 		t.Fatalf("prefillBatchedQ4K returned len %d, want %d", len(hidden), cfg.HiddenSize)
@@ -656,21 +557,15 @@ func TestPrefillBatchedQ4K_ResidentKQuantAndOnDemandQ8(t *testing.T) {
 		}
 	}
 
-	// Verify that v_proj was dispatched to kqw and NOT quantized into q8w:
 	if m.q8w != nil && m.q8w[vName] != nil {
 		t.Fatalf("v_proj was unexpectedly quantized into q8w; should have dispatched to kqw")
 	}
 
-	// Verify that down_proj was quantized on-demand into q8w:
 	if m.q8w == nil || m.q8w[downName] == nil {
 		t.Fatalf("down_proj was not quantized on-demand into q8w")
 	}
 }
 
-// TestQ8OnDemandQuantize pins on-demand quantization in Model.q8():
-// - Unquantized 2D manifest tensors are quantized to Q8_0 on demand and cached in m.q8w.
-// - Subsequent lookups return the cached tensor.
-// - Non-existent or non-2D tensors still panic with "q8 tensor not built".
 func TestQ8OnDemandQuantize(t *testing.T) {
 	cfg := Config{
 		HiddenSize: 256, NumLayers: 1, NumHeads: 4, NumKVHeads: 2, HeadDim: 64,
@@ -679,7 +574,6 @@ func TestQ8OnDemandQuantize(t *testing.T) {
 	m := NewSynthetic(cfg)
 	name := layerPrefix(0) + "mlp.down_proj.weight"
 
-	// q8 should quantize on demand from m.manifest
 	qt := m.q8(name)
 	if qt == nil {
 		t.Fatalf("m.q8(%q) returned nil", name)
@@ -687,12 +581,10 @@ func TestQ8OnDemandQuantize(t *testing.T) {
 	if m.q8w == nil || m.q8w[name] != qt {
 		t.Fatalf("m.q8w[%q] not cached", name)
 	}
-	// Second call should return the exact same cached pointer
 	if qt2 := m.q8(name); qt2 != qt {
 		t.Fatalf("second m.q8 call returned different pointer: %p != %p", qt2, qt)
 	}
 
-	// Non-existent tensor should panic
 	func() {
 		defer func() {
 			r := recover()
@@ -707,7 +599,6 @@ func TestQ8OnDemandQuantize(t *testing.T) {
 		m.q8("nonexistent.tensor.weight")
 	}()
 
-	// 1-D tensor should panic (cannot quantize non-2D to Q8 matrix)
 	func() {
 		defer func() {
 			r := recover()

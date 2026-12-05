@@ -6,13 +6,6 @@ import (
 	"net/http"
 )
 
-// writeResponsesStream synthesizes a well-formed Responses SSE stream from a
-// buffered response, matching the request's stream flag. It emits the sequence:
-// response.created → response.output_item.added (per item) →
-// response.output_text.delta/done (for message items) → response.output_item.done
-// (per item) → response.completed. This is the synthesized-stream analogue of
-// writeChatCompletionStream: the gateway buffers the entire turn, adjudicates the
-// proposed tool calls, then re-serializes the adjudicated turn as SSE.
 func (s *Server) writeResponsesStream(w http.ResponseWriter, resp responsesResponse) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -34,8 +27,6 @@ func (s *Server) writeResponsesStream(w http.ResponseWriter, resp responsesRespo
 		nextSeq++
 	}
 
-	// response.created: initial event with response metadata. The generated turn is
-	// already buffered, but the stream envelope still mirrors the live Responses API.
 	created := resp
 	created.Status = "in_progress"
 	created.Output = []responsesOutputItem{}
@@ -144,12 +135,6 @@ func (s *Server) writeResponsesStream(w http.ResponseWriter, resp responsesRespo
 		nextSeq++
 	}
 
-	// Terminal event with optional fak extension and incomplete details. The event NAME
-	// mirrors the response status: an `incomplete` response (length truncation, guard block,
-	// or the sub-turn yield valve #11764) terminates the stream with `response.incomplete`,
-	// so a client whose planner never reached a genuine finish cannot read a fabricated
-	// `response.completed` as a finished model answer. Codex 0.142.4 treats a stream that
-	// closes before a terminal event as incomplete and retries.
 	terminalEvent := "response.completed"
 	if resp.Status == "incomplete" {
 		terminalEvent = "response.incomplete"
@@ -161,9 +146,6 @@ func (s *Server) writeResponsesStream(w http.ResponseWriter, resp responsesRespo
 	}
 }
 
-// writeSSEEvent writes a single SSE event with a typed event name. The Responses
-// wire uses named event types (response.created, response.completed) rather than the
-// generic data: frames the chat wire uses.
 func writeSSEEvent(w http.ResponseWriter, event string, data interface{}) error {
 	raw, err := json.Marshal(data)
 	if err != nil {

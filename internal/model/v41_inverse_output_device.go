@@ -6,13 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41InverseOutputRoPEFunc rotates every head of one attention output row by
-// the supplied negated-sine table and returns an owned row. A nil callback keeps
-// the host inverse; a selected call has no decline arm and no host retry.
-// v41TailRoPERowsBackend is the model-side view of the compute row-panel
-// tail-RoPE contract: every row of x[rows,headDim]
-// rotates by the supplied [sin,cos] table under the V41TailRoPEQK arithmetic,
-// into a fresh caller-owned tensor. A backend that lacks it keeps the host arm.
 type v41TailRoPERowsBackend interface {
 	V41TailRoPERowsAvailable() bool
 	V41TailRoPERows(x, sinCos compute.Tensor, rows, headDim, rotaryDim int) (compute.Tensor, error)
@@ -20,10 +13,6 @@ type v41TailRoPERowsBackend interface {
 
 type v41InverseOutputRoPEFunc func(layer int, out, cos, conjSin []float32, heads, headDim, rotaryDim int) ([]float32, error)
 
-// Refs #13668. The inverse output rotation reuses the tail-RoPE kernel through
-// its row-panel contract with the negated-sine [-sin,cos] table. The output row
-// stays transient; at most two exact tables are session-owned. A table miss adds
-// 4*R upload bytes to the unchanged 4*heads*D row upload/readback per call.
 func (s *Session) v41InverseOutputRoPEFunc() v41InverseOutputRoPEFunc {
 	if s == nil || s.M == nil || s.Backend == nil || !s.Backend.Caps().DeviceMemory ||
 		!compute.BackendSupportsDeviceWeightDtype(s.Backend, compute.F32) {
@@ -33,9 +22,6 @@ func (s *Session) v41InverseOutputRoPEFunc() v41InverseOutputRoPEFunc {
 	if !ok || !operation.V41TailRoPERowsAvailable() {
 		return nil
 	}
-	// Position, theta and amplitude are represented by the exact supplied table
-	// bits. Session-local keys keep those mutable values out of model residency;
-	// a rebound callback must also match the live handle before borrowing it.
 	keys := [2]string{"v41-inverse-rope-table:0", "v41-inverse-rope-table:1"}
 	type tableEntry struct {
 		values []float32
@@ -73,8 +59,6 @@ func (s *Session) v41InverseOutputRoPEFunc() v41InverseOutputRoPEFunc {
 					var cleanup any
 					cleanupPresent := false
 					func() {
-						// Register all acquired transients before any callback. This
-						// retains LIFO attempts even if one Free exits the goroutine.
 						for _, tensor := range owned[:ownedCount] {
 							defer func(tensor compute.Tensor) {
 								returned := false
@@ -89,8 +73,6 @@ func (s *Session) v41InverseOutputRoPEFunc() v41InverseOutputRoPEFunc {
 							}(tensor)
 						}
 					}()
-					// Goexit never returns from the drain. A cleanup panic may
-					// replace only a normally completed, successful body.
 					if cleanupPresent && !failed {
 						panic(cleanup)
 					}

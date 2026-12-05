@@ -11,29 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/pkg/deadlineadmit"
 )
 
-// Deadline cache credit for proxied chat from engine-owned residency evidence.
-//
-// After a chat turn is served by an OpenAI-compatible llama-server upstream with
-// exactly one slot, the gateway reads that upstream's GET /slots. When the slot
-// is idle and its last task's n_prompt_tokens equals the prompt the turn
-// reported, that task id is remembered with the turn's message prefix. A later
-// turn is credited with that prefix only when all of these hold at admission:
-//
-//   - it is admitted onto the same planner and model and extends exactly the
-//     same message prefix (chained role+content digest);
-//   - the upstream's slot is idle and still reports the remembered task id and
-//     prompt length, so llama-server itself proves no request from any client
-//     has used the slot since, and the prefix is still resident;
-//   - no chat request is in flight here, and the evidence is younger than
-//     deadlineResidencyTTL;
-//   - the cold estimate stays within deadlineCacheCreditMaxColdOverrun of the
-//     remaining budget, bounding the cost if a request reaches the slot first.
-//
-// A credited turn whose engine reported less than half the credit as cached
-// clears every entry. The separate prepared soft-slot path (deadline_soft_slot.go) requires an
-// opted-in request-owned named slot and matching final wire prefix. Other
-// multi-slot routes and non-HTTP planners receive no residency credit.
-
 const (
 	deadlineResidencyTTL        = 10 * time.Minute
 	deadlineResidencyMaxEntries = 1024
@@ -55,8 +32,6 @@ type deadlineResidencyEntry struct {
 	at         time.Time
 }
 
-// deadlineResidencyTicket follows one admitted chat request from admission to
-// release.
 type deadlineResidencyTicket struct {
 	key      [sha256.Size]byte
 	estTok   int
@@ -81,8 +56,6 @@ func (m *gatewayMetrics) deadlineResidencyMem() *deadlineResidencyMemory {
 	return m.deadlineResidency
 }
 
-// deadlinePrefixChain returns one digest per leading-message prefix:
-// chain[i] identifies messages[0..i].
 func deadlinePrefixChain(messages []agent.Message) [][sha256.Size]byte {
 	chain := make([][sha256.Size]byte, len(messages))
 	var prev [sha256.Size]byte
@@ -98,8 +71,6 @@ func deadlinePrefixChain(messages []agent.Message) [][sha256.Size]byte {
 	return chain
 }
 
-// lookup returns the longest unexpired remembered prefix of chain for model on
-// planner using a shared read lock so concurrent multi-slot lookups do not stall.
 func (p *deadlineResidencyMemory) lookup(chain [][sha256.Size]byte, model string, planner *agent.HTTPPlanner, now time.Time) (deadlineResidencyEntry, bool) {
 	if p == nil || planner == nil {
 		return deadlineResidencyEntry{}, false
@@ -164,8 +135,6 @@ func (p *deadlineResidencyMemory) forgetAll() {
 	p.mu.Unlock()
 }
 
-// deadlineResidencyCredit returns the engine-proven resident prefix for a chat
-// request, or 0.
 func (s *Server) deadlineResidencyCredit(r *http.Request, t *deadlineResidencyTicket, chain [][sha256.Size]byte, arrived time.Time, maxTokens int) int {
 	est := s.metrics.deadlineEstimator()
 	budget, has := deadlineadmit.Budget(r.Header)
@@ -187,8 +156,6 @@ func (s *Server) deadlineResidencyCredit(r *http.Request, t *deadlineResidencyTi
 	return min(e.tokens, slot.PromptTokens)
 }
 
-// noteDeadlineResidency binds a served chat Completion to the admitted request
-// in ctx. Call it after the metrics observation of the same Completion.
 func (s *Server) noteDeadlineResidency(ctx context.Context, comp *agent.Completion) {
 	t, _ := ctx.Value(deadlineResidencyCtxKey{}).(*deadlineResidencyTicket)
 	if t == nil || comp == nil {
@@ -207,9 +174,6 @@ func (s *Server) noteDeadlineResidency(ctx context.Context, comp *agent.Completi
 	t.mu.Unlock()
 }
 
-// releaseDeadlineResidency records the request's prefix when its turn was
-// served, finished with a healthy context, and the upstream's only slot holds
-// exactly that prompt. The /slots read runs off the request path.
 func (s *Server) releaseDeadlineResidency(ctx context.Context, t *deadlineResidencyTicket) {
 	if t == nil || t.planner == nil || ctx.Err() != nil {
 		return

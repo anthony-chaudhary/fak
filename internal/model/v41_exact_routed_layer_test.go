@@ -9,9 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41ExactRoutedTestBackend is a cpu-ref host implementation of the batched
-// bit-exact routed SwiGLU seam. It runs compute.V41ExactRoutedLane per lane,
-// so it witnesses the seam's wiring and arithmetic on the host only.
 type v41ExactRoutedTestBackend struct {
 	*v41HalSeamBackend
 	batches, gathers int
@@ -73,8 +70,6 @@ func (b *v41ExactRoutedTestBackend) V41ExactRoutedGather(rows []compute.Tensor, 
 	return b.Backend.Upload(compute.NewF32(compute.Default(), []int{len(out)}, out), compute.F32), nil
 }
 
-// v41ExactRoutedFusedTestBackend also advertises the fused routed SwiGLU, which
-// must keep the batched layer unbound.
 type v41ExactRoutedFusedTestBackend struct{ *v41ExactRoutedTestBackend }
 
 func (b *v41ExactRoutedFusedTestBackend) V41RoutedSwiGLUAvailable() bool { return true }
@@ -93,8 +88,6 @@ func v41ExactRoutedSession(t *testing.T, m *Model, b compute.Backend) *Session {
 	return s
 }
 
-// v41ExactRoutedPickSets returns two pick sets with distinct route weights,
-// neither of which is 1, so the weighted product is exercised.
 func v41ExactRoutedPickSets(m *Model) [][]routePick {
 	k, E := m.Cfg.NumExpertsPerTok, m.Cfg.NumExperts
 	a := make([]routePick, k)
@@ -119,8 +112,6 @@ func v41ExactRoutedBitsEqual(t *testing.T, what string, got, want []float32) {
 	}
 }
 
-// TestSwiGLUExactLUTMatchesModelSilu pins the SiLU lookup to the model's own
-// silu for every finite BF16 gate pattern and for the clamp-limit tail.
 // fak-test:runtime fast est=1s lane=default
 func TestSwiGLUExactLUTMatchesModelSilu(t *testing.T) {
 	for _, limit := range []float32{0.01, 0.5, 7, 10} {
@@ -186,9 +177,6 @@ func TestV41RoutedExactBinderGating(t *testing.T) {
 	})
 }
 
-// TestV41RoutedExactLayerMatchesPerPick drives the batched exact layer and the
-// per-pick device gate/up and down seams over the same full-geometry session,
-// then requires the per-pick rows and their routed sum to be bit-identical.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=5s lane=default
 func TestV41RoutedExactLayerMatchesPerPick(t *testing.T) {
@@ -270,8 +258,6 @@ func TestV41RoutedExactLayerMatchesPerPick(t *testing.T) {
 		}
 	}
 
-	// A selected fault declines the whole layer so the per-pick loop raises its
-	// own error; the exact layer never publishes a partial row set.
 	for _, c := range []struct {
 		name   string
 		poison float32

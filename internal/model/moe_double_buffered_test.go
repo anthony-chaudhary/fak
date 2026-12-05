@@ -12,8 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// TestMoEDoubleBuffered runs the unified test suite for double-buffered prefill layer
-// streaming with D2D hit compaction (Issue #11115).
 func TestMoEDoubleBuffered(t *testing.T) {
 	t.Run("PingPongTransitions", testMoEDoubleBufferedPingPongTransitions)
 	t.Run("D2DHitCompaction", testMoEDoubleBufferedD2DHitCompaction)
@@ -21,9 +19,6 @@ func TestMoEDoubleBuffered(t *testing.T) {
 	t.Run("ConcurrentRaceSafety", testMoEDoubleBufferedConcurrentRaceSafety)
 }
 
-// TestMoEDoubleBuffered_PingPongTransitions verifies that the pipeline strictly alternates
-// between BufferA (even layers) and BufferB (odd layers) for compute, while prefetching
-// layer L+1 into the alternate buffer.
 func TestMoEDoubleBuffered_PingPongTransitions(t *testing.T) {
 	testMoEDoubleBufferedPingPongTransitions(t)
 }
@@ -47,7 +42,6 @@ func testMoEDoubleBufferedPingPongTransitions(t *testing.T) {
 		t.Fatalf("failed to create pipeline: %v", err)
 	}
 
-	// Verify initial 2 * E expert slot layout
 	if total := pipeline.TotalSlots(); total != 2*numExperts {
 		t.Fatalf("TotalSlots() = %d, want %d (2 * E)", total, 2*numExperts)
 	}
@@ -67,7 +61,6 @@ func testMoEDoubleBufferedPingPongTransitions(t *testing.T) {
 		input[i] = float32(i + 1)
 	}
 
-	// Track transitions
 	type stepRecord struct {
 		layer        int
 		computeBufID int
@@ -101,7 +94,6 @@ func testMoEDoubleBufferedPingPongTransitions(t *testing.T) {
 		}
 	}
 
-	// Verify alternating ping-pong transitions
 	expectedTransitions := []struct {
 		computeBuf int
 		prefBuf    int
@@ -136,8 +128,6 @@ func testMoEDoubleBufferedPingPongTransitions(t *testing.T) {
 	}
 }
 
-// TestMoEDoubleBuffered_D2DHitCompaction verifies that device-resident experts are reused
-// via D2D copies directly without redundant host bus transfers.
 func TestMoEDoubleBuffered_D2DHitCompaction(t *testing.T) {
 	testMoEDoubleBufferedD2DHitCompaction(t)
 }
@@ -152,9 +142,6 @@ func testMoEDoubleBufferedD2DHitCompaction(t *testing.T) {
 		var hostFetchCounts = make(map[string]int)
 		var hostMu sync.Mutex
 
-		// In this scenario:
-		// Experts 0 and 1 are shared across all layers ("shared_0", "shared_1").
-		// Experts 2 and 3 are unique per layer ("L%d_E%d").
 		weightKeyFn := func(layer, expertID int) string {
 			if expertID < 2 {
 				return fmt.Sprintf("shared_expert_%d", expertID)
@@ -194,7 +181,6 @@ func testMoEDoubleBufferedD2DHitCompaction(t *testing.T) {
 			input[i] = 1.0
 		}
 
-		// Run through layers
 		act := input
 		for l := 0; l < numLayers; l++ {
 			var err error
@@ -206,13 +192,6 @@ func testMoEDoubleBufferedD2DHitCompaction(t *testing.T) {
 
 		stats := pipeline.Stats()
 
-		// Analysis:
-		// Layer 0: 4 host fetches (shared_0, shared_1, L0_E2, L0_E3). 0 D2D hits.
-		// Layer 1: shared_0 and shared_1 hit BufferA via D2D! 2 host fetches (L1_E2, L1_E3). 2 D2D hits.
-		// Layer 2: shared_0 and shared_1 hit BufferB via D2D! 2 host fetches (L2_E2, L2_E3). 2 D2D hits.
-		// Layer 3: shared_0 and shared_1 hit BufferA via D2D! 2 host fetches (L3_E2, L3_E3). 2 D2D hits.
-		// Total host fetches = 4 + 2 + 2 + 2 = 10 (instead of 16 without compaction).
-		// Total D2D hits = 6.
 		const (
 			expectedHostFetches = 10
 			expectedD2DHits     = 6
@@ -228,7 +207,6 @@ func testMoEDoubleBufferedD2DHitCompaction(t *testing.T) {
 			t.Errorf("stats.D2DCopies = %d, want %d", stats.D2DCopies, expectedD2DHits)
 		}
 
-		// Verify host bus fetch counts for shared experts: exactly 1 fetch each!
 		hostMu.Lock()
 		defer hostMu.Unlock()
 		for e := 0; e < 2; e++ {
@@ -238,7 +216,6 @@ func testMoEDoubleBufferedD2DHitCompaction(t *testing.T) {
 			}
 		}
 
-		// Verify unique experts were fetched once per layer
 		for l := 0; l < numLayers; l++ {
 			for e := 2; e < 4; e++ {
 				key := fmt.Sprintf("layer_%d_expert_%d", l, e)
@@ -254,8 +231,6 @@ func testMoEDoubleBufferedD2DHitCompaction(t *testing.T) {
 	})
 
 	t.Run("PreResidentExpertsFromPreviousSteps", func(t *testing.T) {
-		// Verify that experts already resident in device memory (e.g. from prior steps)
-		// are satisfied 100% via D2D hit compaction on layer 0.
 		const numExperts = 3
 		cfg := MoEPipelineConfig{
 			NumLayers:   1,
@@ -269,7 +244,6 @@ func testMoEDoubleBufferedD2DHitCompaction(t *testing.T) {
 			t.Fatalf("failed to create pipeline: %v", err)
 		}
 
-		// Pre-populate device resident experts
 		residentData := make(map[string][]float32)
 		for e := 0; e < numExperts; e++ {
 			key := fmt.Sprintf("L0_E%d", e)
@@ -281,7 +255,6 @@ func testMoEDoubleBufferedD2DHitCompaction(t *testing.T) {
 			pipeline.RegisterDeviceResident(key, data, compute.Tensor{})
 		}
 
-		// Prefetch layer 0
 		ctx := context.Background()
 		if err := pipeline.PrefetchLayer(ctx, 0); err != nil {
 			t.Fatalf("PrefetchLayer(0) failed: %v", err)
@@ -295,7 +268,6 @@ func testMoEDoubleBufferedD2DHitCompaction(t *testing.T) {
 			t.Errorf("D2DHits = %d, want %d", stats.D2DHits, numExperts)
 		}
 
-		// Verify data in BufferA slots matches resident data
 		for e := 0; e < numExperts; e++ {
 			slot := pipeline.BufferA.Slots[e]
 			if slot.Source != TransferSourceD2D {
@@ -320,7 +292,6 @@ func testMoEDoubleBufferedD2DHitCompaction(t *testing.T) {
 			t.Fatalf("failed to create pipeline: %v", err)
 		}
 
-		// Register 2 experts as resident
 		pipeline.RegisterDeviceResident("L0_E0", make([]float32, 256), compute.Tensor{})
 		pipeline.RegisterDeviceResident("L0_E2", make([]float32, 256), compute.Tensor{})
 
@@ -334,8 +305,6 @@ func testMoEDoubleBufferedD2DHitCompaction(t *testing.T) {
 	})
 }
 
-// TestMoEDoubleBuffered_MemoryReleaseOnCompletion verifies that staging buffers and device
-// allocations are completely released upon prefill completion.
 func TestMoEDoubleBuffered_MemoryReleaseOnCompletion(t *testing.T) {
 	testMoEDoubleBufferedMemoryReleaseOnCompletion(t)
 }
@@ -363,7 +332,6 @@ func testMoEDoubleBufferedMemoryReleaseOnCompletion(t *testing.T) {
 		ctx := context.Background()
 		input := make([]float32, 32)
 
-		// Execute prefill to completion
 		out, err := pipeline.ExecutePrefill(ctx, input)
 		if err != nil {
 			t.Fatalf("ExecutePrefill failed: %v", err)
@@ -372,7 +340,6 @@ func testMoEDoubleBufferedMemoryReleaseOnCompletion(t *testing.T) {
 			t.Fatalf("output length = %d, want %d", len(out), len(input))
 		}
 
-		// Verify pipeline completed and released
 		if !pipeline.IsCompleted() {
 			t.Error("pipeline.IsCompleted() = false, want true")
 		}
@@ -380,7 +347,6 @@ func testMoEDoubleBufferedMemoryReleaseOnCompletion(t *testing.T) {
 			t.Error("pipeline.IsReleased() = false, want true")
 		}
 
-		// Verify buffers are clean and allocations zeroed
 		if pipeline.BufferA.AllocatedBytes != 0 {
 			t.Errorf("BufferA.AllocatedBytes = %d, want 0", pipeline.BufferA.AllocatedBytes)
 		}
@@ -428,7 +394,6 @@ func testMoEDoubleBufferedMemoryReleaseOnCompletion(t *testing.T) {
 			t.Fatalf("ExecutePrefill with backend failed: %v", err)
 		}
 
-		// Check that uploads occurred and were freed
 		recBackend.mu.Lock()
 		freeCount := 0
 		for _, count := range recBackend.freeCalls {
@@ -442,8 +407,6 @@ func testMoEDoubleBufferedMemoryReleaseOnCompletion(t *testing.T) {
 	})
 }
 
-// TestMoEDoubleBuffered_ConcurrentRaceSafety exercises the pipeline under simulated
-// asynchronous DMA bus transfers and compute delays to verify race-freedom.
 func TestMoEDoubleBuffered_ConcurrentRaceSafety(t *testing.T) {
 	testMoEDoubleBufferedConcurrentRaceSafety(t)
 }
@@ -518,7 +481,6 @@ func testMoEDoubleBufferedConcurrentRaceSafety(t *testing.T) {
 		input[i] = 10.0
 	}
 
-	// Concurrent stats readers to stress test race conditions
 	stopReaders := make(chan struct{})
 	var wgReaders sync.WaitGroup
 	for r := 0; r < 4; r++ {
@@ -548,7 +510,6 @@ func testMoEDoubleBufferedConcurrentRaceSafety(t *testing.T) {
 		t.Fatalf("ExecutePrefill failed under concurrent load: %v", err)
 	}
 
-	// In 6 layers, input had (1+2+3+4+5+6) = 21 added to each element
 	for i, v := range out {
 		expected := float32(10.0 + 21.0)
 		if v != expected {
@@ -564,8 +525,6 @@ func testMoEDoubleBufferedConcurrentRaceSafety(t *testing.T) {
 		t.Errorf("TotalLayersProcessed = %d", stats.TotalLayersProcessed)
 	}
 
-	// Overlap observation: maxConcurrentOps should be > 1 because transfer of L+1
-	// ran concurrently with compute of L!
 	if maxOps := atomic.LoadInt32(&maxConcurrentOps); maxOps <= 1 {
 		t.Logf("Notice: maxConcurrentOps observed was %d; timing may vary by scheduler", maxOps)
 	} else {

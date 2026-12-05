@@ -14,7 +14,6 @@ func TestToolDialect_Normalization(t *testing.T) {
 		wantServer    string
 		wantDialect   ToolDialect
 	}{
-		// Claude MCP canonical
 		{
 			wireName:      "mcp__fak_guard__fak_context_restore",
 			wantCanonical: "fak_context_restore",
@@ -34,7 +33,6 @@ func TestToolDialect_Normalization(t *testing.T) {
 			wantDialect:   DialectClaudeMCPCanonical,
 		},
 
-		// Claude MCP standard
 		{
 			wireName:      "mcp__fak__fak_context_restore",
 			wantCanonical: "fak_context_restore",
@@ -48,7 +46,6 @@ func TestToolDialect_Normalization(t *testing.T) {
 			wantDialect:   DialectClaudeMCP,
 		},
 
-		// Colon MCP
 		{
 			wireName:      "mcp:fak:fak_context_restore",
 			wantCanonical: "fak_context_restore",
@@ -62,7 +59,6 @@ func TestToolDialect_Normalization(t *testing.T) {
 			wantDialect:   DialectColonMCP,
 		},
 
-		// OpenAI func
 		{
 			wireName:      "functions.fak_context_restore",
 			wantCanonical: "fak_context_restore",
@@ -76,7 +72,6 @@ func TestToolDialect_Normalization(t *testing.T) {
 			wantDialect:   DialectOpenAIFunc,
 		},
 
-		// OpenCode double
 		{
 			wireName:      "fak_fak_context_restore",
 			wantCanonical: "fak_context_restore",
@@ -96,7 +91,6 @@ func TestToolDialect_Normalization(t *testing.T) {
 			wantDialect:   DialectOpenCode,
 		},
 
-		// OpenCode single matching known tools
 		{
 			wireName:      "bash_exec_command",
 			wantCanonical: "exec_command",
@@ -104,7 +98,6 @@ func TestToolDialect_Normalization(t *testing.T) {
 			wantDialect:   DialectOpenCode,
 		},
 
-		// Bare tools
 		{
 			wireName:      "fak_context_restore",
 			wantCanonical: "fak_context_restore",
@@ -124,7 +117,6 @@ func TestToolDialect_Normalization(t *testing.T) {
 			wantDialect:   DialectBare,
 		},
 
-		// Unregistered tool
 		{
 			wireName:      "unregistered_tool",
 			wantCanonical: "unregistered_tool",
@@ -229,7 +221,6 @@ func TestToolDialect_Detection(t *testing.T) {
 }
 
 func TestSelfHealToolDefs(t *testing.T) {
-	// 1. Tool already present: no duplicate added
 	t.Run("no duplicate when already present", func(t *testing.T) {
 		tools := []agent.ToolDef{
 			{Type: "function", Function: agent.ToolDefFunction{Name: "mcp__fak_guard__fak_context_restore"}},
@@ -240,7 +231,6 @@ func TestSelfHealToolDefs(t *testing.T) {
 		}
 	})
 
-	// 2. Force restore with ClaudeMCPCanonical dialect
 	t.Run("inject with claude canonical dialect", func(t *testing.T) {
 		tools := []agent.ToolDef{
 			{Type: "function", Function: agent.ToolDefFunction{Name: "mcp__fak_guard__bash"}},
@@ -258,7 +248,6 @@ func TestSelfHealToolDefs(t *testing.T) {
 		}
 	})
 
-	// 3. Force restore with ColonMCP dialect
 	t.Run("inject with colon mcp dialect", func(t *testing.T) {
 		tools := []agent.ToolDef{
 			{Type: "function", Function: agent.ToolDefFunction{Name: "mcp:fak:exec_command"}},
@@ -272,7 +261,6 @@ func TestSelfHealToolDefs(t *testing.T) {
 		}
 	})
 
-	// 4. Force restore with OpenCode dialect
 	t.Run("inject with opencode dialect", func(t *testing.T) {
 		tools := []agent.ToolDef{
 			{Type: "function", Function: agent.ToolDefFunction{Name: "fak_fak_read"}},
@@ -286,7 +274,6 @@ func TestSelfHealToolDefs(t *testing.T) {
 		}
 	})
 
-	// 5. Detect from message reference when forceRestore is false
 	t.Run("detect from message reference", func(t *testing.T) {
 		tools := []agent.ToolDef{
 			{Type: "function", Function: agent.ToolDefFunction{Name: "functions.exec_command"}},
@@ -303,7 +290,6 @@ func TestSelfHealToolDefs(t *testing.T) {
 		}
 	})
 
-	// 6. Detect spans tool reference in messages
 	t.Run("detect spans reference", func(t *testing.T) {
 		tools := []agent.ToolDef{
 			{Type: "function", Function: agent.ToolDefFunction{Name: "mcp__fak_guard__bash"}},

@@ -79,9 +79,6 @@ func acquireControlIngressMutexes(names []string) controlMutexAcquire {
 				return
 			}
 			handle, err := windows.CreateMutex(nil, false, nameUTF16)
-			// CreateMutex returns a usable handle together with
-			// ERROR_ALREADY_EXISTS when another process created the named
-			// object first. Contention is decided by the zero-time wait.
 			if err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
 				releaseControlIngressMutexes(handles)
 				acquired <- controlMutexAcquire{err: fmt.Errorf("control ingress: create writer mutex: %w", err)}

@@ -8,11 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41RingTestBackend adds a host transcription of the device compressor ring
-// to the dense-projection recorder. The emitted row comes from a fresh host
-// V41CompressorPool over the ring rows, so the ring and host-staged sessions
-// share one arithmetic; numerical device parity is
-// TestVulkanV41CompressorRingMatchesPool in internal/compute.
 type v41RingTestBackend struct {
 	*v41DenseTestBackend
 	ring        bool
@@ -153,11 +148,6 @@ func TestV41CompressorRingSlotHoldsExactBits(t *testing.T) {
 }
 
 // fak-test:runtime medium est=10s lane=default
-// Every decode token stores one ring row per compressed source layer with no
-// readback, and each closed group costs one readback instead of 2*ratio
-// projection readbacks. Logits stay bit-identical to the host-staged session,
-// both from an even prefix (empty partial group) and an odd one, where the
-// prefill-seeded row is reseeded once per layer.
 func TestV41CompressorRingDecodeMatchesHostStaged(t *testing.T) {
 	for _, prefixLen := range []int{4, 3} {
 		m, s, rb, h, hb := v41RingSessions(t)
@@ -180,8 +170,6 @@ func TestV41CompressorRingDecodeMatchesHostStaged(t *testing.T) {
 		if got != want || rb.stores != want.Stores || rb.emits != want.Emits {
 			t.Fatalf("prefix %d ring stats %+v (backend stores=%d emits=%d), want %+v", prefixLen, got, rb.stores, rb.emits, want)
 		}
-		// The host-staged control reads 2*ratio projection rows per closed group
-		// (its pool is on the host here); the ring reads one emitted row.
 		saved := (hb.reads - hostReads) - (rb.reads - ringReads)
 		if wantSaved := (2*ratio - 1) * groups * layers; saved != wantSaved {
 			t.Fatalf("prefix %d readbacks saved %d, want %d", prefixLen, saved, wantSaved)
@@ -190,9 +178,6 @@ func TestV41CompressorRingDecodeMatchesHostStaged(t *testing.T) {
 }
 
 // fak-test:runtime medium est=10s lane=default
-// A restore into a fresh session (empty ring) of a snapshot taken mid-group
-// must reseed the retained row from the host input before the group closes,
-// after the source session's ring has already moved past that group.
 func TestV41CompressorRingReseedsAfterRestore(t *testing.T) {
 	m, s, rb, h, _ := v41RingSessions(t)
 	layers := m.Cfg.NumLayers
@@ -222,9 +207,6 @@ func TestV41CompressorRingReseedsAfterRestore(t *testing.T) {
 }
 
 // fak-test:runtime medium est=10s lane=default
-// A step that stores ring rows and then fails in a later layer rolls back; the
-// production fallback commits the token and decode continues on the ring with
-// logits bit-identical to a host-staged session given the same failure.
 func TestV41CompressorRingSurvivesFailedStep(t *testing.T) {
 	m, s, rb, h, _ := v41RingSessions(t)
 	last := m.Cfg.NumLayers - 1
@@ -248,8 +230,6 @@ func TestV41CompressorRingSurvivesFailedStep(t *testing.T) {
 }
 
 // fak-test:runtime medium est=10s lane=default
-// The ring is selected only for the session's canonical native projection and
-// stays one switch away; both declines keep the host-staged arithmetic.
 func TestV41CompressorRingDeclines(t *testing.T) {
 	t.Run("env off", func(t *testing.T) {
 		t.Setenv(v41CompressorRingEnv, "0")
@@ -279,8 +259,6 @@ func TestV41CompressorRingDeclines(t *testing.T) {
 }
 
 // fak-test:runtime medium est=10s lane=default
-// A selected ring failure, or a non-finite group, closes the session with the
-// ring's path and the original cause; nothing is replayed on the host.
 func TestV41CompressorRingFailureClosesSession(t *testing.T) {
 	fault := &compute.BackendError{Backend: "test-device", Class: compute.VulkanClassExecutionFailed, Err: compute.ErrVulkanExecutionFailed}
 	for _, tc := range []struct {

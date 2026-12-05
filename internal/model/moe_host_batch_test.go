@@ -6,11 +6,6 @@ import (
 	"testing"
 )
 
-// TestBatchedExpertDeltaMatchesLoop pins lever 2's core invariant: batchedExpertDelta
-// (one parFor per projection across experts) is BIT-IDENTICAL to the per-expert loop
-// (q4kMatRows gate/up -> SwiGLU -> kQuantMatRows down, gate-weighted sum). It runs both
-// int8-on and int8-off, asserting max|Δ|==0 — the batched dispatch only reassigns which
-// core computes a row, never the per-row reduction, so the result must match exactly.
 func TestBatchedExpertDeltaMatchesLoop(t *testing.T) {
 	const H, MI, K = 768, 512, 4 // small but realistic shapes; in multiples of 256
 	cfg := Config{HiddenSize: H, IntermediateSize: MI, MoEIntermediateSize: MI}

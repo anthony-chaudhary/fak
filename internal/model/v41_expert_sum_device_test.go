@@ -9,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41SumTestBackend owns copied storage per upload, so a seam that mutates an
-// input or reads a freed row is visible. DeviceMemory tests routing only.
 type v41SumTestBackend struct {
 	compute.Backend
 	observation *v41SumTestObservation
@@ -23,9 +21,6 @@ type v41SumTestBackend struct {
 	nanRead     bool
 }
 
-// Optional diagnostic only. These are CPU-recorder HAL calls and logical
-// owned tensor payloads, never physical transfers, submissions, fences or RSS.
-// Existing fixtures leave observation nil, preserving their recorder behavior.
 type v41SumTestObservation struct {
 	uploadBytes, returnedBytes uint64
 	readAttempts, readReturned int
@@ -153,7 +148,6 @@ func TestV41RoutedSumDeviceMatchesHostBits(t *testing.T) {
 			rows[0][1], rows[1][1], rows[2][1] = math.Float32frombits(1), math.Float32frombits(3), -math.Float32frombits(2)
 		}},
 		{"cancellation-order", []routePick{{expert: 3}, {expert: 1}, {expert: 2}}, func(rows [][]float32) {
-			// (1e8 + 1) - 1e8 differs from 1e8 - 1e8 + 1 only by order.
 			rows[0][2], rows[1][2], rows[2][2] = -1e8, 1e8, 1
 		}},
 	}

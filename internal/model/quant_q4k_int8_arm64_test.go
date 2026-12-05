@@ -7,13 +7,6 @@ import (
 	"testing"
 )
 
-// TestQ4KReduceAsmMatchesScalar pins the NEON SDOT reduction kernel to the scalar reference on the
-// integer reductions it owns (IS = Σ nibble*qx, SS = Σ qx), bit-for-bit. This is the whole asm
-// correctness story for the resident-Q4_K int8 path: the float combine is shared Go, so once the
-// int32 reductions match, the full asm-path dot equals the scalar-int8-path dot exactly. SDOT and
-// the ones-vector sum are associative with no overflow on these ranges, so any lane order yields
-// the same int32 — a mismatch here means a real unpack/sign/ordering bug in the asm. Skips on a
-// part without FEAT_DotProd (where the dispatcher never calls the asm).
 func TestQ4KReduceAsmMatchesScalar(t *testing.T) {
 	if !detectDotProd() {
 		t.Skip("FEAT_DotProd (asimddp) not available — q4k asm inactive")

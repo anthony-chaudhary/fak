@@ -32,8 +32,6 @@ func dsparkSupportHeader(t *testing.T) V41DSparkGGUFHeader {
 // fak-test:justify why=regression when=changed:internal/model/v41_dspark_support.go
 // fak-test:runtime fast est=50ms lane=default
 func TestDeepSeekV41DSparkSupportMetadata(t *testing.T) {
-	// Full independently spelled destination inventory is exercised through
-	// ggufload.File.Config; this table isolates config and metadata invariants.
 	h := dsparkSupportHeader(t)
 	cfg, err := ValidateV41DSparkGGUFHeader(h)
 	if err != nil {

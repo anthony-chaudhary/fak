@@ -11,8 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Reuse the actual cpu-ref recorder and the first two independent prefix seeds.
-// Extra lanes have distinct positions, tokens, caches and deep-owned state.
 func newV41SharedHeadCardinalityFixture(t *testing.T, m *Model) v41SharedHeadFixture {
 	t.Helper()
 	f := newV41SharedHeadFixture(t, m)
@@ -32,7 +30,6 @@ func newV41SharedHeadCardinalityFixture(t *testing.T, m *Model) v41SharedHeadFix
 		s.v41Forward, ref.v41Forward = snapshot.clone().restore(), snapshot.clone().restore()
 		for _, st := range []*v41ForwardState{s.v41State(), ref.v41State()} {
 			for _, state := range st.layers {
-				// Exercise restoration of the overwritten row, not only its cursor.
 				slot := state.nextWindowPos % state.windowSize
 				state.window[slot] = append([]float32(nil), state.window[0]...)
 			}
@@ -64,10 +61,6 @@ func newV41SharedHeadCardinalityFixture(t *testing.T, m *Model) v41SharedHeadFix
 	return f
 }
 
-// Every row uses cpu-ref's real MatMul/BatchedMatMul with identical F32/Q2_K/
-// Q5_K/Q6_K reduction order. The fixture and four scalar oracles are reused within
-// each dtype; each case restores independently owned full continuation state.
-// This qualifies software semantics only, not physical Vulkan or throughput.
 // fak-test:runtime medium est=8s lane=default
 func TestV41StepCohortSharedHeadCardinality(t *testing.T) {
 	t.Setenv(v41StepBatchEnv, "1")
@@ -125,8 +118,6 @@ func TestV41StepCohortSharedHeadCardinality(t *testing.T) {
 				t.Fatalf("scalar oracle head rows=%v", f.b.headRows)
 			}
 			wantInputs := append([][]float32(nil), f.b.headInputs...)
-			// Rank-one norm weights are persistent uploads in this recorder.
-			// After scalar warmup, every cohort must retain exactly that set.
 			resident := maps.Clone(f.b.live)
 			for lane, input := range f.lanes {
 				if !reflect.DeepEqual(captureV41ForwardSnapshot(input.session.v41Forward), f.before[lane]) {
@@ -240,8 +231,6 @@ func TestV41StepCohortSharedHeadCardinality(t *testing.T) {
 					if operations != 1 || f.b.freeAttempts != 2 || len(f.b.headTensors) != 0 || len(f.b.headOutputs) != 0 || !reflect.DeepEqual(f.b.live, resident) {
 						t.Fatalf("head operations=%d frees=%d live=%d resident=%d or transient head tensors leaked", operations, f.b.freeAttempts, len(f.b.live), len(resident))
 					}
-					// Attribution counts the actual projection, including rows whose
-					// contexts were cancelled after it; it must not count commits.
 					after := m.V41ExpertFaultAttribution().Decode
 					if after.HeadProjectionDeviceCalls-before.HeadProjectionDeviceCalls != 1 || after.HeadProjectionDeviceRows-before.HeadProjectionDeviceRows != rows || after.HeadProjectionHostCalls != before.HeadProjectionHostCalls || after.HeadProjectionHostRows != before.HeadProjectionHostRows || after.HeadProjectionActivationUploadBytes-before.HeadProjectionActivationUploadBytes != int64(4*rows*m.Cfg.HiddenSize) || after.HeadProjectionReadbackBytes-before.HeadProjectionReadbackBytes != int64(4*rows*m.Cfg.VocabSize) {
 						t.Fatalf("head attribution did not count one actual %d-row operation without host replay: before=%+v after=%+v", rows, before, after)

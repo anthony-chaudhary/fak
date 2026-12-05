@@ -41,7 +41,6 @@ func TestSyncResponseWriter_BasicAndIdempotence(t *testing.T) {
 	if got := sw.Unwrap(); got != rec {
 		t.Fatalf("Unwrap = %v, want %v", got, rec)
 	}
-	// Idempotence check: wrapping an existing syncResponseWriter returns it as-is.
 	sw2 := newSyncResponseWriter(sw)
 	if sw2 != sw {
 		t.Fatalf("newSyncResponseWriter(sw) returned %v, want %v", sw2, sw)

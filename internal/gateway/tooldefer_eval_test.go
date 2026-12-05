@@ -2,17 +2,11 @@ package gateway
 
 import "testing"
 
-// tooldefer_eval_test.go witnesses the #3533 held-accuracy fault-in-recall eval: the gate
-// holds on the production transform (deferral loses no capability), the fixed eval set only
-// requires genuinely-cold tools, and the per-tool recall check catches every way a tool
-// could become unreachable (dropped, unsearchable, or schema-mangled).
-
 func TestDeferHeldAccuracyGateHolds(t *testing.T) {
 	rep := DeferHeldAccuracyReport()
 	if rep.Total != len(defaultHeldAccuracyTasks) {
 		t.Fatalf("Total=%d, want %d", rep.Total, len(defaultHeldAccuracyTasks))
 	}
-	// Every cold tool must survive deferral faultable-in, so armed matches ablated matches total.
 	if rep.AblatedPass != rep.Total {
 		t.Fatalf("ablated pass=%d, want %d (every tool is eagerly present in its own body)", rep.AblatedPass, rep.Total)
 	}
@@ -26,7 +20,6 @@ func TestDeferHeldAccuracyGateHolds(t *testing.T) {
 	if len(rep.Offenders) != 0 {
 		t.Fatalf("no offenders expected when the gate holds, got %v", rep.Offenders)
 	}
-	// Honesty: this is a mechanical recall witness, never a live-model accuracy claim.
 	if rep.LiveAccuracyClaimAllowed {
 		t.Fatalf("held-accuracy eval must NOT allow a live-model accuracy claim (that is #3536)")
 	}
@@ -50,7 +43,6 @@ func TestToolFaultableInCatchesRegressions(t *testing.T) {
 	schema := []byte(`{"type":"object"}`)
 	search := `{"type":"` + toolSearchToolType + `","name":"` + toolSearchToolName + `"}`
 
-	// Valid: present + defer_loading + a tool_search_tool + schema intact -> faultable-in.
 	valid := `{"tools":[{"name":"mcp__x__t","input_schema":{"type":"object"},"defer_loading":true},` + search + `]}`
 	if ok, why := toolFaultableIn([]byte(valid), "mcp__x__t", schema); !ok {
 		t.Fatalf("a valid deferred tool must be faultable-in, got failure %q", why)
@@ -73,13 +65,7 @@ func TestToolFaultableInCatchesRegressions(t *testing.T) {
 	}
 }
 
-// TestHeldAccuracyNamesOffenderOnDrop drives the fold's offender path: a task whose required
-// tool the transform cannot keep faultable-in (here: a tool already carrying defer_loading in
-// the input, which makes the transform stand down so the tool ends up neither freshly deferred
-// with a search tool nor hot) must red the gate and NAME the tool.
 func TestHeldAccuracyNamesOffenderOnDrop(t *testing.T) {
-	// A hand-built scorer scenario: reuse heldAccuracy over a task whose body we cannot control,
-	// so assert the fold semantics directly on a synthetic result set instead.
 	rep := foldHeldAccuracyResults([]HeldAccuracyResult{
 		{Task: HeldAccuracyTask{Tool: "mcp__ok__a"}, AblatedPass: true, ArmedPass: true},
 		{Task: HeldAccuracyTask{Tool: "mcp__lost__b"}, AblatedPass: true, ArmedPass: false, Reason: "dropped"},

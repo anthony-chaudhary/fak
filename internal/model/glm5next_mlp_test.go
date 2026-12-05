@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// legacyExecuteSwiGLU is the PRE-#13452 body, transcribed verbatim from the commit
-// before the migration. It is the independent original-arithmetic oracle: the
-// migrated executeSwiGLU is compared against it with math.Float32bits over the same
-// weights and inputs. In particular it pins the projection reduction order, the
-// default SiLU formula and the down-projection loop order.
 func legacyExecuteSwiGLU(x, WAct, WUp, WDown []float32, inDim, interDim int) []float32 {
 	inter := make([]float32, interDim)
 	for i := 0; i < interDim; i++ {
@@ -35,11 +30,6 @@ func legacyExecuteSwiGLU(x, WAct, WUp, WDown []float32, inDim, interDim int) []f
 	return out
 }
 
-// TestGLM5NextExecuteSwiGLUFFNGatedParity proves the migrated executeSwiGLU is
-// bit-identical to the pre-refactor loop over the model's own dense and sparse
-// consumers. It exercises the real consumer path (ExecuteGLM5NextDenseMLP and
-// ExecuteGLM5NextSparseMoE) rather than the bare helper, and compares with
-// math.Float32bits, not a tolerance.
 func TestGLM5NextExecuteSwiGLUFFNGatedParity(t *testing.T) {
 	t.Run("dense consumer", func(t *testing.T) {
 		const inDim, interDim = 5, 7
@@ -83,8 +73,6 @@ func TestGLM5NextExecuteSwiGLUFFNGatedParity(t *testing.T) {
 			Weights:       []float32{0.6, 0.3, 0.1},
 		}
 
-		// Independent oracle: shared + weighted routed experts, each through the
-		// pre-refactor executeSwiGLU body.
 		want := make([]float32, inDim)
 		shared := legacyExecuteSwiGLU(x, params.SharedExpert.WAct, params.SharedExpert.WUp, params.SharedExpert.WDown, inDim, interDim)
 		for i := range want {
@@ -104,9 +92,6 @@ func TestGLM5NextExecuteSwiGLUFFNGatedParity(t *testing.T) {
 
 	t.Run("special values preserved", func(t *testing.T) {
 		const inDim, interDim = 1, 3
-		// A gate value large enough that silu saturates toward 1, plus a zero row,
-		// exercises the activation endpoint and signed-zero payload through the
-		// shared helper without any tolerance substitution.
 		x := []float32{1}
 		p := GLM5NextDenseMLPParams{
 			InDim:    inDim,
@@ -121,8 +106,6 @@ func TestGLM5NextExecuteSwiGLUFFNGatedParity(t *testing.T) {
 	})
 }
 
-// glm5NextValues builds a deterministic weight slice from a per-index formula so
-// the parity oracle and the production path consume identical bits.
 func glm5NextValues(n int, scale float32) []float32 {
 	v := make([]float32, n)
 	for i := range v {
@@ -162,7 +145,6 @@ func TestExecuteGLM5NextDenseMLP(t *testing.T) {
 		t.Fatalf("len(out) = %d, want %d", len(out), inDim)
 	}
 
-	// Verify non-zero output
 	for i, v := range out {
 		if v == 0 {
 			t.Fatalf("dense MLP output[%d] = 0", i)
@@ -203,7 +185,6 @@ func TestExecuteGLM5NextSparseMoE(t *testing.T) {
 		RoutedExperts: routed,
 	}
 
-	// Route to expert 0 and expert 1 with weights 0.6 and 0.4
 	route := GLM5NextMoERouteResult{
 		ExpertIndices: []int{0, 1},
 		Weights:       []float32{0.6, 0.4},

@@ -9,19 +9,11 @@ import (
 )
 
 var (
-	// ErrV4ExpertNotFound reports a well-formed routed-expert tensor that is not
-	// present in the indexed safetensors source.
-	ErrV4ExpertNotFound = errors.New("v4 routed expert tensor not found")
-	// ErrV4ExpertNotRouted reports a request for a tensor outside the routed-
-	// expert class. Callers must keep always-resident tensors on their own path.
+	ErrV4ExpertNotFound  = errors.New("v4 routed expert tensor not found")
 	ErrV4ExpertNotRouted = errors.New("v4 tensor is not a routed expert")
-	// ErrV4ExpertMetadata reports malformed routed-expert identity or bounds in
-	// the source header. Construction fails before any tensor payload is read.
-	ErrV4ExpertMetadata = errors.New("invalid v4 routed expert metadata")
+	ErrV4ExpertMetadata  = errors.New("invalid v4 routed expert metadata")
 )
 
-// v4ExpertTensor is one selectively-read routed-expert tensor. Bytes contains
-// exactly the safetensors data range and never includes another tensor.
 type v4ExpertTensor struct {
 	Name  string
 	Dtype string
@@ -29,9 +21,6 @@ type v4ExpertTensor struct {
 	Bytes []byte
 }
 
-// v4ExpertSource indexes routed-expert metadata while retaining the existing
-// ReaderAt-backed safetensors file as the payload tier. Constructing the source
-// reads only the already-loaded header; read faults exactly one requested range.
 type v4ExpertSource struct {
 	file    *safetensorsFile
 	entries map[string]stEntry
@@ -70,8 +59,6 @@ func newV4ExpertSource(sf *safetensorsFile) (*v4ExpertSource, error) {
 	return s, nil
 }
 
-// read returns one exact routed-expert range. Classification and lookup happen
-// before tensorBytes, so rejected requests perform no tensor-data IO.
 func (s *v4ExpertSource) read(name string) (v4ExpertTensor, error) {
 	class, ok := classifyV4Tensor(name)
 	if !ok || class != V4ClassRoutedExpert {

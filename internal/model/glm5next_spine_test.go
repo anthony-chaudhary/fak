@@ -77,7 +77,6 @@ func TestGLM5NextAcceptsUnquantizedBF16Envelope(t *testing.T) {
 	if err := json.Unmarshal(raw, &v); err != nil {
 		t.Fatal(err)
 	}
-	// Delete quantization_config for the official reference BF16 checkpoint
 	delete(v, "quantization_config")
 	bf16Bytes, err := json.Marshal(v)
 	if err != nil {
@@ -211,7 +210,6 @@ func TestGLM5NextConfigCadenceHelpers(t *testing.T) {
 		t.Fatalf("cadence counts mismatch: kda=%d (want 34), dsa=%d (want 11)", kdaCount, dsaCount)
 	}
 
-	// Non-GLM config should return false
 	nonGLM := Config{GLM5Next: false}
 	for l := 0; l < 45; l++ {
 		if nonGLM.IsGLM5NextKDALayer(l) || nonGLM.IsGLM5NextDSALayer(l) || nonGLM.IsGLM5NextDenseMLP(l) || nonGLM.IsGLM5NextSparseMoE(l) {

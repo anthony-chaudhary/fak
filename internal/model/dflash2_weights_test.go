@@ -209,8 +209,6 @@ func TestDFlash2WeightsRejectMetadata(t *testing.T) {
 func TestDFlash2WeightsRejectSizeHashAndHeaderBudget(t *testing.T) {
 	t.Parallel()
 	file, c := dflash2TestFixture(t)
-	// An inconsistent source must not authenticate a different header than the
-	// one parsed. Old parse-then-full-reread hashing would accept this source.
 	headerLength := int(binary.LittleEndian.Uint64(file))
 	changed := append([]byte(nil), file...)
 	copy(changed[8:8+headerLength], strings.Replace(string(file[8:8+headerLength]), `"pt"`, `"np"`, 1))
@@ -357,7 +355,6 @@ func TestDFlash2WeightsCloseWaitsForRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Release precedes cleanup Close even on an assertion failure.
 	t.Cleanup(func() { _ = w.Close() })
 	t.Cleanup(unblock)
 	block.Store(true)

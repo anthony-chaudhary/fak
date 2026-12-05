@@ -20,9 +20,6 @@ func v41HybridCounter(key string) int64 {
 	return v.(*expvar.Int).Value()
 }
 
-// TestHostiqExpertQ8KernelMatchesLayerReference: one routed expert through the hostiq q8
-// kernel equals hostiqLayerForwardLimitScratch on the same activation, bit for bit, with the
-// swiglu_limit clamp engaged.
 func TestHostiqExpertQ8KernelMatchesLayerReference(t *testing.T) {
 	const dim, ffn = 512, 256
 	const limit = float32(4)
@@ -32,8 +29,6 @@ func TestHostiqExpertQ8KernelMatchesLayerReference(t *testing.T) {
 	down := hostiqRandMatrix(rng, hostiq.IQ2XXS, dim, ffn)
 	x := pagingRandVec(rng, dim)
 
-	// Quantize once with the hostiq contract and hand the same blocks to the kernel as a v41Q8Row,
-	// so the comparison exercises the conversion and the expert math, not a second quantizer.
 	blocks, err := hostiq.QuantizeTokens(x, 1, dim)
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +98,6 @@ func TestV41HybridHostRoutedGateAndCounters(t *testing.T) {
 	m := &Model{}
 	m.Cfg.HiddenSize = dim
 
-	// Flag off: nothing handled, nothing counted.
 	t.Setenv(V41StaticPlacementEnvVar, "")
 	base := v41HybridCounter(v41HybridVarHostCalls)
 	if _, handled, _ := m.v41HybridHostRouted(5, hidden, picks); handled {

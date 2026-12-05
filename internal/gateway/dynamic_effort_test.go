@@ -16,7 +16,6 @@ import (
 func TestDynamicEffort(t *testing.T) {
 	sessionID := "sess-dyn-effort-42"
 
-	// Turn 1: User Prompt (initial planning / decomposition) -> budget 2048 / high
 	msgsTurn1 := []agent.Message{
 		{
 			Role:    agent.RoleUser,
@@ -70,7 +69,6 @@ func TestDynamicEffort(t *testing.T) {
 		t.Fatalf("turn 1: prompt prefix mutated during dynamic effort modulation")
 	}
 
-	// Turn 2: Tool Emission happened, now Tool Result (routine file read output) -> budget 0 / none
 	toolCall1 := agent.ToolCall{
 		ID: "call_read_1",
 		Function: agent.Func{
@@ -139,7 +137,6 @@ func TestDynamicEffort(t *testing.T) {
 		t.Fatalf("turn 2: prompt prefix mutated during dynamic effort modulation")
 	}
 
-	// Turn 3: Next Tool Call emitted (subsequent tool output: routine list_dir) -> budget 0 / none
 	toolCall2 := agent.ToolCall{
 		ID: "call_list_2",
 		Function: agent.Func{
@@ -210,7 +207,6 @@ func TestDynamicEffort(t *testing.T) {
 		t.Fatalf("turn 3: prompt prefix mutated during dynamic effort modulation")
 	}
 
-	// Turn 4: Test failure in tool output -> budget 2048 / high (error recovery)
 	toolCall3 := agent.ToolCall{
 		ID: "call_test_3",
 		Function: agent.Func{
@@ -283,7 +279,6 @@ func TestDynamicEffort(t *testing.T) {
 		t.Fatalf("turn 4: prompt prefix mutated during dynamic effort modulation")
 	}
 
-	// Turn 5: Final Synthesis prompt -> budget 1024 / medium (CategoryDiagnostic)
 	msgsTurn5 := []agent.Message{
 		msgsTurn4[0],
 		msgsTurn4[1],
@@ -351,7 +346,6 @@ func TestDynamicEffort(t *testing.T) {
 		t.Fatalf("turn 5: prompt prefix mutated during dynamic effort modulation")
 	}
 
-	// Verify the exact budget sequence: [2048, 0, 0, 2048, 1024]
 	gotBudgets := []int{
 		dec1.AllocatedBudget,
 		dec2.AllocatedBudget,
@@ -364,7 +358,6 @@ func TestDynamicEffort(t *testing.T) {
 		t.Fatalf("thinkingBudget trajectory mismatch:\n  got:  %v\n  want: %v", gotBudgets, wantBudgets)
 	}
 
-	// Verify the exact effort sequence: [high, none, none, high, medium]
 	gotEfforts := []string{
 		string(dec1.Effort),
 		string(dec2.Effort),
@@ -377,7 +370,6 @@ func TestDynamicEffort(t *testing.T) {
 		t.Fatalf("effort trajectory mismatch:\n  got:  %v\n  want: %v", gotEfforts, wantEfforts)
 	}
 
-	// Verify session continuity (AffinityKey preserved across all turns)
 	turns := []*ChatRequest{reqTurn1, reqTurn2, reqTurn3, reqTurn4, reqTurn5}
 	for i, req := range turns {
 		if req.AffinityKey != sessionID {
@@ -385,7 +377,6 @@ func TestDynamicEffort(t *testing.T) {
 		}
 	}
 
-	// Verify DynamicEffortDecision metrics across all decisions
 	decisions := []*DynamicEffortDecision{dec1, dec2, dec3, dec4, dec5}
 	for i, dec := range decisions {
 		if dec.Reason == "" {
@@ -399,7 +390,6 @@ func TestDynamicEffort(t *testing.T) {
 		}
 	}
 
-	// Verify reasoning effort overrides when caller sets an initial divergent effort
 	reqOverride := &ChatRequest{
 		Model:           "gemini-2.5-flash",
 		ReasoningEffort: "low",
@@ -417,7 +407,6 @@ func TestDynamicEffort(t *testing.T) {
 		t.Errorf("reasoning effort override budget: got %d, want 2048", decOverride.AllocatedBudget)
 	}
 
-	// Verify message preservation
 	if !ValidateMessagesPreserved(msgsTurn1, msgsTurn5) {
 		t.Errorf("turn 1 messages not byte-preserved in turn 5")
 	}
@@ -485,7 +474,6 @@ func TestDynamicEffort_GeminiJSONModulation(t *testing.T) {
 		t.Errorf("budget: got %d, want 2048", dec.AllocatedBudget)
 	}
 
-	// Verify prefix bytes remain bit-identical
 	prefixAfter, err := ExtractPromptPrefixFromJSON(modulated)
 	if err != nil {
 		t.Fatalf("extract prefix after: %v", err)
@@ -494,7 +482,6 @@ func TestDynamicEffort_GeminiJSONModulation(t *testing.T) {
 		t.Fatalf("gemini json: prompt prefix mutated during modulation")
 	}
 
-	// Verify generationConfig.thinkingConfig injected
 	var root map[string]json.RawMessage
 	if err := json.Unmarshal(modulated, &root); err != nil {
 		t.Fatalf("unmarshal modulated: %v", err)
@@ -511,14 +498,12 @@ func TestDynamicEffort_GeminiJSONModulation(t *testing.T) {
 		t.Errorf("thinkingBudget: got %d, want 2048", thinkCfg["thinkingBudget"])
 	}
 
-	// Verify session identity preserved
 	var sessID string
 	_ = json.Unmarshal(root["session_id"], &sessID)
 	if sessID != "gemini-session-999" {
 		t.Errorf("session_id: got %s, want gemini-session-999", sessID)
 	}
 
-	// Modulate with zero budget -> thinkingBudget must be explicitly 0
 	zeroDec := agentopt.TurnEffortDecision{
 		Effort:          agentopt.EffortNone,
 		Category:        agentopt.CategoryRoutineTool,
@@ -607,7 +592,6 @@ func TestDynamicEffort_AnthropicJSONModulation(t *testing.T) {
 		t.Errorf("thinking: got %+v, want enabled/2048", thinkCfg)
 	}
 
-	// Disable thinking (zero budget)
 	zeroDec := agentopt.TurnEffortDecision{
 		Effort:          agentopt.EffortNone,
 		AllocatedBudget: 0,
@@ -796,7 +780,6 @@ func TestDynamicEffort_ModelSupportDetection(t *testing.T) {
 		}
 	}
 
-	// Explicit override
 	if !RequestSupportsThinking("gpt-4o", true) {
 		t.Errorf("explicit thinking config must be supported regardless of model name")
 	}
@@ -830,7 +813,6 @@ func TestDynamicEffort_ServerHookIntegration(t *testing.T) {
 }
 
 func TestModulateOpenAIJSON_MapsEffortNoneToLow(t *testing.T) {
-	// 1. OpenAI reasoning models: o1, o3-mini, o4 should map EffortNone to "low"
 	reasoningModels := []string{"o1", "o3-mini", "o4", "o1-mini", "o4-mini"}
 	for _, model := range reasoningModels {
 		raw := []byte(fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"hello"}]}`, model))
@@ -861,7 +843,6 @@ func TestModulateOpenAIJSON_MapsEffortNoneToLow(t *testing.T) {
 		}
 	}
 
-	// 2. OpenAI reasoning models preserve valid tiers: low, medium, high
 	tiers := []struct {
 		tier agentopt.EffortTier
 		want string
@@ -888,7 +869,6 @@ func TestModulateOpenAIJSON_MapsEffortNoneToLow(t *testing.T) {
 		}
 	}
 
-	// 3. Non-reasoning models: gpt-4o, gpt-4o-mini should NOT have reasoning_effort injected
 	nonReasoningModels := []string{"gpt-4o", "gpt-4o-mini", "gpt-4", "gpt-3.5-turbo"}
 	for _, model := range nonReasoningModels {
 		for _, tier := range []agentopt.EffortTier{agentopt.EffortNone, agentopt.EffortLow, agentopt.EffortMedium, agentopt.EffortHigh} {
@@ -911,7 +891,6 @@ func TestModulateOpenAIJSON_MapsEffortNoneToLow(t *testing.T) {
 			}
 		}
 
-		// Also verify that if reasoning_effort was somehow present in non-reasoning model request, it is stripped
 		rawWithEffort := []byte(fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"hello"}],"reasoning_effort":"high"}`, model))
 		decision := agentopt.TurnEffortDecision{Effort: agentopt.EffortNone}
 		modulated, err := ModulateOpenAIJSON(rawWithEffort, decision)
@@ -925,7 +904,6 @@ func TestModulateOpenAIJSON_MapsEffortNoneToLow(t *testing.T) {
 		}
 	}
 
-	// 4. Test via ApplyDynamicEffortToOpenAIJSON
 	rawRoutine := []byte(`{
 		"model": "o1",
 		"messages": [

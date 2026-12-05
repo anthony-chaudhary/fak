@@ -76,8 +76,6 @@ func (b *v41ExactNormOwnershipBackend) Free(x compute.Tensor) {
 	}
 }
 
-// CPU storage witnesses model ownership and failure handling, not native frees.
-// The real model-owned gain pool must survive a session's rejected output.
 // fak-test:runtime fast est=50ms lane=default
 func TestV41ExactNormOutputOwnership(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {
@@ -95,7 +93,6 @@ func TestV41ExactNormOutputOwnership(t *testing.T) {
 				b.cleanup = &compute.BackendError{Backend: "exact-norm-recorder", Class: compute.VulkanClassExecutionFailed, Err: errors.New("output cleanup failure")}
 			}
 			t.Cleanup(func() {
-				// End injected transient faults before actual model teardown.
 				b.cleanup = nil
 				if err := m.CloseWeights(); err != nil {
 					t.Error(err)

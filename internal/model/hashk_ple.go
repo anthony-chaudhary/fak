@@ -1,14 +1,5 @@
 package model
 
-// HashK dual-subtable PLE table compression for Apple Silicon & AMD APUs (Issue #11108).
-//
-// Dual-subtable slot mapping:
-//   uint64_t x_sub = (local_idx + 1) * 2862933555777941757ULL + SALTS[sub] + head * 998244353ULL;
-//
-// Gathers 80-dim embedding slices from Subtable 0 and Subtable 1, concatenates to 160 dims,
-// and bypasses the ridge regression matrix Wh ≈ I_160 (saving 409,600 MACs/token across 16 heads).
-// Provides 4x compression from 51.2 GB to 12.8 GB for 320M tokens in unified memory.
-
 // HashKSalt defines the standard salts for Subtable 0 and Subtable 1 (airawatraj).
 var HashKSalt = [2]uint64{
 	0x517cc1b727220a95, // Subtable 0 salt
@@ -45,8 +36,6 @@ func SplitMix64(x uint64) uint64 {
 	return z ^ (z >> 31)
 }
 
-// ComputeHashKSlot computes the compressed subtable slot index for a given token index.
-// Formula: x_sub = (local_idx + 1) * 2862933555777941757ULL + SALTS[sub] + head * 998244353ULL
 func ComputeHashKSlot(localIdx uint64, subtableIdx int, headIdx uint64, numSlots uint64) uint64 {
 	return ComputeHashKSlotWithSalt(localIdx, subtableIdx, headIdx, numSlots, HashKSalt)
 }
@@ -115,9 +104,6 @@ func (h *HashKRouter) ComputeSlot(localIdx uint64, subtableIdx int, headIdx uint
 	return ComputeHashKSlotWithSalt(localIdx, subtableIdx, headIdx, h.NumSlotsPerSub, h.Salts)
 }
 
-// GatherHashKEmbedding gathers 80-dim slices from subtable 0 and subtable 1,
-// concatenates them to a 160-dim vector, and bypasses the ridge matrix Wh ≈ I_160
-// (eliminating 409,600 MACs/token across 16 heads).
 func (h *HashKRouter) GatherHashKEmbedding(subtable0, subtable1 []float32, tokenIdx, headIdx uint64) []float32 {
 	out := make([]float32, h.FullDim)
 	h.GatherHashKEmbeddingInto(subtable0, subtable1, tokenIdx, headIdx, out)
@@ -140,14 +126,8 @@ func (h *HashKRouter) GatherHashKEmbeddingInto(subtable0, subtable1 []float32, t
 	if offset1+h.SubtableDim <= len(subtable1) {
 		copy(dst[h.SubtableDim:h.FullDim], subtable1[offset1:offset1+h.SubtableDim])
 	}
-	// Ridge matrix Wh ≈ I_160 bypass:
-	// Because all rows hashing to a slot are exchangeable random variables drawn from
-	// the same distribution, the optimal linear least-squares estimator Wh converges to
-	// the identity matrix I_160. Bypassing it avoids 409,600 MACs/token with zero quality loss.
 }
 
-// GatherHashKEmbedding is a convenience function that gathers dual-subtable embedding slices
-// using the provided router (or the default R=4 router if nil).
 func GatherHashKEmbedding(subtable0, subtable1 []float32, tokenIdx, headIdx uint64, router *HashKRouter) []float32 {
 	if router == nil {
 		router = NewHashKRouter(DefaultHashKVocab, DefaultHashKCompressionRate, DefaultHashKFullDim)
@@ -172,14 +152,10 @@ type HashKMemoryStats struct {
 	RidgeMACsSaved    uint64  // Saved multiply-accumulates per token by bypassing Wh ≈ I_160
 }
 
-// MemoryAccounting computes memory metrics for the router configuration.
-// Default assumes FP8 (1 byte per element) as used in Qwen3.8-Flash-Next PLE tables.
 func (h *HashKRouter) MemoryAccounting(bytesPerElem int) HashKMemoryStats {
 	return ComputeHashKMemoryStats(h.TotalVocabulary, h.CompressionRate, h.FullDim, bytesPerElem)
 }
 
-// ComputeHashKMemoryStats computes memory accounting for a given vocabulary size and dimension.
-// bytesPerElem is 1 for FP8 (OCP FP8 E4M3 standard in Qwen3.8 PLE).
 func ComputeHashKMemoryStats(totalVocab, compressionRate uint64, fullDim int, bytesPerElem int) HashKMemoryStats {
 	if compressionRate == 0 {
 		compressionRate = DefaultHashKCompressionRate
@@ -249,8 +225,6 @@ func (t *HashKPLETable) Gather(tokenIdx, headIdx uint64) []float32 {
 	return t.Router.GatherHashKEmbedding(t.Subtable0, t.Subtable1, tokenIdx, headIdx)
 }
 
-// GatherBatch gathers embeddings for multiple tokens across all heads.
-// Output shape: [len(tokens) * NumHeads * FullDim].
 func (t *HashKPLETable) GatherBatch(tokens []uint64) []float32 {
 	numHeads := t.Router.NumHeads
 	if numHeads <= 0 {
@@ -269,8 +243,6 @@ func (t *HashKPLETable) GatherBatch(tokens []uint64) []float32 {
 	return out
 }
 
-// HashKPLETableFP8 encapsulates an FP8-stored compressed dual-subtable PLE embedding table.
-// Stores 1 byte per element, occupying exactly 12.8 GB for 320M tokens.
 type HashKPLETableFP8 struct {
 	Router    *HashKRouter
 	Subtable0 []byte

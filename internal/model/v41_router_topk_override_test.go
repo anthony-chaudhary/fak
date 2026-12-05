@@ -93,8 +93,6 @@ func TestV41RouterRoutedTopKTruncatesAndRenormalises(t *testing.T) {
 						t.Fatalf("trial %d full=%v top-%d pick %d expert %d, want top-6 prefix expert %d", trial, full, n, i, pick.expert, six[i].expert)
 					}
 					gotSum += float64(pick.weight)
-					// Renormalised over the shorter list: each weight is the
-					// top-6 weight rescaled by the same prefix factor.
 					want := float64(six[i].weight) / sixSum * float64(V41RouterRouteScale)
 					if math.Abs(float64(pick.weight)-want) > 1e-5 {
 						t.Fatalf("trial %d full=%v top-%d pick %d weight %g, want %g", trial, full, n, i, pick.weight, want)
@@ -177,8 +175,6 @@ func TestV41RouterRoutedTopKAutoResolvesThroughProbe(t *testing.T) {
 	}
 }
 
-// The device seam passes cfg.TopK to the backend primitive and must publish and
-// validate rows*TopK picks for a reduced count, matching the host route.
 // fak-test:runtime fast est=20ms lane=default
 func TestV41RouterRoutedTopKDeviceSeamMatchesHost(t *testing.T) {
 	rng := rand.New(rand.NewSource(41052))
@@ -204,7 +200,6 @@ func TestV41RouterRoutedTopKDeviceSeamMatchesHost(t *testing.T) {
 			}
 		}
 
-		// Row-adapter path: one host row through the bound session primitive.
 		s := &Session{M: &Model{}, Backend: newV41RouterTestBackend()}
 		got, err := v41RouteForGeometryWith(3, a, bias, cfg, full, s.v41RouterTopKFunc())
 		if err != nil {

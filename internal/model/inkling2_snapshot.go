@@ -17,39 +17,23 @@ const (
 	inkling2SnapshotVersion = uint16(1)
 	inkling2SnapshotHeader  = len(inkling2SnapshotMagic) + 2 + sha256.Size
 
-	// Inkling2DefaultSnapshotBoundary is the default prefill-chunk token alignment
-	// at which full-state snapshots are taken for host-RAM parking.
 	Inkling2DefaultSnapshotBoundary = 512
 
-	// Inkling2DefaultParkIdleTTL is the proposed idle duration before a resident
-	// slot is snapshotted to host RAM and evicted from device memory.
 	Inkling2DefaultParkIdleTTL = 10 * time.Minute
 
-	// Inkling2DefaultParkedHostTTL is the proposed retention duration for a parked
-	// host-RAM snapshot before it is discarded.
 	Inkling2DefaultParkedHostTTL = 2 * time.Hour
 )
 
 var (
-	// ErrInkling2SnapshotIntegrity reports a corrupted, truncated, or unauthentic
-	// serialized Inkling-2 state snapshot.
 	ErrInkling2SnapshotIntegrity = errors.New("model: inkling2 state snapshot integrity check failed")
 	// ErrInkling2SnapshotVersion reports an unsupported wire format version.
 	ErrInkling2SnapshotVersion = errors.New("model: unsupported inkling2 state snapshot version")
-	// ErrInkling2SnapshotScope reports a model identity, hyperparameter, backend,
-	// or KV dtype mismatch between a snapshot and the target session.
-	ErrInkling2SnapshotScope = errors.New("model: inkling2 state snapshot scope mismatch")
+	ErrInkling2SnapshotScope   = errors.New("model: inkling2 state snapshot scope mismatch")
 	// ErrInkling2SnapshotInvalid reports structurally inconsistent snapshot fields.
-	ErrInkling2SnapshotInvalid = errors.New("model: invalid inkling2 state snapshot")
-	// ErrInkling2SnapshotUnavailable reports a session mode (such as Metal or
-	// speculative decode) that does not allow full-state host snapshots.
+	ErrInkling2SnapshotInvalid     = errors.New("model: invalid inkling2 state snapshot")
 	ErrInkling2SnapshotUnavailable = errors.New("model: inkling2 state snapshot unavailable for session")
 )
 
-// Inkling2VisitSnapshot holds one layer-visit's host-RAM state at a snapshot
-// position: global KV rows [0, Pos) or local sliding-window ring rows [Lo, Pos)
-// in position order, optional quantized KV scales (for FP8/NVFP4 global visits),
-// and the full short-conv history.
 type Inkling2VisitSnapshot struct {
 	Local  bool
 	Lo     int
@@ -61,11 +45,6 @@ type Inkling2VisitSnapshot struct {
 	Conv   []float32
 }
 
-// Inkling2VisitStateSnapshot is a complete, independently owned host-RAM snapshot of an
-// Inkling-2 scalar session at position Pos. It carries global and local-ring KV
-// rows up to Pos, short-conv histories, horizon/boundary metadata, and model
-// identity so an idle slot can park off-device and reload through a verified
-// restore.
 type Inkling2VisitStateSnapshot struct {
 	HP                Inkling2LoopHParams
 	ModelID           string
@@ -149,8 +128,6 @@ func validateInkling2SnapshotHParams(hp Inkling2LoopHParams) error {
 	return nil
 }
 
-// Validate checks structural consistency of the snapshot against its own
-// hyperparameters, KV dtype, and position. It fails closed on any discrepancy.
 func (s *Inkling2VisitStateSnapshot) Validate() error {
 	if s == nil {
 		return fmt.Errorf("%w: nil snapshot", ErrInkling2SnapshotInvalid)
@@ -228,9 +205,6 @@ func (s *Inkling2VisitStateSnapshot) Validate() error {
 	return nil
 }
 
-// VerifyScope checks that the snapshot matches the target model's hyperparameters,
-// identity, backend, and global KV dtype. Empty expectedBackend or expectedKVDType
-// skips that individual check; expectedHP and expectedModelID are always verified.
 func (s *Inkling2VisitStateSnapshot) VerifyScope(expectedHP Inkling2LoopHParams, expectedModelID, expectedBackend, expectedKVDType string) error {
 	if s == nil {
 		return fmt.Errorf("%w: nil snapshot", ErrInkling2SnapshotInvalid)
@@ -269,8 +243,6 @@ func (s *Inkling2VisitStateSnapshot) AtBoundary() bool {
 	return s.Pos%s.BoundaryAlignment == 0
 }
 
-// ResidentBytes returns the host-RAM payload bytes retained by this snapshot,
-// excluding Go slice headers.
 func (s *Inkling2VisitStateSnapshot) ResidentBytes() int64 {
 	if s == nil {
 		return 0
@@ -312,8 +284,6 @@ func (s *Inkling2VisitStateSnapshot) Clone() *Inkling2VisitStateSnapshot {
 	return &out
 }
 
-// MarshalBinary returns a deterministic, versioned, SHA-256-authenticated binary
-// representation of the complete Inkling-2 session state.
 func (s *Inkling2VisitStateSnapshot) MarshalBinary() ([]byte, error) {
 	if err := s.Validate(); err != nil {
 		return nil, err
@@ -358,10 +328,6 @@ func (s *Inkling2VisitStateSnapshot) MarshalBinary() ([]byte, error) {
 	return out, nil
 }
 
-// DecodeInkling2VisitStateSnapshot verifies the magic, version, SHA-256 checksum,
-// model hyperparameters, model identity, and structural invariants of a
-// serialized Inkling-2 state snapshot. Any mismatch or corruption fails closed
-// with a typed error.
 func DecodeInkling2VisitStateSnapshot(data []byte, expectedHP Inkling2LoopHParams, expectedModelID string) (*Inkling2VisitStateSnapshot, error) {
 	if len(data) < inkling2SnapshotHeader {
 		return nil, fmt.Errorf("%w: truncated header", ErrInkling2SnapshotIntegrity)
@@ -453,9 +419,6 @@ func DecodeInkling2VisitStateSnapshot(data []byte, expectedHP Inkling2LoopHParam
 	return out, nil
 }
 
-// CaptureVisitStateSnapshot copies the full host forward state (global KV rows,
-// local sliding-window rows, short-conv histories, and metadata) into an
-// independently owned Inkling2VisitStateSnapshot.
 func (h *Inkling2LoopHost) CaptureVisitStateSnapshot(modelID string, horizon, boundaryAlignment int) (*Inkling2VisitStateSnapshot, error) {
 	if h == nil {
 		return nil, fmt.Errorf("%w: nil host forward", ErrInkling2SnapshotInvalid)
@@ -491,8 +454,6 @@ func (h *Inkling2LoopHost) CaptureVisitStateSnapshot(modelID string, horizon, bo
 			positions := h.positions[i]
 			keys := h.keys[i]
 			values := h.values[i]
-			// Locate the contiguous suffix [lo, h.pos) by position so a host that
-			// was previously restored from a local-window snapshot snapshots cleanly.
 			start := len(positions) - rows
 			if start < 0 || positions[start] != lo {
 				start = -1
@@ -543,9 +504,6 @@ func (h *Inkling2LoopHost) CaptureVisitStateSnapshot(modelID string, horizon, bo
 	return snap, nil
 }
 
-// RestoreVisitStateSnapshot verifies snap against h's model identity and geometry,
-// then installs a deep copy of its KV rows, conv histories, and position.
-// On any error, h is left completely untouched.
 func (h *Inkling2LoopHost) RestoreVisitStateSnapshot(snap *Inkling2VisitStateSnapshot, expectedModelID string) error {
 	if h == nil {
 		return fmt.Errorf("%w: nil host forward", ErrInkling2SnapshotInvalid)

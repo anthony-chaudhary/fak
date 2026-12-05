@@ -7,22 +7,15 @@ import (
 	"sync"
 )
 
-// DefaultCollapseThreshold is the minimum number of consecutive identical tokens
-// required to trip the circuit breaker.
 const DefaultCollapseThreshold = 16
 
 var (
-	// ErrTokenCollapse is returned by OutputEntropyMonitor when >= 16 identical tokens
-	// are emitted consecutively, signaling speculative degeneration (e.g. token-0 collapse).
 	ErrTokenCollapse = errors.New("model: token collapse circuit breaker tripped: >= 16 identical consecutive tokens")
 
 	// ErrCheckpointNotFound is returned when attempting to rollback to an unknown or pruned step.
 	ErrCheckpointNotFound = errors.New("model: recurrent state checkpoint not found")
 )
 
-// RecurrentStateRollbackManager holds snapshot checkpoints of recurrent linear
-// attention states (Gated DeltaNet / SSM state buffers S_t) prior to speculative
-// drafting, enabling bit-identical rollback when speculative draft tokens are rejected.
 type RecurrentStateRollbackManager struct {
 	mu           sync.RWMutex
 	checkpoints  map[int][]float32
@@ -36,9 +29,6 @@ func NewRecurrentStateRollbackManager() *RecurrentStateRollbackManager {
 	}
 }
 
-// Checkpoint takes an auxiliary snapshot prior to speculative drafting.
-// It deep-copies the provided state buffer so subsequent speculative mutations
-// do not corrupt the saved checkpoint.
 func (m *RecurrentStateRollbackManager) Checkpoint(step int, state []float32) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -55,9 +45,6 @@ func (m *RecurrentStateRollbackManager) Checkpoint(step int, state []float32) {
 	copy(m.currentState, state)
 }
 
-// Rollback restores the recurrent state S_t to the exact verified step when a
-// speculative draft token is rejected. It returns a deep copy of the restored state
-// and prunes any speculative checkpoints recorded for steps > verifiedStep.
 func (m *RecurrentStateRollbackManager) Rollback(verifiedStep int) ([]float32, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -169,9 +156,6 @@ func (m *RecurrentStateRollbackManager) RestoreTo(verifiedStep int, dst []float3
 	return nil
 }
 
-// OutputEntropyMonitor tracks recent sequence of emitted token IDs and trips
-// an automatic circuit breaker (ErrTokenCollapse) if >= 16 identical tokens
-// (such as token 0 '!') are emitted sequentially.
 type OutputEntropyMonitor struct {
 	mu          sync.RWMutex
 	threshold   int
@@ -182,8 +166,6 @@ type OutputEntropyMonitor struct {
 	tripped     bool
 }
 
-// NewOutputEntropyMonitor creates a monitor with an optional custom threshold
-// (defaulting to DefaultCollapseThreshold = 16).
 func NewOutputEntropyMonitor(threshold ...int) *OutputEntropyMonitor {
 	th := DefaultCollapseThreshold
 	if len(threshold) > 0 && threshold[0] > 0 {
@@ -194,9 +176,6 @@ func NewOutputEntropyMonitor(threshold ...int) *OutputEntropyMonitor {
 	}
 }
 
-// Record records one emitted token ID. If the sequence of identical consecutive
-// tokens reaches or exceeds the collapse threshold (default 16), the circuit breaker
-// trips and returns ErrTokenCollapse.
 func (m *OutputEntropyMonitor) Record(token int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -305,8 +284,6 @@ func (m *OutputEntropyMonitor) Reset() {
 	m.history = nil
 }
 
-// Entropy calculates the Shannon entropy (in bits) over the most recent window of tokens (up to 64 tokens).
-// When identical consecutive tokens are emitted, entropy drops to 0.0.
 func (m *OutputEntropyMonitor) Entropy() float64 {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

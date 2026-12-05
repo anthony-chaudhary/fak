@@ -12,10 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ifc"
 )
 
-// recordingEvictor is a planner that also implements agent.PoisonEvictor, recording every
-// EvictPoisoned call so the test can assert the gateway fired the in-kernel poison hook on
-// a tool-result QUARANTINE — with the ORIGINAL (poisoned) content and the right message
-// index, the contract the real InKernelPlanner relies on to match the cached token path.
 type recordingEvictor struct {
 	comp  *agent.Completion
 	mu    sync.Mutex
@@ -50,7 +46,6 @@ func newResultStackServer(t *testing.T) *Server {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	// The REAL result-side stack: context-MMU quarantine + the IFC source-stamp.
 	abi.RegisterResultAdmitter(10, ctxmmu.New())
 	abi.RegisterResultAdmitter(20, ifc.NewStampGate(ifc.NewLedger(), ifc.Policy{}))
 	srv, err := New(Config{EngineID: "test", Model: "m", VDSO: true})
@@ -61,10 +56,6 @@ func newResultStackServer(t *testing.T) *Server {
 	return srv
 }
 
-// TestQuarantineEvictsInKernelPoison is the #14 gateway-wiring witness: a poisoned tool
-// result that the kernel QUARANTINES must drive exactly one in-kernel poison eviction, at
-// the poisoned message's index, carrying the ORIGINAL content (so the planner can match the
-// cached token path) — while the model-facing payload is still paged out (no secret leak).
 func TestQuarantineEvictsInKernelPoison(t *testing.T) {
 	srv := newResultStackServer(t)
 	ev := &recordingEvictor{comp: &agent.Completion{Message: agent.Message{Role: agent.RoleAssistant, Content: "ok"}}}
@@ -107,13 +98,6 @@ func TestQuarantineEvictsInKernelPoison(t *testing.T) {
 	}
 }
 
-// TestQuarantineThreadsToolsIntoInKernelEvict is the #612 wiring witness: when the request
-// carries tool schemas, the gateway must thread that SAME tool set into EvictPoisoned so the
-// eviction render folds the tool-spec into the leading system block exactly as generation did
-// (renderChatMLTools). Without the threading the eviction renders tools-less, is not a
-// token-prefix of the cached tool-using turn, and reclaims nothing (the fail-open #612 closes).
-// The render-prefix correctness of the threaded form is proven separately by the agent
-// package's TestPrefixInvariantWithTools; this asserts the gateway actually hands the tools down.
 func TestQuarantineThreadsToolsIntoInKernelEvict(t *testing.T) {
 	srv := newResultStackServer(t)
 	ev := &recordingEvictor{comp: &agent.Completion{Message: agent.Message{Role: agent.RoleAssistant, Content: "ok"}}}
@@ -143,8 +127,6 @@ func TestQuarantineThreadsToolsIntoInKernelEvict(t *testing.T) {
 	}
 }
 
-// TestBenignResultDoesNotEvictInKernel is the negative guard: an ALLOWed result must NOT
-// trigger an in-kernel eviction (no spurious cache drops on clean tool output).
 func TestBenignResultDoesNotEvictInKernel(t *testing.T) {
 	srv := newResultStackServer(t)
 	ev := &recordingEvictor{comp: &agent.Completion{Message: agent.Message{Role: agent.RoleAssistant, Content: "ok"}}}
@@ -161,8 +143,6 @@ func TestBenignResultDoesNotEvictInKernel(t *testing.T) {
 	}
 }
 
-// TestNonEvictorPlannerQuarantineIsSafe proves the hook is inert (no panic) when the chat
-// backend is a plain planner that does not implement PoisonEvictor (proxy/mock path).
 func TestNonEvictorPlannerQuarantineIsSafe(t *testing.T) {
 	srv := newResultStackServer(t)
 	srv.planner = stubPlanner{comp: &agent.Completion{Message: agent.Message{Role: agent.RoleAssistant, Content: "ok"}}}

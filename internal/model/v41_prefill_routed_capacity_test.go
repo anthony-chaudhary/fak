@@ -1,10 +1,5 @@
 package model
 
-// CPU witnesses for the enable-blockers of the fused routed-prefill driver. A capacity refusal from the
-// backend (ring full, blob over a slot, window beyond the prepared tokens) is a counted fallback, not a
-// forward error. Every staged handle is released on every path, including a refused run and a prefetch
-// that never computed. The fake records events in order; no device is used.
-
 import (
 	"errors"
 	"fmt"
@@ -13,7 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41CapFake adds capacity refusals to the host-only fake: stageErr fails every stage, capErr fails every run.
 type v41CapFake struct {
 	v41FusedFake
 	stageErr error

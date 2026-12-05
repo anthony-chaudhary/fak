@@ -7,8 +7,6 @@ import (
 	"sort"
 )
 
-// strictAllowedFormats defines the subset of JSON Schema formats permitted
-// under OpenAI Structured Outputs strict mode.
 var strictAllowedFormats = map[string]bool{
 	"date-time": true,
 	"time":      true,
@@ -17,8 +15,6 @@ var strictAllowedFormats = map[string]bool{
 	"uuid":      true,
 }
 
-// ToOpenAIStrictSchema transforms a canonical JSON Schema into an OpenAI
-// Strict Mode (strict: true) compliant schema.
 func ToOpenAIStrictSchema(raw json.RawMessage) (json.RawMessage, error) {
 	if len(raw) == 0 {
 		return nil, errors.New("empty schema")
@@ -40,16 +36,10 @@ func ToOpenAIStrictSchema(raw json.RawMessage) (json.RawMessage, error) {
 	return json.RawMessage(out), nil
 }
 
-// StrictToolDescriptors returns a copy of toolDescriptors() where every
-// tool's inputSchema has been transformed via ToOpenAIStrictSchema and
-// "strict": true is added.
 func StrictToolDescriptors() []map[string]any {
 	return ToStrictToolDescriptors(toolDescriptors())
 }
 
-// ToStrictToolDescriptors transforms a slice of tool descriptors so that every
-// tool's inputSchema has been transformed via ToOpenAIStrictSchema and
-// "strict": true is added.
 func ToStrictToolDescriptors(rawList []map[string]any) []map[string]any {
 	res := make([]map[string]any, len(rawList))
 	for i, td := range rawList {
@@ -85,11 +75,6 @@ func ToStrictToolDescriptors(rawList []map[string]any) []map[string]any {
 	return res
 }
 
-// ValidateOpenAIStrictMode validates that a schema strictly adheres to OpenAI
-// strict mode constraints:
-// - Root and every nested object has additionalProperties: false.
-// - Every property in properties is included in required.
-// Returns a slice of validation error strings (empty if compliant).
 func ValidateOpenAIStrictMode(raw json.RawMessage) []string {
 	if len(raw) == 0 {
 		return []string{"empty schema"}

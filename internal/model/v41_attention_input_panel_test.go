@@ -11,8 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/stepobs"
 )
 
-// This is metadata-only fixture construction. The ordinary CPU backend cannot
-// pass valid's sealed backend gate, and no device admission is claimed here.
 func v41InputPanelScopeFixture() (*v41AttentionInputPanel, *v41ProjScratch) {
 	m := &Model{Cfg: Config{HiddenSize: 4, NumLayers: 1}}
 	backend := compute.Default()

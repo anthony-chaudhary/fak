@@ -2,20 +2,6 @@ package model
 
 import "testing"
 
-// mla_latent_kv_test.go — the golden correctness witness for the latent-resident MLA KV
-// cache (issue #4364, epic #4352 colibri). It proves the cache is LOSSLESS: storing only
-// the compressed [c_KV | k_R_raw] row per token and RECONSTRUCTING per-head K/V at read
-// yields bit-for-bit the same K/V a naive cache would have MATERIALIZED and stored, and it
-// witnesses the ~57x memory shrink at DeepSeek geometry numerically. No GPU and no weights
-// on disk: the tiny synthetic MLA fixture (newSyntheticMLA) is the full correctness witness.
-
-// materializedMLAKVRef is the INDEPENDENT reference: from a token's hidden state it
-// materializes full per-head K and V the eager (pre-residency) way — down-project the
-// hidden to the latent, up-project the latent to per-head K/V, then broadcast the rotated
-// shared decoupled key into the front RopeDim lanes of every head's K. It builds from the
-// ORIGINAL hidden (not from the cache's stored latent), so matching it proves the cache's
-// store-latent-then-reconstruct path loses nothing. It reduces with the same in-order
-// mlaMatRows primitive the production read path uses, so the agreement is bit-exact.
 func materializedMLAKVRef(m *Model, hv []float32, pos int) (k, v []float32) {
 	cfg := m.Cfg
 	mla := m.MLA
@@ -35,10 +21,6 @@ func materializedMLAKVRef(m *Model, hv []float32, pos int) (k, v []float32) {
 	return k, v
 }
 
-// TestLatentMLAKVReconstructMatchesMaterialized is the #4364 golden: over a small synthetic
-// GQA MLA fixture, every token's reconstruct-from-latent equals the independent materialized
-// per-head K/V reference bit-for-bit, and the resident row is genuinely narrower than the
-// materialized K/V it replaces.
 func TestLatentMLAKVReconstructMatchesMaterialized(t *testing.T) {
 	cfg := Config{
 		HiddenSize:        16,
@@ -57,8 +39,6 @@ func TestLatentMLAKVReconstructMatchesMaterialized(t *testing.T) {
 	m := newSyntheticMLA(cfg, latent, ropeDim)
 	c := NewLatentMLAKVCache(m)
 
-	// A tiny multi-token context, each hidden distinct and at a distinct absolute RoPE
-	// position so the decoupled rotation genuinely varies per token.
 	hiddens := [][]float32{
 		makeVec(cfg.HiddenSize, 0.11, 1),
 		makeVec(cfg.HiddenSize, -0.07, 2),
@@ -76,8 +56,6 @@ func TestLatentMLAKVReconstructMatchesMaterialized(t *testing.T) {
 		t.Fatalf("cache Len()=%d, want %d", c.Len(), len(hiddens))
 	}
 
-	// The resident row is genuinely the compressed latent+k_R, narrower than the
-	// materialized per-head K/V — otherwise the lossless witness would be vacuous.
 	if c.ResidentFloatsPerToken() != latent+ropeDim {
 		t.Fatalf("ResidentFloatsPerToken()=%d, want %d", c.ResidentFloatsPerToken(), latent+ropeDim)
 	}
@@ -86,8 +64,6 @@ func TestLatentMLAKVReconstructMatchesMaterialized(t *testing.T) {
 			c.ResidentFloatsPerToken(), c.MaterializedFloatsPerToken())
 	}
 
-	// GOLDEN: for every resident token, reconstruct-from-latent must equal the independent
-	// materialized reference, bit-for-bit (both reduce with the same in-order primitive).
 	for j, hv := range hiddens {
 		kGot, vGot := c.ReconstructKV(j)
 		kWant, vWant := materializedMLAKVRef(m, hv, positions[j])
@@ -106,8 +82,6 @@ func TestLatentMLAKVReconstructMatchesMaterialized(t *testing.T) {
 		}
 	}
 
-	// The resident rows are directly the (rows, positions) the production MLA read paths
-	// consume (attendOne / attendOneAbsorbed) — reuse, not a parallel format.
 	rows, pos := c.Rows()
 	if len(rows) != c.Len() || len(pos) != c.Len() {
 		t.Fatalf("Rows() returned %d rows / %d positions, want %d", len(rows), len(pos), c.Len())
@@ -117,10 +91,6 @@ func TestLatentMLAKVReconstructMatchesMaterialized(t *testing.T) {
 	}
 }
 
-// TestLatentMLAKVCompressionRatioAtDeepSeekGeometry witnesses the "~57x smaller than
-// materialized per-head K/V" claim numerically, at DeepSeek-V3 geometry (kv_lora_rank 512,
-// rope 64; full-MHA baseline 128 heads x 128 dim). The accounting is a pure function of the
-// geometry, so it needs no projection weights — a bare Model carrying only Cfg + MLA dims.
 func TestLatentMLAKVCompressionRatioAtDeepSeekGeometry(t *testing.T) {
 	m := &Model{
 		Cfg: Config{NumKVHeads: 128, HeadDim: 128},
@@ -141,7 +111,6 @@ func TestLatentMLAKVCompressionRatioAtDeepSeekGeometry(t *testing.T) {
 		t.Errorf("CompressionRatio()=%.2f, want ~57 (in [56,58])", ratio)
 	}
 
-	// Total footprint scales with token count; the per-token ratio is invariant.
 	for i := 0; i < 10; i++ {
 		c.AppendRow(make([]float32, c.ResidentFloatsPerToken()), i)
 	}

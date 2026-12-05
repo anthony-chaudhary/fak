@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// BenchmarkQ4KInt8GEMV measures the Q4_K int8 decode GEMV on a GLM-5.2-shaped expert row set
-// (out=2048 expert-intermediate, in=6144 hidden) — the path that dispatches through q4kReduceRow
-// (AVX2 on amd64, NEON on arm64, scalar elsewhere). A/B it against BenchmarkQ4KInt8GEMVScalar (which
-// pins FAK_QKERNEL=scalar via the dispatcher tier) to read the SIMD speedup over the portable
-// reducer. Single-worker so the bench measures the kernel, not the scheduler.
 func benchQ4KFixture(b *testing.B, out, in int) (*q4kTensor, []float32) {
 	b.Helper()
 	nblk := in / qkK

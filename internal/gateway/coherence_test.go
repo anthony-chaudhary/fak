@@ -1,11 +1,5 @@
 package gateway
 
-// coherence_test.go — #4: the cross-agent coherence bus + revocation productionized
-// through `fak serve`. The feed subscribes to the process-global vdso.Default, so these
-// tests drive that bus directly (the ResetForTest kernel does not re-register the vDSO
-// as an emitter) and assert the wire surfaces observe it. Unique witnesses/tools isolate
-// each assertion from any peer event already on the shared bus.
-
 import (
 	"context"
 	"encoding/json"
@@ -15,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/vdso"
 )
 
-// emit a witnessed read completion into the global vDSO so an entry is admitted under a
-// witness this test can then revoke.
 func fillWitnessed(tool, witness, payload string) {
 	c := &abi.ToolCall{
 		Tool: tool,
@@ -45,8 +37,6 @@ func findMutation(events []CoherenceEvent, tool string) *CoherenceEvent {
 	return nil
 }
 
-// buildCall threads an external witness into the kernel call's Meta, so a wire read is
-// keyed for cross-agent dedup and bound for causal revocation.
 func TestBuildCall_WitnessRoundTrips(t *testing.T) {
 	srv := newTestServer(t)
 	tc, err := srv.buildCall(context.Background(), "get_doc", `{"id":"x"}`, true, "commit-abc", "trace-xyz")
@@ -59,8 +49,6 @@ func TestBuildCall_WitnessRoundTrips(t *testing.T) {
 	if tc.TraceID != "trace-xyz" {
 		t.Errorf("TraceID not threaded onto the served call: %q", tc.TraceID)
 	}
-	// An empty witness must not inject the key (stays v0.1 consistency-only); an
-	// empty TraceID must be MINTED to a non-empty id (never the shared "" trace).
 	tc2, _ := srv.buildCall(context.Background(), "get_doc", `{"id":"x"}`, true, "", "")
 	if _, ok := tc2.Meta["witness"]; ok {
 		t.Errorf("empty witness should not set a witness meta key")
@@ -70,8 +58,6 @@ func TestBuildCall_WitnessRoundTrips(t *testing.T) {
 	}
 }
 
-// A refutation through the gateway evicts the pooled entry, advances the integrity
-// epoch, and lands on the cross-agent change feed.
 func TestRevoke_EvictsAndPublishesToFeed(t *testing.T) {
 	srv := newTestServer(t)
 	const wit = "commit-z42-revoke"
@@ -97,15 +83,12 @@ func TestRevoke_EvictsAndPublishesToFeed(t *testing.T) {
 		t.Errorf("drain cursor %d < event seq %d", cursor, rv.Seq)
 	}
 
-	// Draining PAST the event's cursor returns nothing new for it.
 	after, _ := srv.changes("", cursor)
 	if findRevocation(after, wit) != nil {
 		t.Errorf("event for %q re-delivered after its cursor", wit)
 	}
 }
 
-// A write-shaped completion lands on the feed as a typed mutation (the "what changed"
-// signal), naming the tool and its invalidation scope.
 func TestChanges_CapturesWriteMutation(t *testing.T) {
 	srv := newTestServer(t)
 	const tool = "write_thing_z77" // "write" => destructive => a world bump + bus publish
@@ -123,13 +106,11 @@ func TestChanges_CapturesWriteMutation(t *testing.T) {
 	}
 }
 
-// The MCP tools/call surface dispatches fak_revoke and fak_changes (the live wire path).
 func TestMCP_RevokeAndChanges(t *testing.T) {
 	srv := newTestServer(t)
 	const wit = "commit-mcp-rev"
 	fillWitnessed("get_doc_mcp", wit, `{"body":"x"}`)
 
-	// fak_revoke
 	revParams, _ := json.Marshal(map[string]any{"name": "fak_revoke", "arguments": map[string]any{"witness": wit}})
 	res, rerr := srv.callTool(context.Background(), revParams)
 	if rerr != nil {
@@ -141,7 +122,6 @@ func TestMCP_RevokeAndChanges(t *testing.T) {
 		t.Errorf("fak_revoke result: %+v (want witness=%s, evicted>=1)", rv, wit)
 	}
 
-	// fak_changes since 0 must include the revocation just produced.
 	chParams, _ := json.Marshal(map[string]any{"name": "fak_changes", "arguments": map[string]any{"since": 0}})
 	res2, rerr2 := srv.callTool(context.Background(), chParams)
 	if rerr2 != nil {
@@ -153,14 +133,12 @@ func TestMCP_RevokeAndChanges(t *testing.T) {
 		t.Errorf("fak_changes did not surface the revocation for %q", wit)
 	}
 
-	// fak_revoke with an empty witness is an invalid-params error, not a silent no-op.
 	bad, _ := json.Marshal(map[string]any{"name": "fak_revoke", "arguments": map[string]any{"witness": ""}})
 	if _, e := srv.callTool(context.Background(), bad); e == nil {
 		t.Errorf("fak_revoke with empty witness should be an rpc error")
 	}
 }
 
-// decodeMCPText unwraps an MCP tool result's single text content block into v.
 func decodeMCPText(t *testing.T, res any, v any) {
 	t.Helper()
 	m, ok := res.(map[string]any)

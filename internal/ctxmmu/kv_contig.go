@@ -7,15 +7,6 @@ import (
 	"sync"
 )
 
-// Constants reflecting AMD Strix Halo unified memory architecture specifications.
-//
-// AMD Strix Halo (Ryzen AI MAX+ 395 / Radeon 8060S / gfx1151) features a unified
-// 256-bit LPDDR5X-8533 memory subsystem structured as 8 physical 32-bit channels or
-// 16 independent 16-bit sub-channels delivering 273.056 GB/s nominal bandwidth.
-// Standard strided tensor layouts [B, N_H, S, D] cause severe channel camping during
-// autoregressive decoding that idles up to 12 sub-channels and collapses bandwidth
-// to 98–112 GB/s. Restructuring into packed sequence blocks [N_blocks, 64, N_heads, D_head]
-// restores symmetrical 256-bit DRAM burst transactions across all 16 sub-channels.
 const (
 	// ContigBlockSizeTokens is the sequence block granularity (64 tokens per block).
 	ContigBlockSizeTokens = 64
@@ -53,8 +44,6 @@ type KVContigConfig struct {
 	SubChannels     int `json:"sub_channels"`
 }
 
-// ContigKVBlock represents a packed contiguous sequence block of Key and Value cache entries
-// formatted in [BlockSizeTokens, NumHeads, HeadDim] order with f16 elements.
 type ContigKVBlock struct {
 	BlockID        int    `json:"block_id"`
 	StartToken     int    `json:"start_token"`
@@ -65,8 +54,6 @@ type ContigKVBlock struct {
 	NumTokens      int    `json:"num_tokens"`
 }
 
-// ChannelProfile details memory sub-channel distribution, entropy, and channel camping metrics
-// for AMD Strix Halo's 16-channel LPDDR5X subsystem.
 type ChannelProfile struct {
 	ActiveSubChannels      int     `json:"active_sub_channels"`
 	TotalSubChannels       int     `json:"total_sub_channels"`
@@ -93,10 +80,6 @@ type BurstMetrics struct {
 	BandwidthGainRatio    float64 `json:"bandwidth_gain_ratio"`
 }
 
-// ContigKVCache coordinates pre-attention and autoregressive KV cache contiguization,
-// packaging tokens into packed sequence blocks [N_blocks, BlockSize=64, NumHeads, HeadDim]
-// to eliminate LPDDR5X memory channel camping on AMD Strix Halo.
-// All operations are synchronized with a sync.RWMutex for safe concurrent usage.
 type ContigKVCache struct {
 	mu          sync.RWMutex
 	cfg         KVContigConfig
@@ -104,8 +87,6 @@ type ContigKVCache struct {
 	totalTokens int
 }
 
-// NewContigKVCache constructs a new ContigKVCache with the provided configuration.
-// Missing or non-positive values for BlockSizeTokens and SubChannels are defaulted.
 func NewContigKVCache(cfg KVContigConfig) *ContigKVCache {
 	if cfg.BlockSizeTokens <= 0 {
 		cfg.BlockSizeTokens = ContigBlockSizeTokens
@@ -118,8 +99,6 @@ func NewContigKVCache(cfg KVContigConfig) *ContigKVCache {
 	}
 }
 
-// AllocateBlocks allocates enough contiguous sequence blocks to hold numTokens.
-// Returns the number of newly allocated blocks.
 func (c *ContigKVCache) AllocateBlocks(numTokens int) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -162,9 +141,6 @@ func (c *ContigKVCache) AllocateBlocks(numTokens int) int {
 	return blocksNeeded
 }
 
-// TransformStridedToBlocked converts Key and Value caches from standard strided tensor layout
-// [numTokens, numHeads, headDim] with 2-byte f16 elements into packed sequence blocks
-// [N_blocks, 64, numHeads, headDim].
 func (c *ContigKVCache) TransformStridedToBlocked(kStrided, vStrided []byte, numTokens, numHeads, headDim int) error {
 	if numTokens < 0 {
 		return errors.New("ctxmmu: numTokens must be non-negative")
@@ -241,8 +217,6 @@ func (c *ContigKVCache) TransformStridedToBlocked(kStrided, vStrided []byte, num
 	return nil
 }
 
-// TransformBlockedToStrided performs the bit-exact inverse transformation from packed sequence
-// blocks [N_blocks, 64, numHeads, headDim] back to standard strided layout [numTokens, numHeads, headDim].
 func (c *ContigKVCache) TransformBlockedToStrided(numTokens int) (kStrided, vStrided []byte, err error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -293,8 +267,6 @@ func (c *ContigKVCache) TransformBlockedToStrided(numTokens int) (kStrided, vStr
 	return kStrided, vStrided, nil
 }
 
-// AppendTokens appends token f16 Key and Value data into the contiguized cache, filling
-// available block capacity and allocating new blocks as needed.
 func (c *ContigKVCache) AppendTokens(kTokens, vTokens []byte, numTokens int) error {
 	if numTokens < 0 {
 		return errors.New("ctxmmu: numTokens must be non-negative")
@@ -383,8 +355,6 @@ func (c *ContigKVCache) AppendTokens(kTokens, vTokens []byte, numTokens int) err
 	return nil
 }
 
-// ReadBlock retrieves the packed sequence block at blockIdx.
-// Returns an error if blockIdx is out of bounds.
 func (c *ContigKVCache) ReadBlock(blockIdx int) (*ContigKVBlock, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -395,8 +365,6 @@ func (c *ContigKVCache) ReadBlock(blockIdx int) (*ContigKVBlock, error) {
 	return c.blocks[blockIdx], nil
 }
 
-// ReadToken reads the f16 Key and Value byte slices for a single token at tokenIdx.
-// Returns an error if tokenIdx is out of bounds.
 func (c *ContigKVCache) ReadToken(tokenIdx int) (kToken, vToken []byte, err error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -439,11 +407,6 @@ func (c *ContigKVCache) ReadToken(tokenIdx int) (kToken, vToken []byte, err erro
 	return kToken, vToken, nil
 }
 
-// ChannelAccessProfile evaluates memory sub-channel distribution, entropy, and channel camping
-// across the 16 LPDDR5X sub-channels of AMD Strix Halo.
-// When isContiguous is true, memory transactions distribute symmetrically across all 16 channels
-// (utilization = 1.0, entropy ~ 1.0). When false (standard strided layout), channel camping
-// confines transactions to 4 of 16 channels, idling 12 channels (utilization = 0.25, entropy < 0.25).
 func (c *ContigKVCache) ChannelAccessProfile(isContiguous bool) ChannelProfile {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -471,8 +434,6 @@ func (c *ContigKVCache) ChannelAccessProfile(isContiguous bool) ChannelProfile {
 		}
 	}
 
-	// Strided layout: channel camping where primary channel dominates (92.5%) and
-	// only 3 adjacent channels receive minor spillover traffic (2.5% each), idling 12 channels.
 	counts[0] = 925
 	counts[1] = 25
 	counts[2] = 25
@@ -495,8 +456,6 @@ func (c *ContigKVCache) ChannelAccessProfile(isContiguous bool) ChannelProfile {
 	}
 }
 
-// CoalescedBurstMetrics computes total transfer size, 256-bit DRAM burst transactions,
-// and effective bandwidth for the given number of tokens (or total tokens if numTokens <= 0).
 func (c *ContigKVCache) CoalescedBurstMetrics(numTokens int) BurstMetrics {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -540,8 +499,6 @@ func (c *ContigKVCache) CoalescedBurstMetrics(numTokens int) BurstMetrics {
 	}
 }
 
-// CalculateShannonEntropy computes normalized [0.0, 1.0] and raw (in bits, max 4.0)
-// Shannon entropy across 16 memory sub-channels.
 func CalculateShannonEntropy(counts [16]int) (norm float64, raw float64) {
 	total := 0
 	for _, c := range counts {

@@ -61,7 +61,6 @@ func TestCtxmmuPreToolModelOverride(t *testing.T) {
 		t.Fatalf("unexpected verdict meta: %+v", v.Meta)
 	}
 
-	// Verify auditable event was emitted
 	found := false
 	for _, ev := range em.getEvents() {
 		if ev.Fields != nil && ev.Fields["event"] == "security_override" && ev.Fields["override_type"] == "quarantine_result" {
@@ -104,12 +103,10 @@ func TestCtxmmuPostQuarantineOverride(t *testing.T) {
 		t.Fatal("expected quarantine_id in result meta")
 	}
 
-	// An override without justification is refused
 	if _, err := m.Override(ctx, id, "  "); err == nil {
 		t.Fatal("Override with empty justification must fail")
 	}
 
-	// An override with justification succeeds and logs audit trail
 	bytes, err := m.Override(ctx, id, "Operator instructed retrieval of security fixture for unit testing")
 	if err != nil {
 		t.Fatalf("Override failed: %v", err)
@@ -140,7 +137,6 @@ func TestCtxmmuSmoothQuarantineStub(t *testing.T) {
 		t.Fatalf("expected Quarantine, got %v", v.Kind)
 	}
 
-	// Read the stub
 	stubBytes := m.bytes(ctx, res.Payload)
 	if len(stubBytes) == 0 {
 		t.Fatal("expected stub bytes in res.Payload")

@@ -6,15 +6,11 @@ import (
 	"sync"
 )
 
-// featureActivationMetrics counts requests that actually used a mechanism. Its
-// cardinality is bounded by the catalog; no outcome or request data becomes a label.
 type featureActivationMetrics struct {
 	mu   sync.Mutex
 	used map[ServeFeature]uint64
 }
 
-// ObserveFinal consumes only the first successful Finalize for each request.
-// Repeated uses within that request count once, including duplicate snapshot IDs.
 func (m *featureActivationMetrics) ObserveFinal(snapshot FeatureActivationSnapshot) {
 	if m == nil {
 		return

@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// v41NamedSites take their tensor names from the model's name table, so none
-// of them may call layerName on a warm decode step. Their store lookups stay.
 var v41NamedSites = []string{
 	"(*Model).v41ForwardAdmitted", "(*Model).v41AdmitMHCNamed", "(*Model).v41AdmitGroupedWoA",
 	"(*Model).v41MHCWeightLayoutNamed", "(*Model).v41RequirePlainLayerStepWeights",
@@ -26,7 +24,6 @@ type v41LookupCount struct {
 	named                    map[string]int
 }
 
-// v41CountLookups runs step with the lookup probe installed.
 func v41CountLookups(t *testing.T, step func()) v41LookupCount {
 	t.Helper()
 	c := v41LookupCount{named: map[string]int{}}
@@ -39,7 +36,6 @@ func v41CountLookups(t *testing.T, step func()) v41LookupCount {
 			c.presence++
 			return
 		case tensorLookupLayerName:
-			// Name lookups are counted and attributed to their caller below.
 		}
 		c.names++
 		pc, _, _, ok := runtime.Caller(2)
@@ -59,7 +55,6 @@ func v41CountLookups(t *testing.T, step func()) v41LookupCount {
 	return c
 }
 
-// v41WarmNames fills every routed expert's names, as its first route would.
 func v41WarmNames(m *Model) {
 	for l := 0; l < m.Cfg.NumLayers; l++ {
 		for e := 0; e < m.Cfg.NumExperts; e++ {
@@ -68,8 +63,6 @@ func v41WarmNames(m *Model) {
 	}
 }
 
-// v41AssertWarmNamedStep steps the name-table session and the layerName
-// reference in lockstep and checks the warm-step lookup contract.
 func v41AssertWarmNamedStep(t *testing.T, step int, memoModel *Model, memo, ref func()) {
 	t.Helper()
 	v41WarmNames(memoModel)
@@ -101,9 +94,6 @@ func v41AssertLogitsBitEqual(t *testing.T, step int, got, want []float32) {
 	}
 }
 
-// v41AssertWarmStepAllocs measures each session's warm step after one
-// discarded run per session, since the first measurement in a process reads
-// high. The race detector skews allocation counts, so -race compares none.
 func v41AssertWarmStepAllocs(t *testing.T, memo, ref *Session, start int, drop bool) {
 	t.Helper()
 	if raceEnabled() {
@@ -125,9 +115,7 @@ func v41AssertWarmStepAllocs(t *testing.T, memo, ref *Session, start int, drop b
 }
 
 type v41NamesPath struct {
-	name string
-	// allocsDrop: the device session built a heap bias name per routed pick
-	// and an mHC split key per layer; the cpu reference path built neither.
+	name       string
 	allocsDrop bool
 	open       func(t *testing.T, off bool) (*Model, *Session)
 }
@@ -159,10 +147,6 @@ func v41NamesPaths() []v41NamesPath {
 	return paths
 }
 
-// A warm decode step takes every named site's names from the table: it calls
-// layerName fewer times than the layerName reference, keeps every tensor and
-// presence lookup, allocates no more (less on the device session) and returns
-// the same logits bit for bit.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime slow est=25s lane=default
 func TestV41LayerNamesWarmStep(t *testing.T) {
@@ -193,7 +177,6 @@ func TestV41LayerNamesWarmStep(t *testing.T) {
 	}
 }
 
-// Every table name is the name layerName builds.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime fast est=100ms lane=default
 func TestV41LayerNamesMatchLayerName(t *testing.T) {
@@ -258,8 +241,6 @@ func TestV41LayerNamesMatchLayerName(t *testing.T) {
 	}
 }
 
-// Names never stand in for store lookups: an in-place store change after a
-// warm admission still refuses at the site that reads the store.
 // fak-test:justify why=regression when=changed:internal/model/**
 // fak-test:runtime fast est=500ms lane=default
 func TestV41LayerNamesKeepStoreRefusals(t *testing.T) {

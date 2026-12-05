@@ -2,25 +2,12 @@
 
 package model
 
-// metal_decode_test.go — the correctness gate for the GPU-resident Q8 decode forward
-// (internal/metalgemm/decode.m + metal_decode.go, issue #67). It runs the WHOLE decode token on the
-// GPU in one command buffer; this test holds it to the proven CPU Q8 decode on a hermetic dense
-// synthetic model. The resident path uses an f16 activation × Q8 weight dequant-GEMV (more accurate
-// than the CPU int8×int8 dot), so it agrees with the CPU path up to GPU float-accumulation order
-// (logit cosine ~1.0, same argmax) — a wiring bug (wrong weight, KV append, RoPE position, attention
-// stride) diverges O(1).
-
 import (
 	"testing"
 
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 )
 
-// TestMetalDecodeResidentMatchesCPU prefills a prompt on the CPU, then steps the SAME token through
-// both the CPU Q8 decode (s.Metal=false) and the GPU-resident decode (s.Metal=true) from identical
-// caches, and compares the resulting logits. Then it runs a short greedy continuation both ways and
-// checks the token sequences match — the end-to-end "the resident forward decodes the same tokens"
-// gate, the dense twin of TestMetalQ4KDecodeMatchesCPU.
 func TestMetalDecodeResidentMatchesCPU(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
@@ -35,7 +22,6 @@ func TestMetalDecodeResidentMatchesCPU(t *testing.T) {
 	}
 	prompt := []int{3, 7, 11, 5, 17, 19, 23, 29, 31, 37, 41, 43}
 
-	// One step, both ways, from identical CPU-prefilled caches.
 	cpu := m.NewSession()
 	cpu.Quant = true
 	lgC := cpu.Prefill(prompt)
@@ -58,8 +44,6 @@ func TestMetalDecodeResidentMatchesCPU(t *testing.T) {
 		t.Logf("resident decode step: argmax=%d cos=%.6f maxRel=%.4g OK", argmaxF(gStep), cos, maxRel)
 	}
 
-	// Multi-token greedy continuation, both ways (fresh sessions so the one-step Step above does not
-	// perturb them). The sequence should match; a divergence point localizes any compounding error.
 	greedy := func(metal bool) []int {
 		s := m.NewSession()
 		s.Quant = true

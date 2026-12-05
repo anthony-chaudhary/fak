@@ -1,12 +1,5 @@
 package model
 
-// CrystallizationDepth returns the earliest layer at which target is the
-// top-logit token and remains top-logit through every later layer. A false
-// result means the target is invalid for at least one layer or is not top-1 at
-// the final layer.
-//
-// LayerLogits output includes the embedding projection at index zero, so the
-// returned depth uses that same zero-based coordinate.
 func CrystallizationDepth(layerLogits [][]float32, target int) (depth int, ok bool) {
 	if len(layerLogits) == 0 || target < 0 {
 		return 0, false

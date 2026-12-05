@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// Borrowed rows must reseed the same mirror lifecycle as flat descriptors.
-// This CPU-storage witness makes no physical-device performance claim.
 // fak-test:runtime fast est=50ms lane=default
 func TestV41BorrowedRowResidentLifecycle(t *testing.T) {
 	prior := v41ResidentKVDisabled
@@ -77,7 +75,6 @@ func TestV41BorrowedRowResidentLifecycle(t *testing.T) {
 				compressed = compressed[:1]
 			}
 			if transition != "rollback" && transition != "truncate-without-rollback" {
-				// Changed retained values expose stale cache reuse after a reset.
 				window = [][]float32{{-0.75, 0.5}, {0.5, 0.75}}
 				compressed = [][]float32{{0.875, -0.125}, {-0.5, 0.625}}
 			}

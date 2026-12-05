@@ -2,9 +2,6 @@ package model
 
 import "math"
 
-// qwen35PrefillRopeRows is one host prefill invocation's immutable-after-build
-// RoPE table. It reuses the existing forward rope owner and canonical row builder;
-// it is never installed on a Model, Session, KV cache, or global cache.
 type qwen35PrefillRopeRows struct {
 	base, rows int
 	table      rope
@@ -12,10 +9,6 @@ type qwen35PrefillRopeRows struct {
 	scale      float64
 }
 
-// Only the two ordinary builtin host producers may create this owner. Legacy
-// per-layer/callback entrypoints pass nil, and Metal/HAL paths retain their old
-// row production. The normal hybrid admission already rejects distinct per-layer
-// theta; repeat that proof here rather than relying on one model fixture.
 func (s *Session) newQwen35PrefillRopeRows(base, rows int) *qwen35PrefillRopeRows {
 	if !qwen35PrefillRopeRowsQualification || s.Backend != nil || s.Metal || s.MetalQ4K {
 		return nil
@@ -37,11 +30,6 @@ func (s *Session) newQwen35PrefillRopeRows(base, rows int) *qwen35PrefillRopeRow
 	return &qwen35PrefillRopeRows{base: base, rows: rows}
 }
 
-// prepare runs serially at the existing RoPE phase boundary. Each following
-// parFor owns distinct row indices and joins before the next layer can read them.
-// Canonical inverse-frequency and attention-scale bits are checked at every
-// layer, so even a changed scaling configuration cannot reuse an incompatible
-// table. Refusal leaves both this owner and the legacy row path untouched.
 func (r *qwen35PrefillRopeRows) prepare(cfg Config, layer, base, rows int) bool {
 	if r == nil || base != r.base || rows != r.rows || rows <= 0 ||
 		layer < 0 || layer >= cfg.NumLayers || cfg.hasLayerSpecificRopeTheta() {
@@ -68,11 +56,6 @@ func (r *qwen35PrefillRopeRows) prepare(cfg Config, layer, base, rows int) bool 
 	return true
 }
 
-// row is called once per index by the original joined parFor on the first full
-// layer, then read-only on subsequent layers. It builds exactly [base,base+rows):
-// a long cached prefix never causes prefix-sized allocation or trigonometry.
-// ropeRowFromInvScaled retains the same F64 angle/trig, F32 conversion and scaled
-// F32 multiplication as ropeRowForLayer. Consumers only rotate Q/K, not the table.
 func (r *qwen35PrefillRopeRows) row(index int) (cos, sin []float32) {
 	if r.table.cos[index] == nil {
 		r.table.cos[index], r.table.sin[index] = ropeRowFromInvScaled(r.inv, r.base+index, r.scale)

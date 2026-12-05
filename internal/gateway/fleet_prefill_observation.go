@@ -6,16 +6,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// Identity is the allocation itself: even known-zero physical attempts own
-// distinct entries. This ledger is separate from decode occupancy and spending.
 type observedPrefillAttempt struct{ tokens int }
 
-// Nonzero-sized allocation gives each placement an identity that cannot wrap or
-// alias a still-live bound context, even when the same worker is selected again.
 type observedPrefillEpoch struct{ marker byte }
 
-// Caller holds FleetMembership.mu. Sum from live entries instead of saturating
-// a running total: overflow disappears correctly when an attempt completes.
 func (w *memberWorker) statusWithObservedPrefillLocked() WorkerStatus {
 	s := WorkerStatus{Incarnation: w.incarnation, Spec: w.spec, Health: w.health, Draining: w.draining, Inflight: w.inflight, BookedOutputBlocks: w.bookedOutputBlocks}
 	s.ObservedPrefillAttempts = len(w.observedPrefills)
@@ -31,11 +25,6 @@ func (w *memberWorker) statusWithObservedPrefillLocked() WorkerStatus {
 	return s
 }
 
-// startObservedPrefill books exact owned work only while the captured worker
-// still owns this reservation. Each native retry gets a separate entry. Completion
-// removes only that entry, never the current reservation's replacement attempt.
-// Cancellation alone does not mean compute stopped: the native observer's unwind
-// callback releases the entry. Release/Retarget continue to own decode occupancy.
 func (r *fleetReservation) startObservedPrefill(worker *memberWorker, epoch *observedPrefillEpoch, prompt, cached int) func(bool) {
 	if r == nil || r.fleet == nil || worker == nil || epoch == nil || prompt < 0 || cached < 0 || cached > prompt {
 		return nil
@@ -60,10 +49,6 @@ func (r *fleetReservation) startObservedPrefill(worker *memberWorker, epoch *obs
 	}
 }
 
-// withObservedPrefill is used at every physical buffered/streaming/hedged call.
-// Only an actual native planner and live native membership reservation bind.
-// Existing caller instrumentation is preserved by declining automatic binding.
-// These partial observations MUST NOT be fed to the routing scorer as full load.
 func (route reservedPlannerReplica) withObservedPrefill(ctx context.Context) context.Context {
 	p, ok := route.replica.Planner.(*agent.InKernelPlanner)
 	r := route.reservation

@@ -61,8 +61,6 @@ func TestTopologyReconcileObservedCapacity(t *testing.T) {
 	if !reflect.DeepEqual(before, m.Snapshot()) {
 		t.Fatal("shadow mutated routing/bookings")
 	}
-	// Explicit unhealthy capacity is excluded; unknown replacement must retain
-	// incumbent until a new supplied binding/epoch is accepted.
 	m.markDispatchFailure("r2", nil)
 	if r := tick(now.Add(2 * time.Second)); r.Decision.CurrentReplicas != 2 {
 		t.Fatalf("unhealthy counted %+v", r)
@@ -82,7 +80,6 @@ func TestTopologyReconcileObservedCapacity(t *testing.T) {
 	if !r.Backpressure || r.Decision.DesiredReplicas != 2 {
 		t.Fatal("cancel changed incumbent")
 	}
-	// A valid refreshed incarnation can re-enter the same existing owner.
 	for i, st := range m.Snapshot() {
 		in.Workers[i].Incarnation = st.Incarnation
 	}
@@ -93,7 +90,6 @@ func TestTopologyReconcileObservedCapacity(t *testing.T) {
 	if r = tick(now); r.Decision.CurrentReplicas != 3 {
 		t.Fatal("replacement did not re-enter")
 	}
-	// Cancellation / unknown ticks cannot advance the active controller's state.
 	active := NewServingAutoscaler(m, nil, ServingAutoscalerConfig{HysteresisTicks: 2})
 	state := active.state
 	_ = active.shadowDecision(now, 3, 3, true, PoolSignals{QueueDepth: 100}, in.Objective)

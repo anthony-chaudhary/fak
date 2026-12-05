@@ -15,14 +15,12 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/abi"
 )
 
-// sseFrame is one parsed event from the gateway's downstream SSE response.
 type sseFrame struct {
 	id    string
 	event string
 	data  string
 }
 
-// readAnthropicSSE parses the gateway's SSE body into ordered frames.
 func readAnthropicSSE(t *testing.T, r io.Reader) []sseFrame {
 	t.Helper()
 	var frames []sseFrame
@@ -52,14 +50,6 @@ func readAnthropicSSE(t *testing.T, r io.Reader) []sseFrame {
 	return frames
 }
 
-// TestAnthropicMessagesPassthroughStreamsLiveAndAdjudicates is the end-to-end proof of
-// the flagship `fak guard -- claude` SPEEDUP: when fak fronts the real Anthropic API
-// and the client asks to stream, fak relays the upstream's text deltas LIVE (the model
-// dictates TTFT, not the whole-turn buffer) while still HOLDING every tool_use block
-// for kernel adjudication — and the prompt-cache usage flows straight back. The text
-// content_block is emitted to the client BEFORE any tool_use block (the streaming
-// witness); the denied call is dropped and named in-band; the survivors are renumbered
-// contiguously.
 func TestAnthropicMessagesPassthroughStreamsLiveAndAdjudicates(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -71,8 +61,6 @@ func TestAnthropicMessagesPassthroughStreamsLiveAndAdjudicates(t *testing.T) {
 		`"tools":[{"name":"allow_a","input_schema":{"type":"object"}},{"name":"deny_b","input_schema":{"type":"object"}},{"name":"transform_c","input_schema":{"type":"object"}}],` +
 		`"messages":[{"role":"user","content":"call tools"}]}`)
 
-	// The upstream Anthropic SSE: a text block, then three tool_use blocks (one allowed,
-	// one denied, one transformed), then the terminal delta carrying the real usage.
 	upstreamSSE := strings.Join([]string{
 		`event: message_start`,
 		`data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":null,"usage":{"input_tokens":3,"cache_read_input_tokens":4096,"cache_creation_input_tokens":0,"output_tokens":0}}}`,
@@ -156,8 +144,6 @@ func TestAnthropicMessagesPassthroughStreamsLiveAndAdjudicates(t *testing.T) {
 	}
 	frames := readAnthropicSSE(t, httpResp.Body)
 
-	// The inbound bytes were forwarded verbatim (stream:true already present), so the
-	// client's cache_control prefix lands intact upstream — a real cache hit.
 	if string(upstreamBody) != string(inbound) {
 		t.Errorf("upstream body not byte-identical (cache prefix would miss):\n got %q\nwant %q", upstreamBody, inbound)
 	}
@@ -165,7 +151,6 @@ func TestAnthropicMessagesPassthroughStreamsLiveAndAdjudicates(t *testing.T) {
 		t.Errorf("upstream x-api-key = %q, want the forwarded caller-key", upstreamKey)
 	}
 
-	// The whole stream as one blob for content assertions, plus structural checks below.
 	var blob strings.Builder
 	for _, f := range frames {
 		blob.WriteString(f.data)
@@ -173,15 +158,12 @@ func TestAnthropicMessagesPassthroughStreamsLiveAndAdjudicates(t *testing.T) {
 	}
 	all := blob.String()
 
-	// Live text reached the client.
 	if !strings.Contains(all, `"text_delta"`) || !strings.Contains(all, "checking") {
 		t.Errorf("live text delta not relayed to the client:\n%s", all)
 	}
-	// The cache-read count flows back on message_start (verbatim relay).
 	if !strings.Contains(all, `"cache_read_input_tokens":4096`) {
 		t.Errorf("cache_read_input_tokens not forwarded to the client:\n%s", all)
 	}
-	// The denied call never reaches the client; the allowed + transformed survive.
 	if strings.Contains(all, `"deny_b"`) {
 		t.Errorf("denied tool call must NOT reach the client through the live stream:\n%s", all)
 	}
@@ -191,21 +173,16 @@ func TestAnthropicMessagesPassthroughStreamsLiveAndAdjudicates(t *testing.T) {
 	if !strings.Contains(all, `"transform_c"`) {
 		t.Errorf("transformed tool call missing from the stream:\n%s", all)
 	}
-	// The kernel rewrote transform_c's args; the repaired object (not the secret) ships.
 	if strings.Contains(all, `"secret"`) {
 		t.Errorf("repaired tool call leaked the original secret args:\n%s", all)
 	}
 	if !strings.Contains(all, `redacted`) {
 		t.Errorf("repaired tool call did not carry the kernel's rewritten args:\n%s", all)
 	}
-	// The in-band note names the dropped + repaired calls.
 	if !strings.Contains(all, "[fak]") || !strings.Contains(all, "deny_b") || !strings.Contains(all, "transform_c") {
 		t.Errorf("in-band note must name the refused + repaired calls:\n%s", all)
 	}
 
-	// Streaming witness: the text content block is fully relayed to the client BEFORE
-	// any tool_use block start — i.e. the model's prose was streamed live while the tool
-	// calls were still being held for adjudication.
 	firstToolUse, firstTextStop := -1, -1
 	for i, f := range frames {
 		if firstTextStop < 0 && f.event == "content_block_stop" && i >= 1 && strings.Contains(frames[i-1].data, "text_delta") {
@@ -222,8 +199,6 @@ func TestAnthropicMessagesPassthroughStreamsLiveAndAdjudicates(t *testing.T) {
 		t.Errorf("a tool_use block was emitted before the live text finished (frame %d < %d) — text was not streamed ahead of adjudication", firstToolUse, firstTextStop)
 	}
 
-	// Contiguous renumbering: dropping deny_b must not leave an index gap. Collect the
-	// indices of emitted content_block_start frames; they must be 0,1,2,... with no hole.
 	var idxs []string
 	for _, f := range frames {
 		if f.event == "content_block_start" {
@@ -239,16 +214,11 @@ func TestAnthropicMessagesPassthroughStreamsLiveAndAdjudicates(t *testing.T) {
 		t.Errorf("content-block indices not contiguous after the drop: got %v, want %v", idxs, want)
 	}
 
-	// stop_reason stays tool_use because a call survived.
 	if !strings.Contains(all, `"tool_use"`) {
 		t.Errorf("message_delta stop_reason should remain tool_use (a call survived):\n%s", all)
 	}
 }
 
-// TestAnthropicMessagesPassthroughStreamAllDeniedEndsTurn proves the all-denied case:
-// when the kernel drops EVERY proposed call, the relayed message_delta rewrites
-// stop_reason from "tool_use" to "end_turn" so the client does not hunt for a tool_use
-// block that isn't there.
 func TestAnthropicMessagesPassthroughStreamAllDeniedEndsTurn(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -320,8 +290,6 @@ func TestAnthropicMessagesPassthroughStreamAllDeniedEndsTurn(t *testing.T) {
 	}
 }
 
-// TestAnthropicMessagesPassthroughStreamHeartbeatsRace proves that streaming Anthropic
-// passthrough with heartbeats enabled runs race-free and well-framed under the race detector (#10830).
 func TestAnthropicMessagesPassthroughStreamHeartbeatsRace(t *testing.T) {
 	t.Setenv("FAK_STREAM_HEARTBEAT_S", "1")
 

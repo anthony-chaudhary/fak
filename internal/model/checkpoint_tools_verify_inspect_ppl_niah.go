@@ -143,8 +143,6 @@ func ValidateCheckpointToolReport(rep CheckpointToolReport) error {
 	return nil
 }
 
-// ExecuteCheckpointTool validates the request, invokes runner, enforces the
-// output schema, and optionally encodes the --json payload.
 func ExecuteCheckpointTool(req CheckpointToolRequest, runner CheckpointToolRunner) (CheckpointToolReport, []byte, error) {
 	if err := ValidateCheckpointToolRequest(req); err != nil {
 		return CheckpointToolReport{}, nil, err

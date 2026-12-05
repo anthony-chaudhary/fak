@@ -10,17 +10,10 @@ const (
 	SpeculatorLMHeadRole    = "lm_head.weight"
 )
 
-// SpeculatorVerifierReceipt records the verifier tensor sources a speculative
-// head was trained against. Roles beyond the final norm and LM head allow
-// native MTP/speculator heads to bind their own canonical tensors as they are
-// introduced.
 type SpeculatorVerifierReceipt struct {
 	VerifierRoles map[string]string
 }
 
-// TensorRoleProvenance describes a manifest-only tensor-role resolution. It
-// deliberately contains names only: checking a receipt must not materialize
-// checkpoint bytes.
 type TensorRoleProvenance struct {
 	Canonical        string
 	ResolvedSource   string
@@ -45,11 +38,6 @@ var speculatorVerifierAliases = map[string][]string{
 	},
 }
 
-// VerifySpeculatorVerifierReceipt refuses a speculative-training receipt whose
-// declared verifier tensor sources differ from the live checkpoint manifest.
-// The guard is opt-in: ordinary HF/GGUF loading does not call it. Resolution is
-// exact and ordered; in particular it never adds a suffix fallback that could
-// select an unrelated norm or head tensor.
 func VerifySpeculatorVerifierReceipt(manifestNames []string, receipt SpeculatorVerifierReceipt) ([]TensorRoleProvenance, error) {
 	present := make(map[string]struct{}, len(manifestNames))
 	for _, name := range manifestNames {

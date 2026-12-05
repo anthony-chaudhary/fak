@@ -51,8 +51,6 @@ func TestSafetensorsRejectDuplicateJSONKeys(t *testing.T) {
 		})
 	}
 	t.Run("valid-header", func(t *testing.T) {
-		// Reusing field names in different objects is legal. Ignored metadata
-		// numbers need not fit float64, and strings that resemble JSON are opaque.
 		header := `{"a":` + entry + `,"b":{"dtype":"F32","shape":[1],"data_offsets":[4,8]},"__metadata__":{"huge":1e1000,"nested":[{"x":1},{"x":2}],"text":"{\"x\":1,\"x\":2}"}}   `
 		data := blob(header)
 		var want map[string]json.RawMessage

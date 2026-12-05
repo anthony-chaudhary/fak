@@ -88,7 +88,6 @@ func TestQwen38MTPSafetensorsLoadRetainsValidatedHead(t *testing.T) {
 func TestQwen38MTPGGUFNormalizedLoadRetainsValidatedHead(t *testing.T) {
 	retainMTPForTest(t, true)
 	cfg := qwen35MTPLoadConfig()
-	// GGUF uses nextn_predict_layers rather than the HF mtp_num_hidden_layers key.
 	cfg.MTPNumHiddenLayers = 0
 	cfg.NumNextNPredictLayers = 1
 	cfg.Name = "Qwen3.8-27B-Q4_K_M synthetic GGUF"

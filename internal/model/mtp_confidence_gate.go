@@ -10,8 +10,6 @@ import (
 
 const EnvMTPGateP = "FAK_MTP_GATE_P"
 
-// MTPConfidenceGate gates speculative MTP draft chains by cutting off at the
-// first draft token whose probability falls below Threshold.
 type MTPConfidenceGate struct {
 	Threshold float64
 }
@@ -24,8 +22,6 @@ type MTPGateResult struct {
 	Gated             bool
 }
 
-// NewMTPConfidenceGate constructs a validated MTPConfidenceGate with a
-// threshold in [0.0, 1.0].
 func NewMTPConfidenceGate(threshold float64) (MTPConfidenceGate, error) {
 	if math.IsNaN(threshold) || math.IsInf(threshold, 0) || threshold < 0.0 || threshold > 1.0 {
 		return MTPConfidenceGate{}, fmt.Errorf("invalid %s threshold %v: must be in [0.0, 1.0]", EnvMTPGateP, threshold)
@@ -48,8 +44,6 @@ func ParseMTPConfidenceGateFromEnv(getenv func(string) string) (MTPConfidenceGat
 	return NewMTPConfidenceGate(p)
 }
 
-// EvaluateChain inspects draft token probabilities in order. The first draft
-// token with probability < Threshold (or NaN) ends the draft chain.
 func (g MTPConfidenceGate) EvaluateChain(probs []float64) MTPGateResult {
 	if len(probs) == 0 || g.Threshold <= 0 {
 		return MTPGateResult{
@@ -75,9 +69,6 @@ func (g MTPConfidenceGate) EvaluateChain(probs []float64) MTPGateResult {
 	}
 }
 
-// TruncateDraftChain returns the accepted prefix of tokens alongside the
-// gate result. If len(probs) < len(tokens), only the covered prefix is
-// eligible.
 func (g MTPConfidenceGate) TruncateDraftChain(tokens []int32, probs []float64) ([]int32, MTPGateResult) {
 	n := len(tokens)
 	if len(probs) < n {

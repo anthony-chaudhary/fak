@@ -11,23 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// reachability_13120_test.go — the PRODUCTION-REACHABILITY witness for the #13120
-// admission/native-phase producer. The original producer suites pass by construction:
-// admission_decision_test.go reads back the exact suffixed key Acquire stored, and
-// native_phase_test.go hand-injects the plain-string "trace_id" context key. Neither
-// crosses a production setter, so neither caught that the served path cannot render the
-// /debug/vars request_admission block.
-//
-// These tests cross the production seams instead:
-//   - LastAdmissionDecision must resolve a decision from the BARE session trace id that
-//     mostRecentLiveTrace() returns, even though Acquire stores it under "<bare>#<seq>".
-//   - nativePhaseTraceID must read the trace id from the context key the served path
-//     actually sets (agent.WithRequestTraceID), not a bare-string key no producer sets.
-
-// TestLastAdmissionDecisionResolvesBareServedTrace drives the LIVE Acquire boundary with
-// the bare id the served path uses, then reads it back with that SAME bare id — exactly
-// what debugRequestAdmission does with mostRecentLiveTrace(). Today the receipt is stored
-// under "gw-7#<seq>" so the bare lookup misses and the debug block vanishes.
 func TestLastAdmissionDecisionResolvesBareServedTrace(t *testing.T) {
 	c := NewAdmissionController(DefaultAdmissionPolicy())
 
@@ -48,20 +31,15 @@ func TestLastAdmissionDecisionResolvesBareServedTrace(t *testing.T) {
 		t.Fatalf("receipt.TraceID = %q; want the stored suffixed id preserved on the receipt", rec.TraceID)
 	}
 
-	// The exact suffixed key must keep resolving too (no regression on the precise lookup).
 	if _, ok := c.LastAdmissionDecision(rec.TraceID); !ok {
 		t.Fatalf("exact suffixed key %q no longer resolves", rec.TraceID)
 	}
 
-	// A different base trace must NOT be answered by gw-7's receipt.
 	if _, ok := c.LastAdmissionDecision("gw-8"); ok {
 		t.Fatal("LastAdmissionDecision(gw-8) returned gw-7's receipt; base-trace matching is not scoped")
 	}
 }
 
-// TestLastAdmissionDecisionPrefersLatestSuffixedForBase pins that when a base trace has
-// several suffixed decisions (a queued request later promoted, a retry), the read-back
-// returns the LATEST one, not an arbitrary map-order pick.
 // fak-test:runtime fast est=10ms lane=default
 func TestLastAdmissionDecisionPrefersLatestSuffixedForBase(t *testing.T) {
 	c := NewAdmissionController(AdmissionPolicy{TokenBudget: 1, MaxWaiting: 8, AgingRounds: 1})
@@ -72,8 +50,6 @@ func TestLastAdmissionDecisionPrefersLatestSuffixedForBase(t *testing.T) {
 	}
 	defer l1.Release()
 
-	// Witness the second request's queued receipt before cancelling: a context
-	// cancelled before Acquire returns without recording an admission decision.
 	queued := make(chan struct{}, 1)
 	c.SetClock(func() time.Time {
 		select {
@@ -97,8 +73,6 @@ func TestLastAdmissionDecisionPrefersLatestSuffixedForBase(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("second Acquire never recorded its queued decision")
 	}
-	// The lookup takes the controller mutex, joining the receipt write whose
-	// timestamp signalled queued while Acquire still held that mutex.
 	if rec, ok := c.LastAdmissionDecision("gw-9#2"); !ok || rec.Verdict != "queued" {
 		t.Fatalf("second queued receipt = %+v, found=%v", rec, ok)
 	}
@@ -116,16 +90,11 @@ func TestLastAdmissionDecisionPrefersLatestSuffixedForBase(t *testing.T) {
 	if !ok {
 		t.Fatal("no bare-trace decision resolved")
 	}
-	// #2 is the later decision; its receipt must win.
 	if rec.TraceID != "gw-9#2" {
 		t.Fatalf("resolved receipt = %q, want the latest gw-9#2", rec.TraceID)
 	}
 }
 
-// TestLastAdmissionDecisionHandlesClientTraceWithHash pins the adversarial client id: an
-// X-Trace-Id that itself contains "#" is unsanitized by the served path, so Acquire stores
-// "foo#bar#1". A bare read for "foo#bar" must still resolve it (prefix form), and this must
-// not leak across bases.
 func TestLastAdmissionDecisionHandlesClientTraceWithHash(t *testing.T) {
 	c := NewAdmissionController(DefaultAdmissionPolicy())
 	lease, err := c.Acquire(context.Background(), SeqRequest{TraceID: "foo#bar", SessionID: "foo#bar", Tokens: 32, Priority: 1})
@@ -137,18 +106,11 @@ func TestLastAdmissionDecisionHandlesClientTraceWithHash(t *testing.T) {
 	if rec, ok := c.LastAdmissionDecision("foo#bar"); !ok || rec.TraceID != "foo#bar#1" {
 		t.Fatalf("hash-bearing client trace unresolved: rec=%+v ok=%v", rec, ok)
 	}
-	// A different id must not borrow it.
 	if _, ok := c.LastAdmissionDecision("foo"); ok {
 		t.Fatal("LastAdmissionDecision(foo) borrowed the foo#bar receipt")
 	}
 }
 
-// TestDualPlannerForwardsNativePhaseReporter pins the DUAL-serve reachability gap the
-// first cut of this fix left open: in dual mode s.planner is *DualPlanner, so unless
-// DualPlanner itself satisfies agent.NativePhaseReporter the debug handler's type
-// assertion fails and the native_phase half is silently omitted even though the local
-// planner recorded it. DualPlanner must forward to its local side; the proxy side has no
-// native phase and must never answer.
 func TestDualPlannerForwardsNativePhaseReporter(t *testing.T) {
 	local := &dualPhaseSide{
 		dualSide: dualSide{id: "local-model"},
@@ -176,7 +138,6 @@ func TestDualPlannerForwardsNativePhaseReporter(t *testing.T) {
 	}
 }
 
-// dualPhaseSide is a dual-side planner that also implements the NativePhaseReporter seam.
 type dualPhaseSide struct {
 	dualSide
 	byTrace map[string]agent.NativePhaseObservation
@@ -187,11 +148,6 @@ func (p *dualPhaseSide) NativePhaseObservation(traceID string) (agent.NativePhas
 	return o, ok
 }
 
-// TestBeginServedRequestStampsPlannerTrace drives the REAL served boundary and asserts the
-// minted request trace is stamped onto the returned context under the agent's request-trace
-// key — the wiring the in-kernel planner's nativePhaseTraceID reads. Before the fix the
-// boundary set no such key, so every native-phase observation keyed "" and the debug block
-// never rendered.
 func TestBeginServedRequestStampsPlannerTrace(t *testing.T) {
 	srv := newTestServer(t)
 
@@ -206,9 +162,6 @@ func TestBeginServedRequestStampsPlannerTrace(t *testing.T) {
 	if got := agent.RequestTraceID(ctx); got != trace {
 		t.Fatalf("ctx request trace = %q, want the minted %q stamped at the served boundary", got, trace)
 	}
-	// And the planner's getter — read through the SAME seam — resolves it. (nativePhaseTraceID
-	// is unexported in package agent, so this asserts the public accessor half here and the
-	// planner half in internal/agent/reachability_13120_test.go.)
 	if got := agent.RequestTraceID(ctx); got == "" {
 		t.Fatal("served context carries no request trace id")
 	}

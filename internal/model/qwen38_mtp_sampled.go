@@ -16,8 +16,6 @@ const (
 // ErrSamplingModeUnsupported is returned when unsupported sampler options are provided.
 var ErrSamplingModeUnsupported = errors.New("model: sampling mode unsupported")
 
-// Qwen38SamplingDowngradeError reports a typed downgrade to ordinary fak-native target decode
-// when an unsupported sampler option is specified.
 type Qwen38SamplingDowngradeError struct {
 	Reason Qwen38MTPDowngradeReason `json:"reason"`
 	Detail string                   `json:"detail,omitempty"`
@@ -44,8 +42,6 @@ type Qwen38RNGState struct {
 	Steps uint64 `json:"steps"`
 }
 
-// Qwen38PRNG provides a deterministic, thread-safe pseudo-random number generator
-// based on PCG32 with explicit checkpointing and rollback capabilities.
 type Qwen38PRNG struct {
 	mu    sync.Mutex
 	state uint64
@@ -160,11 +156,6 @@ func (tx *Qwen38RNGTx) Checkpoint() Qwen38RNGState {
 	return tx.checkpoint
 }
 
-// Qwen38SamplerConfig defines the sampling options for speculative verification.
-// Bounded supported sampler set:
-// - Greedy: Temperature == 0 or Greedy == true
-// - Sampled: Temperature > 0 and TopP in (0, 1]
-// Any option outside this bounded set triggers typed downgrade `sampling_mode_unsupported`.
 type Qwen38SamplerConfig struct {
 	Temperature       float32 `json:"temperature"`
 	TopP              float32 `json:"top_p"`
@@ -312,16 +303,12 @@ func (r Qwen38SampledVerificationReceipt) Validate() error {
 	return nil
 }
 
-// Qwen38SampledSpeculativeVerifier executes mathematically rigorous speculative sampling
-// under the Leviathan-Chen / Sun et al. formulation with deterministic PRNG transaction rollback.
 type Qwen38SampledSpeculativeVerifier struct {
 	mu     sync.Mutex
 	config Qwen38SamplerConfig
 	prng   *Qwen38PRNG
 }
 
-// NewQwen38SampledSpeculativeVerifier creates a verifier configured with the bounded sampler set.
-// Returns a typed downgrade error if unsupported sampler options are provided.
 func NewQwen38SampledSpeculativeVerifier(cfg Qwen38SamplerConfig) (*Qwen38SampledSpeculativeVerifier, error) {
 	if reason, err := cfg.Validate(); err != nil {
 		return nil, err
@@ -366,9 +353,6 @@ func (v *Qwen38SampledSpeculativeVerifier) BeginTx() *Qwen38RNGTx {
 	}
 }
 
-// AcceptanceProbability computes Leviathan-Chen acceptance probability:
-//
-//	alpha(x) = min(1, P_target(x) / P_draft(x))
 func (v *Qwen38SampledSpeculativeVerifier) AcceptanceProbability(pTarget, pDraft float32) float32 {
 	if pDraft <= 0 {
 		if pTarget > 0 {
@@ -386,12 +370,6 @@ func (v *Qwen38SampledSpeculativeVerifier) AcceptanceProbability(pTarget, pDraft
 	return ratio
 }
 
-// ResidualDistribution computes the normalized residual distribution upon rejection:
-//
-//	p_res(x) = max(0, p(x) - q(x)) / sum_{x'} max(0, p(x') - q(x'))
-//
-// If distributions are identical (denominator <= 0), it falls back to pTarget.
-// Strictly normalizes the distribution so that sum_x p_res(x) == 1.0 within numerical precision.
 func (v *Qwen38SampledSpeculativeVerifier) ResidualDistribution(pTarget, pDraft []float32) []float32 {
 	n := len(pTarget)
 	if len(pDraft) < n {
@@ -461,11 +439,6 @@ func (v *Qwen38SampledSpeculativeVerifier) SampleFromDistribution(dist []float32
 	return len(dist) - 1
 }
 
-// EffectiveDistribution calculates the exact theoretical output distribution:
-//
-//	P_effective(x) = q(x) * min(1, p(x)/q(x)) + (1 - alpha_total) * p_res(x)
-//
-// Leviathan & Chen (2023) Theorem 1 proves that P_effective(x) == P_target(x) for all x.
 func (v *Qwen38SampledSpeculativeVerifier) EffectiveDistribution(pTarget, pDraft []float32) []float32 {
 	n := len(pTarget)
 	if len(pDraft) < n {
@@ -503,8 +476,6 @@ func (v *Qwen38SampledSpeculativeVerifier) greedy() bool {
 	return v.config.Greedy || v.config.Temperature == 0
 }
 
-// qwen38GreedyArgmax returns the first index holding the maximum logit, the index the
-// greedy one-hot distribution places its mass on.
 func qwen38GreedyArgmax(logits []float32) int {
 	bestIdx := 0
 	bestVal := logits[0]
@@ -517,8 +488,6 @@ func qwen38GreedyArgmax(logits []float32) int {
 	return bestIdx
 }
 
-// ApplySamplerToLogits converts raw logits into a normalized probability distribution
-// adhering to the configured temperature and Top-P filtering.
 func (v *Qwen38SampledSpeculativeVerifier) ApplySamplerToLogits(logits []float32) ([]float32, error) {
 	if len(logits) == 0 {
 		return nil, errQwen38EmptyLogits
@@ -596,8 +565,6 @@ func (v *Qwen38SampledSpeculativeVerifier) ApplySamplerToLogits(logits []float32
 	return probs, nil
 }
 
-// VerifyToken verifies a single draft token position against target and draft distributions.
-// If randVal >= 0, it is used for the uniform acceptance test; otherwise the PRNG is invoked.
 func (v *Qwen38SampledSpeculativeVerifier) VerifyToken(
 	token int,
 	pTarget, pDraft []float32,
@@ -721,9 +688,6 @@ func (v *Qwen38SampledSpeculativeVerifier) CalculateMetrics(
 	}
 }
 
-// VerifyDraftSequence verifies a sequence of draft tokens against per-position target
-// and draft distributions. Rejection halts speculative drafting and triggers residual correction.
-// Explicit PRNG transaction rollback is executed on transaction abort.
 func (v *Qwen38SampledSpeculativeVerifier) VerifyDraftSequence(
 	draftTokens []int,
 	pTargets [][]float32,
@@ -752,9 +716,6 @@ func (v *Qwen38SampledSpeculativeVerifier) VerifyDraftSequence(
 	return v.verifyDraftSequence(draftTokens, len(pTargets), verifyAt, bonusAt, pT0, pD0)
 }
 
-// verifyDraftSequence is the shared receipt builder. verifyAt decides one position,
-// bonusAt samples the bonus token from target row `row` with uniform u, and pT0/pD0
-// are the first-position distributions the receipt metrics are computed over.
 func (v *Qwen38SampledSpeculativeVerifier) verifyDraftSequence(
 	draftTokens []int,
 	targets int,
@@ -857,8 +818,6 @@ func (v *Qwen38SampledSpeculativeVerifier) verifyDraftSequence(
 	return receipt
 }
 
-// VerifyDraftSequenceLogits applies the configured sampler to raw target and draft logits
-// before executing speculative verification.
 func (v *Qwen38SampledSpeculativeVerifier) VerifyDraftSequenceLogits(
 	draftTokens []int,
 	targetLogits, draftLogits [][]float32,
@@ -887,10 +846,6 @@ func (v *Qwen38SampledSpeculativeVerifier) VerifyDraftSequenceLogits(
 	return v.VerifyDraftSequence(draftTokens, pTargets, pDrafts), nil
 }
 
-// verifyGreedyDraftSequenceLogits is the greedy fast path: greedy verification reads only
-// each target row's argmax, so it never materializes a one-hot vocabulary vector per
-// position. Only the first-position distributions are built, for the receipt metrics,
-// keeping the receipt identical to VerifyDraftSequence over ApplySamplerToLogits rows.
 func (v *Qwen38SampledSpeculativeVerifier) verifyGreedyDraftSequenceLogits(
 	draftTokens []int,
 	targetLogits, draftLogits [][]float32,

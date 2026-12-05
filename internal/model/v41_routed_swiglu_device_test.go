@@ -9,9 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41RoutedSwiGLUTestBackend is a cpu-ref recorder for the fused routed seam.
-// Its activation uses the model's host primitives, so a session through it is
-// a wiring witness only, never a physical device qualification (Ref #13815).
 type v41RoutedSwiGLUTestBackend struct {
 	*v41HalSeamBackend
 	available bool
@@ -99,7 +96,6 @@ func TestV41RoutedSwiGLUDeviceParity(t *testing.T) {
 				t.Fatalf("limit=%g weight=%g: fused output differs from the BF16 oracle (err=%v)", limit, weight, err)
 			}
 		}
-		// Gate, up and down GEMMs run per pick; only the H-wide down output is read.
 		if b.calls != len(weights) || b.matmuls != 3*len(weights) || b.reads != len(weights) {
 			t.Fatalf("limit=%g: activations=%d matmuls=%d reads=%d, want %d/%d/%d", limit, b.calls, b.matmuls, b.reads, len(weights), 3*len(weights), len(weights))
 		}
@@ -107,8 +103,6 @@ func TestV41RoutedSwiGLUDeviceParity(t *testing.T) {
 	}
 }
 
-// Every production prefill (grouped and token-major) and decode path offers the
-// pick to the fused seam, and the session matches the two-seam route bit for bit.
 // fak-test:runtime slow est=30s lane=default
 func TestV41RoutedSwiGLUSessionMatchesSeams(t *testing.T) {
 	for _, tokenMajor := range []bool{false, true} {
@@ -261,7 +255,6 @@ func TestV41RoutedSwiGLUDeviceOnlyBinding(t *testing.T) {
 		}
 		s.Close()
 	}
-	// The reduced profile clamps through the generic activation instead.
 	reduced := v41IncrementalExpertFixture(t, false, false)
 	reduced.Cfg.SwigluLimit = 0.01
 	rs, err := reduced.NewBackendSessionChecked(newV41RoutedSwiGLUTestBackend())
@@ -319,7 +312,6 @@ func TestV41RoutedSwiGLUDeviceOnlyBinding(t *testing.T) {
 		defer s.Close()
 		s.SetExecutionPolicy(ExecutionPolicyDeviceOnly)
 		st := s.v41State()
-		// Per-pick admission declines a GELU expert after the seam is bound.
 		m.Cfg.ActGeluTanh = true
 		defer func() { m.Cfg.ActGeluTanh = false }()
 		_, outcome, err := st.routedExpert(0, "ffn.experts.0", make([]float32, m.Cfg.HiddenSize), 1)

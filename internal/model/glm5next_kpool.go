@@ -1,9 +1,5 @@
 package model
 
-// DownsampleGLM5NextDSAKeys downsamples keys along the sequence length by stride (default 4).
-// Input keys: flattened [seqLen * dim].
-// Output downsampled keys: flattened [ceil(seqLen/stride) * dim].
-// For each block b: output is the average of keys in [b*stride, min((b+1)*stride, seqLen)).
 func DownsampleGLM5NextDSAKeys(keys []float32, seqLen, dim, stride int) []float32 {
 	if stride <= 0 {
 		stride = 4

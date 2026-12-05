@@ -1,9 +1,5 @@
 //go:build vulkan && (windows || linux) && cgo
 
-// Run from the repository root with the coupled V11/71 shader bundle:
-// FAK_VULKAN_SPIRV="$PWD/internal/compute/spirv" FAK_VULKAN_REQUIRE_DEVICE=1 go test -tags vulkan ./internal/model -run '^TestV41EngramGateAndCompressorPoolVulkan$' -count=1 -timeout=10m
-// The synthetic payload witnesses the session seams on a physical GPU, not a checkpoint.
-
 package model
 
 import (
@@ -15,11 +11,6 @@ import (
 
 // fak-test:justify why=integration when=changed:internal/model/**
 // fak-test:runtime slow est=30s lane=optin
-// Refs #13811, #13812. The device session runs the Engram gate/add on the
-// resident panel and the compressor gated pool on the backend; the control
-// session on the same backend keeps every other seam and only routes these two
-// ops through their host arms. Logits must agree within the session parity
-// tolerance the other V4.1 seams use.
 func TestV41EngramGateAndCompressorPoolVulkan(t *testing.T) {
 	if os.Getenv("FAK_VULKAN_REQUIRE_DEVICE") != "1" {
 		t.Skip("physical Engram/pool seam witness requires explicit device opt-in")

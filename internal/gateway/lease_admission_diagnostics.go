@@ -2,9 +2,6 @@ package gateway
 
 import "github.com/anthony-chaudhary/fak/internal/abi"
 
-// leaseAdmissionFailure is the closed machine-readable classification for the
-// lease-admission boundary. It is selected at the decision site; diagnostics
-// never infer a failure class from the human claim.
 type leaseAdmissionFailure string
 
 const (

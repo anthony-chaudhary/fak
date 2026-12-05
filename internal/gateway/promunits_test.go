@@ -7,7 +7,6 @@ import (
 
 // fak-test:runtime fast est=1s
 func TestPromUnitsPriorityChainExplicitUnitBeatsHelpAndSuffix(t *testing.T) {
-	// Explicit # UNIT overrides contradictory Help scale/text and metric suffix.
 	got := InferPrometheusUnit(PromMetricMeta{
 		Name:         "vllm:kv_cache_usage_bytes",
 		Type:         "gauge",
@@ -18,7 +17,6 @@ func TestPromUnitsPriorityChainExplicitUnitBeatsHelpAndSuffix(t *testing.T) {
 		t.Fatalf("explicit unit priority: got %q, want %q", got, PromUnitMilliseconds)
 	}
 
-	// OpenMetrics # UNIT header parser normalizes unit aliases cleanly.
 	metric, unit, ok := ParseOpenMetricsUnitLine("# UNIT http_request_duration_seconds s")
 	if !ok || metric != "http_request_duration_seconds" || unit != PromUnitSeconds {
 		t.Fatalf("ParseOpenMetricsUnitLine = (%q, %q, %v), want (http_request_duration_seconds, seconds, true)", metric, unit, ok)
@@ -30,7 +28,6 @@ func TestPromUnitsPriorityChainExplicitUnitBeatsHelpAndSuffix(t *testing.T) {
 
 // fak-test:runtime fast est=1s
 func TestPromUnitsHelpScaleAndTextPriority(t *testing.T) {
-	// Scale cue "(0-1)" beats both description text and misleading "_perc" suffix.
 	got := InferPrometheusUnit(PromMetricMeta{
 		Name: "vllm:kv_cache_usage_perc",
 		Type: "gauge",
@@ -40,7 +37,6 @@ func TestPromUnitsHelpScaleAndTextPriority(t *testing.T) {
 		t.Fatalf("scale cue (0-1): got %q, want %q", got, PromUnitRatio)
 	}
 
-	// Scale cue "(0-100)" beats "_ratio" suffix.
 	got = InferPrometheusUnit(PromMetricMeta{
 		Name: "gpu_utilization_ratio",
 		Type: "gauge",
@@ -50,7 +46,6 @@ func TestPromUnitsHelpScaleAndTextPriority(t *testing.T) {
 		t.Fatalf("scale cue (0-100): got %q, want %q", got, PromUnitPercent)
 	}
 
-	// Description text beats suffix; longer unit phrase "in milliseconds" beats "in seconds".
 	got = InferPrometheusUnit(PromMetricMeta{
 		Name: "queue_wait_total",
 		Type: "gauge",

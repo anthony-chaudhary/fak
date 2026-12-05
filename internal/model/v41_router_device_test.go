@@ -9,9 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41RouterTestBackend routes with the host oracle over its own copied
-// storage, so these tests witness plumbing, ordering, readback scope and fault
-// typing; numeric parity of a real kernel is the vulkan-tagged witness.
 type v41RouterTestBackend struct {
 	*v41SumTestBackend
 	supported bool
@@ -79,7 +76,6 @@ func TestV41RouterTopKDeviceSeamMatchesHostAndReadsBackOnlyPicks(t *testing.T) {
 			if !withBias {
 				bias = nil
 			}
-			// Exact ties: equal logits and bias keep the lower expert first.
 			logits[17], logits[260] = 9, 9
 			if withBias {
 				bias[17], bias[260] = 0.25, 0.25

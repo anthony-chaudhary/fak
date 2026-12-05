@@ -6,8 +6,6 @@ import (
 	"sort"
 )
 
-// SparseAutoencoder is a deterministic linear dictionary with ReLU-thresholded
-// coefficients. Decoder vectors are row-major [features,width].
 type SparseAutoencoder struct {
 	Encoder   [][]float64
 	Decoder   [][]float64
@@ -62,8 +60,6 @@ type SparseFeatureScore struct {
 	Delta   float64
 }
 
-// RankNegationFeatures sorts dictionary features by mean coefficient increase
-// from affirmative to negated activations. Feature id breaks equal-delta ties.
 func RankNegationFeatures(s SparseAutoencoder, pairs []SparseFeaturePair) ([]SparseFeatureScore, error) {
 	if len(pairs) == 0 {
 		return nil, fmt.Errorf("empty negation feature pairs")
@@ -95,9 +91,6 @@ func RankNegationFeatures(s SparseAutoencoder, pairs []SparseFeaturePair) ([]Spa
 	return scores, nil
 }
 
-// SuppressSubstitute removes one sparse feature and inserts a resolved positive
-// direction. It projects out any already-present positive component before adding
-// exactly one unit, making repeated application idempotent.
 func SuppressSubstitute(s SparseAutoencoder, hidden []float64, feature int, positive []float64) ([]float64, error) {
 	coeff, err := s.Encode(hidden)
 	if err != nil {

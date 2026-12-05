@@ -11,7 +11,6 @@ import (
 // fak-test:runtime slow est=2s
 func TestChatFirstDrawObservationDefaultBoundedReader(t *testing.T) {
 	srv := nativeReceiptServer(t)
-	// Ordinary inference: no fak trace, receipt, or observation opt-in.
 	sentinel := "FIRST_DRAW_PRIVATE_PROMPT_7f49"
 	rr := postNativeReceipt(t, srv, `{"model":"synthetic-live","messages":[{"role":"user","content":"`+sentinel+`"}],"max_tokens":1,"temperature":0}`)
 	if rr.Code != http.StatusOK {
@@ -27,8 +26,6 @@ func TestChatFirstDrawObservationDefaultBoundedReader(t *testing.T) {
 	if response.Fak != nil && (response.Fak.DecodeTrace != nil || response.Fak.NativeInferenceReceipt != nil) {
 		t.Fatal("ordinary request unexpectedly enables full tracing")
 	}
-	// An ordinary standalone HTTP request must be readable without any harness
-	// session. Bind to the actual response identity, not a fabricated live owner.
 	trace := rr.Header().Get("X-Trace-Id")
 	if trace == "" {
 		t.Fatal("ordinary inference response missing actual X-Trace-Id")
@@ -73,7 +70,6 @@ func TestChatFirstDrawObservationDefaultBoundedReader(t *testing.T) {
 	if strings.Contains(string(admission.NativePhase), sentinel) || len(raw) > 256 {
 		t.Fatalf("reader leaked prompt or exceeded bounded scalar payload: %s", raw)
 	}
-	// Reading again cannot mutate the per-request observation.
 	again := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(again, httptest.NewRequest(http.MethodGet, "/debug/vars", nil))
 	var repeated map[string]json.RawMessage
@@ -97,9 +93,6 @@ func TestChatFirstDrawObservationDefaultBoundedReader(t *testing.T) {
 
 // fak-test:runtime slow est=2s
 func TestChatFirstDrawObservationWithUnrelatedLiveRegistryTrace(t *testing.T) {
-	// Controlled stale-registry software reproduction. This adapter exposes an
-	// unrelated restored descriptor, not an invented owner for this HTTP turn.
-	// It does not identify which descriptor was selected in the physical run.
 	srv := nativeReceiptServer(t)
 	rr := postNativeReceipt(t, srv, `{"model":"synthetic-live","messages":[{"role":"user","content":"controlled stale registry"}],"max_tokens":1,"temperature":0}`)
 	if rr.Code != http.StatusOK {

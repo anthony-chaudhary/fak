@@ -26,10 +26,6 @@ func (c *readinessCapture) Write(p []byte) (int, error) {
 	return c.body.Write(p)
 }
 
-// handleReady projects the existing health evaluation onto an orchestration
-// readiness endpoint. It adds startup and stopping gates; model, warmup,
-// served-failure, and provider gates remain owned by
-// handleHealth.
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 	capture := &readinessCapture{}
 	s.handleHealth(capture, r)
@@ -49,10 +45,6 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 		"audit":         startupReady,
 		"metrics":       startupReady,
 	}
-	// Readiness is the SAME positive predicate /healthz uses (healthOK), ANDed
-	// with the listener-bound startup gate and the shutdown stopper. Sharing the
-	// predicate is what keeps the two surfaces from drifting: an ok:false body is
-	// not ready on either.
 	ok := healthOK(health)
 	stopping := s != nil && s.stopping.Load()
 	if stopping {

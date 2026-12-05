@@ -10,9 +10,6 @@ type GLM5NextMoERouteResult struct {
 	Weights       []float32
 }
 
-// RouteGLM5NextMoE computes router logits = WRouter * x for 288 experts,
-// applies sigmoid gating to each logit, selects top-8 experts, and normalizes
-// their weights to sum to 1.0.
 func RouteGLM5NextMoE(
 	x []float32,
 	WRouter []float32,

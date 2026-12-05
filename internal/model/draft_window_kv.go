@@ -1,8 +1,3 @@
-// SPDX-License-Identifier: Apache-2.0
-// Windowed draft KV group adapted from vLLM (vllm-project/vllm, Apache-2.0),
-// vllm/v1/core/kv_cache_planning.py and
-// vllm/model_executor/layers/attention/mla_attention.py, revision
-
 package model
 
 import (
@@ -11,11 +6,7 @@ import (
 )
 
 var (
-	// ErrDraftWindowKVConfig marks a windowed-draft layout that cannot be
-	// planned or picked.
 	ErrDraftWindowKVConfig = errors.New("model: invalid windowed draft KV configuration")
-	// ErrDraftWindowKVBudget marks a step the windowed draft group cannot hold
-	// inside its own capacity. The group never borrows from the target's pool.
 	ErrDraftWindowKVBudget = errors.New("model: windowed draft KV budget exhausted")
 )
 
@@ -23,22 +14,10 @@ var (
 type DraftLayerBackend string
 
 const (
-	// DraftLayerFullContextMLA attends over the whole prefix and keeps its KV
-	// in the target's pool class.
 	DraftLayerFullContextMLA DraftLayerBackend = "full_context_mla"
-	// DraftLayerWindowedMLA attends over a sliding window and keeps its KV in
-	// the dedicated windowed draft group.
-	DraftLayerWindowedMLA DraftLayerBackend = "windowed_mla"
+	DraftLayerWindowedMLA    DraftLayerBackend = "windowed_mla"
 )
 
-// PickDraftLayerBackends chooses the backend of every draft layer.
-// windows[i] is layer i's sliding attention window in tokens, 0 for a layer
-// that attends over the full context.
-//
-// A windowed layer is admitted only under a float KV precision. Under any
-// other precision it is refused instead of being routed to the full-context
-// path: that fallback would silently give the layer an unbounded KV footprint
-// in the wrong pool.
 func PickDraftLayerBackends(windows []int, kv KVPrecision) ([]DraftLayerBackend, error) {
 	backends := make([]DraftLayerBackend, len(windows))
 	for i, w := range windows {
@@ -56,10 +35,6 @@ func PickDraftLayerBackends(windows []int, kv KVPrecision) ([]DraftLayerBackend,
 	return backends, nil
 }
 
-// DraftWindowKVBlocksPerSeq is an upper bound on the blocks one sequence holds
-// in the windowed group: the window behind the step, the step's own tokens, and one
-// block of slack because the window rarely starts on a block boundary. It does
-// not grow with sequence length.
 func DraftWindowKVBlocksPerSeq(window, blockTokens, maxStepTokens int) (int, error) {
 	if window < 1 || blockTokens < 1 || maxStepTokens < 1 {
 		return 0, fmt.Errorf("%w: window=%d block_tokens=%d max_step_tokens=%d", ErrDraftWindowKVConfig, window, blockTokens, maxStepTokens)
@@ -67,16 +42,12 @@ func DraftWindowKVBlocksPerSeq(window, blockTokens, maxStepTokens int) (int, err
 	return (window-1+maxStepTokens+blockTokens-1)/blockTokens + 1, nil
 }
 
-// DraftWindowKVPlan is a block budget split between the target's pool and the
-// windowed draft group. The two shares are disjoint.
 type DraftWindowKVPlan struct {
 	TargetBlocks      int
 	DraftBlocks       int
 	DraftBlocksPerSeq int
 }
 
-// PlanDraftWindowKV carves the windowed draft group out of totalBlocks, sized
-// for draftSeqs concurrent sequences, and leaves the rest to the target.
 func PlanDraftWindowKV(totalBlocks, draftSeqs, window, blockTokens, maxStepTokens int) (DraftWindowKVPlan, error) {
 	perSeq, err := DraftWindowKVBlocksPerSeq(window, blockTokens, maxStepTokens)
 	if err != nil {
@@ -92,14 +63,6 @@ func PlanDraftWindowKV(totalBlocks, draftSeqs, window, blockTokens, maxStepToken
 	return DraftWindowKVPlan{TargetBlocks: totalBlocks - draft, DraftBlocks: draft, DraftBlocksPerSeq: perSeq}, nil
 }
 
-// DraftWindowKVPool is the windowed draft group: a block pool with its own
-// capacity and its own eviction domain. A sequence's blocks are freed only by
-// that sequence's window sliding past them or by its release, never to make
-// room for another sequence, and nothing outside the pool is ever evicted on
-// its behalf.
-//
-// It is accounting only: it tracks which token ranges are retained, not their
-// contents. It is not safe for concurrent use.
 type DraftWindowKVPool struct {
 	window      int
 	blockTokens int
@@ -109,8 +72,6 @@ type DraftWindowKVPool struct {
 	seqs        map[int]draftWindowSeq
 }
 
-// draftWindowSeq is one sequence's retained range: whole blocks from
-// firstBlock up to the block holding token end-1.
 type draftWindowSeq struct {
 	firstBlock int
 	end        int
@@ -133,12 +94,6 @@ func (s draftWindowSeq) blocks(blockTokens int) int {
 	return (s.end+blockTokens-1)/blockTokens - s.firstBlock
 }
 
-// Append advances seq by tokens draft positions and returns how many of the
-// sequence's blocks the sliding window released. Blocks that lie wholly behind
-// the window of the step's first new position are evicted before the step's
-// own blocks are counted, so a long sequence stays inside its per-sequence
-// bound. A step that does not fit the remaining capacity is refused and leaves
-// the pool unchanged.
 func (p *DraftWindowKVPool) Append(seq, tokens int) (int, error) {
 	if p == nil || p.seqs == nil {
 		return 0, fmt.Errorf("%w: uninitialized pool", ErrDraftWindowKVConfig)
@@ -181,8 +136,6 @@ func (p *DraftWindowKVPool) Release(seq int) int {
 	return held
 }
 
-// Retained returns seq's retained token range [start, end). start is
-// block-aligned, so it may sit up to one block before the window.
 func (p *DraftWindowKVPool) Retained(seq int) (start, end int, ok bool) {
 	if p == nil {
 		return 0, 0, false
@@ -230,10 +183,6 @@ func (p *DraftWindowKVPool) Evicted() int {
 	return p.evicted
 }
 
-// DraftTargetKVPrefixShare pairs a zero-copy drafter embedding alias
-// (drafter_embedding_alias.go) with a bounded windowed draft KV pool so
-// draft/target prefix pages are shared without duplicating prefix KV memory
-// (W7 <= 5% overhead) or copying draft-verify buffers (W3 = 0).
 type DraftTargetKVPrefixShare struct {
 	plan           DraftWindowKVPlan
 	pool           *DraftWindowKVPool
@@ -243,9 +192,6 @@ type DraftTargetKVPrefixShare struct {
 	w3CopyBytes    int64
 }
 
-// NewDraftTargetKVPrefixShare constructs a shared draft/target KV prefix bridge.
-// When target is non-nil, the drafter's embedding table is aliased onto target's
-// backing storage with zero allocation (W3 = 0).
 func NewDraftTargetKVPrefixShare(target *Model, drafter EmbeddingTableIdentity, totalBlocks, draftSeqs, window, blockTokens, maxStepTokens int) (*DraftTargetKVPrefixShare, error) {
 	plan, err := PlanDraftWindowKV(totalBlocks, draftSeqs, window, blockTokens, maxStepTokens)
 	if err != nil {
@@ -270,8 +216,6 @@ func NewDraftTargetKVPrefixShare(target *Model, drafter EmbeddingTableIdentity, 
 	}, nil
 }
 
-// AttachSharedPrefixBlocks records target prefix blocks shared zero-copy with
-// the drafter (W3 = 0 copy bytes).
 func (s *DraftTargetKVPrefixShare) AttachSharedPrefixBlocks(blocks int) error {
 	if s == nil {
 		return fmt.Errorf("%w: nil prefix share", ErrDraftWindowKVConfig)
@@ -283,8 +227,6 @@ func (s *DraftTargetKVPrefixShare) AttachSharedPrefixBlocks(blocks int) error {
 	return nil
 }
 
-// AppendDraftTokens advances seq in the windowed draft pool without touching
-// the shared target prefix blocks.
 func (s *DraftTargetKVPrefixShare) AppendDraftTokens(seq, tokens int) (int, error) {
 	if s == nil || s.pool == nil {
 		return 0, fmt.Errorf("%w: uninitialized prefix share", ErrDraftWindowKVConfig)
@@ -300,8 +242,6 @@ func (s *DraftTargetKVPrefixShare) ReleaseSeq(seq int) int {
 	return s.pool.Release(seq)
 }
 
-// W7DuplicateRatio reports the fraction of totalBlocks occupied by private
-// draft-window blocks (target <= 0.05).
 func (s *DraftTargetKVPrefixShare) W7DuplicateRatio() float64 {
 	if s == nil || s.totalBlocks <= 0 || s.pool == nil {
 		return 0

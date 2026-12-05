@@ -13,27 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// TestMessagesWireFrontsVLLMServedToolCalls is the GPU-free witness for the
-// Anthropic-wire half of issue #40 acceptance item 2 — "fak gateway serves
-// /v1/chat/completions AND /v1/messages end-to-end through a live vLLM-V1 worker
-// via the adapter." The /v1/chat/completions half is already proven GPU-free by
-// TestChatProxyFrontsVLLMAndSGLangServedToolCalls; this is its /v1/messages twin.
-//
-// The LIVE overhead (median latency / decode tok/s of fak-fronted-vLLM vs
-// raw-vLLM) stays host-gated behind a real serving node (issue #40 item 6,
-// "would need measurement on real hardware"; docs/serving/dual-track-serving-plan.md).
-// But the PROTOCOL-level integration on the wire Claude Code uses natively —
-// that `fak serve` fronting a vLLM-served OpenAI upstream over the Anthropic
-// /v1/messages wire translates Anthropic->OpenAI upstream, decodes vLLM's exact
-// tool-call shape (chatcmpl-tool-* ids, content:null, vLLM's extra null fields:
-// stop_reason / prompt_logprobs / prompt_tokens_details), runs every proposed
-// call through fak's adjudication plane, and renders the survivors back as
-// Anthropic content blocks with the `fak` extension — needs no GPU and is proven
-// here, in CI, so both wires of the drop-in are TESTED integrations, not prose.
-//
-// The adjudication policy is the shared toolAdj: allow* -> ALLOW (kept verbatim),
-// deny* -> DENY (dropped), transform* -> TRANSFORM (input redacted). The vLLM
-// upstream never sees the deny; the client never sees a denied tool_use block.
 func TestMessagesWireFrontsVLLMServedToolCalls(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -41,9 +20,6 @@ func TestMessagesWireFrontsVLLMServedToolCalls(t *testing.T) {
 	registerTestAdjudicator(t, 0, toolAdj{})
 
 	const reqModel = "qwen3.6-27b"
-	// vLLM with --enable-auto-tool-choice emits standard OpenAI tool_calls with
-	// chatcmpl-tool-* ids, content:null, and extra null fields the gateway must
-	// ignore for a clean drop-in — the exact shape the chat-wire drop-in pins.
 	const vllmBody = `{
 		"id":"chatcmpl-9f2a",
 		"object":"chat.completion",
@@ -78,9 +54,6 @@ func TestMessagesWireFrontsVLLMServedToolCalls(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read upstream body: %v", err)
 		}
-		// The Anthropic /v1/messages request must have been translated into an
-		// OpenAI /v1/chat/completions request before it reached the vLLM worker,
-		// carrying the client's tools forward.
 		var req struct {
 			Tools []agent.ToolDef `json:"tools"`
 		}
@@ -107,8 +80,6 @@ func TestMessagesWireFrontsVLLMServedToolCalls(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// A Claude-Code-shaped Anthropic request: max_tokens is required on the wire,
-	// tools carry input_schema (Anthropic), not parameters (OpenAI).
 	body, err := json.Marshal(map[string]any{
 		"model":      reqModel,
 		"max_tokens": 256,
@@ -135,8 +106,6 @@ func TestMessagesWireFrontsVLLMServedToolCalls(t *testing.T) {
 		t.Fatalf("status = %d, want 200: %s", httpResp.StatusCode, respRaw)
 	}
 
-	// The Anthropic wire was translated to the OpenAI chat-completions surface the
-	// vLLM worker serves, exactly once, tools forwarded.
 	if upstreamHits != 1 {
 		t.Fatalf("upstream hits = %d, want 1", upstreamHits)
 	}
@@ -154,8 +123,6 @@ func TestMessagesWireFrontsVLLMServedToolCalls(t *testing.T) {
 	if resp.Type != "message" || resp.Role != "assistant" {
 		t.Fatalf("envelope wrong: %+v", resp)
 	}
-	// The Anthropic wire echoes the REQUESTED model (unlike the OpenAI wire, which
-	// echoes the engine-served id) — the vLLM served id must not leak here.
 	if resp.Model != reqModel {
 		t.Errorf("response model = %q, want requested %q", resp.Model, reqModel)
 	}
@@ -163,7 +130,6 @@ func TestMessagesWireFrontsVLLMServedToolCalls(t *testing.T) {
 		t.Errorf("stop_reason = %q, want tool_use", resp.StopReason)
 	}
 
-	// allow_read kept verbatim; transform_exec redacted; deny_write must be gone.
 	var allowInput, transformInput string
 	toolUses := 0
 	for _, b := range resp.Content {
@@ -190,7 +156,6 @@ func TestMessagesWireFrontsVLLMServedToolCalls(t *testing.T) {
 		t.Errorf("transform_exec input not redacted: %q", transformInput)
 	}
 
-	// The kernel's drop + repair is legible in-band (the wire Claude Code reads).
 	if len(resp.Content) == 0 || resp.Content[0].Type != "text" {
 		t.Fatalf("first block must be the [fak] decision note, got %+v", resp.Content)
 	}
@@ -199,7 +164,6 @@ func TestMessagesWireFrontsVLLMServedToolCalls(t *testing.T) {
 		t.Errorf("in-band note must name the dropped + repaired calls, got %q", note)
 	}
 
-	// Every proposed call rode back as a structured adjudication on the `fak` twin.
 	if resp.Fak == nil || len(resp.Fak.Adjudications) != 3 {
 		t.Fatalf("fak extension must carry all 3 adjudications, got %+v", resp.Fak)
 	}

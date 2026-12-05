@@ -10,16 +10,11 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model/norm"
 )
 
-// v41ExactNormTestBackend is a cpu-ref recorder for the dedicated exact RMSNorm
-// operation. It qualifies only the operation's own domain and computes
-// norm.SerialRMSNorm; it never implements the per-seam qualification methods.
 type v41ExactNormTestBackend struct {
 	*v41DenseTestBackend
-	supported bool
-	calls     int
-	fail      error
-	// Wrapping recorders set this to the outer operation owner, as real
-	// backends do. CPU storage does not change the output's declared owner.
+	supported   bool
+	calls       int
+	fail        error
 	outputOwner compute.Backend
 }
 
@@ -50,11 +45,6 @@ func v41ExactNormTestRow(width int, seed float32) []float32 {
 	return row
 }
 
-// Ref #13668. A backend with only the dedicated exact RMSNorm binds both the
-// compressor and index-key norm seams, and each selected row is bit-identical
-// to the host tail it replaces: the compressor's BF16 -> RMSNorm -> BF16 tail
-// and the unrounded index-key RMSNorm. A width outside the exact domain or an
-// unqualified backend leaves the host arm.
 // fak-test:runtime fast est=50ms lane=default
 func TestV41NormSeamsBindExactRMSNorm(t *testing.T) {
 	const eps = float32(1e-6)

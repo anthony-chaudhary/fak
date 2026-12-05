@@ -1,12 +1,5 @@
 package gateway
 
-// stream_midstream_incident_test.go — #10672: the incident packet on a terminal mid-stream
-// failure. When a stream that already produced a first token dies before message end, the
-// gateway writes a bounded, content-free incident record: phase, time-to-first-token,
-// bytes/events emitted, last-event age, upstream status class, and the bound policy in
-// effect. It is the correlated gateway slice an operator needs to answer "what was lost"
-// without re-reading a single byte of the conversation.
-
 import (
 	"bufio"
 	"encoding/json"
@@ -20,8 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// readIncidents reads every JSON line of the incident log, failing the test when the file
-// is absent — the pre-fix behavior this file exists to retire.
 func readIncidents(t *testing.T, dir string) []map[string]any {
 	t.Helper()
 	f, err := os.Open(filepath.Join(dir, "incidents.jsonl"))
@@ -46,9 +37,6 @@ func readIncidents(t *testing.T, dir string) []map[string]any {
 	return out
 }
 
-// TestMidStreamFailureWritesIncidentPacket drives a stream that emits content, then dies
-// mid-stream, and asserts the durable incident packet records the correlated slice —
-// counts, durations, and classifications only, never the streamed content itself.
 func TestMidStreamFailureWritesIncidentPacket(t *testing.T) {
 	incDir := t.TempDir()
 	t.Setenv("FAK_STREAM_INCIDENT_DIR", incDir)
@@ -113,7 +101,6 @@ func TestMidStreamFailureWritesIncidentPacket(t *testing.T) {
 		t.Fatalf("cause = %v, want a bounded non-empty cause", pkt["cause"])
 	}
 
-	// The packet is counts and classifications ONLY: the streamed content must not appear.
 	raw, err := os.ReadFile(filepath.Join(incDir, "incidents.jsonl"))
 	if err != nil {
 		t.Fatalf("read incidents: %v", err)
@@ -123,9 +110,6 @@ func TestMidStreamFailureWritesIncidentPacket(t *testing.T) {
 	}
 }
 
-// TestMidStreamIncidentRecordsMaxDurationBound pins the bound-policy half of the packet:
-// when FAK_STREAM_MAX_DURATION_S is armed and the bound is what ended the stream, the
-// incident names the class and the armed value instead of a bare stall.
 func TestMidStreamIncidentRecordsMaxDurationBound(t *testing.T) {
 	incDir := t.TempDir()
 	t.Setenv("FAK_STREAM_INCIDENT_DIR", incDir)

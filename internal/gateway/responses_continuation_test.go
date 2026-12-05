@@ -15,8 +15,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// continuationPlanner is deliberately model-independent. It captures the messages at
-// the real planner seam and returns a fixed completion for each HTTP turn.
 type continuationPlanner struct {
 	mu          sync.Mutex
 	completions []*agent.Completion

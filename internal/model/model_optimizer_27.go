@@ -35,8 +35,6 @@ type FusedMoEPlan struct {
 	ExpertOffsets       []int
 }
 
-// BuildFusedMoEPlan groups top-k token slots by expert and pads each expert's
-// tile span to multiples of BlockSizeM (sentinel -1 for padded slots).
 func BuildFusedMoEPlan(topkIDs [][]int, cfg FusedMoEConfig) (*FusedMoEPlan, error) {
 	if cfg.NumTokens <= 0 || cfg.HiddenDim <= 0 || cfg.IntermediateDim <= 0 ||
 		cfg.NumExperts <= 0 || cfg.TopK <= 0 || cfg.BlockSizeM <= 0 {
@@ -110,10 +108,6 @@ func BuildFusedMoEPlan(topkIDs [][]int, cfg FusedMoEConfig) (*FusedMoEPlan, erro
 	}, nil
 }
 
-// ExecuteFusedMoEPlan runs the grouped-GEMM MoE forward pass (W13 -> activation -> W2)
-// over a precomputed FusedMoEPlan and accumulates top-k weighted outputs per token.
-// w13 layout: [NumExperts, 2*IntermediateDim, HiddenDim]
-// w2  layout: [NumExperts, HiddenDim, IntermediateDim]
 func ExecuteFusedMoEPlan(plan *FusedMoEPlan, hidden []float32, topkWeights [][]float32, w13, w2 []float32) ([]float32, error) {
 	if plan == nil {
 		return nil, fmt.Errorf("model: nil FusedMoEPlan")

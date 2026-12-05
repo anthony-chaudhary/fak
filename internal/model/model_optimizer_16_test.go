@@ -18,7 +18,6 @@ func (r *stubEagle3Runner) Step(in Eagle3StepInput) (Eagle3StepOutput, error) {
 		nextHidden[i] = float32(in.StepIndex + 1)
 	}
 	logits := make([]float32, r.vocabSize)
-	// Deterministically pick index (in.StepIndex + 1) % r.vocabSize.
 	pick := (in.StepIndex + 1) % r.vocabSize
 	logits[pick] = 10.0
 	return Eagle3StepOutput{
@@ -51,7 +50,6 @@ func TestModelOptimizer16_Eagle3OnlineDrafterProposeAndCommit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProposeRound: %v", err)
 	}
-	// Step 0 picks draft 1 -> target 6; step 1 picks draft 2 -> target 7; step 2 picks draft 0 -> target 5.
 	want := []uint32{6, 7, 5}
 	for i := range want {
 		if draft[i] != want[i] {

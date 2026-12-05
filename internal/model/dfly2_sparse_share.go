@@ -1,6 +1,3 @@
-// SPDX-License-Identifier: Apache-2.0
-// DFly2 KV Share and Index Share sparse attention primitives.
-
 package model
 
 import (
@@ -9,14 +6,6 @@ import (
 	"math"
 )
 
-// DFly2TargetKVView is a read-only view of the target model's cached KV
-// latents or K/V tensors for one layer. DFly2 KV Share allocates zero
-// standalone draft KV cache: draft layers attend directly over these borrowed
-// target rows plus the current block's ephemeral draft K/V.
-//
-// If IsLatent is true, Latents is row-major [SeqLen, Width] and serves as both
-// key and value (MLA latent attention). Otherwise Keys and Values are each
-// row-major [SeqLen, KVHeads*HeadDim].
 type DFly2TargetKVView struct {
 	Layer    int
 	SeqLen   int
@@ -68,8 +57,6 @@ func (v DFly2TargetKVView) Validate() error {
 	return nil
 }
 
-// DFly2IndexShareOptions configures how target top-k indices and intra-block
-// draft positions are combined into per-query sparse KV index lists.
 type DFly2IndexShareOptions struct {
 	AnchorPos   int
 	CtxLen      int
@@ -80,14 +67,6 @@ type DFly2IndexShareOptions struct {
 	CtxDocIDs   []int32
 }
 
-// BuildDFly2SparseKVIndices ports _create_dflash_sparse_kv_indices for one
-// draft block. Each returned row i in [0, BlockSize) lists the valid key
-// positions into [context | draft_block] for query slot i, padded with -1:
-//   - Target top-k candidates (< AnchorPos, in the anchor's document, capped to TopK)
-//   - Optional LocalWindow tokens [max(0, AnchorPos-LocalWindow), AnchorPos), with
-//     candidates inside the local window deduplicated in favor of the window
-//   - Current block's draft keys [CtxLen .. CtxLen+BlockSize), either
-//     block-parallel (all visible) or causal (kvInBlock <= qInBlock).
 func BuildDFly2SparseKVIndices(targetTopK []int32, opt DFly2IndexShareOptions) ([][]int32, error) {
 	if opt.CtxLen < 0 || opt.AnchorPos < 0 || opt.AnchorPos > opt.CtxLen {
 		return nil, fmt.Errorf("dfly2: invalid context/anchor geometry ctxLen=%d anchorPos=%d", opt.CtxLen, opt.AnchorPos)
@@ -135,8 +114,6 @@ func BuildDFly2SparseKVIndices(targetTopK []int32, opt DFly2IndexShareOptions) (
 	windowStart := opt.AnchorPos - opt.LocalWindow
 	ctxRow := make([]int32, 0, candLimit+opt.LocalWindow)
 
-	// Deduplicate candidates against the local window, matching AngelSpec's
-	// cand_ok & (candidates < start) so no key is weighed twice.
 	seen := make(map[int32]struct{}, candLimit)
 	for i := 0; i < candLimit; i++ {
 		idx := targetTopK[i]
@@ -194,14 +171,6 @@ type DFly2AttentionOptions struct {
 	Sink      []float32 // optional [Heads] per-head learnable sink
 }
 
-// DFly2SharedSparseAttention computes exact float32 attention for one draft
-// block over borrowed target KV rows (targetKV) concatenated with the current
-// block's ephemeral draft K/V (draftK, draftV), attending only to the positions
-// in indices[q]. Zero standalone draft KV cache is allocated or retained.
-//
-// q is row-major [BlockSize, Heads, HeadDim].
-// draftK and draftV are row-major [BlockSize, KVHeads, HeadDim] (or for MLA
-// latent mode, draftK is [BlockSize, HeadDim] and draftV may be nil).
 func DFly2SharedSparseAttention(
 	q, draftK, draftV []float32,
 	targetKV DFly2TargetKVView,

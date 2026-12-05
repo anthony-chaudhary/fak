@@ -9,7 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// This is a CPU routing and strict-validation witness, not device qualification.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41SharedAttentionBinding(t *testing.T) {
 	fixture := func(t *testing.T) (*Session, *v41SharedAttentionTestBackend, *v41SharedAttentionBinding) {

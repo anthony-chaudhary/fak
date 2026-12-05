@@ -15,7 +15,6 @@ func TestApplyGLM5NextMHC(t *testing.T) {
 		x[i] = 1.0
 	}
 
-	// 1. Zero weights passthrough test
 	emptyParams := GLM5NextMHCParams{HiddenSize: hiddenSize, HCMult: hcMult}
 	outPassthrough := ApplyGLM5NextMHC(x, emptyParams, 1e-6)
 	for i := range x {
@@ -24,7 +23,6 @@ func TestApplyGLM5NextMHC(t *testing.T) {
 		}
 	}
 
-	// 2. Huge expansion manifold constraint test
 	WUp := make([]float32, expandedDim*hiddenSize)
 	for i := range WUp {
 		WUp[i] = 100.0 // produces huge activations in z
@@ -47,8 +45,6 @@ func TestApplyGLM5NextMHC(t *testing.T) {
 		t.Fatalf("len(out) = %d, want %d", len(out), hiddenSize)
 	}
 
-	// Since manifold sphere bounds each group norm to <= 1.0,
-	// the contribution added to x[i] must be strictly bounded and not explode to 1000s
 	for i := 0; i < hiddenSize; i++ {
 		added := out[i] - x[i]
 		if math.Abs(float64(added)) > 10.0 {

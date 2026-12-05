@@ -47,9 +47,6 @@ type CtxRestoreBoundedResult struct {
 	Refused   int                     `json:"refused"`
 }
 
-// restoreContextBounded is a read-only worker reseed over the existing exact-ID
-// trust gate. Misses and refusals are rows, allowing a worker to continue with
-// the spans that remain admissible.
 func (s *Server) restoreContextBounded(caller string, req CtxRestoreBoundedRequest) CtxRestoreBoundedResult {
 	budget := req.ByteBudget
 	if budget < 0 {

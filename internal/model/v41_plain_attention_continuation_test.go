@@ -9,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Frozen scalar ordering from public 64ee7b08. Only the function/method names
-// change; the remaining layer methods are outside this extraction's scope.
 func (m *Model) referenceV41PlainLayerStep(l int, x []float32, streams [][]float32, pos int, layerState *V41AttentionState, scratch *v41ProjScratch) (work *v41LayerStepWork, err error) {
 	cfg := m.Cfg
 	full, err := v41ForwardGeometry(cfg)
@@ -85,8 +83,6 @@ func (m *Model) referenceV41PlainLayerStep(l int, x []float32, streams [][]float
 func (st *v41PlainLayerStep) referenceV41PlainAttend(q, sink []float32, visibleKeys []int32, projectOutput func([]float32) ([]float32, error)) error {
 	m, l, pos, cfg, scratch, layerState := st.m, st.l, st.pos, st.m.Cfg, st.scratch, st.layerState
 	hd, nH := cfg.HeadDim, cfg.NumHeads
-	// The ring is not advanced until this layer succeeds; no borrowed row
-	// reaches a callback.
 	flatKV, err := layerState.stepWindowKV(l, pos, visibleKeys, st.kv)
 	if err != nil {
 		return err
@@ -199,8 +195,6 @@ func TestV41PlainAttentionContinuationBoundaries(t *testing.T) {
 		x, streams := v41LayerStepInputs(t, m, 4, true)
 		return x, streams, v41FullStepSeed(t, m, 0, prefix), &v41ProjScratch{mhcCarry: newV41MHCCarry(1)}
 	}
-	// Compare the actual pre-projection boundary to the old path interrupted at
-	// its projection callback. Do not assume preparation has no retained writes.
 	xOld, sOld, stateOld, scratchOld := makeInput()
 	scratchOld.groupedOutput = func(int, []float32, int, int, int, int, int) ([]float32, v41DenseProjectionOutcome, error) {
 		return nil, v41ProjectionError, sentinel
@@ -245,7 +239,6 @@ func TestV41PlainAttentionContinuationBoundaries(t *testing.T) {
 				delete(m.manifest, layerName(0, "ffn_norm.weight"))
 				var got any
 				func() { defer func() { got = recover() }(); _, _ = c.resume(projected) }()
-				// Restore fixture before other subtests; the panic itself must escape.
 				m = v41FullStepPatchedNorms(t)
 				if got == nil {
 					t.Fatal("resume panic was hidden")
@@ -333,8 +326,6 @@ func TestV41PlainAttentionContinuationCleanupOwnership(t *testing.T) {
 		defer c.close()
 		panic(primary)
 	}()
-	// The scalar contract historically lets abort's panic replace a primary.
-	// Extraction must not silently introduce a different failure policy.
 	if got != secondary || b.frees != 1 {
 		t.Fatalf("cleanup panic=%v frees=%d", got, b.frees)
 	}

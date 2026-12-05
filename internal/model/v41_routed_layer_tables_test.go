@@ -78,8 +78,6 @@ func TestV41RoutedLayerProjectionTables(t *testing.T) {
 		}
 	}
 
-	// The production callers allocate only after these guards. Invalid pick
-	// counts and mismatched weights must decline before invoking a backend.
 	if compute.V41RoutedIDMaxPicks > math.MaxInt/3 {
 		t.Fatal("admitted projection-table size can overflow")
 	}

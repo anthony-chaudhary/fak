@@ -15,8 +15,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/vdso"
 )
 
-// readAdj allows Read (and the write-shaped Edit used to invalidate) so the fak_read serve
-// path reaches the vDSO rather than being denied by the policy floor.
 type readAdj struct{}
 
 func (readAdj) Caps() []abi.Capability { return nil }
@@ -31,12 +29,6 @@ func (deferReadAdj) Adjudicate(context.Context, *abi.ToolCall) abi.Verdict {
 	return abi.Verdict{Kind: abi.VerdictDefer, By: "test"}
 }
 
-// TestFakRead_ServesFreshHitNotStale is the end-to-end #795 vToolcall witness: a second
-// fak_read of an unchanged file is served from the vDSO with NO disk read (VDSOHits++,
-// EngineCalls flat), and after a Write/Edit to that path the next fak_read MISSES and reads
-// the real file again (the #795 per-path invalidator turns hit -> miss on a write, never
-// serving stale). No Claude Code change is involved — this is the kernel-mediated read the
-// fak_read MCP tool exposes.
 func TestFakRead_ServesFreshHitNotStale(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -49,9 +41,6 @@ func TestFakRead_ServesFreshHitNotStale(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Arm a fresh vDSO as both the serve fast path and the tier-2 fill emitter, at Resource
-	// granularity (what binds the per-path tag files:<path>; Global flushes everything,
-	// Namespace can't reach the leaf). This mirrors newSharingServer.
 	v := vdso.New(vdso.DefaultCacheSize)
 	v.SetGranularity(vdso.Resource)
 	abi.RegisterFastPath(1, v)
@@ -75,7 +64,6 @@ func TestFakRead_ServesFreshHitNotStale(t *testing.T) {
 		return env.Content
 	}
 
-	// Call 1: MISS — the real engine reads the file.
 	c0 := srv.k.Counters()
 	got1 := read()
 	if !strings.Contains(got1, "package a // v1") {
@@ -87,7 +75,6 @@ func TestFakRead_ServesFreshHitNotStale(t *testing.T) {
 			c0.EngineCalls, c1.EngineCalls)
 	}
 
-	// Call 2: HIT — served from the vDSO, NO disk read, NO engine dispatch.
 	got2 := read()
 	c2 := srv.k.Counters()
 	var body1, body2 map[string]any
@@ -109,8 +96,6 @@ func TestFakRead_ServesFreshHitNotStale(t *testing.T) {
 			c1.EngineCalls, c2.EngineCalls)
 	}
 
-	// Now an Edit to the same path bumps files:<path> (the #795 invalidator). Emit a
-	// write-shaped completion through the SAME vDSO the kernel serves from.
 	editArgs, _ := json.Marshal(map[string]string{"file_path": file, "old_string": "v1", "new_string": "v2"})
 	v.Emit(abi.Event{
 		Kind: abi.EvComplete,
@@ -120,13 +105,10 @@ func TestFakRead_ServesFreshHitNotStale(t *testing.T) {
 			Meta:   map[string]string{},
 		},
 	})
-	// Change the file on disk so a re-read returns the new bytes (proving it actually re-ran).
 	if err := os.WriteFile(file, []byte("package a // v2"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	// Call 3: MISS again — the per-path write stranded the cached entry, so the engine
-	// re-reads and returns the NEW bytes.
 	got3 := read()
 	c3 := srv.k.Counters()
 	if c3.EngineCalls <= c2.EngineCalls {
@@ -138,15 +120,12 @@ func TestFakRead_ServesFreshHitNotStale(t *testing.T) {
 	}
 }
 
-// TestFakRead_ConfinesPath proves the read engine refuses a path escaping its root: a
-// model-supplied "../" traversal cannot exfiltrate a file outside the working tree.
 func TestFakRead_ConfinesPath(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	registerTestAdjudicator(t, 0, readAdj{})
 
 	dir := t.TempDir()
-	// A secret one level ABOVE the read root.
 	secret := filepath.Join(filepath.Dir(dir), "secret.txt")
 	_ = os.WriteFile(secret, []byte("TOP SECRET"), 0o644)
 	t.Cleanup(func() { _ = os.Remove(secret) })
@@ -177,10 +156,6 @@ func TestFakRead_ConfinesPath(t *testing.T) {
 	}
 }
 
-// TestNewArmsAdvertisedFakReadRoute is the #10296 regression witness: a gateway
-// that advertises fak_read must register its execution route before the first
-// single or batch call. Before the fix both calls were ALLOWed and then failed
-// with "no engine registered for route fakread".
 func TestNewArmsAdvertisedFakReadRoute(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -414,9 +389,6 @@ func TestFakReadPreservesDefaultDeny(t *testing.T) {
 	}
 }
 
-// TestFakRead_LargeFileWithCtxMMU proves that when ctxmmu is active in the result-admitter chain,
-// a normal code file > 4 KiB (e.g. 20 KiB) is NOT paged out to a {"_paged":true} stub and returns
-// its full content, satisfying the documented fak_read contract.
 func TestFakRead_LargeFileWithCtxMMU(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -455,8 +427,6 @@ func TestFakRead_LargeFileWithCtxMMU(t *testing.T) {
 	}
 }
 
-// TestFakContextRestore_ResolvesMMUPagedBlob proves that an MMU _paged.ref pointer can be
-// immediately resolved via fak_context_restore under the same session/trace (#10018).
 func TestFakContextRestore_ResolvesMMUPagedBlob(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -467,7 +437,6 @@ func TestFakContextRestore_ResolvesMMUPagedBlob(t *testing.T) {
 	}
 	t.Cleanup(srv.Close)
 
-	// Store a test payload into the blob CAS
 	originalText := "package main\n// this is a paged-out tool result stored in blob CAS\nfunc Hello() string { return \"world\" }\n"
 	b, ok := abi.PageOut("blob")
 	if !ok {
@@ -479,7 +448,6 @@ func TestFakContextRestore_ResolvesMMUPagedBlob(t *testing.T) {
 	}
 	digest := ref.Digest
 
-	// Restore using fak_context_restore via srv.restoreContext
 	res, err := srv.restoreContext("", ContextRestoreRequest{
 		ID:      digest,
 		TraceID: "test-trace",
@@ -517,7 +485,6 @@ func TestFakReadPaginationAndLineNumbers(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	// 1. Direct fakReadWithOptions test
 	_, env, err := srv.fakReadWithOptions(ctx, filePath, 5, 3, true, "trace-pagination", "")
 	if err != nil || env == nil || env.Status != "OK" {
 		t.Fatalf("fakReadWithOptions failed: %v, env=%v", err, env)
@@ -537,7 +504,6 @@ func TestFakReadPaginationAndLineNumbers(t *testing.T) {
 		t.Fatalf("truncated expected true")
 	}
 
-	// 2. Test through MCP tools/call JSON interface
 	callJSON := fmt.Sprintf(`{"name":"fak_read","arguments":{"file_path":%q,"offset":5,"limit":3,"line_numbers":true}}`, filePath)
 	rawRes, rpcErr := srv.handleMethod(ctx, "tools/call", json.RawMessage(callJSON))
 	if rpcErr != nil {
@@ -554,10 +520,6 @@ func TestFakReadPaginationAndLineNumbers(t *testing.T) {
 	}
 }
 
-// TestFakReadNoSpuriousTransformOrAmplificationInflation is the shift-left witness
-// that native MCP calls to fak_read do NOT trigger synthetic alias-transforms (Read -> fak_read),
-// which would falsely inflate kernel.Counters.Transforms and cause callavoid to claim
-// false avoided-call amplification.
 func TestFakReadNoSpuriousTransformOrAmplificationInflation(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -576,7 +538,6 @@ func TestFakReadNoSpuriousTransformOrAmplificationInflation(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	// 1. Direct fak_read via MCP tools/call
 	callJSON := fmt.Sprintf(`{"name":"fak_read","arguments":{"file_path":%q}}`, filePath)
 	rawRes, rpcErr := srv.handleMethod(ctx, "tools/call", json.RawMessage(callJSON))
 	if rpcErr != nil {

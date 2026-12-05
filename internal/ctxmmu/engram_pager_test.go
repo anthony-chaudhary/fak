@@ -13,7 +13,6 @@ import (
 	"time"
 )
 
-// cb14BlockedIO joins both callers before reporting a blocked concurrent read.
 func cb14BlockedIO(t *testing.T, blocked func() error, entered <-chan struct{}, release chan struct{}, reader func() error) {
 	t.Helper()
 	done := make(chan error, 1)
@@ -211,7 +210,6 @@ func TestCB14EngramPagerConcurrentSamePageRows(t *testing.T) {
 }
 
 // fak-test:runtime slow est=2s lane=default
-// Migrated existing software pager coverage; no physical NVMe measurement.
 func TestEngramPager_SequentialDistribution(t *testing.T) {
 	ctx := context.Background()
 	const totalRows = 50000
@@ -228,31 +226,26 @@ func TestEngramPager_SequentialDistribution(t *testing.T) {
 	}
 	defer pager.Close()
 
-	// Initial advisory must be MADV_RANDOM
 	advisories := pager.Advisories()
 	if len(advisories) == 0 || advisories[0].Advice != MadvRandom {
 		t.Fatalf("expected first advisory to be MADV_RANDOM, got %+v", advisories)
 	}
 
-	// Sequential ubatch: rows 1000 to 6000 (5000 rows)
 	const ubatchRows = 5000
 	indices := make([]uint64, ubatchRows)
 	for i := 0; i < ubatchRows; i++ {
 		indices[i] = uint64(1000 + i)
 	}
 
-	// 1. Batched prefetch
 	if err := pager.PrefetchUbatchRows(ctx, indices); err != nil {
 		t.Fatalf("PrefetchUbatchRows failed: %v", err)
 	}
 
-	// 2. Gather rows
 	out := make([]byte, ubatchRows*int(rowSize))
 	if err := pager.GatherRows(indices, out); err != nil {
 		t.Fatalf("GatherRows failed: %v", err)
 	}
 
-	// 3. Assert resident memory RSS strictly <= 2.0 GiB
 	residentBytes := pager.ResidentBytes()
 	if residentBytes > maxResident {
 		t.Fatalf("resident memory RSS exceeded 2 GiB limit: %d > %d", residentBytes, maxResident)
@@ -261,7 +254,6 @@ func TestEngramPager_SequentialDistribution(t *testing.T) {
 		t.Fatalf("expected non-zero resident bytes after prefetch")
 	}
 
-	// 4. Assert read amplification ratio stays <= 1.2x
 	amp := pager.ReadAmplificationRatio()
 	t.Logf("Sequential read amplification: %.4fx (resident: %d bytes, gathered: %d bytes)",
 		amp, residentBytes, pager.TotalGatheredBytes())
@@ -270,7 +262,6 @@ func TestEngramPager_SequentialDistribution(t *testing.T) {
 		t.Fatalf("expected read amplification <= 1.2x, got %.4fx", amp)
 	}
 
-	// 5. Compare with standard sequential readahead baseline
 	telem := pager.Telemetry()
 	t.Logf("Standard sequential readahead amplification: %.2fx vs batched: %.4fx",
 		telem.StandardAmplification, telem.ReadAmplification)
@@ -279,7 +270,6 @@ func TestEngramPager_SequentialDistribution(t *testing.T) {
 			telem.StandardAmplification)
 	}
 
-	// 6. Assert all rows hit cache since they were prefetched
 	if telem.CacheMisses != 0 {
 		t.Fatalf("expected 0 cache misses after prefetch, got %d", telem.CacheMisses)
 	}
@@ -289,7 +279,6 @@ func TestEngramPager_SequentialDistribution(t *testing.T) {
 }
 
 // fak-test:runtime slow est=2s lane=default
-// Migrated existing software pager coverage; no physical NVMe measurement.
 func TestEngramPager_RandomDistribution(t *testing.T) {
 	ctx := context.Background()
 	const totalRows = 100000
@@ -306,7 +295,6 @@ func TestEngramPager_RandomDistribution(t *testing.T) {
 	}
 	defer pager.Close()
 
-	// Simulate 4 ubatches with Zipfian/clustered token access pattern
 	rng := rand.New(rand.NewSource(42))
 	vocabSubset := make([]uint64, 500)
 	for i := range vocabSubset {
@@ -319,7 +307,6 @@ func TestEngramPager_RandomDistribution(t *testing.T) {
 	for ubatch := 0; ubatch < 4; ubatch++ {
 		indices := make([]uint64, rowsPerUbatch)
 		for i := 0; i < rowsPerUbatch; i++ {
-			// 80% of tokens come from hot vocabSubset, 20% random
 			if rng.Float64() < 0.8 {
 				indices[i] = vocabSubset[rng.Intn(len(vocabSubset))]
 			} else {
@@ -335,7 +322,6 @@ func TestEngramPager_RandomDistribution(t *testing.T) {
 			t.Fatalf("ubatch %d: GatherRows failed: %v", ubatch, err)
 		}
 
-		// Assert resident memory RSS stays strictly <= 2.0 GiB RSS
 		res := pager.ResidentBytes()
 		if res > maxResident {
 			t.Fatalf("ubatch %d: resident memory %d > 2 GiB", ubatch, res)
@@ -355,12 +341,10 @@ func TestEngramPager_RandomDistribution(t *testing.T) {
 }
 
 // fak-test:runtime slow est=2s lane=default
-// Migrated existing software pager coverage; no physical NVMe measurement.
 func TestEngramPager_MaxResidentBoundAndEviction(t *testing.T) {
 	ctx := context.Background()
 	const totalRows = 50000
 	const rowSize = DefaultRowSizeBytes
-	// Set small 256 KiB budget (64 pages) to trigger active eviction
 	const smallResidentLimit = 256 * 1024
 
 	pager, err := NewEngramPager(EngramPagerConfig{
@@ -373,14 +357,12 @@ func TestEngramPager_MaxResidentBoundAndEviction(t *testing.T) {
 	}
 	defer pager.Close()
 
-	// Access 15,000 sequential rows (~1.95 MiB, ~488 pages), far exceeding 256 KiB
 	const numRows = 15000
 	indices := make([]uint64, numRows)
 	for i := 0; i < numRows; i++ {
 		indices[i] = uint64(i)
 	}
 
-	// Prefetch in chunks of 1000
 	for chunkStart := 0; chunkStart < numRows; chunkStart += 1000 {
 		chunkEnd := chunkStart + 1000
 		if chunkEnd > numRows {
@@ -392,7 +374,6 @@ func TestEngramPager_MaxResidentBoundAndEviction(t *testing.T) {
 			t.Fatalf("prefetch chunk failed: %v", err)
 		}
 
-		// Assert resident memory strictly never exceeds the configured limit
 		res := pager.ResidentBytes()
 		if res > smallResidentLimit {
 			t.Fatalf("resident bytes %d exceeded limit %d", res, smallResidentLimit)
@@ -410,7 +391,6 @@ func TestEngramPager_MaxResidentBoundAndEviction(t *testing.T) {
 		t.Fatalf("expected page evictions when working set exceeded limit")
 	}
 
-	// Verify MADV_DONTNEED advisories were issued for evicted pages
 	advisories := pager.Advisories()
 	dontNeedCount := 0
 	for _, adv := range advisories {
@@ -424,7 +404,6 @@ func TestEngramPager_MaxResidentBoundAndEviction(t *testing.T) {
 }
 
 // fak-test:runtime slow est=2s lane=default
-// Migrated existing software pager coverage; no physical NVMe measurement.
 func TestEngramPager_ReadAmplificationRatio(t *testing.T) {
 	ctx := context.Background()
 	const totalRows = 20000
@@ -439,7 +418,6 @@ func TestEngramPager_ReadAmplificationRatio(t *testing.T) {
 	}
 	defer pager.Close()
 
-	// Prefetch 2,000 contiguous rows (~260 KB)
 	indices := make([]uint64, 2000)
 	for i := range indices {
 		indices[i] = uint64(i + 500)
@@ -464,12 +442,10 @@ func TestEngramPager_ReadAmplificationRatio(t *testing.T) {
 }
 
 // fak-test:runtime slow est=2s lane=default
-// Migrated existing software pager coverage; no physical NVMe measurement.
 func TestEngramPager_ThroughputBenchmark(t *testing.T) {
 	ctx := context.Background()
 	const totalRows = 50000
 	const rowSize = DefaultRowSizeBytes
-	// 1 token = 16 embedding rows
 	const rowsPerToken = 16
 	const testTokens = 1000
 	const totalGatherRows = testTokens * rowsPerToken // 16,000 rows
@@ -483,20 +459,17 @@ func TestEngramPager_ThroughputBenchmark(t *testing.T) {
 	}
 	defer pager.Close()
 
-	// Prepare row indices for testTokens
 	indices := make([]uint64, totalGatherRows)
 	for i := range indices {
 		indices[i] = uint64(i % int(totalRows))
 	}
 
-	// Warmup/prefetch the rows
 	if err := pager.PrefetchUbatchRows(ctx, indices); err != nil {
 		t.Fatalf("PrefetchUbatchRows failed: %v", err)
 	}
 
 	out := make([]byte, totalGatherRows*int(rowSize))
 
-	// Measure gather throughput
 	start := time.Now()
 	if err := pager.GatherRows(indices, out); err != nil {
 		t.Fatalf("GatherRows failed: %v", err)
@@ -507,7 +480,6 @@ func TestEngramPager_ThroughputBenchmark(t *testing.T) {
 	t.Logf("Gather throughput: %.2f tok/s (%d tokens, %d rows in %v)",
 		tokPerSec, testTokens, totalGatherRows, elapsed)
 
-	// Assert throughput exceeds 300 tok/s
 	if tokPerSec <= 300.0 {
 		t.Fatalf("throughput %.2f tok/s failed to meet > 300 tok/s threshold", tokPerSec)
 	}
@@ -552,7 +524,6 @@ func BenchmarkEngramPager_GatherRate(b *testing.B) {
 }
 
 // fak-test:runtime slow est=2s lane=default
-// Migrated existing software pager coverage; no physical NVMe measurement.
 func TestEngramPager_FileBacked(t *testing.T) {
 	ctx := context.Background()
 	tmpDir := t.TempDir()
@@ -562,7 +533,6 @@ func TestEngramPager_FileBacked(t *testing.T) {
 	const rowSize = DefaultRowSizeBytes
 	totalBytes := totalRows * rowSize
 
-	// Write synthetic test file
 	data := make([]byte, totalBytes)
 	for i := range data {
 		data[i] = byte((i * 17) % 256)
@@ -581,7 +551,6 @@ func TestEngramPager_FileBacked(t *testing.T) {
 	}
 	defer pager.Close()
 
-	// Prefetch and gather rows 100 to 500
 	indices := make([]uint64, 400)
 	for i := range indices {
 		indices[i] = uint64(100 + i)
@@ -596,7 +565,6 @@ func TestEngramPager_FileBacked(t *testing.T) {
 		t.Fatalf("gather: %v", err)
 	}
 
-	// Verify data matches original file
 	for i, idx := range indices {
 		expected := data[idx*rowSize : (idx+1)*rowSize]
 		actual := out[i*int(rowSize) : (i+1)*int(rowSize)]
@@ -613,7 +581,6 @@ func TestEngramPager_FileBacked(t *testing.T) {
 }
 
 // fak-test:runtime slow est=2s lane=default
-// Migrated existing software pager coverage; no physical NVMe measurement.
 func TestEngramPager_ConcurrencyRace(t *testing.T) {
 	ctx := context.Background()
 	const totalRows = 20000
@@ -668,11 +635,9 @@ func TestEngramPager_ConcurrencyRace(t *testing.T) {
 }
 
 // fak-test:runtime slow est=2s lane=default
-// Migrated existing software pager coverage; no physical NVMe measurement.
 func TestEngramPager_EdgeCases(t *testing.T) {
 	ctx := context.Background()
 
-	// Zero total rows error
 	_, err := NewEngramPager(EngramPagerConfig{TotalRows: 0})
 	if !errors.Is(err, ErrTotalRowsZero) {
 		t.Fatalf("expected ErrTotalRowsZero, got %v", err)
@@ -687,26 +652,22 @@ func TestEngramPager_EdgeCases(t *testing.T) {
 	}
 	defer pager.Close()
 
-	// Row index out of bounds in prefetch
 	err = pager.PrefetchUbatchRows(ctx, []uint64{1000})
 	if !errors.Is(err, ErrRowOutOfBounds) {
 		t.Fatalf("expected ErrRowOutOfBounds, got %v", err)
 	}
 
-	// Row index out of bounds in gather
 	out := make([]byte, 130)
 	err = pager.GatherRows([]uint64{1001}, out)
 	if !errors.Is(err, ErrRowOutOfBounds) {
 		t.Fatalf("expected ErrRowOutOfBounds, got %v", err)
 	}
 
-	// Small output buffer
 	err = pager.GatherRows([]uint64{0}, make([]byte, 129))
 	if !errors.Is(err, ErrOutputBufferSmall) {
 		t.Fatalf("expected ErrOutputBufferSmall, got %v", err)
 	}
 
-	// Cancelled context
 	cancelCtx, cancel := context.WithCancel(ctx)
 	cancel()
 	err = pager.PrefetchUbatchRows(cancelCtx, []uint64{0})
@@ -714,7 +675,6 @@ func TestEngramPager_EdgeCases(t *testing.T) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 
-	// Empty indices is a no-op
 	if err := pager.PrefetchUbatchRows(ctx, nil); err != nil {
 		t.Fatalf("expected nil for empty prefetch, got %v", err)
 	}
@@ -722,12 +682,10 @@ func TestEngramPager_EdgeCases(t *testing.T) {
 		t.Fatalf("expected nil for empty gather, got %v", err)
 	}
 
-	// Close pager
 	if err := pager.Close(); err != nil {
 		t.Fatalf("close pager: %v", err)
 	}
 
-	// Operations after close should return ErrPagerClosed
 	if err := pager.PrefetchUbatchRows(ctx, []uint64{0}); !errors.Is(err, ErrPagerClosed) {
 		t.Fatalf("expected ErrPagerClosed, got %v", err)
 	}
@@ -737,7 +695,6 @@ func TestEngramPager_EdgeCases(t *testing.T) {
 }
 
 // fak-test:runtime slow est=2s lane=default
-// Migrated existing software pager coverage; no physical NVMe measurement.
 func TestEngramPager_WriteRow(t *testing.T) {
 	pager, err := NewEngramPager(EngramPagerConfig{
 		TotalRows:    100,

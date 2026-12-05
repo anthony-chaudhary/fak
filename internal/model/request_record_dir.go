@@ -19,8 +19,6 @@ const (
 	bytesPerGiB = int64(1024 * 1024 * 1024)
 )
 
-// RequestRecordPolicy defines directory, text capture, size cap, and age retention
-// for persisted request records.
 type RequestRecordPolicy struct {
 	Dir        string
 	RecordText bool
@@ -92,9 +90,6 @@ type recordFileEntry struct {
 	modTime time.Time
 }
 
-// SweepRequestRecords enforces age retention and size cap on regular files in policy.Dir.
-// Files expired by Retention are removed first; if total bytes still exceed MaxBytes,
-// oldest files are removed until total bytes are within MaxBytes.
 func SweepRequestRecords(policy RequestRecordPolicy, now time.Time) (SweepResult, error) {
 	var res SweepResult
 	if strings.TrimSpace(policy.Dir) == "" {

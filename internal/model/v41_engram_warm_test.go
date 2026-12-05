@@ -5,18 +5,10 @@ import (
 	"testing"
 )
 
-// TestV41EngramPrefixWarm is the CW-11 witness for
-// Model.WarmV41EngramPrefix: prefetching the rows a token prefix will consume
-// must land residency in the very caches the reduced forward reads, must not
-// advance any live hash history, and must leave the forward numerically
-// unchanged.
 func TestV41EngramPrefixWarm(t *testing.T) {
 	m, layout := v41ReducedEngramModel(t)
 	tokens := []int{1, 3, 2, 0, 3, 1}
 
-	// The reduced fixture wires a 4-row budget, too small to retain this prefix.
-	// Re-wire the same stage over a source budgeted to hold it, so the residency
-	// contract is exercised rather than the eviction bound.
 	reqIDs := v41EngramReference(layout, tokens, nil)
 	distinct := map[uint32]struct{}{}
 	for _, row := range reqIDs {
@@ -27,12 +19,10 @@ func TestV41EngramPrefixWarm(t *testing.T) {
 		t.Fatalf("widen Engram stage budget: %v", err)
 	}
 
-	// The forward must be admissible before we warm its stage.
 	if err := m.v41ForwardAdmitted(); err != nil {
 		t.Fatalf("admission before warm = %v, want nil", err)
 	}
 
-	// A cold warm must read rows and leave every requested row resident.
 	cold, err := m.WarmV41EngramPrefix(tokens, nil)
 	if err != nil {
 		t.Fatalf("cold warm: %v", err)
@@ -59,7 +49,6 @@ func TestV41EngramPrefixWarm(t *testing.T) {
 		t.Fatalf("reference hash produced %d ids, want %d", len(reqIDs), len(tokens)*stage.columns*len(stage.caches))
 	}
 
-	// Every distinct requested address must now be resident: a re-warm is hits-only.
 	before := cache.Stats()
 	warm, err := m.WarmV41EngramPrefix(tokens, nil)
 	if err != nil {
@@ -79,8 +68,6 @@ func TestV41EngramPrefixWarm(t *testing.T) {
 		t.Fatalf("re-warm did not hit the warmed cache: before=%+v after=%+v", before, after)
 	}
 
-	// Warming must not disturb the forward: logits over the warmed prefix must
-	// equal an independently built un-warmed model's logits.
 	warmed := m.Forward(tokens)
 	if warmed == nil || len(warmed.Logits) != len(tokens) {
 		t.Fatalf("warmed Forward returned %v positions, want %d", warmed, len(tokens))
@@ -94,7 +81,6 @@ func TestV41EngramPrefixWarm(t *testing.T) {
 		v41LogitsClose(t, "engram-warm-forward", warmed.Logits[pos], want.Logits[pos])
 	}
 
-	// An invalid token must fail without warming anything.
 	if _, err := m.WarmV41EngramPrefix([]int{len(layout.TokenMap)}, nil); err == nil {
 		t.Fatal("warm accepted an out-of-range token")
 	} else if !errors.Is(err, ErrV41NativeUnsupported) {
@@ -102,10 +88,6 @@ func TestV41EngramPrefixWarm(t *testing.T) {
 	}
 }
 
-// TestV41EngramPrefixWarmBoundedBudget pins the honest bound: when the stage's
-// cache is smaller than the prefix's working set, the warm reports non-resident
-// rather than claiming a residency it did not establish. This is the
-// eviction-bound counterpart to the residency contract above.
 func TestV41EngramPrefixWarmBoundedBudget(t *testing.T) {
 	m, _ := v41ReducedEngramModel(t) // 4-row budget, deliberately too small
 	tokens := []int{1, 3, 2, 0, 3, 1}
@@ -125,9 +107,6 @@ func TestV41EngramPrefixWarmBoundedBudget(t *testing.T) {
 	}
 }
 
-// TestV41EngramPrefixWarmUnsupported pins the cold-fallback contract: every
-// model shape that cannot establish Engram residency refuses with
-// ErrV41NativeUnsupported and a zero delta, so a caller keeps serving un-warmed.
 func TestV41EngramPrefixWarmUnsupported(t *testing.T) {
 	t.Run("no V4.1 config", func(t *testing.T) {
 		m := &Model{Cfg: Config{}}

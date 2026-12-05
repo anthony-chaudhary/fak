@@ -10,7 +10,6 @@ import (
 	"testing"
 )
 
-// CPU-backed protocol recorder, not GPU qualification.
 type v41GroupedDecodeRecorder struct {
 	scalarOutputWeights    [][]float32
 	scalarOutputCalls      int
@@ -183,7 +182,6 @@ func (b *v41GroupedDecodeRecorder) V41RowLogGather(spans []compute.V41RowSpan, w
 	}
 	var values []float32
 	for _, span := range spans {
-		// Backend-internal copies; deliberately do not call the host Read API.
 		x := b.Backend.Read(span.Src)
 		values = append(values, x[span.Row*width:(span.Row+span.Rows)*width]...)
 	}
@@ -557,9 +555,6 @@ func TestV41GroupedDecodeIntegrationPublicationOverride(t *testing.T) {
 				}
 			}
 		}
-		// Already-widened attention input legitimately elides ordinary publication
-		// in v41PublishBF16Input. A non-BF16 controlled input makes the same captured
-		// projector boundary eligible and must preserve its selected custom error.
 		scratch := &v41ProjScratch{}
 		scratch.bindV41StepState(lanes[0].session.v41State())
 		cfg := m.Cfg

@@ -37,11 +37,6 @@ type StrictSchemaIssue struct {
 	Message string `json:"message"`
 }
 
-// ValidateAndNormalizeToolSchemas validates and normalizes tool definitions.
-// When strict is true, object schemas are normalized (stripping $schema,
-// setting additionalProperties=false when omitted) and strict constraints are
-// enforced (valid names, no additionalProperties=true, array items required,
-// required keys must exist in properties).
 func ValidateAndNormalizeToolSchemas(tools []ToolDefinition, strict bool) ([]ToolDefinition, []StrictSchemaIssue, error) {
 	out := make([]ToolDefinition, 0, len(tools))
 	var issues []StrictSchemaIssue

@@ -11,15 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// TestV41BackendPrefixSnapshotVulkan is the physical Vulkan qualification
-// witness for V4.1 prefix reuse (fak-private#3432, fak#12640). A full-geometry
-// session on the actual Vulkan device captures a prefix through the serving
-// cache path (PrefixSnapshot, PrepareForCache, CloneForRestore), restores it
-// into a fresh session, and the restored branch must continue bit-identically
-// to the unsnapshotted source: suffix prefill and fixed-token decode. Odd prefix
-// lengths leave an incomplete compressor group and a partly filled window ring;
-// the device KV mirror and every per-session binding must rebuild from the
-// restored host state rather than carry the source's.
 // fak-test:justify why=integration when=changed:internal/model/**
 // fak-test:runtime slow est=60s lane=optin
 func TestV41BackendPrefixSnapshotVulkan(t *testing.T) {
@@ -117,9 +108,6 @@ func v41VulkanPrefixRestoreWitness(t *testing.T, be compute.Backend, compressed 
 		t.Error("a session observed a host fallback")
 	}
 
-	// A cold session that prefills the whole prompt in one call is the
-	// no-reuse serving arm. Chunking may reorder accumulation, so it is logged
-	// rather than required to be bitwise.
 	cold, err := m.NewBackendSessionChecked(be)
 	if err != nil {
 		t.Fatal(err)

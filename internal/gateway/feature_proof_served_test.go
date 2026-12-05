@@ -30,8 +30,6 @@ func TestFeatureProofVDSOProductionTierWrapperAcceptedRealHit(t *testing.T) {
 	abi.RegisterRegionBackend(inlineBackend{})
 	vdso.EnsureRegistered()
 
-	// Production registers private tier wrappers, never a raw *vdso.VDSO. This
-	// keeps the regression honest: a concrete-pointer assertion cannot pass it.
 	fastPaths := abi.FastPaths()
 	if len(fastPaths) == 0 {
 		t.Fatal("production vDSO fast paths were not registered")
@@ -71,9 +69,6 @@ func TestFeatureProofVDSOTimingComesFromActualColdCompletion(t *testing.T) {
 	abi.RegisterEngine("mock", engine.MockEngine)
 	const tool, args = "get_timed_doc", `{"id":"timed"}`
 
-	// This goes through the real kernel Complete path and fills the resident
-	// vDSO from its completion event. The served proposal then measures the
-	// exact warm lookup that supplies the public response.
 	warmServedRead(t, srv, tool, args)
 	resp := proposeMessagesTurn(t, srv, []agent.ToolCall{{
 		ID: "timed-proof", Type: "function", Function: agent.Func{Name: tool, Arguments: args},
@@ -115,8 +110,6 @@ func TestFeatureProofVDSOTimingComesFromActualColdCompletion(t *testing.T) {
 		t.Fatal("snapshot retained-window counter mutation changed collector state")
 	}
 
-	// A slower lookup than the historical completion is a negative estimate.
-	// Preserve its sign: zero-clamping would turn an estimate into a false saving.
 	c, err := NewFeatureProofCollector(1)
 	if err != nil {
 		t.Fatal(err)

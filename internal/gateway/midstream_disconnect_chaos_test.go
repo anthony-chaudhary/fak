@@ -145,7 +145,6 @@ func TestMidstreamDisconnectCancelsDecodeAndDrainsInflight(t *testing.T) {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
 
-	// Read 20 content deltas, then abruptly close the client socket and cancel context.
 	deltas := 0
 	scanner := bufio.NewScanner(resp.Body)
 	for scanner.Scan() {
@@ -200,7 +199,6 @@ func TestMidstreamDisconnectCancelsDecodeAndDrainsInflight(t *testing.T) {
 		t.Fatalf("decode loop emitted %d extra tokens after disconnect, want <= 5", extraTokens)
 	}
 
-	// Assert fak_gateway_inflight_requests and fak_gateway_inflight_max_age_seconds return to 0 within < 2s.
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		metrics := srv.renderMetrics()

@@ -185,7 +185,6 @@ func TestVulkanQwen35FeaturePanelsAndAcceptedPrefix(t *testing.T) {
 				rows, err := f.Verify(context.Background(), draft)
 				readback := profile.VulkanDebugDispatchProfileSnapshot()
 				if os.Getenv("FAK_VULKAN_DISPATCH_PROFILE") == "1" && readback.OneShotD2HSubmits != 3 {
-					// One grouped tap read, one raw-hidden read, one logits read.
 					t.Fatalf("feature panel D2H submissions=%d want=3", readback.OneShotD2HSubmits)
 				}
 				if err != nil {
@@ -244,7 +243,6 @@ func TestQwen35FeaturePanelRefusesQSACrossing(t *testing.T) {
 	}
 }
 
-// Preserve the existing operation interfaces while hiding only feature capture.
 type qwen35PanelNoFeatures struct {
 	compute.Backend
 	compute.ForwardExecutionOwnerBackend
@@ -300,8 +298,6 @@ func TestVulkanQwen35FeaturePanelAdmissionBeforeMutation(t *testing.T) {
 	}
 }
 
-// Reuse the real selected path and its private identity check as the fault seam;
-// do not substitute an emulated sequence backend for result/readback ownership.
 func TestVulkanQwen35FeaturePanelInterruptedPublication(t *testing.T) {
 	t.Setenv("GODEBUG", "panicnil=1")
 	backend, _ := requiredVulkanSequenceBackend(t)
@@ -330,8 +326,6 @@ func TestVulkanQwen35FeaturePanelInterruptedPublication(t *testing.T) {
 			f.panelValid = func() bool {
 				if f.tx.prefixReplay != nil {
 					checks++
-					// Checks 1/2/3 are result owner, tap reader entry, then
-					// completed grouped read before copying its first tap.
 					if phase == "grouped-read-error" && checks == 2 {
 						injected = true
 						debug.VulkanDebugSetD2HStagingFailureOnce(true)

@@ -47,9 +47,6 @@ func TestContextSizeV41CompressedChargesKeptKVNotWindowOnly(t *testing.T) {
 	off := cfg.ContextSizeConfigWithPrecision(compute.KVPrecisionF32)
 	t.Setenv("FAK_HYBRID_KV", "1")
 	on := cfg.ContextSizeConfigWithPrecision(compute.KVPrecisionF32)
-	// #13914: gate-on sizes the plan from the kept KV — the per-layer window
-	// mirror plus the published compressed rows and index keys — strictly above
-	// the window-only floor and strictly below the uniform 3-row store.
 	windowOnly := int64(v41PublishedNumLayers) * v41WindowSize * int64(cfg.HeadDim) * 4
 	if got := on.KVBytes(32768); got <= windowOnly || got >= off.KVBytes(32768) {
 		t.Fatalf("V4.1 kept-KV charge=%d not in (window-only %d, uniform %d)", got, windowOnly, off.KVBytes(32768))

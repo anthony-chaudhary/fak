@@ -264,9 +264,6 @@ func (t *COWPageTable) ActiveSessions() []string {
 	return ids
 }
 
-// ForkSession performs zero-copy subagent prefix branching via copy-on-write page tables.
-// Page block pointers are shallow copied in O(1) time (<1 ms latency), refcounts are incremented,
-// and 0 duplicate physical pages are allocated.
 func (t *COWPageTable) ForkSession(parentSessionID string, childSessionID string) (*SessionBranch, error) {
 	start := time.Now()
 
@@ -323,10 +320,6 @@ func (t *COWPageTable) ForkSession(parentSessionID string, childSessionID string
 	return child, nil
 }
 
-// AppendTokens appends tokens into the session branch.
-// If writing to a block with RefCount > 1, copy-on-write allocates a new private physical block,
-// copies existing data, decrements the parent block refcount, and assigns the new block to the session.
-// Parent blocks remain immutable and untouched.
 func (t *COWPageTable) AppendTokens(sessionID string, tokens []int) error {
 	if len(tokens) == 0 {
 		return nil
@@ -371,9 +364,6 @@ func (t *COWPageTable) AppendTokens(sessionID string, tokens []int) error {
 		if !isFull {
 			// Check if shared: RefCount > 1 or immutable
 			if lastBlock.RefCount() > 1 || lastBlock.immutable.Load() {
-				// Copy-On-Write:
-				// Allocate a new private physical block, copy data, decrement parent block refcount,
-				// and assign new block to this session.
 				newBlock := t.allocBlockLocked()
 
 				lastBlock.mu.RLock()
@@ -446,9 +436,6 @@ func (t *COWPageTable) AppendTokens(sessionID string, tokens []int) error {
 	return nil
 }
 
-// MutateToken writes a new token value to the specified index in the session context.
-// If the target block is shared (RefCount > 1), Copy-On-Write is triggered so that
-// other sessions holding the block remain unmodified.
 func (t *COWPageTable) MutateToken(sessionID string, tokenIndex int, newToken int) error {
 	if tokenIndex < 0 {
 		return ErrIndexOutOfBounds
@@ -508,8 +495,6 @@ func (t *COWPageTable) MutateToken(sessionID string, tokenIndex int, newToken in
 	return ErrIndexOutOfBounds
 }
 
-// ReleaseSession releases a session and decrements refcounts on all blocks owned by the session,
-// freeing physical blocks that reach refcount 0.
 func (t *COWPageTable) ReleaseSession(sessionID string) error {
 	if sessionID == "" {
 		return ErrInvalidSessionID

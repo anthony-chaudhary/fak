@@ -8,9 +8,6 @@ import (
 	"time"
 )
 
-// MTPDowngradeReason is the closed vocabulary for declining or aborting
-// speculative MTP execution on Apple Silicon Metal and downgrading cleanly
-// to ordinary fak-native target decode.
 type MTPDowngradeReason string
 
 const (
@@ -23,8 +20,6 @@ const (
 	MTPDowngradeVerificationDiverged MTPDowngradeReason = "verification_diverged"
 )
 
-// ToQwen38DowngradeReason maps internal MTP transaction downgrade reasons to the
-// closed receipt schema vocabulary in Qwen38MTPReceipt.
 func (r MTPDowngradeReason) ToQwen38DowngradeReason() Qwen38MTPDowngradeReason {
 	switch r {
 	case MTPDowngradeDimensionMismatch:
@@ -44,8 +39,6 @@ func (r MTPDowngradeReason) ToQwen38DowngradeReason() Qwen38MTPDowngradeReason {
 	}
 }
 
-// MTPDowngradeError reports a typed, fail-closed downgrade to ordinary fak-native
-// target decode. It guarantees that foreign runtimes (e.g. llama.cpp) are never invoked.
 type MTPDowngradeError struct {
 	Reason MTPDowngradeReason `json:"reason"`
 	Detail string             `json:"detail,omitempty"`
@@ -65,8 +58,6 @@ func (e *MTPDowngradeError) Unwrap() error {
 	return ErrTargetVerificationDowngrade
 }
 
-// MTPTransactionConfig defines the constraints, device backend, and memory limits
-// for an MTP speculative transaction.
 type MTPTransactionConfig struct {
 	HiddenSize     int                     `json:"hidden_size"`
 	VocabSize      int                     `json:"vocab_size"`
@@ -77,8 +68,6 @@ type MTPTransactionConfig struct {
 	MaxMemoryBytes uint64                  `json:"max_memory_bytes"`
 }
 
-// MTPAccounting tracks net end-to-end performance and memory consumption
-// without omitting overheads or hiding recovery costs.
 type MTPAccounting struct {
 	DraftTimeNS        time.Duration `json:"draft_time_ns"`
 	VerifyTimeNS       time.Duration `json:"verify_time_ns"`
@@ -95,9 +84,6 @@ type MTPAccounting struct {
 	CurrentMemoryBytes int64         `json:"current_memory_bytes"`
 }
 
-// MTPState captures the persistent or speculative inference state for Qwen3.8 MTP,
-// including attention KV cache, Gated-DeltaNet recurrent matrix, convolution window,
-// and target hidden representations.
 type MTPState struct {
 	Position  int         `json:"position"`
 	KV        [][]float32 `json:"kv"`
@@ -169,16 +155,8 @@ func (s *MTPState) Equal(other *MTPState) bool {
 		matrixEqual(s.Hidden, other.Hidden)
 }
 
-// TargetStreamID is the stream identity under which NewMTPTransactionWithTarget
-// registers the bound target session's head-owned recurrent/ring state.
 const TargetStreamID = "target"
 
-// MTPStreamState owns one stream's recurrent/ring buffers and the newest
-// absorbed row's normed target feature. The MTP head (MTPTransaction)
-// allocates and owns these buffers exclusively; streams never share them
-// across heads or transactions. Adapted from TensorFold's per-stream Ctx
-// (ring over [begin, end), the newest absorbed row's normed output, held
-// drafts) in zig/src/families/qwen3_5/cuda_mtp.zig.
 type MTPStreamState struct {
 	Begin      int         `json:"begin"` // first position covered by RingKV
 	End        int         `json:"end"`   // one past the newest absorbed position
@@ -222,10 +200,6 @@ func (s *MTPStreamState) ByteSize() int64 {
 	return count * 4
 }
 
-// Absorb folds committed target rows into the stream's owned buffers without
-// scoring: the KV ring grows, the recurrent/convolution state moves to the new
-// boundary, and the newest row's normed target feature becomes the first draft
-// row's state. It performs no draft proposal or verification.
 func (s *MTPStreamState) Absorb(tokens []int, kv, recurrent, conv [][]float32, hidden []float32) error {
 	if matrixContainsNaNOrInf(kv) || matrixContainsNaNOrInf(recurrent) || matrixContainsNaNOrInf(conv) || containsNaNOrInf(hidden) {
 		return fmt.Errorf("model: mtp stream absorb: NaN or Inf detected in committed rows")
@@ -246,10 +220,6 @@ func (s *MTPStreamState) Absorb(tokens []int, kv, recurrent, conv [][]float32, h
 	return nil
 }
 
-// MTPAbsorbItem is one stream's batch of committed target rows arriving at the
-// MTP head. Propose reports whether the stream holds a nonzero draft grant:
-// granted items enter the scored draft/verify path; zero-grant items are
-// absorbed straight into the stream's owned state without scoring.
 type MTPAbsorbItem struct {
 	StreamID  string
 	Tokens    []int
@@ -313,9 +283,6 @@ func (c *MTPCheckpoint) Close() {
 	}
 }
 
-// MTPTransaction manages speculative draft round states, tracking target hidden states,
-// draft token proposals, transactional KV/recurrent checkpoint rollbacks, and fail-closed
-// typed downgrade to ordinary fak-native target decode.
 type MTPTransaction struct {
 	mu           sync.Mutex
 	session      *Session
@@ -363,11 +330,6 @@ func NewMTPTransactionWithState(state *MTPState, cfg MTPTransactionConfig) *MTPT
 	return tx
 }
 
-// NewMTPTransactionWithTarget binds an MTPTransaction to a live target Session.
-// The transaction owns per-stream recurrent/ring buffers: the bound target is
-// registered under TargetStreamID, seeded at the target's current cache
-// boundary, so committed rows can be absorbed into head-owned state without
-// scoring (TensorFold cuda_mtp_budget.active zero-grant filter).
 func NewMTPTransactionWithTarget(s *Session, cfg MTPTransactionConfig) (*MTPTransaction, error) {
 	if s == nil {
 		return nil, errors.New("model: mtp transaction requires non-nil session")
@@ -385,8 +347,6 @@ func NewMTPTransactionWithTarget(s *Session, cfg MTPTransactionConfig) (*MTPTran
 	return tx, nil
 }
 
-// streamOf returns the head-owned state for id, allocating it on first use.
-// The caller must hold tx.mu.
 func (tx *MTPTransaction) streamOf(id string) *MTPStreamState {
 	if tx.streams == nil {
 		tx.streams = make(map[string]*MTPStreamState)
@@ -399,9 +359,6 @@ func (tx *MTPTransaction) streamOf(id string) *MTPStreamState {
 	return st
 }
 
-// Absorb folds one stream's committed rows into its head-owned recurrent/ring
-// state without scoring (the zero-grant path). It never proposes drafts or
-// verifies against the target.
 func (tx *MTPTransaction) Absorb(item MTPAbsorbItem) error {
 	tx.mu.Lock()
 	defer tx.mu.Unlock()
@@ -418,8 +375,6 @@ func (tx *MTPTransaction) Absorb(item MTPAbsorbItem) error {
 	return tx.absorbOneLocked(item)
 }
 
-// absorbOneLocked absorbs a zero-grant item into its stream's owned state.
-// The caller must hold tx.mu.
 func (tx *MTPTransaction) absorbOneLocked(item MTPAbsorbItem) error {
 	if err := tx.streamOf(item.StreamID).Absorb(item.Tokens, item.KV, item.Recurrent, item.Conv, item.Hidden); err != nil {
 		return tx.downgradeLocked(MTPDowngradeNumericalNaN, err.Error())
@@ -433,10 +388,6 @@ func (tx *MTPTransaction) absorbOneLocked(item MTPAbsorbItem) error {
 	return nil
 }
 
-// Active splits an absorb batch exactly like TensorFold's cuda_mtp_budget.active:
-// zero-grant items (Propose == false) are absorbed immediately into their
-// stream's owned recurrent/ring state without scoring, and the remaining
-// granted items are returned for the scored draft/verify path.
 func (tx *MTPTransaction) Active(items []MTPAbsorbItem) ([]MTPAbsorbItem, error) {
 	tx.mu.Lock()
 	defer tx.mu.Unlock()
@@ -461,8 +412,6 @@ func (tx *MTPTransaction) Active(items []MTPAbsorbItem) ([]MTPAbsorbItem, error)
 	return out, nil
 }
 
-// StreamState returns a deep copy of the stream's head-owned state, or nil when
-// the stream has no state yet.
 func (tx *MTPTransaction) StreamState(id string) *MTPStreamState {
 	tx.mu.Lock()
 	defer tx.mu.Unlock()
@@ -479,9 +428,6 @@ func (tx *MTPTransaction) StreamCount() int {
 	return len(tx.streams)
 }
 
-// BeginRound initiates a speculative round, checkpointing persistent KV, recurrent,
-// and target hidden state so that subsequent failures or rejections can be cleanly
-// rolled back with zero memory leaks.
 func (tx *MTPTransaction) BeginRound() (*MTPCheckpoint, error) {
 	tx.mu.Lock()
 	defer tx.mu.Unlock()
@@ -515,9 +461,6 @@ func (tx *MTPTransaction) BeginRound() (*MTPCheckpoint, error) {
 	}
 
 	if tx.session != nil {
-		// The round restores GDN recurrent/conv state through its own checkpoint
-		// (cp.recurrent/cp.conv above), so the target snapshot stays host-only:
-		// no per-round resident-owner readback on the speculative hot path.
 		snap, err := tx.session.PrefixSnapshotHostOnly()
 		if err != nil {
 			return nil, tx.downgradeLocked(MTPDowngradeExecutionFailed, fmt.Sprintf("prefix snapshot: %v", err))
@@ -536,8 +479,6 @@ func (tx *MTPTransaction) BeginRound() (*MTPCheckpoint, error) {
 	return cp, nil
 }
 
-// Propose records draft token proposals and initial target hidden representations,
-// validating dimensions and numerical integrity.
 func (tx *MTPTransaction) Propose(draftTokens []int, targetHidden [][]float32) error {
 	tx.mu.Lock()
 	defer tx.mu.Unlock()
@@ -597,8 +538,6 @@ func (tx *MTPTransaction) Propose(draftTokens []int, targetHidden [][]float32) e
 	return nil
 }
 
-// AppendStep appends a speculative step's KV delta, recurrent matrix, convolution window,
-// and produced hidden state to the round.
 func (tx *MTPTransaction) AppendStep(kv, recurrent, conv [][]float32, hidden []float32) error {
 	tx.mu.Lock()
 	defer tx.mu.Unlock()
@@ -668,9 +607,6 @@ func (tx *MTPTransaction) AppendStepState(step *MTPState) error {
 	return tx.AppendStep(step.KV, step.Recurrent, step.Conv, nil)
 }
 
-// ExecuteDraftStep evaluates a speculative draft step using the provided closure,
-// capturing any runtime failure, NaN, or dimension mismatch and downgrading cleanly
-// without panicking.
 func (tx *MTPTransaction) ExecuteDraftStep(stepFn func(pos int, priorHidden []float32) (kv, recurrent, conv [][]float32, hidden []float32, logits []float32, token int, err error)) (int, error) {
 	tx.mu.Lock()
 	if tx.closed {
@@ -761,8 +697,6 @@ func (tx *MTPTransaction) ExecuteDraftStep(stepFn func(pos int, priorHidden []fl
 	return token, nil
 }
 
-// Verify evaluates target logits against draft tokens sequentially, returning the count
-// of accepted tokens. Verification stops at the first mismatch.
 func (tx *MTPTransaction) Verify(targetLogits [][]float32) (int, error) {
 	tx.mu.Lock()
 	defer tx.mu.Unlock()
@@ -841,9 +775,6 @@ func (tx *MTPTransaction) VerifyTokens(targetTokens []int) (int, error) {
 	return accepted, nil
 }
 
-// Commit commits the verified prefix into persistent KV and recurrent state.
-// On partial acceptance or total rejection (accepted == 0), the unverified suffix
-// is cleanly rolled back and all speculative buffers are freed with zero leaks.
 func (tx *MTPTransaction) Commit(accepted int) error {
 	tx.mu.Lock()
 	defer tx.mu.Unlock()
@@ -872,9 +803,6 @@ func (tx *MTPTransaction) Commit(accepted int) error {
 		return tx.rollbackLocked()
 	}
 	if accepted < len(tx.draftTokens) && tx.session != nil && tx.checkpoint != nil && tx.checkpoint.targetSnap != nil {
-		// Verification may have advanced the live target through the entire draft.
-		// Restore the pre-round boundary, then replay only the accepted prefix so
-		// rejected tokens cannot survive in KV, recurrent, or hidden state.
 		if err := tx.checkpoint.targetSnap.Restore(tx.session); err != nil {
 			return fmt.Errorf("model: partial commit session restore: %w", err)
 		}
@@ -919,8 +847,6 @@ func (tx *MTPTransaction) Commit(accepted int) error {
 	return nil
 }
 
-// Rollback restores persistent state to the exact pre-round checkpoint,
-// discarding speculative deltas with zero memory leaks.
 func (tx *MTPTransaction) Rollback() error {
 	tx.mu.Lock()
 	defer tx.mu.Unlock()
@@ -970,9 +896,6 @@ func (tx *MTPTransaction) rollbackLocked() error {
 	return nil
 }
 
-// Downgrade performs a fail-closed transition to ordinary fak-native target decode.
-// It rolls back any active speculative delta so the target model resumes cleanly.
-// It never authorizes or delegates to llama.cpp.
 func (tx *MTPTransaction) Downgrade(reason MTPDowngradeReason, detail string) error {
 	tx.mu.Lock()
 	defer tx.mu.Unlock()

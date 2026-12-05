@@ -6,10 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/guideddecode"
 )
 
-// byteTokenBytes / byteEncode are the trivial 1-byte-per-token tokenizer over the synthetic
-// 256-vocab (id == byte value). In this regime token boundaries are byte boundaries, so
-// byte-level schema determinism IS token-level determinism — which is what lets the
-// end-to-end test prove 100% structural acceptance exactly rather than empirically.
 func byteTokenBytes(id int) []byte {
 	if id < 0 || id >= 256 {
 		return nil
@@ -27,9 +23,6 @@ func byteEncode(bs []byte) []int {
 
 const envelopeSkeleton = `{"name":"get_weather","arguments":`
 
-// TestFastForwardSpanSingleNameIsFullSkeleton: with one declared tool the whole envelope
-// skeleton up to the (unconstrained) value is schema-forced, so the span is the full
-// `{"name":"<name>","arguments":`.
 func TestFastForwardSpanSingleNameIsFullSkeleton(t *testing.T) {
 	schema := guideddecode.ToolSchema{Names: []string{"get_weather"}}
 	if got := string(FastForwardSpan(nil, schema)); got != envelopeSkeleton {
@@ -37,8 +30,6 @@ func TestFastForwardSpanSingleNameIsFullSkeleton(t *testing.T) {
 	}
 }
 
-// TestFastForwardSpanStopsAtEnumBranch: two names sharing a prefix force the skeleton plus
-// the shared name prefix, then STOP where the enum diverges (the model must pick the tool).
 func TestFastForwardSpanStopsAtEnumBranch(t *testing.T) {
 	schema := guideddecode.ToolSchema{Names: []string{"get_weather", "get_time"}}
 	want := `{"name":"get_` // shared prefix "get_"; 'w' vs 't' is the branch
@@ -47,8 +38,6 @@ func TestFastForwardSpanStopsAtEnumBranch(t *testing.T) {
 	}
 }
 
-// TestFastForwardSpanEmptyInValueRegion: once the skeleton is consumed the FSM is
-// UNCONSTRAINED (the argument value), so there is nothing deterministic to draft.
 func TestFastForwardSpanEmptyInValueRegion(t *testing.T) {
 	schema := guideddecode.ToolSchema{Names: []string{"get_weather"}}
 	if got := FastForwardSpan([]byte(envelopeSkeleton), schema); len(got) != 0 {
@@ -56,10 +45,6 @@ func TestFastForwardSpanEmptyInValueRegion(t *testing.T) {
 	}
 }
 
-// TestFastForwardSpanIsSchemaDeterministic is the load-bearing invariant behind the
-// ~100%-acceptance claim: replaying the span byte-by-byte, EVERY byte was the UNIQUE
-// admissible byte at its position. A schema-masked target therefore has exactly one legal
-// choice at each step and can only reproduce the span.
 func TestFastForwardSpanIsSchemaDeterministic(t *testing.T) {
 	schema := guideddecode.ToolSchema{Names: []string{"get_weather", "get_time"}}
 	span := FastForwardSpan(nil, schema)
@@ -76,8 +61,6 @@ func TestFastForwardSpanIsSchemaDeterministic(t *testing.T) {
 	}
 }
 
-// TestFastForwardDraftGateOffIsInert: with the native guided-decode flag off the drafter is
-// a dormant no-op (nil draft), mirroring constraint.go's flag-off mask.
 func TestFastForwardDraftGateOffIsInert(t *testing.T) {
 	t.Setenv("FAK_NATIVE_GUIDED_DECODE", "0")
 	d := &FastForwardDrafter{
@@ -90,8 +73,6 @@ func TestFastForwardDraftGateOffIsInert(t *testing.T) {
 	}
 }
 
-// TestFastForwardDraftLiftsSpanToTokens: with the gate on, the drafted token ids decode back
-// to exactly the deterministic byte span.
 func TestFastForwardDraftLiftsSpanToTokens(t *testing.T) {
 	t.Setenv("FAK_NATIVE_GUIDED_DECODE", "1")
 	d := &FastForwardDrafter{
@@ -109,9 +90,6 @@ func TestFastForwardDraftLiftsSpanToTokens(t *testing.T) {
 	}
 }
 
-// TestFastForwardDraftDropsNonMatchingToken: a lossy proposer whose trailing id does not
-// decode within the span is dropped, so the draft stays byte-identical to the span (every
-// drafted token schema-forced).
 func TestFastForwardDraftDropsNonMatchingToken(t *testing.T) {
 	t.Setenv("FAK_NATIVE_GUIDED_DECODE", "1")
 	badEncode := func(bs []byte) []int { return append(byteEncode(bs), 300) } // id 300: undecodable (>=256)
@@ -130,14 +108,6 @@ func TestFastForwardDraftDropsNonMatchingToken(t *testing.T) {
 	}
 }
 
-// TestFastForwardDraftAcceptedBySchemaMaskedVerify is the end-to-end proof that the draft
-// plugs into the real verify substrate with 100% structural acceptance. It runs the drafted
-// chain through a real synthetic model's VerifyForward, then checks — at every draft position
-// — that a schema-masked greedy target (the SAME GuidedByteMask from constraint.go) argmaxes
-// exactly the drafted token. Because the mask admits a single legal id at each span position,
-// the target has no other choice: every structural draft token is accepted, independent of
-// the model's raw logits. VerifyForward remains the sole authority (verify.go), so this is
-// lossless by construction.
 func TestFastForwardDraftAcceptedBySchemaMaskedVerify(t *testing.T) {
 	t.Setenv("FAK_NATIVE_GUIDED_DECODE", "1")
 	schema := guideddecode.ToolSchema{Names: []string{"get_weather"}}
@@ -149,8 +119,6 @@ func TestFastForwardDraftAcceptedBySchemaMaskedVerify(t *testing.T) {
 
 	m := NewSynthetic(cfgV(64, 4, 4, 2, 16, 128))
 	s := m.NewSession()
-	// Arbitrary committed context (the assistant turn before the tool call). The envelope FSM
-	// spans only the drafted bytes, not this prompt.
 	preLogits := s.Prefill([]int{1, 2, 3, 4, 5})
 	verLogits := s.VerifyForward(draft, nil, nil)
 	if len(verLogits) != len(draft) {
@@ -159,8 +127,6 @@ func TestFastForwardDraftAcceptedBySchemaMaskedVerify(t *testing.T) {
 
 	mask := &GuidedByteMask{Schema: schema, TokenBytes: byteTokenBytes}
 	for j := 0; j < len(draft); j++ {
-		// The distribution that predicts draft[j]: the prefill for j==0, else the verify
-		// logits after draft[j-1]. history is the envelope bytes emitted so far.
 		logits, history := preLogits, []int(nil)
 		if j > 0 {
 			logits, history = verLogits[j-1], draft[:j]

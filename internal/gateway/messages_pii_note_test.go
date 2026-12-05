@@ -5,15 +5,10 @@ import (
 	"testing"
 )
 
-// piiRadm builds a PII_REDACTED TRANSFORM ResultAdmission (warn-first: masked in place).
 func piiRadm(id, tool string) ResultAdmission {
 	return ResultAdmission{ToolCallID: id, Tool: tool, Verdict: WireVerdict{Kind: "TRANSFORM", Reason: reasonPIIRedacted}}
 }
 
-// A PII_REDACTED transform (#5378) yields a one-line WARN, NOT the held-out banner: the note
-// says the PII was masked and the rest of the output is intact, and it must never tell the
-// model the result was "held out" or bait a re-read — the PII twin of the secret redaction
-// warn.
 func TestResultAdmissionNotePIIRedactionWarn(t *testing.T) {
 	got := resultAdmissionNote([]ResultAdmission{piiRadm("tc1", "read_webpage")})
 	if got == "" {
@@ -34,9 +29,6 @@ func TestResultAdmissionNotePIIRedactionWarn(t *testing.T) {
 	}
 }
 
-// A sealed PII result (PII_EXFIL quarantine, the opt-in fail-closed posture) reads as the
-// held-out banner and names the closed-vocabulary reason code — like any other served-path
-// quarantine.
 func TestResultAdmissionNotePIIExfilBanner(t *testing.T) {
 	got := resultAdmissionNote([]ResultAdmission{qadm("tc1", "read_webpage", "PII_EXFIL")})
 	if got == "" {
@@ -47,8 +39,6 @@ func TestResultAdmissionNotePIIExfilBanner(t *testing.T) {
 	}
 }
 
-// A mixed turn (a masked-in-place credential AND a masked-in-place PII span) surfaces BOTH
-// warn lines, composed on one line with no held-out banner.
 func TestResultAdmissionNoteMixedSecretAndPIIRedaction(t *testing.T) {
 	got := resultAdmissionNote([]ResultAdmission{
 		radm("tc1", "Bash"),

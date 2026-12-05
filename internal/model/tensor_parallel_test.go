@@ -5,16 +5,6 @@ import (
 	"testing"
 )
 
-// tensor_parallel_test.go — the correctness gates for the tensor-parallel (intra-layer)
-// sharding seam. The headline (TestColumnParallelMatMulBitExact) is the TP analog of
-// pipeline.go's "separately-loaded stages == monolith": a matmul sharded across ranks
-// over its OUTPUT features and AllGather-recombined is BIT-IDENTICAL (max|Δ|=0) to the
-// single-device matRows. The row-parallel gates make the one place TP must reassociate a
-// reduction honest: exact vs a shard-grouped reference, and within documented round-off of
-// the monolith. The FFN gate is the real composed "TP within a layer" proof.
-
-// tpRand is the package's deterministic pseudo-random generator (same LCG as
-// parallel_test.go) so these gates need no rng dependency and reproduce exactly.
 func tpRand(n int, seed uint64) []float32 {
 	v := make([]float32, n)
 	s := seed
@@ -25,11 +15,6 @@ func tpRand(n int, seed uint64) []float32 {
 	return v
 }
 
-// TestColumnParallelMatMulBitExact is the headline: a column-parallel (output-sharded)
-// matmul recombined by AllGather equals the single-device matRows BIT-FOR-BIT, across
-// rank counts and shapes. This holds because each output row is computed by exactly one
-// rank in the identical fdot order — the same argument that makes parMatRows bit-exact —
-// so tensor-sharding the output features adds zero numeric drift.
 func TestColumnParallelMatMulBitExact(t *testing.T) {
 	cases := []struct{ out, in int }{
 		{576, 576}, {192, 576}, {1536, 576}, {49152, 576}, {7, 3}, {1, 1}, {8, 64},
@@ -63,12 +48,6 @@ func TestColumnParallelMatMulBitExact(t *testing.T) {
 	}
 }
 
-// TestRowParallelMatMulMatchesShardReference pins RowParallelMatMul to its shard-grouped
-// reference BIT-FOR-BIT — the row-parallel path adds nothing beyond the reassociation the
-// reference already models — and confirms it stays within the documented ~1e-6 round-off
-// of the monolithic matRows (NOT bit-exact there, by design: the AllReduce reassociates
-// the contraction). A 1-rank plan must still match the monolith exactly (one shard == one
-// fdot over the whole row).
 func TestRowParallelMatMulMatchesShardReference(t *testing.T) {
 	cases := []struct{ out, in int }{
 		{576, 576}, {192, 1536}, {64, 4096}, {1, 4096}, {8, 7},
@@ -99,7 +78,6 @@ func TestRowParallelMatMulMatchesShardReference(t *testing.T) {
 						c.out, c.in, ranks, o, got[o], ref[o])
 				}
 			}
-			// 1 rank is one fdot over the whole row -> identical to the monolith.
 			if ranks == 1 {
 				for o := 0; o < c.out; o++ {
 					if math.Float32bits(got[o]) != math.Float32bits(mono[o]) {
@@ -107,10 +85,6 @@ func TestRowParallelMatMulMatchesShardReference(t *testing.T) {
 					}
 				}
 			}
-			// Multi-rank: within the documented reassociation round-off, never garbage.
-			// Tight relative bound for non-trivial outputs; absolute floor only on the
-			// near-zero outputs the relative test skips (so a gross error there can't hide,
-			// and a legitimately large output magnitude can't trip it falsely).
 			var maxAbsSmall, maxRel float64
 			for o := 0; o < c.out; o++ {
 				d := math.Abs(float64(got[o] - mono[o]))
@@ -131,10 +105,6 @@ func TestRowParallelMatMulMatchesShardReference(t *testing.T) {
 	}
 }
 
-// TestTensorParallelFFNMatchesMonolith is the composed "TP within a layer" proof: the
-// Megatron FFN (gate/up column-parallel, down row-parallel, one AllReduce) reproduces the
-// single-device SwiGLU FFN within the down-projection's AllReduce round-off, while each
-// rank's pre-down activation band is BIT-EXACT vs the monolith's matching slice.
 func TestTensorParallelFFNMatchesMonolith(t *testing.T) {
 	cases := []struct{ h, inter int }{
 		{64, 256}, {128, 512}, {16, 48}, {576, 1536},
@@ -145,7 +115,6 @@ func TestTensorParallelFFNMatchesMonolith(t *testing.T) {
 		downW := tpRand(c.h*c.inter, uint64(c.h*41+c.inter+3))
 		x := tpRand(c.h, 5)
 
-		// Monolithic SwiGLU FFN reference: g=gate·x; u=up·x; a=silu(g)*u; out=down·a.
 		g := matRows(gateW, x, c.inter, c.h)
 		u := matRows(upW, x, c.inter, c.h)
 		act := make([]float32, c.inter)
@@ -162,8 +131,6 @@ func TestTensorParallelFFNMatchesMonolith(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewTPPlan(inter=%d, ranks=%d): %v", c.inter, ranks, err)
 			}
-			// Per-rank activation band must be bit-exact vs the monolith's slice (the
-			// column-parallel half of the block touches no reduction order).
 			for _, s := range plan.Shards {
 				gSh := matRows(shardWeightRows(gateW, c.h, s.Lo, s.Hi), x, s.Width(), c.h)
 				uSh := matRows(shardWeightRows(upW, c.h, s.Lo, s.Hi), x, s.Width(), c.h)
@@ -182,10 +149,6 @@ func TestTensorParallelFFNMatchesMonolith(t *testing.T) {
 			if len(out) != c.h {
 				t.Fatalf("TensorParallelFFN out len = %d, want %d", len(out), c.h)
 			}
-			// Bit-exact vs the shard-grouped rank-order reference (max|Δ|=0): pins the down
-			// AllReduce's reduction order, which the loose vs-monolith bound cannot see (a
-			// reordered/dropped/double-counted reduction stays within round-off). This is the
-			// only multi-rank correctness signal that is EXACT.
 			ref, err := TensorParallelFFNReference(gateW, upW, downW, x, c.h, c.inter, plan)
 			if err != nil {
 				t.Fatalf("TensorParallelFFNReference[h=%d,I=%d] ranks=%d: %v", c.h, c.inter, ranks, err)
@@ -215,10 +178,6 @@ func TestTensorParallelFFNMatchesMonolith(t *testing.T) {
 					maxAbsSmall = d
 				}
 			}
-			// Reassociation round-off only: ~1e-7 relative in practice. Tight relative bound
-			// for large coordinates; absolute floor only on the near-zero coordinates the
-			// relative test skips (so neither a gross error there nor a legitimately large
-			// unnormalized output trips it falsely).
 			if maxRel > 1e-4 || maxAbsSmall > 1e-3 {
 				t.Fatalf("TP FFN[h=%d,I=%d] ranks=%d drift rel %.2e absSmall %.2e exceeds round-off bound", c.h, c.inter, ranks, maxRel, maxAbsSmall)
 			}
@@ -226,11 +185,7 @@ func TestTensorParallelFFNMatchesMonolith(t *testing.T) {
 	}
 }
 
-// TestTPPlanValidate pins the fail-closed planning rules: near-even tiling, full coverage,
-// and rejection of degenerate rank counts — so a bad partition is refused before any rank
-// loads a shard (the TP analog of PartitionPlan.Validate at plan time).
 func TestTPPlanValidate(t *testing.T) {
-	// Near-even split: 10 over 3 ranks -> widths 4,3,3, contiguous, complete.
 	p, err := NewTPPlan(10, 3)
 	if err != nil {
 		t.Fatalf("NewTPPlan(10,3): %v", err)
@@ -256,7 +211,6 @@ func TestTPPlanValidate(t *testing.T) {
 		t.Fatalf("coverage ends at %d, want 10", lo)
 	}
 
-	// Degenerate rank counts fail closed.
 	if _, err := NewTPPlan(4, 0); err == nil {
 		t.Fatalf("NewTPPlan(4,0) should fail (zero ranks)")
 	}
@@ -267,28 +221,22 @@ func TestTPPlanValidate(t *testing.T) {
 		t.Fatalf("NewTPPlan(0,1) should fail (empty dim)")
 	}
 
-	// A hand-built plan with a gap is rejected by Validate.
 	bad := TPPlan{Dim: 10, Shards: []TPShard{{Rank: 0, Lo: 0, Hi: 4}, {Rank: 1, Lo: 5, Hi: 10}}}
 	if err := bad.Validate(); err == nil {
 		t.Fatalf("Validate should reject a gap between shards")
 	}
-	// Incomplete coverage is rejected.
 	short := TPPlan{Dim: 10, Shards: []TPShard{{Rank: 0, Lo: 0, Hi: 4}, {Rank: 1, Lo: 4, Hi: 8}}}
 	if err := short.Validate(); err == nil {
 		t.Fatalf("Validate should reject incomplete coverage")
 	}
 }
 
-// TestLocalCollectiveFailsClosed pins the collective seam's fail-closed contract: AllGather
-// rejects a mis-sized rank output, and AllReduceSum rejects ragged partials — a real NCCL
-// collective swapped in behind this interface inherits the same boundary checks.
 func TestLocalCollectiveFailsClosed(t *testing.T) {
 	plan, err := NewTPPlan(6, 3) // widths 2,2,2
 	if err != nil {
 		t.Fatalf("NewTPPlan: %v", err)
 	}
 	c := LocalCollective{}
-	// Correct AllGather concatenates in rank order.
 	got, err := c.AllGather([][]float32{{1, 2}, {3, 4}, {5, 6}}, plan)
 	if err != nil {
 		t.Fatalf("AllGather: %v", err)
@@ -299,15 +247,12 @@ func TestLocalCollectiveFailsClosed(t *testing.T) {
 			t.Fatalf("AllGather[%d] = %v, want %v", i, got[i], want[i])
 		}
 	}
-	// Mis-sized rank output rejected.
 	if _, err := c.AllGather([][]float32{{1, 2}, {3}, {5, 6}}, plan); err == nil {
 		t.Fatalf("AllGather should reject a rank output whose width != shard width")
 	}
-	// Wrong number of parts rejected.
 	if _, err := c.AllGather([][]float32{{1, 2}, {3, 4}}, plan); err == nil {
 		t.Fatalf("AllGather should reject a part count != shard count")
 	}
-	// AllReduceSum adds in rank order; ragged partials rejected.
 	sum, err := c.AllReduceSum([][]float32{{1, 2, 3}, {10, 20, 30}})
 	if err != nil {
 		t.Fatalf("AllReduceSum: %v", err)

@@ -16,8 +16,6 @@ func TestV41DeviceOnlyHostOpInventoryIsClosedAndAdmitsWhenEmpty(t *testing.T) {
 	}
 	saved := v41DeviceOnlyHostOps
 	t.Cleanup(func() { v41DeviceOnlyHostOps = saved })
-	// The shipped inventory is drained, so the typed refusal and its copy
-	// semantics are exercised on an injected two-op inventory.
 	v41DeviceOnlyHostOps = []v41HostOp{{name: "first", site: "F"}, {name: "second", site: "S"}}
 	err := v41DeviceOnlyRefusal()
 	var typed *v41DeviceOnlyHostOpError

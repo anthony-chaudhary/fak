@@ -19,8 +19,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/stepobs"
 )
 
-// Frozen public24344f57 oracle. The combined body only renames its function and
-// redirects its original sparse dispatch to the frozen primitive below.
 func v41ColdAttentionCombinedOracle(layer, pos, sourceRatio, heads, headDim int, q, sink []float32, window, compressed [][]float32, compressedIDs []int32, scale float32, resident *v41ResidentKVView, attend v41SharedAttentionFunc, continuation *v41SharedAttentionContinuation) ([]float32, error) {
 	fail := func(message string) ([]float32, error) {
 		return nil, v41StageErr(v41StageAttention, layer, fmt.Errorf("%w: combined attention %s", ErrV41ForwardStage, message))
@@ -51,8 +49,6 @@ func v41ColdAttentionCombinedOracle(layer, pos, sourceRatio, heads, headDim int,
 			return nil, v41StageErr(v41StageAttention, layer, err)
 		}
 	}
-	// Validate every original row and ID before causal masking. An invalid future
-	// row or padding ID cannot disappear merely because this query cannot see it.
 	for _, stream := range [][][]float32{window, compressed} {
 		for _, row := range stream {
 			if len(row) != headDim {
@@ -73,7 +69,6 @@ func v41ColdAttentionCombinedOracle(layer, pos, sourceRatio, heads, headDim int,
 		idx = append(idx, int32(i))
 	}
 	for _, id := range compressedIDs {
-		// Avoid (pos+1)/ratio and (id+1)*ratio overflow at extreme positions.
 		if id < 0 || pos < sourceRatio-1 || int(id) > (pos-(sourceRatio-1))/sourceRatio {
 			idx = append(idx, -1)
 		} else {
@@ -95,8 +90,6 @@ func v41ColdAttentionCombinedOracle(layer, pos, sourceRatio, heads, headDim int,
 		c := continuation
 		if c != nil && !c.used && c.layer == layer && c.pos == pos && c.sourceRatio == sourceRatio &&
 			c.heads == heads && c.headDim == headDim && c.scale == scale && c.live() {
-			// All original rows were checked above. Nothing can call user code
-			// between sealing this local request and the private preparation.
 			validation := &v41SharedAttentionValidation{continuation: c, request: &request, rows: request.rowKV,
 				window: window, compressed: compressed}
 			var result v41SharedAttentionResult
@@ -131,8 +124,6 @@ func v41ColdAttentionCombinedOracle(layer, pos, sourceRatio, heads, headDim int,
 		}
 		return nil, err
 	}
-	// The nil callback uses the host primitive, which owns its fresh result.
-	// Ordinary callbacks can return borrowed storage and still need a copy.
 	if ownedOutput || attend == nil {
 		return out, nil
 	}
@@ -199,15 +190,12 @@ func v41ColdAttentionSparseOracle(q, kv []float32, sink []float32, idx []int32, 
 	for b := 0; b < opt.B; b++ {
 		for m := 0; m < opt.M; m++ {
 			idxBase := (b*opt.M + m) * opt.TopK
-			// validCount is the number of leading slots that count; slots at
-			// index >= validCount are padding and contribute nothing.
 			validCount := opt.TopK
 			if opt.TopKLength != nil {
 				validCount = int(opt.TopKLength[b*opt.M+m])
 			}
 			for h := 0; h < opt.Heads; h++ {
 				qBase := ((b*opt.M+m)*opt.Heads + h) * opt.HeadDim
-				// Stage 1: max over valid scaled scores, seeded with the sink.
 				maxScore := negInf
 				if sink != nil {
 					maxScore = sink[h]
@@ -231,11 +219,8 @@ func v41ColdAttentionSparseOracle(q, kv []float32, sink []float32, idx []int32, 
 					}
 				}
 				if maxScore == negInf {
-					// No valid row and no sink: the reference's finite bound
-					// yields an all-zero output row.
 					continue
 				}
-				// Stage 2: softmax denominator with the sink included.
 				var sum float32
 				if sink != nil {
 					sum = exp32(sink[h] - maxScore)
@@ -250,8 +235,6 @@ func v41ColdAttentionSparseOracle(q, kv []float32, sink []float32, idx []int32, 
 					for d := 0; d < opt.HeadDim; d++ {
 						dot += float32(q[qBase+d] * kv[kvBase+d])
 					}
-					// Match the rounded float32 score used by the maximum pass.
-					// A finite score gap may round to -Inf; exp(-Inf)=0 is valid.
 					term := exp32(float32(dot*opt.Softmax) - maxScore)
 					if !finite32(term) {
 						return nil, sparseSinkNonFinite(v41SinkStageSoftmax, b, m, h, row, -1, term)
@@ -264,7 +247,6 @@ func v41ColdAttentionSparseOracle(q, kv []float32, sink []float32, idx []int32, 
 				if sum == 0 {
 					continue
 				}
-				// Stage 3: weighted value sum, normalized by the denominator.
 				oBase := qBase
 				for i := 0; i < validCount; i++ {
 					row := int(idx[idxBase+i])
@@ -302,8 +284,6 @@ func v41ColdAttentionSparseOracle(q, kv []float32, sink []float32, idx []int32, 
 				}
 			}
 		}
-		// A callback can retain a previously supplied tail. Validate the final
-		// tensor after every callback has returned, not only its latest tail.
 		for i, value := range o {
 			if !finite32(value) {
 				head := i / opt.HeadDim
@@ -418,15 +398,6 @@ func TestV41ColdAttentionRows(t *testing.T) {
 		f := newV41CombinedHostFixture()
 		var out []float32
 		var err error
-		// Allocation shape this assertion guards: the frozen 24344f57 oracle
-		// pays three allocations — the slot index schedule, the flat KV bank
-		// copy (the allocation the row-backed contraction exists to remove),
-		// and the output tensor. The live row-backed path pays the same index
-		// schedule plus the output tensor: below the pool threshold its
-		// score/exp scratch stays stack-local, and the parallel join state
-		// (mutex, selected failure, chunk closure) allocates only when the pool
-		// actually dispatches. The contraction must therefore still remove at
-		// least one heap allocation.
 		old := testing.AllocsPerRun(100, func() {
 			out, err = v41ColdAttentionCombinedOracle(0, 5, 2, f.heads, f.dim, f.q, f.sink, f.window, f.compressed, f.ids, .125, nil, nil, nil)
 		})

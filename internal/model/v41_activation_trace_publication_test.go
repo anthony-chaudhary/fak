@@ -47,8 +47,6 @@ func TestV41ActivationTracePublicationUsesOwnedTemporaryFile(t *testing.T) {
 // fak-test:runtime fast est=10ms lane=default
 func TestV41ActivationTracePublicationUsesOriginalCreationMode(t *testing.T) {
 	dir := t.TempDir()
-	// This control asks the kernel for the old writer's fresh-file mode under
-	// the same umask and directory defaults. Never change the process umask.
 	control := filepath.Join(dir, "original-mode")
 	if err := os.WriteFile(control, nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -68,8 +66,6 @@ func TestV41ActivationTracePublicationUsesOriginalCreationMode(t *testing.T) {
 		}
 		path := filepath.Join(dir, name)
 		if existing {
-			// The original rename-based writer replaced the destination mode;
-			// copying a previous destination's 0600 mode would be a new policy.
 			if err := os.WriteFile(path, []byte("previous output"), 0o600); err != nil {
 				t.Fatal(err)
 			}

@@ -60,8 +60,6 @@ type DirectIOPolicy struct {
 	SectorBytes  uint64
 }
 
-// SelectReadMode returns true for direct I/O when PreferDirect is set and offset/len are sector-aligned,
-// otherwise falling back to buffered I/O.
 func (p DirectIOPolicy) SelectReadMode(offset, length uint64) (useDirect bool, err error) {
 	if length == 0 {
 		return false, errors.New("model: read length must be > 0")

@@ -33,8 +33,6 @@ func TestReplicaDispatchHedgeLateAbstention(t *testing.T) {
 				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					hits.Add(1)
 					startOnce.Do(func() { close(started) })
-					// Only the post-delay capacity callback releases this response.
-					// The primary therefore cannot win the early-completion branch.
 					select {
 					case <-release:
 					case <-r.Context().Done():
@@ -50,7 +48,6 @@ func TestReplicaDispatchHedgeLateAbstention(t *testing.T) {
 				t.Cleanup(upstream.Close)
 				endpoints = append(endpoints, name+"="+upstream.URL)
 			}
-			// Registered last so any failed assertion unblocks handlers before join.
 			t.Cleanup(func() {
 				cancel()
 				releaseOnce.Do(func() { close(release) })

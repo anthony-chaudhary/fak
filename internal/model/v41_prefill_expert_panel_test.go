@@ -1,27 +1,5 @@
 package model
 
-// DRC-K17 leaf 1 witnesses: the batched routed-expert prefill panel seam.
-//
-//   - the pure chunk planner (bounded windows over an expert group's rows,
-// //     trailing singleton pulled back, remainder kept on the per-row stream);
-//   - the scalar oracle vs an independent token-major reference: grouping and
-//     chunking reorder the READS, never a token's arithmetic, so the weighted
-//     outputs must agree bit-for-bit;
-//   - the bind gates: no backend / non-device / missing panel methods / a CUDA
-//     build without its own qualification all leave the callback nil, exactly as
-//     v41RoutedLayerQualified gates the decode layer;
-//   - end-to-end bit-exactness on the real full-geometry mixed-quant slate: the
-//     panel arm (a qualified fake whose batched projections emulate per-row GEMVs
-//     through the SAME staged k-quant weights) reproduces the historical per-pick
-//     stream bit-for-bit while dispatching three batched calls per chunk instead
-//     of three GEMVs per row;
-//   - protocol discipline: a decline after a handled chunk surfaces, and a
-//     selected panel failure closes the session typed, never replays on the host.
-//
-// [SW-VERIFIED]: every backend here forwards to cpu-ref (compute.Default()); this
-// is a deterministic software contract, NOT a physical GPU qualification. No
-// [HW-WITNESSED] criterion is claimed.
-
 import (
 	"errors"
 	"fmt"
@@ -32,7 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model/ffn"
 )
 
-// v41PanelRowsOf returns n placeholder rows in stable order for planner tests.
 func v41PanelRowsOf(n int) []v41ExpertRow {
 	rows := make([]v41ExpertRow, n)
 	for i := range rows {
@@ -98,8 +75,6 @@ func TestV41PrefillExpertPanelChunkPlan(t *testing.T) {
 			}
 		})
 	}
-	// The single-step helper reports done exactly when fewer than two rows remain,
-	// and the pull-back guard keeps a two-row window intact (no one-row chunk).
 	rows := v41PanelRowsOf(5)
 	if last, done := v41NextPrefillExpertPanelChunk(rows, 4, 64); !done || last != 5 {
 		t.Fatalf("remaining=1 reported (%d,%v), want (5,true)", last, done)
@@ -120,8 +95,6 @@ func v41PanelSizes(chunks [][]v41ExpertRow) []int {
 	return out
 }
 
-// v41PanelOracleValue is a deterministic matrix element with enough spread to
-// cross a positive SwiGLU clamp limit.
 func v41PanelOracleValue(expert, o, i, salt int) float32 {
 	return float32((expert*31+o*7+i*3+salt*13)%23-11) / 4
 }
@@ -143,9 +116,6 @@ func TestV41PrefillExpertPanelOracleMatchesTokenMajor(t *testing.T) {
 		}
 		return w1, w3, w2, nil
 	}
-	// Token-major reference: strict (token, slot) order and an expression written
-	// independently of the grouped/oracle code, so a mis-keyed, dropped or
-	// double-weighted row changes the sum observably.
 	reference := func(xnByToken [][]float32, picks [][]routePick, cfg Config) [][]float32 {
 		H, I := cfg.HiddenSize, cfg.MoEIntermediateSize
 		out := make([][]float32, len(picks))
@@ -249,14 +219,6 @@ func TestV41PrefillExpertPanelOracleMatchesTokenMajor(t *testing.T) {
 	}
 }
 
-// v41PrefillPanelFake is a DeviceMemory backend that implements
-// compute.V41PrefillExpertPanelBackend and qualifies the panel for serving. Each
-// batched projection is emulated as per-row GEMVs through the SAME staged
-// k-quant weights the per-pick seam dispatches, so its results are bit-identical
-// to the historical per-row stream by construction.
-// One offer point chunk dispatches THREE batched projections (gate, up, down)
-// in that order, so the fake groups its dispatches into triples of three to
-// recover the chunk plan.
 type v41PrefillPanelFake struct {
 	*v41HalSeamBackend
 	dispatches           int
@@ -305,9 +267,6 @@ func (b *v41PrefillPanelFake) V41PrefillExpertPanel(weight, input compute.Tensor
 	return compute.NewF32(compute.Default(), []int{rows * out}, res), nil
 }
 
-// v41CudaUnqualifiedPanelBackend carries the panel methods but no qualification
-// method and names itself cuda: the bind must stay nil, exactly as
-// v41RoutedLayerQualified keeps the decode layer off an unqualified CUDA build.
 type v41CudaUnqualifiedPanelBackend struct {
 	*v41HalSeamBackend
 }
@@ -344,8 +303,6 @@ func TestV41PrefillExpertPanelBindDeclines(t *testing.T) {
 			}
 		})
 	}
-	// An explicit qualification decline keeps the historical stream even though
-	// the backend carries the panel methods.
 	declining := newV41PrefillPanelFake()
 	declining.declineQualification = true
 	s := &Session{M: m, Backend: declining, halW: map[string]compute.Tensor{}}
@@ -354,9 +311,6 @@ func TestV41PrefillExpertPanelBindDeclines(t *testing.T) {
 	}
 }
 
-// v41PanelE2EPicks builds the deterministic pick sets the end-to-end witness
-// drives: eight six-row expert groups, and a ragged set with duplicate experts
-// and singleton groups.
 func v41PanelE2EPicks() ([][]routePick, [][]routePick) {
 	cycling := make([][]routePick, 8)
 	for t := 0; t < 8; t++ {
@@ -407,8 +361,6 @@ func TestV41PrefillExpertPanelEndToEndBitExact(t *testing.T) {
 					inputs[token][lane] = float32((token*17+lane*3)%11-5) / 8
 				}
 			}
-			// Per-pick arm: the historical grouped stream with the device gate/up
-			// and down seams, no panel callback.
 			rowBe := &v41HalSeamBackend{Backend: compute.Default()}
 			rowSess := &Session{M: m, Backend: rowBe, halW: map[string]compute.Tensor{}}
 			want := make([][]float32, len(tc.picks))
@@ -418,9 +370,6 @@ func TestV41PrefillExpertPanelEndToEndBitExact(t *testing.T) {
 			if rowBe.matmuls != 3*totalRows {
 				t.Fatalf("per-pick MatMul count=%d, want %d (gate+up+down per row)", rowBe.matmuls, 3*totalRows)
 			}
-			// Panel arm: the qualified fake offers every multi-row group in bounded
-			// panels; its batched projections emulate per-row GEMVs on the same
-			// staged k-quant weights, so the logits must match bit-for-bit.
 			fake := newV41PrefillPanelFake()
 			panelSess := &Session{M: m, Backend: fake, halW: map[string]compute.Tensor{}}
 			if panelSess.v41ExpertPanelFunc() == nil {
@@ -473,8 +422,6 @@ func TestV41PrefillExpertPanelMidGroupDeclineSurfaces(t *testing.T) {
 
 	m := v41PinnedSlateFixture(t, false)
 	H := m.Cfg.HiddenSize
-	// One expert with cap+2 rows plans two chunks ([0:cap) then [cap:cap+2)), so a
-	// decline after the first handled chunk is reachable.
 	const rows = compute.V41PrefillExpertPanelMaxRows + 2
 	picks := make([][]routePick, rows)
 	inputs := make([][]float32, rows)

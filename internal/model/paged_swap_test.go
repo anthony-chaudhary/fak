@@ -2,8 +2,6 @@ package model
 
 import "testing"
 
-// paged_swap_test.go — #31 swap/recompute witnesses over the real PagedKV bytes.
-
 func rebuildCacheFromPaged(cfg Config, seq *PagedKV) *KVCache {
 	c := NewKVCache(cfg)
 	for l := 0; l < cfg.NumLayers; l++ {
@@ -31,9 +29,6 @@ func assertPagedEqualsCache(t *testing.T, tag string, seq *PagedKV, c *KVCache) 
 	}
 }
 
-// TestPagedKVSwapToHostRestoreBitExact proves the #31 swap path over the real paged-KV
-// representation: serialized host bytes survive after the source frees its pages, restore
-// into fresh owned blocks, and resume decode with bit-identical next-token logits.
 func TestPagedKVSwapToHostRestoreBitExact(t *testing.T) {
 	cfg := pagedEvictCfg()
 	m := NewSynthetic(cfg)
@@ -73,9 +68,6 @@ func TestPagedKVSwapToHostRestoreBitExact(t *testing.T) {
 	assertFloat32BitsEqual(t, "restored next-token logits", wantLogits, gotLogits)
 }
 
-// TestPagedKVRecomputeAfterDropBitExact proves the #31 recompute path's correctness
-// condition: dropping paged KV and re-prefilling the retained prompt re-derives the same
-// K/Kraw/V state and logits as the never-preempted sequence.
 func TestPagedKVRecomputeAfterDropBitExact(t *testing.T) {
 	cfg := pagedEvictCfg()
 	m := NewSynthetic(cfg)

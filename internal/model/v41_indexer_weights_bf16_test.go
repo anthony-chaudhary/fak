@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// The literals distinguish the BF16 projection, F32 wrapped-scalar multiply,
-// and BF16 result boundaries in the explicit PyTorch v2.9.0 CUDA profile.
-// They are not runtime parity or FP8/FP4 qualification. Estimate is unmeasured.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime fast est=10ms lane=default
 func TestV41IndexerWeightsBF16(t *testing.T) {
@@ -35,9 +32,6 @@ func TestV41IndexerWeightsBF16(t *testing.T) {
 		want      []uint32
 	}{
 		{"128-by-32-scale", 128, ones, scaled},
-		// 265/256 rounds to even 33/32 at projection. Its product with
-		// F32(1/sqrt(3)) rounds to 0.59375. Skipping the first cast or
-		// casting the scalar to BF16 first would instead give 0.59765625.
 		{"projection-and-opmath-order", 3, []uint32{0x3f848000}, []uint32{0x3f180000}},
 		{"projection-ties-and-signed-zero", 1,
 			[]uint32{0x3f808000, 0x3f818000, 0xbf808000, 0x80000000},
@@ -59,9 +53,6 @@ func TestV41IndexerWeightsBF16(t *testing.T) {
 		})
 	}
 	t.Run("failure-is-atomic-before-scaling", func(t *testing.T) {
-		// Finite F32 max would survive the small scalar if projection
-		// copyback were skipped. The NaN payload would wrap to zero if
-		// bit rounding happened before validation.
 		for _, bad := range []uint32{0x7fffffff, 0x7f800000, 0xff800000, 0x7f7fffff, 0xff7fffff} {
 			input := []float32{math.Float32frombits(0x3f808000), math.Float32frombits(bad)}
 			got, err := v41IndexWeightsBF16(3, input, 128, 2)

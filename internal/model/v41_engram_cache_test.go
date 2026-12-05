@@ -71,7 +71,6 @@ func (f *v41EngramCacheFixture) call(s *Session, mode string) ([]float32, bool, 
 	if err != nil || !handled {
 		return nil, handled, err
 	}
-	// The recorder intentionally lends readback storage; own it before Free.
 	return append([]float32(nil), f.be.Read(streams.Tensor())...), true, nil
 }
 

@@ -9,10 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute/hostiq"
 )
 
-// TestHostiqExpertQ8KernelConcurrentCallsPickTheRightExpert: one kernel instance serves two
-// experts from several goroutines at once. Each concurrent result must equal the serial result
-// for the same expert. Without the kernel mutex, one call can overwrite the one-matrix list
-// between another call's assignment and its MulMatIDQ8 read, so the wrong expert runs.
 func TestHostiqExpertQ8KernelConcurrentCallsPickTheRightExpert(t *testing.T) {
 	const dim, ffn = 512, 256
 	const limit = float32(4)
@@ -48,7 +44,6 @@ func TestHostiqExpertQ8KernelConcurrentCallsPickTheRightExpert(t *testing.T) {
 		return e.gate, e.up, e.down, nil
 	}
 
-	// Serial references, one fresh kernel per expert so no scratch is shared.
 	want := map[int][]float32{}
 	for expert := range experts {
 		ref := &hostiqExpertQ8Kernel{mats: mats, swigluLimit: limit}

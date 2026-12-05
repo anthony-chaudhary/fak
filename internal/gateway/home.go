@@ -10,8 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/runtimestate"
 )
 
-// homePageTemplate is self-contained so the gateway origin stays useful without
-// an asset server or frontend build pipeline.
 var homePageTemplate = template.Must(template.New("gateway-home").Parse(`<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -54,8 +52,6 @@ type homePageData struct {
 	RichDashboards          []richDashboardLink
 }
 
-// dashboardUsageLedgerPath overrides the resolved gateway usage ledger. Empty
-// means resolve through internal/runtimestate; it is never a cwd-relative path.
 var dashboardUsageLedgerPath = ""
 
 func recordDashboardAdoption(event string) {

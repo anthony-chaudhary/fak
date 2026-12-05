@@ -7,7 +7,6 @@ import (
 )
 
 // fak-test:runtime fast est=10ms lane=default
-// Source estimate: three tiny contractions, each with 12 heads and five slots.
 func TestV41SparseSinkScoreReuseMatchesRecomputation(t *testing.T) {
 	t.Parallel()
 	opt := V41SparseAttentionSinkOptions{
@@ -22,7 +21,6 @@ func TestV41SparseSinkScoreReuseMatchesRecomputation(t *testing.T) {
 	for i := range kv {
 		kv[i] = float32(i%7-3) / 7
 	}
-	// Finite scores whose gap from the negative extreme sink rounds to -Inf.
 	q[0], q[4], kv[0] = math.MaxFloat32/4, math.MaxFloat32/4, 1
 	idx := []int32{
 		2, -1, 0, 2, 1, // duplicate rows remain distinct contributions
@@ -35,8 +33,6 @@ func TestV41SparseSinkScoreReuseMatchesRecomputation(t *testing.T) {
 	qBefore, kvBefore, idxBefore := slices.Clone(q), slices.Clone(kv), slices.Clone(idx)
 	for _, sink := range [][]float32{nil, {.25, -.75}, {math.MaxFloat32, -math.MaxFloat32}} {
 		want := v41SparseSinkRecomputedScoreReference(q, kv, sink, idx, opt)
-		// The normal host-dispatch seam must preserve inverse callback order
-		// and contents, not merely the final numerical result.
 		calls := 0
 		withInverse := opt
 		withInverse.RopeDim = 2
@@ -67,9 +63,6 @@ func TestV41SparseSinkScoreReuseMatchesRecomputation(t *testing.T) {
 	}
 }
 
-// The pre-optimization F32 arithmetic: independently recompute the dot in each
-// pass and the exponential in both latter passes. Valid fixtures only; public
-// admission and non-finite error behavior retain their existing focused tests.
 func v41SparseSinkRecomputedScoreReference(q, kv, sink []float32, idx []int32, opt V41SparseAttentionSinkOptions) []float32 {
 	out := make([]float32, len(q))
 	for b := 0; b < opt.B; b++ {

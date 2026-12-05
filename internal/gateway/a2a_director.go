@@ -42,8 +42,6 @@ func SetDirectorEngine(eng *director.RollupEngine) {
 	directorEngineInst = eng
 }
 
-// handleA2AGetDirectorDigest implements GET /a2a/v1/director/digest.
-// It serves the autonomous multi-agent roll-up digest for zero-self-report supervisor steering (#11411).
 func (s *Server) handleA2AGetDirectorDigest(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return

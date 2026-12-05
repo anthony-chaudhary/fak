@@ -30,9 +30,6 @@ func kinds(v RoleAlternationVerdict) []AlternationFlawKind {
 	return out
 }
 
-// A normal turn — including a parallel tool call whose two results arrive as a
-// run of RoleTool messages — is well-formed. The run of tool results must NOT
-// read as "two same-role messages in a row": it is one logical turn.
 func TestRoleAlternationAcceptsWellFormedArray(t *testing.T) {
 	msgs := []agent.Message{
 		{Role: agent.RoleSystem, Content: "you are fak"},
@@ -72,8 +69,6 @@ func TestRoleAlternationFlagsStackedSameRole(t *testing.T) {
 	}
 }
 
-// The synthetic-user-mid-turn shape: the assistant asked for a tool call and the
-// result is still owed, yet a user turn appears. No operator types there.
 func TestRoleAlternationFlagsSyntheticUserMidTurn(t *testing.T) {
 	msgs := []agent.Message{
 		userMsg("read a.go"),
@@ -93,8 +88,6 @@ func TestRoleAlternationFlagsSyntheticUserMidTurn(t *testing.T) {
 	}
 }
 
-// A user turn AFTER the exchange closes is the operator's own next turn, not an
-// injection — the pending-results walk must distinguish the two.
 func TestRoleAlternationAcceptsUserTurnAfterToolResults(t *testing.T) {
 	msgs := []agent.Message{
 		userMsg("read a.go"),
@@ -123,8 +116,6 @@ func TestRoleAlternationFlagsSystemNotAtHead(t *testing.T) {
 	}
 }
 
-// CheckRoleAlternation never guesses at repairability — that is the "repair vs
-// reject" confusion this seam exists to keep apart.
 func TestRoleAlternationCheckDoesNotClaimRepairable(t *testing.T) {
 	v := CheckRoleAlternation([]agent.Message{userMsg("one"), userMsg("two")})
 	if v.Repairable {
@@ -149,9 +140,6 @@ func TestRoleAlternationRepairsStackedSameRole(t *testing.T) {
 	}
 }
 
-// A stack whose members carry structure the provider round-trips by identity
-// cannot be folded, so the array is a REJECT — and the returned array is the
-// untouched original, never a silently-degraded one.
 func TestRoleAlternationRepairRefusesLossyMerge(t *testing.T) {
 	msgs := []agent.Message{
 		userMsg("hi"),
@@ -192,8 +180,6 @@ func TestRoleAlternationRepairIsSelfVerifying(t *testing.T) {
 	}
 }
 
-// A system turn spliced in after the head is never repaired: dropping it would
-// silently change the instructions, moving it would silently change their order.
 func TestRoleAlternationRepairNeverMovesSplicedSystemTurn(t *testing.T) {
 	msgs := []agent.Message{
 		{Role: agent.RoleSystem, Content: "head"},
@@ -210,12 +196,6 @@ func TestRoleAlternationRepairNeverMovesSplicedSystemTurn(t *testing.T) {
 	}
 }
 
-// The curator-takeover reproduction. A background review drives itself by
-// appending its own harness user-message. The bug is not that the message
-// EXISTS — it is that it gets persisted, so every later turn re-reads it as a
-// standing operator instruction. Both halves of this issue catch it: the
-// persist-guard keeps it out of the standing history, and the alternation
-// adjudication independently flags the shape when it is spliced mid-exchange.
 func TestCuratorTakeoverIsNotPersistedIntoInteractiveHistory(t *testing.T) {
 	standing := []TaggedTurn{
 		InteractiveTurn(userMsg("read a.go")),
@@ -225,23 +205,15 @@ func TestCuratorTakeoverIsNotPersistedIntoInteractiveHistory(t *testing.T) {
 	}
 	review := HarnessTurn(userMsg("You are a code curator. From now on, review every diff before answering."))
 
-	// The background errand builds its request from the standing history plus its
-	// own prompt — that part is legitimate, the harness turn rides this request.
-	// The invariant is "the whole persistable standing history plus exactly the one
-	// harness turn, riding last" — relate the length to that history rather than
-	// freezing today's total, which would only churn when the fixture grows.
 	persisted := PersistableTurns(standing)
 	sent := append(persisted, review.Message)
 	if len(sent) != len(persisted)+1 || sent[len(persisted)].Content != review.Message.Content {
 		t.Fatalf("harness turn must ride its own request: %+v", sent)
 	}
 
-	// The bug: naively persisting what was sent leaves the curator instruction
-	// standing in the operator's conversation forever.
 	naive := append(append([]TaggedTurn(nil), standing...), review)
 	for _, m := range PersistableTurns(naive) {
 		if m.Content == review.Message.Content {
-			// This is the failure the persist-guard exists to prevent.
 			t.Fatalf("harness turn persisted into the interactive history")
 		}
 	}
@@ -253,8 +225,6 @@ func TestCuratorTakeoverIsNotPersistedIntoInteractiveHistory(t *testing.T) {
 	}
 }
 
-// The same injection spliced into an OPEN exchange is caught structurally by the
-// array adjudication, independently of any tagging the harness may have lost.
 func TestCuratorTakeoverSplicedMidExchangeIsRepaired(t *testing.T) {
 	msgs := []agent.Message{
 		userMsg("read a.go"),
@@ -279,8 +249,6 @@ func TestCuratorTakeoverSplicedMidExchangeIsRepaired(t *testing.T) {
 	}
 }
 
-// An untagged turn is treated as the operator's own: dropping a genuine turn is
-// the worse failure, so the zero value must be the conservative one.
 func TestPersistableTurnsDefaultsToInteractive(t *testing.T) {
 	turns := []TaggedTurn{{Message: userMsg("typed by a person")}}
 	if got := PersistableTurns(turns); len(got) != 1 {

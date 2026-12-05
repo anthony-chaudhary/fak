@@ -10,8 +10,6 @@ import (
 
 type v41QueryPrefixFunc func(layer int, collapse []float32) (collapsed, qLat []float32, handled bool, err error)
 
-// ErrV41QueryPrefixOperation prevents replay of either a selected failure or a
-// healthy busy refusal. Only the latter leaves its captured session open.
 var ErrV41QueryPrefixOperation = errors.New("model: V4.1 query-prefix operation refused")
 
 type V41QueryPrefixOperationError struct {
@@ -30,9 +28,6 @@ func (e *V41QueryPrefixOperationError) Is(target error) bool {
 
 var errV41QueryPrefixResult = errors.New("model: invalid V4.1 query-prefix result")
 
-// v41QueryPrefixFunc offers only the warm canonical F32 decode prefix. A miss
-// never stages a weight or edits the memo. The backend owns both host edges and
-// all intermediate tensors under one lock; the model never Uploads/Reads here.
 func (s *Session) v41QueryPrefixFunc() v41QueryPrefixFunc {
 	if s == nil || s.M == nil || s.Backend == nil || !s.Backend.Caps().DeviceMemory ||
 		!backendHasComparableIdentity(s.Backend) || !compute.BackendSupportsDeviceWeightDtype(s.Backend, compute.F32) {
@@ -71,8 +66,6 @@ func (s *Session) v41QueryPrefixFunc() v41QueryPrefixFunc {
 		if !aok || !wok || !qok || !attention.Ready() || !weight.Ready() || !query.Ready() {
 			return nil, nil, false, nil
 		}
-		// A callback cannot migrate across backend identity. Session.Backend is
-		// immutable for its lifetime; snapshot restore installs a new callback.
 		handled = true
 		stage := "payload"
 		closeSelected := func(primary error) {

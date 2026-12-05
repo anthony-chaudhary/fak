@@ -1,13 +1,5 @@
 package gateway
 
-// key_scope_enforcement_test.go — #14448: the scoped tenant keyset wired through
-// gateway.New must ENFORCE the operator-plane gate in withAuth. A --key-principal
-// tenant key defaults to the inference class: it reaches the inference wire and
-// the tenant self-service surface, gets 403 scope_forbidden on the host-wide
-// operator plane (admin, policy/route reload, revoke, control directives), while
-// the operator bearer (--require-key-env) stays full-strength everywhere. These
-// are the scope-matrix route tests the issue names as the witness.
-
 import (
 	"net/http"
 	"net/http/httptest"
@@ -15,9 +7,6 @@ import (
 	"testing"
 )
 
-// newTenantScopeServer builds the exact shape `fak serve --require-key-env OP
-// --key-principal acme=ACME` produces: one full-strength operator bearer plus
-// one inference-class tenant key.
 func newTenantScopeServer(t *testing.T) *Server {
 	t.Helper()
 	srv, err := New(Config{EngineID: "mock", Model: "m", RequireKey: "op-key", KeyPrincipals: map[string]string{"tenant-key": "acme"}})
@@ -38,10 +27,6 @@ func tenantScopeRequest(t *testing.T, srv *Server, method, path, key string) (in
 	return w.Code, w.Body.String()
 }
 
-// TestWithAuthEnforcesTenantKeyScope is the scope-matrix route test: the tenant
-// key -> 403 scope_forbidden on every operator-plane route, admitted on the
-// inference wire and the tenant self-service surface; operator key -> past the
-// gate on the very routes the tenant key drew 403 on; no key -> 401.
 func TestWithAuthEnforcesTenantKeyScope(t *testing.T) {
 	srv := newTenantScopeServer(t)
 
@@ -85,14 +70,11 @@ func TestWithAuthEnforcesTenantKeyScope(t *testing.T) {
 		}
 	}
 
-	// The operator bearer stays full-strength: it passes the gate on the very
-	// route the tenant key drew 403 on.
 	code, body := tenantScopeRequest(t, srv, http.MethodPost, "/v1/fak/policy/reload", "op-key")
 	if code == http.StatusUnauthorized || strings.Contains(body, "scope_forbidden") {
 		t.Errorf("operator key on the admin route must pass the scope gate: status = %d, body: %s", code, body)
 	}
 
-	// No credential at all is still a plain 401, not a scope refusal.
 	code, _ = tenantScopeRequest(t, srv, http.MethodPost, "/v1/fak/policy/reload", "")
 	if code != http.StatusUnauthorized {
 		t.Errorf("no key on the admin route: status = %d, want 401", code)

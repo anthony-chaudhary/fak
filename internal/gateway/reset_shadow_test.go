@@ -6,17 +6,10 @@ import (
 	"time"
 )
 
-// newResetShadowServer returns a minimal Server carrying only the surfaces reset_shadow.go
-// touches (the rolling-health table is lazily minted; the metrics sink is real). Everything else
-// is nil because observeResetHealth reads/writes ONLY s.resetHealth and s.metrics and logs via
-// s.logf — it never touches the request, the response, the kernel, or any session/table state.
-// That is the structural reason SHADOW mode is inert: there is no code path here that resets a
-// session, so the live response body is byte-identical whatever the verdict says.
 func newResetShadowServer() *Server {
 	return &Server{metrics: newGatewayMetrics(time.Now())}
 }
 
-// feed observes one compacted turn's OBSERVED token split and returns the SHADOW verdict.
 func feed(s *Server, trace string, input, cacheRead, creation int) ResetDecision {
 	d, _ := s.observeResetHealth(trace, input, cacheRead, creation)
 	return d
@@ -24,7 +17,6 @@ func feed(s *Server, trace string, input, cacheRead, creation int) ResetDecision
 
 func TestObserveResetHealth_UnknownUntilWarmup(t *testing.T) {
 	s := newResetShadowServer()
-	// Below DefaultMinObservedTurns the policy refuses to judge even a healthy ratio.
 	for i := 0; i < DefaultMinObservedTurns-1; i++ {
 		d := feed(s, "trace-warm", 20, 80, 0) // ratio 0.8, but too few turns
 		if d.Reason != ResetReasonUnknown {
@@ -34,7 +26,6 @@ func TestObserveResetHealth_UnknownUntilWarmup(t *testing.T) {
 			t.Fatalf("turn %d: must never recommend reset during warmup", i)
 		}
 	}
-	// The MinObservedTurns-th turn is now judgeable: a healthy ratio reads healthy_cache.
 	if d := feed(s, "trace-warm", 20, 80, 0); d.Reason != ResetReasonHealthy {
 		t.Fatalf("after warmup: want healthy_cache, got %s", d.Reason)
 	}
@@ -59,7 +50,6 @@ func TestObserveResetHealth_HealthyStaysCutByDefault(t *testing.T) {
 
 func TestObserveResetHealth_StaleFlipsToStalePrefix(t *testing.T) {
 	s := newResetShadowServer()
-	// Warm up healthy, then let the cached prefix crater (cache_read -> 0) for a full window.
 	for i := 0; i < DefaultMinObservedTurns; i++ {
 		feed(s, "trace-stale", 20, 80, 0)
 	}
@@ -101,8 +91,6 @@ func TestObserveResetHealth_CooldownHoldsAfterReset(t *testing.T) {
 	for i := 0; i < resetHealthWindow; i++ {
 		feed(s, trace, 100, 0, 0)
 	}
-	// A reset just happened: the cooldown must now HOLD the recommendation (hysteresis) even
-	// though the prefix is still stale, so the session cannot flap cut<->reset.
 	s.resetHealthReset(trace)
 	for i := 1; i < DefaultResetCooldownTurns; i++ {
 		d := feed(s, trace, 100, 0, 0)
@@ -116,7 +104,6 @@ func TestObserveResetHealth_CooldownHoldsAfterReset(t *testing.T) {
 			t.Fatalf("turn %d: the held score should still report building pressure", i)
 		}
 	}
-	// Once the cooldown elapses, the stale recommendation returns.
 	if d := feed(s, trace, 100, 0, 0); !d.ShouldReset || d.Reason != ResetReasonStalePrefix {
 		t.Fatalf("after the cooldown elapsed, want stale_prefix recommend, got reason=%s reset=%v", d.Reason, d.ShouldReset)
 	}
@@ -134,7 +121,6 @@ func TestObserveResetHealth_EmptyTraceIsNoop(t *testing.T) {
 	if s.resetHealth != nil {
 		t.Fatalf("empty trace must not mint a per-session record")
 	}
-	// And no metric was recorded.
 	if snap := s.metrics.resetShadowSnapshotData(); len(snap.reasons) != 0 || snap.recommend != 0 {
 		t.Fatalf("empty trace must record no metric, got %+v", snap)
 	}
@@ -145,7 +131,6 @@ func TestObserveResetHealth_SessionsAreIsolated(t *testing.T) {
 	for i := 0; i < 12; i++ {
 		feed(s, "healthy-one", 20, 80, 0)
 	}
-	// A second session that is stale must NOT be tainted by the first's healthy history.
 	for i := 0; i < DefaultMinObservedTurns; i++ {
 		feed(s, "stale-two", 20, 80, 0)
 	}
@@ -165,7 +150,6 @@ func TestLogResetShadow_IsContentFreeAndRecommendOnly(t *testing.T) {
 	var sb strings.Builder
 	s := newResetShadowServer()
 	s.logf = func(format string, args ...any) {
-		// matches the gateway log convention: logf("%s", b)
 		if len(args) == 1 {
 			if b, ok := args[0].([]byte); ok {
 				sb.Write(b)
@@ -189,9 +173,6 @@ func TestLogResetShadow_IsContentFreeAndRecommendOnly(t *testing.T) {
 	if !strings.Contains(out, `"reset_reason":"healthy_cache"`) {
 		t.Fatalf("shadow log must carry the closed reason: %s", out)
 	}
-	// Content-free: only the OBSERVED token counts/ratios, never a prompt byte. The inputs we fed
-	// carried no text, so the only way a payload could appear is a code regression — assert none of
-	// our distinct sentinels leak (there is no prompt content in this path at all).
 	if strings.Contains(out, "prompt") && !strings.Contains(out, "has_provider_signal") {
 		t.Fatalf("unexpected prompt-shaped field in shadow log: %s", out)
 	}
@@ -199,7 +180,6 @@ func TestLogResetShadow_IsContentFreeAndRecommendOnly(t *testing.T) {
 
 func TestWriteResetShadowMetrics_RendersAllReasonsAndRecommendations(t *testing.T) {
 	s := newResetShadowServer()
-	// Drive a stale recommendation so recommendations_total and the stale bucket are non-zero.
 	for i := 0; i < DefaultMinObservedTurns; i++ {
 		feed(s, "trace-m", 20, 80, 0)
 	}
@@ -209,7 +189,6 @@ func TestWriteResetShadowMetrics_RendersAllReasonsAndRecommendations(t *testing.
 	var b strings.Builder
 	s.metrics.writeResetShadowMetrics(&b)
 	out := b.String()
-	// All five reason buckets exist (emitted at 0 so the panel is present pre-first-turn).
 	for _, reason := range []string{
 		string(ResetReasonHealthy), string(ResetReasonStalePrefix), string(ResetReasonDecay),
 		string(ResetReasonCooldown), string(ResetReasonUnknown),
@@ -225,7 +204,6 @@ func TestWriteResetShadowMetrics_RendersAllReasonsAndRecommendations(t *testing.
 	if !strings.Contains(out, "fak_gateway_compaction_reset_score ") {
 		t.Fatalf("metric missing reset score gauge:\n%s", out)
 	}
-	// The stale run produced at least one recommendation and a non-zero last score.
 	if strings.Contains(out, "fak_gateway_compaction_reset_recommendations_total 0\n") {
 		t.Fatalf("expected a non-zero shadow recommendation count:\n%s", out)
 	}

@@ -5,19 +5,6 @@ import (
 	"testing"
 )
 
-// tensor_parallel_ffn_composition_test.go pins the migration of the tensor-parallel
-// shard FFN's gated-row arithmetic onto the shared ffn.ApplyInPlace component
-// (fak#13451). Each rank's per-shard loop used to fuse act(g)*u inline after the
-// gate/up bias add; it now delegates that loop to ffn.ApplyInPlace and keeps its
-// shard bias slices, down projection and AllReduce order unchanged. The migration
-// must be numerically invisible: bit-for-bit identical down-projection partials.
-//
-// The oracle is the PRE-refactor per-shard body, transcribed verbatim from the
-// commit before the migration — an independent original-arithmetic fixture, NOT
-// ffn.ApplyInPlace itself (which would be circular).
-
-// legacyTPFFNShardRows is the pre-refactor shard body: gate/up bias add, then the
-// inline fused activation*up loop, in increasing index order.
 func legacyTPFFNShardRows(g, u, gBias, uBias []float32, lo, w int, cfg Config) {
 	if gBias != nil {
 		for i := 0; i < w; i++ {
@@ -34,14 +21,6 @@ func legacyTPFFNShardRows(g, u, gBias, uBias []float32, lo, w int, cfg Config) {
 	}
 }
 
-// TestTensorParallelFFNApplyInPlaceParity proves the migrated tpFFNLayerPartials is
-// bit-identical to the pre-refactor per-shard body over the real feature matrix
-// (silu / gelu-tanh, bias-free / bias-carrying) and every shard plan. It exercises
-// the real consumer (tpFFNLayerPartials, called by tpFFNLayer and ForwardTP) end to
-// end — shard projection, bias slices, gated rows, down projection — rather than a
-// bare helper. The comparison is math.Float32bits on the final [H] partial, so any
-// change to the activation, the index order, the shard bias offset or the down
-// projection surfaces.
 func TestTensorParallelFFNApplyInPlaceParity(t *testing.T) {
 	const seq = 4
 	for _, v := range tpFeatureVariants() {

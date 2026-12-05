@@ -10,11 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// TestCUDAQwen35IndependentDecodeBatchMatchesSerial holds the CUDA lane-panel decode to the
-// serial per-lane device decode: for B in {2,4,8} independent lanes with ragged prefixes, two
-// consecutive StepBatch calls (the second reads the GDN/KV state the first wrote) must match
-// each lane's own serial Session.Step logits and greedy token, with zero serial fallbacks and
-// the shared-panel receipt the batch dispatch promises.
 func TestCUDAQwen35IndependentDecodeBatchMatchesSerial(t *testing.T) {
 	be, _ := requiredCUDAQwen35SequenceBackend(t)
 	witness, ok := compute.Backend(be).(interface{ Qwen35GDNLanePanelLaunches() uint64 })
@@ -27,7 +22,6 @@ func TestCUDAQwen35IndependentDecodeBatchMatchesSerial(t *testing.T) {
 	}
 	for _, lanes := range []int{2, 4, 8} {
 		t.Run(fmt.Sprintf("B%d", lanes), func(t *testing.T) {
-			// The CUDA prompt-attention panel admits only the Qwen3.8 source-spine head geometry.
 			cfg := qwen35HybridTestCfg()
 			cfg.NumHeads, cfg.NumKVHeads, cfg.HeadDim = 24, 4, 256
 			cfg.PartialRotaryFactor = .25

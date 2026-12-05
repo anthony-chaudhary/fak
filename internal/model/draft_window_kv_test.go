@@ -24,7 +24,6 @@ func TestDraftWindowKV(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("PickDraftLayerBackends = %v, want %v", got, want)
 		}
-		// A windowed layer must not fall back to the full-context path.
 		for _, kv := range []KVPrecision{KVPrecisionFP32, KVPrecisionBF16} {
 			if got, err := PickDraftLayerBackends([]int{64}, kv); err != nil || got[0] != DraftLayerWindowedMLA {
 				t.Fatalf("windowed layer under %q = %v, %v", kv, got, err)
@@ -48,7 +47,6 @@ func TestDraftWindowKV(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// ceil((8-1+4)/4)+1 = 4 blocks per sequence, two sequences.
 		if plan != (DraftWindowKVPlan{TargetBlocks: 92, DraftBlocks: 8, DraftBlocksPerSeq: 4}) {
 			t.Fatalf("plan = %+v", plan)
 		}
@@ -59,9 +57,6 @@ func TestDraftWindowKV(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Three draft sequences against a group sized for two: the third is
-		// refused at the group's own capacity even though the target share has
-		// 92 free blocks.
 		for seq := 0; seq < 2; seq++ {
 			if _, err := pool.Append(seq, 16); err != nil {
 				t.Fatalf("sequence %d: %v", seq, err)
@@ -79,7 +74,6 @@ func TestDraftWindowKV(t *testing.T) {
 		if _, _, ok := pool.Retained(2); ok {
 			t.Fatal("refused sequence left an entry behind")
 		}
-		// A group that would starve the target is refused at plan time.
 		if _, err := PlanDraftWindowKV(8, 2, window, blockTokens, maxStep); !errors.Is(err, ErrDraftWindowKVBudget) {
 			t.Fatalf("plan with no target share admitted: %v", err)
 		}
@@ -112,8 +106,6 @@ func TestDraftWindowKV(t *testing.T) {
 			if !ok || gotEnd != end {
 				t.Fatalf("step %d: retained end %d, %v; want %d", step, gotEnd, ok, end)
 			}
-			// Everything the step's first new position attends to is still
-			// held, and nothing older than one block behind that survives.
 			oldest := before - (window - 1)
 			if oldest < 0 {
 				oldest = 0
@@ -125,7 +117,6 @@ func TestDraftWindowKV(t *testing.T) {
 				t.Fatalf("step %d: retained from %d, a whole block behind window start %d", step, start, oldest)
 			}
 		}
-		// A full-context layer would hold every block of the sequence.
 		fullContext := (end + blockTokens - 1) / blockTokens
 		if pool.Used() > perSeq || fullContext <= 10*perSeq {
 			t.Fatalf("used %d blocks for %d tokens (full context %d)", pool.Used(), end, fullContext)
@@ -144,7 +135,6 @@ func TestDraftWindowKV(t *testing.T) {
 			t.Fatal(err)
 		}
 		startA, endA, _ := pool.Retained(1)
-		// Sequence 2 needs room; sequence 1's in-window blocks are not taken.
 		if _, err := pool.Append(2, 8); !errors.Is(err, ErrDraftWindowKVBudget) {
 			t.Fatalf("append admitted by evicting a peer: %v", err)
 		}
@@ -157,8 +147,6 @@ func TestDraftWindowKV(t *testing.T) {
 		if _, err := pool.Append(2, 8); err != nil {
 			t.Fatalf("append after peer release: %v", err)
 		}
-		// A refused step on a sequence that already holds blocks, and whose
-		// window would have slid, must not apply the slide.
 		if _, err := pool.Append(2, 4); err != nil {
 			t.Fatal(err)
 		}

@@ -10,10 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/cachemeta"
 )
 
-// KVTransferBackend names the pluggable native KV transfer backend selected at
-// the existing KVTransport seam. The shipped default remains same-host shm
-// (implemented by the serializer round-trip); TCP is the real wire fallback; the
-// remaining rows are declared fail-closed hooks for hardware/storage bindings.
 type KVTransferBackend string
 
 const (
@@ -24,8 +20,6 @@ const (
 	KVTransferBackendObject  KVTransferBackend = "object"
 )
 
-// ErrKVTransferBackendUnavailable is returned when a matrix row is known but has
-// no registered factory in this build.
 var ErrKVTransferBackendUnavailable = errors.New("model: KV transfer backend unavailable")
 
 // KVTransferBackendUnavailableError names the backend that failed closed.
@@ -45,9 +39,6 @@ func (e KVTransferBackendUnavailableError) Is(target error) bool {
 	return target == ErrKVTransferBackendUnavailable
 }
 
-// KVTransferBackendSpec is one row in the NIXL-parity transfer matrix. Available
-// means this build can open the backend; unavailable rows are still explicit so a
-// selector never silently falls back from UCX/NVMe/object to a fake transfer.
 type KVTransferBackendSpec struct {
 	Backend   KVTransferBackend
 	Label     string
@@ -59,9 +50,6 @@ type KVTransferBackendSpec struct {
 	Available bool
 }
 
-// KVTransportOpenRequest carries the per-receiver resources needed to build a
-// transport instance. TCP may use Conn; when Conn is nil the shipped factory uses
-// a net.Pipe loopback peer as its no-network witness.
 type KVTransportOpenRequest struct {
 	Backend KVTransferBackend
 	Pool    *PagedKVPool
@@ -134,9 +122,6 @@ func init() {
 	}, nil)
 }
 
-// RegisterKVTransferBackend registers or replaces one matrix backend. It is the
-// extension point for build-tagged UCX/RDMA, storedrv/NVMe-oF, and object-store
-// implementations; callers that omit a factory create an explicit fail-closed row.
 func RegisterKVTransferBackend(spec KVTransferBackendSpec, factory KVTransportFactory) {
 	kvTransportMu.Lock()
 	defer kvTransportMu.Unlock()
@@ -189,9 +174,6 @@ func KVTransferBackendMatrix() []KVTransferBackendSpec {
 	return out
 }
 
-// OpenKVTransferBackend opens the named backend and wraps it so every receipt's
-// cachemeta.KVTransfer carries the backend label. Unknown or unimplemented rows
-// fail closed.
 func OpenKVTransferBackend(req KVTransportOpenRequest) (KVTransportHandle, error) {
 	if req.Backend == "" {
 		req.Backend = KVTransferBackendSHM
@@ -216,9 +198,6 @@ func OpenKVTransferBackend(req KVTransportOpenRequest) (KVTransportHandle, error
 	return h, nil
 }
 
-// KVTransferPath is the pure path classifier for auto-picking a backend. It
-// mirrors the NIXL/Dynamo shape: same host -> shm; cross-node -> UCX/RDMA unless
-// the caller explicitly asks for TCP fallback; cold storage -> NVMe-oF/object.
 type KVTransferPath struct {
 	SameHost    bool
 	CrossNode   bool
@@ -228,8 +207,6 @@ type KVTransferPath struct {
 	TCPFallback bool
 }
 
-// SelectKVTransferBackend maps a transfer path to the intended matrix row. It
-// does not check availability; OpenKVTransferBackend is the fail-closed gate.
 func SelectKVTransferBackend(path KVTransferPath) KVTransferBackend {
 	if path.ColdTier || path.ToTier == cachemeta.TierDisk {
 		return KVTransferBackendNVMeOF

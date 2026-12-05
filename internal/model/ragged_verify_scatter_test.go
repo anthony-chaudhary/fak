@@ -9,9 +9,6 @@ import (
 // fak-test:runtime fast est=1ms
 func TestRaggedVerifyScatter(t *testing.T) {
 	t.Parallel()
-	// Four requests packed into one dense verify batch of six tokens. Request 1
-	// drafted nothing and request 3 drafted one token, so no fixed stride maps
-	// a packed index to its owner.
 	draftLens := []int{3, 0, 2, 1}
 	pack, err := NewRaggedVerifyPack(draftLens)
 	if err != nil {
@@ -34,7 +31,6 @@ func TestRaggedVerifyScatter(t *testing.T) {
 				t.Fatalf("Owner(%d) = %+v, want no owner", token, got)
 			}
 		}
-		// The mapping and the spans are inverses of each other.
 		for r := 0; r < pack.Requests(); r++ {
 			start, end, ok := pack.Span(r)
 			if !ok || end-start != draftLens[r] {
@@ -61,8 +57,6 @@ func TestRaggedVerifyScatter(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("ScatterRaggedVerify = %q, want %q", got, want)
 		}
-		// A uniform two-per-request stride, the positional assumption this
-		// replaces, would hand request 1 tokens that belong to requests 0 and 2.
 		if positional := packed[2:4]; reflect.DeepEqual(got[1], positional) {
 			t.Fatalf("request 1 received positionally sliced tokens %q", positional)
 		}
@@ -73,9 +67,6 @@ func TestRaggedVerifyScatter(t *testing.T) {
 	})
 
 	t.Run("acceptances commit per request", func(t *testing.T) {
-		// Request 0: accept, reject, accept -> only the leading token commits.
-		// Request 2: both accepted. Request 3: rejected. Padding reads accepted
-		// and must reach nobody.
 		accepted := []bool{true, false, true, true, true, false, true, true}
 		got, err := pack.CommitAcceptances(accepted)
 		if err != nil {
@@ -90,7 +81,6 @@ func TestRaggedVerifyScatter(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("CommitAcceptances = %+v, want %+v", got, want)
 		}
-		// Every committed cache range lies inside its own request's span.
 		for _, c := range got {
 			start, end, _ := pack.Span(c.Request)
 			if c.PackedStart != start || c.PackedEnd > end || c.PackedEnd-c.PackedStart != c.Accepted {
@@ -110,8 +100,6 @@ func TestRaggedVerifyScatter(t *testing.T) {
 				t.Fatalf("request %d accepted %d of %d drafts", r, c.Accepted, draftLens[r])
 			}
 		}
-		// Trailing zero-draft request: it owns no token and commits nothing even
-		// though the token before its empty span was accepted.
 		tail, err := NewRaggedVerifyPack([]int{2, 0})
 		if err != nil {
 			t.Fatal(err)

@@ -7,10 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// resolveHTTPSampleOpts binds reservation, hedge admission and every HTTP attempt
-// to one ordered evaluation of caller code. HTTPPlanner folds options into zero
-// SampleParams before applying its configured defaults and caps; the generic
-// Planner interface does not promise that baseline, so custom fleets stay untouched.
 func (r *ReplicaDispatch) resolveHTTPSampleOpts(opts []agent.SampleOpt) []agent.SampleOpt {
 	if r == nil || len(r.replicas) == 0 || len(opts) == 0 {
 		return opts
@@ -35,8 +31,6 @@ func (r *ReplicaDispatch) resolveHTTPSampleOpts(opts []agent.SampleOpt) []agent.
 }
 
 func cloneReplicaSampleParams(in agent.SampleParams) agent.SampleParams {
-	// Preserve scalar/private state and opaque callback identity without invoking
-	// caller code or serializing planner-internal capabilities through a wire format.
 	out := in
 	out.NativeBeamSearch = cloneReplicaOptionValue(in.NativeBeamSearch)
 	if out.NativeBeamSearch != nil {

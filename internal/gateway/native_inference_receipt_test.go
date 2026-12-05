@@ -19,8 +19,6 @@ import (
 
 func nativeReceiptServer(t *testing.T) *Server {
 	t.Helper()
-	// Gateway tests intentionally reset the process-global ABI registry. Restore
-	// the production in-kernel engine so this wire witness is order-independent.
 	abi.RegisterEngine(modelengine.EngineID, modelengine.Default)
 	t.Setenv("FAK_INKERNEL_RADIX", "off")
 	t.Setenv("FAK_SEED", "9070")
@@ -348,8 +346,6 @@ func TestNativeInferenceReceiptBackendNilQ4KMetalSequenceRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// With the generic hybrid renderer and thinking enabled, the thirteen-byte
-	// user payload makes the real model prompt exactly P32.
 	rr := postNativeReceipt(t, srv, `{"messages":[{"role":"user","content":"receipt-proof"}],"max_tokens":1,"temperature":0,"fak":{"native_inference_receipt":true}}`)
 	if assertUnavailableMetalSequenceRefusal(t, rr) {
 		return

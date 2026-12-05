@@ -18,11 +18,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/stepobs"
 )
 
-// A self-contained CPU fixture for real Session construction, full-axis cold
-// normalization, provenance and cleanup. DeviceMemory only selects software
-// bindings; this type cannot pass compute's sealed Vulkan input-borrow gate.
-// The existing scalar mHC equations are reproduced over owned CPU buffers.
-// This is a metadata/parity witness, not an independent mHC arithmetic oracle.
 type v41InputServingRecorder struct {
 	compute.Backend
 	owner   sync.Mutex
@@ -73,7 +68,6 @@ func (b *v41InputServingRecorder) V41BF16Publish(x compute.Tensor, site uint32) 
 func (b *v41InputServingRecorder) V41AttentionBF16(x compute.Tensor, site uint32) (compute.Tensor, error) {
 	values := append([]float32(nil), b.Backend.Read(x)...)
 	for i, value := range values {
-		// Quotient/remainder nearest-even copyback, independent of the runtime helper.
 		bits := math.Float32bits(value)
 		upper, lower := uint16(bits>>16), uint16(bits)
 		if lower > 0x8000 || (lower == 0x8000 && upper&1 != 0) {
@@ -172,9 +166,6 @@ func (b *v41InputServingRecorder) V41MHCPost(x, streams, coeffs compute.Tensor, 
 	return b.owned([]int{rows, 4, hidden}, out), nil
 }
 
-// Build the same bounded full-axis shape as the original full-normalization
-// fixture, using the real F32 loader and Session admission. HeadDim remains 512,
-// unlike the reduced prefix-coverage fixture. No production source is replaced.
 func v41InputServingModel(t *testing.T) *Model {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/deepseek_v41_flash_config.json")

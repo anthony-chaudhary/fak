@@ -16,16 +16,10 @@ func NewRepetitionPenaltySanitizer(frequencyPenalty, presencePenalty float64) *R
 	}
 }
 
-// ApplyPenalty modifies logits according to the current generation counts.
-// logit[t] -= frequencyPenalty * count[t] + presencePenalty * (1 if count[t] > 0 else 0)
 func (s *RepetitionPenaltySanitizer) ApplyPenalty(logits []float32, counts []int32) []float32 {
 	return s.ApplyPenaltyInto(nil, logits, counts)
 }
 
-// ApplyPenaltyInto is ApplyPenalty writing the penalized copy into dst's backing array
-// (grown when short) so one scratch row can serve every verify row of a round. When no
-// penalty applies it returns logits itself, so a caller reusing the result as scratch must
-// first check penalizes.
 func (s *RepetitionPenaltySanitizer) ApplyPenaltyInto(dst, logits []float32, counts []int32) []float32 {
 	if !s.penalizes(counts) {
 		return logits
@@ -97,8 +91,6 @@ func (s *RepetitionPenaltySanitizer) SanitizeProposal(proposal DraftProposal, hi
 		return proposal
 	}
 
-	// History already has a degenerate repeating loop with period.
-	// Check if proposal continues this exact periodic cycle.
 	if len(proposal.Tokens) > 0 {
 		expectedCycleToken := history[len(history)-period]
 		if proposal.Tokens[0] == expectedCycleToken {
@@ -119,8 +111,6 @@ func (s *RepetitionPenaltySanitizer) SanitizeProposal(proposal DraftProposal, hi
 	return proposal
 }
 
-// SanitizeCounts guarantees that counts only records committed and accepted tokens,
-// ensuring rollback never leaks unaccepted speculative candidate counts.
 func (s *RepetitionPenaltySanitizer) SanitizeCounts(counts []int32, committed []int, accepted []int) {
 	if len(counts) == 0 {
 		return

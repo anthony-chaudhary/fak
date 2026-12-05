@@ -6,16 +6,10 @@ import (
 	"strings"
 )
 
-// GatewayExceptionHeader signals an unrecoverable gateway/upstream error that
-// must immediately halt fallback chain traversal.
 const GatewayExceptionHeader = "x-portkey-gateway-exception"
 
-// ErrGatewayExceptionHalted is returned when a fallback chain stops due to an
-// unrecoverable gateway exception signal.
 var ErrGatewayExceptionHalted = errors.New("gateway: fallback halted by unrecoverable exception")
 
-// HasGatewayException reports whether the response headers carry a truthy
-// gateway exception signal.
 func HasGatewayException(headers http.Header) bool {
 	if headers == nil {
 		return false
@@ -24,8 +18,6 @@ func HasGatewayException(headers http.Header) bool {
 	return val == "true" || val == "1" || val == "yes"
 }
 
-// RunFallbackChain executes targets in order until one succeeds or an
-// unrecoverable gateway exception header halts the chain.
 func RunFallbackChain(targets []string, invoke func(target string) (http.Header, error)) (string, []string, error) {
 	var attempted []string
 	var lastErr error

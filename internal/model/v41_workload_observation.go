@@ -1,17 +1,11 @@
 package model
 
-// V41WorkloadRows is observed route work, not request or output tokens.
-// Replayed full folds contribute their executed rows again. Failed partial work
-// is not counted, except committed cohort lanes survive later cleanup errors.
-// These values must not divide timings that include unobserved failed work.
 type V41WorkloadRows struct {
 	ObservedOperations uint64 `json:"observed_operations"`
 	ExecutedRows       uint64 `json:"executed_rows"`
 	AppendedRows       uint64 `json:"appended_rows"`
 }
 
-// V41WorkloadLifetime is a fixed, bounded companion to the existing lifetime
-// phase ledger. It carries no prompt, request ID, filename, timer or metric label.
 type V41WorkloadLifetime struct {
 	ColdFull     V41WorkloadRows `json:"cold_full_prefill"`
 	SuffixSerial V41WorkloadRows `json:"suffix_incremental_prefill"`
@@ -35,8 +29,6 @@ const (
 	v41WorkloadCohort
 )
 
-// Explicit route arguments avoid using the shared mutable phase selector for
-// this new dimension. The expert counters retain their existing scope warning.
 func (m *Model) v41NoteWorkload(route v41WorkloadRoute, executed, appended int) {
 	l := v41ExpertFaultLedgerOf(m, false)
 	if l == nil || executed < 0 || appended < 0 || appended > executed {
@@ -73,8 +65,6 @@ func (m *Model) v41NoteWorkload(route v41WorkloadRoute, executed, appended int) 
 	row.AppendedRows += uint64(appended)
 }
 
-// V41WorkloadCoverage states what the exported lifetime rows do NOT establish.
-// Unavailable values are explicit nulls, not zero measurements or inferred IDs.
 type V41WorkloadCoverage struct {
 	Scope                  string  `json:"scope"`
 	CohortFinalResult      string  `json:"cohort_final_result"`

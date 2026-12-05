@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// Two scores suffice to make MaxInt+1 overflow int64 on a 64-bit host. The old
-// check then permits invalid int32 row IDs; no large allocation is involved.
-// The boundary controls also pin the existing policy for zero visible rows.
 // fak-test:runtime fast est=1ms lane=default
 func TestV41SelectIndexRowsOffsetOverflow(t *testing.T) {
 	t.Parallel()
@@ -36,7 +33,6 @@ func TestV41SelectIndexRowsOffsetOverflow(t *testing.T) {
 		})
 	}
 	if maxInt > math.MaxInt32 {
-		// No visible rows has always required a representable offset too.
 		if got, err := V41SelectIndexRows(nil, 0, 0, maxInt, nil); got != nil || err == nil {
 			t.Fatal("empty selection accepted a nonrepresentable offset")
 		}

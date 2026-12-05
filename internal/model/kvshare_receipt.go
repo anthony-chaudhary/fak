@@ -2,8 +2,6 @@ package model
 
 import "time"
 
-// PrefixShareReceipt is the falsifiable accounting boundary for immutable paged-KV reuse.
-// It distinguishes logical bytes reused from physical clone traffic and tail fragmentation.
 type PrefixShareReceipt struct {
 	Schema                  string        `json:"schema"`
 	Engine                  string        `json:"engine"`
@@ -21,9 +19,6 @@ type PrefixShareReceipt struct {
 	Validation              string        `json:"validation"`
 }
 
-// ForkMeasured shares an immutable prefix and returns a receipt proving whether any
-// physical KV storage was cloned. acceptedTokens is the quality-complete denominator;
-// callers must supply the number of accepted continuation tokens for their envelope.
 func (s *PagedKV) ForkMeasured(acceptedTokens int) (*PagedKV, PrefixShareReceipt) {
 	beforeBlocks := s.pool.PhysicalBlocks()
 	start := time.Now()

@@ -6,11 +6,6 @@ import (
 	"testing"
 )
 
-// The /debug/vars cache_attribution block must carry the SAME provider-vs-fak owner split
-// the /metrics fak_cache_saved_token_equiv_by_owner family emits (writeCacheAttributionMetrics
-// reads the identical MechanismSavings), so an operator watching a live session reads one
-// consistent split — not a provider-only headline (#1849). This pins that the builder folds
-// the summary + VDSO the same way the metrics renderer does.
 func TestCacheAttributionVarsMatchesMechanismSplit(t *testing.T) {
 	sum := AdjudicationSummary{
 		CachedPromptTokens:        1000, // provider read rebate = 900 token-equiv
@@ -19,7 +14,6 @@ func TestCacheAttributionVarsMatchesMechanismSplit(t *testing.T) {
 		CompactionCacheReadTokens: 200, // warm witness: 200 of the 300 shed priced at the read marginal
 		KVPrefixReusedTokens:      400,
 	}
-	// Mirror the /metrics fold exactly: MechanismSavings() + kernel VDSOHits + inline-served.
 	const vdsoHits, servedInline = int64(7), uint64(3)
 	ms := sum.MechanismSavings()
 
@@ -43,11 +37,9 @@ func TestCacheAttributionVarsMatchesMechanismSplit(t *testing.T) {
 	if got.FakCompactionShedTokens != 300 || got.FakKVPrefixReusedTokens != 400 {
 		t.Errorf("fak mechanism split = (shed %d, kv %d), want (300, 400)", got.FakCompactionShedTokens, got.FakKVPrefixReusedTokens)
 	}
-	// The warm witness rides along so the info tab can explain why the shed prices below its raw count.
 	if got.FakCompactionCacheReadTokens != 200 {
 		t.Errorf("fak compaction warm witness = %d, want 200 (the cache_read the shed prices on)", got.FakCompactionCacheReadTokens)
 	}
-	// VDSO is an avoided-call counter (not a token-equiv), folded exactly as /metrics does.
 	if got.FakVDSOAvoidedCalls != uint64(vdsoHits)+servedInline {
 		t.Errorf("vdso avoided calls = %d, want %d (VDSOHits + inline-served)", got.FakVDSOAvoidedCalls, uint64(vdsoHits)+servedInline)
 	}
@@ -56,12 +48,6 @@ func TestCacheAttributionVarsMatchesMechanismSplit(t *testing.T) {
 	}
 }
 
-// The cold-tool-DEFER shed (#3647) must ride the /debug/vars block as its OWN fields, never folded
-// into the compaction shed: they are different mechanisms in different currencies — compaction shed
-// is priced in token-equiv, defer prices NOTHING (every def still ships; the reduction is
-// provider-side, only the hot core loading into context). This pins the three-way separation the
-// `fak info` Cache tab renders, and that the deferred tool NAMES survive to the wire so the pane can
-// say WHICH tools went cold rather than only how many.
 func TestCacheAttributionVarsCarriesColdToolDeferShedDistinctly(t *testing.T) {
 	sum := AdjudicationSummary{
 		CompactionShedTokens: 300,
@@ -80,8 +66,6 @@ func TestCacheAttributionVarsCarriesColdToolDeferShedDistinctly(t *testing.T) {
 	if len(got.FakDeferColdToolNames) != 2 || got.FakDeferColdToolNames[0] != "mcp__dos__dos_arbitrate" {
 		t.Errorf("deferred tool names = %v, want the producer's sorted set", got.FakDeferColdToolNames)
 	}
-	// The separation that matters: the defer counters never leak into the compaction-shed field, and
-	// the defer count is NOT priced into any token-equiv (defer buys no tokens).
 	if got.FakCompactionShedTokens != 300 {
 		t.Errorf("compaction shed = %d, want 300 (defer must not be folded in)", got.FakCompactionShedTokens)
 	}
@@ -90,9 +74,6 @@ func TestCacheAttributionVarsCarriesColdToolDeferShedDistinctly(t *testing.T) {
 		t.Errorf("fak token-equiv = %v, want %v — the defer shed must add no token-equiv", got.FakTokenEquiv, ms.FakTokenEquiv())
 	}
 
-	// A defer-ON session with NO token activity and NO avoided calls must STILL emit the block:
-	// defer can never reach HasAnyTokenActivity (it prices no tokens), so gating on token activity
-	// alone would make the lever invisible on exactly the session #3647 asks to surface.
 	only := cacheAttributionVars(AdjudicationSummary{DeferColdTurns: 1, DeferColdCount: 4}, 0, 0)
 	if only == nil {
 		t.Fatal("defer-on session with no token slice must still emit cache_attribution, got nil")
@@ -101,8 +82,6 @@ func TestCacheAttributionVarsCarriesColdToolDeferShedDistinctly(t *testing.T) {
 		t.Errorf("defer-only block = (defer %d, shed %d), want (4, 0)", only.FakDeferColdCount, only.FakCompactionShedTokens)
 	}
 
-	// On the WIRE the defer fields are omitempty, so a defer-OFF session keeps the block byte-stable
-	// (no all-zero defer keys that would read as a measured "0 tools deferred").
 	on, err := json.Marshal(got)
 	if err != nil {
 		t.Fatal(err)
@@ -121,17 +100,12 @@ func TestCacheAttributionVarsCarriesColdToolDeferShedDistinctly(t *testing.T) {
 	}
 }
 
-// A cold session with no cache activity and no avoided calls emits NO block, so an operator
-// sees a quiet surface rather than an all-zero object that reads like a measured "0 saving".
 func TestCacheAttributionVarsNilWhenEmpty(t *testing.T) {
 	if got := cacheAttributionVars(AdjudicationSummary{}, 0, 0); got != nil {
 		t.Fatalf("empty session cache_attribution = %+v, want nil (omitted)", got)
 	}
 }
 
-// The provider slice alone (fak anchor-starved, #1407) still renders — the block appears with
-// fak reading ~0 rather than being suppressed, so the honest provider-vs-fak split is visible
-// even when fak has authored nothing yet.
 func TestCacheAttributionVarsRendersProviderOnlyWhenFakStarved(t *testing.T) {
 	got := cacheAttributionVars(AdjudicationSummary{CachedPromptTokens: 1000}, 0, 0)
 	if got == nil {

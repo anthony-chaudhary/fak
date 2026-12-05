@@ -2,11 +2,6 @@
 
 package model
 
-// awq_noamd64.go — scalar fallback for AWQ kernels on non-AMD64 platforms.
-// On ARM, RISC-V, and other architectures, we use the portable Go implementation.
-// The tier labels (awqTierScalar/AVX2/AVX512) are shared in awq_scalar.go; non-amd64 is
-// always the scalar tier.
-
 var awqTier = awqTierScalar
 
 // awxMatRowsRangeAVX is the scalar fallback (just calls the portable implementation).

@@ -6,12 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// DeviceHopTransport is the StageTransport for bands that run on different devices of
-// one process (a DeviceBandPlan). At each boundary it hands the hidden state from the
-// previous band's device to the receiving band's device through a compute.HiddenStateHop:
-// the CUDA backend's peer or pinned-bounce copy on hardware, compute.HostHop on a host.
-// The resume layer stays on the host; only the F32 rows travel, so the pipeline's
-// bit-exact gates hold for any hop that copies bytes faithfully.
 type DeviceHopTransport struct {
 	Hop compute.HiddenStateHop
 	// Devices[i] is stage i's device ordinal (DeviceBandPlan.Bands[i].Device).
@@ -29,8 +23,6 @@ func NewDeviceHopTransport(hop compute.HiddenStateHop, plan DeviceBandPlan) *Dev
 	return &DeviceHopTransport{Hop: hop, Devices: devs}
 }
 
-// Send flattens the rows, hops them from stage dstStage-1's device to stage dstStage's
-// device, and rebuilds the rows.
 func (t *DeviceHopTransport) Send(hidden [][]float32, nextLo, dstStage int) ([][]float32, int, error) {
 	if t == nil || t.Hop == nil {
 		return nil, 0, fmt.Errorf("model: DeviceHopTransport into stage %d has no hop", dstStage)

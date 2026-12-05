@@ -9,11 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 )
 
-// tiledPrefillAttnMaxAbs bounds device-vs-host attention output drift. Both routes are f32; they
-// differ only in summation order (the device uses 8x8 simdgroup MMA tiles and an online softmax,
-// the host a per-(row, head) dot and a two-pass softmax). Outputs are convex combinations of
-// unit-normal v rows, so reordering error is ~sqrt(kvLen)*2^-24 per accumulation, ~1e-6 at kvLen 4096;
-// 5e-5 is a wide margin that a wrong mask, head mapping or normalization (O(1e-2..1)) cannot meet.
 const tiledPrefillAttnMaxAbs = 5e-5
 
 type tiledAttnPanel struct {
@@ -70,12 +65,6 @@ func tiledAttnMaxAbs(t *testing.T, want, got []float32) float64 {
 	return m
 }
 
-// TestTiledPrefillAttnParity is the fak#13695 parity witness the issue's definition of done names:
-// the device route of attnPrefillDispatch against the attnPrefillInto host oracle on a 4k-token
-// panel at the Qwen2.5-7B attention geometry (28 query heads, 4 KV heads, head_dim 128), plus a
-// later chunk over a cached prefix and a sliding-window layer. It also pins that a successful
-// device route records no fallback, and that every gate that must keep the host route (obs,
-// soft-cap, P < 8, device=false, unsupported head_dim) is bit-identical to attnPrefillInto.
 func TestTiledPrefillAttnParity(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
@@ -103,7 +92,6 @@ func TestTiledPrefillAttnParity(t *testing.T) {
 			if maxAbs > tiledPrefillAttnMaxAbs {
 				t.Fatalf("%s: device vs attnPrefillInto maxAbs=%.3e > %g", tc.name, maxAbs, tiledPrefillAttnMaxAbs)
 			}
-			// The admitted route really ran on the device: a host recomputation would be bit-identical.
 			if tiledAttnBitIdentical(got, want) {
 				t.Fatalf("%s: admitted device route is bit-identical to the host loop; the device kernel did not run", tc.name)
 			}
@@ -117,8 +105,6 @@ func TestTiledPrefillAttnParity(t *testing.T) {
 		})
 	}
 
-	// Gating: every case below must take the host loop, so its output is bit-identical to
-	// attnPrefillInto (the admitted control above proves the device route is not).
 	panel := newTiledAttnPanel(64, 16, nH, nKV, hd, -1, 136951)
 	s := &Session{PhaseProfiler: NewPhaseProfiler()}
 	admitted := panel.dispatch(s, true, 0, nil)

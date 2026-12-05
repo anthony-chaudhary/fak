@@ -16,9 +16,6 @@ import (
 
 // fak-test:runtime fast est=5ms lane=default
 func TestQwen35BatchDiagnosticIncludesSplit(t *testing.T) {
-	// Check the actual dispatcher, without sleep-based timing thresholds or a
-	// replacement split implementation. This is an ordering guard, not a timer
-	// accuracy, backend execution, or end-to-end latency witness.
 	file, err := parser.ParseFile(token.NewFileSet(), "qwen35_batch_decode.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -81,9 +78,6 @@ func TestQwen35BatchDiagnosticIncludesSplit(t *testing.T) {
 	}
 }
 
-// diagBoundaryBackend wraps the portable batch backend and makes the backend
-// call dominate the microsecond readback, so the dispatcher's call/read
-// boundary is observable in the stage-timing diagnostic.
 type diagBoundaryBackend struct {
 	*portableQwen35BatchBackend
 	busy time.Duration
@@ -116,11 +110,6 @@ func newDiagBoundaryBatch(t *testing.T, lanes int) (*BatchSession, *diagBoundary
 }
 
 // fak-test:runtime fast est=10ms lane=default
-// Connected host regression for the dispatcher's stage-timing boundaries:
-// backend work must land in call_us and not read_us, read/free and the row
-// split must retain distinct intervals, and total must cover the measured
-// split. The sibling AST guard pins the split ordering; this one pins the
-// call/read boundary the AST cannot see.
 func TestQwen35IndependentDecodeBatchDiagnosticBoundaries(t *testing.T) {
 	oldDiag := qwen35BatchDiagEnabled
 	qwen35BatchDiagEnabled = true

@@ -44,7 +44,6 @@ func TestKeepaliveSilenceAnthropic(t *testing.T) {
 	filter := NewKeepaliveFilter(context.Background(), buf, cfg)
 	defer filter.Stop()
 
-	// Wait for silence interval to trigger keepalive ping
 	time.Sleep(80 * time.Millisecond)
 
 	out := buf.String()
@@ -62,7 +61,6 @@ func TestKeepaliveSilenceOpenAI(t *testing.T) {
 	filter := NewKeepaliveFilter(context.Background(), buf, cfg)
 	defer filter.Stop()
 
-	// Wait for silence interval to trigger keepalive ping
 	time.Sleep(80 * time.Millisecond)
 
 	out := buf.String()
@@ -81,7 +79,6 @@ func TestKeepaliveActivityResetsSilenceTimer(t *testing.T) {
 	filter := NewKeepaliveFilter(context.Background(), buf, cfg)
 	defer filter.Stop()
 
-	// Emit activity every 15ms for 90ms (total time > SilenceInterval, but gap < SilenceInterval)
 	for i := 0; i < 6; i++ {
 		time.Sleep(15 * time.Millisecond)
 		if err := filter.InspectChunk(fmt.Sprintf("unique_chunk_%d", i)); err != nil {
@@ -89,13 +86,11 @@ func TestKeepaliveActivityResetsSilenceTimer(t *testing.T) {
 		}
 	}
 
-	// Because chunks kept flowing, silence timer should have been reset and no ping emitted
 	out := buf.String()
 	if strings.Contains(out, "event: ping") {
 		t.Fatalf("ping frame was emitted despite continuous activity: %q", out)
 	}
 
-	// Now stop activity and wait for silence threshold to elapse
 	time.Sleep(80 * time.Millisecond)
 	out = buf.String()
 	if !strings.Contains(out, "event: ping") {
@@ -116,12 +111,10 @@ func TestKeepaliveClientContextCancellation(t *testing.T) {
 	filter := NewKeepaliveFilter(ctx, io.Discard, cfg)
 	defer filter.Stop()
 
-	// Cancel the client context
 	cancel()
 
 	select {
 	case <-abortCalled:
-		// Succeeded
 	case <-time.After(1 * time.Second):
 		t.Fatal("AbortCallback was not invoked upon client context cancellation")
 	}
@@ -149,7 +142,6 @@ func TestKeepaliveRepetitionTripwire(t *testing.T) {
 		filter := NewKeepaliveFilter(context.Background(), buf, cfg)
 		defer filter.Stop()
 
-		// First 15 identical tokens should succeed without error
 		for i := 0; i < 15; i++ {
 			if err := filter.InspectChunk("!"); err != nil {
 				t.Fatalf("chunk %d errored prematurely: %v", i, err)
@@ -159,7 +151,6 @@ func TestKeepaliveRepetitionTripwire(t *testing.T) {
 			t.Fatal("AbortCallback invoked prematurely before reaching threshold")
 		}
 
-		// 16th identical token must trip the wire
 		err := filter.InspectChunk("!")
 		if err == nil {
 			t.Fatal("expected repetition tripwire to halt on 16th repetitive token, but err was nil")
@@ -182,7 +173,6 @@ func TestKeepaliveRepetitionTripwire(t *testing.T) {
 			t.Fatalf("expected OpenAI wire to terminate with [DONE], got: %q", out)
 		}
 
-		// Subsequent chunks should also fail immediately
 		if err := filter.InspectChunk("another_token"); err == nil {
 			t.Fatal("expected subsequent chunk to fail after tripwire tripped")
 		}

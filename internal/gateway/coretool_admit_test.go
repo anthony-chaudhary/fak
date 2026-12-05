@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// synthetic catalog mirroring the shape of real MCP catalog names, so the precise
-// matching rules can be exercised without coupling to the live registry.
 func testCatalog() []catalogCapability {
 	names := []string{
 		"fak_index_lane",
@@ -61,7 +59,6 @@ func TestAdmitCoreTool_RefusesCatalogCoveredCapability(t *testing.T) {
 			if !containsStr(adm.Sidesteps, tc.wantSidestep) {
 				t.Errorf("Sidesteps = %v, want to contain %q", adm.Sidesteps, tc.wantSidestep)
 			}
-			// The refusal message must name the sidestep so a reviewer sees the escape hatch.
 			if !strings.Contains(adm.Error(), tc.wantSidestep) {
 				t.Errorf("Error() = %q, want it to name sidestep %q", adm.Error(), tc.wantSidestep)
 			}
@@ -79,9 +76,7 @@ func TestAdmitCoreTool_AdmitsNovelCapability(t *testing.T) {
 			proposed: ProposedCoreTool{Name: "fak_translate", Capability: "translate a phrase between languages"},
 		},
 		{
-			name: "proper-subset match on a generic verb only does not refuse",
-			// {search} ⊊ {tools,search} but the only shared token is the generic verb
-			// "search" — too weak to claim the catalog already covers a novel search.
+			name:     "proper-subset match on a generic verb only does not refuse",
 			proposed: ProposedCoreTool{Name: "fak_lattice_search"},
 		},
 		{
@@ -89,8 +84,7 @@ func TestAdmitCoreTool_AdmitsNovelCapability(t *testing.T) {
 			proposed: ProposedCoreTool{Name: "fak", Capability: "the a of"},
 		},
 		{
-			name: "distinctive extra token keeps a partial overlap novel",
-			// {index,graph} is NOT a subset of any catalog tool: "graph" is distinctive.
+			name:     "distinctive extra token keeps a partial overlap novel",
 			proposed: ProposedCoreTool{Name: "fak_index_graph"},
 		},
 	}
@@ -103,9 +97,6 @@ func TestAdmitCoreTool_AdmitsNovelCapability(t *testing.T) {
 	}
 }
 
-// TestAdmitCoreTool_WiresToLiveCatalog proves the exported entry point reads the real
-// registered MCP tool set (toolDescriptors), not just a synthetic one: proposing a tool
-// that duplicates a live MCP capability is refused, while a genuinely novel one admits.
 func TestAdmitCoreTool_WiresToLiveCatalog(t *testing.T) {
 	if err := AdmitCoreTool(ProposedCoreTool{Name: "fak_revoke"}); err == nil {
 		t.Errorf("proposing fak_revoke (a live MCP tool) should be refused by the live catalog")

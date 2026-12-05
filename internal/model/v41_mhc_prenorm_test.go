@@ -15,9 +15,6 @@ func (b *v41MHCTestBackend) SupportsV41MHCPrenormWeight(w compute.Tensor, hidden
 	return b.prenorm && (w.Dtype == compute.F32 || w.Dtype == compute.Q2_K) && slices.Equal(w.Shape, []int{compute.V41MHCCoeffWidth, compute.V41MHCStreams * hidden})
 }
 
-// V41MHCPrenormSplit composes the cpu-ref projection the MatMul path would run
-// with the rms-split transcription, so routing parity is exact. The device
-// order is witnessed by TestVulkanV41MHCPrenorm* in internal/compute.
 func (b *v41MHCTestBackend) V41MHCPrenormSplit(weight, streams, params compute.Tensor, rows, hidden, iters int, eps, rmsEps float32) (compute.Tensor, error) {
 	const op = "prenorm-split"
 	if b.failOp == op && b.calls[op]+1 == b.failCall {
@@ -45,8 +42,6 @@ func (b *v41MHCTestBackend) V41MHCPrenormSplit(weight, streams, params compute.T
 	return out, err
 }
 
-// v41MHCMixProjections counts the recorded MatMul/BatchedMatMul ops that are a
-// [24, 4H] mHC mix projection.
 func v41MHCMixProjections(b *v41MHCTestBackend, hidden int) int {
 	n := 0
 	for _, op := range b.ops {
@@ -79,8 +74,6 @@ func TestV41MHCPrenormReplacesMixMatMulAndRMSSplit(t *testing.T) {
 	if !reflect.DeepEqual(gotPrefill, wantPrefill) || !reflect.DeepEqual(gotStep, wantStep) {
 		t.Fatal("prenorm mHC logits differ from the host mHC reference")
 	}
-	// Two prompt rows, then one step row: every split is a prenorm-split and no
-	// mix projection reaches MatMul.
 	want := map[string]int{"initial": 2, "prenorm-split": 4 * L, "pre": 5*L + 1, "post": 4 * L}
 	if !reflect.DeepEqual(fused.calls, want) || len(fused.outputs) != 0 {
 		t.Fatalf("prenorm dispatches=%v live outputs=%d want=%v", fused.calls, len(fused.outputs), want)

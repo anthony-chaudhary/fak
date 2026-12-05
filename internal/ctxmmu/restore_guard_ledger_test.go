@@ -13,8 +13,6 @@ import (
 
 func quarantineTestDigest(i int) string { return fmt.Sprintf("%064x", i) }
 
-// A peer holding the WAL lock for longer than one attempt must not brick the
-// authority: once the lock is released, writes and reads recover.
 func TestQuarantineLedgerTransientLockFailureRecovers(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "quarantine.jsonl")
 	l := NewQuarantineLedger(p)
@@ -46,8 +44,6 @@ func TestQuarantineLedgerTransientLockFailureRecovers(t *testing.T) {
 	}
 }
 
-// Fresh denials must never push out a live quarantined digest: a full authority
-// refuses the new denial instead of evicting the oldest live entry.
 func TestQuarantineLedgerFloodCannotEvictLiveDenial(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "quarantine.jsonl")
 	l := NewQuarantineLedger(p)
@@ -73,9 +69,6 @@ func TestQuarantineLedgerFloodCannotEvictLiveDenial(t *testing.T) {
 	}
 }
 
-// A crash can tear only the final appended record. The committed denials before
-// it must survive, the torn bytes must not brick reads, and the next append must
-// land on a clean line.
 func TestQuarantineLedgerTornTailRecovers(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "quarantine.jsonl")
 	good, err := marshalQuarantineRecordAt("quarantine", quarantineTestDigest(1), time.Now().UnixNano())
@@ -105,7 +98,6 @@ func TestQuarantineLedgerTornTailRecovers(t *testing.T) {
 	}
 }
 
-// Mid-file damage is not a crash artifact and must keep failing closed.
 func TestQuarantineLedgerMidFileCorruptionFailsClosed(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "quarantine.jsonl")
 	good, err := marshalQuarantineRecordAt("quarantine", quarantineTestDigest(1), time.Now().UnixNano())

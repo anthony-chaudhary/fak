@@ -7,20 +7,11 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// expert_checkpoint_q2k_test.go — the Q2_K staging witness for fak#13121.
-//
-// The DeepSeek-V4.1 Flash routed-expert slate is published Q2_K, which the checkpoint tier did not
-// stage before (only Q4_K/Q5_K/Q6_K). This pins that a Q2_K fused slab is now indexable, that one
-// expert's stride faults back as the SAME Q2_K kQuantTensor the resident path would carry, and that
-// the staging descriptor reports the compute.Q2_K dtype with an 84-byte super-block stride.
 func TestExpertCheckpointTierStagesQ2K(t *testing.T) {
 	const H, E = 256, 4
 	nblk := H / qkK
 	stride := int64(H * nblk * q2kBlockBytes)
 
-	// Fill one expert's stride with a deterministic pattern so a faulted expert is distinguishable
-	// from its neighbours. Unlike the Q4_K fixture (which reuses the resident model's own bytes),
-	// this test's comparable quantity is the raw stride bytes themselves.
 	expertBytes := func(e int) []byte {
 		raw := make([]byte, stride)
 		for i := range raw {
@@ -56,7 +47,6 @@ func TestExpertCheckpointTierStagesQ2K(t *testing.T) {
 		t.Fatalf("staging key = %q, want the kquant-raw ring key for %s", got, name)
 	}
 
-	// The staged tensor must carry the faulted expert's own bytes, as a Q2_K host tensor.
 	tensor := ck.mk()
 	if tensor.Dtype != compute.Q2_K {
 		t.Fatalf("staged tensor dtype = %s, want Q2_K", tensor.Dtype)

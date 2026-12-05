@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// Selection should allocate its output/storage buffers, not reflection sort wrappers.
 // fak-test:runtime fast est=10ms lane=default
 func TestV41SelectionSortAllocations(t *testing.T) {
 	logits := []float32{float32(math.Inf(1)), 5, 5, float32(math.Inf(-1)), 8, 9}

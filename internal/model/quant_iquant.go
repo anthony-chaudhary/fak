@@ -5,10 +5,6 @@ import (
 	"math"
 )
 
-// quant_iquant.go holds the resident IQ3_XXS / IQ4_XS / Q8_0 / Q4_0 dequant blocks used by
-// kQuantMatRows. These mirror internal/ggufload's dequant routines, but live in model to avoid an
-// import cycle on the hot residentMatRows path.
-
 var kvaluesIQ4NL = [16]float32{-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113}
 
 func q8_0DequantBlock(dst []float32, blk []byte) {
@@ -18,17 +14,6 @@ func q8_0DequantBlock(dst []float32, blk []byte) {
 	}
 }
 
-// q4_0DequantBlock writes the 32 weights of one 18-byte legacy ggml Q4_0 block into dst
-// (len >= 32). It is ggufload.dequantQ4_0Scalar factored to one block, so the resident
-// dequant is arithmetically identical to the f32 reference the loader would otherwise have
-// produced — the same discipline q8_0DequantBlock keeps for Q8_0.
-//
-// The nibble order is the ggml INTERLEAVE and is the whole correctness question here: the
-// low nibble of byte j is element j, the HIGH nibble of byte j is element j+16, and each
-// code is re-centered by -8 before scaling (y = (nibble-8)*d). This deliberately differs
-// from the re-quantized int4 store's packing, which lays consecutive elements in the low
-// then high nibble of the SAME byte. Reading file bytes with that other order would
-// silently transpose half of every block, so the two must never share a decoder.
 func q4_0DequantBlock(dst []float32, blk []byte) {
 	d := math.Float32frombits(F16BitsToF32Bits(binary.LittleEndian.Uint16(blk[0:])))
 	qs := blk[2:q4_0BlockBytes]
@@ -38,8 +23,6 @@ func q4_0DequantBlock(dst []float32, blk []byte) {
 	}
 }
 
-// iq4nlDequantBlock is ggml dequantize_row_iq4_nl for one 32-weight block: byte j's low
-// nibble is weight j, its high nibble weight j+16, each scaled through kvaluesIQ4NL.
 func iq4nlDequantBlock(dst []float32, blk []byte) {
 	d := math.Float32frombits(F16BitsToF32Bits(binary.LittleEndian.Uint16(blk[0:])))
 	qs := blk[2:iq4nlBlockBytes]

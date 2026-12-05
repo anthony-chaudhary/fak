@@ -1,23 +1,3 @@
-// Copyright (c) 2023 DeepSeek
-//
-// Permission is hereby granted, free of charge, to any person obtaining a copy
-// of this software and associated documentation files (the "Software"), to deal
-// in the Software without restriction, including without limitation the rights
-// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-// copies of the Software, and to permit persons to whom the Software is
-// furnished to do so, subject to the following conditions:
-//
-// The above copyright notice and this permission notice shall be included in all
-// copies or substantial portions of the Software.
-//
-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-// SOFTWARE.
-
 package model
 
 import (
@@ -25,12 +5,6 @@ import (
 	"testing"
 )
 
-// v41SinkOracle is an independent scalar transcription of the pinned
-// sparse_attn contract (inference/kernel.py:311-405): explicit per-row gather,
-// scaled per-head dot products, a sink-augmented softmax denominator, and a
-// normalized value sum. It deliberately recomputes the score three times and
-// keeps no running state so the implementation under test cannot share a bug
-// with it.
 func v41SinkOracle(q, kv, sink []float32, idx []int32, b, m, heads, headDim, topk, n int, scale float32) []float32 {
 	o := make([]float32, b*m*heads*headDim)
 	for bi := 0; bi < b; bi++ {
@@ -104,9 +78,6 @@ func v41SinkClose(t *testing.T, name string, got, want []float32, tol float32) {
 	}
 }
 
-// TestV41SparseAttentionSinkOracle proves the sparse sink contraction against
-// the independent oracle for a two-head, two-position, two-row case, and shows
-// the sink changes the denominator without changing which rows are valid.
 func TestV41SparseAttentionSinkOracle(t *testing.T) {
 	const b, m, heads, headDim, topk, n = 1, 2, 2, 4, 3, 2
 	scale := float32(1.0 / math.Sqrt(float64(headDim)))
@@ -135,7 +106,6 @@ func TestV41SparseAttentionSinkOracle(t *testing.T) {
 	}
 	v41SinkClose(t, "sink oracle", got, want, 1e-5)
 
-	// The same inputs without a sink must differ: the sink is load-bearing.
 	noSink, err := V41SparseAttentionSink(q, kv, nil, idx, V41SparseAttentionSinkOptions{
 		B: b, M: m, Heads: heads, HeadDim: headDim, TopK: topk, N: n, Softmax: scale,
 	})
@@ -153,9 +123,6 @@ func TestV41SparseAttentionSinkOracle(t *testing.T) {
 	}
 }
 
-// TestV41SparseAttentionSinkHighMagnitudeScore proves finite, high-magnitude
-// scores preserve the single valid KV row exactly. Its normalized weight is
-// one: there is no competing row, and a zero sink contributes exp(-score) = 0.
 // fak-test:runtime fast est=1ms lane=default
 func TestV41SparseAttentionSinkHighMagnitudeScore(t *testing.T) {
 	const headDim = 512
@@ -166,8 +133,6 @@ func TestV41SparseAttentionSinkHighMagnitudeScore(t *testing.T) {
 		kv[i] = 1
 	}
 	scale := float32(1.0 / math.Sqrt(float64(headDim)))
-	// Independently establish that the analytic score is finite and the sink
-	// contributes zero in floating-point arithmetic, without a producer helper.
 	score := float64(q[0]) * float64(headDim) * float64(scale)
 	if math.IsNaN(score) || math.IsInf(score, 0) || math.Exp(-score) != 0 {
 		t.Fatalf("fixture requires a finite score with zero sink contribution: %g", score)
@@ -177,8 +142,6 @@ func TestV41SparseAttentionSinkHighMagnitudeScore(t *testing.T) {
 	matchesKV := func(v float32) bool {
 		return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0) && math.Float32bits(v) == wantBits
 	}
-	// These negative controls prove the assertion rejects invalid outputs;
-	// a subtraction-based tolerance check would accidentally accept NaN.
 	for _, invalid := range []float32{float32(math.NaN()), float32(math.Inf(1)), float32(math.Inf(-1)), 0} {
 		if matchesKV(invalid) {
 			t.Fatalf("invalid output %g matched the analytic KV value", invalid)
@@ -211,9 +174,6 @@ func TestV41SparseAttentionSinkHighMagnitudeScore(t *testing.T) {
 	}
 }
 
-// TestV41SparseAttentionSinkIgnoresInvalidRows proves a -1 index contributes
-// neither score nor value: reordering/relocating invalid slots must not change
-// the output, and an all-invalid row yields an all-zero output.
 func TestV41SparseAttentionSinkIgnoresInvalidRows(t *testing.T) {
 	const b, m, heads, headDim, topk, n = 1, 1, 1, 2, 3, 2
 	scale := float32(1.0 / math.Sqrt(float64(headDim)))
@@ -248,9 +208,6 @@ func TestV41SparseAttentionSinkIgnoresInvalidRows(t *testing.T) {
 	}
 }
 
-// TestV41SparseAttentionInverseRotationRestoresBasis proves the explicit
-// inverse-rotation callback runs on the trailing rope dimensions of every
-// output head and restores the pre-rotation basis.
 func TestV41SparseAttentionInverseRotationRestoresBasis(t *testing.T) {
 	const b, m, heads, headDim, topk, n, rd = 1, 1, 2, 4, 1, 1, 2
 	scale := float32(1.0 / math.Sqrt(float64(headDim)))
@@ -281,7 +238,6 @@ func TestV41SparseAttentionInverseRotationRestoresBasis(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Pre-rotate the output in place, then ask the contraction to inverse-rotate.
 	rotated := append([]float32(nil), plain...)
 	for h := 0; h < heads; h++ {
 		if err := forward(rd, rotated[h*headDim+headDim-rd:h*headDim+headDim]); err != nil {
@@ -298,8 +254,6 @@ func TestV41SparseAttentionInverseRotationRestoresBasis(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Construct the expected value directly: the contraction of the unrotated
-	// inputs with the inverse restored in the trailing dims.
 	want := v41SinkOracle(q, kv, nil, idx, b, m, heads, headDim, topk, n, scale)
 	for h := 0; h < heads; h++ {
 		if err := inverse(rd, want[h*headDim+headDim-rd:h*headDim+headDim]); err != nil {
@@ -316,12 +270,8 @@ func TestV41SparseAttentionInverseRotationRestoresBasis(t *testing.T) {
 	}
 }
 
-// TestV41GroupedOutputProjectionOrder proves the wo_a-then-wo_b ordering by
-// comparing against an oracle that applies the block-diagonal group projection
-// before the down-projection, and by showing the reverse order is different.
 func TestV41GroupedOutputProjectionOrder(t *testing.T) {
 	const b, m, heads, headDim, groups, rank, dim = 1, 2, 4, 2, 2, 3, 5
-	// o rows are [B*M, heads, headDim]; each group owns headsPerGroup heads.
 	headsPerGroup := heads / groups
 	aRow := headsPerGroup * headDim
 
@@ -346,7 +296,6 @@ func TestV41GroupedOutputProjectionOrder(t *testing.T) {
 		t.Fatalf("output length %d want %d", len(got), b*m*dim)
 	}
 
-	// Oracle: per position, grouped block-diagonal wo_a then wo_b.
 	want := make([]float32, b*m*dim)
 	for pos := 0; pos < b*m; pos++ {
 		joined := make([]float64, groups*rank)
@@ -369,7 +318,6 @@ func TestV41GroupedOutputProjectionOrder(t *testing.T) {
 	}
 	v41SinkClose(t, "grouped projection", got, want, 1e-5)
 
-	// Reversing the order (wo_b applied to raw heads) must not match.
 	reversed := make([]float32, b*m*dim)
 	for pos := 0; pos < b*m; pos++ {
 		for d := 0; d < dim; d++ {
@@ -398,11 +346,6 @@ func TestV41GroupedOutputProjectionOrder(t *testing.T) {
 	}
 }
 
-// v41PaddedSinkOracle is an independent scalar transcription of the FlashMLA
-// ref.py padding rule (commit ba89a3466): a slot at position >= topk_length is
-// overwritten with -1 before the -1/out-of-range invalid mask is formed, so the
-// padding contributes neither score nor value. It keeps no running state and
-// recomputes scores so it cannot share a bug with the implementation.
 func v41PaddedSinkOracle(q, kv []float32, idx []int32, topkLength []int32, b, m, heads, headDim, topk, n int, scale float32) []float32 {
 	o := make([]float32, b*m*heads*headDim)
 	for bi := 0; bi < b; bi++ {
@@ -462,11 +405,6 @@ func v41PaddedSinkOracle(q, kv []float32, idx []int32, topkLength []int32, b, m,
 	return o
 }
 
-// TestV41SparseAttentionSinkTopKLengthPadding proves the FlashMLA padding rule:
-// slots at position >= topk_length are masked exactly like -1, so they
-// contribute nothing. The witness (a) matches the ref.py reduction on a
-// partially-filled top-k, and (b) is relocation-invariant under arbitrary
-// trailing garbage in the padding slots.
 func TestV41SparseAttentionSinkTopKLengthPadding(t *testing.T) {
 	const b, m, heads, headDim, topk, n = 1, 2, 2, 4, 4, 3
 	scale := float32(1.0 / math.Sqrt(float64(headDim)))
@@ -481,8 +419,6 @@ func TestV41SparseAttentionSinkTopKLengthPadding(t *testing.T) {
 		0, 1, 0, 0, // row 1
 		0, 0, 1, 0, // row 2
 	}
-	// pos 0: topk_length 2 -> slots 2,3 are padding even though they name rows.
-	// pos 1: topk_length 3 -> slot 3 is padding.
 	idx := []int32{
 		0, 1, 2, 0,
 		1, 2, -1, 2,
@@ -499,8 +435,6 @@ func TestV41SparseAttentionSinkTopKLengthPadding(t *testing.T) {
 	}
 	v41SinkClose(t, "topk_length padding", got, want, 1e-5)
 
-	// Relocation invariance: replace every padding slot with a different valid
-	// row. If padding were attended to, the output would move.
 	garbage := append([]int32(nil), idx...)
 	garbage[2], garbage[3] = 2, 1 // pos 0 padding slots
 	garbage[7] = 0                // pos 1 padding slot
@@ -513,8 +447,6 @@ func TestV41SparseAttentionSinkTopKLengthPadding(t *testing.T) {
 	}
 	v41SinkClose(t, "padding relocation invariant", garbageOut, want, 1e-6)
 
-	// Sanity: without the length mask the same idx DOES attend to those slots,
-	// so the masking is load-bearing rather than a no-op.
 	unmasked, err := V41SparseAttentionSink(q, kv, nil, idx, V41SparseAttentionSinkOptions{
 		B: b, M: m, Heads: heads, HeadDim: headDim, TopK: topk, N: n, Softmax: scale,
 	})
@@ -531,8 +463,6 @@ func TestV41SparseAttentionSinkTopKLengthPadding(t *testing.T) {
 		t.Fatal("topk_length padding was a no-op; the fixture does not exercise it")
 	}
 
-	// A fully padded row (topk_length 0) yields an all-zero output, matching the
-	// reference's finite lower bound when no slot is valid.
 	zero, err := V41SparseAttentionSink(q, kv, nil, []int32{0, 1, 2, 0, 1, 2, -1, 2}, V41SparseAttentionSinkOptions{
 		B: b, M: m, Heads: heads, HeadDim: headDim, TopK: topk, N: n, Softmax: scale,
 		TopKLength: []int32{0, 3},
@@ -548,7 +478,6 @@ func TestV41SparseAttentionSinkTopKLengthPadding(t *testing.T) {
 		}
 	}
 
-	// Fail-closed: a malformed length vector is refused before any output.
 	if _, err := V41SparseAttentionSink(q, kv, nil, idx, V41SparseAttentionSinkOptions{
 		B: b, M: m, Heads: heads, HeadDim: headDim, TopK: topk, N: n, Softmax: scale,
 		TopKLength: []int32{2},
@@ -569,8 +498,6 @@ func TestV41SparseAttentionSinkTopKLengthPadding(t *testing.T) {
 	}
 }
 
-// TestV41SparseAttentionSinkRefusesMalformedInput proves fail-closed shape and
-// non-finite validation before any caller-visible output.
 func TestV41SparseAttentionSinkRefusesMalformedInput(t *testing.T) {
 	base := V41SparseAttentionSinkOptions{B: 1, M: 1, Heads: 1, HeadDim: 2, TopK: 1, N: 1, Softmax: 0.5}
 	okQ := []float32{1, 1}

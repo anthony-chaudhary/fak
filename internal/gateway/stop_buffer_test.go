@@ -5,26 +5,20 @@ import (
 	"testing"
 )
 
-// TestStopHoldbackBufferSplitsAcrossChunks verifies the checkable step of #10719:
-// given chunked stream ["hello world ST", "OP"] and stop string "STOP",
-// the client receives only "hello world " and zero bytes of "ST" are leaked across SSE chunks.
 func TestStopHoldbackBufferSplitsAcrossChunks(t *testing.T) {
 	buf := NewStopHoldbackBuffer([]string{"STOP"})
 
 	var emitted []string
 
-	// Chunk 1: "hello world ST"
 	out1 := buf.Append("hello world ST")
 	if out1 != "" {
 		emitted = append(emitted, out1)
 	}
 
-	// At this point, "ST" must be held back, so out1 contains zero bytes of "ST"
 	if strings.Contains(out1, "ST") {
 		t.Fatalf("partial stop string 'ST' leaked in chunk 1: %q", out1)
 	}
 
-	// Chunk 2: "OP" -> forms full "STOP"
 	out2 := buf.Append("OP")
 	if out2 != "" {
 		emitted = append(emitted, out2)
@@ -40,7 +34,6 @@ func TestStopHoldbackBufferSplitsAcrossChunks(t *testing.T) {
 		t.Fatalf("matched stop = %q, want 'STOP'", buf.MatchedStop())
 	}
 
-	// Final flush on stream close: should emit nothing because stop matched
 	outFinal := buf.Flush()
 	if outFinal != "" {
 		t.Fatalf("flush emitted %q, want empty string after stop match", outFinal)
@@ -52,8 +45,6 @@ func TestStopHoldbackBufferSplitsAcrossChunks(t *testing.T) {
 	}
 }
 
-// TestStopHoldbackBufferNoStopFlushesAll verifies that when no stop string matches,
-// all buffered characters are completely emitted through Append and Flush.
 func TestStopHoldbackBufferNoStopFlushesAll(t *testing.T) {
 	buf := NewStopHoldbackBuffer([]string{"STOP"})
 
@@ -79,8 +70,6 @@ func TestStopHoldbackBufferNoStopFlushesAll(t *testing.T) {
 	}
 }
 
-// TestStopHoldbackBufferMultipleStops verifies handling of multiple stop sequences
-// with varying lengths, picking the earliest match.
 func TestStopHoldbackBufferMultipleStops(t *testing.T) {
 	buf := NewStopHoldbackBuffer([]string{"<|im_end|>", "</tool_call>"})
 

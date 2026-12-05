@@ -8,13 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 )
 
-// failNthPanelRunner is a Go-only prefill-panel double that models the #13473
-// PRE-COMMIT failure: the Nth Qwen35MetalForwardSequence call reports
-// accepted==true with an error and an UNAVAILABLE receipt, which is exactly what the
-// resident backend returns for an encode/graph failure before its single FinishRead
-// commit (host KV and Cache positions are unmutated). Before the fix the panel loop
-// panicked on any error and killed the serving process; after the fix the walk breaks
-// on the pre-commit shape and fails open to the host path.
 type failNthPanelRunner struct {
 	*recordingQwen35PanelRunner
 	failOn int
@@ -29,7 +22,6 @@ func (r *failNthPanelRunner) Qwen35MetalForwardSequence(s *Session, ids []int) (
 	n := r.calls
 	r.mu.Unlock()
 	if n == r.failOn {
-		// Pre-commit shape: accepted==true, zero receipt (Available==false), error.
 		return nil, Qwen35MetalForwardSequenceReceipt{}, true, errors.New("metalgemm: Qwen full-attention device-KV encode failed")
 	}
 	return r.recordingQwen35PanelRunner.Qwen35MetalForwardSequence(s, ids)
@@ -41,18 +33,10 @@ func (r *failNthPanelRunner) callCount() int {
 	return r.calls
 }
 
-// newFailureSessionRunner wires a recording double to a fake preprojected-sequence
-// backend so a failing wrapper embedding it promotes the lifecycle/operation methods
-// the host fallback calls.
 func newFailureSessionRunner() *recordingQwen35PanelRunner {
 	return &recordingQwen35PanelRunner{Qwen35GDNPreprojectedSequenceBackend: newFakeQwen35GDNSequenceBackend()}
 }
 
-// failDeviceKVPanelRunner is the device-resident variant: it implements the device-KV
-// admitter seam and the preprojected-sequence backend, and fails a chosen panel with
-// the PRE-COMMIT decline shape (accepted=false). It records the reconcile geometry so
-// the test can prove the walk reconciles the ACTUAL executed rows (`covered`), not the
-// planned panel cover, when a device panel declines mid-walk — the #13473 path.
 type failDeviceKVPanelRunner struct {
 	*fakeQwen35GDNSequenceBackend
 	mu            sync.Mutex
@@ -69,7 +53,6 @@ func (r *failDeviceKVPanelRunner) Qwen35MetalForwardSequence(s *Session, ids []i
 	n := r.calls
 	r.mu.Unlock()
 	if n == r.failOn {
-		// Pre-commit shape: accepted==true with an unavailable receipt.
 		return nil, Qwen35MetalForwardSequenceReceipt{}, true, errors.New("metalgemm: Qwen full-attention device-KV encode failed")
 	}
 	if s != nil {
@@ -109,11 +92,6 @@ func (r *failDeviceKVPanelRunner) geometry() (reconciles, base, rows int) {
 	return r.reconciles, r.reconcileBase, r.reconcileRows
 }
 
-// newPanelFailureSession builds a synthetic Qwen3.8 hybrid session whose admitted
-// sequence owner has working auxiliary state and a working preprojected-sequence
-// backend, so the host fallback a pre-commit panel decline drops into is a real,
-// executable path rather than the zero-state panic a bare recording double would hit.
-// The model is quantized so the host projections resolve.
 func newPanelFailureSession(t *testing.T, runner Qwen35GDNPreprojectedSequenceBackend) *Session {
 	t.Helper()
 	cfg := qwen35HybridQ4KTestCfg()
@@ -140,12 +118,6 @@ func newPanelFailureSession(t *testing.T, runner Qwen35GDNPreprojectedSequenceBa
 	return s
 }
 
-// TestPrefillQwen35HybridQ4KPanelFailureDoesNotPanic is the #13473 regression guard:
-// a PRE-COMMIT panel decline on the SECOND panel must NOT panic out of
-// tryPrefillQwen35HybridQ4K. The walk stops at the decline and replays the remaining
-// rows through the host path, so the process and the 8080 router endpoint survive.
-//
-// [SW-VERIFIED] — Go-only, no GPU.
 func TestPrefillQwen35HybridQ4KPanelFailureDoesNotPanic(t *testing.T) {
 	runner := &failNthPanelRunner{recordingQwen35PanelRunner: newFailureSessionRunner(), failOn: 2}
 	s := newPanelFailureSession(t, runner)
@@ -165,10 +137,6 @@ func TestPrefillQwen35HybridQ4KPanelFailureDoesNotPanic(t *testing.T) {
 	if s.q4kHybridPrefillChunks < 1 {
 		t.Fatalf("host fallback did not run after a mid-walk panel decline: chunks=%d", s.q4kHybridPrefillChunks)
 	}
-	// Panel 0 (one full-width panel) executed and was reconciled to the device triple before panel 1
-	// declined; this portable recording double appends no host rows for its stub panels,
-	// so the host cache holds exactly the unexecuted remainder (one panel) replayed by
-	// prefillQwen35HybridQ4KHidden. The aggregate accounting below is the no-skip witness.
 	const executedRows = metalgemm.PromptPanelMaxTokens
 	if got := s.Cache.Len(); got != len(ids)-executedRows {
 		t.Fatalf("host remainder len after a mid-walk decline=%d, want %d", got, len(ids)-executedRows)
@@ -179,18 +147,6 @@ func TestPrefillQwen35HybridQ4KPanelFailureDoesNotPanic(t *testing.T) {
 	}
 }
 
-// TestPrefillQwen35HybridQ4KDeviceKVPanelFailureReconcilesExecutedRows is the
-// device-resident half of the #13473 guard and the direct witness for the
-// `covered := executedRows` fix. The prompt rides two full-width device panels; panel 0
-// executes and appends its rows to the device triple, panel 1 declines pre-commit. The
-// walk must reconcile the rows that ACTUALLY executed (one panel), not the planned
-// cover (two panels), then replay the unexecuted remainder through the host path.
-//
-// A regression to the planned panelCover download would ask the device triple for rows
-// it never wrote and desynchronize the host cache; a regression to the pre-fix backend
-// contract (accepted==true on a pre-commit failure) would panic and kill the process.
-//
-// [SW-VERIFIED] — Go-only, no GPU.
 func TestPrefillQwen35HybridQ4KDeviceKVPanelFailureReconcilesExecutedRows(t *testing.T) {
 	runner := &failDeviceKVPanelRunner{
 		fakeQwen35GDNSequenceBackend: newFakeQwen35GDNSequenceBackend(),
@@ -218,16 +174,9 @@ func TestPrefillQwen35HybridQ4KDeviceKVPanelFailureReconcilesExecutedRows(t *tes
 	if base != 0 {
 		t.Fatalf("reconcile base=%d, want 0 for a fresh session", base)
 	}
-	// The load-bearing assertion: exactly the executed panel's rows, not panelCover,
-	// because panel 1 declined before appending to the device triple.
 	if rows != metalgemm.PromptPanelMaxTokens {
 		t.Fatalf("reconcile rows=%d, want %d (executed panel only, not the planned %d)", rows, metalgemm.PromptPanelMaxTokens, len(ids))
 	}
-	// This portable double stubs the device download, so the host cache holds exactly the
-	// unexecuted remainder (panel 1) replayed by prefillQwen35HybridQ4KHidden. The real
-	// ReconcileDeviceKV appends the executed device rows, making the total len(ids);
-	// reconcile rows + host remainder == len(ids) is the portable witness that no token was skipped
-	// or duplicated.
 	if got := s.Cache.Len(); got != len(ids)-rows {
 		t.Fatalf("host remainder len after a device-panel decline=%d, want %d", got, len(ids)-rows)
 	}
@@ -240,11 +189,6 @@ func TestPrefillQwen35HybridQ4KDeviceKVPanelFailureReconcilesExecutedRows(t *tes
 	}
 }
 
-// TestPrefillQwen35HybridQ4KFirstPanelFailureFallsBack pins the fail-open edge: a panel
-// decline on the FIRST call executes no panel, so the device counters stay zero and the
-// whole prompt replays through the host path — no panic, accepted.
-//
-// [SW-VERIFIED] — Go-only, no GPU.
 func TestPrefillQwen35HybridQ4KFirstPanelFailureFallsBack(t *testing.T) {
 	runner := &failNthPanelRunner{recordingQwen35PanelRunner: newFailureSessionRunner(), failOn: 1}
 	s := newPanelFailureSession(t, runner)
@@ -273,10 +217,6 @@ func TestPrefillQwen35HybridQ4KFirstPanelFailureFallsBack(t *testing.T) {
 	}
 }
 
-// postCommitFailRunner models the POST-COMMIT failure shape: accepted==true with a
-// non-nil error and an AVAILABLE receipt (the backend fills its terminal receipt only
-// after FinishRead commits). That route has advanced device GDN state and must stay
-// fail-closed rather than replaying a half-advanced prefix on the host.
 type postCommitFailRunner struct{ *recordingQwen35PanelRunner }
 
 func (r *postCommitFailRunner) Qwen35MetalForwardSequence(s *Session, ids []int) ([]float32, Qwen35MetalForwardSequenceReceipt, bool, error) {
@@ -287,14 +227,6 @@ func (r *postCommitFailRunner) Qwen35MetalForwardSequence(s *Session, ids []int)
 	}, true, errors.New("metalgemm: incomplete Qwen graph receipt")
 }
 
-// TestPrefillQwen35HybridQ4KPostCommitFailureStaysFailClosed documents the boundary of
-// the #13473 fix: only a PRE-COMMIT decline fails open. A post-commit failure
-// (accepted==true) still retires the sequence owner and fails closed, because the
-// device GDN state has advanced and a host replay of the same rows would be corrupt. It
-// deliberately asserts the typed fail-closed panic so a future change that silently
-// fail-opens this branch turns the test red.
-//
-// [SW-VERIFIED] — Go-only, no GPU.
 func TestPrefillQwen35HybridQ4KPostCommitFailureStaysFailClosed(t *testing.T) {
 	runner := &postCommitFailRunner{recordingQwen35PanelRunner: newFailureSessionRunner()}
 	s := newPanelFailureSession(t, runner)

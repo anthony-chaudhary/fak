@@ -260,10 +260,6 @@ func (s *MTPCacheCoexistSession) Checkpoint(isPrefill bool, dataSpec []int) (*MT
 	return cp, nil
 }
 
-// Rollback restores state to the checkpoint.
-// Crucially, when DataSpec is empty (prefill-time checkpoint or zero speculative tokens):
-// - Under EmptyDataSpecTolerance = true: the prompt cache and KV cache are preserved without wiping.
-// - Under EmptyDataSpecTolerance = false: emulates the unpatched behavior that resets/wipes cache.
 func (s *MTPCacheCoexistSession) Rollback(cp *MTPCacheCheckpoint) error {
 	if s == nil || s.Closed {
 		return ErrMTPCacheSessionClosed
@@ -285,8 +281,6 @@ func (s *MTPCacheCoexistSession) Rollback(cp *MTPCacheCheckpoint) error {
 			return ErrMTPCacheWipedNoTolerance
 		}
 
-		// Empty-data_spec tolerance enabled:
-		// Restore the target session state cleanly without wiping the prompt cache or KV prefix.
 		if cp.TargetSnapshot != nil {
 			clone, err := cp.TargetSnapshot.Clone()
 			if err != nil {
@@ -324,9 +318,6 @@ func (s *MTPCacheCoexistSession) Rollback(cp *MTPCacheCheckpoint) error {
 	return nil
 }
 
-// PrefillWithCache prefills a prompt while leveraging prompt caching and MTP coexistence.
-// When prompt divergence exceeds the recurrent rollback depth, it performs a graceful fallback
-// to cold prefill without wiping the prompt cache store and without disabling MTP for subsequent turns.
 func (s *MTPCacheCoexistSession) PrefillWithCache(prompt []int) (*MTPPrefillResult, error) {
 	if s == nil || s.Closed {
 		return nil, ErrMTPCacheSessionClosed
@@ -465,9 +456,6 @@ func (s *MTPCacheCoexistSession) PrefillWithCache(prompt []int) (*MTPPrefillResu
 		}, nil
 	}
 
-	// Case 4: Divergence EXCEEDS recurrent rollback depth -> Graceful fallback!
-	// We fall back to cold prefill for the prompt without wiping the prompt cache store,
-	// and reinitialize MTP so it remains fully available on subsequent turns.
 	s.ColdPrefillFallbackCount++
 
 	// Reset active target session working state for the new prompt
@@ -502,8 +490,6 @@ func (s *MTPCacheCoexistSession) PrefillWithCache(prompt []int) (*MTPPrefillResu
 	}, nil
 }
 
-// Draft generates speculative draft tokens for the committed prefix.
-// If the draft session was cleared or needs recovery, it re-establishes the draft session cleanly.
 func (s *MTPCacheCoexistSession) Draft(committed []int) ([]int, error) {
 	if s == nil || s.Closed {
 		return nil, ErrMTPCacheSessionClosed

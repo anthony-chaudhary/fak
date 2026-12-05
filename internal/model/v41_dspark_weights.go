@@ -13,13 +13,6 @@ import (
 
 const v41DSparkMaxHeaderBytes = 16 << 20
 
-// V41DSparkPackedShard exposes only validated bundled-draft tensor spans. It
-// owns a ReaderAt, never an expanded model or whole-shard buffer. A partial
-// shard is useful for bounded intake but is not evidence of a complete drafter.
-// Call Missing and combine the inventory across all pinned artifact shards
-// before considering a later runtime load. Execution remains unsupported.
-// The caller must keep the backing artifact immutable until Close; schema
-// validation does not authenticate its bytes or attest a checkpoint digest.
 type V41DSparkPackedShard struct {
 	mu        sync.RWMutex
 	closed    bool
@@ -29,10 +22,6 @@ type V41DSparkPackedShard struct {
 	sources   map[string]string // canonical weight role -> exact original header key
 }
 
-// OpenV41DSparkPackedShard reads at most a 16 MiB safetensors header and no
-// tensor payload. It preserves independent draft quantization and exact source
-// keys. Non-draft tensors are not exposed; unknown/ambiguous mtp.* names refuse.
-// Required weight/scale pairs must be colocated in this shard.
 func OpenV41DSparkPackedShard(path string, cfg Config) (*V41DSparkPackedShard, error) {
 	inv, err := DeepSeekV41DSparkInventory(cfg)
 	if err != nil {
@@ -59,9 +48,6 @@ func OpenV41DSparkPackedShard(path string, cfg Config) (*V41DSparkPackedShard, e
 	return shard, nil
 }
 
-// readV41DSparkHeader owns closer and reads the length prefix exactly once.
-// The checked byte count is the count subsequently read and parsed: a mutable
-// ReaderAt cannot replace a checked prefix before a second parser reads it.
 func readV41DSparkHeader(r io.ReaderAt, size int64, closer io.Closer) (*safetensorsFile, error) {
 	fail := func(err error) (*safetensorsFile, error) {
 		if closer != nil {
@@ -99,8 +85,6 @@ func readV41DSparkHeader(r io.ReaderAt, size int64, closer io.Closer) (*safetens
 	return &safetensorsFile{r: r, closer: closer, hdr: hdr, dataBase: 8 + int64(hlen), size: size}, nil
 }
 
-// DeepSeek's convert.py explicitly excludes these tied target-owned aliases.
-// Admit only the exact three-stage spellings, not an arbitrary mtp.* suffix.
 func v41DSparkTargetOwnedAlias(name string) bool {
 	switch name {
 	case "mtp.0.embed.weight", "mtp.1.embed.weight", "mtp.2.embed.weight",
@@ -121,8 +105,6 @@ func bindV41DSparkPackedShard(path string, inv *V41DSparkInventory, sf *safetens
 	}
 	var spans []span
 	for _, name := range safetensorsTensorNames(sf.hdr) {
-		// Bounds and non-overlap belong to the whole file, including tensors
-		// intentionally not exposed by this draft-only reader.
 		var entry stEntry
 		if err := json.Unmarshal(sf.hdr[name], &entry); err != nil {
 			return nil, fmt.Errorf("%w: %s header: %v", ErrV41DSparkArtifact, name, err)
@@ -226,8 +208,6 @@ func bindV41DSparkPackedShard(path string, inv *V41DSparkInventory, sf *safetens
 	return s, nil
 }
 
-// Missing lists canonical draft weight roles absent from this one shard. Even
-// an empty list does not attest model hash, baseline parity or runtime support.
 func (s *V41DSparkPackedShard) Missing() []string {
 	if s == nil || s.inventory == nil {
 		return nil
@@ -241,8 +221,6 @@ func (s *V41DSparkPackedShard) Missing() []string {
 	return missing
 }
 
-// Reference returns a canonical role's original file identity and packed span.
-// The explicit export aliases accepted while opening are also accepted here.
 func (s *V41DSparkPackedShard) Reference(name string) (V41PackedTensor, error) {
 	if s == nil {
 		return V41PackedTensor{}, fmt.Errorf("%w: shard is closed", ErrV41DSparkArtifact)
@@ -268,8 +246,6 @@ func (s *V41DSparkPackedShard) referenceLocked(name string) (V41PackedTensor, er
 	return ref, nil
 }
 
-// Read performs one bounded read, preserving packed E2M1/FP8 bytes unchanged.
-// A strictly positive byte bound is mandatory; zero never means unlimited.
 func (s *V41DSparkPackedShard) Read(name string, bound int64) ([]byte, error) {
 	if s == nil {
 		return nil, fmt.Errorf("%w: shard is closed", ErrV41DSparkArtifact)
@@ -303,8 +279,6 @@ func (s *V41DSparkPackedShard) ReadScale(name string, bound int64) ([]byte, erro
 	return s.packed.ReadScale(ref, bound)
 }
 
-// Close waits for active payload reads, closes once, and retains the first
-// close result for every later caller. No new read starts after closure.
 func (s *V41DSparkPackedShard) Close() error {
 	if s == nil {
 		return nil

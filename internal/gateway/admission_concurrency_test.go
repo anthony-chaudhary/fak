@@ -8,14 +8,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// syntheticServedPrompt returns one user message the served-admission estimator
-// prices at exactly promptTokens (chars/4, role included).
 func syntheticServedPrompt(promptTokens int) []agent.Message {
 	return []agent.Message{{Role: "user", Content: strings.Repeat("x", 4*promptTokens-len("user"))}}
 }
 
-// admitUntilFull offers n identical served requests to a fresh controller and
-// returns how many entered the running set at once.
 func admitUntilFull(t *testing.T, policy AdmissionPolicy, promptTokens, maxTokens, n int) (admitted, footprint int) {
 	t.Helper()
 	ctl := NewAdmissionController(policy)
@@ -31,14 +27,6 @@ func admitUntilFull(t *testing.T, policy AdmissionPolicy, promptTokens, maxToken
 	return admitted, footprint
 }
 
-// TestNativeAdmissionConcurrencyUnderShippingPolicy pins how many served requests
-// the native admission gate runs at once. The token budget, not MaxNumSeqs, is the
-// binding axis for any realistic request: each request is charged its prompt plus
-// min(max_tokens, PreallocCeiling), so 8192 (the fallback when no native context
-// resolves) runs at most three requests that ask for >=2048 tokens of output, and a
-// context-resolved budget (fak serve copies the resolved window into the budget)
-// scales concurrency with that window, never with slots x window.
-//
 // fak-test:runtime fast est=50ms lane=default
 func TestNativeAdmissionConcurrencyUnderShippingPolicy(t *testing.T) {
 	shipping := DefaultAdmissionPolicy()
@@ -65,9 +53,6 @@ func TestNativeAdmissionConcurrencyUnderShippingPolicy(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			admitted, footprint := admitUntilFull(t, tc.policy, tc.promptTokens, tc.maxTokens, 300)
-			// /props must report the bound that admission actually enforced: a reader
-			// computing min(total_slots, admission_token_budget/footprint) from it
-			// predicts the admitted count exactly.
 			_, body := servingPropsGet(t, &Server{admissionCtl: NewAdmissionController(tc.policy)})
 			fields := propsKeys(t, body)
 			slots := int(requireJSONNumber(t, fields, "total_slots"))

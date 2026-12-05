@@ -12,8 +12,6 @@ import (
 
 const v41IndexKeyNormTestLeaf = "indexer.k_norm.weight"
 
-// Reuse the existing recording allocator, readback poisoning and release checks.
-// Only the leaf being observed changes; this CPU recorder is no hardware witness.
 type v41IndexKeyNormRecorder struct{ *v41CompressorNormRecorder }
 
 func (b *v41IndexKeyNormRecorder) UploadClass(x compute.Tensor, dt compute.Dtype, class compute.MemoryClass, site string) compute.Tensor {
@@ -96,7 +94,6 @@ func v41IndexKeyNormTinyModel(t *testing.T, gain []float32, eps float32) *Model 
 	return m
 }
 
-// Deliberately independent of rmsnormCfg and the production BF16 helper.
 func v41IndexKeyNormReference(input, gain []float32, eps float32) []float32 {
 	var squareSum float32
 	for _, value := range input {
@@ -228,9 +225,6 @@ func TestV41IndexKeyNormAdmissionAndCanonicalOperands(t *testing.T) {
 	}
 }
 
-// Same projection backend on both sides isolates normalization from known
-// scalar-vs-HAL upstream reduction differences. Exact cache and top-k assertions
-// stay in the existing publication helper; no tolerance is added to index keys.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=3s lane=default
 func TestV41IndexKeyNormSourceReaderLifecycle(t *testing.T) {
@@ -323,7 +317,6 @@ func TestV41IndexKeyNormSourceReaderLifecycle(t *testing.T) {
 					t.Fatal("restore replaced or freed immutable index gain")
 				}
 			}
-			// An incomplete next group still runs the real step while retaining no callback in scratch.
 			scratch := &v41ProjScratch{}
 			if _, stats, err := m.forwardV41Step(1, s.v41State(), scratch); err != nil || !stats.Committed || scratch.indexKeyNorm != nil || len(b.records) != producers*4 {
 				t.Fatal("step retained callback or normalized an incomplete group")
@@ -332,8 +325,6 @@ func TestV41IndexKeyNormSourceReaderLifecycle(t *testing.T) {
 	}
 }
 
-// A late own-source norm failure follows layer zero's newly published index row.
-// The enclosing Session must roll it back without replaying projections on host.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=2s lane=default
 func TestV41IndexKeyNormSelectedRollback(t *testing.T) {

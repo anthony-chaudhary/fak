@@ -6,9 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// TestPromptPanelChunkTokensHonorsAdmittedHeadroom pins the session chunk to the admitted
-// headroom: none keeps the transient-only chunk, and the Qwen2.5-3B demand the planner
-// prices round-trips into a full-cap chunk. A backend without the panel seam prices nothing.
 func TestPromptPanelChunkTokensHonorsAdmittedHeadroom(t *testing.T) {
 	m := &Model{Cfg: Config{
 		HiddenSize: 2048, IntermediateSize: 11008, VocabSize: 151936, NumLayers: 36,

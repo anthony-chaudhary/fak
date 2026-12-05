@@ -2,12 +2,6 @@ package gateway
 
 import "sync"
 
-// a non-blocking send over a bounded transport with an unbounded FIFO backlog that is
-// drained in order, so a full transport never blocks the caller and never reorders
-// messages. Component and host oracle only: not wired into a serve path.
-
-// BacklogSender sends over a bounded channel without blocking and keeps overflow
-// in order in an unbounded FIFO.
 type BacklogSender[T any] struct {
 	mu      sync.Mutex
 	out     chan T
@@ -19,8 +13,6 @@ func NewBacklogSender[T any](out chan T) *BacklogSender[T] {
 	return &BacklogSender[T]{out: out}
 }
 
-// Send never blocks. If earlier messages are still backlogged, v queues behind them
-// so ordering holds; otherwise it goes straight to the transport when there is room.
 func (s *BacklogSender[T]) Send(v T) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

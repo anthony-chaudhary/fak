@@ -6,9 +6,6 @@ import (
 	"time"
 )
 
-// passingEvidence builds a complete, current, all-arms-present evidence set that
-// clears every promotion floor, with the long/greedy bucket doubling as the retained
-// #4273 regression canary. Tests mutate one field to prove each fail-closed path.
 func passingEvidence(now time.Time) []BucketEvidence {
 	fx := Canary4273Fixture()
 	var ev []BucketEvidence
@@ -51,7 +48,6 @@ func TestPromotionCleanWhenAllBucketsCurrent(t *testing.T) {
 	}
 }
 
-// mutateBucket returns the evidence set with fn applied to the first bucket matching id.
 func mutateBucket(ev []BucketEvidence, id string, fn func(*BucketEvidence)) []BucketEvidence {
 	out := make([]BucketEvidence, len(ev))
 	copy(out, ev)
@@ -94,7 +90,6 @@ func TestPromotionFailsClosedOnMissingReferenceArm(t *testing.T) {
 func TestPromotionFailsClosedOnMissingBucket(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	full := passingEvidence(now)
-	// Drop the long/sampled bucket entirely.
 	var ev []BucketEvidence
 	for _, e := range full {
 		if e.Bucket.ID() == "long/sampled" {
@@ -132,9 +127,6 @@ func TestPromotionBlocksSubHorizonPrompt(t *testing.T) {
 	assertBlockedBecause(t, v, "below horizon floor")
 }
 
-// TestGenericGrammaticalFailsGroundingDespiteRepetition pins acceptance §3: a generic
-// but grammatical answer (perfect repetition score, but few grounded source entities)
-// is blocked ON GROUNDING — passing repetition alone is not sufficient.
 func TestGenericGrammaticalFailsGroundingDespiteRepetition(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	ev := mutateBucket(passingEvidence(now), "long/sampled", func(e *BucketEvidence) {
@@ -152,7 +144,6 @@ func TestGenericGrammaticalFailsGroundingDespiteRepetition(t *testing.T) {
 
 func TestRetained4273FixtureRequired(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
-	// Strip the regression flag/digest from the canary bucket.
 	ev := mutateBucket(passingEvidence(now), "long/greedy", func(e *BucketEvidence) {
 		e.Regression4273 = false
 		e.PromptDigest = "sha256:long/greedy"
@@ -160,7 +151,6 @@ func TestRetained4273FixtureRequired(t *testing.T) {
 	v := EvaluatePromotion("qwen35", RequiredBuckets(), ev, DefaultPromotionThresholds(), now)
 	assertBlockedBecause(t, v, "#4273 regression canary")
 
-	// A digest drift on the retained canary must also block.
 	ev2 := mutateBucket(passingEvidence(now), "long/greedy", func(e *BucketEvidence) {
 		e.PromptDigest = "sha256:drifted"
 	})
@@ -190,7 +180,6 @@ func TestRepetitionScoreDetectsDegenerateLoop(t *testing.T) {
 	if cs < 0.8 {
 		t.Fatalf("clean stream should score high, got %.3f", cs)
 	}
-	// A degenerate repeat loop (the #4273 collapse shape) scores near 0.
 	loop := []int{9, 9, 9, 9, 9, 9, 9, 9}
 	ls := RepetitionScore(loop, 2)
 	if ls > 0.2 {
@@ -207,12 +196,10 @@ func TestGroundingScoreTiedToSourceEntities(t *testing.T) {
 	if s := GroundingScore(grounded, entities); s < 0.99 {
 		t.Fatalf("grounded answer should score ~1, got %.3f", s)
 	}
-	// Generic but grammatical: fluent, names no source entities.
 	generic := "The company performed well this quarter and results were positive overall."
 	if s := GroundingScore(generic, entities); s > 0.25 {
 		t.Fatalf("generic answer must fail grounding, got %.3f", s)
 	}
-	// Fail-closed: non-empty entities against empty output.
 	if s := GroundingScore("", entities); s != 0 {
 		t.Fatalf("empty output must ground nothing, got %.3f", s)
 	}
@@ -225,7 +212,6 @@ func TestArgmaxAgreementAndTopLogitOverlap(t *testing.T) {
 	if p := ArgmaxAgreement([]int{1, 2, 3}, []int{1, 9, 3}); p >= 1 {
 		t.Fatalf("one mismatch should drop parity below 1, got %.3f", p)
 	}
-	// Length mismatch is fail-closed on the missing tail.
 	if p := ArgmaxAgreement([]int{1, 2, 3, 4}, []int{1, 2}); p > 0.6 {
 		t.Fatalf("missing tail should drag parity down, got %.3f", p)
 	}

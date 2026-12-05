@@ -10,9 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// This recorder uses only parent APIs. Its structural uint32 method does not
-// require the new compute interface, so parent overlays fail on missing calls.
-// CPU-backed storage demonstrates ownership and routing, never device status.
 type v41BF16CheckedRecorder struct {
 	*v41DenseTestBackend
 	checkedLive, rawLive                   map[compute.Buffer]bool
@@ -208,8 +205,6 @@ func TestV41BF16CheckedFinalNormDispatch(t *testing.T) {
 			m := v41FullStepPatchedNorms(t)
 			b := newV41BF16CheckedRecorder()
 			s := v41DenseTestSession(t, m, b)
-			// LIFO cleanup disarms only after assertions, before fixture Close. The
-			// unchanged parent must report missing dispatch, not abort in teardown.
 			t.Cleanup(func() { b.closePanic = nil })
 			s.Prefill([]int{1, 2})
 			before := captureV41ForwardSnapshot(s.v41Forward)

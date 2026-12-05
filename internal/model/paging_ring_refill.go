@@ -8,37 +8,12 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/polymodel"
 )
 
-// to the vLLM project): reusable geometry-matched slots and completion before
-// reuse. FAK keeps its actual admission policy, not vLLM's modulo layer pool.
-//
-// expertRingRefillBackend is an optional structural provider contract. Merely
-// implementing it does not enable reuse: OffloadRefillEnabled must reflect an
-// explicit operator opt-in. This initial consumer admits a single exact-size
-// victim in a private ring under its already-live complete execution domain.
-// Shared rings, multiple victims and unowned calls retain the incumbent path.
-//
-// OffloadRefillEnabled and CanRefillOffload are side-effect-free, including a negative answer. It checks
-// exact bytes, dtype/layout/shape/quant metadata, host source extent/non-alias,
-// device identity, independently owned MemoryOffload storage, native readiness,
-// and absence of cache sharing, managed storage and graph dependencies.
-//
-// RefillOffload rechecks native eligibility and retires the OLD backend handle
-// before its first destructive write. Complete with nil error alone certifies
-// visible bytes, no remaining transfer accesses, and a NEW handle over the SAME
-// destination allocation. It never frees that allocation. Any other result is
-// terminal here, not permission to retry or fall back. The provider must root
-// and quarantine source staging and destination BEFORE any effect/callback,
-// including on panic/Goexit, independently of this ring and its domain mutex.
-// This contract neither adapts an unchecked Fence nor grants graph admission.
 type expertRingRefillBackend interface {
 	OffloadRefillEnabled() bool
 	CanRefillOffload(destination, source compute.Tensor, bytes int64) bool
 	RefillOffload(destination, source compute.Tensor, bytes int64) (compute.Tensor, compute.OwnedTransferResult)
 }
 
-// One in-progress or terminal transaction. reserved charges a detached victim
-// until successful publication; an unknown outcome cannot make its bytes vanish
-// from used(). Provider native retention is still required, not implied by Go roots.
 type expertRingRefill struct {
 	id                               polymodel.ModelID
 	source, destination, replacement compute.Tensor
@@ -57,9 +32,6 @@ func (r *pagedRing) requireRefillIdle() {
 	}
 }
 
-// Handle identity is independent of tensor metadata. A copied Quant descriptor
-// must not disguise the old Buffer as a new backend handle. Opaque value buffers
-// do not provide the stable pointer identity this optional consumer requires.
 func expertRingRefillSameBuffer(a, b compute.Tensor) bool {
 	x, y := reflect.ValueOf(a.Buf()), reflect.ValueOf(b.Buf())
 	return x.IsValid() && y.IsValid() && x.Kind() == reflect.Pointer && y.Kind() == reflect.Pointer &&
@@ -75,8 +47,6 @@ func expertRingRefillGeometry(a, b compute.Tensor) bool {
 	if a.Dtype == compute.F32 {
 		return a.Quant == nil && b.Quant == nil
 	}
-	// Raw K/IQ blocks may carry all quantization in their byte stream. A provider
-	// must still recognize the specific format; side-channel scales never qualify.
 	if !a.Dtype.Quantized() || a.Quant == nil || b.Quant == nil {
 		return false
 	}
@@ -101,8 +71,6 @@ func (r *pagedRing) refillVictim(m polymodel.Model) (polymodel.ModelID, compute.
 			return "", compute.Tensor{}, false
 		}
 	}
-	// A single equal-size replacement needs no extra victim cleanup and never
-	// changes the incumbent ranking to find a more convenient reusable allocation.
 	if len(ids) != 1 {
 		return "", compute.Tensor{}, false
 	}
@@ -112,9 +80,6 @@ func (r *pagedRing) refillVictim(m polymodel.Model) (polymodel.ModelID, compute.
 	return id, t, ok && live && !old.Pinned && r.holds[id] == 0 && old.WeightBytes == m.WeightBytes
 }
 
-// tryRefill returns false only before selecting destructive reuse. Every selected
-// failure panics with a transfer error: the portable routed HAL otherwise treats
-// a returned stageWithError error as permission to upload permanent residency.
 func (r *pagedRing) tryRefill(source compute.Tensor, m polymodel.Model, dtype compute.Dtype) (out compute.Tensor, used bool) {
 	provider, ok := r.be.(expertRingRefillBackend)
 	if !ok || r.shared != nil || !r.domainJoined() {
@@ -167,8 +132,6 @@ func (r *pagedRing) tryRefill(source compute.Tensor, m polymodel.Model, dtype co
 	if err := r.settleStaged(id, false); err != nil {
 		fail(err)
 	}
-	// Settlement may call a provider. Revalidate the actual policy, hold state,
-	// backing identity and source geometry instead of treating preview as a lease.
 	again, live, valid := r.refillVictim(m)
 	if p.failure != nil {
 		fail(p.failure)

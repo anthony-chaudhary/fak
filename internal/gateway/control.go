@@ -15,8 +15,6 @@ import (
 	"time"
 )
 
-// ScalarConfig defines the Tier 0 hot-swappable scalar parameters for inference serving
-// and gateway operational limits. All fields are accessed lock-free via atomic.Pointer[VersionedScalarConfig].
 type ScalarConfig struct {
 	CompletionDeadlineMs    uint32 `json:"completion_deadline_ms"`
 	StreamProgressTimeoutMs uint32 `json:"stream_progress_timeout_ms"`
@@ -26,15 +24,11 @@ type ScalarConfig struct {
 	LogLevel                string `json:"log_level"`
 }
 
-// VersionedScalarConfig bundles the monotonic configuration epoch with the immutable
-// ScalarConfig snapshot, enabling atomic single-pointer loads without torn reads.
 type VersionedScalarConfig struct {
 	Epoch  uint64
 	Config ScalarConfig
 }
 
-// ScalarConfigPatch represents a partial update to Tier 0 scalar configuration knobs.
-// Nil fields indicate unchanged parameters.
 type ScalarConfigPatch struct {
 	CompletionDeadlineMs    *uint32 `json:"completion_deadline_ms,omitempty"`
 	StreamProgressTimeoutMs *uint32 `json:"stream_progress_timeout_ms,omitempty"`
@@ -79,8 +73,6 @@ func (c *ScalarConfig) Validate() error {
 	return nil
 }
 
-// VersionedConfig returns the active epoch and configuration snapshot atomically.
-// Lock-free via atomic.Pointer dereference (<1 ns CPU overhead).
 func (s *Server) VersionedConfig() VersionedScalarConfig {
 	if s == nil {
 		return VersionedScalarConfig{Epoch: 0, Config: ScalarConfig{LogLevel: "info"}}
@@ -114,8 +106,6 @@ func (s *Server) ConfigEpoch() uint64 {
 	return s.VersionedConfig().Epoch
 }
 
-// PatchScalarConfig applies partial updates to the active scalar config atomically.
-// It validates bounds, increments ConfigEpoch, and stores the new immutable snapshot.
 func (s *Server) PatchScalarConfig(patch ScalarConfigPatch) (*ScalarConfig, uint64, error) {
 	if s == nil {
 		return nil, 0, errors.New("nil server")
@@ -192,9 +182,6 @@ func (s *Server) SetScalarConfig(sc ScalarConfig) (uint64, error) {
 	return newEpoch, nil
 }
 
-// ControlSocketServer serves control requests over a local Unix domain socket.
-// It supports both HTTP-over-UDS (for standard REST clients) and raw line-delimited
-// JSON IPC (for local daemons and lightweight scripts).
 type ControlSocketServer struct {
 	listener net.Listener
 	hs       *http.Server

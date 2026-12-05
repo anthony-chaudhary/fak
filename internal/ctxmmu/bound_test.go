@@ -68,8 +68,6 @@ func assertHistoryIntact(t *testing.T, want, got []ctxmmu.TokenPage) {
 }
 
 func TestResidentBound_BelowAtOverAndNonLossy(t *testing.T) {
-	// Large-window envelope (e.g. local DeepSeek V4 Flash: 300k cap, 32k reserve -> 268k usable),
-	// so the ~250k default bound sits strictly below HardContextCap - OutputReserve.
 	largeEnv := ctxplan.EffectiveContextEnvelope{
 		ModelPattern:   "*deepseek*",
 		TaskClass:      "routine-agent-turn",
@@ -154,7 +152,6 @@ func TestResidentBound_BelowAtOverAndNonLossy(t *testing.T) {
 				}
 			}
 
-			// Non-lossy invariant: neither the input slice nor returned History may be mutated or truncated.
 			assertHistoryIntact(t, before, history)
 			assertHistoryIntact(t, before, dec.History)
 		})
@@ -167,7 +164,6 @@ func TestResidentBound_StrictlyBelowEnvelopeForModel(t *testing.T) {
 		env := ctxplan.EnvelopeForModel(model)
 		hardMinusReserve := env.HardContextCap - env.OutputReserve
 
-		// Default ~250k bound clamped against EnvelopeForModel.
 		bDefault := ctxmmu.DefaultResidentBound().WithModel(model)
 		if got := bDefault.EffectiveLimit(); got >= hardMinusReserve {
 			t.Errorf("model=%q: default EffectiveLimit %d >= HardContextCap-OutputReserve %d", model, got, hardMinusReserve)
@@ -176,7 +172,6 @@ func TestResidentBound_StrictlyBelowEnvelopeForModel(t *testing.T) {
 			t.Errorf("model=%q: default EffectiveLimit %d <= 0", model, got)
 		}
 
-		// Caller requesting above hardCap-reserve is still clamped strictly below by construction.
 		bOver := ctxmmu.ResidentBound{MaxTokens: env.HardContextCap}.WithModel(model)
 		if got := bOver.EffectiveLimit(); got != hardMinusReserve-1 {
 			t.Errorf("model=%q: over-requested EffectiveLimit = %d, want %d", model, got, hardMinusReserve-1)

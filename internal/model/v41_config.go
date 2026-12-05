@@ -19,11 +19,6 @@ var (
 	ErrV41NumericalProfile  = errors.New("model: DeepSeek V4.1 numerical profile is not admitted")
 )
 
-// DeepSeekV41NumericalProfileRequest separates the requested target release,
-// converted storage and reference-code semantics. It is not an artifact receipt
-// or numerical qualification. No explicit profile is executable yet; retaining
-// a request prevents it from silently selecting the legacy geometry-based graph.
-// The schema version describes this request envelope, not supported arithmetic.
 type DeepSeekV41NumericalProfileRequest struct {
 	SchemaVersion       int    `json:"schema_version"`
 	TargetRepository    string `json:"target_repository"`
@@ -69,10 +64,6 @@ func v41ParseNumericalRequest(raw json.RawMessage) (*DeepSeekV41NumericalProfile
 	return p, nil
 }
 
-// Only the root may declare the reserved request key. Walk tokens rather than
-// decoded maps so a duplicate parent key cannot hide an earlier misplaced
-// request. UseNumber preserves unrelated unknown numeric metadata; this check
-// neither interprets nor reserializes legacy config values.
 func v41CheckNumericalRequestPlacement(raw []byte) error {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
@@ -112,8 +103,6 @@ func v41CheckNumericalRequestPlacement(raw []byte) error {
 	return visit(true)
 }
 
-// DeepSeekV41QuantConfig retains the checkpoint's mixed-precision declaration.
-// It is metadata only; it does not enable an FP4 or FP8 execution path.
 type DeepSeekV41QuantConfig struct {
 	Method          string `json:"quant_method"`
 	Activation      string `json:"activation_scheme"`
@@ -122,8 +111,6 @@ type DeepSeekV41QuantConfig struct {
 	ExpertDtype     string `json:"expert_dtype"`
 }
 
-// DeepSeekV41AttentionGeometry retains the exact decoder/attention envelope a
-// native V4.1 forward consumes. It is metadata only and enables no execution.
 type DeepSeekV41AttentionGeometry struct {
 	NumLayers           int `json:"num_hidden_layers"`
 	HiddenSize          int `json:"hidden_size"`
@@ -140,21 +127,13 @@ type DeepSeekV41AttentionGeometry struct {
 	MoEIntermediateSize int `json:"moe_intermediate_size"`
 }
 
-// DeepSeekV41Config holds V4.1-only metadata which must not be folded into the
-// older deepseek_v4 profile. The slices are copied from the nested text_config.
 type DeepSeekV41Config struct {
 	WrapperModelType string
 	TextModelType    string
 	Quantization     DeepSeekV41QuantConfig
 
-	// Nil preserves legacy, unqualified arithmetic. An explicit request is
-	// serialized at the root as fak_v41_numerical_profile and fails closed
-	// before numerical dispatch until that exact contract is qualified.
 	NumericalProfile *DeepSeekV41NumericalProfileRequest
 
-	// Attention retains the decoder/attention execution axes as a single typed
-	// envelope. It is metadata only: later native leaves read these instead of
-	// reaching into the flat Config.
 	Attention DeepSeekV41AttentionGeometry
 
 	KVSourceLayerIDs       []int
@@ -178,23 +157,10 @@ type DeepSeekV41Config struct {
 	EngramPadTokenID          int
 	EngramCompressedVocabSize int
 
-	// Vision and DSpark retain the official checkpoint's fail-closed markers.
-	// They are metadata only: their presence turns a config into a vision or
-	// DSpark request that the typed Refuse* hooks reject, and neither admits an
-	// execution path. See v41_vision.go / v41_dspark.go.
 	Vision *DeepSeekV41VisionConfig
 	DSpark *DeepSeekV41DSparkConfig
 }
 
-// IsDeepSeekV41 reports a V4.1-family identity: either exact wrapper/text
-// identity ("deepseek_v41"/"deepseek_v41_text"), a parsed official config which
-// additionally retains and validates the pair in DeepSeekV41, or the GGUF
-// loader's canonical identity "deepseek41" (canonicalGGUFArch normalizes every
-// V4.1 GGUF spelling onto it). The safetensors "deepseek_v41" identity keeps its
-// fail-closed gates (refuseDeepSeekV41Native / admitDeepSeekV41Published); the
-// GGUF "deepseek41" identity reaches THIS predicate so a loaded GGUF routes to
-// the native non-MLA forwardV41 path instead of the GLM-DSA MLA forward. V4.1
-// stays distinct from deepseek_v4 because their forward layouts differ.
 func (c Config) IsDeepSeekV41() bool {
 	return c.DeepSeekV41 != nil || c.ModelType == "deepseek_v41" ||
 		c.ModelType == "deepseek_v41_text" || c.ModelType == "deepseek41"
@@ -243,8 +209,6 @@ type deepSeekV41TextMetadata struct {
 	MoEIntermediateSize int `json:"moe_intermediate_size"`
 }
 
-// MarshalJSON retains canonical GGUF identity and effective V4.1 metadata, or
-// reconstructs the official V4.1 wrapper. Other families keep the flat encoding.
 func (c Config) MarshalJSON() ([]byte, error) {
 	if c.DeepSeekV41 == nil {
 		return json.Marshal(configAlias(c))
@@ -306,12 +270,6 @@ func (c Config) MarshalJSON() ([]byte, error) {
 		NumExpertsPerTok    int `json:"num_experts_per_tok"`
 		MoEIntermediateSize int `json:"moe_intermediate_size"`
 	}
-	// The attention axes are derived from the flat Config (parseDeepSeekV41Metadata
-	// rebuilds them from c), so emit them from the same source of truth. Reading
-	// m.Attention here would let a hand-built Config emit a document whose nested
-	// text_config disagrees with its top-level geometry; reparse would then silently
-	// overwrite the caller's Attention. Emitting from text keeps marshal/unmarshal
-	// symmetric and the axes genuinely round-trippable.
 	nested := textEnvelope{
 		configAlias:      configAlias(text),
 		KVSourceLayerIDs: m.KVSourceLayerIDs, IndexSourceLayerIDs: m.IndexSourceLayerIDs,
@@ -364,8 +322,6 @@ func (c Config) MarshalJSON() ([]byte, error) {
 		}
 	}
 	if gguf {
-		// These are effective execution axes, not an official checkpoint claim.
-		// Keep the raw quantization declaration embedded in Config unchanged.
 		if m.DSpark == nil {
 			nested.NumNextNPredictLayers = c.NumNextNPredictLayers
 		}
@@ -412,9 +368,6 @@ func parseDeepSeekV41Metadata(root, text []byte, c Config) (*DeepSeekV41Config, 
 		if len(envelope.TextConfig) != 0 {
 			return nil, fmt.Errorf("%w: canonical GGUF JSON must be flat", ErrV41ConfigAdmission)
 		}
-		// A legacy flat config without effective topology keeps its nil envelope.
-		// Once any topology axis is present, require the full serialized set so
-		// an omitted candidate source cannot silently become layer zero.
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(root, &fields); err != nil {
 			return nil, err
@@ -509,9 +462,6 @@ func parseDeepSeekV41Metadata(root, text []byte, c Config) (*DeepSeekV41Config, 
 		}
 	}
 	if gguf {
-		// Cross-check against the GGUF constructor without replacing the decoded
-		// values. In particular, a published schedule cannot acquire different
-		// sources or candidate geometry merely by passing through JSON.
 		want, err := NewDeepSeekV41GGUFConfig(c, V41GGUFTopology{
 			KVSourceLayerIDs: m.KVSourceLayerIDs, IndexSourceLayerIDs: m.IndexSourceLayerIDs,
 		})
@@ -556,13 +506,6 @@ func admitDeepSeekV41Published(c Config, m *DeepSeekV41Config) error {
 		{"engram layers", v41EqualInts(m.EngramLayerIDs, []int{1, 14}) && v41EqualInts(m.EngramNumEmbeddings, []int{384006168, 384016682}), fmt.Sprintf("layers=%v embeddings=%v", m.EngramLayerIDs, m.EngramNumEmbeddings)},
 		{"engram geometry", m.EngramMaxNgramSize == 4 && m.EngramVocabSize == 16000000 && m.EngramNHeads == 8 && m.EngramHeadDim == 256 && m.EngramPadTokenID == 2 && m.EngramCompressedVocabSize == 99092, fmt.Sprintf("ngram=%d vocab=%d heads=%d dim=%d pad=%d compressed=%d", m.EngramMaxNgramSize, m.EngramVocabSize, m.EngramNHeads, m.EngramHeadDim, m.EngramPadTokenID, m.EngramCompressedVocabSize)},
 		{"quantization", m.Quantization.Method == "fp8" && m.Quantization.Activation == "dynamic" && v41EqualInts(m.Quantization.WeightBlockSize, []int{32, 32}) && m.Quantization.ScaleFormat == "ue8m0" && m.Quantization.ExpertDtype == "fp4", fmt.Sprintf("method=%s activation=%s block=%v scale=%s expert=%s", m.Quantization.Method, m.Quantization.Activation, m.Quantization.WeightBlockSize, m.Quantization.ScaleFormat, m.Quantization.ExpertDtype)},
-		// The declared position limit is LOAD-BEARING for agent use: it is the
-		// window the native planner enforces (InKernelPlanner.ContextWindow) and the
-		// capacity the catalog advertises, and the ~150k-token agent envelope the
-		// runtime targets depends on it being the published 1M with YaRN factor 16
-		// from 65536. Nothing else in this ladder checked it, so a config that
-		// silently dropped or shrank the window would be admitted as the published
-		// checkpoint while serving a much smaller context.
 		{"context window declared", c.MaxPositionEmbeddings == 1048576, fmt.Sprintf("max_position_embeddings=%d", c.MaxPositionEmbeddings)},
 		{"rope scaling is yarn x16 from 65536", c.RopeScaling == "yarn" && c.RopeFactor == 16 && c.RopeOrigContext == 65536, fmt.Sprintf("type=%s factor=%g orig=%d", c.RopeScaling, c.RopeFactor, c.RopeOrigContext)},
 		{"decoder/attention axes retained", m.Attention == (DeepSeekV41AttentionGeometry{NumLayers: 40, HiddenSize: 5120, NumHeads: 64, NumKVHeads: 1, HeadDim: 512, QKRopeHeadDim: 64, QLoraRank: 1280, OLoraRank: 1024, OGroups: 8, NumExperts: 384, NSharedExperts: 1, NumExpertsPerTok: 6, MoEIntermediateSize: 2304}), fmt.Sprintf("layers=%d hidden=%d heads=%d kv_heads=%d head_dim=%d rope=%d qrank=%d orank=%d groups=%d experts=%d shared=%d topk=%d width=%d", m.Attention.NumLayers, m.Attention.HiddenSize, m.Attention.NumHeads, m.Attention.NumKVHeads, m.Attention.HeadDim, m.Attention.QKRopeHeadDim, m.Attention.QLoraRank, m.Attention.OLoraRank, m.Attention.OGroups, m.Attention.NumExperts, m.Attention.NSharedExperts, m.Attention.NumExpertsPerTok, m.Attention.MoEIntermediateSize)},
@@ -587,14 +530,6 @@ func v41EqualInts(a, b []int) bool {
 	return true
 }
 
-// refuseDeepSeekV41Native is the safetensors "deepseek_v41" load gate: it refuses a
-// config that claims the published V4.1 identity without a parsed/validated envelope,
-// or whose native execution is still pending. It deliberately does NOT refuse the GGUF
-// loader's canonical "deepseek41" identity: that identity has no published envelope and
-// routes to the native non-MLA forwardV41 path (IsDeepSeekV41 -> stepV41/prefillV41),
-// whose own stage-aware admission ladder (v41ForwardAdmitted) is the fail-closed gate.
-// Refusing "deepseek41" here would block the exact staged vcruz GGUF at newModel /
-// NewFromF32Tensors before the forward could ever be reached.
 func refuseDeepSeekV41Native(c Config) error {
 	if c.ModelType == "deepseek41" {
 		return nil

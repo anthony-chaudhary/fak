@@ -19,7 +19,6 @@ func TestInkling2LoopPassShiftProbe(t *testing.T) {
 		t.Fatalf("expected 3 consecutive pass cosines for 4 passes, got %+v", h.LastPassProbe)
 	}
 
-	// Sign-flip / collapse detection on synthetic exit vectors.
 	rep := evaluatePassProbe([][]float32{{1, 0, 0}, {-1, 0, 0}}, 0.2)
 	if !rep.SignFlip || !rep.Collapse || rep.MinCosine >= 0 {
 		t.Fatalf("expected sign-flip and collapse, got %+v", rep)

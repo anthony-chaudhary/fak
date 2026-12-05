@@ -16,9 +16,6 @@ import (
 // ExpertRouteAnalysisSchema names the analyzer's report.
 const ExpertRouteAnalysisSchema = "fak.expert-route.analysis/v1"
 
-// StrixMoECacheTraceSchema is the fak-strix moe-cache-bench --trace input
-// format; ExpertRouteTraceToStrix emits it so a captured route trace replays
-// through that bench unchanged.
 const StrixMoECacheTraceSchema = "fak.strix_moe_cache_trace/v1"
 
 // ErrExpertRouteTrace marks a malformed or empty route trace.
@@ -30,9 +27,6 @@ type ExpertRouteTrace struct {
 	Events []ExpertRouteEvent
 }
 
-// ReadExpertRouteTrace parses the JSONL written by the FAK_EXPERT_TRACE sink.
-// Header lines (those carrying "schema") are optional and may repeat; the
-// first one wins.
 func ReadExpertRouteTrace(r io.Reader) (ExpertRouteTrace, error) {
 	var out ExpertRouteTrace
 	sc := bufio.NewScanner(r)
@@ -106,8 +100,6 @@ type ExpertRouteAnalyzeOptions struct {
 	Ranks      []int   // expert-parallel rank counts for per-step balance; none skips it
 }
 
-// ExpertRouteWindowStat is the unique-expert count over every sliding window of
-// Window consecutive routed tokens.
 type ExpertRouteWindowStat struct {
 	Window     int     `json:"window"`
 	MeanUnique float64 `json:"mean_unique"`
@@ -133,17 +125,12 @@ type ExpertRouteLayerStats struct {
 	TopExpertsN []int                   `json:"top_experts_picks"`
 }
 
-// ExpertRouteReuseBucket counts re-picks whose reuse distance (routed tokens
-// since the same layer last picked the expert) fell in [Min, Max].
 type ExpertRouteReuseBucket struct {
 	Min   int `json:"min"`
 	Max   int `json:"max"`
 	Count int `json:"count"`
 }
 
-// ExpertRouteCacheRow is the hit rate of a per-layer cache holding Capacity
-// experts in every layer, under LRU and the offline optimum (Belady MIN, exact
-// for uniform expert sizes).
 type ExpertRouteCacheRow struct {
 	CapacityPerLayer int     `json:"capacity_per_layer"`
 	TotalExperts     int     `json:"total_experts"`
@@ -193,8 +180,6 @@ func (o ExpertRouteAnalyzeOptions) withDefaults() ExpertRouteAnalyzeOptions {
 	return o
 }
 
-// selectRoutes applies the phase filter and drops repeated (token, layer)
-// re-routes from full-history recomputes so every routed token counts once.
 func (t ExpertRouteTrace) selectRoutes(opts ExpertRouteAnalyzeOptions) ([]ExpertRouteEvent, int) {
 	type key struct{ token, layer int }
 	seen := map[key]bool{}
@@ -217,8 +202,6 @@ func (t ExpertRouteTrace) selectRoutes(opts ExpertRouteAnalyzeOptions) ([]Expert
 	return out, dropped
 }
 
-// AnalyzeExpertRouteTrace reports how many routed experts a trace needs and
-// which are prewarmable. It is pure: same trace and options, same report.
 func AnalyzeExpertRouteTrace(t ExpertRouteTrace, opts ExpertRouteAnalyzeOptions) (ExpertRouteAnalysis, error) {
 	opts = opts.withDefaults()
 	routes, dropped := t.selectRoutes(opts)
@@ -380,8 +363,6 @@ func routeRatio(n, d int) float64 {
 	return float64(n) / float64(d)
 }
 
-// slidingUnique is the mean and max distinct-expert count over every window of
-// w consecutive routed tokens; a sequence shorter than w is one window.
 func slidingUnique(seq [][]int, w int) (float64, int) {
 	if w <= 0 || len(seq) == 0 {
 		return 0, 0
@@ -452,8 +433,6 @@ func (h *nextUseHeap) Pop() any {
 	return it
 }
 
-// beladyUnitHits is Belady's MIN (evict the resident used furthest in the
-// future), optimal for demand paging with uniform item sizes.
 func beladyUnitHits(accesses []int, capacity int) int {
 	if capacity <= 0 {
 		return 0
@@ -490,8 +469,6 @@ func beladyUnitHits(accesses []int, capacity int) int {
 	return hits
 }
 
-// StrixMoECacheEvent and StrixMoECacheTrace mirror fak-strix moe-cache-bench's
-// --trace input.
 type StrixMoECacheEvent struct {
 	Layer  int   `json:"layer"`
 	Expert int   `json:"expert"`
@@ -508,8 +485,6 @@ type StrixMoECacheTrace struct {
 	Events      []StrixMoECacheEvent `json:"events"`
 }
 
-// ExpertRouteTraceToStrix flattens the selected routes, in access order, into
-// the moe-cache-bench trace with every expert costing expertBytes.
 func ExpertRouteTraceToStrix(t ExpertRouteTrace, opts ExpertRouteAnalyzeOptions, expertBytes int64) (StrixMoECacheTrace, error) {
 	if expertBytes <= 0 {
 		return StrixMoECacheTrace{}, fmt.Errorf("%w: expert bytes must be positive", ErrExpertRouteTrace)

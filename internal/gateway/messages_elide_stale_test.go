@@ -10,17 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// These tests exercise the GATING and the restore round-trip of the read-lifecycle STALE elision on
-// the gateway (the cache-safety of the rewrite itself is proven in
-// internal/agent/anthropic_elide_stale_test.go):
-//   - OFF (flag false) is identity.
-//   - a non-passthrough wire is identity even with the flag on (the body is rebuilt downstream).
-//   - ON + Anthropic passthrough replaces a superseded Read with a marker, keeps the prefix verbatim,
-//     and stashes the original so fak_context_restore(id) returns it byte-for-byte.
-
-// staleReadWireBody is a /v1/messages body with a cached-head breakpoint, a Read of x.go in the
-// un-cached middle, and a LATER Edit of x.go that supersedes it. The read body is large so the
-// marker is strictly shorter (the transform never grows the body).
 func staleReadWireBody(t *testing.T) []byte {
 	t.Helper()
 	type obj = map[string]any
@@ -88,9 +77,6 @@ func TestMaybeElideStaleReadsNonPassthroughIsIdentity(t *testing.T) {
 	}
 }
 
-// TestMaybeElideStaleReadsRoundTrip is the end-to-end witness: ON + passthrough shrinks the
-// superseded read to a marker, preserves the cached prefix, and stashes the original so a
-// fak_context_restore(id) under the same trace pages back the exact pre-edit body.
 func TestMaybeElideStaleReadsRoundTrip(t *testing.T) {
 	req, err := agent.DecodeAnthropicMessagesRequest(staleReadWireBody(t))
 	if err != nil {
@@ -98,7 +84,6 @@ func TestMaybeElideStaleReadsRoundTrip(t *testing.T) {
 	}
 	orig := append([]byte(nil), req.Raw...)
 
-	// Prefix boundary: the fixture's first cache_control breakpoint is message[0].
 	var o map[string]json.RawMessage
 	if err := json.Unmarshal(orig, &o); err != nil {
 		t.Fatalf("unmarshal: %v", err)
@@ -124,7 +109,6 @@ func TestMaybeElideStaleReadsRoundTrip(t *testing.T) {
 		t.Fatalf("rewritten body failed to re-decode: %v", err)
 	}
 
-	// The marker carries an id=<hash> handle; extract it and restore under the same trace.
 	id := extractRestoreID(t, req.Raw)
 	got, err := s.restoreContext("", ContextRestoreRequest{ID: id, TraceID: trace})
 	if err != nil {
@@ -136,7 +120,6 @@ func TestMaybeElideStaleReadsRoundTrip(t *testing.T) {
 	}
 }
 
-// extractRestoreID pulls the id=<hex> handle out of the stale-read marker in the rewritten body.
 func extractRestoreID(t *testing.T, raw []byte) string {
 	t.Helper()
 	const key = "id="

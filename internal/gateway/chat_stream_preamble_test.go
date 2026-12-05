@@ -1,10 +1,5 @@
 package gateway
 
-// chat_stream_preamble_test.go — pins the opt-in in-band route-decision preamble on
-// the buffered chat stream (lemonade borrow, ADAPT): one SSE comment line before the
-// first data chunk carrying the chosen upstream and the stream's announced model, its
-// absence when the flag is off, and a byte-identical first data chunk either way.
-
 import (
 	"encoding/json"
 	"net/http/httptest"
@@ -18,10 +13,6 @@ import (
 
 const pinnedStreamModel = "qwen3.8-27b"
 
-// newPinnedChatStreamWriter builds a buffered chat stream writer with a FIXED minted
-// identity so two independently opened streams serialize to byte-identical frames —
-// the comparison the route-decision contract needs (the real constructor mints id from
-// the wall clock).
 func newPinnedChatStreamWriter(t *testing.T, rec *httptest.ResponseRecorder) *chatStreamWriter {
 	t.Helper()
 	p := newChatStreamWriter(rec, pinnedStreamModel, false)
@@ -30,8 +21,6 @@ func newPinnedChatStreamWriter(t *testing.T, rec *httptest.ResponseRecorder) *ch
 	return p
 }
 
-// firstDataEvent returns the first complete `data:` SSE event (including its blank-line
-// terminator) in raw; it fails the test when no data event exists.
 func firstDataEvent(t *testing.T, raw string) string {
 	t.Helper()
 	i := strings.Index(raw, "data: ")
@@ -45,9 +34,6 @@ func firstDataEvent(t *testing.T, raw string) string {
 	return raw[i : i+j+2]
 }
 
-// TestStreamFirstChunkCarriesRouteDecision pins the closed wire contract of the opt-in
-// route-decision preamble: the exact comment line when enabled, its absence when
-// disabled, and a byte-identical first data chunk either way.
 func TestStreamFirstChunkCarriesRouteDecision(t *testing.T) {
 	const wantComment = ": fak-route upstream=inkernel model=" + pinnedStreamModel + "\n\n"
 
@@ -62,8 +48,6 @@ func TestStreamFirstChunkCarriesRouteDecision(t *testing.T) {
 			t.Fatalf("stream does not open with the pinned route-decision comment:\ngot  prefix=%q\nwant %q",
 				raw[:min(len(raw), 96)], wantComment)
 		}
-		// The comment is a single frame: exactly one blank-terminated line precedes the
-		// first data event.
 		prefix := raw[:strings.Index(raw, "data: ")]
 		if got := strings.Count(prefix, "\n\n"); got != 1 {
 			t.Fatalf("%d blank-terminated frames before the first data event, want 1: %q", got, prefix)

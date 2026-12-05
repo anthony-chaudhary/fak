@@ -18,9 +18,6 @@ type v41CompressorNormRecord struct {
 	weight      compute.Buffer
 }
 
-// The unqualified recorder deliberately exposes generic device RMSNorm without
-// the compressor promise. The qualified wrapper below is test-only and binds a
-// fixed fixture width/epsilon; neither type establishes physical qualification.
 type v41CompressorNormRecorder struct {
 	*v41DenseTestBackend
 	owner                                 *Session
@@ -156,8 +153,6 @@ func v41CompressorNormTestSession(t *testing.T, m *Model) (*Session, *v41Compres
 	}
 	b := &v41CompressorNormQualifiedRecorder{v41CompressorNormRecorder: newV41CompressorNormRecorder(),
 		width: v41CompressorWidth(m.Cfg), epsBits: math.Float32bits(float32(m.Cfg.RMSNormEps)), allow: true}
-	// Register model release first: cleanup is LIFO, so every session (including
-	// a later restore target) closes before immutable device residents are freed.
 	t.Cleanup(func() {
 		if err := m.CloseWeights(); err != nil {
 			t.Error(err)
@@ -165,8 +160,6 @@ func v41CompressorNormTestSession(t *testing.T, m *Model) (*Session, *v41Compres
 	})
 	var s *Session
 	if m.Cfg.DeepSeekV41 == nil {
-		// Direct adapter controls need no model-forward/KV constructor: the
-		// tiny manifest intentionally contains only one learned norm gain.
 		s = &Session{M: m, Backend: b, halW: map[string]compute.Tensor{}}
 		t.Cleanup(s.Close)
 	} else {
@@ -185,8 +178,6 @@ func v41CompressorNormTinyModel(t *testing.T, gain []float32, eps float32) *Mode
 	return m
 }
 
-// This independently expresses ties-to-even by examining the discarded half,
-// rather than using the production helper's additive rounding shortcut.
 func v41CompressorNormRefCast(x float32) float32 {
 	bits := math.Float32bits(x)
 	hi, lo := bits>>16, bits&0xffff
@@ -231,8 +222,6 @@ func v41CompressorNormEqualBits(a, b []float32) bool {
 	return true
 }
 
-// Exact software controls only. A finite corpus cannot qualify an arbitrary
-// physical reduction, learned-gain domain, checkpoint, or Vulkan backend.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime fast est=200ms lane=default
 func TestV41CompressorNormContract(t *testing.T) {
@@ -398,8 +387,6 @@ func TestV41CompressorNormPoolCompletion(t *testing.T) {
 	if err != nil || !emitted || calls != 1 || !reflect.DeepEqual(row, v41CompressorNormRefTail([]float32{2, 2}, gain, 1e-5, "")) {
 		t.Fatal("complete group did not normalize exactly once")
 	}
-	// The exported standalone ratio-one pool enters its normalization tail.
-	// Only ratio zero bypasses the production helper's compressor operations.
 	one, err := NewV41CompressorPool(1, 2)
 	if err != nil {
 		t.Fatal(err)

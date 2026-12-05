@@ -1,10 +1,5 @@
 package gateway
 
-// sessions_list_test.go — the HTTP contract for GET /v1/fak/sessions (the
-// multi-session DRIVE-state snapshot): the happy path returns every session in the
-// injected order with a count, the fail-closed posture (nil injection ⇒ 404), and
-// the method rule (GET-only). Mirrors session_routes_test.go's single-session tests.
-
 import (
 	"context"
 	"encoding/json"
@@ -39,7 +34,6 @@ func TestSessionsListRouteReturnsSnapshot(t *testing.T) {
 	if resp.Count != 2 || len(resp.Sessions) != 2 {
 		t.Fatalf("count=%d sessions=%d, want 2/2", resp.Count, len(resp.Sessions))
 	}
-	// The wire order is the injected (Snapshot) order: lowest priority first.
 	if resp.Sessions[0].TraceID != "urgent" || resp.Sessions[1].TraceID != "background" ||
 		resp.Sessions[1].Reason != "operator-throttle" {
 		t.Fatalf("sessions = %+v, want urgent then background (with reason)", resp.Sessions)
@@ -51,7 +45,6 @@ func TestSessionsListRouteDisabledAndMethod(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// Disabled (no listSessions injected) ⇒ 404, not a silent empty array.
 	r, err := http.Get(ts.URL + "/v1/fak/sessions")
 	if err != nil {
 		t.Fatal(err)
@@ -61,7 +54,6 @@ func TestSessionsListRouteDisabledAndMethod(t *testing.T) {
 		t.Fatalf("disabled list status = %d, want 404", r.StatusCode)
 	}
 
-	// POST (or any non-GET) ⇒ 405 even when configured (the list is a read).
 	srv.listSessions = func(context.Context) []SessionState { return nil }
 	r, err = http.Post(ts.URL+"/v1/fak/sessions", "application/json", nil)
 	if err != nil {

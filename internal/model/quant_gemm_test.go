@@ -7,16 +7,6 @@ import (
 	"testing"
 )
 
-// TestQGemm8AsmMatchesScalar pins the AVX-512 register-blocked tile kernel (qgemm8tile512,
-// driven by qGemm8) to its scalar reference (qGemm8scalar with lanes=16) BIT-FOR-BIT. The
-// tile asm uses no FMA and reduces its 16 lanes in the same pairwise tree qgemm8cell emits,
-// so every output must agree to the last bit. Shapes include non-multiples of the 5×4 tile
-// (odd out, odd P) to exercise the scalar remainder paths the dispatcher falls back to.
-//
-// Unlike qdot8's bit-identity (which also ties the AVX2 tier in), this is a prefill-GEMM
-// contract: the Q8 path's real correctness gate is argmax-exact + logit cosine vs f32
-// (TestQuantMatchesF32Logits), since quantization is lossy. This test is the anti-asm-bug
-// anchor — a wrong stride, lane, or reduction breaks it immediately.
 func TestQGemm8AsmMatchesScalar(t *testing.T) {
 	if !detectAVX512() {
 		t.Skip("AVX-512 not available — tile kernel not exercised on this host")
@@ -55,14 +45,6 @@ func TestQGemm8AsmMatchesScalar(t *testing.T) {
 	}
 }
 
-// TestQGemm8AVX2MatchesScalar pins the AVX2 register-blocked tile kernel (qgemm8tile256,
-// driven by qGemm8avx2Into) to its scalar reference (qGemm8scalar with lanes=8) BIT-FOR-BIT.
-// Like the AVX-512 contract, the tile asm uses VFMADD231PS folds and reduces its 8 lanes in
-// the same pairwise tree qgemm8cell(...,8) emits, so every output must agree to the last bit.
-// It calls qGemm8avx2Into directly (not via the qtier dispatch) so it exercises the AVX2
-// kernel on any AVX2-capable host — including an AVX-512 box, where the VEX-encoded AVX2
-// instructions run natively. Shapes include non-multiples of the 3×2 tile (odd out, odd P) to
-// drive the scalar row/token remainder paths the dispatcher falls back to.
 func TestQGemm8AVX2MatchesScalar(t *testing.T) {
 	if !detectAVX2() {
 		t.Skip("AVX2 not available — qgemm8tile256 not exercised on this host")

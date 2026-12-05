@@ -1,10 +1,5 @@
 package model
 
-// CPU witnesses for the fused routed-layer prefill driver (v41_prefill_routed_fused.go). The fake
-// backend records every stage, run and release in order, so the tests pin the schedule (stage before
-// run, one stage per layer, release after the last window), the grouping and window restriction (checked
-// by compute.V41CheckRoutedLayer), the default-off gate, and the counted fallbacks. No device is used.
-
 import (
 	"errors"
 	"fmt"
@@ -16,8 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41FusedFake is a host-only V41PrefillRoutedBackend. The embedded nil compute.Backend satisfies the
-// full Backend interface; the driver never calls it.
 type v41FusedFake struct {
 	compute.Backend
 	qualified bool
@@ -50,7 +43,6 @@ func (f *v41FusedFake) V41PrefillRoutedRelease(handle any) error {
 
 func (f *v41FusedFake) V41PrefillRoutedRun(handle any, dt compute.Dtype, H, I, T, E int, x []float32, groups compute.V41RoutedGroups, limit float32) ([]float32, error) {
 	f.events = append(f.events, fmt.Sprintf("run:T=%d:P=%d", T, len(groups.Rows)))
-	// Geometry is checked by the compute package's own host checker, so a bad window fails here.
 	geo := compute.V41RoutedGeometry{T: T, H: H, I: I, E: E, XLen: len(x), RowsLen: len(groups.Rows), WeightsLen: len(groups.Weights), BlobBytes: f.blobs[handle.(int)], ExpertStride: 1}
 	if err := compute.V41CheckRoutedLayer(groups, geo); err != nil {
 		return nil, err
@@ -61,7 +53,6 @@ func (f *v41FusedFake) V41PrefillRoutedRun(handle any, dt compute.Dtype, H, I, T
 	if f.fp16Trip {
 		return nil, compute.ErrV41PrefillFP16Fallback
 	}
-	// Identity contraction: the output equals the input rows, so window stitching is observable.
 	return append([]float32(nil), x...), nil
 }
 
@@ -144,7 +135,6 @@ func TestV41PrefillRoutedAdmitGatesAndCountsReasons(t *testing.T) {
 
 // fak-test:runtime fast est=1s lane=default
 func TestV41PrefillRoutedGroupsWindowRestriction(t *testing.T) {
-	// Eight tokens, E=4, two picks each, distinct experts per token.
 	perToken := make([][]routePick, 8)
 	for tok := range perToken {
 		a, b := (tok)%4, (tok+1)%4
@@ -157,8 +147,6 @@ func TestV41PrefillRoutedGroupsWindowRestriction(t *testing.T) {
 	if len(full.Experts) != 4 || len(full.Rows) != 16 {
 		t.Fatalf("full groups experts=%d pairs=%d, want 4 and 16", len(full.Experts), len(full.Rows))
 	}
-	// Restricting to tokens [2,5) must keep every pair of those tokens, re-indexed, with the same weight,
-	// and keep the expert list whole so the blob layout is unchanged.
 	win := v41PrefillWindowGroups(full, 2, 5)
 	if !reflect.DeepEqual(win.Experts, full.Experts) {
 		t.Fatalf("window experts %v != layer experts %v", win.Experts, full.Experts)
@@ -213,8 +201,6 @@ func TestV41PrefillRoutedLayerStagesOnceRunsWindowsReleasesLast(t *testing.T) {
 			t.Fatalf("token %d: got %v want %v", tok, out[tok], x[tok])
 		}
 	}
-	// Seven tokens at ubatch 3 are three windows: one stage, three runs, one release after the last run.
-	// Blob bytes = one per used expert; all E=4 experts are used, so the stage is 4 bytes.
 	want := []string{"stage:4", "run:T=3:P=3", "run:T=3:P=3", "run:T=1:P=1", "release:1"}
 	if !reflect.DeepEqual(fake.events, want) {
 		t.Fatalf("events=%v want %v", fake.events, want)
@@ -239,7 +225,6 @@ func TestV41PrefillRoutedPrefetchPrecedesCompute(t *testing.T) {
 	fake := &v41FusedFake{qualified: true}
 	stats := &v41PrefillRoutedStats{}
 	pipe := newV41PrefillRoutedPipeline(fake, stats, 2048)
-	// The caller knows layer 1's expert union in advance: its stage is issued before layer 0 computes.
 	if err := pipe.prefetch(1, make([]byte, 2)); err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +235,6 @@ func TestV41PrefillRoutedPrefetchPrecedesCompute(t *testing.T) {
 	if _, handled, err := pipe.compute(plan); err != nil || !handled {
 		t.Fatalf("compute handled=%v err=%v", handled, err)
 	}
-	// Prefetch of layer 1 is the first event, before any run of layer 0; a second prefetch is a no-op.
 	if len(fake.events) < 2 || fake.events[0] != "stage:2" || fake.events[1] != "stage:2" {
 		t.Fatalf("prefetch order: %v", fake.events)
 	}
@@ -323,7 +307,6 @@ func TestV41PrefillRoutedDefaultOffIssuesNoDeviceWork(t *testing.T) {
 
 // fak-test:runtime fast est=1s lane=default
 func TestV41PrefillRoutedOutputMatchesIdentityAcrossUbatches(t *testing.T) {
-	// The window-stitched output must equal the unwindowed identity for every ubatch size.
 	H, E := 3, 4
 	seq := 9
 	x := make([][]float32, seq)

@@ -6,14 +6,6 @@ import (
 	"strings"
 )
 
-// writeScopeRefusalMetrics renders the auth-scope refusal family (#12761): each
-// X-Fak-Auth-Scope claim the gateway refused with 403 scope_forbidden, keyed by
-// the declared scope (read/write-normalized) and the coarse route class the
-// refusal happened on (observation/observation_requests/admin/other), so an
-// operator can tell an observation-polling watcher from someone probing the
-// admin plane. Snapshot under the lock, then render in sorted (scope,
-// route_class) order so the scrape is byte-stable; a refusal-free session
-// renders the header alone.
 func writeScopeRefusalMetrics(b *strings.Builder, m *gatewayMetrics) {
 	snap := m.scopeRefusalSnapshot()
 	writeHelpType(b, "fak_gateway_scope_refusals_total",
@@ -34,13 +26,6 @@ func writeScopeRefusalMetrics(b *strings.Builder, m *gatewayMetrics) {
 	}
 }
 
-// writeToolCallParseMetrics renders the tool-call parse-outcome family: what
-// happened to the tool calls the upstream announced on a served turn, keyed by
-// outcome (fail_closed, lifted, structured), the text-lift dialect that produced
-// a lift (empty otherwise), and the closed abi drop-reason name (empty unless
-// fail_closed). Snapshot under the lock, then render in sorted (outcome,
-// dialect, reason) order so the scrape is byte-stable; a session with zero parse
-// events renders the header alone.
 func writeToolCallParseMetrics(b *strings.Builder, m *gatewayMetrics) {
 	snap := m.toolCallParseSnapshot()
 	writeHelpType(b, "fak_gateway_toolcall_parse_total",

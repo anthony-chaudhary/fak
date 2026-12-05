@@ -45,7 +45,6 @@ func TestKQuantF32PairsRetainAllDecodersAndScalarTails(t *testing.T) {
 				binary.LittleEndian.PutUint16(blk[bb-2:], 0x3400)
 			}
 			if kind == kindIQ1M {
-				// Its f16 scale is split across four scale-word high nibbles.
 				for j := 0; j < 4; j++ {
 					word := binary.LittleEndian.Uint16(blk[48+2*j:]) & 0x0fff
 					word |= ((uint16(0x3400) >> uint(4*j)) & 0xf) << 12
@@ -93,8 +92,6 @@ func TestKQuantF32PairsRetainAllDecodersAndScalarTails(t *testing.T) {
 	}
 }
 
-// The shared implementation also supplies the original Q4_K range hook; exercise
-// its previously deferred odd-token, subset-row, multi-block and refusal edges.
 func TestQ4KF32PairsRangeOwnershipAndRefusals(t *testing.T) {
 	if qtier < tierAVX2 {
 		t.Skip("resolved tier does not admit AVX2")

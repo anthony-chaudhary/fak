@@ -6,36 +6,11 @@ import (
 	"slices"
 )
 
-// moe_bandwidth_partition.go — intra-step bandwidth-adaptive miss partitioning
-// (FreeToken q* co-execution solver), #11038.
-//
-// In an offloaded Mixture-of-Experts serve, expert weights exceed GPU VRAM and are
-// backed by host RAM. During a decode step, expert ring cache misses incur latency:
-// streaming all misses over PCIe stalls the GPU, while computing all misses on the
-// host CPU leaves the GPU idle.
-//
-// Because consumer PCIe interconnects (e.g. PCIe Gen4 x16 ~24-28 GB/s or x8 ~12-14 GB/s)
-// and host memory channels (e.g. DDR5 dual-channel ~60-80 GB/s) operate independently,
-// this solver calculates the optimal integer partition m* of K missing experts between
-// PCIe streaming to GPU and concurrent host CPU execution such that:
-//
-//	T_pcie(m) = m * (ExpertBytes / PCIe_BW + GPU_latency)
-//	T_cpu(K - m) = (K - m) * (ExpertBytes / CPU_BW)
-//	T_total(m) = max(T_pcie(m), T_cpu(K - m))
-//
-// The solver selects m* in [0, K] to minimize T_total(m) and skew |T_pcie - T_cpu|.
-// The top m* missing experts by recency are assigned to PCIe streaming (where they
-// enter the GPU's paged expert ring cache for future hits), while the remaining
-// (K - m*) overflow experts execute concurrently on host CPU without polluting VRAM.
-
 // MoEMissCandidate represents an activated expert that missed the device ring cache.
 type MoEMissCandidate struct {
 	// ExpertID is the model's global or layer-local expert ordinal.
 	ExpertID int
-	// Recency is a timestamp, logical sequence number, or cache access score.
-	// Higher recency indicates the expert was used more recently or has higher priority
-	// to become device-resident in the GPU LRU ring.
-	Recency int64
+	Recency  int64
 }
 
 // MoEBandwidthProfile defines the measured hardware transfer and execution rates.
@@ -48,9 +23,7 @@ type MoEBandwidthProfile struct {
 	ExpertSizeBytes int64
 	// GPUComputeLatencySecPerExpert is the execution latency on GPU once weights arrive (default 0).
 	GPUComputeLatencySecPerExpert float64
-	// HostCPUEnabled indicates whether host CPU co-execution is supported/enabled.
-	// If false, all misses are assigned to PCIe streaming.
-	HostCPUEnabled bool
+	HostCPUEnabled                bool
 }
 
 // Validate checks that profile parameters are sane and non-negative.
@@ -88,9 +61,6 @@ type MoEPartitionSplit struct {
 	QStar float64
 }
 
-// OptimalMissPartitionRatio calculates the continuous optimal fraction q* of work
-// that should be routed to PCIe streaming to balance completion times across channels.
-// Returns a value in [0.0, 1.0].
 func OptimalMissPartitionRatio(pcieBW, cpuBW float64) float64 {
 	if pcieBW <= 0 && cpuBW <= 0 {
 		return 1.0 // fallback to PCIe
@@ -123,8 +93,6 @@ func (p MoEBandwidthProfile) EstimateChannelTimes(pcieCount, cpuCount int) (pcie
 	return pcieTime, cpuTime
 }
 
-// SolveBandwidthPartition finds the integer split of missing experts that minimizes
-// the bottleneck completion time max(T_pcie, T_cpu) and execution skew.
 func SolveBandwidthPartition(profile MoEBandwidthProfile, misses []MoEMissCandidate) (MoEPartitionSplit, error) {
 	if err := profile.Validate(); err != nil {
 		return MoEPartitionSplit{}, err
@@ -159,8 +127,6 @@ func SolveBandwidthPartition(profile MoEBandwidthProfile, misses []MoEMissCandid
 
 	qStar := OptimalMissPartitionRatio(profile.PCIeBandwidthBytesPerSec, profile.CPUBandwidthBytesPerSec)
 
-	// Graceful degradation: if CPU co-execution is disabled or CPU bandwidth is 0,
-	// all misses go to PCIe.
 	if !profile.HostCPUEnabled || profile.CPUBandwidthBytesPerSec <= 0 {
 		pTime, cTime := profile.EstimateChannelTimes(n, 0)
 		return MoEPartitionSplit{

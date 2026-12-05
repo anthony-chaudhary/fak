@@ -243,8 +243,6 @@ func (c *speculativeCancelContext) Err() error {
 	return nil
 }
 
-// Five bounded real-consumer cases; fixtures execute the native model, not a
-// replacement verifier. This is software correctness, not physical GPU parity.
 // fak-test:runtime medium est=10s lane=default
 func TestV41SpeculativePanelContract(t *testing.T) {
 	t.Run("all-accepted-layer-major", func(t *testing.T) {

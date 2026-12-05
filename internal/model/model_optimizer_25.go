@@ -20,8 +20,6 @@ const (
 // nvfp4Magnitudes lists the 8 non-negative E2M1 magnitudes indexed by 3-bit code 0..7.
 var nvfp4Magnitudes = [8]float32{0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0}
 
-// QuantizeFP8E4M3 encodes a float32 value into FP8 E4M3FN using round-to-nearest-even
-// with saturation to [-448, 448]. NaN encodes to 0x7f.
 func QuantizeFP8E4M3(v float32) uint8 {
 	bits := math.Float32bits(v)
 	sign := uint8((bits >> 31) & 1)
@@ -36,8 +34,6 @@ func QuantizeFP8E4M3(v float32) uint8 {
 		return (sign << 7) | 0x7e // exp=15, mant=6 => 448.0
 	}
 
-	// Subnormal range: exp_e4m3 == 0 => value = mant * 2^-9, mant in [0..7].
-	// Smallest normal in E4M3 is 2^(1-7) = 2^-6 = 0.015625.
 	const minNormal = 1.0 / 64.0
 	if absVal < minNormal {
 		scaled := absVal * 512.0 // * 2^9
@@ -106,8 +102,6 @@ func roundToNearestEven(x float64) int {
 	return n
 }
 
-// QuantizeNVFP4Scalar encodes a single float32 into a 4-bit E2M1 nibble using
-// round-to-nearest-even with saturation to [-6.0, 6.0].
 func QuantizeNVFP4Scalar(v float32) uint8 {
 	var sign uint8
 	if math.Signbit(float64(v)) {
@@ -150,8 +144,6 @@ func DequantizeNVFP4Scalar(nibble uint8) float32 {
 	return mag
 }
 
-// NVFP4BlockTensor holds packed 4-bit NVFP4 weights/activations with two-level scales:
-// one global float32 scale and one FP8 E4M3 scale per 16-element block.
 type NVFP4BlockTensor struct {
 	NumElements int
 	GlobalScale float32
@@ -159,8 +151,6 @@ type NVFP4BlockTensor struct {
 	PackedData  []uint8 // 2 nibbles per byte, len = NumElements / 2
 }
 
-// ComputeNVFP4GlobalScale returns a global scale that maps tensor amax into the
-// combined dynamic range of FP8 E4M3 block scales and NVFP4 E2M1 values.
 func ComputeNVFP4GlobalScale(input []float32) float32 {
 	var amax float32
 	for _, v := range input {
@@ -175,8 +165,6 @@ func ComputeNVFP4GlobalScale(input []float32) float32 {
 	return amax / (NVFP4E2M1Max * FP8E4M3Max)
 }
 
-// QuantizeNVFP4Block16 quantizes input (length must be a positive multiple of 16)
-// into packed NVFP4 with two-level scales. If globalScale <= 0, it is derived from input.
 func QuantizeNVFP4Block16(input []float32, globalScale float32) (*NVFP4BlockTensor, error) {
 	if len(input) == 0 || len(input)%NVFP4BlockSize != 0 {
 		return nil, fmt.Errorf("nvfp4 input length %d must be a positive multiple of %d", len(input), NVFP4BlockSize)

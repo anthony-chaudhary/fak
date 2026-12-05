@@ -21,9 +21,6 @@ type mockQwenPlanner struct {
 	seenTools    []agent.ToolDef
 }
 
-// bufferedQwenPlanner deliberately exposes only Planner. The compatibility
-// witness still asks for Anthropic SSE while raw Qwen fragment behavior remains
-// isolated to the streaming planner fixture below.
 type bufferedQwenPlanner struct{ inner *mockQwenPlanner }
 
 func (p bufferedQwenPlanner) Model() string { return p.inner.Model() }
@@ -123,19 +120,6 @@ func newQwenTestServer(t *testing.T) *Server {
 	return srv
 }
 
-// TestAnthropicMessagesAPI_QwenToolStreaming is the mandatory verifiable witness:
-// Sets up a test gateway Server, simulates a mock Claude Code client sending a streaming
-// request (stream: true) to /v1/messages with tools, where the model output contains
-// Qwen ChatML <tool_call> syntax, and verifies that the SSE stream delivers the expected events:
-// - message_start
-// - content_block_start (text)
-// - content_block_delta (text: "I will check the weather.")
-// - content_block_stop
-// - content_block_start (tool_use, name: "get_weather")
-// - content_block_delta (input_json_delta)
-// - content_block_stop
-// - message_delta (stop_reason: "tool_use")
-// - message_stop
 func TestAnthropicMessagesAPI_QwenToolStreaming(t *testing.T) {
 	srv := newQwenTestServer(t)
 	planner := &mockQwenPlanner{
@@ -203,7 +187,6 @@ func TestAnthropicMessagesAPI_QwenToolStreaming(t *testing.T) {
 		t.Fatalf("got %d SSE events, want 9. Events: %+v", len(events), events)
 	}
 
-	// 1. message_start
 	if events[0].Event != "message_start" {
 		t.Errorf("event[0] = %q, want message_start", events[0].Event)
 	}
@@ -215,7 +198,6 @@ func TestAnthropicMessagesAPI_QwenToolStreaming(t *testing.T) {
 		t.Errorf("message_start type = %v, want message_start", msgStart["type"])
 	}
 
-	// 2. content_block_start (text)
 	if events[1].Event != "content_block_start" {
 		t.Errorf("event[1] = %q, want content_block_start", events[1].Event)
 	}
@@ -227,7 +209,6 @@ func TestAnthropicMessagesAPI_QwenToolStreaming(t *testing.T) {
 		t.Errorf("content_block[0] type = %v, want text", blkStart0["content_block"])
 	}
 
-	// 3. content_block_delta (text: "I will check the weather.")
 	if events[2].Event != "content_block_delta" {
 		t.Errorf("event[2] = %q, want content_block_delta", events[2].Event)
 	}
@@ -243,12 +224,10 @@ func TestAnthropicMessagesAPI_QwenToolStreaming(t *testing.T) {
 		t.Errorf("delta[0] text = %q, want %q", gotText, "I will check the weather.")
 	}
 
-	// 4. content_block_stop
 	if events[3].Event != "content_block_stop" {
 		t.Errorf("event[3] = %q, want content_block_stop", events[3].Event)
 	}
 
-	// 5. content_block_start (tool_use, name: "get_weather")
 	if events[4].Event != "content_block_start" {
 		t.Errorf("event[4] = %q, want content_block_start", events[4].Event)
 	}
@@ -268,7 +247,6 @@ func TestAnthropicMessagesAPI_QwenToolStreaming(t *testing.T) {
 		t.Error("content_block[1] id is empty")
 	}
 
-	// 6. content_block_delta (input_json_delta)
 	if events[5].Event != "content_block_delta" {
 		t.Errorf("event[5] = %q, want content_block_delta", events[5].Event)
 	}
@@ -285,12 +263,10 @@ func TestAnthropicMessagesAPI_QwenToolStreaming(t *testing.T) {
 		t.Errorf("partial_json = %q, want to contain city and San Francisco", partJSON)
 	}
 
-	// 7. content_block_stop
 	if events[6].Event != "content_block_stop" {
 		t.Errorf("event[6] = %q, want content_block_stop", events[6].Event)
 	}
 
-	// 8. message_delta (stop_reason: "tool_use")
 	if events[7].Event != "message_delta" {
 		t.Errorf("event[7] = %q, want message_delta", events[7].Event)
 	}
@@ -303,14 +279,11 @@ func TestAnthropicMessagesAPI_QwenToolStreaming(t *testing.T) {
 		t.Errorf("message_delta stop_reason = %v, want tool_use", deltaMap["stop_reason"])
 	}
 
-	// 9. message_stop
 	if events[8].Event != "message_stop" {
 		t.Errorf("event[8] = %q, want message_stop", events[8].Event)
 	}
 }
 
-// TestAnthropicMessagesAPI_MultiTurnToolResult verifies that incoming tool_result blocks
-// are properly translated and routed to the model, and that multi-turn tool loops succeed.
 func TestAnthropicMessagesAPI_MultiTurnToolResult(t *testing.T) {
 	srv := newQwenTestServer(t)
 
@@ -332,7 +305,6 @@ func TestAnthropicMessagesAPI_MultiTurnToolResult(t *testing.T) {
 					FinishReason: "stop",
 				}, nil
 			}
-			// In turn 2, check that incoming messages carry tool_result (RoleTool)
 			var hasToolResult bool
 			for _, m := range messages {
 				if m.Role == agent.RoleTool {
@@ -362,7 +334,6 @@ func TestAnthropicMessagesAPI_MultiTurnToolResult(t *testing.T) {
 	ts := httptest.NewServer(srv.AnthropicMessagesHandler())
 	defer ts.Close()
 
-	// Turn 1
 	body1 := map[string]any{
 		"model":      "qwen2.5-coder",
 		"max_tokens": 512,
@@ -404,7 +375,6 @@ func TestAnthropicMessagesAPI_MultiTurnToolResult(t *testing.T) {
 		t.Fatalf("turn 1 did not return a tool_use block: %+v", res1.Content)
 	}
 
-	// Turn 2 with tool_result
 	body2 := map[string]any{
 		"model":      "qwen2.5-coder",
 		"max_tokens": 512,
@@ -457,7 +427,6 @@ func TestAnthropicMessagesAPI_MultiTurnToolResult(t *testing.T) {
 	}
 }
 
-// TestAnthropicMessagesAPI_CountTokens verifies the POST /v1/messages/count_tokens endpoint.
 func TestAnthropicMessagesAPI_CountTokens(t *testing.T) {
 	srv := newTestServer(t)
 	ts := httptest.NewServer(srv.AnthropicMessagesHandler())
@@ -495,7 +464,6 @@ func TestAnthropicMessagesAPI_CountTokens(t *testing.T) {
 	}
 }
 
-// TestAnthropicMessagesAPI_NonStreaming verifies non-streaming requests with tool calls.
 func TestAnthropicMessagesAPI_NonStreaming(t *testing.T) {
 	srv := newQwenTestServer(t)
 	planner := &mockQwenPlanner{
@@ -545,12 +513,10 @@ func TestAnthropicMessagesAPI_NonStreaming(t *testing.T) {
 		t.Fatalf("content blocks count = %d, want 2: %+v", len(msg.Content), msg.Content)
 	}
 
-	// Block 0: text
 	if msg.Content[0].Type != "text" || msg.Content[0].Text != "Checking files." {
 		t.Errorf("block[0] = %+v, want text 'Checking files.'", msg.Content[0])
 	}
 
-	// Block 1: tool_use
 	if msg.Content[1].Type != "tool_use" || msg.Content[1].Name != "read_file" {
 		t.Errorf("block[1] = %+v, want tool_use 'read_file'", msg.Content[1])
 	}
@@ -562,8 +528,6 @@ func TestAnthropicMessagesAPI_NonStreaming(t *testing.T) {
 	}
 }
 
-// TestAnthropicMessagesAPI_QwenXMLSyntax verifies that Qwen XML syntax (<function=...><parameter=...>)
-// is properly lifted into Anthropic tool_use blocks.
 func TestAnthropicMessagesAPI_QwenXMLSyntax(t *testing.T) {
 	raw := "I will inspect the file.\n<tool_call>\n<function=inspect_file>\n<parameter=path>\nmain.go\n</parameter>\n</function>\n</tool_call>"
 	prose, calls := ParseQwenToolCalls(raw, offeredWireNames("inspect_file"))
@@ -585,7 +549,6 @@ func TestAnthropicMessagesAPI_QwenXMLSyntax(t *testing.T) {
 	}
 }
 
-// TestAnthropicMessagesAPI_QwenChatMLTranslation verifies ChatML formatting helper functions.
 func TestAnthropicMessagesAPI_QwenChatMLTranslation(t *testing.T) {
 	msgs := []agent.Message{
 		{Role: agent.RoleUser, Content: "Hello"},
@@ -612,12 +575,10 @@ func TestAnthropicMessagesAPI_QwenChatMLTranslation(t *testing.T) {
 		t.Fatalf("translated len = %d, want 3", len(translated))
 	}
 
-	// Assistant message has <tool_call>
 	if !strings.Contains(translated[1].Content, "<tool_call>") || !strings.Contains(translated[1].Content, "get_weather") {
 		t.Errorf("translated[1] content = %q, want to contain <tool_call>", translated[1].Content)
 	}
 
-	// Tool message converted to user role with <tool_response>
 	if translated[2].Role != agent.RoleUser {
 		t.Errorf("translated[2] role = %q, want user", translated[2].Role)
 	}

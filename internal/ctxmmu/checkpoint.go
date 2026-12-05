@@ -12,25 +12,6 @@ import (
 	"time"
 )
 
-// checkpoint.go — In-place position-free prompt cache preservation on UMA (#463).
-//
-// When an agent stream pauses for tool execution, its physical KV cache page mappings
-// in the shared token pool (SharedTokenPool) and copy-on-write page tables (ForkManager / COWPageTable)
-// are pinned in-place in UMA DRAM. Uncommitted output headroom is returned to the pool immediately
-// via pool.ReleaseHeadroom(sessionID), freeing space for concurrent streams while preserving the
-// committed tokens and physical page blocks (via blk.Retain()).
-//
-// Sequence descriptors (~110 MB) snapshot the lightweight execution geometry:
-//  - Attention masks (attention geometry, causal / sliding window / quarantined IDs)
-//  - Recurrent DeltaNet state (S_t) across hybrid linear attention layers (~110 MB)
-//  - RoPE position offsets (position index, base frequency, scaling factor, mRoPE 3D offsets)
-//  - MTP draft state (speculative draft depth, draft tokens, accepted count, rollback state)
-//  - PrefixHash: cryptographic SHA-256 Merkle root over the session's token sequence and block digests
-//
-// Upon zero-copy resumption, RestoreInPlaceCheckpoint validates physical block coherence (VerifyCoherence)
-// and prefix hash integrity, restores position-free state with 0 bytes transferred over the bus, and
-// re-reserves the output headroom in SharedTokenPool.
-
 const (
 	// DefaultCheckpointTTL is the default time-to-live for an in-place session checkpoint (10 minutes).
 	DefaultCheckpointTTL = 10 * time.Minute
@@ -85,10 +66,6 @@ var (
 	// ErrInvalidAcceptedCount is returned when accepted count is out of bounds.
 	ErrInvalidAcceptedCount = errors.New("ctxmmu: invalid accepted token count")
 
-	// ErrNoRestorableState is returned when a descriptor claims committed tokens but
-	// retains neither a token sequence nor any physical or COW page backing it.
-	// Pool counters are capacity accounting, not state authority, so such a
-	// descriptor cannot be restored regardless of how self-consistent its hash is.
 	ErrNoRestorableState = errors.New("ctxmmu: descriptor claims committed tokens without restorable state")
 )
 
@@ -264,9 +241,6 @@ func (s *MTPDraftState) RecordDraft(tokens []int32, pages ...*PageBlock) {
 	}
 }
 
-// releaseDraftPagesLocked releases each reference retained by this draft state.
-// Acceptance does not transfer ownership; repeated page pointers have separate
-// retains. The caller holds the MTP mutex.
 func (s *MTPDraftState) releaseDraftPagesLocked() {
 	for _, dp := range s.DraftPages {
 		if dp == nil {
@@ -335,8 +309,6 @@ func (s *MTPDraftState) RollbackDraft() (freedPages int, err error) {
 	return freed, err
 }
 
-// SessionDescriptor encapsulates all lightweight sequence and physical block descriptors
-// needed for zero-copy resumption of a paused agent stream.
 type SessionDescriptor struct {
 	mu                       sync.RWMutex
 	SessionID                string                  `json:"session_id"`
@@ -396,8 +368,6 @@ func (d *SessionDescriptor) releasePinsLocked() {
 			}
 		}
 	}
-	// Recording a later round creates new draft references even after the base
-	// checkpoint pins have been released. Drain only that round on each cleanup.
 	mu := d.MTPState.getMutex()
 	mu.Lock()
 	defer mu.Unlock()
@@ -432,8 +402,6 @@ func (d *SessionDescriptor) SetExpiresAt(t time.Time) {
 	d.ExpiresAt = t
 }
 
-// ComputePrefixMerkleRoot computes a cryptographic SHA-256 Merkle root over the session's
-// token sequence, physical page block digests, and COW blocks.
 func ComputePrefixMerkleRoot(tokens []int32, blocks []*PhysicalKVBlock, cowBlocks []*PageBlock) [32]byte {
 	// Leaf 0: Token sequence hash
 	hTok := sha256.New()
@@ -530,8 +498,6 @@ func ComputePrefixMerkleRoot(tokens []int32, blocks []*PhysicalKVBlock, cowBlock
 	return root
 }
 
-// CheckpointManager orchestrates in-place position-free prompt cache preservation,
-// physical page retention, output headroom reclamation, and zero-copy resumption.
 type CheckpointManager struct {
 	mu          sync.RWMutex
 	mmu         *MMU
@@ -570,10 +536,6 @@ func (cm *CheckpointManager) DefaultTTL() time.Duration {
 	return cm.defaultTTL
 }
 
-// SetModelShape overrides the per-model architecture shape used when building
-// sequence descriptors. Callers serving a specific model resolve its shape
-// from the model catalog / provider abstraction at the engine layer and inject
-// it here; zero-valued fields fall back to DefaultModelShape.
 func (cm *CheckpointManager) SetModelShape(shape ModelShape) {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
@@ -587,9 +549,6 @@ func (cm *CheckpointManager) ModelShape() ModelShape {
 	return cm.modelShape
 }
 
-// SaveInPlaceCheckpoint preserves physical KV cache page mappings in-place,
-// reclaims uncommitted output headroom to the shared pool, retains physical blocks (blk.Retain()),
-// and captures a lightweight sequence descriptor.
 func (cm *CheckpointManager) SaveInPlaceCheckpoint(sessionID string) (*SessionDescriptor, error) {
 	if sessionID == "" {
 		return nil, ErrEmptySessionID
@@ -598,8 +557,6 @@ func (cm *CheckpointManager) SaveInPlaceCheckpoint(sessionID string) (*SessionDe
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
 
-	// Per-model architecture shape for the sequence descriptor below; unset
-	// fields already fell back to DefaultModelShape in SetModelShape/ctor.
 	shape := cm.modelShape.normalized()
 
 	var (
@@ -610,9 +567,6 @@ func (cm *CheckpointManager) SaveInPlaceCheckpoint(sessionID string) (*SessionDe
 		pinnedCOWBlocks []*PageBlock
 	)
 
-	// Step 1: Read SharedTokenPool usage. Uncommitted output headroom is reclaimed
-	// only after state authority is established below, so a rejected save never
-	// mutates capacity accounting for an unrelated session.
 	if cm.pool != nil {
 		committed, reserved = cm.pool.StreamUsage(sessionID)
 	}
@@ -655,11 +609,6 @@ func (cm *CheckpointManager) SaveInPlaceCheckpoint(sessionID string) (*SessionDe
 		}
 	}
 
-	// State authority: a restorable checkpoint must be sourced from a state owner.
-	// ForkManager and COWPageTable hold real token identity and KV pages;
-	// SharedTokenPool holds counts only, so positive pool counters are never proof
-	// that a session exists. Accounting without state would otherwise fabricate the
-	// token sequence and report a zero-copy restore of model state that never existed.
 	hasStateOwner := (cm.forkMgr != nil && cm.forkMgr.HasSession(sessionID)) ||
 		(cm.cowTable != nil && cm.cowTable.HasSession(sessionID))
 
@@ -674,8 +623,6 @@ func (cm *CheckpointManager) SaveInPlaceCheckpoint(sessionID string) (*SessionDe
 		return nil, ErrSessionNotFound
 	}
 
-	// Reclaim uncommitted output headroom now that the save will proceed. The pool
-	// contributes counts only; the token sequence above always comes from a state owner.
 	if cm.pool != nil {
 		cm.pool.ReleaseHeadroom(sessionID)
 	}
@@ -764,9 +711,6 @@ func (cm *CheckpointManager) SaveInPlaceCheckpoint(sessionID string) (*SessionDe
 	return desc, nil
 }
 
-// RestoreInPlaceCheckpoint validates prefix hash integrity and physical block coherence,
-// restores position-free state without moving KV data across the bus, and re-reserves output
-// headroom in SharedTokenPool.
 func (cm *CheckpointManager) RestoreInPlaceCheckpoint(sessionID string, desc *SessionDescriptor) error {
 	start := time.Now()
 
@@ -815,11 +759,6 @@ func (cm *CheckpointManager) RestoreInPlaceCheckpoint(sessionID string, desc *Se
 		return ErrPrefixHashMismatch
 	}
 
-	// Step 3: Fail closed on a descriptor whose only evidence is pool accounting.
-	// A descriptor claiming committed tokens with no token sequence and no retained
-	// physical or COW pages has no state to restore, even though its prefix hash is
-	// internally consistent. Validated before the headroom re-reserve so a rejected
-	// restore does not mutate pool capacity accounting.
 	if desc.CommittedTokens > 0 && len(desc.TokenSequence) == 0 &&
 		len(desc.PinnedBlocks) == 0 && len(desc.PinnedCOWBlocks) == 0 {
 		return ErrNoRestorableState
@@ -901,8 +840,6 @@ func (cm *CheckpointManager) RollbackMTPDraft(sessionID string) (int, error) {
 	return desc.RollbackMTPDraft()
 }
 
-// ReapExpiredCheckpoints scans all stored checkpoints and reaps those that have expired,
-// releasing any held physical block pins to prevent DRAM leaks. Returns the number of reaped checkpoints.
 func (cm *CheckpointManager) ReapExpiredCheckpoints(now time.Time) int {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()

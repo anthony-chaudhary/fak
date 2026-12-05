@@ -12,14 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/abi"
 )
 
-// TestAnthropicMessagesPassthroughStreamRateLimitedSurfacesNoBufferedDoubleHit pins the
-// `fak guard -- claude` rate-limit behavior end-to-end: when the real Anthropic API is
-// overloaded, the flagship streaming passthrough retries the 429 ITSELF (assertively,
-// bounded by FAK_PLANNER_MAX_ATTEMPTS) and, once it has exhausted that budget, surfaces a
-// real 429 + the upstream's Retry-After straight to the client — WITHOUT re-issuing the
-// same request through the buffered fallback, which would double the load on a (commonly
-// shared) upstream account on the very rate limit it just refused. The upstream-hit count
-// proves there is no second, buffered burst.
 func TestAnthropicMessagesPassthroughStreamRateLimitedSurfacesNoBufferedDoubleHit(t *testing.T) {
 	t.Setenv("FAK_PLANNER_MAX_ATTEMPTS", "2")
 	abi.ResetForTest()
@@ -52,8 +44,6 @@ func TestAnthropicMessagesPassthroughStreamRateLimitedSurfacesNoBufferedDoubleHi
 	}
 	defer resp.Body.Close()
 
-	// The client sees the REAL rate-limit status (not a generic 502, and not a silently
-	// degraded success), with the upstream's Retry-After echoed for its own backoff.
 	if resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("client status = %d, want 429", resp.StatusCode)
 	}
@@ -74,9 +64,6 @@ func TestAnthropicMessagesPassthroughStreamRateLimitedSurfacesNoBufferedDoubleHi
 		t.Fatalf("envelope = (%q, %q), want (upstream_rate_limited, rate_limit_error)", env.Error.Code, env.Error.Type)
 	}
 
-	// The decisive assertion: exactly FAK_PLANNER_MAX_ATTEMPTS upstream hits. The streaming
-	// passthrough retried twice and then surfaced the 429 — it did NOT fall through to the
-	// buffered path and fire a second 2-attempt burst (which would make this 4).
 	if got := atomic.LoadInt32(&hits); got != 2 {
 		t.Fatalf("upstream hit %d times, want 2 (streaming retries only — no buffered double-hit)", got)
 	}

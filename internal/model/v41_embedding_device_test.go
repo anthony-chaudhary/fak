@@ -8,8 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// This recorder gathers by copying cpu-ref table rows. Its DeviceMemory promise
-// tests routing only, never physical qualification.
 type v41EmbeddingGatherTestBackend struct {
 	*v41DenseTestBackend
 	calls    [][]int
@@ -69,9 +67,6 @@ func v41EmbeddingGatherOnly(s *Session) {
 	st.indexScoreHealth = nil
 }
 
-// Refs #13668. The token-embedding gather leaves the host: the panel is the
-// host panel bit for bit, the table is staged once, a selected failure fails
-// closed without host replay, and device-only refuses a table it cannot gather.
 // fak-test:runtime medium est=3s lane=default
 func TestV41EmbeddingGatherDeviceDispatch(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {

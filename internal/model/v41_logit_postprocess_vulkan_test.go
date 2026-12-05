@@ -1,9 +1,5 @@
 //go:build vulkan && (windows || linux) && cgo && !v41_logit_scale_witness
 
-// Run serially from the repository root with the coupled shader bundle:
-// FAK_VULKAN_SPIRV="$PWD/internal/compute/spirv" FAK_VULKAN_REQUIRE_DEVICE=1 go test -tags vulkan ./internal/model -run '^TestV41LogitPostprocessDeviceOnlyVulkan$' -count=1 -timeout=10m
-// Synthetic three-layer full-geometry fixtures; no checkpoint, coherence or performance claim.
-
 package model
 
 import (
@@ -17,14 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The ordinary Vulkan build links no logit seam. With the V4.1 Flash
-// postprocess (the identity) device-only admission names no logit op, and the
-// device-only head (final norm and projection on the device; its BF16 boundary
-// is the separate bf16-boundary op) returns the projection row unchanged,
-// bit-identical to a host-policy Vulkan session's head. A configured logit
-// scale is refused typed, at admission and, past it, at the head before any
-// host arithmetic.
-// Whole-forward greedy parity is TestV41DeviceForwardGreedyParityVulkan.
 // fak-test:justify why=integration when=changed:internal/model/**
 // fak-test:runtime slow est=30s lane=optin
 func TestV41LogitPostprocessDeviceOnlyVulkan(t *testing.T) {

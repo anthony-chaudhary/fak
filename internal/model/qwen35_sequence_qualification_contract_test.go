@@ -10,10 +10,6 @@ import (
 	"testing"
 )
 
-// TestCUDAQwen35SequenceQualificationSource checks the composition of the
-// CUDA-only qualification test without requiring a CUDA build. It is not a
-// device, numerical-parity, or execution-owner runtime witness.
-//
 // fak-test:runtime fast est=5ms lane=default
 func TestCUDAQwen35SequenceQualificationSource(t *testing.T) {
 	fset := token.NewFileSet()

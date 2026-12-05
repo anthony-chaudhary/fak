@@ -30,15 +30,6 @@ type v41AttentionPhysicalBackend interface {
 	UploadClass(compute.Tensor, compute.Dtype, compute.MemoryClass, string) compute.Tensor
 }
 
-// Deferred physical witness SOURCE. Use the same explicit opt-in and startup
-// profiling environment as TestVulkanV41SharedAttentionPhysical, and run serially.
-// The tiny synthetic models exercise public Prefill -> Step -> Prefill, with
-// other optional device callbacks disabled only in this test. Whole-architecture
-// strict refusal is unchanged: this is operation reachability, not device-only
-// execution, full-checkpoint quality, or performance qualification.
-// Bound: two two-layer models, four tokens each, H<=2, D<=512, <=40 contractions;
-// child deadline 90s. The cost estimate is unmeasured. Fixed before device runs:
-// contraction abs+rel=2e-5; normal-session logits abs+rel=1e-4.
 // fak-test:runtime integration est=90s lane=optin
 func TestV41SharedAttentionVulkan(t *testing.T) {
 	if os.Getenv("FAK_V41_SHARED_ATTENTION_WITNESS") != "1" {
@@ -85,7 +76,6 @@ func TestV41SharedAttentionVulkan(t *testing.T) {
 		}
 		return
 	}
-	// This witness pins the per-call upload contract; the KV mirror has its own.
 	v41ResidentKVDisabled = true
 	defer func() { v41ResidentKVDisabled = false }()
 	backend, ok := compute.Lookup("vulkan")
@@ -108,8 +98,6 @@ func TestV41SharedAttentionVulkan(t *testing.T) {
 		t.Fatal("host control must be cpu-ref")
 	}
 	t.Logf("identity=%+v device_type=%d; cost unmeasured; synthetic operation reachability only", identity.Identity, kind)
-	// Observe setup traffic explicitly. Pool draining below is a diagnostic
-	// ownership check, so these timings must never be used as performance data.
 	setup := device.UploadClass(compute.NewF32(compute.Default(), []int{2048}, make([]float32, 2048)), compute.F32, compute.MemoryActivation, "shared attention witness staging setup")
 	_ = device.Read(setup)
 	device.Free(setup)
@@ -225,8 +213,6 @@ func TestV41SharedAttentionVulkan(t *testing.T) {
 				v41AttentionPhysicalNear(t, "contraction", out, want, 2e-5)
 				lastOutput, lastCopy = out, slices.Clone(out)
 				t.Logf("layer=%d mode=%d selected_rows=%v calls=%d nonempty=%d actual=%+v", layer, request.mode, rows, calls, nonempty, observation)
-				// The caller owns its row and inverse-rotates it in place (model.py:781);
-				// keep the adapter's buffer private so only device work can change it.
 				return slices.Clone(out), nil
 			})
 			for phase, ids := range [][]int{{1, 2}, {3}, {4}} {
@@ -263,8 +249,6 @@ func TestV41SharedAttentionVulkan(t *testing.T) {
 	}
 	t.Logf("V41_ATTENTION_SESSION_PHYSICAL_COMPLETE nonempty_dispatches=%d identity=%+v", allNonempty, identity.Identity)
 	// TODO: actual native allocation/submission/fence/D2H/DEVICE_LOST injection
-	// requires a separately authorized driver-fault facility. Software fault
-	// controls elsewhere do not qualify those physical failure paths.
 }
 
 func v41AttentionPhysicalSnapshot(t *testing.T, backend compute.Backend) compute.BackendExecutionSnapshot {
@@ -276,7 +260,6 @@ func v41AttentionPhysicalSnapshot(t *testing.T, backend compute.Backend) compute
 	return snapshot
 }
 
-// Independent slot filtering: do not call production gather, mask or BF16 code.
 func v41AttentionPhysicalSelection(t *testing.T, r v41SharedAttentionRequest) (rows []int, values []float32, heads, dim int, scale float32) {
 	t.Helper()
 	r.kv = v41TestAttentionFlatKV(r)
@@ -474,8 +457,6 @@ func v41AttentionPhysicalMaskControls(t *testing.T, device v41AttentionPhysicalB
 			t.Fatalf("original input validation did not fail before device work: %s err=%v", bad, err)
 		}
 	}
-	// A genuine finite-input arithmetic fault maps duplicate slot 0 to original
-	// group 1. This is not an injected or fabricated driver failure.
 	broken := newSession()
 	beforeFault := v41AttentionPhysicalSnapshot(t, device)
 	profileFault := device.VulkanDebugDispatchProfileSnapshot()

@@ -7,21 +7,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/polymodel"
 )
 
-// Qwen35MTPTargetHidden returns the target model's final hidden state at the
-// last token in prefix. prefix is non-empty and is copied before the callback,
-// so the callback cannot corrupt the drafter's committed-prefix accounting.
-// The callback must return a real target hidden state; the MTP adapter never
-// substitutes an embedding or synthesizes one.
 type Qwen35MTPTargetHidden func(prefix []int) ([]float32, error)
 
-// Qwen35MTPTokenEmbedding returns the target model's input embedding for token.
-// Acquisition is deliberately caller-owned because Qwen35MTPForward requires
-// the exact current-token embedding, which is distinct from target hidden state.
 type Qwen35MTPTokenEmbedding func(token int) ([]float32, error)
 
-// Qwen35MTPDrafter setup and lifecycle errors that callers may match with
-// errors.Is. Runtime callback and forward failures retain their original error
-// as the innermost cause of Qwen35MTPDrafterError.
 var (
 	ErrQwen35MTPInvalidDraftLength = errors.New("model: Qwen3.8 MTP draft length must be positive")
 	ErrQwen35MTPMissingHidden      = errors.New("model: Qwen3.8 MTP target-hidden callback is required")
@@ -32,8 +21,6 @@ var (
 	ErrQwen35MTPDrafterClosed      = errors.New("model: Qwen3.8 MTP drafter is closed")
 )
 
-// Qwen35MTPDrafterError identifies the failed adapter stage and absolute token
-// position. Position is -1 for setup or lifecycle failures not tied to a token.
 type Qwen35MTPDrafterError struct {
 	Stage    string
 	Position int
@@ -64,17 +51,6 @@ type qwen35MTPDraftForward interface {
 
 type qwen35MTPDraftForwardFactory func() (qwen35MTPDraftForward, error)
 
-// Qwen35MTPDrafter owns a Qwen35MTPForward and adapts it to polymodel.Drafter.
-// It is intentionally single-threaded, matching polymodel.SpecDecode's call
-// pattern. Call Close when the speculative run is done; Close is idempotent.
-// Reset closes and recreates the owned forward, and is the only supported way
-// to clear a latched runtime error and reuse the adapter.
-//
-// Because polymodel.Drafter cannot return an error, Propose latches the first
-// callback or forward error and returns no proposal. The caller must check Err
-// after SpecDecodeGreedyWithDrafter returns and surface it. Returning no proposal
-// never substitutes a target/session drafter: polymodel merely verifies and
-// commits its own greedy token for that round.
 type Qwen35MTPDrafter struct {
 	k              int
 	targetHidden   Qwen35MTPTargetHidden
@@ -87,10 +63,6 @@ type Qwen35MTPDrafter struct {
 	closed         bool
 }
 
-// NewQwen35MTPDrafter constructs a polymodel drafter backed by the model's real
-// Qwen35MTPForward. draftLength is the maximum greedy MTP tokens returned per
-// call. The callbacks explicitly supply the target hidden state and target
-// current-token embedding required at every forwarded position.
 func NewQwen35MTPDrafter(m *Model, draftLength int, targetHidden Qwen35MTPTargetHidden, tokenEmbedding Qwen35MTPTokenEmbedding) (*Qwen35MTPDrafter, error) {
 	if m == nil {
 		return nil, &Qwen35MTPDrafterError{Stage: "setup", Position: -1, Err: qwen35MTPStateError("model", "non-nil model", "nil")}
@@ -130,8 +102,6 @@ func newQwen35MTPDrafter(draftLength int, targetHidden Qwen35MTPTargetHidden, to
 	}, nil
 }
 
-// Drafter returns the polymodel seam consumed by SpecDecodeGreedyWithDrafter.
-// The returned closure shares this adapter's lifecycle and error latch.
 func (d *Qwen35MTPDrafter) Drafter() polymodel.Drafter {
 	if d == nil {
 		return nilQwen35MTPDraft
@@ -139,9 +109,6 @@ func (d *Qwen35MTPDrafter) Drafter() polymodel.Drafter {
 	return d.Propose
 }
 
-// Propose returns up to the configured number of greedy MTP tokens. It is
-// exported mainly for direct lifecycle use; SpecDecodeGreedyWithDrafter callers
-// normally pass Drafter().
 func (d *Qwen35MTPDrafter) Propose(committed []int) []int {
 	if d == nil {
 		return nil
@@ -183,8 +150,6 @@ func (d *Qwen35MTPDrafter) Propose(committed []int) []int {
 	return draft
 }
 
-// Err returns the first runtime callback, forward, or misuse error. It is stable
-// until a successful Reset clears it; Close does not erase diagnostic state.
 func (d *Qwen35MTPDrafter) Err() error {
 	if d == nil {
 		return ErrQwen35MTPDrafterClosed
@@ -192,9 +157,6 @@ func (d *Qwen35MTPDrafter) Err() error {
 	return d.runtimeErr
 }
 
-// Reset discards all MTP KV state by closing and recreating the forward. Close
-// is not treated as a reset: a closed adapter cannot be reopened. A successful
-// Reset clears the prior runtime error and committed-prefix history.
 func (d *Qwen35MTPDrafter) Reset() error {
 	if d == nil || d.closed {
 		return &Qwen35MTPDrafterError{Stage: "reset", Position: -1, Err: ErrQwen35MTPDrafterClosed}
@@ -202,8 +164,6 @@ func (d *Qwen35MTPDrafter) Reset() error {
 	return d.recreateForward(true)
 }
 
-// Close releases the currently owned Qwen35MTPForward. It is idempotent. Any
-// forwards replaced by Reset or prefix divergence were closed at replacement.
 func (d *Qwen35MTPDrafter) Close() {
 	if d == nil || d.closed {
 		return
@@ -275,8 +235,6 @@ func (d *Qwen35MTPDrafter) latch(stage string, pos int, err error) {
 		return
 	}
 	d.runtimeErr = &Qwen35MTPDrafterError{Stage: stage, Position: pos, Err: err}
-	// A callback or forward failure leaves no proven reusable KV state. Close it
-	// now; Reset must create a fresh forward before another proposal can run.
 	if d.forward != nil {
 		d.forward.Close()
 		d.forward = nil

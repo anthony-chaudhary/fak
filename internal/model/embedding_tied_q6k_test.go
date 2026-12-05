@@ -8,12 +8,6 @@ import (
 	"testing"
 )
 
-// embedding_tied_q6k_test.go — fak#13567: a tied Q6_K token table is held ONCE (kqw + an aliasing
-// packed-embedding view) and serves both the row gather and the LM head. Proves (1) no f32 gather
-// table and no duplicate Q8 head remain, (2) gathered rows equal the dequantized table, (3) the
-// head equals an independent f32 reference projection, and (4) prefill, the decode loop and Step
-// all run on the shared table and agree with each other.
-
 func randomTiedQ6KRaw(t *testing.T, vocab, hidden int, seed int64) []byte {
 	t.Helper()
 	bb := kindQ6K.blockBytes()
@@ -23,7 +17,6 @@ func randomTiedQ6KRaw(t *testing.T, vocab, hidden int, seed int64) []byte {
 	for i := range raw {
 		raw[i] = byte(rng.Intn(256))
 	}
-	// Keep each block's f16 scale small and finite (same discipline as fillDownProjQ6KResident).
 	for o := 0; o < vocab*nblk; o++ {
 		raw[o*bb+bb-1] = 0x2C | (raw[o*bb+bb-1] & 0x03)
 	}
@@ -39,9 +32,6 @@ func dequantQ6KTableForTest(raw []byte, vocab, hidden int) []float32 {
 	return out
 }
 
-// tiedQ6KModelPair builds the legacy two-copy tied model (f32 gather table + native-Q8 head of
-// the dequantized Q6_K values) and the packed model (one shared Q6_K table) over identical
-// weights.
 func tiedQ6KModelPair(t *testing.T) (legacy, packed *Model, raw []byte, table []float32) {
 	t.Helper()
 	cfg := qwen35HybridQ4KTestCfg()
@@ -110,7 +100,6 @@ func TestTiedQ6KEmbeddingSharesOneResidentCopy(t *testing.T) {
 		t.Fatalf("MoEResidentWeightBytes = %d/%d/%v, want %d/0/true", replicated, expert, ok, r.TotalResidentBytes)
 	}
 
-	// Row gather equals the dequantized table, row for row.
 	row := make([]float32, cfg.HiddenSize)
 	for _, id := range []int{0, 1, 255, cfg.VocabSize - 1} {
 		if err := packed.Q2KEmbedding.GatherRow(id, row, 1); err != nil {
@@ -124,8 +113,6 @@ func TestTiedQ6KEmbeddingSharesOneResidentCopy(t *testing.T) {
 		}
 	}
 
-	// Head equals an independent f32 projection over the dequantized table (the int8 activation
-	// quantization of the resident GEMV is the only residual).
 	s := packed.NewSession()
 	s.Q4K = true
 	x := make([]float32, cfg.HiddenSize)
@@ -152,7 +139,6 @@ func TestTiedQ6KEmbeddingPrefillDecodeMatchLegacy(t *testing.T) {
 	legacy, packed, _, _ := tiedQ6KModelPair(t)
 	prompt := []int{3, 7, 11, 5, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61}
 
-	// Reference on the packed model: per-token decode loop + resident head.
 	ref := packed.NewSession()
 	ref.Q4K = true
 	var hidden []float32
@@ -169,7 +155,6 @@ func TestTiedQ6KEmbeddingPrefillDecodeMatchLegacy(t *testing.T) {
 	base := legacy.NewSession()
 	base.Q4K = true
 	baseLogits := base.Prefill(prompt)
-	// Same weights; the legacy head is a Q8 requant of the Q6_K values, so only quantization noise remains.
 	assertCosineAtLeast(t, "packed tied prefill vs legacy two-copy", baseLogits, gotLogits, 0.999)
 
 	next := argmax(gotLogits)
@@ -190,10 +175,6 @@ func hasNaN(xs []float32) bool {
 	return false
 }
 
-// TestTiedQ6KEmbeddingAdmitsHostQ4KSessionShapes: the loader selects the tied table by default,
-// so every host Q4K session shape the tools build must run, including MetalQ4K without the f32
-// Metal flag (rawdecode, modelbench, fakchat, the native scheduler). A non-Q4K session is refused
-// with a typed panic rather than reaching a missing Q8 head.
 func TestTiedQ6KEmbeddingAdmitsHostQ4KSessionShapes(t *testing.T) {
 	_, packed, _, _ := tiedQ6KModelPair(t)
 	prompt := []int{3, 7, 11, 5}
@@ -235,8 +216,6 @@ func TestTiedQ6KEmbeddingAdmitsHostQ4KSessionShapes(t *testing.T) {
 	}()
 }
 
-// TestResidentReportConcurrentWithLazyQ8Fill: health probes run ResidentReport while decode can
-// lazily quantize into q8w. Run under -race; the report must take q8Mu.
 func TestResidentReportConcurrentWithLazyQ8Fill(t *testing.T) {
 	m := NewSynthetic(qwen35HybridQ4KTestCfg())
 	m.Quantize()

@@ -63,7 +63,6 @@ func TestPositiveCompaction(t *testing.T) {
 			t.Fatalf("expected 4 retained turns, got %d", len(res.RetainedTurns))
 		}
 
-		// Retained: user turn, list_tables call, list_tables result, assistant finish
 		if res.RetainedTurns[0].Role != "user" {
 			t.Errorf("expected retained[0] to be user, got %s", res.RetainedTurns[0].Role)
 		}

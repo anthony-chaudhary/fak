@@ -13,8 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ctxmmu"
 )
 
-// ctxPagingBody is a benign ~20 KiB tool result: above the 4 KiB "other"-class page-out
-// threshold, far below the 1 MiB read/exec thresholds, and clean of every screen.
 var ctxPagingBody = strings.Repeat("func helper() int { return 42 }\n", 640)
 
 type ctxPagingRun struct {
@@ -139,8 +137,6 @@ func ctxPagingStubOrFail(t *testing.T, run ctxPagingRun, id string) {
 	}
 }
 
-// OpenCode Code Mode (read/shell/glob/execute, no restore tool) answering the current
-// turn with a nameless 20 KiB result: neither admission pass may stub it.
 func TestCtxPagingOpenCodeTrailingNamelessResultForwardedWhole(t *testing.T) {
 	run := runCtxPagingChat(t, []string{"read", "shell", "glob", "execute", "skill"}, []map[string]any{
 		{"role": "user", "content": "read the file"},
@@ -153,8 +149,6 @@ func TestCtxPagingOpenCodeTrailingNamelessResultForwardedWhole(t *testing.T) {
 	}
 }
 
-// An OLDER "other"-class result (a later assistant turn follows it) still is not paged
-// for a client with no restore tool: the stub would be an unrecoverable hole.
 func TestCtxPagingOpenCodeOlderResultNotPagedWithoutRestoreTool(t *testing.T) {
 	run := runCtxPagingChat(t, []string{"read", "shell", "glob", "execute", "skill"}, []map[string]any{
 		{"role": "user", "content": "run it"},
@@ -170,8 +164,6 @@ func TestCtxPagingOpenCodeOlderResultNotPagedWithoutRestoreTool(t *testing.T) {
 	}
 }
 
-// A client that declares the restore tool keeps paging for history, but never for the
-// result the current turn just asked for.
 func TestCtxPagingRestoreCapableClientPagesOnlyOlderResults(t *testing.T) {
 	run := runCtxPagingChat(t, []string{"fetch_doc", "fak_context_restore"}, []map[string]any{
 		{"role": "user", "content": "fetch both"},
@@ -187,7 +179,6 @@ func TestCtxPagingRestoreCapableClientPagesOnlyOlderResults(t *testing.T) {
 	}
 }
 
-// OpenCode spells the fak MCP restore tool fak_fak_context_restore; it counts as capable.
 func TestCtxPagingOpenCodeRestoreSpellingIsCapable(t *testing.T) {
 	run := runCtxPagingChat(t, []string{"read", "fetch_doc", "fak_fak_context_restore"}, []map[string]any{
 		{"role": "user", "content": "fetch"},
@@ -199,7 +190,6 @@ func TestCtxPagingOpenCodeRestoreSpellingIsCapable(t *testing.T) {
 	ctxPagingStubOrFail(t, run, "call_old")
 }
 
-// X-Fak-Ctx-Paging: off overrides a restore-capable request.
 func TestCtxPagingHeaderOffOverridesCapableClient(t *testing.T) {
 	run := runCtxPagingChat(t, []string{"fetch_doc", "fak_context_restore"}, []map[string]any{
 		{"role": "user", "content": "fetch both"},

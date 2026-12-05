@@ -79,8 +79,6 @@ func (b *routerCompletionBackend) V41RouterTopK(logits, bias compute.Tensor, row
 	return out, nil
 }
 
-// Actual cold and bound ordinary/resident router entries, under their real
-// execution owner. This does not traverse the legacy projection continuation.
 // fak-test:runtime medium est=2s lane=default
 func TestV41RouterCompletion(t *testing.T) {
 	v41SelectedRetirementCPU(t)
@@ -276,8 +274,6 @@ func TestV41RouterCompletion(t *testing.T) {
 						if loan != nil && fault != "cleanup-goexit" && len(loan.owned) != 0 {
 							t.Fatal("returned loan cleanup retained ownership")
 						}
-						// A Free Goexit deliberately interrupts the loan drain. Fixture cleanup
-						// owns the remaining handle; it is not evidence of production reclamation.
 						if loan != nil && fault == "cleanup-goexit" {
 							for _, tensor := range loan.owned {
 								if _, live := b.live[tensor.Buf()]; live {
@@ -294,8 +290,6 @@ func TestV41RouterCompletion(t *testing.T) {
 }
 func asRouterCompletionError(v any) error { e, _ := v.(error); return e }
 
-// The shared drain preserves legacy payload selection for callers that have
-// not migrated, including validity checks following a swallowed nil payload.
 // fak-test:runtime fast est=10ms lane=default
 func TestV41RouterLoanLegacySelection(t *testing.T) {
 	v41SelectedRetirementCPU(t)

@@ -1,11 +1,5 @@
 package ctxmmu_test
 
-// toolpages_test.go — witness suite for #2440's ctxmmu half: the tool-schema
-// page table's resident-set determinism and prefix-hash stability. The
-// compaction-survival byte-identity witness (the gateway seam) lives in
-// internal/gateway/toolpages_compaction_test.go; together the three named tests
-// are the issue's acceptance gate.
-
 import (
 	"bytes"
 	"context"
@@ -16,18 +10,11 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ctxmmu"
 )
 
-// toolSchema renders a plausible JSON schema body for a named tool, distinct per
-// (name, version) pair so distinct versions are distinct bytes.
 func toolSchema(name, version string) []byte {
 	return []byte(`{"name":"` + name + `","description":"` + name + ` v` + version +
 		`","input_schema":{"type":"object","properties":{"arg":{"type":"string"}}}}`)
 }
 
-// TestToolPages_ResidentSetDeterministic proves the per-turn resident set is a
-// pure function of (catalog, intent, max): identical across repeated calls,
-// across tables built in permuted registration order, and after dedup — and that
-// dedup is keyed by CONTENT HASH, never by tool name, so two versions of one
-// tool name are two pages that never collide.
 func TestToolPages_ResidentSetDeterministic(t *testing.T) {
 	type reg struct {
 		name string
@@ -53,12 +40,10 @@ func TestToolPages_ResidentSetDeterministic(t *testing.T) {
 	a := build([]int{0, 1, 2, 3, 4})
 	b := build([]int{4, 2, 0, 3, 1}) // permuted registration order
 
-	// Two versions of the same tool name are two distinct pages (dedup by hash).
 	if a.Len() != len(regs) {
 		t.Fatalf("catalog size = %d, want %d (two fak_read versions must be two pages)", a.Len(), len(regs))
 	}
 
-	// Re-registering identical bytes (any name) dedupes to the existing page.
 	if _, dedup := a.Register("fak_read", regs[0].body); !dedup {
 		t.Fatal("re-registering identical schema bytes must dedup")
 	}
@@ -96,18 +81,12 @@ func TestToolPages_ResidentSetDeterministic(t *testing.T) {
 		}
 	}
 
-	// The ranked order itself is deterministic and intent-led: "read" must rank a
-	// fak_read page first (name-part hit beats the canonical fallback order).
 	ranked := a.ResidentSet("read", 0)
 	if ranked[0].Name != "fak_read" {
 		t.Fatalf("intent \"read\": top page = %q, want fak_read", ranked[0].Name)
 	}
 }
 
-// TestToolPages_PrefixHashStable proves the splice commitment cannot move: the
-// prefix hash is independent of input order (canonical splice order), unchanged
-// across a REAL evict/re-fault paging event, and moves only when the resident
-// set genuinely changes.
 func TestToolPages_PrefixHashStable(t *testing.T) {
 	ctx := context.Background()
 	table := ctxmmu.NewToolPageTable(ctxmmu.New())
@@ -123,14 +102,11 @@ func TestToolPages_PrefixHashStable(t *testing.T) {
 		t.Fatal("prefix hash must be non-empty for a non-empty resident set")
 	}
 
-	// Input order must not matter: the splice order is canonical, not caller order.
 	permuted := []ctxmmu.ToolPage{resident[2], resident[0], resident[1]}
 	if got := ctxmmu.PrefixHash(permuted); got != h1 {
 		t.Fatalf("prefix hash depends on input order: %s vs %s", got, h1)
 	}
 
-	// A REAL paging event: evict one page through the capability-body pager, then
-	// re-fault it. The recomputed hash over the same selection must not move.
 	victim := resident[1]
 	if !table.Evict(ctx, victim.Hash) {
 		t.Fatalf("evict of %s must succeed with the blob CAS backend registered", victim.Name)
@@ -152,7 +128,6 @@ func TestToolPages_PrefixHashStable(t *testing.T) {
 		t.Fatalf("prefix hash moved across a RE-FAULT: %s vs %s", got, h1)
 	}
 
-	// Sanity: the hash is a real commitment — a different resident set moves it.
 	if got := ctxmmu.PrefixHash(resident[:2]); got == h1 {
 		t.Fatal("a smaller resident set must yield a different prefix hash")
 	}

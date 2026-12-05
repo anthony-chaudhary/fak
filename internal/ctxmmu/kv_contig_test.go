@@ -42,7 +42,6 @@ func TestContig_LayoutRoundtrip(t *testing.T) {
 			}
 			cache := NewContigKVCache(cfg)
 
-			// 1. Transform Strided -> Blocked [N_blocks, 64, N_heads, D_head]
 			if err := cache.TransformStridedToBlocked(kOrig, vOrig, tc.numTokens, tc.numHeads, tc.headDim); err != nil {
 				t.Fatalf("TransformStridedToBlocked failed: %v", err)
 			}
@@ -55,7 +54,6 @@ func TestContig_LayoutRoundtrip(t *testing.T) {
 				t.Errorf("TotalTokens = %d, want %d", cache.TotalTokens(), tc.numTokens)
 			}
 
-			// Verify block metadata
 			for b := 0; b < cache.NumBlocks(); b++ {
 				blk, err := cache.ReadBlock(b)
 				if err != nil {
@@ -74,13 +72,11 @@ func TestContig_LayoutRoundtrip(t *testing.T) {
 				}
 			}
 
-			// 2. Transform Blocked -> Strided (inverse)
 			kRestored, vRestored, err := cache.TransformBlockedToStrided(tc.numTokens)
 			if err != nil {
 				t.Fatalf("TransformBlockedToStrided failed: %v", err)
 			}
 
-			// 3. Assert zero numerical drift (bit-exact identity)
 			if !bytes.Equal(kOrig, kRestored) {
 				t.Fatalf("Key tensor numerical drift detected: restored bytes do not match original strided bytes")
 			}
@@ -100,7 +96,6 @@ func TestContig_16ChannelSymmetryAndEntropy(t *testing.T) {
 	}
 	cache := NewContigKVCache(cfg)
 
-	// 1. Contiguous layout: 16 of 16 sub-channels active, entropy ~ 1.0
 	contigProfile := cache.ChannelAccessProfile(true)
 	if contigProfile.ActiveSubChannels != 16 {
 		t.Errorf("contig ActiveSubChannels = %d, want 16", contigProfile.ActiveSubChannels)
@@ -127,7 +122,6 @@ func TestContig_16ChannelSymmetryAndEntropy(t *testing.T) {
 		t.Errorf("contig IsContiguous = false, want true")
 	}
 
-	// 2. Strided layout: 4 of 16 sub-channels active, 12 idled, entropy < 0.25
 	stridedProfile := cache.ChannelAccessProfile(false)
 	if stridedProfile.ActiveSubChannels != 4 {
 		t.Errorf("strided ActiveSubChannels = %d, want 4", stridedProfile.ActiveSubChannels)
@@ -154,7 +148,6 @@ func TestContig_16ChannelSymmetryAndEntropy(t *testing.T) {
 		t.Errorf("strided DominantChannelRatio = %.4f, want >= 0.90", stridedProfile.DominantChannelRatio)
 	}
 
-	// Channel counts verification: 12 channels must have 0 counts
 	zeroCountChannels := 0
 	for _, cnt := range stridedProfile.ChannelCounts {
 		if cnt == 0 {
@@ -175,7 +168,6 @@ func TestContig_BlockAllocationAndAppend(t *testing.T) {
 	}
 	cache := NewContigKVCache(cfg)
 
-	// Step 1: Pre-allocate 128 tokens (2 blocks of 64)
 	allocated := cache.AllocateBlocks(128)
 	if allocated != 2 {
 		t.Fatalf("AllocateBlocks(128) = %d, want 2", allocated)
@@ -189,7 +181,6 @@ func TestContig_BlockAllocationAndAppend(t *testing.T) {
 
 	tokenBytes := cfg.NumHeads * cfg.HeadDim * BytesPerF16
 
-	// Step 2: Append 50 tokens (into block 0)
 	k50 := make([]byte, 50*tokenBytes)
 	v50 := make([]byte, 50*tokenBytes)
 	rng := rand.New(rand.NewSource(42))
@@ -206,7 +197,6 @@ func TestContig_BlockAllocationAndAppend(t *testing.T) {
 		t.Errorf("NumBlocks after 50 = %d, want 2 (pre-allocated)", cache.NumBlocks())
 	}
 
-	// Verify ReadToken for token 25
 	kTok25, vTok25, err := cache.ReadToken(25)
 	if err != nil {
 		t.Fatalf("ReadToken(25) failed: %v", err)
@@ -220,7 +210,6 @@ func TestContig_BlockAllocationAndAppend(t *testing.T) {
 		t.Errorf("ReadToken(25) value mismatch")
 	}
 
-	// Step 3: Append 30 tokens (14 into block 0, 16 into block 1)
 	k30 := make([]byte, 30*tokenBytes)
 	v30 := make([]byte, 30*tokenBytes)
 	rng.Read(k30)
@@ -236,7 +225,6 @@ func TestContig_BlockAllocationAndAppend(t *testing.T) {
 		t.Errorf("NumBlocks after 80 = %d, want 2", cache.NumBlocks())
 	}
 
-	// Block 0 should now be full (64 tokens), Block 1 should have 16 tokens
 	b0, _ := cache.ReadBlock(0)
 	if b0.NumTokens != 64 {
 		t.Errorf("block 0 NumTokens = %d, want 64", b0.NumTokens)
@@ -246,7 +234,6 @@ func TestContig_BlockAllocationAndAppend(t *testing.T) {
 		t.Errorf("block 1 NumTokens = %d, want 16", b1.NumTokens)
 	}
 
-	// Step 4: Append 70 tokens (48 into block 1, 22 into new block 2)
 	k70 := make([]byte, 70*tokenBytes)
 	v70 := make([]byte, 70*tokenBytes)
 	rng.Read(k70)
@@ -267,7 +254,6 @@ func TestContig_BlockAllocationAndAppend(t *testing.T) {
 		t.Errorf("block 2 NumTokens = %d, want 22", b2.NumTokens)
 	}
 
-	// Step 5: Read roundtrip and check bit-exact equality with combined input
 	var allK, allV []byte
 	allK = append(allK, k50...)
 	allK = append(allK, k30...)
@@ -297,7 +283,6 @@ func TestContig_OutOfBoundsValidations(t *testing.T) {
 	}
 	cache := NewContigKVCache(cfg)
 
-	// Block reads on empty cache
 	if _, err := cache.ReadBlock(-1); err == nil {
 		t.Errorf("ReadBlock(-1) expected error, got nil")
 	}
@@ -305,7 +290,6 @@ func TestContig_OutOfBoundsValidations(t *testing.T) {
 		t.Errorf("ReadBlock(0) on empty cache expected error, got nil")
 	}
 
-	// Token reads on empty cache
 	if _, _, err := cache.ReadToken(-1); err == nil {
 		t.Errorf("ReadToken(-1) expected error, got nil")
 	}
@@ -313,23 +297,19 @@ func TestContig_OutOfBoundsValidations(t *testing.T) {
 		t.Errorf("ReadToken(0) on empty cache expected error, got nil")
 	}
 
-	// Allocate 1 block
 	cache.AllocateBlocks(64)
 	if _, err := cache.ReadBlock(1); err == nil {
 		t.Errorf("ReadBlock(1) out-of-range expected error, got nil")
 	}
 
-	// Append negative tokens
 	if err := cache.AppendTokens(nil, nil, -1); err == nil {
 		t.Errorf("AppendTokens(-1) expected error, got nil")
 	}
 
-	// Append buffer length mismatch
 	if err := cache.AppendTokens([]byte{1, 2}, []byte{1}, 1); err == nil {
 		t.Errorf("AppendTokens with buffer length mismatch expected error, got nil")
 	}
 
-	// TransformStridedToBlocked with invalid geometries
 	if err := cache.TransformStridedToBlocked(nil, nil, -5, 8, 128); err == nil {
 		t.Errorf("TransformStridedToBlocked with negative tokens expected error, got nil")
 	}
@@ -343,7 +323,6 @@ func TestContig_OutOfBoundsValidations(t *testing.T) {
 		t.Errorf("TransformStridedToBlocked with invalid buffer length expected error, got nil")
 	}
 
-	// TransformBlockedToStrided bounds
 	if _, _, err := cache.TransformBlockedToStrided(-1); err == nil {
 		t.Errorf("TransformBlockedToStrided(-1) expected error, got nil")
 	}
@@ -364,13 +343,11 @@ func TestContig_CoalescedBurstMetrics(t *testing.T) {
 	numTokens := 64
 	metrics := cache.CoalescedBurstMetrics(numTokens)
 
-	// 64 tokens * 8 heads * 128 dim * 2 bytes * 2 (K+V) = 262,144 bytes
 	expectedBytes := int64(64 * 8 * 128 * 2 * 2)
 	if metrics.TotalBytes != expectedBytes {
 		t.Errorf("TotalBytes = %d, want %d", metrics.TotalBytes, expectedBytes)
 	}
 
-	// 262,144 bytes / 32 bytes per 256-bit burst = 8192 transactions
 	expectedBursts := expectedBytes / LPDDR5XBurstBytes
 	if metrics.BurstTransactions != expectedBursts {
 		t.Errorf("BurstTransactions = %d, want %d", metrics.BurstTransactions, expectedBursts)
@@ -402,7 +379,6 @@ func TestContig_ConcurrentAccess(t *testing.T) {
 
 	tokenBytes := cfg.NumHeads * cfg.HeadDim * BytesPerF16
 
-	// Seed initial 32 tokens
 	kInit := make([]byte, 32*tokenBytes)
 	vInit := make([]byte, 32*tokenBytes)
 	_ = cache.AppendTokens(kInit, vInit, 32)

@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// This is the original two-pass prefill body, intentionally independent of the
-// fused helper. It keeps the explicit f64 FMA expression as the arithmetic oracle.
 func qwen35DecayReadSerialOracle(st, kn, mem []float32, g float32, kHd, vHd int) {
 	for i := range st {
 		st[i] *= g
@@ -117,8 +115,6 @@ func TestQwen35PrefillDecayReadDeclinesWithoutWrites(t *testing.T) {
 	}
 }
 
-// This witnesses consumer wiring to the existing opt-in operation, NOT scalar
-// versus hardware numeric qualification. It is authored but has not been run.
 func TestQwen35PrefillVectorizedConsumerMatchesExistingOperation(t *testing.T) {
 	t.Setenv("FAK_VECTORIZED_DELTANET", "1")
 	if !HasVectorizedDeltaNetFor(128, 128) {

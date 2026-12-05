@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// CPU orchestration fixture: physical chunk records are expanded only inside
-// this fake transport. No native dispatch, status fill or GPU parity is claimed.
 type v41ActivationChunkWitness struct {
 	*v41ExpertPanelRowWitness
 	chunks                  map[compute.Buffer][]error
@@ -216,8 +214,6 @@ func TestV41ActivationChunkConsumer(t *testing.T) {
 		failure := &compute.BackendError{Backend: "fixture", Site: "packed cleanup", Err: errors.New("release")}
 		b.packedCleanupPanic = failure
 		out, o, e := s.v41RoutedExpertCohort(0, "ffn.experts.0", inputs[:8], weights[:8])
-		// The single packed allocation belongs to chunk start, rather than
-		// eight independent row owners. Its release panic precedes row 1.
 		if out != nil || o != v41RoutedExpertError || !errors.Is(e, failure) || !s.BackendSessionClosed() {
 			t.Fatalf("grouped cleanup boundary changed: %v", e)
 		}

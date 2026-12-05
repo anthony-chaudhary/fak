@@ -54,8 +54,6 @@ type DetokenizeResponse struct {
 	Content string `json:"content"`
 }
 
-// LlamaCppBackend provides the backing state and tokenizer for the
-// llama.cpp-shaped HTTP endpoints (/props, /slots, /tokenize, /detokenize).
 type LlamaCppBackend interface {
 	Props(ctx context.Context) (LlamaCppProps, error)
 	Slots(ctx context.Context) ([]LlamaCppSlot, error)
@@ -63,8 +61,6 @@ type LlamaCppBackend interface {
 	Detokenize(ctx context.Context, req DetokenizeRequest) (DetokenizeResponse, error)
 }
 
-// NewLlamaCppRouter returns an http.Handler serving /props, /slots, /tokenize,
-// and /detokenize against backend.
 func NewLlamaCppRouter(backend LlamaCppBackend) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/props", func(w http.ResponseWriter, r *http.Request) {

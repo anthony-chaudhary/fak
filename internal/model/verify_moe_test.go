@@ -15,12 +15,6 @@ func verifyMoERowsBitEqual(t *testing.T, what string, want, got [][]float32) {
 	}
 }
 
-// TestVerifyForwardMoEChainMatchesSerial pins the batched verify lane for the admitted MoE
-// subset (prefillBatchedMoEOK) to the serial Step loop bit-for-bit: every draft row's
-// logits and every layer's K/Kraw/V. Verify runs as a single pass (no per-token blockStep
-// attention), and a tree mask that admits exactly the causal chain reproduces the chain.
-// Before this lane, verifyForwardBatchedOK refused every MoE arch, so the chain took the
-// sequential fallback and the tree verify returned nil. [SW-VERIFIED]
 // fak-test:runtime fast est=100ms lane=default
 func TestVerifyForwardMoEChainMatchesSerial(t *testing.T) {
 	cfg := prefillBatchedMoETestConfig()
@@ -57,10 +51,6 @@ func TestVerifyForwardMoEChainMatchesSerial(t *testing.T) {
 	verifyMoERowsBitEqual(t, "causal-mask tree verify", want, treeRows)
 }
 
-// TestVerifyForwardMoEExcludedKeepsSequential pins the admission boundary: an MoE arch
-// with an axis the batched verify does not model, and an admitted arch whose session
-// carries target-hidden capture or a residual hook, stay on the sequential Step fallback
-// (chain still matches Step bit-for-bit; tree verify declines). [SW-VERIFIED]
 // fak-test:runtime fast est=100ms lane=default
 func TestVerifyForwardMoEExcludedKeepsSequential(t *testing.T) {
 	prompt := []int{3, 17, 5, 23, 41}

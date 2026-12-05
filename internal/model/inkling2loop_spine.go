@@ -8,30 +8,18 @@ import (
 	"strings"
 )
 
-// Inkling 2 Mini (Thinking Machines, model_type "inkling2_loop") is a looped MoE:
-// 24 stored layers in four attention-residual blocks of six, where the middle
-// two blocks (layers 6..17) run three passes per token with gated cross-pass
-// messages, so a token makes 48 layer visits. None of fak's forward paths
-// implement the loop, attention residuals, relative-bias attention or the
-// short convolutions; the generic Config decode flattens text_config into
-// something that looks like an ordinary MoE, so without this spine the
-// checkpoint would classify onto a generic path and decode garbage.
 const (
 	inkling2LoopEnvelopeType = "inkling2_loop"
 	inkling2LoopTextType     = "inkling2_loop_text"
 	inkling2LoopArchitecture = "Inkling2LoopForConditionalGeneration"
 )
 
-// Inkling2LoopOSSRoutes names the upstream engines that run inkling2_loop at
-// the revisions where looped support first landed.
 var Inkling2LoopOSSRoutes = []string{
 	"llama.cpp@29b52d398b (GGUF, src/models/inkling2-loop.cpp)",
 	"vllm@ab18334a4f (HF safetensors, vllm/models/inkling2/nvidia/loop.py)",
 	"sglang PR #51926 (HF safetensors)",
 }
 
-// Inkling2LoopPasses is the loop schedule from text_config.loop_config. CoreEnd
-// is exclusive.
 type Inkling2LoopPasses struct {
 	CoreStart int  `json:"core_start"`
 	CoreEnd   int  `json:"core_end"`
@@ -46,10 +34,6 @@ type Inkling2LoopMTPConfig struct {
 	TargetLayerIDs  []int `json:"target_layer_ids"`
 }
 
-// Inkling2LoopConfig is the pinned identity and geometry of an inkling2_loop
-// checkpoint. One spine covers both released checkpoints: Inkling-2-Mini
-// (fixed three passes) and TML-d24-varloop-research (is_varloop, trained on
-// one to five passes, three by default).
 type Inkling2LoopConfig struct {
 	ModelType              string
 	TextModelType          string
@@ -150,9 +134,6 @@ func ParseInkling2LoopConfig(data []byte) (Inkling2LoopConfig, error) {
 	return cfg, cfg.Validate()
 }
 
-// Validate refuses any drift from the released geometry. The loop core must
-// sit on attention-residual block boundaries, because the cross-pass message
-// reads whole blocks.
 func (c Inkling2LoopConfig) Validate() error {
 	if c.ModelType != inkling2LoopEnvelopeType || c.TextModelType != inkling2LoopTextType || c.Architecture != inkling2LoopArchitecture {
 		return fmt.Errorf("inkling2_loop config: unsupported identity %q/%q/%q", c.ModelType, c.TextModelType, c.Architecture)
@@ -207,16 +188,11 @@ func inkling2LoopExpectedLocalLayers(layers, block int) []int {
 	return out
 }
 
-// LayerVisits is the number of layer applications per token: prelude and coda
-// once, the core NumPasses times.
 func (c Inkling2LoopConfig) LayerVisits() int {
 	core := c.Loop.CoreEnd - c.Loop.CoreStart
 	return c.NumHiddenLayers - core + core*c.Loop.NumPasses
 }
 
-// WithLoadPasses returns a copy of c with a load-time loop_num_passes override
-// for varloop checkpoints (1..N). Non-varloop checkpoints reject any override
-// other than their fixed pass count.
 func (c Inkling2LoopConfig) WithLoadPasses(passes int) (Inkling2LoopConfig, error) {
 	if passes < 1 {
 		return c, &Inkling2LoopPassesError{Requested: passes, Max: c.Loop.NumPasses}
@@ -228,9 +204,6 @@ func (c Inkling2LoopConfig) WithLoadPasses(passes int) (Inkling2LoopConfig, erro
 	return c, c.Validate()
 }
 
-// WithRequestPasses validates a per-request loop_num_passes (0 keeps loaded,
-// otherwise 1..c.Loop.NumPasses on varloop checkpoints) and returns the
-// effective config.
 func (c Inkling2LoopConfig) WithRequestPasses(requested int) (Inkling2LoopConfig, error) {
 	if requested == 0 {
 		return c, nil
@@ -245,8 +218,6 @@ func (c Inkling2LoopConfig) WithRequestPasses(requested int) (Inkling2LoopConfig
 	return c, nil
 }
 
-// DSparkTapAllowed reports whether the checkpoint's MTP DSpark tap layers fit
-// within the layer visits of a request running with passes.
 func (c Inkling2LoopConfig) DSparkTapAllowed(passes int) error {
 	reqCfg, err := c.WithRequestPasses(passes)
 	if err != nil {
@@ -266,8 +237,6 @@ func (c Inkling2LoopConfig) IsLooped(layer int) bool {
 	return layer >= c.Loop.CoreStart && layer < c.Loop.CoreEnd
 }
 
-// ExpertPrecision is the released per-layer expert format: NVFP4 everywhere
-// except the last four layers, which were trained and shipped in MXFP8.
 func (c Inkling2LoopConfig) ExpertPrecision(layer int) string {
 	if layer >= c.NumHiddenLayers-4 {
 		return "MXFP8"
@@ -320,10 +289,6 @@ var inkling2LoopRequiredTensors = map[string]Inkling2LoopTensor{
 	"model.llm.layers.23.mlp.experts.w2_weight":        {[]int{128, 2304, 1152}, "F8_E4M3"},
 }
 
-// ValidateInkling2LoopTensorInventory checks a pinned header inventory against
-// the geometry, including the NVFP4/MXFP8 split: NVFP4 experts pack two values
-// per U8 with F8_E4M3 block scales, MXFP8 experts are F8_E4M3 with U8 (E8M0)
-// scales.
 func ValidateInkling2LoopTensorInventory(cfg Inkling2LoopConfig, inv Inkling2LoopTensorInventory) error {
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -353,15 +318,11 @@ func ValidateInkling2LoopTensorInventory(cfg Inkling2LoopConfig, inv Inkling2Loo
 	return nil
 }
 
-// UnsupportedInkling2LoopExecutionError is the typed refusal for running an
-// inkling2_loop checkpoint on fak's native forward.
 type UnsupportedInkling2LoopExecutionError struct {
 	Engine       string
 	ModelType    string
 	Architecture string
-	// Backend is the compute backend that was asked to run it; empty means the
-	// generic native forward, which has no looped path on any backend.
-	Backend string
+	Backend      string
 }
 
 func (e *UnsupportedInkling2LoopExecutionError) Error() string {
@@ -381,9 +342,6 @@ func (c Inkling2LoopConfig) NativeExecution() error {
 	return &UnsupportedInkling2LoopExecutionError{Engine: "fak-native", ModelType: c.ModelType, Architecture: c.Architecture}
 }
 
-// IsInkling2Loop reports whether a generically decoded Config is an
-// inkling2_loop checkpoint. The wrapper model_type overlays text_config, so
-// either spelling identifies the family.
 func (c Config) IsInkling2Loop() bool {
 	return c.ModelType == inkling2LoopEnvelopeType || c.ModelType == inkling2LoopTextType
 }

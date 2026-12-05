@@ -1,37 +1,10 @@
 package model
 
-// Engram hashing in this file is adapted from antirez/ds4 at
-//
-// MIT License
-// Copyright (c) 2026 The ds4.c authors
-// Copyright (c) 2023-2026 The ggml authors
-// Copyright (c) 2023 DeepSeek
-// Permission is hereby granted, free of charge, to any person obtaining a copy
-// of this software and associated documentation files (the "Software"), to deal
-// in the Software without restriction, including without limitation the rights
-// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-// copies of the Software, and to permit persons to whom the Software is
-// furnished to do so, subject to the following conditions:
-//
-// The above copyright notice and this permission notice shall be included in all
-// copies or substantial portions of the Software.
-//
-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-// SOFTWARE.
-
 import (
 	"fmt"
 	"math"
 )
 
-// V41EngramLayout is the checkpoint-materialized hash layout. TokenMap,
-// Multipliers, and Primes are conversion artifacts: the runtime deliberately
-// does not reproduce the tokenizer normalization or NumPy RNG that made them.
 type V41EngramLayout struct {
 	TokenMap        []uint32
 	CompressedVocab uint32
@@ -43,8 +16,6 @@ type V41EngramLayout struct {
 	HeadsPerNgram   int
 }
 
-// V41EngramHashState carries the newest MaxNgramSize-1 compressed token IDs.
-// A negative entry is a sequence boundary. Use Clone for an independent snapshot.
 type V41EngramHashState struct {
 	layout V41EngramLayout
 	tail   []int64
@@ -126,9 +97,6 @@ func (l V41EngramLayout) validate() error {
 	return nil
 }
 
-// Hash maps tokens to flattened [token][layer][ngram-head] table row IDs.
-// A false mask entry breaks n-grams at that position. Invalid input leaves the
-// state unchanged, which makes chunk retry deterministic.
 func (s *V41EngramHashState) Hash(tokens []int, mask []bool) ([]uint32, error) {
 	if s == nil {
 		return nil, fmt.Errorf("model: nil V4.1 Engram hash state")
@@ -136,9 +104,6 @@ func (s *V41EngramHashState) Hash(tokens []int, mask []bool) ([]uint32, error) {
 	return s.hashLayers(tokens, mask, 0, len(s.layout.Rows))
 }
 
-// hashLayers computes only the requested contiguous layer range. Cold forwards
-// consume one layer at a time; hashing other layers here would repeat all-layer
-// work at every Engram injection. Hash retains the public all-layer contract.
 func (s *V41EngramHashState) hashLayers(tokens []int, mask []bool, first, end int) ([]uint32, error) {
 	layout := s.layout
 	if mask != nil && len(mask) != len(tokens) {
@@ -198,8 +163,6 @@ func (s *V41EngramHashState) hashLayers(tokens []int, mask []bool, first, end in
 	return out, nil
 }
 
-// GatherV41EngramRows resolves flattened hash output through one bounded cache
-// per Engram layer, preserving token/layer/column order.
 func GatherV41EngramRows(caches []*V41EngramRowCache, rows []uint32, columnsPerLayer int) ([][]byte, error) {
 	if len(caches) == 0 || columnsPerLayer <= 0 || columnsPerLayer > math.MaxInt/len(caches) {
 		return nil, fmt.Errorf("model: invalid V4.1 Engram row gather geometry")

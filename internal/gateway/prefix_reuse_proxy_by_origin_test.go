@@ -16,10 +16,6 @@ func proxyTurn(prompt int, details *agent.UsageTokenDetails, timings *agent.Timi
 	}
 }
 
-// TestProxyPrefixReuseByOriginReadsCacheNAndKeepsUnreportedUnknown pins the llama-server
-// proxy path: cached_tokens and timings.cache_n both feed the by-origin split, a turn with
-// neither is unknown (never cold), and vendor passthrough stays out.
-//
 // fak-test:runtime fast est=50ms
 func TestProxyPrefixReuseByOriginReadsCacheNAndKeepsUnreportedUnknown(t *testing.T) {
 	s := newTestServer(t)

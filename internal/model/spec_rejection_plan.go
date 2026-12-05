@@ -6,8 +6,6 @@ import (
 	"math"
 )
 
-// SpecResidualMode selects the rejection residual used by a stochastic
-// speculative round. The zero value is the lossless Leviathan-Chen rule.
 type SpecResidualMode uint8
 
 const (
@@ -22,25 +20,15 @@ var (
 	ErrSpecRejectionProbability = errors.New("model: speculative rejection probability row is invalid")
 )
 
-// SpecProbabilityRow preserves a sampler's token-index weights and the exact
-// mass used by its inverse CDF. Weights need not be normalized. In particular,
-// ordinary target sampling must not round these through float32 log probabilities.
 type SpecProbabilityRow struct {
 	Weights []float64
 	Mass    float64
 }
 
-// SpecRejectionPlanInput is the immutable evidence for one stochastic round.
-// TargetLogProbs has exactly K+1 rows: one row for each draft decision and a
-// final row for the bonus decision. StepOffset is the absolute request-local
-// draft position, so separate rounds cannot reuse keyed draws.
 type SpecRejectionPlanInput struct {
-	DraftTokens    []int
-	DraftEvidence  []DraftTokenEvidence
-	TargetLogProbs [][]float32
-	// TargetProbabilityRows is mutually exclusive with TargetLogProbs and
-	// requires original ProcessedQ and an admitted SamplingLaw. The legacy log-probability route
-	// retains its existing float32 decisions and keyed streams.
+	DraftTokens             []int
+	DraftEvidence           []DraftTokenEvidence
+	TargetLogProbs          [][]float32
 	TargetProbabilityRows   []SpecProbabilityRow
 	RequestKey              uint64
 	StepOffset              int
@@ -48,9 +36,6 @@ type SpecRejectionPlanInput struct {
 	DraftProbabilityPenalty float32
 }
 
-// SpecRejectionPlan is a side-effect-free decision. A caller may commit
-// AcceptedTokens and CorrectionToken only after its grammar/state transaction
-// accepts them; otherwise it can discard this plan without rollback work here.
 type SpecRejectionPlan struct {
 	AcceptedTokens  []int
 	CorrectionToken int
@@ -60,8 +45,6 @@ type SpecRejectionPlan struct {
 	NextStep        int
 }
 
-// BuildSpecRejectionPlan validates complete stochastic evidence and derives one
-// keyed rejection-sampling decision without mutating any input slice.
 func BuildSpecRejectionPlan(in SpecRejectionPlanInput) (SpecRejectionPlan, error) {
 	k := len(in.DraftTokens)
 	if k == 0 || len(in.DraftEvidence) != k {
@@ -167,9 +150,6 @@ func buildSpecRejectionProbabilityPlan(in SpecRejectionPlanInput, evidence []Dra
 			return SpecRejectionPlan{}, fmt.Errorf("%w: target row %d: %v", ErrSpecRejectionProbability, i, err)
 		}
 	}
-	// Validate every q row before any decision, including rows after a possible
-	// early rejection. Derive the producer's actual finite-grid CDF law rather
-	// than silently normalizing or interpreting raw float32 q as exact masses.
 	drafts := make([][]float64, len(evidence))
 	for i, row := range evidence {
 		if len(row.ProcessedQ) == 0 {
@@ -221,10 +201,6 @@ func buildSpecRejectionProbabilityPlan(in SpecRejectionPlanInput, evidence []Dra
 	return plan, nil
 }
 
-// expandDraftSamplingLaw derives exact dyadic masses of the actual Qwen38
-// producer, including rounded float32 rows with mass just above/below one.
-// The target and rejection decisions still use finite 53-bit draws: this is
-// not a claim of universal real-arithmetic losslessness or seeded identity.
 func expandDraftSamplingLaw(row DraftTokenEvidence, vocab int) ([]float64, error) {
 	if row.SamplingLaw != DraftSamplingLawQwen38UnitCDF24 {
 		return nil, errors.New("unsupported draft sampling law")
@@ -235,16 +211,12 @@ func expandDraftSamplingLaw(row DraftTokenEvidence, vocab int) ([]float64, error
 	previous := 0
 	for j, probability := range row.ProcessedQ {
 		cumulative += float64(probability)
-		// There are ceil(CDF * draws) grid points strictly below CDF. Keep
-		// original compact-row order; expansion must happen after counting.
 		boundary := min(draws, max(previous, int(math.Ceil(cumulative*draws))))
 		if j == len(row.ProcessedQ)-1 {
 			boundary = draws // SampleFromDistribution's last-index fallback.
 		}
 		count := boundary - previous
 		if probability == 0 && count > 0 {
-			// The producer refuses a selected raw-zero-q token. Admitting this
-			// row would condition the proposal distribution on non-refusal.
 			return nil, errors.New("zero-q fallback changes the proposal law")
 		}
 		coordinate := j
@@ -271,8 +243,6 @@ func validateSpecProbabilityRow(row SpecProbabilityRow, vocab int) error {
 		}
 		sum += weight
 	}
-	// Truncation may accumulate mass in ranked rather than token-index order.
-	// Retain that exact mass; this tolerance validates it without replacing it.
 	if math.IsInf(sum, 0) || math.Abs(sum-row.Mass) > 1e-12*row.Mass {
 		return errors.New("target weights do not match sampling mass")
 	}

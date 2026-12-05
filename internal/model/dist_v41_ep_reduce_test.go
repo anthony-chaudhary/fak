@@ -54,9 +54,6 @@ func v41EPTestCollective(g *DistComm) *v41ExpertParallelCollective {
 	return &v41ExpertParallelCollective{g: g, timeout: time.Second}
 }
 
-// One real TCP round per case checks original slot bytes, the single root
-// reduction, final bits on every rank, and actual socket bytes against counters.
-// These small software fixtures make no link-speed or device-TPS claim.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41ExpertParallelRootReduceTCP(t *testing.T) {
 	owners, _ := ExpertParallelPlan(10, 3)
@@ -255,7 +252,6 @@ func TestV41ExpertParallelRootReduceMalformedTCP(t *testing.T) {
 					var err error
 					switch mode {
 					case "trailing":
-						// Keep the frame size right but advertise a shorter vector.
 						binary.LittleEndian.PutUint32(payload[1:5], uint32(len(part)-1))
 						err = writeFrame(g.coord, payload)
 					case "oversize":
@@ -422,9 +418,6 @@ type v41EPRootScopeBackend struct {
 
 func (b *v41EPRootScopeBackend) ForwardExecutionOwner() *sync.Mutex { return &b.owner }
 
-// The actual Session/coordinator path keeps the root's existing execution
-// scope through the selected sum and its failure cleanup. This software owner
-// witness does not advertise DeviceMemory or qualify a physical backend.
 // fak-test:runtime medium est=2s lane=default
 func TestV41ExpertParallelRootSelectedSumSession(t *testing.T) {
 	t.Run("error", func(t *testing.T) { v41EPRootSelectedSumSession(t, nil) })
@@ -516,14 +509,10 @@ type v41EPFailedReplyConn struct {
 }
 
 func (c v41EPFailedReplyConn) Write(p []byte) (int, error) {
-	// Leave a genuine partial frame on the wire before reporting failure.
 	n, _ := c.Conn.Write(p[:min(2, len(p))])
 	return n, c.cause
 }
 
-// TCP cannot retract a row already received by an earlier peer. A later
-// response failure must invalidate the group and every subsequent round;
-// it does not promise an atomic all-rank rollback without a commit protocol.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41ExpertParallelRootResponseWriteFailure(t *testing.T) {
 	owners, _ := ExpertParallelPlan(10, 3)

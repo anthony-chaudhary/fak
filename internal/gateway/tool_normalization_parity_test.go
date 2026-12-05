@@ -13,9 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// dialectFoldCapturePlanner records the tool catalog each served turn hands the
-// planner, so a handler test can assert which folded serving input a mounted
-// dialect actually delivered.
 type dialectFoldCapturePlanner struct {
 	comp *agent.Completion
 	mu   sync.Mutex
@@ -40,21 +37,9 @@ func (p *dialectFoldCapturePlanner) last() []agent.ToolDef {
 	return p.got[len(p.got)-1]
 }
 
-// TestDialectToolNormalizationParity pins the shared serving-input tool contract:
-// the same logical tool catalog declared on the OpenAI chat wire (nested
-// function objects), the OpenAI Responses wire (flat function items), and the
-// Anthropic Messages wire (name/description/input_schema) must all fold through
-// one normalization pass into byte-identical agent.ToolDef slices — empty names
-// drop, exact duplicates keep the first occurrence, and an MCP legacy
-// mcp__fak__X entry loses to its canonical mcp__fak_guard__X counterpart
-// regardless of declaration order. Dialect capability checks stay distinct; this
-// is the serving-input half of the seam only.
 func TestDialectToolNormalizationParity(t *testing.T) {
 	const params = `{"type":"object","properties":{"q":{"type":"string"}},"required":["q"]}`
 
-	// One logical catalog, spelled in each dialect's own wire shape. Six
-	// declarations: a plain tool, an exact duplicate of it, an empty-named
-	// declaration, a legacy+canonical MCP pair, and a standalone legacy tool.
 	chatFragment := `[` +
 		`{"type":"function","function":{"name":"search_kb","description":"Search the knowledge base","parameters":` + params + `}},` +
 		`{"type":"function","function":{"name":"search_kb","description":"Duplicate must lose","parameters":{}}},` +
@@ -95,9 +80,6 @@ func TestDialectToolNormalizationParity(t *testing.T) {
 		},
 	}
 
-	// Preserve every wire declaration before the serving-input fold, including
-	// the duplicate and empty name that normalization must later remove. Relate
-	// the decoded catalog to these fixture entries, not a frozen total.
 	wantDeclarations := []agent.ToolDef{
 		want[0],
 		{Type: "function", Function: agent.ToolDefFunction{Name: "search_kb", Description: "Duplicate must lose", Parameters: json.RawMessage("{}")}},
@@ -130,8 +112,6 @@ func TestDialectToolNormalizationParity(t *testing.T) {
 		if err := json.Unmarshal([]byte(`{"model":"m","input":"hi","tools":`+responsesFragment+`}`), &respReq); err != nil {
 			t.Fatalf("decode responses body: %v", err)
 		}
-		// Inspect the decoded Responses fields before its production mapping
-		// normalizes them. This test projection must not drop or reorder tools.
 		decodedResponses := make([]agent.ToolDef, len(respReq.Tools))
 		for i, tool := range respReq.Tools {
 			decodedResponses[i] = agent.ToolDef{
@@ -163,7 +143,6 @@ func TestDialectToolNormalizationParity(t *testing.T) {
 	})
 
 	t.Run("canonical MCP namespace wins regardless of order", func(t *testing.T) {
-		// The same legacy+canonical pair with the canonical entry declared FIRST.
 		chatRev := `[` +
 			`{"type":"function","function":{"name":"mcp__fak_guard__fak_read","description":"Canonical read","parameters":{}}},` +
 			`{"type":"function","function":{"name":"mcp__fak__fak_read","description":"Legacy read","parameters":{}}}` +
@@ -207,12 +186,6 @@ func TestDialectToolNormalizationParity(t *testing.T) {
 	})
 
 	t.Run("mounted routes hand the planner the folded catalog", func(t *testing.T) {
-		// Downstream of the fold the harness re-sorts the catalog and the
-		// compaction machinery injects its own recall-page tools, so assert the
-		// fold's closed contract as properties of whatever the planner received:
-		// no empty names, no duplicate survivor, the legacy MCP pair member gone,
-		// and each surviving client tool present exactly once with its winning
-		// description and parameter bytes.
 		assertFoldedWire := func(t *testing.T, wire string, got []agent.ToolDef) {
 			t.Helper()
 			count := make(map[string]int)
@@ -247,9 +220,6 @@ func TestDialectToolNormalizationParity(t *testing.T) {
 					t.Errorf("%s route: tool %q reached the planner %d times, want exactly 1", wire, name, count[name])
 					continue
 				}
-				// The planner-facing schema is key-canonicalized on purpose (prefix-cache
-				// determinism, normalizeHarnessPrefix / CanonicalizeToolDefs), so compare the
-				// schema by canonical JSON rather than by the fixture's authored key order.
 				g := byName[name]
 				if g.Function.Description != w.Function.Description || !reflect.DeepEqual(canonicalizeJSONRaw(g.Function.Parameters), canonicalizeJSONRaw(w.Function.Parameters)) {
 					t.Errorf("%s route: tool %q content = desc=%q params=%s, want desc=%q params=%s", wire, name, g.Function.Description, g.Function.Parameters, w.Function.Description, w.Function.Parameters)

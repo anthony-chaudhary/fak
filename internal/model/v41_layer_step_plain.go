@@ -6,9 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41PlainLayerStep carries one plain per-layer position from the mHC collapse
-// through its deferred MoE finish, so each phase can stay a small method while
-// the work's scalar and finish callbacks see the same values the prepare built.
 type v41PlainLayerStep struct {
 	m              *Model
 	l, pos         int
@@ -32,9 +29,7 @@ type v41PlainLayerStep struct {
 	ffnMix      v41MHCMix
 	picks       []routePick
 	kvCommitted bool
-	// spill is the pending host routed sum of a graded spilled layer
-	// (v41_spill_overlap.go); routed sets it and finish joins it.
-	spill *v41SpillOverlap
+	spill       *v41SpillOverlap
 }
 
 func (m *Model) prepareV41PlainLayerStep(l int, x []float32, streams [][]float32, pos int, layerState *V41AttentionState, scratch *v41ProjScratch) (work *v41LayerStepWork, err error) {
@@ -56,11 +51,6 @@ func (m *Model) prepareV41PlainLayerStep(l int, x []float32, streams [][]float32
 	return work, err
 }
 
-// v41PlainAttentionContinuation owns one lane's suspended attention work. It
-// does not own the transaction journal or publish the window. A successful
-// resume transfers resident cleanup to the returned layer work; close after
-// that transfer cannot retire the work's resources. Lifecycle lives in the
-// already-allocated lane state, so value copies cannot duplicate ownership.
 type v41PlainAttentionContinuation struct {
 	st       *v41PlainLayerStep
 	input    []float32
@@ -144,8 +134,6 @@ func (m *Model) prepareV41PlainAttention(l int, x []float32, streams [][]float32
 	return v41PlainAttentionContinuation{st: st, input: input, project: projectOutput, gateBias: gateBias}, nil
 }
 
-// resume consumes a projected row exactly once. It preserves the original
-// trace, FFN-input and routing order, before the original layer work can commit.
 func (a *v41PlainAttentionContinuation) resume(projected []float32) (work *v41LayerStepWork, err error) {
 	return a.resumeProjected(projected, true)
 }
@@ -170,8 +158,6 @@ func (a *v41PlainAttentionContinuation) resumeProjected(projected []float32, val
 	if err := st.ffnInput(); err != nil {
 		return nil, err
 	}
-	// Capture the immutable bias slice, not the continuation's address: the
-	// router can retain its callback through the projection continuation.
 	gateBias := a.gateBias
 	st.picks, err = m.v41RouterPicksForStep(l, st.ffnX, m.Cfg.HiddenSize, st.routeCfg, full, scratch, func() []float32 { return gateBias })
 	if err != nil {
@@ -247,8 +233,6 @@ func (st *v41PlainLayerStep) collapseMHC(attnNorm, mixScale, mixBase []float32) 
 	if err != nil {
 		return err
 	}
-	// The reduced path pre-collapses four identical copies of the normalized
-	// input, byte-identical to v41Layer's seq==1 branch.
 	streams4 := st.streams
 	if !st.full {
 		streams4 = [][]float32{xn, xn, xn, xn}
@@ -345,18 +329,11 @@ func (st *v41PlainLayerStep) projectQKV(qLat []float32, prefixHandled bool) ([]f
 	return q, nil
 }
 
-// visibleKeys returns the ordered absolute key rows this position attends. The
-// retained tail is derived from ring occupancy, min(nextWindowPos, windowSize)
-// rows ending at nextWindowPos, rather than retainedWindowRows, which
-// seedTemporal sets but the incremental Step does not grow.
 func (st *v41PlainLayerStep) visibleKeys() ([]int32, error) {
 	l, pos := st.l, st.pos
 	windowKeys := v41PlainWindowKeys(pos, st.m.Cfg.windowForLayer(l))
 	retainedRows := st.layerState.retainedTailRowCount()
 	retainedLo := pos - retainedRows
-	// A GLOBAL layer whose prefix outgrew the ring, or a LOCAL window wider than
-	// the ring, has lost its oldest visible keys; contracting the surviving tail
-	// would emit logits from a truncated context, so refuse before the commit.
 	if len(windowKeys) > 0 {
 		if firstVisible := int(windowKeys[0]); firstVisible < retainedLo {
 			return nil, v41StageErr(v41StageAttention, l,
@@ -364,8 +341,6 @@ func (st *v41PlainLayerStep) visibleKeys() ([]int32, error) {
 					ErrV41ForwardStage, l, pos, retainedRows, firstVisible, int(windowKeys[len(windowKeys)-1]), firstVisible, retainedLo))
 		}
 	}
-	// The window list is freshly owned; filtering writes only at or behind the
-	// current read index, so no second decode-layer key buffer is needed.
 	visibleKeys := windowKeys[:0]
 	for _, k := range windowKeys {
 		if int(k) < pos {
@@ -386,8 +361,6 @@ func (st *v41PlainLayerStep) visibleKeys() ([]int32, error) {
 func (st *v41PlainLayerStep) attentionInput(q, sink []float32, visibleKeys []int32) ([]float32, error) {
 	m, l, pos, cfg, scratch, layerState := st.m, st.l, st.pos, st.m.Cfg, st.scratch, st.layerState
 	hd, nH := cfg.HeadDim, cfg.NumHeads
-	// The ring is not advanced until this layer succeeds; no borrowed row
-	// reaches a callback.
 	flatKV, err := layerState.stepWindowKV(l, pos, visibleKeys, st.kv)
 	if err != nil {
 		return nil, err
@@ -531,8 +504,6 @@ func (st *v41PlainLayerStep) postMix(moe []float32, posted bool) ([][]float32, e
 	return v41MHCPostObserved(delta, residual, st.mix.post, st.mix.comb, st.scratch.v41StepMHCObserver())
 }
 
-// commitKV appends the projected KV row once: position 0 seeds the empty state
-// through Prefill, later positions append through Step. Both are atomic.
 func (st *v41PlainLayerStep) commitKV() error {
 	if st.kvCommitted {
 		return nil
@@ -550,8 +521,6 @@ func (st *v41PlainLayerStep) commitKV() error {
 	return nil
 }
 
-// commit appends the KV row unless it was published early, then writes the
-// caller's x/streams. A failure leaves the state unchanged.
 func (st *v41PlainLayerStep) commit(next [][]float32) error {
 	if err := st.commitKV(); err != nil {
 		return err

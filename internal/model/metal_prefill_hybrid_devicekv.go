@@ -10,15 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 )
 
-// AdmitDeviceKV sizes a device-resident KV triple for a walk that ends at context
-// `tokens` and attaches it to the backend, so Qwen35MetalForwardSequence routes
-// full-attention layers through FullAttentionDevice. One triple is shared by every
-// full-attention layer (layer l's rows at l*layerStride). When the session already
-// holds a host prefix (`base = s.Cache.Len() > 0`, an append), each layer's
-// existing KRaw/KPost/V rows are uploaded into the triple first, so the device walk
-// continues the same prefix the host walk would have re-uploaded per panel.
-// Returns nil (decline, fail-open) for an unsupported session, an unallocatable
-// geometry, or an already-attached walk, leaving host KV/state unmutated.
 func (b *metalQwen35GDNSequenceBackend) AdmitDeviceKV(s *Session, tokens int) *metalgemm.DeviceKV {
 	if b == nil || s == nil || s.M == nil || tokens <= 0 {
 		return nil
@@ -71,8 +62,6 @@ func (b *metalQwen35GDNSequenceBackend) AdmitDeviceKV(s *Session, tokens int) *m
 	if kv == nil {
 		return nil
 	}
-	// Seed an append's existing prefix into the device triple so the first panel's
-	// attention sees it. Layer l occupies ordinal*layerStride rows on each side.
 	if base > 0 {
 		want := base * kvWidth
 		stride := kv.LayerStride()
@@ -114,9 +103,6 @@ func (b *metalQwen35GDNSequenceBackend) AdmitDeviceKV(s *Session, tokens int) *m
 	return kv
 }
 
-// DetachDeviceKV clears and returns the walk's device KV pair. It touches no host
-// KV/state, so a caller that declines the device path after admitting can detach
-// and free the pair without any host mutation.
 func (b *metalQwen35GDNSequenceBackend) DetachDeviceKV() *metalgemm.DeviceKV {
 	if b == nil {
 		return nil
@@ -202,14 +188,6 @@ func (b *metalQwen35GDNSequenceBackend) invalidateDeviceKV() {
 	}
 }
 
-// ReconcileDeviceKV downloads the device triple once and appends each
-// full-attention layer's newly-written rows to the host cache, restoring the host
-// cache contract the decode path depends on after a device-resident panel walk.
-// `base` is the host prefix length the walk started from (s.Cache.Len() before the
-// walk) and `rows` is how many rows the panels actually appended; the device rows
-// [base, base+rows) are the ones absent from the host cache. Every layer's host
-// rows are staged first and only committed once ALL layers validate, so a geometry
-// mismatch leaves the host cache byte-identical (fail-closed).
 func (b *metalQwen35GDNSequenceBackend) ReconcileDeviceKV(s *Session, base, rows int) error {
 	if b == nil || s == nil || s.M == nil {
 		return errors.New("metalgemm: device KV reconcile without a session")
@@ -227,10 +205,6 @@ func (b *metalQwen35GDNSequenceBackend) ReconcileDeviceKV(s *Session, base, rows
 	if kvWidth <= 0 || stride <= 0 || rows <= 0 || (base+rows)*kvWidth > stride {
 		return fmt.Errorf("metalgemm: device KV reconcile geometry mismatch: base=%d rows=%d kvWidth=%d stride=%d", base, rows, kvWidth, stride)
 	}
-	// The device triple holds exactly the three host rows the walk appended: side 0
-	// KRaw (pre-norm key), side 1 KPost (the attention prefix) and side 2 V. Layer l
-	// occupies rows [l*stride, l*stride+stride); this walk wrote [base, base+rows)
-	// of that slice, so stage those rows and commit only once every download passed.
 	type layerRows struct {
 		layer          int
 		kraw, kpost, v []float32
@@ -265,8 +239,6 @@ func (b *metalQwen35GDNSequenceBackend) ReconcileDeviceKV(s *Session, base, rows
 	return nil
 }
 
-// qwen35DecodeKVCapacity is denseDecodeKVCapacity for the hybrid's attend-only decode
-// mirror, which holds only the full-attention layers' KPost and V sides.
 func qwen35DecodeKVCapacity(cfg Config, attnLayers, need int, limitBytes int64) int {
 	capTokens := 2 * need
 	if capTokens < need+256 {
@@ -285,11 +257,6 @@ func qwen35DecodeKVCapacity(cfg Config, attnLayers, need int, limitBytes int64) 
 	return capTokens
 }
 
-// prepareDecodeMirror returns the decode mirror holding exactly the host cache's Len()
-// full-attention rows with room for `need`, catching up rows the host appended outside
-// the graph (prompt prefill, a declined token) and reallocating plus reseeding after a
-// cache mutation or when `need` outgrows it. It returns the bytes it uploaded. nil
-// declines to the host-prefix attention; FAK_QWEN35_DECODE_DKV=0 forces that.
 func (b *metalQwen35GDNSequenceBackend) prepareDecodeMirror(s *Session, need int) (*metalgemm.DeviceKV, uint64) {
 	if os.Getenv("FAK_QWEN35_DECODE_DKV") == "0" || s.Cache.quantized() {
 		b.invalidateDecodeMirror()
@@ -351,8 +318,6 @@ func (b *metalQwen35GDNSequenceBackend) prepareDecodeMirror(s *Session, need int
 	return b.decodeKV, seeded
 }
 
-// advanceDecodeMirror records the row a committed decode token appended on the device
-// once the host cache holds the same row.
 func (b *metalQwen35GDNSequenceBackend) advanceDecodeMirror(s *Session) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

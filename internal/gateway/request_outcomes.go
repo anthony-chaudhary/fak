@@ -25,8 +25,6 @@ type requestOutcomeKey struct {
 	owner, traceID, traceparent string
 }
 
-// Only scalar identity and timing survive a request. Never retain a request,
-// completion, native decode summary, credential, error, or transcript here.
 type requestOutcomeRecord struct {
 	key               requestOutcomeKey
 	sequence          uint64
@@ -34,10 +32,6 @@ type requestOutcomeRecord struct {
 	outcome, source   string
 }
 
-// This is a lossy, process-local view, not a retry-safety authority. Production
-// keys include a fresh server-minted span and have exactly one terminal producer.
-// First-terminal wins: duplicate offers never replace or refresh a retained row.
-// Contention drops a NEW offer without affecting unrelated retained history.
 type requestOutcomeStore struct {
 	mu                           sync.Mutex
 	rows                         map[requestOutcomeKey]requestOutcomeRecord
@@ -125,8 +119,6 @@ func (s *requestOutcomeStore) lookup(key requestOutcomeKey, now time.Time) (requ
 	}
 }
 
-// Malformed query strings also select the mandatory-auth path. URL.Query would
-// silently drop malformed identity parameters and restore the legacy live read.
 func requestOutcomeQuery(r *http.Request) (url.Values, bool, error) {
 	if r.URL.Path != "/v1/fak/observation/requests" {
 		return nil, false, nil
@@ -204,11 +196,6 @@ func (s *Server) handleRequestOutcome(w http.ResponseWriter, r *http.Request, va
 	writeJSON(w, http.StatusNotFound, out)
 }
 
-// Capture the ACTUALLY selected planner before invoking completeServed. A clean
-// return with request-owned NativeDecode is positive native generation evidence.
-// Normalized finish text, custom/proxy summaries, errors and cancellation are not.
-// The single finalizer is called just after settlement; its deferred fallback
-// covers early exits/panics. Later socket failures/cancellation cannot replace it.
 func (s *Server) beginRequestOutcome(ctx context.Context, owner, acceptedTrace string, headers http.Header) func(*agent.Completion, error) {
 	selected, native := s.chatPlanner(ctx).(*agent.InKernelPlanner)
 	key := requestOutcomeKey{owner, acceptedTrace, headers.Get(traceparentHeader)}

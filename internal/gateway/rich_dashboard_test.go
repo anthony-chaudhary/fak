@@ -78,8 +78,6 @@ func TestRichDashboardDormantUntilFirstClickThenRedirects(t *testing.T) {
 		!strings.Contains(body, "After a Docker or host restart") {
 		t.Fatalf("first click = %d %q, want progress render", first.Code, first.Body.String())
 	}
-	// Keep activation pending until the progress render has been witnessed.
-	// An immediately successful probe can otherwise race ensure's snapshot.
 	close(probeRelease)
 	waitDashboardState(t, m, "ready")
 
@@ -106,8 +104,6 @@ func TestRichDashboardConcurrentClicksDeduplicateStart(t *testing.T) {
 		}
 		return nil
 	}
-	// Bypass environment/host discovery so this test witnesses the manager's
-	// single-flight transition independently of Docker availability.
 	m.dockerAvailable = func() bool { return true }
 
 	var starts atomic.Int32
@@ -239,9 +235,6 @@ func TestRichDashboardCloseStopsOnlyOwnedStack(t *testing.T) {
 
 func testServerWithRichDashboards(t *testing.T, m *richDashboardManager) *Server {
 	t.Helper()
-	// Tests in this package assemble isolated ABI registries with ResetForTest.
-	// Re-register the dashboard fixture's dependency at its construction seam so
-	// test-file and execution order cannot decide whether "mock" is available.
 	abi.RegisterEngine("mock", engine.MockEngine)
 	s, err := New(Config{EngineID: "mock", Model: "m", Provider: "openai"})
 	if err != nil {
@@ -642,7 +635,6 @@ func TestRichDashboardClientBaseURL(t *testing.T) {
 	})
 
 	t.Run("helper level unit verification", func(t *testing.T) {
-		// Verify isLoopbackHost
 		loopbacks := []string{
 			"localhost", "localhost.", "LocalHost", "127.0.0.1", "127.0.0.2", "127.255.255.255",
 			"::1", "[::1]", "[::1]:8080", "127.0.0.1:8080", "localhost:8080",
@@ -662,7 +654,6 @@ func TestRichDashboardClientBaseURL(t *testing.T) {
 			}
 		}
 
-		// Verify stripPort
 		stripPortCases := []struct {
 			in   string
 			want string
@@ -686,7 +677,6 @@ func TestRichDashboardClientBaseURL(t *testing.T) {
 			}
 		}
 
-		// Verify clientDashboardBaseURL & clientBaseURL
 		req := httptest.NewRequest(http.MethodGet, "/", nil)
 		req.Host = "192.168.1.200:8080"
 		if got := clientDashboardBaseURL("", req); got != "http://192.168.1.200:3000" {
@@ -696,35 +686,29 @@ func TestRichDashboardClientBaseURL(t *testing.T) {
 			t.Fatalf("clientBaseURL(\"\", req) = %q, want http://192.168.1.200:3000", got)
 		}
 
-		// Non-loopback IPv6 with brackets
 		reqIPv6 := httptest.NewRequest(http.MethodGet, "/", nil)
 		reqIPv6.Host = "[2001:db8::1]:8080"
 		if got := clientDashboardBaseURL("http://localhost:3000", reqIPv6); got != "http://[2001:db8::1]:3000" {
 			t.Fatalf("clientDashboardBaseURL IPv6 = %q, want http://[2001:db8::1]:3000", got)
 		}
 
-		// Custom base port retention
 		if got := clientDashboardBaseURL("http://localhost:3005", req); got != "http://192.168.1.200:3005" {
 			t.Fatalf("clientDashboardBaseURL custom port = %q, want http://192.168.1.200:3005", got)
 		}
 
-		// Custom path retention
 		if got := clientDashboardBaseURL("http://localhost:3000/grafana/", req); got != "http://192.168.1.200:3000/grafana" {
 			t.Fatalf("clientDashboardBaseURL custom path = %q, want http://192.168.1.200:3000/grafana", got)
 		}
 
-		// Nil request
 		if got := clientDashboardBaseURL("http://localhost:3000", nil); got != "http://localhost:3000" {
 			t.Fatalf("clientDashboardBaseURL nil request = %q, want http://localhost:3000", got)
 		}
 
-		// Manager clientBaseURL method with nil manager
 		var nilMgr *richDashboardManager
 		if got := nilMgr.clientBaseURL(req); got != "http://192.168.1.200:3000" {
 			t.Fatalf("nilMgr.clientBaseURL = %q, want http://192.168.1.200:3000", got)
 		}
 
-		// Manager clientBaseURL method with non-nil manager
 		mgr := newRichDashboardManager(RichDashboardConfig{BaseURL: "http://localhost:3000"})
 		defer mgr.close()
 		if got := mgr.clientBaseURL(req); got != "http://192.168.1.200:3000" {
@@ -734,9 +718,6 @@ func TestRichDashboardClientBaseURL(t *testing.T) {
 }
 
 func TestGrafanaReverseProxy(t *testing.T) {
-	// 1. GET /grafana/api/health proxies to upstream mock Grafana and returns HTTP 200.
-	// 3. Headers and query parameters are preserved through the proxy.
-	// 4. Upstream receives X-Forwarded-Host, X-Forwarded-Proto, and X-Forwarded-Prefix.
 	t.Run("proxies request, preserves headers and query, sets forwarded headers", func(t *testing.T) {
 		var (
 			recPath            string
@@ -773,7 +754,6 @@ func TestGrafanaReverseProxy(t *testing.T) {
 		defer m.close()
 		s := testServerWithRichDashboards(t, m)
 
-		// Test 1: GET /grafana/api/health proxies to upstream mock Grafana and returns HTTP 200.
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/grafana/api/health", nil)
 		req.Host = "fak.local:8080"
@@ -798,7 +778,6 @@ func TestGrafanaReverseProxy(t *testing.T) {
 			t.Fatalf("X-Forwarded-Prefix = %q, want /grafana", recForwardedPrefix)
 		}
 
-		// Test 3 & 4: Headers and query parameters preserved through the proxy
 		rec = httptest.NewRecorder()
 		req = httptest.NewRequest(http.MethodGet, "/grafana/api/datasources?query=active&limit=50", nil)
 		req.Host = "fak.local:8080"
@@ -819,7 +798,6 @@ func TestGrafanaReverseProxy(t *testing.T) {
 		}
 	})
 
-	// 2. GET /?dashboard=rich&uid=fak-gateway-observability redirects with HTTP 303 to relative path /grafana/d/fak-gateway-observability
 	t.Run("redirects with relative path when proxy is enabled", func(t *testing.T) {
 		m := newRichDashboardManager(RichDashboardConfig{
 			ProxyGrafana:       true,
@@ -844,7 +822,6 @@ func TestGrafanaReverseProxy(t *testing.T) {
 			t.Fatalf("Location = %q, want %q", got, wantLoc)
 		}
 
-		// Also verify through s.Handler()
 		rec = httptest.NewRecorder()
 		req = httptest.NewRequest(http.MethodGet, "/?dashboard=rich&uid=fak-gateway-observability", nil)
 		req.Host = "192.168.1.208:8080"
@@ -857,7 +834,6 @@ func TestGrafanaReverseProxy(t *testing.T) {
 		}
 	})
 
-	// 5. WebSocket upgrade compatibility test (HTTP 101 Switching Protocols via standard library http.Hijacker)
 	t.Run("websocket upgrade compatibility", func(t *testing.T) {
 		backendDone := make(chan struct{})
 		mockBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -933,7 +909,6 @@ func TestGrafanaReverseProxy(t *testing.T) {
 		<-backendDone
 	})
 
-	// 6. Default/fallback verification: ProxyGrafana: false preserves standard non-proxied redirects.
 	t.Run("fallback when proxy is disabled", func(t *testing.T) {
 		m := newRichDashboardManager(RichDashboardConfig{
 			ProxyGrafana: false,
@@ -942,7 +917,6 @@ func TestGrafanaReverseProxy(t *testing.T) {
 		m.state = "ready"
 		s := testServerWithRichDashboards(t, m)
 
-		// Non-proxied redirect points to client authority with Grafana port 3000
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/?dashboard=rich&uid=fak-gateway-observability", nil)
 		req.Host = "192.168.1.208:8080"
@@ -956,7 +930,6 @@ func TestGrafanaReverseProxy(t *testing.T) {
 			t.Fatalf("Location = %q, want %q", got, wantLoc)
 		}
 
-		// /grafana/ endpoint is not mounted when ProxyGrafana is false
 		rec = httptest.NewRecorder()
 		req = httptest.NewRequest(http.MethodGet, "/grafana/api/health", nil)
 		s.Handler().ServeHTTP(rec, req)
@@ -965,7 +938,6 @@ func TestGrafanaReverseProxy(t *testing.T) {
 		}
 	})
 
-	// Loopback vs remote authExempt behavior with RequireKey
 	t.Run("authExempt behavior with requireKey", func(t *testing.T) {
 		mockGrafana := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
@@ -993,7 +965,6 @@ func TestGrafanaReverseProxy(t *testing.T) {
 		s.richDashboards.close()
 		s.richDashboards = m
 
-		// Loopback request without auth header succeeds
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/grafana/api/health", nil)
 		req.RemoteAddr = "127.0.0.1:54321"
@@ -1002,7 +973,6 @@ func TestGrafanaReverseProxy(t *testing.T) {
 			t.Fatalf("loopback request code = %d, want 200 OK", rec.Code)
 		}
 
-		// Non-loopback request without auth header is rejected (401)
 		rec = httptest.NewRecorder()
 		req = httptest.NewRequest(http.MethodGet, "/grafana/api/health", nil)
 		req.RemoteAddr = "192.168.1.100:54321"
@@ -1011,7 +981,6 @@ func TestGrafanaReverseProxy(t *testing.T) {
 			t.Fatalf("remote unauthenticated request code = %d, want 401 Unauthorized", rec.Code)
 		}
 
-		// Non-loopback request with auth header succeeds
 		rec = httptest.NewRecorder()
 		req = httptest.NewRequest(http.MethodGet, "/grafana/api/health", nil)
 		req.RemoteAddr = "192.168.1.100:54321"
@@ -1024,8 +993,6 @@ func TestGrafanaReverseProxy(t *testing.T) {
 }
 
 func TestRichDashboardApplianceCatalog(t *testing.T) {
-	// 1. When initialized with appliance catalog profile (ApplianceProfile: true),
-	// the manager catalog has length 6 and matches ApplianceDashboardCatalog().
 	mApp := newRichDashboardManager(RichDashboardConfig{
 		ApplianceProfile: true,
 		BaseURL:          "http://grafana.test",
@@ -1050,7 +1017,6 @@ func TestRichDashboardApplianceCatalog(t *testing.T) {
 
 	sApp := testServerWithRichDashboards(t, mApp)
 
-	// 2. GET /?dashboard=rich redirects (HTTP 303) to /d/fak-strix-index
 	recDefault := httptest.NewRecorder()
 	sApp.Handler().ServeHTTP(recDefault, httptest.NewRequest(http.MethodGet, "/?dashboard=rich", nil))
 	if recDefault.Code != http.StatusSeeOther {
@@ -1060,7 +1026,6 @@ func TestRichDashboardApplianceCatalog(t *testing.T) {
 		t.Fatalf("GET /?dashboard=rich Location = %q, want http://grafana.test/d/fak-strix-index", loc)
 	}
 
-	// 3. GET /?dashboard=rich&uid=fak-strix-serving redirects (HTTP 303) to /d/fak-strix-serving
 	recServing := httptest.NewRecorder()
 	sApp.Handler().ServeHTTP(recServing, httptest.NewRequest(http.MethodGet, "/?dashboard=rich&uid=fak-strix-serving", nil))
 	if recServing.Code != http.StatusSeeOther {
@@ -1070,14 +1035,12 @@ func TestRichDashboardApplianceCatalog(t *testing.T) {
 		t.Fatalf("GET /?dashboard=rich&uid=fak-strix-serving Location = %q, want http://grafana.test/d/fak-strix-serving", loc)
 	}
 
-	// 4. Request with dev-only UID like fleet-bottleneck returns HTTP 400 Bad Request
 	recDevOnly := httptest.NewRecorder()
 	sApp.Handler().ServeHTTP(recDevOnly, httptest.NewRequest(http.MethodGet, "/?dashboard=rich&uid=fleet-bottleneck", nil))
 	if recDevOnly.Code != http.StatusBadRequest {
 		t.Fatalf("GET /?dashboard=rich&uid=fleet-bottleneck code = %d, want 400", recDevOnly.Code)
 	}
 
-	// Verify homepage HTML rendering with appliance profile renders 6 dashboards
 	recHome := httptest.NewRecorder()
 	sApp.Handler().ServeHTTP(recHome, httptest.NewRequest(http.MethodGet, "/", nil))
 	if recHome.Code != http.StatusOK {
@@ -1090,7 +1053,6 @@ func TestRichDashboardApplianceCatalog(t *testing.T) {
 		t.Fatalf("homepage body missing fak-strix-index link")
 	}
 
-	// 5. Dev mode with default config preserves fak-gateway-observability as default redirect and includes the 9 generic dashboards without regression
 	mDev := newRichDashboardManager(RichDashboardConfig{
 		BaseURL: "http://grafana.test",
 	})
@@ -1126,7 +1088,6 @@ func TestRichDashboardApplianceCatalog(t *testing.T) {
 		t.Fatalf("dev homepage missing 'on-demand · 9 dashboards.': %s", recDevHome.Body.String())
 	}
 
-	// 6. Custom catalog with custom default UID works as expected
 	customCatalog := []RichDashboardLink{
 		{UID: "custom-alpha", Title: "Custom Alpha", Description: "Alpha desc", Category: "custom"},
 		{UID: "custom-beta", Title: "Custom Beta", Description: "Beta desc", Category: "custom"},
@@ -1162,7 +1123,6 @@ func TestRichDashboardApplianceCatalog(t *testing.T) {
 		t.Fatalf("custom GET /?dashboard=rich Location = %q, want http://grafana.test/d/custom-beta", loc)
 	}
 
-	// Custom catalog with empty DefaultUID falls back to first entry
 	mCustomFirst := newRichDashboardManager(RichDashboardConfig{
 		Catalog: customCatalog,
 	})

@@ -1,14 +1,5 @@
 package model
 
-// Chunkwise Gated-DeltaNet state/readout schedule adapted from vLLM at
-// Copyright contributors to the vLLM project.
-// SPDX-License-Identifier: Apache-2.0
-// See THIRD_PARTY_NOTICES.md and qwen35_gdn_chunked_host.README.md.
-//
-// This portable F32 adaptation is not vLLM's BF16/AMX kernel. It preserves
-// Qwen's rectangular state, decay-before-delta, and distinct query readout.
-// Chunkwise reduction is deliberately not a bitwise replacement for decode.
-
 import "math"
 
 const (
@@ -20,10 +11,6 @@ const (
 	qwen35GDNHostMaxPayloadBytes int64 = 64 << 20
 )
 
-// qwen35GDNHostMode is an invocation-local diagnostic restriction, not a
-// process-global selector. Only the typed build qualification may enable the
-// candidate. The scalar mode allows an identical batched-path oracle without
-// changing projection, convolution, attention, or unrelated qualification tags.
 type qwen35GDNHostMode uint8
 
 const (
@@ -46,9 +33,6 @@ type qwen35GDNHostResult struct {
 	state [][]float32
 }
 
-// qwen35GDNHostPlan refuses before allocation/indexing. The bound counts all
-// candidate float payload (output, final state, worker scratch), not the already
-// live projection panels, allocator headers, or the runtime's goroutine stacks.
 func qwen35GDNHostPlan(in qwen35GDNHostInput, workers int) (int, int, bool) {
 	p, nk, nv, kd, vd := in.tokens, in.keyHeads, in.valueHeads, in.keyWidth, in.valueWidth
 	if p < qwen35GDNHostChunk || p > qwen35GDNHostMaxTokens ||
@@ -97,9 +81,6 @@ func qwen35GDNHostFinite(xs []float32) bool {
 	return true
 }
 
-// qwen35GDNHostCompute never changes any borrowed input. All heads/chunks join
-// before return. False means no candidate state or output was published, even
-// if an intermediate overflow was discovered in the last chunk of the last head.
 func qwen35GDNHostCompute(in qwen35GDNHostInput, workers int) (qwen35GDNHostResult, bool) {
 	workers, scratchSize, ok := qwen35GDNHostPlan(in, workers)
 	if !ok {
@@ -122,8 +103,6 @@ func qwen35GDNHostCompute(in qwen35GDNHostInput, workers int) (qwen35GDNHostResu
 		out.state[h] = states[h*kd*vd : (h+1)*kd*vd]
 		copy(out.state[h], in.state[h])
 	}
-	// One workspace per explicitly bounded worker, reused across all its heads
-	// and chunks. A worker only writes its own output/state and failure slot.
 	work := make([]float32, workers*scratchSize)
 	failed := make([]bool, workers)
 	parFor(workers, workers, func(lo, hi int) {
@@ -145,13 +124,6 @@ func qwen35GDNHostCompute(in qwen35GDNHostInput, workers int) (qwen35GDNHostResu
 	return out, true
 }
 
-// qwen35GDNHostHead applies the donor's causal triangular solve, readout, and
-// final-state update. Fusing the inverse's application avoids materializing W/U:
-// Vnew_i = beta_i*(V_i - prefix_i*K_i*S0
-//   - sum_{j<i} decay(i,j)*(K_i*K_j)*Vnew_j).
-//
-// Then O_i=prefix_i*Q_i*S0+sum_{j<=i}decay(i,j)*(Q_i*K_j)*Vnew_j.
-// State is updated once per chunk. It is PRIVATE until the entire call succeeds.
 func qwen35GDNHostHead(in qwen35GDNHostInput, head int, out, state, scratch []float32) bool {
 	const c = qwen35GDNHostChunk
 	p, kd, vd := in.tokens, in.keyWidth, in.valueWidth
@@ -183,8 +155,6 @@ func qwen35GDNHostHead(in qwen35GDNHostInput, head int, out, state, scratch []fl
 			if i != 0 {
 				prefix[i] *= prefix[i-1]
 			}
-			// Products of the EXISTING rounded scalar decay include exact-zero
-			// resets without log(0), division by a vanished prefix, or 0/0.
 			decay[i*c+i] = 1
 			for j := i - 1; j >= 0; j-- {
 				decay[i*c+j] = decay[i*c+j+1] * gate[j+1]
@@ -209,8 +179,6 @@ func qwen35GDNHostHead(in qwen35GDNHostInput, head int, out, state, scratch []fl
 				ks[i*vd+d], qs[i*vd+d] = a, b
 			}
 		}
-		// Forward-substitute the unit-lower-triangular system. No future token
-		// can contribute, including in the final partial chunk.
 		for i := 0; i < n; i++ {
 			v := in.conv[(base+i)*convDim+2*keyDim+head*vd : (base+i)*convDim+2*keyDim+(head+1)*vd]
 			for d := 0; d < vd; d++ {
@@ -251,9 +219,6 @@ func qwen35GDNHostHead(in qwen35GDNHostInput, head int, out, state, scratch []fl
 	return true
 }
 
-// Only the ordinary builtin host producers grant this provenance. Callback,
-// Metal/HAL, Prism, tapped/captured and vectorized-decode opt-ins retain their
-// existing route. The default build constant folds this selection away.
 func (s *Session) qwen35GDNHostSelected(ordinary bool, vectorized bool, tokens int) bool {
 	return qwen35GDNChunkedHostQualification && ordinary && !vectorized &&
 		tokens >= qwen35GDNHostChunk && s != nil && s.M != nil &&

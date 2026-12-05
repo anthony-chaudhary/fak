@@ -2,18 +2,6 @@
 
 package model
 
-// metal_prefill.go — the Metal GPU prefill twin. Built by default on Apple Silicon with cgo. It is a
-// structural copy of prefillBatched (the f32 lane): every elementwise op — RMSNorm, RoPE,
-// the GQA attention over the f32 KV cache, SwiGLU, the residuals — is the identical f32 math,
-// and ONLY the seven per-layer projection GEMMs (q/k/v/o, gate/up/down) are routed to the GPU
-// via MPSMatrixMultiplication on f16 weights. Prefill is compute-bound, so moving just the
-// matmuls to the GPU's FLOP-rich path is what closes the gap to llama.cpp-Metal; the cheap
-// elementwise work stays on the CPU where the f32 reference already lives.
-//
-// Weights: the GPU holds an f16 copy of each projection, dequantized once from the Q8_0 store
-// (so it is the SAME Q8_0 weight values llama.cpp's GGUF uses, just half-precision on-device).
-// They are uploaded lazily on the first Metal prefill and cached per *Model.
-
 import (
 	"fmt"
 	"os"
@@ -23,10 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 )
 
-// metalProf enables coarse phase timing in prefillBatchedMetal (FAK_QPROFILE=1): how the
-// prefill wall-clock splits across the GPU matmuls (incl. f16 round-trip), the CPU attention,
-// and the CPU elementwise rest (norm/rope/silu/residual) — the map for where the gap to
-// llama.cpp-Metal still lives.
 var metalProf = os.Getenv("FAK_QPROFILE") != ""
 var metalResidentDisabled = os.Getenv("FAK_METAL_RESIDENT") == "0"
 
@@ -42,9 +26,6 @@ var (
 	metalWt = map[*Model]map[string]*metalgemm.Weight{} // per-Model name -> GPU f16 weight
 )
 
-// dequantQ8 reconstructs the f32 weight matrix [out, in] from a Q8_0 tensor (code*scale per
-// block) — the values the GPU then stores as f16. Parallel across output rows (one-time, off
-// the hot path).
 func dequantQ8(qt *q8Tensor) []float32 {
 	out, in, nblk := qt.out, qt.in, qt.nblk
 	f := make([]float32, out*in)
@@ -62,9 +43,6 @@ func dequantQ8(qt *q8Tensor) []float32 {
 	return f
 }
 
-// metalWeights returns this model's GPU weight table, uploading it once. The big f32 dequant
-// buffer is freed after each upload (the GPU keeps its own f16 copy), so peak host overhead is
-// one matrix, not the whole model.
 func (m *Model) metalWeights() map[string]*metalgemm.Weight {
 	metalMu.Lock()
 	defer metalMu.Unlock()
@@ -87,14 +65,8 @@ func (m *Model) metalWeights() map[string]*metalgemm.Weight {
 	return w
 }
 
-// metalResidentReady tracks which models have had their GPU-resident-forward topology
-// (norm/bias vectors + layer wiring) registered with the backend — a one-time step per *Model.
 var metalResidentReady = map[*Model]bool{}
 
-// metalResidentConfig registers this model with the GPU-resident forward (forward.m): it
-// reuses the already-uploaded f16 projection handles from metalWeights(), uploads the per-layer
-// RMSNorm vectors + the q/k/v biases (Qwen carries attention bias), and records the geometry.
-// Runs once per *Model; cheap, off the hot path.
 func (m *Model) metalResidentConfig() {
 	gw := m.metalWeights() // locks/unlocks metalMu itself; must be called before we take it
 	metalMu.Lock()
@@ -125,11 +97,6 @@ func (m *Model) metalResidentConfig() {
 	metalResidentReady[m] = true
 }
 
-// PrepareMetalResidency moves the one-time Metal weight residency work out of the first
-// served request. Dense Q8 models register both the resident prefill topology and the Q8
-// decode topology; Qwen3.5/3.6 hybrids prepare their hybrid prefill weight table; resident
-// Q4_K models upload their q4_k-majority table. The hot Prefill/Step calls then reuse the
-// existing per-model handles instead of paying a first-call upload.
 func (m *Model) PrepareMetalResidency(q4k bool) bool {
 	if !metalgemm.Available() {
 		return false
@@ -156,12 +123,6 @@ func (m *Model) PrepareMetalResidency(q4k bool) bool {
 	return m.metalDecodeConfig()
 }
 
-// prefillMetalResident runs the WHOLE fresh prefill on the GPU (one command buffer, one sync):
-// every layer's projections, RMSNorm, RoPE, causal GQA attention, SwiGLU and residuals stay
-// f16 on-device. It fills the same f32 KV cache the CPU/hybrid paths build (pre-RoPE Kraw,
-// post-RoPE K, V, pos) so decode/Evict/Clone stay valid, and returns the last token's
-// post-final-norm hidden (caller applies the head). Returns nil if the backend declined, so
-// prefillBatchedMetal can fall back to the hybrid path. Assumes base==0 (fresh prefill).
 func (s *Session) prefillMetalResident(ids []int) []float32 {
 	m, cfg := s.M, s.M.Cfg
 	H, hd := cfg.HiddenSize, cfg.HeadDim
@@ -202,12 +163,6 @@ func (s *Session) prefillMetalResident(ids []int) []float32 {
 	return rmsnorm(lastPre, m.tensor("model.norm.weight"), eps)
 }
 
-// prefillBatchedMetal is the GPU prefill. For a fresh prefill (base == 0) it runs the fully
-// GPU-resident forward (prefillMetalResident — one command buffer, no per-matmul round-trips);
-// otherwise (or if the resident path declines) it falls back to the hybrid path below, which
-// is identical to prefillBatched except the seven projection GEMMs run on the Metal device.
-// Both fill the same f32 KV cache the CPU paths build and return the last token's
-// post-final-norm hidden (caller applies the head).
 func (s *Session) prefillBatchedMetal(ids []int) []float32 {
 	dispatchWorkers := currentWorkerCount()
 	if s.Cache.Len() == 0 && !metalResidentDisabled {

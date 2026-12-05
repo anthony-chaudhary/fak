@@ -9,9 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// feedGuard streams content through a liftGuard in chunkSize-byte fragments and
-// returns the bytes the guard let through live. content must be ASCII when chunkSize
-// can split it; a real upstream only ever feeds whole-rune delta.content fragments.
 func feedGuard(t *testing.T, content string, chunkSize int) string {
 	t.Helper()
 	var live strings.Builder
@@ -31,11 +28,6 @@ func feedGuard(t *testing.T, content string, chunkSize int) string {
 	return live.String()
 }
 
-// TestLiftGuardStreamsPrefixOfLiftedContentAndNeverLeaksDialect is the load-bearing
-// proof: for EVERY fragmentation of a turn's content, the bytes the guard streams live
-// are a prefix of the content the buffered LiftTextToolCalls leaves behind (so the
-// finalize remainder reconstructs it exactly), and no text-form tool-call dialect ever
-// reaches the wire (so a buried — possibly denied — call's raw bytes never leak).
 func TestLiftGuardStreamsPrefixOfLiftedContentAndNeverLeaksDialect(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -58,7 +50,6 @@ func TestLiftGuardStreamsPrefixOfLiftedContentAndNeverLeaksDialect(t *testing.T)
 		{"bare json call leading ws", `   {"name":"do_x","arguments":{"a":1}}`},
 		{"prose then fenced call", "Working on it.\n```json\n{\"name\":\"do_x\",\"arguments\":{}}\n```"},
 		{"code fence then json call", "First:\n```python\nprint(1)\n```\nthen:\n```json\n{\"name\":\"do_x\",\"arguments\":{}}\n```"},
-		// Non-calls the guard must NOT suppress beyond a final tail (it streams them).
 		{"code fence not a call", "Here is code:\n```python\nprint('hello world')\n```\nAll done."},
 		{"prose inline backticks", "Use the `ls` command to list files in the directory tree."},
 		{"json answer not a call", `{"answer":42,"note":"the computed result here"}`},
@@ -72,25 +63,14 @@ func TestLiftGuardStreamsPrefixOfLiftedContentAndNeverLeaksDialect(t *testing.T)
 				streamed := feedGuard(t, tc.content, chunk)
 				full := streamed + liftRemainder(streamed, cleaned)
 
-				// Parity: the client ultimately receives exactly the buffered post-lift
-				// content — no prose dropped or invented. Edge whitespace aside: lift
-				// TrimSpace's the whole turn, so a trailing space before a stripped call
-				// may stream live where the buffered path drops it (cosmetic, not a leak).
 				if strings.TrimSpace(full) != strings.TrimSpace(cleaned) {
 					t.Fatalf("client content = %q, want %q (streamed=%q)", full, cleaned, streamed)
 				}
 
-				// Leak: every non-whitespace byte streamed live is a prefix of the
-				// post-lift content, so no span lift STRIPS — a buried tool call — ever
-				// reached the wire.
 				if ts := strings.TrimSpace(streamed); ts != "" && !strings.HasPrefix(cleaned, ts) {
 					t.Fatalf("live bytes %q are not a prefix of lifted content %q — a stripped span leaked", streamed, cleaned)
 				}
 
-				// When a call WAS buried, the live bytes must carry neither a delimited
-				// dialect tag nor the call's JSON payload keys. (A bare ``` is NOT a leak
-				// marker: an ordinary code fence streams live alongside a held JSON-call
-				// fence — the prefix check above is the load-bearing leak proof.)
 				if len(lifted.ToolCalls) > 0 {
 					for _, marker := range append(append([]string{}, delimitedToolCallTags...), `"arguments"`, `"name"`) {
 						if strings.Contains(streamed, marker) {
@@ -103,15 +83,9 @@ func TestLiftGuardStreamsPrefixOfLiftedContentAndNeverLeaksDialect(t *testing.T)
 	}
 }
 
-// TestLiftGuardStreamsCodeBlockLiveNotJustAtFinalize proves the fence peek-release:
-// an ordinary code block (no JSON tool-call body) is NOT held — its bytes stream live
-// — so enabling the guard does not regress time-to-first-token for the common
-// "write me code" turn.
 func TestLiftGuardStreamsCodeBlockLiveNotJustAtFinalize(t *testing.T) {
 	content := "Here is the code:\n```python\nfor i in range(10):\n    print(i)\n```\n"
 	streamed := feedGuard(t, content, 4)
-	// The fence opener and the code body must have streamed live (a code fence is not a
-	// tool call). Only a short trailing tail may be withheld for finalize.
 	if !strings.Contains(streamed, "```python") {
 		t.Fatalf("code fence opener was held, not streamed live: %q", streamed)
 	}
@@ -123,9 +97,6 @@ func TestLiftGuardStreamsCodeBlockLiveNotJustAtFinalize(t *testing.T) {
 	}
 }
 
-// TestLiftGuardHoldsJSONFenceUntilFinalize proves the other half of the peek: a fenced
-// block whose body IS a JSON object (a tool-call dialect) is held entirely, so its raw
-// text never streams live.
 func TestLiftGuardHoldsJSONFenceUntilFinalize(t *testing.T) {
 	content := "```json\n{\"name\":\"do_x\",\"arguments\":{\"a\":1}}\n```"
 	streamed := feedGuard(t, content, 3)
@@ -134,13 +105,9 @@ func TestLiftGuardHoldsJSONFenceUntilFinalize(t *testing.T) {
 	}
 }
 
-// TestLiftGuardWithholdsSplitDialectOpener proves a dialect opener split across two
-// fragments is never partially streamed: the half-opener is withheld until the next
-// fragment completes (and holds) it.
 func TestLiftGuardWithholdsSplitDialectOpener(t *testing.T) {
 	var live strings.Builder
 	g := newLiftGuard(func(s string) error { live.WriteString(s); return nil })
-	// Fragment 1 ends mid-opener ("<tool_c"); nothing of the opener may stream.
 	if err := g.write("ok <tool_c"); err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +117,6 @@ func TestLiftGuardWithholdsSplitDialectOpener(t *testing.T) {
 	if live.String() != "ok " {
 		t.Fatalf("prose before the split opener = %q, want %q", live.String(), "ok ")
 	}
-	// Fragment 2 completes the opener; the whole call is now held.
 	if err := g.write(`all>{"name":"x","arguments":{}}</tool_call>`); err != nil {
 		t.Fatal(err)
 	}

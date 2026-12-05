@@ -2,7 +2,6 @@ package model
 
 import "testing"
 
-// A retired session must not regain a strong registry link through automatic attachment.
 // fak-test:runtime fast est=1ms lane=default
 func TestSessionCloseRejectsBranchCacheReattachment(t *testing.T) {
 	m := &Model{Cfg: Config{NumLayers: 1, NumKVHeads: 1, HeadDim: 1}}

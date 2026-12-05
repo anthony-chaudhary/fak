@@ -1,10 +1,5 @@
 package gateway
 
-// request_rate_bucket_test.go — witness for the idiomatic Go re-expression of
-// TensorFold's per-principal request-rate token buckets (borrow-port part-out
-// retry-after, cap refusal, and the beginServedAdmission wired refusal/refund matrix.
-// Software evidence only — no throughput or hardware claim.
-
 import (
 	"context"
 	"errors"
@@ -18,7 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ratelimit"
 )
 
-// testRateClock is the injectable monotonic clock the boundary tests advance by hand.
 type testRateClock struct{ t time.Time }
 
 func (c *testRateClock) now() time.Time          { return c.t }
@@ -29,7 +23,6 @@ func TestRequestRateBucketRefusals(t *testing.T) {
 		clk := &testRateClock{t: time.Unix(0, 0).UTC()}
 		g := NewRequestRateGate(RateBucketPolicy{RequestsPerSecond: 4, RequestBurst: 2})
 		g.SetClock(clk.now)
-		// Fresh bucket starts full: capacity = burst × one second's credit = 2e9 ns-tokens.
 		l, err := g.Take("p", 2) // debit the whole burst
 		if err != nil || l == nil {
 			t.Fatalf("full-burst Take = (%v, %v), want an admitted lease", l, err)
@@ -37,7 +30,6 @@ func TestRequestRateBucketRefusals(t *testing.T) {
 		if st := g.BucketFor("p"); st.Credit != 0 || st.Capacity != 2*rateTokenNs {
 			t.Fatalf("state after full-burst Take = %+v, want credit 0 / capacity 2e9", st)
 		}
-		// 250ms at 4 req/s earns 2.5e8 ns × 4 = exactly 1e9 ns-tokens.
 		clk.advance(250 * time.Millisecond)
 		if got := g.BucketFor("p").Credit; got != rateTokenNs {
 			t.Fatalf("credit after 250ms = %d, want exactly %d — the top-up is elapsed × rate", got, int64(rateTokenNs))
@@ -49,7 +41,6 @@ func TestRequestRateBucketRefusals(t *testing.T) {
 		if got := g.BucketFor("p").Credit; got != 0 {
 			t.Fatalf("credit after exact-cover Take = %d, want 0 — the debit is exact", got)
 		}
-		// Cap clamp: a huge clock jump tops up to exactly capacity, never beyond.
 		clk.advance(1000 * time.Hour)
 		if got := g.BucketFor("p").Credit; got != 2*rateTokenNs {
 			t.Fatalf("credit after a huge jump = %d, want the capacity ceiling %d — credit never exceeds capacity", got, int64(2*rateTokenNs))
@@ -65,7 +56,6 @@ func TestRequestRateBucketRefusals(t *testing.T) {
 		if _, err := g.Take("p", 10); err != nil {
 			t.Fatalf("full-burst Take err = %v, want admit", err)
 		}
-		// Deficit 10e9 at 1 req/s → 10 whole seconds.
 		_, err := g.Take("p", 10)
 		if !errors.Is(err, ErrRequestRateLimited) || !errors.Is(err, ErrRequestRate) {
 			t.Fatalf("exhausted Take err = %v, want errors.Is(ErrRequestRateLimited) under the parent sentinel", err)
@@ -73,7 +63,6 @@ func TestRequestRateBucketRefusals(t *testing.T) {
 		if ra, ok := RetryAfterSeconds(err); !ok || ra != 10 {
 			t.Fatalf("RetryAfterSeconds = (%d, %v), want (10, true) — exact against the injected clock", ra, ok)
 		}
-		// Deficit 1e9 → exactly 1 second (the floor).
 		_, err = g.Take("p", 1)
 		if !errors.Is(err, ErrRequestRateLimited) {
 			t.Fatalf("partial Take err = %v, want the rate class", err)
@@ -81,7 +70,6 @@ func TestRequestRateBucketRefusals(t *testing.T) {
 		if ra, _ := RetryAfterSeconds(err); ra != 1 {
 			t.Fatalf("RetryAfterSeconds = %d, want 1 — the one-second floor", ra)
 		}
-		// A partial top-up changes the hint: after 5s the deficit is 5e9 → 5 seconds.
 		clk.advance(5 * time.Second)
 		_, err = g.Take("p", 10)
 		if !errors.Is(err, ErrRequestRateLimited) {
@@ -90,7 +78,6 @@ func TestRequestRateBucketRefusals(t *testing.T) {
 		if ra, _ := RetryAfterSeconds(err); ra != 5 {
 			t.Fatalf("RetryAfterSeconds = %d, want 5 — the hint tracks the live deficit", ra)
 		}
-		// And the same clock admits what the hint promised.
 		clk.advance(5 * time.Second)
 		if _, err := g.Take("p", 10); err != nil {
 			t.Fatalf("post-hint Take err = %v, want admit — the hint is exact against the injected clock", err)
@@ -98,7 +85,6 @@ func TestRequestRateBucketRefusals(t *testing.T) {
 	})
 
 	t.Run("burstOverride", func(t *testing.T) {
-		// An explicit burst beats the rate: capacity = burst × one second's credit.
 		g := NewRequestRateGate(RateBucketPolicy{RequestsPerSecond: 1, RequestBurst: 5})
 		if _, err := g.Take("p", 5); err != nil {
 			t.Fatalf("fresh-burst Take err = %v, want the full burst admitted up front", err)
@@ -134,11 +120,9 @@ func TestRequestRateBucketRefusals(t *testing.T) {
 		if snap := g.Snapshot(); snap.RejectedCapacity != 1 || snap.Buckets != 2 {
 			t.Fatalf("snapshot = %+v, want exactly 1 capacity refusal and 2 live buckets — the table did not grow past its bound", snap)
 		}
-		// Existing principals are unaffected by the bound.
 		if _, err := g.Take("A", 1); err != nil {
 			t.Fatalf("repeat principal A Take err = %v, want admit — an existing seat costs no new slot", err)
 		}
-		// Release everything, let the buckets top up, and the seat comes back.
 		la.Release()
 		lb.Release()
 		clk.advance(time.Minute) // 100 req/s ≫ the 100-request capacity: both buckets full
@@ -220,7 +204,6 @@ func TestRequestRateBucketRefusals(t *testing.T) {
 		}
 		l.Release() // post-Cancel Release is a no-op, not a panic
 
-		// The cancelled seat is free at the slot bound: a second principal can take it.
 		g2 := NewRequestRateGate(RateBucketPolicy{RequestsPerSecond: 10, RequestBurst: 10, PrincipalSlots: 1})
 		g2.SetClock(clk.now)
 		l1, err := g2.Take("A", 10)
@@ -238,8 +221,6 @@ func TestRequestRateBucketRefusals(t *testing.T) {
 	t.Run("beginServedAdmission", func(t *testing.T) {
 		turn := servedSessionTurn{traceID: "rate-wire", state: SessionState{Priority: 0}, maxTokens: 1}
 
-		// Exhausted live bucket: typed shed naming the rate class with its retry-after,
-		// rendered into the 429 body through admissionErrorStatus.
 		srv := newTestServer(t)
 		clk := &testRateClock{t: time.Unix(0, 0).UTC()}
 		rg := NewRequestRateGate(RateBucketPolicy{RequestsPerSecond: 1, RequestBurst: 1})
@@ -264,8 +245,6 @@ func TestRequestRateBucketRefusals(t *testing.T) {
 		if !ok || status != http.StatusTooManyRequests || code != "scheduler_overloaded" {
 			t.Fatalf("HTTP mapping = (%d, %q, %v), want (429, scheduler_overloaded, true)", status, code, ok)
 		}
-		// The admitted request's seat rides the lease-release path; the top-up then
-		// admits the next request.
 		lease.Release()
 		clk.advance(time.Second)
 		lease2, err := srv.beginServedAdmission(context.Background(), turn, nil, nil, 1)
@@ -274,9 +253,6 @@ func TestRequestRateBucketRefusals(t *testing.T) {
 		}
 		lease2.Release()
 
-		// Later-stage refusal refunds the token: the shared provider window refuses after
-		// the rate gate admitted, so the tenant's credit must come back (cancel semantics
-		// — the provider was never called).
 		srv2 := newTestServer(t)
 		rg2 := NewRequestRateGate(RateBucketPolicy{RequestsPerSecond: 100, RequestBurst: 100})
 		srv2.SetRequestRateGate(rg2)
@@ -294,8 +270,6 @@ func TestRequestRateBucketRefusals(t *testing.T) {
 			t.Fatalf("credit after a later-stage refusal = %d, want the full burst — the token was refunded", got)
 		}
 
-		// Scheduler-slot refusal refunds too, and frees the seat at the slot bound: the
-		// second principal must reach the scheduler, not the rate-capacity wall.
 		srv3 := newTestServer(t)
 		rg3 := NewRequestRateGate(RateBucketPolicy{RequestsPerSecond: 100, RequestBurst: 100, PrincipalSlots: 1})
 		srv3.SetRequestRateGate(rg3)
@@ -316,7 +290,6 @@ func TestRequestRateBucketRefusals(t *testing.T) {
 			t.Fatalf("org-b beginServedAdmission err = %v, want the scheduler's refusal — the cancelled org-a seat was swept, not a rate-capacity refusal", err)
 		}
 
-		// No installed gate: byte-for-byte historical.
 		plain := newTestServer(t)
 		lease, err = plain.beginServedAdmission(context.Background(), turn, nil, nil, 1)
 		if err != nil || lease != nil {

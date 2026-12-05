@@ -24,11 +24,6 @@ const qwen25OracleModel = "Qwen/Qwen2.5-0.5B-Instruct"
 const qwen25OracleExportHint = "from fak/: python internal/model/export_oracle.py --model " +
 	qwen25OracleModel + " --out " + qwen25OracleDir
 
-// MiniMax-M3 MSA oracle. No public tiny `minimax_m3` checkpoint exists, so the fixture
-// is built locally (à la yujiepan/glm-5-tiny-random) by make_minimax_m3_tiny.py — a small
-// text-only MiniMaxM3VL decoder with random weights, instantiable on a plain CPU box with
-// transformers>=5.12 (no GPU/artifact node needed). The exporter then translates the real
-// config (flat index_* or nested sparse_attention_config) into fak's flat MSA axes.
 const minimaxOracleDir = ".cache/oracle-minimax"
 const minimaxOracleModel = ".cache/minimax-m3-tiny"
 const minimaxOraclePromptIDsJSON = `[[785,6722,315,9621,374],[16,11,220,17,11,220,18,11,220,19,11],[750,912,2877,11,293,982,262,470]]`
@@ -36,13 +31,6 @@ const minimaxOracleExportHint = "from fak/: python internal/model/make_minimax_m
 	" && python internal/model/export_oracle.py --online --model " + minimaxOracleModel +
 	" --out internal/model/" + minimaxOracleDir + " --prompt-ids-json '" + minimaxOraclePromptIDsJSON + "'"
 
-// qwen3_5 (Qwen3.6 / Qwen3-Next) Gated-DeltaNet oracle (#447). No public tiny `qwen3_5`
-// checkpoint exists (only the 27B is published), so the fixture is built locally by
-// make_qwen35_tiny.py — a small text-only Qwen3_5ForCausalLM with 3 linear_attention
-// (Gated DeltaNet) layers + 1 gated full_attention layer, instantiable on a plain CPU
-// box with transformers>=5.10 (no GPU / 27B artifact node). This is the witness for the
-// "CPU reference first (bit-exact vs HF)" subtask: HF transformers (which we did NOT
-// author) is the reference the pure-Go qwen35 forward must reproduce to f32 tolerance.
 const qwen35OracleDir = ".cache/oracle-qwen35"
 const qwen35OracleModel = ".cache/qwen35-tiny"
 const qwen35OraclePromptIDsJSON = `[[785,6722,315,9621,374],[16,11,220,17,11,220,18,11,220,19,11],[750,912,2877,11,293,982,262,470]]`
@@ -73,11 +61,6 @@ type oracleDSATrace struct {
 	AttnOutputFile  string  `json:"attn_output_file"`
 }
 
-// oracleMSATrace is the MiniMax-M3 lightning-indexer trace: BlockTopK is the per-query
-// selected key-BLOCK indices (right-padded with -1) — one set per query, since the HF
-// MiniMaxM3VLIndexer max-pools its block scores over all index heads (amax(dim=1)) before
-// the top-k, so the selection is shared by every attention head. AttnOutput* is the
-// per-layer attention output.
 type oracleMSATrace struct {
 	Layer           int     `json:"layer"`
 	Module          string  `json:"module"`
@@ -108,8 +91,6 @@ type oracleRawDoc struct {
 	Prompts []oraclePrompt  `json:"prompts"`
 }
 
-// loadOracle / loadModel skip the test cleanly when the (gitignored, 538MB) export
-// is absent, so CI without weights stays green; locally it is the real witness.
 func loadFixture(t *testing.T) (*Model, oracleDoc) {
 	t.Helper()
 	m, doc := loadFixtureDir(t, cacheDir, true)
@@ -118,11 +99,6 @@ func loadFixture(t *testing.T) (*Model, oracleDoc) {
 
 func loadFixtureDir(t *testing.T, dir string, missingIsSkip bool) (*Model, oracleDoc) {
 	t.Helper()
-	// -short skips the weight-backed witnesses: loading the gitignored ~538MB f32
-	// export is the slow, OOM-prone part of the WSL suite (see fak/test.sh + the
-	// model-test OOM note). `-short` keeps the synthetic + architest invariants —
-	// the ~95% of logic regressions — so it is a reliable 2s pre-commit/pre-push
-	// gate. The full suite (no -short) still runs the real oracle locally.
 	if testing.Short() {
 		t.Skip("weight-backed oracle witness skipped under -short (load is the OOM/slow path)")
 	}
@@ -179,9 +155,6 @@ func maxAbsDiff(a, b []float32) (float64, int) {
 	return mx, at
 }
 
-// cosine similarity — the right witness for hidden states, whose absolute scale is
-// dominated by a few outlier "massive activation" dims (a known late-layer
-// residual-stream phenomenon) that make an absolute tolerance meaningless.
 func cosine(a, b []float32) float64 {
 	var dot, na, nb float64
 	for i := range a {
@@ -285,9 +258,6 @@ func missingOracleFamilies(required []string, have map[string]string) []string {
 	return missing
 }
 
-// TestForwardMatchesHFOracle is the rung-1 witness: the pure-Go forward pass must
-// reproduce HF's per-layer hidden states and final logits to f32 tolerance, and
-// pick the SAME next token at every position. HF authored the oracle, not us.
 func TestForwardMatchesHFOracle(t *testing.T) {
 	dirs, explicit := oracleMatrixDirs()
 	if len(dirs) == 0 {
@@ -373,10 +343,6 @@ func TestOptionalQwen3OracleCoversQKNorm(t *testing.T) {
 	assertForwardMatchesHFOracle(t, resolved, m, doc)
 }
 
-// TestOptionalQwen25OracleForwardMatchesHF is the Qwen2.5 family HF argmax gate for
-// issue #297. The production 7B/32B shape tests pin the large-checkpoint axes; this
-// weight-backed fixture proves the shared Qwen2.5 forward path against HF when the
-// gitignored oracle export is present.
 func TestOptionalQwen25OracleForwardMatchesHF(t *testing.T) {
 	const dir = qwen25OracleDir
 	m, doc := loadFixtureDir(t, dir, true)
@@ -402,20 +368,6 @@ func TestOptionalQwen25OracleForwardMatchesHF(t *testing.T) {
 	assertForwardMatchesHFOracle(t, resolved, m, doc)
 }
 
-// TestOptionalOLMo2OracleCoversPostNormFullProjQKNorm is the real-oracle witness
-// for the OLMo 2 row of the #474 matrix. OLMo 2 is the POST-norm family (the norm
-// runs AFTER each sub-layer on the raw residual, not before it) and it carries
-// qk-norms over the WHOLE q/k projection — not per-head, the way Qwen3/Gemma3 do.
-// Both axes are family-derived by the loader (BlockTopology=PostNorm in weights.go,
-// QKNorm=true + the full-projection branch of applyQKNormCfg in arch.go); this proves
-// the pure-Go forward reproduces HF for a real OLMo 2 decoder, not just the config.
-//
-// Reproduce the gitignored (~26MB) fixture on a plain CPU box (no GPU/artifact node):
-//
-//	from fak/: python internal/model/make_olmo2_tiny.py .cache/olmo2-tiny
-//	  && python internal/model/export_oracle.py --online --model .cache/olmo2-tiny \
-//	     --out internal/model/.cache/oracle-olmo2 \
-//	     --prompt-ids-json '[[785,6722,315,9621,374],[16,11,220,17,11,220,18,11,220,19,11],[750,912,2877,11,293,982,262,470]]'
 func TestOptionalOLMo2OracleCoversPostNormFullProjQKNorm(t *testing.T) {
 	const dir = ".cache/oracle-olmo2"
 	m, doc := loadFixtureDir(t, dir, true)
@@ -429,8 +381,6 @@ func TestOptionalOLMo2OracleCoversPostNormFullProjQKNorm(t *testing.T) {
 	if !cfg.QKNorm {
 		t.Fatalf("%s did not derive QKNorm=true from olmo2 metadata", dir)
 	}
-	// OLMo 2 is the POST-norm placement: no input_layernorm; the only per-layer
-	// norms are post_attention_layernorm + post_feedforward_layernorm.
 	for l := 0; l < cfg.NumLayers; l++ {
 		p := layerPrefix(l)
 		if _, ok := m.manifest[p+"input_layernorm.weight"]; ok {
@@ -441,9 +391,6 @@ func TestOptionalOLMo2OracleCoversPostNormFullProjQKNorm(t *testing.T) {
 				t.Fatalf("%s layer %d missing %s", dir, l, suffix)
 			}
 		}
-		// qk-norm is over the FULL projection, not head_dim: q_norm is
-		// NumHeads*HeadDim, k_norm is NumKVHeads*HeadDim (distinguishing OLMo2
-		// from the per-head Qwen3/Gemma3 qk-norm).
 		qn, ok := m.manifest[p+"self_attn.q_norm.weight"]
 		if !ok {
 			t.Fatalf("%s layer %d missing self_attn.q_norm.weight", dir, l)
@@ -684,18 +631,6 @@ func TestOptionalGLMMoeDsaOracleExportMetadataCurrent(t *testing.T) {
 	}
 }
 
-// TestOptionalGLMMoeDsaOracleDocumentsDSABoundary is the real-artifact boundary
-// witness for the GLM-5.2 family (model_type "glm_moe_dsa": MoE + Dynamic Sparse
-// Attention + IndexShare + MTP). It mirrors TestOptionalDeepSeekV2OracleDocumentsMLABoundary:
-// it asserts the loader/shape boundary so a real artifact is not misread as the
-// standard q/k/v path. Numeric DSA attention, cacheless Forward parity, and
-// incremental Session cache parity are asserted by the tests below.
-//
-// When a tiny glm_moe_dsa oracle is exported to .cache/oracle-glm (see
-// glmOracleExportHint), this test proves: the family is derived; the
-// MoE config is preserved; GLM's DeepSeek-V3-style MLA projections and DSA indexer tensors
-// are present; and dense-prefix MoE replacement is distinguished from routed MoE layers.
-// Skipped until that artifact exists.
 func TestOptionalGLMMoeDsaOracleDocumentsDSABoundary(t *testing.T) {
 	const dir = glmOracleDir
 	resolved, ok := resolveOracleDir(dir)
@@ -872,14 +807,6 @@ func TestOptionalGLMMoeDsaOracleReproducesDSAAttentionTrace(t *testing.T) {
 			}
 			for qi, row := range topK {
 				want := causalTopKPrefix(tr.TopKIndices[qi], qi)
-				// Compare the SELECTED SET, not the tie-ORDER. fak breaks equal-score
-				// ties by ascending key position (dsaTopKIndices); HF's torch.topk uses
-				// an implementation-defined tie order, so on a score tie the two return
-				// the same keys in a different order. DSA attention over the selected
-				// keys is order-invariant (softmax + ΣwV), and the numeric attn-output
-				// trace below is the strict correctness guard (cos≈1, max|Δ|<1e-3). A
-				// genuine divergence that selected a DIFFERENT key still fails here
-				// (the sorted sets differ).
 				if !sameInts(sortedInts(row), sortedInts(want)) {
 					t.Fatalf("%s prompt %d layer %d top-k[%d] selected set = %v, want HF set %v",
 						dir, prompt.Index, tr.Layer, qi, sortedInts(row), sortedInts(want))
@@ -1117,20 +1044,12 @@ func sameInts(a, b []int) bool {
 	return true
 }
 
-// sortedInts returns an ascending copy, for comparing a selection as a SET
-// (order-insensitive) without mutating the caller's slice.
 func sortedInts(in []int) []int {
 	out := append([]int(nil), in...)
 	sort.Ints(out)
 	return out
 }
 
-// TestOptionalMiniMaxM3OracleDocumentsMSABoundary is the real-artifact boundary witness
-// for MiniMax-M3 (model_type minimax_m3: MoE + MiniMax Sparse Attention + SwiGLU-OAI). It
-// mirrors the GLM-DSA / DeepSeek-MLA boundary tests: it asserts the family is derived, the
-// MSA selector axes are preserved, the per-sparse-layer lightning-indexer tensors have the
-// expected geometry, the attention backbone is real GQA (standard q/k/v, NOT MLA), and the
-// MoE expert set is present. Skipped until a tiny minimax_m3 oracle is exported.
 func TestOptionalMiniMaxM3OracleDocumentsMSABoundary(t *testing.T) {
 	const dir = minimaxOracleDir
 	resolved, ok := resolveOracleDir(dir)
@@ -1188,7 +1107,6 @@ func TestOptionalMiniMaxM3OracleDocumentsMSABoundary(t *testing.T) {
 		expectShape(ip+"k_proj.weight", []int{cfg.IndexHeadDim, cfg.HiddenSize})
 		expectShape(ip+"q_norm.weight", []int{cfg.IndexHeadDim})
 		expectShape(ip+"k_norm.weight", []int{cfg.IndexHeadDim})
-		// MSA keeps the REAL uncompressed K/V (a standard GQA backbone), not MLA.
 		expectShape(layerName(l, "self_attn.q_proj.weight"), []int{cfg.NumHeads * cfg.HeadDim, cfg.HiddenSize})
 		expectShape(layerName(l, "self_attn.k_proj.weight"), []int{cfg.NumKVHeads * cfg.HeadDim, cfg.HiddenSize})
 		if _, ok := man[layerName(l, "self_attn.kv_a_proj_with_mqa.weight")]; ok {
@@ -1198,10 +1116,6 @@ func TestOptionalMiniMaxM3OracleDocumentsMSABoundary(t *testing.T) {
 	t.Logf("%s: minimax_m3 MSA boundary witnessed — family + MSA axes + per-layer indexer geometry + GQA backbone + MoE", dir)
 }
 
-// TestOptionalMiniMaxM3OracleExportMetadataCurrent pins the exported oracle to a current
-// minimax_m3 export: the family is derived, the MSA axes are present in both config.json
-// and the embedded oracle config, and the two configs agree on the core dims. It is
-// lenient on the exact model id (a tiny minimax_m3 fixture choice).
 func TestOptionalMiniMaxM3OracleExportMetadataCurrent(t *testing.T) {
 	resolved, ok := resolveOracleDir(minimaxOracleDir)
 	if !ok {
@@ -1235,10 +1149,6 @@ func TestOptionalMiniMaxM3OracleExportMetadataCurrent(t *testing.T) {
 	}
 }
 
-// TestOptionalMiniMaxM3OracleReproducesMSATrace proves the Go lightning-indexer selects
-// the SAME key blocks per (index head == GQA group, query) as HF's MiniMaxM3VLIndexer,
-// from the same per-layer hidden state HF authored. HF emits the selected block indices
-// (-1 right-padded); the Go selector reproduces the ascending causal block set.
 func TestOptionalMiniMaxM3OracleReproducesMSATrace(t *testing.T) {
 	const dir = minimaxOracleDir
 	m, doc := loadFixtureDir(t, dir, true)
@@ -1261,8 +1171,6 @@ func TestOptionalMiniMaxM3OracleReproducesMSATrace(t *testing.T) {
 			if !cfg.isMSALayer(tr.Layer) {
 				t.Fatalf("%s MSA trace at non-sparse layer %d", dir, tr.Layer)
 			}
-			// The HF indexer returns one block selection per query (heads pooled),
-			// so the trace is [S_q][topk].
 			if len(tr.BlockTopK) != seq {
 				t.Fatalf("%s layer %d HF trace has %d query rows, want seq %d", dir, tr.Layer, len(tr.BlockTopK), seq)
 			}
@@ -1282,9 +1190,6 @@ func TestOptionalMiniMaxM3OracleReproducesMSATrace(t *testing.T) {
 	}
 }
 
-// canonicalBlockSet normalizes an HF lightning-indexer top-k block row (block indices,
-// -1 right-padded, in topk order) into the ascending set of causal block indices the Go
-// selector produces: drop -1 padding and any non-causal block (> qpos/blockSize), dedup.
 func canonicalBlockSet(row []int, qpos, blockSize int) []int {
 	qb := qpos / blockSize
 	seen := map[int]struct{}{}
@@ -1303,11 +1208,6 @@ func canonicalBlockSet(row []int, qpos, blockSize int) []int {
 	return out
 }
 
-// TestOptionalMiniMaxM3OracleForwardMatchesHFCacheless is the rung-1 numeric witness for
-// MiniMax-M3: the pure-Go cacheless Forward must reproduce HF's per-layer hidden states
-// and final logits to f32 tolerance and pick the same next token at every position, with
-// the MSA sparse layers, SwiGLU-OAI MoE, partial RoPE, and qk-norm all wired. Skipped
-// until a tiny minimax_m3 oracle is exported (a GPU/artifact-node step).
 func TestOptionalMiniMaxM3OracleForwardMatchesHFCacheless(t *testing.T) {
 	const dir = minimaxOracleDir
 	m, doc := loadFixtureDir(t, dir, true)
@@ -1315,20 +1215,9 @@ func TestOptionalMiniMaxM3OracleForwardMatchesHFCacheless(t *testing.T) {
 		t.Fatalf("%s family = %q, want minimax_m3 sparse", dir, m.Cfg.archFamilyKey())
 	}
 	resolved, _ := resolveOracleDir(dir)
-	// checkCachedPrefill=true: the incremental Session/KV-cache MSA path
-	// (minimax_m3_session.go, #496) now reproduces the cacheless Forward, so the cached
-	// Prefill is asserted here alongside the per-layer/logit parity.
 	assertForwardMatchesHFOracleMode(t, resolved, m, doc, true)
 }
 
-// TestOptionalMiniMaxM3OracleSessionCacheMatchesHF is the rung-2 witness for MiniMax-M3
-// (#496): the incremental Session/KV-cache MSA path — per-step lightning-indexer projection
-// over the cached K/V, per-query block selection over the cached index keys, and masked GQA
-// over the admitted cached keys — must agree with the cacheless Forward (and HF greedy) on
-// the tiny oracle. It mirrors TestOptionalGLMMoeDsaOracleSessionCacheMatchesHF: split
-// Prefill/Step, PrefillNoLogits/Step, SessionFromPrefix/Step, and greedy Generate all
-// reproduce the last-token distribution / continuation. Skipped until a tiny minimax_m3
-// oracle is exported (a GPU/artifact-node step).
 func TestOptionalMiniMaxM3OracleSessionCacheMatchesHF(t *testing.T) {
 	const dir = minimaxOracleDir
 	m, doc := loadFixtureDir(t, dir, true)
@@ -1388,16 +1277,6 @@ func TestOptionalMiniMaxM3OracleSessionCacheMatchesHF(t *testing.T) {
 	}
 }
 
-// TestOptionalQwen35HybridOracleForwardMatchesHF proves the pure-Go qwen35 forward —
-// the 3 Gated-DeltaNet linear-attention layers plus the gated full-attention layer
-// (output gate + per-head qk-norm + partial RoPE) — reproduces HF transformers to f32
-// tolerance on the tiny fixture: per-layer hidden-state cosine >= 0.9999 and argmax
-// parity at every position. It also asserts the loader DERIVED the qwen35 architectural
-// knobs from the exported config (the (1+w) RMSNorm, qk-norm, the sigmoid output gate,
-// partial rotary), that each layer maps to its OWN mixer tensor names (linear_attn.* on
-// the Gated-DeltaNet layers, self_attn.{q,k,v,o}_proj on the gated full-attention layer),
-// and that the layer mix is genuinely hybrid — so the witness is not vacuous. The fixture
-// is gitignored; regenerate with qwen35OracleExportHint.
 func TestOptionalQwen35HybridOracleForwardMatchesHF(t *testing.T) {
 	const dir = qwen35OracleDir
 	m, doc := loadFixtureDir(t, dir, true)
@@ -1406,8 +1285,6 @@ func TestOptionalQwen35HybridOracleForwardMatchesHF(t *testing.T) {
 		t.Fatalf("%s did not load as a qwen3_5 hybrid (layer_types=%v); regenerate: %s",
 			dir, cfg.LayerTypes, qwen35OracleExportHint)
 	}
-	// The hybrid knobs are architectural, not optional, so the loader must derive them;
-	// a missing one would silently change the math and make the parity check meaningless.
 	if !cfg.AttnOutputGate || !cfg.QKNorm || !cfg.NormGain1p {
 		t.Fatalf("%s qwen35 knobs not derived: attn_output_gate=%v qk_norm=%v norm_gain_1p=%v",
 			dir, cfg.AttnOutputGate, cfg.QKNorm, cfg.NormGain1p)
@@ -1415,12 +1292,6 @@ func TestOptionalQwen35HybridOracleForwardMatchesHF(t *testing.T) {
 	if cfg.PartialRotaryFactor <= 0 || cfg.PartialRotaryFactor >= 1 {
 		t.Fatalf("%s partial rotary factor not loaded from rope_parameters: %v", dir, cfg.PartialRotaryFactor)
 	}
-	// Tensor-name witness (#442): each layer's mixer must map to its OWN tensor set in
-	// the loaded manifest — the Gated-DeltaNet linear_attn.* family on linear layers, the
-	// standard self_attn.{q,k,v,o}_proj projections on full-attention layers — and never
-	// the other mixer's tensors. Forward (asserted below) reads every one of these, so a
-	// missing/misnamed tensor would already crash the parity pass; pinning the names here
-	// makes the loader's hybrid layer_types -> tensor mapping an explicit, legible witness.
 	nLinear := 0
 	for l := 0; l < cfg.NumLayers; l++ {
 		p := layerPrefix(l)
@@ -1455,9 +1326,6 @@ func TestOptionalQwen35HybridOracleForwardMatchesHF(t *testing.T) {
 		t.Fatalf("%s layer mix is vacuous: %d/%d linear_attention (need both mixers)", dir, nLinear, cfg.NumLayers)
 	}
 	resolved, _ := resolveOracleDir(dir)
-	// checkCachedPrefill=true: the qwen35 Session.Prefill recurrent path is fully wired
-	// (see TestQwen35HybridSessionMatchesForwardAndPersistsState), so the cached prefill
-	// must also reproduce the cacheless Forward last-position logits.
 	assertForwardMatchesHFOracle(t, resolved, m, doc)
 }
 
@@ -1511,14 +1379,10 @@ func assertForwardMatchesHFOracleMode(t *testing.T, dir string, m *Model, doc or
 		seq := len(p.Ids)
 		act := m.Forward(p.Ids)
 
-		// ---- hidden states, layer by layer (localizes any bug) -------------
 		hid := readF32(t, filepath.Join(dir, "oracle", itoa(p.Index)+".hidden.f32"))
 		if len(hid) != nHS*seq*H {
 			t.Fatalf("prompt %d hidden size %d != %d", p.Index, len(hid), nHS*seq*H)
 		}
-		// HF's hidden_states tuple is [embed, L0..last-layer-after-final-norm].
-		// Our Hidden stores the last decoder output before final norm, so normalize
-		// only that final slot before comparing.
 		checkLayers := []int{0, 1, cfg.NumLayers / 2, cfg.NumLayers - 1, cfg.NumLayers}
 		seenLayers := make(map[int]bool, len(checkLayers))
 		for _, l := range checkLayers {
@@ -1534,7 +1398,6 @@ func assertForwardMatchesHFOracleMode(t *testing.T, dir string, m *Model, doc or
 				tag = "embedding"
 			case cfg.NumLayers:
 				tag = "final norm"
-				// normalize our last hidden, per-position, to match HF's post-norm entry
 				normed := make([]float32, len(got))
 				for t2 := 0; t2 < seq; t2++ {
 					copy(normed[t2*H:], m.finalNorm(got[t2*H:(t2+1)*H]))
@@ -1549,7 +1412,6 @@ func assertForwardMatchesHFOracleMode(t *testing.T, dir string, m *Model, doc or
 			}
 		}
 
-		// ---- logits: argmax must match at EVERY position -------------------
 		lg := readF32(t, filepath.Join(dir, "oracle", itoa(p.Index)+".logits.f32"))
 		for pos := 0; pos < seq; pos++ {
 			ref := lg[pos*V : (pos+1)*V]
@@ -1560,7 +1422,6 @@ func assertForwardMatchesHFOracleMode(t *testing.T, dir string, m *Model, doc or
 					p.Index, pos, gotAM, refAM, p.ArgmaxPos[pos])
 			}
 		}
-		// report logit fidelity on the last position
 		last := seq - 1
 		d, _ := maxAbsDiff(act.Logits[last], lg[last*V:(last+1)*V])
 		t.Logf("prompt %d logits[last] max|Δ|=%.3e argmax=%d ✓", p.Index, d, p.ArgmaxPos[last])

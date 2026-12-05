@@ -2,6 +2,4 @@
 
 package model
 
-// Explicit qualification selection only; record this tag and the actual binary.
-// Existing model parity, whole-process budgets and native hardware gates remain.
 const qwen35PrefillTiledAttentionQualification = true

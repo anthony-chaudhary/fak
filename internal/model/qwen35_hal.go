@@ -7,9 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// BackendForwardOperationError is a fail-closed compute-HAL operation failure. The
-// affected Session is closed before this value is raised; Unwrap preserves the backend's
-// typed CUDA error for callers that recover at the request boundary.
 type BackendForwardOperationError struct {
 	Backend string
 	Forward ForwardPathKind
@@ -89,10 +86,6 @@ func (s *Session) refuseHostFallbackCause(stage string, cause error) {
 	panic(err)
 }
 
-// validateDeviceOnlyExecution refuses session shapes that cannot keep the forward
-// on the device before callers acquire cacheGeometryMu, so fail-closed teardown
-// cannot strand an entry lock. It is a pre-check, not the allow-list: any host
-// stage that still runs later refuses through admitHostStage.
 func (s *Session) validateDeviceOnlyExecution(stage string) {
 	if s == nil || s.executionPolicy != ExecutionPolicyDeviceOnly {
 		return
@@ -141,9 +134,6 @@ func (e *BackendForwardOperationError) Error() string {
 
 func (e *BackendForwardOperationError) Unwrap() error { return e.Cause }
 
-// Qwen35QKNormResidencyError is a typed refusal to execute Q/K normalization
-// through the model's host fallback. Native-performance callers must not count a
-// run unless the exact Qwen shared-head-weight RMSNorm can remain on the backend.
 type Qwen35QKNormResidencyError struct {
 	Layer  int
 	Reason string
@@ -177,30 +167,14 @@ type qwen35HALState struct {
 }
 
 const (
-	// Qwen35SequencePrefillFallbackPath names the ordinary token-at-a-time route
-	// selected after native whole-sequence prefill declines before submission.
-	Qwen35SequencePrefillFallbackPath = "qwen35/scalar-token-replay-v1"
-	// Qwen35SequencePrefillDeclineEmbeddingCap is stable receipt vocabulary for
-	// an embedding table or bounded row panel that cannot fit in one backend buffer.
-	Qwen35SequencePrefillDeclineEmbeddingCap = "embedding-table-exceeds-device-weight-buffer-cap"
-	// Qwen35SequencePrefillDeclineEmbeddingRowsUnsupported records that a backend
-	// supports whole-sequence prefill but not compact pre-gathered embedding rows.
-	Qwen35SequencePrefillDeclineEmbeddingRowsUnsupported = "packed-embedding-row-panel-unsupported"
-	// Qwen35SequencePrefillDeclineF32EmbeddingPanelCap records that the compact
-	// F32 prompt-row panel itself exceeds the backend's single-buffer ceiling.
-	Qwen35SequencePrefillDeclineF32EmbeddingPanelCap = "f32-embedding-row-panel-exceeds-device-buffer-cap"
-	// Qwen35SequencePrefillDeclineF32EmbeddingRowsUnsupported records that an
-	// oversized F32 table could use a compact panel, but the backend lacks that contract.
+	Qwen35SequencePrefillFallbackPath                       = "qwen35/scalar-token-replay-v1"
+	Qwen35SequencePrefillDeclineEmbeddingCap                = "embedding-table-exceeds-device-weight-buffer-cap"
+	Qwen35SequencePrefillDeclineEmbeddingRowsUnsupported    = "packed-embedding-row-panel-unsupported"
+	Qwen35SequencePrefillDeclineF32EmbeddingPanelCap        = "f32-embedding-row-panel-exceeds-device-buffer-cap"
 	Qwen35SequencePrefillDeclineF32EmbeddingRowsUnsupported = "f32-embedding-row-panel-unsupported"
-	// Qwen35SequencePrefillDeclineOutputHeadCap records that row-gathering the
-	// input would still leave request construction with an oversized output head.
-	Qwen35SequencePrefillDeclineOutputHeadCap = "output-head-exceeds-device-buffer-cap"
+	Qwen35SequencePrefillDeclineOutputHeadCap               = "output-head-exceeds-device-buffer-cap"
 )
 
-// Qwen35SequencePrefillRouteStatus is the session-local effective route marker
-// for the latest eligible Qwen hybrid prefill. A decline is explicit evidence
-// that ordinary serving may continue through scalar token replay, but that work
-// must not be credited as native whole-sequence performance.
 type Qwen35SequencePrefillRouteStatus struct {
 	RequestedPath               string `json:"requested_path"`
 	EffectivePath               string `json:"effective_path"`
@@ -211,8 +185,6 @@ type Qwen35SequencePrefillRouteStatus struct {
 	EmbeddingPanelBytes         int64  `json:"embedding_panel_bytes,omitempty"`
 }
 
-// Qwen35SequencePrefillRouteStatus returns an immutable snapshot of the latest
-// eligible route decision. false means no Qwen sequence-prefill decision exists.
 func (s *Session) Qwen35SequencePrefillRouteStatus() (Qwen35SequencePrefillRouteStatus, bool) {
 	if s == nil || s.qwen35HAL == nil || s.qwen35HAL.prefillRoute.RequestedPath == "" {
 		return Qwen35SequencePrefillRouteStatus{}, false
@@ -220,9 +192,6 @@ func (s *Session) Qwen35SequencePrefillRouteStatus() (Qwen35SequencePrefillRoute
 	return s.qwen35HAL.prefillRoute, true
 }
 
-// RequireQwen35SequencePrefillNativePerformance rejects a qualification attempt
-// unless the latest eligible prefill actually completed on the canonical native
-// sequence route. It is deliberately stricter than ordinary serving.
 func (s *Session) RequireQwen35SequencePrefillNativePerformance() error {
 	status, ok := s.Qwen35SequencePrefillRouteStatus()
 	if !ok {
@@ -240,12 +209,6 @@ type qwen35HALLayerState struct {
 	recurrent compute.Tensor
 }
 
-// qwen35HALLayerOwner is the physical owner of one convolution/recurrent pair.
-// Snapshot layers retain it without copying device memory; the first branch that
-// writes while refs > 1 receives a transactional pair clone.
-// graphCaptureReady reports whether every recurrent layer's state is allocated, ready and
-// private, so a captured GDN decode updates it in place with no copy-on-write clone (an
-// allocation) inside the capture.
 func (q *qwen35HALState) graphCaptureReady(cfg Config) bool {
 	if q == nil || q.backend == nil || q.sequenceFailure != nil {
 		return false
@@ -276,8 +239,6 @@ func (q *qwen35HALState) graphCaptureReady(cfg Config) bool {
 }
 
 type qwen35HALLayerOwner struct {
-	// Host mutation-attempt identity, not device completion or content identity.
-	// These fields are protected by mu and never refreshed on graph validation.
 	graphEpoch    uint64
 	graphMutating bool
 	graphInvalid  bool
@@ -296,8 +257,6 @@ func newQwen35HALLayerState(backend compute.Backend, conv, recurrent compute.Ten
 	}
 }
 
-// ownerLocked adopts states restored by the host snapshot path, which predates
-// the shared owner. The containing qwen35HALState.mu must be held by the caller.
 func (l *qwen35HALLayerState) ownerLocked(backend compute.Backend) *qwen35HALLayerOwner {
 	if l.owner == nil && (l.conv.Buf() != nil || l.recurrent.Buf() != nil) {
 		l.owner = &qwen35HALLayerOwner{refs: 1, backend: backend, conv: l.conv, recurrent: l.recurrent}
@@ -340,9 +299,6 @@ func (r qwen35HALLayerRelease) free() {
 	)
 }
 
-// detach releases this handle's reference while the containing state is
-// locked. Physical frees are returned to the caller so backend callbacks never
-// run under qwen35HALState.mu.
 func (l *qwen35HALLayerState) detach(backend compute.Backend) (qwen35HALLayerRelease, bool) {
 	owner := l.ownerLocked(backend)
 	l.owner = nil
@@ -369,9 +325,6 @@ func (l *qwen35HALLayerState) detach(backend compute.Backend) (qwen35HALLayerRel
 	return qwen35HALLayerRelease{backend: owningBackend, conv: conv, recurrent: recurrent}, true
 }
 
-// mutateLayer holds the handle/owner locks across the backend operation. That makes a
-// concurrent snapshot either share the pre-write owner or observe the completed
-// write, never a partially mutated pair.
 func (q *qwen35HALState) mutateLayer(
 	backend compute.Backend,
 	layer int,
@@ -415,9 +368,6 @@ func (q *qwen35HALState) mutateLayer(
 	return output, nextConv, nextRecurrent, err
 }
 
-// mutateSequence makes every recurrent pair private, installs only those
-// protected handles in the request, and keeps them locked through the backend's
-// whole-sequence in-place mutation.
 func (q *qwen35HALState) mutateSequence(
 	backend compute.Backend,
 	fn func(states []compute.Qwen35SequenceState) (compute.Qwen35SequencePrefillResult, error),
@@ -456,8 +406,6 @@ func (q *qwen35HALState) mutateSequence(
 			owner.graphInvalid = owner.graphInvalid || inheritedGraphFailure
 			states[layer] = compute.Qwen35SequenceState{Conv: owner.conv, Recurrent: owner.recurrent}
 		}
-		// Clone failures above issue no mutation attempt. Once the callback starts,
-		// every locked pair participates and an abnormal exit invalidates them all.
 		for _, owner := range locked {
 			owner.graphMutationBeginLocked()
 		}
@@ -500,18 +448,10 @@ const (
 	CUDAGraphQwen35GDNNotCaptured   = "qwen35-gdn-decode-not-capture-legal"
 )
 
-// qwen35GDNCaptureBackend is implemented by a backend whose whole-operation GDN decode
-// skips its in-op stream synchronize while a graph capture is open, so the decode can sit
-// inside a reusable capture and its asynchronous faults surface at the graph fence.
 type qwen35GDNCaptureBackend interface {
 	Qwen35GDNCaptureLegal() bool
 }
 
-// qwen35HybridGraphEligible restores the #9358 hybrid gate (e1a86a6ce) and adds what it
-// lacked: every full-attention step must stay on the device (partial RoPE, query-gate split
-// and the sigmoid output gate), and the GDN decode must be capture-legal. Scaled/YaRN RoPE
-// keeps the cached-inv-freq host fallback, so it stays excluded. QSA sparse gather, which
-// reads the host, is a context-depth condition checked per step by cudaGraphCaptureReady.
 func qwen35HybridGraphEligible(cfg Config, be compute.Backend) (bool, string) {
 	if cfg.RopeScaling != "" || cfg.LongRope != nil {
 		return false, CUDAGraphQwen35ScaledRoPE
@@ -548,8 +488,6 @@ func (s *Session) initQwen35HALState(gdn Qwen35GDNBackend) {
 	published := false
 	defer func() {
 		if !published {
-			// Keep the original upload panic or Goexit while releasing every
-			// returned handle; the session cannot see this unpublished state.
 			suppressBackendCleanupPanic(func() { state.free(s.Backend) })
 		}
 	}()
@@ -563,8 +501,6 @@ func (s *Session) initQwen35HALState(gdn Qwen35GDNBackend) {
 			compute.MemoryKVCache,
 			"qwen35-gdn-conv-state layer "+itoa(l),
 		)
-		// Publish this partial pair before the next backend callback can fail.
-		// free adopts the convolution-only owner on the rollback path.
 		state.layers[l].conv = conv
 		recurrent := s.uploadHostF32(
 			[]int{layout.RecurrentHeads, layout.KeyHeadDim, layout.ValueHeadDim},
@@ -578,8 +514,6 @@ func (s *Session) initQwen35HALState(gdn Qwen35GDNBackend) {
 	published = true
 }
 
-// cloneQwen35HALState creates a read-only shared checkpoint of recurrent
-// Qwen3.5/3.6 device state. Mutation performs the physical copy per layer.
 func cloneQwen35HALState(src *qwen35HALState, backend compute.Backend) (*qwen35HALState, error) {
 	if src == nil {
 		return nil, nil
@@ -629,8 +563,6 @@ func (q *qwen35HALState) free(backend compute.Backend) {
 func (q *qwen35HALState) detachSequenceLocked() (Qwen35GDNPreprojectedSequenceBackend, []Qwen35GDNAuxState) {
 	backend := q.sequenceBackend
 	states := q.sequenceLayers
-	// Clear ownership before invoking backend cleanup so Close remains exact-once
-	// even when a backend reports a teardown error or re-enters a failure path.
 	q.sequenceBackend = nil
 	q.sequenceLayers = nil
 	q.metalForwardReceipt = nil
@@ -812,8 +744,6 @@ func (s *Session) closeQwen35HALState() {
 	if s == nil {
 		return
 	}
-	// Receipt observation has no execution ownership, but it is session-local and
-	// must not remain readable after Close even for a selector-off control arm.
 	s.qwen35MetalStateIdentity = nil
 	if s.qwen35HAL == nil {
 		return
@@ -821,7 +751,3 @@ func (s *Session) closeQwen35HALState() {
 	s.qwen35HAL.free(s.Backend)
 	s.qwen35HAL = nil
 }
-
-// Qwen35GDNSequenceOperationError marks an admitted capability failure. Used is
-// returned true by tryQwen35GDNPreprojectedSequence even on this error, binding
-// callers to fail closed rather than replaying the sequence on the host.

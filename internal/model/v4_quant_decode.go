@@ -8,13 +8,8 @@ import (
 	"strings"
 )
 
-// ErrV4ExpertQuantMetadata identifies a routed-expert weight/scale pair that
-// does not match an admitted DeepSeek-V4 safetensors contract.
 var ErrV4ExpertQuantMetadata = errors.New("model: invalid V4 expert quant metadata")
 
-// v4ExpertE2M1Values is the OCP MX E2M1 finite value table indexed by
-// one unpacked nibble. PyTorch float4_e2m1fn_x2 stores val0 in the low
-// nibble and val1 in the high nibble.
 var v4ExpertE2M1Values = [16]float32{
 	0, 0.5, 1, 1.5, 2, 3, 4, 6,
 	float32(math.Copysign(0, -1)), -0.5, -1, -1.5, -2, -3, -4, -6,
@@ -39,11 +34,6 @@ var v4FlashExpertQuantSpecs = map[string]v4ExpertQuantSpec{
 	"w3": {weightRows: 2048, weightCols: 2048, scaleRows: 2048, scaleCols: 128},
 }
 
-// decodeV4ExpertQuant decodes the exact routed-expert format observed in
-// The pinned inference code views each byte as torch.float4_e2m1fn_x2 and
-// applies one F8_E8M0 scale per 32 unpacked K values. PyTorch's OCP type
-// definition establishes low-nibble val0/high-nibble val1 ordering. The
-// destination is allocated only after all metadata and scale bytes validate.
 func decodeV4ExpertQuant(weightName, scaleName string, weightEntry, scaleEntry stEntry, weights, scales []byte) ([]byte, []int, error) {
 	stem, projection, err := parseV4ExpertQuantWeightName(weightName)
 	if err != nil {

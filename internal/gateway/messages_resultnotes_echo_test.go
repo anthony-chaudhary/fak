@@ -10,8 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// Exercise the HTTP completion path: legitimate discussion must reach the
-// planner while genuine, repeated kernel banners still terminate the loop.
 func TestAnthropicMessagesKernelEchoBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		name, text, fresh string

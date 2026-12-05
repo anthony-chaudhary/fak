@@ -8,28 +8,6 @@ import (
 	"testing"
 )
 
-// expert_checkpoint_tier_test.go — the R5 witnesses for #5616 (epic #5606,
-// docs/MOE-ACTIVATED-OFFLOAD-PLAN.md).
-//
-// The rung's claim is a BYTE claim, so the tests are byte tests. A hit rate would not do: the number
-// that decides whether a checkpoint whose expert bulk exceeds host RAM can be served at all is how
-// many bytes one decode step reads against the E*stride a fully-resident load pays. So the central
-// witness runs the same layer twice — once with every expert resident, once with the identical bytes
-// laid out as fused checkpoint slabs and nothing resident — and asserts the outputs are bit-equal
-// while the streamed arm reads exactly the activated k experts.
-//
-// The second load-bearing witness is the one that would catch the easy mistake: faulting eagerly.
-// A tier that resolved a routed expert by reading it would still pay checkpoint IO on a ring HIT,
-// which defeats R0 through R4 and makes this rung a regression dressed as a feature.
-
-// expertCheckpointTestModel builds the SAME MoE as expertPrefetchModel, then MOVES the routed-expert
-// projections out of the resident stores and into fused [E, H, H] checkpoint slabs — one per
-// projection, experts contiguous, exactly the layout a GGUF `blk.L.ffn_*_exps.weight` tensor has.
-// The bytes are the same bytes, which is the only reason the resident and streamed arms are
-// comparable at all: any difference in the output is then attributable to residency, not to data.
-//
-// It returns the streamed model, its tier and one expert's byte stride (the unit both the ring budget
-// and the byte-scaling assertions are stated in).
 func expertCheckpointTestModel(t *testing.T, hidden, experts, topK int, hostBytes int64) (*Model, *ExpertCheckpointTier, int64) {
 	t.Helper()
 	resident := expertPrefetchModel(t, hidden, experts, topK)
@@ -55,9 +33,6 @@ func expertCheckpointTestModel(t *testing.T, hidden, experts, topK int, hostByte
 	}
 	stride := int64(len(resident.q4kw[expertName(0, 0, "gate_proj.weight")].raw))
 
-	// The router stays resident — it is one small dense weight every token reads, and the rung is
-	// about the expert bulk. Nothing else is carried over, so a routed projection resolving at all
-	// PROVES it came from the checkpoint.
 	m := &Model{Cfg: resident.Cfg, q4kw: map[string]*q4kTensor{routerName(0): resident.q4kw[routerName(0)]}}
 	tier := NewExpertCheckpointTier(hostBytes)
 	if err := tier.AddShard(bytes.NewReader(blob), int64(len(blob)), fused); err != nil {
@@ -67,12 +42,6 @@ func expertCheckpointTestModel(t *testing.T, hidden, experts, topK int, hostByte
 	return m, tier, stride
 }
 
-// TestExpertCheckpointReadsOnlyTheActivatedSetAndIsBitEqual is this rung's headline. Same layer, same
-// input, same expert bytes; the resident arm holds all E experts in host RAM and the streamed arm
-// holds none. The outputs must be bit-for-bit identical, and the streamed arm must have read exactly
-// the k routed experts' three projections — k*3*stride, not the E*3*stride a fully-resident load
-// materializes. On the GLM-5.2 shape this test miniaturizes (top-8 of 256) that ratio is the whole
-// rung: 3% of the slab bytes instead of 100%.
 func TestExpertCheckpointReadsOnlyTheActivatedSetAndIsBitEqual(t *testing.T) {
 	const H, E, K = 256, 8, 4
 	x := expertRingTestInput(H)
@@ -111,21 +80,14 @@ func TestExpertCheckpointReadsOnlyTheActivatedSetAndIsBitEqual(t *testing.T) {
 		t.Fatalf("BytesRead=%d, want %d (k=%d experts x 3 projections x %d-byte stride)",
 			st.BytesRead, int64(3*K)*stride, K, stride)
 	}
-	// The comparison that names the rung: what a fully-resident load of the same layer would cost.
 	if slab := int64(3*E) * stride; st.BytesRead >= slab {
 		t.Fatalf("BytesRead=%d did not beat the whole-slab cost %d; the tier read like the resident loader", st.BytesRead, slab)
 	}
-	// Streamed at the default budget means streamed: the expert bulk never accumulates in host RAM.
 	if st.ResidentBytes != 0 || st.ResidentCount != 0 || st.PeakBytes != 0 {
 		t.Fatalf("stream-through tier retained host bytes: %+v", st)
 	}
 }
 
-// TestExpertCheckpointRingHitCostsNoCheckpointRead is the composition witness, and the one that
-// catches the easy mistake. Resolving a routed expert must read NOTHING — the key, dtype and byte
-// cost all come from the index — so a second decode step over the same activated set, served by the
-// ring, must add zero reads and zero bytes. A tier that faulted at resolve time would pass every
-// other test here and quietly make the bounded ring worthless.
 func TestExpertCheckpointRingHitCostsNoCheckpointRead(t *testing.T) {
 	const H, E, K = 256, 8, 4
 	x := expertRingTestInput(H)
@@ -157,11 +119,6 @@ func TestExpertCheckpointRingHitCostsNoCheckpointRead(t *testing.T) {
 	}
 }
 
-// TestExpertCheckpointHostResidencyIsBounded is the rung's OTHER bound. R0 bounded device residency;
-// nothing bounded host residency, and a tier that cached every expert it faulted would re-introduce
-// exactly the unbounded host footprint this rung exists to remove. Faults are driven directly here
-// rather than through a forward, because the property under test belongs to the tier: at ANY request
-// order, retained bytes never exceed the declared budget, and the default budget retains nothing.
 func TestExpertCheckpointHostResidencyIsBounded(t *testing.T) {
 	const H, E, K = 256, 8, 4
 
@@ -172,7 +129,6 @@ func TestExpertCheckpointHostResidencyIsBounded(t *testing.T) {
 		}
 	}
 
-	// Stream-through (the default): every expert is read, handed over and dropped.
 	_, streamed, stride := expertCheckpointTestModel(t, H, E, K, 0)
 	for _, name := range names {
 		if _, err := streamed.fault(name); err != nil {
@@ -188,10 +144,6 @@ func TestExpertCheckpointHostResidencyIsBounded(t *testing.T) {
 		t.Fatalf("Reads=%d over %d distinct experts, want one read each", st.Reads, len(names))
 	}
 
-	// A declared host budget makes the middle "pinned-host" rung real — bounded, never unbounded.
-	// The request stream models what routing actually looks like: one recurring hot expert plus a
-	// cold tail. A strict round-robin over all E experts would be LRU's pathological case and would
-	// witness the bound while proving nothing about the cache above it.
 	budget := stride * 4
 	_, cached, _ := expertCheckpointTestModel(t, H, E, K, budget)
 	hot := names[:3] // expert 0's three projections — the pick that recurs every step
@@ -225,16 +177,10 @@ func TestExpertCheckpointHostResidencyIsBounded(t *testing.T) {
 	}
 }
 
-// errReaderAt fails every read, standing in for a checkpoint whose file went away mid-decode.
 type errReaderAt struct{ err error }
 
 func (r errReaderAt) ReadAt([]byte, int64) (int, error) { return 0, r.err }
 
-// TestExpertCheckpointReadFailureIsCountedNotSwallowed guards the diagnosis. A fault that fails must
-// surface: over a streamed checkpoint the weight is resident nowhere else, so silently reporting the
-// tensor "absent" would send the caller down a missing-weight path with the real IO error buried. It
-// must also be COUNTED, or an intermittently failing disk would be indistinguishable from a
-// checkpoint that simply does not carry the tensor.
 func TestExpertCheckpointReadFailureIsCountedNotSwallowed(t *testing.T) {
 	const H, E = 256, 4
 	boom := errors.New("checkpoint shard vanished")
@@ -251,7 +197,6 @@ func TestExpertCheckpointReadFailureIsCountedNotSwallowed(t *testing.T) {
 	if _, faultErr := tier.fault(name); !errors.Is(faultErr, boom) {
 		t.Fatalf("fault error = %v, want the underlying %v", faultErr, boom)
 	}
-	// The staging path has no soft fallback: it raises, matching the uniform missing-weight panic.
 	ck, ok := tier.staging(name)
 	if !ok {
 		t.Fatal("staging declined a name the tier indexes")
@@ -282,11 +227,6 @@ func TestExpertCheckpointReadFailureIsCountedNotSwallowed(t *testing.T) {
 	}
 }
 
-// TestExpertCheckpointRefusesMalformedLayoutAtLoad pins WHERE a bad layout is refused. The tier's
-// stride math assumes experts are contiguous, equal-stride, unpadded segments; a description that
-// breaks that assumption must fail at AddShard, before any decode, rather than reading misaligned
-// bytes at token time and producing plausible garbage. A refusal must also leave the tier exactly as
-// it was found — a half-indexed tier would answer some experts and not others.
 func TestExpertCheckpointRefusesMalformedLayoutAtLoad(t *testing.T) {
 	const H, E = 256, 4
 	stride := int64(H * (H / qkK) * q4kBlockBytes)
@@ -328,7 +268,6 @@ func TestExpertCheckpointRefusesMalformedLayoutAtLoad(t *testing.T) {
 		})
 	}
 
-	// The control: the same description, unmutated, is accepted and indexes every expert.
 	tier := NewExpertCheckpointTier(0)
 	if err := tier.AddShard(bytes.NewReader(make([]byte, size)), size, []FusedExpertTensor{good}); err != nil {
 		t.Fatalf("the well-formed control was refused: %v", err)
@@ -338,9 +277,6 @@ func TestExpertCheckpointRefusesMalformedLayoutAtLoad(t *testing.T) {
 	}
 }
 
-// TestExpertCheckpointIsInertWithoutATier is the default-off gate. A model that never had a tier —
-// every model shipping today — must resolve and report exactly as it did before: the nil tier is a
-// valid "no tier" on every method, and the fully-resident forward is untouched.
 func TestExpertCheckpointIsInertWithoutATier(t *testing.T) {
 	const H, E, K = 256, 8, 4
 	m := expertPrefetchModel(t, H, E, K)
@@ -350,8 +286,6 @@ func TestExpertCheckpointIsInertWithoutATier(t *testing.T) {
 
 	s, _ := expertPrefetchSession(m, 0)
 	defer s.Close()
-	// A resident expert resolves from the resident store, and an absent one declines rather than
-	// reaching a tier that is not there.
 	if w, ok := s.resolveExpertWeight(expertName(0, 0, "gate_proj.weight")); !ok || w.q4 == nil || w.ck != nil {
 		t.Fatalf("resident expert resolved to %+v (ok=%v); it must come from the resident store", w, ok)
 	}
@@ -359,7 +293,6 @@ func TestExpertCheckpointIsInertWithoutATier(t *testing.T) {
 		t.Fatal("an expert no store carries resolved anyway")
 	}
 
-	// And the streamed model's tier answers the same three-projection question the demand path asks.
 	streamed, _, _ := expertCheckpointTestModel(t, H, E, K, 0)
 	ss, _ := expertPrefetchSession(streamed, 0)
 	defer ss.Close()

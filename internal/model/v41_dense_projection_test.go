@@ -20,8 +20,6 @@ type v41DenseTestOp struct {
 	batch                 bool
 }
 
-// The cpu-ref recorder witnesses software dispatch through the actual session,
-// without claiming a physical device. Dtype promises govern admission explicitly.
 type v41DenseTestBackend struct {
 	compute.Backend
 	ops              []v41DenseTestOp
@@ -217,8 +215,6 @@ func v41DenseTestFixture(t *testing.T, role, packed bool) *Model {
 	return m
 }
 
-// cpu-ref Q8 MatMul quantizes activations like the host Q8 oracle. Its Q4/K
-// branches consume F32 activations, so dequantize only those oracle weights.
 func v41DenseTestPackedBackendOracle(t *testing.T, m *Model) {
 	t.Helper()
 	for _, leaf := range v41DenseTestLeaves {
@@ -337,8 +333,6 @@ func TestV41DenseProjectionActualSessionRoutes(t *testing.T) {
 					wantHostRows = 7 * len(ids)
 					wantHostCalls = 7 * len(ids)
 					if index == 0 {
-						// Cold query A/B, KV and router use one panel each;
-						// the three shared-expert projections remain per row.
 						wantHostCalls = 4 + 3*len(ids)
 					}
 				}
@@ -399,7 +393,6 @@ func TestV41DenseProjectionSelectedFailureRollbackAndRetry(t *testing.T) {
 			if b.armUploadWeight == nil {
 				t.Fatal("preceding mHC component cache identity missing")
 			}
-			// Upload has no weight operand: the observed mHC result arms the following first dense wq_a activation in the default Step order.
 			b.faultUpload = func() bool {
 				armed := b.uploadArmed
 				b.uploadArmed = false

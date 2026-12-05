@@ -11,17 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/promptmmu"
 )
 
-// messages_inbound_system_reason_test.go — the #5446 half-B acceptance, driven through the
-// REAL gateway consumer rather than the promptmmu helper. Before this, the system[] prune's
-// entire output was discarded at its single call site, and the reader that fronts it
-// answered a bare empty list from all four of its exits — so a turn that pruned nothing
-// because there was no system[] array and a turn that pruned nothing because the blocks
-// could not be read were indistinguishable from outside the process. A promptmmu-only unit
-// test cannot discharge that; it is the consumer-less shape #5435 tracks.
-
-// inboundSystemBodyWith builds a wire-shaped /v1/messages body carrying the given `system`
-// value verbatim, so a test can hand the seam an ordinary body, a bare-string one, or one
-// whose system[] is array-shaped and still unreadable.
 func inboundSystemBodyWith(t *testing.T, system any) []byte {
 	t.Helper()
 	type obj map[string]any
@@ -36,9 +25,6 @@ func inboundSystemBodyWith(t *testing.T, system any) []byte {
 	return raw
 }
 
-// driveInboundSystemPrune runs the EXACT composition the serve path runs (the prune, then
-// the emitter that consumes its result — see messages_transform.go) over a decoded wire
-// body, and returns the record, the emitted log lines, and the possibly-rewritten request.
 func driveInboundSystemPrune(t *testing.T, drop func(block, name string) bool, raw []byte) (inboundSystemPrune, []string, *agent.AnthropicMessagesRequest) {
 	t.Helper()
 	req, err := agent.DecodeAnthropicMessagesRequest(raw)
@@ -60,16 +46,7 @@ func dropStaleSkill(block, name string) bool {
 	return block == promptmmu.BlockSkills && name == "old_skill"
 }
 
-// TestInboundSystemStructuralReadFailureIsNotBenignIdle is the acceptance: a body whose
-// `system` value OPENS WITH `[` and still fails to read must reach the gateway's observable
-// surface as a STRUCTURAL failure, distinct from the far more common "there was no system[]
-// array" idle — which must stay silent, because the idle turn is the dominant shape and a
-// log full of it would carry no signal.
 func TestInboundSystemStructuralReadFailureIsNotBenignIdle(t *testing.T) {
-	// STRUCTURAL: system IS an array — it opens with `[`, and its first element is a
-	// perfectly good anchored block — but the second element is a bare number, not a typed
-	// block. This is live-wire reachable, and it is where the system path's read actually
-	// fails (the promptmmu spine below is fed an already-validated document).
 	structuralRaw := inboundSystemBodyWith(t, []any{
 		map[string]any{
 			"type": "text", "name": "policy", "block": promptmmu.BlockSystem, "text": "resident policy",
@@ -77,7 +54,6 @@ func TestInboundSystemStructuralReadFailureIsNotBenignIdle(t *testing.T) {
 		},
 		5,
 	})
-	// BENIGN: a bare-string `system`. A legitimate wire shape and the ordinary idle turn.
 	benignRaw := inboundSystemBodyWith(t, "a plain string system")
 
 	structural, structuralLog, structuralReq := driveInboundSystemPrune(t, dropStaleSkill, structuralRaw)
@@ -96,13 +72,11 @@ func TestInboundSystemStructuralReadFailureIsNotBenignIdle(t *testing.T) {
 		t.Errorf("bare-string system: Structural = true, want false — it is a legitimate wire shape")
 	}
 
-	// THE acceptance: the two must not share one observable outcome at the real call site.
 	if structural.SkipReason == benign.SkipReason {
 		t.Fatalf("an unreadable system[] and an absent one collapsed into one reason %q — "+
 			"a reader regression would hide inside the expected-large benign bucket", structural.SkipReason)
 	}
 
-	// And the reason must actually REACH an operator, not merely be computed and dropped.
 	if len(structuralLog) != 1 {
 		t.Fatalf("unreadable system[]: emitted %d log lines, want exactly 1: %v", len(structuralLog), structuralLog)
 	}
@@ -114,7 +88,6 @@ func TestInboundSystemStructuralReadFailureIsNotBenignIdle(t *testing.T) {
 		t.Fatalf("the dominant idle turn must stay silent, got %v", benignLog)
 	}
 
-	// Both are fail-safe: neither outcome may rewrite the body.
 	if !bytes.Equal(structuralReq.Raw, structuralRaw) {
 		t.Error("an unreadable system[] must leave req.Raw byte-identical")
 	}
@@ -123,10 +96,6 @@ func TestInboundSystemStructuralReadFailureIsNotBenignIdle(t *testing.T) {
 	}
 }
 
-// TestInboundSystemPruneReachesTheLog pins the other half of the same surface: a turn that
-// really did prune names what it removed and reports no skip reason, so an operator can tell
-// a working prune from a silent one. Before #5446 the pruned names were built and thrown
-// away by the caller.
 func TestInboundSystemPruneReachesTheLog(t *testing.T) {
 	rec, lines, req := driveInboundSystemPrune(t, dropStaleSkill, inboundSystemBody(t))
 
@@ -148,9 +117,6 @@ func TestInboundSystemPruneReachesTheLog(t *testing.T) {
 	}
 }
 
-// TestInboundSystemNothingDroppableIsBenignAndSilent: a well-formed system[] that simply
-// holds nothing the floor denies is the expected-large shape. It must be named (never left
-// blank) but must stay off the structural side and off the log.
 func TestInboundSystemNothingDroppableIsBenignAndSilent(t *testing.T) {
 	rec, lines, _ := driveInboundSystemPrune(t,
 		func(block, name string) bool { return false }, inboundSystemBody(t))
@@ -166,9 +132,6 @@ func TestInboundSystemNothingDroppableIsBenignAndSilent(t *testing.T) {
 	}
 }
 
-// TestInboundSystemReaderNamesEveryExit: the reader that fronts the prune must name a
-// closed-set reason on every empty-handed exit, and "" exactly when it produced work. A
-// blank reason on any exit is how the false-benign reading came back the first time.
 func TestInboundSystemReaderNamesEveryExit(t *testing.T) {
 	for _, tc := range []struct {
 		name string

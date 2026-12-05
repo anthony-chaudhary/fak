@@ -6,14 +6,6 @@ import (
 	"testing"
 )
 
-// TestV41SpecDecodeVerifyWidthIsPureBatchFunction witnesses the per-step verify
-// width contract for issue #13148: the width is a PURE FUNCTION OF THE BATCH, so
-// the execute path and the async FSM callback agree without communicating. The
-// key properties are (a) a fixed draft depth with a strict prefix verified keeps
-// the full depth, (b) a multi-sequence shape narrows to the per-sequence depth
-// rather than the whole batch's decode total, (c) MaxWidth and DraftLen floor
-// bound the result, and (d) repeated calls with identical input return identical
-// widths (no hidden clock/counter/acceptance history).
 func TestV41SpecDecodeVerifyWidthIsPureBatchFunction(t *testing.T) {
 	const fullDepth = 4
 	fullShape := SpeculativeShape{NumSequences: 1, TokensPerSeq: []int{4}, MaxTokensPerSeq: 4}
@@ -68,16 +60,12 @@ func TestV41SpecDecodeVerifyWidthIsPureBatchFunction(t *testing.T) {
 				t.Fatalf("call %d width = %d, want %d (impure: hidden state/clock?)", i, got, first)
 			}
 		}
-		// The execute path and the async FSM callback both call the same pure
-		// function; model that agreement directly and assert it cannot diverge.
 		if got, want := verifyWidthFromBothPaths(in), verifyWidthFromBothPaths(in); got != want || got != first {
 			t.Fatalf("execute/async widths = %d and %d, want both %d", got, want, first)
 		}
 	})
 
 	t.Run("aggregate_only_shape_returns_draft_len_unchanged", func(t *testing.T) {
-		// No TokensPerSeq and no MaxTokensPerSeq: the shape carries only
-		// aggregate counts, so there is no per-sequence view to narrow with.
 		shape := SpeculativeShape{NumSequences: 3, TotalTokens: 24}
 		got := v41SpecDecodeVerifyWidth(V41SpecDecodeStepInput{DraftLen: 8, Shape: shape})
 		if got != 8 {
@@ -94,8 +82,6 @@ func TestV41SpecDecodeVerifyWidthIsPureBatchFunction(t *testing.T) {
 	})
 }
 
-// verifyWidthFromBothPaths models the two call sites that must agree: both read
-// the SAME pure function of the SAME batch input, never a private width.
 func verifyWidthFromBothPaths(in V41SpecDecodeStepInput) int {
 	executePath := v41SpecDecodeVerifyWidth(in)
 	asyncCallback := v41SpecDecodeVerifyWidth(in)
@@ -121,7 +107,6 @@ func TestV41SpecDecodeVerifyWidthLadder(t *testing.T) {
 	if got := V41SpecDecodeVerifyWidthWithLadder(in, 10, 0); got != 10 {
 		t.Fatalf("full budget ladder width = %d, want 10", got)
 	}
-	// Near a request's end (5 tokens left), take widest prepared rung that fits (3).
 	if got := V41SpecDecodeVerifyWidthWithLadder(in, 10, 5); got != 3 {
 		t.Fatalf("tail budget=5 ladder width = %d, want 3", got)
 	}
@@ -130,19 +115,8 @@ func TestV41SpecDecodeVerifyWidthLadder(t *testing.T) {
 	}
 }
 
-// TestV41SpecDecodeVerifyWidthMixedPrefillNarrower witnesses that a mixed
-// prefill+decode step verifies a NARROWER width than the same DraftLen does
-// without prefill, and that the mixed narrowing never undershoots to zero while a
-// per-sequence width exists. A step spending budget on prefill cannot verify a
-// full-depth block, so the mixed override beats the batch-size schedule.
 func TestV41SpecDecodeVerifyWidthMixedPrefillNarrower(t *testing.T) {
 	t.Run("mixed_narrows_and_overrides_batch_schedule", func(t *testing.T) {
-		// Two sequences whose per-sequence depth is 4 (the shape's
-		// MaxTokensPerSeq), so the NON-mixed width is 4. The step's stated decode
-		// side (TotalTokens - PrefillTokens) is only 2 across both sequences, so
-		// the mixed width is the per-sequence share 2/2 == 1, strictly narrower
-		// for the same DraftLen=4. The 512-token prefill remainder is the budget
-		// the mixed step must also spend.
 		shape := SpeculativeShape{
 			NumSequences:    2,
 			MaxTokensPerSeq: 4,
@@ -186,11 +160,6 @@ func TestV41SpecDecodeVerifyWidthMixedPrefillNarrower(t *testing.T) {
 	})
 
 	t.Run("mixed_is_never_wider_than_non_mixed", func(t *testing.T) {
-		// Regression for the inverted-narrowing bug: a shape may state an
-		// aggregate decode total (TotalTokens) far above its own per-sequence
-		// MaxTokensPerSeq. The mixed width must still be capped by the
-		// per-sequence width, so it can never come out WIDER than the same step
-		// without prefill.
 		shapes := []SpeculativeShape{
 			{NumSequences: 1, MaxTokensPerSeq: 2, TotalTokens: 100, PrefillTokens: 10},
 			{NumSequences: 2, MaxTokensPerSeq: 3, TotalTokens: 200, PrefillTokens: 16},
@@ -210,9 +179,6 @@ func TestV41SpecDecodeVerifyWidthMixedPrefillNarrower(t *testing.T) {
 	})
 
 	t.Run("mixed_unspecified_decode_does_not_collapse_to_zero", func(t *testing.T) {
-		// The shape states no decode side (DecodeTokens()==0) but DOES carry a
-		// per-sequence width (MaxTokensPerSeq). The mixed width must fall back to
-		// that width rather than commit zero drafts on a step that has them.
 		noDecode := SpeculativeShape{
 			NumSequences:    0,
 			MaxTokensPerSeq: 3,
@@ -247,11 +213,6 @@ func TestV41SpecDecodeVerifyWidthMixedPrefillNarrower(t *testing.T) {
 	})
 }
 
-// TestV41SpecDecodeHostMirrorTrimMatchesDeviceScatter witnesses the host-mirror
-// contract for issue #13148: the host mirror trims to EXACTLY the width the
-// device scatter committed, so the two never disagree on the next step's shape.
-// A trim the step's own width/acceptance cannot explain is refused with the typed
-// ErrV41SpecDecodeHostMirrorMismatch rather than silently clamped.
 func TestV41SpecDecodeHostMirrorTrimMatchesDeviceScatter(t *testing.T) {
 	assertMismatch := func(t *testing.T, err error) {
 		t.Helper()
@@ -269,15 +230,12 @@ func TestV41SpecDecodeHostMirrorTrimMatchesDeviceScatter(t *testing.T) {
 		if mirror.Committed() != 2 {
 			t.Fatalf("Committed() = %d, want 2 (device-agreed width)", mirror.Committed())
 		}
-		// The device scatter dropped the verified but unaccepted tail: the two
-		// draft tokens at positions [accepted, verifyWidth) = [2, 4).
 		if want := []int{12, 13}; !reflect.DeepEqual(dropped, want) {
 			t.Fatalf("dropped = %v, want %v", dropped, want)
 		}
 		if want := []int{10, 11, 12, 13}; !reflect.DeepEqual(mirror.Proposals(), want) {
 			t.Fatalf("Proposals() = %v, want full host proposals %v", mirror.Proposals(), want)
 		}
-		// No broadcast shape error: the committed width equals accepted.
 		if mirror.Committed() != 2 {
 			t.Fatalf("committed width %d != accepted 2", mirror.Committed())
 		}
@@ -325,11 +283,9 @@ func TestV41SpecDecodeHostMirrorTrimMatchesDeviceScatter(t *testing.T) {
 		if _, err := mirror.TrimTo(2); err != nil {
 			t.Fatalf("TrimTo(2) refused: %v", err)
 		}
-		// Below the already-committed width.
 		if _, err := mirror.TrimTo(1); !errors.Is(err, ErrV41SpecDecodeHostMirrorMismatch) {
 			t.Fatalf("TrimTo below committed error = %v, want ErrV41SpecDecodeHostMirrorMismatch", err)
 		}
-		// Above len(proposals).
 		if _, err := mirror.TrimTo(4); !errors.Is(err, ErrV41SpecDecodeHostMirrorMismatch) {
 			t.Fatalf("TrimTo above proposals error = %v, want ErrV41SpecDecodeHostMirrorMismatch", err)
 		}
@@ -360,10 +316,6 @@ func TestV41SpecDecodeHostMirrorTrimMatchesDeviceScatter(t *testing.T) {
 	})
 }
 
-// TestV41SpecDecodeDraftCarryForward witnesses the draft carry-forward contract
-// for issue #13148: an unverified tail survives a live step but is cleared at a
-// DONE boundary, EOS outranks the length cap, and an already-carried head is not
-// re-carried. Step is a pure function of prior state plus input.
 func TestV41SpecDecodeDraftCarryForward(t *testing.T) {
 	t.Run("live_step_carries_unverified_tail", func(t *testing.T) {
 		var carry V41SpecDecodeCarry
@@ -413,16 +365,11 @@ func TestV41SpecDecodeDraftCarryForward(t *testing.T) {
 	})
 
 	t.Run("already_carried_tail_is_not_re_carried", func(t *testing.T) {
-		// Step 1 drafted 4, verified 2, so [3,4] carry forward.
 		var carry V41SpecDecodeCarry
 		carry = carry.Step(V41SpecDecodeCarryInput{Drafted: []int{1, 2, 3, 4}, VerifyWidth: 2})
 		if want := []int{3, 4}; !reflect.DeepEqual(carry.Pending(), want) {
 			t.Fatalf("prior pending = %v, want %v", carry.Pending(), want)
 		}
-		// Step 2's draft re-drafts the carried head [3,4] at the head of a longer
-		// block [3,4,5,6,7,8], verifying 4 of its 6 drafts. The carried tokens are
-		// consumed at the head of this step's draft, so they must NOT be re-carried
-		// into the next carry.
 		next := carry.Step(V41SpecDecodeCarryInput{Drafted: []int{3, 4, 5, 6, 7, 8}, VerifyWidth: 4})
 		got := next.Pending()
 		for _, tok := range []int{3, 4} {
@@ -436,9 +383,6 @@ func TestV41SpecDecodeDraftCarryForward(t *testing.T) {
 				t.Fatalf("carried token %d appears %d times in %v (re-carried)", tok, count, got)
 			}
 		}
-		// The verified prefix [3,4,5,6] absorbed the carried head, so exactly
-		// the step's own unverified tail [7,8] carries — the prior carry is not
-		// re-carried and nothing new is silently dropped.
 		if want := []int{7, 8}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("pending = %v, want own unverified tail %v", got, want)
 		}

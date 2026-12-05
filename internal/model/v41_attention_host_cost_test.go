@@ -16,11 +16,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41HostCostBackend admits the selected shared-attention and row-log seams but
-// performs no device work: uploads, gathers and the contraction return opaque
-// handles, and the output is one shared zero panel. What remains is the
-// model-level Go host cost; driver submit, fence and transfer time is absent.
-// Like the Vulkan backend it owns a forward execution domain.
 type v41HostCostBackend struct {
 	compute.Backend
 	owner                                *sync.Mutex
@@ -122,8 +117,6 @@ func v41HostCostRows(seed *uint64, rows, width int) [][]float32 {
 	return out
 }
 
-// Position-sorted top-k over the groups visible to each query, padded with -1
-// as v41AttentionIndexList normalizes a short selection.
 func v41HostCostIndexList(seq, ratio, groups, topK int) []int32 {
 	out := make([]int32, seq*topK)
 	for t := 0; t < seq; t++ {
@@ -180,10 +173,6 @@ func v41HostCostProfilePath(base string, ratio, ratios int) string {
 	return fmt.Sprintf("%s-r%d%s", strings.TrimSuffix(base, ext), ratio, ext)
 }
 
-// Production per-position path of one cold compressed layer at the published
-// V4.1 attention axes (64x512, window 128, top-k 512), through the session's
-// selected shared-attention binding and resident KV mirror. The fake backend
-// does no device work, so this measures only model-level Go host cost.
 // fak-test:justify why=cost when=explicit:FAK_V41_ATTN_HOST_COST
 // fak-test:runtime slow est=90s lane=optin
 func TestV41ColdAttentionHostCost(t *testing.T) {
@@ -225,17 +214,11 @@ func TestV41ColdAttentionHostCost(t *testing.T) {
 	}
 }
 
-// The proof arm is production cold prefill: an owned execution scope whose
-// positions consume the composer's validation. The strict arm wraps the same
-// binding as an ordinary callback, so the preparation re-scans every row.
 func v41HostCostLayer(t *testing.T, ratio, seq, reps int, strict bool, profilePath string) {
 	const heads, dim, window, topK, ropeDim = 64, 512, 128, 512, 64
 	backend := newV41HostCostBackend(heads, dim)
 	m := v41IncrementalPlainModel(t, 1)
 	s := v41DenseTestSession(t, m, backend)
-	// Widen the admitted fixture to the published attention axes. Only the
-	// attention contract below reads them; the envelope is cleared so full
-	// geometry is classified by the flat 512-wide head alone.
 	d41 := *m.Cfg.DeepSeekV41
 	d41.Attention.HeadDim = 0
 	d41.CompressRatios = []int{ratio}
@@ -264,8 +247,6 @@ func v41HostCostLayer(t *testing.T, ratio, seq, reps int, strict bool, profilePa
 
 	m.v41SetExpertFaultPhase(V41PhasePrefill)
 	defer m.v41SetExpertFaultPhase(V41PhaseUnknown)
-	// Each pass gets a fresh layer owner, so the mirror reseeds exactly as it
-	// does once per layer of a cold prefill.
 	scans := 0
 	v41SharedAttentionPrepareScanProbe = func(elements int) { scans += elements }
 	defer func() { v41SharedAttentionPrepareScanProbe = nil }()

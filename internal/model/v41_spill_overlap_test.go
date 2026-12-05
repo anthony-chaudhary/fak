@@ -9,13 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41_spill_overlap_test.go — witnesses for the FAK_V41_SPILL_OVERLAP host
-// routed sum (v41_spill_overlap.go). Layer-level oracle: the full decode step
-// needs a full-geometry V4.1 stack, which no unit fixture builds cheaply, so
-// the bit-exactness oracle drives m.v41StartSpillOverlap + join directly and
-// compares it to the serial per-pick loop on the same geometry, tier, graded
-// placement and packed host GEMV.
-
 const (
 	spillOverlapH       = 256
 	spillOverlapI       = 256
@@ -24,10 +17,6 @@ const (
 	spillOverlapResid   = 1 // MoE layer 1 stays device-resident
 )
 
-// spillOverlapModel builds a full-geometry (HeadDim == v41KVLoraRank, no
-// DeepSeekV41 metadata, so v41ForwardGeometry admits it) model whose layer-0
-// routed experts live only in the checkpoint tier as quant, plus f32 shared
-// expert weights in the manifest. Layer 1 has no routed tensors at all.
 func spillOverlapModel(t *testing.T, quant ExpertCheckpointQuant, kind kQuantKind) *Model {
 	t.Helper()
 	cfg := expertHALTestConfig(spillOverlapH)
@@ -81,9 +70,6 @@ func spillOverlapModel(t *testing.T, quant ExpertCheckpointQuant, kind kQuantKin
 	return m
 }
 
-// spillOverlapSession returns a cpu-ref session whose graded placement spills
-// MoE layer 0 (ring-bounded device residency for layer 1) and whose scratch
-// owner is that session, so the overlap eligibility sees a real owner.
 func spillOverlapSession(t *testing.T, m *Model) (*Session, *v41ProjScratch) {
 	t.Helper()
 	p, err := NewGradedExpertSpillPlacement([]int{spillOverlapSpilled, spillOverlapResid},
@@ -93,23 +79,15 @@ func spillOverlapSession(t *testing.T, m *Model) (*Session, *v41ProjScratch) {
 	}
 	s := &Session{M: m, Backend: compute.Default(), halW: map[string]compute.Tensor{}}
 	s.ApplyExpertSpillPlacement(p)
-	// The overlap serves stepV41's single-token decode only: graded spilled picks are
-	// host-computed there and nowhere else (expertSpilledHostCompute), so the fixture
-	// stands inside that step.
 	s.expertHostDecodeStep = true
 	t.Cleanup(s.Close)
 	return s, &v41ProjScratch{gatherOps: &v41DeviceGatherOps{owner: s}}
 }
 
-// spillOverlapPicks is a decode pick set with a repeated expert, so the
-// stable slot order on equal experts is part of the oracle.
 func spillOverlapPicks() []routePick {
 	return []routePick{{expert: 2, weight: 0.3}, {expert: 0, weight: 0.6}, {expert: 1, weight: 0.5}, {expert: 0, weight: 0.25}}
 }
 
-// spillOverlapSerialSum is the serial per-pick loop the production path runs
-// when the overlap declines: v41IncrementalExpert per pick, then the host
-// routed sum (device sum nil).
 func spillOverlapSerialSum(t *testing.T, m *Model, l int, picks []routePick, x []float32, scratch *v41ProjScratch) []float32 {
 	t.Helper()
 	rows := make([][]float32, len(picks))
@@ -127,8 +105,6 @@ func spillOverlapSerialSum(t *testing.T, m *Model, l int, picks []routePick, x [
 	return sum
 }
 
-// spillOverlapEngaged is the engagement witness: the overlap started (non-nil)
-// and its goroutine produced a routed sum of the model width.
 func spillOverlapEngaged(t *testing.T, m *Model, l int, picks []routePick, x []float32, scratch *v41ProjScratch) *v41SpillOverlap {
 	t.Helper()
 	o := m.v41StartSpillOverlap(l, picks, x, scratch)
@@ -138,12 +114,6 @@ func spillOverlapEngaged(t *testing.T, m *Model, l int, picks []routePick, x []f
 	return o
 }
 
-// TestSpillOverlapLayerOracleBitIdenticalToSerial: for each packed-GEMV-admitted
-// k-quant and several decode inputs and pick sets, the overlap's routed sum
-// and the overlap-plus-device-shared-add output are bit-identical to the serial
-// per-pick loop and the serial shared-add. Each arm uses a fresh session and
-// scratch. Engagement is asserted (overlap non-nil) on every case.
-//
 // fak-test:runtime fast est=2s lane=default
 func TestSpillOverlapLayerOracleBitIdenticalToSerial(t *testing.T) {
 	restore := v41SpillOverlapOptedIn
@@ -156,10 +126,6 @@ func TestSpillOverlapLayerOracleBitIdenticalToSerial(t *testing.T) {
 		{{expert: 1, weight: 0.75}, {expert: 2, weight: 0.125}},
 	}
 	phases := []float64{0.3, 1.1}
-	// IQ2_XXS and Q2_K are the packed-admitted k-quants; Q4K is declined by
-	// v41PlanHostPackedExpert and is never used here. Only a quant with a bit-exact
-	// device-order host kernel (deviceOrderHostExpert: IQ2_XXS today) is host-computed,
-	// so Q2_K must keep the serial device-seam path and the overlap must decline it.
 	quants := []struct {
 		name        string
 		quant       ExpertCheckpointQuant
@@ -177,7 +143,6 @@ func TestSpillOverlapLayerOracleBitIdenticalToSerial(t *testing.T) {
 					m.SetHostExpertPackedGEMV(2)
 					x := hostPackedInput(spillOverlapH, phase)
 
-					// Serial arm: fresh session, fresh scratch.
 					sSerial, scSerial := spillOverlapSession(t, m)
 					hostCompute := sSerial.expertSpilledHostCompute(layerName(spillOverlapSpilled, "ffn.experts.0.w1.weight"))
 					if hostCompute != tc.hostCompute {
@@ -196,7 +161,6 @@ func TestSpillOverlapLayerOracleBitIdenticalToSerial(t *testing.T) {
 						t.Fatalf("serial shared add: %v", err)
 					}
 
-					// Overlap arm: fresh session, fresh scratch.
 					_, scOverlap := spillOverlapSession(t, m)
 					o := spillOverlapEngaged(t, m, spillOverlapSpilled, picks, x, scOverlap)
 					gotSum, err := o.join()
@@ -218,9 +182,6 @@ func TestSpillOverlapLayerOracleBitIdenticalToSerial(t *testing.T) {
 	}
 }
 
-// TestSpillOverlapEligibility: the flag, a non-spilled layer, device-only
-// policy, the GEMV switch, and nil operands each keep the serial loop (nil).
-// The positive control proves the same inputs engage when eligible.
 func TestSpillOverlapEligibility(t *testing.T) {
 	restore := v41SpillOverlapOptedIn
 	t.Cleanup(func() { v41SpillOverlapOptedIn = restore })
@@ -288,9 +249,6 @@ func TestSpillOverlapEligibility(t *testing.T) {
 	})
 }
 
-// TestSpillOverlapJoinReraisesPanic: a panic carried from the goroutine is
-// re-raised on the first join; a second join does not re-raise and reports a
-// typed error.
 func TestSpillOverlapJoinReraisesPanic(t *testing.T) {
 	done := make(chan struct{})
 	close(done)
@@ -312,8 +270,6 @@ func TestSpillOverlapJoinReraisesPanic(t *testing.T) {
 	}
 }
 
-// TestSpillOverlapJoinPropagatesError: the goroutine's error reaches the
-// joiner unchanged.
 func TestSpillOverlapJoinPropagatesError(t *testing.T) {
 	done := make(chan struct{})
 	close(done)
@@ -324,9 +280,6 @@ func TestSpillOverlapJoinPropagatesError(t *testing.T) {
 	}
 }
 
-// TestSpillOverlapSharedAddRoutedErrorOutranksShared: when both the routed
-// goroutine and the device shared expert fail, the routed error is reported,
-// matching the serial order (routed is computed first).
 func TestSpillOverlapSharedAddRoutedErrorOutranksShared(t *testing.T) {
 	m := spillOverlapModel(t, ExpertCheckpointIQ2XXS, kindIQ2XXS)
 	_, sc := spillOverlapSession(t, m)
@@ -342,7 +295,6 @@ func TestSpillOverlapSharedAddRoutedErrorOutranksShared(t *testing.T) {
 		t.Fatalf("routed+shared failure = (%v, %v), want the routed error", out, err)
 	}
 
-	// Shared-only failure: the routed sum is fine, so the shared error surfaces.
 	done2 := make(chan struct{})
 	close(done2)
 	o2 := &v41SpillOverlap{done: done2, sum: make([]float32, spillOverlapH)}
@@ -352,9 +304,6 @@ func TestSpillOverlapSharedAddRoutedErrorOutranksShared(t *testing.T) {
 	}
 }
 
-// TestSpillOverlapSharedAddJoinsOnSharedPanic: if the device shared expert
-// panics, the overlap is still joined (the goroutine cannot outlive the layer)
-// and the panic is re-raised to the caller.
 func TestSpillOverlapSharedAddJoinsOnSharedPanic(t *testing.T) {
 	m := spillOverlapModel(t, ExpertCheckpointIQ2XXS, kindIQ2XXS)
 	done := make(chan struct{})
@@ -369,7 +318,6 @@ func TestSpillOverlapSharedAddJoinsOnSharedPanic(t *testing.T) {
 				t.Fatal("shared-expert panic was swallowed")
 			}
 		}()
-		// A nil scratch makes the shared expert panic on its first field read.
 		_, _ = m.v41SpillOverlapSharedAdd(o, spillOverlapSpilled, x, m.Cfg, routeCfg, nil)
 	}()
 	if !o.joined {
@@ -377,9 +325,6 @@ func TestSpillOverlapSharedAddJoinsOnSharedPanic(t *testing.T) {
 	}
 }
 
-// TestSpillOverlapSharedAddMatchesSerialHostAdd: the overlap's shared add with
-// no device accumulator equals v41SharedExpertAddThenForStep on the same input
-// and routed sum, bit for bit, on an already-complete overlap.
 func TestSpillOverlapSharedAddMatchesSerialHostAdd(t *testing.T) {
 	m := spillOverlapModel(t, ExpertCheckpointQ2K, kindQ2K)
 	routeCfg := v41RouterConfig{Experts: spillOverlapExperts, TopK: 2, SharedCount: 1}

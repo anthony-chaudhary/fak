@@ -10,26 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// moe_double_buffered.go — double-buffered prefill layer streaming with D2D hit compaction
-// for offloaded MoE weights (Issue #11115).
-//
-// In large MoE models with offloaded expert weights (host RAM -> accelerator memory), prefill
-// performance is bound by PCIe / host bus transfer bandwidth. Naive sequential execution
-// idles GPU compute while waiting for layer L's expert weights to transfer over the host bus.
-//
-// MoEDoubleBufferedPipeline addresses this with two mechanisms:
-//  1. Double-buffered staging window of 2 * E expert slots (BufferA and BufferB):
-//     While layer L executes compute on buffer L % 2, asynchronous prefetch/DMA transfer of
-//     layer L+1 into buffer (L+1) % 2 is overlapped in the background. Compute and DMA engines
-//     run concurrently across alternating ping-pong buffers.
-//  2. Device-to-Device (D2D) hit compaction:
-//     If an expert is already resident on device from previous steps/layers (e.g. shared
-//     experts across layers, persistent device cache, or resident in the alternating buffer),
-//     it is transferred directly via high-bandwidth device-to-device copy, bypassing host bus
-//     traffic. Staging plans compact D2D hits and issue host bus transfers only for genuine misses.
-//  3. Clean memory release upon prefill completion:
-//     All staging buffers, allocated device tensors, and resident entries are freed on completion.
-
 // TransferSource identifies whether an expert was staged via host bus or device-to-device copy.
 type TransferSource string
 
@@ -211,9 +191,6 @@ type MoEDoubleBufferedPipeline struct {
 	closed       bool
 }
 
-// NewMoEDoubleBufferedPipeline instantiates a pipeline with 2 * E staging slots.
-// ErrMoEPipelineExecutionOwner refuses an asynchronous device producer whose
-// lifetime has not been integrated with the backend recording-domain owner.
 var ErrMoEPipelineExecutionOwner = errors.New("moe_double_buffered: execution-owned backend requires an owned asynchronous pipeline")
 
 func NewMoEDoubleBufferedPipeline(cfg MoEPipelineConfig) (*MoEDoubleBufferedPipeline, error) {
@@ -263,8 +240,6 @@ func (p *MoEDoubleBufferedPipeline) weightKey(layer, expertID int) string {
 	return fmt.Sprintf("L%d_E%d", layer, expertID)
 }
 
-// RegisterDeviceResident manually registers an expert as resident on device
-// (e.g. from prior inference steps or permanent device cache) to enable D2D hit compaction.
 func (p *MoEDoubleBufferedPipeline) RegisterDeviceResident(weightKey string, data []float32, tensor compute.Tensor) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -517,8 +492,6 @@ func (p *MoEDoubleBufferedPipeline) executePlan(ctx context.Context, plan *Stagi
 	return nil
 }
 
-// PrefetchLayerAsync initiates an asynchronous prefetch and staging of layer weights into
-// its assigned buffer (layer % 2), returning a channel signaling completion.
 func (p *MoEDoubleBufferedPipeline) PrefetchLayerAsync(ctx context.Context, layer int) (<-chan error, error) {
 	if layer < 0 || layer >= p.cfg.NumLayers {
 		return nil, fmt.Errorf("moe_double_buffered: layer %d out of bounds [0, %d)", layer, p.cfg.NumLayers)
@@ -627,8 +600,6 @@ func (p *MoEDoubleBufferedPipeline) ExecuteLayer(ctx context.Context, layer int,
 	return out, nil
 }
 
-// Step coordinates layer L compute with asynchronous prefetch of layer L+1.
-// Compute executes on buffer L % 2 while prefetch streams into buffer (L+1) % 2.
 func (p *MoEDoubleBufferedPipeline) Step(ctx context.Context, layer int, input []float32) ([]float32, error) {
 	p.mu.Lock()
 	if p.closed {
@@ -679,8 +650,6 @@ func (p *MoEDoubleBufferedPipeline) Step(ctx context.Context, layer int, input [
 	return out, nil
 }
 
-// ExecutePrefill processes all layers in sequence with double-buffered pipelining and
-// releases staging buffers upon completion.
 func (p *MoEDoubleBufferedPipeline) ExecutePrefill(ctx context.Context, input []float32) ([]float32, error) {
 	if p.cfg.NumLayers <= 0 {
 		return nil, errors.New("moe_double_buffered: NumLayers must be positive")

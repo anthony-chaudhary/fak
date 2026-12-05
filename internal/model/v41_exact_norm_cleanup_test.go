@@ -7,7 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// This CPU recorder exercises the selected exact operation, not physical Vulkan.
 type v41ExactNormCleanupBackend struct {
 	*v41ExactNormTestBackend
 	fault          string
@@ -67,13 +66,9 @@ func (b *v41ExactNormCleanupBackend) Free(x compute.Tensor) {
 			return
 		}
 	}
-	// Cached immutable gain is outside the transient cleanup fault injection.
 	b.v41DenseTestBackend.Free(x)
 }
 
-// Ref #13668. Existing defers already attempt both transient releases. The
-// regression is cause precedence through the actual index-key norm consumer,
-// including its typed closed-session latch and prohibition on replay.
 // fak-test:runtime fast est=50ms lane=default
 func TestV41ExactNormPrimaryFailureSurvivesCleanup(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {

@@ -24,39 +24,6 @@ type v41GroupedPanelPhysicalBackend interface {
 	Trim()
 }
 
-// This is a synthetic composition witness for #12640/#13864, not a checkpoint,
-// quality, or throughput qualification. It changes no production selector.
-// Rebuild the Vulkan SPIR-V bundle from the same source as the tagged test binary.
-// Before process startup set FAK_V41_GROUPED_PANEL_WITNESS=1,
-// FAK_VULKAN_REQUIRE_DEVICE=1, FAK_VULKAN_EXPECT_DEVICE=<exact device identity>,
-// FAK_VULKAN_DISPATCH_PROFILE=1, FAK_VULKAN_TIMESTAMP_PROFILE=1,
-// FAK_VULKAN_TIMESTAMP_PROFILE_EVERY=1, FAK_VULKAN_Q2K_MATVEC=1,
-// FAK_STRIX_WAVE32_GEMV_DECODE=0, FAK_V41_Q2K_TOKEN_PANEL=1,
-// FAK_V41_Q3K_TOKEN_PANEL=1, FAK_V41_DEFERRED_BF16_PUBLISH=1, and
-// FAK_VULKAN_SPIRV=<fresh bundle>. Run serially with:
-// go test -tags vulkan ./internal/model -run '^TestV41GroupedOutputPanelVulkan$' -count=1 -timeout=5m
-//
-// Four isolated, serial children each own one packed fixture and two sequential
-// Sessions. Eleven tokens exercise one admitted 11-row chunk; legacy 8+2+1
-// refusal coverage remains in TestV41GroupedOutputPanelPackedRagged.
-// Full A=[1024,4096] x8 and
-// B=[5120,8192], or odd B=[65,256] with A=[128,512] x2. A is Q2_K; B
-// covers Q2_K and Q3_K. Both graphs use full=true BF16 publication semantics.
-// Total: 288 matmuls, 44 compared rows, 60s/child. Runtime is unmeasured.
-// The four-row composition tile is not covered by this bounded witness.
-//
-// Largest packed payload is 29,032,448 bytes, shared once between the arms.
-// Device planning also includes the 256 MiB weight-arena block, <=32 MiB
-// transfer staging, 4,415,760 bytes retained by the largest tile, scalar-tile
-// pools, scalar publication/readback, Q3 word padding and buffer alignment.
-// Tile bytes = 4*n*(2*totalIn+3*joined+2*dim)+(2*groups+1)*16.
-// Host planning includes packed bytes, input/snapshot, scalar and panel outputs,
-// publication/readback copies, cache metadata and 8192 timestamp slots. There
-// is no full F32 weight copy. External admission requires >=4 GiB host headroom;
-// each child requires >=1 GiB observed free device memory and limits observed
-// allocation growth to 512 MiB. Driver/query-pool/compiler memory is additional,
-// not represented by the backend's allocation counter. No performance claim
-// may use this instrumented, subprocess-isolated run.
 // fak-test:runtime integration est=4m lane=optin
 func TestV41GroupedOutputPanelVulkan(t *testing.T) {
 	if os.Getenv("FAK_V41_GROUPED_PANEL_WITNESS") != "1" {
@@ -112,10 +79,6 @@ func TestV41GroupedOutputPanelVulkan(t *testing.T) {
 	}
 }
 
-// Native timestamp reports are cumulative and rounded, not exact call counts.
-// Fresh children, scalar-before-panel order and independent dispatch deltas bind
-// first-use route evidence. Reject incomplete top-40/query-slot reports before
-// interpreting the absence of the Q2 serial fallback as evidence.
 func v41GroupedPanelPhysicalTrace(t *testing.T, output string, q3 bool) {
 	t.Helper()
 	seen := map[string]map[string]bool{"scalar": {}, "panel": {}}
@@ -324,8 +287,6 @@ func v41GroupedPanelPhysicalCase(t *testing.T, name string) {
 	if len(weights) != c.OGroups+1 {
 		t.Fatalf("cached grouped weights=%d want=%d", len(weights), c.OGroups+1)
 	}
-	// A fresh same-source bundle must admit the exact 11-row contraction.
-	// The measured dispatch and ledger deltas below independently require it.
 	for key, w := range scalar.halW {
 		if !v41GroupedPanelWeightSupports(be, w, rows) {
 			t.Fatalf("UNQUALIFIED: weight %q does not admit the %d-row panel", key, rows)
@@ -404,7 +365,6 @@ func v41GroupedPanelPhysicalCase(t *testing.T, name string) {
 			t.Fatalf("input mutated at %d", i)
 		}
 	}
-	// Mutating one returned row must not change another row or the reference.
 	other, reference := math.Float32bits(got[1][0]), math.Float32bits(want[0][0])
 	got[0][0] = math.Float32frombits(math.Float32bits(got[0][0]) ^ 0x80000000)
 	if math.Float32bits(got[1][0]) != other || math.Float32bits(want[0][0]) != reference {
@@ -422,8 +382,6 @@ func v41GroupedPanelPhysicalCase(t *testing.T, name string) {
 		t.Fatal("model weight registry did not retire after both sessions closed")
 	}
 	closing := v41GroupedPanelPhysicalSnapshot(t, be)
-	// The reusable transfer stage can persist until backend teardown. Its
-	// maximum logical capacity here is 32 MiB; allow 1 MiB for alignment.
 	if closing.Identity != opening.Identity || closing.DeviceAllocationLiveBytes > opening.DeviceAllocationLiveBytes+(33<<20) {
 		t.Fatalf("post-retirement allocation exceeds bounded staging allowance: before=%d after=%d", opening.DeviceAllocationLiveBytes, closing.DeviceAllocationLiveBytes)
 	}

@@ -8,29 +8,14 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// qwen35_prefill.go is the Q8 host-prefill path for Qwen3.5/Qwen3.6 hybrid
-// Gated-DeltaNet models. The generic Q8 prefill batcher deliberately refuses this
-// family because three of four layers are recurrent linear attention, not ordinary
-// causal attention. This path preserves that recurrence but batches each layer's
-// projection/MLP GEMMs over the prompt panel so prompt processing stops being just
-// repeated decode.
-
 const qwen35HybridQBatchMinPrompt = 16
 
-// q8Qwen35HybridPrefillOK gates the batched Q8 hybrid prefill. It admits the
-// Qwen3.5/3.6 MoE hybrid (qwen3_5_moe, e.g. Qwen3.6-35B-A3B): the attention and
-// linear-attention sublayers stay batched and only the routed FFN runs per row
-// (prefillQwen35RowFFNQ), through the token loop's exact ffnForLayer(l).apply call on
-// the token loop's kernel. The resident-Q4_K lane and the Metal twin share this gate.
 func q8Qwen35HybridPrefillOK(cfg Config, promptLen int) bool {
 	return qwen35HybridPrefillArchOK(cfg, promptLen)
 }
 
 // qwen35HybridPrefillArchOK holds every non-FFN axis the batched hybrid panel models.
 func qwen35HybridPrefillArchOK(cfg Config, promptLen int) bool {
-	// Cross-quant diagnostic for #4273: force the established token-at-a-time
-	// prefill so real-model runs can isolate the batched hybrid prefill from the
-	// tokenizer, sampler, and decode path. Default performance stays unchanged.
 	if force, recognized := parseQwen35PrefillTokenLoop(os.Getenv("FAK_QWEN35_PREFILL_TOKEN_LOOP")); force {
 		reason := "env_forced"
 		if !recognized {
@@ -55,9 +40,6 @@ func qwen35HybridPrefillArchOK(cfg Config, promptLen int) bool {
 		!cfg.hasLayerSpecificRopeTheta()
 }
 
-// parseQwen35PrefillTokenLoop reads FAK_QWEN35_PREFILL_TOKEN_LOOP. Unset or
-// explicitly off keeps the batched hybrid prefill; an unrecognized value keeps
-// the token loop it has always forced, so a typo is never a silent route change.
 func parseQwen35PrefillTokenLoop(v string) (force, recognized bool) {
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "", "0", "false", "off", "no":
@@ -69,16 +51,10 @@ func parseQwen35PrefillTokenLoop(v string) (force, recognized bool) {
 	}
 }
 
-// q8Qwen35HybridPrefillSessionOK admits complete float-KV prefixes, including
-// restored recurrent state. Packed KV and scalar-only capture/steering/model
-// transforms retain token-loop execution; the panel must not silently skip them.
 func (s *Session) q8Qwen35HybridPrefillSessionOK(promptLen int) bool {
 	return q8Qwen35HybridPrefillOK(s.M.Cfg, promptLen) && s.qwen35HybridPrefillObserversOK()
 }
 
-// qwen35HybridPrefillObserversOK is the session half of the batched hybrid admission:
-// packed KV, target-hidden capture, residual hooks, PRISM transforms, hidden taps and
-// attention sinks all run only inside the token loop, so any of them keeps it.
 func (s *Session) qwen35HybridPrefillObserversOK() bool {
 	if s.Cache.quantized() ||
 		s.captureTargetHidden || s.M.Cfg.EnableResidualHook || s.M.prism != nil || s.activeTap() != nil {
@@ -177,8 +153,6 @@ func (s *Session) prefillQwen35HybridQHiddenWithGDNMode(ids []int, normWorkspace
 		s.phaseEnd("attn_residual", t)
 
 		if cfg.IsMoE() {
-			// Routed FFN: each row picks its own top-k experts, so it runs per row
-			// through the token loop's exact PreNorm sublayer and kernel.
 			t = s.phaseStart()
 			s.prefillQwen35RowFFNQ(l, X, P)
 			s.phaseEnd("qwen35_moe_row_ffn", t)
@@ -247,12 +221,6 @@ func (s *Session) prefillQwen35HybridQHiddenWithGDNMode(ids []int, normWorkspace
 	return xf
 }
 
-// prefillQwen35RowFFNQ applies layer l's FFN sublayer to each of the P rows of X in
-// place, in token order, through prefillRowFFN (blockStep's composeSublayer(PreNorm) +
-// mlpNorms + ffnForLayer(l).apply) on tokenHiddenQKernel, the kernel the token loop hands
-// blockStep: q8Kernel for a Q8 MoE session, sessionQ4KKernel with resident Q4_K weights.
-// So each row's FFN delta (routed experts plus the gated qwen35SharedExpert) is the token
-// loop's own arithmetic for the same residual input.
 func (s *Session) prefillQwen35RowFFNQ(l int, X []float32, P int) {
 	m, cfg := s.M, s.M.Cfg
 	m.prefillRowFFN(l, X, P, cfg.HiddenSize, float32(cfg.RMSNormEps), cfg, s.tokenHiddenQKernel())
@@ -356,10 +324,6 @@ func (s *Session) prefillQwen35LinearLayerQWithHostChunks(l int, Xn []float32, P
 	})
 	s.phaseEnd("qwen35_linear_qk_norm", t)
 	t = s.phaseStart()
-	// Prefill reuse of the existing decode kernel is explicitly opt-in. Do
-	// not promote the default from source reasoning: hardware float32 FMA
-	// and the scalar float64-FMA-to-float32 path can differ even for finite
-	// inputs. Existing numeric/physical qualification remains required.
 	vectorized := os.Getenv("FAK_VECTORIZED_DELTANET") == "1" && HasVectorizedDeltaNetFor(kHd, vHd)
 	recurrentPhase := "qwen35_linear_recurrent"
 	chunked := false
@@ -398,10 +362,6 @@ func (s *Session) prefillQwen35LinearLayerQWithHostChunks(l int, Xn []float32, P
 					if vectorized && qwen35PrefillVectorizedStep(st, qn, kn, vh, core, kvmem, delta, bt, g, t, valDim, h) {
 						continue
 					}
-					// The ordinary head state and scratch are disjoint exact-shape
-					// rows. Decay each cell when retrieving it instead of making a
-					// separate full-state pass. Refused geometry keeps the old mutation
-					// and panic order, including extra state/scratch elements.
 					if !qwen35PrefillDecayRead(st, kn, kvmem, g, kHd, vHd) {
 						for i := range st {
 							st[i] *= g
@@ -522,12 +482,7 @@ func (s *Session) prefillQwen35FullAttnLayerQWithRopeRows(l int, Xn []float32, P
 
 	attnOut := make([]float32, P*qWidth)
 	t = s.phaseStart()
-	// qf is dead after the joined split: Q and gate own independent copies,
-	// projection kernels retain no target, and phase profiling records only time.
-	// Loan it as bounded score scratch only for unobserved builtin attention.
 	W := cfg.windowForLayer(l)
-	// Qualified host-only tiled KV reuse takes the same dead loan. Every
-	// refusal precedes writes, so the original GQA3/score-row oracle is intact.
 	tiled := qwen35PrefillTiledAttentionQualification && !s.Metal && !s.MetalQ4K && s.Backend == nil && m.prism == nil &&
 		!cfg.Alibi && !m.hasWeight(p("self_attn.sinks")) &&
 		qwen35PrefillTiledAttentionInto(attnOut, Q, s.Cache.K[l], s.Cache.V[l], qf, P, base, nH, hd, w, grp, W, scale, attnCap, s.M.attnObs)

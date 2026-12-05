@@ -19,30 +19,16 @@ const (
 	V41RouterRouteScale  = 1.5
 )
 
-// V41RoutedTopKEnv opts a native V4.1 process into a reduced routed-expert
-// count ("faster mode"): the router keeps its top N of the published top-6 and
-// renormalises the route weights over those N. Unset keeps the published 6.
-// Valid values are 1..V41RouterTopK or "auto". Routed expert bytes per token scale with
-// N, so N=5 cuts them by 1/6. The rule is adapted (no code copied) from Strata
-// at 46c152a1 (MIT), which reports +4% to +13% decode at a KL cost of ~0.0015
-// for 5 vs 6 (upstream-reported, not a fak witness). The default stays 6 until
-// a fak quality gate passes.
 const V41RoutedTopKEnv = "FAK_V41_ROUTED_TOPK"
 
 // ErrV41RoutedTopK classifies a refused routed top-k override.
 var ErrV41RoutedTopK = errors.New("model: V4.1 routed top-k override refused")
 
-// V41RoutedTopKAuto is the opt-in auto value of V41RoutedTopKEnv. It resolves
-// through V41AutoRoutedTopK from the registered device probe; with no probe it
-// keeps the published 6.
 const V41RoutedTopKAuto = "auto"
 
 // v41RoutedTopKAutoVRAMCeiling is Strata's small-VRAM threshold (16 GiB).
 const v41RoutedTopKAutoVRAMCeiling int64 = 16 << 30
 
-// V41AutoRoutedTopK is the auto rule adapted from Strata ds4_experts_rule.hpp
-// @46c152a1 (MIT, rule only): 5 when the GPU shares host RAM or its total VRAM
-// is known and at most 16 GiB, otherwise the published 6.
 func V41AutoRoutedTopK(totalVRAMBytes int64, known, sharesHostRAM bool) int {
 	if sharesHostRAM || (known && totalVRAMBytes > 0 && totalVRAMBytes <= v41RoutedTopKAutoVRAMCeiling) {
 		return V41RouterTopK - 1
@@ -50,8 +36,6 @@ func V41AutoRoutedTopK(totalVRAMBytes int64, known, sharesHostRAM bool) int {
 	return V41RouterTopK
 }
 
-// v41RoutedTopKDeviceProbe reports the serving device for the auto rule. It is
-// nil until a runtime registers one, so auto resolves to 6 by default.
 var v41RoutedTopKDeviceProbe func() (totalVRAMBytes int64, known, sharesHostRAM bool)
 
 // v41RoutedTopK parses a routed top-k override; empty means the published 6.
@@ -94,9 +78,6 @@ func v41DefaultRouterConfig() v41RouterConfig {
 	}
 }
 
-// v41RouterConfigFromConfig reads the routed+shared geometry from a Config and
-// refuses anything but the admitted 384/top-6/1-shared 1.5-scale V4.1 shapes.
-// An explicit V41RoutedTopKEnv override then narrows the routed count.
 func v41RouterConfigFromConfig(c Config) (v41RouterConfig, error) {
 	if c.NumExperts != V41RouterExperts {
 		return v41RouterConfig{}, &v4RouteError{Field: "v41_experts", Reason: fmt.Sprintf("want %d, got %d", V41RouterExperts, c.NumExperts)}
@@ -141,16 +122,10 @@ func (cfg v41RouterConfig) validate() error {
 	return nil
 }
 
-// v41Route performs the V4.1 route for one token. Selection uses the noaux_tc
-// score-plus-bias choice, weights use the unbiased score.
 func v41Route(logits, correctionBias []float32, cfg v41RouterConfig) ([]routePick, error) {
 	return v41RouteWithNormalization(logits, correctionBias, cfg, false)
 }
 
-// v41RouteForGeometry preserves the reduced router contract. The official full
-// Gate divides by sum + 1e-20, including a valid all-zero selected-score row.
-// This changes only that F32 normalization sequence, not score or top-k math.
-// Reference: DeepSeek-V4.1-Flash inference/model.py Gate.forward, revision
 func v41RouteForGeometry(logits, correctionBias []float32, cfg v41RouterConfig, full bool) ([]routePick, error) {
 	return v41RouteWithNormalization(logits, correctionBias, cfg, full)
 }
@@ -169,8 +144,6 @@ func v41RouteWithNormalization(logits, correctionBias []float32, cfg v41RouterCo
 		return nil, &v4RouteError{Field: "v41_topk", Reason: fmt.Sprintf("%d exceeds experts %d", cfg.TopK, cfg.Experts)}
 	}
 
-	// Preserve the explicitly selected generic kernel. The ordinary host path
-	// needs only six candidates, not expert-wide score arrays and a full sort.
 	partial := v4BitonicTopKEnabled()
 	var raw, choice []float32
 	if partial {
@@ -186,9 +159,6 @@ func v41RouteWithNormalization(logits, correctionBias []float32, cfg v41RouterCo
 		}
 		var score float32
 		if full {
-			// Gate.forward publishes F.softplus(scores) as F32 before sqrt.
-			// Keep the stable host formula, but do not retain tiny F64 values
-			// across that tensor boundary. This is not GPU exp/log parity.
 			zf := float64(z)
 			softplus := float32(math.Max(zf, 0) + math.Log1p(math.Exp(-math.Abs(zf))))
 			score = float32(math.Sqrt(float64(softplus)))
@@ -213,8 +183,6 @@ func v41RouteWithNormalization(logits, correctionBias []float32, cfg v41RouterCo
 			raw[i], choice[i] = score, selection
 			continue
 		}
-		// Experts arrive in ascending ID order. Strict comparison puts an
-		// equal score after earlier IDs, exactly like the stable full sort.
 		at := count
 		for at > 0 && selection > selectedChoice[at-1] {
 			at--
@@ -266,8 +234,6 @@ func v41RouteWithNormalization(logits, correctionBias []float32, cfg v41RouterCo
 	return picks, nil
 }
 
-// v41SharedExpertAdd adds the always-on shared-expert output to the routed
-// accumulator on every token and returns the combined vector.
 func v41SharedExpertAdd(routed, shared []float32, cfg v41RouterConfig) ([]float32, error) {
 	if cfg.SharedCount < 1 {
 		return nil, &v4RouteError{Field: "v41_shared", Reason: fmt.Sprintf("want >=1, got %d", cfg.SharedCount)}

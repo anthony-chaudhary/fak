@@ -8,10 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model"
 )
 
-// writeComputeWorkMetrics renders where native work ran: device dispatches per
-// initialized backend, host fallbacks per instrumented stage, and device-to-host
-// readback bytes. A backend or stage with no instrumentation has no series, so
-// absent means unmeasured, never a measured zero.
 func writeComputeWorkMetrics(b *strings.Builder) {
 	devices := compute.DeviceWorkSnapshot()
 	writeHelpType(b, "fak_compute_device_dispatches_total", "Compute dispatches recorded on a device backend since process start.", "counter")

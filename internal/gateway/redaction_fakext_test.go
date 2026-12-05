@@ -8,10 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/wirescreen"
 )
 
-// TestWireRedactionsFrom (#882): the FakExt projection of the agent's reversible
-// redaction records preserves the audit fields — including the CAS digest of the
-// unredacted original (the reverse-on-audit handle) and the span COUNT — and an
-// empty record set projects to nil so the `redactions` key is omitted on the wire.
 func TestWireRedactionsFrom(t *testing.T) {
 	if got := wireRedactionsFrom(nil); got != nil {
 		t.Errorf("empty records must project to nil, got %v", got)

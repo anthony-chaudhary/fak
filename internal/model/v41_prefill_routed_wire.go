@@ -1,19 +1,5 @@
 package model
 
-// v41_prefill_routed_wire.go -- production wiring of the fused routed MoE prefill (v41_prefill_routed_fused.go,
-// v41_prefill_routed_hook.go). Default-off: nothing here runs unless FAK_V41_PREFILL_EXPERT_PANEL=1 and the
-// backend qualifies the fused operation set. The installer binds the raw expert blob source from the
-// resident kQuant store or, for tier-served routed experts, from the expert checkpoint tier
-// (v41_prefill_blob_source.go). It checks the staging budget against free device memory, reserves the device
-// scratch once per session, and fails closed: any refusal leaves prefillRoutedSource nil, so the hook counts
-// no_raw_blob and the historical contraction runs.
-//
-// Blob contract (compute.V41PrefillRoutedBackend): one layer's blob is its experts in ascending id order,
-// each as gate [I,H], up [I,H], down [H,I] raw bytes. The fused path always stages the WHOLE layer (all E
-// experts, empty groups where no token picked the expert). That makes a layer's staged blob identical for
-// its own compute and for its prefetch while the previous layer computes. Packing copies the three
-// per-projection slices into one buffer; the resident store keeps them separate, so the copy is the cost.
-
 import (
 	"fmt"
 	"log"
@@ -23,22 +9,14 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41PrefillRoutedSlots is the stage-ring depth the installer reserves: the layer in compute and the next
-// layer's whole-layer prefetch.
 const v41PrefillRoutedSlots = 2
 
-// v41PrefillWholeLayerPrefetchRows is the smallest window, in rows, for which layer L+1 is prefetched during
-// layer L. Shorter prefills do not pay for a whole-layer upload.
 const v41PrefillWholeLayerPrefetchRows = 512
 
-// v41PrefillRoutedPreparer is the reservation seam of the CUDA backend. It is not part of the
-// V41PrefillRoutedBackend set, so only the installer reaches it.
 type v41PrefillRoutedPreparer interface {
 	V41PrefillRoutedPrepare(maxTokens, E, H, I, maxBlobBytes, slabBytes int) error
 }
 
-// v41PrefillDtypeOfKind maps a resident kQuant kind to its fused dtype arm. Kinds outside the DS4.1 routed
-// slate are not admitted.
 func v41PrefillDtypeOfKind(k kQuantKind) (compute.Dtype, bool) {
 	switch k {
 	case kindIQ2XXS:
@@ -51,10 +29,6 @@ func v41PrefillDtypeOfKind(k kQuantKind) (compute.Dtype, bool) {
 	return 0, false
 }
 
-// v41PrefillRawProjection returns one projection's dtype and raw bytes. The resident kQuant store is tried
-// first; a projection served by the expert checkpoint tier (v41_prefill_blob_source.go) is the second source.
-// A projection in neither (another format, or not loaded) is not available, so the installer refuses the whole
-// model rather than packing a partial layer.
 func (m *Model) v41PrefillRawProjection(name string) (compute.Dtype, []byte, bool) {
 	if qt := m.kqw[name]; qt != nil && len(qt.raw) > 0 {
 		dt, ok := v41PrefillDtypeOfKind(qt.kind)
@@ -91,9 +65,6 @@ func v41PrefillExpertRaw(layer, expert int, lookup func(string) (compute.Dtype, 
 	return dt, raws, nil
 }
 
-// v41PrefillLayerBytes checks that every expert of layer has one dtype and the same per-projection sizes,
-// and returns that dtype and the layer's blob size. It asks only for sizes, so a tier-served layer is sized
-// from the tier index and no payload is read.
 func v41PrefillLayerBytes(layer, E int, size v41PrefillSizeLookup) (compute.Dtype, int, error) {
 	var dt compute.Dtype
 	var sizes [3]int
@@ -123,8 +94,6 @@ func v41PrefillLayerBytes(layer, E int, size v41PrefillSizeLookup) (compute.Dtyp
 	return dt, total, nil
 }
 
-// v41PrefillBuildLayerBlob packs the given experts of one layer, in the given order, as gate, up, down raw
-// bytes per expert. It is the blob the fused stage consumes.
 func v41PrefillBuildLayerBlob(layer int, experts []int, lookup func(string) (compute.Dtype, []byte, bool)) (compute.Dtype, []byte, error) {
 	var dt compute.Dtype
 	var sizes [3]int
@@ -172,9 +141,6 @@ func v41PrefillIsAllExperts(experts []int, E int) bool {
 	return true
 }
 
-// v41PrefillExpandGroups widens a layer's grouped list to every expert 0..E-1 in ascending id order, so the
-// staged blob is the whole layer. An expert no token picked gets an empty group. Rows and weights keep their
-// order within each group.
 func v41PrefillExpandGroups(g compute.V41RoutedGroups, E int) compute.V41RoutedGroups {
 	pos := make(map[int]int, len(g.Experts))
 	for u, e := range g.Experts {
@@ -195,9 +161,6 @@ func v41PrefillExpandGroups(g compute.V41RoutedGroups, E int) compute.V41RoutedG
 	return out
 }
 
-// v41PrefillBlobCache keeps at most v41PrefillRoutedSlots whole-layer blobs: the layer in compute and the
-// prefetched next layer. A blob stays referenced while a staged handle may still read it. Eviction drops the
-// layer farthest from the one being built, which is always an already computed layer.
 type v41PrefillBlobCache struct {
 	mu    sync.Mutex
 	blobs map[int][]byte
@@ -233,10 +196,6 @@ func (c *v41PrefillBlobCache) get(layer int, build func() ([]byte, error)) ([]by
 	return b, nil
 }
 
-// advance runs once per layer before its compute. It releases every staged handle that is not this layer (a
-// prefetch whose layer never computed). For a window of at least v41PrefillWholeLayerPrefetchRows rows it
-// stages the next layer's whole blob, so that upload overlaps this layer's compute. next is nil on the last
-// layer. A failing next-blob source is a counted fallback and never blocks this layer.
 func (p *v41PrefillRoutedPipeline) advance(layer, seq int, next func() ([]byte, error)) error {
 	stale := make([]int, 0, len(p.inFlight))
 	for l := range p.inFlight {
@@ -266,8 +225,6 @@ func (p *v41PrefillRoutedPipeline) advance(layer, seq int, next func() ([]byte, 
 	return p.prefetch(layer+1, blob)
 }
 
-// prefillRoutedPipeline returns the forward's persistent pipeline, creating it on first use. The pipeline
-// lives for one forward call so a prefetch can cross layers; drainPrefillRouted releases what is left.
 func (s *v41ForwardState) prefillRoutedPipeline(ops compute.V41PrefillRoutedBackend, stats *v41PrefillRoutedStats, ubatch int) *v41PrefillRoutedPipeline {
 	if s.prefillPipe == nil {
 		s.prefillPipe = newV41PrefillRoutedPipeline(ops, stats, ubatch)
@@ -275,8 +232,6 @@ func (s *v41ForwardState) prefillRoutedPipeline(ops compute.V41PrefillRoutedBack
 	return s.prefillPipe
 }
 
-// drainPrefillRouted releases every staged handle the forward still holds. It runs when the forward returns,
-// on success and on error, so no staging slot outlives its forward call.
 func (s *v41ForwardState) drainPrefillRouted() error {
 	if s == nil || s.prefillPipe == nil {
 		return nil
@@ -286,9 +241,6 @@ func (s *v41ForwardState) drainPrefillRouted() error {
 	return p.drain()
 }
 
-// v41InstallPrefillRouted binds the fused routed prefill to one session's forward state. It runs when the
-// state is bound (Session.v41State). Each refusal logs once and returns with the source unset, so the
-// historical contraction runs.
 func (s *Session) v41InstallPrefillRouted(st *v41ForwardState) {
 	if s == nil || s.M == nil || st == nil || !v41PrefillRoutedOptedIn() {
 		return

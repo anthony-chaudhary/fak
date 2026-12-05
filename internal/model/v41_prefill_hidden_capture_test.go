@@ -9,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/computetrace"
 )
 
-// One bounded CPU-storage witness: retention changes only, with the original
-// device-seam collapse count, trace samples, and failure boundary preserved.
 // fak-test:runtime medium est=6s lane=default
 func TestV41PrefillHiddenRetention(t *testing.T) {
 	ids := []int{1, 2}
@@ -40,8 +38,6 @@ func TestV41PrefillHiddenRetention(t *testing.T) {
 				t.Fatalf("hidden width=%d", len(hidden))
 			}
 		}
-		// Every layer still performs attention, FFN and final hidden collapse.
-		// The final collapse's checked readback and finite validation are retained.
 		if b.calls["pre"] != 3*m.Cfg.NumLayers || len(b.outputs) != 0 {
 			t.Fatalf("lastHeadOnly=%t collapse calls=%d live outputs=%d", lastHeadOnly, b.calls["pre"], len(b.outputs))
 		}
@@ -65,8 +61,6 @@ func TestV41PrefillHiddenRetention(t *testing.T) {
 		}
 	}
 
-	// Hand-built full geometry can admit an empty decoder stack. Its head still
-	// consumes the embedding panel, even when only the last logits are wanted.
 	empty := build()
 	empty.Cfg.NumLayers = 0
 	empty.Cfg.DeepSeekV41.Attention = DeepSeekV41AttentionGeometry{}
@@ -79,8 +73,6 @@ func TestV41PrefillHiddenRetention(t *testing.T) {
 		t.Fatalf("empty-stack head changed: act=%v err=%v", last != nil, err)
 	}
 
-	// A layer-zero hidden collapse still fails before any layer-one work, even
-	// though its output is no longer retained for the serving result.
 	m := build()
 	b := newV41MHCTestBackend(true)
 	b.failOp, b.failCall = "pre", 3

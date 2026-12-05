@@ -7,10 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model/norm"
 )
 
-// preExtractionRMSNorm is the verbatim serial RMSNorm arithmetic that lived in
-// forward.go before the extraction to internal/model/norm. It is retained here
-// as an independent oracle so the migrated adapter can be compared against the
-// original operation, not merely against the new helper.
 func preExtractionRMSNorm(x, w []float32, eps float32) []float32 {
 	var ss float32
 	for _, v := range x {
@@ -24,10 +20,6 @@ func preExtractionRMSNorm(x, w []float32, eps float32) []float32 {
 	return out
 }
 
-// TestRMSNormLeafAdapterParity proves the model-package rmsnorm adapter (the
-// real consumer called by rmsnormCfg/normCfg through normCfg) delegates to
-// norm.SerialRMSNorm and stays bit-identical to the pre-extraction arithmetic.
-// No tolerance substitution or arithmetic reassociation is allowed.
 func TestRMSNormLeafAdapterParity(t *testing.T) {
 	nan := float32(math.NaN())
 	pinf := float32(math.Inf(1))

@@ -2,11 +2,6 @@ package model
 
 import "github.com/anthony-chaudhary/fak/internal/stepobs"
 
-// v41ColdCompressorHostPairs is a ratio-two, host-only composer. The caller
-// already established full geometry and at least two input rows. Admission is
-// metadata-only: malformed shapes keep the original scalar first-error site.
-// Arbitrary projection, pooling, normalization and observation callbacks keep
-// their scalar calls. No device route or adapter arithmetic enters this path.
 func (m *Model) v41ColdCompressorHostPairs(l int, inputs [][]float32, scratch *v41ProjScratch) ([][]float32, bool, error) {
 	if m == nil || scratch == nil || len(inputs) < 2 || m.lora != nil || m.prism != nil || tensorLookupProbe != nil ||
 		scratch.denseProjection() != nil || scratch.compressorNorm != nil || scratch.gatherOps.compressorPoolFunc() != nil || scratch.activationTrace != nil {
@@ -36,8 +31,6 @@ func (m *Model) v41ColdCompressorHostPairs(l int, inputs [][]float32, scratch *v
 			return nil, false, nil
 		}
 	}
-	// Preserve the scalar composer's norm lookup before pool construction and
-	// projection. Pool validation still happens after that row's two projections.
 	gain, eps := m.tensor(layerName(l, "attn.compressor.norm.weight")), float32(m.Cfg.RMSNormEps)
 	pool, err := NewV41CompressorPool(2, width)
 	if err != nil {
@@ -55,16 +48,10 @@ func (m *Model) v41ColdCompressorHostPairs(l int, inputs [][]float32, scratch *v
 			copy(panel[H:], inputs[pos+1])
 			for leaf := range projected {
 				opened := m.v41NowNanos()
-				// matRows and matMulBatch both call mathx.FDot for every output. The
-				// latter visits a weight row once around both input rows without changing
-				// either dot reduction. Only independent projections are speculative;
-				// their finite verdict remains in the original row-major pool order.
 				projected[leaf] = matMulBatch(weights[leaf], panel, width, H, 2)
 				m.v41NoteCompressorProjection(0, 1, 0, 2, 0, 0, opened)
 			}
 		} else {
-			// Odd tails and a revoked observation retain scalar calls, without replay
-			// of any completed group or resetting the partially filled pool.
 			for leaf := range projected {
 				projected[leaf], err = m.v41ProjMatRowsWithProjection(l, v41ColdCompressorLeaves[leaf], inputs[pos], width, H, nil)
 				if err != nil {

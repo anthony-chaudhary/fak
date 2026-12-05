@@ -18,8 +18,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// reasoningStreamPlanner streams its content through the sink and returns a
-// completion that also carries reasoning, without using any live reasoning seam.
 type reasoningStreamPlanner struct{ content, reasoning string }
 
 func (p *reasoningStreamPlanner) Model() string { return "test-model" }
@@ -45,7 +43,6 @@ func (p *reasoningStreamPlanner) completion() *agent.Completion {
 	}
 }
 
-// chatStreamFieldTally folds choices[0].delta across every SSE frame.
 type chatStreamFieldTally struct {
 	reasoning, content             strings.Builder
 	reasoningFrames, contentFrames int
@@ -147,9 +144,6 @@ func TestStreamChatLiveEmitsReasoningContentDelta(t *testing.T) {
 		}
 	})
 	t.Run("upstream_live_before_done", func(t *testing.T) {
-		// The upstream holds its stream open after two reasoning deltas until the
-		// client has read one. A gateway that holds reasoning until the completion
-		// (33ccf41871) only delivers it after the hold times out.
 		abi.ResetForTest()
 		abi.RegisterRegionBackend(inlineBackend{})
 		abi.RegisterEngine("test", echoEngine{})
@@ -218,8 +212,6 @@ func TestStreamChatLiveEmitsReasoningContentDelta(t *testing.T) {
 			t.Fatalf("status = %d: %s", status, raw)
 		}
 		tally := tallyChatStreamFields(t, raw)
-		// A planner without a live reasoning split gets the finalized reasoning held
-		// until adjudication, segmented like content (33ccf41871), exactly once.
 		if got := tally.reasoning.String(); got != "two plus two" || tally.reasoningFrames == 0 {
 			t.Fatalf("reasoning_content = %q over %d frames, want the post-hoc reasoning exactly once: %s", got, tally.reasoningFrames, raw)
 		}
@@ -266,7 +258,6 @@ func TestCoalescingSenderNeverMergesReasoningWithContent(t *testing.T) {
 		got = append(got, chunk)
 		return nil
 	})
-	// The consumer is blocked, so every later send queues and is eligible to merge.
 	for _, step := range []struct {
 		text      string
 		reasoning bool

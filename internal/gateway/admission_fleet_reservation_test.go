@@ -55,9 +55,6 @@ func TestAdmissionRequiresFullFleetReservation(t *testing.T) {
 				if queued {
 					pauseAt = 1 // Schedule performs only the live check
 				}
-				// Both controllers must observe the same sufficient pool balance before
-				// either draws. This existing budget seam only orders the race; the real
-				// Pool.Draw and all admission transitions remain under test.
 				c.budgets = append(c.budgets, func(batchBudgetSnapshot, SeqRequest) batchBudgetCheck {
 					checks++
 					if checks == pauseAt {

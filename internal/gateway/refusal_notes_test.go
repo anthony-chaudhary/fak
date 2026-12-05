@@ -8,13 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/abi"
 )
 
-// The whole point of the refusal-note seam (#2750): a BRAND-NEW refusal kind
-// that carries actionable Meta must surface in-band on the content channel by
-// registering ONE renderer - with no edit to the denySummary / adjudicationNote
-// call sites. Before the seam, every new kind (reversibility, remedy, livelock)
-// had to hand-stitch another note call at each site; this test pins that a fresh
-// kind now rides the generic fold instead.
-
 func TestRefusalNotesLeadWithAllowedPathAndTrailReason(t *testing.T) {
 	adj := ToolAdjudication{
 		Tool: "git push", Admitted: false,
@@ -57,8 +50,6 @@ func TestDefaultDenyGivesAutonomousTypedRecovery(t *testing.T) {
 				t.Fatalf("%s missing typed token %q:\n%s", name, want, got)
 			}
 		}
-		// A headless worker cannot consult anyone, and runnable fak guard allow
-		// commands stay out of agent-visible text (#11504).
 		for _, forbid := range []string{
 			"consult operator",
 			"fak guard allow",
@@ -70,7 +61,6 @@ func TestDefaultDenyGivesAutonomousTypedRecovery(t *testing.T) {
 		}
 	}
 
-	// Operator remedy is preserved out-of-band via helper
 	cmd := OperatorRemedyCommand(adj)
 	if cmd != "fak guard allow --ttl 15m exec_command" {
 		t.Fatalf("OperatorRemedyCommand mismatch: got %q, want %q", cmd, "fak guard allow --ttl 15m exec_command")
@@ -113,9 +103,6 @@ func TestLeaseAdmissionDefaultDenyGivesFileToolRecovery(t *testing.T) {
 	}
 }
 
-// TestRefusalNotesIsolateOperatorRemedyFromAgentVisibleContext asserts that renderRefusalNotes
-// and deniedToolResult for DEFAULT_DENY or POLICY_BLOCK contain zero runnable "fak guard allow"
-// shell strings in agent-visible text, while operator remediation is preserved in the header or metadata (#11504).
 func TestRefusalNotesIsolateOperatorRemedyFromAgentVisibleContext(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -146,7 +133,6 @@ func TestRefusalNotesIsolateOperatorRemedyFromAgentVisibleContext(t *testing.T) 
 				}
 			}
 
-			// Verify operator remediation is available via helper/metadata
 			cmd := OperatorRemedyCommand(adj)
 			expectedCmd := "fak guard allow --ttl 15m " + tc.tool
 			if cmd != expectedCmd {
@@ -198,8 +184,6 @@ func TestReframeUserSpanUntouched(t *testing.T) {
 func TestRefusalNoteSeamSurfacesNewKindWithoutCallSiteEdit(t *testing.T) {
 	saved := refusalNotes
 	defer func() { refusalNotes = saved }()
-	// Register a new refusal kind whose actionable Meta lives in a Detail key that
-	// no existing renderer reads - proving the surfacing is generic, not bespoke.
 	refusalNotes = append(append([]refusalNote(nil), saved...), refusalNote{
 		render: func(a ToolAdjudication) string {
 			if h := a.Verdict.Detail["witness_hint"]; h != "" {
@@ -229,12 +213,6 @@ func TestRefusalNoteSeamSurfacesNewKindWithoutCallSiteEdit(t *testing.T) {
 	}
 }
 
-// Every refusal must surface the agent's APPEAL channel (`fak complain`) in-band:
-// a false-positive DENY is byte-identical to a correct one in the decision journal,
-// so the kernel cannot self-detect it — the only signal is the agent saying so, and
-// it can only say so if it is told the channel exists. A single-denial turn names the
-// concrete reason/tool so the appeal is copy-pasteable, and the hint leads with
-// "adapt first" so it never reads as an invitation to appeal in lieu of adapting.
 func TestAdjudicationNoteSurfacesComplaintChannel(t *testing.T) {
 	note := adjudicationNote([]ToolAdjudication{{
 		Tool:     "Write",
@@ -254,8 +232,6 @@ func TestAdjudicationNoteSurfacesComplaintChannel(t *testing.T) {
 	}
 }
 
-// External remedy text is opaque (#4430), while its allowed path still leads every
-// structured refusal token (#4439). This pins both properties on the real content path.
 func TestRefusalNotesTokensStable(t *testing.T) {
 	adj := ToolAdjudication{
 		Tool:     "Bash",
@@ -272,7 +248,6 @@ func TestRefusalNotesTokensStable(t *testing.T) {
 		"adjudicationNote": note,
 		"denySummary":      denySummary([]ToolAdjudication{adj}),
 	} {
-		// contract tokens survive the reframe on both content-channel choke points
 		for _, tok := range []string{"POLICY_BLOCK", "OFF_TRUNK"} {
 			if !strings.Contains(got, tok) {
 				t.Fatalf("%s dropped contract token %q:\n%s", name, tok, got)
@@ -286,19 +261,11 @@ func TestRefusalNotesTokensStable(t *testing.T) {
 			t.Fatalf("%s did not lead with the allowed path:\n%s", name, got)
 		}
 	}
-	// The load-bearing judgement prohibition (adjudicationNote's re-propose trailer) is preserved
-	// verbatim — the reframe flips mechanical idioms only, never a bare prohibition.
 	if !strings.Contains(strings.ToLower(note), "do not re-propose") {
 		t.Fatalf("adjudicationNote dropped the load-bearing prohibition:\n%s", note)
 	}
 }
 
-// A single-denial appeal must bind its witness: the copy-pasted `fak complain
-// --from-journal` command carries the refused call's args_digest as an exact
-// `--args-digest` selector, so SelectDenial attaches the witnessed verdict instead
-// of refusing an ambiguous reason/tool match and filing witness-less on a busy
-// journal. When the denial carries no digest, the command falls back to the bare
-// reason/tool form (no dangling selector flag).
 func TestComplaintHintBindsWitnessSelectorOnSingleDenial(t *testing.T) {
 	withDigest := adjudicationNote([]ToolAdjudication{{
 		Tool:       "PowerShell",
@@ -316,7 +283,6 @@ func TestComplaintHintBindsWitnessSelectorOnSingleDenial(t *testing.T) {
 		}
 	}
 
-	// No digest on the adjudication → no selector flag (and no empty `--args-digest`).
 	noDigest := adjudicationNote([]ToolAdjudication{{
 		Tool:     "Write",
 		Admitted: false,
@@ -330,10 +296,6 @@ func TestComplaintHintBindsWitnessSelectorOnSingleDenial(t *testing.T) {
 	}
 }
 
-// A turn with more than one denial keeps the <REASON>/<TOOL> placeholders rather
-// than misattributing one refused call's scope to another — the appeal command
-// stays generic when it cannot be unambiguously specialized, and emits no digest
-// selector (a mixed turn's digests are per-call and cannot be attributed).
 func TestComplaintHintKeepsPlaceholdersOnMixedTurn(t *testing.T) {
 	note := adjudicationNote([]ToolAdjudication{
 		{Tool: "Write", ArgsDigest: "sha256:aaa", Admitted: false, Verdict: WireVerdict{Kind: "DENY", Reason: "FILE_ADMISSION", Disposition: "TERMINAL"}},
@@ -342,23 +304,17 @@ func TestComplaintHintKeepsPlaceholdersOnMixedTurn(t *testing.T) {
 	if !strings.Contains(note, "--reason <REASON> --tool <TOOL>") {
 		t.Fatalf("mixed-turn complaint hint should keep placeholders:\n%s", note)
 	}
-	// Even though each denial carries a digest, a mixed turn cannot attribute one to
-	// the appeal, so no --args-digest selector is emitted.
 	if strings.Contains(note, "--args-digest") {
 		t.Fatalf("mixed-turn complaint hint must not emit a digest selector:\n%s", note)
 	}
 }
 
-// A clean turn (no denials) says nothing about the complaint channel — the hint
-// rides the denial trailer, not every note.
 func TestComplaintHintAbsentWithoutDenial(t *testing.T) {
 	if h := complaintHint(nil); h != "" {
 		t.Fatalf("complaintHint should be empty with no denials, got %q", h)
 	}
 }
 
-// The seam pins the allowed-first rendering order: sanctioned alternative,
-// then the preview-confirm constraint.
 func TestRefusalNoteSeamPreservesOrderAndConfirmRecipe(t *testing.T) {
 	adj := reversibilityRefusal()
 	adj.Verdict.Detail["remedy"] = "run git push --dry-run"
@@ -553,7 +509,6 @@ Caller: agent-worker-4`
 }
 
 func TestIFCSinkRefusalNoteSurfacesRemedy(t *testing.T) {
-	// A refusal on By == "ifc-sink" with Meta["fix"] renders the clear remedy note instead of bare "TRUST_VIOLATION"
 	fixText := "IFC egress block: parameter 'to' contains external destination; strip off-box destination keys from send_email or authorize tool in policy"
 	v := abi.Verdict{
 		Kind:   abi.VerdictDeny,
@@ -591,7 +546,6 @@ func TestIFCSinkRefusalNoteSurfacesRemedy(t *testing.T) {
 		}
 	}
 
-	// Without Meta["fix"], it falls back to the TRUST_VIOLATION errorAffordance rather than bare token
 	bareV := abi.Verdict{
 		Kind:   abi.VerdictDeny,
 		Reason: abi.ReasonTrustViolation,

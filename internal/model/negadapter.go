@@ -5,21 +5,14 @@ import (
 	"math"
 )
 
-// MaxNegAdapterRank bounds the specialist's low-rank compute. Negation adapters
-// are deliberately small single-layer operators, not general replacement weights.
 const MaxNegAdapterRank = 8
 
-// NegAdapterRoute describes the routing work for one residual activation.
-// AdapterMACs is zero on a detector-negative path.
 type NegAdapterRoute struct {
 	DetectorFired  bool
 	AdapterApplied bool
 	AdapterMACs    int
 }
 
-// NegAdapter routes one bounded LoRA delta from an inline negation detector at a
-// single residual layer. The detector-negative path performs no allocation and
-// does not write hidden, preserving its bits exactly.
 type NegAdapter struct {
 	Probe   NegationProbeArtifact
 	Adapter *LoRAAdapter
@@ -27,8 +20,6 @@ type NegAdapter struct {
 	Enabled bool
 }
 
-// NewNegAdapter validates a same-layer detector and square residual adapter.
-// A same-layer route avoids carrying mutable detector state between forward passes.
 func NewNegAdapter(probe NegationProbeArtifact, adapter *LoRAAdapter) (*NegAdapter, error) {
 	if adapter == nil {
 		return nil, fmt.Errorf("negation adapter is nil")
@@ -48,8 +39,6 @@ func NewNegAdapter(probe NegationProbeArtifact, adapter *LoRAAdapter) (*NegAdapt
 	return &NegAdapter{Probe: probe, Adapter: adapter, Layer: probe.Layer, Enabled: true}, nil
 }
 
-// ParameterCount reports the trainable low-rank parameters (A and B), excluding
-// the separately frozen detector.
 func (a *NegAdapter) ParameterCount() int {
 	if a == nil || a.Adapter == nil {
 		return 0
@@ -57,8 +46,6 @@ func (a *NegAdapter) ParameterCount() int {
 	return len(a.Adapter.A) + len(a.Adapter.B)
 }
 
-// Apply runs the detector and conditionally applies the LoRA delta in place.
-// A false decision guarantees AdapterMACs==0 and leaves hidden bit-identical.
 func (a *NegAdapter) Apply(layer int, hidden []float32) NegAdapterRoute {
 	if a == nil || !a.Enabled || a.Adapter == nil || layer != a.Layer || len(hidden) != len(a.Probe.Weights) {
 		return NegAdapterRoute{}

@@ -95,7 +95,6 @@ func checkpointFlightWait(t *testing.T, ready func() bool) {
 }
 
 func checkpointFlightCoalesced(tier *ExpertCheckpointTier) int64 {
-	// The identical regression compiles against the pre-flight baseline, whose stats omit this field.
 	field := reflect.ValueOf(tier.Stats()).FieldByName("Coalesced")
 	if !field.IsValid() {
 		return 0

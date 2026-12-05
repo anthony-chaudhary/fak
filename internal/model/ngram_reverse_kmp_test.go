@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// Keep the prior reverse-naive selection as an independent behavioral oracle.
 func reverseKMPDraftOracle(d NgramDrafter, history []int) []int {
 	if !d.Enabled || len(history) < 2 {
 		return nil
@@ -34,7 +33,6 @@ func reverseKMPDraftOracle(d NgramDrafter, history []int) []int {
 }
 
 func TestNgramReverseKMPParity(t *testing.T) {
-	// Three token values exercise both repeated-prefix fallback and overlap.
 	for size, count := 0, 1; size <= 8; size, count = size+1, count*3 {
 		history := make([]int, size)
 		for code := 0; code < count; code++ {

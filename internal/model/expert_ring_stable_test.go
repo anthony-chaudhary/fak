@@ -7,8 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// sweepRing replays rows layer-major prefill sweeps that touch every expert of every layer (the
-// shape a long prefill row routes) and returns the hit fraction of the rows after the first.
 func sweepRing(t *testing.T, budget, stable int64, rows int) (float64, ExpertRingStats) {
 	t.Helper()
 	const layers, experts, projections = 8, 32, 3
@@ -36,9 +34,6 @@ func sweepRing(t *testing.T, budget, stable int64, rows int) (float64, ExpertRin
 	return float64(hits) / float64(hits+pageIns), r.stats()
 }
 
-// TestExpertRingStableSetSurvivesLayerCyclicSweep is the DS4.1/H200 0%-hit witness: a ring smaller
-// than the routed band never serves a cross-row hit under recency eviction (each expert is evicted
-// before the sweep returns to its layer), while the stable set retains its share of the band.
 func TestExpertRingStableSetSurvivesLayerCyclicSweep(t *testing.T) {
 	const band = 8 * 32 * 3
 	budget := int64(band * 6 / 10) // a 112 GiB ring over a 183 GiB band

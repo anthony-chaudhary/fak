@@ -7,11 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// TestDeepSeekPricingRowsFailClosed pins the two acceptance requirements of the #3009
-// price table: a CURRENT price row must exist for BOTH deepseek-v4-pro and
-// deepseek-v4-flash (this test fails if either row is removed or zeroed), and every
-// other model id must FAIL CLOSED (ok=false, zero row) so no caller prices DeepSeek
-// usage off a guessed or stale row.
 func TestDeepSeekPricingRowsFailClosed(t *testing.T) {
 	want := map[string]DeepSeekCachePricing{
 		"deepseek-v4-pro": {
@@ -43,14 +38,12 @@ func TestDeepSeekPricingRowsFailClosed(t *testing.T) {
 			t.Errorf("%s price row has no source label — rows must be labeled provider-priced", model)
 		}
 	}
-	// The documented pre-V4 aliases resolve to the flash tier until deprecation.
 	for _, alias := range []string{"deepseek-chat", "deepseek-reasoner"} {
 		p, _, ok := DeepSeekCachePricingFor(alias)
 		if !ok || p != want["deepseek-v4-flash"] {
 			t.Errorf("alias %q = (%+v, %v), want the deepseek-v4-flash row", alias, p, ok)
 		}
 	}
-	// Fail closed on everything else — including near-misses and other providers.
 	for _, model := range []string{"", "deepseek", "deepseek-v4", "deepseek-v5-pro", "gpt-4o", "claude-opus-4-8"} {
 		if p, source, ok := DeepSeekCachePricingFor(model); ok || p != (DeepSeekCachePricing{}) || source != "" {
 			t.Errorf("DeepSeekCachePricingFor(%q) = (%+v, %q, %v), want fail-closed zero row", model, p, source, ok)
@@ -58,10 +51,6 @@ func TestDeepSeekPricingRowsFailClosed(t *testing.T) {
 	}
 }
 
-// TestDeepSeekPricingCostUSD prices a warm turn on the provider's own hit/miss split
-// and pins the OBSERVED economics: the same turn priced all-miss (the no-cache
-// counterfactual) costs strictly more, and the difference is provider-priced discount,
-// derived entirely from DeepSeek-published rates and DeepSeek-relayed counters.
 func TestDeepSeekPricingCostUSD(t *testing.T) {
 	p, _, ok := DeepSeekCachePricingFor("deepseek-v4-pro")
 	if !ok {
@@ -79,12 +68,7 @@ func TestDeepSeekPricingCostUSD(t *testing.T) {
 	}
 }
 
-// TestDeepSeekCacheHitsLandInProviderBucket is the debug-stats attribution fixture for
-// #3009: a DeepSeek usage block, parsed off the wire and folded the same way the
-// gateway folds every turn (CachedPromptTokens → AdjudicationSummary), must land its
-// cache hits in the PROVIDER-observed bucket of the owner split — never in the
 // fak-authored bucket. DeepSeek's context caching is on by default, so the hit is the
-// provider's own doing unless a separate fak-authored mechanism shaped the request.
 func TestDeepSeekCacheHitsLandInProviderBucket(t *testing.T) {
 	var usage agent.Usage
 	raw := `{"prompt_tokens":1000,"completion_tokens":20,"total_tokens":1020,` +
@@ -103,7 +87,6 @@ func TestDeepSeekCacheHitsLandInProviderBucket(t *testing.T) {
 	if ms.FakTokenEquiv() != 0 {
 		t.Errorf("fak-authored token-equiv = %v, want 0 — DeepSeek's provider-relayed hits must not credit fak", ms.FakTokenEquiv())
 	}
-	// The /debug/vars owner split renders the same attribution.
 	vars := cacheAttributionVars(sum, 0, 0)
 	if vars == nil {
 		t.Fatal("cache_attribution block missing for a session with provider cache hits")

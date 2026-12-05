@@ -26,10 +26,6 @@ func v41VulkanSeamBackend(t *testing.T) compute.Backend {
 }
 
 // fak-test:runtime integration est=5s lane=optin
-// Ref #13668. Qualification requires FAK_VULKAN_REQUIRE_DEVICE=1; a skip is no
-// witness. The registered Vulkan backend binds the compressor and index-key norm
-// seams through its exact RMSNorm, and every selected row is bit-identical to
-// the host tail it replaces (no tolerance) at the V4.1 widths 512 and 128.
 func TestV41NormSeamsVulkanBitExact(t *testing.T) {
 	be := v41VulkanSeamBackend(t)
 	const eps = float32(1e-6)
@@ -77,9 +73,6 @@ func TestV41NormSeamsVulkanBitExact(t *testing.T) {
 	}
 }
 
-// v41IndexerSelectionFixture draws BF16 queries and weights like the indexer
-// projection publishes, keys with duplicated rows (score ties broken by
-// position), and a band of keys opposite the query so many heads rectify to 0.
 func v41IndexerSelectionFixture(rng *rand.Rand, heads, dim, rows int) (q, keys, weights []float32) {
 	q = make([]float32, heads*dim)
 	for i := range q {
@@ -109,12 +102,6 @@ func v41IndexerSelectionFixture(rng *rand.Rand, heads, dim, rows int) (q, keys, 
 }
 
 // fak-test:runtime integration est=10s lane=optin
-// Ref #13668. Qualification requires FAK_VULKAN_REQUIRE_DEVICE=1; a skip is no
-// witness. Through the session seams the forward binds, device score feeding
-// device index select publishes exactly the index rows host score feeding host
-// selection publishes, at the V4.1 indexer geometry (64 heads x 128) including
-// the candidate-block layer (2048 blocks of 8). Scores are compared bitwise
-// first, so a selection match cannot hide a score drift.
 func TestV41IndexerSelectionVulkanParity(t *testing.T) {
 	be := v41VulkanSeamBackend(t)
 	s := &Session{M: &Model{}, Backend: be}

@@ -8,11 +8,6 @@ import (
 	"testing"
 )
 
-// benchmark the pure Q8_0 GEMM kernel in isolation (no attention / quant / norm), at the
-// real SmolLM2-135M prefill shapes, so the tile kernel's speedup over the legacy per-row
-// qdot8 sweep is measured cleanly. Run via WSL:
-//
-//	./fak/test.ps1 -bench=QGemmKernel -benchtime=2x -run=^$ ./internal/model/
 func benchOneGemm(b *testing.B, out, in, P int, legacy bool) {
 	w := mkVec(out*in, uint64(out*in*131+7))
 	qt := quantizeQ8(w, out, in)
@@ -31,11 +26,6 @@ func benchOneGemm(b *testing.B, out, in, P int, legacy bool) {
 	b.ReportMetric(macs/(float64(b.Elapsed().Nanoseconds())/float64(b.N)), "MAC/ns")
 }
 
-// BenchmarkPrefillQ256 times the FULL Q8 prefill (GEMM + attention + quant + norm + rope)
-// so the GEMM-kernel benchmark's per-shape sum can be subtracted to isolate the non-GEMM
-// overhead. Run via WSL (16-thread there):
-//
-//	./fak/test.ps1 -bench=PrefillQ256 -benchtime=5x -run=^$ ./internal/model/
 func BenchmarkPrefillQ256(b *testing.B) {
 	if _, err := os.Stat(cacheDir + "/weights.f32"); err != nil {
 		b.Skip("no exported weights")
@@ -51,7 +41,6 @@ func BenchmarkPrefillQ256(b *testing.B) {
 		st = (st*1103515245 + 12345) & 0x7fffffff
 		ids[i] = int(st % uint64(m.Cfg.VocabSize))
 	}
-	// warm
 	{
 		s := m.NewSession()
 		s.Quant = true
@@ -65,11 +54,6 @@ func BenchmarkPrefillQ256(b *testing.B) {
 	}
 }
 
-// BenchmarkStepBatchQ times one Q8 multi-user decode step (the throughput-lane primitive)
-// with -benchmem, so the per-step allocation/GC the batching doc names as a measured
-// gap-to-roofline component is quantified. Run via WSL:
-//
-//	./fak/test.ps1 -bench=StepBatchQ -benchmem -benchtime=20x -run=^$ ./internal/model/
 func BenchmarkStepBatchQ(b *testing.B) {
 	if _, err := os.Stat(cacheDir + "/weights.f32"); err != nil {
 		b.Skip("no exported weights")
@@ -107,10 +91,6 @@ func BenchmarkStepBatchQ(b *testing.B) {
 	}
 }
 
-// BenchmarkPrefillEachRectQResult targets fleetserve's repeated private-result ingestion:
-// C agents each append the same-size R-token result rectangle between decode bursts. The
-// benchmark warms once so -benchmem reports the steady-state allocation after BatchSession's
-// rectangular-prefill buffers have grown.
 func BenchmarkPrefillEachRectQResult(b *testing.B) {
 	if _, err := os.Stat(cacheDir + "/weights.f32"); err != nil {
 		b.Skip("no exported weights")
@@ -152,9 +132,6 @@ func BenchmarkPrefillEachRectQResult(b *testing.B) {
 	}
 }
 
-// BenchmarkPrefillEachRectQSynthetic measures the full rectangular Q8 result-ingest path on
-// deterministic synthetic weights. It stays small enough for local CI but preserves the
-// group-3 GQA shape and shows the cost avoided when fleetserve does not need final logits.
 func BenchmarkPrefillEachRectQSynthetic(b *testing.B) {
 	B := benchEnvInt("FAK_BENCH_RECT_B", 8)
 	P := benchEnvInt("FAK_BENCH_RECT_P", 48)
@@ -243,9 +220,6 @@ func BenchmarkPrefillNoLogitsSynthetic(b *testing.B) {
 	b.Run("no_logits", func(b *testing.B) { bench(b, false) })
 }
 
-// BenchmarkPrefillMultiAttentionSynthetic isolates the rectangular private-result attention
-// kernel without requiring exported model weights. It compares the old per-query-head loop
-// against the grouped GQA helper used by the Q8 rectangular path.
 func BenchmarkPrefillMultiAttentionSynthetic(b *testing.B) {
 	B := benchEnvInt("FAK_BENCH_RECT_B", 8)
 	P := benchEnvInt("FAK_BENCH_RECT_P", 48)
@@ -335,11 +309,6 @@ func BenchmarkQGemmKernel(b *testing.B) {
 	}
 }
 
-// BenchmarkQuantizeVecQ8 isolates the decode activation quantizer called before every Q8
-// projection. It does not need exported HF weights; use it to size the scalar-vs-arch-dispatch
-// term for issue #45:
-//
-//	./fak/test.ps1 -bench=QuantizeVecQ8 -benchmem -benchtime=200ms -run=^$ ./internal/model/
 func BenchmarkQuantizeVecQ8(b *testing.B) {
 	for _, width := range []int{576, 1536} {
 		x := mkVec(width, uint64(width*131+17))

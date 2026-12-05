@@ -2,10 +2,6 @@ package model
 
 import "testing"
 
-// The Halo F32 witness (TestV41MHCProjectionVulkan) needs an independent host
-// control. Since 6a54495ecd4 a transposed F32 mix is device eligible, so the
-// control must decline mHC explicitly; orientation alone no longer keeps it on
-// host. This pins both halves on the cpu-ref recorder.
 // fak-test:justify why=regression when=changed:internal/model/**
 // fak-test:runtime medium est=4s lane=default
 func TestV41MHCTransposedF32HostControlRoute(t *testing.T) {

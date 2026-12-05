@@ -1,9 +1,5 @@
 //go:build vulkan && (windows || linux) && cgo
 
-// Physical witness on any Vulkan device with the SPIR-V bundle built:
-//   FAK_VULKAN_REQUIRE_DEVICE=1 go test -tags vulkan ./internal/model -run '^TestV41RouterGateFusedVulkan$' -count=1
-// The backend is process-shared, so this witness runs serially.
-
 package model
 
 import (
@@ -14,9 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The native V4.1 step routes through the fused router gate with the picks
-// and weight bits of the separate projection + router top-k, in one device
-// dispatch instead of two.
 // fak-test:runtime medium est=10s lane=default
 func TestV41RouterGateFusedVulkan(t *testing.T) {
 	require := os.Getenv("FAK_VULKAN_REQUIRE_DEVICE") == "1"

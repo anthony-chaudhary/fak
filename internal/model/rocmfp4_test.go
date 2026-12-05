@@ -7,12 +7,7 @@ import (
 	"testing"
 )
 
-// rocmfp4_test.go — unit tests for ROCmFP4 block quantization layout (Q4_0_ROCMFP4_FAST, #10730).
-
-// TestROCmFP4BitExactRoundTrip proves bit-exact round-trip when inputs are exact multiples
-// of an FP16 scale by FP4 E2M1 code values.
 func TestROCmFP4BitExactRoundTrip(t *testing.T) {
-	// Construct 32 elements using the 16 exact E2M1 values, each scaled by 0.5 (exact in FP16).
 	exactScale := float32(0.5)
 	src := make([]float32, ROCmFP4BlockSize)
 	for i := 0; i < ROCmFP4BlockSize; i++ {
@@ -38,7 +33,6 @@ func TestROCmFP4BitExactRoundTrip(t *testing.T) {
 		}
 	}
 
-	// Dequantize with DequantizeROCmFP4Block
 	dequant := make([]float32, ROCmFP4BlockSize)
 	DequantizeROCmFP4Block(blk, dequant)
 	for i := 0; i < ROCmFP4BlockSize; i++ {
@@ -48,9 +42,6 @@ func TestROCmFP4BitExactRoundTrip(t *testing.T) {
 	}
 }
 
-// TestROCmFP4NumericalAccuracyAndErrorBounds verifies that quantization errors on normal
-// distributions respect the theoretical bound (max step between E2M1 points is 2.0, so
-// worst-case error is <= scale * 1.0 = maxAbs / 6.0).
 func TestROCmFP4NumericalAccuracyAndErrorBounds(t *testing.T) {
 	rng := rand.New(rand.NewSource(20260903))
 	const nBlocks = 16
@@ -97,17 +88,13 @@ func TestROCmFP4NumericalAccuracyAndErrorBounds(t *testing.T) {
 	t.Logf("ROCmFP4 %d blocks max error: %v", nBlocks, maxErr)
 }
 
-// TestROCmFP4BlockStrideAlignment verifies RDNA 3/3.5 vector register stride enforcement:
-// matrices must have columns aligned to 32 elements (one half-wave).
 func TestROCmFP4BlockStrideAlignment(t *testing.T) {
-	// Valid: cols is multiple of 32
 	for _, cols := range []int{32, 64, 96, 128, 256, 1024} {
 		if err := ValidateROCmFP4Dimensions(4, cols); err != nil {
 			t.Fatalf("valid cols=%d failed validation: %v", cols, err)
 		}
 	}
 
-	// Invalid: cols is not a multiple of 32
 	for _, cols := range []int{1, 16, 31, 33, 48, 63, 65, 100} {
 		err := ValidateROCmFP4Dimensions(4, cols)
 		if err == nil {
@@ -115,7 +102,6 @@ func TestROCmFP4BlockStrideAlignment(t *testing.T) {
 		}
 	}
 
-	// Invalid rows or cols <= 0
 	if err := ValidateROCmFP4Dimensions(0, 32); err == nil {
 		t.Fatal("rows=0 should fail")
 	}
@@ -127,15 +113,12 @@ func TestROCmFP4BlockStrideAlignment(t *testing.T) {
 	}
 }
 
-// TestROCmFP4LayoutValidationAndRejection tests layout validation edge cases.
 func TestROCmFP4LayoutValidationAndRejection(t *testing.T) {
-	// Truncated buffer
 	raw := make([]byte, ROCmFP4BlockBytes-1)
 	if err := ValidateROCmFP4Layout(32, raw); err == nil {
 		t.Fatal("truncated raw bytes should be rejected")
 	}
 
-	// Non-multiple of 32 elements
 	validRaw := make([]byte, ROCmFP4BlockBytes)
 	if err := ValidateROCmFP4Layout(31, validRaw); err == nil {
 		t.Fatal("non-32 elements should be rejected")
@@ -144,12 +127,10 @@ func TestROCmFP4LayoutValidationAndRejection(t *testing.T) {
 		t.Fatal("zero elements should be rejected")
 	}
 
-	// Byte length mismatch (e.g. 64 elements = 2 blocks = 36 bytes, given 18)
 	if err := ValidateROCmFP4Layout(64, validRaw); err == nil {
 		t.Fatal("element/byte mismatch should be rejected")
 	}
 
-	// NaN scale rejection
 	nanRaw := make([]byte, ROCmFP4BlockBytes)
 	binary.LittleEndian.PutUint16(nanRaw[0:2], 0x7E00) // FP16 NaN
 	if err := ValidateROCmFP4Layout(32, nanRaw); err == nil {
@@ -157,7 +138,6 @@ func TestROCmFP4LayoutValidationAndRejection(t *testing.T) {
 	}
 }
 
-// TestROCmFP4Unpacker verifies UnpackROCmFP4Bytes and UnpackROCmFP4Block.
 func TestROCmFP4Unpacker(t *testing.T) {
 	src := make([]float32, ROCmFP4BlockSize)
 	for i := range src {
@@ -171,7 +151,6 @@ func TestROCmFP4Unpacker(t *testing.T) {
 		t.Fatalf("scale should be positive, got %v", scale)
 	}
 
-	// Unpack through raw bytes
 	raw := make([]byte, ROCmFP4BlockBytes)
 	binary.LittleEndian.PutUint16(raw[0:2], blk.Scale)
 	copy(raw[2:], blk.Data[:])
@@ -193,13 +172,11 @@ func TestROCmFP4Unpacker(t *testing.T) {
 		}
 	}
 
-	// Invalid byte length
 	if _, _, _, err := UnpackROCmFP4Bytes(raw[:17]); err == nil {
 		t.Fatal("short byte slice should fail unpack")
 	}
 }
 
-// TestROCmFP4SerializationRoundTrip verifies byte serialization / deserialization.
 func TestROCmFP4SerializationRoundTrip(t *testing.T) {
 	const rows, cols = 4, 64 // 8 blocks
 	src := make([]float32, rows*cols)
@@ -232,7 +209,6 @@ func TestROCmFP4SerializationRoundTrip(t *testing.T) {
 		}
 	}
 
-	// Also test DequantizeROCmFP4Bytes
 	d3, err := DequantizeROCmFP4Bytes(raw)
 	if err != nil {
 		t.Fatalf("DequantizeROCmFP4Bytes failed: %v", err)
@@ -244,7 +220,6 @@ func TestROCmFP4SerializationRoundTrip(t *testing.T) {
 	}
 }
 
-// TestROCmFP4MetadataPreset verifies integration with fp4meta.go contract.
 func TestROCmFP4MetadataPreset(t *testing.T) {
 	preset := ROCmFP4MetadataPreset()
 	result := AdjudicateFP4Metadata(preset)
@@ -257,14 +232,12 @@ func TestROCmFP4MetadataPreset(t *testing.T) {
 		t.Fatalf("ROCmFP4MetadataPreset reason = %v (want %v)", result.Reason, FP4ReasonSupported)
 	}
 
-	// Verify alias method
 	aliasPreset := ROCmFP4Metadata()
 	if aliasPreset.Format != FP4FormatROCmFP4 || aliasPreset.BlockScale.Encoding != FP4ScaleFP16 {
 		t.Fatalf("ROCmFP4Metadata alias mismatch: %+v", aliasPreset)
 	}
 }
 
-// TestROCmFP4MatVec verifies matrix-vector GEMV decode calculation against FP32 baseline.
 func TestROCmFP4MatVec(t *testing.T) {
 	const rows, cols = 8, 64
 	rng := rand.New(rand.NewSource(20260905))
@@ -292,7 +265,6 @@ func TestROCmFP4MatVec(t *testing.T) {
 		t.Fatalf("expected y length %d, got %d", rows, len(yQuant))
 	}
 
-	// Compute FP32 reference using dequantized weights
 	wDequant := DequantizeROCmFP4(tensor)
 	for r := 0; r < rows; r++ {
 		var expected float32
@@ -305,7 +277,6 @@ func TestROCmFP4MatVec(t *testing.T) {
 		}
 	}
 
-	// Error cases
 	if _, err := ROCmFP4MatVec(nil, x); err == nil {
 		t.Fatal("nil tensor should return error")
 	}
@@ -314,7 +285,6 @@ func TestROCmFP4MatVec(t *testing.T) {
 	}
 }
 
-// TestROCmFP4SliceAndByteSize tests QuantizeROCmFP4Slice, ByteSize(), and Inf scale rejection.
 func TestROCmFP4SliceAndByteSize(t *testing.T) {
 	src := make([]float32, 64)
 	for i := range src {
@@ -338,7 +308,6 @@ func TestROCmFP4SliceAndByteSize(t *testing.T) {
 		t.Fatal("nilTensor.ByteSize should return 0")
 	}
 
-	// Test Inf scale rejection in ValidateROCmFP4Layout
 	infRaw := make([]byte, ROCmFP4BlockBytes)
 	binary.LittleEndian.PutUint16(infRaw[0:2], 0x7C00) // FP16 Inf
 	if err := ValidateROCmFP4Layout(32, infRaw); err == nil {
@@ -346,17 +315,12 @@ func TestROCmFP4SliceAndByteSize(t *testing.T) {
 	}
 }
 
-// TestROCmFP4Float32ToFP16_RoundToNearestEven runs the RTNE tests under the ROCmFP4 test filter.
 func TestROCmFP4Float32ToFP16_RoundToNearestEven(t *testing.T) {
 	TestFloat32ToFP16_RoundToNearestEven(t)
 }
 
-// TestFloat32ToFP16_RoundToNearestEven verifies IEEE 754 Round-to-Nearest, Ties-to-Even (RTNE)
-// rounding in Float32ToFP16 (#10912).
 func TestFloat32ToFP16_RoundToNearestEven(t *testing.T) {
 	t.Run("ExactMidpointTiesToEven", func(t *testing.T) {
-		// Even LSB mantissa: mant16 = 0x010 (16), lower 13 bits = 0x1000 (exact midpoint).
-		// RTNE preserves even LSB, so it rounds down to 0x010.
 		midpointEven := math.Float32frombits((127 << 23) | (0x010 << 13) | 0x1000)
 		gotEven := Float32ToFP16(midpointEven)
 		wantEven := uint16((15 << 10) | 0x010)
@@ -364,15 +328,12 @@ func TestFloat32ToFP16_RoundToNearestEven(t *testing.T) {
 			t.Fatalf("even LSB midpoint: got 0x%04x, want 0x%04x", gotEven, wantEven)
 		}
 
-		// Negative even LSB midpoint
 		gotEvenNeg := Float32ToFP16(-midpointEven)
 		wantEvenNeg := (1 << 15) | wantEven
 		if gotEvenNeg != wantEvenNeg {
 			t.Fatalf("negative even LSB midpoint: got 0x%04x, want 0x%04x", gotEvenNeg, wantEvenNeg)
 		}
 
-		// Odd LSB mantissa: mant16 = 0x011 (17), lower 13 bits = 0x1000 (exact midpoint).
-		// RTNE rounds up to nearest even LSB (0x012).
 		midpointOdd := math.Float32frombits((127 << 23) | (0x011 << 13) | 0x1000)
 		gotOdd := Float32ToFP16(midpointOdd)
 		wantOdd := uint16((15 << 10) | 0x012)
@@ -380,7 +341,6 @@ func TestFloat32ToFP16_RoundToNearestEven(t *testing.T) {
 			t.Fatalf("odd LSB midpoint: got 0x%04x, want 0x%04x", gotOdd, wantOdd)
 		}
 
-		// Negative odd LSB midpoint
 		gotOddNeg := Float32ToFP16(-midpointOdd)
 		wantOddNeg := (1 << 15) | wantOdd
 		if gotOddNeg != wantOddNeg {
@@ -389,7 +349,6 @@ func TestFloat32ToFP16_RoundToNearestEven(t *testing.T) {
 	})
 
 	t.Run("SlightlyAboveMidpointRoundsUp", func(t *testing.T) {
-		// Even base mant16 = 0x010, rem = 0x1001 (> 0x1000) -> rounds up to 0x011.
 		aboveEven := math.Float32frombits((127 << 23) | (0x010 << 13) | 0x1001)
 		gotEven := Float32ToFP16(aboveEven)
 		wantEven := uint16((15 << 10) | 0x011)
@@ -397,7 +356,6 @@ func TestFloat32ToFP16_RoundToNearestEven(t *testing.T) {
 			t.Fatalf("above midpoint (even base): got 0x%04x, want 0x%04x", gotEven, wantEven)
 		}
 
-		// Odd base mant16 = 0x011, rem = 0x1001 (> 0x1000) -> rounds up to 0x012.
 		aboveOdd := math.Float32frombits((127 << 23) | (0x011 << 13) | 0x1001)
 		gotOdd := Float32ToFP16(aboveOdd)
 		wantOdd := uint16((15 << 10) | 0x012)
@@ -407,7 +365,6 @@ func TestFloat32ToFP16_RoundToNearestEven(t *testing.T) {
 	})
 
 	t.Run("SlightlyBelowMidpointRoundsDown", func(t *testing.T) {
-		// Even base mant16 = 0x010, rem = 0x0FFF (< 0x1000) -> rounds down to 0x010.
 		belowEven := math.Float32frombits((127 << 23) | (0x010 << 13) | 0x0FFF)
 		gotEven := Float32ToFP16(belowEven)
 		wantEven := uint16((15 << 10) | 0x010)
@@ -415,7 +372,6 @@ func TestFloat32ToFP16_RoundToNearestEven(t *testing.T) {
 			t.Fatalf("below midpoint (even base): got 0x%04x, want 0x%04x", gotEven, wantEven)
 		}
 
-		// Odd base mant16 = 0x011, rem = 0x0FFF (< 0x1000) -> rounds down to 0x011.
 		belowOdd := math.Float32frombits((127 << 23) | (0x011 << 13) | 0x0FFF)
 		gotOdd := Float32ToFP16(belowOdd)
 		wantOdd := uint16((15 << 10) | 0x011)
@@ -425,8 +381,6 @@ func TestFloat32ToFP16_RoundToNearestEven(t *testing.T) {
 	})
 
 	t.Run("MantissaOverflowIncrementsExponent", func(t *testing.T) {
-		// Normal range: mant16 = 0x3FF (odd), rem = 0x1000.
-		// Rounds up to 0x400 -> mantissa overflows: exp16 becomes 16, mant16 becomes 0.
 		overflowNormal := math.Float32frombits((127 << 23) | (0x3FF << 13) | 0x1000)
 		gotNormal := Float32ToFP16(overflowNormal)
 		wantNormal := uint16((16 << 10) | 0)
@@ -434,8 +388,6 @@ func TestFloat32ToFP16_RoundToNearestEven(t *testing.T) {
 			t.Fatalf("normal mantissa overflow: got 0x%04x, want 0x%04x", gotNormal, wantNormal)
 		}
 
-		// Overflow to Infinity: exp16 = 30 (exp = 142), mant16 = 0x3FF, rem = 0x1000.
-		// Rounds up: exp16 becomes 31 -> overflows to Inf (0x7C00).
 		overflowInf := math.Float32frombits((142 << 23) | (0x3FF << 13) | 0x1000)
 		gotInf := Float32ToFP16(overflowInf)
 		wantInf := uint16(0x7C00)
@@ -443,9 +395,6 @@ func TestFloat32ToFP16_RoundToNearestEven(t *testing.T) {
 			t.Fatalf("overflow to infinity: got 0x%04x, want 0x%04x", gotInf, wantInf)
 		}
 
-		// Subnormal to normal transition:
-		// exp16 = 0 (exp = 112). Exact midpoint between largest subnormal (0x03FF) and smallest normal (0x0400).
-		// Smallest normal is even, so tie rounds up into normal range (exp16=1, mant16=0 => 0x0400).
 		bitsMid := uint32(112<<23) | 0x7FE000
 		gotSubMid := Float32ToFP16(math.Float32frombits(bitsMid))
 		wantSubMid := uint16(0x0400)
@@ -453,7 +402,6 @@ func TestFloat32ToFP16_RoundToNearestEven(t *testing.T) {
 			t.Fatalf("subnormal midpoint to normal: got 0x%04x, want 0x%04x", gotSubMid, wantSubMid)
 		}
 
-		// Slightly below midpoint rounds down to largest subnormal (0x03FF)
 		bitsBelow := uint32(112<<23) | 0x7FDFFF
 		gotSubBelow := Float32ToFP16(math.Float32frombits(bitsBelow))
 		wantSubBelow := uint16(0x03FF)
@@ -461,7 +409,6 @@ func TestFloat32ToFP16_RoundToNearestEven(t *testing.T) {
 			t.Fatalf("subnormal below midpoint: got 0x%04x, want 0x%04x", gotSubBelow, wantSubBelow)
 		}
 
-		// Slightly above midpoint rounds up to normal (0x0400)
 		bitsAbove := uint32(112<<23) | 0x7FE001
 		gotSubAbove := Float32ToFP16(math.Float32frombits(bitsAbove))
 		wantSubAbove := uint16(0x0400)
@@ -506,8 +453,6 @@ func TestFloat32ToFP16_RoundToNearestEven(t *testing.T) {
 	})
 }
 
-// TestROCmFP4Block32DequantizeVector verifies vectorized Block-32 dequantization
-// against the scalar block reference and checks SIMD alignment and accuracy.
 func TestROCmFP4Block32DequantizeVector(t *testing.T) {
 	const numBlocks = 4
 	const totalElements = numBlocks * ROCmFP4BlockSize // 128 elements
@@ -523,7 +468,6 @@ func TestROCmFP4Block32DequantizeVector(t *testing.T) {
 		t.Fatalf("QuantizeROCmFP4 failed: %v", err)
 	}
 
-	// Prepare packed data and scales slices for DequantizeBlock32ROCmFP4
 	packedSrc := make([]byte, numBlocks*16)
 	scales := make([]uint16, numBlocks)
 	for b := 0; b < numBlocks; b++ {
@@ -531,17 +475,14 @@ func TestROCmFP4Block32DequantizeVector(t *testing.T) {
 		copy(packedSrc[b*16:(b+1)*16], tensor.Blocks[b].Data[:])
 	}
 
-	// 1. Full vectorized dequantization matching 32-lane SIMD
 	dstVec := make([]float32, totalElements)
 	DequantizeBlock32ROCmFP4(dstVec, packedSrc, scales, totalElements)
 
-	// 2. Reference dequantization via DequantizeROCmFP4Block
 	dstRef := make([]float32, totalElements)
 	for b := 0; b < numBlocks; b++ {
 		DequantizeROCmFP4Block(tensor.Blocks[b], dstRef[b*32:(b+1)*32])
 	}
 
-	// Verify exact bit-identity between vectorized and block-by-block dequantization
 	for i := 0; i < totalElements; i++ {
 		if math.Float32bits(dstVec[i]) != math.Float32bits(dstRef[i]) {
 			t.Fatalf("element %d: vectorized %v (0x%08x) != ref %v (0x%08x)",
@@ -549,7 +490,6 @@ func TestROCmFP4Block32DequantizeVector(t *testing.T) {
 		}
 	}
 
-	// 3. Test unaligned element counts (e.g. 50 elements: 1 full block of 32 + 18 tail)
 	const partialCount = 50
 	dstPartial := make([]float32, partialCount)
 	DequantizeBlock32ROCmFP4(dstPartial, packedSrc, scales, partialCount)
@@ -559,11 +499,9 @@ func TestROCmFP4Block32DequantizeVector(t *testing.T) {
 		}
 	}
 
-	// 4. Test n <= 0 does nothing
 	DequantizeBlock32ROCmFP4(dstVec, packedSrc, scales, 0)
 	DequantizeBlock32ROCmFP4(dstVec, packedSrc, scales, -5)
 
-	// 5. Test panic on undersized buffers
 	assertPanic := func(fn func(), msg string) {
 		t.Helper()
 		defer func() {
@@ -587,8 +525,6 @@ func TestROCmFP4Block32DequantizeVector(t *testing.T) {
 	}, "undersized scales buffer")
 }
 
-// TestROCmFP4Block32SIMDAlignment verifies the Block-32 layout matches RDNA 3.5 dual-issue
-// vector register strides (32 elements, 18 packed bytes).
 func TestROCmFP4Block32SIMDAlignment(t *testing.T) {
 	var blk Block32ROCmFP4
 	if len(blk.Data) != ROCmFP4BlockSize/2 {
@@ -601,7 +537,6 @@ func TestROCmFP4Block32SIMDAlignment(t *testing.T) {
 		t.Fatalf("ROCmFP4BlockBytes %d != 18", ROCmFP4BlockBytes)
 	}
 
-	// Verify type alias equivalence: ROCmFP4Block is identical to Block32ROCmFP4
 	var aliasBlk ROCmFP4Block
 	aliasBlk.Scale = 0x3c00 // 1.0 in FP16
 	blk = aliasBlk
@@ -610,8 +545,6 @@ func TestROCmFP4Block32SIMDAlignment(t *testing.T) {
 	}
 }
 
-// TestROCmFP4Qwen38ActiveWeightBytes asserts that active weight calculation for Qwen 3.8 27B
-// under Block-32 ROCmFP4 yields ~13.55 GiB.
 func TestROCmFP4Qwen38ActiveWeightBytes(t *testing.T) {
 	bytes := Qwen38ActiveWeightBytesROCmFP4()
 	gib := float64(bytes) / (1024.0 * 1024.0 * 1024.0)

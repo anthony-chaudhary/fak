@@ -21,8 +21,6 @@ func v41ScoreOnly(s *Session) {
 	st.setSharedAttention(nil)
 }
 
-// This pins the projected-input boundary, including a nonzero absolute query
-// position that distinguishes missing and duplicate RoPE. No device is used.
 // fak-test:runtime medium est=1s lane=default
 func TestV41IndexerScoreProjectedOperands(t *testing.T) {
 	m := v41IndexerTestFixture(t)
@@ -89,10 +87,6 @@ func TestV41IndexerScoreProjectedOperands(t *testing.T) {
 	v41ScoreTestBits(t, b.calls[0].keys, append(append([]float32(nil), keys[0]...), keys[1]...))
 }
 
-// The independent bit oracle pins the widened BF16 head-weight result for the
-// explicit PyTorch v2.9.0 CUDA source contract: the combined F64 scalar rounds
-// to F32 1/64 and remains 1/64 after BF16 output. Runtime parity is not claimed.
-// The runtime estimate is unmeasured until an authorized execution witness.
 // fak-test:runtime fast est=10ms lane=default
 func TestV41IndexerScoreScaleUsesIndexGeometry(t *testing.T) {
 	t.Parallel()
@@ -142,10 +136,6 @@ func TestV41IndexerScoreScaleUsesIndexGeometry(t *testing.T) {
 	}
 }
 
-// The recorder changes only the score producer. Scalar projections, RoPE,
-// selection and attention remain intact; bit equality is required throughout.
-// Estimates are unmeasured until the separately authorized execution witness.
-// No parallel execution: continuation probes are package-global.
 // fak-test:runtime medium est=10s lane=default
 func TestV41IndexerScoreSession(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {
@@ -245,8 +235,6 @@ func TestV41IndexerScoreSession(t *testing.T) {
 		if len(b.calls) != 0 || b.uploadCount != 0 || b.readCount != 0 {
 			t.Fatal("unsupported path performed score device I/O")
 		}
-		// #13791: healthy absence binds no health seam, so later host indexer
-		// calls pay no per-call admission probe.
 		if s.v41State().indexScoreHealth != nil {
 			t.Fatal("unsupported score bound a per-call health seam")
 		}

@@ -24,7 +24,6 @@ func TestModelOptimizer27FusedMoEPlanAndExecute(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildFusedMoEPlan: %v", err)
 	}
-	// Each expert gets 2 slots -> 1 block of BlockSizeM=2 each -> 6 total padded slots.
 	if plan.NumTokensPostPadded != 6 || len(plan.ExpertIDs) != 3 {
 		t.Fatalf("unexpected plan padding: padded=%d blocks=%d", plan.NumTokensPostPadded, len(plan.ExpertIDs))
 	}
@@ -45,13 +44,11 @@ func TestModelOptimizer27FusedMoEPlanAndExecute(t *testing.T) {
 		{0.5, 0.5},
 	}
 
-	// Identity-like w13 and w2 per expert scaled by (expert + 1).
 	w13 := make([]float32, cfg.NumExperts*2*cfg.IntermediateDim*cfg.HiddenDim)
 	w2 := make([]float32, cfg.NumExperts*cfg.HiddenDim*cfg.IntermediateDim)
 	for e := 0; e < cfg.NumExperts; e++ {
 		scale := float32(e + 1)
 		w13Base := e * 2 * cfg.IntermediateDim * cfg.HiddenDim
-		// gate = I * scale, up = I
 		w13[w13Base+0] = scale
 		w13[w13Base+3] = scale
 		w13[w13Base+4] = 1
@@ -69,7 +66,6 @@ func TestModelOptimizer27FusedMoEPlanAndExecute(t *testing.T) {
 	if len(out) != 6 {
 		t.Fatalf("out len=%d, want 6", len(out))
 	}
-	// Token 0 is [1, 0], routed to expert 0 (weight 0.7, gate=1) and expert 2 (weight 0.3, gate=3).
 	silu := func(x float64) float64 { return x / (1 + math.Exp(-x)) }
 	wantTok0Dim0 := float32(0.7*silu(1)*1 + 0.3*silu(3)*1)
 	if math.Abs(float64(out[0]-wantTok0Dim0)) > 1e-5 {

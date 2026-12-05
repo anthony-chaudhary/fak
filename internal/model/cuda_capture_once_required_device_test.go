@@ -11,7 +11,6 @@ import (
 )
 
 // fak-test:runtime integration est=5s lane=cuda
-// Real model + real CUDA only. Sequential sessions avoid claiming concurrency.
 func TestCUDAGraphOnceRequiredDenseModel(t *testing.T) {
 	for _, key := range []string{"FAK_CUDA_REQUIRE_DEVICE", "FAK_CUDA_GRAPH"} {
 		if os.Getenv(key) != "1" {
@@ -101,7 +100,6 @@ func TestCUDAGraphOnceRequiredDenseModel(t *testing.T) {
 				ga = i
 			}
 		}
-		// Existing CUDA graph Approx contract (cuda_graph_test.go), never tuned to results.
 		if wn == 0 || gn == 0 || wa != ga || dot/math.Sqrt(wn*gn) < 0.999 {
 			t.Fatal("graph/eager Approx gate failed: argmax-exact and cosine >=0.999 required")
 		}

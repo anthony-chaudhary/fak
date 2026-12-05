@@ -71,8 +71,6 @@ func TestQwen35TargetFeaturesExactGreedyAndEveryAcceptedPrefix(t *testing.T) {
 			if target.qwen35TargetFeatureTxn != nil || target.qwen35TargetLayerCapture != nil || f.rows != nil || f.tx.closeCount != 1 {
 				t.Fatal("closed transaction retained session ownership or staged features")
 			}
-			// A correction/bonus token and further continuation must use the exact
-			// same logits and recurrent state as ordinary single-token decoding.
 			for i := 0; i < 3; i++ {
 				token := argmaxF32(wantBoundary)
 				if token != argmaxF32(gotBoundary) {
@@ -187,7 +185,6 @@ func TestQwen35TargetFeaturesCancelAbortAndReuse(t *testing.T) {
 				t.Fatalf("abort ownership err=%v closeCount=%d", err, f.tx.closeCount)
 			}
 			assertQwen35MTPTargetStateEqual(t, target, plain)
-			// Reuse the same target after failure, then fork its complete prefix.
 			logits := target.Step(19)
 			assertFloat32BitsEqual(t, "post-abort reuse", plain.Step(19), logits)
 			again, err := beginQwen35TargetFeatureTransaction(target, logits, []int{1, 3})
@@ -212,8 +209,6 @@ func TestQwen35TargetFeaturesCancelAbortAndReuse(t *testing.T) {
 	}
 }
 
-// Trigger real cancellation at native state transitions, without sleeps or an
-// alternate target kernel. armLength defers cancellation until restore/replay.
 type qwen35FeatureCancelContext struct {
 	context.Context
 	cancel    context.CancelFunc
@@ -253,7 +248,6 @@ func TestQwen35TargetFeaturesStopBoundaryAndIndependentStorage(t *testing.T) {
 	if _, err := f.Verify(context.Background(), []int{11, 13, 17}); err != nil {
 		t.Fatal(err)
 	}
-	// A caller stop/budget at the first verified token commits only that prefix.
 	got, features, err := f.Commit(context.Background(), 1)
 	if err != nil || len(features) != 1 {
 		t.Fatalf("stop boundary features=%d err=%v", len(features), err)
@@ -397,9 +391,6 @@ func TestQwen35TargetFeaturesInvalidCommitRollsBack(t *testing.T) {
 	}
 }
 
-// Register model teardown before any session cleanup. testing runs a parent's
-// cleanup after its subtests (including parallel subtests), and cleanup LIFO
-// closes sessions before their model. Treat an active-session error as a leak.
 func qwen35TargetFeatureTestModel(t *testing.T) *Model {
 	t.Helper()
 	m := NewSynthetic(qwen35HybridTestCfg())

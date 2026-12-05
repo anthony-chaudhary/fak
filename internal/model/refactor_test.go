@@ -41,16 +41,6 @@ func TestRefactorMatchesSerial(t *testing.T) {
 	})
 
 	t.Run("f32 no-cache forward (R1 oracle block)", func(t *testing.T) {
-		// The cacheless full-prefill Forward path (forward.go:layer → attnSeq/mlpSeq/
-		// composeSeqSublayer, the R1 oracle rung) is the one decoder-block transcription
-		// the f32 prefill/decode subtests above do NOT cover: it routes its matmuls through
-		// the residentKernel (matRows) instead of the cached blockStep (parMatRows). matRows
-		// and parMatRows share ONE fdot reduction order by construction (forward.go:matRows
-		// doc), so Forward must reproduce the legacy per-token block to the last bit. The
-		// existing R2 witness of this (TestCachedDecodeMatchesPrefill, Forward==Prefill) is
-		// gated on the ~538MB exported oracle and t.Skips without it; assert it here on the
-		// weight-free synthetic so the SEAM-0 refactor's no-cache block stays bit-locked in
-		// the fast, artifact-free path too.
 		prompt := []int{3, 17, 5, 23, 41, 2, 19}
 		act := m.Forward(prompt)
 		legacy := m.NewSession()
@@ -61,10 +51,6 @@ func TestRefactorMatchesSerial(t *testing.T) {
 	})
 
 	t.Run("q8 decode matches legacy hand-copy within quant gate", func(t *testing.T) {
-		// Q8 arithmetic is lossy by design, and the optimized decode path may use a different
-		// accumulation order than the old hand-copy. Keep cache positions exact, but gate Q8
-		// float buffers the same way the quantized path is validated elsewhere: tight numeric
-		// tolerance, cosine, and argmax.
 		mq := NewSynthetic(cfg)
 		mq.Quantize()
 		prompt := []int{3, 17, 5, 23, 41, 2, 19}
@@ -74,8 +60,6 @@ func TestRefactorMatchesSerial(t *testing.T) {
 		legacy := mq.NewSession()
 		legacy.Quant = true
 
-		// prefillBatchedQ is a panel path NOT folded here, so drive the folded decode block
-		// directly per token on both sides: cur via blockStep+q8Kernel, legacy via the copy.
 		var curX, legX []float32
 		for _, id := range prompt {
 			curX = cur.tokenHiddenQ(id, cur.Cache.Len())
@@ -129,9 +113,6 @@ func legacyPrefillF32ForTest(s *Session, ids []int) []float32 {
 	return s.head(xf)
 }
 
-// legacyTokenHiddenF32ForTest is the pre-blockStep f32 token loop, kept only as a
-// regression oracle for the SEAM-0 refactor. It intentionally does not call
-// blockStep, prefillBatched, or StepBatch.
 func legacyTokenHiddenF32ForTest(s *Session, id, pos int) []float32 {
 	m, cfg := s.M, s.M.Cfg
 	H, hd := cfg.HiddenSize, cfg.HeadDim
@@ -206,10 +187,6 @@ func legacyTokenHiddenF32ForTest(s *Session, id, pos int) []float32 {
 	return rmsnorm(x, m.tensor("model.norm.weight"), eps)
 }
 
-// legacyTokenHiddenQForTest is the pre-blockStep Q8_0 decode loop, kept only as a
-// regression oracle for the SEAM-0 Q8 fold. It is a verbatim copy of the hand-copied
-// tokenHiddenQ body as it stood before being collapsed onto blockStep+q8Kernel, and it
-// deliberately does NOT call blockStep.
 func legacyTokenHiddenQForTest(s *Session, id, pos int) []float32 {
 	m, cfg := s.M, s.M.Cfg
 	H, hd := cfg.HiddenSize, cfg.HeadDim
@@ -306,15 +283,6 @@ func assertKVCacheQuantClose(t *testing.T, label string, want, got *KVCache) {
 	assertKVCacheQuantCloseTol(t, label, want, got, 1e-5, 1e-5)
 }
 
-// assertKVCacheQuantCloseTol is assertKVCacheQuantClose with explicit K/Kraw and V
-// tolerances. The two split because a quant path can legitimately carry more drift on the
-// raw V store than on K/Kraw: K and Kraw pass through the per-head RMSNorm of
-// applyLayerQKNorm, which is contractive and damps any propagated upstream rounding, while V
-// is cached verbatim straight from the projection and so reflects the full propagated drift.
-// The default helper keeps both at the strict 1e-5 f32 bound; callers that route a Q8-minority
-// projection through the batched prefill GEMM (whose deferred reduction is not bit-identical
-// to the decode GEMV — see parallel.go on fdot non-associativity) pass a wider V bound. See
-// TestPrefillQwen35HybridQ4KMatchesTokenLoop for the worked justification.
 func assertKVCacheQuantCloseTol(t *testing.T, label string, want, got *KVCache, kTol, vTol float64) {
 	t.Helper()
 	if want.Len() != got.Len() {

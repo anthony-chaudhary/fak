@@ -25,8 +25,6 @@ func ComputeQwen35RecurrentPricing(cfg Config, maxUnits int) (Qwen35RecurrentPri
 	return ComputeQwen35RecurrentPricingWithDtype(cfg, maxUnits, "f32")
 }
 
-// ComputeQwen35RecurrentPricingWithDtype derives the per-unit recurrent + conv state bytes from model geometry
-// for a specified state dtype ("f32", "f16", "bf16"). Empty stateDtype defaults to "f32".
 func ComputeQwen35RecurrentPricingWithDtype(cfg Config, maxUnits int, stateDtype string) (Qwen35RecurrentPricing, error) {
 	if maxUnits <= 0 {
 		return Qwen35RecurrentPricing{}, fmt.Errorf("maxUnits must be positive, got %d", maxUnits)
@@ -54,8 +52,6 @@ func ComputeQwen35RecurrentPricingWithDtype(cfg Config, maxUnits int, stateDtype
 	if linearLayers <= 0 {
 		return Qwen35RecurrentPricing{}, fmt.Errorf("linear layer count must be positive, got %d", linearLayers)
 	}
-	// The canonical plan checks one layer; consumers must also check their
-	// capacity multipliers before admission or allocation.
 	const maxBytes = int64(^uint64(0) >> 1)
 	if layout.BytesPerLayer > maxBytes/int64(linearLayers) {
 		return Qwen35RecurrentPricing{}, fmt.Errorf("recurrent bytes per unit overflow")

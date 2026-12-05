@@ -14,8 +14,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// Embedding only Planner deliberately hides streaming while retaining the actual
-// HTTP provider parser, so the synthesized Responses path is exercised separately.
 type responsesFinishBufferedPlanner struct{ agent.Planner }
 
 // fak-test:runtime fast est=1s

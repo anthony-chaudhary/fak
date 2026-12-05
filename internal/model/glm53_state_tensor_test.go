@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// TestGlm53StateTensorRefusalDirections pins the loader refusal in both
-// directions: a checkpoint declaring the extra state tensor under a legacy
-// descriptor is refused with ErrGlm53CheckpointUndeclaredState, a descriptor
-// requiring it under a checkpoint lacking it is refused with
-// ErrGlm53DescriptorMissingState, and matching pairs validate.
 func TestGlm53StateTensorRefusalDirections(t *testing.T) {
 	err := ValidateGlm53StateTensorContract(Glm53LegacyStateDescriptor, []Glm53StateTensorClass{Glm53StateKDALatent})
 	if !errors.Is(err, ErrGlm53CheckpointUndeclaredState) {
@@ -21,7 +16,6 @@ func TestGlm53StateTensorRefusalDirections(t *testing.T) {
 		t.Fatalf("next descriptor vs empty checkpoint: err = %v, want ErrGlm53DescriptorMissingState", err)
 	}
 
-	// A partial checkpoint declaration still refuses, naming the missing class.
 	err = ValidateGlm53StateTensorContract(Glm53NextStateDescriptor, []Glm53StateTensorClass{Glm53StateKDAConv})
 	if !errors.Is(err, ErrGlm53DescriptorMissingState) {
 		t.Fatalf("next descriptor vs conv-only checkpoint: err = %v, want ErrGlm53DescriptorMissingState", err)
@@ -35,19 +29,11 @@ func TestGlm53StateTensorRefusalDirections(t *testing.T) {
 	}
 }
 
-// TestGlm53StateTensorAllocationThreading pins the per-layer allocation values
-// on the pinned GLM-5.3-Flash geometry: a KDA layer carries exactly the
-// recurrent latent state plus the q/k/v convolution history declared by the
-// descriptor, a DSA layer carries none, and a legacy descriptor threads
-// nothing through even on KDA layers. The threaded total must agree byte for
-// byte with the existing KDA layer-state seam.
 func TestGlm53StateTensorAllocationThreading(t *testing.T) {
 	cfg := DefaultGLM5NextConfig()
 
 	wantLatent := int64(cfg.KDANumHeads*cfg.KDAHeadDim*cfg.KDAHeadDim) * 4
 	wantConv := int64(3*(cfg.ConvWindowSize-1)*cfg.KDANumHeads*cfg.KDAHeadDim) * 4
-	// Closed contract on the pinned geometry: 64 heads x 128^2 f32 latent,
-	// 3 x 3 x 64 x 128 f32 convolution history.
 	if wantLatent != 4194304 || wantConv != 294912 {
 		t.Fatalf("pinned geometry drifted: latent = %d, conv = %d", wantLatent, wantConv)
 	}
@@ -82,10 +68,6 @@ func TestGlm53StateTensorAllocationThreading(t *testing.T) {
 	}
 }
 
-// TestGlm53StateTensorManifestDeclaration pins the checkpoint-declaration
-// derivation from a materialized manifest: a KDA linear-attention signature
-// declares both extra state tensors and validates against the next descriptor
-// while refusing the legacy one; a plain attention manifest declares none.
 func TestGlm53StateTensorManifestDeclaration(t *testing.T) {
 	man := map[string]tensorMeta{
 		"model.layers.0.self_attn.linear_attn.in_proj.weight": {},

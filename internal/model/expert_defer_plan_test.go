@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// hfPicks is the fixture: one token's router top-k in canonical HF order — descending gate weight,
-// ties by ascending expert index — which is exactly what route() (moe.go) emits. k = 8, matching the
-// num_experts_per_tok of the GLM/Qwen-class MoE checkpoints this seam serves.
 func hfPicks() []routePick {
 	return []routePick{
 		{expert: 3, weight: 0.30},
@@ -21,8 +18,6 @@ func hfPicks() []routePick {
 	}
 }
 
-// TestExpertDeferProtectedKGrade pins ktransformers' protected_k = num_experts_per_tok - max_deferred
-// across the whole admissible band, including both endpoints.
 func TestExpertDeferProtectedKGrade(t *testing.T) {
 	for maxDeferred, want := range map[int]int{0: 8, 1: 7, 4: 4, 7: 1} {
 		got, err := expertDeferProtectedK(8, maxDeferred)
@@ -35,10 +30,6 @@ func TestExpertDeferProtectedKGrade(t *testing.T) {
 	}
 }
 
-// TestExpertDeferProtectedKRefusesOutOfRange pins the fail-closed range: maxDeferred is refused
-// outside [0, k-1] rather than clamped, and k == maxDeferred (defer EVERYTHING, so the token gets no
-// expert contribution at its own layer and nothing is left to hide the host tail behind) is refused
-// too. A degenerate k is refused before any arithmetic.
 func TestExpertDeferProtectedKRefusesOutOfRange(t *testing.T) {
 	for _, tc := range []struct{ k, maxDeferred int }{
 		{8, -1}, // negative budget
@@ -54,9 +45,6 @@ func TestExpertDeferProtectedKRefusesOutOfRange(t *testing.T) {
 	}
 }
 
-// TestPartitionDeferredExpertsIdentityGrade pins the default: maxDeferred = 0 defers nothing, returns the
-// caller's picks unchanged and in their exact original order, and allocates no deferred set — so
-// wiring the plan in front of a forward at the default grade cannot perturb accumulation order.
 func TestPartitionDeferredExpertsIdentityGrade(t *testing.T) {
 	picks := hfPicks()
 	plan, err := partitionDeferredExperts(picks, 0)
@@ -71,9 +59,6 @@ func TestPartitionDeferredExpertsIdentityGrade(t *testing.T) {
 	}
 }
 
-// TestPartitionDeferredExpertsPartition is the fixture witness: with k=8 and maxDeferred=3 the top
-// protected_k=5 router weights run immediately and the 3 LOWEST run one layer late — upstream's
-// `torch.topk` on the routing scores with the remainder masked out, expressed as two disjoint sets.
 func TestPartitionDeferredExpertsPartition(t *testing.T) {
 	plan, err := partitionDeferredExperts(hfPicks(), 3)
 	if err != nil {
@@ -99,10 +84,6 @@ func TestPartitionDeferredExpertsPartition(t *testing.T) {
 	}
 }
 
-// TestPartitionDeferredExpertsRanksNotInputOrder pins that the partition is a function of the pick SET,
-// not of the caller's slice order: a scrambled permutation of the same picks yields the identical
-// partition. Without the explicit rank a caller handing picks in expert-index order would defer the
-// HIGHEST-weight experts — the exact inversion of the borrow.
 func TestPartitionDeferredExpertsRanksNotInputOrder(t *testing.T) {
 	canonical, err := partitionDeferredExperts(hfPicks(), 3)
 	if err != nil {
@@ -127,11 +108,7 @@ func TestPartitionDeferredExpertsRanksNotInputOrder(t *testing.T) {
 	}
 }
 
-// TestPartitionDeferredExpertsTieBreak pins torch.topk's tie-break at the protection boundary: on equal
-// router weights the LOWER expert index is protected, so the split is deterministic instead of
-// depending on the sort's internal ordering.
 func TestPartitionDeferredExpertsTieBreak(t *testing.T) {
-	// Experts 9 and 4 both sit exactly on the protected_k=2 boundary at weight 0.25.
 	picks := []routePick{
 		{expert: 6, weight: 0.50},
 		{expert: 9, weight: 0.25},
@@ -150,11 +127,6 @@ func TestPartitionDeferredExpertsTieBreak(t *testing.T) {
 	}
 }
 
-// TestPartitionDeferredExpertsInvariants sweeps the whole admissible budget band and pins the three
-// properties the layer-late reconcile depends on: the partition is a permutation of the input (a
-// deferred expert is POSTPONED, never dropped, so the reconcile is a SUM not a recompute), the sizes
-// are exactly protected_k / max_deferred, and every deferred weight is <= every immediate weight
-// (the deferred slice really is the LOWEST-router-weight tail).
 func TestPartitionDeferredExpertsInvariants(t *testing.T) {
 	for maxDeferred := 0; maxDeferred <= 7; maxDeferred++ {
 		plan, err := partitionDeferredExperts(hfPicks(), maxDeferred)
@@ -188,9 +160,6 @@ func TestPartitionDeferredExpertsInvariants(t *testing.T) {
 	}
 }
 
-// TestPartitionDeferredExpertsIsPure pins that planning does not mutate the caller's picks (the router's
-// own slice is reused downstream by moeFFN) and that the two halves cannot alias each other: growing
-// Immediate must not overwrite the first deferred pick, which the capped slice expression prevents.
 func TestPartitionDeferredExpertsIsPure(t *testing.T) {
 	picks := []routePick{
 		{expert: 7, weight: 0.02},

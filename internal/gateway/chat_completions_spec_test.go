@@ -8,10 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model"
 )
 
-// qualifiedVulkanMTPConfig builds a Config that passes every capability check
-// in shouldEnableVulkanMTP (the same envelope as admittedVulkanMTPConfig) but
-// WITHOUT the FAK_SPECULATIVE / SPECULATIVE env vars, so the default-on path is
-// what admits it.
 func qualifiedVulkanMTPConfig(t *testing.T) Config {
 	t.Helper()
 	t.Setenv("FAK_SPECULATIVE", "")
@@ -28,8 +24,6 @@ func qualifiedVulkanMTPConfig(t *testing.T) Config {
 	}
 }
 
-// withQualificationMatrix swaps the package-level qualification matrix for the
-// duration of the test and restores it on return.
 func withQualificationMatrix(t *testing.T, m *specutil.Matrix) {
 	t.Helper()
 	old := specQualificationMatrix
@@ -37,8 +31,6 @@ func withQualificationMatrix(t *testing.T, m *specutil.Matrix) {
 	t.Cleanup(func() { specQualificationMatrix = old })
 }
 
-// hwWitnessedMatrix returns a matrix with a single HW-WITNESSED qualified pair
-// for the synthetic Qwen3.8 MTP model on the Vulkan backend.
 func hwWitnessedMatrix() *specutil.Matrix {
 	m := specutil.NewMatrix()
 	m.Record(specutil.Qualification{
@@ -87,7 +79,6 @@ func TestShouldEnableVulkanMTP_DefaultOnFlip(t *testing.T) {
 	})
 
 	t.Run("MOCK pair does not default-on", func(t *testing.T) {
-		// The built-in matrix carries only a MOCK pair; it must NOT default-on.
 		withQualificationMatrix(t, specutil.DefaultMatrix())
 		cfg := qualifiedVulkanMTPConfig(t)
 		if shouldEnableVulkanMTP(cfg) {

@@ -136,7 +136,6 @@ func TestEmitNegationPassDefaultOn(t *testing.T) {
 
 func TestEmitNegationPassOffIsByteExact(t *testing.T) {
 	t.Setenv("FAK_NEGATION_OP", "off")
-	// The master ablation wins over legacy soak flags.
 	t.Setenv("FAK_POSITIVE_COMPLEMENT", "on")
 	t.Setenv("FAK_NEGFRAME_REWRITE", "on")
 	input := []agent.Message{{Role: "user", Content: "Never disable checks; use not shared access."}}

@@ -12,14 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/abi"
 )
 
-// TestMessagesProxyModelPassthrough proves Config.ModelPassthrough on the Anthropic
-// /v1/messages wire of a single OpenAI proxy: armed, the client's requested model
-// reaches the upstream body on both the buffered and the streamed path, and an
-// omitted model still sends the configured --model; unarmed, every request keeps
-// the historical bytes and sends --model. This is the Claude Code front door
-// contract: a client choosing example-llm.medium must not be silently served
-// example-llm.large because the front door was launched with --model example-llm.large.
-//
 // fak-test:runtime fast est=1s
 func TestMessagesProxyModelPassthrough(t *testing.T) {
 	abi.ResetForTest()
@@ -117,8 +109,6 @@ func TestMessagesProxyModelPassthrough(t *testing.T) {
 			if got != tc.want {
 				t.Errorf("upstream model = %q, want %q", got, tc.want)
 			}
-			// A streamed case must reach the upstream as a stream, or it proved only the
-			// buffered fallback and not plannerSampleOpts on the live streaming path.
 			if streamed != tc.stream {
 				t.Errorf("upstream stream = %v, want %v", streamed, tc.stream)
 			}

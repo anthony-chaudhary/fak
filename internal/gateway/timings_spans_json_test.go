@@ -7,9 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// The spans declaration must survive the real response builder, not only the
-// Timings struct, or a client reading the response cannot tell what each number timed.
-// The non-stream chat route serves buildChatResponse's output unchanged (http.go).
 func TestChatResponseCarriesSpanDeclarations(t *testing.T) {
 	tm := agent.NewTimings(100, 0, 10, 0.5, 0.2)
 	tm.FirstEmitMS = 600

@@ -9,22 +9,6 @@ import (
 	"testing"
 )
 
-// safetensors_mmap_test.go — the issue-#475 acceptance gate. The single-file loaders now
-// prefer a read-only memory map and slice each tensor's [start,end) zero-copy out of it, so a
-// single-file checkpoint is never fully resident in the process heap (the single-file analogue
-// of LoadSafetensorsQuantDir's per-shard free). These tests prove the load is BYTE-IDENTICAL
-// to the historical os.ReadFile readers across the zero-copy data path AND the ReadAt fallback,
-// on a synthetic in-test fixture so the claim is witnessed on whatever platform runs the suite.
-//
-// The zero-copy slicing branch (safetensorsFile.data != nil) is platform-independent — only
-// the byte SOURCE differs (an OS map on darwin/linux/BSD, an os.ReadFile buffer in the
-// data-backed test opener, both >=8-byte aligned and read-only-equivalent). So the data-backed
-// leg run-witnesses the exact slicing logic on win32 (where production uses the ReadAt
-// fallback), while the OS-mmap leg adds an end-to-end syscall-backed witness on unix.
-
-// writeSingleFileSafetensors writes a one-layer dense checkpoint as a single little-endian
-// model.safetensors (the format openSafetensorsFile parses), combining the big matmul weights
-// the quant path consumes with the small f32 tensors it keeps resident.
 func writeSingleFileSafetensors(t *testing.T) (path string, cfg Config) {
 	t.Helper()
 	const H, I, V = 64, 96, 32 // hidden / intermediate multiples of 32 (Q8_0 reduction dim), small vocab
@@ -52,11 +36,6 @@ func writeSingleFileSafetensors(t *testing.T) (path string, cfg Config) {
 	return path, cfg
 }
 
-// openSafetensorsFileDataBackedForTest forces the zero-copy sf.data branch of tensorBytes on
-// ANY platform by backing it with an os.ReadFile buffer instead of a real OS map. The byte
-// source is the only thing that differs from a real mmap (alignment and read-only-ness are
-// equivalent), so this run-witnesses the exact slicing logic the unix mmap path uses — even on
-// win32, where the production opener uses the ReadAt fallback.
 func openSafetensorsFileDataBackedForTest(path string) (*safetensorsFile, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -65,9 +44,6 @@ func openSafetensorsFileDataBackedForTest(path string) (*safetensorsFile, error)
 	return newSafetensorsFileMmap(data, closerFunc(func() error { return nil }))
 }
 
-// loadRegularViaOpener runs the streaming f32-resident decode through a specific opener,
-// mirroring readFileLoadSafetensorsForTest's whole-file reference exactly (same tensor walk,
-// same decode) but sourcing bytes through the safetensorsFile seam.
 func loadRegularViaOpener(t *testing.T, path string, cfg Config, open func(string) (*safetensorsFile, error)) *Model {
 	t.Helper()
 	sf, err := open(path)
@@ -119,10 +95,6 @@ func assertQuantModelsEqual(t *testing.T, label string, want, got *Model) {
 	}
 }
 
-// safetensorsOpeners is the set of single-file byte-source openers to prove byte-identical.
-// The data-backed (zero-copy) and ReadAt legs run on every platform; the OS-mmap leg is added
-// only where a real map is available, so a host without mmap (win32) never silently proves
-// fallback-vs-fallback as if it were the mmap path.
 func safetensorsOpeners(t *testing.T, path string) map[string]func(string) (*safetensorsFile, error) {
 	t.Helper()
 	openers := map[string]func(string) (*safetensorsFile, error){
@@ -142,14 +114,10 @@ func safetensorsOpeners(t *testing.T, path string) map[string]func(string) (*saf
 	return openers
 }
 
-// TestLoadSafetensorsMmapMatchesReadFile is the bit-identity gate for #475: every byte-source
-// opener decodes/quantizes byte-for-byte identically to the os.ReadFile reference loaders, for
-// the regular f32-resident path AND the quant-on-load path.
 func TestLoadSafetensorsMmapMatchesReadFile(t *testing.T) {
 	path, cfg := writeSingleFileSafetensors(t)
 	openers := safetensorsOpeners(t, path)
 
-	// ---- regular f32-resident path ----
 	refReg, err := readFileLoadSafetensorsForTest(path, cfg)
 	if err != nil {
 		t.Fatalf("readFileLoadSafetensorsForTest: %v", err)
@@ -162,7 +130,6 @@ func TestLoadSafetensorsMmapMatchesReadFile(t *testing.T) {
 		assertModelRawEqual(t, refReg, got) // manifest + raw
 	}
 
-	// ---- quant-on-load path (where the single-file mmap win is largest) ----
 	refQuant, err := readFileLoadSafetensorsQuantForTest(path, cfg)
 	if err != nil {
 		t.Fatalf("readFileLoadSafetensorsQuantForTest: %v", err)
@@ -176,10 +143,6 @@ func TestLoadSafetensorsMmapMatchesReadFile(t *testing.T) {
 	}
 }
 
-// TestLoadSafetensorsMmapDefaultPath confirms the production single-file quant loader
-// (LoadSafetensorsQuant -> openSafetensorsFile, which prefers mmap then falls back) yields the
-// same Q8 store as the explicit ReadAt path — i.e. the default opener's mmap preference changes
-// no bytes on any platform.
 func TestLoadSafetensorsMmapDefaultPath(t *testing.T) {
 	path, cfg := writeSingleFileSafetensors(t)
 
@@ -194,13 +157,6 @@ func TestLoadSafetensorsMmapDefaultPath(t *testing.T) {
 	assertQuantModelsEqual(t, "LoadSafetensorsQuant default vs ReadAt", readAt, def)
 }
 
-// TestLoadSafetensorsSingleFilePeakRSS is the measurement leg. The resident-peak win is only
-// observable on a real ~14 GB single-file checkpoint, which is not in the tree; this test
-// names the artifact and skips when absent (it does NOT block the gate). Point it at a
-// single-file checkpoint dir (a model.safetensors + config.json) via FAK_SINGLEFILE_CHECKPOINT
-// to measure. The reported numbers are a Go-heap proxy (runtime.MemStats); the authoritative
-// resident-peak figure needs an OS RSS reading (e.g. /usr/bin/time -l on darwin) on a
-// darwin/linux run where the OS map is live — it is UNWITNESSED on this win32 host.
 func TestLoadSafetensorsSingleFilePeakRSS(t *testing.T) {
 	dir := os.Getenv("FAK_SINGLEFILE_CHECKPOINT")
 	if dir == "" {

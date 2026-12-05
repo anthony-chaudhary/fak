@@ -10,9 +10,6 @@ import (
 	"testing"
 )
 
-// The fixture uses real original-format bytes and all128/top3 draft experts,
-// with tiny dimensions. Target history/features are explicitly seeded here;
-// this is not a target-capture, checkpoint-parity, or serving qualification.
 // fak-test:runtime medium est=3s lane=default
 func TestV41DSparkNativeReference(t *testing.T) {
 	ctx := context.Background()
@@ -71,8 +68,6 @@ func TestV41DSparkNativeReference(t *testing.T) {
 			t.Fatal("proposal result aliases persistent state")
 		}
 
-		// A target-owned head change must affect draft logits; there is no
-		// invented mtp.embed/head or Qwen-specific head in the draft source.
 		head := f.model.tensor("lm_head.weight")
 		for i := range head {
 			head[i] = 0
@@ -311,9 +306,6 @@ func TestV41DSparkNativeReference(t *testing.T) {
 // fak-test:runtime medium est=2s lane=default
 func TestV41DSparkPreMixLagAndRingWrap(t *testing.T) {
 	ctx := context.Background()
-	// If the first FFN emits zero, changing only the first attention's PRE
-	// coefficients cannot affect its attention or any later stage. The PRE
-	// belongs to that FFN input, never the same attention input.
 	makeArm := func(changePre, zeroFFN bool) (*v41DSparkReference, []v41DSparkContextRow) {
 		f, _, rows := v41DSparkReferenceFixture(t, func(ts map[string]tinySTTensor) {
 			if changePre {
@@ -373,7 +365,6 @@ func TestV41DSparkPreMixLagAndRingWrap(t *testing.T) {
 		t.Fatal("PRE negative control is vacuous")
 	}
 
-	// Ring wrap has a fixed128-row capacity independently in each stage.
 	ids := make([]int, 130)
 	for i := range ids {
 		ids[i] = 1 + i%6

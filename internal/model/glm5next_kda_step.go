@@ -4,12 +4,6 @@ import (
 	"fmt"
 )
 
-// StepGLM5NextKDAHead performs the delta update for a single head matrix S (shape Dk x Dv):
-// 1. Decay: S = alpha * S
-// 2. Predict: vHat_j = sum_i S_{i, j} * k_i
-// 3. Error delta: delta_j = v_j - vHat_j
-// 4. Update: S_{i, j} += beta * k_i * delta_j
-// 5. Output: o_j = sum_i S_{i, j} * q_i
 func StepGLM5NextKDAHead(S []float32, Dk, Dv int, q, k, v []float32, alpha, beta float32) []float32 {
 	if len(S) != Dk*Dv {
 		panic(fmt.Sprintf("model: KDA head state size %d != Dk*Dv (%d*%d)", len(S), Dk, Dv))
@@ -74,10 +68,6 @@ func StepGLM5NextKDAHead(S []float32, Dk, Dv int, q, k, v []float32, alpha, beta
 	return out
 }
 
-// StepGLM5NextKDALayer performs the delta update across all heads of a KDA layer.
-// Q, K are [NumHeads * Dk], V is [NumHeads * Dv].
-// alpha, beta are [NumHeads].
-// Returns concatenated out [NumHeads * Dv].
 func StepGLM5NextKDALayer(st *GLM5NextKDALayerState, Q, K, V []float32, alpha, beta []float32) []float32 {
 	numHeads := st.NumHeads
 	dk := st.HeadDim

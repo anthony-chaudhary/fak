@@ -8,21 +8,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/modelroute"
 )
 
-// TestRoutingMetricsEmitsPerAspectDecisionFamily is the #603 acceptance witness: a
-// REAL routed request (driven through buildCall, the production served-call seam that
-// routes every tool call when a RouteManifest is configured) emits the per-aspect
-// modelroute.Decision to BOTH /metrics (the fak_gateway_routing_* family, with the
-// rule/strategy/aspect labels present) AND the decision journal (the audit trail). It
-// also proves the operator roll-up folds the SAME Counts(), so the two surfaces can
-// never disagree.
-//
-// It exercises routing LIVE — not a hand-folded accumulator — so it witnesses that the
-// route the gateway actually took is the one that reaches the metric.
 func TestRoutingMetricsEmitsPerAspectDecisionFamily(t *testing.T) {
-	// A manifest with a single-model PICK rule (fetch -> remote:openai), an ensemble rule
-	// (risky_write -> two guard models, vote), and a fail-closed default. Routing every
-	// kind of decision through one server proves the by-strategy family is populated by the
-	// LIVE route, not a stub.
 	m := &modelroute.Manifest{
 		Default: modelroute.Plan{Members: []modelroute.Member{{Model: "test"}}},
 		Rules: []modelroute.Rule{
@@ -47,10 +33,6 @@ func TestRoutingMetricsEmitsPerAspectDecisionFamily(t *testing.T) {
 	s := routeServer(t, m)
 	ctx := context.Background()
 
-	// Drive three LIVE routing decisions through the production seam:
-	//  - "fetch"        -> the single-model PICK rule (strategy=single, rule=pick-fetch)
-	//  - "risky_write"  -> the ensemble rule          (strategy=ensemble, rule=guard-write)
-	//  - "unmatched"    -> no rule matches            (strategy=default,  rule=(default))
 	for _, tc := range []struct {
 		tool     string
 		readOnly bool
@@ -64,8 +46,6 @@ func TestRoutingMetricsEmitsPerAspectDecisionFamily(t *testing.T) {
 		}
 	}
 
-	// (1) /metrics carries the routing family with the per-aspect decision distribution —
-	// the rule and strategy labels the acceptance criterion names are present and correct.
 	text := s.renderMetrics()
 	for _, want := range []string{
 		"fak_gateway_routing_decisions_total 3",
@@ -75,7 +55,6 @@ func TestRoutingMetricsEmitsPerAspectDecisionFamily(t *testing.T) {
 		`fak_gateway_routing_decisions_by_rule_total{rule="pick-fetch"} 1`,
 		`fak_gateway_routing_decisions_by_rule_total{rule="guard-write"} 1`,
 		`fak_gateway_routing_decisions_by_rule_total{rule="(default)"} 1`,
-		// Every routed subject here is a tool call -> the aspect bucket is tool_call.
 		`fak_gateway_routing_decisions_by_aspect_total{aspect="tool_call"} 3`,
 		"fak_gateway_routing_ensemble_decisions_total 1",
 	} {
@@ -83,13 +62,10 @@ func TestRoutingMetricsEmitsPerAspectDecisionFamily(t *testing.T) {
 			t.Fatalf("/metrics missing %q\n--- metrics ---\n%s", want, routingSlice(text))
 		}
 	}
-	// The overhead family is rendered (emit-at-0 discipline); its value is non-negative.
 	if !strings.Contains(text, "fak_gateway_routing_overhead_seconds_total ") {
 		t.Fatalf("/metrics missing the routing overhead series\n%s", routingSlice(text))
 	}
 
-	// (2) The decision JOURNAL recorded each route (the after-the-fact audit trail). Every
-	// record carries the matched rule, strategy, aspect, and a content-address digest.
 	records := s.metrics.routing.records()
 	if len(records) != 3 {
 		t.Fatalf("journal recorded %d decisions, want 3", len(records))
@@ -114,8 +90,6 @@ func TestRoutingMetricsEmitsPerAspectDecisionFamily(t *testing.T) {
 		t.Fatalf("unmatched decision strategy = %q, want default", got)
 	}
 
-	// (3) The operator-line roll-up folds the SAME Counts() the scrape rendered -> the two
-	// surfaces agree by construction (the #603 single-source-of-truth requirement).
 	sum := s.metrics.routingSummary()
 	if sum.Total != 3 || sum.EnsembleHits != 1 {
 		t.Fatalf("summary disagrees with metrics: %+v", sum)
@@ -128,9 +102,6 @@ func TestRoutingMetricsEmitsPerAspectDecisionFamily(t *testing.T) {
 	}
 }
 
-// TestRoutingMetricsDormantWithoutManifest proves the honest baseline: with NO routing
-// manifest the seam is never reached, so the family renders the emit-at-0 panels and
-// records nothing — wired-but-quiet, never a phantom count.
 func TestRoutingMetricsDormantWithoutManifest(t *testing.T) {
 	s := routeServer(t, nil)
 	if _, err := s.buildCall(context.Background(), "anything", `{}`, false, "", ""); err != nil {
@@ -142,7 +113,6 @@ func TestRoutingMetricsDormantWithoutManifest(t *testing.T) {
 	text := s.renderMetrics()
 	for _, want := range []string{
 		"fak_gateway_routing_decisions_total 0",
-		// The closed strategy set is still emitted at 0 so the panels exist.
 		`fak_gateway_routing_decisions_by_strategy_total{strategy="single"} 0`,
 		`fak_gateway_routing_decisions_by_strategy_total{strategy="ensemble"} 0`,
 		`fak_gateway_routing_decisions_by_strategy_total{strategy="default"} 0`,
@@ -156,8 +126,6 @@ func TestRoutingMetricsDormantWithoutManifest(t *testing.T) {
 	}
 }
 
-// routingSlice trims a rendered /metrics blob to the fak_gateway_routing_* lines for a
-// readable failure dump (the whole scrape is large).
 func routingSlice(text string) string {
 	var b strings.Builder
 	for _, line := range strings.Split(text, "\n") {

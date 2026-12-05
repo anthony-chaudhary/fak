@@ -6,27 +6,12 @@ import (
 	"testing"
 )
 
-// expert_warm_profile_test.go — the CW-10 witnesses for #13349 (parent #12640, epic #12952).
-//
-// The leaf's claim is a SELECTION claim, so the tests are selection tests: given a recorded demand
-// profile and a tier index, the plan must be deterministic, must fit the budget, must reject a
-// stale/wrong-identity profile, and must never invent a projection the tier does not carry. The
-// execution leaf #13343 owns the separate claim that a selected warm actually populates residency.
-//
-// expertWarmTestTier builds the same miniaturized MoE the checkpoint-tier tests build, so the plan
-// is exercised against real indexed names and real per-expert strides rather than a mock index.
-
-// expertWarmTestTier returns a model whose routed experts are checkpoint slabs, its tier, and one
-// expert projection's byte stride.
 func expertWarmTestTier(t *testing.T, hidden, experts, topK int, hostBytes int64) (*ExpertCheckpointTier, int64) {
 	t.Helper()
 	_, tier, stride := expertCheckpointTestModel(t, hidden, experts, topK, hostBytes)
 	return tier, stride
 }
 
-// expertWarmV41Tier builds the same slabs under the native V4.1 arch, so the tier indexes the
-// ffn.experts.<e>.{w1,w3,w2} spelling instead of the historical mlp.experts one. The bytes are the
-// resident model's own, so the only difference from expertWarmTestTier is the indexed name.
 func expertWarmV41Tier(t *testing.T, hidden, experts, topK int, hostBytes int64) (*ExpertCheckpointTier, int64) {
 	t.Helper()
 	resident := expertPrefetchModel(t, hidden, experts, topK)
@@ -63,9 +48,6 @@ func expertWarmTestIdentity() ExpertWarmProfileIdentity {
 	return ExpertWarmProfileIdentity{Checkpoint: "rev-abc", Quantization: "Q2_K", Layout: "ffn.experts"}
 }
 
-// TestExpertCacheWarmProfile is the named witness required by #13349. It covers the four required
-// cases (empty, duplicate, stale, over-budget) plus the deterministic-ordering and byte-ceiling
-// invariants, all against a real tier index.
 func TestExpertCacheWarmProfile(t *testing.T) {
 	const H, E, K = 256, 8, 4
 	id := expertWarmTestIdentity()
@@ -132,7 +114,6 @@ func TestExpertCacheWarmProfile(t *testing.T) {
 
 	t.Run("byte_budget_is_a_ceiling", func(t *testing.T) {
 		tier, stride := expertWarmTestTier(t, H, E, K, 1<<20)
-		// Demand every expert, then cap the budget at two projections' worth.
 		var entries []ExpertWarmDemandEntry
 		for e := 0; e < E; e++ {
 			entries = append(entries, ExpertWarmDemandEntry{Layer: 0, Expert: e, Count: float64(E - e)})
@@ -152,8 +133,6 @@ func TestExpertCacheWarmProfile(t *testing.T) {
 
 	t.Run("oversized_first_row_cannot_starve_a_smaller_fit", func(t *testing.T) {
 		tier, stride := expertWarmTestTier(t, H, E, K, 1<<20)
-		// Rank expert 0 highest but give a budget smaller than one projection, then a budget that
-		// fits exactly one: the selector must skip the oversized and take the fitting one.
 		profile := ExpertWarmProfile{Identity: id, Entries: []ExpertWarmDemandEntry{
 			{Layer: 0, Expert: 0, Count: 100},
 			{Layer: 0, Expert: 1, Count: 1},
@@ -202,14 +181,12 @@ func TestExpertCacheWarmProfile(t *testing.T) {
 		if first.Reason != ExpertWarmReasonPlanned {
 			t.Fatalf("reason = %q; want planned", first.Reason)
 		}
-		// Selected must be ordered demand-desc across the flattened projections.
 		for i := 1; i < len(first.Selected); i++ {
 			if first.Selected[i-1].Demand < first.Selected[i].Demand {
 				t.Fatalf("selection not demand-ordered at %d: %v < %v",
 					i, first.Selected[i-1].Demand, first.Selected[i].Demand)
 			}
 		}
-		// Two runs over the same inputs are byte-identical (map order must not leak).
 		second := tier.ExpertWarmPlanFor(profile, id, 1<<20)
 		if first.String() != second.String() {
 			t.Fatalf("plan not deterministic:\n %s\n %s", first.String(), second.String())

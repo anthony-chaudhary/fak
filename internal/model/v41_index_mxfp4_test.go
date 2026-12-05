@@ -8,20 +8,12 @@ import (
 	"testing"
 )
 
-// Unwired host emulation of the DeepInfer V4.1 indexer Q/K cast: e2m1 values
-// with one UE8M0 power-of-two scale per 32 bf16 values, composed with fak's
-// f32 indexer score and top-k. It measures selection drift only; it is not a
-// parity claim against the CUDA kernel and fak scoring stays bf16-widened f32.
-
 var errV41IndexMXFP4 = errors.New("model: v41 index MXFP4 oracle refused")
 
 const v41IndexMXFP4Group = 32
 
 var _ v41IndexerScoreFunc = v41IndexMXFP4Score
 
-// v41IndexMXFP4E2M1RNE returns the v4ExpertE2M1Values code nearest v, ties to
-// the even code, saturating finite magnitudes above 6. The shared KV oracle
-// reuses it; only the scale rule differs between the two casts.
 func v41IndexMXFP4E2M1RNE(v float32) byte {
 	var sign byte
 	if math.Signbit(float64(v)) {
@@ -39,8 +31,6 @@ func v41IndexMXFP4E2M1RNE(v float32) byte {
 	return sign | 7
 }
 
-// v41IndexMXFP4ScaleExp is the upstream ceil-to-power-of-two scale: the amax
-// floor keeps a zero tile at UE8M0 byte 1 instead of wrapping bits-1.
 func v41IndexMXFP4ScaleExp(amax float32) int {
 	amax = max(amax, float32(6*0x1p-126))
 	bits := math.Float32bits(float32(amax * float32(1.0/6.0)))
@@ -89,8 +79,6 @@ func v41IndexMXFP4RoundTrip(x []float32, width int) ([]float32, error) {
 	return v41IndexMXFP4Decode(codes, sf), nil
 }
 
-// v41IndexMXFP4Score casts Q and K and keeps the reduction weights and the
-// f32 logits, so bf16 logit rounding does not mix into this measurement.
 func v41IndexMXFP4Score(_ int, q, keys, weights []float32, heads, headDim, rows int) ([]float32, error) {
 	qq, err := v41IndexMXFP4RoundTrip(q, headDim)
 	if err != nil {

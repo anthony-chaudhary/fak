@@ -9,9 +9,6 @@ import (
 
 const qwen35MTPEngine = "fak-native"
 
-// qwen35MTPRequiredTensors is the complete one-layer MTP head shipped by the
-// Qwen3.5-text-family Qwen3.8 checkpoint. Eligibility is feature-based: fak does
-// not infer a release name that config.json does not carry.
 var qwen35MTPRequiredTensors = [...]string{
 	"mtp.fc.weight",
 	"mtp.pre_fc_norm_embedding.weight",
@@ -30,9 +27,6 @@ var qwen35MTPRequiredTensors = [...]string{
 	"mtp.layers.0.mlp.up_proj.weight",
 }
 
-// Qwen35MTPIncompleteError reports an MTP namespace that is present but cannot
-// represent the checkpoint's complete one-layer draft head. It is a load-time
-// refusal, not permission to switch to another inference engine.
 type Qwen35MTPIncompleteError struct {
 	Missing []string
 }
@@ -41,10 +35,6 @@ func (e *Qwen35MTPIncompleteError) Error() string {
 	return fmt.Sprintf("model: incomplete qwen3.8 MTP head: missing %s; disable MTP retention to use ordinary fak-native target decode", strings.Join(e.Missing, ", "))
 }
 
-// Qwen35MTPArtifactError reports retained Qwen3.8 MTP metadata or storage that
-// cannot safely drive the native draft head. Kind is stable for programmatic
-// handling; Field/Tensor and Want/Got make the refusal actionable. The only
-// downgrade it advertises is ordinary fak-native target decode.
 type Qwen35MTPArtifactError struct {
 	Kind   string
 	Field  string
@@ -64,9 +54,6 @@ func (e *Qwen35MTPArtifactError) Error() string {
 	return fmt.Sprintf("model: qwen3.8 MTP %s %s: got %s, want %s; disable MTP retention to use ordinary fak-native target decode", e.Kind, where, e.Got, e.Want)
 }
 
-// Qwen35MTPMode is the conservative admission result for the native MTP head.
-// Enabled means the retained checkpoint substrate is complete and not explicitly
-// disabled, so NewQwen35MTPForward may bind the native one-layer draft head.
 type Qwen35MTPMode struct {
 	Eligible bool
 	Enabled  bool
@@ -108,12 +95,6 @@ func validateQwen35MTPManifest(cfg Config, man map[string]tensorMeta) error {
 	return nil
 }
 
-// validateQwen35MTPLoadArtifact is the load-time admission fence shared by the
-// safetensors path and loader-neutral source-format path used by GGUF. It runs
-// only when retention was explicitly requested. An absent MTP declaration and
-// namespace remains a supported ordinary-target checkpoint; once either is
-// present, metadata, namespace, dtype, shape, and packed storage must all match
-// the exact one-layer Qwen3.8 head or loading fails closed.
 func validateQwen35MTPLoadArtifact(cfg Config, man map[string]tensorMeta, raw []byte) error {
 	if !RetainMTP || !cfg.isQwen35TextFamily() {
 		return nil
@@ -223,10 +204,6 @@ func qwen35MTPArtifactTensorError(kind, tensor, want, got string) *Qwen35MTPArti
 	return &Qwen35MTPArtifactError{Kind: kind, Tensor: tensor, Want: want, Got: got}
 }
 
-// Qwen35MTPAdmission reports whether a loaded manifest contains the exact native
-// Qwen3.5-family MTP substrate. Complete eligible heads default on unless disabled.
-// Ineligible or disabled configurations stay on the ordinary fak-native target;
-// there is deliberately no external-runtime fallback state.
 func qwen35MTPAdmission(cfg Config, man map[string]tensorMeta, disabled bool) (Qwen35MTPMode, error) {
 	mode := Qwen35MTPMode{Engine: qwen35MTPEngine}
 	if !cfg.isQwen35TextFamily() {
@@ -259,8 +236,6 @@ func qwen35MTPAdmission(cfg Config, man map[string]tensorMeta, disabled bool) (Q
 	return mode, nil
 }
 
-// Qwen35MTPMode reports this loaded model's native MTP substrate state. The
-// disabled argument is an explicit runtime rollback to ordinary target decode.
 func (m *Model) Qwen35MTPMode(disabled bool) (Qwen35MTPMode, error) {
 	if m == nil {
 		return Qwen35MTPMode{Engine: qwen35MTPEngine, Reason: "nil-model"}, nil
@@ -268,10 +243,6 @@ func (m *Model) Qwen35MTPMode(disabled bool) (Qwen35MTPMode, error) {
 	return qwen35MTPAdmission(m.Cfg, m.qwen35MTPAdmissionManifest(), disabled)
 }
 
-// qwen35MTPAdmissionManifest is the tensor view admission reads. The resident
-// Q4_K loader keeps the retained head's matrices in the quant stores and only
-// its F32 norms in the manifest, so a head whose exact resident layout validates
-// counts its matrices as present.
 func (m *Model) qwen35MTPAdmissionManifest() map[string]tensorMeta {
 	layout, present, err := m.qwen38MTPTensorLayout()
 	if !present || err != nil || layout.Format != Qwen38MTPFormatQ4K {

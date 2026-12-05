@@ -1,12 +1,5 @@
 package gateway
 
-// leasewrite_test.go drives the multi-node dev-server WRITE plane (#2299) end-to-end: the
-// handler behind POST /v1/leases/{acquire,renew,release}, backed by a real leaseref.Store
-// whose Runner is an in-memory git object/ref store (no real git, no repo). The provider
-// closure mirrors the cmd/fak wiring (leasewrite_endpoint.go) MINUS the origin publish, so
-// the tested seam is the shipped seam. The headline witness is the single-arbiter
-// property: two concurrent acquires for one id -> exactly ONE OK, the other LEASE_HELD.
-
 import (
 	"bytes"
 	"context"
@@ -23,11 +16,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/leaseref"
 )
 
-// memGit is an in-memory git stand-in implementing leaseref.Runner: a blob object store
-// (sha -> bytes) and a ref store (ref -> sha) so the whole fenced-write algorithm — the
-// update-ref OLD-VALUE compare-and-swap included — runs with no real git. It mirrors the
-// leaseref package's own fakeGit (that one is test-unexported), and it locks its maps so
-// the arbiter's serialization is the only ordering the test relies on, not luck.
 type memGit struct {
 	mu    sync.Mutex
 	blobs map[string][]byte
@@ -44,7 +32,6 @@ func (g *memGit) run(_ context.Context, _ string, args ...string) (string, int, 
 	defer g.mu.Unlock()
 	switch args[0] {
 	case "hash-object":
-		// hash-object -w <file>: read the temp file leaseref wrote, store under a synth id.
 		b, err := os.ReadFile(args[len(args)-1])
 		if err != nil {
 			return "", 1, nil
@@ -140,15 +127,10 @@ func memItoa(n int) string {
 	return string(b)
 }
 
-// nowFunc is a clock-injected instant source: the write plane is driven off an explicit
-// atomic-held unix time so the TTL/transition test never touches the wall clock.
 type nowFunc struct{ unix atomic.Int64 }
 
 func (n *nowFunc) now() time.Time { return time.Unix(n.unix.Load(), 0) }
 
-// installLeaseWrite wires the single-arbiter write function over the injected store — the
-// same fold cmd/fak installs, minus the origin publish — off the injected clock, and
-// restores the package state when the test ends so the provider never leaks.
 func installLeaseWrite(t *testing.T, store *leaseref.Store, clk *nowFunc) {
 	t.Helper()
 	SetLeaseWriteFunc(func(ctx context.Context, op string, req LeaseWriteRequest) (LeaseWriteResult, error) {
@@ -181,9 +163,6 @@ func installLeaseWrite(t *testing.T, store *leaseref.Store, clk *nowFunc) {
 	t.Cleanup(func() { SetLeaseWriteFunc(nil) })
 }
 
-// leaseVerdict folds a leaseref.FenceVerdict into the wire result — the test twin of
-// cmd/fak's leaseVerdictToResult, kept local so the gateway test package stays free of the
-// cmd wiring while exercising the identical translation.
 func leaseVerdict(op string, req LeaseWriteRequest, rec leaseref.Record, v leaseref.FenceVerdict) LeaseWriteResult {
 	res := LeaseWriteResult{
 		OK: v.OK, Reason: v.Reason, Op: op, ID: req.ID,
@@ -203,8 +182,6 @@ func leaseVerdict(op string, req LeaseWriteRequest, rec leaseref.Record, v lease
 	return res
 }
 
-// postLease POSTs a write request and decodes the verdict; it fails the test on a non-200
-// (the write plane is deny-as-value — a refusal is a 200 body, never an error status).
 func postLease(t *testing.T, url, op string, req LeaseWriteRequest) LeaseWriteResult {
 	t.Helper()
 	body, _ := json.Marshal(req)
@@ -223,11 +200,6 @@ func postLease(t *testing.T, url, op string, req LeaseWriteRequest) LeaseWriteRe
 	return res
 }
 
-// TestLeaseWritePlaneSingleArbiterAcquire is the #2299 headline acceptance: two acquires
-// for ONE id, both routed through the coordinator, resolve to EXACTLY ONE OK — the second,
-// reading the live lease held by a different holder, is refused LEASE_HELD. This is the
-// single-arbiter closure: serialized through the gateway, the cross-node race collapses to
-// one deterministic winner, no LEASE_CONTENDED retry storm.
 func TestLeaseWritePlaneSingleArbiterAcquire(t *testing.T) {
 	clk := &nowFunc{}
 	clk.unix.Store(1000)
@@ -237,7 +209,6 @@ func TestLeaseWritePlaneSingleArbiterAcquire(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// Two nodes race the SAME id with DIFFERENT holders, concurrently.
 	var wg sync.WaitGroup
 	results := make([]LeaseWriteResult, 2)
 	holders := []string{"nodeA/guard-1", "nodeB/guard-2"}
@@ -283,10 +254,6 @@ func TestLeaseWritePlaneSingleArbiterAcquire(t *testing.T) {
 	}
 }
 
-// TestLeaseWritePlaneMonotonicFencingToken proves the fencing token increases across a
-// transition: holder A acquires (gen 1), goes dormant past its TTL, peer B reaps and
-// reacquires through the coordinator — the token strictly bumps to 2. The renew twin does
-// NOT bump (a renew is liveness, not a new admission).
 func TestLeaseWritePlaneMonotonicFencingToken(t *testing.T) {
 	clk := &nowFunc{}
 	clk.unix.Store(1000)
@@ -301,14 +268,12 @@ func TestLeaseWritePlaneMonotonicFencingToken(t *testing.T) {
 		t.Fatalf("A acquire = %+v, want ok gen=1", a)
 	}
 
-	// A renews before expiry: same holder, generation UNCHANGED.
 	clk.unix.Store(1100)
 	ar := postLease(t, ts.URL, "renew", LeaseWriteRequest{ID: "lane", Holder: "A", TTLSeconds: 300})
 	if !ar.OK || ar.Generation != 1 {
 		t.Fatalf("A renew = %+v, want ok gen=1 (a renew never bumps the token)", ar)
 	}
 
-	// A goes dormant well past the TTL; peer B reaps + reacquires: a TRANSITION, gen -> 2.
 	clk.unix.Store(1100 + 600)
 	b := postLease(t, ts.URL, "acquire", LeaseWriteRequest{ID: "lane", Holder: "B", TTLSeconds: 300})
 	if !b.OK || b.Generation != 2 || b.Holder != "B" {
@@ -319,9 +284,6 @@ func TestLeaseWritePlaneMonotonicFencingToken(t *testing.T) {
 	}
 }
 
-// TestLeaseWritePlaneRefusalsAreDenyAsValue proves the closed refusal vocabulary crosses as
-// 200 verdict bodies: a renew of a lease held by another holder is STALE_LEASE, and a renew
-// of a never-acquired id is NO_LEASE — both ok:false, both HTTP 200.
 func TestLeaseWritePlaneRefusalsAreDenyAsValue(t *testing.T) {
 	clk := &nowFunc{}
 	clk.unix.Store(1000)
@@ -331,13 +293,11 @@ func TestLeaseWritePlaneRefusalsAreDenyAsValue(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// NO_LEASE: renew an id nobody ever acquired.
 	nl := postLease(t, ts.URL, "renew", LeaseWriteRequest{ID: "ghost", Holder: "X", TTLSeconds: 300})
 	if nl.OK || nl.Reason != leaseref.ReasonNoLease {
 		t.Fatalf("renew of unheld id = %+v, want ok=false reason=NO_LEASE", nl)
 	}
 
-	// STALE_LEASE: A holds it live; B tries to renew A's lease.
 	a := postLease(t, ts.URL, "acquire", LeaseWriteRequest{ID: "lane", Holder: "A", TTLSeconds: 300})
 	if !a.OK {
 		t.Fatalf("A acquire = %+v, want ok", a)
@@ -350,18 +310,13 @@ func TestLeaseWritePlaneRefusalsAreDenyAsValue(t *testing.T) {
 		t.Errorf("refusal holder = %q, want A (the refusal names who owns it)", sl.Holder)
 	}
 
-	// Release by the real holder is an admitted OK, and a re-release is idempotent-OK.
 	rel := postLease(t, ts.URL, "release", LeaseWriteRequest{ID: "lane", Holder: "A", Generation: a.Generation})
 	if !rel.OK {
 		t.Fatalf("A release = %+v, want ok", rel)
 	}
 }
 
-// TestLeaseWritePlaneTransportContracts pins the HTTP-fact statuses: unwired -> 404, a
-// non-POST -> 405, an unknown verb -> 404. These are the ONLY non-200s the plane emits;
-// every policy outcome stays a 200 deny-as-value body.
 func TestLeaseWritePlaneTransportContracts(t *testing.T) {
-	// Unwired: 404 on the whole subtree.
 	SetLeaseWriteFunc(nil)
 	srv := newTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
@@ -373,7 +328,6 @@ func TestLeaseWritePlaneTransportContracts(t *testing.T) {
 		}
 	}
 
-	// Wired: method + unknown-verb contracts.
 	clk := &nowFunc{}
 	clk.unix.Store(1000)
 	installLeaseWrite(t, leaseref.NewWithRunner(newMemGit().run, ""), clk)
@@ -396,9 +350,6 @@ func TestLeaseWritePlaneTransportContracts(t *testing.T) {
 		t.Errorf("POST /v1/leases/bogus status = %d, want 404 (the verb set is closed)", r2.StatusCode)
 	}
 
-	// The read plane (exact /v1/leases) must still win over the /v1/leases/ subtree: a GET
-	// to /v1/leases is NOT a 405-from-the-write-handler (it is the read plane, 404 here
-	// only because the READ provider is unwired in this test).
 	r3, err := http.Get(ts.URL + "/v1/leases")
 	if err != nil {
 		t.Fatal(err)

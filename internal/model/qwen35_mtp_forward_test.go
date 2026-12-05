@@ -19,8 +19,6 @@ func TestQwen35MTPFuseDeterministicTinyTensor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fuse MTP decoder input: %v", err)
 	}
-	// Embedding-first: fusedInput is [normed_emb[0], normed_emb[1], normed_hid[0], normed_hid[1]]
-	// Row 0 picks normed_emb[0] = 0; Row 1 picks normed_hid[1] = 4 / sqrt(12.5) = 1.13137085
 	want := []float32{0.0, 1.13137085}
 	if len(got) != len(want) {
 		t.Fatalf("fused shape = [%d], want [%d]", len(got), len(want))
@@ -126,9 +124,6 @@ func TestQwen35MTPForwardDeterministicTinyTensor(t *testing.T) {
 		t.Fatalf("draft cache length = %d, want 1", forward.draft.Cache.Len())
 	}
 
-	// mtp.fc selects the separately-normalized prior hidden. Attention has zero
-	// projections; the retained dense decoder MLP is identity gate/up/down, so
-	// its non-zero SwiGLU residual proves mtp.layers.0 executed before mtp.norm.
 	x := []float32{3 / float32(math.Sqrt(12.5)), 4 / float32(math.Sqrt(12.5))}
 	for i := range x {
 		x[i] += x[i] * x[i] / (1 + float32(math.Exp(float64(-x[i]))))
@@ -226,11 +221,7 @@ func qwen35MTPTinyForwardModel(t *testing.T) *Model {
 	return &Model{Cfg: cfg, manifest: manifest, raw: raw}
 }
 
-// TestQwen35MTPFuseEmbeddingFirstWitness (#9960):
-// First witness: set fc=[I|0], vary hidden while fixing embedding, and prove output is invariant.
 func TestQwen35MTPFuseEmbeddingFirstWitness(t *testing.T) {
-	// h=2, fc is [2, 4]: [I_2 | 0_2]
-	// First 2 columns are identity [1 0; 0 1], second 2 columns are [0 0; 0 0]
 	fcData := []float32{
 		1, 0, 0, 0, // row 0: selects embedding[0]
 		0, 1, 0, 0, // row 1: selects embedding[1]
@@ -243,13 +234,11 @@ func TestQwen35MTPFuseEmbeddingFirstWitness(t *testing.T) {
 
 	fixedEmbedding := []float32{2.0, 3.0}
 
-	// Baseline with hidden = [1.0, 1.0]
 	baseOut, err := m.Qwen35MTPFuse([]float32{1.0, 1.0}, fixedEmbedding)
 	if err != nil {
 		t.Fatalf("baseline fuse failed: %v", err)
 	}
 
-	// Vary hidden across multiple vectors: output must remain identical to baseOut
 	hiddenVariations := [][]float32{
 		{10.0, -5.0},
 		{0.0, 100.0},
@@ -271,11 +260,7 @@ func TestQwen35MTPFuseEmbeddingFirstWitness(t *testing.T) {
 	}
 }
 
-// TestQwen35MTPFuseNormGain1pWitness (#9961):
-// First witness: a nonzero norm-weight fixture compares MTP fusion against an independent (1+w) oracle
-// and proves plain-w diverges.
 func TestQwen35MTPFuseNormGain1pWitness(t *testing.T) {
-	// Nonzero norm weights:
 	normWeight := []float32{0.5, -0.2}
 	fcData := []float32{
 		1, 0, 0, 0,
@@ -297,20 +282,12 @@ func TestQwen35MTPFuseNormGain1pWitness(t *testing.T) {
 		t.Fatalf("Qwen35MTPFuse failed: %v", err)
 	}
 
-	// Independent (1 + w) oracle for embedding:
-	// ss = (9 + 16) / 2 = 12.5
-	// inv = 1 / sqrt(12.5) = 0.2828427
-	// out[0] = 3.0 * inv * (1 + 0.5) = 3.0 * inv * 1.5
-	// out[1] = 4.0 * inv * (1 - 0.2) = 4.0 * inv * 0.8
 	rmsInv := float32(1.0 / math.Sqrt(12.5))
 	wantOracle := []float32{
 		3.0 * rmsInv * (1 + 0.5),
 		4.0 * rmsInv * (1 - 0.2),
 	}
 
-	// Plain w (incorrect without +1 gain) would be:
-	// plain[0] = 3.0 * rmsInv * 0.5
-	// plain[1] = 4.0 * rmsInv * (-0.2)
 	plainW := []float32{
 		3.0 * rmsInv * 0.5,
 		4.0 * rmsInv * (-0.2),
@@ -320,16 +297,12 @@ func TestQwen35MTPFuseNormGain1pWitness(t *testing.T) {
 		if math.Abs(float64(got[i]-wantOracle[i])) > 1e-6 {
 			t.Fatalf("dim %d: got %v, want oracle %v", i, got[i], wantOracle[i])
 		}
-		// Prove plain w diverges
 		if math.Abs(float64(got[i]-plainW[i])) < 0.1 {
 			t.Fatalf("dim %d: got %v unexpectedly close to plain-w %v", i, got[i], plainW[i])
 		}
 	}
 }
 
-// TestQwen35MTPMixedBF16DraftWithQuantizedHeadWitness (#9962):
-// First witness: load a mixed target / BF16-draft manifest without synthetic draft scales,
-// execute the draft, and match an independent BF16 hidden/logit oracle.
 func TestQwen35MTPMixedBF16DraftWithQuantizedHeadWitness(t *testing.T) {
 	zero := func(n int) []float32 { return make([]float32, n) }
 	weights := map[string]testMTPWeight{
@@ -404,7 +377,6 @@ func TestQwen35MTPMixedBF16DraftWithQuantizedHeadWitness(t *testing.T) {
 		t.Fatalf("execute forward: %v", err)
 	}
 
-	// Expected reference: same as tiny forward model oracle
 	x := []float32{3 / float32(math.Sqrt(12.5)), 4 / float32(math.Sqrt(12.5))}
 	for i := range x {
 		x[i] += x[i] * x[i] / (1 + float32(math.Exp(float64(-x[i]))))

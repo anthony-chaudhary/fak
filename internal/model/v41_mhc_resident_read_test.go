@@ -1,28 +1,5 @@
 package model
 
-// v41_mhc_resident_read_test.go — the #13262 witness for the DeepSeek-V4.1 mHC
-// mix read from a RESIDENT quantization store.
-//
-// The pinned vcruz Q2_K artifact carries blk.<L>.hc_attn_fn.weight (canonical
-// mhc.mixes.weight) as type=10 Q2_K with GGUF dims [20480, 24], which
-// modelShapeFromGGUFDims reverses to the model [24, 4H] (H=5120). Two seams then
-// interact:
-//
-//  1. isQuantWeight now admits the .mhc.mixes.weight / .mhc.ffn_mixes.weight
-//     leaves, so the loader stores the Q2_K block in the resident k-quant store
-//     instead of eagerly dequantizing it to the f32 manifest. Before that arm the
-//     block fell through to dequantF32Limited and was charged whole.
-//  2. forwardV41 must therefore read the mix residency-completely. v41MHCMixF32
-//     returns the f32 manifest view unchanged when present (the reduced fixture,
-//     byte-identical) and otherwise dequantizes from whichever resident store
-//     holds it (kqw/q4kw/q2w/q8w/q4w/gptqw). Before this leaf the read went
-//     through m.tensor, which panics "model: missing tensor ..." on a resident-
-//     only mix.
-//
-// These tests build models whose mhc.mixes.weight lives ONLY in a resident store
-// and drive the real forwardV41. On the parent commit the m.tensor read panics;
-// after the fix the forward runs and emits finite logits.
-
 import (
 	"encoding/binary"
 	"errors"
@@ -31,10 +8,6 @@ import (
 	"testing"
 )
 
-// v41Q2KConstantBlock encodes one valid 84-byte Q2_K super-block whose 256 weights
-// all dequantize to val. Encoding: f16 super-scale d = val, f16 min = 0, every
-// 4-bit sub-scale nibble = 1 (dl = d, ml = 0), every 2-bit code = 1 (table[1] = dl).
-// val must be exactly f16-representable so the round trip is exact.
 func v41Q2KConstantBlock(val float32) []byte {
 	if val != 0.5 {
 		panic("v41Q2KConstantBlock: only 0.5 is f16-exact for this fixture")
@@ -51,8 +24,6 @@ func v41Q2KConstantBlock(val float32) []byte {
 	return blk
 }
 
-// v41ResidentQ2KRaw builds a deterministic Q2_K payload for an [out, in] matrix
-// (in a multiple of 256) whose dequantized weights are a uniform 0.5.
 func v41ResidentQ2KRaw(out, in int) []byte {
 	nblk := in / 256
 	block := v41Q2KConstantBlock(0.5)
@@ -65,9 +36,6 @@ func v41ResidentQ2KRaw(out, in int) []byte {
 	return raw
 }
 
-// v41ResidentQ8Raw builds a deterministic valid Q8_0 payload for an [out, in]
-// matrix (in a multiple of 32): each 34-byte block is f16 scale 1.0 followed by
-// 32 int8 codes from a fixed pattern, so the dequantized row is that pattern.
 func v41ResidentQ8Raw(out, in int) []byte {
 	nblk := in / 32
 	raw := make([]byte, out*nblk*34)
@@ -83,10 +51,6 @@ func v41ResidentQ8Raw(out, in int) []byte {
 	return raw
 }
 
-// v41MoveMixToResidentKQuant removes the f32 manifest entry for a layer's
-// mhc.mixes.weight and installs the supplied resident raw k-quant payload in
-// m.kqw under the same name, so the ONLY way to read the mix is the resident
-// store. shape is the model [out, in].
 func v41MoveMixToResidentKQuant(m *Model, l int, shape []int, raw []byte, kind kQuantKind) {
 	name := layerName(l, "mhc.mixes.weight")
 	delete(m.manifest, name)
@@ -96,16 +60,11 @@ func v41MoveMixToResidentKQuant(m *Model, l int, shape []int, raw []byte, kind k
 	m.kqw[name] = quantizeKQuantFromRaw(raw, shape[0], shape[1], kind)
 }
 
-// TestV41MHCResidentRead is the #13262 acceptance witness: a model whose
-// mhc.mixes.weight lives ONLY in the resident k-quant store runs the real
-// reduced forward and emits finite logits. It also pins that the residency-aware
-// read returns the same weights a cold dequant produces.
 func TestV41MHCResidentRead(t *testing.T) {
 	m := v41ReducedModel(t)
 	H := m.Cfg.HiddenSize
 	name := layerName(0, "mhc.mixes.weight")
 
-	// Q8_0 is the resident kind a 64-wide reduced mix can carry (in % 32 == 0).
 	raw := v41ResidentQ8Raw(v41MHCMixWidth, H)
 	v41MoveMixToResidentKQuant(m, 0, []int{v41MHCMixWidth, H}, raw, kindQ8_0)
 
@@ -116,8 +75,6 @@ func TestV41MHCResidentRead(t *testing.T) {
 		t.Fatalf("resident-mix admission error = %v, want nil", err)
 	}
 
-	// The residency-aware read must agree with a cold resident dequant of the same
-	// k-quant tensor.
 	got, err := m.v41MHCMixF32(0)
 	if err != nil {
 		t.Fatalf("v41MHCMixF32 error = %v, want nil", err)
@@ -142,7 +99,6 @@ func TestV41MHCResidentRead(t *testing.T) {
 		}
 	}
 
-	// The real forward must run instead of panicking in m.tensor.
 	act, err := m.forwardV41([]int{1, 3}, nil)
 	if err != nil {
 		t.Fatalf("resident-mix forward error = %v, want nil", err)
@@ -159,10 +115,6 @@ func TestV41MHCResidentRead(t *testing.T) {
 	}
 }
 
-// TestV41MHCResidentReadFullFlattened drives the flattened-four-stream path with
-// the mix resident as the pinned artifact's Q2_K [24, 4H] (H=64 => in=256). It
-// proves the full path's v41MHCProjectFull consumption reads the resident store
-// rather than panicking in m.tensor.
 func TestV41MHCResidentReadFullFlattened(t *testing.T) {
 	m := v41RawFullFlattenedResidentMHC(t)
 
@@ -189,10 +141,6 @@ func TestV41MHCResidentReadFullFlattened(t *testing.T) {
 	}
 }
 
-// v41RawFullFlattenedResidentMHC builds a small full-geometry V4.1 model whose
-// mhc.mixes.weight is resident as Q2_K [24, 4H] (the pinned artifact's kind and
-// logical orientation). Everything else is the same synthetic layout the other
-// V4.1 fixtures use.
 func v41RawFullFlattenedResidentMHC(t *testing.T) *Model {
 	t.Helper()
 	cfg := v41FullGeometryConfig(t)
@@ -265,9 +213,6 @@ func v41RawFullFlattenedResidentMHC(t *testing.T) *Model {
 	return m
 }
 
-// v41ScalarMHCProjectFullRef is the hand-rolled scalar transcription of the
-// flattened projection used to pin v41MHCProjectFull. hcFn is the logical
-// row-major [24, 4H] coefficient block.
 func v41ScalarMHCProjectFullRef(xflat, hcFn []float32, eps float32) []float32 {
 	flatWidth := len(xflat)
 	var ss float32
@@ -287,10 +232,6 @@ func v41ScalarMHCProjectFullRef(xflat, hcFn []float32, eps float32) []float32 {
 	return out
 }
 
-// TestV41MHCProjectFullMath pins the flattened four-stream projection against a
-// hand-rolled scalar reference for the logical [24, 4H] orientation AND the
-// stored [4H, 24] transpose, asserting both admitted orientations yield the same
-// 24 outputs.
 func TestV41MHCProjectFullMath(t *testing.T) {
 	const H = 4
 	streams := [][]float32{
@@ -333,10 +274,6 @@ func TestV41MHCProjectFullMath(t *testing.T) {
 	}
 }
 
-// TestV41MHCProjectFullRefusesBadGeometryResident retains the fail-closed
-// contract: a residual or weight that does not carry the flattened four-stream
-// geometry refuses with a typed error rather than silently projecting a wrong
-// sub-matrix.
 func TestV41MHCProjectFullRefusesBadGeometryResident(t *testing.T) {
 	const H = 4
 	good := [][]float32{{1, 2, 3, 4}, {5, 6, 7, 8}, {9, 10, 11, 12}, {13, 14, 15, 16}}
@@ -361,9 +298,6 @@ func TestV41MHCProjectFullRefusesBadGeometryResident(t *testing.T) {
 	}
 }
 
-// TestV41MHCMixF32AbsentRefusesTyped pins that a mix absent from every store
-// fails closed with a typed ErrV41ForwardStage naming the tensor, rather than
-// panicking through m.tensor.
 func TestV41MHCMixF32AbsentRefusesTyped(t *testing.T) {
 	m := v41ReducedModel(t)
 	name := layerName(0, "mhc.mixes.weight")
@@ -375,9 +309,6 @@ func TestV41MHCMixF32AbsentRefusesTyped(t *testing.T) {
 	}
 }
 
-// TestIsQuantWeightMHCLeaves pins the resident-residency gate: the V4.1 mHC mix
-// leaves that ggufload's deepseek41MHCSuffixName emits are quant weights, and a
-// sibling non-mHC name is unchanged.
 func TestIsQuantWeightMHCLeaves(t *testing.T) {
 	if !isQuantWeight("model.layers.0.mhc.mixes.weight") {
 		t.Fatal("isQuantWeight(model.layers.0.mhc.mixes.weight) = false, want true")

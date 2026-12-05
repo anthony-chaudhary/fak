@@ -16,8 +16,6 @@ type MFlashKVStats struct {
 	BytesRead  uint64
 }
 
-// MFlashKVStore implements 4 KiB page-aligned block-backed KV storage for MSA2
-// with lookahead prefetching from SSD/file storage.
 type MFlashKVStore struct {
 	mu         sync.Mutex
 	file       *os.File
@@ -56,8 +54,6 @@ func mflashKey(layer, blockID int) uint64 {
 // BlockBytes returns the fixed byte size of one MSA2 KV block.
 func (s *MFlashKVStore) BlockBytes() int { return s.blockBytes }
 
-// PutBlock writes one block to the backing file and keeps it out of hot cache
-// until prefetched or read.
 func (s *MFlashKVStore) PutBlock(layer, blockID int, data []byte) error {
 	if len(data) != s.blockBytes {
 		return fmt.Errorf("mflashkv: block len=%d, want %d", len(data), s.blockBytes)

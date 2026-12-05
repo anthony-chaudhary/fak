@@ -6,35 +6,10 @@ import (
 	"sync/atomic"
 )
 
-// The packed host GEMV computes a tier-faulted routed expert directly from its
-// checkpoint bytes. The f32 triple path dequantizes all three projections into
-// I*H blocks, then contracts them on one core. Here each output row is
-// dequantized into a per-task buffer, reduced with fdot, and the rows are
-// split across workers.
-//
-// Bit identity: for IQ2_XXS each row is iq2xxsDeviceOrderRowDot, the device
-// kernel's own order (v41_host_expert_device_order.go), so a host-computed
-// spilled expert matches the device route bit for bit. Every other kind keeps
-// the host f32 triple's order: expertWeightF32Into writes row o as
-// kQuantDequantSuperBlock over the row's blocks, and matRows/parMatRows reduce
-// it as fdot(row, x); this kernel calls the same dequant into a buffer of the
-// same length and the same fdot. Each row belongs to exactly one worker, so the
-// worker count changes nothing. Mapped (FAK_GGUF_MMAP) faults are borrowed page-cache views, so a warm
-// expert costs no disk read and no copy: the packed bytes are all it touches.
-
-// hostExpertPackedConfig is the per-model opt-in. workers == 0 is off. It is
-// configured before inference, like the other per-model execution knobs, and
-// not changed concurrently with a forward pass.
 type hostExpertPackedConfig struct {
 	workers int
 }
 
-// SetHostExpertPackedGEMV selects the packed host GEMV for tier-faulted V4.1
-// routed experts on the incremental decode path. workers <= 0 means the
-// process worker budget; call ClearHostExpertPackedGEMV to restore the f32
-// triple. IQ2_XXS rows follow the device kernel's order, so they can differ from
-// the f32 triple in the last bits; every other kind is bit-identical to it.
-// Call it before inference, not concurrently with a forward pass.
 func (m *Model) SetHostExpertPackedGEMV(workers int) {
 	if m == nil {
 		return
@@ -66,20 +41,10 @@ func (m *Model) HostExpertPackedWorkers() int {
 	return m.hostExpertPacked.workers
 }
 
-// hostPackedRowsPerTask is how many output rows one task owns. A task reuses
-// one in-wide row buffer for all its rows, so buffers are bounded by the task
-// count, not the row count.
 const hostPackedRowsPerTask = 16
 
-// hostPackedMinWork is the out*in below which the kernel stays on the calling
-// goroutine. It only decides scheduling; the values are the same.
 const hostPackedMinWork = 1 << 16
 
-// kQuantPackedRowsInto writes y[o] = fdot(dequant(row o), x) for every row of
-// q, split across workers. It is bit-identical to
-// matRows(expertWeightF32Into(q), x) for any worker count, except IQ2_XXS,
-// whose rows are iq2xxsDeviceOrderRowDot (bit-identical to the device GEMV). bufs is reusable
-// scratch; the grown slice is returned.
 func kQuantPackedRowsInto(q *kQuantTensor, x, y []float32, workers int, bufs []float32) []float32 {
 	q.ensureRawCPU("routed-expert packed host GEMV")
 	if len(x) != q.in || len(y) != q.out {
@@ -118,9 +83,6 @@ func kQuantPackedRowsInto(q *kQuantTensor, x, y []float32, workers int, bufs []f
 		rowRange(bufs[:q.in:q.in], 0, q.out)
 		return bufs
 	}
-	// Own goroutines, not parFor: this runs inside decode callers that may
-	// already hold the parFor dispatch, and parFor does not nest. Tasks are
-	// claimed dynamically; which worker computes a row never changes its value.
 	var next atomic.Int64
 	var wg sync.WaitGroup
 	var panicOnce sync.Once
@@ -156,10 +118,6 @@ func kQuantPackedRowsInto(q *kQuantTensor, x, y []float32, workers int, bufs []f
 	return bufs
 }
 
-// v41HostPackedExpert is the v41HostExpertProjection for one decode pick whose
-// three projections are tier-faulted k-quant tensors. project ignores a nil w
-// and contracts the packed tensor for the current stage; a non-nil w (an f32
-// down weight after a device gate/up) keeps the historical matRows.
 type v41HostPackedExpert struct {
 	model   *Model
 	names   [3]string
@@ -199,28 +157,17 @@ func (p *v41HostPackedExpert) gateUpShape(w1, w3 []float32, out, in int) bool {
 	return true
 }
 
-// downShape admits a nil down weight only when the packed down tensor has the
-// [out,in] shape the down contraction asks for.
 func (p *v41HostPackedExpert) downShape(w2 []float32, out, in int) bool {
 	q := p.weights[2]
 	return p.ready && len(w2) == 0 && q != nil && q.out == out && q.in == in
 }
 
-// combinedHostStage books the packed expert as one combined host stage, as the
-// row-streamed cohort does: each row's dequant and dot are fused, so splitting
-// dequant from contraction time would be invented.
 func (p *v41HostPackedExpert) combinedHostStage() bool { return p.ready }
 
-// v41HostExpertDownShape is the optional projection capability that lets the
-// triple path hand a nil down weight to project.
 type v41HostExpertDownShape interface {
 	downShape(w2 []float32, out, in int) bool
 }
 
-// v41PlanHostPackedExpert returns a packed projection for one decode pick, or
-// nil to keep the f32 triple. It declines unless the opt-in is set and all
-// three projections would come from the checkpoint tier as k-quant entries:
-// any layer-cache, manifest or resident-store hit keeps the historical order.
 func (m *Model) v41PlanHostPackedExpert(l int, stem string, scratch *v41ProjScratch) *v41HostPackedExpert {
 	workers := m.HostExpertPackedWorkers()
 	if workers <= 0 || m.expertCheckpoint == nil {
@@ -255,8 +202,6 @@ func (m *Model) v41PlanHostPackedExpert(l int, stem string, scratch *v41ProjScra
 	return &v41HostPackedExpert{model: m, names: names, workers: workers}
 }
 
-// load faults the three projections in w1, w3, w2 order, as the f32 triple
-// does, and returns nil blocks: the projection reads the packed tensors.
 func (p *v41HostPackedExpert) load(l int) ([]float32, []float32, []float32, error) {
 	m := p.model
 	for i, name := range p.names {
@@ -279,9 +224,6 @@ func (p *v41HostPackedExpert) load(l int) ([]float32, []float32, []float32, erro
 	return nil, nil, nil, nil
 }
 
-// v41DecodeHostTriple returns the incremental decode's host triple loader and
-// projection: the historical retained f32 triple with the default projection,
-// or, when the packed opt-in admits this pick, the packed loader and kernel.
 func (m *Model) v41DecodeHostTriple(l int, stem string, scratch *v41ProjScratch) (v41RoutedTripleLoader, v41HostExpertProjection) {
 	if packed := m.v41PlanHostPackedExpert(l, stem, scratch); packed != nil {
 		return func() ([]float32, []float32, []float32, error) { return packed.load(l) }, packed

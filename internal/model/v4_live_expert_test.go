@@ -8,20 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v4_live_expert_test.go — witness for perf(model) fak#13479: the DeepSeek V4 routed-expert
-// residency must live for the (Model, Backend) pair, not for one Session. Before the fix,
-// Session.ensureV4LiveExpert built a fresh v4ExpertRuntime per session and Session.Close freed
-// its ring, so two sequential sessions over the same model paid the expert page-in twice and
-// model teardown had no single owner to free exactly once.
-//
-// The test drives the real Session.ensureV4LiveExpert / Session.Close / Model.CloseWeights
-// seams through a counting fake runtime, so it measures the lifetime contract itself rather
-// than a simulation of it. [SW-VERIFIED]: counters and free counts, no hardware.
-
-// countingV4Runtime is the counting fake backing the shared-lifetime witness. It records how
-// many distinct runtime objects were constructed (one per page-in of the whole ring) and how
-// many times a ring was freed, which is exactly the quantity the issue's acceptance gate names:
-// one page-in across sequential sessions, one shared budget under concurrency, one final free.
 type countingV4Runtime struct {
 	mu       sync.Mutex
 	built    int
@@ -47,9 +33,6 @@ func (c *countingV4Runtime) Close() error {
 
 func (c *countingV4Runtime) Stats() v4ExpertRuntimeStats { return v4ExpertRuntimeStats{} }
 
-// v4LiveExpertTestFactory is the injection seam the witness installs: it replaces the concrete
-// newV4ExpertRuntime construction with the counting fake while still flowing through the real
-// lifetime code under test.
 type v4LiveExpertTestFactory struct {
 	mu      sync.Mutex
 	rt      *countingV4Runtime
@@ -75,7 +58,6 @@ func (f *v4LiveExpertTestFactory) counts() (builds, frees int, rt *countingV4Run
 	return f.builds, f.frees, f.rt
 }
 
-// withV4LiveExpertFactory swaps the package construction seam for the duration of fn.
 func withV4LiveExpertFactory(t *testing.T, fn func(*v4LiveExpertTestFactory)) {
 	t.Helper()
 	f := &v4LiveExpertTestFactory{}
@@ -85,8 +67,6 @@ func withV4LiveExpertFactory(t *testing.T, fn func(*v4LiveExpertTestFactory)) {
 	fn(f)
 }
 
-// v4LifecycleFixture builds an admitted Flash-profile model with a fake source directory,
-// mirroring the shared-expert fixture so no real weights are ever touched.
 func v4LifecycleFixture(t *testing.T) (Config, *Model) {
 	t.Helper()
 	cfg, m := v4SharedExpertTestFixture(t, false)
@@ -98,7 +78,6 @@ func TestV4ExpertRuntimeSharedLifetime(t *testing.T) {
 	be := compute.Default()
 
 	withV4LiveExpertFactory(t, func(f *v4LiveExpertTestFactory) {
-		// --- Sequential sessions reuse one resident runtime: one build, not two. ---
 		s1 := m.NewSession()
 		s1.Backend = be
 		rt1, err := s1.ensureV4LiveExpert()
@@ -129,7 +108,6 @@ func TestV4ExpertRuntimeSharedLifetime(t *testing.T) {
 			t.Fatalf("closing a session freed the shared runtime: closed=%v", rt.closed)
 		}
 
-		// --- A third session after two closes still sees the same resident runtime. ---
 		s3 := m.NewSession()
 		s3.Backend = be
 		rt3, err := s3.ensureV4LiveExpert()
@@ -141,7 +119,6 @@ func TestV4ExpertRuntimeSharedLifetime(t *testing.T) {
 		}
 		s3.Close()
 
-		// --- Model teardown frees the shared ring exactly once. ---
 		if err := m.CloseWeights(); err != nil {
 			t.Fatalf("CloseWeights: %v", err)
 		}
@@ -153,8 +130,6 @@ func TestV4ExpertRuntimeSharedLifetime(t *testing.T) {
 			t.Fatalf("model teardown rebuilt the runtime: builds=%d want 1", builds)
 		}
 
-		// After weight teardown, NewSession is refused by design (weights closing). The owner
-		// is gone, so a late attach would have no runtime to reach.
 		func() {
 			defer func() {
 				if recover() == nil {
@@ -205,7 +180,6 @@ func TestV4ExpertRuntimeConcurrentSessionsShareOneRuntime(t *testing.T) {
 			}
 		}
 
-		// Closing a peer must not free bytes another live session is using.
 		sessions[0].Close()
 		if _, _, rt := f.counts(); rt.closed != 0 {
 			t.Fatalf("closing one of several live sessions freed the shared ring")
@@ -226,8 +200,6 @@ func TestV4ExpertRuntimeConcurrentSessionsShareOneRuntime(t *testing.T) {
 }
 
 func TestV4ExpertRuntimeIdentityRefused(t *testing.T) {
-	// A second Backend over the same model must not attach to the first backend's ring: a
-	// device handle is only valid on the device that produced it.
 	_, m := v4LifecycleFixture(t)
 	withV4LiveExpertFactory(t, func(f *v4LiveExpertTestFactory) {
 		beA := compute.Default()
@@ -260,6 +232,4 @@ func TestV4ExpertRuntimeIdentityRefused(t *testing.T) {
 	})
 }
 
-// identityOtherBackend is a distinct identity wrapping the same default backend. It is only a
-// distinct pointer, which is precisely the identity the owner registry keys on.
 type identityOtherBackend struct{ compute.Backend }

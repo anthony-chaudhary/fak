@@ -12,8 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Intercept before the CPU operation allocates an output. The enclosing recorder
-// has already counted MatMul and registered the activation owned by the loan.
 type v41NativeLoanCPU struct {
 	compute.Backend
 	before    func(compute.Tensor, compute.Tensor)

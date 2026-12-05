@@ -7,9 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41LayerStepWork is a lane-owned continuation, never a shallow Session copy.
-// Attention/router preparation may change journaled source state, but hidden
-// state/window publication and the final token commit remain with this lane.
 type v41LayerStepWork struct {
 	layer              int
 	input              []float32
@@ -21,15 +18,9 @@ type v41LayerStepWork struct {
 	finish             func([]float32) error
 	cleanup            func()
 	closed             bool
-	// publishKV commits this position's attention window row before the MoE
-	// finish, so a later position of the same session can attend to it while
-	// this position's experts are still pending. finish skips the commit once
-	// it ran; nil means the work cannot publish early.
-	publishKV   func() error
-	kvPublished bool
-	// spill is the pending FAK_V41_SPILL_OVERLAP host routed sum that scalar
-	// starts and finish settles (see prepareV41LayerStepRoleFinishInto).
-	spill *v41SpillOverlap
+	publishKV          func() error
+	kvPublished        bool
+	spill              *v41SpillOverlap
 }
 
 func (w *v41LayerStepWork) publishEarly() error {
@@ -83,10 +74,6 @@ func (w *v41LayerStepWork) complete(routed []float32) (err error) {
 	return err
 }
 
-// The existing explicit decode ID route and disabled layer batching retain precedence.
-// The independent cold-prefill panel opt-in does not select a decode route.
-// The new schedule is confined to the already-selected multi-session caller;
-// single-lane wrappers execute their unchanged scalar/fused continuation.
 func (m *Model) v41LayerCohortEnabled(lanes []v41StepCohortLane, txs []*v41StepTransaction) bool {
 	if v41RoutedIDOptedIn() {
 		return false
@@ -143,16 +130,11 @@ func finishV41LayerExpertGroups(groups *[]v41LayerExpertGroup, err *error, recei
 	if !failed {
 		receipt.atLane(-1)
 	} else {
-		// Preserve the caller's unwind and lane attribution. This recovery
-		// handles only secondary group-cleanup panics, never the caller.
 		defer func() { _ = recover() }()
 	}
 	closeV41LayerExpertGroups(owned)
 }
 
-// All lanes prepare before expert selection. This intentionally changes when a
-// peer preparation fault can be observed relative to another lane's experts;
-// each lane's arithmetic order, journal, cancellation and commit remain private.
 func (m *Model) advanceV41LayerCohort(scope *backendExecutionScope, lanes []v41StepCohortLane, txs []*v41StepTransaction, results []v41StepCohortResult, receipt *v41StepCohortReceipt, cancelled func(int) bool) (err error) {
 	var attention *[4]v41LayerAttentionSuspension
 	if m.v41GroupedDecodeEnabled(lanes, txs) {
@@ -175,8 +157,6 @@ func (m *Model) advanceV41LayerCohort(scope *backendExecutionScope, lanes []v41S
 		}
 		active = append(active, lane)
 	}
-	// Cancellation during another lane's preparation withdraws only its own
-	// continuation. No expert arithmetic has been selected yet.
 	survivors := active[:0]
 	for _, lane := range active {
 		if !cancelled(lane) {
@@ -223,10 +203,6 @@ func (m *Model) advanceV41LayerCohort(scope *backendExecutionScope, lanes []v41S
 	if !first.full || len(first.picks) == 0 {
 		return fallback()
 	}
-	// Build a deterministic first-seen expert union. Every selected lane keeps
-	// its original slot and later routed-sum order; only cross-lane recording is
-	// expert-major. The official four-lane/top-six envelope bounds both rows and
-	// held expert triples before any arithmetic is selected.
 	slots := make([]map[int]int, len(active))
 	experts := make([]int, 0, len(active)*len(first.picks))
 	seenExperts := make(map[int]bool, len(active)*len(first.picks))
@@ -307,8 +283,6 @@ func (m *Model) advanceV41LayerCohort(scope *backendExecutionScope, lanes []v41S
 				return v41ExpertOperationErr(first.layer, "cohort admission", errV41ExpertResult)
 			}
 		}
-		// If membership changes before selection, retire every prepared lease and
-		// preserve the ordinary whole-lane path for the remaining requests.
 		for _, lane := range active {
 			if cancelled(lane) {
 				owned := groups
@@ -359,9 +333,6 @@ func (m *Model) advanceV41LayerCohort(scope *backendExecutionScope, lanes []v41S
 		if len(routed) != len(active) {
 			return v41ExpertOperationErr(first.layer, "cohort sums", errV41ExpertResult)
 		}
-		// The selected contraction includes each lane's original device sum and a
-		// single shared fence. Cancellation discards its speculative row; selected
-		// experts are never replayed and no per-expert host readback is introduced.
 		for row, lane := range active {
 			if cancelled(lane) {
 				continue
@@ -383,8 +354,6 @@ func (m *Model) advanceV41LayerCohort(scope *backendExecutionScope, lanes []v41S
 
 const v41GroupedDecodeEnv = "FAK_V41_GROUPED_DECODE"
 
-// This opt-in selects no work by itself. The synchronous cohort owner performs
-// exact model/session/geometry and per-weight admission before device selection.
 func (m *Model) v41GroupedDecodeEnabled(lanes []v41StepCohortLane, txs []*v41StepTransaction) bool {
 	if os.Getenv(v41GroupedDecodeEnv) != "1" || len(lanes) > 4 || m == nil || m.lora != nil || m.prism != nil {
 		return false
@@ -482,9 +451,6 @@ func (m *Model) resumeV41CohortAttention(scope *backendExecutionScope, lanes []v
 			return errV41ProjectionResult
 		}
 	}
-	// The ordered participant set is fixed through Run and resume. Cancellation
-	// is observed again by the existing expert/finish path, which rolls back
-	// that lane before commit. A selected failure returned above never resumes.
 	for row, lane := range active {
 		receipt.atLane(lane)
 		var projected []float32
@@ -499,9 +465,6 @@ func (m *Model) resumeV41CohortAttention(scope *backendExecutionScope, lanes []v
 	return nil
 }
 
-// Both publications skipped by panel composition must be the canonical owner-
-// bound operations. Legacy wrappers, custom callbacks and device-only wrappers
-// deliberately carry no grouped authority; they retain their scalar behavior.
 func v41GroupedDecodeBindings(s *Session) (*v41GroupedOutputBinding, *v41BF16PublicationBinding) {
 	if s == nil || s.v41Forward == nil || s.v41Forward.callbackOwner != s {
 		return nil, nil

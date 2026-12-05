@@ -30,10 +30,6 @@ func failedWarmupServer(t *testing.T, err error) *Server {
 	return srv
 }
 
-// TestRunWarmupFailureReportsWarmupFailed is the G14 regression: a backend warmup
-// that fails closed must not leave /healthz reporting warmup_pending forever. The
-// gate reports warmup_failed with a closed reason and a bounded message, stays not
-// ready (503), and inference routes refuse with the warmup_failed code.
 func TestRunWarmupFailureReportsWarmupFailed(t *testing.T) {
 	refusal := &model.BackendForwardOperationError{
 		Backend: "vulkan", Forward: "deepseek41", Path: "device-only", Stage: "attention",
@@ -94,7 +90,6 @@ func TestRunWarmupFailureReasonIsClosedToken(t *testing.T) {
 	}
 }
 
-// An unarmed serve stays byte-for-byte unaffected by a failed warmup call.
 func TestRunWarmupFailureUnarmedGateSilent(t *testing.T) {
 	srv := &Server{planner: refusingWarmupPlanner{err: errors.New("boom")}}
 	_, _ = srv.RunWarmup(context.Background())

@@ -110,7 +110,6 @@ func TestQ2KEmbeddingGatherRowMatchesScalarRef(t *testing.T) {
 			t.Fatalf("GatherRow(%d): %v", tokenID, err)
 		}
 
-		// Verify against scalar reference dequantization block by block
 		refDst := make([]float32, hidden)
 		rowBytes := (hidden / qkK) * q2kBlockBytes
 		rowStart := tokenID * rowBytes
@@ -192,7 +191,6 @@ func TestQ2KEmbeddingBoundsAndErrors(t *testing.T) {
 		t.Error("DequantizeTable on nil Q2KEmbedding want error, got nil")
 	}
 
-	// Invalid dimensions
 	if _, err := NewQ2KEmbedding(raw, 0, hidden); err == nil {
 		t.Error("NewQ2KEmbedding(vocab=0) want error, got nil")
 	}
@@ -223,7 +221,6 @@ func TestQ2KEmbeddingScale(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// scale = 0 -> no-op
 	s0 := make([]float32, hidden)
 	if err := q2k.GatherRow(0, s0, 0.0); err != nil {
 		t.Fatal(err)
@@ -234,7 +231,6 @@ func TestQ2KEmbeddingScale(t *testing.T) {
 		}
 	}
 
-	// scale = 2.5
 	s25 := make([]float32, hidden)
 	if err := q2k.GatherRow(0, s25, 2.5); err != nil {
 		t.Fatal(err)
@@ -246,7 +242,6 @@ func TestQ2KEmbeddingScale(t *testing.T) {
 		}
 	}
 
-	// scale = 0.5
 	s05 := make([]float32, hidden)
 	if err := q2k.GatherRow(0, s05, 0.5); err != nil {
 		t.Fatal(err)
@@ -275,7 +270,6 @@ func TestQ2KEmbeddingImmutability(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Mutate the caller's raw slice
 	raw[0] ^= 0xFF
 	raw[1] ^= 0xFF
 
@@ -290,7 +284,6 @@ func TestQ2KEmbeddingImmutability(t *testing.T) {
 		}
 	}
 
-	// Mutate the returned buffer
 	after[0] = 99999.0
 	again := make([]float32, hidden)
 	if err := q2k.GatherRow(0, again, 1.0); err != nil {
@@ -362,7 +355,6 @@ func TestSessionTokenEmbeddingQ2K(t *testing.T) {
 		M: m,
 	}
 
-	// Bounds checks
 	if _, err := s.TokenEmbedding(-1); err == nil {
 		t.Error("TokenEmbedding(-1) succeeded, want error")
 	}
@@ -370,7 +362,6 @@ func TestSessionTokenEmbeddingQ2K(t *testing.T) {
 		t.Errorf("TokenEmbedding(%d) succeeded, want error", vocab)
 	}
 
-	// Defensiveness of copy
 	tok0, err := s.TokenEmbedding(0)
 	if err != nil {
 		t.Fatalf("TokenEmbedding(0): %v", err)
@@ -453,7 +444,6 @@ func TestSessionGuardsQ2KEmbedding(t *testing.T) {
 		Q2KEmbedding: q2k,
 	}
 
-	// CPU session with Backend == nil requires Quant or Q4K
 	assertPanic := func(name string, mutate func(*Session)) {
 		t.Helper()
 		s := &Session{M: m, Quant: true}
@@ -476,7 +466,6 @@ func TestSessionGuardsQ2KEmbedding(t *testing.T) {
 	assertPanic("GPULayers", func(s *Session) { s.GPULayers = 1 })
 	assertPanic("CPU without Quant or Q4K", func(s *Session) { s.Quant = false; s.Q4K = false })
 
-	// Allowed configurations
 	sQuant := &Session{M: m, Quant: true}
 	sQuant.validateDenseGPULayers()
 
@@ -555,7 +544,6 @@ func TestQwen35PrefillAndStepCPUContinuation(t *testing.T) {
 	s := m.NewSession()
 	s.Quant = true
 
-	// Prefill
 	logits := s.Prefill([]int{1, 2})
 	if len(logits) != cfg.VocabSize {
 		t.Fatalf("Prefill logits len = %d, want %d", len(logits), cfg.VocabSize)
@@ -566,7 +554,6 @@ func TestQwen35PrefillAndStepCPUContinuation(t *testing.T) {
 		}
 	}
 
-	// 3 subsequent Steps
 	for step := 0; step < 3; step++ {
 		stepLogits := s.Step(step + 3)
 		if len(stepLogits) != cfg.VocabSize {

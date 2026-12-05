@@ -27,8 +27,6 @@ type WorkingSetDecision struct {
 	Rollback                   string   `json:"rollback"`
 }
 
-// PlaceWorkingSets chooses value-per-byte while reserving each active tenant a fair
-// share before filling spare capacity globally. Eviction and reload cost remain explicit.
 func PlaceWorkingSets(sets []WorkingSet, capacity int64) (WorkingSetDecision, error) {
 	if capacity < 0 {
 		return WorkingSetDecision{}, fmt.Errorf("model: negative working-set capacity")

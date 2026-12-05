@@ -6,11 +6,6 @@ import (
 	"testing"
 )
 
-// quant_row_normalized_test.go — model-level witnesses for fak#13567: the qwen35 row-permuted
-// projections (GDN in_proj_qkv/z/a/b, full-attention q/k) served from the native q4kw/kqw stores
-// must produce the same logits as the same weights served from the Q8 store, on the batched
-// prefill AND the per-token decode loop, without any reader panicking on a missing Q8 copy.
-
 type rowNormalizedFixture struct {
 	name string
 	out  int
@@ -23,7 +18,6 @@ func rowNormalizedFixtures(cfg Config) []rowNormalizedFixture {
 	for l := 0; l < cfg.NumLayers; l++ {
 		if cfg.isLinearAttnLayer(l) {
 			fx = append(fx,
-				// Layer 1 ships its GDN QKV as Q6_K (the q4_k_m mix), the rest as Q4_K.
 				rowNormalizedFixture{layerName(l, "linear_attn.in_proj_qkv.weight"), convDim, l == 1},
 				rowNormalizedFixture{layerName(l, "linear_attn.in_proj_z.weight"), valDim, false},
 				rowNormalizedFixture{layerName(l, "linear_attn.in_proj_a.weight"), nV, false},
@@ -39,7 +33,6 @@ func rowNormalizedFixtures(cfg Config) []rowNormalizedFixture {
 	return fx
 }
 
-// rowNormalizedRaw returns random native blocks for one projection plus their exact f32 decode.
 func rowNormalizedRaw(rng *rand.Rand, f rowNormalizedFixture, in int) ([]byte, []float32) {
 	nblk := in / qkK
 	values := make([]float32, f.out*in)
@@ -62,12 +55,6 @@ func rowNormalizedRaw(rng *rand.Rand, f rowNormalizedFixture, in int) ([]byte, [
 	return raw, values
 }
 
-// TestQwen35RowNormalizedNativeStoresMatchQ8 runs the hybrid forward twice over the SAME
-// decoded weights: once with every row-permuted projection in the Q8 store (the historical
-// loader route: dequant -> normalize -> Q8) and once with them in q4kw/kqw (the native-row
-// route). The only difference is Q8 weight rounding, so logits agree within quant tolerance and
-// argmax; a reader that ignored q4kw/kqw would panic ("q8 tensor not built"), and a wrong store
-// lookup would diverge O(1).
 func TestQwen35RowNormalizedNativeStoresMatchQ8(t *testing.T) {
 	setQ4KSDOTForTest(false)
 	t.Cleanup(func() { setQ4KSDOTForTest(true) })
@@ -92,8 +79,6 @@ func TestQwen35RowNormalizedNativeStoresMatchQ8(t *testing.T) {
 	}
 	prompt := []int{3, 7, 11, 5, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61}
 	follow := []int{67, 71, 73}
-	// batched: Prefill (the batched resident-Q4_K hybrid lane) + Step decode.
-	// loop: the per-token decode loop (tokenHiddenQ via sessionQ4KKernel) for every position.
 	batched := func() [][]float32 {
 		s := m.NewSession()
 		s.Q4K = true
@@ -132,15 +117,7 @@ func TestQwen35RowNormalizedNativeStoresMatchQ8(t *testing.T) {
 	}
 	got, gotLoop := batched(), loop()
 	for i := range got {
-		// Self-consistency: the batched prefill/Step and the per-token loop read the native
-		// stores identically (both dispatch q4kw/kqw before q8w).
 		assertQuantLogitsClose(t, "native-row batched vs decode loop", gotLoop[i], got[i])
-		// Against the Q8-served baseline the only difference is the Q8 rounding of these
-		// weights. Measured at this seed: prefill cosine 0.99988, Steps 0.888/0.99994/0.99995 —
-		// the first Step's input is ill-conditioned in this random synthetic model (the same
-		// 0.888 appears between the two stores' token loops, while each store's batched and loop
-		// paths agree to 1.0), so the cosine floor is asserted on the prefill call and argmax
-		// on every call. A wrong row order measures cosine -0.04 here (mutation witness).
 		t.Logf("call %d native-vs-Q8 cosine %.7f", i, cosine(want[i], got[i]))
 		if argmax(want[i]) != argmax(got[i]) {
 			t.Fatalf("call %d argmax native=%d Q8=%d", i, argmax(got[i]), argmax(want[i]))
@@ -149,9 +126,6 @@ func TestQwen35RowNormalizedNativeStoresMatchQ8(t *testing.T) {
 	assertCosineAtLeast(t, "native-row vs Q8 prefill logits", want[0], got[0], 0.999)
 }
 
-// TestAddCanonicalRowNormalizedRefusals pins the narrow builder entry point's contract: it stores
-// only Qwen3.5 row-permuted projections with an exact native payload, never outside that set,
-// never for the exact Qwen3.8 Q8 runtime, and never over an existing representation.
 func TestAddCanonicalRowNormalizedRefusals(t *testing.T) {
 	cfg := qwen35HybridQ4KTestCfg()
 	H := cfg.HiddenSize

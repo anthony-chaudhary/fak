@@ -17,9 +17,7 @@ import (
 func TestReplicaPowerOfKStaleReportIgnored(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	reports := map[string]ReplicaLoadReport{
-		// Stale report (>5s) claiming heavy load must be ignored in favor of local floor.
 		"r1": {Waiting: 50, Running: 10, ReportedAt: now.Add(-6 * time.Second)},
-		// Fresh report (<=5s) accurately reflects moderate load above local floor.
 		"r2": {Waiting: 2, Running: 3, ReportedAt: now.Add(-5 * time.Second)},
 	}
 	pol, err := NewPowerOfKPolicy(PowerOfKConfig{
@@ -59,8 +57,6 @@ func TestReplicaPowerOfKStaleReportIgnored(t *testing.T) {
 // fak-test:runtime fast est=1s
 func TestReplicaPowerOfKFloorBeatsUnderReportingReplica(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
-	// under-reporter claims 0 waiting/running, while healthy reports 4;
-	// with local inflight = 3 and numGateways = 2, floor = 6 > 4.
 	reports := map[string]ReplicaLoadReport{
 		"under":  {Waiting: 0, Running: 0, ReportedAt: now.Add(-100 * time.Millisecond)},
 		"honest": {Waiting: 1, Running: 3, ReportedAt: now.Add(-100 * time.Millisecond)},
@@ -121,15 +117,10 @@ func (p *failingPowerOfKPlanner) Complete(context.Context, []agent.Message, []ag
 // fak-test:runtime fast est=1s
 func TestReplicaPowerOfKRunnerUpOnPrimaryFailure(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
-	// Construct 4 replicas and find a deterministic prefix whose top-2 HRW candidates
-	// have loads [1, 3] while the 3rd/4th unsampled candidates have load 0.
-	// On primary failure, failover MUST pick the sampled runner-up (load 3) rather
-	// than re-sampling into the unsampled replicas.
 	names := []string{"w0", "w1", "w2", "w3"}
 	prefix := []string{"runnerup-failover-probe"}
 	key := replicaRendezvousKey(prefix)
 
-	// Rank names in exact HRW order for prefix so we know top-2 vs unsampled.
 	ranked := append([]string(nil), names...)
 	for i := 0; i < len(ranked); i++ {
 		for j := i + 1; j < len(ranked); j++ {
@@ -153,7 +144,6 @@ func TestReplicaPowerOfKRunnerUpOnPrimaryFailure(t *testing.T) {
 	}
 	mem.ProbeOnce(context.Background())
 
-	// Seed in-flight loads: primary=1, runnerUp=3, unsampledA=0, unsampledB=0.
 	if err := mem.Acquire(primaryName); err != nil {
 		t.Fatalf("Acquire primary: %v", err)
 	}
@@ -190,8 +180,6 @@ func TestReplicaPowerOfKRunnerUpOnPrimaryFailure(t *testing.T) {
 	}
 	router.WithMembership(mem)
 
-	// Build a message slice whose prefixSegments equals `prefix`? No, Complete derives
-	// prefixSegments from messages, so rank for the real message prefix!
 	msgs := []agent.Message{{Role: agent.RoleUser, Content: "power-of-k-runnerup-failover"}}
 	msgPrefix := prefixSegments(msgs)
 	msgKey := replicaRendezvousKey(msgPrefix)
@@ -204,7 +192,6 @@ func TestReplicaPowerOfKRunnerUpOnPrimaryFailure(t *testing.T) {
 			}
 		}
 	}
-	// Reset membership + planners to match msgRanked exactly.
 	mem2 := NewFleetMembership(MembershipConfig{
 		HealthyAfter:   1,
 		UnhealthyAfter: 2,
@@ -351,7 +338,6 @@ func TestReplicaPowerOfKInvalidParamsAndEmptyReplicasFailClosed(t *testing.T) {
 		t.Fatal("nameless candidates must fail closed")
 	}
 
-	// Negative report counts or zero timestamp must be ignored (fall back to local floor).
 	now := time.Unix(1_800_000_000, 0)
 	if est, used := PowerOfKLoadEstimate(2, 3, ReplicaLoadReport{Waiting: -5, Running: 100, ReportedAt: now}, true, now, 5*time.Second); est != 6 || used {
 		t.Fatalf("negative waiting must be ignored: est=%d used=%v", est, used)
@@ -360,7 +346,6 @@ func TestReplicaPowerOfKInvalidParamsAndEmptyReplicasFailClosed(t *testing.T) {
 		t.Fatalf("zero ReportedAt must be ignored: est=%d used=%v", est, used)
 	}
 
-	// Default ReplicaDispatch without WithPowerOfKPolicy remains pure HRW.
 	rPlain, err := NewReplicaDispatch("fleet", []PlannerReplica{
 		{Name: "w0", Planner: &failingPowerOfKPlanner{name: "w0"}},
 		{Name: "w1", Planner: &failingPowerOfKPlanner{name: "w1"}},
@@ -378,7 +363,6 @@ func TestReplicaPowerOfKInvalidParamsAndEmptyReplicasFailClosed(t *testing.T) {
 		}
 	}
 
-	// Verify concurrent PickWithRunnerUp safety under parallel calls.
 	var wg sync.WaitGroup
 	cands := []PlannerReplica{{Name: "a"}, {Name: "b"}, {Name: "c"}}
 	for g := 0; g < 8; g++ {

@@ -6,8 +6,6 @@ import (
 	"strings"
 )
 
-// MCPToolAnnotation defines standard MCP tool annotations (e.g. MCP 2024-11-05+)
-// along with per-tool granular capability annotations for reasoning models (#11527).
 type MCPToolAnnotation struct {
 	ReadOnly            *bool `json:"readOnly,omitempty"`
 	Idempotent          *bool `json:"idempotent,omitempty"`
@@ -17,8 +15,6 @@ type MCPToolAnnotation struct {
 	IdempotentHint      bool  `json:"idempotentHint,omitempty"`
 	IdempotentHintSnake bool  `json:"idempotent_hint,omitempty"`
 
-	// Granular capability hints for model deliberation (#11527).
-	// Distinguishes safe local mutations from high-risk open-world actions.
 	DestructiveHint bool `json:"destructive_hint,omitempty"`
 	OpenWorldHint   bool `json:"open_world_hint,omitempty"`
 }
@@ -27,16 +23,10 @@ type MCPToolAnnotation struct {
 type SchemaAdaptationProfile string
 
 const (
-	// StrictOpenAIV2 enforces OpenAI Structured Outputs: strict additionalProperties=false,
-	// all properties required, optional fields made nullable unions, draft keywords stripped.
 	StrictOpenAIV2 SchemaAdaptationProfile = "StrictOpenAIV2"
 
-	// PermissiveClaudeThinking retains rich descriptions, markdown documentation, rich constraints
-	// (minLength, maxLength, pattern, default), nullable types, and permissive additionalProperties.
 	PermissiveClaudeThinking SchemaAdaptationProfile = "PermissiveClaudeThinking"
 
-	// GeminiToolsDialect converts schemas to OpenAPI 3.0: single string type, nullable: true boolean,
-	// unwrapped anyOf nullable unions, and strips unsupported draft/2020-12 keywords and additionalProperties.
 	GeminiToolsDialect SchemaAdaptationProfile = "GeminiToolsDialect"
 
 	// StandardDraft7 canonicalizes and passes through standard JSON Schema Draft 7 structures.
@@ -64,8 +54,6 @@ func GetSchemaTransformer(profile SchemaAdaptationProfile) (SchemaTransformer, e
 	}
 }
 
-// AdaptMCPSchema adapts a canonical MCP tool schema into the dialect demanded by the specified profile.
-// The input rawSchema map is deeply copied and never modified in place.
 func AdaptMCPSchema(rawSchema map[string]any, profile SchemaAdaptationProfile) (map[string]any, error) {
 	if rawSchema == nil {
 		return nil, errors.New("schema cannot be nil")

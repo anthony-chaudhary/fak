@@ -125,7 +125,6 @@ func TestServedTokenHistogramsReachMetrics(t *testing.T) {
 	})
 
 	t.Run("concurrent observations and scrapes share counter lock", func(t *testing.T) {
-		// Exercise lazy initialization, including the synthetic-turn convention.
 		m := &gatewayMetrics{}
 		m.observeInferenceServedTimedFrom(perfSource{synthetic: true}, localityUnknown, "", 10, 5, 0, 0, "stop", time.Second, 0)
 		var wg sync.WaitGroup

@@ -37,7 +37,6 @@ func TestV41GroupedPanelCallerReason(t *testing.T) {
 	}
 }
 
-// A shape refusal is attributed rather than silent.
 func TestV41GroupedPanelShapeDeclineIsCounted(t *testing.T) {
 	v41GroupedPanelDeclineReset()
 	t.Cleanup(v41GroupedPanelDeclineReset)
@@ -50,7 +49,6 @@ func TestV41GroupedPanelShapeDeclineIsCounted(t *testing.T) {
 	}
 }
 
-// Runtime environment edits must not disagree with the native startup gate.
 // fak-test:runtime fast est=10ms lane=default
 func TestV41GroupedPanelDeclineUsesNativeStartupProfile(t *testing.T) {
 	v41GroupedPanelDeclineReset()

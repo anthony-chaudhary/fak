@@ -11,24 +11,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// floor_2088_test.go — adversarial tests for #2088, CONTRACT B: a forced
-// tool_choice whose advertised schema could not be formed into an adjudicable
-// call must surface as a TYPED refusal whose error `code` is the closed reason
-// NAME (MALFORMED / OVERSIZE), instead of the historical opaque 502. ReasonNone
-// keeps the legacy opaque behavior fail-closed.
-//
-// These drive the REAL gateway rendering entrypoint
-// (*Server).validateChatCompletionConformance — the same function the served
-// chat path calls — so the assertion is on the production code path, not a
-// re-implementation.
-
-// floor2088Server returns a Server enough to run validateChatCompletionConformance:
-// a non-nil logf (the gate logs the drop) and the fields the conformance gate reads.
 func floor2088Server() *Server {
 	return &Server{logf: func(string, ...any) {}}
 }
 
-// decodeErrEnvelope pulls the OpenAI error envelope out of a written body.
 func decodeErrEnvelope(t *testing.T, rec *httptest.ResponseRecorder) (code string, hasCode bool, message string) {
 	t.Helper()
 	var body struct {
@@ -49,9 +35,6 @@ func decodeErrEnvelope(t *testing.T, rec *httptest.ResponseRecorder) (code strin
 	return code, hasCode, body.Error.Message
 }
 
-// TestFloor2088MalformedDropRendersTypedCode is the #2088 acceptance: a forced
-// tool call dropped with ReasonMalformed must render error code "MALFORMED" and
-// the message must still refuse to skip adjudication.
 func TestFloor2088MalformedDropRendersTypedCode(t *testing.T) {
 	s := floor2088Server()
 	comp := &agent.Completion{
@@ -85,8 +68,6 @@ func TestFloor2088MalformedDropRendersTypedCode(t *testing.T) {
 	}
 }
 
-// TestFloor2088OversizeDropRendersTypedCode is the length-stop sibling: a drop
-// with ReasonOversize must render code "OVERSIZE".
 func TestFloor2088OversizeDropRendersTypedCode(t *testing.T) {
 	s := floor2088Server()
 	comp := &agent.Completion{
@@ -159,9 +140,6 @@ func TestOversizeRefusalNamesBudget(t *testing.T) {
 	}
 }
 
-// TestFloor2088ReasonNoneKeepsOpaquePath is the fail-closed generic path: with
-// ReasonNone (unspecified unparseable upstream format) the historical opaque
-// message is emitted and NO typed code appears (code stays null).
 func TestFloor2088ReasonNoneKeepsOpaquePath(t *testing.T) {
 	s := floor2088Server()
 	comp := &agent.Completion{
@@ -192,10 +170,6 @@ func TestFloor2088ReasonNoneKeepsOpaquePath(t *testing.T) {
 	}
 }
 
-// TestFloor2088DroppedButCallsPresentNoRefusalEdge: ToolCallsDropped=true but
-// len(ToolCalls)>0 must NOT trigger the refusal — the gate is keyed on the
-// AND of the drop flag and an EMPTY parsed call set. A regression here would
-// refuse a turn that actually produced adjudicable calls.
 func TestFloor2088DroppedButCallsPresentNoRefusalEdge(t *testing.T) {
 	s := floor2088Server()
 	comp := &agent.Completion{
@@ -211,7 +185,6 @@ func TestFloor2088DroppedButCallsPresentNoRefusalEdge(t *testing.T) {
 		},
 	}
 	rec := httptest.NewRecorder()
-	// receipt/decode flags false so no later gate fires; the call should pass.
 	ok := s.validateChatCompletionConformance(rec, nil, comp, comp.Message, false, false, false, nil)
 	if !ok {
 		t.Fatalf("a dropped flag WITH parsed calls must not trigger the refusal; got false (body=%s)", rec.Body.String())
@@ -221,8 +194,6 @@ func TestFloor2088DroppedButCallsPresentNoRefusalEdge(t *testing.T) {
 	}
 }
 
-// TestFloor2088NotDroppedNoRefusalEdge: ToolCallsDropped=false must pass through
-// even with zero calls (a benign empty/text turn is not a conformance refusal).
 func TestFloor2088NotDroppedNoRefusalEdge(t *testing.T) {
 	s := floor2088Server()
 	comp := &agent.Completion{

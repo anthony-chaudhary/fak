@@ -136,7 +136,6 @@ func TestHALDenseQ6KDeclinesUnsupported(t *testing.T) {
 
 func TestHALDenseQ6KDecodeAndPrefill(t *testing.T) {
 	name, _, m := denseQ6KHALFixture()
-	// No optional Q6_K interface: this is the CUDA/ROCm-style common dtype contract.
 	rec := &denseQ6KRecordingBackend{Backend: compute.Default(), deviceMemory: true, uploadDtype: true, q6k: true}
 	s := &Session{M: m, Backend: rec, halW: map[string]compute.Tensor{}}
 	w := s.matWeightHAL(name)

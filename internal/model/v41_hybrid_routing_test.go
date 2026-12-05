@@ -22,8 +22,6 @@ func v41HybridSpec(be compute.Backend, name string, out, in int, w []float32) v4
 	}
 }
 
-// TestV41DevicePinNeverEvicted: a pinned expert survives demand churn that evicts every
-// unpinned resident, so the static device set is exempt from the ring's LRU.
 func TestV41DevicePinNeverEvicted(t *testing.T) {
 	be := compute.Default()
 	const out, in = 4, 8
@@ -59,8 +57,6 @@ func TestV41DevicePinNeverEvicted(t *testing.T) {
 	}
 }
 
-// TestV41DevicePinFailsClosedOverBudget: summed bytes above the declared budget refuse the
-// whole pass before any upload.
 func TestV41DevicePinFailsClosedOverBudget(t *testing.T) {
 	be := compute.Default()
 	const out, in = 4, 8
@@ -80,8 +76,6 @@ func TestV41DevicePinFailsClosedOverBudget(t *testing.T) {
 	}
 }
 
-// TestV41DevicePinRefusedStageAborts: when the ring cannot admit a second pinned tensor the
-// pass aborts with an error rather than leaving a silent partial pin set.
 func TestV41DevicePinRefusedStageAborts(t *testing.T) {
 	be := compute.Default()
 	const out, in = 4, 8
@@ -122,8 +116,6 @@ func TestV41HybridRouteFor(t *testing.T) {
 	}
 }
 
-// v41RefQ8Expert is a reference host expert: int8 weights, one 0.5 scale per block, and an
-// output that is the exact integer block sum scaled into f32 in block order.
 type v41RefQ8Expert struct {
 	dim int
 	w   [][]int8 // [dim][width]
@@ -146,8 +138,6 @@ func (e v41RefQ8Expert) ExpertForwardQ8(layer, expert int, x v41Q8Row) ([]float3
 	return y, nil
 }
 
-// TestV41HybridHostLayerMatchesReference: the hybrid host sum equals a direct computation of
-// the same q8 contract, bit for bit, in pick order.
 func TestV41HybridHostLayerMatchesReference(t *testing.T) {
 	const dim = 512
 	rng := rand.New(rand.NewSource(44))
@@ -207,15 +197,12 @@ func TestV41QuantizeRowQ8Contract(t *testing.T) {
 	}
 }
 
-// TestV41QuantizeRowQ8MatchesHostiq pins the hybrid input quantizer to hostiq.QuantizeQ8K bit
-// for bit (scales and quants), so the CPU hybrid path and the hostiq/CUDA contract cannot drift.
 func TestV41QuantizeRowQ8MatchesHostiq(t *testing.T) {
 	rng := rand.New(rand.NewSource(0x9a11))
 	for trial := 0; trial < 64; trial++ {
 		nb := 1 + trial%3
 		x := pagingRandVec(rng, nb*v41Q8BlockSize)
 		if trial%4 == 0 {
-			// Exact ties and a negative first maximum exercise RoundToEven and the sign rule.
 			for i := range x {
 				x[i] = float32(rng.Intn(65)-32) / 2
 			}

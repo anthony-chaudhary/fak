@@ -9,14 +9,11 @@ import (
 	"testing"
 )
 
-// safetensorsTestTensor is one header row of a generated fixture shard.
 type safetensorsTestTensor struct {
 	dtype string
 	dims  []int
 }
 
-// writeSafetensorsFixture writes a checkpoint directory with an optional index and the named
-// shards; each shard carries only a header (no tensor bytes), which is all the preflight reads.
 func writeSafetensorsFixture(t *testing.T, dir string, index map[string]string, shards map[string]map[string]safetensorsTestTensor, configName string) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -58,10 +55,6 @@ func writeSafetensorsFixture(t *testing.T, dir string, index map[string]string, 
 	}
 }
 
-// TestSafetensorsPreflightV41Plan pins the V4.1-shaped census: the native refusal is recorded
-// once while the census continues, the MXFP4 pair routes to the packed expert representation,
-// the dense FP8 pair routes to Q8_0, and index/header consistency reports the missing entry and
-// the orphan without stopping.
 func TestSafetensorsPreflightV41Plan(t *testing.T) {
 	dir := t.TempDir()
 	writeSafetensorsFixture(t, dir,
@@ -126,9 +119,6 @@ func TestSafetensorsPreflightV41Plan(t *testing.T) {
 	}
 }
 
-// TestSafetensorsPreflightScaleAndHostGaps pins the generic-config census: an unpaired FP8
-// weight becomes both a scale-pair gap and a host-decode gap, an undecodable dtype becomes a
-// host-decode gap, and decoded float sources split into Q8_0 resident vs f32 host by role.
 func TestSafetensorsPreflightScaleAndHostGaps(t *testing.T) {
 	dir := t.TempDir()
 	writeSafetensorsFixture(t, dir, nil,
@@ -174,9 +164,6 @@ func TestSafetensorsPreflightScaleAndHostGaps(t *testing.T) {
 	}
 }
 
-// TestDecodedFloatGoesToQ8 pins the header-only mirror of the loader's decoded-float decision:
-// fused projections, source MoE arms, and plain rank-2 quant weights become Q8_0; norms,
-// embeddings, and unmapped names stay on the host.
 func TestDecodedFloatGoesToQ8(t *testing.T) {
 	cfg := Config{ModelType: "llama", NumLayers: 2, HiddenSize: 4096, NumHeads: 32, NumExperts: 8}
 	cases := []struct {

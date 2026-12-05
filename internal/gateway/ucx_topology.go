@@ -32,8 +32,6 @@ type UCXResolvedConfig struct {
 	ResolutionRationale string            `json:"resolution_rationale"`
 }
 
-// ResolveUCXTopologyDefaults derives viable UCX transports and devices from hardware/container topology,
-// strictly respecting explicit operator overrides with highest precedence without mutating environment variables.
 func ResolveUCXTopologyDefaults(env UCXTopologyEnvironment) UCXResolvedConfig {
 	scrubbed := make(map[string]string)
 	for k, v := range env.OperatorOverrides {

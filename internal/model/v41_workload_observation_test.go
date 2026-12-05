@@ -9,8 +9,6 @@ import (
 
 // fak-test:justify why=regression when=changed:internal/model/**
 // fak-test:runtime medium est=3s lane=default
-// Synthetic CPU fixture through real producers and the existing serialized
-// attribution record. Not a Vulkan, performance or restoration witness.
 func TestV41WorkloadProducerToSerializedRecord(t *testing.T) {
 	t.Setenv(v41SuffixUbatchEnv, "0")
 	t.Setenv(v41SuffixRefoldMaxHistoryEnv, "0")
@@ -47,8 +45,6 @@ func TestV41WorkloadProducerToSerializedRecord(t *testing.T) {
 			t.Fatalf("missing %s in %s", required, data)
 		}
 	}
-	// Fail a real cold forward after its attention/projection phase work, before
-	// any successful route note. Missing success must not erase coverage.
 	failedModel := v41IncrementalPlainModel(t, 2)
 	sentinel := errors.New("workload observation witness route failure")
 	failedModel.SetExpertRouteEventObserver(func(ExpertRouteEvent) { panic(sentinel) })

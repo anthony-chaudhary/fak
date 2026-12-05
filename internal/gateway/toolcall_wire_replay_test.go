@@ -12,18 +12,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// wireReplayContent is the upstream turn replayed as SSE: prose, then a Hermes call
-// the offered tool set admits, then trailing prose. wireReplayChunk fragments it the
-// way a real upstream does — several short delta.content frames, so every dialect
-// opener is split across frame boundaries.
-// The offered tool is named allowRead: the test adjudicator (toolAdj) admits only
-// "allow"-prefixed tools, so an admitted call reaches the wire as a structured tool_call.
 const wireReplayContent = `Checking the file now. <tool_call>{"name":"allowRead","arguments":{"path":"a.go"}}</tool_call> Done.`
 
 const wireReplayChunk = 5
 
-// replaySSE serves content as an OpenAI-style SSE stream in wireReplayChunk-byte
-// delta.content frames, then the finish frame and [DONE].
 func replaySSE(content string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -39,8 +31,6 @@ func replaySSE(content string) http.HandlerFunc {
 	}
 }
 
-// wireFrames decodes the SSE body a client received into its content text and the
-// tool-call names carried on delta.tool_calls.
 func wireFrames(t *testing.T, raw []byte) (content string, toolNames []string) {
 	t.Helper()
 	var out strings.Builder
@@ -73,15 +63,9 @@ func wireFrames(t *testing.T, raw []byte) (content string, toolNames []string) {
 	return out.String(), toolNames
 }
 
-// TestSSEWireReplayLiftsOfferedCallWithoutDialectOnTheWire replays a fragmented
-// upstream SSE turn through the full gateway handler. The offered call must arrive as a
-// structured tool call, and no byte of its text-form dialect may appear in any content
-// frame the client receives.
 func TestSSEWireReplayLiftsOfferedCallWithoutDialectOnTheWire(t *testing.T) {
 	up := httptest.NewServer(replaySSE(wireReplayContent))
 	defer up.Close()
-	// Open admission (the going-forward default): the strict legacy fixture refuses an
-	// unknown write footprint before the offered call can reach the wire.
 	srv := newTestServerWithConfig(t, Config{EngineID: "test", Model: "test-model", VDSO: true})
 	srv.planner = agent.NewHTTPPlanner(up.URL, "model", "")
 	ts := httptest.NewServer(srv.Handler())
@@ -115,9 +99,6 @@ func TestSSEWireReplayLiftsOfferedCallWithoutDialectOnTheWire(t *testing.T) {
 	}
 }
 
-// TestSSEWireReplayUnofferedCallNeverLeaksDialect replays the same fragmented turn with
-// no tool offered. The refused call's markup and arguments must not reach the wire, and
-// no structured tool call may be emitted.
 func TestSSEWireReplayUnofferedCallNeverLeaksDialect(t *testing.T) {
 	up := httptest.NewServer(replaySSE(wireReplayContent))
 	defer up.Close()

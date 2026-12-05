@@ -1,81 +1,5 @@
 package model
 
-// family_gptneox_cpu_oracle_test.go — the weight-free, checkpoint-independent CPU
-// numeric oracle for the GPT-NeoX family (#1271 Lane 1, support-maturity epic #1243).
-// Companion to family_cpu_oracle_test.go, which states the doctrine and carries the
-// OLMo2 (PostNorm) and Qwen2/3 (PreNorm) precedents. GPT-NeoX is the first
-// ParallelResidual family to get a reference, so the block dataflow below is
-// transcribed rather than adapted from either precedent.
-//
-// Independence discipline (family_cpu_oracle_test.go:13-24): the reference is a plain
-// scalar transcription of HuggingFace transformers/models/gpt_neox/
-// {modeling,modular,configuration}_gpt_neox.py. It reuses NONE of the production
-// machinery — tensors come straight out of the manifest bytes via cpuOracleTensor,
-// every matmul/norm/softmax/GELU is a naive in-order scalar loop, the fused
-// query_key_value tensor is re-split here from the SOURCE bytes rather than read back
-// out of materializeGPTNeoXQKVWeight's output, and the block dataflow is hardcoded to
-// GPT-NeoX's published topology instead of being routed through cfg.BlockTopology.
-//
-// What GPT-NeoX actually does, transcribed from the HF source (not from the family's
-// reputation):
-//
-//   - PARALLEL RESIDUAL (GPTNeoXLayer.forward, use_parallel_residual defaults True and
-//     is True on every published Pythia/GPT-NeoX checkpoint):
-//     hidden = mlp(post_attention_layernorm(x)) + attn(input_layernorm(x)) + x
-//     BOTH branches read the SAME input x. The MLP does NOT see the attention output —
-//     that is the serial PreNorm form and is a different model. The two norms are
-//     DISTINCT tensors, so a reference that reuses one norm for both branches, or that
-//     feeds attn's output into the MLP norm, diverges by O(0.1..1).
-//   - NORM: mean-subtracting nn.LayerNorm with a LEARNED WEIGHT AND BIAS (nn.LayerNorm
-//     defaults elementwise_affine=True and bias=True), NOT RMSNorm. All three sites —
-//     input_layernorm, post_attention_layernorm, final_layer_norm — carry a .bias.
-//     This is the axis config.go:627 turns on (cfg.LayerNorm), implemented by
-//     arch.go:483 layernorm().
-//   - FUSED QKV: one nn.Linear(hidden, 3*hidden) named attention.query_key_value.
-//     GPTNeoXAttention.forward views its output as (..., num_heads, 3*head_size) and
-//     then chunk(3, dim=-1), so the row layout is INTERLEAVED PER HEAD:
-//     [h0_q(hd) h0_k(hd) h0_v(hd) h1_q(hd) h1_k(hd) h1_v(hd) ...], NOT the contiguous
-//     [all_q | all_k | all_v] that Falcon/MPT-style fused tensors use. Head h's q rows
-//     start at h*3*hd, k at h*3*hd+hd, v at h*3*hd+2*hd. This is the split
-//     materialize.go:391 materializeGPTNeoXQKVWeight performs; the reference below
-//     re-derives it independently from the source tensor. Because head_size is defined
-//     as hidden_size // num_attention_heads and the projection is 3*hidden wide,
-//     GPT-NeoX structurally forces hidden == num_heads*head_dim and num_kv == num_q
-//     (no GQA) — unlike the OLMo2/Qwen fixtures, nH*hd cannot be made to differ from
-//     HiddenSize here.
-//   - PROJECTION BIAS: query_key_value and dense both carry bias=config.attention_bias,
-//     which defaults True; dense_h_to_4h and dense_4h_to_h are plain biased nn.Linear.
-//     Every projection in the fixture is therefore biased.
-//   - PARTIAL ROTARY: rotary_ndims = int(head_size * partial_rotary_factor), where
-//     configuration_gpt_neox.py:98 seeds partial_rotary_factor from the legacy
-//     rotary_pct key with default 0.25. apply_rotary_pos_emb splits q/k at
-//     rotary_ndims, rotates the leading slice with the non-interleaved rotate_half
-//     convention, and concatenates the untouched tail (query_pass/key_pass) back.
-//     TWO sub-facts matter: (a) the rotate_half pairing runs INSIDE the rotated slice
-//     (element j pairs with j + rotary_ndims/2, not j + head_dim/2), and (b) the
-//     inv_freq exponent DENOMINATOR is rotary_ndims, not head_dim —
-//     modular_gpt_neox.py:90-99 computes dim = int(head_dim * partial_rotary_factor)
-//     and then inv_freq = 1/base**(arange(0,dim,2)/dim), reusing the SAME dim for the
-//     range and the denominator. See the note on TestGPTNeoXCPUNumericOraclePartialRotary
-//     below: (b) is where production currently disagrees.
-//   - ATTENTION: causal, no GQA, scores scaled by head_size**-0.5 (the FULL head dim,
-//     not the rotary width), softmax in fp32.
-//   - MLP: the DENSE (non-gated) form dense_4h_to_h(act(dense_h_to_4h(x))) with
-//     act = hidden_act = "gelu" for the published checkpoints, which HF's ACT2FN maps
-//     to the EXACT erf GELU 0.5*x*(1+erf(x/sqrt2)) — not the tanh approximation.
-//     There is no up_proj and no SwiGLU multiply.
-//   - HEAD: embed_out is a separate nn.Linear(hidden, vocab, bias=False); Pythia does
-//     not tie it to embed_in.
-//
-// The fixture is built with synthBuildRaw on GPT-NeoX's REAL checkpoint names
-// (gpt_neox.embed_in.weight, gpt_neox.layers.N.attention.query_key_value.weight,
-// gpt_neox.final_layer_norm.bias, embed_out.weight, ...) and is loaded through
-// newModel so the production side goes through materializeGPTNeoXTensors' aliasing AND
-// the fused-QKV split — the reference never reads the split output. Every LayerNorm
-// weight gets a distinct NON-UNIT gain and every LayerNorm bias a distinct NON-ZERO
-// offset, so norm routing and bias application are numerically live rather than masked
-// by 1.0 / 0.0.
-
 import (
 	"encoding/binary"
 	"math"
@@ -84,8 +8,6 @@ import (
 	"testing"
 )
 
-// gptneoxOracleLayerNorm is the plain HF nn.LayerNorm: (x-mean)/sqrt(var+eps)*w + b,
-// with the biased (1/N) variance torch uses.
 func gptneoxOracleLayerNorm(x, w, b []float32, eps float32) []float32 {
 	var mean float32
 	for _, v := range x {
@@ -105,16 +27,11 @@ func gptneoxOracleLayerNorm(x, w, b []float32, eps float32) []float32 {
 	return out
 }
 
-// gptneoxOracleGeluErf is HF ACT2FN["gelu"] (GELUActivation): the EXACT erf GELU
-// 0.5*x*(1+erf(x/sqrt(2))). GPT-NeoX's hidden_act is "gelu", never "gelu_new".
 func gptneoxOracleGeluErf(z float32) float32 {
 	z64 := float64(z)
 	return float32(0.5 * z64 * (1 + math.Erf(z64/math.Sqrt2)))
 }
 
-// gptneoxOracleRotaryDim is HF's rotary_ndims = int(head_size * partial_rotary_factor).
-// A factor of 0 stands for "absent", which HF defaults to 1.0 (full rotary). Kept as a
-// local scalar so the reference never consults cfg.rotaryDim() (production machinery).
 func gptneoxOracleRotaryDim(hd int, factor float64) int {
 	if factor <= 0 || factor >= 1 {
 		return hd
@@ -122,11 +39,6 @@ func gptneoxOracleRotaryDim(hd int, factor float64) int {
 	return int(float64(hd) * factor)
 }
 
-// gptneoxOraclePartialRope rotates ONE head vector (length head_dim) in place at
-// position pos: the leading rot entries take HF's non-interleaved rotate_half rotation
-// with inv_freq[j] = base^-(2j/rot) — the denominator is the ROTARY width, exactly the
-// dim that _compute_default_rope_parameters divides by — and hv[rot:] is left as it was
-// (HF's query_pass / key_pass concatenated back unchanged).
 func gptneoxOraclePartialRope(hv []float32, pos, rot int, theta float64) {
 	half := rot / 2
 	for j := 0; j < half; j++ {
@@ -138,10 +50,6 @@ func gptneoxOraclePartialRope(hv []float32, pos, rot int, theta float64) {
 	}
 }
 
-// isGPTNeoXOracleNormTensor reports whether a fixture tensor is a LayerNorm weight or
-// bias (as opposed to a matmul weight or a projection bias). GPT-NeoX's final norm is
-// spelled final_layer_norm, so the shared isCPUOracleNormWeight suffix set does not
-// cover it.
 func isGPTNeoXOracleNormTensor(name string) (norm, bias bool) {
 	switch {
 	case strings.HasSuffix(name, "layernorm.weight"), strings.HasSuffix(name, "final_layer_norm.weight"):
@@ -152,12 +60,6 @@ func isGPTNeoXOracleNormTensor(name string) (norm, bias bool) {
 	return false, false
 }
 
-// gptneoxOracleCfg is the tiny GPT-NeoX fixture config. head_dim 16 with the family's
-// published rotary_pct 0.25 gives rotary_ndims 4 (half 2) — deliberately more than 2,
-// because at rotary_ndims==2 the single frequency is base^0==1 and BOTH the pairing
-// width and the inv_freq denominator become unobservable. HiddenSize == NumHeads*HeadDim
-// and NumKVHeads == NumHeads are structural for GPT-NeoX (see the header), not a
-// weakening of the fixture. partialRotary==0 builds the rotary_pct==1.0 lineage.
 func gptneoxOracleCfg(partialRotary float64) Config {
 	return Config{
 		HiddenSize:          64,
@@ -176,14 +78,8 @@ func gptneoxOracleCfg(partialRotary float64) Config {
 	}
 }
 
-// gptneoxLayerSrc is the SOURCE (checkpoint) prefix for layer l — the names a real
-// GPT-NeoX safetensors file carries, not the canonical model.layers.N.* the
-// materializer aliases them to.
 func gptneoxLayerSrc(l int) string { return "gpt_neox.layers." + strconv.Itoa(l) + "." }
 
-// newGPTNeoXOracleModel builds the fixture on GPT-NeoX's REAL tensor roster and loads
-// it through newModel, so the production side exercises materializeGPTNeoXTensors'
-// aliasing AND materializeGPTNeoXQKVWeight/Bias' interleaved fused-QKV split.
 func newGPTNeoXOracleModel(t *testing.T, partialRotary float64) *Model {
 	t.Helper()
 	cfg := gptneoxOracleCfg(partialRotary)
@@ -239,10 +135,6 @@ func newGPTNeoXOracleModel(t *testing.T, partialRotary float64) *Model {
 	return m
 }
 
-// gptneoxReference runs the independent GPT-NeoX forward: per-position logits for ids.
-// Every step is the HF GPTNeoXLayer dataflow, hardcoded — NOT routed through
-// cfg.BlockTopology, normCfg, ffnFor, rotaryDim, applyRopeRow or any other production
-// helper — and the fused query_key_value tensor is split here, from the source bytes.
 func gptneoxReference(t *testing.T, m *Model, ids []int) [][]float32 {
 	t.Helper()
 	cfg := m.Cfg
@@ -279,8 +171,6 @@ func gptneoxReference(t *testing.T, m *Model, ids []int) [][]float32 {
 		wDown := cpuOracleTensor(t, m, p+"mlp.dense_4h_to_h.weight")
 		bDown := cpuOracleTensor(t, m, p+"mlp.dense_4h_to_h.bias")
 
-		// --- fused QKV, per position, from input_layernorm(x). Head h occupies rows
-		// [h*3hd, h*3hd+3hd): q | k | v, interleaved (HF view(..., nH, 3*hd).chunk(3)).
 		qkv := make([][]float32, seq)
 		for tt := 0; tt < seq; tt++ {
 			xn := gptneoxOracleLayerNorm(x[tt], inW, inB, eps)
@@ -295,7 +185,6 @@ func gptneoxReference(t *testing.T, m *Model, ids []int) [][]float32 {
 			qkv[tt] = row
 		}
 
-		// --- causal attention. No GQA: query head h reads kv head h.
 		scale := float32(1.0 / math.Sqrt(float64(hd))) // head_size**-0.5, the FULL head dim
 		attnOut := make([][]float32, seq)
 		for tt := 0; tt < seq; tt++ {
@@ -326,7 +215,6 @@ func gptneoxReference(t *testing.T, m *Model, ids []int) [][]float32 {
 			attnOut[tt] = out
 		}
 
-		// --- MLP. PARALLEL RESIDUAL: this reads the ORIGINAL x, NOT x+attnOut.
 		mlpOut := make([][]float32, seq)
 		for tt := 0; tt < seq; tt++ {
 			xn := gptneoxOracleLayerNorm(x[tt], postW, postB, eps)
@@ -340,7 +228,6 @@ func gptneoxReference(t *testing.T, m *Model, ids []int) [][]float32 {
 			mlpOut[tt] = out
 		}
 
-		// hidden = mlp_output + attn_output + hidden_states (GPTNeoXLayer.forward)
 		for tt := 0; tt < seq; tt++ {
 			for i := 0; i < H; i++ {
 				x[tt][i] = mlpOut[tt][i] + attnOut[tt][i] + x[tt][i]
@@ -361,13 +248,10 @@ func gptneoxReference(t *testing.T, m *Model, ids []int) [][]float32 {
 
 var gptneoxOracleIDs = []int{3, 17, 5, 23, 41, 2, 19}
 
-// runGPTNeoXOracle compares the production cacheless Forward AND the cached
-// Prefill/Step decode path against the independent reference at every position.
 func runGPTNeoXOracle(t *testing.T, partialRotary float64) {
 	t.Helper()
 	m := newGPTNeoXOracleModel(t, partialRotary)
 
-	// The derivation must land the published GPT-NeoX axes — the reference hardcodes them.
 	if m.Cfg.BlockTopology != ParallelResidual {
 		t.Fatalf("gptneox derived topology = %v, want ParallelResidual", m.Cfg.BlockTopology)
 	}
@@ -380,8 +264,6 @@ func runGPTNeoXOracle(t *testing.T, partialRotary float64) {
 	if !m.Cfg.ActGeluErf {
 		t.Fatal("gptneox derived ActGeluErf = false, want true (hidden_act \"gelu\" is the exact erf GELU)")
 	}
-	// The fused query_key_value must actually have been split; otherwise the production
-	// side would be reading a tensor the reference never modelled.
 	if _, ok := m.manifest["model.layers.0.self_attn.q_proj.weight"]; !ok {
 		t.Fatal("fused attention.query_key_value was not split into self_attn.q_proj.weight")
 	}
@@ -396,9 +278,6 @@ func runGPTNeoXOracle(t *testing.T, partialRotary float64) {
 		}
 	}
 
-	// Cached decode path: Prefill then Step must match the reference at the same
-	// positions (the reference is cacheless, so Step(id) at position len(ids) is
-	// compared against a reference run over the extended prompt).
 	s := m.NewSession()
 	pf := s.Prefill(ids)
 	if d := cpuOracleMaxAbsDiff(pf, ref[len(ids)-1]); d > cpuOracleTol {
@@ -412,31 +291,10 @@ func runGPTNeoXOracle(t *testing.T, partialRotary float64) {
 	}
 }
 
-// TestGPTNeoXCPUNumericOracle is the GPT-NeoX×cpu M4 witness for the rotary_pct==1.0
-// lineage: the production forward must reproduce the independent HF-semantics
-// reference on every position within cpuOracleTol. It covers every family-defining
-// axis except the partial-rotary frequency table — the parallel residual, the two
-// distinct LayerNorms with learned bias, the interleaved fused-QKV split, the biased
-// dense/qkv/MLP projections, the exact-erf GELU dense MLP, and the untied embed_out
-// head. If this test reds, the honesty fence demotes the cell back to M3 (drop the
-// covmatrix OracleInCI bit with it).
 func TestGPTNeoXCPUNumericOracle(t *testing.T) {
 	runGPTNeoXOracle(t, 0) // partial_rotary_factor absent == HF default 1.0
 }
 
-// TestGPTNeoXCPUNumericOraclePartialRotary is the same witness at the family's
-// PUBLISHED geometry: rotary_pct 0.25, i.e. rotary_ndims 4 out of head_dim 16.
-//
-// This is the test that CAUGHT the partial-rotary inv_freq bug and now holds it fixed.
-// invFreqDenom special-cased only Qwen3.5-hybrid and MiniMax and otherwise returned
-// cfg.HeadDim, so production built inv_freq[j] = 1/theta^(2j/head_dim) while HF
-// (modular_gpt_neox.py:90-99, via modeling_rope_utils._compute_default_rope_parameters)
-// builds 1/theta^(2j/rotary_ndims). The ROTATED RANGE was right on both sides; only the
-// frequency table differed, by a factor of head_dim/rotary_ndims == 4 in the exponent,
-// which is why it survived every full-rotary test. invFreqDenom now returns c.rotaryDim()
-// on the fall-through, matching every HF partial-rotary family and llama.cpp's ggml_rope
-// (which divides by n_dims == rope.dimension_count). Denominator-only coverage lives in
-// rope_partial_rotary_denom_test.go; this test is the end-to-end half.
 func TestGPTNeoXCPUNumericOraclePartialRotary(t *testing.T) {
 	m := newGPTNeoXOracleModel(t, 0.25)
 	if got := gptneoxOracleRotaryDim(m.Cfg.HeadDim, m.Cfg.PartialRotaryFactor); got != 4 {
@@ -445,14 +303,6 @@ func TestGPTNeoXCPUNumericOraclePartialRotary(t *testing.T) {
 	runGPTNeoXOracle(t, 0.25)
 }
 
-// TestGPTNeoXCPUNumericOracleIsSensitive proves the comparison is non-vacuous:
-// perturbing ONE raw fixture element must move the compared logits far beyond the
-// tolerance. The tensors chosen are all ZERO-COPY ALIASES (materializeGPTNeoXTensors
-// only rewrites the manifest key), so both sides read the same bytes and the
-// perturbation is a genuine model change rather than an artefact of the fused-QKV
-// split's copied output. A LayerNorm BIAS and the untied head are included because a
-// reference that silently ignored the LN bias, or that tied the head to embed_in,
-// would stay green without them.
 func TestGPTNeoXCPUNumericOracleIsSensitive(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

@@ -8,15 +8,8 @@ import (
 	"sync/atomic"
 )
 
-// V41EngramPackedRowBytes is the packed on-disk width of one V4.1 Engram row:
-// 256 bytes of FP8 weights followed by 8 bytes of E8M0 scales.
 const V41EngramPackedRowBytes = 264
 
-// V41EngramF32RowBytes is the DEQUANTIZED width of one V4.1 Engram row when the
-// table is stored as Q2_K: one 256-element super-block per row (qkK), expanded to
-// little-endian float32 = qkK*4 = 1024 bytes. The published vcruz Q2_K artifact
-// uses this dialect; the loader's V41EngramQ2KOpen yields rows at this width, so
-// the forward must consume it beside the packed 264-byte dialect.
 const V41EngramF32RowBytes = qkK * 4
 
 // V41EngramStreamErrorKind classifies fail-closed Engram retrieval failures.
@@ -30,8 +23,6 @@ const (
 	V41EngramStreamBindingMismatch V41EngramStreamErrorKind = "binding_mismatch"
 )
 
-// V41EngramStreamError is returned for malformed geometry, invalid row ranges,
-// shard identity mismatches, and incomplete packed-row reads.
 type V41EngramStreamError struct {
 	Kind  V41EngramStreamErrorKind
 	Row   int
@@ -63,9 +54,6 @@ func (e *V41EngramStreamError) Unwrap() error {
 	return e.Err
 }
 
-// V41EngramShard describes the declared extent and identity of one packed row
-// shard. ID is observed metadata; ExpectedID is the identity requested by the
-// checkpoint index. Equality is checked, but no authentication is claimed.
 type V41EngramShard struct {
 	ID         string
 	ExpectedID string
@@ -80,17 +68,10 @@ type v41PackedEngramRowSource struct {
 	rowBytes int
 }
 
-// NewV41PackedEngramRowSource creates a packed 264-byte row reader over a
-// declared shard extent.
 func NewV41PackedEngramRowSource(reader io.ReaderAt, shard V41EngramShard) (V41EngramRowSource, error) {
 	return newV41PreparedEngramRowSource(reader, shard, V41EngramPackedRowBytes)
 }
 
-// newV41PreparedEngramRowSource is the width-parameterized prepared reader. It
-// validates the declared extent against rowBytes and reports the same width from
-// RowBytes(), so the same geometry contract serves both the packed (264) and
-// dequantized-f32 (1024) dialects. A width outside the two supported dialects is
-// refused before any IO, so an unknown dialect cannot be admitted by omission.
 func newV41PreparedEngramRowSource(reader io.ReaderAt, shard V41EngramShard, rowBytes int) (V41EngramRowSource, error) {
 	if rowBytes != V41EngramPackedRowBytes && rowBytes != V41EngramF32RowBytes {
 		return nil, &V41EngramStreamError{Kind: V41EngramStreamGeometry, Row: -1, Shard: shard.ID,
@@ -145,9 +126,6 @@ func (s *v41PackedEngramRowSource) ReadRows(start, count int, dst []byte) (int, 
 	return n, nil
 }
 
-// V41EngramSetCacheOptions configures a bounded set-associative row cache.
-// BudgetBytes bounds resident row payloads; zero means exactly Sets*Ways rows.
-// Set metadata, in-flight reads, and caller-owned output buffers are separate.
 type V41EngramSetCacheOptions struct {
 	TableRows   int
 	Sets        int
@@ -167,10 +145,6 @@ type v41EngramCacheSet struct {
 	next  int
 }
 
-// V41EngramSetCache is a bounded set-associative V41EngramRowSource. Backing
-// reads happen without a set lock, allowing colliding misses to overlap. Its
-// budget covers retained row payload only, excluding metadata, in-flight reads,
-// prefetch scratch, and caller-owned output.
 type V41EngramSetCache struct {
 	src        V41EngramRowSource
 	tableRows  int
@@ -242,8 +216,6 @@ func (c *V41EngramSetCache) ReadRows(start, count int, dst []byte) (int, error) 
 	return written, nil
 }
 
-// Prefetch resolves token-derived row addresses into the bounded cache without
-// changing Engram hash state.
 func (c *V41EngramSetCache) Prefetch(rows []uint32) error {
 	seen := make(map[uint32]struct{}, len(rows))
 	for _, row := range rows {
@@ -332,10 +304,6 @@ func (c *V41EngramSetCache) Stats() V41EngramStreamStats {
 	}
 }
 
-// V41EngramStream binds token hashing to packed-row prefetch and consume. The
-// constructor takes a snapshot of hash; later caller mutations cannot cross
-// session boundaries. This deliberately does not enable the guarded V4.1
-// native forward path.
 type V41EngramStream struct {
 	mu      sync.Mutex
 	hash    *V41EngramHashState
@@ -404,8 +372,6 @@ func (s *V41EngramStream) prefetchRows(rows []uint32) error {
 	return nil
 }
 
-// Consume hashes and gathers atomically: failed retrieval leaves live history
-// unchanged, so a caller can retry the same token chunk safely.
 func (s *V41EngramStream) Consume(tokens []int, mask []bool) ([][]byte, error) {
 	if s == nil {
 		return nil, &V41EngramStreamError{Kind: V41EngramStreamGeometry, Row: -1, Err: fmt.Errorf("nil stream")}

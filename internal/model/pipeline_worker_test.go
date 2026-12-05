@@ -13,27 +13,6 @@ import (
 	"time"
 )
 
-// pipeline_worker_test.go — the band-running worker serve loop gate (#30).
-//
-// pipeline_test.go's TestTCPTransportMatchesLocal proves the TRANSPORT is
-// interchangeable with the in-process path, but its peer is EchoFrames: the driver
-// (RunPipelineWith) still runs EVERY band in its own process, so PP is a proven
-// substrate, not a running multi-node engine. These tests close that gap. The remote
-// bands run ONLY inside ServeBand worker loops on the far end of a real loopback TCP
-// socket; the driver (RunPipelineAcrossWorkers) runs only the first stage. A
-// >=2-stage run is therefore a genuine cross-process pipeline, and its logits are
-// asserted bit-identical (max|Δ|=0) to the monolithic Forward — the shipped
-// correctness contract, now carried across the wire rather than across a slice.
-//
-// "Cross-process" here is loopback goroutines + real OS sockets, the same standard
-// the shipped TCPTransport test uses; separate OS processes are the deployment form
-// of the identical socket path.
-
-// runAcrossWorkers wires stages[1:] as ServeBand workers chained over loopback TCP
-// and drives stages[0] locally through RunPipelineAcrossWorkers, returning the last
-// stage's logits. Each worker runs its band ONLY in its own goroutine; the driver
-// never re-runs a remote band. Worker errors (other than a clean EOF on shutdown)
-// are surfaced through t after the run completes.
 func runAcrossWorkers(t *testing.T, ids []int, stages []PipelineStage) [][]float32 {
 	t.Helper()
 	if len(stages) < 2 {
@@ -41,8 +20,6 @@ func runAcrossWorkers(t *testing.T, ids []int, stages []PipelineStage) [][]float
 	}
 	workers := stages[1:]
 
-	// One listener per remote worker, all created before any goroutine dials, so the
-	// cascade of accept-then-dial down the chain cannot miss a not-yet-listening peer.
 	lns := make([]net.Listener, len(workers))
 	for i := range workers {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -89,8 +66,6 @@ func runAcrossWorkers(t *testing.T, ids []int, stages []PipelineStage) [][]float
 		wg.Wait()
 		t.Fatalf("RunPipelineAcrossWorkers: %v", err)
 	}
-	// Closing the head connection cascades EOF down the chain, so every ServeBand loop
-	// returns cleanly (nil); anything else is a real worker failure.
 	conn.Close()
 	wg.Wait()
 	close(werr)
@@ -102,8 +77,6 @@ func runAcrossWorkers(t *testing.T, ids []int, stages []PipelineStage) [][]float
 	return logits
 }
 
-// assertLogitsBitExact fails unless got and want are bit-exact (max|Δ|=0), the
-// shipped pipeline correctness contract reused here for the across-the-wire run.
 func assertLogitsBitExact(t *testing.T, got, want [][]float32) {
 	t.Helper()
 	if len(got) != len(want) {
@@ -129,11 +102,6 @@ func assertLogitsBitExact(t *testing.T, got, want [][]float32) {
 	}
 }
 
-// TestServeBandWorkerPipelineMatchesMonolithic is the headline #30 gate: a 2-stage
-// pipeline where stage B's band runs ONLY inside a ServeBand worker on the far end of
-// a loopback TCP socket produces logits bit-identical to the monolithic Forward. The
-// residency checks prove stage B genuinely ran from its own narrowed checkpoint, so a
-// bit-exact pass cannot be an artifact of the driver accidentally running a full model.
 func TestServeBandWorkerPipelineMatchesMonolithic(t *testing.T) {
 	dir, cfg := writeTinyGLMDsaShardedSafetensorsDirN(
 		t, "BF16", 3, []string{"full", "shared", "full"}, false, true, true, true)
@@ -148,7 +116,6 @@ func TestServeBandWorkerPipelineMatchesMonolithic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stage B load: %v", err)
 	}
-	// The worker (stage B) holds ONLY its band; the driver (stage A) holds ONLY its.
 	assertNoLayerTensors(t, "driver stage A", stageA, 2)
 	assertNoLayerTensors(t, "worker stage B", stageB, 0, 1)
 	if !hasAnyLayerTensor(stageB, 2) {
@@ -162,10 +129,6 @@ func TestServeBandWorkerPipelineMatchesMonolithic(t *testing.T) {
 	assertLogitsBitExact(t, logits, monoAct.Logits)
 }
 
-// TestNetworkStageTransportWorkerProcessGenerateMatchesSession is the #85
-// acceptance witness: the first GLM-DSA stage runs in the test process, the next
-// stage runs in a separate OS process reached over TCPTransport, and the generated
-// tokens match monolithic Session.Generate exactly.
 func TestNetworkStageTransportWorkerProcessGenerateMatchesSession(t *testing.T) {
 	dir, cfg := writeTinyGLMDsaShardedSafetensorsDirN(
 		t, "BF16", 3, []string{"full", "shared", "full"}, false, true, true, true)
@@ -266,11 +229,6 @@ func TestNetworkStageTransportWorkerProcessGenerateMatchesSession(t *testing.T) 
 	}
 }
 
-// TestNetworkStageTransportWorkerProcess is launched by
-// TestNetworkStageTransportWorkerProcessGenerateMatchesSession as a separate test
-// binary process. It loads only its assigned layer band, enforces that no
-// out-of-band layer tensors are resident in the worker process, then serves the
-// band over the same TCPTransport framing production uses.
 func TestNetworkStageTransportWorkerProcess(t *testing.T) {
 	if os.Getenv("FAK_PP_WORKER_PROCESS") != "1" {
 		return
@@ -333,11 +291,6 @@ func csvIntsEnv(t *testing.T, name string) []int {
 	return out
 }
 
-// TestServeBandThreeStageWorkerPipelineMatchesMonolithic exercises the interior-worker
-// relay path (a non-first, non-last ServeBand that forwards downstream and relays the
-// reply): a 3-stage pipeline over a 5-layer full,shared,full,shared,full checkpoint,
-// cut at the two full-indexer layers (2 and 4) so no IndexShare group crosses the wire,
-// is still bit-identical to the monolith — proving the chain composes beyond two stages.
 func TestServeBandThreeStageWorkerPipelineMatchesMonolithic(t *testing.T) {
 	dir, cfg := writeTinyGLMDsaShardedSafetensorsDirN(
 		t, "BF16", 5, []string{"full", "shared", "full", "shared", "full"}, false, true, true, true)
@@ -360,7 +313,6 @@ func TestServeBandThreeStageWorkerPipelineMatchesMonolithic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stage 2 load: %v", err)
 	}
-	// The interior worker (stage 1) holds only its band — it neither embeds nor heads.
 	assertNoLayerTensors(t, "interior stage 1", s1, 0, 1, 4)
 	if !hasAnyLayerTensor(s1, 2) || !hasAnyLayerTensor(s1, 3) {
 		t.Fatalf("interior stage 1 [2,4) is missing its band weights; nothing to run")
@@ -374,10 +326,6 @@ func TestServeBandThreeStageWorkerPipelineMatchesMonolithic(t *testing.T) {
 	assertLogitsBitExact(t, logits, monoAct.Logits)
 }
 
-// TestServeBandRejectsMisroutedFrame proves the worker's boundary-integrity check
-// fails closed: a frame whose resume-layer does not match the worker's band start is
-// rejected BEFORE ForwardBand runs, so a misrouted hidden state never runs a band
-// against the wrong layer. This is the worker-side mirror of handoff's gotLo check.
 func TestServeBandRejectsMisroutedFrame(t *testing.T) {
 	dir, cfg := writeTinyGLMDsaShardedSafetensorsDirN(
 		t, "BF16", 3, []string{"full", "shared", "full"}, false, true, true, true)
@@ -392,7 +340,6 @@ func TestServeBandRejectsMisroutedFrame(t *testing.T) {
 		done <- ServeBand(srv, PipelineStage{Spec: StageSpec{Lo: 2, Hi: 3, Last: true}, Model: stageB}, nil)
 	}()
 
-	// A well-formed hidden frame that resumes at layer 0, sent to a worker owning [2,3).
 	bad, err := MarshalHidden([][]float32{make([]float32, cfg.HiddenSize)}, 0)
 	if err != nil {
 		t.Fatalf("MarshalHidden: %v", err)

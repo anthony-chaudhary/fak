@@ -7,18 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model/ffn"
 )
 
-// weighted_expert_parity_test.go is the fak#13458 witness: the standard MoE
-// routed-expert loop and BOTH V4.1 full-forward accumulation branches now
-// delegate their elementwise weighted accumulation to the shared
-// ffn.AddScaled leaf instead of an inline `-= weight*src` loop. The migration
-// must be numerically invisible, so this file pins each migrated shape against
-// its pre-refactor inline arithmetic with math.Float32bits.
-
-// legacyRoutedDelta is the PRE-refactor body of the standard moeFFN routed
-// accumulation: run each selected expert's SwiGLU over xn and accumulate its
-// gate-weighted output into delta with the inline loop. The production
-// moeFFN.apply must match it bit for bit, because every named operation runs in
-// the identical order.
 func legacyRoutedDelta(m *Model, layer int, xn any, mat matKernel, picks []routePick) []float32 {
 	H := m.Cfg.HiddenSize
 	delta := make([]float32, H)
@@ -36,15 +24,6 @@ func legacyRoutedDelta(m *Model, layer int, xn any, mat matKernel, picks []route
 	return delta
 }
 
-// TestWeightedExpertAccumulationParity proves the shared accumulation leaf is
-// wired through the real consumers and changes no bit:
-//
-//  1. The standard MoE routed loop drives the REAL moeFFN.apply end to end and
-//     is bit-identical to its pre-refactor inline accumulation oracle.
-//  2. Each V4.1 full-forward accumulation branch (the device-gate/up handled arm
-//     and the generic host arm) accumulates a routed row with the same inline
-//     expression the migration replaced; the shared leaf reproduces it exactly
-//     for every pick, including signed zeros.
 func TestWeightedExpertAccumulationParity(t *testing.T) {
 	t.Run("standard moe routed loop", func(t *testing.T) {
 		cfg := moeCfgForTest()
@@ -69,9 +48,6 @@ func TestWeightedExpertAccumulationParity(t *testing.T) {
 
 	t.Run("v41 accumulation branches", func(t *testing.T) {
 		H := 96
-		// Two routed rows of the shape both V4.1 branches accumulate: the
-		// device-gate/up handled arm accumulates a down-projected row `y`; the
-		// generic arm accumulates the same-shaped row from its contract twin.
 		rows := [][]float32{
 			make([]float32, H),
 			make([]float32, H),

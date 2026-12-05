@@ -9,8 +9,6 @@ import (
 
 const retiredToolSearchBeta = "tool-search-2025-09-17"
 
-// filterRetiredAnthropicBetas removes protocol revisions Anthropic has retired while
-// preserving every other client-negotiated beta in its original order.
 func filterRetiredAnthropicBetas(raw string) string {
 	parts := strings.Split(raw, ",")
 	kept := parts[:0]
@@ -24,9 +22,6 @@ func filterRetiredAnthropicBetas(raw string) string {
 	return strings.Join(kept, ",")
 }
 
-// migrateRetiredToolSearch upgrades the retired Claude Code descriptor as one
-// protocol unit with the header filter above. The canonical Tools view intentionally
-// contains only function tools; Raw is the authoritative passthrough body.
 func migrateRetiredToolSearch(req *agent.AnthropicMessagesRequest) bool {
 	if req == nil || len(req.Raw) == 0 {
 		return false

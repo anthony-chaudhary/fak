@@ -5,13 +5,9 @@ import (
 	"testing"
 )
 
-// Every tree node's logits and feature taps equal a serial decode of its root
-// path bitwise, and committing one path (or none) leaves the host decoding
-// exactly as if only that path had ever been stepped.
 func TestInkling2TreeVerifyMatchesSerialDecode(t *testing.T) {
 	hp, w := inkling2TinyModel()
 	prefix := []int{1, 4, 2}
-	// Depth 4 crosses the 3-token sliding window and the 3-lag conv history.
 	nodes := []Inkling2TreeNode{{3, -1}, {5, 0}, {2, 0}, {7, 1}, {1, -1}, {6, 4}, {8, 3}, {9, 6}}
 	host := func() *Inkling2LoopHost {
 		h, err := NewInkling2LoopHost(hp, w)

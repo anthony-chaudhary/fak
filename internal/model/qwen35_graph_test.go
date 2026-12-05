@@ -7,12 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Restored from #9358 (e1a86a6ce, dropped by merge b4c39338d63) and extended for P-06
-// (fak#13985): the sigmoid output-gate and capture-legal GDN checks, the QSA depth bound,
-// private GDN state, and no model-side host read inside a captured hybrid step.
-
-// qwenGraphCore records graph capture calls over the Qwen GDN dispatch witness. The
-// capability mixins below compose the device paths each test backend advertises.
 type qwenGraphCore struct {
 	*recordingQwen35Backend
 	capturing, declined, gdnCaptureIllegal  bool
@@ -37,8 +31,6 @@ func (b *qwenGraphCore) GraphReset()                 { b.capturing = false; b.re
 func (b *qwenGraphCore) IsCapturing() bool           { return b.capturing }
 func (b *qwenGraphCore) Qwen35GDNCaptureLegal() bool { return !b.gdnCaptureIllegal }
 
-// Read counts model-side host reads made while a capture is open. Capability mixins read
-// through the embedded backend directly, so they are not counted.
 func (b *qwenGraphCore) Read(t compute.Tensor) []float32 {
 	if b.capturing {
 		b.reads++
@@ -108,15 +100,12 @@ func newTestQwenGraphBackend(m *Model) *testQwenGraphBackend {
 	return &testQwenGraphBackend{c, qwenRoPECap{c}, qwenSplitCap{c}, qwenSigmoidCap{c}}
 }
 
-// qwen35GraphTestCfg is the hybrid test geometry with partial RoPE, so the device
-// partial-RoPE capability is part of the predicate.
 func qwen35GraphTestCfg() Config {
 	cfg := qwen35HybridTestCfg()
 	cfg.PartialRotaryFactor = 0.25
 	return cfg
 }
 
-// testQwenReplaceStateBackend replaces in-place state mid-capture to trigger abort.
 type testQwenReplaceStateBackend struct {
 	*testQwenGraphBackend
 	replaceAt int
@@ -322,7 +311,6 @@ func TestQwen35HybridDecodeGraphAbortOnStateViolation(t *testing.T) {
 	if be.began != 0 {
 		t.Fatalf("warm step captured: began=%d", be.began)
 	}
-	// The warm step ran the 3 linear layers; the next step's first GDN call is the 4th.
 	be.replaceAt = be.gdnCalls + 1
 	panicked := false
 	func() {

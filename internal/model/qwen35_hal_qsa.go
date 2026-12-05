@@ -13,9 +13,6 @@ type qwen35QSAScratchPlan struct {
 	scratchBytes                                        int64
 }
 
-// planQwen35QSAScratch admits the existing host-assisted gather envelope before
-// any tensor readback or scratch mutation. Cache facts bound K/V allocation;
-// they do not establish physical cache residency or device execution.
 func planQwen35QSAScratch(be compute.Backend, totalTokens, hd, nH, nKV, grp int) (qwen35QSAScratchPlan, error) {
 	var plan qwen35QSAScratchPlan
 	if totalTokens < compute.QSADynamicGatingThreshold {
@@ -45,8 +42,6 @@ func planQwen35QSAScratch(be compute.Backend, totalTokens, hd, nH, nKV, grp int)
 	if w > maxElements/gatherTokens {
 		return plan, errors.New("model: QSA gather geometry overflows")
 	}
-	// Include grow's per-row headroom in the aggregate score size. Each score
-	// row is larger than a slice header, so this also bounds grow2D's outer slice.
 	if grp > maxElements/growCap(gatherTokens) {
 		return plan, errors.New("model: QSA score geometry overflows")
 	}
@@ -124,8 +119,6 @@ func (s *Session) qwen35QSASparseAttentionHAL(layer, kvLayer int, q compute.Tens
 		return compute.Tensor{}, errors.New("model: QSA dynamic gating bypassed")
 	}
 
-	// Contiguous gather: tile and align gathered rows into contiguous scratch buffers
-	// (2,048 top-k + 256 local tail, aligned to 256-wide tiles -> 2,304 tokens = 9 tiles).
 	if len(selectedBlocks) == 0 || len(selectedBlocks) > compute.QSAMaxGatherTokens/blockSize {
 		return compute.Tensor{}, errors.New("model: QSA block selection exceeds admitted gather envelope")
 	}
@@ -139,8 +132,6 @@ func (s *Session) qwen35QSASparseAttentionHAL(layer, kvLayer int, q compute.Tens
 		return compute.Tensor{}, errors.New("model: QSA scratch exceeds admitted gather envelope")
 	}
 
-	// Generic grow overallocates. Keep exact backing capacities, including when
-	// a session previously retained a larger gather, within the admitted bound.
 	if cap(hal.qsaGatheredK) != neededGatherLen {
 		hal.qsaGatheredK = make([]float32, neededGatherLen)
 	}

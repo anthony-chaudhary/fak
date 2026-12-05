@@ -1,27 +1,11 @@
 package model
 
-// v41_incremental_session_test.go — the fak#13313 independent regression for the
-// PRODUCTION activation of the incremental V4.1 decode route. It is authored
-// against the CONTRACT, not the implementation: after a Session.Prefill seeds a
-// plain-layer continuation state, Session.Step must advance ONE token through
-// the shadow incremental seam (forwardV41Step, #13311) instead of recomputing
-// the whole history, and must fall back to the historical full-history route
-// (with an explicit, observable status) whenever the session is not eligible.
-//
-// It reuses the production fixtures from v41_incremental_test.go (the plain
-// reduced model, the production prefill seed and the deterministic prefix
-// builder) so the comparison is against rows the model actually produces, and
-// the #13311 witness already pins the seam's own arithmetic.
-
 import (
 	"math"
 	"reflect"
 	"testing"
 )
 
-// v41SessionIncrementalCalls counts successful incremental production Steps via
-// the package probe. It returns a read function and a restore function so a test
-// can install the observer around a scoped sequence of Session.Step calls.
 func v41SessionIncrementalCalls(t *testing.T) (read func() int, restore func()) {
 	t.Helper()
 	prev := v41IncrementalStepProbe
@@ -30,14 +14,6 @@ func v41SessionIncrementalCalls(t *testing.T) (read func() int, restore func()) 
 	return func() int { return n }, func() { v41IncrementalStepProbe = prev }
 }
 
-// TestV41IncrementalSessionRoute proves the PRODUCTION Session.Step entry point
-// takes the incremental seam on a seeded plain-layer session and agrees with the
-// full-history reference: the probe fires once per Step, the logits match the
-// reference within a pre-declared tolerance, and the committed history and every
-// layer cursor advance by exactly one per Step. A snapshot of history alone is
-// not enough to reach this route — the incremental path requires the seeded
-// per-layer retained state, so a history-only state would fall back (covered by
-// TestV41IncrementalSessionFallback).
 func TestV41IncrementalSessionRoute(t *testing.T) {
 	const tol = 1e-6
 
@@ -104,18 +80,6 @@ func TestV41IncrementalSessionRoute(t *testing.T) {
 	}
 }
 
-// TestV41IncrementalSessionConstantWorkPerStep is the counter witness the leaf's
-// definition of done requires: across a short and a long prefix the per-step
-// work is CONSTANT — exactly cfg.NumLayers single-position layer calls each
-// Step, never proportional to the prefix length — while the full-history
-// reference the fallback would pay grows with the prefix. It drives the
-// PRODUCTION route by asserting the incremental probe fired, then counts the
-// incremental seam's own LayerCalls; a snapshot of history alone cannot reach
-// this route because a history-only state carries no seeded layer cursors.
-//
-// Prefix lengths stay at or below the retained ring width (v41WindowSize) minus
-// one: the ring is a fixed 128 rows and a step must fully retain its visible
-// causal window, so 120 is the longest prefix this fixture can step.
 func TestV41IncrementalSessionConstantWorkPerStep(t *testing.T) {
 	var (
 		refSeqByPrefix = map[int]int{}
@@ -132,7 +96,6 @@ func TestV41IncrementalSessionConstantWorkPerStep(t *testing.T) {
 			t.Fatalf("prefix %d: session is not incrementally eligible", prefixLen)
 		}
 
-		// The production Step must take the incremental route.
 		var fired int
 		prev := v41IncrementalStepProbe
 		v41IncrementalStepProbe = func() { fired++ }
@@ -142,11 +105,6 @@ func TestV41IncrementalSessionConstantWorkPerStep(t *testing.T) {
 			t.Fatalf("prefix %d: production Step fired the incremental probe %d times, want 1", prefixLen, fired)
 		}
 
-		// The incremental seam's own per-step layer fan-out is independent of the
-		// prefix: exactly NumLayers single-position calls, no replay of P. Measured
-		// on a fresh seeded state so the counter is not perturbed by the step
-		// above; a step that replayed P would fan out over len(history) positions
-		// instead of NumLayers.
 		m2 := v41IncrementalPlainModel(t, 2)
 		s2 := m2.NewSession()
 		s2.Prefill(prefix)
@@ -165,10 +123,6 @@ func TestV41IncrementalSessionConstantWorkPerStep(t *testing.T) {
 		}
 		callsByPrefix[prefixLen] = stats.LayerCalls
 
-		// The contrast: the full-history reference the fallback pays fans out over
-		// the WHOLE prefix, so its produced sequence length grows with the prefix.
-		// The incremental step's constant NumLayers fan-out above is therefore a
-		// real "does not replay P" property, not an artifact.
 		ref, err := m2.forwardV41(append(append([]int(nil), prefix...), tok), nil)
 		if err != nil {
 			t.Fatalf("prefix %d: full reference: %v", prefixLen, err)
@@ -179,9 +133,6 @@ func TestV41IncrementalSessionConstantWorkPerStep(t *testing.T) {
 		}
 		refSeqByPrefix[prefixLen] = ref.Seq
 
-		// A history-only state (the "snapshot" that omits the seeded per-layer
-		// retained state) is NOT eligible and must fall back, never silently
-		// produce an incremental hit.
 		historyOnly := &v41ForwardState{history: append([]int(nil), st2.history...)}
 		snap := &Session{M: m2, v41Forward: historyOnly}
 		if snap.v41IncrementalEligible() {
@@ -189,9 +140,6 @@ func TestV41IncrementalSessionConstantWorkPerStep(t *testing.T) {
 		}
 	}
 
-	// Constant work vs growing reference: the incremental step's layer fan-out is
-	// identical at both prefixes, while the fallback's full-history reference Seq
-	// grows with the prefix — the machine-checkable "does not replay P" witness.
 	if callsByPrefix[32] != callsByPrefix[120] {
 		t.Fatalf("LayerCalls differ by prefix: 32->%d, 120->%d", callsByPrefix[32], callsByPrefix[120])
 	}
@@ -203,11 +151,6 @@ func TestV41IncrementalSessionConstantWorkPerStep(t *testing.T) {
 		callsByPrefix[32], refSeqByPrefix[32], refSeqByPrefix[120])
 }
 
-// TestV41IncrementalSessionFallback distinguishes missing retained state and
-// an unsupported plan from the supported source/reader continuation. The
-// unseeded case remains runnable through the full-history fallback; malformed
-// configuration is only an eligibility refusal, not a promise it can execute.
-// Runtime is an estimate, not an executed witness.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=10s lane=default
 func TestV41IncrementalSessionFallback(t *testing.T) {
@@ -219,9 +162,6 @@ func TestV41IncrementalSessionFallback(t *testing.T) {
 		prefix, next := v41IncrementalPrefix(cfg, 8)
 		s.Prefill(prefix)
 
-		// Drop the last layer's seeded retained state: the session now holds a
-		// history-only continuation (the snapshot the leaf warns about) and must
-		// not be eligible.
 		last := cfg.NumLayers - 1
 		s.v41Forward.layers[last] = nil
 		if s.v41IncrementalEligible() {
@@ -244,9 +184,6 @@ func TestV41IncrementalSessionFallback(t *testing.T) {
 	})
 
 	t.Run("unsupported-plan", func(t *testing.T) {
-		// Supply real seeded temporal state so a missing layer cannot explain
-		// the rejection. Configure the unsupported model before its role map
-		// is resolved; never mutate the read-only cached role map.
 		seedModel := v41IncrementalPlainModel(t, 2)
 		prefix, _ := v41IncrementalPrefix(seedModel.Cfg, 8)
 		seed := v41IncrementalState(t, seedModel, prefix)
@@ -300,8 +237,6 @@ func TestV41IncrementalSessionFallback(t *testing.T) {
 	})
 }
 
-// assertV41LogitsParity compares one step's logits against the full-history
-// reference under a pre-declared tolerance.
 func assertV41LogitsParity(t *testing.T, m *Model, history []int, got []float32, tol float32) {
 	t.Helper()
 	want, err := m.forwardV41(history, nil)
@@ -323,12 +258,6 @@ func assertV41LogitsParity(t *testing.T, m *Model, history []int, got []float32,
 	}
 }
 
-// TestV41IncrementalSessionRetryAfterFailure proves the "retry after a failed
-// step behaves as if it never occurred" clause of the activation: a poisoned
-// layer cursor makes the incremental seam refuse with a typed
-// ErrV41ForwardStage, the production Step then falls back and commits exactly
-// one token (never two), and a freshly prefilled session advances incrementally
-// again for the same token with identical logits.
 func TestV41IncrementalSessionRetryAfterFailure(t *testing.T) {
 	m := v41IncrementalPlainModel(t, 2)
 	cfg := m.Cfg
@@ -337,9 +266,6 @@ func TestV41IncrementalSessionRetryAfterFailure(t *testing.T) {
 	prefix, next := v41IncrementalPrefix(cfg, 6)
 	s.Prefill(prefix)
 
-	// Poison the last layer's cursor so the incremental seam refuses inside the
-	// layer loop; the seam rolls the step back and the production route falls
-	// back to the full-history recompute for this one token.
 	last := cfg.NumLayers - 1
 	s.v41Forward.layerState(last).nextWindowPos = len(s.v41Forward.history) + 5
 
@@ -355,9 +281,6 @@ func TestV41IncrementalSessionRetryAfterFailure(t *testing.T) {
 		t.Fatalf("after fallback history = %v, want %v", s.v41Forward.history, want)
 	}
 
-	// A freshly prefilled session takes the incremental route for the same token
-	// and must produce identical logits — the fallback was exactly as if the
-	// failed incremental attempt never happened.
 	s2 := m.NewSession()
 	s2.Prefill(prefix)
 	if !s2.v41IncrementalEligible() {

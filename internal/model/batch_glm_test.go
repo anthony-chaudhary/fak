@@ -5,20 +5,6 @@ import (
 	"testing"
 )
 
-// batch_glm_test.go — GLM MoE native batched decode correctness.
-//
-// batchDecodeFastPathOK excludes any MoE config (batch.go: cfg.IsMoE()), so a GLM
-// model — MoE by construction — always takes BatchSession's per-user serial
-// fallback (Seqs[b].Step). That fallback IS the multi-user decode a DGX serves;
-// it was untested for GLM. This proves it is bit-identical to B independent
-// serial Sessions, so GLM native multi-user decode is correct today. The fused
-// MoE+DSA batch GEMM (the aggregate-throughput speedup) is the remaining lever
-// (GLM-5.2-NATIVE-ENGINE-GAP gap #6 / #4) and is a SPEED change over this proven
-// CORRECTNESS baseline, not a behavior change.
-
-// TestGLMMoeBatchedDecodeMatchesSerial runs B GLM-MoE users through one
-// BatchSession (PrefillEach + StepBatch) and asserts bit-identical logits to B
-// independent serial Sessions, across prefill and several decode steps.
 func TestGLMMoeBatchedDecodeMatchesSerial(t *testing.T) {
 	cfg := Config{
 		HiddenSize: 64, NumLayers: 3, NumHeads: 4, NumKVHeads: 2, HeadDim: 16,
@@ -28,8 +14,6 @@ func TestGLMMoeBatchedDecodeMatchesSerial(t *testing.T) {
 		ModelType: "glm_moe", Architectures: []string{"GlmMoeForCausalLM"},
 	}
 	m := NewSyntheticMoE(cfg)
-	// Synthetic experts are float-backed, so this also witnesses the host fallback
-	// when no resident Q4_K gate/up tensors are available.
 	if len(m.q4kw) != 0 || len(m.kqw) != 0 {
 		t.Fatalf("synthetic GLM unexpectedly has quantized expert weights")
 	}
@@ -42,8 +26,6 @@ func TestGLMMoeBatchedDecodeMatchesSerial(t *testing.T) {
 	V := cfg.VocabSize
 	B := 5
 
-	// Distinct prompts of distinct lengths => users sit at distinct absolute
-	// positions, exercising per-user RoPE and per-user cache-length attention.
 	prompts := make([][]int, B)
 	for b := 0; b < B; b++ {
 		n := 3 + b*2
@@ -54,7 +36,6 @@ func TestGLMMoeBatchedDecodeMatchesSerial(t *testing.T) {
 		prompts[b] = p
 	}
 
-	// Reference: B independent serial sessions.
 	ref := make([]*Session, B)
 	refLogits := make([][]float32, B)
 	for b := 0; b < B; b++ {
@@ -62,7 +43,6 @@ func TestGLMMoeBatchedDecodeMatchesSerial(t *testing.T) {
 		refLogits[b] = ref[b].Prefill(prompts[b])
 	}
 
-	// Batch: one BatchSession over the same prompts.
 	bs := m.NewBatchSession(B)
 	batLogits := bs.PrefillEach(prompts)
 
@@ -82,7 +62,6 @@ func TestGLMMoeBatchedDecodeMatchesSerial(t *testing.T) {
 	}
 	assertBitEqual(0, refLogits, batLogits)
 
-	// Several lockstep decode steps; each user feeds a distinct id per step.
 	for step := 1; step <= 4; step++ {
 		ids := make([]int, B)
 		for b := 0; b < B; b++ {
@@ -97,20 +76,6 @@ func TestGLMMoeBatchedDecodeMatchesSerial(t *testing.T) {
 	}
 }
 
-// TestGLMDsaBatchedDecodeMatchesSerial is the GLM-5.2 (glm_moe_dsa) analogue of the
-// dense-MoE test above. It exercises the ACTUAL GLM-5.2 attention architecture — MLA
-// (q_a/q_b/kv_a/kv_b) + Dynamic Sparse Attention with a learned indexer + IndexShare —
-// through BatchSession, where the prior test only covered the standard-attention
-// GLM-MoE FFN.
-//
-// This is also a regression test for a real mis-routing bug. The batch fast-path gate
-// excluded MoE configs but NOT the GLM-DSA attention arch, so a DENSE glm_moe_dsa (the
-// synthetic / cmd/pipelinegen form, NumExperts==0) satisfied batchPreNormFastPathOK and
-// was routed onto the standard q/k/v panel GEMM, which panics on the q_proj weight a
-// GLM-DSA checkpoint does not have. Real GLM-5.2 is MoE and so escaped only incidentally;
-// the fix excludes isGLMMoeDsa() explicitly. This test pins that both the dense and the
-// MoE GLM-DSA forms take the per-user serial path and stay bit-identical to independent
-// Sessions across prefill + several decode steps, at distinct per-user positions.
 func TestGLMDsaBatchedDecodeMatchesSerial(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -137,8 +102,6 @@ func TestGLMDsaBatchedDecodeMatchesSerial(t *testing.T) {
 			if !cfg.isGLMMoeDsa() {
 				t.Fatalf("config is not glm_moe_dsa")
 			}
-			// The whole point: GLM-DSA must NOT be on the shared-panel fast path (its
-			// MLA + sparse attention is not the standard q/k/v the panel GEMM assumes).
 			if batchDecodeFastPathOK(cfg, false) || batchRectFastPathOK(cfg, false) {
 				t.Fatalf("glm_moe_dsa (%s) unexpectedly on a batch fast path; it must take the serial fallback", tc.name)
 			}
@@ -147,9 +110,6 @@ func TestGLMDsaBatchedDecodeMatchesSerial(t *testing.T) {
 			V := cfg.VocabSize
 			B := 5
 
-			// Distinct prompts of distinct lengths => users sit at distinct absolute
-			// positions, exercising per-user RoPE + per-user DSA top-k over each user's
-			// own index/KV cache length.
 			prompts := make([][]int, B)
 			for b := 0; b < B; b++ {
 				n := 3 + b*2
@@ -160,7 +120,6 @@ func TestGLMDsaBatchedDecodeMatchesSerial(t *testing.T) {
 				prompts[b] = p
 			}
 
-			// Reference: B independent serial GLM-DSA sessions.
 			ref := make([]*Session, B)
 			refLogits := make([][]float32, B)
 			for b := 0; b < B; b++ {
@@ -168,7 +127,6 @@ func TestGLMDsaBatchedDecodeMatchesSerial(t *testing.T) {
 				refLogits[b] = ref[b].Prefill(prompts[b])
 			}
 
-			// Batch: one BatchSession over the same prompts (takes the serial fallback).
 			bs := m.NewBatchSession(B)
 			batLogits := bs.PrefillEach(prompts)
 
@@ -204,11 +162,6 @@ func TestGLMDsaBatchedDecodeMatchesSerial(t *testing.T) {
 	}
 }
 
-// TestGLMDsaGenerateBatchMatchesSerial closes the loop on GLM-5.2 multi-user serving: the
-// lockstep greedy GenerateBatch (PrefillEach + StepBatch + per-user argmax feedback) must
-// yield, per user, the EXACT token sequence a serial Session.Generate produces. This is the
-// end-to-end analogue of TestGenerateBatchMatchesSerial for the glm_moe_dsa (MLA + DSA)
-// arch — the real serving path fleetserve runs, output-identical to running each user alone.
 func TestGLMDsaGenerateBatchMatchesSerial(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

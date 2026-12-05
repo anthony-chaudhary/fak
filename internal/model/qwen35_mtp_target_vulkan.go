@@ -61,9 +61,6 @@ func qwen35MTPDepthNTargetHasEvaluatedPrefix(target *Session, prefix []int) bool
 	return true
 }
 
-// qwen35MTPPrepareTargetCapture publishes capture only after resident draft
-// construction succeeds. A warm/restored target is accepted only when every
-// resident position already has exact raw-hidden and token lineage.
 func qwen35MTPPrepareTargetCapture(target *Session) error {
 	resident := qwen35MTPResidentPrefixLen(target)
 	target.targetHiddenMu.Lock()
@@ -103,11 +100,6 @@ func qwen35MTPPrepareTargetCapture(target *Session) error {
 	return nil
 }
 
-// qwen35MTPResidentTargetBackend names the resident backends whose sequence
-// operation may serve as the MTP verify target. Naming a backend here admits
-// nothing by itself: validateQwen35MTPVulkanTarget still requires every resident
-// capability below, so a backend that has not implemented raw-hidden capture
-// or prefix replay keeps refusing with a typed downgrade.
 func qwen35MTPResidentTargetBackend(name string) bool {
 	name = strings.TrimSpace(name)
 	return strings.EqualFold(name, "vulkan") || strings.EqualFold(name, "cuda")

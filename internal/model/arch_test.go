@@ -8,21 +8,6 @@ import (
 	"testing"
 )
 
-// arch_test.go — gates for the Stage-2 mechanical arch axes (MODEL-ARCH-SEAM.md §6).
-//
-// Two gates, matching the issue's acceptance:
-//
-//  (a) TestArchLlamaNoOp — the load-bearing Llama-invariance gate. With every new Arch
-//      field at its Llama default, the forward/prefill/decode outputs are bit-identical
-//      (Float32bits equality) to the pre-Stage-2 legacy reference. This is the proof the
-//      mechanical axes are no-ops on Llama, so R2/R14 stay max|Δ|=0 by construction.
-//
-//  (b) one test per new axis, exercising its path on a synthetic config and asserting the
-//      flag actually changes the result (so the hook is wired, not dead) AND that the axis
-//      helper computes the documented transform.
-
-// llamaArchConfig is the tiny synthetic Config used across these tests, with every
-// Stage-2 axis at its Llama default (off / identity).
 func llamaArchConfig() Config {
 	return Config{
 		HiddenSize:        32,
@@ -39,32 +24,17 @@ func llamaArchConfig() Config {
 	}
 }
 
-// archTestCfg is the small synthetic config the block-topology tests run on. It
-// needs no weights (NewSynthetic) — the wiring property "topology X composes the
-// norm/residual graph as specified" is structural, not numeric, exactly like the
-// SEAM-0 refactor-equivalence gate (refactor_test.go). Per-family NUMERIC
-// correctness still needs a re-exported HF oracle (MODEL-ARCH-SEAM §7.1).
 func archTestCfg(topo BlockTopology) Config {
 	cfg := llamaArchConfig()
 	cfg.BlockTopology = topo
 	return cfg
 }
 
-// ---- (a) Llama no-op gate ---------------------------------------------------------
-
-// TestArchLlamaNoOp asserts that with all Stage-2 axes at their Llama defaults, the
-// production forward pass (Forward, Prefill, Step) is byte-for-byte identical to the
-// legacy pre-Stage-2 reference. The legacy reference (legacyTokenHiddenF32ForTest,
-// kept in refactor_test.go) intentionally uses the OLD primitives — plain rmsnorm,
-// silu, 1/sqrt(headDim), all-or-nothing AttentionBias, no qk-norm/softcap/scale — so
-// equality here proves the new config-driven helpers lower to exactly the old code on
-// Llama. max|Δ|=0 by construction.
 func TestArchLlamaNoOp(t *testing.T) {
 	cfg := llamaArchConfig()
 	m := NewSynthetic(cfg)
 	prompt := []int{3, 17, 5, 23, 41, 2, 19}
 
-	// Prefill (production blockStep/prefillBatched) vs the legacy per-token loop.
 	cur := m.NewSession()
 	legacy := m.NewSession()
 	curLogits := cur.Prefill(prompt)
@@ -72,7 +42,6 @@ func TestArchLlamaNoOp(t *testing.T) {
 	assertFloat32BitsEqual(t, "llama no-op prefill logits", legacyLogits, curLogits)
 	assertKVCacheBitsEqual(t, "llama no-op prefill", legacy.Cache, cur.Cache)
 
-	// A few decode steps.
 	for step, id := range []int{11, 29, 7, 13} {
 		curLogits = cur.Step(id)
 		legacyX := legacyTokenHiddenF32ForTest(legacy, id, legacy.Cache.Len())
@@ -81,10 +50,6 @@ func TestArchLlamaNoOp(t *testing.T) {
 		assertKVCacheBitsEqual(t, "llama no-op decode step "+itoa(step), legacy.Cache, cur.Cache)
 	}
 
-	// The cacheless Forward (the oracle path) must also be bit-stable: a Llama config with
-	// the axes present must equal one numerically — exercised here by confirming Forward's
-	// last-position logits equal a fresh prefill's (they share the same math), which already
-	// holds in the existing suite; here we additionally assert the axis helpers are identity.
 	if got := cfg.attnScale(); got != float32(1.0/math.Sqrt(float64(cfg.HeadDim))) {
 		t.Fatalf("llama attnScale = %v, want 1/sqrt(headDim)", got)
 	}
@@ -93,8 +58,6 @@ func TestArchLlamaNoOp(t *testing.T) {
 	}
 }
 
-// TestArchAxisFieldsDefaultLlama is a cheap guard that the zero-value Config is the Llama
-// no-op for every helper, so a future field addition that forgets a default is caught.
 func TestArchAxisFieldsDefaultLlama(t *testing.T) {
 	var cfg Config
 	cfg.HeadDim = 8
@@ -117,10 +80,6 @@ func TestArchAxisFieldsDefaultLlama(t *testing.T) {
 	}
 }
 
-// ---- (b) per-axis tests -----------------------------------------------------------
-
-// TestRopeScalingLlama3 checks the llama3 piecewise inv_freq rescale: low-freq bands are
-// divided by factor, high-freq bands untouched, and the default (none) is the identity.
 func TestRopeScalingLlama3(t *testing.T) {
 	base := Config{HeadDim: 16, RopeTheta: 500000}
 	bare := invFreq(base, 0)
@@ -144,19 +103,16 @@ func TestRopeScalingLlama3(t *testing.T) {
 		wavelen := 2 * math.Pi / bare[j]
 		switch {
 		case wavelen > lowWavelen:
-			// low-frequency (long wavelength): must be divided by factor.
 			want := bare[j] / scaled.RopeFactor
 			if math.Abs(got[j]-want) > 1e-12 {
 				t.Fatalf("low-freq inv[%d] = %v, want %v", j, got[j], want)
 			}
 			changed = true
 		case wavelen < highWavelen:
-			// high-frequency (short wavelength): untouched.
 			if got[j] != bare[j] {
 				t.Fatalf("high-freq inv[%d] changed %v -> %v (should be bare)", j, bare[j], got[j])
 			}
 		default:
-			// interpolation band: strictly between bare/factor and bare.
 			lo, hi := bare[j]/scaled.RopeFactor, bare[j]
 			if got[j] < math.Min(lo, hi)-1e-9 || got[j] > math.Max(lo, hi)+1e-9 {
 				t.Fatalf("interp inv[%d] = %v, out of [%v,%v]", j, got[j], lo, hi)
@@ -168,7 +124,6 @@ func TestRopeScalingLlama3(t *testing.T) {
 		t.Fatal("llama3 scaling left every inv_freq element unchanged — band thresholds wrong")
 	}
 
-	// Misconfigured llama3 (missing factor) must fail safe to bare, not divide by zero.
 	bad := base
 	bad.RopeScaling = "llama3"
 	badInv := invFreq(bad, 0)
@@ -179,7 +134,6 @@ func TestRopeScalingLlama3(t *testing.T) {
 	}
 }
 
-// TestEOSListLoader checks the scalar-or-list eos_token_id loader and set-membership.
 func TestEOSListLoader(t *testing.T) {
 	var listCfg Config
 	if err := listCfg.UnmarshalJSON([]byte(`{"hidden_size":4,"eos_token_id":[128001,128008,128009]}`)); err != nil {
@@ -205,16 +159,12 @@ func TestEOSListLoader(t *testing.T) {
 		t.Fatalf("scalar eos membership wrong: id=%d", scalarCfg.EOSTokenID)
 	}
 
-	// Struct-literal -1 (the "never early-stop" convention) must never match a real id.
 	noStop := Config{EOSTokenID: -1}
 	if noStop.IsEOS(0) || noStop.IsEOS(255) {
 		t.Fatal("EOSTokenID=-1 should never report EOS")
 	}
 }
 
-// TestConfigJSONRoundTrip checks a representative config.json (the shape export_oracle.py
-// writes) loads every base field plus the flattened rope-scaling + eos-list. This locks
-// the loader contract because the real export is gitignored / absent in CI.
 func TestConfigJSONRoundTrip(t *testing.T) {
 	js := `{
 		"hidden_size": 576, "num_hidden_layers": 30, "num_attention_heads": 9,
@@ -244,7 +194,6 @@ func TestConfigJSONRoundTrip(t *testing.T) {
 	}
 }
 
-// TestQueryPreAttnScalar checks the per-head attention-scale override (Gemma).
 func TestQueryPreAttnScalar(t *testing.T) {
 	cfg := Config{HeadDim: 64}
 	if cfg.attnScale() != float32(1.0/math.Sqrt(64)) {
@@ -256,8 +205,6 @@ func TestQueryPreAttnScalar(t *testing.T) {
 	}
 }
 
-// TestNormGain1p checks the (1+w) RMSNorm gain (Gemma) differs from plain RMSNorm and is
-// exactly (1+w) scaled.
 func TestNormGain1p(t *testing.T) {
 	x := []float32{1, 2, 3, 4}
 	w := []float32{0.1, -0.2, 0.3, 0.5}
@@ -267,8 +214,6 @@ func TestNormGain1p(t *testing.T) {
 	cfg := Config{NormGain1p: true}
 	gain := rmsnormCfg(x, w, eps, cfg)
 
-	// gain[i] should equal plain[i] * (1+w[i]) / w[i] only loosely; assert directly that
-	// gain reproduces the (1+w) formula and differs from plain.
 	var ss float32
 	for _, v := range x {
 		ss += v * v
@@ -288,7 +233,6 @@ func TestNormGain1p(t *testing.T) {
 		t.Fatal("NormGain1p produced the same output as plain RMSNorm")
 	}
 
-	// off-by-default: NormGain1p=false must equal plain rmsnorm bit-for-bit.
 	off := rmsnormCfg(x, w, eps, Config{})
 	assertFloat32BitsEqual(t, "norm gain off == plain", plain, off)
 }
@@ -323,8 +267,6 @@ func TestLayerNormAxis(t *testing.T) {
 	}
 }
 
-// TestActGeluTanh checks the GeGLU-tanh activation differs from SiLU and matches the
-// tanh-approx GELU formula.
 func TestActGeluTanh(t *testing.T) {
 	cfg := Config{ActGeluTanh: true}
 	for _, z := range []float32{-2, -0.5, 0, 0.5, 2, 3.3} {
@@ -333,7 +275,6 @@ func TestActGeluTanh(t *testing.T) {
 		if got != want {
 			t.Fatalf("act(%v) = %v, want geluTanh %v", z, got, want)
 		}
-		// closed-form spot check against the documented formula.
 		x := float64(z)
 		ref := 0.5 * x * (1 + math.Tanh(0.7978845608028654*(x+0.044715*x*x*x)))
 		if math.Abs(float64(got)-ref) > 1e-6 {
@@ -357,23 +298,19 @@ func TestActGeluErf(t *testing.T) {
 	}
 }
 
-// TestSoftcap checks the tanh soft-cap is identity at cap<=0 and saturates toward cap.
 func TestSoftcap(t *testing.T) {
 	if softcap(10, 0) != 10 || softcap(-10, -1) != -10 {
 		t.Fatal("softcap with cap<=0 must be identity")
 	}
 	const cap = 5.0
-	// large input saturates to the cap magnitude (tanh -> 1).
 	if got := softcap(1000, cap); got > cap+1e-4 || got < cap-1e-3 {
 		t.Fatalf("softcap(1000,5) = %v, want ~5", got)
 	}
-	// small input ~ linear.
 	if got := softcap(0.001, cap); math.Abs(float64(got-0.001)) > 1e-4 {
 		t.Fatalf("softcap(0.001,5) = %v, want ~0.001", got)
 	}
 }
 
-// TestEmbedAndLogitScale checks embed-scale (Gemma) and logit-scale (Cohere).
 func TestEmbedAndLogitScale(t *testing.T) {
 	x := []float32{1, 2, 3, 4}
 	cp := append([]float32(nil), x...)
@@ -383,7 +320,6 @@ func TestEmbedAndLogitScale(t *testing.T) {
 			t.Fatalf("embed scale x[%d] = %v, want %v", i, cp[i], x[i]*2)
 		}
 	}
-	// default (0 or 1) = identity.
 	id := append([]float32(nil), x...)
 	scaleEmbedInPlace(id, Config{})
 	assertFloat32BitsEqual(t, "embed scale identity", x, id)
@@ -395,18 +331,9 @@ func TestEmbedAndLogitScale(t *testing.T) {
 	}
 }
 
-// ---- synthetic models with optional tensors (bias / qk-norm) ----------------------
-
-// newSyntheticExtra builds a synthetic model and APPENDS the named extra tensors (e.g.
-// q/k/v bias, q/k_norm) so the presence-driven bias and qk-norm paths can run. The base
-// weights are identical to NewSynthetic; the extras are filled from a fixed LCG.
 func newSyntheticExtra(cfg Config, extra map[string][]int) *Model {
 	m := NewSynthetic(cfg)
 	off := len(m.raw)
-	// Iterate in sorted name order so the layout is deterministic regardless of Go's
-	// randomized map iteration, and seed each tensor's fill from its NAME so two models
-	// with the same extra-tensor set get byte-identical extras (the bias-flag equality
-	// test relies on this).
 	names := make([]string, 0, len(extra))
 	for name := range extra {
 		names = append(names, name)
@@ -430,7 +357,6 @@ func newSyntheticExtra(cfg Config, extra map[string][]int) *Model {
 		buf := make([]byte, n*4)
 		for i := 0; i < n; i++ {
 			v := next() * 0.1
-			// qk-norm weights centered near 1 so the norm is well-conditioned.
 			if strings.HasSuffix(name, "_norm.weight") {
 				v = 1 + v*0.1
 			}
@@ -443,9 +369,6 @@ func newSyntheticExtra(cfg Config, extra map[string][]int) *Model {
 	return m
 }
 
-// TestPerProjectionBias exercises presence-driven bias: with the flag off but bias
-// tensors present, bias is still applied (and changes the output); with no bias tensors,
-// it is a no-op.
 func TestPerProjectionBias(t *testing.T) {
 	cfg := llamaArchConfig()
 	hd, nH, nKV := cfg.HeadDim, cfg.NumHeads, cfg.NumKVHeads
@@ -466,8 +389,6 @@ func TestPerProjectionBias(t *testing.T) {
 		t.Fatal("presence-driven bias did not change the output despite bias tensors present")
 	}
 
-	// With the explicit AttentionBias flag, the same tensors must give the same result as
-	// presence-driven (both add all three).
 	cfgFlag := cfg
 	cfgFlag.AttentionBias = true
 	withFlag := newSyntheticExtra(cfgFlag, extra)
@@ -475,9 +396,6 @@ func TestPerProjectionBias(t *testing.T) {
 	assertFloat32BitsEqual(t, "flag bias == presence bias", a, c)
 }
 
-// TestQKNorm exercises the per-head qk-norm path: it changes the output, and the cached
-// Kraw stays POST-qk-norm/PRE-RoPE so eviction repositioning is still bit-exact (decode
-// after a prefill equals a recompute).
 func TestQKNorm(t *testing.T) {
 	cfg := llamaArchConfig()
 	cfg.QKNorm = true
@@ -490,7 +408,6 @@ func TestQKNorm(t *testing.T) {
 	}
 	m := newSyntheticExtra(cfg, extra)
 
-	// off-config baseline (no qk-norm).
 	cfgOff := cfg
 	cfgOff.QKNorm = false
 	mOff := newSyntheticExtra(cfgOff, extra)
@@ -503,8 +420,6 @@ func TestQKNorm(t *testing.T) {
 		t.Fatal("qk-norm did not change the output")
 	}
 
-	// R2 analogue under qk-norm: cached decode == full prefill. Prefill k tokens, then
-	// decode the rest one at a time; compare to a single full prefill's last logits.
 	full := m.NewSession().Prefill(prompt)
 	s := m.NewSession()
 	s.Prefill(prompt[:3])
@@ -512,7 +427,6 @@ func TestQKNorm(t *testing.T) {
 	for _, id := range prompt[3:] {
 		stepLogits = s.Step(id)
 	}
-	// stepLogits is the distribution AFTER the last prompt token, same as full prefill.
 	assertFloat32BitsEqual(t, "qk-norm cached-decode == prefill", full, stepLogits)
 }
 
@@ -564,8 +478,6 @@ func TestAlibiScoreBias(t *testing.T) {
 	got0 := cfg.alibiScoreBias(0, 0, keyLen)
 	got1 := cfg.alibiScoreBias(1, 0, keyLen)
 	got2 := cfg.alibiScoreBias(2, 0, keyLen)
-	// For three heads HF first builds four slopes, then reorders odd indices before even:
-	// [2^-4, 2^-8, 2^-2]. Bias at key 0 is slope*(0-keyLen+1).
 	want0 := float32(math.Pow(2, -4) * float64(1-keyLen))
 	want1 := float32(math.Pow(2, -8) * float64(1-keyLen))
 	want2 := float32(math.Pow(2, -2) * float64(1-keyLen))
@@ -625,9 +537,6 @@ func TestAttentionSinkSoftmaxDropsSink(t *testing.T) {
 	}
 }
 
-// TestGemmaStackChangesOutput exercises the Gemma mechanical stack together (norm-gain,
-// gelu-tanh, embed-scale, per-head scale, soft-caps) and asserts the result is finite and
-// differs from Llama — a smoke gate that the combined path runs end-to-end.
 func TestGemmaStackChangesOutput(t *testing.T) {
 	cfg := llamaArchConfig()
 	llama := NewSynthetic(cfg).NewSession().Prefill([]int{1, 2, 3, 4, 5})
@@ -648,7 +557,6 @@ func TestGemmaStackChangesOutput(t *testing.T) {
 		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
 			t.Fatalf("gemma logit[%d] = %v (non-finite)", i, v)
 		}
-		// logit soft-cap clamps |logit| < cap.
 		if math.Abs(float64(v)) > 30+1e-3 {
 			t.Fatalf("gemma logit[%d] = %v exceeds logit softcap 30", i, v)
 		}
@@ -673,17 +581,9 @@ func float32BitsEqual(a, b []float32) bool {
 var archPrompt = []int{3, 17, 5, 23, 41, 2, 19}
 var archDecode = []int{11, 29, 7}
 
-// TestBlockTopologyPreNormNoOp is the load-bearing no-op gate: an EXPLICIT PreNorm
-// config must be byte-for-byte identical to today's pre-axis decoder block, for
-// both prefill logits and every KV-cache byte, across prefill and decode. The
-// legacy reference (legacyTokenHiddenF32ForTest) is the hand-copied block as it
-// existed before the topology axis, so max|Δ|=0 here proves the dispatch lowers
-// PreNorm to the verbatim Llama path — the crown-jewel R2/R14 contract is untouched.
 func TestBlockTopologyPreNormNoOp(t *testing.T) {
 	m := NewSynthetic(archTestCfg(PreNorm))
 
-	// Sanity: PreNorm is the zero value, so a config that never sets the field is
-	// the same topology — the no-op holds for every existing export by construction.
 	if (Config{}).BlockTopology != PreNorm {
 		t.Fatalf("zero-value BlockTopology = %v, want PreNorm", (Config{}).BlockTopology)
 	}
@@ -705,9 +605,6 @@ func TestBlockTopologyPreNormNoOp(t *testing.T) {
 	}
 }
 
-// TestBlockTopologyForwardPreNormNoOp covers the cacheless Forward/layer path (the
-// oracle path) the same way: an explicit PreNorm forward must be bit-identical to
-// the zero-value (current) forward, so TestForwardMatchesHFOracle stays green.
 func TestBlockTopologyForwardPreNormNoOp(t *testing.T) {
 	base := NewSynthetic(archTestCfg(PreNorm)) // BlockTopology=PreNorm, explicitly
 	zero := NewSynthetic(Config{               // identical config, topology left default
@@ -725,10 +622,6 @@ func TestBlockTopologyForwardPreNormNoOp(t *testing.T) {
 	}
 }
 
-// TestBlockTopologyDiffersFromPreNorm asserts each non-Llama topology produces a
-// DIFFERENT forward than PreNorm (the structural change is observable), and that
-// the cacheless Forward path and the cached Session/blockStep path AGREE on the same
-// topology (the two block sites dispatch identically).
 func TestBlockTopologyDiffersFromPreNorm(t *testing.T) {
 	pre := NewSynthetic(archTestCfg(PreNorm)).Forward(archPrompt)
 	for _, topo := range []BlockTopology{PostNorm, SandwichNorm, ParallelResidual} {
@@ -738,9 +631,6 @@ func TestBlockTopologyDiffersFromPreNorm(t *testing.T) {
 			if maxAbsDiffActs(pre, got) == 0 {
 				t.Fatalf("%v Forward is bit-identical to PreNorm; topology had no structural effect", topo)
 			}
-			// The cached path (Prefill via blockStep) must match the cacheless
-			// Forward at the last position for the SAME topology — both block sites
-			// implement the same composition.
 			last := got.Logits[got.Seq-1]
 			cached := m.NewSession().Prefill(archPrompt)
 			if d := maxAbsDelta(last, cached); d > 1e-4 {
@@ -750,14 +640,7 @@ func TestBlockTopologyDiffersFromPreNorm(t *testing.T) {
 	}
 }
 
-// TestBlockTopologyComposition pins each topology to an INDEPENDENT reference
-// composition of the same sub-layer bodies, so the test proves the wiring is the
-// EXPECTED structural graph, not merely "different". Each reference recomputes the
-// single-block residual math directly from the primitives.
 func TestBlockTopologyComposition(t *testing.T) {
-	// A one-layer config keeps the reference composition tractable: we recompute the
-	// whole block by hand from the embedding through to the post-block hidden state
-	// (Hidden[1] in the Activations), independent of layer().
 	cfg := archTestCfg(PreNorm)
 	cfg.NumLayers = 1
 	ids := []int{4, 9, 2, 15}
@@ -776,10 +659,6 @@ func TestBlockTopologyComposition(t *testing.T) {
 	}
 }
 
-// TestSandwichNormUsesDistinctFeedForwardNorms proves the Gemma-style wiring can
-// read separate pre/post feed-forward norm tensors instead of reusing Llama's
-// post-attention norm for both sides of the MLP sub-layer. The fixture is still
-// synthetic, but the tensor names are the real loader surface that #48 needs to map.
 func TestSandwichNormUsesDistinctFeedForwardNorms(t *testing.T) {
 	cfg := archTestCfg(SandwichNorm)
 	cfg.NumLayers = 1
@@ -809,10 +688,6 @@ func TestSandwichNormUsesDistinctFeedForwardNorms(t *testing.T) {
 	}
 }
 
-// referenceBlock recomputes ONE decoder block for a whole prompt directly from the
-// primitives, composing the norm/residual graph per the topology. It is an
-// independent re-derivation of what arch.go's composeBlock/composeSeqSublayer should
-// produce — if they agree, the wiring is the specified graph.
 func referenceBlock(m *Model, cfg Config, ids []int) []float32 {
 	H := cfg.HiddenSize
 	eps := float32(cfg.RMSNormEps)
@@ -916,8 +791,6 @@ func TestParallelResidualDoesNotRequireSeparateMLPNorm(t *testing.T) {
 
 	ids := []int{1, 2, 3}
 	act := m.Forward(ids)
-	// Parallel residual must still produce full-shape, finite logits without the
-	// separate MLP norm weight (it shares the input norm) -- not merely "no panic".
 	if act.Seq != len(ids) {
 		t.Fatalf("Forward Seq = %d, want %d", act.Seq, len(ids))
 	}
@@ -935,9 +808,6 @@ func TestParallelResidualDoesNotRequireSeparateMLPNorm(t *testing.T) {
 		}
 	}
 
-	// The KV-cached Prefill path is the same model by another route: its
-	// last-position logits must match Forward's last row (the missing norm does
-	// not diverge the two paths).
 	pf := m.NewSession().Prefill(ids)
 	if len(pf) != cfg.VocabSize {
 		t.Fatalf("Prefill logits len = %d, want vocab %d", len(pf), cfg.VocabSize)
@@ -947,8 +817,6 @@ func TestParallelResidualDoesNotRequireSeparateMLPNorm(t *testing.T) {
 	}
 }
 
-// TestBlockTopologyString keeps the enum's String() honest (used in test labels and
-// any future config-derivation logging).
 func TestBlockTopologyString(t *testing.T) {
 	for v, want := range map[BlockTopology]string{
 		PreNorm:          "PreNorm",

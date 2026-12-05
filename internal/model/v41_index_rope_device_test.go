@@ -37,14 +37,10 @@ func newV41IndexRoPERecorder() *v41IndexRoPERecorder {
 	return &v41IndexRoPERecorder{v41InverseRowsTestBackend: newV41InverseRowsTestBackend(), exact: true, resources: map[compute.Buffer]*v41IndexRoPEResource{}}
 }
 
-// The recorder uses the exact host oracle; this marker proves software wiring
-// only. It does not qualify any physical backend.
 func (b *v41IndexRoPERecorder) V41TailRoPEExactAvailable() bool { return b.exact }
 
 func v41IndexRoPEOnly(s *Session) {
 	v41ScoreOnly(s)
-	// The exact marker also binds compressed publication. Keep these existing
-	// query/inverse ownership witnesses isolated from that third row consumer.
 	s.v41State().gatherOps.compressedPublicationRoPE = nil
 }
 
@@ -77,9 +73,6 @@ func TestV41IndexRoPEExactSelection(t *testing.T) {
 			if err := m.v41IndexRoPEWithDevice(0, 0, got, 1, ops.indexRoPEFunc()); err != nil {
 				t.Fatal(err)
 			}
-			// At position zero, [0x00400000, +0] remains [0x00400000, +0]
-			// through separate products/additions and BF16 publication. Flushing
-			// the first operand to zero loses 64 BF16 ulps, not a rounding tie.
 			v41TailRoPECheckBits(t, "positive BF16 subnormal", got, input)
 			if selected {
 				if len(exact.calls) != 1 {
@@ -495,8 +488,6 @@ func TestV41IndexRoPERestoredGatherOwnership(t *testing.T) {
 	b := newV41IndexRoPERecorder()
 	source := v41DenseTestSession(t, m, b)
 	v41IndexRoPEOnly(source)
-	// Leave both row-RoPE consumers enabled: the shared carrier must rebind
-	// query rotation and inverse attention output to the destination session.
 	if ops := source.v41State().gatherOps; ops.indexRoPEFunc() == nil || ops.inverseOutputFunc() == nil {
 		t.Fatal("both row-RoPE callbacks must be selected")
 	}
@@ -539,8 +530,6 @@ func TestV41IndexRoPERestoredGatherOwnership(t *testing.T) {
 		len(b.outputs) != 0 || !reflect.DeepEqual(captureV41ForwardSnapshot(target.v41Forward), captureV41ForwardSnapshot(host.v41Forward)) {
 		t.Fatal("restored step lost target ownership, omitted a callback, leaked, or changed continuation")
 	}
-	// Two inverse tables and one query table are session-owned; every other
-	// recorded activation remains transient. None may belong to the source session.
 	liveTables := map[compute.Buffer]bool{}
 	for _, key := range []string{"v41-inverse-rope-table:0", "v41-inverse-rope-table:1", "v41-indexer-query-rope-table:0"} {
 		table, present := target.halW[key]
@@ -600,8 +589,6 @@ func TestV41IndexRoPEWrappedPrimary(t *testing.T) {
 					target.v41State().gatherOps.inverseOutput = nil
 					source.Close()
 				}
-				// Teardown disarms only after assertions; a retirement regression must not
-				// cause a second injected cleanup panic to abort unrelated subtests.
 				t.Cleanup(func() { b.cleanupArmed = false })
 				if target.v41State().gatherOps.owner != target || target.v41Forward.callbackOwner != target {
 					t.Fatal("selected callback is not bound to current owner")
@@ -674,7 +661,6 @@ func TestV41IndexRoPETableCache(t *testing.T) {
 	}
 	t.Run("published_decode_source_trace", func(t *testing.T) {
 		s, b, rotate := newOwner()
-		// Replay the published same-position query sources, not a full model run.
 		sources := v41PublishedIndexSourceLayerIDs
 		const positions = 64
 		for pos := 0; pos < positions; pos++ {
@@ -913,8 +899,6 @@ func TestV41RoPETableCloseLaterFailure(t *testing.T) {
 	if got := recoverError(s.Close); got != flushFault || b.flushCalls != 1 || !s.branchCacheRetired || !s.halClosed || b.calls != 3 || len(s.halW) != 1 {
 		t.Fatalf("later failure precedence or sticky close changed: %v", got)
 	}
-	// The original body stops at flush failure; that unrelated owner is not
-	// claimed retired, and neither it nor an attempted table is retried later.
 	s.Close()
 	if b.calls != 3 || b.attempts[sentinel.Buf()] != 0 {
 		t.Fatal("interrupted close retried")

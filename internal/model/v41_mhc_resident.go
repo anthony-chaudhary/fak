@@ -9,13 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41MHCResident is one forward's device-resident mHC state (Refs #13668): the
-// [rows,4,H] stream panel and the carried coefficient panel [rows,24] (the
-// previous FFN mix, one-hot pre for the first layer). Between ops the streams
-// and every mix stay on the backend. The host receives only the collapsed rows
-// its sublayers consume and returns only their outputs; the mHC projection
-// reads the stream panel directly and its flatten-RMS scale runs inside the
-// device split.
 type v41MHCResident struct {
 	d          *v41MHCDevice
 	streams    *v41DeviceStreams
@@ -26,12 +19,8 @@ type v41MHCResident struct {
 	prenormOff bool
 }
 
-// resident reports whether this seam dispatches on a backend operation (as
-// opposed to the host reference or a device-only refusal).
 func (d *v41MHCDevice) resident() bool { return d != nil && d.op != nil && d.refusal == nil }
 
-// guard runs one selected device step with the seam's fail-closed contract:
-// every backend failure closes the session and returns V41MHCOperationError.
 func (d *v41MHCDevice) guard(layer int, op string, body func(stage *string) error) (cause error) {
 	if d.refusal != nil {
 		return d.fail(layer, op, "admission", d.refusal)
@@ -102,9 +91,6 @@ func v41MHCRowsFlat(rows [][]float32, H int) ([]float32, bool) {
 	return flat, true
 }
 
-// newResident uploads the embedding rows, publishes the four BF16 stream
-// copies on the device and seeds the one-hot carry. It returns the BF16 stream
-// 0 rows (one readback) so the caller's hidden rows match the host path.
 func (d *v41MHCDevice) newResident(x [][]float32) (*v41MHCResident, error) {
 	if len(x) == 0 || len(x[0]) == 0 {
 		return nil, d.fail(-1, "initial-streams", "admission", errV41MHCResult)
@@ -192,9 +178,6 @@ func (r *v41MHCResident) streamZero() ([][]float32, error) {
 	return out, nil
 }
 
-// hostStreams reads the panel back for the Engram host injection of a session
-// that binds no Engram gate; setHostStreams publishes its BF16 result.
-// Device-only never reaches this round trip.
 func (r *v41MHCResident) hostStreams(layer int) ([][][]float32, error) {
 	var host [][][]float32
 	err := r.d.guard(layer, "stream-readback", func(stage *string) error {
@@ -230,8 +213,6 @@ func (r *v41MHCResident) setHostStreams(layer int, host [][][]float32) error {
 	})
 }
 
-// mixes projects the flattened streams through leaf on the device and splits
-// the RMS-scaled result: the attention mix (mhc.*) or the FFN mix (mhc.ffn_*).
 func (r *v41MHCResident) mixes(layer int, streams *v41DeviceStreams, leaf, scaleLeaf, baseLeaf string, iters int, hcEps, rmsEps float32) (compute.Tensor, error) {
 	m := r.d.s.M
 	scale, base := m.tensor(m.v41MHCName(layer, scaleLeaf)), m.tensor(m.v41MHCName(layer, baseLeaf))
@@ -318,10 +299,6 @@ func (r *v41MHCResident) mixes(layer int, streams *v41DeviceStreams, leaf, scale
 // splitParams borrows the cached device scale[3]|base[24] row of one split.
 func (r *v41MHCResident) splitParams(layer int, scaleLeaf, baseLeaf string, scale, base []float32) compute.Tensor {
 	s := r.d.s
-	// The split coefficients are immutable checkpoint data, just like the
-	// mix matrix. The model/backend owner separates loaded model generations
-	// and backend instances; these leaf names separate layer and
-	// attention/FFN role. Forward-local cleanup must not free them.
 	paramsKey := s.M.v41MHCParamsKey(layer, scaleLeaf, baseLeaf)
 	return s.cachedImmutableWeight(paramsKey, paramsKey, func() compute.Tensor {
 		params := append(append(make([]float32, 0, compute.V41MHCParamWidth), scale...), base...)
@@ -329,15 +306,8 @@ func (r *v41MHCResident) splitParams(layer int, scaleLeaf, baseLeaf string, scal
 	})
 }
 
-// v41MHCPrenormEnv set to "0" keeps the mix projection on MatMul followed by
-// the rms-split, for A/B and bisection.
 const v41MHCPrenormEnv = "FAK_V41_MHC_PRENORM"
 
-// prenorm returns the backend's fused projection + rms-split only where it
-// reproduces this call's MatMul + rms-split bit for bit: an F32 weight follows
-// matmul.comp's chunk order for any row count, a Q2_K weight q2k_matvec's
-// order, which a panel MatMul does not use. The backend admits a weight only
-// after its once-per-device self-check in that dtype found the two equal.
 func (r *v41MHCResident) prenorm(weight compute.Tensor, rows, hidden int) compute.V41MHCPrenormBackend {
 	if r.prenormOff {
 		return nil
@@ -349,15 +319,11 @@ func (r *v41MHCResident) prenorm(weight compute.Tensor, rows, hidden int) comput
 	return op
 }
 
-// collapse returns the BF16 hc_pre rows sum_h pre[h]*stream[h] of streams under
-// coeffs, owned on the host for the sublayer that consumes them.
 func (r *v41MHCResident) collapse(layer int, streams *v41DeviceStreams, coeffs compute.Tensor) ([][]float32, error) {
 	rows, _, err := r.collapseRetained(layer, streams, coeffs, true, false)
 	return rows, err
 }
 
-// collapseWithRetention keeps the selected dispatch, readback and validation
-// boundary even when no host consumer needs an independently owned copy.
 func (r *v41MHCResident) collapseWithRetention(layer int, streams *v41DeviceStreams, coeffs compute.Tensor, retain bool) ([][]float32, error) {
 	rows, _, err := r.collapseRetained(layer, streams, coeffs, retain, false)
 	return rows, err
@@ -403,8 +369,6 @@ func (r *v41MHCResident) collapseRetained(layer int, streams *v41DeviceStreams, 
 			return errV41MHCResult
 		}
 		if !retain {
-			// Read may lend backend scratch. Inspect it before Free, then drop
-			// it; no borrowed value escapes or substitutes for a later read.
 			for _, v := range values {
 				if !finite32(v) {
 					return errV41MHCResult
@@ -418,8 +382,6 @@ func (r *v41MHCResident) collapseRetained(layer int, streams *v41DeviceStreams, 
 	return out, owned, err
 }
 
-// post uploads the sublayer rows and returns the fresh BF16 post-mixed panel
-// sum_src comb[src,dst]*stream[src] + post[dst]*BF16(x). The caller owns it.
 func (r *v41MHCResident) post(layer int, x [][]float32, streams *v41DeviceStreams, coeffs compute.Tensor) (compute.Tensor, error) {
 	s := r.d.s
 	rows, H := streams.Rows(), streams.Hidden()
@@ -446,8 +408,6 @@ func (r *v41MHCResident) post(layer int, x [][]float32, streams *v41DeviceStream
 	return next, err
 }
 
-// recordPost preserves the existing operand order and fresh-output contract.
-// Its caller owns the guard and every input; only the returned panel is new.
 func (r *v41MHCResident) recordPost(x compute.Tensor, streams *v41DeviceStreams, coeffs compute.Tensor) (compute.Tensor, error) {
 	s := r.d.s
 	out, err := r.d.op.V41MHCPost(x, streams.Tensor(), coeffs, streams.Rows(), streams.Hidden())
@@ -463,8 +423,6 @@ func (r *v41MHCResident) recordPost(x compute.Tensor, streams *v41DeviceStreams,
 	return out, nil
 }
 
-// finishLayerChecked borrows the decode chain's still-owned [H] sum after its
-// finite-only readback. The shape view adds no BF16 publication or device allocation.
 func (r *v41MHCResident) finishLayerChecked(layer int, sum compute.Tensor) error {
 	err := r.d.guard(layer, "post-mix", func(stage *string) error {
 		if r.rows != 1 || sum.Buf() == nil || sum.Backend() != r.d.s.Backend || sum.Dtype != compute.F32 || sum.Layout != compute.RowMajor || sum.Quant != nil || len(sum.Shape) != 1 || sum.Shape[0] != r.hidden {
@@ -482,8 +440,6 @@ func (r *v41MHCResident) finishLayerChecked(layer int, sum compute.Tensor) error
 	return err
 }
 
-// v41MHCMixWeight stages (or borrows the cached) device mHC mix weight in its
-// logical [24, 4H] orientation, sharing the projection seam's cache key.
 func (s *Session) v41MHCMixWeight(l int, leaf string, H int, transposed bool) (weight compute.Tensor, err error) {
 	width, ok := checkedMulInt(4, H)
 	elems, ok2 := checkedMulInt(v41MHCMixWidth, width)
@@ -560,12 +516,6 @@ func (s *Session) v41MHCMixWeight(l int, leaf string, H int, transposed bool) (w
 	return weight, nil
 }
 
-// layer is the per-layer state machine over the resident panel. beginLayer
-// computes the attention mix and the attention collapse; ffnInput post-mixes
-// the attention output and computes the FFN mix and collapse; finishLayer
-// post-mixes the MoE output into a pending panel; publish commits it (streams
-// and carry) and abort discards every pending tensor. A failed layer therefore
-// never advances the carried streams.
 type v41MHCResidentLayer struct {
 	attn, ffn compute.Tensor
 	updated   *v41DeviceStreams
@@ -658,14 +608,10 @@ func (r *v41MHCResident) abort() {
 	)
 }
 
-// hiddenRows is the per-layer hidden row a host consumer reads: hc_pre of the
-// published streams under the carried coefficients.
 func (r *v41MHCResident) hiddenRows(layer int) ([][]float32, error) {
 	return r.collapse(layer, r.streams, r.carry)
 }
 
-// checkHiddenRows preserves the per-layer hidden collapse's failure boundary
-// without materializing a host panel that serving will immediately discard.
 func (r *v41MHCResident) checkHiddenRows(layer int) error {
 	_, err := r.collapseWithRetention(layer, r.streams, r.carry, false)
 	return err

@@ -187,10 +187,6 @@ func TestSpeculativeABBootstrapCI95IsDeterministicAndN1IsUnmeasured(t *testing.T
 	}
 }
 
-// TestQwen35DeviceSpeculativeRealCheckpointAB is an opt-in physical qualification
-// harness. It compares fresh-session ordinary and shipped n-gram speculative greedy
-// decode on the same loaded checkpoint. The JSON log is a moment-in-time receipt
-// backed by the selected device's transfer, dispatch, and peak-allocation counters.
 func TestQwen35DeviceSpeculativeRealCheckpointAB(t *testing.T) {
 	path := os.Getenv("FAK_SPECULATIVE_AB_GGUF")
 	if path == "" {
@@ -272,8 +268,6 @@ func TestQwen35DeviceSpeculativeRealCheckpointAB(t *testing.T) {
 			t.Fatalf("encode %s returned no tokens", workload.Name)
 		}
 
-		// One unreported warm-up per arm establishes weight/pipeline residency. Every
-		// measured run below still uses a fresh KV and recurrent-state session.
 		if _, err := runOrdinaryAB(context.Background(), m, backend, prompt, maxNew, workload.Name, -1, revision, modified, stopIDs); err != nil {
 			t.Fatalf("ordinary warm-up %s: %v", workload.Name, err)
 		}

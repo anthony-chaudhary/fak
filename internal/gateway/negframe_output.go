@@ -13,12 +13,6 @@ import (
 
 const negframeOutputQueueDepth = 32
 
-// negframeOutputAudit is the #3567 output-side shadow: a sampled, observe-only
-// counter of negatively-framed spans in the MODEL's own outbound prose. It is the
-// #3566 emit-time Reframe pass pointed the other way, at what the model emits.
-// It never mutates assistant content or waits for classification: sampled prose is
-// offered to one bounded background worker and a full queue drops telemetry rather
-// than adding response latency.
 type negframeOutputAudit struct {
 	rate      float64       // [0,1]: 0 = off (default), 1 = every response
 	calls     atomic.Uint64 // responses considered (drives fractional sampling)
@@ -31,8 +25,6 @@ type negframeOutputAudit struct {
 	classify func(string) int // test seam; production uses classifyModelOutput
 }
 
-// outputNegframeAudit is the process-wide singleton the serve paths fold into and
-// renderMetrics publishes.
 var outputNegframeAudit = newNegframeOutputAudit()
 
 func newNegframeOutputAudit() *negframeOutputAudit {
@@ -54,15 +46,10 @@ func resolveNegframeOutputRate(v string) float64 {
 	return f
 }
 
-// classifyModelOutput deliberately calls the same pure detector used by the tree
-// card. Keeping the call here makes detector drift mechanically visible.
 func classifyModelOutput(text string) int {
 	return len(negframe.Classify("model-output", text))
 }
 
-// observe samples and enqueues one immutable model-output string. It never runs
-// classification inline and never blocks: if the bounded shadow queue is full,
-// telemetry is dropped and counted instead of delaying the response.
 func (a *negframeOutputAudit) observe(text string) {
 	if a == nil || a.rate <= 0 {
 		return

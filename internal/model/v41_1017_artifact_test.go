@@ -9,11 +9,6 @@ import (
 
 // fak-test:runtime fast est=5ms lane=default
 
-// The pinned 1017 profile must validate as shipped: exact target identity, the
-// complete ordered 48-shard manifest, the unchanged config/tokenizer/index
-// pins, the Engram extents on shards 47/48, the bundled DSpark intake read from
-// the pinned config, and the explicit unavailable draft fixture pinning the
-// inspected storage whose gap was witnessed.
 func TestV41Flash1017ArtifactProfilePinned(t *testing.T) {
 	t.Parallel()
 	p := &DeepSeekV41Flash1017Artifact
@@ -44,9 +39,6 @@ func TestV41Flash1017ArtifactProfilePinned(t *testing.T) {
 	}
 }
 
-// Manifest completeness: the exact pinned set admits in any presentation order;
-// a missing shard, an extra shard or a size drift each fail closed with the
-// typed refusal.
 func TestV41AdmitArtifactManifestCompleteness(t *testing.T) {
 	t.Parallel()
 	p := &DeepSeekV41Flash1017Artifact
@@ -72,14 +64,10 @@ func TestV41AdmitArtifactManifestCompleteness(t *testing.T) {
 	}
 }
 
-// Same-name/same-size pre-1017 shards under the 1017 profile must fail closed:
-// the content identity differs even though the shape matches. This is the
-// silent-pairing guard for the Engram payload and for ordinary dense shards.
 func TestV41AdmitArtifactRejectsOldReleaseShardsUnder1017(t *testing.T) {
 	t.Parallel()
 	p := &DeepSeekV41Flash1017Artifact
 	old := append([]V41FilePin(nil), p.WeightShards...)
-	// dba1be0a Engram shards 47/48: identical names and sizes, different bytes.
 	old[46] = V41FilePin{Name: old[46].Name, ID: "824db4881320407ac340736d14dcee5ecd748c27d0f5836b8127ecc2e3781b0f", Size: old[46].Size, LFS: true}
 	old[47] = V41FilePin{Name: old[47].Name, ID: "976330f4954338e1ad8b508c32aa912032c7ad908959fd53c8307650fe4520ed", Size: old[47].Size, LFS: true}
 	err := AdmitV41ArtifactAgainstProfile(p, old)
@@ -90,17 +78,12 @@ func TestV41AdmitArtifactRejectsOldReleaseShardsUnder1017(t *testing.T) {
 		t.Fatalf("refusal must name the offending Engram shard: %v", err)
 	}
 	foreign := append([]V41FilePin(nil), p.WeightShards...)
-	// dba1be0a dense shard 1: same name and size, different bytes.
 	foreign[0] = V41FilePin{Name: foreign[0].Name, ID: "886aebdafa08cc27bbae2165ed35bdfe0de9370bf88c1411283c155c6ae4ff89", Size: foreign[0].Size, LFS: true}
 	if err := AdmitV41ArtifactAgainstProfile(p, foreign); err == nil || !errors.Is(err, ErrV41ArtifactProfile) {
 		t.Fatalf("old-release dense shard must refuse under the 1017 profile, got %v", err)
 	}
 }
 
-// Cache/trace provenance must distinguish releases: the provenance tag and the
-// full-content digest both separate the 1017 profile from the pre-1017 release,
-// stay stable across calls, and the pre-1017 profile remains valid against its
-// own manifest (the old profile tests keep their meaning).
 func TestV41ReleaseProvenanceDistinguishesReleases(t *testing.T) {
 	t.Parallel()
 	newer := &DeepSeekV41Flash1017Artifact

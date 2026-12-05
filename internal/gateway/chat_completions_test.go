@@ -98,9 +98,6 @@ func TestChatCompletionsMetalMTPSpeculativeHeaderAndDispatch(t *testing.T) {
 	if coord == nil {
 		t.Fatal("expected non-nil MetalMTPCoordinator on server")
 	}
-	// MetalMTP config constructs the coordinator but intentionally remains
-	// evidence-gated. This execution witness takes the explicit operator route so
-	// the request is admitted and can prove actual draft generation.
 	srv.SetMetalMTPCoordinator(coord)
 
 	ts := httptest.NewServer(srv.Handler())

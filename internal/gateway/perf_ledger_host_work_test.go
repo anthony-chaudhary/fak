@@ -16,15 +16,12 @@ import (
 
 var hostWorkTestDispatches, hostWorkTestSubmitWait atomic.Uint64
 
-// hostWorkPlanner stands in for the in-kernel decode loop: it opens a decode
-// span on the request context and drives a fake device backend inside it.
 type hostWorkPlanner struct{}
 
 func (hostWorkPlanner) Model() string { return "host-work-model" }
 
 func (hostWorkPlanner) Complete(ctx context.Context, _ []agent.Message, _ []agent.ToolDef, _ ...agent.SampleOpt) (*agent.Completion, error) {
 	span := nativeperf.StartDecodeSpan()
-	// Spin past a Windows process-CPU tick (~15.6ms) so the window measures CPU.
 	for deadline := time.Now().Add(40 * time.Millisecond); time.Now().Before(deadline); {
 	}
 	hostWorkTestDispatches.Add(26)

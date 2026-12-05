@@ -27,7 +27,6 @@ func TestServingPrefixTokenAccounting(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			emitter := NewServingScrapeEmitter(ServingMetricLabels{Worker: "tokens", Engine: "vllm", Model: "fixture"})
-			// Replacing a scrape must retain resets and missingness, not stale totals.
 			if err := emitter.IngestPrometheus("vllm:prefix_cache_queries 100\nvllm:prefix_cache_hits 90\n"); err != nil {
 				t.Fatal(err)
 			}

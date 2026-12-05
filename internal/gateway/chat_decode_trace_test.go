@@ -14,8 +14,6 @@ import (
 
 func chatDecodeTraceNativeServer(t *testing.T) *Server {
 	t.Helper()
-	// Gateway tests intentionally reset the process-global ABI registry. Restore
-	// the production in-kernel engine so this wire witness is order-independent.
 	abi.RegisterEngine(modelengine.EngineID, modelengine.Default)
 	return nativeReceiptServer(t)
 }

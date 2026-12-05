@@ -5,8 +5,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Callback replacement creates an ordinary product without pool authority.
-// The panel is a private synchronous continuation over the fresh wq_a result.
 type v41QueryNormBinding struct {
 	ordinary    v41QueryNormFunc
 	owner       *Session
@@ -46,9 +44,6 @@ func (s *Session) v41QueryPanelFailure(layer int, stage string, cause error) err
 	return s.halFailure
 }
 
-// panel runs scalar row zero first. Every miss runs one ordinary separator row;
-// it never flushes merely to manufacture pool eligibility. Successful chunks
-// overwrite only this private projection panel and publish traces row by row.
 func (b *v41QueryNormBinding) panel(m *Model, scratch *v41ProjScratch, layer int, flat []float32, rows int, eps float32, trace func(int, []float32)) (handled bool, cause error) {
 	if b == nil || b.owner == nil || m == nil || scratch == nil || rows < 3 {
 		return false, nil
@@ -89,8 +84,6 @@ func (b *v41QueryNormBinding) panel(m *Model, scratch *v41ProjScratch, layer int
 		return nil
 	}
 	body := func() {
-		// This exact original prefix stages the gain and drains prior projection
-		// loans as a normal consequence of scalar execution, not a forced warmup.
 		if cause = scalar(0); cause != nil {
 			return
 		}
@@ -103,8 +96,6 @@ func (b *v41QueryNormBinding) panel(m *Model, scratch *v41ProjScratch, layer int
 			hi := min(lo+64, rows)
 			chunk := flat[lo*width : hi*width : hi*width]
 			gain, present := s.halW[layerName(layer, leaf)]
-			// Pure numeric precheck can decline a chunk, but never reports a later
-			// input error ahead of the earlier row's normalization/publication.
 			_, inputFault := v41BF16PublishFault(chunk)
 			var result *compute.V41QueryNormPublication
 			selected := false

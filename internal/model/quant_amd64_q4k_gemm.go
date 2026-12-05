@@ -2,11 +2,6 @@
 
 package model
 
-// q4kGemmExtractOnceInt8IntoAMD64 applies the bounded row extraction used by
-// quant_arm64_q4k.go to the existing amd64 Q8 tiles. Each worker owns only MR
-// rows of codes, scales and minimum scales, not a full expanded weight matrix.
-// Extraction still runs once per output row, outside the token loop. The Q8
-// reduction and affine subtraction are unchanged from the full-extraction path.
 func q4kGemmExtractOnceInt8IntoAMD64(qt *q4kTensor, qp *q8Panel, Y []float32) {
 	out, in, nblk, P := qt.out, qt.in, qt.nblk*8, qp.P
 	mr, nr, lanes := qgemmMR, 4, 16

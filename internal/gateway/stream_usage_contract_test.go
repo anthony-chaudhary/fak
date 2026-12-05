@@ -1,23 +1,5 @@
 package gateway
 
-// stream_usage_contract_test.go — the OpenAI chat `stream_options.include_usage`
-// wire contract on the native `/v1/chat/completions` SSE surface.
-//
-// The gateway has TWO native chat stream emitters: the LIVE one (streamChatLive,
-// taken by any agent.StreamingPlanner) and the BUFFERED fallback
-// (writeChatCompletionStream via chatStreamWriter, taken by a Complete-only
-// planner). The OpenAI chat reference requires both to answer identically:
-//
-//   - omitted or false: no `usage` field on any chunk and no usage-only chunk.
-//   - true: every non-usage chunk carries `usage:null`, and the finish-bearing
-//     choice is followed by EXACTLY ONE usage-only chunk (`choices: []`) and then
-//     `[DONE]`.
-//
-// A test that only exercises one emitter (or that decodes into the typed struct,
-// which cannot distinguish an omitted field from an explicit null) cannot witness
-// the contract. This test drives both emitters over real HTTP and inspects the raw
-// JSON key presence of every frame.
-
 import (
 	"bytes"
 	"context"
@@ -31,8 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// usageStreamPlanner advertises the live streaming capability (agent.StreamingPlanner)
-// and streams its content through the sink, so the request takes streamChatLive.
 type usageStreamPlanner struct{ content string }
 
 func (p *usageStreamPlanner) Model() string { return "test-model" }
@@ -61,8 +41,6 @@ func (p *usageStreamPlanner) completion() *agent.Completion {
 	}
 }
 
-// usageBufferedPlanner implements the bare agent.Planner surface only — NOT
-// agent.StreamingPlanner — so the gateway is forced onto the buffered fallback.
 type usageBufferedPlanner struct{ content string }
 
 func (p *usageBufferedPlanner) Model() string { return "test-model" }
@@ -78,8 +56,6 @@ var (
 	_                        = (*usageBufferedPlanner)(nil)
 )
 
-// TestChatStreamIncludeUsageContract is the ticket witness. It drives both native
-// emitters and all three option states at the HTTP SSE boundary.
 func TestChatStreamIncludeUsageContract(t *testing.T) {
 	const content = "usage contract witness"
 
@@ -91,8 +67,6 @@ func TestChatStreamIncludeUsageContract(t *testing.T) {
 		{"buffered", &usageBufferedPlanner{content: content}},
 	}
 
-	// The three request forms. `set` distinguishes an omitted stream_options object
-	// from an explicit `include_usage:false`/`true`.
 	options := []struct {
 		name          string
 		set           bool
@@ -117,8 +91,6 @@ func TestChatStreamIncludeUsageContract(t *testing.T) {
 	}
 }
 
-// driveChatStream issues one stream:true native chat request and returns the raw SSE
-// body and HTTP status.
 func driveChatStream(t *testing.T, planner agent.Planner, set, includeUsage bool) (string, int) {
 	t.Helper()
 	srv := newTestServer(t)
@@ -150,8 +122,6 @@ func driveChatStream(t *testing.T, planner agent.Planner, set, includeUsage bool
 	return string(raw), resp.StatusCode
 }
 
-// assertChatStreamUsageContract parses every SSE frame and asserts the exact usage
-// tri-state and ordering required by the OpenAI chat reference.
 func assertChatStreamUsageContract(t *testing.T, raw, wantContent string, optedIn bool) {
 	t.Helper()
 
@@ -203,7 +173,6 @@ func assertChatStreamUsageContract(t *testing.T, raw, wantContent string, optedI
 		}
 
 		if len(chunk.Choices) == 0 {
-			// The usage-only terminal frame: empty choices, non-null usage object.
 			if usageOnly != -1 {
 				t.Fatalf("more than one empty-choices frame (first at %d, again at %d)", usageOnly, idx)
 			}
@@ -255,7 +224,6 @@ func assertChatStreamUsageContract(t *testing.T, raw, wantContent string, optedI
 	if usageOnly != finishAt+1 {
 		t.Fatalf("usage-only frame at %d must immediately follow the finish frame at %d: %s", usageOnly, finishAt, raw)
 	}
-	// Every frame other than the usage-only one must carry `usage:null`.
 	if want := len(frames) - 1; usageNulls != want {
 		t.Fatalf("opted-in stream nulled usage on %d chunk(s), want every non-usage chunk (%d): %s", usageNulls, want, raw)
 	}

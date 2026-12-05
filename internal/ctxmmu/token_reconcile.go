@@ -56,8 +56,6 @@ type tokenEntry struct {
 	done   bool
 }
 
-// TokenReconciler carries a request/profile identity from admission through execution
-// and provider completion while preserving unknown usage fields.
 type TokenReconciler struct {
 	mu      sync.Mutex
 	entries map[string]*tokenEntry
@@ -100,8 +98,6 @@ func (r *TokenReconciler) BeginAttempt(requestID, profileID string) error {
 	return nil
 }
 
-// Observe adds one provider usage update. It supports final and streaming updates;
-// nil classes remain unknown rather than becoming zero.
 func (r *TokenReconciler) Observe(requestID, profileID string, usage TokenUsage) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -133,8 +129,6 @@ func (r *TokenReconciler) Observe(requestID, profileID string, usage TokenUsage)
 	return nil
 }
 
-// Complete releases unused reservations for success, cancellation, retry exhaustion,
-// or provider error. Known observed usage is conserved; unknown detail is never imputed.
 func (r *TokenReconciler) Complete(requestID, profileID, status string) (ReconciledTokens, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

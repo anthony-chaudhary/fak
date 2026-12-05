@@ -12,9 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// TestFormatHarnessCoherenceField_PresentOnlyOnCollision asserts the #1135 fields are absent on a
-// clean session (both counts zero) and name both counts once the two context managers collide — the
-// "presence is the signal" glanceable posture.
 func TestFormatHarnessCoherenceField_PresentOnlyOnCollision(t *testing.T) {
 	if got := formatHarnessCoherenceField(0, 0); got != "" {
 		t.Fatalf("clean session should render no harness-coherence field, got %q", got)
@@ -28,9 +25,6 @@ func TestFormatHarnessCoherenceField_PresentOnlyOnCollision(t *testing.T) {
 	}
 }
 
-// TestRenderTurnDebugStats_AppendsHarnessCoherence drives the render path end to end: a Server whose
-// harness-coherence accumulator has observed a rewrite (with a sealed span at risk) must emit those
-// counts on the per-turn operator line, read from the SAME accumulator /metrics folds.
 func TestRenderTurnDebugStats_AppendsHarnessCoherence(t *testing.T) {
 	s := &Server{metrics: newGatewayMetrics(time.Now())}
 	s.metrics.harnessCoherence.harnessRewrites = 2
@@ -53,8 +47,6 @@ func TestRenderTurnDebugStats_AppendsHarnessCoherence(t *testing.T) {
 }
 
 func TestFormatTurnDebugStats_SurfacesHealthState(t *testing.T) {
-	// The cache column reports the rolling resetScore state verbatim; a healthy read-heavy
-	// turn (read 80, no write) clears the verdict to ok. stale_prefix/decay drive degraded.
 	for _, tc := range []struct {
 		reason  ResetReason
 		reset   bool
@@ -78,7 +70,6 @@ func TestFormatTurnDebugStats_SurfacesHealthState(t *testing.T) {
 }
 
 func TestFormatTurnDebugStats_NoResetHealthIsInert(t *testing.T) {
-	// A first turn with no cache activity and no rolling health reads cold + prov/fak=0 + cache n/a.
 	line := formatTurnDebugStats("t1", "anthropic_messages", false, "", 100, 0, 0, 0, false, ResetDecision{}, false)
 	for _, want := range []string{"fak-turn trace=t1 cold ", "prov=0 tok fak=0 tok", "cache=n/a", "compact=none", "finish=unknown"} {
 		if !strings.Contains(line, want) {
@@ -88,22 +79,17 @@ func TestFormatTurnDebugStats_NoResetHealthIsInert(t *testing.T) {
 }
 
 func TestFormatTurnDebugStats_LeadsWithVerdictAndNetSaving(t *testing.T) {
-	// prompt=20 (uncached input), cacheRead=60, cacheCreate=20.
-	// baseline = 20+60+20 = 100 token-equiv; actual = 20 + 60*0.1 + 20*1.25 = 51; saved = 49 (49%).
-	// A proven net saving on a healthy session reads ok.
 	fired := formatTurnDebugStats("t1", "w", true, "end_turn", 20, 5, 60, 20, true, ResetDecision{Reason: ResetReasonHealthy}, true)
 	for _, want := range []string{"fak-turn trace=t1 ok ", "prov=49 tok (49% of prompt) fak=0 tok", "compact=fired", "cache=healthy_cache"} {
 		if !strings.Contains(fired, want) {
 			t.Fatalf("want %q: %s", want, fired)
 		}
 	}
-	// The raw provider counters must be GONE from the glanceable line (the fak-vs-SOTA noise).
 	for _, gone := range []string{"saved=", "request_tokens", "cache_read=", "cache_creation=", "cache_hit=", "cache_rebate_tokens", "reset_score", "recommend"} {
 		if strings.Contains(fired, gone) {
 			t.Fatalf("raw counter %q must not appear on the glanceable line: %s", gone, fired)
 		}
 	}
-	// A cold turn (no read, no write) reads cold + prov/fak=0.
 	none := formatTurnDebugStats("t1", "w", false, "end_turn", 100, 5, 0, 0, false, ResetDecision{}, false)
 	if !strings.Contains(none, "fak-turn trace=t1 cold ") || !strings.Contains(none, "prov=0 tok fak=0 tok") {
 		t.Fatalf("want cold + prov/fak=0: %s", none)
@@ -111,26 +97,17 @@ func TestFormatTurnDebugStats_LeadsWithVerdictAndNetSaving(t *testing.T) {
 }
 
 func TestFormatTurnDebugStats_PlacementUnlockedCreditsFak(t *testing.T) {
-	// Same economics as the net-saving test (prompt=20, read=60, write=20 => net 49 token-equiv),
-	// but this turn fak's OFFENSIVE breakpoint placement fired (the caller sent no cache_control),
-	// so the provider cache_read is fak-UNLOCKED: without the placement a no-breakpoint caller earns
-	// 0 provider cache, so the whole net saving is fak-authored and must render as fak=<net>.
 	placed := formatTurnDebugStats("t1", "w", true, "end_turn", 20, 5, 60, 20, true,
 		ResetDecision{Reason: ResetReasonHealthy}, true, turnSafetyDelta{placementUnlocked: true})
-	// prov= still names the provider's own number (OBSERVED); fak= now carries the fak-unlocked slice.
 	for _, want := range []string{"prov=49 tok (49% of prompt)", "fak=49 tok (placement-unlocked)"} {
 		if !strings.Contains(placed, want) {
 			t.Fatalf("placement-fired turn want %q: %s", want, placed)
 		}
 	}
-	// The conservative fak=0 must be GONE — the whole point is that fak is no longer credited 0.
 	if strings.Contains(placed, "fak=0 tok") {
 		t.Fatalf("placement-fired turn must not read fak=0: %s", placed)
 	}
 
-	// HONESTY FENCE: with NO placement this turn (the already_set / Claude-Code shape, or a turn where
-	// fak placed nothing), the identical counters must stay fak=0 — the provider cache is the client's
-	// own, not fak's. This is the same call minus the placementUnlocked bit.
 	notPlaced := formatTurnDebugStats("t1", "w", true, "end_turn", 20, 5, 60, 20, true,
 		ResetDecision{Reason: ResetReasonHealthy}, true)
 	if !strings.Contains(notPlaced, "prov=49 tok (49% of prompt) fak=0 tok") {
@@ -140,8 +117,6 @@ func TestFormatTurnDebugStats_PlacementUnlockedCreditsFak(t *testing.T) {
 		t.Fatalf("no-placement turn must not claim placement-unlocked: %s", notPlaced)
 	}
 
-	// A placement bit on a turn with NO provider cache activity earns nothing to credit — fak stays 0
-	// (there is no unlocked read to attribute), never a phantom placement-unlocked=0.
 	placedButCold := formatTurnDebugStats("t1", "w", false, "end_turn", 100, 5, 0, 0, false,
 		ResetDecision{}, false, turnSafetyDelta{placementUnlocked: true})
 	if !strings.Contains(placedButCold, "prov=0 tok fak=0 tok") || strings.Contains(placedButCold, "placement-unlocked") {
@@ -149,9 +124,6 @@ func TestFormatTurnDebugStats_PlacementUnlockedCreditsFak(t *testing.T) {
 	}
 }
 
-// TestServerPlacementStashIsPerTurn proves the record/take stash on Server is a per-turn delta keyed
-// by trace: recordPlacement sets the bit, takePlacement returns AND clears it, and a second take
-// reads false — so fak= credit lands on exactly the turn fak placed a breakpoint, never the next.
 func TestServerPlacementStashIsPerTurn(t *testing.T) {
 	s := &Server{}
 	if s.takePlacement("t1") {
@@ -168,7 +140,6 @@ func TestServerPlacementStashIsPerTurn(t *testing.T) {
 	if !s.takePlacement("t2") {
 		t.Fatalf("t2 is independent: take must be true")
 	}
-	// Empty trace is a safe no-op both ways (tests / non-session callers).
 	s.recordPlacement("")
 	if s.takePlacement("") {
 		t.Fatalf("empty trace must never stash")
@@ -211,9 +182,6 @@ func TestFormatTurnDebugStats_BudgetLineNudgesPastInversionCheckpoint(t *testing
 }
 
 func TestFormatTurnDebugStats_ColdWriteIsWarmingWithNegativeSaving(t *testing.T) {
-	// A cold write the reads have not yet repaid: prompt=20, cacheRead=0, cacheCreate=100.
-	// baseline = 120; actual = 20 + 0 + 100*1.25 = 145; saved = -25 (REFUTED). This is the
-	// honest write-premium-aware number the old read-only rebate would have HIDDEN.
 	line := formatTurnDebugStats("t1", "w", true, "end_turn", 20, 5, 0, 100, false, ResetDecision{Reason: ResetReasonHealthy}, true)
 	if !strings.Contains(line, "fak-turn trace=t1 warming ") {
 		t.Fatalf("a cold write with no net saving must read warming: %s", line)
@@ -224,8 +192,6 @@ func TestFormatTurnDebugStats_ColdWriteIsWarmingWithNegativeSaving(t *testing.T)
 }
 
 func TestFormatTurnDebugStats_FieldsAreFlattenedSingleLine(t *testing.T) {
-	// trace/finish are kernel-minted tokens carrying no prompt content, but a stray
-	// whitespace must never split the line into two rows or break key=val parsing.
 	line := formatTurnDebugStats("trace one", "wire\two", true, "stop\nnow", 1, 1, 1, 0, true, ResetDecision{Reason: ResetReasonHealthy}, true)
 	if strings.ContainsAny(line, "\n\t") {
 		t.Fatalf("debug line must be a single flat row: %q", line)
@@ -236,9 +202,6 @@ func TestFormatTurnDebugStats_FieldsAreFlattenedSingleLine(t *testing.T) {
 }
 
 func TestFoldTurnSafety_CountsBlockedRepairedQuarantined(t *testing.T) {
-	// Two proposed calls: one DENY (POLICY_BLOCK, not admitted), one TRANSFORM (repaired); plus one
-	// inbound result QUARANTINE. The fold is the single source the live line reads, so it must match
-	// the in-band [fak] note's own accounting exactly.
 	adjs := []ToolAdjudication{
 		{Tool: "shell_rm_rf", Admitted: false, Verdict: WireVerdict{Kind: "DENY", Reason: "POLICY_BLOCK"}},
 		{Tool: "write_file", Admitted: true, Verdict: WireVerdict{Kind: "TRANSFORM"}},
@@ -251,7 +214,6 @@ func TestFoldTurnSafety_CountsBlockedRepairedQuarantined(t *testing.T) {
 	if d.blocked != 1 || d.repaired != 1 || d.quarantined != 1 {
 		t.Fatalf("fold = blocked:%d repaired:%d quarantined:%d, want 1/1/1", d.blocked, d.repaired, d.quarantined)
 	}
-	// topReason prefers the first blocked call's reason — the most action-relevant.
 	if d.topReason != "POLICY_BLOCK" {
 		t.Fatalf("topReason = %q, want POLICY_BLOCK", d.topReason)
 	}
@@ -261,8 +223,6 @@ func TestFoldTurnSafety_CountsBlockedRepairedQuarantined(t *testing.T) {
 }
 
 func TestFoldTurnSafety_CleanTurnIsEmpty(t *testing.T) {
-	// A turn where every call was a clean ALLOW and every result admitted has nothing to report;
-	// any() must be false so the live line stays byte-identical to a value-only turn.
 	adjs := []ToolAdjudication{{Tool: "search_kb", Admitted: true, Verdict: WireVerdict{Kind: "ALLOW"}}}
 	results := []ResultAdmission{{Tool: "search_kb", Verdict: WireVerdict{Kind: "ALLOW"}}}
 	if foldTurnSafety(adjs, results).any() {
@@ -271,8 +231,6 @@ func TestFoldTurnSafety_CleanTurnIsEmpty(t *testing.T) {
 }
 
 func TestFormatTurnDebugStats_AppendsSafetyOnlyWhenNonzero(t *testing.T) {
-	// With a safety delta, the line names what the kernel refused this turn — the felt-safety moment
-	// a fresh user came for. The token-value half is unchanged.
 	safety := turnSafetyDelta{blocked: 1, repaired: 0, quarantined: 1, topReason: "POLICY_BLOCK"}
 	line := formatTurnDebugStats("t1", "anthropic_messages", true, "end_turn", 20, 5, 80, 0, true,
 		ResetDecision{Reason: ResetReasonHealthy}, true, safety)
@@ -281,13 +239,10 @@ func TestFormatTurnDebugStats_AppendsSafetyOnlyWhenNonzero(t *testing.T) {
 			t.Fatalf("safety half missing %q in: %s", want, line)
 		}
 	}
-	// The value half is still present and correct.
 	if !strings.Contains(line, "cache=healthy_cache") {
 		t.Fatalf("the safety half must not displace the cache/value half: %s", line)
 	}
 
-	// A clean turn (empty delta) must be byte-identical to the no-safety overload — no blocked=,
-	// no repaired=, no quarantined=, no reason= anywhere on the line.
 	clean := formatTurnDebugStats("t1", "anthropic_messages", true, "end_turn", 20, 5, 80, 0, true,
 		ResetDecision{Reason: ResetReasonHealthy}, true)
 	cleanWithZero := formatTurnDebugStats("t1", "anthropic_messages", true, "end_turn", 20, 5, 80, 0, true,
@@ -303,7 +258,6 @@ func TestFormatTurnDebugStats_AppendsSafetyOnlyWhenNonzero(t *testing.T) {
 }
 
 func TestFormatTurnDebugStats_SafetyReasonStaysOneLine(t *testing.T) {
-	// A reason token is kernel-minted, but flatten defensively so the line can never split.
 	line := formatTurnDebugStats("t1", "w", true, "end_turn", 1, 1, 1, 0, true,
 		ResetDecision{Reason: ResetReasonHealthy}, true, turnSafetyDelta{blocked: 1, topReason: "POLICY BLOCK"})
 	if strings.ContainsAny(line, "\n\t") {
@@ -312,21 +266,16 @@ func TestFormatTurnDebugStats_SafetyReasonStaysOneLine(t *testing.T) {
 }
 
 func TestRecordTurnSafety_IsPerTurnNotCumulative(t *testing.T) {
-	// The stash must clear on read so each rendered line carries THIS turn's delta. Two successive
-	// deny turns on the same trace each render blocked=1 — never 1 then 2.
 	s := newResetShadowServer()
 	var lines []string
 	s.debugStatsf = func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
 
 	denyAdjs := []ToolAdjudication{{Tool: "shell_rm_rf", Admitted: false, Verdict: WireVerdict{Kind: "DENY", Reason: "POLICY_BLOCK"}}}
 
-	// Turn 1: a deny is recorded, then the turn renders.
 	s.recordTurnSafety("t1", denyAdjs, nil)
 	s.logInferenceTurn("t1", "anthropic_messages", true, agent.Usage{PromptTokens: 20, CacheReadInputTokens: 80}, "end_turn", time.Millisecond, false)
-	// Turn 2: another deny on the SAME trace, render again.
 	s.recordTurnSafety("t1", denyAdjs, nil)
 	s.logInferenceTurn("t1", "anthropic_messages", true, agent.Usage{PromptTokens: 20, CacheReadInputTokens: 80}, "end_turn", time.Millisecond, false)
-	// Turn 3: NO deny recorded; the line must carry no safety half (the stash was cleared on read).
 	s.logInferenceTurn("t1", "anthropic_messages", true, agent.Usage{PromptTokens: 20, CacheReadInputTokens: 80}, "end_turn", time.Millisecond, false)
 
 	if len(lines) != 3 {
@@ -345,23 +294,15 @@ func TestRecordTurnSafety_IsPerTurnNotCumulative(t *testing.T) {
 	}
 }
 
-// TestRecordPlacement_CreditsFakOnLiveRenderPerTurn drives the FULL live render pipeline
-// (logInferenceTurn -> renderTurnDebugStats -> takePlacement), not just the formatter, to witness
-// the wiring end to end: a turn where fak recorded a placement renders fak=<n> (placement-unlocked)
-// on the live per-turn line, and — because the stash clears on read — the NEXT turn with identical
-// provider cache_read stays fak=0 (the credit is per-turn, tied to the turn fak actually placed).
 func TestRecordPlacement_CreditsFakOnLiveRenderPerTurn(t *testing.T) {
 	s := newResetShadowServer()
 	var lines []string
 	s.debugStatsf = func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
 
-	// Turn 1: fak placed a breakpoint this turn (the caller sent none). The provider cache_read is
 	// fak-unlocked, so the live line must credit fak.
 	s.recordPlacement("t1")
 	s.logInferenceTurn("t1", "anthropic_messages", true,
 		agent.Usage{PromptTokens: 20, CacheReadInputTokens: 60, CacheCreationInputTokens: 20}, "end_turn", time.Millisecond, false)
-	// Turn 2: SAME trace, identical provider counters, but NO placement recorded — the stash cleared
-	// on read, so this turn's provider cache is the client's own (or a warm read fak didn't unlock).
 	s.logInferenceTurn("t1", "anthropic_messages", true,
 		agent.Usage{PromptTokens: 20, CacheReadInputTokens: 60, CacheCreationInputTokens: 20}, "end_turn", time.Millisecond, false)
 
@@ -525,10 +466,6 @@ func TestAdjudicateProposedServedAnnotatesLivelockOnThirdTransform(t *testing.T)
 	}
 }
 
-// TestOnAuthRefresh_CountsAndPrintsDistinctLine proves the 401 token-rotation self-heal hook is
-// observable on BOTH surfaces: it bumps the per-outcome metric and emits a `fak-turn auth-refresh`
-// line DISTINCT from the 429/5xx `fak-turn retry` line, so an operator can tell a credential
-// expiry apart from a rate-limit backoff. A nil hook (no metrics, no sink) must be a safe no-op.
 func TestOnAuthRefresh_CountsAndPrintsDistinctLine(t *testing.T) {
 	s := newResetShadowServer()
 	var lines []string
@@ -554,14 +491,12 @@ func TestOnAuthRefresh_CountsAndPrintsDistinctLine(t *testing.T) {
 		t.Fatalf("the auth-refresh line must NOT be the 429/5xx retry line: %q", lines[0])
 	}
 
-	// A nil server / nil metrics must not panic (the planner may fire the hook before wiring).
 	var nilSrv *Server
 	nilSrv.onAuthRefresh("recovered", 1) // must be a safe no-op
 }
 
 func TestRenderTurnDebugStats_GatedOffWhenSinkNil(t *testing.T) {
 	s := newResetShadowServer() // debugStatsf nil, logf nil
-	// Must be a byte-identical no-op: no panic, nothing emitted, no state minted.
 	s.logInferenceTurn("t1", "anthropic_messages", true, agent.Usage{PromptTokens: 20, CacheReadInputTokens: 80}, "end_turn", time.Millisecond, true)
 	if s.resetHealth != nil {
 		t.Fatalf("a peek-free render path must not mint per-session health")
@@ -575,11 +510,9 @@ func TestRenderTurnDebugStats_PeeksHealthAndIsIndependentOfLogf(t *testing.T) {
 		fmt.Fprintf(&sb, format, args...)
 		sb.WriteByte('\n')
 	}
-	// Build healthy rolling health on a compacted-turn path (observeResetHealth = the #792 roll).
 	for i := 0; i < DefaultMinObservedTurns; i++ {
 		s.observeResetHealth("t1", 20, 80, 0)
 	}
-	// A served turn logs: even with logf nil, the debug line must fire and carry the peeked health.
 	s.logInferenceTurn("t1", "anthropic_messages", true,
 		agent.Usage{PromptTokens: 20, CompletionTokens: 5, CacheReadInputTokens: 80}, "end_turn", time.Millisecond, true)
 	out := sb.String()
@@ -598,7 +531,6 @@ func TestRenderTurnDebugStats_UntrackedSessionReadsNA(t *testing.T) {
 	s := newResetShadowServer()
 	var sb strings.Builder
 	s.debugStatsf = func(format string, args ...any) { fmt.Fprintf(&sb, format, args...); sb.WriteByte('\n') }
-	// A session that was never compacted has no rolling health: render n/a, not a phantom verdict.
 	s.logInferenceTurn("never-compacted", "anthropic_messages", false,
 		agent.Usage{PromptTokens: 100}, "end_turn", time.Millisecond, false)
 	out := sb.String()
@@ -658,8 +590,6 @@ func TestChatCompletionsDebugStatsEmitsOnePayloadFreeLine(t *testing.T) {
 		t.Fatalf("debug lines = %d (%q), want exactly one", len(lines), strings.Join(lines, "\n"))
 	}
 	line := lines[0]
-	// prompt=13 (uncached input), cacheRead=7, cacheCreate=3.
-	// baseline = 23; actual = 13 + 7*0.1 + 3*1.25 = 17.45; saved = 5.55 -> "6" rounded (24% of prompt).
 	for _, want := range []string{
 		"fak-turn trace=", "prov=6 tok", "fak=0 tok", "cache=", "compact=", "finish=stop",
 	} {
@@ -667,7 +597,6 @@ func TestChatCompletionsDebugStatsEmitsOnePayloadFreeLine(t *testing.T) {
 			t.Fatalf("debug line missing %q: %s", want, line)
 		}
 	}
-	// The raw provider counters and the prompt itself must never reach the glanceable line.
 	for _, gone := range []string{"cache_read=", "cache_creation=", "request_tokens", "cache_rebate_tokens"} {
 		if strings.Contains(line, gone) {
 			t.Fatalf("raw counter %q must not appear on the glanceable line: %s", gone, line)
@@ -680,10 +609,6 @@ func TestChatCompletionsDebugStatsEmitsOnePayloadFreeLine(t *testing.T) {
 	}
 }
 
-// TestTurnCacheSummary pins the per-turn operator history requested by guard: the latest line
-// identifies current and previous turns and folds the complete successful-turn session into
-// average, median, high, and low values. Both percent and net token-equivalent stay visible so a
-// percentage improvement cannot hide a token-volume regression (or vice versa).
 func TestTurnCacheSummary(t *testing.T) {
 	s := &Server{}
 	for _, sample := range []turnCacheSample{{pct: 10, tok: 100}, {pct: 30, tok: 300}, {pct: 20, tok: 200}, {pct: 40, tok: 400}} {

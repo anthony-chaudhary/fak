@@ -22,8 +22,6 @@ type Qwen35LayerStateUnit struct {
 	RecurrentBuffer []float32 `json:"recurrent_buffer"`
 }
 
-// Qwen35PreallocatedStateBank preallocates fixed-address state buffers across layers at warmup,
-// completely eliminating per-session state allocations on the hot path.
 type Qwen35PreallocatedStateBank struct {
 	mu                 sync.Mutex
 	cfg                Config
@@ -47,8 +45,6 @@ func NewQwen35PreallocatedStateBank(cfg Config, maxUnits int) (*Qwen35Preallocat
 	if linearLayers > maxInt/2 || maxUnits > maxInt/(2*linearLayers) {
 		return nil, fmt.Errorf("state bank allocation count overflow")
 	}
-	// This bank realizes F32 storage, regardless of accounting-only dtypes
-	// supported by other consumers of the canonical layout.
 	convElements := int(pricing.ConvBytesPerLayer / 4)
 	recurrentElements := int(pricing.RecurrentBytesPerLayer / 4)
 	allocCount := 2 * linearLayers * maxUnits

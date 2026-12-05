@@ -7,8 +7,6 @@ import (
 )
 
 // fak-test:runtime fast est=0.1s
-// [SW-VERIFIED] This oracle consumes verification observations, with no model,
-// Metal device, timing claim, or physical acceptance-rate claim.
 func TestMetalMTPAcceptanceWindowContainsObservedTrials(t *testing.T) {
 	for _, size := range []int{8, 32} {
 		c := &MetalMTPCoordinator{cfg: DefaultMetalMTPConfig()}
@@ -17,8 +15,6 @@ func TestMetalMTPAcceptanceWindowContainsObservedTrials(t *testing.T) {
 		var history []bool
 		proposedTotal, acceptedTotal := 0, 0
 		for _, accepted := range []int{0, 4, 1, 0, 3, 2, 4, 4, 0, 2, 1, 3, 4, 0, 0, 4, 2, 3, 1} {
-			// An accepted prefix is observed true; rejection terminates target
-			// verification. Later drafted tokens have no acceptance observation.
 			for n := 0; n < accepted; n++ {
 				history = append(history, true)
 			}
@@ -56,9 +52,6 @@ func TestMetalMTPCensoredSuffixDoesNotTriggerStickyFallback(t *testing.T) {
 		wantFallback bool
 		observedRate float64
 	}{
-		// 20 accepted, seven first rejections per cycle: alpha=20/27.
-		// The early 4,0,0 prefix exposes the erroneous suffix penalty before
-		// the true observations have filled the minimum evaluation window.
 		{"healthy", []int{4, 0, 0, 4, 0, 3, 4, 0, 2, 3}, false, 20.0 / 27},
 		{"low", []int{0, 0, 0, 0, 0, 0, 3}, true, 0.30},
 	} {
@@ -94,9 +87,6 @@ func TestMetalMTPCensoredSuffixDoesNotTriggerStickyFallback(t *testing.T) {
 }
 
 // fak-test:runtime fast est=0.1s
-// The target's verification outcome and the output admitted to the caller are
-// separate observations. A quota/EOS limit does not turn verified true tokens
-// into rejections; a matched tree leaf does not imply a further mismatch.
 func TestMetalMTPAdmissionAndTreeExhaustionPreserveVerificationEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name                         string
@@ -129,8 +119,6 @@ func TestMetalMTPAdmissionAndTreeExhaustionPreserveVerificationEvidence(t *testi
 	}
 }
 
-// Keep the regression buildable on its parent. The old entry point exposes
-// the runtime symptom when the richer verification-observation seam is absent.
 func recordMTPObservedTestOutcome(c *MetalMTPCoordinator, proposed, admitted, verified int, rejected bool) {
 	type observedRecorder interface {
 		recordObservedAcceptanceLocked(int, int, int, bool)

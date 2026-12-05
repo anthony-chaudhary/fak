@@ -2,10 +2,6 @@ package model
 
 import "testing"
 
-// TestMetalCommandBufferAccountingRoundTrip pins the session-local Metal
-// command-buffer accounting hook the W1 decode tests read: reset zeroes both
-// counters, dispatch and graph increments are independent and additive, and a
-// nil/large/zero increment is inert.
 func TestMetalCommandBufferAccountingRoundTrip(t *testing.T) {
 	s := &Session{}
 	s.ResetMetalCommandBuffers()

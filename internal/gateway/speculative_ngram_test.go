@@ -63,10 +63,6 @@ func TestNGramSpeculativeRequiresExplicitEligibleVulkanSelection(t *testing.T) {
 	}
 }
 
-// TestNGramSpeculativeAdmitsCUDAWithAllLogitsPath pins the CUDA arm: a CUDA
-// backend that advertises the all-row logits contract admits prompt n-gram
-// speculation exactly like Vulkan; one without the marker stays ordinary.
-//
 // fak-test:runtime fast est=5ms lane=default
 func TestNGramSpeculativeAdmitsCUDAWithAllLogitsPath(t *testing.T) {
 	t.Setenv("FAK_SPECULATIVE", "ngram")

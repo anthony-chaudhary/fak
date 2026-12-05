@@ -6,10 +6,6 @@ import (
 	"sort"
 )
 
-// DefaultSpanRewardCorrelationThreshold is the pre-registered bar used when a
-// caller does not provide one. A report at or above this Spearman rho, with
-// confound-normalized reward beating raw attention, is CORRELATE; otherwise the
-// shadow result is REFUTE.
 const DefaultSpanRewardCorrelationThreshold = 0.5
 
 // SpanRewardVerdict is the closed verdict for the shadow reward experiment.
@@ -25,18 +21,13 @@ const (
 type SpanRewardSegment struct {
 	ID string `json:"id"`
 	// From and Len are token offsets inside RecordedSpanRewardSession.ContextIDs.
-	From int `json:"from"`
-	Len  int `json:"len"`
-	// ExpectedAttentionMass is an optional confound baseline. When it is zero, the
-	// scorer uses the per-row uniform-visible baseline implied by the attention row.
+	From                  int     `json:"from"`
+	Len                   int     `json:"len"`
 	ExpectedAttentionMass float64 `json:"expected_attention_mass,omitempty"`
 	// Age is the turn lag for the recency discount: reward is multiplied by gamma^Age.
 	Age int `json:"age,omitempty"`
 }
 
-// RecordedSpanRewardSession is the shadow-only input for issue #866. ContextIDs is
-// the resident context whose spans may be evicted; ProbeIDs are the future turn
-// tokens that consume that context and whose final logits are measured.
 type RecordedSpanRewardSession struct {
 	ContextIDs   []int               `json:"context_ids"`
 	ProbeIDs     []int               `json:"probe_ids"`
@@ -47,11 +38,7 @@ type RecordedSpanRewardSession struct {
 
 // SpanRewardOptions controls how much leave-one-out work the shadow scorer runs.
 type SpanRewardOptions struct {
-	// TopBottomK runs exact-eviction LOO only for the top K and bottom K spans by
-	// normalized reward. <=0 means all spans.
-	TopBottomK int `json:"top_bottom_k,omitempty"`
-	// CorrelationThreshold is the pre-registered Spearman bar. <=0 uses
-	// DefaultSpanRewardCorrelationThreshold.
+	TopBottomK           int     `json:"top_bottom_k,omitempty"`
 	CorrelationThreshold float64 `json:"correlation_threshold,omitempty"`
 }
 
@@ -61,32 +48,23 @@ type SpanRewardRow struct {
 	From int    `json:"from"`
 	Len  int    `json:"len"`
 
-	RawAttentionMass       float64 `json:"raw_attention_mass"`
-	ExpectedAttentionMass  float64 `json:"expected_attention_mass"`
-	NormalizedReward       float64 `json:"normalized_reward"`
-	SuccessGate            float64 `json:"success_gate"`
-	RecencyDiscount        float64 `json:"recency_discount"`
-	Rank                   int     `json:"rank"`
-	LeaveOneOutChecked     bool    `json:"leave_one_out_checked"`
-	LeaveOneOutDelta       float64 `json:"leave_one_out_delta,omitempty"`
-	EvictRemoved           int     `json:"evict_removed,omitempty"`
-	EvictRepositionMaxDiff float64 `json:"evict_reposition_max_diff,omitempty"`
-	// EvictVsRecomputeMaxDiff is diagnostic: zero means the resident-row eviction
-	// matches a full prompt recompute with this span omitted for the measured probe.
-	// Nonzero does not affect the shadow KV-eviction counterfactual; it records the
-	// known boundary that deleting already-consumed earlier context is not a suffix
-	// recompute.
+	RawAttentionMass        float64 `json:"raw_attention_mass"`
+	ExpectedAttentionMass   float64 `json:"expected_attention_mass"`
+	NormalizedReward        float64 `json:"normalized_reward"`
+	SuccessGate             float64 `json:"success_gate"`
+	RecencyDiscount         float64 `json:"recency_discount"`
+	Rank                    int     `json:"rank"`
+	LeaveOneOutChecked      bool    `json:"leave_one_out_checked"`
+	LeaveOneOutDelta        float64 `json:"leave_one_out_delta,omitempty"`
+	EvictRemoved            int     `json:"evict_removed,omitempty"`
+	EvictRepositionMaxDiff  float64 `json:"evict_reposition_max_diff,omitempty"`
 	EvictVsRecomputeMaxDiff float64 `json:"evict_vs_recompute_max_diff,omitempty"`
 }
 
-// SpanRewardReport is the issue #866 shadow result. It is measurement only: no
-// forecast, planner, cache, or eviction decision is changed by producing it.
 type SpanRewardReport struct {
 	Rows []SpanRewardRow `json:"rows"`
 
-	CheckedRows int `json:"checked_rows"`
-	// ExactRecomputeRows counts checked rows whose evicted probe logits also match
-	// a full prompt recompute with that span omitted.
+	CheckedRows        int `json:"checked_rows"`
 	ExactRecomputeRows int `json:"exact_recompute_rows"`
 
 	SpearmanRewardDelta  float64 `json:"spearman_reward_delta"`
@@ -99,11 +77,6 @@ type SpanRewardReport struct {
 	Verdict                       SpanRewardVerdict `json:"verdict"`
 }
 
-// ShadowSpanRewardLeaveOneOut computes the span-attention reward and validates it
-// against an exact KV-eviction leave-one-out counterfactual. It observes attention
-// mass on ProbeIDs, computes the success-gated / recency-discounted / confound-
-// normalized reward, then evicts the top/bottom-K spans from a cloned context cache
-// and measures the actual final-logit delta.
 func (m *Model) ShadowSpanRewardLeaveOneOut(rec RecordedSpanRewardSession, opts SpanRewardOptions) (SpanRewardReport, error) {
 	if m == nil {
 		return SpanRewardReport{}, fmt.Errorf("model: nil model")
@@ -322,8 +295,6 @@ func summarizeSpanRewardReport(rows []SpanRewardRow, threshold float64) SpanRewa
 	return report
 }
 
-// spanRewardOrder returns row indices [0,len(rows)) sorted by DESCENDING NormalizedReward,
-// ties broken by ASCENDING ID — the shared ranking order of the shadow span-reward rows.
 func spanRewardOrder(rows []SpanRewardRow) []int {
 	order := iotaInts(len(rows))
 	sort.Slice(order, func(i, j int) bool {

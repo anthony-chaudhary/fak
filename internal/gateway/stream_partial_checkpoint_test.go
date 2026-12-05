@@ -1,13 +1,5 @@
 package gateway
 
-// stream_partial_checkpoint_test.go — #10672: partial-output durability on the Anthropic
-// live passthrough. When a stream that already relayed assistant text dies mid-stream, the
-// accumulated text (exactly what the client already saw) is durably checkpointed at the
-// failure boundary, so a later resume continues from the last good state instead of
-// restarting the turn. The checkpoint is a JSON document under .fak/streamcheckpoints
-// (env-overridable), written best-effort and atomically — durability must never become a
-// new fault path on the request.
-
 import (
 	"bufio"
 	"encoding/json"
@@ -24,11 +16,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// anthropicDeathUpstream is the minutes-long-stream fixture from #10672, compressed: it
-// opens a healthy Anthropic Messages SSE turn, relays two text deltas ("tok1 ", "tok2 "),
-// closes the content block, and then goes SILENT forever — the stall that kills the turn
-// after N tokens of delivered output. The stall reader (HTTPPlanner.StreamStallTimeout) is
-// what turns the silence into the terminal failure.
 func anthropicDeathUpstream(t *testing.T) *httptest.Server {
 	t.Helper()
 	release := make(chan struct{})
@@ -65,8 +52,6 @@ data: {"type":"content_block_stop","index":0}
 	return srv
 }
 
-// postAnthropicStreamDrain sends a streaming /v1/messages request and returns the drained
-// SSE body (bounded by the caller's expectations below).
 func postAnthropicStreamDrain(t *testing.T, gatewayURL string, inbound []byte) string {
 	t.Helper()
 	req, _ := http.NewRequest("POST", gatewayURL+"/v1/messages", strings.NewReader(string(inbound)))
@@ -87,10 +72,6 @@ func postAnthropicStreamDrain(t *testing.T, gatewayURL string, inbound []byte) s
 	return sb.String()
 }
 
-// TestAnthropicPassthroughMidStreamDeathPersistsCheckpoint is the #10672 partial-output
-// witness: a stream killed after emitting N tokens leaves a durable checkpoint holding
-// exactly those N tokens, plus the phase/bound metadata a resume needs — and the client's
-// terminal error frame still arrives cleanly.
 func TestAnthropicPassthroughMidStreamDeathPersistsCheckpoint(t *testing.T) {
 	ckDir, incDir := t.TempDir(), t.TempDir()
 	t.Setenv("FAK_STREAM_CHECKPOINT_DIR", ckDir)
@@ -115,12 +96,10 @@ func TestAnthropicPassthroughMidStreamDeathPersistsCheckpoint(t *testing.T) {
 	defer ts.Close()
 
 	body := postAnthropicStreamDrain(t, ts.URL, []byte(`{"model":"claude-test","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"probe"}]}`))
-	// The client still gets a clean terminal: a typed upstream_stalled error event.
 	if !strings.Contains(body, "upstream_stalled") {
 		t.Fatalf("client stream did not end with the typed stall error; body:\n%s", body)
 	}
 
-	// The checkpoint: exactly one file, holding the exact delivered prefix.
 	ents, err := os.ReadDir(ckDir)
 	if err != nil || len(ents) == 0 {
 		t.Fatalf("no durable partial-output checkpoint was written to %s — a stream that died after delivering output lost all of it (#10672): %v", ckDir, err)
@@ -162,12 +141,9 @@ func TestAnthropicPassthroughMidStreamDeathPersistsCheckpoint(t *testing.T) {
 	if ck.Phase != "mid_stream" {
 		t.Fatalf("phase = %q, want mid_stream — the death landed after a first token", ck.Phase)
 	}
-	// THE witness: the checkpoint holds the exact text the client already received.
 	if ck.Text != "tok1 tok2 " {
 		t.Fatalf("checkpoint text = %q, want the exact delivered prefix %q", ck.Text, "tok1 tok2 ")
 	}
-	// The checkpoint holds >= N tokens (2 delivered deltas), by the same estimator the
-	// warm-continue resume path uses to decrement the budget.
 	if ck.EstimatedTokens < 2 {
 		t.Fatalf("estimated_tokens = %d, want >= 2 for the delivered prefix", ck.EstimatedTokens)
 	}
@@ -181,7 +157,6 @@ func TestAnthropicPassthroughMidStreamDeathPersistsCheckpoint(t *testing.T) {
 		t.Fatalf("reason = %q, want stream-death", ck.Reason)
 	}
 
-	// The correlated incident packet for the same death, on the Anthropic wire.
 	incs := readIncidents(t, incDir)
 	var pkt map[string]any
 	for _, m := range incs {
@@ -204,9 +179,6 @@ func TestAnthropicPassthroughMidStreamDeathPersistsCheckpoint(t *testing.T) {
 	}
 }
 
-// TestWriteCheckpointPathTraversalAndPermissions verifies GH #14348:
-// traversal trace IDs cannot escape the checkpoint directory, and the
-// directory (0700) and checkpoint files (0600) are created with restrictive modes.
 func TestWriteCheckpointPathTraversalAndPermissions(t *testing.T) {
 	cases := []string{
 		"../../../../tmp/x",
@@ -221,7 +193,6 @@ func TestWriteCheckpointPathTraversalAndPermissions(t *testing.T) {
 		cc := &checkpointConfig{enabled: true, dir: ckDir}
 		cc.writeCheckpoint("anthropic_messages", traceID, "claude-test", "mid_stream", 42, "partial", 2, "max-duration=off", "stream-death")
 
-		// Nothing may be written into parent outside ckDir.
 		parentEnts, err := os.ReadDir(parent)
 		if err != nil {
 			t.Fatalf("readdir parent: %v", err)
@@ -284,9 +255,6 @@ func TestWriteCheckpointPathTraversalAndPermissions(t *testing.T) {
 	}
 }
 
-// TestAnthropicPassthroughCheckpointPathTraversalTraceID verifies end-to-end
-// that a client-supplied traversal X-Trace-Id on /v1/messages stays confined
-// inside FAK_STREAM_CHECKPOINT_DIR on mid-stream death (#14348).
 func TestAnthropicPassthroughCheckpointPathTraversalTraceID(t *testing.T) {
 	parent := t.TempDir()
 	ckDir := filepath.Join(parent, "ck")

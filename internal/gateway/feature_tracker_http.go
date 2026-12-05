@@ -13,8 +13,6 @@ const (
 	HeaderFeaturesUsedFinal = "X-Fak-Features-Used-Final"
 )
 
-// withFeatureActivations sits outside metrics so the same request tracker reaches
-// access logging and the response writer observes recovered error responses too.
 func (s *Server) withFeatureActivations(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -31,8 +29,6 @@ func (s *Server) withFeatureActivations(next http.Handler) http.Handler {
 			}
 		}))
 		wrapped, finish := newFeatureActivationResponseWriter(w, tracker)
-		// Finalization runs only after normal return, including panics recovered by
-		// withMetrics. An aborted transport must not publish a completed trailer.
 		next.ServeHTTP(wrapped, r)
 		snapshot, first := finish()
 		if first && s.metrics != nil {
@@ -41,10 +37,6 @@ func (s *Server) withFeatureActivations(next http.Handler) http.Handler {
 	})
 }
 
-// newFeatureActivationResponseWriter snapshots evidence at the first final header
-// commit, without buffering response bytes. Finish must be called after request
-// workers join and before ServeHTTP returns; its boolean gates metrics/log folding.
-// A nil tracker leaves the writer and its capabilities unchanged.
 func newFeatureActivationResponseWriter(w http.ResponseWriter, tracker *FeatureActivationTracker) (http.ResponseWriter, func() (FeatureActivationSnapshot, bool)) {
 	if tracker == nil {
 		return w, tracker.Finalize
@@ -94,8 +86,6 @@ func (w *featureActivationResponseWriter) WriteHeader(status int) {
 	h := w.Header()
 	h.Set(HeaderFeaturesEnabled, joinActivationFeatures(snapshot.Enabled))
 	h.Set(HeaderFeaturesUsed, joinActivationFeatures(snapshot.Used))
-	// A declared trailer needs streaming framing on HTTP/1.1, even for a buffered
-	// handler that supplied a body length. Do not let a stale initial value leak.
 	h.Del("Content-Length")
 	h.Del(HeaderFeaturesUsedFinal)
 	w.ResponseWriter.WriteHeader(status)
@@ -122,8 +112,6 @@ func (w *featureActivationResponseWriter) finish() (FeatureActivationSnapshot, b
 	return snapshot, first
 }
 
-// Only wrappers around an actual Flusher implement http.Flusher. FlushError is
-// retained separately for ResponseController users without inventing Flush support.
 type featureActivationFlushError struct {
 	*featureActivationResponseWriter
 }

@@ -7,10 +7,6 @@ import (
 	"time"
 )
 
-// qwen25_1_5bConfig is the Qwen2.5-1.5B-Instruct shape — used to build a synthetic (random-weight)
-// model so the end-to-end decode/prefill tok/s the parity goal targets can be measured on a box
-// with no HF export. Perf is weight-VALUE-independent (same matmul/attention/quant work), so the
-// throughput is faithful even though the logits are meaningless.
 func qwen25_1_5bConfig() Config {
 	return Config{
 		HiddenSize: 1536, NumLayers: 28, NumHeads: 12, NumKVHeads: 2, HeadDim: 128,
@@ -29,8 +25,6 @@ func perfLCG(n, vocab int) []int {
 	return ids
 }
 
-// TestSyntheticQwen15BPerf reports decode tok/s and prefill@256 tok/s for the Qwen2.5-1.5B Q8 path,
-// the contention-robust MIN over reps (the same headline q8bench prints). Gated on FAK_PERF=1.
 func TestSyntheticQwen15BPerf(t *testing.T) {
 	if os.Getenv("FAK_PERF") == "" {
 		t.Skip("set FAK_PERF=1 to run the synthetic Qwen2.5-1.5B perf measurement")
@@ -42,7 +36,6 @@ func TestSyntheticQwen15BPerf(t *testing.T) {
 	fmt.Fprintf(os.Stderr, "[perf] built+quantized synthetic Qwen2.5-1.5B in %.1fs, workers=%d\n",
 		time.Since(t0).Seconds(), NumWorkers())
 
-	// warm both paths (page in weights, grow scratch) — untimed.
 	{
 		s := m.NewSession()
 		s.Quant = true
@@ -71,15 +64,8 @@ func TestSyntheticQwen15BPerf(t *testing.T) {
 	decMS := float64(best.Nanoseconds()) / 1e6
 	decTokS := 1000.0 / decMS
 
-	// Decode bandwidth roofline: per-token weight byte stream / best-case decode latency =
-	// achieved decode GB/s, vs the aggregate (multi-core) STREAM ceiling. This is the number
-	// that resolves the decode gap: near-ceiling => bandwidth-bound (lever = stream fewer
-	// bytes); well under => kernel/forward-path headroom. See decode_roofline.go.
 	roof := m.DecodeRooflineFor(decMS)
 
-	// One opt-in profiled decode rep splits the per-token time across the fast Q8 path's
-	// phases (q8_qkv_proj / q8_attn / q8_o_proj / q8_mlp / q8_norm_quant + head) — the
-	// breakdown tokenHiddenQ formerly left unattributed. Kept OUT of the timed loop above.
 	phaseSteps := envIntDefault("FAK_PERF_PHASE_STEPS", 24)
 	var phase *PhaseProfile
 	{
@@ -135,10 +121,6 @@ func TestSyntheticQwen15BPerf(t *testing.T) {
 	}
 }
 
-// rooflineVerdict turns the measured bandwidth utilization into the decode-gap call: at the
-// ceiling the kernel is doing its job and the only lever left is streaming fewer bytes (Q4);
-// well under it there is real kernel / forward-path headroom to recover before reaching for
-// a smaller quant.
 func rooflineVerdict(utilPct float64) string {
 	switch {
 	case utilPct >= 80:

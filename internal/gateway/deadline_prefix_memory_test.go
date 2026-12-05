@@ -14,9 +14,6 @@ import (
 	"github.com/anthony-chaudhary/fak/pkg/deadlineadmit"
 )
 
-// haloPiDeadlineServer primes the node estimator with synthetic rates of
-// 86 t/s prefill and 21 t/s decode, nothing else in flight. This fixture is
-// an admission-policy control, not a hardware performance witness.
 func haloPiDeadlineServer(t *testing.T) *Server {
 	t.Helper()
 	srv := newTestServer(t)
@@ -27,8 +24,6 @@ func haloPiDeadlineServer(t *testing.T) *Server {
 	return srv
 }
 
-// haloPiTurns is a pi multi-turn read task: turn 1 is a 48k-token history,
-// turn 2 resends it plus the reply and a 2k-token tool result.
 func haloPiTurns() (turn1, turn2 []agent.Message) {
 	turn1 = []agent.Message{
 		{Role: "system", Content: strings.Repeat("s", 4000)},
@@ -67,8 +62,6 @@ func TestDeadlineAdmissionDoesNotCreditReleasedHistory(t *testing.T) {
 		t.Fatalf("in-flight after release = %d, want 0", n)
 	}
 
-	// Admission and release establish no cache residency, even when the request
-	// context is still healthy. The extending turn must retain its cold estimate.
 	rec, release, ok := admitHaloTurn(t, srv, context.Background(), turn2, "600")
 	if release != nil {
 		defer release()
@@ -142,8 +135,6 @@ func TestDeadlineAdmissionDoesNotCreditFailedHTTPRequest(t *testing.T) {
 		return rec
 	}
 
-	// This request passes deadline admission without a budget, then fails before
-	// inference because its planner cannot supply a native decode trace.
 	rec := post(turn1, true, "")
 	if rec.Code != http.StatusBadRequest || planner.calls != 0 ||
 		!strings.Contains(rec.Body.String(), "fak_decode_trace requires a fak-native model route") {
@@ -180,8 +171,6 @@ func TestDeadlineAdmissionPreservesExplicitCachedTokenCredit(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 			r.Header.Set(deadlineadmit.HeaderStainlessTimeout, "600")
 			rec := httptest.NewRecorder()
-			// The caller explicitly supplies trusted credit for this API control;
-			// no physical cache or gateway history is claimed as residency proof.
 			_, release, ok := srv.admitClientDeadlineCached(rec, r, time.Now(), estimateMessageContentTokens(turn2), tc.cachedTok, 0)
 			if release != nil {
 				defer release()

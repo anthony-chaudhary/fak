@@ -1,26 +1,5 @@
 package model
 
-// qwen35_chunked.go — the batched-prefill twin of the Gated-DeltaNet token mixer (issue #443,
-// acceptance box 1: "a chunked or batched Gated-DeltaNet prefill path with f32 parity against
-// the scalar reference").
-//
-// The lever, stated precisely. linearAttnSeq (qwen35.go) projects every prefill token through
-// the five linear-attention weights (in_proj_qkv / z / b / a and out_proj) with a SEPARATE
-// per-token GEMV — the same GEMV-per-token waste batch.go diagnoses for the dense layers, where
-// each weight row is streamed from memory once PER TOKEN and thrown away. This path hoists those
-// projections into full-sequence matMulBatch GEMMs: each weight row is read once and reused across
-// all P tokens, raising arithmetic intensity from GEMV's 0.5 flop/byte toward compute-bound. The
-// depthwise conv1d, the gated delta-rule recurrence, and the per-head gated RMSNorm are kept as
-// the EXACT scalar math of linearAttnSeq — only WHICH tokens share a weight load changes.
-//
-// The bit-identity contract (f32). matMulBatch's row [t,o] is, by construction, bit-for-bit equal
-// to the per-token residentMatRows it replaces (same fdot, same i-order — see parallel.go and the
-// matMulBatch doc). So on an f32 model linearAttnSeqBatched is bit-IDENTICAL to linearAttnSeq, and
-// the witness TestQwen35LinearAttnBatchedMatchesScalar pins Float32bits equality layer-by-layer and
-// end-to-end through Forward. A Q8-resident model (the GGUF lean path) falls back to the per-token
-// resident GEMV inside residentMatMulBatch — still bit-exact to the scalar path, just not yet
-// batched; the batched-Q8 tile GEMM is the separate box-2 slice the issue scopes out of this pass.
-
 import (
 	"fmt"
 	"math"
@@ -29,10 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// gdnBatchedPrefill is the opt-in gate (issue #443, box 3: a hybrid model opts into the accelerated
-// prefill path only AFTER the witness passes). It defaults OFF so the trunk forward path is
-// unchanged; FAK_GDN_BATCHED=1 routes the linear-attention prefill through linearAttnSeqBatched,
-// which the parity witness certifies bit-identical to the scalar reference on the f32 path.
 var gdnBatchedPrefill = initGDNBatchedPrefill()
 
 func initGDNBatchedPrefill() bool {
@@ -46,9 +21,6 @@ func initGDNBatchedPrefill() bool {
 	return on
 }
 
-// parseGDNBatchedPrefill accepts the same on-spellings as before and nothing wider.
-// recognized is false for any value that is neither an on- nor an off-spelling, so the
-// caller can surface a silently ignored knob without changing the route it takes.
 func parseGDNBatchedPrefill(v string) (on, recognized bool) {
 	switch v {
 	case "1", "true", "True", "TRUE", "on", "ON":
@@ -60,13 +32,6 @@ func parseGDNBatchedPrefill(v string) (on, recognized bool) {
 	}
 }
 
-// residentMatMulBatch is the batched form of residentMatRows: it applies the named weight to a
-// [P, in] activation panel and returns the [P, out] row-major result. For an f32-resident weight
-// with no active LoRA it runs ONE matMulBatch GEMM (each weight row reused across all P tokens);
-// a quant-resident weight (Q8/int4/Q4_K/k-quant/GPTQ), or an active LoRA adapter whose per-row
-// low-rank delta the batched f32 kernel does not model, falls back to the per-token resident GEMV
-// (correctness-first — batched Q8/Q4 is the separate device slice). Either way Y[t] is bit-for-bit
-// the per-token residentMatRows(name, X[t]), so callers stay bit-identical whatever the format.
 func (m *Model) residentMatMulBatch(name string, X []float32, out, in, P int) []float32 {
 	if m.has(name) && m.lora == nil {
 		return matMulBatch(m.tensor(name), m.prismProjectPanel(name, X, P), out, in, P)
@@ -78,10 +43,6 @@ func (m *Model) residentMatMulBatch(name string, X []float32, out, in, P int) []
 	return Y
 }
 
-// linearAttnSeqBatched mirrors linearAttnSeq exactly, save that the five projection GEMVs are
-// hoisted into full-sequence matMulBatch GEMMs (via residentMatMulBatch). The conv1d, the gated
-// delta-rule recurrence, and the gated RMSNorm are byte-for-byte the scalar math, so the result is
-// bit-identical to linearAttnSeq on the f32 path.
 func (m *Model) linearAttnSeqBatched(l int, xn [][]float32) [][]float32 {
 	out, err := m.linearAttnSeqBatchedState(l, xn, nil)
 	if err != nil {
@@ -94,9 +55,6 @@ func (m *Model) linearAttnSeqBatchedStateful(l int, xn [][]float32, st *linearAt
 	return m.linearAttnSeqBatchedState(l, xn, st)
 }
 
-// linearAttnSeqBatchedState borrows a layer's persistent state; nil starts from zero.
-// Geometry errors precede mutation. Callers that need rollback on execution panics
-// retain a session snapshot. Convolution history owns copies of projection rows.
 func (m *Model) linearAttnSeqBatchedState(l int, xn [][]float32, persistent *linearAttnLayerState) ([][]float32, error) {
 	cfg := m.Cfg
 	H := cfg.HiddenSize
@@ -146,8 +104,6 @@ func (m *Model) linearAttnSeqBatchedState(l int, xn [][]float32, persistent *lin
 		return nil, nil
 	}
 
-	// Pack the per-token normalized inputs into one [seq, H] panel, then run each input
-	// projection as a SINGLE batched GEMM instead of seq separate GEMVs.
 	xPanel := make([]float32, seq*H)
 	for t := range xn {
 		copy(xPanel[t*H:(t+1)*H], xn[t])

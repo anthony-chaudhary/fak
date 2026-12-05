@@ -9,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// DefaultsSelfcheckResult is deterministic behavioral evidence for the default
-// managed-context and provider-cache mechanisms. Unsupported rows are explicit.
 type DefaultsSelfcheckResult struct {
 	CompactHistory    bool   `json:"compact_history"`
 	StaleReadElision  bool   `json:"stale_read_elision"`
@@ -24,8 +22,6 @@ type DefaultsSelfcheckResult struct {
 	OpenAIColdTools   string `json:"openai_cold_tools"`
 }
 
-// RunDefaultsSelfcheck executes the same transforms and accounting seams used by
-// live gateway requests, with deterministic provider-shaped fixtures and no key.
 func RunDefaultsSelfcheck() (DefaultsSelfcheckResult, error) {
 	result := DefaultsSelfcheckResult{OpenAIColdTools: "unsupported: Anthropic ToolSearch has no witnessed OpenAI-compatible discovery seam"}
 

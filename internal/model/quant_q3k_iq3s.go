@@ -7,8 +7,6 @@ import (
 
 // Shared scalar GGUF decoders keep load-time expansion and resident native math identical.
 
-// DequantQ3K expands complete 256-weight/110-byte GGUF Q3_K blocks into out.
-// Callers validate payload geometry before dispatch, as for the other raw quant decoders.
 func DequantQ3K(out []float32, raw []byte) {
 	for i := 0; i < len(out); i += qkK {
 		q3kDequantSuperBlock(out[i:i+qkK], raw[:q3kBlockBytes])
@@ -77,8 +75,6 @@ func unpackQ3KScales(raw []byte) [16]int8 {
 	return scales
 }
 
-// DequantIQ3S expands complete 256-weight/110-byte GGUF IQ3_S blocks into out.
-// Callers validate payload geometry before dispatch.
 func DequantIQ3S(out []float32, raw []byte) {
 	for i := 0; i < len(out); i += qkK {
 		iq3sDequantSuperBlock(out[i:i+qkK], raw[:iq3sBlockBytes])

@@ -10,27 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// expert_readahead_test.go ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â the cross-layer gate-prefetch witnesses (#5614 lineage, epic #5606,
-// expert_readahead.go). The feature predicts layer L+1's top-k routed experts by applying layer
-// L+1's ROUTER GATE (gate path only, no expert GEMM) to layer L's hidden state, stages them into
-// the routed-expert ring as HINTS during layer L's compute, and records precision/recall against
-// layer L+1's realized activation. Default OFF; a mispredict must NEVER change outputs.
-//
-// The tests drive the predictor/stager/recorder directly (the moe.go call sites are owned by a
-// separate lane and are not wired here), which is exactly the seam a caller would use:
-//
-//	predicted := predictNextLayerExperts(m, L, xn, mat)
-//	s.prefetchNextLayerGateExperts(L, predicted)   // stage L+1's set as hints during L
-//	// ... layer L+1 computes, its router names the realized set ...
-//	s.recordNextLayerActual(L+1, actual)
-
-// expertCrossLayerModel is a TWO-layer routed-expert MoE with a working Q4_K router on each
-// layer, so the real router->top-k->expert dataflow runs on layer 0 and the cross-layer predictor
-// can apply layer 1's gate to layer 0's hidden state. Both layers share the SAME router weights
-// and the SAME per-layer expert template (same seeds), which makes the prediction deterministic:
-// gate_{L+1}(x_L) selects the same top-k that layer L+1's own route then realizes, so Hits>0 is a
-// construction rather than a hope. Every expert projection is [H,H] so a ring budget is stated in
-// whole experts via expertRingWeightBytes.
 func expertCrossLayerModel(t *testing.T, hidden, experts, topK int) *Model {
 	t.Helper()
 	cfg := expertHALTestConfig(hidden)
@@ -39,7 +18,6 @@ func expertCrossLayerModel(t *testing.T, hidden, experts, topK int) *Model {
 	cfg.NumExpertsPerTok = topK
 	m := &Model{Cfg: cfg, q4kw: map[string]*q4kTensor{}}
 	for l := 0; l < 2; l++ {
-		// Identical router bytes on both layers => identical gate geometry.
 		m.q4kw[routerName(l)] = &q4kTensor{out: experts, in: hidden, nblk: hidden / qkK, raw: buildRawQ4K(t, experts, hidden, 7)}
 		for e := 0; e < experts; e++ {
 			for i, suffix := range []string{"gate_proj.weight", "up_proj.weight", "down_proj.weight"} {
@@ -51,8 +29,6 @@ func expertCrossLayerModel(t *testing.T, hidden, experts, topK int) *Model {
 	return m
 }
 
-// expertCrossLayerSession pairs that model with a device-capable Q4_K session at a ring budget,
-// using the order-recording backend so the ordering witness can read upload/GEMM interleaving.
 func expertCrossLayerSession(m *Model, ringBytes int64) (*Session, *expertOrderRecordingBackend) {
 	be := &expertOrderRecordingBackend{Backend: compute.Default()}
 	return &Session{
@@ -61,7 +37,6 @@ func expertCrossLayerSession(m *Model, ringBytes int64) (*Session, *expertOrderR
 	}, be
 }
 
-// expertIDs extracts the expert ids from a pick list, for diagnostics.
 func expertIDs(picks []routePick) []int {
 	out := make([]int, len(picks))
 	for i, p := range picks {
@@ -70,11 +45,6 @@ func expertIDs(picks []routePick) []int {
 	return out
 }
 
-// TestCrossLayerGatePrefetchRecordsPrecisionRecall builds a two-layer MoE whose layers share
-// their router geometry, enables the prefetch, drives layer 0's forward plus the
-// predictor/stager/recorder for layer 1, and asserts the precision/recall meter is well-defined
-// and populated. The fixture is constructed so the prediction matches the realization (identical
-// routers), so the test requires Hits>0 rather than merely accepting a well-defined zero.
 func TestCrossLayerGatePrefetchRecordsPrecisionRecall(t *testing.T) {
 	const H, E, K = 256, 8, 2
 	m := expertCrossLayerModel(t, H, E, K)
@@ -89,8 +59,6 @@ func TestCrossLayerGatePrefetchRecordsPrecisionRecall(t *testing.T) {
 	x := expertRingTestInput(H)
 	mat := sessionQ4KKernel{s: s}
 
-	// Layer 0 compute, then predict layer 1's experts from layer 0's hidden state, stage them
-	// as hints, and record layer 1's realized activation (its own router's picks).
 	moeFFN{}.apply(m, 0, x, mat)
 	predicted := predictNextLayerExperts(m, 0, x, mat)
 	if len(predicted) == 0 {
@@ -113,11 +81,6 @@ func TestCrossLayerGatePrefetchRecordsPrecisionRecall(t *testing.T) {
 	if r := st.Recall(); r < 0 || r > 1 {
 		t.Fatalf("Recall()=%v out of [0,1]", r)
 	}
-	// Match-quality construction: both layers carry the identical router, so the prediction and
-	// the realization overlap. Exact equality is NOT guaranteed because layer 1's router consumes
-	// layer 0's OUTPUT residual, not layer 0's input that the predictor saw; but the shared gate
-	// geometry makes an overlap (Hits>0) reliable. If it proves flaky on this fixture, the ledger's
-	// well-definedness (Predicted==Actual==K, ratios in [0,1]) is still the contracted invariant.
 	if st.Hits <= 0 {
 		t.Fatalf("Hits=%d: identical layer routers should overlap the same top-k; predicted=%v actual=%v",
 			st.Hits, expertIDs(predicted), expertIDs(actual))
@@ -130,10 +93,6 @@ func TestCrossLayerGatePrefetchRecordsPrecisionRecall(t *testing.T) {
 		st.Predicted, st.Actual, st.Hits, st.Precision(), st.Recall())
 }
 
-// TestCrossLayerGatePrefetchMispredictDoesNotChangeOutputs is the load-bearing equivalence
-// witness: at a ring budget sized to hold the whole activated set, a layer's output with the
-// cross-layer prefetch OFF is BIT-IDENTICAL to the output with it ON. A mispredict (or a correct
-// prediction) is a HINT; if it ever moved logits, the feature would be unsafe.
 func TestCrossLayerGatePrefetchMispredictDoesNotChangeOutputs(t *testing.T) {
 	const H, E, K = 256, 8, 2
 	m := expertCrossLayerModel(t, H, E, K)
@@ -141,7 +100,6 @@ func TestCrossLayerGatePrefetchMispredictDoesNotChangeOutputs(t *testing.T) {
 	budget := perWeight * 3 * E
 	x := expertRingTestInput(H)
 
-	// OFF arm: default gate is false; run layers 0 and 1 plainly and capture layer 1's output.
 	SetCrossLayerGatePrefetch(false)
 	off, _ := expertCrossLayerSession(m, budget)
 	defer off.Close()
@@ -149,7 +107,6 @@ func TestCrossLayerGatePrefetchMispredictDoesNotChangeOutputs(t *testing.T) {
 	moeFFN{}.apply(m, 0, x, matOff)
 	offOut := moeFFN{}.apply(m, 1, x, matOff)
 
-	// ON arm: same forwards, with the cross-layer predictor/stager/recorder engaged on layer 1.
 	on, _ := expertCrossLayerSession(m, budget)
 	defer on.Close()
 	matOn := sessionQ4KKernel{s: on}
@@ -161,7 +118,6 @@ func TestCrossLayerGatePrefetchMispredictDoesNotChangeOutputs(t *testing.T) {
 	onOut := moeFFN{}.apply(m, 1, x, matOn)
 	on.recordNextLayerActual(1, route(m, 1, x, matOn))
 
-	// Compare the layer-1 outputs element-by-element as raw float32 bits.
 	if len(offOut) != len(onOut) {
 		t.Fatalf("layer-1 output length %d with prefetch ON vs %d OFF", len(onOut), len(offOut))
 	}
@@ -173,9 +129,6 @@ func TestCrossLayerGatePrefetchMispredictDoesNotChangeOutputs(t *testing.T) {
 	}
 }
 
-// TestCrossLayerGatePrefetchDefaultOffIsInert pins the package-level opt-in default: with the
-// gate never turned on, the predictor refuses (nil), the stager stages nothing, the ledger stays
-// the zero value, and the ring ledger matches a plain run byte-for-byte.
 func TestCrossLayerGatePrefetchDefaultOffIsInert(t *testing.T) {
 	const H, E, K = 256, 8, 2
 	m := expertCrossLayerModel(t, H, E, K)
@@ -189,18 +142,14 @@ func TestCrossLayerGatePrefetchDefaultOffIsInert(t *testing.T) {
 	mat := sessionQ4KKernel{s: s}
 	moeFFN{}.apply(m, 0, x, mat)
 
-	// The predictor must refuse outright with the gate off ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â no picks means no staging offered.
 	if got := predictNextLayerExperts(m, 0, x, mat); got != nil {
 		t.Fatalf("predictNextLayerExperts returned %v with the gate OFF, want nil", expertIDs(got))
 	}
-	// Even if a caller hands the stager a record, the default-off path stages nothing and the
-	// ledger stays zero: prefetchNextLayerGateExperts is inert for an empty prediction.
 	s.prefetchNextLayerGateExperts(0, nil)
 	if st := CrossLayerPrefetchStatsFor(s); st != (CrossLayerPrefetchStats{}) {
 		t.Fatalf("cross-layer stats=%+v with the gate OFF, want the zero value", st)
 	}
 
-	// A plain run (no cross-layer calls at all) must leave an identical ring ledger.
 	plain, _ := expertCrossLayerSession(m, budget)
 	defer plain.Close()
 	matPlain := sessionQ4KKernel{s: plain}
@@ -214,10 +163,6 @@ func TestCrossLayerGatePrefetchDefaultOffIsInert(t *testing.T) {
 	}
 }
 
-// TestCrossLayerGatePrefetchStagesBeforeNextLayerGEMM reuses the ordering-recording backend: with
-// the cross-layer gate ON, layer 1's predicted expert weights are staged (uploaded) by
-// prefetchNextLayerGateExperts BEFORE layer 1's first expert GEMM runs. That is the property an
-// async upload would turn into real overlap.
 func TestCrossLayerGatePrefetchStagesBeforeNextLayerGEMM(t *testing.T) {
 	const H, E, K = 256, 8, 2
 	m := expertCrossLayerModel(t, H, E, K)
@@ -232,9 +177,6 @@ func TestCrossLayerGatePrefetchStagesBeforeNextLayerGEMM(t *testing.T) {
 	x := expertRingTestInput(H)
 	mat := sessionQ4KKernel{s: s}
 
-	// Layer 0 computes THROUGH THE LIVE SEAM: with the gate ON, moeFFN.apply runs its router and
-	// then crossLayerGatePrefetch predicts layer 1's set and stages it as hints. We capture the
-	// prediction the seam made so the residency assertion below is about the real pre-GEMM state.
 	moeFFN{}.apply(m, 0, x, mat)
 	if len(be.events) == 0 {
 		t.Fatal("layer 0 recorded no upload/GEMM events; the ordering witness is vacuous")
@@ -244,10 +186,6 @@ func TestCrossLayerGatePrefetchStagesBeforeNextLayerGEMM(t *testing.T) {
 		t.Fatal("predictor returned no picks for layer 1; the ordering witness is vacuous")
 	}
 
-	// The ordering claim: the PREDICTED experts' weights are resident in the ring BEFORE layer 1
-	// runs a single GEMM. (Layer 1's own R3 same-layer prefetch also uploads at its entry, so
-	// counting every upload before the first GEMM would conflate the two rungs; the cross-layer
-	// claim is about the predicted set specifically.)
 	for _, pk := range predicted {
 		for _, suffix := range []string{"gate_proj.weight", "up_proj.weight", "down_proj.weight"} {
 			if !s.expertRing.isResident("q4k:" + expertName(1, pk.expert, suffix)) {
@@ -257,8 +195,6 @@ func TestCrossLayerGatePrefetchStagesBeforeNextLayerGEMM(t *testing.T) {
 		}
 	}
 
-	// Layer 1 runs; because its predicted weights are already resident, the demand path's first
-	// touch of a predicted expert must be a HIT, not a cold page-in.
 	hitsBefore := s.ExpertRing().Hits
 	moeFFN{}.apply(m, 1, x, mat)
 	if st := s.ExpertRing(); st.Hits <= hitsBefore {
@@ -267,9 +203,6 @@ func TestCrossLayerGatePrefetchStagesBeforeNextLayerGEMM(t *testing.T) {
 	}
 }
 
-// fusedExpertFixture builds a single fused [E, out, in] f32 expert tensor whose bytes are
-// filled with their own file offset, so expert e's stride-byte sub-range is trivially
-// verifiable, and returns the on-disk path plus the geometry readExpertSlice needs.
 func fusedExpertFixture(t *testing.T, experts, out, in int) (path string, base, stride int64, data []byte) {
 	t.Helper()
 	stride = int64(out * in * 4) // f32
@@ -286,8 +219,6 @@ func fusedExpertFixture(t *testing.T, experts, out, in int) (path string, base, 
 	if err := os.WriteFile(path, buf, 0o644); err != nil {
 		t.Fatalf("write fused expert safetensors: %v", err)
 	}
-	// The fused tensor is the only tensor, so its data starts at dataBase (DataOffsets[0]==0).
-	// Recover dataBase from a header parse of the raw bytes so base is derived, not assumed.
 	hdr, dataBase, err := parseSafetensorsHeader(buf)
 	if err != nil {
 		t.Fatalf("parse header: %v", err)
@@ -300,9 +231,6 @@ func fusedExpertFixture(t *testing.T, experts, out, in int) (path string, base, 
 	return path, base, stride, data
 }
 
-// TestReadExpertSliceAvoidsReadAmplification is the #4359 compatibility witness: on the
-// demand-paged (ReadAt) path a top-k route reads only the picked experts' k*stride bytes ÃŽâ€œÃƒâ€¡ÃƒÂ¶
-// byte-identical to the whole-tensor read then slice ÃŽâ€œÃƒâ€¡ÃƒÂ¶ instead of the whole E*stride layer.
 func TestReadExpertSliceAvoidsReadAmplification(t *testing.T) {
 	const experts, out, in = 8, 2, 1
 	path, base, stride, data := fusedExpertFixture(t, experts, out, in)
@@ -321,7 +249,6 @@ func TestReadExpertSliceAvoidsReadAmplification(t *testing.T) {
 		t.Fatalf("expected the ReadAt path (sf.data must be nil)")
 	}
 
-	// Baseline: reading the whole fused block moves the entire E*stride layer in one ReadAt.
 	whole, err := sf.readExpertSlice(base, 0, 1, int64(experts)*stride)
 	if err != nil {
 		t.Fatalf("whole-block read: %v", err)
@@ -331,8 +258,6 @@ func TestReadExpertSliceAvoidsReadAmplification(t *testing.T) {
 		t.Fatalf("whole-block read moved %d bytes (len %d), want %d", wholeBytes, len(whole), int64(experts)*stride)
 	}
 
-	// A top-k route: read only the picked experts, each exactly stride bytes, byte-identical
-	// to the corresponding slice of the whole block.
 	rr.tensorReads, rr.tensorBytes = 0, 0
 	picks := []int{1, 4, 6}
 	for _, e := range picks {
@@ -356,8 +281,6 @@ func TestReadExpertSliceAvoidsReadAmplification(t *testing.T) {
 		len(picks), experts, pickedBytes, wholeBytes, 100*float64(pickedBytes)/float64(wholeBytes))
 }
 
-// TestExpertSliceBoundsAndWillneed pins the bounds rejections and that the WILLNEED readahead
-// is a safe no-op on the ReadAt path but actually fires on the mmap path where available.
 func TestExpertSliceBoundsAndWillneed(t *testing.T) {
 	const experts, out, in = 8, 2, 1
 	path, base, stride, _ := fusedExpertFixture(t, experts, out, in)
@@ -370,7 +293,6 @@ func TestExpertSliceBoundsAndWillneed(t *testing.T) {
 		t.Fatalf("newSafetensorsFile: %v", err)
 	}
 
-	// Out-of-range expert index and an overrunning stride are both refused.
 	if _, err := sf.readExpertSlice(base, experts, experts, stride); err == nil {
 		t.Fatal("readExpertSlice accepted an out-of-range expert index")
 	}
@@ -378,14 +300,10 @@ func TestExpertSliceBoundsAndWillneed(t *testing.T) {
 		t.Fatal("readExpertSlice accepted a slice that overruns the data region")
 	}
 
-	// ReadAt path: no mapped region to advise, so the hint is a no-op returning false.
 	if sf.willneedExpertSlice(base, 0, experts, stride) {
 		t.Fatal("willneedExpertSlice fired on the ReadAt path (sf.data is nil)")
 	}
 
-	// mmap path (unix hosts): the hint actually fires; the slice read is byte-identical and
-	// zero-copy. On platforms without mmap (e.g. native Windows) openSafetensorsFileMmap
-	// returns errMmapUnsupported and this leg is skipped ÃŽâ€œÃƒâ€¡ÃƒÂ¶ the ReadAt legs above still gate.
 	msf, err := openSafetensorsFileMmap(path)
 	if err != nil {
 		t.Logf("mmap unsupported (%v); skipping the WILLNEED/zero-copy leg", err)

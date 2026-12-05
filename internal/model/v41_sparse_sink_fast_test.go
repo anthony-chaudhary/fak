@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// v41SparseSinkContractHeadRef is the pre-optimization head contraction kept
-// verbatim as an oracle: per-element finite checks in stage 3, original
-// float32 operation order, and no scratch tail.
 func v41SparseSinkContractHeadRef(o, q, sink []float32, idx []int32, opt V41SparseAttentionSinkOptions, rows v41SparseSinkRows, b, m, h, validCount int, terms []float32) error {
 	negInf := float32(math.Inf(-1))
 	qBase := ((b*opt.M+m)*opt.Heads + h) * opt.HeadDim
@@ -83,11 +80,6 @@ func v41SparseSinkContractHeadRef(o, q, sink []float32, idx []int32, opt V41Spar
 	return nil
 }
 
-// TestV41SparseSinkContractHeadMatchesReference drives the optimized head and
-// the verbatim reference over randomized geometry, index masks, sinks and
-// magnitudes that reach stage-3 overflow, and requires identical error text
-// (stage, row, d, value) and bit-identical output. Pre-filled output exercises
-// the replay's restore of the saved pre-stage state.
 func TestV41SparseSinkContractHeadMatchesReference(t *testing.T) {
 	rng := rand.New(rand.NewSource(20261129))
 	stage3Errors, otherErrors, successes := 0, 0, 0
@@ -110,8 +102,6 @@ func TestV41SparseSinkContractHeadMatchesReference(t *testing.T) {
 		}
 		switch mode {
 		case 1:
-			// Huge same-signed values with near-zero scores: normalized weights
-			// sum to about one, so the accumulation can round past MaxFloat32.
 			for i := range q {
 				q[i] *= 1e-30
 			}
@@ -122,7 +112,6 @@ func TestV41SparseSinkContractHeadMatchesReference(t *testing.T) {
 				}
 			}
 		case 2:
-			// Inject a non-finite key element; it surfaces in a score or a value.
 			kv[rng.Intn(len(kv))] = float32([]float64{math.NaN(), math.Inf(1), math.Inf(-1)}[rng.Intn(3)])
 		}
 		for i := range idx {
@@ -177,9 +166,6 @@ func TestV41SparseSinkContractHeadMatchesReference(t *testing.T) {
 	t.Logf("stage-3 errors matched: %d, other errors matched: %d, successes matched: %d", stage3Errors, otherErrors, successes)
 }
 
-// TestV41SparseSinkFiniteBitTest pins the bit-test finite32 against the
-// reference float compare over every exponent and sign with representative
-// mantissas, plus the boundary values.
 func TestV41SparseSinkFiniteBitTest(t *testing.T) {
 	ref := func(v float32) bool {
 		return !(v != v) && !(v > math.MaxFloat32 || v < -math.MaxFloat32)
@@ -202,9 +188,6 @@ func TestV41SparseSinkFiniteBitTest(t *testing.T) {
 	}
 }
 
-// BenchmarkV41SparseSinkContractHead times one head's contraction over a
-// decode-shaped sparse index list (HeadDim 512, TopK 128, N 256) on the serial
-// path. The output head is cleared per iteration so accumulation stays finite.
 func BenchmarkV41SparseSinkContractHead(b *testing.B) {
 	const headDim, topK, n = 512, 128, 256
 	opt := V41SparseAttentionSinkOptions{B: 1, M: 1, Heads: 1, HeadDim: headDim, TopK: topK, N: n, Softmax: 0.0442}
@@ -233,8 +216,6 @@ func BenchmarkV41SparseSinkContractHead(b *testing.B) {
 	}
 }
 
-// BenchmarkV41SparseSinkContractHeadRef is the paired baseline for the same
-// workload on the verbatim pre-optimization head.
 func BenchmarkV41SparseSinkContractHeadRef(b *testing.B) {
 	const headDim, topK, n = 512, 128, 256
 	opt := V41SparseAttentionSinkOptions{B: 1, M: 1, Heads: 1, HeadDim: headDim, TopK: topK, N: n, Softmax: 0.0442}

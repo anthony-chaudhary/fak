@@ -1,37 +1,13 @@
 package gateway
 
-// ctxfootprint.go — the LIVE gateway footprint (#3233, epic #3229): the ESTIMATED
-// structural split of the always-sent request floor, taken on a real inbound
-// Anthropic request at fak's own seam. #3230 priced fak's own ~24-tool MCP
-// registry OFFLINE; this measures the FULL as-sent floor the harness actually
-// ships — the harness system prompt + the built-in system tools (Read/Write/Edit/
-// Bash/Grep/Task…) + every MCP tool (mcp__fak__*, mcp__dos__*, …) — the number
-// that matches /context's ~41k resident before any work.
-//
-// It is audit-only: it reads the decoded request and mutates nothing the model
-// sees. It runs at the SAME pre-transform anchor as the harness-coherence prefix
-// digest (messages.go), BEFORE maybeCompactInboundTools prunes any tool def, so
-// the surfaced floor is the harness's AS-SENT floor, not fak's post-prune floor.
-//
-// Provenance is ESTIMATED (~4 chars/token, agent.RequestFootprint's house
-// divisor), carried on the surfaced block and NEVER conflated with the OBSERVED
-// resident-token counters in CtxValueReport.Tokens (Law A2): the OBSERVED number
-// says how FULL the window is; this ESTIMATED split says WHERE the bytes went.
-
 import (
 	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// estBytesPerToken mirrors agent's unexported bytesPerTokenEstimate (~4 chars/
-// token). Kept in lockstep so the surfaced FloorTokens can never drift from the
-// agent.Footprint bucket tokens the same estimator produces.
 const estBytesPerToken = 4
 
-// ctxFootprintBytes is the per-trace accumulator's raw byte record of the latest
-// inbound footprint. Bytes are exact and additive (unlike floored tokens), so the
-// built-in/MCP partition and the Floor==System+Tools invariant hold precisely.
 type ctxFootprintBytes struct {
 	systemBytes  int
 	builtinBytes int // tool schemas whose name has NO mcp__ prefix (built-in system tools)
@@ -42,11 +18,6 @@ type ctxFootprintBytes struct {
 	tailBytes    int
 }
 
-// CtxValueFootprint is the ESTIMATED where-did-they-go split surfaced beside the
-// OBSERVED resident tokens in a CtxValueReport. FloorTokens (= system + tools) is
-// the headline number comparable to /context; the byte fields are the exact
-// partition (BuiltinToolBytes + MCPToolBytes == ToolsBytes; System + Tools ==
-// Floor). Absent (nil) until the first Anthropic-passthrough turn is observed.
 type CtxValueFootprint struct {
 	Provenance       string `json:"provenance"` // ESTIMATED
 	FloorTokens      int    `json:"floor_tokens"`
@@ -62,8 +33,6 @@ type CtxValueFootprint struct {
 	TotalBytes       int    `json:"total_bytes"`
 }
 
-// report renders the accumulator into the surfaced block. The Floor and Total are
-// recomputed from the exact byte fields so the invariants are structural.
 func (cf *ctxFootprintBytes) report() *CtxValueFootprint {
 	if cf == nil {
 		return nil
@@ -86,20 +55,10 @@ func (cf *ctxFootprintBytes) report() *CtxValueFootprint {
 	}
 }
 
-// deFoldSystemReq is agent.DeFoldSystemRequest, which now owns the folded-system
-// double-count correction beside RequestFootprint (the function whose precondition it is).
-// This surface and `fak footprint-audit` used to carry byte-identical private copies; a
-// drift between them would have made the live gateway and the offline audit price the SAME
-// request differently.
 func deFoldSystemReq(req *agent.AnthropicMessagesRequest) *agent.AnthropicMessagesRequest {
 	return agent.DeFoldSystemRequest(req)
 }
 
-// observeCtxFootprint prices the inbound request's ESTIMATED footprint and folds
-// it per-trace, mirroring observeCtxValue. The expensive char-walk runs OUTSIDE
-// the lock; only the pointer swap is guarded. Built-in vs MCP is keyed on the
-// wire-witnessed mcp__ prefix Claude Code names every MCP tool with. A nil server,
-// empty trace, or nil request is a safe no-op.
 func (s *Server) observeCtxFootprint(trace string, req *agent.AnthropicMessagesRequest) {
 	if s == nil || strings.TrimSpace(trace) == "" || req == nil {
 		return

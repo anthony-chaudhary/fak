@@ -7,10 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// V41MHCOperationError identifies a selected mHC stream operation that failed
-// on the device, or a device-only refusal because no device operation exists.
-// It never wraps ErrV41ForwardStage, so no caller may treat it as permission to
-// replay the forward on the host.
 type V41MHCOperationError struct {
 	Layer int
 	Op    string
@@ -24,27 +20,16 @@ func (e *V41MHCOperationError) Error() string {
 func (e *V41MHCOperationError) Unwrap() error { return e.Cause }
 
 var (
-	errV41MHCResult = errors.New("model: invalid selected V4.1 mHC result")
-	// errV41MHCDeviceUnavailable is the device-only refusal when the backend
-	// has no mHC stream operation, or the forward is the reduced geometry that
-	// has no device contract. There is no host-compute escape hatch.
+	errV41MHCResult            = errors.New("model: invalid selected V4.1 mHC result")
 	errV41MHCDeviceUnavailable = errors.New("model: V4.1 mHC stream operations have no device dispatch on this backend")
 )
 
-// v41MHCDevice is the session-bound device seam for the mHC stream operations:
-// initial streams, the Sinkhorn split, the pre-collapse and the post-mix. A nil
-// *v41MHCDevice keeps the host reference. A non-nil seam never runs host math:
-// either every operation dispatches on the backend, or (device-only policy with
-// no capability) every operation refuses.
 type v41MHCDevice struct {
 	s       *Session
 	op      compute.V41MHCBackend
 	refusal error
 }
 
-// v41MHCDeviceSeam binds the mHC seam for a session. A backend with the
-// capability selects it under every policy; device-only without it binds a
-// refusing seam; otherwise the host reference stays selected.
 func (s *Session) v41MHCDeviceSeam() *v41MHCDevice {
 	if s == nil || s.M == nil {
 		return nil
@@ -60,8 +45,6 @@ func (s *Session) v41MHCDeviceSeam() *v41MHCDevice {
 	return nil
 }
 
-// refuseReduced returns the device-only refusal for the reduced (fixture)
-// geometry, whose unrounded pre/post arithmetic has no device contract.
 func (d *v41MHCDevice) refuseReduced() error {
 	if d == nil || d.s == nil || d.s.executionPolicy != ExecutionPolicyDeviceOnly {
 		return nil
@@ -69,8 +52,6 @@ func (d *v41MHCDevice) refuseReduced() error {
 	return d.fail(-1, "reduced-geometry", "admission", errV41MHCDeviceUnavailable)
 }
 
-// fail closes the selected session and returns the typed operation error. The
-// session is retired exactly like any other selected device failure.
 func (d *v41MHCDevice) fail(layer int, op, stage string, cause error) error {
 	backend := ""
 	if d.s.Backend != nil {
@@ -86,9 +67,6 @@ func (d *v41MHCDevice) fail(layer int, op, stage string, cause error) error {
 	return &V41MHCOperationError{Layer: layer, Op: op, Cause: closed}
 }
 
-// run executes one device operation: upload the host operands, dispatch, read
-// the output back and own it before every device allocation is released.
-// Backend panics close the session; programming panics keep their identity.
 func (d *v41MHCDevice) run(layer int, op string, want int, inputs []v41MHCHostOperand, dispatch func([]compute.Tensor) (compute.Tensor, error)) (result []float32, cause error) {
 	if d.refusal != nil {
 		return nil, d.fail(layer, op, "admission", d.refusal)
@@ -136,8 +114,6 @@ func (d *v41MHCDevice) run(layer int, op string, want int, inputs []v41MHCHostOp
 	}
 	stage = op
 	out, err := dispatch(uploaded)
-	// Even an error may return a partially allocated output. Free a fresh output
-	// once, never an input it might alias.
 	fresh := out.Buf() != nil && out.Backend() == s.Backend
 	for _, t := range uploaded {
 		fresh = fresh && out.Buf() != t.Buf()
@@ -285,9 +261,6 @@ func (d *v41MHCDevice) postBF16(layer int, x []float32, streams [][]float32, mix
 	return v41MHCSplitStreams(next, H), nil
 }
 
-// Host-or-device dispatch for the full-geometry mHC call sites. A nil seam is
-// the host reference byte-for-byte.
-
 func v41FullInitialStreamsOn(d *v41MHCDevice, x []float32) ([][]float32, error) {
 	return v41FullInitialStreamsOnObserved(d, x, nil)
 }
@@ -336,8 +309,6 @@ func v41MHCPostBF16OnObserved(d *v41MHCDevice, layer int, x []float32, streams [
 	return d.postBF16(layer, x, streams, mix)
 }
 
-// v41MHCBF16Refusal is the host BF16 publication's typed refusal at its lowest
-// non-finite or overflowing value, found without rounding anything on the host.
 func v41MHCBF16Refusal(layer int, values []float32) error {
 	i, bad := v41BF16PublishFault(values)
 	if !bad {

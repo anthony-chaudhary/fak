@@ -46,7 +46,6 @@ func TestGDNPrefixCache_ExactPrefixExtensionHits(t *testing.T) {
 		t.Fatalf("initial Put failed: %v", err)
 	}
 
-	// Exact match hit
 	got, hit := cache.Get(sessionID, prefix1)
 	if !hit {
 		t.Fatalf("expected hit on exact prefix match")
@@ -58,7 +57,6 @@ func TestGDNPrefixCache_ExactPrefixExtensionHits(t *testing.T) {
 		t.Fatalf("got layers = %d, want 48", got.LayerCount())
 	}
 
-	// Extension hit 1: prompt has 3 additional tokens
 	prompt2 := []int{101, 102, 103, 104, 105, 106, 107}
 	got2, hit2 := cache.Get(sessionID, prompt2)
 	if !hit2 {
@@ -73,13 +71,11 @@ func TestGDNPrefixCache_ExactPrefixExtensionHits(t *testing.T) {
 		}
 	}
 
-	// Update cache with extended snapshot
 	snap2 := makeTestGDNSnapshot(sessionID, prompt2, 48, 16)
 	if err := cache.Put(sessionID, prompt2, snap2); err != nil {
 		t.Fatalf("Put prompt2 failed: %v", err)
 	}
 
-	// Extension hit 2: prompt extends further
 	prompt3 := []int{101, 102, 103, 104, 105, 106, 107, 108, 109, 110}
 	got3, hit3 := cache.Get(sessionID, prompt3)
 	if !hit3 {
@@ -112,7 +108,6 @@ func TestGDNPrefixCache_DivergentPrefixRejectionAndMiss(t *testing.T) {
 	}
 
 	t.Run("BackwardRewind_GetMiss", func(t *testing.T) {
-		// Prompt is shorter than held recurrence state: irreversible fold cannot rewind
 		shorter := []int{10, 20, 30}
 		_, hit := cache.Get(sessionID, shorter)
 		if hit {
@@ -121,7 +116,6 @@ func TestGDNPrefixCache_DivergentPrefixRejectionAndMiss(t *testing.T) {
 	})
 
 	t.Run("BackwardRewind_PutRefused", func(t *testing.T) {
-		// Put attempts backward rewind: must be rejected with ErrBackwardRewind
 		shorter := []int{10, 20, 30}
 		err := cache.Put(sessionID, shorter, snap)
 		if err == nil {
@@ -133,7 +127,6 @@ func TestGDNPrefixCache_DivergentPrefixRejectionAndMiss(t *testing.T) {
 	})
 
 	t.Run("DivergentToken_GetMiss", func(t *testing.T) {
-		// Divergence at index 2 (token 999 instead of 30)
 		divergent := []int{10, 20, 999, 40, 50, 60}
 		_, hit := cache.Get(sessionID, divergent)
 		if hit {
@@ -142,7 +135,6 @@ func TestGDNPrefixCache_DivergentPrefixRejectionAndMiss(t *testing.T) {
 	})
 
 	t.Run("DivergentToken_PutRefused", func(t *testing.T) {
-		// Put attempts divergent extension: must be rejected with ErrPrefixDivergence
 		divergent := []int{10, 20, 999, 40, 50, 60}
 		err := cache.Put(sessionID, divergent, snap)
 		if err == nil {
@@ -181,7 +173,6 @@ func TestGDNPrefixCache_DivergentPrefixRejectionAndMiss(t *testing.T) {
 	})
 
 	t.Run("ResetAfterExplicitEvict", func(t *testing.T) {
-		// After Evict, a new conversation with divergent tokens is accepted cleanly
 		cache.Evict(sessionID)
 		freshPrefix := []int{999, 1000, 1001}
 		freshSnap := makeTestGDNSnapshot(sessionID, freshPrefix, 48, 16)
@@ -199,7 +190,6 @@ func TestGDNPrefixCache_DivergentPrefixRejectionAndMiss(t *testing.T) {
 }
 
 func TestGDNPrefixCache_BoundedSessionRetention(t *testing.T) {
-	// Retain up to 3 conversation sessions (LRU capacity = 3)
 	cache := NewGDNPrefixCache(3)
 	if cache.Capacity() != 3 {
 		t.Fatalf("capacity = %d, want 3", cache.Capacity())
@@ -223,12 +213,10 @@ func TestGDNPrefixCache_BoundedSessionRetention(t *testing.T) {
 		t.Fatalf("cache.Len() = %d, want 3", cache.Len())
 	}
 
-	// Access S1 to promote it to MRU. Order is now S2 (oldest), S3, S1.
 	if _, hit := cache.Get("S1", []int{1, 2, 7}); !hit {
 		t.Fatalf("expected hit for S1")
 	}
 
-	// Insert S4. Capacity exceeded -> S2 (oldest) must be evicted.
 	snapD := makeTestGDNSnapshot("S4", []int{7, 8}, 4, 8)
 	if err := cache.Put("S4", []int{7, 8}, snapD); err != nil {
 		t.Fatal(err)
@@ -238,12 +226,10 @@ func TestGDNPrefixCache_BoundedSessionRetention(t *testing.T) {
 		t.Fatalf("cache.Len() after eviction = %d, want 3", cache.Len())
 	}
 
-	// S2 must be evicted
 	if _, hit := cache.Get("S2", []int{3, 4, 9}); hit {
 		t.Fatalf("S2 should have been evicted by bounded capacity")
 	}
 
-	// S1, S3, S4 must still be present
 	for _, id := range []string{"S1", "S3", "S4"} {
 		tokens, ok := cache.HeldTokens(id)
 		if !ok || len(tokens) == 0 {
@@ -251,13 +237,10 @@ func TestGDNPrefixCache_BoundedSessionRetention(t *testing.T) {
 		}
 	}
 
-	// After Get(S3): S3 is moved to front.
-	// List order from front to back: S3, S4, S1. S1 is now at the back (oldest).
 	if _, hit := cache.Get("S3", []int{5, 6, 10}); !hit {
 		t.Fatalf("expected hit for S3")
 	}
 
-	// Insert S5 -> S1 (oldest at back) must be evicted.
 	snapE := makeTestGDNSnapshot("S5", []int{9, 10}, 4, 8)
 	if err := cache.Put("S5", []int{9, 10}, snapE); err != nil {
 		t.Fatal(err)
@@ -267,7 +250,6 @@ func TestGDNPrefixCache_BoundedSessionRetention(t *testing.T) {
 		t.Fatalf("S1 should have been evicted")
 	}
 
-	// S3, S4, S5 must still be present
 	for _, id := range []string{"S3", "S4", "S5"} {
 		tokens, ok := cache.HeldTokens(id)
 		if !ok || len(tokens) == 0 {
@@ -275,7 +257,6 @@ func TestGDNPrefixCache_BoundedSessionRetention(t *testing.T) {
 		}
 	}
 
-	// Explicit Evict of S4
 	cache.Evict("S4")
 	if cache.Len() != 2 {
 		t.Fatalf("cache.Len() after explicit Evict = %d, want 2", cache.Len())
@@ -290,32 +271,25 @@ func TestGDNPrefixCache_BoundedSessionRetention(t *testing.T) {
 	}
 }
 
-// simulateGDNStep computes one step of Gated DeltaNet linear recurrence across 48 layers:
-// S_t = decay * S_{t-1} + key^T * val - (S_{t-1} * key) * key^T
-// with a 1D convolution tail buffer.
 func simulateGDNStep(layer int, token int, conv []float32, recurrent []float32, dim int) ([]float32, []float32) {
 	decay := float32(0.95 - 0.001*float64(layer%10))
 
-	// Update convolution tail: shift and insert new token
 	newConv := make([]float32, len(conv))
 	copy(newConv[1:], conv[:len(conv)-1])
 	newConv[0] = float32(token * (layer + 1))
 
-	// Linear recurrence update
 	newRec := make([]float32, len(recurrent))
 	tF := float32(token)
 	lF := float32(layer + 1)
 	for i := 0; i < dim; i++ {
 		key := float32(math.Sin(float64(tF*3.1415 + lF*0.1 + float32(i))))
 		val := float32(math.Cos(float64(tF*1.4142 + lF*0.2 + float32(i))))
-		// Simplified rank-1 DeltaNet recurrent fold
 		oldVal := recurrent[i]
 		newRec[i] = decay*oldVal + key*val - (oldVal*key)*key*0.01
 	}
 	return newConv, newRec
 }
 
-// computeReferenceGDN folds tokens from scratch across all 48 layers.
 func computeReferenceGDN(sessionID string, tokens []int, numLayers, dim int) StateSnapshot {
 	convSize := 3
 	layers := make([]GDNLayerState, numLayers)
@@ -338,7 +312,6 @@ func computeReferenceGDN(sessionID string, tokens []int, numLayers, dim int) Sta
 	}
 }
 
-// extendGDN resumes linear recurrence from an existing StateSnapshot for only the suffix tokens.
 func extendGDN(base StateSnapshot, prompt []int, dim int) StateSnapshot {
 	startPos := len(base.TokenIDs)
 	suffix := prompt[startPos:]
@@ -372,28 +345,23 @@ func TestGDNPrefixCache_MultiTurnSimulatedAgentConversationSteps(t *testing.T) {
 	cache := NewGDNPrefixCache(4)
 	sessionID := "agent-multiturn-session"
 
-	// Define 4 conversation turns in an agent coding loop:
-	// Turn 1: System prompt + initial user prompt (32 tokens)
 	tokensTurn1 := make([]int, 32)
 	for i := range tokensTurn1 {
 		tokensTurn1[i] = 100 + i
 	}
 
-	// Turn 2: Agent tool call appended (extended to 64 tokens)
 	tokensTurn2 := make([]int, 64)
 	copy(tokensTurn2, tokensTurn1)
 	for i := 32; i < 64; i++ {
 		tokensTurn2[i] = 200 + i
 	}
 
-	// Turn 3: Tool response + intermediate reasoning (extended to 112 tokens)
 	tokensTurn3 := make([]int, 112)
 	copy(tokensTurn3, tokensTurn2)
 	for i := 64; i < 112; i++ {
 		tokensTurn3[i] = 300 + i
 	}
 
-	// Turn 4: User follow-up + final assistant answer (extended to 160 tokens)
 	tokensTurn4 := make([]int, 160)
 	copy(tokensTurn4, tokensTurn3)
 	for i := 112; i < 160; i++ {
@@ -406,18 +374,15 @@ func TestGDNPrefixCache_MultiTurnSimulatedAgentConversationSteps(t *testing.T) {
 	for turnIdx, prompt := range turns {
 		turnNum := turnIdx + 1
 
-		// 1. Look up cached prefix state
 		cachedSnap, hit := cache.Get(sessionID, prompt)
 
 		var currentSnap StateSnapshot
 		if !hit {
-			// First turn: cold prefill
 			if turnNum != 1 {
 				t.Fatalf("turn %d: unexpected cache miss on valid prefix extension", turnNum)
 			}
 			currentSnap = computeReferenceGDN(sessionID, prompt, numLayers, stateDim)
 		} else {
-			// Subsequent turns: extend only from cached prefix
 			heldCount := len(cachedSnap.TokenIDs)
 			if heldCount >= len(prompt) {
 				t.Fatalf("turn %d: held count %d >= prompt count %d", turnNum, heldCount, len(prompt))
@@ -428,7 +393,6 @@ func TestGDNPrefixCache_MultiTurnSimulatedAgentConversationSteps(t *testing.T) {
 			currentSnap = extendGDN(cachedSnap, prompt, stateDim)
 		}
 
-		// 2. Validate mathematical bit-exact equivalence against full recomputation from scratch
 		refSnap := computeReferenceGDN(sessionID, prompt, numLayers, stateDim)
 		for l := 0; l < numLayers; l++ {
 			gotL, _ := currentSnap.Layer(l)
@@ -449,17 +413,11 @@ func TestGDNPrefixCache_MultiTurnSimulatedAgentConversationSteps(t *testing.T) {
 			}
 		}
 
-		// 3. Store extended snapshot in cache for next turn
 		if err := cache.Put(sessionID, prompt, currentSnap); err != nil {
 			t.Fatalf("turn %d Put failed: %v", turnNum, err)
 		}
 	}
 
-	// Verify total tokens saved across 4 turns:
-	// Turn 2: 32 tokens saved
-	// Turn 3: 64 tokens saved
-	// Turn 4: 112 tokens saved
-	// Total = 208 tokens saved
 	if totalTokensSaved != (32 + 64 + 112) {
 		t.Fatalf("totalTokensSaved = %d, want %d", totalTokensSaved, 32+64+112)
 	}
@@ -486,7 +444,6 @@ func TestGDNPrefixCache_DeepCopyIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Mutate input snap after Put: cache must not be affected
 	snap.Layers[0].Recurrent[0] = 99999.0
 	snap.TokenIDs[0] = 88888
 
@@ -501,7 +458,6 @@ func TestGDNPrefixCache_DeepCopyIsolation(t *testing.T) {
 		t.Fatalf("cache TokenIDs corrupted by mutation")
 	}
 
-	// Mutate retrieved snapshot: cache must still not be affected
 	got.Layers[0].Recurrent[0] = 77777.0
 	got2, hit2 := cache.Get(sessionID, prefix)
 	if !hit2 {

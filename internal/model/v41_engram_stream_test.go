@@ -76,7 +76,6 @@ func TestV41EngramStreamPackedParityAndAtomicRetry(t *testing.T) {
 			t.Fatalf("chunk=%d incomplete accounting: %+v", chunk, stats)
 		}
 
-		// A returned row must not alias the cache entry.
 		var first [V41EngramPackedRowBytes]byte
 		if _, err := cache.ReadRows(0, 1, first[:]); err != nil {
 			t.Fatal(err)
@@ -91,7 +90,6 @@ func TestV41EngramStreamPackedParityAndAtomicRetry(t *testing.T) {
 		}
 	}
 
-	// Invalid prefetch/consume calls leave the live hash state retryable.
 	stream := streamTestMemoryStream(t, layout, packed)
 	if err := stream.Prefetch([]int{len(layout.TokenMap)}, nil); err == nil {
 		t.Fatal("expected invalid prefetch to fail")
@@ -230,8 +228,6 @@ func TestV41EngramStreamSameSetMissesOverlap(t *testing.T) {
 	}
 }
 
-// BenchmarkV41EngramStreamPrefetchLatencyDelta measures local-host consume
-// latency through the OS page cache; it is not physical storage or HW evidence.
 func BenchmarkV41EngramStreamPrefetchLatencyDelta(b *testing.B) {
 	layout := streamTestLayout()
 	packed := streamTestPackedRows(int(layout.Rows[0]))

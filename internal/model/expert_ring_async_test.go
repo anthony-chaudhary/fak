@@ -10,9 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/polymodel"
 )
 
-// These completion fixtures retain their transfers independently of a ring,
-// including after a failed scope drain releases its domain. A native provider
-// must supply its own quarantine and native retention; Go references are not pins.
 type retirementTestCompletion struct {
 	legacy *asyncTestFence
 	query  compute.OwnedTransferResult
@@ -204,7 +201,6 @@ func TestExpertRingOwnedTransferRetirement(t *testing.T) {
 					t.Error("failed domain drain was hidden")
 				}
 				requireOwnerReleased(t, be.owner)
-				// Scope release is not quarantine: this provider independently retains the roots.
 				for _, transfer := range be.transfers {
 					d := transfer.Descriptor()
 					if d.SourceOwner == nil || d.DestinationOwner == nil || transfer.Domain() != be.owner {
@@ -380,7 +376,6 @@ func TestExpertRingOwnedTransferRetirement(t *testing.T) {
 			scope := s.beginBackendExecution()
 			s.ringEnter(r)()
 			_, err := r.stageWithError("incoming", func() compute.Tensor {
-				// Inject a changed admission snapshot after the initial precheck.
 				if _, e := r.pool.Admit(polymodel.Model{ID: "pin", WeightBytes: 16, Pinned: true}); e != nil {
 					panic(e)
 				}
@@ -438,8 +433,6 @@ func TestExpertRingOwnedTransferRetirement(t *testing.T) {
 				t.Fatal("scope drain freed an admitted tensor")
 			}
 		}
-		// The incumbent victim-Free failure itself remains outside this transfer
-		// proof; this fixture never retries that uncertain native Free.
 	})
 	t.Run("real routed consumer uses checked completion", func(t *testing.T) {
 		const H, E, K = 256, 4, 2
@@ -484,18 +477,6 @@ func TestExpertRingOwnedTransferRetirement(t *testing.T) {
 	})
 }
 
-// expert_ring_async_test.go — the #5627 overlap primitive.
-//
-// R3/#5614 staged a layer's activated set before its first GEMM and could not report the one number
-// it was asked for: the fraction of page-in latency overlapped with compute. Nothing in
-// compute.Backend could say when an upload landed, so "issued early" was real and unobservable.
-//
-// These drive the REAL moeFFN.apply seam (as the R3 tests do) against a backend that advertises
-// compute.AsyncUploader, so the fence discipline is exercised where it actually runs rather than by
-// calling the ring directly.
-
-// asyncTestFence is a Fence whose landing the test controls. `landed` starts true for a transfer
-// that completed underneath earlier work, false for one the demand path must wait on.
 type asyncTestFence struct {
 	landed  bool
 	waits   int
@@ -513,19 +494,12 @@ func (f *asyncTestFence) Wait() {
 	}
 }
 
-// expertAsyncBackend is the order-recording backend plus compute.AsyncUploader. It keys each
-// in-flight fence by the uploaded tensor's Buffer identity, so MatMul can detect the one thing this
-// extension could get catastrophically wrong: multiplying a weight whose transfer is not yet
-// visible. That check is the reason a delayed fence makes the TEST fail instead of quietly
-// producing wrong numbers.
 type expertAsyncBackend struct {
 	*expertOrderRecordingBackend
 	landImmediately bool
 	inflight        map[compute.Buffer]*asyncTestFence
 	fences          []*asyncTestFence
-	// unfencedGEMMs counts GEMMs issued against a weight whose own transfer had not landed.
-	// It must be 0. Anything else is a data race the ring would hit on a real async backend.
-	unfencedGEMMs int
+	unfencedGEMMs   int
 }
 
 func newExpertAsyncBackend(landImmediately bool) *expertAsyncBackend {
@@ -567,8 +541,6 @@ func expertAsyncSession(m *Model, ringBytes int64, landImmediately bool) (*Sessi
 	}, be
 }
 
-// The witness R3 could not produce: on a k>1 layer whose activated set is prefetched, the transfers
-// that landed underneath earlier work are counted as overlapped, and the fraction is non-zero.
 func TestExpertRingPrefetchRecordsOverlapOnAnAsyncBackend(t *testing.T) {
 	const H, E, K = 256, 8, 4
 	m := expertPrefetchModel(t, H, E, K)
@@ -593,8 +565,6 @@ func TestExpertRingPrefetchRecordsOverlapOnAnAsyncBackend(t *testing.T) {
 	}
 }
 
-// A synchronous backend must report 0 and stay byte-for-byte unchanged: no fences, no overlap, and
-// a fraction of 0 that means "this backend cannot report overlap", not "no overlap was achieved".
 func TestExpertRingReportsNoOverlapOnASynchronousBackend(t *testing.T) {
 	const H, E, K = 256, 8, 4
 	m := expertPrefetchModel(t, H, E, K)
@@ -616,9 +586,6 @@ func TestExpertRingReportsNoOverlapOnASynchronousBackend(t *testing.T) {
 	}
 }
 
-// The safety half, and the one the acceptance gate names: a transfer that has NOT landed must be
-// waited on before its weight is multiplied. The backend flags any GEMM against an in-flight
-// weight, so a skipped fence fails the test rather than silently producing wrong numbers.
 func TestExpertRingAsyncNeverMultipliesBeforeItsFenceLands(t *testing.T) {
 	const H, E, K = 256, 8, 4
 	m := expertPrefetchModel(t, H, E, K)
@@ -634,8 +601,6 @@ func TestExpertRingAsyncNeverMultipliesBeforeItsFenceLands(t *testing.T) {
 	if be.unfencedGEMMs != 0 {
 		t.Fatalf("%d GEMM(s) ran against a weight whose transfer had not landed — the ring skipped a fence", be.unfencedGEMMs)
 	}
-	// Every issued transfer must end up settled: an un-awaited fence is device storage the ring
-	// still believes is arriving.
 	for i, f := range be.fences {
 		if !f.landed {
 			t.Fatalf("fence %d of %d was never satisfied; its weight is resident but not visible", i, len(be.fences))
@@ -647,8 +612,6 @@ func TestExpertRingAsyncNeverMultipliesBeforeItsFenceLands(t *testing.T) {
 	}
 }
 
-// The R0 bit-equality claim has to survive the async path: a ring-served GEMM equals the
-// synchronous one. Same weights, same input, both orderings — identical logits, not merely close.
 func TestExpertRingAsyncIsBitEqualToTheSynchronousPath(t *testing.T) {
 	const H, E, K = 256, 8, 4
 	for _, land := range []bool{true, false} {

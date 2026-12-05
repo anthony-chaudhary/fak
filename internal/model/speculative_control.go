@@ -9,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// ErrInvalidAcceptanceThreshold indicates that a requested speculative acceptance threshold
-// is not within the valid normalized range [0.0, 1.0] or is NaN.
 var ErrInvalidAcceptanceThreshold = errors.New("model: speculative acceptance threshold must be between 0.0 and 1.0")
 
 // SpeculativeControlSnapshot captures an immutable point-in-time state of the speculative controller.
@@ -21,12 +19,6 @@ type SpeculativeControlSnapshot struct {
 	IsActive            bool    `json:"is_active"`
 }
 
-// SpeculativeControl provides thread-safe runtime control over speculative decoding parameters.
-// It pre-allocates buffer capacities sized for a verification ceiling KMax to avoid any reallocation
-// or CUDA graph invalidation during execution. The active draft depth K is stored in an atomic scalar
-// constrained to 0 <= K <= KMax. When K = 0, the controller provides a clean bypass/fallback to
-// autoregressive target decode with zero verification overhead. The acceptance threshold is hot-swappable
-// via an atomic scalar.
 type SpeculativeControl struct {
 	kMax      int
 	depth     atomic.Uint32 // active draft depth K in [0, kMax]
@@ -39,14 +31,9 @@ type SpeculativeControl struct {
 	acceptedTokensIntBuffer []int
 	acceptanceMaskBuffer    []bool
 
-	// drafterAvailable is hot-swapped co-resident drafter liveness for block
-	// verify admission; false keeps the serial verifyNative path visible.
 	drafterAvailable atomic.Bool
 }
 
-// NewSpeculativeControl creates a new SpeculativeControl instance with buffer capacities pre-allocated
-// to the ceiling kMax. The defaultK is clamped between 0 and kMax, and defaultThreshold is clamped
-// between 0.0 and 1.0.
 func NewSpeculativeControl(kMax int, defaultK int, defaultThreshold float64) *SpeculativeControl {
 	if kMax < 0 {
 		kMax = 0
@@ -81,8 +68,6 @@ func (c *SpeculativeControl) GetDepth() int {
 	return int(c.depth.Load())
 }
 
-// SetDepth updates the active draft depth K, clamping it within [0, KMax].
-// This operation is thread-safe and lock-free.
 func (c *SpeculativeControl) SetDepth(k int) error {
 	if c == nil {
 		return errors.New("model: nil speculative control")
@@ -101,8 +86,6 @@ func (c *SpeculativeControl) GetAcceptanceThreshold() float64 {
 	return math.Float64frombits(bits)
 }
 
-// SetAcceptanceThreshold dynamically hot-swaps the speculative acceptance threshold.
-// Validates that threshold is in [0.0, 1.0] and not NaN. This operation is thread-safe and lock-free.
 func (c *SpeculativeControl) SetAcceptanceThreshold(threshold float64) error {
 	if c == nil {
 		return errors.New("model: nil speculative control")
@@ -159,8 +142,6 @@ func (c *SpeculativeControl) Snapshot() SpeculativeControlSnapshot {
 	}
 }
 
-// ShouldBypass returns true when active depth is 0, indicating that speculative
-// drafting and verification should be bypassed in favor of pure target decode.
 func (c *SpeculativeControl) ShouldBypass() bool {
 	return !c.IsActive()
 }
@@ -170,8 +151,6 @@ func (c *SpeculativeControl) Bypass() bool {
 	return !c.IsActive()
 }
 
-// StepOrBypass dispatches either speculative decode or pure target decode fallback.
-// When K = 0, fallbackTargetFn is executed immediately with zero verification overhead.
 func (c *SpeculativeControl) StepOrBypass(
 	speculativeFn func(k int, threshold float64) error,
 	fallbackTargetFn func() error,
@@ -265,9 +244,6 @@ func (c *SpeculativeControl) ActiveDraftSlice32() []int32 {
 	return c.draftTokensBuffer[:k]
 }
 
-// SetDrafterAvailable hot-swaps whether a co-resident drafter is live. This
-// operation is thread-safe and lock-free; it only affects future block-verify
-// admission decisions, never an in-flight verification.
 func (c *SpeculativeControl) SetDrafterAvailable(available bool) {
 	if c == nil {
 		return
@@ -283,10 +259,6 @@ func (c *SpeculativeControl) DrafterAvailable() bool {
 	return c.drafterAvailable.Load()
 }
 
-// BlockVerifyReceipt records one block-verify admission decision: the selected
-// mode, the drafter state that drove it, and how many operations ran in each
-// mode. BatchedOps > 0 means the whole drafted block verified in one target
-// pass; SerialOps > 0 means the serial verifyNative path was the route taken.
 type BlockVerifyReceipt struct {
 	Mode             string `json:"mode"` // "serial" or "batched" (compute.BlockVerifyMode.String)
 	DrafterAvailable bool   `json:"drafter_available"`
@@ -295,14 +267,6 @@ type BlockVerifyReceipt struct {
 	SerialOps        int    `json:"serial_ops"`
 }
 
-// StepBlockVerify admits one drafted block to a verification mode using the
-// shared compute.SelectBlockVerifyMode rule so gate and seam cannot drift:
-// batched only when the drafter is live AND the block holds more than one
-// token; otherwise the serial verifyNative path remains the only visible
-// route - no mixed-precision draft admission. A nil receiver admits serial
-// with zero depth. Exactly the admitted fn runs; a nil fn is a no-op. The
-// receipt is returned even on fn error so the admission decision stays
-// observable.
 func (c *SpeculativeControl) StepBlockVerify(blockSize int, batchedFn, serialFn func() error) (BlockVerifyReceipt, error) {
 	receipt := BlockVerifyReceipt{BlockSize: blockSize}
 	if c != nil {

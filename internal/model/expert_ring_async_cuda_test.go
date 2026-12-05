@@ -10,11 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// expert_ring_async_cuda_test.go — the real-CUDA arm of the owned/classed ring routing: inside a
-// live execution scope the expert ring issues its routed-expert page-ins on the CUDA copy stream,
-// books overlap, leaves nothing in flight after release, and the MoE output is bit-equal to the
-// synchronous (unscoped) arm on the same backend.
-
 func requiredCUDARingBackend(t *testing.T) compute.Backend {
 	t.Helper()
 	be, ok := compute.Lookup("cuda")

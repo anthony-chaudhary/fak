@@ -15,13 +15,11 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ratelimit"
 )
 
-// The oversized count is one scalar in a small body; no allocation follows it.
 // fak-test:runtime fast est=1s
 func TestProviderDerivedTotalOverflowRefusesNextRequest(t *testing.T) {
 	t.Setenv("FAK_PROVIDER_EXTRA_BODY_JSON", "")
 	t.Setenv("FAK_PLANNER_MAX_ATTEMPTS", "1")
 	maxInt := int(^uint(0) >> 1)
-	// TokenUsage is int64; the provider-facing int can express this witness on 64-bit hosts.
 	if int64(maxInt) != int64(^uint64(0)>>1) {
 		t.Skip("provider int cannot express int64 boundary on this host")
 	}

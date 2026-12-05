@@ -20,8 +20,6 @@ func TestQwen38MTPMixedQ4KMForwardMatchesDequantizedReference(t *testing.T) {
 		t.Fatalf("construct mixed Q4_K_M MTP forward: %v", err)
 	}
 	t.Cleanup(q4Forward.Close)
-	// The cross-platform parity witness compares the resident CPU Q4_K path to
-	// its dequantized oracle. The Darwin-only test separately proves Metal ran.
 	q4Forward.draft.MetalQ4K = false
 
 	refForward, err := ref.NewQwen35MTPForward()
@@ -143,8 +141,6 @@ func TestQwen38MTPMixedQ4KMSpeculativeAcceptanceAndMechanismReceipt(t *testing.T
 	}
 }
 
-// qwen38MTPQ4KTestModels retains its shared helper name for eligibility tests,
-// but its quantized side deliberately mirrors the exact mixed Q4_K_M artifact.
 func qwen38MTPQ4KTestModels(t *testing.T) (q4, ref *Model) {
 	t.Helper()
 	cfg := qwen35MTPTestConfig()

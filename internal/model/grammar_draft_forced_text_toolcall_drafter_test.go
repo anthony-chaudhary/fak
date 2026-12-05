@@ -32,7 +32,6 @@ func TestGrammarDraftForcedTextToolCallDrafterForcedAndSampled(t *testing.T) {
 		},
 	}
 
-	// Forced-only mode stops at the branch point after emitting {10, 11, 12}.
 	forcedOnly, err := NewGrammarForcedTextToolCallDrafter(GrammarDraftConfig{
 		Enabled:        true,
 		Sampled:        false,
@@ -49,7 +48,6 @@ func TestGrammarDraftForcedTextToolCallDrafterForcedAndSampled(t *testing.T) {
 		t.Fatalf("unexpected forced-only proposal: %+v", prop1)
 	}
 
-	// Sampled mode crosses the branch at len=3 (picks 31), continues forced {20, 21}, then single-allowed {40}.
 	sampled, err := NewGrammarForcedTextToolCallDrafter(GrammarDraftConfig{
 		Enabled:        true,
 		Sampled:        true,

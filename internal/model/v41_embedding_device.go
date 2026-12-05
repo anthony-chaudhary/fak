@@ -7,39 +7,22 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41EmbeddingGatherBackend is the model-side view of the device embedding
-// gather: byte-copied rows of a device F32 [vocab,hidden] table, in id order,
-// into a fresh caller-owned panel.
 type v41EmbeddingGatherBackend interface {
 	V41EmbeddingGatherAvailable() bool
 	V41EmbeddingGather(table compute.Tensor, ids []int, hidden int) (compute.Tensor, error)
 }
 
-// v41Q2KEmbeddingGatherBackend is the model-side view of the device Q2_K
-// embedding gather: only the selected rows of a resident raw Q2_K
-// [vocab,hidden] table are dequantized, bit for bit as the host scalar Q2_K
-// dequantization, into a fresh caller-owned F32 panel.
 type v41Q2KEmbeddingGatherBackend interface {
 	V41Q2KEmbeddingGatherAvailable() bool
 	V41Q2KEmbeddingGather(table compute.Tensor, ids []int, hidden int) (compute.Tensor, error)
 }
 
-// v41EmbeddingGatherFunc gathers token-embedding rows on the device and returns
-// an owned [len(ids), hidden] panel. A nil callback keeps the host gather; a
-// selected call has no decline arm and no host retry.
 type v41EmbeddingGatherFunc func(ids []int) ([]float32, error)
 
 var errV41EmbeddingGatherResult = errors.New("model: invalid selected V4.1 embedding gather result")
 
 const v41EmbeddingTableName = "model.embed_tokens.weight"
 
-// Refs #13668. The embedding table is staged once as an immutable device weight
-// (model-owned cache, shared by forked sessions): the F32 table as F32, a Q2_K
-// table as its raw super-blocks (never expanded to F32). Each call gathers the
-// requested rows on the device and reads the F32 panel back,
-// 4*len(ids)*hidden bytes. Q4_K/PQ2/Q6_K tables and a non-unit embedding scale
-// have no device gather, so they leave the callback nil: host gather normally,
-// a typed refusal under device-only.
 func (s *Session) v41EmbeddingGatherFunc() v41EmbeddingGatherFunc {
 	if s == nil || s.M == nil || s.Backend == nil || !s.Backend.Caps().DeviceMemory ||
 		!compute.BackendSupportsDeviceWeightDtype(s.Backend, compute.F32) || s.M.Cfg.embedScale() != 1 {
@@ -83,9 +66,6 @@ func (s *Session) v41EmbeddingGatherFunc() v41EmbeddingGatherFunc {
 	}, operation.V41Q2KEmbeddingGather)
 }
 
-// v41EmbeddingGatherSelected owns the selected-call contract shared by both
-// table encodings: id validation, one-time staging, fresh-output checks,
-// owned readback and fail-closed session teardown.
 func (s *Session) v41EmbeddingGatherSelected(key string, check func() error, stageTable func() compute.Tensor,
 	gather func(table compute.Tensor, ids []int, hidden int) (compute.Tensor, error)) v41EmbeddingGatherFunc {
 	return func(ids []int) (result []float32, cause error) {

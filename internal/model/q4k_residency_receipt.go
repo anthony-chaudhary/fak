@@ -19,11 +19,6 @@ type Q4KResidencyCount struct {
 	Bytes   uint64 `json:"bytes"`
 }
 
-// Q4KResidencyReceipt records the once-only outcome of each streamed Q4_K tensor's first
-// residency attempt. MappedDeclineCopiedUpload means a retained mapping was present but could
-// not be aliased, so fak copied the tensor into model-owned memory and successfully uploaded it.
-// UploadFailure is separate: a nil final upload never masquerades as a
-// successful copied fallback. IntegritySHA256 binds every other field in this nested receipt.
 type Q4KResidencyReceipt struct {
 	Schema                    string            `json:"schema"`
 	FAKGGUFMMap               string            `json:"fak_gguf_mmap"`
@@ -47,8 +42,6 @@ type q4kResidencyState struct {
 	seen    map[string]struct{}
 }
 
-// q4kResidencyInitMu protects only lazy attachment of model-owned state. It retains no Model
-// pointers; once attached, each model's independent state mutex owns capture and snapshots.
 var q4kResidencyInitMu sync.Mutex
 
 func q4kResidencyStateFor(m *Model) *q4kResidencyState {
@@ -72,9 +65,6 @@ func (s *q4kResidencyState) initializeLocked() {
 	s.seen = make(map[string]struct{})
 }
 
-// recordQ4KResidencyOutcome records only the first upload outcome for a model/name pair. The
-// upload cache normally provides this once-only property; the independent seen set keeps the
-// receipt stable even after handle teardown removes that cache.
 func recordQ4KResidencyOutcome(m *Model, name string, bytes int, outcome q4kResidencyOutcome) {
 	if m == nil || name == "" || bytes <= 0 {
 		return
@@ -113,9 +103,6 @@ func q4kResidencyIntegrity(receipt Q4KResidencyReceipt) (string, error) {
 	return fmt.Sprintf("%x", sum), nil
 }
 
-// Q4KResidencyReceipt returns an immutable value snapshot. Cached handle reuse and teardown do
-// not mutate prior outcomes, and later snapshots remain byte-for-byte stable unless a new tensor
-// performs its first upload attempt.
 func (m *Model) Q4KResidencyReceipt() Q4KResidencyReceipt {
 	state := q4kResidencyStateFor(m)
 	state.mu.Lock()

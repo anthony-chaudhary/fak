@@ -8,8 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// residencyBackend is a device backend whose raw i-quant kernel is either built (native)
-// or missing, in which case Upload would widen the weight to Q8_0.
 type residencyBackend struct {
 	compute.Backend
 	native bool
@@ -116,9 +114,6 @@ func TestResidentBytesRatioTracksResidentInventory(t *testing.T) {
 	compute.ResetWeightRequantsForTest()
 	t.Cleanup(compute.ResetWeightRequantsForTest)
 
-	// A native load with NO requant ledger entries: the ledger-derived resident bytes are
-	// just the file bytes, so any ratio above 1.00 must come from the resident inventory
-	// (total_resident_bytes), not the ledger.
 	t.Run("ratio tracks inventory", func(t *testing.T) {
 		const out, in, nblk = 760, 256, 1
 		inventory := int64(out) * int64(nblk*q4kBlockBytes) // 109440 B resident
@@ -148,8 +143,6 @@ func TestResidentBytesRatioTracksResidentInventory(t *testing.T) {
 		}
 	})
 
-	// The alarm must fire from the inventory, not just the ledger: a ~1.6x resident
-	// inventory with an empty requant ledger is still degraded.
 	t.Run("alarm fires from inventory", func(t *testing.T) {
 		const out, in, nblk = 1600, 256, 1
 		inventory := int64(out) * int64(nblk*q4kBlockBytes) // 230400 B resident

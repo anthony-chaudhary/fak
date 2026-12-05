@@ -14,8 +14,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// This recorder exercises the selected production owner with cpu-ref storage.
-// The structural strict marker is a routing fixture, not a device qualification.
 type v41PublicationRoPERecorder struct {
 	*v41DenseTestBackend
 	exact                      bool
@@ -31,16 +29,14 @@ type v41PublicationRoPERecorder struct {
 	foreign                    compute.Buffer
 	cacheAlias                 compute.Tensor
 	foreignReads, foreignFrees int
-	// publishes adds the ordinary BF16 publication, so the selected owner
-	// rounds its rotated tails while resident.
-	tableUploads    int
-	uploadCalls     int
-	cachedFreeCalls int
-	cachedFreeFault string
-	tablePeak       int
-	tables          map[compute.Buffer]bool
-	publishes       bool
-	publishSites    []uint32
+	tableUploads               int
+	uploadCalls                int
+	cachedFreeCalls            int
+	cachedFreeFault            string
+	tablePeak                  int
+	tables                     map[compute.Buffer]bool
+	publishes                  bool
+	publishSites               []uint32
 	*v41DeferredLedger
 }
 
@@ -148,7 +144,6 @@ func (b *v41PublicationRoPERecorder) Free(x compute.Tensor) {
 		panic(errors.New("secondary publication Free failure"))
 	}
 	delete(b.tables, x.Buf())
-	// Deliberately invalidate a borrowed Read slice before releasing its tensor.
 	if values, ok := b.outputs[x.Buf()]; ok {
 		for i := range values {
 			values[i] = 91
@@ -225,7 +220,6 @@ func (b *v41PublicationRoPERecorder) V41TailRoPERows(x, table compute.Tensor, ro
 }
 func v41PublicationRoPECensus(t *testing.T, s *Session, b *v41PublicationRoPERecorder, failedFree bool) {
 	t.Helper()
-	// Tables survive successful calls but must retire exactly once with the session.
 	s.Close()
 	unreleased := 0
 	for _, r := range b.resources {
@@ -261,11 +255,6 @@ func v41PublicationRoPEFixture(t *testing.T) *Model {
 	return m
 }
 
-// Four separately rounded binary32 products precede the separately rounded
-// subtract/add. Binary64 exactly represents each product of binary32 operands;
-// explicit narrowing prevents the oracle from inheriting FMA contraction.
-// Only after that operation order do integer round-to-nearest-even BF16 bits
-// replace the consumed tails. Prefix bits are never interpreted or rounded.
 func v41PublicationRoPEOracle(input []float32, rd int, cos, sin []float32) []float32 {
 	out := append([]float32(nil), input...)
 	for j := 0; j < rd/2; j++ {
@@ -318,8 +307,6 @@ func TestV41CompressedPublicationRoPEReachability(t *testing.T) {
 	v41PublicationRoPECensus(t, s, b, false)
 }
 
-// Candidate-only owner API tests below are deliberately excluded from the
-// separately frozen, byte-identical existing-API parent/candidate repro.
 // fak-test:runtime fast est=30ms lane=default
 // fak-test:justify Exact bit publication, tail-only validation and owned readback.
 func TestV41CompressedPublicationRoPEBits(t *testing.T) {
@@ -666,7 +653,6 @@ func TestV41CompressedPublicationRoPEDeviceOnlyBinding(t *testing.T) {
 	if got := names(plain); slices.Contains(got, "compressed-publication-rope") {
 		t.Fatalf("model without compressed KV names the unused publication op: %v", got)
 	}
-	// Ratio one publishes a rotated row per token, so it needs the seam too.
 	ratioOne := &Session{M: &Model{Cfg: Config{DeepSeekV41: &DeepSeekV41Config{CompressRatios: []int{1, 1}}}}, Backend: ordinary}
 	if got := names(ratioOne); !slices.Contains(got, "compressed-publication-rope") || slices.Contains(got, "compressor-gated-pool") {
 		t.Fatalf("ratio-one model must bind publication RoPE and no gated pool: %v", got)
@@ -746,11 +732,6 @@ func TestV41CompressedPublicationRoPEReducedCold(t *testing.T) {
 	v41PublicationRoPECensus(t, s, b, false)
 }
 
-// With the ordinary publication bound, the rotated tails round on the device
-// while resident: bit-identical to the host copybacks, zero host BF16 rounds,
-// one publication per call, the host numeric verdict per row, and under
-// device-only a missing publication refuses typed instead of rounding on the
-// host (Ref #13668).
 // fak-test:runtime fast est=50ms lane=default
 func TestV41CompressedPublicationRoPEPublishesOnDevice(t *testing.T) {
 	v41PublicationRoPERequireCPU(t)
@@ -878,9 +859,6 @@ func TestV41CompressedPublicationRoPETableCache(t *testing.T) {
 	}
 	t.Run("published_decode_producer_trace", func(t *testing.T) {
 		s, b, rotate := newOwner()
-		// Replay only the published compressor-finalization call sequence, not
-		// model execution: ratio-two sources emit at odd positions and pass
-		// groupLo; ratio-one emits every position. All use compressed theta.
 		const positions = 64
 		wantCalls := 0
 		for _, layer := range v41PublishedKVSourceLayerIDs {
@@ -1027,14 +1005,11 @@ func TestV41CompressedPublicationRoPECachedFreeClosesSession(t *testing.T) {
 					var tables [2]compute.Tensor
 					joined := true
 					t.Cleanup(func() {
-						// Never race cleanup with a worker that missed the watchdog.
 						if !joined {
 							return
 						}
 						b.armed, b.cachedFreeFault = false, ""
 						s.Close()
-						// The fixture owns CPU storage left unknown by an injected
-						// failed Free. This is not production retirement credit.
 						for _, table := range tables {
 							if r := b.resources[table.Buf()]; r != nil && !r.released {
 								b.v41DenseTestBackend.Free(table)
@@ -1082,8 +1057,6 @@ func TestV41CompressedPublicationRoPECachedFreeClosesSession(t *testing.T) {
 						t.Fatalf("cached Free fault=%q returned=%t closed=%t primary=%t", fault, returned, s.BackendSessionClosed(), s.halFailure == primary)
 					}
 					if fault == "goexit" {
-						// Session retirement detaches every table and schedules every Free
-						// before the first attempt, so Goexit still runs the second defer.
 						if recovered != nil || b.cachedFreeCalls != 2 || len(s.halW) != 0 || b.resources[tables[1].Buf()].attempts != 1 || !b.resources[tables[1].Buf()].released {
 							t.Fatal("Goexit was recovered or skipped detached deferred table cleanup")
 						}

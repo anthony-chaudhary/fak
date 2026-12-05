@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// witnessArgmax returns the greedy token id for one position's logits. Local to this
-// file so it never collides with the oracle-suite helper of the same intent.
 func witnessArgmax(logits []float32) int {
 	best, bi := float32(math.Inf(-1)), 0
 	for i, v := range logits {
@@ -17,8 +15,6 @@ func witnessArgmax(logits []float32) int {
 	return bi
 }
 
-// decodePositions runs a cacheless Forward over ids and returns the per-position
-// greedy argmax id stream — the generated-token-id trace a bucket compares.
 func decodePositions(m *Model, ids []int) []int {
 	out := m.Forward(ids)
 	got := make([]int, len(ids))
@@ -28,8 +24,6 @@ func decodePositions(m *Model, ids []int) []int {
 	return got
 }
 
-// witnessPrompt builds a deterministic pseudo-random token stream of length n in
-// [1, vocab-2] (never the 0/EOS edges), matching the long-horizon fixture's LCG.
 func witnessPrompt(n, vocab int) []int {
 	ids := make([]int, n)
 	x := uint32(0x9e3779b9)
@@ -40,11 +34,6 @@ func witnessPrompt(n, vocab int) []int {
 	return ids
 }
 
-// mutateSSMAToIdentity rewrites every linear-attn A_log tensor from the correctly
-// inverse-transformed value (A_log, what fak's loader recovers via A_log=log(-decay))
-// to the GGUF-stored decay value itself (-exp(A_log)) — i.e. the loader mutation that
-// SKIPS the inverse transform and feeds the stored decay straight through as A_log.
-// This is the exact "identity ssm_a loader mutation" the #4745 witness must reject.
 func mutateSSMAToIdentity(m *Model, cfg Config) {
 	for l := 0; l < cfg.NumLayers; l++ {
 		if !cfg.isLinearAttnLayer(l) {
@@ -57,22 +46,12 @@ func mutateSSMAToIdentity(m *Model, cfg Config) {
 	}
 }
 
-// TestSSMAIdentityMutationRejectedByMediumLongBuckets is the #4745 witness. It drives
-// the real synthetic hybrid forward. The corrected inverse transform (an untouched
-// second build) reproduces the reference bit-for-bit and PASSES every bucket; the
-// identity ssm_a loader mutation drifts the recurrent decay and is REJECTED (argmax
-// parity below the promotion floor) at the medium and long buckets — exactly where
-// #4273's accumulated recurrent-state error lived, and where short sanity did not
-// catch it.
 func TestSSMAIdentityMutationRejectedByMediumLongBuckets(t *testing.T) {
 	cfg := qwen35HybridTestCfg()
 	floor := DefaultPromotionThresholds().MinArgmaxAgreement
 
-	// Reference arm: the correct loader (A_log recovered via the inverse transform).
 	ref := NewSynthetic(cfg)
-	// Corrected fak arm: an independent identical build — the corrected inverse passes.
 	corrected := NewSynthetic(cfg)
-	// Broken fak arm: same build with the identity ssm_a loader mutation applied.
 	mutated := NewSynthetic(cfg)
 	mutateSSMAToIdentity(mutated, cfg)
 
@@ -93,12 +72,10 @@ func TestSSMAIdentityMutationRejectedByMediumLongBuckets(t *testing.T) {
 		corrIDs := decodePositions(corrected, ids)
 		mutIDs := decodePositions(mutated, ids)
 
-		// The corrected inverse transform PASSES: bit-identical build -> parity 1.
 		if p := ArgmaxAgreement(corrIDs, refIDs); p < 1.0 {
 			t.Fatalf("%s bucket: corrected inverse transform must pass (parity 1), got %.4f", b.kind, p)
 		}
 
-		// The identity mutation: rejected at medium/long, per the witness.
 		pm := ArgmaxAgreement(mutIDs, refIDs)
 		if b.reject {
 			if pm >= floor {

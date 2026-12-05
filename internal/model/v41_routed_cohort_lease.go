@@ -7,8 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Lane is the original request index, never the compacted survivor index.
-// Input is borrowed, finite widened BF16 and stable until Run returns.
 type v41RoutedCohortRow struct {
 	Lane    int
 	Session *Session
@@ -16,10 +14,6 @@ type v41RoutedCohortRow struct {
 	Weight  float32
 }
 
-// A lease stages/holds one same-expert triple without selecting arithmetic.
-// The coordinator prepares every group before choosing its scheduling mode;
-// any decline closes the prepared leases and retains whole-lane execution.
-// Run is one-shot and has no decline outcome. Close is required on every path.
 type v41RoutedCohortLease struct {
 	scope          *backendExecutionScope
 	rows           []v41RoutedCohortRow
@@ -92,8 +86,6 @@ func prepareV41RoutedExpertCohortOwned(scope *backendExecutionScope, layer int, 
 		}
 	}()
 	leader.ensureOpenBackendSession()
-	// Previously prepared groups retain their holds during this fit check.
-	// A capacity decline selects no arithmetic and stages no new triple.
 	if ring := leader.routedExpertRing(gateName); ring != nil {
 		fits := func() bool {
 			done := leader.ringEnter(ring)
@@ -104,8 +96,6 @@ func prepareV41RoutedExpertCohortOwned(scope *backendExecutionScope, layer int, 
 			return nil, v41RoutedExpertDeclined, -1, nil
 		}
 	}
-	// Preserve this demand's warm projections while an earlier cold one stages.
-	// Ordinary lease holds take over before these acquisition-only holds end.
 	releaseResident := leader.v41HoldResidentExpertTriple(gateName, upName, downName)
 	defer releaseResident()
 	var releaseGate, releaseUp func()
@@ -128,16 +118,11 @@ func (l *v41RoutedCohortLease) Run() (outputs [][]float32, faultLane int, err er
 	return runV41RoutedCohortLeases([]*v41RoutedCohortLease{l}, nil)
 }
 
-// Rows indexes the lease-major flattened expert outputs in the caller's exact
-// v41RoutedSumOrder. Results use this slice's lane order, never compacted IDs.
 type v41RoutedCohortSum struct {
 	Lane int
 	Rows []int
 }
 
-// All prepared groups form one selected recording/fence boundary. Arithmetic
-// stays expert-major, while each device sum replays its original pick order.
-// A nil sums list is the single-lease Run adapter, returning individual rows.
 func runV41RoutedCohortLeases(leases []*v41RoutedCohortLease, sums []v41RoutedCohortSum) (outputs [][]float32, faultLane int, err error) {
 	faultLane = -1 // The core's internal row ledger is not public provenance.
 	if len(leases) == 0 || leases[0] == nil {
@@ -267,9 +252,6 @@ func runV41RoutedCohortLeases(leases []*v41RoutedCohortLease, sums []v41RoutedCo
 	return outputs, -1, nil
 }
 
-// Close owns only this triple's holds, never cancellation or a transaction.
-// It attempts every release, is idempotent even after a panic, and preserves
-// the original scalar hold-release order (down, up, gate).
 func (l *v41RoutedCohortLease) Close() {
 	if l == nil || l.closed {
 		return

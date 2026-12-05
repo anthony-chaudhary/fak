@@ -12,11 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// sequencePlanner answers successive Complete calls from a script and records the
-// messages each call was given. It is what makes the #5212 regression end-to-end: the
-// defect is precisely that the SECOND sample never happened, so a planner that can
-// distinguish "called once" from "called twice — and here is what it was told" is the
-// instrument the fix has to move.
 type sequencePlanner struct {
 	mu    sync.Mutex
 	comps []*agent.Completion
@@ -63,17 +58,6 @@ func toolCallTurn(id, name, args string) *agent.Completion {
 	}
 }
 
-// TestResponsesDenialReturnsControlToTheModel is the #5212 regression.
-//
-// A guarded Codex turn proposes one shell call; the floor refuses it. Before this fix
-// the gateway dropped the call, put its own remediation prose in an assistant message,
-// and returned `completed` — a shape Codex reads as the model's final answer and answers
-// with `task_complete`, leaving the requested work untouched.
-//
-// The turn must instead hand the refusal back to the model as a structured tool result
-// and give it another actuation opportunity in the SAME turn. The proof is threefold:
-// the second sample happened, it was told which call was refused and why, and what
-// reaches the client is a real function_call rather than a denial-only message.
 func TestResponsesDenialReturnsControlToTheModel(t *testing.T) {
 	srv := newTestServer(t)
 	planner := &sequencePlanner{comps: []*agent.Completion{
@@ -96,13 +80,10 @@ func TestResponsesDenialReturnsControlToTheModel(t *testing.T) {
 		t.Fatalf("status = %d, want 200", code)
 	}
 
-	// 1. The turn re-sampled instead of ending on the denial.
 	if got := planner.calls(); got != 2 {
 		t.Fatalf("planner calls = %d, want 2 (the denial must return control to the model, not end the turn)", got)
 	}
 
-	// 2. The model was told, as a tool result keyed by its own call id, that the call
-	//    did not run and that the task is still open.
 	recovery := planner.request(1)
 	var denialResult *agent.Message
 	for i := range recovery {
@@ -120,7 +101,6 @@ func TestResponsesDenialReturnsControlToTheModel(t *testing.T) {
 		}
 	}
 
-	// 3. What the client receives is an actuation, not a terminal denial message.
 	calls := functionCallItems(resp.Output)
 	if _, ok := calls["allow_read"]; !ok {
 		t.Fatalf("recovered turn did not reach the client as a function_call: %+v", resp.Output)
@@ -134,17 +114,11 @@ func TestResponsesDenialReturnsControlToTheModel(t *testing.T) {
 	if strings.Contains(messageText(resp.Output), "BLOCKED_BY_GUARD") {
 		t.Errorf("a recovered turn must not report itself blocked: %q", messageText(resp.Output))
 	}
-	// The refusal still rides the wire extension — it happened, and a turn that hides it
-	// would leave the client unable to explain why the model changed tools.
 	if resp.Fak == nil || len(resp.Fak.Adjudications) != 2 {
 		t.Fatalf("fak.adjudications = %+v, want both the refusal and the recovered call", resp.Fak)
 	}
 }
 
-// TestResponsesDenialUnrecoverableIsTypedBlockedState covers the other half of #5212:
-// when the model answers a refusal with another refused call, the turn genuinely cannot
-// continue — and that must surface as an explicit blocked state carrying the denied call
-// ids, NOT as a normal completion a status consumer would score as `done`.
 func TestResponsesDenialUnrecoverableIsTypedBlockedState(t *testing.T) {
 	srv := newTestServer(t)
 	planner := &sequencePlanner{comps: []*agent.Completion{
@@ -184,21 +158,11 @@ func TestResponsesDenialUnrecoverableIsTypedBlockedState(t *testing.T) {
 	if len(functionCallItems(resp.Output)) != 0 {
 		t.Errorf("a blocked turn must actuate nothing: %+v", resp.Output)
 	}
-	// The denial→terminal-turn transition is counted, and counted ONCE per HTTP turn.
-	// This is the input the "repeated keep going after the same denial class" alert reads;
-	// before #5212 the Responses wire recorded nothing here, so a Codex session stopping on
-	// the same refusal turn after turn was indistinguishable from a run of clean completions.
-	// Counting the recovery sample's own refusal again would double-count one operator-visible
-	// stop, so exactly-once is the assertion, not merely non-zero.
 	if stops, _ := srv.metrics.denyAllSnapshot(); stops != 1 {
 		t.Errorf("deny-all stops = %d, want exactly 1 for one denial→terminal turn", stops)
 	}
 }
 
-// TestResponsesDenialThenModelAuthoredAnswerStaysCompleted guards the boundary the fix
-// must NOT cross. A denial is not a completion — but a model that reads the refusal and
-// then writes a real answer HAS authored a terminal response, and that turn stays a
-// normal completion. Marking it blocked would trade a false `done` for a false `stuck`.
 func TestResponsesDenialThenModelAuthoredAnswerStaysCompleted(t *testing.T) {
 	srv := newTestServer(t)
 	planner := &sequencePlanner{comps: []*agent.Completion{
@@ -232,14 +196,8 @@ func TestResponsesDenialThenModelAuthoredAnswerStaysCompleted(t *testing.T) {
 	}
 }
 
-// TestResponsesDenialRecoveryStandsDownOnOptOut proves Config.DenialRecoveryOff is a real
-// kill switch: no second sample is spent, and the turn falls through to the same typed
-// blocked state rather than silently reverting to the false-completion shape.
 func TestResponsesDenialRecoveryStandsDownOnOptOut(t *testing.T) {
 	srv := newTestServer(t)
-	// The stand-down reaches the server THROUGH Config, so witness that copy first —
-	// otherwise setting the unexported field by hand below would pass even if New dropped
-	// the declaration on the floor and no host could ever actually stand recovery down.
 	wired, err := New(Config{EngineID: "test", Model: "test-model", DenialRecoveryOff: true})
 	if err != nil {
 		t.Fatalf("New with the stand-down declared: %v", err)
@@ -274,9 +232,6 @@ func TestResponsesDenialRecoveryStandsDownOnOptOut(t *testing.T) {
 	}
 }
 
-// TestResponsesDenialOnlyPredicate pins the predicate that decides whether a turn would
-// reach the client as guard prose and nothing else — the single condition the whole fix
-// hangs on.
 func TestResponsesDenialOnlyPredicate(t *testing.T) {
 	call := []agent.ToolCall{{ID: "c1"}}
 	cases := []struct {
@@ -323,8 +278,6 @@ func (gitgateResetAdj) Adjudicate(ctx context.Context, c *abi.ToolCall) abi.Verd
 
 func TestResponsesDenialRetryableEmitsNeedsOperatorFalse(t *testing.T) {
 	srv := newTestServer(t)
-	// The helper's cleanup resets the chain; newTestServer re-registers toolAdj for the
-	// next test, so no manual restore is needed here (#3948).
 	registerTestAdjudicator(t, 0, gitgateResetAdj{})
 	planner := &sequencePlanner{comps: []*agent.Completion{
 		toolCallTurn("call_reset1", "git_reset", `{"args":"--hard"}`),
@@ -349,7 +302,6 @@ func TestResponsesDenialRetryableEmitsNeedsOperatorFalse(t *testing.T) {
 		t.Fatalf("planner calls = %d, want 2", got)
 	}
 
-	// 1. resp.Status == "incomplete"
 	if resp.Status != "incomplete" {
 		t.Errorf("status = %q, want incomplete", resp.Status)
 	}
@@ -359,27 +311,22 @@ func TestResponsesDenialRetryableEmitsNeedsOperatorFalse(t *testing.T) {
 
 	text := messageText(resp.Output)
 
-	// 2. Output contains BLOCKED_BY_GUARD
 	if !strings.Contains(text, "BLOCKED_BY_GUARD") {
 		t.Errorf("output missing BLOCKED_BY_GUARD:\n%s", text)
 	}
 
-	// 3. Output contains needs_operator=false
 	if !strings.Contains(text, "needs_operator=false") {
 		t.Errorf("output missing needs_operator=false:\n%s", text)
 	}
 
-	// 4. Output contains autonomous_retryable
 	if !strings.Contains(text, "autonomous_retryable") {
 		t.Errorf("output missing autonomous_retryable:\n%s", text)
 	}
 
-	// 5. Output contains suggested_recovery="fak recover RESET_HARD"
 	if !strings.Contains(text, `suggested_recovery="fak recover RESET_HARD"`) {
 		t.Errorf("output missing suggested_recovery=\"fak recover RESET_HARD\":\n%s", text)
 	}
 
-	// 6. Output contains recovery="fak recover RESET_HARD" in the synthetic tool result
 	recovery := planner.request(1)
 	var denialResult *agent.Message
 	for i := range recovery {
@@ -395,7 +342,6 @@ func TestResponsesDenialRetryableEmitsNeedsOperatorFalse(t *testing.T) {
 		t.Errorf("denial tool result missing recovery=\"fak recover RESET_HARD\":\n%s", denialResult.Content)
 	}
 
-	// 7. srv.metrics.denyAllSnapshot() has 0 deny-all stops!
 	if stops, _ := srv.metrics.denyAllSnapshot(); stops != 0 {
 		t.Errorf("deny-all stops = %d, want 0 for retryable turn", stops)
 	}
@@ -435,7 +381,6 @@ func TestRecoveryHintAndTokenMapping(t *testing.T) {
 		}
 	}
 
-	// recoveryHint tests
 	if hint := recoveryHint(nil); hint != "" {
 		t.Errorf("recoveryHint(nil) = %q, want empty", hint)
 	}

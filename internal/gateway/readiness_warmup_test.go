@@ -16,13 +16,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/radixkv"
 )
 
-// TestWarmupGate pins the #3051 timing policy as a pure state machine: a
-// never-armed gate is silent, an armed-but-incomplete gate holds readiness
-// (pending), completion releases it and records time_to_ready, and neither a
-// re-arm after completion nor a second completion regresses a warm serve. No live
-// model needed.
 func TestWarmupGate(t *testing.T) {
-	// never armed: silent, readiness unaffected.
 	var g warmupGate
 	if g.pending() {
 		t.Fatal("zero-value warmupGate.pending() = true, want false (never armed is silent)")
@@ -31,7 +25,6 @@ func TestWarmupGate(t *testing.T) {
 		t.Fatal("zero-value warmupGate.ready() ok = true, want false")
 	}
 
-	// armed but not complete: readiness held.
 	g.arm()
 	if !g.pending() {
 		t.Fatal("armed gate pending() = false, want true (readiness held until warmup)")
@@ -40,7 +33,6 @@ func TestWarmupGate(t *testing.T) {
 		t.Fatal("armed-incomplete gate ready() ok = true, want false")
 	}
 
-	// completion releases the hold and records the boot->first-token duration.
 	g.markComplete(1500 * time.Millisecond)
 	if g.pending() {
 		t.Fatal("completed gate pending() = true, want false")
@@ -50,22 +42,17 @@ func TestWarmupGate(t *testing.T) {
 		t.Fatalf("completed gate ready() = (%v,%v), want (1.5s,true)", d, ok)
 	}
 
-	// re-arm after completion must NOT regress a warm serve back to pending.
 	g.arm()
 	if g.pending() {
 		t.Fatal("re-armed completed gate pending() = true, want false (warm stays warm)")
 	}
 
-	// the first completion wins; a later completion does not overwrite time_to_ready.
 	g.markComplete(9 * time.Second)
 	if d, _ := g.ready(); d != 1500*time.Millisecond {
 		t.Fatalf("second markComplete overwrote time_to_ready = %v, want 1.5s (first wins)", d)
 	}
 }
 
-// TestWarmupGateMarkCompleteClampsNegative pins that a negative boot->first-token
-// duration (a clock anomaly) is clamped to zero rather than surfaced as a negative
-// time_to_ready_ms.
 func TestWarmupGateMarkCompleteClampsNegative(t *testing.T) {
 	var g warmupGate
 	g.markComplete(-5 * time.Second)
@@ -74,9 +61,6 @@ func TestWarmupGateMarkCompleteClampsNegative(t *testing.T) {
 	}
 }
 
-// TestWarmupGateMarkCompleteWithoutArm pins that a host running an unconditional
-// warmup (markComplete without a prior arm) still exposes time_to_ready and is
-// never pending.
 func TestWarmupGateMarkCompleteWithoutArm(t *testing.T) {
 	var g warmupGate
 	g.markComplete(800 * time.Millisecond)
@@ -88,22 +72,12 @@ func TestWarmupGateMarkCompleteWithoutArm(t *testing.T) {
 	}
 }
 
-// TestHealthzHoldsUntilWarmup captures the SERVED /healthz response (the issue's
-// proof bar): an armed warmup gate flips ok:false with warmup_pending, and once
-// the synthetic warmup completes /healthz reports ok:true and exposes
-// time_to_ready_ms. A serve that never arms the gate is unaffected. This is the
-// gateway-side witness; the live GLM-5.2 boot witness (host-blocked) is the
-// remaining acceptance rung on #3051.
 func TestHealthzHoldsUntilWarmup(t *testing.T) {
-	// never armed: ready, no warmup fields.
 	unarmed := &Server{}
 	if body := warmupHealthzBody(t, unarmed); body["ok"] != true {
 		t.Fatalf("unarmed serve: /healthz ok = %v, want true", body["ok"])
 	}
 
-	// armed but not warm: NOT READY. The #3051 contract is a 503 status (the exact
-	// false-ready signal a proxy/opencode client must not route on), with
-	// warmup_pending set and Retry-After so the client backs off instead of failing.
 	pending := &Server{}
 	pending.ArmWarmupGate()
 	code, body := warmupHealthz(t, pending)
@@ -117,7 +91,6 @@ func TestHealthzHoldsUntilWarmup(t *testing.T) {
 		t.Fatalf("armed-pending serve: /healthz warmup_pending = %v, want true", body["warmup_pending"])
 	}
 
-	// warmup complete: ready again, with time_to_ready_ms exposed.
 	pending.MarkWarmupComplete(1234 * time.Millisecond)
 	warm := warmupHealthzBody(t, pending)
 	if warm["ok"] != true {
@@ -126,17 +99,11 @@ func TestHealthzHoldsUntilWarmup(t *testing.T) {
 	if _, present := warm["warmup_pending"]; present {
 		t.Fatalf("warm serve: /healthz still carries warmup_pending, want it gone")
 	}
-	// JSON numbers decode as float64.
 	if got, ok := warm["time_to_ready_ms"].(float64); !ok || got != 1234 {
 		t.Fatalf("warm serve: /healthz time_to_ready_ms = %v (%T), want 1234", warm["time_to_ready_ms"], warm["time_to_ready_ms"])
 	}
 }
 
-// TestRunWarmupCompletesGate pins the warm-start execution half (#3051/#3083): an
-// armed gate holds /healthz not-ready, and RunWarmup — issuing one synthetic
-// completion through the planner — releases it and exposes time_to_ready_ms. Uses
-// the offline MockPlanner, so no live model is needed; the ~500s real backend
-// warmup is the host-blocked DGX residual, not this state-machine witness.
 func TestRunWarmupCompletesGate(t *testing.T) {
 	srv := &Server{planner: agent.NewMockPlanner("warmup-test")}
 	srv.ArmWarmupGate()
@@ -162,9 +129,6 @@ func TestRunWarmupCompletesGate(t *testing.T) {
 	}
 }
 
-// TestRunWarmupNilPlannerReleasesGate pins that a serve with no planner (a backend
-// that will never warm) does not get stuck pending: RunWarmup releases the gate
-// rather than leaving readiness held forever.
 func TestRunWarmupNilPlannerReleasesGate(t *testing.T) {
 	srv := &Server{}
 	srv.ArmWarmupGate()
@@ -180,12 +144,6 @@ func TestRunWarmupNilPlannerReleasesGate(t *testing.T) {
 	}
 }
 
-// TestReadyzGatesWhileWarming isolates the warmup seam on /readyz (distinct from
-// the startup gate proven by TestReadyzRequiresStartupAndReusesHealthState): once
-// startup is satisfied by MarkReady(), an armed-but-incomplete warmup gate must
-// force /readyz to 503 with warmup_pending, and MarkWarmupComplete must release it
-// to 200. The startup gate is satisfied first so this witnesses the warmup gate
-// specifically, not the startup gate.
 func TestReadyGatingWhileWarming(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = agent.NewMockPlanner("test-model")
@@ -227,11 +185,6 @@ func TestReadyGatingWhileWarming(t *testing.T) {
 	}
 }
 
-// warmupHealthzBody serves one /healthz request against s and returns the decoded
-// JSON body, requiring the READY status (200). Named distinctly from the
-// coherence gate's healthzBody helper so the two readiness tests never collide in
-// the shared package. The not-ready counterpart is warmupHealthz, which pins the
-// #3051 status contract: a warmup-pending body must answer 503, not 200.
 func warmupHealthzBody(t *testing.T, s *Server) map[string]any {
 	t.Helper()
 	code, body := warmupHealthz(t, s)
@@ -241,9 +194,6 @@ func warmupHealthzBody(t *testing.T, s *Server) map[string]any {
 	return body
 }
 
-// warmupHealthz serves one /healthz request against s and returns the status code
-// and decoded body, asserting nothing about readiness — the shared seam for both
-// the ready and not-ready halves.
 func warmupHealthz(t *testing.T, s *Server) (int, map[string]any) {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
@@ -256,9 +206,6 @@ func warmupHealthz(t *testing.T, s *Server) (int, map[string]any) {
 	return rec.Code, body
 }
 
-// TestInferenceGatedDuringWarmup proves that incoming inference requests are gated
-// while warmup is pending (HTTP 503 with Retry-After: 1 and "code":"warmup_pending"),
-// and admitted (HTTP 200 OK) once warmup completes.
 func TestInferenceGatedDuringWarmup(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = agent.NewMockPlanner("test-model")
@@ -270,7 +217,6 @@ func TestInferenceGatedDuringWarmup(t *testing.T) {
 	chatPayload := []byte(`{"model":"test-model","messages":[{"role":"user","content":"hello"}]}`)
 	messagesPayload := []byte(`{"model":"test-model","messages":[{"role":"user","content":"hello"}],"max_tokens":100}`)
 
-	// 1. Armed warmup gate: POST /v1/chat/completions returns 503, Retry-After: 1, "code":"warmup_pending"
 	res, err := http.Post(ts.URL+"/v1/chat/completions", "application/json", bytes.NewReader(chatPayload))
 	if err != nil {
 		t.Fatalf("POST /v1/chat/completions: %v", err)
@@ -287,7 +233,6 @@ func TestInferenceGatedDuringWarmup(t *testing.T) {
 		t.Fatalf("POST /v1/chat/completions body = %s, want to contain \"code\":\"warmup_pending\"", string(body))
 	}
 
-	// 2. Armed warmup gate: POST /v1/messages returns 503, Retry-After: 1, "code":"warmup_pending"
 	res, err = http.Post(ts.URL+"/v1/messages", "application/json", bytes.NewReader(messagesPayload))
 	if err != nil {
 		t.Fatalf("POST /v1/messages: %v", err)
@@ -304,10 +249,8 @@ func TestInferenceGatedDuringWarmup(t *testing.T) {
 		t.Fatalf("POST /v1/messages body = %s, want to contain \"code\":\"warmup_pending\"", string(body))
 	}
 
-	// 3. Mark warmup complete
 	srv.MarkWarmupComplete(100 * time.Millisecond)
 
-	// 4. Post-warmup: POST /v1/chat/completions returns 200 OK
 	res, err = http.Post(ts.URL+"/v1/chat/completions", "application/json", bytes.NewReader(chatPayload))
 	if err != nil {
 		t.Fatalf("POST /v1/chat/completions post-warmup: %v", err)
@@ -318,7 +261,6 @@ func TestInferenceGatedDuringWarmup(t *testing.T) {
 		t.Fatalf("POST /v1/chat/completions post-warmup status = %d, want 200; body=%s", res.StatusCode, string(body))
 	}
 
-	// 5. Post-warmup: POST /v1/messages returns 200 OK
 	res, err = http.Post(ts.URL+"/v1/messages", "application/json", bytes.NewReader(messagesPayload))
 	if err != nil {
 		t.Fatalf("POST /v1/messages post-warmup: %v", err)
@@ -339,8 +281,6 @@ func (p *warmupReporterPlanner) KVMemoryStats() agent.KVMemoryStats {
 	return p.stats
 }
 
-// TestRunWarmupDerivesAdmissionTokenBudget tests that RunWarmup probes the planner's KV memory
-// capacity and dynamically derives the admission controller's TokenBudget (issue #5266).
 func TestRunWarmupDerivesAdmissionTokenBudget(t *testing.T) {
 	srv := newTestServer(t)
 	mock := agent.NewMockPlanner("test-model")
@@ -355,11 +295,9 @@ func TestRunWarmupDerivesAdmissionTokenBudget(t *testing.T) {
 	srv.SetAdmissionController(ctl)
 
 	if got, want := ctl.Policy().TokenBudget, 9000; got != want {
-		// SetAdmissionController already queried planner and set 9000 if reporter present
 		t.Logf("SetAdmissionController immediately derived TokenBudget = %d", got)
 	}
 
-	// Reset to default to verify RunWarmup specifically updates it
 	ctl.SetTokenBudgetWithProvenance(8192, "default")
 	srv.admissionMu.Lock()
 	srv.warmupCapacity = nil
@@ -378,11 +316,6 @@ func TestRunWarmupDerivesAdmissionTokenBudget(t *testing.T) {
 	}
 }
 
-// failingWarmupPlanner is a MockPlanner that returns a scripted error for its
-// first N completions, then behaves like the deterministic mock on success. It
-// lets the warmup-failure tests distinguish a backend failure (an error reply)
-// from a cancellation (a context error surfaced by the mock) from the eventual
-// successful retry, all offline.
 type failingWarmupPlanner struct {
 	*agent.MockPlanner
 	failures int
@@ -402,11 +335,6 @@ func (p *failingWarmupPlanner) Complete(ctx context.Context, msgs []agent.Messag
 	return p.MockPlanner.Complete(ctx, msgs, defs, opts...)
 }
 
-// TestWarmupFailureKeepsCacheGatePending pins #13353: a warmup that FAILS (the
-// planner returns an error) must leave an armed gate PENDING and return the
-// original error — a failed boot may not advertise warm readiness. A LATER
-// successful call then completes the gate exactly once, so failure and recovery
-// are distinguishable without a retry loop.
 func TestWarmupFailureKeepsCacheGatePending(t *testing.T) {
 	backendErr := errors.New("backend warmup exploded")
 	srv := &Server{planner: &failingWarmupPlanner{
@@ -432,7 +360,6 @@ func TestWarmupFailureKeepsCacheGatePending(t *testing.T) {
 		t.Fatal("failed warmup reported ready, want not-ready")
 	}
 
-	// A later successful call completes the gate exactly once.
 	if d, err := srv.RunWarmup(context.Background()); err != nil {
 		t.Fatalf("retry RunWarmup err = %v, want nil", err)
 	} else if d < 0 {
@@ -450,9 +377,6 @@ func TestWarmupFailureKeepsCacheGatePending(t *testing.T) {
 	}
 }
 
-// TestWarmupCancellationKeepsCacheGatePending pins the cancellation arm of
-// #13353: a cancelled context surfaces as an error, so the gate stays PENDING and
-// readiness remains held — a cancelled warmup is not a warm backend.
 func TestWarmupCancellationKeepsCacheGatePending(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -472,12 +396,6 @@ func TestWarmupCancellationKeepsCacheGatePending(t *testing.T) {
 	}
 }
 
-// ---- CW-07 (#13333): agent KV-cache warm readiness -------------------------------
-
-// fakeAgentWarmer is an AgentWarmWarmer whose DeriveWarmPrefix returns a fixed,
-// bounded descriptor and whose WarmPrefix returns a scripted receipt/error. It lets
-// the readiness witness drive every receipt shape (ready+live claim, partial
-// restore, identity mismatch, dead claim, unsupported) with no live model.
 type fakeAgentWarmer struct {
 	identity string
 	receipt  agent.WarmReceipt
@@ -510,10 +428,6 @@ func (f *fakeAgentWarmer) WarmPrefix(_ context.Context, _ agent.WarmPrefixSpec) 
 	return f.receipt, f.err
 }
 
-// readyWarmReceipt builds a receipt that satisfies the strongest admission rule:
-// matching identity, ready status, full restore to the stable boundary, and a live
-// claim. Tests mutate one axis at a time to prove the gate is not satisfied by the
-// completion bit alone.
 func readyWarmReceipt(identity string) agent.WarmReceipt {
 	return agent.WarmReceipt{
 		Ready:             true,
@@ -527,8 +441,6 @@ func readyWarmReceipt(identity string) agent.WarmReceipt {
 	}
 }
 
-// agentWarmHealthz serves one /healthz request against s and returns the decoded
-// agent_warm block, or nil when the block is absent.
 func agentWarmHealthz(t *testing.T, s *Server) (int, map[string]any) {
 	t.Helper()
 	code, body := warmupHealthz(t, s)
@@ -536,22 +448,13 @@ func agentWarmHealthz(t *testing.T, s *Server) (int, map[string]any) {
 	return code, aw
 }
 
-// TestAgentCacheWarmReadiness is the CW-07 (#13333) witness: a CONFIGURED agent warm
-// profile admits readiness only against a LIVE receipt � matching identity, restored
-// prefix reaching the stable boundary, and (when required) a live residency claim.
-// The #3051 backend-warmup completion bit alone cannot satisfy it; a cold, partial,
-// mismatched, or claim-dead warm leaves readiness held with a closed reason; an
-// unconfigured or unsupported cache never holds readiness at all.
 func TestAgentCacheWarmReadiness(t *testing.T) {
-	// (0) unconfigured serve: no agent_warm block, readiness unaffected even though
-	// MarkWarmupComplete has been called (a loaded backend is NOT a warm prefix).
 	unconfigured := &Server{}
 	unconfigured.MarkWarmupComplete(time.Millisecond)
 	if body := warmupHealthzBody(t, unconfigured); body["agent_warm"] != nil {
 		t.Fatalf("unconfigured serve: /healthz agent_warm = %v, want absent", body["agent_warm"])
 	}
 
-	// (1) configured but never run: readiness HELD (pending), 503, typed block.
 	warmer := &fakeAgentWarmer{identity: "sha256:desc-1"}
 	pending := &Server{planner: warmer}
 	if _, err := pending.SetAgentWarmProfile(AgentWarmProfile{
@@ -564,7 +467,6 @@ func TestAgentCacheWarmReadiness(t *testing.T) {
 		t.Fatalf("configured-unwarmed: /healthz code=%d agent_warm=%v, want 503 status=pending", code, aw)
 	}
 
-	// (2) a live warm receipt admits readiness.
 	warmer.receipt = readyWarmReceipt("sha256:desc-1")
 	if _, err := pending.RunAgentWarmup(context.Background()); err != nil {
 		t.Fatalf("RunAgentWarmup (ready): %v", err)
@@ -577,7 +479,6 @@ func TestAgentCacheWarmReadiness(t *testing.T) {
 		t.Fatalf("live-warm: restored_tokens = %v, want 16", got)
 	}
 
-	// (3) a partial restore (restored < requested) is a DEGRADE, not a hit.
 	warmer.receipt = readyWarmReceipt("sha256:desc-1")
 	warmer.receipt.RestoredTokens = 8
 	if _, err := pending.RunAgentWarmup(context.Background()); err != nil {
@@ -588,7 +489,6 @@ func TestAgentCacheWarmReadiness(t *testing.T) {
 		t.Fatalf("partial-restore: /healthz code=%d agent_warm=%v, want 503 degraded/partial_restore", code, aw)
 	}
 
-	// (4) an identity mismatch (a different descriptor warmed) is a DEGRADE.
 	warmer.receipt = readyWarmReceipt("sha256:desc-OTHER")
 	if _, err := pending.RunAgentWarmup(context.Background()); err != nil {
 		t.Fatalf("RunAgentWarmup (mismatch): %v", err)
@@ -597,8 +497,6 @@ func TestAgentCacheWarmReadiness(t *testing.T) {
 		t.Fatalf("identity-mismatch: /healthz agent_warm=%v, want reason=identity_mismatch", aw)
 	}
 
-	// (5) a ready receipt whose required claim is absent or dead is a DEGRADE � the
-	// completion/ready bit alone cannot satisfy a configured live-claim contract.
 	warmer.receipt = readyWarmReceipt("sha256:desc-1")
 	warmer.receipt.Claim = nil
 	if _, err := pending.RunAgentWarmup(context.Background()); err != nil {
@@ -616,8 +514,6 @@ func TestAgentCacheWarmReadiness(t *testing.T) {
 		t.Fatalf("dead-claim: /healthz agent_warm=%v, want reason=expired", aw)
 	}
 
-	// (6) a backend ERROR leaves the gate DEGRADED with a bounded reason (no hang),
-	// and served inference is held with the typed agent_warm_pending code.
 	warmer.receipt = agent.WarmReceipt{Status: agent.WarmStatusCold, Reason: "prime_failed"}
 	warmer.err = errors.New("boom")
 	if _, err := pending.RunAgentWarmup(context.Background()); err == nil {
@@ -632,8 +528,6 @@ func TestAgentCacheWarmReadiness(t *testing.T) {
 		t.Fatalf("held inference: code=%d body=%s, want 503 agent_warm_pending", rec.Code, rec.Body.String())
 	}
 
-	// (7) an UNSUPPORTED planner does not hold readiness: there is no cache contract,
-	// so the serve is unaffected. No live model is involved.
 	unsupported := &Server{planner: &fakeAgentWarmer{identity: "sha256:desc-1", err: agent.ErrWarmPrefixUnsupported}}
 	if _, err := unsupported.SetAgentWarmProfile(AgentWarmProfile{Tenant: "tenant-a"}); err != nil {
 		t.Fatalf("SetAgentWarmProfile (unsupported): %v", err)
@@ -647,17 +541,6 @@ func TestAgentCacheWarmReadiness(t *testing.T) {
 	}
 }
 
-// hangingWarmupPlanner is a planner whose Complete never returns and which IGNORES
-// its context — the exact strix1 hang shape (#13500): the backend forward spins in
-// a user-space tight loop (a stale SPIR-V bundle makes the CPU-side q4k/q8 path
-// spin before any device dispatch) and never observes cancellation. It blocks on a
-// package-lifetime channel so the goroutine is parked, not CPU-spinning, in tests.
-//
-// The regression below is deliberately written WITHOUT naming any symbol the fix
-// introduces (ErrWarmupTimeout, warmupCeiling): the mandatory red-then-green
-// symptom witness overlays this whole file onto the PARENT source, so a reference
-// to a fix-only symbol would fail to compile there and the witness would ABSTAIN
-// instead of reproducing the hang. It asserts behavior instead.
 type hangingWarmupPlanner struct{ block chan struct{} }
 
 func (p *hangingWarmupPlanner) Model() string { return "hanging-warmup-planner" }
@@ -667,12 +550,6 @@ func (p *hangingWarmupPlanner) Complete(context.Context, []agent.Message, []agen
 	return nil, nil
 }
 
-// TestRunWarmupBoundedTimeoutOnNonReturningBackend is the #13500 regression: a
-// non-returning backend forward must NOT hold readiness warmup_pending forever.
-// With a 1s ceiling, RunWarmup returns a timeout promptly, the gate stays PENDING
-// (a hung backend is not warm), and /healthz still reports 503 warmup_pending —
-// a typed, reported outcome instead of a silent hold. RED at the parent source
-// (RunWarmup blocks forever, so the 5s guard trips); GREEN at the fix.
 func TestRunWarmupBoundedTimeoutOnNonReturningBackend(t *testing.T) {
 	t.Setenv("FAK_WARMUP_CEILING_S", "1")
 	srv := &Server{planner: &hangingWarmupPlanner{block: make(chan struct{})}}
@@ -725,9 +602,6 @@ func TestRunWarmupBoundedTimeoutOnNonReturningBackend(t *testing.T) {
 	}
 }
 
-// TestRunWarmupCeilingNegativeDisablesBound pins the explicit opt-out: a negative
-// FAK_WARMUP_CEILING_S restores the historical unbounded wait, so a backend that
-// DOES return still completes the gate normally (the bound is skipped, not faked).
 func TestRunWarmupCeilingNegativeDisablesBound(t *testing.T) {
 	t.Setenv("FAK_WARMUP_CEILING_S", "-1")
 	srv := &Server{planner: agent.NewMockPlanner("warmup-test")}
@@ -744,9 +618,6 @@ func TestRunWarmupCeilingNegativeDisablesBound(t *testing.T) {
 	}
 }
 
-// TestAgentWarmProfileUnconfiguredWhenPlannerNotWarmer pins that a non-native planner
-// (no AgentWarmWarmer) leaves the profile unconfigured rather than arming a gate that
-// can never be satisfied � the serve stays unaffected.
 func TestAgentWarmProfileUnconfiguredWhenPlannerNotWarmer(t *testing.T) {
 	srv := &Server{planner: agent.NewMockPlanner("no-warm")}
 	if _, err := srv.SetAgentWarmProfile(AgentWarmProfile{Tenant: "tenant-a"}); !errors.Is(err, ErrAgentWarmUnconfigured) {
@@ -760,8 +631,6 @@ func TestAgentWarmProfileUnconfiguredWhenPlannerNotWarmer(t *testing.T) {
 	}
 }
 
-// bootFailurePlanner isolates boot-probe failures while using the normal mock
-// planner for a successful retry and for served inference.
 type bootFailurePlanner struct {
 	*agent.MockPlanner
 	boot func(context.Context, []agent.Message) (*agent.Completion, error)
@@ -774,7 +643,6 @@ func (p *bootFailurePlanner) Complete(ctx context.Context, msgs []agent.Message,
 	return p.MockPlanner.Complete(ctx, msgs, defs, opts...)
 }
 
-// Both planner goroutines must contain Go panics before reporting readiness.
 // fak-test:runtime fast est=100ms lane=default
 func TestRunWarmupPanicIsTypedRefusal(t *testing.T) {
 	payloadErr := errors.New("private boot panic detail")
@@ -820,8 +688,6 @@ func TestRunWarmupPanicIsTypedRefusal(t *testing.T) {
 				if failure["message"] != ErrWarmupPanic.Error() {
 					t.Fatalf("panic health message = %v, want the stable sentinel text", failure["message"])
 				}
-				// Terminal backend failure also wins while the independent agent
-				// cache gate is pending; clients must not be told merely to retry.
 				srv.agentWarm.configure(agent.WarmPrefixSpec{}, false)
 				assertBootFailureResponse(t, srv, "warmup_panic")
 				if _, err := srv.RunWarmup(context.Background()); err != nil {
@@ -845,8 +711,6 @@ func TestRunWarmupPanicIsTypedRefusal(t *testing.T) {
 	}
 }
 
-// Returned failures share the same closed vocabulary. Context deadlines are
-// caller cancellation; ErrWarmupTimeout identifies the independent boot ceiling.
 // fak-test:runtime fast est=100ms lane=default
 func TestWarmupFailureReasonClosedSet(t *testing.T) {
 	for _, tc := range []struct {
@@ -899,8 +763,6 @@ func (p *cancelAfterWarmupPlanner) KVMemoryStats() agent.KVMemoryStats {
 	return agent.KVMemoryStats{}
 }
 
-// Cancellation after the completed planner call must still hold readiness. The
-// capacity callback makes this deterministic rather than racing the select.
 // fak-test:runtime fast est=10ms lane=default
 func TestRunWarmupCanceledAfterCompletionDoesNotBecomeReady(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

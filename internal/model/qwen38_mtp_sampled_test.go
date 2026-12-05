@@ -9,7 +9,6 @@ import (
 )
 
 func TestQwen38MTPSampledAcceptanceEndpoints(t *testing.T) {
-	// Invert PCG's xor-shift so its next uint32 is all ones (rotation preserves it).
 	const shifted = uint64(0xffffffff) << 27
 	const maxState = shifted ^ (shifted >> 18) ^ (shifted >> 36) ^ (shifted >> 54)
 	for _, tc := range []struct {
@@ -69,8 +68,6 @@ func makeTestDist(seed int64, n int) []float32 {
 	return dist
 }
 
-// TestQwen38MTP_Sampled_ResidualDistributionSumToOne verifies that the residual distribution
-// sums to 1.0 within numerical precision across varied distribution shapes.
 func TestQwen38MTP_Sampled_ResidualDistributionSumToOne(t *testing.T) {
 	v, err := NewQwen38SampledSpeculativeVerifier(Qwen38SamplerConfig{
 		Temperature: 0.8,
@@ -133,9 +130,7 @@ func TestQwen38MTP_Sampled_ResidualDistributionSumToOne(t *testing.T) {
 	}
 }
 
-// TestQwen38MTP_Sampled_GreedyRecovery verifies that temperature=0 recovers exact greedy verification.
 func TestQwen38MTP_Sampled_GreedyRecovery(t *testing.T) {
-	// Temperature 0
 	vGreedy, err := NewQwen38SampledSpeculativeVerifier(Qwen38SamplerConfig{
 		Temperature: 0.0,
 		Seed:        42,
@@ -147,7 +142,6 @@ func TestQwen38MTP_Sampled_GreedyRecovery(t *testing.T) {
 	pTarget := []float32{0.1, 0.2, 0.6, 0.1} // argmax is index 2
 	pDraft := []float32{0.6, 0.2, 0.1, 0.1}  // draft argmax is index 0
 
-	// Test 1: Draft token matches target argmax (token 2) -> must accept deterministically
 	resAccept := vGreedy.VerifyToken(2, pTarget, pDraft, -1)
 	if !resAccept.Accepted {
 		t.Fatalf("greedy verification rejected matching argmax token 2")
@@ -156,7 +150,6 @@ func TestQwen38MTP_Sampled_GreedyRecovery(t *testing.T) {
 		t.Fatalf("greedy accept alpha = %g, want 1.0", resAccept.Alpha)
 	}
 
-	// Test 2: Draft token mismatches target argmax (token 0 != 2) -> must reject and replace with argmax (token 2)
 	resReject := vGreedy.VerifyToken(0, pTarget, pDraft, -1)
 	if resReject.Accepted {
 		t.Fatalf("greedy verification accepted mismatched token 0")
@@ -168,7 +161,6 @@ func TestQwen38MTP_Sampled_GreedyRecovery(t *testing.T) {
 		t.Fatalf("greedy reject alpha = %g, want 0.0", resReject.Alpha)
 	}
 
-	// Test 3: Verify draft sequence with logits under greedy mode
 	targetLogits := [][]float32{
 		{1.0, 5.0, 2.0}, // argmax = 1
 		{8.0, 2.0, 1.0}, // argmax = 0
@@ -202,8 +194,6 @@ func TestQwen38MTP_Sampled_GreedyRecovery(t *testing.T) {
 	}
 }
 
-// TestQwen38MTP_Sampled_RNGTransactionRollback verifies PRNG checkpointing, transaction rollback,
-// and deterministic replay.
 func TestQwen38MTP_Sampled_RNGTransactionRollback(t *testing.T) {
 	v, err := NewQwen38SampledSpeculativeVerifier(Qwen38SamplerConfig{
 		Temperature: 0.7,
@@ -215,19 +205,15 @@ func TestQwen38MTP_Sampled_RNGTransactionRollback(t *testing.T) {
 		t.Fatalf("unexpected init error: %v", err)
 	}
 
-	// Checkpoint initial state
 	initialState := v.CheckpointRNG()
 
-	// Draw 5 numbers
 	var run1 []float32
 	for i := 0; i < 5; i++ {
 		run1 = append(run1, v.PRNG().NextFloat32())
 	}
 
-	// Roll back to initial state
 	v.RollbackRNG(initialState)
 
-	// Draw 5 numbers again -> must match run1 bit-for-bit
 	for i := 0; i < 5; i++ {
 		val := v.PRNG().NextFloat32()
 		if val != run1[i] {
@@ -235,13 +221,11 @@ func TestQwen38MTP_Sampled_RNGTransactionRollback(t *testing.T) {
 		}
 	}
 
-	// Test explicit RNG transaction abort
 	tx := v.BeginTx()
 	_ = v.PRNG().NextFloat32()
 	_ = v.PRNG().NextFloat32()
 	tx.Rollback()
 
-	// After rollback, the next drawn value must match the value drawn right after the tx checkpoint
 	v.RollbackRNG(initialState)
 	wantVal := v.PRNG().NextFloat32()
 
@@ -253,14 +237,12 @@ func TestQwen38MTP_Sampled_RNGTransactionRollback(t *testing.T) {
 	}
 	tx2.Rollback()
 
-	// Check that state was rolled back to initialState
 	currState := v.CheckpointRNG()
 	if currState.State != initialState.State || currState.Steps != initialState.Steps {
 		t.Fatalf("state after tx.Rollback() not restored to checkpoint: got %+v, want %+v", currState, initialState)
 	}
 }
 
-// TestQwen38MTP_Sampled_DowngradeUnsupportedSamplers asserts typed downgrade on unsupported sampler parameters.
 func TestQwen38MTP_Sampled_DowngradeUnsupportedSamplers(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -320,8 +302,6 @@ func TestQwen38MTP_Sampled_DowngradeUnsupportedSamplers(t *testing.T) {
 	}
 }
 
-// TestQwen38MTP_Sampled_QualityEnvelopeAgainstTargetOnly validates that speculative rejection sampling
-// exactly preserves the target distribution mathematically and empirically within sampling bounds.
 func TestQwen38MTP_Sampled_QualityEnvelopeAgainstTargetOnly(t *testing.T) {
 	v, err := NewQwen38SampledSpeculativeVerifier(Qwen38SamplerConfig{
 		Temperature: 0.8,
@@ -335,7 +315,6 @@ func TestQwen38MTP_Sampled_QualityEnvelopeAgainstTargetOnly(t *testing.T) {
 	pTarget := []float32{0.45, 0.30, 0.15, 0.10}
 	pDraft := []float32{0.20, 0.50, 0.20, 0.10}
 
-	// 1. Verify exact mathematical distribution identity (Leviathan-Chen Theorem 1)
 	effective := v.EffectiveDistribution(pTarget, pDraft)
 	for i := range effective {
 		diff := math.Abs(float64(effective[i] - pTarget[i]))
@@ -345,17 +324,13 @@ func TestQwen38MTP_Sampled_QualityEnvelopeAgainstTargetOnly(t *testing.T) {
 		}
 	}
 
-	// 2. Monte Carlo verification: sample 20,000 steps through speculative verification
-	// and assert output frequencies closely approximate target distribution pTarget.
 	numSamples := 20000
 	counts := make([]int, len(pTarget))
 
 	for s := 0; s < numSamples; s++ {
-		// Draft token sampled from pDraft
 		uDraft := v.PRNG().NextFloat32()
 		draftToken := v.SampleFromDistribution(pDraft, uDraft)
 
-		// Speculative verification step
 		ver := v.VerifyToken(draftToken, pTarget, pDraft, -1)
 		var outputToken int
 		if ver.Accepted {
@@ -366,7 +341,6 @@ func TestQwen38MTP_Sampled_QualityEnvelopeAgainstTargetOnly(t *testing.T) {
 		counts[outputToken]++
 	}
 
-	// Assert empirical frequencies match target probabilities within sampling margin of error (tol = 0.02)
 	for i, targetProb := range pTarget {
 		empiricalProb := float64(counts[i]) / float64(numSamples)
 		diff := math.Abs(empiricalProb - float64(targetProb))
@@ -377,8 +351,6 @@ func TestQwen38MTP_Sampled_QualityEnvelopeAgainstTargetOnly(t *testing.T) {
 	}
 }
 
-// TestQwen38MTP_Sampled_VerificationReceipt validates that the emitted receipt contains
-// the required schema, engine, distribution metrics, and passes Validate().
 func TestQwen38MTP_Sampled_VerificationReceipt(t *testing.T) {
 	v, err := NewQwen38SampledSpeculativeVerifier(Qwen38SamplerConfig{
 		Temperature: 0.7,
@@ -421,9 +393,6 @@ func TestQwen38MTP_Sampled_VerificationReceipt(t *testing.T) {
 	}
 }
 
-// TestQwen38MTPSampledGreedyAvoidsVocabMaterialization pins the greedy argmax fast path:
-// its receipt is identical to VerifyDraftSequence over ApplySamplerToLogits one-hot rows,
-// and its allocation count does not grow with the number of draft positions.
 func TestQwen38MTPSampledGreedyAvoidsVocabMaterialization(t *testing.T) {
 	t.Run("greedy_modes_ties_and_empty_rows", func(t *testing.T) {
 		for _, cfg := range []Qwen38SamplerConfig{
@@ -434,8 +403,6 @@ func TestQwen38MTPSampledGreedyAvoidsVocabMaterialization(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// First maximum wins, including when greedy is explicitly enabled
-			// at a positive temperature.
 			tie := []float32{0, 4, 4}
 			got, err := v.VerifyDraftSequenceLogits([]int{1}, [][]float32{tie}, [][]float32{tie})
 			if err != nil || !reflect.DeepEqual(got.AcceptedTokens, []int{1}) {
@@ -531,8 +498,6 @@ func TestQwen38MTPSampledGreedyAvoidsVocabMaterialization(t *testing.T) {
 			}
 		})
 	}
-	// Both depths keep every per-call slice above the small-make stack threshold, so the
-	// counts compare like for like.
 	short, long := allocs(16), allocs(64)
 	if long > short {
 		t.Fatalf("greedy allocs grow with positions: k=64 %v > k=16 %v", long, short)

@@ -158,9 +158,6 @@ func (nativeBeamRedactionBackend) Caps() []abi.Capability { return nil }
 // fak-test:runtime fast est=50ms lane=default
 func TestNativeBeamWireCannotResurrectRedactedWinnerOrAlternatives(t *testing.T) {
 	s := newTestServer(t)
-	// Exercise the real redactor with its witnessed in-memory CAS, not a made-up
-	// replacement string. This models an ALREADY-redacted winner; it does not
-	// claim that pre-send input redaction is an assistant-output policy.
 	const codec = "native-beam-redaction-fixture"
 	abi.RegisterPageOutBackend(codec, nativeBeamRedactionBackend{blob.NewWithBudget(4096)})
 	t.Setenv("FAK_PAGEOUT_BACKEND", codec)
@@ -203,9 +200,6 @@ func TestNativeBeamWireCannotResurrectBodyRefusal(t *testing.T) {
 	comp := nativeBeamWireCompletion()
 	const raw = "I updated the file README.md. Private-body-marker."
 	comp.Message.Content = raw
-	// The test's allow_* adjudicator admits this read-only proposal, but no
-	// effect-capable call witnesses the completed-edit claim. Exercise the real
-	// handler's body-witness refusal rather than merely passing a boolean.
 	comp.Message.ToolCalls = []agent.ToolCall{{ID: "beam-read", Type: "function",
 		Function: agent.Func{Name: "allow_read", Arguments: "{}"}}}
 	comp.NativeBeamSearch.Sequences[0].Message = comp.Message

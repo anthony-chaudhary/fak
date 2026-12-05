@@ -9,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The recorder's score reads only the leading rows of its key buffer, so it may
-// advertise spare key capacity; the bare recorder is the exact-extent control.
 type v41SpareKeyScoreBackend struct{ *v41ScoreTestBackend }
 
 func (b *v41SpareKeyScoreBackend) V41IndexerScoreSpareKeyCapacity() bool { return true }
@@ -46,8 +44,6 @@ func v41KeyCacheRows(s *Session) map[int]v41IndexerKeyEntry {
 	return out
 }
 
-// CPU recorder witness of the resident index-key log; not a device timing or
-// physical qualification.
 // fak-test:runtime medium est=2s lane=default
 func TestV41IndexerKeyCache(t *testing.T) {
 	t.Run("appends match host scorer with amortized copies", func(t *testing.T) {
@@ -207,8 +203,6 @@ func TestV41IndexerKeyCache(t *testing.T) {
 				}
 				continue
 			}
-			// Doubling bounds total device copies by appended rows plus twice the
-			// final rows, i.e. O(1) per append, against the exact log's O(N).
 			if copied > sums[i].appended+2*final || 2*copied >= sums[i].exactCopies {
 				t.Fatalf("capacity log copied %d rows for %d appends (final %d, exact-extent %d)", copied, sums[i].appended, final, sums[i].exactCopies)
 			}
@@ -295,8 +289,6 @@ func TestV41IndexerKeyCache(t *testing.T) {
 		q := make([]float32, m.Cfg.IndexHeadDim)
 		q[0] = 1
 		got, err := score(0, q, nil, []float32{1}, 1, len(q), len(keys))
-		// Row 0 is the poisoned prefix row: refusal there with exactly one row
-		// checked proves validation restarted at row 0 rather than the stale anchor.
 		if got != nil || !errors.Is(err, ErrV41ForwardStage) || !s.BackendSessionClosed() || b.keyUploadBytes != uploads ||
 			c.validatedRows-validated != 1 {
 			t.Fatalf("reset prefix was trusted instead of revalidated: %v (validated=%d)", err, c.validatedRows-validated)

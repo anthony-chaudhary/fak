@@ -8,25 +8,6 @@ import (
 	"testing"
 )
 
-// quant_arm64_amort_test.go — the DEDICATED correctness gate for the issue #477
-// amortized-FP-reduction decode kernel (qdot8amortNEON, quant_arm64_amort.s).
-//
-// This kernel deliberately CHANGES the float reduction order (per-block int32 dot kept as a
-// 4-lane vector, converted with one SCVTF.4S, FMLA'd into four lane-parallel float
-// accumulators, reduced once at the end — the llama.cpp/ggml deferred reduction), so it is
-// NOT bit-identical to qdot8scalar and MUST NOT be pinned by TestQdot8NEONMatchesScalar (which
-// stays the anchor for the bit-identical qdot8asm path and is untouched). Its correctness
-// contract is the one the prefill GEMM and the decode unroll4 paths already use, and the one
-// the M3 acceptance run applies against the HF oracle: the produced logit vector's ARGMAX is
-// unchanged and its COSINE similarity to the scalar reference is ~1.
-//
-// The integer dot is provably identical (each 32-wide block sum ≤ 32·127·127 ≈ 5.2e5, exact in
-// both int32 and float32), so the only divergence is float-combine rounding order — which is
-// why argmax holds exactly and cosine sits at 1−ε across realistic decode shapes here.
-
-// amortArgmaxCosineShapes covers the Qwen2.5-1.5B decode GEMV shapes (hidden 1536, intermediate
-// 8960) plus a vocab-sized argmax target — the case where argmax-exactness matters most, since
-// the LM head's argmax IS the greedy next token.
 var amortArgmaxCosineShapes = []struct{ out, in int }{
 	{1536, 1536},  // q/k/v/o projection
 	{8960, 1536},  // gate/up projection
@@ -34,9 +15,6 @@ var amortArgmaxCosineShapes = []struct{ out, in int }{
 	{32768, 1536}, // vocab-like LM-head argmax target
 }
 
-// gemvScalarRef computes the full decode GEMV y[o] = qdot8scalar(weight row o, qv) — the
-// portable reference order qdot8asm is bit-identical to. The amortized kernel is compared
-// against THIS (not qdot8asm), so the gate is independent of which arch ran the reference.
 func gemvScalarRef(qt *q8Tensor, qv q8Vec) []float32 {
 	y := make([]float32, qt.out)
 	for o := 0; o < qt.out; o++ {
@@ -45,8 +23,6 @@ func gemvScalarRef(qt *q8Tensor, qv q8Vec) []float32 {
 	return y
 }
 
-// gemvAmort computes the same GEMV via the issue #477 amortized kernel, one row at a time
-// exactly as qMatRowsRange would under FAK_QKERNEL=amort.
 func gemvAmort(qt *q8Tensor, qv q8Vec) []float32 {
 	y := make([]float32, qt.out)
 	for o := 0; o < qt.out; o++ {
@@ -55,12 +31,6 @@ func gemvAmort(qt *q8Tensor, qv q8Vec) []float32 {
 	return y
 }
 
-// TestQdot8AmortArgmaxAndCosine is the new gate (NOT a relaxation of TestQdot8NEONMatchesScalar,
-// which it leaves alone). It runs the decode GEMV both ways over realistic shapes and several
-// seeds and requires: (1) argmax of the amortized logit vector EQUALS the scalar reference's
-// argmax (the greedy-decode-preserving property), and (2) cosine similarity ≥ 0.9999 (it is
-// ~1−1e-6 in practice; the bound is the slack a deferred float reduction can introduce). Skips
-// on an arm64 part without FEAT_DotProd, where the kernel is never dispatched.
 func TestQdot8AmortArgmaxAndCosine(t *testing.T) {
 	if !detectDotProd() {
 		t.Skip("FEAT_DotProd (asimddp) not available — amortized NEON kernel inactive, scalar path only")
@@ -107,11 +77,6 @@ func amortMaxAbsDiff(a, b []float32) (float64, int) {
 	return mx, at
 }
 
-// BenchmarkDotKernelAmort A/Bs the SINGLE-CORE Q8 decode dot throughput of the three arm64
-// kernels at decode GEMV shapes: the bit-identical per-block qdot8asm, the default unroll4, and
-// the issue #477 amortized kernel. The MAC/ns metric is what the acceptance script reads to
-// report the amort-vs-default decode delta on the M3 (the tok/s headline is the full-model
-// modelbench run; this isolates the kernel).
 func BenchmarkDotKernelAmort(b *testing.B) {
 	if !detectDotProd() {
 		b.Skip("FEAT_DotProd (asimddp) not available")

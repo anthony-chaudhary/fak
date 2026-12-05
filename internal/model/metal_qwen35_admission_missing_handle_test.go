@@ -27,8 +27,6 @@ func missingQ6GraphFixture(t *testing.T) (*Model, []int) {
 	name := layerName(0, "mlp.down_proj.weight")
 	delete(m.q4kw, name)
 	m.kqw = map[string]*kQuantTensor{name: randomQ6KTensor(cfg.HiddenSize, cfg.IntermediateSize, 13499)}
-	// Cached nil is the existing unavailable-residency outcome. Keep the host
-	// Q6 payload intact so declining graph admission cannot erase host fallback.
 	metalQ4KMu.Lock()
 	prior, existed := metalQ6KW[m]
 	metalQ6KW[m] = map[string]*metalgemm.Q6KWeight{name: nil}

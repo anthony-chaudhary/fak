@@ -1,8 +1,5 @@
 package ctxmmu_test
 
-// env_test.go — proves the sensible-default + escape-hatch contract: New() honors the
-// FAK_CTXMMU_MAX_HELD env override, and a bad/empty value fails safe to DefaultMaxHeld.
-
 import (
 	"context"
 	"testing"

@@ -8,12 +8,6 @@ import (
 	"testing"
 )
 
-// v41_static_install_test.go: load-path witnesses for InstallV41StaticPlacement (ticket
-// ds41-hybrid-serve-20261202, lane P2 fix W2). The fixture is the checkpoint-tier session
-// fixture: two routed experts of one layer, stored as Q2_K and Q3_K slabs behind a tier.
-
-// v41StaticInstallFixture returns a tier-backed model whose device ring budget covers exactly
-// the one layer (layer 0 is 2*f.budget bytes).
 func v41StaticInstallFixture(t *testing.T) *checkpointSessionFixture {
 	t.Helper()
 	f := newCheckpointSessionFixture(t, false)
@@ -79,9 +73,6 @@ func TestV41StaticInstallOnInstallsHybridAndPinSet(t *testing.T) {
 	if !strings.HasPrefix(line, want) || !strings.Contains(line, " pinned=6\n") {
 		t.Fatalf("summary line %q, want prefix %q and pinned=6", line, want)
 	}
-	// Two lines: the placement summary, then the hot-expert residency summary (ticket
-	// ds41-hot-expert-residency-20261202). The residency line carries the planned pin count and
-	// the expected host bytes per token.
 	lines := strings.Split(strings.TrimSuffix(line, "\n"), "\n")
 	if len(lines) != 2 || !strings.HasPrefix(lines[1], "moe hot expert residency: pinned_experts=") {
 		t.Fatalf("want placement line then residency line, got %q", line)
@@ -93,7 +84,6 @@ func TestV41StaticInstallOnInstallsHybridAndPinSet(t *testing.T) {
 func TestV41StaticInstallFailsClosedWithoutFit(t *testing.T) {
 	t.Setenv(V41StaticPlacementEnvVar, "1")
 	f := v41StaticInstallFixture(t)
-	// Free VRAM below the reserve plus the layer: the non-routed set does not fit, so planning refuses.
 	_, installed, err := f.m.InstallV41StaticPlacement(f.be, 2*f.budget, v41StaticKVReserveBytes-1, nil)
 	if !errors.Is(err, ErrV41StaticPlacement) {
 		t.Fatalf("want ErrV41StaticPlacement, got %v", err)
@@ -105,14 +95,12 @@ func TestV41StaticInstallFailsClosedWithoutFit(t *testing.T) {
 		t.Fatal("refused install left pinned residents")
 	}
 
-	// Fits the plan but the tier has no declared device ring budget: preload refuses.
 	g := newCheckpointSessionFixture(t, false)
 	_, installed, err = g.m.InstallV41StaticPlacement(g.be, 2*g.budget, v41StaticKVReserveBytes+2*g.budget, nil)
 	if !errors.Is(err, ErrV41StaticPlacement) || installed || g.m.v41Hybrid != nil {
 		t.Fatalf("undeclared ring budget: installed=%v err=%v", installed, err)
 	}
 
-	// No checkpoint tier at all.
 	var bare Model
 	if _, _, err := bare.InstallV41StaticPlacement(f.be, 2*f.budget, 1<<40, nil); !errors.Is(err, ErrV41StaticPlacement) {
 		t.Fatalf("no tier: want ErrV41StaticPlacement, got %v", err)
@@ -128,8 +116,6 @@ func residentCountOf(sh *SharedExpertRing) int {
 
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime fast est=1s lane=default
-// A later device layer that cannot pin (here a repeated layer whose budget is already spent)
-// must evict the pins the earlier layers admitted, leaving no partial device pin set.
 func TestV41StaticPinRollsBackEarlierLayersOnLaterFailure(t *testing.T) {
 	f := v41StaticInstallFixture(t)
 	sh, err := f.m.EnableSharedExpertRing(f.be)

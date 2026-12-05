@@ -97,9 +97,6 @@ func v41CompressorTestFixtureIndex(t *testing.T, indexDim int) *Model {
 	return m
 }
 
-// v41CompressorProducerTestFixture declares the two producers whose projection,
-// retention, cache, and late-failure paths the compressor-specific tests drive.
-// The base fixture keeps layer 1 a reader for cross-layer ownership witnesses.
 func v41CompressorProducerTestFixture(t *testing.T) *Model {
 	t.Helper()
 	m := v41CompressorTestFixture(t)
@@ -886,8 +883,6 @@ func TestV41CompressorProjectionPerLayerIndexSourceOwnHistory(t *testing.T) {
 	}
 }
 
-// v41ModelResidentBuffers names the model-owned immutable weights a session
-// borrows; Session.Close leaves them staged by design, so they are not transients.
 func v41ModelResidentBuffers(s *Session) map[compute.Buffer]bool {
 	out := map[compute.Buffer]bool{}
 	for key, weight := range s.halW {
@@ -908,7 +903,6 @@ func v41LeakedTransients(live, resident map[compute.Buffer]bool) int {
 	return leaked
 }
 
-// CPU recorder matches native ROCm plain errors and unknown panic values only.
 func v41GuardedProjectionPanicContract(t *testing.T, fixture func() *Model, leaves []string) {
 	t.Helper()
 	for _, leaf := range leaves {
@@ -964,7 +958,6 @@ func v41GuardedProjectionPanicContract(t *testing.T, fixture func() *Model, leav
 	}
 }
 
-// Unmeasured estimate; no physical backend execution.
 // fak-test:runtime medium est=5s lane=default
 func TestV41CompressorProjectionUnclassifiedFailureCloses(t *testing.T) {
 	v41GuardedProjectionPanicContract(t, func() *Model { return v41CompressorProducerTestFixture(t) }, v41CompressorTestLeaves)

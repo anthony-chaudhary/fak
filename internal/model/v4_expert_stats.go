@@ -1,10 +1,5 @@
 package model
 
-// V4ExpertStats is the session-local witness surface for DeepSeek V4 routed
-// expert streaming. All counters are cumulative for the lifetime of the live
-// expert runtime. Misses count staged tensor page-ins; Hits count resident
-// tensor accesses. Hits+Misses is therefore the cache-access denominator, not
-// a token or routed-expert denominator.
 type V4ExpertStats struct {
 	ExpertOpenCount     int   `json:"expert_open_count"`
 	ExpertReadCount     int   `json:"expert_read_count"`
@@ -31,8 +26,6 @@ type V4ExpertStats struct {
 // CacheAccesses returns the staged tensor cache-access denominator.
 func (s V4ExpertStats) CacheAccesses() int { return s.Hits + s.Misses }
 
-// HitRate returns resident hits divided by staged tensor cache accesses. A zero
-// denominator returns zero rather than NaN.
 func (s V4ExpertStats) HitRate() float64 {
 	if s.CacheAccesses() == 0 {
 		return 0
@@ -40,8 +33,6 @@ func (s V4ExpertStats) HitRate() float64 {
 	return float64(s.Hits) / float64(s.CacheAccesses())
 }
 
-// V4ExpertStats returns a copy of the current live V4 expert runtime counters.
-// It never initializes the runtime; nil and uninitialized sessions return zero.
 func (s *Session) V4ExpertStats() V4ExpertStats {
 	if s == nil || s.v4Expert == nil {
 		return V4ExpertStats{}

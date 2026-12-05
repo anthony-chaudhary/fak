@@ -1,11 +1,5 @@
 package gateway
 
-// leaseplane_test.go drives the multi-node dev-server READ plane (#2297) end-to-end:
-// the handlers behind GET /v1/leases and GET /v1/sessions, with providers built over a
-// real leaseref.Store whose Runner is injected canned git evidence — no real git, no
-// repo — asserting the served JSON shapes. The provider closures here mirror the
-// cmd/fak wiring (leaseplane_endpoint.go) so the tested seam is the shipped seam.
-
 import (
 	"context"
 	"encoding/json"
@@ -19,9 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/leaseref"
 )
 
-// fakeLockRunner scripts the two git reads the lease/presence views perform:
-// `for-each-ref --format=%(refname) refs/fak/locks/` (the namespace scan) and
-// `cat-file blob <ref>` (one record read). refs maps full ref name -> blob JSON.
 func fakeLockRunner(refs map[string]string) leaseref.Runner {
 	return func(_ context.Context, _ string, args ...string) (string, int, error) {
 		switch args[0] {
@@ -50,9 +41,6 @@ func fakeLockRunner(refs map[string]string) leaseref.Runner {
 	}
 }
 
-// installLeasePlane wires providers over the injected store — the same closures
-// cmd/fak installs — and restores the package state when the test ends, so the
-// package-level providers never leak between tests.
 func installLeasePlane(t *testing.T, store *leaseref.Store) {
 	t.Helper()
 	SetLeasePlaneProviders(
@@ -133,10 +121,8 @@ func TestLeaseReadPlaneIsGetOnly(t *testing.T) {
 
 func TestLeaseReadPlaneServesObservedLiveLeases(t *testing.T) {
 	refs := map[string]string{
-		"refs/fak/locks/gateway": `{"id":"gateway","tree_globs":["internal/gateway/**"],"holder":"nodeA/guard-1","acquired_unix":1000,"ttl_seconds":0,"generation":2,"session_id":"guard-1"}`,
-		// An EXPIRED lease must be dropped from the live view (reapable, not blocking).
-		"refs/fak/locks/docs": `{"id":"docs","tree_globs":["docs/**"],"holder":"nodeB/guard-9","acquired_unix":100,"ttl_seconds":10}`,
-		// A session descriptor must never appear as a lock lease (the namespace split).
+		"refs/fak/locks/gateway":         `{"id":"gateway","tree_globs":["internal/gateway/**"],"holder":"nodeA/guard-1","acquired_unix":1000,"ttl_seconds":0,"generation":2,"session_id":"guard-1"}`,
+		"refs/fak/locks/docs":            `{"id":"docs","tree_globs":["docs/**"],"holder":"nodeB/guard-9","acquired_unix":100,"ttl_seconds":10}`,
 		"refs/fak/locks/session-guard-1": `{"id":"guard-1","host":"nodeA","pcb_state":"RUNNING","updated_at":1000,"ttl_seconds":0}`,
 	}
 	installLeasePlane(t, leaseref.NewWithRunner(fakeLockRunner(refs), ""))
@@ -181,10 +167,8 @@ func TestLeaseReadPlaneServesObservedLiveLeases(t *testing.T) {
 
 func TestLeaseSessionsServePresenceAndLiveness(t *testing.T) {
 	refs := map[string]string{
-		// A lease whose owning session heartbeats (TTL 0 never expires) -> peer-live.
 		"refs/fak/locks/gateway":         `{"id":"gateway","tree_globs":["internal/gateway/**"],"holder":"nodeA/guard-1","acquired_unix":1000,"ttl_seconds":0,"generation":2,"session_id":"guard-1"}`,
 		"refs/fak/locks/session-guard-1": `{"id":"guard-1","host":"nodeA","pcb_state":"RUNNING","updated_at":1000,"ttl_seconds":0}`,
-		// A lease whose owning session's heartbeat lapsed -> positively dead, reclaimable.
 		"refs/fak/locks/docs":            `{"id":"docs","tree_globs":["docs/**"],"holder":"nodeB/guard-2","acquired_unix":1000,"ttl_seconds":0,"generation":1,"session_id":"guard-2"}`,
 		"refs/fak/locks/session-guard-2": `{"id":"guard-2","host":"nodeB","pcb_state":"RUNNING","updated_at":100,"ttl_seconds":10}`,
 	}
@@ -220,7 +204,6 @@ func TestLeaseSessionsServePresenceAndLiveness(t *testing.T) {
 	if !strings.Contains(strings.ToLower(resp.Source), "observed") {
 		t.Errorf("source = %q, want the OBSERVED qualifier", resp.Source)
 	}
-	// Only guard-1 is live; guard-2's heartbeat lapsed (updated_at 100 + ttl 10 << now).
 	if len(resp.Sessions) != 1 || resp.Sessions[0].ID != "guard-1" || resp.Sessions[0].Host != "nodeA" {
 		t.Errorf("sessions = %+v, want exactly the heartbeating guard-1 on nodeA", resp.Sessions)
 	}

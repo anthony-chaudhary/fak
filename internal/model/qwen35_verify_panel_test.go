@@ -7,7 +7,6 @@ import (
 
 func TestQwen35VerifyPanelResumesNativeState(t *testing.T) {
 	m := NewSynthetic(qwen35HybridTestCfg())
-	// Exercise the physical override selected by ordinary mlpNorms.
 	m.manifest[layerName(0, "pre_feedforward_layernorm.weight")] = m.manifest[layerName(0, "input_layernorm.weight")]
 	m.tensor(layerName(0, "pre_feedforward_layernorm.weight"))[0] += 0.5
 	panel, serial := m.NewSession(), m.NewSession()

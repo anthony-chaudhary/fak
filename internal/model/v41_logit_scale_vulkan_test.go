@@ -16,11 +16,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// A reviewed record binds configured artifact files to the candidate and build
-// commands under immutable-artifact execution. It is not a runtime attestation
-// of module bytes already loaded into Vulkan before this test started.
-// The expected record digest and revision come from the external review, not
-// from fields a test hashes and then trusts in its own freshly made document.
 type v41LogitScaleBuildRecord struct {
 	Schema         string   `json:"schema"`
 	SourceRevision string   `json:"source_revision"`
@@ -75,8 +70,6 @@ func v41LogitScaleProvenance(t *testing.T) {
 	if bundle == "" {
 		t.Fatal("explicit reviewed shader bundle required")
 	}
-	// Reviewed CGO_LDFLAGS may point at a scratch directory. Bind that explicit
-	// archive choice, never force generated artifacts into the source checkout.
 	archive := os.Getenv("FAK_V41_LOGIT_SCALE_WITNESS_ARCHIVE")
 	if !filepath.IsAbs(archive) || filepath.Clean(record.Files["native_archive"].Path) != filepath.Clean(archive) {
 		t.Fatal("record does not name the explicitly reviewed witness archive")
@@ -109,11 +102,6 @@ func v41LogitScaleProvenance(t *testing.T) {
 	t.Logf("reviewed logit-scale witness source=%s record_sha256=%s", revision, expected)
 }
 
-// Deferred physical witness source, only linked to the isolated scalar archive.
-// Nine literal scalar cases, one 4096-value model-copy dispatch, and synthetic
-// two-token prefill plus one decode bound this probe. No full-checkpoint or
-// trusted production registry qualification is implied by source wiring.
-// Compile v41_logit_scale.comp without glslc -O: the optimized module fails native ABI admission.
 // fak-test:runtime integration est=30s lane=optin
 func TestV41LogitScaleVulkan(t *testing.T) {
 	if os.Getenv("FAK_VULKAN_REQUIRE_DEVICE") != "1" || os.Getenv("FAK_VULKAN_EXPECT_DEVICE") == "" || os.Getenv("FAK_VULKAN_DISPATCH_PROFILE") != "1" {
@@ -133,7 +121,6 @@ func TestV41LogitScaleVulkan(t *testing.T) {
 		t.Fatal("witness scalar module or actual-device FloatControls unavailable")
 	}
 	snapshot := func() compute.BackendExecutionSnapshot {
-		// Free parks rows in the backend reuse pool; drain it so live bytes count owned allocations only.
 		if pool, ok := be.(interface{ Trim() }); ok {
 			pool.Trim()
 		}
@@ -164,8 +151,6 @@ func TestV41LogitScaleVulkan(t *testing.T) {
 			}
 		}()
 	}
-	// The actual session-copy seam must own both temporary allocations and
-	// publish a host-owned row only after checked completion/readback.
 	s := &Session{M: &Model{}, Backend: be, halW: map[string]compute.Tensor{}}
 	defer s.Close()
 	row := make([]float32, 4096)

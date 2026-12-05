@@ -1,22 +1,5 @@
 package gateway
 
-// messages_stream_passthrough.go is the TRUE-streaming half of the Anthropic
-// passthrough — the flagship `fak guard -- claude` latency win. The buffered path
-// (streamAnthropicPending) asks the real Anthropic API for the WHOLE turn, waits for
-// it, then synthesizes the SSE locally, so the client's first token costs the entire
-// generation (TTFT == full turn). This path instead forwards the inbound bytes with
-// stream:true and relays the upstream Anthropic SSE as it arrives, so the first token
-// tracks the model — and the prompt-cache hit's fast prefill is finally FELT instead
-// of being buffered away.
-//
-// The kernel boundary is preserved by construction. Text and thinking deltas are the
-// model's own prose/reasoning — the buffered path forwards them verbatim too — so
-// streaming them live changes nothing about the trust posture. Every tool_use block,
-// the one thing the kernel must gate, is HELD: its input is accumulated off-wire, the
-// whole batch runs through adjudicateProposed exactly as the buffered path does, and
-// only survivors are emitted (with repaired arguments where the kernel rewrote them).
-// A denied call is dropped and named in an in-band note, never shown to the client.
-
 import (
 	"context"
 	"encoding/json"
@@ -29,36 +12,17 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// errPassthroughResponded is returned from the event callback when the handler has
-// already written a terminal HTTP response (e.g. a result-floor error before any SSE
-// byte) and the stream read must stop WITHOUT the caller falling back to a second
-// upstream request.
 var errPassthroughResponded = errors.New("gateway: anthropic passthrough response already written")
 
-// errUpstreamInBandRefusal is returned from the event callback when the upstream refused the
-// turn IN-BAND before message_start with an `error` frame this build cannot classify into a
-// status. It is deliberately NOT an *agent.UpstreamStatusError: nothing definite is known
-// about the refusal, so the caller's pre-start arm treats it like any other unclassified
-// non-start and falls back to the buffered path instead of surfacing an invented status.
 var errUpstreamInBandRefusal = errors.New("gateway: upstream refused the stream in-band before message_start")
 
-// errUpstreamStreamRefusal ends a started turn after its provider error frame has
-// been relayed. It is a terminal failure, not a worker death eligible for replay.
 var errUpstreamStreamRefusal = errors.New("gateway: upstream refused the started stream in-band")
 
-// sseToolAccum buffers one upstream tool_use content block while its input streams in,
-// so the full call can be reconstructed and adjudicated before the client sees it.
 type sseToolAccum struct {
 	id, name string
 	args     strings.Builder
 }
 
-// anthropicPassthrough holds the per-request state of the live Anthropic /v1/messages
-// passthrough stream. It relays upstream SSE events to the client unchanged EXCEPT that
-// tool_use blocks are HELD off-wire, adjudicated as one batch at message_delta, and only
-// the survivors are emitted (renumbered to contiguous client-facing indices). The methods
-// below are the relay's moving parts; streamAnthropicPassthroughLive wires onEvent into
-// StreamAnthropicRaw and interprets the outcome.
 type anthropicPassthrough struct {
 	s        *Server
 	w        http.ResponseWriter
@@ -76,13 +40,7 @@ type anthropicPassthrough struct {
 	started      bool
 	wroteError   bool
 	// relayedError prevents a second synthetic error after the provider frame.
-	relayedError bool
-	// wroteErrCause is the REAL failure behind the terminal HTTP error wroteError marks.
-	// onEvent can only hand the caller the errPassthroughResponded sentinel — "a response
-	// was already written" is a control-flow fact, not a failure kind — so the cause is
-	// carried here for the terminal switch to count and print. Nil means the producer had
-	// no upstream failure to report, and the switch then stays silent rather than filing a
-	// control-flow value as an upstream failure on /metrics.
+	relayedError  bool
 	wroteErrCause error
 
 	outIdx    int         // next contiguous client-facing content-block index
@@ -100,45 +58,16 @@ type anthropicPassthrough struct {
 	promptTok, complTok, cacheRead, cacheCreate int
 	finishReason                                string
 
-	// servedModel is the model id the UPSTREAM itself reported in message_start
-	// (message.model) — the identity that actually ran this turn, which can differ
-	// from the requested id when a router or alias serves another checkpoint (#14110).
-	// "" until message_start arrives; the perf row falls back to the requested id only
-	// when the upstream named none.
-	servedModel string
-	// usageObserved is set once any upstream SSE usage block reports a nonzero token
-	// count. A turn that produced content while it stayed false got no counts at all,
-	// so its durable row marks usage_unreported instead of silently reading 0/0.
+	servedModel   string
 	usageObserved bool
 
-	// firstTokenAt is the wall-clock of the FIRST content delta from the upstream —
-	// the prefill→decode boundary (time-to-first-token). Zero until the first delta
-	// arrives; streamAnthropicPassthroughLive turns it into the prefill/decode split
-	// it reports to observeInferenceTimed. A turn that never produces a delta (an
-	// immediate stop) leaves it zero, so prefill is reported as "not measured" rather
-	// than as the full turn.
 	firstTokenAt time.Time
 
-	// --- warm-continue (replay-as-context) state, #3353 -------------------------
-	// asstText accumulates the assistant TEXT already relayed to the client this turn,
-	// off-wire, so a mid-stream worker death can replay it as a prefill turn on a fresh
-	// worker (dynamo RetryManager.track_response) instead of ending the caller's SSE with
-	// a terminal error. See messages_stream_warmcontinue.go for the resume mechanism.
-	asstText strings.Builder
-	// continuing is set while re-issuing after a death: onEvent then suppresses the
-	// continuation's own message_start echo/notes so the client sees ONE unbroken turn.
-	continuing bool
-	// sawThinking keeps the replay honest: a thinking turn cannot be prefilled (Anthropic
-	// rejects an assistant prefill with extended thinking enabled), so warm-continue is not
-	// attempted once a thinking block has been relayed.
-	sawThinking bool
-	// openClientBlock is the client index of the currently open relayed content block, or
-	// -1 when none is open. A warm-continue closes a dangling block before the continuation
-	// opens a fresh one, so the resumed stream stays well-formed.
+	asstText        strings.Builder
+	continuing      bool
+	sawThinking     bool
 	openClientBlock int
 
-	// --- heartbeat & checkpoint (#10672) ---------------------------------------
-	// hb holds the heartbeat config for typed progress heartbeats.
 	hb *heartbeatConfig
 	// hbTicker and hbDone manage the heartbeat goroutine lifecycle.
 	hbTicker   *time.Ticker
@@ -157,8 +86,6 @@ type anthropicPassthrough struct {
 	began time.Time
 }
 
-// reqModel is the model id the client asked for on this relayed turn, or "" when the
-// request is unavailable — the routing input servedLocality classifies from.
 func (p *anthropicPassthrough) reqModel() string {
 	if p == nil || p.req == nil {
 		return ""
@@ -166,8 +93,6 @@ func (p *anthropicPassthrough) reqModel() string {
 	return p.req.Model
 }
 
-// markFirstToken stamps the time-to-first-token boundary on the first content delta of
-// the turn. Idempotent: only the first delta sets it, so later deltas do not move it.
 func (p *anthropicPassthrough) markFirstToken(now time.Time) {
 	if p.firstTokenAt.IsZero() {
 		p.firstTokenAt = now
@@ -186,8 +111,6 @@ func (p *anthropicPassthrough) stopHeartbeat() {
 	})
 }
 
-// start opens the client SSE stream exactly once: it writes the event-stream headers and
-// the 200 status, then installs the SSE sender. Idempotent so onEvent can call it freely.
 func (p *anthropicPassthrough) start() {
 	if p.started {
 		return
@@ -250,10 +173,6 @@ func (p *anthropicPassthrough) start() {
 	p.hb.markStreamStart()
 }
 
-// flushHeldTools adjudicates every buffered tool_use block as one batch (exact parity with
-// the buffered path's single adjudicateProposed call), emits the survivors as tool_use
-// blocks with our contiguous indices, and appends an in-band note when the kernel dropped
-// or repaired a call. Runs once, just before the terminal message_delta.
 func (p *anthropicPassthrough) flushHeldTools() {
 	if len(p.toolOrder) == 0 {
 		return
@@ -274,14 +193,7 @@ func (p *anthropicPassthrough) flushHeldTools() {
 	p.keptTools = len(kept)
 	p.servedTools = servedHits
 	p.adjs = adjs
-	// Stash this turn's SAFETY delta (blocked/repaired calls + quarantined inbound results) so the
-	// per-turn fak-turn debug line, rendered just after the terminal inference observation, shows
-	// what the kernel refused the MOMENT it happened — not only in the exit summary. p.resultAdms
-	// was set at message_start; together they are the whole turn's adjudication outcome.
 	p.s.recordTurnSafety(p.reqTrace, adjs, p.resultAdms)
-	// Render survivors through the SAME helper the buffered path uses, so the tool_use
-	// blocks (id preserved, input as a normalized object) are byte-shaped identically —
-	// only the framing differs.
 	wireCalls, reminted := frontDoorToolCalls(kept, p.req.Messages)
 	p.s.metrics.recordToolCallRemints("anthropic_stream_passthrough", reminted)
 	for _, blk := range agent.AnthropicResponseBlocks(agent.Message{Role: agent.RoleAssistant, ToolCalls: wireCalls}) {
@@ -302,10 +214,6 @@ func (p *anthropicPassthrough) flushHeldTools() {
 			emitAnthropicTextBlock(p.send, &p.outIdx, note)
 		}
 	}
-	// vDSO served-inline (vDSO live in the hot path): fold a fresh cache hit into a
-	// synthetic assistant text block; the call was dropped from kept so no tool_use is
-	// emitted and the client never re-runs it. relayMessageDelta already rewrites a
-	// fully-served turn (hadTools, keptTools==0) tool_use -> end_turn.
 	if servedText != "" {
 		emitAnthropicTextBlock(p.send, &p.outIdx, servedText)
 	}
@@ -314,12 +222,6 @@ func (p *anthropicPassthrough) flushHeldTools() {
 	}
 }
 
-// relayBlockEvent forwards one upstream content-block event under the CLIENT-side index
-// this relay assigned to that upstream block, and reports that index. The renumbering is
-// the whole point: held tool_use blocks never reach the client, so upstream indices are
-// not contiguous downstream and an event replayed with its upstream index would address
-// the wrong block. An upstream index with no client index is a held block — nothing is
-// relayed and ok is false.
 func (p *anthropicPassthrough) relayBlockEvent(event string, data json.RawMessage, upstreamIdx int) (clientIdx int, ok bool) {
 	oi, ok := p.passIdx[upstreamIdx]
 	if !ok {
@@ -329,34 +231,19 @@ func (p *anthropicPassthrough) relayBlockEvent(event string, data json.RawMessag
 	return oi, true
 }
 
-// onEvent is the per-SSE-event relay callback handed to StreamAnthropicRaw. It opens the
-// client stream on message_start (after arming the inbound result floor once), holds and
-// renumbers content blocks, batches held tool_use blocks at message_delta, and forwards
-// terminal frames. A returned error stops the upstream read; errPassthroughResponded marks
-// that a terminal HTTP response was already written.
 func (p *anthropicPassthrough) onEvent(ev agent.AnthropicSSEEvent) error {
 	switch ev.Event {
 	case "message_start":
-		// A warm-continue re-issue (#3353) opens its OWN upstream stream with its own
-		// message_start; the client is already mid-turn, so swallow the duplicate frame
-		// (and the start-of-turn notes) and keep the single unbroken client turn.
 		if p.continuing {
 			p.start() // idempotent no-op; the client stream is already open
 			return nil
 		}
-		// First event from the real API. Arm the result-side floor ONCE (so a
-		// tainted inbound result still refuses a later exfil call, exactly as the
-		// buffered path does), then open the client stream. Running admit here —
-		// only after the upstream opened — means an open failure falls back to the
-		// buffered path WITHOUT a double-admit on the same trace.
 		if !p.admitted {
 			p.admitted = true
 			adms, aerr := p.s.admitInboundResults(p.r.Context(), p.req.Messages, p.req.Tools, p.reqTrace)
 			if aerr != nil {
 				p.s.logf("gateway: result-floor error (messages stream): %v", aerr)
 				writeErr(p.w, http.StatusBadGateway, "upstream model error")
-				// Carry the cause out with the flag: the sentinel below is all the caller
-				// would otherwise have, and it says nothing about WHY the turn failed.
 				p.wroteError, p.wroteErrCause = true, aerr
 				return errPassthroughResponded
 			}
@@ -371,8 +258,6 @@ func (p *anthropicPassthrough) onEvent(ev agent.AnthropicSSEEvent) error {
 			p.usageObserved = true
 		}
 		p.send("message_start", ev.Data)
-		// The model is about to read kernel-originated diagnostics for inbound tool
-		// results before its prose: executor failures first, then quarantine stubs.
 		if note := p.s.toolFailureNoteOnce(p.reqTrace, p.req.Messages); note != "" {
 			emitAnthropicTextBlock(p.send, &p.outIdx, note)
 		}
@@ -402,8 +287,6 @@ func (p *anthropicPassthrough) onEvent(ev agent.AnthropicSSEEvent) error {
 			return nil // HELD until adjudicated
 		}
 		if d.ContentBlock.Type == "thinking" || d.ContentBlock.Type == "redacted_thinking" {
-			// A thinking turn cannot be replayed as an assistant prefill, so once one is
-			// relayed warm-continue (#3353) stands down for this turn (canWarmContinue).
 			p.sawThinking = true
 		}
 		oi := p.outIdx
@@ -424,18 +307,12 @@ func (p *anthropicPassthrough) onEvent(ev agent.AnthropicSSEEvent) error {
 		if json.Unmarshal(ev.Data, &d) != nil {
 			return nil
 		}
-		// First content delta of the turn = the model's first produced token, whether
-		// it lands in a relayed text block or a held tool_use block. Stamp the TTFT
-		// boundary here so prefill (prompt ingest) is separated from decode below.
 		p.markFirstToken(time.Now())
 		if ta, held := p.toolBuf[d.Index]; held {
 			ta.args.WriteString(d.Delta.PartialJSON) // accumulate off-wire
 			return nil
 		}
 		if _, ok := p.relayBlockEvent("content_block_delta", ev.Data, d.Index); ok {
-			// Accumulate relayed assistant TEXT off-wire so a mid-stream worker death can
-			// replay exactly what the client already saw as a prefill turn (#3353). Only
-			// text_delta is captured — thinking deltas are not prefill-replayable.
 			if d.Delta.Type == "text_delta" {
 				p.asstText.WriteString(d.Delta.Text)
 				// Record heartbeat event for typed progress heartbeats (#10672).
@@ -466,11 +343,6 @@ func (p *anthropicPassthrough) onEvent(ev agent.AnthropicSSEEvent) error {
 			p.flushedTools = true
 			p.flushHeldTools()
 		}
-		// Fold this turn's adjudication SHAPE into separate turn-control signals BEFORE relaying
-		// the (possibly end_turn-rewritten) message_delta. Hard deny-all remains the bounded
-		// stop-policy path; retryable tool feedback continues without counting as a session stop.
-		// On a deny-all turn the fingerprint (same tool+reason) is the same-issue signal the guard
-		// Stop hook keys its give-up on.
 		signal := adjudicationOutcomeForTurn(p.adjs, p.keptTools, p.servedTools)
 		denyFP := ""
 		if signal == adjudicationOutcomeDenyAll {
@@ -498,28 +370,12 @@ func (p *anthropicPassthrough) onEvent(ev agent.AnthropicSSEEvent) error {
 			p.relayedError = true
 			return errUpstreamStreamRefusal
 		}
-		// Pre-start: the client still has nothing, so the response is STILL OURS to choose —
-		// which is exactly what writing a hardcoded 502 here used to throw away (#5491). The
-		// classified in-band refusals (overloaded_error, rate_limit_error, …) never reach
-		// this arm at all: StreamAnthropicRaw intercepts them before message_start, retries
-		// the transient ones invisibly, and surfaces the rest as a real *UpstreamStatusError
-		// carrying the upstream's own status. What is left here is a frame this build cannot
-		// classify, and the honest answer for it is the SAME door every other pre-start
-		// failure takes — the caller's default arm, which counts the failure and falls back
-		// to the buffered path — rather than a terminal 502 that also cut off the fallback by
-		// setting wroteError.
 		p.s.logf("gateway: unclassified upstream error frame before stream start (messages)")
 		return errUpstreamInBandRefusal
 	}
 	return nil
 }
 
-// streamAnthropicPassthroughLive relays a live Anthropic Messages SSE stream from the
-// real upstream to the client, holding tool_use blocks for kernel adjudication. It
-// returns true once it owns the response (streamed a turn, or wrote a clean terminal
-// error). It returns false ONLY when the upstream stream never opened and NOTHING was
-// written to the client — so the caller can fall back to the buffered path with exactly
-// one upstream generation having been attempted.
 func (s *Server) handleAnthropicPassthroughError(w http.ResponseWriter, r *http.Request, p *anthropicPassthrough, reqTrace string, began time.Time, err error) bool {
 	switch {
 	case p.writeErr != nil || errors.Is(err, context.Canceled) || r.Context().Err() != nil:
@@ -671,8 +527,6 @@ func (s *Server) streamAnthropicPassthroughLive(w http.ResponseWriter, r *http.R
 	return false
 }
 
-// emitAnthropicTextBlock streams one synthetic text content block (the kernel's in-band
-// note) at the next contiguous index, advancing it.
 func emitAnthropicTextBlock(send func(string, any), outIdx *int, text string) {
 	oi := *outIdx
 	*outIdx++
@@ -687,11 +541,6 @@ func emitAnthropicTextBlock(send func(string, any), outIdx *int, text string) {
 	send("content_block_stop", map[string]any{"type": "content_block_stop", "index": oi})
 }
 
-// relayWithIndex relays a content_block_* event verbatim except for its `index`, which
-// is rewritten to the client-facing value (held tool_use blocks leave gaps in the
-// upstream numbering, so emitted blocks are renumbered contiguously). All nested
-// fidelity — thinking signatures, citations, partial_json formatting — is preserved
-// because only the top-level index field is touched.
 func relayWithIndex(send func(string, any), event string, data json.RawMessage, idx int) {
 	var m map[string]json.RawMessage
 	if json.Unmarshal(data, &m) != nil {
@@ -704,10 +553,6 @@ func relayWithIndex(send func(string, any), event string, data json.RawMessage, 
 	send(event, m)
 }
 
-// relayMessageDelta relays the terminal message_delta, rewriting stop_reason to
-// "end_turn" when the model asked for tools but the kernel dropped EVERY one (else the
-// client hunts for a tool_use block that isn't there). It returns the turn's output
-// token count and the (possibly rewritten) stop_reason for metrics.
 func relayMessageDelta(send func(string, any), data json.RawMessage, complTok int, hadTools bool, keptTools int) (int, string) {
 	var m map[string]json.RawMessage
 	if json.Unmarshal(data, &m) != nil {
@@ -744,17 +589,10 @@ func relayMessageDelta(send func(string, any), data json.RawMessage, complTok in
 	return complTok, finish
 }
 
-// usageUnreported reports whether this relayed turn produced assistant content yet
-// the upstream never reported a single nonzero token count: its 0/0 counts then mean
-// "unobserved", not "free", and the durable row says so instead of masquerading as a
-// zero-cost turn.
 func (p *anthropicPassthrough) usageUnreported() bool {
 	return !p.usageObserved && (p.asstText.Len() > 0 || p.keptTools > 0)
 }
 
-// anthropicStartModel extracts the upstream-reported served model (message.model)
-// from a message_start event, for the inference-metrics row's model field. "" when
-// the frame omits it — the caller keeps the requested id in that case.
 func anthropicStartModel(data json.RawMessage) string {
 	var ms struct {
 		Message struct {
@@ -767,9 +605,6 @@ func anthropicStartModel(data json.RawMessage) string {
 	return strings.TrimSpace(ms.Message.Model)
 }
 
-// anthropicStartUsage extracts the input/cache token counts from a message_start
-// event's usage block (Anthropic reports input_tokens as the uncached remainder and
-// cache_read/cache_creation separately), for inference metrics and session budgets.
 func anthropicStartUsage(data json.RawMessage) (input, cacheRead, cacheCreate int) {
 	var ms struct {
 		Message struct {

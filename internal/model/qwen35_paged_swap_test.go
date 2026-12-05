@@ -13,7 +13,6 @@ import (
 var qwenSwapRestoreSink *KVCache
 
 // fak-test:runtime fast est=5s
-// Runtime allowance is an unmeasured estimate.
 func TestQwenHybridPagedSwapRoundTripDeterminism(t *testing.T) {
 	cfg := qwen35HybridTestCfg()
 	m := NewSynthetic(cfg)
@@ -50,8 +49,6 @@ func TestQwenHybridPagedSwapRoundTripDeterminism(t *testing.T) {
 		assertQwenSwapBitsEqual(t, "continuation logits", base.Step(token), restoredSession.Step(token))
 	}
 
-	// Compactness: fixed recurrent state is present in both representations, while
-	// token-indexed pages exist only for the declared full-attention layer.
 	stride := cfg.NumKVHeads * cfg.HeadDim
 	blocks := (len(prompt) + 3) / 4
 	densePageBytes := blocks * 4 * cfg.NumLayers * 3 * stride * 4
@@ -81,7 +78,6 @@ func TestQwenHybridPagedSwapRoundTripDeterminism(t *testing.T) {
 }
 
 // fak-test:runtime fast est=5s
-// Runtime allowance is an unmeasured estimate.
 func TestQwenHybridPagedSwapRejectsTrailingAndInvalidGeometry(t *testing.T) {
 	cfg := qwen35HybridTestCfg()
 	cache := NewSynthetic(cfg).NewSession()
@@ -254,7 +250,6 @@ func TestQwenHybridPagedSwapV1WireCompatibility(t *testing.T) {
 }
 
 // fak-test:runtime medium est=15s
-// Runtime allowance is an unmeasured estimate.
 func TestQwenHybridPagedSwapRestoreDoesNotMaterializePadding(t *testing.T) {
 	cfg := qwen35HybridTestCfg()
 	session := NewSynthetic(cfg).NewSession()
@@ -290,7 +285,6 @@ func TestQwenHybridPagedSwapRestoreDoesNotMaterializePadding(t *testing.T) {
 }
 
 // fak-test:runtime fast est=500ms
-// Runtime allowance is an unmeasured estimate.
 func TestNewQwenHybridSwapCachePreservesAuxiliaryInitialization(t *testing.T) {
 	t.Run("invalid_original_geometry", func(t *testing.T) {
 		cfg := qwen35HybridTestCfg()
@@ -334,8 +328,6 @@ func TestNewQwenHybridSwapCachePreservesAuxiliaryInitialization(t *testing.T) {
 			if got.linear == nil || len(got.linear.layers) != tc.cfg.NumLayers {
 				t.Fatal("restore constructor omitted linear layer skeleton")
 			}
-			// Compare every auxiliary row set, not merely selected outer lengths.
-			// These mixed predicates exercise construction only, not auxiliary wire transport.
 			if !reflect.DeepEqual(got.glm, want.glm) || !reflect.DeepEqual(got.msa, want.msa) {
 				t.Fatal("restore constructor differs from canonical GLM/MSA empty state")
 			}
@@ -373,7 +365,6 @@ func TestNewQwenHybridSwapCachePreservesAuxiliaryInitialization(t *testing.T) {
 }
 
 // fak-test:runtime fast est=5s
-// Runtime allowance is an unmeasured estimate.
 func TestQwenSwapDecoderDirectRowsAllocateNoPaddedBlock(t *testing.T) {
 	const (
 		liveFloats   = 3
@@ -454,8 +445,6 @@ func qwenSwapAssertRefusedWithoutPanic(t *testing.T, cfg Config, blob []byte, la
 	}
 }
 
-// qwenSwapLegacyV1 is the frozen scalar encoder replaced by the bulk codec. It is kept
-// only as a small-test oracle so format-v1 compatibility is independent of the new writer.
 func qwenSwapLegacyV1(c *KVCache, blockTokens int) ([]byte, error) {
 	var payload bytes.Buffer
 	var encodeErr error

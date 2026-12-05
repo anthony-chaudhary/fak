@@ -25,8 +25,6 @@ type v41SharedHeadRecorder struct {
 }
 
 func (b *v41SharedHeadRecorder) V41SharedHeadAvailable(dtype compute.Dtype, out, in, maxRows int) bool {
-	// This recorder executes cpu-ref's actual panel primitive. F32/Q2_K/Q5_K/Q6_K
-	// use the same per-row dot as scalar MatMul; Q8_0 does not.
 	return !b.denyShared && (dtype == compute.F32 || dtype == compute.Q2_K || dtype == compute.Q5_K || dtype == compute.Q6_K) && out > 0 && in > 0 && maxRows <= v41SharedHeadMaxLanes
 }
 func (b *v41SharedHeadRecorder) BeginBatch() {}
@@ -146,8 +144,6 @@ func (f v41SharedHeadFixture) assertRollback(t *testing.T, closed bool) {
 	}
 }
 
-// The recorder executes actual cpu-ref BatchedMatMul, not a panel counter or a
-// sequential scalar stand-in. Physical Vulkan and throughput are unqualified.
 // fak-test:runtime medium est=5s lane=default
 func TestV41StepCohortSharedHead(t *testing.T) {
 	t.Setenv(v41StepBatchEnv, "1")

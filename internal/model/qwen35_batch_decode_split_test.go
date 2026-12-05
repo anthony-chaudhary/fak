@@ -2,9 +2,6 @@ package model
 
 import "testing"
 
-// The batched Qwen request spans every layer on the device, so a lane with a dense layer split
-// must fall back to its own split-aware Step rather than be decoded all-device.
-//
 // fak-test:runtime fast est=50ms
 func TestQwen35HybridQ4KBatchDeclinesDenseLayerSplit(t *testing.T) {
 	m := NewSynthetic(qwen35HybridTestCfg())

@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// These operations still have host arithmetic between selected device seams.
-// Each stays pinned in the inventory until
-// the change that moves it onto a device seam removes both the entry and its pin,
-// so an empty inventory can never admit host compute.
 var v41DeviceOnlyPinnedHostOps = []v41HostOp{}
 
 // fak-test:runtime fast est=1s lane=default

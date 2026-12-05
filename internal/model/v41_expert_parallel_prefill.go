@@ -7,9 +7,6 @@ import (
 	"math/bits"
 )
 
-// Full-forward history already contains every row. Incremental Step keeps its
-// current token out of history until the head commits, so it must use the
-// separate routedLayer binding rather than infer this callback's position.
 type v41RoutedPrefillFunc func(layer int, picks [][]routePick, inputs [][]float32, scratch *v41ProjScratch) ([][]float32, error)
 
 type v41EPNextIdentity func(layer, position int, prefill bool, picks []routePick, input []float32) [32]byte
@@ -18,11 +15,6 @@ type v41EPPrefillResultStorage struct {
 	backingBytes, rowHeaderBytes, totalBytes uint64
 }
 
-// Check cumulative retained outputs before any selected work. A scalar reply
-// retains at most H+10 words (the root's result is smaller); a panel retains
-// N*(H+10)+11. There can be at most floor(T/2) panels. The outer T slice
-// descriptors are additional storage, not another copy of the result backing.
-// This is checked accounting, not a caller memory budget or context limit.
 func v41EPPrefillResultStorageBound(tokens, width int) (v41EPPrefillResultStorage, error) {
 	var storage v41EPPrefillResultStorage
 	maxBytes := uint64(^uint(0) >> 1)
@@ -47,11 +39,6 @@ func v41EPPrefillResultStorageBound(tokens, width int) (v41EPPrefillResultStorag
 	return storage, nil
 }
 
-// v41EPPrefillGatherAdmitted preserves v41EPGatherPlan admission without building
-// a discarded counts/shard table for every prefill token. A validated ownership
-// plan covers each legal expert exactly once, so the final gather dimension is
-// world*header + picks*width regardless of skew or duplicate picks. Positive
-// headers and widths make its partial sums no larger than that final bound.
 func v41EPPrefillGatherAdmitted(picks []routePick, owners TPPlan, width int) error {
 	if err := owners.Validate(); err != nil || width <= 0 || width > v41EPMaxWords-v41EPHeaderWords || len(owners.Shards) > v41EPMaxWords/v41EPHeaderWords {
 		return fmt.Errorf("%w: invalid ownership or row width", ErrV41ExpertParallel)
@@ -68,9 +55,6 @@ func v41EPPrefillGatherAdmitted(picks []routePick, owners TPPlan, width int) err
 	return nil
 }
 
-// Shared deterministic window selection, used by execution and storage
-// witnesses. Callers preflight per-token shapes/routes before entering here.
-// Window admission matches v41EPPanelPlan without its discarded request table.
 func v41EPPrefillWindowEnd(owners TPPlan, picks [][]routePick, width, first int) int {
 	limit := min(v41EPOwnerPanelPicks, v41EPOwnerPanelMaxBytes/4/width)
 	last, count := first, 0
@@ -87,9 +71,6 @@ func v41EPPrefillWindowEnd(owners TPPlan, picks [][]routePick, width, first int)
 	return last
 }
 
-// The common round header still carries an opaque digest. Distinct execution
-// domains refuse mixed scalar/full-forward owners even when a repeated token
-// happens to have identical routes and inputs at the same ordinal.
 func v41EPPositionIdentity(digest [32]byte, position int, prefill bool) [32]byte {
 	var identity [41]byte
 	copy(identity[:32], digest[:])
@@ -100,11 +81,6 @@ func v41EPPositionIdentity(digest [32]byte, position int, prefill bool) [32]byte
 	return sha256.Sum256(identity[:])
 }
 
-// Each bounded window finishes all local expert work before its exact panel
-// exchange. Every original per-token contribution and identity is retained,
-// never rank-presummed. Output
-// is published to the layer only after every window succeeds; a later failure
-// invalidates the group, but cannot undo rounds a peer has already received.
 func (m *Model) v41EPPrefillSum(c *v41ExpertParallelCollective, owners TPPlan, layer int, picks [][]routePick, inputs [][]float32, scratch *v41ProjScratch, st *v41ForwardState, next v41EPNextIdentity) (out [][]float32, err error) {
 	defer func() {
 		if p := recover(); p != nil {
@@ -133,8 +109,6 @@ func (m *Model) v41EPPrefillSum(c *v41ExpertParallelCollective, owners TPPlan, l
 	if _, cause := v41EPPrefillResultStorageBound(len(picks), H); cause != nil {
 		return nil, cause
 	}
-	// All ranks choose the same boundary from total picks and common geometry.
-	// Using this rank's owned count here could desynchronize skewed/empty owners.
 	limit := min(v41EPOwnerPanelPicks, v41EPOwnerPanelMaxBytes/4/H)
 	for token, row := range picks {
 		if len(row) > limit || len(inputs[token]) != H {
@@ -149,9 +123,6 @@ func (m *Model) v41EPPrefillSum(c *v41ExpertParallelCollective, owners TPPlan, l
 			}
 		}
 	}
-	// A singleton cold forward preserves the original slot-major contraction
-	// order, including duplicate picks. It consumes the full-forward identity
-	// domain but does not select or claim any multi-token batching.
 	if len(picks) == 1 {
 		digest := next(layer, 0, true, picks[0], inputs[0])
 		row, cause := m.v41EPOwnerSum(c, owners, digest, layer, picks[0], inputs[0], scratch, st)
@@ -167,9 +138,6 @@ func (m *Model) v41EPPrefillSum(c *v41ExpertParallelCollective, owners TPPlan, l
 		if last == first {
 			return nil, fmt.Errorf("%w: empty owner panel window", ErrV41ExpertParallel)
 		}
-		// Shorten solely from common geometry before any selected expert work.
-		// A one-row tail retains the scalar protocol; a selected error below
-		// is terminal and can never retry this admission or replay scalar work.
 		rows, cause := m.v41EPOwnerPanelRows(layer, owners, c.g.Rank(), picks[first:last], inputs[first:last], scratch, st)
 		if cause != nil {
 			return nil, cause

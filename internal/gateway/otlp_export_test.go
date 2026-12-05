@@ -102,7 +102,6 @@ func TestOTLPExporterConcurrentEnqueueAndCloseRaceSafe(t *testing.T) {
 		}
 
 		var wg sync.WaitGroup
-		// Launch concurrent enqueuers
 		for i := 0; i < 4; i++ {
 			wg.Add(1)
 			go func() {
@@ -113,7 +112,6 @@ func TestOTLPExporterConcurrentEnqueueAndCloseRaceSafe(t *testing.T) {
 			}()
 		}
 
-		// Launch concurrent closers (asserting idempotency and race safety)
 		for i := 0; i < 3; i++ {
 			wg.Add(1)
 			go func() {
@@ -125,7 +123,6 @@ func TestOTLPExporterConcurrentEnqueueAndCloseRaceSafe(t *testing.T) {
 		}
 
 		wg.Wait()
-		// Late enqueue after close should drop cleanly, never panic on closed channel
 		e.enqueue(otlpSpan{TraceID: "late-trace"})
 	}
 }

@@ -63,7 +63,6 @@ func serialSampledTokens(m *Model, prompt []int, maxNew int, seed int64, quant b
 	var out []int
 	for i := 0; i < maxNew; i++ {
 		tok := int(rng.Int31n(int32(len(logits))))
-		// Incorporate logits argmax deterministically so logits differences would show up.
 		tok = (tok + argmaxF32(logits)) % len(logits)
 		out = append(out, tok)
 		if len(out) >= maxNew {
@@ -193,14 +192,11 @@ func TestCohortEngineDynamicSlotAdmissionAndHoLBackfill(t *testing.T) {
 	})
 	defer ce.Close()
 
-	// Test dynamic slot admission directly through runBatchAdmitting with a pre-populated queue.
 	pShort := cohortPrompt(cfg.VocabSize, 5, 3)
 	pLong := cohortPrompt(cfg.VocabSize, 10, 7)
 	wantShort := serialGreedyTokens(m, pShort, 3, false)
 	wantLong := serialGreedyTokens(m, pLong, 12, false)
 
-	// Initial cohort: 1 short (3 tokens) + 1 long (12 tokens) -> slot opens at step 3.
-	// Queued: 1 oversized (110+10=120 > remaining) -> becomes pending, then 2 short (5+3=8) -> 1 backfills!
 	mkQ := func(prompt []int, maxNew int, out *[]int) *cohortbatch.QueuedRequest[CohortRequest, CohortGeneration, int] {
 		return &cohortbatch.QueuedRequest[CohortRequest, CohortGeneration, int]{
 			Ctx:  context.Background(),
@@ -215,7 +211,6 @@ func TestCohortEngineDynamicSlotAdmissionAndHoLBackfill(t *testing.T) {
 	qBig := mkQ(cohortPrompt(cfg.VocabSize, 110, 9), 10, &gBig)
 	qBackfill := mkQ(pShort, 3, &gBackfill)
 
-	// Stop background worker cleanly before driving Execute synchronously? Or just build an unstarted engine!
 	ceSync := &CohortEngine{m: m, contextMax: 256, maxTokens: 120}
 	bcfg := cohortbatch.Config[CohortRequest, CohortGeneration, int]{
 		Admission:           cohortbatch.AdmissionConfig{MaxWidth: 4},
@@ -229,10 +224,6 @@ func TestCohortEngineDynamicSlotAdmissionAndHoLBackfill(t *testing.T) {
 	eng := cohortbatch.NewEngine(bcfg)
 	qField := reflect.ValueOf(eng).Elem().FieldByName("queue")
 	_ = qField
-	// Submit via Execute after enqueuing through Submit? Use RunBatchAdmitting on unstarted CohortEngine by keeping ceSync.
-	// Even cleaner: drive ceSync through a small unstarted helper via a separate NewCohortEngine? No, Start() runs Run().
-	// Wait: let's test dynamic admission end-to-end by driving ceSync.eng if we construct an unstarted engine!
-	// Since eng.queue is unexported in cohortbatch, test dynamic admission by passing Queue in cohortbatch.Config!
 	ch := make(chan *cohortbatch.QueuedRequest[CohortRequest, CohortGeneration, int], 8)
 	bcfg.Queue = ch
 	eng = cohortbatch.NewEngine(bcfg)
@@ -302,7 +293,6 @@ func TestCohortEngineMemorySplitAndRefusalHalving(t *testing.T) {
 	cfg := cohortSynthCfg()
 	m := NewSynthetic(cfg)
 
-	// Force CohortMemoryError by bypassing Split (MaxCohortTokens unset in Split, enforced directly in runBatchAdmitting).
 	ce := &CohortEngine{m: m, contextMax: 256, maxTokens: 12}
 	eng := cohortbatch.NewEngine(cohortbatch.Config[CohortRequest, CohortGeneration, int]{
 		Admission:         cohortbatch.AdmissionConfig{MaxWidth: 8},
@@ -314,7 +304,6 @@ func TestCohortEngineMemorySplitAndRefusalHalving(t *testing.T) {
 	})
 	defer eng.Close()
 
-	// 4 rows each needing 6 positions = 24 > 12 -> halves to 2+2 (each 12 <= 12) and succeeds!
 	prompts := [][]int{
 		cohortPrompt(cfg.VocabSize, 4, 1),
 		cohortPrompt(cfg.VocabSize, 4, 2),

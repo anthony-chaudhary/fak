@@ -6,15 +6,6 @@ import (
 	"testing"
 )
 
-// readiness_status_test.go pins the #3051 readiness-vs-liveness contract on the
-// SERVED /healthz and /readyz surfaces: an ok:false body (warmup pending, a
-// degenerate startup decode, a recent served failure) must answer 503 so an
-// OpenAI/opencode client — which treats any 200 as "ready, route work here" —
-// never sends the operator's first turn into a cold or broken backend. ok:true
-// still answers 200. The identical ok bit drives both endpoints, so their
-// verdicts cannot drift.
-
-// serveStatus drives one GET through a handler and returns the recorded status.
 func serveStatus(t *testing.T, h func(http.ResponseWriter, *http.Request), path string) int {
 	t.Helper()
 	rec := httptest.NewRecorder()
@@ -22,9 +13,6 @@ func serveStatus(t *testing.T, h func(http.ResponseWriter, *http.Request), path 
 	return rec.Code
 }
 
-// TestHealthzNotReadyIs503DuringWarmup is the direct acceptance witness for the
-// false-ready bug: before the fix /healthz answered 200 with
-// {"ok":false,"warmup_pending":true}; now the status tracks the body.
 func TestHealthzNotReadyIs503DuringWarmup(t *testing.T) {
 	srv := newTestServer(t)
 	srv.ArmWarmupGate()
@@ -38,8 +26,6 @@ func TestHealthzNotReadyIs503DuringWarmup(t *testing.T) {
 		t.Fatalf("warmup-pending /healthz Retry-After = %q, want 1", got)
 	}
 
-	// The same not-ready body is what /readyz projects; it must agree on BOTH the
-	// status and the backoff hint.
 	rrec := httptest.NewRecorder()
 	srv.handleReady(rrec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 	if rrec.Code != http.StatusServiceUnavailable {
@@ -49,8 +35,6 @@ func TestHealthzNotReadyIs503DuringWarmup(t *testing.T) {
 		t.Fatalf("warmup-pending /readyz Retry-After = %q, want 1", got)
 	}
 
-	// Once warmup completes the model can serve: 200 on both surfaces. MarkReady
-	// is the gateway's own listener-bound startup gate, which /readyz ANDs in.
 	srv.MarkReady()
 	srv.MarkWarmupComplete(1234)
 	if code := serveStatus(t, srv.handleHealth, "/healthz"); code != http.StatusOK {
@@ -61,9 +45,6 @@ func TestHealthzNotReadyIs503DuringWarmup(t *testing.T) {
 	}
 }
 
-// TestHealthOKTreatsMissingOrNonBoolAsNotReady pins the fail-closed derivation:
-// only a literal ok:true is ready, so a malformed body can never masquerade as a
-// green light on either surface.
 func TestHealthOKTreatsMissingOrNonBoolAsNotReady(t *testing.T) {
 	cases := []struct {
 		name   string

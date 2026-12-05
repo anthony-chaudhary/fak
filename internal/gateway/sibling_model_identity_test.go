@@ -17,8 +17,6 @@ func postWire(t *testing.T, srv *Server, path, body string) *httptest.ResponseRe
 	return rr
 }
 
-// siblingWire is one non-chat inference surface that resolves its route through
-// prepareChatRoute and then decodes on s.planner.
 type siblingWire struct {
 	name string
 	req  func(model string) (path, body string)
@@ -41,11 +39,6 @@ func siblingWires() []siblingWire {
 	}
 }
 
-// TestSiblingWiresNativeEngineRefuseForeignModel extends the chat-route model
-// identity guard to every sibling inference wire: on a single native engine a
-// foreign requested model is refused with a typed 400 model_mismatch before any
-// inference, while the served name and the engine id keep serving, and a
-// non-native (proxy, #82 pass-through) planner is never gated.
 func TestSiblingWiresNativeEngineRefuseForeignModel(t *testing.T) {
 	const foreign = "deepseek-ai.DeepSeek-V4.1-Flash"
 	cases := []struct {
@@ -82,8 +75,6 @@ func TestSiblingWiresNativeEngineRefuseForeignModel(t *testing.T) {
 	}
 }
 
-// TestSiblingWiresInKernelPlannerRefuseForeignModel drives the production
-// in-kernel planner so each sibling guard is witnessed on the real engine type.
 func TestSiblingWiresInKernelPlannerRefuseForeignModel(t *testing.T) {
 	for _, wire := range siblingWires() {
 		t.Run(wire.name, func(t *testing.T) {
@@ -101,10 +92,6 @@ func TestSiblingWiresInKernelPlannerRefuseForeignModel(t *testing.T) {
 	}
 }
 
-// TestChatCompletionsInKernelEchoesServedModel pins that the in-kernel engine
-// reports the model it actually decoded: an accepted spelling that differs from
-// the served name (case here; a registry alias in production) is answered under
-// the served model, not echoed back verbatim.
 func TestChatCompletionsInKernelEchoesServedModel(t *testing.T) {
 	srv := nativeReceiptServer(t)
 	rr := postNativeReceipt(t, srv, `{"model":"SYNTHETIC-LIVE","messages":[{"role":"user","content":"hi"}],"max_tokens":2}`)
@@ -122,9 +109,6 @@ func TestChatCompletionsInKernelEchoesServedModel(t *testing.T) {
 	}
 }
 
-// TestResponsesLiveStreamKeepsOneModel pins constant-model SSE on the live
-// Responses wire: an accepted spelling that differs from the served name must
-// not open the stream under one model and complete it under another.
 func TestResponsesLiveStreamKeepsOneModel(t *testing.T) {
 	srv := nativeReceiptServer(t)
 	rr := postWire(t, srv, "/v1/responses", `{"model":"SYNTHETIC-LIVE","input":"hi","max_output_tokens":2,"stream":true}`)

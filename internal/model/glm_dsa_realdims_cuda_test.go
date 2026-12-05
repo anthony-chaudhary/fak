@@ -8,21 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// glm_dsa_realdims_cuda_test.go — the DEVICE half of the GLM-5.2 context-blind hunt. The CPU test
-// (glm_dsa_realdims_test.go) proved the f32/Q8 HOST forward is context-dependent at real asymmetric
-// per-head dims. But the real serve runs --backend cuda, so GLM-DSA's sparse-attention + index
-// selection execute on the DEVICE kernels (k_dsa_sparse_attend, k_dsa_index_score, k_dsa_index_topk),
-// and every existing cuda GLM-DSA test uses TINY SYMMETRIC dims + the degenerate sequenceFloats ramp,
-// checking only device==host AGREEMENT on ONE prompt. Two gaps that a real-model context-blind bug
-// would slip through: (1) asymmetric dims (qkNope != qkRope) are never exercised on the device; (2)
-// no test asserts the DEVICE output DEPENDS ON THE INPUT.
-//
-// This closes both: asymmetric dims + random weights, on the cuda backend, asserting BOTH
-//   (a) the device logits track the host logits (argmax-exact, cosine >= floor), AND
-//   (b) two different prompts give DIFFERENT device logits (context-dependent).
-// If the device DSA path goes context-blind at asymmetric dims (the suspected real-model 'apel' bug),
-// (b) fails on the cuda backend while the host stays context-dependent. A skip (no GPU) is NOT a pass.
-
 func TestCUDAGLMDsaAsymmetricDimsContextDependent(t *testing.T) {
 	be, ok := compute.Lookup("cuda")
 	if !ok {
@@ -65,7 +50,6 @@ func TestCUDAGLMDsaAsymmetricDimsContextDependent(t *testing.T) {
 		t.Fatalf("device logits shape A=%d B=%d want vocab=%d", len(dA), len(dB), cfg.VocabSize)
 	}
 
-	// (a) device tracks host (argmax-exact + cosine floor) per prompt.
 	const floor = 0.99
 	for _, tc := range []struct {
 		name string
@@ -82,7 +66,6 @@ func TestCUDAGLMDsaAsymmetricDimsContextDependent(t *testing.T) {
 		}
 	}
 
-	// (b) the DEVICE output is context-dependent: two different prompts -> different device logits.
 	devCos := glmDsaCosine(dA, dB)
 	t.Logf("DEVICE context-dependence: argmax A=%d B=%d cosine(devA,devB)=%.6f", glmDsaArgmax(dA), glmDsaArgmax(dB), devCos)
 	if devCos > 0.9999 {

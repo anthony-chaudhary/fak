@@ -15,7 +15,6 @@ import (
 )
 
 // fak-test:runtime integration est=200ms lane=default
-// Estimate is unmeasured. Each actual MCP HTTP request has a five-second bound.
 func TestMCPRestoreBoundsCannotOverflow(t *testing.T) {
 	srv := newTestServer(t)
 	const trace, owner, body = "restore-overflow-trace", "restore-owner", "restore-boundary-payload"
@@ -92,9 +91,6 @@ func TestMCPRestoreBoundsCannotOverflow(t *testing.T) {
 		})
 	}
 
-	// A real cap still wins over a huge requested limit, and its continuation
-	// remains actionable. The reported Limit keeps its existing effective-limit
-	// meaning rather than being changed to the number of bytes returned.
 	first := restore(t, ContextRestoreRequest{Offset: 1, Limit: maxInt, MaxBytes: 3})
 	if first.Bytes != body[1:4] || first.Offset != 1 || first.Limit != 3 || !first.HasMore || first.NextOffset != 4 || first.ContinuationToken != "4" || first.Continuation == nil {
 		t.Fatalf("bounded first page: %+v", first)
@@ -111,12 +107,10 @@ func TestMCPRestoreBoundsCannotOverflow(t *testing.T) {
 		t.Fatalf("unbounded compatibility changed: %+v", whole)
 	}
 
-	// Scope and trust refusals still happen before any arithmetic or disclosure.
 	dangerousBounds := ContextRestoreRequest{ID: id, TraceID: trace, Offset: 1, Limit: maxInt}
 	if rpc := post(t, "other-principal", dangerousBounds); rpc.Error == nil || rpc.Result != nil {
 		t.Fatalf("cross-principal restore disclosed content: %+v", rpc)
 	}
-	// Set only this in-memory fixture's seal, avoiding unrelated durable CAS I/O.
 	srv.ctxRestoreMu.Lock()
 	for i := range srv.ctxRestore[trace].entries {
 		if srv.ctxRestore[trace].entries[i].id == id {

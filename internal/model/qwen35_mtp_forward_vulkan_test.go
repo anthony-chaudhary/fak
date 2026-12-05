@@ -15,10 +15,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Qwen35MTPTestPriorHiddenRows is a test-only producer for the real-artifact
-// A/B witness in the external model_test package. It executes the checkpoint's
-// normal quantized CPU target path and captures the final-layer residual before
-// finalNorm. Row zero is MTP's bootstrap zero; row k uses target hidden k-1.
 func Qwen35MTPTestPriorHiddenRows(m *Model, tokens []int, outputDir string) (rows [][]float32, err error) {
 	if m == nil || m.Cfg.HiddenSize <= 0 || m.Cfg.NumLayers <= 0 || len(tokens) == 0 || outputDir == "" {
 		return nil, fmt.Errorf("model: invalid MTP target-hidden producer input")
@@ -240,11 +236,6 @@ func assertQwen35MTPVulkanApprox(t *testing.T, pos int, got, want []float32) {
 	}
 }
 
-// qwen35MTPVulkanOracleModel exercises the resident attention path instead of
-// letting an all-zero Q/K/V fixture reduce this witness to an MLP-only check.
-// HeadDim=4 with a 2-wide rotary prefix covers partial RoPE at position 1;
-// non-zero Q/K norms, packed query gates, V/O projections, and positive eps
-// make a broken attention, gate, or normalization operation observable.
 func qwen35MTPVulkanOracleModel(t *testing.T) *Model {
 	t.Helper()
 	dense := func(rows, cols, seed int) []float32 {

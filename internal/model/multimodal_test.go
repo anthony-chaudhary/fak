@@ -400,14 +400,6 @@ func withMediaType(img *VisionEmbedding, media string) *VisionEmbedding {
 	return &cp
 }
 
-// TestV41ForwardMultimodalDeclaredFailsClosed is the #13022 fail-closed witness:
-// ForwardMultimodal/ForwardImagePrompt call forwardHiddenRows directly and never
-// consult V4.1 admission, so a V4.1 config matches none of forwardHiddenRows's
-// arch predicates and falls through to the generic m.layer() Q/K/V attention
-// stack -- bypassing every V4.1 fail-closed guard (Engram, compressor/indexer,
-// shared-KV source, candidate source, mHC multiplicity). The governed multimodal
-// entry points must refuse a V4.1 config with the typed ErrV41ForwardStage rather
-// than silently emitting generic-attention logits.
 func TestV41ForwardMultimodalDeclaredFailsClosed(t *testing.T) {
 	m := v41ReducedModel(t)
 	if !m.Cfg.IsDeepSeekV41() {

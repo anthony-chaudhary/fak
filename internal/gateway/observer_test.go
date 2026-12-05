@@ -1,12 +1,5 @@
 package gateway
 
-// observer_test.go — the witnesses for #2434 (stratified async observer rungs). The two
-// named acceptance tests prove the two structural guarantees the type system is supposed to
-// enforce: an observer CANNOT mutate the admitted bytes (it holds a read-only value copy),
-// and a flaky observer AUTO-DISABLES after N failures in the window and journals
-// HOOK_UNHEALTHY naming its id. A third test pins the /metrics surface (observer_lag_seconds
-// + observer_disabled_total).
-
 import (
 	"context"
 	"fmt"
@@ -21,9 +14,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ctxmmu"
 )
 
-// newObserverServer builds a real gateway whose result-admission chain is live (an
-// allow-all adjudicator + the ctxmmu result screen), so admitInboundResults runs the true
-// blocking chain before the observer stratum is handed its read-only copy.
 func newObserverServer(t *testing.T) *Server {
 	t.Helper()
 	abi.ResetForTest()
@@ -39,9 +29,6 @@ func newObserverServer(t *testing.T) *Server {
 	return srv
 }
 
-// captureObserver records every ObservedResult it is handed AND attempts to mutate its copy.
-// Because ObservedResult is a value with no pointer/slice fields, the mutation touches only
-// the observer's own copy — it structurally cannot reach the live transcript.
 type captureObserver struct {
 	id       string
 	mu       sync.Mutex
@@ -54,7 +41,6 @@ func (o *captureObserver) Observe(_ context.Context, r ObservedResult) error {
 	o.mu.Lock()
 	o.received = append(o.received, r) // snapshot exactly as received (a value copy)
 	o.mu.Unlock()
-	// Try to tamper. This assigns to our local copy; the admitted bytes are unreachable.
 	r.Content = "MUTATED-BY-OBSERVER"
 	r.Verdict = "TAMPERED"
 	_ = r
@@ -75,13 +61,10 @@ func TestObserver_CannotMutateAdmittedResult(t *testing.T) {
 	}
 	srv.observers.wait()
 
-	// 1) The admitted transcript is byte-for-byte what the blocking chain settled on — the
-	//    observer's attempt to mutate it was structurally impossible.
 	if msgs[2].Content != result {
 		t.Fatalf("observer changed the admitted result: got %q, want %q", msgs[2].Content, result)
 	}
 
-	// 2) The observer really ran, and on the admitted content (delivery works, off the turn).
 	obs.mu.Lock()
 	defer obs.mu.Unlock()
 	if len(obs.received) != 1 {
@@ -95,7 +78,6 @@ func TestObserver_CannotMutateAdmittedResult(t *testing.T) {
 	}
 }
 
-// failingObserver always errors, driving the health window toward auto-disable.
 type failingObserver struct{ id string }
 
 func (o failingObserver) ObserverID() string { return o.id }
@@ -109,8 +91,6 @@ func TestObserver_AutoDisableAfterNFailures(t *testing.T) {
 	const id = "flaky"
 	st.register(failingObserver{id: id}, time.Second, 1.0)
 
-	// Dispatch exactly failWindow admitted results; every observe fails, so the window fills
-	// and the rung auto-disables.
 	batch := make([]ObservedResult, st.failWindow)
 	for i := range batch {
 		batch[i] = ObservedResult{TraceID: "trace-flaky", Tool: "notify", Verdict: "ALLOW"}
@@ -118,7 +98,6 @@ func TestObserver_AutoDisableAfterNFailures(t *testing.T) {
 	st.dispatch(context.Background(), batch)
 	st.wait()
 
-	// The rung is disabled and the auto-disable counter names it exactly once.
 	st.mu.Lock()
 	rung := st.rungs[0]
 	st.mu.Unlock()
@@ -132,7 +111,6 @@ func TestObserver_AutoDisableAfterNFailures(t *testing.T) {
 		t.Fatalf("observer_disabled count for %q = %d, want 1", id, got)
 	}
 
-	// A further dispatch does not re-run the disabled observer.
 	st.dispatch(context.Background(), []ObservedResult{{TraceID: "trace-flaky", Verdict: "ALLOW"}})
 	st.wait()
 	st.metricsMu.Lock()
@@ -142,7 +120,6 @@ func TestObserver_AutoDisableAfterNFailures(t *testing.T) {
 		t.Fatalf("disabled observer re-fired: count for %q = %d, want still 1", id, got)
 	}
 
-	// The auto-disable wrote a HOOK_UNHEALTHY journal row naming the observer id.
 	raw, err := os.ReadFile(journal)
 	if err != nil {
 		t.Fatalf("read journal: %v", err)
@@ -155,7 +132,6 @@ func TestObserver_AutoDisableAfterNFailures(t *testing.T) {
 		t.Fatalf("HOOK_UNHEALTHY row does not name observer %q:\n%s", id, raw)
 	}
 
-	// /metrics exposes both families, with the disable counted for this observer.
 	var b strings.Builder
 	st.writeMetrics(&b)
 	out := b.String()
@@ -170,8 +146,6 @@ func TestObserver_AutoDisableAfterNFailures(t *testing.T) {
 	}
 }
 
-// TestObserver_MetricsExposedAtZero pins the dogfood-at-zero posture: the two families are on
-// /metrics from the first scrape, before any observer trips, so a panel always exists.
 func TestObserver_MetricsExposedAtZero(t *testing.T) {
 	srv := newObserverServer(t)
 	scrape := srv.renderMetrics()

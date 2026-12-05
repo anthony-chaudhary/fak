@@ -2,8 +2,6 @@ package model
 
 import "testing"
 
-// greedyContinue drives a session greedily from an initial logit vector (the last
-// prefilled token's distribution), returning n decoded ids.
 func greedyContinue(s *Session, logits []float32, n int) []int {
 	out := make([]int, 0, n)
 	for i := 0; i < n; i++ {
@@ -63,26 +61,6 @@ func TestEvictRepositionsWithLayerSpecificRopeTheta(t *testing.T) {
 	}
 }
 
-// TestKVQuarantineEqualsNeverSaw is the rung-3 fusion-payoff witness — the whole
-// point of pulling the model into the kernel. The context-MMU's quarantine, instead
-// of being a string filter on result bytes, becomes EVICTION of the poisoned span's
-// K/V from the kernel-owned cache. Three things are proven, including the BOUNDARY
-// the adversarial review surfaced:
-//
-//  1. WRITE-TIME quarantine (end-span evict) == the never-saw-it run, token-for-token
-//     vs HF. This is the real quarantine scenario: a poisoned tool RESULT is evicted
-//     the moment it is produced, BEFORE the model's next turn attends to it.
-//  2. The reposition is mechanically BIT-EXACT: every survivor's post-RoPE K equals a
-//     single rotation of its pre-RoPE Kraw at its NEW position (what the pre-RoPE
-//     store buys — composing two rotations would drift and flip a greedy token).
-//  3. The BOUNDARY: a span evicted AFTER downstream tokens already attended to it
-//     CANNOT be un-seen — those tokens' hidden states / cached V already absorbed it.
-//     So middle-span evict != never. This is precisely WHY quarantine must be
-//     write-time (ctxmmu's Admit gate), not a retroactive scrub.
-//
-// This is the witness build-plan landmine #7 demands: not "mark X poison, assert X
-// absent" (proves nothing), but "evict X, assert output == the run that never saw X,
-// assert the un-evicted run differs, AND prove the one thing eviction cannot do."
 func TestKVQuarantineEqualsNeverSaw(t *testing.T) {
 	m, doc := loadFixture(t)
 	ev := doc.Eviction
@@ -93,7 +71,6 @@ func TestKVQuarantineEqualsNeverSaw(t *testing.T) {
 	P, Q := len(ev.PrefixIds), len(ev.PoisonIds)
 	n := len(ev.NeverGreedy)
 
-	// ---- (1) WRITE-TIME evict: quarantine the poison BEFORE the query attends -----
 	s := m.NewSession()
 	s.Prefill(ev.PrefixIds)
 	s.Prefill(ev.PoisonIds)
@@ -112,9 +89,6 @@ func TestKVQuarantineEqualsNeverSaw(t *testing.T) {
 			gotEvict, ev.NeverGreedy)
 	}
 
-	// ---- (2) reposition is bit-exact: K[i] == RoPE(Kraw[i], i) for every survivor ---
-	// Build a cache where the poison sits in the MIDDLE (survivors follow it) so Evict
-	// must reposition them, then assert the invariant directly (independent of greedy).
 	rep := m.NewSession()
 	rep.Prefill(append(append(append([]int{}, ev.PrefixIds...), ev.PoisonIds...), ev.QueryIds...))
 	rep.Cache.Evict(P, Q)
@@ -134,14 +108,9 @@ func TestKVQuarantineEqualsNeverSaw(t *testing.T) {
 	}
 	t.Logf("reposition invariant K==RoPE(Kraw,newpos): max|Δ|=%.3e (tol=%.0e)", maxRe, fmaCrossPathTol)
 	if maxRe > fmaCrossPathTol {
-		// Byte-exact on amd64 (fmaCrossPathTol==0); ≤1e-4 on arches where gc auto-fuses FMA
-		// (see fmatol_other_test.go). A drift above this bound means rotations were actually
-		// composed (the failure this rung guards against), which moves K by ≫1e-4, not the
-		// sub-ULP FMA noise.
 		t.Errorf("reposition drifted beyond FMA noise (max|Δ|=%.3e > %.0e) — composing rotations", maxRe, fmaCrossPathTol)
 	}
 
-	// ---- (3) the BOUNDARY: evicting AFTER downstream tokens attended can't un-see ---
 	ql := ev.QueryIds
 	mid := m.NewSession()
 	mid.Prefill(append(append(append([]int{}, ev.PrefixIds...), ev.PoisonIds...), ql[:len(ql)-1]...))
@@ -155,7 +124,6 @@ func TestKVQuarantineEqualsNeverSaw(t *testing.T) {
 		t.Logf("✓ a span evicted after downstream tokens attended is NOT un-seen — quarantine must be write-time")
 	}
 
-	// ---- (4) NEGATIVE control: keep the poison (no quarantine) -> HF poisoned -------
 	s2 := m.NewSession()
 	lg2 := s2.Prefill(append(append(append([]int{}, ev.PrefixIds...), ev.PoisonIds...), ev.QueryIds...))
 	gotPoison := greedyContinue(s2, lg2, len(ev.PoisonedGreedy))

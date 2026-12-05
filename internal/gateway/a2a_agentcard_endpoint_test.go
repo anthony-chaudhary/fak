@@ -13,16 +13,8 @@ import (
 	"time"
 )
 
-// a2aPlaceholderHosts are the documentation-reserved names (RFC 2606) that must
-// never appear in a SERVED A2A response. They are the failure this test exists to
-// catch: they always resolve and never to fak, so a peer that dials one sees a
-// timeout or a DNS error it blames on its own configuration rather than on the
-// descriptor that lied to it. Fixtures and docs may keep them; a served body may not.
 var a2aPlaceholderHosts = []string{"example.com", "example.org", "example.net", "example.edu"}
 
-// scanNoPlaceholderHost fails if any documentation-reserved host survives into a
-// served response body. It scans the RAW bytes rather than decoded fields so a
-// placeholder that reappears in a field this test does not name still trips it.
 func scanNoPlaceholderHost(t *testing.T, what string, raw []byte) {
 	t.Helper()
 	body := string(raw)
@@ -33,20 +25,9 @@ func scanNoPlaceholderHost(t *testing.T, what string, raw []byte) {
 	}
 }
 
-// TestA2AAgentCardEndpointIsLive is the #5642 witness: a gateway bound to an
-// EPHEMERAL port must serve an agent card whose advertised endpoint resolves back to
-// that same listener, and the endpoint must be dialable — proven here by actually
-// dialing it and receiving the A2A route, not by inspecting a string.
-//
-// It covers BOTH served surfaces that carried the literal: the card's own Endpoint
-// (handleA2AGetExtendedAgentCard) and the AgentCardURL stamped onto a created task
-// (handleA2ASendMessage). Repairing only the card handler would leave a task record
-// still handing peers a host that is not fak.
 func TestA2AAgentCardEndpointIsLive(t *testing.T) {
 	srv := newTestServer(t) // EngineID "test"
 
-	// Ephemeral port: the address does not exist until the listener does, so nothing
-	// built before Serve could have known it.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("bind ephemeral port: %v", err)
@@ -72,7 +53,6 @@ func TestA2AAgentCardEndpointIsLive(t *testing.T) {
 	client := &http.Client{Timeout: 5 * time.Second}
 	waitServing(t, client, base+"/healthz")
 
-	// --- 1) The card's own Endpoint ------------------------------------------------
 	code, raw := a2aGetRaw(t, client, base+"/a2a/v1/agent-card")
 	if code != http.StatusOK {
 		t.Fatalf("GET /a2a/v1/agent-card = %d, want 200 (body %s)", code, raw)
@@ -88,12 +68,10 @@ func TestA2AAgentCardEndpointIsLive(t *testing.T) {
 		t.Fatalf("decode agent card: %v (body %s)", err, raw)
 	}
 
-	// The endpoint must name the listener that served it — this is the whole contract.
 	if got := mustURLHost(t, "card endpoint", card.Endpoint); got != listenAddr {
 		t.Errorf("card endpoint host = %q, want the serving listener %q (endpoint %q)", got, listenAddr, card.Endpoint)
 	}
 
-	// Identity reflects the configured engine rather than a fixed literal.
 	if card.ID != "fleet-fak-test" {
 		t.Errorf("card id = %q, want %q (engine id must reach the card)", card.ID, "fleet-fak-test")
 	}
@@ -101,13 +79,10 @@ func TestA2AAgentCardEndpointIsLive(t *testing.T) {
 		t.Errorf("card name = %q, want it to name the configured engine", card.Name)
 	}
 
-	// Dial what the card advertised. A wrong host fails here as a dial error; a right
-	// host but a wrong path fails here as a non-200 — both are the bug this closes.
 	if code, body := a2aGetRaw(t, client, card.Endpoint+"/agent-card"); code != http.StatusOK {
 		t.Fatalf("dialing the advertised endpoint %q/agent-card = %d, want 200 (body %s)", card.Endpoint, code, body)
 	}
 
-	// --- 2) The AgentCardURL stamped onto a created task ---------------------------
 	taskID := a2aCreateTask(t, client, base)
 	code, raw = a2aGetRaw(t, client, base+"/a2a/v1/tasks/"+taskID)
 	if code != http.StatusOK {
@@ -129,10 +104,6 @@ func TestA2AAgentCardEndpointIsLive(t *testing.T) {
 	}
 }
 
-// TestA2ASelfBaseURLPrecedence pins the derivation order a2aSelfBaseURL documents.
-// The live-listener test above proves the common path end to end; this one covers the
-// edges that path cannot reach — a request with no authority, a wildcard bind, and a
-// hostile Host header — without binding a socket per case.
 func TestA2ASelfBaseURLPrecedence(t *testing.T) {
 	bound := func(addr string) *Server {
 		s := &Server{}
@@ -149,7 +120,6 @@ func TestA2ASelfBaseURLPrecedence(t *testing.T) {
 		}
 		r.Host = host
 		if overTLS {
-			// A non-nil ConnectionState is exactly what net/http sets on a TLS request.
 			r.TLS = &tls.ConnectionState{}
 		}
 		return r
@@ -185,8 +155,6 @@ func TestA2ASelfBaseURLPrecedence(t *testing.T) {
 		})
 	}
 
-	// Forwarded headers are NOT a trust input: a direct caller must not be able to
-	// dictate the authority the gateway advertises back to it.
 	spoofed := req("gw.internal:8080", false)
 	spoofed.Header.Set("X-Forwarded-Host", "attacker.invalid")
 	spoofed.Header.Set("X-Forwarded-Proto", "https")
@@ -195,8 +163,6 @@ func TestA2ASelfBaseURLPrecedence(t *testing.T) {
 	}
 }
 
-// TestA2AIdentityFallsBackWhenUnconfigured keeps the unconfigured card byte-identical
-// to what peers see today: only a gateway that WAS given an engine identity changes.
 func TestA2AIdentityFallsBackWhenUnconfigured(t *testing.T) {
 	id, name := (&Server{}).a2aIdentity()
 	if id != "fleet-fak" || name != "Fleet fak Agent" {
@@ -208,8 +174,6 @@ func TestA2AIdentityFallsBackWhenUnconfigured(t *testing.T) {
 	}
 }
 
-// a2aGetRaw issues an authenticated A2A GET and returns the status and RAW body, so a
-// caller can scan bytes the decoded struct would drop.
 func a2aGetRaw(t *testing.T, client *http.Client, target string) (int, []byte) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodGet, target, nil)
@@ -229,7 +193,6 @@ func a2aGetRaw(t *testing.T, client *http.Client, target string) (int, []byte) {
 	return resp.StatusCode, raw
 }
 
-// a2aCreateTask posts one registry-valid A2A message and returns the created task id.
 func a2aCreateTask(t *testing.T, client *http.Client, base string) string {
 	t.Helper()
 	body := `{"message_id":"msg-5642","from":"peer-under-test","to":"fleet-agent","content":{"method":"agent.ping"}}`
@@ -257,8 +220,6 @@ func a2aCreateTask(t *testing.T, client *http.Client, base string) string {
 	return created.TaskID
 }
 
-// mustURLHost parses an advertised URL and returns its authority, failing the test if
-// the descriptor is not a parseable absolute URL at all.
 func mustURLHost(t *testing.T, what, raw string) string {
 	t.Helper()
 	u, err := url.Parse(raw)

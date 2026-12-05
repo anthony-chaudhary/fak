@@ -365,7 +365,6 @@ func TestQwen35FullAttentionHAL_QKNorm(t *testing.T) {
 		residualHost[i] = float32(i+1) * 0.1
 	}
 
-	// 1. Prove that when QKNorm: false, no QK normalization is applied.
 	m.Cfg.QKNorm = false
 	beFalse := newQKNormRecordingBackend(m)
 	sFalse, err := m.NewBackendSessionChecked(beFalse)
@@ -385,7 +384,6 @@ func TestQwen35FullAttentionHAL_QKNorm(t *testing.T) {
 	}
 	keysFalse := beFalse.Read(sFalse.halKV.KeysView(0))
 
-	// 2. Prove that when QKNorm: true with explicit QKNormEps, normalization is applied before RoPE and matches CPU reference.
 	m.Cfg.QKNorm = true
 	m.Cfg.QKNormEps = 2e-4 // explicitly distinct from RMSNormEps (1e-5)
 	beTrue := newQKNormRecordingBackend(m)
@@ -405,7 +403,6 @@ func TestQwen35FullAttentionHAL_QKNorm(t *testing.T) {
 		t.Fatal("QKNorm=true bounced qwen35-full-attn-norm-k to host")
 	}
 
-	// Compute unnormalized Q and K directly from the original residual via the layer's projection to prove CPU reference match
 	p := func(suffix string) string { return layerName(fullLayer, suffix) }
 	resOrig := beTrue.Upload(compute.NewF32(beTrue, []int{cfg.HiddenSize}, append([]float32(nil), residualHost...)), compute.F32)
 	xn := beTrue.Read(beTrue.RMSNorm(resOrig, sTrue.normWeightHAL(p("input_layernorm.weight")), eps))
@@ -418,8 +415,6 @@ func TestQwen35FullAttentionHAL_QKNorm(t *testing.T) {
 	kExpected := append([]float32(nil), kRaw...)
 	m.applyLayerQKNorm(fullLayer, qExpected, kExpected)
 
-	// Verify that normalized K is passed to RoPE and stored in KV cache:
-	// Apply RoPE on kExpected and verify it matches the keys in the HAL KV store.
 	keysTrue := beTrue.Read(sTrue.halKV.KeysView(0))
 	cos, sin := ropeRowForLayer(cfg, fullLayer, pos)
 	qDummy := make([]float32, len(qExpected))
@@ -433,7 +428,6 @@ func TestQwen35FullAttentionHAL_QKNorm(t *testing.T) {
 		t.Fatalf("HAL KV keys with QKNorm do not differ from QKNorm=false keys, max|delta|=%g", d)
 	}
 
-	// 3. Prove full session parity between HAL session and CPU reference session with QKNorm: true
 	prompt := []int{3, 7, 11, 5}
 	cpuRef := m.NewSession()
 	defer cpuRef.Close()
@@ -492,13 +486,6 @@ func TestQwen35HALQKNormMissingResidentPathFailsClosed(t *testing.T) {
 }
 
 func TestQwen35QSASparseRowGather(t *testing.T) {
-	// Requirements verified:
-	// - N_kv >= 16,384 triggers QSA sparse row gather
-	// - N_kv < 16,384 preserves dense attention
-	// - Multi-sequence (batch > 1) preserves dense attention
-	// - Non-QSA layers preserve dense attention
-	// - Scratch size fits in 32MB MALL Infinity Cache
-	// - Numerical equivalence (perplexity delta <= 0.05% / QSAPerplexityDeltaTolerance) via ValidateQSAPerplexityParity
 
 	cfg := Config{
 		HiddenSize:       256,
@@ -526,7 +513,6 @@ func TestQwen35QSASparseRowGather(t *testing.T) {
 
 	fullLayer := 3
 
-	// 1. Non-QSA layers preserve dense attention
 	for l := 0; l < 3; l++ {
 		if cfg.ShouldUseQSASparseGather(l, 16384, 1) {
 			t.Errorf("layer %d (linear) should not use QSA gather", l)
@@ -536,7 +522,6 @@ func TestQwen35QSASparseRowGather(t *testing.T) {
 		}
 	}
 
-	// 2. Multi-sequence (batch > 1) preserves dense attention
 	if cfg.ShouldUseQSASparseGather(fullLayer, 16384, 2) {
 		t.Error("batchSize=2 should not use QSA gather (multi-sequence safety)")
 	}
@@ -544,7 +529,6 @@ func TestQwen35QSASparseRowGather(t *testing.T) {
 		t.Error("batchSize=4 should not use QSA gather (multi-sequence safety)")
 	}
 
-	// 3. N_kv < 16,384 preserves dense attention
 	if cfg.ShouldUseQSASparseGather(fullLayer, 10000, 1) {
 		t.Error("nKV=10000 should not use QSA gather (dynamic gating)")
 	}
@@ -552,7 +536,6 @@ func TestQwen35QSASparseRowGather(t *testing.T) {
 		t.Error("nKV=16383 should not use QSA gather (boundary)")
 	}
 
-	// 4. N_kv >= 16,384 triggers QSA sparse row gather
 	if !cfg.ShouldUseQSASparseGather(fullLayer, 16384, 1) {
 		t.Error("nKV=16384 should use QSA gather")
 	}
@@ -576,14 +559,11 @@ func TestQwen35QSASparseRowGather(t *testing.T) {
 	eps := float32(cfg.RMSNormEps)
 	kvLayer := qwen35HALKVLayer(cfg, fullLayer)
 
-	// Query vector Q
 	Q := make([]float32, nH*hd)
 	for i := 0; i < nH*hd; i++ {
 		Q[i] = float32(math.Sin(float64(i+1)*0.1)) + 0.5
 	}
 
-	// Populate s.halKV
-	// High affinity keys align with Q; low affinity oppose Q
 	highK := make([]float32, w)
 	lowK := make([]float32, w)
 	val := make([]float32, w)
@@ -618,19 +598,16 @@ func TestQwen35QSASparseRowGather(t *testing.T) {
 		t.Fatalf("halKV length = %d, want %d", s.halKV.Len(), totalTokens)
 	}
 
-	// Reference: dense masked attention output
 	qTensor := be.Upload(compute.NewF32(be, []int{nH * hd}, append([]float32(nil), Q...)), compute.F32)
 	denseOutTensor := be.Attention(qTensor, s.halKV, kvLayer, true, grp, scale)
 	denseScores := be.Read(denseOutTensor)
 
-	// QSA sparse attention execution via HAL
 	sparseOutTensor, err := s.qwen35QSASparseAttentionHAL(fullLayer, kvLayer, qTensor, grp, scale)
 	if err != nil {
 		t.Fatalf("qwen35QSASparseAttentionHAL failed: %v", err)
 	}
 	sparseScores := be.Read(sparseOutTensor)
 
-	// Verify QSA sparse row gather triggered
 	receipt, ok := s.LastQSABlockSelectionReceipt()
 	if !ok {
 		t.Fatal("LastQSABlockSelectionReceipt() returned false, want true")
@@ -642,7 +619,6 @@ func TestQwen35QSASparseRowGather(t *testing.T) {
 		t.Fatalf("receipt.SelectedBlocks = %d, want 36 (32 top-k + 4 tail)", receipt.SelectedBlocks)
 	}
 
-	// Verify scratch size fits in 32MB MALL Infinity Cache
 	scratchBytes, ok := s.LastQSAScratchBytes()
 	if !ok {
 		t.Fatal("LastQSAScratchBytes() returned false, want true")
@@ -654,7 +630,6 @@ func TestQwen35QSASparseRowGather(t *testing.T) {
 	t.Logf("QSA scratch memory: %d bytes (%.2f MB <= 32MB MALL cap %d)",
 		scratchBytes, float64(scratchBytes)/(1024*1024), compute.StrixHaloInfinityCacheBytes)
 
-	// Verify numerical equivalence (perplexity delta <= 0.05% / QSAPerplexityDeltaTolerance) via ValidateQSAPerplexityParity
 	relL2, err := ValidateQSAPerplexityParity(denseScores, sparseScores)
 	if err != nil {
 		t.Fatalf("ValidateQSAPerplexityParity returned error: %v", err)
@@ -666,7 +641,6 @@ func TestQwen35QSASparseRowGather(t *testing.T) {
 	t.Logf("QSA sparse vs dense perplexity delta = %e (tolerance = %e, <= 0.05%%)",
 		relL2, compute.QSAPerplexityDeltaTolerance)
 
-	// Also verify end-to-end qwen35FullAttentionHAL execution
 	residualHost := make([]float32, cfg.HiddenSize)
 	for i := range residualHost {
 		residualHost[i] = float32(i+1) * 0.01
@@ -680,9 +654,6 @@ func TestQwen35QSASparseRowGather(t *testing.T) {
 	}
 }
 
-// TestQwen35MTPDepth4SpeculativeLoop pins the compatibility wrapper to the
-// execution facts reported by its target transaction. It must not manufacture
-// physical throughput, occupancy, or weight-reuse claims.
 func TestQwen35MTPDepth4SpeculativeLoop(t *testing.T) {
 	cfg := qwen35HybridTestCfg()
 	m := NewSynthetic(cfg)
@@ -694,14 +665,12 @@ func TestQwen35MTPDepth4SpeculativeLoop(t *testing.T) {
 	s.SetLastLogits(boundary)
 	basePos := s.Cache.Len()
 
-	// 1. Execute speculative verification pass with K=4 draft proposals
 	drafts := [4]int{31, 37, 41, 43}
 	res, err := s.Qwen35MTPDepth4CausalTreeVerifyResult(ctx, drafts)
 	if err != nil {
 		t.Fatalf("Qwen35MTPDepth4CausalTreeVerifyResult failed: %v", err)
 	}
 
-	// 2. Validate K=4 and the deliberately unclaimed performance fields.
 	if res.DraftDepthK != 4 {
 		t.Errorf("DraftDepthK = %d, want 4", res.DraftDepthK)
 	}
@@ -712,7 +681,6 @@ func TestQwen35MTPDepth4SpeculativeLoop(t *testing.T) {
 		t.Errorf("unmeasured performance fields = throughput %f expected_tokens_per_step %f, want zeros", res.ThroughputTokS, res.ExpectedTokensPerStep)
 	}
 
-	// 3. Validate packed 4x4 causal verification tree mask in LDS
 	canonicalMask := compute.MTPK4CausalVerificationTreeMask()
 	for i := 0; i < 4; i++ {
 		for j := 0; j < 4; j++ {
@@ -728,17 +696,14 @@ func TestQwen35MTPDepth4SpeculativeLoop(t *testing.T) {
 		}
 	}
 
-	// 4. The compatibility result carries no synthetic hardware audit.
 	if res.Audit != (compute.MTPMicroBatchVerificationAudit{}) {
 		t.Errorf("unmeasured hardware audit = %+v, want zero value", res.Audit)
 	}
 
-	// 5. Validate atomic rollback and KV cache invariant: Len == basePos + accepted
 	if s.Cache.Len() != basePos+res.AcceptedCount {
 		t.Errorf("s.Cache.Len() = %d, want basePos (%d) + accepted (%d) = %d",
 			s.Cache.Len(), basePos, res.AcceptedCount, basePos+res.AcceptedCount)
 	}
-	// 6. Validate the concrete verification receipt instead of inferring device work.
 	receipt := res.VerificationReceipt
 	if receipt.Schema != targetVerificationReceiptSchema || receipt.Engine != targetVerificationEngine || receipt.DraftTokens != 4 {
 		t.Fatalf("verification receipt identity = %+v", receipt)
@@ -763,7 +728,6 @@ func TestQwen35MTPDepth4SpeculativeLoop(t *testing.T) {
 		}
 	}
 
-	// 7. Verify helper Qwen35MTPDepth4CausalTreeVerify returns matched counts
 	s2 := m.NewSession()
 	boundary2 := s2.Prefill(prompt)
 	s2.SetLastLogits(boundary2)
@@ -776,7 +740,6 @@ func TestQwen35MTPDepth4SpeculativeLoop(t *testing.T) {
 			acc2, res.AcceptedCount, len(next2), len(res.NextTokens))
 	}
 
-	// 8. Verify Model method wrapper
 	s3 := m.NewSession()
 	boundary3 := s3.Prefill(prompt)
 	s3.SetLastLogits(boundary3)
@@ -789,7 +752,6 @@ func TestQwen35MTPDepth4SpeculativeLoop(t *testing.T) {
 			acc3, res.AcceptedCount, len(next3), len(res.NextTokens))
 	}
 
-	// 9. Verify context cancellation fail-closed
 	cancCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, errCanc := s.Qwen35MTPDepth4CausalTreeVerifyResult(cancCtx, drafts)

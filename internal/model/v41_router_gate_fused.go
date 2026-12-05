@@ -8,17 +8,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41RouterGateFusedEnv set to "0" keeps the router gate projection and the
-// router top-k as two device operations.
 const v41RouterGateFusedEnv = "FAK_V41_ROUTER_GATE_FUSED"
 
-// v41RouterPicksFused routes one token with the gate projection fused ahead of
-// the top-k in one dispatch, replacing the projection MatMul and the router
-// top-k on the native step. The backend admits the fused module only after it
-// witnessed MatMul + top-k bits on its device, so the picks are the separate
-// path's. It takes only the F32 manifest gate, the dtype the projection core
-// stages first; every other gate returns handled=false before any device work.
-// A selected call has no decline arm and never replays on the host.
 func (m *Model) v41RouterPicksFused(s *Session, layer int, input []float32, hidden int, cfg v41RouterConfig, full bool, bias func() []float32, valid func() bool) (picks []routePick, handled bool, err error) {
 	if os.Getenv(v41RouterGateFusedEnv) == "0" || m.lora != nil || m.prism != nil {
 		return nil, false, nil

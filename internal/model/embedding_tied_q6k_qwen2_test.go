@@ -7,12 +7,6 @@ import (
 	"testing"
 )
 
-// The tied Q6_K table was proven on a Qwen3.5 hybrid only. These tests re-prove its two
-// assumptions on a dense Qwen2 forward (full attention, no linear-attention layers): rows are
-// [vocab][hidden/256 superblocks] so a gather equals the dequantized table row for row, and the
-// tied head reads the same rows as its output projection, so a host Q4K session over the shared
-// table agrees with the legacy f32-gather + Q8-head pair over identical weights.
-
 func qwen2DenseTiedQ6KTestCfg() Config {
 	return Config{
 		HiddenSize:        256,
@@ -134,8 +128,6 @@ func TestTiedQ6KEmbeddingQwen2PrefillDecodeMatchLegacy(t *testing.T) {
 	assertCosineAtLeast(t, "Qwen2 packed tied Step vs legacy two-copy", baseStepped, stepped, 0.999)
 }
 
-// A dense Qwen2 tied Q6_K model runs host Q4K sessions (with or without the Quant flag) and
-// refuses Metal shapes with a typed reason, since the dense Metal routes index the f32 table.
 func TestTiedQ6KEmbeddingQwen2SessionShapes(t *testing.T) {
 	_, packed, _ := tiedQ6KQwen2ModelPair(t)
 	prompt := []int{3, 7, 11, 5}

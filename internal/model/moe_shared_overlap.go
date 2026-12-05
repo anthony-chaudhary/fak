@@ -6,8 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The launch/separate-output/join/combine ordering adapts Niko1221/Strata
-// Fak retains its current router, placement, kernels and ordered reduction.
 type glmOverlapBatch struct {
 	cfg      Config
 	picks    []routePick
@@ -16,8 +14,6 @@ type glmOverlapBatch struct {
 	x, delta []float32
 }
 
-// overlapGLMSharedExpert declines without starting either branch. Once started,
-// it never falls back or returns until its CPU branch has joined.
 func (m *Model) overlapGLMSharedExpert(layer int, x any, picks []routePick, mat matKernel) ([]float32, bool) {
 	split, ok := mat.(splitKernel)
 	if !ok || split.onHost == nil {
@@ -87,8 +83,6 @@ func (m *Model) overlapGLMSharedExpert(layer int, x any, picks []routePick, mat 
 				return nil, false
 			}
 		}
-		// Private descriptors retain only immutable payload/geometry, not lazy owners,
-		// retention ledgers, NUMA pools or mutable published raw slice headers.
 		b.gate[i] = &q4kTensor{out: g.out, in: g.in, nblk: g.nblk, raw: g.raw}
 		b.up[i] = &q4kTensor{out: u.out, in: u.in, nblk: u.nblk, raw: u.raw}
 		b.down[i] = &kQuantTensor{out: d.out, in: d.in, nblk: d.nblk, kind: d.kind, raw: d.raw}
@@ -111,8 +105,6 @@ func (m *Model) overlapGLMSharedExpert(layer int, x any, picks []routePick, mat 
 	return b.delta, true
 }
 
-// glmOverlapJoin leaves the owner panic/Goexit authoritative while always
-// joining the worker. It does not recover a panic on an existing pool worker.
 func glmOverlapJoin(cpu func(), owner func() []float32) []float32 {
 	done := make(chan struct{})
 	var failure any
@@ -173,9 +165,6 @@ func glmOverlapProduct(values ...int) (int, bool) {
 	return n, true
 }
 
-// glmOverlapPayloadBound bounds explicit host slice payloads, including total
-// per-range scratch allocation, independently of worker count. It is not an RSS
-// ceiling: runtime stacks/allocator metadata and backend staging remain outside it.
 func glmOverlapPayloadBound(k, h, m, i int) (int64, bool) {
 	if k <= 0 || h <= 0 || m <= 0 || i <= 0 || h%256 != 0 || m%256 != 0 {
 		return 0, false

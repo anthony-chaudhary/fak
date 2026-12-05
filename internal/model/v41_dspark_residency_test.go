@@ -10,8 +10,6 @@ import (
 	"testing"
 )
 
-// --- helpers ---------------------------------------------------------------
-
 var v41DSparkHex40 = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func v41DSparkDefaultPins(t *testing.T) []V41DSparkSourcePin {
@@ -62,8 +60,6 @@ func v41DSparkDropWorkload(s V41DSparkStudy, w V41DSparkWorkload) V41DSparkStudy
 	return s
 }
 
-// --- defaults & pins -------------------------------------------------------
-
 func TestV41DSparkResidencyDefaultStudyValidates(t *testing.T) {
 	if err := DefaultV41DSparkStudy().Validate(); err != nil {
 		t.Fatalf("DefaultV41DSparkStudy().Validate() = %v, want nil", err)
@@ -99,8 +95,6 @@ func TestV41DSparkResidencyPins(t *testing.T) {
 		}
 	}
 }
-
-// --- pin validation --------------------------------------------------------
 
 func TestV41DSparkResidencyValidatePins(t *testing.T) {
 	if err := ValidateV41DSparkPins(nil); err == nil {
@@ -178,8 +172,6 @@ func TestV41DSparkResidencyValidatePins(t *testing.T) {
 	})
 }
 
-// --- residency -------------------------------------------------------------
-
 func TestV41DSparkResidencyResidentBytesAndFitsHost(t *testing.T) {
 	cases := []struct {
 		draft, target, budget int64
@@ -237,14 +229,11 @@ func TestV41DSparkResidencyDefaultResidency(t *testing.T) {
 	if r.ResidentBytes() != r.DraftBytes+r.TargetBytes {
 		t.Errorf("ResidentBytes() = %d, want %d", r.ResidentBytes(), r.DraftBytes+r.TargetBytes)
 	}
-	// 152 GiB target + ~7.4 GiB draft exceeds the 128 GiB host budget.
 	if r.FitsHost() {
 		t.Errorf("FitsHost() = true for default (resident %d > budget %d), want false",
 			r.ResidentBytes(), r.HostBudgetBytes)
 	}
 }
-
-// --- acceptance ------------------------------------------------------------
 
 func TestV41DSparkResidencyAcceptance(t *testing.T) {
 	s := DefaultV41DSparkStudy()
@@ -296,8 +285,6 @@ func TestV41DSparkResidencyAcceptance(t *testing.T) {
 		t.Error(`AcceptanceFor("") ok = true, want false`)
 	}
 }
-
-// --- Validate error table --------------------------------------------------
 
 func TestV41DSparkResidencyValidateErrors(t *testing.T) {
 	cases := []struct {
@@ -378,8 +365,6 @@ func TestV41DSparkResidencyValidateErrors(t *testing.T) {
 		}
 	})
 }
-
-// --- resonance claim admission --------------------------------------------
 
 func TestV41DSparkResidencyAdmitClaim(t *testing.T) {
 	defaultStudy := DefaultV41DSparkStudy()
@@ -467,8 +452,6 @@ func TestV41DSparkResidencyAdmitClaim(t *testing.T) {
 	})
 }
 
-// --- evidence class closure ------------------------------------------------
-
 func TestV41DSparkResidencyEvidenceClassClosed(t *testing.T) {
 	i := v41DSparkFindAcceptance(DefaultV41DSparkStudy(), V41DSparkWorkloadCode)
 	if i < 0 {
@@ -493,8 +476,6 @@ func TestV41DSparkResidencyEvidenceClassClosed(t *testing.T) {
 		t.Errorf("Validate() with EvidenceClass %q = %v, want nil", V41DSparkEvidenceUpstreamReported, err)
 	}
 }
-
-// --- exact ticket figures --------------------------------------------------
 
 func TestV41DSparkResidencyAcceptanceConstants(t *testing.T) {
 	s := DefaultV41DSparkStudy()

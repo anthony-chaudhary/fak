@@ -61,8 +61,6 @@ func benchmarkDecodeStepAllocs(b *testing.B, quant bool) {
 func BenchmarkSessionDecodeStepF32(b *testing.B) { benchmarkDecodeStepAllocs(b, false) }
 func BenchmarkSessionDecodeStepQ8(b *testing.B)  { benchmarkDecodeStepAllocs(b, true) }
 
-// TestSessionDecodeStepGCReceipt measures GC pause quantiles over a fixed decode run with
-// the same runtimeobs reader the gateway exports as go_runtime. Opt-in: it is a probe.
 func TestSessionDecodeStepGCReceipt(t *testing.T) {
 	if os.Getenv("FAK_DECODE_GC_RECEIPT") == "" {
 		t.Skip("set FAK_DECODE_GC_RECEIPT=1 to run the decode GC pause probe")
@@ -95,9 +93,6 @@ func TestSessionDecodeStepGCReceipt(t *testing.T) {
 	}
 }
 
-// TestSessionDecodeStepBufferReuseParity: a session that has already decoded (warm,
-// buffers reused) must produce bit-identical logits to a fresh session decoding the same
-// tokens, so per-step scratch reuse never leaks state between steps.
 func TestSessionDecodeStepBufferReuseParity(t *testing.T) {
 	for _, quant := range []bool{false, true} {
 		warm := newDecodeStepAllocSession(quant)

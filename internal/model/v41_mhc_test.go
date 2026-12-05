@@ -38,8 +38,6 @@ func TestV41MHCPrePostAndHeadCollapse(t *testing.T) {
 		t.Fatalf("head collapse=%v", collapsed)
 	}
 	post := []float32{1, 2, 3, 4}
-	// Deliberately asymmetric: rows are source streams and columns are
-	// destinations, matching sum_j comb[j,k]*residual[j].
 	comb := []float32{1, 2, 0, 0, 0, 1, 3, 0, 0, 0, 1, 4, 5, 0, 0, 1}
 	got, err := v41MHCPost([]float32{2, 3}, streams, post, comb)
 	if err != nil {

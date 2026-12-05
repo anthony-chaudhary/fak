@@ -171,7 +171,6 @@ func TestHaltExceptionHeader(t *testing.T) {
 			t.Fatalf("h.Get(%q) = %q, want %q", HeaderHaltException, h.Get(HeaderHaltException), "true")
 		}
 
-		// nil safety
 		MarkHaltException(nil)
 	})
 }

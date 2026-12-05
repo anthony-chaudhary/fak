@@ -12,8 +12,6 @@ import (
 	"testing"
 )
 
-// Structural gating lets the exact regression compile on the parent. Absence
-// is a missing-capability RED, not evidence of a historical concurrency bug.
 type v41LookAheadTestFuture = interface {
 	wait()
 	consume(*v41StepTransaction, int, []uint32, func(*v41EngramGatheredRows) error) error
@@ -145,8 +143,6 @@ func TestV41EngramLookAheadOwnership(t *testing.T) {
 			if mode == "caller-ids" {
 				ids[0] = (ids[0] + 1) % 3
 			}
-			// Another model/session cannot hold a second job while this one runs
-			// or owns a ready panel. This attempt must not acquire another hold.
 			if mode == "cancel-read" || mode == "closing-owner" {
 				if mode == "cancel-read" {
 					cancel()
@@ -316,7 +312,6 @@ func TestV41EngramLookAheadOwnership(t *testing.T) {
 			if r.releases.Load() != 1 || r.releasedEarly.Load() {
 				t.Fatal("callback unwind stranded or released ownership early")
 			}
-			// A new model must be able to reserve the process credit after unwind.
 			other, otherReader, otherIDs := v41LookAheadFixture(t)
 			next, err := any(other).(v41LookAheadTestFactory).startV41EngramLookAhead(context.Background(), &v41StepTransaction{}, true, 0, otherIDs, float32(other.Cfg.RMSNormEps))
 			if err != nil || next == nil {

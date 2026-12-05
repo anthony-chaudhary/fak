@@ -2,18 +2,6 @@
 
 package model
 
-// metal_q4k_test.go — the correctness gate for the Metal q4_k dequant-GEMV/GEMM
-// (internal/metalgemm/q4k.m). The GPU kernel reconstructs each weight row's f32 values from
-// the SAME resident q4_k super-block bytes the CPU q4kMatRowsRange reference reads, so the two
-// must agree up to GPU float-accumulation order. We hold the GPU to the CPU *f32* path
-// (q4kMatRowsRange, not the int8-SDOT decode kernel) because the GPU kernel also dequants to
-// f32 and dots in float — same arithmetic, only the reduction order differs.
-//
-// This is the keystone for throughput parity: the CPU int8 path is compute-bound (~23 GB/s,
-// ~1.4 tok/s decode ceiling on the M3 Pro) and cannot reach the llama.cpp-Metal bar (7.29
-// decode / 51.55 prefill tok/s). A correct q4_k GPU GEMM is the only resident route that fits
-// 27B on 36 GB (q4_k_m ≈ 16 GB) AND has the bandwidth + parallel dequant to hit the bar.
-
 import (
 	"bytes"
 	"encoding/json"
@@ -52,10 +40,6 @@ func parseQ4KMLPOutputSlabTestReceipt(t *testing.T, line string) q4kMLPOutputSla
 	return receipt
 }
 
-// randomQ4KTensor builds an [out,in] resident q4_k tensor from deterministic pseudo-random
-// super-block bytes. Any byte pattern is a valid q4_k block (the dequant is total), so the CPU
-// reference and the GPU kernel interpret identical bytes — the comparison is pure kernel math,
-// not a quantizer round-trip.
 func randomQ4KTensor(out, in int, seed int64) *q4kTensor {
 	if in%qkK != 0 {
 		panic("randomQ4KTensor: in not a multiple of 256")
@@ -66,13 +50,9 @@ func randomQ4KTensor(out, in int, seed int64) *q4kTensor {
 	for i := range raw {
 		raw[i] = byte(rng.Intn(256))
 	}
-	// Keep the f16 super-block scales (d, dmin) in a sane finite range so the dot doesn't
-	// overflow to Inf/NaN: a uniformly random 16-bit pattern can be a huge/Inf half. Clamp the
-	// exponent of the two halves at the head of every 144-B block to a small magnitude.
 	for o := 0; o < out; o++ {
 		for b := 0; b < nblk; b++ {
 			base := (o*nblk + b) * q4kBlockBytes
-			// d and dmin: small positive halves (~[1/64, 1/4)) — exponent bits set modestly.
 			raw[base+1] = 0x2C | (raw[base+1] & 0x03) // high byte of half d
 			raw[base+3] = 0x2C | (raw[base+3] & 0x03) // high byte of half dmin
 		}
@@ -97,8 +77,6 @@ func alignedBytes(n int) []byte {
 	return backing[off : off+n]
 }
 
-// cosineAndMaxRel reports cosine similarity and the max relative error over the larger
-// magnitudes (the small-magnitude entries are dominated by float noise and ignored).
 func cosineAndMaxRel(a, b []float32) (cos float64, maxRel float64) {
 	var dot, na, nb float64
 	for i := range a {
@@ -281,8 +259,6 @@ func TestMetalQ4KUploadUsesNoCopyUnifiedMemory(t *testing.T) {
 	if uintptr(unsafe.Pointer(&raw[0]))%uintptr(os.Getpagesize()) != 0 {
 		t.Fatal("test fixture did not produce page-aligned source bytes")
 	}
-	// Row 0, block 0: d=1, dmin=0, scale[0]=1, min[0]=0, q[0]=0. With x[0]=1,
-	// changing q[0]'s low nibble to 15 should move y[0] by roughly 15 if Metal aliases raw.
 	raw[1] = 0x3c
 	raw[4] = 1
 	w := metalgemm.UploadQ4K(raw, out, in)
@@ -336,10 +312,6 @@ func TestMetalQ4KGemvMatchesCPU(t *testing.T) {
 	}
 }
 
-// TestMetalQ4KGemvGroupMatchesSingle verifies that GEMVGroup (n weights sharing one activation,
-// one command buffer) returns the same result as a single GEMV per weight — the correctness gate
-// for the live decode group batching (q/k/v, gate/up). Weights have different out dims to exercise
-// the per-weight y-offset packing.
 func TestMetalQ4KGemvGroupMatchesSingle(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
@@ -378,13 +350,6 @@ func TestMetalQ4KGemvGroupMatchesSingle(t *testing.T) {
 	t.Logf("GEMVGroup matches single GEMV across %d weights (outs=%v)", len(ws), outs)
 }
 
-// TestMetalQ4KPrefillMatchesCPU is the end-to-end wiring gate: the resident-Q4_K hybrid
-// prefill with MetalQ4K=true (q4_k-majority GEMMs on the GPU) produces the same logits as the
-// CPU path (MetalQ4K=false) on the synthetic hybrid model. CPU GEMV is forced to f32
-// (setQ4KSDOTForTest(false)) so the comparison is GPU-f32 vs CPU-f32 for the q4_k majority; the
-// Q8 minority (q/k + linear_attn.*) may also route through Metal Q8 GEMM. A wiring bug (wrong
-// weight, layout mismatch, the GPU result not flowing into the recurrence) diverges O(1) per layer
-// and blows past the bound.
 func TestMetalQ4KPrefillMatchesCPU(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
@@ -420,11 +385,6 @@ func TestMetalQ4KPrefillMatchesCPU(t *testing.T) {
 	}
 }
 
-// TestMetalQ4KDecodeMatchesCPU verifies the single-residency GPU decode path: with MetalQ4K the
-// decode q4_k GEMVs run on the GPU (q4k_gemv) and the CPU q4_k copy is freed after upload. It
-// must produce the same greedy decode tokens as the CPU path. Two separate models are built
-// because the GPU run frees its model's raw q4_k bytes (single residency), which would break a
-// subsequent CPU run on the same model.
 func TestMetalQ4KDecodeMatchesCPU(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
@@ -479,10 +439,6 @@ func TestMetalQ4KGemmMatchesCPU(t *testing.T) {
 		t.Skip("no Metal device available")
 	}
 	defer metalgemm.ResetQ4K()
-	// Cover: small, the 22-token oracle panel, a non-square MLP-like shape, the real Qwen3.6-27B
-	// gate/up prefill shape ([17408,5120] — the dominant prefill GEMM, issue #1085), and P>256
-	// (the tiled kernel's token-tile size) so the multi-tile / single-command-buffer path and the
-	// new SIMD-group-reduction dot are both exercised.
 	cases := []struct{ out, in, P int }{
 		{1024, 1024, 6},
 		{2048, 1024, 22},
@@ -514,21 +470,12 @@ func TestMetalQ4KGemmMatchesCPU(t *testing.T) {
 	}
 }
 
-// TestMetalGEMMGroupMatchesCPU is the correctness gate for the batched prefill GEMM group
-// (metalgemm.GEMMGroup / mg_q4k_gemm_group): n weights of different out dims sharing one activation
-// panel X[P,in], all run in ONE command buffer. It must be (a) bit-identical to a single
-// Q4KWeight.GEMM per weight (same q4k_gemm kernel, just grouped — this catches a wrong per-weight
-// Y-offset or `out`/P binding) and (b) match the CPU f32 q4kMatRowsRange reference to cosine
-// >= 0.9999 (same as the single-GEMM gate). The differing out dims + P>256 exercise the per-weight
-// [P,out_i] token-major packing at yoff[i]=P*Σout_j and the multi-token-tile loop.
 func TestMetalGEMMGroupMatchesCPU(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
 	}
 	defer metalgemm.ResetQ4K()
 	in := 5120 // shared activation width (Qwen3.6-27B hidden size)
-	// Real prefill group shapes sharing in=H: q(+gate fused)=2*qWidth, k=v=nKV*hd, plus a couple of
-	// extra out dims to stress the packing. All share in.
 	outs := []int{17408, 1024, 1024, 512}
 	for _, P := range []int{16, 53, 300} { // small-P, the measured P=53 turn, and >256 (two token tiles)
 		X := randomVecF(P*in, 11)
@@ -542,7 +489,6 @@ func TestMetalGEMMGroupMatchesCPU(t *testing.T) {
 				t.Fatalf("UploadQ4K(%d,%d) returned nil", out, in)
 			}
 			ws[i] = w
-			// per-weight single GEMM (bit-identical target) + CPU f32 reference
 			single := make([]float32, P*out)
 			w.GEMM(X, P, single)
 			singles[i] = single
@@ -562,14 +508,12 @@ func TestMetalGEMMGroupMatchesCPU(t *testing.T) {
 			if len(group[i]) != P*out {
 				t.Fatalf("P=%d group[%d] len=%d want %d", P, i, len(group[i]), P*out)
 			}
-			// (a) bit-identical to the single per-weight GEMM
 			for k := 0; k < P*out; k++ {
 				if group[i][k] != singles[i][k] {
 					t.Fatalf("P=%d group[%d][%d]=%g != single GEMM %g (Y-offset/binding wrong)",
 						P, i, k, group[i][k], singles[i][k])
 				}
 			}
-			// (b) matches the CPU f32 reference to the same bound as the single GEMM gate
 			cos, maxRel := cosineAndMaxRel(refs[i], group[i])
 			if cos < 0.9999 || maxRel > 5e-3 {
 				t.Errorf("P=%d GEMMGroup[%d] [%d,%d]: cosine=%.6f maxRel=%.4g (want cos>=0.9999, maxRel<=5e-3)",
@@ -581,18 +525,12 @@ func TestMetalGEMMGroupMatchesCPU(t *testing.T) {
 	}
 }
 
-// TestMetalQ4KGemmMM32SelectionAndParity pins the exact dispatch contract for the hardware-MMA
-// candidate: default-off P32 is scalar, FAK_Q4K_MM's SetGEMMUseMM opt-in selects MM32 only at exact
-// P32, and adjacent P31/P33 remain scalar. Both the single and grouped call paths report the same
-// typed requested/executed identity and stay within the CPU f32 oracle.
 func TestMetalQ4KGemmMM32SelectionAndParity(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
 	}
 	defer metalgemm.ResetQ4K()
 	t.Cleanup(func() { metalgemm.SetGEMMUseMM(false) })
-	// This test pins the pre-fak#13692 selector (scalar / exact-P32 MM32 opt-in); the mul_mm
-	// default outranks it at P >= 8, so isolate with the kill switch and restore the ambient value.
 	priorMulMM := metalgemm.GEMMUseMulMM()
 	metalgemm.SetGEMMUseMulMM(false)
 	t.Cleanup(func() { metalgemm.SetGEMMUseMulMM(priorMulMM) })
@@ -714,9 +652,6 @@ func TestMetalQ4KGemmMM32SelectionAndParity(t *testing.T) {
 	t.Log("typed identities: single/group default-P32=scalar opt-in-P31=scalar opt-in-P32=mm32 opt-in-P33=scalar")
 }
 
-// TestMetalQ4KGemmMM32UnavailableDeclinesBeforeMutation exercises the native fail-closed seam
-// deterministically. A requested unavailable P32 candidate returns NotExecuted for single and
-// grouped selection with no command buffer and byte-for-byte untouched caller outputs.
 func TestMetalQ4KGemmMM32UnavailableDeclinesBeforeMutation(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
@@ -781,9 +716,6 @@ func TestMetalQ4KGemmMM32UnavailableDeclinesBeforeMutation(t *testing.T) {
 	t.Log("unavailable MM32: single/group status=not-executed events=0 output=untouched")
 }
 
-// BenchmarkMetalQ4KGemmMM32vsScalar is the exact-P32 A/B for q4k_gemm_mm32 against q4k_gemm at
-// the real Qwen gate/up matrix shape. It remains opt-in evidence; this benchmark does not flip the
-// default.
 func BenchmarkMetalQ4KGemmMM32vsScalar(b *testing.B) {
 	if !metalgemm.Available() {
 		b.Skip("no Metal device available")
@@ -817,10 +749,6 @@ func BenchmarkMetalQ4KGemmMM32vsScalar(b *testing.B) {
 	run("mma", true)
 }
 
-// BenchmarkMetalQ4KGemvGroupVsSingle is the prefill-wall benchmark: the q/k/v group as ONE command
-// buffer (GEMMGroup) vs three separate Q4KWeight.GEMM calls. If the group collapses the wall-clock
-// materially, the per-op command-buffer submit/sync was the prefill bottleneck (as the P=53 profile
-// showed: ~97% GEMM+roundtrip). Shapes are a Qwen3.6-27B full-attn q/k/v panel sharing H=5120.
 func BenchmarkMetalGEMMGroupVsSingle(b *testing.B) {
 	if !metalgemm.Available() {
 		b.Skip("no Metal device available")
@@ -856,9 +784,6 @@ func BenchmarkMetalGEMMGroupVsSingle(b *testing.B) {
 	})
 }
 
-// BenchmarkMetalQ4KGemv reports the GPU q4_k GEMV throughput at hidden size. Compare against
-// the CPU BenchmarkQ4KMatRowsInt8 (~23 GB/s at 12 workers): the GPU should clear it and head
-// toward the unified-memory bandwidth that the 7.29 tok/s decode bar implies.
 func BenchmarkMetalQ4KGemv(b *testing.B) {
 	if !metalgemm.Available() {
 		b.Skip("no Metal device available")
@@ -884,10 +809,6 @@ func BenchmarkMetalQ4KGemv(b *testing.B) {
 	}
 }
 
-// BenchmarkMetalQ4KGemvTiny isolates the per-dispatch (command-buffer commit→wait) overhead:
-// a 256x256 GEMV does ~16 KB of work, so its ns/op is dominated by the fixed launch cost. The
-// gap between this and BenchmarkMetalQ4KGemv (5120x5120) attributes time to overhead vs work,
-// which decides the decode-wiring strategy (how many dispatches/token are affordable).
 func BenchmarkMetalQ4KGemvTiny(b *testing.B) {
 	if !metalgemm.Available() {
 		b.Skip("no Metal device available")
@@ -907,12 +828,6 @@ func BenchmarkMetalQ4KGemvTiny(b *testing.B) {
 	}
 }
 
-// BenchmarkMetalQ4KGemvBatch runs n decode GEMVs of one 5120x5120 weight in a SINGLE command
-// buffer (one commit→wait), to quantify how much of the per-GEMV cost is the CPU↔GPU
-// submission/sync round-trip vs the kernel. If per-GEMV here collapses far below the single-GEMV
-// BenchmarkMetalQ4KGemv (~457 µs) toward the kernel rate, the decode wall is the per-op command
-// buffer and the fix is the one-command-buffer resident forward (issue #67). n=64 ≈ the
-// projection/MLP GEMV count in one decoder layer scaled up.
 func BenchmarkMetalQ4KGemvBatch(b *testing.B) {
 	if !metalgemm.Available() {
 		b.Skip("no Metal device available")
@@ -926,7 +841,6 @@ func BenchmarkMetalQ4KGemvBatch(b *testing.B) {
 		b.Fatal("UploadQ4K returned nil")
 	}
 	Ycat := make([]float32, n*out)
-	// Trust check: batched row 0 must equal a single GEMV of the same activation row.
 	w.GEMVBatch(Xcat, n, Ycat)
 	single := make([]float32, out)
 	w.GEMV(Xcat[:in], single)
@@ -948,11 +862,6 @@ func BenchmarkMetalQ4KGemvBatch(b *testing.B) {
 	}
 }
 
-// BenchmarkMetalQ4KFusedMLP isolates the fused on-GPU MLP (gate→silu·up→down in ONE command
-// buffer, intermediate resident) against the same three matmuls run as separate command buffers
-// with a CPU SwiGLU between — the decode MLP is ~54% of q4_k_m decode, so this is the noise-free
-// measure of the per-MLP-call lever the end-to-end wall-clock is too contended to show cleanly.
-// Shapes are Qwen3.6-27B's: H=5120, I=17408.
 func BenchmarkMetalQ4KFusedMLP(b *testing.B) {
 	if !metalgemm.Available() {
 		b.Skip("no Metal device available")
@@ -969,7 +878,6 @@ func BenchmarkMetalQ4KFusedMLP(b *testing.B) {
 	y := make([]float32, H)
 	rowBytes := func(out, in int) float64 { return float64(out) * float64(in) / 256.0 * 144.0 }
 	mlpBytes := rowBytes(I, H) + rowBytes(I, H) + rowBytes(H, I) // gate + up + down weight bytes
-	// Trust check: fused output equals the separate path on decisive margin.
 	g0, u0, inter0 := make([]float32, I), make([]float32, I), make([]float32, I)
 	gate.GEMV(x, g0)
 	up.GEMV(x, u0)
@@ -1014,18 +922,11 @@ func BenchmarkMetalQ4KFusedMLP(b *testing.B) {
 	})
 }
 
-// BenchmarkMetalQ4KGemmSteady measures the kernel's raw dequant+dot throughput when the
-// per-command-buffer launch overhead is amortized over a large batch (P tokens in one
-// dispatch). The single-GEMV bench above is overhead-bound (one commit→wait per ~0.5 ms of
-// work); this one shows what the q4_k MSL kernel actually sustains — the number that says
-// whether the GPU route can clear the CPU int8 ceiling once the forward is batched into one
-// command buffer (the forward.m pattern), which is the wiring step to the decode/prefill bar.
 func BenchmarkMetalQ4KGemmSteady(b *testing.B) {
 	if !metalgemm.Available() {
 		b.Skip("no Metal device available")
 	}
 	defer metalgemm.ResetQ4K()
-	// Realistic Qwen3.6 MLP prefill shape: gate/up are [17408,5120], the 22-tok oracle panel.
 	out, in, P := 17408, 5120, 22
 	qt := randomQ4KTensor(out, in, 1)
 	X := randomVecF(P*in, 2)
@@ -1034,9 +935,6 @@ func BenchmarkMetalQ4KGemmSteady(b *testing.B) {
 		b.Fatal("UploadQ4K returned nil")
 	}
 	Y := make([]float32, P*out)
-	// The tiled kernel reads each weight ONCE per token-tile, so model-bytes ≈ the weight size
-	// (×ceil(P/256) tiles, the Q4K_BN token-tile width). Report effective model-GB/s = weight
-	// bytes moved through the GEMM.
 	tiles := float64((P + 255) / 256)
 	weightBytes := tiles * float64(out) * float64(in) / 256.0 * 144.0
 	b.ResetTimer()
@@ -1047,16 +945,10 @@ func BenchmarkMetalQ4KGemmSteady(b *testing.B) {
 	secs := b.Elapsed().Seconds()
 	if secs > 0 {
 		b.ReportMetric(weightBytes*float64(b.N)/secs/1e9, "GB/s")
-		// FLOP rate: 2*out*in*P MACs per GEMM — the compute-bound view once weights are read once.
 		b.ReportMetric(2*float64(out)*float64(in)*float64(P)*float64(b.N)/secs/1e9, "GFLOP/s")
 	}
 }
 
-// BenchmarkMetalQ4KGemmPSweep sweeps the prompt length P at the real Qwen3.6-27B gate/up shape
-// [17408,5120]. The diagnosis measured a 29-token prefill (small P), but real agentic prefills are
-// hundreds-to-thousands of tokens, where the weight (read once per token-tile) is reused across many
-// more tokens — so GFLOP/s should climb steeply with P if the kernel is weight-bound and saturate
-// if it is compute/occupancy-bound. The curve says which regime the real prefill lives in.
 func BenchmarkMetalQ4KGemmPSweep(b *testing.B) {
 	if !metalgemm.Available() {
 		b.Skip("no Metal device available")
@@ -1085,9 +977,6 @@ func BenchmarkMetalQ4KGemmPSweep(b *testing.B) {
 	}
 }
 
-// TestMetalQ4KSingleRowGemmDispatchMatchesGEMM pins the P=1 dispatch seam used by cached
-// Qwen3.5/Qwen3.8 decode. The optimized path must preserve both single-weight values and grouped
-// result ordering relative to the prior one-row GEMM implementation.
 func TestMetalQ4KSingleRowGemmDispatchMatchesGEMM(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")

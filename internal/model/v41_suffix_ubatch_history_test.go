@@ -11,8 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The wrapper observes the real public batch boundary; tensor/KV operations
-// remain the CPU-reference implementation and forward math remains production.
 type v41UbatchHistoryBackend struct {
 	compute.Backend
 	begins, ends int
@@ -82,8 +80,6 @@ func TestV41SuffixUbatchConstructionRestoresHistory(t *testing.T) {
 			suffix := []int{4, 5, 6}
 			committed, target := 0, 2
 			if tc.laterChunk {
-				// The public partition is 513+512. Fail construction of the
-				// second row in chunk two, after chunk one genuinely committed.
 				suffix = make([]int, v41SuffixUbatchMaxRows+1)
 				for i := range suffix {
 					suffix[i] = (i + 4) % m.Cfg.VocabSize

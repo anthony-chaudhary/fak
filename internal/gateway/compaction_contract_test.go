@@ -12,8 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ctxplan"
 )
 
-// contractFixture is one page set carrying all three survival classes, with element bytes of
-// distinct lengths so the byte count can only come from the pages the plan actually named.
 func contractFixture() ([]ctxplan.Page, [][]byte) {
 	pages := []ctxplan.Page{
 		{ID: "p1", Kind: ctxplan.KindSystemInvariant}, // PINNED
@@ -24,10 +22,6 @@ func contractFixture() ([]ctxplan.Page, [][]byte) {
 	return pages, els
 }
 
-// TestCompactionContractFromProjectsThePlan pins the fold the whole record rests on: the split is
-// the plan's OWN kept/evicted counts per class, the byte count sums only evicted elements, and a
-// digest is issued for a REPLAYABLE eviction and withheld from an EVICTABLE one — because a handle
-// to bytes that cannot be paged back is a false promise of recovery.
 func TestCompactionContractFromProjectsThePlan(t *testing.T) {
 	pages, els := contractFixture()
 	plan := ctxplan.EvictionPlan{Keep: []string{"p1"}, Evict: []string{"p2", "p3"}}
@@ -42,11 +36,9 @@ func TestCompactionContractFromProjectsThePlan(t *testing.T) {
 	if c.Instruction != compactionContractInstruction {
 		t.Errorf("instruction = %q, want %q", c.Instruction, compactionContractInstruction)
 	}
-	// Evicted bytes are p2 (4) + p3 (5); the kept p1 (3) must not be counted as a loss.
 	if c.EvictedByteCount != 9 {
 		t.Errorf("evicted_byte_count = %d, want 9 (p2+p3 only, never the kept p1)", c.EvictedByteCount)
 	}
-	// Resistance order, one row per class the page set actually held.
 	want := []PreservedClassSplit{
 		{Class: "PINNED", Kept: 1, Evicted: 0},
 		{Class: "REPLAYABLE", Kept: 0, Evicted: 1},
@@ -60,16 +52,12 @@ func TestCompactionContractFromProjectsThePlan(t *testing.T) {
 			t.Errorf("preserved_classes[%d] = %+v, want %+v (resistance order)", i, c.PreservedClasses[i], w)
 		}
 	}
-	// Exactly one digest, and it is p2's — the EVICTABLE p3 earns none.
 	sum := sha256.Sum256([]byte("bbbb"))
 	if len(c.ReplayablePageDigests) != 1 || c.ReplayablePageDigests[0] != hex.EncodeToString(sum[:]) {
 		t.Errorf("replayable digests = %v, want exactly p2's digest (an EVICTABLE drop is unrecoverable and must carry none)", c.ReplayablePageDigests)
 	}
 }
 
-// TestCompactionContractFromOmitsAbsentClasses pins the "no vacuous row" rule: a class no page
-// carried must be absent, not reported as an all-zero split, which would read as a loss that
-// never happened.
 func TestCompactionContractFromOmitsAbsentClasses(t *testing.T) {
 	pages := []ctxplan.Page{
 		{ID: "a", Kind: ctxplan.KindTranscriptProse},
@@ -88,9 +76,6 @@ func TestCompactionContractFromOmitsAbsentClasses(t *testing.T) {
 	}
 }
 
-// TestCompactionContractFromNilWhenNothingEvicted pins the emission floor: a boundary that
-// dropped no page is not announced at all, so neither reader learns to ignore a routinely-empty
-// field.
 func TestCompactionContractFromNilWhenNothingEvicted(t *testing.T) {
 	pages, els := contractFixture()
 	if c := compactionContractFrom(pages, els, ctxplan.EvictionPlan{Keep: []string{"p1", "p2", "p3"}}); c != nil {
@@ -98,9 +83,6 @@ func TestCompactionContractFromNilWhenNothingEvicted(t *testing.T) {
 	}
 }
 
-// TestCompactionContractDigestsAreCapped pins the bound that keeps the record from inflating the
-// very response it exists to shrink: a shed far larger than the cap still yields at most
-// maxReplayablePageDigests handles.
 func TestCompactionContractDigestsAreCapped(t *testing.T) {
 	n := maxReplayablePageDigests + 10
 	var pages []ctxplan.Page
@@ -119,15 +101,11 @@ func TestCompactionContractDigestsAreCapped(t *testing.T) {
 	if len(c.ReplayablePageDigests) != maxReplayablePageDigests {
 		t.Errorf("digests = %d, want the cap %d", len(c.ReplayablePageDigests), maxReplayablePageDigests)
 	}
-	// The cap bounds the handle list, never the accounting: every evicted page's bytes count.
 	if c.PreservedClasses[0].Evicted != n {
 		t.Errorf("evicted count = %d, want %d — the digest cap must not shrink the split", c.PreservedClasses[0].Evicted, n)
 	}
 }
 
-// TestCompactionContractTakeIsOnce pins the TAKE-ONCE latch the file's header calls out against a
-// seen-set: the reporting turn CONSUMES the record, so a later turn on the same trace cannot
-// re-announce a boundary it never crossed — while a genuinely new boundary re-arms it.
 func TestCompactionContractTakeIsOnce(t *testing.T) {
 	s := &Server{}
 	first := &CompactionContract{ContractVersion: compactionContractVersion, EvictedByteCount: 11}
@@ -143,12 +121,10 @@ func TestCompactionContractTakeIsOnce(t *testing.T) {
 	if again := s.takeCompactionContract("t1"); again != nil {
 		t.Errorf("second take = %+v, want nil — the record must be consumed, not latched open", again)
 	}
-	// A new boundary on the same trace re-arms: take-once is per boundary, not per session.
 	s.noteCompactionContract("t1", &CompactionContract{ContractVersion: compactionContractVersion, EvictedByteCount: 22})
 	if got := s.takeCompactionContract("t1"); got == nil || got.EvictedByteCount != 22 {
 		t.Errorf("take after a second boundary = %+v, want the newer contract", got)
 	}
-	// A trace that never compacted is unaffected by another trace's boundary.
 	s.noteCompactionContract("t2", first)
 	if got := s.takeCompactionContract("t3"); got != nil {
 		t.Errorf("take on an unrelated trace = %+v, want nil", got)

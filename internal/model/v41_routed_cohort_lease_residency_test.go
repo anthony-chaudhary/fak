@@ -50,8 +50,6 @@ func (b *v41ResidentLeaseWitness) Free(x compute.Tensor) {
 	b.Backend.Free(x)
 }
 
-// Advertise the real acquisition requirements, but reject all arithmetic. This
-// fixture qualifies lease preparation and ownership only, never kernel parity.
 func (*v41ResidentLeaseWitness) V41RoutedSwiGLUAvailable() bool       { return true }
 func (*v41ResidentLeaseWitness) SupportsV41DeferredStatus(n int) bool { return n > 0 }
 func (*v41ResidentLeaseWitness) SupportsV41BF16Publish(n int) bool    { return n > 0 }
@@ -74,18 +72,12 @@ func (*v41ResidentLeaseWitness) V41ReadDeferred([]compute.V41DeferredStatus, []c
 	panic("readback during routed cohort acquisition")
 }
 
-// A cold gate must not evict this lease's older resident up/down weights while
-// acquiring its triple. The witness uses real checkpoint reads and a CPU owner
-// recorder; it makes no claim about physical I/O or device execution time.
 // fak-test:runtime fast est=10ms lane=default
 func TestV41RoutedCohortLeaseKeepsResidentDemand(t *testing.T) {
 	t.Setenv(v41DeferredBF16PublishEnv, "1")
 	t.Setenv(v41RoutedIDEnv, "0")
 	t.Setenv(v41RoutedFusedEnv, "0")
 	t.Setenv(v41LayerExpertBatchEnv, "1")
-	// Only lease admission runs: no constructor, forward, KV or router fixture
-	// is involved. Packed checkpoint bytes still take the actual source/staging
-	// path. The full arithmetic protocol has its own independent witness.
 	m := &Model{Cfg: Config{NumLayers: 1, HeadDim: v41KVLoraRank, HiddenSize: qkK, MoEIntermediateSize: qkK, NumExperts: 2}}
 	tier := NewExpertCheckpointTier(0)
 	names := func(expert int) [3]string {
@@ -105,8 +97,6 @@ func TestV41RoutedCohortLeaseKeepsResidentDemand(t *testing.T) {
 		}
 		stride := qkK * (qkK / blockWeights) * blockBytes
 		blob := make([]byte, 2*stride)
-		// Distinct payloads identify the selected and unrelated experts. These
-		// raw packed values are staged, never submitted to arithmetic.
 		for i := range blob {
 			blob[i] = byte(i/stride + 1)
 		}
@@ -137,7 +127,6 @@ func TestV41RoutedCohortLeaseKeepsResidentDemand(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					// Session cleanup must precede the shared ring's final close.
 					defer func() {
 						for _, session := range sessions {
 							session.Close()

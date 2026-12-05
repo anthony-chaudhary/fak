@@ -7,9 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/vdso"
 )
 
-// PromoteShellReadToInProcess attempts to execute a shell command in-process if it represents
-// an effect-free read operation (cat, head, tail), avoiding subprocess shell spawning (#11035).
-// Returns the structured ResultEnvelope, WireVerdict, and true if promoted; otherwise false.
 func (s *Server) PromoteShellReadToInProcess(ctx context.Context, tool, rawArgs, traceID string) (*ResultEnvelope, WireVerdict, bool) {
 	if !vdso.IsPromotableShellTool(tool) {
 		return nil, WireVerdict{}, false

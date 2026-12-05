@@ -1,9 +1,5 @@
 package gateway
 
-// uncachedPrefillCandidate describes an already-admissible replica in a single
-// coherent snapshot. CachedTokens must count confirmed reusable prompt tokens,
-// not message segments, optimistic routing observations, or cache capacity.
-// PendingTokens counts uncached prefill work already reserved on this replica.
 type uncachedPrefillCandidate struct {
 	Worker        string
 	CachedTokens  int
@@ -18,11 +14,6 @@ type uncachedPrefillChoice struct {
 	PeakTokens      int
 }
 
-// chooseUncachedPrefill minimizes the projected fleet peak after assigning one
-// request. Ties prefer lower selected-replica load, then lexical worker identity.
-// Unknown or invalid metadata declines the entire snapshot so callers can retain
-// their existing policy rather than silently treating missing work as free.
-// This pure scorer does not reserve work, establish residency, or change routing.
 func chooseUncachedPrefill(promptTokens int, promptKnown bool, candidates []uncachedPrefillCandidate) (uncachedPrefillChoice, bool) {
 	if !promptKnown || promptTokens < 0 || len(candidates) == 0 {
 		return uncachedPrefillChoice{}, false
@@ -38,8 +29,6 @@ func chooseUncachedPrefill(promptTokens int, promptKnown bool, candidates []unca
 			return uncachedPrefillChoice{}, false
 		}
 		seen[c.Worker] = struct{}{}
-		// Decline unrepresentable projections instead of wrapping or collapsing
-		// distinct excessive loads into a saturated tie.
 		if c.PendingTokens > maxInt-(promptTokens-c.CachedTokens) {
 			return uncachedPrefillChoice{}, false
 		}

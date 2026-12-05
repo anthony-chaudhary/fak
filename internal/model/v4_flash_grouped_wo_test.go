@@ -7,11 +7,6 @@ import (
 	"testing"
 )
 
-// v4_flash_grouped_wo_test.go — witnesses for the grouped-geometry derivation of
-// DeepSeek V4 Flash's `attn.wo_a.weight`. The official pipinned config admits
-// o_groups=8 and o_lora_rank=1024; the published flat weight is [8192, 4096],
-// whose grouped view is [8, 1024, 4096].
-
 const flashGroupedWoName = "layers.0.attn.wo_a.weight"
 
 func TestV4GroupedWoAOfficialShapeYieldsGroupedGeometry(t *testing.T) {
@@ -158,7 +153,6 @@ func TestV4GroupedWoAExtractsGroupRowsDeterministically(t *testing.T) {
 				t.Fatalf("group %d value[%d] = %v, want %v (row-major offset %d)", group, i, got[i], float32(start+i), start)
 			}
 		}
-		// The sub-slice must alias the flat payload, never copy it.
 		if len(got) > 0 && &got[0] != &flat[start] {
 			t.Fatalf("group %d did not alias flat[%d]", group, start)
 		}

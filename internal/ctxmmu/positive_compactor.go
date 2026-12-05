@@ -62,8 +62,6 @@ var refusalTokens = []string{
 	"action refused",
 }
 
-// CompactPositiveState sheds rejected tool call attempts, error banners, and apology
-// clutter while preserving the original goal, verified facts, and the latest active affordance.
 func CompactPositiveState(turns []TurnRecord, originalGoal string) *PositiveCompactedHistory {
 	goal := strings.TrimSpace(originalGoal)
 	if goal == "" {
@@ -114,8 +112,6 @@ func CompactPositiveState(turns []TurnRecord, originalGoal string) *PositiveComp
 		}
 	}
 
-	// Step 2: Correlate assistant tool calls with tool results.
-	// A tool call attempt that failed or was refused causes both the call and result to be shed.
 	changed := true
 	for changed {
 		changed = false

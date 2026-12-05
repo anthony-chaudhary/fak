@@ -7,10 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// tierRecordingBackend is the smallest device stand-in for the Q4_K single-residency witness: the
-// cpu-ref oracle for every op, but with UploadDtype advertised (so useHALQ4KWeights selects the
-// device Q4_K path) and a settable Tier() (so the test can present an integrated: APU or a
-// discrete: GPU without hardware).
 type tierRecordingBackend struct {
 	compute.Backend
 	tier         string
@@ -26,13 +22,6 @@ func (b *tierRecordingBackend) Caps() compute.Caps {
 
 func (b *tierRecordingBackend) Tier() string { return b.tier }
 
-// TestWeightHALQ4KDropsHostCopyOnlyOnIntegratedSingleResidency proves the release gate: the host
-// packed Q4_K bytes are dropped ONLY when the session is HAL-Q4K routed AND the device reports an
-// integrated: (unified-memory) tier AND the FAK_Q4K_FREE_CPU knob is on. A cpu-ref / discrete /
-// lazy tensor keeps its host copy, and the release is idempotent (a second call cannot resurrect
-// a stale copy). FAK_Q4K_FREE_CPU=device extends the release to a discrete device-memory backend
-// for dense weights held by the model-lifetime residency.
-//
 // fak-test:runtime fast est=50ms
 func TestWeightHALQ4KDropsHostCopyOnlyOnIntegratedSingleResidency(t *testing.T) {
 	const out, in = 8, 256
@@ -58,7 +47,6 @@ func TestWeightHALQ4KDropsHostCopyOnlyOnIntegratedSingleResidency(t *testing.T) 
 		if len(qt.raw) != 0 {
 			t.Fatalf("host raw retained (%d bytes) on integrated single residency", len(qt.raw))
 		}
-		// Idempotent: a second staging (cache hit) leaves nil raw and never re-materializes.
 		s.weightHALQ4K("dense.weight", qt)
 		if len(qt.raw) != 0 {
 			t.Fatalf("second call resurrected %d host bytes", len(qt.raw))

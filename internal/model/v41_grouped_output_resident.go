@@ -12,8 +12,6 @@ type v41GroupedResidentOps struct {
 	status compute.V41DeferredStatusBackend
 }
 
-// Capability admission is read-only. In particular the existing deferred-BF16
-// disable switch still chooses the synchronous path before any chain mutation.
 func v41GroupedResidentCapabilities(backend compute.Backend, rank, dim int) (v41GroupedResidentOps, bool) {
 	rows, ok := backend.(compute.V41RowLogBackend)
 	if !ok || !rows.V41RowLogAvailable() {
@@ -35,14 +33,6 @@ type v41GroupedResidentStats struct {
 	upload, readback int64
 }
 
-// v41GroupedResident executes the selected full-profile wo_a -> concat -> wo_b
-// chain. Cached weights are borrowed. All temporaries remain live until their
-// last consumer and status fence; no intermediate activation returns to host.
-// The first fence reads only wo_a statuses in group order. wo_b never executes
-// after a failed group. The second fence validates wo_b and reads its one row.
-// Later independent group operations may be recorded before an earlier group's
-// arithmetic verdict is known; on a later failure, prior verdicts are drained
-// first so an earlier arithmetic failure remains primary.
 func (s *Session) v41GroupedResident(ops v41GroupedResidentOps, weights []func() compute.Tensor, outputWeight func() compute.Tensor, input []float32, rank, dim int, protected []compute.Tensor, stage *string, stats *v41GroupedResidentStats) (result []float32, err error) {
 	var owned []compute.Tensor
 	borrowed := append([]compute.Tensor(nil), protected...)
@@ -130,8 +120,6 @@ func (s *Session) v41GroupedResident(ops v41GroupedResidentOps, weights []func()
 				x.Shape = []int{n}
 				p, status, cause := ops.status.V41BF16PublishDeferred(x, compute.V41BF16PublishGroupedOutputProjection)
 				fresh := own(p)
-				// A malformed or aliased record cannot be passed to the consuming
-				// reader. Claim only distinct storage owned by this backend for cleanup.
 				recordFresh := own(status.Record)
 				recordValid := recordFresh && status.Kind == compute.V41DeferredBF16Publish && status.Count == n && status.Site == compute.V41BF16PublishGroupedOutputProjection && status.Records <= 1 && valid(status.Record, 4)
 				if recordValid {

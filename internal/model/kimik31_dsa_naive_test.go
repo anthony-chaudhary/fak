@@ -1,22 +1,5 @@
 package model
 
-// kimik31_dsa_naive_test.go — the independent float64 transcription of the
-// Kimi-K3.1 Gated DSA recurrence (ticket 1611-kimi-k31 leaf L6 parity
-// witness). It re-derives the whole layer from the pinned contract
-// (kimik31_dsa.go header: llama.cpp kimi-k31.cpp build_dsa_layer) with its
-// OWN matvec/norms/relu/top-k/softmax/sigmoid in float64 and serial
-// accumulation — sharing no helper code with the oracle (not even
-// kdaMatVecMul), so agreement within tolerance cross-checks the recurrence
-// itself. It mirrors the oracle's pinned op order (projections serial; K
-// absorption over the nope dim; indexer heads outer/dims inner with
-// non-positive ReLU terms skipped; attention cells ascending; value
-// projection inner product before the weighted sum). F32->F64 weight
-// conversion is exact, so both sides consume identical numbers.
-//
-// No runnable reference dump exists yet (no staged K3.1 artifact — PF-11
-// stays gated on staging, as the study records); this transcription is the
-// contract pin the study's witness bar calls for in that case.
-
 import (
 	"math"
 	"math/rand"
@@ -102,8 +85,6 @@ func naiveDSALayerNorm(x, w, b []float64, eps float64) []float64 {
 	return out
 }
 
-// naiveDSATopK ranks by (score desc, index asc) — the same documented
-// deterministic tie-break as SelectKimiK31DSATopK.
 func naiveDSATopK(scores []float64, topK int) []int {
 	n := len(scores)
 	if n == 0 || topK <= 0 {
@@ -149,9 +130,6 @@ func naiveDSASoftmax(s []float64) {
 
 func naiveDSASigmoid(z float64) float64 { return 1.0 / (1.0 + math.Exp(-z)) }
 
-// naiveKimiK31DSASequence runs T tokens causally through the Gated DSA
-// recurrence in float64; it returns per-token outputs ([T x Hidden]) and
-// per-token selections.
 func naiveKimiK31DSASequence(g naiveDSAGeom, w naiveDSAWeights, xSeq []float64, T int) ([][]float64, [][]int) {
 	headK := g.Nope + g.Rope
 	latentDim := g.KL + g.Rope
@@ -246,8 +224,6 @@ func naiveKimiK31DSASequence(g naiveDSAGeom, w naiveDSAWeights, xSeq []float64, 
 	return outs, sels
 }
 
-// naiveDSAFromOracle converts a validated oracle param set into the naive
-// transcription's geometry + weights (exact f32->f64).
 func naiveDSAFromOracle(p *KimiK31DSAParams) (naiveDSAGeom, naiveDSAWeights) {
 	g := naiveDSAGeom{
 		NH: p.NumHeads, QL: p.QLoRA, KL: p.KVLoRA, Nope: p.QkNope, Rope: p.QkRope,
@@ -299,10 +275,6 @@ func TestKimiK31DSAStepMatchesNaiveTranscription(t *testing.T) {
 	}
 }
 
-// TestKimiK31DSASelectionAgreesAcrossPrecision pins the top-k selection at
-// the fixture level: the float64 transcription's selection (well-separated
-// boundary, asserted) must drive the oracle's shared-indexer entry point to
-// the SAME output as the oracle's internal float32 selection.
 func TestKimiK31DSASelectionAgreesAcrossPrecision(t *testing.T) {
 	p := dsaTinyParams(1611, false)
 	if err := ValidateKimiK31DSAParams(p); err != nil {
@@ -334,11 +306,6 @@ func TestKimiK31DSASelectionAgreesAcrossPrecision(t *testing.T) {
 	}
 }
 
-// TestKimiK31DSAKvBDualFormBitEqual proves the combined kv_b_proj slab and
-// the split k_b/v_b halves are interchangeable through the real kernel:
-// slicing the combined slab per head (the SGLang unflatten/split layout,
-// head h block = rows [h*(nope+v), (h+1)*(nope+v)), first nope rows K, rest
-// V) must reproduce the split-form outputs BIT-for-bit.
 func TestKimiK31DSAKvBDualFormBitEqual(t *testing.T) {
 	base := dsaTinyParams(99, true)
 	if err := ValidateKimiK31DSAParams(base); err != nil {
@@ -347,13 +314,11 @@ func TestKimiK31DSAKvBDualFormBitEqual(t *testing.T) {
 	nope, v, kl := base.QkNope, base.VDim, base.KVLoRA
 	block := nope + v
 
-	// Build the combined slab [NH*block x KL] from the split halves.
 	slab := make([]float32, base.NumHeads*block*kl)
 	for h := 0; h < base.NumHeads; h++ {
 		copy(slab[(h*block)*kl:(h*block+nope)*kl], base.WKb[(h*nope)*kl:(h*nope+nope)*kl])
 		copy(slab[(h*block+nope)*kl:(h*block+block)*kl], base.WVb[(h*v)*kl:(h*v+v)*kl])
 	}
-	// Split it back out, exactly as SGLang's post-load hook does.
 	splitP := *base
 	splitP.WKb = make([]float32, base.NumHeads*nope*kl)
 	splitP.WVb = make([]float32, base.NumHeads*v*kl)

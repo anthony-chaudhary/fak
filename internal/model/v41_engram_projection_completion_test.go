@@ -156,8 +156,6 @@ func engramProjectionCompletionBits(a, b []float32) bool {
 	return true
 }
 
-// A real full-stream injection must not publish after selected projection
-// unwinding. This is a reduced consumer witness, not a complete Session forward.
 // fak-test:runtime fast est=500ms lane=default
 func TestV41EngramProjectionCompletion(t *testing.T) {
 	v41SelectedRetirementCPU(t)
@@ -187,7 +185,6 @@ func TestV41EngramProjectionCompletion(t *testing.T) {
 						}
 						b.armed = false
 						s.Close()
-						// Cleanup Goexit can interrupt the existing reverse-Free loop.
 						for _, x := range []compute.Tensor{b.output, b.activation} {
 							if x.Buf() != nil && b.frees[x.Buf()] == 0 {
 								b.Free(x)

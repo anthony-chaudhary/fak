@@ -9,22 +9,12 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41ExpertFaultIn binds immutable admitted checkpoint extents, not copied
-// payloads. Its reader must remain immutable and open for the model-weight
-// lifetime (bind the checkpoint's closer with SetWeightCloser). Registration
-// does not qualify an artifact or lift the V4.1 loader/numerical admission gates.
 type v41ExpertFaultIn struct {
 	r                         io.ReaderAt
 	weightOffset, scaleOffset int64
 	weightBytes, scaleBytes   int
 }
 
-// installV41ExpertQuantSource registers one MXFP4 projection without payload I/O.
-// stagingBytes is the explicit packed HOST staging cap shared by every source
-// registered on this model; it excludes caller activations, backend allocations
-// and descriptor metadata. The existing device-byte-in kernel is synchronous;
-// only one source projection can borrow the staging slab at a time. This is a
-// stream-through first-light seam, not an expert cache or device-memory planner.
 func installV41ExpertQuantSource(weightName, scaleName string, we, se stEntry,
 	r io.ReaderAt, dataBase, sourceBytes int64, stagingBytes int, m *Model) error {
 	if m == nil || !m.Cfg.IsDeepSeekV41() {
@@ -100,8 +90,6 @@ func v41ExpertSourceExtent(e stEntry, want int, base, size int64) (int64, error)
 }
 
 func (m *Model) v41ExpertFaultMatmul(name string, store *v41ExpertDeviceInstall, w *v41ExpertDeviceWeight, be compute.Backend, x []float32) ([]float32, error) {
-	// Refuse a new fault once close starts; an admitted call pins its ReaderAt
-	// through the synchronous kernel, including every error/panic exit.
 	if !m.holdModelWeights() {
 		return nil, v4QuantMetadataf("V4.1 source matmul %s: model closing or closed", name)
 	}

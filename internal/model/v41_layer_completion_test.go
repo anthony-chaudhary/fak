@@ -17,8 +17,6 @@ func TestV41LayerCohortPreservesIncompleteUnwind(t *testing.T) {
 			t.Setenv("GODEBUG", os.Getenv("GODEBUG")+",panicnil="+mode)
 			for _, fault := range []string{"nil", "nonnil", "goexit", "error", "success"} {
 				t.Run(fault, func(t *testing.T) {
-					// Control-flow fixture only: the owner-less scope forces real
-					// routed preparation to decline without tensors or lease holds.
 					m := &Model{Cfg: Config{NumLayers: 1, HiddenSize: 1}}
 					scope := &backendExecutionScope{live: true}
 					backend := compute.Default()
@@ -29,8 +27,6 @@ func TestV41LayerCohortPreservesIncompleteUnwind(t *testing.T) {
 					prepared, scalarCalls, finishCalls := 0, 0, 0
 					for i := range lanes {
 						s := &Session{M: m, Backend: backend, backendExecutionScope: scope}
-						// Without a routed callback the cohort takes its early fallback
-						// and never reaches the grouped prepare this fixture pins.
 						s.v41Forward = &v41ForwardState{callbackOwner: s, routedExpert: func(int, string, []float32, float32) ([]float32, v41RoutedExpertOutcome, error) {
 							return nil, v41RoutedExpertDeclined, nil
 						}}
@@ -52,9 +48,6 @@ func TestV41LayerCohortPreservesIncompleteUnwind(t *testing.T) {
 						cancellations++
 						receipt.atLane(lane)
 						if cancellations == 5 {
-							// Two initial checks and two survivor checks precede the
-							// prepare-decline fallback. The groups defer is installed
-							// before prepare and remains active at this fifth check.
 							atDeclinedFallback = true
 							badStage = lane != 0 || prepared != 2 || scalarCalls != 0 || finishCalls != 0 || scope.owner != nil
 							for _, tx := range txs {

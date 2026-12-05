@@ -1,10 +1,5 @@
 package gateway
 
-// Witness for issue #14451: two tenants on the OpenAI and Anthropic routes,
-// including one cancelled stream — ledger rows exist for every request, the
-// principal is never client-forgeable, per-tenant sums match the response
-// usage fields, the hash chain verifies, and rows survive a restart.
-
 import (
 	"encoding/json"
 	"net/http"
@@ -18,8 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// newUsageLedgerTestServer wires a minimal Server with metrics and a ledger
-// file under t.TempDir().
 func newUsageLedgerTestServer(t *testing.T) (*Server, *UsageLedger, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -91,7 +84,6 @@ func TestUsageLedgerTwoTenantReplay(t *testing.T) {
 		target.CachedPromptTokens += int64(tr.usage.CachedPromptTokens())
 		target.TotalTokens += int64(tr.usage.TotalTokens)
 	}
-	// Export surface: whole-file sums_by_principal equals the replay totals.
 	rep := s.usageLedgerReport(usageLedgerDefaultN)
 	if !rep.Enabled || !rep.ChainOK {
 		t.Fatalf("report enabled/chain_ok = %v/%v, want true/true", rep.Enabled, rep.ChainOK)
@@ -103,8 +95,6 @@ func TestUsageLedgerTwoTenantReplay(t *testing.T) {
 		t.Fatalf("export tenant-b sums = %+v, want %+v", got, wantB)
 	}
 
-	// Restart continuation: reopen the file, the chain still verifies, and the
-	// next row resumes seq + prev_hash from the recovered head.
 	l2, err := OpenUsageLedger(path)
 	if err != nil {
 		t.Fatalf("reopen after restart: %v", err)
@@ -132,21 +122,14 @@ func TestUsageLedgerTwoTenantReplay(t *testing.T) {
 	}
 }
 
-// TestUsageLedgerPrincipalNotClientForgeable drives the REAL auth seam: two
-// keyset keys, and tenant-b presents tenant-a's pre-claimed trace id plus a
-// spoofed X-Fak-Principal header. The ledger row must attribute to the
-// presenting key, never to the claimed identity.
 func TestUsageLedgerPrincipalNotClientForgeable(t *testing.T) {
 	s, _, path := newUsageLedgerTestServer(t)
 	s.keyset = newKeyset(map[string]string{"key-a": "tenant-a", "key-b": "tenant-b"})
-	// Tenant-a claims the trace id first (first-writer-wins ownership table).
 	s.bindTraceOwner("trace-spoof", "tenant-a")
 
 	var sawPrincipal string
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sawPrincipal = principalFromContext(r.Context())
-		// The route boundary captures the principal exactly as the migrated
-		// handlers do, then funnels the turn.
 		s.logInferenceTurnAs("trace-spoof", "openai_chat_completions", false,
 			agent.Usage{PromptTokens: 11, CompletionTokens: 2, TotalTokens: 13}, "stop",
 			time.Millisecond, false, false, principalFromContext(r.Context()))
@@ -175,8 +158,6 @@ func TestUsageLedgerPrincipalNotClientForgeable(t *testing.T) {
 	}
 }
 
-// TestUsageLedgerExportEndpoint exercises GET /v1/fak/usage/ledger: last-N
-// rows, whole-file sums_by_principal, chain_ok.
 func TestUsageLedgerExportEndpoint(t *testing.T) {
 	s, _, _ := newUsageLedgerTestServer(t)
 	s.logInferenceTurnAs("t-a", "openai_chat_completions", false,
@@ -211,8 +192,6 @@ func TestUsageLedgerExportEndpoint(t *testing.T) {
 	}
 }
 
-// TestUsageLedgerTamperDetected flips one stored token axis and requires the
-// chain to break at that row.
 func TestUsageLedgerTamperDetected(t *testing.T) {
 	s, _, path := newUsageLedgerTestServer(t)
 	s.logInferenceTurnAs("t1", "openai_chat_completions", false,
@@ -240,14 +219,11 @@ func TestUsageLedgerTamperDetected(t *testing.T) {
 	if err := VerifyUsageLedgerFile(path); err == nil {
 		t.Fatal("tampered chain verified clean; want a break")
 	}
-	// A corrupted chain must refuse to extend (fail-closed at Open).
 	if _, err := OpenUsageLedger(path); err == nil {
 		t.Fatal("corrupt ledger opened; want refusal")
 	}
 }
 
-// TestUsageLedgerOffLeavesRequestPathUnchanged pins Law A2: with no ledger
-// enabled the funnel runs clean and writes nothing.
 func TestUsageLedgerOffLeavesRequestPathUnchanged(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "usage-ledger.jsonl")

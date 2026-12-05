@@ -71,8 +71,6 @@ func TestV41SequencePositionCommittedHistory(t *testing.T) {
 	if !reflect.DeepEqual(before, s.v41Forward.history) {
 		t.Fatal("failed token changed committed history")
 	}
-	// The full-prefill transaction appends provisional history before selected
-	// embedding work. Observe that work, refuse it, and require rollback.
 	fault := errors.New("selected embedding failure after history append")
 	calls := 0
 	priorGather := s.v41Forward.gatherOps
@@ -92,7 +90,6 @@ func TestV41SequencePositionCommittedHistory(t *testing.T) {
 	if !reflect.DeepEqual(before, s.v41Forward.history) {
 		t.Fatal("selected failure did not restore committed history")
 	}
-	// Rebinding an already-diverged committed branch is deliberately refused.
 	if err := saved.Restore(s); err == nil {
 		t.Fatal("diverged restore accepted")
 	}

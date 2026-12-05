@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// qwen35MoEHybridTestCfg is the qwen35HybridTestCfg Gated-DeltaNet hybrid with a routed
-// MoE FFN plus the gated shared expert (qwen3_5_moe, e.g. Qwen3.6-35B-A3B), shrunk.
 func qwen35MoEHybridTestCfg() Config {
 	cfg := qwen35HybridTestCfg()
 	cfg.ModelType = "qwen3_5_moe_text"
@@ -19,9 +17,6 @@ func qwen35MoEHybridTestCfg() Config {
 	return cfg
 }
 
-// newSyntheticQwen35MoEHybrid builds NewSynthetic's hybrid layout with every dense MLP
-// replaced by a router, NumExperts routed SwiGLU experts and the singular qwen3_5_moe
-// shared expert + sigmoid gate, so moeFFN's routed sum and qwen35SharedExpert both run.
 func newSyntheticQwen35MoEHybrid(cfg Config) *Model {
 	nH, nKV, hd := cfg.NumHeads, cfg.NumKVHeads, cfg.HeadDim
 	H, I, V, E, SI := cfg.HiddenSize, cfg.expertIntermediate(), cfg.VocabSize, cfg.NumExperts, cfg.SharedIntermediateSize
@@ -95,13 +90,6 @@ func newQuantQwen35MoEHybrid(t *testing.T) *Model {
 var qwen35MoEPromptA = []int{3, 7, 11, 5, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71}
 var qwen35MoEPromptB = []int{2, 13, 89, 41, 8, 77, 30, 64, 9, 15, 50, 21, 33, 44, 6, 90}
 
-// TestQwen35MoEHybridQuantBatchedPrefillMatchesTokenLoop mirrors
-// TestQwen35HybridQuantBatchedPrefillMatchesTokenLoop for qwen3_5_moe: the batched Q8
-// hybrid lane (attention/linear-attention batched, routed+shared FFN per row) matches the
-// per-token tokenHiddenQ loop across a fresh prefill and a second prefill appended at a
-// non-zero base (restored conv/recurrent state). The tolerance is the established Q8
-// panel-vs-GEMV drift of the dense hybrid's own gate; the FFN sublayer itself is pinned
-// bit-for-bit by TestQwen35MoERowFFNQMatchesTokenLoopSublayer. [SW-VERIFIED, synthetic]
 // fak-test:runtime fast est=100ms lane=default
 func TestQwen35MoEHybridQuantBatchedPrefillMatchesTokenLoop(t *testing.T) {
 	m := newQuantQwen35MoEHybrid(t)
@@ -142,11 +130,6 @@ func TestQwen35MoEHybridQuantBatchedPrefillMatchesTokenLoop(t *testing.T) {
 	assertLinearAttnCacheQuantClose(t, "qwen3_5_moe q8 batched prefill", ref.Cache.linear, got.Cache.linear)
 }
 
-// TestQwen35MoERowFFNQMatchesTokenLoopSublayer pins the per-row FFN bit-for-bit: for P
-// distinct residual rows, prefillQwen35RowFFNQ must equal an independently assembled token
-// loop PreNorm sublayer (post_attention_layernorm normCfg, moeFFN routed sum + gated shared
-// expert on the q8Kernel tokenHiddenQ selects for a Q8 MoE session). Rows route to
-// different experts, so feeding one row's normed input to every row's FFN fails here.
 // fak-test:runtime fast est=50ms lane=default
 func TestQwen35MoERowFFNQMatchesTokenLoopSublayer(t *testing.T) {
 	m := newQuantQwen35MoEHybrid(t)
@@ -206,9 +189,6 @@ func intsEqual(a, b []int) bool {
 	return true
 }
 
-// TestQwen35MoEHybridQuantPrefillTakesBatchedLane proves Prefill routes qwen3_5_moe to the
-// batched hybrid lane: the batched linear recurrence and per-row FFN phases are recorded,
-// and blockStep's mlp_decode (once per token x layer on the token loop) never runs.
 // fak-test:runtime fast est=30ms lane=default
 func TestQwen35MoEHybridQuantPrefillTakesBatchedLane(t *testing.T) {
 	m := newQuantQwen35MoEHybrid(t)
@@ -231,9 +211,6 @@ func TestQwen35MoEHybridQuantPrefillTakesBatchedLane(t *testing.T) {
 	}
 }
 
-// TestQwen35MoEHybridObserversKeepTokenLoop: a hidden-state tap or an enabled residual hook
-// is invoked only inside blockStep, so a qwen3_5_moe session carrying one keeps the token
-// loop (mlp_decode once per token x layer) and the hook still fires per token x layer.
 // fak-test:runtime fast est=250ms lane=default
 func TestQwen35MoEHybridObserversKeepTokenLoop(t *testing.T) {
 	prompt := qwen35MoEPromptA
@@ -272,10 +249,6 @@ func TestQwen35MoEHybridObserversKeepTokenLoop(t *testing.T) {
 	})
 }
 
-// newQ4KQwen35MoEHybrid is the qwen3_5_moe hybrid at qwen35HybridQ4KTestCfg's Q4_K-legal
-// geometry (every reduction dim a multiple of 256). Full-attention v/o and every routed
-// and shared expert gate/up are resident Q4_K; q/k, linear_attn.*, the router and every
-// down projection resolve through sessionQ4KKernel's Q8 minority, as on a q4_k_m GGUF.
 func newQ4KQwen35MoEHybrid(t *testing.T, mutate func(*Config)) *Model {
 	t.Helper()
 	cfg := qwen35HybridQ4KTestCfg()
@@ -314,12 +287,6 @@ func newQ4KQwen35MoEHybrid(t *testing.T, mutate func(*Config)) *Model {
 	return m
 }
 
-// TestQwen35MoEHybridQ4KBatchedPrefillMatchesTokenLoop checks the mixed resident-Q4_K
-// hybrid across fresh and appended prefills. The strict leg matches the Q8 minority's
-// scalar decode and legacy prefill reductions; legacy GEMM alone does not select that
-// decode reduction. Native Q8 minority legs retain the existing 0.9999 cosine contract.
-// Q4_K activation quantization is disabled in every leg to isolate Q8 reduction drift;
-// these are not full configured-Q4_K decode qualification. [SW-VERIFIED, synthetic]
 // fak-test:runtime fast est=2.2s lane=default
 func TestQwen35MoEHybridQ4KBatchedPrefillMatchesTokenLoop(t *testing.T) {
 	oldSDOT := q4kSDOTForce
@@ -336,11 +303,6 @@ func TestQwen35MoEHybridQ4KBatchedPrefillMatchesTokenLoop(t *testing.T) {
 			t.Fatal("premise broken: the Q4_K MoE token loop does not run sessionQ4KKernel")
 		}
 		got.PhaseProfiler = NewPhaseProfiler()
-		// Synthetic-fixture ceilings, not analytical roundoff or model-quality bounds.
-		// Across native AVX-512 legacy and AVX2 tiled reductions, measured scaled
-		// maxima are 0.03438 logits, 0.01918 K and 0.04095 V. Recurrent-state
-		// max absolute error is 6.834e-5; conv stays below the original 1e-5 bar.
-		// Cosine and greedy-token agreement remain separate gates.
 		const nativeLogitScaledTol, nativeKScaledTol, nativeVScaledTol = 0.04, 0.02, 0.05
 		const nativeRecurrentAbsTol = 1e-4
 		check := func(label string, want, have []float32, nativeScaledTol, nativeAbsTol float64) {
@@ -442,9 +404,6 @@ func TestQwen35MoEHybridQ4KBatchedPrefillMatchesTokenLoop(t *testing.T) {
 	})
 }
 
-// TestQwen35MoEHybridQ4KPrefillTakesBatchedLane proves resident-Q4_K Prefill and
-// PrefillNoLogits route qwen3_5_moe to the batched hybrid lane (no blockStep FFN, one
-// per-row FFN pass per layer), and that tap / residual-hook sessions keep the token loop.
 // fak-test:runtime fast est=1s lane=default
 func TestQwen35MoEHybridQ4KPrefillTakesBatchedLane(t *testing.T) {
 	prompt := qwen35MoEPromptA
@@ -493,13 +452,6 @@ func TestQwen35MoEHybridQ4KPrefillTakesBatchedLane(t *testing.T) {
 	})
 }
 
-// TestQwen35MoEHybridViaMMMatchesTokenLoop is the host-independent witness for the Metal
-// hybrid twin's qwen3_5_moe arm: drive the backend-agnostic core prefillQwen35HybridViaMM
-// with the CPU Q8 mm TestQwen35HybridViaMMMatchesCPUTemplate uses, and require logits, KV and
-// linear state to match both the per-token tokenHiddenQ loop and the proven batched Q8 hybrid
-// (prefillQwen35HybridQHidden), with the routed FFN taken per row once per layer. What this
-// cannot witness off-device is the GPU f16 GEMM and the darwin wiring around the core.
-// [SW-VERIFIED, synthetic; Metal runtime not exercised]
 // fak-test:runtime fast est=30ms lane=default
 func TestQwen35MoEHybridViaMMMatchesTokenLoop(t *testing.T) {
 	m := newQuantQwen35MoEHybrid(t)
@@ -548,10 +500,6 @@ func TestQwen35MoEHybridViaMMMatchesTokenLoop(t *testing.T) {
 	assertKVCacheQuantClose(t, "qwen3_5_moe via-mm core vs Q8 template", tmpl.Cache, got.Cache)
 }
 
-// TestQwen35MetalHybridMoEKeepsTokenLoop pins the Metal route's MoE session half: the
-// cfg-only metalQwen35HybridPrefillOK admits qwen3_5_moe, so a session carrying a tap or a
-// residual hook must be held on the token loop by qwen35MetalHybridMoEKeepsTokenLoop, while
-// the dense hybrid's Metal routing is never affected by it.
 // fak-test:runtime fast est=250ms lane=default
 func TestQwen35MetalHybridMoEKeepsTokenLoop(t *testing.T) {
 	m := newQuantQwen35MoEHybrid(t)

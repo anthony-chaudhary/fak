@@ -51,8 +51,6 @@ func TestV41StepActivationTrace(t *testing.T) {
 		t.Fatal("step did not commit its token exactly once")
 	}
 
-	// Hold no handle on the artifact: Windows refuses to rename the next
-	// publication over an open file.
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -166,7 +164,6 @@ func TestV41StepActivationTrace(t *testing.T) {
 		if projected.ActivationCapture != nil || !slices.Equal(projected.InputTokens, full) {
 			t.Fatal("full forward projection fabricated a Step identity or discarded the prefix")
 		}
-		// Shared fixture arithmetic establishes software self parity only.
 		tolerance := computetrace.ActivationTolerance{Atol: 1e-6, Rtol: 1e-6}
 		if r := computetrace.CompareActivationTraces(projected, a, tolerance); r.Verdict != computetrace.TraceEqual || r.ComparedSamples == 0 {
 			t.Fatalf("full forward and incremental samples differ: verdict=%s first=%v", r.Verdict, r.Divergent)
@@ -247,7 +244,6 @@ func TestV41StepActivationTrace(t *testing.T) {
 	})
 }
 
-// This reuses checked host-resident cohort fixtures; it is software evidence.
 // fak-test:justify why=regression when=changed:internal/model/**
 // fak-test:runtime fast est=1s lane=default
 func TestV41StepActivationTraceCohort(t *testing.T) {

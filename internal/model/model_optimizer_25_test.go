@@ -15,7 +15,6 @@ func TestNVFP4FP8BlockQDQ_FP8ScalarRoundTrip(t *testing.T) {
 		}
 	}
 
-	// Saturation above 448.0.
 	if dq := DequantizeFP8E4M3(QuantizeFP8E4M3(1000.0)); dq != 448.0 {
 		t.Fatalf("expected saturation to 448.0, got %g", dq)
 	}
@@ -23,7 +22,6 @@ func TestNVFP4FP8BlockQDQ_FP8ScalarRoundTrip(t *testing.T) {
 		t.Fatalf("expected saturation to -448.0, got %g", dq)
 	}
 
-	// NaN propagation.
 	if dq := DequantizeFP8E4M3(QuantizeFP8E4M3(float32(math.NaN()))); !math.IsNaN(float64(dq)) {
 		t.Fatalf("expected NaN, got %g", dq)
 	}
@@ -55,7 +53,6 @@ func TestNVFP4FP8BlockQDQ_E2M1RoundToEven(t *testing.T) {
 }
 
 func TestNVFP4FP8BlockQDQ_Block16TwoLevelScale(t *testing.T) {
-	// 32 elements = 2 blocks of 16.
 	input := make([]float32, 32)
 	for i := 0; i < 16; i++ {
 		input[i] = float32(i-8) * 0.25
@@ -85,7 +82,6 @@ func TestNVFP4FP8BlockQDQ_Block16TwoLevelScale(t *testing.T) {
 		}
 	}
 
-	// Zero block must not produce NaN.
 	zeros := make([]float32, 16)
 	zt, err := QuantizeNVFP4Block16(zeros, 0)
 	if err != nil {
@@ -101,7 +97,6 @@ func TestNVFP4FP8BlockQDQ_Block16TwoLevelScale(t *testing.T) {
 		}
 	}
 
-	// Invalid length rejected.
 	if _, err := QuantizeNVFP4Block16(make([]float32, 15), 0); err == nil {
 		t.Fatal("expected error for non-multiple-of-16 length")
 	}

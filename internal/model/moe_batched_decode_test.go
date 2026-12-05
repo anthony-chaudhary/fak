@@ -7,19 +7,6 @@ import (
 	"testing"
 )
 
-// TestMoEFFNBatchedMatchesLoop pins the Mixtral/Qwen3-MoE decode lever: moeFFN.apply's
-// resident-host batched path (hostBatchedGLMExperts, ONE parFor per projection across the
-// top-k experts) is BIT-IDENTICAL to the per-expert loop it replaces. This is the moeFFN
-// analogue of TestBatchedExpertDeltaMatchesLoop (the primitive-level test) — it drives the
-// FULL moeFFN.apply dispatch with a residentKernel and resident q4kw/kqw experts, so it
-// proves the WIRING (mat.(residentKernel) gate + xn []float32 + hostBatchedGLMExperts) routes
-// a Qwen3.6-style q4_k_m checkpoint (gate/up Q4_K in q4kw, down Q6_K in kqw) through the
-// batched path, and that the result equals the expert-loop delta.
-//
-// The reference is the same q4kMatRows/kQuantMatRows reduction moeFFN's expertSwiGLU loop
-// runs through residentMatRows, accumulated in route order — so max|Δ| must be exactly 0.
-// (The Metal sessionQ4KKernel batched path — q4kFusedMLPBatch — is device-only, so its parity
-// is the on-device decode token-match gate, not this host unit test.)
 func TestMoEFFNBatchedMatchesLoop(t *testing.T) {
 	const H, MI, E, K = 256, 256, 6, 2 // dims in multiples of qkK (256); realistic top-k
 	cfg := Config{
@@ -51,9 +38,6 @@ func TestMoEFFNBatchedMatchesLoop(t *testing.T) {
 		return quantizeKQuantFromRaw(raw, out, in, kindQ6K)
 	}
 
-	// A bare model with resident experts populated directly (the q4_k_m residency shape:
-	// gate/up Q4_K -> q4kw, down Q6_K -> kqw) plus a resident E-row router so route() runs
-	// through residentMatRows exactly as the live decode does.
 	m := &Model{Cfg: cfg}
 	m.q4kw = map[string]*q4kTensor{}
 	m.kqw = map[string]*kQuantTensor{}
@@ -75,9 +59,6 @@ func TestMoEFFNBatchedMatchesLoop(t *testing.T) {
 		t.Fatalf("router returned %d picks, want top-k=%d", len(picks), K)
 	}
 
-	// Reference: the exact per-expert loop moeFFN.apply ran before the batched wire-up —
-	// expertSwiGLU per pick (residentMatRows gate/up -> SwiGLU -> down), gate-weighted sum
-	// in route order. This is what the batched delta must equal bit-for-bit.
 	wantLoop := make([]float32, H)
 	for _, pk := range picks {
 		out := expertSwiGLU(m, 0, pk.expert, xn, mat)
@@ -86,11 +67,8 @@ func TestMoEFFNBatchedMatchesLoop(t *testing.T) {
 		}
 	}
 
-	// The live path: moeFFN.apply now tries hostBatchedGLMExperts first (residentKernel gate).
 	got := moeFFN{}.apply(m, 0, xn, mat)
 
-	// Prove the batched path actually FIRED (not silently declined to the loop): call it
-	// directly and confirm it returns true for this resident config.
 	probe := make([]float32, H)
 	if !m.hostBatchedGLMExperts(0, xn, probe, picks) {
 		t.Fatalf("hostBatchedGLMExperts declined for a resident q4_k_m expert set — the lever did not fire")
@@ -105,7 +83,6 @@ func TestMoEFFNBatchedMatchesLoop(t *testing.T) {
 	if maxAbs != 0 {
 		t.Fatalf("moeFFN batched vs per-expert loop max|Δ|=%g, want 0 (bit-identity)", maxAbs)
 	}
-	// Guard against a vacuous test: the delta must be non-trivial.
 	var norm float64
 	for _, v := range got {
 		norm += float64(v) * float64(v)

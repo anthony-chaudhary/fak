@@ -10,18 +10,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ctxmmu"
 )
 
-// TestPeerSearchGuard_TokenCapAndTaint proves:
-// 1. A large (e.g. 50KB) tool output is clamped to <= 500 tokens / 2KB in the search result.
-// 2. ScopeAgent private fields, turns, memory, and variables are strictly omitted.
-// 3. Quarantined taint is preserved on the returned search reference.
 func TestPeerSearchGuard_TokenCapAndTaint(t *testing.T) {
 	guard := ctxmmu.NewPeerSearchGuard()
 
-	// -------------------------------------------------------------------------
-	// 1. Strict Output Budget: 50KB tool output clamped to <= 500 tokens / 2KB
-	// -------------------------------------------------------------------------
 	t.Run("ClampLargeToolOutput", func(t *testing.T) {
-		// Construct ~50KB (51,200 bytes) of realistic build/test log output
 		var largeLog bytes.Buffer
 		for i := 0; i < 1000; i++ {
 			if i == 500 {
@@ -45,7 +37,6 @@ func TestPeerSearchGuard_TokenCapAndTaint(t *testing.T) {
 
 		hit := res.Hits[0]
 
-		// Assert token and byte budget bounds on the hit
 		if hit.Tokens > ctxmmu.MaxPeerSearchTokens {
 			t.Errorf("hit tokens = %d, want <= %d (MaxPeerSearchTokens)", hit.Tokens, ctxmmu.MaxPeerSearchTokens)
 		}
@@ -56,7 +47,6 @@ func TestPeerSearchGuard_TokenCapAndTaint(t *testing.T) {
 			t.Errorf("clamped snippet missing matching line: %s", hit.Snippet)
 		}
 
-		// Assert token and byte budget bounds on aggregate search result and reference
 		if res.TotalTokens > ctxmmu.MaxPeerSearchTokens {
 			t.Errorf("res.TotalTokens = %d, want <= %d", res.TotalTokens, ctxmmu.MaxPeerSearchTokens)
 		}
@@ -75,13 +65,9 @@ func TestPeerSearchGuard_TokenCapAndTaint(t *testing.T) {
 		}
 	})
 
-	// -------------------------------------------------------------------------
-	// 2. Scope Exclusion: ScopeAgent private fields, turns, memory, variables omitted
-	// -------------------------------------------------------------------------
 	t.Run("ScopeAgentExclusionAndRedaction", func(t *testing.T) {
 		peerCtx := ctxmmu.NewPeerContext("worker-private-test")
 
-		// Private turn marked ScopeAgent
 		peerCtx.AddTurn(ctxmmu.PeerTurn{
 			Role:    "user",
 			Content: "User prompt containing AGENT_PRIVATE_TURN_DATA secret",
@@ -89,7 +75,6 @@ func TestPeerSearchGuard_TokenCapAndTaint(t *testing.T) {
 			Taint:   abi.TaintTrusted,
 		})
 
-		// Private memory entry marked ScopeAgent
 		peerCtx.AddMemory(ctxmmu.PeerMemoryEntry{
 			Key:     "private_memory_key",
 			Content: "Learned knowledge with AGENT_PRIVATE_MEMORY_DATA secret",
@@ -97,7 +82,6 @@ func TestPeerSearchGuard_TokenCapAndTaint(t *testing.T) {
 			Taint:   abi.TaintTrusted,
 		})
 
-		// Private variable marked ScopeAgent
 		peerCtx.AddVariable(ctxmmu.PeerVariable{
 			Name:  "SECRET_ENV_TOKEN",
 			Value: "AGENT_PRIVATE_VARIABLE_DATA",
@@ -105,7 +89,6 @@ func TestPeerSearchGuard_TokenCapAndTaint(t *testing.T) {
 			Taint: abi.TaintTrusted,
 		})
 
-		// Shared turn (ScopeFleet) containing a mix of shared and ScopeAgent private fields
 		peerCtx.AddTurn(ctxmmu.PeerTurn{
 			Role:    "assistant",
 			Content: "Shared turn with public coordination instructions",
@@ -127,7 +110,6 @@ func TestPeerSearchGuard_TokenCapAndTaint(t *testing.T) {
 			},
 		})
 
-		// Query specifically for ScopeAgent secrets — all must return 0 hits
 		privateQueries := []string{
 			"AGENT_PRIVATE_TURN_DATA",
 			"AGENT_PRIVATE_MEMORY_DATA",
@@ -141,7 +123,6 @@ func TestPeerSearchGuard_TokenCapAndTaint(t *testing.T) {
 			}
 		}
 
-		// Query for the shared turn — ensure shared content is returned, but private field is omitted
 		resShared := guard.Search(peerCtx, "coordination instructions")
 		if len(resShared.Hits) != 1 {
 			t.Fatalf("expected 1 hit for shared turn, got %d", len(resShared.Hits))
@@ -158,13 +139,9 @@ func TestPeerSearchGuard_TokenCapAndTaint(t *testing.T) {
 		}
 	})
 
-	// -------------------------------------------------------------------------
-	// 3. Taint Preservation: Quarantined taint preserved on search reference
-	// -------------------------------------------------------------------------
 	t.Run("PreserveQuarantinedTaint", func(t *testing.T) {
 		peerCtx := ctxmmu.NewPeerContext("worker-quarantine-test")
 
-		// Quarantined item (e.g. from untrusted web scrape or prompt injection)
 		peerCtx.AddItem(ctxmmu.PeerContextItem{
 			ID:          "quarantined-hit-1",
 			Kind:        ctxmmu.PeerItemTool,
@@ -182,7 +159,6 @@ func TestPeerSearchGuard_TokenCapAndTaint(t *testing.T) {
 
 		hit := res.Hits[0]
 
-		// Hit-level taint preservation
 		if hit.Taint != abi.TaintQuarantined {
 			t.Errorf("hit.Taint = %v, want TaintQuarantined (%v)", hit.Taint, abi.TaintQuarantined)
 		}
@@ -193,7 +169,6 @@ func TestPeerSearchGuard_TokenCapAndTaint(t *testing.T) {
 			t.Errorf("hit.Reference.Taint = %v, want TaintQuarantined (%v)", hit.Reference.Taint, abi.TaintQuarantined)
 		}
 
-		// Result-level and returned search reference taint preservation
 		if res.Taint != abi.TaintQuarantined {
 			t.Errorf("res.Taint = %v, want TaintQuarantined (%v)", res.Taint, abi.TaintQuarantined)
 		}
@@ -212,13 +187,10 @@ func TestPeerSearchGuard_TokenCapAndTaint(t *testing.T) {
 	})
 }
 
-// TestPeerSearchGuard_MultiHitBudgetCap verifies that multiple hits combined never exceed
-// the 500 token / 2KB total budget across all hits.
 func TestPeerSearchGuard_MultiHitBudgetCap(t *testing.T) {
 	guard := ctxmmu.NewPeerSearchGuard()
 	peerCtx := ctxmmu.NewPeerContext("worker-multi")
 
-	// Add 10 items, each 1000 bytes (250 tokens). Unconstrained, this would be 10,000 bytes / 2500 tokens.
 	for i := 0; i < 10; i++ {
 		content := strings.Repeat(fmt.Sprintf("item %d payload data block; ", i), 35)
 		peerCtx.AddItem(ctxmmu.PeerContextItem{
@@ -264,8 +236,6 @@ func TestPeerSearchGuard_MultiHitBudgetCap(t *testing.T) {
 	}
 }
 
-// TestPeerSearchGuard_TaintLatticePropagation verifies that mixing items of different taint
-// levels computes the correct lattice supremum (Trusted < Tainted < Quarantined).
 func TestPeerSearchGuard_TaintLatticePropagation(t *testing.T) {
 	guard := ctxmmu.NewPeerSearchGuard()
 

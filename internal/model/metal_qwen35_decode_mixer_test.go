@@ -224,9 +224,6 @@ func TestExactQwen38SessionSelectsWholeDecodeMixer(t *testing.T) {
 	}
 	m := NewSynthetic(cfg)
 	m.Quantize()
-	// tokenHiddenQ selects sessionQ4KKernel only when the raw-Q4_K store exists.
-	// The mixer weights are the exact runtime-Q8 band; unrelated synthetic
-	// projections deliberately retain sessionQ4KKernel's Q8 fallback.
 	m.q4kw = make(map[string]*q4kTensor)
 	s := m.NewSession()
 	s.Q4K, s.MetalQ4K = true, true

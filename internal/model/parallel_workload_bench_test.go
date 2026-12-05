@@ -7,14 +7,6 @@ import (
 
 var f32DecodeMatRowsSink []float32
 
-// BenchmarkF32DecodeMatRowsSmolLM2Shapes measures the production f32 decode
-// row dispatcher at the projection shapes of HuggingFaceTB/SmolLM2-135M-Instruct.
-// The shape provenance is docs/benchmarks/IN-KERNEL-MODEL-RESULTS.md: hidden 576,
-// 9 query and 3 KV heads of width 64, MLP width 1536, and vocabulary 49152.
-//
-// The values are deterministic synthetic data, not model weights, so this is a
-// shape-level dispatch benchmark rather than an end-to-end model-quality witness.
-// TestParallelMatchesSerial independently covers bit identity at all these shapes.
 func BenchmarkF32DecodeMatRowsSmolLM2Shapes(b *testing.B) {
 	shapes := []struct {
 		name    string

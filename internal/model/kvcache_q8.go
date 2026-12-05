@@ -7,39 +7,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// kvcache_q8.go — the Q8_0 KV-cache realization (#12981, epic #9430). This is the
-// ENGINE half that compute/kvprecision.go explicitly defers ("The denser KVStore
-// *realization* ... is the engine half ... and is not in this file"). It makes a
-// cached position's POST-RoPE K and V rows physically q8_0-resident, while Kraw
-// (pre-RoPE K) stays f32 because Evict re-positions a survivor by a single rotation
-// of Kraw and that must stay bit-exact.
-//
-// WHY THIS SHAPE:
-//   - The planner's KVPrecisionQ8 tier (compute/kvprecision.go) charges a MIXED
-//     layout: one f32 row (Kraw) + two q8_0 rows (post-RoPE K, V). This file makes
-//     that the realized layout, so the budget the admission gate uses equals the
-//     bytes actually resident. Otherwise the realization is a planning fiction,
-//     exactly the failure the #1045/#1047 split warned about.
-//   - The default (zero-value KVPrecision) path is untouched: K/V stay f32 [][]float32
-//     and every existing test is byte-for-byte identical. A session only pays the q8
-//     path when an operator selects it.
-//
-// CORRECTNESS-FIRST TRADEOFF: the q8 path appends/stores packed blocks and
-// dequantizes a row into a small scratch on attend (decodeRowInto). A fused
-// quantized-attention kernel that scores directly over int8 codes is a follow-up;
-// this realization is about correctness + residency, not decode throughput.
-
-// kvQ8_0GroupSize is the number of contiguous elements sharing one f32 scale in the
-// realized Q8_0 cache. It aliases KVQuantQ8_0BlockSize so the codec and the layout
-// can never drift: a future block-size change moves both.
 const kvQ8_0GroupSize = KVQuantQ8_0BlockSize
 
-// kvPackedRow is one layer's K (or V) rows for a fixed position count, stored as
-// concatenated Q8_0 blocks. Unlike KVQuantQ8_0 (a single vector), this holds MANY
-// rows: row r occupies elements [r*width, (r+1)*width), and each block of
-// kvQ8_0GroupSize elements carries its own f32 scale. A block never straddles two
-// rows when width divides the group size, which holds for every supported head_dim
-// (32 divides 64/128/256), so a group always pools one head's dynamic range.
 type kvPackedRow struct {
 	width  int       // elements per row (NumKVHeads*HeadDim)
 	codes  []int8    // packed int8 codes, one per element
@@ -67,14 +36,6 @@ func (p *kvPackedRow) appendRow(row []float32) {
 	p.scales = append(p.scales, q.Scale...)
 }
 
-// appendRowsBulk encodes `p` contiguous rows (p*w elements, row-major) in ONE
-// quantization pass and appends them. This is the deferred-prefill primitive
-// (#12274): the per-row appendRow path calls QuantizeKVQ8_0 p times, allocating a
-// Scale+Codes pair each call through the hot prefill loop, whereas this stages the
-// whole panel once and converts it in a single bulk pass. Because the Q8_0 block
-// width (32) divides every supported row width (a head_dim multiple of 32), a block
-// never straddles two rows, so the bulk pass produces the exact bytes p separate
-// appendRow calls would have — the conversion is deferred, not approximated.
 func (p *kvPackedRow) appendRowsBulk(panel []float32, rows, width int) {
 	if p == nil || rows <= 0 || width <= 0 {
 		return
@@ -87,25 +48,16 @@ func (p *kvPackedRow) appendRowsBulk(panel []float32, rows, width int) {
 		return
 	}
 	if width != p.width || p.width%kvQ8_0GroupSize != 0 {
-		// A caller whose stride disagrees with the packing cannot be bulk-encoded on
-		// this packing's row boundaries without changing the bytes; fall back to the
-		// single-row path so correctness wins over the batched conversion.
 		for t := 0; t < rows; t++ {
 			p.appendRow(panel[t*width : (t+1)*width])
 		}
 		return
 	}
-	// Prefill callers append only after their projection workers join. Encode
-	// independent blocks through the existing worker budget, then publish the
-	// completed codes/scales in the same order. Decode/row callers stay serial.
 	src := panel[:n]
 	if p.appendReservedBulk(src) {
 		return
 	}
 	q := quantizeKVQ8_0Bulk(src)
-	// A cold unreserved packing can take the fresh codec result after every
-	// input read and worker has completed. No input-alias authority is needed,
-	// and existing reserved capacity is never discarded by this transfer.
 	if len(src) > 0 && len(p.codes) == 0 && cap(p.codes) == 0 && len(p.scales) == 0 && cap(p.scales) == 0 {
 		p.codes, p.scales = q.Codes, q.Scale
 		return
@@ -114,10 +66,6 @@ func (p *kvPackedRow) appendRowsBulk(panel []float32, rows, width int) {
 	p.scales = append(p.scales, q.Scale...)
 }
 
-// appendReservedBulk uses only capacity already owned by Reserve, clone or a
-// previous append. It does not grow either array or change allocation policy
-// when capacity is missing. All shape and alias checks precede any write; a
-// refusal leaves the original temporary-codec/append path in charge.
 func (p *kvPackedRow) appendReservedBulk(src []float32) bool {
 	if p == nil || p.width <= 0 || p.width%kvQ8_0GroupSize != 0 || len(src) == 0 ||
 		len(src)%p.width != 0 || len(p.codes)%p.width != 0 ||
@@ -134,15 +82,10 @@ func (p *kvPackedRow) appendReservedBulk(src []float32) bool {
 		N: len(src), Codes: codes[len(p.codes):len(codes):len(codes)],
 		Scale: scales[len(p.scales):len(scales):len(scales)],
 	}
-	// Ordinary projected panels are disjoint, but this private bulk entry is
-	// also used by generic helpers. Prove rather than assume that fact. The
-	// address-only spans additionally refuse malformed cross-typed cache aliases.
 	if !kvQ8BulkTailDisjoint(src, q, codes[:cap(codes)], scales[:cap(scales)]) {
 		return false
 	}
 	quantizeKVQ8_0ReservedBulk(src, q)
-	// Neither live prefix was written; both logical lengths advance only after
-	// the existing worker join. K still completes before the caller starts V.
 	p.codes, p.scales = codes, scales
 	return true
 }
@@ -160,8 +103,6 @@ func kvQ8BulkTailDisjoint(src []float32, tail KVQuantQ8_0, codes []int8, scales 
 		!kvQ8ByteSpansOverlap(scaleTail, scaleBytes, unsafe.Pointer(unsafe.SliceData(codes)), uintptr(len(codes)))
 }
 
-// Only compare addresses; no dereference or uintptr-to-pointer conversion.
-// Subtraction avoids overflowing an end-address addition for either span.
 func kvQ8ByteSpansOverlap(a unsafe.Pointer, aBytes uintptr, b unsafe.Pointer, bBytes uintptr) bool {
 	if aBytes == 0 || bBytes == 0 {
 		return false
@@ -192,11 +133,6 @@ func (p *kvPackedRow) decodeRowInto(dst []float32, r int) {
 	}
 }
 
-// decodeRangeInto dequantizes elements [off, off+n) of row r into dst[:n] — one
-// head's slice of a K/V row. Each element uses the exact scale decodeRowInto would,
-// so the values are bit-identical to slicing a full-row decode; the decode
-// attention kernel uses it to dequantize a row once per kv-head group (#13693)
-// instead of the full row once per query head.
 func (p *kvPackedRow) decodeRangeInto(dst []float32, r, off, n int) {
 	if p == nil || p.width == 0 || off < 0 || off+n > p.width || len(dst) < n {
 		return
@@ -212,9 +148,6 @@ func (p *kvPackedRow) decodeRangeInto(dst []float32, r, off, n int) {
 	}
 }
 
-// encodeRowInto re-quantizes row and overwrites rows [i] in the packing. The scale
-// groups covering row i are replaced wholesale, so re-encoding a survivor after
-// Evict's re-RoPE yields the exact bytes a fresh append would have.
 func (p *kvPackedRow) encodeRowInto(row []float32, i int) {
 	if p == nil || i < 0 || p.width == 0 || len(row) < p.width {
 		return
@@ -243,8 +176,6 @@ func (p *kvPackedRow) bytes() int64 {
 	return int64(len(p.codes)) + 4*int64(len(p.scales))
 }
 
-// truncate keeps at most targetPositions rows (a slice-header adjustment that also
-// keeps only the scales covering those rows).
 func (p *kvPackedRow) truncate(targetPositions int) {
 	if p == nil || targetPositions < 0 || p.width <= 0 {
 		return
@@ -261,10 +192,6 @@ func (p *kvPackedRow) truncate(targetPositions int) {
 	p.scales = p.scales[:groups]
 }
 
-// dropSpan removes rows [from, end) from the packing, shifting the surviving codes
-// and scales down — the compaction that parallels KVCache.evictSupported's slice
-// append. Because width divides the group size, a whole number of scale groups is
-// removed per row-span and the surviving group boundaries stay aligned.
 func (p *kvPackedRow) dropSpan(from, end int) {
 	if p == nil || p.width <= 0 || from < 0 || end <= from {
 		return
@@ -284,8 +211,6 @@ func (p *kvPackedRow) dropSpan(from, end int) {
 	p.scales = append(p.scales[:fromGroup], p.scales[endGroup:]...)
 }
 
-// reserve grows the packing's spare capacity for extraPositions rows without
-// changing len(). It mirrors reserveFloat32 for the packed representation.
 func (p *kvPackedRow) reserve(extraPositions int) {
 	if p == nil || p.width <= 0 || extraPositions <= 0 {
 		return
@@ -322,10 +247,6 @@ func clonePacked(src *kvPackedRow, extraPositions int) *kvPackedRow {
 	return dst
 }
 
-// KVPackedRowBytes reports the resident Q8_0 bytes for one row of `dim` elements:
-// one int8 code per element plus one f32 scale per kvQ8_0GroupSize elements. It is
-// the realized counterpart of KVVectorBytes(dim, KVPrecisionQ8_0) and is exported so
-// tests and the fit estimator can compare budget math to realized bytes exactly.
 func KVPackedRowBytes(dim int) int64 {
 	if dim <= 0 {
 		return 0
@@ -334,21 +255,10 @@ func KVPackedRowBytes(dim int) int64 {
 	return int64(dim) + 4*groups
 }
 
-// SupportsQuantizedKVCache reports whether this model geometry's ACTIVE forward path
-// writes/reads the kernel-owned KVCache through the precision-aware helpers, so the
-// realized Q8_0 tier is safe to enable. Unsupported today: the device HAL KV store
-// (a separate compute.KVStore), the Metal resident prefill/decode paths (they append
-// to c.K directly), hybrid Gated-DeltaNet (recurrent state), GLM-DSA, MiniMax-M3
-// sparse, and gemma4 (cacheless/its own windowed path). Selecting q8 on any of them
-// refuses loudly rather than silently mixing f32 and packed rows.
 func (c Config) SupportsQuantizedKVCache() bool {
 	return c.QuantizedKVUnsupportedReason() == ""
 }
 
-// QuantizedKVUnsupportedReason names the arch-specific forward path that blocks the
-// realized Q8_0 KV tier, or "" when the geometry's active path uses the precision-aware
-// helpers. It exists so the device/agent boundary can refuse with a concrete reason
-// without reaching unexported predicates.
 func (c Config) QuantizedKVUnsupportedReason() string {
 	switch {
 	case c.IsQwen35Hybrid():
@@ -364,8 +274,6 @@ func (c Config) QuantizedKVUnsupportedReason() string {
 	}
 }
 
-// DeviceKVRefusal names why backend's HAL KV store cannot realize prec
-// for this geometry, or "" when it can. f32 is always realizable.
 func (c Config) DeviceKVRefusal(backend string, prec KVPrecision) string {
 	dev, ok := DeviceKVPrecision(prec)
 	switch {
@@ -378,10 +286,6 @@ func (c Config) DeviceKVRefusal(backend string, prec KVPrecision) string {
 	case pagedHALKVEnabled():
 		return "FAK_PAGED_KV block-paged HAL store holds only f32"
 	}
-	// Qwen3.5/3.8 hybrid on CUDA keeps its full-attention planes in the typed HAL
-	// store: the sequence prefill appends and attends by plane dtype, the fused f32
-	// postprocess declines narrowed planes, and decode uses AppendKV/Attention. The
-	// Gated-DeltaNet recurrent state is not KV and stays f32.
 	if c.IsQwen35Hybrid() {
 		return ""
 	}
@@ -389,16 +293,6 @@ func (c Config) DeviceKVRefusal(backend string, prec KVPrecision) string {
 	return c.QuantizedKVUnsupportedReason()
 }
 
-// ---- KVCache precision-aware accessors -------------------------------------
-//
-// On the f32 path these are thin wrappers over the historical K/V slices, so every
-// call site that used to index c.K[l]/c.V[l] directly and now calls these is
-// byte-for-byte identical. On the q8 path they route to the packed row-sets and the
-// f32 slices stay empty. kvStride is the width w of one row either way.
-
-// kvLen reports the number of cached positions on layer l. It replaces the
-// `len(c.K[l]) / w` idiom the decode/prefill sites used, which cannot see the packed
-// representation.
 func (c *KVCache) kvLen(l int) int {
 	if c.quantized() {
 		if l < 0 || l >= len(c.kQ8) {
@@ -466,10 +360,6 @@ func (c *KVCache) decodeRowInto(l, j int, k bool, dst []float32) {
 	copy(dst[:w], row[j*w:(j+1)*w])
 }
 
-// KVCacheResidentBytes reports the LIVE resident bytes of this cache's K/Kraw/V
-// payload across all layers, counting the packed q8_0 sizes on the q8 path and the
-// f32 rows otherwise. It is the measured counterpart of the planner's
-// EstimateKVStoreBytes, used to witness that realized bytes match the budget math.
 func (c *KVCache) KVCacheResidentBytes() int64 {
 	if c == nil {
 		return 0
@@ -499,10 +389,6 @@ func (c *KVCache) KVCacheResidentBytes() int64 {
 	return total
 }
 
-// rewriteKRow overwrites layer l's cached post-RoPE K row i with row. On the f32 path
-// it copies in place (the historical Evict re-RoPE write); on the q8 path it re-encodes
-// row i block-by-block so Evict's survivor re-positioning lands the same packed bytes a
-// fresh append at the new position would have produced. row must be w elements.
 func (c *KVCache) rewriteKRow(l, i int, row []float32) {
 	c.bumpMutation()
 	w := c.kvStride()
@@ -543,12 +429,6 @@ func (c *KVCache) appendBatchedKV(l int, K, V []float32, p, w int) {
 	c.V[l] = append(c.V[l], V...)
 }
 
-// attentionRows returns layer l's post-RoPE K and V as flat, densely-laid-out f32
-// slices (row-major, w elements per position) for the attention kernels that read
-// them directly. On the f32 path these ARE the cache's slices (zero copy,
-// byte-identical). On the q8 path it dequantizes the whole layer into fresh buffers,
-// which is the correctness-first cost a fused quantized-attention kernel will later
-// remove. Callers must treat the result as read-only scratch.
 func (c *KVCache) attentionRows(l int) ([]float32, []float32) {
 	if !c.quantized() {
 		if l < 0 || l >= len(c.K) {
@@ -573,12 +453,6 @@ func (c *KVCache) attentionRows(l int) ([]float32, []float32) {
 	return kOut, vOut
 }
 
-// ConvertToPrecision re-realizes the cache's attended K/V rows at prec in place,
-// preserving Len() and pos[]. Converting f32 -> q8_0 (re-encode) and q8_0 -> f32
-// (dequantize) are both lossy in the q8->f32 direction only via the already-stored
-// codes, so it never fabricates precision: a q8 cache dequantized to f32 returns the
-// same values a q8 attend would have computed. Kraw is untouched (always f32). A nil
-// cache or a same-tier conversion is a no-op, so it is safe to call unconditionally.
 func (c *KVCache) ConvertToPrecision(prec KVPrecision) {
 	if c == nil || prec == "" || prec == c.prec {
 		return
@@ -624,8 +498,6 @@ func (c *KVCache) ConvertToPrecision(prec KVPrecision) {
 		c.kQ8, c.vQ8 = nil, nil
 		c.prec = KVPrecisionFP32
 	default:
-		// fp16/q4_0 are declared tiers but not realized; leaving the cache unchanged is
-		// fail-closed and honest (the witness test asserts the realized set).
 		return
 	}
 	_ = n

@@ -1,19 +1,5 @@
 package model
 
-// parallel.go — the performance lane: parallelize the matmuls across cores and batch
-// the prefill GEMM, WITHOUT perturbing a single bit of the proven numerics.
-//
-// The whole in-kernel-model lane's value is that correctness is PROVEN (oracle-witnessed
-// rung by rung), and several rungs assert *exact* fak-vs-fak bit-identity (R2 cached
-// decode == prefill at max|Δ|=0; R14 prefix-reuse == recompute at d==0). So the speedups
-// here are constrained to be **bit-identical to the serial reference**: every output
-// element y[o] is still sum_i w[o,i]*x[i] accumulated in the SAME i-order; only the
-// assignment of *which core computes which output row* (and, for the batched GEMM, the
-// loop nest order over (token,row)) is parallel/reordered. Float addition is
-// non-associative, so we never split a single dot-product's reduction across workers —
-// that would drift ~1e-6 and break the max|Δ|=0 rungs. Row-parallel + same-inner-order
-// keeps it exact, which TestParallelMatchesSerial and the oracle suite both enforce.
-
 import (
 	"context"
 	"fmt"
@@ -26,61 +12,22 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/mathx"
 )
 
-// numWorkers caps matmul parallelism. Default = GOMAXPROCS, overridable two ways (see
-// budget.go for the full precedence): FAK_WORKERS=<n> pins an ABSOLUTE count (so a
-// benchmark can measure serial-vs-parallel in the SAME environment, and set 1 to
-// reproduce the serial reference exactly), while FAK_BUDGET=<fraction> pins a
-// machine-PORTABLE share (0.75 -> 75% of the cores on whatever box this is). Batch-1
-// decode is memory-bandwidth-bound, so this saturates well below core count.
 var numWorkers, workerBudgetSource = resolveBudgetWorkers(
 	os.Getenv("FAK_WORKERS"), os.Getenv("FAK_BUDGET"), runtime.GOMAXPROCS(0),
 	func(note string) { fmt.Fprintln(os.Stderr, "[fak] "+note) },
 )
 
-// NumWorkers reports the worker count for the next dispatch. The default follows the
-// runtime GOMAXPROCS value; explicit environment and flag overrides remain pinned.
 func NumWorkers() int { return currentWorkerCount() }
 
-// WorkerBudget reports HOW the worker count was resolved — "FAK_WORKERS=8",
-// "FAK_BUDGET=0.75", or "default(GOMAXPROCS)" — so a recorded run states the budget it
-// was taken at (a number at 75% of a 32-core box is a different regime than 100% of an
-// 8-core box, and only the source makes that legible in the JSON report).
 func WorkerBudget() string {
 	_, source := currentWorkerBudget()
 	return source
 }
 
-// parThreshold is the minimum work (output elements × inner dim) below which a matmul
-// runs serially — goroutine dispatch isn't worth it for tiny ops (norms, small projs).
 const parThreshold = 1 << 16
 
-// The matmul worker pool is a SPIN-then-park barrier rather than a channel of jobs. The decode
-// path issues ~200 tiny matmuls per token (q/k/v/o/gate/up/down × layers), and a channel/WaitGroup
-// pool parked and re-woke every worker on each one — a CPU profile of a batch-1 Qwen-1.5B decode
-// spent ~62% of all samples in pthread_cond_wait/signal with only ~3.5 of 12 cores busy. Because
-// the matmuls arrive microseconds apart, the workers now SPIN on a per-worker atomic sequence
-// number (no futex) and only park after parSpinBudget idle spins (between requests), collapsing the
-// wake/park churn. parFor slices [0,n) into contiguous chunks that every participant grabs
-// DYNAMICALLY from a shared atomic cursor (work-stealing), so a fast P-core pulls more chunks than a
-// slow E-core — static even chunking left the E-cores the makespan bottleneck (prefill scaled only
-// 5.16× on the 12-core M3 Pro). Each row is still computed exactly once, in index order within its
-// chunk, by one goroutine, so every output is bit-identical to the serial reference
-// (TestParallelMatchesSerial and the exact decode==prefill rungs are unaffected — the dynamic
-// assignment changes only WHICH core computes a row, never the per-row reduction). The caller joins
-// the steal loop. parDispatchMu serializes concurrent parFor callers so the shared work queue stays
-// single-owner (the pool is one shared resource either way).
-// parSpinBudget is how many idle spins a worker tolerates before parking. It must exceed the
-// SERIAL gap between consecutive decode matmuls (activation quantize + norm + attention), or the
-// worker parks mid-token and the next matmul must re-wake it through the runtime scheduler — a
-// profile showed ~40% of decode CPU in runtime.stealWork/goready from exactly that park/wake
-// churn. ~1ms (1<<20) bridges the gaps for batch-1 Qwen-1.5B — a spin sweep on M3 Pro peaked there
-// (decode 22.4 -> 34.3 tok/s vs 1<<15; 1<<22 over-spins and regresses) — while still parking when
-// a request truly ends. Tunable via FAK_PAR_SPIN for A/B.
 var parSpinBudget = envInt64Default("FAK_PAR_SPIN", 1<<20)
 
-// parProbeProcs is the GOMAXPROCS probe parWorkerLoop uses to decide whether its pool is
-// oversubscribed. It is a seam only: production always reads runtime.GOMAXPROCS(0), and the
-// regression test swaps in a counting probe to bound how often workers consult it.
 var parProbeProcs = func() int { return runtime.GOMAXPROCS(0) }
 
 func envInt64Default(name string, def int64) int64 {
@@ -116,10 +63,6 @@ var (
 	parDispatchMu sync.Mutex
 	parPool       *parPoolGeneration
 
-	// Per-dispatch shared work queue (single-owner under parDispatchMu). parBody/parN/parChunkSize/
-	// parNumChunks are published before the per-slot seq bump (release) and read by workers after
-	// observing the bump (acquire). parNextChunk is the dynamic chunk cursor every participant
-	// fetch-adds; parActive counts dispatched workers still in the steal loop.
 	parBody      func(lo, hi int)
 	parN         int
 	parChunkSize int
@@ -128,16 +71,8 @@ var (
 	parActive    atomic.Int64
 )
 
-// parChunkGranularity is how many chunks-per-worker the queue is sliced into: >1 so a fast P-core
-// grabs several chunks while a slow E-core grabs one (dynamic balance across heterogeneous cores).
-// Too fine and the per-chunk atomic fetch-add dominates tiny matmuls; 4 is the compromise (a sweep
-// of 4/8/16/32 on M3 Pro was flat within noise — the prefill scaling limit is the E-cores' ~3×
-// slower throughput + serial glue, not chunk size).
 const parChunkGranularity = 4
 
-// ensureParPool installs the generation required by the next dispatch. parDispatchMu
-// is held, so the previous generation has no in-flight work and can be stopped before
-// its replacement is published. At most one generation is live after this boundary.
 func ensureParPool(width int) {
 	if width < 1 {
 		width = 1
@@ -169,8 +104,6 @@ func ensureParPool(width int) {
 	parPool = g
 }
 
-// parGrab is the work-stealing loop: fetch-add the chunk cursor and run each contiguous chunk until
-// the queue drains. Run by every dispatched worker AND by the caller.
 func parGrab() {
 	for {
 		c := parNextChunk.Add(1) - 1
@@ -188,15 +121,11 @@ func parGrab() {
 
 func parWorkerLoop(g *parPoolGeneration, w int) {
 	defer g.done.Done()
-	// Persistent workers must not retain request-, tenant-, or secret-bearing
-	// labels from the goroutine that first initializes the process-wide pool.
 	pprof.SetGoroutineLabels(parWorkerLabelContext)
 
 	sl := &g.slots[w]
 	var last uint64
 	var spun int64
-	// runtime.GOMAXPROCS takes the global scheduler lock; probing it per spin made
-	// every idle worker contend on that lock. Probe once, and again after each park.
 	oversubscribed := g.width > parProbeProcs()
 	for {
 		select {
@@ -236,11 +165,6 @@ func parWorkerLoop(g *parPoolGeneration, w int) {
 
 func fdot(r, x []float32) float32 { return mathx.FDot(r, x) }
 
-// fdotStrided consumes r[offset+i*stride] without gathering a temporary row.
-// Keep the eight accumulators, combine expression and tail in mathx.FDot's order:
-// even a last-bit difference can cross a downstream BF16 rounding boundary.
-// The caller must ensure each indexed element exists (invalid indices panic,
-// as with fdot); empty x returns zero without indexing r.
 func fdotStrided(r, x []float32, offset, stride int) float32 {
 	var s0, s1, s2, s3, s4, s5, s6, s7 float32
 	n := len(x)
@@ -320,9 +244,6 @@ func fdot3scalar(r0, r1, r2, x []float32) (float32, float32, float32) {
 	return a, b, c
 }
 
-// parFor splits [0,n) into up to `workers` contiguous chunks and runs body(lo,hi) on
-// each concurrently, returning when all finish. Every index is handled by exactly one
-// chunk, so any per-index work stays independent and order-preserving.
 func parFor(n, workers int, body func(lo, hi int)) {
 	if n <= 1 {
 		body(0, n)
@@ -337,8 +258,6 @@ func parFor(n, workers int, body func(lo, hi int)) {
 	parDispatchMu.Lock()
 	poolWidth := currentWorkerCount()
 	if poolWidth < workers {
-		// The caller may have retained an older default width at its operation boundary.
-		// Keep that in-flight choice intact even if GOMAXPROCS changed before this dispatch.
 		poolWidth = workers
 	}
 	ensureParPool(poolWidth)
@@ -347,9 +266,6 @@ func parFor(n, workers int, body func(lo, hi int)) {
 		body(0, n)
 		return
 	}
-	// Slice [0,n) into ~workers*granularity contiguous chunks so a fast core can grab several while
-	// a slow core grabs one. Only the requested worker budget is dispatched; this lets decode paths
-	// deliberately use fewer workers than the global prefill budget.
 	chunkSize := (n + workers*parChunkGranularity - 1) / (workers * parChunkGranularity)
 	if chunkSize < 1 {
 		chunkSize = 1
@@ -364,8 +280,6 @@ func parFor(n, workers int, body func(lo, hi int)) {
 	parChunkSize = chunkSize
 	parNumChunks = numChunks
 	parNextChunk.Store(0)
-	// parActive MUST be set before any seq bump so a worker that drains the queue immediately can
-	// never decrement a not-yet-published counter.
 	parActive.Store(int64(nDisp))
 	for w := 0; w < nDisp; w++ {
 		sl := &parPool.slots[w]
@@ -389,26 +303,8 @@ func parFor(n, workers int, body func(lo, hi int)) {
 	parDispatchMu.Unlock()
 }
 
-// parElemThreshold is the elementwise-work cutoff for parForWork: total float element-ops
-// (items × elemsPerItem) below which a norm/rope/residual/swiglu/quantize fan-out runs inline
-// instead of through the parFor barrier. It is deliberately larger than parThreshold (which
-// counts multiply-adds of a matmul): an elementwise op does ~1 cheap op per element, so the
-// fork/join pays off only at a few hundred thousand elements. Evidence (#13694,
-// BenchmarkPrefillElementwiseSerialVsParFor, 12-core M-series under load avg ~110): serial
-// rmsnorm over 17×3584 = 0.35 ms vs 35.4 ms through parFor; a 17×18944 residual add 1.4 ms
-// serial vs 33.6 ms parFor — under CPU oversubscription a preempted pool worker holding a
-// chunk stalls the join for a scheduler quantum, so a short prompt's ~8 fan-outs × layers
-// cost seconds. 1<<19 keeps every short-prompt norm/rope/residual (P·H ≈ 61K at P=17), the
-// activation quantize and the P·I swiglu (322K at P=17 on 7B, ~1.4 ms serial) inline, while
-// large-P prefill (P≥~28 on 7B) stays on the pool, where an idle host still wins from splitting.
 const parElemThreshold = 1 << 19
 
-// parForWork is parFor with a small-work serial cutoff: when n*elemsPerItem is below
-// parElemThreshold it runs body(0,n) inline, otherwise it dispatches parFor(n, workers, body)
-// unchanged. Either branch visits every index exactly once with the same [lo,hi) contract, so
-// any per-index-independent body is bit-identical across the two — only scheduling changes.
-// parFor's own semantics are untouched; decode and large-P callers that want the pool for any
-// n keep calling parFor directly.
 func parForWork(n, workers, elemsPerItem int, body func(lo, hi int)) {
 	if n*elemsPerItem < parElemThreshold {
 		body(0, n)
@@ -417,21 +313,10 @@ func parForWork(n, workers, elemsPerItem int, body func(lo, hi int)) {
 	parFor(n, workers, body)
 }
 
-// parForRange runs body over [0,n) exactly once per index, deciding serial-vs-parallel the
-// way every row-parallel quant kernel does: run inline when parallelism is disabled
-// (numWorkers <= 1) or the work estimate is below parThreshold (goroutine dispatch isn't
-// worth it for a tiny op), otherwise split across numWorkers via parFor. Both paths call
-// body with the same [lo,hi) contract, so the result is bit-identical to the serial reference
-// regardless of which branch runs. work is the caller's cost estimate (typically out×in,
-// or out×in×P for a batched GEMM).
 func parForRange(n, work int, body func(lo, hi int)) {
 	parForRangeWorkers(n, work, currentWorkerCount(), body)
 }
 
-// parForRangeWorkers is parForRange with an explicit worker count. The batch-1 decode GEMV
-// paths cap workers BELOW the global numWorkers to dodge the parFor barrier collapse across
-// NUMA nodes (see Q4KDecodeWorkers / Q8DecodeWorkers). The [lo,hi) contract is identical, so
-// the result stays bit-identical to the serial reference regardless of the worker count.
 func parForRangeWorkers(n, work, workers int, body func(lo, hi int)) {
 	if workers <= 1 || work < parThreshold {
 		body(0, n)
@@ -440,11 +325,6 @@ func parForRangeWorkers(n, work, workers int, body func(lo, hi int)) {
 	parFor(n, workers, body)
 }
 
-// parMatRows is matRows parallelized across OUTPUT ROWS. y[o] = sum_i w[o*in+i]*x[i] is
-// computed by exactly one worker in the SAME i-order as the serial matRows, so the
-// result is BIT-IDENTICAL regardless of worker count. This is the decode-path speedup:
-// the agent-loop regime is memory-bound, and 1 core used ~41% of single-thread bandwidth,
-// so spreading rows across cores taps the machine's much larger aggregate bandwidth.
 func parMatRows(w, x []float32, out, in int) []float32 {
 	y := make([]float32, out)
 	row := func(lo, hi int) {
@@ -460,14 +340,6 @@ func parMatRows(w, x []float32, out, in int) []float32 {
 	return y
 }
 
-// matMulBatch computes Y[t*out+o] = sum_i W[o*in+i]*X[t*in+i] for all t in [0,P), o in
-// [0,out) — the BATCHED-GEMM access pattern that is the prefill speedup. By holding one
-// weight row in cache and sweeping all P input rows, each weight is read once and reused
-// P times, raising arithmetic intensity from GEMV's 0.5 flop/byte toward compute-bound
-// (which is exactly why HF/llama.cpp prefill is ~20-150x faster — they batch, fak did
-// GEMV-per-token). The inner reduction over i is in-order, so Y[t*out+o] is bit-identical
-// to parMatRows(W, X[t], out, in)[o] — the per-token path's result, just computed faster.
-// Output is row-major [P, out]. Parallelized across output rows.
 func matMulBatch(w, X []float32, out, in, P int) []float32 {
 	Y := make([]float32, P*out)
 	body := func(lo, hi int) {

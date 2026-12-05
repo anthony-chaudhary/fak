@@ -36,10 +36,6 @@ func TestShutdownDrainTimeoutConfiguration(t *testing.T) {
 	}
 }
 
-// TestDefaultHTTPDrainTimeoutCoversWriteTimeout pins the #14454 derivation: the
-// default drain must cover the handler write timeout so a stream that legally
-// runs up to WriteTimeout survives SIGTERM; a zero write timeout (in-kernel
-// local model, whose turn can run for minutes) gets the longer floor instead.
 func TestDefaultHTTPDrainTimeoutCoversWriteTimeout(t *testing.T) {
 	for _, tc := range []struct {
 		write time.Duration
@@ -204,16 +200,7 @@ func TestShutdownHTTPDrainHonorsConfiguredBound(t *testing.T) {
 }
 
 // fak-test:runtime medium est=10s lane=default
-// TestDrainInFlightStream witnesses the #14454 fix end-to-end: a streaming
-// chat-completion request in flight when SIGTERM arrives (ctx cancel) completes
-// under the DEFAULT drain window - no FAK_HTTP_DRAIN_TIMEOUT_S set - while
-// /readyz reports stopping so new traffic routes away first. The upstream emits
-// 8 chunks x 800ms (~6.4s total) and the cancel lands ~1s in, leaving more than
-// the old fixed 5s default, which cut this exact shape mid-body on every
-// rolling update.
 func TestDrainInFlightStream(t *testing.T) {
-	// The "test" engine id is a test-local stand-in (the same seam the other
-	// gateway tests use); register it before New validates the Config.
 	abi.RegisterEngine("test", echoEngine{})
 	const chunks = 8
 	const perChunk = 800 * time.Millisecond

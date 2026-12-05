@@ -34,8 +34,6 @@ type denseWKVPhysicalFixture struct {
 	AbsTolerance, RelTolerance                                            *float64
 }
 
-// denseWKVReadArtifact validates size and hashes before allocating bounded bytes.
-// Hash-only shard/executable verification streams the file, not a shard buffer.
 func denseWKVReadArtifact(t *testing.T, root string, a denseWKVArtifact, max int64, materialize bool) []byte {
 	t.Helper()
 	if a.Path == "" || a.Bytes <= 0 || a.Bytes > max || len(a.SHA256) != 64 { //boundarylint:ignore CHANGE_DETECTOR_TEST sha256 hex width is an algorithm invariant
@@ -79,11 +77,6 @@ func denseWKVReadArtifact(t *testing.T, root string, a denseWKVArtifact, max int
 	return b
 }
 
-// TestV41DenseWKVPhysical is an explicit on-device witness, never an automatic
-// hardware job. The operator supplies independently generated golden bytes and
-// approved tolerances; this test does not generate its own expected answers.
-// A cuda-only build remains legal: explicit opt-in then fails unless the
-// arch-specific WKV image and physical device are actually available.
 // fak-test:runtime slow est=30s lane=cuda
 func TestV41DenseWKVPhysical(t *testing.T) {
 	path := os.Getenv("FAK_WKV_PHYSICAL_MANIFEST")
@@ -212,8 +205,6 @@ func TestV41DenseWKVPhysical(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Decode through JSON to accept integer representations without guessing
-	// architecture, runtime version or SM count from a backend label.
 	factsBytes, err := json.Marshal(facts)
 	if err != nil {
 		t.Fatal(err)

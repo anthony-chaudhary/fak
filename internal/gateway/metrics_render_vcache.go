@@ -9,16 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/vcacheobserve"
 )
 
-// writeVCacheMetrics emits the fak_vcache_* family: the NET realized provider-cache
-// economics (read rebate MINUS write premium) over the session's cumulative cache
-// counters, computed by the SAME engine `fak vcache observe` uses
-// (vcachegov.ProveTelemetrySavings over one aggregate row), so the live gauge equals
-// the offline observe Aggregate on the same totals. It is the write-premium-aware
-// companion to fak_gateway_inference_cached_prompt_tokens_total (the read axis): a
-// cold-write-dominated session reads NEGATIVE saved / proven=0 until the reads repay
-// the writes — the honest break-even the read-only surface cannot show. Every value is
-// OBSERVED (provider-relayed counters); a hit is a realized rebate, never local trust.
-// Until a turn carries provider cache activity it emits nothing (no phantom series).
 func (m *gatewayMetrics) writeVCacheMetrics(b *strings.Builder) {
 	snap := m.inferenceSnapshotData()
 	if snap.cachedTok == 0 && snap.cacheCreateTok == 0 {
@@ -54,11 +44,6 @@ func (m *gatewayMetrics) writeVCacheMetrics(b *strings.Builder) {
 	fmt.Fprintf(b, "fak_vcache_proven %d\n", proven)
 }
 
-// writeVCacheWarmthMetrics emits the M1 warmth-belief prediction error over the live
-// rolling provider-cache window. It is derived by the same vcacheobserve engine as
-// `fak vcache observe`: predicted warm/cold is reconciled against the provider's real
-// cache_read feedback, so false-warm is the live "believed warm but provider billed cold"
-// signal. This is an OBSERVATION/DECISION surface only; it never gates correctness.
 func (m *gatewayMetrics) writeVCacheWarmthMetrics(b *strings.Builder) {
 	turns, _ := m.vcacheTurnsSnapshot()
 	if len(turns) == 0 || !vcacheWindowHasCacheActivity(turns) {
@@ -88,12 +73,6 @@ func (m *gatewayMetrics) writeVCacheWarmthMetrics(b *strings.Builder) {
 	fmt.Fprintf(b, "fak_vcache_warmth_false_cold_rate %s\n", promFloat(pred.FalseColdRate()))
 }
 
-// writeVCacheGovernorMetrics emits the low-cardinality live Governor witness: how many
-// active prefix families in the rolling provider-cache window classify into each M5
-// steady-state decision. The per-family identities stay in /debug/vars; Prometheus gets
-// only the closed decision set, derived through the same vcacheobserve.Observe engine as
-// `fak vcache observe`. This is a DECISION surface only: it records what the Governor
-// would do over observed traffic, but it does not warm, pin, evict, or suppress context.
 func (m *gatewayMetrics) writeVCacheGovernorMetrics(b *strings.Builder) {
 	turns, _ := m.vcacheTurnsSnapshot()
 	counts := vcacheGovernorDecisionCounts(turns)

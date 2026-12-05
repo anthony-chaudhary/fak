@@ -229,10 +229,6 @@ func TestNativeContextClampsOversizeMaxTokensWhenPromptFits(t *testing.T) {
 	}
 }
 
-// TestNativeContextAdmissionChargesClampedOutputBudget drives a prompt that fits the served
-// window but sits close enough to it that prompt/4 + the 2048-token preallocation exceeds the
-// scheduler token budget. The admission gate must charge the clamped output budget, so both
-// wires answer 200 instead of refusing the envelope as context_length_exceeded.
 func TestNativeContextAdmissionChargesClampedOutputBudget(t *testing.T) {
 	tok := newByteLevelTokenizer(t)
 	m := model.NewSynthetic(kvmmuSynthCfg())

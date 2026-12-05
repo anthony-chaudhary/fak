@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// PrefillNoLogits must use the same V4.1 continuation state as Prefill. The
-// fixture has V4.1 weight names, so entering a generic forward is also a failure.
 // fak-test:runtime fast est=500ms lane=default
 func TestV41PrefillNoLogitsContinuation(t *testing.T) {
 	for _, tc := range []struct {
@@ -54,7 +52,6 @@ func TestV41PrefillNoLogitsContinuation(t *testing.T) {
 				t.Fatal("prefill did not seed incremental continuation")
 			}
 
-			// Multiple suffixes catch replacement, duplication and lost cursors.
 			for _, n := range []int{1, 4} {
 				suffix := v41SuffixTail(m.Cfg, len(history), n)
 				s.PrefillNoLogits(suffix)

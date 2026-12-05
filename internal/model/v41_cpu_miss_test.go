@@ -10,8 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// These are declared synthetic rates over the fixture's actual packed slab,
-// not a measurement or hardware-admission receipt.
 func v41CPUMissTestProfile(m *Model) ExpertCPUMissProfile {
 	var size int64
 	for _, leaf := range []string{".w1.weight", ".w3.weight", ".w2.weight"} {
@@ -24,8 +22,6 @@ func v41CPUMissTestProfile(m *Model) ExpertCPUMissProfile {
 	}
 }
 
-// One caller-intake regression: no implicit Halo profile, no profile-driven
-// fallback, and the selected facts determine the unchanged solver's split.
 // fak-test:runtime fast est=1s lane=default
 func TestV41CPUMissExplicitProfile(t *testing.T) {
 	m := &Model{Cfg: Config{ModelType: "deepseek41", NumLayers: 1, NumExperts: 6, HiddenSize: qkK, MoEIntermediateSize: qkK}, kqw: make(map[string]*kQuantTensor)}
@@ -130,8 +126,6 @@ func TestV41CPUMissExplicitProfile(t *testing.T) {
 		if err := s.SetV41CPUMissProfile(p); err != nil {
 			t.Fatalf("one-expert estimate should be finite: %v", err)
 		}
-		// Six unique misses can overflow solver/post-cap channel estimates
-		// even though each one-expert channel duration is finite.
 		refused(t, s)
 	})
 	for _, tc := range []struct {
@@ -187,8 +181,6 @@ func TestV41CPUMissExplicitProfile(t *testing.T) {
 		if err != nil || len(plan.CPUExperts) != DefaultExpertCPUMissPerLayer || plan.QualityLabel() != ExpertMissQualityExact {
 			t.Fatalf("historical solver witness: %+v err=%v", plan, err)
 		}
-		// Six host experts cost ~3.074 ms, less than one streamed expert's
-		// ~3.660 ms. The solver chooses all host, then the cap retains IDs 0..2.
 		if !reflect.DeepEqual(plan.CPUExperts, []MoEMissCandidate{{ExpertID: 0}, {ExpertID: 1}, {ExpertID: 2}}) || !reflect.DeepEqual(plan.StreamExperts, []MoEMissCandidate{{ExpertID: 3}, {ExpertID: 4}, {ExpertID: 5}}) {
 			t.Fatalf("historical expert partition changed: %+v", plan)
 		}
@@ -202,10 +194,6 @@ func TestV41CPUMissExplicitProfile(t *testing.T) {
 	})
 }
 
-// v41CPUMissClose bounds a host-vs-reference row: the packed GEMV and the f32
-// expansion sum in different orders, so a BF16 publication may round one ulp
-// apart and carry into the down contraction. tol is relative to the row's
-// largest magnitude.
 func v41CPUMissClose(t *testing.T, what string, got, want []float32, tol float64) {
 	t.Helper()
 	if len(got) != len(want) {
@@ -242,8 +230,6 @@ func v41CPUMissWeights(t *testing.T, m *Model, l int, stem string) [3]v41CPUMiss
 	return w
 }
 
-// The packed host expert matches the host f32 triple arm on the pinned V4.1
-// Flash slate (Q2_K gate/up, Q3_K down).
 // fak-test:runtime fast est=1s lane=default
 func TestV41CPUMissExpertParity(t *testing.T) {
 	m := v41PinnedSlateFixture(t, false)
@@ -269,9 +255,6 @@ func TestV41CPUMissExpertParity(t *testing.T) {
 	}
 }
 
-// Splitting a layer's picks between the host arm and the batched device layer
-// reproduces the device layer over every pick, hands the device only the
-// picks the plan left it, and declines with the device.
 // fak-test:runtime fast est=2s lane=default
 func TestV41CPUMissLayerSplitMatchesDevice(t *testing.T) {
 	m := v41PinnedSlateFixture(t, false)
@@ -344,10 +327,6 @@ func TestV41CPUMissLayerSplitMatchesDevice(t *testing.T) {
 	}
 }
 
-// Through the ordinary Session API: an unset flag binds nothing, the serve's
-// device-only policy still binds an opted-in arm, an unparseable flag refuses the first decode step
-// instead of replaying it on the whole-history fallback, and exact computes
-// expert-ring page-in misses on the host with logits that track the device.
 // fak-test:runtime slow est=40s lane=default
 func TestV41CPUMissSessionDecode(t *testing.T) {
 	newSession := func(t *testing.T, mode string, policy ExecutionPolicy) (*Model, *Session) {
@@ -365,8 +344,6 @@ func TestV41CPUMissSessionDecode(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		// A ring below the three layers' routed working set keeps decode
-		// picks paging in, the regime the host arm exists for.
 		s.ExpertRingBytes = 1 << 20
 		return m, s
 	}
@@ -392,8 +369,6 @@ func TestV41CPUMissSessionDecode(t *testing.T) {
 	}()
 
 	const steps = 3
-	// The flag is read when V4.1 state first binds, not at construction, so
-	// the device-only reference must run before the env flips to exact.
 	_, device := newSession(t, "off", ExecutionPolicyPortable)
 	want := v41RoutedLayerSteps(t, device, prompt, steps)
 	if device.v41State().cpuMiss != nil {
@@ -414,10 +389,6 @@ func TestV41CPUMissSessionDecode(t *testing.T) {
 	}
 }
 
-// With FAK_V41_ROUTED_PREFETCH on beside the host arm, the batched layer's
-// concurrent checkpoint read covers only the picks left on the device: a
-// host-planned expert is read once, by the host arm, never prefetched for an
-// upload that will not happen.
 // fak-test:runtime fast est=1s lane=default
 func TestV41CPUMissSkipsRoutedPrefetch(t *testing.T) {
 	t.Setenv(v41LayerExpertBatchEnv, "1")

@@ -18,10 +18,6 @@ import (
 )
 
 // fak-test:runtime host est=10s lane=standard
-// TestMetalHybridUploadRollbackActualSource executes the complete production
-// construction body and its existing unwind helper. Only Q8 metadata and the
-// native upload/free boundary are controlled fixtures; this is not a Metal,
-// complete Model, or serving-survival qualification.
 func TestMetalHybridUploadRollbackActualSource(t *testing.T) {
 	goTool, err := exec.LookPath("go")
 	if err != nil {
@@ -49,8 +45,6 @@ func TestMetalHybridUploadRollbackActualSource(t *testing.T) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, goTool, "test", "-vet=off", "-count=1", "-timeout=20s", "-v", ".")
 	cmd.WaitDelay = 2 * time.Second
-	// Resource-qualified runs additionally own the complete process group; a
-	// command timeout is failure, never proof that native cleanup completed.
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOWORK=off", "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off")
 	b, err := cmd.CombinedOutput()
@@ -124,9 +118,6 @@ func(w *Weight)Free(){checkOwner();Frees=append(Frees,w.ID);if w.ID==FreePanicID
 const metalRollbackCases = `
 package model
 import ("reflect";"runtime";"strings";"testing";"time";"rollbackfixture/metalgemm")
-// Abort this fixture process on a stuck owner; do not continue tests against
-// a live failed goroutine or report it as cleaned. Outer process supervision
-// must still verify all descendants are reaped before another phase.
 func awaitExit(done <-chan struct{}){select{case <-done:case <-time.After(5*time.Second):panic("rollback owner did not terminate within 5s")}}
 func reset(){metalgemm.Reset();metalHybridWt=map[*Model]map[string]*metalgemm.Weight{}}
 func caught(f func())(p any){defer func(){p=recover()}();f();return}

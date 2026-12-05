@@ -15,8 +15,6 @@ type v41ScoreTestCall struct {
 	rows, heads, dim int
 }
 
-// CPU storage and an independent ordered binary32 oracle test only the model
-// adapter. This recorder is not a hardware or production qualification.
 type v41ScoreTestBackend struct {
 	*v41DenseTestBackend
 	identity          compute.Backend
@@ -262,7 +260,6 @@ func TestV41IndexerKeyResidency(t *testing.T) {
 	const allowance int64 = 32 << 10
 	fixture := func(t *testing.T) *Model {
 		m := v41IndexerTestFixture(t)
-		// Layer 1 scores keys owned by the registry's layer-0 source.
 		m.Cfg.DeepSeekV41.IndexSourceLayerIDs = []int{0, 1}
 		return m
 	}
@@ -308,8 +305,6 @@ func TestV41IndexerKeyResidency(t *testing.T) {
 				t.Fatal("budget, read fence, disabled control or retained-state parity changed")
 			}
 		}
-		// Restore/rebinding creates a fresh gather owner but cannot erase its
-		// session's still-live tensors from the accounting ledger.
 		snap, err := s.PrefixSnapshot()
 		if err != nil {
 			t.Fatal(err)
@@ -629,8 +624,6 @@ func TestV41IndexerScoreDeviceHealth(t *testing.T) {
 			}
 		})
 	}
-	// #13791: healthy absence (the Vulkan shim's current production gate) binds
-	// no health seam, so the host scorer pays no per-call admission probe.
 	t.Run("unsupported-binds-no-health", func(t *testing.T) {
 		s, b := v41ScoreTestSession(t)
 		b.supported = false
@@ -672,8 +665,6 @@ func TestV41IndexerScoreDeviceHealth(t *testing.T) {
 }
 
 // fak-test:runtime fast est=5ms lane=default
-// Estimate is unmeasured. CPU recorder checks the callback contract only; no
-// current native-backend double fault or physical qualification is claimed.
 func TestV41IndexerScorePrimaryFailureSurvivesCleanup(t *testing.T) {
 	for _, cleanup := range []any{&compute.BackendError{Backend: "cleanup", Class: compute.VulkanClassExecutionFailed, Err: errors.New("release failure")}, "unclassified release panic"} {
 		for _, tc := range []struct {
@@ -730,8 +721,6 @@ func TestV41IndexerScorePrimaryFailureSurvivesCleanup(t *testing.T) {
 	}
 }
 
-// v41IndexerKeyAdmissionBackend advertises a device-memory capacity so the
-// production admission helper can be witnessed without a physical device.
 type v41IndexerKeyAdmissionBackend struct {
 	*v41ScoreTestBackend
 	free, total int64
@@ -749,10 +738,6 @@ func (b *v41IndexerKeyAdmissionBackend) DeviceMemory() (int64, int64, bool) {
 }
 
 // fak-test:runtime fast est=5ms lane=default
-// TestV41IndexerKeyProductionAdmission pins #13870: production code (not only a
-// test) turns device admission into a resident-indexer-key allowance, and the
-// allowance reaches the gather ops the decode step reads. Every non-admitted
-// backend keeps the zero budget, so the host repack path is preserved.
 func TestV41IndexerKeyProductionAdmission(t *testing.T) {
 	fixture := func(t *testing.T) (*Model, *v41IndexerKeyAdmissionBackend) {
 		m := v41IndexerTestFixture(t)

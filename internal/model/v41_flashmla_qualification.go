@@ -10,9 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/v41kv"
 )
 
-// v41PackFlashMLAQualification snapshots one ordinary, fully validated attention
-// request. There is deliberately no retained cache: host quantization and full
-// H2D staging are qualification costs, not a device-residency performance claim.
 func v41PackFlashMLAQualification(request v41SharedAttentionRequest) (compute.FlashMLADecodeQualificationInput, error) {
 	var out compute.FlashMLADecodeQualificationInput
 	bad := func() (compute.FlashMLADecodeQualificationInput, error) {
@@ -22,20 +19,11 @@ func v41PackFlashMLAQualification(request v41SharedAttentionRequest) (compute.Fl
 	if request.mode != compute.V41SharedAttentionPlain || o.Heads != 64 || o.HeadDim != 512 || o.N < 0 || o.TopK < 0 || o.TopK > 1<<20 || o.Softmax <= 0 {
 		return bad()
 	}
-	// Native operand-staging admission precedes maps, packed storage and
-	// validation's snapshots. This is not a total Go-memory bound: selected-index
-	// metadata, the deduplication map and validation snapshots need separate
-	// executor resource admission. Packed capacity itself is allocated once.
-	// Conservative unique-row bound may refuse an unusually repetitive request;
-	// this qualification-only bound never changes a selected request's semantics.
 	padded := max(64, (o.TopK+63)/64*64)
 	uniqueBound := max(1, min(o.N, o.TopK))
 	if uint64(uniqueBound)*528+uint64(padded)*4+65536+256 > uint64(compute.FlashMLADecodeQualificationHostLimit) {
 		return bad()
 	}
-	// Ask the existing preparer to validate all original rows and indices before
-	// masking, without allocating a selected F32 gather. This local presence hint
-	// is never passed to a resident backend and conveys no continuation authority.
 	validation := request
 	validation.resident = &v41ResidentKVView{}
 	if _, err := v41PrepareSharedAttention(validation); err != nil {
@@ -88,8 +76,6 @@ func v41PackFlashMLAQualification(request v41SharedAttentionRequest) (compute.Fl
 	}
 	out.Blocks = len(compact)
 	if out.Blocks == 0 {
-		// The donor requires storage even when no index references a row. Still
-		// invoke it with the real query/sink to witness its zero/+Inf convention.
 		out.Blocks = 1
 		out.KV = make([]byte, layout.BytesPerToken)
 	}
@@ -99,10 +85,6 @@ func v41PackFlashMLAQualification(request v41SharedAttentionRequest) (compute.Fl
 	return out, nil
 }
 
-// v41FlashMLAQualificationBinding is an explicit qualification selection only.
-// A qualification harness installs this ordinary binding on the session's
-// current forward state. No production constructor installs or advertises it.
-// Session state/selection mutation remains serial, like other forward bindings.
 func (s *Session) v41FlashMLAQualificationBinding() *v41SharedAttentionBinding {
 	if s == nil || s.M == nil || !backendHasComparableIdentity(s.Backend) || reflect.ValueOf(s.Backend).IsNil() {
 		return newV41SharedAttentionBinding(func(int, v41SharedAttentionRequest) ([]float32, error) {
@@ -154,16 +136,12 @@ func (s *Session) v41FlashMLAQualificationBinding() *v41SharedAttentionBinding {
 			return fail(err)
 		}
 		if poisoned.Load() || !owned() {
-			// A concurrent/reentrant selection may not close an active owner's
-			// resources. Retire only after its checked native call has returned.
 			return fail(fmt.Errorf("model: FlashMLA qualification concurrent selection"))
 		}
 		values = make([]float32, len(result.ValuesBF16))
 		for i, bits := range result.ValuesBF16 {
 			values[i] = math.Float32frombits(uint32(bits) << 16)
 		}
-		// Compute already validated donor LSE; ordinary model output has no LSE
-		// field, so it is omitted, never reinterpreted as the F32 oracle's LSE.
 		return values, nil
 	}
 	binding = newV41SharedAttentionBinding(callback)

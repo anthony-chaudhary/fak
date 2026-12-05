@@ -1,7 +1,5 @@
 package model
 
-// The graph owner stages BF16 collapse/output boundaries around the device's
-// F32 learned RMSNorm. A selected callback cannot decline or retry on the host.
 type v41AttentionInputNormFunc func(layer int, input []float32) ([]float32, error)
 
 func (s *Session) v41AttentionInputNormFunc() v41AttentionInputNormFunc {
@@ -22,8 +20,6 @@ func (m *Model) v41AttentionInputNormWithDevice(layer int, collapsed []float32, 
 	return m.v41AttentionInputNormWithPublications(layer, collapsed, eps, normalize, nil)
 }
 
-// Qualified publications move both BF16 boundaries onto the selected backend;
-// the RMSNorm in between is unchanged. Nil keeps the legacy helper's exact path.
 func (m *Model) v41AttentionInputNormWithPublications(layer int, collapsed []float32, eps float32, normalize v41AttentionInputNormFunc, publish v41BF16BoundaryFunc) ([]float32, error) {
 	if normalize == nil {
 		return m.v41AttentionInputNorm(layer, collapsed, eps)
@@ -43,9 +39,6 @@ func (m *Model) v41AttentionInputNormWithPublications(layer int, collapsed []flo
 		// Keep payload refusal and session retirement on the selected owner.
 		input, err = v41BF16BoundaryCopy(layer, leaf+" input", collapsed, publish)
 	} else {
-		// Device mHC already published a finite BF16 collapse. Reuse the
-		// ordinary identity-copy path instead of uploading and reading it
-		// back again; non-BF16 and invalid rows keep the selected boundary.
 		input, err = v41PublishBF16(layer, leaf+" input", collapsed, publish, func(values []float32) ([]float32, error) {
 			return v41LatentNormBF16Copy(layer, leaf, "collapse", values)
 		})

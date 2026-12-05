@@ -2,14 +2,11 @@ package model
 
 import "testing"
 
-// Closing one session must retire its registry link without destroying a
-// caller-owned branch cache that remains attached to another session.
 // fak-test:runtime fast est=1ms lane=default
 func TestSessionCloseDetachesSharedBranchCache(t *testing.T) {
 	m := &Model{Cfg: Config{NumLayers: 1, NumKVHeads: 1, HeadDim: 1}}
 	first, second := m.NewSession(), m.NewSession()
 	t.Cleanup(func() {
-		// Contain the expected pre-fix registry leak even when an assertion fails.
 		DetachBranchCache(first)
 		DetachBranchCache(second)
 		first.Close()

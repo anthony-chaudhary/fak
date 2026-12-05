@@ -159,8 +159,6 @@ func TestQwen35Q4KGQALoanRequiresBuiltinOwnership(t *testing.T) {
 		project := func(_ string, x []float32, _ *q8Panel) []float32 { return append([]float32(nil), x...) }
 		quantize := func([]float32, int, int, ...string) *q8Panel { return nil }
 		if owned {
-			// This fixture explicitly grants its fresh, separate result allocations.
-			// The ordinary generic callback entry must never infer that authority.
 			out = s.prefillQwen35FullAttnLayerQ4KOwnedQF(0, make([]float32, P*H), P, 0, project, group, quantize, true)
 		} else {
 			out = s.prefillQwen35FullAttnLayerQ4K(0, make([]float32, P*H), P, 0, project, group, quantize)
@@ -187,8 +185,6 @@ func TestQwen35Q4KGQALoanRequiresBuiltinOwnership(t *testing.T) {
 		}
 	}
 	for _, metal := range []bool{false, true} {
-		// An observer also forces the host reference when Metal is configured,
-		// so this ownership witness never needs a GPU operation.
 		got, before, retained = run(true, metal, true)
 		for i := range before {
 			if math.Float32bits(before[i]) != math.Float32bits(retained[i]) {

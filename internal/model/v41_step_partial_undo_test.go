@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// The CPU recorder exercises the selected projection path, not physical GPU
-// execution. This is an ownership/rollback witness, not a throughput benchmark.
-// The runtime estimate is unmeasured.
 // fak-test:runtime medium est=10s lane=default
 func TestV41StepPartialGroupUndoRetainsOwnedStorage(t *testing.T) {
 	for _, device := range []bool{false, true} {
@@ -57,9 +54,6 @@ func TestV41StepPartialGroupUndoRetainsOwnedStorage(t *testing.T) {
 				if len(state.partialInputs) != prefixLen%2 {
 					t.Fatal("fixture did not retain the expected partial group")
 				}
-				// Force append to reuse a backing array. In the supported ratio-two
-				// schedule a partial group either has one row and completes, or is
-				// empty and appends its first row. Neither may overwrite old values.
 				inputs := make([][]float32, len(state.partialInputs), 2)
 				copy(inputs, state.partialInputs)
 				positions := make([]int, len(state.partialPositions), 2)
@@ -87,8 +81,6 @@ func TestV41StepPartialGroupUndoRetainsOwnedStorage(t *testing.T) {
 					}
 					return nil, failure
 				})
-				// Repeat the fault so an append retry also overwrites a stale slot
-				// outside the restored length, without corrupting retained ownership.
 				for attempt := 0; attempt < 2; attempt++ {
 					var returned error
 					panicked := recoverError(func() { _, _, returned = m.forwardV41Step(5, st, nil) })
@@ -118,8 +110,6 @@ func TestV41StepPartialGroupUndoRetainsOwnedStorage(t *testing.T) {
 				if !reflect.DeepEqual(captureV41ForwardSnapshot(peer.v41State()), peerBefore) || !reflect.DeepEqual(cached.v41.clone(), pristine) {
 					t.Fatal("failed continuation changed a sibling or cached snapshot")
 				}
-				// Public inspection and snapshots still own deep copies, even though
-				// transaction-local rollback now borrows immutable retained inputs.
 				if len(inputs) > 0 {
 					state.PartialGroupInputs()[0][0] += 1
 					state.PartialGroupPositions()[0]++

@@ -125,8 +125,6 @@ func (r *v41StepRound) finish(keep int) error {
 	return r.drain(keep)
 }
 
-// A direct defer r.abort() preserves a non-nil active panic. A wrapping defer must
-// preserve its own primary because recover does not cross that wrapper.
 func (r *v41StepRound) abort() (err error) {
 	primary := recover()
 	if primary != nil {
@@ -225,11 +223,6 @@ func (r *v41StepRound) drain(keep int) (err error) {
 	return nil
 }
 
-// v41StepTransaction is a single-session, single-token continuation. The caller
-// owns the session and its scratch exclusively until finalize or abort. Distinct
-// transactions may be advanced in layer-major order by one device owner; this
-// seam does not open a backend batch, permit concurrent forwards, or share rows.
-// Captured locals retain the same bounded per-layer undo journal as serial Step.
 type v41StepTransaction struct {
 	engramLookAhead   *v41StepEngramLookAhead
 	stats             v41StepStats
@@ -250,16 +243,10 @@ type v41StepTransaction struct {
 	roundEntry        *v41StepRoundEntry
 }
 
-// beginV41Step performs admission, embedding and journal setup in serial order.
-// Even on failure it returns a closed transaction carrying the rollback stats.
 func (m *Model) beginV41Step(id int, st *v41ForwardState, scratch *v41ProjScratch) (*v41StepTransaction, error) {
 	return m.beginV41StepCore(id, st, scratch, false, nil)
 }
 
-// beginV41StepAdmitted reuses full-model admission only within one owned cohort
-// dispatch. The cohort already validated this exact immutable model; the token,
-// retained state, cursor, and transaction checks still run for every lane.
-// It must not be used as a successful-admission cache across calls.
 func (m *Model) beginV41StepAdmitted(id int, st *v41ForwardState, scratch *v41ProjScratch) (*v41StepTransaction, error) {
 	return m.beginV41StepCore(id, st, scratch, true, nil)
 }
@@ -311,8 +298,6 @@ func (m *Model) beginV41StepCore(id int, st *v41ForwardState, scratch *v41ProjSc
 			fmt.Errorf("%w: token id %d out of range [0,%d)", ErrV41ForwardStage, id, cfg.VocabSize))
 	}
 
-	// This step consumes the NEXT token, so its absolute position is the current
-	// committed history length. The per-layer retained states must already match.
 	pos := len(st.history)
 	if capture := st.dsparkCapture; capture != nil {
 		tx.captureValidate = func() error { return capture.beforeCommit(pos) }
@@ -351,8 +336,6 @@ func (m *Model) beginV41StepCore(id int, st *v41ForwardState, scratch *v41ProjSc
 				fmt.Errorf("%w: layer %d has no seeded retained state; forwardV41Step cannot seed a prefix", ErrV41ForwardStage, l))
 		}
 	}
-	// Resolved lazily (a plain-layer session may never have built it) so a role
-	// step always sees the same store the full forward used.
 	previousRegistry := st.attn
 	registry, err := st.attentionState(cfg.HeadDim, 8)
 	if err != nil {
@@ -370,9 +353,6 @@ func (m *Model) beginV41StepCore(id int, st *v41ForwardState, scratch *v41ProjSc
 		entry.undo = rollback
 	}
 
-	// A plain-only session keeps the historical post-step release of the shared
-	// registry; a role session must retain it so a reader layer can resolve a
-	// source's published rows on the next Step.
 	roleSession := m.v41RoleSchedule()
 	engram, err := m.v41StepEngramRows(st, id)
 	if err != nil {
@@ -441,8 +421,6 @@ func (m *Model) beginV41StepCore(id int, st *v41ForwardState, scratch *v41ProjSc
 		}
 		return m.v41PrepareHeadInputBoundObserved(headInput, st.headNorm, headState, st.callbackOwner.observeHostArm)
 	}
-	// Only the synchronous single-row projection can prepare a scaled row.
-	// Shared-panel projection bypasses this callback and retains ordinary finish.
 	var composedScale []float32
 	tx.headProject = func(input []float32) ([]float32, error) {
 		composedScale = nil
@@ -505,8 +483,6 @@ func (m *Model) beginV41StepCore(id int, st *v41ForwardState, scratch *v41ProjSc
 	return tx, nil
 }
 
-// advanceLayer runs precisely the next layer. An error or panic aborts only
-// this transaction; a selected device-operation panic is never replayed on host.
 func (tx *v41StepTransaction) advanceLayer() error {
 	if err := tx.prepareLayer(); err != nil {
 		return err
@@ -514,8 +490,6 @@ func (tx *v41StepTransaction) advanceLayer() error {
 	return tx.finishLayer(nil)
 }
 
-// prepareLayer owns one lane's attention/router work and undo journal. It
-// yields before expert contraction; no peer may borrow its scratch or state.
 func (tx *v41StepTransaction) prepareLayer() (err error) {
 	if tx.closed || tx.pendingLayer != nil || tx.pendingAttention != nil || tx.nextLayer >= tx.layers {
 		return fmt.Errorf("%w: incremental transaction has no next layer", ErrV41ForwardStage)
@@ -570,8 +544,6 @@ func (tx *v41StepTransaction) finishLayer(routed []float32) (err error) {
 	return err
 }
 
-// publishPendingKV commits the prepared layer's window row before its finish so
-// the next position of the same session can be prepared at this layer.
 func (tx *v41StepTransaction) publishPendingKV() (err error) {
 	if tx.closed || tx.pendingLayer == nil {
 		return fmt.Errorf("%w: incremental transaction has no prepared layer", ErrV41ForwardStage)
@@ -595,8 +567,6 @@ func (tx *v41StepTransaction) abortLayerError(err error) error {
 	return err
 }
 
-// prepareHead leaves the token uncommitted and can run only once. The returned
-// row owns its final-normalization/BF16 boundary and may join compatible peers.
 func (tx *v41StepTransaction) prepareHead() (row []float32, err error) {
 	if tx.closed || tx.pendingLayer != nil || tx.headPrepared || tx.nextLayer != tx.layers {
 		return nil, fmt.Errorf("%w: incremental transaction is not ready for head", ErrV41ForwardStage)
@@ -615,8 +585,6 @@ func (tx *v41StepTransaction) prepareHead() (row []float32, err error) {
 	return row, err
 }
 
-// finishHead scales exactly this lane's projected row before committing its
-// history. A peer's projection or cancellation cannot publish this token early.
 func (tx *v41StepTransaction) finishHead(projected []float32, beforeCommit func() error) (logits []float32, err error) {
 	if tx.closed || !tx.headPrepared {
 		return nil, fmt.Errorf("%w: incremental transaction has no prepared head", ErrV41ForwardStage)
@@ -653,9 +621,6 @@ func (tx *v41StepTransaction) finalize() (logits []float32, err error) {
 	return logits, err
 }
 
-// finalizeNoLogits preserves head-input validation and the normal transaction
-// commit/cleanup, but omits projection and scaling when no caller consumes logits.
-// It cannot finish a partially advanced or already prepared transaction.
 func (tx *v41StepTransaction) finalizeNoLogits() (err error) {
 	complete := false
 	defer func() { tx.abortIncomplete(complete) }()
@@ -695,9 +660,6 @@ func (tx *v41StepTransaction) abortIncomplete(complete bool) {
 	}
 }
 
-// An already-selected error or panic owns the result. Abort still attempts its
-// rollback and cleanup, but a secondary resource-release panic cannot replace it.
-// With no primary failure callers use abort directly, so cleanup faults escape.
 func (tx *v41StepTransaction) abortAfterFailure() {
 	defer func() { _ = recover() }()
 	tx.abort()
@@ -716,8 +678,6 @@ func (tx *v41StepTransaction) abortResources() {
 	if tx.closed {
 		return
 	}
-	// A suspended resident layer must release its local epoch before journal
-	// rollback and transaction cleanup. Even a release panic cannot skip them.
 	var cleanup any
 	if attention := tx.pendingAttention; attention != nil {
 		tx.pendingAttention = nil
@@ -737,8 +697,6 @@ func (tx *v41StepTransaction) abortResources() {
 }
 
 func (tx *v41StepTransaction) close() {
-	// Join before marking closed or releasing resident/scratch/model state.
-	// The existing cleanup still runs if a source release panics or Goexits.
 	defer tx.closeResources()
 	tx.joinEngramLookAhead()
 }
@@ -787,9 +745,6 @@ func (tx *v41StepTransaction) closeResources() {
 	cleanupOK = true
 }
 
-// v41LayerAttentionSuspension is caller-held storage for exactly one lane.
-// The concrete continuations retain shared lifecycle ownership across copies;
-// the transaction owns abandonment until successful resume transfers the work.
 type v41LayerAttentionSuspension struct {
 	plain  v41PlainAttentionContinuation
 	role   v41RoleAttentionContinuation
@@ -907,8 +862,6 @@ func (a *v41LayerAttentionSuspension) plainScratch() *v41ProjScratch {
 	return a.plain.st.scratch
 }
 
-// beginPanel creates bounded same-session rows without publishing history. The
-// temporary history view supplies absolute positions and Engram inputs only.
 func (r *v41StepRound) beginPanel(ids []int) (txs []*v41StepTransaction, err error) {
 	if !r.ownsState() || r.failed || len(r.entries) != 0 || len(ids) != r.capacity || !r.atCommittedBoundary() {
 		return nil, errV41StepRoundState
@@ -939,9 +892,6 @@ func (r *v41StepRound) beginPanel(ids []int) (txs []*v41StepTransaction, err err
 	return txs, nil
 }
 
-// drainPanel owns all row cleanup and restores each layer's rejected suffix
-// newest-first. Shared source-bank entries are staged at the mutation boundary;
-// immutable query views are selected explicitly for the final emitted position.
 func (r *v41StepRound) drainPanel(keep int) (err error) {
 	st, entries := r.state, r.entries
 	poisoned := r.poisoned
@@ -1018,8 +968,6 @@ func (r *v41StepRound) drainPanel(keep int) (err error) {
 			}
 		})
 	}
-	// Register ALL closes before any can panic/Goexit. These defers run before
-	// journal restoration and preserve the first cleanup failure.
 	for _, entry := range entries {
 		e := entry
 		defer attempt(func() {
@@ -1033,10 +981,6 @@ func (r *v41StepRound) drainPanel(keep int) (err error) {
 	return nil
 }
 
-// causalRegistryView exposes only publications completed at this query's
-// absolute position. Source banks remain immutable/shared; only end headers
-// change for the duration of the existing reader. The current source layer is
-// append-ordered already and must retain its newly published end.
 func (r *v41StepRound) causalRegistryView(e *v41StepRoundEntry, layer int) (func(), error) {
 	registry := r.panelRegistry
 	type savedEnd struct {

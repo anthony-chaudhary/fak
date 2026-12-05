@@ -1,28 +1,5 @@
 package gateway
 
-// session_admit.go — the PROXY-path enforcement of the session control surface. The
-// control routes (#620) let an operator write a served session's DRIVE state; fak's
-// OWN agent turn loop honors it at each turn boundary (agent.RunArm + WithSessionTable).
-// On the PROXIED serve/guard path, each /v1/{chat,messages,generateContent} request is
-// the same boundary: beginServedSessionTurn asks the injected session.Table.Decide to
-// admit/refuse the request, debit TurnsLeft, and hand back pace caps before the model
-// turn runs; debitServedSessionTurn reports the post-response usage so output/context
-// budgets are exhausted at the right boundary.
-//
-// That is what makes "cancel a request in flight" and "budget a served session" real
-// on the flagship path — the operator POSTs draining/stopped or budget/pace changes,
-// and the agent's subsequent calls are refused or throttled at the boundary, cleanly,
-// with the reason.
-//
-// HONEST SCOPE. This refuses the NEXT request for the session; an already-open upstream
-// round-trip rides its own request context (the operator's stop takes effect at the
-// next call boundary, never mid-stream — the same boundary discipline the design owns).
-// It keys on the request TraceID. An operator can target a session when the client
-// sends a stable X-Trace-Id OR the host configured a stable DefaultTraceID (as guard
-// does for wrapped CLIs); a minted per-request gw-<n> remains, by construction, not
-// externally addressable. THROTTLED is admitted (pace shapes fak's own loop, not proxy
-// admission); only the non-advancing states refuse.
-
 import (
 	"context"
 	"crypto/sha256"
@@ -67,16 +44,9 @@ type servedSessionTurn struct {
 	turnCost    *turncost.TurnCostRecord
 }
 
-// beginServedRequest establishes the request context and trace before admitting
-// one served turn. Every model-facing HTTP wire crosses this same boundary.
 func (s *Server) beginServedRequest(w http.ResponseWriter, r *http.Request) (context.Context, string, servedSessionTurn, bool, bool) {
 	ctx := r.Context()
 	trace := s.useHTTPTrace(w, r, "")
-	// Stamp the minted/resolved request trace onto the request context under the agent's
-	// typed request-trace key so the in-kernel planner's native-phase observations are
-	// keyed on the SAME id the live session registry (and thus mostRecentLiveTrace)
-	// enumerates — the join the /debug/vars request_admission block needs (#13120
-	// reachability). No-op on an empty trace.
 	ctx = agent.WithRequestTraceID(ctx, trace)
 	s.admitRequestObservation(r, trace)
 	requestID, loadID := requestObservationContext(r)
@@ -85,9 +55,6 @@ func (s *Server) beginServedRequest(w http.ResponseWriter, r *http.Request) (con
 	bindRequestPhaseContext(r, ctx)
 	// Carry the harness launch session id for prefix-reuse attribution on every wire.
 	ctx = withPrefixReuseSession(ctx, harnessSessionID(r))
-	// Stamp the caller's subagent depth (X-Fak-Session-Depth, else 1 when
-	// X-Fak-Parent-Session-Id is non-empty, else 0) so SubagentDepthRule enforces
-	// the fan-out cap across every served HTTP wire (#14534).
 	ctx = withSessionDepthFromRequest(ctx, r)
 	if principalFromContext(ctx) == "" {
 		if _, scoped := agent.PrefixCacheIdentityFromContext(ctx); !scoped && s != nil {
@@ -135,9 +102,6 @@ func (s *Server) beginServedRequest(w http.ResponseWriter, r *http.Request) (con
 	return ctx, trace, turn, ok, canceled
 }
 
-// admitServedRequest applies the reset-capable admission path shared by the
-// OpenAI and Anthropic request wires. It owns refusal rendering so each wire
-// cannot drift in cancellation, budget-reset, or coherence-reset behavior.
 func (s *Server) admitServedRequest(w http.ResponseWriter, r *http.Request, messages []agent.Message) (context.Context, string, []agent.Message, servedSessionTurn, bool) {
 	ctx, trace, turn, ok, canceled := s.beginServedRequest(w, r)
 	if canceled {
@@ -171,10 +135,6 @@ func (s *Server) admitServedRequest(w http.ResponseWriter, r *http.Request, mess
 		if r != nil && r.URL != nil {
 			path = r.URL.Path
 		}
-		// Queue at a saturated arm instead of hard-refusing bursts (#14357): wait up to
-		// the configured budget for a slot. A shed is a TYPED 429 carrying the closed
-		// reason ARM_CONCURRENCY_SATURATED, the arm's counters, and a wait-derived
-		// Retry-After (arm_admission.go); a non-capacity refusal keeps its own rendering.
 		armLease, err := c.AdmitWithWait(ctx, r, path, trace, s.armAdmitWaitDuration())
 		if err != nil {
 			s.refuseArmAdmission(w, err)
@@ -192,53 +152,24 @@ func (s *Server) admitServedRequest(w http.ResponseWriter, r *http.Request, mess
 	return ctx, trace, messages, turn, true
 }
 
-// beginServedSessionTurn applies the live session gate to one proxied model request.
-// When DecideSession is wired, this is the mutating boundary: session.Table.Decide
-// debits TurnsLeft, resolves pause/drain/stop/budget exhaustion, and returns the pace
-// caps for THIS request. When only ObserveSession is wired, it falls back to the
-// shipped run-state admission guard. With neither hook, it is fail-open and leaves the
-// historical request path unchanged.
 func (s *Server) beginServedSessionTurn(ctx context.Context, trace string) (servedSessionTurn, bool, bool) {
 	turn := servedSessionTurn{traceID: trace, srv: s, turnCost: newTurnCostRecord(false)}
 	appendSessionLedger(trace, "turn_begin", nil)
 	if trace == "" {
 		return turn, true, false
 	}
-	// Deployment SESSION CEILING (#3425, epic #3256): when the operator configured a
-	// maximum concurrent-governed-session count (FAK_MAX_SESSIONS) and the box is at/over
-	// it, backpressure a NEW session's turn here — before the model is consulted — with
-	// the closed reason SESSION_CEILING_SATURATED. A trace already resident in the session
-	// registry is never refused (sessionCeilingRefusal), so an in-flight loop is never
-	// sacrificed to admit a new one. Inert (nil) when no ceiling is configured, so the
-	// default serve path is byte-for-byte historical. See session_ceiling.go.
 	if ref := s.sessionCeilingRefusal(ctx, trace); ref != nil {
 		turn.state = *ref
 		return turn, false, false
 	}
-	// COMPACTION THRASH (#2424): a session whose window refilled to the compaction limit on
-	// ctxThrashConsecutiveRefills consecutive turns is spending a compaction per reply and
-	// making no headway — the lever is firing and the traffic is undoing it. The closed
-	// verdict COMPACTION_THRASH is taken here, at the same pre-model boundary the ceiling
-	// uses, so the stop lands cleanly instead of after another full window is re-shipped.
-	// Inert (nil) unless the operator armed FAK_COMPACTION_THRASH_STOP; the verdict is
-	// COUNTED either way, so a deploy watches the row before it arms the stop. See ctxadvice.go.
 	if ref := s.compactionThrashRefusal(trace); ref != nil {
 		turn.state = *ref
 		return turn, false, false
 	}
-	// Control-plane SPEND CAP (#3273): if a scope this trace belongs to (session / agent
-	// / team / tenant) has crossed its versioned budget, the kernel refuses the turn here
-	// — before the model is consulted — carrying the closed reason and the pause/kill run
-	// state. BUDGET_SPEND_EXCEEDED is NOT a reset reason (isBudgetResetReason), so the
-	// caller falls through to writeSessionRefusal (a hard 409 stop), never the human-like
-	// continue the context/token drains take. No-op when no governor is attached.
 	if brk := s.spendBreach(trace); brk != nil {
 		turn.state = SessionState{TraceID: trace, Run: spendBreachRunToken(brk.Action), Reason: brk.Reason}
 		return turn, false, false
 	}
-	// Apple Silicon zero-swap memory governor (#12509):
-	// Inbound client sessions requesting token generation evaluate wired headroom
-	// and shared preamble cache state. Reject/queue with structured SWAP_RISK backpressure.
 	spec := carrierSpec(ctx, trace)
 	if ref, agentID := s.memoryGovernorRefusal(ctx, spec); ref != nil {
 		turn.state = *ref
@@ -285,23 +216,12 @@ func (s *Server) beginServedSessionTurn(ctx context.Context, trace string) (serv
 	return turn, ok, false
 }
 
-// isBudgetResetReason reports whether a refused session state is one the human-like
-// reset should fire on: a long-context exhaustion (which mints a continuation id) or
-// an output-token exhaustion. These are the budget drains a fresh window continues
-// past; an operator pause/stop is NOT reset (the operator meant to halt it).
 func isBudgetResetReason(st SessionState) bool {
 	return st.ContinuationID != "" ||
 		st.Reason == sessionReasonBudgetContext ||
 		st.Reason == sessionReasonBudgetTokens
 }
 
-// maybeResetOnBudget is the opt-in auto-reset boundary. When a served request was
-// refused for a budget drain AND Config.ResetOnBudget is wired, it asks the host to
-// distill a carryover seed and re-arm a fresh session, then returns the fresh trace
-// and the seed messages to splice ahead of the live request so the client transparently
-// continues. ok=false means "fall back to the historical 409 refusal" — either the
-// refusal was not a budget drain, the hook is not wired, or the host declined. The
-// gateway never imports internal/session or internal/sessionreset; the host owns both.
 func (s *Server) maybeResetOnBudget(ctx context.Context, st SessionState, messages []agent.Message) (newTrace string, seed []agent.Message, ok bool) {
 	if s.resetOnBudget == nil || !isBudgetResetReason(st) {
 		return "", nil, false
@@ -309,10 +229,6 @@ func (s *Server) maybeResetOnBudget(ctx context.Context, st SessionState, messag
 	return s.resetOnBudget(ctx, st.TraceID, messages)
 }
 
-// applyBudgetReset lowers the host reset transaction onto the physical gateway
-// boundary: splice the exact seed, then admit the fresh child. The shared Next row
-// is applied only after both effects succeed; every terminal no-render outcome is
-// independently readable as a refusal.
 func (s *Server) applyBudgetReset(ctx context.Context, st SessionState, messages []agent.Message) (string, []agent.Message, servedSessionTurn, bool, bool, bool) {
 	newTrace, seed, reset := s.maybeResetOnBudget(ctx, st, messages)
 	if !reset {
@@ -324,10 +240,6 @@ func (s *Server) applyBudgetReset(ctx context.Context, st SessionState, messages
 	return newTrace, messages, turn, ok, canceled, true
 }
 
-// armCoherenceReset latches a hard reset for trace on its NEXT admitted turn — the actuation the
-// #3159 non-holding-rewrite escalation arms. Bounded generationally (like resetHealth) so a
-// long-running gateway minting a trace per session cannot grow the latch set without limit. Empty
-// trace is a no-op.
 func (s *Server) armCoherenceReset(trace string) {
 	if s == nil || trace == "" {
 		return
@@ -343,8 +255,6 @@ func (s *Server) armCoherenceReset(trace string) {
 	s.resetHealthMu.Unlock()
 }
 
-// consumeCoherenceReset reports whether trace was armed for a coherence reset and clears the latch
-// in the same critical section, so a given escalation actuates at most once. Empty/unarmed → false.
 func (s *Server) consumeCoherenceReset(trace string) bool {
 	if s == nil || trace == "" {
 		return false
@@ -358,14 +268,6 @@ func (s *Server) consumeCoherenceReset(trace string) bool {
 	return armed
 }
 
-// maybeResetOnCoherence is the #3159 actuation twin of maybeResetOnBudget, but on the ADMITTED
-// path: when a prior turn's non-holding-rewrite escalation armed a hard reset for trace AND the
-// host wired the opt-in ResetOnBudget callback, it consumes the latch, asks the host to distill a
-// carryover seed + re-arm a fresh session, zeroes the reset-health cooldown, and counts the
-// actuated reset. ok=false means "nothing armed, or no resetter wired, or the host declined" — the
-// caller proceeds unchanged. Consuming the latch BEFORE invoking the host (and the fresh trace
-// getting a fresh per-trace coordinator) prevents a reset loop: the new trace starts with a zero
-// non-holding streak, so it cannot immediately re-escalate.
 func (s *Server) maybeResetOnCoherence(ctx context.Context, trace string, messages []agent.Message) (newTrace string, seed []agent.Message, ok bool) {
 	if s.resetOnBudget == nil || !s.consumeCoherenceReset(trace) {
 		return "", nil, false
@@ -378,11 +280,6 @@ func (s *Server) maybeResetOnCoherence(ctx context.Context, trace string, messag
 	return newTrace, seed, ok
 }
 
-// resetOnCoherenceIfArmed runs the coherence reset on the admitted path and re-admits on the fresh
-// trace, mirroring the budget-reset block. When nothing is armed it returns its inputs unchanged
-// with ok=true, canceled=false (a cheap no-op). Callers reassign trace/messages/sessionTurn/ok/
-// canceled from the returns: canceled=true ⇒ return immediately; ok=false ⇒ the fresh trace refused
-// (write the refusal, mirroring the budget path's never-loop guard).
 func (s *Server) resetOnCoherenceIfArmed(ctx context.Context, trace string, messages []agent.Message, sessionTurn servedSessionTurn) (string, []agent.Message, servedSessionTurn, bool, bool) {
 	newTrace, seed, reset := s.maybeResetOnCoherence(ctx, trace, messages)
 	if !reset {
@@ -408,12 +305,6 @@ func recordResetSeedNext(trace string, seed []agent.Message, turn servedSessionT
 	sessionctl.RecordBudgetResetNextResult(trace, payload, result)
 }
 
-// spliceSeed prepends the carryover seed to a live transcript, keeping any leading
-// system message(s) at the very top (a provider expects the system prompt first). The
-// seed's continuation recap lands AFTER the system framing and BEFORE the historical
-// user/assistant turns, so the fresh window reads: system prompt -> "here's the
-// carried-over context" -> the (now budget-fit) recent turns. An empty seed is the
-// identity. The original slice is not mutated (a fresh slice is returned).
 func spliceSeed(seed, messages []agent.Message) []agent.Message {
 	if len(seed) == 0 {
 		return messages
@@ -429,10 +320,6 @@ func spliceSeed(seed, messages []agent.Message) []agent.Message {
 	return out
 }
 
-// maxTokensFor lowers a client's requested max_tokens by the session pace cap. A
-// zero/non-positive value on either side means "no cap from that side"; when both are
-// present the smaller cap wins, so session pace can never raise a client-requested
-// limit.
 func (t servedSessionTurn) maxTokensFor(requestMax int) int {
 	switch {
 	case t.maxTokens <= 0:
@@ -446,22 +333,11 @@ func (t servedSessionTurn) maxTokensFor(requestMax int) int {
 	}
 }
 
-// debitServedSessionTurn reports the provider usage after a served model request.
-// Usage is known only post-response; session.Table.DebitUsage records the debit
-// now, and the next Decide takes any normal budget-exhaustion stop at the boundary.
-// turnDur is the turn's real wall-clock duration (0 = unknown); it feeds the
-// throughput axis's sustained-rate observation (#2762), so a turn that produced
-// no tokens but took real time (a stall) is still reported.
 func (s *Server) debitServedSessionTurn(ctx context.Context, turn servedSessionTurn, usage agent.Usage, turnDur time.Duration, messages []agent.Message) {
 	su := sessionUsageFromAgent(usage)
 	if turnDur > 0 {
 		su.DurationNanos = int64(turnDur)
 	}
-	// Fold this turn's provider usage into the control-plane spend cap (#3273) FIRST and
-	// independently of the session-control table: the spend governor works on any served
-	// path (serve/guard-as-client), whether or not the operator wired the DRIVE-state
-	// DebitSession hook. A breach fires its counter + webhook here; the NEXT turn's
-	// beginServedSessionTurn refuses on the accumulated total. No-op when unattached.
 	s.chargeSpend(turn.traceID, usage)
 	if s.activity != nil && turn.traceID != "" && (su.CompletionTokens > 0 || su.PromptTokens > 0 || su.ContextTokens > 0 || su.CacheReadInputTokens > 0 || su.CacheCreationInputTokens > 0) {
 		tIdx := turn.turnIndex
@@ -511,18 +387,6 @@ func (s *Server) debitServedSessionTurn(ctx context.Context, turn servedSessionT
 	}
 }
 
-// accountStreamedTurn records the post-turn accounting the streaming paths share
-// but the buffered path folds into s.complete: inference metrics, the planner
-// request-memory observation, and the session-usage debit. began is the turn start
-// (for the inference duration).
-//
-// reqModel is the model id the CLIENT asked for — the same input the planner routed
-// on, which is why the attribution it produces cannot disagree with the side that
-// actually served the turn. Deliberately not the model the response reported: a
-// local decode may not echo one back, and an empty id would then be read as vendor.
-//
-// streamTTFT is the first content fragment the gateway watched arrive (0 when none
-// did); it fills TTFT for a proxied stream whose planner reports no Timings.
 func (s *Server) accountStreamedTurn(ctx context.Context, turn servedSessionTurn, comp *agent.Completion, messages []agent.Message, began time.Time, reqModel string, streamTTFT time.Duration) {
 	s.metrics.observeCompletionServedStreamFrom(perfSourceFrom(ctx), s.chatServingLocality(ctx, reqModel), comp, time.Since(began), streamTTFT)
 	s.noteDeadlineResidency(ctx, comp)
@@ -540,22 +404,11 @@ func sessionUsageFromAgent(u agent.Usage) SessionUsage {
 	}
 }
 
-// sessionAdmits reports whether a proxied request for trace may proceed under the
-// operator-controlled DRIVE state. Fail-OPEN: with no observeSession wired (the route
-// disabled) or an empty trace, and for the advancing states (running/throttled/unknown),
-// it returns true and the request path is byte-for-byte the pre-control behavior. It
-// returns false only for the operator-set non-advancing states (paused/draining/stopped),
-// carrying the state so the refusal can name why.
 func (s *Server) sessionAdmits(ctx context.Context, trace string) (bool, SessionState) {
 	if s.observeSession == nil || trace == "" {
 		return true, SessionState{}
 	}
 	st := s.observeSession(ctx, trace)
-	// The non-advancing states are the shared lifecycle phases other than Running:
-	// Paused/Draining/Stopped. The tokens are SOURCED from internal/lifecycle (not
-	// re-spelled) so a vocabulary rename can never silently drift this admission gate
-	// away from the served session's own RunState.String() (#912). Throttled is a
-	// session-only pace extra and stays advancing; armed/disabled/unknown fail open.
 	switch st.Run {
 	case lifecycle.TokenPaused, lifecycle.TokenDraining, lifecycle.TokenStopped:
 		return false, st
@@ -564,17 +417,10 @@ func (s *Server) sessionAdmits(ctx context.Context, trace string) (bool, Session
 	}
 }
 
-// writeSessionRefusal emits the 409 a proxied request gets when an operator has held or
-// stopped its session. 409 Conflict (not 503): the request is well-formed; the session
-// STATE refuses it — the same status the control routes return for a terminal/stale-CAS
-// write. The error code is "session_<state>" so a client can branch on it, and the
-// operator's reason token (if any) rides the message.
 func writeSessionRefusal(w http.ResponseWriter, st SessionState) {
 	if w == nil {
 		return
 	}
-	// MemoryGovernor zero-swap backpressure (#12509):
-	// Emits 503 (Service Unavailable) with Retry-After and structured swap_risk code and reason.
 	if isSwapRiskReason(st.Reason) {
 		w.Header().Set("Retry-After", "2")
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
@@ -588,11 +434,6 @@ func writeSessionRefusal(w http.ResponseWriter, st SessionState) {
 		})
 		return
 	}
-	// Deployment session-ceiling backpressure (#3425) is NOT operator DRIVE control: the
-	// request is well-formed and the session is not held — the DEPLOYMENT is at capacity.
-	// Emit 503 (Service Unavailable) with a Retry-After hint and the closed reason token,
-	// so a client/autoscaler backs off and retries rather than reading a 409 as a terminal
-	// operator stop. In-flight sessions are unaffected; only this new session is shed.
 	if st.Reason == ReasonSessionCeilingSaturated {
 		w.Header().Set("Retry-After", "5")
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
@@ -606,11 +447,6 @@ func writeSessionRefusal(w http.ResponseWriter, st SessionState) {
 		})
 		return
 	}
-	// COMPACTION_THRASH (#2424) is not operator DRIVE control either: nobody paused this
-	// session — its own window refilled to the compaction limit turn after turn. Still 409
-	// (terminal, the same class as an operator stop), but with its own code and a message
-	// naming the measured run and the only continuation that helps, so a supervisor does not
-	// go looking for an operator who never acted. See ctxadvice.go.
 	if st.Reason == ReasonCompactionThrash {
 		writeJSON(w, http.StatusConflict, compactionThrashRefusalBody(st))
 		return
@@ -662,9 +498,6 @@ func writeSessionRefusal(w http.ResponseWriter, st SessionState) {
 	writeJSON(w, http.StatusConflict, body)
 }
 
-// SessionLifecycleRecovery is the stable recovery contract attached to ordinary
-// operator-controlled lifecycle refusals. NextAction is a typed token, never a
-// shell command; clients target SessionID through the control API.
 type SessionLifecycleRecovery struct {
 	State      string `json:"state"`
 	Terminal   bool   `json:"terminal"`
@@ -673,10 +506,6 @@ type SessionLifecycleRecovery struct {
 	NextAction string `json:"next_action,omitempty"`
 }
 
-// SessionResetDirective is the machine-readable handoff a supervisor gets when the
-// long-context budget drains a served session. fak does not kill or relaunch the
-// child itself here; it gives the host a deterministic continuation id and the
-// required fresh-window actions.
 type SessionResetDirective struct {
 	Action        string               `json:"action"`
 	FromTraceID   string               `json:"from_trace_id,omitempty"`
@@ -701,12 +530,6 @@ func appendSessionLedger(trace, kind string, content []byte) {
 	_, _ = l.Append(trace, kind, content)
 }
 
-// turnLedgerSummary is what the ledger records for a served turn: the SHAPE of the
-// request, never the request. Persisting req.Raw here meant a full conversation
-// context (~200 KB and rising) landed in the ledger every turn; the ledger is a
-// provenance chain, and a byte count plus a digest witnesses the same turn for a
-// fixed ~200 bytes. sessionledger.Elide would clamp an oversized blob anyway --
-// summarizing at the source keeps what we DO store useful instead of a bare hash.
 func turnLedgerSummary(req *agent.AnthropicMessagesRequest) []byte {
 	if req == nil {
 		return nil
@@ -740,10 +563,6 @@ func (t servedSessionTurn) complete() {
 	}
 }
 
-// memoryGovernorRefusal evaluates the attached Apple Silicon zero-swap memory governor (#12509).
-// Inbound client sessions requesting token generation evaluate wired headroom and shared
-// preamble cache state. If memory headroom would force disk swap, it rejects with structured
-// SWAP_RISK backpressure.
 func (s *Server) memoryGovernorRefusal(ctx context.Context, spec macobs.AgentSpec) (*SessionState, string) {
 	if s == nil {
 		return nil, ""
@@ -875,11 +694,6 @@ func isSwapRiskReason(reason string) bool {
 		strings.Contains(reason, macobs.ReasonPressureWarn)
 }
 
-// SetSpendGovernor wires the control-plane spend cap (#3273) onto the Server. scopeOf maps
-// a request trace to its scope hierarchy (tenant/team/agent/session); a nil resolver
-// defaults to session-only (Session=trace), the shape a single-tenant serve needs. A nil
-// governor detaches it (the request path goes byte-for-byte historical). Guarded by
-// admissionMu alongside SetTokenRateGate. A nil receiver is a no-op.
 func (s *Server) SetSpendGovernor(g *SpendGovernor, scopeOf func(trace string) ScopeKey) {
 	if s == nil {
 		return
@@ -890,8 +704,6 @@ func (s *Server) SetSpendGovernor(g *SpendGovernor, scopeOf func(trace string) S
 	s.admissionMu.Unlock()
 }
 
-// SetSpendPricing configures the per-million-token pricing used by chargeSpend to
-// compute SpendCost.USDMicros for usd=N spend caps. Guarded by admissionMu.
 func (s *Server) SetSpendPricing(p CachePricing) {
 	if s == nil {
 		return
@@ -902,9 +714,6 @@ func (s *Server) SetSpendPricing(p CachePricing) {
 	s.admissionMu.Unlock()
 }
 
-// spendScopeFor resolves the governor and the scope key for a trace under the configured
-// resolver. Returns a nil governor when none is attached or the trace is empty (the
-// fail-open, historical path).
 func (s *Server) spendScopeFor(trace string) (*SpendGovernor, ScopeKey) {
 	s.admissionMu.RLock()
 	g := s.spendGovernor
@@ -919,8 +728,6 @@ func (s *Server) spendScopeFor(trace string) (*SpendGovernor, ScopeKey) {
 	return g, ScopeKey{Session: trace}
 }
 
-// spendBreach reports the spend-cap breach (if any) that must refuse this trace's next
-// served turn — a pure read of the accumulated per-scope totals. nil ⇒ admit.
 func (s *Server) spendBreach(trace string) *SpendBreach {
 	g, key := s.spendScopeFor(trace)
 	if g == nil {
@@ -929,8 +736,6 @@ func (s *Server) spendBreach(trace string) *SpendBreach {
 	return g.Evaluate(key)
 }
 
-// chargeSpend folds one served turn's provider usage into the spend cap for every scope
-// the trace belongs to. No-op when no governor is attached.
 func (s *Server) chargeSpend(trace string, usage agent.Usage) {
 	g, key := s.spendScopeFor(trace)
 	if g == nil {
@@ -943,12 +748,6 @@ func (s *Server) chargeSpend(trace string, usage agent.Usage) {
 	g.Charge(key, spendCostFromUsage(usage, pricing, hasPricing))
 }
 
-// spendCostFromUsage folds a completion's provider-reported usage into the spend
-// increment, using the provider-neutral split (UncachedPromptTokens + CachedPromptTokens
-// == the full resident prompt on every provider) so a cache-heavy turn is not double- or
-// under-counted, plus the completion and cache-write axes. When pricing is configured,
-// USDMicros is computed from CachePricing.CostUSD (rounded up to micro-USD); otherwise
-// the dollar axis stays 0.
 func spendCostFromUsage(u agent.Usage, pricing CachePricing, hasPricing bool) SpendCost {
 	cost := SpendCost{
 		InputTokens:      int64(u.UncachedPromptTokens()),
@@ -970,10 +769,6 @@ func spendCostFromUsage(u agent.Usage, pricing CachePricing, hasPricing bool) Sp
 	return cost
 }
 
-// spendBreachRunToken maps a breach action onto the session DRIVE run-state token the
-// refusal carries: kill is terminal (stopped), pause drains and is operator-resumable
-// (paused). Sourced from internal/lifecycle so the vocabulary can never drift from the
-// session-admit gate that reads the same tokens.
 func spendBreachRunToken(a SpendAction) string {
 	if a == SpendActionKill {
 		return lifecycle.TokenStopped

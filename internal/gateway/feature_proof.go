@@ -25,8 +25,6 @@ const (
 	MaxFeatureProofCapacity     = 256
 )
 
-// FeatureProofOutcome describes proof collection following execution, not
-// catalog enablement. Proof failure does not imply the underlying feature failed.
 type FeatureProofOutcome string
 
 const (
@@ -34,8 +32,6 @@ const (
 	FeatureProofFailed   FeatureProofOutcome = "proof_failed"
 )
 
-// FeatureProofFailure is closed so neither payloads nor arbitrary error messages
-// can enter the receipt ring or metric labels.
 type FeatureProofFailure string
 
 const (
@@ -52,17 +48,11 @@ const (
 
 func (f FeatureProofFailure) Error() string { return string(f) }
 
-// FeatureProofTokenMethod labels estimates explicitly. The empty method is used
-// only when both token measurements are unavailable (JSON null).
 type FeatureProofTokenMethod string
 
 const FeatureProofAnthropicEstimate FeatureProofTokenMethod = "anthropic_estimate"
 const FeatureProofTypedMessageEstimate FeatureProofTokenMethod = "typed_message_estimate"
 
-// FeatureRewriteWitness supplies the regions chosen by the producer's structural
-// verifier. VerifyFeatureRewrite proves byte equality of those regions, not that
-// an arbitrary caller chose the correct cache anchor. Anthropic producers must
-// first use agent.VerifyAnthropicRewrite or agent.VerifyAnthropicElision.
 type FeatureRewriteWitness struct {
 	PrefixBytes int
 	SuffixBytes int
@@ -92,10 +82,6 @@ type FeatureRewriteProof struct {
 	TokenMethod          FeatureProofTokenMethod `json:"token_method"`
 }
 
-// FeatureCacheProof binds a gateway call identity to the served payload. Its hash
-// is not presented as the vDSO's internal lookup key. Timing is a signed historical
-// estimate from a trusted prior engine span and this lookup, never a counterfactual
-// measurement of the avoided call. Unmeasured entries encode null quantities.
 type FeatureCacheProof struct {
 	HitCount            uint64      `json:"hit_count"`
 	AdjudicationVerdict WireVerdict `json:"adjudication_verdict"`
@@ -110,8 +96,6 @@ type FeatureCacheProof struct {
 	CurrentLookupNS     *int64      `json:"current_lookup_ns"`
 }
 
-// FeatureProofReceipt is an in-memory observation of one executed producer.
-// Failed proof generation retains no partial hashes or savings quantities.
 type FeatureProofReceipt struct {
 	Schema     string               `json:"schema"`
 	Sequence   uint64               `json:"sequence"`
@@ -124,8 +108,6 @@ type FeatureProofReceipt struct {
 	Cache      *FeatureCacheProof   `json:"cache,omitempty"`
 }
 
-// FeatureProofCounter is a cumulative count since collector creation. It is
-// independent of bounded receipt retention; failed proofs earn no saved bytes.
 type FeatureProofCounter struct {
 	Feature    ServeFeature        `json:"feature"`
 	Outcome    FeatureProofOutcome `json:"outcome"`
@@ -133,9 +115,6 @@ type FeatureProofCounter struct {
 	SavedBytes uint64              `json:"saved_bytes"`
 }
 
-// FeatureProofSummary separates supported producers from observed executions.
-// Coverage includes applied Anthropic compaction/elision, successful native
-// typed compaction, and accepted identified vDSO serves.
 type FeatureProofSummary struct {
 	Schema            string                `json:"schema"`
 	SupportedFeatures []ServeFeature        `json:"supported_features"`
@@ -146,8 +125,6 @@ type FeatureProofSummary struct {
 	RetainedWindow    FeatureProofWindow    `json:"retained_window"`
 }
 
-// FeatureProofWindow aggregates only the receipts currently retained in the ring.
-// Its sequence bounds identify the observed window; an empty ring has zero bounds.
 type FeatureProofWindow struct {
 	ReceiptCount  int                   `json:"receipt_count"`
 	FirstSequence uint64                `json:"first_sequence"`
@@ -155,8 +132,6 @@ type FeatureProofWindow struct {
 	Counters      []FeatureProofCounter `json:"counters"`
 }
 
-// FeatureProofCollector retains a bounded ring and fixed-cardinality counters.
-// Request bytes are hashed synchronously, never retained, logged, or persisted.
 type FeatureProofCollector struct {
 	mu       sync.Mutex
 	ring     []FeatureProofReceipt
@@ -203,8 +178,6 @@ func NewFeatureProofCollector(capacity int) (*FeatureProofCollector, error) {
 	return c, nil
 }
 
-// VerifyFeatureRewrite checks exact byte deltas and both protected regions. It
-// is pure; failures neither retain inputs nor return unsanitized parsing errors.
 func VerifyFeatureRewrite(before, after []byte, witness FeatureRewriteWitness) (FeatureRewriteProof, error) {
 	if len(before) <= len(after) || witness.ShedBytes != len(before)-len(after) {
 		return FeatureRewriteProof{}, FeatureProofInvalidDelta
@@ -238,9 +211,6 @@ func VerifyFeatureRewrite(before, after []byte, witness FeatureRewriteWitness) (
 	}, nil
 }
 
-// recordNativeCompaction consumes the value-only observation produced at the
-// actual typed compaction seam, after successful native completion. Its region
-// hashes establish shared message bytes, not tokenizer or KV cache identity.
 func (c *FeatureProofCollector) recordNativeCompaction(v agent.NativeCompactionObservation) {
 	if c == nil || v.DroppedMessages <= 0 {
 		return
@@ -299,9 +269,6 @@ func (s *Server) withNativeFeatureProof(next http.Handler) http.Handler {
 	})
 }
 
-// RecordRewrite is called after a producer applies a rewrite and verifies its
-// structural anchor. Identity with zero claimed savings is a no-op. Callers must
-// never turn a returned telemetry error into a request failure.
 func (c *FeatureProofCollector) RecordRewrite(feature ServeFeature, before, after []byte, witness FeatureRewriteWitness) error {
 	if feature != FeatureCompactHistory && feature != FeatureElideResults {
 		return errFeatureProofUnsupported
@@ -319,9 +286,6 @@ func (c *FeatureProofCollector) RecordRewrite(feature ServeFeature, before, afte
 	return c.append(FeatureProofReceipt{Feature: feature, Outcome: FeatureProofVerified, Rewrite: &proof})
 }
 
-// RecordVDSOServe is called only after a confirmed vDSO source passes freshness
-// and payload screening and its result is accepted for serving. The identity
-// must be a digest of the actual canonical call, not a random ID or a tool name.
 func (c *FeatureProofCollector) RecordVDSOServe(identity [32]byte, payload []byte, verdict WireVerdict) error {
 	return c.recordVDSOServeMeasured(identity, payload, verdict, 0, 0)
 }
@@ -356,8 +320,6 @@ func (c *FeatureProofCollector) recordVDSOServeMeasured(identity [32]byte, paylo
 	return c.append(FeatureProofReceipt{Feature: FeatureVDSO, Outcome: FeatureProofVerified, Cache: proof})
 }
 
-// RecordFailure records an executed producer whose proof could not be generated.
-// Unsupported features and unrecognized failure details cannot expand the ring.
 func (c *FeatureProofCollector) RecordFailure(feature ServeFeature, detail FeatureProofFailure) error {
 	if proofFeatureIndex(feature) < 0 {
 		return errFeatureProofUnsupported
@@ -405,9 +367,6 @@ func (c *FeatureProofCollector) append(receipt FeatureProofReceipt) error {
 	return nil
 }
 
-// Snapshot returns detached chronological receipts, retained-window aggregates,
-// and separately labeled cumulative counters.
-// A nil collector yields an empty snapshot, never synthetic executions.
 func (c *FeatureProofCollector) Snapshot() FeatureProofSummary {
 	features := proofFeatures()
 	result := FeatureProofSummary{Schema: FeatureProofSchema,
@@ -563,9 +522,6 @@ func (s *Server) recordVDSOServeProof(ctx context.Context, call *abi.ToolCall, p
 		_ = c.RecordFailure(FeatureVDSO, FeatureProofSourceUnavailable)
 		return
 	}
-	// This is a canonical gateway call witness, not the vDSO key (which also
-	// includes private epoch/dependency state). Bind the actual looked-up call's
-	// principal without retaining its identity or copying open-ended metadata.
 	identity, err := json.Marshal(struct {
 		Schema     string `json:"schema"`
 		Tool       string `json:"tool"`

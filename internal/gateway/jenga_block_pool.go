@@ -23,8 +23,6 @@ type JengaHugeBlock struct {
 	InUse        []bool `json:"-"`
 }
 
-// JengaBlockBank dynamically assigns uniform huge blocks across heterogeneous KV leaves,
-// reclaiming physical capacity across leaf boundaries without cross-leaf aliasing.
 type JengaBlockBank struct {
 	mu             sync.Mutex
 	HugeBlockBytes int
@@ -95,8 +93,6 @@ func (b *JengaBlockBank) AllocateEntry(geom JengaLeafGeometry, prefix string) (b
 	return -1, -1, "", fmt.Errorf("jenga bank exhausted: no free entries or huge blocks available")
 }
 
-// ReclaimEntry returns an entry to its huge block; if the huge block becomes completely empty,
-// it is returned to the shared unassigned bank, making its capacity available to any leaf geometry.
 func (b *JengaBlockBank) ReclaimEntry(blockID, entryID int) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()

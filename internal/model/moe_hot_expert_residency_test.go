@@ -128,7 +128,6 @@ func TestMoEHybridExpertMatsAndDecodeGenericModels(t *testing.T) {
 			rng := rand.New(rand.NewSource(701))
 			xn := hotRandHidden(rng, H)
 
-			// Default-off: both env vars unset leaves standard MoE path completely untouched.
 			t.Setenv(MoEStaticPlacementEnvVar, "")
 			t.Setenv(V41StaticPlacementEnvVar, "")
 			defaultOut := tc.ffn.apply(m, 0, xn, f32Kernel{m})
@@ -136,7 +135,6 @@ func TestMoEHybridExpertMatsAndDecodeGenericModels(t *testing.T) {
 				t.Fatalf("default output len=%d want %d", len(defaultOut), H)
 			}
 
-			// Enabled via generic FAK_MOE_STATIC_PLACEMENT=1 with hot-expert split on layer 0.
 			t.Setenv(MoEStaticPlacementEnvVar, "1")
 			placement := MoEStaticPlacementOutcome{HostLayers: []int{0}, DeviceLayers: []int{1}}
 			kern := m.v41HybridHostKernel()
@@ -153,10 +151,6 @@ func TestMoEHybridExpertMatsAndDecodeGenericModels(t *testing.T) {
 				t.Fatal("generic MoE decode did not record expert heat")
 			}
 
-			// Reference picks from host-only run compared against hot-split device+host run.
-			// Use a real-output-matching fake device backed by kern's own IQ matrices?
-			// Verify hot-split routing with nil device still matches host-only bit for bit,
-			// and verify hot split activates when a device dispatcher is bound.
 			splitDev := &modelBackedFakeQ8Device{kern: kern}
 			m.bindMoEHotDevice(splitDev)
 			splitOut := tc.ffn.apply(m, 0, xn, f32Kernel{m})
@@ -236,25 +230,21 @@ func TestMoEDeviceQ8BinderDetectsModelFamily(t *testing.T) {
 }
 
 func TestMoEEnvPrecedenceAndBackwardCompat(t *testing.T) {
-	// Primary unset, legacy=1 -> enabled.
 	t.Setenv(MoEStaticPlacementEnvVar, "")
 	t.Setenv(V41StaticPlacementEnvVar, "1")
 	if !MoEStaticPlacementEnabled() || !V41StaticPlacementEnabled() {
 		t.Fatal("legacy static placement flag must enable both getters")
 	}
-	// Primary=0 overrides legacy=1.
 	t.Setenv(MoEStaticPlacementEnvVar, "0")
 	if MoEStaticPlacementEnabled() || V41StaticPlacementEnabled() {
 		t.Fatal("explicit primary=0 must override legacy=1")
 	}
-	// Primary=1 enables without legacy.
 	t.Setenv(V41StaticPlacementEnvVar, "")
 	t.Setenv(MoEStaticPlacementEnvVar, "1")
 	if !MoEStaticPlacementEnabled() || !V41StaticPlacementEnabled() {
 		t.Fatal("primary static placement flag must enable both getters")
 	}
 
-	// Q8 contract env precedence.
 	t.Setenv(MoEQ8ContractEnvVar, "")
 	t.Setenv(V41Q8ContractEnvVar, "1")
 	if !MoEQ8ContractEnabled() || !V41Q8ContractEnabled() {
@@ -270,7 +260,6 @@ func TestMoEEnvPrecedenceAndBackwardCompat(t *testing.T) {
 		t.Fatal("primary q8 contract flag must enable both getters")
 	}
 
-	// Heat file env precedence.
 	primaryPath := filepath.Join(t.TempDir(), "primary-heat.json")
 	legacyPath := filepath.Join(t.TempDir(), "legacy-heat.json")
 	t.Setenv(MoEExpertHeatFileEnvVar, "")
@@ -325,7 +314,6 @@ func TestMoEResidencyStagingSlotsAndInstallKVReserve(t *testing.T) {
 		t.Fatalf("negative staging slots err=%v, want ErrMoEHybridRouting/ErrV41HybridRouting", err)
 	}
 
-	// InstallMoEStaticPlacement honors custom KVReserveBytes when default 6 GiB would refuse.
 	t.Setenv(MoEStaticPlacementEnvVar, "1")
 	f := v41StaticInstallFixture(t)
 	smallReserve := int64(1024)
@@ -368,7 +356,6 @@ func TestMoECloseWeightsDumpsExpertHeat(t *testing.T) {
 		t.Fatalf("dumped heat = %+v, want %+v", recs, want)
 	}
 
-	// Unwritable path is advisory: CloseWeights still succeeds.
 	badPath := filepath.Join(t.TempDir(), "missing-dir", "heat.json")
 	t.Setenv(MoEExpertHeatFileEnvVar, badPath)
 	m2 := &Model{v41Hybrid: newV41HybridServeState(MoEStaticPlacementOutcome{}, nil)}

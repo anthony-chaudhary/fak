@@ -11,15 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// FAK_GLUE_CENSUS=1 turns on measured-mode counting of synchronous host<->device
-// round-trips at the GLM-DSA device seams (backendKernel.mul / sparseAttend /
-// indexSelect). It is OFF by default and zero-cost when unset: every call site
-// below degrades to one predictable branch on glueCensusOn, which is read from
-// the environment exactly once at package init. When on, cumulative totals
-// flush to stderr every glueCensusFlushEvery round-trips so a hardware receipt's
-// captured stderr carries MEASURED values beside the static estimate from
-// `fak-dev glue-census` — the two are meant to be compared, not trusted
-// separately.
 var glueCensusOn = os.Getenv("FAK_GLUE_CENSUS") == "1"
 
 const glueCensusFlushEvery = 1024
@@ -30,11 +21,6 @@ var (
 	glueCensusSites = map[string]int64{} // normalized site -> count
 )
 
-// glueCensusCountIfDevice records one synchronous host<->device round-trip ONLY
-// for a real device backend. The cpu-ref backend's Upload/Read are identity/no-op
-// (no PCIe traffic), so its Caps().DeviceMemory=false keeps host forwards out of
-// the count. Call it after the device op has completed (the fenced readback
-// returned), never before.
 func glueCensusCountIfDevice(be compute.Backend, site string) {
 	if !glueCensusOn || be == nil {
 		return
@@ -63,9 +49,6 @@ func glueCensusCount(site string) {
 	}
 }
 
-// normalizeGlueCensusSite strips the "model.layers.<n>." prefix so per-layer
-// projections aggregate into their projection class (self_attn.q_a_proj.weight,
-// mlp.gate.weight, ...) instead of ~92 near-duplicate keys.
 func normalizeGlueCensusSite(name string) string {
 	parts := strings.Split(name, ".")
 	if len(parts) > 3 && parts[0] == "model" && parts[1] == "layers" {
@@ -74,8 +57,6 @@ func normalizeGlueCensusSite(name string) string {
 	return name
 }
 
-// renderGlueCensusLineLocked snapshots the per-site counts; caller holds
-// glueCensusMu.
 func renderGlueCensusLineLocked(total int64) string {
 	type kv struct {
 		site string

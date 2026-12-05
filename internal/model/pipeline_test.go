@@ -8,22 +8,6 @@ import (
 	"testing"
 )
 
-// pipeline_test.go — the cross-worker handoff contract. forward_band_test.go
-// proves a band runs in-process over a SHARED model; this proves the harder,
-// real-deployment case: an N-stage pipeline where EACH stage is a SEPARATELY
-// windowed-loaded model (only its band resident) and the hidden state crosses a
-// serialize->bytes->deserialize boundary still yields bit-identical logits to one
-// monolithic Forward. That is the cross-device-transport correctness gate
-// (GLM-5.2-NATIVE-ENGINE-GAP first-land #2's remaining half), runnable on one box.
-
-// TestPipelineSeparatelyLoadedStagesMatchMonolithic is the headline proof. On a
-// 3-layer GLM-MoE-DSA checkpoint (indexers full,shared,full), it loads two stages
-// STANDALONE via WithLayerWindow — stage A [0,2) keeps the full+shared DSA group
-// intact, stage B [2,3) resumes at the full-indexer layer — runs them through
-// RunPipeline (hidden state crosses the marshalled boundary), and asserts the
-// logits are bit-identical to the monolithic full-window Forward. The residency
-// checks prove each stage genuinely ran from its own narrowed checkpoint, so a
-// bit-exact pass cannot be an artifact of accidentally running a full model.
 func TestPipelineSeparatelyLoadedStagesMatchMonolithic(t *testing.T) {
 	dir, cfg := writeTinyGLMDsaShardedSafetensorsDirN(
 		t, "BF16", 3, []string{"full", "shared", "full"}, false, true, true, true)
@@ -46,8 +30,6 @@ func TestPipelineSeparatelyLoadedStagesMatchMonolithic(t *testing.T) {
 		t.Fatalf("LoadSafetensorsQuantDir (stage B [2,3)): %v", err)
 	}
 
-	// Each stage holds ONLY its band's resident matmul weights — proving the
-	// pipeline ran across genuinely partitioned checkpoints, not one shared model.
 	assertNoLayerTensors(t, "stage A", stageA, 2, 3)
 	assertNoLayerTensors(t, "stage B", stageB, 0, 1)
 	if !hasAnyLayerTensor(stageA, 0) || !hasAnyLayerTensor(stageA, 1) {
@@ -88,10 +70,6 @@ func TestPipelineSeparatelyLoadedStagesMatchMonolithic(t *testing.T) {
 	}
 }
 
-// TestDecodeBandGLMDsaMonolithicNoOp pins that routing tokenHiddenGLMDsa through
-// decodeBandGLMDsa(0,N,first,last) did not move a bit: two fresh monolithic sessions
-// must generate identical tokens (determinism), the cheapest guard that the refactor's
-// single instruction stream is intact. (The whole GLM-DSA suite also re-covers this.)
 func TestDecodeBandGLMDsaMonolithicNoOp(t *testing.T) {
 	dir, cfg := writeTinyGLMDsaShardedSafetensorsDirN(
 		t, "BF16", 3, []string{"full", "shared", "full"}, false, true, true, true)
@@ -111,10 +89,6 @@ func TestDecodeBandGLMDsaMonolithicNoOp(t *testing.T) {
 	}
 }
 
-// TestPipelineIncrementalMatchesMonolithicSession is the correctness gate for incremental
-// decode: greedy decode where EACH stage keeps its band's KV resident and advances one
-// position per call must produce token ids identical to monolithic Session.Generate, on
-// the same fixture/split as the stateless-pipeline test, isolating the incremental path.
 func TestPipelineIncrementalMatchesMonolithicSession(t *testing.T) {
 	dir, cfg := writeTinyGLMDsaShardedSafetensorsDirN(
 		t, "BF16", 3, []string{"full", "shared", "full"}, false, true, true, true)
@@ -150,12 +124,6 @@ func TestPipelineIncrementalMatchesMonolithicSession(t *testing.T) {
 	}
 }
 
-// TestPipelineIncrementalLogitsBitExactPerStep asserts the FULL logits vector at every
-// decode position is bit-identical (max|Δ|=0) between incremental pipeline decode and a
-// monolithic Session stepped in lockstep — stronger than the token-id gate (a sub-argmax
-// delta a near-tie hides would still trip this). A fresh Session.Step(id) decodes from
-// pos 0 (Step passes Cache.Len()), so the mono side never calls Prefill and every
-// position's logits are observable, matching the pipeline's per-position output exactly.
 func TestPipelineIncrementalLogitsBitExactPerStep(t *testing.T) {
 	dir, cfg := writeTinyGLMDsaShardedSafetensorsDirN(
 		t, "BF16", 3, []string{"full", "shared", "full"}, false, true, true, true)
@@ -217,9 +185,6 @@ func TestPipelineIncrementalLogitsBitExactPerStep(t *testing.T) {
 	}
 }
 
-// TestPipelineIncrementalRejectsSharedBoundary proves a band beginning on the shared-
-// indexer layer (1) is refused with an error (it has no top-k of its own), not a panic —
-// the decodeBandGLMDsa lo-guard returns before any glmDsaAttentionStep call.
 func TestPipelineIncrementalRejectsSharedBoundary(t *testing.T) {
 	dir, cfg := writeTinyGLMDsaShardedSafetensorsDirN(
 		t, "BF16", 3, []string{"full", "shared", "full"}, false, true, true, true)
@@ -233,9 +198,6 @@ func TestPipelineIncrementalRejectsSharedBoundary(t *testing.T) {
 	}
 }
 
-// countingTransport wraps LocalTransport to prove a custom StageTransport is actually
-// invoked at each boundary and that swapping the transport changes nothing the bit-exact
-// gates depend on — the NCCL/RPC wire seam exercised with a real (non-default) impl.
 type countingTransport struct {
 	inner StageTransport
 	sends int
@@ -246,11 +208,6 @@ func (c *countingTransport) Send(hidden [][]float32, nextLo, dstStage int) ([][]
 	return c.inner.Send(hidden, nextLo, dstStage)
 }
 
-// TestStageTransportSeamMatchesLocal proves the StageTransport seam: a custom transport
-// (here a counting wrapper over LocalTransport) is invoked once per interior boundary on
-// BOTH the re-forward (RunPipelineWith) and incremental (StepPipelineDecodeWith) paths,
-// and produces results identical to the default LocalTransport. This is the plug point a
-// real NCCL/RPC backend swaps into; the test pins that swapping it is behavior-preserving.
 func TestStageTransportSeamMatchesLocal(t *testing.T) {
 	dir, cfg := writeTinyGLMDsaShardedSafetensorsDirN(
 		t, "BF16", 3, []string{"full", "shared", "full"}, false, true, true, true)
@@ -301,7 +258,6 @@ func TestStageTransportSeamMatchesLocal(t *testing.T) {
 		t.Fatalf("custom transport changed logits: max|delta|=%.3e (want 0)", maxAbs)
 	}
 
-	// Incremental path: the transport is invoked once per interior boundary per token.
 	decStages := []*PipelineStageDecoder{
 		NewPipelineStageDecoder(StageSpec{Lo: 0, Hi: 2, First: true}, mkStages()[0].Model),
 		NewPipelineStageDecoder(StageSpec{Lo: 2, Hi: 3, Last: true}, mkStages()[1].Model),
@@ -345,7 +301,6 @@ func TestStageTransportSeamMatchesLocal(t *testing.T) {
 	}
 }
 
-// mono is a tiny helper that loads the full-window model for an oracle comparison.
 func mono(t *testing.T, dir string, cfg Config) *Model {
 	t.Helper()
 	m, err := LoadSafetensorsQuantDir(dir, cfg)
@@ -355,11 +310,6 @@ func mono(t *testing.T, dir string, cfg Config) *Model {
 	return m
 }
 
-// TestPipelineGenerateMatchesMonolithicSession proves the RUNNABLE generate path
-// is correct, not just single-shot logits: greedy decode routed through two
-// separately windowed-loaded GLM-DSA stages produces token ids identical to the
-// monolithic Session.Generate from the full-window load. This is the gate behind
-// `cmd/pipelinegen` — native pipelined generation == native monolithic generation.
 func TestPipelineGenerateMatchesMonolithicSession(t *testing.T) {
 	dir, cfg := writeTinyGLMDsaShardedSafetensorsDirN(
 		t, "BF16", 3, []string{"full", "shared", "full"}, false, true, true, true)
@@ -397,10 +347,6 @@ func TestPipelineGenerateMatchesMonolithicSession(t *testing.T) {
 	}
 }
 
-// TestHiddenStateRoundTripBitExact proves the wire codec preserves every bit,
-// including signed zero and extreme magnitudes — so the boundary serialization can
-// never be the source of a logits delta. The truncated-buffer case proves it fails
-// closed rather than reconstructing garbage.
 func TestHiddenStateRoundTripBitExact(t *testing.T) {
 	x := [][]float32{
 		{0, float32(math.Copysign(0, -1)), 1, -1},
@@ -425,7 +371,6 @@ func TestHiddenStateRoundTripBitExact(t *testing.T) {
 			t.Fatalf("round-trip row %d len = %d, want %d", t2, len(got[t2]), len(x[t2]))
 		}
 		for i := range x[t2] {
-			// Bit-exact: compare the raw IEEE-754 words so -0.0 vs +0.0 is caught.
 			if math.Float32bits(got[t2][i]) != math.Float32bits(x[t2][i]) {
 				t.Fatalf("round-trip [%d][%d] bits = %#x, want %#x", t2, i, math.Float32bits(got[t2][i]), math.Float32bits(x[t2][i]))
 			}
@@ -439,15 +384,10 @@ func TestHiddenStateRoundTripBitExact(t *testing.T) {
 	}
 }
 
-// TestPartitionPlanRejectsBadPlans is the validator gate: every malformed tiling
-// must fail closed, and valid tilings must pass. The GLM shared-indexer boundary
-// case ties the validator to the design decision (no IndexShare group crosses the
-// wire) using the existing 2-layer full,shared fixture's config.
 func TestPartitionPlanRejectsBadPlans(t *testing.T) {
 	dense := Config{NumLayers: 4, ModelType: "llama"}
 	_, glmCfg := tinyGLMDsaSafetensorsFixture(t, "BF16", false, true, true, true) // 2 layers: full,shared
 
-	// Positive controls.
 	if _, err := NewPartitionPlan(dense, nil); err != nil {
 		t.Fatalf("single-stage [0,N) plan rejected: %v", err)
 	}
@@ -455,14 +395,12 @@ func TestPartitionPlanRejectsBadPlans(t *testing.T) {
 		t.Fatalf("valid two-stage dense plan rejected: %v", err)
 	}
 
-	// A GLM cut on the shared-indexer layer (layer 1) must be rejected.
 	if _, err := NewPartitionPlan(glmCfg, []int{1}); err == nil {
 		t.Fatalf("GLM cut at shared-indexer layer 1 accepted; want rejection")
 	} else if !strings.Contains(err.Error(), "shared-indexer") {
 		t.Fatalf("GLM shared-indexer rejection reason = %q, want it to name shared-indexer", err.Error())
 	}
 
-	// Hand-built malformed plans Validate must reject.
 	bad := []struct {
 		name string
 		plan PartitionPlan
@@ -492,8 +430,6 @@ func TestPartitionPlanRejectsBadPlans(t *testing.T) {
 	}
 }
 
-// assertNoLayerTensors fails if the store holds any resident matmul weight for any
-// of the given (out-of-band) layer indices.
 func assertNoLayerTensors(t *testing.T, who string, m *Model, layers ...int) {
 	t.Helper()
 	for _, l := range layers {
@@ -503,8 +439,6 @@ func assertNoLayerTensors(t *testing.T, who string, m *Model, layers ...int) {
 	}
 }
 
-// hasAnyLayerTensor reports whether the store has any resident matmul weight named
-// for the given layer index, across the q8/q4/q4k quant maps the lean loader fills.
 func hasAnyLayerTensor(m *Model, layer int) bool {
 	prefix := layerPrefix(layer)
 	for name := range m.q8w {
@@ -525,12 +459,6 @@ func hasAnyLayerTensor(m *Model, layer int) bool {
 	return false
 }
 
-// TestTCPTransportMatchesLocal proves the StageTransport seam works over a REAL
-// cross-process wire: the same pipeline run through TCPTransport over a loopback
-// socket (with an EchoFrames peer standing in for the next worker's receive) yields
-// logits bit-identical (max|Δ|=0) to the in-process LocalTransport. This is the
-// structural proof that "the NCCL/RPC wire is a swap underneath the contract" — not
-// an aspiration but a working network backend, verifiable on one box.
 func TestTCPTransportMatchesLocal(t *testing.T) {
 	dir, cfg := writeTinyGLMDsaShardedSafetensorsDirN(
 		t, "BF16", 3, []string{"full", "shared", "full"}, false, true, true, true)
@@ -555,7 +483,6 @@ func TestTCPTransportMatchesLocal(t *testing.T) {
 		t.Fatalf("RunPipeline (local): %v", err)
 	}
 
-	// Loopback peer: accept one connection and echo frames (the identity "next worker").
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -609,8 +536,6 @@ func TestTCPTransportMatchesLocal(t *testing.T) {
 	}
 }
 
-// TestFrameRoundTripBitExact proves the wire framing (writeFrame/readFrame over a
-// loopback pipe) preserves an arbitrary payload exactly, including the empty frame.
 func TestFrameRoundTripBitExact(t *testing.T) {
 	c1, c2 := net.Pipe()
 	defer c1.Close()

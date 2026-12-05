@@ -49,7 +49,6 @@ func TestMagnitude8CompiledProgramStoreHitAndRecompileOnDamage(t *testing.T) {
 		t.Fatalf("cached artifact mismatch")
 	}
 
-	// Corrupt the persisted artifact on disk; store must reject it and recompile.
 	artifactPath := filepath.Join(dir, key.CacheKey()+".json")
 	if err := os.WriteFile(artifactPath, []byte(`{"key":"`+key.CacheKey()+`","toolchain":"cuda-nvrtc","digest":"deadbeef","binary":"YmFk"}`), 0o644); err != nil {
 		t.Fatalf("corrupt artifact: %v", err)

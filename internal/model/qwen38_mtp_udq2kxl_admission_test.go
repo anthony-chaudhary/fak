@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// qwen38MTPUDQ2KXLTestModels mirrors the exact UD-Q2_K_XL retained head on the
-// Q4_K mechanism fixture's config: Q6_K/Q8_0 matrices in the quant stores, F32
-// norms in the manifest and a Q4_K output head, beside a dequantized F32 oracle.
 func qwen38MTPUDQ2KXLTestModels(t *testing.T) (ud, ref *Model) {
 	t.Helper()
 	base, _ := qwen38MTPQ4KTestModels(t)
@@ -67,8 +64,6 @@ func TestQwen38MTPResidentUDQ2KXLHeadAdmitsThroughResidentLayout(t *testing.T) {
 		t.Fatalf("forward tensor validation: %v", err)
 	}
 
-	// Admission is only sound if the admitted head executes: the resident CPU
-	// forward must match the dequantized oracle.
 	udForward, err := ud.NewQwen35MTPForward()
 	if err != nil {
 		t.Fatalf("construct UD-Q2_K_XL MTP forward: %v", err)
@@ -89,8 +84,6 @@ func TestQwen38MTPResidentUDQ2KXLHeadAdmitsThroughResidentLayout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("execute dequantized oracle MTP forward: %v", err)
 	}
-	// Six Q6_K/Q8_0 matrices (two in the Q4_K_M head) widen the resident
-	// rounding, so the bound is 1e-4 rather than that fixture's 1e-5.
 	if cos := cosine(got, want); cos < 0.9999 || argmaxF32(got) != argmaxF32(want) {
 		t.Fatalf("UD-Q2_K_XL MTP forward cosine=%.8f argmax=%d, oracle argmax=%d", cos, argmaxF32(got), argmaxF32(want))
 	}

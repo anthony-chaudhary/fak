@@ -59,8 +59,6 @@ func TestEPFollowerCleanupContract(t *testing.T) {
 		if !errors.As(err, &carrier) || carrier.PanicValue() != closeValue || factories != 1 || conn.closes != 1 {
 			t.Fatalf("reset failure changed ownership: %v factories=%d aborts=%d", err, factories, conn.closes)
 		}
-		// Each public Prefill/Close consults the execution owner twice. A
-		// duplicate public Close is visible even though closeOnce skips Flush.
 		be.wantRetired(t)
 	})
 	t.Run("shutdown-close-failure-aborts", func(t *testing.T) {
@@ -134,9 +132,6 @@ func wantEPFollowerPanicValues(t *testing.T, err error, want []any) {
 	}
 }
 
-// Only existing ownership/batch hooks are implemented. The embedded nil
-// backend makes any unexpected compute call fail; empty Prefill touches no
-// weights or math. Each public operation consults this owner twice.
 type epFollowerCleanupBackend struct {
 	compute.Backend
 	owner              sync.Mutex
@@ -166,8 +161,6 @@ func (b *epFollowerCleanupBackend) wantRetired(t *testing.T) {
 	b.owner.Unlock()
 }
 
-// Independently construct at most three tiny empty-token reply frames. This
-// exercises the public RunEPFollower loop over in-memory bytes, never sockets.
 func newEPFollowerCleanupConn(ops ...epDecodeOp) *epFollowerCleanupConn {
 	if len(ops) > 3 {
 		panic("fixture frame cap exceeded")
@@ -178,7 +171,6 @@ func newEPFollowerCleanupConn(ops ...epDecodeOp) *epFollowerCleanupConn {
 		binary.LittleEndian.PutUint32(frame[:4], 10)
 		frame[4] = 0 // Successful broadcast reply.
 		frame[5] = byte(op)
-		// pos and token count are zero.
 		wire = append(wire, frame...)
 	}
 	return &epFollowerCleanupConn{reader: bytes.NewReader(wire)}

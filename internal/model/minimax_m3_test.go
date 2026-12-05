@@ -7,25 +7,6 @@ import (
 	"testing"
 )
 
-// minimax_m3_test.go — host-tractable witnesses for the wired MiniMax-M3 MSA forward.
-//
-// These prove the STRUCTURE of the cacheless forward on a synthetic MiniMax-M3-shaped
-// checkpoint (no HF download, no real weights): the family dispatches through
-// layerMiniMax; full_attention layers run dense GQA while minimax_m3_sparse layers run
-// the lightning-indexer block-sparse path; the forward is finite end-to-end; the sparse
-// path reduces EXACTLY to dense causal GQA when the block budget covers every causal
-// block (sparsity is a strict subset, not a different computation); the sparse path is
-// non-vacuous (a small budget genuinely changes the output); and the SwiGLU-OAI gate
-// matches its closed form. The NUMERIC parity against a real checkpoint is a separate
-// (GPU/artifact-node) gate — see TestOptionalMiniMaxM3Oracle* in oracle_test.go.
-
-// newSyntheticMiniMaxM3 builds an in-memory MiniMax-M3 Model: standard GQA q/k/v/o with
-// per-head q_norm/k_norm, a lightning indexer (self_attn.indexer.{q_proj,k_proj,q_norm,
-// k_norm}) on every minimax_m3_sparse layer, and a SwiGLU-OAI MoE FFN (router + score
-// correction bias + per-expert gate/up/down + an always-on shared expert) per layer. Like
-// the other synthetic builders the logits are meaningless; what is faithful is the tensor
-// layout and the code path it drives. Norm weights init to 1.0, the router correction bias
-// to 0.0, all matmul weights to a fixed-seed LCG in [-scale, scale].
 func newSyntheticMiniMaxM3(cfg Config) *Model {
 	if !cfg.isMiniMaxSparseAttn() {
 		panic("model: newSyntheticMiniMaxM3 needs a minimax_m3 sparse-attention cfg")
@@ -169,8 +150,6 @@ func TestMiniMaxM3MSAForwardRunsThroughNativeKernel(t *testing.T) {
 		t.Fatalf("layer 1 FFN = %T, want minimaxMoeFFN", m.ffnForLayer(1))
 	}
 
-	// A prompt longer than IndexBlockSize*IndexTopKBlocks so the sparse selection
-	// actually drops some causal keys on the sparse layers.
 	prompt := []int{3, 17, 5, 23, 11, 7, 41, 2}
 	act := m.Forward(prompt)
 	if len(act.Hidden) != cfg.NumLayers+1 {
@@ -198,12 +177,6 @@ func TestMiniMaxM3MSAForwardRunsThroughNativeKernel(t *testing.T) {
 	}
 }
 
-// TestMiniMaxM3MSASupersetEqualsDenseForward proves MSA is a strict subset of dense
-// causal GQA: when the block budget covers every causal block, the sparse layers admit
-// every causal key, so the whole forward must be byte-identical to the same model run
-// with every layer forced to full_attention (which uses the dense GQA path). The two
-// runs share the SAME weights; only the attention key set differs, and with a saturating
-// budget it does not differ at all.
 func TestMiniMaxM3MSASupersetEqualsDenseForward(t *testing.T) {
 	cfg := miniMaxM3TestConfig([]string{"minimax_m3_sparse", "minimax_m3_sparse", "minimax_m3_sparse"})
 	cfg.IndexTopKBlocks = 64 // >> number of blocks: every causal block is selected
@@ -213,7 +186,6 @@ func TestMiniMaxM3MSASupersetEqualsDenseForward(t *testing.T) {
 	prompt := []int{3, 17, 5, 23, 11, 7, 41, 2}
 	sparse := m.Forward(prompt)
 
-	// Re-run the identical weights as a pure dense model.
 	full := append([]string(nil), cfg.LayerTypes...)
 	for i := range full {
 		full[i] = "full_attention"
@@ -233,9 +205,6 @@ func TestMiniMaxM3MSASupersetEqualsDenseForward(t *testing.T) {
 	}
 }
 
-// TestMiniMaxM3MSASparsityIsNonVacuous guards against the indexer/selection being a
-// silent no-op: a tight block budget (top-1 block + 1 local block) MUST change the
-// forward output versus the saturating-budget (dense-equivalent) run on the same weights.
 func TestMiniMaxM3MSASparsityIsNonVacuous(t *testing.T) {
 	layers := []string{"minimax_m3_sparse", "minimax_m3_sparse", "minimax_m3_sparse"}
 	tight := miniMaxM3TestConfig(layers)
@@ -258,15 +227,6 @@ func TestMiniMaxM3MSASparsityIsNonVacuous(t *testing.T) {
 	}
 }
 
-// TestMiniMaxM3DenseLayerUsesOAIMLPAtDenseWidth witnesses the first-k DENSE-layer FFN
-// path (#495 scope item 2). The real 60-layer MiniMax-M3 config carries
-// moe_layer_freq=[0,0,0,1,...] — its first 3 layers are dense OAI MLPs at
-// dense_intermediate_size (12288), NOT routed MoE. This builds a one-layer MiniMax model
-// with ONLY a dense mlp.{gate,up,down}_proj (no router, no experts) at DenseIntermediateSize
-// != IntermediateSize and proves: (a) ffnForLayer dispatches it to minimaxDenseFFN (not the
-// generic plain-SiLU denseSwiGLU, which would also read the wrong width); (b) the output
-// equals the SwiGLU-OAI closed form at the dense width to f32 bits; and (c) it genuinely
-// differs from the plain-SiLU SwiGLU the generic path would have applied.
 func TestMiniMaxM3DenseLayerUsesOAIMLPAtDenseWidth(t *testing.T) {
 	const H, denseI, moeI = 2, 3, 2 // dense width != routed-expert width on purpose
 	cfg := Config{
@@ -312,7 +272,6 @@ func TestMiniMaxM3DenseLayerUsesOAIMLPAtDenseWidth(t *testing.T) {
 	g := mat.mul(layerName(0, "mlp.gate_proj.weight"), xn, denseI, H)
 	u := mat.mul(layerName(0, "mlp.up_proj.weight"), xn, denseI, H)
 
-	// (b) SwiGLU-OAI reference at the dense width.
 	gOAI := append([]float32(nil), g...)
 	uOAI := append([]float32(nil), u...)
 	swigluOAIInPlace(gOAI, uOAI, cfg)
@@ -320,8 +279,6 @@ func TestMiniMaxM3DenseLayerUsesOAIMLPAtDenseWidth(t *testing.T) {
 	assertFloat32BitsEqual(t, "dense OAI MLP delta",
 		wantOAI, minimaxDenseFFN{}.apply(m, 0, xn, mat))
 
-	// (c) plain-SiLU SwiGLU reference (silu(g)*u) — what the generic denseSwiGLU would
-	// have computed — must differ, proving the OAI gate is genuinely wired.
 	gSiLU := make([]float32, denseI)
 	for i := range gSiLU {
 		gSiLU[i] = float32(float64(g[i])/(1+math.Exp(float64(-g[i])))) * u[i]
@@ -332,20 +289,10 @@ func TestMiniMaxM3DenseLayerUsesOAIMLPAtDenseWidth(t *testing.T) {
 	}
 }
 
-// TestMiniMaxM3MSASessionCacheMatchesCacheless proves the incremental Session/KV-cache MSA
-// path (minimax_m3_session.go) reproduces the cacheless Forward on a synthetic MiniMax-M3
-// with a MIX of dense full_attention and block-sparse minimax_m3_sparse layers and a tight
-// index budget (so the sparse selection genuinely drops causal keys). It is the host-side
-// (no-HF) analogue of TestOptionalMiniMaxM3OracleSessionCacheMatchesHF: split Prefill/Step,
-// PrefillNoLogits/Step, SessionFromPrefix/Step, and greedy Generate must all agree with the
-// cacheless Forward, and the cache must carry a lightning-indexer key for the sparse layers
-// only (witnessing the MSA path actually ran, not a dense fall-through).
 func TestMiniMaxM3MSASessionCacheMatchesCacheless(t *testing.T) {
 	cfg := miniMaxM3TestConfig([]string{"full_attention", "minimax_m3_sparse", "minimax_m3_sparse"})
 	m := newSyntheticMiniMaxM3(cfg)
 
-	// A prompt longer than IndexBlockSize*IndexTopKBlocks so the sparse layers admit a
-	// strict subset of the causal keys.
 	prompt := []int{3, 17, 5, 23, 11, 7, 41, 2}
 	last := m.Forward(prompt).Logits[len(prompt)-1]
 
@@ -356,7 +303,6 @@ func TestMiniMaxM3MSASessionCacheMatchesCacheless(t *testing.T) {
 		}
 	}
 
-	// split Prefill / Step
 	split := m.NewSession()
 	split.Prefill(prompt[:len(prompt)-1])
 	got := split.Step(prompt[len(prompt)-1])
@@ -365,8 +311,6 @@ func TestMiniMaxM3MSASessionCacheMatchesCacheless(t *testing.T) {
 	}
 	check("split Prefill/Step", got)
 
-	// the MSA path must populate an index key for the sparse layers (1,2) and none for the
-	// dense layer (0) — proof the sparse layers ran MSA, not a dense fall-through.
 	if split.Cache.msa == nil {
 		t.Fatal("MiniMax session did not allocate the MSA index cache")
 	}
@@ -379,7 +323,6 @@ func TestMiniMaxM3MSASessionCacheMatchesCacheless(t *testing.T) {
 		}
 	}
 
-	// PrefillNoLogits / Step
 	noLogits := m.NewSession()
 	noLogits.PrefillNoLogits(prompt[:len(prompt)-1])
 	got = noLogits.Step(prompt[len(prompt)-1])
@@ -388,7 +331,6 @@ func TestMiniMaxM3MSASessionCacheMatchesCacheless(t *testing.T) {
 	}
 	check("PrefillNoLogits/Step", got)
 
-	// SessionFromPrefix (prefix-clone reuse) / Step
 	prefix := m.NewSession()
 	prefix.PrefillNoLogits(prompt[:len(prompt)-1])
 	reuse := m.SessionFromPrefix(prefix.Cache)
@@ -398,7 +340,6 @@ func TestMiniMaxM3MSASessionCacheMatchesCacheless(t *testing.T) {
 	}
 	check("SessionFromPrefix/Step", got)
 
-	// greedy Generate must track the cacheless greedy continuation.
 	const gen = 6
 	wantIDs := cachelessGreedyMiniMax(m, prompt, gen)
 	gotIDs := m.NewSession().Generate(prompt, gen)
@@ -407,9 +348,6 @@ func TestMiniMaxM3MSASessionCacheMatchesCacheless(t *testing.T) {
 	}
 }
 
-// cachelessGreedyMiniMax greedily continues prompt by n tokens using ONLY the cacheless
-// Forward (re-running the whole sequence each step), the reference the session Generate
-// must match.
 func cachelessGreedyMiniMax(m *Model, prompt []int, n int) []int {
 	cur := append([]int(nil), prompt...)
 	out := make([]int, 0, n)
@@ -424,19 +362,12 @@ func cachelessGreedyMiniMax(m *Model, prompt []int, n int) []int {
 	return out
 }
 
-// TestMiniMaxM3MSASessionEvictionReRoPEs witnesses the index-cache eviction contract: after
-// a MIDDLE-span Evict the lightning-indexer key of every repositioned survivor is re-RoPEd
-// at its NEW absolute position in a single rotation — bit-exact to re-RoPEing the cached
-// post-k_norm/pre-RoPE raw. This is the MSA analogue of assertGLMDsaCacheReroped and proves
-// minimaxKVCache.rerotateSurvivor is wired into KVCache.Evict for the index keys (the main
-// K is covered by the shared softmax-KV reposition the standard cache already proves).
 func TestMiniMaxM3MSASessionEvictionReRoPEs(t *testing.T) {
 	cfg := miniMaxM3TestConfig([]string{"full_attention", "minimax_m3_sparse", "minimax_m3_sparse"})
 	m := newSyntheticMiniMaxM3(cfg)
 
 	s := m.NewSession()
 	s.Prefill([]int{3, 17, 5, 23, 11, 7, 41, 2})
-	// Evict a middle span so survivors after it shift to lower positions and must re-RoPE.
 	if removed := s.Cache.Evict(2, 3); removed != 3 || s.Cache.Len() != 5 {
 		t.Fatalf("middle evict removed %d (want 3), cache len %d (want 5)", removed, s.Cache.Len())
 	}
@@ -470,11 +401,8 @@ func TestMiniMaxM3MSASessionEvictionReRoPEs(t *testing.T) {
 	}
 }
 
-// TestMiniMaxM3SwigluOAIActivation pins the SwiGLU-OAI gate to its closed form, including
-// the gate/up clamps at ±swiglu_limit.
 func TestMiniMaxM3SwigluOAIActivation(t *testing.T) {
 	cfg := Config{SwigluAlpha: 1.702, SwigluLimit: 7.0}
-	// One value inside the clamp, one beyond it (clamped).
 	g := []float32{2.0, 9.0}
 	u := []float32{1.5, 20.0}
 	swigluOAIInPlace(g, u, cfg)

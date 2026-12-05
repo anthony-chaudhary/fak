@@ -2,15 +2,6 @@
 
 package model
 
-// metal_decode.go — wires the dense Q8 model's decode through the GPU-resident decode forward
-// (internal/metalgemm/decode.m, issue #67). Where tokenHiddenQ's fast path runs each token's seven
-// projections as separate CPU Q8 GEMVs (and metal_q8_on.go would route them as separate per-call
-// GPU GEMVs, each launch-bound), this runs the WHOLE token — projections, RMSNorm, RoPE, GQA
-// attention over the cache, SwiGLU — in ONE Metal command buffer with the activation resident on
-// the GPU. The per-token submit/sync is paid once instead of ~7*nLayers times, the lever the
-// MAC-QWEN36 perf diagnosis named. Dense Qwen2.5-family only (no GDN hybrid, no MoE); the resident
-// path declines for anything else so the caller falls back to the proven CPU Q8 decode.
-
 import (
 	"fmt"
 	"os"
@@ -23,16 +14,9 @@ var (
 	metalDecMu     sync.Mutex
 	metalDecReady  = map[*Model]bool{} // models whose decode topology is registered + uploaded
 	metalDecFailed = map[*Model]bool{} // models whose decode topology upload/config declined
-	// The GPU holds ONE sequence's KV resident at a time (decode.m's gKVk). metalKVSession/metalKVLen
-	// track whose it is and how long: a step APPENDS (no context re-upload, no Go concat) only when
-	// it matches this session at exactly L rows, else it SEEDS (uploads the cache context). A
-	// different session simply re-seeds — correct, just not append-fast while two interleave.
 	metalKVSession *Session
 	metalKVLen     int
 
-	// metalDecodeEnvOnce reads FAK_METAL_DECODE once: when set, the resident decode forward runs
-	// even without s.Metal, so a run can use CPU prefill (no f16 upload) + GPU-resident Q8 decode —
-	// the isolation that keeps a 7B's footprint to one Q8 weight copy on the GPU.
 	metalDecodeEnvOnce sync.Once
 	metalDecodeEnv     bool
 )
@@ -42,10 +26,6 @@ func metalDecodeEnabled(s *Session) bool {
 	return s.Metal || metalDecodeEnv
 }
 
-// metalDecodeConfig registers this dense model with the resident decode forward once: it uploads
-// each layer's seven Q8 projections (q8.m table) + the f16 RMSNorm/bias vectors (gW table) and
-// records the geometry. Returns false (so the caller falls back to CPU) for a hybrid/MoE model or
-// if any upload is declined. Cheap, off the hot path.
 func (m *Model) metalDecodeConfig() bool {
 	metalDecMu.Lock()
 	defer metalDecMu.Unlock()
@@ -95,8 +75,6 @@ func (m *Model) metalDecodeConfig() bool {
 		}
 		metalgemm.DecodeLayer(l, qid, kid, vid, oid, gid, uid, did, inN, postN, qb, kb, vb)
 	}
-	// Register the final RMSNorm + the Q8 LM head so the resident forward also runs them on the GPU
-	// and returns logits directly (no CPU head). Declines (CPU head) if the head upload fails.
 	finalNorm := metalgemm.UploadVec(m.tensor("model.norm.weight"))
 	headWid := up(m.q8Head())
 	if finalNorm < 0 || headWid < 0 {
@@ -111,11 +89,6 @@ func (m *Model) metalDecodeConfig() bool {
 	return true
 }
 
-// metalDecodeLogitsQ8 runs one decode token through the GPU-resident Q8 forward — projections,
-// RMSNorm, RoPE, GQA attention over the cache, SwiGLU, the final norm AND the LM head — and returns
-// the vocab logits directly. It mirrors token()'s fast Q8 path: gather the per-layer post-RoPE K/V
-// context, run the token, append the new K/V row to the cache, advance pos. Returns nil (so the
-// caller runs the CPU path) when the resident forward is unavailable or declines for this model.
 func (s *Session) metalDecodeLogitsQ8(id, pos int) []float32 {
 	m, cfg := s.M, s.M.Cfg
 	if !metalDecodeEnabled(s) || !s.Quant || !metalgemm.Available() || !m.metalDecodeConfig() {
@@ -125,8 +98,6 @@ func (s *Session) metalDecodeLogitsQ8(id, pos int) []float32 {
 	w := cfg.NumKVHeads * hd
 	L := pos // cache length == the new token's absolute position
 
-	// Seed (upload the cache context) only when the resident KV is not exactly L rows for THIS
-	// session; otherwise append — skipping the per-step context concat + upload entirely.
 	metalDecMu.Lock()
 	seed := metalKVSession != s || metalKVLen != L
 	metalDecMu.Unlock()
@@ -156,8 +127,6 @@ func (s *Session) metalDecodeLogitsQ8(id, pos int) []float32 {
 	metalDecMu.Lock()
 	metalKVSession, metalKVLen = s, L+1
 	metalDecMu.Unlock()
-	// Append the new token's post-RoPE K and V to the cache (matches the fast Q8 path, which keeps
-	// K/V but not Kraw during decode). pos advances by one.
 	for l := 0; l < cfg.NumLayers; l++ {
 		s.Cache.K[l] = append(s.Cache.K[l], newKpost[l*w:(l+1)*w]...)
 		s.Cache.V[l] = append(s.Cache.V[l], newV[l*w:(l+1)*w]...)

@@ -6,9 +6,6 @@ import (
 	"time"
 )
 
-// The managed-cache 1h TTL upgrade family must witness every attempt outcome (upgraded +
-// each bail reason) and must emit the "upgraded" row even at zero, so an ACTIVE lever with
-// no eligible stable head reads as visible-zero rather than an absent panel.
 func TestCacheTTLUpgradeMetrics(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 	m.observeCacheTTLUpgrade("")                     // an actual upgrade
@@ -30,8 +27,6 @@ func TestCacheTTLUpgradeMetrics(t *testing.T) {
 	}
 }
 
-// Zero attempts: the "upgraded" row still renders at 0 (panel exists pre-first-attempt),
-// and no phantom reason rows appear.
 func TestCacheTTLUpgradeMetricsZero(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 	var b strings.Builder
@@ -45,10 +40,6 @@ func TestCacheTTLUpgradeMetricsZero(t *testing.T) {
 	}
 }
 
-// The TTL-upgrade outcomes must fold into AdjudicationSummary — the exported bridge the
-// guard exit banner and the gateway-usage ledger fill read — split into the upgraded
-// count and the per-refusal-reason map, so the durable row can carry the same family
-// the in-process fak_gateway_cache_ttl_upgrade_total counter witnesses (#1844 C6).
 func TestCacheTTLUpgradeFoldsIntoAdjudicationSummary(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 	m.observeCacheTTLUpgrade("")
@@ -72,10 +63,6 @@ func TestCacheTTLUpgradeFoldsIntoAdjudicationSummary(t *testing.T) {
 	}
 }
 
-// A composed place-then-upgrade (#2175) is an AUTHORING outcome, not a refusal: it must
-// fold into CacheTTLUpgraded alongside plain "upgraded" and must NEVER appear in the
-// refusal-reason map. Booking it as a bail undercounted the authored count and
-// double-penalized the fired-rate the cache-health digest folds.
 func TestCacheTTLUpgradePlacedAndUpgradedCountsAsAuthored(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 	m.observeCacheTTLUpgrade("")                               // an existing breakpoint upgraded
@@ -95,21 +82,15 @@ func TestCacheTTLUpgradePlacedAndUpgradedCountsAsAuthored(t *testing.T) {
 	}
 }
 
-// The #3620 UPGRADE_NEVER_FIRED live watchdog over synthetic outcome counters: an ACTIVE
-// session whose every upgrade attempt is refused must raise the finding once the attempt
-// floor accrues, and a single fired upgrade must clear it — the running upgraded-vs-refused
-// ratio the cache-verify loop keys on.
 func TestUpgradeNeverFiredWatchdog(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 
-	// Below the floor: a short session's first refused turns are not an alarm.
 	m.observeCacheTTLUpgrade("volatile_head")
 	m.observeCacheTTLUpgrade("no_stable_breakpoint")
 	if sum := m.adjudicationSummary(); sum.UpgradeNeverFired() {
 		t.Fatalf("watchdog fired below the attempt floor: attempts=%d", sum.TTLUpgradeAttempts())
 	}
 
-	// At the floor with zero upgrades: the finding fires.
 	m.observeCacheTTLUpgrade("volatile_head")
 	sum := m.adjudicationSummary()
 	if got := sum.TTLUpgradeAttempts(); got != 3 {
@@ -119,7 +100,6 @@ func TestUpgradeNeverFiredWatchdog(t *testing.T) {
 		t.Fatalf("watchdog silent at %d refused attempts with 0 upgrades", sum.TTLUpgradeAttempts())
 	}
 
-	// One fired upgrade clears it, however many refusals surround it.
 	m.observeCacheTTLUpgrade("")
 	m.observeCacheTTLUpgrade("volatile_head")
 	sum = m.adjudicationSummary()
@@ -129,17 +109,12 @@ func TestUpgradeNeverFiredWatchdog(t *testing.T) {
 	}
 }
 
-// A cold process (lever off or nothing eligible ever attempted) has no outcomes at all and
-// must never raise the finding — zero attempts is "unproven", not "never fired".
 func TestUpgradeNeverFiredQuietWhenCold(t *testing.T) {
 	if sum := newGatewayMetrics(time.Now()).adjudicationSummary(); sum.UpgradeNeverFired() {
 		t.Fatal("watchdog fired on a cold session with no upgrade outcomes")
 	}
 }
 
-// A lever-off session (nothing observed) folds to a zero count and an ABSENT reason map,
-// so the ledger row's omitempty keeps the JSON key out and OFF stays distinguishable from
-// ON-but-ineligible.
 func TestCacheTTLUpgradeSummaryZeroStateAbsent(t *testing.T) {
 	sum := newGatewayMetrics(time.Now()).adjudicationSummary()
 	if sum.CacheTTLUpgraded != 0 {

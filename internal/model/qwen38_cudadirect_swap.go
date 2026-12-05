@@ -47,8 +47,6 @@ type Qwen38CUDADirectDescriptor struct {
 	StagingCopies     int                      `json:"staging_copies"`
 }
 
-// StagingCopyCount returns the number of intermediate host DRAM bounce copies incurred.
-// Direct NVMe P2PDMA / CUDA Direct guarantees zero host staging copies (0).
 func (d *Qwen38CUDADirectDescriptor) StagingCopyCount() int {
 	return 0
 }
@@ -116,8 +114,6 @@ type MoEExpertSlot struct {
 	SizeBytes    uint64  `json:"size_bytes"`
 }
 
-// VocabParallelEmbedding manages host-pinned input embedding weights in Tier 1 Host DRAM
-// accessible to GPU via Unified Virtual Addressing (UVA), saving VRAM for KV cache.
 type VocabParallelEmbedding struct {
 	VocabSize    int                `json:"vocab_size"`
 	HiddenDim    int                `json:"hidden_dim"`
@@ -188,8 +184,6 @@ func (v *VocabParallelEmbedding) Lookup(tokenIDs []int) ([][]float32, error) {
 	return res, nil
 }
 
-// Qwen38CUDADirectSwapper coordinates zero-copy CUDA Direct NVMe transfers,
-// sub-0.45s 32K context restorations, and dynamic MoE expert slot streaming for Blackwell sm_120.
 type Qwen38CUDADirectSwapper struct {
 	arch        string
 	hmm         *compute.HierarchicalMemoryManager
@@ -567,8 +561,6 @@ func (e *Qwen38CUDADirectSwapper) RestoreContext32K(sessionID string) (*Qwen38CU
 	return desc, elapsed, nil
 }
 
-// StreamMoEExperts dynamically prefetches missing MoE experts into active VRAM slots,
-// utilizing cuStreamWaitValue64 stream memop synchronization for asynchronous BaM P2PDMA transfers.
 func (e *Qwen38CUDADirectSwapper) StreamMoEExperts(layerIdx int, routedExpertIDs []int) error {
 	if len(routedExpertIDs) == 0 {
 		return nil
@@ -660,8 +652,6 @@ func (e *Qwen38CUDADirectSwapper) Stats() Qwen38CUDADirectStats {
 	}
 }
 
-// BlackwellModelCoordinator orchestrates memory placement and execution on the user's
-// RTX 5090 FE (32GB GDDR7) + 128GB Host RAM workstation for Qwen 3.8 27B and Flash Next.
 type BlackwellModelCoordinator struct {
 	arch              string
 	swapper           *Qwen38CUDADirectSwapper
@@ -677,8 +667,6 @@ type BlackwellModelCoordinator struct {
 	mu                sync.RWMutex
 }
 
-// NewBlackwellModelCoordinator creates a model placement and execution coordinator
-// tailored to the RTX 5090 FE + 128GB Host RAM workstation.
 func NewBlackwellModelCoordinator(arch string, hmm *compute.HierarchicalMemoryManager, slab *compute.CUDADirectStorageMemorySlab) (*BlackwellModelCoordinator, error) {
 	if arch != ModelArchQwen38_27B && arch != ModelArchQwen38FlashNext {
 		return nil, fmt.Errorf("qwen38 coordinator: unsupported model arch %q", arch)

@@ -27,8 +27,6 @@ type PuzzletronConstraints struct {
 	EnforceMaxQualityLoss bool
 }
 
-// PuzzletronSelectionPlan is the realized per-layer subblock configuration
-// selected by the MIP solver.
 type PuzzletronSelectionPlan struct {
 	Choices          []PuzzletronSubblockCandidate
 	TotalParams      int64
@@ -37,9 +35,6 @@ type PuzzletronSelectionPlan struct {
 	SavedParams      int64
 }
 
-// SelectPuzzletronSubblocks solves the per-layer 0-1 multiple-choice knapsack /
-// MIP problem to pick one subblock candidate per layer, minimizing total
-// QualityLoss subject to TotalParams <= MaxParams (and optional MaxQualityLoss).
 func SelectPuzzletronSubblocks(layers [][]PuzzletronSubblockCandidate, constraints PuzzletronConstraints) (PuzzletronSelectionPlan, error) {
 	if len(layers) == 0 || constraints.MaxParams < 0 {
 		return PuzzletronSelectionPlan{}, ErrPuzzletronInvalidInput
@@ -143,9 +138,6 @@ func SelectPuzzletronSubblocks(layers [][]PuzzletronSubblockCandidate, constrain
 	}, nil
 }
 
-// paretoFilterSubblocks removes dominated candidates and orders survivors by
-// ascending QualityLoss (then ascending Params) so branch-and-bound finds tight
-// incumbents immediately.
 func paretoFilterSubblocks(cands []PuzzletronSubblockCandidate) []PuzzletronSubblockCandidate {
 	sorted := make([]PuzzletronSubblockCandidate, len(cands))
 	copy(sorted, cands)
@@ -158,8 +150,6 @@ func paretoFilterSubblocks(cands []PuzzletronSubblockCandidate) []PuzzletronSubb
 	out := make([]PuzzletronSubblockCandidate, 0, len(sorted))
 	minParamsSeen := int64(math.MaxInt64)
 	for _, c := range sorted {
-		// Because QualityLoss is non-decreasing, any candidate with Params >= minParamsSeen
-		// is dominated by an earlier candidate with <= QualityLoss and <= Params.
 		if c.Params < minParamsSeen {
 			out = append(out, c)
 			minParamsSeen = c.Params

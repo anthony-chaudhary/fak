@@ -7,9 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// TestQSA_ConfigAndLayerIdentification verifies config layer identification and dynamic gating rules:
-// - HasQSASparseAttn() and IsQSALayer(l) on hybrid config with linear_attention and full_attention / qsa.
-// - ShouldUseQSASparseGather(l, nKV, batchSize) dynamic threshold gating, layer gating, and batch safety.
 func TestQSA_ConfigAndLayerIdentification(t *testing.T) {
 	hybridCfg := Config{
 		NumLayers: 4,
@@ -25,7 +22,6 @@ func TestQSA_ConfigAndLayerIdentification(t *testing.T) {
 		t.Fatal("hybridCfg.HasQSASparseAttn() = false, want true")
 	}
 
-	// Non-hybrid configs must return false for HasQSASparseAttn
 	nonHybrid := Config{
 		NumLayers:  2,
 		LayerTypes: []string{"full_attention", "qsa"},
@@ -42,7 +38,6 @@ func TestQSA_ConfigAndLayerIdentification(t *testing.T) {
 		t.Error("linearOnly.HasQSASparseAttn() = true, want false (missing full_attention/qsa)")
 	}
 
-	// IsQSALayer checks
 	if hybridCfg.IsQSALayer(0) {
 		t.Errorf("hybridCfg.IsQSALayer(0) = true, want false for linear_attention")
 	}
@@ -62,8 +57,6 @@ func TestQSA_ConfigAndLayerIdentification(t *testing.T) {
 		t.Errorf("hybridCfg.IsQSALayer(4) = true, want false (out of bounds)")
 	}
 
-	// ShouldUseQSASparseGather:
-	// 1. Returns false if not QSA layer
 	if hybridCfg.ShouldUseQSASparseGather(0, 16384, 1) {
 		t.Error("ShouldUseQSASparseGather(0, 16384, 1) = true, want false for non-QSA layer")
 	}
@@ -71,7 +64,6 @@ func TestQSA_ConfigAndLayerIdentification(t *testing.T) {
 		t.Error("ShouldUseQSASparseGather(2, 20000, 1) = true, want false for non-QSA layer")
 	}
 
-	// 2. Returns false if N_kv < 16,384 tokens (dynamic threshold gating)
 	threshold := compute.QSADynamicGatingThreshold
 	if threshold != 16384 {
 		t.Fatalf("compute.QSADynamicGatingThreshold = %d, want 16384", threshold)
@@ -85,14 +77,12 @@ func TestQSA_ConfigAndLayerIdentification(t *testing.T) {
 		}
 	}
 
-	// 3. Returns false if batchSize > 1 (multi-sequence safety fallback)
 	for _, bs := range []int{2, 3, 4, 8, 16} {
 		if hybridCfg.ShouldUseQSASparseGather(1, 16384, bs) {
 			t.Errorf("ShouldUseQSASparseGather(1, 16384, %d) = true, want false for batchSize > 1", bs)
 		}
 	}
 
-	// 4. Returns true when layer is QSA layer, N_kv >= 16,384, and batchSize == 1
 	for _, l := range []int{1, 3} {
 		for _, nKV := range []int{16384, 16385, 32768, 65536, 131072} {
 			if !hybridCfg.ShouldUseQSASparseGather(l, nKV, 1) {
@@ -102,10 +92,6 @@ func TestQSA_ConfigAndLayerIdentification(t *testing.T) {
 	}
 }
 
-// TestQSA_SparseRowGatherDecodeEquivalence constructs a synthetic model/session with a QSA layer,
-// populates the KV cache with N_kv = 16,384 tokens (256 blocks of 64 tokens) with deterministic
-// sinusoidal values, executes both dense attention (attnDecodeOne) and sparse attention (attnDecodeQSA),
-// and asserts relative L2 delta < 0.05% via ValidateQSAPerplexityParity.
 func TestQSA_SparseRowGatherDecodeEquivalence(t *testing.T) {
 	hd := 64
 	nH := 4
@@ -142,10 +128,6 @@ func TestQSA_SparseRowGatherDecodeEquivalence(t *testing.T) {
 		Q[i] = float32(math.Sin(float64(i+1) * 0.1))
 	}
 
-	// Populate KV cache with N_kv = 16,384 tokens (256 blocks of 64 tokens)
-	// using deterministic sinusoidal values. In accordance with QSA sparse attention
-	// semantics, the selected top blocks and tail blocks concentrate attention mass
-	// while unselected blocks receive low attention logits.
 	for tTok := 0; tTok < totalTokens; tTok++ {
 		b := tTok / compute.QSABlockSize
 		isSelected := (b < compute.QSABaseTopKTokens/compute.QSABlockSize) ||
@@ -187,9 +169,6 @@ func TestQSA_SparseRowGatherDecodeEquivalence(t *testing.T) {
 	t.Logf("QSA sparse vs dense relative L2 delta = %f (tolerance = %f)", relL2, compute.QSAPerplexityDeltaTolerance)
 }
 
-// TestQSA_MultiSequenceSafety verifies that when 2 or more sequences are batched,
-// ShouldUseQSASparseGather returns false, guaranteeing fallback to dense masked attention
-// to prevent cross-stream divergence.
 func TestQSA_MultiSequenceSafety(t *testing.T) {
 	cfg := Config{
 		NumLayers:  2,
@@ -204,16 +183,11 @@ func TestQSA_MultiSequenceSafety(t *testing.T) {
 		}
 	}
 
-	// Boundary check: single sequence with batchSize == 1 must succeed
 	if !cfg.ShouldUseQSASparseGather(1, 16384, 1) {
 		t.Errorf("ShouldUseQSASparseGather(1, 16384, 1) = false, want true for single sequence")
 	}
 }
 
-// TestQSA_PerplexityParityTolerance verifies ValidateQSAPerplexityParity:
-// - Passes for exact match (relL2 == 0) and small perturbations (< 0.05%).
-// - Fails with error for divergences exceeding 0.05% (compute.QSAPerplexityDeltaTolerance).
-// - Validates empty slice error guards.
 func TestQSA_PerplexityParityTolerance(t *testing.T) {
 	n := 256
 	dense := make([]float32, n)
@@ -221,7 +195,6 @@ func TestQSA_PerplexityParityTolerance(t *testing.T) {
 		dense[i] = float32(math.Sin(float64(i+1)*0.1)) + 1.5
 	}
 
-	// 1. Exact match (0% delta)
 	relL2Exact, err := ValidateQSAPerplexityParity(dense, dense)
 	if err != nil {
 		t.Errorf("exact match returned error: %v", err)
@@ -230,7 +203,6 @@ func TestQSA_PerplexityParityTolerance(t *testing.T) {
 		t.Errorf("exact match relL2 = %f, want 0", relL2Exact)
 	}
 
-	// 2. Small perturbation (< 0.05%, e.g. 0.01% perturbation = 0.0001)
 	smallPerturbed := make([]float32, n)
 	for i := range dense {
 		smallPerturbed[i] = dense[i] * 1.0001
@@ -243,7 +215,6 @@ func TestQSA_PerplexityParityTolerance(t *testing.T) {
 		t.Errorf("small perturbation relL2 = %f >= tolerance %f", relL2Small, compute.QSAPerplexityDeltaTolerance)
 	}
 
-	// 3. Large perturbation (> 0.05%, e.g. 0.10% perturbation = 0.0010)
 	largePerturbed := make([]float32, n)
 	for i := range dense {
 		largePerturbed[i] = dense[i] * 1.0010
@@ -256,7 +227,6 @@ func TestQSA_PerplexityParityTolerance(t *testing.T) {
 		t.Errorf("large perturbation relL2 = %f <= tolerance %f", relL2Large, compute.QSAPerplexityDeltaTolerance)
 	}
 
-	// 4. Empty slice handling
 	if _, err := ValidateQSAPerplexityParity(nil, dense); err == nil {
 		t.Error("ValidateQSAPerplexityParity(nil, dense) expected error, got nil")
 	}
@@ -267,7 +237,6 @@ func TestQSA_PerplexityParityTolerance(t *testing.T) {
 		t.Error("ValidateQSAPerplexityParity([], []) expected error, got nil")
 	}
 
-	// 5. Zero vector handling
 	zeroVec := make([]float32, n)
 	relL2Zero, errZero := ValidateQSAPerplexityParity(zeroVec, zeroVec)
 	if errZero != nil {

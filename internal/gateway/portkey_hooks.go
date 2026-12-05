@@ -33,8 +33,6 @@ type HookSpec struct {
 	Run      GuardrailHook
 }
 
-// ErrHookDenied is returned when a guardrail hook denies a request/response or
-// fails closed on an execution error.
 var ErrHookDenied = errors.New("gateway: guardrail hook denied")
 
 // HookRegistry stores named guardrail hooks and executes them by stage.
@@ -59,8 +57,6 @@ func (r *HookRegistry) Register(spec HookSpec) error {
 	return nil
 }
 
-// ExecuteSequential runs all hooks for stage in registration order, threading
-// payload mutations and halting on the first denial or fail-closed error.
 func (r *HookRegistry) ExecuteSequential(ctx context.Context, stage HookStage, payload map[string]any) (map[string]any, error) {
 	r.mu.RLock()
 	specs := make([]HookSpec, 0, len(r.hooks))

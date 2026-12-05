@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// The configuration is the retained official V4.1 fixture; its rotary fields
-// also match the pinned GGUF header. The independent scalar oracle transcribes
-// This witnesses layer policy and the YaRN equation at host table precision,
-// not PyTorch bitwise parity, tensor loading, or hardware execution.
 // fak-test:runtime fast est=10ms lane=default
 func TestV41RopePinnedLayerRegimes(t *testing.T) {
 	t.Parallel()
@@ -49,8 +45,6 @@ func TestV41RopePinnedLayerRegimes(t *testing.T) {
 		}
 	}
 
-	// Explicit controls distinguish every policy axis, independently of the oracle:
-	// ratio 0 has bare base theta; ratios 1 and 2 share compressed theta and YaRN.
 	plainCos, plainSin := v41RopeTableForLayer(cfg, 0, 7)
 	compressedCos, compressedSin := v41RopeTableForLayer(cfg, 2, 7)
 	ratioOneCos, ratioOneSin := v41RopeTableForLayer(cfg, 20, 7)
@@ -63,7 +57,6 @@ func TestV41RopePinnedLayerRegimes(t *testing.T) {
 		if plainCos[j] != float32(math.Cos(bare)) || plainSin[j] != float32(math.Sin(bare)) {
 			t.Fatalf("ratio zero pair=%d did not disable YaRN", j)
 		}
-		// The pinned compressed-base correction bounds are exactly [15,25].
 		ramp := math.Max(0, math.Min(1, float64(j-15)/10))
 		freq := 1 / math.Pow(160000, float64(2*j)/64)
 		angle := 7 * (freq*(1-ramp) + (freq/16)*ramp)
@@ -79,9 +72,6 @@ func TestV41RopePinnedLayerRegimes(t *testing.T) {
 		t.Fatal("interpolation control cannot reject absent YaRN or uniform scaling")
 	}
 
-	// The shared helper must receive the rotary width and selected layer base.
-	// Nested HF-only amplitude/base/truncation fields must not replace V4.1 policy,
-	// and table construction must not mutate the caller's parameter storage.
 	noTruncation := false
 	rp := RopeScaling{Type: "yarn", Factor: 16, OriginalMaxPositionEmbeddings: 65536,
 		BetaFast: 32, BetaSlow: 1, RopeTheta: 1e9, AttentionFactor: 3, Truncate: &noTruncation}

@@ -72,7 +72,6 @@ func TestKQuantInt8PrefillPanelsMatchTokenWorkers(t *testing.T) {
 			if !slices.Equal(qt.raw, rawBefore) || !slices.Equal(X, xBefore) {
 				t.Fatal("prefill panel modified immutable weights or activations")
 			}
-			// Refusal leaves ownership and destination contents with the old path.
 			refused := *qt
 			refused.w3MLP = true
 			if kQuantMatRowsIntoBatchInt8(&refused, X, P, got, 2) || !slices.Equal(got, want) {

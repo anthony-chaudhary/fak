@@ -8,8 +8,6 @@ import (
 
 // fak-test:justify why=regression when=changed:internal/model/**
 // fak-test:runtime medium est=15s lane=default
-// The measured boundary is actual injection after a selected projection. It
-// excludes fixture setup and restores identical input storage before each call.
 func TestV41EngramInjectionKeyScratch(t *testing.T) {
 	m, _ := v41FullEngramModelWith(t, func(c *Config) {
 		c.HiddenSize, c.NumExperts, c.NumExpertsPerTok = 128, 1, 1
@@ -92,8 +90,6 @@ func TestV41EngramInjectionKeyScratch(t *testing.T) {
 			run := func() (int, error) {
 				return m.v41EngramInjectPrepared(0, x, streams, full, len(ids), rows, eps, selected)
 			}
-			// Warm both identical cache/read paths and establish numerical and
-			// publication behavior before interpreting any allocation difference.
 			for _, refused := range []bool{false, true} {
 				reset()
 				fail, calls = refused, 0
@@ -127,9 +123,6 @@ func TestV41EngramInjectionKeyScratch(t *testing.T) {
 			if !matches(wantStreams[0]) || !bitsEqual(x[0], wantX[0]) {
 				t.Fatal("measured successful injection lost parity")
 			}
-			// Success needs value[H], plus acc[H] only in the reduced path.
-			// Allow one additional row for allocator/closure overhead. The old
-			// implementation also allocated hc key rows that never escaped.
 			rowsAllowed := 2
 			if !full {
 				rowsAllowed++

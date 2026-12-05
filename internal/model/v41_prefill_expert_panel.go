@@ -8,65 +8,17 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model/ffn"
 )
 
-// v41_prefill_expert_panel.go -- the DRC-K17 batched routed-expert prefill
-// panel seam.
-//
-// A multi-token prefill makes seq*top-k routed picks; today each pick dispatches
-// its own gate/up and down GEMM through the expert ring (the measured 586-token
-// H200 prefill issues 431,040 gate/up + 431,040 down dispatches, ~45% of prefill
-// wall). The llama.cpp mul_mat_vec_q_moe shape collapses that: group a chunk's
-// picks by expert and contract every row assigned to an expert through ONE
-// batched GEMM per projection. This file lands the CPU-witnessable half of that
-// collapse:
-//
-//   - the deterministic chunk plan over the existing expert-major groups
-//     (v41PlanExpertGroups), so a group's rows are offered in bounded panels of
-//     2..compute.V41PrefillExpertPanelMaxRows rows and a trailing singleton keeps
-//     the historical per-row stream;
-//   - the scalar oracle (v41PrefillExpertPanelOracle) that proves the grouped
-//     panel is bit-exact to the token-major per-pick stream on representative
-//     shapes;
-//   - the typed seam (v41ExpertPanelFunc + compute.V41PrefillExpertPanelBackend)
-//     that admits the CUDA kernel. It declines cleanly on CUDA until its own
-//     qualification build supplies V41PrefillExpertPanelQualified, mirroring how
-//     v41RoutedLayerQualified gates the decode layer. No backend implements the
-//     contract yet, so the bind is inert and the grouped contraction keeps its
-//     per-row stream byte-for-byte.
-
-// v41ExpertPanelOutcome is the closed result vocabulary of one
-// v41ExpertPanelFunc call. handled-success returns the chunk's weighted H-wide
-// rows in the offer order; declined leaves the chunk to the historical per-row
-// stream; handled-error is a SELECTED execution failure and must surface, never
-// be swallowed as a decline.
 type v41ExpertPanelOutcome uint8
 
 const (
-	// v41PanelDeclined: the backend did not admit this expert panel (no
-	// qualified kernel for the resolved encodings or extent), so the caller
-	// falls back to the per-row stream byte-for-byte.
 	v41PanelDeclined v41ExpertPanelOutcome = iota
-	// v41PanelHandled: the three batched projections ran on the backend and the
-	// returned slice holds the weighted H-wide expert output per row.
 	v41PanelHandled
 	// v41PanelError: a selected device execution failed; it must remain visible.
 	v41PanelError
 )
 
-// v41ExpertPanelFunc is the optional batched prefill-expert panel operation. It
-// receives the routed expert's layer stem, the chunk's rows in original
-// (token, slot) order, each row's normalized input and route weight, and reports
-// one of the closed v41ExpertPanelOutcome values. On v41PanelHandled it returns
-// one weighted H-wide expert output per row, sized to the hidden width: the
-// full-mode contract, matching the cohort and id-panel consumers that store the
-// result into the unweighted table whose replay sums it without re-weighting.
 type v41ExpertPanelFunc func(layer int, stem string, rows []v41ExpertRow, inputs [][]float32, weights []float32) ([][]float32, v41ExpertPanelOutcome, error)
 
-// v41PrefillExpertPanelQualified separates method-set availability from
-// qualification for serving. Existing backends retain their admission
-// contract; CUDA must explicitly qualify the batched prefill panel path, not
-// merely acquire the panel methods during kernel development. No environment
-// override can substitute for that qualification. Backends may explicitly
-// decline too.
 func v41PrefillExpertPanelQualified(backend compute.Backend) bool {
 	if backend == nil {
 		return false
@@ -77,13 +29,6 @@ func v41PrefillExpertPanelQualified(backend compute.Backend) bool {
 	return backend.Name() != "cuda"
 }
 
-// v41NextPrefillExpertPanelChunk returns the next bounded panel window
-// [first,last) over one expert group's rows under the prefill panel rule: at
-// most maxRows rows, and a trailing singleton is pulled into the window rather
-// than dispatched alone, because a one-row panel pays the batched dispatch for
-// a GEMV. The pull-back only fires when the window still holds at least two
-// rows after it. It reports done when fewer than two rows remain: those keep
-// the historical per-row stream.
 func v41NextPrefillExpertPanelChunk(rows []v41ExpertRow, first, maxRows int) (last int, done bool) {
 	remaining := len(rows) - first
 	if remaining < 2 {
@@ -99,13 +44,6 @@ func v41NextPrefillExpertPanelChunk(rows []v41ExpertRow, first, maxRows int) (la
 	return last, false
 }
 
-// v41PlanPrefillExpertPanelChunks splits one expert group's rows into the
-// bounded panels the batched prefill seam offers them in. It is the pure
-// planner the oracle and the production offer point share: every offered row
-// appears in exactly one chunk, in original (token, slot) order, each chunk
-// holds 2..maxRows rows, and a group with fewer than two rows plans nothing so
-// its picks stay on the per-row stream. Rows left behind by the trailing-singleton
-// rule are reported absent, never duplicated.
 func v41PlanPrefillExpertPanelChunks(rows []v41ExpertRow, maxRows int) [][]v41ExpertRow {
 	if len(rows) < 2 || maxRows < 2 {
 		return nil
@@ -122,14 +60,6 @@ func v41PlanPrefillExpertPanelChunks(rows []v41ExpertRow, maxRows int) [][]v41Ex
 	return chunks
 }
 
-// v41PrefillExpertPanelOracle is the scalar Go reference for the batched
-// prefill expert panel: it plans the expert-major groups (v41PlanExpertGroups),
-// chunks each group's rows under the panel bound (v41PlanPrefillExpertPanelChunks),
-// contracts every row through the same host SwiGLU twin the grouped arm uses
-// (v41SwiGLUParallel), and replays the per-token weighted sums in ORIGINAL slot
-// order through the shared accumulation primitive (ffn.AddScaled). It performs
-// no device operation, so it is the CPU oracle a batched panel must match
-// bit-for-bit: the panel reorders the READS, never a token's arithmetic.
 func v41PrefillExpertPanelOracle(xnByToken [][]float32, perTokenPicks [][]routePick, cfg Config, triple func(expert int) ([]float32, []float32, []float32, error)) ([][]float32, error) {
 	H, I := cfg.HiddenSize, cfg.MoEIntermediateSize
 	seq := len(perTokenPicks)
@@ -186,15 +116,6 @@ func v41PrefillExpertPanelOracle(xnByToken [][]float32, perTokenPicks [][]routeP
 	return out, nil
 }
 
-// v41ExpertPanelFunc binds the optional batched prefill-expert panel onto the
-// session backend, or returns nil when no backend admits it. The bind requires
-// the backend to implement compute.V41PrefillExpertPanelBackend AND to qualify
-// the panel for serving (v41PrefillExpertPanelQualified): a CUDA build without
-// the panel archive lacks the qualifier method and declines, exactly as
-// v41RoutedLayerQualified gates the decode layer. Today no backend implements
-// the contract, so the bind is inert and the grouped contraction keeps its
-// per-row stream byte-for-byte; the CUDA adapter joins behind its own
-// qualification build (DRC-K17 leaf 2).
 func (s *Session) v41ExpertPanelFunc() v41ExpertPanelFunc {
 	if s == nil || s.Backend == nil || s.M == nil || !s.Backend.Caps().DeviceMemory {
 		return nil
@@ -277,9 +198,6 @@ func (s *Session) v41ExpertPanelFunc() v41ExpertPanelFunc {
 			return nil, v41PanelDeclined, nil
 		}
 		publish := s.v41Forward.gatherOps.bf16PublishFunc()
-		// Pack the activation panel: each row is published exactly as the
-		// per-pick path publishes its gate/up input, so the batched GEMMs
-		// consume the same operands the per-pick GEMVs consumed.
 		packed := make([]float32, n*H)
 		for r, in := range inputs {
 			published, err := v41RoutedBF16Publish(layer, "gate/up", in, H, publish)
@@ -309,9 +227,6 @@ func (s *Session) v41ExpertPanelFunc() v41ExpertPanelFunc {
 		if len(upRaw) != n*I {
 			return nil, v41PanelError, closeFailure(v41ExpertOperationErr(layer, "gate/up", errV41ExpertResult))
 		}
-		// Per row, in offer order: BF16-published projections, the configured
-		// clamp, SwiGLU, the route weight, and the down-input publication --
-		// byte-for-byte the per-pick sequence, batched only in the GEMMs.
 		operands := make([]float32, n*I)
 		for r := 0; r < n; r++ {
 			grow, urow := gateRaw[r*I:(r+1)*I], upRaw[r*I:(r+1)*I]
@@ -362,8 +277,6 @@ func (s *Session) v41ExpertPanelFunc() v41ExpertPanelFunc {
 	}
 }
 
-// Host-only publication may round a private packed row in place. Selected
-// publication keeps its historical independent input allocation and ownership.
 func v41PrefillPanelWeightedRow(operands []float32, row, width int, publish v41BF16BoundaryFunc) []float32 {
 	if publish != nil {
 		return make([]float32, width)

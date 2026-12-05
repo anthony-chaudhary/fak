@@ -8,24 +8,15 @@ import (
 	"time"
 )
 
-// TestAcquireLeaseBoundaryShedsAndDenies is the issue-#35 live-boundary witness for the
-// synchronous gateway admission seam — Acquire plus the AdmissionError -> HTTP status
-// mapping (admissionErrorStatus) that sits over the policy in admission.go. It proves,
-// without the full HTTP handler, that a SATURATED gate sheds the next request as a typed
-// 429-mapped error BEFORE it can reach the planner (the backpressure surface that replaces
-// unbounded queueing), that a denying per-tenant trust verdict is a 403, and that releasing
-// a running slot promotes the queued waiter — the no-starvation edge on the live path.
 func TestAcquireLeaseBoundaryShedsAndDenies(t *testing.T) {
 	ctl := NewAdmissionController(AdmissionPolicy{MaxNumSeqs: 1, MaxWaiting: 1, AgingRounds: 1})
 	ctx := context.Background()
 
-	// First request takes the only running slot (fast-path admit -> a live lease).
 	lease, err := ctl.Acquire(ctx, SeqRequest{TraceID: "first", Tokens: 1})
 	if err != nil || lease == nil {
 		t.Fatalf("first Acquire = (%v, %v), want an admitted lease", lease, err)
 	}
 
-	// Second request has no headroom; it joins the waiting queue and blocks until promoted.
 	type acq struct {
 		lease *AdmissionLease
 		err   error
@@ -39,21 +30,16 @@ func TestAcquireLeaseBoundaryShedsAndDenies(t *testing.T) {
 		t.Fatalf("second Acquire never queued; stats=%+v", ctl.Stats())
 	}
 
-	// Third request: no headroom AND the waiting queue is at its bound -> a synchronous shed,
-	// surfaced as the typed served-path 429 (the backpressure signal), never an unbounded wait.
 	_, err = ctl.Acquire(ctx, SeqRequest{TraceID: "third", Tokens: 1})
 	if status, code, _, ok := admissionErrorStatus(err); !ok || status != http.StatusTooManyRequests || code != "scheduler_overloaded" {
 		t.Fatalf("shed mapping = (%d, %q, %v), want (429, scheduler_overloaded, true); err=%v", status, code, ok, err)
 	}
 
-	// A denying trust verdict rejects admission outright as a 403, independent of headroom.
 	_, err = ctl.Acquire(ctx, SeqRequest{TraceID: "denied", Tokens: 1, Trust: AdmissionTrust{Deny: true, Reason: "tenant-suspended"}})
 	if status, code, _, ok := admissionErrorStatus(err); !ok || status != http.StatusForbidden || code != "scheduler_admission_denied" {
 		t.Fatalf("deny mapping = (%d, %q, %v), want (403, scheduler_admission_denied, true); err=%v", status, code, ok, err)
 	}
 
-	// Releasing the running slot frees budget and promotes the waiting request — the live
-	// boundary's no-starvation edge: the blocked Acquire returns with its own lease.
 	lease.Release()
 	select {
 	case got := <-promoted:
@@ -113,10 +99,6 @@ func TestAcquireCancellationReschedulesEligibleFollower(t *testing.T) {
 		t.Fatalf("live-head HOL stats = %+v, want running=1 waiting=2 tokens=6 queued_tokens=9", stats)
 	}
 
-	// The older five-token request cannot fit in the four remaining tokens, so the
-	// younger four-token request must not jump it while the head remains live. Once
-	// the head disconnects, the fitting follower must be promoted by that cancellation;
-	// this test intentionally does not call Schedule or release the running lease here.
 	cancelHead()
 	select {
 	case got := <-headResult:
@@ -150,18 +132,12 @@ func TestAcquireCancellationReschedulesEligibleFollower(t *testing.T) {
 	}
 }
 
-// TestBeginServedAdmissionSeam witnesses the Server-level admission seam: with a controller
-// wired it admits an underloaded request and returns a releasable lease; with no controller
-// attached it is inert (nil lease, nil error) and the historical request path is byte-for-byte
-// unchanged. This is the seam the gateway request path acquires through before the planner runs.
 func TestBeginServedAdmissionRejectsRequestLargerThanTokenBudget(t *testing.T) {
 	policy := DefaultAdmissionPolicy()
 	policy.TokenBudget = 32
 	server := newTestServer(t)
 	server.SetAdmissionController(NewAdmissionController(policy))
 
-	// Claude CLI commonly asks for a much larger output envelope than a tiny direct
-	// probe. A request that can never fit must be refused instead of queued forever.
 	lease, err := server.beginServedAdmission(context.Background(), servedSessionTurn{traceID: "claude-envelope"}, nil, nil, 64)
 	if lease != nil {
 		t.Fatal("beginServedAdmission lease != nil, want refusal for an impossible request")
@@ -200,8 +176,6 @@ func TestBeginServedAdmissionSeam(t *testing.T) {
 	lease.Release() // a nil lease Release is a no-op
 }
 
-// awaitAdmissionWaiting polls the gate until its waiting-queue depth reaches n or the
-// deadline passes, so the shed witness is deterministic without reaching into internals.
 func awaitAdmissionWaiting(c *AdmissionController, n int, d time.Duration) bool {
 	deadline := time.Now().Add(d)
 	for {
@@ -224,15 +198,11 @@ func TestAcquireCanceledQueuedRequestDoesNotTakeReleasedCapacity(t *testing.T) {
 	if got := ctl.Offer(SeqRequest{TraceID: "healthy", Tokens: 1, Priority: 10}); got != VerdictQueued {
 		t.Fatalf("healthy Offer = %v, want queued", got)
 	}
-	// Complete deliberately leaves the existing waiter for the next scheduling
-	// round. Acquire must join that queue even though the slot is now free.
 	if !ctl.Complete("running") {
 		t.Fatal("running request was not released")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	// The next clock read stamps Acquire's queued receipt, after enqueue and before
-	// same-round promotion. Cancel at that exact boundary without a scheduler race.
 	ctl.SetClock(func() time.Time {
 		cancel()
 		return time.Unix(1, 0)

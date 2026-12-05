@@ -13,8 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The recorder owns actual cpu-ref tensors under an actual Session scope. Its
-// public Read exercises the retained-read helper's wrapper/copy arm only.
 type v41InverseCompletionRecorder struct {
 	*v41DenseTestBackend
 	mu                        sync.Mutex
@@ -83,7 +81,6 @@ func (b *v41InverseCompletionRecorder) V41TailRoPERows(x, table compute.Tensor, 
 	b.kinds[b.output.Buf()] = "output"
 	if b.row == "returned-error-cleanup" {
 		b.injections++
-		// A fresh output accompanies the error so its actual Free is exercised.
 		return b.output, b.primary
 	}
 	return b.output, nil
@@ -124,7 +121,6 @@ func (b *v41InverseCompletionRecorder) Free(x compute.Tensor) {
 	}
 	b.order = append(b.order, kind)
 	if kind == "input" && b.row == "cleanup-nil" {
-		// A later nonnil cleanup must not replace the first nil cleanup.
 		b.injections++
 		panic(b.secondary)
 	}
@@ -144,10 +140,6 @@ func (b *v41InverseCompletionRecorder) Free(x compute.Tensor) {
 	}
 }
 
-// The selected callback must not report success after legacy nil unwind or lose
-// a primary to transient cleanup. The public consumer's separate length check
-// is not a substitute for this callback's retirement contract. Goexit controls
-// establish only nonreturn, owner release and already-registered Free attempts.
 // fak-test:runtime medium est=2s lane=default
 func TestV41InverseOutputCompletion(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {
@@ -184,7 +176,6 @@ func TestV41InverseOutputCompletion(t *testing.T) {
 					beforeInput := append([]float32(nil), input...)
 					cos, sin := []float32{1, .5}, []float32{0, -.25}
 					want := v41TailRoPEExactOracle(input, []float32{0, 1, -.25, .5}, 8, 4)
-					// Warm both exact cache entries, then select the first without a miss.
 					for _, tableCos := range [][]float32{cos, {.75, .5}} {
 						func() {
 							scope := s.beginBackendExecution()

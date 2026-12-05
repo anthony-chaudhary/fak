@@ -34,8 +34,6 @@ func (m *Model) v41HeadWithLogitScaleBoundObserved(x []float32, project v41Dense
 	return v41ScaleHeadLogitsObserved(logits, m.Cfg, scale, refuse, observe)
 }
 
-// v41PrepareHeadInput retains the serial final-normalization and BF16 boundaries.
-// A cohort prepares each row separately; normalization never crosses sessions.
 func (m *Model) v41PrepareHeadInput(x []float32, normalize v41FinalNormFunc, round v41BF16BoundaryFunc) ([]float32, error) {
 	return m.v41PrepareHeadInputBound(x, &v41FinalNormBinding{normalize: normalize, round: round}, nil)
 }
@@ -111,8 +109,6 @@ func (m *Model) v41ProjectHeadInput(xf []float32, project v41DenseProjectionFunc
 	return m.v41ProjectionRows(-1, m.headName(), xf, m.Cfg.VocabSize, m.Cfg.HiddenSize, rows, project)
 }
 
-// Skipping a projection must not skip its host finite-input refusal. Selected
-// normalization and BF16 operations have already checked their own boundaries.
 func v41ValidateDiscardedHeadInput(row []float32) error {
 	for _, v := range row {
 		if !finite32(v) {

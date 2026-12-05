@@ -127,9 +127,6 @@ func (t *COWPageTable) SharedPages() int {
 	return count
 }
 
-// PrefixHitRate returns the prefix cache hit rate across active session branches.
-// For forked subagent sessions, this measures the fraction of logical blocks served from
-// the shared parent prefix.
 func (t *COWPageTable) PrefixHitRate() float64 {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -165,8 +162,6 @@ func (t *COWPageTable) PrefixHitRate() float64 {
 	return 1.0
 }
 
-// SubagentForkTelemetry captures zero-copy physical memory savings and prefix sharing metrics
-// when a subagent session is forked via COWPageTable.ForkSession.
 type SubagentForkTelemetry struct {
 	ParentID           string        `json:"parent_id"`
 	ChildID            string        `json:"child_id"`
@@ -186,8 +181,6 @@ func (t SubagentForkTelemetry) Summary() string {
 	return t.SavedMemorySummary
 }
 
-// CaptureSubagentForkTelemetry captures physical memory saved and prefix sharing telemetry
-// for a child subagent session branch forked via ForkSession.
 func (t *COWPageTable) CaptureSubagentForkTelemetry(childSessionID string) (SubagentForkTelemetry, error) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -253,8 +246,6 @@ func (t *COWPageTable) ForkSubagent(parentID, childID string) (*SessionBranch, S
 	return child, telem, err
 }
 
-// CaptureSubagentForkTelemetry captures physical memory saved when a subagent session branch
-// is forked from a parent coordinator via the default COWPageTable.
 func CaptureSubagentForkTelemetry(table *COWPageTable, childSessionID string) (SubagentForkTelemetry, error) {
 	if table == nil {
 		table = defaultCOWPageTable

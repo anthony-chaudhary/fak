@@ -10,24 +10,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// qwen35BatchDiagEnabled gates the model-level batch-step stage-timing diagnostic
-// line (fak_batch_model_diag) used by the q2kxl concurrency-collapse investigation.
-// Off by default; FAK_BATCH_DIAG=1 turns it on. Pure observation: no behavior change.
 var qwen35BatchDiagEnabled = os.Getenv("FAK_BATCH_DIAG") == "1"
 
-// qwen35HybridQ4KBatchStep is an optional exact native batch override.
-// Without an override, dispatch requires the existing backend capability.
 var qwen35HybridQ4KBatchStep func(*BatchSession, []int) ([][]float32, bool)
 
-// Qwen35IndependentDecodeCohortLimit returns the existing independent decode
-// width only when the complete offered cohort has known, private owners. It is
-// an observation, not an ownership transfer: the caller must serialize session
-// mutation through submission. It never uploads rows, adopts missing owners,
-// retains snapshots, clones COW state, or invokes a forward operation.
-//
-// Check the whole cohort before splitting it. Per-group checks alone would miss
-// KV or recurrent aliases on opposite sides of a group boundary. Platform
-// overrides and unknown/shared ownership retain the established unsplit route.
 func (bs *BatchSession) Qwen35IndependentDecodeCohortLimit() int {
 	if bs == nil || bs.M == nil || len(bs.Seqs) < 2 || qwen35HybridQ4KBatchStep != nil ||
 		!bs.M.Cfg.IsQwen35Hybrid() || bs.M.Cfg.BlockTopology != PreNorm || bs.M.Cfg.IsMoE() {
@@ -38,8 +24,6 @@ func (bs *BatchSession) Qwen35IndependentDecodeCohortLimit() int {
 	if err != nil || cfg.NumLayers <= 0 || layout.ConvElements == 0 {
 		return 0
 	}
-	// Only nonnil pointer-backed identities can establish known ownership. This
-	// also refuses noncomparable interface implementations without panicking.
 	seen := make(map[any]bool)
 	unique := func(v any) bool {
 		if !qwen35IndependentDecodePointer(v) || seen[v] {
@@ -125,9 +109,6 @@ func (bs *BatchSession) Qwen35IndependentDecodeCohortLimit() int {
 			return 0
 		}
 	}
-	// Distinct opaque handles do not prove physical storage independence. Require
-	// positive whole-cohort backend evidence, outside the model ownership locks.
-	// The caller's session serialization still spans this query and submissions.
 	proof, ok := backend.(interface {
 		Qwen35IndependentDecodeCohortOwned([]compute.KVStore, [][]compute.Qwen35SequenceState) bool
 	})
@@ -150,8 +131,6 @@ func (bs *BatchSession) qwen35HybridQ4KBatchOK(batch int) bool {
 		!bs.M.Cfg.IsQwen35Hybrid() || bs.M.Cfg.BlockTopology != PreNorm || bs.M.Cfg.IsMoE() {
 		return false
 	}
-	// The batched request spans every layer on the device; a dense layer split must take each
-	// lane's split-aware Step instead.
 	for _, s := range bs.Seqs {
 		if s != nil && s.denseGPULayers() > 0 && s.denseGPULayers() < bs.M.Cfg.NumLayers {
 			return false
@@ -160,8 +139,6 @@ func (bs *BatchSession) qwen35HybridQ4KBatchOK(batch int) bool {
 	if qwen35HybridQ4KBatchStep != nil {
 		return true
 	}
-	// Keep platform overrides authoritative and unsupported scalar cohorts on
-	// their established path, without materializing a batch request.
 	if len(bs.Seqs) == 0 || bs.Seqs[0] == nil {
 		return false
 	}
@@ -191,14 +168,6 @@ func qwen35IndependentDecodeBatchFor(backend any) (qwen35IndependentDecodeBatchB
 	return batch, ok && batch.Qwen35IndependentDecodeBatchPath() == compute.Qwen35IndependentDecodeBatchPath
 }
 
-// qwen35CohortMutation makes every recurrent pair private across every given
-// session, installs those protected handles into the lane requests, and keeps
-// them all locked through the whole-cohort callback. It flattens the per-lane
-// nested mutateSequence recursion into one scope: an N-lane step pays one
-// states allocation and one lock/unlock pass instead of N nested frames, while
-// retaining the invariant that no other goroutine can observe a partially
-// mutated lane during the batched forward. Locks are taken in lane order - the
-// same global order the nested form established - so admission is unchanged.
 func qwen35CohortMutation(backend compute.Backend, sessions []*Session, lanes []compute.Qwen35SequencePrefillRequest, fn func() error) error {
 	var cleanup qwen35HALLayerRelease
 	complete := false
@@ -214,10 +183,6 @@ func qwen35CohortMutation(backend compute.Backend, sessions []*Session, lanes []
 	states := make([][]compute.Qwen35SequenceState, n)
 	err := func() error {
 		acquired := 0
-		// Release exactly the q.mu locks that were acquired, on any exit
-		// (normal, early-return, or panic) so an abnormal forward exit cannot
-		// strand the HAL state locks and deadlock the scheduler's cleanup path,
-		// which re-enters q.mu via Session.Close.
 		defer func() {
 			for i := acquired - 1; i >= 0; i-- {
 				for j := len(locked[i]) - 1; j >= 0; j-- {
@@ -248,8 +213,6 @@ func qwen35CohortMutation(backend compute.Backend, sessions []*Session, lanes []
 			}
 			lanes[i].States = states[i]
 		}
-		// Clone failures above issue no mutation attempt. Once the callback starts,
-		// every locked pair participates and an abnormal exit invalidates them all.
 		for i := range locked {
 			for _, owner := range locked[i] {
 				owner.graphMutationBeginLocked()
@@ -287,14 +250,6 @@ func failQwen35IndependentDecodeBatchSessions(sessions []*Session, cause error) 
 	}
 }
 
-// qwen35DecodeBatchRequests builds every lane's one-token decode request in one
-// pass instead of one per-lane builder frame. A resident embedding table is
-// shared by every lane exactly as before; a packed (Q2_K) or oversized table
-// gathers all token rows in one host pass. A backend advertising
-// Qwen35IndependentDecodeSharedEmbeddingPanel uploads one [lanes, hidden] panel
-// whose row i each lane borrows; every other backend keeps one uploaded row
-// buffer per lane. ok=false is a decline before any state mutation; release
-// retires everything the call uploaded.
 func (bs *BatchSession) qwen35DecodeBatchRequests(ids []int) ([]compute.Qwen35SequencePrefillRequest, func(), bool) {
 	n := len(ids)
 	lead := bs.Seqs[0]

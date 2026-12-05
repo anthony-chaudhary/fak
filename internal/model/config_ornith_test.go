@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// TestConfigOrnithMoEPublishedAxes pins the published 35B and 397B
-// text-config axes. Their configs omit norm_topk_prob, while the Qwen3.5-MoE router
-// always renormalizes the selected weights; only absence receives that family default.
 func TestConfigOrnithMoEPublishedAxes(t *testing.T) {
 	tests := []struct {
 		name, normField      string
@@ -57,9 +54,6 @@ func TestConfigOrnithMoEPublishedAxes(t *testing.T) {
 	}
 }
 
-// TestConfigCanonicalExpertKeysUnchanged proves the alias overlay does not disturb the
-// existing canonical-key families: a Mixtral-style num_local_experts config still loads
-// as MoE with its own count, and a dense llama config stays dense (NumExperts==0).
 func TestConfigCanonicalExpertKeysUnchanged(t *testing.T) {
 	mixtral := `{
 		"model_type": "mixtral",
@@ -98,8 +92,6 @@ func TestConfigCanonicalExpertKeysUnchanged(t *testing.T) {
 		t.Fatalf("dense llama fields = experts:%d IsMoE:%v; want 0/false", d.NumExperts, d.IsMoE())
 	}
 
-	// A non-Qwen family using the generic num_experts alias does not inherit the
-	// Qwen3.5-MoE normalization decision.
 	var other Config
 	if err := json.Unmarshal([]byte(`{"model_type":"other_moe","architectures":["Qwen3_5MoeForConditionalGeneration"],"num_experts":4,"num_experts_per_tok":2}`), &other); err != nil {
 		t.Fatalf("unmarshal non-Qwen MoE: %v", err)

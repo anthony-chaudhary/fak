@@ -10,13 +10,6 @@ import (
 	"testing"
 )
 
-// TestV41DSparkIntakeWitness is the real-artifact intake witness for the
-// bundled DSpark/MTP drafter: every official model-*.safetensors shard in
-// FAK_V41_DSPARK_SHARD_DIR must open through OpenV41DSparkPackedShard with the
-// pinned config, and together the shards must hold each required draft weight
-// exactly once, each optional role (e.g. the router bias_vl) at most once, and
-// no unaccounted mtp.* tensor. Only headers are read. This attests artifact
-// admission, never runtime DSpark support.
 // fak-test:runtime fast est=200ms lane=optin
 func TestV41DSparkIntakeWitness(t *testing.T) {
 	dir := os.Getenv("FAK_V41_DSPARK_SHARD_DIR")

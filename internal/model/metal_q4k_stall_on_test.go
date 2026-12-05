@@ -9,10 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 )
 
-// TestQ4KGemmGroupDispatchDeclinesOnTypedStallClass locks the classification dependency the wired
-// decline branches use: a receipt the native bounded-wait timeout/fault emits must be recognized by
-// metalgemm.IsMetalCommandBufferStall for the exact operation strings the grouped, single-weight and
-// fused-MLP Q4_K dispatches emit, so a wedged command buffer is never mistaken for a healthy result.
 func TestQ4KGemmGroupDispatchDeclinesOnTypedStallClass(t *testing.T) {
 	for _, op := range []string{"q4k gemv", "q4k gemv group", "q4k gemm group", "q4k mlp"} {
 		receipt := metalgemm.MetalCommandBufferStallError{
@@ -33,11 +29,6 @@ func TestQ4KGemmGroupDispatchDeclinesOnTypedStallClass(t *testing.T) {
 	}
 }
 
-// TestQ4KGemmGroupDispatchDeclinesAndRecordsRoute proves the decline contract the typed-stall
-// branches trigger: when the grouped Metal call yields no result, q4kGemmGroupDispatch returns nil
-// (so the caller loops per-weight and the turn completes) and records the P-specific fallback route
-// - MetalFallbackQ4KGEMVGroupDispatch for the decode (P==1) group, MetalFallbackQ4KGEMMGroupDispatch
-// for the prefill (P>1) group.
 func TestQ4KGemmGroupDispatchDeclinesAndRecordsRoute(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")

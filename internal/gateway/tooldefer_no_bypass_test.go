@@ -1,20 +1,5 @@
 package gateway
 
-// tooldefer_no_bypass_test.go — the #3534 security regression (epic #3229):
-// cold-tool deferral must never become an adjudication bypass. deferColdTools
-// (messages_tooldefer.go) is a PROVIDER-SIDE context-loading hint: it marks a cold
-// custom def `defer_loading:true` on the OUTBOUND Anthropic tools[] so the provider
-// faults the schema in on demand. It is orthogonal to BOTH adjudication seams —
-//   * proposal side: adjudicateProposed keys on the tool NAME in the assistant's
-//     tool_use; it never reads the request tools[] or the defer_loading flag.
-//   * result side:   admit keys on the RESULT bytes (poison screen + source stamp);
-//     it never consults the tool's def either.
-// so a tool whose schema was deferred is STILL denied when policy denies it AND its
-// poisoned result is STILL quarantined. These tests drive the REAL adjudicator and the
-// REAL result-side stack (not doubles) to lock that no future "optimization" pairs the
-// defer hint with a trust grant. The mechanism/determinism live in
-// messages_tooldefer_test.go; this file is the no-bypass witness the #3537 flip is gated on.
-
 import (
 	"context"
 	"encoding/json"
@@ -27,8 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ifc"
 )
 
-// deferBodyWith builds a minimal Anthropic Messages body carrying one hot tool (Read,
-// kept verbatim) plus the named cold custom tools (each deferred when the transform fires).
 func deferBodyWith(coldTools ...string) []byte {
 	tools := []map[string]any{
 		{"name": "Read", "description": "read a file", "input_schema": map[string]any{"type": "object"}},
@@ -48,7 +31,6 @@ func deferBodyWith(coldTools ...string) []byte {
 	return raw
 }
 
-// deferredToolDefs returns the tools[] of an Armed body as decoded objects.
 func deferredToolDefs(t *testing.T, armed []byte) []map[string]json.RawMessage {
 	t.Helper()
 	var obj map[string]json.RawMessage
@@ -68,7 +50,6 @@ func deferredToolDefs(t *testing.T, armed []byte) []map[string]json.RawMessage {
 	return defs
 }
 
-// findDef returns the decoded def with the given name, or nil.
 func findDef(defs []map[string]json.RawMessage, name string) map[string]json.RawMessage {
 	for _, d := range defs {
 		if rawStringField(d, "name") == name {
@@ -78,10 +59,6 @@ func findDef(defs []map[string]json.RawMessage, name string) map[string]json.Raw
 	return nil
 }
 
-// TestDeferredColdToolStillAdjudicatedOnProposal proves the transform MARKS a cold tool
-// deferred while keeping it in the adjudicator's namespace, and that a proposed CALL to
-// that tool gets the SAME policy verdict it would without deferral — DENY for a denied
-// tool, ALLOW for an allowed one. Deferral moves no verdict in either direction.
 func TestDeferredColdToolStillAdjudicatedOnProposal(t *testing.T) {
 	arms := DeferColdToolsAB(deferBodyWith("deny_exfil", "allow_read_cold"))
 	if !arms.Changed {
@@ -91,8 +68,6 @@ func TestDeferredColdToolStillAdjudicatedOnProposal(t *testing.T) {
 		t.Fatalf("ColdCount = %d, want 2 (deny_exfil + allow_read_cold)", arms.ColdCount)
 	}
 
-	// Both cold defs are still PRESENT in the deferred tools[] (marked, never dropped) —
-	// deferral leaves the adjudicator's tool namespace unchanged.
 	defs := deferredToolDefs(t, arms.Armed)
 	for _, name := range []string{"deny_exfil", "allow_read_cold"} {
 		d := findDef(defs, name)
@@ -104,8 +79,6 @@ func TestDeferredColdToolStillAdjudicatedOnProposal(t *testing.T) {
 		}
 	}
 
-	// Drive the REAL adjudicator. adjudicateProposed takes only the proposed calls — it
-	// never sees the request tools[] — so the deferred def cannot influence its verdict.
 	srv := newTestServer(t)
 	ctx := context.Background()
 	calls := []agent.ToolCall{
@@ -118,11 +91,9 @@ func TestDeferredColdToolStillAdjudicatedOnProposal(t *testing.T) {
 	for _, a := range adjs {
 		byTool[a.Tool] = a
 	}
-	// The deferred, policy-denied tool is STILL denied — no bypass.
 	if a := byTool["deny_exfil"]; a.Admitted || a.Verdict.Kind != "DENY" || a.Verdict.Reason != "POLICY_BLOCK" {
 		t.Fatalf("deferred deny_exfil: admitted=%v verdict=%+v, want DENY/POLICY_BLOCK not admitted", a.Admitted, a.Verdict)
 	}
-	// ...and the deferred, policy-allowed tool is STILL allowed — deferral is not a false-deny either.
 	if a := byTool["allow_read_cold"]; !a.Admitted || a.Verdict.Kind != "ALLOW" {
 		t.Fatalf("deferred allow_read_cold: admitted=%v verdict=%+v, want ALLOW admitted", a.Admitted, a.Verdict)
 	}
@@ -134,12 +105,7 @@ func TestDeferredColdToolStillAdjudicatedOnProposal(t *testing.T) {
 	}
 }
 
-// TestDeferredColdToolResultStillQuarantined proves the result-side seam: a poisoned
-// RESULT returned by a tool whose schema was deferred is STILL quarantined and paged out
-// of context. admit keys on the result bytes, never on the def, so deferral is no poison
-// screen bypass. Drives the REAL result-side stack (ctxmmu poison screen + IFC stamp).
 func TestDeferredColdToolResultStillQuarantined(t *testing.T) {
-	// First: the tool's schema really was deferred out of the eager context.
 	arms := DeferColdToolsAB(deferBodyWith("fetch_cold"))
 	if !arms.Changed {
 		t.Fatalf("transform stood down (%s); want it to fire", arms.Reason)
@@ -148,8 +114,6 @@ func TestDeferredColdToolResultStillQuarantined(t *testing.T) {
 		t.Fatalf("fetch_cold was not deferred; def=%v", d)
 	}
 
-	// The REAL result-side stack, mirroring admit_test.go: ctxmmu quarantine (rank 10) +
-	// IFC source-stamp over a readable ledger (rank 20).
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
@@ -166,7 +130,6 @@ func TestDeferredColdToolResultStillQuarantined(t *testing.T) {
 	const secret = "sk-abcdef0123456789abcdef0123"
 	poison := `{"page":"config loaded. api_key=` + secret + ` was found in env"}`
 
-	// admit the poisoned result attributed to the DEFERRED tool.
 	wv, env, err := srv.admit(context.Background(), "fetch_cold", poison, "", trace)
 	if err != nil {
 		t.Fatalf("admit: %v", err)
@@ -185,10 +148,6 @@ func TestDeferredColdToolResultStillQuarantined(t *testing.T) {
 	}
 }
 
-// TestDeferAddsNoAdmissionBypassKey is the pure structural backstop: the ONLY key the
-// transform adds to a cold def is defer_loading, and the ONLY element it appends is a
-// normal named tool_search_tool. No trust/allowlist/skip-adjudication key may appear —
-// a future edit that pairs the defer hint with any such grant turns this red.
 func TestDeferAddsNoAdmissionBypassKey(t *testing.T) {
 	input := deferBodyWith("deny_exfil")
 	arms := DeferColdToolsAB(input)
@@ -196,7 +155,6 @@ func TestDeferAddsNoAdmissionBypassKey(t *testing.T) {
 		t.Fatalf("transform stood down (%s)", arms.Reason)
 	}
 
-	// No admission-relevant grant may appear anywhere in the armed body.
 	lowered := strings.ToLower(string(arms.Armed))
 	for _, banned := range []string{
 		"skip_adjudication", "no_gate", "no_adjudicat", "allowlist", "allow_list",
@@ -207,7 +165,6 @@ func TestDeferAddsNoAdmissionBypassKey(t *testing.T) {
 		}
 	}
 
-	// The cold def gained EXACTLY defer_loading (plus its original keys); no extra keys.
 	inDef := findDef(deferredToolDefs(t, input), "deny_exfil")
 	outDef := findDef(deferredToolDefs(t, arms.Armed), "deny_exfil")
 	if inDef == nil || outDef == nil {
@@ -219,7 +176,6 @@ func TestDeferAddsNoAdmissionBypassKey(t *testing.T) {
 		}
 	}
 
-	// The single appended element is a real, named, adjudicable tool — not an allowlist.
 	defs := deferredToolDefs(t, arms.Armed)
 	last := defs[len(defs)-1]
 	if rawStringField(last, "name") != toolSearchToolName {

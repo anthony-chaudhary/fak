@@ -2,10 +2,6 @@ package model
 
 import "github.com/anthony-chaudhary/fak/internal/compute"
 
-// v41DeviceOnlyBinding is one V4.1 forward op whose device seam must be bound by
-// the session backend before device-only admission. A nil seam keeps a host arm
-// in the forward, so an unbound op the model runs is a host op for this backend
-// even though the static inventory no longer lists it (Ref #13668).
 type v41DeviceOnlyBinding struct {
 	op    v41HostOp
 	uses  func(Config) bool
@@ -15,8 +11,6 @@ type v41DeviceOnlyBinding struct {
 var v41DeviceOnlyBindings = []v41DeviceOnlyBinding{
 	{op: v41HostOp{name: "embedding-panel", site: "V41EmbeddingGatherAvailable"}, bound: func(s *Session) bool { return s.v41EmbeddingGatherFunc() != nil }},
 	{op: v41HostOp{name: "mhc-streams", site: "SupportsV41MHC"}, bound: v41DeviceOnlyMHCBound},
-	// Retrieved Engram rows (packed E4M3 x E8M0, Q2_K blocks of a verified Q2_K
-	// table, or F32) decode on the device; the host only gathers their bytes.
 	{op: v41HostOp{name: "engram-row-decode", site: "SupportsV41EngramRowDecode"}, uses: v41UsesEngram, bound: func(s *Session) bool { return s.v41EngramRowDecoder() != nil }},
 	{op: v41HostOp{name: "engram-stream-injection", site: "SupportsV41EngramGate"}, uses: v41UsesEngram, bound: func(s *Session) bool { return s.v41EngramGateFunc() != nil }},
 	{op: v41HostOp{name: "rms-norm", site: "v41RMSNormFunc"}, bound: func(s *Session) bool { return s.v41RMSNormFunc() != nil }},
@@ -38,8 +32,6 @@ var v41DeviceOnlyBindings = []v41DeviceOnlyBinding{
 	{op: v41HostOp{name: "moe-router-topk", site: "V41RouterTopKAvailable"}, bound: func(s *Session) bool { return s.v41RouterTopKFunc() != nil }},
 	{op: v41HostOp{name: "shared-expert-swiglu", site: "v41SharedActivationFunc"}, bound: func(s *Session) bool { return s.v41SharedActivationFunc() != nil }},
 	{op: v41HostOp{name: "routed-swiglu-clamp", site: "V41RoutedSwiGLUAvailable"}, bound: v41DeviceOnlyRoutedSwiGLUBound},
-	// The head postprocess is the identity unless the config sets it (V4.1 Flash
-	// sets none). Softcap and token suppression have no device seam yet.
 	{op: v41HostOp{name: "logit-scale", site: "V41LogitScaleAvailable"}, uses: v41UsesLogitScale, bound: v41DeviceOnlyLogitScaleBound},
 	{op: v41HostOp{name: "logit-softcap", site: "softcapInPlace"}, uses: v41UsesLogitSoftcap, bound: v41DeviceOnlyNoSeam},
 	{op: v41HostOp{name: "logit-token-suppression", site: "logitScaleInPlace"}, uses: v41UsesLogitSuppression, bound: v41DeviceOnlyNoSeam},
@@ -63,8 +55,6 @@ func v41UsesEngram(cfg Config) bool {
 	return cfg.DeepSeekV41 != nil && len(cfg.DeepSeekV41.EngramLayerIDs) > 0
 }
 
-// v41UsesCompressedKV covers every compressed producer, ratio one included:
-// each normalizes and rotates its published rows.
 func v41UsesCompressedKV(cfg Config) bool { return v41UsesCompressRatioAbove(cfg, 0) }
 
 // v41UsesGatedCompressor covers only producers that pool a gated group.
@@ -94,17 +84,11 @@ func v41UsesIndexer(cfg Config) bool {
 	return false
 }
 
-// v41DeviceOnlyUnboundOps names session-wide host-only prerequisites first,
-// followed by forward-ordered operations whose device seams are unbound.
 func (s *Session) v41DeviceOnlyUnboundOps() []v41HostOp {
 	if s == nil || s.M == nil {
 		return nil
 	}
 	var unbound []v41HostOp
-	// A selected dense projection still applies installed LoRA factors on the
-	// host, including a tied packed head. There is no device LoRA seam yet;
-	// refuse installed sets at every entry, including a set toggled between
-	// decode steps. The unadapted model must not inherit this conditional debt.
 	if s.M.lora != nil {
 		unbound = append(unbound, v41HostOp{name: "dense-lora-apply", site: "Session.v41DenseProjectionFunc"})
 	}
@@ -119,8 +103,6 @@ func (s *Session) v41DeviceOnlyUnboundOps() []v41HostOp {
 	return unbound
 }
 
-// v41DeviceOnlyAdmissionRefusal joins the static host inventory with the ops
-// this backend leaves unbound. Nil is the only V4.1 device-only admission.
 func (s *Session) v41DeviceOnlyAdmissionRefusal() error {
 	ops := append([]v41HostOp(nil), v41DeviceOnlyHostOps...)
 	listed := make(map[string]bool, len(ops))

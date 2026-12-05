@@ -21,11 +21,6 @@ func chatErrorCode(t *testing.T, body []byte) string {
 	return env.Error.Code
 }
 
-// TestChatCompletionsNativeEngineRefusesForeignModel pins model identity on the
-// single-native-engine chat route: a requested model that is neither the served
-// model nor the engine's own id is refused with a typed 400 model_mismatch before
-// inference, while the served name, the engine id, an omitted model, non-native
-// planners (#82 pass-through) and the dual proxy side keep serving.
 func TestChatCompletionsNativeEngineRefusesForeignModel(t *testing.T) {
 	const foreign = "deepseek-ai/DeepSeek-V4.1-Flash"
 	cases := []struct {
@@ -70,8 +65,6 @@ func TestChatCompletionsNativeEngineRefusesForeignModel(t *testing.T) {
 	}
 }
 
-// TestChatCompletionsInKernelPlannerRefusesForeignModel drives the production
-// in-kernel planner so the guard is witnessed on the real native engine type.
 func TestChatCompletionsInKernelPlannerRefusesForeignModel(t *testing.T) {
 	srv := nativeReceiptServer(t)
 	rr := postNativeReceipt(t, srv, `{"model":"deepseek-ai/DeepSeek-V4.1-Flash","messages":[{"role":"user","content":"hi"}],"max_tokens":2}`)
@@ -84,10 +77,6 @@ func TestChatCompletionsInKernelPlannerRefusesForeignModel(t *testing.T) {
 	}
 }
 
-// TestChatCompletionsNativeEngineRegistryAliases pins that registry aliases of
-// the served artifact are the same model on the wire (the Pi defaults send
-// qwen38:27b-q4 to a server started as qwen38:27b) while a different artifact,
-// size, or foreign name is refused.
 func TestChatCompletionsNativeEngineRegistryAliases(t *testing.T) {
 	cases := []struct {
 		requested string

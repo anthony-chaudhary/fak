@@ -16,13 +16,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// TestCUDAPromptPanelFencedOpProfile is the profile-ON harness behind prompt-panel perf
-// receipts. It is opt-in: FAK_PROMPT_PANEL_PROFILE_HF names an HF snapshot loaded lean (Q8_0),
-// FAK_PROMPT_PANEL_PROFILE_P lists prompt lengths (default 64,256) and
-// FAK_PROMPT_PANEL_PROFILE_OUT receives the JSON. A wrapper drains the stream (a 1-float Read)
-// before and after every HAL op of one warm panel prefill and subtracts the median empty-drain
-// cost, so each row is launch plus GPU time of that op; the drains serialize the stream, so a
-// profiled prefill is never a token-time arm.
 func TestCUDAPromptPanelFencedOpProfile(t *testing.T) {
 	dir := os.Getenv("FAK_PROMPT_PANEL_PROFILE_HF")
 	if dir == "" {

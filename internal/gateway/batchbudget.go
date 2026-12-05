@@ -1,14 +1,5 @@
 package gateway
 
-// batchbudget.go — composable admission budgets for native batch construction.
-//
-// The shape is adapted from Modular's TokenBudgetCollection
-// (max/python/max/serve/scheduler/batch_constructor/token_budget.py
-// evaluates every independent budget and makes exhaustion dominate. That keeps
-// admission fail-closed and independent of the order in which budgets are
-// installed: a "reached" result from one axis can never hide an "exhausted"
-// result from another.
-
 import (
 	"fmt"
 
@@ -20,13 +11,9 @@ type batchBudgetStatus uint8
 const (
 	// batchBudgetAvailable means the request fits and this budget retains room.
 	batchBudgetAvailable batchBudgetStatus = iota
-	// batchBudgetReached means the request fits, but no later request should be
-	// added to this batch under this budget.
 	batchBudgetReached
 	// batchBudgetExhausted means the request does not fit and must not be admitted.
 	batchBudgetExhausted
-	// batchBudgetImpossible means the request statically exceeds total capacity
-	// and can never fit even on an idle controller.
 	batchBudgetImpossible
 )
 
@@ -34,30 +21,19 @@ func (s batchBudgetStatus) valid() bool {
 	return s >= batchBudgetAvailable && s <= batchBudgetImpossible
 }
 
-// batchBudgetSnapshot is the immutable admission state presented to every
-// independent budget in one fold. Budget checks must not mutate controller state.
 type batchBudgetSnapshot struct {
 	running int
 	tokens  int
 }
 
-// batchBudgetCheck is one budget's typed result. budget is a stable identity used
-// to make equal-status refusals deterministic; reason is surfaced for impossible
-// requests at the live admission boundary.
 type batchBudgetCheck struct {
 	status batchBudgetStatus
 	budget string
 	reason string
 }
 
-// batchBudget evaluates one independent capacity axis against the same immutable
-// snapshot and request. State is charged only after the composed fold admits.
 type batchBudget func(batchBudgetSnapshot, SeqRequest) batchBudgetCheck
 
-// foldBatchBudgets composes all independent budgets into one status. Exhausted
-// dominates reached, which dominates available. Equal non-available statuses use
-// the lexicographically smallest (budget, reason) pair, so both the admission
-// decision and its typed refusal are stable across installation order.
 func foldBatchBudgets(state batchBudgetSnapshot, req SeqRequest, budgets []batchBudget) batchBudgetCheck {
 	folded := batchBudgetCheck{status: batchBudgetAvailable}
 	for _, budget := range budgets {

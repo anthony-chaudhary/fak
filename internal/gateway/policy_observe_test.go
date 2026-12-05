@@ -10,9 +10,6 @@ import (
 	"testing"
 )
 
-// TestPolicyObserveRouteAttestsInstalledFloor is the core #3960 acceptance: GET
-// /v1/fak/policy answers 200 with the source + effective digest of the floor that
-// governs the process right now, and does it WITHOUT touching the reloader.
 func TestPolicyObserveRouteAttestsInstalledFloor(t *testing.T) {
 	srv := newTestServer(t)
 	observes, reloads := 0, 0
@@ -46,16 +43,11 @@ func TestPolicyObserveRouteAttestsInstalledFloor(t *testing.T) {
 	if observes != 1 || resp.Source != "floor.json" || resp.EffectiveDigest != "policy-sha256:abc123" || resp.Summary != "posture: fail_closed" {
 		t.Fatalf("observes=%d response=%+v, want one observation carrying source+digest", observes, resp)
 	}
-	// The whole point of the read-only route: looking must not re-read (and possibly
-	// CHANGE) the floor the way a POST reload does.
 	if reloads != 0 {
 		t.Fatalf("reloads=%d, want 0 — observing the floor must have no reload side effect", reloads)
 	}
 }
 
-// TestPolicyObserveRouteDisabledWithoutCallback pins the "404 when not configured"
-// half of the acceptance: an unconfigured deployment must say so, never answer a
-// blank/zero floor that reads like a real attestation.
 func TestPolicyObserveRouteDisabledWithoutCallback(t *testing.T) {
 	srv := newTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
@@ -71,8 +63,6 @@ func TestPolicyObserveRouteDisabledWithoutCallback(t *testing.T) {
 	}
 }
 
-// TestPolicyObserveRouteIsGetOnly keeps the read-only route read-only: the mutating
-// verb lives at /v1/fak/policy/reload, and a POST here is a 405, not a silent reload.
 func TestPolicyObserveRouteIsGetOnly(t *testing.T) {
 	srv := newTestServer(t)
 	srv.observePolicy = func(context.Context) (PolicyObservation, error) {
@@ -91,8 +81,6 @@ func TestPolicyObserveRouteIsGetOnly(t *testing.T) {
 	}
 }
 
-// TestPolicyObserveRouteReportsObserverFailure: a floor that cannot be attested is a
-// 400, never a 200 carrying an empty digest — an empty digest would read as "no floor".
 func TestPolicyObserveRouteReportsObserverFailure(t *testing.T) {
 	srv := newTestServer(t)
 	srv.observePolicy = func(context.Context) (PolicyObservation, error) {
@@ -111,14 +99,9 @@ func TestPolicyObserveRouteReportsObserverFailure(t *testing.T) {
 	}
 }
 
-// TestPolicyObserveReloadCountIsGatewayOwned proves the counter is the GATEWAY's, not
-// the host func's: a loader that reports a bogus count cannot spoof it, and the count
-// tracks successful reload swaps so an operator can tell a hot-swapped floor from one
-// that has stood since launch.
 func TestPolicyObserveReloadCountIsGatewayOwned(t *testing.T) {
 	srv := newTestServer(t)
 	srv.observePolicy = func(context.Context) (PolicyObservation, error) {
-		// A lying host func: it claims 99 swaps. The gateway must overwrite this.
 		return PolicyObservation{Source: "floor.json", EffectiveDigest: "policy-sha256:abc123", ReloadCount: 99}, nil
 	}
 	srv.reloadPolicy = func(context.Context) (PolicyReloadResponse, error) {
@@ -141,7 +124,6 @@ func TestPolicyObserveReloadCountIsGatewayOwned(t *testing.T) {
 		return resp
 	}
 
-	// A never-reloaded floor reports 0 — emitted, not omitted.
 	if got := observe(); got.ReloadCount != 0 {
 		t.Fatalf("initial reload_count = %d, want 0 (gateway-owned, host's 99 ignored)", got.ReloadCount)
 	}
@@ -161,16 +143,11 @@ func TestPolicyObserveReloadCountIsGatewayOwned(t *testing.T) {
 	if got.ReloadCount != 2 {
 		t.Fatalf("reload_count after 2 reloads = %d, want 2", got.ReloadCount)
 	}
-	// Identical reloads leave the digest untouched — the count moves, the floor does
-	// not. That equality is what lets an operator prove a reload was a no-op.
 	if got.EffectiveDigest != "policy-sha256:abc123" {
 		t.Fatalf("effective_digest = %q, want it stable across identical reloads", got.EffectiveDigest)
 	}
 }
 
-// TestPolicyObserveTracksDigestChange: when the effective floor moves (a file edit or
-// an overlay change re-applied on reload), the attested digest moves with it. This is
-// the "digest changes when the file or overlay changes" half of the acceptance.
 func TestPolicyObserveTracksDigestChange(t *testing.T) {
 	srv := newTestServer(t)
 	digest := "policy-sha256:before"
@@ -216,8 +193,6 @@ func TestPolicyObserveTracksDigestChange(t *testing.T) {
 	if got != "policy-sha256:after" {
 		t.Fatalf("post-reload digest = %q, want policy-sha256:after", got)
 	}
-	// POST and GET answer the same question the same way — the field and the
-	// computation are shared, so the two are directly comparable.
 	if reloadResp.EffectiveDigest != got {
 		t.Fatalf("reload digest %q != observed digest %q — POST and GET must be comparable", reloadResp.EffectiveDigest, got)
 	}

@@ -5,23 +5,6 @@ import (
 	"testing"
 )
 
-// qwen_shared_ffn_composition_test.go pins the migration of the generic tail of
-// qwen35SharedExpert onto the shared ffn.Gated ordered activation+down projection
-// (fak#13448). Before the migration the generic tail carried its own `act(g[i])*u[i]`
-// loop followed by one down projection; it now delegates that ordered activation
-// sequence and the single projection to the ffn package, while the production caller
-// keeps ownership of the gate/up projection kernel, the I/SharedIntermediateSize width
-// fallback, and the post-down scalar sigmoid output gate. The fused Q4_K early return is
-// untouched.
-//
-// The migration must be numerically invisible: bit-for-bit identical output for the
-// real adapter over the real Qwen3.5-MoE shared-expert geometry, across every
-// activation the generic tail can take.
-
-// legacyQwen35SharedExpert is the PRE-#13448 body with its own ordered act(g)*u loop.
-// It is the independent original-arithmetic oracle: the migrated production
-// qwen35SharedExpert is compared against it with math.Float32bits over the same model,
-// weights, and inputs. It is deliberately kept outside the migrated seam.
 func legacyQwen35SharedExpert(m *Model, layer int, xn any, mat matKernel) []float32 {
 	cfg := m.Cfg
 	H := cfg.HiddenSize
@@ -45,10 +28,6 @@ func legacyQwen35SharedExpert(m *Model, layer int, xn any, mat matKernel) []floa
 	return out
 }
 
-// buildQwen35SharedExpertModel assembles a one-layer qwen3_5_moe model carrying the
-// singular shared-expert tensors at width SI, so qwen35SharedExpert's generic tail is
-// the code under test. The routed experts are present so the model is a real MoE with
-// the production geometry; only the shared-expert branch is exercised.
 func buildQwen35SharedExpertModel(t *testing.T, sharedIntermediate int, mutate func(*Config)) *Model {
 	t.Helper()
 	const H, I, E = 2, 2, 4
@@ -59,9 +38,6 @@ func buildQwen35SharedExpertModel(t *testing.T, sharedIntermediate int, mutate f
 	}
 	router := []float32{2, 0, 0, 3, 1, 1, -1, -1}
 	tensors := qwen35MoEBaseTensors(H, I, E, router)
-	// Shared expert (SwiGLU at width I=2) + scalar hidden->1 sigmoid gate, as in the
-	// existing TestQwen35MoESharedExpertAdded fixture. Deliberately non-symmetric values
-	// so the gated tail scales a non-trivial vector.
 	tensors = append(tensors,
 		NamedTensorF32{Name: qwen35SharedExpertName(0, "gate_proj.weight"), Shape: []int{I, H}, Data: []float32{0.5, 0, 0, 0.5}},
 		NamedTensorF32{Name: qwen35SharedExpertName(0, "up_proj.weight"), Shape: []int{I, H}, Data: []float32{0.4, 0, 0, 0.4}},
@@ -75,13 +51,6 @@ func buildQwen35SharedExpertModel(t *testing.T, sharedIntermediate int, mutate f
 	return m
 }
 
-// TestQwen35SharedExpertFFNGatedParity proves the migrated generic tail of
-// qwen35SharedExpert is bit-identical to the pre-refactor loop over the real Qwen3.5-MoE
-// shared-expert geometry and the real adapter (qwen35SharedExpert), on the real matKernel
-// the adapter uses (f32Kernel). It sweeps every activation the generic tail can take
-// (SiLU, tanh-GELU, erf-GELU), the SharedIntermediateSize=0 width fallback, and inputs
-// that expose signed-zero and large-magnitude behavior, comparing math.Float32bits, not a
-// tolerance.
 func TestQwen35SharedExpertFFNGatedParity(t *testing.T) {
 	type actCase struct {
 		name   string

@@ -57,8 +57,6 @@ type Qwen38CanaryDecision struct {
 	Envelope        Qwen38CanaryEnvelope     `json:"envelope"`
 }
 
-// Qwen38MTPCanaryReceipt witnesses default selection, fak-native engine, zero divergence,
-// and net end-to-end acceleration.
 type Qwen38MTPCanaryReceipt struct {
 	SchemaVersion   string                   `json:"schema_version"`
 	ReceiptID       string                   `json:"receipt_id"`
@@ -77,19 +75,12 @@ type Qwen38MTPCanaryReceipt struct {
 	MemoryBytes     Qwen38MTPMemoryBytes     `json:"memory_bytes"`
 }
 
-// Qwen38MTPCanaryEvidence binds a validated performance/correctness receipt to
-// its observation and expiry window. The receipt carries both identities the
-// gate relies on: ReceiptID identifies the witness, while Envelope.ArtifactHash
-// identifies the exact model artifact the witness measured.
 type Qwen38MTPCanaryEvidence struct {
 	Receipt    Qwen38MTPCanaryReceipt `json:"receipt"`
 	ObservedAt time.Time              `json:"observed_at"`
 	ValidUntil time.Time              `json:"valid_until"`
 }
 
-// Validate rejects evidence that is not a successful, time-bounded MTP witness
-// for a content-addressed artifact. Expiry is evaluated at admission time so a
-// once-valid witness cannot silently remain authoritative forever.
 func (e Qwen38MTPCanaryEvidence) Validate() error {
 	if err := e.Receipt.Validate(); err != nil {
 		return fmt.Errorf("model: invalid MTP canary evidence receipt: %w", err)
@@ -159,8 +150,6 @@ func (r Qwen38MTPCanaryReceipt) Validate() error {
 	return nil
 }
 
-// Qwen38MTPCanaryManager enforces certified canary envelopes, automated default-on activation,
-// and safety ratchet circuit breaking.
 type Qwen38MTPCanaryManager struct {
 	mu                 sync.RWMutex
 	evidenceByReceipt  map[string]Qwen38MTPCanaryEvidence
@@ -174,9 +163,6 @@ type Qwen38MTPCanaryManager struct {
 	errorCount         int64
 }
 
-// NewQwen38MTPCanaryManager initializes an empty, fail-closed evidence registry
-// and a closed circuit. No artifact is trusted until a validated witness is
-// registered; in particular, a literal label can never manufacture admission.
 func NewQwen38MTPCanaryManager() *Qwen38MTPCanaryManager {
 	return &Qwen38MTPCanaryManager{
 		evidenceByReceipt: make(map[string]Qwen38MTPCanaryEvidence),
@@ -184,10 +170,6 @@ func NewQwen38MTPCanaryManager() *Qwen38MTPCanaryManager {
 	}
 }
 
-// RegisterCanaryEvidence adds a validated receipt and its bounded freshness
-// window to the admission registry. Receipt IDs are immutable identities: a
-// second registration may refresh the identical witness, but cannot rebind the
-// ID to another artifact or envelope.
 func (m *Qwen38MTPCanaryManager) RegisterCanaryEvidence(evidence Qwen38MTPCanaryEvidence) error {
 	if err := evidence.Validate(); err != nil {
 		return err
@@ -309,9 +291,6 @@ func (m *Qwen38MTPCanaryManager) EvaluateCanary(req Qwen38CanaryRequest) Qwen38C
 		rejectionReasons = append(rejectionReasons, fmt.Sprintf("headroom %d <= 2GB threshold", env.HeadroomBytes))
 	}
 
-	// Evidence check: a request names the exact receipt whose validated envelope
-	// authorized this artifact. Unknown IDs are missing evidence; a known receipt
-	// with another artifact/envelope is mismatched; an expired receipt is stale.
 	evidenceReason := Qwen38MTPEligible
 	receiptID := strings.TrimSpace(req.EvidenceReceiptID)
 	evidence, found := m.evidenceByReceipt[receiptID]
@@ -382,9 +361,6 @@ func (m *Qwen38MTPCanaryManager) EvaluateCanary(req Qwen38CanaryRequest) Qwen38C
 	}
 }
 
-// Evidence-specific downgrade reasons preserve the distinction between absent,
-// wrong, and expired authority while keeping every fallback on fak-native target
-// decode. They intentionally do not imply a different execution engine.
 const (
 	Qwen38MTPEvidenceMissing  Qwen38MTPDowngradeReason = "canary_evidence_missing"
 	Qwen38MTPEvidenceMismatch Qwen38MTPDowngradeReason = "canary_evidence_mismatch"

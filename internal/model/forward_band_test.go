@@ -4,23 +4,12 @@ import (
 	"testing"
 )
 
-// forward_band_test.go — pipeline-parallel band execution. A pipeline-parallel
-// worker runs only ITS contiguous band of layers and hands the hidden state to
-// the next worker. ForwardBand is that unit; the correctness proof here is that
-// splitting the monolithic Forward into bands and threading hidden states
-// produces bit-identical logits — so partitioning the model across workers
-// changes nothing numerically.
-
-// TestForwardBandTwoWayMatchesMonolithic proves a two-band split (embed+[0,k)
-// then [k,N)+head) reproduces the full Forward logits exactly. This is the
-// pipeline-parallel correctness gate for a dense (Llama-style) model.
 func TestForwardBandTwoWayMatchesMonolithic(t *testing.T) {
 	m := tinyForwardBandModel(t)
 	ids := []int{1, 2, 3, 4, 5}
 
 	full := m.Forward(ids)
 
-	// Band A: embed + layers [0, k). Band B: layers [k, N) + final norm + head.
 	k := m.Cfg.NumLayers / 2
 	if k == 0 {
 		k = 1
@@ -57,8 +46,6 @@ func TestForwardBandTwoWayMatchesMonolithic(t *testing.T) {
 	}
 }
 
-// TestForwardBandPerLayerMatchesMonolithic runs every layer as its own band and
-// checks the result still matches — the maximally-partitioned case.
 func TestForwardBandPerLayerMatchesMonolithic(t *testing.T) {
 	m := tinyForwardBandModel(t)
 	ids := []int{7, 1, 9}
@@ -92,8 +79,6 @@ func TestForwardBandPerLayerMatchesMonolithic(t *testing.T) {
 	}
 }
 
-// TestForwardBandRejectsBadRange proves ForwardBand fails closed on a malformed
-// band rather than silently producing garbage.
 func TestForwardBandRejectsBadRange(t *testing.T) {
 	m := tinyForwardBandModel(t)
 	x := m.embedBand([]int{1, 2})
@@ -108,8 +93,6 @@ func TestForwardBandRejectsBadRange(t *testing.T) {
 	}
 }
 
-// tinyForwardBandModel builds a small dense (Llama-style) synthetic model with
-// real weights so Forward and ForwardBand run the identical instruction stream.
 func tinyForwardBandModel(t *testing.T) *Model {
 	t.Helper()
 	cfg := Config{

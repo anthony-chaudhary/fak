@@ -9,18 +9,6 @@ import (
 	"time"
 )
 
-// metal_restore.go — Checkpointed Metal KV prefix restoration for resumed OpenCode workflows (#12308).
-//
-// When an OpenCode development workflow on Apple Silicon compacts historical turns or restarts
-// across tasks, re-evaluating the conversation prompt from scratch on Metal incurs a full prefill pass
-// (costing 1.5s–4s on deep contexts). Because Apple Silicon has high-bandwidth unified memory (UMA)
-// accessible to both CPU Context MMU and Metal GPU shaders without bus copies, already-computed
-// resident Metal KV pages are preserved in-place.
-//
-// Upon workflow resume or history carryover, RestoreMetalKV restores the pre-computed resident
-// Metal KV pages in O(1) time (<25ms deadline) directly from unified memory without evaluating
-// unchanged prefix tokens, delivering >10x TTFT speedup.
-
 const (
 	// MaxResumptionLatencyThreshold is the upper bound on zero-copy in-place restoration latency (<25ms).
 	MaxResumptionLatencyThreshold time.Duration = 25 * time.Millisecond
@@ -138,8 +126,6 @@ func IsOpenCodeTarget(id string) bool {
 		strings.HasPrefix(sid, "oc-")
 }
 
-// CheckpointOpenCode captures an in-place checkpoint for an OpenCode session,
-// pinning physical KV blocks in UMA DRAM and reclaiming uncommitted output headroom.
 func (r *MetalKVRestorer) CheckpointOpenCode(sessionID string) (*SessionDescriptor, error) {
 	if sessionID == "" {
 		return nil, ErrEmptySessionID
@@ -154,8 +140,6 @@ func (r *MetalKVRestorer) CheckpointOpenCode(sessionID string) (*SessionDescript
 	return desc, nil
 }
 
-// RestoreMetalKV restores the pre-computed resident Metal KV pages in O(1) time (<25ms)
-// directly from unified memory without evaluating unchanged prefix tokens.
 func (r *MetalKVRestorer) RestoreMetalKV(sessionID string) (*MetalRestorationResult, error) {
 	if sessionID == "" {
 		return nil, ErrEmptySessionID
@@ -182,9 +166,6 @@ func (r *MetalKVRestorer) RestoreMetalKV(sessionID string) (*MetalRestorationRes
 		tokens = desc.CommittedTokens
 	}
 
-	// Performance attribution is only emitted when a caller supplies an explicit,
-	// run-bound cold-prefill baseline. Without one the fields remain explicitly
-	// unmeasured rather than falling back to a historical constant.
 	perf := deriveMetalRestorePerformance(tokens, latency, 0)
 
 	targetArch := AppleSiliconMetalTargetArch
@@ -205,8 +186,6 @@ func (r *MetalKVRestorer) RestoreMetalKV(sessionID string) (*MetalRestorationRes
 		RestoredAt:               time.Now(),
 	}
 
-	// Update aggregated metrics. Unmeasured samples contribute functional
-	// counters but never inflate performance attribution.
 	r.mu.Lock()
 	r.metrics.RestorationsTotal++
 	r.metrics.TokensRestoredTotal += int64(tokens)
@@ -221,20 +200,12 @@ func (r *MetalKVRestorer) RestoreMetalKV(sessionID string) (*MetalRestorationRes
 	return result, nil
 }
 
-// metalRestorePerformance is the outcome of binding a restore duration and a
-// run-bound cold-prefill baseline to performance attribution. Measured is false
-// whenever either input is absent or non-positive, in which case both numeric
-// fields are zero and no ratio is claimed.
 type metalRestorePerformance struct {
 	EstimatedColdPrefill time.Duration
 	SpeedupRatio         float64
 	Measured             bool
 }
 
-// deriveMetalRestorePerformance is a pure calculation. A ratio is produced only
-// when both a positive cold-prefill baseline and a positive restore duration are
-// supplied; otherwise the result is explicitly unmeasured. It never substitutes a
-// historical constant for a missing baseline.
 func deriveMetalRestorePerformance(tokens int, restoreLatency, coldPrefillBaseline time.Duration) metalRestorePerformance {
 	if coldPrefillBaseline <= 0 || restoreLatency <= 0 {
 		return metalRestorePerformance{}

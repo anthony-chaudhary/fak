@@ -1,11 +1,5 @@
 package gateway
 
-// cross_tenant_session_test.go — the two-key gateway witness for #14442
-// (multi-tenant isolation epic #3263): tenant B cannot observe/stop/steer/
-// budget/reset tenant A's trace, list routes are filtered to the caller's rows,
-// A2A ignores a forged tenant_id, and the operator key keeps full visibility —
-// while single-key deployments keep today's behaviour byte-for-byte.
-
 import (
 	"bytes"
 	"context"
@@ -17,17 +11,11 @@ import (
 	"testing"
 )
 
-// crossTenantSeams records what reached the injected session-plane seams, so a
-// refused request can be proven to have stopped at the ownership floor rather
-// than merely drawing a 404 after acting.
 type crossTenantSeams struct {
 	controlCalls []string // "trace/verb"
 	resetCalls   []string
 }
 
-// newCrossTenantServer builds the hosted deployment #14442 targets: an operator
-// key plus (optionally) two tenant keys, with the session-plane seams injected
-// and two traces bound to their driving tenants.
 func newCrossTenantServer(t *testing.T, keyPrincipals map[string]string) (*Server, *crossTenantSeams) {
 	t.Helper()
 	cfg := Config{EngineID: "mock", Model: "m", VDSO: true, RequireKey: "op-key"}
@@ -114,9 +102,6 @@ func containsTaskID(t *testing.T, rec *httptest.ResponseRecorder, taskID string)
 	return false
 }
 
-// TestCrossTenant_SessionRouteRefusesForeignTenant is the headline #14442 bite:
-// tenant B draws 404 on tenant A's session (observe AND control verbs) without
-// reaching the drive seam, while tenant A and the operator key act freely.
 func TestCrossTenant_SessionRouteRefusesForeignTenant(t *testing.T) {
 	srv, seams := newCrossTenantServer(t, map[string]string{"acme-key": "acme", "globex-key": "globex"})
 	h := srv.Handler()
@@ -141,7 +126,6 @@ func TestCrossTenant_SessionRouteRefusesForeignTenant(t *testing.T) {
 		t.Fatalf("owner control seam calls = %v, want [trace-acme/stop]", seams.controlCalls)
 	}
 
-	// The operator scope keeps full visibility across tenants.
 	if rec := crossTenantDo(t, h, http.MethodGet, "/v1/fak/session/trace-acme", "op-key", nil); rec.Code != http.StatusOK {
 		t.Fatalf("operator observing a tenant session = %d (%s), want 200", rec.Code, rec.Body.String())
 	}
@@ -150,8 +134,6 @@ func TestCrossTenant_SessionRouteRefusesForeignTenant(t *testing.T) {
 	}
 }
 
-// TestCrossTenant_SessionListFilteredByTenant pins the plural route: each
-// tenant sees only the sessions it drove; the operator sees the whole table.
 func TestCrossTenant_SessionListFilteredByTenant(t *testing.T) {
 	srv, _ := newCrossTenantServer(t, map[string]string{"acme-key": "acme", "globex-key": "globex"})
 	h := srv.Handler()
@@ -167,9 +149,6 @@ func TestCrossTenant_SessionListFilteredByTenant(t *testing.T) {
 	}
 }
 
-// TestCrossTenant_TraceResetRequiresOwnerOrOperator: a foreign tenant cannot
-// lower another tenant's guard floor (or read its taint level); owner and
-// operator can.
 func TestCrossTenant_TraceResetRequiresOwnerOrOperator(t *testing.T) {
 	srv, seams := newCrossTenantServer(t, map[string]string{"acme-key": "acme", "globex-key": "globex"})
 	h := srv.Handler()
@@ -196,9 +175,6 @@ func TestCrossTenant_TraceResetRequiresOwnerOrOperator(t *testing.T) {
 	}
 }
 
-// TestCrossTenant_A2ATasksScopedToAuthenticatedTenant: a forged X-Tenant-ID
-// header cannot file a task under a foreign tenant; list/get/cancel are scoped
-// to the authenticated principal; the operator sees everything.
 func TestCrossTenant_A2ATasksScopedToAuthenticatedTenant(t *testing.T) {
 	srv, seams := newCrossTenantServer(t, map[string]string{"acme-key": "acme", "globex-key": "globex"})
 	h := srv.Handler()
@@ -226,7 +202,6 @@ func TestCrossTenant_A2ATasksScopedToAuthenticatedTenant(t *testing.T) {
 		t.Fatalf("task filed under TenantID %q, want acme (forged X-Tenant-ID ignored)", task.TenantID)
 	}
 
-	// A forged tenant_id query parameter cannot widen the listing.
 	if containsTaskID(t, crossTenantDo(t, h, http.MethodGet, "/a2a/v1/tasks?tenant_id=acme", "globex-key", nil), created.TaskID) {
 		t.Fatalf("globex listing leaked acme's task despite the forged tenant_id parameter")
 	}
@@ -254,10 +229,6 @@ func TestCrossTenant_A2ATasksScopedToAuthenticatedTenant(t *testing.T) {
 	}
 }
 
-// TestCrossTenant_SingleKeySessionPlaneUnchanged pins the out-of-scope half of
-// #14442: without a keyset (single-key / loopback deployment) the session plane
-// keeps today's behaviour — every caller shares the "" principal and nothing is
-// filtered, even when traces carry header-derived owner attributions.
 func TestCrossTenant_SingleKeySessionPlaneUnchanged(t *testing.T) {
 	srv, _ := newCrossTenantServer(t, nil)
 	h := srv.Handler()

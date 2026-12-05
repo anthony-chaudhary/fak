@@ -14,10 +14,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/vcacheobserve"
 )
 
-// TestLogInferenceTurnPopulatesVCacheWindow proves the LIVE wiring: a served turn flowing
-// through the per-turn chokepoint logInferenceTurn records into the per-family window even
-// with both sinks (--log, --debug-stats) off, so /debug/vars exposes the per-family view
-// on real traffic. The family is the trace; the axes are the provider's own usage.
 func TestLogInferenceTurnPopulatesVCacheWindow(t *testing.T) {
 	s := newResetShadowServer() // debugStatsf nil, logf nil — the bare live path
 	s.logInferenceTurn("trace-A", "anthropic_messages", true,
@@ -191,17 +187,8 @@ func TestServerVCacheTurnsSnapshotCarriesContextOnlyEconomics(t *testing.T) {
 	}
 }
 
-// TestVCacheFamiliesReconcilesWithObserve proves the live per-family block the gateway
-// exposes over its rolling window is byte-identical to what `fak vcache observe` computes
-// offline on the same traffic — the #935 acceptance ("reconciling with `fak vcache
-// observe` on the same traffic"). The live block is built by feeding the retained turns to
-// the SAME vcacheobserve.Observe engine, so this also guards against a field being
-// dropped or mis-mapped on the way to the surface.
 func TestVCacheFamiliesReconcilesWithObserve(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
-	// Two prefix families. s1 warms then reads back (a proven, concentrated family);
-	// s2 is a sparse second session. Distinct timestamps so the warmth-belief sequencing
-	// and arrival rate are real.
 	turns := []vcacheobserve.Turn{
 		{Family: "s1", UnixMillis: 0, InputTokens: 100, CacheCreation: 40000},
 		{Family: "s1", UnixMillis: 1000, InputTokens: 50, CacheRead: 40000, CacheCreation: 500},
@@ -250,8 +237,6 @@ func TestVCacheFamiliesReconcilesWithObserve(t *testing.T) {
 			block.Concentration, want.Concentration.ZipfS, want.Concentration.Measured, want.Concentration.Defeated)
 	}
 
-	// Every family row must equal the offline family it came from — keyed, so order is
-	// not assumed.
 	wantFam := map[string]vcacheobserve.Family{}
 	for _, f := range want.Families {
 		wantFam[f.Key] = f
@@ -290,9 +275,6 @@ func TestVCacheFamiliesReconcilesWithObserve(t *testing.T) {
 		}
 	}
 
-	// The window aggregate must also reconcile with the cumulative-counter engine on the
-	// same totals — the same number the headline `vcache` block and fak_vcache_* family
-	// report — so the per-family and aggregate surfaces never disagree.
 	var sumIn, sumRead, sumCreate uint64
 	for _, tn := range turns {
 		sumIn += uint64(tn.InputTokens)
@@ -305,9 +287,6 @@ func TestVCacheFamiliesReconcilesWithObserve(t *testing.T) {
 	}
 }
 
-// TestVCacheFamiliesNoPhantomAndProvenance proves the no-phantom zero guard (idle, and a
-// no-cache workload, emit no block) and that an active block carries explicit OBSERVED /
-// DECISION provenance labels on every value class plus the governor + warmth view.
 func TestVCacheFamiliesNoPhantomAndProvenance(t *testing.T) {
 	idle := newGatewayMetrics(time.Now())
 	turns, capped := idle.vcacheTurnsSnapshot()
@@ -315,8 +294,6 @@ func TestVCacheFamiliesNoPhantomAndProvenance(t *testing.T) {
 		t.Fatal("idle gateway must emit no per-family block")
 	}
 
-	// A served turn with NO provider cache activity must still produce no block — the
-	// block tracks the cache, not raw traffic (no phantom).
 	noCache := newGatewayMetrics(time.Now())
 	noCache.observeVCacheTurn("s1", 0, 900, 0, 0)
 	turns, capped = noCache.vcacheTurnsSnapshot()
@@ -324,7 +301,6 @@ func TestVCacheFamiliesNoPhantomAndProvenance(t *testing.T) {
 		t.Fatal("a no-cache turn must not mint a per-family block")
 	}
 
-	// Cache activity → block present with provenance + governor + warmth.
 	m := newGatewayMetrics(time.Now())
 	m.observeVCacheTurn("s1", 0, 100, 0, 40000)
 	m.observeVCacheTurn("s1", 1000, 50, 40000, 0)
@@ -340,8 +316,6 @@ func TestVCacheFamiliesNoPhantomAndProvenance(t *testing.T) {
 		t.Fatalf("expected one family with a governor decision, got %+v", block.Families)
 	}
 
-	// The block must serialize with both provenance labels so an operator scraping
-	// /debug/vars sees who owns each value.
 	raw, err := json.Marshal(block)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -353,10 +327,6 @@ func TestVCacheFamiliesNoPhantomAndProvenance(t *testing.T) {
 	}
 }
 
-// TestVCacheWarmthBeliefMetrics proves the M1 warmth-belief estimator is visible on
-// live gateway metrics without phantom idle/no-cache series. The fixture deliberately
-// creates both error classes: first read is false-cold (belief started cold but the
-// provider read cache), then a within-TTL miss is false-warm (the Law A1 signal).
 func TestVCacheWarmthBeliefMetrics(t *testing.T) {
 	idle := newGatewayMetrics(time.Now())
 	var idleOut strings.Builder
@@ -424,10 +394,6 @@ func TestVCacheWarmthBeliefMetrics(t *testing.T) {
 	}
 }
 
-// TestVCacheGovernorDecisionMetrics proves the M5 Governor verdict is default-visible
-// on live gateway traffic without minting per-family Prometheus labels or phantom idle
-// series. The decisions are re-derived from the same rolling turns as /debug/vars, so a
-// scrape gives a low-cardinality witness that the Governor classified the active window.
 func TestVCacheGovernorDecisionMetrics(t *testing.T) {
 	idle := newGatewayMetrics(time.Now())
 	var idleOut strings.Builder
@@ -495,13 +461,10 @@ func TestVCacheGovernorDecisionMetrics(t *testing.T) {
 	}
 }
 
-// TestVCacheTurnWindowBounded proves the live window stays flat under a long-running
-// gateway: past the cap it keeps the most-recent vcacheTurnCap turns and flags the trim.
 func TestVCacheTurnWindowBounded(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 	total := vcacheTurnCap + 250
 	for i := 0; i < total; i++ {
-		// Tag the family with the index so the most-recent-kept turns are identifiable.
 		m.observeVCacheTurn("s", int64(i), 10, 5, 0)
 	}
 	snap, capped := m.vcacheTurnsSnapshot()
@@ -511,7 +474,6 @@ func TestVCacheTurnWindowBounded(t *testing.T) {
 	if !capped {
 		t.Fatal("window_capped must be true once drop-oldest has trimmed the window")
 	}
-	// The oldest survivor is turn index (total-cap); the head was dropped.
 	if snap[0].UnixMillis != int64(total-vcacheTurnCap) {
 		t.Fatalf("oldest retained turn millis: got %d want %d", snap[0].UnixMillis, total-vcacheTurnCap)
 	}

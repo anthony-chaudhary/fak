@@ -8,18 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// expert_ring_policy_test.go — the R4 witnesses for #5615 (epic #5606): the ring's victim ranking is
-// now a seam, the ring records the ordered trace that seam must be judged on, and the promotion is
-// gated on measured regret.
-//
-// The claim the plan states — "GoodDecisionRatio of the shipped policy on a real routing trace,
-// reported against LRU on the same trace; promote only on a positive delta with no hit regression"
-// — is witnessed in both directions: the gate promotes on the workload the candidate was designed
-// for and REFUSES on one where it merely ties, and the policy it promotes is the one that actually
-// wins on the live ring at the same budget.
-
-// expertPolicySession is a ring session with an explicit victim policy and no pin knobs, so the
-// policy is the only variable between two runs.
 func expertPolicySession(m *Model, ringBytes int64, policy ExpertRingEvictPolicy) *Session {
 	be := &expertHALRecordingBackend{Backend: compute.Default(), uploads: map[compute.Dtype]int{}}
 	return &Session{
@@ -29,11 +17,6 @@ func expertPolicySession(m *Model, ringBytes int64, policy ExpertRingEvictPolicy
 	}
 }
 
-// expertJitterWindow is the workload the value-aware policy targets and pure recency gets wrong: a
-// small stable hot set ({0,1}) re-touched between a stream of cold one-off experts. LRU lets each
-// one-off evict a hot resident purely because the hot one was touched slightly less recently; a
-// frequency signal sheds the one-off instead. It mirrors GenerateHotSetJitterTrace's shape so the
-// live ring and the offline corpus describe the same phenomenon.
 func expertJitterWindow(hot, cold int) []int {
 	var w []int
 	touchHot := func() {
@@ -50,7 +33,6 @@ func expertJitterWindow(hot, cold int) []int {
 	return w
 }
 
-// driveExpertWindow activates the window against a session and reports the ring ledger.
 func driveExpertWindow(s *Session, m *Model, window []int) ExpertRingStats {
 	x := expertRingTestInput(m.Cfg.HiddenSize)
 	for _, e := range window {
@@ -59,9 +41,6 @@ func driveExpertWindow(s *Session, m *Model, window []int) ExpertRingStats {
 	return s.ExpertRing()
 }
 
-// TestExpertRingValueAwarePolicyBeatsLRUOnJitter is the load-bearing witness: at the SAME budget on
-// the SAME workload, the promoted policy pages in strictly less and hits strictly more than the LRU
-// the ring inherited — on the live ring, not in the simulation that argued for it.
 func TestExpertRingValueAwarePolicyBeatsLRUOnJitter(t *testing.T) {
 	const H, E = 256, 8
 	m := expertRingTestModel(t, H, E)
@@ -86,21 +65,17 @@ func TestExpertRingValueAwarePolicyBeatsLRUOnJitter(t *testing.T) {
 	if va.Hits <= lru.Hits {
 		t.Fatalf("value-aware scored %d hits vs LRU's %d — fewer page-ins must not come from doing less work", va.Hits, lru.Hits)
 	}
-	// Both must still respect the bound: a policy that wins by exceeding the budget has not won.
 	for name, st := range map[string]ExpertRingStats{"lru": lru, "value-aware": va} {
 		if st.PeakBytes > st.BudgetBytes {
 			t.Fatalf("%s peak resident %d exceeds budget %d", name, st.PeakBytes, st.BudgetBytes)
 		}
 	}
-	// Same total work, so a hit the value-aware ring won is a page-in it did not pay.
 	if va.Hits+va.PageIns != lru.Hits+lru.PageIns {
 		t.Fatalf("accesses differ (%d vs %d); the two runs did not see the same workload",
 			va.Hits+va.PageIns, lru.Hits+lru.PageIns)
 	}
 }
 
-// TestExpertRingDefaultPolicyIsLRUUnchanged is the default-off gate: the zero value allocates no
-// heat state and evicts exactly as the ring always has, so R0/R2 sessions do not move.
 func TestExpertRingDefaultPolicyIsLRUUnchanged(t *testing.T) {
 	const H, E = 256, 8
 	m := expertRingTestModel(t, H, E)
@@ -111,7 +86,6 @@ func TestExpertRingDefaultPolicyIsLRUUnchanged(t *testing.T) {
 	defer declared.Close()
 	withLRU := driveExpertWindow(declared, m, window)
 
-	// A session that never mentions a policy at all — the R0 constructor.
 	silent := expertRingSession(m, perWeight*6)
 	defer silent.Close()
 	byDefault := driveExpertWindow(silent, m, window)
@@ -127,10 +101,7 @@ func TestExpertRingDefaultPolicyIsLRUUnchanged(t *testing.T) {
 	}
 }
 
-// TestSelectExpertRingEvictPolicyPromotesOnlyOnEvidence pins the gate in both directions. The rule
-// is a STRICT eviction win with no hit regression: anything else keeps the incumbent, and says why.
 func TestSelectExpertRingEvictPolicyPromotesOnlyOnEvidence(t *testing.T) {
-	// (a) the workload the candidate is for — promote.
 	jitter := GenerateHotSetJitterTrace(2, 6, 1024, 2048)
 	policy, decision, err := SelectExpertRingEvictPolicy(jitter, ExpertResidencyLFUOptions{})
 	if err != nil {
@@ -147,8 +118,6 @@ func TestSelectExpertRingEvictPolicyPromotesOnlyOnEvidence(t *testing.T) {
 			decision.CandidateGoodDecisionRatio, decision.LRUGoodDecisionRatio)
 	}
 
-	// (b) a sweep longer than the budget: every access misses under either ranking, so the candidate
-	// only TIES. A tie is not evidence, and the incumbent stays.
 	var sweep []ExpertAccessTraceEvent
 	for i := 0; i < 16; i++ {
 		sweep = append(sweep, ExpertAccessTraceEvent{Layer: 0, Expert: i % 4, WeightBytes: 1024})
@@ -168,8 +137,6 @@ func TestSelectExpertRingEvictPolicyPromotesOnlyOnEvidence(t *testing.T) {
 		t.Fatal("the gate kept LRU without saying why; an unexplained demotion is indistinguishable from a default")
 	}
 
-	// (c) an unmeasurable trace is an ERROR that keeps LRU — not a silent demotion, because "could
-	// not measure" and "measured and lost" are different facts.
 	policy, decision, err = SelectExpertRingEvictPolicy(ExpertAccessTrace{}, ExpertResidencyLFUOptions{})
 	if err == nil {
 		t.Fatal("an empty trace was scored rather than refused")
@@ -179,8 +146,6 @@ func TestSelectExpertRingEvictPolicyPromotesOnlyOnEvidence(t *testing.T) {
 	}
 }
 
-// TestExpertRingTraceFeedsTheGate closes the loop the rung exists for: the trace the LIVE ring
-// recorded, replayed through the offline gauge, recommends the policy that actually wins live.
 func TestExpertRingTraceFeedsTheGate(t *testing.T) {
 	const H, E = 256, 8
 	m := expertRingTestModel(t, H, E)
@@ -222,17 +187,12 @@ func TestExpertRingTraceFeedsTheGate(t *testing.T) {
 	t.Logf("verdict: %s", decision.Reason)
 }
 
-// TestExpertRingValueAwareRespectsPins is the interaction gate with R2: a durable pin is exempt from
-// the value-aware ranking exactly as it is from LRU, so promoting the evictor cannot quietly
-// un-protect the warm-started hot set.
 func TestExpertRingValueAwareRespectsPins(t *testing.T) {
 	const H, E = 256, 8
 	m := expertRingTestModel(t, H, E)
 	perWeight := expertRingWeightBytes(t, m)
 	usage := filepath.Join(t.TempDir(), "expert-usage.json")
 
-	// Build a prior in which expert 0 is hottest, then restart with it pinned under the value-aware
-	// evictor and run a window whose LATER experts are much hotter than expert 0.
 	warm := expertPinSession(m, perWeight*6, 1, usage)
 	driveExpertWindow(warm, m, []int{0, 0, 0, 1})
 	if _, err := warm.ExpertRingEndTurn(0.9, 1); err != nil {
@@ -243,8 +203,6 @@ func TestExpertRingValueAwareRespectsPins(t *testing.T) {
 	s := expertPinSession(m, perWeight*6, 1, usage)
 	s.ExpertRingEvict = ExpertRingEvictValueAware
 	defer s.Close()
-	// Expert 0 is touched once; experts 2..6 are hammered, so on heat alone expert 0 is the obvious
-	// victim. Being pinned, it must survive anyway.
 	window := []int{0}
 	for i := 0; i < 4; i++ {
 		window = append(window, 2, 3, 4, 5, 6)
@@ -268,9 +226,6 @@ func TestExpertRingValueAwareRespectsPins(t *testing.T) {
 	}
 }
 
-// TestExpertRingValueAwareLeavesRefusalUntouched pins the all-or-nothing contract across the new
-// eviction path: a weight the ring cannot admit must page NOTHING out on its way to being refused,
-// or a misconfigured budget would cost residency it never got anything for.
 func TestExpertRingValueAwareLeavesRefusalUntouched(t *testing.T) {
 	const H, E = 256, 8
 	m := expertRingTestModel(t, H, E)
@@ -284,8 +239,6 @@ func TestExpertRingValueAwareLeavesRefusalUntouched(t *testing.T) {
 		t.Fatalf("resident count %d, want expert 0's three projections", before.ResidentCount)
 	}
 
-	// A weight larger than the entire budget: polymodel's ErrTooLarge case. It must not trigger the
-	// policy's eviction pass, because evicting for a weight that can never be admitted is pure loss.
 	r := s.expertRing
 	_, ok := r.stage("q4k:oversized", func() compute.Tensor {
 		return compute.NewF32(compute.Default(), []int{1, 1}, []float32{1})
@@ -384,8 +337,6 @@ func TestExpertRingPolicySwapRejectsInvalidAndNoopsSamePolicy(t *testing.T) {
 	}
 }
 
-// expertBatchAwareSession is expertPolicySession plus the batch-aware hot-set knobs (#1295), so two
-// runs over the same workload differ only in the batch-aware policy and the admitted batch.
 func expertBatchAwareSession(m *Model, ringBytes int64, policy BatchAwareExpertCachePolicy, batch int) *Session {
 	s := expertPolicySession(m, ringBytes, ExpertRingEvictLRU)
 	s.ExpertRingBatchAware = policy
@@ -393,21 +344,14 @@ func expertBatchAwareSession(m *Model, ringBytes int64, policy BatchAwareExpertC
 	return s
 }
 
-// TestBatchAwareHotSetBudgetScalesWithAdmittedBatch pins the byte-level rule the policy exists for:
-// the multiplier is 1.0 unless the policy is enabled AND the admitted batch exceeds one stream, the
-// scale grows monotonically with the batch, and the MaxScale ceiling — not the linear term — is the
-// bound at large batch. The overflow guard must saturate HIGH, never wrap negative: a scaled budget
-// is a fit CEILING, so clamping high is the conservative direction.
 func TestBatchAwareHotSetBudgetScalesWithAdmittedBatch(t *testing.T) {
 	const base = int64(1 << 20)
 	off := BatchAwareExpertCachePolicy{}
-	// Disabled: base exactly, whatever the batch — including a zero-value policy at a large batch.
 	for _, batch := range []int{-1, 0, 1, 16} {
 		if got := BatchAwareHotSetBytes(base, batch, off); got != base {
 			t.Fatalf("disabled policy at batch %d returned %d, want base %d", batch, got, base)
 		}
 	}
-	// Enabled but batch <= 1: still the static budget, because one stream has nothing to share.
 	on := BatchAwareExpertCachePolicy{Enabled: true, PerStreamGain: 0.25, MaxScale: 3}
 	for _, batch := range []int{-1, 0, 1} {
 		if got := BatchAwareHotSetBytes(base, batch, on); got != base {
@@ -418,7 +362,6 @@ func TestBatchAwareHotSetBudgetScalesWithAdmittedBatch(t *testing.T) {
 		t.Fatalf("BatchScale(1)=%v, want exactly 1.0", got)
 	}
 
-	// Enabled and batch > 1: strictly increasing, and batch 1 is still the base.
 	prev := base
 	for _, batch := range []int{1, 2, 4, 8, 16} {
 		got := BatchAwareHotSetBytes(base, batch, on)
@@ -438,7 +381,6 @@ func TestBatchAwareHotSetBudgetScalesWithAdmittedBatch(t *testing.T) {
 		t.Fatalf("BatchScale(100)=%v, want the MaxScale ceiling 3.0", got)
 	}
 
-	// Overflow guard: a huge base under a huge scale must saturate positive, never wrap negative.
 	huge := BatchAwareExpertCachePolicy{Enabled: true, PerStreamGain: 1e9, MaxScale: 1e18}
 	got := BatchAwareHotSetBytes(math.MaxInt64, 16, huge)
 	if got <= 0 {
@@ -449,10 +391,6 @@ func TestBatchAwareHotSetBudgetScalesWithAdmittedBatch(t *testing.T) {
 	}
 }
 
-// TestBatchAwarePolicyDefaultOffIsStaticBudget is the byte-for-byte default-off witness: a zero-value
-// policy changes no budget at any batch, and a session that declares the policy but leaves it DISABLED
-// drives an IDENTICAL ledger at batch 8 to the one it drives at batch 1. That is the guarantee that
-// makes the knob safe to leave in a session that never turns it on.
 func TestBatchAwarePolicyDefaultOffIsStaticBudget(t *testing.T) {
 	const base = int64(1 << 20)
 	zero := BatchAwareExpertCachePolicy{}
@@ -487,11 +425,6 @@ func TestBatchAwarePolicyDefaultOffIsStaticBudget(t *testing.T) {
 	}
 }
 
-// TestBatchAwarePrefetchCoversMoreExpertsAtLargerBatch is the policy's whole point on the live seam:
-// at the SAME ring budget, enabling the rule and admitting a larger batch lets the prefetch stage a
-// longer prefix of the activated set, so more experts are covered before any GEMM runs. The ring's
-// own BudgetBytes is unchanged in both runs — the policy projects an EFFECTIVE ceiling for the fit
-// comparison; it does not resize the ring.
 func TestBatchAwarePrefetchCoversMoreExpertsAtLargerBatch(t *testing.T) {
 	const H, E, K = 256, 8, 4
 	m := expertPrefetchModel(t, H, E, K)
@@ -530,10 +463,6 @@ func TestBatchAwarePrefetchCoversMoreExpertsAtLargerBatch(t *testing.T) {
 	}
 }
 
-// TestBatchAwareReceiptRecordsHitRateChange witnesses the telemetry, not an optimization: the receipt
-// must RECORD the batch-aware effect and the ring's own measured hit rate, with BaseBudget equal to
-// the ring budget, Effective equal to BatchAwareHotSetBytes at the admitted batch, and a delta that is
-// exactly the difference of the two rates. It deliberately does NOT claim the hit rate rises.
 func TestBatchAwareReceiptRecordsHitRateChange(t *testing.T) {
 	const H, E = 256, 8
 	m := expertRingTestModel(t, H, E)
@@ -541,7 +470,6 @@ func TestBatchAwareReceiptRecordsHitRateChange(t *testing.T) {
 	budget := perWeight * 6
 	window := expertJitterWindow(2, 6)
 
-	// Policy OFF: the receipt is the zero value — the third default-off witness.
 	off := expertBatchAwareSession(m, budget, BatchAwareExpertCachePolicy{}, 8)
 	defer off.Close()
 	driveExpertWindow(off, m, window)
@@ -579,7 +507,6 @@ func TestBatchAwareReceiptRecordsHitRateChange(t *testing.T) {
 		t.Fatalf("receipt effective %d, want BatchAwareHotSetBytes(budget, %d, policy) = %d", r.EffectiveBudgetBytes, batch, wantEffective)
 	}
 
-	// Recompute the ring's own rate from its ledger rather than trusting the receipt's own copy.
 	var wantRate float64
 	if den := st.Hits + st.PageIns; den > 0 {
 		wantRate = float64(st.Hits) / float64(den)

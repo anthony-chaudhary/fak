@@ -1,8 +1,5 @@
 package model
 
-// v41_hot_expert_split.go: backward-compatible DS4.1 aliases for the model-agnostic
-// hot-expert split router in moe_hot_expert_split.go.
-
 type v41HotSplitStats = moeHotSplitStats
 
 type v41HotDeviceHook = moeHotDeviceHook

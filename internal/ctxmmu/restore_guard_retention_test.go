@@ -11,9 +11,6 @@ import (
 	"time"
 )
 
-// TestQuarantineLedgerBoundedRetentionAndCompaction verifies the hard cap holds
-// without evicting live denials: once full, new denials are refused with
-// ErrQuarantineLedgerCapacity and the earlier live denials keep holding (#14521).
 func TestQuarantineLedgerBoundedRetentionAndCompaction(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "quarantine.jsonl")
 	l := NewQuarantineLedger(path)
@@ -60,7 +57,6 @@ func TestQuarantineLedgerBoundedRetentionAndCompaction(t *testing.T) {
 		t.Fatalf("refused digest %s published as quarantined", refused)
 	}
 
-	// Reload from disk and verify every WAL line is valid JSON and state matches.
 	reloaded := NewQuarantineLedger(path)
 	if reloaded.loadErr != nil {
 		t.Fatalf("reloaded ledger has loadErr: %v", reloaded.loadErr)
@@ -91,8 +87,6 @@ func TestQuarantineLedgerBoundedRetentionAndCompaction(t *testing.T) {
 	}
 }
 
-// TestQuarantineLedgerTTLExpirationOnCompaction verifies TTL-expired entries are
-// pruned when compaction runs while unexpired entries survive (#14521).
 func TestQuarantineLedgerTTLExpirationOnCompaction(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "quarantine.jsonl")
 	l := NewQuarantineLedger(path)
@@ -108,7 +102,6 @@ func TestQuarantineLedgerTTLExpirationOnCompaction(t *testing.T) {
 		t.Fatalf("record stale: %v", err)
 	}
 
-	// Advance past TTL and insert fresh entries to trigger compaction.
 	now = now.Add(2 * time.Hour)
 	for i := 2; i <= 7; i++ {
 		now = now.Add(time.Second)

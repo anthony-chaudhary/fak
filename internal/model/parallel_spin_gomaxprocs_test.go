@@ -10,15 +10,6 @@ import (
 	"time"
 )
 
-// TestParSpinProbeCountBoundedByParkWake pins the spin-loop probe cost. Workers must consult
-// the GOMAXPROCS probe once at loop start and once per wake from a park, never once per spin:
-// runtime.GOMAXPROCS takes the global scheduler lock, and per-spin probing made every idle
-// worker contend on it (a G4 DeepSeek V4.1 decode profile had 93.6% of CPU in runtime.lock2).
-//
-// Counting starts after a warm-up dispatch, so start probes are excluded. Each counted round
-// dispatches once and waits until every worker has parked, so each worker wakes exactly once per
-// round: expected probes are (width-1)*rounds. The bound allows one extra wake per worker. A
-// per-spin probe would record at least parSpinBudget calls per worker per round, far above it.
 func TestParSpinProbeCountBoundedByParkWake(t *testing.T) {
 	const (
 		width  = 4
@@ -30,8 +21,6 @@ func TestParSpinProbeCountBoundedByParkWake(t *testing.T) {
 	prevBudget := parSpinBudget
 	prevProbe := parProbeProcs
 	t.Cleanup(func() {
-		// Join the generation this test created before restoring the shared seams, so no
-		// worker goroutine reads parSpinBudget or parProbeProcs concurrently with the write.
 		parDispatchMu.Lock()
 		ensureParPool(1)
 		parSpinBudget = prevBudget
@@ -49,8 +38,6 @@ func TestParSpinProbeCountBoundedByParkWake(t *testing.T) {
 	}
 	parDispatchMu.Unlock()
 
-	// Warm-up dispatch creates the pool. Once every worker has parked, its start probe is done and
-	// no park is mid-transition, so the counted rounds below have no stale wake tokens to race on.
 	parFor(64, width, func(lo, hi int) {})
 	waitParkedWorkers(t, width-1)
 	probes.Store(0)
@@ -67,8 +54,6 @@ func TestParSpinProbeCountBoundedByParkWake(t *testing.T) {
 	}
 }
 
-// waitParkedWorkers blocks until the first n live pool workers have set their sleeping flag,
-// meaning each has spun past parSpinBudget and is parked. The deadline is a hang guard only.
 func waitParkedWorkers(t *testing.T, n int) {
 	t.Helper()
 	parDispatchMu.Lock()
@@ -95,8 +80,6 @@ func waitParkedWorkers(t *testing.T, n int) {
 	}
 }
 
-// TestParWorkerLoopHasNoDirectGOMAXPROCS guards the shipped regression directly: the
-// counting seam above cannot see a direct runtime.GOMAXPROCS call inside parWorkerLoop.
 func TestParWorkerLoopHasNoDirectGOMAXPROCS(t *testing.T) {
 	f, err := parser.ParseFile(token.NewFileSet(), "parallel.go", nil, 0)
 	if err != nil {

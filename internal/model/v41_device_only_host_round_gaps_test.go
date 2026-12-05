@@ -9,10 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// A backend without the device row decode would decode Engram rows on the
-// host, so a device-only admission names that decode for every model that
-// declares Engram layers, even when the gate and pool seams bind; a backend
-// with it binds the row. The host decode stays visible to the BF16 witness.
 // fak-test:runtime fast est=2s lane=default
 func TestV41DeviceOnlyNamesHostEngramRowDecode(t *testing.T) {
 	m, _ := v41IncrementalEngramFixture(t, true)
@@ -40,7 +36,6 @@ func TestV41DeviceOnlyNamesHostEngramRowDecode(t *testing.T) {
 		t.Fatalf("model without Engram layers names the row decode: %v", got)
 	}
 
-	// Every element of a host-decoded packed row is one witnessed BF16 round.
 	const dim = compute.V41EngramRowDecodeMaxDim
 	row := make([]byte, V41EngramPackedRowBytes)
 	for i := range dim {
@@ -57,8 +52,6 @@ func TestV41DeviceOnlyNamesHostEngramRowDecode(t *testing.T) {
 	}
 }
 
-// The resident mHC entry refuses a non-finite embedding row with the host's
-// BF16 refusal without rounding anything on the host or dispatching.
 // fak-test:runtime fast est=1s lane=default
 func TestV41MHCResidentNonfiniteRowRefusesWithoutHostRound(t *testing.T) {
 	m := v41FullStepPatchedNorms(t)
@@ -83,8 +76,6 @@ func TestV41MHCResidentNonfiniteRowRefusesWithoutHostRound(t *testing.T) {
 	}
 }
 
-// A grouped-output backend whose BF16 publication admits the hidden and input
-// widths but not the rank width.
 type v41GroupedPublishGapBackend struct {
 	*v41GroupedBackend
 	rank      int
@@ -113,8 +104,6 @@ func (b *v41GroupedPublishGapBackend) UploadClass(x compute.Tensor, dt compute.D
 	return compute.NewF32(b, append([]int(nil), x.Shape...), append([]float32(nil), b.v41DenseTestBackend.Backend.Read(x)...))
 }
 
-// Under device-only a full grouped projection whose publication declines its
-// width refuses typed instead of rounding the readback on the host.
 // fak-test:runtime fast est=1s lane=default
 func TestV41FullGroupedDeviceOnlyRefusesUnpublishedWidth(t *testing.T) {
 	m := v41GroupedBF16Fixture(t)
@@ -131,7 +120,6 @@ func TestV41FullGroupedDeviceOnlyRefusesUnpublishedWidth(t *testing.T) {
 	s.SetExecutionPolicy(ExecutionPolicyDeviceOnly)
 	project := m.v41GroupedOutputProjector(0, c.NumHeads, c.HeadDim, c.OGroups, c.OLoraRank, c.HiddenSize, &v41ProjScratch{groupedOutput: s.v41GroupedOutputFunc(), gatherOps: s.v41State().gatherOps})
 	input := make([]float32, totalIn)
-	// A BF16 tie, so the input publication runs on the device.
 	input[0], input[1] = 1, math.Float32frombits(0x3f808000)
 	var got []float32
 	var err error

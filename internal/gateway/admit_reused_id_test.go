@@ -11,10 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// TestAdmitInboundResultsBindsReusedCallIDToNearestPrecedingCall proves a tool result
-// binds to the nearest assistant call that precedes it, not to the last call with the
-// same id in the whole transcript. Upstreams that repeat call_text_0 every turn would
-// otherwise attribute the first turn's result to the second turn's call.
 func TestAdmitInboundResultsBindsReusedCallIDToNearestPrecedingCall(t *testing.T) {
 	srv, _ := newAdmitOnceServer(t)
 	messages := []agent.Message{
@@ -39,11 +35,6 @@ func TestAdmitInboundResultsBindsReusedCallIDToNearestPrecedingCall(t *testing.T
 	}
 }
 
-// TestChatCompletionsRemintsUpstreamCallIDReusedFromHistory proves the OpenAI chat
-// surface does not hand a client a tool_call id that already names a call in the
-// transcript. The inkling2 upstream returns call_text_0 on every turn; turn two's call
-// must carry a fresh id, so the client never sees two calls with one id, and its
-// tool result pairs to the minted id the client echoes back.
 func TestChatCompletionsRemintsUpstreamCallIDReusedFromHistory(t *testing.T) {
 	srv := newQwenTestServer(t)
 	turns := 0

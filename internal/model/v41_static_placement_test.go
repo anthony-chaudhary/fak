@@ -19,7 +19,6 @@ func v41StaticTestLayers(n int, each int64) []V41StaticLayerBytes {
 
 func TestV41StaticPlacementPlannerBytes(t *testing.T) {
 	const gib = int64(1) << 30
-	// 40 layers of 2 GiB routed each; 6 GiB non-routed; 10 GiB free after reserve math.
 	in := V41StaticPlacementInput{
 		Layers:         v41StaticTestLayers(40, 2*gib),
 		NonRoutedBytes: 6 * gib,
@@ -112,8 +111,6 @@ func TestV41StaticPlacementHotExpertPlanRespectsLeftover(t *testing.T) {
 	}
 	per := map[int]int64{5: 100, 6: 40, 7: 100}
 	pinned := PlanV41HotExperts(hot, []int{5, 6}, per, 150)
-	// Candidates: (5,9,90), (5,2,50), (6,3,10). Sorted: (5,9,90) 100 fits, 50 left;
-	// (5,2,50) 100 no; (6,3,10) 40 fits, 10 left.
 	want := []V41HotExpert{{Layer: 5, Expert: 9, Count: 90}, {Layer: 6, Expert: 3, Count: 10}}
 	if !reflect.DeepEqual(pinned, want) {
 		t.Fatalf("pinned = %+v, want %+v", pinned, want)

@@ -6,16 +6,9 @@ import (
 	"testing"
 )
 
-// asymmetric_kv_test.go — unit tests for asymmetric K/V bit allocation codec and memory budgeting (#10731).
-
-// TestAsymmetricKVByteSavings262KReduction verifies the exact byte accounting for 262K context tokens,
-// proving the 61.4 GB -> ~20.08 GB footprint reduction.
 func TestAsymmetricKVByteSavings262KReduction(t *testing.T) {
 	const contextTokens = 262144 // 262K tokens
 
-	// Config 1: 26 layers, 23 KV heads, HeadDim 64 -> kvDim = 1472.
-	// K=Q8_0 (symmetric, f32 scale: 1472 + 46*4 = 1656 B), V=Q4_0 (736 + 46*8 = 1104 B)
-	// -> 2760 bytes/token/layer * 26 * 262144 = 18,811,453,440 bytes (~18.81 GB).
 	numLayers1 := 26
 	kvDim1 := 23 * 64 // 1472
 	bytes1 := AsymmetricKVCacheBytes(contextTokens, numLayers1, kvDim1, KVPrecisionQ8_0, KVPrecisionQ4_0)
@@ -31,10 +24,6 @@ func TestAsymmetricKVByteSavings262KReduction(t *testing.T) {
 	t.Logf("Config 1 (262K, 26 layers, kvDim 1472): %d bytes (%.2f GB / %.2f GiB)",
 		bytes1, gb1, float64(bytes1)/(1<<30))
 
-	// Config 2: 29 layers, 8 KV heads, HeadDim 128 -> kvDim = 1024.
-	// FP32 baseline: 62,277,025,792 bytes (~62.28 GB / 58.0 GiB)
-	// Asymmetric K=8, V=4 (symmetric Q8_0 with f32 scale): 14,596,177,920 bytes
-	// (~14.60 GB / 13.6 GiB) -> 4.27x reduction (the f32 scale narrows the old 4.0x).
 	numLayers2 := 29
 	kvDim2 := 8 * 128 // 1024
 	fp32Bytes := AsymmetricKVCacheBytes(contextTokens, numLayers2, kvDim2, KVPrecisionFP32, KVPrecisionFP32)
@@ -50,12 +39,10 @@ func TestAsymmetricKVByteSavings262KReduction(t *testing.T) {
 		t.Fatalf("Config 2 Asym bytes = %d, want %d", asymBytes, wantAsym)
 	}
 
-	// 8192/1920 = 64/15 exactly; assert the rational identity with no rounding.
 	if fp32Bytes*15 != asymBytes*64 {
 		t.Fatalf("Config 2 reduction ratio: fp32=%d asym=%d, want 64/15", fp32Bytes, asymBytes)
 	}
 
-	// FP16 Keys with Q4_0 Values
 	asymFP16Bytes := AsymmetricKVCacheBytes(contextTokens, numLayers2, kvDim2, KVPrecisionFP16, KVPrecisionQ4_0)
 	wantFP16Asym := int64(contextTokens) * int64(numLayers2) * int64(2048+768) // 2816 B/pos
 	if asymFP16Bytes != wantFP16Asym {
@@ -68,7 +55,6 @@ func TestAsymmetricKVByteSavings262KReduction(t *testing.T) {
 	t.Logf("  K=FP16, V=Q4_0: %.2f GB (2.91x reduction)", float64(asymFP16Bytes)/1e9)
 }
 
-// TestAsymmetricKVBudgetReportAndMaxTokens tests the budget report and context ceiling solver.
 func TestAsymmetricKVBudgetReportAndMaxTokens(t *testing.T) {
 	const contextTokens = 131072 // 128K
 	const numLayers = 32
@@ -82,7 +68,6 @@ func TestAsymmetricKVBudgetReportAndMaxTokens(t *testing.T) {
 		t.Fatalf("asym bytes %d >= fp32 bytes %d", report.AsymQ8Q4Bytes, report.FP32Bytes)
 	}
 
-	// Test MaxContextTokensForBudget with 24 GB VRAM budget
 	const budget24GB = 24 * 1000 * 1000 * 1000 // 24 GB
 	maxFP32 := MaxContextTokensForBudget(budget24GB, numLayers, kvDim, KVPrecisionFP32, KVPrecisionFP32)
 	maxAsym := MaxContextTokensForBudget(budget24GB, numLayers, kvDim, KVPrecisionQ8_0, KVPrecisionQ4_0)
@@ -92,7 +77,6 @@ func TestAsymmetricKVBudgetReportAndMaxTokens(t *testing.T) {
 	}
 	t.Logf("24 GB VRAM context limits: FP32=%d tokens, Asym(K=8,V=4)=%d tokens", maxFP32, maxAsym)
 
-	// Edge cases
 	if AsymmetricKVCacheBytes(0, 32, 1024, KVPrecisionQ8_0, KVPrecisionQ4_0) != 0 {
 		t.Fatal("0 tokens should return 0 bytes")
 	}
@@ -104,8 +88,6 @@ func TestAsymmetricKVBudgetReportAndMaxTokens(t *testing.T) {
 	}
 }
 
-// TestAsymmetricKVPrecisionRetention verifies that Keys retain significantly higher precision
-// than Values when quantized asymmetrically (e.g. K=Q8_0 or FP16 vs V=Q4_0).
 func TestAsymmetricKVPrecisionRetention(t *testing.T) {
 	rng := rand.New(rand.NewSource(20260903))
 	const dim = 256
@@ -116,7 +98,6 @@ func TestAsymmetricKVPrecisionRetention(t *testing.T) {
 		vSrc[i] = float32(rng.NormFloat64() * 2.0)
 	}
 
-	// Test with K=Q8_0
 	pairQ8, err := QuantizeAsymmetricKV(kSrc, vSrc, KVPrecisionQ8_0)
 	if err != nil {
 		t.Fatalf("QuantizeAsymmetricKV(Q8_0) failed: %v", err)
@@ -131,7 +112,6 @@ func TestAsymmetricKVPrecisionRetention(t *testing.T) {
 		t.Fatalf("EvaluatePrecisionRetention failed: %v", err)
 	}
 
-	// Keys (8-bit) must have significantly higher cosine similarity and SNR than Values (4-bit)
 	if repQ8.KeyCosineSimilarity <= repQ8.ValCosineSimilarity {
 		t.Fatalf("Key cosine similarity (%.6f) not higher than Value (%.6f)",
 			repQ8.KeyCosineSimilarity, repQ8.ValCosineSimilarity)
@@ -150,7 +130,6 @@ func TestAsymmetricKVPrecisionRetention(t *testing.T) {
 	t.Logf("Q8/Q4 Fidelity: Key Cos=%.6f SNR=%.2fdB, Val Cos=%.6f SNR=%.2fdB",
 		repQ8.KeyCosineSimilarity, repQ8.KeySNRdB, repQ8.ValCosineSimilarity, repQ8.ValSNRdB)
 
-	// Test with K=FP16
 	pairFP16, err := QuantizeAsymmetricKV(kSrc, vSrc, KVPrecisionFP16)
 	if err != nil {
 		t.Fatalf("QuantizeAsymmetricKV(FP16) failed: %v", err)
@@ -175,7 +154,6 @@ func TestAsymmetricKVPrecisionRetention(t *testing.T) {
 		repFP16.KeyCosineSimilarity, repFP16.KeySNRdB, repFP16.ValCosineSimilarity, repFP16.ValSNRdB)
 }
 
-// TestAsymmetricKVErrorBounds verifies that round-trip errors respect theoretical bounds.
 func TestAsymmetricKVErrorBounds(t *testing.T) {
 	rng := rand.New(rand.NewSource(20260904))
 	const dim = 128
@@ -197,7 +175,6 @@ func TestAsymmetricKVErrorBounds(t *testing.T) {
 	if kBound <= 0 || vBound <= 0 {
 		t.Fatalf("error bounds must be positive, got kBound=%v, vBound=%v", kBound, vBound)
 	}
-	// Key (8-bit) bound should be substantially tighter than Value (4-bit) bound
 	if kBound >= vBound {
 		t.Fatalf("Key error bound (%v) should be tighter than Value bound (%v)", kBound, vBound)
 	}
@@ -221,7 +198,6 @@ func TestAsymmetricKVErrorBounds(t *testing.T) {
 	}
 }
 
-// TestAsymmetricKVCacheMultiLayer verifies multi-layer caching and token appends.
 func TestAsymmetricKVCacheMultiLayer(t *testing.T) {
 	const numLayers = 4
 	const kvDim = 64
@@ -233,7 +209,6 @@ func TestAsymmetricKVCacheMultiLayer(t *testing.T) {
 	const numTokens = 10
 	rng := rand.New(rand.NewSource(42))
 
-	// Populate tokens
 	for token := 0; token < numTokens; token++ {
 		for layer := 0; layer < numLayers; layer++ {
 			k := make([]float32, kvDim)
@@ -248,14 +223,12 @@ func TestAsymmetricKVCacheMultiLayer(t *testing.T) {
 		}
 	}
 
-	// Verify lengths
 	for l := 0; l < numLayers; l++ {
 		if cache.Len(l) != numTokens {
 			t.Fatalf("layer %d len=%d, want %d", l, cache.Len(l), numTokens)
 		}
 	}
 
-	// Verify Get
 	for l := 0; l < numLayers; l++ {
 		for pos := 0; pos < numTokens; pos++ {
 			k, v, err := cache.Get(l, pos)
@@ -274,7 +247,6 @@ func TestAsymmetricKVCacheMultiLayer(t *testing.T) {
 	}
 }
 
-// TestAsymmetricKVPrecisionParsingAndRejection tests precision parsing and invalid inputs.
 func TestAsymmetricKVPrecisionParsingAndRejection(t *testing.T) {
 	valid := []struct {
 		input string
@@ -305,7 +277,6 @@ func TestAsymmetricKVPrecisionParsingAndRejection(t *testing.T) {
 		t.Fatal("ParseKVPrecision('int2') should fail")
 	}
 
-	// Quantize with empty inputs
 	if _, err := QuantizeAsymmetricKV(nil, []float32{1, 2}, KVPrecisionQ8_0); err == nil {
 		t.Fatal("empty K should fail")
 	}
@@ -316,7 +287,6 @@ func TestAsymmetricKVPrecisionParsingAndRejection(t *testing.T) {
 		t.Fatal("unsupported precision should fail")
 	}
 
-	// Cache creation with invalid params
 	if _, err := NewAsymmetricKVCache(0, 64, KVPrecisionQ8_0); err == nil {
 		t.Fatal("0 layers should fail")
 	}
@@ -325,7 +295,6 @@ func TestAsymmetricKVPrecisionParsingAndRejection(t *testing.T) {
 	}
 }
 
-// TestAsymmetricKVCacheTruncateClearAndNil tests cache clearing, truncation, and nil receiver safety.
 func TestAsymmetricKVCacheTruncateClearAndNil(t *testing.T) {
 	cache, err := NewAsymmetricKVCache(2, 32, KVPrecisionQ8_0)
 	if err != nil {
@@ -353,7 +322,6 @@ func TestAsymmetricKVCacheTruncateClearAndNil(t *testing.T) {
 		t.Fatalf("expected 0 tokens per layer after clear, got %d, %d", cache.Len(0), cache.Len(1))
 	}
 
-	// Nil receiver safety
 	var nilCache *AsymmetricKVCache
 	if nilCache.Len(0) != 0 {
 		t.Fatal("nilCache.Len should return 0")
@@ -382,7 +350,6 @@ func TestAsymmetricKVCacheTruncateClearAndNil(t *testing.T) {
 	}
 }
 
-// TestAsymmetricKVBridgeConversion tests interop between AsymmetricKVPair and KVQuantAsymmetric.
 func TestAsymmetricKVBridgeConversion(t *testing.T) {
 	kSrc := make([]float32, 64)
 	vSrc := make([]float32, 64)
@@ -396,7 +363,6 @@ func TestAsymmetricKVBridgeConversion(t *testing.T) {
 		t.Fatalf("QuantizeAsymmetricKV failed: %v", err)
 	}
 
-	// Bridge to KVQuantAsymmetric
 	asym, ok := pair.AsKVQuantAsymmetric()
 	if !ok {
 		t.Fatal("expected AsKVQuantAsymmetric to return true for Q8_0")
@@ -405,7 +371,6 @@ func TestAsymmetricKVBridgeConversion(t *testing.T) {
 		t.Fatalf("expected positive asym.Bytes, got %d", asym.Bytes())
 	}
 
-	// Bridge back from KVQuantAsymmetric
 	pairRestored := FromKVQuantAsymmetric(asym)
 	if pairRestored.KeyPrecision != KVPrecisionQ8_0 || pairRestored.ValPrecision != KVPrecisionQ4_0 {
 		t.Fatalf("unexpected precisions: k=%v v=%v", pairRestored.KeyPrecision, pairRestored.ValPrecision)
@@ -420,7 +385,6 @@ func TestAsymmetricKVBridgeConversion(t *testing.T) {
 	}
 }
 
-// TestFromKVQuantAsymmetric_OddDimensions verifies that FromKVQuantAsymmetric preserves odd dimensions (#10911).
 func TestFromKVQuantAsymmetric_OddDimensions(t *testing.T) {
 	oddDims := []int{31, 33, 65, 127}
 	for _, n := range oddDims {

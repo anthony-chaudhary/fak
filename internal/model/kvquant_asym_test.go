@@ -7,41 +7,12 @@ import (
 	"testing"
 )
 
-// kvquant_asym_test.go — comprehensive unit tests for asymmetric TurboQuant KV cache
-// with Q8 Keys and Turbo4 Values for deep context on Strix Halo APUs (GitHub Issue #11909).
-//
-// Worldview & Architectural Mandate:
-// Attention mechanisms exhibit an intrinsic mathematical asymmetry in quantization sensitivity:
-//   1. Softmax Attention Routing:
-//      Attention scores are computed as A = softmax(Q * K^T / sqrt(d)).
-//      Quantization noise in Keys causes exponential distortion of the attention distribution,
-//      leading to routing collapse and lost recall at long contexts. Symmetric zero-offset Q8_0
-//      preserves exact angular routing (cos(k, dq) >= 0.9999) and has zero expected logit bias (E[e] ≈ 0).
-//   2. Value Aggregation:
-//      Context outputs are formed by linear convex combination: Output = sum_i A_i * V_i.
-//      Quantization errors in Values are linear and average out across the sequence span.
-//      Turbo4 utilizes non-linear 16-level Lloyd-Max centroids optimized for bell-shaped distributions,
-//      achieving superior SQNR over uniform quantizers and 4-bit nibble packing.
-//   3. Footprint & Hardware Envelope:
-//      TurboQuant reduces KV cache footprint by exactly 62.5% (40.5 GiB FP16 -> 15.2 GiB TurboQuant
-//      at 262,144 context tokens with 36 layers, 8 KV heads, head_dim 144).
-//      On the AMD Strix Halo APU (Ryzen AI MAX+ 395, 128 GiB LPDDR5X UMA), this expands concurrency
-//      from 1 stream to 4 streams within a 64 GiB KV budget, eliminating GPU ring timeouts.
-
-// TestKVQuantAsymQ8_0ExactAngularRouting proves:
-//  1. Symmetric zero-offset Q8_0 Keys preserve exact angular routing: cos(k, dq) >= 0.9999.
-//  2. Zero-mean error property: E[e] ≈ 0 (within 0.01), showing inner product <q, k> has zero
-//     expected bias unlike affine min-offset quantizers.
-//  3. Rank-order preservation: for multiple keys, relative dot products Q · K_i maintain ordering
-//     without inversion and with near-perfect Spearman correlation.
 func TestKVQuantAsymQ8_0ExactAngularRouting(t *testing.T) {
 	rng := rand.New(rand.NewSource(1190901))
 
-	// 1. Angular routing fidelity across multiple head dimensions and distributions.
 	t.Run("CosineSimilarityFloors", func(t *testing.T) {
 		dims := []int{64, 128, 144, 256, 1024}
 		for _, d := range dims {
-			// Test standard Gaussian, high-variance Gaussian, and Laplace-like distributions.
 			distributions := []struct {
 				name string
 				gen  func() float32
@@ -62,14 +33,12 @@ func TestKVQuantAsymQ8_0ExactAngularRouting(t *testing.T) {
 					t.Fatalf("dim=%d: q.N = %d, want %d", d, q.N, d)
 				}
 
-				// AngularCosineSimilarity method check.
 				sim := q.AngularCosineSimilarity(k)
 				if sim < 0.9999 {
 					t.Fatalf("dim=%d dist=%s: AngularCosineSimilarity = %.7f, want >= 0.9999",
 						d, dist.name, sim)
 				}
 
-				// Independent cosine similarity check on dequantized vector.
 				dq := q.Dequantize()
 				cosSim := cosine(k, dq)
 				if cosSim < 0.9999 {
@@ -80,7 +49,6 @@ func TestKVQuantAsymQ8_0ExactAngularRouting(t *testing.T) {
 		}
 	})
 
-	// 2. Zero-mean error property: E[e] ≈ 0 (within 0.01).
 	t.Run("ZeroMeanQuantizationError", func(t *testing.T) {
 		const n = 16384
 		k := make([]float32, n)
@@ -102,7 +70,6 @@ func TestKVQuantAsymQ8_0ExactAngularRouting(t *testing.T) {
 		}
 		t.Logf("Q8_0 mean error over %d elements: %e (well within 0.01)", n, meanErr)
 
-		// Inner product expectation: E[<Q, K_dq> - <Q, K>] ≈ 0.
 		const trials = 200
 		const headDim = 128
 		var sumDotDelta float64
@@ -133,7 +100,6 @@ func TestKVQuantAsymQ8_0ExactAngularRouting(t *testing.T) {
 		t.Logf("Q8_0 inner product bias across %d trials: %e (zero expected bias)", trials, expectedBias)
 	})
 
-	// 3. Rank-order preservation: relative dot products Q · K_i maintain ordering without inversion.
 	t.Run("RankOrderPreservation", func(t *testing.T) {
 		const mKeys = 64
 		const d = 128
@@ -168,7 +134,6 @@ func TestKVQuantAsymQ8_0ExactAngularRouting(t *testing.T) {
 			scoresDq[i] = dotD * scale
 		}
 
-		// Check pairwise order preservation for pairs with significant separation.
 		inversions := 0
 		pairsChecked := 0
 		const margin = 0.05 // well within softmax resolution
@@ -191,7 +156,6 @@ func TestKVQuantAsymQ8_0ExactAngularRouting(t *testing.T) {
 		}
 		t.Logf("Pairwise rank preservation: %d pairs checked with margin > %.2f, 0 inversions", pairsChecked, margin)
 
-		// Check Spearman's rank correlation.
 		type item struct {
 			idx   int
 			score float64
@@ -223,7 +187,6 @@ func TestKVQuantAsymQ8_0ExactAngularRouting(t *testing.T) {
 			t.Fatalf("Spearman rank correlation = %.6f, want >= 0.999", spearmanRho)
 		}
 
-		// Top-1 key index must be preserved bit-identically.
 		top1Orig := listOrig[mKeys-1].idx
 		top1Dq := listDq[mKeys-1].idx
 		if top1Orig != top1Dq {
@@ -233,15 +196,9 @@ func TestKVQuantAsymQ8_0ExactAngularRouting(t *testing.T) {
 	})
 }
 
-// TestKVQuantAsymTurbo4LloydMaxNonLinear verifies:
-//  1. Lloyd-Max centroids optimality, symmetry, monotonicity, and threshold midpoints.
-//  2. Non-linear 4-bit compression for bell-shaped/normal attention Values, confirming higher
-//     SQNR than uniform 4-bit affine quantizers.
-//  3. Nibble packing/unpacking layout and error bounds.
 func TestKVQuantAsymTurbo4LloydMaxNonLinear(t *testing.T) {
 	rng := rand.New(rand.NewSource(1190902))
 
-	// 1. Centroid optimality and threshold verification.
 	t.Run("CentroidOptimalityAndThresholds", func(t *testing.T) {
 		if len(Turbo4LloydMaxCodebook) != 16 { //boundarylint:ignore CHANGE_DETECTOR_TEST 4-bit codebook fixed-size [16] array
 			t.Fatalf("codebook len = %d, want 16", len(Turbo4LloydMaxCodebook))
@@ -250,7 +207,6 @@ func TestKVQuantAsymTurbo4LloydMaxNonLinear(t *testing.T) {
 			t.Fatalf("thresholds len = %d, want 15", len(Turbo4Thresholds))
 		}
 
-		// Check strict monotonicity.
 		for i := 0; i < 15; i++ {
 			if Turbo4LloydMaxCodebook[i] >= Turbo4LloydMaxCodebook[i+1] {
 				t.Fatalf("centroids not strictly increasing at index %d: %f >= %f",
@@ -262,7 +218,6 @@ func TestKVQuantAsymTurbo4LloydMaxNonLinear(t *testing.T) {
 			}
 		}
 
-		// Check thresholds are exact midpoints between adjacent centroids.
 		for i := 0; i < 15; i++ {
 			mid := (Turbo4LloydMaxCodebook[i] + Turbo4LloydMaxCodebook[i+1]) / 2.0
 			diff := math.Abs(float64(Turbo4Thresholds[i] - mid))
@@ -272,7 +227,6 @@ func TestKVQuantAsymTurbo4LloydMaxNonLinear(t *testing.T) {
 			}
 		}
 
-		// Check anti-symmetry around 0.
 		for i := 0; i < 8; i++ {
 			sum := Turbo4LloydMaxCodebook[i] + Turbo4LloydMaxCodebook[15-i]
 			if math.Abs(float64(sum)) > 1e-4 {
@@ -281,7 +235,6 @@ func TestKVQuantAsymTurbo4LloydMaxNonLinear(t *testing.T) {
 			}
 		}
 
-		// Check non-linear density: center step is significantly tighter than edge step.
 		centerStep := Turbo4LloydMaxCodebook[8] - Turbo4LloydMaxCodebook[7] // around 0
 		edgeStep := Turbo4LloydMaxCodebook[1] - Turbo4LloydMaxCodebook[0]   // near -1.0
 		ratio := edgeStep / centerStep
@@ -292,16 +245,9 @@ func TestKVQuantAsymTurbo4LloydMaxNonLinear(t *testing.T) {
 			edgeStep, centerStep, ratio)
 	})
 
-	// 2. Non-linear 4-bit compression SQNR comparison on bell-shaped Values vs uniform affine 4-bit.
-	// Attention Values in transformers exhibit peaked, bell-shaped distributions with high kurtosis
-	// (most values clustered tightly around 0 with occasional outlier dimensions).
-	// Because Lloyd-Max allocates fine centroid spacing near zero (±0.021, ±0.0708) and wide steps
-	// at tails (±0.757, ±1.0), it achieves lower MSE and higher SQNR than uniform 4-bit affine.
 	t.Run("SQNRSurpassesUniformAffine4Bit", func(t *testing.T) {
 		const n = 4096
 		v := make([]float32, n)
-		// Bell-shaped normal distribution with realistic transformer attention value kurtosis:
-		// Lloyd-Max codebook centroids are mathematically optimal for zero-mean Gaussian value distributions.
 		for i := range v {
 			v[i] = float32(rng.NormFloat64() * 0.8)
 		}
@@ -330,7 +276,6 @@ func TestKVQuantAsymTurbo4LloydMaxNonLinear(t *testing.T) {
 		t.Logf("Bell-shaped Values 4-bit SQNR: Turbo4=%.2f dB, Uniform4=%.2f dB", sqnrT4, sqnrU4)
 	})
 
-	// 3. Nibble packing/unpacking and error bounds.
 	t.Run("NibblePackingAndErrorBound", func(t *testing.T) {
 		lengths := []int{32, 64, 128, 144, 256}
 		for _, n := range lengths {
@@ -345,7 +290,6 @@ func TestKVQuantAsymTurbo4LloydMaxNonLinear(t *testing.T) {
 				t.Fatalf("n=%d: len(Codes) = %d, want %d", n, len(q.Codes), wantCodes)
 			}
 
-			// Verify nibble layout: element 2k in low nibble, 2k+1 in high nibble.
 			dq := q.Dequantize()
 			for i := 0; i < n; i++ {
 				b := q.Codes[i/2]
@@ -362,7 +306,6 @@ func TestKVQuantAsymTurbo4LloydMaxNonLinear(t *testing.T) {
 				}
 			}
 
-			// Verify provable error bound ceiling.
 			bound := q.ErrorBound()
 			if bound <= 0 {
 				t.Fatalf("n=%d: ErrorBound = %f, want > 0", n, bound)
@@ -377,18 +320,7 @@ func TestKVQuantAsymTurbo4LloydMaxNonLinear(t *testing.T) {
 	})
 }
 
-// TestKVQuantAsymVRAM62_5PercentReduction262K proves:
-//  1. Mathematical footprint reduction of exactly 62.5%:
-//     FP16: 16 bits K + 16 bits V = 32 bits/elem = 4 bytes/elem.
-//     TurboQuant: 8 bits K + 4 bits V = 12 bits/elem = 1.5 bytes/elem.
-//     Reduction: (32 - 12)/32 = 20/32 = 62.5%.
-//  2. 262,144 context tokens (262k) footprint with 36 layers, 8 KV heads, head_dim 144 (41,472 elements/token):
-//     FP16 VRAM = 262,144 * 41,472 * 4 bytes = 43,486,543,872 bytes = 40.50 GiB.
-//     TurboQuant VRAM = 262,144 * 41,472 * 1.5 bytes = 16,307,453,952 bytes = 15.1875 GiB (~15.2 GiB).
-//     Savings = 27,179,089,920 bytes = 25.3125 GiB.
-//     Reduction percentage = exactly 62.50%.
 func TestKVQuantAsymVRAM62_5PercentReduction262K(t *testing.T) {
-	// 1. Bit-level mathematical proof.
 	const fp16BitsPerElem = 16 + 16 // 32 bits
 	const tqBitsPerElem = 8 + 4     // 12 bits
 	const theoreticalReduction = float64(fp16BitsPerElem-tqBitsPerElem) / float64(fp16BitsPerElem) * 100.0
@@ -397,8 +329,6 @@ func TestKVQuantAsymVRAM62_5PercentReduction262K(t *testing.T) {
 		t.Fatalf("Theoretical reduction = %.2f%%, want 62.50%%", theoreticalReduction)
 	}
 
-	// 2. Geometry specification at 262K tokens:
-	// 36 layers, 8 KV heads, head_dim 144 -> 41,472 elements/token.
 	const contextTokens = 262144
 	const numLayers = 36
 	const numKVHeads = 8
@@ -409,10 +339,8 @@ func TestKVQuantAsymVRAM62_5PercentReduction262K(t *testing.T) {
 		t.Fatalf("elementsPerToken = %d, want 41472", elementsPerToken)
 	}
 
-	// Compute via TurboQuantVRAMFootprint helper.
 	report := TurboQuantVRAMFootprint(contextTokens, elementsPerToken)
 
-	// Validate exact byte counts.
 	const expectedFP16Bytes = int64(43486543872)
 	const expectedTQBytes = int64(16307453952)
 	const expectedSavingsBytes = int64(27179089920)
@@ -432,7 +360,6 @@ func TestKVQuantAsymVRAM62_5PercentReduction262K(t *testing.T) {
 		t.Fatalf("actualSavingsBytes = %d, want %d", actualSavingsBytes, expectedSavingsBytes)
 	}
 
-	// Validate GiB values (1024^3).
 	if math.Abs(report.BaselineFP16GiB-40.50) > 1e-6 {
 		t.Fatalf("BaselineFP16GiB = %.6f, want 40.50 GiB", report.BaselineFP16GiB)
 	}
@@ -445,7 +372,6 @@ func TestKVQuantAsymVRAM62_5PercentReduction262K(t *testing.T) {
 		t.Fatalf("savingsGiB = %.6f, want 25.3125 GiB", savingsGiB)
 	}
 
-	// Validate percentage reduction.
 	if report.ReductionPercentage != 62.50 {
 		t.Fatalf("ReductionPercentage = %.2f%%, want 62.50%%", report.ReductionPercentage)
 	}
@@ -453,7 +379,6 @@ func TestKVQuantAsymVRAM62_5PercentReduction262K(t *testing.T) {
 		t.Fatalf("SavingsPercentage = %.2f%%, want 62.50%%", report.SavingsPercentage)
 	}
 
-	// 3. Config-based accounting with group metadata overhead.
 	cfg := Config{
 		NumLayers:  numLayers,
 		NumKVHeads: numKVHeads,
@@ -465,7 +390,6 @@ func TestKVQuantAsymVRAM62_5PercentReduction262K(t *testing.T) {
 	}
 	tqGiBWithMeta := float64(tqBytesWithMeta) / (1024 * 1024 * 1024)
 
-	// Even with metadata (scale floats every 32 elements), footprint is ~16.5 GiB, well under 20 GiB.
 	if tqGiBWithMeta > 20.0 {
 		t.Fatalf("TurboQuant with metadata = %.2f GiB, exceeds 20.0 GiB ceiling", tqGiBWithMeta)
 	}
@@ -478,12 +402,6 @@ func TestKVQuantAsymVRAM62_5PercentReduction262K(t *testing.T) {
 	t.Logf("  With Metadata:      %d bytes (%.4f GiB)", tqBytesWithMeta, tqGiBWithMeta)
 }
 
-// TestKVQuantAsymCosineEntropyLossUnder0_01 verifies:
-//  1. Full simulated attention over sequences across sequence lengths (256, 512, 1024, 4096 tokens).
-//  2. Multiple random seeds and distributions.
-//  3. Cosine Distance Loss < 0.01.
-//  4. Relative Shannon Entropy Loss < 0.01.
-//  5. Combined Loss < 0.01.
 func TestKVQuantAsymCosineEntropyLossUnder0_01(t *testing.T) {
 	seqLengths := []int{256, 512, 1024, 4096}
 	seeds := []int64{42, 11909, 20260906}
@@ -534,7 +452,6 @@ func TestKVQuantAsymCosineEntropyLossUnder0_01(t *testing.T) {
 					seqLen, seed, loss.CombinedLoss)
 			}
 
-			// Verify relative Shannon entropy drift (|H - H_dq| / H) is also under 0.01.
 			if loss.OrigEntropy > 0 {
 				relHDiff := math.Abs(loss.OrigEntropy-loss.DequantEntropy) / loss.OrigEntropy
 				if relHDiff >= 0.01 {
@@ -549,19 +466,7 @@ func TestKVQuantAsymCosineEntropyLossUnder0_01(t *testing.T) {
 	}
 }
 
-// TestKVQuantAsymStrixHaloEnvelope models the AMD Strix Halo APU hardware envelope
-// (Ryzen AI MAX+ 395, 128 GiB LPDDR5X UMA) and proves:
-//  1. Single-session 262k FP16 KV cache (40.5 GiB) severely restricts concurrency and
-//     risks GPU ring timeout / watchdog trigger under modest UMA KV budgets.
-//  2. TurboQuant (15.2 GiB) fits comfortably within 64–96 GiB UMA KV allocations, enabling
-//     4x concurrency at 64 GiB budget and 3x concurrency at 96 GiB budget with positive safety headroom.
 func TestKVQuantAsymStrixHaloEnvelope(t *testing.T) {
-	// AMD Strix Halo APU Profile:
-	// - System RAM: 128 GiB LPDDR5X-8000 Unified Memory Architecture.
-	// - Host OS, display, firmware, and driver overhead: 16 GiB.
-	// - Usable UMA space: 112 GiB.
-	// - Model weights reservation (e.g. 32B or 70B INT4 weights): 24–32 GiB.
-	// - Target KV Cache budgets: 64 GiB (conservative) and 96 GiB (dedicated inference server).
 	const strixTotalUMAGiB = 128.0
 	const hostOverheadGiB = 16.0
 	const weightsBudgetGiB = 32.0
@@ -570,19 +475,16 @@ func TestKVQuantAsymStrixHaloEnvelope(t *testing.T) {
 	const fp16PerSessionGiB = 40.50
 	const tqPerSessionGiB = 15.1875
 
-	// 1. 64 GiB KV Budget Analysis.
 	t.Run("64GiB_Budget_Analysis", func(t *testing.T) {
 		budget64GiB := 64.0
 		fp16PerSession := 40.50
 		tqPerSession := 15.1875
 
-		// FP16 single stream leaves 23.5 GiB, but 2 streams require 81.0 GiB (> 64 GiB budget!).
 		maxStreamsFP16 := int(math.Floor(budget64GiB / fp16PerSession))
 		if maxStreamsFP16 != 1 {
 			t.Fatalf("FP16 max streams at 64 GiB = %d, want 1", maxStreamsFP16)
 		}
 
-		// Attempting 2 concurrent streams with FP16:
 		twoStreamFP16GiB := 2.0 * fp16PerSession // 81.0 GiB
 		overAllocationFP16 := twoStreamFP16GiB - budget64GiB
 		if overAllocationFP16 != 17.0 {
@@ -593,7 +495,6 @@ func TestKVQuantAsymStrixHaloEnvelope(t *testing.T) {
 			twoStreamFP16GiB, overAllocPercent)
 		t.Logf("  Failure mode: triggers OS swap thrashing, GPU ring timeout (amdgpu: ring gfx timeout), and driver watchdog reset.")
 
-		// TurboQuant: allows 4 concurrent streams at 262k context.
 		maxStreamsTQ := int(math.Floor(budget64GiB / tqPerSession))
 		if maxStreamsTQ != 4 {
 			t.Fatalf("TurboQuant max streams at 64 GiB = %d, want 4", maxStreamsTQ)
@@ -605,7 +506,6 @@ func TestKVQuantAsymStrixHaloEnvelope(t *testing.T) {
 			t.Fatalf("TurboQuant 4-stream safety headroom = %.4f GiB, want 3.25 GiB", safetyHeadroom)
 		}
 
-		// Concurrency multiplier: 4 streams vs 1 stream = 4.0x.
 		multiplier := float64(maxStreamsTQ) / float64(maxStreamsFP16)
 		if multiplier != 4.0 {
 			t.Fatalf("Concurrency multiplier = %.1fx, want 4.0x", multiplier)
@@ -614,19 +514,16 @@ func TestKVQuantAsymStrixHaloEnvelope(t *testing.T) {
 			fourStreamTQGiB, safetyHeadroom, multiplier)
 	})
 
-	// 2. 96 GiB KV Budget Analysis (Dedicated Server Configuration).
 	t.Run("96GiB_Budget_Analysis", func(t *testing.T) {
 		budget96GiB := 96.0
 		fp16PerSession := 40.50
 		tqPerSession := 15.1875
 
-		// FP16: allows at most 2 streams (81.0 GiB used, leaving 15 GiB, insufficient for 3rd stream).
 		maxStreamsFP16 := int(math.Floor(budget96GiB / fp16PerSession))
 		if maxStreamsFP16 != 2 {
 			t.Fatalf("FP16 max streams at 96 GiB = %d, want 2", maxStreamsFP16)
 		}
 
-		// TurboQuant: allows 6 concurrent streams at 262k context.
 		maxStreamsTQ := int(math.Floor(budget96GiB / tqPerSession))
 		if maxStreamsTQ != 6 {
 			t.Fatalf("TurboQuant max streams at 96 GiB = %d, want 6", maxStreamsTQ)
@@ -638,7 +535,6 @@ func TestKVQuantAsymStrixHaloEnvelope(t *testing.T) {
 			t.Fatalf("TurboQuant 6-stream safety headroom = %.4f GiB, want 4.875 GiB", safetyHeadroom)
 		}
 
-		// Concurrency multiplier: 6 streams vs 2 streams = 3.0x.
 		multiplier := float64(maxStreamsTQ) / float64(maxStreamsFP16)
 		if multiplier != 3.0 {
 			t.Fatalf("Concurrency multiplier = %.1fx, want 3.0x", multiplier)
@@ -647,13 +543,11 @@ func TestKVQuantAsymStrixHaloEnvelope(t *testing.T) {
 			sixStreamTQGiB, safetyHeadroom, multiplier)
 	})
 
-	// 3. Strix Halo UMA ceiling bounds check.
 	t.Run("UMA_Ceiling_Safety", func(t *testing.T) {
 		if tqPerSessionGiB >= maxAvailableKVGiB {
 			t.Fatalf("Single TurboQuant session (%.2f GiB) exceeds UMA pool (%.2f GiB)",
 				tqPerSessionGiB, maxAvailableKVGiB)
 		}
-		// A single TurboQuant session consumes only ~19% of the 80 GiB available KV budget.
 		utilization := (tqPerSessionGiB / maxAvailableKVGiB) * 100.0
 		if utilization > 20.0 {
 			t.Fatalf("TurboQuant single-session UMA utilization = %.2f%%, want < 20%%", utilization)
@@ -663,16 +557,7 @@ func TestKVQuantAsymStrixHaloEnvelope(t *testing.T) {
 	})
 }
 
-// TestKVQuantAsymEdgeCasesAndGuards validates:
-//  1. Empty slices (nil and len=0).
-//  2. Zero vectors across lengths.
-//  3. Single-element vectors.
-//  4. Constant vectors.
-//  5. Extreme dynamic range (large numbers, small subnormals).
-//  6. Group boundaries and ragged lengths (31, 32, 33, 63, 64, 65).
-//  7. Attention loss error guards on degenerate inputs.
 func TestKVQuantAsymEdgeCasesAndGuards(t *testing.T) {
-	// 1. Empty slices.
 	t.Run("EmptySlices", func(t *testing.T) {
 		qQ8 := QuantizeKVQ8_0(nil)
 		if qQ8.N != 0 || len(qQ8.Codes) != 0 || len(qQ8.Scale) != 0 || qQ8.Bytes() != 0 || qQ8.ErrorBound() != 0 {
@@ -703,7 +588,6 @@ func TestKVQuantAsymEdgeCasesAndGuards(t *testing.T) {
 		}
 	})
 
-	// 2. Zero vectors.
 	t.Run("ZeroVectors", func(t *testing.T) {
 		for _, n := range []int{1, 16, 32, 64} {
 			zeros := make([]float32, n)
@@ -735,7 +619,6 @@ func TestKVQuantAsymEdgeCasesAndGuards(t *testing.T) {
 		}
 	})
 
-	// 3. Single-element vectors.
 	t.Run("SingleElementVectors", func(t *testing.T) {
 		values := []float32{3.1415, -9.81, 0.0, 100.0}
 		for _, val := range values {
@@ -767,7 +650,6 @@ func TestKVQuantAsymEdgeCasesAndGuards(t *testing.T) {
 		}
 	})
 
-	// 4. Constant vectors.
 	t.Run("ConstantVectors", func(t *testing.T) {
 		constVals := []float32{5.0, -12.5, 0.25}
 		for _, cv := range constVals {
@@ -794,9 +676,7 @@ func TestKVQuantAsymEdgeCasesAndGuards(t *testing.T) {
 		}
 	})
 
-	// 5. Extreme dynamic range.
 	t.Run("ExtremeDynamicRange", func(t *testing.T) {
-		// Very large finite values.
 		largeSrc := []float32{1e20, -1e20, 5e19, -5e19}
 		qLargeQ8 := QuantizeKVQ8_0(largeSrc)
 		dqLargeQ8 := qLargeQ8.Dequantize()
@@ -810,7 +690,6 @@ func TestKVQuantAsymEdgeCasesAndGuards(t *testing.T) {
 			t.Fatal("Turbo4 failed on 1e20 scale")
 		}
 
-		// Very small subnormals.
 		smallSrc := []float32{1e-20, -1e-20, 5e-21, -5e-21}
 		qSmallQ8 := QuantizeKVQ8_0(smallSrc)
 		dqSmallQ8 := qSmallQ8.Dequantize()
@@ -824,7 +703,6 @@ func TestKVQuantAsymEdgeCasesAndGuards(t *testing.T) {
 			t.Fatal("Turbo4 failed on 1e-20 scale")
 		}
 
-		// Disparate ranges between adjacent 32-element blocks: block 0 has ~1e-6, block 1 has ~1e6.
 		mixedSrc := make([]float32, 64)
 		for i := 0; i < 32; i++ {
 			mixedSrc[i] = float32(i+1) * 1e-6
@@ -840,13 +718,11 @@ func TestKVQuantAsymEdgeCasesAndGuards(t *testing.T) {
 				mixedQ8.Scale[1], mixedQ8.Scale[0])
 		}
 		dqMixedQ8 := mixedQ8.Dequantize()
-		// Check block 0 precision was preserved by block-wise scaling.
 		if d := math.Abs(float64(dqMixedQ8[10] - mixedSrc[10])); d > 1e-5 {
 			t.Fatalf("Block 0 element 10 precision swamped by Block 1: diff = %e", d)
 		}
 	})
 
-	// 6. Group boundaries and ragged lengths: 31, 32, 33, 63, 64, 65.
 	t.Run("GroupBoundaries", func(t *testing.T) {
 		boundaryLengths := []int{31, 32, 33, 63, 64, 65, 95, 96, 97}
 		for _, n := range boundaryLengths {
@@ -855,7 +731,6 @@ func TestKVQuantAsymEdgeCasesAndGuards(t *testing.T) {
 				src[i] = float32(i)*0.1 - 1.0
 			}
 
-			// Q8_0 check
 			qQ8 := QuantizeKVQ8_0(src)
 			wantGroups := (n + KVQuantQ8_0BlockSize - 1) / KVQuantQ8_0BlockSize
 			if len(qQ8.Scale) != wantGroups {
@@ -866,7 +741,6 @@ func TestKVQuantAsymEdgeCasesAndGuards(t *testing.T) {
 				t.Fatalf("n=%d: len(dqQ8) = %d, want %d", n, len(dqQ8), n)
 			}
 
-			// Turbo4 check
 			qT4 := QuantizeKVTurbo4(src)
 			wantNibbleBytes := (n + 1) / 2
 			if len(qT4.Codes) != wantNibbleBytes {
@@ -880,7 +754,6 @@ func TestKVQuantAsymEdgeCasesAndGuards(t *testing.T) {
 				t.Fatalf("n=%d: len(dqT4) = %d, want %d", n, len(dqT4), n)
 			}
 
-			// Trailing odd nibble check for odd lengths (e.g. 33).
 			if n%2 != 0 {
 				lastByte := qT4.Codes[len(qT4.Codes)-1]
 				highNibble := lastByte >> 4
@@ -891,25 +764,21 @@ func TestKVQuantAsymEdgeCasesAndGuards(t *testing.T) {
 		}
 	})
 
-	// 7. Attention loss error guards on degenerate inputs.
 	t.Run("AttentionLossGuards", func(t *testing.T) {
 		q := []float32{1.0, 2.0}
 		k := [][]float32{{1.0, 2.0}}
 		v := [][]float32{{0.5, 1.5}}
 
-		// Empty query
 		loss1 := ComputeAttentionCosineEntropyLoss(nil, k, v, k, v)
 		if loss1.CombinedLoss != 0 {
 			t.Fatalf("empty query: CombinedLoss = %f, want 0", loss1.CombinedLoss)
 		}
 
-		// Empty keys
 		loss2 := ComputeAttentionCosineEntropyLoss(q, nil, v, k, v)
 		if loss2.CombinedLoss != 0 {
 			t.Fatalf("empty keys: CombinedLoss = %f, want 0", loss2.CombinedLoss)
 		}
 
-		// Mismatched lengths
 		loss3 := ComputeAttentionCosineEntropyLoss(q, k, v, append(k, []float32{1.0, 2.0}), v)
 		if loss3.CombinedLoss != 0 {
 			t.Fatalf("mismatched keysDq: CombinedLoss = %f, want 0", loss3.CombinedLoss)

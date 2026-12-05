@@ -1,14 +1,5 @@
 package gateway
 
-// context_plane_test.go — the regression lock for the 2026-11-10 hosting-simplification
-// flip of the context-plane postures. The serving router (`fak serve`) resolves
-// Config.CtxPaging = off and Config.ChatToolResultElide = off by default, so the chat
-// and responses wires forward the client's declared tools and tool results
-// byte-identically: no oversize {"_paged":true} restore stubs, no
-// "...[fak: tool output elided ...]" rewrite, no restore-tool auto-advertisement. The
-// library default (empty Config) stays ARMED so `fak guard`, the demos and every
-// existing caller keep the savers byte-for-byte. Each lever re-arms by name.
-
 import (
 	"bytes"
 	"encoding/json"
@@ -69,9 +60,6 @@ func TestParseChatToolResultElideModeSpelling(t *testing.T) {
 	}
 }
 
-// TestServePostureConstsAreRaw pins the serving-router posture constants: the
-// hosting-simplification flip values. A peer who silently re-arms either default reds
-// here and must record the reversal deliberately.
 func TestServePostureConstsAreRaw(t *testing.T) {
 	if DefaultServeCtxPaging != CtxPagingOff {
 		t.Fatalf("DefaultServeCtxPaging must be off (the raw serving-router posture), got %q", DefaultServeCtxPaging)
@@ -81,8 +69,6 @@ func TestServePostureConstsAreRaw(t *testing.T) {
 	}
 }
 
-// TestUnparsableContextPlanePosturesFailLoud: a context rewriter is a model-visible
-// boundary; an explicit unparsable posture must refuse boot, never silently resolve.
 func TestUnparsableContextPlanePosturesFailLoud(t *testing.T) {
 	if _, err := New(Config{EngineID: "mock", Model: "m", CtxPaging: "perhaps"}); err == nil {
 		t.Fatal("unparsable CtxPaging must fail New loud")
@@ -92,10 +78,6 @@ func TestUnparsableContextPlanePosturesFailLoud(t *testing.T) {
 	}
 }
 
-// TestChatCtxPagingPosturePrecedence pins the resolution order on the chat wire:
-// per-request header > FAK_CTX_PAGING env > the server's resolved Config.CtxPaging
-// posture > auto. The serve door passes off; the guard door leaves the config empty
-// (auto) and both keep their historical behavior.
 func TestChatCtxPagingPosturePrecedence(t *testing.T) {
 	newReq := func(header string) *http.Request {
 		r, _ := http.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
@@ -106,44 +88,33 @@ func TestChatCtxPagingPosturePrecedence(t *testing.T) {
 	}
 	tools := []agent.ToolDef{{Type: "function", Function: agent.ToolDefFunction{Name: "mcp__fak__fak_read", Description: "read file"}}}
 
-	// Empty config (the library/guard posture): env unset → auto (no suppression).
 	srv := newTestServerWithConfig(t, Config{EngineID: "test", Model: "test-model"})
 	if got := srv.resolveChatCtxPaging(newReq(""), tools); got.suppressReason != "" {
 		t.Fatalf("empty config with no header/env must stay auto (pageable), got suppression %q", got.suppressReason)
 	}
-	// Empty config: the operator env still wins.
 	t.Setenv(envCtxPaging, "off")
 	if got := srv.resolveChatCtxPaging(newReq(""), tools); got.suppressReason == "" {
 		t.Fatal("env off must suppress paging over the empty-config auto posture")
 	}
-	// The per-request header wins over the env.
 	if got := srv.resolveChatCtxPaging(newReq("on"), tools); got.suppressReason != "" {
 		t.Fatalf("header on must win over env off, got suppression %q", got.suppressReason)
 	}
 
-	// Serve posture (off): env unset → suppressed operator_off.
 	serve := newTestServerWithConfig(t, Config{EngineID: "test", Model: "test-model", CtxPaging: CtxPagingOff})
 	osUnset := func() { t.Setenv(envCtxPaging, "") }
 	osUnset()
 	if got := serve.resolveChatCtxPaging(newReq(""), tools); got.suppressReason == "" {
 		t.Fatal("serve posture off must suppress paging when no header/env overrides")
 	}
-	// The env still wins over the serve posture.
 	t.Setenv(envCtxPaging, "on")
 	if got := serve.resolveChatCtxPaging(newReq(""), tools); got.suppressReason != "" {
 		t.Fatal("env on must win over the serve off posture")
 	}
-	// And the header wins over both.
 	if got := serve.resolveChatCtxPaging(newReq("off"), tools); got.suppressReason == "" {
 		t.Fatal("header off must win over env on")
 	}
 }
 
-// TestChatElideOffPostureKeepsWireByteIdentical is the live-path witness for the raw
-// context plane: with the serve posture (elide off, paging off) a chat request
-// carrying a fak-MCP client tool and an oversized old tool result forwards the
-// client's declared tools and the tool result BYTE-IDENTICALLY — no elision marker,
-// no injected restore tool, no paged stub.
 func TestChatElideOffPostureKeepsWireByteIdentical(t *testing.T) {
 	t.Setenv("FAK_RESPONSES_ELIDE_THRESHOLD", "256") // would elide at the armed posture
 	serve := newTestServerWithConfig(t, Config{
@@ -193,29 +164,22 @@ func TestChatElideOffPostureKeepsWireByteIdentical(t *testing.T) {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
 	}
 
-	// The oversized old tool result reached the model whole — no elision rewrite.
 	if len(planner.messages) < 8 {
 		t.Fatalf("expected >= 8 messages forwarded, got %d", len(planner.messages))
 	}
 	if got := planner.messages[1].Content; got != bigOutput {
 		t.Fatalf("raw context plane must forward the oversized tool result byte-identically, got %d bytes with prefix %q", len(got), truncate(got, 64))
 	}
-	// The client's declared tools passed through untouched — no injected restore tool.
 	for _, tool := range planner.tools {
 		if strings.Contains(tool.Function.Name, "fak_context_restore") {
 			t.Fatalf("raw context plane must not auto-advertise the restore tool, found %q", tool.Function.Name)
 		}
 	}
-	// The paging decision is off.
 	if h := resp.Header.Get(HeaderCtxPaging); !strings.HasPrefix(h, "off;") {
 		t.Fatalf("raw context plane paging header = %q, want off;...", h)
 	}
 }
 
-// TestChatElideOffPostureStillRecoversCarriedMarkers keeps the defensive recovery
-// path: when the request history ALREADY carries an elided marker (left by an
-// earlier-armed posture or by the client itself), the restore tool is still
-// advertised so the model can page the stashed bytes back in.
 func TestChatElideOffPostureStillRecoversCarriedMarkers(t *testing.T) {
 	serve := newTestServerWithConfig(t, Config{
 		EngineID:            "test",
@@ -267,9 +231,6 @@ func TestChatElideOffPostureStillRecoversCarriedMarkers(t *testing.T) {
 	}
 }
 
-// TestRestoreAffordanceArmed pins the affordance gate: armed when the elision
-// posture is on (the library default) or when the request's paging decision pages;
-// unarmed only when BOTH postures are off (the serving-router default).
 func TestRestoreAffordanceArmed(t *testing.T) {
 	armed := newTestServerWithConfig(t, Config{EngineID: "test", Model: "test-model"})
 	if !armed.restoreAffordanceArmed(ctxPagingDecision{}) {

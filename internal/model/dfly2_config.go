@@ -1,6 +1,3 @@
-// SPDX-License-Identifier: Apache-2.0
-// DFly2 configuration and checkpoint compatibility helpers for sparse target models.
-
 package model
 
 import (
@@ -22,9 +19,6 @@ type DFly2RopeParameters struct {
 	MRopeInterleaved bool     `json:"mrope_interleaved,omitempty"`
 }
 
-// DFly2LayerInts represents an AngelSpec config field that may be encoded in
-// JSON as null, a single integer (broadcast to all draft layers), or a list of
-// nullable integers (one per draft layer).
 type DFly2LayerInts struct {
 	Single *int
 	List   []*int
@@ -77,8 +71,6 @@ func (d *DFly2LayerInts) Resolve(numDraftLayers int) []*int {
 	return out
 }
 
-// DFly2Config holds the parsed DFly2 draft model configuration for DS-V4.1-Flash,
-// GLM-5.3-Flash, and Hy4-flash checkpoints.
 type DFly2Config struct {
 	Architectures         []string `json:"architectures,omitempty"`
 	ModelType             string   `json:"model_type"`
@@ -159,8 +151,6 @@ type DFly2Config struct {
 	ConfidenceHeadWithMarkov         bool   `json:"confidence_head_with_markov,omitempty"`
 }
 
-// ParseDFly2Config decodes a DFly2 checkpoint config JSON and validates its
-// geometry, layer pairing, and KV/index-share invariants.
 func ParseDFly2Config(data []byte) (*DFly2Config, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return nil, errors.New("dfly2: empty config JSON")
@@ -195,8 +185,6 @@ func (c *DFly2Config) EffectiveBlockSize() int {
 	return c.BlockSize
 }
 
-// EffectiveRopeTheta returns the flat rope_theta if set, else the nested
-// rope_parameters.rope_theta, else 10000.0.
 func (c *DFly2Config) EffectiveRopeTheta() float64 {
 	if c == nil {
 		return 10000.0
@@ -210,8 +198,6 @@ func (c *DFly2Config) EffectiveRopeTheta() float64 {
 	return 10000.0
 }
 
-// UsesKVShare reports whether the drafter reuses target KV latents directly
-// (zero standalone draft KV cache).
 func (c *DFly2Config) UsesKVShare() bool {
 	if c == nil || c.TargetKVLayers == nil {
 		return false
@@ -219,8 +205,6 @@ func (c *DFly2Config) UsesKVShare() bool {
 	return c.TargetKVLayers.IsList || c.TargetKVLayers.Single != nil
 }
 
-// UsesIndexShare reports whether the drafter reuses target DSA indexer top-k
-// positions.
 func (c *DFly2Config) UsesIndexShare() bool {
 	if c == nil || c.TargetIndexLayer == nil || c.TargetIndexTopK == nil {
 		return false
@@ -264,8 +248,6 @@ func (c *DFly2Config) ContextWindowFor(draftLayer int) (int, bool) {
 	return *resolved[draftLayer], true
 }
 
-// ResolvedTargetLayerIDs returns target_layer_ids or computes uniformly spaced
-// layer IDs matching AngelSpec's build_target_layer_ids.
 func (c *DFly2Config) ResolvedTargetLayerIDs() []int {
 	if c == nil {
 		return nil

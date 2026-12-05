@@ -11,9 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 )
 
-// TestQwen35MetalWholeTokenPoolDefault exercises the ordinary P32->two-P1
-// selector against the explicit rollback. Native graph allocation receipts must
-// show the default reduces retained buffers while both continuations remain exact.
 // fak-test:runtime integration est=5s lane=default
 func TestQwen35MetalWholeTokenPoolDefault(t *testing.T) {
 	if !metalgemm.Available() || metalgemm.DeviceName() == "" {
@@ -21,8 +18,6 @@ func TestQwen35MetalWholeTokenPoolDefault(t *testing.T) {
 	}
 	setQ4KSDOTForTest(false)
 	t.Cleanup(func() { setQ4KSDOTForTest(true) })
-	// Persistent decode device KV stays off here: Session.PersistentDecodeDeviceKV
-	// defaults to false, the historical unset-env behavior (#13605 leaf A-cfg-int4).
 	cfg := qwen35HybridQ4KTestCfg()
 	cfg.QKNorm = true
 	m := NewSynthetic(cfg)
@@ -43,7 +38,6 @@ func TestQwen35MetalWholeTokenPoolDefault(t *testing.T) {
 		}
 		return s
 	}
-	// Absorb one-time GDN promotion before comparing the two independent owners.
 	t.Setenv("FAK_QWEN35_WHOLE_TOKEN_POOL", "0")
 	primer := newSession()
 	primer.Prefill(prompt)

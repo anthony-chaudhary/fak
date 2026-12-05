@@ -19,7 +19,6 @@ func v41GroupedPhase(t *testing.T, m *Model, phase string) map[string]float64 {
 		t.Fatal(err)
 	}
 	var phases map[string]map[string]float64
-	// Other attribution fields contain backend names, so decode the selected fields individually.
 	var objects map[string]map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &objects); err != nil {
 		t.Fatal(err)
@@ -364,8 +363,6 @@ func TestV41GroupedOutputDefaultExportedLedger(t *testing.T) {
 	}
 }
 
-// Independent source-order oracle for the full leaf. Unlike the legacy oracle,
-// F32 contractions publish BF16 after each group and after the final projection.
 func v41GroupedBF16Oracle(o, a, b []float32, heads, headDim, groups, rank, dim int) []float32 {
 	width := heads * headDim / groups
 	input := make([]float32, len(o))
@@ -553,7 +550,6 @@ func TestV41FullGroupedBF16GroupIsolation(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("grouped BF16 isolation got=%v want=%v err=%v", got, want, err)
 	}
-	// Moving one group's input must not alter the other group's intermediate.
 	for i := 0; i < heads*headDim/groups; i++ {
 		input[i] = 0
 	}

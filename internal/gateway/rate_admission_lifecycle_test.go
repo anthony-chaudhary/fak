@@ -18,8 +18,6 @@ import (
 )
 
 // fak-test:runtime integration est=1s lane=default
-// Serial: newTestServer shares process state. Both admission gates are per-Server
-// (#14453), so each subtest installs its own on its own Server. Estimate is unmeasured.
 func TestServedRateAdmissionPreservesLeaseLifecycle(t *testing.T) {
 	t.Setenv("FAK_PROVIDER_EXTRA_BODY_JSON", "")
 	t.Setenv("FAK_PLANNER_MAX_ATTEMPTS", "1")
@@ -90,12 +88,10 @@ func TestServedRateAdmissionPreservesLeaseLifecycle(t *testing.T) {
 					if got := inflight.Snapshot().InFlight; got != 0 {
 						t.Fatalf("completed request retained %d global inflight holds", got)
 					}
-					// An admitted request consumes one rate token even when its provider fails.
 					if got, want := rate.BucketFor("org-a").Credit, int64(15-i)*rateTokenNs; got != want {
 						t.Fatalf("rate credit=%d want=%d after request %d", got, want, i)
 					}
 				}
-				// Once the bucket refills, a released carrier permits distinct-principal reuse.
 				now.Add(int64(time.Second))
 				next, err := rate.Take("org-b", 1)
 				if err != nil || next == nil {

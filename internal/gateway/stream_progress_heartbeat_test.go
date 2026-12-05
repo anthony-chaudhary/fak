@@ -1,13 +1,5 @@
 package gateway
 
-// stream_progress_heartbeat_test.go — #10672: typed progress heartbeats on the OpenAI
-// live-stream wire. A minutes-long stream is today indistinguishable from a hang from the
-// outside: no frame carries any evidence the turn is advancing. During a long stream the
-// gateway now emits a periodic, content-free heartbeat — an SSE comment frame (spec-legal
-// in any position between events, dropped by conforming parsers, visible to any operator
-// sniffing the wire) carrying counts and durations only: elapsed, phase, bytes/events
-// emitted, last-event age. NO prompt or output content ever appears in one.
-
 import (
 	"context"
 	"encoding/json"
@@ -23,17 +15,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// hbBudget bounds every wait in this file: long enough that an in-process flush can never
-// miss it, short enough that a missing heartbeat fails the test instead of hanging it.
 const hbBudget = 4 * time.Second
 
-// hbProbePlanner models a live-streaming upstream whose turn takes a controlled amount of
-// wall clock. It emits firstFragment through the sink, parks for pause (the minutes-long
-// "model is streaming" window the heartbeat exists to light up — ended by the pause
-// elapsing OR the test releasing early), then either finishes the turn or fails mid-stream
-// with failAfterPause. With parkFirst set it parks BEFORE its first fragment — the
-// pre-first-token window where the gateway has not yet committed a response and must not
-// write a heartbeat.
 type hbProbePlanner struct {
 	model           string
 	firstFragment   string
@@ -67,11 +50,8 @@ func (p *hbProbePlanner) Complete(context.Context, []agent.Message, []agent.Tool
 
 func (p *hbProbePlanner) StreamingSupported() bool { return true }
 
-// park waits out the modeled pause: released early by the test, cut by the client, or
-// ended by the pause itself — never unbounded.
 func (p *hbProbePlanner) park(ctx context.Context) error {
 	if p.parkFirst {
-		// The pre-first-token park is release-driven only: the test must own the window.
 		select {
 		case <-p.release:
 			return nil
@@ -132,7 +112,6 @@ func (p *hbProbePlanner) CompleteStream(ctx context.Context, sink agent.StreamSi
 
 var _ agent.StreamingPlanner = (*hbProbePlanner)(nil)
 
-// hbFrame is one decoded heartbeat comment line: `: fak-heartbeat {json}`.
 type hbFrame struct {
 	ElapsedMS      int64  `json:"elapsed_ms"`
 	Phase          string `json:"phase"`
@@ -154,7 +133,6 @@ func decodeHeartbeat(t *testing.T, line string) hbFrame {
 	return hb
 }
 
-// heartbeatJSON re-renders the decoded heartbeat compactly for a content-leak check.
 func heartbeatJSON(t *testing.T, hb hbFrame) string {
 	t.Helper()
 	b, err := json.Marshal(hb)
@@ -164,9 +142,6 @@ func heartbeatJSON(t *testing.T, hb hbFrame) string {
 	return string(b)
 }
 
-// waitHeartbeat reads frames until the first (or next) heartbeat comment arrives.
-// It returns the heartbeat line and any data frames encountered (which the caller
-// must prepend to the drained content to avoid losing the first fragment).
 func waitHeartbeat(t *testing.T, tap *sseTap, stallMsg string, dataFrames *[]string) string {
 	t.Helper()
 	for i := 0; i < 32; i++ {
@@ -182,11 +157,6 @@ func waitHeartbeat(t *testing.T, tap *sseTap, stallMsg string, dataFrames *[]str
 	return ""
 }
 
-// TestStreamChatLiveEmitsTypedHeartbeatsDuringLongStream is the #10672 heartbeat witness on
-// the OpenAI live wire: while the modeled upstream sits in a long post-first-token pause,
-// the client wire must carry typed heartbeats proving the turn is alive and ADVANCING
-// (phase mid_stream, bytes/events emitted, last-event age) — and none of them may carry a
-// single byte of the streamed content.
 func TestStreamChatLiveEmitsTypedHeartbeatsDuringLongStream(t *testing.T) {
 	t.Setenv("FAK_STREAM_HEARTBEAT_S", "1")
 	const contentMark = "HEARTBEAT-CONTENT-MARKER "
@@ -196,7 +166,6 @@ func TestStreamChatLiveEmitsTypedHeartbeatsDuringLongStream(t *testing.T) {
 	srv.planner = planner
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	// LIFO cleanup: end the modeled pause before the HTTP server closes its connections.
 	t.Cleanup(planner.releasePause)
 
 	body := []byte(`{"model":"test-model","messages":[{"role":"user","content":"probe"}],"stream":true}`)
@@ -211,9 +180,6 @@ func TestStreamChatLiveEmitsTypedHeartbeatsDuringLongStream(t *testing.T) {
 		t.Fatalf("opening delta role = %q, want assistant", got)
 	}
 
-	// The pause is real at this point: the first fragment is sunk, the modeled upstream is
-	// parked, and only the heartbeat can speak for the turn until the pause ends. The first
-	// fragment's own data chunk is already in flight ahead of the pause — collect it.
 	var hbDataFrames []string
 	first := decodeHeartbeat(t, waitHeartbeat(t, tap,
 		"no heartbeat frame arrived during a 3.2s live-stream pause with FAK_STREAM_HEARTBEAT_S=1 — a long stream is still indistinguishable from a hang (#10672)", &hbDataFrames))
@@ -230,13 +196,10 @@ func TestStreamChatLiveEmitsTypedHeartbeatsDuringLongStream(t *testing.T) {
 		t.Fatalf("heartbeat events_emitted = %d, want >= 1", first.EventsEmitted)
 	}
 
-	// Heartbeats are counts and durations ONLY: the streamed content must never appear in one.
 	if strings.Contains(heartbeatJSON(t, first), contentMark) {
 		t.Fatal("heartbeat carried streamed content — heartbeats must be content-free")
 	}
 
-	// A second heartbeat during the same pause must show ADVANCING elapsed and last-event
-	// age (the fragment landed before the pause), proving the fields are live signals.
 	second := decodeHeartbeat(t, waitHeartbeat(t, tap, "no second heartbeat during the pause", &hbDataFrames))
 	if second.ElapsedMS <= first.ElapsedMS {
 		t.Fatalf("second heartbeat elapsed_ms = %d, want > first %d — elapsed must advance", second.ElapsedMS, first.ElapsedMS)
@@ -245,11 +208,8 @@ func TestStreamChatLiveEmitsTypedHeartbeatsDuringLongStream(t *testing.T) {
 		t.Fatalf("second heartbeat last_event_age_ms = %d, want > first %d — the modeled pause means no new events between heartbeats, so the age must grow", second.LastEventAgeMS, first.LastEventAgeMS)
 	}
 
-	// Release: the turn completes and the stream must end well-formed — heartbeats must not
-	// have corrupted the SSE framing (every data line still parses as a chat chunk).
 	planner.releasePause()
 	rest := tap.drain(t, 15*time.Second)
-	// Prepend any data frames consumed during heartbeat wait (the first fragment).
 	rest = append(hbDataFrames, rest...)
 	var content strings.Builder
 	sawDone := false
@@ -272,11 +232,6 @@ func TestStreamChatLiveEmitsTypedHeartbeatsDuringLongStream(t *testing.T) {
 	}
 }
 
-// TestStreamChatLiveHeartbeatSilentBeforeFirstToken pins the wire-position rule: before the
-// first token the typed heartbeat must NOT write (it reports decode progress there is none
-// of) and no data chunk may leak. Since #13783 the headers DO commit during the park
-// (prefillCommitAfter), carrying only bare `: keepalive` comments so a long prefill is
-// never a silent socket. After the park ends the turn completes normally.
 func TestStreamChatLiveHeartbeatSilentBeforeFirstToken(t *testing.T) {
 	t.Setenv("FAK_STREAM_HEARTBEAT_S", "1")
 	t.Setenv("FAK_STREAM_PREFILL_KEEPALIVE_S", "")
@@ -293,8 +248,6 @@ func TestStreamChatLiveHeartbeatSilentBeforeFirstToken(t *testing.T) {
 	body := []byte(`{"model":"test-model","messages":[{"role":"user","content":"probe"}],"stream":true}`)
 	tap := tapChatStream(ts.URL+"/v1/chat/completions", body)
 
-	// Parked pre-first-token with the heartbeat ticker running: the head commits early,
-	// but for a full heartbeat interval + margin only keepalive comments may follow it.
 	resp := tap.waitHead(t, hbBudget, "no HTTP head during the pre-first-token park (#13783)")
 	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		t.Fatalf("early head = %d %q, want 200 text/event-stream", resp.StatusCode, resp.Header.Get("Content-Type"))
@@ -317,7 +270,6 @@ park:
 		}
 	}
 
-	// The turn completes normally once the park ends: role chunk, content.
 	for opening == "" || opening == ": keepalive" {
 		opening = tap.waitFrame(t, hbBudget, "no opening role chunk after the park")
 	}
@@ -411,9 +363,6 @@ func (p *hbMultiChunkPlanner) CompleteStream(ctx context.Context, sink agent.Str
 
 var _ agent.StreamingPlanner = (*hbMultiChunkPlanner)(nil)
 
-// TestStreamChatLiveHeartbeatConcurrentStreamEmissionRace proves concurrent stream emission
-// and heartbeat emission do not race or corrupt framing (#10830). Multiple chunks are
-// streamed while heartbeats fire in the background; framing must remain intact and race detector clean.
 func TestStreamChatLiveHeartbeatConcurrentStreamEmissionRace(t *testing.T) {
 	t.Setenv("FAK_STREAM_HEARTBEAT_S", "1")
 	var chunks []string

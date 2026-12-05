@@ -15,14 +15,10 @@ func prefillFallbackCounts() map[string]uint64 {
 	return out
 }
 
-// prefillFallbackDelta returns how many times reason was counted since before.
 func prefillFallbackDelta(before map[string]uint64, reason string) uint64 {
 	return prefillFallbackCounts()[reason] - before[reason]
 }
 
-// TestPrefillReplayFallbackCountsEachDeclineReason drives every whole-sequence
-// prefill decline path and asserts each one increments its own labelled counter,
-// so a silent drop to scalar token replay is visible per reason.
 func TestPrefillReplayFallbackCountsEachDeclineReason(t *testing.T) {
 	t.Run("EmbeddingCap", func(t *testing.T) {
 		before := prefillFallbackCounts()
@@ -116,9 +112,6 @@ func TestPrefillReplayFallbackCountsEachDeclineReason(t *testing.T) {
 	})
 }
 
-// TestPrefillReplayFallbackRefusesOnDeviceOnlySession asserts the Halo appliance
-// profile refuses the scalar token-replay route, and that an admitted bypass
-// keeps it while still counting it.
 func TestPrefillReplayFallbackRefusesOnDeviceOnlySession(t *testing.T) {
 	declined := Qwen35SequencePrefillRouteStatus{
 		RequestedPath:  compute.Qwen35SequencePrefillPath,
@@ -174,8 +167,6 @@ func TestPrefillReplayFallbackRefusesOnDeviceOnlySession(t *testing.T) {
 	})
 }
 
-// TestPrefillFallbackReasonLabelIsBounded pins the label grammar: an unbounded or
-// malformed reason folds into the single "other" series.
 func TestPrefillFallbackReasonLabelIsBounded(t *testing.T) {
 	before := prefillFallbackCounts()
 	CountPrefillFallback("Not A Label!")

@@ -373,8 +373,6 @@ func flashFilledBytes(n int, value byte) []byte {
 	return out
 }
 
-// flashDenseQ8Oracle independently decodes published E4M3 values, applies the
-// sibling E8M0 128x128 block scale, then computes the Q8_0 representation.
 func flashDenseQ8Oracle(weights []byte, rows, cols int, scales []byte, scaleCols int) ([]int8, []float32) {
 	decoded := make([]float32, len(weights))
 	for row := 0; row < rows; row++ {

@@ -200,7 +200,6 @@ func TestCausalEmbeddingSessionAndExactAdmission(t *testing.T) {
 	if st := ctl.Stats(); st.Running != 0 || st.Waiting != 0 {
 		t.Fatalf("success leaked %+v", st)
 	}
-	// Direct typed gate cancellation must also leave no slot/token reservation.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	lease, err := s.beginCausalEmbeddingAdmission(ctx, servedSessionTurn{traceID: "canceled"}, 2)

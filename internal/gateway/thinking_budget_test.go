@@ -9,10 +9,8 @@ import (
 )
 
 func TestModulateAnthropicThinking(t *testing.T) {
-	// Initial Anthropic request with thinking enabled
 	raw := []byte(`{"model":"claude-3-7-sonnet-20250219","max_tokens":1000,"thinking":{"type":"enabled","budget_tokens":2048},"messages":[{"role":"user","content":"read file"}]}`)
 
-	// Modulate to none (disable thinking)
 	modNone, ok := ModulateAnthropicThinking(raw, agentopt.EffortNone)
 	if !ok {
 		t.Fatalf("expected modification to succeed")
@@ -27,12 +25,10 @@ func TestModulateAnthropicThinking(t *testing.T) {
 		t.Errorf("expected thinking.type=disabled, got %v", thNone["type"])
 	}
 
-	// Verify messages prefix was preserved byte-identical
 	if !bytes.Contains(modNone, []byte(`"messages":[{"role":"user","content":"read file"}]`)) {
 		t.Errorf("messages prefix not preserved in modNone: %s", modNone)
 	}
 
-	// Modulate to low
 	modLow, ok := ModulateAnthropicThinking(raw, agentopt.EffortLow)
 	if !ok {
 		t.Fatalf("expected modification to succeed")
@@ -63,7 +59,6 @@ func TestModulateOpenAIThinking(t *testing.T) {
 		t.Errorf("expected reasoning_effort low, got %v", parsed["reasoning_effort"])
 	}
 
-	// Verify messages prefix was preserved
 	if !bytes.Contains(modNone, []byte(`"messages":[{"role":"user","content":"hello"}]`)) {
 		t.Errorf("messages prefix not preserved: %s", modNone)
 	}
@@ -87,7 +82,6 @@ func TestModulateGeminiThinking(t *testing.T) {
 		t.Errorf("expected thinkingBudget 256, got %v", tc["thinkingBudget"])
 	}
 
-	// Verify contents prefix was preserved
 	if !bytes.Contains(modLow, []byte(`"contents":[{"role":"user","parts":[{"text":"list"}]}]`)) {
 		t.Errorf("contents prefix not preserved: %s", modLow)
 	}

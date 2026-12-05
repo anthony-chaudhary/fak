@@ -6,13 +6,6 @@ import (
 	"testing"
 )
 
-// kimiK31ConfigFixture builds a config.json shaped like the published Kimi K3.1
-// multimodal wrapper: the top level carries architectures/model_type, the image
-// placeholder id, eos and vision_config; text_config carries the LM axes, the
-// K3.1 MoE spellings, and the nested linear_attn_config / dsa_config objects
-// with 1-BASED layer membership lists. The lists are generated with the
-// published rule (l%4==0 or the final layer -> DSA, else KDA) so the fixture
-// tracks NumLayers instead of hand-copying 93 entries.
 func kimiK31ConfigFixture(numLayers int) string {
 	var kda, dsa []int
 	for l := 1; l <= numLayers; l++ {
@@ -22,8 +15,6 @@ func kimiK31ConfigFixture(numLayers int) string {
 			kda = append(kda, l)
 		}
 	}
-	// jsonInts renders a list as a real JSON array — %v would emit the
-	// space-separated Go form, which is not valid JSON.
 	jsonInts := func(list []int) string {
 		b, err := json.Marshal(list)
 		if err != nil {
@@ -94,13 +85,6 @@ func kimiK31ConfigFixture(numLayers int) string {
 	}`, numLayers, jsonInts(dsa), jsonInts(kda), jsonInts(dsa))
 }
 
-// TestConfigKimiK31PublishedAxes pins the published K3.1 axes end to end: the
-// wrapper unwrap, the alt-spelling MoE folds, the nested KDA/DSA geometry, and
-// the 0-based LayerTypes rebuild. The geometry asserts are the axes the L8
-// loaders feed into KimiK31KDAParams (NumHeads 96, HeadDim 128, ConvKernel 4,
-// HiddenSize 7168) and KimiK31DSAParams (NumHeads 96, QLoRA 1536, KVLoRA 512,
-// QkNope 128, QkRope 64, VDim 128, Hidden 7168, IdxHeads 32, IdxDim 128,
-// TopK 2048); weight-level validation stays with the loader leaves.
 func TestConfigKimiK31PublishedAxes(t *testing.T) {
 	var cfg Config
 	if err := json.Unmarshal([]byte(kimiK31ConfigFixture(93)), &cfg); err != nil {
@@ -159,9 +143,6 @@ func TestConfigKimiK31PublishedAxes(t *testing.T) {
 			cfg.LinearValueHeadDim, cfg.LinearConvKernelDim, cfg.LinearGateLowerBound,
 			cfg.LinearUseFullRankGate)
 	}
-	// LayerTypes: 0-based rebuild of the 1-based lists — 69 kda + 24 dsa, and
-	// ZERO "full_attention" tokens because dsa_layers wins the precedence over
-	// the identical full_attn_layers list.
 	counts := map[string]int{}
 	for _, tok := range cfg.LayerTypes {
 		counts[tok]++
@@ -195,8 +176,6 @@ func TestConfigKimiK31PublishedAxes(t *testing.T) {
 	}
 }
 
-// TestConfigKimiK31FamilyKeyBothSpellings proves the family key matches both
-// published spellings and rejects the flat K3 ("kimi_linear") family.
 func TestConfigKimiK31FamilyKeyBothSpellings(t *testing.T) {
 	cases := []struct {
 		name, modelType, arch string
@@ -221,11 +200,6 @@ func TestConfigKimiK31FamilyKeyBothSpellings(t *testing.T) {
 	}
 }
 
-// TestConfigKimiK31ExcludedFromQwen35Hybrid is the Wave 0.4 regression: a K3.1
-// config carrying a FLAT qwen35 "linear_attention" layer_types token must NOT be
-// reported as a qwen35 hybrid, or it would route into the GDN tensor/state
-// machinery the two hybrids do not share. A genuine qwen35 config with the same
-// token stays a hybrid (the guard is K3.1-specific).
 func TestConfigKimiK31ExcludedFromQwen35Hybrid(t *testing.T) {
 	var k31 Config
 	if err := json.Unmarshal([]byte(`{
@@ -249,7 +223,6 @@ func TestConfigKimiK31ExcludedFromQwen35Hybrid(t *testing.T) {
 		t.Fatal("IsHybrid() = true on a K3.1 config: IsHybrid must agree with IsQwen35Hybrid")
 	}
 
-	// A genuine qwen35 config with the same token stays a hybrid.
 	var qwen35 Config
 	if err := json.Unmarshal([]byte(`{
 		"model_type": "qwen35",
@@ -263,9 +236,6 @@ func TestConfigKimiK31ExcludedFromQwen35Hybrid(t *testing.T) {
 	}
 }
 
-// TestConfigKimiK31NormalizeGuards pins the no-op contract of the LayerTypes
-// rebuild — the guard that keeps GLM-5.3-Flash (which ships the same nested
-// lists 0-BASED together with flat layer_types) byte-identical.
 func TestConfigKimiK31NormalizeGuards(t *testing.T) {
 	t.Run("flat layer_types wins over the nested lists", func(t *testing.T) {
 		var cfg Config

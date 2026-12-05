@@ -1,27 +1,5 @@
 package model
 
-// loadprovenance_test.go — the acceptance gate for the model-load provenance
-// artifact (#4746, root incident #4273).
-//
-// WHAT THIS PINS. The artifact's whole value is that an operator can trust it
-// without re-deriving it, so each property the issue names is bound here as a
-// behavioral test rather than left to the doc comment:
-//
-//   - a qwen35/Qwen3.6-shaped load REPORTS the ssm_a decay inversion and how
-//     many tensors and LAYERS it ran on (the #4273 question, asked first);
-//   - the digest is a function of the recorded FACTS only — recording order
-//     cannot move it, and a genuine semantic change always does;
-//   - a source-domain violation names tensor, transform, index, and expected
-//     domain, and the publish-safe rendering withholds the offending VALUE;
-//   - two runs diff into a CLOSED investigation area, so a delta arrives
-//     pre-triaged instead of as raw JSON;
-//   - no interior weight value survives into the artifact.
-//
-// The transform-id literals below deliberately duplicate internal/ggufload's
-// constants instead of importing them: ggufload imports model, so the reverse
-// import is a cycle. Duplicating the STRINGS is correct — they are the shared
-// wire vocabulary, and the ggufload contract test owns their declaration side.
-
 import (
 	"encoding/json"
 	"errors"
@@ -32,16 +10,11 @@ import (
 )
 
 const (
-	// The composite transform a qwen35 ssm_a tensor carries: the GDN value-head
-	// deinterleave, then the negative-decay inversion.
 	testSSMATransform = "value-head-deinterleave+invert-neg-exp-decay"
 	testInvertDecay   = "invert-neg-exp-decay"
-	// The second non-identity qwen35 mapping: the NormGain1p residual shift.
-	testGainMinusOne = "gain-minus-one"
+	testGainMinusOne  = "gain-minus-one"
 )
 
-// qwen36SSMAObservations builds the per-tensor observations a qwen35-family
-// load emits for blk.<n>.ssm_a across layers, mirroring the ggufload contract.
 func qwen36SSMAObservations(layers []int) []TransformObservation {
 	obs := make([]TransformObservation, 0, len(layers))
 	for _, n := range layers {
@@ -60,10 +33,6 @@ func qwen36SSMAObservations(layers []int) []TransformObservation {
 	return obs
 }
 
-// normGainObservations builds the observations for the second non-identity
-// mapping a qwen35 load carries, so the artifact under test holds MORE than one
-// transform, domain check, and tensor summary. A single-element artifact cannot
-// exercise ordering at all — see TestProvenanceDigestIsOrderIndependent...
 func normGainObservations(layers []int) []TransformObservation {
 	obs := make([]TransformObservation, 0, len(layers))
 	for _, n := range layers {
@@ -81,9 +50,6 @@ func normGainObservations(layers []int) []TransformObservation {
 	return obs
 }
 
-// completeProvenance is a fully-populated artifact that Validate accepts, used
-// as the base for the determinism and diff tests. It deliberately carries TWO
-// entries in every list so ordering is observable.
 func completeProvenance(t *testing.T) LoadProvenance {
 	t.Helper()
 	p := LoadProvenance{
@@ -125,9 +91,6 @@ func completeProvenance(t *testing.T) LoadProvenance {
 	return p
 }
 
-// reversed returns a reversed copy, used to feed Normalize a list in the WRONG
-// order without routing through FoldTransformRecords (which sorts on its own and
-// would mask an ordering bug in Normalize).
 func reversed[T any](in []T) []T {
 	out := make([]T, len(in))
 	for i, v := range in {
@@ -136,14 +99,7 @@ func reversed[T any](in []T) []T {
 	return out
 }
 
-// TestProvenanceReportsSSMADecayInversionWithLayerCounts is acceptance box 1: a
-// Qwen3.6-shaped load reports the ssm_a negative-decay -> A_log transform and
-// how many layers/tensors used it. The layer count is the load-bearing half —
-// a bare "the transform is declared" tells an operator nothing about whether it
-// actually ran on the whole model, which is exactly what #4273 needed to know.
 func TestProvenanceReportsSSMADecayInversionWithLayerCounts(t *testing.T) {
-	// 12 hybrid layers out of a deeper model: linear-attention layers are
-	// interleaved, so the layer set is sparse and non-contiguous.
 	layers := []int{3, 7, 11, 15, 19, 23, 27, 31, 35, 39, 43, 47}
 	p := LoadProvenance{Transforms: FoldTransformRecords(qwen36SSMAObservations(layers))}
 
@@ -159,8 +115,6 @@ func TestProvenanceReportsSSMADecayInversionWithLayerCounts(t *testing.T) {
 		t.Errorf("layers = %d, want %d", layerCount, len(layers))
 	}
 
-	// The composite id must also resolve, and the record must name both domains
-	// so the operator can read the mapping without opening the loader.
 	if _, _, ok := p.TransformTensors(testSSMATransform); !ok {
 		t.Errorf("TransformTensors(%q) must match the full composite id too", testSSMATransform)
 	}
@@ -179,15 +133,11 @@ func TestProvenanceReportsSSMADecayInversionWithLayerCounts(t *testing.T) {
 		t.Error("ssm_a carries a source-domain guard; the record must say so")
 	}
 
-	// A transform that never ran must report ok=false rather than a zero count,
-	// so "absent" is distinguishable from "ran on nothing".
 	if _, _, ok := p.TransformTensors("rotary-unpermute"); ok {
 		t.Error("a transform that did not run must report ok=false")
 	}
 }
 
-// TestFoldTransformRecordsIsIdempotentPerTensor pins that a loader which
-// re-observes a tensor cannot inflate the counts and perturb the digest.
 func TestFoldTransformRecordsIsIdempotentPerTensor(t *testing.T) {
 	once := qwen36SSMAObservations([]int{0, 1})
 	twice := append(append([]TransformObservation(nil), once...), once...)
@@ -206,20 +156,9 @@ func TestFoldTransformRecordsIsIdempotentPerTensor(t *testing.T) {
 	}
 }
 
-// TestProvenanceDigestIsOrderIndependentAndChangeSensitive is acceptance box 2:
-// the artifact is deterministic for identical model bytes + loader commit. Both
-// halves matter — an order-sensitive digest produces false "the loader changed"
-// alarms, and a change-insensitive one lets a real semantic change publish under
-// a stale digest.
 func TestProvenanceDigestIsOrderIndependentAndChangeSensitive(t *testing.T) {
 	base := completeProvenance(t)
 
-	// Same facts, recorded in a different order, with incidental whitespace.
-	//
-	// The lists are reversed DIRECTLY rather than re-folded: FoldTransformRecords
-	// sorts its own output, so routing through it would hide an ordering bug in
-	// Normalize. A loader that appends records as it walks the tensor list — the
-	// obvious way to write the producer — hits exactly this path.
 	shuffled := base
 	shuffled.LoaderRev = "  " + base.LoaderRev + "  "
 	shuffled.Transforms = reversed(base.Transforms)
@@ -234,15 +173,12 @@ func TestProvenanceDigestIsOrderIndependentAndChangeSensitive(t *testing.T) {
 		t.Errorf("recording order/whitespace moved the digest:\n base = %s\n shuf = %s",
 			base.Digest(), shuffled.Digest())
 	}
-	// Repeated evaluation is stable (no map iteration order leaking in).
 	for i := 0; i < 8; i++ {
 		if got := base.Digest(); got != base.Digest() {
 			t.Fatalf("digest is unstable across evaluations at i=%d: %s", i, got)
 		}
 	}
 
-	// Every semantic change must move the digest. Each mutation below is a fact
-	// a publication claim would be wrong to carry under the old address.
 	for _, tc := range []struct {
 		name  string
 		mutot func(*LoadProvenance)
@@ -279,10 +215,6 @@ func TestProvenanceDigestIsOrderIndependentAndChangeSensitive(t *testing.T) {
 	}
 }
 
-// TestSummarizeTransformedTensorDetectsPermutationAndNonFinite pins that the
-// tensor hash is sensitive to a transform that preserves the value SET but
-// permutes it — precisely what the value-head deinterleaves do, so a hash that
-// missed it would be blind to the most likely loader regression.
 func TestSummarizeTransformedTensorDetectsPermutationAndNonFinite(t *testing.T) {
 	vals := []float32{-1, -2, -3, -4}
 	permuted := []float32{-3, -4, -1, -2}
@@ -299,7 +231,6 @@ func TestSummarizeTransformedTensorDetectsPermutationAndNonFinite(t *testing.T) 
 		t.Errorf("clean tensor reported non-finite: finite=%t first=%d", a.Finite, a.FirstNonFinite)
 	}
 
-	// A blown-up transform must be visible without reading the values.
 	bad := SummarizeTransformedTensor("linear_attn.A_log", testSSMATransform, []int{4},
 		[]float32{-1, float32(math.NaN()), -3, float32(math.Inf(1))})
 	if bad.Finite {
@@ -308,24 +239,16 @@ func TestSummarizeTransformedTensorDetectsPermutationAndNonFinite(t *testing.T) 
 	if bad.FirstNonFinite != 1 {
 		t.Errorf("FirstNonFinite = %d, want 1", bad.FirstNonFinite)
 	}
-	// The range must still describe the FINITE elements only. A NaN at index 0
-	// must not leave the min/max seeded at an implicit zero: reporting max=0 for
-	// a tensor whose every finite element is negative invents a value that is not
-	// in the tensor, and the artifact's whole claim is that its numbers are facts.
 	if bad.Min != "-3" || bad.Max != "-1" {
 		t.Errorf("min/max over the finite elements = %q/%q, want -3/-1", bad.Min, bad.Max)
 	}
 
-	// A leading NaN in an all-POSITIVE tensor is the mirror case: the min must
-	// not collapse to zero either.
 	lead := SummarizeTransformedTensor("linear_attn.A_log", testSSMATransform, []int{3},
 		[]float32{float32(math.NaN()), 1, 2})
 	if lead.Min != "1" || lead.Max != "2" {
 		t.Errorf("leading-NaN min/max = %q/%q, want 1/2", lead.Min, lead.Max)
 	}
 
-	// With NO finite element there is no range to report, so both must be empty
-	// rather than a fabricated zero.
 	none := SummarizeTransformedTensor("linear_attn.A_log", testSSMATransform, []int{2},
 		[]float32{float32(math.NaN()), float32(math.Inf(-1))})
 	if none.Min != "" || none.Max != "" {
@@ -335,22 +258,13 @@ func TestSummarizeTransformedTensorDetectsPermutationAndNonFinite(t *testing.T) 
 		t.Errorf("all-non-finite summary = finite:%t first:%d, want false/0", none.Finite, none.FirstNonFinite)
 	}
 
-	// An empty tensor reports no range and stays finite: there is nothing to be
-	// non-finite about, and an empty Min/Max is the honest reading.
 	empty := SummarizeTransformedTensor("linear_attn.A_log", testSSMATransform, []int{0}, nil)
 	if empty.Min != "" || empty.Max != "" || !empty.Finite || empty.FirstNonFinite != -1 || empty.Values != 0 {
 		t.Errorf("empty tensor summary = %+v, want empty range, finite, first=-1, values=0", empty)
 	}
 }
 
-// TestSourceDomainRefusalNamesAllFourFacts is acceptance box 4: an invalid
-// source-domain value fails with tensor name, transform ID, index, and expected
-// domain. The split between Error() and Evidence() is the privacy seam — the
-// operator sees the offending value, the publishable artifact does not.
 func TestSourceDomainRefusalNamesAllFourFacts(t *testing.T) {
-	// Element 5 is non-negative: a value only plausible in the CANONICAL (A_log)
-	// domain, i.e. a fixture or exporter that skipped the negation. This is the
-	// #4273 shape exactly.
 	vals := []float32{-1, -2, -3, -4, -5, 0.75, -7}
 	err := CheckSourceDomain("blk.13.ssm_a", testSSMATransform, NegativeDecayDomain, vals, IsNegativeDecay)
 	if err == nil {
@@ -373,7 +287,6 @@ func TestSourceDomainRefusalNamesAllFourFacts(t *testing.T) {
 		t.Errorf("expected domain = %q, want %q", sde.ExpectedDomain, NegativeDecayDomain)
 	}
 
-	// All four facts must be present in BOTH renderings; only the value differs.
 	for _, rendering := range []struct {
 		name string
 		text string
@@ -391,7 +304,6 @@ func TestSourceDomainRefusalNamesAllFourFacts(t *testing.T) {
 		t.Errorf("Evidence() is publish-safe and must NOT carry the weight value, got %q", sde.Evidence())
 	}
 
-	// A clean tensor passes, and NaN is refused as non-finite.
 	if err := CheckSourceDomain("blk.0.ssm_a", testSSMATransform, NegativeDecayDomain,
 		[]float32{-1, -2, -3}, IsNegativeDecay); err != nil {
 		t.Errorf("an in-domain tensor must pass, got %v", err)
@@ -402,10 +314,6 @@ func TestSourceDomainRefusalNamesAllFourFacts(t *testing.T) {
 	}
 }
 
-// TestDiffLoadProvenanceRoutesEachDeltaToItsInvestigation is acceptance box 5:
-// two runs compare into transform/path differences an operator can act on. The
-// test asserts the ROUTING, not just that a diff is non-empty — the artifact's
-// claim is that a delta arrives already triaged into loader vs quant vs forward.
 func TestDiffLoadProvenanceRoutesEachDeltaToItsInvestigation(t *testing.T) {
 	base := completeProvenance(t)
 
@@ -463,8 +371,6 @@ func TestDiffLoadProvenanceRoutesEachDeltaToItsInvestigation(t *testing.T) {
 		})
 	}
 
-	// A transform that VANISHED is the most important difference there is: it
-	// must surface as a delta against "", not silently drop out of the union.
 	gone := base
 	gone.Transforms = nil
 	deltas := DiffLoadProvenance(base, gone)
@@ -481,8 +387,6 @@ func TestDiffLoadProvenanceRoutesEachDeltaToItsInvestigation(t *testing.T) {
 		t.Errorf("a transform disappearing between runs must produce a delta, got %v", deltas)
 	}
 
-	// Bytes-level deltas are reported BEFORE loader/quant/forward ones, so the
-	// first line an operator reads is the one that invalidates the rest.
 	mixed := base
 	mixed.ModelDigest = "sha256:" + strings.Repeat("ef", 32)
 	mixed.Quant = "Q8_0"
@@ -493,13 +397,7 @@ func TestDiffLoadProvenanceRoutesEachDeltaToItsInvestigation(t *testing.T) {
 	}
 }
 
-// TestProvenanceArtifactLeaksNoWeightsOrPaths is the privacy half of acceptance
-// box 5: operators compare runs WITHOUT exposing private prompts or weights.
-// The artifact is designed so no field can hold one; this pins that the encoded
-// bytes actually behave that way.
 func TestProvenanceArtifactLeaksNoWeightsOrPaths(t *testing.T) {
-	// Interior values are distinctive and are neither the min nor the max, so
-	// they have no legitimate reason to appear anywhere in the artifact.
 	const interiorA, interiorB = -0.31415927, -0.27182817
 	vals := []float32{-9.75, interiorA, interiorB, -0.015625}
 
@@ -518,7 +416,6 @@ func TestProvenanceArtifactLeaksNoWeightsOrPaths(t *testing.T) {
 		}
 	}
 
-	// The summary must still be USEFUL: shape, count, finiteness and a hash.
 	s := p.Normalize().TensorSummaries[0]
 	if s.Values != len(vals) || len(s.Shape) != 1 || s.Shape[0] != 4 {
 		t.Errorf("summary lost the shape/count: %+v", s)
@@ -527,8 +424,6 @@ func TestProvenanceArtifactLeaksNoWeightsOrPaths(t *testing.T) {
 		t.Errorf("summary hash = %q, want a sha256: one-way digest", s.Hash)
 	}
 
-	// The artifact must round-trip as JSON and carry its schema id, so an
-	// archived digest stays interpretable.
 	var back LoadProvenance
 	if err := json.Unmarshal(p.JSON(), &back); err != nil {
 		t.Fatalf("artifact must round-trip as JSON: %v", err)
@@ -541,9 +436,6 @@ func TestProvenanceArtifactLeaksNoWeightsOrPaths(t *testing.T) {
 	}
 }
 
-// TestProvenanceValidateIsFailClosed pins that an artifact missing any fact the
-// acceptance contract requires is refused, so an inconclusive provenance can
-// never silently back a publication claim.
 func TestProvenanceValidateIsFailClosed(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

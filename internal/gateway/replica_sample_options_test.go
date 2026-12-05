@@ -214,13 +214,11 @@ func TestReplicaHTTPSampleOptionCopies(t *testing.T) {
 	if copied := cloneReplicaSampleParams(empty); !reflect.DeepEqual(copied, empty) {
 		t.Fatal("explicit empty containers changed to omitted ones")
 	}
-	// Relative options still compose in caller order against HTTPPlanner's zero baseline.
 	var ordered agent.SampleParams
 	router.resolveHTTPSampleOpts([]agent.SampleOpt{agent.WithMaxTokens(10), func(sp *agent.SampleParams) { *sp.MaxTokens += 7 }})[0](&ordered)
 	if ordered.MaxTokens == nil || *ordered.MaxTokens != 17 {
 		t.Fatalf("ordered fold = %+v", ordered.MaxTokens)
 	}
-	// A custom planner may seed its own defaults before applying overrides.
 	router.replicas[0].Planner = &replicaDispatchTestPlanner{name: "custom"}
 	custom := router.resolveHTTPSampleOpts([]agent.SampleOpt{func(sp *agent.SampleParams) { *sp.MaxTokens += 2 }})
 	n := 11
@@ -231,8 +229,6 @@ func TestReplicaHTTPSampleOptionCopies(t *testing.T) {
 	}
 }
 
-// Populate every mutable exported member so a new reference-bearing field cannot
-// silently escape the copy regression. Functions are intentionally opaque.
 func fillReplicaMutableOptions(t *testing.T, value reflect.Value) {
 	t.Helper()
 	for i := 0; i < value.NumField(); i++ {

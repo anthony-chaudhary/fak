@@ -9,11 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// TestChatCompletionsForwardsMaxCompletionTokens proves end to end that the OpenAI
-// chat wire honours `max_completion_tokens` (the current OpenAI field; max_tokens is
-// its deprecated alias): a request carrying only max_completion_tokens (as Pi sends)
-// reaches the planner as the output cap instead of falling to the planner default,
-// it wins over max_tokens when both are sent, and a negative value is a 400.
 func TestChatCompletionsForwardsMaxCompletionTokens(t *testing.T) {
 	t.Parallel()
 	const msgs = `,"messages":[{"role":"user","content":"hi"}]`

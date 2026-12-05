@@ -7,10 +7,6 @@ import (
 	"sync/atomic"
 )
 
-// v41CohortExpertUnionEnv selects the decode layer cohort's cross-lane expert
-// union: "1" always unions, "0" keeps every lane on its own fused routed path,
-// and "auto" unions only when lanes share at least one top-k of flat rows.
-// The default stays "1" until a hardware ABBA measures auto's token time.
 const v41CohortExpertUnionEnv = "FAK_V41_COHORT_EXPERT_UNION"
 
 type v41CohortExpertUnionMode uint8
@@ -39,12 +35,6 @@ func (mode v41CohortExpertUnionMode) admitsSharedRows(shared int) bool {
 	return mode != v41CohortExpertUnionAuto || shared >= V41RouterTopK
 }
 
-// V41CohortExpertUnionCounters is the process-wide source for
-// fak_v41_cohort_expert_union_total{outcome} and the shared-rows observation.
-// SharedRows[n] counts built unions whose lanes shared n flat rows.
-// DeclinedCapacity counts unions over the row cap; DeclinedAdmission counts
-// any routed-cohort lease decline (expert ring fit, backend or weight
-// capability, routing payload), so it is not an expert-ring sizing signal alone.
 type V41CohortExpertUnionCounters struct {
 	Selected          uint64                            `json:"selected"`
 	DeclinedOverlap   uint64                            `json:"declined_overlap"`

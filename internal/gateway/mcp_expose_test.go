@@ -11,9 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/abi"
 )
 
-// newExposeServer builds an isolated echo-engine Server with the given --expose
-// allowlist patterns, mirroring newTestServer's registrations. Not parallel-safe
-// (mutates the global ABI registry).
 func newExposeServer(t *testing.T, expose ...string) *Server {
 	t.Helper()
 	abi.ResetForTest()
@@ -28,7 +25,6 @@ func newExposeServer(t *testing.T, expose ...string) *Server {
 	return srv
 }
 
-// toolsListNames drives tools/list and returns the advertised tool names.
 func toolsListNames(t *testing.T, srv *Server) []string {
 	t.Helper()
 	res, rerr := srv.handleMethod(context.Background(), "tools/list", nil)
@@ -46,7 +42,6 @@ func toolsListNames(t *testing.T, srv *Server) []string {
 }
 
 func TestCompileToolExposeAllow(t *testing.T) {
-	// Empty / blank-only input leaves NO allowlist (nil predicate = full surface).
 	for _, raw := range [][]string{nil, {}, {"  ", ""}} {
 		pred, err := compileToolExposeAllow(raw)
 		if err != nil || pred != nil {
@@ -54,7 +49,6 @@ func TestCompileToolExposeAllow(t *testing.T) {
 		}
 	}
 
-	// Comma-split within one entry + surrounding whitespace: both names honored.
 	pred, err := compileToolExposeAllow([]string{" fak_capabilities , fak_feature_query "})
 	if err != nil {
 		t.Fatalf("comma expose: %v", err)
@@ -68,7 +62,6 @@ func TestCompileToolExposeAllow(t *testing.T) {
 		t.Error("comma expose: fak_syscall must NOT be allowed")
 	}
 
-	// Glob matches the runtime context family but not a sibling.
 	pred, err = compileToolExposeAllow([]string{"fak_context_*"})
 	if err != nil {
 		t.Fatalf("glob expose: %v", err)
@@ -82,12 +75,10 @@ func TestCompileToolExposeAllow(t *testing.T) {
 		t.Error("glob expose: fak_capabilities must not match fak_context_*")
 	}
 
-	// A pattern matching NO known tool fails loud (typo protection).
 	if _, err := compileToolExposeAllow([]string{"fak_does_not_exist"}); err == nil ||
 		!strings.Contains(err.Error(), "matches no known tool") {
 		t.Fatalf("zero-match expose err = %v, want 'matches no known tool'", err)
 	}
-	// A malformed glob fails loud too.
 	if _, err := compileToolExposeAllow([]string{"fak_["}); err == nil ||
 		!strings.Contains(err.Error(), "not a valid glob") {
 		t.Fatalf("malformed glob err = %v, want 'not a valid glob'", err)
@@ -100,7 +91,6 @@ func TestExposeAllowlistFiltersDiscoveryAndGuardsCall(t *testing.T) {
 		"fak_tools_search": true,
 	}
 
-	// 1. tools/list advertises ONLY the allowlisted set.
 	got := toolsListNames(t, srv)
 	if len(got) != len(want) {
 		t.Fatalf("tools/list returned %d tools %v, want %d", len(got), got, len(want))
@@ -111,16 +101,12 @@ func TestExposeAllowlistFiltersDiscoveryAndGuardsCall(t *testing.T) {
 		}
 	}
 
-	// 2. A hidden tool is not callable, and the fault is byte-identical to a
-	// non-existent tool's — hiding a tool never leaks that it exists.
 	_, rerr := srv.handleMethod(context.Background(), "tools/call",
 		json.RawMessage(`{"name":"fak_syscall","arguments":{"tool":"allow_x"}}`))
 	if rerr == nil || rerr.Message != "unknown tool: fak_syscall" {
 		t.Fatalf("hidden fak_syscall call: rerr=%v, want 'unknown tool: fak_syscall'", rerr)
 	}
 
-	// 3. An exposed tool still dispatches — and fak_tools_search's own progressive-
-	// disclosure view honors the allowlist (it cannot surface a hidden tool either).
 	res, rerr := srv.handleMethod(context.Background(), "tools/call",
 		json.RawMessage(`{"name":"fak_tools_search","arguments":{"detail_level":"name"}}`))
 	if rerr != nil {

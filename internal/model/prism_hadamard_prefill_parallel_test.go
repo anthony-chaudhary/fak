@@ -62,8 +62,6 @@ func TestPrismPrefillPanelRowParallelKeepsScalarTransform(t *testing.T) {
 				}
 			}
 			if rows == 257 {
-				// A real batched resident projection reaches the transformed
-				// panel; this shape also exceeds the existing worker threshold.
 				if len(x) < parThreshold {
 					t.Fatal("fixture does not reach parallel threshold")
 				}
@@ -78,7 +76,6 @@ func TestPrismPrefillPanelRowParallelKeepsScalarTransform(t *testing.T) {
 				assertFloat32BitsEqual(t, "ordinary resident projection", reference, actual)
 			}
 		}
-		// Shape validation still happens before dispatch; preserve the old panic.
 		func() {
 			defer func() {
 				if recover() == nil {
@@ -110,8 +107,6 @@ func TestPrismPrefillGroupRequiresProducerIdentity(t *testing.T) {
 	if err := m.SetPrismHadamard(PrismHadamardSpec{BlockSize: 4, SignWidths: []int{width, 32}, SignValues: signs, WeightNames: append(append([]string(nil), names...), "other.weight")}); err != nil {
 		t.Fatal(err)
 	}
-	// Real loader-facing producer, not a crafted state: same-width names resolve
-	// to the exact same state-owned sign slice and block geometry.
 	state := m.prism
 	if &state.signs[state.weightWidth[names[0]]][0] != &state.signs[state.weightWidth[names[1]]][0] {
 		t.Fatal("producer did not share sign identity")

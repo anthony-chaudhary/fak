@@ -43,9 +43,6 @@ func qwen35MetalMTPVerifyPanelReceipt(tokens, base int, graphReceipt metalgemm.G
 	return receipt
 }
 
-// qwen35MetalMTPCheckpointBinding aggregates checkpoint lineage: native owner,
-// mutation version, checkpoint generation, and covered layer/copy accounting.
-// Recurrent and convolution buffer byte contents are intentionally not hashed.
 func qwen35MetalMTPCheckpointBinding(base int, owner *metalQwen35MTPCheckpoint) ([]int, []string, string) {
 	layers := make([]int, 0, len(owner.backupLayer))
 	for layer := range owner.backupLayer {
@@ -77,8 +74,6 @@ func qwen35MetalMTPCheckpointBinding(base int, owner *metalQwen35MTPCheckpoint) 
 }
 
 func qwen35MetalMTPTransactionDigest(state, checkpoint string) string {
-	// state binds token, hidden, and KV content. checkpoint binds only GDN
-	// checkpoint lineage; it makes no recurrent/conv byte-content claim.
 	h := sha256.New()
 	_, _ = h.Write([]byte("fak.qwen35-metal-mtp-p4-transaction/v1\x00"))
 	_, _ = h.Write([]byte(state))

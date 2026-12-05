@@ -6,10 +6,6 @@ import (
 )
 
 // fak-test:runtime fast est=100ms lane=default
-// Source-only estimate, not a measured duration: two argument shapes, eight
-// AllocsPerRun measurements of 32 calls plus one warmup each (264 calls total),
-// and tiny serial cache controls. Each f32 block has 16 elements (64 bytes).
-// No model loading, dequantization, backend, device, or global test hook is used.
 func TestV41CacheExpertTripleDiscardedCopies(t *testing.T) {
 	const (
 		layer      = 0
@@ -41,11 +37,6 @@ func TestV41CacheExpertTripleDiscardedCopies(t *testing.T) {
 			{"down_only", [3][]float32{nil, nil, weights[2]}},
 		} {
 			t.Run(shape.name, func(t *testing.T) {
-				// The same production helper and keys provide the allocation
-				// control. Hits cannot copy f32 blocks. Their existing LRU
-				// queue reorders in place, so it does not grow in this loop.
-				// Do not assert zero allocations: tensor-name construction
-				// may allocate independently of the unwanted f32 copies.
 				hits := &v41ProjScratch{expertLayerCacheBytes: 3 * blockBytes}
 				for i, w := range shape.w {
 					if len(w) != 0 {
@@ -102,8 +93,6 @@ func TestV41CacheExpertTripleDiscardedCopies(t *testing.T) {
 				t.Fatalf("%s: scratch reuse changed retained values", name)
 			}
 		}
-		// An existing key keeps its retained bytes and refreshes recency;
-		// it must not be replaced by the caller's now-mutated scratch.
 		m.v41CacheExpertTriple(layer, stem, s, live[0], nil, nil)
 		if !reflect.DeepEqual(s.layerExperts[names[0]], weights[0]) || !reflect.DeepEqual(s.layerExpertFIFO, []string{names[1], names[2], names[0]}) || s.layerExpertBytes != 3*blockBytes {
 			t.Fatalf("hit changed retention or recency: queue=%v bytes=%d", s.layerExpertFIFO, s.layerExpertBytes)
@@ -133,13 +122,9 @@ func TestV41CacheExpertTripleDiscardedCopies(t *testing.T) {
 				t.Fatalf("empty or oversized input changed cache: keys=%d queue=%v bytes=%d", len(s.layerExperts), s.layerExpertFIFO, s.layerExpertBytes)
 			}
 		}
-		// Empty includes both nil and non-nil zero-length slices; neither
-		// requires a live scratch pointer nor changes a populated cache.
 		m.v41CacheExpertTriple(layer, stem, nil, nil, []float32{}, nil)
 		m.v41CacheExpertTriple(layer, stem, s, nil, []float32{}, nil)
 		checkCold()
-		// A positive 63-byte budget cannot retain a 64-byte projection.
-		// Each refusal must leave the existing 32-byte cold block intact.
 		m.v41CacheExpertTriple(layer, stem, s, weights[0], weights[1], weights[2])
 		checkCold()
 	})
@@ -158,9 +143,6 @@ func TestV41CacheExpertTripleDiscardedCopies(t *testing.T) {
 				s.v41LayerCachePut(names[1], weights[1])
 				s.v41LayerCachePut(coldName, weights[2])
 				s.expertLayerCacheBytes = disabled.budget
-				// w1 misses before w3 hits; w2 also misses. An early return before
-				// Get, or on the first disabled miss, would silently lose the w3
-				// recency refresh. Existing blocks remain readable at nonpositive budgets.
 				m.v41CacheExpertTriple(layer, stem, s, weights[0], weights[1], weights[2])
 				if len(s.layerExperts) != 2 || s.layerExpertBytes != 2*blockBytes || !reflect.DeepEqual(s.layerExpertFIFO, []string{coldName, names[1]}) {
 					t.Fatalf("disabled miss lost later-hit LRU: keys=%d queue=%v bytes=%d", len(s.layerExperts), s.layerExpertFIFO, s.layerExpertBytes)
@@ -174,8 +156,6 @@ func TestV41CacheExpertTripleDiscardedCopies(t *testing.T) {
 				if _, present := s.layerExperts[names[2]]; present {
 					t.Fatal("disabled-budget call cached the later w2 miss")
 				}
-				// Re-enabling admission makes the preserved recency observable in
-				// real eviction, beyond merely inspecting the queue representation.
 				s.expertLayerCacheBytes = 2 * blockBytes
 				m.v41CacheExpertTriple(layer, stem, s, weights[0], nil, nil)
 				if _, present := s.layerExperts[coldName]; present {

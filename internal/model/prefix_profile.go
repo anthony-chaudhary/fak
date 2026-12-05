@@ -8,9 +8,6 @@ import (
 	"time"
 )
 
-// PrefixProfileEvent attributes prefix-cache ownership and transfer work. Events
-// are emitted only when SetPrefixProfilePath names a JSONL file, keeping the normal
-// decode path free of clocks and I/O.
 type PrefixProfileEvent struct {
 	Schema        string    `json:"schema"`
 	At            time.Time `json:"at"`
@@ -30,9 +27,6 @@ var prefixProfile = struct {
 	path string
 }{}
 
-// SetPrefixProfilePath explicitly configures the optional prefix-profile JSONL sink.
-// An empty path disables profiling. The setting is process-wide because prefix snapshots
-// are shared across model sessions; callers must configure it before serving requests.
 func SetPrefixProfilePath(path string) {
 	prefixProfile.Lock()
 	prefixProfile.path = strings.TrimSpace(path)

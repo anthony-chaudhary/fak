@@ -24,7 +24,6 @@ func TestDraftDepthRejectsForgedTableShape(t *testing.T) {
 			}
 		}
 	}
-	// The widest representable table remains legal and prices its final row.
 	costs := DraftDepthCosts{Rows: DraftDepthMaxRows}
 	for i := range costs.Verify {
 		costs.Verify[i] = float64(i)
@@ -47,18 +46,10 @@ func draftDepthApproxEq(t *testing.T, what string, got, want float64) {
 	}
 }
 
-// draftDepthFixture is the measured one-regime verify table (ms per window
-// width, index 0 unused) pinned by the adapted TensorFold cost model.
 func draftDepthFixture() []float64 {
 	return []float64{0, 9.85, 12.44, 14.72, 16.92, 18.51, 20.11, 21.7, 23.03, 24.36, 25.69, 26.95, 28.22, 29.33, 30.36, 31.22, 32.08}
 }
 
-// TestDraftDepthPooledCostsAndKeepStop pins the adapted TensorFold draft-depth
-// cost model (zig/src/core/draft_depth.zig Costs/DepthRule @
-// add more ms as rows grow inside a kernel regime; draft 1 is always kept;
-// low confidence rejects row 2 while high confidence accepts it; More charges
-// the row plus its level; and the token/ms EMAs follow the cost model, never
-// a wall clock.
 func TestDraftDepthPooledCostsAndKeepStop(t *testing.T) {
 	v := draftDepthFixture()
 
@@ -72,19 +63,12 @@ func TestDraftDepthPooledCostsAndKeepStop(t *testing.T) {
 		}
 		draftDepthApproxEq(t, "Level", c.Level, 0.6132)
 		draftDepthApproxEq(t, "Verify[1]", c.Verify[1], 9.85)
-		// The last marginal (0.86) does not rise above its predecessor, so it
-		// pools alone and the widest window lands on its measured value.
 		draftDepthApproxEq(t, "Verify[16]", c.Verify[16], 32.08)
 		for k := 2; k < c.Rows; k++ {
 			if c.Row(k) > c.Row(k-1)+1e-9 {
 				t.Fatalf("row %d adds %.9f ms, more than row %d's %.9f ms", k, c.Row(k), k-1, c.Row(k-1))
 			}
 		}
-		// Pool anchors: Row(k) prices verify[k+1]-verify[k]. Window 5's
-		// marginal (1.59) rises into window 6's (1.60), so those two pool to
-		// an average of 1.595 charged at Row(4) and Row(5); window 7 keeps
-		// its own 1.59; and windows 11 and 12 (1.26, 1.27) pool to 1.265
-		// charged at Row(10) and Row(11).
 		draftDepthApproxEq(t, "Row(4)", c.Row(4), 1.595)
 		draftDepthApproxEq(t, "Row(5)", c.Row(5), 1.595)
 		draftDepthApproxEq(t, "Row(6)", c.Row(6), 1.59)
@@ -104,12 +88,9 @@ func TestDraftDepthPooledCostsAndKeepStop(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewDraftDepthRule: %v", err)
 		}
-		// Row 1 always verifies, whatever the confidence.
 		if !r.Keep(1, 0.0) {
 			t.Fatalf("Keep(1, 0.0) = false, want row 1 always kept")
 		}
-		// Rate = 2.0/(12.44+0.6132); row 2 costs 2.28 ms, so
-		// pow(run,2) >= rate*2.28 flips near run ~ 0.591.
 		if !r.Keep(2, 0.99) {
 			t.Fatalf("Keep(2, 0.99) = false, want high confidence to accept row 2")
 		}
@@ -122,7 +103,6 @@ func TestDraftDepthPooledCostsAndKeepStop(t *testing.T) {
 		if !r.Keep(2, 0.60) {
 			t.Fatalf("Keep(2, 0.60) = false, want above the priced threshold to accept")
 		}
-		// More charges the row AND its level: rate*(2.28+0.6132) flips near run ~ 0.666.
 		if r.More(1, 0.66) {
 			t.Fatalf("More(1, 0.66) = true, want row+level cost to reject")
 		}
@@ -132,9 +112,6 @@ func TestDraftDepthPooledCostsAndKeepStop(t *testing.T) {
 		if r.More(15, 1.0) {
 			t.Fatalf("More(15, 1.0) = true, want nothing drafted past the bound")
 		}
-		// Done follows the round from the cost model, never a clock:
-		// tokens 2 -> 2 + 0.125*(4-2) = 2.25;
-		// ms 13.0532 -> 13.0532 + 0.125*(16.92 + 3*0.6132 - 13.0532) = 13.7665.
 		r.Done(4, 4, 3)
 		if r.Tokens() != 2.25 {
 			t.Fatalf("Tokens = %v, want 2.25", r.Tokens())
@@ -170,8 +147,6 @@ func TestDraftDepthPooledCostsAndKeepStop(t *testing.T) {
 	})
 
 	t.Run("pooling stops at a kernel regime", func(t *testing.T) {
-		// Two regimes of 16 widths: rows 1-16 price themselves, row 17 steps
-		// up into the next kernel regime and can never pool back across it.
 		var v2 [33]float64
 		small := []float64{46.33, 54.42, 60.47, 66.52, 71.58, 76.64, 81.3, 85.95, 90.52, 94.65, 98.78, 102.91, 107.04, 111.18, 115.31, 117.58}
 		copy(v2[1:17], small)
@@ -235,17 +210,6 @@ func TestDraftDepthPooledCostsAndKeepStop(t *testing.T) {
 }
 
 // fak-test:runtime fast est=1ms
-// TestQwen38MTP_Adaptive_SplitRankCostParity witnesses the ticket's split-rank
-// parity leaf: two governors fed identical cost-model observations with
-// different rank splits emit identical depth sequences. Each governor carries
-// its own DraftDepthRule built from the same measured table so the modeled
-// pricing state compares independently. The ticket's fence forces the shape:
-// the pre-existing speedup EMA adjudication may legitimately consume the split
-// wall-clock latencies, so depth-sequence equality is witnessed on the
-// explicit-Speedup sequence (where the clock is overridden), while the
-// zero-Speedup sequence asserts only modeled-state parity. No assertion reads
-// a wall clock; the witness is modeled pricing state and depth sequences.
-// Software witness only, no throughput or hardware claim.
 func TestQwen38MTP_Adaptive_SplitRankCostParity(t *testing.T) {
 	cfg := DefaultQwen38AdaptiveConfig()
 	cfg.ColdStartDepth = 2
@@ -263,10 +227,6 @@ func TestQwen38MTP_Adaptive_SplitRankCostParity(t *testing.T) {
 			StepLatency: step, TargetLatency: target,
 		}
 	}
-	// Two ranks splitting the same logical work very differently on the
-	// clock: a fast 10ms step against a 100ms target, a slow 300ms step
-	// against a 10ms target. Any pricing path that reads the clock must
-	// break the parity below.
 	fastStep, fastTarget := 10*time.Millisecond, 100*time.Millisecond
 	slowStep, slowTarget := 300*time.Millisecond, 10*time.Millisecond
 
@@ -287,8 +247,6 @@ func TestQwen38MTP_Adaptive_SplitRankCostParity(t *testing.T) {
 		return gov, rule
 	}
 
-	// The full adjudication tour: hysteresis ramp 2->3->4, net-negative
-	// escape to target-only, probe-interval holds, probe, resume.
 	seq := []splitObs{
 		{2, 2, 1.45}, {2, 2, 1.45}, {2, 2, 1.45},
 		{3, 3, 1.60}, {3, 3, 1.60}, {3, 3, 1.60},
@@ -349,10 +307,6 @@ func TestQwen38MTP_Adaptive_SplitRankCostParity(t *testing.T) {
 				t.Fatalf("step %d: actions %q/%q, want %q", i+1, ra.Action, rb.Action, wantActions[i])
 			}
 			if i == 0 {
-				// Ground the pricing path absolutely: one drafting step folds
-				// Done(3, 3, 1) into the fresh EMAs (tokens 2.0, ms 13.0532):
-				// tokens -> 2 + 0.125*(3-2) = 2.125; ms -> 13.0532 +
-				// 0.125*(14.72+0.6132-13.0532) = 13.3382. Neither split moves it.
 				if ruleA.Tokens() != 2.125 || ruleB.Tokens() != 2.125 {
 					t.Fatalf("step 1 Tokens fast=%v slow=%v, want 2.125", ruleA.Tokens(), ruleB.Tokens())
 				}
@@ -367,11 +321,6 @@ func TestQwen38MTP_Adaptive_SplitRankCostParity(t *testing.T) {
 	})
 
 	t.Run("zero speedup: modeled parity under a live clock split", func(t *testing.T) {
-		// Fence-forced shape: with Speedup left at zero, ComputeSpeedup derives
-		// the effective speedup from the split wall-clock latencies, which the
-		// fenced speedup EMA adjudication may legitimately consume. Depth
-		// sequences may diverge here; the honest witness is that the modeled
-		// pricing state and its decisions still agree across the split.
 		govA, ruleA := newPair()
 		govB, ruleB := newPair()
 		liveSeq := []splitObs{
@@ -393,9 +342,6 @@ func TestQwen38MTP_Adaptive_SplitRankCostParity(t *testing.T) {
 				firstA, firstB = da, db
 			}
 		}
-		// The split must have been live through the fenced adjudication: the
-		// fast rank sees a 30x analytic speedup while the slow rank sees 0.1x,
-		// so the first depths genuinely differ and this subtest is not vacuous.
 		if firstA == firstB {
 			t.Fatalf("analytic speedups did not split the adjudication: both first depths %d", firstA)
 		}
@@ -422,9 +368,6 @@ func TestQwen38MTP_Adaptive_SplitRankCostParity(t *testing.T) {
 		if govA.CostRule() != ruleA || govB.CostRule() != ruleB {
 			t.Fatal("Reset detached the attached cost rule")
 		}
-		// Second tour with the clock split swapped: parity must not depend on
-		// which governor owns which clock. The rules survive Reset, so their
-		// accumulated modeled state continues identically on both sides.
 		seq2 := []splitObs{
 			{2, 2, 1.45}, {2, 2, 1.45}, {2, 2, 1.45},
 			{2, 0, 0.80},
@@ -449,11 +392,6 @@ func TestQwen38MTP_Adaptive_SplitRankCostParity(t *testing.T) {
 }
 
 // fak-test:runtime fast est=1ms
-// TestQwen38MTP_Adaptive_FailClosedBoundaries witnesses two shipped
-// fail-closed behaviors with no direct test yet: detaching the cost rule
-// reverts modeled pricing to refusal while the governor's depth adjudication
-// keeps working, and DraftDepthRule.Keep refuses rows outside the priced
-// table (k < 1 or k >= Rows) even at a confidence the in-table rows accept.
 func TestQwen38MTP_Adaptive_FailClosedBoundaries(t *testing.T) {
 	cfg := DefaultQwen38AdaptiveConfig()
 	c, err := NewDraftDepthCosts(draftDepthFixture(), 0.6132, 16)
@@ -474,8 +412,6 @@ func TestQwen38MTP_Adaptive_FailClosedBoundaries(t *testing.T) {
 		if gov.CostRule() != rule {
 			t.Fatal("CostRule did not return the attached rule")
 		}
-		// Priced decisions while attached: row 1 always kept, high confidence
-		// accepts row 2 and the row+level price.
 		if !gov.ModeledKeep(1, 0.0) || !gov.ModeledKeep(2, 0.99) || !gov.ModeledMore(1, 0.67) {
 			t.Fatalf("attached pricing refused: keep(1/.0)=%v keep(2/.99)=%v more(1/.67)=%v",
 				gov.ModeledKeep(1, 0.0), gov.ModeledKeep(2, 0.99), gov.ModeledMore(1, 0.67))
@@ -487,8 +423,6 @@ func TestQwen38MTP_Adaptive_FailClosedBoundaries(t *testing.T) {
 		if k1, k2, m1 := gov.ModeledKeep(1, 0.0), gov.ModeledKeep(2, 0.99), gov.ModeledMore(1, 0.67); k1 || k2 || m1 {
 			t.Fatalf("detached pricing answered: keep(1/.0)=%v keep(2/.99)=%v more(1/.67)=%v", k1, k2, m1)
 		}
-		// Detach degrades pricing, not the governor: an explicit-speedup step
-		// still adjudicates exactly as it does with the rule attached.
 		depth, rec, err := gov.ObserveStep(Qwen38AdaptiveStepObservation{
 			ProposedTokens: 3,
 			AcceptedTokens: 2,
@@ -503,8 +437,6 @@ func TestQwen38MTP_Adaptive_FailClosedBoundaries(t *testing.T) {
 	})
 
 	t.Run("keep refuses out-of-table rows", func(t *testing.T) {
-		// run = 0.99 accepts both row 1 (always) and row 2 in-table, so the
-		// refusals below are the table fence, not low confidence.
 		const run = 0.99
 		if !rule.Keep(1, run) || !rule.Keep(2, run) {
 			t.Fatalf("grounding lost: Keep(1, %v)=%v Keep(2, %v)=%v, want in-table acceptance",
@@ -516,16 +448,12 @@ func TestQwen38MTP_Adaptive_FailClosedBoundaries(t *testing.T) {
 		if rule.Keep(c.Rows, run) {
 			t.Fatalf("Keep(%d, %v) = true, want k>=Rows refused fail-closed", c.Rows, run)
 		}
-		// The last in-table row (Rows-1 = 15) stays priced, not fenced: its
-		// decision matches the in-table price exactly on both sides of the
-		// threshold.
 		for _, x := range []float64{0.1, 0.99} {
 			want := math.Pow(x, 2.0) >= rule.Rate()*c.Row(15)
 			if got := rule.Keep(15, x); got != want {
 				t.Fatalf("Keep(15, %v) = %v, want %v (in-table pricing)", x, got, want)
 			}
 		}
-		// Mirror through the governor while the rule is attached.
 		gov, err := NewQwen38MTPAdaptiveDepthGovernor(cfg)
 		if err != nil {
 			t.Fatalf("failed to create governor: %v", err)
@@ -551,7 +479,6 @@ func TestSpeculationBackoffDoublesPlainIntervalAndResetsOnWin(t *testing.T) {
 		}
 		return n
 	}
-	// Repeated losses: 8, 16, 32, 64, 128, 256, then capped at 256.
 	for i, want := range []int{8, 16, 32, 64, 128, 256, 256, 256} {
 		b.Observe(0.9)
 		if got := plainRun(); got != want {
@@ -561,18 +488,15 @@ func TestSpeculationBackoffDoublesPlainIntervalAndResetsOnWin(t *testing.T) {
 	if b.Losses() != 8 || b.PlainLeft() != 0 {
 		t.Fatalf("losses=%d left=%d", b.Losses(), b.PlainLeft())
 	}
-	// A marginal win keeps speculating but does not undo the earned back-off.
 	b.Observe(1.05)
 	if !b.Speculate() || b.NextPlain() != SpeculationBackoffMaxPlain {
 		t.Fatalf("marginal win: next=%d", b.NextPlain())
 	}
-	// A clear win resets the interval; the next loss buys the minimum again.
 	b.Observe(SpeculationBackoffResetWin)
 	b.Observe(0.5)
 	if got := plainRun(); got != SpeculationBackoffMinPlain {
 		t.Fatalf("after reset ran plain %d steps", got)
 	}
-	// Speedups that cannot be priced count as losses.
 	for _, s := range []float64{math.NaN(), math.Inf(1), 0, -1} {
 		var c SpeculationBackoff
 		c.Observe(s)

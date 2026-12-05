@@ -10,12 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// LiveIntegrityMode selects the execution_integrity observation posture on the
-// gateway serving path.
-//
-//   - "off" (default): strict no-op; no goroutine, no channel send, zero hot-path overhead.
-//   - "advisory": bounded async observation; emits X-Fak-Integrity-Flags and observer callbacks.
-//   - "enforce": bounded async observation with Enforced=true on detected signal reports.
 type LiveIntegrityMode string
 
 const (
@@ -31,8 +25,6 @@ const (
 	LiveIntegrityQueueCapacity = 256
 )
 
-// HeaderLiveIntegrityFlags is the response header carrying comma-separated
-// execution_integrity signal flags when detected.
 const HeaderLiveIntegrityFlags = "X-Fak-Integrity-Flags"
 
 // Provider-agnostic execution_integrity signal identifiers.
@@ -45,8 +37,6 @@ const (
 	SignalZeroEvidenceAbort    = "zero_evidence_abort"
 )
 
-// ParseLiveIntegrityMode parses and validates a LiveIntegrityMode token.
-// Empty string resolves to LiveIntegrityOff.
 func ParseLiveIntegrityMode(raw string) (LiveIntegrityMode, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", string(LiveIntegrityOff), "0", "false", "no", "disabled":
@@ -63,9 +53,6 @@ func ParseLiveIntegrityMode(raw string) (LiveIntegrityMode, error) {
 	}
 }
 
-// LiveIntegrityObservation captures a single turn-end snapshot for async
-// execution_integrity analysis. Kept small and value-copied so the hot path
-// never blocks or shares mutable state.
 type LiveIntegrityObservation struct {
 	SessionID      string
 	Wire           string
@@ -84,8 +71,6 @@ type LiveIntegritySignal struct {
 	TurnIndex int    `json:"turn_index"`
 }
 
-// LiveIntegrityReport is emitted to the observer callback when one or more
-// execution_integrity signals are detected for a session turn.
 type LiveIntegrityReport struct {
 	SessionID string                `json:"session_id"`
 	Mode      LiveIntegrityMode     `json:"mode"`
@@ -109,8 +94,6 @@ type liveIntegritySession struct {
 	total    int
 }
 
-// LiveIntegrityTap is a bounded, non-blocking asynchronous observer for
-// execution_integrity signals across served sessions.
 type LiveIntegrityTap struct {
 	mode        LiveIntegrityMode
 	maxSessions int
@@ -127,9 +110,6 @@ type LiveIntegrityTap struct {
 	metrics  liveIntegrityMetrics
 }
 
-// NewLiveIntegrityTap constructs a LiveIntegrityTap for the given mode.
-// When mode is LiveIntegrityOff (or empty), no background worker is started
-// and Observe is a strict no-op.
 func NewLiveIntegrityTap(mode LiveIntegrityMode, observer func(LiveIntegrityReport)) *LiveIntegrityTap {
 	if mode == "" {
 		mode = LiveIntegrityOff
@@ -167,8 +147,6 @@ func (t *LiveIntegrityTap) Dropped() int64 {
 	return t.metrics.droppedTurns.Load()
 }
 
-// Observe enqueues a turn-end observation without blocking. If the tap is nil,
-// mode is off, or the queue is full, Observe returns immediately.
 func (t *LiveIntegrityTap) Observe(obs LiveIntegrityObservation) {
 	if t == nil || t.mode == LiveIntegrityOff || t.ch == nil {
 		return
@@ -441,8 +419,6 @@ func hasZeroEvidenceAbort(obs LiveIntegrityObservation) bool {
 	return finish == "stop" || finish == "end_turn" || finish == "abort"
 }
 
-// FormatLiveIntegrityFlags formats a slice of signal flags for the
-// X-Fak-Integrity-Flags response header.
 func FormatLiveIntegrityFlags(flags []string) string {
 	if len(flags) == 0 {
 		return ""
@@ -484,9 +460,6 @@ func mergeLiveIntegrityFlags(existing []string, signals []LiveIntegritySignal) [
 	return out
 }
 
-// ObserveAndSetHeaders records obs asynchronously and, when mode is advisory or
-// enforce, writes X-Fak-Integrity-Flags on w if any session or single-turn
-// execution_integrity signals are present.
 func (t *LiveIntegrityTap) ObserveAndSetHeaders(w http.ResponseWriter, obs LiveIntegrityObservation) {
 	if t == nil || t.mode == LiveIntegrityOff {
 		return
@@ -499,8 +472,6 @@ func (t *LiveIntegrityTap) ObserveAndSetHeaders(w http.ResponseWriter, obs LiveI
 	SetLiveIntegrityHeaders(w, flags)
 }
 
-// ObserveChatTurnHeaders records a completed chat turn asynchronously and sets
-// X-Fak-Integrity-Flags on w when findings occur in advisory/enforce mode.
 func (t *LiveIntegrityTap) ObserveChatTurnHeaders(w http.ResponseWriter, sessionID, wire, finishReason, content string, calls []agent.ToolCall) {
 	if t == nil || t.mode == LiveIntegrityOff {
 		return

@@ -289,8 +289,6 @@ func TestV41EngramProjectionLateSelectedFailure(t *testing.T) {
 			if site == "unknown" {
 				b.site, b.cause = "matmul", unknown
 			} else if site == "rocm" {
-				// Match the plain-error representation of rocmLastError;
-				// this recorder does not establish a physical HIP failure.
 				b.site, b.cause = "read", errors.New("rocm: read: injected native call failure")
 			}
 			var closedFailure *BackendForwardOperationError

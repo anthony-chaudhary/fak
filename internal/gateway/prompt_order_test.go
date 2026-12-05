@@ -10,10 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// TestDeterministicPromptCanonicalizer_FourTierOrdering verifies that disordered prompt sections
-// are canonicalized into strict 4-tier ordering:
-// Tier 1 (Static System Instructions) -> Tier 2 (Static Tool Schemas) ->
-// Tier 3 (Durable Context: repomap, project rules, file tree) -> Tier 4 (Dynamic Turn History).
 func TestDeterministicPromptCanonicalizer_FourTierOrdering(t *testing.T) {
 	c := DefaultDeterministicPromptCanonicalizer()
 
@@ -79,7 +75,6 @@ func TestDeterministicPromptCanonicalizer_FourTierOrdering(t *testing.T) {
 		t.Errorf("stats.StablePrefixHash is empty")
 	}
 
-	// Verify CanonicalizePromptOrder produces the exact same message ordering
 	orderedMsgs := CanonicalizePromptOrder(messages)
 	if len(orderedMsgs) != len(outMsgs) {
 		t.Fatalf("CanonicalizePromptOrder len = %d, want %d", len(orderedMsgs), len(outMsgs))
@@ -92,8 +87,6 @@ func TestDeterministicPromptCanonicalizer_FourTierOrdering(t *testing.T) {
 	}
 }
 
-// TestDeterministicPromptCanonicalizer_ToolSorting verifies tools in reverse or random order
-// are deterministically sorted alphabetically by name for both responsesTool and agent.ToolDef.
 func TestDeterministicPromptCanonicalizer_ToolSorting(t *testing.T) {
 	c := DeterministicPromptCanonicalizer{}
 
@@ -123,7 +116,6 @@ func TestDeterministicPromptCanonicalizer_ToolSorting(t *testing.T) {
 		t.Errorf("stats.ToolsSorted = %d, want 4", stats.ToolsSorted)
 	}
 
-	// Test CanonicalizeToolDefs for agent.ToolDef
 	agentTools := []agent.ToolDef{
 		{Function: agent.ToolDefFunction{Name: "zebra_tool"}},
 		{Function: agent.ToolDefFunction{Name: "alpha_tool"}},
@@ -137,7 +129,6 @@ func TestDeterministicPromptCanonicalizer_ToolSorting(t *testing.T) {
 		}
 	}
 
-	// Test CanonicalizePromptMessagesWithToolDefs
 	_, sortedWithDefs, defStats := c.CanonicalizePromptMessagesWithToolDefs(messages, agentTools)
 	if defStats.ToolsSorted != 4 {
 		t.Errorf("defStats.ToolsSorted = %d, want 4", defStats.ToolsSorted)
@@ -149,8 +140,6 @@ func TestDeterministicPromptCanonicalizer_ToolSorting(t *testing.T) {
 	}
 }
 
-// TestDeterministicPromptCanonicalizer_CacheBreakpointPrefixBoundary verifies that an explicit
-// provider cache breakpoint (cache_control: {"type": "ephemeral"}) is set at the boundary of prefix tiers.
 func TestDeterministicPromptCanonicalizer_CacheBreakpointPrefixBoundary(t *testing.T) {
 	c := DefaultDeterministicPromptCanonicalizer()
 
@@ -169,7 +158,6 @@ func TestDeterministicPromptCanonicalizer_CacheBreakpointPrefixBoundary(t *testi
 		t.Fatalf("expected 6 messages, got %d", len(outMsgs))
 	}
 
-	// Message index 3 should be the last message of Tier 4 (boundary of prefix)
 	tier4BoundaryIdx := 3
 	if stats.CacheBreakpointIndex != tier4BoundaryIdx {
 		t.Errorf("stats.CacheBreakpointIndex = %d, want %d", stats.CacheBreakpointIndex, tier4BoundaryIdx)
@@ -178,7 +166,6 @@ func TestDeterministicPromptCanonicalizer_CacheBreakpointPrefixBoundary(t *testi
 		t.Errorf("stats.CacheBreakpointTier = %v, want %v", stats.CacheBreakpointTier, Tier4RepoContext)
 	}
 
-	// Verify only the boundary message carries the cache_control breakpoint
 	for i, msg := range outMsgs {
 		if i == tier4BoundaryIdx {
 			if msg.CacheControl == nil {
@@ -194,7 +181,6 @@ func TestDeterministicPromptCanonicalizer_CacheBreakpointPrefixBoundary(t *testi
 		}
 	}
 
-	// Fallback test: when Tier 4 is absent, breakpoint lands on Tier 3
 	noTier4Msgs := []agent.Message{
 		{Role: agent.RoleUser, Content: "User query"},
 		{Role: agent.RoleSystem, Content: "Base system instructions"},
@@ -212,7 +198,6 @@ func TestDeterministicPromptCanonicalizer_CacheBreakpointPrefixBoundary(t *testi
 		t.Errorf("fallback to Tier 3: outNoTier4[2].CacheControl = %+v, want ephemeral", outNoTier4[2].CacheControl)
 	}
 
-	// Fallback test: when Tier 4 and Tier 3 are absent, breakpoint lands on Tier 2
 	noTier3Msgs := []agent.Message{
 		{Role: agent.RoleUser, Content: "User query"},
 		{Role: agent.RoleSystem, Content: "Base system instructions"},
@@ -229,7 +214,6 @@ func TestDeterministicPromptCanonicalizer_CacheBreakpointPrefixBoundary(t *testi
 		t.Errorf("fallback to Tier 2: outNoTier3[1].CacheControl = %+v, want ephemeral", outNoTier3[1].CacheControl)
 	}
 
-	// Fallback test: when Tier 4, Tier 3 and Tier 2 are absent, breakpoint lands on Tier 1
 	tier1OnlyMsgs := []agent.Message{
 		{Role: agent.RoleUser, Content: "User query"},
 		{Role: agent.RoleSystem, Content: "Base system instructions"},
@@ -246,8 +230,6 @@ func TestDeterministicPromptCanonicalizer_CacheBreakpointPrefixBoundary(t *testi
 	}
 }
 
-// TestDeterministicPromptCanonicalizer_Idempotence verifies that executing canonicalization twice
-// on the same input produces byte-for-byte and structure-for-structure identical output.
 func TestDeterministicPromptCanonicalizer_Idempotence(t *testing.T) {
 	c := DefaultDeterministicPromptCanonicalizer()
 
@@ -270,10 +252,8 @@ func TestDeterministicPromptCanonicalizer_Idempotence(t *testing.T) {
 		{Role: agent.RoleAssistant, Content: "I will review your code changes."},
 	}
 
-	// First pass
 	out1, tools1, stats1 := c.CanonicalizePromptMessages(inputMessages, tools)
 
-	// Second pass on the result of the first pass
 	out2, tools2, stats2 := c.CanonicalizePromptMessages(out1, tools1)
 
 	if len(out1) != len(out2) {
@@ -306,7 +286,6 @@ func TestDeterministicPromptCanonicalizer_Idempotence(t *testing.T) {
 		t.Errorf("pass 2 hoisted %d elements, want 0 (already hoisted)", stats2.VolatileElementsHoisted)
 	}
 
-	// Also verify CanonicalizePromptOrder idempotence
 	order1 := CanonicalizePromptOrder(inputMessages)
 	order2 := CanonicalizePromptOrder(order1)
 	if len(order1) != len(order2) {
@@ -319,8 +298,6 @@ func TestDeterministicPromptCanonicalizer_Idempotence(t *testing.T) {
 	}
 }
 
-// TestDeterministicPromptCanonicalizer_ConcurrentRace tests concurrent execution of canonicalization
-// across multiple goroutines to verify race freedom under go test -race.
 func TestDeterministicPromptCanonicalizer_ConcurrentRace(t *testing.T) {
 	c := DefaultDeterministicPromptCanonicalizer()
 
@@ -353,7 +330,6 @@ func TestDeterministicPromptCanonicalizer_ConcurrentRace(t *testing.T) {
 		go func(iter int) {
 			defer wg.Done()
 
-			// Run CanonicalizePromptMessages
 			outMsgs, sortedTools, stats := c.CanonicalizePromptMessages(messages, tools)
 			if len(outMsgs) != len(messages) {
 				t.Errorf("goroutine %d: outMsgs len = %d, want 5", iter, len(outMsgs))
@@ -368,7 +344,6 @@ func TestDeterministicPromptCanonicalizer_ConcurrentRace(t *testing.T) {
 				t.Errorf("goroutine %d: breakpoint index = %d, want 2", iter, stats.CacheBreakpointIndex)
 			}
 
-			// Run CanonicalizePromptOrder
 			ordered := CanonicalizePromptOrder(messages)
 			if len(ordered) != len(messages) {
 				t.Errorf("goroutine %d: ordered len = %d, want 5", iter, len(ordered))
@@ -379,8 +354,6 @@ func TestDeterministicPromptCanonicalizer_ConcurrentRace(t *testing.T) {
 	wg.Wait()
 }
 
-// TestDeterministicPromptCanonicalizer_StablePrefixHash verifies that two sessions with different
-// dynamic conversation turns (Tier 4) or varying timestamp strings produce identical StablePrefixHash for Tiers 1-3.
 func TestDeterministicPromptCanonicalizer_StablePrefixHash(t *testing.T) {
 	c := DeterministicPromptCanonicalizer{
 		StripTimestamps: true,
@@ -402,7 +375,6 @@ func TestDeterministicPromptCanonicalizer_StablePrefixHash(t *testing.T) {
 		},
 	}
 
-	// Session A: has date A, session ID A, dynamic turn A
 	sessionA := []agent.Message{
 		{
 			Role: agent.RoleSystem,
@@ -428,8 +400,6 @@ func TestDeterministicPromptCanonicalizer_StablePrefixHash(t *testing.T) {
 		},
 	}
 
-	// Session B: has date B, session ID B, completely different dynamic turns in Tier 4
-	// and tools in reverse order
 	toolsReverse := []responsesTool{tools[1], tools[0]}
 	sessionB := []agent.Message{
 		{
@@ -474,7 +444,6 @@ func TestDeterministicPromptCanonicalizer_StablePrefixHash(t *testing.T) {
 		t.Fatalf("StablePrefixHash mismatch:\nhashA = %s\nhashB = %s", hashA, hashB)
 	}
 
-	// Verify through CanonicalizePromptMessages stats as well
 	outA, _, statsA := c.CanonicalizePromptMessages(sessionA, tools)
 	outB, _, statsB := c.CanonicalizePromptMessages(sessionB, toolsReverse)
 
@@ -492,7 +461,6 @@ func TestDeterministicPromptCanonicalizer_StablePrefixHash(t *testing.T) {
 		t.Errorf("statsB.VolatileElementsHoisted = 0, want > 0")
 	}
 
-	// Verify volatile elements were hoisted into Tier 4 (user message)
 	var foundVolatileA, foundVolatileB bool
 	for _, m := range outA {
 		if c.ClassifyMessage(m) == Tier4DynamicHistory && strings.Contains(m.Content, "Today's date is") {
@@ -514,8 +482,6 @@ func TestDeterministicPromptCanonicalizer_StablePrefixHash(t *testing.T) {
 	}
 }
 
-// TestDeterministicPromptCanonicalizer_ConversationPreservation verifies that user/assistant
-// conversation turn order in Tier 4 is strictly preserved even when jumbled with prefix tiers.
 func TestDeterministicPromptCanonicalizer_ConversationPreservation(t *testing.T) {
 	c := DeterministicPromptCanonicalizer{}
 
@@ -556,8 +522,6 @@ func TestDeterministicPromptCanonicalizer_ConversationPreservation(t *testing.T)
 	}
 }
 
-// TestDeterministicPromptCanonicalizer_EnforceBlockAlignment verifies that 1024-token
-// boundary padding ensures PrefixTokensEstimate is an exact multiple of 1024.
 func TestDeterministicPromptCanonicalizer_EnforceBlockAlignment(t *testing.T) {
 	cAligned := DeterministicPromptCanonicalizer{
 		EnforceBlockAlignment: true,
@@ -582,16 +546,12 @@ func TestDeterministicPromptCanonicalizer_EnforceBlockAlignment(t *testing.T) {
 	if statsAligned.PrefixTokensEstimate < 1024 {
 		t.Fatalf("aligned prefix tokens < 1024: %d", statsAligned.PrefixTokensEstimate)
 	}
-	// Verify that padding was added to the prefix message
 	if len(outAligned[0].Content) <= len(messages[0].Content) {
 		t.Fatalf("padding was not appended to prefix message: len got %d, want > %d",
 			len(outAligned[0].Content), len(messages[0].Content))
 	}
 }
 
-// TestPromptOrdering_Tiers1Through5 verifies that messages arriving out of order are sorted into canonical Tiers 1-5:
-// Tier 1 (Static System Instructions) -> Tier 2 (Static Tool Declarations) ->
-// Tier 3 (Static Project Rules) -> Tier 4 (Static Repo Context) -> Tier 5 (Ephemeral Dynamic Turns).
 func TestPromptOrdering_Tiers1Through5(t *testing.T) {
 	c := DefaultDeterministicPromptCanonicalizer()
 
@@ -650,7 +610,6 @@ func TestPromptOrdering_Tiers1Through5(t *testing.T) {
 		}
 	}
 
-	// CanonicalizePromptOrder produces the exact same message ordering
 	orderedMsgs := CanonicalizePromptOrder(messages)
 	if len(orderedMsgs) != len(outMsgs) {
 		t.Fatalf("CanonicalizePromptOrder len = %d, want %d", len(orderedMsgs), len(outMsgs))
@@ -663,8 +622,6 @@ func TestPromptOrdering_Tiers1Through5(t *testing.T) {
 	}
 }
 
-// TestPromptOrdering_PreservesConversationChronology verifies that conversation turns within
-// Tier 5 preserve their exact chronological sequence even when interleaved with prefix tiers.
 func TestPromptOrdering_PreservesConversationChronology(t *testing.T) {
 	c := DefaultDeterministicPromptCanonicalizer()
 
@@ -719,8 +676,6 @@ func TestPromptOrdering_PreservesConversationChronology(t *testing.T) {
 	}
 }
 
-// TestPromptOrdering_PrefixHashStability verifies that two sessions with different dynamic conversation
-// turns produce the exact same StablePrefixHash for Tiers 1-4.
 func TestPromptOrdering_PrefixHashStability(t *testing.T) {
 	c := DefaultDeterministicPromptCanonicalizer()
 
@@ -729,7 +684,6 @@ func TestPromptOrdering_PrefixHashStability(t *testing.T) {
 		{Name: "compute_metric", Type: "function", Description: "Compute metric"},
 	}
 
-	// Tools in reverse order for Session B
 	toolsB := []responsesTool{
 		toolsA[1],
 		toolsA[0],
@@ -742,14 +696,12 @@ func TestPromptOrdering_PrefixHashStability(t *testing.T) {
 		{Role: agent.RoleSystem, Content: "# Workspace Context\nDirectory Structure:\ncmd/\ninternal/engine/"},
 	}
 
-	// Session 1 has dynamic turns about caching
 	session1 := append([]agent.Message{}, sharedStaticTiers...)
 	session1 = append(session1,
 		agent.Message{Role: agent.RoleUser, Content: "How do prefix cache hits work?"},
 		agent.Message{Role: agent.RoleAssistant, Content: "They reuse the KV-cache of invariant prefix tokens."},
 	)
 
-	// Session 2 has dynamic turns about kernel scheduling
 	session2 := append([]agent.Message{}, sharedStaticTiers...)
 	session2 = append(session2,
 		agent.Message{Role: agent.RoleUser, Content: "Explain vDSO system calls."},
@@ -779,8 +731,6 @@ func TestPromptOrdering_PrefixHashStability(t *testing.T) {
 	}
 }
 
-// TestPromptOrdering_ToolAlphabeticalCanonicalization verifies that tools declared in arbitrary order
-// are sorted canonically by name.
 func TestPromptOrdering_ToolAlphabeticalCanonicalization(t *testing.T) {
 	c := DefaultDeterministicPromptCanonicalizer()
 
@@ -794,7 +744,6 @@ func TestPromptOrdering_ToolAlphabeticalCanonicalization(t *testing.T) {
 
 	wantOrder := []string{"alpha_tool", "beta_tool", "delta_tool", "omega_tool", "zebra_tool"}
 
-	// 1. Direct CanonicalizeTools
 	sorted := CanonicalizeTools(tools)
 	if len(sorted) != len(wantOrder) {
 		t.Fatalf("sorted tools len = %d, want %d", len(sorted), len(wantOrder))
@@ -805,7 +754,6 @@ func TestPromptOrdering_ToolAlphabeticalCanonicalization(t *testing.T) {
 		}
 	}
 
-	// 2. CanonicalizePromptMessages
 	msgs := []agent.Message{
 		{Role: agent.RoleSystem, Content: "You are an assistant."},
 	}
@@ -819,7 +767,6 @@ func TestPromptOrdering_ToolAlphabeticalCanonicalization(t *testing.T) {
 		}
 	}
 
-	// 3. ToolDef canonicalization
 	toolDefs := []agent.ToolDef{
 		{Function: agent.ToolDefFunction{Name: "zebra_tool"}},
 		{Function: agent.ToolDefFunction{Name: "beta_tool"}},
@@ -845,8 +792,6 @@ func TestPromptOrdering_ToolAlphabeticalCanonicalization(t *testing.T) {
 	}
 }
 
-// TestPromptOrdering_TimestampHoisting verifies that injected dynamic timestamps (Today is 2026-09-07...)
-// are stripped/hoisted from Tier 1 so prefix cache hit rate is preserved.
 func TestPromptOrdering_TimestampHoisting(t *testing.T) {
 	c := DefaultDeterministicPromptCanonicalizer()
 
@@ -895,7 +840,6 @@ func TestPromptOrdering_TimestampHoisting(t *testing.T) {
 	outA, _, statsA := c.CanonicalizePromptMessages(sessionA, nil)
 	outB, _, statsB := c.CanonicalizePromptMessages(sessionB, nil)
 
-	// Tier 1 in both sessions must have timestamps stripped
 	tier1A := outA[0].Content
 	tier1B := outB[0].Content
 
@@ -906,12 +850,10 @@ func TestPromptOrdering_TimestampHoisting(t *testing.T) {
 		t.Errorf("session B Tier 1 still contains volatile ephemera: %q", tier1B)
 	}
 
-	// Tier 1 must now be byte-identical between session A and session B
 	if tier1A != tier1B {
 		t.Errorf("Tier 1 not identical between sessions:\nTier1A: %q\nTier1B: %q", tier1A, tier1B)
 	}
 
-	// Timestamps must be hoisted to Tier 5 (user message)
 	lastMsgA := outA[len(outA)-1].Content
 	lastMsgB := outB[len(outB)-1].Content
 
@@ -929,7 +871,6 @@ func TestPromptOrdering_TimestampHoisting(t *testing.T) {
 		t.Errorf("statsB.VolatileElementsHoisted = 0, want > 0")
 	}
 
-	// Prefix hashes over Tiers 1-4 must be identical despite different dates/sessions
 	if statsA.StablePrefixHash == "" {
 		t.Fatalf("statsA.StablePrefixHash is empty")
 	}

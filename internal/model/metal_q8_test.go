@@ -2,13 +2,6 @@
 
 package model
 
-// metal_q8_test.go — correctness + perf gates for the Metal Q8_0 dequant-GEMV/GEMM
-// (internal/metalgemm/q8.m). The GPU kernels dequant-dot the SAME int8 codes + block scales the CPU
-// Q8 paths read, so the two must agree up to GPU vs CPU reduction-order differences. GEMV is the
-// missing primitive for the GPU-resident GDN decode forward (#67); GEMM is the missing primitive for
-// Qwen3.6's Q8-minority prefill projections (#1087), which are reordered for qwen35 and kept out of
-// raw-q4_k residency.
-
 import (
 	"fmt"
 	"testing"
@@ -16,11 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 )
 
-// TestMetalQ8GemvMatchesCPU holds the GPU Q8 GEMV to the CPU qMatRows on the SAME quantized
-// activation: the weight (random f32 → quantizeQ8) and the activation (quantizeVecQ8) feed both
-// paths, so the only divergence is the GPU's per-row simd_sum order vs the CPU's sequential
-// per-block float accumulate — cosine ~1.0. A wiring bug (wrong stride, unsigned code read, scale
-// mis-index) diverges O(1).
 func TestMetalQ8GemvMatchesCPU(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
@@ -54,10 +42,6 @@ func TestMetalQ8GemvMatchesCPU(t *testing.T) {
 	}
 }
 
-// TestMetalQ8GemvGroupMatchesSingle verifies GEMVGroupQ8 (n weights sharing one activation, one
-// command buffer) returns the same result as a single GEMV per weight — the gate for batching the
-// GDN in_proj quad into one command buffer. Different out dims exercise the per-weight y-offset
-// packing. Same kernel + inputs, so the results are bit-identical.
 func TestMetalQ8GemvGroupMatchesSingle(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
@@ -97,9 +81,6 @@ func TestMetalQ8GemvGroupMatchesSingle(t *testing.T) {
 	t.Logf("GEMVGroupQ8 matches single GEMV across %d weights (outs=%v)", len(ws), outs)
 }
 
-// TestMetalQ8GemmMatchesCPU holds the batched Metal Q8 prefill GEMM to the CPU Q8 prefill GEMM
-// on the same quantized activation panel. This is issue #1087's missing primitive: the Q8-minority
-// projections in the resident-Q4_K prefill path can run on the GPU instead of falling back to CPU.
 func TestMetalQ8GemmMatchesCPU(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
@@ -133,9 +114,6 @@ func TestMetalQ8GemmMatchesCPU(t *testing.T) {
 	}
 }
 
-// TestMetalQ8GemmGroupMatchesSingles verifies GEMMGroupQ8 (n weights sharing one activation panel,
-// one command buffer) returns the same panels as a single GEMM per weight. Different output sizes
-// exercise the token-major y-offset packing used by the Qwen3.6 linear_attn in-proj group.
 func TestMetalQ8GemmGroupMatchesSingles(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
@@ -174,8 +152,6 @@ func TestMetalQ8GemmGroupMatchesSingles(t *testing.T) {
 	t.Logf("GEMMGroupQ8 matches single GEMM across %d weights (outs=%v P=%d)", len(ws), outs, P)
 }
 
-// TestMetalQ8GemmDispatchMatchesCPU proves the model-level dispatcher used by the resident-Q4_K
-// prefill path uploads/caches Q8-minority weights and returns the same panel shape as CPU qGemm8.
 func TestMetalQ8GemmDispatchMatchesCPU(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
@@ -201,11 +177,6 @@ func TestMetalQ8GemmDispatchMatchesCPU(t *testing.T) {
 	}
 }
 
-// BenchmarkMetalQ8Gemv reports the GPU Q8 GEMV throughput at hidden size, to compare against the
-// CPU qMatRows (~23 GB/s int8 SDOT on the M3 Pro) and the q4_k GPU GEMV. A lone GEMV is launch-bound
-// (one commit→wait per dispatch), so the win for the GDN projections is the grouped/resident path,
-// not this isolated call — but the steady kernel rate here is the headroom the resident forward
-// captures.
 func BenchmarkMetalQ8Gemv(b *testing.B) {
 	if !metalgemm.Available() {
 		b.Skip("no Metal device available")
@@ -230,10 +201,6 @@ func BenchmarkMetalQ8Gemv(b *testing.B) {
 	}
 }
 
-// BenchmarkMetalQ8GemmPSweep is the #1087 perf witness for the Q8-minority prefill path:
-// full-attn q/k and Qwen3.6 linear_attn.* now have a batched Metal GEMM instead of CPU qGemm8.
-// It uses the hidden-size square shape common to q/k-style projections and sweeps prompt length
-// so the Mac run can distinguish tiny-prompt launch cost from agentic-length prefill throughput.
 func BenchmarkMetalQ8GemmPSweep(b *testing.B) {
 	if !metalgemm.Available() {
 		b.Skip("no Metal device available")

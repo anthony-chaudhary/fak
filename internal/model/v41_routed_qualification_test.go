@@ -6,8 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// These recorders exercise the production binding functions, not CUDA math.
-// Method presence deliberately advertises deferred support in every case.
 type v41NamedDeferredQualificationRecorder struct {
 	*v41RoutedIDTestBackend
 	name   string

@@ -11,11 +11,6 @@ import (
 	"testing"
 )
 
-// Independent scalar witness for the model.py 4dd75a8b / kernel.py 517ef625
-// equations. It decodes the fixture bytes itself and does not call production
-// row/linear/FP8/RMSNorm/RoPE/mHC/router/attention/head helpers. This oracle
-// binds gate temperature to 1, the reference default; FAK has no such field.
-// This is reduced-fixture CPU math evidence, not checkpoint or GPU parity.
 type dsparkOracle struct {
 	cfg             Config
 	weights         map[string]tinySTTensor
@@ -49,7 +44,6 @@ func dsparkOE4(code byte) float32 {
 	return sign * float32(math.Ldexp(1+float64(mant)/8, exp-7))
 }
 
-// Exhaustive nearest-code search, independent of the production binary search.
 func dsparkOQuant(x []float32) []float32 {
 	out := make([]float32, len(x))
 	for start := 0; start < len(x); start += 32 {
@@ -544,7 +538,6 @@ func TestV41DSparkIndependentScalarOracle(t *testing.T) {
 		}
 	})
 	o.cfg = f.cfg
-	// Read-only scalar input copies; production outputs never supply the oracle.
 	embedding := f.model.tensor("model.embed_tokens.weight")
 	for i := range embedding {
 		embedding[i] = dsparkOBF(float32((i*7+i/64)%23-11) / 16)
@@ -604,7 +597,6 @@ func TestV41DSparkIndependentScalarOracle(t *testing.T) {
 			t.Fatalf("token%d got%d want%d", i, got.Proposed[i], want.tokens[i])
 		}
 	}
-	// Mutation controls must be numerically visible, not merely different code.
 	for stage := 0; stage < 3; stage++ {
 		bad := o.forward(1, stage, false, false)
 		if dsparkODistance(want.hidden, bad.hidden) < 1e-3 || dsparkODistance(want.logits, bad.logits) < 1e-4 {
@@ -619,7 +611,6 @@ func TestV41DSparkIndependentScalarOracle(t *testing.T) {
 	if dsparkODistance(want.logits, noHead.logits) < 1e-3 {
 		t.Fatal("nonzero shared head is invisible")
 	}
-	// Same lineage alone cannot admit an incomplete context ring.
 	for stage := 0; stage < 3; stage++ {
 		saved := f.ring[stage][0]
 		f.ring[stage][0] = nil

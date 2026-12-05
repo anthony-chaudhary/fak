@@ -1,16 +1,10 @@
 package model
 
-// quant_capability_load_test.go — witness for the #12983 post-load fail-closed quant gate. Pure
-// Go, no build tags: the gate is backend-agnostic bookkeeping over m.kqw, so it is fully
-// exercised on any host (darwin/amd64/linux) without a Metal device.
-
 import (
 	"strings"
 	"testing"
 )
 
-// quantFixture builds a *Model whose kqw store holds n tensors of each named kind. raw length is
-// a caller-chosen byte count so tests can pin byte-based ordering.
 func quantFixture(t *testing.T, entries []struct {
 	kind  kQuantKind
 	n     int
@@ -29,8 +23,6 @@ func quantFixture(t *testing.T, entries []struct {
 	return m
 }
 
-// fixtureTypes is the shared #12983 shape: IQ3_XXS x3 (unsupported on metal, large), IQ2_S x2
-// (unsupported on metal, small), Q6_K x1 (supported on metal, large-ish).
 func fixtureTypes() []struct {
 	kind  kQuantKind
 	n     int
@@ -126,7 +118,6 @@ func TestQuantKindCensusSortsByBytesDesc(t *testing.T) {
 			t.Fatalf("census not sorted by Bytes desc at row %d: %+v", i, census)
 		}
 	}
-	// IQ3_XXS (3*4096=12288) > Q6_K (8192) > IQ2_S (2*512=1024). Pin the exact order.
 	want := []string{"IQ3_XXS", "Q6_K", "IQ2_S"}
 	for i, name := range want {
 		if census[i].Name != name {
@@ -135,12 +126,6 @@ func TestQuantKindCensusSortsByBytesDesc(t *testing.T) {
 	}
 }
 
-// TestAllKQuantKindsIsExhaustive guards the census against a new kQuantKind being added to the
-// const block in quant_kquant.go but omitted from allKQuantKinds. Without it, an undeclared kind
-// would be silently misclassified (refused on "cpu", where every declared kind is servable) and
-// mislabelled by String()'s default "Q5_K" arm. Go cannot enumerate a const block, so this pins
-// the count explicitly: adding a kind MUST update both the const block and allKQuantKinds.
-//
 // fak-test:runtime fast est=1ms
 func TestAllKQuantKindsIsExhaustive(t *testing.T) {
 	const wantKinds = 15 // kindQ5K..kindIQ4NL, quant_kquant.go
@@ -157,8 +142,6 @@ func TestAllKQuantKindsIsExhaustive(t *testing.T) {
 			t.Errorf("kind %d String() = %q via the default arm; it is not kindQ5K and is likely missing from String()", k, got)
 		}
 	}
-	// The immediately-following value after the declared range must NOT be treated as a real kind,
-	// so a sentinel (and any future kind) can never be laundered into a servable verdict.
 	if isDeclaredKQuantKind(kindIQ4NL + 1) {
 		t.Error("isDeclaredKQuantKind(kindIQ4NL+1) = true, want false (out-of-range sentinel must fail closed)")
 	}
@@ -166,13 +149,8 @@ func TestAllKQuantKindsIsExhaustive(t *testing.T) {
 
 // fak-test:runtime fast est=1ms
 func TestQuantKindHasResidentKernelMetalSet(t *testing.T) {
-	// Device kernels on Metal: only Q6_K / Q2_K.
 	metalDevice := []kQuantKind{kindQ6K, kindQ2K}
-	// Bounded host CPU on the Metal arm (SDOT Q5_K/Q6_K + small-block Q2_K/Q4_0/Q8_0): servable.
 	metalBoundedHost := []kQuantKind{kindQ5K, kindQ8_0, kindQ4_0}
-	// No device kernel AND no bounded host path: the #12983 first-turn hazard. IQ4_NL is included
-	// deliberately: trunk declares it but this tree has no dispatch evidence for it, so the gate
-	// fails closed until witnessed.
 	metalUnsupported := []kQuantKind{kindIQ3XXS, kindIQ2S, kindIQ1S, kindQ3K, kindIQ4XS, kindIQ2XXS, kindIQ2XS, kindIQ1M, kindIQ3S, kindIQ4NL}
 	for _, k := range metalDevice {
 		if !QuantKindHasResidentKernel("metal", k) {
@@ -205,11 +183,6 @@ func TestQuantKindHasResidentKernelMetalSet(t *testing.T) {
 	}
 }
 
-// TestQuantCapabilityBoundedTurnOnMetalSupportedBands pins the other side of the gate: a loaded
-// model whose retained bulk is entirely device-kernel or bounded-host kinds must be admitted on
-// Metal — its first turn is bounded, so the gate must not over-refuse the GLM-5.2-style mixed
-// Q5_K/Q6_K expert checkpoint.
-//
 // fak-test:runtime fast est=1ms
 func TestQuantCapabilityBoundedTurnOnMetalSupportedBands(t *testing.T) {
 	kinds := []struct {

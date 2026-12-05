@@ -7,15 +7,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// SpeculativeBatchConfig defines the decoupled batching parameters for primary prompt chunking
-// and speculative draft verification.
 type SpeculativeBatchConfig struct {
 	// UBatchSize is the primary chunk size for prompt evaluation (e.g. 1024).
 	UBatchSize int `json:"ubatch_size"`
 
-	// SpecDraftUBatchSize is the decoupled micro-batch size for speculative draft verification (e.g. 256 or 512).
-	// Speculative verification runs are constrained to this fixed dimension to prevent
-	// driver timeouts and CUDA graph capture invalidation.
 	SpecDraftUBatchSize int `json:"spec_draft_ubatch_size"`
 
 	// MaxContextLength is the maximum supported context window length (e.g. 262144 for >200K tokens).
@@ -31,8 +26,6 @@ type SpeculativeBatchConfig struct {
 	MaxTokensPerReq int `json:"max_tokens_per_req,omitempty"`
 }
 
-// DefaultSpeculativeBatchConfig returns safe production defaults with 1024-token primary
-// prompt chunking, 512-token decoupled speculative micro-batching, and 256K max context length.
 func DefaultSpeculativeBatchConfig() SpeculativeBatchConfig {
 	return SpeculativeBatchConfig{
 		UBatchSize:          1024,
@@ -111,8 +104,6 @@ type PromptChunkDispatch struct {
 	CaptureKey compute.GraphCaptureKey `json:"capture_key"`
 }
 
-// SpeculativeDraftDispatch represents one micro-batch dispatch for verifying speculative draft tokens.
-// The execution dimension is decoupled from prompt chunking and fixed to SpecDraftUBatchSize.
 type SpeculativeDraftDispatch struct {
 	Index          int                     `json:"index"`
 	DraftOffset    int                     `json:"draft_offset"`
@@ -178,8 +169,6 @@ func (cfg SpeculativeBatchConfig) PlanPromptChunks(totalPromptTokens int, startP
 	return chunks, nil
 }
 
-// PlanSpeculativeVerification plans speculative draft verification dispatches using SpecDraftUBatchSize.
-// Each dispatch is decoupled from prompt chunking and mapped to the stable speculative capture dimension.
 func (cfg SpeculativeBatchConfig) PlanSpeculativeVerification(draftTokens int, basePos int) ([]SpeculativeDraftDispatch, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -233,8 +222,6 @@ func (cfg SpeculativeBatchConfig) PlanSpeculativeVerification(draftTokens int, b
 	return dispatches, nil
 }
 
-// SchedulerLimits defines the physical runtime scheduling constraints for speculative decoding
-// and prefill execution.
 type SchedulerLimits struct {
 	// MaxActiveSeqs is the maximum number of active sequences allowed in a batch (N_seq <= MaxActiveSeqs).
 	MaxActiveSeqs int `json:"max_active_seqs"`
@@ -292,8 +279,6 @@ type SpeculativeShape struct {
 	// NumSequences is the number of active sequences (N_seq).
 	NumSequences int `json:"num_sequences"`
 
-	// TokensPerSeq specifies the decode token count (K_i + 1) for each individual sequence.
-	// When omitted or empty, MaxTokensPerSeq or uniform distribution is assumed.
 	TokensPerSeq []int `json:"tokens_per_seq,omitempty"`
 
 	// MaxTokensPerSeq is the maximum decode tokens (K + 1) across sequences in this shape.
@@ -335,8 +320,6 @@ func (s SpeculativeShape) EffectiveTotalTokens() int {
 	return s.DecodeTokens() + s.PrefillTokens
 }
 
-// ValidateSchedulerReachable checks whether shape can be physically produced by a real mixed decode/prefill
-// step under the given scheduler limits, rejecting synthetic impossible shapes.
 func ValidateSchedulerReachable(shape SpeculativeShape, limits SchedulerLimits) error {
 	if err := limits.Validate(); err != nil {
 		return fmt.Errorf("scheduler limits invalid: %w", err)
@@ -424,8 +407,6 @@ func ValidateSchedulerReachable(shape SpeculativeShape, limits SchedulerLimits) 
 	return nil
 }
 
-// DeriveProfileShapes generates candidate execution shapes derived strictly from scheduler constraints,
-// guaranteeing every produced shape is scheduler-reachable.
 func DeriveProfileShapes(limits SchedulerLimits) []SpeculativeShape {
 	if err := limits.Validate(); err != nil {
 		return nil
@@ -527,8 +508,6 @@ func DeriveProfileShapes(limits SchedulerLimits) []SpeculativeShape {
 	return shapes
 }
 
-// GenerateProfileShapes generates candidate execution shapes for this configuration,
-// ensuring every produced shape is guaranteed to be scheduler-reachable.
 func (cfg SpeculativeBatchConfig) GenerateProfileShapes() []SpeculativeShape {
 	return DeriveProfileShapes(cfg.SchedulerLimits())
 }
@@ -544,8 +523,6 @@ type DeepContextExecutionPlan struct {
 	SchedulerReachable bool                       `json:"scheduler_reachable"`
 }
 
-// SpeculativeBatchPlan describes an adjudicated speculative batch execution plan stamped with
-// its selected profile shape and verified reachability.
 type SpeculativeBatchPlan struct {
 	Shape              SpeculativeShape           `json:"shape"`
 	SchedulerReachable bool                       `json:"scheduler_reachable"`
@@ -565,8 +542,6 @@ type SpeculativeBatchReceipt struct {
 	CaptureKey         compute.GraphCaptureKey `json:"capture_key"`
 }
 
-// PlanSpeculativeBatch plans a speculative batch for a given shape, verifying reachability
-// and stamping SchedulerReachable: true.
 func (cfg SpeculativeBatchConfig) PlanSpeculativeBatch(shape SpeculativeShape) (*SpeculativeBatchPlan, error) {
 	limits := cfg.SchedulerLimits()
 	if err := ValidateSchedulerReachable(shape, limits); err != nil {
@@ -604,8 +579,6 @@ func (cfg SpeculativeBatchConfig) PlanSpeculativeBatch(shape SpeculativeShape) (
 	}, nil
 }
 
-// PlanDeepContextExecution decomposes a deep-context request into primary prompt chunks
-// (bounded by UBatchSize) and decoupled speculative verification micro-batches (bounded by SpecDraftUBatchSize).
 func (cfg SpeculativeBatchConfig) PlanDeepContextExecution(promptTokens int, draftTokens int, startPos int) (*DeepContextExecutionPlan, error) {
 	promptChunks, err := cfg.PlanPromptChunks(promptTokens, startPos)
 	if err != nil {

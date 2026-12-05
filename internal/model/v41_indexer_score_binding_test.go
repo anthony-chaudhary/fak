@@ -9,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The wrapper adds a real execution domain while preserving the tensors'
-// outer backend identity. Its inner CPU recorder is also the no-owner control.
 type v41BorrowScoreBackend struct {
 	*v41ScoreTestBackend
 	owner *sync.Mutex
@@ -24,8 +22,6 @@ func newV41BorrowScoreBackend() *v41BorrowScoreBackend {
 
 func (b *v41BorrowScoreBackend) ForwardExecutionOwner() *sync.Mutex { return b.owner }
 
-// These are CPU execution/ownership and host-copy witnesses, not GPU timing.
-// The estimate remains unmeasured until the separately authorized test run.
 // fak-test:runtime medium est=5s lane=default
 func TestV41IndexerScoreBinding(t *testing.T) {
 	fixture := func(t *testing.T) (*Model, *Session, *v41BorrowScoreBackend, *v41ProjScratch) {
@@ -104,10 +100,6 @@ func TestV41IndexerScoreBinding(t *testing.T) {
 		}
 		run := func(prepared bool) {
 			assertRetired()
-			// Free retains managed history for double-free diagnostics. Clear
-			// only fully retired history at this fixture's batch boundary so
-			// sequential arms cannot cross different map-growth thresholds.
-			// Ownership checks remain active throughout every scored query.
 			clear(b.managed)
 			b.calls = b.calls[:0]
 			var panel []float32
@@ -214,9 +206,6 @@ func TestV41IndexerScoreBinding(t *testing.T) {
 
 	for _, when := range []string{"projection", "health", "runtime-admission", "query-upload"} {
 		for _, mutation := range []string{"callback", "model", "backend", "epoch"} {
-			// Changing backend identity during the query upload already causes
-			// the unchanged query-tensor check to fail before key use. Exercise
-			// backend revocation at the other three boundaries instead.
 			if when == "query-upload" && mutation == "backend" {
 				continue
 			}
@@ -285,8 +274,6 @@ func TestV41IndexerScoreBinding(t *testing.T) {
 					b.afterQueryUpload = mutate
 				}
 				_, err := m.v41IndexRowsWithPreparedBinding(0, 3, q, hidden, keys[:2], project, binding, health, nil, prefix, &borrow)
-				// A changed backend preserves the ordinary core's original captured
-				// operation. Its normal tensor-identity check rejects the new uploads.
 				if (mutation == "backend") != (err != nil) || !borrow.revoked || borrow.valid() || newCalls != 0 || mutations != 1 || uploads != 1 ||
 					b.healthCalls != before+2 || b.dispatchCount != dispatch+1 || other.healthCalls != 0 || other.dispatchCount != 0 || !reflect.DeepEqual(prefix, original) {
 					t.Fatalf("revocation changed call/refusal semantics: err=%v probes=%d dispatch=%d uploads=%d", err, b.healthCalls-before, b.dispatchCount-dispatch, uploads)
@@ -333,8 +320,6 @@ func TestV41IndexerScoreBinding(t *testing.T) {
 			&retained[0] == &prefix[0] || !reflect.DeepEqual(retained, prefix) {
 			t.Fatalf("late revocation must allocate one exact frozen prefix, allocations=%g", late)
 		}
-		// The sole new owned allocation is exactly the visible prefix. Its
-		// capacity plus the one original panel is the measured storage bound.
 		if cap(retained)+cap(panel) > 2*cap(panel) {
 			t.Fatal("observed prefix storage exceeded the exceptional two-panel bound")
 		}

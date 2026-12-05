@@ -1,9 +1,5 @@
 //go:build vulkan && (windows || linux) && cgo
 
-// Physical opt-in witness on any Vulkan device (Halo 8060S or a discrete card):
-// FAK_VULKAN_REQUIRE_DEVICE=1 go test -tags vulkan ./internal/model -run '^TestV41DeviceExpertSumVulkan$' -count=1 -timeout=5m
-// The backend is process-shared, so this witness runs serially.
-
 package model
 
 import (
@@ -67,7 +63,6 @@ func TestV41DeviceExpertSumVulkan(t *testing.T) {
 			t.Fatalf("trial %d: device shared add differs from host bits", trial)
 		}
 	}
-	// Subnormal operands: report, and bound, a flush-to-zero difference.
 	sub := [][]float32{{math.Float32frombits(1), math.Float32frombits(3), 1}, {math.Float32frombits(2), -math.Float32frombits(3), 2}}
 	picks := []routePick{{expert: 1}, {expert: 0}}
 	want, _ := v41FullRoutedSum(0, picks, sub, 3)

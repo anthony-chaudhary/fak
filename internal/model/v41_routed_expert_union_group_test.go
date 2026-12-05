@@ -6,11 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41UnionGroupWitness adds the grouped-union capability to the grouped cohort witness.
-// Project loops the CPU reference MatMul one row at a time, so each row's output equals the
-// per-row arm bit for bit, while the counters record one call per (weight, projection).
-// Gather delegates to the witness row-log gather. Supported=false keeps the interface
-// present but declines admission, which must leave the cohort on the per-row arm.
 type v41UnionGroupWitness struct {
 	*v41GroupedCohortWitness
 	supported bool
@@ -55,7 +50,6 @@ func (b *v41UnionGroupWitness) totalProjects() int {
 	return n
 }
 
-// v41UnionExpert builds one expert's gate/up/down handles, each a distinct live buffer.
 func v41UnionExpert(t *testing.T, H, I, seed int) [3]compute.Tensor {
 	return [3]compute.Tensor{
 		compute.NewQ4K(compute.Default(), []int{I, H}, buildRawQ4K(t, I, H, seed)),
@@ -64,7 +58,6 @@ func v41UnionExpert(t *testing.T, H, I, seed int) [3]compute.Tensor {
 	}
 }
 
-// v41UnionRun drives the cohort with union options: one triple and one input key per row.
 func v41UnionRun[B interface {
 	compute.Backend
 	compute.V41DeferredStatusBackend
@@ -84,7 +77,6 @@ func v41UnionRun[B interface {
 	return got
 }
 
-// Scenario: eight rows on expert A, four on expert B, one singleton on expert C.
 // fak-test:runtime fast est=500ms lane=default
 func TestV41RoutedExpertGroupUnionBitIdenticalToPerRowArm(t *testing.T) {
 	const H, I = 256, 256
@@ -109,7 +101,6 @@ func TestV41RoutedExpertGroupUnionBitIdenticalToPerRowArm(t *testing.T) {
 		weights[r] = float32(r+1) / 8
 	}
 
-	// Absent interface: the union arm declines and every row takes the per-row path.
 	control := newV41GroupedCohortWitness()
 	want := v41UnionRun(t, control, m, triples, inputs, weights)
 
@@ -124,17 +115,14 @@ func TestV41RoutedExpertGroupUnionBitIdenticalToPerRowArm(t *testing.T) {
 			t.Fatalf("row %d differs bitwise from the per-row arm", r)
 		}
 	}
-	// Non-vacuity: the union arm engaged for the 8- and 4-row runs (3 projections each).
 	if p := present.totalProjects(); p != 6 {
 		t.Fatalf("group projections=%d, want 6 (two runs x gate/up/down)", p)
 	}
-	// The singleton tail keeps the scalar kernel: gate, up and down, one MatMul each.
 	if len(present.matmulInputs) != 3 {
 		t.Fatalf("scalar MatMul count=%d on the union arm, want 3 (singleton tail only)", len(present.matmulInputs))
 	}
 }
 
-// A run of eight rows sharing one expert is one grouped chunk: one projection per weight.
 // fak-test:runtime fast est=300ms lane=default
 func TestV41RoutedExpertGroupUnionProjectsOncePerRun(t *testing.T) {
 	const H, I = 256, 256
@@ -166,7 +154,6 @@ func TestV41RoutedExpertGroupUnionProjectsOncePerRun(t *testing.T) {
 	}
 }
 
-// When the capability declines, the union arm must make no group calls and match the control.
 // fak-test:runtime fast est=300ms lane=default
 func TestV41RoutedExpertGroupUnionUnsupportedMakesNoGroupCalls(t *testing.T) {
 	const H, I = 256, 256

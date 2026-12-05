@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// Keep projection casts in the independent full oracle even when its negative
-// control omits normalization. This never calls the production BF16 helper.
 func v41LatentNormOracleBF16(values []float32) []float32 {
 	out := make([]float32, len(values))
 	for i, value := range values {
@@ -16,8 +14,6 @@ func v41LatentNormOracleBF16(values []float32) []float32 {
 	return out
 }
 
-// Owner boundaries only: callback arithmetic/ABI and GPU qualification are not
-// changed. Runtime estimate is unmeasured.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=1s lane=default
 func TestV41LatentNormBF16Boundaries(t *testing.T) {
@@ -62,8 +58,6 @@ func TestV41LatentNormBF16Boundaries(t *testing.T) {
 			if err := tc.call(m, input, nil); err != nil {
 				t.Fatal(err)
 			}
-			// Odd midpoint projection rounds to 1.015625, then the signed gains
-			// multiply the F32 normalized value before its BF16 copyback.
 			check(t, input, fill(tc.width, 0.337890625, 0.67578125, -0.337890625, -0.67578125))
 
 			negativeZero := math.Float32frombits(0x80000000)

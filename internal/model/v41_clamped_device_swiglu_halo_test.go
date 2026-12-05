@@ -1,8 +1,5 @@
 //go:build vulkan && (windows || linux) && cgo
 
-// Run with: FAK_VULKAN_REQUIRE_DEVICE=1 FAK_VULKAN_DISPATCH_PROFILE=1 go test -tags vulkan ./internal/model -run '^TestV41ClampedDeviceSwiGLUHalo$' -count=1 -timeout=5m
-// The Vulkan backend is process-shared; run this physical witness serially.
-
 package model
 
 import (
@@ -15,8 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Embedding the closed Backend interface intentionally hides SwiGLUWithLimit
-// while every admitted projection still reaches the same physical backend.
 type v41ClampedHaloHostBackend struct {
 	compute.Backend
 	matmuls int
@@ -86,7 +81,6 @@ func TestV41ClampedDeviceSwiGLUHalo(t *testing.T) {
 	if !identity.TransferCountersObserved {
 		t.Fatal("physical transfer counters unavailable")
 	}
-	// Saturating operands reject an old shader that silently ignores the limit.
 	gateValues, upValues := []float32{4, -4, 4, -4}, []float32{4, 4, -4, -4}
 	gate := be.Upload(compute.NewF32(compute.Default(), []int{4}, gateValues), compute.F32)
 	defer be.Free(gate)
@@ -131,16 +125,9 @@ func TestV41ClampedDeviceSwiGLUHalo(t *testing.T) {
 		}
 		s.v41State().setDenseProjection(nil)
 		s.v41State().groupedOutput = nil
-		// This physical witness isolates routed-expert activation transfers.
 		s.v41State().sharedActivation = nil
-		// The reduced fixture's unrelated mHC projection otherwise adds one
-		// MatMul and a 24-F32 readback; final norm adds a HiddenSize-F32
-		// readback. At H=256 that is two reads and 1120 bytes per token.
-		// Keep both on host rather than expanding the routed-expert budget.
 		s.v41State().mhcProjection = nil
 		s.v41State().setFinalNorm(nil)
-		// The router, routed-sum and shared-add seams read back outside this
-		// routed-activation budget (one HiddenSize-F32 read per token).
 		s.v41State().setRouterTopK(nil)
 		s.v41State().setRoutedSum(nil)
 		s.v41State().sharedAdd = nil

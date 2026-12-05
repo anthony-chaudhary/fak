@@ -11,9 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/harnessversion"
 )
 
-// TestHarnessVersion_DefaultRouterInitialization verifies that gateway.New initializes
-// a default StickySessionRouter with v1 active when Config.HarnessRouter is nil, and
-// that SetHarnessRouter and HarnessRouter properly inspect and update the router.
 func TestHarnessVersion_DefaultRouterInitialization(t *testing.T) {
 	srv := newTestServer(t)
 
@@ -49,8 +46,6 @@ func TestHarnessVersion_DefaultRouterInitialization(t *testing.T) {
 	}
 }
 
-// TestHarnessVersion_ExplicitWireNegotiation verifies explicit wire negotiation via
-// the X-Fak-Harness-Version header and path parameters.
 func TestHarnessVersion_ExplicitWireNegotiation(t *testing.T) {
 	srv := newTestServer(t)
 	router := harnessversion.NewStickySessionRouter()
@@ -71,7 +66,6 @@ func TestHarnessVersion_ExplicitWireNegotiation(t *testing.T) {
 	}
 	srv.SetHarnessRouter(router)
 
-	// 1. Explicit negotiation for v2 via header
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	req.Header.Set("X-Fak-Session-Id", "sess-wire-v2")
@@ -82,7 +76,6 @@ func TestHarnessVersion_ExplicitWireNegotiation(t *testing.T) {
 		t.Errorf("expected response header %s = %q, got %q", harnessversion.HeaderHarnessVersion, "v2", got)
 	}
 
-	// 2. Explicit negotiation for v1 via header
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	req.Header.Set("X-Fak-Session-Id", "sess-wire-v1")
@@ -93,7 +86,6 @@ func TestHarnessVersion_ExplicitWireNegotiation(t *testing.T) {
 		t.Errorf("expected response header %s = %q, got %q", harnessversion.HeaderHarnessVersion, "v1", got)
 	}
 
-	// 3. Explicit negotiation via URL path
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/v2/chat/completions", nil)
 	req.Header.Set("X-Fak-Session-Id", "sess-path-v2")
@@ -104,8 +96,6 @@ func TestHarnessVersion_ExplicitWireNegotiation(t *testing.T) {
 	}
 }
 
-// TestHarnessVersion_StickySessionAffinity verifies that once a session is mapped to
-// a harness version, all subsequent turns maintain sticky affinity to that pinned version.
 func TestHarnessVersion_StickySessionAffinity(t *testing.T) {
 	srv := newTestServer(t)
 	router := harnessversion.NewStickySessionRouter()
@@ -128,7 +118,6 @@ func TestHarnessVersion_StickySessionAffinity(t *testing.T) {
 
 	sessionID := "sticky-session-turn-series-101"
 
-	// Turn 1: explicitly select v2 and pin
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	req.Header.Set("X-Fak-Session-Id", sessionID)
@@ -139,7 +128,6 @@ func TestHarnessVersion_StickySessionAffinity(t *testing.T) {
 		t.Fatalf("turn 1: expected response header v2, got %q", got)
 	}
 
-	// Turns 2-10: subsequent requests with NO version header must stay pinned to v2
 	for turn := 2; turn <= 10; turn++ {
 		rec = httptest.NewRecorder()
 		req = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
@@ -151,7 +139,6 @@ func TestHarnessVersion_StickySessionAffinity(t *testing.T) {
 		}
 	}
 
-	// Turn 11: even if an invalid or conflicting version header is sent, pinned version wins
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	req.Header.Set("X-Fak-Session-Id", sessionID)
@@ -162,7 +149,6 @@ func TestHarnessVersion_StickySessionAffinity(t *testing.T) {
 		t.Fatalf("turn 11: expected pinned session to resist conflicting header and stay v2, got %q", got)
 	}
 
-	// Test affinity using X-Trace-Id when X-Fak-Session-Id is absent
 	traceID := "trace-session-affinity-202"
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
@@ -184,12 +170,9 @@ func TestHarnessVersion_StickySessionAffinity(t *testing.T) {
 	}
 }
 
-// TestHarnessVersion_CanaryTrafficSplitting verifies weighted canary distribution
-// across active versions for unpinned requests without wire signals.
 func TestHarnessVersion_CanaryTrafficSplitting(t *testing.T) {
 	srv := newTestServer(t)
 	router := harnessversion.NewStickySessionRouter()
-	// 70% traffic to v1, 30% traffic to v2
 	if err := router.Register(harnessversion.VersionDescriptor{
 		Version: "v1",
 		Weight:  70,
@@ -207,14 +190,11 @@ func TestHarnessVersion_CanaryTrafficSplitting(t *testing.T) {
 
 	srv.SetHarnessRouter(router)
 
-	// Inject deterministic RNG to verify bucket selection:
-	// total weight = 100; roll < 70 -> v1; roll >= 70 -> v2
 	rollValue := 10
 	router.SetRandFunc(func(n int) int {
 		return rollValue
 	})
 
-	// Session A: roll=10 should land in v1 bucket
 	recA := httptest.NewRecorder()
 	reqA := httptest.NewRequest(http.MethodPost, "/", nil)
 	reqA.Header.Set("X-Fak-Session-Id", "sess-canary-alpha")
@@ -224,7 +204,6 @@ func TestHarnessVersion_CanaryTrafficSplitting(t *testing.T) {
 		t.Errorf("expected canary roll=10 to select v1, got %q", got)
 	}
 
-	// Session B: roll=85 should land in v2 bucket
 	rollValue = 85
 	recB := httptest.NewRecorder()
 	reqB := httptest.NewRequest(http.MethodPost, "/", nil)
@@ -235,7 +214,6 @@ func TestHarnessVersion_CanaryTrafficSplitting(t *testing.T) {
 		t.Errorf("expected canary roll=85 to select v2, got %q", got)
 	}
 
-	// Verify both sessions are now stickily pinned regardless of subsequent RNG rolls
 	rollValue = 99 // would otherwise select v2
 	recA2 := httptest.NewRecorder()
 	reqA2 := httptest.NewRequest(http.MethodPost, "/", nil)
@@ -257,8 +235,6 @@ func TestHarnessVersion_CanaryTrafficSplitting(t *testing.T) {
 	}
 }
 
-// TestHarnessVersion_FallbackToDefault verifies that passing an invalid, malformed,
-// or unregistered version fails closed to the configured default stable version.
 func TestHarnessVersion_FallbackToDefault(t *testing.T) {
 	srv := newTestServer(t)
 	router := harnessversion.NewStickySessionRouter()
@@ -300,8 +276,6 @@ func TestHarnessVersion_FallbackToDefault(t *testing.T) {
 	}
 }
 
-// TestHarnessVersion_HTTPChatCompletionsIntegration tests end-to-end HTTP request processing
-// through /v1/chat/completions verifying X-Fak-Harness-Version is set on the response.
 func TestHarnessVersion_HTTPChatCompletionsIntegration(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = stubPlanner{comp: &agent.Completion{
@@ -331,7 +305,6 @@ func TestHarnessVersion_HTTPChatCompletionsIntegration(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// 1. Send request with explicit v2
 	chatBody, _ := json.Marshal(map[string]any{
 		"model": "test-model",
 		"messages": []map[string]string{
@@ -360,7 +333,6 @@ func TestHarnessVersion_HTTPChatCompletionsIntegration(t *testing.T) {
 		t.Fatalf("expected response header %s = v2, got %q", harnessversion.HeaderHarnessVersion, ver)
 	}
 
-	// 2. Subsequent turn for the same session without version header stays sticky to v2
 	req2, err := http.NewRequest(http.MethodPost, ts.URL+"/v1/chat/completions", bytes.NewReader(chatBody))
 	if err != nil {
 		t.Fatalf("NewRequest: %v", err)

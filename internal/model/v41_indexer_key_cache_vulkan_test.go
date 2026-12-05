@@ -7,11 +7,6 @@ import (
 	"testing"
 )
 
-// Qualification requires FAK_VULKAN_REQUIRE_DEVICE=1; a skip is no witness. On
-// the registered Vulkan backend the resident indexer key log keeps spare row
-// capacity: each resident score equals the host scorer and the exact-upload
-// Vulkan lane bit for bit, logits stay bit-identical, and device row copies
-// stay O(1) per appended row across capacity doublings.
 // fak-test:justify why=integration when=changed:internal/model/**
 // fak-test:runtime integration est=20s lane=optin
 func TestV41IndexerKeyCacheVulkan(t *testing.T) {
@@ -34,7 +29,6 @@ func TestV41IndexerKeyCacheVulkan(t *testing.T) {
 		if st.gatherOps == nil || bound == nil {
 			t.Fatal("Vulkan left the gather ops or indexer score seam unbound")
 		}
-		// Lane 0 uploads exact-size keys per call; lane 1 scores the resident log.
 		st.gatherOps.indexerKeyBudgetBytes = int64(i) << 20
 		st.setIndexerScore(func(layer int, q, keys, weights []float32, heads, width, rows int) ([]float32, error) {
 			got, err := bound(layer, q, keys, weights, heads, width, rows)

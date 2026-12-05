@@ -21,25 +21,16 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/strmatch"
 )
 
-// ServingMetricsEmitter returns rows in the normalized fak_serving_* schema.
-// Implementations are deliberately pull-only from the renderer's point of view:
-// scrape emitters can refresh from a vLLM/SGLang endpoint on their own cadence, while
-// native emitters can be fed by the step loop as it runs.
 type ServingMetricsEmitter interface {
 	SnapshotServingMetrics() []ServingMetricRow
 }
 
-// ServingMetricLabels identify the worker that authored a serving signal. The
-// worker and engine labels are required by issue #43; model is kept beside them
-// because vLLM/SGLang expose per-model rows and dashboards commonly aggregate on it.
 type ServingMetricLabels struct {
 	Worker string
 	Engine string
 	Model  string
 }
 
-// ServingGauge is a Prometheus gauge value plus presence bit. A zero value may be
-// a real sample, so Set distinguishes "0 was observed" from "not provided".
 type ServingGauge struct {
 	Value float64
 	Set   bool
@@ -56,8 +47,6 @@ type ServingBucket struct {
 	Value float64
 }
 
-// ServingHistogram carries a Prometheus histogram in normalized form. Bucket values
-// are cumulative, matching Prometheus text exposition.
 type ServingHistogram struct {
 	Buckets []ServingBucket
 	Sum     ServingGauge
@@ -80,10 +69,6 @@ type ServingMetricRow struct {
 	Waiting            ServingGauge
 	KVUtilization      ServingGauge
 	PrefixCacheHitRate ServingGauge
-	// Token counters retain independently witnessed presence, including zero. Native
-	// process-global cacheobs totals are not relabeled as worker/model counters here.
-	// Adapted from vLLM v1 metrics/loggers.py and stats.py at
-	// Copyright contributors to the vLLM project.
 	PrefixCacheQueries ServingGauge
 	PrefixCacheHits    ServingGauge
 }
@@ -98,8 +83,6 @@ func (r ServingMetricRow) hasPrefixTelemetry() bool {
 	return r.PrefixCacheHitRate.Set || r.PrefixCacheQueries.Set || r.PrefixCacheHits.Set
 }
 
-// SetServingMetricsEmitters replaces the extra serving-metric emitters rendered
-// onto /metrics. Passing none detaches every scrape/native external emitter.
 func (s *Server) SetServingMetricsEmitters(emitters ...ServingMetricsEmitter) {
 	if s == nil || s.metrics == nil {
 		return
@@ -107,12 +90,6 @@ func (s *Server) SetServingMetricsEmitters(emitters ...ServingMetricsEmitter) {
 	s.metrics.setServingMetricsEmitters(emitters...)
 }
 
-// withMetricsLocked runs fn against the Server's metrics registry under the serving
-// lock, or does nothing when there is no registry to touch. It is the nil-safe
-// install-a-host-injected-provider preamble every Set*MetricsProvider setter shares:
-// those setters differ only in WHICH provider slot they fill, so the "safe on a nil
-// Server, and the write is serialized against a concurrent scrape" contract is stated
-// once here rather than re-derived per family.
 func (s *Server) withMetricsLocked(fn func(*gatewayMetrics)) {
 	if s == nil || s.metrics == nil {
 		return
@@ -122,12 +99,6 @@ func (s *Server) withMetricsLocked(fn func(*gatewayMetrics)) {
 	s.metrics.servingMu.Unlock()
 }
 
-// writeProvidedFamily appends one host-injected Prometheus family, read from its slot
-// under the serving lock. slot names which provider to render. The provider's output is
-// written VERBATIM — each provider owns its own schema and emits its own HELP/TYPE
-// headers — so an empty string (a provider with nothing to report) adds nothing rather
-// than an empty family block, and an unset provider adds nothing at all. Safe on a nil
-// registry, which is the default `fak serve` shape.
 func (m *gatewayMetrics) writeProvidedFamily(b *strings.Builder, slot func(*gatewayMetrics) func() string) {
 	if m == nil {
 		return
@@ -175,9 +146,6 @@ func (m *gatewayMetrics) servingEmitterRows() []ServingMetricRow {
 }
 
 func (s *Server) writeServingMetricsWithStats(b *strings.Builder, inf inferenceSnapshot, kvStats agent.KVMemoryStats, kvOK bool) {
-	// fak_engine_*: the native continuous-batching cycle, step by step. It renders
-	// beside the vLLM-shaped serving family it explains, independent of whether
-	// that family has rows yet.
 	s.writeEngineStepMetrics(b)
 	if s == nil || b == nil || s.metrics == nil {
 		return
@@ -395,8 +363,6 @@ func mergeServingMetricRow(dst *ServingMetricRow, src ServingMetricRow) {
 	if src.KVUtilization.Set {
 		dst.KVUtilization = src.KVUtilization
 	}
-	// Keep all prefix signals from one source; never manufacture a counter pair
-	// (or retain a stale ratio) by combining two emitters' partial observations.
 	if src.hasPrefixTelemetry() {
 		dst.PrefixCacheHitRate = src.PrefixCacheHitRate
 		dst.PrefixCacheQueries = src.PrefixCacheQueries
@@ -538,9 +504,6 @@ func servingLabelKey(labels ServingMetricLabels) string {
 	return labels.Worker + "\x00" + labels.Engine + "\x00" + labels.Model
 }
 
-// ServingScrapeEmitter relabels a ridden vLLM/SGLang Prometheus scrape into the
-// fak_serving_* schema. It does not fork engine internals: callers point it at the
-// worker's existing /metrics endpoint, then attach the emitter to the gateway.
 type ServingScrapeEmitter struct {
 	labels ServingMetricLabels
 
@@ -645,8 +608,6 @@ func (e *ServingScrapeEmitter) IngestPrometheusAt(text string, at time.Time) err
 		if counter.havePrefixHits && !counter.invalidPrefixHits {
 			row.PrefixCacheHits = ServingGaugeValue(counter.prefixHits)
 		}
-		// A direct gauge may describe a different observation window. Preserve it;
-		// derive a lifetime token ratio only when BOTH counters were observed.
 		if !row.PrefixCacheHitRate.Set && row.PrefixCacheQueries.Set && row.PrefixCacheHits.Set && counter.prefixQueries > 0 {
 			row.PrefixCacheHitRate = ServingGaugeValue(counter.prefixHits / counter.prefixQueries)
 		}
@@ -701,9 +662,6 @@ func (e *ServingScrapeEmitter) ResolvedMetrics() map[string]ServerMetricResoluti
 	return out
 }
 
-// NativeServingMetricsEmitter is the native step-loop seam for the same schema.
-// The continuous-batching loop can feed these hooks directly when it owns exact
-// TTFT/TPOT/queue/KV-util observations.
 type NativeServingMetricsEmitter struct {
 	mu  sync.Mutex
 	row ServingMetricRow
@@ -1032,8 +990,6 @@ func promMetricBase(name string) (base, suffix string) {
 }
 
 func servingPromMetricKind(base string) string {
-	// External/connector counters describe different cache tiers. A suffix match
-	// would add those populations into the local pair emitted by vLLM v1.
 	metric := base[strings.LastIndex(base, ":")+1:]
 	switch {
 	case strings.HasSuffix(base, "time_to_first_token_seconds"):

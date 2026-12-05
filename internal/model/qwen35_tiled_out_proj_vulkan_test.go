@@ -55,7 +55,6 @@ func TestVulkanQwen35TiledOutProjMatchesCPUOnSequenceAndDecode(t *testing.T) {
 	}
 	t.Logf("device=%s tiled layers=%d tiling passes kernel=%d copy=%d", be.Tier(), tiledLayers, kernel1-kernel0, copy1-copy0)
 
-	// Negative control: the permuted columns without the tile flag diverge on the device too.
 	unflagged := NewSynthetic(cfg)
 	tileSyntheticOutProjForTest(t, unflagged)
 	unflagged.qwen35TiledOutProj = nil

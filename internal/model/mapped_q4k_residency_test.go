@@ -24,7 +24,6 @@ func TestMappedQ4KResidencyHotPinAndColdStream(t *testing.T) {
 	hot2QT := mappedCPUAcceptanceTensor(hot2Raw, &mappedCPUAcceptanceReader{data: append(make([]byte, 64), hot2Raw...)}, nil, 0)
 	coldQT := mappedCPUAcceptanceTensor(coldRaw, &mappedCPUAcceptanceReader{data: append(make([]byte, 64), coldRaw...)}, nil, 0)
 
-	// Budget allows exactly 2 hot tensors (attn + shared MLP); layer 1 hot tensor and cold routed expert stay streamed.
 	budget := int64(len(attnRaw) + len(mlpRaw))
 	m := &Model{
 		denseResidentBoundBytes: budget,

@@ -29,7 +29,6 @@ func TestQwen38MTP_ShadowGreedyParity(t *testing.T) {
 			t.Fatalf("receipt validation failed: %v", err)
 		}
 
-		// Zero unexplained greedy divergence
 		if receipt.DivergenceCount != 0 {
 			t.Fatalf("unexplained divergence count = %d for prompt %v (step %d)", receipt.DivergenceCount, prompt, receipt.DivergenceStep)
 		}
@@ -116,7 +115,6 @@ func TestQwen38MTP_ShadowInjectedMismatch(t *testing.T) {
 }
 
 func TestQwen38MTP_ShadowFailureNeverDisruptsGeneration(t *testing.T) {
-	// Compare with empty or nil shadow tokens simulating a failed shadow execution
 	primaryTokens := []int{5, 10, 15}
 	primaryLogits := [][]float32{
 		{1.0, 2.0},
@@ -138,14 +136,12 @@ func TestQwen38MTP_ShadowFailureNeverDisruptsGeneration(t *testing.T) {
 	if receipt.ShadowError != "simulated shadow out of memory" {
 		t.Fatalf("unexpected shadow error: %q", receipt.ShadowError)
 	}
-	// Primary tokens are intact
 	if !reflect.DeepEqual(receipt.PrimaryTokens, primaryTokens) {
 		t.Fatalf("primary tokens corrupted: got %v, want %v", receipt.PrimaryTokens, primaryTokens)
 	}
 }
 
 func TestQwen38MTP_ShadowReceiptValidation(t *testing.T) {
-	// 1. Invalid schema version
 	r1 := Qwen38MTPShadowReceipt{
 		SchemaVersion:  "invalid-schema",
 		Engine:         Qwen38EngineMTP,
@@ -158,7 +154,6 @@ func TestQwen38MTP_ShadowReceiptValidation(t *testing.T) {
 		t.Fatal("expected validation error for invalid schema")
 	}
 
-	// 2. Non-native engine
 	r2 := Qwen38MTPShadowReceipt{
 		SchemaVersion:  Qwen38MTPShadowReceiptSchema,
 		Engine:         Qwen38MTPEngine("llama.cpp"),
@@ -171,7 +166,6 @@ func TestQwen38MTP_ShadowReceiptValidation(t *testing.T) {
 		t.Fatal("expected validation error for non-native engine")
 	}
 
-	// 3. Inconsistent divergence count and step
 	r3 := Qwen38MTPShadowReceipt{
 		SchemaVersion:   Qwen38MTPShadowReceiptSchema,
 		Engine:          Qwen38EngineMTP,

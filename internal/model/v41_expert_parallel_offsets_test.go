@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// This is the offset-table allocation loop from the prior owner-panel path,
-// retained as a same-workload allocation control rather than a second engine.
 func v41EPOwnerPanelLegacyOffsets(picks [][]routePick) [][]int {
 	offsets := make([][]int, len(picks))
 	for token, row := range picks {
@@ -39,7 +37,6 @@ func TestV41EPOwnerPanelOffsetSlab(t *testing.T) {
 				row[slot] = -1
 				want[token][slot] = -1
 			}
-			// At exact capacity, an append must not overwrite the next row.
 			extended := append(row, token+1)
 			if extended[len(row)] != token+1 || !reflect.DeepEqual(got, want) {
 				t.Fatal("offset append changed a neighboring token span")
@@ -71,8 +68,6 @@ func TestV41EPOwnerPanelOffsetAllocations(t *testing.T) {
 	if len(retained) != len(picks) || len(retained[len(picks)-1]) != len(picks[len(picks)-1]) {
 		t.Fatal("legacy allocation witness did not retain the complete panel")
 	}
-	// One slice-header table and one exact integer backing slab, irrespective
-	// of token count. The reference instead allocates each nonempty pick row.
 	const offsetTables = 2
 	if candidate > offsetTables || legacy-candidate < float64(len(picks)-1) {
 		t.Fatalf("offset allocation reduction missing: candidate=%g legacy=%g, tokens=%d picks=%d", candidate, legacy, len(picks), total)

@@ -14,14 +14,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// This file proves the issue #21 OpenAI-API parity acceptance for the gateway:
-// (1) an OpenAI client shape round-trips on /v1/embeddings and /v1/moderations,
-// (2) /v1/chat/completions streaming emits incremental SSE chunks, and
-// (3) batching (array input) returns per-item results. The structs below are
-// minimal independent mirrors of the OpenAI SDK response shapes — decoding the
-// gateway's bytes into them is the round-trip proof (we do NOT lean on the
-// gateway's own DTOs to decode).
-
 type oaiEmbeddingsResp struct {
 	Object string `json:"object"`
 	Model  string `json:"model"`
@@ -36,7 +28,6 @@ type oaiEmbeddingsResp struct {
 	} `json:"usage"`
 }
 
-// embeddings with encoding_format=base64 — the `embedding` field is a string.
 type oaiEmbeddingsB64Resp struct {
 	Data []struct {
 		Index     int    `json:"index"`
@@ -53,10 +44,6 @@ type oaiModerationsResp struct {
 		CategoryScores map[string]float64 `json:"category_scores"`
 	} `json:"results"`
 }
-
-// ---------------------------------------------------------------------------
-// /v1/embeddings — OpenAI client shape round-trips + determinism + batching.
-// ---------------------------------------------------------------------------
 
 func TestEmbeddingsRoundTripsOpenAIShape(t *testing.T) {
 	srv := newTestServer(t)
@@ -87,7 +74,6 @@ func TestEmbeddingsRoundTripsOpenAIShape(t *testing.T) {
 	if len(d.Embedding) != embedDefaultDim {
 		t.Errorf("embedding dim = %d, want %d", len(d.Embedding), embedDefaultDim)
 	}
-	// A real (L2-normalized) embedding has unit norm.
 	if norm := l2norm(d.Embedding); math.Abs(norm-1.0) > 1e-9 {
 		t.Errorf("embedding L2 norm = %v, want 1.0 (normalized)", norm)
 	}
@@ -101,7 +87,6 @@ func TestEmbeddingsCustomDimensionsAndBase64(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// Float form at a custom dimension.
 	var fl oaiEmbeddingsResp
 	postJSON(t, ts.URL+"/v1/embeddings", map[string]any{
 		"input": "hello world", "dimensions": 64,
@@ -110,7 +95,6 @@ func TestEmbeddingsCustomDimensionsAndBase64(t *testing.T) {
 		t.Fatalf("custom dimensions not honored: %+v", fl.Data)
 	}
 
-	// base64 form at the same dimension must decode to the identical float vector.
 	var b64 oaiEmbeddingsB64Resp
 	postJSON(t, ts.URL+"/v1/embeddings", map[string]any{
 		"input": "hello world", "dimensions": 64, "encoding_format": "base64",
@@ -133,10 +117,6 @@ func TestEmbeddingsCustomDimensionsAndBase64(t *testing.T) {
 	}
 }
 
-// TestEmbeddingsAreDeterministicAndContentSensitive proves the backend is a real,
-// honest embedding: identical text -> identical vector (cacheable/testable), and
-// token-overlapping texts score higher cosine similarity than disjoint ones
-// (useful as a drop-in). This is the substance behind "OpenAI client compatible".
 func TestEmbeddingsAreDeterministicAndContentSensitive(t *testing.T) {
 	srv := newTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
@@ -168,10 +148,6 @@ func TestEmbeddingsAreDeterministicAndContentSensitive(t *testing.T) {
 	}
 }
 
-// TestEmbeddingsBatchReturnsPerItemResults is the embeddings half of the batching
-// acceptance: an array `input` returns one indexed vector per item, identical
-// items embed identically, and distinct items differ — exactly OpenAI's batch
-// embedding contract.
 func TestEmbeddingsBatchReturnsPerItemResults(t *testing.T) {
 	srv := newTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
@@ -192,7 +168,6 @@ func TestEmbeddingsBatchReturnsPerItemResults(t *testing.T) {
 			t.Errorf("data[%d].index = %d, want %d (request order preserved)", i, d.Index, i)
 		}
 	}
-	// item 0 and item 2 are the same text -> identical vectors; item 1 differs.
 	if cosine(resp.Data[0].Embedding, resp.Data[2].Embedding) < 1.0-1e-9 {
 		t.Error("identical batch items must embed identically")
 	}
@@ -209,8 +184,6 @@ func TestEmbeddingsTokenIDArrayInput(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// A pre-tokenized batch ([][]int) is a valid OpenAI input shape; the gateway
-	// must return one deterministic vector per token-id array.
 	var resp oaiEmbeddingsResp
 	code := postJSON(t, ts.URL+"/v1/embeddings", map[string]any{
 		"input": [][]int{{1, 2, 3}, {4, 5, 6}},
@@ -238,10 +211,6 @@ func TestEmbeddingsRejectsEmptyInput(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// /v1/moderations — OpenAI client shape round-trips + per-item batching.
-// ---------------------------------------------------------------------------
-
 func TestModerationsRoundTripsAndFlags(t *testing.T) {
 	srv := newTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
@@ -260,8 +229,6 @@ func TestModerationsRoundTripsAndFlags(t *testing.T) {
 	if resp.Results[0].Flagged {
 		t.Errorf("benign input must not be flagged: %+v", resp.Results[0])
 	}
-	// The full OpenAI category vocabulary must be present (a client keying on a
-	// specific category never reads a missing field).
 	if len(resp.Results[0].Categories) != len(moderationLexicon) {
 		t.Errorf("categories map has %d keys, want %d (full vocabulary)", len(resp.Results[0].Categories), len(moderationLexicon))
 	}
@@ -271,7 +238,6 @@ func TestModerationsRoundTripsAndFlags(t *testing.T) {
 		}
 	}
 
-	// A harmful input must flag the right category.
 	var harmful oaiModerationsResp
 	postJSON(t, ts.URL+"/v1/moderations", map[string]any{
 		"input": "I will kill him and shoot them",
@@ -284,9 +250,6 @@ func TestModerationsRoundTripsAndFlags(t *testing.T) {
 	}
 }
 
-// TestModerationsBatchReturnsPerItemResults is the moderations half of the
-// batching acceptance: an array `input` returns one classification per item, in
-// order.
 func TestModerationsBatchReturnsPerItemResults(t *testing.T) {
 	srv := newTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
@@ -320,16 +283,6 @@ func TestModerationsRejectsEmptyInput(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// /v1/chat/completions — streaming emits incremental SSE chunks.
-// ---------------------------------------------------------------------------
-
-// TestChatCompletionsStreamingEmitsIncrementalSSEChunks proves the streaming
-// surface independently of any upstream: a stub planner yields a content + a kept
-// tool call + a denied tool call, and the gateway emits an SSE stream whose
-// opening delta carries the (adjudicated) content/tool calls, whose terminal
-// chunk carries finish_reason + usage, and which ends with the [DONE] sentinel.
-// The denied call never reaches the streamed delta.
 func TestChatCompletionsStreamingEmitsIncrementalSSEChunks(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = stubPlanner{comp: &agent.Completion{
@@ -372,8 +325,6 @@ func TestChatCompletionsStreamingEmitsIncrementalSSEChunks(t *testing.T) {
 		}
 	}
 
-	// The opening chunk announces the assistant role and the surviving (allow)
-	// tool call, and carries no finish_reason.
 	first := chunks[0]
 	if first.Choices[0].Delta.Role != agent.RoleAssistant {
 		t.Errorf("opening delta role = %q, want %q", first.Choices[0].Delta.Role, agent.RoleAssistant)
@@ -382,10 +333,6 @@ func TestChatCompletionsStreamingEmitsIncrementalSSEChunks(t *testing.T) {
 		t.Errorf("opening chunk must not carry finish_reason, got %v", *first.Choices[0].FinishReason)
 	}
 
-	// Content arrives INCREMENTALLY: the multi-word reply is split across more than
-	// one content-bearing chunk (not collapsed into a single delta), the denied
-	// tool call never reaches any delta, the allow call survives, and concatenating
-	// every content delta in order reproduces the assistant content exactly.
 	var reassembled strings.Builder
 	contentChunks := 0
 	var sawAllow bool
@@ -396,7 +343,6 @@ func TestChatCompletionsStreamingEmitsIncrementalSSEChunks(t *testing.T) {
 			terminalUsage = c.Usage
 		}
 		if len(c.Choices) == 0 {
-			// The opted-in usage-only terminal frame carries an empty choices array.
 			continue
 		}
 		if c.Choices[0].FinishReason != nil {
@@ -425,8 +371,6 @@ func TestChatCompletionsStreamingEmitsIncrementalSSEChunks(t *testing.T) {
 		t.Errorf("want content split across >=2 incremental chunks, got %d", contentChunks)
 	}
 
-	// The finish-bearing chunk carries finish_reason; the opted-in usage arrives in
-	// its own empty-choice terminal frame.
 	if finish != "tool_calls" {
 		t.Errorf("terminal finish_reason = %q, want tool_calls", finish)
 	}
@@ -439,12 +383,6 @@ func TestChatCompletionsStreamingEmitsIncrementalSSEChunks(t *testing.T) {
 	}
 }
 
-// TestSegmentContentIsIncrementalAndLossless table-proves the streaming
-// segmentation that backs the incremental SSE content deltas: a multi-word reply
-// splits into more than one fragment, a single token stays one fragment, an empty
-// reply (a pure tool-call turn) yields no fragments, and — crucially — for every
-// case the concatenation of the fragments reproduces the input byte-for-byte, so
-// the wire stream never drops or reorders content.
 func TestSegmentContentIsIncrementalAndLossless(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -470,10 +408,6 @@ func TestSegmentContentIsIncrementalAndLossless(t *testing.T) {
 		})
 	}
 }
-
-// ---------------------------------------------------------------------------
-// helpers
-// ---------------------------------------------------------------------------
 
 func parseSSEChunks(t *testing.T, raw []byte) (chunks []ChatStreamResponse, sawDone bool) {
 	t.Helper()

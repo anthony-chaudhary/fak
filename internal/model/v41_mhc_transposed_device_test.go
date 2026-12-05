@@ -40,8 +40,6 @@ func (b *v41MHCTransposeBackend) Free(x compute.Tensor) {
 	b.v41MHCProjBackend.Free(x)
 }
 
-// The fake device delegates to cpu-ref; this test is a dispatch/lifetime
-// contract, not a physical-device qualification or a performance receipt.
 // fak-test:runtime medium est=4s lane=default
 func TestV41MHCTransposedDeviceDispatch(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {

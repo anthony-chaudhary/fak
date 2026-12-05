@@ -94,8 +94,6 @@ func TestEvaluateQwen38MTPEligibilityUsesActualRetainedTensorTypes(t *testing.T)
 		t.Fatalf("eligible Q4_K receipt=%+v", got)
 	}
 
-	// Artifact names are not evidence: one retained F32 projection beside the
-	// Q4_K set makes the actual layout mixed and must downgrade explicitly.
 	name := qwen38MTPMatrixTensors[0]
 	q4.manifest[name] = ref.manifest[name]
 	mixed := EvaluateQwen38MTPEligibility(input)

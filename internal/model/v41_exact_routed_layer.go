@@ -8,26 +8,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41ExactRoutedBatchEnv opts a full-profile decode into the batched bit-exact
-// routed layer (ds41-g4-device-moe-sync-batch-20261130). Default off.
 const v41ExactRoutedBatchEnv = "FAK_V41_EXACT_ROUTED_BATCH"
 
-// v41ExactRoutedLayerFunc runs one decode layer's routed picks through the
-// device gate/up seam's weights with a device SwiGLU that is bit-identical to
-// the host route (compute.V41ExactRoutedBatchBackend), and returns each pick's
-// BF16-published H-wide down row in slot order. The caller sums them exactly
-// as the per-pick loop does. Per layer it costs one activation upload and one
-// gathered readback instead of about five host syncs per pick.
-//
-// Declined leaves the layer to the per-pick loop. That includes any lane the
-// host route would refuse: the per-pick loop then raises its own typed error,
-// so failure semantics never fork. Error is a selected backend failure.
 type v41ExactRoutedLayerFunc func(layer int, picks []routePick, x []float32) ([][]float32, v41RoutedExpertOutcome, error)
 
-// v41ExactRoutedLayerFunc binds the batched exact routed layer only where the
-// per-pick loop would run the gate/up and down seams for every pick: a
-// full-geometry device session whose fused routed SwiGLU is unavailable, not
-// device-only (whose per-pick loop refuses instead), and not host-observed.
 func (s *Session) v41ExactRoutedLayerFunc() v41ExactRoutedLayerFunc {
 	if os.Getenv(v41ExactRoutedBatchEnv) != "1" {
 		return nil
@@ -128,8 +112,6 @@ func (s *Session) v41ExactRoutedLayer(op compute.V41ExactRoutedBatchBackend, lay
 		if s.M.has(downName[:len(downName)-len("weight")] + "bias") {
 			return nil, v41RoutedExpertDeclined, nil
 		}
-		// A packed projection makes the per-pick fused callback handle (or
-		// refuse) this pick, so the gate/up seam would never run for it.
 		packedStem := "layers." + itoa(layer) + "." + stem
 		for _, projection := range [...]string{"w1", "w3", "w2"} {
 			if s.M.V41ExpertDeviceInstalled(packedStem + "." + projection + ".weight") {
@@ -188,8 +170,6 @@ func (s *Session) v41ExactRoutedLayer(op compute.V41ExactRoutedBatchBackend, lay
 		return nil, v41RoutedExpertError, closeFailure(err)
 	}
 	frees = append(frees, packed)
-	// Read may return borrowed scratch; every value is copied below before
-	// any deferred Free.
 	raw := be.Read(packed)
 	if len(raw) != k*H+compute.V41ExactRoutedStatusWords {
 		return nil, v41RoutedExpertError, closeFailure(fmt.Errorf("model: v41 exact routed gather returned %d values, want %d", len(raw), k*H+compute.V41ExactRoutedStatusWords))
@@ -223,8 +203,6 @@ func (s *Session) v41ExactRoutedLayer(op compute.V41ExactRoutedBatchBackend, lay
 	return rows, v41RoutedExpertHandled, nil
 }
 
-// v41ExactRoutedLayerStep offers a decode layer to the exact batched routed
-// layer and sums its rows with the per-pick loop's own sum binding.
 func (m *Model) v41ExactRoutedLayerStep(l int, picks []routePick, ffnX []float32, scratch *v41ProjScratch) ([]float32, bool, error) {
 	if scratch == nil || scratch.exactRoutedLayer == nil || scratch.cpuMiss != nil || len(picks) == 0 {
 		return nil, false, nil

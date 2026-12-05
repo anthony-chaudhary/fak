@@ -1,12 +1,7 @@
 package model
 
-// PackedPrefillMaxTokens bounds the complete heterogeneous panel, not each
-// request. It is shared with the native scheduler's selected serving lane.
 const PackedPrefillMaxTokens = 32
 
-// PackedPrefillEligible reports the narrow host dense-pre-norm capability. The
-// caller must exclusively own the session until the operation returns; this is
-// not permission to race Cache, Close, mode changes, or model configuration.
 func (s *Session) PackedPrefillEligible() bool {
 	if s == nil || s.M == nil || s.Cache == nil || s.Backend != nil ||
 		s.executionPolicy == ExecutionPolicyDeviceOnly || s.M.attnObs != nil ||
@@ -60,14 +55,6 @@ func (s *Session) PackedPrefillEligible() bool {
 	return true
 }
 
-// PrefillPacked executes one bounded unpadded panel and returns each request's
-// own final-token logits. false means NO session/cache effect; no serial fallback
-// is hidden inside this API. Sessions/caches must be distinct, caller-owned, and
-// use the same model and weight mode. Returned rows are independent of scratch.
-//
-// Adapted from vLLM GPUModelRunner._prepare_inputs at 5c8ae7c7:
-// cumulative query offsets, per-request positions, and last-row logits gather.
-// This is synchronous host execution; no GPU/async scheduler behavior is claimed.
 func (bs *BatchSession) PrefillPacked(prompts [][]int) ([][]float32, bool) {
 	if bs == nil || bs.M == nil || len(prompts) == 0 ||
 		len(prompts) != len(bs.Seqs) || len(prompts) > PackedPrefillMaxTokens {

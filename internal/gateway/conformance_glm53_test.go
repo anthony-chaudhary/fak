@@ -10,10 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// TestChatProxyMediatesGLM53FlashHostedToolCall keeps hosted-wire conformance
-// independent from zaitask's request builder. The generic gateway must preserve
-// reasoning and parse JSON-string tool arguments before the adjudicator sees the
-// call; none of this response is evidence of fak-native model execution.
 func TestChatProxyMediatesGLM53FlashHostedToolCall(t *testing.T) {
 	installEmptyTestLeaseAuthority(t)
 	abi.ResetForTest()

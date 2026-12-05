@@ -2,9 +2,6 @@
 
 package gateway
 
-// ServerMetricKind is the Prometheus type a neutral server metric is read as.
-// Counter values are raw cumulative samples (callers take the delta or rate);
-// the KV-cache gauge is a 0..1 fraction, not a percentage.
 type ServerMetricKind int
 
 const (
@@ -29,8 +26,6 @@ type ServerMetricChain struct {
 	Names   []string
 }
 
-// Counter names are the family form without the "_total" suffix, which is how
-// Prometheus text parsers key counter families.
 var serverMetricChains = []ServerMetricChain{
 	{ServerMetricKVCacheUsage, ServerMetricGauge, []string{"vllm:kv_cache_usage_perc", "vllm:gpu_cache_usage_perc", "sglang:token_usage"}},
 	{ServerMetricNumRunning, ServerMetricGauge, []string{"vllm:num_requests_running", "sglang:num_running_reqs"}},
@@ -63,11 +58,6 @@ type ServerMetricResolution struct {
 	Value   float64
 }
 
-// ResolveServerMetric returns the value of the first chain entry present in
-// scraped with the chain's kind. The kind check matters because stripping
-// "_total" can make a counter share its name with a gauge (SGLang's
-// num_retracted_reqs). A missing chain reports ok=false rather than a zero
-// value, so an absent backend metric is never mistaken for an idle server.
 func ResolveServerMetric(neutral string, scraped map[string]ServerMetricSample) (ServerMetricResolution, bool) {
 	chain, ok := serverMetricChainFor(neutral)
 	if !ok {

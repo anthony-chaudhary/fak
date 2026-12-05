@@ -90,7 +90,6 @@ func TestObservationEngineSubstepsDefaultCPURequest(t *testing.T) {
 		t.Fatal("native response lacks substeps")
 	}
 	s := after.Substeps
-	// The public kind names must survive even when an unobserved kind has zero events.
 	plannerKinds := []string{"step", "tool", "admission", "seat", "verdict"}
 	if len(s.PlannerLatency) != len(plannerKinds) || len(s.PlannerEvents) != len(plannerKinds) {
 		t.Fatalf("planner wire domain: latency=%v events=%v want kinds=%v", s.PlannerLatency, s.PlannerEvents, plannerKinds)

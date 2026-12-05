@@ -14,7 +14,6 @@ func TestRegimeLatencyHistogramsReconcileWithUnlabeled(t *testing.T) {
 	if out := renderInference(m); strings.Contains(out, "_by_regime_seconds") {
 		t.Fatalf("idle scrape published regime rows:\n%s", out)
 	}
-	// uncached prompt, completion, cached, cache-create, dur, ttft
 	m.observeInferenceTimed(100, 20, 0, 0, "stop", 2*time.Second, time.Second)                // cold
 	m.observeInferenceTimed(400, 20, 600, 0, "stop", time.Second, 300*time.Millisecond)       // partial
 	m.observeInferenceTimed(5, 20, 95, 0, "stop", 500*time.Millisecond, 20*time.Millisecond)  // frozen

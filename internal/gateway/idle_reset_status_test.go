@@ -11,8 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/perfledger"
 )
 
-// A reset after a silent wait must not reach the client as "check --base-url" or count as
-// "unreachable": the upstream was reachable, and the likely cause is a proxy idle timeout.
 func TestIdleResetHasItsOwnStatusKindAndClass(t *testing.T) {
 	err := &agent.UpstreamIdleResetError{Err: errors.New("read: connection reset by peer"), Silence: 90 * time.Second}
 

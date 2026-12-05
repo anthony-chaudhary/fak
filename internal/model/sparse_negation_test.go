@@ -69,9 +69,6 @@ func TestSuppressSubstituteLogitLensReadOff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A frozen two-token read-off head: token 0 is the unresolved-negation axis;
-	// token 1 is the resolved positive-state axis. This is the same linear projection
-	// LayerLogits applies after the final norm, kept tiny for deterministic CI.
 	read := func(hidden []float64) []float32 {
 		return []float32{float32(hidden[1]), float32(hidden[0])}
 	}

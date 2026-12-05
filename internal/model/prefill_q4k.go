@@ -1,46 +1,5 @@
 package model
 
-// prefill_q4k.go — the resident-Q4_K PREFILL lane: a BATCHED prefill that is the structural
-// twin of prefillBatchedQ (quant_forward.go), differing in exactly ONE way — each per-layer
-// projection GEMM dispatches by resident format, exactly as the per-token sessionQ4KKernel
-// does for decode:
-//
-//   - the q4_k_m majority (self_attn.v_proj/o_proj, mlp.gate/up/down — every identity-
-//     normalized matmul weight the loader held raw) runs q4kGemmDispatch, the batched Q4_K
-//     GEMM, on the f32 activation: the CPU q4kGemm by default, and under -tags fakmetal with
-//     s.MetalQ4K the Metal q4_k dequant-GEMM on the GPU — the same GPU route decode's GEMV
-//     already took, so the resident-Q4_K prefill stops running the slow CPU GEMM that timed
-//     out real prompts (#1071). Each weight super-block is dequantized ONCE and reused across
-//     all P prompt tokens, instead of re-streaming the whole weight matrix P times as the
-//     per-token GEMV prefill does. Prefill is compute-bound, so amortizing the dequant +
-//     weight bandwidth across the P free axes is what closes the gap to llama.cpp-Metal on
-//     the q4_k_m artifact (QWEN36-NATIVE-PERF-PLAN-2026-06-19.md P3).
-//   - the resident K-quant minority (kqw: Q5_K/Q6_K weights such as v_proj or down_proj
-//     in mixed-quant artifacts) runs kQuantGemmDispatch on the f32 activation.
-//   - the normalize-sensitive / Q8 minority (self_attn.q_proj/k_proj always, plus any Q8
-//     weight or un-quantized f32 manifest tensor) runs q8GemmDispatch against the
-//     q8w store — CPU qGemm8 by default, Metal Q8 GEMM when MetalQ4K is enabled — on a
-//     Q8-quantized activation panel.
-//
-// Everything else — RMSNorm, RoPE, the causal GQA attention over the f32 KV cache, SwiGLU,
-// the residuals — is the identical f32 math prefillBatchedQ runs. The cache it builds is the
-// same f32 object (Kraw pre-RoPE, K post-RoPE, V, pos), so Evict/Clone and the proven KV
-// rungs are unaffected.
-//
-// Correctness contract vs the per-token Q4K decode path (tokenHiddenQ via sessionQ4KKernel):
-//   - For a Q4_K-resident projection, q4kGemm[o,t] is BIT-IDENTICAL to q4kMatRows(row o,
-//     activation t) — same per-super-block dequant, same 4-accumulator dot, same super-block
-//     order (TestQ4KGemmMatchesMatRows). So the q4_k_m majority produces byte-for-byte the
-//     same projection as the proven per-token Q4K path.
-//   - For a Q8-minority projection, qGemm8 is the SAME register-blocked tile kernel
-//     prefillBatchedQ uses; its relationship to the per-token Q8 GEMV (qMatRows/qdot8) is
-//     the documented deferred-reduction / single-rounded-FMA drift already covered by the
-//     Q8 path's own gate (argmax-exact vs the oracle, logit-cosine-tight) — NOT a new
-//     numerical surface introduced here.
-// The end-to-end Q4_K correctness gate is unchanged: greedy-continuation agreement with the
-// llama.cpp q4_k_m artifact + first-token id parity (248068), the standard the plan holds
-// the whole Q4_K lane to.
-
 import (
 	"fmt"
 	"os"
@@ -48,13 +7,6 @@ import (
 	"time"
 )
 
-// qprofMetalGPUNanos / qprofMetalWaitNanos accumulate, under FAK_QPROFILE, the on-GPU execute
-// window and the host wait of every observed Metal command buffer (fak#13692 step 1). The prefill
-// walk reads their deltas around each projection so the [q4kprof] gemm bucket — host wall-clock that
-// also covers commit, the bounded wait and the activation/result memcpy — can be split into
-// kernel-only GPU time and host-side overhead instead of crediting the whole bucket to the kernel.
-// The counters are process-wide: under FAK_QPROFILE profile one prefill at a time, or concurrent
-// sessions' command buffers land in each other's deltas.
 var qprofMetalGPUNanos, qprofMetalWaitNanos atomic.Int64
 
 func qprofAddMetal(gpuMS, waitMS float64) {
@@ -62,15 +14,7 @@ func qprofAddMetal(gpuMS, waitMS float64) {
 	qprofMetalWaitNanos.Add(int64(waitMS * 1e6))
 }
 
-// prefillBatchedQ4K ingests `ids` as a batch through the resident-Q4_K path, appending P
-// positions to the cache and returning the LAST token's post-final-norm hidden (caller
-// applies the head). It assumes the q4k-hybrid load: every matmul weight is resident in
-// EITHER q4kw (raw Q4_K majority) or q8w (Q8 minority); the per-projection dispatch picks
-// the right one. Fills the same f32 KV cache the per-token / f32 / Q8 paths build.
 func (s *Session) prefillBatchedQ4K(ids []int) []float32 {
-	// The dense layer graph bounds one command buffer's panel; walk a longer prompt in
-	// panels. Each panel appends its positions before the next reads them as prefix, so the
-	// causal result is the single-pass result.
 	useGraph := s.denseQ4KPrefillGraphEligible()
 	if useGraph && len(ids) > denseQ4KPrefillGraphMaxRows {
 		var last []float32
@@ -82,11 +26,6 @@ func (s *Session) prefillBatchedQ4K(ids []int) []float32 {
 	return s.prefillBatchedQ4KPanel(ids, useGraph)
 }
 
-// prefillBatchedQ4KPanel is one batched pass over ids. useGraph admits the dense layer graph
-// (metal_dense_prefill_graph.go): each layer boundary — o_proj, residual, post-norm, MLP,
-// residual, next layer's input norm and q/k/v — runs as ONE command buffer, with the host
-// attention between graphs. A declined segment falls back, for the rest of the panel, to the
-// per-projection host route, which is the reference this route is gated against.
 type lazyQ8Panel struct {
 	X     []float32
 	width int

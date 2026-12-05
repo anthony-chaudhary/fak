@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-// This adapter selects the bounded FAK CPU implementation, not a remote service.
 package gateway
 
 import (
@@ -65,8 +63,6 @@ func newCausalEmbeddingProvider(cfg Config) (*causalEmbeddingProvider, error) {
 	return p, nil
 }
 
-// embeddingSequences distinguishes real IDs from strings. No tok:N text,
-// truncation, implicit special parsing, arbitrary dimensions or batch fallback.
 func (p *causalEmbeddingProvider) sequences(raw json.RawMessage) ([][]int, error) {
 	if len(raw) == 0 || len(raw) > 65536 {
 		return nil, fmt.Errorf("embedding input exceeds the 64 KiB admission")
@@ -128,8 +124,6 @@ func (p *causalEmbeddingProvider) sequences(raw json.RawMessage) ([][]int, error
 		if err != nil {
 			return nil, fmt.Errorf("embedding tokenizer: %w", err)
 		}
-		// Plain causal text uses the model's declared BOS once. Explicit ID inputs
-		// are already complete and are never rewritten.
 		if p.bos != nil && (len(row) == 0 || row[0] != *p.bos) {
 			row = append([]int{*p.bos}, row...)
 		}
@@ -192,8 +186,6 @@ func (s *Server) handleCausalEmbeddings(w http.ResponseWriter, r *http.Request, 
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	// Use the existing session/spend/memory gate without chat-reset/history rewriting:
-	// embedding token IDs are the complete immutable input, not a transcript.
 	ctx, trace, turn, admitted, canceled := s.beginServedRequest(w, r)
 	defer turn.complete()
 	if canceled {
@@ -263,8 +255,6 @@ func (s *Server) handleCausalEmbeddings(w http.ResponseWriter, r *http.Request, 
 		data[i] = EmbeddingData{Object: "embedding", Index: i, Embedding: encodeEmbedding(f, b64)}
 		total += len(row)
 	}
-	// Unknown artifact membership stays unknown; a configured model alias is not
-	// an authenticated checkpoint claim. These bindings accompany every result.
 	w.Header().Set("X-Fak-Embedding-Mode", "causal-"+p.pooling+"-l2")
 	w.Header().Set("X-Fak-Embedding-Precision", p.precision)
 	w.Header().Set("X-Fak-Tokenizer-SHA256", p.tokenizerID)
@@ -288,9 +278,6 @@ func embeddingIDRow(raw json.RawMessage) ([]int, error) {
 	return out, nil
 }
 
-// beginCausalEmbeddingAdmission reuses the existing three-stage reservation
-// ownership, but admits exact token IDs and zero generated tokens. It does not
-// fabricate a chat transcript to feed a character-count estimate.
 func (s *Server) beginCausalEmbeddingAdmission(ctx context.Context, turn servedSessionTurn, tokens int) (*AdmissionLease, error) {
 	s.admissionMu.RLock()
 	c, g, b := s.admissionCtl, s.tokenRateGate, s.principalTokenRates

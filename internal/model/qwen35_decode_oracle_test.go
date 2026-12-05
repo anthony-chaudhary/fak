@@ -4,11 +4,6 @@ import (
 	"testing"
 )
 
-// TestOptionalOrnithOracleGreedyDecodeMatchesHF closes the prefill-only hole in
-// TestOptionalOrnithOracleForwardMatchesHF: it proves that recurrent Gated-DeltaNet
-// state carried from Prefill into token-by-token Step produces the same greedy
-// continuation as the independently generated Hugging Face oracle. This is the
-// exact boundary exercised by the Qwen3.6 long-prompt degeneration in #4273.
 func TestOptionalOrnithOracleGreedyDecodeMatchesHF(t *testing.T) {
 	dir := ornithFixtureDir()
 	m, oracle := loadFixtureDir(t, dir, true)

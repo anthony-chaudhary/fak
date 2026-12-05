@@ -1,14 +1,5 @@
 package model
 
-// kimik31_latent_moe_test.go — parity + ordering tests for the K3.1 latent-MoE
-// host oracle (ticket 1611-kimi-k31, port leaf sglang-kimi-k31-4 host side; goal
-// Wave 1.2/1.3). The load-bearing property is the reduce-before-norm ORDERING:
-// sum(norm(x_i)) != norm(sum(x_i)), so a port that normalizes per-rank and
-// reduces after would diverge from the reference. These tests pin the front,
-// norm and tail against an independent float64 transcription and PROVE the
-// ordering matters (the wrong order differs from the right one on non-trivial
-// inputs).
-//
 // fak-test:runtime fast est=5ms lane=default
 
 import (
@@ -61,8 +52,6 @@ func tinyLatentMoE(seed int64) (KimiK31LatentMoEConfig, KimiK31LatentMoEWeights)
 	return cfg, w
 }
 
-// TestKimiK31LatentFrontNormTailMatchReference pins each stage against an
-// independent float64 transcription.
 func TestKimiK31LatentFrontNormTailMatchReference(t *testing.T) {
 	cfg, w := tinyLatentMoE(9)
 	if err := ValidateKimiK31LatentMoE(cfg, w); err != nil {
@@ -73,7 +62,6 @@ func TestKimiK31LatentFrontNormTailMatchReference(t *testing.T) {
 	for i := range x {
 		x[i] = rng.Float32()*2 - 1
 	}
-	// A stand-in "combined expert output" in latent space.
 	latent := make([]float32, cfg.Latent)
 	for i := range latent {
 		latent[i] = rng.Float32()*2 - 1
@@ -104,23 +92,17 @@ func TestKimiK31LatentFrontNormTailMatchReference(t *testing.T) {
 	}
 }
 
-// TestKimiK31LatentReduceBeforeNormOrdering is the load-bearing witness: with
-// two tensor-parallel partial sums, norm(reduce(a,b)) differs from
-// reduce(norm(a),norm(b)) — so the reference's reduce-before-norm order is
-// observable, and the host oracle must take the already-reduced latent.
 func TestKimiK31LatentReduceBeforeNormOrdering(t *testing.T) {
 	cfg, w := tinyLatentMoE(3)
 	rank0 := []float32{1, 2, 3, 4}
 	rank1 := []float32{0.5, -1, 0.25, 2}
 
-	// Correct: reduce first, then norm.
 	reduced := make([]float32, cfg.Latent)
 	for i := range reduced {
 		reduced[i] = rank0[i] + rank1[i]
 	}
 	got := KimiK31LatentNorm(cfg, w, reduced)
 
-	// Wrong: norm each rank, then reduce.
 	n0 := KimiK31LatentNorm(cfg, w, append([]float32(nil), rank0...))
 	n1 := KimiK31LatentNorm(cfg, w, append([]float32(nil), rank1...))
 	for i := range got {
@@ -132,8 +114,6 @@ func TestKimiK31LatentReduceBeforeNormOrdering(t *testing.T) {
 	t.Fatal("norm(a+b) equalled norm(a)+norm(b): the reduce-before-norm ordering is not observable on this input")
 }
 
-// TestKimiK31LatentNormOptional pins the latent_moe_use_norm=false branch: the
-// latent passes through unchanged.
 func TestKimiK31LatentNormOptional(t *testing.T) {
 	cfg, w := tinyLatentMoE(4)
 	cfg.LatentUseNorm = false
@@ -150,7 +130,6 @@ func TestKimiK31LatentNormOptional(t *testing.T) {
 	}
 }
 
-// TestKimiK31LatentValidateRefuses proves the shape validator fails closed.
 func TestKimiK31LatentValidateRefuses(t *testing.T) {
 	cfg, w := tinyLatentMoE(5)
 	if err := ValidateKimiK31LatentMoE(cfg, w); err != nil {

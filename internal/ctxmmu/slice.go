@@ -12,10 +12,6 @@ import (
 
 const maxSliceLines = 150
 
-// SliceGoSymbol extracts a bounded (<= 150 lines) AST context slice for the
-// named Go function or method (e.g. "Run", "Service.Run", or "(*Service).Run").
-// The slice contains the package clause, referenced type definitions, 1-hop
-// callee skeletons (bodies elided), and the full target function.
 func SliceGoSymbol(src []byte, symbol string) ([]byte, error) {
 	symbol = strings.TrimSpace(symbol)
 	if symbol == "" {

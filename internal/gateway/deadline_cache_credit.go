@@ -13,19 +13,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// Deadline cache history is observational, not current residency evidence.
-// An accepted buffered completion records provider-reported cache usage for its message
-// chain before the final socket write; delivery is not established. The ledger
-// has no selected-route lease or eviction notification, so
-// its lookup must never discount a served request's deadline admission.
-// Native admission uses its execution-owned prefix; other routes stay cold.
-// Retain the historical estimator and counters for explicit observation and
-// provenance. A served cache miss replaces the record, but cannot retroactively
-// establish whether a previous record was resident when a request arrived.
-
 const (
-	// deadlineCacheCreditMaxColdOverrun bounds measured residency credit
-	// (deadline_residency.go); historical observations here never credit.
 	deadlineCacheCreditMaxColdOverrun = 0.5
 	deadlineCacheCreditTTL            = 10 * time.Minute
 	deadlineCacheCreditMaxConvs       = 4096
@@ -60,8 +48,6 @@ type warmPrefixLedger struct {
 	mispredicts    atomic.Uint64
 }
 
-// deadlineCacheTicket travels from the original request to an accepted buffered
-// completion. Live streaming returns before this observational recording hook.
 type deadlineCacheTicket struct {
 	key      uint64
 	keyed    bool
@@ -72,8 +58,6 @@ type deadlineCacheTicket struct {
 
 type deadlineCacheTicketKey struct{}
 
-// withDeadlineCacheObservation snapshots the untouched request for a later
-// served-usage observation. It neither looks up credit nor reserves admission.
 func withDeadlineCacheObservation(r *http.Request, model string, tools []agent.ToolDef, messages []agent.Message) *http.Request {
 	ticket := newDeadlineCacheTicket(model, tools, messages)
 	return r.WithContext(context.WithValue(r.Context(), deadlineCacheTicketKey{}, ticket))
@@ -91,8 +75,6 @@ func (m *gatewayMetrics) warmPrefixLedger() *warmPrefixLedger {
 	return m.warmPrefix
 }
 
-// newDeadlineCacheTicket fingerprints a request's messages. The conversation
-// key binds model, tools, system/developer text and the first user turn.
 func newDeadlineCacheTicket(model string, tools []agent.ToolDef, messages []agent.Message) *deadlineCacheTicket {
 	t := &deadlineCacheTicket{chain: make([]uint64, len(messages)), cumTok: make([]int, len(messages))}
 	kh := fnv.New64a()
@@ -187,9 +169,6 @@ func (l *warmPrefixLedger) record(t *deadlineCacheTicket, usage agent.Usage, now
 	}
 }
 
-// recordDeadlineWarmPrefix records reported cache usage after accepted buffered
-// generation, before the final socket write. It does not prove delivery.
-// The observation never establishes residency for the next admission.
 func (s *Server) recordDeadlineWarmPrefix(ctx context.Context, usage agent.Usage) {
 	if s == nil || ctx == nil {
 		return
@@ -201,8 +180,6 @@ func (s *Server) recordDeadlineWarmPrefix(ctx context.Context, usage agent.Usage
 	s.metrics.warmPrefixLedger().record(t, usage, time.Now())
 }
 
-// DeadlineCacheCreditStats retains the historical cache-credit metric schema.
-// Observational-only served routes do not increment credited admissions/tokens.
 type DeadlineCacheCreditStats struct {
 	CreditedAdmits uint64 `json:"credited_admits"`
 	CreditedTokens uint64 `json:"credited_tokens"`

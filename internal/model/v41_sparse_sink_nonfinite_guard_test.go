@@ -8,9 +8,6 @@ import (
 	"testing"
 )
 
-// TestV41SparseSinkNonFiniteGuard covers the canonical contraction: finite
-// inputs must not publish NaN/Inf or silently turn an overflow into a zero row.
-// The success controls retain masking, tied scores, and valid exp(-Inf)=0.
 // fak-test:runtime fast est=1ms lane=default
 func TestV41SparseSinkNonFiniteGuard(t *testing.T) {
 	t.Parallel()
@@ -44,8 +41,6 @@ func TestV41SparseSinkNonFiniteGuard(t *testing.T) {
 			idx: []int32{0}, scale: 4, stage: "score accumulate", detail: "kvRow=0",
 		},
 		{
-			// Ten tied scores give float32 weight 0.1. Rounding their
-			// weighted MaxFloat32 values overflows the final addition.
 			name: "weighted_sum", q: []float32{0}, kv: []float32{max},
 			idx: make([]int32, 10), scale: 1, stage: "weighted value accumulate", detail: "element=0",
 		},

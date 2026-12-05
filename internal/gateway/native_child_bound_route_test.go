@@ -129,10 +129,6 @@ func TestNativeHTTPChildInheritsBoundPlanner(t *testing.T) {
 	}
 }
 
-// servedChildOwnedTask returns the task a user turn carries and the capabilities
-// it grants. A child that shares its parent's request head declares the parent's
-// tool schemas for prefix reuse and names its own narrowed catalog in the brief,
-// so there the brief, not the declared list, is the capability witness.
 func servedChildOwnedTask(content string, declared []agent.ToolDef) (string, map[string]bool) {
 	const allowedMark, allowedEnd, taskMark = "Tools you may call: ", ". A call to any other declared tool", "\n\nTask:\n"
 	granted := map[string]bool{}

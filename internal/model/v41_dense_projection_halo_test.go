@@ -1,8 +1,5 @@
 //go:build vulkan && (windows || linux) && cgo
 
-// Run with: FAK_VULKAN_REQUIRE_DEVICE=1 FAK_VULKAN_DISPATCH_PROFILE=1 go test -tags vulkan ./internal/model -run '^TestV41DenseProjectionHalo$' -count=1 -timeout=5m
-// The Vulkan backend is process-shared; run this physical witness serially.
-
 package model
 
 import (
@@ -18,7 +15,6 @@ import (
 func v41DenseHaloQ2Fixture(t *testing.T) *Model {
 	t.Helper()
 	m := v41IncrementalExpertFixture(t, false, false)
-	// Widen only the query latent axis so all seven reductions contain Q2_K blocks.
 	m.Cfg.QLoraRank = 256
 	for index, leaf := range v41DenseTestLeaves {
 		shape := v41ProjectionShape(t, m, leaf)

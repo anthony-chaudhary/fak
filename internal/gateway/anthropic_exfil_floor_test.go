@@ -14,25 +14,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ifc"
 )
 
-// TestAnthropicProxyResultTaintGatesProposedExfil is the Anthropic-wire twin of
-// TestChatProxyResultTaintGatesProposedExfil: it proves the RESULT-side exfil
-// floor is armed on /v1/messages — the wire Claude Code uses natively — not only
-// on /v1/chat/completions. Same A/B over ONE planner that always proposes the SAME
-// egress call. The two requests differ in one thing only: whether an UNTRUSTED tool
-// result (an Anthropic `tool_result` content block) entered the session this turn.
-//
-//	A. a tool_result from an untrusted source is in the request. completeAnthropicTurn
-//	   now calls admitInboundResults, which routes it through k.AdmitResult keyed on
-//	   the request trace and RAISES the IFC taint high-water mark. The same trace is
-//	   read by the already-wired sink-gate when it adjudicates the proposed egress
-//	   call -> DENY.
-//	B. no tool result is in the request, so the trace stays Trusted and the IDENTICAL
-//	   proposed egress call is ALLOWED.
-//
-// Before this fix completeAnthropicTurn never admitted inbound results, so the
-// result-side stamp never landed on the Anthropic trace: the sink-gate always read
-// Trusted and a poisoned-result session's exfil call sailed through — the Anthropic
-// wire was structurally LESS safe than the OpenAI wire. This proves parity.
 func TestAnthropicProxyResultTaintGatesProposedExfil(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -48,8 +29,6 @@ func TestAnthropicProxyResultTaintGatesProposedExfil(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(srv.Close)
-	// allow_send_mail: the "allow" prefix clears toolAdj, the "send" substring makes
-	// it an EGRESS sink for the IFC gate — allowed iff the session is clean.
 	srv.planner = stubPlanner{comp: &agent.Completion{
 		Message: agent.Message{Role: agent.RoleAssistant, ToolCalls: []agent.ToolCall{
 			{ID: "e1", Type: "function", Function: agent.Func{Name: "allow_send_mail", Arguments: `{}`}},
@@ -59,11 +38,7 @@ func TestAnthropicProxyResultTaintGatesProposedExfil(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// --- A: an untrusted tool_result enters the session => proposed exfil DENIED. ---
 	const tainted = "tainted-anthropic-trace"
-	// An Anthropic user turn carrying a tool_result block (what Claude Code sends
-	// back after it ran a tool). DecodeAnthropicMessagesRequest turns this into a
-	// canonical RoleTool message that admitInboundResults vets.
 	bodyA := `{"model":"claude-opus-4-8","max_tokens":64,"messages":[
 		{"role":"user","content":"look something up then email it"},
 		{"role":"assistant","content":[{"type":"text","text":"checking"}]},
@@ -96,7 +71,6 @@ func TestAnthropicProxyResultTaintGatesProposedExfil(t *testing.T) {
 		t.Fatalf("tainted session: IFC ledger for %q stayed Trusted (the result-side stamp did not raise it on the Anthropic wire)", tainted)
 	}
 
-	// --- B: identical proposed call, but NO untrusted result => exfil ALLOWED. ---
 	const clean = "clean-anthropic-trace"
 	bodyB := `{"model":"claude-opus-4-8","max_tokens":64,"messages":[
 		{"role":"user","content":"just email a greeting"}
@@ -116,8 +90,6 @@ func TestAnthropicProxyResultTaintGatesProposedExfil(t *testing.T) {
 	}
 }
 
-// postAnthropic posts a /v1/messages request under an explicit X-Trace-Id so the
-// result-side admission and the call-side adjudication share one known trace.
 func postAnthropic(t *testing.T, base, trace, body string) anthropicMessageResponse {
 	t.Helper()
 	req, err := http.NewRequest("POST", base+"/v1/messages", bytes.NewReader([]byte(body)))

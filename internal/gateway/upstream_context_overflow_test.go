@@ -7,13 +7,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// An upstream 400 whose body names a context-window overflow must surface the
-// context_length_exceeded code (the same code the in-kernel path mints), not the generic
-// upstream_invalid_request — a router keys failover to a longer-window engine on that code.
-// The body is only matched: no byte of it may reach the client message (#82/#346).
 func TestUpstream4xxStatus_ContextOverflowSurfacesCode(t *testing.T) {
 	bodies := []string{
-		// llama-server, as journaled on strix3 2026-10-05.
 		`{"error":{"code":400,"message":"request (40141 tokens) exceeds the available context size (32768 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":40141,"n_ctx":32768}}`,
 		`{"error":{"message":"This model's maximum context length is 65536 tokens. However, you requested 213290 tokens.","type":"invalid_request_error","code":"context_length_exceeded"}}`,
 		`{"object":"error","message":"This model's Maximum Context Length is 32768 tokens","code":400}`,
@@ -34,8 +29,6 @@ func TestUpstream4xxStatus_ContextOverflowSurfacesCode(t *testing.T) {
 	}
 }
 
-// A plain malformed 400, and a non-400 status carrying an overflow signature, keep their
-// existing codes: the overflow arm is scoped to 400 bodies that actually name the window.
 func TestUpstream4xxStatus_ContextOverflowArmIsScoped(t *testing.T) {
 	cases := []struct {
 		status   int

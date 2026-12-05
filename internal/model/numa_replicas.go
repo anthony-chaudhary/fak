@@ -23,9 +23,6 @@ func (m *Model) ensureNUMAState() *numaModelState {
 	return m.numa
 }
 
-// ApplyNUMAWeightReplicas evaluates the NUMA replica request (from flag or FAK_NUMA_REPLICAS),
-// configures per-NUMA-node replicas for all resident Q4_K and k-quant weights,
-// and initializes a barrier-free per-node decode schedule.
 func (m *Model) ApplyNUMAWeightReplicas(req string) string {
 	if m == nil {
 		return "numa_replicas=nil_model"
@@ -143,8 +140,6 @@ func (m *Model) NUMAReplicasLabel() string {
 	return st.numaReplicasLabel
 }
 
-// NUMAReplicasEnabled reports whether NUMA weight replication and the barrier-free schedule
-// are active on this model.
 func (m *Model) NUMAReplicasEnabled() bool {
 	if m == nil || m.numa == nil {
 		return false

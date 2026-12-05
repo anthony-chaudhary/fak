@@ -35,8 +35,6 @@ func TestPrismBatchedResidentProjection(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		// Literal signed-H4 outputs are [3,1,-4,2] and [0,-2,-3,1].
-		// These expectations do not call the panel transform under test.
 		want := []float32{3.5, 1.5}
 		for row := range want {
 			assertFloat32BitsEqual(t, "literal scalar oracle", want[row:row+1],

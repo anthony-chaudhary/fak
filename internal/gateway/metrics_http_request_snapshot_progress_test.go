@@ -1,13 +1,5 @@
 package gateway
 
-// metrics_http_request_snapshot_progress_test.go — #12760: per-request
-// compute progress heartbeats on the observation plane. The heartbeat path
-// already folds prefill and decode ticks onto the live-registry row; this
-// file witnesses that the folds carry per-phase chunk counts and ages to
-// GET /v1/fak/observation/requests?progress=1, that the default envelope
-// stays byte-identical to the T1 schema, and that concurrent ticks racing
-// snapshot reads stay clean under the race detector.
-
 import (
 	"encoding/json"
 	"strings"
@@ -16,8 +8,6 @@ import (
 	"time"
 )
 
-// progressPhaseRow decodes one observation row with the #12760 per-phase
-// fields alongside the T1 aliases.
 type progressPhaseRow struct {
 	ID              uint64 `json:"id"`
 	Route           string `json:"route"`

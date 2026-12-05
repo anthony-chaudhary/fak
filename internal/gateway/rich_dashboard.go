@@ -42,8 +42,6 @@ type RichDashboardLink struct {
 
 type richDashboardLink = RichDashboardLink
 
-// ApplianceDashboardCatalog returns the canonical 6 dashboards provisioned by
-// AMD Strix Halo bare-metal appliances.
 func ApplianceDashboardCatalog() []RichDashboardLink {
 	return []RichDashboardLink{
 		{
@@ -513,8 +511,6 @@ func bundledPrometheusTargetForListener(listenerAddress string) (string, error) 
 	if err != nil || n < 1 || n > 65535 {
 		return "", fmt.Errorf("gateway listener address %q has an invalid port", listenerAddress)
 	}
-	// The container reaches the selected listener port through Docker's host alias.
-	// This never changes the gateway bind, so a loopback-only gateway stays off-host.
 	return net.JoinHostPort("host.docker.internal", strconv.Itoa(n)), nil
 }
 
@@ -815,8 +811,6 @@ func newGrafanaReverseProxy(target *url.URL, prefix string) *httputil.ReversePro
 	}
 }
 
-// NewGrafanaReverseProxy creates a reverse proxy for Grafana forwarding to target
-// and stripping prefix from request paths.
 func NewGrafanaReverseProxy(target *url.URL, prefix string) *httputil.ReverseProxy {
 	return newGrafanaReverseProxy(target, prefix)
 }

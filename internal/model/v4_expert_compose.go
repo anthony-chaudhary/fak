@@ -54,14 +54,6 @@ func newV4ShardedExpertQuantStager(source *v4ShardedExpertSource, ring *pagedRin
 	return stager, nil
 }
 
-// composeV4RoutedExperts executes the pinned V4 Expert.forward arithmetic for
-// one router selection. The stager owns all tensor IO, decode, and bounded-ring
-// admission; this function only composes the three projections:
-//
-//	w2(router_weight * (SiLU(w1(x)) * w3(x)))
-//
-// Results are accumulated in router order. Floating-point accumulation order is
-// therefore explicit and reproducible rather than dependent on map iteration.
 func composeV4RoutedExperts(layer int, selected []v4RoutedExpert, x compute.Tensor, swigluLimit float32, stager *v4ExpertStager) ([]float32, error) {
 	if layer < 0 || len(selected) == 0 || stager == nil || stager.ring == nil {
 		return nil, fmt.Errorf("%w: layer=%d selected=%d or nil stager", ErrV4ExpertCompose, layer, len(selected))
@@ -86,8 +78,6 @@ func composeV4RoutedExperts(layer int, selected []v4RoutedExpert, x compute.Tens
 
 	seen := make(map[int]struct{}, len(selected))
 	orderedNames := make([]v4ExpertProjectionNames, len(selected))
-	// Validate the complete router selection before the first source read. A bad
-	// later route therefore cannot leave a partially paged composition behind.
 	for i, route := range selected {
 		if route.Expert < 0 || route.Weight < 0 || math.IsNaN(float64(route.Weight)) || math.IsInf(float64(route.Weight), 0) {
 			return nil, fmt.Errorf("%w: expert=%d router weight=%v", ErrV4ExpertCompose, route.Expert, route.Weight)
@@ -109,12 +99,6 @@ func composeV4RoutedExperts(layer int, selected []v4RoutedExpert, x compute.Tens
 	var output []float32
 	for routeIndex, route := range selected {
 		names := orderedNames[routeIndex]
-		// Issue the gate and up transfers back to back before the first projection runs
-		// (#13044): the two weights are both consumed by this expert's SwiGLU, so up's
-		// host->device copy overlaps gate's GEMM instead of waiting behind it. Down is
-		// issued after the activation exists, so staging it cannot evict gate before
-		// gate's GEMM has run. On a synchronous backend the fence is nil and this is a
-		// pure reordering; the outputs are identical either way.
 		stager.stageInFlight(names.w1)
 		stager.stageInFlight(names.w3)
 		gate, err := stager.matMul(names.w1, x)
@@ -132,9 +116,6 @@ func composeV4RoutedExperts(layer int, selected []v4RoutedExpert, x compute.Tens
 		for i := range gate {
 			gateValue, upValue := gate[i], up[i]
 			if swigluLimit > 0 {
-				// Pinned Expert.forward clamps the gate only from above, but the
-				// up projection symmetrically. Keeping the asymmetry is observable
-				// for large negative gate values and is required for parity.
 				gateValue = min(gateValue, swigluLimit)
 				upValue = max(-swigluLimit, min(upValue, swigluLimit))
 			}
@@ -162,9 +143,6 @@ func composeV4RoutedExperts(layer int, selected []v4RoutedExpert, x compute.Tens
 
 type v4ExpertProjectionNames struct{ w1, w2, w3 string }
 
-// stagerPlanGroups reconstructs complete selected groups from the stager's
-// admitted identities. It intentionally ignores scale tensors: they are decode
-// companions, not executable projections.
 func stagerPlanGroups(stager *v4ExpertStager) []v4ExpertGroup {
 	byIdentity := make(map[[2]int][]string)
 	for name := range stager.selected {
@@ -226,8 +204,6 @@ func validateV4CompositionShapes(names v4ExpertProjectionNames, entries map[stri
 	if !ok1 || !ok2 || !ok3 || len(w1.Shape) != 2 || len(w2.Shape) != 2 || len(w3.Shape) != 2 {
 		return fmt.Errorf("missing or non-matrix projection metadata")
 	}
-	// Packed V4 MXFP4 weights have half the logical input width. F32 fixtures
-	// carry their full width. Normalize only the exact admitted packed dtype.
 	logicalCols := func(entry stEntry) int {
 		if entry.Dtype == "I8" {
 			return entry.Shape[1] * 2

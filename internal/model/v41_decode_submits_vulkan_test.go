@@ -1,13 +1,5 @@
 //go:build vulkan && (windows || linux) && cgo
 
-// Run serially from the repository root with the coupled shader bundle:
-// FAK_VULKAN_SPIRV="$PWD/internal/compute/spirv" FAK_VULKAN_REQUIRE_DEVICE=1 FAK_VULKAN_DISPATCH_PROFILE=1 go test -tags vulkan ./internal/model -run '^TestV41DecodeSubmits$' -count=1 -v -timeout=30m
-// Add FAK_V41_DECODE_SUBMITS_CONTEXTS=256,512 for longer contexts (minutes per fixture).
-// Synthetic fixtures; per-step counters and wall time are logged, never bounded.
-// H2D classes are native-accounted MemoryClass uploads, not tensor roles or
-// completed-device traffic. Physical completed-run evidence still requires a
-// successful enclosing quiescent execution window.
-
 package model
 
 import (
@@ -20,9 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41DecodeSubmitsContextsEnv overrides the context lengths, e.g. "256,512".
-// Cold prefill cost grows faster than linearly with context on the per-op
-// device seams, so the default stays short enough for one leased run.
 const v41DecodeSubmitsContextsEnv = "FAK_V41_DECODE_SUBMITS_CONTEXTS"
 
 func v41DecodeSubmitsContexts(t *testing.T) []int {
@@ -42,10 +31,6 @@ func v41DecodeSubmitsContexts(t *testing.T) []int {
 	return out
 }
 
-// TestV41DecodeSubmits is the device half of the #13820/#13821 witness. Per
-// decode step it logs DispatchSubmits, ComputeDispatches, H2D/D2H bytes and
-// counts and wall time, split from prefill, at several context lengths. It
-// asserts counter presence and exact split accounting only.
 // fak-test:justify why=integration when=changed:internal/model/**
 // fak-test:runtime slow est=30s lane=optin
 func TestV41DecodeSubmits(t *testing.T) {
@@ -122,8 +107,6 @@ func TestV41DecodeSubmits(t *testing.T) {
 	}
 }
 
-// v41DecodeSubmitsPinnedFixtures adds the pinned Q2_K/Q3_K slate, whose routed
-// experts run on the device; the F32 fixtures above keep them on the host.
 func v41DecodeSubmitsPinnedFixtures() []v41DecodeSubmitsFixture {
 	var out []v41DecodeSubmitsFixture
 	for _, compressed := range []bool{false, true} {

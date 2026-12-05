@@ -20,8 +20,6 @@ func TestPrefixResidencyIndexFoldsExternalVLLMBlockEvents(t *testing.T) {
 		t.Fatalf("extended request should reuse stored leading prefix, overlap = %d, want 3", got)
 	}
 
-	// Removing a middle block must invalidate every resident prefix that depended on
-	// it. The worker may still hold h1, but it no longer holds the full h1/h2/h3 run.
 	if got := idx.IngestExternalKVCacheEvents(ExternalKVCacheEventBatch{
 		Worker: "vllm-a",
 		Events: []ExternalKVCacheEvent{{Type: "BlockRemoved", BlockHashes: []string{"h2"}}},

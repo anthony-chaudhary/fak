@@ -11,8 +11,6 @@ const (
 	inkling2StateSnapshotMagic   = "FAKI2S"
 	inkling2StateSnapshotVersion = uint16(1)
 
-	// Inkling2PrefillSnapshotChunk is the default prefill chunk boundary (512 tokens)
-	// at which an Inkling-2 session may capture a full state snapshot.
 	Inkling2PrefillSnapshotChunk = 512
 
 	Inkling2SnapshotBoundaryPrefillChunk = "prefill_chunk"
@@ -69,9 +67,6 @@ type Inkling2RingKVSnapshot struct {
 	V         [][]float32
 }
 
-// Inkling2StateSnapshot is a complete, portable host-RAM snapshot of an Inkling-2
-// session at a snapshot boundary: global and local KV rows up to pos, conv history,
-// ring rows, horizon metadata, and model identity.
 type Inkling2StateSnapshot struct {
 	ModelIdentity  string
 	HP             Inkling2LoopHParams
@@ -264,8 +259,6 @@ func (s *Inkling2StateSnapshot) ResidentBytes() int64 {
 	return total
 }
 
-// MarshalBinary encodes s into a deterministic, SHA-256-verified binary image
-// using the prefix_snapshot_codec envelope header.
 func (s *Inkling2StateSnapshot) MarshalBinary() ([]byte, error) {
 	if err := s.Validate(); err != nil {
 		return nil, err
@@ -309,8 +302,6 @@ func (s *Inkling2StateSnapshot) MarshalBinary() ([]byte, error) {
 	return marshalSnapshotEnvelope(inkling2StateSnapshotMagic, inkling2StateSnapshotVersion, e.Bytes()), nil
 }
 
-// DecodeInkling2StateSnapshot verifies integrity, version, and model identity,
-// returning the decoded Inkling2StateSnapshot.
 func DecodeInkling2StateSnapshot(data []byte, expectedModelID string, expectedHP *Inkling2LoopHParams) (*Inkling2StateSnapshot, error) {
 	body, err := unmarshalSnapshotEnvelope(data, inkling2StateSnapshotMagic, inkling2StateSnapshotVersion)
 	if err != nil {

@@ -5,17 +5,10 @@ import (
 	"testing"
 )
 
-// newDraftBlock builds a PageBlock left at the zero refcount. RecordDraft itself
-// retains each associated block exactly once, so a committed block ends at 1 while
-// a rejected block (released once) returns to 0.
 func newDraftBlock(id int64, tokenCount, capacity int) *PageBlock {
 	return &PageBlock{ID: id, TokenCount: tokenCount, Capacity: capacity}
 }
 
-// TestMTPDraftCommitRollbackPageRefcounts witnesses acceptance criterion 2 of #12238:
-// the context-MMU commits accepted draft token KV pages and immediately frees rejected
-// draft pages (without leaks), across partial acceptance, full acceptance, rollback,
-// re-record leak prevention, and out-of-range rejection.
 func TestMTPDraftCommitRollbackPageRefcounts(t *testing.T) {
 	t.Run("partial acceptance commits prefix and frees tail", func(t *testing.T) {
 		var s MTPDraftState
@@ -56,7 +49,6 @@ func TestMTPDraftCommitRollbackPageRefcounts(t *testing.T) {
 				t.Errorf("rejected block[%d] RefCount = %d, want 0 (must be released)", i, got)
 			}
 		}
-		// The rejected MTPDraftPage must have its PageBlock nil'd on release.
 		for i, dp := range rejected {
 			if dp.PageBlock != nil {
 				t.Errorf("rejected DraftPage[%d].PageBlock = %p, want nil after free", i, dp.PageBlock)

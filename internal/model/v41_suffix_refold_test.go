@@ -32,10 +32,6 @@ func TestV41SuffixRefoldEligibleBounds(t *testing.T) {
 	}
 }
 
-// A tiny restored history followed by a long suffix re-folds through the cold
-// grouped prefill only when opted in; every other setting keeps the per-token
-// suffix and its counters byte-for-byte.
-//
 // fak-test:runtime medium est=10s lane=default
 func TestV41SuffixRefoldShortRestore(t *testing.T) {
 	const historyLen = 2

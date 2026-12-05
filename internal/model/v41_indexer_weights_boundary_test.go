@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// The real projected-weight call site must deliver the fixed BF16 operand to
-// scoring and refuse a BF16 overflow before any scoring or callback mutation.
-// This is a source-contract regression, not a runtime or hardware receipt.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime fast est=10ms lane=default
 func TestV41IndexerWeightsBF16ScoreBoundary(t *testing.T) {

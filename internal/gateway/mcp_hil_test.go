@@ -112,7 +112,6 @@ func TestMCPHIL(t *testing.T) {
 			t.Errorf("expected liveness microdose to pass")
 		}
 
-		// Empty/default arguments
 		defaultReport := callMCPTool[hil.Report](t, srv, "fak_hil_microdose", map[string]any{})
 		if defaultReport.Schema != hil.ReportSchema {
 			t.Errorf("expected schema %q, got %q", hil.ReportSchema, defaultReport.Schema)
@@ -363,7 +362,6 @@ func TestMCPHardwareInventoryResource(t *testing.T) {
 		}
 		subSrv.SetHardwareInventory(baseReport)
 
-		// Parameter validations
 		_, errSub := subSrv.handleMethod(context.Background(), "resources/subscribe", json.RawMessage(`{}`))
 		if errSub == nil || errSub.Code != rpcInvalidParams {
 			t.Errorf("expected rpcInvalidParams on empty uri subscribe, got: %v", errSub)
@@ -392,7 +390,6 @@ func TestMCPHardwareInventoryResource(t *testing.T) {
 		})
 		defer unreg()
 
-		// Same status update -> no notification
 		transitioned := subSrv.UpdateHardwareInventory(baseReport)
 		if transitioned {
 			t.Error("expected transitioned == false for identical report")
@@ -403,7 +400,6 @@ func TestMCPHardwareInventoryResource(t *testing.T) {
 		case <-time.After(50 * time.Millisecond):
 		}
 
-		// Hardware transition (LAN goes offline) -> notification emitted
 		offlineReport := baseReport
 		offlineReport.LAN.Status = hil.LANNodeOffline
 		offlineReport.LAN.Reachable = false
@@ -422,7 +418,6 @@ func TestMCPHardwareInventoryResource(t *testing.T) {
 			t.Fatal("timed out waiting for notifications/resources/updated")
 		}
 
-		// Unsubscribe -> no further notifications
 		unsubRes, rerr := subSrv.handleMethod(ctx, "resources/unsubscribe", json.RawMessage(`{"uri":"fak://hardware/inventory"}`))
 		if rerr != nil {
 			t.Fatalf("resources/unsubscribe failed: %v", rerr)
@@ -459,7 +454,6 @@ func TestMCPHardwareInventoryResource(t *testing.T) {
 		inEnc := json.NewEncoder(inW)
 		outDec := json.NewDecoder(outR)
 
-		// 1. Initialize
 		_ = inEnc.Encode(map[string]any{
 			"jsonrpc": "2.0",
 			"id":      1,
@@ -480,7 +474,6 @@ func TestMCPHardwareInventoryResource(t *testing.T) {
 			t.Errorf("expected capabilities.resources.subscribe == true, got %v", resCaps["subscribe"])
 		}
 
-		// 2. Subscribe to fak://hardware/inventory
 		_ = inEnc.Encode(map[string]any{
 			"jsonrpc": "2.0",
 			"id":      2,
@@ -495,7 +488,6 @@ func TestMCPHardwareInventoryResource(t *testing.T) {
 			t.Fatalf("subscribe returned error: %+v", subResp.Error)
 		}
 
-		// 3. Trigger hardware transition
 		transReport := hil.InventoryReport{
 			Schema:    hil.InventorySchema,
 			Timestamp: time.Now().UTC(),
@@ -508,7 +500,6 @@ func TestMCPHardwareInventoryResource(t *testing.T) {
 		}
 		stdioSrv.UpdateHardwareInventory(transReport)
 
-		// 4. Read notification frame from stdout
 		var notifFrame struct {
 			JSONRPC string         `json:"jsonrpc"`
 			Method  string         `json:"method"`

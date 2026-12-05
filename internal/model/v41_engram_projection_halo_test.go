@@ -1,7 +1,5 @@
 //go:build vulkan && linux && cgo
 
-// Run serially from repository root: FAK_VULKAN_SPIRV="$PWD/internal/compute/spirv" FAK_VULKAN_REQUIRE_DEVICE=1 FAK_VULKAN_DISPATCH_PROFILE=1 go test -tags vulkan ./internal/model -run '^TestV41EngramProjectionVulkan$' -count=1 -timeout=5m
-// The synthetic HC4 projection has 7,864,320 cells (31,457,280 host F32 bytes); it is not a full checkpoint witness.
 package model
 
 import (

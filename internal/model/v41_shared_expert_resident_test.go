@@ -18,9 +18,6 @@ type v41ColdSharedMath struct {
 	limit        float32
 }
 
-// The arithmetic is cpu-ref MatMul plus the independent shared activation
-// oracle. Only public host transfers are counted; inspecting bytes inside this
-// test backend is not represented as a device readback.
 type v41ColdSharedRecorder struct {
 	compute.Backend
 	*v41DeferredLedger
@@ -590,9 +587,6 @@ func TestV41ColdSharedResidentFailureOrderAndOwnership(t *testing.T) {
 	}
 }
 
-// This is the RED control: install this helper and test but retain the original
-// v41Layer call site. Actual cold Prefill then fails the one-read-per-shared-row
-// assertion. Changing only the call site makes this same test GREEN.
 // fak-test:runtime medium est=3s lane=default
 func TestV41ColdSharedResidentPrefillBridge(t *testing.T) {
 	m := v41FullStepModel(t)
@@ -618,8 +612,6 @@ func TestV41ColdSharedResidentPrefillBridge(t *testing.T) {
 	}
 }
 
-// The test oracle fixes the promised chunk boundary independently of production.
-// Roles follow the fixture's w1 (gate), w3 (up), w2 (down) registration.
 func v41ExpectedSharedPanelSchedule(rows int) (counts, roles []int) {
 	const chunkRows = 64
 	for start := 0; start < rows; start += chunkRows {

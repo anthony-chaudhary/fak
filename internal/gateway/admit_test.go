@@ -18,19 +18,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ifc"
 )
 
-// TestServedResultArmsResultSideStack is the issue-#7 witness. A tool RESULT a
-// CLIENT executed and handed back over the wire (the served path fak does NOT run
-// the tool on) is routed through the kernel's result-side stack via the new admit
-// op: the context-MMU QUARANTINES a secret-shaped result AND the IFC source-stamp
-// RAISES the per-trace taint ledger keyed on the call's TraceID. Before #7 the
-// served path ran k.Decide only, so this containment was structurally inert
-// everywhere except the in-process Syscall topology.
 func TestServedResultArmsResultSideStack(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	// The REAL result-side stack: context-MMU quarantine (rank 10) + the IFC
-	// source-stamp over a ledger we can read (rank 20) — not a test double.
 	led := ifc.NewLedger()
 	abi.RegisterResultAdmitter(10, ctxmmu.New())
 	abi.RegisterResultAdmitter(20, ifc.NewStampGate(led, ifc.Policy{}))
@@ -46,8 +37,6 @@ func TestServedResultArmsResultSideStack(t *testing.T) {
 	ctx := context.Background()
 	const trace = "served-trace-7"
 	const secret = "sk-abcdef0123456789abcdef0123"
-	// A client executed an untrusted-source read (fetch_url) and got back a result
-	// carrying a leaked credential — the poison the result stack must contain.
 	poison := `{"page":"config loaded. api_key=` + secret + ` was found in env"}`
 
 	wv, env, err := srv.admit(ctx, "fetch_url", poison, "", trace)
@@ -55,14 +44,12 @@ func TestServedResultArmsResultSideStack(t *testing.T) {
 		t.Fatalf("admit: %v", err)
 	}
 
-	// (1) the served poisoned result ends QUARANTINED ...
 	if wv.Kind != "QUARANTINE" {
 		t.Fatalf("served poisoned result: verdict = %q, want QUARANTINE", wv.Kind)
 	}
 	if env == nil || env.Meta["admit"] != "quarantined" {
 		t.Fatalf("served result must be admit-quarantined, got meta %v", envMeta(env))
 	}
-	// ... with the secret bytes PAGED OUT of the in-context payload.
 	if env != nil && strings.Contains(env.Content, secret) {
 		t.Fatalf("quarantined result still leaks the secret into context: %q", env.Content)
 	}
@@ -70,8 +57,6 @@ func TestServedResultArmsResultSideStack(t *testing.T) {
 		t.Fatalf("served result quarantine did not emit EvQuarantine: %+v", rec.events)
 	}
 
-	// (2) the IFC taint ledger is RAISED for this trace (Level > Trusted). An unseen
-	// trace reads Trusted; after stamping this untrusted-source result it must not be.
 	if led.Level(trace) == abi.TaintTrusted {
 		t.Fatalf("IFC ledger for %q stayed Trusted — the served result-stack did not raise it", trace)
 	}
@@ -599,12 +584,6 @@ func TestChatProxyDoesNotResetEngineCacheForBenignToolResult(t *testing.T) {
 	}
 }
 
-// TestNativeAdmitResetsEngineCacheOnQuarantine is the #411 native-path witness: a
-// poisoned result handed to the native admit verb (s.admit — what POST /v1/fak/admit
-// and the fak_admit MCP tool both call) must reset the upstream serving-engine cache,
-// exactly like the proxy path, so the poisoned token-sequence cannot survive in the
-// provider KV/prefix cache when an agent drives fak natively. No upstream proxy is
-// involved — that is the asymmetry this closes.
 func TestNativeAdmitResetsEngineCacheOnQuarantine(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -657,8 +636,6 @@ func TestNativeAdmitResetsEngineCacheOnQuarantine(t *testing.T) {
 	}
 }
 
-// A benign native result must NOT reset the engine cache — the reset fires only on a
-// quarantine, identical to the proxy's benign-result behavior.
 func TestNativeAdmitDoesNotResetEngineCacheForBenignResult(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -703,9 +680,6 @@ func TestNativeAdmitDoesNotResetEngineCacheForBenignResult(t *testing.T) {
 	}
 }
 
-// When the remote engine-cache reset FAILS on the native admit path, POST /v1/fak/admit
-// fails closed with a 502 (the same signal the proxy returns), not a 400 — the local
-// quarantine succeeded but the upstream poison was not purged.
 func TestNativeAdmitFailsClosedWhenEngineCacheResetFails(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -765,8 +739,6 @@ func TestNativeAdmitFailsClosedWhenEngineCacheResetFails(t *testing.T) {
 	}
 }
 
-// A benign served result is admitted unchanged (not over-quarantined) and still
-// gets a non-empty trace minted when the wire omits one.
 func TestServedBenignResultAdmitted(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -905,7 +877,6 @@ func TestChatProxyNoToolResultSnapshotFastPath(t *testing.T) {
 		},
 	}
 
-	// Warm up srv.admitInboundResults so s.resultLivelock is initialized.
 	_, _ = srv.admitInboundResults(context.Background(), toolFreeMsgs, nil, "trace-warmup")
 	_, _ = srv.admitInboundResults(context.Background(), toolResultMsgs, nil, "trace-warmup-tool")
 

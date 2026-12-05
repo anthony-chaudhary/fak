@@ -68,7 +68,6 @@ func (b *sequencePrefillBackend) Qwen35SequencePrefill(req compute.Qwen35Sequenc
 	if !b.badKV {
 		for token := range req.TokenIDs {
 			pos := req.StartPos + token
-			// Like the device sequence paths, only full-attention layers append, at their compact index.
 			compact := 0
 			for _, layer := range req.Layers {
 				if layer.Linear {
@@ -224,8 +223,6 @@ func TestQwen35SequencePrefillDeclinesWhenEmbeddingExceedsDeviceCap(t *testing.T
 		m := NewSynthetic(qwen35HybridTestCfg())
 		base := newSequencePrefillBackend(m)
 		panelBytes := int64(2 * m.Cfg.HiddenSize * compute.F32.Bytes())
-		// The prompt panel fits, but the tied F32 output head does not. A packed
-		// output head is required before this route can honestly qualify.
 		be := &cappedSequencePrefillBackend{
 			sequencePrefillBackend: base,
 			maxBufferBytes:         1024,
@@ -234,7 +231,6 @@ func TestQwen35SequencePrefillDeclinesWhenEmbeddingExceedsDeviceCap(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		// tryQwen35SequencePrefill should decline (advertised=false) and fall back cleanly without calling sequence backend
 		_, advertised, err := s.tryQwen35SequencePrefill([]int{3, 7}, false)
 		if err != nil {
 			t.Fatalf("tryQwen35SequencePrefill: %v", err)
@@ -279,8 +275,6 @@ func TestQwen35SequencePrefillDeclinesWhenEmbeddingExceedsDeviceCap(t *testing.T
 			t.Fatal(err)
 		}
 		m.Q2KEmbedding = q2k
-		// Keep an untied synthetic head so the ordinary row-gather fallback can
-		// produce logits after the packed embedding replaces its f32 manifest row.
 		m.manifest["lm_head.weight"] = m.manifest["model.embed_tokens.weight"]
 		delete(m.manifest, "model.embed_tokens.weight")
 		base := newSequencePrefillBackend(m)
@@ -324,9 +318,6 @@ func TestQwen35SequencePrefillDeclinesWhenEmbeddingExceedsDeviceCap(t *testing.T
 		m := NewSynthetic(qwen35HybridTestCfg())
 		m.Quantize()
 		meta := m.manifest["model.embed_tokens.weight"]
-		// Deliberately change only the logical shape: this is a malformed-source
-		// witness, not a simulated valid 5 GB table. Valid oversized F32 tables are
-		// row-admitted; the real-checkpoint HIL test owns that physical case.
 		meta.Shape = []int{248320, 5120}
 		m.manifest["model.embed_tokens.weight"] = meta
 		s, err := m.NewBackendSessionChecked(be)
@@ -405,7 +396,6 @@ func TestPrefillHAL_ReadbackBeforeRetirement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Calling prefillHAL directly with wantLogits=true
 	got := s.prefillHAL([]int{3, 7, 11}, true)
 	if len(got) != m.Cfg.VocabSize {
 		t.Fatalf("got logits len=%d, want %d", len(got), m.Cfg.VocabSize)
@@ -431,7 +421,6 @@ func TestPrefillHAL_NoLogitsRetiresWithoutRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Calling prefillHAL directly with wantLogits=false
 	got := s.prefillHAL([]int{3, 7, 11}, false)
 	if got != nil {
 		t.Fatalf("expected nil logits when wantLogits=false, got len=%d", len(got))
@@ -492,8 +481,6 @@ func TestQwen35SequencePrefill_PathAttributionAndStepSync(t *testing.T) {
 	t.Run("step-sync-and-target-hidden-capture", func(t *testing.T) {
 		m := NewSynthetic(qwen35HybridTestCfg())
 		be := newSequencePrefillBackend(m)
-		// Poison LastHidden so this test cannot pass by treating the normalized
-		// sequence output as the raw pre-final-norm MTP history.
 		be.lastHiddenData = make([]float32, m.Cfg.HiddenSize)
 		for i := range be.lastHiddenData {
 			be.lastHiddenData[i] = float32(i + 1)
@@ -533,8 +520,6 @@ func TestQwen35SequencePrefill_PathAttributionAndStepSync(t *testing.T) {
 			t.Fatalf("raw-hidden-incapable backend sequence/scalar calls=%d/%d, want 0/>0", be.calls, be.gdnCalls)
 		}
 
-		// The compatibility route executes scalar target steps and captures every
-		// raw row. Its history must match the independent CPU target oracle.
 		for pos := range ids {
 			gotHidden, err := s.TargetHiddenAt(pos)
 			if err != nil {
@@ -547,7 +532,6 @@ func TestQwen35SequencePrefill_PathAttributionAndStepSync(t *testing.T) {
 			assertFloat32BitsEqual(t, fmt.Sprintf("fallback raw hidden row %d", pos), gotHidden, wantHidden)
 		}
 
-		// Verify defensive copy: modifying returned slice does not mutate session cache
 		lastPos := s.halKV.Len() - 1
 		gotHidden, err := s.TargetHiddenAt(lastPos)
 		if err != nil {
@@ -566,7 +550,6 @@ func TestQwen35SequencePrefill_PathAttributionAndStepSync(t *testing.T) {
 			t.Fatalf("TargetHiddenAt returned mutable reference, again[0]=%g want %g", againHidden[0], wantHidden[0])
 		}
 
-		// Verify bounds checks on TargetHiddenAt
 		wantNegErr := fmt.Sprintf("target hidden pos -1 out of bounds (len=%d)", s.halKV.Len())
 		if _, err := s.TargetHiddenAt(-1); err == nil || err.Error() != wantNegErr {
 			t.Fatalf("TargetHiddenAt(-1) err = %v, want %q", err, wantNegErr)
@@ -576,7 +559,6 @@ func TestQwen35SequencePrefill_PathAttributionAndStepSync(t *testing.T) {
 			t.Fatalf("TargetHiddenAt(%d) err = %v, want %q", s.halKV.Len(), err, wantOobErr)
 		}
 
-		// Test second prefill with wantLogits=false
 		moreIDs := []int{13, 17}
 		oracle.PrefillNoLogits(moreIDs)
 		noLogits := s.prefillHAL(moreIDs, false)

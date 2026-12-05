@@ -265,10 +265,6 @@ func TestLeaseAdmissionDiagnosticsLegacyAndFutureFailureFallbacks(t *testing.T) 
 }
 
 // fak-test:runtime fast est=1s
-// The composed lease-admission DEFAULT_DENY note must carry the remedy sentence
-// EXACTLY ONCE: remedyNote already renders it as the sanctioned alternative, so
-// defaultDenyOperatorRemedy may only contribute the typed recovery token. The
-// verdict is built through leaseAdmissionRefusal, the same seam the wire uses.
 func TestLeaseAdmissionComposedNoteCarriesRemedyOnce(t *testing.T) {
 	verdict := leaseAdmissionRefusal(abi.ReasonDefaultDeny, leaseFailureUnknownFootprint, "write footprint is unknown")
 	adj := ToolAdjudication{ToolCallID: "call-once", Tool: "bash", Verdict: verdict}
@@ -297,9 +293,6 @@ func TestLeaseAdmissionComposedNoteCarriesRemedyOnce(t *testing.T) {
 }
 
 // fak-test:runtime fast est=1s
-// The unknown_write_footprint remedy keeps its two pinned sentences and states
-// the structural truth: re-proposing the identical mutating shell call cannot
-// prove its write footprint, so it will be refused again.
 func TestLeaseAdmissionUnknownFootprintRemedyStatesStructuralTruth(t *testing.T) {
 	diagnostic, ok := diagnosticForLeaseAdmissionFailure(leaseFailureUnknownFootprint)
 	if !ok {
@@ -318,8 +311,6 @@ func TestLeaseAdmissionUnknownFootprintRemedyStatesStructuralTruth(t *testing.T)
 }
 
 // fak-test:runtime fast est=1s
-// Deduplication must not eat the sentence on wires whose Detail["remedy"] is
-// empty or differs from the diagnostic: they keep the full typed composition.
 func TestLeaseAdmissionDedupKeepsSentenceOnUntypedOrForeignRemedy(t *testing.T) {
 	diag, _ := diagnosticForLeaseAdmissionFailure(leaseFailureUnknownFootprint)
 	cases := []struct {

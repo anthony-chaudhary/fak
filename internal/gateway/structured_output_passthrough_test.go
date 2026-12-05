@@ -12,37 +12,17 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/abi"
 )
 
-// TestChatProxyForwardsStructuredOutputFieldsToRideEngine is the GPU-free witness
-// for #907's pass-through deliverable: when a client asks for OpenAI-compatible
-// structured outputs (`response_format`) and a `logit_bias` mask, those constraint
-// carriers survive the fak gateway and reach the ride engine (vLLM/SGLang) VERBATIM,
-// AND the tool candidate the constrained generation produced still enters fak's
-// adjudication plane before any survivor is forwarded.
-//
-// This proves the answer to the issue's first question — "Which constraints are
-// pass-through-only in ride mode?" — is wired, not prose: vLLM/SGLang enforce the
-// JSON-schema/grammar during generation; fak forwards the constraint and adjudicates
-// the result. The gateway is the proxy planner (a BaseURL is set), so the assertion
-// runs against the actual bytes that crossed the upstream wire, not an internal seam.
-//
-// The constraint is generic structured-output JSON (a `response_format` object) — the
-// shape vLLM `guided_json`/`response_format` and SGLang `json_schema` both accept — so
-// the one test stands in for the whole ride-mode pass-through lane.
 func TestChatProxyForwardsStructuredOutputFieldsToRideEngine(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
 	registerTestAdjudicator(t, 0, toolAdj{})
 
-	// The exact structured-output constraint the client sends. The gateway must forward
-	// it byte-equivalent: a json_schema response_format pinning the tool-call shape.
 	clientResponseFormat := json.RawMessage(`{"type":"json_schema","json_schema":{"name":"tool_call","strict":true,"schema":{"type":"object","properties":{"name":{"type":"string"},"arguments":{"type":"object"}},"required":["name","arguments"]}}}`)
 	clientLogitBias := map[int]float64{50256: -100, 1024: 12.5}
 	clientGuidedGrammar := json.RawMessage(`"root ::= tool_call"`)
 	clientGuidedChoice := json.RawMessage(`["tool_call"]`)
 
-	// The upstream (a stand-in vLLM/SGLang OpenAI surface) captures what the gateway
-	// actually forwarded, so the test asserts the constraint crossed the wire.
 	var gotResponseFormat json.RawMessage
 	var gotLogitBias map[int]float64
 	var gotGuidedGrammar json.RawMessage
@@ -68,8 +48,6 @@ func TestChatProxyForwardsStructuredOutputFieldsToRideEngine(t *testing.T) {
 		gotGuidedGrammar = req.GuidedGrammar
 		gotGuidedChoice = req.GuidedChoice
 		w.Header().Set("Content-Type", "application/json")
-		// A constrained generation: one allow*, one deny* call — proof the proposed set
-		// reaches the gate AFTER generation, where deny is dropped and allow is kept.
 		_, _ = w.Write([]byte(`{
 			"id":"chatcmpl-907",
 			"object":"chat.completion",
@@ -137,7 +115,6 @@ func TestChatProxyForwardsStructuredOutputFieldsToRideEngine(t *testing.T) {
 		t.Fatalf("upstream hits = %d, want 1", upstreamHits)
 	}
 
-	// (1) The structured-output constraint reached the ride engine VERBATIM.
 	if !jsonEqual(t, gotResponseFormat, clientResponseFormat) {
 		t.Errorf("response_format forwarded to ride engine = %s\nwant (verbatim) = %s", gotResponseFormat, clientResponseFormat)
 	}
@@ -156,7 +133,6 @@ func TestChatProxyForwardsStructuredOutputFieldsToRideEngine(t *testing.T) {
 		t.Errorf("guided_choice forwarded to ride engine = %s\nwant (verbatim) = %s", gotGuidedChoice, clientGuidedChoice)
 	}
 
-	// (2) The candidate the constrained generation produced still entered the gate.
 	var resp ChatResponse
 	if err := json.Unmarshal(respRaw, &resp); err != nil {
 		t.Fatalf("decode response: %v (%s)", err, respRaw)
@@ -176,10 +152,6 @@ func TestChatProxyForwardsStructuredOutputFieldsToRideEngine(t *testing.T) {
 	}
 }
 
-// TestChatProxyOmitsStructuredOutputFieldsWhenAbsent pins the bit-exact drop-in half:
-// a client that sends NO response_format / logit_bias must produce an upstream body
-// with neither key present (omitempty), so the unconstrained path is byte-identical to
-// the pre-#907 wire and a non-structured client is never silently constrained.
 func TestChatProxyOmitsStructuredOutputFieldsWhenAbsent(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -228,13 +200,6 @@ func TestChatProxyOmitsStructuredOutputFieldsWhenAbsent(t *testing.T) {
 	}
 }
 
-// TestChatRejectsMalformedJSONSchema422 pins the TGI front-door validation half
-// (router/src/validation.rs:341-406@b4adbf2, Apache-2.0): a chat request whose
-// response_format.type is json_schema must carry a usable schema or be refused
-// with HTTP 422 and a closed error code BEFORE any upstream call — missing
-// schema, non-object schema, and an object schema without properties all fail
-// closed, while a valid schema and type=json_object still pass through
-// unchanged.
 func TestChatRejectsMalformedJSONSchema422(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -336,15 +301,6 @@ func TestChatRejectsMalformedJSONSchema422(t *testing.T) {
 	}
 }
 
-// TestChatRejectsOversizedJSONSchema422 pins the TGI grammar-input resource
-// guard (router/src/validation.rs:341-406@b4adbf2, Apache-2.0; adapted, no
-// grammar compilation): a chat response_format json_schema schema is bounded to
-// 64 KiB trimmed bytes and nesting depth 32 by default, both configurable via
-// FAK_GATEWAY_JSON_SCHEMA_MAX_BYTES / _MAX_DEPTH. At cap+1 the request is
-// refused with HTTP 422 and a closed error code BEFORE any upstream call; at
-// exactly the caps the schema passes through verbatim. Tool definitions stay
-// outside the schema-only caps.
-//
 // fak-test:runtime fast est=1s lane=default
 func TestChatRejectsOversizedJSONSchema422(t *testing.T) {
 	if defaultJSONSchemaMaxBytes != 64<<10 || defaultJSONSchemaMaxDepth != 32 {
@@ -389,13 +345,10 @@ func TestChatRejectsOversizedJSONSchema422(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// sized(n) is a valid object schema whose trimmed bytes are exactly n.
 	sized := func(n int) string {
 		const base = `{"description":"","properties":{}}`
 		return `{"description":"` + strings.Repeat("a", n-len(base)) + `","properties":{}}`
 	}
-	// nested(d) is a valid object schema at maximum nesting depth d; the data
-	// brackets sit beside the required properties member without raising it.
 	nested := func(d int) string {
 		if d < 2 {
 			return `{"properties":{}}`
@@ -405,8 +358,6 @@ func TestChatRejectsOversizedJSONSchema422(t *testing.T) {
 	format := func(schema string) json.RawMessage {
 		return json.RawMessage(`{"type":"json_schema","json_schema":{"schema":` + schema + `}}`)
 	}
-	// Far beyond any schema cap, yet legal as a tool definition: the caps bind
-	// response_format.json_schema.schema only, never tools or other fields.
 	bigTool := json.RawMessage(`[{"type":"function","function":{"name":"allow_read","description":"` + strings.Repeat("d", 4096) + `","parameters":{"type":"object"}}}]`)
 
 	for _, tc := range []struct {
@@ -485,9 +436,6 @@ func TestChatRejectsOversizedJSONSchema422(t *testing.T) {
 	}
 }
 
-// jsonEqual reports whether two JSON documents are semantically equal (key order /
-// whitespace insensitive), so a verbatim-forwarding assertion does not pin a
-// re-marshal's incidental key ordering.
 func jsonEqual(t *testing.T, a, b json.RawMessage) bool {
 	t.Helper()
 	var av, bv any

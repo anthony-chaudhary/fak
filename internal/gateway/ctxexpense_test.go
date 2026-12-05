@@ -7,12 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// ctxexpense_test.go — the "warns/blocks for unusually expensive sessions" witness.
-// It proves the pure policy grades the per-turn as-sent volume against the
-// warn/block lines, that detection is on by default, that the verdict rides the
-// CtxValueReport and the --debug-stats field, and that the block advisory ACTUATES
-// only behind the soak gate and only once per session.
-
 func TestAssessCtxExpenseRungs(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -80,9 +74,6 @@ func TestFormatExpenseField(t *testing.T) {
 	}
 }
 
-// observeExpenseFootprint drives a real inbound footprint through the live seam so
-// the report/peek paths read a genuine v.footprint, then returns the ESTIMATED
-// per-turn token volume the verdict grades on.
 func observeExpenseFootprint(t *testing.T, srv *Server, trace string) int {
 	t.Helper()
 	req := &agent.AnthropicMessagesRequest{
@@ -102,18 +93,15 @@ func TestCtxExpenseReportWiring(t *testing.T) {
 	const trace = "t-expense"
 	tok := observeExpenseFootprint(t, srv, trace)
 
-	// Straddle the observed volume so it lands in the warn band.
 	srv.ctxExpenseWarn = tok - 1
 	srv.ctxExpenseBlock = tok + 1_000_000
 	if got := srv.CtxValueReportFor(trace).Expense; got.Level != ExpenseWarn {
 		t.Fatalf("report expense level = %q, want warn (vol=%d tok)", got.Level, tok)
 	}
-	// The peek surface (debug line) must agree with the report.
 	if e, ok := srv.peekCtxExpense(trace); !ok || e.Level != ExpenseWarn {
 		t.Fatalf("peek disagreed with report: ok=%v level=%q", ok, e.Level)
 	}
 
-	// Drop the block line below the volume: now block.
 	srv.ctxExpenseBlock = tok - 1
 	if got := srv.CtxValueReportFor(trace).Expense; got.Level != ExpenseBlock {
 		t.Fatalf("report expense level = %q, want block", got.Level)
@@ -122,8 +110,6 @@ func TestCtxExpenseReportWiring(t *testing.T) {
 
 func TestCtxExpenseReportZeroTraceIsDecidable(t *testing.T) {
 	srv := newExposeServer(t)
-	// A trace with no served turn still returns a decidable ok/none verdict carrying
-	// the configured lines — never an error, never a phantom warn.
 	e := srv.CtxValueReportFor("never-seen").Expense
 	if e.Level != ExpenseOK || e.Basis != "none" {
 		t.Fatalf("zero-trace expense = %q/%q, want ok/none", e.Level, e.Basis)
@@ -140,13 +126,11 @@ func TestCtxExpenseNoteOnceGated(t *testing.T) {
 	srv.ctxExpenseBlock = tok - 1 // force block tier
 	srv.ctxExpenseWarn = 1
 
-	// Gate OFF (the default): the block tier is view-only, no in-band note.
 	srv.ctxExpenseGate = false
 	if note := srv.ctxExpenseNoteOnce(trace); note != "" {
 		t.Fatalf("gate off must emit no advisory, got %q", note)
 	}
 
-	// Gate ON: the first block-tier turn emits one advisory, then dedups.
 	srv.ctxExpenseGate = true
 	first := srv.ctxExpenseNoteOnce(trace)
 	if !strings.HasPrefix(first, "[fak] ") || !strings.Contains(first, "context-expense gate") {
@@ -161,7 +145,6 @@ func TestCtxExpenseNoteOnceNotBlockedIsSilent(t *testing.T) {
 	srv := newExposeServer(t)
 	const trace = "t-warn-only"
 	tok := observeExpenseFootprint(t, srv, trace)
-	// Warn tier but NOT block: the gated advisory only fires at block.
 	srv.ctxExpenseGate = true
 	srv.ctxExpenseWarn = tok - 1
 	srv.ctxExpenseBlock = tok + 1_000_000

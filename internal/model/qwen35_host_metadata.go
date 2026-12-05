@@ -29,10 +29,6 @@ func (s *Session) qwen35HostMetadataRequest() compute.Qwen35SequencePrefillReque
 	return m.request
 }
 
-// qwen35SequencePrefillRequestWithOutput fills the per-request fields of a
-// sequence-prefill request over the cached host-metadata template. Output is
-// present only for callers that consume the vocabulary head; the advertised
-// headless prefix path keeps it absent.
 func (s *Session) qwen35SequencePrefillRequestWithOutput(ids []int, needLogits bool, embedding compute.Tensor, embeddingRows bool, embeddingVocab int, includeOutput bool) compute.Qwen35SequencePrefillRequest {
 	req := s.qwen35HostMetadataRequest()
 	// Backends receive request-owned slices; their writes cannot corrupt the cached template.
@@ -49,17 +45,10 @@ func (s *Session) qwen35SequencePrefillRequestWithOutput(ids []int, needLogits b
 	return req
 }
 
-// buildQwen35HostMetadata builds the stable per-session half of a sequence
-// prefill request: weight descriptors and geometry that do not change between
-// requests. Per-request fields (tokens, position, KV, embedding, logits,
-// capture, output head) are filled by qwen35SequencePrefillRequestWithOutput
-// over the cached template.
 func (s *Session) buildQwen35HostMetadata() compute.Qwen35SequencePrefillRequest {
 	return s.buildQwen35HostMetadataLayers(s.M.Cfg.NumLayers)
 }
 
-// buildQwen35HostMetadataLayers builds the request template over layers [0,layers) only, so a
-// split placement stages no device weight for a host layer.
 func (s *Session) buildQwen35HostMetadataLayers(layers int) compute.Qwen35SequencePrefillRequest {
 	cfg := s.M.Cfg
 	nK, nV, kHd, vHd, _, _, _ := cfg.linearAttnDims()

@@ -10,11 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// hal_prompt_panel_cuda_test.go is the device witness for the CUDA prompt panel: on a Q8_0
-// synthetic model with q/k/v biases, panel prefill leaves logits and every layer's K, F32
-// pre-RoPE Kraw and V bitwise equal to the per-token HAL loop for any prompt length and any
-// chunking, and panel scratch never reaches the decode allocator pool.
-
 func promptPanelCUDA(t *testing.T) compute.Backend {
 	t.Helper()
 	be := compute.Pick("cuda")
@@ -59,9 +54,6 @@ func promptPanelIDs(n, vocab int) []int {
 	return ids
 }
 
-// promptPanelTokenLoop prefills ids one token at a time, the pre-panel HAL loop: no-logit
-// steps, then the last token with logits. One-token prefills never open a panel, so the
-// reference is token-loop only (asserted by expectPromptPanel).
 func promptPanelTokenLoop(s *Session, ids []int) []float32 {
 	for _, id := range ids[:len(ids)-1] {
 		s.PrefillNoLogits([]int{id})
@@ -73,8 +65,6 @@ type promptPanelCounterBackend interface {
 	CUDADebugPromptPanelCounters() compute.CUDAPromptPanelCounters
 }
 
-// expectPromptPanel runs f and requires it to open exactly scopes panel scopes issuing
-// gemms per-row panel GEMMs, with no panel buffer left held when the last scope closed.
 func expectPromptPanel(t *testing.T, be compute.Backend, label string, scopes, gemms uint64, f func()) {
 	t.Helper()
 	counters, ok := be.(promptPanelCounterBackend)
@@ -95,13 +85,10 @@ func expectPromptPanel(t *testing.T, be compute.Backend, label string, scopes, g
 	}
 }
 
-// promptPanelGEMMs is the panel GEMM count for a P-token prompt in chunks of chunk rows.
 func promptPanelGEMMs(m *Model, P, chunk int) uint64 {
 	return uint64(len(promptPanelProjections) * m.Cfg.NumLayers * ((P + chunk - 1) / chunk))
 }
 
-// TestCUDAPromptPanelBackendAdmitsQ8 pins the seam the panel tests rely on: the registered CUDA
-// backend admits only the qualified per-row exact weight dtypes.
 func TestCUDAPromptPanelBackendAdmitsQ8(t *testing.T) {
 	be := promptPanelCUDA(t)
 	panel, ok := be.(promptPanelBackend)
@@ -151,8 +138,6 @@ func TestCUDAPromptPanelMixedKQuantCallerExact(t *testing.T) {
 	}
 }
 
-// promptPanelMixedKQuantModel replaces m's projections with synthetic K-quant weights: every
-// third projection (q, o, down) Q6_K, the rest Q4_K, the Q4_K_M mix.
 func promptPanelMixedKQuantModel(m *Model) *Model {
 	cfg := m.Cfg
 	m.q4kw, m.kqw = map[string]*q4kTensor{}, map[string]*kQuantTensor{}
@@ -212,8 +197,6 @@ func promptPanelArgmax(v []float32) int {
 	return best
 }
 
-// assertPromptPanelClose requires max|got-want| <= tol*max(1, max|want|) and returns the
-// observed relative error for the log.
 func assertPromptPanelClose(t *testing.T, label string, got, want []float32, tol float64) float64 {
 	t.Helper()
 	if len(got) != len(want) {
@@ -236,8 +219,6 @@ func assertPromptPanelClose(t *testing.T, label string, got, want []float32, tol
 	return worst
 }
 
-// assertPromptPanelArgmax requires got's argmax to be want's argmax up to a tie within tol of
-// want's maximum, so an approximate panel may not change the greedy token.
 func assertPromptPanelArgmax(t *testing.T, label string, got, want []float32, tol float64) {
 	t.Helper()
 	g, w := promptPanelArgmax(got), promptPanelArgmax(want)
@@ -246,12 +227,6 @@ func assertPromptPanelArgmax(t *testing.T, label string, got, want []float32, to
 	}
 }
 
-// TestCUDAPromptPanelKQuantBatchedVsTokenLoop is the device witness for the batched K-quant
-// panel on a dense Qwen2-shaped model (q/k/v biases, GQA 4q/2kv, RoPE, Q4_K/Q6_K mix): the
-// panel reads each weight once per chunk, its logits, KV and greedy continuation stay within
-// tolerance of the per-token loop, the selection witness names the batched route, and the off
-// switch restores the token loop bitwise.
-//
 // fak-test:runtime integration est=60s
 func TestCUDAPromptPanelKQuantBatchedVsTokenLoop(t *testing.T) {
 	be := promptPanelCUDA(t)
@@ -268,8 +243,6 @@ func TestCUDAPromptPanelKQuantBatchedVsTokenLoop(t *testing.T) {
 	m := promptPanelMixedKQuantModel(newSyntheticExtra(cfg, extra))
 	newSession := func() *Session { s := m.NewBackendSession(be); s.Q4K = true; return s }
 	const logitTol, kvTol = 5e-2, 5e-2
-	// 5 rows: tile panel; 129 in chunks of 37: mmq launches plus an 18-row tail; 600 at the
-	// derived chunk: a 512-row launch plus an 88-row tail.
 	for _, tc := range []struct{ P, chunk int }{{5, 0}, {129, 37}, {600, 0}} {
 		setPromptPanelChunk(t, tc.chunk)
 		ids := promptPanelIDs(tc.P, cfg.VocabSize)
@@ -313,7 +286,6 @@ func TestCUDAPromptPanelKQuantBatchedVsTokenLoop(t *testing.T) {
 		ref.Close()
 	}
 
-	// Off switch: a K-quant model keeps the token loop exactly.
 	compute.SetPromptPanelKQuantMode(compute.PromptPanelKQuantOff)
 	setPromptPanelChunk(t, 0)
 	ids := promptPanelIDs(129, cfg.VocabSize)
@@ -327,11 +299,8 @@ func TestCUDAPromptPanelKQuantBatchedVsTokenLoop(t *testing.T) {
 	assertSameHALKV(t, "off switch", s, ref)
 }
 
-// TestCUDAPromptPanelBitExactVsTokenLoop: P=1 is token-loop only (no panel scope); every
-// P>=2 must run as panels and match the token loop bitwise.
 func TestCUDAPromptPanelBitExactVsTokenLoop(t *testing.T) {
 	be := promptPanelCUDA(t)
-	// The widest chunk: P=600 runs as 512 + 88 rows, every other length as one panel.
 	setPromptPanelChunk(t, promptPanelMaxTokens)
 	m := promptPanelCUDAModel()
 	for _, P := range []int{1, 127, 128, 130, 256, 600} {
@@ -373,7 +342,6 @@ func TestCUDAPromptPanelChunkingKeepsBits(t *testing.T) {
 		assertSameHALKV(t, "chunked panel", s, ref)
 		s.Close()
 	}
-	// A prefix-cache hit followed by a suffix prefill is just another chunk boundary.
 	setPromptPanelChunk(t, 512)
 	s := promptPanelCUDASession(t, m, be)
 	defer s.Close()
@@ -386,9 +354,6 @@ func TestCUDAPromptPanelChunkingKeepsBits(t *testing.T) {
 	assertSameHALKV(t, "prefix plus suffix", s, ref)
 }
 
-// TestCUDAPromptPanelTailChunkStaysInChunkBudget: a prompt of two full chunks plus a shorter
-// tail must peak at the panel bytes of one full chunk; the tail may not allocate its own
-// buffers beside the cached full-chunk ones.
 func TestCUDAPromptPanelTailChunkStaysInChunkBudget(t *testing.T) {
 	be := promptPanelCUDA(t)
 	stats, ok := be.(interface{ CUDADebugPoolStats() compute.CUDAPoolStats })
@@ -413,25 +378,18 @@ func TestCUDAPromptPanelTailChunkStaysInChunkBudget(t *testing.T) {
 	}
 }
 
-// TestCUDAPromptPanelGraphPoolBounded runs panel prefills of different lengths, each followed by
-// three decode steps under CUDA graph capture (whose prewarm deepens every pooled bucket). The
-// decode pool must come out identical whatever the prompt length: no panel-sized bucket enters
-// it, and the panel free list is empty once each prefill ends.
 func TestCUDAPromptPanelGraphPoolBounded(t *testing.T) {
 	be := promptPanelCUDA(t)
 	graph, ok := be.(interface{ CUDADebugSetGraphEnabled(bool) bool })
 	if !ok {
 		t.Fatal("cuda backend does not expose CUDADebugSetGraphEnabled")
 	}
-	// The pool growth this guards comes from graph prewarm, so capture is forced on.
 	restore := graph.CUDADebugSetGraphEnabled(true)
 	t.Cleanup(func() { graph.CUDADebugSetGraphEnabled(restore) })
 	stats, ok := be.(interface{ CUDADebugPoolStats() compute.CUDAPoolStats })
 	if !ok {
 		t.Fatal("cuda backend does not expose CUDADebugPoolStats")
 	}
-	// Panel sizes must vary with P for this to bite; the derived chunk on this tiny model is
-	// one row, the size decode already pools.
 	setPromptPanelChunk(t, promptPanelMaxTokens)
 	m := promptPanelCUDAModel()
 	run := func(P int) compute.CUDAPoolStats {

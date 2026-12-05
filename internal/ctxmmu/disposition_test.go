@@ -6,10 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ctxmmu"
 )
 
-// TestDispositionNotMintedFromSingleObservation is the issue's own fixture
-// (#1598), verbatim: "I am tired today" alone must NOT mint "user prefers short
-// answers". No Evidence is offered, so the gate must refuse — never silently
-// drop (it must return a typed outcome) and never silently promote.
 func TestDispositionNotMintedFromSingleObservation(t *testing.T) {
 	obs := ctxmmu.Observation{Text: "I am tired today", Source: "user"}
 	want := ctxmmu.Disposition{Trait: "user prefers short answers"}
@@ -30,9 +26,6 @@ func TestDispositionNotMintedFromSingleObservation(t *testing.T) {
 	}
 }
 
-// TestDispositionRequiresEvidence sweeps every EvidenceKind the closed
-// vocabulary defines against a single situational observation, proving the
-// gate's default is refuse and that only explicit, non-empty support flips it.
 func TestDispositionRequiresEvidence(t *testing.T) {
 	obs := ctxmmu.Observation{Text: "I am tired today", Source: "user"}
 	want := ctxmmu.Disposition{Trait: "user prefers short answers"}
@@ -67,15 +60,10 @@ func TestDispositionRequiresEvidence(t *testing.T) {
 	}
 }
 
-// TestDispositionMintedWithCorroboration proves the corroboration path: a
-// single observation is still refused, but once independent corroborating
-// observations reach ctxmmu.MinCorroboration, the SAME trait mints — and the
-// minted Disposition carries the durable class.
 func TestDispositionMintedWithCorroboration(t *testing.T) {
 	obs := ctxmmu.Observation{Text: "I am tired today, keep it short", Source: "user"}
 	want := ctxmmu.Disposition{Trait: "user prefers short answers"}
 
-	// Below the bar: only one corroborator.
 	short := ctxmmu.Evidence{
 		Kind: ctxmmu.EvidenceCorroboration,
 		Corroborating: []ctxmmu.Observation{
@@ -88,7 +76,6 @@ func TestDispositionMintedWithCorroboration(t *testing.T) {
 		t.Fatalf("Kind = %v, want OutcomeRefusedInsufficientCorroboration", out.Kind)
 	}
 
-	// At the bar: MinCorroboration independent corroborators.
 	sufficient := ctxmmu.Evidence{
 		Kind: ctxmmu.EvidenceCorroboration,
 		Corroborating: []ctxmmu.Observation{
@@ -112,10 +99,6 @@ func TestDispositionMintedWithCorroboration(t *testing.T) {
 	}
 }
 
-// TestDispositionCorroborationDoesNotDoubleCount proves the triggering
-// observation and duplicate/blank candidates cannot be laundered into meeting
-// MinCorroboration — otherwise a caller could "corroborate" a claim with copies
-// of the very same single remark, defeating the whole point of the bar.
 func TestDispositionCorroborationDoesNotDoubleCount(t *testing.T) {
 	obs := ctxmmu.Observation{Text: "I am tired today", Source: "user"}
 	want := ctxmmu.Disposition{Trait: "user prefers short answers"}
@@ -134,10 +117,6 @@ func TestDispositionCorroborationDoesNotDoubleCount(t *testing.T) {
 	}
 }
 
-// TestDispositionOutcomeNeverAmbiguous checks the typed-outcome contract
-// itself: a refused outcome never carries a populated Disposition (so a caller
-// cannot accidentally use a zero-value/partial trait as if it had been
-// approved), and a minted outcome always does.
 func TestDispositionOutcomeNeverAmbiguous(t *testing.T) {
 	obs := ctxmmu.Observation{Text: "I am tired today"}
 	want := ctxmmu.Disposition{Trait: "user prefers short answers"}

@@ -5,18 +5,6 @@ import (
 	"testing"
 )
 
-// attn_observer_test.go — acceptance tests for issue #852 (the attention-mass witness
-// hook, rung 1 of #851). Two invariants the higher rungs build on:
-//
-//  1. Observer OFF == byte-identical: the logits of a forward pass with no observer set
-//     are Float32bits-equal to one where the observer is installed but the pass is the
-//     same. (We assert the observer does not perturb the math by comparing an
-//     observed run's logits to an unobserved run's logits.)
-//  2. Observer ON: every emitted row sums to ~1.0 (post-softmax invariant) and names
-//     real, in-range, causal key positions.
-
-// tinyObserverModel is a small dense Llama-style synthetic model (same shape family as
-// tinyForwardBandModel) with real weights, so Forward runs the genuine attention seam.
 func tinyObserverModel(t *testing.T) *Model {
 	t.Helper()
 	cfg := Config{
@@ -27,10 +15,6 @@ func tinyObserverModel(t *testing.T) *Model {
 	return NewSynthetic(cfg)
 }
 
-// TestAttnObserverOffByteIdentical asserts the forward pass is Float32bits-identical
-// with the observer absent vs. present-but-passive — i.e. emission never perturbs the
-// math. The observed run installs a real observer that records rows; we then assert its
-// logits equal the unobserved run's logits bit-for-bit.
 func TestAttnObserverOffByteIdentical(t *testing.T) {
 	ids := []int{1, 5, 2, 7, 3, 9}
 
@@ -63,26 +47,17 @@ func TestAttnObserverOffByteIdentical(t *testing.T) {
 	}
 }
 
-// TestAttnObserverNilZeroInvocation asserts that with no observer the seam does NOT
-// allocate the per-row witness — there is nothing to observe. We can only check the
-// invocation count indirectly (zero rows), which the byte-identical test also covers;
-// here we make the zero-work intent explicit and assert the default really is off.
 func TestAttnObserverNilDefaultOff(t *testing.T) {
 	m := tinyObserverModel(t)
 	if m.AttnObserverSet() {
 		t.Fatalf("default model has an observer; want nil/off by default")
 	}
-	// A forward pass with no observer must not panic and must produce logits.
 	act := m.Forward([]int{1, 2, 3})
 	if len(act.Logits) != 3 {
 		t.Fatalf("Forward produced %d logit rows; want 3", len(act.Logits))
 	}
 }
 
-// TestAttnObserverOnRowInvariants asserts the post-softmax invariants on every emitted
-// row: weights sum to ~1.0, key positions are in causal range [0, queryPos], strictly
-// increasing and contiguous (the forward oracle path is full-causal, j0=0), and head /
-// layer indices are in range.
 func TestAttnObserverOnRowInvariants(t *testing.T) {
 	m := tinyObserverModel(t)
 	nH := m.Cfg.NumHeads
@@ -107,7 +82,6 @@ func TestAttnObserverOnRowInvariants(t *testing.T) {
 		if len(weights) == 0 {
 			t.Fatalf("empty attention row at layer %d pos %d head %d", layer, queryPos, head)
 		}
-		// post-softmax invariant: row sums to ~1.0
 		var sum float64
 		for _, w := range weights {
 			if w < 0 || math.IsNaN(float64(w)) || math.IsInf(float64(w), 0) {
@@ -118,8 +92,6 @@ func TestAttnObserverOnRowInvariants(t *testing.T) {
 		if math.Abs(sum-1.0) > 1e-4 {
 			t.Errorf("attention row sum %v != 1.0 (layer %d pos %d head %d)", sum, layer, queryPos, head)
 		}
-		// key positions: causal, in-range, strictly increasing. The full-prefill oracle
-		// path is full-causal so the row covers [0, queryPos] exactly.
 		for i, kp := range keyPositions {
 			if kp < 0 || kp > queryPos {
 				t.Errorf("key position %d outside causal range [0,%d] (pos %d head %d)", kp, queryPos, queryPos, head)
@@ -136,16 +108,12 @@ func TestAttnObserverOnRowInvariants(t *testing.T) {
 
 	m.Forward(ids)
 
-	// every (layer, position, head) must have emitted exactly one row
 	want := nL * len(ids) * nH
 	if rows != want {
 		t.Fatalf("emitted %d rows; want %d (nL=%d seq=%d nH=%d)", rows, want, nL, len(ids), nH)
 	}
 }
 
-// TestAttnObserverOwnsBuffers asserts the observer receives freshly-allocated slices it
-// may retain — mutating them after the callback must not affect the model or later rows
-// (proves the copy-out, so a retained witness is safe for the higher rungs to keep).
 func TestAttnObserverOwnsBuffers(t *testing.T) {
 	m := tinyObserverModel(t)
 	var kept [][]float32
@@ -156,14 +124,9 @@ func TestAttnObserverOwnsBuffers(t *testing.T) {
 		}
 	})
 	m.Forward([]int{1, 2, 3, 4})
-	// If the slices were aliases into shared scratch, mutation would have corrupted
-	// later rows or the math; the byte-identical test already covers the math. Here we
-	// just assert each retained row is distinct backing memory (not all the same alias).
 	if len(kept) < 2 {
 		t.Fatalf("expected multiple rows, got %d", len(kept))
 	}
-	// the first row we mutated to -999 must still be -999 (we own it); a shared alias
-	// would have been overwritten by a later row's copy.
 	for _, w := range kept[0] {
 		if w != -999 {
 			t.Fatalf("retained row was overwritten (%v); observer does not own its buffer", w)

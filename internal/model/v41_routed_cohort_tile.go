@@ -2,10 +2,6 @@ package model
 
 import "slices"
 
-// A selected owned cohort already fixes the model, layer, backend and execution
-// scope. Only consecutive rows with the exact same borrowed tensor bindings can
-// share a token tile; equal expert numbers or equal shapes alone are insufficient.
-// Splitting never changes the flattened row order or a lane's routed-sum order.
 func (o *v41ExpertCohortOptions) tileEnd(start, count int) int {
 	if o == nil {
 		return count // Cold prefill supplies one common triple.

@@ -23,9 +23,6 @@ type qwen38PagedSwapDogfoodFile struct {
 	size int
 }
 
-// TestQwen38PagedSwapDogfoodRepoRoundTrip is opt-in because it intentionally
-// materializes the production-sized Qwen3.8 swap envelope. Its state is derived
-// from the current tracked repository rather than a fixed synthetic tensor.
 func TestQwen38PagedSwapDogfoodRepoRoundTrip(t *testing.T) {
 	if os.Getenv(qwen38PagedSwapDogfoodEnv) != "1" {
 		t.Skip("set " + qwen38PagedSwapDogfoodEnv + "=1 to run the production-sized repository dogfood witness")

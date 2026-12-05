@@ -10,20 +10,14 @@ import (
 )
 
 const (
-	// HeaderHaltException is the header signaling an unrecoverable error that
-	// should immediately abort fallback chains.
 	HeaderHaltException = "x-fak-gateway-exception"
 
 	// HeaderPortkeyHaltException is the Portkey-compatible gateway exception header.
 	HeaderPortkeyHaltException = "x-portkey-gateway-exception"
 )
 
-// ErrHaltException is the sentinel error returned or wrapped when an unrecoverable
-// gateway exception occurs.
 var ErrHaltException = errors.New("gateway exception: unrecoverable error")
 
-// UpstreamError wraps an underlying error with HTTP response headers,
-// enabling gateway exception inspection and header propagation.
 type UpstreamError struct {
 	Err    error
 	Status int
@@ -66,8 +60,6 @@ func NewHaltExceptionError(err error, h http.Header) error {
 	}
 }
 
-// IsHaltExceptionHeader reports whether h contains an unrecoverable gateway
-// exception signal (x-fak-gateway-exception: true or x-portkey-gateway-exception: true).
 func IsHaltExceptionHeader(h http.Header) bool {
 	if h == nil {
 		return false
@@ -97,8 +89,6 @@ func MarkHaltException(h http.Header) {
 	}
 }
 
-// extractHeader attempts to extract an http.Header from any value or error,
-// checking common getter interfaces and struct fields.
 func extractHeader(v any) (http.Header, bool) {
 	if v == nil {
 		return nil, false
@@ -169,9 +159,6 @@ func walkError(err error, fn func(error) bool) bool {
 	return false
 }
 
-// IsHaltException reports whether err represents an unrecoverable gateway exception,
-// checking errors.Is(err, ErrHaltException), custom error markers, or if err unwraps
-// to an error carrying the gateway exception header.
 func IsHaltException(err error) bool {
 	if err == nil {
 		return false
@@ -205,9 +192,6 @@ func IsHaltException(err error) bool {
 // FallbackRunner executes an operation that produces a value of type T or an error.
 type FallbackRunner[T any] = func(ctx context.Context) (T, error)
 
-// FallbackExecutor executes a primary runner with fallback runners. If any runner
-// fails with an unrecoverable gateway exception or returns a response carrying
-// the gateway exception header, fallback is halted immediately.
 type FallbackExecutor[T any] struct {
 	Primary   FallbackRunner[T]
 	Fallbacks []FallbackRunner[T]
@@ -229,10 +213,6 @@ func (fe *FallbackExecutor[T]) AddFallback(fallback FallbackRunner[T]) *Fallback
 	return fe
 }
 
-// Execute runs the primary runner, falling back to sequential fallback runners on
-// recoverable errors. If any runner encounters an unrecoverable gateway exception
-// (via IsHaltException or gateway exception response header), fallback is aborted
-// immediately and the error is returned.
 func (fe *FallbackExecutor[T]) Execute(ctx context.Context) (T, error) {
 	var zero T
 	if fe == nil || fe.Primary == nil {
@@ -254,9 +234,6 @@ func (fe *FallbackExecutor[T]) ExecuteWithRunners(ctx context.Context, primary F
 	return ExecuteFallbackChain(ctx, runners...)
 }
 
-// ExecuteFallbackChain executes runners in sequence until one succeeds.
-// If any runner returns an error or response with a gateway exception, the chain
-// stops immediately and returns the error without trying subsequent runners.
 func ExecuteFallbackChain[T any](ctx context.Context, runners ...FallbackRunner[T]) (T, error) {
 	var zero T
 	if len(runners) == 0 {

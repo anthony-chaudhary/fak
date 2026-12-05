@@ -9,35 +9,20 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/stripeload"
 )
 
-// gguf_expert_source_test.go — the promotion witness for ggufExpertSource (#3174, epic
-// #2722): streamed per-expert bytes are bit-identical to the fully-resident slab slice, on
-// both a direct ReaderAt and a stripeload striped-mirror ReaderAt, and a read moves exactly
-// one expert's stride — never the whole E-expert slab.
-
-// ggufExpertFixture is a synthetic single-file layout of fused expert slabs with junk gaps
-// between them, so an off-by-stride read cannot accidentally still match.
 type ggufExpertFixture struct {
 	file  []byte
 	descs []ggufExpertTensorDesc
 }
 
-// fixtureStride recomputes a description's per-expert byte stride with the same arithmetic
-// splitGLMMoeDsaExpertsRawQuant uses ((rows*cols/blockWeights)*blockBytes), independently of
-// the production expertStride, so the two implementations witness each other.
 func fixtureStride(d ggufExpertTensorDesc) int {
 	return (d.Rows * d.Cols / d.BlockWeights) * d.BlockBytes
 }
 
-// newGGUFExpertFixture lays out three fused expert tensors of distinct quant geometries
-// (Q4_K-, f32-, and Q8_0-shaped) over deterministic non-repeating bytes.
 func newGGUFExpertFixture(t *testing.T) ggufExpertFixture {
 	t.Helper()
 	descs := []ggufExpertTensorDesc{
-		// Q4_K geometry: 256-weight, 144-byte super-blocks; stride 3*512/256*144 = 864.
 		{Name: "blk.0.ffn_gate_exps.weight", Experts: 4, Rows: 3, Cols: 512, BlockWeights: 256, BlockBytes: 144},
-		// f32 geometry: stride 2*8*4 = 64.
 		{Name: "blk.0.ffn_up_exps.weight", Experts: 3, Rows: 2, Cols: 8, BlockWeights: 1, BlockBytes: 4},
-		// Q8_0 geometry: 32-weight, 34-byte blocks; stride 4*64/32*34 = 272.
 		{Name: "blk.1.ffn_down_exps.weight", Experts: 5, Rows: 4, Cols: 64, BlockWeights: 32, BlockBytes: 34},
 	}
 	off := int64(100) // junk prefix before the first slab
@@ -46,8 +31,6 @@ func newGGUFExpertFixture(t *testing.T) ggufExpertFixture {
 		off += int64(descs[i].Experts*fixtureStride(descs[i])) + 32 // junk gap between slabs
 	}
 	file := make([]byte, off)
-	// Deterministic LCG fill: every byte position gets a distinct pseudo-random value, so
-	// bit-equality can only pass by reading exactly the right range.
 	state := uint32(0x3174)
 	for i := range file {
 		state = state*1664525 + 1013904223
@@ -56,8 +39,6 @@ func newGGUFExpertFixture(t *testing.T) ggufExpertFixture {
 	return ggufExpertFixture{file: file, descs: descs}
 }
 
-// residentExpert slices expert e out of the fully-resident fixture bytes — the
-// all-resident reference the streamed read must be bit-identical to.
 func (f ggufExpertFixture) residentExpert(d ggufExpertTensorDesc, e int) []byte {
 	stride := fixtureStride(d)
 	start := int(d.Offset) + e*stride
@@ -95,8 +76,6 @@ func TestGGUFExpertSourceStreamedBitEqualResident(t *testing.T) {
 
 func TestGGUFExpertSourceStripedMirrorsBitEqualResident(t *testing.T) {
 	fix := newGGUFExpertFixture(t)
-	// Three byte-identical mirrors with unequal bandwidth weights, and a split floor far
-	// below every expert stride, so each expert read genuinely fans across the mirror set.
 	striped, err := stripeload.New([]stripeload.Source{
 		{R: bytes.NewReader(fix.file), BWWeight: 3},
 		{R: bytes.NewReader(fix.file), BWWeight: 1},
@@ -122,14 +101,11 @@ func TestGGUFExpertSourceStripedMirrorsBitEqualResident(t *testing.T) {
 	}
 }
 
-// expertRecordedRead is one observed ReadAt request: absolute offset and requested length.
 type expertRecordedRead struct {
 	off int64
 	n   int
 }
 
-// expertRangeRecorder records every ReadAt request before delegating, so a test can assert
-// exactly which byte ranges a read faulted (recordingReaderAt counts reads but not offsets).
 type expertRangeRecorder struct {
 	r     io.ReaderAt
 	calls []expertRecordedRead

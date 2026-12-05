@@ -1,10 +1,5 @@
 package model
 
-// Per-step execution-counter witness harness for V4.1 decode (#13820 one command
-// buffer per step, #13821 device residency). The device run lives in
-// v41_decode_submits_vulkan_test.go; this file holds the shared harness, the
-// layer-sweep fixture and the cpu-ref half of the witness.
-
 import (
 	"fmt"
 	"math"
@@ -52,10 +47,6 @@ func v41DecodeSubmitsPrompt(n, vocab int) []int {
 	return prompt
 }
 
-// v41DecodeSubmitsMeasure prefills prompt and greedily decodes steps tokens,
-// bracketing the prefill and every decode step with a backend execution
-// snapshot, and logs each window as it closes. A nil backend records wall time
-// and logits only.
 func v41DecodeSubmitsMeasure(t *testing.T, label string, s *Session, be compute.Backend, prompt []int, steps int) v41DecodeSubmitsTrace {
 	t.Helper()
 	tr := v41DecodeSubmitsTrace{observed: be != nil}
@@ -126,8 +117,6 @@ func v41DecodeSubmitsMeasure(t *testing.T, label string, s *Session, be compute.
 	return tr
 }
 
-// v41DecodeSubmitsAdd sums every uint64 counter field, so a counter added to
-// compute.BackendCounterSnapshot later is covered by the split check unchanged.
 func v41DecodeSubmitsAdd(a, b compute.BackendCounterSnapshot) compute.BackendCounterSnapshot {
 	out := reflect.ValueOf(&a).Elem()
 	in := reflect.ValueOf(b)
@@ -139,10 +128,6 @@ func v41DecodeSubmitsAdd(a, b compute.BackendCounterSnapshot) compute.BackendCou
 	return a
 }
 
-// v41DecodeSubmitsCheck asserts the stable invariants only: finite logits per
-// window and, when counters are observed, present per-step device work and a
-// per-step split that sums exactly to the decode and run totals. It never
-// bounds a count, a byte volume or a wall time.
 func v41DecodeSubmitsCheck(t *testing.T, tr v41DecodeSubmitsTrace) {
 	t.Helper()
 	for _, w := range tr.windows {
@@ -158,8 +143,6 @@ func v41DecodeSubmitsCheck(t *testing.T, tr v41DecodeSubmitsTrace) {
 	if !tr.observed {
 		return
 	}
-	// These are native-accounted upload classes, not semantic tensor roles or
-	// proof of device completion. Direct-mapped bytes overlap the partition.
 	h2d := func(label string, d compute.BackendExecutionObservation) [10]uint64 {
 		a := d.H2DAttribution
 		fields := [10]uint64{a.Unknown, a.Weights, a.KVCache, a.DDRCache, a.Offload, a.Scratchpad, a.Activation, a.SignalBuffer, a.UnattributedBytes, a.DirectMappedBytes}
@@ -252,8 +235,6 @@ func v41DecodeSubmitsLog(t *testing.T, label string, w v41DecodeSubmitsWindow) {
 		c.D2DCopies, c.D2DBytes, c.TensorHomeHits, c.TensorHomeAdmissions, w.liveBytes, w.token, v41DecodeSubmitsH2DLog(w.delta))
 }
 
-// v41DecodeSubmitsSteady averages decode steps after the first, which can carry
-// one-time session binding work.
 func v41DecodeSubmitsSteady(tr v41DecodeSubmitsTrace) (wallMS float64, c [6]float64, n int) {
 	for _, w := range tr.windows {
 		if w.phase != "decode" || w.step == 0 {
@@ -275,12 +256,6 @@ func v41DecodeSubmitsSteady(tr v41DecodeSubmitsTrace) (wallMS float64, c [6]floa
 	return wallMS / float64(n), c, n
 }
 
-// v41DecodeSubmitsLayeredFixture extends the one-layer full-geometry Engram
-// model to `layers` copies of layer 0 with Engram on layer 0 only, the same
-// construction as v41IncrementalEngramFixture. A layer sweep then separates the
-// per-layer cost from the head and the Engram add-on. Its 128-row window is the
-// pinned config's sliding_window, so decode past 128 tokens stays on the
-// incremental ring; v41IncrementalEngramFixture's global window refolds there.
 func v41DecodeSubmitsLayeredFixture(t *testing.T, layers int, compressed bool) *Model {
 	t.Helper()
 	m, _ := v41FullEngramModel(t)
@@ -347,10 +322,6 @@ func v41DecodeSubmitsLayeredFixture(t *testing.T, layers int, compressed bool) *
 	return m
 }
 
-// v41DecodeSubmitsFixtures names every fixture the witness measures: the two
-// v41IncrementalEngramFixture variants (Engram on layers 0 and 2) that
-// TestV41DeviceForwardGreedyParityVulkan decodes, and a 1/3-layer sweep with
-// Engram on layer 0 only.
 type v41DecodeSubmitsFixture struct {
 	name  string
 	build func(t *testing.T) *Model
@@ -372,9 +343,6 @@ func v41DecodeSubmitsFixtures() []v41DecodeSubmitsFixture {
 	return out
 }
 
-// TestV41DecodeSubmitsCPURef is the cpu-ref half of the #13820/#13821 witness:
-// the measured harness drives a host session whose greedy decode must match
-// the cacheless forward oracle step by step on every fixture.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=5s lane=default
 func TestV41DecodeSubmitsCPURef(t *testing.T) {
@@ -416,10 +384,6 @@ func TestV41DecodeSubmitsCPURef(t *testing.T) {
 	}
 }
 
-// TestV41DecodeSubmitsH2DAttribution captures the actual logger and checker in
-// this test binary. Its test-only transplant also compiles against the parent:
-// missing log fields and accepted corrupt traces are behavioral failures.
-// Synthetic counter fixtures prove consumer accounting, not native execution.
 // fak-test:justify why=contract when=changed:internal/model/v41_decode_submits*_test.go
 // fak-test:runtime fast est=500ms lane=default
 func TestV41DecodeSubmitsH2DAttribution(t *testing.T) {

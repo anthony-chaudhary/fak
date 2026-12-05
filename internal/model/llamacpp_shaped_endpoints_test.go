@@ -49,7 +49,6 @@ func (stubLlamaCppBackend) Detokenize(_ context.Context, req DetokenizeRequest) 
 func TestLlamaCppShapedEndpointsContract(t *testing.T) {
 	h := NewLlamaCppRouter(stubLlamaCppBackend{})
 
-	// GET /props
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/props", nil))
 	if rec.Code != http.StatusOK {
@@ -63,7 +62,6 @@ func TestLlamaCppShapedEndpointsContract(t *testing.T) {
 		t.Fatalf("unexpected props: %+v", props)
 	}
 
-	// GET /slots
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/slots", nil))
 	if rec.Code != http.StatusOK {
@@ -77,7 +75,6 @@ func TestLlamaCppShapedEndpointsContract(t *testing.T) {
 		t.Fatalf("unexpected slots: %+v", slots)
 	}
 
-	// POST /tokenize -> POST /detokenize roundtrip
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/tokenize", bytes.NewBufferString(`{"content":"fak"}`)))
 	if rec.Code != http.StatusOK {
@@ -105,7 +102,6 @@ func TestLlamaCppShapedEndpointsContract(t *testing.T) {
 		t.Fatalf("detokenize content = %q, want %q", detokResp.Content, "fak")
 	}
 
-	// Method / JSON validation
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/props", nil))
 	if rec.Code != http.StatusMethodNotAllowed {

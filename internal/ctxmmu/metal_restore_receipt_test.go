@@ -5,10 +5,6 @@ import (
 	"time"
 )
 
-// TestMetalRestorePerformanceReceiptRequiresMeasuredInputs is the controlled-input
-// witness for issue #12601. It replaces the timer-dependent TenXTTFTSpeedup
-// assertion: performance attribution is produced only from explicit, run-bound
-// inputs, never from a historical constant or an unstable elapsed clock.
 func TestMetalRestorePerformanceReceiptRequiresMeasuredInputs(t *testing.T) {
 	t.Run("missing baseline remains unmeasured", func(t *testing.T) {
 		got := deriveMetalRestorePerformance(4096, 500*time.Microsecond, 0)

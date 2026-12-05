@@ -74,31 +74,26 @@ func TestChatElide_NonStreaming(t *testing.T) {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
 	}
 
-	// Verify planner received elided messages
 	if len(planner.messages) < 12 {
 		t.Fatalf("expected >= 12 messages forwarded, got %d", len(planner.messages))
 	}
 
-	// Tool c0 should be elided
 	c0Msg := planner.messages[1]
 	if !strings.HasPrefix(c0Msg.Content, "...[fak: tool output elided") {
 		t.Fatalf("expected c0 to be elided, got: %q", c0Msg.Content)
 	}
 
-	// Tool c1 was <= 1024 bytes, should remain intact
 	c1Msg := planner.messages[3]
 	if c1Msg.Content != smallOutput {
 		t.Fatalf("expected c1 to remain intact, got: %q", c1Msg.Content)
 	}
 
-	// Recent 4 tool messages (c2..c5) must remain intact
 	for i, idx := range []int{5, 7, 9, 11} {
 		if planner.messages[idx].Content != bigOutput {
 			t.Fatalf("recent tool %d (msg index %d) was elided", i, idx)
 		}
 	}
 
-	// Extract digest from marker and verify recovery via restoreContext
 	re := regexp.MustCompile(`id=(sha256:[0-9a-f]{64})`)
 	match := re.FindStringSubmatch(c0Msg.Content)
 	if len(match) < 2 {

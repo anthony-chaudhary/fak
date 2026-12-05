@@ -11,8 +11,6 @@ import (
 	capmatrix "github.com/anthony-chaudhary/fak/internal/capabilitymatrix"
 )
 
-// DynamicEffortDecision is an alias for agentopt.TurnEffortDecision representing
-// the adjudicated effort decision and token budget for a turn.
 type DynamicEffortDecision = agentopt.TurnEffortDecision
 
 // Operational category aliases for gateway dynamic effort classification.
@@ -33,9 +31,6 @@ const (
 	EffortHigh   = agentopt.EffortHigh
 )
 
-// ModelSupportsThinking reports whether the given model name natively supports
-// reasoning/thinking effort modulation (e.g. Gemini 2.0/2.5/3.8 Flash, OpenAI o1/o3/o4/o5,
-// GPT-6+ Astra, Anthropic Claude 3.7+ thinking).
 func ModelSupportsThinking(model string) bool {
 	return capmatrix.Lookup(model).Thinking
 }
@@ -57,8 +52,6 @@ func isOSeries(base string) bool {
 	return false
 }
 
-// IsOpenAIReasoningModel reports whether model is an OpenAI reasoning model (e.g. o1, o3-mini, o4)
-// that supports the reasoning_effort parameter ("low", "medium", "high").
 func IsOpenAIReasoningModel(model string) bool {
 	m := strings.ToLower(strings.TrimSpace(model))
 	if idx := strings.LastIndex(m, "/"); idx >= 0 {
@@ -73,14 +66,10 @@ func IsOpenAIReasoningModel(model string) bool {
 	return false
 }
 
-// RequestSupportsThinking reports whether the request should undergo dynamic effort modulation,
-// based on either model capability or explicit thinking configuration present in the request.
 func RequestSupportsThinking(model string, hasExplicitThinking bool) bool {
 	return hasExplicitThinking || ModelSupportsThinking(model)
 }
 
-// BuildTurnContext constructs an agentopt.TurnContext from the conversation messages,
-// inspecting trailing role, tool calls, and error indicators from tool results.
 func BuildTurnContext(messages []agent.Message, prompt string) agentopt.TurnContext {
 	ctx := agentopt.TurnContext{
 		Prompt: strings.TrimSpace(prompt),
@@ -210,16 +199,11 @@ func inspectToolResultForErrors(content string, ctx *agentopt.TurnContext) {
 	}
 }
 
-// ClassifyTurnEffort runs the turn context through IntraModelEffortRouter to obtain
-// the deterministic TurnEffortDecision.
 func ClassifyTurnEffort(turnCtx agentopt.TurnContext) agentopt.TurnEffortDecision {
 	router := agentopt.NewIntraModelEffortRouter()
 	return router.Classify(turnCtx)
 }
 
-// ModulateGeminiJSON injects or updates generationConfig.thinkingConfig in a raw Gemini JSON payload
-// without altering message contents or history.
-// When AllocatedBudget == 0, thinkingBudget: 0 is explicitly set.
 func ModulateGeminiJSON(raw []byte, decision agentopt.TurnEffortDecision) ([]byte, error) {
 	if len(raw) == 0 {
 		return raw, nil
@@ -256,11 +240,6 @@ func ModulateGeminiRequest(req *agent.GeminiGenerateContentRequest, decision age
 	// Preserved for typed representation conformance.
 }
 
-// ModulateOpenAIJSON injects or updates reasoning_effort in a raw OpenAI ChatCompletions JSON payload
-// without altering message history or system prompt bytes.
-// For OpenAI reasoning models (e.g. o1, o3-mini, o4), EffortNone maps to "low" to satisfy provider enum
-// constraints ("low", "medium", "high"). For non-reasoning models (e.g. gpt-4o), reasoning_effort
-// parameter is not injected.
 func ModulateOpenAIJSON(raw []byte, decision agentopt.TurnEffortDecision) ([]byte, error) {
 	if len(raw) == 0 {
 		return raw, nil
@@ -289,12 +268,6 @@ func ModulateOpenAIJSON(raw []byte, decision agentopt.TurnEffortDecision) ([]byt
 	return json.Marshal(root)
 }
 
-// ModulateAnthropicJSON modulates conventional manual thinking on models that support it.
-// Positive budgets are raised to Anthropic's 1024-token minimum, but max_tokens is
-// never increased. Requests needing the interleaved-thinking exception cannot be
-// validated here because this JSON-only API has no beta-header context.
-// Zero disables manual thinking; adaptive and unknown modes pass through unchanged.
-// Errors return the original bytes. Changing budgets can invalidate provider caches.
 func ModulateAnthropicJSON(raw []byte, decision agentopt.TurnEffortDecision) ([]byte, error) {
 	modulated, _, err := modulateAnthropicJSON(raw, decision)
 	return modulated, err
@@ -366,8 +339,6 @@ func ModulateChatRequest(req *ChatRequest, decision agentopt.TurnEffortDecision)
 	})
 }
 
-// ExtractPromptPrefixBytes constructs a canonical representation of prompt instructions, messages,
-// and tools to demonstrate byte-level immutability across dynamic effort shifts.
 func ExtractPromptPrefixBytes(messages []agent.Message, system string, tools []agent.ToolDef) ([]byte, error) {
 	type canonicalContext struct {
 		System   string          `json:"system,omitempty"`
@@ -381,9 +352,6 @@ func ExtractPromptPrefixBytes(messages []agent.Message, system string, tools []a
 	})
 }
 
-// PromptPrefixStreamBytes returns the concatenated, ordered bytes of the prompt context
-// (system instructions, tools, and ordered messages) such that a subsequent turn's prefix
-// strictly contains the previous turn's prefix as a bit-identical leading slice.
 func PromptPrefixStreamBytes(messages []agent.Message, system string, tools []agent.ToolDef) ([]byte, error) {
 	var buf bytes.Buffer
 	if system != "" {
@@ -416,8 +384,6 @@ func PromptPrefixStreamBytes(messages []agent.Message, system string, tools []ag
 	return buf.Bytes(), nil
 }
 
-// ExtractPromptPrefixFromJSON extracts only prompt context (contents, messages, system, tools)
-// from raw provider JSON, ignoring metadata keys (generationConfig, reasoning_effort, thinking).
 func ExtractPromptPrefixFromJSON(raw []byte) ([]byte, error) {
 	if len(raw) == 0 {
 		return nil, nil
@@ -445,9 +411,6 @@ func ExtractPromptPrefixFromJSON(raw []byte) ([]byte, error) {
 	return json.Marshal(p)
 }
 
-// ValidatePrefixCachePreservation verifies the exact leading byte relationship.
-// This alone does not establish provider cache reuse, which also depends on
-// thinking configuration and provider rules.
 func ValidatePrefixCachePreservation(previousPrefix, currentPrefix []byte) bool {
 	if len(previousPrefix) == 0 {
 		return true
@@ -455,8 +418,6 @@ func ValidatePrefixCachePreservation(previousPrefix, currentPrefix []byte) bool 
 	return bytes.HasPrefix(currentPrefix, previousPrefix)
 }
 
-// ValidateMessagesPreserved checks that the prior messages in current are byte-identical
-// to the messages in previous.
 func ValidateMessagesPreserved(previous, current []agent.Message) bool {
 	if len(previous) > len(current) {
 		return false
@@ -533,10 +494,6 @@ func ApplyDynamicEffortToOpenAIJSON(raw []byte, model string) ([]byte, *agentopt
 	return modulated, &decision, nil
 }
 
-// ApplyDynamicEffortToAnthropicJSON decodes, classifies and modulates conventional
-// manual thinking. A returned decision's budget fields reflect the applied wire
-// budget. Unsupported modes pass through with no decision; request decoding still
-// precedes mode inspection. Model support and interleaved headers are not inferred.
 func ApplyDynamicEffortToAnthropicJSON(raw []byte, model string) ([]byte, *agentopt.TurnEffortDecision, error) {
 	req, err := agent.DecodeAnthropicMessagesRequest(raw)
 	if err != nil {

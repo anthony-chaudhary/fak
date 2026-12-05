@@ -3,26 +3,6 @@
 package model
 
 // fak-private#2624 — cross-package and prefill-vs-decode witnesses for the GDN FMA-parity
-// invariant. Companion to internal/compute/gdn_fma_parity_2624_test.go, which pins the
-// kernel-level bit-identity on the canonical 128x128 geometry.
-//
-// The spec's required invariant: the Go GDN recurrence and the AVX-512 assembly kernel must
-// produce BIT-IDENTICAL results (exactly equal float32 bit patterns, not "within
-// tolerance") for the recurrent state `st`, the readout `od`, `kvmem` and `delta`, because a
-// separate multiply-add rounds the product BEFORE the add while VFMADD231PS does not. A
-// radix prefix-cache HIT replays state produced by the decode kernel while a cache MISS /
-// cold prefill recomputes the SAME span with the Go scan — so identical input must yield
-// identical bytes, or a greedy argmax can flip onto an already-emitted token.
-//
-// What this file adds over the compute package file:
-//   - clause 5: internal/model.ScalarHeadStep (the model's scalar decode reference) must be
-//     bit-identical to internal/compute.Wave32GatedDeltaNetStep on the canonical geometry.
-//     These are "the Go path" from two different packages, and a divergence between them is
-//     the same class of bug.
-//   - clause 6: the level at which the defect actually manifested — a multi-token PREFILL
-//     scan versus a sequence of single-token DECODE steps over the same token span, compared
-//     on the resulting recurrent state, on the canonical 128x128 geometry so the decode arm
-//     really does run the AVX-512 kernel.
 
 import (
 	"fmt"
@@ -35,9 +15,6 @@ import (
 
 const gdnDim2624 = 128
 
-// gdnModelGates2624 is the (beta, decay) grid the spec mandates. It intentionally includes
-// the degenerate corners — beta=0 (no selection), decay=0 (total forget) and decay=1 (no
-// forget) — because those are where a rounding-order change is easiest to hide.
 var gdnModelGates2624 = []struct {
 	beta, decay float32
 }{
@@ -57,10 +34,6 @@ var gdnModelGates2624 = []struct {
 	{1, 1},
 	{1, 0},
 }
-
-// ---------------------------------------------------------------------------
-// helpers
-// ---------------------------------------------------------------------------
 
 type gdnOps2624 struct {
 	st, qn, kn, vh, od, kvmem, delta []float32
@@ -102,8 +75,6 @@ func (o *gdnOps2624) buf(n string) []float32 {
 	panic("unknown buffer " + n)
 }
 
-// assertGDNBits2624 asserts EXACT float32 bit-pattern equality and reports the first few
-// offenders with full hex bit patterns.
 func assertGDNBits2624(tb testing.TB, ctx string, want, got []float32) {
 	tb.Helper()
 	if len(want) != len(got) {
@@ -165,18 +136,6 @@ func gdnSeedOps2624(rng *rand.Rand, o *gdnOps2624) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// 5. cross-package consistency
-// ---------------------------------------------------------------------------
-
-// TestGDNFMA2624ScalarHeadStepMatchesComputeBitwise pins spec clause 5: model.ScalarHeadStep
-// (the decode scalar reference in internal/model) must be BIT-IDENTICAL to
-// compute.Wave32GatedDeltaNetStep on the canonical 128x128 geometry, for all four buffers,
-// across the full gate grid. Both are "the Go path" from different packages, so a divergence
-// between them is the same class of bug as the FMA split.
-//
-// A regression: a ULP difference on any buffer for any gate pair, reported with both hex bit
-// patterns. That is exactly the "two Go implementations disagree" failure mode.
 func TestGDNFMA2624ScalarHeadStepMatchesComputeBitwise(t *testing.T) {
 	t.Setenv("FAK_VECTORIZED_DELTANET", "1")
 
@@ -209,13 +168,6 @@ func TestGDNFMA2624ScalarHeadStepMatchesComputeBitwise(t *testing.T) {
 		len(gdnModelGates2624), live)
 }
 
-// TestGDNFMA2624ScalarHeadStepMultiStepBitwise pins clause 5 over a RECURRENCE, not a single
-// step: drive model.ScalarHeadStep and compute.Wave32GatedDeltaNetStep over 64 steps with the
-// same inputs, carrying `st` forward, and assert bitwise equality of the recurrent state
-// after every step. A single-step comparison can pass while the recurrent state drifts.
-//
-// A regression: per-step fused-vs-split drift > 0 in the recurrent state, i.e. the two Go
-// implementations no longer agree on the bytes that a prefix cache would persist.
 func TestGDNFMA2624ScalarHeadStepMultiStepBitwise(t *testing.T) {
 	t.Setenv("FAK_VECTORIZED_DELTANET", "1")
 
@@ -253,15 +205,6 @@ func TestGDNFMA2624ScalarHeadStepMultiStepBitwise(t *testing.T) {
 	}
 }
 
-// TestGDNFMA2624VectorizedHeadStepMatchesScalarBitwise pins clause 5 at the model's own
-// DISPATCH seam: on the canonical 128x128 geometry model.VectorizedHeadStep routes to
-// compute.Wave32GatedDeltaNetStep and must be bit-identical to model.ScalarHeadStep; on a
-// non-canonical geometry it must route to the scalar reference, and the counter must prove
-// the arm that actually ran (presence != invokability: an existing kernel is not evidence a
-// production entrypoint invokes it).
-//
-// A regression: the vectorized arm disagreeing with the scalar arm (the FMA split), or the
-// routing taking the wrong arm for a geometry.
 func TestGDNFMA2624VectorizedHeadStepMatchesScalarBitwise(t *testing.T) {
 	t.Setenv("FAK_VECTORIZED_DELTANET", "1")
 
@@ -274,7 +217,6 @@ func TestGDNFMA2624VectorizedHeadStepMatchesScalarBitwise(t *testing.T) {
 	gdnSeedOps2624(rng, base)
 	beta, decay := float32(0.6), float32(0.25)
 
-	// The counters are process-global, so reset immediately before each measured arm.
 	scalarOps := base.clone()
 	ResetGDNStepCounters()
 	ScalarHeadStep(scalarOps.st, scalarOps.qn, scalarOps.kn, scalarOps.vh, beta, decay,
@@ -301,7 +243,6 @@ func TestGDNFMA2624VectorizedHeadStepMatchesScalarBitwise(t *testing.T) {
 	}
 	t.Logf("VectorizedHeadStep invoked the AVX-512 arm %d time(s) and is bit-identical to ScalarHeadStep", vecCalls)
 
-	// Non-canonical geometry: the model must NOT advertise or take the vectorized arm.
 	if HasVectorizedDeltaNetFor(64, 64) {
 		t.Error("model advertised the AVX-512 GDN kernel for the non-canonical 64x64 geometry")
 	}
@@ -337,13 +278,6 @@ func TestGDNFMA2624VectorizedHeadStepMatchesScalarBitwise(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// 6. prefill-vs-decode parity at the level the defect manifested
-// ---------------------------------------------------------------------------
-
-// gdnCanonicalCfg2624 is a synthetic Qwen hybrid config whose linear-attention head geometry
-// is the CANONICAL 128x128, so both the prefill scan and the decode step exercise the real
-// head shape and the decode step really does reach the AVX-512 kernel.
 func gdnCanonicalCfg2624() Config {
 	cfg := qwen35HybridTestCfg()
 	cfg.HiddenSize = gdnDim2624
@@ -352,24 +286,7 @@ func gdnCanonicalCfg2624() Config {
 	return cfg
 }
 
-// TestGDNFMA2624PrefillScanVsDecodeStepsStateBitwise pins spec clause 6 at the level the
-// defect actually manifested. It drives the SAME token span twice at the canonical 128x128
-// geometry:
-//
-//   - PREFILL arm: model.linearAttnSeqBatchedState over the whole span from a zero recurrent
-//     state (the cold prefill / cache-MISS recomputation), which uses the pure-Go GDN scan.
-//   - DECODE arm: Session.linearAttnStep once per token, carrying the session's persistent
-//     recurrent state forward (what a radix prefix-cache HIT replays), which routes through
-//     model.VectorizedHeadStep -> compute.Wave32GatedDeltaNetStep -> the AVX-512 kernel.
-//
-// It then asserts the resulting RECURRENT STATE is bit-identical per head, and that the
-// per-position outputs are bit-identical. This is the assertion that would have caught
 // fak-private#2624: a last-bit split between the prefill scan and the decode kernel makes the
-// two arms compute different bytes for the SAME span, so identical input yields different
-// logits and greedy argmax can flip onto an already-emitted token.
-//
-// A regression: any per-head recurrent-state ULP difference between the prefill arm and the
-// decode arm, reported with both hex bit patterns.
 func TestGDNFMA2624PrefillScanVsDecodeStepsStateBitwise(t *testing.T) {
 	cfg := gdnCanonicalCfg2624()
 	m := NewSynthetic(cfg)
@@ -393,7 +310,6 @@ func TestGDNFMA2624PrefillScanVsDecodeStepsStateBitwise(t *testing.T) {
 		}
 	}
 
-	// DECODE arm: one Session.linearAttnStep per token, carrying the persistent state.
 	ds := m.NewSession()
 	defer ds.Close()
 	mat := residentKernel{m}
@@ -406,7 +322,6 @@ func TestGDNFMA2624PrefillScanVsDecodeStepsStateBitwise(t *testing.T) {
 	}
 	decState := ds.Cache.linear.layer(cfg, layer)
 
-	// PREFILL arm: the multi-token scan over the identical span from a zero state.
 	preState := newLinearAttnLayerState(cfg)
 	preOut, err := m.linearAttnSeqBatchedState(layer, panel, &preState)
 	if err != nil {
@@ -416,7 +331,6 @@ func TestGDNFMA2624PrefillScanVsDecodeStepsStateBitwise(t *testing.T) {
 		t.Fatalf("prefill scan returned %d rows, want %d", len(preOut), span)
 	}
 
-	// The per-head recurrent state is the thing a prefix cache persists and replays.
 	if len(preState.recurrent) != nV || len(decState.recurrent) != nV {
 		t.Fatalf("recurrent head count mismatch: prefill=%d decode=%d want=%d",
 			len(preState.recurrent), len(decState.recurrent), nV)
@@ -425,19 +339,16 @@ func TestGDNFMA2624PrefillScanVsDecodeStepsStateBitwise(t *testing.T) {
 		assertGDNBits2624(t, fmt.Sprintf("prefill-vs-decode recurrent head %d (span %d)", h, span),
 			decState.recurrent[h], preState.recurrent[h])
 	}
-	// The convolution window is part of the same replayed prefix state.
 	if len(preState.conv) != len(decState.conv) {
 		t.Fatalf("conv window length mismatch: prefill=%d decode=%d", len(preState.conv), len(decState.conv))
 	}
 	for i := range decState.conv {
 		assertGDNBits2624(t, fmt.Sprintf("prefill-vs-decode conv row %d", i), decState.conv[i], preState.conv[i])
 	}
-	// Per-position outputs, which is where the split would surface as differing logits.
 	for r := range preOut {
 		assertGDNBits2624(t, fmt.Sprintf("prefill-vs-decode out_proj row %d", r), decOut[r], preOut[r])
 	}
 
-	// Non-vacuity: a zero state would make the comparison trivially true.
 	liveHeads := 0
 	for h := 0; h < nV; h++ {
 		if gdnMaxMag2624(preState.recurrent[h]) > 1e-6 {
@@ -455,20 +366,6 @@ func TestGDNFMA2624PrefillScanVsDecodeStepsStateBitwise(t *testing.T) {
 		span, liveHeads, nV, gdnMaxMag2624(preState.recurrent[0]), outMag)
 }
 
-// TestGDNFMA2624PrefillArmIsGoScan pins the premise of the prefill-vs-decode witness: the
-// multi-token prefill scan really is an INDEPENDENT pure-Go GDN recurrence — it invokes
-// neither the AVX-512 kernel nor model.ScalarHeadStep, it runs its own inline gdnFMA32 scan —
-// while the decode step really does reach the AVX-512 kernel on the canonical geometry.
-//
-// That premise is what gives the clause-6 comparison its teeth. If the prefill scan routed
-// through the same entry point as the decode step, the two arms would share one
-// implementation and the comparison would prove nothing about the FMA split; asserting the
-// independence here means a future refactor that collapses the two arms into one is itself a
-// finding.
-//
-// A regression: the prefill arm starting to invoke the AVX-512 kernel (arms share an
-// implementation, the cross-implementation invariant goes untested), or the decode arm
-// ceasing to invoke it.
 func TestGDNFMA2624PrefillArmIsGoScan(t *testing.T) {
 	cfg := gdnCanonicalCfg2624()
 	m := NewSynthetic(cfg)
@@ -500,10 +397,6 @@ func TestGDNFMA2624PrefillArmIsGoScan(t *testing.T) {
 		t.Errorf("the multi-token prefill scan invoked the AVX-512 arm %d time(s); it must stay the pure-Go scan "+
 			"so that the clause-6 prefill-vs-decode comparison still crosses implementations", preVec)
 	}
-	// The prefill scan is a third, independent Go implementation (an inline gdnFMA32 loop in
-	// qwen35_chunked.go) — it routes through NEITHER model.ScalarHeadStep NOR the AVX-512
-	// kernel. That is exactly the geometry of the original defect: a cache MISS recomputes
-	// the span with a Go loop while a cache HIT replays kernel-produced state.
 	t.Logf("arm premise: the prefill scan invoked 0 vectorized and %d scalar head step(s) — it is an "+
 		"independent inline Go scan, so the clause-6 comparison genuinely crosses implementations", preScalar)
 
@@ -524,13 +417,6 @@ func TestGDNFMA2624PrefillArmIsGoScan(t *testing.T) {
 	t.Logf("arm premise: decode used %d vectorized GDN step(s) over %d tokens on the canonical 128x128 geometry", decVec, span)
 }
 
-// TestGDNFMA2624EnvSuppressesModelDispatch pins spec clause 4 from the model side: with
-// FAK_VECTORIZED_DELTANET set to a disable spelling, the model must not advertise or take the
-// vectorized arm on the canonical geometry, and the resulting bytes must equal the pure scalar
-// reference. t.Setenv keeps the environment from leaking.
-//
-// A regression: model.HasVectorizedDeltaNetFor(128,128) still true under suppression, or the
-// suppressed dispatch differing from ScalarHeadStep.
 func TestGDNFMA2624EnvSuppressesModelDispatch(t *testing.T) {
 	cfg := gdnCanonicalCfg2624()
 	_, _, kHd, vHd, _, _, _ := cfg.linearAttnDims()
@@ -567,7 +453,6 @@ func TestGDNFMA2624EnvSuppressesModelDispatch(t *testing.T) {
 		t.Fatal("the scalar reference produced an all-zero result — the suppression identity is vacuous")
 	}
 
-	// Enable spellings must make the model capability equal the compute-package detection.
 	for _, v := range []string{"1", "true", "on"} {
 		t.Setenv("FAK_VECTORIZED_DELTANET", v)
 		if got, want := HasVectorizedDeltaNet(), compute.HasVectorizedDeltaNet(); got != want {

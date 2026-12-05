@@ -7,8 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/perfledger"
 )
 
-// byClientLabel folds a perfSource client onto the closed perfledger vocabulary
-// so the by-client families stay bounded at len(perfledger.Clients) series.
 func byClientLabel(client string) string {
 	if client == "" {
 		return perfledger.ClientUnknown
@@ -21,8 +19,6 @@ func byClientLabel(client string) string {
 	return perfledger.ClientOther
 }
 
-// observeByClientLocked books one non-synthetic turn's uncached and cached
-// prompt tokens against its client class. Caller holds inferenceMu.
 func (m *gatewayMetrics) observeByClientLocked(src perfSource, promptTok, cachedTok int) {
 	if src.synthetic {
 		return
@@ -50,8 +46,6 @@ func copyClientCounts(src map[string]uint64) map[string]uint64 {
 	return out
 }
 
-// writeInferenceByClientMetrics renders every known client row (0 allowed) in
-// perfledger.Clients order, so rate() sees each series from the first scrape.
 func writeInferenceByClientMetrics(b *strings.Builder, snap inferenceSnapshot) {
 	families := []struct {
 		name, help string

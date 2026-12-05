@@ -52,7 +52,6 @@ func TestV41DSparkBundledInventoryAndPackedReader(t *testing.T) {
 		t.Fatal("metadata loader accidentally enabled DSpark execution")
 	}
 
-	// Small real safetensors fixture: no model execution and no external artifact.
 	cfg := v41TestReducedConfig(t, 3, 2)
 	cfg.DeepSeekV41.DSpark.TargetLayerIDs = []int{0, 1, 2}
 	cfg.DeepSeekV41.DSpark.NumRoutedExperts = 2
@@ -145,8 +144,6 @@ func TestV41DSparkBundledInventoryAndPackedReader(t *testing.T) {
 	}
 }
 
-// The official deepseek-ai/DeepSeek-V4.1-Flash draft shards carry
-// mtp.N.ffn.gate.bias_vl F32[E] beside mtp.N.ffn.gate.bias in every stage.
 // fak-test:runtime fast est=20ms lane=default
 func TestV41DSparkAdmitsOfficialRouterBiasVL(t *testing.T) {
 	cfg := v41TestReducedConfig(t, 3, 2)
@@ -191,8 +188,6 @@ func TestV41DSparkAdmitsOfficialRouterBiasVL(t *testing.T) {
 		}
 	}
 
-	// Optional, as on the target: no required role names the _vl bias, so an
-	// export without it still reaches the same completeness verdict.
 	_, published := readDeepSeekV41Config(t)
 	inv, err := DeepSeekV41DSparkInventory(published)
 	if err != nil {
@@ -300,8 +295,6 @@ func TestV41DSparkPackedReaderReviewRegressions(t *testing.T) {
 			case 0:
 				prefixReads++
 				if prefixReads > 1 {
-					// The old check-then-reparse opener would see a changed,
-					// oversized length on its second prefix read.
 					binary.LittleEndian.PutUint64(p, v41DSparkMaxHeaderBytes+1)
 					return len(p), nil
 				}
@@ -372,7 +365,6 @@ func TestV41DSparkPackedReaderReviewRegressions(t *testing.T) {
 	})
 
 	t.Run("all shard spans including ignored target cannot overlap", func(t *testing.T) {
-		// The ordinary mixed shard is the positive control.
 		s, err := openReader(bytes.NewReader(file), int64(len(file)), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -462,7 +454,6 @@ func TestV41DSparkPackedReaderReviewRegressions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Cleanup must release a blocked read before waiting on Close.
 			t.Cleanup(func() { _ = s.Close() })
 			t.Cleanup(unblock)
 			readDone, closeDone := make(chan error, 1), make(chan error, 1)
@@ -480,7 +471,6 @@ func TestV41DSparkPackedReaderReviewRegressions(t *testing.T) {
 			case <-time.After(time.Second):
 				t.Fatal("payload read did not enter")
 			}
-			// Deterministically witness the lifetime lock while ReadAt is blocked.
 			if s.mu.TryLock() {
 				s.mu.Unlock()
 				t.Fatal("in-flight payload read does not hold the lifetime lock")

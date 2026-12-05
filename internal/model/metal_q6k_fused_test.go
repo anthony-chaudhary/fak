@@ -2,14 +2,6 @@
 
 package model
 
-// metal_q6k_fused_test.go — the correctness gate for the Stage B Q6_K-down fused MLP
-// (internal/metalgemm FusedMLPQ6Down / q6k_gemv in q4k.m). On a q4_k_m GGUF the expert (and
-// dense) down_proj quantizes to Q6_K, which loads into kqw (not q4kw); the original q4kFusedMLP
-// required all three weights Q4_K-resident, so a Q6_K down made it decline and every such MLP fell
-// to the per-matmul path — the ~7% cap on the fused-expert win. This test pins the lifted path:
-// the GPU runs gate/up as Q4_K and down as Q6_K in ONE command buffer, and must match the CPU
-// reference (q4kMatRowsRange gate/up → silu·up → kQuantMatRows Q6_K down) up to GPU float order.
-
 import (
 	"math/rand"
 	"testing"
@@ -17,11 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 )
 
-// randomQ6KTensor builds an [out,in] resident Q6_K tensor from deterministic pseudo-random
-// super-block bytes (210 B/block: ql[128] + qh[64] + scales[16,int8] + d[f16@208]). Any byte
-// pattern is a valid Q6_K block (the dequant is total), so the CPU reference and the GPU kernel
-// interpret identical bytes — the comparison is pure kernel math, not a quantizer round-trip. Only
-// the f16 super-block scale d is clamped to a small finite magnitude so the dot stays finite.
 func randomQ6KTensor(out, in int, seed int64) *kQuantTensor {
 	if in%qkK != 0 {
 		panic("randomQ6KTensor: in not a multiple of 256")
@@ -32,8 +19,6 @@ func randomQ6KTensor(out, in int, seed int64) *kQuantTensor {
 	for i := range raw {
 		raw[i] = byte(rng.Intn(256))
 	}
-	// d (f16) is the last 2 bytes of every 210-B block. Clamp its high byte to a modest exponent
-	// so a uniformly random 16-bit pattern can't be a huge/Inf half (sign 0, exp ~ 2^-5..2^-2).
 	for o := 0; o < out; o++ {
 		for b := 0; b < nblk; b++ {
 			base := (o*nblk+b)*q6kBlockBytes + (q6kBlockBytes - 1) // high byte of d
@@ -43,8 +28,6 @@ func randomQ6KTensor(out, in int, seed int64) *kQuantTensor {
 	return &kQuantTensor{out: out, in: in, nblk: nblk, kind: kindQ6K, raw: raw}
 }
 
-// TestMetalQ6KGemmMatchesCPU pins the Q6_K prefill primitive used by the Qwen3.6 q4_k_m hybrid
-// path: Y[P,out] = X[P,in] · W^T must match the existing CPU kQuantMatRowsIntoBatch reference.
 func TestMetalQ6KGemmMatchesCPU(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
@@ -77,8 +60,6 @@ func TestMetalQ6KGemmMatchesCPU(t *testing.T) {
 	}
 }
 
-// TestMetalQ6KGemvMatchesCPU pins the standalone Q6_K decode/head primitive used by the
-// resident-k-quant LM head dispatch.
 func TestMetalQ6KGemvMatchesCPU(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
@@ -112,8 +93,6 @@ func TestMetalQ6KGemvMatchesCPU(t *testing.T) {
 	}
 }
 
-// TestMetalFusedMLPQ6DownMatchesCPU is the Stage B gate: gate/up Q4_K + down Q6_K, fused on the GPU
-// in one command buffer, must match the CPU reference (q4kMatRowsRange → silu·up → kQuantMatRows).
 func TestMetalFusedMLPQ6DownMatchesCPU(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
@@ -131,7 +110,6 @@ func TestMetalFusedMLPQ6DownMatchesCPU(t *testing.T) {
 		downQ := randomQ6KTensor(H, I, 3) // Q6_K down: [H, I]
 		x := randomVecF(H, 4)
 
-		// CPU reference: gate/up Q4_K f32 GEMV → silu·up → Q6_K down GEMV.
 		g := make([]float32, I)
 		u := make([]float32, I)
 		q4kMatRowsRange(gateQ, x, g, 0, I)
@@ -142,7 +120,6 @@ func TestMetalFusedMLPQ6DownMatchesCPU(t *testing.T) {
 		}
 		ref := kQuantMatRows(downQ, inter) // Q6_K resident GEMV (byte-identical to f32, pinned elsewhere)
 
-		// GPU fused path: gate/up Q4_K, down Q6_K, one command buffer.
 		gw := metalgemm.UploadQ4K(gateQ.raw, I, H)
 		uw := metalgemm.UploadQ4K(upQ.raw, I, H)
 		dw := metalgemm.UploadQ6K(downQ.raw, H, I)
@@ -165,10 +142,6 @@ func TestMetalFusedMLPQ6DownMatchesCPU(t *testing.T) {
 	}
 }
 
-// TestMetalQwen35SharedExpertFusedMatchesCPU is the wiring gate for the singular Qwen3.5/3.6
-// shared expert: qwen35SharedExpert should take the same resident-Q4_K/Metal fused MLP route as
-// dense and routed experts when gate/up are Q4_K and down is Q6_K, then apply the scalar
-// shared_expert_gate. The CPU reference uses the same resident tensors with MetalQ4K disabled.
 func TestMetalQwen35SharedExpertFusedMatchesCPU(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
@@ -212,9 +185,6 @@ func TestMetalQwen35SharedExpertFusedMatchesCPU(t *testing.T) {
 	t.Logf("Qwen shared expert fused path matches CPU: cosine=%.6f maxRel=%.4g", cos, maxRel)
 }
 
-// buildFusedExpertBatch uploads n experts' resident Q4_K gate/up + Q6_K down at shape (H,I) and
-// returns the metalgemm handles + the shared token activation x[H]. Shared by the batch correctness
-// gate and the batch benchmark so both exercise the exact same residency the live decode uses.
 func buildFusedExpertBatch(tb testing.TB, H, I, n int) ([]*metalgemm.Q4KWeight, []*metalgemm.Q4KWeight, []*metalgemm.Q6KWeight, []float32) {
 	gws := make([]*metalgemm.Q4KWeight, n)
 	uws := make([]*metalgemm.Q4KWeight, n)
@@ -233,11 +203,6 @@ func buildFusedExpertBatch(tb testing.TB, H, I, n int) ([]*metalgemm.Q4KWeight, 
 	return gws, uws, dws, randomVecF(H, 99)
 }
 
-// TestMetalFusedMLPQ6DownBatchMatchesSingle is the batch correctness gate (#1382): each expert row
-// of FusedMLPQ6DownBatch (all n experts in ONE command buffer, per-expert scratch offsets) must
-// equal the single FusedMLPQ6Down of that same expert. A wrong per-expert offset binding in the
-// batched kernel would corrupt exactly one row, which this catches at max|Δ|~0 (same kernel, same
-// bytes, only the command-buffer packing differs).
 func TestMetalFusedMLPQ6DownBatchMatchesSingle(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
@@ -246,7 +211,6 @@ func TestMetalFusedMLPQ6DownBatchMatchesSingle(t *testing.T) {
 	const H, I, n = 1024, 1024, 5
 	gws, uws, dws, x := buildFusedExpertBatch(t, H, I, n)
 
-	// Single-expert reference: one FusedMLPQ6Down per expert.
 	refs := make([][]float32, n)
 	for e := 0; e < n; e++ {
 		refs[e] = make([]float32, H)
@@ -255,7 +219,6 @@ func TestMetalFusedMLPQ6DownBatchMatchesSingle(t *testing.T) {
 		}
 	}
 
-	// Batched path: all n experts in one command buffer.
 	ycat := make([]float32, n*H)
 	if !metalgemm.FusedMLPQ6DownBatch(gws, uws, dws, x, ycat) {
 		t.Fatalf("FusedMLPQ6DownBatch declined (H=%d I=%d n=%d)", H, I, n)
@@ -278,10 +241,6 @@ func TestMetalFusedMLPQ6DownBatchMatchesSingle(t *testing.T) {
 	t.Logf("FusedMLPQ6DownBatch == n×FusedMLPQ6Down, max|Δ|=0 over %d experts [H=%d I=%d]", n, H, I)
 }
 
-// BenchmarkMetalFusedMLPQ6DownSingle times n separate FusedMLPQ6Down calls (n command buffers) at
-// the real Qwen3.6-27B MLP shape (H=5120, I=17408) with n=8 (top-k). This is the per-expert decode
-// path today: k experts × one command buffer each per MoE layer. Compare its ns/op against
-// BenchmarkMetalFusedMLPQ6DownBatch to read the #1382 lever's command-buffer-collapse speedup.
 func BenchmarkMetalFusedMLPQ6DownSingle(b *testing.B) {
 	if !metalgemm.Available() {
 		b.Skip("no Metal device available")
@@ -305,10 +264,6 @@ func BenchmarkMetalFusedMLPQ6DownSingle(b *testing.B) {
 	}
 }
 
-// BenchmarkMetalFusedMLPQ6DownBatch times the same n experts through ONE FusedMLPQ6DownBatch command
-// buffer at the real shape. If the batched ms/layer collapses well below n× the single ms — the way
-// BenchmarkMetalQ4KGemvBatch showed the GEMV batch is 5.2× — the #1382 wiring turns that into a live
-// decode speedup on the mlp_decode cost the MAC-QWEN36 diagnosis named as dominant.
 func BenchmarkMetalFusedMLPQ6DownBatch(b *testing.B) {
 	if !metalgemm.Available() {
 		b.Skip("no Metal device available")
@@ -317,7 +272,6 @@ func BenchmarkMetalFusedMLPQ6DownBatch(b *testing.B) {
 	const H, I, n = 5120, 17408, 8
 	gws, uws, dws, x := buildFusedExpertBatch(b, H, I, n)
 	ycat := make([]float32, n*H)
-	// Trust check before timing: the batch must agree with a single expert on row 0.
 	single := make([]float32, H)
 	metalgemm.FusedMLPQ6Down(gws[0], uws[0], dws[0], x, single)
 	metalgemm.FusedMLPQ6DownBatch(gws, uws, dws, x, ycat)
@@ -336,10 +290,6 @@ func BenchmarkMetalFusedMLPQ6DownBatch(b *testing.B) {
 	}
 }
 
-// BenchmarkMetalSessionFusedMLPQ6Down times the actual Session.q4kFusedMLP path the Qwen3.6
-// dense MLP takes (Q4_K gate/up + Q6_K down) at the real shape. This is the focused baseline
-// for dense MLP kernel changes because it exercises Session dispatch, GPU upload, and the fused
-// mixed-quant command buffer instead of only the lower-level metalgemm entry point.
 func BenchmarkMetalSessionFusedMLPQ6Down(b *testing.B) {
 	if !metalgemm.Available() {
 		b.Skip("no Metal device available")
@@ -377,9 +327,6 @@ func BenchmarkMetalSessionFusedMLPQ6Down(b *testing.B) {
 	}
 }
 
-// BenchmarkMetalMixedDenseMLPComponents splits the real dense Qwen3.6 MLP shape into the kernels
-// that make up FusedMLPQ6Down. It is the measurement harness for deciding whether the next dense
-// decode edit should target Q4_K gate/up GEMV, Q6_K down GEMV, or only command-buffer wiring.
 func BenchmarkMetalMixedDenseMLPComponents(b *testing.B) {
 	if !metalgemm.Available() {
 		b.Skip("no Metal device available")
@@ -401,7 +348,6 @@ func BenchmarkMetalMixedDenseMLPComponents(b *testing.B) {
 	downBytes := rowQ6Bytes(H, I)
 	mlpBytes := gateUpBytes + downBytes
 
-	// Trust check: the fused mixed-quant path must agree with the lower-level separate path.
 	gate.GEMV(x, g)
 	up.GEMV(x, u)
 	for j := 0; j < I; j++ {

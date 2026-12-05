@@ -8,19 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// qwen35_tiled_out_proj.go: native-quant residency for the Qwen3.5-family GDN out_proj.
-//
-// The GGUF stores ssm_out's input columns in the tiled value-head order, while fak's GDN core
-// emits the grouped order. The f32 normalizer reorders the columns, which a native i-quant or
-// k-quant weight cannot do in place (a 256-weight super-block spans several 128-wide heads), so
-// that route requantizes the weight to Q8_0. A tiled out_proj keeps the GGUF bytes and column
-// order instead, and every consumer tiles the core (compute.TileQwen35ValueHeads on the host,
-// Qwen35GDNTiledOutBackend / Qwen35SequenceLayer.GDNOutTiled on a device) before the matmul.
-// Because W_gguf[:, c*d+i] = W_canonical[:, src(c)*d+i], W_gguf . tile(x) = W_canonical . x.
-
-// Qwen35TiledOutProjection reports whether canon (resolved through the qwen35 source chain) is a
-// target-layer GDN out_proj whose value heads are grouped (nV > nK), the only case in which the
-// GGUF and canonical input-column orders differ.
 func Qwen35TiledOutProjection(cfg Config, canon string) bool {
 	if !cfg.IsQwen35Hybrid() {
 		return false
@@ -50,8 +37,6 @@ func (m *Model) HasQwen35TiledOutProj() bool {
 	return m != nil && len(m.qwen35TiledOutProj) > 0
 }
 
-// qwen35TiledOutProjInput returns a [rows, nV*vHd] activation tiled into the GGUF column order
-// when name is a tiled out_proj, and x unchanged otherwise. It never mutates x.
 func (m *Model) qwen35TiledOutProjInput(name string, x []float32, rows int) []float32 {
 	if !m.Qwen35OutProjTiled(name) {
 		return x
@@ -64,9 +49,6 @@ func (m *Model) qwen35TiledOutProjInput(name string, x []float32, rows int) []fl
 	return out
 }
 
-// AddQwen35TiledOutProj stores a GDN out_proj in its native GGUF bytes and tiled column order.
-// quant is the GGUF type name: Q4_K, or a 256-weight k-quant/i-quant. Only a backend whose
-// consumers tile the core may be handed such a model (ValidateBackendForwardPath enforces it).
 func (b *QuantBuilder) AddQwen35TiledOutProj(canon string, shape []int, raw []byte, quant string) error {
 	if b == nil || b.m == nil {
 		return fmt.Errorf("model: nil QuantBuilder")

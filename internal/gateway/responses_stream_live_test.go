@@ -1,12 +1,5 @@
 package gateway
 
-// responses_stream_live_test.go witnesses the #12765 live passthrough on
-// POST /v1/responses: with a planner that can stream the wire live, a stream:true
-// client receives the Responses SSE events INCREMENTALLY — content deltas arrive
-// while the upstream planner is still running, before CompleteStream returns — and
-// a planner the W1 gate refuses falls back to the untouched buffered synthesis
-// (writeResponsesStream) with a byte-identical event stream for the same request.
-
 import (
 	"bufio"
 	"context"
@@ -25,10 +18,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// scriptedLiveResponsesPlanner is a StreamingPlanner whose CompleteStream
-// fragments arrive on a scripted schedule, so the test can prove deltas reach the
-// client BEFORE the planner returns. It also carries W1's gate so the fallback
-// witness can refuse the live arm explicitly.
 type scriptedLiveResponsesPlanner struct {
 	fragments []string      // content fragments sinked in order
 	fragGap   time.Duration // sleep BETWEEN fragments (after every one but the last)
@@ -51,8 +40,6 @@ func (p *scriptedLiveResponsesPlanner) Complete(_ context.Context, _ []agent.Mes
 
 func (*scriptedLiveResponsesPlanner) Model() string { return "scripted-responses-live" }
 
-// Provider lets plannerWireProvider resolve the wire family for the W1 gate;
-// the live arm is only reachable for providers the gate recognizes (ProviderOpenAI).
 func (*scriptedLiveResponsesPlanner) Provider() agent.Provider { return agent.ProviderOpenAI }
 
 func (p *scriptedLiveResponsesPlanner) StreamingSupported() bool { return p.supports }
@@ -105,15 +92,12 @@ func (p *scriptedLiveResponsesPlanner) assertPerTokenRoute(t *testing.T, stream 
 	}
 }
 
-// timedSSEEvent is one parsed Responses SSE frame with its client-side arrival time.
 type timedSSEEvent struct {
 	name string
 	data string
 	at   time.Time
 }
 
-// readTimedResponsesStream POSTs a stream:true /v1/responses request to base and
-// parses the response body into timed SSE events (arrival order = wire order).
 func readTimedResponsesStream(t *testing.T, base, body string) ([]timedSSEEvent, *http.Response) {
 	t.Helper()
 	resp, err := http.Post(base+"/v1/responses", "application/json", strings.NewReader(body))
@@ -146,7 +130,6 @@ func readTimedResponsesStream(t *testing.T, base, body string) ([]timedSSEEvent,
 	return events, resp
 }
 
-// Estimate only; this test has not been timed.
 // fak-test:runtime medium est=1s lane=default
 func TestResponsesLiveStreamsDeltasBeforeUpstreamEOF(t *testing.T) {
 	srv := newTestServer(t)
@@ -189,10 +172,6 @@ func TestResponsesLiveStreamsDeltasBeforeUpstreamEOF(t *testing.T) {
 		}
 	}
 
-	// LIVE-wALITY witness: the first content delta reached the client's parser while
-	// the planner was still streaming — strictly before CompleteStream returned. The
-	// 150ms inter-fragment sleep makes the margin far larger than any scheduling
-	// jitter; a buffered-only path emits its single fat delta only after the turn.
 	returnedAt := planner.returnedAt
 	if returnedAt.IsZero() {
 		t.Fatal("planner return time not captured — CompleteStream never ran")
@@ -204,7 +183,6 @@ func TestResponsesLiveStreamsDeltasBeforeUpstreamEOF(t *testing.T) {
 		t.Fatalf("sink fragments = %v, want [Hel lo]", planner.sawFragments)
 	}
 
-	// Delta payloads: the two fragments streamed verbatim, in order.
 	var deltas []string
 	for _, ev := range events {
 		if ev.name != "response.output_text.delta" {
@@ -222,7 +200,6 @@ func TestResponsesLiveStreamsDeltasBeforeUpstreamEOF(t *testing.T) {
 		t.Fatalf("deltas = %q, want [Hel lo]", deltas)
 	}
 
-	// response.created: in_progress, empty output/text, zero usage, output_index 0 item.
 	created := decodeResponsesLiveEvent(t, events[0].data)
 	if created.Status != "in_progress" || created.OutputText != "" || created.ID == "" {
 		t.Fatalf("response.created = %+v, want in_progress + non-empty id + empty output_text", created)
@@ -241,7 +218,6 @@ func TestResponsesLiveStreamsDeltasBeforeUpstreamEOF(t *testing.T) {
 		t.Fatalf("output_item.added = %+v, want output_index 0 message msg_fak_live_0", addedEnvelope)
 	}
 
-	// response.completed: full text, zero-OK usage, terminal event, model echoed.
 	series := events[len(events)-1]
 	completed := decodeResponsesLiveEvent(t, series.data)
 	if completed.Status != "completed" {
@@ -261,7 +237,6 @@ func TestResponsesLiveStreamsDeltasBeforeUpstreamEOF(t *testing.T) {
 		t.Fatalf("response.completed message item = %+v, want one output_text part Hello", msgItem)
 	}
 
-	// Sequence discipline: 0,1,2,... one per event, in arrival order.
 	for i, ev := range events {
 		var envelope struct {
 			SequenceNumber int `json:"sequence_number"`
@@ -275,7 +250,6 @@ func TestResponsesLiveStreamsDeltasBeforeUpstreamEOF(t *testing.T) {
 	}
 }
 
-// Estimate only; this test has not been timed.
 // fak-test:runtime medium est=1s lane=default
 func TestResponsesLiveFallsBackWhenUpstreamCannotStream(t *testing.T) {
 	comp := &agent.Completion{
@@ -283,17 +257,12 @@ func TestResponsesLiveFallsBackWhenUpstreamCannotStream(t *testing.T) {
 		FinishReason: "stop",
 	}
 
-	// Fallback server: the planner CAN stream (StreamingSupported) but W1's gate
-	// REFUSES the Responses live arm — streamResponsesLive must return false having
-	// written nothing, and the request must fall through to writeResponsesStream.
 	fallback := newTestServer(t)
 	fallbackPlanner := &scriptedLiveResponsesPlanner{supports: true, gateAllows: false, comp: comp}
 	fallback.planner = fallbackPlanner
 	fallbackTS := httptest.NewServer(fallback.Handler())
 	defer fallbackTS.Close()
 
-	// Control server: a plain Complete-only planner (never a StreamingPlanner) on the
-	// identical request — the buffered route this wire has always taken.
 	control := newTestServer(t)
 	control.planner = stubPlanner{comp: comp}
 	controlTS := httptest.NewServer(control.Handler())
@@ -314,10 +283,6 @@ func TestResponsesLiveFallsBackWhenUpstreamCannotStream(t *testing.T) {
 		return b.String()
 	}
 
-	// Byte-identity witness. The ONLY normalization is the two values that are
-	// inherently nondeterministic between two separate requests — the random
-	// response id and the wall-clock created_at. Everything else (event names,
-	// ordering, envelope field order, deltas, usage) must be byte-identical.
 	var idRe = regexp.MustCompile(`"id":"resp_fak_[0-9a-f]+"`)
 	var createdRe = regexp.MustCompile(`"created_at":[0-9]+`)
 	mask := func(t *testing.T, raw string) string {
@@ -332,7 +297,6 @@ func TestResponsesLiveFallsBackWhenUpstreamCannotStream(t *testing.T) {
 		t.Fatalf("fallback SSE differs from the buffered synthesis:\n--fallback--\n%s\n--buffered--\n%s", fallbackBody, controlBody)
 	}
 
-	// Sanity: the fallback stream still carries the full synthesized shape.
 	var names []string
 	for _, ev := range fallbackEvents {
 		names = append(names, ev.name)
@@ -357,8 +321,6 @@ func TestResponsesLiveFallsBackWhenUpstreamCannotStream(t *testing.T) {
 	}
 }
 
-// decodeResponsesLiveEvent decodes one SSE `data:` payload's embedded response
-// object (every Responses event wraps the full response in `response`).
 func decodeResponsesLiveEvent(t *testing.T, data string) responsesResponse {
 	t.Helper()
 	var envelope struct {
@@ -370,7 +332,6 @@ func decodeResponsesLiveEvent(t *testing.T, data string) responsesResponse {
 	return envelope.Response
 }
 
-// findResponsesLiveItem returns the first output item of the given type.
 func findResponsesLiveItem(items []responsesOutputItem, typ string) (responsesOutputItem, bool) {
 	for _, it := range items {
 		if it.Type == typ {
@@ -380,7 +341,6 @@ func findResponsesLiveItem(items []responsesOutputItem, typ string) (responsesOu
 	return responsesOutputItem{}, false
 }
 
-// Estimate only; this test has not been timed.
 // fak-test:runtime medium est=1s lane=default
 func TestResponsesBufferedLeavesPerTokenOverrideAbsent(t *testing.T) {
 	srv := newTestServer(t)
@@ -406,7 +366,6 @@ func TestResponsesBufferedLeavesPerTokenOverrideAbsent(t *testing.T) {
 	planner.assertPerTokenRoute(t, false)
 }
 
-// No embedded ResponseRecorder: promoted WriteString would bypass Write faults.
 type responsesFailWriter struct {
 	header                          http.Header
 	status, writes, flushes, failAt int
@@ -470,7 +429,6 @@ func (p *responsesWriteFailurePlanner) CompleteStream(ctx context.Context, sink 
 }
 
 // fak-test:runtime fast est=20ms lane=default
-// Unmeasured estimate. Direct helper controls; no socket or native planner.
 func TestResponsesSSEHelperPropagatesWriteFailures(t *testing.T) {
 	cause := errors.New("writer failed")
 	for _, short := range []bool{false, true} {
@@ -497,8 +455,6 @@ func TestResponsesSSEHelperPropagatesWriteFailures(t *testing.T) {
 }
 
 // fak-test:runtime medium est=2s lane=default
-// Unmeasured estimate. Real public handler and a live request context, scripted
-// planner, failing writer. No physical generation or latency claim.
 func TestResponsesLiveWriterFailureStopsSelectedTurn(t *testing.T) {
 	t.Setenv("FAK_EP_FANOUT_ADDRS", "")
 	for _, short := range []bool{false, true} {
@@ -559,7 +515,6 @@ func TestResponsesLiveWriterFailureStopsSelectedTurn(t *testing.T) {
 }
 
 // fak-test:runtime medium est=1s lane=default
-// Unmeasured estimate. Broken planner and post-generation content controls.
 func TestResponsesWriterFailureCannotBecomeSuccess(t *testing.T) {
 	t.Setenv("FAK_EP_FANOUT_ADDRS", "")
 	for _, tc := range []struct {
@@ -596,7 +551,6 @@ func TestResponsesWriterFailureCannotBecomeSuccess(t *testing.T) {
 }
 
 // fak-test:runtime medium est=1s lane=default
-// Unmeasured estimate. Upstream failure keeps its existing best-effort error tail.
 func TestResponsesUpstreamFailureTailDoesNotRetryWriter(t *testing.T) {
 	t.Setenv("FAK_EP_FANOUT_ADDRS", "")
 	for _, failAt := range []int{0, 7, 8} {
@@ -627,8 +581,6 @@ func TestResponsesUpstreamFailureTailDoesNotRetryWriter(t *testing.T) {
 	}
 }
 
-// responsesStartWriter snapshots headers at the first physical write, not from
-// the mutable Header map after the handler returns. It also injects start faults.
 type responsesStartWriter struct {
 	recorder       *httptest.ResponseRecorder
 	firstHeader    http.Header
@@ -651,7 +603,6 @@ func (w *responsesStartWriter) Write(b []byte) (int, error) {
 func (w *responsesStartWriter) Flush() { w.recorder.Flush() }
 
 // fak-test:runtime medium est=1s lane=default
-// Unmeasured estimate. Actual handler with admitted tools; no native planner.
 func TestResponsesLiveCreatedPrecedesToolOnlyItems(t *testing.T) {
 	t.Setenv("FAK_EP_FANOUT_ADDRS", "")
 	for _, tc := range []struct {
@@ -772,7 +723,6 @@ func TestResponsesLiveCreatedPrecedesToolOnlyItems(t *testing.T) {
 }
 
 // fak-test:runtime medium est=1s lane=default
-// Unmeasured estimate. Failure of either created-frame write cannot reveal tools.
 func TestResponsesToolOnlyCreatedFailureDoesNotPublish(t *testing.T) {
 	t.Setenv("FAK_EP_FANOUT_ADDRS", "")
 	for _, failAt := range []int{1, 2} {

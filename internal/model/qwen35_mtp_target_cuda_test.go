@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// namedMTPTargetBackend re-labels an injected device backend so target
-// admission is exercised for each backend name with identical capabilities.
 type namedMTPTargetBackend struct {
 	*mtpRawHiddenPartialBackend
 	name string
@@ -14,8 +12,6 @@ type namedMTPTargetBackend struct {
 
 func (b *namedMTPTargetBackend) Name() string { return b.name }
 
-// namedSequenceOnlyTargetBackend lacks raw-hidden capture: it models a resident
-// backend that has sequence prefill, all-row logits and prefix replay only.
 type namedSequenceOnlyTargetBackend struct {
 	*partialCommitTestBackend
 	name string
@@ -23,11 +19,6 @@ type namedSequenceOnlyTargetBackend struct {
 
 func (b *namedSequenceOnlyTargetBackend) Name() string { return b.name }
 
-// TestQwen35MTPTargetAdmitsCUDAOnlyWithResidentCapabilities pins target
-// capture admission: a CUDA-named backend is admitted with the same four
-// resident capabilities Vulkan needs, a backend lacking raw-hidden capture
-// refuses with the typed downgrade, and an unknown backend name stays refused.
-//
 // fak-test:runtime fast est=50ms lane=default
 func TestQwen35MTPTargetAdmitsCUDAOnlyWithResidentCapabilities(t *testing.T) {
 	m := qwen35MTPEnabledSyntheticModel(t)
@@ -72,10 +63,6 @@ func TestQwen35MTPTargetAdmitsCUDAOnlyWithResidentCapabilities(t *testing.T) {
 	})
 }
 
-// TestEvaluateQwen38MTPEligibilityAdmitsCUDAQ4K pins the backend enum: the
-// retained Q4_K MTP layout is eligible on CUDA exactly as on Metal once the
-// caller reports the backend ready, and an unnamed backend still downgrades.
-//
 // fak-test:runtime fast est=50ms lane=default
 func TestEvaluateQwen38MTPEligibilityAdmitsCUDAQ4K(t *testing.T) {
 	q4, _ := qwen38MTPQ4KTestModels(t)

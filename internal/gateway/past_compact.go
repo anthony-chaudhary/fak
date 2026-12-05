@@ -9,8 +9,6 @@ const (
 	pastCompactEscalateAt       = 3
 )
 
-// PastCompactEscalation is the structured guard/dev-ex state emitted after
-// repeated past-inversion nudges. A zero Consecutive value means the trace reset.
 type PastCompactEscalation struct {
 	Trace       string `json:"trace"`
 	Consecutive int    `json:"consecutive"`

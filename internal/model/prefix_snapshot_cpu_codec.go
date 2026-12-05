@@ -23,10 +23,6 @@ var (
 	ErrCPUPrefixSnapshotState     = errors.New("model: CPU prefix snapshot contains unsupported continuation state")
 )
 
-// HostDiskSerializable reports whether p has no private continuation state
-// omitted by restart persistence. Exported placement and policy fields belong
-// to the outer persistence envelope; codec-specific validation still runs when
-// its payload is encoded.
 func (p *PrefixSnapshot) HostDiskSerializable() bool {
 	if p == nil || p.Cache == nil || p.Tokens < 0 {
 		return false
@@ -49,8 +45,6 @@ func (p *PrefixSnapshot) HostDiskSerializable() bool {
 	return true
 }
 
-// MarshalCPU returns a deterministic, versioned image of a complete backend-nil
-// prefix. State that is not represented by KVCache is refused rather than omitted.
 func (p *PrefixSnapshot) MarshalCPU() ([]byte, error) {
 	if err := validateCPUPrefixSnapshot(p); err != nil {
 		return nil, err
@@ -84,8 +78,6 @@ func (p *PrefixSnapshot) MarshalCPU() ([]byte, error) {
 	return out, nil
 }
 
-// DecodeCPUPrefixSnapshot verifies data against expected and returns an
-// independently owned backend-nil prefix suitable for PrefixSnapshot.Restore.
 func DecodeCPUPrefixSnapshot(data []byte, expected Config) (*PrefixSnapshot, error) {
 	if len(data) < cpuPrefixSnapshotHeader {
 		return nil, fmt.Errorf("%w: truncated header", ErrCPUPrefixSnapshotIntegrity)

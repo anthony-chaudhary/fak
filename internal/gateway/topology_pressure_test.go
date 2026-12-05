@@ -48,7 +48,6 @@ func TestTopologyPressureScrapeLag(t *testing.T) {
 			t.Fatal("unknown accepted")
 		}
 	}
-	// An old completion/fallback must neither consume nor poison a replacement.
 	if err := m.Remove("a"); err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +61,6 @@ func TestTopologyPressureScrapeLag(t *testing.T) {
 		t.Fatalf("replacement charged %+v", st)
 	}
 	fresh.Release()
-	// Captured DispatchForModel completion is also incarnation-fenced.
 	_, _ = m.DispatchForModel(t.Context(), "", func(ctx context.Context, _ WorkerSpec) error {
 		_ = m.Remove("a")
 		add()
@@ -73,7 +71,6 @@ func TestTopologyPressureScrapeLag(t *testing.T) {
 		t.Fatalf("dispatch poisoned replacement %+v", st)
 	}
 	fresh.Release()
-	// ID-only legacy callers cannot overlap a replacement they cannot identify.
 	if e := m.Acquire("a"); e != nil {
 		t.Fatal(e)
 	}
@@ -83,7 +80,6 @@ func TestTopologyPressureScrapeLag(t *testing.T) {
 	}
 	m.Release("a")
 	add()
-	// A probe that finishes after remove/re-add cannot make the new worker healthy.
 	m.probe = func(context.Context, WorkerSpec) bool {
 		_ = m.Remove("a")
 		if e := m.Add(WorkerSpec{ID: "a"}); e != nil {

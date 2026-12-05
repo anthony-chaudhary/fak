@@ -8,12 +8,6 @@ import (
 	"testing"
 )
 
-// TestQ4KDecodeAffineMatchesScalar holds the affine-split FMA decode kernel (q4kMatRowsRangeAffine)
-// to the scalar reference q4kMatRowsRange. Unlike the exact AVX2 kernel this path reassociates the
-// dot (d-scale and min-subtract hoisted out of the per-weight loop, FMA reduction), so it is NOT
-// bit-identical — the contract is a decode-grade quality gate: high cosine and small relative error,
-// which is what preserves the argmax. A lane-swap, wrong sub-block/x alignment, or a dropped min term
-// would blow past these bounds. Skips without AVX2 (the kernel declines and scalar runs anyway).
 func TestQ4KDecodeAffineMatchesScalar(t *testing.T) {
 	if qtier < tierAVX2 {
 		t.Skipf("AVX2 Q4_K affine kernel inactive (qtier=%d < tierAVX2)", qtier)
@@ -73,10 +67,6 @@ func TestQ4KDecodeAffineMatchesScalar(t *testing.T) {
 	}
 }
 
-// BenchmarkQ4KF32GEMVAffine is the affine-split kernel twin of BenchmarkQ4KF32GEMVAVX2 (same
-// 2048x6144 shape, single worker): A/B them on an AVX2-only host (da33) to read the affine decode
-// speedup over the exact AVX2 kernel. xsum is precomputed outside the timed loop, matching the
-// dispatch (computed once per matmul, not per row).
 func BenchmarkQ4KF32GEMVAffine(b *testing.B) {
 	if qtier < tierAVX2 {
 		b.Skipf("AVX2 Q4_K affine kernel inactive (qtier=%d)", qtier)

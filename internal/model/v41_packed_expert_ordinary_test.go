@@ -108,9 +108,6 @@ func v41PackedOrdinaryOracle(t *testing.T, w1, w3, w2 v41PackedOrdinaryProjectio
 	return out
 }
 
-// TestV41PackedExpertOrdinaryConsumer pins the ordinary routed-expert callback's
-// packed V4.1 consumer. The reduced process-global quant profile makes this a
-// wiring test, not a full-checkpoint allocation; keep it nonparallel.
 // fak-test:runtime fast est=250ms lane=default
 func TestV41PackedExpertOrdinaryConsumer(t *testing.T) {
 	saved := v41ExpertQuantSpecs

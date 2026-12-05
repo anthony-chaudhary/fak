@@ -36,7 +36,6 @@ func TestQwen35DecodeGraphTraceTokenHiddenQLifecycleExactlyOnce(t *testing.T) {
 	delegatedTrace := delegated.LastQwen35DecodeGraphTrace()
 	assertQwen35GraphTrace(t, delegatedTrace, 9)
 
-	// Returned traces own their node and dependency storage, across sessions and snapshots.
 	directTrace.Nodes[0].Operation = "mutated"
 	directTrace.Nodes[0].DependsOn[0] = "mutated"
 	again := direct.LastQwen35DecodeGraphTrace()
@@ -167,7 +166,6 @@ func TestQwen35DecodeGraphTraceNativeMetadataUnavailable(t *testing.T) {
 		}
 	}
 
-	// An observed false/zero remains representable and serializes differently from unavailable.
 	hostRead, syncs := false, 0
 	observed := Qwen35DecodeGraphNode{
 		NativeAttributionStatus: Qwen35DecodeGraphNativeAttributionAvailable,

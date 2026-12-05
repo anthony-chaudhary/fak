@@ -12,12 +12,8 @@ import (
 
 func approxEq(a, b float64) bool { return math.Abs(a-b) < 1e-6 }
 
-// TestProviderCacheNetSavingsAccumulatesAndReconciles proves the session retains BOTH
-// the read and write axes and that ProviderCacheNetSavings() reproduces a hand-built
-// vcachegov proof over the same totals — methodology parity, not just a number.
 func TestProviderCacheNetSavingsAccumulatesAndReconciles(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
-	// turn 1 warms (creation, no read); turns 2-3 read it back.
 	m.observeInference(100, 10, 0, 40000, "end_turn", time.Second)
 	m.observeInference(50, 10, 40000, 500, "end_turn", time.Second)
 	m.observeInference(50, 10, 40000, 500, "end_turn", time.Second)
@@ -34,8 +30,6 @@ func TestProviderCacheNetSavingsAccumulatesAndReconciles(t *testing.T) {
 	}
 
 	got := sum.ProviderCacheNetSavings()
-	// The hand-built reference MUST set ReadMult explicitly: vcachegov defaults the write
-	// multipliers but NOT the read one, so an unset ReadMult would price reads at 0x.
 	want := vcachegov.ProveTelemetrySavings(vcachegov.TelemetrySavingsInput{
 		Rows:        []vcachegov.TelemetryRow{{InputTokens: 200, CacheReadInputTokens: 80000, CacheCreationInputTokens: 41000}},
 		ReadMult:    CacheReadMultiplier,
@@ -45,16 +39,11 @@ func TestProviderCacheNetSavingsAccumulatesAndReconciles(t *testing.T) {
 	if !approxEq(got.SavedTokenEquiv, want.SavedTokenEquiv) || got.Status != want.Status {
 		t.Fatalf("ProviderCacheNetSavings drifted from the engine: got %+v want %+v", got, want)
 	}
-	// NET = read rebate (0.9*80000=72000) minus write premium (0.25*41000=10250) = 61750.
 	if !approxEq(got.SavedTokenEquiv, 61750) {
 		t.Fatalf("net saving: got %.1f want 61750", got.SavedTokenEquiv)
 	}
 }
 
-// TestProviderCacheNetSavingsIsNetNotGross proves the surface accounts for the write
-// premium: a cold-write-only session reads NEGATIVE and REFUTED (the read-only
-// ProviderCacheSavingsUSD would show a non-negative number here), while a warm sequence
-// turns PROVEN and positive.
 func TestProviderCacheNetSavingsIsNetNotGross(t *testing.T) {
 	cold := newGatewayMetrics(time.Now())
 	cold.observeInference(100, 10, 0, 40000, "end_turn", time.Second) // wrote, never read
@@ -80,9 +69,6 @@ func TestProviderCacheNetSavingsIsNetNotGross(t *testing.T) {
 	}
 }
 
-// TestGatewayNetSavingsMatchesObserve proves the live gateway number equals what
-// `fak vcache observe` computes offline on the same totals — the "same engine, same
-// number" guarantee that keeps the live and offline surfaces from disagreeing.
 func TestGatewayNetSavingsMatchesObserve(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 	turns := []vcacheobserve.Turn{
@@ -103,9 +89,6 @@ func TestGatewayNetSavingsMatchesObserve(t *testing.T) {
 	}
 }
 
-// TestWriteVCacheMetricsProvenanceAndZeroGuard proves the fak_vcache_* family is present
-// with the OBSERVED/NET provenance discipline after activity, and that an idle gateway
-// emits NO fak_vcache_* series (no phantom) and a nil debug block.
 func TestWriteVCacheMetricsProvenanceAndZeroGuard(t *testing.T) {
 	idle := newGatewayMetrics(time.Now())
 	var zb strings.Builder

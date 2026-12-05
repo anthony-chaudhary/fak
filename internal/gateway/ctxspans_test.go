@@ -8,13 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ctxplan"
 )
 
-// ctxspans_test.go — witnesses for the enumeration arm of the context API: a trace's stashed dropped
-// spans list back in stash order as SAFE, byte-free handles; a sealed/tombstoned span is LISTED but not
-// restorable and leaks no bytes; an empty trace is a valid empty answer; and the verb is callable
-// end-to-end over MCP. Mirrors the digest→bytes stash the restore path round-trips, read-only.
-
-// TestContextSpansEnumeratesInOrder: two stashed entries list back in the order they were stashed, each
-// carrying its id/descriptor/bytes, all Restorable (neither gate flipped).
 func TestContextSpansEnumeratesInOrder(t *testing.T) {
 	srv := newTestServer(t)
 	const trace = "t-spans"
@@ -38,7 +31,6 @@ func TestContextSpansEnumeratesInOrder(t *testing.T) {
 	if got.Count != 2 || len(got.Spans) != 2 {
 		t.Fatalf("count = %d / len = %d, want 2 spans", got.Count, len(got.Spans))
 	}
-	// Stash order preserved (oldest first).
 	if got.Spans[0].ID != idA || got.Spans[1].ID != idB {
 		t.Fatalf("ids out of order: %q, %q; want %q, %q", got.Spans[0].ID, got.Spans[1].ID, idA, idB)
 	}
@@ -55,9 +47,6 @@ func TestContextSpansEnumeratesInOrder(t *testing.T) {
 	}
 }
 
-// TestContextSpansListsSuppressedNotRestorable: a sealed entry and a tombstoned entry are LISTED (their
-// suppression is legible) with Restorable=false, and NO stashed bytes appear anywhere in the marshaled
-// result — enumeration surfaces what is recoverable, never the recoverable content.
 func TestContextSpansListsSuppressedNotRestorable(t *testing.T) {
 	srv := newTestServer(t)
 	const trace = "t-spans-gate"
@@ -68,8 +57,6 @@ func TestContextSpansListsSuppressedNotRestorable(t *testing.T) {
 	srv.stashRestore(trace, sealedID, "s", sealedBytes)
 	srv.stashRestore(trace, tombID, "t", tombBytes)
 
-	// Flip the gates directly on the stashed entries (the operator context-control action), exactly as
-	// TestRestoreTrustGateRefuses does.
 	srv.ctxRestoreMu.Lock()
 	for i := range srv.ctxRestore[trace].entries {
 		switch srv.ctxRestore[trace].entries[i].id {
@@ -103,8 +90,6 @@ func TestContextSpansListsSuppressedNotRestorable(t *testing.T) {
 		}
 	}
 
-	// No full bytes leak: the marshaled result must not carry either suppressed payload, and the row has
-	// no bytes field at all (only a size). This is the read-only invariant — listing is not recovery.
 	raw, err := json.Marshal(got)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -115,16 +100,11 @@ func TestContextSpansListsSuppressedNotRestorable(t *testing.T) {
 			t.Fatalf("enumeration leaked span bytes %q: %s", secret, blob)
 		}
 	}
-	// The CtxSpan shape has a "bytes" size field but never a bytes STRING of content; assert the size is
-	// the length, not the payload.
 	if got.Spans[0].Bytes == 0 {
 		t.Fatalf("size proxy missing on span 0")
 	}
 }
 
-// TestContextSpansEmptyTraceIsEmptyAnswer: an unknown/empty trace returns Count 0 and a non-nil empty
-// Spans slice — enumerating a trace that dropped nothing is a valid answer, not an error (unlike
-// restore-by-id, which misses).
 func TestContextSpansEmptyTraceIsEmptyAnswer(t *testing.T) {
 	srv := newTestServer(t)
 	got, err := srv.contextSpans("", ContextSpansRequest{TraceID: "never-stashed"})
@@ -145,8 +125,6 @@ func TestContextSpansEmptyTraceIsEmptyAnswer(t *testing.T) {
 	}
 }
 
-// TestContextSpansOverMCP: the verb is listed in tools/list and callable end-to-end over the MCP
-// dispatch, returning the stashed handles with the right schema.
 func TestContextSpansOverMCP(t *testing.T) {
 	srv := newTestServer(t)
 	search, err := srv.toolsSearch(ToolsSearchRequest{Query: "context spans", DetailLevel: "name"})

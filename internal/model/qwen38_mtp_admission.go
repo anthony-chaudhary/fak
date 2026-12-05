@@ -15,8 +15,6 @@ const (
 	AppleSilicon36GBUnifiedMemoryBytes  uint64 = 36 * 1024 * 1024 * 1024 // 36 GiB
 )
 
-// qwen38MTPCapacityResult reports the outcome of capacity admission on Apple Silicon
-// unified memory before loading or allocating MTP draft weights.
 type qwen38MTPCapacityResult struct {
 	Approved    bool                      `json:"approved"`
 	Outcome     Qwen38MTPAdmissionOutcome `json:"outcome"`
@@ -27,8 +25,6 @@ type qwen38MTPCapacityResult struct {
 	Admission   Qwen38MTPAdmission        `json:"admission"`
 }
 
-// Qwen38MTPMemoryPressure is the bounded pressure signal used before any MTP
-// allocation. Unknown and critical pressure fail closed to target-only decode.
 type Qwen38MTPMemoryPressure string
 
 const (
@@ -46,9 +42,6 @@ const (
 	Qwen38MTPAdmissionTargetOnly   Qwen38MTPAdmissionOutcome = "native_target_only"
 )
 
-// Qwen38MTPAdmissionInput contains every byte component used by admission.
-// AvailableBytes is the selected device's current allocatable capacity before
-// subtracting operator/system headroom and existing reservations.
 type Qwen38MTPAdmissionInput struct {
 	TargetTensorBytes          uint64                  `json:"target_tensor_bytes"`
 	RetainedMTPTensorBytes     uint64                  `json:"retained_mtp_tensor_bytes"`
@@ -61,9 +54,6 @@ type Qwen38MTPAdmissionInput struct {
 	HostAssistedSupported      bool                    `json:"host_assisted_supported"`
 }
 
-// Qwen38MTPAdmission is a receipt-ready, allocation-free decision. PlannedBytes
-// is the fully resident requirement; DeviceBytes is the selected outcome's
-// device requirement. UsableBytes is available minus headroom and reservations.
 type Qwen38MTPAdmission struct {
 	Outcome                    Qwen38MTPAdmissionOutcome `json:"outcome"`
 	TargetTensorBytes          uint64                    `json:"target_tensor_bytes"`
@@ -79,10 +69,6 @@ type Qwen38MTPAdmission struct {
 	Pressure                   Qwen38MTPMemoryPressure   `json:"pressure"`
 }
 
-// AdmitQwen38MTP chooses a placement without probing allocation failure. Fully
-// resident MTP is preferred. Nominal pressure may use explicit host assistance
-// for retained MTP tensors when the target and transactional verifier working
-// set still fit. Every unsafe or unrecognized case stays on fak-native target decode.
 func AdmitQwen38MTP(in Qwen38MTPAdmissionInput) Qwen38MTPAdmission {
 	out := Qwen38MTPAdmission{
 		Outcome:                    Qwen38MTPAdmissionTargetOnly,
@@ -187,9 +173,6 @@ func (a Qwen38MTPAdmission) validate() error {
 	return nil
 }
 
-// admitQwen38MTPAppleSilicon evaluates capacity admission for Apple Silicon unified memory.
-// It refuses cleanly when available unified memory is at or below the 16 GiB floor to prevent
-// swap thrashing, or when memory pressure is critical.
 func admitQwen38MTPAppleSilicon(in Qwen38MTPAdmissionInput) qwen38MTPCapacityResult {
 	if in.AvailableBytes <= AppleSiliconUnifiedMemoryFloorBytes {
 		admiss := AdmitQwen38MTP(in)
@@ -264,9 +247,6 @@ func admitQwen38MTPAppleSilicon(in Qwen38MTPAdmissionInput) qwen38MTPCapacityRes
 	}
 }
 
-// admitQwen38MTPDevice evaluates MTP admission on an Apple Silicon device.
-// Takes optional physicalMemoryBytes (defaulting to 36GB if not on Darwin or Darwin query).
-// Slices headroom (e.g. 4GB) and reservations (e.g. 2GB) and checks admission.
 func admitQwen38MTPDevice(targetTensorBytes, mtpTensorBytes uint64, physicalMemoryBytes ...uint64) qwen38MTPCapacityResult {
 	var totalMem uint64
 	if len(physicalMemoryBytes) > 0 && physicalMemoryBytes[0] > 0 {

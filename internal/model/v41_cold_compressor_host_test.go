@@ -47,7 +47,6 @@ func TestV41ColdCompressorHostPairs(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(live, want) {
 			t.Fatalf("live composer: %v", err)
 		}
-		// Every emitted group remains independently owned after later pairs.
 		if len(got) > 1 {
 			saved := got[1][0]
 			got[0][0] = -99

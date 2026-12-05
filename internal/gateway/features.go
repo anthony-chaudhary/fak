@@ -99,8 +99,6 @@ func knownServeFeature(feature ServeFeature) bool {
 	return false
 }
 
-// NewFeatureCatalog validates and copies evaluated statuses in stable feature order.
-// A partial catalog contains only evaluated features; an empty one encodes as [].
 func NewFeatureCatalog(statuses []FeatureStatus) (FeatureCatalog, error) {
 	result := FeatureCatalog{Schema: FeatureSchema, Features: make([]FeatureStatus, 0, len(statuses))}
 	seen := make(map[ServeFeature]bool, len(statuses))

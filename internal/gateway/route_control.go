@@ -23,8 +23,6 @@ const (
 
 var errInvalidExplicitInputTrigger = errors.New("gateway: invalid explicit input trigger")
 
-// InputTriggerRouteReceipt binds one immutable ingress trigger to the exact
-// content-addressed request-route decision it produced.
 type InputTriggerRouteReceipt struct {
 	trigger inputtrigger.InputTrigger
 	route   modelroute.AuditRecord
@@ -74,8 +72,6 @@ func (r *InputTriggerRouteReceipt) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// ReplayInputTriggerRouteReceipt restores only the bounded trigger receipt and
-// content-addressed route audit; it never re-reads prompt or tool-result bytes.
 func ReplayInputTriggerRouteReceipt(data []byte) (InputTriggerRouteReceipt, error) {
 	var wire inputTriggerRouteReceiptWire
 	if err := decodeInputTriggerReceiptStrict(data, &wire); err != nil {
@@ -125,8 +121,6 @@ func (s *Server) admitAndRouteChatInputTriggerWithContext(ctx context.Context, r
 	if manifest == nil {
 		return nil, "", errors.New("gateway: route manifest unavailable")
 	}
-	// Tool-only manifests predate request ingress routing. An input-trigger rule
-	// opts the request route in without changing those manifests' dispatch.
 	if !hasInputTriggerRequestRoute(manifest) {
 		return nil, "", nil
 	}
@@ -221,8 +215,6 @@ func decodeInputTriggerReceiptStrict(data []byte, target any) error {
 	return nil
 }
 
-// RouteWatcher exposes the installed route-manifest watcher to trusted control-plane
-// adapters. A nil result means hot reload was not configured for this server.
 func (s *Server) RouteWatcher() *modelroute.Watcher {
 	if s == nil {
 		return nil

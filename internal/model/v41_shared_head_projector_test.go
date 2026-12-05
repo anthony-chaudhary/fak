@@ -6,9 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41ProjectorFake implements the two optional head capabilities. Its embedded
-// nil Backend makes every other method unreachable, so a test that reaches one
-// fails loudly instead of silently passing.
 type v41ProjectorFake struct {
 	compute.Backend
 	available bool
@@ -24,8 +21,6 @@ func (b *v41ProjectorFake) V41SharedHeadMatMul(w, X compute.Tensor, P int) compu
 	return compute.Tensor{}
 }
 
-// v41AvailabilityOnlyFake models a backend with the probe but no row projector
-// (the Vulkan shape): it must keep the ordinary BatchedMatMul route.
 type v41AvailabilityOnlyFake struct {
 	compute.Backend
 }

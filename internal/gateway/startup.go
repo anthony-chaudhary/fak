@@ -11,18 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// This file instruments the ONE-TIME boot of a fak gateway: the cost of every
-// phase between process start and "ready to serve", plus an optional model-load
-// profile when the host eagerly loads weights at boot (fak serve --gguf). A
-// time-series scrape model has no native notion of a one-shot event, so the boot
-// timeline is held as GAUGES — measured once as the gateway comes up, then served
-// unchanged for the life of the process. That lets a Grafana panel show "what did
-// this process's startup cost" at any later moment, not only in the first scrape
-// window after boot (which a counter/rate would miss entirely on a fast restart).
-
-// StartupPhase is one completed stage of process boot. Phases the host CLI timed
-// BEFORE gateway.New (e.g. loading the capability-floor policy) are passed in via
-// Config.StartupPhases; the gateway appends the phases it can time itself.
 type StartupPhase struct {
 	// Name is the phase label exposed as the {phase="..."} metric dimension.
 	Name string
@@ -34,9 +22,6 @@ type StartupPhase struct {
 	PostReady bool
 }
 
-// startupProfile records the boot timeline: the process start instant, the per-
-// phase costs observed while coming up, and the instant the gateway became able to
-// serve. It is read at scrape time by renderMetrics.
 type startupProfile struct {
 	mu           sync.Mutex
 	start        time.Time
@@ -45,12 +30,8 @@ type startupProfile struct {
 	childSpawn   time.Time
 	childUsable  bool
 	childPending atomic.Bool
-	// report is the host's full human-readable startup report — see SetStartupReport
-	// (startup_report.go) for the contract and the `fak info --startup` reader.
-	report string
-	// messages is the durable, typed home for ordinary startup notes that should
-	// remain inspectable after readiness without being streamed through the TTY.
-	messages []StartupMessage
+	report       string
+	messages     []StartupMessage
 }
 
 func newStartupProfile(start time.Time) *startupProfile {
@@ -60,8 +41,6 @@ func newStartupProfile(start time.Time) *startupProfile {
 	return &startupProfile{start: start}
 }
 
-// phase records a completed boot phase. A zero or negative duration is still
-// recorded (a phase that ran is worth showing even at sub-microsecond cost).
 func (p *startupProfile) phase(name string, dur time.Duration) {
 	p.phaseWithProvenance(name, dur, "measured")
 }
@@ -105,9 +84,6 @@ func (p *startupProfile) markChildUsable(at time.Time) {
 	p.phases = append(p.phases, StartupPhase{Name: "child-spawn-to-first-usable", Dur: at.Sub(p.childSpawn), Provenance: "observed", PostReady: !p.ready.IsZero()})
 }
 
-// markReady stamps the instant the gateway became able to serve. The FIRST call
-// wins: a listener that restarts (ServeStdio after a re-bind, a test re-serving the
-// same Server) must not move the boot mark, which is a property of process start.
 func (p *startupProfile) markReady(now time.Time) {
 	if p == nil {
 		return
@@ -165,9 +141,6 @@ func (s startupSnapshot) unaccountedSeconds() float64 {
 	return unaccounted
 }
 
-// StartupMessage is one durable operator-facing startup note. Routine startup
-// detail belongs here rather than in the launch terminal; warning-level notes may
-// also be emitted before readiness when they explain a possible process death.
 type StartupMessage struct {
 	Source string `json:"source"`
 	Kind   string `json:"kind"`
@@ -175,8 +148,6 @@ type StartupMessage struct {
 	Text   string `json:"text"`
 }
 
-// AddStartupMessages retains typed startup notes for /debug/vars.startup and its
-// operator surfaces. Empty notes are discarded so callers can append conditionally.
 func (s *Server) AddStartupMessages(messages ...StartupMessage) {
 	if s == nil || s.startup == nil {
 		return
@@ -191,9 +162,6 @@ func (s *Server) AddStartupMessages(messages ...StartupMessage) {
 	}
 }
 
-// ModelLoadPhase is one aggregate phase of weight loading, surfaced from the GGUF
-// load profiler (internal/ggufload.LoadPhaseStat) by the host when it eagerly loads
-// a model at boot. It is the gateway's import-decoupled mirror of that struct.
 type ModelLoadPhase struct {
 	Phase   string
 	Seconds float64
@@ -201,11 +169,6 @@ type ModelLoadPhase struct {
 	Tensors int
 }
 
-// ModelLoadPath is one per-quant-type row of the boot-time load-path breakdown: how many
-// tensors + on-disk bytes of a GGUF quant type took the raw-RESIDENT fast path vs paid the
-// f32 DEQUANT round-trip, split by expert-vs-dense. It surfaces (on /metrics) which
-// mixed-quant weights still pay the slow load — the GLM-5.2 load-time diagnosis made legible
-// without an external gguf-dump.
 type ModelLoadPath struct {
 	QuantType       string
 	Expert          bool
@@ -215,9 +178,6 @@ type ModelLoadPath struct {
 	DequantBytes    int64
 }
 
-// ModelLoadMemoryDemand is one classed row from the memory plan used to admit a
-// boot-time model load. Detail is safe for /debug/vars, but Prometheus aggregates
-// by class+scope to avoid high-cardinality tensor/path labels.
 type ModelLoadMemoryDemand struct {
 	Class  string
 	Scope  string
@@ -226,9 +186,6 @@ type ModelLoadMemoryDemand struct {
 	DType  string
 }
 
-// ModelLoadMemoryCapacity is the backend capacity snapshot used with the memory
-// plan. Unknown capacity is represented explicitly so a scrape can distinguish
-// "not probed" from "zero bytes".
 type ModelLoadMemoryCapacity struct {
 	Scope      string
 	TotalBytes int64
@@ -237,17 +194,12 @@ type ModelLoadMemoryCapacity struct {
 	FreeKnown  bool
 }
 
-// ModelLoadFitClassRow is one per-class planned-vs-allocated row of the post-load
-// fit confirmation (the import-decoupled mirror of fitplan.ConfirmClassRow).
 type ModelLoadFitClassRow struct {
 	Class          string `json:"class"`
 	PlannedBytes   int64  `json:"planned_bytes"`
 	AllocatedBytes int64  `json:"allocated_bytes"`
 }
 
-// ModelLoadFitScopeRow is one scope's (device or host) breakdown of the post-load
-// fit confirmation: total, free-after-load, the per-class rows and the unaccounted
-// residual (total - free_after - self). Mirror of fitplan.ConfirmScopeRow.
 type ModelLoadFitScopeRow struct {
 	Scope            string                 `json:"scope"`
 	TotalBytes       int64                  `json:"total_bytes"`
@@ -257,10 +209,6 @@ type ModelLoadFitScopeRow struct {
 	UnaccountedBytes int64                  `json:"unaccounted_bytes"`
 }
 
-// ModelLoadFitConfirm is the boot-time two-phase fit confirmation attached to the
-// load profile after a successful load: what the plan charged per class against the
-// post-load capacity reading, plus the unaccounted residual. nil when the load path
-// did not produce one (proxy/replica serves, unknown capacity).
 type ModelLoadFitConfirm struct {
 	Schema  string                 `json:"schema"`
 	Model   string                 `json:"model,omitempty"`
@@ -268,10 +216,6 @@ type ModelLoadFitConfirm struct {
 	Scopes  []ModelLoadFitScopeRow `json:"scopes"`
 }
 
-// ModelLoadProfile is the boot-time weight-load breakdown the dashboard renders.
-// nil (the default for a mock / proxy serve that loads no weights) suppresses every
-// fak_model_load_* metric entirely, so an empty series never masquerades as a 0ms
-// load.
 type ModelLoadProfile struct {
 	// LoadID identifies this profile installation, not a model path or cache state.
 	LoadID string
@@ -289,21 +233,12 @@ type ModelLoadProfile struct {
 	MemoryPlan          []ModelLoadMemoryDemand
 	MemoryCapacities    []ModelLoadMemoryCapacity
 	MemoryHeadroomRatio float64
-	// FitConfirm is the post-load two-phase confirmation (planned vs allocated per
-	// class, unaccounted residual); nil until the load path attaches it.
-	FitConfirm *ModelLoadFitConfirm
-	// PlanLedgerDiff is the post-load planner-vs-ledger diff (predicted vs live
-	// device bytes per allocation-ledger class); nil when the backend carries no
-	// allocation ledger.
-	PlanLedgerDiff *compute.MemoryPlanLedgerDiff
-	// StartupResidency is the GGUF files' OS page-cache residency measured before the
-	// load read them; nil when it was not measured.
-	StartupResidency *ModelLoadResidency
-	Messages         []StartupMessage
+	FitConfirm          *ModelLoadFitConfirm
+	PlanLedgerDiff      *compute.MemoryPlanLedgerDiff
+	StartupResidency    *ModelLoadResidency
+	Messages            []StartupMessage
 }
 
-// ModelLoadResidency classifies a boot as a cold or warm start from how much of
-// the model's GGUF bytes the page cache already held.
 type ModelLoadResidency struct {
 	StartupCase   string
 	ResidentBytes int64
@@ -337,8 +272,6 @@ func (p *ModelLoadProfile) clone() *ModelLoadProfile {
 	return &out
 }
 
-// sorted returns the phases ordered by descending cost so the exposition (and the
-// bar-gauge that reads it) leads with the bottleneck.
 func (p *ModelLoadProfile) sorted() []ModelLoadPhase {
 	if p == nil {
 		return nil
@@ -410,10 +343,6 @@ func (p *ModelLoadProfile) memoryPlanByClassScopeDType() []ModelLoadMemoryDemand
 	return out
 }
 
-// writeCapacityKnownGauge emits one scope-keyed 0/1 gauge family over the model-load
-// memory capacities: the HELP/TYPE header, then one sample per scope. `known` is the
-// caller's own predicate — reported capacity vs reported free bytes — which is the only
-// thing the two families differ on beyond their name and help text.
 func writeCapacityKnownGauge(b *strings.Builder, caps []ModelLoadMemoryCapacity, name, help string,
 	known func(ModelLoadMemoryCapacity) bool) {
 	writeHelpType(b, name, help, "gauge")
@@ -469,9 +398,6 @@ func modelLoadPathClass(expert bool) string {
 	return "dense"
 }
 
-// writeStartupMetrics renders the boot-timeline gauges. They are emitted on every
-// scrape with their once-at-boot values so a Grafana panel can show this process's
-// startup cost at any later moment, not only in the scrape window right after boot.
 func (s *Server) writeStartupMetrics(b *strings.Builder) {
 	snap := s.startup.snapshot()
 
@@ -485,10 +411,6 @@ func (s *Server) writeStartupMetrics(b *strings.Builder) {
 	}
 	fmt.Fprintf(b, "fak_gateway_ready_time_seconds %d\n", ready)
 
-	// Per-phase boot costs. Aggregate by name so a phase recorded more than once
-	// (defensive) sums rather than emitting a duplicate series. The running total
-	// is also kept so the unaccounted-boot gauge (below) can report how much of
-	// time-to-ready the named phases do NOT explain.
 	writeHelpType(b, "fak_gateway_startup_phase_duration_seconds", "Wall-clock cost of each fak gateway boot phase (flag-parse, policy-load, planner-init, vdso-config, kernel-init, listener-bind, and model-load with --gguf).", "gauge")
 	sums := map[string]float64{}
 	provenance := map[string]string{}
@@ -519,19 +441,10 @@ func (s *Server) writeStartupMetrics(b *strings.Builder) {
 		fmt.Fprintf(b, "fak_gateway_startup_phase_info{phase=\"%s\",provenance=\"%s\",stage=\"%s\"} 1\n", promQuote(name), promQuote(provenance[name]), promQuote(stage[name]))
 	}
 
-	// Unaccounted boot time is the "is startup fully instrumented" signal: boot
-	// wall-clock the named phases do NOT explain (time_to_ready - sum of phases),
-	// clamped at 0 so scrape-timing skew can't render a negative boot. Near-zero
-	// means every bit of startup is attributed to a phase; a large value means a
-	// phase is missing or host-side work ran between New and MarkReady that no
-	// phase records. 0 (like time_to_ready) until the boot completes.
 	writeHelpType(b, "fak_gateway_startup_unaccounted_seconds", "Boot wall-clock not explained by any named startup phase (time_to_ready minus the sum of phase durations). Near-zero means startup is fully instrumented.", "gauge")
 	fmt.Fprintf(b, "fak_gateway_startup_unaccounted_seconds %s\n", promFloat(snap.unaccountedSeconds()))
 }
 
-// writeModelLoadMetrics renders the boot-time weight-load breakdown when the host
-// captured one (fak serve --gguf). A nil profile emits NOTHING — a mock/proxy serve
-// that loads no weights must not publish a phantom 0-byte, 0ms model load.
 func (s *Server) writeModelLoadMetrics(b *strings.Builder) {
 	p := s.modelLoadProfile()
 	if p == nil {
@@ -641,8 +554,6 @@ type modelLoadLifecycle struct {
 	RequestOrdinal uint64
 }
 
-// captureModelLoadLifecycle counts model-facing admissions, including probes and
-// failed requests. Cache warmth and successful completion are separate facts.
 func (s *Server) captureModelLoadLifecycle() modelLoadLifecycle {
 	if s == nil {
 		return modelLoadLifecycle{}

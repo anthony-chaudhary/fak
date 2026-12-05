@@ -8,8 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// A Pi child can only continue after an all-denied OpenAI turn if the refusal
-// survives in the model-visible content even when the model also wrote prose.
 func TestPiRefusalContinuationBufferedOpenAIProse(t *testing.T) {
 	srv := newTestServer(t)
 	asst := agent.Message{Role: agent.RoleAssistant, Content: "I will update the file now."}
@@ -31,8 +29,6 @@ func TestPiRefusalContinuationBufferedOpenAIProse(t *testing.T) {
 	}
 }
 
-// The streamed OpenAI route must preserve model prose already sent on the SSE
-// wire, then add the refusal note after the held tool call is denied.
 func TestPiRefusalContinuationStreamedOpenAIProse(t *testing.T) {
 	sse := strings.Join([]string{
 		`data: {"model":"served-x","choices":[{"delta":{"role":"assistant"},"finish_reason":null}]}`,

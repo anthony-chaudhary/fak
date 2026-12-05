@@ -12,10 +12,6 @@ import (
 	"time"
 )
 
-// TestIssue85NetworkStageTransportProcessGenerateMatchesSession is the #85
-// acceptance witness: stage 0 runs in this process, stage 1 runs in a separate
-// OS process reached through TCPTransport, and greedy generation matches the
-// monolithic Session.Generate token-for-token.
 func TestIssue85NetworkStageTransportProcessGenerateMatchesSession(t *testing.T) {
 	dir, cfg := writeTinyGLMDsaShardedSafetensorsDirN(
 		t, "BF16", 3, []string{"full", "shared", "full"}, false, true, true, true)
@@ -115,9 +111,6 @@ func TestIssue85NetworkStageTransportProcessGenerateMatchesSession(t *testing.T)
 	}
 }
 
-// TestIssue85NetworkStageTransportWorkerProcess is launched by the acceptance
-// test above as the stage-1 worker process. It loads only its assigned layer band
-// and serves it through the same TCPTransport framing used by the driver.
 func TestIssue85NetworkStageTransportWorkerProcess(t *testing.T) {
 	if os.Getenv("FAK_ISSUE85_PP_WORKER") != "1" {
 		t.Skip("helper worker process")

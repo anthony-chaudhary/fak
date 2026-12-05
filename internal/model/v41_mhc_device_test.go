@@ -10,35 +10,25 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41MHCTestBackend executes an independent scalar transcription of the mHC
-// stream arithmetic over cpu-ref storage. Its DeviceMemory promise tests
-// routing, ownership and failure typing only, never physical qualification;
-// numerical device parity is TestVulkanV41MHC in internal/compute.
 type v41MHCTestBackend struct {
 	*v41DenseTestBackend
-	supported   bool
-	calls       map[string]int
-	outputs     map[compute.Buffer]string
-	readScratch []float32
-	readFault   func(compute.Tensor, []float32) []float32
-	failOp      string
-	failCall    int
-	cause       error
-	// Optional residency instrumentation. Existing arithmetic remains unchanged.
-	paramUploads       []compute.Tensor
-	paramFrees         map[compute.Buffer]int
-	paramUploadFailure error
-	// Optional Engram gate and compressor pool transcriptions, off by default
-	// (v41_engram_pool_device_test.go). streamUploads counts the Engram host
-	// round trip's panel republications.
+	supported              bool
+	calls                  map[string]int
+	outputs                map[compute.Buffer]string
+	readScratch            []float32
+	readFault              func(compute.Tensor, []float32) []float32
+	failOp                 string
+	failCall               int
+	cause                  error
+	paramUploads           []compute.Tensor
+	paramFrees             map[compute.Buffer]int
+	paramUploadFailure     error
 	engram, pool           bool
 	engramFlag             bool
 	engramCause, poolCause error
 	streamUploads          int
-	// rowDecode binds the Engram table-row decode (v41_engram_row_decode_test.go).
-	rowDecode bool
-	// prenorm binds the fused projection + rms-split (v41_mhc_prenorm_test.go).
-	prenorm bool
+	rowDecode              bool
+	prenorm                bool
 }
 
 func newV41MHCTestBackend(supported bool) *v41MHCTestBackend {
@@ -61,7 +51,6 @@ func (b *v41MHCTestBackend) UploadClass(x compute.Tensor, dt compute.Dtype, clas
 	if params && b.paramUploadFailure != nil {
 		panic(b.paramUploadFailure)
 	}
-	// Device uploads own storage; cpu-ref's identity Upload would hide aliasing.
 	out := compute.NewF32(b, append([]int(nil), x.Shape...), append([]float32(nil), b.Backend.Read(x)...))
 	if params && b.paramFrees != nil {
 		b.paramUploads = append(b.paramUploads, out)
@@ -71,7 +60,6 @@ func (b *v41MHCTestBackend) UploadClass(x compute.Tensor, dt compute.Dtype, clas
 }
 
 func (b *v41MHCTestBackend) operand(t compute.Tensor, shape ...int) []float32 {
-	// Projection outputs come from the embedded cpu-ref MatMul.
 	if (t.Backend() != b && t.Backend() != b.Backend) || t.Dtype != compute.F32 || !reflect.DeepEqual(t.Shape, shape) {
 		panic(&compute.BackendError{Backend: "cpu-ref-mhc", Class: compute.VulkanClassInvalidGeometry, Err: compute.ErrVulkanInvalidGeometry, Message: "invalid mHC operand"})
 	}
@@ -105,8 +93,6 @@ func (b *v41MHCTestBackend) V41MHCSplit(mixes, scale, base compute.Tensor, rows,
 	m, sc, ba := b.operand(mixes, rows, 24), b.operand(scale, 3), b.operand(base, 24)
 	out := make([]float32, 0, rows*24)
 	for r := 0; r < rows; r++ {
-		// The split's own arithmetic is witnessed on silicon; here the host
-		// reference stands in so routing parity is exact.
 		mix, err := v41MHCSplit(m[r*24:(r+1)*24], sc, ba, 4, iters, eps)
 		if err != nil {
 			panic(err)
@@ -172,8 +158,6 @@ func (b *v41MHCTestBackend) V41MHCPost(x, streams, coeffs compute.Tensor, rows, 
 	return b.publish("post", []int{rows, 4, hidden}, out)
 }
 
-// Read reuses one host buffer across every mHC readback, so a seam that kept
-// the borrowed slice instead of owning it would corrupt an earlier result.
 func (b *v41MHCTestBackend) Read(x compute.Tensor) []float32 {
 	if b.outputs[x.Buf()] == "" {
 		return b.v41DenseTestBackend.Read(x)
@@ -232,9 +216,6 @@ func TestV41MHCDeviceSeamRoutesEveryFullOp(t *testing.T) {
 				t.Fatal("device mHC prefill logits differ from the host mHC reference")
 			}
 			v41GroupedParity(t, gotPrefill, lastLogits(m.Forward([]int{1, 2})), 1e-4)
-			// One resident panel for both prompt rows: per layer one attention and
-			// one FFN projection split, two post-mixes, and attention, FFN and
-			// hidden pre-collapses, each covering every row in one dispatch.
 			want := map[string]int{"initial": 1, "rms-split": 2 * L, "pre": 3 * L, "post": 2 * L}
 			if !reflect.DeepEqual(device.calls, want) || len(host.calls) != 0 {
 				t.Fatalf("prefill mHC dispatches=%v host=%v want=%v", device.calls, host.calls, want)
@@ -246,7 +227,6 @@ func TestV41MHCDeviceSeamRoutesEveryFullOp(t *testing.T) {
 			if !reflect.DeepEqual(gotStep, wantStep) {
 				t.Fatal("device mHC step logits differ from the host mHC reference")
 			}
-			// One incremental row: the head's final collapse adds one pre.
 			want = map[string]int{"initial": 2, "rms-split": 4 * L, "pre": 5*L + 1, "post": 4 * L}
 			if !reflect.DeepEqual(device.calls, want) || len(device.outputs) != 0 {
 				t.Fatalf("step mHC dispatches=%v live outputs=%d want=%v", device.calls, len(device.outputs), want)
@@ -284,7 +264,6 @@ func TestV41MHCDeviceFailureClosesSessionWithoutHostReplay(t *testing.T) {
 			if !s.BackendSessionClosed() || !reflect.DeepEqual(s.v41Forward.history, before) {
 				t.Fatalf("failed step left session open=%t or advanced history %v -> %v", !s.BackendSessionClosed(), before, s.v41Forward.history)
 			}
-			// No host replay: the full-history fallback would have re-dispatched.
 			if b.calls[op] != b.failCall {
 				t.Fatalf("%s dispatched %d times after the failure at call %d", op, b.calls[op], b.failCall)
 			}
@@ -390,8 +369,6 @@ func TestV41MHCDeviceOnlyRefusesWithoutDeviceDispatch(t *testing.T) {
 		b := newV41MHCTestBackend(false)
 		s := v41DenseTestSession(t, m, b)
 		s.SetExecutionPolicy(ExecutionPolicyDeviceOnly)
-		// Earlier device-only seams (the embedding gather) may refuse first in a
-		// whole forward, so exercise the bound mHC seam directly.
 		d := s.v41State().mhcDevice
 		if d == nil || d.refusal == nil {
 			t.Fatal("device-only session without the capability did not bind a refusing mHC seam")
@@ -486,8 +463,6 @@ func TestV41DeviceOnlyInventoryDropsResidentStreamOps(t *testing.T) {
 	}
 }
 
-// TestV41MHCDiscardedHiddenCapture pins the two omitted host allocations and
-// the discarded layer-zero collapse's checked-read failure boundary.
 // fak-test:runtime medium est=6s lane=default
 func TestV41MHCDiscardedHiddenCapture(t *testing.T) {
 	t.Run("allocations-and-ownership", func(t *testing.T) {
@@ -516,8 +491,6 @@ func TestV41MHCDiscardedHiddenCapture(t *testing.T) {
 		if retained-discarded != 2 {
 			t.Fatalf("retained=%g discarded=%g allocations; want exactly two removed", retained, discarded)
 		}
-		// The backend reuses and poisons readScratch on Free. Retained results
-		// must still own their rows after subsequent discard-only collapses.
 		if len(owned) != 2 || !reflect.DeepEqual(owned, x) || b.calls["pre"] != 42 {
 			t.Fatalf("retained rows or collapse count changed: rows=%v calls=%v", owned, b.calls)
 		}

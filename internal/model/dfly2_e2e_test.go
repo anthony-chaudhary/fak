@@ -1,6 +1,3 @@
-// SPDX-License-Identifier: Apache-2.0
-// End-to-end DFly2 forward tests for DS-V4.1-Flash, GLM-5.3-Flash, and Hy4-flash.
-
 package model
 
 import (
@@ -46,7 +43,6 @@ func TestDFly2E2EDSV41Flash(t *testing.T) {
 		hcMult     = 4
 	)
 
-	// 1. Run target lightning indexer -> top-k selection.
 	idxQ := fillDeterministic(blockSize*idxHeads*idxDim, 0.1, 5)
 	idxK := fillDeterministic(ctxLen*idxDim, 0.1, 7)
 	idxW := onesF32(blockSize * idxHeads)
@@ -69,10 +65,8 @@ func TestDFly2E2EDSV41Flash(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DFly2TopKFromIndexerLogits failed: %v", err)
 	}
-	// Use anchor row's top-k indices for Index Share.
 	anchorTopK := topKFlat[:topK]
 
-	// 2. Configure DS-V4.1-Flash with dsv41_mla, mHC, and AttentiveCorrection.
 	kvLayer := 1
 	idxLayer := 1
 	topKVal := topK

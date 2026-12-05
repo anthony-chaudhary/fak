@@ -1,5 +1,3 @@
-// Default suites: go test ./internal/gateway and go test ./... (also under -race).
-// Focused suite: go test ./internal/gateway -run '^(TestSelfRSSReaderPlatforms|TestDebugVarsCarriesGoRuntimeReceipt)$' -count=1.
 package gateway
 
 import (
@@ -53,9 +51,6 @@ func TestSelfRSSReaderPlatforms(t *testing.T) {
 	}
 }
 
-// TestDebugVarsCarriesGoRuntimeReceipt proves the live /debug/vars route (not
-// just the runtimeobs leaf) serves the typed #10182 receipt and that two
-// scrapes are Diff-able within one process epoch.
 // fak-test:runtime integration est=200ms lane=default
 func TestDebugVarsCarriesGoRuntimeReceipt(t *testing.T) {
 	srv := newTestServer(t)
@@ -76,8 +71,6 @@ func TestDebugVarsCarriesGoRuntimeReceipt(t *testing.T) {
 	if !g.Memory.HeapObjectsBytes.OK || g.Memory.HeapObjectsBytes.V > g.Memory.TotalMappedBytes.V {
 		t.Fatalf("go heap %+v must be within total mapped %+v", g.Memory.HeapObjectsBytes, g.Memory.TotalMappedBytes)
 	}
-	// RSS is read where harnessres has a current-RSS reader; elsewhere it must
-	// be an explicit no_reader refusal that marshals as null, never 0.
 	rss := g.Memory.ProcessRSSBytes
 	if selfRSSReader(runtime.GOOS) != nil {
 		if !rss.OK || rss.V == 0 {
@@ -110,8 +103,6 @@ func TestDebugVarsCarriesGoRuntimeReceipt(t *testing.T) {
 	if d.ToSeq <= d.FromSeq || !d.GCCycles.OK || !d.CPUTotalSeconds.OK {
 		t.Fatalf("delta = %+v", d)
 	}
-	// Feed the actual handler bodies to the burndown consumer so a producer/
-	// reader envelope mismatch cannot hide behind a hand-built fixture.
 	before, err := modelperfobs.ReadGoRuntimeReceipt(strings.NewReader(raw))
 	if err != nil {
 		t.Fatal(err)

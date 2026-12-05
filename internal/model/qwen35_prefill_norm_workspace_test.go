@@ -158,7 +158,6 @@ func TestQwen35PrefillNormWorkspaceWholeHidden(t *testing.T) {
 					t.Fatal("nonfinite whole-prefill witness")
 				}
 			}
-			// The returned hidden row is independent of the dead scratch owner.
 			copyOfGot := append([]float32(nil), got...)
 			for i := range w.normalized {
 				w.normalized[i] = float32(math.NaN())
@@ -201,8 +200,6 @@ func TestQwen35PrefillNormWorkspaceCallbacksStayFresh(t *testing.T) {
 		}
 		return out
 	}
-	// This callback seam may retain Xn and Xn2; it must never inherit the
-	// ordinary builtin producer's private reuse authority, even in a tagged build.
 	s.prefillQwen35HybridQ4KLayerWithRopeRows(3, x, rows, 0, float32(cfg.RMSNormEps), proj, group, qz, false, nil)
 	if len(retained) != 2 || &retained[0][0] == &retained[1][0] {
 		t.Fatal("callback normalization inputs shared storage")

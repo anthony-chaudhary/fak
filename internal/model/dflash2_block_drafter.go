@@ -24,8 +24,6 @@ type DFlash2BlockDrafterConfig struct {
 	ContextWindow  int
 }
 
-// DFlash2SharedTargetHead provides the target model's shared token embedding
-// and shared LM head projection so the drafter owns neither table.
 type DFlash2SharedTargetHead interface {
 	EmbedTokens(tokens []uint32) [][]float32
 	ProjectLogits(hidden []float32) []float32
@@ -38,8 +36,6 @@ type DFlash2BlockForwardInput struct {
 	ContextKVLen    int         // persistent committed context K/V rows before this round
 }
 
-// DFlash2BlockForwardOutput holds the drafter's single-forward hidden states
-// for the depth mask positions; block K/V is ephemeral and dropped after the call.
 type DFlash2BlockForwardOutput struct {
 	DraftHidden [][]float32 // [depth][hidden]
 	ContextRows int         // newly written persistent context K/V rows (0 on propose-only)
@@ -50,10 +46,6 @@ type DFlash2BlockRunner interface {
 	ForwardBlock(in DFlash2BlockForwardInput) (DFlash2BlockForwardOutput, error)
 }
 
-// DFlash2BlockDrafter implements the DFlash2 speculative block drafter:
-// one forward over [anchor, mask*depth], conditioned on concatenated target
-// layer taps, sharing target embedding + LM head, writing only committed
-// context K/V and dropping block K/V so no rollback state is ever needed.
 type DFlash2BlockDrafter struct {
 	cfg          DFlash2BlockDrafterConfig
 	head         DFlash2SharedTargetHead
@@ -76,8 +68,6 @@ func NewDFlash2BlockDrafter(cfg DFlash2BlockDrafterConfig, head DFlash2SharedTar
 	}, nil
 }
 
-// ContextKVLen returns the number of persistent committed context K/V rows.
-// Ephemeral block K/V rows are never retained here.
 func (d *DFlash2BlockDrafter) ContextKVLen() int {
 	return d.contextKVLen
 }
@@ -97,9 +87,6 @@ func (d *DFlash2BlockDrafter) BuildBlockTokens(anchor uint32) []uint32 {
 	return tokens
 }
 
-// Propose runs exactly one drafter forward pass over [anchor, mask*depth]
-// conditioned on concatenated targetTaps, projects through the shared LM head,
-// and returns Depth greedy draft tokens without mutating persistent context K/V.
 func (d *DFlash2BlockDrafter) Propose(anchor uint32, targetTaps [][]float32) ([]uint32, error) {
 	if len(targetTaps) != len(d.cfg.TargetLayerIDs) {
 		return nil, ErrDFlash2DrafterTapMismatch
@@ -135,9 +122,6 @@ func (d *DFlash2BlockDrafter) Propose(anchor uint32, targetTaps [][]float32) ([]
 	return draft, nil
 }
 
-// Commit absorbs acceptedCount newly committed tokens into the persistent
-// context K/V length and trims to ContextWindow. Because block K/V was never
-// persisted during Propose, partial acceptance needs no rollback state.
 func (d *DFlash2BlockDrafter) Commit(acceptedCount int) error {
 	if acceptedCount < 0 {
 		return ErrDFlash2DrafterCommitInvalid

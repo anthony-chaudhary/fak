@@ -11,8 +11,6 @@ import (
 	"time"
 )
 
-// Estimate is unmeasured; this is a small synthetic correctness witness, not a
-// throughput benchmark or a receipt for cross-session shared projection work.
 // fak-test:runtime fast est=500ms lane=default
 func TestV41StepTransactionInterleavedSessions(t *testing.T) {
 	m := v41CompressorTestFixtureIndex(t, 128)
@@ -27,8 +25,6 @@ func TestV41StepTransactionInterleavedSessions(t *testing.T) {
 		if len(source.Prefill(prefix)) == 0 {
 			t.Fatal("prefill returned no logits")
 		}
-		// A restored session must rebind its own callbacks, never keep those
-		// of the prefix source. Make accidental source invocation fatal.
 		source.v41State().setDenseProjection(func(int, string, []float32, int, int, int) ([]float32, v41DenseProjectionOutcome, error) {
 			t.Fatal("restored transaction called prefix source callback")
 			return nil, v41ProjectionDeclined, nil
@@ -50,7 +46,6 @@ func TestV41StepTransactionInterleavedSessions(t *testing.T) {
 			calls[lane]++
 			return nil, v41ProjectionDeclined, nil
 		})
-		// Match the callback's arithmetic path in the serial reference.
 		refs[lane].setDenseProjection(nil)
 	}
 	runPair := func(fail bool) {
@@ -62,8 +57,6 @@ func TestV41StepTransactionInterleavedSessions(t *testing.T) {
 		var pointers [2][]*V41AttentionState
 		sentinel := errors.New("lane one selected head failure")
 		for lane := range states {
-			// Populate the next overwritten slot so rollback must restore actual
-			// bytes even with this bounded, short-prefix fixture.
 			for _, st := range []*v41ForwardState{states[lane], refs[lane]} {
 				for _, layer := range st.layers {
 					slot := layer.nextWindowPos % layer.windowSize
@@ -102,7 +95,6 @@ func TestV41StepTransactionInterleavedSessions(t *testing.T) {
 		if fail && (registry[1].kvPublishedEnd[0] != before[1].attn.kvPublishedEnd[0]+1 || registry[1].indexPublishedEnd[0] != before[1].attn.indexPublishedEnd[0]+1) {
 			t.Fatal("failure witness did not mutate both source publication ends")
 		}
-		// Neither history may commit before its own head succeeds.
 		for lane := range states {
 			if !reflect.DeepEqual(states[lane].history, before[lane].history) {
 				t.Fatal("premature commit")
@@ -207,7 +199,6 @@ func TestV41StepRoundRetainedPrefix(t *testing.T) {
 									}
 								}
 							}
-							// An invisible old slot must still be restored after a rejected wrap.
 							state.window[0][0] = float32(10000 + layer)
 						}
 					}
@@ -522,7 +513,6 @@ func TestV41StepRoundLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Fault the real admission path after the round has been admitted.
 		schedule := m.Cfg.DeepSeekV41.CompressRatios
 		m.Cfg.DeepSeekV41.CompressRatios = nil
 		tx, err := r.beginStep(4, nil)

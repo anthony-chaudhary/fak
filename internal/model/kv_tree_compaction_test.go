@@ -121,7 +121,6 @@ func TestKVTreeCompactionPagedCOWPreservesFork(t *testing.T) {
 	}
 	child := parent.Fork()
 	beforeK, beforeR, beforeV := parent.GatherK(0), parent.GatherKraw(0), parent.GatherV(0)
-	// Pre-grow one recyclable block so the COW split need not grow backing storage.
 	spare := pool.Alloc()
 	pool.Release(spare)
 	if err := PruneAndCompactPagedTreeKV(child, 2, []int{0, 3}, 6); err != nil {
@@ -235,7 +234,6 @@ func TestKVTreeCompactionPagedFirstCallZeroAllocations(t *testing.T) {
 }
 
 func BenchmarkKVTreeCompaction(b *testing.B) {
-	// Realistic GQA cache geometry; this is a CPU memory-compaction receipt, not a hardware latency claim.
 	cfg := cfgV(4096, 32, 32, 8, 128, 11008)
 	const prefix, tree = 128, 32
 	c := treeCompactionCache(cfg, prefix+tree)
@@ -265,10 +263,6 @@ func BenchmarkKVTreeCompaction(b *testing.B) {
 }
 
 func BenchmarkKVTreeCompactionSteady(b *testing.B) {
-	// Same realistic geometry and bytes as BenchmarkKVTreeCompaction. This variant keeps
-	// the benchmark clock running across iterations so per-iteration timer bookkeeping
-	// cannot perturb the warm-memory measurement; conservative slice/position reset work
-	// remains inside the timed region.
 	cfg := cfgV(4096, 32, 32, 8, 128, 11008)
 	const prefix, tree = 128, 32
 	c := treeCompactionCache(cfg, prefix+tree)

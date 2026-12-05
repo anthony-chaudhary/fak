@@ -7,7 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// pagedPrefixPlanner is a local-planner fake that reports the paged prefix ledger.
 type pagedPrefixPlanner struct {
 	kvMemoryStatsPlanner
 	tel agent.InKernelPagedPrefixTelemetry
@@ -26,8 +25,6 @@ func samplePagedPrefixTelemetry() agent.InKernelPagedPrefixTelemetry {
 	}
 }
 
-// [SW-VERIFIED] The healthz block is a closed contract: field names and values, and it
-// never flips readiness.
 func TestHealthzPagedPrefixReported(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = pagedPrefixPlanner{ok: true, tel: samplePagedPrefixTelemetry()}

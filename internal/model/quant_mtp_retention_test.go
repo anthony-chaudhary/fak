@@ -5,19 +5,8 @@ import (
 	"testing"
 )
 
-// TestQuantBuilderMTPRetentionIsPerBuild is the #12838 witness: two builders with
-// opposite explicit MTP retention policies, plus a third with no explicit policy,
-// must each store or drop the SAME MTP inputs independently of the package-global
-// RetainMTP flag. The exercised gates are the F32 name gate, the ordinary resident
-// name gate, AND the canonical MTP resident gates (AddCanonicalMTPQ4K /
-// AddCanonicalMTPFCQ8), which must consume the same per-builder policy. Target
-// (non-MTP) tensors stay byte-identical across builders.
 func TestQuantBuilderMTPRetentionIsPerBuild(t *testing.T) {
 	globalBefore := RetainMTP
-	// Pin the global OFF so the no-option builder deterministically exercises the
-	// fallback-to-global drop branch (an ambient FAK_SPECULATIVE=mtp would otherwise
-	// flip the expectation). The final assertion still proves the builders left the
-	// global untouched.
 	RetainMTP = false
 	t.Cleanup(func() { RetainMTP = globalBefore })
 	cfg := Config{
@@ -26,8 +15,6 @@ func TestQuantBuilderMTPRetentionIsPerBuild(t *testing.T) {
 		NumNextNPredictLayers: 1, LayerTypes: []string{"linear_attention"},
 	}
 	builders := []*QuantBuilder{NewQuantBuilder(cfg, false), NewQuantBuilder(cfg, false), NewQuantBuilder(cfg, false)}
-	// Builder 0 opts in, builder 1 opts out, builder 2 carries no option and must
-	// inherit the pinned global (false).
 	wantRetention := []bool{true, false, false}
 	for i, builder := range builders[:2] {
 		if err := builder.SetMTPRetention(wantRetention[i]); err != nil {
@@ -39,9 +26,6 @@ func TestQuantBuilderMTPRetentionIsPerBuild(t *testing.T) {
 	const q8 = "mtp.layers.0.mlp.gate_proj.weight"
 	const q4 = "mtp.layers.0.self_attn.o_proj.weight"
 	const q6 = "mtp.layers.0.mlp.down_proj.weight"
-	// Canonical MTP resident gates: an already-row-permuted q projection and the
-	// fusion projection. These are stored through AddCanonicalMTPQ4K /
-	// AddCanonicalMTPFCQ8 rather than the ordinary resident gate.
 	const cq = "mtp.layers.0.self_attn.q_proj.weight"
 	const ck = "mtp.layers.0.self_attn.k_proj.weight"
 	const fc = "mtp.fc.weight"
@@ -55,8 +39,6 @@ func TestQuantBuilderMTPRetentionIsPerBuild(t *testing.T) {
 	ckRaw := make([]byte, 128*q4kBlockBytes)
 	fcShape := []int{256, 512}
 	fcRaw := make([]byte, 256*(512/32)*(2+32))
-	// Interleave identical inputs after all policies are configured. A setter
-	// implemented by changing the global flag cannot isolate these builders.
 	for _, builder := range builders {
 		if err := builder.AddF32Tensor("lm_head.weight", []int{1, 256}, values); err != nil {
 			t.Fatal(err)

@@ -7,11 +7,6 @@ import (
 	"testing"
 )
 
-// writeQuantDirV4Fixture builds the minimal indexed quant-dir snapshot the V4
-// loader accepts: a config.json declaring the pinned V4 shape, one tiny shard
-// with a routed-expert tensor (skipped by the lazy expert runtime) and an
-// lm_head (quantized), and the index binding both. Same fixture shape as
-// TestV4LiveExpertLoadSkipsRoutedPayloadsAndConstructsLazily.
 func writeQuantDirV4Fixture(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -34,11 +29,6 @@ func writeQuantDirV4Fixture(t *testing.T) string {
 	return dir
 }
 
-// TestLoadSafetensorsQuantDirAdmitsDeepSeekV4Config closes the #4807 bypass:
-// the quant-dir loader must run AdmitDeepSeekV4Config on a deepseek_v4 config
-// BEFORE constructing the live model, exactly as newModel does for the f32
-// path (weights.go), instead of accepting mis-shaped V4 metadata and failing
-// only later at ensureV4LiveExpert.
 func TestLoadSafetensorsQuantDirAdmitsDeepSeekV4Config(t *testing.T) {
 	dir := writeQuantDirV4Fixture(t)
 

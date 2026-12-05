@@ -65,8 +65,6 @@ func (f *v41StepLookAheadCloseObserved) close() {
 	f.v41EngramLookAhead.close()
 }
 
-// This is a connected serial Step witness, not a throughput benchmark. Reader
-// and compute channels establish overlap and teardown order without sleeps.
 // fak-test:justify why=regression when=changed:internal/model/**
 // fak-test:runtime medium est=8s lane=default
 func TestV41EngramStepLookAhead(t *testing.T) {
@@ -130,8 +128,6 @@ func TestV41EngramStepLookAhead(t *testing.T) {
 			}()
 			if blocked {
 				<-computeEntered
-				// Layer2's real ReaderAt is blocked while layer0's real projection
-				// callback is running, with the prior panel already released.
 				if !r[1].reading.Load() || r[1].holds.Load() != 1 || r[1].releases.Load() != 0 || r[0].releases.Load() != 1 {
 					t.Error("next-layer read did not overlap earlier-layer projection dispatch with one retained panel")
 				}
@@ -173,7 +169,6 @@ func TestV41EngramStepLookAhead(t *testing.T) {
 				if got := v41IncrementalEngramRequests(s.M) - requests; got != 48 {
 					t.Fatalf("one gather per declared layer requested %d rows, want48", got)
 				}
-				// The opt-in is per-call: a subsequent plain Step takes no hold.
 				counts := make([][2]int64, len(r))
 				for i, reader := range r {
 					counts[i] = [2]int64{reader.holds.Load(), reader.releases.Load()}
@@ -248,8 +243,6 @@ func TestV41EngramStepLookAhead(t *testing.T) {
 		done := make(chan struct{})
 		go func() { defer close(done); tx.abort() }()
 		<-observed.entered
-		// close entry synchronizes this observation. The underlying read remains
-		// blocked, so no valid future join can have reached resource teardown.
 		if cleaned.Load() || tx.closed {
 			t.Error("transaction state was torn down before joining its source read")
 		}

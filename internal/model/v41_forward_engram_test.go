@@ -1,22 +1,5 @@
 package model
 
-// v41_forward_engram_test.go is the pub#13577 acceptance witness: on a full-
-// geometry model the Engram injection must advance EACH of the four distinct
-// persistent mHC streams from that stream's OWN independently computed gate,
-// instead of collapsing all four gates onto the single vector x[t].
-//
-// The pre-fix production path computed one `h := x[t]` and, on the full path,
-// wrote the same gated delta into stream 0 only, leaving streams 1..3 untouched.
-// The candidate computes h_s = streams[t][s] per stream, so streams 1..3 move and
-// no two per-stream deltas are equal. This test builds four ASYMMETRIC streams
-// and a scalar oracle that never calls v41EngramInject, so it would fail on the
-// parent (streams 1..3 unchanged) and pass on the candidate.
-//
-// It also pins the two compatibility contracts in the DONE condition: the
-// reduced fixture still matches v41OracleEngramForward (reduced fixtures remain
-// byte-for-byte compatible) and a deleted stage still fails closed with
-// ErrV41NativeUnsupported.
-
 import (
 	"errors"
 	"math"
@@ -24,27 +7,16 @@ import (
 	"testing"
 )
 
-// v41FullEngramModel builds a small raw-backed FULL-geometry V4.1 model (H=64,
-// NumLayers=1) whose single in-range layer 0 declares Engram. It carries the
-// full-geometry attention tensors (attn.wq_a_norm / attn.kv_norm, 512-wide KV
-// latent, OGroups=1) plus the three Engram mixing tensors, and wires a synthetic
-// packed-row source. mhc.mixes.weight is stored in the artifact's [4H, 24]
-// flattened orientation so the full forward uses v41MHCProjectFull.
 func v41FullEngramModel(t *testing.T) (*Model, V41EngramLayout) {
 	t.Helper()
 	return v41FullEngramModelConfig(t, v41FullGeometryConfig(t), false)
 }
 
-// v41FullEngramModelWith adjusts the base geometry before tensor declaration.
 func v41FullEngramModelWith(t *testing.T, mutate func(*Config)) (*Model, V41EngramLayout) {
 	t.Helper()
 	return v41FullEngramModelConfigWith(t, v41FullGeometryConfig(t), false, mutate)
 }
 
-// v41FullEngramModelConfig preserves the original F32 fixture by default.
-// deviceExperts uses the mixed Q2_K gate/up and Q3_K down fixture bytes from
-// v41MixedQuantExpertModel, without first allocating an unused F32 expert slab.
-// This changes only the synthetic test artifact; the production paths are unchanged.
 func v41FullEngramModelConfig(t *testing.T, cfg Config, deviceExperts bool) (*Model, V41EngramLayout) {
 	t.Helper()
 	return v41FullEngramModelConfigWith(t, cfg, deviceExperts, nil)
@@ -154,11 +126,6 @@ func v41FullEngramModelConfigWith(t *testing.T, cfg Config, deviceExperts bool, 
 	return m, layout
 }
 
-// v41FullEngramAsymmetricStreams builds len(ids) positions of four DISTINCT
-// width-H persistent mHC vectors. Stream s is a deterministic ramp scaled by
-// (s+1), so the four RMS/dot statistics are independent and produce four distinct
-// gates. This fixture deliberately aliases x[t] with stream 0; production also
-// supports independently owned x and residual buffers.
 func v41FullEngramAsymmetricStreams(ids []int, H int) (x [][]float32, streams [][][]float32) {
 	streams = make([][][]float32, len(ids))
 	x = make([][]float32, len(ids))
@@ -177,12 +144,6 @@ func v41FullEngramAsymmetricStreams(ids []int, H int) (x [][]float32, streams []
 	return x, streams
 }
 
-// v41OracleFullEngramUpdates independently transcribes the reference per-stream
-// schedule WITHOUT calling v41EngramInject: hash -> gather -> dequant -> project
-// -> per-stream gate from that stream's own vector -> single-stream write-back.
-// h2/k2/dot are accumulated in float64; the F32 residual sum publishes BF16,
-// matching the f32 forward within cpuOracleTol. It returns the expected post-call
-// stream values as [position][stream][dim].
 func v41OracleFullEngramUpdates(t *testing.T, m *Model, layout V41EngramLayout, l int, streams [][][]float32, ids []int, eps float32) [][][]float32 {
 	t.Helper()
 	cfg := m.Cfg
@@ -258,11 +219,6 @@ func v41OracleFullEngramUpdates(t *testing.T, m *Model, layout V41EngramLayout, 
 	return want
 }
 
-// TestV41EngramFullPersistentStreams is the pub#13577 acceptance witness. On a
-// full-geometry model it drives the production Engram injector against four
-// asymmetric persistent mHC streams and checks that each stream is updated from
-// its own gate, that x stays synchronized with stream 0, that the reduced fixture
-// still matches its oracle, and that a missing source fails closed.
 func TestV41EngramFullPersistentStreams(t *testing.T) {
 	m, layout := v41FullEngramModel(t)
 	cfg := m.Cfg
@@ -283,8 +239,6 @@ func TestV41EngramFullPersistentStreams(t *testing.T) {
 	}
 
 	x, streams := v41FullEngramAsymmetricStreams(ids, H)
-	// Snapshot the pre-call streams so the non-vacuity checks compare against the
-	// caller's inputs, not against a value production already mutated.
 	before := make([][][]float32, len(streams))
 	for tt := range streams {
 		before[tt] = make([][]float32, hc)
@@ -299,7 +253,6 @@ func TestV41EngramFullPersistentStreams(t *testing.T) {
 		t.Fatalf("v41EngramInject(full) error = %v, want nil", err)
 	}
 
-	// (1) Every stream row matches the independent per-stream oracle.
 	for tt := range ids {
 		for s := 0; s < hc; s++ {
 			for i := 0; i < H; i++ {
@@ -311,7 +264,6 @@ func TestV41EngramFullPersistentStreams(t *testing.T) {
 		}
 	}
 
-	// (2) x[t] stays synchronized with stream 0 after the call.
 	for tt := range ids {
 		for i := 0; i < H; i++ {
 			if x[tt][i] != streams[tt][0][i] {
@@ -320,10 +272,6 @@ func TestV41EngramFullPersistentStreams(t *testing.T) {
 		}
 	}
 
-	// (3) Non-vacuity: streams 1..3 each moved from their pre-call values. On the
-	// parent streams 1..3 are never advanced, so this assertion AND the
-	// oracle-match assertion above both fail; the oracle-match check reports first
-	// (streams 1..3 unchanged where the independent oracle expects them moved).
 	for tt := range ids {
 		for s := 1; s < hc; s++ {
 			moved := false
@@ -339,9 +287,6 @@ func TestV41EngramFullPersistentStreams(t *testing.T) {
 		}
 	}
 
-	// (4) The four per-stream deltas are mutually distinct (four distinct gates).
-	// Compute each stream's delta over the first position and require pairwise
-	// difference; equal deltas mean the gates collapsed onto one vector.
 	deltas := make([][]float32, hc)
 	for s := 0; s < hc; s++ {
 		row := make([]float32, H)
@@ -365,8 +310,6 @@ func TestV41EngramFullPersistentStreams(t *testing.T) {
 		}
 	}
 
-	// (5) Reduced-compat: the existing reduced fixture must still match its
-	// independent oracle (reduced fixtures remain byte-for-byte compatible).
 	rm, rlayout := v41ReducedEngramModel(t)
 	rids := []int{1, 3, 5}
 	ract := rm.Forward(rids)
@@ -378,21 +321,12 @@ func TestV41EngramFullPersistentStreams(t *testing.T) {
 		v41LogitsClose(t, "reduced-engram", ract.Logits[tPos], rwant[tPos])
 	}
 
-	// (6) Missing source fails closed: with the stage deleted, a declared
-	// in-range Engram layer must refuse with ErrV41NativeUnsupported.
 	missing, _ := v41FullEngramModel(t)
 	missing.v41DetachEngramStage()
 	if err := missing.v41ForwardAdmitted(); !errors.Is(err, ErrV41NativeUnsupported) {
 		t.Fatalf("unwired full Engram admission error = %v, want ErrV41NativeUnsupported", err)
 	}
 
-	// (7) End-to-end integration: the full path's call site in v41Layer forwards
-	// `streams, full` into v41EngramInject, but the direct call above only proves
-	// the callee. Drive the REAL full assembly (forwardV41: attention + MoE + head)
-	// twice on the same weights -- once with the Engram declaration live on layer
-	// 0 and once with it moved out of range -- and require the logits to differ.
-	// A silently-skipped injection at the call site would leave the two forwards
-	// identical, so this is a real integration run, not a unit mock.
 	live, _ := v41FullEngramModel(t)
 	actLive, err := live.forwardV41(ids, nil)
 	if err != nil {
@@ -434,12 +368,6 @@ func TestV41EngramFullPersistentStreams(t *testing.T) {
 	}
 }
 
-// v41RectangularEngramModel builds a full-geometry V4.1 model (H=64, NumLayers=1)
-// whose single in-range layer 0 declares Engram with an EngramHeadDim (dim) that
-// DIFFERS from HiddenSize (H). The packed-row source is unchanged (still 264 bytes
-// per row), so the concatenated row width is cols*dim while the projection output
-// is (hc+1)*H: a genuinely rectangular projection. The pre-fix production path
-// refused any dim != H before projecting; this fixture drives the accepted path.
 func v41RectangularEngramModel(t *testing.T, dim int) (*Model, V41EngramLayout) {
 	t.Helper()
 	cfg := v41FullGeometryConfig(t)
@@ -528,12 +456,6 @@ func v41RectangularEngramModel(t *testing.T, dim int) (*Model, V41EngramLayout) 
 	return m, layout
 }
 
-// v41OracleRectangularEngramUpdates independently transcribes the rectangular
-// Engram schedule WITHOUT calling v41EngramInject: hash -> gather -> dequant ->
-// project -> per-stream gate -> single-stream write-back. It mirrors
-// v41OracleFullEngramUpdates but takes dim (EngramHeadDim) independently of H, so
-// it is an independent oracle for D != H. Returns expected values as
-// [position][stream][dim-hidden].
 func v41OracleRectangularEngramUpdates(t *testing.T, m *Model, layout V41EngramLayout, l int, streams [][][]float32, ids []int, eps float32) [][][]float32 {
 	t.Helper()
 	cfg := m.Cfg
@@ -609,13 +531,6 @@ func v41OracleRectangularEngramUpdates(t *testing.T, m *Model, layout V41EngramL
 	return want
 }
 
-// TestV41EngramRectangularGeometryContract is the rectangular-geometry acceptance
-// witness. It drives the production Engram injector on a D != H fixture and checks
-// every stream against an independent scalar oracle, that x stays synchronized with
-// stream 0, and that malformed geometry (nonpositive/oversized D, nonpositive H,
-// nonpositive columns, an overflowing product) fails closed with
-// ErrV41NativeUnsupported before any stream is mutated. On the pre-fix parent the
-// D != H call is refused outright, so the oracle-match section fails.
 func TestV41EngramRectangularGeometryContract(t *testing.T) {
 	const dim = 32 // EngramHeadDim; deliberately != HiddenSize (64)
 	m, layout := v41RectangularEngramModel(t, dim)
@@ -644,7 +559,6 @@ func TestV41EngramRectangularGeometryContract(t *testing.T) {
 		t.Fatalf("v41EngramInject(rectangular D=%d H=%d) error = %v, want nil", dim, H, err)
 	}
 
-	// (1) Every stream row matches the independent rectangular oracle.
 	for tt := range ids {
 		for s := 0; s < hc; s++ {
 			for i := 0; i < H; i++ {
@@ -656,7 +570,6 @@ func TestV41EngramRectangularGeometryContract(t *testing.T) {
 		}
 	}
 
-	// (2) x[t] stays synchronized with stream 0 after the call.
 	for tt := range ids {
 		for i := 0; i < H; i++ {
 			if x[tt][i] != streams[tt][0][i] {
@@ -665,7 +578,6 @@ func TestV41EngramRectangularGeometryContract(t *testing.T) {
 		}
 	}
 
-	// (3) Non-vacuity: streams 1..3 each moved from their pre-call values.
 	for tt := range ids {
 		for s := 1; s < hc; s++ {
 			moved := false
@@ -681,7 +593,6 @@ func TestV41EngramRectangularGeometryContract(t *testing.T) {
 		}
 	}
 
-	// (4) Invalid geometry fails closed before any mutation.
 	cases := []struct {
 		name   string
 		mutate func(*Model)
@@ -721,10 +632,6 @@ func TestV41EngramRectangularGeometryContract(t *testing.T) {
 	}
 }
 
-// The positive-clamped zero dot yields gate ~= 0.50025. With value 1/128,
-// rounding the delta first lands on an exact half ULP above residual 1, whereas
-// the unrounded F32 sum is just above that midpoint and publishes 1.0078125.
-// This is an injection-boundary witness, not checkpoint/device parity.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41EngramFullRoundsResidualSum(t *testing.T) {
 	t.Parallel()
@@ -763,7 +670,6 @@ func TestV41EngramFullRoundsResidualSum(t *testing.T) {
 		if err != nil || calls != 1 {
 			t.Fatalf("Engram projection calls=%d err=%v", calls, err)
 		}
-		// Independent scalar gate and BF16 reference: no production gate/mix helpers.
 		gate := float32(1 / (1 + math.Exp(-math.Sqrt(1e-6))))
 		delta := float32(gate * float32(1.0/128))
 		discriminates := false

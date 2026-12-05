@@ -53,10 +53,6 @@ func assertMaxAbsDiffWithin(t *testing.T, label string, want, got []float32, tol
 	}
 }
 
-// TestCUDAPagedHALKVMatchesContiguous is the [HW-WITNESSED] device test proving
-// FAK_PAGED_KV=1 selects CUDA's device-side paged KV store without FAK_CUDA_PAGED_KV,
-// exercises multi-block prefill, device-side KeysView/ValuesView gather, decode
-// attention, Clone+COW, and Evict, and matches contiguous CUDA logits.
 func TestCUDAPagedHALKVMatchesContiguous(t *testing.T) {
 	be := pagedCUDABackendOrSkip(t)
 	m := pagedCUDAModel()
@@ -65,7 +61,6 @@ func TestCUDAPagedHALKVMatchesContiguous(t *testing.T) {
 		prompt[i] = (i*7 + 3) % m.Cfg.VocabSize
 	}
 
-	// Contiguous CUDA baseline.
 	t.Setenv("FAK_PAGED_KV", "0")
 	t.Setenv("FAK_CUDA_PAGED_KV", "")
 	contig := m.NewBackendSession(be)
@@ -75,7 +70,6 @@ func TestCUDAPagedHALKVMatchesContiguous(t *testing.T) {
 	}
 	contigFirst := contig.Prefill(prompt)
 
-	// Paged CUDA session via FAK_PAGED_KV=1 alone.
 	t.Setenv("FAK_PAGED_KV", "1")
 	t.Setenv("FAK_CUDA_PAGED_KV", "")
 	paged := m.NewBackendSession(be)
@@ -87,7 +81,6 @@ func TestCUDAPagedHALKVMatchesContiguous(t *testing.T) {
 
 	assertMaxAbsDiffWithin(t, "prefill logits", contigFirst, pagedFirst, 1e-4)
 
-	// Verify device-side paged gather (KeysView / ValuesView) matches contiguous.
 	for l := 0; l < m.Cfg.NumLayers; l++ {
 		ck := be.Read(contig.halKV.KeysView(l))
 		pk := be.Read(paged.halKV.KeysView(l))
@@ -98,7 +91,6 @@ func TestCUDAPagedHALKVMatchesContiguous(t *testing.T) {
 		assertMaxAbsDiffWithin(t, "ValuesView layer "+itoa(l), cv, pv, 1e-5)
 	}
 
-	// Decode 6 tokens in lockstep.
 	tok := argmaxF32(contigFirst)
 	for step := 0; step < 6; step++ {
 		cw := contig.Step(tok)
@@ -107,7 +99,6 @@ func TestCUDAPagedHALKVMatchesContiguous(t *testing.T) {
 		tok = argmaxF32(cw)
 	}
 
-	// Verify Clone + divergent Step + Evict work on the CUDA paged store.
 	clonedKV := paged.halKV.Clone()
 	defer clonedKV.Free()
 	if clonedKV.Len() != paged.halKV.Len() {

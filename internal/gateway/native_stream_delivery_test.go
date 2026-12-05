@@ -12,8 +12,6 @@ import (
 	"time"
 )
 
-// Only the client is synthetic. Tests execute the real native delivery helper,
-// CoalescingSender, stop buffer and existing liveChat writer/deadline controller.
 type nativeDeliveryClient struct {
 	header                                http.Header
 	mu                                    sync.Mutex
@@ -118,8 +116,6 @@ func TestNativeStreamDeliveryLifecycle(t *testing.T) {
 					return nil
 				}
 				genErr, deliveryErr = runNativeStreamDelivery(ctx, writer.control != nil, stop, generate, text, func(s string) error { return write("progress:" + s) })
-				// This fixture's terminal is a caller action after the actual helper
-				// returns. The separate AST contract binds the real handler's trailer.
 				if genErr == nil && deliveryErr == nil && writer.err() == nil {
 					if tail := buffer.Flush(); tail != "" {
 						_ = write("text:" + tail)

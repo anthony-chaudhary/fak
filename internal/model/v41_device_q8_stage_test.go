@@ -9,8 +9,6 @@ import (
 	"unsafe"
 )
 
-// TestV41Q8CheckProjShapeRefusesHeterogeneousExpert checks that every expert is held to the ff of
-// expert 0. A later expert with a different gate width must be refused, not accepted against itself.
 func TestV41Q8CheckProjShapeRefusesHeterogeneousExpert(t *testing.T) {
 	const hidden = 512
 	ff := 0
@@ -31,7 +29,6 @@ func TestV41Q8CheckProjShapeRefusesHeterogeneousExpert(t *testing.T) {
 	}
 }
 
-// TestV41Q8CheckProjShapeRejectsBadBlockWidth checks the expert width must be a q8 block multiple.
 func TestV41Q8CheckProjShapeRejectsBadBlockWidth(t *testing.T) {
 	ff := 0
 	if err := v41Q8CheckProjShape(&ff, 512, 0, 0, 300, 512); err == nil {
@@ -39,7 +36,6 @@ func TestV41Q8CheckProjShapeRejectsBadBlockWidth(t *testing.T) {
 	}
 }
 
-// fakeV41Q8Stager is a CPU stager that counts releases and records Stage/Read calls.
 type fakeV41Q8Stager struct {
 	released atomic.Int32
 	staged   atomic.Int32
@@ -56,8 +52,6 @@ func (f *fakeV41Q8Stager) Read(out unsafe.Pointer, n int) ([]float32, error) {
 
 func (f *fakeV41Q8Stager) release() { f.released.Add(1) }
 
-// TestV41DeviceQ8RunStagedSerializesCalls runs many concurrent staged calls and checks that the
-// launch never overlaps another call's stage-to-read sequence.
 func TestV41DeviceQ8RunStagedSerializesCalls(t *testing.T) {
 	var mu sync.Mutex
 	var inFlight, maxInFlight atomic.Int32
@@ -96,7 +90,6 @@ func TestV41DeviceQ8RunStagedSerializesCalls(t *testing.T) {
 	}
 }
 
-// TestV41DeviceQ8RunStagedRefusesMissingOutput checks a stager with no output buffer fails before launch.
 func TestV41DeviceQ8RunStagedRefusesMissingOutput(t *testing.T) {
 	var mu sync.Mutex
 	launched := false
@@ -110,15 +103,12 @@ func TestV41DeviceQ8RunStagedRefusesMissingOutput(t *testing.T) {
 	}
 }
 
-// stagerFunc adapts a stage closure into a v41DeviceQ8Stager with a no-op read and release.
 type stagerFunc func() (v41DeviceQ8Args, error)
 
 func (f stagerFunc) Stage(v41DeviceQ8Call) (v41DeviceQ8Args, error) { return f() }
 func (f stagerFunc) Read(unsafe.Pointer, int) ([]float32, error)    { return nil, nil }
 func (f stagerFunc) release()                                       {}
 
-// TestV41ReleaseDeviceQ8ReleasesOnceAndUnbinds checks teardown frees the stager once, unbinds the
-// dispatcher, and is safe to call again.
 func TestV41ReleaseDeviceQ8ReleasesOnceAndUnbinds(t *testing.T) {
 	m := &Model{}
 	m.Cfg.HiddenSize = 512

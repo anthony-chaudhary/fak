@@ -30,14 +30,6 @@ func (c *Config) deriveConfigAxes(h configJSONHints) error {
 	return nil
 }
 
-// deriveAltSpellingAxes folds alternative key spellings onto the canonical MoE
-// axes when the canonical key is absent. Kimi K3.1's text config names the MoE
-// knobs with its own spellings (num_experts_per_token, num_shared_experts,
-// num_expert_group, moe_renormalize, moe_router_activation_func) and puts the
-// image placeholder under media_placeholder_token_id; the expert count rides
-// the existing NumExpertsAlt hint in deriveMoEAxes. Every family that ships a
-// canonical key sets the canonical field directly, so the canonical-absent
-// gates keep DeepSeek / Mixtral / Qwen-MoE decodes byte-identical.
 func (c *Config) deriveAltSpellingAxes(h configJSONHints) {
 	if c.NumExpertsPerTok == 0 && h.NumExpertsPerTokAlt != nil {
 		c.NumExpertsPerTok = *h.NumExpertsPerTokAlt
@@ -48,9 +40,6 @@ func (c *Config) deriveAltSpellingAxes(h configJSONHints) {
 	if c.NGroup == 0 && h.NGroupAlt != nil {
 		c.NGroup = *h.NGroupAlt
 	}
-	// norm_topk_prob presence is tracked by the hint: an explicit canonical
-	// false must not be overwritten by the alt spelling, and an absent canonical
-	// key leaves the zero value free to take the alt.
 	if h.NormTopKProb == nil && h.MoERenormalizeAlt != nil {
 		c.NormTopKProb = *h.MoERenormalizeAlt
 	}
@@ -62,20 +51,7 @@ func (c *Config) deriveAltSpellingAxes(h configJSONHints) {
 	}
 }
 
-// deriveHeadAndLoopAxes resolves HeadDim and NumLoops, then refuses an
-// unsupported Nanbeige variant.
 func (c *Config) deriveHeadAndLoopAxes(h configJSONHints) error {
-	// MLA (DeepSeek-V2/V3, GLM-5.2) heads are NOT hidden_size/num_heads wide. HF's
-	// DeepseekV2Config declares no head_dim at all; DeepseekV2Attention builds
-	// q_head_dim = qk_nope_head_dim + qk_rope_head_dim and cuts every per-head width from
-	// that. On DeepSeek-V3 the two numbers are unrelated: hidden_size/num_heads is
-	// 7168/128 = 56 while q_head_dim is 128+64 = 192. Letting the generic fallback below
-	// win would size the rotary table at HeadDim/2 = 28 frequencies while the MLA rotary
-	// (glmDsaApplyInterleavedRoPE) indexes qk_rope_head_dim/2 = 32 of them — a slice-bounds
-	// panic on the first token. This branch fires ONLY when head_dim is absent and both MLA
-	// widths are present, so a config that states head_dim (fak's own exports, and every
-	// GGUF, which carries it as attention.key_length) is untouched, and a non-MLA config
-	// never reaches it. Witness: TestDeepSeekMLADerivedHeadDimCoversRopeSlice.
 	if c.HeadDim == 0 && c.QKNopeHeadDim > 0 && c.QKRopeHeadDim > 0 {
 		c.HeadDim = c.QKNopeHeadDim + c.QKRopeHeadDim
 	}
@@ -180,14 +156,6 @@ func (c *Config) deriveKVHeadAndRopeAxes(h configJSONHints, family string) {
 		c.RopeLowFreqFactor = c.LongRope.LowFreqFactor
 		c.RopeHighFreqFactor = c.LongRope.HighFreqFactor
 	}
-	// yarn arrives in EITHER HF shape. The newer checkpoints nest it under
-	// rope_parameters (handled just below); the long-context Qwen line — including the
-	// Qwen3.6 hybrid backbone Bonsai is built on — still ships it under the CLASSIC
-	// rope_scaling key, which decodes into LongRope. Only the llama3 kind was promoted
-	// off LongRope above, so a classic-key yarn config left RopeScaling=="" and
-	// applyRopeScaling returned a BARE inv_freq: at a 262K context the rotation was
-	// unscaled and long-offset positions diverged silently. Promote it here, mirroring
-	// the llama3 promotion, so both HF shapes reach the same yarn path (#4874).
 	if c.promoteLongRope("yarn") && c.RopeTheta == 0 {
 		c.RopeTheta = c.LongRope.RopeTheta
 	}
@@ -215,15 +183,9 @@ func (c *Config) deriveKVHeadAndRopeAxes(h configJSONHints, family string) {
 
 func (c *Config) deriveBiasNormActivationAxes(h configJSONHints, family string) {
 	if h.AttentionBias == nil && strings.Contains(family, "qwen2") {
-		// Qwen2/Qwen2.5 checkpoints historically omitted attention_bias while still
-		// carrying q/k/v projection bias tensors. Newer Qwen3.5/Qwen3.6 hybrid configs
-		// explicitly set attention_bias=false, so only apply this legacy default when
-		// the key is absent.
 		c.AttentionBias = true
 	}
 	if c.IsQwen35Hybrid() && h.NormGain1p == nil {
-		// Qwen3.5 / Qwen3-Next ordinary RMSNorms are the (1+weight) "+1 gain" form (weights
-		// init to zero); the gated DeltaNet norm (plain weight) is handled in linearAttnSeq.
 		c.NormGain1p = true
 	}
 	if h.UseQKNorm != nil && h.QKNorm == nil {
@@ -271,22 +233,12 @@ func (c *Config) deriveGemmaAndQKNormAxes(h configJSONHints, family string) {
 	c.deriveLayerAttentionAxes(family, h.SlidingWindow, h.UseSlidingWindow)
 	if strings.Contains(family, "olmo2") || strings.Contains(family, "cohere2") || strings.Contains(family, "qwen3") || strings.Contains(family, "gemma3") || strings.Contains(family, "minimax") {
 		if h.QKNorm == nil && h.UseQKNorm == nil {
-			// MiniMax-M3 layers carry per-head q_norm/k_norm; the other families
-			// above are the existing qk-norm checkpoints. A non-qk-norm MiniMax
-			// export can still pin qk_norm=false explicitly to opt out.
 			c.QKNorm = true
 		}
 	}
 }
 
 func (c *Config) deriveMoEAxes(h configJSONHints, family string) {
-	// Ornith / Qwen3.5-MoE serialize the expert count under "num_experts" and the
-	// shared-expert width under "shared_expert_intermediate_size". Fold the alts into
-	// the canonical fields only when the canonical key was absent (the alt pointer is
-	// nil unless the JSON literally carried that key), so without this an Ornith MoE
-	// config resolves NumExperts==0, IsMoE() returns false, and the 35B/397B silently
-	// load as a dense model. num_local_experts / shared_intermediate_size families are
-	// unaffected (their alt pointers stay nil).
 	if c.NumExperts == 0 && h.NumExpertsAlt != nil && *h.NumExpertsAlt > 0 {
 		c.NumExperts = *h.NumExpertsAlt
 	}
@@ -303,8 +255,6 @@ func (c *Config) deriveMoEAxes(h configJSONHints, family string) {
 		c.RoutedScalingFactor = c.MoERoutedScalingFactor
 	}
 	if strings.Contains(family, "mixtral") && c.NumExperts > 0 && h.NormTopKProb == nil {
-		// HF Mixtral does not serialize norm_topk_prob, but MixtralSparseMoeBlock
-		// normalizes the selected top-k router weights before the expert weighted sum.
 		c.NormTopKProb = true
 	}
 	if (c.ModelType == "qwen3_5_moe" || c.ModelType == "qwen3_5_moe_text") && c.NumExperts > 0 && h.NormTopKProb == nil {
@@ -312,23 +262,12 @@ func (c *Config) deriveMoEAxes(h configJSONHints, family string) {
 		c.NormTopKProb = true
 	}
 	if strings.Contains(family, "minimax") && h.NormGain1p == nil {
-		// MiniMax-M3 uses Gemma-style RMSNorm: every norm — the input/post
-		// layernorms, the per-head qk-norm, AND the lightning-indexer q/k
-		// norms — scales by (1+weight) (use_gemma_norm in the HF config; the
-		// modeling MiniMaxM3VLRMSNorm computes `output * (1.0 + weight)`).
-		// Default it on for the family unless an export pins it off explicitly.
 		c.NormGain1p = true
 	}
 	if strings.Contains(family, "minimax") && c.NumExperts > 0 {
-		// MiniMax-M3's MoE router (MiniMaxM3VLTopKRouter) ALWAYS renormalizes the
-		// top-k sigmoid weights by their sum (`top_k_weights /= sum`); the config
-		// carries no norm_topk_prob knob, so default it on for the family.
 		if !c.NormTopKProb {
 			c.NormTopKProb = true
 		}
-		// Every M3 MoE layer has exactly one always-on shared expert
-		// (MiniMaxM3VLSparseMoeBlock.shared_experts); the config records its width
-		// as shared_intermediate_size but no n_shared_experts count. Default to 1.
 		if c.NSharedExperts == 0 {
 			c.NSharedExperts = 1
 		}
@@ -343,10 +282,6 @@ func (c *Config) deriveLayerNormFamilyAxes(h configJSONHints, family string) {
 		c.LayerNorm = true
 	}
 	if strings.Contains(family, "cohere") {
-		// Cohere's optional qk-norm is a CohereLayerNorm with a TUPLE hidden size
-		// (num_heads, head_dim): one mean-subtracting reduction per head over head_dim,
-		// scaled by that head's own weight row. Same parameter LENGTH as OLMo2's flat
-		// projection-width q_norm, so the shape cannot be inferred at the call site.
 		c.QKNormPerHeadWeight = true
 	}
 	if strings.Contains(family, "gptneox") {
@@ -384,26 +319,6 @@ func (c *Config) deriveLayerNormFamilyAxes(h configJSONHints, family string) {
 	}
 }
 
-// gemmaSlidingWindowPattern is the published local/global cadence PERIOD for a Gemma
-// family — layer l is sliding unless (l+1)%period == 0 — or 0 for a family that has no
-// such cadence.
-//
-// Gemma3 publishes the cadence in config.json (layer_types, or sliding_window_pattern
-// defaulting to 6: five local layers then one global). Gemma2 publishes NEITHER: its
-// config.json carries only `sliding_window`, and the alternation lives in the modeling
-// code as `is_sliding = not bool(layer_idx % 2)` (Gemma2DecoderLayer.__init__) — even
-// layers windowed, ODD layers full causal — which newer transformers lowers to exactly
-// the same rule at period 2 (`"sliding_attention" if bool((i+1) % 2) else
-// "full_attention"`). Before this defaulted, a Gemma2 checkpoint left LayerTypes empty,
-// so the Window loop below stamped `sliding_window` onto EVERY layer and silently
-// clipped the context of the half that must attend the whole prefix. That is invisible
-// until the prompt outgrows the window, which is why only a numeric witness caught it:
-// TestGemmaCPUNumericOracle/gemma2 (family_gemma_cpu_oracle_test.go).
-//
-// Only the window cadence changes for Gemma2. deriveRopeThetaPerLayer now also runs for
-// it, but Gemma2 sets no rope_local_base_freq, so the sliding layers get a 0 entry and
-// ropeThetaForLayer falls back to the single published rope_theta — the same base on
-// every layer, as HF does, and hasLayerSpecificRopeTheta stays false.
 func gemmaSlidingWindowPattern(family string) int {
 	switch {
 	case strings.Contains(family, "gemma3"):
@@ -414,22 +329,6 @@ func gemmaSlidingWindowPattern(family string) int {
 	return 0
 }
 
-// familySlidingWindowPattern extends the Gemma cadence default above to every family
-// whose HF config class SYNTHESIZES layer_types when config.json omits it. Gemma is not
-// the only one: gpt-oss (GptOssForCausalLM) alternates with PERIOD 2, because
-// GptOssConfig.__init__ builds
-// `["sliding_attention" if bool((i + 1) % 2) else "full_attention" for i in range(n)]` —
-// even layers windowed, odd layers full, which is exactly the `(l+1)%pattern == 0 =>
-// full_attention` rule deriveLayerAttentionAxes applies at period 2.
-//
-// Without this, a gpt-oss config that carries `sliding_window` but no `layer_types` left
-// LayerTypes empty, so the Window loop stamped the sliding window onto EVERY layer and
-// silently clipped the context of the half of the stack that must attend the whole
-// prefix — the identical defect Gemma2 had, and identically invisible until the prompt
-// outgrows the window. The published 20B/120B config.json does ship layer_types, so the
-// checkpoint path was unaffected and only configs that omit it (GGUF-derived, minimal, or
-// re-exported) were wrong. Witness: TestGPTOSSCPUNumericOracle/derived_cadence in
-// family_gptoss_cpu_oracle_test.go.
 func familySlidingWindowPattern(family string) int {
 	if pattern := gemmaSlidingWindowPattern(family); pattern > 0 {
 		return pattern

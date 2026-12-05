@@ -1,10 +1,5 @@
 package gateway
 
-// SessionLane (#fak-private #3707/#3708/#3709): the launch-time lane designation is
-// stamped as trusted Meta["lane"] on every served tool call, so lane-aware floors
-// (test immunity) resolve the acting lane the coordinator designated at spawn. The
-// agent cannot set or spoof it — Meta is host-built, never wire input.
-
 import (
 	"context"
 	"strings"
@@ -28,8 +23,6 @@ func TestNewWiresSessionLaneIntoCallMeta(t *testing.T) {
 	if tc.Meta["lane"] != "test" {
 		t.Fatalf("session lane not threaded into call meta: %q", tc.Meta["lane"])
 	}
-	// A write-shaped call carries the same designation (the test-immunity rung
-	// reads exactly this key).
 	w, err := srv.buildCall(context.Background(), "write_file", `{"path":"x_test.go","content":"package x"}`, false, "", "trace-lane")
 	if err != nil {
 		t.Fatalf("buildCall(write): %v", err)

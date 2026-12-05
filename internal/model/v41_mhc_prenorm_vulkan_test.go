@@ -14,13 +14,6 @@ import (
 
 // fak-test:justify why=integration when=changed:internal/model/**
 // fak-test:runtime slow est=10s lane=optin
-// The same synthetic V4.1 forward on one physical GPU with the mHC prenorm on
-// (default) and off (FAK_V41_MHC_PRENORM=0): every prefill and step logit
-// must keep its bits, since only the projection's dispatch layout moved. The
-// on arm must prove the prenorm ran on the session's own mix weights: the
-// device admits the uploaded weight, and every mix projection's kernel record
-// names the prenorm module with that weight's dtype and shape. The off arm
-// records none.
 func TestV41MHCPrenormVulkanForwardBitIdentical(t *testing.T) {
 	if os.Getenv("FAK_VULKAN_REQUIRE_DEVICE") != "1" {
 		t.Skip("physical mHC prenorm witness requires explicit device opt-in")
@@ -81,7 +74,6 @@ func TestV41MHCPrenormVulkanForwardBitIdentical(t *testing.T) {
 				a.admitted = a.admitted && op.SupportsV41MHCPrenormWeight(w, H)
 			}
 		}
-		// Only [24, 4H] mix projections; other kernels are not this seam's.
 		mixEvents := events[:0]
 		for _, e := range events {
 			if reflect.DeepEqual(e.Shapes[0], []int{compute.V41MHCCoeffWidth, compute.V41MHCStreams * H}) {
@@ -94,8 +86,6 @@ func TestV41MHCPrenormVulkanForwardBitIdentical(t *testing.T) {
 				a.prenorm++
 			}
 		}
-		// Two prompt rows, then one step row, through every layer's attention
-		// and FFN mix: 4 projections per layer, each one record.
 		calls := 4 * m.Cfg.NumLayers
 		if !off {
 			if !a.admitted || a.prenorm != calls || len(events) != calls {

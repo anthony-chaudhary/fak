@@ -32,17 +32,6 @@ func tapFileExists(p string) bool {
 	return err == nil
 }
 
-// TestHiddenTapDumpsPerLayerAndPerOp is the host-independent witness for the FAK_HIDDEN_TAP
-// decode-time hidden dump (token3-drift-investigation §5 step 3): it drives the tiny qwen35 hybrid
-// fixture through one real DECODE forward at a known absolute position with the tap armed, then
-// asserts the on-disk artifacts match the format the token3-divergence-probe consumes:
-//   - one layer_NN.f32 (width=hidden) per decoder layer,
-//   - meta.json naming each layer's kind (linear_attention vs full_attention),
-//   - the five GDN per-op taps (convOut/qk_norm/recurrent/gated_norm/out) inside every
-//     linear_attention layer and NONE inside the full_attention layer, and
-//   - that the dumped last-layer residual, run through finalNorm, reproduces the forward's own
-//     returned hidden — i.e. the tap captured the real computation, not a stale or empty buffer.
-
 func TestHiddenTapFromEnvAcceptsPositionSet(t *testing.T) {
 	t.Setenv("FAK_HIDDEN_TAP", t.TempDir())
 	t.Setenv("FAK_HIDDEN_TAP_POS", "1486, 1490,1491")
@@ -86,7 +75,6 @@ func TestHiddenTapDumpsPerLayerAndPerOp(t *testing.T) {
 		t.Fatalf("tap reported a write error: %v", s.tap.err)
 	}
 
-	// ---- meta.json ----
 	mb, err := os.ReadFile(filepath.Join(dir, "meta.json"))
 	if err != nil {
 		t.Fatalf("read meta.json: %v", err)
@@ -111,7 +99,6 @@ func TestHiddenTapDumpsPerLayerAndPerOp(t *testing.T) {
 		}
 	}
 
-	// ---- per-layer residual files (width == hidden) ----
 	for l := 0; l < cfg.NumLayers; l++ {
 		f := filepath.Join(dir, "layer_0"+string(rune('0'+l))+".f32")
 		v := readTapF32(t, f)
@@ -120,14 +107,12 @@ func TestHiddenTapDumpsPerLayerAndPerOp(t *testing.T) {
 		}
 	}
 
-	// ---- the dump is the REAL residual: finalNorm(last layer) == the forward's returned hidden ----
 	last := readTapF32(t, filepath.Join(dir, "layer_03.f32"))
 	got := m.finalNorm(last)
 	if d := maxAbsDelta(got, hidden); d > 1e-4 {
 		t.Fatalf("finalNorm(dumped last residual) differs from returned hidden, max|delta|=%g", d)
 	}
 
-	// ---- per-op GDN taps: present (correct widths) in the 3 linear layers, absent in the full-attn layer ----
 	keyDim := cfg.LinearNumKeyHeads * cfg.LinearKeyHeadDim     // 16
 	valDim := cfg.LinearNumValueHeads * cfg.LinearValueHeadDim // 32
 	convDim := 2*keyDim + valDim                               // 64
@@ -155,13 +140,6 @@ func TestHiddenTapDumpsPerLayerAndPerOp(t *testing.T) {
 	}
 }
 
-// TestHiddenTapQuantDecodeDumpsPerLayerAndPerOp is the regression witness for the actual failing
-// path: the 27B GGUF runs the QUANTIZED decode (s.Quant → tokenHiddenQ), where the token-3 drift
-// and #4273 long-context collapse live. The tap arming + meta.json write used to exist ONLY in the
-// f32 tokenHidden, so FAK_HIDDEN_TAP against a real q4_k_m model dumped nothing — no meta.json (the
-// probe's loadMeta fails) and no layer files (dumpLayer/dumpOp no-op on the nil s.tapActive). This
-// drives the quantized hybrid through one decode forward with the tap armed and asserts the same
-// on-disk artifacts the f32 test checks, so the quantized capture the probe consumes is real.
 func TestHiddenTapQuantDecodeDumpsPerLayerAndPerOp(t *testing.T) {
 	cfg := qwen35HybridTestCfg() // 4 layers: linear,linear,linear,full; hidden=32
 	m := NewSynthetic(cfg)
@@ -181,7 +159,6 @@ func TestHiddenTapQuantDecodeDumpsPerLayerAndPerOp(t *testing.T) {
 		t.Fatalf("tap reported a write error: %v", s.tap.err)
 	}
 
-	// ---- meta.json exists and describes the dump (the probe's loadMeta consumes this first) ----
 	mb, err := os.ReadFile(filepath.Join(dir, "meta.json"))
 	if err != nil {
 		t.Fatalf("read meta.json (quant path never wrote it): %v", err)
@@ -201,7 +178,6 @@ func TestHiddenTapQuantDecodeDumpsPerLayerAndPerOp(t *testing.T) {
 		}
 	}
 
-	// ---- per-layer residual files, correct width ----
 	for l := 0; l < cfg.NumLayers; l++ {
 		v := readTapF32(t, filepath.Join(dir, "layer_0"+string(rune('0'+l))+".f32"))
 		if len(v) != cfg.HiddenSize {
@@ -209,14 +185,12 @@ func TestHiddenTapQuantDecodeDumpsPerLayerAndPerOp(t *testing.T) {
 		}
 	}
 
-	// ---- the dump is the REAL residual: finalNorm(last layer) == the forward's returned hidden ----
 	last := readTapF32(t, filepath.Join(dir, "layer_03.f32"))
 	got := m.finalNorm(last)
 	if d := maxAbsDelta(got, hidden); d > 1e-4 {
 		t.Fatalf("finalNorm(dumped last residual) differs from returned hidden, max|delta|=%g", d)
 	}
 
-	// ---- per-op GDN taps present in the linear layers, absent in the full-attn layer ----
 	keyDim := cfg.LinearNumKeyHeads * cfg.LinearKeyHeadDim
 	valDim := cfg.LinearNumValueHeads * cfg.LinearValueHeadDim
 	convDim := 2*keyDim + valDim
@@ -239,9 +213,6 @@ func TestHiddenTapQuantDecodeDumpsPerLayerAndPerOp(t *testing.T) {
 	}
 }
 
-// TestHiddenTapNonTargetPositionDumpsNothing pins the cost/safety contract: a tap armed for a
-// position the forward never reaches writes NOTHING (no meta.json, no layer files), so prefill and
-// non-target decode steps are untouched.
 func TestHiddenTapNonTargetPositionDumpsNothing(t *testing.T) {
 	cfg := qwen35HybridTestCfg()
 	m := NewSynthetic(cfg)
@@ -261,10 +232,8 @@ func TestHiddenTapNonTargetPositionDumpsNothing(t *testing.T) {
 	}
 }
 
-// TestHiddenTapFromEnv pins the env contract (FAK_HIDDEN_TAP / _POS / _OPS).
 func TestHiddenTapFromEnv(t *testing.T) {
 	if hiddenTapFromEnv() != nil {
-		// In case the harness has it set; make the unset-case assertion explicit instead.
 		t.Skip("FAK_HIDDEN_TAP already set in the environment; skipping unset-case check")
 	}
 	dir := t.TempDir()

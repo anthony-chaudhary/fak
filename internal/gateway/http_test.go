@@ -15,9 +15,6 @@ import (
 	"github.com/anthony-chaudhary/fak/pkg/gatewayauth"
 )
 
-// registerKeyProofTestABI establishes New's prerequisites after any earlier test
-// reset the process-wide registry. These tests stay serial; no registry reset is
-// needed, and server/lease callback cleanup remains owned by each test.
 func registerKeyProofTestABI(t *testing.T) {
 	t.Helper()
 	abi.RegisterRegionBackend(inlineBackend{})

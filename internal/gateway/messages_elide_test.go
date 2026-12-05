@@ -10,14 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// These tests exercise the GATING of the oversized-tool_result elision transform on the gateway
-// (the cache-safety of the rewrite itself is proven in internal/agent/anthropic_elide_test.go):
-//   - OFF (threshold 0) is identity.
-//   - a non-passthrough wire is identity even with a threshold set (the body is rebuilt downstream).
-//   - ON + Anthropic passthrough shrinks an oversized old result but keeps the prefix verbatim.
-
-// elideWireBody is a /v1/messages body with a cached head breakpoint plus an oversized old
-// tool_result in the un-cached, non-recent middle that a positive threshold will shrink.
 func elideWireBody(t *testing.T) []byte {
 	t.Helper()
 	type obj = map[string]any
@@ -81,10 +73,6 @@ func TestMaybeElideNonPassthroughIsIdentity(t *testing.T) {
 	}
 }
 
-// TestMaybeElideMessagesLocalModelPath proves the decoded-path elision is enabled for a LOCAL
-// model served by fak (GLM-5.2 / Qwen-3.6-27B via an OpenAI backend or the in-kernel engine):
-// the non-passthrough wire shrinks an old oversized tool result, the Anthropic passthrough does
-// NOT (it is handled on req.Raw), and threshold 0 is identity.
 func TestMaybeElideMessagesLocalModelPath(t *testing.T) {
 	bigOld := strings.Repeat("scrolled-past command output line. ", 200) // ~7 KB, old → eligible
 	msgs := []agent.Message{
@@ -97,7 +85,6 @@ func TestMaybeElideMessagesLocalModelPath(t *testing.T) {
 		{Role: "user", Content: "c"},
 		{Role: "assistant", Content: "d"},
 	}
-	// Non-passthrough (a mock planner stands in for a LOCAL GLM/Qwen model): elision fires.
 	local := &Server{planner: agent.NewMockPlanner("glm-5.2"), elideResultBytes: 2048, logf: func(string, ...any) {}}
 	if local.anthropicPassthrough() {
 		t.Fatal("mock planner must NOT be an anthropic passthrough")
@@ -105,7 +92,6 @@ func TestMaybeElideMessagesLocalModelPath(t *testing.T) {
 	if got := local.maybeElideMessages(msgs); len(got[2].Content) >= len(bigOld) {
 		t.Errorf("local-model (GLM/Qwen) path did not shrink the old oversized tool result: len=%d", len(got[2].Content))
 	}
-	// Anthropic passthrough: a no-op here (handled on req.Raw by maybeElideAnthropicRaw).
 	pass := &Server{planner: &agent.HTTPPlanner{Provider: agent.ProviderAnthropic}, elideResultBytes: 2048, logf: func(string, ...any) {}}
 	if !pass.anthropicPassthrough() {
 		t.Fatal("expected an anthropic passthrough server")
@@ -113,7 +99,6 @@ func TestMaybeElideMessagesLocalModelPath(t *testing.T) {
 	if got := pass.maybeElideMessages(msgs); got[2].Content != bigOld {
 		t.Error("passthrough path must NOT elide req.Messages (the kernel adjudicates full history; req.Raw is elided instead)")
 	}
-	// OFF (threshold 0) is identity on the local path too.
 	off := &Server{planner: agent.NewMockPlanner("m"), elideResultBytes: 0, logf: func(string, ...any) {}}
 	if got := off.maybeElideMessages(msgs); got[2].Content != bigOld {
 		t.Error("threshold 0 must leave messages unchanged")
@@ -127,8 +112,6 @@ func TestMaybeElideOnShrinksKeepsPrefix(t *testing.T) {
 	}
 	orig := append([]byte(nil), req.Raw...)
 
-	// Prefix boundary: the fixture's first cache_control breakpoint is on message[0], so the
-	// protected prefix ends at message[0]'s end.
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(orig, &obj); err != nil {
 		t.Fatalf("unmarshal: %v", err)

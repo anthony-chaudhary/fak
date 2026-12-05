@@ -9,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The recorder witnesses exact operands, transfer calls and ownership on cpu-ref.
-// It does not establish physical traffic, submission counts or latency.
 type v41InverseResidencyRecorder struct {
 	*v41DenseTestBackend
 	tables, outputs            map[compute.Buffer]bool
@@ -119,12 +117,10 @@ func TestV41InverseRoPETableResidency(t *testing.T) {
 		cos, sin := []float32{1, 0.5}, []float32{0, -0.25}
 		check(t, b, rotate, 0, cos, sin, 1)
 		check(t, b, rotate, 39, append([]float32(nil), cos...), append([]float32(nil), sin...), 1)
-		// Equal floating-point values are not equal tables: preserve signed zero.
 		sin[0] = math.Float32frombits(0x80000000)
 		check(t, b, rotate, 1, cos, sin, 2)
 		sin[0] = 0
 		check(t, b, rotate, 2, cos, sin, 2)
-		// A changed value at the same host address must evict, never reuse stale data.
 		cos[0] = 0.75
 		check(t, b, rotate, 2, cos, sin, 3)
 		check(t, b, rotate, 2, cos[:1], sin[:1], 4)
@@ -132,7 +128,6 @@ func TestV41InverseRoPETableResidency(t *testing.T) {
 		check(t, b, rotate, 2, cos[:1], sin[:1], 5)
 		s.M = &Model{}
 		check(t, b, rotate, 2, cos[:1], sin[:1], 6)
-		// The older callback's entry must not survive replacement by another binding.
 		rebound := s.v41InverseOutputRoPEFunc()
 		check(t, b, rebound, 2, cos[:1], sin[:1], 7)
 		check(t, b, rebound, 2, cos, sin, 8)

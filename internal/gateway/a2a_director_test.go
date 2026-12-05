@@ -11,8 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/director"
 )
 
-// TestA2ADirectorDigestReturns200OK verifies GET /a2a/v1/director/digest returns 200 OK
-// with valid JSON matching director.DirectorDigest schema.
 func TestA2ADirectorDigestReturns200OK(t *testing.T) {
 	srv, err := New(Config{
 		EngineID: "mock",
@@ -53,8 +51,6 @@ func TestA2ADirectorDigestReturns200OK(t *testing.T) {
 	}
 }
 
-// TestA2ADirectorDigestWithRecordedState verifies that tracked workers and leases
-// in RollupEngine are correctly compiled and served over GET /a2a/v1/director/digest.
 func TestA2ADirectorDigestWithRecordedState(t *testing.T) {
 	srv, err := New(Config{
 		EngineID: "mock",
@@ -111,7 +107,6 @@ func TestA2ADirectorDigestWithRecordedState(t *testing.T) {
 		t.Fatalf("unexpected leases list: %+v", digest.Leases)
 	}
 
-	// Verify zero-prose invariant at HTTP boundary
 	var rawMap map[string]interface{}
 	if err := json.Unmarshal(w.Body.Bytes(), &rawMap); err != nil {
 		t.Fatalf("failed to unmarshal to raw map: %v", err)
@@ -125,7 +120,6 @@ func TestA2ADirectorDigestWithRecordedState(t *testing.T) {
 	}
 }
 
-// TestA2ADirectorDigestMethodNotAllowed verifies non-GET requests are rejected with 405.
 func TestA2ADirectorDigestMethodNotAllowed(t *testing.T) {
 	srv, err := New(Config{
 		EngineID: "mock",

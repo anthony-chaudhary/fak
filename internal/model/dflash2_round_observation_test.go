@@ -126,7 +126,6 @@ func TestDFlash2PostCommitObservationActualEOS(t *testing.T) {
 	if !reflect.DeepEqual(verified, []int{0}) || !timing.Complete || timing.ProposalRan || timing.ProposedDraftTokens != 0 {
 		t.Fatalf("unexpected EOS proposal: %v %+v", verified, timing)
 	}
-	// Exercise the same stop-before-commit decision as the diagnostic runner.
 	chosen := len(verified)
 	for i, token := range verified {
 		if q.ref.target.M.Cfg.IsEOS(token) {

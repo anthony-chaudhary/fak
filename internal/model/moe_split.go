@@ -5,19 +5,6 @@ import (
 	"slices"
 )
 
-// splitBatchedMoEExperts materializes HF Mixtral/Qwen-MoE packed expert tensors
-// into the per-expert canonical names the runtime uses. HF exports:
-//
-//	model.layers.L.mlp.experts.gate_up_proj  [E, 2I, H]
-//	model.layers.L.mlp.experts.down_proj     [E, H, I]
-//
-// The runtime names:
-//
-//	model.layers.L.mlp.experts.e.gate_proj.weight [I, H]
-//	model.layers.L.mlp.experts.e.up_proj.weight   [I, H]
-//	model.layers.L.mlp.experts.e.down_proj.weight [H, I]
-//
-// Every output manifest row is a zero-copy byte-range view into the source blob.
 func splitBatchedMoEExperts(cfg Config, man map[string]tensorMeta) error {
 	if cfg.NumExperts <= 0 {
 		return nil
@@ -33,8 +20,6 @@ func splitBatchedMoEExperts(cfg Config, man map[string]tensorMeta) error {
 	return nil
 }
 
-// requireMoESplitShape validates a packed MoE tensor's shape and f32 byte
-// count before a zero-copy split.
 func requireMoESplitShape(name string, meta tensorMeta, wantShape []int) error {
 	if !slices.Equal(meta.Shape, wantShape) {
 		return fmt.Errorf("model: MoE tensor %s has shape %v, want %v", name, meta.Shape, wantShape)
@@ -50,8 +35,6 @@ func requireMoESplitShape(name string, meta tensorMeta, wantShape []int) error {
 	return nil
 }
 
-// refuseSplitCollision errors when a zero-copy split's destination component
-// name is already present in the manifest.
 func refuseSplitCollision(man map[string]tensorMeta, srcName string, dstNames ...string) error {
 	for _, dst := range dstNames {
 		if _, exists := man[dst]; exists {

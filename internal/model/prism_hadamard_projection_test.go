@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// TestPrismHadamardChangesResidentProjection checks the Bonsai-2 execution
-// seam, rather than only parsing its GGUF declaration. For a four-lane block,
-// H4(signs*x) of [1,2,3,4] with signs [1,-1,1,1] is [3,1,-4,2]. The packed
-// ternary row [0.5,0,-0.5,0] must therefore yield 3.5, versus -1 without
-// the declared activation transform.
 func TestPrismHadamardChangesResidentProjection(t *testing.T) {
 	const name = "model.layers.0.mlp.down_proj.weight"
 	raw := make([]byte, q2G128BlockBytes)
@@ -49,9 +44,6 @@ func TestPrismHadamardChangesResidentProjection(t *testing.T) {
 	}
 }
 
-// The inverse embedding transform must run after bounded PQ2 row decoding.
-// H4*[0.5,0,0,0] is [0.25,0.25,0.25,0.25]; the second lane then gets
-// its declared negative sign. This also catches a no-op metadata attachment.
 func TestPrismHadamardInvertsPackedPQ2EmbeddingRow(t *testing.T) {
 	const weight = "model.layers.0.mlp.down_proj.weight"
 	raw := make([]byte, q2G128BlockBytes)

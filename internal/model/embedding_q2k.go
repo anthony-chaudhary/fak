@@ -6,12 +6,8 @@ import (
 	"math"
 )
 
-// ErrPackedEmbeddingWholeTableRefused is returned or panicked when whole-table expansion
-// is attempted on a packed embedding table.
 var ErrPackedEmbeddingWholeTableRefused = errors.New("model: embedRows refused on packed embedding: whole-table expansion of packed store is not supported")
 
-// Q2KEmbedding is the compatibility name for a model-owned, immutable raw Q2_K,
-// Q4_K, PQ2_0 or tied Q6_K embedding table used for on-demand row gathering without full F32 expansion.
 type Q2KEmbedding struct {
 	raw    []byte
 	vocab  int
@@ -26,33 +22,21 @@ const (
 	packedEmbeddingQ2K packedEmbeddingFormat = iota + 1
 	packedEmbeddingQ4K
 	packedEmbeddingPQ2
-	// packedEmbeddingQ6K is a tied Q6_K token table whose bytes are shared with the
-	// resident kqw LM head (SetTiedQ6KEmbedding); it is never constructed by copy.
 	packedEmbeddingQ6K
 )
 
-// NewQ2KEmbedding constructs a validated Q2KEmbedding instance.
-// It creates an owned copy of data to guarantee immutability against caller mutation.
 func NewQ2KEmbedding(data []byte, vocab, hidden int) (*Q2KEmbedding, error) {
 	return newPackedEmbedding(data, vocab, hidden, packedEmbeddingQ2K)
 }
 
-// NewQ2KEmbeddingOwned constructs a validated Q2_K table without copying data.
-// On success ownership transfers to the embedding: the caller must not mutate,
-// reuse, or release the backing storage. On failure data remains caller-owned.
-// Use NewQ2KEmbedding when the caller needs to retain mutable access.
 func NewQ2KEmbeddingOwned(data []byte, vocab, hidden int) (*Q2KEmbedding, error) {
 	return newPackedEmbeddingWithOwnership(data, vocab, hidden, packedEmbeddingQ2K, true)
 }
 
-// NewQ4KEmbedding constructs an immutable packed Q4_K embedding table with the
-// same bounded row-gather API as NewQ2KEmbedding.
 func NewQ4KEmbedding(data []byte, vocab, hidden int) (*Q2KEmbedding, error) {
 	return newPackedEmbedding(data, vocab, hidden, packedEmbeddingQ4K)
 }
 
-// NewPQ2Embedding retains Prism's group-128 ternary token table and decodes
-// only requested rows. It shares the bounded gather API of Q2_K/Q4_K tables.
 func NewPQ2Embedding(data []byte, vocab, hidden int) (*Q2KEmbedding, error) {
 	return newPackedEmbedding(data, vocab, hidden, packedEmbeddingPQ2)
 }
@@ -154,8 +138,6 @@ func (q *Q2KEmbedding) Bytes() int {
 	return len(q.raw)
 }
 
-// GatherRow dequantizes the superblock row for tokenID into dst (len >= hidden),
-// optionally multiplying by scale if scale != 0 and scale != 1.0.
 func (q *Q2KEmbedding) GatherRow(tokenID int, dst []float32, scale float32) error {
 	if q == nil {
 		return fmt.Errorf("model: Q2KEmbedding is nil")
@@ -197,9 +179,6 @@ func (q *Q2KEmbedding) GatherRow(tokenID int, dst []float32, scale float32) erro
 	return nil
 }
 
-// GatherRows dequantizes exactly the requested token rows into a compact row-major
-// panel. Input order and repetitions are preserved; no unrequested vocabulary row
-// is materialized. The returned slice is owned by the caller.
 func (q *Q2KEmbedding) GatherRows(tokenIDs []int, scale float32) ([]float32, error) {
 	if q == nil {
 		return nil, fmt.Errorf("model: Q2KEmbedding is nil")

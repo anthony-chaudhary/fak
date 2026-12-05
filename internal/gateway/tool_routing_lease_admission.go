@@ -15,18 +15,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/wipref"
 )
 
-// adjudicateLeaseAdmission is the file-ownership half of the pre-execution
-// boundary. The kernel answers whether a call is permitted in principle; this
-// check answers whether this guarded session may write the named workspace tree
-// now. It reads the host-injected canonical lease/presence view, whose workspace
-// is selected by the host rather than by untrusted tool arguments.
-//
-// refused is false when the call proves no workspace write footprint or when
-// the authority admits its write set. Once a write footprint exists, an absent,
-// unreadable, or malformed authority fails closed instead of turning an
-// observational outage into permission to overwrite a peer. The wire's
-// read_only field is only a cache hint, so it cannot exempt a structurally
-// mutating call from ownership admission.
 func (s *Server) adjudicateLeaseAdmission(ctx context.Context, tool, rawArgs string, readOnly bool) (WireVerdict, bool) {
 	args, rawTargets, mutating, known := adjudicateRawWriteTargets(tool, rawArgs, readOnly)
 	if !mutating {
@@ -82,8 +70,6 @@ func (s *Server) adjudicateLeaseAdmission(ctx context.Context, tool, rawArgs str
 	return adjudicateWorkspaceLeaseOverlap(root, targets, leases)
 }
 
-// adjudicateWorkspaceLeaseOverlap is shared with finite native maintenance;
-// neither reader grants an exemption from unauthenticated holder/session text.
 func adjudicateWorkspaceLeaseOverlap(root string, targets []string, leases []adjudicateClassifiedLease) (WireVerdict, bool) {
 	for _, lease := range leases {
 		if len(lease.TreeGlobs) == 0 {
@@ -105,18 +91,11 @@ func adjudicateWorkspaceLeaseOverlap(root string, targets []string, leases []adj
 	return WireVerdict{}, false
 }
 
-// WorkspaceAdmissionLease is one host-observed lease row used by the gateway's
-// execution boundary. SessionID is an authority-supplied holder identity, never
-// a request trace.
 type WorkspaceAdmissionLease struct {
 	TreeGlobs []string `json:"tree_globs"`
 	SessionID string   `json:"session_id"`
 }
 
-// WorkspaceLeaseAdmissionView binds lease rows to the same trusted workspace
-// root used to canonicalize proposed write paths. OwnSession is retained for wire
-// compatibility only: no current production acquisition path authenticates a DOS
-// row to a guard launch, so admission grants no ownership exemption from this text.
 type WorkspaceLeaseAdmissionView struct {
 	WorkspaceRoot string
 	OwnSession    string
@@ -125,8 +104,6 @@ type WorkspaceLeaseAdmissionView struct {
 
 var workspaceLeaseAdmissionProvider func(context.Context) (WorkspaceLeaseAdmissionView, error)
 
-// SetWorkspaceLeaseAdmissionProvider installs the host adapter for the
-// canonical workspace lease authority. A nil provider makes writes fail closed.
 func SetWorkspaceLeaseAdmissionProvider(provider func(context.Context) (WorkspaceLeaseAdmissionView, error)) {
 	workspaceLeaseAdmissionProvider = provider
 }
@@ -136,9 +113,6 @@ type adjudicateClassifiedLease struct {
 	SessionID string   `json:"session_id"`
 }
 
-// adjudicateRawWriteTargets extracts an untrusted write footprint without path
-// normalization. Keeping absolute paths intact is required until the host has
-// supplied the trusted workspace root.
 func adjudicateRawWriteTargets(tool, rawArgs string, readOnly bool) (args map[string]any, targets []string, mutating, known bool) {
 	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
 		return nil, nil, adjudicateMutatingTool(tool), false
@@ -150,10 +124,6 @@ func adjudicateRawWriteTargets(tool, rawArgs string, readOnly bool) (args map[st
 		return args, patchTargets, true, patchKnown
 	}
 	targets = adjudicateDirectWriteTargets(args)
-	// An allowed but unrecognized tool does not earn read status merely because
-	// its name is absent from wipref's small write/edit vocabulary. Path-shaped
-	// or content-shaped arguments make its write footprint conservative unless
-	// the tool is a known read operation.
 	if !mutating && !adjudicateKnownReadTool(base) && (len(targets) > 0 || adjudicateHasWriteLikeArgs(args)) {
 		return args, nil, true, false
 	}
@@ -163,10 +133,6 @@ func adjudicateRawWriteTargets(tool, rawArgs string, readOnly bool) (args map[st
 			mutating = true
 			targets = append(targets, commandTargets...)
 		} else if adjudicateShellCommandTool(base) {
-			// A shell can hide writes behind scripts, aliases, environment stripping,
-			// or syntax the target extractor does not recognize. The caller's
-			// read_only hint is untrusted and never sufficient on its own; only the positive
-			// CLI, in-process shell-read, or constrained SSH grammar can prove a read.
 			_, promotableRead := vdso.ParseShellRead(command)
 			if adjudicator.PositiveCLIReadOnly(command) || promotableRead || adjudicator.PositiveSSHReadProbe(command) {
 				return args, nil, false, true
@@ -205,9 +171,6 @@ func adjudicateNormalizeWriteTargetsDetailed(args map[string]any, targets []stri
 	return targets, ""
 }
 
-// adjudicateDirectWriteTargets mirrors the mutating tool argument vocabulary
-// without normalizing first. Absolute paths must remain absolute until
-// adjudicateWorkspacePath proves they are inside the trusted workspace root.
 func adjudicateDirectWriteTargets(args map[string]any) []string {
 	var targets []string
 	for _, key := range []string{
@@ -283,10 +246,6 @@ func adjudicateToolTokens(tool string) []string {
 }
 
 func adjudicateHasWriteLikeArgs(args map[string]any) bool {
-	// Selector keys ("mode", "permissions") describe how an operation runs, not
-	// what it writes, so they are not write evidence: dos_arbitrate(mode=shared)
-	// and similar MCP verbs were refused DEFAULT_DENY/unknown_write_footprint on
-	// the live Claude Code surface for exactly this reason (2026-11-05).
 	for _, key := range []string{
 		"content", "contents", "data", "patch", "replacement", "new_content", "newContent",
 		"append", "text", "bytes",
@@ -330,8 +289,6 @@ func adjudicateWorkspacePath(root, workdir, target string) (string, bool) {
 }
 
 func adjudicateWorkspacePathDetailed(root, workdir, target string) (string, leaseAdmissionFailure) {
-	// Normalize both sides of Rel: host aliases such as macOS /var and
-	// /private/var must describe the same workspace boundary.
 	canonicalRoot, rootErr := canonicalExistingWorkspacePath(root)
 	if rootErr != nil {
 		return "", leaseFailureWriteTargetUnresolvable
@@ -351,9 +308,6 @@ func adjudicateWorkspacePathDetailed(root, workdir, target string) (string, leas
 		if !os.IsNotExist(err) {
 			return "", leaseFailureWriteTargetUnresolvable
 		}
-		// A new leaf is safe only when its complete parent already exists and
-		// canonicalizes. Missing intermediate parents are ambiguous because a
-		// later symlink could redirect the proposed write after admission.
 		canonicalParent, parentErr := canonicalExistingWorkspacePath(filepath.Dir(osTarget))
 		if parentErr != nil {
 			return "", leaseFailureWriteTargetUnresolvable
@@ -371,10 +325,6 @@ func adjudicateWorkspacePathDetailed(root, workdir, target string) (string, leas
 	return filepath.ToSlash(rel), ""
 }
 
-// adjudicateCanonicalTreeGlob resolves the non-pattern prefix of a lease tree
-// through the same canonical workspace used for proposed targets. This makes a
-// lease declared through a directory symlink overlap writes through either the
-// alias or its real spelling.
 func adjudicateCanonicalTreeGlob(root, treeGlob string) (string, bool) {
 	treeGlob = filepath.ToSlash(strings.ReplaceAll(strings.TrimSpace(treeGlob), `\`, "/"))
 	if treeGlob == "" || strings.IndexByte(treeGlob, 0) >= 0 {
@@ -413,10 +363,6 @@ func adjudicateCanonicalTreeGlob(root, treeGlob string) (string, bool) {
 	return canonicalDir + "/" + suffix, true
 }
 
-// adjudicateCanonicalLeaseStaticPrefix projects a possibly not-yet-created
-// lease prefix through its nearest existing ancestor. Proposed write targets
-// deliberately remain strict: their complete parent must already canonicalize.
-// Lstat precedes every ascent so dangling links are indirection, not absence.
 func adjudicateCanonicalLeaseStaticPrefix(root, staticPrefix string) (string, bool) {
 	canonicalRoot, err := canonicalExistingWorkspacePath(root)
 	if err != nil {

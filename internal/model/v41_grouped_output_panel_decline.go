@@ -10,10 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41GroupedPanelDeclines counts why the batched prefill grouped-output panel
-// fell back to the per-row path (#13864). Every decline is counted; with
-// native dispatch profiling enabled at startup, each decline (at most one per
-// layer per prefill) is printed with its running count next to the profile.
 var v41GroupedPanelDeclines = struct {
 	sync.Mutex
 	counts map[string]int

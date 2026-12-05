@@ -9,11 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/egressfloor"
 )
 
-// TestDeliverySenderGatesOnFloor is #2850's send-path contract: an outbound platform
-// message is transmitted ONLY when the egress capability floor allows it, ONLY in redacted
-// form, and ALWAYS produces a witness line BEFORE the send — the live-seam half of the leaf
-// whose pure floor lives in internal/egressfloor. It proves the gate closes the residual the
-// pure classifier could not close alone: nothing gated the actual transmit on the verdict.
 func TestDeliverySenderGatesOnFloor(t *testing.T) {
 	policy := egressfloor.DeliveryPolicy{Allow: map[egressfloor.Platform][]string{
 		egressfloor.PlatformSlack:    {"C0OPS"},
@@ -26,8 +21,6 @@ func TestDeliverySenderGatesOnFloor(t *testing.T) {
 		dest     string
 		body     string
 	}
-	// newSender builds a DeliverySender with a capturing transport (its send error is
-	// injectable) and a capturing witness sink, returning handles to both capture slices.
 	newSender := func(transportErr error) (DeliverySender, *[]sent, *[]string) {
 		sends := &[]sent{}
 		witnessed := &[]string{}
@@ -129,17 +122,6 @@ func TestDeliverySenderGatesOnFloor(t *testing.T) {
 	})
 }
 
-// TestDeliveryReasonRegistered proves egressfloor's out-of-tree ReasonDeliveryBlock (a code
-// above the closed core range) resolves to DELIVERY_BLOCK through the abi vocabulary — the
-// registration half of the residual the pure floor (init-free by design) could not close on
-// its own, so a delivery deny renders as DELIVERY_BLOCK instead of REASON_1025 in audit output
-// that resolves codes via abi.ReasonName (e.g. a2achan correction reporting).
-//
-// It re-registers the pairs (the SAME loop gateway's init() runs) before asserting, so it is
-// order-independent: a sibling gateway test may have called abi.ResetForTest(), which wipes the
-// dynamically registered reason map (it restores only page-out codecs, never reasons). This is
-// the sanctioned "re-register after reset" pattern — it verifies the DeliveryReasonPairs
-// vocabulary wiring, the exact contract gateway's init() depends on in production.
 func TestDeliveryReasonRegistered(t *testing.T) {
 	for _, pr := range egressfloor.DeliveryReasonPairs {
 		abi.RegisterReason(pr.Code, pr.Name)

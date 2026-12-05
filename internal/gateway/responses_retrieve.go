@@ -8,8 +8,6 @@ import (
 
 const responsesRetrievePrefix = "/v1/responses/"
 
-// responsesNotFoundMessage is shared by every miss so unknown, expired and
-// wrong-owner ids stay indistinguishable across isolation principals.
 const responsesNotFoundMessage = "response not found"
 
 type responsesDeleted struct {
@@ -18,8 +16,6 @@ type responsesDeleted struct {
 	Deleted bool   `json:"deleted"`
 }
 
-// handleResponsesRetrieve serves GET and DELETE /v1/responses/{id} over the
-// same bounded continuation store previous_response_id reads.
 func (s *Server) handleResponsesRetrieve(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, responsesRetrievePrefix)
 	if id == "" || strings.Contains(id, "/") {

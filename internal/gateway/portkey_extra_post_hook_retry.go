@@ -15,8 +15,6 @@ type RetryPolicy struct {
 // ErrRetryExhausted is returned when all post-hook retry attempts fail.
 var ErrRetryExhausted = errors.New("gateway: post-hook retries exhausted")
 
-// ExecuteWithPostHookRetry runs before-request hooks on each attempt (so hook
-// transformations apply to retries) before invoking fn.
 func ExecuteWithPostHookRetry(
 	ctx context.Context,
 	reg *HookRegistry,

@@ -1,9 +1,5 @@
 package model
 
-// kimik31_dsa_test.go — closed-sentinel and closed-form tests for the Kimi-
-// K3.1 Gated DSA host oracle (ticket 1611-kimi-k31 leaf L6). Numeric parity
-// vs the independent float64 transcription lives in kimik31_dsa_naive_test.go.
-
 import (
 	"errors"
 	"math"
@@ -11,9 +7,6 @@ import (
 	"testing"
 )
 
-// dsaTinyParams builds a validated tiny-geometry DSA param set: NH=2,
-// qlora=3, kvlora=2, nope=2, rope=1, vdim=2, hidden=4, idxHeads=2, idxDim=2,
-// topK=2. Weights are deterministic pseudo-random values in [-1, 1).
 func dsaTinyParams(seed int64, withGate bool) *KimiK31DSAParams {
 	rnd := rand.New(rand.NewSource(seed))
 	pick := func(n int) []float32 {
@@ -165,7 +158,6 @@ func TestKimiK31DSATopKSelection(t *testing.T) {
 	if got := SelectKimiK31DSATopK([]float32{1}, 0); got != nil {
 		t.Errorf("topK=0: want nil, got %v", got)
 	}
-	// Determinism: repeated calls on the same input agree exactly.
 	a := SelectKimiK31DSATopK([]float32{2.0, 1.0, 2.0, 0.5, 2.0}, 3)
 	b := SelectKimiK31DSATopK([]float32{2.0, 1.0, 2.0, 0.5, 2.0}, 3)
 	if len(a) != len(b) {
@@ -178,21 +170,6 @@ func TestKimiK31DSATopKSelection(t *testing.T) {
 	}
 }
 
-// TestKimiK31DSAStepClosedForm hand-derives one step on a degenerate
-// geometry (NH=1, qlora=2, kvlora=2, nope=1, rope=1, vdim=1, hidden=2,
-// idxHeads=1, idxDim=2, topK=1, x=[1,2]) with identity-ish weights:
-//
-//	inv_q  = 1/sqrt(2.5+eps)          (rmsnorm of [1,2], mean sq 2.5)
-//	qr     = [inv_q, 2*inv_q];  qNope=[inv_q], qPe=[2*inv_q]
-//	latent = [inv_q, 2*inv_q, 0]      (k_pe half is 0)
-//	ik     = LayerNorm([1,2]) = [-0.5*inv_ln, 0.5*inv_ln],
-//	       inv_ln = 1/sqrt(0.25+eps)
-//	iq     = [inv_q, 2*inv_q]; iw = [1/sqrt(2)] (pre-scaled)
-//	score  = iw0*relu(iq.ik) = inv_q*inv_ln/sqrt(2)  -> sel = [0]
-//	qAbs   = WKb^T*qNope = [inv_q, 0]
-//	attn   = kqScale*(qAbs.latent + qPe.kpe) = inv_q^2/sqrt(2); w=1
-//	vProj  = WVb*latent = [inv_q]
-//	final  = WO*out = [inv_q, inv_q]            (WO = [1,1])
 func TestKimiK31DSAStepClosedForm(t *testing.T) {
 	const eps = 1e-5
 	p := &KimiK31DSAParams{
@@ -231,7 +208,6 @@ func TestKimiK31DSAStepClosedForm(t *testing.T) {
 			t.Errorf("%s: got %v, want %v (diff %v)", name, got, want, diff)
 		}
 	}
-	// Cache rows.
 	if st.Len() != 1 {
 		t.Fatalf("state len: got %d, want 1", st.Len())
 	}
@@ -241,11 +217,9 @@ func TestKimiK31DSAStepClosedForm(t *testing.T) {
 	for i, w := range wantIK {
 		checkClose("indexk", st.IndexK[i], w)
 	}
-	// Output: [inv_q, inv_q] (no gate).
 	checkClose("out0", out[0], invQ)
 	checkClose("out1", out[1], invQ)
 
-	// Gated variant: WGate = [1,0] -> g = sigmoid(x0) = sigmoid(1).
 	p.WGate = []float32{1, 0}
 	if err := ValidateKimiK31DSAParams(p); err != nil {
 		t.Fatalf("gated closed-form params must validate: %v", err)
@@ -326,8 +300,6 @@ func TestKimiK31DSAStatePlumbing(t *testing.T) {
 }
 
 func TestKimiK31DSAStepWithSelection(t *testing.T) {
-	// Dense selection (topK >= cells) must reproduce the internal path
-	// bit-for-bit, including the shared-indexer entry point.
 	p := dsaTinyParams(11, true)
 	p.TopK = 5 // >= any cell count below
 	if err := ValidateKimiK31DSAParams(p); err != nil {
@@ -359,7 +331,6 @@ func TestKimiK31DSAStepWithSelection(t *testing.T) {
 		}
 	}
 
-	// Guard rails.
 	stC := NewKimiK31DSALayerState(2, latentDim, p.IdxDim)
 	func() {
 		defer func() {

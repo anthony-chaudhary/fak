@@ -1,25 +1,3 @@
-// MIT License
-//
-// Copyright (c) 2023 DeepSeek
-//
-// Permission is hereby granted, free of charge, to any person obtaining a copy
-// of this software and associated documentation files (the "Software"), to deal
-// in the Software without restriction, including without limitation the rights
-// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-// copies of the Software, and to permit persons to whom the Software is
-// furnished to do so, subject to the following conditions:
-//
-// The above copyright notice and this permission notice shall be included in all
-// copies or substantial portions of the Software.
-//
-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-// SOFTWARE.
-
 package model
 
 import (
@@ -27,9 +5,6 @@ import (
 	"sync/atomic"
 )
 
-// Full routed Expert.forward boundaries follow pinned DeepSeek model.py
-// callbacks remain F32; each publication below is owned. Quantized GEMM
-// activation parity is separate from these explicit BF16 graph boundaries.
 type v41RoutedTripleLoader func() (gate, up, down []float32, err error)
 type v41RoutedDownLoader func() ([]float32, error)
 
@@ -47,8 +22,6 @@ func v41RoutedBF16Observed(layer int, stage string, values []float32, width int,
 	return v41RoutedBF16Into(layer, stage, values, out, observe)
 }
 
-// Only fresh private projection/activation arrays may enter this publication.
-// Borrowed inputs and callback results retain the ordinary defensive copy.
 func v41RoutedBF16Owned(layer int, stage string, values []float32, width int) ([]float32, error) {
 	if len(values) != width {
 		return nil, v41ExpertOperationErr(layer, stage, errV41ExpertResult)
@@ -76,16 +49,10 @@ func (m *Model) v41FullRoutedExpert(layer int, stem string, input []float32, wei
 	return m.v41FullRoutedExpertWithDevice(layer, stem, input, weight, cfg, nil, gateUp, down, triple, downWeight, parallel)
 }
 
-// v41FullRoutedExpertWithDevice offers the pick to the fused device routed
-// expert first. Handled keeps the clamp, SwiGLU and route weight on the device;
-// a decline falls through to the gate/up and down seams, then the host triple.
-// Device-only sessions bind a refusing wrapper, so their decline never does.
 func (m *Model) v41FullRoutedExpertWithDevice(layer int, stem string, input []float32, weight float32, cfg Config, routed v41RoutedExpertFunc, gateUp v41ExpertGateUpFunc, down v41ExpertDownFunc, triple v41RoutedTripleLoader, downWeight v41RoutedDownLoader, parallel bool) ([]float32, error) {
 	return m.v41FullRoutedExpertPublished(layer, stem, input, weight, cfg, routed, gateUp, down, triple, downWeight, parallel, nil)
 }
 
-// v41RoutedBF16Publish is v41RoutedBF16 routed through the session's ordinary
-// device publication when one is bound.
 func v41RoutedBF16Publish(layer int, stage string, values []float32, width int, publish v41BF16BoundaryFunc) ([]float32, error) {
 	return v41RoutedBF16PublishInput(layer, stage, values, width, publish, false)
 }
@@ -112,8 +79,6 @@ func (m *Model) v41FullRoutedExpertPublished(layer int, stem string, input []flo
 	return m.v41FullRoutedExpertProjected(layer, stem, input, weight, cfg, routed, gateUp, down, triple, downWeight, parallel, publish, nil)
 }
 
-// A private pure-host cohort may supply its owned projection destinations. All
-// publication, validation, activation and row error boundaries stay here.
 func (m *Model) v41FullRoutedExpertProjected(layer int, stem string, input []float32, weight float32, cfg Config, routed v41RoutedExpertFunc, gateUp v41ExpertGateUpFunc, down v41ExpertDownFunc, triple v41RoutedTripleLoader, downWeight v41RoutedDownLoader, parallel bool, publish v41BF16BoundaryFunc, hostProjection v41HostExpertProjection) ([]float32, error) {
 	H, I := cfg.HiddenSize, cfg.MoEIntermediateSize
 	if H <= 0 || I <= 0 || !finite32(weight) {
@@ -159,8 +124,6 @@ func (m *Model) v41FullRoutedExpertProjected(layer int, stem string, input []flo
 			if len(h) != I {
 				return nil, v41ExpertOperationErr(layer, "gate/up", errV41ExpertResult)
 			}
-			// Gate/up publishes F32 SwiGLU of BF16 projections. Do NOT narrow here:
-			// the route weight is multiplied before the official down-input cast.
 			fused = append([]float32(nil), h...)
 		case v41GateUpError:
 			return nil, v41ExpertOperationErr(layer, "gate/up", cause)
@@ -178,9 +141,6 @@ func (m *Model) v41FullRoutedExpertProjected(layer int, stem string, input []flo
 	}
 	var opened int64
 	var combined, combinedSuccess bool
-	// tripleLoaded marks the host triple path. A packed host projection hands
-	// back a nil w2 there; it must not reopen the device down seam or
-	// materialize an f32 down weight.
 	var tripleLoaded bool
 	if fused == nil {
 		w1, w3, wd, cause := triple()
@@ -206,8 +166,6 @@ func (m *Model) v41FullRoutedExpertProjected(layer int, stem string, input []flo
 		opened = m.v41NowNanos()
 		combined = hostProjection != nil && hostProjection.combinedHostStage()
 		if combined {
-			// This first-row envelope contains row-streamed dequant, cohort
-			// gate/up dots, activation and down. Do not fabricate split time.
 			defer func() { m.v41NoteHostExpertCombined(opened, combinedSuccess) }()
 		}
 		gate, cause := v41RoutedBF16PublishInput(layer, "gate/up", proj(w1, x, I, H), I, publish, true)
@@ -220,8 +178,6 @@ func (m *Model) v41FullRoutedExpertProjected(layer int, stem string, input []flo
 		}
 		clampSwiGLUProjections(gate, up, float32(cfg.SwigluLimit))
 		if publish == nil {
-			// The fresh host gate projection is dead after this elementwise
-			// read. Reuse only this private buffer, never callback storage.
 			fused = gate
 		} else {
 			fused = make([]float32, I)
@@ -230,8 +186,6 @@ func (m *Model) v41FullRoutedExpertProjected(layer int, stem string, input []flo
 			fused[i] = silu(gate[i]) * up[i]
 		}
 	}
-	// Both paths own fused: callback output was copied and the host path
-	// allocated it. No caller can observe the unweighted intermediate.
 	weighted := fused
 	for i, v := range fused {
 		if !finite32(v) {
@@ -244,8 +198,6 @@ func (m *Model) v41FullRoutedExpertProjected(layer int, stem string, input []flo
 		return nil, err
 	}
 	var output []float32
-	// A host gate/up decline retains the historical host triple path. Only a
-	// handled gate/up offers the existing down seam, preserving dispatch policy.
 	if w2 == nil && down != nil && !tripleLoaded {
 		values, outcome, cause := down(layer, stem, operand)
 		switch outcome {
@@ -294,9 +246,6 @@ func (m *Model) v41FullRoutedExpertProjected(layer int, stem string, input []flo
 	return output, nil
 }
 
-// Sort contribution indices only. Routing picks and first-touch materialization
-// remain unchanged. Real top-k picks are unique; stable slot order defines the
-// deterministic extension for duplicate-expert synthetic fixtures.
 func v41FullRoutedSum(layer int, picks []routePick, outputs [][]float32, width int) ([]float32, error) {
 	if len(picks) != len(outputs) || width <= 0 {
 		return nil, v41ExpertOperationErr(layer, "sum", errV41ExpertResult)

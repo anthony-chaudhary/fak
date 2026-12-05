@@ -12,8 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The four fixtures use finite, exactly representable values. IQ4_NL's oracle
-// below deliberately spells out its split-half lookup, not the production helper.
 func v41DestinationFixture(rowBytes int) []byte {
 	row := make([]byte, rowBytes)
 	switch rowBytes {
@@ -126,8 +124,6 @@ func TestV41EngramDecodeDestination(t *testing.T) {
 				retained := append([]float32(nil), alloc...)
 				got[0]++
 				v41DestinationBits(t, alloc, retained)
-				// Preserve the existing copy(dst, decoded) contract for a short
-				// destination: validate the entire row, then copy only the prefix.
 				short := make([]float32, dim-1)
 				if err := decodeV41EngramRowInto(short, 0, row, dim, width); err != nil {
 					t.Fatal(err)
@@ -174,14 +170,10 @@ func TestV41EngramDecodeDestination(t *testing.T) {
 					t.Fatalf("refusal alloc=%v error=%v, want %v", alloc, err, wantErr)
 				}
 				v41DestinationBits(t, dst, keep)
-				// Existing consumers report decode refusal before evaluating an
-				// invalid output offset. Do not turn that into a new bounds panic.
 				if err := decodeV41EngramRowInto(dst, len(dst)+1, tc.row, tc.dim, tc.width); err == nil || err.Error() != wantErr.Error() {
 					t.Fatalf("offset/refusal order: %v", err)
 				}
 			}
-			// A bad byte in a later decoded block/value must remain outside the
-			// requested prefix; Q2_K's shared scales cannot isolate such a suffix.
 			if width != v41EngramQ2KEncodedRowBytes {
 				later := bytes.Clone(row)
 				switch width {
@@ -286,8 +278,6 @@ func TestV41EngramDecodeDestination(t *testing.T) {
 	})
 }
 
-// Both forms use the same fixture, output storage and decode equations. This
-// isolates transient row-result allocation, not source I/O, model RAM or latency.
 func BenchmarkV41EngramDecodeDestination(b *testing.B) {
 	for _, width := range []int{V41EngramPackedRowBytes, v41EngramQ2KEncodedRowBytes, v41EngramIQ4NLEncodedRowBytes, V41EngramF32RowBytes} {
 		for _, into := range []bool{false, true} {

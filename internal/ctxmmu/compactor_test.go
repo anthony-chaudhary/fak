@@ -13,7 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ctxmmu"
 )
 
-// makePayload creates a repeatable test payload of given byte length.
 func makePayload(pattern string, length int) []byte {
 	b := make([]byte, length)
 	pat := []byte(pattern)
@@ -101,12 +100,10 @@ func TestPrefixCacheWarmthPreserved(t *testing.T) {
 		t.Fatalf("compaction error: %v", err)
 	}
 
-	// 1. Verify Prefix Cache Warmth witness helper returns true
 	if !ctxmmu.VerifyPrefixWarmth(beforeSnapshot, compacted) {
 		t.Fatalf("prefix cache warmth broken: prefix pages altered")
 	}
 
-	// 2. Direct byte-exact assertion on system prompt and tool definitions
 	if !bytes.Equal(compacted[0].Content, sysPrompt) {
 		t.Fatalf("system prompt mutated! Want %s, got %s", sysPrompt, compacted[0].Content)
 	}
@@ -128,18 +125,13 @@ func TestActiveSlidingWindowKTurnsVerbatim(t *testing.T) {
 	recentToolResult := makePayload("recent verbose tool output that must stay verbatim ", 4096)
 
 	pages := []ctxmmu.TokenPage{
-		// Prefix
 		{ID: 1, TurnIndex: 0, Kind: ctxmmu.PageKindPrefixSystem, Role: "system", Content: []byte("System prompt"), Tokens: 20, Resident: true, Pinned: true},
-		// Middle turn 1 (should be compacted)
 		{ID: 2, TurnIndex: 1, Kind: ctxmmu.PageKindUser, Role: "user", Content: []byte("turn 1 user"), Tokens: 10, Resident: true},
 		{ID: 3, TurnIndex: 1, Kind: ctxmmu.PageKindToolResult, Role: "tool", ToolName: "read", Content: makePayload("middle turn payload ", 2048), Tokens: 512, Resident: true},
-		// Middle turn 2 (should be compacted)
 		{ID: 4, TurnIndex: 2, Kind: ctxmmu.PageKindUser, Role: "user", Content: []byte("turn 2 user"), Tokens: 10, Resident: true},
 		{ID: 5, TurnIndex: 2, Kind: ctxmmu.PageKindToolResult, Role: "tool", ToolName: "grep", Content: makePayload("middle turn grep ", 3000), Tokens: 750, Resident: true},
-		// Active window turn 3 (WindowSizeK=2, so turns 3 and 4 are in active window)
 		{ID: 6, TurnIndex: 3, Kind: ctxmmu.PageKindUser, Role: "user", Content: []byte("turn 3 user"), Tokens: 10, Resident: true},
 		{ID: 7, TurnIndex: 3, Kind: ctxmmu.PageKindToolResult, Role: "tool", ToolName: "bash", Content: recentToolResult, Tokens: 1024, Resident: true},
-		// Active window turn 4 (most recent turn)
 		{ID: 8, TurnIndex: 4, Kind: ctxmmu.PageKindUser, Role: "user", Content: []byte("turn 4 user"), Tokens: 10, Resident: true},
 		{ID: 9, TurnIndex: 4, Kind: ctxmmu.PageKindAssistant, Role: "assistant", Content: []byte("turn 4 assistant response"), Tokens: 20, Resident: true},
 	}
@@ -154,7 +146,6 @@ func TestActiveSlidingWindowKTurnsVerbatim(t *testing.T) {
 		t.Fatalf("want 2 tombstones created in middle turns, got %d", report.TombstonesCreated)
 	}
 
-	// Verify turn 3 tool result in active window was NOT tombstoned and is byte-identical
 	var turn3ToolPage *ctxmmu.TokenPage
 	for i := range compacted {
 		if compacted[i].TurnIndex == 3 && compacted[i].Kind == ctxmmu.PageKindToolResult {
@@ -189,15 +180,12 @@ func TestIntermediateTurnsTombstonedAndSmallToolRetained(t *testing.T) {
 
 	pages := []ctxmmu.TokenPage{
 		{ID: 1, TurnIndex: 0, Kind: ctxmmu.PageKindPrefixSystem, Role: "system", Content: []byte("System"), Tokens: 10, Resident: true, Pinned: true},
-		// Middle turn 1: large tool result
 		{ID: 2, TurnIndex: 1, Kind: ctxmmu.PageKindUser, Role: "user", Content: []byte("build project"), Tokens: 10, Resident: true},
 		{ID: 3, TurnIndex: 1, Kind: ctxmmu.PageKindToolCall, Role: "assistant", ToolName: "build", Content: []byte(`{"target":"all"}`), Tokens: 15, Resident: true},
 		{ID: 4, TurnIndex: 1, Kind: ctxmmu.PageKindToolResult, Role: "tool", ToolName: "build", Content: largePayload, Tokens: 2048, Resident: true},
 		{ID: 5, TurnIndex: 1, Kind: ctxmmu.PageKindAssistant, Role: "assistant", Content: []byte("Build succeeded."), Tokens: 12, Resident: true},
-		// Middle turn 2: small tool result
 		{ID: 6, TurnIndex: 2, Kind: ctxmmu.PageKindUser, Role: "user", Content: []byte("check health"), Tokens: 10, Resident: true},
 		{ID: 7, TurnIndex: 2, Kind: ctxmmu.PageKindToolResult, Role: "tool", ToolName: "ping", Content: smallPayload, Tokens: 8, Resident: true},
-		// Active turn 3
 		{ID: 8, TurnIndex: 3, Kind: ctxmmu.PageKindUser, Role: "user", Content: []byte("finalize"), Tokens: 10, Resident: true},
 	}
 
@@ -211,7 +199,6 @@ func TestIntermediateTurnsTombstonedAndSmallToolRetained(t *testing.T) {
 		t.Fatalf("want 1 tombstone created, got %d", report.TombstonesCreated)
 	}
 
-	// Page 4 (large tool result) must be tombstoned
 	page4 := compacted[3]
 	if page4.Kind != ctxmmu.PageKindToolResult || !page4.Tombstone.Active {
 		t.Fatalf("page 4 was not tombstoned: kind=%v active=%v", page4.Kind, page4.Tombstone.Active)
@@ -236,7 +223,6 @@ func TestIntermediateTurnsTombstonedAndSmallToolRetained(t *testing.T) {
 		t.Errorf("tombstone digest mismatch")
 	}
 
-	// Page 7 (small tool result) must remain untouched
 	page7 := compacted[6]
 	if page7.Kind != ctxmmu.PageKindToolResult || page7.Tombstone.Active {
 		t.Fatalf("small tool result should NOT be tombstoned")
@@ -296,12 +282,10 @@ func TestMultiPageToolResultReclaim(t *testing.T) {
 		t.Fatalf("CompactInPlace: %v", err)
 	}
 
-	// 2 continuation pages should have been reclaimed
 	if report.PagesReclaimed != 2 {
 		t.Fatalf("want 2 pages reclaimed, got %d", report.PagesReclaimed)
 	}
 
-	// Compacted slice should only retain Prefix, p1 (tombstone), and Turn 2 user
 	if len(compacted) != 3 {
 		t.Fatalf("want 3 compacted pages, got %d", len(compacted))
 	}
@@ -309,7 +293,6 @@ func TestMultiPageToolResultReclaim(t *testing.T) {
 		t.Fatalf("primary page should be active tombstone")
 	}
 
-	// Check freelist statistics
 	_, reclaimed, _ := fl.Stats()
 	if reclaimed < 2 {
 		t.Fatalf("freelist.Stats reclaimed want >= 2, got %d", reclaimed)
@@ -345,7 +328,6 @@ func TestTombstoneReFault(t *testing.T) {
 		t.Fatalf("page should be tombstoned")
 	}
 
-	// Re-fault from CAS store
 	restored, err := c.ReFault(ctx, tombstonedPage)
 	if err != nil {
 		t.Fatalf("ReFault: %v", err)
@@ -363,16 +345,13 @@ func TestSlidingWindow100kTokensSimulation(t *testing.T) {
 	})
 	sw := ctxmmu.NewSlidingWindow(c)
 
-	// Add 100% warm prefix
 	sw.AddPrefixSystem([]byte("System prompt instructions for long-running autonomous coding agent."))
 	sw.AddPrefixTools([]byte(`[{"name":"bash","desc":"run bash"},{"name":"grep","desc":"grep files"},{"name":"read","desc":"read file"}]`))
 
-	// Simulate 20 turns of interactive agent work
 	for turn := 1; turn <= 20; turn++ {
 		sw.AddUserTurn(turn, []byte(fmt.Sprintf("User instruction for turn %d", turn)))
 		sw.AddAssistantTurn(turn, []byte(fmt.Sprintf("I will run tool commands for turn %d", turn)))
 		sw.AddToolCall(turn, "bash", []byte(fmt.Sprintf(`{"command":"task-step-%d"}`, turn)))
-		// Generate large tool output (~20,000 bytes = ~5,000 tokens per turn)
 		toolOutput := makePayload(fmt.Sprintf("turn %d stdout chunk: [data-record-payload] ", turn), 20000)
 		sw.AddToolResult(turn, "bash", toolOutput)
 		sw.AddAssistantTurn(turn, []byte(fmt.Sprintf("Completed step %d successfully.", turn)))
@@ -394,7 +373,6 @@ func TestSlidingWindow100kTokensSimulation(t *testing.T) {
 		t.Errorf("scan.ReclaimablePages: want 17, got %d", scan.ReclaimablePages)
 	}
 
-	// Compact the session window
 	report, err := sw.Compact()
 	if err != nil {
 		t.Fatalf("sw.Compact: %v", err)
@@ -412,7 +390,6 @@ func TestSlidingWindow100kTokensSimulation(t *testing.T) {
 		t.Fatalf("expected substantial token reduction: before=%d, after=%d", initialTokens, afterTokens)
 	}
 
-	// Verify active window turns (18, 19, 20) are NOT tombstoned
 	pages := sw.Pages()
 	for _, p := range pages {
 		if p.TurnIndex >= 18 && p.Kind == ctxmmu.PageKindToolResult {
@@ -458,11 +435,9 @@ func TestCompactorConcurrency(t *testing.T) {
 					}
 				}
 
-				// Concurrent Scan
 				var sReport ctxmmu.ScanReport
 				c.ScanInto(pages, &sReport)
 
-				// Concurrent Compact
 				var cReport ctxmmu.CompactionReport
 				_, err := c.CompactInPlace(pages, &cReport)
 				if err != nil {
@@ -559,13 +534,8 @@ func TestCtxmmuPreserveCurrentTurnReasoning(t *testing.T) {
 	})
 }
 
-// ---------------------------------------------------------------------------
-// ZERO-ALLOCATION BENCHMARKS
-// ---------------------------------------------------------------------------
-
 func generateBenchmarkPages(totalTurns int) []ctxmmu.TokenPage {
 	pages := make([]ctxmmu.TokenPage, 0, totalTurns*4+2)
-	// Prefix
 	pages = append(pages, ctxmmu.TokenPage{
 		ID:        1,
 		TurnIndex: 0,
@@ -706,7 +676,6 @@ func BenchmarkCompactor100kTokensScan(b *testing.B) {
 		WindowSizeK:           4,
 		VerboseThresholdBytes: 512,
 	})
-	// 50 turns with 8KB tool results = ~100k+ tokens
 	pages := generateBenchmarkPages(50)
 
 	var report ctxmmu.ScanReport

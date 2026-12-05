@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-// v41EngramEncodedFake serves rows from ReaderAt and names encoded as the
-// extent they decode from, with an optional encoding name and size skew.
 type v41EngramEncodedFake struct {
 	io.ReaderAt
 	encoded  []byte
@@ -23,10 +21,6 @@ func (f v41EngramEncodedFake) V41EngramEncodedRows(start, count int) (io.ReaderA
 		int64(count)*v41EngramQ2KEncodedRowBytes + f.sizeSkew, f.encoding, nil
 }
 
-// TestV41EngramTreeDigestPinsScheme pins scheme sha256t1 to golden values (a
-// leaf-size, domain or root-layout change must take a new scheme tag), proves
-// the digest is independent of the pool size, binds every byte and the
-// encoding name, and reports the lowest failing leaf's read error.
 // fak-test:runtime fast est=1s lane=default
 func TestV41EngramTreeDigestPinsScheme(t *testing.T) {
 	const leaf = v41EngramTreeLeaf
@@ -75,11 +69,6 @@ func TestV41EngramTreeDigestPinsScheme(t *testing.T) {
 	}
 }
 
-// TestV41EngramBindingDigestSchemes proves the verifier recomputes the scheme a
-// binding names: flat and rows-tree bindings of the same bytes both admit, a
-// value of one scheme under another scheme's tag is refused, an encoded-tree
-// binding is refused for a reader that names no encoded rows, and an unknown or
-// malformed scheme is refused as invalid before any byte is read.
 // fak-test:runtime fast est=1s lane=default
 func TestV41EngramBindingDigestSchemes(t *testing.T) {
 	const rows = 40
@@ -126,11 +115,6 @@ func TestV41EngramBindingDigestSchemes(t *testing.T) {
 	}
 }
 
-// TestV41AcquiredEngramBindsEncodedExtent proves acquisition over a reader that
-// names its encoded rows binds a tree over exactly those bytes without reading a
-// single served (decoded) row, the verifier admits it only for the same encoded
-// bytes, a flat binding of the decoded rows stays verifiable, and an unknown
-// encoding or a mis-sized encoded extent is refused.
 // fak-test:runtime fast est=1s lane=default
 func TestV41AcquiredEngramBindsEncodedExtent(t *testing.T) {
 	const rows = 3000

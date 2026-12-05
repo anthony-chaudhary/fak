@@ -2,10 +2,6 @@ package model
 
 import "testing"
 
-// TestQ2KEmbeddingQwen35MetalSessionGuard pins issue #12955: the UD-Q2_K_XL
-// artifact's token_embd.weight is genuinely Q2_K, and the packed-embedding
-// admission guard must admit it on the native Metal row-gather route (not just
-// the Q4_K format) instead of panicking every turn.
 func TestQ2KEmbeddingQwen35MetalSessionGuard(t *testing.T) {
 	const vocab, hidden = 2, qkK
 	embed, err := NewQ2KEmbedding(makeTestQ2KPayload(vocab, hidden), vocab, hidden)
@@ -32,11 +28,8 @@ func TestQ2KEmbeddingQwen35MetalSessionGuard(t *testing.T) {
 	}
 	s := &Session{M: m, Cache: NewKVCache(m.Cfg), Q4K: true, Metal: true, MetalQ4K: true}
 
-	// The native planner's exact backend-nil resident-Q4_K Metal tuple must pass
-	// the public-entry guard before Qwen hybrid route selection.
 	s.validateDenseGPULayers()
 
-	// Pin the row-gather continuation: a whole-table fallback would panic in embedRows.
 	rows := make([]float32, 2*hidden)
 	m.embedRowsInto(rows, []int{1, 0}, hidden, m.Cfg)
 	if len(rows) != 2*hidden {

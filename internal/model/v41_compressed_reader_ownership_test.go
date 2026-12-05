@@ -7,11 +7,6 @@ import (
 	"testing"
 )
 
-// Pins the declared source/reader ownership in the reference Attention and
-// Indexer: only a KV producer compresses, an index-only source queries that
-// producer's keys, and an ordinary reader reuses the latest selection. The
-// legacy no-declared-source fixture and window-plus-compressed composition are
-// separate contracts; this is not a full-model or quantization parity claim.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=5s lane=default
 func TestV41CompressedReaderOwnership(t *testing.T) {
@@ -27,8 +22,6 @@ func TestV41CompressedReaderOwnership(t *testing.T) {
 			if ownQuery {
 				m.Cfg.DeepSeekV41.IndexSourceLayerIDs = []int{0, 1}
 			}
-			// These tensors do not exist on a reference reader. Their absence
-			// must be admitted, and both cold and incremental execution must work.
 			for _, leaf := range []string{"attn.compressor.wkv.weight", "attn.compressor.wgate.weight", "attn.compressor.norm.weight", "indexer.wk.weight", "indexer.k_norm.weight"} {
 				delete(m.manifest, layerName(1, leaf))
 			}
@@ -143,8 +136,6 @@ func TestV41CompressedReaderOwnership(t *testing.T) {
 			}
 			checkReader(restored, 5)
 
-			// Zero completed rows are legitimate; missing completed source rows
-			// or source-owned keys must fail closed rather than synthesize a cache.
 			plan, err := m.v41AttentionPlan(1)
 			if err != nil {
 				t.Fatal(err)

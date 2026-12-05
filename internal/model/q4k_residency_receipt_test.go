@@ -34,8 +34,6 @@ func TestQ4KResidencyReceiptMappedSuccessAndDecline(t *testing.T) {
 	if w := m.metalQ4KWeight("mapped", mappedTensor); w == nil || !w.NoCopy() {
 		t.Fatal("mapped Q4_K upload did not produce a no-copy handle")
 	}
-	// The shortened, unaligned span is present but fails mappedRaw validation. The same bytes are
-	// available through ReaderAt, deterministically forcing a copied upload that succeeds.
 	declinedSpan := mapped[1:]
 	declinedTensor := &q4kTensor{out: out, in: in, nblk: 1, lazy: &LazyQ4KRange{
 		Reader: bytes.NewReader(mapped[:bytesPerTensor]), Bytes: bytesPerTensor,
@@ -54,8 +52,6 @@ func TestQ4KResidencyReceiptMappedSuccessAndDecline(t *testing.T) {
 		t.Fatalf("valid receipt rejected: %v", err)
 	}
 
-	// Cached lookup and teardown do not alter the captured outcome. Even an abnormal lookup after
-	// teardown is deduplicated by the receipt state rather than counted as another tensor.
 	if m.metalQ4KWeight("mapped", mappedTensor) == nil {
 		t.Fatal("cached mapped handle disappeared")
 	}
@@ -78,7 +74,6 @@ func TestQ4KResidencyReceiptSeparatesNilUploadFailure(t *testing.T) {
 	m := &Model{}
 	span := makePageAlignedResidentBytes(os.Getpagesize())
 	const bytesPerTensor = q4kBlockBytes
-	// in is deliberately invalid for Q4_K, forcing both mapped and copied uploads to nil.
 	qt := &q4kTensor{out: 1, in: qkK + 1, nblk: 1, lazy: &LazyQ4KRange{
 		Reader: bytes.NewReader(make([]byte, bytesPerTensor)), Bytes: bytesPerTensor,
 		MappedSpan: span, MappedOffset: 0,
@@ -115,8 +110,6 @@ func TestQ4KResidencyReceiptConcurrentOnceOnlyAndTamper(t *testing.T) {
 	}
 }
 
-// Keeping the availability check behind a helper makes the test failure state explicit while
-// leaving the receipt witness independent of a full model artifact.
 func metalgemmAvailableForQ4KReceiptTest() bool {
 	return metalgemm.Available()
 }

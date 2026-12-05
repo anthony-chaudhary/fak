@@ -35,7 +35,6 @@ func TestCPUHybridQ8GroupPreservesMembersAndRefusals(t *testing.T) {
 		}
 		m.q8w[name] = quantizeQ8(w, out, in)
 	}
-	// Existing resident-format precedence wins over a Q8 shadow.
 	m.q2w["shadow"] = &q2Tensor{}
 	x := make([]float32, P*in)
 	for i := range x {
@@ -106,7 +105,6 @@ func TestCPUHybridQ8GroupedOrdinaryPrefillMatchesSeparate(t *testing.T) {
 		IntermediateSize: 256, VocabSize: 64, RMSNormEps: 1e-6, AttnSoftcap: 50, RopeTheta: 10000}
 	m := NewSynthetic(cfg)
 	m.Quantize()
-	// Q/K/V and gate/up remain Q8; output/down keep the ordinary resident Q4_K route.
 	var resident [][2]any
 	for l := 0; l < cfg.NumLayers; l++ {
 		p := layerPrefix(l)

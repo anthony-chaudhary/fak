@@ -16,8 +16,6 @@ type PicchioBatchPlan struct {
 	TopKOrds []int
 }
 
-// PlanExpertStreamingBatch executes the 3-pass batch loader plan:
-// 1) resolve resident hits, 2) reserve non-loading LRU victims, 3) list miss reads in top-k order.
 func PlanExpertStreamingBatch(picks []int, resident map[int]bool, loading map[int]bool, lruOrder []int, capacity int) (PicchioBatchPlan, error) {
 	if capacity <= 0 {
 		return PicchioBatchPlan{}, fmt.Errorf("model: capacity %d must be > 0", capacity)

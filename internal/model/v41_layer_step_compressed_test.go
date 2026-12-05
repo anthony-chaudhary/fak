@@ -1,33 +1,10 @@
 package model
 
-// Independent regression for fak#13307: append one compressor source row to a
-// compressed V4.1 layer WITHOUT replaying the historical inputs that already
-// left the incomplete group.
-//
-// This test is written from the ISSUE CONTRACT, not from the implementation:
-//   * at most ratio-1 pre-attention INPUT rows are retained while a group is
-//     incomplete, and an incomplete group emits nothing;
-//   * when the append completes a group the emitted row must equal the row
-//     v41CompressedRows emits for that same group at the same absolute covered
-//     range [start,end);
-//   * the emitted row is attributed to the SOURCE layer and its absolute
-//     covered range;
-//   * an injected projection error leaves the retained group and emitted
-//     length unchanged (atomic failure).
-//
-// It reuses the reduced V4.1 model (HiddenSize=64, HeadDim=32) so the
-// production projection primitives are read exactly, and it uses the
-// PRODUCTION full-sequence path (v41CompressedRows) as the parity oracle rather
-// than a hand re-derivation.
-
 import (
 	"math"
 	"testing"
 )
 
-// v41LCFixtureValues builds a tiny ratio-3 compressed source fixture with
-// non-symmetric inputs so that a wrong group identity, a wrong covered range or
-// a wrong pooling order is observable in the emitted row.
 func v41LCFixtureValues() v41SRFixture {
 	H, W := 64, 32
 	ratio := 3
@@ -67,18 +44,12 @@ func v41LCFixtureValues() v41SRFixture {
 	}
 }
 
-// v41LCProjector mirrors the exact projection v41CompressedRows applies: a
-// row-major [width x hidden] matRows against the pre-attention input row.
 func v41LCProjector(w []float32, width, hidden int) func([]float32) ([]float32, error) {
 	return func(in []float32) ([]float32, error) {
 		return matRows(w, in, width, hidden), nil
 	}
 }
 
-// TestV41LayerStepCompressedSourceAppend drives the incremental source append
-// against the production full-sequence rows, one position at a time, and
-// asserts exact row parity at every complete group boundary plus the
-// retention/attribution contract in between.
 func TestV41LayerStepCompressedSourceAppend(t *testing.T) {
 	f := v41LCFixtureValues()
 	m := v41SRBuildModel(t, f)
@@ -151,8 +122,6 @@ func TestV41LayerStepCompressedSourceAppend(t *testing.T) {
 	if len(emittedRows) != wantRows {
 		t.Fatalf("emitted %d compressed rows, want %d", len(emittedRows), wantRows)
 	}
-	// Bounded retention: after all complete groups the only retained copies are
-	// the at-most ratio-1 tail rows, never the whole replayed history.
 	if tail := len(f.Inputs) % f.Ratio; state.retainedCopies != tail {
 		t.Fatalf("retainedCopies=%d after %d inputs, want the %d-row tail", state.retainedCopies, len(f.Inputs), tail)
 	}
@@ -161,9 +130,6 @@ func TestV41LayerStepCompressedSourceAppend(t *testing.T) {
 	}
 }
 
-// TestV41LayerStepCompressedSourceAtomicOnError proves an injected projection
-// error leaves the retained group and emitted length unchanged: the seam must
-// validate and project BEFORE mutating, and roll back otherwise.
 func TestV41LayerStepCompressedSourceAtomicOnError(t *testing.T) {
 	f := v41LCFixtureValues()
 
@@ -184,7 +150,6 @@ func TestV41LayerStepCompressedSourceAtomicOnError(t *testing.T) {
 	}
 	beforeRows, _ := state.KVSourceRows(0)
 
-	// Fill the next incomplete group to ratio-1 retained inputs.
 	pos := state.nextCompressRow
 	for i := 0; i < f.Ratio-1; i++ {
 		_, emitted, _, _, err := state.appendCompressorSource(
@@ -225,8 +190,6 @@ func TestV41LayerStepCompressedSourceAtomicOnError(t *testing.T) {
 	}
 }
 
-// TestV41LayerStepCompressedSourceRefusesBadPosition proves a non-contiguous
-// absolute position is refused before mutation.
 func TestV41LayerStepCompressedSourceRefusesBadPosition(t *testing.T) {
 	f := v41LCFixtureValues()
 	state, err := NewV41AttentionState(f.Width, f.Ratio)

@@ -7,11 +7,8 @@ import (
 	"testing"
 )
 
-// Runtime estimate only; unmeasured.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41StreamingRouterMatchesStableReference(t *testing.T) {
-	// Keep the former full-width algorithm independent of the production
-	// selector, including both score-publication and normalization contracts.
 	reference := func(logits, bias []float32, full bool) ([]routePick, error) {
 		raw, choice := make([]float32, len(logits)), make([]float32, len(logits))
 		indices := make([]int, len(logits))

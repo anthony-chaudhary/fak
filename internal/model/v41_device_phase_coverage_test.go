@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// This is a production routed-function wiring witness with a deterministic
-// clock, not device performance qualification.
 // fak-test:runtime fast est=10ms lane=default
 func TestV41DevicePhaseCoverage(t *testing.T) {
 	for _, phase := range []V41ExpertPhase{V41PhasePrefill, V41PhaseDecode} {
@@ -97,8 +95,6 @@ func TestV41DevicePhaseCoverage(t *testing.T) {
 	}
 }
 
-// Uses the existing CPU backend fixture through actual Prefill and Step entry
-// points. It proves instrumentation boundaries only, without hardware claims.
 // fak-test:runtime medium est=10s lane=default
 func TestV41DevicePhaseCoverageEntryPoints(t *testing.T) {
 	t.Setenv(v41DeferredBF16PublishEnv, "1")

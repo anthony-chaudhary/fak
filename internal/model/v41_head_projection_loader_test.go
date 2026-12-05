@@ -189,7 +189,6 @@ func headLoaderPhase(t *testing.T, m *model.Model, phase string) map[string]floa
 	return out
 }
 
-// The complete H256/HC4 GGUF retains 384 experts, the retained F32 router gate, and active F32-source Engram loaded as Q8; about 70 MiB is loaded twice without changing global loader budgets.
 // fak-test:justify why=integration when=changed:internal/**
 // fak-test:runtime medium est=12s lane=default
 func TestV41HeadProjectionGGUFLoaderToDefaultSession(t *testing.T) {
@@ -286,7 +285,6 @@ func TestV41HeadProjectionGGUFLoaderToDefaultSession(t *testing.T) {
 						t.Fatal("head scalar witness has zero signal")
 					}
 				}
-				// Prefill returns only the final token's logits; Step also projects one row.
 				wantRows := 1
 				if rows != wantRows || data["head_projection_device_calls"] != float64(calls) || data["head_projection_device_rows"] != float64(rows) || data["head_projection_host_calls"] != 0 || data["head_projection_host_rows"] != 0 || data["head_projection_activation_upload_bytes"] != float64(upload) || data["head_projection_readback_bytes"] != float64(read) || upload != 1024*wantRows || read != 32*wantRows || data["head_projection_nanos"] <= 0 {
 					t.Errorf("loaded actual head route calls=%d rows=%d upload=%d read=%d ledger=%v", calls, rows, upload, read, data)
@@ -296,7 +294,6 @@ func TestV41HeadProjectionGGUFLoaderToDefaultSession(t *testing.T) {
 				}
 				for arm, ledger := range []map[string]float64{data, hd} {
 					denseDevice, denseHost := 7, 0
-					// A global F32 capability decline also routes the actual F32 router gate to host.
 					if tied && arm == 1 {
 						denseDevice, denseHost = 6, 1
 					}

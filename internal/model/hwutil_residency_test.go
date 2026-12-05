@@ -8,22 +8,12 @@ import (
 	"github.com/anthony-chaudhary/fak/pkg/hwutil"
 )
 
-// The loader seams emit into the process-wide recorder, which every other
-// model-package test shares inside this one binary (parallel HAL sessions
-// stage real weights through the same upload funnel). These tests therefore
-// assert on MARKER rows — a distinctive model id and byte count no other
-// test uses — rather than on an empty drain. Exact-row contracts live in
-// pkg/hwutil, where the recorder is hermetic.
-
 const (
 	tierTestModel = "tier-test-model"
 	tierTestBytes = int64(987654321) // no other test stages this many bytes
 	tierTestSmall = int64(1024)
 )
 
-// tierTestDeviceBackend stands in for a real accelerator: it embeds the
-// reference backend (whose methods never run here) and advertises device
-// memory, which is the exact capability the upload seam keys on.
 type tierTestDeviceBackend struct{ compute.Backend }
 
 func (b tierTestDeviceBackend) Name() string { return "fake-device" }
@@ -69,7 +59,6 @@ func TestTierLoaderPlacementFromNewModel(t *testing.T) {
 		t.Fatal("placement must stamp LastTransferAt")
 	}
 
-	// Degenerate loads record nothing under the marker.
 	recordHostWeightResidency(nil)
 	recordHostWeightResidency(&Model{Cfg: Config{Name: tierTestModel}})
 	tiers, _ = rec.Drain()
@@ -116,7 +105,6 @@ func TestTierWeightUploadEmitsTransferAndVRAMBand(t *testing.T) {
 		t.Fatalf("vram band = %+v", vram)
 	}
 
-	// Non-device backends are not tier moves: no marker rows may appear.
 	_, _ = rec.Drain()
 	recordWeightUpload(&Model{Cfg: Config{Name: tierTestModel, NumLayers: 4}}, fakeHostBackendForTest, tierTestBytes, started)
 	recordWeightUpload(&Model{Cfg: Config{Name: tierTestModel, NumLayers: 4}}, nil, tierTestBytes, started)
@@ -132,7 +120,6 @@ func TestTierWeightUploadEmitsTransferAndVRAMBand(t *testing.T) {
 	}
 }
 
-// TestTierTensorBytesOf pins the element-based sizing used for upload rows.
 func TestTierTensorBytesOf(t *testing.T) {
 	if got := tensorBytesOf(compute.Tensor{Shape: []int{2, 3}, Dtype: compute.F32}); got != 24 {
 		t.Fatalf("f32 2x3 tensor bytes = %d, want 24", got)

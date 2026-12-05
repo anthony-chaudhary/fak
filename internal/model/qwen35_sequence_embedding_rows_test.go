@@ -67,9 +67,6 @@ func TestQwen35SequencePrefillF32EmbeddingRowsBypassFullTableCap(t *testing.T) {
 	cfg := qwen35HybridTestCfg()
 	cfg.EmbedScale = 2.5
 	m := NewSynthetic(cfg)
-	// Quantize the tied output projection so it fits below the synthetic single-buffer
-	// cap while the source F32 input table does not. Production Q4_K artifacts likewise
-	// carry a separately packed output head.
 	m.Quantize()
 	base := newSequencePrefillBackend(m)
 	ids := []int{0, cfg.VocabSize / 2, cfg.VocabSize - 1, cfg.VocabSize / 2}

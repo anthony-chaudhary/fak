@@ -13,11 +13,6 @@ import (
 	"time"
 )
 
-// TestAdmissionImpossibleRequestReturns400 witnesses issue #12655: when a single
-// request's estimated tokens exceed the scheduler token budget on an idle controller
-// (state.tokens == 0 && req.Tokens > capacity), the gateway must return HTTP 400
-// Bad Request with type "invalid_request_error" and code "context_length_exceeded",
-// NOT HTTP 429 Too Many Requests or rate_limit_error / scheduler_overloaded.
 func TestAdmissionImpossibleRequestReturns400(t *testing.T) {
 	policy := DefaultAdmissionPolicy()
 	policy.TokenBudget = 50
@@ -26,8 +21,6 @@ func TestAdmissionImpossibleRequestReturns400(t *testing.T) {
 	srv := newTestServer(t)
 	srv.SetAdmissionController(controller)
 
-	// 1. Direct Acquire test: a request requiring 100 tokens (> TokenBudget 50) on an idle server
-	// must return an AdmissionError with VerdictRefused.
 	lease, err := controller.Acquire(context.Background(), SeqRequest{
 		TraceID: "impossible-trace",
 		Tokens:  100,
@@ -51,7 +44,6 @@ func TestAdmissionImpossibleRequestReturns400(t *testing.T) {
 		t.Fatalf("controller stats = %+v, want Refused=1 Shed=0", stats)
 	}
 
-	// 2. admissionErrorStatus mapping check
 	status, code, msg, ok := admissionErrorStatus(admissionErr)
 	if !ok {
 		t.Fatal("admissionErrorStatus returned ok=false for VerdictRefused AdmissionError")
@@ -66,7 +58,6 @@ func TestAdmissionImpossibleRequestReturns400(t *testing.T) {
 		t.Fatalf("admissionErrorStatus msg = %q, want containing %q", msg, wantReason)
 	}
 
-	// 3. Offer test on impossible request
 	v := controller.Offer(SeqRequest{TraceID: "impossible-offer", Tokens: 100})
 	if v != VerdictRefused {
 		t.Fatalf("Offer = %v, want VerdictRefused", v)
@@ -78,9 +69,6 @@ func TestAdmissionImpossibleRequestReturns400(t *testing.T) {
 		t.Fatalf("VerdictRefused.String() = %q, want \"refused\"", v.String())
 	}
 
-	// 4. HTTP wire contract: POST /v1/chat/completions on an idle server with impossible tokens
-	// must return HTTP 400 Bad Request with type="invalid_request_error" and
-	// code="context_length_exceeded", NOT HTTP 429 rate_limit_error or scheduler_overloaded.
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -140,7 +128,6 @@ func TestAdmissionImpossibleRequestReturns400(t *testing.T) {
 		t.Errorf("response body must NOT contain scheduler_overloaded: %s", string(respBytes))
 	}
 
-	// 5. Verify transient queue overload still sheds with 429 rate_limit_error
 	lease30, err := controller.Acquire(context.Background(), SeqRequest{TraceID: "t1", Tokens: 30})
 	if err != nil || lease30 == nil {
 		t.Fatalf("Acquire(30) = (%v, %v), want lease", lease30, err)
@@ -156,7 +143,6 @@ func TestAdmissionImpossibleRequestReturns400(t *testing.T) {
 		t.Fatal("t2 never entered waiting queue")
 	}
 
-	// Third request exceeding waiting queue -> sheds with VerdictShed (HTTP 429)
 	_, errShed := controller.Acquire(context.Background(), SeqRequest{TraceID: "t3", Tokens: 30})
 	var shedErr *AdmissionError
 	if !errors.As(errShed, &shedErr) || shedErr.Verdict != VerdictShed {

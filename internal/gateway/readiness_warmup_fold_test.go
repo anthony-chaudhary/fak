@@ -16,8 +16,6 @@ type bootCall struct {
 	maxTokens int
 }
 
-// recordingBootPlanner answers every boot turn and records its prompt and output
-// ceiling. err fails the count probe only, so a separate warmup turn still passes.
 type recordingBootPlanner struct {
 	calls []bootCall
 	err   error
@@ -44,8 +42,6 @@ func (p *recordingBootPlanner) Complete(_ context.Context, msgs []agent.Message,
 	return &agent.Completion{Message: agent.Message{Role: agent.RoleAssistant, Content: "1 2 3"}}, nil
 }
 
-// With the fold opted in (FAK_WARMUP_SEPARATE_TURN=0) an armed count probe is the
-// boot's first decode: READY costs one synthetic completion (#12640).
 // fak-test:runtime fast est=50ms lane=default
 func TestRunWarmupArmedProbeIsTheOnlyBootDecode(t *testing.T) {
 	t.Setenv(warmupSeparateTurnEnv, "0")
@@ -67,8 +63,6 @@ func TestRunWarmupArmedProbeIsTheOnlyBootDecode(t *testing.T) {
 	}
 }
 
-// With no probe armed, by default, and with FAK_WARMUP_SEPARATE_TURN true or
-// unparsable, the 1-token warmup turn runs ahead of the probe.
 // fak-test:runtime fast est=50ms lane=default
 func TestRunWarmupSeparateTurnArms(t *testing.T) {
 	cases := []struct {
@@ -99,10 +93,6 @@ func TestRunWarmupSeparateTurnArms(t *testing.T) {
 	}
 }
 
-// When the probe is the first decode (fold opted in), its failure reads as the
-// warmup forward's did: a typed V4.1 refusal stays backend_refused with its
-// forward site. Behind a separate warmup turn, the default, the probe keeps
-// coherence_probe_error.
 // fak-test:runtime fast est=50ms lane=default
 func TestRunWarmupFirstDecodeProbeFailureReason(t *testing.T) {
 	refusal := fmt.Errorf("warmup: %w", &model.V41IndexWeightScaleOperationError{

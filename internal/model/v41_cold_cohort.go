@@ -14,17 +14,8 @@ import (
 
 var errV41ColdCohortStopped = errors.New("model: V4.1 cold cohort stopped")
 
-// Bound every suspended forward's simultaneously retained host state: the
-// existing exact v41ProjScratch high-water plus eight conservative full-width
-// f32 panels (x, four streams, mHC pre, final hidden, and one spare panel).
-// Published DS4.1 geometry is about 1.36 GiB scratch per lane; this ceiling
-// admits at most the intended four-lane cohort while refusing wider/overbound
-// geometry before selection.
 const v41ColdCohortRetainedHostLimit = int64(6 << 30)
 
-// V41ColdPrefillLane is one independent ordinary cold prompt. IDs are stable
-// caller identities. The Session remains caller-owned and must not be used until
-// PrefillV41ColdCohort returns.
 type V41ColdPrefillLane struct {
 	ID      uint64
 	Context context.Context
@@ -39,10 +30,6 @@ type v41ColdPull struct {
 	act  *Activations
 }
 
-// PrefillV41ColdCohort runs one to four compatible fresh-session cold panels.
-// It preserves each panel's ordinary arithmetic and visits the sessions once per
-// complete layer, improving shared expert-ring locality without concurrent
-// backend calls or token-step substitution. Selected forbids replay.
 func (m *Model) PrefillV41ColdCohort(input []V41ColdPrefillLane) (out V41BatchResult, err error) {
 	out.Lanes = make([]V41BatchLaneResult, len(input))
 	for i := range input {

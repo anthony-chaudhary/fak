@@ -6,11 +6,6 @@ import (
 	"testing"
 )
 
-// kvcache_q8_test.go — realization witnesses for the Q8_0 KV cache (#12981).
-
-// q8TestConfig is a tiny standard-attention geometry: 2 layers, 2 KV heads, head_dim
-// 32 (so one 32-element block per head row, exercises the block boundary), 4 query
-// heads (group size 2).
 func q8TestConfig() Config {
 	return Config{
 		NumLayers:        2,
@@ -31,8 +26,6 @@ func randRow(rng *rand.Rand, n int) []float32 {
 	return row
 }
 
-// appendSynthetic writes p positions of random post-RoPE K and V (and f32 Kraw) into
-// a cache, returning the rows it wrote for later comparison.
 func appendSynthetic(t *testing.T, c *KVCache, p int, seed int64) (ks, vs [][]float32) {
 	t.Helper()
 	rng := rand.New(rand.NewSource(seed))
@@ -51,9 +44,6 @@ func appendSynthetic(t *testing.T, c *KVCache, p int, seed int64) (ks, vs [][]fl
 	return ks, vs
 }
 
-// TestQ8KVCacheDefaultIsByteIdenticalF32 pins the zero-value/default contract: a cache
-// built with the explicit FP32 tier (and the historical constructor) stores K/V as the
-// same f32 bytes, and no packed storage is allocated.
 func TestQ8KVCacheDefaultIsByteIdenticalF32(t *testing.T) {
 	cfg := q8TestConfig()
 	def := NewKVCache(cfg)
@@ -80,16 +70,11 @@ func TestQ8KVCacheDefaultIsByteIdenticalF32(t *testing.T) {
 	if len(def.kQ8) != 0 || len(def.vQ8) != 0 {
 		t.Fatal("f32 cache must not allocate packed q8 storage")
 	}
-	// Empty-string precision is the caller-facing "unset" and must also mean f32.
 	if NewKVCacheWithPrecision(cfg, "").quantized() {
 		t.Fatal("empty precision must resolve to f32")
 	}
 }
 
-// TestQ8KVCacheRoundTripParityVsF32 checks the attended K/V read back through the
-// dequantize-on-attend path against the f32 cache within a relative-L2 and cosine
-// bound over a fixed synthetic prompt. Q8_0 is expected to drift; the bound documents
-// the drift rather than claiming bit equality.
 func TestQ8KVCacheRoundTripParityVsF32(t *testing.T) {
 	cfg := q8TestConfig()
 	f32c := NewKVCache(cfg)
@@ -125,15 +110,12 @@ func TestQ8KVCacheRoundTripParityVsF32(t *testing.T) {
 	vRelL2 := math.Sqrt(vSq / vRef)
 	kCos := kDot / (math.Sqrt(kRef) * math.Sqrt(kDq))
 	vCos := vDot / (math.Sqrt(vRef) * math.Sqrt(vDq))
-	// Bounds for Q8_0 (block 32, f32 scale): relL2 well under 1%, cosine ~0.9999+.
 	if kRelL2 > 0.02 || vRelL2 > 0.02 {
 		t.Fatalf("q8 relL2 too large: K=%.5f V=%.5f (want <=0.02)", kRelL2, vRelL2)
 	}
 	if kCos < 0.999 || vCos < 0.999 {
 		t.Fatalf("q8 cosine K=%.6f V=%.6f, want both >=0.999", kCos, vCos)
 	}
-	// The synthetic rows themselves must round-trip within the codec's own per-block
-	// error bound — a direct oracle on the realized packing.
 	bound := float32(0)
 	for j := 0; j < p; j++ {
 		q := QuantizeKVQ8_0(ks[j])
@@ -150,9 +132,6 @@ func TestQ8KVCacheRoundTripParityVsF32(t *testing.T) {
 		kRelL2, kCos, vRelL2, vCos, bound)
 }
 
-// TestQ8KVCacheCloneTruncateReserve exercises the quant-aware lifecycle: Clone copies
-// packed rows and preserves Len + values, Reserve grows spare capacity without
-// changing Len, and Truncate keeps exactly the requested positions.
 func TestQ8KVCacheCloneTruncateReserve(t *testing.T) {
 	cfg := q8TestConfig()
 	c := NewKVCacheWithPrecision(cfg, KVPrecisionQ8_0)
@@ -163,7 +142,6 @@ func TestQ8KVCacheCloneTruncateReserve(t *testing.T) {
 	if cl.kvLen(0) != p || cl.Precision() != KVPrecisionQ8_0 {
 		t.Fatalf("clone len=%d prec=%s, want %d/q8_0", cl.kvLen(0), cl.Precision(), p)
 	}
-	// Mutating the clone must not alias the source.
 	cl.kQ8[0].codes[0] ^= 0x7f
 	if c.kQ8[0].codes[0] == cl.kQ8[0].codes[0] {
 		t.Fatal("clone aliases source packed codes")
@@ -188,17 +166,11 @@ func TestQ8KVCacheCloneTruncateReserve(t *testing.T) {
 	if len(c.pos) != keep {
 		t.Fatalf("Truncate left %d pos, want %d", len(c.pos), keep)
 	}
-	// Truncate is a pure slice-header cut: the surviving codes are unchanged.
 	if c.kQ8[0].codes[0] == 0 && c.kQ8[0].scales[0] == 0 {
 		t.Log("note: first code/scale legitimately zero on this draw")
 	}
 }
 
-// TestQ8KVCacheEvictReencodesSurvivors proves the quant-aware Evict compacts packed
-// rows and re-RoPEs survivors to the same positions the f32 cache does. It evicts the
-// same middle span from an f32 and a q8 cache built from one seed, then compares each
-// surviving realized K/V row within the q8 codec's error bound — a survivor whose
-// position changed must land where the f32 path re-derived it, not where it started.
 func TestQ8KVCacheEvictReencodesSurvivors(t *testing.T) {
 	cfg := q8TestConfig()
 	f32c := NewKVCache(cfg)
@@ -221,15 +193,9 @@ func TestQ8KVCacheEvictReencodesSurvivors(t *testing.T) {
 			t.Fatalf("pos[%d]=%d, want %d", i, q8c.pos[i], i)
 		}
 	}
-	// The re-RoPE only rewrites survivors whose index changed (i >= 4). Positions 0..3
-	// are untouched by both paths; compare the moved survivors where re-encoding matters.
 	w := cfg.NumKVHeads * cfg.HeadDim
 	fk, fv := f32c.attentionRows(0)
 	qk, qv := q8c.attentionRows(0)
-	// The moved survivors are rows >= 4. Compare each moved row's realized q8 bytes
-	// against the f32 row the exact-evict path produced: relL2 within the codec's
-	// documented ~2% band proves the re-RoPE landed at the NEW position (a survivor
-	// left at its OLD rotation would be off by a full angle, far above the band).
 	var kSq, kRef, vSq, vRef float64
 	for j := 4; j < q8c.kvLen(0); j++ {
 		for i := j * w; i < (j+1)*w; i++ {
@@ -249,7 +215,6 @@ func TestQ8KVCacheEvictReencodesSurvivors(t *testing.T) {
 	t.Logf("post-evict moved-survivor relL2 vs f32: K=%.5f V=%.5f", kRel, vRel)
 }
 
-// TryEvictMust is a test-only wrapper that fails on the typed unsupported verdict.
 func (c *KVCache) TryEvictMust(t *testing.T, from, n int) int {
 	t.Helper()
 	removed, err := c.TryEvict(from, n)
@@ -259,10 +224,6 @@ func (c *KVCache) TryEvictMust(t *testing.T, from, n int) int {
 	return removed
 }
 
-// TestQ8KVCacheResidentBytesMatchKVVectorBytes is the honesty witness: the REALIZED
-// packed bytes for a cache equal the model.KVVectorBytes formula the planner charges
-// (per layer: f32 Kraw row + two symmetric q8_0 rows), not just budget math. It uses
-// the Qwen3.8-27B geometry (64 layers, 2 KV heads, head_dim 128).
 func TestQ8KVCacheResidentBytesMatchKVVectorBytes(t *testing.T) {
 	cfg := Config{NumLayers: 64, NumHeads: 40, NumKVHeads: 2, HeadDim: 128, HiddenSize: 5120, IntermediateSize: 17408, RopeTheta: 1e6}
 	c := NewKVCacheWithPrecision(cfg, KVPrecisionQ8_0)
@@ -275,7 +236,6 @@ func TestQ8KVCacheResidentBytesMatchKVVectorBytes(t *testing.T) {
 	if got := c.KVCacheResidentBytes(); got != want {
 		t.Fatalf("realized resident bytes = %d, want KVVectorBytes math %d", got, want)
 	}
-	// F32 fora comparison: realized q8 is ~2x denser.
 	f32 := NewKVCacheWithPrecision(cfg, KVPrecisionFP32)
 	appendSynthetic(t, f32, p, 3)
 	ratio := float64(f32.KVCacheResidentBytes()) / float64(c.KVCacheResidentBytes())
@@ -285,10 +245,6 @@ func TestQ8KVCacheResidentBytesMatchKVVectorBytes(t *testing.T) {
 	t.Logf("realized @%d tok: f32=%d B q8=%d B ratio=%.3f", p, f32.KVCacheResidentBytes(), c.KVCacheResidentBytes(), ratio)
 }
 
-// TestQ8KVCacheConvertToPrecisionReEncodes proves an already-populated f32 cache can
-// be re-realized at q8_0 in place (the reused/preserved-session path), preserving Len
-// and the attended rows within the codec bound, and that converting back to f32 gives
-// back the q8-dequantized values (no precision is fabricated).
 func TestQ8KVCacheConvertToPrecisionReEncodes(t *testing.T) {
 	cfg := q8TestConfig()
 	c := NewKVCache(cfg)
@@ -326,15 +282,10 @@ func TestQ8KVCacheConvertToPrecisionReEncodes(t *testing.T) {
 	}
 }
 
-// TestQ8KVCacheSupportedGeometryGate pins the arch gate: standard attention supports
-// the realized tier; the unsupported arches name a concrete reason so the agent
-// boundary can refuse instead of mixing f32 and packed rows.
 func TestQ8KVCacheSupportedGeometryGate(t *testing.T) {
 	if !q8TestConfig().SupportsQuantizedKVCache() {
 		t.Fatal("standard attention geometry must support the q8 KV cache")
 	}
-	// The MLA/MoE layout is reachable from ModelType alone, so this is a reliable
-	// synthetic trigger for the gate's refusal reason.
 	mla := Config{NumLayers: 4, NumKVHeads: 2, HeadDim: 32, NumHeads: 4, ModelType: "deepseek2"}
 	if mla.SupportsQuantizedKVCache() {
 		t.Fatal("MLA/MoE geometry must NOT support the realized q8 cache")
@@ -344,9 +295,6 @@ func TestQ8KVCacheSupportedGeometryGate(t *testing.T) {
 	}
 }
 
-// TestNewSessionWithKVPrecisionRealizesTier proves the session constructor carries the
-// tier through to the kernel-owned cache and records it, and that NewSession stays the
-// f32 default (byte-for-byte the historical session).
 func TestNewSessionWithKVPrecisionRealizesTier(t *testing.T) {
 	cfg := q8TestConfig()
 	m := &Model{Cfg: cfg}
@@ -362,10 +310,6 @@ func TestNewSessionWithKVPrecisionRealizesTier(t *testing.T) {
 	}
 }
 
-// TestQ8KVCache20480RealizedBytes reports the realized KV payload at the 20480-token
-// target for the two 27B geometries in play: the model's native config (2 KV heads)
-// and macfit's tier (4 KV heads). It asserts the realized q8 payload equals
-// KVVectorBytes math and logs the f32 comparison — the measured deliverable number.
 func TestQ8KVCache20480RealizedBytes(t *testing.T) {
 	const wantTokens = 20480
 	for _, g := range []struct {
@@ -374,13 +318,10 @@ func TestQ8KVCache20480RealizedBytes(t *testing.T) {
 	}{{"native-2kv", 2}, {"macfit-tier-4kv", 4}} {
 		cfg := Config{NumLayers: 64, NumHeads: 40, NumKVHeads: g.kvHeads, HeadDim: 128, HiddenSize: 5120, IntermediateSize: 17408, RopeTheta: 1e6}
 		dim := cfg.NumKVHeads * cfg.HeadDim
-		// Per token per layer: f32 Kraw + symmetric q8_0 K + q8_0 V.
 		q8PerTokenPerLayer := int64(dim)*4 + 2*KVVectorBytes(dim, KVPrecisionQ8_0)
 		f32PerTokenPerLayer := int64(dim) * 3 * 4
 		q8Total := q8PerTokenPerLayer * wantTokens * int64(cfg.NumLayers)
 		f32Total := f32PerTokenPerLayer * wantTokens * int64(cfg.NumLayers)
-		// Cross-check the formula against a cache that actually holds rows: realize one
-		// position and scale by wantTokens to confirm KVCacheResidentBytes matches.
 		c := NewKVCacheWithPrecision(cfg, KVPrecisionQ8_0)
 		appendSynthetic(t, c, 1, 9)
 		measuredPerToken := c.KVCacheResidentBytes()

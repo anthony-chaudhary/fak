@@ -16,7 +16,6 @@ func TestLMHeadSampledRowFloor(t *testing.T) {
 	m := NewSynthetic(cfg)
 	prompts := [][]int{{2, 5, 11, 23}, {3, 7, 13, 29}}
 
-	// Forward is the explicit evaluation API: it intentionally projects every token row.
 	fullEval := m.Forward(prompts[0])
 	if got, want := len(fullEval.Logits), promptLen; got != want {
 		t.Fatalf("Forward logits rows = %d, want full sequence %d", got, want)
@@ -27,8 +26,6 @@ func TestLMHeadSampledRowFloor(t *testing.T) {
 		}
 	}
 
-	// PrefillEach is the autoregressive API: for B prompts of P tokens it may expose only
-	// B sampled terminal rows, never the B*P full-sequence panel.
 	sampledPrefill := m.NewBatchSession(batch).PrefillEach(prompts)
 	if got, want := len(sampledPrefill), batch; got != want {
 		t.Fatalf("PrefillEach logits rows = %d, want sampled batch %d", got, want)
@@ -82,8 +79,6 @@ func TestLMHeadSampledRowFloor(t *testing.T) {
 		0, 1, 1,
 	}
 
-	// Preserve the explicit evaluation path: opting into full-sequence mode reproduces
-	// the historical [sequence,vocab] projection, including the original hidden backing.
 	fullRows, err := selectLMHeadProjectionRows(nil, hidden, hiddenSize, nil, lmHeadProjectFullSequence)
 	if err != nil {
 		t.Fatal(err)
@@ -97,8 +92,6 @@ func TestLMHeadSampledRowFloor(t *testing.T) {
 		t.Fatalf("full-sequence logits length = %d, want %d", got, want)
 	}
 
-	// Autoregressive prefill admits only designated query rows. Their logits must remain
-	// bit-identical to the corresponding rows of the full projection.
 	sampledRows, err := selectLMHeadProjectionRows(nil, hidden, hiddenSize, []int{1, 3}, lmHeadProjectSampledRows)
 	if err != nil {
 		t.Fatal(err)
@@ -121,10 +114,6 @@ func TestLMHeadSampledRowFloor(t *testing.T) {
 		}
 	}
 
-	// The production failure geometry must select one row before vocabulary projection:
-	// 8,192 hidden rows at a 248,320 vocabulary would be 3.79 GiB as fp16, while one
-	// sampled row is below the issue's 10 MiB ceiling. This check never allocates the
-	// forbidden full logits panel.
 	const chunkRows, largeVocab = 8192, 248320
 	largeHidden := make([]float32, chunkRows)
 	oneRow, err := selectLMHeadProjectionRows(nil, largeHidden, 1, []int{chunkRows - 1}, lmHeadProjectSampledRows)

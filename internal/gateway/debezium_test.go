@@ -7,9 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/journal"
 )
 
-// TestToDebezium_Mutation is the golden test for a coherence-bus mutation: op="u",
-// the typed payload in `after`, `before` null, and ts_ms=0 (the bus is not
-// wall-clock stamped). The exact JSON is pinned so a shape/tag drift fails loudly.
 func TestToDebezium_Mutation(t *testing.T) {
 	ev := CoherenceEvent{
 		Kind:       "mutation",
@@ -24,10 +21,6 @@ func TestToDebezium_Mutation(t *testing.T) {
 	assertGoldenJSON(t, ToDebezium(ev), golden)
 }
 
-// TestToDebezium_Revocation is the golden test for a tombstone: op="d", the
-// refuted witness (the delete key) in `before`, `after` null. This is the
-// honesty rung — a delete carries the real revoked identity, never a fabricated
-// after-image.
 func TestToDebezium_Revocation(t *testing.T) {
 	ev := CoherenceEvent{
 		Kind:       "revocation",
@@ -41,10 +34,6 @@ func TestToDebezium_Revocation(t *testing.T) {
 	assertGoldenJSON(t, ToDebezium(ev), golden)
 }
 
-// TestRowToDebezium is the golden test for a durable journal row: op="c" (an
-// append to the immutable ledger is a genuine insert), a REAL ts_ms sourced from
-// Row.TSUnixNano (ns → ms), and the chain hashes carried so a sink can verify the
-// ledger. This is the ts_ms-honesty contrast with the un-stamped coherence bus.
 func TestRowToDebezium(t *testing.T) {
 	r := journal.Row{
 		Seq:        9,
@@ -62,10 +51,6 @@ func TestRowToDebezium(t *testing.T) {
 	assertGoldenJSON(t, RowToDebezium(r), golden)
 }
 
-// assertGoldenJSON marshals got and compares it byte-for-byte to want. Field
-// order matters: Go marshals struct fields in declaration order, so the golden
-// string doubles as a wire-shape lock (the Debezium envelope key order a sink
-// sees).
 func assertGoldenJSON(t *testing.T, got DebeziumEnvelope, want string) {
 	t.Helper()
 	b, err := json.Marshal(got)

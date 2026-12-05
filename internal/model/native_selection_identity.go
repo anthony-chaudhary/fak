@@ -9,8 +9,6 @@ import (
 )
 
 const (
-	// NativeSelectionIdentitySchemaV1 fixes the functional axes covered by the
-	// first native kernel-selection identity contract.
 	NativeSelectionIdentitySchemaV1 = "fak.kernel-selection/v1"
 
 	NativeSelectionQuantizationF32   = "F32"
@@ -20,9 +18,6 @@ const (
 	NativeSelectionQuantizationPQ2_0 = "PQ2_0"
 )
 
-// NativeSelectionIdentity is the decoded, versioned functional identity of one
-// resolved native execution path. ModelRef is the planner-visible model
-// reference; it is deliberately not a content-derived artifact digest.
 type NativeSelectionIdentity struct {
 	Schema              string `json:"schema"`
 	ModelRef            string `json:"model_ref"`
@@ -34,9 +29,6 @@ type NativeSelectionIdentity struct {
 	Q4KGateUpOutputSlab bool   `json:"q4k_gate_up_output_slab"`
 }
 
-// CanonicalJSON returns the stable v1 encoding used by Digest. The fixed struct
-// is intentional: maps and reflection-discovered fields would make identity
-// ordering and schema membership implicit.
 func (id NativeSelectionIdentity) CanonicalJSON() ([]byte, error) {
 	if err := id.Validate(); err != nil {
 		return nil, err
@@ -54,8 +46,6 @@ func (id NativeSelectionIdentity) Digest() (string, error) {
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
-// Validate rejects incomplete or contradictory identities instead of issuing a
-// stable digest for an execution envelope the planner could not have selected.
 func (id NativeSelectionIdentity) Validate() error {
 	if id.Schema != NativeSelectionIdentitySchemaV1 {
 		return fmt.Errorf("kernel selection identity schema %q: want %q", id.Schema, NativeSelectionIdentitySchemaV1)

@@ -7,15 +7,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Experimental cold-prefill readback grouping. Scalar remains the default;
-// fewer API reads are not evidence of a hardware throughput improvement.
 const v41SumReadbackRows = 8
 
 var v41PrefillSumReadback atomic.Bool
 
-// SetV41PrefillSumReadback configures the opt-in, eight-row cold-prefill sum
-// readback experiment. Configure before serving requests. False (the default)
-// preserves scalar reads; model/backend eligibility still gates true.
 func SetV41PrefillSumReadback(enabled bool) { v41PrefillSumReadback.Store(enabled) }
 
 // A recovered legacy panic(nil) still fails; Goexit never returns here.
@@ -53,10 +48,6 @@ func (o *v41RoutedOutputOwner) sumReadbackGroups(picks [][]routePick, outputs []
 	return nil
 }
 
-// Keep every accumulator and uploaded/retained operand live through the one
-// read. A later recording failure first resolves the earlier complete rows.
-// Temporary and retained cleanup is ordered by token; it cannot hide an earlier
-// result failure. No selected failure retries arithmetic or falls back to host.
 func (o *v41RoutedOutputOwner) sumReadbackCohort(first int, picks [][]routePick, outputs [][][]float32) (result [][]float32, cause error) {
 	s, width := o.session, o.width
 	invalid := v41ExpertOperationErr(o.layer, "sum", errV41ExpertResult)
@@ -84,8 +75,6 @@ func (o *v41RoutedOutputOwner) sumReadbackCohort(first int, picks [][]routePick,
 				faultStage = *stage
 			}
 		}
-		// Schedule all row cleanups before any backend Free. Even Goexit runs
-		// every scheduled release; the outer incomplete guard retires afterward.
 		defer func() {
 			*stage = "cleanup"
 			func() {

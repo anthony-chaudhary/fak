@@ -11,8 +11,6 @@ import (
 	"time"
 )
 
-// DefaultMaxKVReceipts bounds the in-memory neutral KV receipt ring buffer so
-// long-lived multi-tenant serving cannot grow unboundedly.
 const DefaultMaxKVReceipts = 4096
 
 // KVReceiptOutcome classifies a neutral KV reuse, charge, eviction, or refusal event.
@@ -39,9 +37,6 @@ var allKVReceiptOutcomes = []KVReceiptOutcome{
 	KVOutcomeReused,
 }
 
-// TenantScopeRef derives a deterministic, domain-separated SHA-256 pseudonym
-// ("t_<24hex>") for a tenant identifier so raw tenant credentials, bearer tokens,
-// or secrets are never embedded in receipts or exported metrics labels.
 func TenantScopeRef(tenant string) string {
 	if strings.TrimSpace(tenant) == "" {
 		return ""
@@ -53,9 +48,6 @@ func TenantScopeRef(tenant string) string {
 	return "t_" + hex.EncodeToString(sum[:12])
 }
 
-// KVReceipt is a neutral, secret-free record of a KV/prefix reuse, charge,
-// quota eviction, or contention refusal event. Neither raw tenant credentials
-// nor prompt payloads are stored.
 type KVReceipt struct {
 	Seq           uint64           `json:"seq"`
 	TenantRef     string           `json:"tenant_ref"`
@@ -79,8 +71,6 @@ type TenantKVOccupancy struct {
 	UtilizationRatio float64 `json:"utilization_ratio"`
 }
 
-// TenantKVMetrics aggregates neutral KV reuse/charge totals, contention counters,
-// and per-tenant occupancy for the Prometheus metrics surface.
 type TenantKVMetrics struct {
 	ReceiptsByOutcome   map[KVReceiptOutcome]int64 `json:"receipts_by_outcome"`
 	ReusedBytesTotal    int64                      `json:"reused_bytes_total"`
@@ -92,8 +82,6 @@ type TenantKVMetrics struct {
 	Tenants             []TenantKVOccupancy        `json:"tenants,omitempty"`
 }
 
-// WritePrometheus writes canonical Prometheus text-format metrics for neutral KV
-// receipts, per-tenant occupancy, and quota/isolation contention counters.
 func (m TenantKVMetrics) WritePrometheus(w io.Writer) {
 	if w == nil {
 		return
@@ -171,8 +159,6 @@ func (m TenantKVMetrics) PrometheusMetrics() string {
 	return b.String()
 }
 
-// KVReceiptLedger is a bounded, concurrency-safe ring buffer of neutral KVReceipts
-// paired with monotonic cumulative receipt and contention counters.
 type KVReceiptLedger struct {
 	mu                  sync.RWMutex
 	maxReceipts         int
@@ -243,8 +229,6 @@ func (l *KVReceiptLedger) Record(r KVReceipt) KVReceipt {
 	return r
 }
 
-// RecordQuotaPressure increments the quota-pressure contention counter when an
-// admission encounters a tenant's byte ceiling (whether resolved via eviction or refusal).
 func (l *KVReceiptLedger) RecordQuotaPressure() {
 	if l == nil {
 		return

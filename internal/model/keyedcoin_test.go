@@ -24,24 +24,14 @@ func TestKeyedUniformLegacyVectors(t *testing.T) {
 	}
 }
 
-// keyedSampler is the per-request RNG-identity capability #13146 requires,
-// expressed as an interface so this file COMPILES against the parent commit as
-// well as the fix: every post-fix symbol is reached through a method on this
-// interface rather than a direct call. On the parent the type assertion fails
-// (red); at the fix it holds (green).
-//
-// Domains are passed as plain uint64 so this file never names the post-fix
-// DomainTag type (which would break the parent build).
 type keyedSampler interface {
 	SetRequestKey(requestID string)
 	KeyedOn() bool
 	VerifyDraftSequenceKeyed(draftTokens []int, pTargets, pDrafts [][]float32) DraftVerificationResult
 	VerifyTokenKeyedU(token int, pTarget, pDraft []float32, domain uint64, step int) TokenVerificationResult
-	// KeyedStep returns the keyed draw at (domain, step) for the armed request.
 	KeyedStepU(domain uint64, step int) (float32, bool)
 }
 
-// keyedRequest arms a request key through the interface.
 func keyedRequest(t *testing.T, s *RejectionSampler, requestID string) keyedSampler {
 	t.Helper()
 	ks, ok := any(s).(keyedSampler)
@@ -55,27 +45,12 @@ func keyedRequest(t *testing.T, s *RejectionSampler, requestID string) keyedSamp
 	return ks
 }
 
-// Domain ordinals, mirrored locally so the test file does not reference the
-// post-fix DomainTag constants directly.
 const (
 	domAccept uint64 = 0x1
 	domBonus  uint64 = 0x2
 	domResid  uint64 = 0x3
 )
 
-// The tests in this file are written to COMPILE against the parent commit as
-// well as the fix, so the mandatory red-then-green symptom witness (#13146) can
-// build the parent tree and observe the defect. The per-request keyed coin is
-// reached through the keyedSampler interface assertion (declared in
-// qwen_mtp_seed_test.go) rather than a direct call, so the parent tree still
-// compiles and the capability tests fail at RUNTIME there instead of at build.
-
-// TestKeyedAcceptedTokensSlotInvariant proves the keyed accept/bonus/residual
-// coin stream is a function of the request identity only -- never the physical
-// batch slot. Two samplers with unseeded/nondeterministic randSource but the SAME
-// request key must produce byte-identical DraftVerificationResult, which is what
-// makes preemption/re-admission reproducible. A different key must differ, so the
-// assertion is not vacuous.
 func TestKeyedAcceptedTokensSlotInvariant(t *testing.T) {
 	draftTokens := []int{1, 2, 3}
 	pTargets := [][]float32{
@@ -110,7 +85,6 @@ func TestKeyedAcceptedTokensSlotInvariant(t *testing.T) {
 		t.Fatalf("reject fixture result = %+v, want AcceptedCount 1 / RejectedAt 1", resA)
 	}
 
-	// All-accepted path: the keyed bonus draw must also be slot-invariant.
 	allA := runKeyed("req-abc", pTargets)
 	allB := runKeyed("req-abc", pTargets)
 	if !reflect.DeepEqual(allA, allB) {
@@ -120,7 +94,6 @@ func TestKeyedAcceptedTokensSlotInvariant(t *testing.T) {
 		t.Fatalf("all-accepted result = %+v, want 3 accepted / RejectedAt -1", allA)
 	}
 
-	// Non-vacuity: a different request key must diverge at some bounded step.
 	ksA := keyedRequest(t, NewRejectionSampler(nil), "req-abc")
 	uA, okA := ksA.KeyedStepU(domAccept, 0)
 	ksX := keyedRequest(t, NewRejectionSampler(nil), "req-xyz")
@@ -132,11 +105,9 @@ func TestKeyedAcceptedTokensSlotInvariant(t *testing.T) {
 		t.Fatal("two distinct request keys produced the same coin at step 0")
 	}
 
-	// An unarmed sampler must not report a keyed stream.
 	if ks, ok := any(NewRejectionSampler(nil)).(keyedSampler); ok && ks.KeyedOn() {
 		t.Fatal("fresh sampler reported KeyedOn() == true")
 	}
-	// Arming then clearing restores the legacy path.
 	clr := keyedRequest(t, NewRejectionSampler(nil), "req-clear")
 	if !clr.KeyedOn() {
 		t.Fatal("armed sampler reported KeyedOn() == false")
@@ -147,9 +118,6 @@ func TestKeyedAcceptedTokensSlotInvariant(t *testing.T) {
 	}
 }
 
-// TestKeyedRequestsDoNotCorrelate proves two co-resident requests that share
-// every distribution but differ only in request id draw decorrelated accept
-// coins, while each individual stream stays uniform enough.
 func TestKeyedRequestsDoNotCorrelate(t *testing.T) {
 	const trials = 20000
 	const alpha = 0.5
@@ -199,9 +167,6 @@ func TestKeyedRequestsDoNotCorrelate(t *testing.T) {
 	}
 }
 
-// TestKeyedUniformRangeAndDomains pins the structural invariants the design
-// relies on: every draw lands in [0,1), and the three domains never collide on
-// the same (request, step).
 func TestKeyedUniformRangeAndDomains(t *testing.T) {
 	for step := 0; step < 1024; step++ {
 		ks := keyedRequest(t, NewRejectionSampler(nil), "req-range")
@@ -260,10 +225,6 @@ func TestKeyedUniform64TargetSampleContract(t *testing.T) {
 	}
 }
 
-// TestKeyedSingleTokenResidualsDoNotCollide proves the single-token keyed
-// residual draw is keyed on the rejected token identity, not a fixed step 0, so
-// two distinct rejections under one request do not share a residual coin. It
-// also re-proves reproducibility for the single-token path.
 func TestKeyedSingleTokenResidualsDoNotCollide(t *testing.T) {
 	c0 := residualCoin(t, "req-resid", 0)
 	c1 := residualCoin(t, "req-resid", 1)
@@ -275,8 +236,6 @@ func TestKeyedSingleTokenResidualsDoNotCollide(t *testing.T) {
 	}
 }
 
-// residualCoin drives a forced rejection for the given draft token under the
-// named request and returns the residual replacement draw's observable index.
 func residualCoin(t *testing.T, requestID string, token int) int {
 	t.Helper()
 	ks := keyedRequest(t, NewRejectionSampler(nil), requestID)

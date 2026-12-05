@@ -21,8 +21,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/runtimeobs"
 )
 
-// debugRetainedReleaseVars is sampled only on an explicitly opted-in debug scrape. The observation
-// interval bounds the query; it is not a request/session completion receipt.
 type debugRetainedReleaseVars struct {
 	StartedAt   time.Time `json:"started_at"`
 	CompletedAt time.Time `json:"completed_at"`
@@ -31,146 +29,66 @@ type debugRetainedReleaseVars struct {
 }
 
 type debugVarsResponse struct {
-	RuntimeSnapshot  *debugRuntimeSnapshot      `json:"runtime_snapshot,omitempty"`
-	RetainedRelease  *debugRetainedReleaseVars  `json:"retained_release,omitempty"`
-	Gateway          debugGatewayVars           `json:"gateway"`
-	Runtime          debugRuntimeVars           `json:"runtime"`
-	Kernel           debugKernelVars            `json:"kernel"`
-	Inference        debugInferenceVars         `json:"inference"`
-	Upstream         debugUpstreamVars          `json:"upstream"`
-	VCache           *debugVCacheVars           `json:"vcache,omitempty"`
-	CacheAttribution *debugCacheAttributionVars `json:"cache_attribution,omitempty"`
-	ManagedCache     *debugManagedCacheVars     `json:"managed_cache,omitempty"`
-	TokenSavings     debugTokenSavingsVars      `json:"token_savings"`
-	// ShrinkLevers is the #5493 prompt-shrink-lever posture: which of the three levers are
-	// configured ON, and which of those the wire this gateway actually built can run. It sits
-	// beside ManagedCache because it answers the same class of question for a different lever
-	// family — configured-vs-live — and because the three levers it covers are the ones whose
-	// silent inertness on a self-hosted wire would otherwise be read as a verdict on the
-	// kernel. Omitted when no lever is configured on. See shrink_lever_live.go.
+	RuntimeSnapshot  *debugRuntimeSnapshot          `json:"runtime_snapshot,omitempty"`
+	RetainedRelease  *debugRetainedReleaseVars      `json:"retained_release,omitempty"`
+	Gateway          debugGatewayVars               `json:"gateway"`
+	Runtime          debugRuntimeVars               `json:"runtime"`
+	Kernel           debugKernelVars                `json:"kernel"`
+	Inference        debugInferenceVars             `json:"inference"`
+	Upstream         debugUpstreamVars              `json:"upstream"`
+	VCache           *debugVCacheVars               `json:"vcache,omitempty"`
+	CacheAttribution *debugCacheAttributionVars     `json:"cache_attribution,omitempty"`
+	ManagedCache     *debugManagedCacheVars         `json:"managed_cache,omitempty"`
+	TokenSavings     debugTokenSavingsVars          `json:"token_savings"`
 	ShrinkLevers     *debugShrinkLeverVars          `json:"shrink_levers,omitempty"`
 	VCacheFamilies   *debugVCacheFamiliesVars       `json:"vcache_families,omitempty"`
 	VCacheGovernor   []vcacheGovernorDecisionRecord `json:"vcache_governor_journal,omitempty"`
 	VCacheGovQuality *vcacheGovernorQualityVars     `json:"vcache_governor_quality,omitempty"`
 	VCacheWarmth     []vcacheWarmthDemotionRecord   `json:"vcache_warmth_demotions,omitempty"`
 	ModelLoad        *debugModelLoadVars            `json:"model_load,omitempty"`
-	// Startup is the named, structured home for one-shot boot state. It keeps the
-	// timeline, model-load detail, and startup messages queryable after readiness;
-	// legacy model_load/startup_report fields remain during migration.
-	Startup       debugStartupVars        `json:"startup"`
-	KVMemory      *debugKVMemoryVars      `json:"kv_memory,omitempty"`
-	RequestMemory *debugRequestMemoryVars `json:"request_memory,omitempty"`
-	// MemoryPlanDiff is the planner-vs-allocation-ledger diff taken after the first
-	// prefill (phase "first_prefill"); omitted until one is observed.
-	MemoryPlanDiff *compute.MemoryPlanLedgerDiff `json:"memory_plan_diff,omitempty"`
-	// MoEResidency is what a serve that declared an expert budget paid to keep the top-k
-	// activated experts resident (R6, #5617). Omitted unless some request actually engaged a
-	// routed-expert ring, so its absence means "not engaged" rather than "engaged, cost zero".
-	MoEResidency *debugMoEResidencyVars `json:"moe_residency,omitempty"`
-	// RequestAdmission is the LAST admission decision for the most recent live trace, joined
-	// to the LAST native phase observed for that SAME trace (#13120). It is a one-trace view,
-	// never the whole decision ring: a per-trace Prometheus series would be unbounded
-	// cardinality, so this rides the JSON debug front door instead. Omitted when neither
-	// producer is present (a proxy/mock serve), never rendered as a fabricated zero.
-	RequestAdmission *debugRequestAdmissionVars `json:"request_admission,omitempty"`
-	Sessions         []debugSessionVars         `json:"sessions,omitempty"`
-	Assumptions      []SessionAssumption        `json:"assumptions,omitempty"`
-	ContextQueries   []ContextQueryAuditRecord  `json:"context_queries,omitempty"`
-	// Endpoints is the live accounts+nodes block — which Claude seats and which serving
-	// nodes THIS session is using (fak guard's status area). Nil/omitted unless the host
-	// set a provider (SetSessionEndpointsProvider) that has something to report.
-	Endpoints *SessionEndpoints `json:"endpoints,omitempty"`
-	// Adjudication is the verdict roll-up (the same AdjudicationSummary the guard exit
-	// summary folds): tally + by-reason + compaction/tool-prune/deny-all — promoted here
-	// so the live pane shows what the kernel blocked/repaired/quarantined instead of the
-	// vacuous kernel.Counters (which the Decide proxy never increments). Omitted on a
-	// cold gateway that has decided nothing.
-	Adjudication *AdjudicationSummary `json:"adjudication,omitempty"`
-	// Harness is the live harness-resource block (kernel/agent CPU/RSS/IO/net) — the
-	// /debug/vars twin of the /metrics-only fak_harness_* family, so the pane can show
-	// live what the exit summary prints. Nil/omitted until the host samples a session.
-	Harness *SessionHarness `json:"harness,omitempty"`
-	// Fleet is the live cross-MACHINE fleet aggregate — how many operator boxes published
-	// snapshots, the stale/action split, and rolled-up totals — so the pane shows the
-	// fleet-of-machines health beside the session-local blocks. Nil/omitted unless the
-	// host set a provider (SetSessionFleetProvider) that reports a non-empty fleet.
-	Fleet *SessionFleet `json:"fleet,omitempty"`
-	// StartupReport is the full human-readable startup report the host recorded at boot
-	// (fak guard's banner + hook/auth notes) — what `fak info --startup` prints when an
-	// attended launch kept the terminal banner compact. Omitted when the host set none.
-	StartupReport string `json:"startup_report,omitempty"`
-	// Watchdog is the process-global resume/heal watchdog counter surface (#3803): tick
-	// count, per-verdict action mix, autoheal-result mix, witnessed post-resume progress,
-	// and the last folded monitor/rollup health. Because these are expvars incremented at
-	// the point of decision, this block reflects whatever watchdog/autoheal work ran IN THIS
-	// process (the in-guard autoheal path fills it directly). Omitted on a cold process that
-	// has recorded no watchdog signal at all.
-	Watchdog *resumemetrics.Snapshot `json:"watchdog,omitempty"`
-	Metrics  debugMetricsVars        `json:"metrics"`
+	Startup          debugStartupVars               `json:"startup"`
+	KVMemory         *debugKVMemoryVars             `json:"kv_memory,omitempty"`
+	RequestMemory    *debugRequestMemoryVars        `json:"request_memory,omitempty"`
+	MemoryPlanDiff   *compute.MemoryPlanLedgerDiff  `json:"memory_plan_diff,omitempty"`
+	MoEResidency     *debugMoEResidencyVars         `json:"moe_residency,omitempty"`
+	RequestAdmission *debugRequestAdmissionVars     `json:"request_admission,omitempty"`
+	Sessions         []debugSessionVars             `json:"sessions,omitempty"`
+	Assumptions      []SessionAssumption            `json:"assumptions,omitempty"`
+	ContextQueries   []ContextQueryAuditRecord      `json:"context_queries,omitempty"`
+	Endpoints        *SessionEndpoints              `json:"endpoints,omitempty"`
+	Adjudication     *AdjudicationSummary           `json:"adjudication,omitempty"`
+	Harness          *SessionHarness                `json:"harness,omitempty"`
+	Fleet            *SessionFleet                  `json:"fleet,omitempty"`
+	StartupReport    string                         `json:"startup_report,omitempty"`
+	Watchdog         *resumemetrics.Snapshot        `json:"watchdog,omitempty"`
+	Metrics          debugMetricsVars               `json:"metrics"`
 }
 
-// debugInferenceVars surfaces the model-generation throughput the kernel/vDSO counters
-// structurally cannot show on a pure chat/proxy workload (they stay 0 — no syscall, no
-// fast-path lookup), so an operator watching the panel sees real decode work instead of
-// a dead-looking "submits 0". The two rates separate the cold prefill that dominates a
-// slow FIRST request (PrefillTokensPerSecond) from steady-state generation
-// (DecodeTokensPerSecond); both are measured only over the streaming turns that could
-// observe a first-token boundary (TTFTTurns), so they never blend a measured turn with a
-// buffered one. InflightMaxAgeSeconds is the oldest in-flight request's age — the
-// hung/slow-request detector the completion histograms cannot show until a request ends.
 type debugInferenceVars struct {
-	Turns                  uint64  `json:"turns"`
-	PromptTokens           uint64  `json:"prompt_tokens"`
-	CompletionTokens       uint64  `json:"completion_tokens"`
-	DurationSeconds        float64 `json:"duration_seconds"`
-	OutputTokensPerSecond  float64 `json:"output_tokens_per_second"`
-	TTFTTurns              uint64  `json:"ttft_turns"`
-	PrefillSeconds         float64 `json:"prefill_seconds"`
-	MeanTTFTSeconds        float64 `json:"mean_ttft_seconds"`
-	PrefillTokensPerSecond float64 `json:"prefill_tokens_per_second"`
-	DecodeTokensPerSecond  float64 `json:"decode_tokens_per_second"`
-	InflightMaxAgeSeconds  float64 `json:"inflight_max_age_seconds"`
-	// V41GroupedPaths are the process-global v41 grouped-projection path counters
-	// (union vs historical vs per-row matmul, plus union decline reasons). Rendered
-	// as inference.v41_grouped_paths so a live serve shows them without expvar.
-	V41GroupedPaths map[string]int64 `json:"v41_grouped_paths,omitempty"`
+	Turns                  uint64           `json:"turns"`
+	PromptTokens           uint64           `json:"prompt_tokens"`
+	CompletionTokens       uint64           `json:"completion_tokens"`
+	DurationSeconds        float64          `json:"duration_seconds"`
+	OutputTokensPerSecond  float64          `json:"output_tokens_per_second"`
+	TTFTTurns              uint64           `json:"ttft_turns"`
+	PrefillSeconds         float64          `json:"prefill_seconds"`
+	MeanTTFTSeconds        float64          `json:"mean_ttft_seconds"`
+	PrefillTokensPerSecond float64          `json:"prefill_tokens_per_second"`
+	DecodeTokensPerSecond  float64          `json:"decode_tokens_per_second"`
+	InflightMaxAgeSeconds  float64          `json:"inflight_max_age_seconds"`
+	V41GroupedPaths        map[string]int64 `json:"v41_grouped_paths,omitempty"`
 }
 
-// debugUpstreamVars mirrors the upstream-error /metrics families into /debug/vars so live
-// operator panes can show provider/API incidents without scraping Prometheus text.
 type debugUpstreamVars struct {
-	ErrorsByKind map[string]uint64 `json:"errors_by_kind"`
-	Retries      uint64            `json:"retries"`
-	// RetryWaitSeconds is the accumulated wall-clock the backoff loop slept between
-	// those retries — the time twin of Retries, so a live pane can show how much of
-	// the session's slowness was provider pushback fak absorbed.
-	RetryWaitSeconds     float64           `json:"retry_wait_seconds"`
-	AuthRefreshByOutcome map[string]uint64 `json:"auth_refresh_by_outcome"`
-	// ForbiddenRetryByOutcome mirrors the 403 transient-recovery family: recovered (a
-	// bounded retry cleared a transient abuse/capacity gate) vs exhausted (a permanent
-	// entitlement 403 surfaced). The permission-flap twin of AuthRefreshByOutcome.
-	ForbiddenRetryByOutcome map[string]uint64 `json:"forbidden_retry_by_outcome"`
-	// AccountFailoverByOutcome mirrors the account-scoped failover family: recovered (a
-	// 403/402 named this credential's org/region/billing as walled and a permitted sibling
-	// account was adopted so the walled turn completed in place — a heal re-login cannot do)
-	// vs exhausted (no permitted sibling existed and the account-scoped denial surfaced). The
-	// org-OAuth-disabled twin of ForbiddenRetryByOutcome — its "recovered" count is the number
-	// of sessions auto-switched off a walled account instead of dying on a futile /login.
+	ErrorsByKind             map[string]uint64 `json:"errors_by_kind"`
+	Retries                  uint64            `json:"retries"`
+	RetryWaitSeconds         float64           `json:"retry_wait_seconds"`
+	AuthRefreshByOutcome     map[string]uint64 `json:"auth_refresh_by_outcome"`
+	ForbiddenRetryByOutcome  map[string]uint64 `json:"forbidden_retry_by_outcome"`
 	AccountFailoverByOutcome map[string]uint64 `json:"account_failover_by_outcome"`
-	// LastForbiddenDetail is a SCRUBBED, bounded snapshot of the most recent PERSISTENT 403's
-	// upstream body — the one operator-side signal that tells org-disabled apart from
-	// model-not-permitted apart from an abuse gate, which the 2026-07-03 gem8 storm proved was
-	// lost (the raw body never crosses to the client per #82/#346, and nothing recorded it for
-	// the operator). This surface is loopback-only, so the body stays operator-side; it is run
-	// through the same secret scrubber the logs use before it is stored, and empty until a
-	// persistent 403 lands.
-	LastForbiddenDetail string `json:"last_forbidden_detail,omitempty"`
-	// ProviderExtraBodySet reports whether the live HTTP upstream planner carries a
-	// provider-specific extra request body. ProviderExtraBodyKeys carries only the
-	// top-level keys, never values, so an operator can verify a Qwen/vLLM/SGLang tuning
-	// posture without leaking raw request config.
-	ProviderExtraBodySet  bool     `json:"provider_extra_body_set"`
-	ProviderExtraBodyKeys []string `json:"provider_extra_body_keys,omitempty"`
+	LastForbiddenDetail      string            `json:"last_forbidden_detail,omitempty"`
+	ProviderExtraBodySet     bool              `json:"provider_extra_body_set"`
+	ProviderExtraBodyKeys    []string          `json:"provider_extra_body_keys,omitempty"`
 }
 
 type debugGatewayVars struct {
@@ -186,30 +104,20 @@ type debugGatewayVars struct {
 }
 
 type debugRuntimeVars struct {
-	GoVersion    string          `json:"go_version"`
-	GOOS         string          `json:"goos"`
-	GOARCH       string          `json:"goarch"`
-	NumCPU       int             `json:"num_cpu"`
-	GOMAXPROCS   int             `json:"gomaxprocs"`
-	NumGoroutine int             `json:"num_goroutine"`
-	Memory       debugMemoryVars `json:"memory"`
-	// GoRuntime is the typed runtime/metrics receipt (#10182): scheduler
-	// states and latency, GC cycles/CPU/pauses, and memory split into Go heap
-	// vs runtime-mapped vs process RSS. Unreadable axes are JSON null and named
-	// in go_runtime.unavailable. Diff two scrapes with runtimeobs.Diff.
-	GoRuntime runtimeobs.Receipt `json:"go_runtime"`
+	GoVersion    string             `json:"go_version"`
+	GOOS         string             `json:"goos"`
+	GOARCH       string             `json:"goarch"`
+	NumCPU       int                `json:"num_cpu"`
+	GOMAXPROCS   int                `json:"gomaxprocs"`
+	NumGoroutine int                `json:"num_goroutine"`
+	Memory       debugMemoryVars    `json:"memory"`
+	GoRuntime    runtimeobs.Receipt `json:"go_runtime"`
 }
 
-// goRuntimeCollector is process-global because runtime/metrics are: every
-// Server in the process reports one epoch and a monotonic seq, so successive
-// /debug/vars scrapes are Diff-able.
 var goRuntimeCollector = sync.OnceValue(func() *runtimeobs.Collector {
 	return runtimeobs.New(runtimeobs.WithRSSReader(selfRSSReader(runtime.GOOS)))
 })
 
-// selfRSSReader returns the current-RSS reader for Linux /proc, Windows working
-// set, or Darwin Mach resident_size. Unsupported builds return nil, which the
-// receipt names no_reader, so read_failed means a reader exists and failed.
 func selfRSSReader(goos string) func() (uint64, bool) {
 	switch goos {
 	case "linux", "windows":
@@ -241,20 +149,7 @@ type debugMemoryVars struct {
 	LastGCUnixNano  uint64 `json:"last_gc_unix_nano"`
 	NumGC           uint32 `json:"num_gc"`
 
-	// The three below are DERIVED, and they are the ones that catch an allocation
-	// blowup. Raw MemStats were already published here and still did not surface
-	// the session-ledger O(n^2): Alloc looks unremarkable between collections and
-	// heap_objects stays LOW precisely when the problem is a few enormous buffers.
-	//
-	// AllocBytesPerSec is the cumulative allocation RATE since boot. A healthy
-	// proxy turn allocates a few MB; the ledger bug ran at ~484 MB/s sustained
-	// (1.19 TB in 41 min on one guard). Rate is the tell that a per-turn cost has
-	// gone superlinear.
 	AllocBytesPerSec uint64 `json:"alloc_bytes_per_sec"`
-	// PeakHeapSysBytes is the high-water mark of heap memory taken from the OS.
-	// Sawtooth RSS means an instantaneous sample almost never catches the peak,
-	// which is exactly the number that decides whether this process is why the
-	// machine is swapping.
 	PeakHeapSysBytes uint64 `json:"peak_heap_sys_bytes"`
 	// PeakAllocBytes is the high-water mark of live heap.
 	PeakAllocBytes uint64 `json:"peak_alloc_bytes"`
@@ -280,9 +175,6 @@ func newDebugMemoryVars(mem *runtime.MemStats) debugMemoryVars {
 	}
 }
 
-// memoryWatermarks tracks the high-water marks MemStats itself does not keep.
-// Sampled on each /debug/vars read (the info pane polls every 2s), which is
-// frequent enough to catch a sawtooth's crest and costs nothing when nobody looks.
 type memoryWatermarks struct {
 	bootUnixNano int64
 	peakHeapSys  atomic.Uint64
@@ -291,8 +183,6 @@ type memoryWatermarks struct {
 
 var procMemory = memoryWatermarks{bootUnixNano: time.Now().UnixNano()}
 
-// observe folds one MemStats sample into the watermarks and returns the derived
-// fields. Monotonic maxima via CAS: concurrent readers race benignly.
 func (m *memoryWatermarks) observe(ms *runtime.MemStats) (perSec, peakSys, peakAlloc uint64) {
 	for {
 		old := m.peakHeapSys.Load()
@@ -356,15 +246,11 @@ type debugModelLoadVars struct {
 	MemoryCapacities    []debugModelLoadCapacityVars   `json:"memory_capacities,omitempty"`
 	MemoryFit           []debugMemoryFitVars           `json:"memory_fit,omitempty"`
 	MemoryHeadroomRatio float64                        `json:"memory_headroom_ratio,omitempty"`
-	// FitConfirm is the post-load two-phase confirmation: planned vs allocated per
-	// class plus the unaccounted residual, exposed as JSON on /debug/vars.
-	FitConfirm *ModelLoadFitConfirm `json:"fit_confirm,omitempty"`
-	// PlanLedgerDiff is the post-load fit-planner prediction vs allocation-ledger
-	// live bytes per class (phase "load").
-	PlanLedgerDiff   *compute.MemoryPlanLedgerDiff `json:"plan_ledger_diff,omitempty"`
-	LoadPaths        []debugModelLoadPathVars      `json:"load_paths,omitempty"`
-	StartupResidency *debugModelLoadResidencyVars  `json:"page_cache,omitempty"`
-	Messages         []StartupMessage              `json:"messages,omitempty"`
+	FitConfirm          *ModelLoadFitConfirm           `json:"fit_confirm,omitempty"`
+	PlanLedgerDiff      *compute.MemoryPlanLedgerDiff  `json:"plan_ledger_diff,omitempty"`
+	LoadPaths           []debugModelLoadPathVars       `json:"load_paths,omitempty"`
+	StartupResidency    *debugModelLoadResidencyVars   `json:"page_cache,omitempty"`
+	Messages            []StartupMessage               `json:"messages,omitempty"`
 }
 
 type debugModelLoadResidencyVars struct {
@@ -496,14 +382,9 @@ type debugKVMemoryVars struct {
 	LocalL3Evictions       int     `json:"local_l3_evictions,omitempty"`
 }
 
-// debugMoEResidencyVars is the activated-expert residency block. Ring-derived rates are
-// precomputed for readers, while Checkpoint can independently report the latest model-lifetime
-// source counters when no request-scoped ring is enabled.
 type debugMoEResidencyVars struct {
-	Requests int64 `json:"requests"`
-	Tokens   int64 `json:"tokens"`
-	// Checkpoint is the latest cumulative model-lifetime checkpoint-tier
-	// snapshot. It remains useful when no request-scoped expert ring is enabled.
+	Requests   int64                              `json:"requests"`
+	Tokens     int64                              `json:"tokens"`
 	Checkpoint *agent.CheckpointResidencySnapshot `json:"checkpoint,omitempty"`
 	V41Phases  *agent.V41PhaseLifetimeSnapshot    `json:"v41_phases,omitempty"`
 
@@ -522,24 +403,15 @@ type debugMoEResidencyVars struct {
 	ExpertBytesPerToken float64 `json:"expert_bytes_per_token"`
 	PeakBudgetUsed      float64 `json:"peak_budget_used,omitempty"`
 
-	// The most recent request's framing. Shape makes the byte rates readable (3% of experts
-	// activated is why an offload budget can be small); placement is the pin-set gauge, which
-	// describes one request and does not sum.
-	Experts           int     `json:"experts,omitempty"`
-	ExpertsPerToken   int     `json:"experts_per_token,omitempty"`
-	ActivatedFraction float64 `json:"activated_fraction,omitempty"`
-	PlacementBasis    string  `json:"placement_basis,omitempty"`
-	PlacementDrift    float64 `json:"placement_drift,omitempty"`
-	// PlacementServedShare is the complement of drift: the share of the request's expert touches
-	// the resident plan actually served. Named for what it measures rather than as "coverage",
-	// which in this repo already means how much of a surface a test exercises.
+	Experts              int     `json:"experts,omitempty"`
+	ExpertsPerToken      int     `json:"experts_per_token,omitempty"`
+	ActivatedFraction    float64 `json:"activated_fraction,omitempty"`
+	PlacementBasis       string  `json:"placement_basis,omitempty"`
+	PlacementDrift       float64 `json:"placement_drift,omitempty"`
 	PlacementServedShare float64 `json:"placement_served_share,omitempty"`
 	SharedRingAgents     int     `json:"shared_ring_agents,omitempty"`
 	AgentsPerPageIn      float64 `json:"agents_per_page_in,omitempty"`
 
-	// ReconciliationFailures is the alarm; FailedChecks names what disagreed on the most recent
-	// unreconciled request, so an operator who sees a non-zero count is not left guessing which
-	// of the numbers above stopped being trustworthy.
 	ReconciliationFailures int64    `json:"reconciliation_failures"`
 	FailedChecks           []string `json:"failed_checks,omitempty"`
 }
@@ -555,42 +427,24 @@ type debugRequestMemoryVars struct {
 	Fit           []debugMemoryFitVars           `json:"fit,omitempty"`
 }
 
-// debugRequestAdmissionVars is the one-trace admission/native-phase join (#13120): the last
-// admission decision recorded for the most recent live trace, plus the last native phase the
-// planner observed for that SAME trace. Each half is omitempty so a serve with only one
-// producer still renders the half it has; the block itself is omitted when neither is present.
 type debugRequestAdmissionVars struct {
-	// TraceID is the live trace the two halves below are keyed on (the request identity
-	// after the controller's concurrency suffix), so a reader can join them unambiguously.
-	TraceID string `json:"trace_id,omitempty"`
-	// Decision is the last admission decision for TraceID, or nil when the admission
-	// controller is not wired or holds no decision for this trace.
-	Decision *debugAdmissionDecisionVars `json:"decision,omitempty"`
-	// NativePhase is the last native phase observed for TraceID, or nil when the planner
-	// does not implement agent.NativePhaseReporter (a proxy planner).
-	NativePhase *debugNativePhaseVars `json:"native_phase,omitempty"`
+	TraceID     string                      `json:"trace_id,omitempty"`
+	Decision    *debugAdmissionDecisionVars `json:"decision,omitempty"`
+	NativePhase *debugNativePhaseVars       `json:"native_phase,omitempty"`
 }
 
-// debugAdmissionDecisionVars is the durable AdmissionDecisionReceipt projected onto the
-// debug wire. It mirrors the controller's receipt field-for-field so an operator reading
-// /debug/vars sees exactly what LastAdmissionDecision returned.
 type debugAdmissionDecisionVars struct {
-	TraceID   string `json:"trace_id"`
-	SessionID string `json:"session_id,omitempty"`
-	Tokens    int    `json:"tokens"`
-	Priority  int    `json:"priority"`
-	Verdict   string `json:"verdict"`
-	Admitted  bool   `json:"admitted"`
-	Budget    string `json:"budget,omitempty"`
-	Reason    string `json:"reason,omitempty"`
-	// AtUnixNano is the decision time in epoch nanoseconds; 0 when the controller's clock
-	// returned the zero time (never a fabricated timestamp).
-	AtUnixNano int64 `json:"at_unix_nano,omitempty"`
+	TraceID    string `json:"trace_id"`
+	SessionID  string `json:"session_id,omitempty"`
+	Tokens     int    `json:"tokens"`
+	Priority   int    `json:"priority"`
+	Verdict    string `json:"verdict"`
+	Admitted   bool   `json:"admitted"`
+	Budget     string `json:"budget,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	AtUnixNano int64  `json:"at_unix_nano,omitempty"`
 }
 
-// debugNativePhaseVars is the NativePhaseObservation projected onto the debug wire. Phase
-// carries the closed-vocabulary token verbatim; Completed distinguishes a phase that ran to
-// its end from one still in flight (or cut short).
 type debugNativePhaseVars struct {
 	Phase      string                            `json:"phase"`
 	AtUnixNano int64                             `json:"at_unix_nano,omitempty"`
@@ -608,24 +462,11 @@ type debugCompactionVars struct {
 	UncachedTrimShedTokens      uint64            `json:"uncached_trim_shed_tokens"`
 	CacheReadTokens             uint64            `json:"cache_read_tokens"`
 	LastPostFireCacheReadTokens float64           `json:"last_post_fire_cache_read_tokens"`
-	// AnchorStarved was previously rendered ONLY on the Prometheus surface
-	// (fak_gateway_compaction_anchor_starved_total), so the JSON front door every operator tool
-	// actually polls could not tell the #1407 pathology from a benign short session. Same counter,
-	// same meaning — a subset of BailReasons["under_budget"].
-	AnchorStarved uint64 `json:"anchor_starved"`
-	// SolvencyForced is the fired-at-a-loss subset (Config.CompactSolvencyFloorTokens overrode the
-	// burst economics). Surfaced here so a fire count can be read net of survival buys.
-	SolvencyForced uint64 `json:"solvency_forced"`
-	// Budget is the CONFIGURED compaction line (Config.CompactHistoryBudget) this gateway resolved.
-	// `fak guard` overrides the flag default for every launch (resolveGuardCompactBudget), so the
-	// number in --help is NOT reliably the number in force; this is the one actually being compared.
-	Budget int `json:"budget"`
-	// LastSuffixTokens / PeakSuffixTokens are the compactible messages[] span the most recent and
-	// the largest-so-far bail measured against Budget. Headroom = Budget - LastSuffixTokens. They
-	// answer the question a bail-reason tally cannot: whether "under_budget" means this session is
-	// short, or means the line sits above the span this traffic ever reaches.
-	LastSuffixTokens uint64 `json:"last_suffix_tokens"`
-	PeakSuffixTokens uint64 `json:"peak_suffix_tokens"`
+	AnchorStarved               uint64            `json:"anchor_starved"`
+	SolvencyForced              uint64            `json:"solvency_forced"`
+	Budget                      int               `json:"budget"`
+	LastSuffixTokens            uint64            `json:"last_suffix_tokens"`
+	PeakSuffixTokens            uint64            `json:"peak_suffix_tokens"`
 }
 
 type debugHTTPMetricVars struct {
@@ -719,8 +560,6 @@ func (s *Server) handleDebugVars(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response := s.debugVarsContext(r.Context(), time.Now())
-	// Default/UI polling never takes the backend mutex. Collection requires an
-	// explicit opt-in on this existing authenticated route: ?retained_release=1.
 	if r.URL.Query().Get("retained_release") == "1" {
 		response.RetainedRelease = debugRetainedRelease(s.planner)
 	}
@@ -731,10 +570,6 @@ func (s *Server) debugVars(now time.Time) debugVarsResponse {
 	return s.debugVarsContext(context.Background(), now)
 }
 
-// debugWatchdogVars folds the process-global resume/heal watchdog expvars into the /debug/vars
-// response, or nil on a cold process that has recorded no watchdog signal — the same
-// nil-when-empty convention the other optional blocks keep, so the pane omits the block rather
-// than rendering an all-zero one (#3803).
 func debugWatchdogVars() *resumemetrics.Snapshot {
 	if !resumemetrics.Active() {
 		return nil
@@ -892,31 +727,8 @@ func debugProviderExtraBody(planner agent.Planner) (bool, []string) {
 	return true, keys
 }
 
-// debugSessionVars is the per-session drive-state row /debug/vars mirrors for live
-// operator panes (the `fak info` agents sub-pane): which sessions are running through
-// this gateway RIGHT NOW, with the resource axes the session registry already tracks.
-//
-// ParentTrace/Generation carry CONTINUATION lineage, not spawn lineage: the registry
-// writes them from session.Table.Recontinue alone, so a row with a parent is the same
-// agent re-continued under a fresh trace after a budget/context reset, and Generation
-// counts those resets. The sub-agent axis is SpawnCount, from the activity registry
-// below — a parent-side count of admitted spawn calls. Reading a parent as a child
-// reported sub-agents nobody spawned, at a depth that was a reset tally.
-//
-// The budget fields are the REMAINING allotment (what the operator seeded minus what the
-// session consumed), and ElapsedSeconds is live wall-clock. Everything here is a
-// projection of SessionState — no payloads, no transcript text — so the pane stays
-// redaction-safe by construction.
-// The wire shape lives in internal/guardvars so the `fak info` pane decodes the exact block
-// this producer emits — one definition, no field-for-field hand-sync to drift (see guardvars).
 type debugSessionVars = guardvars.SessionVars
 
-// debugSessions folds the live session registry into /debug/vars rows. Stopped sessions
-// are dropped (matching debugAssumptions: the pane shows what is running, not history),
-// and rows keep the registry's own order so the main agent — registered first — leads.
-// Each live row is joined against the per-trace activity registry (#2627) for its
-// last-tool / spawn-count / in-flight-or-idle age, projected relative to now; a trace with
-// no activity contributes no extra fields, so a pre-activity row's wire shape is unchanged.
 func (s *Server) debugSessions(ctx context.Context, now time.Time) []debugSessionVars {
 	if s.listSessions == nil {
 		return nil
@@ -950,15 +762,10 @@ func (s *Server) debugSessions(ctx context.Context, now time.Time) []debugSessio
 		}
 		out = append(out, row)
 	}
-	// Fold stopped/vanished traces so the activity registry tracks at most the live
-	// sessions — the read-path half of the bounded lifecycle (the write path caps it).
 	s.activity.retain(live)
 	return out
 }
 
-// debugEndpoints projects the host-supplied accounts+nodes provider into the
-// /debug/vars "endpoints" block, or nil when no provider is set / nothing to report
-// (the block is then omitted). See session_endpoints.go.
 func (s *Server) debugEndpoints() *SessionEndpoints {
 	ep, ok := s.sessionEndpoints()
 	if !ok {
@@ -967,10 +774,6 @@ func (s *Server) debugEndpoints() *SessionEndpoints {
 	return &ep
 }
 
-// debugAdjudication folds the live operation ledger into the verdict roll-up the guard
-// exit summary also prints (via Server.AdjudicationSummary, which attaches the
-// compaction budget), or nil on a cold gateway that has decided nothing and observed no
-// tokens — so a fresh session omits the block rather than emitting an all-zero tally.
 func (s *Server) debugAdjudication() *AdjudicationSummary {
 	sum := s.AdjudicationSummary()
 	if sum.Total == 0 && sum.CachedPromptTokens == 0 && sum.InputTokens == 0 &&
@@ -980,9 +783,6 @@ func (s *Server) debugAdjudication() *AdjudicationSummary {
 	return &sum
 }
 
-// debugFleet projects the host-supplied cross-machine fleet provider into the
-// /debug/vars "fleet" block, or nil when no provider is set / the fleet is empty (the
-// block is then omitted). See session_fleet.go.
 func (s *Server) debugFleet() *SessionFleet {
 	f, ok := s.sessionFleet()
 	if !ok {
@@ -1050,13 +850,6 @@ func (m *gatewayMetrics) debugUpstreamVars() debugUpstreamVars {
 	return out
 }
 
-// inferenceVarsFromSnapshot derives the /debug/vars inference block from the same
-// snapshot the Prometheus renderer (writeInferenceMetrics) reads, so the two surfaces
-// can never disagree. Every rate here uses the identical numerator/denominator the
-// metric line uses: output t/s = completion/total wall-clock; prefill t/s =
-// prefill-prompt-tokens/prefill-seconds over measured turns; decode t/s =
-// measured-completion/measured-decode-seconds; mean TTFT = prefill-seconds/ttft-turns.
-// A zero denominator yields 0 (no phantom throughput before the first measured turn).
 func inferenceVarsFromSnapshot(snap inferenceSnapshot, inflightMaxAge float64) debugInferenceVars {
 	var turns uint64
 	for _, n := range snap.reqs {
@@ -1086,8 +879,6 @@ func inferenceVarsFromSnapshot(snap inferenceSnapshot, inflightMaxAge float64) d
 	return out
 }
 
-// debugInferenceWithV41 folds the process-global v41 grouped-path counters into the
-// inference block. The source is an always-non-nil snapshot, so the block is never nil.
 func debugInferenceWithV41(v debugInferenceVars) debugInferenceVars {
 	v.V41GroupedPaths = debugV41GroupedPaths()
 	return v
@@ -1132,16 +923,6 @@ func debugRequestMemory(p agent.Planner) *debugRequestMemoryVars {
 	return out
 }
 
-// debugRequestAdmission folds the last admission decision for the most recent live trace,
-// joined to the last native phase observed for that SAME trace (#13120). It is a bounded
-// one-trace view: it never dumps the decision ring or every live trace. The trace is chosen
-// deterministically as the live session with the greatest Rev (the registry's monotone
-// revision), tie-broken by trace id, so two scrapes over an unchanged registry agree.
-//
-// It returns nil when NEITHER producer can answer, so the block is omitted on a proxy/mock
-// serve rather than rendered as an all-zero row. When only one producer is wired the block
-// still renders the half available. It reuses the same live-session enumeration
-// debugSessions uses (listSessions), inventing no second registry.
 func (s *Server) debugRequestAdmission(_ time.Time) *debugRequestAdmissionVars {
 	if s == nil {
 		return nil
@@ -1208,8 +989,6 @@ func (s *Server) debugRequestAdmission(_ time.Time) *debugRequestAdmissionVars {
 			return out
 		}
 	}
-	// A live registry entry may have no record in this process. Fall back to
-	// the actual latest native observation, joining admission on its same trace.
 	if r, ok := s.planner.(agent.NativeLatestPhaseReporter); ok {
 		if obs, available := r.LatestNativePhaseObservation(); available {
 			return rowFor(obs.TraceID, &obs)
@@ -1218,10 +997,6 @@ func (s *Server) debugRequestAdmission(_ time.Time) *debugRequestAdmissionVars {
 	return nil
 }
 
-// mostRecentLiveTrace returns the live session's trace id with the greatest Rev (the
-// registry's monotone revision), tie-broken by trace id so the pick is deterministic. It
-// returns "" when no registry is wired or no session is live. This mirrors debugSessions'
-// enumeration exactly; it reads no other registry.
 func (s *Server) mostRecentLiveTrace(ctx context.Context) string {
 	if s == nil || s.listSessions == nil {
 		return ""
@@ -1252,8 +1027,6 @@ func debugStableCompactionAttempts(in map[string]uint64) map[string]uint64 {
 	return out
 }
 
-// debugMoEResidency renders ring residency, checkpoint residency, or both. It returns nil only for
-// a planner with no reporter or when neither source has produced a measurement.
 func debugMoEResidency(p agent.Planner) *debugMoEResidencyVars {
 	reporter, ok := p.(agent.MoEResidencyReporter)
 	if !ok {
@@ -1383,8 +1156,6 @@ func debugKVMemory(p agent.Planner) *debugKVMemoryVars {
 	}
 }
 
-// debugRetainedRelease uses the existing optional planner reporter route. No
-// gateway lock is held across the backend's native mutex. Owner totals are untouched.
 func debugRetainedRelease(p agent.Planner) *debugRetainedReleaseVars {
 	reporter, ok := p.(agent.RetainedReleaseReporter)
 	if !ok {
@@ -1400,8 +1171,6 @@ func debugRetainedRelease(p agent.Planner) *debugRetainedReleaseVars {
 		Comparison: "partial native retained prefix; sampled on explicit opt-in; not atomic with other debug fields; independent of request completion; never add prefix totals to owner totals"}
 }
 
-// RetainedReleaseSummary selects only the local serving side of a dual planner.
-// Proxy metadata cannot establish native ownership or backing state.
 func (d *DualPlanner) RetainedReleaseSummary() (string, bool) {
 	if d == nil {
 		return "", false

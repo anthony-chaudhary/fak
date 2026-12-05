@@ -11,9 +11,6 @@ import (
 	"testing"
 )
 
-// v41TestReducedConfig narrows the real admitted V4.1 config to small, internally
-// consistent axes so fixtures stay tiny while the retained metadata pointer keeps
-// IsDeepSeekV41() true. Every narrowed axis is one DeepSeekV41Inventory reads.
 func v41TestReducedConfig(t testing.TB, layers, experts int) Config {
 	t.Helper()
 	_, cfg := readDeepSeekV41Config(t)
@@ -22,9 +19,6 @@ func v41TestReducedConfig(t testing.TB, layers, experts int) Config {
 	cfg.HiddenSize = 64
 	cfg.NumHeads = 2
 	cfg.HeadDim = 32
-	// Keep the MLA-style split internally consistent with the narrowed head:
-	// nope 16 + rope 16 = 32. The inherited published pair (448 + 64) would leave
-	// qk_rope_head_dim wider than head_dim, which the native forward now refuses.
 	cfg.QKNopeHeadDim = 16
 	cfg.QKRopeHeadDim = 16
 	cfg.QLoraRank = 32
@@ -46,8 +40,6 @@ func v41TestPattern(n int, seed byte) []byte {
 	return b
 }
 
-// v41TestInventoryTensors lays out deterministic bytes for every weight and
-// scale sibling in inv, exactly matching the inventory's dtype/shape.
 func v41TestInventoryTensors(t *testing.T, inv *V41Inventory) map[string]tinySTTensor {
 	t.Helper()
 	out := map[string]tinySTTensor{}
@@ -155,10 +147,6 @@ func TestDeepSeekV41InventoryExactShapes(t *testing.T) {
 		}
 	}
 
-	// All-layer crosscheck: every decoder layer's text-tensor rows must agree
-	// with the pinned checkpoint headers — one layer alone is not an all-layer
-	// witness. Scale dtype/shape are pinned once above for each family; here
-	// every layer must carry the same names, dtypes, shapes and scale presence.
 	for layer := 0; layer < cfg.NumLayers; layer++ {
 		p := "layers." + strconv.Itoa(layer)
 		rows := []struct {
@@ -259,10 +247,6 @@ func TestDeepSeekV41InventoryRejectsNonV41(t *testing.T) {
 	}
 }
 
-// TestDeepSeekV41RawBF16Head proves the head family stays plain BF16 end to
-// end: the packed shard reader passes raw BF16 bytes through unchanged (no FP8
-// pair, no scale sibling), and the existing plain BF16 reader widens them to
-// f32 exactly as the pinned checkpoint headers declare.
 func TestDeepSeekV41RawBF16Head(t *testing.T) {
 	cfg := v41TestReducedConfig(t, 1, 1)
 	inv, err := DeepSeekV41Inventory(cfg)
@@ -277,7 +261,6 @@ func TestDeepSeekV41RawBF16Head(t *testing.T) {
 		t.Fatalf("head.weight = %+v, want plain BF16 with no scale", head)
 	}
 	n, _ := checkedShapeProduct(head.Shape...)
-	// BF16 stores two bytes per element; widen the pattern to match.
 	raw := v41TestPattern(n*2, 7)
 	path := filepath.Join(t.TempDir(), "head.safetensors")
 	writeV4RawShard(t, path, map[string]tinySTTensor{
@@ -314,11 +297,6 @@ func TestDeepSeekV41RawBF16Head(t *testing.T) {
 	}
 }
 
-// TestV41FP8DenseGroupedWoA pins the grouped low-rank output-A geometry: the
-// on-disk artifact stores wo_a as [o_lora_rank*o_groups, num_heads*head_dim/
-// o_groups] — each group's heads, not the model hidden width — and both the
-// dense FP8 role map and the inventory fail closed when the grouped split is
-// not integral.
 func TestV41FP8DenseGroupedWoA(t *testing.T) {
 	_, cfg := readDeepSeekV41Config(t)
 	const weightName = "layers.0.attn.wo_a.weight"

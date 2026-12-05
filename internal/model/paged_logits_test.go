@@ -2,19 +2,6 @@ package model
 
 import "testing"
 
-// paged_logits_test.go — #34 acceptance-#2 witness: the paged-attention GATHER produces decode
-// logits BIT-IDENTICAL to the contiguous path on the same prompt/decode (temp 0), proven on a
-// deliberately NON-CONTIGUOUS physical page layout with no GPU.
-//
-// paged_evict_test.go proves logits parity AFTER a mid-span Evict (the #33 tension). This pins
-// the more basic acceptance line directly: with no eviction, materializing a live cache straight
-// out of the page-table gather (PagedKV.ToKVCache, paged_materialize.go) and decoding several
-// tokens reproduces the contiguous path's logits exactly — so the page table is logits-faithful
-// end to end, through real attention + the LM head, not merely byte-faithful on K/V.
-//
-// Self-contained on purpose (its own churn / ascending / mirror helpers): the sibling-edited
-// paged_evict_test.go / paged_swap_test.go must not be able to break this gate.
-
 func pagedLogitsCfg() Config {
 	return Config{
 		HiddenSize:       32,
@@ -30,9 +17,6 @@ func pagedLogitsCfg() Config {
 	}
 }
 
-// pagedLogitsChurn allocates then frees alternating decoy blocks so the pool's LIFO free list
-// hands the next sequence physically NON-CONTIGUOUS, out-of-logical-order block ids — making
-// "physical position != logical position" real rather than an accident of a fresh pool.
 func pagedLogitsChurn(pool *PagedKVPool) {
 	var decoy []int
 	for i := 0; i < 6; i++ {
@@ -54,9 +38,6 @@ func pagedLogitsTableAscending(table []int) bool {
 	return true
 }
 
-// pagedLogitsMirror copies a contiguous KVCache verbatim into a fresh 3-plane paged sequence,
-// token by token (K, pre-RoPE Kraw, V), so the paged copy starts byte-identical to the
-// contiguous one — the fair starting point for proving the gather is logits-faithful.
 func pagedLogitsMirror(pool *PagedKVPool, c *KVCache) *PagedKV {
 	nL, w := pool.nLayers, c.kvStride()
 	s := pool.NewSequence()
@@ -74,21 +55,15 @@ func pagedLogitsMirror(pool *PagedKVPool, c *KVCache) *PagedKV {
 	return s
 }
 
-// TestPagedGatherLogitsBitIdenticalToContiguous is acceptance #2: a Session whose cache was
-// MATERIALIZED from a non-contiguous paged gather decodes the same prompt to logits that are
-// byte-for-byte identical to the contiguous-cache Session, at every step.
 func TestPagedGatherLogitsBitIdenticalToContiguous(t *testing.T) {
 	cfg := pagedLogitsCfg()
 	m := NewSynthetic(cfg)
 
 	prompt := []int{3, 17, 5, 23, 41, 2, 19, 8, 11} // 9 tokens -> 3 paged blocks at blockTokens=4
 
-	// Contiguous reference: prefill the prompt; the return is the first decode token's logits.
 	cs := m.NewSession()
 	wantFirst := cs.Prefill(prompt)
 
-	// Mirror the contiguous cache into a NON-CONTIGUOUS paged layout, then materialize a fresh
-	// live cache straight out of the page-table gather (the operation acceptance #2 measures).
 	pool := NewPagedKVPoolWithRaw(cfg, 4)
 	pagedLogitsChurn(pool)
 	seq := pagedLogitsMirror(pool, cs.Cache)
@@ -96,7 +71,6 @@ func TestPagedGatherLogitsBitIdenticalToContiguous(t *testing.T) {
 		t.Fatalf("weak setup: page table %v is physically contiguous; the gather must cross non-contiguous blocks", seq.table)
 	}
 
-	// Sanity: the gather is byte-faithful to the contiguous cache before any decode.
 	for l := 0; l < cfg.NumLayers; l++ {
 		assertFloat32BitsEqual(t, "gather K l"+itoa(l), cs.Cache.K[l], seq.GatherK(l))
 		assertFloat32BitsEqual(t, "gather V l"+itoa(l), cs.Cache.V[l], seq.GatherV(l))
@@ -108,9 +82,6 @@ func TestPagedGatherLogitsBitIdenticalToContiguous(t *testing.T) {
 		t.Fatalf("materialized len %d != contiguous len %d", ps.Cache.Len(), cs.Cache.Len())
 	}
 
-	// Decode several tokens in lockstep. Greedy argmax keeps both sessions on the same token
-	// stream (temp 0); each step's logits must be bit-identical, and any gather/materialization
-	// defect that perturbed the starting KV would surface as a non-zero bit diff here.
 	tok := argmaxF32(wantFirst)
 	for step := 0; step < 6; step++ {
 		want := cs.Step(tok)

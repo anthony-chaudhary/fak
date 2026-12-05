@@ -1,8 +1,5 @@
 package gateway
 
-// spool.go — bounded in-memory event spool resumable by Last-Event-ID cursor
-// with zero gap and zero duplication (fak#13160).
-
 import (
 	"context"
 	"errors"
@@ -20,8 +17,6 @@ const (
 var (
 	// ErrSpoolCursorInvalid indicates a malformed or future Last-Event-ID cursor.
 	ErrSpoolCursorInvalid = errors.New("gateway spool: invalid Last-Event-ID cursor")
-	// ErrSpoolCursorEvicted indicates the supplied Last-Event-ID was already evicted
-	// by bounded spool retention, refusing silent gap replay.
 	ErrSpoolCursorEvicted = errors.New("gateway spool: Last-Event-ID cursor evicted")
 	// ErrSpoolClosed indicates the spool has been closed and accepts no further appends.
 	ErrSpoolClosed = errors.New("gateway spool: closed")
@@ -55,8 +50,6 @@ type SpoolConfig struct {
 	Now       func() time.Time
 }
 
-// EventSpool retains a bounded window of sequenced events and supports exact
-// resumption from an SSE-compatible Last-Event-ID cursor.
 type EventSpool struct {
 	mu        sync.Mutex
 	notify    chan struct{}
@@ -131,16 +124,12 @@ func (s *EventSpool) parseCursorLocked(lastEventID string) (uint64, error) {
 		return 0, ErrSpoolCursorEvicted
 	}
 	oldestSeq := s.events[0].Seq
-	// If seq == oldestSeq - 1, all events after seq (starting at oldestSeq) are still
-	// retained, so resumption has zero gap! Only seq < oldestSeq - 1 has a gap.
 	if seq+1 < oldestSeq {
 		return 0, ErrSpoolCursorEvicted
 	}
 	return seq, nil
 }
 
-// Append assigns the next monotonic sequence ID, stores a defensive copy of data,
-// enforces retention bounds, and wakes waiting SpoolConsumers.
 func (s *EventSpool) Append(eventType string, data []byte) (SpoolEvent, error) {
 	s.mu.Lock()
 	if s.closed {
@@ -160,8 +149,6 @@ func (s *EventSpool) Append(eventType string, data []byte) (SpoolEvent, error) {
 	s.events = append(s.events, ev)
 	s.totalBytes += evBytes
 
-	// Evict oldest frames while exceeding MaxEvents or MaxBytes (always keep at least
-	// the newly appended frame if its own size <= maxBytes, or 1 frame minimum).
 	for len(s.events) > 1 && (len(s.events) > s.maxEvents || s.totalBytes > s.maxBytes) {
 		dropped := s.events[0]
 		s.totalBytes -= int64(len(dropped.ID) + len(dropped.Event) + len(dropped.Data))
@@ -195,9 +182,6 @@ func (s *EventSpool) Close() {
 	close(ch)
 }
 
-// Resume returns all retained events strictly after lastEventID in exact sequence order.
-// An empty lastEventID replays from the beginning of the spool (or returns ErrSpoolCursorEvicted
-// if frame 1 was already evicted).
 func (s *EventSpool) Resume(lastEventID string) ([]SpoolEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -252,8 +236,6 @@ func (s *EventSpool) Subscribe(lastEventID string) (*SpoolConsumer, error) {
 	}, nil
 }
 
-// Next blocks until the next sequential SpoolEvent is available, the cursor is evicted,
-// the spool closes (returning ok=false, err=nil at EOF), or ctx is canceled.
 func (c *SpoolConsumer) Next(ctx context.Context) (SpoolEvent, bool, error) {
 	for {
 		c.spool.mu.Lock()

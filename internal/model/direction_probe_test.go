@@ -39,8 +39,6 @@ func TestDirectionBroadcast(t *testing.T) {
 		for _, a := range coefficients {
 			h := []float32{float32(layer) / 20, 1}
 			steer := DirectionSteer{Layer: 4, Position: 9, Alpha: a, Direction: d}
-			// Hermetic downstream propagation: the injected residual is carried
-			// through an identity residual path to each observed later layer.
 			steer.Layer = layer
 			steer.Apply(layer, 9, h)
 			projection := DirectionProjection(h, d)

@@ -24,9 +24,6 @@ var (
 	ErrHostPrefixSnapshotScope     = errors.New("model: host prefix snapshot model configuration mismatch")
 )
 
-// MarshalBinary returns the deterministic, versioned wire image of the complete
-// host-owned prefix. Every cache row, attention K/Kraw/V value, position, and
-// Qwen3.5/3.6 convolution/recurrent tensor is encoded by IEEE bit pattern.
 func (h *HostPrefixSnapshot) MarshalBinary() ([]byte, error) {
 	if h == nil || h.cache == nil || h.backend == nil {
 		return nil, errors.New("model: cannot serialize an incomplete host prefix snapshot")
@@ -92,9 +89,6 @@ func unmarshalSnapshotEnvelope(data []byte, magic string, wantVersion uint16) ([
 	return body, nil
 }
 
-// DecodeHostPrefixSnapshot verifies and decodes a host image for expected, then
-// binds its non-serializable physical handles to backend. A configuration mismatch
-// is a scope fault: bytes produced for another model geometry are never installed.
 func DecodeHostPrefixSnapshot(data []byte, backend compute.Backend, expected Config) (*HostPrefixSnapshot, error) {
 	if backend == nil {
 		return nil, errors.New("model: cannot decode host prefix snapshot without a backend")
@@ -113,10 +107,6 @@ func DecodeHostPrefixSnapshot(data []byte, backend compute.Backend, expected Con
 	if d.err == nil && !bytes.Equal(cfgBytes, wantCfg) {
 		return nil, ErrHostPrefixSnapshotScope
 	}
-	// The caller's already-loaded Config is the install authority. Re-decoding its
-	// JSON would run Config's compatibility/default derivation a second time and can
-	// change an already-normalized geometry; the byte comparison above is the scope
-	// proof, so bind the exact expected value instead.
 	cfg := expected
 	tokens := d.integer()
 	cache := d.cache(cfg)

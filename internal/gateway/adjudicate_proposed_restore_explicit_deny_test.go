@@ -10,8 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// restoreDenyAllAdj is the issue's deny-all adjudicator reproduction: every call
-// is an explicit operator Deny that folds to POLICY_BLOCK.
 type restoreDenyAllAdj struct{}
 
 func (restoreDenyAllAdj) Caps() []abi.Capability { return nil }
@@ -19,8 +17,6 @@ func (restoreDenyAllAdj) Adjudicate(_ context.Context, _ *abi.ToolCall) abi.Verd
 	return abi.Verdict{Kind: abi.VerdictDeny, Reason: abi.ReasonPolicyBlock, By: "deny-all"}
 }
 
-// restoreDeferAdj is a configured adjudicator that defers every call, so no
-// operator Deny is observed for the restore.
 type restoreDeferAdj struct{}
 
 func (restoreDeferAdj) Caps() []abi.Capability { return nil }
@@ -28,8 +24,6 @@ func (restoreDeferAdj) Adjudicate(_ context.Context, _ *abi.ToolCall) abi.Verdic
 	return abi.Verdict{Kind: abi.VerdictDefer, By: "test"}
 }
 
-// restorePutFailResolver is a resolver whose Put fails, so the adjudication of the
-// restore call errors inside buildCall before any verdict is rendered.
 type restorePutFailResolver struct{}
 
 func (restorePutFailResolver) Resolve(context.Context, abi.Ref) ([]byte, error) {
@@ -44,14 +38,8 @@ type restorePutFailBackend struct{}
 func (restorePutFailBackend) Resolver() abi.Resolver { return restorePutFailResolver{} }
 func (restorePutFailBackend) Caps() []abi.Capability { return nil }
 
-// TestRestoreExplicitDenyDefaultPostureKeepsServing: with no operator rule
-// configured (no adjudicator registered, so the kernel's default posture stands)
-// a restore of a genuinely tombstoned span is still served inline with its banner.
-// DEFAULT_DENY is not an explicit operator Deny and must not refuse the restore.
 func TestRestoreExplicitDenyDefaultPostureKeepsServing(t *testing.T) {
 	srv := newTestServer(t)
-	// No operator rule configured: empty the global chain (newTestServer registers the
-	// default toolAdj) via the existing abi.ResetForTest pattern; reset again on cleanup.
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	t.Cleanup(abi.ResetForTest)
@@ -80,10 +68,6 @@ func TestRestoreExplicitDenyDefaultPostureKeepsServing(t *testing.T) {
 	}
 }
 
-// TestRestoreExplicitDenyDenyAllAdjudicatorRefusesInlineServe: the issue's
-// deny-all adjudicator reproduction. Every call is an explicit DENY/POLICY_BLOCK,
-// so the inline restore serve is refused: no banner, no restoreContext, and the
-// adjudication is a POLICY_BLOCK refusal rather than a SERVED_INLINE ALLOW.
 func TestRestoreExplicitDenyDenyAllAdjudicatorRefusesInlineServe(t *testing.T) {
 	srv := newTestServer(t)
 	registerTestAdjudicator(t, 0, restoreDenyAllAdj{})
@@ -110,11 +94,6 @@ func TestRestoreExplicitDenyDenyAllAdjudicatorRefusesInlineServe(t *testing.T) {
 	}
 }
 
-// TestRestoreExplicitDenyAdjudicateErrorFailsClosed: an adjudicate ERROR while an
-// operator rule is configured must fail CLOSED. The restore call's adjudication
-// errors (the resolver cannot store the call), the chain has a configured
-// adjudicator, and the restore must be refused with the typed reason rather than
-// served, since fail-open would let an erroring operator Deny be bypassed.
 func TestRestoreExplicitDenyAdjudicateErrorFailsClosed(t *testing.T) {
 	srv := newTestServer(t)
 	registerTestAdjudicator(t, 0, restoreDeferAdj{})
@@ -142,9 +121,6 @@ func TestRestoreExplicitDenyAdjudicateErrorFailsClosed(t *testing.T) {
 	}
 }
 
-// TestRestoreExplicitDenyAdjudicateErrorKeepsServingWithoutAdjudicator: with no
-// adjudicator registered there is no configured rule to bind, so an adjudicate
-// error does not refuse: the restore keeps serving as before.
 func TestRestoreExplicitDenyAdjudicateErrorKeepsServingWithoutAdjudicator(t *testing.T) {
 	srv := newTestServer(t)
 	abi.ResetForTest()

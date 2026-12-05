@@ -38,9 +38,6 @@ func DefaultQwen38MTPPersistentConfig() Qwen38MTPPersistentConfig {
 	}
 }
 
-// Qwen38MTPPersistentSession wraps persistent native Qwen3.8 decode sessions with MTP acceleration,
-// preserving KV cache and linear attention recurrent state across multiple conversational turns
-// without recreating verifier sessions per round.
 type Qwen38MTPPersistentSession struct {
 	mu            sync.Mutex
 	target        *Session
@@ -128,8 +125,6 @@ func NewQwen38MTPPersistentSession(target *Session, cfg ...Qwen38MTPPersistentCo
 	return s, nil
 }
 
-// Prefill loads or extends prompt tokens into the persistent session. It leverages prefix reuse
-// across conversational turns and multi-turn prompt caching without recomputing shared prefixes.
 func (s *Qwen38MTPPersistentSession) Prefill(prompt []int) ([]float32, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -166,11 +161,6 @@ func (s *Qwen38MTPPersistentSession) Prefill(prompt []int) ([]float32, error) {
 			return append([]float32(nil), s.lastLogits...), nil
 		}
 
-		// A replacement must equal a fresh native session over exactly prompt.
-		// KV truncation cannot undo hybrid recurrence or convolution history, and
-		// a strict-prefix replacement also needs logits from its new boundary.
-		// Replay from empty state; a common-prefix cache match may contain the
-		// discarded suffix and therefore is not a checkpoint at that boundary.
 		return s.replayPrompt(prompt), nil
 	}
 
@@ -199,12 +189,7 @@ func (s *Qwen38MTPPersistentSession) Prefill(prompt []int) ([]float32, error) {
 	return s.replayPrompt(prompt), nil
 }
 
-// replayPrompt starts from the native empty state while retaining the target
-// session and its execution configuration. The caller holds s.mu.
 func (s *Qwen38MTPPersistentSession) replayPrompt(prompt []int) []float32 {
-	// s.mu is the outer persistent-session lock. No execution-owned model body
-	// acquires it. Release the domain before publishing through acquiring
-	// snapshot/cache APIs, so reset + prefill remain one indivisible operation.
 	func() {
 		scope := s.target.beginBackendExecution()
 		defer scope.finish()
@@ -240,8 +225,6 @@ func (s *Qwen38MTPPersistentSession) replayPromptOwned(prompt []int) {
 	s.committed = append([]int(nil), prompt...)
 }
 
-// StepRound executes a single MTP speculative block round using batched target verification,
-// or one ordinary target decode step if downgraded.
 func (s *Qwen38MTPPersistentSession) StepRound() ([]int, *Qwen38MTPBatchedReceipt, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -353,8 +336,6 @@ func (s *Qwen38MTPPersistentSession) Generate(prompt []int, maxTokens int) ([]in
 	return generated, nil
 }
 
-// Reset resets the conversational state (KV cache, recurrent state, committed tokens),
-// preserving the verifier and persistent session without recreating them.
 func (s *Qwen38MTPPersistentSession) Reset() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

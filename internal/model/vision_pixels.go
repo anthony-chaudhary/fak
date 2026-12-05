@@ -1,24 +1,5 @@
 package model
 
-// vision_pixels.go — the decode/preprocess wrapper that turns MultimodalImage.Bytes
-// into the normalized pixel plane forwardPixels consumes (#4030).
-//
-// Layering (multimodal.go:94 — "concrete image decoders/encoders stay outside this
-// text-forward core"): this file imports only the GENERIC image interface package, never
-// a concrete image/png or image/jpeg decoder. It calls image.Decode, which dispatches to
-// whatever formats the PROCESS has registered; the caller that owns the wire (serve /
-// #4032, or a test) does the blank `import _ "image/png"` to register them. So the model
-// package stays codec-free while EncodeImage is still a complete function once a decoder
-// is registered upstream.
-//
-// The forward itself (patch-embed .. projector) is the witnessed core in
-// vision_encoder.go. Everything here — the aspect-preserving resize to a patch*merge
-// grid and the CLIP mean/std normalization — is the REFERENCE preprocessing: it is
-// deterministic and unit-tested for shape/grid, but its exact policy (interpolation
-// kernel, pixel budget, normalization stats) only matters for bitwise parity against a
-// real mmproj, which is asset-gated. The constants are named and isolated so a real
-// fixture can pin them without touching the forward.
-
 import (
 	"bytes"
 	"fmt"
@@ -26,21 +7,13 @@ import (
 	"math"
 )
 
-// CLIP/Qwen2-VL image normalization: per-channel (RGB) mean/std applied after scaling
-// pixels to [0,1]. These are the OpenAI-CLIP defaults the Qwen2-VL processor uses.
 var (
 	visionPixelMean = [visionChannels]float32{0.48145466, 0.4578275, 0.40821073}
 	visionPixelStd  = [visionChannels]float32{0.26862954, 0.26130258, 0.27577711}
 )
 
-// defaultVisionMaxEdge bounds the longer edge of the resized grid when the tower does
-// not declare an image size, keeping the token count finite for a large upload.
 const defaultVisionMaxEdge = 1288
 
-// EncodeImage decodes an image's bytes, resizes to a patch*merge-aligned grid, normalizes,
-// and runs the ViT forward, returning one decoder-hidden-width vector per merged patch.
-// It errors when the bytes are empty or when no decoder for the payload is registered in
-// the process (the caller that owns the wire registers image/png, image/jpeg, ...).
 func (e *visionEncoder) EncodeImage(img MultimodalImage) (VisionEmbedding, error) {
 	if len(img.Bytes) == 0 {
 		return VisionEmbedding{}, fmt.Errorf("model: vision encoder: image has no bytes to decode (media %q)", img.MediaType)
@@ -60,9 +33,6 @@ func (e *visionEncoder) EncodeImage(img MultimodalImage) (VisionEmbedding, error
 	return VisionEmbedding{Image: img, Vectors: vecs}, nil
 }
 
-// preprocess resizes src (aspect-preserving, nearest-neighbor) to a grid whose edges are
-// multiples of patch*merge and bounded by the tower's image size, then returns the
-// normalized CHW pixel plane and the patch grid (rows, cols).
 func (e *visionEncoder) preprocess(src image.Image) (px []float32, gridRows, gridCols int, err error) {
 	b := src.Bounds()
 	w0, h0 := b.Dx(), b.Dy()

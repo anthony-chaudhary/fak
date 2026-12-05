@@ -26,7 +26,6 @@ func TestMTPTransaction_CommitAccepted(t *testing.T) {
 	tx := NewMTPTransactionWithState(initState, cfg)
 	defer tx.Close()
 
-	// Round 1: Full acceptance of 3 draft tokens.
 	cp, err := tx.BeginRound()
 	if err != nil {
 		t.Fatalf("BeginRound error = %v", err)
@@ -80,7 +79,6 @@ func TestMTPTransaction_CommitAccepted(t *testing.T) {
 		t.Errorf("accounting counts mismatch: accepted=%d rejected=%d", acc.AcceptedCount, acc.RejectedCount)
 	}
 
-	// Round 2: Partial acceptance (2 out of 3 accepted).
 	if _, err := tx.BeginRound(); err != nil {
 		t.Fatalf("BeginRound 2 error = %v", err)
 	}
@@ -100,7 +98,6 @@ func TestMTPTransaction_CommitAccepted(t *testing.T) {
 		}
 	}
 
-	// Target evaluation has token 40, 50, but then 99 (divergence at 3rd token).
 	targetTokens2 := []int{40, 50, 99}
 	accepted2, err := tx.VerifyTokens(targetTokens2)
 	if err != nil {
@@ -150,7 +147,6 @@ func TestMTPTransaction_ExactRollbackOnRejection(t *testing.T) {
 	expectedBaseline := initState.Clone()
 	initialBytes := initState.ByteSize()
 
-	// Scenario 1: Rejection via Commit(0).
 	if _, err := tx.BeginRound(); err != nil {
 		t.Fatalf("BeginRound error = %v", err)
 	}
@@ -161,7 +157,6 @@ func TestMTPTransaction_ExactRollbackOnRejection(t *testing.T) {
 		t.Fatalf("Propose error = %v", err)
 	}
 
-	// Mutate speculative state with intermediate steps.
 	for i := 0; i < 3; i++ {
 		stepKV := [][]float32{{99.9, 99.9}}
 		stepRec := [][]float32{{88.8, 88.8}}
@@ -172,13 +167,11 @@ func TestMTPTransaction_ExactRollbackOnRejection(t *testing.T) {
 		}
 	}
 
-	// Active round has grown in memory.
 	midAccounting := tx.Accounting()
 	if midAccounting.CurrentMemoryBytes <= initialBytes {
 		t.Errorf("CurrentMemoryBytes during round = %d, want > %d", midAccounting.CurrentMemoryBytes, initialBytes)
 	}
 
-	// Target rejects all draft tokens.
 	targetTokens := []int{99, 98, 97}
 	accepted, err := tx.VerifyTokens(targetTokens)
 	if err != nil {
@@ -192,13 +185,11 @@ func TestMTPTransaction_ExactRollbackOnRejection(t *testing.T) {
 		t.Fatalf("Commit(0) error = %v", err)
 	}
 
-	// Verify exact bit-for-bit parity with expected baseline.
 	postState := tx.State()
 	if !postState.Equal(expectedBaseline) {
 		t.Fatalf("post-rollback state does not equal expected baseline:\ngot  %+v\nwant %+v", postState, expectedBaseline)
 	}
 
-	// Verify zero memory leaks: current memory equals initial baseline.
 	postAccounting := tx.Accounting()
 	if postAccounting.CurrentMemoryBytes != initialBytes {
 		t.Errorf("CurrentMemoryBytes after rollback = %d, want %d (zero leak)", postAccounting.CurrentMemoryBytes, initialBytes)
@@ -210,7 +201,6 @@ func TestMTPTransaction_ExactRollbackOnRejection(t *testing.T) {
 		t.Errorf("RollbackCount = %d, want 1", postAccounting.RollbackCount)
 	}
 
-	// Scenario 2: Direct Rollback() call during active round.
 	if _, err := tx.BeginRound(); err != nil {
 		t.Fatalf("BeginRound 2 error = %v", err)
 	}
@@ -247,7 +237,6 @@ func TestMTPTransaction_FailClosedDowngrade(t *testing.T) {
 		defer tx.Close()
 
 		_, _ = tx.BeginRound()
-		// Wrong hidden size: length 3 instead of 4.
 		err := tx.Propose([]int{1, 2}, [][]float32{{1, 2, 3}})
 		if err == nil {
 			t.Fatal("expected error on hidden dimension mismatch")
@@ -269,7 +258,6 @@ func TestMTPTransaction_FailClosedDowngrade(t *testing.T) {
 		defer tx.Close()
 
 		_, _ = tx.BeginRound()
-		// Token 60 is outside vocab [0, 50).
 		err := tx.Propose([]int{1, 60}, [][]float32{{1, 2, 3, 4}})
 		if err == nil {
 			t.Fatal("expected error on vocab overflow")
@@ -285,7 +273,6 @@ func TestMTPTransaction_FailClosedDowngrade(t *testing.T) {
 		defer tx.Close()
 
 		_, _ = tx.BeginRound()
-		// 4 tokens exceeds MaxDraftDepth 3.
 		err := tx.Propose([]int{1, 2, 3, 4}, [][]float32{{1, 2, 3, 4}})
 		if err == nil {
 			t.Fatal("expected error on depth overflow")
@@ -370,7 +357,6 @@ func TestMTPTransaction_FailClosedDowngrade(t *testing.T) {
 		defer tx.Close()
 
 		_, _ = tx.BeginRound()
-		// Panic inside metal step closure should not crash the process.
 		_, err := tx.ExecuteDraftStep(func(pos int, priorHidden []float32) ([][]float32, [][]float32, [][]float32, []float32, []float32, int, error) {
 			panic("metal device memory fault simulator")
 		})
@@ -408,10 +394,6 @@ func TestMTPTransaction_BoundedMemory(t *testing.T) {
 
 	hidden := [][]float32{{1, 2, 3, 4, 5, 6, 7, 8}}
 
-	// Execute 100 speculative rounds with alternating outcomes:
-	// - Round % 3 == 0: full accept
-	// - Round % 3 == 1: partial accept
-	// - Round % 3 == 2: total rejection (rollback)
 	for round := 0; round < 100; round++ {
 		_, err := tx.BeginRound()
 		if err != nil {
@@ -435,23 +417,19 @@ func TestMTPTransaction_BoundedMemory(t *testing.T) {
 
 		switch round % 3 {
 		case 0:
-			// Full accept
 			if err := tx.Commit(3); err != nil {
 				t.Fatalf("round %d Commit(3) error = %v", round, err)
 			}
 		case 1:
-			// Partial accept
 			if err := tx.Commit(1); err != nil {
 				t.Fatalf("round %d Commit(1) error = %v", round, err)
 			}
 		case 2:
-			// Total rejection
 			if err := tx.Commit(0); err != nil {
 				t.Fatalf("round %d Commit(0) error = %v", round, err)
 			}
 		}
 
-		// Ensure step states and checkpoint are freed after every round.
 		acc := tx.Accounting()
 		if tx.checkpoint != nil {
 			t.Fatalf("round %d: checkpoint leaked after round completion", round)
@@ -459,7 +437,6 @@ func TestMTPTransaction_BoundedMemory(t *testing.T) {
 		if len(tx.stepStates) != 0 {
 			t.Fatalf("round %d: stepStates leaked after round completion", round)
 		}
-		// Memory growth must stay proportional only to accepted tokens, never accumulating rejected suffix leaks.
 		expectedStateBytes := tx.State().ByteSize()
 		if acc.CurrentMemoryBytes != expectedStateBytes {
 			t.Fatalf("round %d: CurrentMemoryBytes (%d) != expectedStateBytes (%d)", round, acc.CurrentMemoryBytes, expectedStateBytes)
@@ -504,7 +481,6 @@ func TestMTPTransaction_AccountingAndReceipt(t *testing.T) {
 		t.Errorf("AcceptedCount = %d, want 2", acc.AcceptedCount)
 	}
 	if acc.DraftTimeNS == 0 && acc.VerifyTimeNS == 0 {
-		// Time can be zero on very fast clocks, but TotalOverheadNS should be tracked
 	}
 
 	receipt := tx.Receipt()
@@ -518,7 +494,6 @@ func TestMTPTransaction_AccountingAndReceipt(t *testing.T) {
 		t.Errorf("receipt.Engine = %q, want %q", receipt.Engine, Qwen38EngineMTP)
 	}
 
-	// Downgraded transaction receipt
 	txDown := NewMTPTransaction(cfg)
 	defer txDown.Close()
 	_ = txDown.Downgrade(MTPDowngradeMemoryPressure, "headroom depleted")
@@ -560,13 +535,11 @@ func TestMTPTransaction_SessionPrefixSnapshotRollback(t *testing.T) {
 		t.Fatalf("BeginRound error = %v", err)
 	}
 
-	// Mutate session cache
 	session.Step(4)
 	if session.Cache.Len() != baseLen+1 {
 		t.Fatalf("session Cache.Len = %d, want %d", session.Cache.Len(), baseLen+1)
 	}
 
-	// Rollback
 	if err := tx.Rollback(); err != nil {
 		t.Fatalf("Rollback error = %v", err)
 	}
@@ -633,10 +606,6 @@ func TestMTPTransactionPartialCommitRestoresLiveTargetPrefix(t *testing.T) {
 	}
 }
 
-// TestMTPZeroGrantAbsorb mirrors TensorFold's cuda_mtp_budget.zig test "zero
-// grant: Qwen CUDA MTP absorbs committed rows without scoring them":
-// zero-grant items are absorbed straight into the stream's head-owned state
-// while nothing reaches the scored batch; granted items pass through untouched.
 func TestMTPZeroGrantAbsorb(t *testing.T) {
 	m := qwen38HybridMTPEnabledSyntheticModel(t)
 	target := m.NewSession()
@@ -656,15 +625,11 @@ func TestMTPZeroGrantAbsorb(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tx.Close() })
 
-	// Per-stream state ownership: the bound target is registered under
-	// TargetStreamID, seeded at the target's cache boundary.
 	got := tx.StreamState(TargetStreamID)
 	if got == nil || got.Begin != baseLen || got.End != baseLen {
 		t.Fatalf("target stream state = %+v, want begin/end %d", got, baseLen)
 	}
 
-	// Zero grant: two committed rows per item, absorbed 180 times without
-	// scoring (the Zig test's follow=[13,17] x 180 rounds -> 360 rows).
 	zero := MTPAbsorbItem{StreamID: TargetStreamID, Tokens: []int{13, 17}, Propose: false}
 	for i := 0; i < 180; i++ {
 		active, err := tx.Active([]MTPAbsorbItem{zero})
@@ -686,7 +651,6 @@ func TestMTPZeroGrantAbsorb(t *testing.T) {
 		t.Fatalf("stream End = %d, want %d", st.End, baseLen+360)
 	}
 
-	// Granted items pass through untouched; mixed batches split correctly.
 	granted := MTPAbsorbItem{StreamID: TargetStreamID, Tokens: []int{21}, Propose: true}
 	active, err := tx.Active([]MTPAbsorbItem{granted, zero, granted})
 	if err != nil {
@@ -699,8 +663,6 @@ func TestMTPZeroGrantAbsorb(t *testing.T) {
 		t.Fatalf("AbsorbedRows = %d, want 362 after mixed batch", got)
 	}
 
-	// Distinct streams own distinct buffers: absorbing elsewhere leaves the
-	// target stream's state untouched.
 	other := MTPAbsorbItem{StreamID: "peer", Tokens: []int{5, 6, 7}, Hidden: []float32{1, 2, 3, 4}, Propose: false}
 	if err := tx.Absorb(other); err != nil {
 		t.Fatalf("Absorb(peer) error = %v", err)
@@ -715,14 +677,12 @@ func TestMTPZeroGrantAbsorb(t *testing.T) {
 		t.Fatalf("StreamCount = %d, want 2", tx.StreamCount())
 	}
 
-	// Deep-copy discipline: mutating the returned state cannot corrupt the head.
 	peek := tx.StreamState("peer")
 	peek.End = 99
 	if got := tx.StreamState("peer"); got.End != 3 {
 		t.Fatalf("StreamState leaked internals: End = %d, want 3", got.End)
 	}
 
-	// Fail-closed: NaN in committed rows downgrades instead of corrupting state.
 	nanTx, err := NewMTPTransactionWithTarget(target, MTPTransactionConfig{
 		HiddenSize:    m.Cfg.HiddenSize,
 		VocabSize:     m.Cfg.VocabSize,
@@ -741,7 +701,6 @@ func TestMTPZeroGrantAbsorb(t *testing.T) {
 		t.Fatalf("expected numerical_nan downgrade, got downgraded=%v reason=%q", nanTx.IsDowngraded(), nanTx.DowngradeReason())
 	}
 
-	// The zero-grant path refuses granted items outright.
 	if err := tx.Absorb(granted); err == nil {
 		t.Fatal("expected error absorbing a granted item")
 	}

@@ -55,8 +55,6 @@ var finishReasonByProvider = map[string]map[string]OpenAIFinishReason{
 	},
 }
 
-// NormalizeFinishReason maps a provider-specific finish reason onto one of the
-// five standard OpenAI finish reasons, defaulting to FinishStop when unknown.
 func NormalizeFinishReason(provider, raw string) OpenAIFinishReason {
 	p := strings.ToLower(strings.TrimSpace(provider))
 	r := strings.ToLower(strings.TrimSpace(raw))

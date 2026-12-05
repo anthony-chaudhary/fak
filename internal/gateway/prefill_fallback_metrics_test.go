@@ -7,9 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model"
 )
 
-// TestPrefillFallbackCounterReachesMetricsSurface pins the wire between the
-// model's process-wide prefill-fallback counter and the gateway /metrics scrape,
-// so a silent drop to scalar token replay is visible on the operator surface.
 func TestPrefillFallbackCounterReachesMetricsSurface(t *testing.T) {
 	model.DeclarePrefillFallbackReason(model.Qwen35SequencePrefillDeclineEmbeddingCap)
 	model.CountPrefillFallback(model.Qwen35SequencePrefillDeclineEmbeddingCap)

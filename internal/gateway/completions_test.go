@@ -13,9 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// TestCompletionsBasic checks the legacy /v1/completions route returns the
-// text_completion object shape (choices carry a bare `text`, not a chat message)
-// over the same served path the chat route uses.
 func TestCompletionsBasic(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = stubPlanner{comp: &agent.Completion{
@@ -48,8 +45,6 @@ func TestCompletionsBasic(t *testing.T) {
 	}
 }
 
-// TestCompletionsEmptyPromptIsBadRequest checks the well-formedness floor: a missing
-// or empty prompt is a client 400, not a forwarded degenerate request.
 func TestCompletionsEmptyPromptIsBadRequest(t *testing.T) {
 	srv := newTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
@@ -67,8 +62,6 @@ func TestCompletionsEmptyPromptIsBadRequest(t *testing.T) {
 	}
 }
 
-// capturePlanner records the last user message it was asked to complete, so a test
-// can assert how the handler shaped the prompt before the planner saw it.
 type capturePlanner struct {
 	comp *agent.Completion
 	last *string
@@ -83,9 +76,6 @@ func (c capturePlanner) Complete(_ context.Context, m []agent.Message, _ []agent
 
 func (capturePlanner) Model() string { return "capture" }
 
-// TestCompletionsStreamEmitsTextSSE checks stream=true yields an SSE stream whose
-// chunks carry a `text` fragment (the legacy shape) and a [DONE] terminator, and
-// that concatenating the text reproduces the completion.
 func TestCompletionsStreamEmitsTextSSE(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = stubPlanner{comp: &agent.Completion{

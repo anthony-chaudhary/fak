@@ -1,11 +1,5 @@
 package model
 
-// Adapted from ashhart/TensorFold, zig/src/core/draft_depth.zig
-//
-// Re-expressed in idiomatic Go over fak's MTP depth-governor seam; no upstream
-// code blocks are copied. See THIRD_PARTY_NOTICES.md ("TensorFold draft-depth
-// pooled verify costs").
-
 import (
 	"errors"
 	"math"
@@ -15,40 +9,24 @@ import (
 const DraftDepthMaxRows = 32
 
 var (
-	// ErrDraftDepthVerifyTable refuses measured verify tables that are too
-	// short to price a two-row window or wider than DraftDepthMaxRows.
 	ErrDraftDepthVerifyTable = errors.New("model: draft depth verify table out of shape")
 	// ErrDraftDepthRegimeInvalid refuses a kernel-regime width below 1.
-	ErrDraftDepthRegimeInvalid = errors.New("model: draft depth regime must be at least 1")
-	// ErrDraftDepthMostOutOfRange refuses a deepest-draft bound outside
-	// [1, Rows-1].
+	ErrDraftDepthRegimeInvalid  = errors.New("model: draft depth regime must be at least 1")
 	ErrDraftDepthMostOutOfRange = errors.New("model: draft depth most out of range")
 	// ErrDraftDepthPowerInvalid refuses a non-positive confidence power.
 	ErrDraftDepthPowerInvalid = errors.New("model: draft depth power must be positive")
 )
 
-// roundDraftDepth4 rounds to four decimal places, matching the upstream table
-// rounding so pooled and raw entries stay comparable.
 func roundDraftDepth4(v float64) float64 {
 	return math.Round(v*1e4) / 1e4
 }
 
-// DraftDepthCosts prices a speculative verify window on this device:
-// Verify[r] is the modeled ms for a window of r rows (index 0 unused), Level
-// is the ms of one chain level, and Rows is the widest priced window.
 type DraftDepthCosts struct {
 	Verify [DraftDepthMaxRows + 1]float64
 	Rows   int
 	Level  float64
 }
 
-// NewDraftDepthCosts pools the measured per-row marginal ms so a pooled row
-// never adds more ms than the row before it inside one kernel regime of
-// `regime` widths. verify[0] is unused and verify[1] is the one-row window;
-// every wider row joins the pooling. Pools merge adjacent marginals whose
-// average rises with rows, preserving each pool's total ms so cumulative
-// windows at pool boundaries match the measured table; a regime boundary row
-// starts a fresh pool and can never merge back across it.
 func NewDraftDepthCosts(verify []float64, level float64, regime int) (DraftDepthCosts, error) {
 	rows := len(verify) - 1
 	if rows < 2 || rows > DraftDepthMaxRows {
@@ -93,9 +71,6 @@ func NewDraftDepthCosts(verify []float64, level float64, regime int) (DraftDepth
 	return c, nil
 }
 
-// Row is the ms the row carrying draft k adds to its window, floored at zero.
-// It returns 0 for an invalid table shape or k outside [1, Rows-1], which
-// callers treat as unpriceable.
 func (c DraftDepthCosts) Row(k int) float64 {
 	if c.Rows < 2 || c.Rows > DraftDepthMaxRows || k < 1 || k >= c.Rows {
 		return 0
@@ -107,14 +82,6 @@ func (c DraftDepthCosts) Row(k int) float64 {
 	return d
 }
 
-// DraftDepthRule decides how deep a draft chain runs: the first draft always
-// verifies, then draft k only while run^power pays for its row at the recent
-// tokens-per-ms rate earned by the cost model. A confidence floor, when set,
-// overrides the cost test. Done follows each round from its modeled cost,
-// never a wall clock, so every rank of a split model chooses alike.
-//
-// The rule is not safe for concurrent use; the owning governor serializes
-// calls under its lock.
 type DraftDepthRule struct {
 	costs  DraftDepthCosts
 	most   int
@@ -125,9 +92,6 @@ type DraftDepthRule struct {
 	ms     float64
 }
 
-// NewDraftDepthRule binds a cost table to a deepest-draft bound most, an
-// optional confidence floor, and a confidence power. The initial token EMA is
-// 2.0 and the initial ms EMA is the two-row verify plus one level.
 func NewDraftDepthRule(costs DraftDepthCosts, most int, floor *float64, power float64) (*DraftDepthRule, error) {
 	if costs.Rows < 2 || costs.Rows > DraftDepthMaxRows {
 		return nil, ErrDraftDepthVerifyTable
@@ -164,9 +128,6 @@ func (r *DraftDepthRule) MS() float64 {
 	return r.ms
 }
 
-// Keep reports whether draft k, whose running confidence is run, pays for its
-// row. Draft 1 always verifies: every drafted window verifies its first
-// draft. Out-of-table drafts refuse fail-closed.
 func (r *DraftDepthRule) Keep(k int, run float64) bool {
 	if k < 1 || k >= r.costs.Rows {
 		return false
@@ -180,8 +141,6 @@ func (r *DraftDepthRule) Keep(k int, run float64) bool {
 	return math.Pow(run, r.power) >= r.Rate()*r.costs.Row(k)
 }
 
-// More reports whether drafting level k+1 is worth it: a certain draft there
-// must pay for its row and its level. Nothing is drafted past Most.
 func (r *DraftDepthRule) More(k int, run float64) bool {
 	if k >= r.most {
 		return false
@@ -192,10 +151,6 @@ func (r *DraftDepthRule) More(k int, run float64) bool {
 	return math.Pow(run, r.power) >= r.Rate()*(r.costs.Row(k+1)+r.costs.Level)
 }
 
-// Done folds one finished round into the token and ms EMAs from the cost
-// model: tokens earned against the modeled cost of a `rows`-wide verify plus
-// `levels` chain levels. Rounds whose window the table cannot price leave
-// both EMAs untouched.
 func (r *DraftDepthRule) Done(tokens, rows, levels int) {
 	if rows < 1 || rows > r.costs.Rows {
 		return
@@ -207,34 +162,18 @@ func (r *DraftDepthRule) Done(tokens, rows, levels int) {
 	r.ms += r.weight * (r.costs.Verify[rows] + float64(levels)*r.costs.Level - r.ms)
 }
 
-// Speculation back-off bounds, after Niko1221/Strata
-// engine/src/hy4flash/run/hy4_spec.hip.h:100-116,188-207 @ c6f6427d9de9 (MIT),
-// re-expressed without copied code.
 const (
 	SpeculationBackoffMinPlain = 8
 	SpeculationBackoffMaxPlain = 256
-	// SpeculationBackoffResetWin is the speedup over plain decode a speculative
-	// step must reach before the plain interval drops back to its minimum, so a
-	// marginal win does not undo the back-off earned by repeated losses.
 	SpeculationBackoffResetWin = 1.10
 )
 
-// SpeculationBackoff turns speculation off after it loses to plain decode.
-// Each loss runs plain decode for P steps and then probes again, with P
-// doubling from SpeculationBackoffMinPlain to SpeculationBackoffMaxPlain; a
-// win of SpeculationBackoffResetWin or more resets P. A fixed probe interval
-// keeps paying for failed probes at the same rate however long drafting keeps
-// losing; doubling makes that cost shrink geometrically.
-//
-// The zero value is ready to use. It is not safe for concurrent use.
 type SpeculationBackoff struct {
 	next  int // plain steps the next loss buys; 0 reads as the minimum
 	left  int // plain steps still owed before the next probe
 	loses int
 }
 
-// Speculate reports whether this step should draft. While a back-off is
-// owed it consumes one plain step and reports false.
 func (b *SpeculationBackoff) Speculate() bool {
 	if b.left > 0 {
 		b.left--
@@ -243,10 +182,6 @@ func (b *SpeculationBackoff) Speculate() bool {
 	return true
 }
 
-// Observe folds a speculative step's speedup over plain decode (tokens per ms
-// speculating divided by tokens per ms plain). A loss, including a
-// non-finite or non-positive speedup, starts a back-off and doubles the next
-// one; a win at the reset threshold restores the minimum interval.
 func (b *SpeculationBackoff) Observe(speedup float64) {
 	if b.next == 0 {
 		b.next = SpeculationBackoffMinPlain

@@ -8,12 +8,6 @@ import (
 	"testing"
 )
 
-// Unwired host emulation of DeepInfer's MXFP8 routed-expert GEMM inputs: the
-// bf16 FFN-norm input and the weighted SwiGLU down operand are cast to e4m3
-// with one UE8M0 scale per 32 values, while the router input and the GEMM
-// outputs stay bf16. It reuses fak's existing activation reference and
-// measures expert-output sensitivity on a synthetic fixture only.
-
 var errV41MXFP8Act = errors.New("model: v41 MXFP8 activation oracle refused")
 
 func v41MXFP8ActRoundTrip(x []float32) ([]float32, error) {
@@ -39,10 +33,6 @@ type v41MXFP8ActExpert struct {
 	weight            float32
 }
 
-// run mirrors the host routed-expert graph with optional casts at the two GEMM
-// inputs. DeepInfer fuses SwiGLU, the route weight and the down-input cast, so
-// the F32 weighted value is cast directly; an intermediate bf16 rounding there
-// is not observable upstream.
 func (e v41MXFP8ActExpert) run(castInput, castDown bool) ([]float32, error) {
 	x := make([]float32, e.H)
 	for i, v := range e.input {

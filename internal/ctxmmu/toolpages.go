@@ -1,29 +1,5 @@
 package ctxmmu
 
-// toolpages.go — tool schemas as content-hashed read-only pages (#2440, part of
-// the harness-native program #2387/#2398). The inspiring harness pages tool
-// schemas in on demand, but the faulted schema lives in the TRANSCRIPT: history
-// compaction lost schemas (type errors), resume hung on oversized deferred
-// input, and every re-injection churned cache bytes. The fix is ownership: the
-// ToolPageTable — not the transcript — is the tool catalog's home.
-//
-// Each schema is a read-only page keyed by the hex(sha256) of its bytes. Dedup
-// is BY CONTENT HASH, never by tool name, so two versions of the same tool name
-// are two distinct pages that can never collide (and identical schemas dedupe
-// across sessions for free). Eviction reuses the C3 capability-body pager
-// (capbody.go PageOutBody → the abi.PageOut codec seam), so an evicted schema is
-// re-faultable through the same witness gate every paged-out body travels —
-// evicted, never lost. The per-turn resident set is chosen by DETERMINISTIC
-// lexical intent ranking (the internal/selfquery rankCards discipline behind
-// fak_capabilities — never a model guess), and PrefixHash commits to a CANONICAL
-// splice order so a paging event can never move the outbound prompt prefix and
-// tax the provider cache.
-//
-// Honest bound: a paged-out schema's handle lives in the MMU's FIFO-bounded held
-// ledger (DefaultMaxHeld). If churn ages a handle out, Fault returns an ERROR —
-// safe and visible, never a silent byte loss; Evict itself refuses
-// (keeps the page resident) when no durable CAS handle resolves.
-
 import (
 	"context"
 	"crypto/sha256"
@@ -42,19 +18,12 @@ type ToolPage struct {
 	Len  int    // schema length in bytes
 }
 
-// toolPageState is the table-internal residency record for one page. body is the
-// resident copy; nil means the page is evicted and heldID names the PageOutBody
-// handle a Fault re-faults it through.
 type toolPageState struct {
 	page   ToolPage
 	body   []byte
 	heldID string
 }
 
-// ToolPageTable is the tool catalog's home: a content-addressed page table over
-// tool schemas whose eviction path is the MMU's capability-body pager. It is the
-// source of truth the transcript is not — compaction can only EVICT a schema
-// re-faultably, never lose it.
 type ToolPageTable struct {
 	mu        sync.Mutex
 	mmu       *MMU
@@ -70,20 +39,11 @@ func NewToolPageTable(m *MMU) *ToolPageTable {
 	return &ToolPageTable{mmu: m, pages: map[string]*toolPageState{}}
 }
 
-// ToolSchemaHash is the page identity: hex(sha256) over the schema bytes. It is
-// exported so a caller can address a page it registered without re-registering.
 func ToolSchemaHash(schema []byte) string {
 	sum := sha256.Sum256(schema)
 	return hex.EncodeToString(sum[:])
 }
 
-// Register admits a tool schema as a read-only page and returns its content
-// hash. A schema whose bytes are already in the table DEDUPES — keyed by hash,
-// never by name, so two versions of one tool name are two pages and identical
-// bytes under any name are one page (dedup=true, the dedup-hit counter moves,
-// the first-seen name is kept). Empty bytes are refused (a page must commit to
-// content). The registered copy is private: a caller mutating its slice after
-// Register cannot corrupt the read-only page.
 func (t *ToolPageTable) Register(name string, schema []byte) (hash string, dedup bool) {
 	if t == nil || len(schema) == 0 {
 		return "", false
@@ -104,13 +64,6 @@ func (t *ToolPageTable) Register(name string, schema []byte) (hash string, dedup
 	return hash, false
 }
 
-// Evict pages a resident schema out through the MMU's capability-body pager
-// (PageOutBody → the abi.PageOut codec seam): the bytes leave the table for the
-// shared CAS and the page's entry records the held handle a Fault re-faults
-// through. The PAGE STAYS IN THE CATALOG — eviction changes residency, never
-// membership, which preserves the rule that compaction can only evict, never lose bytes.
-// An unknown hash, an already-evicted page, or a pager
-// that cannot mint a durable handle returns false and the page stays resident.
 func (t *ToolPageTable) Evict(ctx context.Context, hash string) bool {
 	if t == nil {
 		return false
@@ -130,13 +83,6 @@ func (t *ToolPageTable) Evict(ctx context.Context, hash string) bool {
 	return true
 }
 
-// Fault returns a page's schema bytes. A resident page returns a copy directly;
-// an evicted page RE-FAULTS through the witness gate (Clear + PageInBody — the
-// table is the residency owner, so its own eviction is its own witness) and the
-// restored bytes are re-verified against the content hash before re-admission,
-// so a read-only page can never come back different. The re-faulted page becomes
-// resident again. Unknown hashes and un-restorable handles error — fail-closed
-// and visible, never a silent loss.
 func (t *ToolPageTable) Fault(ctx context.Context, hash string) ([]byte, error) {
 	if t == nil {
 		return nil, fmt.Errorf("ctxmmu: nil tool page table")
@@ -164,8 +110,6 @@ func (t *ToolPageTable) Fault(ctx context.Context, hash string) ([]byte, error) 
 	return out, nil
 }
 
-// Pages returns the whole catalog — resident AND evicted pages — in canonical
-// (Name, Hash) order. Membership, not residency: an evicted page is still here.
 func (t *ToolPageTable) Pages() []ToolPage {
 	if t == nil {
 		return nil
@@ -180,16 +124,6 @@ func (t *ToolPageTable) Pages() []ToolPage {
 	return out
 }
 
-// ResidentSet chooses the per-turn resident set: the catalog ranked against the
-// turn's intent by DETERMINISTIC lexical scoring (the internal/selfquery
-// rankCards discipline — token hits on the tool name, exact > part > substring —
-// never a model guess), truncated to max (max <= 0 keeps all). Ties break on
-// canonical (Name, Hash) order over a canonically pre-sorted catalog, so the
-// same inputs always yield the same set in the same order, regardless of
-// registration order or paging history. When no page scores (or the intent is
-// empty) it falls back to the full canonical catalog — a turn never loses its
-// whole tool surface to an off-vocabulary intent. Pure selection: it reads the
-// catalog and moves no residency.
 func (t *ToolPageTable) ResidentSet(intent string, max int) []ToolPage {
 	pages := t.Pages() // canonical pre-order → deterministic ties
 	toks := intentTokens(intent)
@@ -218,13 +152,6 @@ func (t *ToolPageTable) ResidentSet(intent string, max int) []ToolPage {
 	return pages
 }
 
-// PrefixHash commits to the outbound tool-def splice for a resident set: the
-// pages' (name, content-hash) pairs folded in CANONICAL splice order — ascending
-// (Name, Hash), independent of both ranking order and paging history. Because
-// each page is read-only (Fault re-verifies content against the hash) and the
-// order is canonical, an evict/re-fault cycle between turns can never move this
-// hash — the prompt-prefix the provider cached survives every paging event. The
-// input slice is not mutated.
 func PrefixHash(pages []ToolPage) string {
 	ordered := append([]ToolPage(nil), pages...)
 	sortToolPages(ordered)
@@ -238,9 +165,6 @@ func PrefixHash(pages []ToolPage) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// ResidentBytes reports the bytes currently RESIDENT in the table (evicted pages
-// contribute 0 — their bytes live in the CAS). The /metrics gauge behind
-// tool_schema_resident_bytes.
 func (t *ToolPageTable) ResidentBytes() int64 {
 	if t == nil {
 		return 0
@@ -254,9 +178,6 @@ func (t *ToolPageTable) ResidentBytes() int64 {
 	return n
 }
 
-// DedupHits reports the lifetime count of Register calls that deduped to an
-// existing content-hashed page. The /metrics counter behind
-// tool_page_dedup_hits_total.
 func (t *ToolPageTable) DedupHits() int64 {
 	if t == nil {
 		return 0
@@ -274,8 +195,6 @@ func (t *ToolPageTable) Len() int {
 	return len(t.pages)
 }
 
-// Resident reports whether the page for hash is currently resident (false for
-// an evicted page and for an unknown hash — membership is Pages()'s question).
 func (t *ToolPageTable) Resident(hash string) bool {
 	if t == nil {
 		return false
@@ -286,8 +205,6 @@ func (t *ToolPageTable) Resident(hash string) bool {
 	return ok && st.body != nil
 }
 
-// sortToolPages orders pages canonically: ascending Name, then Hash. This is the
-// one splice/tie order every deterministic surface here shares.
 func sortToolPages(pages []ToolPage) {
 	sort.Slice(pages, func(i, j int) bool {
 		if pages[i].Name != pages[j].Name {
@@ -297,17 +214,12 @@ func sortToolPages(pages []ToolPage) {
 	})
 }
 
-// intentTokens lowercases and splits an intent on non-alphanumerics — the same
-// cheap lexical tokenization the selfquery ranking discipline uses.
 func intentTokens(intent string) []string {
 	return strings.FieldsFunc(strings.ToLower(intent), func(r rune) bool {
 		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
 	})
 }
 
-// toolPageScore scores one page against the intent tokens: exact-name hit 12,
-// name-part hit 8 (tool names split on '_'/'-', the toolTags convention),
-// substring hit 5. Pure integer lexical scoring — deterministic by construction.
 func toolPageScore(p ToolPage, toks []string) int {
 	name := strings.ToLower(p.Name)
 	parts := strings.FieldsFunc(name, func(r rune) bool { return r == '_' || r == '-' })

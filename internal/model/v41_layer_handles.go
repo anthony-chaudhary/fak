@@ -85,9 +85,6 @@ type v41ExpertNames struct {
 
 const v41MaxNamedExperts = 1 << 12
 
-// v41NameTable holds a model's per-layer V4.1 tensor names. Names are pure
-// functions of layer and leaf, so the table never goes stale; every store
-// lookup still runs at its site and sees in-place store changes.
 type v41NameTable struct {
 	layers, experts int
 	leaves          [][v41LeafCount]string
@@ -166,8 +163,6 @@ func (m *Model) v41MHCParamsKey(l int, scaleLeaf, baseLeaf string) string {
 	return v41MHCParamsKeyNamed(layerName(l, scaleLeaf), layerName(l, baseLeaf))
 }
 
-// v41RoutedNames returns routed expert e's names on layer l, or nil when the
-// table does not cover them and the caller keeps its own name build.
 func (m *Model) v41RoutedNames(l, e int) *v41ExpertNames {
 	t := m.v41Names()
 	if t == nil || l < 0 || l >= t.layers || e < 0 || e >= t.experts {
@@ -192,8 +187,6 @@ func v41BiasName(weight string) string {
 	return weight[:len(weight)-len("weight")] + "bias"
 }
 
-// v41ExpertStemNames is the three projection names under a routed stem
-// "ffn.experts.<e>".
 func (m *Model) v41ExpertStemNames(l int, stem string) [3]string {
 	if e, ok := v41ExpertOfStem(stem); ok {
 		if x := m.v41RoutedNames(l, e); x != nil {

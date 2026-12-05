@@ -12,36 +12,11 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// TestChatProxyFrontsVLLMAndSGLangServedToolCalls is the GPU-free witness for the
-// "fak serve in front of vLLM / SGLang" drop-in lane (#451). The live end-to-end
-// adjudication TAX (median latency / decode tok/s) is network-bound and stays
-// host-gated behind a serving node (tools/vllm_tax_witness.py; docs/benchmarks/
-// VLLM-HEADTOHEAD-RESULTS.md §3). But the PROTOCOL-level integration — that
-// `fak serve` correctly fronts a vLLM-served (`--enable-auto-tool-choice`) and an
-// SGLang-served model, decoding the exact tool-call wire each engine emits and
-// running every proposed call through fak's adjudication plane before forwarding
-// — needs no GPU and is proven here, in CI, so the drop-in lane is a TESTED
-// integration rather than prose.
-//
-// Each case stands an OpenAI-compatible upstream up in the precise response shape
-// the named engine produces (engine-specific tool-call id formats, served-model
-// id divergence from the requested alias, vLLM's null/extra fields, SGLang's
-// content-alongside-tool_calls + matched_stop), fronts it with the gateway in
-// proxy mode, and asserts the full adjudication plane runs: allow* kept verbatim,
-// deny* dropped, transform* redacted — the same toolAdj policy the rest of the
-// suite uses (allow=ALLOW, deny=DENY, transform=TRANSFORM -> {"redacted":true}).
 func TestChatProxyFrontsVLLMAndSGLangServedToolCalls(t *testing.T) {
 	cases := []struct {
-		name string
-		// basePrefix is the upstream path prefix the engine's OpenAI surface is
-		// mounted under (vLLM/SGLang both serve /v1; the gateway honors a BaseURL
-		// path prefix and appends /chat/completions).
-		basePrefix string
-		// reqModel is the alias the client sends (forwarded to the upstream verbatim).
-		reqModel string
-		// servedModel is what the engine reports it actually served — vLLM echoes
-		// the HF repo id, SGLang echoes its --served-model-name; the gateway echoes
-		// THIS back to the client (#82), not the requested alias.
+		name         string
+		basePrefix   string
+		reqModel     string
 		servedModel  string
 		clientTools  []string
 		upstreamBody string
@@ -50,10 +25,6 @@ func TestChatProxyFrontsVLLMAndSGLangServedToolCalls(t *testing.T) {
 		wantFak      int
 	}{
 		{
-			// vLLM with --enable-auto-tool-choice: standard OpenAI tool_calls,
-			// chatcmpl-tool-* ids, content:null, and vLLM's extra null fields
-			// (stop_reason / prompt_logprobs / prompt_tokens_details) the gateway
-			// must ignore for a clean drop-in.
 			name:        "vllm-auto-tool-choice",
 			basePrefix:  "/v1",
 			reqModel:    "qwen3.6-27b",
@@ -89,10 +60,6 @@ func TestChatProxyFrontsVLLMAndSGLangServedToolCalls(t *testing.T) {
 			wantFak: 3,
 		},
 		{
-			// SGLang's OpenAI-compatible tool parser: standard tool_calls with
-			// call_* / index fields, content emitted ALONGSIDE the tool_calls, and
-			// a matched_stop field the gateway must ignore. served-model id differs
-			// from the requested alias (--served-model-name).
 			name:        "sglang-tool-call",
 			basePrefix:  "/v1",
 			reqModel:    "sglang-served",
@@ -150,7 +117,6 @@ func TestChatProxyFrontsVLLMAndSGLangServedToolCalls(t *testing.T) {
 				if err := json.Unmarshal(raw, &req); err != nil {
 					t.Fatalf("decode upstream request: %v\n%s", err, raw)
 				}
-				// The client's alias is forwarded to the engine verbatim (#82).
 				if req.Model != c.reqModel {
 					t.Errorf("upstream model = %q, want %q", req.Model, c.reqModel)
 				}
@@ -215,7 +181,6 @@ func TestChatProxyFrontsVLLMAndSGLangServedToolCalls(t *testing.T) {
 			if err := json.Unmarshal(respRaw, &resp); err != nil {
 				t.Fatalf("decode response: %v (%s)", err, respRaw)
 			}
-			// The gateway echoes the model the ENGINE reported it served (#82).
 			if resp.Model != c.servedModel {
 				t.Errorf("response model = %q, want engine-served %q", resp.Model, c.servedModel)
 			}
@@ -238,7 +203,6 @@ func TestChatProxyFrontsVLLMAndSGLangServedToolCalls(t *testing.T) {
 					t.Errorf("%s args = %q, want %q", tc.Function.Name, tc.Function.Arguments, wantArgs)
 				}
 			}
-			// Every proposed call was adjudicated before any survivor was forwarded.
 			if resp.Fak == nil || len(resp.Fak.Adjudications) != c.wantFak {
 				t.Fatalf("fak adjudications = %+v, want %d", resp.Fak, c.wantFak)
 			}

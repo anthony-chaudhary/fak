@@ -1,58 +1,5 @@
 package gateway
 
-// admission.go — the fak-NATIVE serving node's ADMISSION / PRIORITY / FAIRNESS gate
-// (issue #35, under #36). This is the policy layer that sits ABOVE the native
-// continuous-batching iteration loop (modelengine.NativeScheduler) — the waiting/running
-// queues, the admission gate, request priority, the starvation guard, and the gateway
-// backpressure surface — so a fak-native worker SHEDS GRACEFULLY under load instead of
-// degrading unboundedly, and so the trust layer has a native admission gate to attach a
-// per-tenant verdict to.
-//
-// WHY IT EXISTS — the gap it closes. modelengine.NativeScheduler.Admit appends EVERY
-// offered request to the shared StepBatch loop the instant it arrives ("no admission
-// control / fairness" — its own honest fence), and the gateway request path has only a
-// body cap + socket timeouts ("no max-concurrency, no 429/backpressure"). So an
-// overloaded native node cannot shed: it queues unboundedly behind the planner. This
-// file is the missing gate — a pure, deterministic admission POLICY the native loop and
-// the gateway consult, expressed in the repo's house form (a value type + a small set of
-// total methods, stdlib-only, off the request path, no hidden clock or randomness) so it
-// is unit-testable to an exact admission sequence, like batchsched.go.
-//
-// SHAPE (vLLM V1 / SGLang parity). Requests are OFFERED to the gate, which classifies
-// each into the waiting queue (or sheds/denies it); Schedule then promotes waiting
-// requests into the running set in EFFECTIVE-PRIORITY order while the token budget and
-// the max-num-seqs cap have headroom. Splitting Offer (classify) from Schedule (promote)
-// keeps priority+aging the single place admission ORDER is decided — the same posture
-// session.Scheduler takes toward the drive-state Table.
-//
-//   - Admission budget: a request enters the running set only while the running set has
-//     token-budget headroom (Σ running tokens + the request's footprint ≤ TokenBudget)
-//     AND the running count is below max-num-seqs. Until paged KV lands the budget is the
-//     token footprint alone (the issue's "admit on the token budget alone"); the KV-block
-//     half attaches to the same Tokens axis once it is exact.
-//   - Priority dequeue: the waiting queue is served lowest-Priority-value first (matching
-//     the session snapshot's Priority-ascending convention), ties broken by older enqueue
-//     round then TraceID — fully deterministic.
-//   - Starvation guard (no-starvation guarantee): a waiting request's EFFECTIVE priority
-//     improves by one for every AgingRounds rounds it is passed over, so it climbs
-//     monotonically toward the head and is admitted within a BOUNDED number of rounds once
-//     a slot frees — even under a continuous flood of higher-priority arrivals. With aging
-//     off that flood starves it; TestAdmissionNoStarvation asserts both directions.
-//   - Backpressure: when a request cannot be admitted now AND the waiting queue is already
-//     at its bound, it is SHED (VerdictShed → HTTP 429), replacing the unbounded-queue
-//     behavior. A per-tenant trust verdict can DENY admission outright (VerdictDenied).
-//
-// HONEST FENCE — what this is NOT (yet). This is the admission POLICY plus its L2
-// serving-metrics fragment (running/waiting/admitted/rejected counts) and the live
-// gateway lease wrapper: a host wires a controller onto the Server with
-// SetAdmissionController, served requests acquire a lease before the planner runs,
-// VerdictShed maps to HTTP 429, and renderMetrics folds WriteMetrics into the shared
-// serving-metrics surface (writeAdmissionMetrics). With no controller attached the
-// surface is inert (no fak_sched_* series) and the request path is byte-for-byte
-// historical. It runs no model and moves no KV. The KV-block budget, preemption /
-// KV swap-out, and the cross-replica router are explicit non-goals here (separate
-// sibling seeds).
-
 import (
 	"context"
 	"net/http"
@@ -65,78 +12,30 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/session"
 )
 
-// DefaultPreallocCeiling is the per-request ceiling on generation tokens preallocated
-// at admission (anti-hog preallocation cap, #5268; field-borrow from TGI v3).
-// A request with max_tokens above this ceiling preallocates up to this ceiling at
-// admission, top-up re-admitting in chunks via Grow as it generates.
 const DefaultPreallocCeiling = 2048
 
-// AdmissionMode selects the primary waiting-queue ordering. The zero value keeps
-// the existing priority/aging or separately configured weighted-fair policy.
 type AdmissionMode uint8
 
 const (
 	AdmissionModePriority AdmissionMode = iota
-	// AdmissionModeEDF serves the earliest effective deadline first. It takes
-	// precedence over weighted-fair ordering; equal or absent deadlines retain
-	// priority/aging and deterministic FIFO tie-breaking. Deadline-free requests
-	// follow deadline-bearing work, so EDF does not promise them bounded waiting.
 	AdmissionModeEDF
-	// AdmissionModeSLO serves the waiter closest to violating its own SLO
-	// first: each SLO-bearing waiter is ranked by its expected SLO-violation
-	// margin (deadlineadmit.SloRank over waited time, predicted service time,
-	// and SLO target), and the largest margin is promoted first. Waiters
-	// without an SLO target are excluded from the ranking and served in
-	// arrival order behind every ranked waiter (the aibrix SLOQueue's
-	// no-SLO-info FIFO fallback). Equal margins fall back to arrival order
-	// then TraceID. Adapted from vllm-project/aibrix
-	// pkg/plugins/gateway/queue/slo_queue.go @ a89b94a574b2.
 	AdmissionModeSLO
 )
 
-// AdmissionPolicy holds the admission knobs. Each cap is disabled by a non-positive value
-// (so a test can isolate a single axis); DefaultAdmissionPolicy fills shipping defaults.
 type AdmissionPolicy struct {
 	// Mode is opt-in. Unrecognized values preserve the default ordering.
-	Mode AdmissionMode
-	// MaxNumSeqs caps the running set (vLLM's max-num-seqs): no request is admitted while
-	// the running count is at this bound. ≤0 disables the seq cap.
-	MaxNumSeqs int
-	// TokenBudget caps the sum of the running set's token footprints (the num-batched-tokens
-	// admission budget; until paged KV lands this is the whole budget). ≤0 disables it.
-	TokenBudget int
-	// PrefillTokenBudget caps the prompt tokens admitted in one Schedule round, independent
-	// of TokenBudget (TGI's prefill_budget beside its token_budget). A waiter whose prompt
-	// would push the round's admitted prompt tokens over it stays queued for a later round;
-	// the round's first admission always proceeds so an oversized prompt cannot starve.
-	// ≤0 disables it.
+	Mode               AdmissionMode
+	MaxNumSeqs         int
+	TokenBudget        int
 	PrefillTokenBudget int
 	// TokenBudgetProvenance tracks the source of the token budget ("default", "measured", or "explicit").
 	TokenBudgetProvenance string
-	// MaxWaiting bounds the waiting queue. A request that cannot be admitted now is shed
-	// (429) once the queue is at this bound — the backpressure limit. ≤0 = unbounded
-	// (never sheds; the historical "queue forever" behavior).
-	MaxWaiting int
-	// MaxQueuedTokens caps the cumulative token volume across all currently waiting
-	// requests in the queue (vLLM max_num_queued_tokens TTFT-QoS queue admission cap, #10727).
-	// A request that would cause queued tokens to exceed this ceiling is shed (429)
-	// before long-prompt floods destroy TTFT service levels for concurrent requests.
-	// ≤0 disables this bound.
-	MaxQueuedTokens int
-	// AgingRounds is the starvation guard: a waiting request's effective priority improves
-	// by one for every AgingRounds rounds it is passed over. ≤0 disables aging (raw
-	// priority stands and a higher-priority flood can starve a low-priority waiter).
-	AgingRounds int
-	// PreallocCeiling caps the generation tokens preallocated at admission time
-	// (anti-hog preallocation cap, #5268). Decouples the preallocated generation
-	// budget from requested max_tokens. ≤0 defaults to DefaultPreallocCeiling.
-	PreallocCeiling int
+	MaxWaiting            int
+	MaxQueuedTokens       int
+	AgingRounds           int
+	PreallocCeiling       int
 }
 
-// DefaultAdmissionPolicy returns the shipping defaults: a 256-sequence running cap (the
-// vLLM V1 default), an 8192-token batched-admission budget, a 1024-deep waiting bound
-// before shedding, a 65536-token queued volume cap, aging every round so no waiter
-// is ever starved, and a 2048-token generation preallocation ceiling (#5268).
 func DefaultAdmissionPolicy() AdmissionPolicy {
 	return AdmissionPolicy{
 		MaxNumSeqs:            256,
@@ -165,59 +64,31 @@ func (c *AdmissionController) preallocCeiling() int {
 	return c.policy.preallocCeiling()
 }
 
-// WarmupCapacityReporter is the optional interface a planner implements when it
-// can report measured warmup capacity directly.
 type WarmupCapacityReporter interface {
 	WarmupCapacity() (kvbudget.WarmupCapacity, bool)
 }
 
-// AdmissionTrust is the per-tenant trust/SLA verdict hook (the L3 governance seam,
-// #504-532). HOOK + SEAM ONLY: the verdict SOURCE is out of scope here; the admission
-// decision merely CARRIES it so the governance layer can later gate (or reprioritize)
-// admission. A denying verdict rejects admission outright — the one behavior wired now.
 type AdmissionTrust struct {
 	// Deny, when true, rejects the request regardless of headroom (VerdictDenied).
-	Deny bool
-	// Reason names the denial (a closed-vocabulary token the governance layer sets),
-	// surfaced on the rejection so a client/operator learns why. Empty when Deny is false.
+	Deny   bool
 	Reason string
 }
 
-// SeqRequest is one request offered to the gate — a sequence the native continuous-
-// batching loop would run. Priority is lower-is-higher (Priority-ascending, like the
-// session snapshot). Tokens is the footprint charged against the token budget (prompt +
-// planned decode; the KV-block estimate folds onto this axis once paged KV is exact).
 type SeqRequest struct {
-	TraceID   string
-	SessionID string
-	Priority  int
-	Tokens    int
-	Trust     AdmissionTrust
-	CreatedAt time.Time
-	DecodeTTL time.Duration
-	// Deadline is an optional absolute admission-ordering target. The earlier of
-	// Deadline and CreatedAt+DecodeTTL is used when both are present. It does not
-	// replace context cancellation or change DecodeTTL expiration semantics.
-	Deadline time.Time
-	// PromptTokens is the prefill share of Tokens, charged against PrefillTokenBudget.
-	// ≤0 charges all of Tokens.
+	TraceID      string
+	SessionID    string
+	Priority     int
+	Tokens       int
+	Trust        AdmissionTrust
+	CreatedAt    time.Time
+	DecodeTTL    time.Duration
+	Deadline     time.Time
 	PromptTokens int
-	// ContextTier optionally pins the request to a named KV tier ("master", "worker", "micro").
-	// When empty and a TierPool is attached, it is auto-classified via TierPool.Classify(Tokens).
-	ContextTier string
+	ContextTier  string
 }
 
-// DefaultTenantTokenBucket is the sliding-window bucket granularity a
-// TenantTokenWindow normalizes to when it leaves Bucket unset.
 const DefaultTenantTokenBucket = time.Minute
 
-// TenantTokenWindow is the borrowed VTC per-tenant token-fairness tracker config
-// (vllm-project/aibrix pkg/plugins/gateway/algorithms/vtc/token_tracker.go @
-// a89b94a574b2, Apache-2.0, ADAPT): a sliding window over per-tenant weighted
-// token charges, so a placement consumer can weight tenants by the tokens they
-// owe. Window ≤ 0 disables the tracker; Bucket ≤ 0 normalizes to
-// DefaultTenantTokenBucket; non-positive weights fall back to the vtc-basic
-// defaults (input 1, output 2).
 type TenantTokenWindow struct {
 	Window       time.Duration
 	Bucket       time.Duration
@@ -234,10 +105,6 @@ func baseTraceID(traceID string) string {
 	return strings.TrimSpace(traceID)
 }
 
-// admissionSuffixMatch reports whether cand is exactly prefix followed by the controller's
-// own single numeric suffix (prefix is "<bare-id>#"). It rejects a candidate that merely
-// shares a textual prefix but carries a further "#" segment — "foo" must not resolve the
-// stored "foo#bar#1".
 func admissionSuffixMatch(cand, prefix string) bool {
 	if !strings.HasPrefix(cand, prefix) {
 		return false
@@ -258,26 +125,16 @@ func admissionSuffixMatch(cand, prefix string) bool {
 type AdmissionVerdict uint8
 
 const (
-	// VerdictAdmitted: the request entered the running set immediately (headroom was free
-	// and no one was ahead of it in the waiting queue).
 	VerdictAdmitted AdmissionVerdict = iota
-	// VerdictQueued: no headroom now, but the waiting queue had room — the request waits
-	// and a later Schedule promotes it in priority order.
 	VerdictQueued
-	// VerdictShed: the request could not be admitted and the waiting queue is at its bound —
-	// the node sheds rather than queue unboundedly (the gateway maps this to HTTP 429).
 	VerdictShed
 	// VerdictDenied: a per-tenant trust verdict rejected admission (the governance gate).
 	VerdictDenied
-	// VerdictExpired: the individual request's DecodeTTL expired while waiting or decoding,
-	// shedding only this request without killing the scheduler or other requests.
 	VerdictExpired
 	// VerdictRefused: the request envelope is statically impossible (e.g. req.Tokens > capacity).
 	VerdictRefused
 )
 
-// String renders a verdict as its lowercase token; an out-of-range value renders
-// "unknown" rather than panicking, matching the package's other enums.
 func (v AdmissionVerdict) String() string {
 	switch v {
 	case VerdictAdmitted:
@@ -296,9 +153,6 @@ func (v AdmissionVerdict) String() string {
 	return "unknown"
 }
 
-// HTTPStatus maps a verdict to the wire status a gateway returns the client: an overload
-// shed is 429 (Too Many Requests, the backpressure signal), a trust denial is 403, and an
-// admitted/queued request carries no refusal (0 — the request proceeds or waits).
 func (v AdmissionVerdict) HTTPStatus() int {
 	switch v {
 	case VerdictShed:
@@ -314,9 +168,6 @@ func (v AdmissionVerdict) HTTPStatus() int {
 	}
 }
 
-// AdmissionStats is a snapshot of the gate's live gauges plus its cumulative counters —
-// the running/waiting counts (and admitted/rejected) the L2 serving-metrics schema exports
-// so a fleet router / autoscaler can read per-worker load.
 type AdmissionStats struct {
 	Running       int
 	Waiting       int
@@ -331,14 +182,8 @@ type AdmissionStats struct {
 	Refused       int64
 }
 
-// admissionDecisionHistory is the fixed bound on retained per-trace admission decisions —
-// the durable record never grows unboundedly (#13120).
 const admissionDecisionHistory = 64
 
-// AdmissionReservation is one scope's estimated footprint held by an admitted request — the
-// reservation view of a receipt. Tokens is the token axis the gate actually charges today;
-// Bytes is a per-scope byte estimate only when the controller holds an exact basis for one.
-// A zero Bytes means "no byte estimate available", never a fabricated fit.
 type AdmissionReservation struct {
 	// Scope names the capacity axis the reservation holds (e.g. "tokens", "fleet_tokens").
 	Scope string
@@ -348,13 +193,7 @@ type AdmissionReservation struct {
 	Bytes int64
 }
 
-// AdmissionDecisionReceipt is the durable, per-request record of ONE admission decision
-// bound to its trace id (#13120). It is observability only: it changes no admission policy,
-// KV budget, allocator, or backend behavior. Every field is a snapshot taken at the
-// decision boundary under the controller lock.
 type AdmissionDecisionReceipt struct {
-	// TraceID is the request's identity AFTER the controller assigned its unique suffix, so
-	// two concurrent requests for the same served session remain distinguishable.
 	TraceID string
 	// SessionID is the caller's session/trace grouping (base trace, suffix stripped).
 	SessionID string
@@ -363,98 +202,52 @@ type AdmissionDecisionReceipt struct {
 	// Priority is the request's raw priority (lower is higher, Priority-ascending).
 	Priority int
 	// Verdict is the outcome token (AdmissionVerdict.String()).
-	Verdict  string
-	Admitted bool
-	Budget   string
-	Reason   string
-	At       time.Time
-	// Reservations is the estimated reservation by scope. Today the token axis is the only
-	// exact one, so it carries at most the token scope; it is empty when the controller
-	// holds no exact per-scope basis rather than guessing bytes.
+	Verdict      string
+	Admitted     bool
+	Budget       string
+	Reason       string
+	At           time.Time
 	Reservations []AdmissionReservation
 }
 
-// reservationObservationHistory is the fixed bound on retained reservation lifecycle
-// observations — the advisory readback never grows unboundedly (#13388), mirroring the
-// admissionDecisionHistory ring above.
 const reservationObservationHistory = 64
 
-// ReservationObservation is the bounded readback of ONE reservation lifecycle event
-// observed while driving the scheduler's advisory known-coming scan from the served
-// admission path. It is observability only: it never grants capacity or authorizes
-// memory access, and it never claims a verified cache hit.
 type ReservationObservation struct {
 	// TraceID is the hinted session's trace id, as the scheduler's table reports it.
 	TraceID string
 	// Prefix is the exact KV prefix identity the advisory reservation holds.
-	Prefix string
-	// Generation is a monotonic per-controller identity for this (trace, prefix),
-	// incremented on every create so create→expire→re-create is distinguishable.
+	Prefix     string
 	Generation uint64
 	// Action is the lifecycle token: "created" | "expired" | "canceled".
 	Action string
 	// Reason is a non-empty human-readable token for the transition.
 	Reason string
-	// At is the ONE captured scan time for the round; every observation minted in the
-	// same round shares this identical value.
-	At time.Time
+	At     time.Time
 }
 
-// trackedReservation is the controller's retained prior-state record for one (trace,
-// prefix) pair, so a later round can detect the created / expired / re-created
-// transitions without re-minting a "created" for a hold that never lapsed. A hold's
-// identity is its (trace, prefix); the generation is minted once per distinct hold and
-// survives unrelated table writes.
 type trackedReservation struct {
-	// sourceRev is the table revision the live hold was minted from, retained as
-	// readback provenance (the lifecycle decision itself keys on the expiry boundary).
-	sourceRev  uint64
-	generation uint64
-	// expiresAtUnixNano is the tracked hold's expiry boundary: while it is in the
-	// future the hold is live (an unchanged hint mints nothing), and once it passes
-	// the same scan reports an "expired" reclaim before re-creating.
+	sourceRev         uint64
+	generation        uint64
 	expiresAtUnixNano int64
 }
 
-// AdmissionController is the admission/priority/fairness gate over the native loop. The
-// zero value is not usable — build one with NewAdmissionController. It is safe for
-// concurrent use (the gateway request path and the loop both touch it).
-//
-// Hot-path concurrency: steady-state Offer/Acquire/Complete/Stats use lock-free
-// reservation CAS (resvState) and per-lane slot rings (lanes) so C2048 requests do not
-// serialize on the global controller mutex when the waiting queue is empty.
 type AdmissionController struct {
-	mu           sync.Mutex
-	policy       AdmissionPolicy
-	budgets      []batchBudget // independent capacity axes folded for every admission
-	waiting      []waitEntry   // waiting queue, re-sorted by effective priority each round
-	queuedTokens int           // Σ waiting[*].req.Tokens, maintained incrementally (#10727)
-	round        int64         // monotone admission-round counter (drives aging)
-	seq          uint64        // internal per-request suffix for duplicate caller traces
-	clock        func() time.Time
-	table        *session.Table
-	scheduler    *session.Scheduler
-	pool         *session.Pool
-	orderPolicy  session.Policy
-	// sloEstimate predicts a waiting request's service time from its token
-	// footprint for AdmissionModeSLO ranking. Nil (the default) means the gate
-	// holds no rate basis: SLO mode then orders by deadline proximity alone
-	// instead of fabricating an expectation. Guarded by mu like every other
-	// controller field.
-	sloEstimate func(tokens int) time.Duration
-	credits     map[string]int64
-	// tenantWindow is the normalized VTC per-tenant token-fairness window (zero
-	// Window = disabled); tenantTokens maps tenant → window-bucket start → charged
-	// weighted tokens. Both are guarded by mu like every other controller field;
-	// neither affects admission capacity.
-	tenantWindow TenantTokenWindow
-	tenantTokens map[string]map[time.Time]int
-	// reservationObs retains the most recent advisory reservation lifecycle events
-	// (bounded ring of reservationObservationHistory entries, oldest-first), and
-	// reservationTracked is the prior (trace, prefix) → {sourceRev, generation} state the
-	// next scan compares against so an unchanged hint never re-mints a "created".
-	// reservationGen is the monotonic per-controller generation counter. All are guarded
-	// by mu like every other controller field; NONE of them affects admission capacity.
+	mu                 sync.Mutex
+	policy             AdmissionPolicy
+	budgets            []batchBudget // independent capacity axes folded for every admission
+	waiting            []waitEntry   // waiting queue, re-sorted by effective priority each round
+	queuedTokens       int           // Σ waiting[*].req.Tokens, maintained incrementally (#10727)
+	round              int64         // monotone admission-round counter (drives aging)
+	seq                uint64        // internal per-request suffix for duplicate caller traces
+	clock              func() time.Time
+	table              *session.Table
+	scheduler          *session.Scheduler
+	pool               *session.Pool
+	orderPolicy        session.Policy
+	sloEstimate        func(tokens int) time.Duration
+	credits            map[string]int64
+	tenantWindow       TenantTokenWindow
+	tenantTokens       map[string]map[time.Time]int
 	reservationObs     []ReservationObservation
 	reservationTracked map[string]trackedReservation
 	reservationGen     uint64
@@ -515,8 +308,6 @@ func reservationKey(traceID, prefix string) string {
 	return traceID + "\x00" + prefix
 }
 
-// waitEntry is one queued request plus the round it was enqueued, so aging can measure
-// how long it has been passed over.
 type waitEntry struct {
 	req           SeqRequest
 	enqueuedRound int64
@@ -930,10 +721,6 @@ func (c *AdmissionController) decisionCount() int {
 	return int(n)
 }
 
-// LastAdmissionDecision returns the most recent admission decision receipt retained for
-// traceID, and whether one exists. It is the durable per-request read-back the serve path
-// (or a diagnostic reader) consults; the returned slice is a copy so a caller cannot
-// mutate controller state.
 func (c *AdmissionController) LastAdmissionDecision(traceID string) (AdmissionDecisionReceipt, bool) {
 	if c == nil {
 		return AdmissionDecisionReceipt{}, false
@@ -981,10 +768,6 @@ func (c *AdmissionController) LastAdmissionDecision(traceID string) (AdmissionDe
 	return AdmissionDecisionReceipt{}, false
 }
 
-// ReservationObservations returns a copy of the retained advisory reservation lifecycle
-// observations (oldest-first, bounded by reservationObservationHistory). It is the
-// observability readback of the served path's drive of the scheduler's known-coming scan;
-// a nil controller yields nil. The caller cannot mutate controller state.
 func (c *AdmissionController) ReservationObservations() []ReservationObservation {
 	if c == nil {
 		return nil
@@ -994,8 +777,6 @@ func (c *AdmissionController) ReservationObservations() []ReservationObservation
 	return append([]ReservationObservation(nil), c.reservationObs...)
 }
 
-// recordReservationObservationLocked appends one lifecycle observation to the bounded ring,
-// evicting the oldest once the ring is at its fixed bound. Caller holds c.mu.
 func (c *AdmissionController) recordReservationObservationLocked(o ReservationObservation) {
 	if len(c.reservationObs) >= reservationObservationHistory {
 		copy(c.reservationObs, c.reservationObs[1:])
@@ -1004,30 +785,6 @@ func (c *AdmissionController) recordReservationObservationLocked(o ReservationOb
 	c.reservationObs = append(c.reservationObs, o)
 }
 
-// scanReservationsLocked drives the scheduler's advisory known-coming scan from the served
-// admission round and records the bounded lifecycle readback. It captures the round's time
-// EXACTLY ONCE — passing that same value to ReserveKnownComing and using it as every
-// observation's At, so every event minted this round shares one identical timestamp:
-//
-//   - a (trace, prefix) the scan now holds for the first time, or under a source revision
-//     that differs from the tracked one, mints ONE "created" observation for a fresh
-//     generation. When a prior generation was tracked, it is retired first — as "expired"
-//     when its hold was reclaimed at its expiry boundary (or superseded under a newer
-//     revision), so a create→expire→re-create is distinguishable;
-//   - an unchanged (trace, prefix) under the SAME source revision and a still-live expiry
-//     mints nothing, so a repeated scan of a steady hint never duplicates a "created";
-//   - a (trace, prefix) the controller tracked but the scan no longer reports is retired:
-//     "expired" when the table still carries the same live hint (the hold was reclaimed at
-//     its grace boundary), "canceled" when the hint vanished from the table (WillDiscard, a
-//     cleared / changed intent, or a reclaimed prefix) before it ever arrived.
-//
-// A terminal hint (WillDiscard, empty Prefix, or non-positive ArrivingInMillis) never
-// becomes a reservation, so it is never tracked and never observed.
-//
-// It is observability only: it never promotes a reservation (no PromoteReservation), never
-// touches capacity, the running set, the token gauges, or the waiting queue, and with no
-// bound table or scheduler it records nothing rather than fabricating a hold. Caller holds
-// c.mu.
 func (c *AdmissionController) scanReservationsLocked() {
 	if c.scheduler == nil || c.table == nil {
 		return
@@ -1047,12 +804,6 @@ func (c *AdmissionController) scanReservationsLocked() {
 
 		prior, tracked := c.reservationTracked[key]
 		if tracked {
-			// The hold's IDENTITY is (trace, prefix); a newer source revision for the SAME
-			// prefix is an in-place refresh of a hold that never lapsed (e.g. an unrelated
-			// TurnIntent field or a rank change bumped the table Rev). Refreshing the
-			// tracked revision while minting NO event keeps a steady hint idempotent, so
-			// the bounded readback records real lifecycle transitions rather than one
-			// fabricated expire/create pair per table write.
 			live := prior.expiresAtUnixNano > nowNs
 			if live {
 				c.reservationTracked[key] = trackedReservation{
@@ -1062,9 +813,6 @@ func (c *AdmissionController) scanReservationsLocked() {
 				}
 				continue
 			}
-			// The prior hold lapsed at its expiry boundary and the still-live hint was
-			// re-minted in the same scan: retire the old generation as "expired" before
-			// minting the fresh one, so create→expire→re-create is distinguishable.
 			c.recordReservationObservationLocked(ReservationObservation{
 				TraceID:    r.TraceID,
 				Prefix:     r.Prefix,
@@ -1091,12 +839,6 @@ func (c *AdmissionController) scanReservationsLocked() {
 		})
 	}
 
-	// Retire tracked holds the scan no longer reports. A hint that still names the same
-	// live prefix but is no longer held was RECLAIMED at its expiry boundary — a
-	// self-timed end, so it is "expired". A hint that has vanished from the table
-	// (WillDiscard, a cleared/changed intent, or a reclaimed prefix) was dropped before
-	// it ever arrived — a cancel, not an expiry. Keeping the two tokens distinct is what
-	// lets a reader tell "the grace window closed" from "the producer withdrew the hint".
 	for key, prior := range c.reservationTracked {
 		if _, ok := present[key]; ok {
 			continue
@@ -1117,9 +859,6 @@ func (c *AdmissionController) scanReservationsLocked() {
 	}
 }
 
-// liveHintMatches reports whether the table still carries a live known-coming hint for
-// (trace, prefix) — the same predicate reservationFromState applies, minus the clock-dependent
-// arrival math (a still-present hint whose hold was reclaimed is an expiry, not a cancel).
 func liveHintMatches(tbl *session.Table, trace, prefix string) bool {
 	if tbl == nil {
 		return false

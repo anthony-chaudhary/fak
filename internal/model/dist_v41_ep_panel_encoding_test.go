@@ -20,8 +20,6 @@ type v41EPPanelEncodingConn struct {
 func (c *v41EPPanelEncodingConn) Write(p []byte) (int, error) {
 	c.writes = append(c.writes, append([]byte(nil), p...))
 	if len(c.writes) == 2 {
-		// Test-only retention proves shared identity and no later mutation.
-		// Production writers need not retain bytes after synchronous Write.
 		c.payload = p
 		if c.fault != nil {
 			n, _ := c.Conn.Write(p[:min(2, len(p))])
@@ -31,8 +29,6 @@ func (c *v41EPPanelEncodingConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-// Exact wire bytes and selected-failure order, using real TCP. Allocation
-// identity is a software mechanism witness, not a native memory/speed metric.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41ExpertParallelPanelEncoding(t *testing.T) {
 	t.Run("zero_peers", func(t *testing.T) {
@@ -52,7 +48,6 @@ func TestV41ExpertParallelPanelEncoding(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Independent legacy wire construction, with no new encoder call.
 			reply := make([]float32, plan.replyWords)
 			v41EPPanelHeader(reply, r.identity(), len(r.picks), false)
 			at := v41EPPanelHeaderWords
@@ -103,8 +98,6 @@ func TestV41ExpertParallelPanelEncoding(t *testing.T) {
 					return nil
 				}
 				if mode == "later_write_failure" && rank == 1 && err == nil {
-					// Earlier success is irrevocable; root abort can instead race
-					// this peer's deadline-clear and prevent local completion.
 					if len(got) != 3 || stats.CompletedGathers != 1 || stats.CompletedRows != 3 {
 						return fmt.Errorf("earlier response lost completed rows: %+v", stats)
 					}

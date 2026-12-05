@@ -17,11 +17,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// assertUMADevice3343 refuses to label an uncontended/contended measurement as a UMA
-// hardware witness unless the registered device is the integrated SoC GPU sharing host
-// memory. A discrete-VRAM GPU would not exhibit UMA sharing, so accepting it would make the
-// [HW-WITNESSED] label a lie. It fails closed: an unrecognized device tier is a hard failure,
-// not a silent pass.
 func assertUMADevice3343(t *testing.T, tier string) {
 	t.Helper()
 	low := strings.ToLower(tier)
@@ -33,12 +28,6 @@ func assertUMADevice3343(t *testing.T, tier string) {
 	t.Fatalf("UMA witness requires the integrated Strix Halo SoC GPU; got device tier %q", tier)
 }
 
-// Ticket #3343 DoD item 1: PHYSICAL measurement of UMA bandwidth sharing on the Strix
-// Halo APU. The host CPU streaming copy and the GPU H2D DMA both draw from the same
-// LPDDR5X, so each engine is slower when both run concurrently. This witness is gated
-// behind FAK_UMA_HW_WITNESS=1 and the vulkan build tag because it needs real silicon;
-// it must never run in a default lane. The receipt it emits is labelled
-// ExpertCacheMeasurementHardware ([HW-WITNESSED]).
 const (
 	umaWorkBytes      = 64 << 20 // ~64 MiB working set: large enough to swamp caches, small enough to bound runtime
 	umaBytesPerElem   = 4        // f32
@@ -69,7 +58,6 @@ func TestUMA_3343_BandwidthSharingHardware(t *testing.T) {
 	}
 	host := compute.NewF32(compute.Default(), []int{n}, src)
 
-	// streamingCopy moves 2*n*4 bytes (read src + write dst); count bytes moved once per copy.
 	streamingCopy := func(reps int) (int64, int64) {
 		started := time.Now()
 		for i := 0; i < reps; i++ {
@@ -77,8 +65,6 @@ func TestUMA_3343_BandwidthSharingHardware(t *testing.T) {
 		}
 		return int64(n) * umaBytesPerElem * int64(reps), time.Since(started).Nanoseconds()
 	}
-	// uploadLoop moves n*4 bytes per H2D DMA; the Read on the final tensor is the host
-	// fence that guarantees the DMA actually landed before the timer stops.
 	uploadLoop := func(reps int) (int64, int64) {
 		started := time.Now()
 		var last compute.Tensor
@@ -97,7 +83,6 @@ func TestUMA_3343_BandwidthSharingHardware(t *testing.T) {
 
 	var samples []UMABandwidthSharingSample
 
-	// SOLO: one engine at a time, fastest trial is the uncontended reference.
 	bestCPU := UMABandwidthSharingSample{Label: "solo-cpu", Concurrent: false}
 	for trial := 0; trial < umaTrials; trial++ {
 		b, ns := streamingCopy(umaSoloReps)
@@ -114,8 +99,6 @@ func TestUMA_3343_BandwidthSharingHardware(t *testing.T) {
 	}
 	samples = append(samples, bestCPU, bestGPU)
 
-	// CONCURRENT: CPU streaming copy and GPU H2D DMA in flight together, each channel
-	// timing only its own span. Both contend for the same LPDDR5X; that is the claim.
 	for pair := 0; pair < umaTrials; pair++ {
 		start := make(chan struct{})
 		var wg sync.WaitGroup
@@ -151,8 +134,6 @@ func TestUMA_3343_BandwidthSharingHardware(t *testing.T) {
 	}
 	receipt.Measurement = ExpertCacheMeasurementHardware
 
-	// HARD: well-formed, finite, and both engines actually moved bytes. A placebo backend
-	// that moves nothing must fail here rather than emit a zero-rate "hardware" receipt.
 	if receipt.Schema != "fak.uma-bandwidth-sharing/v1" {
 		t.Errorf("receipt.Schema = %q, want fak.uma-bandwidth-sharing/v1", receipt.Schema)
 	}
@@ -179,9 +160,6 @@ func TestUMA_3343_BandwidthSharingHardware(t *testing.T) {
 		}
 	}
 
-	// ADVISORY: the physical UMA-sharing shape. Both ratios below 1.0 means both engines
-	// were slowed by contention. Measurement noise can push a ratio >= 1; that is
-	// reported, not fatal -- the hard assertion above already guards against a no-op.
 	if receipt.CPUContentionRatio <= 0 || receipt.CPUContentionRatio >= 1.0 {
 		t.Logf("ADVISORY: CPU contention ratio = %.3f not in (0,1); UMA sharing not observed on this run (noise or non-shared path)", receipt.CPUContentionRatio)
 	}
@@ -205,16 +183,6 @@ func TestUMA_3343_BandwidthSharingHardware(t *testing.T) {
 	t.Logf("UMA_HW_RECEIPT_JSON: %s", compact)
 }
 
-// TestUMA_3343_MissPathMicrobenchHardware measures the physical cost of the miss path for
-// ONE V4.1 Flash Q2_K expert slab on the Strix Halo UMA APU. Both arms move the same expert
-// bytes: the CPU arm streams the slab through host memory (the read the host GEMV performs
-// on a cache miss) and the GPU arm H2D-DMAs the slab into device memory (what the device miss
-// path pays). Because CPU and GPU draw from the same LPDDR5X, the two per-expert times are
-// the inputs to the miss solver's serial-vs-overlap trade: K=94 experts/token serialized on
-// the GPU is the GPU-only lower bound, and min(cpu,gpu) per expert is the OVERLAPPED lower
-// bound that applies only IF the two channels were truly independent. This witness is gated
-// behind FAK_UMA_HW_WITNESS=1 and the vulkan build tag (real silicon only), and its receipt
-// is labelled ExpertCacheMeasurementHardware ([HW-WITNESSED]).
 func TestUMA_3343_MissPathMicrobenchHardware(t *testing.T) {
 	if os.Getenv("FAK_UMA_HW_WITNESS") != "1" {
 		t.Skip("set FAK_UMA_HW_WITNESS=1 on a UMA appliance to run the miss-path microbench")
@@ -229,9 +197,6 @@ func TestUMA_3343_MissPathMicrobenchHardware(t *testing.T) {
 	assertUMADevice3343(t, be.Tier())
 	t.Logf("miss-path microbench backend: name=%s tier=%s", be.Name(), be.Tier())
 
-	// V4.1 Flash Q2_K expert geometry. gate/up are [2304,5120] at 84/256 bytes/weight; the
-	// down projection is [5120,2304] at 110/256 bytes/weight. Compute slabBytes from the
-	// geometry -- never hard-code the byte count.
 	gateUpBytes := int64(2304) * int64(5120) * int64(84) / int64(256)
 	downBytes := int64(5120) * int64(2304) * int64(110) / int64(256)
 	slabBytes := gateUpBytes + gateUpBytes + downBytes
@@ -243,11 +208,6 @@ func TestUMA_3343_MissPathMicrobenchHardware(t *testing.T) {
 		missesPerToken = 94      // routed top-k experts per token at V4.1 Flash decode
 	)
 
-	// n f32 elements cover the slab. If slabBytes/4 exceeds the 16 MiB cap, clamp n to the
-	// cap and SCALE the measured nanos back up by slabBytes/(n*4) -- the timed arm then moved
-	// only the capped subset and the scaled value estimates the full-slab cost. The cap exists
-	// to bound wall time and keep the working set in DRAM rather than spilling; it does not
-	// trigger for the V4.1 slab above (n = 3,202,813 < 4,194,304).
 	n := int(slabBytes / 4)
 	scale := 1.0
 	if n > maxElements {
@@ -262,8 +222,6 @@ func TestUMA_3343_MissPathMicrobenchHardware(t *testing.T) {
 		src[i] = float32(i%97) * 0.5
 	}
 
-	// streamCopy times one streaming read/touch of the (possibly clamped) slab. This models
-	// the EXACT expert bytes the host GEMV reads on a miss.
 	streamCopy := func() int64 {
 		started := time.Now()
 		copy(dst, src)
@@ -271,8 +229,6 @@ func TestUMA_3343_MissPathMicrobenchHardware(t *testing.T) {
 	}
 
 	host := compute.NewF32(compute.Default(), []int{n}, src)
-	// uploadOnce times the H2D DMA of the same slab plus the Read fence that guarantees it
-	// landed. Read is the only host fence, so the timer stops after the DMA is observable.
 	uploadOnce := func() int64 {
 		started := time.Now()
 		u := be.Upload(host, compute.F32)
@@ -297,9 +253,6 @@ func TestUMA_3343_MissPathMicrobenchHardware(t *testing.T) {
 		gpuNanos = int64(float64(gpuNanos) * scale)
 	}
 
-	// Solo samples (one engine at a time) plus one concurrent pair, so
-	// MeasureUMABandwidthSharing still validates the shared-memory picture. Bytes are the
-	// expert slab for both arms: the scaled nanos represent the full slab even when clamped.
 	samples := []UMABandwidthSharingSample{
 		{Label: "solo-cpu", CPUBytes: slabBytes, CPUNanos: cpuNanos, Concurrent: false},
 		{Label: "solo-gpu", GPUBytes: slabBytes, GPUNanos: gpuNanos, Concurrent: false},
@@ -337,15 +290,10 @@ func TestUMA_3343_MissPathMicrobenchHardware(t *testing.T) {
 	}
 	receipt.Measurement = ExpertCacheMeasurementHardware
 
-	// Derivation. perExpert*Ms are MEASURED hardware times for the one expert slab.
 	perExpertCPUMs := float64(cpuNanos) / 1e6
 	perExpertGPUMs := float64(gpuNanos) / 1e6
 	cpuGbps := float64(slabBytes) / float64(cpuNanos)
 	gpuGbps := float64(slabBytes) / float64(gpuNanos)
-	// per_token_gpu_serial_ms is DERIVED: K misses serialized on the GPU, the GPU-only lower
-	// bound. per_token_overlap_lower_bound_ms is DERIVED too: K * min(cpu,gpu), valid only if
-	// the host CPU and the device DMA were independent. On a shared UMA they are not, so the
-	// concurrent sample above is what tells you whether that lower bound is reachable.
 	perTokenGPUSerialMs := float64(missesPerToken) * perExpertGPUMs
 	overlapPerExpertMs := perExpertCPUMs
 	if perExpertGPUMs < overlapPerExpertMs {
@@ -357,7 +305,6 @@ func TestUMA_3343_MissPathMicrobenchHardware(t *testing.T) {
 		overlapImprovement = perTokenGPUSerialMs / perTokenOverlapLowerBoundMs
 	}
 
-	// HARD: the physical witness actually ran and moved bytes, and no derived value is NaN/Inf.
 	if slabBytes <= 0 {
 		t.Fatalf("slabBytes = %d, want > 0", slabBytes)
 	}

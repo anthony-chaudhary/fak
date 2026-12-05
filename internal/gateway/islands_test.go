@@ -74,7 +74,6 @@ func TestGatewayIslandsWiring(t *testing.T) {
 	})
 
 	t.Run("Negative verification methods wired into gateway Server", func(t *testing.T) {
-		// 1. VerifyNominalHostCallbacks
 		variants := []ExecutionVariant{
 			{StructuredOutput: false, SpeculativeDecoding: false, SkipHostCallback: false},
 			{StructuredOutput: true, SpeculativeDecoding: false, SkipHostCallback: false},
@@ -87,7 +86,6 @@ func TestGatewayIslandsWiring(t *testing.T) {
 			t.Fatalf("expected 2 modes evaluated, got %d", receipt.ModesEvaluated)
 		}
 
-		// 2. ApplyGrammarMask
 		logits := []float32{1.0, 2.0, float32(math.Inf(-1)), 3.0}
 		grammarAllowed := map[int]bool{0: true, 2: true}
 		maskReceipt, err := srv.ApplyGrammarMask(logits, grammarAllowed)
@@ -98,7 +96,6 @@ func TestGatewayIslandsWiring(t *testing.T) {
 			t.Fatal("expected domain monotonicity to be OK")
 		}
 
-		// 3. EvaluateSpeculativeRunaway
 		prompts := []string{"repeat this phrase endlessly", "simple prompt"}
 		runawayReceipt, err := srv.EvaluateSpeculativeRunaway(prompts, 30)
 		if err != nil {

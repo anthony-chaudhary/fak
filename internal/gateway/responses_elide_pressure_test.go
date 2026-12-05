@@ -13,8 +13,6 @@ import (
 
 const haloSlotWindow = 131072
 
-// piReadTranscript mirrors a pi multi-file read: a user turn, then n assistant tool calls
-// each answered by a read result of resultBytes.
 func piReadTranscript(n, resultBytes int) []agent.Message {
 	msgs := []agent.Message{
 		{Role: agent.RoleSystem, Content: "pi system prompt"},
@@ -50,9 +48,6 @@ func haloServer(t *testing.T) *Server {
 	return srv
 }
 
-// The 2026-10-09 Halo probe: five ~52 KB reads (~65k resident) on a 131072 slot. The
-// gateway elided the oldest read at turn 6, which broke the KV prefix and the deadline
-// admission's prefix estimate. Below the client's own compaction trigger nothing is shed.
 func TestElisionHoldsBelowClientCompactTrigger(t *testing.T) {
 	srv := haloServer(t)
 	env, err := harnesskit.DeriveContextEnvelope(harnesskit.ContextEnvelopeInput{ServedWindow: haloSlotWindow, Source: harnesskit.WindowServed})
@@ -77,7 +72,6 @@ func TestElisionHoldsBelowClientCompactTrigger(t *testing.T) {
 	}
 }
 
-// A client that did not compact and outgrew the envelope still gets shed.
 func TestElisionFiresPastServedWindowEnvelope(t *testing.T) {
 	srv := haloServer(t)
 	msgs := piReadTranscript(10, 52*1024)

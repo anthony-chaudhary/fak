@@ -9,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Actual CPU kernels exercise the live expertSwiGLU fallback. Only this call's
-// transient handles are poisoned/faulted; cached weight ownership stays separate.
 type expertHALCleanupRecorder struct {
 	compute.Backend
 	owned                            []compute.Buffer
@@ -102,10 +100,6 @@ func (b *expertHALCleanupRecorder) Free(x compute.Tensor) {
 	}
 }
 
-// Existing release attempts retain the original selected panic and successful
-// borrowed readback is copied before cleanup. The active expertSwiGLUHAL path
-// uses plain activation Upload; the later narrow seam uses UploadClass instead.
-// Ref #13815. This is software lifetime evidence, not device qualification.
 // fak-test:runtime medium est=2s lane=default
 func TestExpertSwiGLUHALPrimaryCleanup(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {

@@ -1,7 +1,3 @@
-// Adapted from ai-dynamo/aiperf src/aiperf/server_metrics/units.py:25
-// Reimplemented cleanly in Go as a Prometheus/OpenMetrics unit inference
-// priority chain with bounded LRU caching.
-
 package gateway
 
 import (
@@ -11,8 +7,6 @@ import (
 	"sync"
 )
 
-// PromUnit is the canonical normalized unit string inferred for a Prometheus or
-// OpenMetrics server metric.
 type PromUnit string
 
 const (
@@ -45,8 +39,6 @@ const (
 
 const defaultPromUnitCacheSize = 4096
 
-// PromMetricMeta describes one Prometheus/OpenMetrics metric family or series
-// for unit inference.
 type PromMetricMeta struct {
 	Name         string
 	Type         string
@@ -278,8 +270,6 @@ func sortPatternsLongestFirst(in []unitPattern) []unitPattern {
 	return out
 }
 
-// ParseOpenMetricsUnitLine parses an OpenMetrics `# UNIT <metric> <unit>`
-// header line and returns the metric name and normalized PromUnit.
 func ParseOpenMetricsUnitLine(line string) (metric string, unit PromUnit, ok bool) {
 	trimmed := strings.TrimSpace(line)
 	if !strings.HasPrefix(trimmed, "#") {
@@ -300,8 +290,6 @@ func ParseOpenMetricsUnitLine(line string) (metric string, unit PromUnit, ok boo
 	return fields[1], u, true
 }
 
-// NormalizePrometheusUnit maps unit synonyms (for example "s", "ms", "By", "%")
-// onto canonical PromUnit values, returning lowercased unknown tokens unchanged.
 func NormalizePrometheusUnit(raw string) PromUnit {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	if s == "" {
@@ -318,9 +306,6 @@ type promUnitCacheEntry struct {
 	unit PromUnit
 }
 
-// PromUnitInferrer resolves normalized units for Prometheus metrics using the
-// priority chain: explicit # UNIT > Help scale cue > Help text > metric type
-// and longest-first name suffix rules, backed by a bounded LRU cache.
 type PromUnitInferrer struct {
 	mu       sync.Mutex
 	capacity int
@@ -328,8 +313,6 @@ type PromUnitInferrer struct {
 	cache    map[PromMetricMeta]*list.Element
 }
 
-// NewPromUnitInferrer constructs a bounded LRU unit inferrer. Values <= 0
-// select defaultPromUnitCacheSize (4096).
 func NewPromUnitInferrer(capacity int) *PromUnitInferrer {
 	if capacity <= 0 {
 		capacity = defaultPromUnitCacheSize
@@ -343,8 +326,6 @@ func NewPromUnitInferrer(capacity int) *PromUnitInferrer {
 
 var defaultPromUnitInferrer = NewPromUnitInferrer(defaultPromUnitCacheSize)
 
-// InferPrometheusUnit infers the canonical unit for meta via the shared bounded
-// LRU inferrer.
 func InferPrometheusUnit(meta PromMetricMeta) PromUnit {
 	return defaultPromUnitInferrer.Infer(meta)
 }
@@ -390,8 +371,6 @@ func inferPrometheusUnitUncached(meta PromMetricMeta) PromUnit {
 
 	helpLower := strings.ToLower(meta.Help)
 
-	// 2. Description scale cues override description prose and misleading suffixes
-	// (e.g. *_perc documented as "(0-1)" or "1 means 100 percent").
 	if helpLower != "" {
 		for _, p := range helpScalePatterns {
 			if strings.Contains(helpLower, p.pattern) {

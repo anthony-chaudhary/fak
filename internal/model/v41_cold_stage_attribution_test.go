@@ -35,8 +35,6 @@ func v41StageCounterBackendFor(t *testing.T, name string) *v41StageCounterBacken
 	return be
 }
 
-// TestV41ColdStageRecorderPartition pins the closed partition: every counter
-// movement and host nanosecond between two reads lands in exactly one row.
 // fak-test:runtime fast est=20ms lane=default
 func TestV41ColdStageRecorderPartition(t *testing.T) {
 	be := v41StageCounterBackendFor(t, "v41-stage-counter")
@@ -112,7 +110,6 @@ func TestV41ColdStageRecorderPartition(t *testing.T) {
 		t.Fatalf("reversed window err=%v", err)
 	}
 
-	// A rebound backend fails closed: no row may keep a partial total.
 	s.Backend = &v41StageCounterBackend{name: "other"}
 	r.enter(V41ColdStageQKV)
 	work(1, 1, 4)
@@ -182,8 +179,6 @@ func TestV41ColdStageRecorderPartition(t *testing.T) {
 	}
 }
 
-// TestV41ColdStageAllocs: the disabled brackets are nil-receiver no-ops and an
-// enabled recorder folds into fixed rows, so neither allocates per region.
 // fak-test:runtime slow est=24s lane=default
 func TestV41ColdStageAllocs(t *testing.T) {
 	var disabled *v41ColdStageRecorder
@@ -214,7 +209,6 @@ func TestV41ColdStageAllocs(t *testing.T) {
 		t.Fatalf("enabled brackets allocate %.1f per layer", allocs)
 	}
 
-	// Whole cold prefill: installing a recorder adds no allocation anywhere.
 	m := v41DecodeSubmitsLayeredFixture(t, 3, true)
 	defer func() {
 		if err := m.CloseWeights(); err != nil {
@@ -241,10 +235,6 @@ func TestV41ColdStageAllocs(t *testing.T) {
 	}
 }
 
-// v41StageFakeDevice stands in for a device under every cold-forward seam
-// that can decline or reproduce the host result. Each call charges one
-// stage-tagged unit of work, so a bracket entered on the wrong side of a seam
-// moves that unit into the wrong row.
 type v41StageFakeDevice struct {
 	counters compute.BackendCounterSnapshot
 	submits  uint64
@@ -273,9 +263,6 @@ func v41StageForLeaf(leaf string) (V41ColdStage, bool) {
 	return 0, false
 }
 
-// charge simulates one device operation: one submit, its dispatches, one
-// upload and one readback, plus 1000 ns of wall. A cold call is expected in
-// stage, an incremental one in Unassigned.
 func (d *v41StageFakeDevice) charge(seam string, stage V41ColdStage, in, out int) {
 	work := compute.BackendCounterSnapshot{
 		ComputeDispatches: 2, OtherDispatches: 2, DispatchSubmits: 1,
@@ -299,8 +286,6 @@ func (d *v41StageFakeDevice) read() (compute.BackendCounterRead, bool) {
 	return compute.BackendCounterRead{Counters: d.counters, DispatchCountsLive: true, Submits: d.submits, SubmitsObserved: true}, true
 }
 
-// install binds the declining or host-exact fakes on m's session state; the
-// host computes every value, so logits stay bit-identical to a seamless run.
 func (d *v41StageFakeDevice) install(m *Model, st *v41ForwardState) {
 	d.calls = map[string]int{}
 	st.gatherOps = &v41DeviceGatherOps{embedGather: func(ids []int) ([]float32, error) {
@@ -357,9 +342,6 @@ func (d *v41StageFakeDevice) install(m *Model, st *v41ForwardState) {
 	}
 }
 
-// v41StageWitnessSeams are the seams the CPU witness must see a cold prefill
-// offer across its fixtures. expert_down is absent: it runs only after a
-// handled gate/up, which every fake declines.
 var v41StageWitnessSeams = []string{
 	"embedding_gather", "engram_projection", "mhc_projection", "dense:qkv", "dense:compressor", "indexer_score",
 	"dense:indexer", "shared_attention", "grouped_output", "mhc_ffn_projection", "dense:router", "routed_expert",
@@ -374,12 +356,6 @@ func v41StageWitnessFixtures() []v41DecodeSubmitsFixture {
 	}})
 }
 
-// TestV41ColdStageAttributionCPURef is the CPU-reference witness: with a
-// declining or host-exact fake device under every cold-forward seam, each
-// cold prefill stage row equals the stage-tagged work its seams charged,
-// exactly, so a bracket on the wrong side of a seam fails. Rows close on the
-// fake's aggregate, incremental decode lands in Unassigned, and the recorder
-// leaves every logit bit-identical to a seamless host session.
 // fak-test:justify why=contract when=changed:internal/model/v41_forward*.go,internal/model/v41_cold_stage_attribution*.go
 // fak-test:runtime medium est=2s lane=default
 func TestV41ColdStageAttributionCPURef(t *testing.T) {

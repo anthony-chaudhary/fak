@@ -9,12 +9,6 @@ import (
 	"testing"
 )
 
-// TestGlueCensusEnvGateOffByDefault proves the measured-mode hook is OFF when
-// FAK_GLUE_CENSUS is unset: in a fresh process with the variable explicitly
-// removed, counting calls must leave every total at zero. This runs the test
-// binary as a SUBPROCESS so the package-level glueCensusOn init re-reads the
-// environment from scratch (the parent test process may have the variable set
-// by an operator and cannot prove the default itself).
 func TestGlueCensusEnvGateOffByDefault(t *testing.T) {
 	total, sites := runGlueCensusProbe(t, false)
 	if total != 0 {
@@ -25,9 +19,6 @@ func TestGlueCensusEnvGateOffByDefault(t *testing.T) {
 	}
 }
 
-// TestGlueCensusEnvGateOn proves the same probe counts when FAK_GLUE_CENSUS=1,
-// aggregates per-layer names into their projection class, and renders the
-// stderr flush line shape.
 func TestGlueCensusEnvGateOn(t *testing.T) {
 	const n = 5
 	total, sites := runGlueCensusProbe(t, true)
@@ -39,8 +30,6 @@ func TestGlueCensusEnvGateOn(t *testing.T) {
 	}
 }
 
-// runGlueCensusProbe spawns the test binary with TestGlueCensusProbe, which
-// performs `probeCount` device-seam counts and prints "probe <total> <json-sites>".
 func runGlueCensusProbe(t *testing.T, on bool) (int64, map[string]int64) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestGlueCensusProbe$")
@@ -48,8 +37,6 @@ func runGlueCensusProbe(t *testing.T, on bool) (int64, map[string]int64) {
 	if on {
 		env = append(env, "FAK_GLUE_CENSUS=1")
 	} else {
-		// Explicitly strip any inherited FAK_GLUE_CENSUS so the probe sees the
-		// default, regardless of how the outer suite was launched.
 		for _, e := range os.Environ() {
 			if strings.HasPrefix(e, "FAK_GLUE_CENSUS=") {
 				continue
@@ -77,8 +64,6 @@ func runGlueCensusProbe(t *testing.T, on bool) (int64, map[string]int64) {
 	return total, sites
 }
 
-// TestGlueCensusProbe is the child side of the env-gate probes; it only runs
-// when invoked with FAK_GLUE_CENSUS_PROBE=1.
 func TestGlueCensusProbe(t *testing.T) {
 	if os.Getenv("FAK_GLUE_CENSUS_PROBE") == "" {
 		t.Skip("subprocess probe target; run via TestGlueCensusEnvGate*")
@@ -121,7 +106,6 @@ func parseProbeSites(raw string) map[string]int64 {
 	return out
 }
 
-// TestGlueCensusNormalizeSite pins the per-layer name aggregation rule.
 func TestGlueCensusNormalizeSite(t *testing.T) {
 	cases := map[string]string{
 		"model.layers.0.self_attn.q_a_proj.weight": "self_attn.q_a_proj.weight",

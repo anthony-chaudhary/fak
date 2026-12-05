@@ -1,9 +1,5 @@
 //go:build vulkan && (windows || linux) && cgo
 
-// Run serially from the repository root with the coupled V14/74 shader bundle:
-// FAK_VULKAN_SPIRV="$PWD/internal/compute/spirv" FAK_VULKAN_REQUIRE_DEVICE=1 FAK_VULKAN_DISPATCH_PROFILE=1 go test -tags vulkan ./internal/model -run '^TestV41EngramRowDecodeDeviceOnlyVulkan$' -count=1
-// Synthetic fixtures; no checkpoint, coherence or performance claim.
-
 package model
 
 import (
@@ -15,12 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// On the ordinary Vulkan build the Engram row decode binds, so device-only
-// admits Engram models. On the role fixture with an Engram layer, in the packed
-// and the Q2_K dialect, a device-only session makes no host row decode and no
-// host BF16 round, its logits are bit-identical to a session that decodes the
-// rows on the host, and it decodes the reference's greedy tokens. The default
-// policy Engram session makes no host BF16 round either.
 // fak-test:justify why=integration when=changed:internal/model/v41_engram_row_decode*
 // fak-test:runtime slow est=30s lane=optin
 func TestV41EngramRowDecodeDeviceOnlyVulkan(t *testing.T) {
@@ -54,11 +44,6 @@ func TestV41EngramRowDecodeDeviceOnlyVulkan(t *testing.T) {
 	}
 }
 
-// v41EngramRowDecodeVulkanSession decodes the reference prompt on the device
-// (under device-only when deviceOnly) and requires: every Engram injection on
-// the device seam, zero host row decodes and zero host BF16 rounds, logits
-// bit-identical to a default-policy session whose gate decodes on the host,
-// and, under device-only, the reference's greedy tokens.
 func v41EngramRowDecodeVulkanSession(t *testing.T, be compute.Backend, label string, fixture func() *Model, deviceOnly bool) {
 	t.Helper()
 	prompt := []int{1, 2, 3}

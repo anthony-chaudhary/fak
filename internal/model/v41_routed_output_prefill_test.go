@@ -9,9 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Ordinary publication requires the outer Session backend identity. Routed
-// expert tensors retain their borrowed weights' cpu-ref identity. This is the
-// same split used by v41EntryPointCohortWitness for a public Prefill call.
 type v41RoutedOutputPrefillWitness struct {
 	*v41RoutedOutputOwnerWitness
 	ordinary *v41BF16PublishRecorder
@@ -42,9 +39,6 @@ func (b *v41RoutedOutputPrefillWitness) V41ReadDeferred(statuses []compute.V41De
 	return b.v41RoutedOutputOwnerWitness.V41ReadDeferred(statuses, rows)
 }
 
-// Exercise the public cold Prefill transaction, with the same checked cohorts
-// in both arms. Only routed-sum authority differs. The recorder's storage is
-// poisoned on release and cannot be borrowed after Free.
 // fak-test:runtime medium est=10s lane=default
 func TestV41RoutedOutputPrefill(t *testing.T) {
 	t.Setenv(v41DeferredBF16PublishEnv, "1")
@@ -104,8 +98,6 @@ func TestV41RoutedOutputPrefill(t *testing.T) {
 		if !s.BackendSessionClosed() {
 			t.Error("cold cleanup fault left the backend session open")
 		}
-		// Rollback restores the logical history; a zero-length retained buffer
-		// and a nil pre-call slice represent the same empty history.
 		if !slices.Equal(state.history, priorHistory) {
 			t.Errorf("cold cleanup fault changed history: got=%v want=%v", state.history, priorHistory)
 		}

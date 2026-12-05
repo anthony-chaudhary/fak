@@ -6,11 +6,6 @@ import (
 	"unsafe"
 )
 
-// TestQ8PrefillOutputProjectionReuseAndParity witnesses issue #11599:
-// In prefillBatchedQ, self_attn.o_proj destination buffer is pre-allocated once
-// for the request (P*H) and reused across all NumLayers, eliminating redundant
-// slice allocations per layer while preserving exact numerical parity with the
-// per-token decode reference.
 func TestQ8PrefillOutputProjectionReuseAndParity(t *testing.T) {
 	oldMode := qgemmMode
 	qgemmMode = qgemmModeLegacy
@@ -47,13 +42,11 @@ func TestQ8PrefillOutputProjectionReuseAndParity(t *testing.T) {
 	}
 	defer func() { q8PrefillOProjDstObserver = nil }()
 
-	// 1. Run batched Q8 prefill.
 	batSession := m.NewSession()
 	batSession.Quant = true
 	gotHidden := batSession.prefillBatchedQ(prompt)
 	gotLogits := batSession.headQ(gotHidden)
 
-	// Verify buffer reuse across all layers.
 	if len(observations) != cfg.NumLayers {
 		t.Fatalf("expected %d observer invocations, got %d", cfg.NumLayers, len(observations))
 	}
@@ -70,7 +63,6 @@ func TestQ8PrefillOutputProjectionReuseAndParity(t *testing.T) {
 		}
 	}
 
-	// 2. Second prefill run to verify idempotence and bit-level determinism.
 	batSession2 := m.NewSession()
 	batSession2.Quant = true
 	gotHidden2 := batSession2.prefillBatchedQ(prompt)
@@ -80,7 +72,6 @@ func TestQ8PrefillOutputProjectionReuseAndParity(t *testing.T) {
 		}
 	}
 
-	// 3. Reference per-token decode loop.
 	refSession := m.NewSession()
 	refSession.Quant = true
 	var refHidden []float32
@@ -89,7 +80,6 @@ func TestQ8PrefillOutputProjectionReuseAndParity(t *testing.T) {
 	}
 	refLogits := refSession.headQ(refHidden)
 
-	// Verify numerical parity with per-token decode (drift bound <= 1e-5 for float32 reduction order).
 	if d, _ := maxAbsDiff(gotHidden, refHidden); d > 1e-5 {
 		t.Fatalf("batched Q8 prefill hidden != per-token decode hidden: max abs diff %.3e > 1e-5", d)
 	}
@@ -97,7 +87,6 @@ func TestQ8PrefillOutputProjectionReuseAndParity(t *testing.T) {
 		t.Fatalf("batched Q8 prefill logits != per-token decode logits: max abs diff %.3e > 1e-5", d)
 	}
 
-	// Verify full KV cache state equality across all layers.
 	if batSession.Cache.Len() != refSession.Cache.Len() {
 		t.Fatalf("cache len mismatch: batched=%d ref=%d", batSession.Cache.Len(), refSession.Cache.Len())
 	}
@@ -117,9 +106,6 @@ func TestQ8PrefillOutputProjectionReuseAndParity(t *testing.T) {
 	}
 }
 
-// TestQ8PrefillOutputProjectionReuseWithBias witnesses that destination buffer reuse
-// maintains exact numerical parity and does not leak in-place bias addition across layers
-// on models that carry self_attn.o_proj.bias.
 func TestQ8PrefillOutputProjectionReuseWithBias(t *testing.T) {
 	oldMode := qgemmMode
 	qgemmMode = qgemmModeLegacy
@@ -142,7 +128,6 @@ func TestQ8PrefillOutputProjectionReuseWithBias(t *testing.T) {
 	}
 	defer func() { q8PrefillOProjDstObserver = nil }()
 
-	// Batched prefill with reused o_proj buffer.
 	batSession := m.NewSession()
 	batSession.Quant = true
 	gotHidden := batSession.prefillBatchedQ(prompt)
@@ -157,7 +142,6 @@ func TestQ8PrefillOutputProjectionReuseWithBias(t *testing.T) {
 		}
 	}
 
-	// Reference per-token decode loop.
 	refSession := m.NewSession()
 	refSession.Quant = true
 	var refHidden []float32
@@ -176,8 +160,6 @@ func TestQ8PrefillOutputProjectionReuseWithBias(t *testing.T) {
 	_ = H
 }
 
-// TestQ8PrefillOutputProjectionReuseDefaultTileMode verifies destination buffer reuse
-// and numerical stability under the default production tile GEMM mode.
 func TestQ8PrefillOutputProjectionReuseDefaultTileMode(t *testing.T) {
 	cfg := llamaArchConfig()
 	cfg.NumLayers = 3
@@ -209,7 +191,6 @@ func TestQ8PrefillOutputProjectionReuseDefaultTileMode(t *testing.T) {
 		}
 	}
 
-	// Second run produces bit-identical results.
 	s2 := m.NewSession()
 	s2.Quant = true
 	out2 := s2.prefillBatchedQ(prompt)

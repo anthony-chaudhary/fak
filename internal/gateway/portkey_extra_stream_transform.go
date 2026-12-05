@@ -19,8 +19,6 @@ type OpenAIStreamChunk struct {
 	FinishReason OpenAIFinishReason
 }
 
-// StreamChunkTransformer maintains per-stream state across two-phase
-// non-streaming and streaming provider response transformations.
 type StreamChunkTransformer struct {
 	provider   string
 	streamID   string
@@ -37,8 +35,6 @@ func NewStreamChunkTransformer(provider, streamID string) *StreamChunkTransforme
 	}
 }
 
-// TransformChunk converts one provider-native chunk into a normalized OpenAI
-// streaming delta, emitting the assistant role only on the first chunk.
 func (t *StreamChunkTransformer) TransformChunk(ch ProviderChunk) (OpenAIStreamChunk, bool) {
 	out := OpenAIStreamChunk{ID: t.streamID}
 	if !t.roleSent {

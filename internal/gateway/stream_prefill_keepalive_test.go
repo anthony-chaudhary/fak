@@ -16,9 +16,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/abi"
 )
 
-// silentPrefillUpstream models a llama-server prefilling a long prompt: it accepts the
-// streamed request and writes NOTHING for silence, then either streams a short answer or
-// fails with failStatus (a 504 UPSTREAM_TIMEOUT, as the router logged in #13782).
 func silentPrefillUpstream(t *testing.T, silence time.Duration, failStatus int) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -46,9 +43,6 @@ func silentPrefillUpstream(t *testing.T, silence time.Duration, failStatus int) 
 	}))
 }
 
-// servePrefillGateway runs the real http.Server (Serve) in front of upstreamURL with a
-// 1s WriteTimeout, so an upstream silent for 3s is "longer than the write deadline" the
-// way a 300s prefill is longer than the production 90s default.
 func servePrefillGateway(t *testing.T, upstreamURL string) string {
 	t.Helper()
 	t.Setenv("FAK_HTTP_WRITE_TIMEOUT_S", "1")
@@ -87,8 +81,6 @@ type prefillWire struct {
 	data       []string
 }
 
-// readPrefillStream posts a streamed chat turn and records when the head arrived and
-// every SSE line, split into keepalive comments and data frames.
 func readPrefillStream(t *testing.T, base string) prefillWire {
 	t.Helper()
 	raw, _ := json.Marshal(map[string]any{
@@ -118,10 +110,6 @@ func readPrefillStream(t *testing.T, base string) prefillWire {
 	return got
 }
 
-// TestLiveStreamCommitsHeadersAndKeepalivesDuringSilentPrefill is the #13783 witness: an
-// upstream silent for longer than the server write deadline still gets its 200
-// text/event-stream head to the client in well under 1s, `: keepalive` comments flow
-// during the prefill, and the late answer arrives whole (#13782: deadline lifted).
 // fak-test:runtime medium est=3500ms lane=default
 func TestLiveStreamCommitsHeadersAndKeepalivesDuringSilentPrefill(t *testing.T) {
 	up := silentPrefillUpstream(t, 3*time.Second, 0)
@@ -154,9 +142,6 @@ func TestLiveStreamCommitsHeadersAndKeepalivesDuringSilentPrefill(t *testing.T) 
 	}
 }
 
-// TestLiveStreamLateUpstreamErrorIsSSEErrorFrame is the #13782 witness: a 504 arriving
-// after the write deadline reaches the client as an in-band SSE error frame + [DONE] on
-// the early-committed 200, never a lost write the client sees as RemoteDisconnected.
 // fak-test:runtime medium est=3500ms lane=default
 func TestLiveStreamLateUpstreamErrorIsSSEErrorFrame(t *testing.T) {
 	up := silentPrefillUpstream(t, 3*time.Second, http.StatusGatewayTimeout)
@@ -182,8 +167,6 @@ func TestLiveStreamLateUpstreamErrorIsSSEErrorFrame(t *testing.T) {
 	}
 }
 
-// TestLiveStreamFastUpstreamErrorKeepsHTTPStatus: a failure inside prefillCommitAfter
-// still owns a real HTTP status rather than a 200 + SSE error.
 // fak-test:runtime fast est=50ms lane=default
 func TestLiveStreamFastUpstreamErrorKeepsHTTPStatus(t *testing.T) {
 	up := silentPrefillUpstream(t, 0, http.StatusGatewayTimeout)

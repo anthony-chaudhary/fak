@@ -1,9 +1,3 @@
-// Adapted from sgl-project/sglang (Apache-2.0) at commit
-// sgl-router/src/policies/scoring/prefix_cache.rs and
-// sgl-router/src/state/kv_events/tree.rs. This is an adaptation, not a copy:
-// storage tiers, data-parallel ranks, sharding, LRU node eviction, the fused
-// weight and the min-share eligibility filter are left out.
-
 package gateway
 
 import (
@@ -12,11 +6,6 @@ import (
 	"sync"
 )
 
-// PrefixResidencyScorer is a shared block-hash trie fed by engine KV events
-// (BlockStored, BlockRemoved, AllBlocksCleared). Each node records which workers
-// hold the chain ending there, so one worker's eviction never hides another
-// worker that still holds the same prefix. It only produces scores; it holds no
-// routing authority and is not wired into admission. Safe for concurrent use.
 type PrefixResidencyScorer struct {
 	mu     sync.RWMutex
 	root   *prsNode
@@ -35,8 +24,6 @@ type prsNode struct {
 	pruned      bool
 }
 
-// PrefixResidencyScore is one candidate's contiguous matched depth and its share
-// of the queried chain.
 type PrefixResidencyScore struct {
 	Worker        string
 	MatchedBlocks int
@@ -55,8 +42,6 @@ func newPRSNode(id uint64, hash string, parent *prsNode) *prsNode {
 	return &prsNode{id: id, hash: hash, parent: parent, children: map[string]*prsNode{}, holders: map[string]struct{}{}}
 }
 
-// ApplyStored records that worker holds blocks, chained under parentHash ("" for
-// a chain that starts at the root). A blank block hash ends the chain there.
 func (s *PrefixResidencyScorer) ApplyStored(worker, parentHash string, blocks []string) {
 	if worker == "" || len(blocks) == 0 {
 		return
@@ -96,10 +81,6 @@ func (s *PrefixResidencyScorer) ApplyStored(worker, parentHash string, blocks []
 	}
 }
 
-// resolveParentLocked attaches a continuation only under a parent node the same
-// worker holds. Hanging it under another worker's node would make its visibility
-// depend on that other worker; a root-anchored chain is instead credited with the
-// skipped prefix by the re-anchoring pass in depthsLocked.
 func (s *PrefixResidencyScorer) resolveParentLocked(worker, parentHash string) *prsNode {
 	if parentHash == "" {
 		return s.root
@@ -116,9 +97,6 @@ func (s *PrefixResidencyScorer) resolveParentLocked(worker, parentHash string) *
 	return best
 }
 
-// ApplyRemoved drops worker from every node carrying any of blocks. Descendants
-// are untouched, so a removed interior block stops that worker's contiguous
-// depth at the hole while other holders keep theirs.
 func (s *PrefixResidencyScorer) ApplyRemoved(worker string, blocks []string) {
 	if worker == "" || len(blocks) == 0 {
 		return
@@ -141,8 +119,6 @@ func (s *PrefixResidencyScorer) ApplyRemoved(worker string, blocks []string) {
 	}
 }
 
-// ApplyAllBlocksCleared forgets everything worker holds, leaving other workers'
-// residency intact.
 func (s *PrefixResidencyScorer) ApplyAllBlocksCleared(worker string) {
 	if worker == "" {
 		return
@@ -168,9 +144,6 @@ func (s *PrefixResidencyScorer) ApplyAllBlocksCleared(worker string) {
 	}
 }
 
-// ApplyExternalBatch folds an ExternalKVCacheEventBatch. That shape carries no
-// parent hash, so every stored run is treated as root-anchored. Returns the
-// number of events applied; events with no usable block hash are skipped.
 func (s *PrefixResidencyScorer) ApplyExternalBatch(batch ExternalKVCacheEventBatch) int {
 	if batch.Worker == "" {
 		return 0
@@ -239,8 +212,6 @@ func (s *PrefixResidencyScorer) NodeCount() int {
 	return s.nodes
 }
 
-// Depths returns, for every worker holding any leading run of chain, how many
-// leading blocks it holds contiguously. Workers holding nothing are absent.
 func (s *PrefixResidencyScorer) Depths(chain []string) map[string]int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -310,8 +281,6 @@ func (s *PrefixResidencyScorer) descendLocked(chain []string, offset int, requir
 	return len(alive) > 0 && reached == len(chain)
 }
 
-// Score returns one entry per candidate, in candidate order: matched depth and
-// depth divided by chain length. An empty chain scores every candidate zero.
 func (s *PrefixResidencyScorer) Score(chain []string, candidates []string) []PrefixResidencyScore {
 	out := make([]PrefixResidencyScore, len(candidates))
 	var depths map[string]int
@@ -328,8 +297,6 @@ func (s *PrefixResidencyScorer) Score(chain []string, candidates []string) []Pre
 	return out
 }
 
-// RankPrefixResidencyScores returns a copy of scores ordered best first, ties
-// broken by worker id.
 func RankPrefixResidencyScores(scores []PrefixResidencyScore) []PrefixResidencyScore {
 	out := append([]PrefixResidencyScore(nil), scores...)
 	sort.SliceStable(out, func(i, j int) bool {

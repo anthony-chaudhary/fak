@@ -86,9 +86,6 @@ func TestQwen38MetalQ8RuntimeInventoryRefusesDrift(t *testing.T) {
 
 func TestQ8AliasBudgetCountsPhysicalOwnerOnceAndRefusesOverride(t *testing.T) {
 	const GiB = int64(1) << 30
-	// The no-copy alias adds NO device bytes, so it is judged against metalQ8AliasFraction (0.97),
-	// not the additive-copy 0.90. A 23 GiB owner on a 27 GiB budget (0.852) fits; a 25 GiB owner
-	// (0.926) now also fits because it adds nothing new, unlike the additive Q8 copy.
 	if err := q8AliasFits(23*GiB, 27*GiB, ""); err != nil {
 		t.Fatalf("single physical 23 GiB owner should fit the alias headroom of 27 GiB: %v", err)
 	}
@@ -119,8 +116,6 @@ func TestQ8AliasBudgetCountsPhysicalOwnerOnceAndRefusesOverride(t *testing.T) {
 	}
 }
 
-// TestQ6KUploadFitsKeepsAdditiveGuard pins that the eager Q6_K bulk upload uses the SAME 0.90
-// additive headroom as the #1087 Q8 copy and has no env override.
 func TestQ6KUploadFitsKeepsAdditiveGuard(t *testing.T) {
 	const GiB = int64(1) << 30
 	if q6kUploadFits(23*GiB, 4*GiB, 27*GiB) {

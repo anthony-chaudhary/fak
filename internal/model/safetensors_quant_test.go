@@ -6,11 +6,6 @@ import (
 	"testing"
 )
 
-// TestLoadSafetensorsQuantMatchesRegular pins the memory-lean loader to the regular path: a
-// quantize-at-load Model must produce Q8 weights bit-identical to LoadSafetensors + Quantize
-// (same quantizeQ8 over the same bf16 decode), must DROP the f32 of the big matmul weights
-// (the memory win), and must decode bit-for-bit identically. Skips without the cached
-// SmolLM2 safetensors (same fixture the rest of safetensors_test uses).
 func TestLoadSafetensorsQuantMatchesRegular(t *testing.T) {
 	var cfg Config
 	if err := readJSON(filepath.Join(cacheDir, "config.json"), &cfg); err != nil {
@@ -29,7 +24,6 @@ func TestLoadSafetensorsQuantMatchesRegular(t *testing.T) {
 		t.Fatalf("LoadSafetensorsQuant: %v", err)
 	}
 
-	// 1. every quantized weight is bit-identical (codes + scales).
 	if len(lean.q8w) != len(reg.q8w) {
 		t.Fatalf("q8w count: lean %d != reg %d", len(lean.q8w), len(reg.q8w))
 	}
@@ -53,8 +47,6 @@ func TestLoadSafetensorsQuantMatchesRegular(t *testing.T) {
 		}
 	}
 
-	// 2. the memory win: lean must NOT retain f32 for the big matmul weights, but MUST keep
-	//    the small f32 tensors the Q8 forward path reads directly (embed, norms, biases).
 	for name := range reg.q8w {
 		if isQuantWeight(name) && lean.has(name) {
 			t.Errorf("lean retains f32 for %s — no memory win", name)
@@ -66,7 +58,6 @@ func TestLoadSafetensorsQuantMatchesRegular(t *testing.T) {
 		}
 	}
 
-	// 3. decode is bit-for-bit identical (same Q8 weights + same f32 embed/norm/bias).
 	ids := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
 	sReg := reg.NewSession()
 	sReg.Quant = true
@@ -88,7 +79,6 @@ func TestLoadSafetensorsQuantMatchesRegular(t *testing.T) {
 		}
 		id = argmax(a)
 	}
-	// 4. the dir dispatcher routes a no-index snapshot to the single-file path, byte-identically.
 	dirM, err := LoadSafetensorsQuantDir(filepath.Dir(path), cfg)
 	if err != nil {
 		t.Fatalf("LoadSafetensorsQuantDir: %v", err)

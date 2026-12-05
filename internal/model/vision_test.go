@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// packDecoder builds a decoder-style (manifest, raw f32 LE) pair from named tensors,
-// mirroring how Load/LoadSafetensors lay weights out — the input extractQwen35VisionTower
-// segregates a retained vision tower out of.
 func packDecoder(tensors []NamedTensorF32) (map[string]tensorMeta, []byte) {
 	man := make(map[string]tensorMeta, len(tensors))
 	var raw []byte
@@ -26,12 +23,6 @@ func packDecoder(tensors []NamedTensorF32) (map[string]tensorMeta, []byte) {
 	return man, raw
 }
 
-// vision_test.go covers the VisionTower substrate (#4029): the resident vision
-// weight stack (NewVisionTower round-trip + byte accounting) and the vision
-// tensor-name resolver proof (canonical v.* scheme + HF model.visual.* aliases +
-// a precise missing-tensor error).
-
-// manifestOf builds a presence-only manifest (the resolver inspects keys, not bytes).
 func manifestOf(names ...string) map[string]tensorMeta {
 	man := make(map[string]tensorMeta, len(names))
 	for _, n := range names {
@@ -40,9 +31,6 @@ func manifestOf(names ...string) map[string]tensorMeta {
 	return man
 }
 
-// ggufVisionManifest is a minimal but complete mmproj-scheme vision manifest for an
-// N-layer tower: the v.* globals + mm.* projector + per-layer v.blk.<l>.* set the
-// resolver requires.
 func ggufVisionManifest(layers int) map[string]tensorMeta {
 	names := []string{
 		"v.patch_embd.weight", "v.patch_embd.bias",
@@ -76,7 +64,6 @@ func TestNewVisionTowerRoundTrip(t *testing.T) {
 	if got := tw.Config(); got != cfg {
 		t.Fatalf("Config()=%+v, want %+v", got, cfg)
 	}
-	// 6 f32 across the two tensors -> 24 bytes.
 	if got := tw.Bytes(); got != 24 {
 		t.Fatalf("Bytes()=%d, want 24", got)
 	}
@@ -117,7 +104,6 @@ func TestResolveVisionTensorNamesGGUF(t *testing.T) {
 	if res.Family != "vision-clip" {
 		t.Fatalf("family=%q, want vision-clip", res.Family)
 	}
-	// Canonical v.* names resolve to themselves (identity), across globals + all layers.
 	if got := res.SourceFor("v.patch_embd.weight"); got != "v.patch_embd.weight" {
 		t.Fatalf("patch_embd source=%q, want identity", got)
 	}
@@ -130,8 +116,6 @@ func TestResolveVisionTensorNamesGGUF(t *testing.T) {
 }
 
 func TestResolveVisionTensorNamesHFAliases(t *testing.T) {
-	// An inline HF safetensors vision tower (model.visual.* names) must resolve the
-	// canonical v.* set via aliases.
 	cfg := VisionConfig{NumLayers: 1}
 	man := manifestOf(
 		"model.visual.patch_embed.proj.weight",
@@ -187,7 +171,6 @@ func TestExtractQwen35VisionTower(t *testing.T) {
 	if tw.Cfg.NumLayers != 2 { // blocks.0 + blocks.1
 		t.Fatalf("NumLayers=%d, want 2 (derived from block indices)", tw.Cfg.NumLayers)
 	}
-	// The decoder tensor stays; every model.visual.* is segregated out of the manifest.
 	if _, ok := man["model.embed_tokens.weight"]; !ok {
 		t.Fatal("decoder tensor was removed from the manifest")
 	}
@@ -196,7 +179,6 @@ func TestExtractQwen35VisionTower(t *testing.T) {
 			t.Fatalf("vision tensor %s left in the decoder manifest", n)
 		}
 	}
-	// Data round-trips into the tower.
 	got := tw.tensor("model.visual.blocks.1.attn.q.weight")
 	if len(got) != 2 || got[0] != 9 || got[1] != 10 {
 		t.Fatalf("vision tensor data=%v, want [9 10]", got)

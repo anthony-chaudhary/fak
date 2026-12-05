@@ -50,8 +50,6 @@ func TestLoadNativeManifestRejectsInvalidSpans(t *testing.T) {
 			for name, meta := range m.manifest {
 				man[name] = meta
 			}
-			// The unmodified loader ignores this name, so the RED witness is
-			// successful admission, never a malformed unsafe view or a crash.
 			man["unused.invalid"] = tc.meta
 			got, err := Load(writeNativeManifestSpanFixture(t, m.Cfg, man, m.raw))
 			assertNativeManifestSpanRefusal(t, got, err, "unused.invalid", tc.invariant)
@@ -77,7 +75,6 @@ func TestLoadNativeManifestRejectsInvalidSpans(t *testing.T) {
 func TestLoadNativeManifestPreservesValidSpans(t *testing.T) {
 	m := nativeManifestSpanFixture()
 	raw := append(append([]byte(nil), m.raw...), make([]byte, 12)...)
-	// Leave a four-byte gap and four trailing bytes outside all positive spans.
 	scalarOffset := len(m.raw) + 4
 	binary.LittleEndian.PutUint32(raw[scalarOffset:], math.Float32bits(3.25))
 	man := make(map[string]tensorMeta, len(m.manifest)+4)
@@ -109,7 +106,6 @@ func TestLoadNativeManifestPreservesValidSpans(t *testing.T) {
 			t.Fatalf("empty tensor %q has %d elements", name, len(view))
 		}
 	}
-	// Empty storage must not require a byte at offset zero, either.
 	if view := manifestTensor(map[string]tensorMeta{"empty": {Nbytes: 0}}, nil, "", "empty"); len(view) != 0 {
 		t.Fatalf("empty storage has %d elements", len(view))
 	}
@@ -119,8 +115,6 @@ func TestLoadNativeManifestPreservesValidSpans(t *testing.T) {
 func TestLoadNativeManifestValidationPrecedesCohere(t *testing.T) {
 	m := nativeManifestSpanFixture()
 	m.Cfg.ModelType, m.Cfg.HeadDim = "cohere", 3
-	// This config has an independent rotary refusal. A malformed unused span
-	// must be refused first, before the architecture pass can touch raw bytes.
 	m.manifest["unused.invalid"] = tensorMeta{Dtype: "f32", Shape: []int{1}, Offset: -4, Nbytes: 4}
 	got, err := Load(writeNativeManifestSpanFixture(t, m.Cfg, m.manifest, m.raw))
 	assertNativeManifestSpanRefusal(t, got, err, "unused.invalid", "offset_negative")
@@ -162,8 +156,6 @@ func assertNativeManifestSpanRefusal(t *testing.T, got *Model, err error, tensor
 	if got != nil || err == nil {
 		t.Fatalf("Load admitted malformed %s descriptor: model=%v error=%v", invariant, got != nil, err)
 	}
-	// This structural contract compiles on the parent for the native RED witness;
-	// it deliberately does not reference the new concrete error declaration.
 	var detail interface {
 		error
 		TensorName() string

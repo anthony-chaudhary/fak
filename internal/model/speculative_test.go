@@ -11,14 +11,11 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// TestSpeculativeDecodingSubstrate is the unified witness verifying the multi-architecture
-// speculative decoding engine across MTP heads, sidecar draft models, and prompt n-grams.
 func TestSpeculativeDecodingSubstrate(t *testing.T) {
 	t.Run("MultiArchitectureProposalGenerators", func(t *testing.T) {
 		ctx := context.Background()
 		prompt := []int{1, 2, 3, 4, 1, 2, 3}
 
-		// 1. NGram proposal generator
 		drafter := NgramDrafter{Enabled: true, MinMatch: 2, MaxMatch: 4, MaxDraft: 3}
 		ngramGen := NewNGramProposalGenerator(drafter)
 		if ngramGen.Name() != "ngram" {
@@ -35,7 +32,6 @@ func TestSpeculativeDecodingSubstrate(t *testing.T) {
 			t.Fatalf("ngram proposal first token = %d, want 4", propNgram.Tokens[0])
 		}
 
-		// 2. NGram proposal generator with tree
 		treeGen := NewNGramProposalGenerator(drafter).WithTree(2)
 		propTree, err := treeGen.Propose(ctx, prompt, 3)
 		if err != nil {
@@ -45,7 +41,6 @@ func TestSpeculativeDecodingSubstrate(t *testing.T) {
 			t.Fatalf("ngram tree proposal empty, want candidate tree")
 		}
 
-		// 3. Draft model proposal generator (mock/fn)
 		mockDraftFn := func(ctx context.Context, committed []int, maxDraft int) ([]int, error) {
 			draft := make([]int, maxDraft)
 			for i := 0; i < maxDraft; i++ {
@@ -65,7 +60,6 @@ func TestSpeculativeDecodingSubstrate(t *testing.T) {
 			t.Fatalf("draft model proposal len = %d, want 4", len(propDraft.Tokens))
 		}
 
-		// 4. MTP proposal generator (mock/fn)
 		mockMTPFn := func(ctx context.Context, committed []int, maxDraft int) ([]int, error) {
 			return []int{42, 43, 44}, nil
 		}
@@ -81,7 +75,6 @@ func TestSpeculativeDecodingSubstrate(t *testing.T) {
 			t.Fatalf("mtp proposal tokens = %v, want [42, 43, 44]", propMTP.Tokens)
 		}
 
-		// Verify coordinator handles all registered generators
 		engine := NewSpeculativeEngine(nil, ngramGen, DefaultSpeculativeEngineConfig())
 		engine.RegisterGenerator(draftModelGen)
 		engine.RegisterGenerator(mtpGen)
@@ -106,10 +99,8 @@ func TestSpeculativeDecodingSubstrate(t *testing.T) {
 		prompt := []int{1, 2, 3, 4}
 		lastLogits := target.Prefill(prompt)
 
-		// Compute true next token
 		trueNext0 := argmaxF32(lastLogits)
 
-		// Create proposal where token 0 matches trueNext0, token 1 is intentionally divergent
 		wrongTok := (trueNext0 + 1) % cfg.VocabSize
 		proposal := NewLinearProposal([]int{trueNext0, wrongTok, wrongTok}, nil)
 
@@ -119,7 +110,6 @@ func TestSpeculativeDecodingSubstrate(t *testing.T) {
 			t.Fatalf("parallel verify: %v", err)
 		}
 
-		// Token 0 should be accepted, Token 1 rejected -> 1 accepted token, 2 rolled back
 		if res.NumAccepted != 1 {
 			t.Fatalf("res.NumAccepted = %d, want 1", res.NumAccepted)
 		}
@@ -130,7 +120,6 @@ func TestSpeculativeDecodingSubstrate(t *testing.T) {
 			t.Fatalf("res.RollbackKVCount = %d, want 2", res.RollbackKVCount)
 		}
 
-		// Target cache len should now be initLen + 1 (only the accepted token retained)
 		if target.Cache.Len() != initLen+1 {
 			t.Fatalf("target.Cache.Len() = %d, want %d", target.Cache.Len(), initLen+1)
 		}
@@ -144,7 +133,6 @@ func TestSpeculativeDecodingSubstrate(t *testing.T) {
 		prompt := []int{5, 12, 18, 24, 30}
 		maxNew := 12
 
-		// 1. Reference autoregressive greedy decode
 		refSession := m.NewSession()
 		refLogits := refSession.Prefill(prompt)
 		refCommitted := append([]int(nil), prompt...)
@@ -157,7 +145,6 @@ func TestSpeculativeDecodingSubstrate(t *testing.T) {
 			curLogits = refSession.Step(nextTok)
 		}
 
-		// 2. Speculative decoding with NGramProposalGenerator
 		specSession := m.NewSession()
 		drafter := NgramDrafter{Enabled: true, MinMatch: 2, MaxMatch: 4, MaxDraft: 3}
 		ngramGen := NewNGramProposalGenerator(drafter)
@@ -173,12 +160,10 @@ func TestSpeculativeDecodingSubstrate(t *testing.T) {
 			t.Fatalf("engine.Generate: %v", err)
 		}
 
-		// Output MUST be bit-exact identical to autoregressive baseline
 		if !reflect.DeepEqual(specGenerated, refGenerated) {
 			t.Fatalf("zero-divergence violation:\n want: %v\n  got: %v", refGenerated, specGenerated)
 		}
 
-		// 3. Speculative decoding with sidecar draft model
 		draftModelSession := m.NewSession()
 		sidecarGen := NewDraftModelProposalGenerator(draftModelSession, 3)
 		specSession2 := m.NewSession()
@@ -199,7 +184,6 @@ func TestSpeculativeDecodingSubstrate(t *testing.T) {
 	})
 
 	t.Run("TripwireRejectsDivergenceAndNonFiniteLogits", func(t *testing.T) {
-		// Test NaN logits handling
 		lastLogits := []float32{1.0, float32(math.NaN()), 3.0}
 		targetLogits := [][]float32{{1.0, 2.0, 3.0}}
 		_, _, err := TripwireVerify([]int{0}, []int{0, 2}, lastLogits, targetLogits)
@@ -207,19 +191,16 @@ func TestSpeculativeDecodingSubstrate(t *testing.T) {
 			t.Fatalf("expected ErrSpeculativeNonFiniteLogits, got %v", err)
 		}
 
-		// Test Inf logits handling
 		lastLogitsInf := []float32{1.0, float32(math.Inf(1)), 3.0}
 		_, _, errInf := TripwireVerify([]int{0}, []int{0, 2}, lastLogitsInf, targetLogits)
 		if !errors.Is(errInf, ErrSpeculativeNonFiniteLogits) {
 			t.Fatalf("expected ErrSpeculativeNonFiniteLogits for +Inf, got %v", errInf)
 		}
 
-		// Test strict argmax tripwire
 		cleanLogits := []float32{1.0, 5.0, 2.0}    // argmax is 1
 		targetRows := [][]float32{{3.0, 1.0, 4.0}} // argmax is 2
 		targetArgmax := []int{1, 2}
 
-		// Draft proposes token 0 (not matching argmax 1) -> 0 accepted, bonus is 1
 		accepted, bonus, err := TripwireVerify([]int{0}, targetArgmax, cleanLogits, targetRows)
 		if err != nil {
 			t.Fatalf("tripwire error: %v", err)
@@ -231,7 +212,6 @@ func TestSpeculativeDecodingSubstrate(t *testing.T) {
 			t.Fatalf("bonus token = %d, want 1", bonus)
 		}
 
-		// Draft proposes token 1 (matches argmax 1) -> 1 accepted, bonus is 2
 		accepted2, bonus2, err2 := TripwireVerify([]int{1}, targetArgmax, cleanLogits, targetRows)
 		if err2 != nil {
 			t.Fatalf("tripwire error: %v", err2)
@@ -247,14 +227,12 @@ func TestSpeculativeDecodingSubstrate(t *testing.T) {
 	t.Run("RepetitionPenaltyLoopSanitizer", func(t *testing.T) {
 		sanitizer := NewRepetitionPenaltySanitizer(1.0, 0.5)
 
-		// 1. Test cyclic loop detection
 		historyWithLoop := []int{1, 2, 3, 10, 20, 10, 20, 10, 20}
 		hasLoop, period := sanitizer.DetectDegenerateLoop(historyWithLoop, 1, 4, 3)
 		if !hasLoop || period != 2 {
 			t.Fatalf("DetectDegenerateLoop = (%v, %d), want (true, 2)", hasLoop, period)
 		}
 
-		// 2. Test proposal sanitization on cyclic loop
 		cyclicProposal := NewLinearProposal([]int{10, 20}, nil)
 		sanitized := sanitizer.SanitizeProposal(cyclicProposal, historyWithLoop)
 		if len(sanitized.Tokens) != 0 {
@@ -264,12 +242,10 @@ func TestSpeculativeDecodingSubstrate(t *testing.T) {
 			t.Fatalf("expected metadata sanitized_degenerate_loop = true")
 		}
 
-		// 3. Test penalty application to logits
 		logits := []float32{10.0, 10.0, 10.0}
 		counts := []int32{0, 2, 0}
 		penalized := sanitizer.ApplyPenalty(logits, counts)
 
-		// Token 1 has count 2: penalty = 1.0*2 + 0.5 = 2.5
 		if penalized[1] != 7.5 {
 			t.Fatalf("penalized[1] = %v, want 7.5", penalized[1])
 		}
@@ -277,7 +253,6 @@ func TestSpeculativeDecodingSubstrate(t *testing.T) {
 			t.Fatalf("penalized unrepeated tokens modified: %v", penalized)
 		}
 
-		// 4. Test counts sanitization on rollback
 		countsBuf := make([]int32, 10)
 		committed := []int{1, 2, 3}
 		accepted := []int{4}
@@ -301,7 +276,6 @@ func TestSpeculativeDecodingSubstrate(t *testing.T) {
 		lastLogits := target.Prefill(prompt)
 		rootTok := argmaxF32(lastLogits)
 
-		// Build branch candidates
 		branch1 := []int{rootTok, 10, 20}
 		branch2 := []int{rootTok, 11, 21}
 		tree, err := BuildCandidateTreeFromBranches([][]int{branch1, branch2})
@@ -319,7 +293,6 @@ func TestSpeculativeDecodingSubstrate(t *testing.T) {
 			t.Fatalf("ParallelVerifyKernel with tree: %v", err)
 		}
 
-		// At minimum the root token must be accepted
 		if res.NumAccepted < 1 {
 			t.Fatalf("res.NumAccepted = %d, want at least 1 (root token)", res.NumAccepted)
 		}
@@ -329,10 +302,6 @@ func TestSpeculativeDecodingSubstrate(t *testing.T) {
 	})
 }
 
-// speculativeParityOracle is the serial (autoregressive greedy) reference decoder.
-// It returns the emitted continuation and the exact committed history the target
-// session must end at, so a speculative path can be compared against it on FULLY
-// COMMITTED STATE (tokens, KV length, and token lineage), not emitted tokens alone.
 func speculativeParityOracle(s *Session, prompt []int, maxNew int) (emitted []int, committed []int) {
 	logits := s.Prefill(prompt)
 	committed = append([]int(nil), prompt...)
@@ -349,11 +318,6 @@ func speculativeParityOracle(s *Session, prompt []int, maxNew int) (emitted []in
 	return emitted, committed
 }
 
-// assertCommittedStateParity verifies a speculative target session's COMPLETE
-// committed state equals the serial oracle's: resident KV length, per-position
-// token lineage, and (when provided) the boundary logits after the last commit.
-// Emitted-token parity alone is deliberately NOT sufficient here (#12422): a
-// speculative path can emit the right prefix while retaining a phantom KV suffix.
 func assertCommittedStateParity(t *testing.T, label string, target *Session, wantCommitted []int) {
 	t.Helper()
 	gotLen := target.Cache.Len()
@@ -371,12 +335,6 @@ func assertCommittedStateParity(t *testing.T, label string, target *Session, wan
 	}
 }
 
-// TestSpeculativeTransitionStateParity is the #12422 standalone-engine witness:
-// for empty, fully-rejected, partially-accepted, and fully-accepted proposals, the
-// engine's returned transition and the target session's committed state must agree
-// with a serial target-only decode of the same returned tokens. A correction token
-// is a proposed NEXT token, not a committed one, so it must never advance resident
-// state until the caller explicitly steps it.
 func TestSpeculativeTransitionStateParity(t *testing.T) {
 	ctx := context.Background()
 
@@ -388,7 +346,6 @@ func TestSpeculativeTransitionStateParity(t *testing.T) {
 		lastLogits := target.Prefill(prompt)
 		trueNext := argmaxF32(lastLogits)
 
-		// Draft whose first token disagrees with the target argmax -> zero accepted.
 		wrong := (trueNext + 1) % cfg.VocabSize
 		gen := NewDraftModelProposalGeneratorWithFn(func(context.Context, []int, int) ([]int, error) {
 			return []int{wrong, wrong, wrong}, nil
@@ -405,7 +362,6 @@ func TestSpeculativeTransitionStateParity(t *testing.T) {
 		if bonus != trueNext {
 			t.Fatalf("correction token = %d, want target argmax %d", bonus, trueNext)
 		}
-		// Rejected draft must leave the target exactly at the prompt boundary.
 		assertCommittedStateParity(t, "fully-rejected", target, prompt)
 	})
 
@@ -416,7 +372,6 @@ func TestSpeculativeTransitionStateParity(t *testing.T) {
 		prompt := []int{7, 8, 9}
 		lastLogits := target.Prefill(prompt)
 		first := argmaxF32(lastLogits)
-		// One correct head, then a divergent tail.
 		wrong := (first + 1) % cfg.VocabSize
 		gen := NewDraftModelProposalGeneratorWithFn(func(context.Context, []int, int) ([]int, error) {
 			return []int{first, wrong, wrong}, nil
@@ -430,7 +385,6 @@ func TestSpeculativeTransitionStateParity(t *testing.T) {
 		if len(accepted) != 1 || accepted[0] != first {
 			t.Fatalf("accepted = %v, want [%d]", accepted, first)
 		}
-		// Only the accepted token may remain resident; the rejected tail is rolled back.
 		wantCommitted := append(append([]int(nil), prompt...), accepted...)
 		assertCommittedStateParity(t, "partially-accepted", target, wantCommitted)
 	})
@@ -466,8 +420,6 @@ func TestSpeculativeTransitionStateParity(t *testing.T) {
 		prompt := []int{5, 10, 15}
 		lastLogits := target.Prefill(prompt)
 
-		// A target-consistent linear draft: every token equals the target's own
-		// next greedy token, so the whole run is accepted.
 		draftSession := m.NewSession()
 		draft, _ := speculativeParityOracle(draftSession, prompt, 3)
 		if len(draft) == 0 {
@@ -495,11 +447,6 @@ func TestSpeculativeTransitionStateParity(t *testing.T) {
 	})
 }
 
-// TestSpeculativeBudgetStateParity is the #12422 output-budget witness: when an
-// accepted speculative draft is longer than the remaining maxNew budget, the engine
-// must commit EXACTLY the tokens it returns and roll back every verified suffix that
-// the budget excluded. The target session's committed history must equal
-// prompt + returned tokens, never carry a phantom suffix the caller never received.
 func TestSpeculativeBudgetStateParity(t *testing.T) {
 	ctx := context.Background()
 	cfg := syntheticDecodeCfg()
@@ -509,14 +456,9 @@ func TestSpeculativeBudgetStateParity(t *testing.T) {
 	const draftLen = 6
 	maxNew := 2 // strictly smaller than the fully-accepted draft, forcing a truncating budget
 
-	// Oracle: serial greedy continuation of the SAME length the engine may emit.
 	refSession := m.NewSession()
 	refEmitted, refCommitted := speculativeParityOracle(refSession, prompt, maxNew)
 
-	// Build a target-consistent draft by serially decoding the same model for
-	// draftLen tokens. Feeding the target its own continuation guarantees every
-	// draft token verifies, so Step accepts the WHOLE run and retains it in KV —
-	// the exact precondition for the budget-truncation defect.
 	draftSession := m.NewSession()
 	targetConsistentDraft, _ := speculativeParityOracle(draftSession, prompt, draftLen)
 	if len(targetConsistentDraft) < draftLen {
@@ -542,19 +484,13 @@ func TestSpeculativeBudgetStateParity(t *testing.T) {
 		t.Fatalf("budget-truncated output diverged from serial oracle:\n want: %v\n  got: %v", refEmitted, got)
 	}
 
-	// The committed state must match the returned tokens exactly — no phantom suffix.
 	assertCommittedStateParity(t, "budget-truncated", specSession, refCommitted)
 
-	// And the engine must refuse/agree on a second Generate call from the same
-	// session boundary: serial re-decode of the committed history must reproduce it.
 	if _, err := specSession.VerifyTokenLineage(refCommitted); err != nil {
 		t.Fatalf("post-budget lineage re-verify: %v", err)
 	}
 }
 
-// TestTripwireVerifyRejectsShortArgmaxVector is the #12422 malformed-vector
-// witness: TripwireVerify must return a typed error (never panic or index out of
-// range) when the supplied target argmax vector is shorter than the draft.
 func TestTripwireVerifyRejectsShortArgmaxVector(t *testing.T) {
 	draft := []int{1, 2, 3, 4}
 	shortArgmax := []int{1, 2} // only 2 slots for a 4-token draft
@@ -576,13 +512,6 @@ func TestTripwireVerifyRejectsShortArgmaxVector(t *testing.T) {
 	}
 }
 
-// TestRollbackResidentSuffixUsesResidentAuthority is the #12422 store-discipline
-// witness: the commit/rollback seam must measure and mutate the SAME resident
-// store. sessionCommittedPrefixTokens is that authority (halKV when a backend
-// session is resident, else Cache); RollbackResidentSuffix must leave exactly the
-// requested prefix resident and never report a host-cache length that disagrees
-// with the device store. This test exercises the host arm directly and pins the
-// authority relationship the device arm shares through evictKV.
 func TestRollbackResidentSuffixUsesResidentAuthority(t *testing.T) {
 	cfg := syntheticDecodeCfg()
 	m := NewSynthetic(cfg)
@@ -592,7 +521,6 @@ func TestRollbackResidentSuffixUsesResidentAuthority(t *testing.T) {
 	prompt := []int{1, 2, 3, 4, 5}
 	s.Prefill(prompt)
 
-	// Extend the resident store past the prompt with real steps.
 	extra := 3
 	for i := 0; i < extra; i++ {
 		s.Step((i + 1) % cfg.VocabSize)
@@ -602,7 +530,6 @@ func TestRollbackResidentSuffixUsesResidentAuthority(t *testing.T) {
 		t.Fatalf("resident length before rollback = %d, want %d", full, len(prompt)+extra)
 	}
 
-	// Roll back the speculative suffix; the seam must read and mutate the same store.
 	s.RollbackResidentSuffix(extra)
 	if got := s.speculativeResidentLen(); got != len(prompt) {
 		t.Fatalf("resident length after rollback = %d, want %d (authority must be consistent)", got, len(prompt))
@@ -611,13 +538,11 @@ func TestRollbackResidentSuffixUsesResidentAuthority(t *testing.T) {
 		t.Fatalf("host cache length after rollback = %d, want %d", s.Cache.Len(), len(prompt))
 	}
 
-	// Over-rollback must clamp at zero, never go negative.
 	s.RollbackResidentSuffix(1000)
 	if got := s.speculativeResidentLen(); got != 0 {
 		t.Fatalf("resident length after over-rollback = %d, want 0", got)
 	}
 
-	// A non-positive request is a no-op.
 	s.RollbackResidentSuffix(0)
 	s.RollbackResidentSuffix(-5)
 	if got := s.speculativeResidentLen(); got != 0 {
@@ -626,10 +551,6 @@ func TestRollbackResidentSuffixUsesResidentAuthority(t *testing.T) {
 }
 
 // fak-test:runtime fast est=100ms lane=default
-// TestSpeculativePenaltyScratchReuseMatchesClone pins the per-round penalty scratch row:
-// ApplyPenaltyInto is bit-identical to the ApplyPenalty clone, the chain verify accepts the
-// same tokens as a clone-per-row penalized greedy reference, and the penalty costs one row
-// allocation per round instead of one per draft row.
 func TestSpeculativePenaltyScratchReuseMatchesClone(t *testing.T) {
 	sanitizer := NewRepetitionPenaltySanitizer(1.0, 0.5)
 	cfg := syntheticDecodeCfg()

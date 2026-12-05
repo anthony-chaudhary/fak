@@ -5,15 +5,6 @@ import (
 	"testing"
 )
 
-// TestQwen35LinearStepParallelMatchesSerial pins the parallel-over-value-heads Gated-DeltaNet
-// recurrent scan (linearAttnStep) BIT-FOR-BIT to the serial reference. The per-head update
-// mutates only its own recurrent state and writes a disjoint slice of core, so spreading the
-// nV heads across workers reorders WORK, never a single head's reduction — exactly the contract
-// parMatRows holds (TestParallelMatchesSerial). The GDN scan runs on 3-of-4 layers of a Qwen3.6
-// hybrid, so this parallelism is the per-token decode lever for the 75%-of-layers linear path.
-//
-// The config is sized so nV*kHd*vHd crosses parThreshold (65536), forcing the parFor branch of
-// linearAttnStep at the package-default worker count; the serial reference pins numWorkers=1.
 func TestQwen35LinearStepParallelMatchesSerial(t *testing.T) {
 	cfg := Config{
 		HiddenSize:            64,
@@ -43,7 +34,6 @@ func TestQwen35LinearStepParallelMatchesSerial(t *testing.T) {
 	m := NewSynthetic(cfg)
 	prompt := []int{3, 7, 11, 5, 17, 19, 23, 29, 31}
 
-	// Serial reference: force one worker so linearAttnStep takes the serial branch.
 	saved := numWorkers
 	numWorkers = 1
 	serSess := m.NewSession()
@@ -53,7 +43,6 @@ func TestQwen35LinearStepParallelMatchesSerial(t *testing.T) {
 		serLogits = serSess.Step(id)
 	}
 
-	// Parallel: restore the package default (>1 on the CI box) so the parFor branch runs.
 	numWorkers = saved
 	if numWorkers <= 1 {
 		t.Skipf("numWorkers=%d: cannot exercise the parallel branch on this box", numWorkers)

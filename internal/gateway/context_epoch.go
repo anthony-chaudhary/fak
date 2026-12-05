@@ -13,8 +13,6 @@ import (
 
 const contextEpochPartSeparator = "\n\n"
 
-// contextEpochMaxSessions bounds the durable epoch rows. Eviction only forces the next
-// turn to re-initialize, which is the same cost as Session movement.
 const contextEpochMaxSessions = 4096
 
 // ContextEpochSource is one independently refreshable system-context source: how to
@@ -38,13 +36,11 @@ type ContextEpochSnapshot struct {
 	Removed string
 }
 
-// ContextEpochGeneration is a complete baseline plus the snapshot that produced it.
 type ContextEpochGeneration struct {
 	Baseline string
 	Snapshot map[string]ContextEpochSnapshot
 }
 
-// ContextEpochOutcome classifies one observation of the composed context.
 type ContextEpochOutcome uint8
 
 const (
@@ -139,7 +135,6 @@ func (s *ContextEpochStore) Prepare(ctx context.Context, sessionID string, sourc
 		s.store(epoch)
 		return ContextEpochPrepared{Epoch: epoch, Outcome: ContextEpochReplacementReady, Turnover: true}
 	default: // ContextEpochUpdated
-		// advance writes the snapshot alone: the baseline and its sequence — the
 		stored.Snapshot = obs.Snapshot
 		s.store(stored)
 		return ContextEpochPrepared{Epoch: stored, Outcome: ContextEpochUpdated, Update: obs.Text}
@@ -178,7 +173,6 @@ func (s *ContextEpochStore) store(epoch ContextEpoch) {
 	s.epochs[epoch.SessionID] = epoch
 }
 
-// RenderContextEpochBaseline creates the immutable baseline and durable snapshot for a
 func RenderContextEpochBaseline(ctx context.Context, sources []ContextEpochSource) ContextEpochObservation {
 	entries, blocked := observeContextEpochSources(ctx, sources)
 	if len(blocked) > 0 {
@@ -199,7 +193,6 @@ func ReconcileContextEpoch(ctx context.Context, sources []ContextEpochSource, pr
 	return replaceContextEpochObservation(entries, previous)
 }
 
-// ReplaceContextEpoch creates a complete replacement generation, or blocks while an
 func ReplaceContextEpoch(ctx context.Context, sources []ContextEpochSource, previous map[string]ContextEpochSnapshot) ContextEpochObservation {
 	entries, _ := observeContextEpochSources(ctx, sources)
 	return replaceContextEpochObservation(entries, previous)
@@ -252,8 +245,6 @@ func initializeContextEpoch(entries []contextEpochEntry) ContextEpochGeneration 
 	return ContextEpochGeneration{Baseline: strings.Join(parts, contextEpochPartSeparator), Snapshot: snapshot}
 }
 
-// replaceContextEpochObservation blocks replacement while an ADMITTED source is
-// unavailable: an incomplete baseline is never silently constructed.
 func replaceContextEpochObservation(entries []contextEpochEntry, previous map[string]ContextEpochSnapshot) ContextEpochObservation {
 	var blocked []string
 	for _, entry := range entries {
@@ -274,9 +265,6 @@ func replaceContextEpochObservation(entries []contextEpochEntry, previous map[st
 	return ContextEpochObservation{Outcome: ContextEpochReplacementReady, Generation: generation}
 }
 
-// reconcileContextEpochObservation is the in-epoch path. It refuses to carry a change it
-// cannot represent — an undecodable stored value, an unremovable disappearance, or a
-// changed source with no update renderer — and lets the caller replace instead.
 func reconcileContextEpochObservation(entries []contextEpochEntry, previous map[string]ContextEpochSnapshot) ContextEpochObservation {
 	live := make(map[string]bool, len(entries))
 	for _, entry := range entries {
@@ -320,8 +308,6 @@ func reconcileContextEpochObservation(entries []contextEpochEntry, previous map[
 			snapshot[entry.source.Key] = entry.snapshotOf(entry.value)
 			continue
 		}
-		// compare decodes the STORED value into the form compared against the freshly
-		// loaded one; a change is then previousValue != entry.value.
 		previousValue, ok := entry.compare(stored)
 		if !ok {
 			return ContextEpochObservation{Outcome: ContextEpochReplacementReady}
@@ -356,7 +342,6 @@ func reconcileContextEpochObservation(entries []contextEpochEntry, previous map[
 	}
 }
 
-// compare maps a stored snapshot value back to the comparable form the freshly loaded
 func (e contextEpochEntry) compare(stored ContextEpochSnapshot) (string, bool) {
 	if e.source.Decode != nil {
 		return e.source.Decode(stored.Value)
@@ -364,7 +349,6 @@ func (e contextEpochEntry) compare(stored ContextEpochSnapshot) (string, bool) {
 	return stored.Value, true
 }
 
-// snapshotOf records the source's admitted value, with the removal text when the source
 func (e contextEpochEntry) snapshotOf(value string) ContextEpochSnapshot {
 	snap := ContextEpochSnapshot{Value: value}
 	if e.source.Removed != nil {
@@ -411,8 +395,6 @@ func sortedContextEpochKeys(snapshot map[string]ContextEpochSnapshot) []string {
 	return keys
 }
 
-// ContextEpochGate arms the port per Server. It is default-off; FAK_ABLATE_CONTEXT_EPOCH=1
-// arms it. Unarmed and nil receivers are inert, so the ordinary served path is unchanged.
 type ContextEpochGate struct {
 	armed bool
 	store *ContextEpochStore
@@ -428,7 +410,6 @@ func newContextEpochGate(armed bool) *ContextEpochGate {
 
 func (g *ContextEpochGate) isArmed() bool { return g != nil && g.armed }
 
-// bind prepares this turn's epoch and folds its isolation tag into the prefix-cache
 func (g *ContextEpochGate) bind(ctx context.Context, messages []agent.Message) context.Context {
 	if !g.isArmed() || ctx == nil {
 		return ctx
@@ -449,10 +430,6 @@ func (g *ContextEpochGate) bind(ctx context.Context, messages []agent.Message) c
 	return ctx
 }
 
-// gatewayContextEpochSources describes the gateway's one system-context source: the
-// leading contiguous system-message block, which is exactly the model-visible baseline a
-// provider prefix cache is keyed on. A turn carrying no system block observes it as
-// unavailable rather than as removed, so the admitted baseline survives.
 func gatewayContextEpochSources(messages []agent.Message) []ContextEpochSource {
 	return []ContextEpochSource{{
 		Key: "gateway/system",
@@ -460,10 +437,7 @@ func gatewayContextEpochSources(messages []agent.Message) []ContextEpochSource {
 			return leadingSystemContext(messages), leadingSystemContext(messages) == ""
 		},
 		Baseline: func(value string) string { return value },
-		// No in-place renderer: a harness rewrite of the system block cannot be folded
-		// into the current baseline, so it turns the epoch over and restamps the
-		// isolation tag instead of leaving a stale prefix reachable.
-		Removed: func(string) string { return "gateway/system removed" },
+		Removed:  func(string) string { return "gateway/system removed" },
 	}}
 }
 
@@ -481,9 +455,6 @@ func leadingSystemContext(messages []agent.Message) string {
 	return strings.Join(parts, contextEpochPartSeparator)
 }
 
-// contextEpochCacheTag is the isolation token for one epoch: the session identity plus the
-// baseline sequence that stamps it. Content-free, like the rest of the gateway's cache
-// metadata — an opaque id and an integer, never prompt text.
 func contextEpochCacheTag(session string, epoch ContextEpoch) string {
 	return session + "@" + strconv.FormatInt(epoch.BaselineSeq, 10)
 }

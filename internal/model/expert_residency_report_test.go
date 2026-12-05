@@ -9,25 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/pkg/moecache"
 )
 
-// expert_residency_report_test.go — the R6 witnesses for #5617 (epic #5606).
-//
-// The rung's claim is that activated-expert residency is now an object an operator can read, and
-// that the reading is CHECKABLE rather than merely printed. The issue names three properties and
-// each gets a test:
-//
-//	the report is the ring's own accounting — the reconciliation identity holds over a real decode
-//	  window, is derived from an independently computed expectation, and (the part that makes it
-//	  worth reporting) actually FAILS when a counter is made to drift;
-//	the stranded placement gauge is live — a deliberately stale pin-set scores maximum drift, and
-//	  repinning against what the window really routed moves the number in the expected direction;
-//	observing does not change what is observed — polling the report through a window leaves both the
-//	  outputs and the ring's counters byte-identical to a window that was never polled.
-//
-// Plus the cross-agent fold: under a shared ring (R7) the report carries the coalescing ledger and
-// reconciles it against the ring's own counters, which are separate increments in separate files.
-
-// moeReportWindow drives `steps` routed-expert activations through one session and returns the
-// per-step outputs, so a second arm can be compared byte-for-byte against it.
 func moeReportWindow(m *Model, s *Session, x []float32, window []int) [][]float32 {
 	out := make([][]float32, len(window))
 	for i, e := range window {
@@ -47,11 +28,6 @@ func moeReportCheck(t *testing.T, rep MoEResidencyReport, name string) MoEReside
 	return MoEResidencyCheck{}
 }
 
-// TestMoEResidencyReportReconcilesWithTheRingsOwnAccounting is the rung's central witness. It drives
-// a window that exercises hits, page-ins and evictions through a ring too small to hold it, then
-// checks the report three ways: the identity the ring counts on both sides, an expectation derived
-// from the window itself (not from the report), and — the part that proves the check is live — a
-// deliberately corrupted counter, which must turn the verdict red.
 func TestMoEResidencyReportReconcilesWithTheRingsOwnAccounting(t *testing.T) {
 	const H, E = 256, 6
 	m := expertRingTestModel(t, H, E)
@@ -72,9 +48,6 @@ func TestMoEResidencyReportReconcilesWithTheRingsOwnAccounting(t *testing.T) {
 		t.Fatalf("reconciliation failed on a healthy ring: %+v", rep.Reconciliation.Checks)
 	}
 
-	// Derived from the WINDOW, not from the report: one activation stages gate/up/down, so the ring
-	// saw exactly three stagings per step. If the report agreed with itself but not with this, the
-	// identity would be a tautology.
 	wantLookups := len(window) * 3
 	if rep.Ring.Lookups != wantLookups {
 		t.Fatalf("ring booked %d lookups over %d activations, want %d (3 projections each)",
@@ -90,13 +63,11 @@ func TestMoEResidencyReportReconcilesWithTheRingsOwnAccounting(t *testing.T) {
 	if rep.Ring.PeakBytes > budget {
 		t.Fatalf("peak resident %d exceeds budget %d", rep.Ring.PeakBytes, budget)
 	}
-	// Every projection in the test model is the same size, so the byte meter is exactly checkable.
 	if want := int64(rep.Ring.PageIns) * weight; rep.Ring.PageInBytes != want {
 		t.Fatalf("page_in_bytes=%d, want %d (%d page-ins x %d B)",
 			rep.Ring.PageInBytes, want, rep.Ring.PageIns, weight)
 	}
 
-	// The shape framing: the report is unreadable without k/E, which is the ladder's whole premise.
 	if rep.Shape.Experts != E || rep.Shape.ExpertsPerToken != 2 {
 		t.Fatalf("shape %+v does not carry the routing shape the rates are read against", rep.Shape)
 	}
@@ -104,7 +75,6 @@ func TestMoEResidencyReportReconcilesWithTheRingsOwnAccounting(t *testing.T) {
 		t.Fatalf("activated fraction %.4f, want %.4f", rep.Shape.ActivatedFraction, want)
 	}
 
-	// Rates are ratios of fields in this same report, so each is re-derivable by hand.
 	wantHit := float64(rep.Ring.Hits) / float64(rep.Ring.Hits+rep.Ring.PageIns)
 	if rep.Rates.HitRate != wantHit {
 		t.Fatalf("hit rate %.6f, want %.6f", rep.Rates.HitRate, wantHit)
@@ -117,8 +87,6 @@ func TestMoEResidencyReportReconcilesWithTheRingsOwnAccounting(t *testing.T) {
 			"the bound and promoted a weight to permanent halW residency", rep.Rates.RefusalRate)
 	}
 
-	// A check that cannot fail is decoration. Make the two sides disagree by exactly one hit and the
-	// verdict must go red, naming the identity rather than some generic error.
 	s.expertRing.hit++
 	bad := s.MoEResidency(MoEResidencyOptions{Tokens: int64(len(window))})
 	if bad.Reconciliation.OK {
@@ -131,17 +99,12 @@ func TestMoEResidencyReportReconcilesWithTheRingsOwnAccounting(t *testing.T) {
 	s.expertRing.hit-- // leave the ring honest for anything that follows
 }
 
-// TestMoEResidencyPlacementDriftFallsWhenThePinSetIsRepinned proves #3902's coverage/drift gauge is
-// LIVE rather than a constant: it is pointed at a pin-set deliberately warm-started from a prior that
-// names experts this window never routes, and the number must move the right way once the between-
-// turns actuator repins against what actually happened.
 func TestMoEResidencyPlacementDriftFallsWhenThePinSetIsRepinned(t *testing.T) {
 	const H, E = 256, 6
 	m := expertRingTestModel(t, H, E)
 	x := expertRingTestInput(H)
 	budget := expertRingWeightBytes(t, m) * 9
 
-	// A stale prior: experts 4 and 5 were hot in some earlier life. This window routes 0 and 1.
 	stale := NewExpertUsageHistogram()
 	stale.Observe(0, 4, 100)
 	stale.Observe(0, 5, 90)
@@ -179,9 +142,6 @@ func TestMoEResidencyPlacementDriftFallsWhenThePinSetIsRepinned(t *testing.T) {
 		t.Fatal("gauge scored a plan against zero observed touches; that is not evidence")
 	}
 
-	// The between-turns actuator (R2) repins against what this turn actually routed. The decay has to
-	// be strong enough that a turn's real routing outweighs the prior's accumulated mass — at 1.0 the
-	// stale pins are immortal, which is itself a tuning fact the drift number is how you'd notice.
 	swaps, err := s.ExpertRingEndTurn(0.1, 2)
 	if err != nil {
 		t.Fatalf("ExpertRingEndTurn: %v", err)
@@ -205,13 +165,6 @@ func TestMoEResidencyPlacementDriftFallsWhenThePinSetIsRepinned(t *testing.T) {
 	}
 }
 
-// TestMoEResidencyReportDoesNotPerturbTheRingItObserves is the zero-overhead-when-off witness in its
-// strongest honest form: the report is PULL-based, so polling it after every activation must leave
-// both the outputs and the ring's own counters byte-identical to a window that was never polled.
-// A meter that touched recency, booked a lookup or settled a fence would show up here.
-//
-// It also covers the ring-disabled default: a session with no budget reports Enabled=false and a
-// reconciliation that says why there is nothing to reconcile, rather than a green check it did not earn.
 func TestMoEResidencyReportDoesNotPerturbTheRingItObserves(t *testing.T) {
 	const H, E = 256, 6
 	m := expertRingTestModel(t, H, E)
@@ -245,7 +198,6 @@ func TestMoEResidencyReportDoesNotPerturbTheRingItObserves(t *testing.T) {
 		t.Fatalf("polling changed the ring's ledger:\n polled %+v\n quiet  %+v", p.Ring, q.Ring)
 	}
 
-	// The default session: no budget, no ring, and an honest report rather than an invented one.
 	off := expertRingSession(m, 0)
 	moeReportWindow(m, off, x, window)
 	if off.expertRing != nil {
@@ -268,10 +220,6 @@ func TestMoEResidencyReportDoesNotPerturbTheRingItObserves(t *testing.T) {
 	}
 }
 
-// TestMoEResidencyReportsCoalescingAndReconcilesTheSharedLedger folds R7 into the operator view. The
-// two shared-ring checks are the strongest in the report: the ledger's refusal count and page-in
-// bytes are booked by the shared ring's hooks and the ring's by the ring, in different files, so
-// agreement is evidence rather than a restatement.
 func TestMoEResidencyReportsCoalescingAndReconcilesTheSharedLedger(t *testing.T) {
 	const H, E, B = 256, 6, 3
 	m := expertRingTestModel(t, H, E)
@@ -290,7 +238,6 @@ func TestMoEResidencyReportsCoalescingAndReconcilesTheSharedLedger(t *testing.T)
 			t.Fatalf("attach %d: %v", a, err)
 		}
 	}
-	// A shared hot core plus one private expert each — the overlap #5243's lever assumes.
 	windows := [B][]int{{0, 1, 2, 3, 0, 1}, {0, 1, 2, 4, 0, 1}, {0, 1, 2, 5, 0, 1}}
 	for step := 0; step < len(windows[0]); step++ {
 		for a := 0; a < B; a++ {
@@ -314,8 +261,6 @@ func TestMoEResidencyReportsCoalescingAndReconcilesTheSharedLedger(t *testing.T)
 	if rep.Shared.Agents != B {
 		t.Fatalf("report says %d agents attached, want %d", rep.Shared.Agents, B)
 	}
-	// The per-session view under a shared ring is the AGGREGATE bound, which is what actually bounds
-	// this session's experts — so the two must be the same object's numbers.
 	if rep.Ring != rep.Shared.Ring {
 		t.Fatalf("report's ring %+v differs from the shared ring's %+v", rep.Ring, rep.Shared.Ring)
 	}
@@ -334,9 +279,6 @@ func TestMoEResidencyReportsCoalescingAndReconcilesTheSharedLedger(t *testing.T)
 	}
 }
 
-// TestMoEResidencyRegretIsReportedOnlyWhenAsked pins the last stranded gauge (#4233) to the surface,
-// and pins its cost model: the replay is O(trace) work an operator polling a live serve every second
-// must not pay by default, so it is opt-in and absent otherwise.
 func TestMoEResidencyRegretIsReportedOnlyWhenAsked(t *testing.T) {
 	const H, E = 256, 6
 	m := expertRingTestModel(t, H, E)
@@ -360,9 +302,6 @@ func TestMoEResidencyRegretIsReportedOnlyWhenAsked(t *testing.T) {
 	}
 }
 
-// TestMoEResidencyTelemetryUnknownsAreNotZeros is the #1305 no-phantom-zero witness: a session with
-// no ring must report every ring-derived metric as Unknown("no-ring"), never a fabricated 0. This is
-// the discipline that distinguishes "not measured" from "measured as zero".
 func TestMoEResidencyTelemetryUnknownsAreNotZeros(t *testing.T) {
 	const H, E = 256, 6
 	m := expertRingTestModel(t, H, E)
@@ -391,7 +330,6 @@ func TestMoEResidencyTelemetryUnknownsAreNotZeros(t *testing.T) {
 		t.Fatalf("ringless metrics reported known: %+v", tel.Coverage)
 	}
 
-	// Serialized form must carry no fabricated numbers for the ringless coverage signals.
 	b, err := json.Marshal(tel)
 	if err != nil {
 		t.Fatalf("marshal telemetry: %v", err)
@@ -412,8 +350,6 @@ func TestMoEResidencyTelemetryUnknownsAreNotZeros(t *testing.T) {
 	}
 }
 
-// TestMoEResidencyTelemetryKnownHitRate pins the live arithmetic: over a real ring window the DRAM
-// tier's hit rate is KNOWN and exactly Hits/(Hits+PageIns), the same rate the operator report derives.
 func TestMoEResidencyTelemetryKnownHitRate(t *testing.T) {
 	const H, E = 256, 6
 	m := expertRingTestModel(t, H, E)
@@ -444,8 +380,6 @@ func TestMoEResidencyTelemetryKnownHitRate(t *testing.T) {
 	if v, k := dram.EvictionCount.Get(); !k || v != int64(rep.Ring.Evictions) {
 		t.Fatalf("eviction count %d known=%v, want %d", v, k, rep.Ring.Evictions)
 	}
-	// The ring keeps no per-outcome byte counter, so the byte-weighted rate is honestly unknown
-	// rather than a fabricated 0.
 	if _, k := dram.ByteWeightedHitRate.Get(); k {
 		t.Fatal("byte-weighted hit rate reported a value the ring's counters cannot derive")
 	}
@@ -454,8 +388,6 @@ func TestMoEResidencyTelemetryKnownHitRate(t *testing.T) {
 	}
 }
 
-// TestMoEResidencyTelemetryRegretHonesty pins the #4233 regret axis: absent when the replay was not
-// asked for (Unknown("no-replay-trace")), and KNOWN when a replay actually ran.
 func TestMoEResidencyTelemetryRegretHonesty(t *testing.T) {
 	const H, E = 256, 6
 	m := expertRingTestModel(t, H, E)
@@ -481,7 +413,6 @@ func TestMoEResidencyTelemetryRegretHonesty(t *testing.T) {
 	if !known {
 		t.Fatal("regret reported unknown after a replay ran over a replayable trace")
 	}
-	// GoodDecisionRatio=1 means zero regret; the mapping must be the complement.
 	rep := s.MoEResidency(MoEResidencyOptions{Regret: true})
 	if rep.Regret == nil {
 		t.Fatal("regret replay produced no decision")

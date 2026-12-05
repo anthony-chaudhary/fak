@@ -7,8 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Ordinary callback replacement creates a new immutable product without native
-// authority. Snapshot continuation data never owns this session-local binding.
 type v41FinalNormBinding struct {
 	normalize   v41FinalNormFunc
 	round       v41BF16BoundaryFunc
@@ -43,8 +41,6 @@ func (st *v41ForwardState) setBF16Boundary(f v41BF16BoundaryFunc) {
 	st.headNorm = &v41FinalNormBinding{normalize: st.finalNorm(), round: f}
 }
 
-// Only the ordinary publication path receives composition authority. Isolated
-// checked/raw BF16 witnesses retain their original callbacks and boundaries.
 func (s *Session) v41BindFinalNorm(b *v41FinalNormBinding) *v41FinalNormBinding {
 	if b == nil || b.round != nil || s.v41Forward == nil {
 		return b
@@ -62,9 +58,6 @@ func (s *Session) v41BindFinalNorm(b *v41FinalNormBinding) *v41FinalNormBinding 
 	return b
 }
 
-// A selected chain retains four transient F32 rows and two 16-byte statuses.
-// The cached immutable gain is additional and must already exist. This bound
-// covers the current 5120-wide model and smaller full-geometry software fixtures.
 const v41FinalNormWidthLimit = 5120
 
 func (b *v41FinalNormBinding) validateTarget(m *Model, st *v41ForwardState, input []float32) (gain compute.Tensor, eps float32, valid func() bool, ok bool) {

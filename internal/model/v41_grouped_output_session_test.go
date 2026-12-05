@@ -325,7 +325,6 @@ func TestV41GroupedOutputLateFailureAtomic(t *testing.T) {
 				upload += op.upload
 				read += op.read
 			}
-			// The failing MatMul receives an already successfully uploaded joined activation.
 			if site == "matmul" || site == "unknown" {
 				upload += 4 * m.Cfg.OGroups * m.Cfg.OLoraRank
 			}
@@ -590,7 +589,6 @@ func TestV41GroupedOutputPackedNonfiniteBeforeAnyGroupedAPI(t *testing.T) {
 						}
 					}
 				}
-				// Prove the source corruption remains valid-length but decodes nonfinite before invoking the session.
 				values, ok := m.residentF32Mat(name)
 				if !ok {
 					t.Fatal("invalid-finite payload is structurally absent")
@@ -655,8 +653,6 @@ func (b *v41GroupedClosedRecorder) Read(x compute.Tensor) []float32 {
 }
 func (b *v41GroupedClosedRecorder) Free(x compute.Tensor) { b.calls[3]++; b.v41GroupedBackend.Free(x) }
 
-// A grouped Read may reuse scratch and its tensor Free may poison that storage.
-// All other session operations retain the existing software recorder behavior.
 type v41GroupedBorrowedBackend struct {
 	*v41GroupedBackend
 	borrowed       []float32

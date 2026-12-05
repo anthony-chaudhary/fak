@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// generateRandomMatrix generates a rows x cols matrix with deterministic random values.
 func generateRandomMatrix(rng *rand.Rand, rows, cols int, scale float32) [][]float32 {
 	m := make([][]float32, rows)
 	for i := 0; i < rows; i++ {
@@ -115,7 +114,6 @@ func TestWyfMatchesSequential(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rng := rand.New(rand.NewSource(42))
 
-			// Normalize keys to prevent explosion in recurrence
 			k := generateRandomMatrix(rng, tc.T, tc.dim, 1.0)
 			for i := 0; i < tc.T; i++ {
 				var norm float32
@@ -136,7 +134,6 @@ func TestWyfMatchesSequential(t *testing.T) {
 			if tc.useAlpha {
 				alpha = make([][]float32, tc.T)
 				for i := 0; i < tc.T; i++ {
-					// typical decay values between 0.90 and 0.99
 					alpha[i] = []float32{0.90 + rng.Float32()*0.09}
 				}
 			}
@@ -145,7 +142,6 @@ func TestWyfMatchesSequential(t *testing.T) {
 			if tc.useBeta {
 				beta = make([][]float32, tc.T)
 				for i := 0; i < tc.T; i++ {
-					// typical beta gate between 0.2 and 0.8
 					beta[i] = []float32{0.2 + rng.Float32()*0.6}
 				}
 			}
@@ -155,10 +151,8 @@ func TestWyfMatchesSequential(t *testing.T) {
 				s0 = generateRandomMatrix(rng, tc.dim, tc.dim, 0.1)
 			}
 
-			// Run sequential reference
 			wantOutputs, wantStates := SequentialGDN(k, v, beta, alpha, s0)
 
-			// Run WYF chunkwise recurrence
 			gotOutputs, gotStates := WYFChunkwiseRecurrence(k, v, beta, alpha, s0, tc.chunkSize)
 
 			if len(gotOutputs) != len(wantOutputs) {
@@ -197,13 +191,11 @@ func TestWyfMatchesSequential(t *testing.T) {
 }
 
 func TestWyfEdgeCases(t *testing.T) {
-	// 1. Empty sequence
 	out, st := WYFChunkwiseRecurrence(nil, nil, nil, nil, nil, 16)
 	if out != nil || st != nil {
 		t.Errorf("expected nil for empty sequence, got %v, %v", out, st)
 	}
 
-	// 2. Single token (T = 1)
 	rng := rand.New(rand.NewSource(123))
 	k := generateRandomMatrix(rng, 1, 32, 1.0)
 	v := generateRandomMatrix(rng, 1, 32, 0.5)
@@ -219,7 +211,6 @@ func TestWyfEdgeCases(t *testing.T) {
 		t.Errorf("T=1 state diff %e >= %e", diff, tolerance)
 	}
 
-	// 3. Chunk size > sequence length
 	k = generateRandomMatrix(rng, 5, 32, 1.0)
 	v = generateRandomMatrix(rng, 5, 32, 0.5)
 	wantOut, wantSt = SequentialGDN(k, v, nil, nil, nil)

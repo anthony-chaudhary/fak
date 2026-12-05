@@ -9,7 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Two full chunks plus a multi-row tail: every chunk is a real panel primitive.
 const v41IndexerPanelTestRows = 2*v41ProjPanelRowChunk + 5
 
 func v41IndexerPanelTestChunks(rows int) int {
@@ -25,9 +24,6 @@ type v41IndexerPanelTestRun struct {
 	err    error
 }
 
-// v41IndexerPanelTestPrefill runs one cold prefill on a fresh fixture. A nil
-// backend is the CPU reference; otherwise the session binds the recording
-// device projection.
 func v41IndexerPanelTestPrefill(t *testing.T, disabled bool, ids []int, backend *v41CompressorTestBackend, mutate func(*Model)) v41IndexerPanelTestRun {
 	t.Helper()
 	prior := v41IndexerPanelDisabled
@@ -82,9 +78,6 @@ func v41IndexerPanelTestSameLogits(t *testing.T, got, want []float32) {
 	}
 }
 
-// The CPU reference projects the indexer query and head weights once per
-// chunk instead of once per row, and every logit and selection keeps its bits.
-//
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=1s lane=default
 func TestV41IndexerProjectionPanelCPURefBitIdentical(t *testing.T) {
@@ -108,7 +101,6 @@ func TestV41IndexerProjectionPanelCPURefBitIdentical(t *testing.T) {
 	if panel.delta["indexer_projection_host_rows"] != rows.delta["indexer_projection_host_rows"] {
 		t.Fatalf("projected rows changed: panel %v, per-row %v", panel.delta["indexer_projection_host_rows"], rows.delta["indexer_projection_host_rows"])
 	}
-	// One index layer, two leaves: 2n per-row calls become 2*ceil(n/chunk).
 	if saved := rows.delta["indexer_projection_host_calls"] - panel.delta["indexer_projection_host_calls"]; saved != float64(2*(n-chunks)) {
 		t.Fatalf("panel saved %v host projection calls, want %d", saved, 2*(n-chunks))
 	}
@@ -117,9 +109,6 @@ func TestV41IndexerProjectionPanelCPURefBitIdentical(t *testing.T) {
 	}
 }
 
-// A selected f32 device projection receives chunk panels and returns the same
-// bits as its one-row calls.
-//
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=1s lane=default
 func TestV41IndexerProjectionPanelDeviceF32BitIdentical(t *testing.T) {
@@ -161,9 +150,6 @@ func TestV41IndexerProjectionPanelDeviceF32BitIdentical(t *testing.T) {
 	}
 }
 
-// A missing head-weight leaf still refuses at its per-row site after the
-// query panel ran.
-//
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=1s lane=default
 func TestV41IndexerProjectionPanelKeepsPerRowRefusal(t *testing.T) {
@@ -192,8 +178,6 @@ func v41IndexerPanelTestRows2D(rows, width int, scale float32) [][]float32 {
 	return out
 }
 
-// Admission keeps every case it cannot prove bit-identical on the per-row path.
-//
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime fast est=500ms lane=default
 func TestV41IndexerProjectionPanelAdmission(t *testing.T) {
@@ -281,8 +265,6 @@ func TestV41IndexerProjectionPanelAdmission(t *testing.T) {
 	}
 }
 
-// A bound canonical query keeps its fused one-row projection and publication.
-//
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime fast est=400ms lane=default
 func TestV41IndexerProjectionPanelKeepsFusedQueryPublication(t *testing.T) {

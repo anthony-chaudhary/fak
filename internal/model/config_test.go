@@ -247,11 +247,6 @@ func TestConfigDerivesArchitectureAxesFromMetadata(t *testing.T) {
 		t.Fatal("use_qk_norm=true did not derive QKNorm")
 	}
 
-	// GLM-5.2 (zai-org, model_type "glm_moe_dsa"): a MoE family. The loader derives
-	// the glm family and the dsa variant from model_type, and the generic MoE config
-	// block populates NumExperts/NumExpertsPerTok. DSA sparse-attention forward is
-	// research-grade; this case pins the family, MoE, and indexer metadata the
-	// loader/oracle boundary keys off.
 	glm := decode(t, `{
 		"hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
 		"num_key_value_heads": 2, "head_dim": 8, "intermediate_size": 64,

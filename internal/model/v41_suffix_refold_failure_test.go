@@ -84,8 +84,6 @@ func TestV41SuffixRefoldFailureRetiresSession(t *testing.T) {
 				return s
 			}
 			s := newSession()
-			// The ring retains 128 PRIOR rows; the current KV is separate.
-			// Positions 127 and 128 commit before position 129 first refuses.
 			prefix := make([]int, 127)
 			for i := range prefix {
 				prefix[i] = i % m.Cfg.VocabSize
@@ -193,8 +191,6 @@ func TestV41SuffixRefoldFailureRetiresSession(t *testing.T) {
 					}
 				}
 			}
-			// Retirement belongs only to the failed live owner. An already
-			// published independent prefix remains exact and restorable.
 			if !reflect.DeepEqual(prior.v41, priorState) || prior.Tokens != len(prefix) {
 				t.Fatal("earlier independent prefix was erased")
 			}

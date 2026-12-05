@@ -30,7 +30,6 @@ func nativeDeadlineFixture(t *testing.T) (*Server, *agent.InKernelPlanner) {
 
 func slowNativeDeadlineEstimator() *deadlineadmit.Estimator {
 	est := deadlineadmit.NewEstimator(deadlineadmit.Config{}, nil)
-	// Deliberately slow prefill and fast decode separate cold and warm decisions.
 	est.Observe(deadlineadmit.Observation{PromptTokens: 100, Prefill: 100 * time.Second, CompletionTokens: 100, Decode: time.Millisecond})
 	return est
 }
@@ -157,7 +156,6 @@ func TestNativeDeadlineWarmHTTPUsesActualRouteCache(t *testing.T) {
 	if w := post(false); w.Code != http.StatusOK {
 		t.Fatalf("warmup status=%d body=%s", w.Code, w.Body.String())
 	}
-	// Restore deterministic policy rates after the real warmup observation.
 	s.metrics.deadlineEst = slowNativeDeadlineEstimator()
 	w := post(true)
 	if w.Code != http.StatusOK {
@@ -210,8 +208,6 @@ func TestNativeDeadlineExpiredCancellationAndWatchdog(t *testing.T) {
 					t.Fatalf("expired client error=%v", err)
 				}
 				x := refusal.verdict.Evidence
-				// Preparation expires before prefix ownership/tokenization. The
-				// native executionDeadlineError seam deliberately supplies 0/0/0.
 				if x == nil || x.DeclaredBudgetMS == nil || *x.DeclaredBudgetMS != 10000 || x.RemainingBudgetMS != 0 || x.OutputCeiling != 0 || x.PromptTokens != 0 || x.CachedTokens != 0 || x.EstimateMS != 0 || x.InFlight != 0 {
 					t.Fatalf("expired execution lost budget or actual token evidence: %+v", x)
 				}

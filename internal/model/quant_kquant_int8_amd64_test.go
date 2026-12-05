@@ -7,11 +7,6 @@ import (
 	"testing"
 )
 
-// TestQ5KReduceAsmMatchesScalar pins the AVX2 Q5_K reduction kernel to the scalar reference on the
-// integer reductions it owns (IS = Σ q5*qx, SS = Σ qx), bit-for-bit. The float combine is shared
-// Go, so once the int32 reductions match, the full asm-path dot equals the scalar-int8-path dot
-// exactly. The Q5_K 5th bit is reassembled from qh with a per-chunk constant shift; a mismatch here
-// means a real qh-bit / nibble / sign bug in the asm. Skips on a CPU without AVX2.
 func TestQ5KReduceAsmMatchesScalar(t *testing.T) {
 	if !detectAVX2() {
 		t.Skip("AVX2 not available — q5k asm inactive")
@@ -57,11 +52,6 @@ func TestQ5KReduceAsmMatchesScalar(t *testing.T) {
 	t.Logf("q5k AVX2 reduce bit-identical to scalar across %d rows x %d sub-blocks (tier=%d)", out, nblk*8, qtier)
 }
 
-// TestQ6KReduceAsmMatchesScalar pins the AVX2 Q6_K reduction kernel to the scalar reference on the
-// integer reductions it owns (IS = Σ q6*qx, SS = Σ qx), bit-for-bit. The float combine is shared
-// Go, so once the int32 reductions match, the full asm-path dot equals the scalar-int8-path dot
-// exactly. The Q6_K 2-bit qh is reassembled per-position with shifts; a mismatch here means a real
-// qh-bit / nibble / position bug in the asm. Skips on a CPU without AVX2.
 func TestQ6KReduceAsmMatchesScalar(t *testing.T) {
 	if !detectAVX2() {
 		t.Skip("AVX2 not available — q6k asm inactive")

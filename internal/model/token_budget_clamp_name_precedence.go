@@ -9,8 +9,6 @@ type TokenBudgetInput struct {
 	MaxAllowed          int
 }
 
-// TokenBudgetResolution reports the selected budget source, pre-clamp value,
-// post-clamp value, and whether clamping occurred.
 type TokenBudgetResolution struct {
 	Source  string
 	From    int
@@ -18,9 +16,6 @@ type TokenBudgetResolution struct {
 	Clamped bool
 }
 
-// ResolveTokenBudget resolves the effective token budget with precedence
-// max_completion_tokens > max_tokens > default, and clamps it to [MinAllowed, MaxAllowed]
-// when positive bounds are provided.
 func ResolveTokenBudget(in TokenBudgetInput) TokenBudgetResolution {
 	source := "default"
 	from := in.DefaultTokens

@@ -8,8 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41SparseSinkGather mirrors the session payload gather: valid slots in slot
-// order, -1 and slots past the top-k length dropped, duplicates kept.
 func v41SparseSinkGather(kv []float32, idx []int32, length, dim int) ([]float32, int) {
 	var out []float32
 	rows := 0
@@ -23,10 +21,6 @@ func v41SparseSinkGather(kv []float32, idx []int32, length, dim int) ([]float32,
 	return out, rows
 }
 
-// CPU oracle in the style of TestV41RoutedExact*: the model host sink
-// contraction and the CUDA kernel's Go mirror must agree bit for bit on the
-// gathered payload the session binding hands the device, including the pooled
-// host arm (large heads*topk*dim) and the DS4.1 Flash head geometry.
 // fak-test:runtime fast est=400ms lane=default
 func TestV41SparseSinkExactMatchesHostSink(t *testing.T) {
 	workerBudgetMu.Lock()
@@ -113,11 +107,6 @@ func v41SparseSinkExactHostCases(t *testing.T, workers int) {
 	}
 }
 
-// Guard (default build): a backend whose capability follows the flag, as the
-// CUDA backend's does, binds the device contraction and dispatches the sparse
-// sink call there; with the flag off nothing binds and the host serves it. The
-// flag-to-real-CUDA capability wiring itself is witnessed on a GPU by
-// TestV41SparseSinkExactCUDAFlagGate and TestV41DeviceSparseAttentionCUDASessionUsesDevice.
 // fak-test:runtime fast est=20ms lane=default
 func TestV41DeviceSparseAttentionFlagSelectsDevice(t *testing.T) {
 	q := []float32{0.5, -1, 2, 0.25}
@@ -135,7 +124,6 @@ func TestV41DeviceSparseAttentionFlagSelectsDevice(t *testing.T) {
 			value = "1"
 		}
 		t.Setenv(compute.V41DeviceSparseAttentionEnv, value)
-		// Capability follows the flag exactly as the CUDA backend's does.
 		b := newV41SharedAttentionTestBackend()
 		b.supported = compute.V41DeviceSparseAttentionEnabled()
 		s := &Session{M: &Model{}, Backend: b}

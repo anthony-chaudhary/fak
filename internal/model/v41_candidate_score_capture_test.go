@@ -25,8 +25,6 @@ func TestV41CandidateScoreSnapshotOwnership(t *testing.T) {
 	if _, err := V41SelectIndexRows(scores, len(scores), 1, 0, nil); err != nil || !slices.Equal(captured, []float32{2, 6}) {
 		t.Fatalf("selection changed captured scores: %v, %v", captured, err)
 	}
-	// A callback may reuse one backing row on every query. Its next result
-	// must not alter the previously captured publication input.
 	borrowed := []float32{2, 6}
 	callbackCapture := v41CandidateScoreSnapshot(borrowed, false)
 	borrowed[0], borrowed[1] = 9, 1
@@ -39,8 +37,6 @@ func TestV41CandidateScoreSnapshotOwnership(t *testing.T) {
 		}
 	}
 
-	// The capture wrapper must preserve the builtin's prepared-key authority,
-	// without granting the same authority to an arbitrary scorer callback.
 	m := v41IndexerTestFixture(t)
 	dim := m.Cfg.IndexHeadDim
 	qLat, hidden := make([]float32, m.Cfg.QLoraRank), make([]float32, m.Cfg.HiddenSize)
@@ -67,8 +63,6 @@ func TestV41CandidateScoreSnapshotOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A shape-correct source mutation cannot alter the already-frozen panel.
-	// The old capture wrapper rebuilt the flat input and would see this NaN.
 	first := keys[0][0]
 	keys[0][0] = float32(math.NaN())
 	gotRows, gotScores, err := selectCaptured(panel, nil)

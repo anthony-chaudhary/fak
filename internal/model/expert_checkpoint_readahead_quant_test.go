@@ -30,9 +30,6 @@ func (b *quantReadAheadBackend) Upload(x compute.Tensor, dt compute.Dtype) compu
 	return b.Backend.Upload(x, dt)
 }
 
-// This is a CPU-recorded ordinary routed-layer witness, not device qualification.
-// It compares the exact same packed request with advice disabled, then verifies
-// that selected advice cannot cover the unselected expert between two ranges.
 // fak-test:runtime medium est=5s lane=default
 func TestV41MappedQuantReadAhead(t *testing.T) {
 	t.Setenv(v41LayerExpertBatchEnv, "1")
@@ -97,7 +94,6 @@ func TestV41MappedQuantReadAhead(t *testing.T) {
 				tripleBytes += int64(stride)
 			}
 			m.SetExpertCheckpoint(tier)
-			// Both real sessions pin the shared mapped source before either closes.
 			var sessions []*Session
 			var backends []*quantReadAheadBackend
 			for i := 0; i < 2; i++ {
@@ -189,7 +185,6 @@ func TestV41MappedQuantReadAhead(t *testing.T) {
 			if st := tier.Stats(); st.ResidentBytes != 0 || st.Prefetched != 0 || len(tier.loading) != 0 || len(tier.ready) != 0 {
 				t.Fatalf("mapped advice created host residency or background work: %+v", st)
 			}
-			// Repeated close remains the existing idempotent owner boundary.
 			for _, s := range sessions {
 				s.Close()
 				s.Close()

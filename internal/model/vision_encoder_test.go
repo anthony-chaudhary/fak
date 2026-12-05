@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// visionFixture parameterizes a tiny but complete vision tower so the tests can vary the
-// two geometry facts the encoder DERIVES FROM TENSORS (temporal factor, projector depth)
-// and the spatial merge, without a real mmproj.
 type visionFixture struct {
 	hidden        int
 	heads         int
@@ -20,8 +17,6 @@ type visionFixture struct {
 	twoLayerProj  bool // include mm.2 (GELU projector) vs single mm.0
 }
 
-// pat is a deterministic, bounded weight/pixel filler — distinct per (seed,i) so the
-// forward is non-degenerate but reproducible (no rand, which the harness forbids anyway).
 func pat(seed int) func(int) float32 {
 	return func(i int) float32 { return float32(((i+seed)%11)-5) * 0.05 }
 }
@@ -38,8 +33,6 @@ func namedTensor(name string, shape []int, fill func(int) float32) NamedTensorF3
 	return NamedTensorF32{Name: name, Shape: shape, Data: data}
 }
 
-// buildVisionTower assembles every required tensor (plus a representative set of optional
-// biases / position-embed / post-LN) for the fixture geometry.
 func buildVisionTower(t *testing.T, f visionFixture) *VisionTower {
 	t.Helper()
 	H := f.hidden
@@ -70,7 +63,6 @@ func buildVisionTower(t *testing.T, f visionFixture) *VisionTower {
 		)
 	}
 	if f.twoLayerProj {
-		// mm.0 -> projMid (chosen 2*decoderHidden here), mm.2 -> decoderHidden.
 		projMid = 2 * f.decoderHidden
 		tensors = append(tensors,
 			namedTensor("mm.0.weight", []int{projMid, inMerge}, pat(30)),
@@ -95,7 +87,6 @@ func buildVisionTower(t *testing.T, f visionFixture) *VisionTower {
 	return tower
 }
 
-// makePixels builds a deterministic normalized CHW plane for a rows x cols patch grid.
 func makePixels(enc *visionEncoder, gridRows, gridCols int) []float32 {
 	imgH, imgW := gridRows*enc.patch, gridCols*enc.patch
 	px := make([]float32, visionChannels*imgH*imgW)
@@ -117,9 +108,6 @@ func finite(vecs [][]float32) bool {
 	return true
 }
 
-// TestVisionEncoderForwardShapes runs the full patch-embed -> ViT -> projector forward
-// and pins the output shape (one decoder-hidden-width vector per merged patch) plus
-// finiteness. No float golden: there is no in-tree numeric oracle for the ViT tower.
 func TestVisionEncoderForwardShapes(t *testing.T) {
 	f := visionFixture{hidden: 4, heads: 2, layers: 2, patch: 2, merge: 1, temporal: 1, ffn: 8, decoderHidden: 6}
 	enc, err := newVisionEncoder(buildVisionTower(t, f), f.decoderHidden)
@@ -150,7 +138,6 @@ func TestVisionEncoderForwardShapes(t *testing.T) {
 	}
 }
 
-// TestVisionEncoderDeterministic proves the forward is a pure function of its inputs.
 func TestVisionEncoderDeterministic(t *testing.T) {
 	f := visionFixture{hidden: 4, heads: 2, layers: 1, patch: 2, merge: 1, temporal: 1, ffn: 8, decoderHidden: 4}
 	enc, err := newVisionEncoder(buildVisionTower(t, f), f.decoderHidden)
@@ -172,9 +159,6 @@ func TestVisionEncoderDeterministic(t *testing.T) {
 	}
 }
 
-// TestVisionEncoderTemporalDerivation proves the temporal factor (Qwen2-VL's doubled
-// patch_embed) is read from the tensor's in-features, not hardcoded, and the forward
-// still runs under it.
 func TestVisionEncoderTemporalDerivation(t *testing.T) {
 	f := visionFixture{hidden: 4, heads: 2, layers: 1, patch: 2, merge: 1, temporal: 2, ffn: 8, decoderHidden: 4}
 	enc, err := newVisionEncoder(buildVisionTower(t, f), f.decoderHidden)
@@ -193,8 +177,6 @@ func TestVisionEncoderTemporalDerivation(t *testing.T) {
 	}
 }
 
-// TestVisionEncoderTwoLayerProjector exercises the mm.0 -> GELU -> mm.2 projector path
-// and its derived inner/out dims.
 func TestVisionEncoderTwoLayerProjector(t *testing.T) {
 	f := visionFixture{hidden: 4, heads: 2, layers: 1, patch: 2, merge: 1, temporal: 1, ffn: 8, decoderHidden: 4, twoLayerProj: true}
 	enc, err := newVisionEncoder(buildVisionTower(t, f), f.decoderHidden)
@@ -215,8 +197,6 @@ func TestVisionEncoderTwoLayerProjector(t *testing.T) {
 	}
 }
 
-// TestVisionEncoderMergeReducesTokens proves the spatial merge folds merge^2 patches into
-// one token (a 2x2 grid at merge=2 yields exactly one vector).
 func TestVisionEncoderMergeReducesTokens(t *testing.T) {
 	f := visionFixture{hidden: 4, heads: 2, layers: 1, patch: 2, merge: 2, temporal: 1, ffn: 8, decoderHidden: 4}
 	enc, err := newVisionEncoder(buildVisionTower(t, f), f.decoderHidden)
@@ -230,13 +210,11 @@ func TestVisionEncoderMergeReducesTokens(t *testing.T) {
 	if len(out) != 1 {
 		t.Fatalf("merge=2 on 2x2 grid gave %d tokens, want 1", len(out))
 	}
-	// A grid not divisible by merge is rejected, not silently truncated.
 	if _, err := enc.forwardPixels(makePixels(enc, 1, 2), 1, 2); err == nil {
 		t.Errorf("expected error for grid 1x2 under merge=2")
 	}
 }
 
-// TestVisionEncoderTokenCounts pins the grid math EncodeImage/#4032 reconcile against.
 func TestVisionEncoderTokenCounts(t *testing.T) {
 	f := visionFixture{hidden: 4, heads: 2, layers: 1, patch: 2, merge: 2, temporal: 1, ffn: 8, decoderHidden: 4}
 	enc, err := newVisionEncoder(buildVisionTower(t, f), f.decoderHidden)
@@ -255,18 +233,15 @@ func TestVisionEncoderTokenCounts(t *testing.T) {
 	}
 }
 
-// TestVisionEncoderConstructionValidates pins the fail-fast construction contract.
 func TestVisionEncoderConstructionValidates(t *testing.T) {
 	f := visionFixture{hidden: 4, heads: 2, layers: 1, patch: 2, merge: 1, temporal: 1, ffn: 8, decoderHidden: 4}
 
 	if _, err := newVisionEncoder(nil, 4); err == nil {
 		t.Errorf("nil tower accepted")
 	}
-	// projector out (4) must equal decoder hidden; 5 must be rejected.
 	if _, err := newVisionEncoder(buildVisionTower(t, f), 5); err == nil {
 		t.Errorf("decoder-hidden mismatch accepted")
 	}
-	// heads must divide hidden.
 	bad := f
 	bad.heads = 3
 	if _, err := newVisionEncoder(buildVisionTower(t, bad), 4); err == nil {
@@ -274,8 +249,6 @@ func TestVisionEncoderConstructionValidates(t *testing.T) {
 	}
 }
 
-// TestVisionEncoderMissingTensorRejected proves a tower missing a required tensor is
-// refused at construction with the resolver's precise error, not at forward time.
 func TestVisionEncoderMissingTensorRejected(t *testing.T) {
 	f := visionFixture{hidden: 4, heads: 2, layers: 1, patch: 2, merge: 1, temporal: 1, ffn: 8, decoderHidden: 4}
 	tower := buildVisionTower(t, f)

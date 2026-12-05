@@ -12,8 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// This is a CPU recorder of actual model ownership/control flow, not hardware
-// timing. Poisoning publication storage on Free detects a stale borrowed row.
 type v41RoutedOutputOwnerWitness struct {
 	*v41ScalarCohortWitness
 	mu                  sync.Mutex
@@ -157,8 +155,6 @@ func TestV41RoutedOutputOwner(t *testing.T) {
 		if owner == nil {
 			t.Fatal("owned fixture declined")
 		}
-		// One cohort straddles the retained-prefix boundary. Larger prompts
-		// use the same mixed slot route once the hard cap is reached.
 		if mode == "mixed" {
 			owner.capRows = 3
 		}
@@ -267,8 +263,6 @@ func TestV41RoutedOutputOwner(t *testing.T) {
 						defer scope.finish()
 						defer func() {
 							var fatal *BackendForwardOperationError
-							// Capture before any ordinary Close, so cleanup cannot mask
-							// a selected operation that forgot to retire its Session.
 							got = observed{b.freeRows, s.BackendSessionClosed(), errors.As(s.halFailure, &fatal), s.v41RoutedOutputs == nil, returned, boundary}
 							s.closeBackendOwned()
 						}()

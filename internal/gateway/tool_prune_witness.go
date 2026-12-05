@@ -4,10 +4,6 @@ import (
 	"strings"
 )
 
-// recordInboundPrunedToolDefinitions records the concrete tool names pruned from one
-// served trace's advertised tools[]. It is observability-only: call-time adjudication still
-// decides the proposed tool, this just makes a later "model named something we stopped
-// advertising" event visible.
 func (s *Server) recordInboundPrunedToolDefinitions(trace string, names []string) {
 	if s == nil || trace == "" || len(names) == 0 {
 		return

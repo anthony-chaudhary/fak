@@ -1,8 +1,5 @@
 package gateway
 
-// breaker.go — deterministic four-state circuit breaker
-// (CLOSED / HALF_OPEN / OPEN / QUARANTINED) with rejected-call contract (fak#13160).
-
 import (
 	"context"
 	"errors"
@@ -49,12 +46,8 @@ const (
 	DefaultBreakerQuarantineTrips   = 3
 )
 
-// ErrBreakerRejected is matched via errors.Is for every rejected call when the
-// breaker is OPEN, QUARANTINED, or at HALF_OPEN probe saturation.
 var ErrBreakerRejected = errors.New("gateway circuit breaker rejected call")
 
-// BreakerRejectedError describes a call rejected by the circuit breaker without
-// invoking the downstream target.
 type BreakerRejectedError struct {
 	State      BreakerState
 	RetryAfter time.Duration
@@ -88,18 +81,12 @@ type BreakerConfig struct {
 	HalfOpenSuccessThreshold int
 	// HalfOpenMaxInFlight bounds concurrent probes while HALF_OPEN.
 	HalfOpenMaxInFlight int
-	// QuarantineThreshold is consecutive unrecovered OPEN trips before entering
-	// QUARANTINED. Once QUARANTINED, cooldown expiry alone never re-admits traffic.
 	QuarantineThreshold int
-	// IsFailure optionally classifies which errors count as breaker faults.
-	// Defaults to counting any non-nil error except context.Canceled.
-	IsFailure func(error) bool
+	IsFailure           func(error) bool
 	// Now overrides time.Now for deterministic tests.
 	Now func() time.Time
 }
 
-// CircuitBreaker implements the four-state CLOSED / HALF_OPEN / OPEN / QUARANTINED
-// state machine safe for concurrent callers.
 type CircuitBreaker struct {
 	mu sync.Mutex
 
@@ -227,8 +214,6 @@ func (b *CircuitBreaker) Reset() {
 	b.generation++
 }
 
-// Allow checks whether a call may proceed. When admitted, the caller must invoke
-// the returned completion callback exactly once with the call's outcome error.
 func (b *CircuitBreaker) Allow() (func(error), error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -281,8 +266,6 @@ func (b *CircuitBreaker) Allow() (func(error), error) {
 	}
 }
 
-// Execute runs fn if admitted by the breaker, recording its outcome; otherwise
-// returns *BreakerRejectedError without calling fn.
 func (b *CircuitBreaker) Execute(ctx context.Context, fn func(context.Context) error) error {
 	done, err := b.Allow()
 	if err != nil {

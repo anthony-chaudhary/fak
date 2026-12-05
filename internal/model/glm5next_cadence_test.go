@@ -1,12 +1,5 @@
 package model
 
-// Verification tests for GLM5Next KPool DSA, MoE router, and multi-cycle cadence (#9441):
-// - TestRunGLM5Next4LayerCadenceBlock: 4-layer decode steps, prefill vs decode equivalence, reset and restore
-// - TestRunGLM5Next4LayerCadenceBlock_MultiTokenHistory: KPool key buffer growth and block pooling across sequential tokens
-// - TestGLM5NextLayer3_DSACausalityAndLocalRetention: causal block masking and unconditional local window retention
-// - TestGLM5NextLayer3_MoERoutingWitness: 288-expert router, sigmoid gating, top-8 selection, descending L1-normalized weights
-// - TestGLM5NextMultiCycleCadence_8Layers: multi-cycle cadence across 8 layers (layers 0..2 dense, layers 3..7 MoE, layers 3 and 7 DSA)
-
 import (
 	"math"
 	"math/rand"
@@ -29,7 +22,6 @@ func TestRunGLM5Next4LayerCadenceBlock(t *testing.T) {
 		x[i] = 1.0
 	}
 
-	// 1. Single-token decode steps
 	out1 := RunGLM5Next4LayerCadenceBlock(x, state, hiddenSize)
 	if len(out1) != hiddenSize {
 		t.Fatalf("len(out1) = %d, want %d", len(out1), hiddenSize)
@@ -54,7 +46,6 @@ func TestRunGLM5Next4LayerCadenceBlock(t *testing.T) {
 		}
 	}
 
-	// 2. Prefill vs stepwise decode numerical equivalence
 	const T = 6
 	rng := rand.New(rand.NewSource(999))
 	xSeq := make([]float32, T*hiddenSize)
@@ -86,7 +77,6 @@ func TestRunGLM5Next4LayerCadenceBlock(t *testing.T) {
 		}
 	}
 
-	// Verify bit-for-bit equality of final recurrent states S and ConvQ/K/V buffers
 	for l := 0; l < 3; l++ {
 		stP := statePrefill.KDAStates[l]
 		stD := stateDecode.KDAStates[l]
@@ -116,7 +106,6 @@ func TestRunGLM5Next4LayerCadenceBlock(t *testing.T) {
 		t.Fatalf("TotalTokens mismatch: prefill=%d decode=%d want=%d", statePrefill.TotalTokens, stateDecode.TotalTokens, T)
 	}
 
-	// 3. Reset: zeroes S, conv buffers, TotalTokens=0; executing after reset matches fresh run
 	stateReset := NewGLM5Next4LayerOracleState(numHeads, headDim, convWindow)
 	freshOut := RunGLM5Next4LayerCadenceBlock(x, stateReset, hiddenSize)
 
@@ -163,7 +152,6 @@ func TestRunGLM5Next4LayerCadenceBlock(t *testing.T) {
 		}
 	}
 
-	// 4. Snapshot and Restore: snapshot, step forward, restore, step forward again — exact match
 	snap := stateReset.Snapshot()
 	stepOut1 := RunGLM5Next4LayerCadenceBlock(x, stateReset, hiddenSize)
 	stepOut2 := RunGLM5Next4LayerCadenceBlock(x, stateReset, hiddenSize)
@@ -191,7 +179,6 @@ func TestRunGLM5Next4LayerCadenceBlock(t *testing.T) {
 		}
 	}
 
-	// 5. Test DSA explicit oracle boundary
 	dsaCalled := false
 	var capturedHiddenSize int
 	stateOracle := NewGLM5Next4LayerOracleState(numHeads, headDim, convWindow)
@@ -268,7 +255,6 @@ func TestForwardGLM5NextKDALayerStepAndPrefillSeq(t *testing.T) {
 		xSeq[i] = rng.Float32()*2.0 - 1.0
 	}
 
-	// 1. With in-projections: PrefillSeq vs Stepwise Step
 	stPrefill := NewGLM5NextKDALayerState(numHeads, headDim, convWindow)
 	outPrefill := ForwardGLM5NextKDALayerPrefillSeq(stPrefill, params, xSeq, T, 1e-6)
 
@@ -293,7 +279,6 @@ func TestForwardGLM5NextKDALayerStepAndPrefillSeq(t *testing.T) {
 		}
 	}
 
-	// 2. Without in-projections (empty): PrefillSeq vs Stepwise Step
 	paramsEmptyInProj := GLM5NextKDAParams{
 		ConvQ:      initConv(),
 		ConvK:      initConv(),
@@ -410,7 +395,6 @@ func TestGLM5NextLayer3_DSACausalityAndLocalRetention(t *testing.T) {
 
 		hasCurrentBlock := false
 		for _, b := range selectedBlocks {
-			// 1. Causal mask: block b > currentBlock is forbidden
 			if b > currentBlock {
 				t.Fatalf("tok %d: causal violation: selected future block %d (currentBlock=%d)", tok, b, currentBlock)
 			}
@@ -419,12 +403,10 @@ func TestGLM5NextLayer3_DSACausalityAndLocalRetention(t *testing.T) {
 			}
 		}
 
-		// 2. Local window: currentBlock must always be retained
 		if !hasCurrentBlock {
 			t.Fatalf("tok %d: local block retention failed: currentBlock %d not in %v", tok, currentBlock, selectedBlocks)
 		}
 
-		// 3. Token causality
 		selectedTokens := state.Diagnostics.LayerSelectedTokens[3]
 		for _, tokIdx := range selectedTokens {
 			if tokIdx > tok {
@@ -493,7 +475,6 @@ func TestGLM5NextLayer3_MoERoutingWitness(t *testing.T) {
 		t.Fatalf("expected %d experts in LayerRoutes[3], got %d", state.MoETopK, len(layerRoute.ExpertIndices))
 	}
 
-	// Verify custom router matrix directs highest score to specified expert
 	customRouter := make([]float32, 288*hiddenSize)
 	for j := 0; j < hiddenSize; j++ {
 		customRouter[137*hiddenSize+j] = 10.0
@@ -516,8 +497,6 @@ func TestGLM5NextMultiCycleCadence_8Layers(t *testing.T) {
 
 	state := NewGLM5NextCadenceOracleState(numLayers, numHeads, headDim, convWindow)
 
-	// 1. Structural verification of 2 cycles across 8 layers:
-	// 3:1 KDA/DSA cadence: layers 0,1,2,4,5,6 KDA, layers 3,7 DSA
 	for l := 0; l < numLayers; l++ {
 		isKDA := l%4 != 3
 		if isKDA {
@@ -545,7 +524,6 @@ func TestGLM5NextMultiCycleCadence_8Layers(t *testing.T) {
 		x[i] = 1.0
 	}
 
-	// 2. Execute first token through all 8 layers
 	out1 := RunGLM5NextCadence(x, state, 0, numLayers, hiddenSize)
 	if len(out1) != hiddenSize {
 		t.Fatalf("len(out1) = %d, want %d", len(out1), hiddenSize)
@@ -554,7 +532,6 @@ func TestGLM5NextMultiCycleCadence_8Layers(t *testing.T) {
 		t.Fatalf("TotalTokens = %d, want 1", state.TotalTokens)
 	}
 
-	// Verify DSA execution on both cadence DSA layers (3 and 7)
 	for _, l := range []int{3, 7} {
 		buf := state.DSABuffers[l]
 		if len(buf.K) == 0 || len(buf.V) == 0 || len(buf.IndexK) == 0 {
@@ -571,14 +548,11 @@ func TestGLM5NextMultiCycleCadence_8Layers(t *testing.T) {
 		}
 	}
 
-	// Verify Dense-to-MoE transition:
-	// Layers 0, 1, 2: Dense MLP (no MoE route recorded)
 	for l := 0; l < 3; l++ {
 		if _, ok := state.Diagnostics.LayerRoutes[l]; ok {
 			t.Fatalf("layer %d: expected Dense MLP (no MoE route recorded), but got route", l)
 		}
 	}
-	// Layers 3..7: MoE MLP (MoE route recorded with 8 experts each, weights summing to 1.0)
 	for l := 3; l < 8; l++ {
 		route, ok := state.Diagnostics.LayerRoutes[l]
 		if !ok {
@@ -596,7 +570,6 @@ func TestGLM5NextMultiCycleCadence_8Layers(t *testing.T) {
 		}
 	}
 
-	// 3. Step second token to verify recurrence across all 8 layers
 	out2 := RunGLM5NextCadence(x, state, 0, numLayers, hiddenSize)
 	if state.TotalTokens != 2 {
 		t.Fatalf("TotalTokens = %d, want 2", state.TotalTokens)

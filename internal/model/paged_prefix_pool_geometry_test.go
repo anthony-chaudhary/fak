@@ -36,7 +36,6 @@ func TestPagedPrefixOwnerPoolBlockGeometry(t *testing.T) {
 				victim.WriteToken(0, [][]float32{{71}}, [][]float32{{72}}, [][]float32{{73}})
 				before = slices.Clone(victim.Data())
 				defer pool.Release(victim.ID())
-				// Keep a reusable page too, so rejection must preserve the free list.
 				pool.Release(pool.Alloc().ID())
 				if tc.invalidPool {
 					pool.blockTokens = 0

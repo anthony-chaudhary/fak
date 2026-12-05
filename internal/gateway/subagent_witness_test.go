@@ -1,16 +1,5 @@
 package gateway
 
-// subagent_witness_test.go — the witness for #2438: extend the loop-body witness to the
-// SUBAGENT fold boundary. Each test maps to one acceptance bullet on the issue:
-//
-//   - Unwitnessed fold (taint): a child spawned via a subagent-shaped tool claims it
-//     shipped/fixed but carries no commit SHA — its ResultAdmission is demoted to
-//     RESIDUAL/LOOP_DONE_UNWITNESSED (the parent still sees the content, visibly unverified).
-//   - Git-witnessed fold (clean): the SAME claim carrying the `git commit` success marker
-//     folds clean — a plain ALLOW, no demotion row.
-//   - Guards: an ordinary (non-spawn) tool result is untouched; a subagent result with no
-//     completion claim is untouched.
-
 import (
 	"context"
 	"strings"
@@ -20,9 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ctxmmu"
 )
 
-// newSubagentWitnessServer builds a minimal proxy server whose result-side floor is live
-// (ctxmmu result admitter) so admitInboundResults produces a real per-result verdict.
-// Proxy-fill stays OFF — this test cares about the admission verdict, not cache warming.
 func newSubagentWitnessServer(t *testing.T) *Server {
 	t.Helper()
 	abi.ResetForTest()
@@ -39,7 +25,6 @@ func newSubagentWitnessServer(t *testing.T) *Server {
 	return srv
 }
 
-// findAdmission returns the ResultAdmission for the given tool_call id, failing if absent.
 func findAdmission(t *testing.T, adms []ResultAdmission, id string) ResultAdmission {
 	t.Helper()
 	for _, a := range adms {
@@ -51,10 +36,6 @@ func findAdmission(t *testing.T, adms []ResultAdmission, id string) ResultAdmiss
 	return ResultAdmission{}
 }
 
-// TestSubagentDone_UnwitnessedFoldsTainted is the headline: a child spawned via a "Task"
-// tool returns a terminal result CLAIMING it fixed and committed the change — but the
-// prose carries no commit SHA / file hash. The parent must still see the content, but the
-// admission must record it visibly unverified (RESIDUAL/LOOP_DONE_UNWITNESSED).
 func TestSubagentDone_UnwitnessedFoldsTainted(t *testing.T) {
 	srv := newSubagentWitnessServer(t)
 	ctx := WithPrincipal(context.Background(), "tenantA")
@@ -76,15 +57,11 @@ func TestSubagentDone_UnwitnessedFoldsTainted(t *testing.T) {
 	if ra.Verdict.Detail["claim"] != "ship" {
 		t.Fatalf("demotion must record the unbacked claim kind, Detail = %v, want claim=ship", ra.Verdict.Detail)
 	}
-	// The tainted content is still forwarded — the parent sees it, only visibly unverified.
 	if got := msgs[2].Content; !strings.Contains(got, "I fixed the bug") {
 		t.Fatalf("tainted content must still reach the parent, got %q", got)
 	}
 }
 
-// TestSubagentDone_GitWitnessedFoldsClean proves the safe path: the SAME claim carrying
-// the `git commit` success marker (the artifact witness) folds clean — a plain ALLOW,
-// no demotion row.
 func TestSubagentDone_GitWitnessedFoldsClean(t *testing.T) {
 	srv := newSubagentWitnessServer(t)
 	ctx := WithPrincipal(context.Background(), "tenantA")
@@ -102,9 +79,6 @@ func TestSubagentDone_GitWitnessedFoldsClean(t *testing.T) {
 	}
 }
 
-// TestSubagentDone_NonSpawnToolUntouched proves the gate fires only at the subagent fold
-// boundary: an ordinary tool result (not a spawn) that happens to say "created" is
-// admitted normally — the loop-body witness governs the parent's own prose, not this.
 func TestSubagentDone_NonSpawnToolUntouched(t *testing.T) {
 	srv := newSubagentWitnessServer(t)
 	ctx := WithPrincipal(context.Background(), "tenantA")
@@ -119,8 +93,6 @@ func TestSubagentDone_NonSpawnToolUntouched(t *testing.T) {
 	}
 }
 
-// TestSubagentDone_NoClaimUntouched proves the gate fires only on a completion claim: a
-// subagent result that returns data (no ship/create/fix self-report) folds normally.
 func TestSubagentDone_NoClaimUntouched(t *testing.T) {
 	srv := newSubagentWitnessServer(t)
 	ctx := WithPrincipal(context.Background(), "tenantA")
@@ -135,9 +107,6 @@ func TestSubagentDone_NoClaimUntouched(t *testing.T) {
 	}
 }
 
-// TestSubagentWitness_ArtifactDetection unit-tests the pure witness detector across the
-// witness forms (commit marker, full SHA, sha256 file hash) and the bare-claim forms that
-// carry none.
 func TestSubagentWitness_ArtifactDetection(t *testing.T) {
 	witnessed := []string{
 		"Committed [main 809c5339] fix: guard nil",
@@ -162,7 +131,6 @@ func TestSubagentWitness_ArtifactDetection(t *testing.T) {
 	}
 }
 
-// TestSubagentWitness_ClaimKind unit-tests the deterministic completion-claim classifier.
 func TestSubagentWitness_ClaimKind(t *testing.T) {
 	cases := map[string]string{
 		"I shipped the change":        "ship",

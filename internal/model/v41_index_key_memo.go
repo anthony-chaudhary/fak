@@ -2,21 +2,11 @@ package model
 
 import "math"
 
-// v41IndexKeyMemoRow pairs one completed group's exact pre-rotary compressed
-// source row with the rotated index key published for it. A full-history
-// re-fold reuses the key only when the recomputed source row is bit-identical,
-// so the reuse can never change a published key (#13793).
 type v41IndexKeyMemoRow struct {
 	source []float32
 	key    []float32
 }
 
-// v41IndexKeysReusing returns one index key per compressed row. Groups whose
-// source row matches the previous fold's memo reuse its already-rotated key
-// (reused[g] is true, so the caller must not rotate it again); every other row
-// is projected through v41IndexKeysWithOperations exactly as before. memo
-// carries each group's source and, for reused groups, its key; the caller sets
-// the fresh keys after rotary.
 func (m *Model) v41IndexKeysReusing(l int, rows [][]float32, st *v41ForwardState, scratch *v41ProjScratch) (keys [][]float32, reused []bool, memo []v41IndexKeyMemoRow, err error) {
 	var prior []v41IndexKeyMemoRow
 	if st != nil {

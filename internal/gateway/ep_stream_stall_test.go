@@ -1,19 +1,5 @@
 package gateway
 
-// ep_stream_stall_test.go — the CPU-modeled, GPU-free repro for #5399 (the streaming
-// half of #4855 that survived its closure).
-//
-// It models the persistent-rank EP topology in-process, with no weights and no device:
-// a fake FOLLOWER rank receives the fanout mirror, and a planner implementing ONLY
-// agent.Complete (exactly like agent.InKernelPlanner, which is why streamChatLive
-// declines the in-kernel serve) blocks inside a modeled per-step collective, standing
-// in for the sharded decode. The question the test asks is the one the original
-// 8-rank EP report asked: does ANY byte — status line, headers, first SSE chunk — reach the client
-// while that collective is still pending?
-//
-// Every wait in here is BOUNDED, including the modeled collective itself, so the test
-// can fail loudly but can never hang a suite.
-
 import (
 	"bufio"
 	"bytes"
@@ -31,23 +17,11 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// epStallBudget is how long the test is willing to wait for the preamble. It is far
-// longer than an in-process flush needs and far shorter than a real sharded decode, so
-// it separates "the gateway opened the stream immediately" from "the gateway waited
-// for the whole turn" without being flaky.
 const epStallBudget = 3 * time.Second
 
-// collectivePlanner is the CPU model of a rank-0 in-kernel decode: it implements the
-// bare agent.Planner surface — Complete + Model, nothing else — so, exactly like
-// agent.InKernelPlanner, it is NOT an agent.StreamingPlanner and streamChatLive must
-// decline it. Complete parks on a modeled per-step collective until the test releases
-// it, which is what a real front rank does while it waits on the process-group
-// AllReduce with the follower ranks.
 type collectivePlanner struct {
-	model   string
-	content string
-	// failWith, when non-nil, is the error the modeled decode returns INSTEAD of a
-	// turn — a post-preamble upstream failure.
+	model    string
+	content  string
 	failWith error
 
 	joinOnce sync.Once
@@ -74,7 +48,6 @@ func (p *collectivePlanner) Complete(ctx context.Context, _ []agent.Message, _ [
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-time.After(30 * time.Second):
-		// Hard bound on the model itself: a wedged test fails, it never hangs.
 		return nil, errors.New("modeled EP collective was never released")
 	}
 	if p.failWith != nil {
@@ -88,13 +61,8 @@ func (p *collectivePlanner) Complete(ctx context.Context, _ []agent.Message, _ [
 	}, nil
 }
 
-// collectivePlanner must model the real thing: a planner the gateway can only serve
-// through its BUFFERED path.
 var _ agent.Planner = (*collectivePlanner)(nil)
 
-// sseTap runs one streaming chat request and hands the response head and each SSE line
-// back over channels, so the test can assert on WHEN each arrived instead of only on
-// the final body. Nothing here blocks the test goroutine.
 type sseTap struct {
 	head   chan sseHead
 	frames chan string
@@ -134,7 +102,6 @@ func tapChatStream(url string, body []byte) *sseTap {
 	return tap
 }
 
-// waitHead returns the response head within the budget, or fails the test.
 func (tap *sseTap) waitHead(t *testing.T, budget time.Duration, stallMsg string) *http.Response {
 	t.Helper()
 	select {
@@ -149,7 +116,6 @@ func (tap *sseTap) waitHead(t *testing.T, budget time.Duration, stallMsg string)
 	}
 }
 
-// waitFrame returns the next SSE line within the budget, or fails the test.
 func (tap *sseTap) waitFrame(t *testing.T, budget time.Duration, stallMsg string) string {
 	t.Helper()
 	select {
@@ -164,7 +130,6 @@ func (tap *sseTap) waitFrame(t *testing.T, budget time.Duration, stallMsg string
 	}
 }
 
-// drain collects every remaining SSE line until the stream closes, bounded.
 func (tap *sseTap) drain(t *testing.T, budget time.Duration) []string {
 	t.Helper()
 	var out []string
@@ -196,8 +161,6 @@ func decodeSSEChunk(t *testing.T, line string) ChatStreamResponse {
 	return chunk
 }
 
-// startFollowerRank stands up a fake EP follower rank and points FAK_EP_FANOUT_ADDRS at
-// it, returning the channel on which the mirrored request body arrives.
 func startFollowerRank(t *testing.T) chan string {
 	t.Helper()
 	mirrored := make(chan string, 1)
@@ -210,8 +173,6 @@ func startFollowerRank(t *testing.T) chan string {
 		case mirrored <- string(raw):
 		default:
 		}
-		// A follower answers its own stream and terminates, so the front rank's
-		// bounded fanout wait returns.
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"rank\"}}]}\n\n")
@@ -222,9 +183,6 @@ func startFollowerRank(t *testing.T) chan string {
 	return mirrored
 }
 
-// TestEPStreamingPlannerContracts pins both paths exercised below: the real in-kernel
-// planner supports live streaming, while collectivePlanner deliberately models the
-// buffered fallback whose preamble must still open before its collective completes.
 func TestEPStreamingPlannerContracts(t *testing.T) {
 	var p agent.Planner = (*agent.InKernelPlanner)(nil)
 	if _, ok := p.(agent.StreamingPlanner); !ok {
@@ -236,15 +194,6 @@ func TestEPStreamingPlannerContracts(t *testing.T) {
 	}
 }
 
-// TestEPStreamingEmitsFirstSSEChunkBeforeCollectiveJoin is the #5399 witness. The
-// client asks for stream:true; the front rank mirrors the request to the follower rank
-// and then parks in the modeled collective. Before that collective is released the
-// client must ALREADY hold the status line, the SSE headers, and the opening role
-// chunk — otherwise a multi-rank decode is indistinguishable from a dead socket for its
-// entire duration (1120+ seconds on the original 8-rank GLM-5.2 EP report).
-//
-// Against the pre-fix gateway nothing at all reaches the client until completeServed
-// returns, so the preamble waits fail here.
 func TestEPStreamingEmitsFirstSSEChunkBeforeCollectiveJoin(t *testing.T) {
 	mirrored := startFollowerRank(t)
 
@@ -256,9 +205,6 @@ func TestEPStreamingEmitsFirstSSEChunkBeforeCollectiveJoin(t *testing.T) {
 	srv.planner = planner
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	// Registered AFTER ts.Close so LIFO cleanup frees the parked decode FIRST: a failing
-	// run then tears down immediately instead of waiting out the modeled collective's
-	// own hard bound while httptest.Server.Close blocks on the live connection.
 	t.Cleanup(release)
 
 	body, err := json.Marshal(map[string]any{
@@ -294,16 +240,12 @@ func TestEPStreamingEmitsFirstSSEChunkBeforeCollectiveJoin(t *testing.T) {
 		t.Fatalf("opening model = %q, want the request model", opening.Model)
 	}
 
-	// The preamble is not a race against a no-op planner: the decode really is parked
-	// inside the modeled collective at this point, and only this test can free it.
 	select {
 	case <-planner.joined:
 	case <-time.After(epStallBudget):
 		t.Fatal("the modeled decode never entered the collective — the repro is not exercising the buffered path")
 	}
 
-	// The early flush AUGMENTS the fanout; it must never replace it. The follower rank
-	// still has to receive the identical stream:true body.
 	select {
 	case got := <-mirrored:
 		if got != string(body) {
@@ -313,7 +255,6 @@ func TestEPStreamingEmitsFirstSSEChunkBeforeCollectiveJoin(t *testing.T) {
 		t.Fatal("follower rank never received the mirrored stream:true body")
 	}
 
-	// Release the collective: the turn now exists and the rest of the stream must land.
 	release()
 	rest := tap.drain(t, 15*time.Second)
 	var content strings.Builder
@@ -333,7 +274,6 @@ func TestEPStreamingEmitsFirstSSEChunkBeforeCollectiveJoin(t *testing.T) {
 			sawUsage = true
 		}
 		if len(chunk.Choices) == 0 {
-			// The opted-in usage-only terminal frame has an empty choices array.
 			continue
 		}
 		content.WriteString(chunk.Choices[0].Delta.Content)
@@ -355,11 +295,6 @@ func TestEPStreamingEmitsFirstSSEChunkBeforeCollectiveJoin(t *testing.T) {
 	}
 }
 
-// TestEPStreamingPostPreambleUpstreamErrorIsSSEErrorEvent covers the cost of opening
-// the stream early: once the 200 and the SSE headers are on the wire the gateway can no
-// longer answer with a real HTTP status, so an upstream failure that lands AFTER the
-// preamble has to arrive as an OpenAI-shaped SSE error event followed by [DONE] — never
-// as a silently truncated stream, and never leaking the upstream's raw body.
 func TestEPStreamingPostPreambleUpstreamErrorIsSSEErrorEvent(t *testing.T) {
 	const upstreamSecret = "raw-upstream-body-must-not-cross-the-boundary"
 	planner := newCollectivePlanner("test-model", "", &agent.UpstreamStatusError{
@@ -374,7 +309,6 @@ func TestEPStreamingPostPreambleUpstreamErrorIsSSEErrorEvent(t *testing.T) {
 	srv.planner = planner
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	// See the sibling test: LIFO order frees the parked decode before Close waits on it.
 	t.Cleanup(release)
 
 	body, err := json.Marshal(map[string]any{

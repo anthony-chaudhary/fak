@@ -11,8 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The real preparation seam returns an alias, not a float payload. Allocation
-// counts cover preparation alone, not dispatch, device staging, or elapsed time.
 // fak-test:runtime fast est=20ms lane=default
 func TestV41ColdPlainAttentionBorrow(t *testing.T) {
 	prior := v41ResidentKVDisabled
@@ -74,8 +72,6 @@ func TestV41ColdPlainAttentionBorrow(t *testing.T) {
 			t.Fatalf("%s did not retain original flat input", decline)
 		}
 	}
-	// The original wrapper rechecked disable/callback state after the timer.
-	// A changed guard must still dispatch the historical flat/host path.
 	_, err = v41ColdPlainAttentionSink(0, q, nil, sink, window, idx, opt, view, func(_ int, request v41SharedAttentionRequest) ([]float32, error) {
 		if request.resident != nil || request.sinkKey != "" || request.rowKV != nil || !reflect.DeepEqual(request.kv, heldFlat) {
 			t.Fatal("dispatch ignored changed resident-disable guard")
@@ -95,8 +91,6 @@ func TestV41ColdPlainAttentionBorrow(t *testing.T) {
 	t.Logf("preparation actual allocations borrowed/flat=%g/%g; packed host float bytes=0/%d", borrowAllocs, flatAllocs, 4*len(heldFlat))
 }
 
-// Competing malformed inputs must retain the flat validator's primary error,
-// selected-operation wrapping and closure, before any backend allocation/upload.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41ColdPlainAttentionInvalidPrecedence(t *testing.T) {
 	prior := v41ResidentKVDisabled
@@ -174,8 +168,6 @@ func TestV41ColdPlainAttentionInvalidPrecedence(t *testing.T) {
 			}
 		})
 	}
-	// Admission is not a validation bypass. The adapter must still reject any
-	// original input changed after admission, before its first device effect.
 	for _, input := range []string{"query", "row", "sink"} {
 		t.Run("revalidate-"+input, func(t *testing.T) {
 			b := newV41ResidentKVTestBackend()
@@ -210,9 +202,6 @@ func TestV41ColdPlainAttentionInvalidPrecedence(t *testing.T) {
 	}
 }
 
-// Observe the actual existing mirror staging payload. This probe is used only
-// with panel(), whose tensor owner remains the embedded CPU-storage backend;
-// it is not installed as a selected-attention operation backend.
 type v41ColdPackingProbe struct {
 	*v41ResidentKVTestBackend
 	t       *testing.T
@@ -232,9 +221,6 @@ func (b *v41ColdPackingProbe) UploadClass(x compute.Tensor, dt compute.Dtype, cl
 	return b.v41ResidentKVTestBackend.UploadClass(x, dt, class, site)
 }
 
-// Count copied float bytes from materialized flat inputs and actual missing-row
-// staging buffers, including W=129 wrap. Common backend upload copies are not
-// called host packing. No elapsed-time or physical bandwidth claim is made.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41ColdPlainAttentionPackingBytes(t *testing.T) {
 	prior := v41ResidentKVDisabled
@@ -305,8 +291,6 @@ func TestV41ColdPlainAttentionPackingBytes(t *testing.T) {
 	t.Logf("actual packed host float bytes flat/borrow=%d/%d saved=%d; unchanged KV upload bytes=%v", packed[0], packed[1], packed[0]-packed[1], uploads)
 }
 
-// Residency stays enabled in both arms. The control rematerializes precisely
-// the old flat callback payload, keeping owner, IDs and sink residency intact.
 // fak-test:runtime medium est=10s lane=default
 func TestV41ColdPlainAttentionSessionParity(t *testing.T) {
 	prior := v41ResidentKVDisabled
@@ -447,9 +431,6 @@ func TestV41ColdPlainAttentionSessionParity(t *testing.T) {
 		v41SharedAttentionSessionBits(t, "CPU borrowed rows", got, want)
 		packedAllocs := testing.AllocsPerRun(100, func() {
 			values, _ := v41ColdPlainAttentionInput(q, sink, rows, keys, idx, opt, nil, nil)
-			// Match the ordinary packed path's timed boundary. On Windows the
-			// QueryPerformanceCounter syscall carries allocation overhead that is
-			// unrelated to row packing; omitting it makes the control incomparable.
 			_ = m.v41NowNanos()
 			got, err = V41SparseAttentionSink(q, values, sink, idx, opt)
 		})

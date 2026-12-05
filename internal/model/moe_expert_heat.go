@@ -12,19 +12,6 @@ import (
 	"sync"
 )
 
-// moe_expert_heat.go: model-agnostic routing-frequency counters for hot-expert residency.
-// Counts are per (layer, expert) routed picks. They are recorded under static placement from
-// MoE decode hooks, seeded at install from FAK_MOE_EXPERT_HEAT_FILE (or legacy
-// FAK_V41_EXPERT_HEAT_FILE) when that file exists, and written back by Model.DumpMoEExpertHeat.
-//
-// File format (JSON, version 1):
-//
-//	{"version":1,"records":[{"layer":3,"expert":17,"count":421},...]}
-//
-// Records are written sorted by layer then expert. Counts from a loaded file add to the live
-// counts, so repeated runs accumulate routing frequency. Writes go to a temp file that is renamed
-// into place, so a crash mid-dump never leaves a truncated heat file.
-
 const (
 	// MoEExpertHeatFileEnvVar names the heat file read at install and written by DumpMoEExpertHeat.
 	MoEExpertHeatFileEnvVar = "FAK_MOE_EXPERT_HEAT_FILE"
@@ -48,8 +35,6 @@ func newMoEExpertHeat() *moeExpertHeat {
 	return &moeExpertHeat{counts: make(map[[2]int]int64)}
 }
 
-// Record adds one pick for every routed expert of one layer call. Negative expert ids are
-// padding and are not counted.
 func (h *moeExpertHeat) Record(layer int, experts []int) {
 	if h == nil || len(experts) == 0 {
 		return
@@ -97,8 +82,6 @@ func (h *moeExpertHeat) Snapshot() []MoEHotExpert {
 	return out
 }
 
-// ToUsageHistogram converts live integer heat counts into an ExpertUsageHistogram for
-// interoperability with the online hot-set learner and warm-start residency advisor.
 func (h *moeExpertHeat) ToUsageHistogram() *ExpertUsageHistogram {
 	out := NewExpertUsageHistogram()
 	if h == nil {
@@ -112,8 +95,6 @@ func (h *moeExpertHeat) ToUsageHistogram() *ExpertUsageHistogram {
 	return out
 }
 
-// MoEHotExpertsFromHistogram converts positive entries of an ExpertUsageHistogram into
-// deterministic MoEHotExpert records sorted by layer then expert.
 func MoEHotExpertsFromHistogram(h *ExpertUsageHistogram) []MoEHotExpert {
 	if h == nil {
 		return nil
@@ -155,8 +136,6 @@ type moeHeatRecJSON struct {
 	Count  int64 `json:"count"`
 }
 
-// WriteMoEExpertHeat writes recs as a version-1 heat document. Records are sorted first, so the
-// same counts always produce the same bytes.
 func WriteMoEExpertHeat(w io.Writer, recs []MoEHotExpert) error {
 	if w == nil {
 		return fmt.Errorf("%w: nil writer", ErrMoEExpertHeat)
@@ -175,8 +154,6 @@ func WriteMoEExpertHeat(w io.Writer, recs []MoEHotExpert) error {
 	return enc.Encode(doc)
 }
 
-// ReadMoEExpertHeat parses a version-1 heat document. Unknown versions, negative fields and
-// trailing data after the document are refused.
 func ReadMoEExpertHeat(r io.Reader) ([]MoEHotExpert, error) {
 	if r == nil {
 		return nil, fmt.Errorf("%w: nil reader", ErrMoEExpertHeat)
@@ -203,8 +180,6 @@ func ReadMoEExpertHeat(r io.Reader) ([]MoEHotExpert, error) {
 	return out, nil
 }
 
-// readMoEExpertHeatFile reads a heat file. A missing file is not an error: it returns no records,
-// so the first run of a fresh box starts from empty counts.
 func readMoEExpertHeatFile(path string) ([]MoEHotExpert, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -217,8 +192,6 @@ func readMoEExpertHeatFile(path string) ([]MoEHotExpert, error) {
 	return ReadMoEExpertHeat(f)
 }
 
-// writeMoEExpertHeatFile writes recs to path atomically: temp file in the same directory, then
-// rename over the target.
 func writeMoEExpertHeatFile(path string, recs []MoEHotExpert) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
@@ -242,9 +215,6 @@ func writeMoEExpertHeatFile(path string, recs []MoEHotExpert) error {
 	return nil
 }
 
-// moeExpertHeatFromEnv builds the install-time heat counters: empty counts, seeded from the file
-// named by FAK_MOE_EXPERT_HEAT_FILE (or legacy FAK_V41_EXPERT_HEAT_FILE) when that file exists.
-// An unreadable or malformed file fails closed rather than silently starting from empty counts.
 func moeExpertHeatFromEnv() (*moeExpertHeat, error) {
 	h := newMoEExpertHeat()
 	path := moeEnvString(MoEExpertHeatFileEnvVar, MoEExpertHeatFileLegacyEnvVar)
@@ -261,9 +231,6 @@ func moeExpertHeatFromEnv() (*moeExpertHeat, error) {
 	return h, nil
 }
 
-// DumpMoEExpertHeat writes the live routing counts to FAK_MOE_EXPERT_HEAT_FILE (or legacy
-// FAK_V41_EXPERT_HEAT_FILE). It is a no-op when the env var is unset or no static placement is
-// installed. Weight teardown and the install path (before a re-install replaces state) call it.
 func (m *Model) DumpMoEExpertHeat() error {
 	if m == nil || m.v41Hybrid == nil || m.v41Hybrid.heat == nil {
 		return nil

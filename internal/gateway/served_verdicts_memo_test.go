@@ -2,9 +2,6 @@ package gateway
 
 import "testing"
 
-// TestServedVerdictsConsumeOnceAndPoisonRepeatedID (#3947): the per-turn memo, keyed by
-// call position, hands a verdict out at most once, only to the same tool on the same
-// policy arguments, and a position that is remembered twice in the turn is never reused.
 func TestServedVerdictsConsumeOnceAndPoisonRepeatedID(t *testing.T) {
 	v := servedVerdict{tool: "read", policyArgs: "a", wv: WireVerdict{Kind: "ALLOW"}}
 

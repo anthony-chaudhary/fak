@@ -9,13 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// hal_vulkan_test.go — the on-box witness that the REAL in-kernel model (a synthetic Llama
-// checkpoint with the genuine weight layout) runs its decode forward pass on the AMD GPU via
-// the compute HAL (the peer's NewBackendSession path), and matches the native cpuref path
-// within the Approx gate: greedy argmax-exact + prefill-logit cosine ≥ 0.999. Compiled only
-// under -tags vulkan; skips if no Vulkan device. The CPU-ref bit-equality witness lives in
-// hal_test.go (TestHALSessionMatchesLegacyCPUReference). This mirrors hal_cuda_test.go.
-
 func TestHALVulkanForwardMatchesNative(t *testing.T) {
 	be := compute.Pick("vulkan")
 	if be.Name() != "vulkan" {
@@ -35,7 +28,6 @@ func TestHALVulkanForwardMatchesNative(t *testing.T) {
 	prompt := []int{3, 9, 44, 1, 77, 22}
 	const n = 10
 
-	// prefill-logit cosine: native (cpuref f32) vs device (Approx)
 	nativeLogits := m.NewSession().Prefill(prompt)
 	devLogits := m.NewBackendSession(be).Prefill(prompt)
 	var dot, na, nd float64
@@ -49,7 +41,6 @@ func TestHALVulkanForwardMatchesNative(t *testing.T) {
 		t.Fatalf("device prefill logit cosine %.6f < 0.999", cos)
 	}
 
-	// greedy decode argmax-exact
 	nativeTokens := m.NewSession().Generate(prompt, n)
 	devTokens := m.NewBackendSession(be).Generate(prompt, n)
 	if len(nativeTokens) != len(devTokens) {
@@ -177,7 +168,6 @@ func TestHALVulkanQ8ModelCloseReleasesBudgetedWeights(t *testing.T) {
 		t.Fatalf("first Close changed model-owned residency: used=%d/%d hostvis=%d/%d",
 			afterFirstUsed, stagedUsed, afterFirstHostvis, stagedHostvis)
 	}
-	// The peer still borrows the model-owned handles after the first session closes.
 	_ = second.Step(5)
 	second.Close()
 	_, afterSessionsUsed, afterSessionsHostvis := dbg.VulkanDebugResidencyBudget()

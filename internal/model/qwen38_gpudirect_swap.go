@@ -105,8 +105,6 @@ func (d *Qwen38GPUDirectDescriptor) ToGPUDirectKVDescriptor(modelArch string) *G
 	}
 }
 
-// StagingCopyCount returns the number of intermediate host DRAM bounce copies incurred.
-// GPU Direct Storage guarantees zero host staging copies (0).
 func (d *Qwen38GPUDirectDescriptor) StagingCopyCount() int {
 	return 0
 }
@@ -134,8 +132,6 @@ type Qwen38GPUDirectStats struct {
 	ZeroCopyAssertions int64  `json:"zero_copy_assertions"`
 }
 
-// Qwen38GPUDirectSwapper manages zero-copy GPU-Direct peer-to-peer NVMe transfers
-// for hybrid Qwen3.8 caches containing full-attention KV pages and linear Gated-DeltaNet states.
 type Qwen38GPUDirectSwapper struct {
 	slab        *compute.DirectStorageMemorySlab
 	cfg         Config
@@ -190,8 +186,6 @@ func (e *Qwen38GPUDirectSwapper) allocateLBA() uint64 {
 	return lba
 }
 
-// SwapOutDirect allocates slab blocks and executes slab.DirectNVMeSwapOut
-// for full-attention KV pages and linear GDN conv/recurrent states directly to NVMe storage.
 func (e *Qwen38GPUDirectSwapper) SwapOutDirect(c *KVCache, sessionID string) (*Qwen38GPUDirectDescriptor, error) {
 	if c == nil {
 		return nil, errors.New("qwen38 gpudirect: nil kv cache")
@@ -323,8 +317,6 @@ func (e *Qwen38GPUDirectSwapper) SwapOutDirect(c *KVCache, sessionID string) (*Q
 	return desc, nil
 }
 
-// SwapInDirect retrieves/allocates slab blocks and executes slab.DirectNVMeSwapIn
-// from NVMe into GPU VRAM, reconstructing the exact KVCache and GDN linear states.
 func (e *Qwen38GPUDirectSwapper) SwapInDirect(desc *Qwen38GPUDirectDescriptor) (*KVCache, error) {
 	if desc == nil {
 		return nil, errors.New("qwen38 gpudirect: nil descriptor")
@@ -484,8 +476,6 @@ func (e *Qwen38GPUDirectSwapper) PrefetchDescriptor(desc *Qwen38GPUDirectDescrip
 	return done
 }
 
-// ReleaseSlabBlocks frees VRAM slab blocks associated with desc while retaining NVMe storage mappings.
-// This leaves the slab cache cold in VRAM so that PrefetchDescriptor can warm it prior to readmission.
 func (e *Qwen38GPUDirectSwapper) ReleaseSlabBlocks(desc *Qwen38GPUDirectDescriptor) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()

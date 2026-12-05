@@ -5,20 +5,11 @@ import (
 	"sync"
 )
 
-// invFreq is the single RoPE inverse-frequency builder. The layer parameter selects
-// layer-specific RoPE bases for families such as Gemma3; Llama/Qwen leave the
-// per-layer override empty and use one shared table. After the bare Llama inv_freq is
-// built, Phi longrope may divide each dimension by its pinned factor and Llama3
-// rope_scaling may rescale the frequencies. Defaults are identity, so the Llama path
-// is bit-identical.
 func invFreq(cfg Config, layer int) []float64 {
 	rotaryDim := cfg.rotaryDim()
 	half := rotaryDim / 2
 	factor := ropeLongFactor(cfg) // nil unless longrope
 	theta := cfg.ropeThetaForLayer(layer)
-	// HF: inv_freq[j] = 1 / theta^((2j)/dim) where dim is the rotated width. For full
-	// rotary dim==head_dim; for Qwen3.5/Qwen3-Next partial rotary the HF default-rope init
-	// uses dim = int(head_dim*partial_rotary_factor) (the rotary_dim), not head_dim.
 	denom := cfg.invFreqDenom()
 	inv := make([]float64, half)
 	for j := 0; j < half; j++ {
@@ -31,27 +22,13 @@ func invFreq(cfg Config, layer int) []float64 {
 	return inv
 }
 
-// invFreqDenom is the denominator dim of the RoPE inv_freq init: inv[j] = 1/theta^(2j/denom).
-// Full rotary uses head_dim; partial-rotary (Qwen3.5/MiniMax) uses the rotary_dim; GLM-DSA /
-// DeepSeek-MLA uses qk_rope_head_dim (NOT cfg.HeadDim, which the GGUF sets from the larger MLA
-// latent attention.key_length). Centralized here so invFreq AND the cache key agree — a config
-// whose denom differs must never collide on a cached inv-freq table.
 func (c Config) invFreqDenom() int {
-	// NOT redundant with the fall-through below: this branch must win over the MLA one,
-	// so a config that is both a Qwen3.5 hybrid and an MLA/MoE layout keeps the rotary_dim.
 	if c.IsQwen35Hybrid() || c.isMiniMax() {
 		return c.rotaryDim()
 	}
 	if c.usesMLAMoELayout() && c.QKRopeHeadDim > 0 {
 		return c.QKRopeHeadDim
 	}
-	// rotaryDim, not HeadDim: partial rotary is NOT a Qwen3.5/MiniMax-only axis. GPT-NeoX
-	// (rotary_pct) and StableLM (partial_rotary_factor) rotate a prefix of each head too,
-	// and HF inits their inv_freq over that prefix. Denominating by the full head_dim made
-	// every frequency too high, so the rotation drifted with position -- silently, because
-	// rotaryDim() already returns HeadDim whenever the factor is absent, <=0, or >=1, which
-	// is every full-rotary family. So this is exactly identity for them and a fix for the
-	// partial-rotary ones.
 	return c.rotaryDim()
 }
 
@@ -73,13 +50,11 @@ func (c Config) rotaryDim() int {
 }
 
 type ropeInvKey struct {
-	headDim   int
-	rotaryDim int
-	denom     int // the inv_freq denominator (head_dim / rotary_dim / qk_rope_head_dim) — see invFreqDenom
-	thetaBits uint64
-	layer     int
-	// scaling axis: distinct scaling params must not collide in the cache. For Llama
-	// (scaling=="") these are zero/empty, so the key reduces to the original triple.
+	headDim                       int
+	rotaryDim                     int
+	denom                         int // the inv_freq denominator (head_dim / rotary_dim / qk_rope_head_dim) — see invFreqDenom
+	thetaBits                     uint64
+	layer                         int
 	scaling                       string
 	factorBits, lowBits, highBits uint64
 	origCtx                       int
@@ -133,12 +108,6 @@ func (c Config) ropeThetaForLayer(layer int) float64 {
 	return c.RopeTheta
 }
 
-// ropeFactorHash folds the PINNED longrope rescale vector into the inv-freq cache
-// key so two configs that share head_dim+theta but differ in their (pinned) factor
-// vector never collide on a cached table. 0 for the non-longrope path, so Llama's
-// cache key is unchanged. Because the factor is pinned per session, this hash is
-// constant for a session's lifetime — the same property Evict's re-rotation relies
-// on to draw the identical inv_freq as the prefill.
 func ropeFactorHash(cfg Config) uint64 {
 	f := ropeLongFactor(cfg)
 	if f == nil {
@@ -199,50 +168,21 @@ func applyRopeRow(hv, cos, sin []float32) {
 	half := len(cos)
 	for j := 0; j < half; j++ {
 		a, b := hv[j], hv[j+half]
-		// The explicit float32() conversions pin each product to f32 precision, blocking
-		// the Go compiler's OPTIONAL fusion of a*c±b*s into an FMA. Without them the same
-		// rotation fuses at one inlined call site (prefill) but not another (Evict
-		// reposition) on arm64, so a repositioned K drifts 1 ULP from the prefill K and the
-		// bit-exact KV rungs fail on Apple Silicon while passing on amd64 (which never
-		// fuses). Pinning to the unfused value makes the rotation deterministic on every
-		// architecture and call site — the "bit-identical kernel" guarantee the cache,
-		// Clone, and Evict reposition all depend on.
 		hv[j] = float32(a*cos[j]) - float32(b*sin[j])
 		hv[j+half] = float32(b*cos[j]) + float32(a*sin[j])
 	}
 }
 
-// applyRopeTailInterleaved rotates ONLY the last ropeDim components of hv, using the
-// INTERLEAVED (adjacent-pair / GPT-J / complex) convention: the pair (hv[tail+2j],
-// hv[tail+2j+1]) is treated as a complex number and multiplied by e^{i*angle_j}. The
-// leading len(hv)-ropeDim components are left byte-identical. cos/sin must carry
-// ropeDim/2 frequencies built over the rope width (see v41RopeTableForLayer), NOT over
-// the full head width.
-//
-// This is the reference DeepSeek-V4.1-Flash contract:
-//
-//	freqs_cis = precompute_freqs_cis(self.rope_head_dim, ...)   # rope_head_dim freqs
-//	apply_rotary_emb(x):  x[..., -rope_head_dim:] * complex(freqs_cis)
-//
-// with torch.view_as_complex(x.unflatten(-1, (-1, 2))) then view_as_real(...).flatten(-2)
-// — i.e. the adjacent pair is the complex pair in BOTH directions. It deliberately does
-// NOT reuse applyRopeRow, whose half-split whole-row pairing is the wrong convention for
-// this path (and is load-bearing for the Llama/Qwen/GPT-NeoX/Cohere families and the
-// DeepSeek-V2/V3 MLA de-interleave).
 func applyRopeTailInterleaved(hv, cos, sin []float32, ropeDim int) {
 	tail := len(hv) - ropeDim
 	for j := 0; j < ropeDim/2; j++ {
 		i := tail + 2*j
 		a, b := hv[i], hv[i+1]
-		// Explicit float32() conversions pin each product to f32 precision (no FMA
-		// fusion), matching applyRopeRow's bit-determinism guarantee.
 		hv[i] = float32(a*cos[j]) - float32(b*sin[j])
 		hv[i+1] = float32(b*cos[j]) + float32(a*sin[j])
 	}
 }
 
-// v41RopeThetaForLayer is shared by table construction and admission so an
-// active compressed regime cannot validate one base and rotate with another.
 func v41RopeThetaForLayer(cfg Config, layer int) float64 {
 	if v41CompressRatioAt(cfg, layer) > 0 {
 		return cfg.DeepSeekV41.CompressRopeTheta
@@ -250,19 +190,6 @@ func v41RopeThetaForLayer(cfg Config, layer int) float64 {
 	return cfg.ropeThetaForLayer(layer)
 }
 
-// v41RopeTableForLayer builds the DeepSeek-V4.1 rotary table for one layer and
-// position. Unlike ropeRowForLayer (whose table width and denominator follow
-// cfg.rotaryDim()/invFreqDenom(), i.e. the full head width for a non-MLA
-// layout), this table is sized to QKRopeHeadDim: len(cos)==len(sin)==QKRopeHeadDim/2
-// with inv[j] = 1/theta^(2j/QKRopeHeadDim) before YaRN. The pinned reference
-// EVERY nonzero compression ratio, including ratio 1. Ratio 0 uses base theta
-// without YaRN. Both regimes have UNIT amplitude; the generic HF YaRN
-// ropeAttentionFactor does not belong to this model's complex exponentials.
-// The host keeps its float64 frequency/trigonometry convention before the f32
-// table cast; this is not a bitwise PyTorch float32 table-parity claim.
-//
-// QKRopeHeadDim must be positive and even and the selected theta finite and
-// positive; callers validate these and refuse with a typed error before calling.
 func v41RopeTableForLayer(cfg Config, layer, p int) (cos, sin []float32) {
 	n := cfg.QKRopeHeadDim / 2
 	theta := v41RopeThetaForLayer(cfg, layer)
@@ -272,9 +199,6 @@ func v41RopeTableForLayer(cfg Config, layer, p int) (cos, sin []float32) {
 			for j := range inv {
 				inv[j] = 1 / math.Pow(theta, float64(2*j)/float64(cfg.QKRopeHeadDim))
 			}
-			// Reuse the shared YaRN equation with the V4.1 rotary width and
-			// selected base, not the full attention head or a nested base override.
-			// Copy the parameter block/map so building a layer cannot mutate cfg.
 			rp := cfg.effectiveRopeParameters()
 			rp.RopeTheta = theta
 			rp.Truncate = nil // the reference always floors/ceils the correction range

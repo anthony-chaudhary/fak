@@ -15,8 +15,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/radixkv"
 )
 
-// scopeCapturePlanner records the prefix-cache identity each planner call resolves and
-// replays scripted in-kernel usage (prompt, matched) so the served path can attribute it.
 type scopeCapturePlanner struct {
 	mu     sync.Mutex
 	scopes []capturedScope
@@ -105,11 +103,6 @@ func postPrefixReuse(t *testing.T, url, body string, headers map[string]string) 
 	}
 }
 
-// TestStreamedAndBufferedTurnsShareOnePrefixCacheScope is the regression for the cache-scope
-// split: a buffered and a streamed request from the same principal must resolve to the SAME
-// tenant cache scope, on every wire, or a streamed coordinator and its buffered subagents
-// land in disjoint radix namespaces and never share a prefix.
-//
 // fak-test:runtime fast est=2s
 func TestStreamedAndBufferedTurnsShareOnePrefixCacheScope(t *testing.T) {
 	planner := &scopeCapturePlanner{}
@@ -134,11 +127,6 @@ func TestStreamedAndBufferedTurnsShareOnePrefixCacheScope(t *testing.T) {
 	}
 }
 
-// TestPrefixReuseAttributionSplitsSameAndCrossSession drives a coordinator and a subagent
-// of one harness launch through the served path and asserts /metrics separates the
-// subagent's reuse of the coordinator's prefix (cross_session) from the coordinator's reuse
-// of its own earlier turn (same_session), and that the cross-agent ledger is fed.
-//
 // fak-test:runtime fast est=2s
 func TestPrefixReuseAttributionSplitsSameAndCrossSession(t *testing.T) {
 	planner := &scopeCapturePlanner{usage: [][2]int{
@@ -184,9 +172,6 @@ func TestPrefixReuseAttributionSplitsSameAndCrossSession(t *testing.T) {
 	}
 }
 
-// TestPrefixReuseAttributionClampsAndSkipsUnattributed pins the ledger contract: without a
-// harness session id the origin split still counts, but no coordinator is invented.
-//
 // fak-test:runtime fast est=50ms
 func TestPrefixReuseAttributionClampsAndSkipsUnattributed(t *testing.T) {
 	var a prefixReuseAttribution
@@ -202,11 +187,6 @@ func TestPrefixReuseAttributionClampsAndSkipsUnattributed(t *testing.T) {
 	}
 }
 
-// TestPrefixReuseMatchedAnthropicCacheReadInputTokens verifies that Anthropic-style
-// Usage.CacheReadInputTokens (and cold CacheCreationInputTokens) are folded into
-// prefixReuseMatched and observed against the full resident ContextWindowTokens()
-// without clamping to the uncached PromptTokens remainder.
-//
 // fak-test:runtime fast est=50ms
 func TestPrefixReuseMatchedAnthropicCacheReadInputTokens(t *testing.T) {
 	s := newTestServer(t)
@@ -217,22 +197,18 @@ func TestPrefixReuseMatchedAnthropicCacheReadInputTokens(t *testing.T) {
 	coord := []agent.Message{sys, {Role: agent.RoleUser, Content: "coordinate"}}
 	sub := []agent.Message{sys, {Role: agent.RoleUser, Content: "subtask"}}
 
-	// Cold Anthropic cache write (input_tokens=15, cache_creation_input_tokens=85 -> resident=100).
 	s.observePrefixReuseTurn(ctx, coord, &agent.Completion{
 		Model: "claude-local",
 		Usage: agent.Usage{PromptTokens: 15, CompletionTokens: 10, CacheCreationInputTokens: 85},
 	})
-	// Subagent cache read where cache_read_input_tokens (70) > uncached input_tokens (20).
 	s.observePrefixReuseTurn(ctx, sub, &agent.Completion{
 		Model: "claude-local",
 		Usage: agent.Usage{PromptTokens: 20, CompletionTokens: 10, CacheReadInputTokens: 70},
 	})
-	// Coordinator turn 2: cache_read_input_tokens (105) within its own footprint (110).
 	s.observePrefixReuseTurn(ctx, coord, &agent.Completion{
 		Model: "claude-local",
 		Usage: agent.Usage{PromptTokens: 25, CompletionTokens: 10, CacheReadInputTokens: 105},
 	})
-	// Vendor passthrough must remain skipped even with CacheReadInputTokens set.
 	s.servedSide = localityVendor
 	s.observePrefixReuseTurn(ctx, coord, &agent.Completion{
 		Model: "claude-vendor",

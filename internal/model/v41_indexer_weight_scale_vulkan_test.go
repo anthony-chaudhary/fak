@@ -1,9 +1,5 @@
 //go:build vulkan && (windows || linux) && cgo
 
-// Run serially from the repository root with the coupled V13/73 shader bundle:
-// FAK_VULKAN_SPIRV="$PWD/internal/compute/spirv" FAK_VULKAN_REQUIRE_DEVICE=1 go test -tags vulkan ./internal/model -run '^TestV41IndexWeightScaleVulkan$' -count=1
-// Synthetic fixtures; no checkpoint, coherence or performance claim.
-
 package model
 
 import (
@@ -14,16 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The indexer weight scale runs on the strict scalar module and checked BF16
-// publication, or their admitted fused operation. Scaled weights are bit-identical
-// to the host arm across the V4.1 Flash geometry (dim 128, 64 heads) and the
-// fixture geometries; a default session routes every index weight scale
-// through the seam with logits bit-identical to the host-arm session; and with
-// the static inventory drained, device-only admits the whole Q2_K/Q3_K
-// routed-expert role fixture (compressed KV and the indexer) with an empty
-// refusal list and decodes the reference's greedy tokens with no host fallback
-// and no host BF16 round. The compressor fixture's F32-resident routed experts
-// have no device staging path, so it serves only the default-policy arm.
 // fak-test:justify why=integration when=changed:internal/model/v41_indexer_weight*
 // fak-test:runtime slow est=30s lane=optin
 func TestV41IndexWeightScaleVulkan(t *testing.T) {
@@ -62,9 +48,6 @@ func TestV41IndexWeightScaleVulkan(t *testing.T) {
 					if scope == nil || !scope.live || scope.owner != backendExecutionOwner(be) || s.backendExecutionScope != scope {
 						t.Fatal("index weight scale witness requires the actual live execution owner")
 					}
-					// Probe the exact BF16 projection and scalar before measuring.
-					// Admission alone is insufficient: the dispatch count below
-					// must also distinguish fused execution from scalar fallback.
 					if fused, ok := be.(compute.V41IndexScaleBF16Backend); ok {
 						if _, admitted := v41DeferredBF16Publisher(be, tc.heads); admitted {
 							projected, projectionErr := v41IndexBF16Copyback(0, "indexer.weights_proj.weight", "projection", row)
@@ -130,11 +113,6 @@ func TestV41IndexWeightScaleVulkan(t *testing.T) {
 	})
 }
 
-// v41IndexWeightScaleVulkanForward decodes the reference prompt on the device
-// (under device-only when deviceOnly) and requires: every index weight scale on
-// the seam (the cpu-ref recorder's count for the same fixture), zero host BF16
-// rounds under device-only, logits bit-identical to a default-policy session
-// whose weight scale runs on the host, and the reference's greedy tokens.
 func v41IndexWeightScaleVulkanForward(t *testing.T, be compute.Backend, label string, fixture func() *Model, deviceOnly bool) {
 	t.Helper()
 	prompt := []int{1, 2, 3}

@@ -2,14 +2,7 @@ package model
 
 import "github.com/anthony-chaudhary/fak/internal/model/ffn"
 
-// executeSwiGLU projects the gate and up panels, applies the gated activation and
-// down projection ordered by ffn.Gated, and returns the model-width result. The
-// projection loops and their reduction order, the default SiLU formula and the
-// missing-weight fallback (in ExecuteGLM5NextDenseMLP) are retained; only the
-// activate(gate)*up fusion and the single down projection are delegated.
 func executeSwiGLU(x, WAct, WUp, WDown []float32, inDim, interDim int) []float32 {
-	// ffn.ApplyInPlace refuses an empty gate row, so an empty intermediate width
-	// is projected directly to the zero vector the pre-refactor body produced.
 	if interDim == 0 {
 		return make([]float32, inDim)
 	}
@@ -82,8 +75,6 @@ type GLM5NextMoEMLPParams struct {
 	RoutedExperts []GLM5NextExpertWeight
 }
 
-// ExecuteGLM5NextSparseMoE evaluates the shared expert and top-8 routed experts:
-// out = SharedExpert(x) + sum_{k in top8} w_k * RoutedExpert_k(x).
 func ExecuteGLM5NextSparseMoE(
 	x []float32,
 	route GLM5NextMoERouteResult,

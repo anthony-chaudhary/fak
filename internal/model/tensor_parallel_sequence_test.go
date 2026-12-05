@@ -5,24 +5,6 @@ import (
 	"testing"
 )
 
-// tensor_parallel_sequence_test.go — the gates for the MEGATRON SEQUENCE-PARALLEL subsystem
-// (tensor_parallel_sequence.go, the Megatron-LM mappings.py adaptation). The gate grammar
-// matches tensor_parallel_forward_test.go / _vocab_test.go:
-//
-//   - the band dataflow primitives round-trip byte-for-byte (slice into bands, AllGather
-//     back in rank order == the original full sequence);
-//   - ForwardTP(SequenceRanks=P) == (max|Δ|=0) ForwardTP(SequenceRanks off) end to end —
-//     full logits AND every hidden snapshot — at every P, including non-divisible tilings
-//     (SP changes only WHERE data lives, never the arithmetic or the reduce order);
-//   - SP composes with the sharded sub-layers: ForwardTP(SequenceRanks=P, AttnRanks=2,
-//     FFNRanks=2, VocabRanks=2) == (max|Δ|=0) the same config with SP off (the TP
-//     reassociation round-off is present identically on BOTH sides, so the difference is
-//     pure data placement);
-//   - the three supported topologies (PreNorm / PostNorm / SandwichNorm) each stay
-//     bit-exact; any other topology refuses with a named error when SP is armed.
-
-// spBitExact reports whether two matrices are Float32bits-identical element-wise, and the
-// max abs diff (for the failure message).
 func spBitExact(a, b [][]float32) (bool, float64) {
 	exact := true
 	mx := 0.0
@@ -45,11 +27,6 @@ func spBitExact(a, b [][]float32) (bool, float64) {
 	return exact, mx
 }
 
-// TestSequenceParallelBandRoundTrip pins the band dataflow primitives: slicing a full
-// sequence into per-rank bands (the ReduceScatter scatter half) and AllGather-ing them back
-// in rank order (upstream gather_from_sequence_parallel_region) reproduces the original
-// bytes — the witness-materialization identity — across every tiling shape, including the
-// non-divisible remainder-on-first-shards bands upstream's padded divide never produces.
 func TestSequenceParallelBandRoundTrip(t *testing.T) {
 	const H, seq = 16, 7
 	full := make([][]float32, seq)
@@ -72,10 +49,6 @@ func TestSequenceParallelBandRoundTrip(t *testing.T) {
 	}
 }
 
-// TestSequenceParallelMatchesNonSP is the end-to-end gate: ForwardTP with the sequence
-// sharded into P bands reproduces the unsharded ForwardTP BIT-EXACTLY — full logits AND
-// every hidden snapshot — at every P. P=1 is the degenerate (unsharded) leg; P=3 and P=5
-// over seq=8 exercise the near-even remainder-on-first-shards bands.
 func TestSequenceParallelMatchesNonSP(t *testing.T) {
 	m := NewSynthetic(tpFwdBaseCfg())
 	ids := []int{1, 2, 3, 4, 5, 6, 7, 8}
@@ -97,12 +70,6 @@ func TestSequenceParallelMatchesNonSP(t *testing.T) {
 	}
 }
 
-// TestSequenceParallelComposesWithShardedSublayers proves SP composes with the intra-layer
-// sharding: ForwardTP(SequenceRanks=P, AttnRanks=2, FFNRanks=2, VocabRanks=2) is
-// BIT-EXACT vs the same config with SP off. The row-parallel o_proj/down AllReduce
-// reassociation (~1e-6) is present identically on BOTH sides — SP moves data between the
-// collectives, it never reorders or reassociates a reduction — so the two forwards differ
-// nowhere.
 func TestSequenceParallelComposesWithShardedSublayers(t *testing.T) {
 	m := NewSynthetic(tpFwdBaseCfg())
 	ids := tpVocabIDs(m.Cfg.VocabSize)[:9] // 9 tokens (< V=40) crossing the vocab band seams
@@ -127,10 +94,6 @@ func TestSequenceParallelComposesWithShardedSublayers(t *testing.T) {
 	}
 }
 
-// TestSequenceParallelTopologyCoverage gates the three supported norm placements under SP:
-// each stays BIT-EXACT vs its unsharded twin (the norms are per-position elementwise, so
-// band-local pre/post norms equal the monolith's at exactly those positions). The one
-// unsupported topology (ParallelResidual) refuses with a named error at the SP gate.
 func TestSequenceParallelTopologyCoverage(t *testing.T) {
 	ids := []int{1, 2, 3, 4, 5, 6, 7, 8}
 	for _, topo := range []BlockTopology{PreNorm, PostNorm, SandwichNorm} {
@@ -157,7 +120,6 @@ func TestSequenceParallelTopologyCoverage(t *testing.T) {
 		})
 	}
 
-	// The unsupported topology refuses at the SP gate with a named error.
 	if err := spTopologySupported(ParallelResidual); err == nil {
 		t.Fatal("ParallelResidual: want a named refusal from the SP gate, got nil")
 	} else if !contains(err.Error(), "sequence-parallel") {
@@ -165,15 +127,9 @@ func TestSequenceParallelTopologyCoverage(t *testing.T) {
 	}
 }
 
-// TestSequenceParallelFailClosed pins the fail-closed contract: armed SP on an unsupported
-// topology returns a NAMED error — not a panic, not a silent mis-serve. ParallelResidual is
-// refused by the architecture gate (which names the topology); an out-of-range topology
-// value is refused by the SP gate itself (which names sequence-parallel) instead of being
-// lowered as PreNorm.
 func TestSequenceParallelFailClosed(t *testing.T) {
 	ids := []int{1, 2, 3, 4}
 
-	// ParallelResidual: the shared-norm two-branch graph is not lowered by the band loop.
 	pr := tpFwdBaseCfg()
 	pr.BlockTopology = ParallelResidual
 	if _, err := (&Model{Cfg: pr}).ForwardTP(ids, TPConfig{SequenceRanks: 2}); err == nil {
@@ -182,8 +138,6 @@ func TestSequenceParallelFailClosed(t *testing.T) {
 		t.Fatalf("ParallelResidual refusal = %q, want it to name the topology", err.Error())
 	}
 
-	// Out-of-range topology value: the SP gate itself refuses (it would otherwise fall into
-	// composeSeqSublayer's PreNorm default and silently mis-serve).
 	odd := tpFwdBaseCfg()
 	odd.BlockTopology = BlockTopology(99)
 	if _, err := NewSynthetic(odd).ForwardTP(ids, TPConfig{SequenceRanks: 2}); err == nil {

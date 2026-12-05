@@ -77,9 +77,6 @@ func TestQwen35PromptPanelEndsExhaustive(t *testing.T) {
 	}
 }
 
-// TestQwen35PromptPanelMaxRowsGatesByModelSize pins the command-buffer-time gate:
-// Qwen3.5-4B-class models take the full native ceiling, larger ones (Qwen3.5-9B,
-// Qwen3.8-27B) keep 128-row panels, and no width ever exceeds the native guard.
 func TestQwen35PromptPanelMaxRowsGatesByModelSize(t *testing.T) {
 	for _, c := range []struct {
 		name           string

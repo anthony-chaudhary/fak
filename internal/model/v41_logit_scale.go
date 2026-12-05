@@ -8,8 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41LogitScaleFunc returns an owned host row after one exact scalar device
-// multiplication. It never declines after selection. Nil keeps the host path.
 type v41LogitScaleFunc func(values []float32, scale float32) ([]float32, error)
 
 var ErrV41LogitScaleOperation = errors.New("model: selected V4.1 logit scale failed")
@@ -26,12 +24,8 @@ func (e *V41LogitScaleOperationError) Is(target error) bool {
 
 var errV41LogitScaleResult = errors.New("model: invalid V4.1 logit scale result")
 
-// v41LogitHostRefusal returns the typed device-only refusal for a host arm of
-// the head postprocess. Nil permits the host arms.
 type v41LogitHostRefusal func(op string) error
 
-// v41LogitFactor is the binary32 multiplier logitScaleInPlace applies; 1 is
-// the identity.
 func v41LogitFactor(cfg Config) float32 {
 	if cfg.LogitScale != 0 && cfg.LogitScale != 1 {
 		return float32(cfg.LogitScale)
@@ -39,16 +33,12 @@ func v41LogitFactor(cfg Config) float32 {
 	return 1
 }
 
-// These mirror the guards in logitScaleInPlace and softcapInPlace, so a
-// postprocess op counts as used exactly when its host arm would compute.
 func v41UsesLogitScale(cfg Config) bool { return v41LogitFactor(cfg) != 1 }
 
 func v41UsesLogitSoftcap(cfg Config) bool { return !(float32(cfg.LogitSoftcap) <= 0) }
 
 func v41UsesLogitSuppression(cfg Config) bool { return len(cfg.SuppressTokens) > 0 }
 
-// logitHostRefusal is non-nil when the state's owning session runs under
-// ExecutionPolicyDeviceOnly. Model-only forwards have no owner and no policy.
 func (st *v41ForwardState) logitHostRefusal() v41LogitHostRefusal {
 	if st == nil || st.callbackOwner == nil || st.callbackOwner.executionPolicy != ExecutionPolicyDeviceOnly {
 		return nil
@@ -57,11 +47,6 @@ func (st *v41ForwardState) logitHostRefusal() v41LogitHostRefusal {
 	return func(op string) error { return s.v41DeviceOnlyDeclined(-1, op) }
 }
 
-// Preserve the existing float64-config-to-float32 conversion and ordering:
-// multiply, exact existing host softcap, then forced token suppression.
-// Under device-only (refuse non-nil) no host arm runs: a used op without its
-// device seam refuses typed before the multiply is selected, and the identity
-// returns the projected row untouched. Softcap and suppression have no seam.
 func v41ScaleHeadLogits(logits []float32, cfg Config, scale v41LogitScaleFunc, refuse v41LogitHostRefusal) ([]float32, error) {
 	return v41ScaleHeadLogitsObserved(logits, cfg, scale, refuse, nil)
 }
@@ -84,11 +69,6 @@ func v41ScaleHeadLogitsObserved(logits []float32, cfg Config, scale v41LogitScal
 		v41PostprocessHeadLogitsObserved(logits, cfg, observe)
 		return logits, nil
 	}
-	// Head projection historically permits nonfinite raw results, including
-	// infinities that a later softcap maps to finite logits. Such a row is
-	// outside this primitive's finite-input domain, before any selection.
-	// A surviving device-only arm already checked this same row above. No
-	// callback or mutation intervenes, so only the permissive arm needs a scan.
 	if refuse == nil && !v41AllFinite32(logits) {
 		v41PostprocessHeadLogitsObserved(logits, cfg, observe)
 		return logits, nil
@@ -100,8 +80,6 @@ func v41ScaleHeadLogitsObserved(logits []float32, cfg Config, scale v41LogitScal
 	if len(out) != len(logits) {
 		return nil, &V41LogitScaleOperationError{Cause: errV41LogitScaleResult}
 	}
-	// Config is passed by value; preserve all other host postprocessing and the
-	// original model configuration without multiplying a second time.
 	cfg.LogitScale = 1
 	v41PostprocessHeadLogitsObserved(out, cfg, observe)
 	return out, nil
@@ -135,9 +113,6 @@ func v41AllFinite32(values []float32) bool {
 	return true
 }
 
-// This copy seam uploads and reads back 4N bytes each, with 8N live device
-// payload across distinct input and output allocations. It is not a residency
-// or performance claim. Only a separately linked experimental backend binds it.
 func (s *Session) v41LogitScaleFunc() v41LogitScaleFunc {
 	if s == nil || s.M == nil || s.Backend == nil || !s.Backend.Caps().DeviceMemory ||
 		!compute.BackendSupportsDeviceWeightDtype(s.Backend, compute.F32) {
@@ -157,8 +132,6 @@ func (s *Session) v41LogitScaleFunc() v41LogitScaleFunc {
 			if s.halClosed {
 				return
 			}
-			// A secondary Close panic must not replace the selected failure
-			// or leave this session eligible for another operation.
 			defer func() { s.halClosed = true; _ = recover() }()
 			s.closeBackendOwned()
 		}
@@ -253,8 +226,6 @@ func (s *Session) v41LogitScaleFunc() v41LogitScaleFunc {
 				return nil, errV41LogitScaleResult
 			}
 			for _, value := range read {
-				// Finite binary32 multiplication may overflow to infinity, as
-				// the existing host helper does. It cannot produce a NaN.
 				if math.IsNaN(float64(value)) {
 					return nil, errV41LogitScaleResult
 				}

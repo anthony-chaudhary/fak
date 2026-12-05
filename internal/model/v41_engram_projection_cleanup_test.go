@@ -8,8 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The recorder frees CPU storage before raising distinct cleanup faults. It
-// proves release attempts and cause precedence, not physical deallocation.
 type v41EngramCleanupBackend struct {
 	*v41EngProjBackend
 	fault                 string
@@ -68,13 +66,9 @@ func (b *v41EngramCleanupBackend) Free(x compute.Tensor) {
 			return
 		}
 	}
-	// Immutable cached weights are outside the two transient release faults.
 	b.v41EngProjBackend.Free(x)
 }
 
-// Existing defers already attempt both releases. This regression demonstrates
-// only preservation of the primary cause and first-cleanup-failure ordering.
-// It drives the actual session callback with the published BF16 validation.
 // fak-test:runtime medium est=1s lane=default
 func TestV41EngramProjectionPrimaryFailureSurvivesCleanup(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {

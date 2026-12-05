@@ -5,8 +5,6 @@ import (
 	"math"
 )
 
-// Inkling2LoopPassesError refuses a per-request loop pass count the loaded
-// checkpoint cannot run.
 type Inkling2LoopPassesError struct {
 	Requested, Max int
 }
@@ -15,12 +13,6 @@ func (e *Inkling2LoopPassesError) Error() string {
 	return fmt.Sprintf("inkling2_loop: %d loop passes requested, checkpoint supports 1..%d", e.Requested, e.Max)
 }
 
-// WithPasses returns hp running requested core passes for one request; 0 keeps
-// the checkpoint's count. The bound is the loaded loop.count: the controllers
-// are shared across passes, so more passes would run, but past the trained
-// count the output is unvalidated. KV and short-conv state are per request and
-// sized from the returned Passes, so N passes cost Layers+(N-1)*core cache
-// slots and as many layer visits per token.
 func (hp Inkling2LoopHParams) WithPasses(requested int) (Inkling2LoopHParams, error) {
 	if requested == 0 {
 		return hp, nil
@@ -32,8 +24,6 @@ func (hp Inkling2LoopHParams) WithPasses(requested int) (Inkling2LoopHParams, er
 	return hp, nil
 }
 
-// WithPassesUnbounded overrides hp.Passes for diagnostic pass-sweep or probe runs
-// beyond the checkpoint's trained loop count (still requiring requested >= 1).
 func (hp Inkling2LoopHParams) WithPassesUnbounded(requested int) (Inkling2LoopHParams, error) {
 	if requested < 1 {
 		return hp, &Inkling2LoopPassesError{Requested: requested, Max: hp.Passes}
@@ -42,8 +32,6 @@ func (hp Inkling2LoopHParams) WithPassesUnbounded(requested int) (Inkling2LoopHP
 	return hp, nil
 }
 
-// FixedPointReadout compares R, 2R, and 4R pass logit vectors to check
-// fixed-point contraction (conceptually inspired by mbzuai-oryx/LoopedWSP LWSP-2).
 type FixedPointReadout struct {
 	DriftRTo2R  float64 `json:"drift_r_to_2r"`
 	Drift2RTo4R float64 `json:"drift_2r_to_4r"`
@@ -83,7 +71,6 @@ func (c *Inkling2LoopRKConfig) Enabled() bool {
 	return c != nil && c.K > 1 && c.Window > 0 && c.Beta > 0 && c.Beta <= 1
 }
 
-// Inkling2LoopPassProbeConfig configures the opt-in pass-shift diagnostic probe
 type Inkling2LoopPassProbeConfig struct {
 	Enabled           bool    `json:"enabled"`
 	CollapseThreshold float64 `json:"collapse_threshold"`

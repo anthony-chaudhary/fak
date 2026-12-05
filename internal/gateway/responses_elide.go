@@ -18,9 +18,6 @@ const (
 	responsesCASThreshold          = 32 << 10 // 32 KiB
 )
 
-// responsesElideThreshold returns the byte size threshold for eliding tool outputs on /v1/responses.
-// Defaults to DocumentedElideResultBytes (16384). A positive
-// FAK_RESPONSES_ELIDE_THRESHOLD overrides it; unset, zero, or invalid values use the default.
 func (s *Server) responsesElideThreshold() int {
 	if v := strings.TrimSpace(os.Getenv("FAK_RESPONSES_ELIDE_THRESHOLD")); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
@@ -35,10 +32,6 @@ func (s *Server) persistRestoreCAS(id string, body []byte) {
 	persistRestoreCAS(strings.TrimPrefix(id, "sha256:"), body)
 }
 
-// maybeElideResponsesToolResults elides older oversized tool results for /v1/responses.
-// It protects the active working set by keeping the most recent 4 tool result messages intact (elideRecentKeepMsgs = 4).
-// Tool outputs exceeding the threshold are content-addressed via SHA-256 and stashed for recovery
-// via fak_context_restore. Payloads >= 32 KiB are also persisted to durable CAS.
 func (s *Server) maybeElideResponsesToolResults(trace string, messages []agent.Message, restoreToolName ...string) []agent.Message {
 	if s == nil || len(messages) == 0 {
 		return messages
@@ -96,12 +89,6 @@ func (s *Server) maybeElideResponsesToolResults(trace string, messages []agent.M
 	return messages
 }
 
-// elisionShedLine is the resident-token line below which tool-result elision stays off,
-// derived once from the raw served window through harnesskit.DeriveContextEnvelope. A
-// self-compacting client compacts at the envelope's CompactTrigger; this layer sheds only
-// once a request no longer leaves the envelope's output budget, so it never cuts a window
-// the client already sized and never rewrites a cached prefix the client would keep.
-// 0 (served window unknown) keeps the count-only behavior.
 func (s *Server) elisionShedLine() int {
 	window := s.catalogContextWindow(s.model, s.planner)
 	if window <= 0 {

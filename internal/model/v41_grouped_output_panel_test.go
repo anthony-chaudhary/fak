@@ -9,7 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// BatchedMatMul keeps the CPU recorder's result owned by the selected backend.
 func (b *v41GroupedResidentRecorder) BatchedMatMul(w, x compute.Tensor, rows int) compute.Tensor {
 	b.matmuls++
 	b.lastWeight = w

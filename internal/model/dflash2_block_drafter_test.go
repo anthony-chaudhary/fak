@@ -22,7 +22,6 @@ func (s *stubDFlash2SharedHead) EmbedTokens(tokens []uint32) [][]float32 {
 
 func (s *stubDFlash2SharedHead) ProjectLogits(hidden []float32) []float32 {
 	s.projectCalls++
-	// Return 4-vocab logits peaking at token index int(hidden[0]) % 4.
 	logits := []float32{-1, -1, -1, -1}
 	idx := int(hidden[0]) % 4
 	if idx < 0 {
@@ -43,7 +42,6 @@ func (r *stubDFlash2Runner) ForwardBlock(in DFlash2BlockForwardInput) (DFlash2Bl
 	r.lastInput = in
 	hidden := make([][]float32, r.depth)
 	for i := 0; i < r.depth; i++ {
-		// Derive draft token from anchor (BlockEmbeddings[0][0]) + step + tap sum.
 		tapBias := float32(0)
 		if len(in.ConcatTaps) > 0 {
 			tapBias = in.ConcatTaps[0]
@@ -66,7 +64,6 @@ func TestDFlash2BlockDrafter_OneForwardSharedHeadNoRollback(t *testing.T) {
 		t.Fatalf("NewDFlash2BlockDrafter: %v", err)
 	}
 
-	// Round 1: propose 3 tokens from anchor=1, contextKVLen starts at 0.
 	taps := [][]float32{{0.0, 1.0}, {2.0}}
 	draft, err := drafter.Propose(1, taps)
 	if err != nil {
@@ -82,12 +79,10 @@ func TestDFlash2BlockDrafter_OneForwardSharedHeadNoRollback(t *testing.T) {
 	if !slices.Equal(draft, wantDraft) {
 		t.Fatalf("draft = %v, want %v", draft, wantDraft)
 	}
-	// Block K/V is ephemeral: Propose must NOT advance contextKVLen.
 	if drafter.ContextKVLen() != 0 {
 		t.Fatalf("ContextKVLen after Propose = %d, want 0", drafter.ContextKVLen())
 	}
 
-	// Partial acceptance (2 of 3 accepted): Commit absorbs only 2, no rollback needed.
 	if err := drafter.Commit(2); err != nil {
 		t.Fatalf("Commit(2): %v", err)
 	}
@@ -95,7 +90,6 @@ func TestDFlash2BlockDrafter_OneForwardSharedHeadNoRollback(t *testing.T) {
 		t.Fatalf("after Commit(2): kv=%d committed=%d, want (2, 2)", drafter.ContextKVLen(), drafter.CommittedLen())
 	}
 
-	// Commit 4 more: contextKVLen trims to ContextWindow=4 while CommittedLen=6.
 	if err := drafter.Commit(4); err != nil {
 		t.Fatalf("Commit(4): %v", err)
 	}

@@ -6,18 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// moe_offload_test.go — witnesses for the CPU-offload hybrid (the --n-cpu-moe split kernel).
-// All run on CPU (no GPU, no CUDA): the device side is the cpu-ref backend, so the whole suite
-// builds and passes on the Windows/AMD agent-host. The honesty gates are (1) the split is a PURE
-// placement decision — with no device it is BIT-EXACT with the plain host forward — and (2) the
-// expert GEMMs really do leave the device when offload is on, proven by a backend shape probe.
-
-// TestIsExpertWeight pins the offload predicate to the canonical HF tensor names the GLM-DSA
-// forward actually reads. The expert/shared-expert weights (the bulk a --n-cpu-moe split sends to
-// host) must match; the router, the MLA/attention projections, the learned-index projections, and
-// the LM head (the every-token dense GEMMs that stay on the device) must NOT. These literal names
-// are produced by expertName / routerName (moe.go) and the GLM-DSA projection paths — a wrong
-// predicate (e.g. matching the router, or missing shared experts) is caught here structurally.
 func TestIsExpertWeight(t *testing.T) {
 	onHost := []string{
 		expertName(0, 0, "gate_proj.weight"),                 // model.layers.0.mlp.experts.0.gate_proj.weight
@@ -52,13 +40,6 @@ func TestIsExpertWeight(t *testing.T) {
 	}
 }
 
-// TestExpertWeightClassification pins the two disjoint expert-weight classes the offload predicate is
-// built from: isRoutedExpertWeight matches the per-token routed experts (.mlp.experts.<e>.*),
-// isSharedExpertWeight matches the always-on shared experts (.mlp.shared_experts.*), the two never
-// overlap, isExpertWeight is exactly their OR, and NEITHER class ever matches the router/gate weight
-// (routerName) — the router is a dense every-token GEMM that stays on the device. A predicate that
-// classified the router as an expert, or that let the shared form leak into the routed class, is
-// caught here structurally.
 func TestExpertWeightClassification(t *testing.T) {
 	router := routerName(0) // model.layers.0.mlp.gate.weight — the every-token dense router
 	cases := []struct {
@@ -75,10 +56,6 @@ func TestExpertWeightClassification(t *testing.T) {
 		{"router/gate weight", router, false, false},
 		{"router bias", routerBiasName(0), false, false},
 		{"dense (non-MoE) mlp weight", "model.layers.0.mlp.gate_proj.weight", false, false},
-		// DeepSeek-V4.1 native non-MLA forward names (v41_forward.go:1388-1391 reads
-		// ffn.experts.<e>.w{1,3,2}.weight; the shared expert is ffn.shared_experts.*).
-		// The runtime placement predicate hostOffloadWeight must send these ROUTED experts
-		// to host RAM under --cpu-offload-experts, and pin the V4 SHARED expert to the device.
 		{"V4 routed w1", "model.layers.0.ffn.experts.0.w1.weight", true, false},
 		{"V4 routed w3 (other layer/expert)", "model.layers.3.ffn.experts.7.w3.weight", true, false},
 		{"V4 routed w2", "model.layers.1.ffn.experts.2.w2.weight", true, false},
@@ -101,16 +78,12 @@ func TestExpertWeightClassification(t *testing.T) {
 			t.Errorf("%s: isExpertWeight(%q) = %v, want OR of routed|shared = %v", c.desc, c.weight, got, want)
 		}
 	}
-	// The task's load-bearing assertion, stated directly: the router/gate weight is neither class.
 	if isRoutedExpertWeight(router) || isSharedExpertWeight(router) {
 		t.Fatalf("router weight %q must classify as neither routed nor shared (it stays on the device), got routed=%v shared=%v",
 			router, isRoutedExpertWeight(router), isSharedExpertWeight(router))
 	}
 }
 
-// recordingKernel is a matKernel that records every weight name routed to it and delegates the
-// arithmetic to an inner kernel unchanged. It makes WHICH names a splitKernel routes to host vs
-// device directly observable, independent of shapes or the author's bookkeeping.
 type recordingKernel struct {
 	inner matKernel
 	names map[string]int
@@ -126,11 +99,6 @@ func (k *recordingKernel) mul(name string, x any, out, in int) []float32 {
 }
 func (k *recordingKernel) saw(name string) bool { return k.names[name] > 0 }
 
-// TestSplitKernelRoutesByPredicate proves splitKernel.mul sends a weight to host iff onHost(name),
-// and that it computes the SAME bytes the routed sub-kernel would — the routing is a pure dispatch.
-// It exercises the RUNTIME placement predicate hostOffloadWeight (not the accounting union
-// isExpertWeight), so the shared-expert case pins the #1304 contract: the always-on shared expert
-// stays on the DEVICE while the routed experts offload to host.
 func TestSplitKernelRoutesByPredicate(t *testing.T) {
 	path, cfg := writeTinyGLMDsaSafetensorsFixture(t, "F32", true, false, true /*withMoE*/, true /*withSharedExperts*/)
 	m, err := LoadSafetensors(path, cfg)
@@ -141,7 +109,6 @@ func TestSplitKernelRoutesByPredicate(t *testing.T) {
 	device := newRecordingKernel(residentKernel{m})
 	k := splitKernel{host: host, device: device, onHost: hostOffloadWeight}
 
-	// A representative activation; the exact values do not matter - we assert routing + equality.
 	H := m.Cfg.HiddenSize
 	x := make([]float32, H)
 	for i := range x {
@@ -186,12 +153,6 @@ func TestSplitKernelRoutesByPredicate(t *testing.T) {
 	}
 }
 
-// TestGLMDsaCPUOffloadPlacementInvariance is the load-bearing honesty witness: with no device
-// backend, CPUOffloadExperts swaps in split(host=resident, device=resident) — every GEMM still runs
-// on host — so the full GLM-DSA forward must be BIT-EXACT (max|Δ|==0, argmax-exact) with the plain
-// resident forward. This proves the split changes only WHERE a GEMM runs, never WHAT it computes:
-// the offload routing threads operands through the real MoE+attention+down-proj interleaving without
-// perturbing a single bit. It is the --n-cpu-moe analogue of ForwardTP(ranks=1)==Forward.
 func TestGLMDsaCPUOffloadPlacementInvariance(t *testing.T) {
 	path, cfg := writeTinyGLMDsaSafetensorsFixture(t, "F32", true, false, true /*withMoE*/, true /*withSharedExperts*/)
 	m, err := LoadSafetensors(path, cfg)
@@ -221,18 +182,6 @@ func TestGLMDsaCPUOffloadPlacementInvariance(t *testing.T) {
 	t.Logf("GLM-DSA CPU-offload placement-invariance: bit-exact vs plain host forward (max|Δ|=0, argmax-exact)")
 }
 
-// TestGLMDsaCPUOffloadHybridOverBackend is the real-hybrid witness: with a device backend attached
-// AND CPUOffloadExperts on, the ROUTED expert GEMMs must LEAVE the device (stay on host RAM) while
-// the dense projections + router + attention — and the always-on shared expert (#1304) — stay on it,
-// and the forward must still be correct. A recordingBackend over cpu-ref makes "which weights
-// reached the device" directly observable BY NAME: the shared expert and the routed experts share
-// [I,H]/[H,I] shapes in this fixture, so a shape-only probe cannot distinguish them (the pre-#1304
-// bug this test encoded). recordingBackend.UploadClass pairs each weight's upload site
-// ("hal-weight <name>") with its buffer, so MatMul resolves the NAME. The proof is differential: an
-// all-device session (offload off) runs routed + shared expert names on the device; the hybrid
-// session (offload on) runs the SHARED expert name but NONE of the routed ones — the routed experts
-// moved to host — while both run the dense/router names. The hybrid forward stays argmax-exact and
-// within the f32-reduction-order floor vs the all-host reference.
 func TestGLMDsaCPUOffloadHybridOverBackend(t *testing.T) {
 	path, cfg := writeTinyGLMDsaSafetensorsFixture(t, "F32", true, false, true /*withMoE*/, true /*withSharedExperts*/)
 	m, err := LoadSafetensors(path, cfg)
@@ -261,7 +210,6 @@ func TestGLMDsaCPUOffloadHybridOverBackend(t *testing.T) {
 	}
 	const sharedGate = "model.layers.0.mlp.shared_experts.gate_proj.weight"
 
-	// All-device baseline: BOTH routed and shared experts DO reach the backend.
 	recAll := newRecordingBackend(compute.Default())
 	sAll := m.NewBackendSession(recAll)
 	lAll := sAll.Prefill(prompt)
@@ -272,7 +220,6 @@ func TestGLMDsaCPUOffloadHybridOverBackend(t *testing.T) {
 		t.Fatalf("all-device baseline ran NO shared expert on the backend — name probe is broken (seen=%v)", recAll.namesSeen())
 	}
 
-	// Hybrid: the ROUTED experts must NOT reach the backend; the SHARED expert must.
 	recOff := newRecordingBackend(compute.Default())
 	sOff := m.NewBackendSession(recOff)
 	sOff.CPUOffloadExperts = true
@@ -284,7 +231,6 @@ func TestGLMDsaCPUOffloadHybridOverBackend(t *testing.T) {
 	if !recOff.sawName(sharedGate) {
 		t.Errorf("CPU-offload hybrid did NOT run the shared expert %q on the backend — it must stay DEVICE-resident (#1304); shared seen=%v", sharedGate, sharedOnBackend(recOff))
 	}
-	// The router and an MLA projection prove the dense path stayed on the device under offload.
 	if !recOff.saw(cfg.NumExperts, cfg.HiddenSize) {
 		t.Errorf("CPU-offload hybrid did not run the router [%d,%d] on the backend — dense path wrongly offloaded", cfg.NumExperts, cfg.HiddenSize)
 	}
@@ -292,9 +238,6 @@ func TestGLMDsaCPUOffloadHybridOverBackend(t *testing.T) {
 		t.Errorf("CPU-offload hybrid did not run q_a_proj [%d,%d] on the backend — attention wrongly offloaded", cfg.QLoraRank, cfg.HiddenSize)
 	}
 
-	// Correctness: the hybrid forward matches the all-host reference argmax-exact, within the same
-	// f32-reduction-order floor the all-device GLM-DSA route tests use (1e-3). It routes a SUBSET of
-	// GEMMs to the cpu-ref device that the all-device path routes, so its divergence cannot exceed it.
 	lCPU := m.NewSession().Prefill(prompt)
 	if len(lCPU) != cfg.VocabSize || len(lOff) != cfg.VocabSize || len(lAll) != cfg.VocabSize {
 		t.Fatalf("logits shape cpu=%d off=%d all=%d want vocab=%d", len(lCPU), len(lOff), len(lAll), cfg.VocabSize)
@@ -309,13 +252,6 @@ func TestGLMDsaCPUOffloadHybridOverBackend(t *testing.T) {
 	t.Logf("GLM-DSA --n-cpu-moe hybrid on backend %q: routed experts host-offloaded (off the device), shared expert DEVICE-resident, router+attention on device; argmax-exact, max|Δ|=%.3e vs all-host", recOff.Name(), d)
 }
 
-// TestGLMDsaCPUOffloadRoutesIndexSelection witnesses that the learned-indexer SCORE + top-k SELECTION
-// reaches the DEVICE through the --n-cpu-moe split (splitKernel.indexSelect), not just through the plain
-// all-device backendKernel. isExpertWeight keeps the index PROJECTIONS on the device under offload, so
-// the selection compute they feed must run there too; without the splitKernel forwarder the hybrid would
-// silently keep the indexer host-resident while every other DSA op ran on the kernel. A DECODE step
-// (where glmDsaIndexStep runs — Prefill uses the host-only whole-sequence index helper) over an
-// offload-backed recording session must increase DSAIndexSelect calls and stay argmax-exact vs all-host.
 func TestGLMDsaCPUOffloadRoutesIndexSelection(t *testing.T) {
 	path, cfg := writeTinyGLMDsaSafetensorsFixture(t, "F32", true, false, true /*withMoE*/, true /*withSharedExperts*/)
 	m, err := LoadSafetensors(path, cfg)

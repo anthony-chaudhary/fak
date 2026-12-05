@@ -9,14 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ctxmmu"
 )
 
-// memwrite_test.go is the contract suite for the memory-write adjudicator
-// (issue #2874): every refusal must cite a reason from the abi closed
-// vocabulary, carry a witness naming the measured structure, and never echo
-// secret bytes. Secret and oversize are asserted as INDEPENDENT checks (each
-// trips alone), with the secret verdict taking precedence when both hold.
-
-// wordsFact returns a distilled-fact-shaped body of n distinct words, so the
-// dedup assertions control their shingle arithmetic exactly.
 func wordsFact(n int) string {
 	words := []string{
 		"the", "trunk", "guard", "refuses", "any", "commit", "made", "off",
@@ -43,7 +35,6 @@ func TestMemWriteAdmitsCleanFact(t *testing.T) {
 
 func TestMemWriteRefusesOversizeVerbatim(t *testing.T) {
 	a := ctxmmu.NewMemoryWriteAdjudicator()
-	// Oversize but secret-free: only the size check may fire (independence).
 	body := bytes.Repeat([]byte("distinct words flow onward here "), (ctxmmu.MemoryWriteMaxBytes/32)+2)
 	if len(body) <= ctxmmu.MemoryWriteMaxBytes {
 		t.Fatalf("fixture must exceed MemoryWriteMaxBytes")
@@ -60,7 +51,6 @@ func TestMemWriteRefusesOversizeVerbatim(t *testing.T) {
 func TestMemWriteRefusesSecretShapedAndRedactsWitness(t *testing.T) {
 	a := ctxmmu.NewMemoryWriteAdjudicator()
 	const leaked = "sk-abcdef0123456789abcdef0123"
-	// Small body: the size check cannot be what fires (independence).
 	v := a.AdmitWrite([]byte("prod api key is " + leaked))
 	if v.Admit || v.Reason != abi.ReasonSecretExfil {
 		t.Fatalf("secret-shaped write not refused SECRET_EXFIL: %+v", v)
@@ -73,9 +63,6 @@ func TestMemWriteRefusesSecretShapedAndRedactsWitness(t *testing.T) {
 	}
 }
 
-// TestMemWriteSecretPrecedesOversize pins the documented rung order: a body
-// that is BOTH oversize and secret-bearing cites the security-relevant reason,
-// mirroring MMU.Admit where ScreenBytes runs before the oversize branch.
 func TestMemWriteSecretPrecedesOversize(t *testing.T) {
 	a := ctxmmu.NewMemoryWriteAdjudicator()
 	body := append(bytes.Repeat([]byte("distinct words flow onward here "), (ctxmmu.MemoryWriteMaxBytes/32)+2),
@@ -91,7 +78,6 @@ func TestMemWriteRefusesNearDuplicate(t *testing.T) {
 	orig := wordsFact(30)
 	a.Note("mem-001", []byte(orig))
 
-	// Exact re-save: similarity 1.0.
 	v := a.AdmitWrite([]byte(orig))
 	if v.Admit || v.Reason != ctxmmu.ReasonMemoryNearDuplicate {
 		t.Fatalf("exact re-save not refused: %+v", v)
@@ -103,8 +89,6 @@ func TestMemWriteRefusesNearDuplicate(t *testing.T) {
 		t.Fatalf("witness must cite the registered reason name: %q", v.Witness)
 	}
 
-	// One-word substitution mid-fact: 2 of ~29 bigrams change, similarity
-	// ~0.87 — still at or above the 0.85 threshold, still a near-duplicate.
 	edited := strings.Replace(orig, "serialized", "locked", 1)
 	if edited == orig {
 		t.Fatalf("fixture must actually differ")
@@ -113,17 +97,12 @@ func TestMemWriteRefusesNearDuplicate(t *testing.T) {
 		t.Fatalf("one-word-edit re-save not refused as near-duplicate: %+v", v)
 	}
 
-	// A same-domain but genuinely different fact shares only isolated bigrams
-	// and must admit — the strict-threshold under-refuse direction.
 	fresh := "memory writes are adjudicated by structure before landing so an oversize or secret shaped entry is refused with a closed vocabulary reason"
 	if v := a.AdmitWrite([]byte(fresh)); !v.Admit {
 		t.Fatalf("distinct fact wrongly refused as duplicate: %+v", v)
 	}
 }
 
-// TestMemWriteAdmitDoesNotNoteItself pins the Note contract: AdmitWrite never
-// records its own candidate, so an admitted-but-unwritten body may be
-// resubmitted without blocking itself.
 func TestMemWriteAdmitDoesNotNoteItself(t *testing.T) {
 	a := ctxmmu.NewMemoryWriteAdjudicator()
 	body := []byte(wordsFact(30))
@@ -139,8 +118,6 @@ func TestMemWriteAdmitDoesNotNoteItself(t *testing.T) {
 	}
 }
 
-// TestMemWriteNotedLedgerIsBounded pins the FIFO bound: past the construction
-// limit the oldest entry stops participating in dedup (cheap degradation).
 func TestMemWriteNotedLedgerIsBounded(t *testing.T) {
 	a := ctxmmu.NewMemoryWriteAdjudicatorWithLimit(1)
 	first := []byte(wordsFact(30))
@@ -158,8 +135,6 @@ func TestMemWriteNotedLedgerIsBounded(t *testing.T) {
 	}
 }
 
-// TestMemWriteReasonRegistered pins the out-of-tree label-space entry: the
-// near-duplicate code resolves to its stable name (never REASON_1060) and back.
 func TestMemWriteReasonRegistered(t *testing.T) {
 	if got := abi.ReasonName(ctxmmu.ReasonMemoryNearDuplicate); got != ctxmmu.ReasonMemoryNearDuplicateName {
 		t.Fatalf("ReasonName = %q, want %q", got, ctxmmu.ReasonMemoryNearDuplicateName)

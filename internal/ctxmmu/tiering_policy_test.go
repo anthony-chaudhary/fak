@@ -5,10 +5,6 @@ import (
 	"testing"
 )
 
-// TestHiCacheRatioPolicy pins the borrowed SGLang HiCache host-pool lifecycle
-// contract: ratio sizing arithmetic (default 2.0 cache / 1.2 buffer_only, fixed
-// size overriding ratio) and the default write policy (write_through, three
-// recognized policies, buffer_only resolving write_back to write_through).
 func TestHiCacheRatioPolicy(t *testing.T) {
 	t.Run("default_ratio_cache_mode", func(t *testing.T) {
 		r, err := ResolveHiCacheTier(HiCacheTierOptions{})
@@ -64,11 +60,9 @@ func TestHiCacheRatioPolicy(t *testing.T) {
 		if !r.SizedByFixed {
 			t.Fatal("fixed bytes must mark the tier sized-by-fixed")
 		}
-		// The explicit ratio is still resolved and reported...
 		if r.Ratio != 9 {
 			t.Errorf("reported ratio = %v, want 9", r.Ratio)
 		}
-		// ...but the device size must not influence the host budget.
 		for _, dev := range []int64{0, 1 << 30, 1 << 40} {
 			if got, err := r.HostPoolBytes(dev); err != nil || got != fixed {
 				t.Errorf("HostPoolBytes(%d) = %d, %v; want %d, nil", dev, got, err, fixed)
@@ -81,7 +75,6 @@ func TestHiCacheRatioPolicy(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ResolveHiCacheTier: %v", err)
 		}
-		// 101 * 1.2 = 121.2 -> 121; 102 * 1.2 = 122.4 -> 122.
 		if got, _ := r.HostPoolTokens(101, 1); got != 121 {
 			t.Errorf("HostPoolTokens(101) = %d, want 121", got)
 		}
@@ -140,7 +133,6 @@ func TestHiCacheRatioPolicy(t *testing.T) {
 		if r.WritePolicy != HiCacheWriteThrough {
 			t.Errorf("buffer_only write_back resolved to %q, want %q", r.WritePolicy, HiCacheWriteThrough)
 		}
-		// cache mode keeps write_back as requested.
 		c, err := ResolveHiCacheTier(HiCacheTierOptions{WritePolicy: HiCacheWriteBack})
 		if err != nil {
 			t.Fatalf("ResolveHiCacheTier(cache + write_back): %v", err)

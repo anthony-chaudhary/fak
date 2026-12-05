@@ -55,12 +55,10 @@ type v41GroupedPathCounters struct {
 	unionChunks      atomic.Int64
 	historicalChunks atomic.Int64
 	perRowMatMuls    atomic.Int64
-	// Per-projection fallbacks: one increment per union chunk whose gate, up or down
-	// projection ran per row because its dtype is not grouped-admitted.
-	unionPerRowGate atomic.Int64
-	unionPerRowUp   atomic.Int64
-	unionPerRowDown atomic.Int64
-	declines        [v41UnionDeclineCount]atomic.Int64
+	unionPerRowGate  atomic.Int64
+	unionPerRowUp    atomic.Int64
+	unionPerRowDown  atomic.Int64
+	declines         [v41UnionDeclineCount]atomic.Int64
 }
 
 var v41GroupedPaths v41GroupedPathCounters
@@ -69,10 +67,6 @@ func init() {
 	expvar.Publish(v41GroupedPathVar, expvar.Func(func() any { return v41GroupedPathSnapshot() }))
 }
 
-// v41UnionCohortAdmitted gates the grouped-union cohort. Its arm dispatches the device
-// routed SwiGLU and BF16 publish, whose numerics differ from the host route, so with union
-// on and either seam not opted in by its own env the cohort is skipped and the default route
-// runs, bit-identical to union off.
 func v41UnionCohortAdmitted() bool {
 	if !v41GroupedUnionEnvOn() || compute.V41DeviceRouteOptedIn() {
 		return true
@@ -96,15 +90,10 @@ func v41UnionDeclined(union bool, reason v41UnionDecline) bool {
 	return false
 }
 
-// v41UnionGroupedDtype reports the dtypes the grouped-union probe admits. It must match
-// cudaV41GroupedDtypeAdmitted in internal/compute.
 func v41UnionGroupedDtype(dtype compute.Dtype) bool {
 	return dtype == compute.IQ2_XXS || dtype == compute.IQ2_XS || dtype == compute.IQ1_M
 }
 
-// v41UnionSupportDecline names why a backend's V41RoutedExpertGroupAvailable probe refused.
-// The probe is false only for env off, a non-admitted dtype, rows outside [1, max], or a nil
-// backend, so every refusal maps to exactly one reason.
 func v41UnionSupportDecline(dtype compute.Dtype, rows int) v41UnionDecline {
 	switch {
 	case !v41GroupedUnionEnvOn():
@@ -130,8 +119,6 @@ func v41CountPerRowMatMul(t compute.Tensor) compute.Tensor {
 	return t
 }
 
-// v41NoteUnionPerRowGate, v41NoteUnionPerRowUp and v41NoteUnionPerRowDown count one union
-// projection that ran per row (MatMul per row, packed by gather) instead of one grouped launch.
 func v41NoteUnionPerRowGate() { v41GroupedPaths.unionPerRowGate.Add(1) }
 func v41NoteUnionPerRowUp()   { v41GroupedPaths.unionPerRowUp.Add(1) }
 func v41NoteUnionPerRowDown() { v41GroupedPaths.unionPerRowDown.Add(1) }
@@ -144,8 +131,6 @@ func v41NoteHistoricalChunk() {
 	v41GroupedPaths.historicalChunks.Add(1)
 }
 
-// V41GroupedPathSnapshot returns the grouped-path counters for the gateway /debug/vars
-// inference block. It is always non-nil and cheap: atomic loads only, no locks.
 func V41GroupedPathSnapshot() map[string]int64 { return v41GroupedPathSnapshot() }
 
 func v41GroupedPathSnapshot() map[string]int64 {

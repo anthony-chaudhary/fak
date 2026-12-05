@@ -9,7 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// CPU-backed protocol recorder, not GPU qualification.
 type v41CohortPanelRecorder struct {
 	freeFault              error
 	badWeight              string
@@ -174,7 +173,6 @@ func (b *v41CohortPanelRecorder) V41RowLogGather(spans []compute.V41RowSpan, wid
 	}
 	var values []float32
 	for _, span := range spans {
-		// Backend-internal copies; deliberately do not call the host Read API.
 		x := b.Backend.Read(span.Src)
 		values = append(values, x[span.Row*width:(span.Row+span.Rows)*width]...)
 	}
@@ -270,7 +268,6 @@ func TestV41GroupedOutputCohortParity(t *testing.T) {
 			if _, _, err = owner.Run(); err == nil || b.matmuls != before {
 				t.Fatal("cohort replay accepted")
 			}
-			// Tile Free poisons its borrowed buffers; successful rows remain owned.
 			if !reflect.DeepEqual(got, want) {
 				t.Fatal("output aliases freed tile")
 			}

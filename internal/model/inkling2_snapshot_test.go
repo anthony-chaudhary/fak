@@ -53,7 +53,6 @@ func makeTestInkling2Snapshot(t *testing.T, hp Inkling2LoopHParams, modelID, bac
 		k := make([]float32, kvWords)
 		v := make([]float32, kvWords)
 		for j := range k {
-			// Exercise bit-exact encoding including packed bit patterns and -0.0.
 			if j == 0 {
 				k[j] = float32(math.Copysign(0, -1))
 			} else {
@@ -143,40 +142,34 @@ func TestInkling2VisitStateSnapshotCodecFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Truncated header.
 	if _, err := DecodeInkling2VisitStateSnapshot(wire[:inkling2SnapshotHeader-1], hp, "inkling2_loop:model-a"); !errors.Is(err, ErrInkling2SnapshotIntegrity) {
 		t.Fatalf("truncated header err=%v, want ErrInkling2SnapshotIntegrity", err)
 	}
 
-	// Bad magic.
 	badMagic := append([]byte(nil), wire...)
 	badMagic[0] ^= 0xff
 	if _, err := DecodeInkling2VisitStateSnapshot(badMagic, hp, "inkling2_loop:model-a"); !errors.Is(err, ErrInkling2SnapshotIntegrity) {
 		t.Fatalf("bad magic err=%v, want ErrInkling2SnapshotIntegrity", err)
 	}
 
-	// Unsupported version.
 	badVersion := append([]byte(nil), wire...)
 	badVersion[len(inkling2SnapshotMagic)+1]++
 	if _, err := DecodeInkling2VisitStateSnapshot(badVersion, hp, "inkling2_loop:model-a"); !errors.Is(err, ErrInkling2SnapshotVersion) {
 		t.Fatalf("bad version err=%v, want ErrInkling2SnapshotVersion", err)
 	}
 
-	// Corrupted payload byte (SHA-256 mismatch).
 	corrupt := append([]byte(nil), wire...)
 	corrupt[len(corrupt)-1] ^= 0x80
 	if _, err := DecodeInkling2VisitStateSnapshot(corrupt, hp, "inkling2_loop:model-a"); !errors.Is(err, ErrInkling2SnapshotIntegrity) {
 		t.Fatalf("corrupted body err=%v, want ErrInkling2SnapshotIntegrity", err)
 	}
 
-	// Model hyperparameter mismatch.
 	wrongHP := hp
 	wrongHP.Hidden += 8
 	if _, err := DecodeInkling2VisitStateSnapshot(wire, wrongHP, "inkling2_loop:model-a"); !errors.Is(err, ErrInkling2SnapshotScope) {
 		t.Fatalf("wrong HP err=%v, want ErrInkling2SnapshotScope", err)
 	}
 
-	// Model identity mismatch.
 	if _, err := DecodeInkling2VisitStateSnapshot(wire, hp, "inkling2_loop:model-b"); !errors.Is(err, ErrInkling2SnapshotScope) {
 		t.Fatalf("wrong model ID err=%v, want ErrInkling2SnapshotScope", err)
 	}
@@ -186,28 +179,24 @@ func TestInkling2VisitStateSnapshotValidateRejectsCorruptStructure(t *testing.T)
 	hp := testInkling2SnapshotHP()
 	base := makeTestInkling2Snapshot(t, hp, "id", "host", "f32", 6)
 
-	// Wrong local Lo.
 	badLo := base.Clone()
 	badLo.Slots[0].Lo = 0
 	if err := badLo.Validate(); !errors.Is(err, ErrInkling2SnapshotInvalid) {
 		t.Fatalf("bad local Lo err=%v, want ErrInkling2SnapshotInvalid", err)
 	}
 
-	// Truncated conv history.
 	badConv := base.Clone()
 	badConv.Slots[0].Conv = badConv.Slots[0].Conv[:1]
 	if err := badConv.Validate(); !errors.Is(err, ErrInkling2SnapshotInvalid) {
 		t.Fatalf("bad conv err=%v, want ErrInkling2SnapshotInvalid", err)
 	}
 
-	// Missing slot.
 	badSlots := base.Clone()
 	badSlots.Slots = badSlots.Slots[:len(badSlots.Slots)-1]
 	if err := badSlots.Validate(); !errors.Is(err, ErrInkling2SnapshotInvalid) {
 		t.Fatalf("bad slot count err=%v, want ErrInkling2SnapshotInvalid", err)
 	}
 
-	// Backend/KVDType scope mismatch.
 	if err := base.VerifyScope(hp, "id", "cuda", "f32"); !errors.Is(err, ErrInkling2SnapshotScope) {
 		t.Fatalf("backend mismatch err=%v, want ErrInkling2SnapshotScope", err)
 	}

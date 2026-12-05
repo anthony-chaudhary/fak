@@ -23,8 +23,6 @@ func (p deviceWeightMemoryPlanner) DeviceWeightMemory() (agent.DeviceWeightMemor
 	return p.mem, p.ok
 }
 
-// A probe reads expert-ring page-in reuse and arena growth straight off /metrics; a planner or
-// backend without the counters renders nothing rather than zeros.
 // fak-test:runtime fast est=50ms lane=default
 func TestDeviceWeightMemoryMetrics(t *testing.T) {
 	srv := newTestServer(t)

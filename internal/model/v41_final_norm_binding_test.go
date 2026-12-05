@@ -17,8 +17,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/computetrace"
 )
 
-// Software recorder only. Every operation uses cpu-ref arithmetic; its device
-// capability exercises the actual Session adapter and ownership contract.
 type v41FinalNormRecorder struct {
 	*v41BF16PublishRecorder
 	mu                                                    sync.Mutex
@@ -231,7 +229,6 @@ func TestV41FinalNormCompositionSession(t *testing.T) {
 	}
 }
 
-// Logical recorder payloads count API transfers, not physical device timing.
 // fak-test:runtime medium est=1s lane=default
 func TestV41FinalNormCompositionPayloadAndRollback(t *testing.T) {
 	t.Setenv(v41DeferredBF16PublishEnv, "")
@@ -296,8 +293,6 @@ func TestV41FinalNormCompositionPayloadAndRollback(t *testing.T) {
 	})
 }
 
-// Each partial failure checks the actual producer counter, independently of the
-// returned error. Failed selected operations never publish a row or stay reusable.
 // fak-test:runtime medium est=1s lane=default
 func TestV41FinalNormCompositionFailures(t *testing.T) {
 	t.Setenv(v41DeferredBF16PublishEnv, "")
@@ -388,8 +383,6 @@ func TestV41FinalNormCompositionReplacementAndTrace(t *testing.T) {
 			}
 		})
 	}
-	// A global recorder without an env path creates a real trace object. This
-	// exercises full-forward preparation rather than passing a synthetic nil state.
 	m, s, b := v41FinalNormFixture(t)
 	_ = v41FinalNormPrepared(t, m, s, b)
 	rec, disable := computetrace.Enable(4096, "finalnorm", "full")
@@ -420,8 +413,6 @@ func TestV41FinalNormCompositionReplacementAndTrace(t *testing.T) {
 	}
 }
 
-// Isolate the legacy runtime setting. The child runs actual selected callbacks
-// in a joined goroutine so Goexit, a nil panic and normal return are distinct.
 // fak-test:runtime medium est=2s lane=default
 func TestV41FinalNormCompositionLegacyPanic(t *testing.T) {
 	const marker = "FAK_TEST_V41_FINAL_NORM_PANIC_CHILD"

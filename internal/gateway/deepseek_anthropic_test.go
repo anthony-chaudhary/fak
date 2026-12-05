@@ -12,9 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/modelroute"
 )
 
-// TestDeepSeekAnthropicMessagesURL pins the endpoint composition: the DeepSeek route
-// composes the SAME `/anthropic` base + `/v1/messages` suffix the real-Anthropic
-// adapter uses, yielding the documented DeepSeek URL.
 func TestDeepSeekAnthropicMessagesURL(t *testing.T) {
 	if DeepSeekAnthropicMessagesPath != "/v1/messages" {
 		t.Fatalf("messages path drifted from the Anthropic adapter suffix: %q", DeepSeekAnthropicMessagesPath)
@@ -27,16 +24,12 @@ func TestDeepSeekAnthropicMessagesURL(t *testing.T) {
 	if got := prof.MessagesURL(); got != want {
 		t.Fatalf("MessagesURL = %q, want %q", got, want)
 	}
-	// A base with a trailing slash must not double the separator.
 	slashed := DeepSeekAnthropicProfile{BaseURL: "https://api.deepseek.com/anthropic/", Model: "deepseek-v4-pro"}
 	if got := slashed.MessagesURL(); got != want {
 		t.Fatalf("trailing-slash base composed %q, want %q", got, want)
 	}
 }
 
-// TestDeepSeekAnthropicResolveModel covers the explicit model-name policy: direct V4
-// ids pass through, Claude family names map by fak's own rule, [1m] is recognized, and
-// an unroutable name FAILS LOUD instead of silently defaulting to Flash.
 func TestDeepSeekAnthropicResolveModel(t *testing.T) {
 	cases := []struct {
 		in      string
@@ -72,8 +65,6 @@ func TestDeepSeekAnthropicResolveModel(t *testing.T) {
 	}
 }
 
-// TestDeepSeekAnthropicUnsupportedContentBlockRefused proves the fence refuses every
-// documented unsupported block with a CLOSED reason, and passes the supported set.
 func TestDeepSeekAnthropicUnsupportedContentBlockRefused(t *testing.T) {
 	unsupported := map[string]string{
 		"image":             DeepSeekAnthropicUnsupportedImage,
@@ -89,7 +80,6 @@ func TestDeepSeekAnthropicUnsupportedContentBlockRefused(t *testing.T) {
 		if !bad || reason != wantReason {
 			t.Errorf("block %q: got (%q,%v), want (%q,true)", blk, reason, bad, wantReason)
 		}
-		// Casing must not slip a block past the fence.
 		if _, bad := DeepSeekAnthropicUnsupportedBlockReason(strings.ToUpper(blk)); !bad {
 			t.Errorf("block %q upper-cased slipped past the fence", blk)
 		}
@@ -103,11 +93,9 @@ func TestDeepSeekAnthropicUnsupportedContentBlockRefused(t *testing.T) {
 			t.Errorf("supported block %q wrongly refused", ok)
 		}
 	}
-	// A supported-only conversation passes clean.
 	if err := FenceContentBlocks([]DeepSeekAnthropicMessage{{Role: "user", Content: []DeepSeekAnthropicBlock{{Type: "text", Text: "hi"}}}}); err != nil {
 		t.Errorf("supported-only conversation refused: %v", err)
 	}
-	// Multiple bad blocks are all named, once each.
 	err := FenceContentBlocks([]DeepSeekAnthropicMessage{{Role: "user", Content: []DeepSeekAnthropicBlock{
 		{Type: "image"}, {Type: "image"}, {Type: "document"}, {Type: "text"},
 	}}})
@@ -119,23 +107,17 @@ func TestDeepSeekAnthropicUnsupportedContentBlockRefused(t *testing.T) {
 	}
 }
 
-// TestDeepSeekAnthropicEffort covers effort validation across the two levels, unset,
-// and a rejected typo. A canonical tier DeepSeek does not name is NOT a rejection any
-// more — it saturates to the nearest supported tier (#4069) — but a token off fak's
-// ladder entirely still fails loud, which is what the typo fence was ever for.
 func TestDeepSeekAnthropicEffort(t *testing.T) {
 	for _, ok := range []string{"", "high", "max", "MAX"} {
 		if err := ValidateDeepSeekAnthropicEffort(ok); err != nil {
 			t.Errorf("effort %q rejected: %v", ok, err)
 		}
 	}
-	// Canonical tiers outside DeepSeek's set now pass validation by saturating.
 	for _, ok := range []string{"maximum", "low", "none", "xhigh", "ultracode"} {
 		if err := ValidateDeepSeekAnthropicEffort(ok); err != nil {
 			t.Errorf("canonical effort %q rejected, want saturation: %v", ok, err)
 		}
 	}
-	// Off-ladder tokens carry no ordering to clamp with, so they still refuse.
 	for _, bad := range []string{"extreme", "wat-9000", "hihg"} {
 		if err := ValidateDeepSeekAnthropicEffort(bad); err == nil {
 			t.Errorf("off-ladder effort %q accepted, want rejection", bad)
@@ -143,9 +125,6 @@ func TestDeepSeekAnthropicEffort(t *testing.T) {
 	}
 }
 
-// TestDeepSeekAnthropicEffortSaturates pins the concrete clamp targets and, crucially,
-// that the SATURATED tier is what the profile carries — validation passing is not the
-// same claim as the right tier reaching the wire.
 func TestDeepSeekAnthropicEffortSaturates(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"", ""}, // control stays unset
@@ -167,7 +146,6 @@ func TestDeepSeekAnthropicEffortSaturates(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("ResolveDeepSeekAnthropicEffort(%q) = %q, want %q", tc.in, got, tc.want)
 		}
-		// The profile must carry the saturated tier, not the caller's raw one.
 		prof, err := NewDeepSeekAnthropicProfile("k", "deepseek-v4-pro", tc.in)
 		if err != nil {
 			t.Errorf("profile with effort %q refused: %v", tc.in, err)
@@ -177,14 +155,11 @@ func TestDeepSeekAnthropicEffortSaturates(t *testing.T) {
 			t.Errorf("profile effort for %q = %q, want saturated %q", tc.in, prof.Effort, tc.want)
 		}
 	}
-	// An off-ladder effort still refuses the whole profile.
 	if _, err := NewDeepSeekAnthropicProfile("k", "deepseek-v4-pro", "extreme"); err == nil {
 		t.Error("profile accepted off-ladder effort \"extreme\", want refusal")
 	}
 }
 
-// TestDeepSeekAnthropicCacheControlNotFakSaving fences the value-accounting risk: an
-// ignored cache_control on this route is NEVER a fak-managed saving.
 func TestDeepSeekAnthropicCacheControlNotFakSaving(t *testing.T) {
 	if IsFakManagedCacheSaving() {
 		t.Fatal("DeepSeek Anthropic route must never book cache_control as a fak-managed saving")
@@ -194,10 +169,6 @@ func TestDeepSeekAnthropicCacheControlNotFakSaving(t *testing.T) {
 	}
 }
 
-// TestDeepSeekAnthropicOfflinePost drives the full offline round trip: the request
-// posts to the expected DeepSeek URL with x-api-key (and leaks the secret nowhere),
-// carries output_config.effort=max and thinking WITHOUT budget_tokens, and the
-// thinking-mode response blocks decode back.
 func TestDeepSeekAnthropicOfflinePost(t *testing.T) {
 	const secret = "sk-deepseek-SECRET-should-not-leak"
 	var gotPath, gotKey string
@@ -252,12 +223,10 @@ func TestDeepSeekAnthropicOfflinePost(t *testing.T) {
 	if gotKey != secret {
 		t.Errorf("x-api-key = %q, want the configured secret", gotKey)
 	}
-	// output_config.effort=max present.
 	oc, _ := gotBody["output_config"].(map[string]any)
 	if oc == nil || oc["effort"] != "max" {
 		t.Errorf("request output_config.effort != max: %v", gotBody["output_config"])
 	}
-	// thinking enabled, budget_tokens NOT sent (DeepSeek ignores it).
 	th, _ := gotBody["thinking"].(map[string]any)
 	if th == nil || th["type"] != "enabled" {
 		t.Errorf("request thinking not enabled: %v", gotBody["thinking"])
@@ -265,7 +234,6 @@ func TestDeepSeekAnthropicOfflinePost(t *testing.T) {
 	if _, has := th["budget_tokens"]; has {
 		t.Errorf("budget_tokens must not be sent (DeepSeek ignores it): %v", th)
 	}
-	// Thinking-mode response blocks decode back.
 	var haveThinking, haveText bool
 	for _, b := range resp.Content {
 		switch b.Type {
@@ -278,14 +246,11 @@ func TestDeepSeekAnthropicOfflinePost(t *testing.T) {
 	if !haveThinking || !haveText {
 		t.Errorf("response blocks not decoded: thinking=%v text=%v (%+v)", haveThinking, haveText, resp.Content)
 	}
-	// Provider cache counters are OBSERVED, not fak savings.
 	if resp.Usage.PromptCacheHitTokens != 8 || IsFakManagedCacheSaving() {
 		t.Errorf("cache hit tokens are provider-observed, never a fak saving: hit=%d", resp.Usage.PromptCacheHitTokens)
 	}
 }
 
-// TestDeepSeekAnthropicOfflinePostRefusesUnsupportedBlock proves the fence stops an
-// image block BEFORE it reaches the wire.
 func TestDeepSeekAnthropicOfflinePostRefusesUnsupportedBlock(t *testing.T) {
 	var reached bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -308,9 +273,6 @@ func TestDeepSeekAnthropicOfflinePostRefusesUnsupportedBlock(t *testing.T) {
 	}
 }
 
-// TestClaudeCodeDeepSeekRunbook proves the Claude Code env preset renders for both
-// Linux/macOS and Windows, references the operator-owned DEEPSEEK_API_KEY, and never
-// inlines a secret value.
 func TestClaudeCodeDeepSeekRunbook(t *testing.T) {
 	env, err := ClaudeCodeDeepSeekEnv("deepseek-v4-pro[1m]")
 	if err != nil {
@@ -346,7 +308,6 @@ func TestClaudeCodeDeepSeekRunbook(t *testing.T) {
 			t.Errorf("runbook must name the operator secret %s:\n%s", modelroute.DeepSeekAPIKeyEnv, block)
 		}
 	}
-	// Windows form uses PowerShell's own env reference for the secret.
 	if !strings.Contains(joinWin, "$env:"+modelroute.DeepSeekAPIKeyEnv) {
 		t.Errorf("windows runbook should reference $env:%s:\n%s", modelroute.DeepSeekAPIKeyEnv, joinWin)
 	}

@@ -10,9 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ctxmmu"
 )
 
-// TestMetalKVCacheRestoration is the primary witness for issue #12308:
-// feat(session): checkpointed Metal KV prefix cache restoration for resumed OpenCode sessions.
-// Command: go test -v ./internal/ctxmmu -run TestMetalKVCacheRestoration
 func TestMetalKVCacheRestoration(t *testing.T) {
 	t.Run("RestorationLatencyUnder25ms", func(t *testing.T) {
 		mmu := ctxmmu.New()
@@ -26,7 +23,6 @@ func TestMetalKVCacheRestoration(t *testing.T) {
 		sessionID := "opencode-worker-session-001"
 		const tokenCount = 1024
 
-		// Set up session with 1024 committed tokens in the shared pool
 		if err := pool.Reserve(sessionID, tokenCount); err != nil {
 			t.Fatalf("pool.Reserve failed: %v", err)
 		}
@@ -34,7 +30,6 @@ func TestMetalKVCacheRestoration(t *testing.T) {
 			t.Fatalf("pool.Commit failed: %v", err)
 		}
 
-		// Also register in COW table with physical blocks
 		if _, err := cowTable.CreateSession(sessionID); err != nil {
 			t.Fatalf("cowTable.CreateSession failed: %v", err)
 		}
@@ -46,7 +41,6 @@ func TestMetalKVCacheRestoration(t *testing.T) {
 			t.Fatalf("cowTable.AppendTokens failed: %v", err)
 		}
 
-		// Step 1: Checkpoint the OpenCode session at a pause/tool boundary
 		desc, err := restorer.CheckpointOpenCode(sessionID)
 		if err != nil {
 			t.Fatalf("CheckpointOpenCode failed: %v", err)
@@ -58,29 +52,24 @@ func TestMetalKVCacheRestoration(t *testing.T) {
 			t.Fatalf("CommittedTokens = %d, want %d", desc.CommittedTokens, tokenCount)
 		}
 
-		// Step 2: Restore resident Metal KV cache in O(1) time
 		result, err := restorer.RestoreMetalKV(sessionID)
 		if err != nil {
 			t.Fatalf("RestoreMetalKV failed: %v", err)
 		}
 
-		// Verify O(1) latency < 25ms threshold
 		if result.ResumptionLatency > ctxmmu.MaxResumptionLatencyThreshold {
 			t.Fatalf("ResumptionLatency %v exceeded threshold %v",
 				result.ResumptionLatency, ctxmmu.MaxResumptionLatencyThreshold)
 		}
 
-		// Verify strictly zero physical bytes transferred on Apple Silicon UMA
 		if result.PhysicalBytesTransferred != 0 {
 			t.Fatalf("PhysicalBytesTransferred = %d, want 0 (zero-copy UMA)", result.PhysicalBytesTransferred)
 		}
 
-		// Verify restored token count matches
 		if result.RestoredTokens != tokenCount {
 			t.Fatalf("RestoredTokens = %d, want %d", result.RestoredTokens, tokenCount)
 		}
 
-		// Verify target architecture is set
 		if result.TargetArch == "" {
 			t.Fatal("TargetArch is empty")
 		}
@@ -108,8 +97,6 @@ func TestMetalKVCacheRestoration(t *testing.T) {
 			t.Fatalf("pool.Commit failed: %v", err)
 		}
 
-		// SharedTokenPool owns counts only: the checkpointed token sequence and KV
-		// pages must come from a real state owner (fak#12600).
 		forkSess, regErr := forkMgr.RegisterSession(sessionID, ctxmmu.BlockGranularity64)
 		if regErr != nil {
 			t.Fatalf("RegisterSession failed: %v", regErr)
@@ -128,9 +115,6 @@ func TestMetalKVCacheRestoration(t *testing.T) {
 			t.Fatalf("RestoreMetalKV failed: %v", err)
 		}
 
-		// No run-bound cold-prefill baseline was supplied, so the receipt must
-		// stay explicitly unmeasured: never a fabricated 1.0x and never a ratio
-		// derived from a historical constant.
 		if result.SpeedupMeasured {
 			t.Fatalf("SpeedupMeasured = true, want false without a run-bound baseline")
 		}
@@ -138,7 +122,6 @@ func TestMetalKVCacheRestoration(t *testing.T) {
 			t.Fatalf("receipt = %+v, want explicitly unmeasured zero values", result)
 		}
 
-		// Functional restoration is independent of performance attribution.
 		if result.RestoredTokens != tokenCount {
 			t.Fatalf("RestoredTokens = %d, want %d", result.RestoredTokens, tokenCount)
 		}
@@ -175,13 +158,11 @@ func TestMetalKVCacheRestoration(t *testing.T) {
 			t.Fatalf("pool.Commit failed: %v", err)
 		}
 
-		// Checkpoint historical context before compaction
 		desc, err := restorer.CheckpointOpenCode(sessionID)
 		if err != nil {
 			t.Fatalf("CheckpointOpenCode failed: %v", err)
 		}
 
-		// Restore on new turn
 		res, err := restorer.RestoreMetalKV(sessionID)
 		if err != nil {
 			t.Fatalf("RestoreMetalKV failed: %v", err)
@@ -203,7 +184,6 @@ func TestMetalKVCacheRestoration(t *testing.T) {
 		cm := ctxmmu.NewCheckpointManager(mmu, pool, forkMgr, nil)
 		restorer := ctxmmu.NewMetalKVRestorer(cm, forkMgr, nil, pool, mmu)
 
-		// 1. Empty session ID
 		if _, err := restorer.RestoreMetalKV(""); !errors.Is(err, ctxmmu.ErrEmptySessionID) {
 			t.Fatalf("expected ErrEmptySessionID, got %v", err)
 		}
@@ -211,12 +191,10 @@ func TestMetalKVCacheRestoration(t *testing.T) {
 			t.Fatalf("expected ErrEmptySessionID, got %v", err)
 		}
 
-		// 2. Unknown session
 		if _, err := restorer.RestoreMetalKV("non-existent-session"); !errors.Is(err, ctxmmu.ErrCheckpointNotFound) {
 			t.Fatalf("expected ErrCheckpointNotFound, got %v", err)
 		}
 
-		// 3. Expired checkpoint
 		expiredID := "opencode-expired-sess"
 		_ = pool.Reserve(expiredID, 64)
 		_ = pool.Commit(expiredID, 64)
@@ -237,7 +215,6 @@ func TestMetalKVCacheRestoration(t *testing.T) {
 			t.Fatalf("expected ErrCheckpointExpired, got %v", err)
 		}
 
-		// 4. Double restore
 		freshID := "opencode-fresh-sess"
 		_ = pool.Reserve(freshID, 64)
 		_ = pool.Commit(freshID, 64)
@@ -277,7 +254,6 @@ func TestMetalKVCacheRestoration(t *testing.T) {
 				_ = pool.Reserve(sid, tokCount)
 				_ = pool.Commit(sid, tokCount)
 
-				// Real COW-backed pages: pool counters alone are not state authority (fak#12600).
 				if appErr := cowTable.AppendTokens(sid, cowFixtureTokens(tokCount)); appErr != nil {
 					t.Errorf("worker %d COW append failed: %v", workerID, appErr)
 					return
@@ -378,9 +354,6 @@ func TestMetalKVCacheRestoration(t *testing.T) {
 	})
 }
 
-// forkFixtureTokens and cowFixtureTokens give a fixture session real token identity
-// in a state owner. SharedTokenPool accounting is capacity only, so a session that
-// is checkpointable must own actual token IDs and KV pages (fak#12600).
 func forkFixtureTokens(n int) []int32 {
 	tokens := make([]int32, n)
 	for i := range tokens {

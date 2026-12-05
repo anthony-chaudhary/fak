@@ -13,8 +13,6 @@ func TestMiniMaxPublishedConfigArrayCompatibility(t *testing.T) {
 	}
 }
 
-// Source data: MiniMaxAI/MiniMax-M3.1-Flash config.json at
-
 const minimaxM31PublishedConfig = `{
   "architectures": [
     "MiniMaxM3SparseForConditionalGeneration"

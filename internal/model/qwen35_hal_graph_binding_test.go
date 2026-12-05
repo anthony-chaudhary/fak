@@ -10,8 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Actual owner/COW and binding code, CPU buffers only. No GDN or graph operation
-// is implemented by the embedded nil interface, and the fixture never calls it.
 type graphBindingTestBackend struct {
 	compute.Backend
 	Qwen35GDNBackend
@@ -45,7 +43,6 @@ func graphBindingFixture(t *testing.T) (*Session, *graphBindingTestBackend) {
 	kv := b.Backend.NewKV(compute.KVConfig{NumLayers: 1, NumKVHeads: 1, HeadDim: 2})
 	s := &Session{M: &Model{Cfg: cfg}, Backend: b, halKV: kv, qwen35HAL: q}
 	t.Cleanup(func() {
-		// On a bounded stall failure, do not wait again on a stranded worker's locks.
 		if !b.domain.TryLock() {
 			return
 		}
@@ -134,8 +131,6 @@ func TestQwen35GraphOwnerBinding(t *testing.T) {
 		binding := graphBindingCapture(t, s)
 		defer func() { s.Backend = b }()
 		s.Backend = (*graphBindingTestBackend)(nil)
-		// ForwardExecutionOwner on this receiver dereferences b.domain. The guard
-		// must refuse it before invocation, even though the existing scope is live.
 		if qwen35GraphLiveDomain(s) != nil {
 			t.Fatal("typed-nil selector retained a live domain")
 		}
@@ -199,8 +194,6 @@ func TestQwen35GraphOwnerBinding(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		// Prime old epochs to one. A real COW replacement starts at zero and its
-		// first callback advances to one, so epoch inequality cannot mask selection.
 		mutateSequence()
 		before := graphBindingCapture(t, s)
 		unobserved := graphBindingCapture(t, s)
@@ -226,8 +219,6 @@ func TestQwen35GraphOwnerBinding(t *testing.T) {
 				t.Fatal("actual COW did not isolate selection while preserving equal healthy epochs and live snapshot state")
 			}
 		}
-		// No failed validation touched this receipt while sharing was active.
-		// Its first mismatch is the old owner still selected by the live snapshot.
 		if unobserved.matchesOwned(s) {
 			t.Fatal("old live snapshot satisfied current owner selection")
 		}
@@ -343,9 +334,6 @@ func TestQwen35GraphOwnerBinding(t *testing.T) {
 	})
 }
 
-// The normal-return flag distinguishes Goexit and legacy panic(nil) without
-// recovering them inside production code. Every timeout is bounded; done closes
-// after all production defers and the outer execution scope have unwound.
 // fak-test:runtime fast est=150ms lane=default
 func TestQwen35GraphMutationFailureEpochs(t *testing.T) {
 	t.Setenv("GODEBUG", "panicnil=1")

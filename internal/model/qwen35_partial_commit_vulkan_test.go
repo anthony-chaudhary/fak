@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// TestVulkanQwen35PartialCommitMatchesOrdinaryWithoutTargetReplay is the
-// required-device counterpart to the injected-backend contract. Every proper
-// partial cut must retain the serial target's KV, recurrent state, lineage, and
-// next-token behavior without entering the ordinary full-model Step path.
 func TestVulkanQwen35PartialCommitMatchesOrdinaryWithoutTargetReplay(t *testing.T) {
 	backend, _ := requiredVulkanSequenceBackend(t)
 	m := NewSynthetic(qwen35HybridTestCfg())

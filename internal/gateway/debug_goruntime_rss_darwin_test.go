@@ -1,7 +1,5 @@
 //go:build darwin && cgo
 
-// Darwin+cgo host suite: CGO_ENABLED=1 go test ./internal/gateway -run '^TestDebugVarsDarwinRSS' -count=1.
-// Included by go test ./internal/gateway and go test ./... on Darwin with cgo.
 package gateway
 
 import (
@@ -29,7 +27,6 @@ func TestDebugVarsDarwinRSSMatchesCurrentResidentSet(t *testing.T) {
 	srv := newTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
-	// Warm the handler and HTTP connection before measuring their RSS overhead.
 	for range 3 {
 		getDebugVarsRaw(t, ts.URL)
 	}
@@ -45,9 +42,6 @@ func TestDebugVarsDarwinRSSMatchesCurrentResidentSet(t *testing.T) {
 			t.Fatalf("current RSS unavailable: native before=%d/%v after=%d/%v route=%+v reasons=%+v", before, beforeOK, after, afterOK, rss, vars.Runtime.GoRuntime.Unavailable)
 		}
 		low, high := min(before, after), max(before, after)
-		// The route sample lies between these native reads. A fixed 2MiB margin
-		// allows warmed JSON/HTTP bookkeeping and page faults during the scrape;
-		// it is small relative to the 32MiB resident-page witness below.
 		const scrapeMargin = 2 << 20
 		if (rss.V < low && low-rss.V > scrapeMargin) || (rss.V > high && rss.V-high > scrapeMargin) {
 			t.Fatalf("route RSS=%d, want current native RSS bracket [%d,%d] +/- %d bytes", rss.V, low, high, scrapeMargin)
@@ -88,8 +82,6 @@ func TestDebugVarsDarwinRSSMatchesCurrentResidentSet(t *testing.T) {
 	mapping = nil
 	after := readRoute()
 	t.Logf("/debug/vars current resident RSS bytes: before=%d touched=%d reclaimed=%d", before, during, after)
-	// Unlike current RSS, a high-water counter cannot fall after munmap. The
-	// native brackets also pin this field to resident RSS, not phys_footprint.
 	if after > during || during-after < mappingBytes/2 {
 		t.Fatalf("released %d bytes: route RSS during=%d after=%d, want decline >= %d", mappingBytes, during, after, mappingBytes/2)
 	}
@@ -100,8 +92,6 @@ const darwinRSSRouteFixtureEnv = "FAK_TEST_DARWIN_RSS_ROUTE_FIXTURE"
 // fak-test:runtime fast est=300ms lane=default
 func TestDebugVarsDarwinRSSUsesCurrentSampleAndNamesFailure(t *testing.T) {
 	if os.Getenv(darwinRSSRouteFixtureEnv) != "1" {
-		// The collector is process-global. A fresh test process keeps the injected
-		// reader hermetic even if other route tests gain parallel execution later.
 		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestDebugVarsDarwinRSSUsesCurrentSampleAndNamesFailure$", "-test.count=1", "-test.v")
@@ -122,7 +112,6 @@ func TestDebugVarsDarwinRSSUsesCurrentSampleAndNamesFailure(t *testing.T) {
 		case 2:
 			return 8 << 20, true
 		default:
-			// A failed reader's nonzero output must not leak into the receipt.
 			return 12345, false
 		}
 	}))

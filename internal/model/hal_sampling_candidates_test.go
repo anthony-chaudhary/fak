@@ -11,8 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Host spy, not a device producer or physical-transfer witness. It exercises the
-// real Session step/output/recycle/continuation boundaries with CPU execution.
 type samplingSessionProbe struct {
 	compute.Backend
 	owner                         sync.Mutex
@@ -95,8 +93,6 @@ func TestStepSamplingCandidatesOwnsOutputUntilConsumed(t *testing.T) {
 			assertSameF32(t, "candidate refusal", want, full)
 		}
 	}
-	// The compact output seam must keep token/tokenGreedy's topology refusal,
-	// before it forwards a model or calls the candidate producer.
 	m.Cfg.BlockTopology = PostNorm
 	calls, positions := b.calls, s.halKV.Len()
 	var topologyPanic any

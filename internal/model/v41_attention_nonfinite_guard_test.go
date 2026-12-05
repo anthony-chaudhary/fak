@@ -1,34 +1,5 @@
 package model
 
-// v41_attention_nonfinite_guard_test.go - the permanent RED->GREEN regression
-// for fak#13290: the layer-36 non-finite compressed/sparse attention output.
-//
-// Physical failure (strix3, trunk 193c17360):
-//
-//	panic: model: V4.1 forward stage attention layer=36:
-//	  model: V4.1 grouped output non-finite value element 0
-//
-// The historical assembly treated ratio-one source 20 as producing no shared
-// KV and sent layer 36 through the per-position sink. The ratio-one assembly now
-// contracts source 20's compressed rows with the layer's window; the plan
-// witness below proves topology only. At the time of the failure, both
-// V41SparseAttentionSink and V41AttentionCompressedForward validated every
-// INPUT was finite but never guarded their OUTPUT: with HeadDim=512 a finite
-// per-element magnitude above ~8.15e17 overflows the 512-term `dot += q*kv`
-// accumulation to +Inf; `dot*Softmax` stays +Inf and becomes maxScore=+Inf;
-// exp32(dot*Softmax-maxScore) = exp32(Inf-Inf) = exp32(NaN) = NaN; `sum` becomes
-// NaN (the `sum == 0` guard does not fire on NaN); weight=NaN/NaN=NaN poisons
-// the head row; and the failure then surfaced MISLEADINGLY as a downstream
-// V41GroupedOutputProjection "non-finite value element 0" refusal - naming the
-// wrong producer.
-//
-// POST-FIX WITNESS. These tests assert the new fail-closed behavior: the
-// contraction itself refuses with an error that NAMES the true producing stage
-// (score accumulate / softmax denominator / weighted value accumulate), the
-// position, head and offending element. The "finite inputs still match the
-// scalar oracle" sub-tests pin that the guard is purely additive and does NOT
-// perturb finite-input arithmetic.
-
 import (
 	"errors"
 	"math"
@@ -36,14 +7,10 @@ import (
 	"testing"
 )
 
-// v41NonFiniteTestScale is the model's real attention scale at HeadDim=512.
 func v41NonFiniteTestScale(headDim int) float32 {
 	return float32(1.0 / math.Sqrt(float64(headDim)))
 }
 
-// TestV41Layer36RealScheduleBranch witnesses the published layer-36 topology:
-// a ratio-one reader of KV source 20, with its own index selection. This is a
-// pure plan witness of the topology the ratio-one forward assembly executes.
 func TestV41Layer36RealScheduleBranch(t *testing.T) {
 	_, cfg := readDeepSeekV41Config(t)
 	roles := v41AttentionRoles(cfg)
@@ -64,7 +31,6 @@ func TestV41Layer36RealScheduleBranch(t *testing.T) {
 	if !indexSourceAt(cfg.DeepSeekV41, 36) {
 		t.Fatal("layer 36 must itself be an index source")
 	}
-	// The source also declares ratio one: one compressed row per token.
 	if srcRatio := v41CompressRatioAt(cfg, plan.KVSourceLayer); srcRatio != 1 {
 		t.Fatalf("layer %d ratio = %d, want the published ratio-one source",
 			plan.KVSourceLayer, srcRatio)
@@ -72,9 +38,6 @@ func TestV41Layer36RealScheduleBranch(t *testing.T) {
 	t.Log("layer 36 resolves ratio-one source/reader topology")
 }
 
-// TestV41AttentionCompressedNonFiniteGuard is the symmetric RED->GREEN witness
-// for the standalone compressed contraction (the twin latent hole). It does
-// not qualify layer 36 for forward execution.
 func TestV41AttentionCompressedNonFiniteGuard(t *testing.T) {
 	const (
 		heads   = 64
@@ -121,9 +84,6 @@ func TestV41AttentionCompressedNonFiniteGuard(t *testing.T) {
 	t.Logf("GREEN compressed refusal: %v", err)
 }
 
-// TestV41AttentionCompressedFiniteMatchesOracle pins that the guard does not
-// perturb the finite compressed path; it reuses the independent scalar oracle
-// established in v41_attention_test.go.
 func TestV41AttentionCompressedFiniteMatchesOracle(t *testing.T) {
 	const (
 		ratio  = 2

@@ -95,8 +95,6 @@ func TestExpertOwnerRetirementPreservesIncompleteClose(t *testing.T) {
 							m.sharedExpertRings = map[compute.Backend]*SharedExpertRing{be: sh}
 						case "v4":
 							ring = newPagedRing(be, 16)
-							// Exercise the real runtime Close and paged Free loop without
-							// opening a checkpoint file or constructing a full V4 model.
 							rt := &v4ExpertRuntime{ring: ring, experts: &v4ShardedExpertSource{}, hashes: &v4HashRouterSource{}}
 							m.v4ExpertOwners = map[compute.Backend]*v4ExpertOwner{be: {m: m, be: be, build: &v4LiveExpert{runtime: rt}}}
 						}
@@ -154,8 +152,6 @@ func TestExpertOwnerRetirementPreservesIncompleteClose(t *testing.T) {
 						if len(m.sharedExpertRings) != 0 || len(m.v4ExpertOwners) != 0 {
 							t.Fatal("model retained its detached owner registry")
 						}
-						// The model's Once and detached registry forbid retries after an
-						// unknown fault. This does not change direct SharedExpertRing.Close.
 						repeated := m.CloseWeights()
 						if failed {
 							if repeated == nil || reflect.TypeOf(repeated).String() != "*model.ModelWeightRetirementIncompleteError" {

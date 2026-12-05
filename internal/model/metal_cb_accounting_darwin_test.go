@@ -8,17 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 )
 
-// TestQwen35FusedDecodeBlockOneCommandBufferPerLayer is the command-buffer
-// regression for the W1 keystone: the fused linear-attention decode block — the
-// GDN in-projections, convolution, recurrence, gated norm, output projection, and
-// the whole SwiGLU MLP — must reach Metal as EXACTLY ONE command buffer, and its
-// hidden output must stay numerically equivalent to the historical host
-// blockStep/linearAttnStep decomposition within the documented GPU float band.
-//
-// The historical per-layer path issues its projections, GDN recurrence, and MLP as
-// separate submit/sync round trips (the ~5-8 command buffers per layer the ~225/260
-// per-token count was built from). Asserting CommandBuffers==1 here is what pins
-// the collapse: if any sub-operation regresses to its own commit/wait, this fires.
 func TestQwen35FusedDecodeBlockOneCommandBufferPerLayer(t *testing.T) {
 	f := newQwen35DecodeBlockFixture(t)
 	defer f.close()
@@ -47,14 +36,9 @@ func TestQwen35FusedDecodeBlockOneCommandBufferPerLayer(t *testing.T) {
 	if receipt.Encoders <= 1 {
 		t.Fatalf("fused block encoders=%d, want many dispatches inside one command buffer", receipt.Encoders)
 	}
-	// The whole-layer fusion must still reproduce the host decomposition.
 	assertQwen35DecodeBlockParity(t, "fused block hidden", want, got)
 }
 
-// TestQwen35MetalCommandBufferAccountingCountsGraph verifies the Session hook the
-// decode lever is measured through records a fused decode graph as one command
-// buffer, so a test can assert a per-token total from real execution rather than
-// from a self-report.
 func TestQwen35MetalCommandBufferAccountingCountsGraph(t *testing.T) {
 	s := &Session{}
 	s.ResetMetalCommandBuffers()

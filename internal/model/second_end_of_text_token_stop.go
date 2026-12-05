@@ -12,8 +12,6 @@ const (
 	EOTActionHardStop
 )
 
-// SecondEOTStopTracker tracks end-of-text tokens during generation so that
-// the first EOT token is allowed per state, and the second EOT triggers a hard stop.
 type SecondEOTStopTracker struct {
 	eotTokens map[int]bool
 	seenCount int

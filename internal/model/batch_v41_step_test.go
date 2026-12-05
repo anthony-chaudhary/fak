@@ -109,8 +109,6 @@ func (f v41BatchFixture) receipt(t *testing.T, got V41BatchResult, rows int) {
 	}
 }
 
-// This is a caller/CPU-reference witness, not Vulkan or serving qualification.
-// The runtime estimate is unmeasured until the bounded witness is authorized.
 // fak-test:runtime medium est=5s lane=default
 func TestV41BatchStep(t *testing.T) {
 	t.Setenv(v41StepBatchEnv, "1")
@@ -359,8 +357,6 @@ func TestV41BatchStep(t *testing.T) {
 	})
 }
 
-// A public Close on an admitted Session must wait for the actual result-bearing
-// entrypoint, including selected teardown; the owner is the backend domain.
 // fak-test:runtime medium est=1s lane=default
 func TestV41BatchStepCloseWaiter(t *testing.T) {
 	t.Setenv(v41StepBatchEnv, "1")

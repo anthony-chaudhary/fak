@@ -8,8 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// CPU orchestration witness. Quantized math is the scalar reference inside
-// the fake tile; no shader or physical throughput result is implied.
 type v41ExpertDownTileWitness struct {
 	*v41ExpertTileWitness
 	downTiles         bool

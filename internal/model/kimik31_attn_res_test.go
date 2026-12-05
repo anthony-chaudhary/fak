@@ -1,13 +1,5 @@
 package model
 
-// kimik31_attn_res_test.go — parity + contract tests for the K3.1
-// attention-residual bank (ticket 1611-kimi-k31, port leaf sglang-kimi-k31-2;
-// device-port plan Stage 3). The reference semantics are the file's own eager
-// transcription, aggregate_stream_torch in SGLang
-// python/sglang/srt/layers/attn_residual.py at a7d9f81ee2; these tests pin the
-// Go host forms against an independent float64 transcription of that function
-// plus the write-cursor / layer-0 short-circuit contract.
-//
 // fak-test:runtime fast est=10ms lane=default
 
 import (
@@ -16,9 +8,6 @@ import (
 	"testing"
 )
 
-// naiveAttnResMix is an independent float64 transcription of
-// aggregate_stream_torch: rows = bank[0..nvb) ++ prefix; normed = RMSNorm(rows);
-// scores = normed . scoreProjW; probs = softmax(scores); mixed = sum probs*rows.
 func naiveAttnResMix(bank [][]float64, prefix []float64, scoreProjW, scoreNormW []float64, eps float64) []float64 {
 	H := len(prefix)
 	rows := make([][]float64, 0, len(bank)+1)
@@ -61,8 +50,6 @@ func naiveAttnResMix(bank [][]float64, prefix []float64, scoreProjW, scoreNormW 
 	return out
 }
 
-// TestAttnResScoreMatchesReference pins the host mixture against the float64
-// transcription for a 2-token bank with 2 live snapshots.
 func TestAttnResScoreMatchesReference(t *testing.T) {
 	const H = 6
 	rng := rand.New(rand.NewSource(5))
@@ -82,7 +69,6 @@ func TestAttnResScoreMatchesReference(t *testing.T) {
 	for i := range prefix {
 		prefix[i] = float32(rng.Float64()*2 - 1)
 	}
-	// Write two snapshots.
 	for w := 0; w < 2; w++ {
 		snap := make([]float32, 2*H)
 		for i := range snap {
@@ -106,8 +92,6 @@ func TestAttnResScoreMatchesReference(t *testing.T) {
 	}
 }
 
-// TestAttnResZeroBankIsIdentity pins the reference's nvb==0 early return: with
-// nothing banked the mixture is the prefix unchanged.
 func TestAttnResZeroBankIsIdentity(t *testing.T) {
 	const H = 4
 	bank := NewKimiK31AttnResBank(1, H, 3)
@@ -120,8 +104,6 @@ func TestAttnResZeroBankIsIdentity(t *testing.T) {
 	}
 }
 
-// TestAttnResWriteAdvancesCursorAndBankRow pins the write contract: Write stores
-// the pre-attention prefix into row nvb and advances the cursor.
 func TestAttnResWriteAdvancesCursorAndBankRow(t *testing.T) {
 	const H = 3
 	bank := NewKimiK31AttnResBank(1, H, 2)
@@ -147,9 +129,6 @@ func TestAttnResWriteAdvancesCursorAndBankRow(t *testing.T) {
 	}
 }
 
-// TestAttnResAggregateAppliesOutNorm pins the normed aggregation point:
-// aggregate = RMSNorm(mix, outNormW), and the nvb==0 short circuit is
-// out_norm(prefix) (NOT the identity).
 func TestAttnResAggregateAppliesOutNorm(t *testing.T) {
 	const H = 4
 	bank := NewKimiK31AttnResBank(1, H, 2)
@@ -159,7 +138,6 @@ func TestAttnResAggregateAppliesOutNorm(t *testing.T) {
 	prefix := []float32{3, 3, 3, 3}
 
 	got := KimiK31AttnResAggregate(prefix, bank, scoreProjW, scoreNormW, outNormW, 1e-5)
-	// nvb=0 -> out_norm(prefix); with a constant vector of 3, rms = 3, so out = 1 each.
 	for h := range got {
 		if math.Abs(float64(got[h])-1.0) > 1e-5 {
 			t.Fatalf("nvb=0 aggregate dim %d = %v, want 1 (out_norm of the constant prefix)", h, got[h])
@@ -167,8 +145,6 @@ func TestAttnResAggregateAppliesOutNorm(t *testing.T) {
 	}
 }
 
-// TestAttnResBankFullPanics proves the bank fails closed rather than silently
-// dropping a snapshot.
 func TestAttnResBankFullPanics(t *testing.T) {
 	defer func() {
 		if recover() == nil {

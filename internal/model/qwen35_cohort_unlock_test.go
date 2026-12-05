@@ -1,10 +1,5 @@
 package model
 
-// qwen35_cohort_unlock_test.go — witness that qwen35CohortMutation releases every
-// HAL state lock it acquired when the forward callback exits abnormally. A panic
-// in fn used to skip the post-closure unlock, stranding q.mu so the scheduler's
-// cleanup path (Session.Close re-enters q.mu) deadlocked.
-
 import (
 	"errors"
 	"testing"
@@ -33,7 +28,6 @@ func TestQwen35CohortMutationReleasesLocksOnPanic(t *testing.T) {
 		s.qwen35HAL.mu.Unlock()
 	}
 
-	// Error exit: the callback's error is returned and the locks are released.
 	want := errors.New("forward failed")
 	if err := qwen35CohortMutation(nil, sessions, lanes, func() error { return want }); !errors.Is(err, want) {
 		t.Fatalf("err = %v, want %v", err, want)

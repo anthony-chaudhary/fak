@@ -8,13 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 )
 
-// TestQwen35WholeTokenDecodeMirrorHeadAndFlushParity holds the whole-token decode's
-// host-gap levers to the historical one-command-buffer, host-prefix, separate-LM-head
-// decode on the same session shape: the segmented commit, the in-graph LM head and the
-// decode KV mirror (seeded from the host prefill, caught up, regrown past its first
-// capacity and reseeded after a cache mutation) must all leave every step's logits and
-// the host KV cache unchanged.
-//
 // fak-test:runtime integration est=5s lane=default
 func TestQwen35WholeTokenDecodeMirrorHeadAndFlushParity(t *testing.T) {
 	if !metalgemm.Available() || metalgemm.DeviceName() == "" {
@@ -31,7 +24,6 @@ func TestQwen35WholeTokenDecodeMirrorHeadAndFlushParity(t *testing.T) {
 	for i := range prompt {
 		prompt[i] = (i*19 + 7) % cfg.VocabSize
 	}
-	// Past the first mirror capacity (need+256 rows) so the regrow path runs.
 	const steps = 300
 	const mutateAt = 150
 	ids := make([]int, steps)
@@ -60,8 +52,6 @@ func TestQwen35WholeTokenDecodeMirrorHeadAndFlushParity(t *testing.T) {
 		} else {
 			t.Setenv("FAK_QWEN35_WHOLE_TOKEN_FLUSH", "0")
 		}
-		// Persistent decode device KV stays off here: Session.PersistentDecodeDeviceKV
-		// defaults to false, the historical unset-env behavior (#13605 leaf A-cfg-int4).
 		s := m.NewSession()
 		s.Q4K, s.MetalQ4K = true, true
 		if err := s.EnableQwen35MetalGDNPreprojectedSequence(); err != nil {
@@ -74,7 +64,6 @@ func TestQwen35WholeTokenDecodeMirrorHeadAndFlushParity(t *testing.T) {
 		out := make([]stepRecord, steps)
 		for i, id := range ids {
 			if levers && i == mutateAt {
-				// A cache mutation the mirror cannot see row-by-row must force a reseed.
 				s.Cache.mutGen++
 			}
 			s.ResetMetalCommandBuffers()
@@ -101,14 +90,10 @@ func TestQwen35WholeTokenDecodeMirrorHeadAndFlushParity(t *testing.T) {
 		if w.CommandBuffers != 1 || w.DeviceKVAttentionLayers != 0 {
 			t.Fatalf("control step %d receipt=%+v, want the one-buffer host-prefix decode", i, w)
 		}
-		// The in-graph head adds exactly the logits row to the one terminal readback and
-		// leaves no separate head dispatch.
 		if g.CommandBuffers <= 1 || g.DeviceKVAttentionLayers != attnLayers || got[i].dispatchCBs != 0 || !g.CompletedWait ||
 			g.HostReadbackBytes != w.HostReadbackBytes+uint64(cfg.VocabSize)*4 {
 			t.Fatalf("candidate step %d receipt=%+v dispatch=%d, want segmented device-KV decode with the head in-graph", i, g, got[i].dispatchCBs)
 		}
-		// The control re-uploads the whole prefix every token; the mirror uploads it only
-		// on a (re)seed, which is the same bytes.
 		if w.HostUploadBytes < g.HostUploadBytes {
 			t.Fatalf("step %d host upload control=%d candidate=%d", i, w.HostUploadBytes, g.HostUploadBytes)
 		}
@@ -140,8 +125,6 @@ func TestQwen35WholeTokenDecodeMirrorHeadAndFlushParity(t *testing.T) {
 			t.Fatalf("host KV cache parity failed at layer %d", l)
 		}
 	}
-	// The mutation reseed and exactly one regrow re-upload the whole prefix; no other
-	// step uploads any KV row.
 	if len(fullReseeds) != 2 || fullReseeds[0] != mutateAt {
 		t.Fatalf("full-prefix reseed steps=%v, want [%d <regrow>]", fullReseeds, mutateAt)
 	}
@@ -149,7 +132,6 @@ func TestQwen35WholeTokenDecodeMirrorHeadAndFlushParity(t *testing.T) {
 	backend.mu.Lock()
 	reseeds, rows, capacity := backend.decodeKVReseeds, backend.decodeKVRows, backend.decodeKVCapacity
 	backend.mu.Unlock()
-	// Initial seed, the mutation reseed, and one regrow past need+256.
 	if reseeds != 3 || rows != candidate.Cache.Len() || capacity <= candidate.Cache.Len() {
 		t.Fatalf("decode mirror reseeds=%d rows=%d capacity=%d len=%d", reseeds, rows, capacity, candidate.Cache.Len())
 	}

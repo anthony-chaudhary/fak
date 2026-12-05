@@ -2,9 +2,6 @@ package model
 
 import "testing"
 
-// Width 1 is Draft's greedy chain; a wider tree keeps that chain's first token
-// as its best root, orders every parent before its children and honours the
-// node budget.
 func TestInkling2DSparkDraftTreeMatchesReference(t *testing.T) {
 	features := inkling2DSparkTestFeatures(9, 3, 16, 1)
 	draft := func() *Inkling2DSparkDraft {

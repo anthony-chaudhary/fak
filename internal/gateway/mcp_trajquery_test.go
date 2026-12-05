@@ -7,13 +7,6 @@ import (
 	"testing"
 )
 
-// mcp_trajquery_test.go is the contract test for the fak_trajquery MCP tool (#3550):
-// it is discoverable in tools/list, its inputSchema advertises the scoped View schema
-// (columns + enum literals), and it routes the SAME validate -> rewrite -> execute scope
-// enforcement the CLI runs — a scoped query executes, and every escape (base target,
-// hidden column, out-of-enum WHERE value) is refused as data, never leaked rows.
-
-// scopedTrajView is the operator-published view the round-trip tests query through.
 func scopedTrajView() map[string]any {
 	return map[string]any{
 		"name":    "myturns",
@@ -23,13 +16,10 @@ func scopedTrajView() map[string]any {
 			"role":   {"agent", "user", "system"},
 			"status": {"ok", "error"},
 		},
-		// role != 'system' is ANDed into every query and cannot be removed by the caller.
 		"scope": []map[string]any{{"field": "role", "op": "!=", "value": "system"}},
 	}
 }
 
-// trajCorpus is the trajectory corpus. `secret` is a hidden column (not allowlisted); the
-// system row must be excluded by the non-removable scope.
 func trajCorpus() []map[string]any {
 	return []map[string]any{
 		{"id": "1", "role": "agent", "status": "ok", "secret": "x"},
@@ -39,7 +29,6 @@ func trajCorpus() []map[string]any {
 }
 
 func TestMCPTrajQueryToolAdvertisesScopedViewSchema(t *testing.T) {
-	// The descriptor is present in the live tool list...
 	found := false
 	for _, td := range toolDescriptors() {
 		if td["name"] == "fak_trajquery" {
@@ -50,7 +39,6 @@ func TestMCPTrajQueryToolAdvertisesScopedViewSchema(t *testing.T) {
 		t.Fatalf("fak_trajquery missing from toolDescriptors()")
 	}
 
-	// ...its description states the scoped-view contract...
 	desc, _ := trajqueryToolDescriptor()["description"].(string)
 	for _, want := range []string{"columns", "enums", "scope escape", "scoped view"} {
 		if !strings.Contains(strings.ToLower(desc), want) {
@@ -58,8 +46,6 @@ func TestMCPTrajQueryToolAdvertisesScopedViewSchema(t *testing.T) {
 		}
 	}
 
-	// ...and its inputSchema advertises the View's columns + enum literals so a client can
-	// build a legal query without probing.
 	schema, _ := trajqueryToolDescriptor()["inputSchema"].(json.RawMessage)
 	var parsed struct {
 		Properties struct {
@@ -99,7 +85,6 @@ func TestMCPTrajQueryScopedQueryExecutes(t *testing.T) {
 	if !resp.Valid {
 		t.Fatalf("scoped query refused: %v", resp.Violations)
 	}
-	// Two ok rows survive; the system row is dropped by the non-removable scope.
 	if len(resp.Rows) != 2 {
 		t.Fatalf("got %d rows, want 2: %+v", len(resp.Rows), resp.Rows)
 	}
@@ -111,11 +96,9 @@ func TestMCPTrajQueryScopedQueryExecutes(t *testing.T) {
 			t.Fatalf("projected row missing id: %+v", r)
 		}
 	}
-	// The scope-enforced rewritten query is echoed for audit and carries the scope.
 	if !strings.Contains(resp.Rewritten, "role != 'system'") {
 		t.Fatalf("rewritten query dropped the scope: %q", resp.Rewritten)
 	}
-	// The schema is echoed back so the caller always sees what bounded the query.
 	if got := resp.Schema.Columns; strings.Join(got, ",") != "id,role,status" {
 		t.Fatalf("echoed schema columns = %v, want [id role status]", got)
 	}
@@ -158,8 +141,6 @@ func TestMCPTrajQueryRefusesScopeEscapes(t *testing.T) {
 
 func TestMCPTrajQueryEnumLiteralUnderLikeIsAllowed(t *testing.T) {
 	srv := newTestServer(t)
-	// A LIKE whose value is a FULL declared literal is legal (documents-the-value use),
-	// while a partial substring probe (the previous test) is refused.
 	resp := callMCPTool[TrajQueryResponse](t, srv, "fak_trajquery", map[string]any{
 		"view":   scopedTrajView(),
 		"sql":    "SELECT id FROM myturns WHERE status LIKE 'ok'",

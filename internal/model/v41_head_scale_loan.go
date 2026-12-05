@@ -7,17 +7,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// SetV41HeadScaleLoan declares the runtime head-to-scale continuation opt-in.
-// Configure it before creating sessions; undeclared configuration remains off.
 func (c *Config) SetV41HeadScaleLoan(on bool) { c.EnableV41HeadScaleLoan = on }
 
-// v41TryHeadScaleLoan is an opt-in, synchronous single-row Step composition.
-// Both ordinary host reads remain. Projection owns every transient until the
-// continuation returns; only the duplicate vocabulary-row upload disappears.
-// No tensor or continuation is stored in Session state or returned to callers.
-// The head timer excludes scale/read/postprocessing and scale-result retirement;
-// its original deferred projection note still follows input/head retirement.
-// Custom clock callbacks decline composition to preserve their call boundary.
 func (m *Model) v41TryHeadScaleLoan(st *v41ForwardState, projection *v41ProjectionRouteBinding, input []float32, cfg Config) (raw, scaled []float32, selected bool, cause error) {
 	if !cfg.EnableV41HeadScaleLoan || st == nil || st.dsparkCapture != nil || projection == nil || m == nil || m.lora != nil || m.prism != nil || v41ActivationTraceEnvPath() != "" {
 		return
@@ -43,8 +34,6 @@ func (m *Model) v41TryHeadScaleLoan(st *v41ForwardState, projection *v41Projecti
 	if !valid() {
 		return
 	}
-	// A custom clock is an observable callback at the ordinary projection
-	// boundary. Preserve that boundary by declining this experimental loan.
 	if ledger := v41ExpertFaultLedgerOf(m, false); ledger != nil {
 		ledger.mu.Lock()
 		customClock := ledger.nowNanos != nil
@@ -102,9 +91,6 @@ func (m *Model) v41TryHeadScaleLoan(st *v41ForwardState, projection *v41Projecti
 			c.cause = errV41LogitScaleResult
 			return
 		}
-		// The projection loan registers the fresh scale output immediately.
-		// Detach and retire only that tail here, inside the timed continuation;
-		// the projection remains sole owner of its input and head output.
 		defer func() {
 			if len(loan.owned) > 2 {
 				tail := &v41ProjectionLoan{backend: backend, owned: loan.owned[2:]}

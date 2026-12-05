@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-// Frozen copy of prefillBatchedQ: fresh gate/up/down outputs per layer,
-// preserving request-local normalization and attention panel reuse.
 func (s *Session) prefillFreshFFNReference(ids []int) []float32 {
 	dispatchWorkers := currentWorkerCount()
 	m, cfg := s.M, s.M.Cfg
@@ -24,9 +22,6 @@ func (s *Session) prefillFreshFFNReference(ids []int) []float32 {
 	P := len(ids)
 	base := s.Cache.Len()
 
-	// legacy reconstructs the pre-optimization prefill (legacy per-element GEMM + serial
-	// SwiGLU + naive single-accumulator attention dot) so FAK_QGEMM=legacy gives a clean
-	// same-environment before/after A/B of the whole prefill, not just the GEMM kernel.
 	legacy := qgemmMode == qgemmModeLegacy
 	scoreDot := fdot
 	if legacy {
@@ -52,9 +47,6 @@ func (s *Session) prefillFreshFFNReference(ids []int) []float32 {
 		toc(&tGemm, t)
 		return r
 	}
-	// One reused scratch panel for all 4×NumLayers activation quantizations: each panel is
-	// fully consumed before the next is built (q/k/v → o → gate/up → down), so a single
-	// buffer is safe and avoids ~120 large allocations per prefill.
 	scratch := &q8Panel{}
 	qz := func(X []float32, P, width int) *q8Panel {
 		t := tic()
@@ -76,18 +68,12 @@ func (s *Session) prefillFreshFFNReference(ids []int) []float32 {
 		cosP[t], sinP[t] = ropeRow(cfg, base+t)
 	}
 
-	// Normalization consumers finish synchronously before the next norm stage.
-	// Every row is overwritten, so one request-local panel serves both stages.
 	normPanel := make([]float32, P*H)
-	// Attention and projection consumers finish before the next layer reuses this panel.
 	attnOut := make([]float32, P*nH*hd)
 	for l := 0; l < cfg.NumLayers; l++ {
 		lp := func(str string) string { return layerName(l, str) }
 		ql := m.q8Layer(l)
 
-		// q8PrefillNeedsTokenLoop (kv.go:825) has no LayerNorm term, so a quantized PreNorm
-		// LayerNorm family prefills HERE while decoding through the bias-aware blockStep. The
-		// learned input_layernorm.bias must therefore ride along; rmsnormCfg hard-passes nil.
 		Xn := normPanel
 		parFor(P, dispatchWorkers, func(lo, hi int) {
 			wIn := m.tensor(lp("input_layernorm.weight"))
@@ -110,9 +96,6 @@ func (s *Session) prefillFreshFFNReference(ids []int) []float32 {
 			m.applyLayerQKNorm(l, Q[t*nH*hd:(t+1)*nH*hd], K[t*w:(t+1)*w])
 		}
 
-		// Stash raw (pre-RoPE, post-qk-norm) K straight into the cache, THEN RoPE K in place — this is the
-		// same bytes the old `Kraw := append(nil, K...)` temp captured, without the extra
-		// 196KB alloc+copy per layer (~5.9MB/prefill of GC churn the "rest" phase paid for).
 		s.Cache.Kraw[l] = append(s.Cache.Kraw[l], K...)
 		parFor(P, dispatchWorkers, func(lo, hi int) {
 			for t := lo; t < hi; t++ {
@@ -124,7 +107,6 @@ func (s *Session) prefillFreshFFNReference(ids []int) []float32 {
 		s.Cache.V[l] = append(s.Cache.V[l], V...)
 		Kl, Vl := s.Cache.K[l], s.Cache.V[l]
 
-		// Attention accumulates values, so discard the previous layer output.
 		clear(attnOut)
 		tA := tic()
 		attnPrefillInto(attnOut, Q, Kl, Vl, P, base, nH, hd, w, grp, cfg.windowForLayer(l), l, scale, attnCap, scoreDot, s.M.attnObs)
@@ -193,9 +175,6 @@ func (s *Session) prefillFreshFFNReference(ids []int) []float32 {
 			P, ms(total), ms(tGemm), ms(tAttn), ms(tQuant), ms(rest))
 	}
 	last := X[(P-1)*H : P*H]
-	// finalNorm, not a hand-rolled normCfg: it is the ONE place the final-norm weight, its
-	// optional bias, and eps are bound together, so this lane cannot drift from the per-token
-	// path again the way the hard-coded nil bias here did.
 	return m.finalNorm(last)
 }
 
@@ -269,10 +248,6 @@ func TestQ8FFNPanelReuseExactAndAllocation(t *testing.T) {
 			before, after := measure(true), measure(false)
 			t.Logf("engine=fak-native CPU mode=%s workers=%d before=%d after=%d B/op exact=%t chunks=9,3,5", mode, workers, before, after, exactOutputs)
 			expectedSaving := int64((cfg.NumLayers - 1) * len(ids) * (2*cfg.IntermediateSize + cfg.HiddenSize) * 4)
-			// Benchmark byte totals include unrelated runtime allocations and truncate
-			// independently averaged B/op. Require 90% of the removed panel bytes,
-			// not an exact lower bound that can fail on a one-byte rounding difference.
-			// The original fresh-panel path saves approximately zero and must fail.
 			minimumSaving := expectedSaving * 9 / 10
 			if before-after < minimumSaving {
 				t.Errorf("missing FFN gate/up/down panel savings: %d -> %d B/op; saved=%d minimum=%d", before, after, before-after, minimumSaving)

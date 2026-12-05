@@ -38,7 +38,6 @@ func TestQ8SIMDTailsMatchCellReferenceWithoutMutatingInputs(t *testing.T) {
 				got[i] = float32(math.NaN())
 			}
 			if wide {
-				// Ordinary dispatcher plus IntoMany's shared remainder helper.
 				qGemm8IntoMany(qp, qgemm8Target{qt: qt, Y: got})
 			} else {
 				qGemm8avx2Into(qt, qp, got)
@@ -56,7 +55,6 @@ func TestQ8SIMDTailsMatchCellReferenceWithoutMutatingInputs(t *testing.T) {
 			}
 		}
 	}
-	// Unsupported geometry must decline without writing any output.
 	qt := &q8Tensor{out: 1, in: 0, nblk: 0}
 	qp := &q8Panel{P: 1}
 	y := []float32{123}

@@ -9,13 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 )
 
-// TestQwen35MetalResidentSmallPromptPrefillMatchesTokenLoop is the GPU half of the #13694
-// small-P gate: on the resident-Q4_K Metal session a fresh 2..15-token prompt now takes the
-// batched hybrid prefill (one batched dispatch per projection group, no token loop) and must
-// match the CPU per-token decode loop's greedy token, logits (cos>=0.999, the
-// TestMetalQ4KPrefillMatchesCPU bar) and cache length. The observed Q4_K route must name a
-// Metal GEMM, not the token loop. The CPU reference uses its own model because the GPU
-// session's single-residency upload may free the model's raw q4_k bytes.
 // fak-test:runtime medium est=20s lane=default
 func TestQwen35MetalResidentSmallPromptPrefillMatchesTokenLoop(t *testing.T) {
 	if !metalgemm.Available() {

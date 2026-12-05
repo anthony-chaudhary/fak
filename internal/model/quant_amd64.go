@@ -4,15 +4,6 @@ package model
 
 import "os"
 
-// quant_amd64.go — the amd64 SIMD entry point for the Q8_0 inner product. This is the
-// change that turns the quantization byte-savings into actual speed: the scalar int8 dot
-// is compute-bound (Go emits per-byte sign-extend + scalar imul, ~2.5× slower than the f32
-// FMA path), so streaming 4× fewer weight bytes bought nothing until the dot itself goes
-// SIMD. The kernel is hand-written Go assembly (quant_amd64.s) — it ships in the same
-// static binary, no cgo, no FFI, no external process, so the in-kernel thesis is intact;
-// it is "pure Go" in the sense that matters (one binary, the kernel owns the math), just
-// not pure scalar. Falls back to qdot8scalar on any CPU without AVX2.
-
 //go:noescape
 func qdot8asm(qw, qx *int8, dw, dx *float32, nblk int) float32
 
@@ -41,10 +32,6 @@ const (
 	tierAVX512
 )
 
-// qtier is the resolved kernel tier. Feature detection uses CPUID + XGETBV (the OS must
-// have enabled the relevant vector state, else the instructions would #UD); no dependency
-// on golang.org/x/sys/cpu — this module is deliberately stdlib-only. FAK_QKERNEL pins the
-// tier ("scalar"|"avx2"|"avx512") for A/B measurement, capped at what the hardware has.
 var qtier = resolveTier()
 
 func resolveTier() int {
@@ -66,11 +53,6 @@ func resolveTier() int {
 	return tierScalar
 }
 
-// cpuFeatureBits returns the CPUID leaf-7 EBX feature bits, but only after confirming the OS
-// has enabled the XSAVE state selected by xcr0Mask (XMM/YMM for VEX-256, +opmask/ZMM for
-// AVX-512). ok is false when OSXSAVE is clear or any required XCR0 state bit is unset, so a
-// feature whose register state the OS never saves is reported absent. Shared probe of
-// detectAVX2 / detectAVX512, which differ only in the XCR0 mask and the feature-bit test.
 func cpuFeatureBits(xcr0Mask uint32) (uint32, bool) {
 	_, _, ecx1, _ := cpuid(1, 0)
 	const osxsave = 1 << 27
@@ -106,9 +88,6 @@ func detectAVX512() bool {
 	return ebx7&avx512f != 0 && ebx7&avx512bw != 0
 }
 
-// qdot8 dispatches to the resolved kernel tier. All three are bit-identical
-// (TestQdot8AsmMatchesScalar), so this dispatch changes only speed, never the quantized
-// path's numerics.
 func qdot8(qw []int8, dw []float32, qv q8Vec, nblk int) float32 {
 	if nblk > 0 {
 		switch qtier {
@@ -133,10 +112,6 @@ func extendQ8ToQ16(q []int8, q16 []int16, nblk int) {
 	extendQ8ToQ16Scalar(q, q16, nblk)
 }
 
-// qdot8GEMV is the decode matvec dot. The public qdot8 kernel remains bit-identical to
-// qdot8scalar for its tests; on AVX-512, GEMV uses the same deferred FMA lane reduction as
-// the batched Q8 GEMM, which is the faster llama.cpp-style reduction order already gated by
-// Q8 oracle-fidelity tests.
 func qdot8GEMV(qw []int8, dw []float32, qv q8Vec, nblk int) float32 {
 	if nblk > 0 && qtier == tierAVX512 && len(qv.q16) >= nblk*qBlk {
 		return qdot8gemv512q16(&qw[0], &qv.q16[0], &dw[0], &qv.d[0], nblk)
@@ -158,12 +133,6 @@ func qMatRowsRangeFast(qt *q8Tensor, qv q8Vec, y []float32, lo, hi int) bool {
 	return true
 }
 
-// q8DecodeKernel reports this host's resolved Q8_0 decode inner-kernel tier and whether the
-// FUSED fast decode GEMV (qMatRowsRangeFast) is the active path — the amd64 half of the
-// build-agnostic Q8DecodeKernel witness (#3176 Q1: is the AVX2/AVX-512 SIMD lane engaged, or
-// did decode fall back to the reference path?). fused is true only on AVX-512, the one tier
-// where qMatRowsRangeFast fires (the deferred-FMA qdot8gemv512q16 row kernel); AVX2 and scalar
-// run the per-row qdot8GEMV instead (AVX2 still SIMD, scalar the reference dot).
 func q8DecodeKernel() (kernel string, fused bool) {
 	switch qtier {
 	case tierAVX512:
@@ -175,43 +144,23 @@ func q8DecodeKernel() (kernel string, fused bool) {
 	}
 }
 
-// qgemm8tile512 computes a 5(row)×4(token) Q8_0 output tile with AVX-512BW, deferred
-// reduction (see quant_gemm.go). Weight row i, block b at qw + i*in + b*qBlk (scale dw +
-// i*nblk + b); token j, block b at qx + j*in + b*qBlk (scale dx + j*nblk + b); result
-// (row i, token j) written to dst + j*outStride + i (floats). Bit-identical to
-// qgemm8cell(...,16) — TestQGemm8AsmMatchesScalar pins it.
-//
-//go:noescape
 func qgemm8tile512(qw, qx *int8, dw, dx *float32, in, nblk, outStride int, dst *float32)
 
 //go:noescape
 func qgemm8tile512x1(qw, qx *int8, dw, dx *float32, in, nblk, outStride int, dst *float32)
 
-// qgemm8tile256 is the AVX2 sibling of qgemm8tile512: a 3(row)×2(token) register-blocked Q8
-// tile for hosts without AVX-512. Bit-identical to qgemm8cell(...,8) — TestQGemm8AVX2MatchesScalar
-// pins it. Same operand layout as qgemm8tile512 (see quant_amd64.s).
-//
-//go:noescape
 func qgemm8tile256(qw, qx *int8, dw, dx *float32, in, nblk, outStride int, dst *float32)
 
 const qgemmMR = 5    // full AVX-512 tile rows; tails use bounded SIMD scratch
 const qgemmMR256 = 3 // full AVX2 tile rows
 const qgemmNR256 = 2 // full AVX2 tile tokens
 
-// qGemm8 is the batched Q8_0 prefill GEMM dispatcher: register-blocked tiles
-// and bounded scratch-padded tails on AVX-512/AVX2, with the scalar reference
-// retained for unsupported tiers/shapes. Output is row-major [P, out], matching
-// the old qMatMulBatch.
 func qGemm8(qt *q8Tensor, qp *q8Panel) []float32 {
 	Y := make([]float32, qp.P*qt.out)
 	qGemm8Into(qt, qp, Y)
 	return Y
 }
 
-// qGemm8Into runs the Q8 GEMM into a caller-provided Y (len >= P*out), so the hot multi-user
-// decode step can reuse one output buffer per projection across steps instead of allocating
-// P*out floats every call (the per-step allocation/GC the batching doc names as a measured
-// gap-to-roofline component). Bit-identical to qGemm8 — only Y's backing memory changes.
 func qGemm8Into(qt *q8Tensor, qp *q8Panel, Y []float32) {
 	if qgemmMode == qgemmModeLegacy {
 		qGemm8legacyInto(qt, qp, Y)
@@ -221,14 +170,10 @@ func qGemm8Into(qt *q8Tensor, qp *q8Panel, Y []float32) {
 		return
 	}
 	if qtier == tierAVX2 {
-		// AVX2-only host (the EPYC-7742 CPU-server floor): the register-blocked AVX2 tile, with
-		// lanes=8 scalar-ref remainders so the whole path is bit-identical to qGemm8scalar(...,8).
 		qGemm8avx2Into(qt, qp, Y)
 		return
 	}
 	if qtier != tierAVX512 {
-		// Pure scalar (no AVX2): the portable reference (correct, slower). lanes=16 keeps the
-		// scalar fallback's numerics independent of which non-vector box runs it.
 		qGemm8scalarInto(qt, qp, 16, Y)
 		return
 	}
@@ -258,10 +203,6 @@ func qGemm8Into(qt *q8Tensor, qp *q8Panel, Y []float32) {
 	qGemm8avx512Remainder(qt, qp, Y, out, in, nblk, Pmain, nTiles)
 }
 
-// qGemm8avx512Remainder writes the remaining rows with the existing 1x4
-// kernel and the remaining token columns through scratch-padded SIMD tiles.
-// Each valid cell retains the lanes=16 reduction; unsupported shapes keep the
-// scalar reference. Called only after the bulk worker barrier has completed.
 func qGemm8avx512Remainder(qt *q8Tensor, qp *q8Panel, Y []float32, out, in, nblk, Pmain, nTiles int) {
 	P := qp.P
 	// Remainder rows (out % MR): the full four-token groups use the 1x4 tile.
@@ -278,14 +219,6 @@ func qGemm8avx512Remainder(qt *q8Tensor, qp *q8Panel, Y []float32, out, in, nblk
 	}
 }
 
-// qGemm8avx2Into runs the Q8 prefill GEMM with the AVX2 register-blocked tile (qgemm8tile256,
-// MR=3×NR=2) over the bulk and scratch-padded tails, retaining the lanes=8 scalar
-// reference for unsupported tail shapes. The whole path is Float32bits-identical to
-// qGemm8scalar(qt, qp, 8): every valid cell uses the same pinned tile reduction, so
-// the AVX2 host's prefill GEMM stops running the scalar reference (the #1127 CPU-server floor) while
-// staying on the same authoritative argmax-vs-f32 Q8 gate. Callable directly (not gated on the
-// resolved qtier) so it can be exercised on any AVX2-capable host; wired into qGemm8Into for
-// tierAVX2. Output row-major [P, out].
 func qGemm8avx2Into(qt *q8Tensor, qp *q8Panel, Y []float32) {
 	out, in, nblk, P := qt.out, qt.in, qt.nblk, qp.P
 	Pmain := P &^ (qgemmNR256 - 1) // full NR=2 groups; tail uses bounded padding
@@ -318,10 +251,6 @@ func qGemm8avx2Into(qt *q8Tensor, qp *q8Panel, Y []float32) {
 	}
 }
 
-// qGemm8IntoMany runs several GEMMs that share the same quantized activation panel under
-// one parallel launch. It preserves the exact qGemm8Into arithmetic and output layout for
-// each target; the win is avoiding repeated goroutine/barrier setup for q/k/v and gate/up
-// groups in batched decode.
 func qGemm8IntoMany(qp *q8Panel, targets ...qgemm8Target) {
 	if len(targets) == 0 {
 		return

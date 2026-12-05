@@ -86,9 +86,6 @@ func TestQwen35ResidentQKNormRejectsMissingBuffers(t *testing.T) {
 	}
 }
 
-// TestQwen35ResidentQKNormCUDAAcceptsUnfencedOutputs is hardware-required. A
-// non-CUDA build reports UNRUN by skipping; acceptance runs it with -tags cuda on
-// a registered device so RMSNorm returns genuine asynchronous CUDA tensors.
 // fak-test:runtime slow est=2s lane=hardware
 func TestQwen35ResidentQKNormCUDAAcceptsUnfencedOutputs(t *testing.T) {
 	be, ok := compute.Lookup("cuda")
@@ -132,7 +129,6 @@ func TestQwen35ResidentQKNormCUDAAcceptsUnfencedOutputs(t *testing.T) {
 		t.Fatalf("CUDA RMSNorm unexpectedly fenced before its same-stream consumer: q_ready=%t k_ready=%t", qNorm.Ready(), kNorm.Ready())
 	}
 
-	// Fence only after proving qwen35ResidentQKNorm accepted both live async results.
 	if got := be.Read(kNorm); len(got) != cfg.NumKVHeads*cfg.HeadDim {
 		t.Fatalf("fenced key result length=%d, want %d", len(got), cfg.NumKVHeads*cfg.HeadDim)
 	}

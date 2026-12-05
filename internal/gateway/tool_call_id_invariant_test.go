@@ -15,11 +15,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// The tool-call ID invariant across every wire (docs/notes/TOOL-CALL-ID-INVARIANT.md):
-// each emitted tool-call id is unique against the request transcript and within the
-// response. Each case replays one reused-id upstream on each wire for two turns; turn
-// two's request carries turn one's emitted id and its tool result.
-
 type toolCallIDUpstream int
 
 const (
@@ -30,7 +25,6 @@ const (
 
 const reusedToolUseID = "toolu_0123456789abcdef01234567"
 
-// toolCallIDPrior is the turn-one call and result the turn-two request replays.
 type toolCallIDPrior struct {
 	callID, args, result string
 }
@@ -39,7 +33,6 @@ type toolCallIDWire struct {
 	name   string
 	path   string
 	stream bool
-	// hasIDs is false for a wire that emits no call ids.
 	hasIDs bool
 	build  func(prior *toolCallIDPrior, stream bool) []byte
 	ids    func(t *testing.T, body io.Reader, stream bool) []string
@@ -61,8 +54,6 @@ func toolCallIDPlanner(kind toolCallIDUpstream, turns *int) *scriptedPlannerFunc
 			case upstreamReusedToolUse:
 				return toolCallIDCall(reusedToolUseID, args), nil
 			}
-			// Inkling-2 text markup with no structured calls: the planner lifts it the
-			// same way the served planner does, so the minted call_text_ ids flow through.
 			content := fmt.Sprintf(`<|message_model|>read_file<|content_invoke_tool_json|>{"name":"read_file","args":%s}<|end_message|>`, args)
 			msg := agent.LiftTextToolCalls(agent.Message{Role: agent.RoleAssistant, Content: content}, agent.NewOfferedTools(tools))
 			return &agent.Completion{Message: msg, FinishReason: "tool_calls"}, nil
@@ -79,7 +70,6 @@ func toolCallIDCall(id, args string) *agent.Completion {
 	}
 }
 
-// toolCallIDSSE returns the JSON object of every SSE data line in body.
 func toolCallIDSSE(t *testing.T, body io.Reader) []map[string]any {
 	t.Helper()
 	var out []map[string]any
@@ -140,7 +130,6 @@ func toolCallIDChatIDs(t *testing.T, body io.Reader, stream bool) []string {
 		}
 		return ids
 	}
-	// Streamed: the first non-empty id per tool-call index is the call's id.
 	byIndex := map[int]string{}
 	var order []int
 	for _, ev := range toolCallIDSSE(t, body) {
@@ -243,8 +232,6 @@ func toolCallIDAnthropicIDs(t *testing.T, body io.Reader, stream bool) []string 
 	return ids
 }
 
-// toolCallIDGeminiBody echoes the call id on functionCall and functionResponse, as a
-// Gemini client does once the model has supplied one.
 func toolCallIDGeminiBody(prior *toolCallIDPrior, _ bool) []byte {
 	contents := []map[string]any{{"role": "user", "parts": []map[string]any{{"text": "Read a file"}}}}
 	if prior != nil {
@@ -296,7 +283,6 @@ func toolCallIDWires() []toolCallIDWire {
 	}
 }
 
-// toolCallIDTurn posts one request on wire w and returns the emitted call ids.
 func toolCallIDTurn(t *testing.T, base string, w toolCallIDWire, prior *toolCallIDPrior) []string {
 	t.Helper()
 	resp, err := http.Post(base+w.path, "application/json", bytes.NewReader(w.build(prior, w.stream)))
@@ -348,9 +334,6 @@ func TestToolCallIDInvariantAcrossWires(t *testing.T) {
 	}
 }
 
-// TestFrontDoorRemintsReusedToolUseIDFromTranscript pins the Anthropic front door's
-// transcript check. The passthrough and planner stream arms render through
-// frontDoorToolCalls directly, so a reused toolu_ id must be re-minted there too.
 func TestFrontDoorRemintsReusedToolUseIDFromTranscript(t *testing.T) {
 	transcript := []agent.Message{{Role: agent.RoleAssistant, ToolCalls: []agent.ToolCall{{
 		ID: reusedToolUseID, Type: "function", Function: agent.Func{Name: "read_file", Arguments: "{}"},

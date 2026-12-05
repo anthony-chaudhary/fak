@@ -14,18 +14,12 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The packed tiles below execute the CPU reference. These counters witness the
-// reachable Session scheduler and real TCP protocol, never device throughput.
 type v41EPPrefillTestBackend struct {
 	*v41EPOwnerPanelBackend
 	scalarMatMuls int
 	expertWork    bool
 }
 
-// This expert-only recorder does not implement the unrelated ordinary BF16 or
-// grouped-output backend ownership contracts. Keep those full-forward seams
-// on their existing preselection host paths; advertise expert capabilities
-// only under the actual bound routed callback's Session execution ownership.
 func (b *v41EPPrefillTestBackend) SupportsV41BF16Publish(n int) bool {
 	return b.expertWork && n > 0
 }
@@ -138,10 +132,6 @@ func v41EPPrefillShard(full *Model, band TPShard) *Model {
 	return m
 }
 
-// One witness exercises actual Session.Prefill, PrefillNoLogits, suffix Prefill
-// and Step against the previous scalar-owner schedule on a real TCP group.
-// Duplicate slots carry different coefficients; 35 tokens cross the 32-token
-// bound with a short tail. Skew leaves the root and another owner empty.
 // fak-test:runtime medium est=10s lane=default
 func TestV41ExpertParallelPrefillPanelTCP(t *testing.T) {
 	t.Setenv(v41DeferredBF16PublishEnv, "1")
@@ -238,7 +228,6 @@ func TestV41ExpertParallelPrefillPanelTCP(t *testing.T) {
 								}
 								return prefill(l, p, x, scratch)
 							}
-							// The old full-forward owner loop is the independent oracle.
 							rows := make([][]float32, len(p))
 							for token := range p {
 								row, outcome, err := st.routedLayer(l, p[token], x[token])
@@ -436,9 +425,6 @@ func TestV41ExpertParallelPrefillPanelTCP(t *testing.T) {
 				if !errors.Is(err, ErrV41ExpertParallel) || rank == 2 && !errors.Is(err, failure) {
 					t.Fatalf("rank %d lost selected/terminal error: %v", rank, err)
 				}
-				// The failed owner finished the 32-row exchange before its next
-				// tile. Its socket abort may race a peer's deadline-clear/count
-				// step for that same round; remote accounting is not atomic.
 				minimum := test.rounds
 				if rank != 2 && minimum > 0 {
 					minimum--

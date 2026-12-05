@@ -20,8 +20,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/modelroute"
 )
 
-// simulatedLocalGPUBackend represents one local GPU serving process (1-8 GPUs on a node)
-// behind an OpenAI-compatible httptest.Server, tracking real prefix-KV LRU residency hits.
 type simulatedLocalGPUBackend struct {
 	name   string
 	server *httptest.Server
@@ -141,8 +139,6 @@ func TestKVAwareFleetRoutingLiveReplicaDispatchBeatsBlind(t *testing.T) {
 	kvPolicy := NewFleetCacheRouter(numGPUs, capPerGPU).AsPickPolicy()
 	kvRouter.WithMembership(mem).WithPickPolicy(kvPolicy)
 
-	// Build a shared-prefix stream where distinct user turns share system-prompt prefixes
-	// across 12 families, exceeding any single GPU's 4-slot cache.
 	type turnReq struct {
 		msgs []agent.Message
 	}
@@ -158,7 +154,6 @@ func TestKVAwareFleetRoutingLiveReplicaDispatchBeatsBlind(t *testing.T) {
 		}
 	}
 
-	// Measure KV-aware live ReplicaDispatch over the 4 local GPU httptest.Servers.
 	for i, tr := range stream {
 		if _, err := kvRouter.Complete(ctx, tr.msgs, nil); err != nil {
 			t.Fatalf("kv Complete(%d): %v", i, err)
@@ -172,8 +167,6 @@ func TestKVAwareFleetRoutingLiveReplicaDispatchBeatsBlind(t *testing.T) {
 	}
 	kvHitRate := float64(kvHits) / float64(kvReqs)
 
-	// Compare against cache-blind ReplicaDispatch (nil PickPolicy -> HRW keyed over full
-	// message slice including varying user turn suffix, which scatters shared prefixes).
 	blindBackends := make([]*simulatedLocalGPUBackend, numGPUs)
 	blindReplicas := make([]PlannerReplica, numGPUs)
 	for i := 0; i < numGPUs; i++ {
@@ -209,7 +202,6 @@ func TestKVAwareFleetRoutingLiveReplicaDispatchBeatsBlind(t *testing.T) {
 		t.Fatalf("live KV-aware ReplicaDispatch hit rate %.4f (%d/%d) did not beat cache-blind %.4f (%d/%d)",
 			kvHitRate, kvHits, kvReqs, blindHitRate, blindHits, blindReqs)
 	}
-	// 12 cold misses + 36 shared-prefix hits = 75% backend cache hit rate.
 	if kvHits != len(stream)-numFamilies {
 		t.Fatalf("live KV-aware backend hits = %d, want %d (every shared-prefix continuation hits home GPU)", kvHits, len(stream)-numFamilies)
 	}
@@ -255,7 +247,6 @@ func TestKVAwareFleetRoutingSlackSheddingAndAffinity(t *testing.T) {
 		{Role: agent.RoleUser, Content: "step-1"},
 	}
 
-	// Turn 1 + Turn 2 home onto gpu-0 and hit gpu-0 while unsaturated.
 	comp1, err := router.Complete(ctx, sharedMsgs, nil)
 	if err != nil {
 		t.Fatalf("Complete 1: %v", err)
@@ -274,7 +265,6 @@ func TestKVAwareFleetRoutingSlackSheddingAndAffinity(t *testing.T) {
 		t.Fatalf("warm continuation = %q, want gpu-0 hit=true", comp2.Message.Content)
 	}
 
-	// Within slack (load 1 on gpu-0 vs 0 on peers <= 1.5*max(0,1)): sticks to gpu-0.
 	if err := mem.Acquire("gpu-0"); err != nil {
 		t.Fatalf("Acquire(gpu-0): %v", err)
 	}
@@ -286,7 +276,6 @@ func TestKVAwareFleetRoutingSlackSheddingAndAffinity(t *testing.T) {
 		t.Fatalf("within slack should stay on gpu-0, got %q", compWithin.Message.Content)
 	}
 
-	// Saturate gpu-0 past slack (load 3 > 1.5*1): sheds cleanly to least-loaded gpu-1.
 	for i := 0; i < 2; i++ {
 		if err := mem.Acquire("gpu-0"); err != nil {
 			t.Fatalf("Acquire(gpu-0): %v", err)
@@ -306,7 +295,6 @@ func TestKVAwareFleetRoutingSlackSheddingAndAffinity(t *testing.T) {
 		mem.Release("gpu-0")
 	}
 
-	// Verify AffinityPicker contract explicitly, including skew shedding and drain handling.
 	affRepl, ok := policy.PickWithAffinity(replicas, prefixSegments(sharedMsgs), "sess-alpha", func(name string) int {
 		return 0
 	})
@@ -404,7 +392,6 @@ func newPerAspectFixture(t *testing.T, numLocalGPUs int, bounds modelroute.Escal
 		},
 	}
 
-	// Register kernel engines for /v1/fak/syscall route-before-adjudicate witnesses.
 	abi.RegisterEngine("local:local-8b-node/qwen3-8b", markerEngine{"local-8b"})
 	abi.RegisterEngine("local:local-32b-node/qwen3-32b", markerEngine{"local-32b"})
 	abi.RegisterEngine("openai:frontier-api/gpt-frontier", markerEngine{"frontier"})
@@ -535,7 +522,6 @@ func TestPerAspectRouteSingleTurnLocal3BTo32BAcrossAspects(t *testing.T) {
 		MaxAttempts: 2,
 	}, 1, false)
 
-	// Exercise all four aspects (request, tool_call, query, step) via live HTTP.
 	cases := []struct {
 		aspect    string
 		wantModel string
@@ -571,7 +557,6 @@ func TestPerAspectRouteSingleTurnLocal3BTo32BAcrossAspects(t *testing.T) {
 		t.Fatalf("local-32b backend requests = %d, want 1", l32Reqs)
 	}
 
-	// Single-turn tool call via /v1/fak/syscall also routes locally (local-8b) through abi.Kernel.
 	scCode, scHdr, scResp := postAspectSyscall(t, fx.httpServer.URL, "tool_call", "sc-single-1", "", SyscallRequest{
 		Tool:      "allow_search_kb",
 		Arguments: json.RawMessage(`{"q":"status"}`),
@@ -588,12 +573,10 @@ func TestPerAspectRouteSingleTurnLocal3BTo32BAcrossAspects(t *testing.T) {
 		t.Fatalf("syscall header zone = %q, want device", scHdr.Get(HeaderFakRouteZone))
 	}
 
-	// Frontier backend must receive ZERO calls when single-turn local aspects succeed.
 	if fReqs, _ := fx.frontier.stats(); fReqs != 0 {
 		t.Fatalf("frontier received %d call(s) on single-turn local workload, want 0", fReqs)
 	}
 
-	// Verify Prometheus routing observability recorded all four aspects.
 	mResp, err := http.Get(fx.httpServer.URL + "/metrics")
 	if err != nil {
 		t.Fatalf("GET /metrics: %v", err)
@@ -612,8 +595,6 @@ func TestPerAspectRouteSingleTurnLocal3BTo32BAcrossAspects(t *testing.T) {
 // fak-test:justify why=integration when=changed:internal/gateway/**
 // fak-test:runtime fast est=100ms lane=default
 func TestPerAspectRouteMultiTurnFailureEscalatesViaAfterAttempt(t *testing.T) {
-	// Require 2 consecutive underpowered failures on local 8B replicas before escalating
-	// via modelroute.AfterAttempt to frontier.
 	fx := newPerAspectFixture(t, 4, modelroute.EscalationBounds{
 		Ceiling:     modelroute.ZoneVendor,
 		MaxAttempts: 2,
@@ -629,7 +610,6 @@ func TestPerAspectRouteMultiTurnFailureEscalatesViaAfterAttempt(t *testing.T) {
 		{Role: agent.RoleUser, Content: "attempt tool edit"},
 	}
 
-	// Turn 1: lands on local GPU replica, fails underpowered -> stays local (retry same rung).
 	code1, hdr1, _ := postAspectChat(t, fx.httpServer.URL, "tool_call", workItem, "", "", "", msgs, nil)
 	if code1 != http.StatusUnprocessableEntity {
 		t.Fatalf("turn 1 status = %d, want 422", code1)
@@ -641,7 +621,6 @@ func TestPerAspectRouteMultiTurnFailureEscalatesViaAfterAttempt(t *testing.T) {
 		t.Fatalf("turn 1 action = %q, want retry-same-rung", hdr1.Get(HeaderFakEscalationAct))
 	}
 
-	// Turn 2: still local, fails underpowered again -> triggers modelroute.AfterAttempt escalation!
 	code2, hdr2, _ := postAspectChat(t, fx.httpServer.URL, "tool_call", workItem, "", "", "", msgs, nil)
 	if code2 != http.StatusUnprocessableEntity {
 		t.Fatalf("turn 2 status = %d, want 422", code2)
@@ -656,7 +635,6 @@ func TestPerAspectRouteMultiTurnFailureEscalatesViaAfterAttempt(t *testing.T) {
 			modelroute.ActionEscalate, modelroute.ReasonEarnedByUnderpower)
 	}
 
-	// Turn 3: work item is now escalated to frontier (ZoneVendor) and succeeds!
 	code3, hdr3, raw3 := postAspectChat(t, fx.httpServer.URL, "tool_call", workItem, "", "", "", msgs, nil)
 	if code3 != http.StatusOK {
 		t.Fatalf("turn 3 escalated status = %d: %s", code3, raw3)
@@ -678,7 +656,6 @@ func TestPerAspectRouteMultiTurnFailureEscalatesViaAfterAttempt(t *testing.T) {
 		t.Fatalf("tracked work item state = %+v, want PriorEscalations=1 Attempts=3", st)
 	}
 
-	// Also exercise AutoRetryInRequest=true across an 8-GPU local fleet + frontier.
 	fxAuto := newPerAspectFixture(t, 8, modelroute.EscalationBounds{
 		Ceiling:     modelroute.ZoneVendor,
 		MaxAttempts: 1,
@@ -765,13 +742,11 @@ func TestPerAspectRouteEscalationBoundsAndFailClosed(t *testing.T) {
 		fx.local32B.underpower.Store(true)
 		fx.frontier.underpower.Store(true)
 
-		// Attempt 1 on local -> escalates (prior 0 -> 1).
 		_, hdr1, _ := postAspectChat(t, fx.httpServer.URL, "step", "budget-1", "", "", "",
 			[]agent.Message{{Role: agent.RoleUser, Content: "hard step"}}, nil)
 		if hdr1.Get(HeaderFakEscalationAct) != string(modelroute.ActionEscalate) {
 			t.Fatalf("attempt 1 action = %q, want escalate", hdr1.Get(HeaderFakEscalationAct))
 		}
-		// Attempt 2 on frontier -> fails underpowered at top rung -> ActionStop and exhausted.
 		_, hdr2, _ := postAspectChat(t, fx.httpServer.URL, "step", "budget-1", "", "", "",
 			[]agent.Message{{Role: agent.RoleUser, Content: "hard step"}}, nil)
 		if hdr2.Get(HeaderFakEscalationAct) != string(modelroute.ActionStop) ||
@@ -779,7 +754,6 @@ func TestPerAspectRouteEscalationBoundsAndFailClosed(t *testing.T) {
 			t.Fatalf("attempt 2 headers = %q/%q, want stop/%s",
 				hdr2.Get(HeaderFakEscalationAct), hdr2.Get(HeaderFakEscalationWhy), modelroute.ReasonAtTopRung)
 		}
-		// Attempt 3 on exhausted work item -> refused fail-closed before dialing any backend.
 		beforeF, _ := fx.frontier.stats()
 		code3, hdr3, _ := postAspectChat(t, fx.httpServer.URL, "step", "budget-1", "", "", "",
 			[]agent.Message{{Role: agent.RoleUser, Content: "hard step"}}, nil)
@@ -798,7 +772,6 @@ func TestPerAspectRouteEscalationBoundsAndFailClosed(t *testing.T) {
 			MaxAttempts: 5,
 		}, 1, true)
 
-		// Policy refusal (kernel DENY on /v1/fak/syscall) -> FailRefused -> ActionStop.
 		scCode, scHdr, scResp := postAspectSyscall(t, fx.httpServer.URL, "tool_call", "refused-sc-1", "", SyscallRequest{
 			Tool:      "deny_rm_rf",
 			Arguments: json.RawMessage(`{}`),
@@ -813,7 +786,6 @@ func TestPerAspectRouteEscalationBoundsAndFailClosed(t *testing.T) {
 				scHdr.Get(HeaderFakEscalationAct), scHdr.Get(HeaderFakEscalationWhy), modelroute.ReasonRefusalNotRetried)
 		}
 
-		// Sensitive tenant payload clamps Ceiling to ZoneDevice: underpowered local failure stops on-box.
 		for _, b := range fx.localGPUs {
 			b.underpower.Store(true)
 		}
@@ -829,8 +801,6 @@ func TestPerAspectRouteEscalationBoundsAndFailClosed(t *testing.T) {
 	})
 
 	t.Run("transport_failure_retries_local_never_escalates", func(t *testing.T) {
-		// Verify direct PerAspectRouter.Execute handling of FailTransport: retries same rung,
-		// never escalates to frontier, and fails closed when same-rung retries exhaust.
 		fx := newPerAspectFixture(t, 2, modelroute.EscalationBounds{
 			Ceiling:     modelroute.ZoneVendor,
 			MaxAttempts: 3,

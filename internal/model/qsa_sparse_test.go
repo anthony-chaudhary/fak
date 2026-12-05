@@ -7,9 +7,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// TestQSALayerDetectionAndGating verifies QSA layer classification and dynamic gating heuristics (Issue #465).
 func TestQSALayerDetectionAndGating(t *testing.T) {
-	// Qwen3.5 hybrid config with 3 linear_attention layers and 1 full_attention layer (layer 3).
 	cfg := Config{
 		NumLayers: 4,
 		LayerTypes: []string{
@@ -27,7 +25,6 @@ func TestQSALayerDetectionAndGating(t *testing.T) {
 		t.Fatal("cfg.HasQSASparseAttn() must be true for Qwen3.5 hybrid with full_attention layer")
 	}
 
-	// Verify IsQSALayer for each layer
 	for l := 0; l < 3; l++ {
 		if cfg.IsQSALayer(l) {
 			t.Errorf("layer %d (linear_attention) must NOT be QSA layer", l)
@@ -40,7 +37,6 @@ func TestQSALayerDetectionAndGating(t *testing.T) {
 		t.Errorf("out-of-bounds layer indices must NOT be QSA layer")
 	}
 
-	// Negative control: pure linear attention hybrid with no full_attention or qsa layer
 	pureLinearCfg := Config{
 		NumLayers:  2,
 		LayerTypes: []string{"linear_attention", "linear_attention"},
@@ -49,8 +45,6 @@ func TestQSALayerDetectionAndGating(t *testing.T) {
 		t.Errorf("pureLinearCfg.HasQSASparseAttn() must be false")
 	}
 
-	// Verify ShouldUseQSASparseGather:
-	// 1. Below 16,384 tokens (e.g. 10,000) -> returns false (dynamic gating).
 	if cfg.ShouldUseQSASparseGather(3, 10000, 1) {
 		t.Errorf("ShouldUseQSASparseGather(layer 3, 10000, 1) = true, want false (dynamic gating)")
 	}
@@ -58,7 +52,6 @@ func TestQSALayerDetectionAndGating(t *testing.T) {
 		t.Errorf("ShouldUseQSASparseGather(layer 3, 16383, 1) = true, want false (dynamic gating boundary)")
 	}
 
-	// 2. At or above 16,384 tokens (e.g. 16,384, 78,000) with batchSize=1 -> returns true.
 	if !cfg.ShouldUseQSASparseGather(3, 16384, 1) {
 		t.Errorf("ShouldUseQSASparseGather(layer 3, 16384, 1) = false, want true")
 	}
@@ -66,7 +59,6 @@ func TestQSALayerDetectionAndGating(t *testing.T) {
 		t.Errorf("ShouldUseQSASparseGather(layer 3, 78000, 1) = false, want true")
 	}
 
-	// 3. Multi-sequence safety: with batchSize=2 -> returns false (falls back to dense masked attention).
 	if cfg.ShouldUseQSASparseGather(3, 16384, 2) {
 		t.Errorf("ShouldUseQSASparseGather(layer 3, 16384, 2) = true, want false (multi-sequence safety)")
 	}
@@ -77,7 +69,6 @@ func TestQSALayerDetectionAndGating(t *testing.T) {
 		t.Errorf("ShouldUseQSASparseGather(layer 3, 78000, 4) = true, want false (multi-sequence safety)")
 	}
 
-	// 4. On non-QSA layer (e.g. linear_attention) -> returns false regardless of token count.
 	for l := 0; l < 3; l++ {
 		if cfg.ShouldUseQSASparseGather(l, 16384, 1) {
 			t.Errorf("ShouldUseQSASparseGather(layer %d, 16384, 1) = true, want false (non-QSA layer)", l)
@@ -88,10 +79,7 @@ func TestQSALayerDetectionAndGating(t *testing.T) {
 	}
 }
 
-// TestQSASparseRowGather_ParityAndNumericalEquivalence verifies numerical equivalence between
-// dense masked attention over 20,000 tokens and true QSA sparse row gather attention (Issue #465).
 func TestQSASparseRowGather_ParityAndNumericalEquivalence(t *testing.T) {
-	// Configuration: N_kv = 20,000 tokens, 2 KV heads, 4 query heads (grp=2), HeadDim = 64
 	totalTokens := 20000
 	numKVHeads := 2
 	numQueryHeads := 4
@@ -124,7 +112,6 @@ func TestQSASparseRowGather_ParityAndNumericalEquivalence(t *testing.T) {
 	cache.K[targetLayer] = make([]float32, totalTokens*w)
 	cache.V[targetLayer] = make([]float32, totalTokens*w)
 
-	// Construct Query Q
 	Q := make([]float32, numQueryHeads*headDim)
 	for h := 0; h < numQueryHeads; h++ {
 		for d := 0; d < headDim; d++ {
@@ -132,11 +119,6 @@ func TestQSASparseRowGather_ParityAndNumericalEquivalence(t *testing.T) {
 		}
 	}
 
-	// Populate K/V with realistic synthetic values where specific token blocks have higher affinity with Q.
-	// Total blocks for 20,000 tokens: (20000 + 64 - 1) / 64 = 313 blocks.
-	// Tail blocks: 309, 310, 311, 312 (4 blocks = 256 tokens).
-	// Candidate pool: blocks 0..308 (309 blocks).
-	// Select 32 specific candidate blocks to have high affinity with Q.
 	blockSize := compute.QSABlockSize
 	totalBlocks := (totalTokens + blockSize - 1) / blockSize
 	tailBlocks := compute.QSALocalTailTokens / blockSize // 4
@@ -157,22 +139,18 @@ func TestQSASparseRowGather_ParityAndNumericalEquivalence(t *testing.T) {
 			dim := i % headDim
 			sinVal := float32(math.Sin(float64(tTok*w+i)*0.017 + float64(b)*0.1))
 
-			// Query head corresponding to this KV head
 			qh := kvh * grp
 			qVal := Q[qh*headDim+dim]
 
 			if isHighAffinity {
-				// Strongly aligned with Q: dot product is positive and large
 				cache.K[targetLayer][idx] = qVal + sinVal*0.01
 			} else {
-				// Strongly opposing Q: dot product is negative and large
 				cache.K[targetLayer][idx] = -qVal*2.0 + sinVal*0.01
 			}
 			cache.V[targetLayer][idx] = float32(math.Cos(float64(tTok*w+i) * 0.013))
 		}
 	}
 
-	// 1. Run dense attention over all 20,000 tokens (reference)
 	denseAttnOut := make([]float32, numQueryHeads*headDim)
 	denseScoresScratch := make([][]float32, grp)
 	for g := range denseScoresScratch {
@@ -180,11 +158,6 @@ func TestQSASparseRowGather_ParityAndNumericalEquivalence(t *testing.T) {
 	}
 	attnDecodeOne(denseAttnOut, Q, cache, targetLayer, numQueryHeads, headDim, w, grp, scale, fdot, fdot3scalar, denseScoresScratch)
 
-	// 2. Run QSA sparse row gather attention:
-	//    - Score blocks
-	//    - Select top-k 32 blocks (2048 tok) + 4 tail blocks (256 tok)
-	//    - Gather rows into contiguous scratch
-	//    - Evaluate attention over gathered rows
 	s := &Session{
 		M:     &Model{Cfg: cfg},
 		Cache: cache,
@@ -192,7 +165,6 @@ func TestQSASparseRowGather_ParityAndNumericalEquivalence(t *testing.T) {
 	}
 	db := &qDecodeBuf{}
 
-	// (a) Score blocks and verify selection
 	q0 := vectorHead(Q, 0, headDim)
 	blockScores := make([]float32, totalBlocks)
 	for b := 0; b < totalBlocks; b++ {
@@ -204,7 +176,6 @@ func TestQSASparseRowGather_ParityAndNumericalEquivalence(t *testing.T) {
 		blockScores[b] = fdot(q0, kMid) * scale
 	}
 
-	// (b) Select top-k 32 blocks + 4 tail blocks via RadixTopKBlockSelect
 	topKBlocks := compute.QSABaseTopKTokens / blockSize
 	selectedBlocks, receipt, err := compute.RadixTopKBlockSelect(blockScores, totalBlocks, topKBlocks, tailBlocks)
 	if err != nil {
@@ -221,7 +192,6 @@ func TestQSASparseRowGather_ParityAndNumericalEquivalence(t *testing.T) {
 		t.Fatalf("receipt.SelectedBlocks = %d, want %d", receipt.SelectedBlocks, wantBlocks)
 	}
 
-	// Verify all tail blocks are selected
 	for tb := tailStartBlock; tb < totalBlocks; tb++ {
 		found := false
 		for _, b := range selectedBlocks {
@@ -235,7 +205,6 @@ func TestQSASparseRowGather_ParityAndNumericalEquivalence(t *testing.T) {
 		}
 	}
 
-	// Verify all 32 high affinity blocks are selected
 	for hab := range highAffinityBlocks {
 		found := false
 		for _, b := range selectedBlocks {
@@ -249,7 +218,6 @@ func TestQSASparseRowGather_ParityAndNumericalEquivalence(t *testing.T) {
 		}
 	}
 
-	// (c) Gather rows into contiguous scratch
 	gatheredK, gatheredV, err := compute.SparseRowGatherKV(
 		cache.K[targetLayer], cache.V[targetLayer],
 		selectedBlocks, blockSize, numKVHeads, headDim, totalTokens,
@@ -272,11 +240,9 @@ func TestQSASparseRowGather_ParityAndNumericalEquivalence(t *testing.T) {
 		t.Fatalf("gathered KV elements = (%d, %d), want %d", len(gatheredK), len(gatheredV), expectedGatherElements)
 	}
 
-	// (d) Evaluate attention over gathered rows via session's attnDecodeQSA
 	sparseAttnOut := make([]float32, numQueryHeads*headDim)
 	s.attnDecodeQSA(sparseAttnOut, Q, cache, db, targetLayer, numQueryHeads, headDim, w, grp, scale, fdot, fdot3scalar)
 
-	// 3. Assert numerical equivalence: ValidateQSAPerplexityParity reports relative delta < 0.05% (0.0005)
 	relL2Attn, err := ValidateQSAPerplexityParity(denseAttnOut, sparseAttnOut)
 	if err != nil {
 		t.Fatalf("ValidateQSAPerplexityParity(attnOut) returned error: %v (relL2=%e)", err, relL2Attn)
@@ -286,7 +252,6 @@ func TestQSASparseRowGather_ParityAndNumericalEquivalence(t *testing.T) {
 		t.Fatalf("QSA relative L2 delta %e >= tolerance %e (0.05%%)", relL2Attn, compute.QSAPerplexityDeltaTolerance)
 	}
 
-	// 4. Assert top token logits/argmax matches reference
 	vocabSize := 1000
 	denseLogits := make([]float32, vocabSize)
 	sparseLogits := make([]float32, vocabSize)
@@ -336,7 +301,6 @@ func TestQSASparseRowGather_ParityAndNumericalEquivalence(t *testing.T) {
 	}
 }
 
-// TestQSADecodeSessionBufferReservation verifies pre-allocation of QSA scratch buffers upon Session.Reserve (Issue #465).
 func TestQSADecodeSessionBufferReservation(t *testing.T) {
 	cfg := Config{
 		HiddenSize:       256,
@@ -388,7 +352,6 @@ func TestQSADecodeSessionBufferReservation(t *testing.T) {
 		t.Errorf("len(qsaBlockScores) = %d, want %d", len(s.qDecode.qsaBlockScores), expectedBlocks)
 	}
 
-	// Negative control: verify non-QSA config does not allocate QSA buffers
 	nonQSACfg := Config{
 		HiddenSize:       256,
 		HeadDim:          64,

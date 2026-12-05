@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// #1431 criterion 2: the Codex memories backend is reachable through fak_memory_run (the MCP
-// surface) — backend="codex" + codex_home reads the external home as a read-only recall layer,
-// without expanding the gateway trust boundary (the cells are external/untrusted, gated as
-// usual by the render path).
 func TestMemoryRun_codexBackendRendersFixture(t *testing.T) {
 	home := t.TempDir()
 	dir := filepath.Join(home, "memories")
@@ -31,8 +27,6 @@ func TestMemoryRun_codexBackendRendersFixture(t *testing.T) {
 	}
 }
 
-// backend=codex with no home resolved yields an EMPTY external corpus, never an error —
-// untrusted external state must never crash the algebra (fail-closed).
 func TestMemoryRun_codexEmptyHomeIsEmptyNotError(t *testing.T) {
 	t.Setenv("CODEX_HOME", "")
 	res, err := (&Server{logf: func(string, ...any) {}}).memoryRun(context.Background(), MemoryRequest{

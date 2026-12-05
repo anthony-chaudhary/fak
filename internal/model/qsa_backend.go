@@ -7,43 +7,13 @@ import (
 	"sync"
 )
 
-// -----------------------------------------------------------------------------
-// Qwen3.8 QSA pluggable sparse-attention backend contract
-// -----------------------------------------------------------------------------
-//
-// QSA (Qwen3.8 sparse attention) runs in two phases: an indexer kernel
-// selects the top-k KV tiles for each query row, and a sparse core attends
-// only over the selected tiles. TensorRT-LLM's PrimTS QSA backend wires both
-// phases through a params/plan object pair and a pluggable backend
-// registration so the engine can swap implementations without touching the
-// model path.
-//
-// This component lands that contract on the fak model side as a pure-Go
-// pluggable backend: the params/plan object shape, the
-// indexer-selection-then-core-attention phase order, and a closed in-memory
-// oracle over a fixed tile fixture. Structure and oracle only: no hardware
-// run, no served-token or speed claim.
-//
-// Provenance (ADAPT): the contract is adapted from NVIDIA/TensorRT-LLM,
-// PR #20714, at pin
-// tensorrt_llm/_torch/attention/backends/sparse/qsa/prims_ts_core.py:1;
-// tensorrt_llm/_torch/attention/backends/sparse/qsa/prims_ts_indexer/api.py:1
-// upstream code is copied; the phase and registration facts are re-expressed
-// as a Go contract with a closed host oracle.
-
-// QSAPluggableBackendPath is the backend-neutral capability identity for the
-// Qwen3.8 QSA pluggable sparse-attention backend.
 const QSAPluggableBackendPath = "qwen38/qsa-pluggable-backend-v1"
 
 // QSAPhase names one phase of the QSA two-phase program.
 type QSAPhase int
 
 const (
-	// QSAPhaseIndexerSelection is the first phase: the indexer kernel
-	// selects the top-k KV tiles for each query row.
 	QSAPhaseIndexerSelection QSAPhase = iota
-	// QSAPhaseCoreAttention is the second phase: the sparse core attends
-	// only over the tiles the indexer selected.
 	QSAPhaseCoreAttention
 )
 
@@ -62,8 +32,6 @@ func (p QSAPhase) String() string {
 // qsaPhaseOrder is the only legal phase order for a QSA plan.
 var qsaPhaseOrder = []QSAPhase{QSAPhaseIndexerSelection, QSAPhaseCoreAttention}
 
-// qsaPhaseOrderOK reports whether phases names exactly the
-// indexer-selection-then-core-attention order.
 func qsaPhaseOrderOK(phases []QSAPhase) bool {
 	if len(phases) != len(qsaPhaseOrder) {
 		return false
@@ -76,22 +44,12 @@ func qsaPhaseOrderOK(phases []QSAPhase) bool {
 	return true
 }
 
-// ErrQSAParams is the sentinel returned when a QSA params or fixture shape is
-// unusable. Callers match it with errors.Is; the wrapped error carries the
-// offending values.
 var ErrQSAParams = errors.New("model: qsa params or fixture shape is invalid")
 
-// ErrQSAUnregisteredBackend is the sentinel returned when a QSA backend path
-// has no registered implementation. Callers match it with errors.Is; the
-// wrapped error names the path.
 var ErrQSAUnregisteredBackend = errors.New("model: qsa backend is not registered")
 
-// ErrQSAPhaseOrder is the sentinel returned when a QSA plan does not name the
-// indexer-selection-then-core-attention order.
 var ErrQSAPhaseOrder = errors.New("model: qsa plan phase order is not indexer-selection then core-attention")
 
-// QSAUnregisteredBackendError names the fail-closed refusal for a lookup of a
-// path with no registered QSA backend.
 type QSAUnregisteredBackendError struct {
 	Path string
 }
@@ -100,29 +58,20 @@ func (e *QSAUnregisteredBackendError) Error() string {
 	return fmt.Sprintf("model: no QSA backend registered for path %q; refusing to run sparse attention", e.Path)
 }
 
-// Unwrap makes errors.Is(err, ErrQSAUnregisteredBackend) reachable across the
-// typed refusal.
 func (e *QSAUnregisteredBackendError) Unwrap() error { return ErrQSAUnregisteredBackend }
 
-// QSAParams is the per-call parameter object handed to a QSA backend: the
-// indexer top-k budget and the core-attention geometry.
 type QSAParams struct {
 	TopK         int     // top-k KV tiles selected per query row
 	HeadDim      int     // per-tile vector dimension
 	SoftmaxScale float32 // core-attention softmax scale
 }
 
-// QSAFixture is the closed in-memory tile fixture a QSA backend runs over:
-// fixed query, key, and value tiles. No hardware, no allocation beyond the
-// caller's slices.
 type QSAFixture struct {
 	QueryTiles [][]float32 // [queryRow][HeadDim]
 	KeyTiles   [][]float32 // [kvTile][HeadDim]
 	ValueTiles [][]float32 // [kvTile][HeadDim]
 }
 
-// QSAPlan is the execution plan object a backend derives from the params and
-// the fixture: the tile budget and the ordered phase program.
 type QSAPlan struct {
 	Params    QSAParams
 	QueryRows int
@@ -130,40 +79,23 @@ type QSAPlan struct {
 	Phases    []QSAPhase
 }
 
-// valid reports whether the plan covers a positive tile budget and names the
-// legal two-phase order.
 func (p QSAPlan) valid() bool {
 	return p.QueryRows > 0 && p.TileCount > 0 && qsaPhaseOrderOK(p.Phases)
 }
 
-// QSASelection is the indexer phase's output: the top-k KV tile indices for
-// each query row, sorted by descending query-key score.
 type QSASelection [][]int
 
-// QSAOutput is the core-attention phase's output: one HeadDim vector per
-// query row.
 type QSAOutput [][]float32
 
-// QSABackend is the pluggable QSA sparse-attention backend contract. A
-// backend derives the plan, runs the indexer-selection phase, then the
-// core-attention phase; the engine swaps implementations through the
-// registry without touching the model path.
 type QSABackend interface {
-	// QSAPluggableBackendPath reports the capability path the backend is
-	// registered under.
 	QSAPluggableBackendPath() string
 	// Plan derives the execution plan from the params and the fixture.
 	Plan(params QSAParams, fixture QSAFixture) (QSAPlan, error)
-	// SelectIndexer runs the indexer-selection phase: it returns the top-k
-	// KV tile indices for each query row.
 	SelectIndexer(plan QSAPlan, fixture QSAFixture) (QSASelection, error)
 	// RunCore runs the core-attention phase over the selected tiles only.
 	RunCore(plan QSAPlan, selection QSASelection, fixture QSAFixture) (QSAOutput, error)
 }
 
-// qsaValidateParams checks the params and fixture shapes a backend may rely
-// on. It fails closed so a zero-sized budget cannot become the thing every
-// phase derives from.
 func qsaValidateParams(params QSAParams, fixture QSAFixture) error {
 	if params.TopK <= 0 || params.HeadDim <= 0 || params.SoftmaxScale <= 0 {
 		return fmt.Errorf("%w: top_k=%d head_dim=%d softmax_scale=%v",
@@ -211,15 +143,11 @@ func qsaDot(a, b []float32) float32 {
 	return sum
 }
 
-// qsaTopK returns the indices of the k largest scores, sorted by descending
-// score with ties kept toward the lower tile index.
 func qsaTopK(scores []float32, k int) []int {
 	idx := make([]int, len(scores))
 	for i := range idx {
 		idx[i] = i
 	}
-	// Insertion sort: the fixture is small, and the strict comparison keeps
-	// the order stable so ties keep the lower index first.
 	for i := 1; i < len(idx); i++ {
 		for j := i; j > 0; j-- {
 			a, b := idx[j], idx[j-1]
@@ -233,11 +161,6 @@ func qsaTopK(scores []float32, k int) []int {
 	return idx[:k]
 }
 
-// QSAOracle is the closed in-memory reference implementation of the QSA
-// pluggable backend contract: deterministic top-k tile selection by
-// query-key dot product, then sparse core attention over the selected tiles
-// only. It is the host oracle a test pins the contract against; it makes no
-// hardware claim.
 type QSAOracle struct{}
 
 // NewQSAOracle returns the closed in-memory QSA oracle.
@@ -246,8 +169,6 @@ func NewQSAOracle() *QSAOracle { return &QSAOracle{} }
 // QSAPluggableBackendPath reports the oracle's capability path.
 func (o *QSAOracle) QSAPluggableBackendPath() string { return QSAPluggableBackendPath }
 
-// Plan derives the execution plan: the tile budget and the
-// indexer-selection-then-core-attention phase order.
 func (o *QSAOracle) Plan(params QSAParams, fixture QSAFixture) (QSAPlan, error) {
 	if err := qsaValidateParams(params, fixture); err != nil {
 		return QSAPlan{}, err
@@ -260,8 +181,6 @@ func (o *QSAOracle) Plan(params QSAParams, fixture QSAFixture) (QSAPlan, error) 
 	}, nil
 }
 
-// SelectIndexer runs the indexer-selection phase: for each query row it
-// scores every KV tile by query-key dot product and keeps the top-k.
 func (o *QSAOracle) SelectIndexer(plan QSAPlan, fixture QSAFixture) (QSASelection, error) {
 	if err := qsaValidateParams(plan.Params, fixture); err != nil {
 		return nil, err
@@ -281,9 +200,6 @@ func (o *QSAOracle) SelectIndexer(plan QSAPlan, fixture QSAFixture) (QSASelectio
 	return sel, nil
 }
 
-// RunCore runs the core-attention phase: for each query row it re-scores the
-// selected tiles, applies the scaled softmax, and returns the weighted sum of
-// the selected value tiles. Unselected tiles contribute nothing.
 func (o *QSAOracle) RunCore(plan QSAPlan, selection QSASelection, fixture QSAFixture) (QSAOutput, error) {
 	if err := qsaValidateParams(plan.Params, fixture); err != nil {
 		return nil, err
@@ -331,10 +247,6 @@ func (o *QSAOracle) RunCore(plan QSAPlan, selection QSASelection, fixture QSAFix
 	return out, nil
 }
 
-// RunQSA executes the two-phase QSA program against a backend: it derives
-// the plan, runs the indexer-selection phase, then the core-attention
-// phase. It fails closed when the backend's plan does not name exactly that
-// order, so a reversed or partial program never runs.
 func RunQSA(backend QSABackend, params QSAParams, fixture QSAFixture) (QSAOutput, error) {
 	if backend == nil {
 		return nil, fmt.Errorf("%w: nil backend", ErrQSAParams)
@@ -358,10 +270,6 @@ func RunQSA(backend QSABackend, params QSAParams, fixture QSAFixture) (QSAOutput
 	return backend.RunCore(plan, selection, fixture)
 }
 
-// QSARegistry is the pluggable registration table for QSA backends. The
-// engine registers a backend under its capability path and looks it up at
-// dispatch; a swap replaces the implementation for a path without touching
-// the model path.
 type QSARegistry struct {
 	mu     sync.RWMutex
 	byPath map[string]QSABackend
@@ -372,8 +280,6 @@ func NewQSARegistry() *QSARegistry {
 	return &QSARegistry{byPath: make(map[string]QSABackend)}
 }
 
-// Register adds a backend under its capability path. It fails closed on a
-// nil backend or an empty path.
 func (r *QSARegistry) Register(backend QSABackend) error {
 	if backend == nil {
 		return fmt.Errorf("%w: nil backend", ErrQSAParams)
@@ -388,9 +294,6 @@ func (r *QSARegistry) Register(backend QSABackend) error {
 	return nil
 }
 
-// Swap replaces the backend registered under path with backend. It fails
-// closed when path has no current registration, so a swap cannot silently
-// create a path.
 func (r *QSARegistry) Swap(path string, backend QSABackend) error {
 	if backend == nil {
 		return fmt.Errorf("%w: nil backend", ErrQSAParams)
@@ -407,9 +310,6 @@ func (r *QSARegistry) Swap(path string, backend QSABackend) error {
 	return nil
 }
 
-// Lookup returns the backend registered under path. It fails closed with
-// ErrQSAUnregisteredBackend when no implementation is registered, so an
-// unregistered path never runs sparse attention.
 func (r *QSARegistry) Lookup(path string) (QSABackend, error) {
 	r.mu.RLock()
 	backend, ok := r.byPath[path]

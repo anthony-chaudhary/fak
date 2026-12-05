@@ -9,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// ErrMTPExecutionOwnerCancellation refuses the unjoined-worker cancellation
-// route for an execution-owned backend before any snapshot or worker starts.
 var ErrMTPExecutionOwnerCancellation = errors.New("model: execution-owned MTP requires joined cancellation")
 
 // Closed reason tokens for cancellation and memory bounds.
@@ -64,8 +62,6 @@ func (r Qwen38MTPCancellationReceipt) Validate() error {
 	return nil
 }
 
-// Qwen38MTPCancellationManager manages context cancellation, deadline expiration,
-// and bounded memory enforcement for speculative MTP transactions and persistent sessions.
 type Qwen38MTPCancellationManager struct {
 	mu                  sync.Mutex
 	cfg                 Qwen38MTPBoundsConfig
@@ -99,8 +95,6 @@ func (m *Qwen38MTPCancellationManager) SetInjectedAllocLimit(limit uint64) {
 	m.cfg.InjectedAllocLimit = limit
 }
 
-// TrackAllocation records buffer allocation and triggers fail-closed downgrade
-// if limits are exceeded.
 func (m *Qwen38MTPCancellationManager) TrackAllocation(bytes int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -217,8 +211,6 @@ func (m *Qwen38MTPCancellationManager) CheckContext(ctx context.Context) error {
 	}
 }
 
-// ExecuteDraftStepWithContext evaluates a single speculative draft step while respecting
-// context cancellation and memory bounds.
 func (m *Qwen38MTPCancellationManager) ExecuteDraftStepWithContext(
 	ctx context.Context,
 	tx *MTPTransaction,
@@ -279,8 +271,6 @@ func (m *Qwen38MTPCancellationManager) ExecuteDraftStepWithContext(
 	return tok, nil
 }
 
-// VerifyWithContext executes target verification on the transaction with context cancellation
-// and memory bounds checks.
 func (m *Qwen38MTPCancellationManager) VerifyWithContext(
 	ctx context.Context,
 	tx *MTPTransaction,
@@ -391,8 +381,6 @@ func (m *Qwen38MTPCancellationManager) ExecuteRoundWithContext(
 	return nil
 }
 
-// ExecuteSessionRoundWithContext executes an MTP speculative round on a persistent session
-// while protecting against context cancellation and unbounded memory growth.
 func (m *Qwen38MTPCancellationManager) ExecuteSessionRoundWithContext(
 	ctx context.Context,
 	sess *Qwen38MTPPersistentSession,
@@ -414,8 +402,6 @@ func (m *Qwen38MTPCancellationManager) ExecuteSessionRoundWithContext(
 	if target == nil {
 		return nil, nil, errors.New("model: session target required")
 	}
-	// This legacy cancellation route returns before its StepRound worker has
-	// joined. Domain serialization alone cannot make the same Session safe.
 	if _, owned := target.Backend.(compute.ForwardExecutionOwnerBackend); owned {
 		return nil, nil, ErrMTPExecutionOwnerCancellation
 	}
@@ -486,8 +472,6 @@ func (m *Qwen38MTPCancellationManager) ExecuteSessionRoundWithContext(
 	}
 }
 
-// GenerateWithContext coordinates conversational generation across turns with context
-// and memory bounds propagation, ensuring session reusability.
 func (m *Qwen38MTPCancellationManager) GenerateWithContext(
 	ctx context.Context,
 	sess *Qwen38MTPPersistentSession,

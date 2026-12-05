@@ -5,18 +5,6 @@ import (
 	"io"
 )
 
-// moe_hot_expert_residency.go: model-agnostic hot-expert residency sizing for static hybrid
-// placement. After whole device layers are placed, leftover VRAM (minus any prefill staging
-// slots) is filled with the hottest routed experts of HOST-placed layers, ranked by heat
-// counters. Pinned experts are served from device q8 pointer tables and the rest from the host
-// kernel (moe_hot_expert_split.go).
-//
-// Sizing is pure: it takes the placement outcome, the heat records and the per-layer routed
-// bytes. Per-expert bytes are the layer's routed bytes divided by the expert count; the division
-// must be exact (every expert of a layer has the same shape and format), otherwise sizing refuses.
-
-// moePrefillStagingSlots is the default number of prefill staging slots reserved when the
-// prefill expert panel is on: two (double buffer), each sized to the largest host layer's routed set.
 const moePrefillStagingSlots = 2
 
 // MoEPrefillExpertPanelEnvVar gates the prefill staging slot reserve for any MoE model.
@@ -54,9 +42,6 @@ type MoEHotResidencyOutcome struct {
 	ExpertBytes map[int]int64
 }
 
-// ComputeMoEHotResidency sizes the hot-expert pin set. It fails closed on a malformed input
-// (no experts, no top-k, negative staging slots, a layer whose bytes do not split evenly over the
-// experts). Leftover VRAM that cannot hold any hot expert yields an empty pin set; that is not an error.
 func ComputeMoEHotResidency(in MoEHotResidencyInput) (MoEHotResidencyOutcome, error) {
 	if in.NumExperts <= 0 || in.TopK <= 0 || in.StagingSlots < 0 {
 		return MoEHotResidencyOutcome{}, fmt.Errorf("%w: experts=%d top_k=%d staging_slots=%d",
@@ -113,8 +98,6 @@ func ComputeMoEHotResidency(in MoEHotResidencyInput) (MoEHotResidencyOutcome, er
 	return out, nil
 }
 
-// moeHeatShares returns p(layer, expert) for every host layer: the expert's share of that layer's
-// routed picks. A layer with no recorded picks is treated as uniform over its experts.
 func moeHeatShares(heat []MoEHotExpert, hostLayers []int, numExperts int) map[[2]int]float64 {
 	host := make(map[int]bool, len(hostLayers))
 	for _, l := range hostLayers {
@@ -142,8 +125,6 @@ func moeHeatShares(heat []MoEHotExpert, hostLayers []int, numExperts int) map[[2
 	return shares
 }
 
-// logMoEHotResidency writes the one-line summary the install path logs: the hot set size and the
-// expected host bytes per token before and after the pins. log nil discards.
 func logMoEHotResidency(log io.Writer, out MoEHotResidencyOutcome) {
 	if log == nil {
 		log = io.Discard
@@ -152,8 +133,6 @@ func logMoEHotResidency(log io.Writer, out MoEHotResidencyOutcome) {
 		len(out.Pinned), out.PinnedBytes, out.LeftoverBytes, out.StagingBytes, out.HostBytesPerTokenBefore, out.HostBytesPerTokenAfter)
 }
 
-// moePrefillPanelOn reports whether FAK_MOE_PREFILL_EXPERT_PANEL=1 (or legacy
-// FAK_V41_PREFILL_EXPERT_PANEL=1) is set, the flag that reserves prefill staging slots.
 func moePrefillPanelOn() bool {
 	return moeEnvIsOne(MoEPrefillExpertPanelEnvVar, v41PrefillRoutedGateEnv)
 }

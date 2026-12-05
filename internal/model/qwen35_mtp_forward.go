@@ -11,9 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/mathx"
 )
 
-// Qwen35MTPForwardError reports a typed contract failure in the retained
-// Qwen3.8 MTP path. It never permits substituting target-layer tensors or fake
-// logits for a malformed or unsupported checkpoint.
 type Qwen35MTPForwardError struct {
 	Stage  string
 	Tensor string
@@ -29,10 +26,6 @@ func (e *Qwen35MTPForwardError) Error() string {
 	return fmt.Sprintf("model: qwen3.8 MTP %s: got %s, want %s", where, e.Got, e.Want)
 }
 
-// Qwen35MTPForward is an isolated, stateful native draft head. Its decoder
-// layer owns a separate KV cache; the target Session cache is never read or
-// mutated. The retained checkpoint payload and shared target LM head remain
-// immutable and are reused without copying.
 type Qwen35MTPForward struct {
 	target          *Model
 	draft           *Session
@@ -47,19 +40,10 @@ type Qwen35MTPForward struct {
 	receipt         Qwen35MTPForwardReceipt
 }
 
-// NewQwen35MTPForward binds the exact mtp.layers.0 namespace to the shared Qwen
-// decoder-layer primitive and binds mtp.norm plus the target model's LM head.
-// The exact Qwen3.8-27B-Q4_K_M Q8/Q4/Q6 inventory selects sessionQ4KKernel
-// (and the existing per-format Metal dispatch on Apple Silicon); the original
-// uniform-F32/BF16 layout remains unchanged. Other mixtures are refused.
 func (m *Model) NewQwen35MTPForward() (*Qwen35MTPForward, error) {
 	return m.newQwen35MTPForward(nil)
 }
 
-// NewQwen35MTPForwardWithBackend constructs the same retained draft head on an
-// explicitly selected resident backend. The backend must advertise the exact
-// MTP fusion path and physical transfer counters; unsupported implementations
-// are refused before any draft position executes.
 func (m *Model) NewQwen35MTPForwardWithBackend(be compute.Backend) (*Qwen35MTPForward, error) {
 	if be == nil {
 		return nil, &compute.UnsupportedQwen35MTPDraftError{Path: compute.Qwen35MTPDraftPath, Stage: "backend admission", Reason: "a non-nil backend is required"}
@@ -110,16 +94,9 @@ func (m *Model) newQwen35MTPForwardOwned(scope *backendExecutionScope, be comput
 
 	cfg := m.Cfg
 	cfg.NumLayers = 1
-	// Qwen3.8's retained MTP decoder is a full-attention layer. The target may
-	// be hybrid, but its layer_types indices describe target layers, not this
-	// separately named draft layer.
 	if be == nil {
 		cfg.LayerTypes = []string{"full_attention"}
 	} else {
-		// The retained decoder is unconditionally full attention. Leave the target
-		// layer classification out of the resident draft config so the target's
-		// long-context QSA host-gather heuristic cannot intercept this exact dense
-		// device path.
 		cfg.LayerTypes = nil
 	}
 
@@ -182,8 +159,6 @@ func (m *Model) newQwen35MTPForwardOwned(scope *backendExecutionScope, be comput
 			aliases["lm_head.weight"] = m.manifest[head.f32Name]
 		}
 	} else {
-		// Preserve the original F32/BF16 path: resolve and alias the target head
-		// from the packed manifest without introducing a resident quant store.
 		headName, err := m.qwen35MTPHeadName()
 		if err != nil {
 			return nil, err
@@ -203,15 +178,10 @@ func (m *Model) newQwen35MTPForwardOwned(scope *backendExecutionScope, be comput
 	draft := &Session{M: draftModel, Cache: NewKVCache(cfg)}
 	var mat matKernel = f32Kernel{draftModel}
 	if layout.Format == Qwen38MTPFormatQ4K {
-		// The admitted Q4_K_M inventory is intentionally mixed: mtp.fc is
-		// Q8_0 while v/down/head are Q6_K. Enable every resident HAL resolver;
-		// matWeightHAL still selects each tensor's exact retained store.
 		if be != nil {
 			draft.Quant = true
 		}
 		draft.Q4K = true
-		// The non-Darwin implementation is an explicit CPU-native no-op. On Apple
-		// Silicon this selects the existing resident Q4_K Metal dispatch.
 		draft.MetalQ4K = true
 		mat = sessionQ4KKernel{s: draft}
 	}
@@ -277,9 +247,6 @@ func (f *Qwen35MTPForward) closeOwned(scope *backendExecutionScope) {
 			}
 			f.draft.closeOwned(scope)
 			if f.resident != nil && draftModel != nil {
-				// Resident weights are memoized on the short-lived aliased draft
-				// model. Close that model-owned pool after the session drops its
-				// borrowed handles so rebase/recreate cannot accumulate VRAM.
 				scope.afterRelease(func() { _ = draftModel.CloseWeights() })
 			}
 		}
@@ -289,12 +256,6 @@ func (f *Qwen35MTPForward) closeOwned(scope *backendExecutionScope) {
 	})
 }
 
-// Forward executes one native Qwen3.8 MTP draft position:
-//
-//  1. normalize current token embedding and prior target hidden separately;
-//  2. concatenate [embedding, hidden] and apply mtp.fc;
-//  3. execute the exact retained mtp.layers.0 decoder tensors;
-//  4. apply mtp.norm and the shared target LM head.
 func (f *Qwen35MTPForward) Forward(pos int, priorHidden, currentEmbedding []float32) (logits []float32, err error) {
 	if f == nil {
 		return nil, qwen35MTPStateError("forward state", "initialized Qwen35MTPForward", "nil")
@@ -336,9 +297,6 @@ func (f *Qwen35MTPForward) forwardOwned(pos int, priorHidden, currentEmbedding [
 	return f.projectHeadOwned(f.draft.M.finalNorm(x)), nil
 }
 
-// admitHostDraftPosition counts a host-run draft position when it is not the
-// session's purpose (a device backend is live or a bypass is admitted) and
-// refuses it under device-only before any host matmul runs.
 func (f *Qwen35MTPForward) admitHostDraftPosition() error {
 	s := f.draft
 	stage := HostStageMTPDraftHostForward
@@ -371,9 +329,6 @@ func (f *Qwen35MTPForward) DraftVocabFilter() *DraftVocabFilter {
 	return f.vocabFilter
 }
 
-// ProjectHead projects the normalized hidden vector to logits. If a DraftVocabFilter
-// is configured on the forward head, it projects only across the truncated vocabulary
-// subset. Otherwise, it projects across the full model vocabulary.
 func (f *Qwen35MTPForward) ProjectHead(xf []float32) []float32 {
 	if f == nil {
 		return nil
@@ -393,10 +348,6 @@ func (f *Qwen35MTPForward) projectHeadOwned(xf []float32) []float32 {
 	return f.draft.headResident(xf)
 }
 
-// ProjectFiltered computes logits for an explicit subset of token IDs directly
-// from the resident LM-head format. It never expands a quantized head or allocates
-// a full-vocabulary logits buffer. The subset filter is opt-in; on Darwin it uses
-// the resident CPU bytes because Metal currently has no row-subset GEMV contract.
 func (f *Qwen35MTPForward) ProjectFiltered(xf []float32, subset []int) []float32 {
 	if f == nil || f.draft == nil || f.draft.M == nil || len(subset) == 0 {
 		return nil
@@ -469,11 +420,6 @@ func q4kMatRowsSubset(qt *q4kTensor, x []float32, subset []int) []float32 {
 }
 
 func kQuantMatRowsSubset(qt *kQuantTensor, x []float32, subset []int) []float32 {
-	// Mirror the Q4_K subset twin (q4kMatRowsSubset) and the #13216-hardened CPU GEMV/GEMM
-	// entries: admit a checkpoint-backed (lazy) k-quant by materializing its bounded range
-	// before the parallel region, so a materializable lazy tensor computes and a genuinely
-	// unmaterializable one fails closed with a NAMED diagnostic instead of slicing a nil
-	// qt.raw into a bare slice-bounds panic (#13218).
 	qt.ensureRawCPU("subset projection")
 	y := newSubsetLogits(subset, qt.out)
 	if (qt.kind == kindQ6K || qt.kind == kindQ2K) && kQuantSDOTEnabled(qt.kind) {
@@ -592,8 +538,6 @@ func subsetDot4(w, x []float32) float32 {
 	return (s0 + s1) + (s2 + s3)
 }
 
-// Argmax resolves logits returned by Forward or ProjectHead to a full vocabulary token ID,
-// respecting any configured DraftVocabFilter.
 func (f *Qwen35MTPForward) Argmax(logits []float32) int {
 	if f != nil && f.vocabFilter != nil && len(logits) == len(f.vocabFilter.Subset) {
 		return f.vocabFilter.Argmax(logits)
@@ -604,9 +548,6 @@ func (f *Qwen35MTPForward) Argmax(logits []float32) int {
 	return argmaxF32(logits)
 }
 
-// Qwen35MTPFuse implements the checkpoint-defined pre-layer path exactly:
-// normalize the current token embedding and prior target hidden state
-// independently, concatenate [embedding, hidden] in that order, then apply mtp.fc.
 func (m *Model) Qwen35MTPFuse(priorHidden, currentEmbedding []float32) ([]float32, error) {
 	if m == nil {
 		return nil, qwen35MTPStateError("model", "non-nil model", "nil")
@@ -669,8 +610,6 @@ var qwen35MTPDecoderAliases = map[string]string{
 }
 
 func (m *Model) validateQwen35MTPForwardTensors() error {
-	// The resident Q4_K route keeps the head's matrices in the quant stores;
-	// its exact layout validation covers the matrices, the F32 norms and the head.
 	if layout, present, err := m.qwen38MTPTensorLayout(); present && err == nil && layout.Format == Qwen38MTPFormatQ4K {
 		return nil
 	}
@@ -727,9 +666,6 @@ type qwen35MTPHeadAlias struct {
 	q8      *q8Tensor
 }
 
-// qwen35MTPResidentHead resolves the target LM head from its retained store.
-// The returned pointer aliases immutable target storage; the target model's
-// weight-session hold keeps that storage alive until the draft is closed.
 func (m *Model) qwen35MTPResidentHead() (qwen35MTPHeadAlias, error) {
 	want := []int{m.Cfg.VocabSize, m.Cfg.HiddenSize}
 	badShape := func(name string, out, in int) (qwen35MTPHeadAlias, error) {
@@ -831,15 +767,10 @@ func sameIntShape(a, b []int) bool {
 	return true
 }
 
-// DraftVocabFilter defines an empirical high-frequency token subset for truncated
-// vocabulary projection in MTP speculative draft heads.
 type DraftVocabFilter struct {
 	// Subset holds the empirical high-frequency token IDs (e.g., top 40k of 248k).
 	Subset []int
 
-	// CoverageThreshold is an optional minimum softmax probability threshold in [0, 1].
-	// When positive, if the probability of the argmax token in the subset falls below
-	// this threshold, candidate generation can fall back to standard decode or cleanly reject.
 	CoverageThreshold float32
 
 	subsetMap map[int]int
@@ -875,8 +806,6 @@ func (f *DraftVocabFilter) Len() int {
 	return len(f.Subset)
 }
 
-// RemapIndex maps an index in the truncated subset back to the full vocabulary token ID.
-// Returns -1 if subsetIdx is out of bounds.
 func (f *DraftVocabFilter) RemapIndex(subsetIdx int) int {
 	if f == nil || subsetIdx < 0 || subsetIdx >= len(f.Subset) {
 		return -1
@@ -902,18 +831,11 @@ func (f *DraftVocabFilter) Index(tokenID int) (int, bool) {
 	return idx, ok
 }
 
-// Argmax finds the index of the maximum logit in subsetLogits and remaps it to
-// the corresponding full vocabulary token ID.
 func (f *DraftVocabFilter) Argmax(subsetLogits []float32) int {
 	tokID, _, _ := f.ArgmaxWithProb(subsetLogits)
 	return tokID
 }
 
-// ArgmaxWithProb finds the argmax within subsetLogits, maps the subset index
-// back to the full vocabulary token ID, and computes its softmax probability
-// across the subset. It returns (tokenID, prob, ok). ok is false if subsetLogits
-// is empty, every considered logit is -Inf, or CoverageThreshold > 0 and
-// prob < CoverageThreshold.
 func (f *DraftVocabFilter) ArgmaxWithProb(subsetLogits []float32) (int, float32, bool) {
 	if f == nil || len(subsetLogits) == 0 || len(f.Subset) == 0 {
 		return -1, 0, false
@@ -934,9 +856,6 @@ func (f *DraftVocabFilter) ArgmaxWithProb(subsetLogits []float32) (int, float32,
 			maxIdx = i
 		}
 	}
-	// Invalid or suppressed subset rows are represented by -Inf. With no
-	// unmasked row there is no candidate, even when the threshold is zero.
-	// This narrowly preserves the existing NaN/+Inf policy and finite ties.
 	if allMasked {
 		return -1, 0, false
 	}
@@ -955,8 +874,6 @@ func (f *DraftVocabFilter) ArgmaxWithProb(subsetLogits []float32) (int, float32,
 	return tokenID, prob, true
 }
 
-// parMatRowsSubset parallelizes output row projections for an explicit subset
-// of vocabulary token IDs. Output row y[i] is computed for token subset[i].
 func parMatRowsSubset(w, x []float32, subset []int, in int) []float32 {
 	if len(subset) == 0 || in <= 0 {
 		return nil

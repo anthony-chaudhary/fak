@@ -52,9 +52,6 @@ func v41EPPanelTestStats(c *v41ExpertParallelCollective) V41ExpertParallelTransp
 	return (&Model{epColl: c}).V41ExpertParallelTransportStats()
 }
 
-// The root covers the bounded protocol, with the existing Session witness
-// providing packed owner-cohort math and Prefill/Step/history continuation.
-// All traffic is real loopback TCP; this is no device or network speed claim.
 // fak-test:runtime medium est=2s lane=default
 func TestV41ExpertParallelPanelReduce(t *testing.T) {
 	t.Run("cumulative_results", func(t *testing.T) {
@@ -146,8 +143,6 @@ func TestV41ExpertParallelPanelReduce(t *testing.T) {
 				t.Fatalf("%s admitted or allocated rejected plan: %+v / %v", mode, plan, err)
 			}
 		}
-		// Common geometry can force a shorter window, independently of which
-		// rank owns any of its picks. This is preselection, never a retry.
 		owners, _ := ExpertParallelPlan(20000, 20000)
 		last := len(r.picks)
 		for last > 1 {
@@ -496,8 +491,6 @@ func TestV41ExpertParallelPanelReduce(t *testing.T) {
 			out, err := c.reducePanel(rows, local)
 			stats := v41EPPanelTestStats(c)
 			if g.Rank() == 1 {
-				// Root abort can race this peer's deadline-clear/completion.
-				// Only a fully completed local exchange may credit its rows.
 				if err == nil {
 					if len(out) != 3 || stats.CompletedGathers != 1 || stats.CompletedRows != 3 {
 						return fmt.Errorf("earlier peer lost completed response: %+v", stats)

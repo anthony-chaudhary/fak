@@ -1,22 +1,3 @@
-// Copyright (c) 2023 DeepSeek
-//
-// Permission is hereby granted, free of charge, to any person obtaining a copy
-// of this software and associated documentation files (the "Software"), to deal
-// in the Software without restriction, including without limitation the rights
-// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-// copies of the Software, and to permit persons to whom the Software is
-// furnished to do so, subject to the following conditions:
-//
-// The above copyright notice and this permission notice shall be included in all
-// copies or substantial portions of the Software.
-//
-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-// SOFTWARE.
 package model
 
 import (
@@ -29,10 +10,6 @@ import (
 
 type v41GroupedOutputFunc func(layer int, o []float32, heads, headDim, groups, rank, dim int) ([]float32, v41DenseProjectionOutcome, error)
 
-// v41GroupedOutputCallback resolves the scalar behavior without constructing a new closure.
-// v41GroupedOutputRoute is a private closed sum interpreted only below.
-// Legacy functions and nil retain their scalar behavior and carry no native
-// authority. A canonical product is immutable and caches its scalar closure.
 type v41GroupedOutputRoute any
 
 type v41GroupedOutputBinding struct {
@@ -424,8 +401,6 @@ func (s *Session) v41GroupedOutputFunc() v41GroupedOutputFunc {
 				result, outcome, cause = nil, v41ProjectionError, closeFailure(err)
 				return
 			}
-			// Retire selected plain-error backends (including ROCm), but
-			// retain the original error or programming panic identity.
 			err, ok := r.(error)
 			if !ok {
 				err = fmt.Errorf("unclassified backend panic: %v", r)
@@ -438,8 +413,6 @@ func (s *Session) v41GroupedOutputFunc() v41GroupedOutputFunc {
 		func() {
 			defer func() { recovered = recover() }()
 			result, outcome, cause = func() ([]float32, v41DenseProjectionOutcome, error) {
-				// Immutable hits were validated when staged. Validate all misses across A
-				// and B before staging any of them, including a partially warm model.
 				sourceA := make([]compute.Tensor, groups)
 				aKeys := make([]string, groups)
 				for g := 0; g < groups; g++ {
@@ -462,12 +435,8 @@ func (s *Session) v41GroupedOutputFunc() v41GroupedOutputFunc {
 						return nil, v41ProjectionError, closeFailure(err)
 					}
 				}
-				// Capabilities choose the resident chain before it uploads or records
-				// anything. Unsupported backends retain the existing synchronous seam.
 				if resident, supported := v41GroupedResidentCapabilities(s.Backend, rank, dim); full && supported && compute.ValidateV41RowLogAlloc(groups, rank) == nil {
 					weights := make([]func() compute.Tensor, groups)
-					// Protect future cached operands without staging them or scanning
-					// the whole session weight map for every temporary tensor.
 					protected := make([]compute.Tensor, 0, groups+1)
 					for g := range weights {
 						if cached, ok := s.halW[aKeys[g]]; ok {
@@ -511,8 +480,6 @@ func (s *Session) v41GroupedOutputFunc() v41GroupedOutputFunc {
 					published, fenced := false, false
 					var values []float32
 					if full {
-						// Full V4.1 publishes each projection as BF16 on the device before its
-						// one readback; a backend without the ordinary publication rounds below.
 						stage = "BF16 publication"
 						p, status, deferred, err := s.v41PublishResidentBF16Deferred(y, compute.V41BF16PublishGroupedOutputProjection)
 						if err != nil {
@@ -557,8 +524,6 @@ func (s *Session) v41GroupedOutputFunc() v41GroupedOutputFunc {
 							return nil, errV41ProjectionResult
 						}
 					}
-					// Read may borrow tensor storage. Own it before deferred Free in both
-					// modes; only full V4.1 narrows each projection publication to BF16.
 					if full && !published {
 						owned := make([]float32, len(values))
 						for i, v := range values {
@@ -599,18 +564,12 @@ func (s *Session) v41GroupedOutputFunc() v41GroupedOutputFunc {
 			callCompleted = true
 		}()
 		if !callCompleted {
-			// The selected body and its cleanup must finish before it can decline.
-			// Goexit never returns from capture; legacy nil is a present panic.
 			convertPanic(recovered)
 		}
 		return result, outcome, cause
 	}
 }
 
-// v41FullGroupedOutput reduces wo_a and wo_b in the mathx.FDot order the
-// reference backend uses, so a BF16 publication between them (model.py787-788)
-// cannot round a host row differently from the device seam. The exported
-// generic primitive retains its legacy F32 contract for reduced callers.
 func v41FullGroupedOutput(layer int, o, a, b []float32, heads, headDim, groups, rank, dim int) ([]float32, error) {
 	const aLeaf = "attn.wo_a.weight"
 	const bLeaf = "attn.wo_b.weight"

@@ -95,8 +95,6 @@ func (b *v41ScalarCohortWitness) V41ReadDeferred(st []compute.V41DeferredStatus,
 	return verdicts, values, err
 }
 
-// The clock advances only on issued operations and completion, independently
-// of diagnostic clock reads. These CPU recorders make no device-time claim.
 type v41TimedCohortTileWitness struct{ *v41ExpertDownTileWitness }
 
 func (b *v41TimedCohortTileWitness) V41Q2KTokenPanel(w, x compute.Tensor, rows int) (compute.Tensor, error) {
@@ -116,8 +114,6 @@ type v41EntryPointCohortBatch struct {
 	opened, completed int64
 }
 
-// Operand identities and completion records are independent of the model's
-// phase ledger. Only the pinned fixture's routed experts use Q2_K/Q3_K.
 type v41EntryPointCohortWitness struct {
 	*v41ScalarCohortWitness
 	ordinary    *v41BF16PublishRecorder
@@ -135,8 +131,6 @@ func (b *v41EntryPointCohortWitness) Free(x compute.Tensor) {
 	}
 }
 
-// Ordinary publication belongs to the Session backend; routed expert tensors
-// retain the borrowed weights' cpu-ref identity, as in v41LayerCohortBackend.
 func (b *v41EntryPointCohortWitness) UploadClass(x compute.Tensor, dt compute.Dtype, class compute.MemoryClass, site string) compute.Tensor {
 	if site == "V4.1 BF16 publication input" {
 		return b.ordinary.UploadClass(x, dt, class, site)
@@ -172,8 +166,6 @@ func (b *v41EntryPointCohortWitness) V41ReadDeferred(st []compute.V41DeferredSta
 	if len(st) > 0 && st[0].Record.Backend() == b {
 		return b.ordinary.V41ReadDeferred(st, rows)
 	}
-	// Resident ordinary publications also retain cpu-ref identity, but only
-	// routed batches carry an activation verdict alongside the down verdict.
 	if len(st) == 0 || st[0].Kind != compute.V41DeferredRoutedSwiGLU {
 		return b.v41ScalarCohortWitness.V41ReadDeferred(st, rows)
 	}
@@ -191,9 +183,6 @@ func (b *v41EntryPointCohortWitness) V41ReadDeferred(st []compute.V41DeferredSta
 	return verdicts, values, err
 }
 
-// The actual caller selects cold multirow cohorts, then one incremental decode.
-// The clock advances on operations and completion only, never on clock reads;
-// this is CPU wiring evidence, not a physical-device timing measurement.
 // fak-test:runtime medium est=10s lane=default
 func TestV41ColdPrefillSingleDecodeDispatchAttribution(t *testing.T) {
 	t.Setenv(v41DeferredBF16PublishEnv, "1")
@@ -486,9 +475,6 @@ func TestV41ExpertScalarCohortProtocol(t *testing.T) {
 	if len(candidate.pending) != 0 {
 		t.Fatal("cohort leaked deferred statuses")
 	}
-	// An earlier row's checked down verdict must remain primary even when
-	// recording a later row fails before the final read. The earlier-only
-	// serial arm returns the same numeric stage; no output or host replay occurs.
 	t.Run("earlier_verdict_before_later_recording_failure", func(t *testing.T) {
 		s, b := newSession(true)
 		b.publishFaultAt = map[int]bool{1: true}

@@ -1,32 +1,5 @@
 package model
 
-// vision_encoder.go — the CLIP/ViT image-tower forward (#4030).
-//
-// #4029 gave the vision weights a resident home (Model.Vision, a VisionTower) and a
-// name resolver (ResolveVisionTensorNames) that proves a manifest carries the canonical
-// v.*/mm.* set. This file is the forward that reads them: patch-embed -> N bidirectional
-// ViT blocks -> optional post-LN -> spatial patch-merge -> the mm.* projector, producing
-// one decoder-hidden-width vector per merged patch. Those vectors are exactly what
-// VisionEmbedding.Vectors carries and ForwardMultimodal splices into the prompt sequence
-// (multimodal.go), so the image tower and the text decoder meet only at hidden-size rows.
-//
-// Architecture is bound to #4029's visionSpec CONTRACT, not to any one upstream release:
-// the substrate models LayerNorm (ln1/ln2, with bias), a 2-matrix MLP (ffn_up -> GELU ->
-// ffn_down, HF mlp.fc1/fc2), split q/k/v/out attention, an OPTIONAL additive position
-// embedding, and an mm.0 -> GELU -> mm.2 projector (Qwen2-VL's PatchMerger). The forward
-// implements precisely that. Two geometry facts that upstreams vary (the patch-embed
-// in-features — still-image 3*P^2 vs Qwen2-VL temporal-doubled 6*P^2 — and the projector
-// inner/out dims) are DERIVED FROM THE TENSORS themselves rather than hardcoded, so the
-// encoder conforms to whatever the loaded tower actually carries.
-//
-// Witness boundary (honest): the numeric primitives (layernorm, matRows, geluErf,
-// softmaxInPlace) are the same the decoder is oracle-checked on, and the shapes/grid
-// math/byte-accounting are unit-tested here. What is NOT witnessed in-tree is bitwise
-// parity against a real llama.cpp CLIP mmproj — that needs a cached Qwen2-VL mmproj GGUF
-// fixture (asset-gated, like the rest of the vision epic). The activation choice
-// (GELU-erf) and LN epsilon default are the modeled Qwen2-VL values, isolated behind
-// vgelu/visionLNEps so a real fixture can pin them with a one-line change.
-
 import (
 	"fmt"
 	"math"
@@ -35,18 +8,10 @@ import (
 // visionChannels is the RGB channel count the patch-embed unfolds; alpha is dropped.
 const visionChannels = 3
 
-// defaultVisionLNEps is the ViT LayerNorm epsilon when the tower does not carry one
-// (Qwen2-VL's vision tower uses 1e-6, distinct from the decoder's 1e-5/1e-6).
 const defaultVisionLNEps = 1e-6
 
-// vgelu is the ViT MLP + projector activation. The modeled Qwen2-VL vision tower uses
-// GELU; geluErf is the exact form. Isolated here so a real-fixture parity check can swap
-// it (e.g. to QuickGELU) in one place without touching the forward.
 func vgelu(x float32) float32 { return geluErf(x) }
 
-// visionEncoder is a resolved, validated view over a VisionTower ready to run the ViT
-// forward. It holds the canonical->source name map (resolved once at construction) and
-// the derived geometry the forward reuses per call.
 type visionEncoder struct {
 	tower         *VisionTower
 	res           *Resolution
@@ -67,10 +32,6 @@ type visionEncoder struct {
 	lnEps    float32 // ViT LayerNorm epsilon
 }
 
-// NewVisionEncoder builds the image tower's forward over a model's retained vision
-// weights. It errors (rather than returning a nil encoder) when the model carries no
-// vision tower, when a required canonical tensor is missing, or when the tower geometry
-// is internally inconsistent — so a caller never runs a half-resolved tower.
 func (m *Model) NewVisionEncoder() (VisionEncoder, error) {
 	if m.Vision == nil {
 		return nil, fmt.Errorf("model: no vision tower retained (load with RetainVision / --mmproj)")
@@ -78,8 +39,6 @@ func (m *Model) NewVisionEncoder() (VisionEncoder, error) {
 	return newVisionEncoder(m.Vision, m.Cfg.HiddenSize)
 }
 
-// newVisionEncoder resolves and validates a tower against decoderHidden. Split from
-// NewVisionEncoder so tests can drive a hand-built VisionTower without a full Model.
 func newVisionEncoder(tower *VisionTower, decoderHidden int) (*visionEncoder, error) {
 	if tower == nil {
 		return nil, fmt.Errorf("model: vision encoder: nil tower")
@@ -179,9 +138,6 @@ func (e *visionEncoder) wOpt(canonical string) []float32 {
 	return e.tower.tensor(src)
 }
 
-// GridForImage returns the patch grid (rows, cols) a width x height image reduces to,
-// AFTER spatial merge — i.e. the token count is rows*cols. Dimensions must already be a
-// positive multiple of patch*merge; ok is false otherwise (the caller preprocesses).
 func (e *visionEncoder) GridForImage(w, h int) (rows, cols int, ok bool) {
 	unit := e.patch * e.merge
 	if w <= 0 || h <= 0 || w%unit != 0 || h%unit != 0 {
@@ -190,10 +146,6 @@ func (e *visionEncoder) GridForImage(w, h int) (rows, cols int, ok bool) {
 	return h / unit, w / unit, true
 }
 
-// NumImageTokens is the number of hidden-size vectors EncodeImage yields for a width x
-// height image (rows*cols merged patches), or 0 when the dimensions are not a clean
-// multiple of patch*merge. This is what the serve seam (#4032) reconciles against the
-// count of <|image_pad|> placeholders.
 func (e *visionEncoder) NumImageTokens(w, h int) int {
 	rows, cols, ok := e.GridForImage(w, h)
 	if !ok {
@@ -202,10 +154,6 @@ func (e *visionEncoder) NumImageTokens(w, h int) int {
 	return rows * cols
 }
 
-// forwardPixels runs the ViT tower over a normalized pixel plane and returns one
-// decoder-hidden-width vector per merged patch. px is CHW f32 (channel-major, then row,
-// then col) of shape [visionChannels, gridRows*patch, gridCols*patch]. It is the
-// witnessed core: EncodeImage is a thin decode/preprocess wrapper around it.
 func (e *visionEncoder) forwardPixels(px []float32, gridRows, gridCols int) ([][]float32, error) {
 	if gridRows <= 0 || gridCols <= 0 {
 		return nil, fmt.Errorf("model: vision encoder: grid %dx%d must be positive", gridRows, gridCols)
@@ -220,7 +168,6 @@ func (e *visionEncoder) forwardPixels(px []float32, gridRows, gridCols int) ([][
 	}
 	seq := gridRows * gridCols
 
-	// ---- patch embed: each patch -> one hidden vector -------------------------------
 	patchW := e.w("v.patch_embd.weight")
 	patchB := e.wOpt("v.patch_embd.bias")
 	x := make([][]float32, seq)
@@ -242,7 +189,6 @@ func (e *visionEncoder) forwardPixels(px []float32, gridRows, gridCols int) ([][
 		}
 	}
 
-	// ---- bidirectional ViT blocks ---------------------------------------------------
 	for l := 0; l < e.layers; l++ {
 		e.block(l, x)
 	}
@@ -255,13 +201,9 @@ func (e *visionEncoder) forwardPixels(px []float32, gridRows, gridCols int) ([][
 		}
 	}
 
-	// ---- spatial merge + projector --------------------------------------------------
 	return e.mergeAndProject(x, gridRows, gridCols), nil
 }
 
-// unfoldPatch fills dst (len patchIn) with the pixels of patch (pr,pc) in the modeled
-// (channel, temporal, row, col) nesting; a still image replicates the single frame
-// across the temporal axis so a temporal-doubled patch_embd (Qwen2-VL) sees each frame.
 func (e *visionEncoder) unfoldPatch(px []float32, imgH, imgW, pr, pc int, dst []float32) {
 	plane := imgH * imgW
 	idx := 0
@@ -328,8 +270,6 @@ func (e *visionEncoder) block(l int, x [][]float32) {
 	}
 }
 
-// attention computes full bidirectional multi-head SDPA. q/k/v are [seq][hidden]; the
-// return is [seq][hidden] (heads concatenated). Scale is 1/sqrt(headDim).
 func (e *visionEncoder) attention(q, k, v [][]float32) [][]float32 {
 	seq := len(q)
 	H, hd, nH := e.hidden, e.headDim, e.heads
@@ -358,9 +298,6 @@ func (e *visionEncoder) attention(q, k, v [][]float32) [][]float32 {
 	return out
 }
 
-// mergeAndProject folds each merge x merge block of patches into one vector of length
-// hidden*merge^2 (row-major sub-order), then runs the mm.0 -> GELU -> mm.2 projector,
-// yielding one decoder-hidden-width vector per merged block in row-major order.
 func (e *visionEncoder) mergeAndProject(x [][]float32, gridRows, gridCols int) [][]float32 {
 	m := e.merge
 	mRows, mCols := gridRows/m, gridCols/m
@@ -398,8 +335,6 @@ func (e *visionEncoder) mergeAndProject(x [][]float32, gridRows, gridCols int) [
 	return out
 }
 
-// addBiasVec adds bias into v in place when bias is present (nil bias is a no-op, so an
-// optional projector/attention bias is handled uniformly).
 func addBiasVec(v, bias []float32) {
 	if bias == nil {
 		return

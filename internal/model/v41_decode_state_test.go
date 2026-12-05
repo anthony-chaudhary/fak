@@ -20,7 +20,6 @@ func v41DecodeRows(count, width int) [][]float32 {
 func v41DecodeStateModel(t *testing.T, layers int) *Model {
 	t.Helper()
 	m := v41ReducedModelLayers(t, layers)
-	// The reduced temporal-state fixture does not carry Engram packed rows.
 	m.Cfg.DeepSeekV41.EngramLayerIDs = nil
 	return m
 }
@@ -49,14 +48,12 @@ func TestV41DecodeStateSeedTemporalRetainsOnlyBoundedTails(t *testing.T) {
 		t.Fatalf("retained copies = %d, copied the full %d-row prefix", state.retainedCopies, len(rows))
 	}
 
-	// Returned rows are inspection copies, not aliases into retained state.
 	got := state.retainedWindowKV()
 	got[0][0] = -1
 	if state.retainedWindowKV()[0][0] != wantWindow[0][0] {
 		t.Fatal("retainedWindowKV result aliases session state")
 	}
 
-	// Reseeding replaces the prior prefix and obeys the next configured window.
 	if err := state.seedTemporal(rows[:140], 4, 3); err != nil {
 		t.Fatalf("reseedTemporal: %v", err)
 	}
@@ -242,8 +239,6 @@ func TestV41DecodeStateLateLayerFailureRollsBackAllCommittedState(t *testing.T) 
 	wantWindow1 := wantLayer1.retainedWindowKV()
 	wantCopies := state.retainedCopyCount()
 
-	// This tensor is consumed late in layer 1, after its staged temporal state
-	// has been built, so the failure proves commit is all-or-nothing.
 	delete(m.manifest, layerName(1, "ffn.shared_experts.w2.weight"))
 	_, err := m.forwardV41([]int{5}, state)
 	if err == nil {

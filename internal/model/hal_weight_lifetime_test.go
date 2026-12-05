@@ -41,7 +41,6 @@ func (b *halLifetimeOwnedBackend) ForwardExecutionOwner() *sync.Mutex { return &
 func TestBackendSessionWeightLifetime(t *testing.T) {
 	t.Run("closed refusal precedes validation and KV", func(t *testing.T) {
 		m := v41ReducedModel(t)
-		// Deliberately invalid generic LayerNorm architecture: closing wins.
 		m.Cfg.ModelType, m.Cfg.DeepSeekV41, m.Cfg.LayerNorm = "unknown", nil, true
 		if err := m.CloseWeights(); err != nil {
 			t.Fatal(err)

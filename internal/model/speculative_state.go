@@ -2,17 +2,11 @@ package model
 
 import "fmt"
 
-// SpeculativeCostComponent records one wall-time category without pretending
-// that an uninstrumented category cost zero. Measured=false is a hard fence
-// against treating a partial receipt as end-to-end performance evidence.
 type SpeculativeCostComponent struct {
 	Nanoseconds int64 `json:"nanoseconds"`
 	Measured    bool  `json:"measured"`
 }
 
-// SpeculativeCostAccounting names every cost that a speculative-decode
-// performance claim must include. A target-verification receipt may populate
-// only the categories it directly owns; MissingCostCategories reports the rest.
 type SpeculativeCostAccounting struct {
 	Setup              SpeculativeCostComponent `json:"setup"`
 	Drafting           SpeculativeCostComponent `json:"drafting"`
@@ -25,10 +19,6 @@ type SpeculativeCostAccounting struct {
 	MemoryMeasured     bool                     `json:"memory_measured"`
 }
 
-// TargetVerificationReceipt distinguishes one genuine target verification
-// operation from an explicit ordinary-target-decode downgrade. It intentionally
-// cannot substantiate an end-to-end speedup while drafting, rejection, memory,
-// or recovery costs remain unmeasured.
 type TargetVerificationReceipt struct {
 	Schema                       string                    `json:"schema"`
 	Engine                       string                    `json:"engine"`
@@ -53,8 +43,6 @@ func (r *TargetVerificationReceipt) StampSchedulerReachable(shape SpeculativeSha
 	r.SchedulerReachable = true
 }
 
-// MissingCostCategories returns every category that prevents this receipt from
-// supporting an end-to-end performance claim.
 func (r TargetVerificationReceipt) MissingCostCategories() []string {
 	var missing []string
 	for _, category := range []struct {
@@ -84,8 +72,6 @@ func (r TargetVerificationReceipt) EndToEndMeasured() bool {
 	return len(r.MissingCostCategories()) == 0
 }
 
-// HybridSpecCheckpoint identifies one speculative suffix and its accepted prefix.
-// A checkpoint belongs to exactly one state and can be consumed only once.
 type HybridSpecCheckpoint struct {
 	owner      *HybridSpecState
 	generation uint64
@@ -95,10 +81,6 @@ type HybridSpecCheckpoint struct {
 	recurrent  [][]byte
 }
 
-// HybridSpecState keeps attention KV and recurrent state at one token cursor.
-// Speculative writes and restoration always move both state families together.
-// baseCursor permits an accepted prefix to be evicted without losing the
-// absolute token position used to validate later speculative transactions.
 type HybridSpecState struct {
 	kv         [][]byte
 	recurrent  [][]byte
@@ -175,9 +157,6 @@ func (s *HybridSpecState) Rollback(checkpoint HybridSpecCheckpoint) error {
 	return nil
 }
 
-// RetainLast evicts accepted resident state before the newest keep tokens while
-// preserving the absolute cursor. Eviction is forbidden during a transaction so
-// rollback always restores one coherent KV/recurrent window.
 func (s *HybridSpecState) RetainLast(keep int) error {
 	if keep < 0 {
 		return fmt.Errorf("hybrid speculative state: negative retained token count %d", keep)

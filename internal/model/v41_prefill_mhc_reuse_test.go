@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// The ordinary producer must prove ownership before its post-mix may recycle
-// residuals. A later token failure may change private scratch, never committed
-// streams, hidden state or carry. This is a host witness, not GPU qualification.
 // fak-test:runtime fast est=250ms lane=default
 func TestV41PrefillMHCPrivateResidualReuse(t *testing.T) {
 	cloneRows := func(rows [][]float32) [][]float32 {
@@ -35,9 +32,6 @@ func TestV41PrefillMHCPrivateResidualReuse(t *testing.T) {
 			}
 		}
 	}
-	// Above the ordinary parallel threshold, with a non-divisible coordinate
-	// tail and nontrivial cross-stream coefficients: an early source overwrite
-	// would corrupt later destinations even though each worker owns coordinates.
 	const width = 5123
 	x := make([]float32, width)
 	streams := make([][]float32, 4)
@@ -106,7 +100,6 @@ func TestV41PrefillMHCPrivateResidualReuse(t *testing.T) {
 				t.Fatalf("ordinary private producer: owned=%v err=%v", panel.hostResidualOwned, err)
 			}
 			if mode == "borrowed" {
-				// An ordinary caller supplying residuals carries no producer proof.
 				panel.hostResidualOwned = false
 			}
 			if mode == "late-fault" {

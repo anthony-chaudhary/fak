@@ -1,51 +1,9 @@
 package model
 
-// Copyright (c) 2023 DeepSeek
-//
-// Permission is hereby granted, free of charge, to any person obtaining a copy
-// of this software and associated documentation files (the "Software"), to deal
-// in the Software without restriction, including without limitation the rights
-// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-// copies of the Software, and to permit persons to whom the Software is
-// furnished to do so, subject to the following conditions:
-//
-// The above copyright notice and this permission notice shall be included in all
-// copies or substantial portions of the Software.
-//
-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-// SOFTWARE.
-//
-// Adapted from deepseek-ai/DeepSeek-V4.1-Flash inference/model.py:656-763,
-//
-// The reference keeps one process-global SharedAttentionRuntime plus per-layer
-// window/compress/index buffers, and each Compressor/Indexer pools its own
-// projected input before Attention reads the cache. This file provides the
-// session-owned bounded equivalent of that shared state: projected window KV in
-// a 128-row circular buffer, caller-supplied completed compressed rows and
-// index-key cache per source layer, and the source-published candidate/top-k
-// selection slots. Inputs are already projected; this file runs no projection,
-// attention contraction, inverse RoPE, tensor loading, or Metal kernel. Native
-// execution remains gated by ErrV41NativeUnsupported elsewhere.
-
 import "fmt"
 
-// v41WindowSize is the pinned sliding-window width from the reference ModelArgs
-// default (inference/model.py:79). Window KV lives in a ring of this many rows.
 const v41WindowSize = 128
 
-// v41PublishedAttentionGeometry is the published DeepSeek-V4.1-Flash decoder
-// attention envelope, transcribed from the pinned testdata config
-// (deepseek_v41_flash_config.json @ dba1be0a; inference/model.py ModelArgs). It
-// is the whole-envelope value admitDeepSeekV41Published requires
-// DeepSeekV41Config.Attention to hold on parse. The reduced forward fixture
-// narrows only the flat Config and deliberately retains this envelope whole, so
-// the forward's drift guard must distinguish exact retention from lone-axis drift
-// rather than comparing Attention against the narrowed flat axes.
 var v41PublishedAttentionGeometry = DeepSeekV41AttentionGeometry{
 	NumLayers:           40,
 	HiddenSize:          5120,
@@ -62,19 +20,6 @@ var v41PublishedAttentionGeometry = DeepSeekV41AttentionGeometry{
 	MoEIntermediateSize: 2304,
 }
 
-// v41AttentionGeometryForwardAdmitted fails closed when a V4.1 config's retained
-// Attention envelope is neither empty nor the published one. Attention is a
-// metadata envelope a later native leaf trusts instead of re-reading the flat
-// Config, so an envelope that is populated but does not match the published axes
-// is lone-axis drift: the assembly would execute the flat geometry while a reader
-// trusts a disagreeing envelope. That must refuse with the typed
-// ErrV41ForwardStage rather than emit logits.
-//
-// A zero envelope stays admitted: it is the legitimate "no typed metadata
-// retained" state for hand-built fixtures, and the forward already reads the flat
-// axes directly. An envelope equal to the published one also stays admitted: the
-// reduced fixture narrows the flat geometry but retains the published envelope
-// whole, so exact-envelope retention is not drift.
 func v41AttentionGeometryForwardAdmitted(cfg Config) error {
 	m := cfg.DeepSeekV41
 	if m == nil {
@@ -90,10 +35,6 @@ func v41AttentionGeometryForwardAdmitted(cfg Config) error {
 	return nil
 }
 
-// V41AttentionStateRef identifies one layer in the sequential stack. LayerID
-// is zero-based as in the pinned source. Ratio is that layer's compress ratio;
-// ratio 0 disables compressed state for the layer. IsKVSource and IsIndexSource
-// mark the layers that publish the shared compressed KV and index keys.
 type V41AttentionStateRef struct {
 	LayerID       int
 	Ratio         int
@@ -101,33 +42,18 @@ type V41AttentionStateRef struct {
 	IsIndexSource bool
 }
 
-// V41AttentionStateUpdate carries one layer's projection-free publication for a
-// single Prefill or Step call. Latent, when non-nil, is a compressed row the
-// caller produced for the group that just completed; IndexKey is the matching
-// index-key row. A caller that did not complete a group supplies neither.
 type V41AttentionStateUpdate struct {
 	Ref      V41AttentionStateRef
 	Latent   []float32
 	IndexKey []float32
 }
 
-// v41AttentionPublicationKey binds a completed compressed publication to its
-// source identity and absolute half-open compressed-row range.
 type v41AttentionPublicationKey struct {
 	sourceLayer int
 	start       int
 	end         int
 }
 
-// V41AttentionState is session-owned state shared by the sequential attention
-// stack. One instance replaces the reference's process-global shared runtime so
-// concurrent sessions cannot alias mutable state. Cache-restore forks may share
-// a sealed immutable publication prefix. A source layer publishes before
-// its consumers read within the same Prefill or Step call; readers reuse the
-// latest publication.
-//
-// The state is bounded: window KV is a fixed 128-row ring and compressed rows
-// are appended only when the caller supplies a completed group.
 type V41AttentionState struct {
 	windowSize   int
 	headDim      int
@@ -138,19 +64,9 @@ type V41AttentionState struct {
 	nextCompressRow    int
 	retainedWindowRows int
 	partialKV          [][]float32
-	// partialInputs is the retained incomplete compressor-source group's
-	// PRE-ATTENTION INPUT rows (the carrier wkv/wgate project), exactly parallel
-	// to partialPositions. It is the #13307 seed for an incremental compressed
-	// source: at most ratio-1 rows, so a later append can pool the group once
-	// without replaying historical inputs. It is distinct from partialKV, which
-	// holds the PROJECTED rows the leaf-06 temporal seed retained.
-	partialInputs [][]float32
-	// partialPositions is the ABSOLUTE pre-attention input position of each
-	// retained incomplete-group row in partialInputs, oldest first. It is exactly
-	// parallel to partialInputs and is what a later compressed row's covered range
-	// is derived from (#13307); the rows alone cannot recover their own positions.
-	partialPositions []int
-	retainedCopies   int
+	partialInputs      [][]float32
+	partialPositions   []int
+	retainedCopies     int
 
 	window            [][]float32
 	publicationPrefix *v41PublicationPrefix // sealed rows; maps below are private writable overlays
@@ -166,13 +82,8 @@ type V41AttentionState struct {
 	topkRatio      int
 	topkSet        bool
 
-	// validatedPrefix is this layer's decode-attention memo, never snapshot
-	// state: clones start empty and therefore rescan.
 	validatedPrefix v41ValidatedPrefix
 
-	// Row views hold the borrowed descriptors of each source's publications,
-	// armed by the first borrow and extended by publish. Like validatedPrefix
-	// they are never snapshot state: clones rebuild once on first borrow.
 	kvRowViews, indexRowViews map[int][][]float32
 }
 
@@ -183,9 +94,6 @@ func (s *V41AttentionState) indexWidth() int {
 	return s.headDim
 }
 
-// NewV41AttentionState validates the pinned geometry and returns empty state.
-// headDim is the KV latent width; ratioCap bounds any layer's compress ratio so
-// malformed updates are rejected before mutation.
 func NewV41AttentionState(headDim, ratioCap int) (*V41AttentionState, error) {
 	s, err := newV41TemporalSeedTarget(headDim, ratioCap)
 	if err != nil {
@@ -202,11 +110,6 @@ func NewV41AttentionState(headDim, ratioCap int) (*V41AttentionState, error) {
 	return s, nil
 }
 
-// newV41TemporalSeedTarget is private to cold temporal construction. Its caller
-// must finish seedTemporalWithInputs before exposing the state or using the ring.
-// That seed validates every input and allocates the final ring/maps itself; an
-// empty constructor ring would be allocated only to be discarded immediately.
-// Public construction still returns a fully allocated empty state above.
 func newV41TemporalSeedTarget(headDim, ratioCap int) (*V41AttentionState, error) {
 	if headDim <= 0 {
 		return nil, fmt.Errorf("model: V41 attention state head dim %d must be positive", headDim)
@@ -217,9 +120,6 @@ func newV41TemporalSeedTarget(headDim, ratioCap int) (*V41AttentionState, error)
 	return &V41AttentionState{windowSize: v41WindowSize, headDim: headDim, indexHeadDim: headDim, ratioCap: ratioCap}, nil
 }
 
-// Prefill seeds the window ring from a projected KV chunk and publishes the
-// updates. It is atomic: any validation failure leaves the receiver unchanged.
-// Projected rows are the full prefill chunk, oldest position first.
 func (s *V41AttentionState) Prefill(projectedKV [][]float32, updates []V41AttentionStateUpdate) error {
 	if s == nil {
 		return fmt.Errorf("model: nil V41 attention state")
@@ -249,25 +149,10 @@ func (s *V41AttentionState) Prefill(projectedKV [][]float32, updates []V41Attent
 	return nil
 }
 
-// seedTemporal replaces the receiver with the bounded temporal subset needed by
-// a later incremental layer step. Completed compressed rows remain in the
-// per-forward publication registry and are not copied into session state.
-//
-// partialInputs carries the incomplete trailing compressor group's PRE-ATTENTION
-// carrier rows (the same carriers v41CompressedRows projects through wkv/wgate),
-// oldest first, when ratio > 1. The incremental source append
-// (appendCompressorSource) consumes exactly those carriers, so seeding them here
-// is what lets a source layer continue a mid-group prefix without replaying the
-// projected latents: a nil/empty partialInputs keeps the historical
-// projected-partialKV-only seed. When partialInputs is non-nil its length must
-// equal len(projectedKV)%ratio, matching the group the projected rows imply.
 func (s *V41AttentionState) seedTemporal(projectedKV [][]float32, ratio, configuredWindow int) error {
 	return s.seedTemporalWithInputs(projectedKV, nil, ratio, configuredWindow)
 }
 
-// seedTemporalWithInputs is seedTemporal plus the incomplete group's pre-attention
-// carriers. It is the seeding seam #13480 requires so a compressed source role
-// can step incrementally from a mid-group prefix.
 func (s *V41AttentionState) seedTemporalWithInputs(projectedKV, partialInputs [][]float32, ratio, configuredWindow int) error {
 	if s == nil {
 		return fmt.Errorf("model: nil V41 attention state")
@@ -381,9 +266,6 @@ func (s *V41AttentionState) partialGroupKV() [][]float32 {
 	return out
 }
 
-// PartialGroupPositions returns the absolute pre-attention input positions of
-// the retained incomplete compressor group, oldest first, as an inspection
-// copy. It is parallel to PartialGroupInputs; an empty group returns nil.
 func (s *V41AttentionState) PartialGroupPositions() []int {
 	if s == nil || len(s.partialPositions) == 0 {
 		return nil
@@ -391,11 +273,6 @@ func (s *V41AttentionState) PartialGroupPositions() []int {
 	return append([]int(nil), s.partialPositions...)
 }
 
-// PartialGroupInputs returns a copy of the retained incomplete compressor
-// group's pre-attention INPUT rows, oldest first. The rows are the layer's
-// pre-collapse inputs (the carrier `v41CompressedRows` projects through
-// wkv/wgate), not the projected latents, so the group can be pooled once at
-// completion without retaining any projected intermediate.
 func (s *V41AttentionState) PartialGroupInputs() [][]float32 {
 	if s == nil {
 		return nil
@@ -407,31 +284,6 @@ func (s *V41AttentionState) PartialGroupInputs() [][]float32 {
 	return out
 }
 
-// appendCompressorSource advances ONE compressed source layer by one
-// pre-attention INPUT position, WITHOUT replaying the historical inputs that
-// already left the incomplete group (#13307).
-//
-// The full-sequence path (v41CompressedRows) re-projects and re-pools EVERY
-// position on every call: it walks inputs[0..n) through a fresh pool, so the
-// work is O(sequence) per forward and each completed group's arithmetic is
-// recomputed from scratch. This seam keeps the bounded causal state instead:
-// at most ratio-1 prior INPUT rows are retained (PartialGroupInputs /
-// PartialGroupPositions), the new input is appended ONCE, and only when that
-// append completes a group is the compressor arithmetic run -- once -- and
-// exactly one compressed KV row appended, tagged with the source layer and the
-// group's absolute half-open input range [start,end).
-//
-// input is the ONE new position's pre-attention carrier (the same carrier
-// v41CompressedRows projects), projected here through wkv/wgate only when the
-// group completes. projectKV/projectScore are the caller's projection closures;
-// they are invoked exactly ratio times on completion and zero times for an
-// incomplete group, so no historical input is ever re-projected before its
-// group closes. The call is atomic: any validation failure leaves the retained
-// group unchanged, so a malformed input can never advance the source. The
-// layer/range identity is returned to the caller and recorded in the
-// publication registry under the layer's own key, so a reader that resolves a
-// group can attribute it to the exact source positions it pooled. No index key
-// is projected or published here; that is a separate leaf.
 func (s *V41AttentionState) appendCompressorSource(
 	layer, ratio, pos int,
 	input []float32,
@@ -446,8 +298,6 @@ func (s *V41AttentionState) appendCompressorSource(
 	return
 }
 
-// v41CompressorPublication belongs only to the current producer call. Completed
-// rows are finalized before either owner sees them; no callback enters a snapshot.
 type v41CompressorPublication struct {
 	projectIndex func([]float32) ([]float32, error)
 	finalize     func(start int, latent, indexKey []float32) error
@@ -457,8 +307,6 @@ type v41CompressorPublication struct {
 	ring *v41CompressorRingStep
 }
 
-// appendCompressorSourcePublication stages the normalized latent, its optional
-// index projection and both publication destinations before committing the group.
 func (s *V41AttentionState) appendCompressorSourcePublication(
 	layer, ratio, pos int,
 	input []float32,
@@ -518,9 +366,6 @@ func (s *V41AttentionState) appendCompressorSourcePublicationObserved(
 		return nil, nil, false, 0, 0, fmt.Errorf("model: V41 compressor source norm width %d, want %d", len(normWeight), s.headDim)
 	}
 
-	// A selected device ring projects each input as it arrives and pools the
-	// group in the closing store, so only that token reads back one row. The
-	// retained host inputs below stay the authority the ring reseeds from.
 	var pooled []float32
 	ringClosed := false
 	if publication.ring.fits(ratio, s.partialInputs, input) {
@@ -545,9 +390,6 @@ func (s *V41AttentionState) appendCompressorSourcePublicationObserved(
 		}
 	}
 
-	// Incomplete group: append the one input and synthesize no output. At most
-	// ratio-1 rows are retained by construction (the guard above refuses a full
-	// group). This is the append-only fast path: no projection runs.
 	if len(s.partialInputs)+1 < ratio {
 		s.partialInputs = append(s.partialInputs, append([]float32(nil), input...))
 		s.partialPositions = append(s.partialPositions, pos)
@@ -562,8 +404,6 @@ func (s *V41AttentionState) appendCompressorSourcePublicationObserved(
 		}
 	}
 
-	// The index projection consumes the normalized, RoPE-free latent. Finalize
-	// then rotates both fresh rows at the group's first absolute position.
 	if publication.projectIndex != nil {
 		indexKey, err = publication.projectIndex(pooled)
 		if err != nil {
@@ -579,9 +419,6 @@ func (s *V41AttentionState) appendCompressorSourcePublicationObserved(
 		}
 	}
 
-	// Build and validate the publication BEFORE mutating any state, so a
-	// well-formedness failure cannot clear a retained group while emitting
-	// nothing.
 	start, end = groupLo, pos+1
 	upd := V41AttentionStateUpdate{
 		Ref:      V41AttentionStateRef{LayerID: layer, Ratio: ratio, IsKVSource: true, IsIndexSource: publication.projectIndex != nil},
@@ -617,9 +454,6 @@ func (s *V41AttentionState) appendCompressorSourcePublicationObserved(
 	released := len(s.partialInputs)
 	s.partialInputs = nil
 	s.partialPositions = nil
-	// The completed group's retained input copies leave the bounded state with
-	// it; the counter tracks live retained rows, so it must fall by the released
-	// count rather than keep growing for the whole session.
 	if released > 0 {
 		s.retainedCopies -= released
 		if s.retainedCopies < 0 {
@@ -655,8 +489,6 @@ func (s *V41AttentionState) replayCompressorGroupObserved(
 	if err != nil {
 		return nil, err
 	}
-	// Replay owns only this completing group; inherit the selected tail without
-	// retaining a session callback in attention state or published rows.
 	replay.normalize = pool.normalize
 	replay.gatedPool = pool.gatedPool
 	didEmit := false
@@ -672,11 +504,6 @@ func (s *V41AttentionState) replayCompressorGroupObserved(
 				return nil, err
 			}
 		}
-		// A fresh pool is contiguity-checked from position 0, so the group is
-		// replayed with GROUP-RELATIVE positions 0..ratio-1, exactly as
-		// v41CompressedRows drives a fresh pool with its 0-based sequence
-		// positions. The pooled arithmetic is position-independent; the absolute
-		// covered range [groupLo,pos] is preserved separately and returned.
 		out, emitted, err := replay.pushNormalizedObserved(i, kv, score, normWeight, eps, observe)
 		if err != nil {
 			return nil, err
@@ -691,24 +518,6 @@ func (s *V41AttentionState) replayCompressorGroupObserved(
 	return pooled, nil
 }
 
-// appendCompressorSourceIndex is appendCompressorSource PLUS the index-key
-// publication leaf (#13309): when a group completes, the pooled compressed KV
-// row is projected through projectIndex EXACTLY ONCE and the resulting index key
-// is staged as a second publication under the same source layer and the same
-// absolute half-open input range [start,end).
-//
-// The two operands stay distinct: latent is the pooled KV row (what compressed
-// attention contracts), indexKey is its projection through the index weight (what
-// the lightning indexer scores). A caller that needs only the KV stream uses
-// appendCompressorSource; a reader layer consumes the staged pair through
-// v41IndexReaderStep.
-//
-// projectIndex runs exactly once per COMPLETED group and zero times for an
-// incomplete one, so no historical compressed row is ever reprojected. The KV
-// latent is projected from the pooled row, not from the group's inputs, so the
-// published index key is the projection of the row v41CompressedRows emits. The
-// call is atomic: any validation, projection or well-formedness failure leaves
-// the retained group and both publication registries unchanged.
 func (s *V41AttentionState) appendCompressorSourceIndex(
 	layer, ratio, pos int,
 	input []float32,
@@ -747,8 +556,6 @@ func positionsContiguous(positions []int, lo int) bool {
 	return true
 }
 
-// publishUpdates atomically adds completed source publications to the
-// per-forward registry without conflating them with temporal layer state.
 func (s *V41AttentionState) publishUpdates(updates []V41AttentionStateUpdate) error {
 	if s == nil {
 		return fmt.Errorf("model: nil V41 attention state")
@@ -760,8 +567,6 @@ func (s *V41AttentionState) publishUpdates(updates []V41AttentionStateUpdate) er
 	return nil
 }
 
-// Step advances the ring by one projected decode position and publishes the
-// updates. It is atomic: a validation failure leaves the receiver unchanged.
 func (s *V41AttentionState) Step(projectedKV []float32, updates []V41AttentionStateUpdate) error {
 	if s == nil {
 		return fmt.Errorf("model: nil V41 attention state")
@@ -788,8 +593,6 @@ func (s *V41AttentionState) Step(projectedKV []float32, updates []V41AttentionSt
 	return nil
 }
 
-// PublishCandidates records the latest source-published candidate mask, as the
-// reference candidate_source_layer does. The mask is copied.
 func (s *V41AttentionState) PublishCandidates(ratio int, mask []bool) error {
 	if s == nil {
 		return fmt.Errorf("model: nil V41 attention state")
@@ -803,8 +606,6 @@ func (s *V41AttentionState) PublishCandidates(ratio int, mask []bool) error {
 	return nil
 }
 
-// PublishTopK records the latest source-published top-k selection, as the
-// reference index_source does. Each row is copied.
 func (s *V41AttentionState) PublishTopK(ratio int, rows [][]int32) error {
 	if s == nil {
 		return fmt.Errorf("model: nil V41 attention state")
@@ -822,8 +623,6 @@ func (s *V41AttentionState) PublishTopK(ratio int, rows [][]int32) error {
 	return nil
 }
 
-// Reset clears every row and publication, returning the state to its freshly
-// constructed form with the same geometry.
 func (s *V41AttentionState) Reset() {
 	if s == nil {
 		return
@@ -867,19 +666,10 @@ func (s *V41AttentionState) WindowKV() [][]float32 {
 	return out
 }
 
-// KVSourceRows returns a copy of the completed compressed rows published by the
-// given source layer, in group order.
 func (s *V41AttentionState) KVSourceRows(sourceLayerID int) ([][]float32, bool) {
 	return s.kvSourceRows(sourceLayerID, true)
 }
 
-// borrowKVSourceRows returns read-only descriptors over read-only publications
-// for one synchronous Step. The caller exclusively owns the state until
-// consumption ends: no concurrent publication, Reset, or reseed is permitted.
-// The descriptors alias the state's row view (capacity equals length, so an
-// append reallocates); neither they nor their rows may be written or retained by
-// callbacks, snapshots, or mirrors, and a consumer needing retained data must
-// copy it before returning.
 func (s *V41AttentionState) borrowKVSourceRows(sourceLayerID int) ([][]float32, bool) {
 	return s.kvSourceRows(sourceLayerID, false)
 }
@@ -888,14 +678,10 @@ func (s *V41AttentionState) kvSourceRows(sourceLayerID int, copyPayload bool) ([
 	return s.sourceRows(false, sourceLayerID, copyPayload)
 }
 
-// IndexKeys returns a copy of the index-key cache published by the given source
-// layer, in group order.
 func (s *V41AttentionState) IndexKeys(sourceLayerID int) ([][]float32, bool) {
 	return s.indexKeys(sourceLayerID, true)
 }
 
-// borrowIndexKeys has the same Step-only lifetime as borrowKVSourceRows. The
-// index scorer receives its existing owned flat copy, never these publications.
 func (s *V41AttentionState) borrowIndexKeys(sourceLayerID int) ([][]float32, bool) {
 	return s.indexKeys(sourceLayerID, false)
 }
@@ -904,8 +690,6 @@ func (s *V41AttentionState) indexKeys(sourceLayerID int, copyPayload bool) ([][]
 	return s.sourceRows(true, sourceLayerID, copyPayload)
 }
 
-// v41RowViewRebuildProbe observes each borrow served by the full map walk
-// instead of the row view. Tests set it; production leaves it nil.
 var v41RowViewRebuildProbe func(index bool, source, rows int)
 
 func (s *V41AttentionState) publication(index bool, key v41AttentionPublicationKey) ([]float32, bool) {
@@ -915,13 +699,6 @@ func (s *V41AttentionState) publication(index bool, key v41AttentionPublicationK
 	return s.kvPublication(key)
 }
 
-// sourceRows resolves one source's publications [0,end). A borrow is served
-// from the row view when its terminal descriptor is still the published anchor:
-// publications are immutable and append-only, rollback removes only rows at or
-// beyond the restored end, and reset/reseed/restore replace the state or its
-// views, so the anchor identifies the whole prefix (as for validatedPrefix and
-// the indexer key cache). Otherwise the map walk keeps every refusal and re-arms
-// the view. Copying readers always walk the maps.
 func (s *V41AttentionState) sourceRows(index bool, source int, copyPayload bool) ([][]float32, bool) {
 	if s == nil {
 		return nil, false
@@ -976,9 +753,6 @@ func (s *V41AttentionState) sourceRows(index bool, source int, copyPayload bool)
 	return out, true
 }
 
-// extendV41RowView appends a fresh publication to an armed view. A view that
-// does not reach start is dropped and rebuilt by the next borrow; a longer one
-// holds rolled-back rows, which the new publication replaces.
 func extendV41RowView(views map[int][][]float32, source, start int, row []float32) {
 	view, armed := views[source]
 	if !armed {
@@ -992,8 +766,6 @@ func extendV41RowView(views map[int][][]float32, source, start int, row []float3
 	views[source] = append(view[:start], row)
 }
 
-// Candidates returns a copy of the latest source-published candidate mask, and
-// the ratio of the layer that published it.
 func (s *V41AttentionState) Candidates() ([]bool, int, bool) {
 	if s == nil || !s.candidatesSet {
 		return nil, 0, false
@@ -1001,10 +773,6 @@ func (s *V41AttentionState) Candidates() ([]bool, int, bool) {
 	return append([]bool(nil), s.candidates...), s.candidateRatio, true
 }
 
-// topKReadOnly borrows the latest publication for synchronous, read-only use
-// within the session-owned sequential attention stack. Callers must not mutate
-// or retain either slice level. PublishTopK replaces owned rows rather than
-// mutating published payloads; public snapshots must still use TopK.
 func (s *V41AttentionState) topKReadOnly() ([][]int32, int, bool) {
 	if s == nil || !s.topkSet {
 		return nil, 0, false
@@ -1012,8 +780,6 @@ func (s *V41AttentionState) topKReadOnly() ([][]int32, int, bool) {
 	return s.topk, s.topkRatio, true
 }
 
-// TopK returns a copy of the latest source-published top-k selection, and the
-// ratio of the layer that published it.
 func (s *V41AttentionState) TopK() ([][]int32, int, bool) {
 	if s == nil || !s.topkSet {
 		return nil, 0, false
@@ -1039,11 +805,6 @@ func (s *V41AttentionState) validateKV(projectedKV [][]float32) error {
 	return nil
 }
 
-// validateUpdates enforces non-decreasing, zero-based layer IDs, a valid ratio,
-// and a well-formed latent/index pair before mutation. A prefill chunk may
-// complete several groups for one source layer, so a layer may appear more than
-// once as long as its publications stay contiguous in stack order. A compressed
-// row requires a positive ratio; a ratio-0 layer may not publish one.
 func (s *V41AttentionState) validateUpdates(updates []V41AttentionStateUpdate) error {
 	lastLayer := -1
 	for i, up := range updates {
@@ -1099,8 +860,6 @@ func (s *V41AttentionState) finiteRow(row []float32, what string) error {
 	return nil
 }
 
-// publish appends supplied rows in stack order. It is called only after
-// validateUpdates, so every append is well-formed.
 func (s *V41AttentionState) publish(updates []V41AttentionStateUpdate) {
 	for _, up := range updates {
 		if up.Latent != nil {

@@ -22,7 +22,6 @@ func (b *prefillNoLogitsCompletionBackend) Caps() compute.Caps {
 		b.capsHook()
 	}
 	c := b.executionOwnerTestBackend.Caps()
-	// Deliberate capability-decline fixture, never device execution proof.
 	if b.decline {
 		c.DeviceMemory = false
 	}

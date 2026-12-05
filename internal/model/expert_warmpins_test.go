@@ -7,18 +7,8 @@ import (
 	"testing"
 )
 
-// expert_warmpins_test.go — the two-phase witness the #4358 first-checkable-step names: a crash-safe
-// per-(layer,expert) histogram dumped per turn and summed at boot warm-starts pagedRing's pins, and a
-// between-turns RepinPass actuator drifts that pinned hot-set from a phase-1 workload to a phase-2 one
-// under bounded swaps and decaying heat. Every witness here is deterministic — the heat arithmetic is
-// pinned to exact integers/halves so the swap order and the drift are reproducible, not statistical.
-
-// wpTouch is n routed touches of one (layer,expert) — the compact way a test states a synthetic phase.
 type wpTouch struct{ layer, expert, n int }
 
-// wpTrace builds a deterministic ExpertAccessTrace from touch multiplicities, so ObserveTrace folds a
-// known per-(layer,expert) count into a histogram. WeightBytes is a constant — ObserveTrace weights each
-// event +1 regardless — so it only stands in for the resident size a real recorder would size.
 func wpTrace(name string, touches ...wpTouch) ExpertAccessTrace {
 	tr := ExpertAccessTrace{
 		Schema: ExpertReplayTraceSchema, Name: name, Source: "warmpins-test",
@@ -32,9 +22,6 @@ func wpTrace(name string, touches ...wpTouch) ExpertAccessTrace {
 	return tr
 }
 
-// TestExpertUsageHistogramPersistLoadRoundTrip witnesses the durable prior: a per-turn dump is written
-// crash-safely (tmp+rename, no torn leftover), reloads byte-for-byte, a missing dump is an empty prior
-// (not an error), and two dumps sum at boot — the "atomic dump per turn, summed at boot" the axis names.
 func TestExpertUsageHistogramPersistLoadRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 
@@ -45,7 +32,6 @@ func TestExpertUsageHistogramPersistLoadRoundTrip(t *testing.T) {
 		t.Fatalf("Persist: %v", err)
 	}
 
-	// Crash-safety leaves no torn temp sibling behind — the rename either landed or cleaned up.
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatalf("ReadDir: %v", err)
@@ -72,7 +58,6 @@ func TestExpertUsageHistogramPersistLoadRoundTrip(t *testing.T) {
 		}
 	}
 
-	// A missing dump is a cold first run: an empty prior, not an error.
 	empty, err := LoadExpertUsageHistogram(filepath.Join(dir, "does-not-exist.json"))
 	if err != nil {
 		t.Fatalf("Load missing: unexpected error %v", err)
@@ -81,7 +66,6 @@ func TestExpertUsageHistogramPersistLoadRoundTrip(t *testing.T) {
 		t.Fatalf("missing dump Len = %d, want 0", empty.Len())
 	}
 
-	// Summed at boot: a second turn's dump folds into the first.
 	h2 := NewExpertUsageHistogram()
 	h2.ObserveTrace(wpTrace("turn2", wpTouch{0, 0, 5}, wpTouch{2, 3, 4}))
 	path2 := filepath.Join(dir, "turn2.json")
@@ -105,8 +89,6 @@ func TestExpertUsageHistogramPersistLoadRoundTrip(t *testing.T) {
 	}
 }
 
-// TestExpertUsageHistogramLoadRejectsForeignSchema pins the "must not silently zero the prior" contract:
-// a present-but-foreign file is an error, never an empty histogram that would erase yesterday's routing.
 func TestExpertUsageHistogramLoadRejectsForeignSchema(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "foreign.json")
@@ -118,8 +100,6 @@ func TestExpertUsageHistogramLoadRejectsForeignSchema(t *testing.T) {
 	}
 }
 
-// TestWarmStartPinsSelectHottestPrior witnesses the startup warm-start: pins are the budget hottest
-// experts of the summed prior, deterministically, with the boundary budgets behaving.
 func TestWarmStartPinsSelectHottestPrior(t *testing.T) {
 	prior := NewExpertUsageHistogram()
 	prior.ObserveTrace(wpTrace("prior", wpTouch{0, 0, 10}, wpTouch{0, 1, 9}, wpTouch{0, 2, 1}, wpTouch{0, 3, 1}))
@@ -143,14 +123,6 @@ func TestWarmStartPinsSelectHottestPrior(t *testing.T) {
 	}
 }
 
-// TestRepinPassTwoPhaseDriftBounded is the core witness: a phase-1 prior warm-starts pins on experts
-// (0,0),(0,1); a phase-2 burst on (0,2),(0,3) drives the actuator to swap the coldest pins for the
-// hottest recent experts — bounded by maxSwaps, quiescent when maxSwaps=0, and every swap improving
-// (InHeat strictly exceeds OutHeat). Heat is pinned to exact halves so the drift is reproducible:
-//
-//	warm-start heat  {(0,0):10,(0,1):9,(0,2):1,(0,3):1}
-//	after Decay(0.5) {(0,0):5, (0,1):4.5,(0,2):0.5,(0,3):0.5}
-//	after +recent    {(0,0):5, (0,1):4.5,(0,2):50.5,(0,3):50.5}  (recent = +50 on 0,2 and 0,3)
 func TestRepinPassTwoPhaseDriftBounded(t *testing.T) {
 	dir := t.TempDir()
 	p1 := NewExpertUsageHistogram()
@@ -167,7 +139,6 @@ func TestRepinPassTwoPhaseDriftBounded(t *testing.T) {
 	recent := NewExpertUsageHistogram()
 	recent.ObserveTrace(wpTrace("phase2", wpTouch{0, 2, 50}, wpTouch{0, 3, 50}))
 
-	// A — quiescent: maxSwaps=0 ages the heat but drifts no pins.
 	quiet := WarmStartExpertPins(prior, 2)
 	if sw := quiet.RepinPass(recent, 0.5, 0); sw != nil {
 		t.Fatalf("maxSwaps=0 performed swaps: %+v", sw)
@@ -176,7 +147,6 @@ func TestRepinPassTwoPhaseDriftBounded(t *testing.T) {
 		t.Fatal("quiescent pass drifted the pinned set")
 	}
 
-	// B — bounded: maxSwaps=1 evicts only the single coldest pin (0,1) for the hottest recent (0,2).
 	one := WarmStartExpertPins(prior, 2)
 	sw1 := one.RepinPass(recent, 0.5, 1)
 	if len(sw1) != 1 {
@@ -193,7 +163,6 @@ func TestRepinPassTwoPhaseDriftBounded(t *testing.T) {
 		t.Fatal("bounded pass did not drift by exactly one pin")
 	}
 
-	// C — full drift: maxSwaps=2 personalizes the whole set to the phase-2 pair.
 	two := WarmStartExpertPins(prior, 2)
 	sw2 := two.RepinPass(recent, 0.5, 2)
 	if len(sw2) != 2 {
@@ -212,9 +181,6 @@ func TestRepinPassTwoPhaseDriftBounded(t *testing.T) {
 	}
 }
 
-// TestPagedRingWarmStartAndRepin witnesses the ring-side seam: a never-warm-started ring reports no pin
-// and its RepinPass is a no-op; after WarmStartPins the ring pins the phase-1 hot pair; and RepinPass
-// drifts it to the phase-2 pair — the pagedRing.RepinPass(maxSwaps) turn-boundary call the issue names.
 func TestPagedRingWarmStartAndRepin(t *testing.T) {
 	prior := NewExpertUsageHistogram()
 	prior.ObserveTrace(wpTrace("prior", wpTouch{0, 0, 10}, wpTouch{0, 1, 9}, wpTouch{0, 2, 1}, wpTouch{0, 3, 1}))

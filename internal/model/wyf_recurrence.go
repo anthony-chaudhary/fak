@@ -1,19 +1,5 @@
 package model
 
-// wyf_recurrence.go implements Woodbury-Yamamoto-Fernandes (WYF) chunkwise
-// parallel recurrence for GatedDeltaNet linear attention (e.g. in Qwen3.8 and GLM-5.3).
-//
-// In sequential token-by-token recurrence, the state update:
-//   S_t = diag(alpha_t) * S_{t-1} + beta_t * (v_t - S_{t-1} * k_t) * k_t^T
-// requires loading and storing the full Dim x Dim state matrix at every token,
-// creating an arithmetic intensity bottleneck (~0.5 flop/byte).
-//
-// Woodbury-Yamamoto-Fernandes (WYF) chunkwise parallel block processing computes
-// intra-chunk token dependencies in chunks of size C (e.g. 16 or 32 tokens) via
-// parallel triangular block substitution (A * U = V'). This converts the token loop
-// into chunked matrix operations (K^T * K Gram matrix, triangular solve, and block GEMMs),
-// raising arithmetic intensity and enabling SIMD/accelerator hardware parallelism.
-
 // WYFChunkConfig holds chunked execution parameters for WYF recurrence.
 type WYFChunkConfig struct {
 	ChunkSize int
@@ -86,12 +72,6 @@ func extractBeta(beta [][]float32, t, dim int) (float32, []float32, bool) {
 	return row[0], nil, true
 }
 
-// SequentialGDN computes the reference token-by-token recurrence:
-//
-//	S_t = diag(alpha_t) * S_{t-1} + beta_t * (v_t - S_{t-1} * k_t) * k_t^T
-//
-// with token output y_t = S_t * k_t.
-// Returns outputs [T][Dim] and states [T][Dim][Dim].
 func SequentialGDN(k, v, beta, alpha [][]float32, s0 [][]float32) ([][]float32, [][][]float32) {
 	T := len(k)
 	if T == 0 {
@@ -195,8 +175,6 @@ func SequentialGDN(k, v, beta, alpha [][]float32, s0 [][]float32) ([][]float32, 
 	return outputs, states
 }
 
-// WYFChunkwiseRecurrence computes the chunkwise parallel block recurrence using
-// intra-chunk triangular block substitution, matching SequentialGDN within Delta < 1e-4.
 func WYFChunkwiseRecurrence(k, v, beta, alpha [][]float32, s0 [][]float32, chunkSize int) ([][]float32, [][][]float32) {
 	T := len(k)
 	if T == 0 {
@@ -392,8 +370,6 @@ func SequentialGDNPrefill(k, v, beta, alpha [][]float32, s0 [][]float32) ([][]fl
 	return outputs, S
 }
 
-// WYFChunkwisePrefill computes chunkwise parallel block recurrence outputs and the final state
-// matrix S_T, skipping intermediate state allocations to achieve maximal throughput.
 func WYFChunkwisePrefill(k, v, beta, alpha [][]float32, s0 [][]float32, chunkSize int) ([][]float32, [][]float32) {
 	T := len(k)
 	if T == 0 {

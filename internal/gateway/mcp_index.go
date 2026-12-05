@@ -9,17 +9,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/selfquery"
 )
 
-// Repository index/lane/docs/work/freshness MCP tools moved to fak-dev with the
-// repository-development command surface (#6022). Runtime gateway retains only
-// model-serving self-query and capabilities tools below.
-
-// CompactDiscoveryToolName is the canonical capability-cards tool reused for
-// bounded task-scoped startup discovery (#11552).
 const CompactDiscoveryToolName = "fak_capabilities"
 
-// FeatureQueryRequest is the MCP argument shape for fak_feature_query. It mirrors
-// `fak feature query`: a non-empty intent, optional dev/live/all plane, optional
-// result limit, and optional detail fault for one selected card.
 type FeatureQueryRequest struct {
 	Root   string `json:"root,omitempty"`
 	Query  string `json:"query,omitempty"`
@@ -61,28 +52,14 @@ func (s *Server) featureQuery(req FeatureQueryRequest) (selfquery.Response, erro
 	})
 }
 
-// CapabilitiesRequest is the MCP argument shape for fak_capabilities. Unlike
-// FeatureQueryRequest, Query is optional (an empty query lists the whole
-// toolbelt in stable order) and there is no plane/detail knob — this surface
-// is deliberately narrower than fak_feature_query (#1500, the C2 child of the
-// #1494 self-knowledge epic): memory drivers, self-index verbs, and kernel
-// shared-path verbs only.
 type CapabilitiesRequest struct {
 	Root  string `json:"root,omitempty"`
 	Query string `json:"query,omitempty"`
 	Limit int    `json:"limit,omitempty"`
 }
 
-// capabilitiesReuseHits bounds how long an identical successful discovery can
-// stay resident without being recomputed. Four hits cover observed retries 2..5;
-// call 6 refreshes the entry, so repository-backed discovery never stays stale
-// indefinitely merely because a client keeps repeating one request.
 const capabilitiesReuseHits = 4
 
-// capabilitiesReuseCache is deliberately a single-entry cache. Capability
-// discovery is side-effect-free, so the immediately repeated request can reuse a
-// successful result; a changed request invalidates the entry and executes. A
-// single entry plus a hit budget keeps both memory and staleness strictly bounded.
 type capabilitiesReuseCache struct {
 	mu sync.Mutex
 
@@ -106,8 +83,6 @@ func (c *capabilitiesReuseCache) load(
 		return c.response, nil
 	}
 
-	// A different request (or an exhausted entry) must not fall back to the old
-	// result if execution fails. Invalidate before running the real discovery.
 	c.valid = false
 	c.executions++
 	resp, err := fn()

@@ -10,7 +10,6 @@ import (
 	"testing"
 )
 
-// This is a request fixture, not an admitted profile or a parity claim.
 func v41UnqualifiedNumericalRequest() *DeepSeekV41NumericalProfileRequest {
 	return &DeepSeekV41NumericalProfileRequest{
 		SchemaVersion:       1,
@@ -72,8 +71,6 @@ func TestV41NumericalProfileRequestBoundary(t *testing.T) {
 			if full, err := v41ForwardGeometry(got); full || !errors.Is(err, ErrV41NumericalProfile) || !errors.Is(err, ErrV41ForwardStage) {
 				t.Fatalf("unqualified request reached geometry selection: full=%v err=%v", full, err)
 			}
-			// Match encoding/json's case-insensitive field selection at the root,
-			// then emit the canonical spelling without losing the request.
 			requestRaw := doc["fak_v41_numerical_profile"]
 			delete(doc, "fak_v41_numerical_profile")
 			doc["FaK_v41_NuMeRiCaL_PrOfIlE"] = requestRaw
@@ -149,7 +146,6 @@ func TestV41NumericalProfileRequestBoundary(t *testing.T) {
 		if err := json.Unmarshal(raw, &original); err != nil {
 			t.Fatal(err)
 		}
-		// Unknown metadata remains legal, including numbers outside float64.
 		original["future_metadata"] = json.RawMessage(`{"large":1e1000,"array":[{"opaque":true}]}`)
 		control, err := json.Marshal(original)
 		if err != nil {
@@ -219,7 +215,6 @@ func TestV41NumericalProfileRequestBoundary(t *testing.T) {
 				}
 			})
 		}
-		// A last-key-wins map walk would erase this misplaced first occurrence.
 		duplicate := append(append([]byte(`{"future_metadata":{"fak_v41_numerical_profile":`), request...), []byte(`},`)...)
 		duplicate = append(duplicate, bytes.TrimSpace(control)[1:]...)
 		publications, projections = 0, 0

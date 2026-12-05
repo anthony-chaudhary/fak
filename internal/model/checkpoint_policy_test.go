@@ -5,15 +5,11 @@ import (
 	"testing"
 )
 
-// cpQueryKey keys the fake candidate_at_or_before query's table and call log.
 type cpQueryKey struct {
 	req RequestID
 	pos int
 }
 
-// cpFakeQuery is the engine-injected candidate_at_or_before stand-in: it
-// answers from an explicit table and logs every ask so the oracle can pin
-// which targets the heuristics queried.
 type cpFakeQuery struct {
 	answers map[cpQueryKey]int // key present => a candidate exists at its value
 	calls   []cpQueryKey
@@ -39,8 +35,6 @@ func (q *cpFakeQuery) called(k cpQueryKey) bool {
 	return false
 }
 
-// cpCountingHeuristic pins trigger mapping and once-per-step by counting its
-// own runs and emitting fixed checkpoints.
 type cpCountingHeuristic struct {
 	kinds []EventKind
 	runs  int
@@ -56,10 +50,6 @@ func (h *cpCountingHeuristic) Run(ctx *Context) []Checkpoint {
 	return h.out
 }
 
-// TestCheckpointPolicyOracle pins the closed contract of the event-driven
-// checkpoint policy layer ported from modular's kv_cache/checkpoint package:
-// trigger mapping, once-per-step execution, end-of-prompt dual targets,
-// release-boundary selection, and fail-closed factory construction.
 func TestCheckpointPolicyOracle(t *testing.T) {
 	t.Run("trigger mapping fires exactly registered kinds and drops unhandled", func(t *testing.T) {
 		unhandled := EventKind(99)
@@ -76,7 +66,6 @@ func TestCheckpointPolicyOracle(t *testing.T) {
 				cp.Handles(EndOfPrompt), cp.Handles(Release), cp.Handles(unhandled))
 		}
 
-		// An unhandled kind is dropped without error.
 		cp.Record(Event{RequestID: "rx", Kind: unhandled, Position: 7})
 		if got := cp.Step(); len(got) != 0 {
 			t.Fatalf("Step after unhandled event = %+v, want none", got)
@@ -85,7 +74,6 @@ func TestCheckpointPolicyOracle(t *testing.T) {
 			t.Fatalf("unhandled event ran callbacks: a.runs=%d b.runs=%d, want 0 0", a.runs, b.runs)
 		}
 
-		// A registered kind fires exactly its own callback.
 		cp.Record(Event{RequestID: "ra", Kind: EndOfPrompt, Position: 1})
 		got := cp.Step()
 		if a.runs != 1 || b.runs != 0 {
@@ -124,7 +112,6 @@ func TestCheckpointPolicyOracle(t *testing.T) {
 		if len(got) != 1 || got[0] != (Checkpoint{RequestID: "r", Position: 3}) {
 			t.Fatalf("Step = %+v, want exactly [{r 3}] (deduped)", got)
 		}
-		// The step consumed its events: a second empty step re-runs nothing.
 		if again := cp.Step(); len(again) != 0 || both.runs != 1 {
 			t.Fatalf("second Step = %+v runs=%d, want none and still 1 total", again, both.runs)
 		}
@@ -132,7 +119,6 @@ func TestCheckpointPolicyOracle(t *testing.T) {
 
 	t.Run("end_of_prompt selects position and position-1 via the injected query", func(t *testing.T) {
 		q := newCPFakeQuery()
-		// Distinct answers per target so both targets are observable.
 		q.answers[cpQueryKey{req: "r1", pos: 10}] = 7
 		q.answers[cpQueryKey{req: "r1", pos: 9}] = 6
 		cp, err := NewCheckpointerFactory().
@@ -168,7 +154,6 @@ func TestCheckpointPolicyOracle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Build: %v", err)
 		}
-		// r3 releases with no candidate available: no checkpoint, no error.
 		cp.Record(Event{RequestID: "r2", Kind: Release, Position: 5})
 		cp.Record(Event{RequestID: "r3", Kind: Release, Position: 5})
 		got := cp.Step()
@@ -190,7 +175,6 @@ func TestCheckpointPolicyOracle(t *testing.T) {
 			t.Fatalf("Build without query returned checkpointer %+v, want nil", cp)
 		}
 
-		// Disabled builds and drops every event instead of querying.
 		disabled, err := NewCheckpointerFactory().WithHeuristics(EndOfPromptHeuristic()).Disabled().Build()
 		if err != nil {
 			t.Fatalf("Disabled Build: %v", err)

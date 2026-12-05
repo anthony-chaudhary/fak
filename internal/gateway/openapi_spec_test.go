@@ -9,29 +9,12 @@ import (
 	"github.com/anthony-chaudhary/fak/pkg/gatewayauth"
 )
 
-// specPathFor maps each ServeMux registration pattern in routeTable() to the
-// exact OpenAPI path key the committed spec (docs/fak/openapi.yaml) must
-// document for it. A subtree pattern (a trailing "/") maps to its templated
-// OpenAPI path.
-//
-// Keeping this mapping in the test — keyed off the live route table rather than
-// a free-standing list — is what makes the gate non-circular: a route added to
-// routeTable() with no entry here fails TestServedRouteMappingIsExhaustive, and
-// a mapped route the spec does not document fails
-// TestOpenAPISpecDocumentsEveryServedRoute. Together they force a new served
-// endpoint, its mapping, and its OpenAPI path to land in the same change.
-//
-// This is the F-007 (#205) "Generated OpenAPI spec" acceptance gate: the spec
-// the Python/TypeScript/Go client SDKs are generated from cannot silently drift
-// behind the surface `fak serve` actually exposes.
 var specPathFor = map[string]string{
-	"/": "/",
-	// A2A Agent-to-Agent protocol surface (#1019).
-	"/a2a/v1/messages":   "/a2a/v1/messages",
-	"/a2a/v1/tasks":      "/a2a/v1/tasks",
-	"/a2a/v1/agent-card": "/a2a/v1/agent-card",
-	"/a2a/v1/tasks/":     "/a2a/v1/tasks/{task_id}",
-	// OpenAI-compatible surface.
+	"/":                             "/",
+	"/a2a/v1/messages":              "/a2a/v1/messages",
+	"/a2a/v1/tasks":                 "/a2a/v1/tasks",
+	"/a2a/v1/agent-card":            "/a2a/v1/agent-card",
+	"/a2a/v1/tasks/":                "/a2a/v1/tasks/{task_id}",
 	"/v1/chat/completions":          "/v1/chat/completions",
 	"/v1/completions":               "/v1/completions",
 	"/v1/responses":                 "/v1/responses",
@@ -94,31 +77,22 @@ var specPathFor = map[string]string{
 	"/v1/fak/discovery/":            "/v1/fak/discovery/{session_id}",
 	"/v1/router/status":             "/v1/router/status",
 	"/v1/models":                    "/v1/models",
-	// Multi-node dev-server read plane (#2297).
-	"/v1/leases": "/v1/leases",
-	// Multi-node dev-server write plane (#2299): POST /v1/leases/{acquire,renew,release}.
-	"/v1/leases/":            "/v1/leases/{op}",
-	"/v1/sessions":           "/v1/sessions",
-	"/mcp":                   "/mcp",
-	gatewayauth.KeyProofPath: gatewayauth.KeyProofPath,
-	"/healthz":               "/healthz",
-	"/metrics":               "/metrics",
-	// Fak-native engine introspection, projected from the same live state
-	// /metrics renders (serving_props.go).
-	"/props":             "/props",
-	"/slots":             "/slots",
-	"/v1/serve/status":   "/v1/serve/status",
-	"/debug/vars":        "/debug/vars",
-	"/debug/guard-audit": "/debug/guard-audit",
+	"/v1/leases":                    "/v1/leases",
+	"/v1/leases/":                   "/v1/leases/{op}",
+	"/v1/sessions":                  "/v1/sessions",
+	"/mcp":                          "/mcp",
+	gatewayauth.KeyProofPath:        gatewayauth.KeyProofPath,
+	"/healthz":                      "/healthz",
+	"/metrics":                      "/metrics",
+	"/props":                        "/props",
+	"/slots":                        "/slots",
+	"/v1/serve/status":              "/v1/serve/status",
+	"/debug/vars":                   "/debug/vars",
+	"/debug/guard-audit":            "/debug/guard-audit",
 }
 
-// openAPISpecPath is the committed OpenAPI document, relative to this package.
 const openAPISpecPath = "../../docs/fak/openapi.yaml"
 
-// TestServedRouteMappingIsExhaustive fails if routeTable() registers a route
-// that specPathFor does not map. It is the first half of the drift gate: a new
-// endpoint must declare which OpenAPI path documents it (and, via the sibling
-// test, that path must actually exist in the spec).
 func TestServedRouteMappingIsExhaustive(t *testing.T) {
 	for _, rt := range (&Server{}).routeTable() {
 		if _, ok := specPathFor[rt.pattern]; !ok {
@@ -128,10 +102,6 @@ func TestServedRouteMappingIsExhaustive(t *testing.T) {
 	}
 }
 
-// TestOpenAPISpecDocumentsEveryServedRoute is the second half of the gate: every
-// route the gateway actually serves must appear as a path key in the committed
-// OpenAPI spec. This keeps the generated-SDK source of truth honest against the
-// live HTTP surface (#205, F-007).
 func TestOpenAPISpecDocumentsEveryServedRoute(t *testing.T) {
 	raw, err := os.ReadFile(filepath.FromSlash(openAPISpecPath))
 	if err != nil {
@@ -142,7 +112,6 @@ func TestOpenAPISpecDocumentsEveryServedRoute(t *testing.T) {
 	for _, rt := range (&Server{}).routeTable() {
 		want, ok := specPathFor[rt.pattern]
 		if !ok {
-			// Reported by TestServedRouteMappingIsExhaustive; skip here.
 			continue
 		}
 		if !specHasPathKey(spec, want) {
@@ -151,20 +120,6 @@ func TestOpenAPISpecDocumentsEveryServedRoute(t *testing.T) {
 	}
 }
 
-// TestNativeTokenizeOpenAPIContract is the focused schema-first witness for
-// fak#13382: it declares the shipped `POST /v1/fak/tokenize` wire in the
-// committed OpenAPI document and maps the served route.
-//
-// It proves the declaration is complete and honest:
-//   - the path exists and documents POST (the shipped `fak up` method);
-//   - the request schema fixes the 1 MiB body bound;
-//   - the response schema declares the identity fields, the exact token
-//     IDs/count, and the rendered-prompt hash;
-//   - the source prompt text is never echoed by the declared response; and
-//   - the ordinary-serving adapter subset is declared as its own fence.
-//
-// The route is now registered by #13389, and the exhaustiveness gate above
-// requires it to map to this declared path.
 func TestNativeTokenizeOpenAPIContract(t *testing.T) {
 	raw, err := os.ReadFile(filepath.FromSlash(openAPISpecPath))
 	if err != nil {
@@ -172,7 +127,6 @@ func TestNativeTokenizeOpenAPIContract(t *testing.T) {
 	}
 	spec := string(raw)
 
-	// The path and method are declared, matching the shipped `fak up` wire.
 	if !specHasPathKey(spec, "/v1/fak/tokenize") {
 		t.Fatalf("docs/fak/openapi.yaml does not declare the /v1/fak/tokenize path")
 	}
@@ -180,8 +134,6 @@ func TestNativeTokenizeOpenAPIContract(t *testing.T) {
 		t.Errorf("docs/fak/openapi.yaml declares /v1/fak/tokenize but not a POST operation")
 	}
 
-	// The request schema is declared, fixes the 1 MiB bound, and is wired to
-	// the path's requestBody.
 	for _, want := range []string{
 		"NativeTokenizeRequest:",
 		"1 MiB",
@@ -192,7 +144,6 @@ func TestNativeTokenizeOpenAPIContract(t *testing.T) {
 		}
 	}
 
-	// The response schema is declared and wires the path's 200 response.
 	if !strings.Contains(spec, "PromptEncoding:") {
 		t.Errorf("docs/fak/openapi.yaml is missing the PromptEncoding schema")
 	}
@@ -200,8 +151,6 @@ func TestNativeTokenizeOpenAPIContract(t *testing.T) {
 		t.Errorf("docs/fak/openapi.yaml does not reference PromptEncoding from the tokenize 200 response")
 	}
 
-	// The response declares the identity fields, exact token IDs/count, and the
-	// rendered hash — and declares that the source prompt is never echoed.
 	promptEncoding := specSchemaBlock(spec, "PromptEncoding")
 	if promptEncoding == "" {
 		t.Fatalf("PromptEncoding schema block not found")
@@ -223,7 +172,6 @@ func TestNativeTokenizeOpenAPIContract(t *testing.T) {
 		t.Errorf("PromptEncoding must declare that the source prompt text is never echoed")
 	}
 
-	// The ordinary-serving adapter subset is declared as its own fence.
 	req := specSchemaBlock(spec, "NativeTokenizeRequest")
 	if !strings.Contains(req, "ordinary-serving adapter subset") {
 		t.Errorf("NativeTokenizeRequest must declare the ordinary-serving adapter subset")
@@ -238,10 +186,6 @@ func TestNativeTokenizeOpenAPIContract(t *testing.T) {
 	}
 }
 
-// TestProvisionalControlIngressOpenAPIContract is the schema-first witness for
-// leaf 1A.3. The route mappings are deliberately prepared before routeTable()
-// registers them; the later wiring leaf can therefore make both routes live
-// without inventing or changing their wire contract.
 func TestProvisionalControlIngressOpenAPIContract(t *testing.T) {
 	raw, err := os.ReadFile(filepath.FromSlash(openAPISpecPath))
 	if err != nil {
@@ -323,9 +267,6 @@ func TestProvisionalControlIngressOpenAPIContract(t *testing.T) {
 	}
 }
 
-// specDeclaresPostForPath reports whether the OpenAPI document declares a POST
-// operation under the given path key. It scans for the path key line and then,
-// before the next sibling path key, looks for an operation line `post:`.
 func specDeclaresPostForPath(spec, path string) bool {
 	return specDeclaresMethodForPath(spec, path, "post")
 }
@@ -340,7 +281,6 @@ func specDeclaresMethodForPath(spec, path, method string) bool {
 		case trimmed == path && strings.HasSuffix(key, ":"):
 			inPath = true
 		case inPath && strings.HasPrefix(key, "/") && strings.HasSuffix(key, ":"):
-			// Reached the next sibling path key without finding the method.
 			return false
 		case inPath && key == method+":":
 			return true
@@ -373,8 +313,6 @@ func specPathBlock(spec, path string) string {
 	return strings.Join(lines[start:end], "\n")
 }
 
-// specSchemaBlock returns the text of a components/schemas block (from its
-// `Name:` line up to the next schema at the same indentation), or "" if absent.
 func specSchemaBlock(spec, name string) string {
 	lines := strings.Split(spec, "\n")
 	start := -1
@@ -393,7 +331,6 @@ func specSchemaBlock(spec, name string) string {
 		if trimmed == "" {
 			continue
 		}
-		// A sibling schema is indented exactly like the schema name line.
 		if len(lines[i])-len(strings.TrimLeft(lines[i], " ")) ==
 			len(lines[start])-len(strings.TrimLeft(lines[start], " ")) &&
 			strings.HasSuffix(trimmed, ":") {
@@ -404,13 +341,6 @@ func specSchemaBlock(spec, name string) string {
 	return strings.Join(lines[start:end], "\n")
 }
 
-// specHasPathKey reports whether the OpenAPI document declares path as a mapping
-// key (i.e. a `paths:` entry). It deliberately avoids a YAML dependency (the repo
-// is zero-dep): a path key is the only "/"-leading mapping key in the document,
-// so a line that — once indentation, the key-terminating colon, and any
-// surrounding quotes are stripped — equals the path is an unambiguous match.
-// This tolerates both bare (`/v1/models:`) and quoted
-// (`'/v1beta/models/{model}:generateContent':`) key styles.
 func specHasPathKey(spec, path string) bool {
 	for _, line := range strings.Split(spec, "\n") {
 		key := strings.TrimSpace(line)

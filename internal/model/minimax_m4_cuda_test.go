@@ -65,7 +65,6 @@ func TestMiniMaxM4CUDARealDimsMSA2(t *testing.T) {
 		admitted[i] = i * 2
 	}
 
-	// CPU reference
 	cpuOut := make([]float32, nHeads*vDim)
 	for h := 0; h < nHeads; h++ {
 		qh := q[h*headDim : (h+1)*headDim]
@@ -80,7 +79,6 @@ func TestMiniMaxM4CUDARealDimsMSA2(t *testing.T) {
 		}
 	}
 
-	// Warmup + timed CUDA calls
 	if _, err := msa2BE.MSA2SparseMQAAttn(q, sharedKV, admitted, nHeads, headDim, rotaryDim, vDim, scale); err != nil {
 		t.Fatal(err)
 	}

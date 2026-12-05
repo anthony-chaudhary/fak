@@ -45,10 +45,6 @@ func (s *Server) handleFakCapacityTiers(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, snap)
 }
 
-// FormatAvailableTiersHeader formats tier availability into a compact header
-// string like "master=0@131072,worker=4@32768,micro=32@4096", where the count
-// is each tier's AvailableNow (guaranteed floor remaining plus elastic borrow
-// headroom).
 func FormatAvailableTiersHeader(tiers []kvbudget.TierStatus) string {
 	if len(tiers) == 0 {
 		return ""
@@ -60,8 +56,6 @@ func FormatAvailableTiersHeader(tiers []kvbudget.TierStatus) string {
 	return strings.Join(parts, ",")
 }
 
-// WriteTierHeaders sets X-Fak-Context-Tier, X-Fak-Tier-Cap-Tokens, and
-// X-Fak-Available-Tiers on an HTTP response.
 func WriteTierHeaders(w http.ResponseWriter, snap kvbudget.TierPoolSnapshot, assignedTier string, capTokens int) {
 	if w == nil {
 		return
@@ -77,8 +71,6 @@ func WriteTierHeaders(w http.ResponseWriter, snap kvbudget.TierPoolSnapshot, ass
 	}
 }
 
-// WriteTierShedResponse sets X-Fak-Available-Tiers and emits an HTTP 429 JSON
-// response carrying structured downgrade/compaction advice.
 func WriteTierShedResponse(w http.ResponseWriter, advice TierAdvice) {
 	if w == nil {
 		return

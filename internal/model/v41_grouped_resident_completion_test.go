@@ -23,9 +23,6 @@ func (b *v41GroupedResidentCompletionCPU) MatMul(w, x compute.Tensor) compute.Te
 	return b.Backend.MatMul(w, x)
 }
 
-// Exercise the actual resident callback and projector. A swallowed nil can
-// report Handled with no row; the projector rejects that width, so this witness
-// concerns primary/completion loss rather than successful full-forward output.
 // fak-test:runtime fast est=500ms lane=default
 func TestV41GroupedResidentCompletion(t *testing.T) {
 	v41SelectedRetirementCPU(t)

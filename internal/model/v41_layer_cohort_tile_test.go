@@ -9,9 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The real StepV41Batch consumer uses the existing CPU arithmetic recorders.
-// Panel methods reproduce scalar quantized math; this is an orchestration and
-// lifetime witness, not native shader parity or a throughput measurement.
 type v41LayerCohortTileBackend struct {
 	*v41LayerCohortBackend
 	tile                   *v41ExpertDownTileWitness
@@ -147,8 +144,6 @@ func TestV41LayerCohortTokenTiles(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(refs[i].Close)
-			// Keep unrelated attention output on its scalar reference. This
-			// recorder implements fresh expert gathers, not resident KV/logs.
 			lanes[i].Session.v41State().groupedOutput = nil
 			refs[i].v41State().groupedOutput = nil
 			prefix := []int{1, 2}
@@ -166,10 +161,6 @@ func TestV41LayerCohortTokenTiles(t *testing.T) {
 		b.publishes, b.fences, b.tile.activationCalls = 0, 0, 0
 		b.tile.tiles, b.tile.downTiles = true, true
 	}
-	// Route selection alone is controlled: the real router still derives
-	// normalized weights from each lane's logits, and every expert/continuation
-	// uses real Q2_K/Q3_K arithmetic. Routes contain shared and singleton experts
-	// in different pick orders, including groups led by a later lane.
 	divergent := [][]int{{5, 1, 4, 0, 3, 2}, {6, 2, 5, 7, 0, 8}, {9, 3, 6, 1, 8, 10}, {11, 4, 7, 2, 9, 0}}
 	setRoutes := func(t *testing.T, lanes []V41BatchLane, refs []*Session, routes [][]int) {
 		t.Helper()

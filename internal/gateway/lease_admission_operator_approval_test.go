@@ -9,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/adjudicator"
 )
 
-// approvedBashAdj admits every bash call; the approved command carries the
-// floor's operator-approval record, as adjudicator.finish stamps it.
 type approvedBashAdj struct{ approvedCmd string }
 
 func (approvedBashAdj) Caps() []abi.Capability { return nil }
@@ -30,17 +28,11 @@ func (a approvedBashAdj) Adjudicate(ctx context.Context, call *abi.ToolCall) abi
 	return v
 }
 
-// An operator-approved call passes the workspace lease admission that refuses a
-// shell command with an unprovable write footprint (witnessed live 2026-10-23:
-// the approved rm -rf was admitted by the floor, then refused here). An
-// unapproved call is still refused, now offering its approval id.
 // fak-test:runtime fast est=1s
 func TestLeaseAdmissionHonorsOperatorApproval(t *testing.T) {
 	const approved = "rm -rf build"
 	newTestServer(t)
 	registerTestAdjudicator(t, -1, approvedBashAdj{approvedCmd: approved})
-	// Pin the legacy strict posture explicitly: the zero-value mode now resolves to
-	// open, which would admit the unapproved call this witness refuses.
 	srv, err := New(Config{EngineID: "test", Model: "test-model", VDSO: true, WorkspaceAdmission: string(WorkspaceAdmissionStrict)})
 	if err != nil {
 		t.Fatal(err)

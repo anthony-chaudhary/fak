@@ -11,8 +11,6 @@ type v41OwnedIndexFixture struct {
 }
 
 func newV41OwnedIndexFixture() v41OwnedIndexFixture {
-	// Rows 0/1 and 4/5 tie. The newest block must win even though its
-	// scores are below block 0; masked padding then uses the lower row.
 	return v41OwnedIndexFixture{
 		q: []float32{1}, keys: []float32{4, 4, 1, 1, 2, 2}, weights: []float32{1},
 		blocks: 1, blockSize: 2, topK: 3, offset: 7,
@@ -24,9 +22,6 @@ func (f v41OwnedIndexFixture) publication() (*V41IndexerPublication, error) {
 		len(f.keys), f.blocks, f.blockSize, f.topK, f.offset)
 }
 
-// This independently assembles only the storage required by the public
-// publication contract, using the same score/select arithmetic. It does not
-// call NewV41IndexerPublication or add artificial copies to its control.
 func (f v41OwnedIndexFixture) control() (*V41IndexerPublication, error) {
 	score, err := V41IndexerScore(f.q, f.keys, f.weights, 1, 1, len(f.keys))
 	if err != nil {
@@ -53,8 +48,6 @@ func v41OwnedIndexEqual(t *testing.T, p *V41IndexerPublication, mask []bool, row
 	}
 }
 
-// Runtime is a provisional estimate. The real host index consumer is exercised;
-// no selected device operation or full-model throughput is measured.
 // fak-test:runtime fast est=20ms lane=default
 func TestV41IndexerOwnedPublication(t *testing.T) {
 	t.Run("ownership", func(t *testing.T) {
@@ -72,7 +65,6 @@ func TestV41IndexerOwnedPublication(t *testing.T) {
 		f.q[0], f.keys[0], f.weights[0] = 9, 9, 9
 		v41OwnedIndexEqual(t, pub, wantMask, wantRows)
 
-		// With no block mask, equal row scores select the lower row 4 over 5.
 		f = newV41OwnedIndexFixture()
 		f.blocks = 0
 		plain, err := f.publication()
@@ -80,8 +72,6 @@ func TestV41IndexerOwnedPublication(t *testing.T) {
 			t.Fatal(err)
 		}
 		v41OwnedIndexEqual(t, plain, nil, []int32{7, 8, 11})
-		// Keeping two blocks selects tied block 0 before block 1, alongside
-		// the pinned newest block. Ranking and final position order stay exact.
 		f.blocks = 2
 		f.keys[2], f.keys[3] = 4, 4
 		tied, err := f.publication()
@@ -90,7 +80,6 @@ func TestV41IndexerOwnedPublication(t *testing.T) {
 		}
 		v41OwnedIndexEqual(t, tied, []bool{true, true, false, false, true, true}, []int32{7, 8, 11})
 
-		// Preserve observable nil versus allocated-empty getter results.
 		f = newV41OwnedIndexFixture()
 		f.keys = nil
 		empty, err := f.publication()

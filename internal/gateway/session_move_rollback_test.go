@@ -35,7 +35,6 @@ func newSessionMoveRollbackFixture(t *testing.T) *sessionMoveRollbackFixture {
 		attachment:  sessionClientAttachment{SessionID: state.TraceID, WorkspaceID: "original-workspace", Kind: "human"},
 		effect:      SessionEffect{ID: "effect-1", Command: "fixture-only", Verdict: SessionEffectKnownNotRun},
 	}
-	// Match the stored placement contract before any movement or failure occurs.
 	f.source = normalizedPlacement(f.source)
 	f.destination = normalizedPlacement(f.destination)
 	f.configure(t, SessionMoveHooks{})
@@ -259,8 +258,6 @@ func TestMoveSessionRollbackFailureRequiresRecovery(t *testing.T) {
 			if rollbacks != wantRollbacks {
 				t.Fatalf("rollback calls=%d, want %d", rollbacks, wantRollbacks)
 			}
-			// Recovery-required is not a quarantine claim: retain the existing source
-			// authority/moving-reset behavior and require the caller to reconcile.
 			f.assertSource(t, f.epoch, f.source)
 		})
 	}

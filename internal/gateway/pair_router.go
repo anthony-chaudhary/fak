@@ -1,7 +1,3 @@
-// Copyright (c) 2026 fak contributors
-// SPDX-License-Identifier: Apache-2.0
-//
-// inference distribution planning for the fak gateway router seam.
 package gateway
 
 import (
@@ -10,8 +6,6 @@ import (
 	"sync"
 )
 
-// ErrNoEligiblePairDevice is returned when no registered healthy device
-// satisfies the request's capability and memory constraints.
 var ErrNoEligiblePairDevice = errors.New("gateway/pair: no eligible device")
 
 // PairDevice describes one discovered compute target for capability-aware routing.
@@ -35,8 +29,6 @@ type PairRouteRequest struct {
 	ExcludeIDs   []string
 }
 
-// PairRoutePlan records either a single-device placement or a cross-device
-// stage split when no single device holds the full MinVRAMBytes.
 type PairRoutePlan struct {
 	Primary   PairDevice
 	Stages    []PairDevice // populated for cross-device split placements
@@ -95,9 +87,6 @@ func hasAllCaps(have, need []string) bool {
 	return true
 }
 
-// Select chooses the best single healthy, capability-matched device, or falls
-// back to a cross-device split across healthy capability-matched devices when
-// their combined free VRAM covers MinVRAMBytes.
 func (r *PairRouter) Select(req PairRouteRequest) (PairRoutePlan, error) {
 	if r == nil {
 		return PairRoutePlan{}, ErrNoEligiblePairDevice

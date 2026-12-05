@@ -44,8 +44,6 @@ type RouteContext struct {
 	Params   map[string]any
 }
 
-// SelectConditionalRoute returns the first matching ConditionalRoute's TargetID,
-// or fallbackTarget if no route matches.
 func SelectConditionalRoute(ctx RouteContext, routes []ConditionalRoute, fallbackTarget string) (string, string, error) {
 	for _, r := range routes {
 		ok, err := evalPredicate(ctx, r.Predicate)

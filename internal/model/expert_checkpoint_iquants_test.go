@@ -18,8 +18,6 @@ func TestExpertCheckpointIQuantBoundedFault(t *testing.T) {
 		dtype      compute.Dtype
 		blockBytes int
 	}{
-		// Append-only wire values keep the parent revision compilable, so
-		// its refusal is an admission failure rather than a missing-symbol error.
 		{ExpertCheckpointQ3K + 1, "IQ2_XXS", kindIQ2XXS, compute.IQ2_XXS, 66},
 		{ExpertCheckpointQ3K + 2, "IQ2_XS", kindIQ2XS, compute.IQ2_XS, 74},
 		{ExpertCheckpointQ3K + 3, "IQ1_M", kindIQ1M, compute.IQ1_M, 56},
@@ -33,7 +31,6 @@ func TestExpertCheckpointIQuantBoundedFault(t *testing.T) {
 			}
 			for off := 0; off < len(raw); off += tc.blockBytes {
 				if tc.kind == kindIQ1M {
-					// IQ1_M distributes the F16 global scale across four nibbles.
 					raw[off+49] &= 15
 					raw[off+51] &= 15
 					raw[off+53] = raw[off+53]&15 | 0xc0
@@ -105,8 +102,6 @@ func TestExpertCheckpointIQuantBoundedFault(t *testing.T) {
 				}
 			}
 			if tc.kind == kindIQ1M {
-				// The default routed triple uses this selected-projection door;
-				// it must work without enabling the optional CPU-miss controller.
 				decoded, err := m.v41ExpertF32IntoNamed(0, name, nil)
 				if err != nil || len(decoded) != rows*cols {
 					t.Fatalf("default IQ1_M host materialization: len=%d err=%v", len(decoded), err)
@@ -142,7 +137,6 @@ func (r *iquantsReadProbe) ReadAt(p []byte, off int64) (int, error) {
 	return r.Reader.ReadAt(p, off)
 }
 
-// These CPU-backed probes exercise only descriptor admission, never a GPU.
 type iquantsMarkerProbe struct{ compute.Backend }
 
 func (iquantsMarkerProbe) SupportsRoutedExpertKQuant() bool { return true }

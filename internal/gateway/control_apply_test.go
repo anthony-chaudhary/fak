@@ -50,7 +50,6 @@ func TestGatewayControlApply_DryRun(t *testing.T) {
 			t.Errorf("expected 2 diff entries, got %d", len(res.Diff))
 		}
 
-		// Ensure live epoch remains 1
 		if srv.ConfigEpoch() != 1 {
 			t.Errorf("live epoch mutated after dry-run: %d", srv.ConfigEpoch())
 		}
@@ -61,7 +60,6 @@ func TestGatewayControlApply_RelationalInvariantRejection(t *testing.T) {
 	srv := newTestControlGateway(t, Config{})
 	handler := srv.Handler()
 
-	// Invariant 1 violation: max_batch_tokens (2048) < max_model_len (8192)
 	batchTokens := uint32(2048)
 	modelLen := uint32(8192)
 	reqBody := ControlApplyRequest{
@@ -84,7 +82,6 @@ func TestGatewayControlApply_RelationalInvariantRejection(t *testing.T) {
 		t.Errorf("expected %s in error response: %s", control.ErrRelationalInvariantBatchTokens, bodyStr)
 	}
 
-	// Invariant 2 violation: speculative_draft_depth (12) > max_preallocated_draft_slots (8)
 	depth := uint32(12)
 	slots := uint32(8)
 	reqBody2 := ControlApplyRequest{
@@ -110,7 +107,6 @@ func TestGatewayControlApply_CommitAndCanaryRollback(t *testing.T) {
 	srv := newTestControlGateway(t, Config{})
 	handler := srv.Handler()
 
-	// 1. Successfully apply a candidate configuration
 	depth := uint32(6)
 	reqBody := ControlApplyRequest{
 		SpeculativeDraftDepth: &depth,
@@ -132,7 +128,6 @@ func TestGatewayControlApply_CommitAndCanaryRollback(t *testing.T) {
 		t.Errorf("expected epoch 2, got %q", rr.Header().Get("X-Fak-Config-Epoch"))
 	}
 
-	// 2. Query event stream: should record SYSTEM_CONFIG_APPLIED
 	reqEvents := httptest.NewRequest(http.MethodGet, "/v1/control/events", nil)
 	rrEvents := httptest.NewRecorder()
 	handler.ServeHTTP(rrEvents, reqEvents)
@@ -144,7 +139,6 @@ func TestGatewayControlApply_CommitAndCanaryRollback(t *testing.T) {
 		t.Errorf("expected %s in events: %s", control.EventSystemConfigApplied, rrEvents.Body.String())
 	}
 
-	// 3. Ingest canary degradation telemetry (5xx error rate > 0.1%)
 	telemetrySample := control.TelemetrySample{
 		TotalRequests: 1000,
 		Errors5xx:     5, // 0.5% > 0.1% threshold
@@ -183,7 +177,6 @@ func TestGatewayControlApply_CommitAndCanaryRollback(t *testing.T) {
 		t.Errorf("config draft depth = %d, want LKG baseline 3", tResp.Config.SpeculativeDraftDepth)
 	}
 
-	// 4. Verify SYSTEM_CONFIG_AUTOMATIC_ROLLBACK in audit event stream
 	rrEvents2 := httptest.NewRecorder()
 	handler.ServeHTTP(rrEvents2, reqEvents)
 	if !strings.Contains(rrEvents2.Body.String(), control.EventSystemConfigAutomaticRollback) {

@@ -31,9 +31,6 @@ func TestQwen38MTPPersistentPromptReplacementMatchesFresh(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// The oracle never sees the discarded tokens or the persistent wrapper.
-			// Cache equality includes K/Kraw/V, positions, lineage, recurrence and
-			// convolution windows; hidden rows and their token history must match too.
 			check := func(prompt []int, wantLogits []float32) {
 				t.Helper()
 				got, err := sess.Prefill(prompt)
@@ -56,7 +53,6 @@ func TestQwen38MTPPersistentPromptReplacementMatchesFresh(t *testing.T) {
 func TestQwen38MTP_Persistent_MultiTurnGreedyParityAndContextExtension(t *testing.T) {
 	m := qwen38HybridMTPEnabledSyntheticModel(t)
 
-	// Session A: MTP Accelerated Persistent Session
 	tMTP := m.NewSession()
 	tMTP.captureTargetHidden = true
 	t.Cleanup(tMTP.Close)
@@ -70,7 +66,6 @@ func TestQwen38MTP_Persistent_MultiTurnGreedyParityAndContextExtension(t *testin
 		t.Fatalf("expected MTP eligible session, got reason %q", mtpSess.Eligibility().DowngradeReason)
 	}
 
-	// Session B: Target-Only Persistent Session (Reference)
 	tTarget := m.NewSession()
 	tTarget.captureTargetHidden = true
 	t.Cleanup(tTarget.Close)
@@ -82,7 +77,6 @@ func TestQwen38MTP_Persistent_MultiTurnGreedyParityAndContextExtension(t *testin
 	}
 	t.Cleanup(func() { _ = targetSess.Close() })
 
-	// --- Turn 1 ---
 	turn1Prompt := []int{0, 1, 2, 3}
 	genLen := 5
 
@@ -103,8 +97,6 @@ func TestQwen38MTP_Persistent_MultiTurnGreedyParityAndContextExtension(t *testin
 		t.Fatalf("turn count mismatch: MTP=%d, Target=%d, want 1", mtpSess.TurnCount(), targetSess.TurnCount())
 	}
 
-	// --- Turn 2 (Context Extension / Continuation) ---
-	// Conversation continues: previous prompt + turn 1 response + user reply
 	turn2Prompt := append(append([]int(nil), turn1Prompt...), genMTP1...)
 	turn2Prompt = append(turn2Prompt, 7, 8)
 
@@ -125,7 +117,6 @@ func TestQwen38MTP_Persistent_MultiTurnGreedyParityAndContextExtension(t *testin
 		t.Fatalf("turn count mismatch: MTP=%d, Target=%d, want 2", mtpSess.TurnCount(), targetSess.TurnCount())
 	}
 
-	// Assert exact cache prefix retention: cache length must match total conversation tokens
 	wantTotalTokens := len(turn2Prompt) + genLen
 	if mtpSess.Target().Cache.Len() != wantTotalTokens {
 		t.Fatalf("MTP session cache len=%d, want %d", mtpSess.Target().Cache.Len(), wantTotalTokens)
@@ -157,7 +148,6 @@ func TestQwen38MTP_Persistent_PartialAcceptRollbackAndZeroStateLeaks(t *testing.
 		t.Fatalf("initial cache len=%d, want %d", initLen, len(prompt))
 	}
 
-	// Execute a step round
 	emitted, receipt, err := sess.StepRound()
 	if err != nil {
 		t.Fatalf("StepRound failed: %v", err)
@@ -167,15 +157,12 @@ func TestQwen38MTP_Persistent_PartialAcceptRollbackAndZeroStateLeaks(t *testing.
 		t.Fatal("expected at least 1 emitted token")
 	}
 
-	// The target cache length must have grown by EXACTLY len(emitted).
-	// No speculative tokens beyond emitted may leak into the cache!
 	expectedLen := initLen + len(emitted)
 	actualLen := sess.Target().Cache.Len()
 	if actualLen != expectedLen {
 		t.Fatalf("state leak detected: cache len=%d, want %d (emitted=%d)", actualLen, expectedLen, len(emitted))
 	}
 
-	// Target hidden history must also strictly match cache length.
 	sess.Target().targetHiddenMu.RLock()
 	hiddenLen := len(sess.Target().targetHiddenTokens)
 	sess.Target().targetHiddenMu.RUnlock()
@@ -203,7 +190,6 @@ func TestQwen38MTP_Persistent_Cancellation(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = sess.Close() })
 
-	// Cancel session before prefill
 	sess.Cancel()
 	if !sess.IsCancelled() {
 		t.Fatal("expected session to be cancelled")
@@ -219,7 +205,6 @@ func TestQwen38MTP_Persistent_Cancellation(t *testing.T) {
 		t.Fatalf("generate error = %v, want ErrQwen38MTPCancelled", err)
 	}
 
-	// Reset cancellation
 	sess.ResetCancel()
 	if sess.IsCancelled() {
 		t.Fatal("expected cancellation to be cleared")
@@ -243,7 +228,6 @@ func TestQwen38MTP_Persistent_Reset(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = sess.Close() })
 
-	// Run turn 1
 	turn1, err := sess.Generate([]int{0, 1, 2}, 4)
 	if err != nil {
 		t.Fatalf("turn 1 generate failed: %v", err)
@@ -255,7 +239,6 @@ func TestQwen38MTP_Persistent_Reset(t *testing.T) {
 		t.Fatal("cache empty after turn 1")
 	}
 
-	// Reset session
 	if err := sess.Reset(); err != nil {
 		t.Fatalf("reset failed: %v", err)
 	}
@@ -270,14 +253,12 @@ func TestQwen38MTP_Persistent_Reset(t *testing.T) {
 		t.Fatalf("turn count=%d after reset, want 0", sess.TurnCount())
 	}
 
-	// Run fresh turn after reset
 	promptNew := []int{1, 2, 3}
 	genNew, err := sess.Generate(promptNew, 4)
 	if err != nil {
 		t.Fatalf("generate after reset failed: %v", err)
 	}
 
-	// Compare with reference session
 	ref := m.NewSession()
 	ref.captureTargetHidden = true
 	t.Cleanup(ref.Close)
@@ -324,7 +305,6 @@ func TestQwen38MTP_Persistent_PromptCacheCoexistence(t *testing.T) {
 		t.Fatalf("prompt cache len=%d, want 1", promptCache.Len())
 	}
 
-	// Reset and prefill with cache match
 	if err := sess.Reset(); err != nil {
 		t.Fatalf("reset failed: %v", err)
 	}

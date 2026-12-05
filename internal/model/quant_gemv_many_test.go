@@ -5,13 +5,10 @@ import (
 	"testing"
 )
 
-// TestQMatRowsIntoManyMatchesSeparate proves the grouped decode GEMV is byte-for-byte identical to
-// calling qMatRowsInto on each target separately (the q/k/v and gate/up groups the decode path uses).
 func TestQMatRowsIntoManyMatchesSeparate(t *testing.T) {
 	const in = 1536
 	x := mkVec(in, 12345)
 	qv := quantizeVecQ8(x)
-	// q/k/v-shaped group (1536 / 256 / 256 rows) and a gate/up-shaped group (8960 / 8960).
 	for _, outs := range [][]int{{1536, 256, 256}, {8960, 8960}, {1, 7, 3}, {64}} {
 		targets := make([]qMatTarget, len(outs))
 		sep := make([][]float32, len(outs))

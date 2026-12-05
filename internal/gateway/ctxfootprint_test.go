@@ -7,13 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// ctxfootprint_test.go is the #3233 witness: it drives a captured Claude-Code
-// inbound body (a system prompt + built-in tools + mcp__fak__* and mcp__dos__*
-// tools + a folded-system duplicate) through observeCtxFootprint and proves
-// (a) Floor == System + Tools, (b) the built-in vs MCP split reconstructs from
-// the wire-witnessed mcp__ prefix, and (c) the folded RoleSystem duplicate is
-// NOT double-counted.
-
 func fpTool(name, desc, params string) agent.ToolDef {
 	return agent.ToolDef{Type: "function", Function: agent.ToolDefFunction{
 		Name: name, Description: desc, Parameters: json.RawMessage(params)}}
@@ -43,8 +36,6 @@ func TestObserveCtxFootprintSplitsAndDeFolds(t *testing.T) {
 		},
 	}
 
-	// Test premise: the NAIVE footprint double-counts the system (System bucket AND
-	// the folded RoleSystem message in History) — the gap this issue closes.
 	naive := agent.RequestFootprint(req)
 	if naive.History.Bytes != len(sys) {
 		t.Fatalf("premise broken: naive footprint History=%d, expected the folded system dup (%d)", naive.History.Bytes, len(sys))
@@ -56,12 +47,10 @@ func TestObserveCtxFootprintSplitsAndDeFolds(t *testing.T) {
 		t.Fatal("fak_context_value report carried no footprint after observeCtxFootprint")
 	}
 
-	// (a) Floor == System + Tools.
 	if fp.FloorBytes != fp.SystemBytes+fp.ToolsBytes {
 		t.Fatalf("Floor %d != System %d + Tools %d", fp.FloorBytes, fp.SystemBytes, fp.ToolsBytes)
 	}
 
-	// (b) built-in vs MCP split, exact.
 	if fp.ToolsBytes != fp.BuiltinToolBytes+fp.MCPToolBytes {
 		t.Fatalf("Tools %d != builtin %d + mcp %d", fp.ToolsBytes, fp.BuiltinToolBytes, fp.MCPToolBytes)
 	}
@@ -79,8 +68,6 @@ func TestObserveCtxFootprintSplitsAndDeFolds(t *testing.T) {
 		t.Fatalf("built-in sub-bucket %d != sum of non-mcp tool bytes %d", fp.BuiltinToolBytes, wantBuiltin)
 	}
 
-	// (c) No system double-count: System counted once, the folded duplicate is
-	// gone from History (only the user turn remains, as Tail).
 	if fp.SystemBytes != len(sys) {
 		t.Fatalf("System %d != len(system) %d (counted twice?)", fp.SystemBytes, len(sys))
 	}
@@ -98,8 +85,6 @@ func TestObserveCtxFootprintSplitsAndDeFolds(t *testing.T) {
 		fp.FloorTokens, fp.FloorBytes, fp.SystemBytes, fp.BuiltinToolBytes, fp.BuiltinToolCount, fp.MCPToolBytes, fp.MCPToolCount, naive.History.Bytes)
 }
 
-// TestObserveCtxFootprintNoSystemFold covers a request with no leading folded
-// system message (e.g. System empty): de-fold is a no-op and nothing is dropped.
 func TestObserveCtxFootprintNoSystemFold(t *testing.T) {
 	srv := newExposeServer(t)
 	req := &agent.AnthropicMessagesRequest{

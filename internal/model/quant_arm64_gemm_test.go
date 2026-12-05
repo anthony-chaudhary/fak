@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// TestQMatRows4NEONMatchesCell pins the decode GEMV micro-kernel (qmatrows4NEON) bit-for-bit to
-// the deferred-reduction reference qgemm8cell(...,4) — the arm64 anchor that the NEON kernel and
-// the portable lane-4 reference compute the same Q8_0 dot in the same order. Skips on an arm64
-// part without FEAT_DotProd (where the kernel is never dispatched).
 func TestQMatRows4NEONMatchesCell(t *testing.T) {
 	if !detectDotProd() {
 		t.Skip("FEAT_DotProd (asimddp) not available — NEON kernel inactive")
@@ -38,8 +34,6 @@ func TestQMatRows4NEONMatchesCell(t *testing.T) {
 	t.Logf("qmatrows4NEON bit-identical to qgemm8cell(...,4) across in=%v", dims)
 }
 
-// TestQGemm8TileNEONMatchesCell pins the 4×4 prefill tile micro-kernel bit-for-bit to
-// qgemm8cell(...,4) for every cell of an isolated tile — the prefill analogue of the GEMV anchor.
 func TestQGemm8TileNEONMatchesCell(t *testing.T) {
 	if !detectDotProd() {
 		t.Skip("FEAT_DotProd (asimddp) not available — NEON kernel inactive")
@@ -71,11 +65,6 @@ func TestQGemm8TileNEONMatchesCell(t *testing.T) {
 	t.Logf("qgemm8tileNEON bit-identical to qgemm8cell(...,4) across in=%v", dims)
 }
 
-// TestQGemm8IntoMatchesScalarNEON exercises the full arm64 TILE dispatcher (qGemm8TileInto: tiles
-// + row and token remainders) against the portable lane-4 reference qGemm8scalar, so the remainder
-// handling and the tile geometry agree bit-for-bit at non-tile-aligned shapes too. It targets
-// qGemm8TileInto directly because the default qGemm8Into uses the per-cell qdot8asm sweep (the
-// faster path on Apple Silicon), whose reduction order is qdot8scalar's, not qgemm8cell(...,4)'s.
 func TestQGemm8IntoMatchesScalarNEON(t *testing.T) {
 	if !detectDotProd() {
 		t.Skip("FEAT_DotProd (asimddp) not available — NEON kernel inactive")
@@ -90,8 +79,6 @@ func TestQGemm8IntoMatchesScalarNEON(t *testing.T) {
 		X := mkVec(c.P*c.in, uint64(c.out*977+c.in*41+c.P*5+9))
 		qp := quantizeBatchPanel(X, c.P, c.in)
 		want := qGemm8scalar(qt, qp, 4)
-		// Both the 4×4 tile and the default qGemm8Into (load-reusing row4 + qgemm8cell remainder)
-		// are bit-identical to the lane-4 reference.
 		for _, gemm := range []struct {
 			name string
 			fn   func(*q8Tensor, *q8Panel, []float32)

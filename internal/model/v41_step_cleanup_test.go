@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// These closures inject failure at the transaction's real resource-release
-// boundary; no backend or model arithmetic is mocked or qualified by this test.
 // fak-test:runtime fast est=1ms lane=default
 func TestV41StepTransactionCleanupPreservesPrimary(t *testing.T) {
 	for _, head := range []bool{false, true} {

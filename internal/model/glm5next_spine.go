@@ -10,11 +10,6 @@ const (
 	glm5NextArchitecture = "Glm5NextForConditionalGeneration"
 )
 
-// GLM5NextUnsupportedError is returned before forward selection when a
-// glm5_next checkpoint cannot be classified against a materialized manifest.
-// The native execution path itself lives in glm5next_forward.go (weights-bound
-// engine forward + stepwise session); this refusal covers the manifest-less
-// classification seam and any admission failure surfaced before it.
 type GLM5NextUnsupportedError struct {
 	ModelType    string
 	Architecture string

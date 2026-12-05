@@ -49,8 +49,6 @@ func LoadNegationProbe(data []byte) (NegationProbeArtifact, error) {
 	return p, nil
 }
 
-// TrainNegationProbe fits one deterministic centroid-linear probe per layer and selects the
-// layer with highest held-out accuracy (lowest layer wins ties).
 func TrainNegationProbe(examples []NegationActivationExample) (NegationProbeArtifact, error) {
 	layers := map[int]bool{}
 	for _, e := range examples {

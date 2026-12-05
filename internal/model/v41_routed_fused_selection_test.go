@@ -8,8 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// This recorder stops at the selected fused operation. It witnesses routing
-// and failure handling, not fused arithmetic or physical device execution.
 type v41RoutedFusedSelectionBackend struct {
 	*v41RoutedIDTestBackend
 	fusedCalls int
@@ -33,8 +31,6 @@ func (b *v41RoutedFusedSelectionBackend) V41RoutedDownSumDeferred(downs []comput
 	panic("fused down reached after selected gate/up failure")
 }
 
-// The default fused route needs ID capability without opting into the legacy
-// ID route. A selected fused error must remain terminal rather than decline.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime fast est=1s lane=default
 func TestV41RoutedFusedDefaultSelectedFailure(t *testing.T) {

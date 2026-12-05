@@ -7,8 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// This recorder injects retirement faults after an actual selected exact norm.
-// CPU storage witnesses cause identity and session retirement, not hardware.
 type v41ExactNormRetirementBackend struct {
 	*v41ExactNormTestBackend
 	primary       any
@@ -45,9 +43,6 @@ func (b *v41ExactNormRetirementBackend) retire(site string, index int) {
 	}
 }
 
-// Ref #13668. Session.Close may stop at a failing hook. This witness requires
-// original fault identity and no replay, not successful completion of later
-// teardown steps after a panic. Both real consumers reach the shared helper.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41ExactNormPrimaryFailureSurvivesRetirement(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {
@@ -93,8 +88,6 @@ func TestV41ExactNormPrimaryFailureSurvivesRetirement(t *testing.T) {
 						})
 						s := &Session{M: m, Backend: b, halW: map[string]compute.Tensor{}}
 						t.Cleanup(func() {
-							// The parent may fail to retire an incoming forward error.
-							// Keep that as an assertion failure, not a cleanup panic.
 							b.armed = false
 							s.Close()
 						})

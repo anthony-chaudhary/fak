@@ -2,39 +2,12 @@
 
 package model
 
-// v41_backend_prefix_admission_test.go is the fak#13334 acceptance witness: the
-// backend-AWARE V4.1 prefix-reuse capability must admit ONLY the qualified
-// complete-snapshot backend and must refuse every unqualified configuration,
-// while the legacy config-only predicates keep their blanket V4.1 refusal.
-//
-// It runs the genuine reduced V4.1 assembly over a real compute.Backend (the
-// cpu-ref identity qualified in-tree by fak#13337), captures a mid-decode
-// PrefixSnapshot, restores it onto a second backend session and requires the
-// restored branch to continue IDENTICALLY to the original over the same suffix.
-// A capability that admitted a backend the snapshot contract does not actually
-// own would let the restored branch diverge or the restore be refused here.
-//
-// It is build-tagged fak_hitl because it is a DEVICE-session qualification: the
-// witness binds checkpoint geometry, the selected backend, the committed token
-// authority and logit parity, rather than only a config predicate. The
-// EXHAUSTIVE negative matrix -- nil backend, wrong backend, wrong layout, wrong
-// epoch, missing qualification -- asserts fail-closed behavior with no skip.
-//
-// Independence: the branch is compared against an UNSNAPSHOTTED continuation of
-// the same session, so the assertion is on observed logits, not on the snapshot
-// agreeing with itself.
-
 import (
 	"testing"
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41BackendAdmissionSession builds a reduced V4.1 session over a real
-// compute.Backend and primes its continuation state with a prefill, so
-// PrefixSnapshot has a device KV store, a lineage and V4.1 state to carry.
-// Unlike the fak#13337 helper it does NOT seed HAL KV: this leaf qualifies the
-// continuation-state contract through the production prefill path.
 func v41BackendAdmissionSession(t *testing.T, layers int, window []int, prompt []int) *Session {
 	t.Helper()
 	m := v41DecodeStateModel(t, layers)
@@ -61,13 +34,9 @@ func v41BackendAdmissionSession(t *testing.T, layers int, window []int, prompt [
 	return s
 }
 
-// TestV41BackendPrefixAdmission is the named fak#13334 witness.
 func TestV41BackendPrefixAdmission(t *testing.T) {
 	base := []int{1, 3, 5, 7}
 
-	// The capability under test is the backend-aware predicate the serving
-	// planner consumes. The legacy config-only predicates must NOT start
-	// advertising V4.1 -- that is the blanket refusal this leaf keeps.
 	v41 := Config{ModelType: "deepseek_v41"}
 
 	t.Run("legacy config-only predicates still refuse V4.1", func(t *testing.T) {
@@ -104,9 +73,6 @@ func TestV41BackendPrefixAdmission(t *testing.T) {
 	})
 
 	t.Run("non-V4.1 architectures keep answering unchanged", func(t *testing.T) {
-		// Qwen3.5 hybrid is a host-over-DSA architecture whose backend contract
-		// predates this leaf; it must keep answering through the existing
-		// predicate, so this leaf changes no existing admission.
 		qwen := Config{ModelType: "qwen35", LayerTypes: []string{"linear_attention", "full_attention"}}
 		if !qwen.InKernelBackendPrefixReuseSupportedFor(cpuRef) {
 			t.Fatal("Qwen3.5 hybrid lost its backend prefix reuse")
@@ -120,10 +86,6 @@ func TestV41BackendPrefixAdmission(t *testing.T) {
 	})
 
 	t.Run("qualified backend capture and restore reach full continuation parity", func(t *testing.T) {
-		// The positive half of the DoD: the capability admits this backend AND
-		// the admitted configuration actually round-trips. A predicate that
-		// admitted a backend whose snapshot contract is incomplete would either
-		// refuse the restore or diverge on the next step.
 		s := v41BackendAdmissionSession(t, 2, []int{1, 2}, base)
 		defer s.Close()
 		if !s.M.Cfg.InKernelBackendPrefixReuseSupportedFor(s.Backend) {
@@ -166,9 +128,6 @@ func TestV41BackendPrefixAdmission(t *testing.T) {
 	})
 
 	t.Run("wrong backend remains fail-closed and the snapshot survives", func(t *testing.T) {
-		// The capability must not admit a backend whose identity differs from the
-		// one the snapshot was prepared on; restoring across that boundary has no
-		// continuity guarantee and must refuse without consuming the snapshot.
 		s := v41BackendAdmissionSession(t, 2, []int{1, 2}, base)
 		defer s.Close()
 		snap, err := s.PrefixSnapshot()
@@ -194,9 +153,6 @@ func TestV41BackendPrefixAdmission(t *testing.T) {
 	})
 
 	t.Run("token-authority divergence remains fail-closed", func(t *testing.T) {
-		// A target whose committed history disagrees with the snapshot's token
-		// authority is a diverged branch; the restore must refuse rather than
-		// silently re-base it.
 		s := v41BackendAdmissionSession(t, 2, []int{1, 2}, base)
 		defer s.Close()
 		snap, err := s.PrefixSnapshot()

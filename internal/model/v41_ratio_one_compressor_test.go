@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// The helper's projection/normalization boundary is exercised directly. The F32 fixture
-// carries BF16-representable projection inputs/weights; it is not an artifact,
-// physical BF16 GEMM or FP4 cache qualification.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime fast est=20ms lane=default
 func TestV41RatioOneCompressorRows(t *testing.T) {
@@ -26,8 +23,6 @@ func TestV41RatioOneCompressorRows(t *testing.T) {
 	gain := []float32{0.75, -1.25}
 	v41WriteTensorF32(t, m, wkvName, weights)
 	v41WriteTensorF32(t, m, normName, gain)
-	// No wgate tensor exists. Ordinary already-projected KV is deliberately
-	// different from the pre-attention carriers the compressor must project.
 	inputs := [][]float32{{1.0078125, 0.50390625, -0.1259765625}, {1.5, -2, 0.25}}
 	ordinaryKV := [][]float32{{101, 102}, {103, 104}}
 	wantProjected := make([][]float32, len(inputs))
@@ -67,7 +62,6 @@ func TestV41RatioOneCompressorRows(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(selected, want) || !reflect.DeepEqual(events, []string{"wkv", "norm", "wkv", "norm"}) {
 		t.Fatalf("selected rows = %v, %v, events=%v; want %v with one projection/norm per token", selected, err, events, want)
 	}
-	// Ratio zero must touch neither the compressor projection nor its norm.
 	bypass, err := m.v41CompressedRowsWithOperations(0, 0, ordinaryKV, inputs, project, normalize)
 	if err != nil || !reflect.DeepEqual(bypass, ordinaryKV) || projected != len(inputs) || normalized != len(inputs) {
 		t.Fatalf("ratio-zero bypass changed: %v, %v, projection=%d norm=%d", bypass, err, projected, normalized)
@@ -87,8 +81,6 @@ func TestV41RatioOneCompressorRows(t *testing.T) {
 	if rows, err := m.v41CompressedRowsWithOperations(0, 1, ordinaryKV, inputs, nil, faultNorm); rows != nil || !errors.Is(err, failure) || normFailures != 1 {
 		t.Fatalf("normalization failure returned partial rows or retried: %v, %v, calls=%d", rows, err, normFailures)
 	}
-	// A ratio-one source is admitted with exactly wkv and its norm (no wgate),
-	// and still refuses when a tensor it reads is absent.
 	m.Cfg.DeepSeekV41 = &DeepSeekV41Config{CompressRatios: []int{1}, KVSourceLayerIDs: []int{0}}
 	if err := m.v41KVSourceForwardAdmitted(); err != nil {
 		t.Fatalf("sourced ratio-one producer refused: %v", err)

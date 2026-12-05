@@ -23,7 +23,6 @@ type Service struct {
 	cfg Config
 }
 
-// helperOne is a 1-hop callee.
 func helperOne(c Config) int {
 	secret := c.MaxWorkers * 2
 	return secret + twoHop()
@@ -37,7 +36,6 @@ func unusedFunc() string {
 	return "never_called"
 }
 
-// Run executes the service.
 func (s *Service) Run(limit int) int {
 	n := helperOne(s.cfg)
 	return n + s.localCheck(limit)
@@ -177,7 +175,6 @@ func TestSliceGoSymbol_Bounded150Lines(t *testing.T) {
 	var b strings.Builder
 	b.WriteString("package big\n\n")
 
-	// Generate 40 1-hop callees and a 180-line target function.
 	for i := 0; i < 40; i++ {
 		fmt.Fprintf(&b, "func callee%d(x int) int {\n\treturn x + %d\n}\n\n", i, i)
 	}

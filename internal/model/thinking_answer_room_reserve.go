@@ -13,8 +13,6 @@ type ThinkingAnswerRoomConfig struct {
 	Ratio      float64
 }
 
-// DefaultThinkingAnswerRoomConfig returns the default answer room reserve policy:
-// max(1024, 15% of max_tokens).
 func DefaultThinkingAnswerRoomConfig() ThinkingAnswerRoomConfig {
 	return ThinkingAnswerRoomConfig{
 		MinReserve: DefaultMinAnswerRoomTokens,

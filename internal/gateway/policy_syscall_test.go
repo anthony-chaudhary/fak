@@ -8,10 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/journal"
 )
 
-// TestSessionScopedRuleExpires is the #2406 acceptance witness: an allow rule added
-// at session scope is live mid-session and provably gone after the session ends
-// (`fak policy --dump` — Dump() here — shows no residue). A session-scoped widening
-// is admitted WITHOUT a witness precisely because its lifetime is bounded.
 func TestSessionScopedRuleExpires(t *testing.T) {
 	pr := NewPolicyRegime("default", nil)
 	const trace = "trace-abc"
@@ -29,7 +25,6 @@ func TestSessionScopedRuleExpires(t *testing.T) {
 		t.Fatalf("session-scoped add_rules verdict = %v, want Allow", v.Kind)
 	}
 
-	// Live mid-session.
 	if !pr.IsAllowed(trace, tool) {
 		t.Fatalf("session-scoped rule not live mid-session")
 	}
@@ -37,7 +32,6 @@ func TestSessionScopedRuleExpires(t *testing.T) {
 		t.Fatalf("session rule missing from dump mid-session:\n%s", dump)
 	}
 
-	// End the session: the rule expires automatically.
 	pr.EndSession(trace)
 	if pr.IsAllowed(trace, tool) {
 		t.Fatalf("session-scoped rule still live after session end")
@@ -47,10 +41,6 @@ func TestSessionScopedRuleExpires(t *testing.T) {
 	}
 }
 
-// TestWidenRequiresWitness is the #2406 acceptance witness: a DURABLE allow (a
-// widening) without a witness is refused with the closed UNWITNESSED reason, routed
-// through abi.VerdictRequireWitness; the same op WITH a witness is admitted durably
-// and survives the session.
 func TestWidenRequiresWitness(t *testing.T) {
 	pr := NewPolicyRegime("default", nil)
 	const trace = "trace-xyz"
@@ -74,7 +64,6 @@ func TestWidenRequiresWitness(t *testing.T) {
 		t.Fatalf("durable floor widened despite the refusal")
 	}
 
-	// With a witness it is admitted durably.
 	v2, err := pr.Apply(trace, PolicyOp{
 		Kind:    PolicyAddRules,
 		Scope:   ScopeDurable,
@@ -90,15 +79,12 @@ func TestWidenRequiresWitness(t *testing.T) {
 	if !pr.IsAllowed(trace, tool) {
 		t.Fatalf("witnessed durable widen did not apply")
 	}
-	// Durable ⇒ survives the session end (unlike a session-scoped grant).
 	pr.EndSession(trace)
 	if !pr.IsAllowed(trace, tool) {
 		t.Fatalf("durable witnessed grant expired with the session")
 	}
 }
 
-// TestPolicyTightenAppliesWithoutWitness proves the tighten/widen split is read
-// structurally: a durable EXPLICIT DENY narrows the floor immediately, no witness.
 func TestPolicyTightenAppliesWithoutWitness(t *testing.T) {
 	pr := NewPolicyRegime("default", nil)
 	if _, err := pr.Apply("t", PolicyOp{
@@ -113,9 +99,6 @@ func TestPolicyTightenAppliesWithoutWitness(t *testing.T) {
 	}
 }
 
-// TestRevokeEvictsForwardFromEpoch proves fak_revoke's causal eviction walks FORWARD
-// from a refuted epoch: an admission cited under a later epoch is evicted while an
-// earlier one is untouched.
 func TestRevokeEvictsForwardFromEpoch(t *testing.T) {
 	pr := NewPolicyRegime("default", nil)
 
@@ -139,9 +122,6 @@ func TestRevokeEvictsForwardFromEpoch(t *testing.T) {
 	}
 }
 
-// TestRegimePivotAuditVerifies is the #2406 done-condition witness: `fak audit
-// verify` (journal.VerifyRows here) passes across a regime pivot — every applied
-// policy op is a chained POLICY_OP row and the chain verifies end to end.
 func TestRegimePivotAuditVerifies(t *testing.T) {
 	jnl := journal.OpenMemory()
 	pr := NewPolicyRegime("default", jnl)

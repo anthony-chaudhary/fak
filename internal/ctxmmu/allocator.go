@@ -12,9 +12,6 @@ import (
 	"time"
 )
 
-// Default constants for GTT attention page allocations on Strix Halo APU architectures.
-// By default, 524,288 tokens (512K context) in FP8 GQA require 64 KiB per token (32 GiB KV cache),
-// mapped into a 35.0 GiB contiguous slab of GTT memory with headroom for page tables and guard pages.
 const (
 	DefaultMaxTokens         = 524288
 	DefaultPoolBytesPerToken = int64(65536)                   // 64 KiB per token for FP8 GQA
@@ -24,8 +21,6 @@ const (
 
 // Standard typed errors for token pool operations.
 var (
-	// ErrPoolExhausted is returned when a reservation cannot be satisfied because either
-	// the effective token capacity or the total GTT byte budget would be exceeded.
 	ErrPoolExhausted = errors.New("ctxmmu: token pool exhausted")
 
 	// ErrInvalidTokens is returned when a requested token count is zero or negative.
@@ -44,9 +39,6 @@ var (
 	ErrStreamNotFound = errors.New("ctxmmu: stream reservation not found")
 )
 
-// SharedTokenPool is a logical token and byte admission ledger. Reservations do
-// not allocate or prove the availability of physical host or device memory.
-// It supports two-phase reservation/commit cycles and headroom reclamation.
 type SharedTokenPool struct {
 	mu               sync.RWMutex
 	explicitCapacity bool  // Explicit profiles never read the legacy Halo environment.
@@ -105,11 +97,6 @@ func NewSharedTokenPoolWithConfig(maxTokens int, totalGTTBytes int64, bytesPerTo
 	}
 }
 
-// NewSharedTokenPoolWithCapacity creates a device-neutral logical admission ledger.
-// All capacity facts are required; no Halo defaults or environment values are used.
-// Both nominal and scaled token-byte products must fit int64. The effective token
-// ceiling is truncated toward zero and must be positive and representable by int.
-// The byte budget may impose a smaller admission ceiling than the token limit.
 func NewSharedTokenPoolWithCapacity(maxTokens int, totalBytes, bytesPerToken int64, factor float64) (*SharedTokenPool, error) {
 	if maxTokens <= 0 {
 		return nil, ErrInvalidTokens
@@ -127,13 +114,6 @@ func NewSharedTokenPoolWithCapacity(maxTokens int, totalBytes, bytesPerToken int
 	}, nil
 }
 
-// NewSharedTokenPoolFromDevice creates a device-neutral logical admission
-// ledger and sizes it at init from the owning device's facts: on
-// integrated/UMA devices the pool fits the effective free estimate with
-// reclaimable page cache counted as free (see igpu_sizing.go); on discrete
-// devices the pool is byte-identical to NewSharedTokenPoolWithCapacity and
-// the kernel probe is never consulted. cudaFreeBytes is the device-reported
-// free bytes at init.
 func NewSharedTokenPoolFromDevice(maxTokens int, totalBytes, bytesPerToken int64, factor float64, cudaFreeBytes int64) (*SharedTokenPool, error) {
 	p, err := NewSharedTokenPoolWithCapacity(maxTokens, totalBytes, bytesPerToken, factor)
 	if err != nil {
@@ -159,17 +139,10 @@ func checkedTokenCapacity(tokens int, factor float64) int {
 	return int(scaled)
 }
 
-// effectiveMaxLocked calculates the dynamic effective token capacity of the pool,
-// scaling maxTokens by downscaleFactor. Must be called while holding mu.
 func (p *SharedTokenPool) effectiveMaxLocked() int {
 	return checkedTokenCapacity(p.maxTokens, p.downscaleFactor)
 }
 
-// Reserve performs dynamic capacity admission and reserves requested uncommitted output headroom
-// for streamID. Capacity admission enforces two invariants:
-// 1. committed_tokens + reserved_tokens + requested_tokens <= effectiveMax
-// 2. (committed + reserved + requested) * bytesPerToken <= totalGTTBytes
-// Returns ErrPoolExhausted if capacity is exceeded.
 func (p *SharedTokenPool) Reserve(streamID string, requested int) error {
 	if streamID == "" {
 		return ErrEmptyStreamID
@@ -181,8 +154,6 @@ func (p *SharedTokenPool) Reserve(streamID string, requested int) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	// Subtract before adding: neither token sums nor byte products may wrap
-	// into successful admission. All refusal paths leave both ledgers untouched.
 	limit := p.effectiveMaxLocked()
 	if p.bytesPerToken <= 0 || p.totalGTTBytes < 0 {
 		return ErrPoolExhausted
@@ -200,10 +171,6 @@ func (p *SharedTokenPool) Reserve(streamID string, requested int) error {
 	return nil
 }
 
-// Commit shifts tokens from reserved output headroom to committed tokens for streamID.
-// This is called as tokens are generated or upon turn completion.
-// Returns ErrStreamNotFound if streamID has no reservation, or ErrExceedsReservation
-// if tokens exceeds the reserved headroom.
 func (p *SharedTokenPool) Commit(streamID string, tokens int) error {
 	if streamID == "" {
 		return ErrEmptyStreamID
@@ -254,9 +221,6 @@ func (p *SharedTokenPool) Release(streamID string) {
 	}
 }
 
-// ReleaseHeadroom immediately returns unused reserved output headroom for streamID
-// upon terminal stop or finish reason, freeing the headroom for other streams while
-// preserving the stream's committed tokens.
 func (p *SharedTokenPool) ReleaseHeadroom(streamID string) {
 	if streamID == "" {
 		return
@@ -317,8 +281,6 @@ func (p *SharedTokenPool) ReservedTokens() int {
 	return p.reservedTokens
 }
 
-// FreeTokens returns the remaining unallocated token capacity that can be admitted
-// before either the effectiveMax or totalGTTBytes limit is reached.
 func (p *SharedTokenPool) FreeTokens() int {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -347,8 +309,6 @@ func (p *SharedTokenPool) FreeTokens() int {
 	return freeTokens
 }
 
-// AllocatedBytes returns logical bytes charged to committed and reserved tokens,
-// not a physical allocation measurement.
 func (p *SharedTokenPool) AllocatedBytes() int64 {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -409,10 +369,6 @@ func (p *SharedTokenPool) StreamUsage(streamID string) (committed int, reserved 
 	return p.committed[streamID], p.reservations[streamID]
 }
 
-// -----------------------------------------------------------------------------
-// Lock-Free Physical Block Allocator (Issue #12191)
-// -----------------------------------------------------------------------------
-
 var (
 	// ErrNoFreeBlocks is returned when no physical blocks are available for allocation.
 	ErrNoFreeBlocks = errors.New("ctxmmu: no free physical blocks available")
@@ -423,18 +379,12 @@ var (
 	// ErrBlockNotFound is returned when a requested physical block is not currently allocated.
 	ErrBlockNotFound = errors.New("ctxmmu: physical block not found")
 
-	// ErrBlockIDExhausted is returned before allocation state changes when no new
-	// allocation-incarnation ID can be represented by int.
 	ErrBlockIDExhausted = errors.New("ctxmmu: physical block allocation ID exhausted")
 )
 
 // PhysicalBlock represents an atomic physical memory page in unified memory for KV caches.
 type PhysicalBlock struct {
-	// ID identifies this allocation incarnation. Physical slots may be reused,
-	// but an ID is never reused by an allocator.
-	ID int
-	// Data belongs only to this allocation incarnation. A replacement allocation
-	// receives fresh backing so a retired block cannot overwrite it.
+	ID   int
 	Data []byte
 
 	allocationID int
@@ -446,8 +396,6 @@ type PhysicalBlock struct {
 
 const maxPhysicalBlockRefCount = int32(^uint32(0) >> 1)
 
-// PhysicalSlot returns the bounded physical slot used by device page tables.
-// Unlike ID, the slot may be reused after this allocation is retired.
 func (b *PhysicalBlock) PhysicalSlot() int {
 	if b == nil {
 		return -1
@@ -455,8 +403,6 @@ func (b *PhysicalBlock) PhysicalSlot() int {
 	return b.slot
 }
 
-// Retain increments a live block's reference count and updates last access.
-// Retired blocks stay at zero and cannot be resurrected; overflow saturates.
 func (b *PhysicalBlock) Retain() int32 {
 	if b == nil {
 		return 0
@@ -476,8 +422,6 @@ func (b *PhysicalBlock) Retain() int32 {
 	}
 }
 
-// Release decrements a live block's reference count and updates last access.
-// Releasing a retired or already-unreferenced block is idempotent at zero.
 func (b *PhysicalBlock) Release() int32 {
 	if b == nil {
 		return 0
@@ -519,9 +463,6 @@ func (b *PhysicalBlock) SetSwapped(val bool) {
 	b.swapped.Store(val)
 }
 
-// PhysicalBlockAllocator manages reusable physical slots. Allocation IDs are
-// opaque, monotonic incarnation handles; blocksByID is the authoritative live
-// allocation registry and blocks indexes the current occupant of each slot.
 type PhysicalBlockAllocator struct {
 	mu             sync.RWMutex
 	totalBlocks    int
@@ -534,8 +475,6 @@ type PhysicalBlockAllocator struct {
 	allocHint      atomic.Uint64
 }
 
-// NewPhysicalBlockAllocator creates a PhysicalBlockAllocator with reusable
-// physical slots backed by an atomic bitmask.
 func NewPhysicalBlockAllocator(totalBlocks int, blockSizeBytes int) *PhysicalBlockAllocator {
 	if totalBlocks <= 0 {
 		totalBlocks = 1024
@@ -622,8 +561,6 @@ func (a *PhysicalBlockAllocator) Allocate() (*PhysicalBlock, error) {
 	return nil, ErrNoFreeBlocks
 }
 
-// Free retires one exact allocation incarnation and releases its physical slot.
-// It returns true if the block was previously allocated and successfully freed.
 func (a *PhysicalBlockAllocator) Free(id int) (bool, error) {
 	if a == nil || id < 0 {
 		return false, ErrInvalidBlockID
@@ -758,8 +695,6 @@ type lruCandidate struct {
 	lastAccess int64
 }
 
-// RecycleLRU reclaims up to reclaimCount least-recently-used physical blocks,
-// prioritizing unreferenced blocks (refCount <= 0) and oldest access times.
 func (a *PhysicalBlockAllocator) RecycleLRU(reclaimCount int) ([]int, error) {
 	if a == nil || reclaimCount <= 0 {
 		return nil, nil

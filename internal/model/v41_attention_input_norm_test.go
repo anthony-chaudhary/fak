@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// Independent transcription of hc_pre's dtype copyback followed by RMSNorm.
-// No production normalization, BF16 helper, or projection is used here.
 func v41AttentionInputNormOracle(collapsed, gain []float32, eps float32) []float32 {
 	x := make([]float32, len(collapsed))
 	var squares float32
@@ -25,8 +23,6 @@ func v41AttentionInputNormOracle(collapsed, gain []float32, eps float32) []float
 	return x
 }
 
-// Pins the missing post-collapse operation, not full checkpoint/GPU parity.
-// Runtime estimate is unmeasured.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=1s lane=default
 func TestV41AttentionInputNormAfterCollapse(t *testing.T) {
@@ -37,8 +33,6 @@ func TestV41AttentionInputNormAfterCollapse(t *testing.T) {
 		m := &Model{Cfg: Config{HiddenSize: 4}, manifest: manifest, raw: raw}
 		gain := []float32{1, 2, -1, -2}
 		v41WriteTensorF32(t, m, layerName(0, "attn_norm.weight"), gain)
-		// This exact odd tie rounds to 1.015625 before normalization. Skipping
-		// that cast changes the final BF16 result (0.3359375 vs 0.337890625).
 		input := []float32{1.01171875, 1.01171875, 1.01171875, 1.01171875}
 		original := append([]float32(nil), input...)
 		got, err := m.v41AttentionInputNorm(0, input, 8)
@@ -82,8 +76,6 @@ func TestV41AttentionInputNormAfterCollapse(t *testing.T) {
 		}
 		for _, value := range []float32{math.MaxFloat32, float32(math.NaN())} {
 			v41WriteTensorF32(t, m, layerName(0, "attn_norm.weight"), []float32{value, 1, 1, 1})
-			// With unit input and epsilon below F32 precision, MaxFloat32 is
-			// finite after learned scaling but overflows the BF16 copyback.
 			if got, err := m.v41AttentionInputNorm(0, []float32{1, 1, 1, 1}, 1e-20); err == nil || got != nil {
 				t.Fatalf("nonfinite gain/BF16 output escaped: got=%v err=%v", got, err)
 			}
@@ -109,7 +101,6 @@ func TestV41AttentionInputNormAfterCollapse(t *testing.T) {
 				}
 			}
 			v41WriteTensorF32(t, m, layerName(0, "attn_norm.weight"), gain)
-			// Incoming carry is independent of this layer's zero mix projection.
 			incoming := []float32{.25, .75, .125, .5}
 			collapsed := make([]float32, H)
 			for h, stream := range streams {

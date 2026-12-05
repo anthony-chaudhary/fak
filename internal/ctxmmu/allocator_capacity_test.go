@@ -65,7 +65,6 @@ func TestSharedTokenPoolExplicitCapacity(t *testing.T) {
 			if p.CommittedTokens() != 2 || p.ReservedTokens() != tc.capacity-2 || p.AllocatedBytes() != int64(tc.capacity)*tc.perToken || p.FreeTokens() != 0 {
 				t.Fatal("reserve/commit conservation failed")
 			}
-			// Clone both maps as well as checking totals: a refusal must not create an empty stream.
 			beforeReserved, beforeCommitted := map[string]int{}, map[string]int{}
 			for k, v := range p.reservations {
 				beforeReserved[k] = v
@@ -139,7 +138,6 @@ func TestSharedTokenPoolCapacityArithmetic(t *testing.T) {
 	if p.FreeTokens() != maxInt {
 		t.Fatal("large release failed")
 	}
-	// Legacy constructors retain permissive defaults, but cannot wrap admission bytes.
 	legacy := NewSharedTokenPoolWithConfig(3, math.MaxInt64, math.MaxInt64/2, 1)
 	if err := legacy.Reserve("a", 3); !errors.Is(err, ErrPoolExhausted) {
 		t.Fatalf("byte overflow admitted: %v", err)
@@ -147,7 +145,6 @@ func TestSharedTokenPoolCapacityArithmetic(t *testing.T) {
 	if legacy.ActiveStreams() != 0 || legacy.AllocatedBytes() != 0 {
 		t.Fatal("legacy overflow refusal mutated ledger")
 	}
-	// Byte budgets are int64 even on 32-bit platforms; fitting/free accounting must not narrow early.
 	p, err = NewSharedTokenPoolWithCapacity(16, math.MaxInt64, 1, 1)
 	if err != nil {
 		t.Fatal(err)

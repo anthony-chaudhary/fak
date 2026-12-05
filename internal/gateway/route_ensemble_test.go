@@ -10,10 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/modelroute"
 )
 
-// outEngine returns a FIXED output string as the result payload, so an ensemble test
-// can assert WHICH member produced WHICH output and how Combine folded them. Distinct
-// from markerEngine (which echoes the args back): an ensemble fold reads the member
-// OUTPUTS, so each member needs a controllable, distinct output.
 type outEngine struct{ id, out string }
 
 func (outEngine) Caps() []abi.Capability { return nil }
@@ -26,10 +22,6 @@ func (e outEngine) Complete(ctx context.Context, c *abi.ToolCall) (*abi.Result, 
 		Meta: map[string]string{"engine": e.id}}, nil
 }
 
-// ensembleServer wires an isolated chain WITH the real engine-residency gate plus a
-// routing manifest, registering one outEngine per (id,out) member so a fan-out produces
-// distinct, assertable outputs. The kernel default is the echo engine. Mirrors
-// routeServer but for the multi-member path. Not parallel-safe (mutates the registry).
 func ensembleServer(t *testing.T, m *modelroute.Manifest, members map[string]string) *Server {
 	t.Helper()
 	abi.ResetForTest()
@@ -48,8 +40,6 @@ func ensembleServer(t *testing.T, m *modelroute.Manifest, members map[string]str
 	return srv
 }
 
-// ensembleManifest routes one tool to a multi-member Plan folded by the given reduction,
-// with a local single-model default for everything else.
 func ensembleManifest(tool string, reduce modelroute.Reduction, models ...string) *modelroute.Manifest {
 	mems := make([]modelroute.Member, len(models))
 	for i, mdl := range models {
@@ -65,9 +55,6 @@ func ensembleManifest(tool string, reduce modelroute.Reduction, models ...string
 	}
 }
 
-// A vote ensemble folds the members' outputs to the weighted-majority answer, in member
-// order, and surfaces the reduce + member count on the result. The tool is write-shaped
-// (no read-only prefix) so the vDSO never dedups the members — every member's engine runs.
 func TestEnsembleVoteFold(t *testing.T) {
 	m := ensembleManifest("allow_vote", modelroute.ReduceVote, "m1", "m2", "m3")
 	s := ensembleServer(t, m, map[string]string{"m1": "yes", "m2": "yes", "m3": "no"})
@@ -93,7 +80,6 @@ func TestEnsembleVoteFold(t *testing.T) {
 	}
 }
 
-// A concat ensemble joins the members' outputs in member order (deterministic).
 func TestEnsembleConcatFold(t *testing.T) {
 	m := ensembleManifest("allow_concat", modelroute.ReduceConcat, "ca", "cb")
 	s := ensembleServer(t, m, map[string]string{"ca": "alpha", "cb": "beta"})
@@ -110,7 +96,6 @@ func TestEnsembleConcatFold(t *testing.T) {
 	}
 }
 
-// A first ensemble returns the first member's output (fastest-wins / fallback head).
 func TestEnsembleFirstFold(t *testing.T) {
 	m := ensembleManifest("allow_first", modelroute.ReduceFirst, "fa", "fb")
 	s := ensembleServer(t, m, map[string]string{"fa": "from-a", "fb": "from-b"})
@@ -127,9 +112,6 @@ func TestEnsembleFirstFold(t *testing.T) {
 	}
 }
 
-// Each ensemble member is its OWN kernel call: a 3-member fan-out submits 3 calls and
-// dispatches 3 engines, so every member shows in the adjudication counters (the #597
-// acceptance: never one fan-out that bypasses the floor for the members).
 func TestEnsembleMembersAdjudicatedIndividually(t *testing.T) {
 	m := ensembleManifest("allow_count", modelroute.ReduceConcat, "k1", "k2", "k3")
 	s := ensembleServer(t, m, map[string]string{"k1": "1", "k2": "2", "k3": "3"})
@@ -175,10 +157,6 @@ func TestGatewayStampsFusedTurnFamilies(t *testing.T) {
 	}
 }
 
-// THE load-bearing test: an all-remote ensemble carrying a sensitive (tenant) payload
-// has EVERY member cross the residency floor and get DENIED — the ensemble fan-out does
-// NOT bypass the floor for its members. With no surviving vote it fails closed (no silent
-// empty success): the residency deny reason reaches the wire and the result is ERROR.
 func TestEnsembleResidencyDeniesRemoteMembers(t *testing.T) {
 	m := ensembleManifest("allow_remote", modelroute.ReduceVote, "remote:openai", "remote:anthropic")
 	s := ensembleServer(t, m, nil) // remote members are denied before dispatch; no engine needed
@@ -212,10 +190,6 @@ func TestEnsembleResidencyDeniesRemoteMembers(t *testing.T) {
 	}
 }
 
-// A mixed ensemble [local, remote, local] on a sensitive payload: the remote member is
-// denied by residency and contributes NO vote, while the two local survivors fold in
-// member order despite the gap — the "member order preserved, refused member dropped"
-// contract.
 func TestEnsembleMixedSurvivorsFoldInOrder(t *testing.T) {
 	m := ensembleManifest("allow_mixed", modelroute.ReduceConcat, "local-a", "remote:x", "local-b")
 	s := ensembleServer(t, m, map[string]string{"local-a": "AAA", "local-b": "BBB"})
@@ -249,7 +223,6 @@ func TestEnsembleMixedSurvivorsFoldInOrder(t *testing.T) {
 	}
 }
 
-// envContent / envStatus are nil-safe field reads for failure messages.
 func envContent(e *ResultEnvelope) string {
 	if e == nil {
 		return "<nil>"

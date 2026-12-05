@@ -45,8 +45,6 @@ func (e *RepetitionError) Is(target error) bool {
 	return target == ErrRepetitionTripwire
 }
 
-// KeepaliveFilter implements dialect-conforming SSE keepalive injection, active
-// process cancellation on client disconnect, and degenerate repetition tripwire detection.
 type KeepaliveFilter struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
@@ -86,8 +84,6 @@ func NewKeepaliveFilter(ctx context.Context, w io.Writer, cfg KeepaliveConfig) *
 	return f
 }
 
-// Start starts the keepalive silence timer and client context cancellation listener.
-// It is idempotent and safe to call multiple times.
 func (f *KeepaliveFilter) Start() {
 	f.startOnce.Do(func() {
 		f.mu.Lock()
@@ -430,9 +426,6 @@ func (f *KeepaliveFilter) inspectChunkLocked(chunk string) (error, func()) {
 	return nil, nil
 }
 
-// InspectChunk inspects an incoming chunk for repetition tripwire and resets the silence timer.
-// If the repetition tripwire is triggered, it terminates the request with a structured error
-// and invokes AbortCallback.
 func (f *KeepaliveFilter) InspectChunk(chunk string) error {
 	var cb func()
 	f.mu.Lock()
@@ -522,8 +515,6 @@ func (f *KeepaliveFilter) TripError() error {
 	return f.tripErr
 }
 
-// UpstreamContext returns a context derived from the client context that is cancelled
-// if the client disconnects or if the repetition tripwire is triggered.
 func (f *KeepaliveFilter) UpstreamContext() context.Context {
 	return f.ctx
 }

@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-// PageBlock represents one physical page block holding token data and KV cache state in UMA DRAM.
-// Shared blocks are reference-counted and immutable until a session performs Copy-On-Write.
 type PageBlock struct {
 	mu         sync.RWMutex
 	refCount   atomic.Int32
@@ -90,8 +88,6 @@ func (b *PageBlock) Clone(newID int64) *PageBlock {
 	return clone
 }
 
-// SessionBranch represents an active subagent or coordinator session branch
-// backed by copy-on-write page tables.
 type SessionBranch struct {
 	mu            sync.RWMutex
 	table         *COWPageTable
@@ -262,8 +258,6 @@ func (s *SessionBranch) Telemetry() COWBranchTelemetry {
 	}
 }
 
-// markImmutable freezes a block shared by a fork; the load-first check keeps
-// concurrent forks of one parent from contending on the cache line.
 func (b *PageBlock) markImmutable() {
 	if !b.immutable.Load() {
 		b.immutable.Store(true)

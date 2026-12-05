@@ -7,8 +7,6 @@ import (
 	"strings"
 )
 
-// mixedQKVMode is deliberately unexported: #8833 is an off-by-default experiment, not a
-// compatibility promise. The environment is read when a Session is constructed, never globally.
 type mixedQKVMode uint8
 
 const (
@@ -69,9 +67,6 @@ func newMixedQKVSessionFromEnv() mixedQKVSession {
 	return mixedQKVSession{mode: mode}
 }
 
-// mixedQKVGeometry is intentionally exact. The mixed family is Q8_0 query/key plus Q4_K value
-// from the Qwen3.5 9B full-attention projection: hidden 4096, 16 query heads, 4 KV heads,
-// head-dim 256, and the packed query gate doubles query output to 8192.
 func mixedQKVGeometry(cfg Config, q, k, v int) bool {
 	return cfg.IsQwen35Hybrid() && cfg.AttnOutputGate && cfg.HiddenSize == 4096 &&
 		cfg.NumHeads == 16 && cfg.NumKVHeads == 4 && cfg.HeadDim == 256 &&

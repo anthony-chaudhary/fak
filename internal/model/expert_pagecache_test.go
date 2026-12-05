@@ -8,23 +8,6 @@ import (
 	"testing"
 )
 
-// expert_pagecache_test.go - the promotion witness for the page-cache/mmap-aware expert source
-// (#1302). It proves, on the current host (Windows), that:
-//
-//  1. the FIRST read of an expert issues exactly ONE device ReadAt and it is page-aligned (offset
-//     rounded down, length rounded up);
-//  2. the SECOND read of the SAME expert issues ZERO device reads and is reported as a warm hit,
-//     with bytes bit-identical to readExpert; and
-//  3. a source that never enabled the page cache is byte-identical to readExpert with no ledger
-//     movement - the default-off gate.
-//
-// The tests reuse newGGUFExpertFixture and fixtureStride from gguf_expert_source_test.go (same
-// package). They never require a real mmap: enablePageCache takes a byte slice the test owns, and
-// the advice shim's no-op arm is exercised on Windows so the whole path stays correct where
-// madvise does not exist.
-
-// recordingExpertReaderAt counts reads and records every requested range before delegating to an
-// in-memory reader, so a test can assert both the number of device reads and their alignment.
 type recordingExpertReaderAt struct {
 	r     io.ReaderAt
 	calls []expertRecordedRead
@@ -35,8 +18,6 @@ func (r *recordingExpertReaderAt) ReadAt(p []byte, off int64) (int, error) {
 	return r.r.ReadAt(p, off)
 }
 
-// pageCacheFixture builds the shared fixture, a recording reader over it, and a source indexed
-// from the same descriptions. The recorder is returned so a test can inspect device reads.
 func pageCacheFixture(t *testing.T) (ggufExpertFixture, *recordingExpertReaderAt, *ggufExpertSource) {
 	t.Helper()
 	fix := newGGUFExpertFixture(t)
@@ -48,9 +29,6 @@ func pageCacheFixture(t *testing.T) (ggufExpertFixture, *recordingExpertReaderAt
 	return fix, rec, src
 }
 
-// TestGGUFExpertPageCacheWarmReadAvoidsSecondDeviceRead is the issue's required witness: a cold
-// read faults one aligned device range; a repeat read of the SAME expert faults none and is a
-// warm hit whose bytes are bit-identical to readExpert, and the ledger moves accordingly.
 func TestGGUFExpertPageCacheWarmReadAvoidsSecondDeviceRead(t *testing.T) {
 	fix, rec, src := pageCacheFixture(t)
 	if len(rec.calls) != 0 {
@@ -69,7 +47,6 @@ func TestGGUFExpertPageCacheWarmReadAvoidsSecondDeviceRead(t *testing.T) {
 	wantStart := d.Offset + int64(e*stride)
 	wantAlignedStart := pageAlignDown(wantStart, page)
 	wantAlignedEnd := pageAlignUp(wantStart+int64(stride), page)
-	// A host page may extend beyond this fixture's source bound.
 	if wantAlignedEnd > int64(len(fix.file)) {
 		wantAlignedEnd = int64(len(fix.file))
 	}
@@ -129,8 +106,6 @@ func TestGGUFExpertPageCacheWarmReadAvoidsSecondDeviceRead(t *testing.T) {
 	}
 }
 
-// TestGGUFExpertPageCacheAlignedReadThrough pins that a cold read's device range is page-aligned
-// down on the offset and up on the end, and that the returned bytes equal readExpert exactly.
 func TestGGUFExpertPageCacheAlignedReadThrough(t *testing.T) {
 	fix, rec, src := pageCacheFixture(t)
 	if !src.enablePageCache(fix.file) {
@@ -168,9 +143,6 @@ func TestGGUFExpertPageCacheAlignedReadThrough(t *testing.T) {
 	}
 }
 
-// TestGGUFExpertPageCacheDefaultOffIsByteIdentical pins the default-off gate: a source that never
-// enabled the page cache reads byte-identically to readExpert, reports no warm hit, and moves no
-// ledger - so nothing in the default path changes.
 func TestGGUFExpertPageCacheDefaultOffIsByteIdentical(t *testing.T) {
 	fix, rec, src := pageCacheFixture(t)
 	d := fix.descs[1]
@@ -203,8 +175,6 @@ func TestGGUFExpertPageCacheDefaultOffIsByteIdentical(t *testing.T) {
 	}
 }
 
-// TestGGUFExpertPageCacheAdvice pins that adviseRange fires on a mapped source and is a safe
-// no-op/false when there is no mapping - it never reads a byte and never moves the ledger.
 func TestGGUFExpertPageCacheAdvice(t *testing.T) {
 	fix, _, src := pageCacheFixture(t)
 	d := fix.descs[0]
@@ -216,8 +186,6 @@ func TestGGUFExpertPageCacheAdvice(t *testing.T) {
 	}
 	for _, advice := range []PageAdvice{PageAdviceRandom, PageAdviceSequential} {
 		if !src.adviseRange(d.Name, 0, advice) {
-			// On the no-op shim arm (Windows) this is false; on unix it must fire. The contract is
-			// "issued or safely declined", so accept either but require the unix arm to have fired.
 			t.Logf("adviseRange(%s) declined on this platform", advice)
 		}
 	}
@@ -229,8 +197,6 @@ func TestGGUFExpertPageCacheAdvice(t *testing.T) {
 	}
 }
 
-// TestPageAlign is the table test for pageAlignDown/pageAlignUp, including the non-positive-page
-// no-op and the exact-boundary case where up must not move.
 func TestPageAlign(t *testing.T) {
 	cases := []struct {
 		off      int64
@@ -259,12 +225,6 @@ func TestPageAlign(t *testing.T) {
 	}
 }
 
-// TestExpertCheckpointTierPageCacheWarmFaultReadsNoDeviceBytes is the end-to-end join (#1302
-// acceptance criteria 1-3) over the real R5 tier seam: a shard admitted with its mapped region
-// (AddShardData) faults the SAME expert twice through tier.staging's mk builder, and the second
-// fault must add ZERO device bytes to the source's page-cache ledger while returning bit-identical
-// bytes. It also pins the default-off join: a tier added with a nil mapping never enables the
-// page-cache ledger at all.
 func TestExpertCheckpointTierPageCacheWarmFaultReadsNoDeviceBytes(t *testing.T) {
 	const H, E = 256, 4
 	resident := expertPrefetchModel(t, H, E, 2)
@@ -283,7 +243,6 @@ func TestExpertCheckpointTierPageCacheWarmFaultReadsNoDeviceBytes(t *testing.T) 
 		})
 	}
 
-	// Mapped shard: the whole blob is the page-cache-visible region.
 	tier := NewExpertCheckpointTier(0)
 	if err := tier.AddShardData(bytes.NewReader(blob), int64(len(blob)), blob, fused); err != nil {
 		t.Fatalf("AddShardData: %v", err)
@@ -328,7 +287,6 @@ func TestExpertCheckpointTierPageCacheWarmFaultReadsNoDeviceBytes(t *testing.T) 
 		}
 	}
 
-	// Default-off join: a nil mapping leaves the source on the historical path with no ledger.
 	plain := NewExpertCheckpointTier(0)
 	if err := plain.AddShardData(bytes.NewReader(blob), int64(len(blob)), nil, fused); err != nil {
 		t.Fatalf("AddShardData(nil): %v", err)
@@ -338,10 +296,6 @@ func TestExpertCheckpointTierPageCacheWarmFaultReadsNoDeviceBytes(t *testing.T) 
 	}
 }
 
-// TestGGUFExpertPageCacheConcurrentDefaultOff runs many concurrent readExpertPageCache calls on a
-// source that never enabled the page cache. It is the regression guard for the lazy-init race the
-// adversarial audit found: state must not allocate on the default-off path, so concurrent readers
-// must neither race nor observe a half-built page state. Run under -race to make it bite.
 func TestGGUFExpertPageCacheConcurrentDefaultOff(t *testing.T) {
 	fix := newGGUFExpertFixture(t)
 	src, err := newGGUFExpertSource(bytes.NewReader(fix.file), int64(len(fix.file)), fix.descs)
@@ -377,10 +331,6 @@ func TestGGUFExpertPageCacheConcurrentDefaultOff(t *testing.T) {
 	}
 }
 
-// TestExpertCheckpointPageCacheRetainedExtent distinguishes the logical charge
-// from the actual ReadAt allocation. mappedOwnedReader deliberately retains the
-// supplied buffer as an identity witness; production ReaderAt implementations
-// must not retain it. No GC timing or process-memory claim follows from this test.
 // fak-test:runtime fast est=100ms lane=default
 func TestExpertCheckpointPageCacheRetainedExtent(t *testing.T) {
 	t.Parallel()

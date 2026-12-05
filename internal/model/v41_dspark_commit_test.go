@@ -11,9 +11,6 @@ import (
 	"testing"
 )
 
-// This fixture builds the target at rank32 before declaring its tensors. It
-// executes real three-layer Engram/capture/retained-round paths. The draft stays
-// original-format MXFP4/FP8/BF16; these synthetic bytes are not stock provenance.
 func v41DSparkCommitFixture(t *testing.T) (*Model, *v41DSparkRows, *V41DSparkPackedShard) {
 	t.Helper()
 	m, layout := v41FullEngramModelWith(t, func(cfg *Config) {
@@ -26,7 +23,6 @@ func v41DSparkCommitFixture(t *testing.T) (*Model, *v41DSparkRows, *V41DSparkPac
 		draft.MarkovRank, draft.NoiseTokenID = 4, 7
 		meta.DSpark = &draft
 		meta.CompressRatios = make([]int, 6)
-		// This synthetic three-layer target uses window-only attention.
 		meta.KVSourceLayerIDs = nil
 		meta.IndexSourceLayerIDs = nil
 		meta.CandidateSourceLayerID = -1
@@ -232,8 +228,6 @@ func TestV41DSparkCapturedTailBootstrap(t *testing.T) {
 			f, c := v41DSparkCommitCold(t, m, w, ids)
 			rows := append([]v41DSparkContextRow(nil), c.rows...)
 			if n == 129 {
-				// This token lies outside the retained tail. A tail-only hash
-				// would incorrectly admit the changed full prefix.
 				old := f.state.history[0]
 				f.state.history[0] = (old + 1) % m.Cfg.VocabSize
 				if err := f.BootstrapCapturedTail(context.Background(), c); err == nil || f.next != 0 || c.closed {
@@ -312,7 +306,6 @@ func TestV41DSparkCapturedRoundPublish(t *testing.T) {
 			if err := f.FinishCapturedRound(context.Background(), c, r, keep); err == nil {
 				t.Fatal("closed round replay admitted")
 			}
-			// A second real round proves rejected suffix state was restored.
 			r2, c2 := v41DSparkCommitRound(t, f, []int{1})
 			r3, c3 := v41DSparkCommitRound(t, g, []int{1})
 			if err := f.FinishCapturedRound(context.Background(), c2, r2, 1); err != nil {

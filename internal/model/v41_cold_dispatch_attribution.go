@@ -1,11 +1,5 @@
 package model
 
-// v41ColdDispatchState observes only the cold forward's scalar callbacks.
-// Cohorts and incremental steps already own dispatch envelopes. A local copy
-// leaves the session callbacks untouched, so repeated layers and later steps
-// cannot accumulate wrappers. These are host-observed callback envelopes,
-// including admission, down/readback and failure cleanup, not GPU-active time;
-// the existing coverage labels describe overlap with activation timing.
 func (m *Model) v41ColdDispatchState(st *v41ForwardState) *v41ForwardState {
 	if st == nil || st.routedExpert == nil && st.expertGateUp == nil && st.expertDown == nil {
 		return st

@@ -9,13 +9,6 @@ import (
 	"time"
 )
 
-// dist_transport_test.go — pins the DistTransport control-plane vtable
-// (dist_transport.go), the loopback-TCP adaptation of TensorFold's cluster
-// transport contract: the payload bound (oversize refuses BEFORE send as
-// ErrTooLarge), per-peer link up/down state, per-link FIFO ordering (in order
-// or not at all), and the closed failure classes (peer timeout/down -> one
-// retryable ErrPeerTimeout; anything else -> ErrCorrupt).
-
 // fak-test:runtime fast est=1ms lane=default
 func TestDistTransportFailedLinkDropsQueuedControls(t *testing.T) {
 	transport := &distTransport{
@@ -45,9 +38,6 @@ func TestDistTransportFailedLinkDropsQueuedControls(t *testing.T) {
 	}
 }
 
-// distFormGroup forms a size-rank DistComm over a loopback TCP listener and
-// returns every rank's group plus the workers' raw connections (so a test can
-// inject raw frames or drop a link). The caller owns both ends.
 func distFormGroup(t *testing.T, size int) ([]*DistComm, []net.Conn) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -90,9 +80,6 @@ func distFormGroup(t *testing.T, size int) ([]*DistComm, []net.Conn) {
 	return groups, conns
 }
 
-// distPollUntil waits (up to 5 s) for cond to hold, sleeping 2 ms between polls;
-// link readers report state asynchronously, so a tight poll is the deterministic
-// witness on loopback.
 func distPollUntil(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -104,9 +91,6 @@ func distPollUntil(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-// TestDistTransportPayloadLimitLinkState pins the borrowed transport contract:
-// bounded payloads, per-peer link state, per-link ordering, and the closed
-// failure classes.
 func TestDistTransportPayloadLimitLinkState(t *testing.T) {
 	t.Run("ClassifyMapsClosedFailureClasses", func(t *testing.T) {
 		if got := ClassifyDistTransportError(nil); got != nil {
@@ -142,7 +126,6 @@ func TestDistTransportPayloadLimitLinkState(t *testing.T) {
 			t.Fatalf("Limit() = %d/%d, want %d on both ends", t0.Limit(), t1.Limit(), expectedLimit)
 		}
 
-		// Oversize refuses BEFORE any byte reaches the wire.
 		oversize := make([]byte, distTransportLimit+1)
 		if err := t0.Send(1, oversize); !errors.Is(err, ErrTooLarge) {
 			t.Fatalf("Send(%d bytes) = %v, want ErrTooLarge", len(oversize), err)
@@ -156,7 +139,6 @@ func TestDistTransportPayloadLimitLinkState(t *testing.T) {
 			t.Fatalf("Links() after a refused send = %+v, want peer 1 still up", links)
 		}
 
-		// Exactly-at-limit sends and round-trips intact.
 		exact := make([]byte, expectedLimit)
 		for i := range exact {
 			exact[i] = byte(i*31 + i/251)
@@ -176,7 +158,6 @@ func TestDistTransportPayloadLimitLinkState(t *testing.T) {
 			return true
 		})
 
-		// Self and out-of-range peers refuse as ErrLinkDown.
 		if err := t0.Send(0, []byte{'x'}); !errors.Is(err, ErrLinkDown) {
 			t.Fatalf("Send(self) = %v, want ErrLinkDown", err)
 		}
@@ -194,7 +175,6 @@ func TestDistTransportPayloadLimitLinkState(t *testing.T) {
 			defer transports[r].Close()
 		}
 
-		// Interleave distinct payloads across both links from the coordinator.
 		payload := func(link, i int) []byte {
 			b := make([]byte, 8)
 			binary.BigEndian.PutUint16(b[0:2], uint16(link))
@@ -211,7 +191,6 @@ func TestDistTransportPayloadLimitLinkState(t *testing.T) {
 			}
 		}
 
-		// Each worker must see ITS link's payloads in exact send order.
 		for peer := 1; peer <= 2; peer++ {
 			var got [][]byte
 			buf := make([]byte, 8)
@@ -239,8 +218,6 @@ func TestDistTransportPayloadLimitLinkState(t *testing.T) {
 	})
 
 	t.Run("LinkStateUpDownAndFailureClasses", func(t *testing.T) {
-		// A corrupt frame (an empty delivery: every protocol frame carries at
-		// least its tag byte) marks the link down as ErrCorrupt.
 		groups, conns := distFormGroup(t, 2)
 		t0 := NewDistTransport(groups[0])
 		defer t0.Close()
@@ -256,7 +233,6 @@ func TestDistTransportPayloadLimitLinkState(t *testing.T) {
 			t.Fatalf("worker initial Links() = %+v, want peer 0 up", wlinks)
 		}
 
-		// Inject an empty frame from the worker's raw connection.
 		var hdr [4]byte // length 0: a complete but empty frame
 		if _, err := conns[1].Write(hdr[:]); err != nil {
 			t.Fatalf("inject corrupt frame: %v", err)
@@ -269,8 +245,6 @@ func TestDistTransportPayloadLimitLinkState(t *testing.T) {
 			t.Fatalf("Send to a corrupt-down link = %v, want ErrLinkDown", err)
 		}
 
-		// A peer that goes away (clean close) marks the link down as the one
-		// RETRYABLE class, ErrPeerTimeout.
 		groups2, conns2 := distFormGroup(t, 2)
 		u0 := NewDistTransport(groups2[0])
 		defer u0.Close()

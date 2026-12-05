@@ -12,8 +12,6 @@ const (
 	MemoryComponentScratch   MemoryComponentKind = "scratch"
 )
 
-// MemoryComponent describes bytes required by a pool without allocating it.
-// A zero-byte component is permitted and still reserves its kind in the plan.
 type MemoryComponent struct {
 	Kind  MemoryComponentKind
 	Bytes int64
@@ -25,10 +23,6 @@ type MemoryComponentPlan struct {
 	TotalBytes int64
 }
 
-// PlanMemoryComponents validates each component and the combined device budget.
-// A zero budget permits only zero-byte components or an empty plan.
-// It returns no partial plan on failure and copies descriptors on success so
-// callers may reuse their input slice without changing the validated result.
 func PlanMemoryComponents(components []MemoryComponent, budgetBytes int64) (MemoryComponentPlan, error) {
 	invalid := func(format string, args ...any) (MemoryComponentPlan, error) {
 		return MemoryComponentPlan{}, &CacheRebuildError{Reason: CacheRebuildInvalidBudget, Err: fmt.Errorf(format, args...)}

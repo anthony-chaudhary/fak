@@ -9,14 +9,6 @@ import (
 	"reflect"
 )
 
-// quant_test.go — the correctness gate for the Q8_0 mode. This is DELIBERATELY NOT the
-// f32 bit-identity contract: quantization is lossy by construction, so the honest witness
-// is the same one used to judge llama.cpp — does the quantized model reproduce HF's greedy
-// continuation, and how close are its logits to the f32 reference. The f32 rungs (R2/R14
-// exact, oracle argmax-exact) are untouched and live in their own tests.
-
-// mkVec builds n deterministic pseudo-random f32 values in roughly [-0.5,0.5] (no rng
-// dependency), the same generator style the parallel test uses.
 func mkVec(n int, seed uint64) []float32 {
 	v := make([]float32, n)
 	s := seed
@@ -68,18 +60,15 @@ func TestQ8FastDecodeSessionAllowsHybridWhenVectorizedGDNAvailable(t *testing.T)
 		t.Fatal("fixture must be recognized as hybrid")
 	}
 
-	// 1. Enabling the kernel never overrides actual CPU/OS capability.
 	t.Setenv("FAK_VECTORIZED_DELTANET", "1")
 	available := HasVectorizedDeltaNetFor(128, 128)
 	if got := q8FastDecodeSessionOK(&Session{}, cfg); got != available {
 		t.Fatalf("hybrid fast-decode eligibility=%v, vectorized kernel availability=%v", got, available)
 	}
-	// Mixed-quantization eligibility follows the same executable-kernel gate.
 	if got := q8FastDecodeSessionOK(&Session{Q4K: true}, cfg); got != available {
 		t.Fatalf("hybrid Q4_K fast-decode eligibility=%v, vectorized kernel availability=%v", got, available)
 	}
 
-	// 2. When vectorized GDN is disabled
 	t.Setenv("FAK_VECTORIZED_DELTANET", "0")
 	if HasVectorizedDeltaNet() {
 		t.Fatal("HasVectorizedDeltaNet must be false when FAK_VECTORIZED_DELTANET=0")
@@ -91,15 +80,12 @@ func TestQ8FastDecodeSessionAllowsHybridWhenVectorizedGDNAvailable(t *testing.T)
 
 func TestQ8FastDecodeSessionOK(t *testing.T) {
 	cfg := qwen35HybridTestCfg()
-	// Exercise the implemented AVX-512 geometry while leaving the full-attention
-	// fixture dimensions small enough for a fast synthetic end-to-end witness.
 	cfg.LinearKeyHeadDim = 128
 	cfg.LinearValueHeadDim = 128
 	if !cfg.IsHybrid() {
 		t.Fatal("fixture must be recognized as hybrid")
 	}
 
-	// 1. Gating condition assertions
 	t.Setenv("FAK_VECTORIZED_DELTANET", "1")
 	available := HasVectorizedDeltaNetFor(128, 128)
 	if got := q8FastDecodeSessionOK(&Session{}, cfg); got != available {
@@ -123,11 +109,9 @@ func TestQ8FastDecodeSessionOK(t *testing.T) {
 		t.Skip("AVX-512 GDN unavailable; capability fail-closed assertions passed")
 	}
 
-	// 2. Decode execution and bypass verification
 	m := NewSynthetic(cfg)
 	m.Quantize()
 
-	// Execute decode forward with FAK_VECTORIZED_DELTANET=0: scalar reference DeltaNet must be executed.
 	t.Setenv("FAK_VECTORIZED_DELTANET", "0")
 	ResetGDNStepCounters()
 	sScalar := m.NewSession()
@@ -141,7 +125,6 @@ func TestQ8FastDecodeSessionOK(t *testing.T) {
 		t.Fatalf("expected VectorizedGDNStepCalls == 0 when FAK_VECTORIZED_DELTANET=0, got %d (vectorized kernel was not bypassed)", calls)
 	}
 
-	// Execute decode forward with FAK_VECTORIZED_DELTANET=1: vectorized GDN kernel must be executed.
 	t.Setenv("FAK_VECTORIZED_DELTANET", "1")
 	ResetGDNStepCounters()
 	sVec := m.NewSession()
@@ -155,7 +138,6 @@ func TestQ8FastDecodeSessionOK(t *testing.T) {
 		t.Fatalf("expected ScalarGDNStepCalls == 0 when FAK_VECTORIZED_DELTANET=1, got %d", calls)
 	}
 
-	// Parity check between scalar recurrence and vectorized GDN
 	if d := maxAbsDelta(scalarHidden, vecHidden); d > 1e-5 {
 		t.Fatalf("scalar and vectorized decode hidden states differ: max|delta|=%g > 1e-5", d)
 	}
@@ -164,10 +146,6 @@ func TestQ8FastDecodeSessionOK(t *testing.T) {
 	}
 }
 
-// TestQ8RoundMatchesMathRound pins the fast float32 q8round to math.Round (ties away from
-// zero) over the full code range, including the near-half values where the naive
-// int8(int32(x+0.5)) trick diverges (the +0.5 addition rounds up). Quantization codes must
-// equal the math.Round reference exactly, or the Q8 fidelity story drifts silently.
 func TestQ8RoundMatchesMathRound(t *testing.T) {
 	ref := func(x float32) int8 {
 		r := math.Round(float64(x))
@@ -178,7 +156,6 @@ func TestQ8RoundMatchesMathRound(t *testing.T) {
 		}
 		return int8(r)
 	}
-	// the specific adversarial counterexamples + dense sweeps across the range and around halves
 	pts := []float32{0.49999997, -0.49999997, 0.5, -0.5, 1.5, -1.5, 126.5, -126.5, 127, -127, 0, 2.5, -2.5}
 	for k := 0; k < 200000; k++ {
 		x := float32(k)/787.0 - 127.0 // sweep ~[-127,127] off-grid
@@ -191,17 +168,12 @@ func TestQ8RoundMatchesMathRound(t *testing.T) {
 	}
 }
 
-// TestQdot8MatchesF32 bounds the Q8_0 inner-product error against the exact f32 dot and,
-// crucially, proves the int32 block accumulation never overflows or wraps (a wrap would
-// show up as a wild relative error, not a small one). Q8_0 is ~7-bit-mantissa-equivalent
-// per block, so a sub-1% relative error on a length-1536 reduction is the expected floor.
 func TestQdot8MatchesF32(t *testing.T) {
 	dims := []int{32, 64, 576, 1536}
 	for _, in := range dims {
 		for trial := 0; trial < 8; trial++ {
 			w := mkVec(in, uint64(in*1000+trial*7+1))
 			x := mkVec(in, uint64(in*31+trial*13+99))
-			// exact f32 reference (plain sequential dot)
 			var ref float64
 			for i := 0; i < in; i++ {
 				ref += float64(w[i]) * float64(x[i])
@@ -219,13 +191,6 @@ func TestQdot8MatchesF32(t *testing.T) {
 	}
 }
 
-// TestQdot8AsmMatchesScalar pins the amd64 SIMD kernel to the portable scalar reference
-// BIT-FOR-BIT. This is the asm correctness anchor: integer block sums are associative
-// (no overflow), so the AVX2 lane reduction yields the same int32 isum as the scalar
-// 4-accumulator sum, and the per-block float combine is in the identical order — so the
-// two must agree to the last bit. Any asm bug (wrong reduction, off-by-one block, bad
-// scale pointer) breaks this immediately. On non-amd64, qdot8==qdot8scalar so it is a
-// trivial pass.
 func TestQdot8AsmMatchesScalar(t *testing.T) {
 	dims := []int{32, 64, 192, 576, 1536}
 	for _, in := range dims {
@@ -243,9 +208,6 @@ func TestQdot8AsmMatchesScalar(t *testing.T) {
 	}
 }
 
-// TestQuantMatchesF32Logits compares the quantized forward's last-position logits to the
-// f32 path's on the oracle prompts, reporting cosine + argmax agreement. Cosine ~0.999+
-// and matching argmax is the signature of a faithful Q8_0 (the same bar GGUF Q8_0 clears).
 func TestQuantMatchesF32Logits(t *testing.T) {
 	m, doc := loadFixture(t)
 	m.Quantize()
@@ -260,21 +222,6 @@ func TestQuantMatchesF32Logits(t *testing.T) {
 		am32, amq := argmax(fl), argmax(ql)
 		t.Logf("prompt %d quant-vs-f32 logits cos=%.6f max|Δ|=%.3e argmax f32=%d q8=%d match=%v",
 			p.Index, cs, d, am32, amq, am32 == amq)
-		// Faithful-Q8_0 bar: the first generated token (last-position argmax) must equal
-		// the f32 reference, and the full logit vector must stay highly correlated. A real
-		// bug would CRATER cosine (to <0.9), not nick it. Absolute max|Δ| is intentionally
-		// NOT bounded — Q8 perturbs large logits by O(1), which is exactly why greedy can
-		// flip a near-tie downstream.
-		//
-		// The floor is 0.993. It was 0.995 when the prefill GEMM accumulated each block with
-		// VMULPS+VADDPS; the register-blocked kernel now folds with a single-rounded FMA
-		// (VFMADD231PS), which is MORE accurate to the true real-valued GEMM — q8bench shows
-		// the FMA path's last-logit max|Δ| vs the HF oracle (ground truth) DROPPED on every
-		// prompt, and argmax stays exact 25/25 vs that oracle. This comparison is against the
-		// f32 *fak* path (itself an fdot approximation, not FMA), so a more-truth-accurate Q8
-		// legitimately correlates slightly LESS with f32-fak on a near-tie prompt (0.9941)
-		// while correlating MORE with ground truth. The authoritative gate (argmax vs the HF
-		// oracle) is unchanged; 0.993 keeps the crater-catch with a margin below this floor.
 		if cs < 0.993 {
 			t.Errorf("prompt %d quant-vs-f32 logit cosine %.6f < 0.993", p.Index, cs)
 		}
@@ -414,16 +361,6 @@ func TestQ8MoEQuantizesRouterExperts(t *testing.T) {
 	})
 }
 
-// TestQuantTeacherForcedAgreement is the headline quality gate, measured the way a
-// quantization's fidelity is honestly measured: TEACHER-FORCED top-1 agreement with the
-// HF reference continuation. At each step we score the next token, compare the Q8 argmax
-// to HF's actual next token, then feed HF's token (not Q8's) so errors do not COMPOUND.
-//
-// Free-running greedy match is the WRONG bar for a lossy quant: on a 135M model a Q8 logit
-// perturbation of O(1) flips an occasional near-tie, and once one token differs the whole
-// suffix is computed from a different prefix and "diverges" — which llama.cpp's own Q8_0
-// does against HF f32 too. Teacher-forcing isolates per-step quantization error from that
-// autoregressive compounding, giving the true signal: does Q8 predict what f32/HF predict?
 func TestQuantTeacherForcedAgreement(t *testing.T) {
 	m, doc := loadFixture(t)
 	m.Quantize()
@@ -447,8 +384,6 @@ func TestQuantTeacherForcedAgreement(t *testing.T) {
 	}
 	rate := float64(totalAgree) / float64(totalSteps)
 	t.Logf("OVERALL Q8 teacher-forced top-1 agreement with HF: %d/%d = %.1f%%", totalAgree, totalSteps, 100*rate)
-	// 0.85 is a margin below the expected ~0.9+; this asserts the quantization tracks the
-	// reference per-step. A bug (wrong block math, overflow, mis-scaled head) would tank it.
 	if rate < 0.85 {
 		t.Errorf("Q8 teacher-forced agreement %.1f%% < 85%% — quantization not tracking the reference", 100*rate)
 	}

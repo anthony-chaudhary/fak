@@ -8,8 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The numerical parity fixture explicitly selects historical Halo memory facts;
-// its recording backend is not evidence of a physical CUDA memory profile.
 type qsaProfileRecordingBackend struct{ *qkNormRecordingBackend }
 
 func (*qsaProfileRecordingBackend) DeviceMemoryProfile() (compute.DeviceMemoryProfile, bool) {

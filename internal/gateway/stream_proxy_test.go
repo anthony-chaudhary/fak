@@ -13,10 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/abi"
 )
 
-// TestChatProxyStreamsUpstreamContentLive proves the true-streaming fast path: a
-// no-tools stream=true request reaches an SSE-capable upstream, the gateway asks the
-// upstream to stream, and it relays each content fragment to the client as an OpenAI
-// chunk — so the client's first byte tracks the model, not the whole turn.
 func TestChatProxyStreamsUpstreamContentLive(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -94,7 +90,6 @@ func TestChatProxyStreamsUpstreamContentLive(t *testing.T) {
 			usage = true
 		}
 		if len(c.Choices) == 0 {
-			// The opted-in usage-only terminal frame carries an empty choices array.
 			continue
 		}
 		content.WriteString(c.Choices[0].Delta.Content)
@@ -199,9 +194,6 @@ func TestChatProxyStreamUsesReplicaDispatch(t *testing.T) {
 	}
 }
 
-// TestChatProxyStreamFallsBackWhenPlannerCannotStream proves the gate's false branch:
-// a planner that cannot stream (the offline mock) still serves a stream=true request
-// via the buffered+synthesized path — nothing was written before the fall-through.
 func TestChatProxyStreamFallsBackWhenPlannerCannotStream(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -238,8 +230,6 @@ func TestChatProxyStreamFallsBackWhenPlannerCannotStream(t *testing.T) {
 	}
 }
 
-// TestStreamProxyMidStreamSteeringInjection verifies registering an active stream and
-// injecting mid-stream steering frames via StreamRegistry (#11513).
 func TestStreamProxyMidStreamSteeringInjection(t *testing.T) {
 	registry := newStreamRegistry()
 
@@ -259,7 +249,6 @@ func TestStreamProxyMidStreamSteeringInjection(t *testing.T) {
 	}
 	defer unreg()
 
-	// 1. Inject by StreamID
 	frame := SteeringFrame{
 		StreamID:  "stream-test-42",
 		Directive: "redirect",
@@ -274,7 +263,6 @@ func TestStreamProxyMidStreamSteeringInjection(t *testing.T) {
 		t.Fatalf("injected count = %d, want 1", count)
 	}
 
-	// Verify received on channel
 	select {
 	case received := <-ch:
 		if received.Directive != "redirect" || received.Text != "Focus on auth module only" {
@@ -287,7 +275,6 @@ func TestStreamProxyMidStreamSteeringInjection(t *testing.T) {
 		t.Fatal("no frame received on channel")
 	}
 
-	// Verify SSE written to writer
 	body := w.Body.String()
 	if !strings.Contains(body, "event: steering\n") {
 		t.Errorf("expected SSE event: steering in writer, got: %q", body)
@@ -296,7 +283,6 @@ func TestStreamProxyMidStreamSteeringInjection(t *testing.T) {
 		t.Errorf("expected steering text in writer body, got: %q", body)
 	}
 
-	// 2. Inject by SessionID
 	frameSess := SteeringFrame{
 		SessionID: "sess-test-99",
 		Directive: "note",
@@ -319,7 +305,6 @@ func TestStreamProxyMidStreamSteeringInjection(t *testing.T) {
 		t.Fatal("no frame received on channel for session inject")
 	}
 
-	// 3. Inject to unknown target returns error
 	frameUnknown := SteeringFrame{
 		StreamID: "nonexistent-stream",
 	}
@@ -328,7 +313,6 @@ func TestStreamProxyMidStreamSteeringInjection(t *testing.T) {
 		t.Fatal("expected error injecting to nonexistent stream")
 	}
 
-	// 4. Teardown and verify stream unregisters cleanly
 	unreg()
 	_, err = registry.Inject(frame)
 	if err == nil {

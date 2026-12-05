@@ -67,8 +67,6 @@ func TestKimiK31TrioPagedTopKNaNDomain(t *testing.T) {
 
 // fak-test:runtime fast est=1ms
 func TestKimiK31TrioRawTopKMode(t *testing.T) {
-	// INDICES mode of the upstream paged indexer: page_tables omitted, so the
-	// output carries the selected logical indices, -1 padded past min(k, seq).
 	cases := []struct {
 		name        string
 		scores      []float32
@@ -106,9 +104,6 @@ func TestKimiK31TrioRawTopKMode(t *testing.T) {
 
 // fak-test:runtime fast est=1ms
 func TestKimiK31TrioPagedTopKRowsBatch(t *testing.T) {
-	// Batched paged contract over a fixed page table: row 0 selects across a
-	// full page boundary, row 1 is the empty-sequence all--1 row, row 2 takes
-	// the trivial short-sequence path. pageSize 4, topK 4.
 	scores := [][]float32{
 		{0.1, 0.9, 0.3, 0.7, 0.5, 0.2, 0.8, 0.4},
 		{0.5},
@@ -126,18 +121,15 @@ func TestKimiK31TrioPagedTopKRowsBatch(t *testing.T) {
 		t.Fatalf("batch oracle: got %v, %v; want %v", got, err, want)
 	}
 
-	// A zero-row batch returns an empty non-nil result.
 	empty, err := KimiK31TrioPagedTopKRows(nil, nil, nil, 4, 4)
 	if err != nil || len(empty) != 0 || empty == nil {
 		t.Fatalf("zero-row batch: got %v, %v; want empty non-nil", empty, err)
 	}
 
-	// Disagreement between the three row slices refuses the whole call.
 	if got, err := KimiK31TrioPagedTopKRows(scores, seqLens[:2], pageTables, 4, 4); got != nil || !errors.Is(err, ErrKimiK31TrioGeometry) {
 		t.Fatalf("shape mismatch: got %v, %v; want geometry refusal", got, err)
 	}
 
-	// One bad row refuses the whole call with no partial output.
 	badSeq := []int{8, -1, 3}
 	if got, err := KimiK31TrioPagedTopKRows(scores, badSeq, pageTables, 4, 4); got != nil || !errors.Is(err, ErrKimiK31TrioGeometry) {
 		t.Fatalf("bad row: got %v, %v; want geometry refusal", got, err)

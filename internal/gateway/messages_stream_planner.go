@@ -1,11 +1,5 @@
 package gateway
 
-// messages_stream_planner.go bridges the generic agent.StreamingPlanner seam to
-// the Anthropic Messages SSE wire. It is used when the downstream client speaks
-// /v1/messages but fak is backed by an OpenAI-compatible/vLLM/SGLang upstream
-// whose planner can stream content callbacks. The real Anthropic passthrough has
-// its own byte-preserving relay in messages_stream_passthrough.go.
-
 import (
 	"context"
 	"errors"
@@ -17,14 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/pkg/anthropicbridge"
 )
 
-// streamAnthropicPlannerLive translates a generic planner content stream into
-// Anthropic text_delta events. Natural-language content is emitted as the planner
-// produces it; tool calls are held in the final Completion, adjudicated as one
-// whole-turn batch, and only surviving tool_use blocks are emitted afterward.
-//
-// It returns false only when this request cannot use the streaming seam and the
-// caller should fall back to streamAnthropicPending without anything having been
-// written. Once it admits inbound results or writes a response, it owns the request.
 type anthropicPlannerSSEState struct {
 	w            http.ResponseWriter
 	flusher      http.Flusher
@@ -315,9 +301,6 @@ func (s *Server) streamAnthropicPlannerLive(w http.ResponseWriter, r *http.Reque
 	return true
 }
 
-// plannerSampleOpts assembles the agent.SampleOpt set for a planner stream from the
-// inbound request and the served turn's token ceiling. The requested model is forwarded
-// only where the upstream routes on it (see forwardsRequestModel).
 func (s *Server) plannerSampleOpts(req *agent.AnthropicMessagesRequest, sessionTurn servedSessionTurn) []agent.SampleOpt {
 	var temp *float64
 	if req.Temperature != 0 {
@@ -336,12 +319,6 @@ func (s *Server) plannerSampleOpts(req *agent.AnthropicMessagesRequest, sessionT
 	return opts
 }
 
-// forwardsRequestModel reports whether the Anthropic /v1/messages wire forwards the
-// client's requested model upstream. The dual planner (local model alongside the API
-// upstream) routes on it. A single proxy forwards it only when Config.ModelPassthrough
-// is armed: by default this wire never forwarded the client model, and changing that
-// would change every proxy's upstream bytes. An empty model is a WithModel no-op, so
-// an omitted client model still sends the configured --model.
 func (s *Server) forwardsRequestModel() bool {
 	if _, dual := s.planner.(*DualPlanner); dual {
 		return true
@@ -349,23 +326,12 @@ func (s *Server) forwardsRequestModel() bool {
 	return s.modelPassthrough
 }
 
-// emitAnthropicToolUseBlocks streams the surviving tool_use blocks as
-// content_block_start/input_json_delta/content_block_stop triples, advancing outIdx for
-// each block so the client-facing index numbering stays contiguous. The rendering
-// lives in the public translator (pkg/anthropicbridge.StreamToolUseBlocks) — the
-// exact code the routed /v1/messages arm runs — so both wires stay byte-identical.
 func emitAnthropicToolUseBlocks(send func(string, any), outIdx *int, kept []agent.ToolCall, transcript []agent.Message) (reminted int) {
 	calls, reminted := frontDoorToolCalls(kept, transcript)
 	anthropicbridge.StreamToolUseBlocks(send, outIdx, calls)
 	return reminted
 }
 
-// streamPlannerUpstreamError renders the right failure for a CompleteStream error and
-// returns true (the turn is fully handled). Before any byte is sent (`started` false) it
-// maps the error to its distinct status/code + Retry-After so the client sees WHAT failed
-// (a 429 → upstream_rate_limited, a stall → 504) rather than a generic 502; mid-stream it
-// closes any open text block and emits a terminal SSE error event. The metric is observed
-// here so a stalled or errored streamed turn is a counted failure, not a silent freeze.
 func (s *Server) streamPlannerUpstreamError(w http.ResponseWriter, err error, started bool, reqTrace string, began time.Time, sendLocked func(string, any), closeText func()) bool {
 	if _, _, _, ok := inKernelOOMObservation(err); ok {
 		s.observePlannerRequestMemory()
@@ -389,11 +355,6 @@ func (s *Server) streamPlannerUpstreamError(w http.ResponseWriter, err error, st
 	return true
 }
 
-// sendAnthropicTerminal emits the terminal message_delta (stop_reason + the REAL
-// turn usage — the message_start figure was a pre-completion estimate; cache
-// counters included only when nonzero) and message_stop. The rendering lives in
-// the public translator (pkg/anthropicbridge.StreamTerminal) — the exact code the
-// routed /v1/messages arm runs — so both wires stay byte-identical by construction.
 func sendAnthropicTerminal(send func(string, any), stop string, usage anthropicUsage) {
 	anthropicbridge.StreamTerminal(send, stop, usage)
 }

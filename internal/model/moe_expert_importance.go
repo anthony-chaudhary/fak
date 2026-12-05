@@ -15,17 +15,10 @@ var (
 	ErrMoEImportancePruneCount = errors.New("model: moe expert prune count out of range")
 )
 
-// MoEExpertImportanceConfig controls how accumulated router softmax mass
-// and routed activation magnitudes are combined into a per-expert importance score.
 type MoEExpertImportanceConfig struct {
-	// SoftmaxWeight blends normalized router softmax mass [0..1] against
-	// normalized routed activation energy (1 - SoftmaxWeight).
-	// Default (when <= 0 and UseDefaultBlend is false, or via DefaultMoEExpertImportanceConfig) is 0.5.
 	SoftmaxWeight float64
 }
 
-// DefaultMoEExpertImportanceConfig returns a balanced 50/50 blend between
-// accumulated router softmax mass and routed activation energy.
 func DefaultMoEExpertImportanceConfig() MoEExpertImportanceConfig {
 	return MoEExpertImportanceConfig{SoftmaxWeight: 0.5}
 }
@@ -39,9 +32,6 @@ type MoEExpertStats struct {
 	ActivationSamples int64
 }
 
-// MoEExpertImportanceTracker accumulates router softmax probabilities and
-// routed activation statistics across calibration tokens to rank MoE experts
-// for removal.
 type MoEExpertImportanceTracker struct {
 	numExperts int
 	topK       int
@@ -50,8 +40,6 @@ type MoEExpertImportanceTracker struct {
 	stats      []MoEExpertStats
 }
 
-// NewMoEExpertImportanceTracker constructs an importance tracker for an MoE layer
-// with numExperts experts and topK active experts per token.
 func NewMoEExpertImportanceTracker(numExperts, topK int, cfg MoEExpertImportanceConfig) (*MoEExpertImportanceTracker, error) {
 	if numExperts <= 0 || topK <= 0 || topK > numExperts {
 		return nil, ErrMoEImportanceInvalidConfig
@@ -71,8 +59,6 @@ func NewMoEExpertImportanceTracker(numExperts, topK int, cfg MoEExpertImportance
 	}, nil
 }
 
-// ObserveRouterLogits accumulates softmax probability mass across all experts
-// for one token and increments RoutedTokens for the top-k selected experts.
 func (t *MoEExpertImportanceTracker) ObserveRouterLogits(logits []float64) ([]int, error) {
 	if len(logits) != t.numExperts {
 		return nil, ErrMoEImportanceShapeMismatch
@@ -89,8 +75,6 @@ func (t *MoEExpertImportanceTracker) ObserveRouterLogits(logits []float64) ([]in
 	return selected, nil
 }
 
-// ObserveRoutedActivation records the L2 norm of an expert's output activation
-// for a routed token.
 func (t *MoEExpertImportanceTracker) ObserveRoutedActivation(expert int, activation []float64) error {
 	if expert < 0 || expert >= t.numExperts {
 		return ErrMoEImportanceShapeMismatch
@@ -107,8 +91,6 @@ func (t *MoEExpertImportanceTracker) ObserveRoutedActivation(expert int, activat
 	return nil
 }
 
-// ObserveToken records both router logits and any routed expert activations
-// for a single calibration token.
 func (t *MoEExpertImportanceTracker) ObserveToken(logits []float64, routedActivations map[int][]float64) error {
 	if _, err := t.ObserveRouterLogits(logits); err != nil {
 		return err
@@ -128,9 +110,6 @@ func (t *MoEExpertImportanceTracker) Stats() []MoEExpertStats {
 	return out
 }
 
-// Scores returns the combined importance score for each expert in [0, 1].
-// Both accumulated router softmax mass and accumulated routed activation L2 norm
-// are normalized by their respective layer maxima so neither scale dominates.
 func (t *MoEExpertImportanceTracker) Scores() []float64 {
 	scores := make([]float64, t.numExperts)
 	var maxMass, maxAct float64
@@ -157,8 +136,6 @@ func (t *MoEExpertImportanceTracker) Scores() []float64 {
 	return scores
 }
 
-// RankForRemoval returns pruneCount expert indices ordered from least important
-// to most important. Ties are broken deterministically by lower expert index.
 func (t *MoEExpertImportanceTracker) RankForRemoval(pruneCount int) ([]int, error) {
 	if pruneCount < 0 || pruneCount > t.numExperts {
 		return nil, ErrMoEImportancePruneCount
@@ -178,8 +155,6 @@ func (t *MoEExpertImportanceTracker) RankForRemoval(pruneCount int) ([]int, erro
 	return order[:pruneCount], nil
 }
 
-// PruneMask returns a keep-mask of length numExperts where false marks the
-// pruneCount least-important experts for removal.
 func (t *MoEExpertImportanceTracker) PruneMask(pruneCount int) ([]bool, error) {
 	remove, err := t.RankForRemoval(pruneCount)
 	if err != nil {

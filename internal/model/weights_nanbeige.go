@@ -5,10 +5,6 @@ import (
 	"strings"
 )
 
-// ValidateNanbeigeWeights verifies that the manifest contains the full set of 22 physical
-// block tensors with expected Nanbeige4.2 dimensions (HiddenSize: 3072, HeadDim: 128,
-// NumHeads: 48, NumKVHeads: 8) and all required normalization tensors (input_layernorm,
-// post_attention_layernorm) without invalid or duplicate weight allocations.
 func ValidateNanbeigeWeights(cfg Config, man map[string]tensorMeta) error {
 	if !cfg.IsNanbeige() {
 		return nil
@@ -116,9 +112,6 @@ func ValidateNanbeigeWeights(cfg Config, man map[string]tensorMeta) error {
 	return nil
 }
 
-// MaterializeNanbeigeSharedWeights maps the 22 physical block tensors across recurrent loops
-// without duplicating weight allocation in memory. Layers across loops (e.g. layers 22-43 in loop 1)
-// reference the exact same underlying physical weights in the manifest.
 func MaterializeNanbeigeSharedWeights(cfg Config, man map[string]tensorMeta) error {
 	if !cfg.IsNanbeige() {
 		return nil
@@ -179,8 +172,6 @@ func MapNanbeigeSharedWeights(cfg Config, man map[string]tensorMeta) error {
 	return MaterializeNanbeigeSharedWeights(cfg, man)
 }
 
-// NanbeigePhysicalLayer returns the physical block index (0 to 21) corresponding to a logical layer.
-// Returns -1 for negative indices.
 func (m *Model) NanbeigePhysicalLayer(logicalLayer int) int {
 	if logicalLayer < 0 {
 		return -1

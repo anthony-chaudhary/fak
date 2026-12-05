@@ -9,11 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// This opt-in diagnostic adapter keeps target execution on its admitted HAL
-// route. It deliberately fences and copies selected residual rows to the host;
-// it is not a device-resident DFlash graph or a throughput-qualified route.
-// The existing caller-exclusive Session and backend execution owner contracts
-// apply through every transaction, shared-head operation, and cleanup.
 func validateQwen35TargetFeatureSession(s *Session) error {
 	if s == nil || s.M == nil || s.Cache == nil || !s.modelWeightsHeld {
 		return errors.New("model: target features require a live model-owning session")
@@ -44,8 +39,6 @@ func validateQwen35TargetFeatureSession(s *Session) error {
 	return err
 }
 
-// HAL KV owns position even when the legacy host cache remains positionless.
-// Return the matching lineage together so a caller cannot mix authorities.
 func qwen35TargetFeaturePrefix(s *Session) (int, *tokenLineage, error) {
 	if s == nil || s.Cache == nil {
 		return 0, nil, errors.New("model: target feature prefix is unavailable")
@@ -71,8 +64,6 @@ func (c *qwen35TargetLayerCapture) wants(token, position, layer int) bool {
 	return token == c.row.Token && position == c.row.Position && next < len(c.row.Layers) && layer == c.row.Layers[next]
 }
 
-// A backend Read may borrow storage. Copy before any later residual mutation,
-// Free, or Recycle. Shape checks bound every read to one activation/logits row.
 func qwen35TargetFeatureRead(be compute.Backend, tensor compute.Tensor, width int) []float32 {
 	if width < 1 || width > 248320 || tensor.Buf() == nil || len(tensor.Shape) != 1 || tensor.Shape[0] != width || tensor.Dtype != compute.F32 {
 		panic("model: malformed target feature diagnostic row")
@@ -104,8 +95,6 @@ func (s *Session) captureQwen35TargetLayerHAL(id, pos, layer int, residual compu
 	}
 }
 
-// Called only while the existing transaction owns backend execution. Replay
-// also takes this path, even though it does not repeat the discarded taps.
 func (s *Session) tokenHALTargetFeatures(id, pos int) []float32 {
 	defer s.recycleHALToken()
 	logits, _ := s.tokenHALOutput(id, pos, halFullLogits)
@@ -113,8 +102,6 @@ func (s *Session) tokenHALTargetFeatures(id, pos int) []float32 {
 	return qwen35TargetFeatureRead(s.Backend, logits, s.M.Cfg.VocabSize)
 }
 
-// Draft output rows share the admitted target head without expanding the target
-// checkpoint. Only one hidden row and one vocabulary row cross the host boundary.
 func (s *Session) dflash2TargetHead(ctx context.Context, hidden []float32) (out []float32, err error) {
 	if ctx == nil || len(hidden) != s.M.Cfg.HiddenSize {
 		return nil, errors.New("dflash2: invalid shared-head row or context")
@@ -137,8 +124,6 @@ func (s *Session) dflash2TargetHead(ctx context.Context, hidden []float32) (out 
 	if s.executionPolicy == ExecutionPolicyDeviceOnly || !s.qwen35SequenceOutputHeadFits() {
 		return nil, errors.New("dflash2: diagnostic shared head is outside the admitted host/buffer budget")
 	}
-	// Stage immutable weights before opening this operation's batch. The returned
-	// head is borrowed from the target/model and must never be freed here.
 	head := s.lmHeadMatHAL()
 	x := s.uploadHostF32([]int{len(hidden)}, hidden, compute.MemoryActivation, "dflash2-shared-head-input")
 	defer s.Backend.Free(x)

@@ -9,13 +9,10 @@ import (
 )
 
 // fak-test:runtime fast est=100ms lane=default
-// TestFP8TiledQuantLoadMatchesExpanded holds the actual safetensors adapter to
-// the pre-existing decoder and Q8 quantizer. Runtime estimate is unmeasured.
 func TestFP8TiledQuantLoadMatchesExpanded(t *testing.T) {
 	t.Run("lookup", func(t *testing.T) {
 		for code := 0; code < 256; code++ {
 			got, want := fp8E4M3ToF32(byte(code)), mathx.DecodeE4M3(byte(code))
-			// Compare NaN payloads and signed zero as well as finite values.
 			if math.Float32bits(got) != math.Float32bits(want) {
 				t.Fatalf("E4M3FN 0x%02x = %08x, want %08x", code, math.Float32bits(got), math.Float32bits(want))
 			}
@@ -25,7 +22,6 @@ func TestFP8TiledQuantLoadMatchesExpanded(t *testing.T) {
 		}
 	})
 
-	// Both scale dimensions cross 128; the last row and column tiles are ragged.
 	const out, in = 129, 160
 	weight := make([]byte, out*in)
 	for i := range weight {
@@ -53,9 +49,7 @@ func TestFP8TiledQuantLoadMatchesExpanded(t *testing.T) {
 			label: "canonicalized", name: "model.language_model.layers.0.self_attn.q_proj.weight",
 			canonical: "model.layers.0.self_attn.q_proj.weight",
 			absent:    "model.language_model.layers.0.self_attn.q_proj.weight",
-			// The loader selects hybrid name normalization from layer geometry,
-			// not model_type alone, matching the expanded FP8 loader fixture.
-			cfg: Config{ModelType: "qwen3_5", HiddenSize: in, LayerTypes: []string{"linear_attention"}},
+			cfg:       Config{ModelType: "qwen3_5", HiddenSize: in, LayerTypes: []string{"linear_attention"}},
 		},
 		{
 			label: "nonhybrid source name", name: "model.language_model.layers.0.self_attn.q_proj.weight",

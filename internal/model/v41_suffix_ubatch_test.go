@@ -28,8 +28,6 @@ func v41RequireCursors(t *testing.T, s *Session, want []int) {
 	}
 }
 
-// v41SuffixPrefill prefills prefix then suffix on a fresh session and returns
-// the suffix logits plus how many per-token suffix steps ran.
 func v41SuffixPrefill(t *testing.T, m *Model, prefix, suffix []int, ubatch string) (*Session, []float32, int) {
 	t.Helper()
 	t.Setenv(v41SuffixUbatchEnv, ubatch)
@@ -124,8 +122,6 @@ func TestV41SuffixUbatchStructuralRefusalRefolds(t *testing.T) {
 	t.Setenv(v41SuffixUbatchEnv, "")
 	want := m.NewSession().Prefill(ids)
 
-	// The full-causal layers retain a 128-row ring, so position 128 of the
-	// ubatch refuses mid-layer and the whole suffix re-folds.
 	s, got, calls := v41SuffixPrefill(t, m, ids[:100], ids[100:], "2")
 	if calls != 0 {
 		t.Fatalf("suffix ran %d per-token steps after a batched refusal, want a re-fold", calls)

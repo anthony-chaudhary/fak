@@ -10,16 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Qwen38DFlash2Request owns a fresh target Session and its five-layer sidecar
-// until Close. Successful construction transfers the Session: callers must not
-// Step, Close, restore, or otherwise use that Session afterward. Public request
-// operations are serialized; independent requests share no mutable draft state.
-//
-// Bootstrap obtains genuine teacher-forced logits and residuals. Prepare only
-// exposes exactly verified token IDs; Commit selects the prefix BEFORE callers
-// publish text or invoke observers. After uncertain stream delivery, Close the
-// request instead of reusing its generated prefix. This diagnostic host-side
-// draft path does not itself admit artifacts, enable serving, or claim speedup.
 type Qwen38DFlash2Request struct {
 	mu                   sync.Mutex
 	options              Qwen38DFlash2RequestOptions
@@ -35,10 +25,6 @@ type Qwen38DFlash2Request struct {
 	quarantinedFence     compute.Tensor
 }
 
-// NewQwen38DFlash2Request opens the pinned stock sidecar for a fresh, compatible
-// target. On failure the caller retains target ownership. On success Close is
-// required even if Bootstrap fails. No tokenizer or template identity is inferred
-// from shape compatibility; serving admission must bind those separately.
 func NewQwen38DFlash2Request(ctx context.Context, target *Session, sidecarPath string) (*Qwen38DFlash2Request, error) {
 	if ctx == nil {
 		return nil, errors.New("dflash2: request context required")
@@ -60,13 +46,6 @@ func NewQwen38DFlash2Request(ctx context.Context, target *Session, sidecarPath s
 	return q, nil
 }
 
-// NewQwen38DFlash2RequestWithSidecar builds a request that borrows a
-// load-retained sidecar instead of opening its own copy: the pinned artifact
-// was opened and authenticated once per load, and this request neither
-// re-authenticates nor closes it. The load owner retains the sidecar for the
-// load's lifetime and releases it at retirement. On failure the caller retains
-// target ownership; on success Close is required even if Bootstrap fails — it
-// retires the target session, never the shared sidecar.
 func NewQwen38DFlash2RequestWithSidecar(ctx context.Context, target *Session, sidecar *Qwen38DFlash2Sidecar) (*Qwen38DFlash2Request, error) {
 	if ctx == nil {
 		return nil, errors.New("dflash2: request context required")
@@ -92,8 +71,6 @@ func dflash2FreshTarget(target *Session) error {
 	if err := validateQwen35TargetFeatureSession(target); err != nil {
 		return err
 	}
-	// This owner admits dense Qwen sessions only. Unrelated auxiliary owners
-	// need their own disposal contracts rather than inheriting this ledger.
 	if target.M.Cfg.NumExperts != 0 || target.sharedRing != nil || target.expertRing != nil || target.v4ExpertOwner != nil || target.denseDecode != nil {
 		return errors.New("dflash2: fresh dense Qwen ownership required")
 	}
@@ -128,9 +105,6 @@ func (q *Qwen38DFlash2Request) usable(ctx context.Context) error {
 	return validateQwen35TargetFeatureSession(q.ref.target)
 }
 
-// A complete target snapshot includes attention KV, recurrent/conv state,
-// lineage, and final-hidden history. Draft cache slices are immutable between
-// publications, so retaining their descriptors preserves the exact old tail.
 type dflash2RequestCheckpoint struct {
 	snapshot *PrefixSnapshot
 	tx       *qwen35TargetFeatureTransaction
@@ -159,9 +133,6 @@ func dflash2Interrupted(value any) error {
 	return fmt.Errorf("dflash2: interrupted request operation: %v", value)
 }
 
-// Cleanup failures become errors without replacing the original operation's
-// cause. The completion bit also catches legacy panic(nil). Goexit still unwinds
-// its goroutine; enclosing completion fences retire any incomplete owner.
 func dflash2Cleanup(fn func() error) (err error) {
 	complete := false
 	defer func() {
@@ -212,9 +183,6 @@ func (q *Qwen38DFlash2Request) rollback(cp *dflash2RequestCheckpoint) (err error
 	return nil
 }
 
-// finishCheckpoint releases the old state before a new boundary can escape. A
-// failed release cannot be rolled back through an already-consumed snapshot;
-// retire the request instead. No output is publishable after that error.
 func (q *Qwen38DFlash2Request) finishCheckpoint(cp *dflash2RequestCheckpoint) error {
 	p := cp.snapshot
 	cp.snapshot = nil
@@ -225,11 +193,6 @@ func (q *Qwen38DFlash2Request) finishCheckpoint(cp *dflash2RequestCheckpoint) er
 	return nil
 }
 
-// Bootstrap teacher-forces a nonempty prompt on a fresh target. Only eight tap
-// rows are staged at a time; the draft retains at most window-1 committed rows.
-// The first token is a real target Step, never a fabricated logits boundary.
-// A normal failure restores the empty complete state so a caller may retry;
-// failed restoration disposes both owners. No partial prompt becomes ready.
 func (q *Qwen38DFlash2Request) Bootstrap(ctx context.Context, prompt []int) (err error) {
 	if q == nil {
 		return errors.New("dflash2: nil request")
@@ -337,9 +300,6 @@ func (q *Qwen38DFlash2Request) teacherForce(ctx context.Context, tokens []int) (
 	return logits, rows, nil
 }
 
-// Qwen38DFlash2Round holds a privately verified block. Tokens returns an owned
-// copy for pure stop/EOS/budget inspection. Commit accepts a prefix of that copy;
-// Abort rejects the whole round. Neither method emits or calls a user callback.
 type Qwen38DFlash2Round struct {
 	owner  *Qwen38DFlash2Request
 	cp     *dflash2RequestCheckpoint
@@ -347,9 +307,6 @@ type Qwen38DFlash2Round struct {
 	done   bool
 }
 
-// Prepare stages one exact-greedy block of at most eight tokens. The anchor is
-// selected from privately owned current logits; callers cannot supply a false
-// boundary. Until Commit or Abort, another Prepare/Bootstrap is refused.
 func (q *Qwen38DFlash2Request) Prepare(ctx context.Context, maxTokens int) (round *Qwen38DFlash2Round, err error) {
 	return q.prepare(ctx, maxTokens, nil)
 }
@@ -434,8 +391,6 @@ func (q *Qwen38DFlash2Request) prepare(ctx context.Context, maxTokens int, timin
 	return round, nil
 }
 
-// Tokens returns no mutable reference to the verified proposal. It is empty
-// after the round ends or its request closes.
 func (r *Qwen38DFlash2Round) Tokens() []int {
 	if r == nil || r.owner == nil {
 		return nil
@@ -449,10 +404,6 @@ func (r *Qwen38DFlash2Round) Tokens() []int {
 	return append([]int(nil), r.tokens...)
 }
 
-// Commit atomically commits the chosen prefix to target and draft before
-// returning token IDs for emission. Choosing zero is a valid stop-before-anchor
-// decision. Invalid counts, cancellation, and late draft failures abort the
-// round. A caller must never publish the prepared copy before this succeeds.
 func (r *Qwen38DFlash2Round) Commit(ctx context.Context, accepted int) (tokens []int, err error) {
 	return r.commit(ctx, accepted, nil)
 }
@@ -467,8 +418,6 @@ func (r *Qwen38DFlash2Round) commit(ctx context.Context, accepted int, observati
 	if q.closed || r.done || q.pending != r {
 		return nil, errors.New("dflash2: prepared round is no longer active")
 	}
-	// Capture the transaction before terminal cleanup clears r.cp. This observer
-	// runs after cleanup and never changes the ordinary Commit path or clocks.
 	if observation != nil {
 		tx := r.cp.tx.tx
 		defer func() {
@@ -520,8 +469,6 @@ func (r *Qwen38DFlash2Round) commit(ctx context.Context, accepted int, observati
 	return tokens, nil
 }
 
-// Abort restores the exact pre-round target and draft boundary. Repeated Abort
-// after a terminal round is harmless; Commit on that round remains invalid.
 func (r *Qwen38DFlash2Round) Abort() error {
 	if r == nil || r.owner == nil {
 		return nil
@@ -539,8 +486,6 @@ func (r *Qwen38DFlash2Round) Abort() error {
 	return q.rollback(r.cp)
 }
 
-// Close serializes with in-flight operations, aborts any pending round, and
-// disposes both owners. A request cannot resume after stream delivery failure.
 func (q *Qwen38DFlash2Request) Close() error {
 	if q == nil {
 		return nil
@@ -550,10 +495,6 @@ func (q *Qwen38DFlash2Request) Close() error {
 	return q.closeLocked()
 }
 
-// Each obligation remains reachable after an interrupted callback. Attempted
-// releases are never retried: a panic may have happened after the physical free.
-// An unfenced target and fence tensor stay explicitly quarantined with their
-// model hold. The caller must retain a failed request for backend recovery.
 type dflash2CleanupObligation struct {
 	action               func() error
 	attempted, completed bool
@@ -623,10 +564,6 @@ func (q *Qwen38DFlash2Request) closeLocked() (err error) {
 	return err
 }
 
-// disposeTarget is request-specific. Ordinary Session.Close is unchanged. Read
-// is the backend's whole-queue fence; FlushBatch alone is insufficient. A failed
-// fence leaves the target, reference, fence tensor, and remaining model pins
-// in the failure ledger, including when the target already failed closed.
 func (q *Qwen38DFlash2Request) disposeTarget() error {
 	target := q.quarantinedTarget
 	if target == nil {
@@ -647,8 +584,6 @@ func (q *Qwen38DFlash2Request) disposeTarget() error {
 				panic("dflash2: target completion fence failed; owner quarantined")
 			}
 		}
-		// Preserve the reference pin through the fence: selected target failure
-		// may already have released its own pin. Retire both after owner unlock.
 		var retire []func()
 		if reference := q.quarantinedReference; reference != nil {
 			retire = append(retire, q.cleanupAction(func() error {

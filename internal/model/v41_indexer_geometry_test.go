@@ -6,11 +6,6 @@ import (
 	"testing"
 )
 
-// Overflow controls are derived from the platform int width and allocate only
-// four input elements. The old query product wraps to zero and falsely accepts
-// empty Q; the old key product wraps to zero and reaches a makeslice byte-size
-// overflow panic. That runtime guard fires before allocation, so the negative
-// control does not request a huge heap allocation on either 32- or 64-bit Go.
 // fak-test:runtime fast est=1ms lane=default
 func TestV41IndexerScoreGeometryOverflow(t *testing.T) {
 	t.Parallel()
@@ -40,8 +35,6 @@ func TestV41IndexerScoreGeometryOverflow(t *testing.T) {
 		})
 	}
 
-	// The zero-row boundary still validates finite operands and returns a fresh
-	// non-nil empty logical score vector rather than requiring nonempty keys.
 	got, err := V41IndexerScore([]float32{1, 2, 3, 4}, nil, []float32{1}, 1, 4, 0)
 	if err != nil || got == nil || len(got) != 0 {
 		t.Fatalf("valid empty rows changed: %v %v", got, err)

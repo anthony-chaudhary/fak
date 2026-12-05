@@ -77,7 +77,6 @@ func TestMetalMTPCoordinatorDispatchesProductionP4Panel(t *testing.T) {
 			} else {
 				assertRetainedMetalMTPStateEquivalent(t, want, target)
 				panelBase := target.Cache.Len() - qwen35MetalMTPVerifyPanelTokens - 1
-				// The quantized bonus step publishes its committed row too (#12859).
 				if len(target.targetHidden) != target.Cache.Len() ||
 					!slices.Equal(target.targetHiddenTokens[panelBase:], append(append([]int(nil), draft...), bonus)) ||
 					!slices.Equal(target.targetHiddenTokens, want.targetHiddenTokens) {
@@ -192,8 +191,6 @@ func TestMetalMTPPanelTransactionDigestSeparatesCheckpointLineageFromExternalGDN
 	if got := leftOwner.Qwen35MetalMTPPanelReceipt(); !reflect.DeepEqual(got, lr) {
 		t.Fatalf("checkpoint receipt provider changed checkpoint lineage binding: got=%+v want=%+v", got, lr)
 	}
-	// Release the device-private checkpoint lease before the test-only oracle
-	// snapshots. Production formed both receipt hashes without these readbacks.
 	leftResult.Checkpoint.Close()
 	rightResult.Checkpoint.Close()
 	for _, checkpoint := range append(leftNative, rightNative...) {
@@ -397,9 +394,6 @@ func TestMetalMTPCoordinatorP4FailureAndTripwireRestoreWithoutEscape(t *testing.
 	})
 }
 
-// newMetalMTPCoordinatorP4Fixture matches the real Q4_K_M target inventory:
-// dense down projections and the output head stay resident Q6_K while the
-// remaining majority projections use Q4_K and the reordered minority uses Q8.
 func newMetalMTPCoordinatorP4Fixture(t *testing.T) *Model {
 	t.Helper()
 	setQ4KSDOTForTest(false)
@@ -431,9 +425,6 @@ func assertFailedMetalMTPReceipt(t *testing.T, coord *MetalMTPCoordinator) {
 	}
 }
 
-// newMetalMTPCoordinatorUDQ2KXLFixture matches the real UD-Q2_K_XL target inventory:
-// dense down projections stay resident Q2_K while the remaining majority projections
-// use Q4_K and the output head is resident Q6_K / Q4_K.
 func newMetalMTPCoordinatorUDQ2KXLFixture(t *testing.T) *Model {
 	t.Helper()
 	setQ4KSDOTForTest(false)
@@ -480,9 +471,6 @@ func newPreparedMetalMTPUDQ2KXLSession(t *testing.T, m *Model) (*Session, []floa
 	return s, before
 }
 
-// TestMetalMTPCoordinatorUDQ2KXLParity proves that the Metal MTP coordinator draft-verify-rollback
-// loop executes over the resident UD-Q2_K_XL tensor mixture with exact greedy temperature-zero parity
-// against the unspeculated target decode baseline.
 func TestMetalMTPCoordinatorUDQ2KXLParity(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("Metal unavailable")
@@ -490,7 +478,6 @@ func TestMetalMTPCoordinatorUDQ2KXLParity(t *testing.T) {
 	m := newMetalMTPCoordinatorUDQ2KXLFixture(t)
 	ctx := context.Background()
 
-	// Clear Q2_K Metal cache to track fresh upload and dispatch
 	metalQ4KMu.Lock()
 	delete(metalQ2KW, m)
 	metalQ4KMu.Unlock()
@@ -553,7 +540,6 @@ func TestMetalMTPCoordinatorUDQ2KXLParity(t *testing.T) {
 		})
 	}
 
-	// Verify that Metal Q2_K weights were uploaded and dispatched across target layers
 	metalQ4KMu.Lock()
 	q2kW := metalQ2KW[m]
 	metalQ4KMu.Unlock()
@@ -568,9 +554,6 @@ func TestMetalMTPCoordinatorUDQ2KXLParity(t *testing.T) {
 	}
 }
 
-// TestMetalMTPDraftVerifyRollbackLoopQ2K verifies the complete draft-verify-rollback loop
-// under resident Q2_K weights, confirming bit-exact sequence identity with the unspeculated
-// reference decode baseline and atomic Context-MMU tracking.
 func TestMetalMTPDraftVerifyRollbackLoopQ2K(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("Metal unavailable")
@@ -580,13 +563,11 @@ func TestMetalMTPDraftVerifyRollbackLoopQ2K(t *testing.T) {
 	const maxNew = 8
 	ctx := context.Background()
 
-	// 1. Reference unspeculated decode
 	refSes := m.NewSession()
 	refSes.Q4K, refSes.MetalQ4K = true, true
 	t.Cleanup(refSes.Close)
 	wantTokens := refSes.Generate(prompt, maxNew)
 
-	// 2. Speculative Metal MTP decode
 	specSes := m.NewSession()
 	specSes.Q4K, specSes.MetalQ4K = true, true
 	t.Cleanup(specSes.Close)
@@ -604,7 +585,6 @@ func TestMetalMTPDraftVerifyRollbackLoopQ2K(t *testing.T) {
 		t.Fatalf("coord.Generate failed: %v", err)
 	}
 
-	// 3. Exact greedy parity
 	if !reflect.DeepEqual(gotTokens, wantTokens) {
 		t.Fatalf("output sequence mismatch:\n got:  %v\n want: %v", gotTokens, wantTokens)
 	}

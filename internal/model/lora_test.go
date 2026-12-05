@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-// loraTestCfg is the tiny synthetic geometry the merge witnesses run on. q_proj is
-// [Out=32, In=32] (NumHeads*HeadDim == HiddenSize), a clean LoRA target.
 func loraTestCfg() Config {
 	return Config{
 		HiddenSize: 32, NumLayers: 2, NumHeads: 4, NumKVHeads: 2, HeadDim: 8,
@@ -19,7 +17,6 @@ func loraTestCfg() Config {
 	}
 }
 
-// lcgFill fills a slice with deterministic pseudo-random values in [-scale,scale].
 func lcgFill(n int, seed uint64, scale float32) []float32 {
 	out := make([]float32, n)
 	for i := range out {
@@ -53,10 +50,6 @@ func newTestAdapter(bundle, target string, out, in, rank int, alpha float64, see
 	}
 }
 
-// TestLoRAAdapterDeltaMatchesMerge proves the two ways to apply an adapter agree:
-// the dynamic decode-time term (Delta) equals the difference a merged weight makes
-// to the base matvec. This is the "apply at decode time" == "weight merging"
-// equivalence both acceptance behaviors rest on.
 func TestLoRAAdapterDeltaMatchesMerge(t *testing.T) {
 	const out, in, rank = 48, 40, 6
 	w := lcgFill(out*in, 1, 0.1)
@@ -78,16 +71,12 @@ func TestLoRAAdapterDeltaMatchesMerge(t *testing.T) {
 	if d := loraMaxAbsDiff(dynamic, merged); d > 1e-4 {
 		t.Fatalf("dynamic apply vs merged weight diverge: max|Δ|=%g (>1e-4)", d)
 	}
-	// Sanity: the adapter is non-trivial (it actually moves the output).
 	base := matRows(w, x, out, in)
 	if loraMaxAbsDiff(base, merged) < 1e-6 {
 		t.Fatalf("adapter is a no-op; witness would be vacuous")
 	}
 }
 
-// TestLoRASetComposeAndSwitch covers "support 2+ adapters simultaneously" and
-// "dynamic adapter switching": two bundles on the same target sum, and toggling a
-// bundle changes the delta to exactly the remaining contribution.
 func TestLoRASetComposeAndSwitch(t *testing.T) {
 	const out, in, rank = 32, 32, 4
 	target := "model.layers.0.self_attn.q_proj.weight"
@@ -114,7 +103,6 @@ func TestLoRASetComposeAndSwitch(t *testing.T) {
 		t.Fatalf("composed delta != sum of adapters: max|Δ|=%g", d)
 	}
 
-	// Switch off "code": the set delta must equal just the "math" contribution.
 	set.Deactivate("code")
 	if set.IsActive("code") {
 		t.Fatal("code should be inactive after Deactivate")
@@ -124,7 +112,6 @@ func TestLoRASetComposeAndSwitch(t *testing.T) {
 		t.Fatalf("after switching off code, delta != math alone: max|Δ|=%g", d)
 	}
 
-	// Switch both off: no contribution at all (cheap base path).
 	set.Deactivate("math")
 	if set.Delta(target, x) != nil {
 		t.Fatal("delta should be nil when no bundle is active")
@@ -133,33 +120,23 @@ func TestLoRASetComposeAndSwitch(t *testing.T) {
 		t.Fatalf("no active targets expected, got %v", set.Targets())
 	}
 
-	// Switch one back on (dynamic switching restores without reloading).
 	set.Activate("code")
 	if d := loraMaxAbsDiff(set.Delta(target, x), d2); d > 1e-6 {
 		t.Fatalf("reactivated code delta wrong: max|Δ|=%g", d)
 	}
 }
 
-// TestLoRAOverheadWithinBudget pins the "within 5% overhead" acceptance: the
-// dynamic-apply overhead of a typical rank-16 adapter is well under 5%, the merge
-// path is 0, and the metric actually discriminates (a fat rank exceeds the budget).
 func TestLoRAOverheadWithinBudget(t *testing.T) {
 	typical := &LoRAAdapter{In: 2048, Out: 2048, Rank: 16}
 	if of := typical.OverheadFraction(); of >= 0.05 {
 		t.Fatalf("rank-16 dynamic overhead %.4f should be < 5%%", of)
 	}
-	// The metric is not vacuously small: a rank-128 adapter blows the budget, so a
-	// caller can honestly choose merge (0%) over dynamic when rank is large.
 	fat := &LoRAAdapter{In: 2048, Out: 2048, Rank: 128}
 	if of := fat.OverheadFraction(); of < 0.05 {
 		t.Fatalf("rank-128 dynamic overhead %.4f should exceed 5%% (metric must discriminate)", of)
 	}
 }
 
-// TestMergeLoRAChangesForward witnesses end-to-end on a synthetic CPU model that a
-// merged adapter actually reaches decode (the forward logits move), while a nil or
-// empty set leaves the forward byte-identical (Llama-invariance of the no-adapter
-// path — the property that makes shipping the seam safe).
 func TestMergeLoRAChangesForward(t *testing.T) {
 	cfg := loraTestCfg()
 	ids := []int{1, 5, 9, 2}
@@ -167,7 +144,6 @@ func TestMergeLoRAChangesForward(t *testing.T) {
 
 	base := NewSynthetic(cfg).Forward(ids)
 
-	// nil and empty sets are exact no-ops.
 	m := NewSynthetic(cfg)
 	if err := m.MergeLoRA(nil); err != nil {
 		t.Fatalf("MergeLoRA(nil): %v", err)
@@ -180,7 +156,6 @@ func TestMergeLoRAChangesForward(t *testing.T) {
 		assertFloat32BitsEqual(t, "nil/empty merge invariance pos "+itoa(p), noop.Logits[p], base.Logits[p])
 	}
 
-	// A real adapter on q_proj moves the logits.
 	set := NewLoRASet()
 	if err := set.Add(newTestAdapter("math", target, 32, 32, 4, 8, 21)); err != nil {
 		t.Fatal(err)
@@ -200,8 +175,6 @@ func TestMergeLoRAChangesForward(t *testing.T) {
 		t.Fatal("merged adapter did not change the forward logits — it never reached decode")
 	}
 
-	// Merging the same adapter into a hand-merged copy of the weight reproduces the
-	// same forward (the model-level merge == the weight-level merge).
 	ref := NewSynthetic(cfg)
 	if err := newTestAdapter("math", target, 32, 32, 4, 8, 21).MergeInto(ref.tensor(target)); err != nil {
 		t.Fatal(err)
@@ -212,8 +185,6 @@ func TestMergeLoRAChangesForward(t *testing.T) {
 	}
 }
 
-// TestMergeLoRAMissingTargetErrors confirms an adapter for an absent base weight is
-// reported, not silently dropped.
 func TestMergeLoRAMissingTargetErrors(t *testing.T) {
 	set := NewLoRASet()
 	if err := set.Add(newTestAdapter("x", "model.layers.0.nonexistent.weight", 8, 8, 2, 4, 1)); err != nil {
@@ -224,10 +195,6 @@ func TestMergeLoRAMissingTargetErrors(t *testing.T) {
 	}
 }
 
-// TestLoadLoRAAdapterFromDisk witnesses "load single LoRA adapter" against a real
-// PEFT-shaped artifact (adapter_config.json + adapter_model.safetensors) written to
-// a temp dir, then proves the loaded factors reproduce the same delta as the
-// in-memory adapter they encode.
 func TestLoadLoRAAdapterFromDisk(t *testing.T) {
 	dir := t.TempDir()
 	const out, in, rank = 32, 32, 4
@@ -236,13 +203,11 @@ func TestLoadLoRAAdapterFromDisk(t *testing.T) {
 	aMat := lcgFill(rank*in, 31, 0.1)
 	bMat := lcgFill(out*rank, 37, 0.1)
 
-	// adapter_config.json
 	cfg := LoRAConfig{R: rank, Alpha: alpha, TargetModules: []string{"q_proj"}, PeftType: "LORA"}
 	cfgBytes, _ := json.Marshal(cfg)
 	if err := os.WriteFile(filepath.Join(dir, "adapter_config.json"), cfgBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// adapter_model.safetensors with the PEFT-named factor tensors.
 	writeSafetensors(t, filepath.Join(dir, "adapter_model.safetensors"), []NamedTensorF32{
 		{Name: "base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight", Shape: []int{rank, in}, Data: aMat},
 		{Name: "base_model.model.model.layers.0.self_attn.q_proj.lora_B.weight", Shape: []int{out, rank}, Data: bMat},
@@ -267,11 +232,6 @@ func TestLoadLoRAAdapterFromDisk(t *testing.T) {
 	}
 }
 
-// TestResidentMatRowsLoRADecodeApply witnesses the decode-time seam: with no
-// adapter installed residentMatRows is byte-identical to the bare base read, and
-// once SetLoRA installs an adapter the named projection adds exactly that adapter's
-// delta — "apply adapter at decode time" through the real projection path, then
-// ClearLoRA restores the bit-identical base.
 func TestResidentMatRowsLoRADecodeApply(t *testing.T) {
 	cfg := loraTestCfg()
 	m := NewSynthetic(cfg)
@@ -301,7 +261,6 @@ func TestResidentMatRowsLoRADecodeApply(t *testing.T) {
 		t.Fatal("adapter did not change the projection output")
 	}
 
-	// A projection with no adapter is untouched even while a set is installed.
 	other := "model.layers.1.self_attn.q_proj.weight"
 	otherBase := matRows(m.tensor(other), x, out, in)
 	assertFloat32BitsEqual(t, "untargeted projection unchanged with set installed",
@@ -311,8 +270,6 @@ func TestResidentMatRowsLoRADecodeApply(t *testing.T) {
 	assertFloat32BitsEqual(t, "ClearLoRA restores bare matvec", m.residentMatRows(name, x, out, in), bare)
 }
 
-// writeSafetensors writes a minimal f32 safetensors file (8-byte LE header length,
-// JSON header, then the raw f32 data) matching the format the model loader reads.
 func writeSafetensors(t *testing.T, path string, tensors []NamedTensorF32) {
 	t.Helper()
 	type entry struct {

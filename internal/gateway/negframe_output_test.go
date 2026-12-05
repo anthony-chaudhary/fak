@@ -19,9 +19,6 @@ func waitOutputAudit(t *testing.T, a *negframeOutputAudit, want uint64) {
 	}
 }
 
-// TestOutputNegationCounter is the #3567 witness: a sampled shadow over canned
-// model prose folds exactly the shared detector's findings into the counter while
-// leaving response content byte-identical.
 func TestOutputNegationCounter(t *testing.T) {
 	const modelOutput = "Here is the plan.\n" +
 		"Do not forget to run the tests.\n" +
@@ -55,9 +52,6 @@ func TestOutputNegationCounter(t *testing.T) {
 	}
 }
 
-// TestOutputNegationAuditReturnsBeforeClassification proves sampled-on classification remains off
-// the response path: observe returns while a deliberately blocked detector is
-// still pending. A bounded full queue also returns immediately and records drops.
 func TestOutputNegationAuditReturnsBeforeClassification(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})

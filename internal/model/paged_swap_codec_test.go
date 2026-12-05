@@ -10,8 +10,6 @@ import (
 	"testing"
 )
 
-// Fixtures fill all physical slots, including unoccupied and reserved tail
-// blocks. Comparisons use raw bits, not floating-point equality.
 func pagedSwapCodecFixture(cfg Config, raw bool, blockTokens, tokens, blocks int) *PagedKV {
 	pool := NewPagedKVPool(cfg, blockTokens)
 	if raw {
@@ -179,9 +177,6 @@ func TestPagedKVHostCodecRefusals(t *testing.T) {
 var pagedSwapCodecBlobSink []byte
 var pagedSwapCodecCacheSink *KVCache
 
-// Serialization excludes fixture construction. Restore includes the ordinary
-// dense path's fresh pool, owned page restore, contiguous materialization and
-// page release. The arms use identical bytes; this is not whole-Engine latency.
 func BenchmarkPagedKVHostCodec(b *testing.B) {
 	cfg := Config{NumLayers: 4, NumKVHeads: 2, HeadDim: 8}
 	src := pagedSwapCodecFixture(cfg, true, 16, 128, 8)
@@ -241,8 +236,6 @@ func BenchmarkPagedKVHostCodec(b *testing.B) {
 	}
 }
 
-// Baseline below is the pinned old implementation, unchanged except the two
-// method names. It supplies byte/error equivalence and matched benchmark arms.
 func (s *PagedKV) swapToHostScalarBaseline() ([]byte, error) {
 	if s == nil || s.pool == nil {
 		return nil, errors.New("model: cannot swap nil PagedKV")
@@ -271,9 +264,6 @@ func (s *PagedKV) swapToHostScalarBaseline() ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// RestoreFromHost restores a SwapToHost blob into fresh owned pages in this pool. The pool
-// must have the same page geometry and plane count as the source; that is the structural
-// gate that keeps swap tied to the paged/block allocator rather than the contiguous cache.
 func (p *PagedKVPool) restoreFromHostScalarBaseline(data []byte) (*PagedKV, error) {
 	if p == nil {
 		return nil, errors.New("model: cannot restore PagedKV into nil pool")
@@ -328,7 +318,6 @@ func (p *PagedKVPool) restoreFromHostScalarBaseline(data []byte) (*PagedKV, erro
 		return nil, errors.New("model: paged KV swap blob token count exceeds block table")
 	}
 
-	// Keep only owned block IDs in the table so failure cannot release another sequence's pages.
 	seq := &PagedKV{pool: p, table: make([]int, 0, nBlocks), nTokens: nTokens}
 	fail := func(err error) (*PagedKV, error) {
 		seq.Free()

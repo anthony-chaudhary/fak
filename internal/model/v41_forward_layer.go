@@ -2,10 +2,6 @@ package model
 
 import "fmt"
 
-// v41RoleSchedule reports whether any configured layer resolves to a non-plain
-// attention role. It is the release gate for the shared source registry: a role
-// schedule must retain the source publications across a prefill so a later
-// incremental Step can resolve them (#13480).
 func (m *Model) v41RoleSchedule() bool {
 	cfg := m.Cfg
 	roles := m.v41AttentionRolesCached()
@@ -20,12 +16,6 @@ func (m *Model) v41RoleSchedule() bool {
 	return false
 }
 
-// v41Layer applies one V4.1 decoder layer to x in place, updating the persistent
-// mHC streams[t] for each position. tokens carries the ids for the positions in
-// x so a declared Engram layer can hash them. The reduced path reproduces the
-// pre-#13009 arithmetic exactly (four identical stand-in streams derived from the
-// normalized input, and stream 0 of the post-mix written back); the full path
-// reads and writes all four DISTINCT persistent streams.
 func (m *Model) v41Layer(l int, tokens []int, x [][]float32, streams [][][]float32, full bool, hd, nH, H int, eps float32, hcIters int, hcEps float32, routeCfg v41RouterConfig, st *v41ForwardState, scratch *v41ProjScratch, trace *v41ActivationTraceState) error {
 	cfg := m.Cfg
 	stages := st.coldStageRecorder()
@@ -76,8 +66,6 @@ func (m *Model) v41Layer(l int, tokens []int, x [][]float32, streams [][][]float
 	if err := m.v41LayerRequireProjectionWeights(l); err != nil {
 		return err
 	}
-	// attn.sink is a 1-D per-head vector (not an isQuantWeight matmul leaf), so it
-	// stays on the f32 manifest.
 	sink := m.tensor(layerName(l, "attn.sink"))
 	gateBias := m.tensor(layerName(l, "ffn.gate.e_score_correction_bias"))
 
@@ -113,9 +101,6 @@ func (m *Model) v41Layer(l int, tokens []int, x [][]float32, streams [][][]float
 	if sparse != nil {
 		attnProjectionInput, err = m.v41SparsePrefillContract(sparse, l, seq, src, qkv, indexList, sink)
 	} else {
-		// Full multi-row QKV publication owns cap-bounded query rows. No later
-		// stage reads those queries, so each completed contraction can reuse its
-		// row unless the selected attention callback may retain the input.
 		attnProjectionInput, err = m.v41LayerAttentionContractWithQueryScratch(l, seq, nH, hd, src, qkv, indexList, sink, st, scratch, full && seq > 1)
 	}
 	if err != nil {
@@ -137,8 +122,6 @@ func (m *Model) v41Layer(l int, tokens []int, x [][]float32, streams [][][]float
 	})
 }
 
-// clearLayerSessionBindings drops every per-layer session callback so a
-// layer never observes a binding from a different forward.
 func (scratch *v41ProjScratch) clearLayerSessionBindings() {
 	scratch.projectionRoute = nil
 	scratch.groupedOutput = nil
@@ -184,9 +167,6 @@ func (scratch *v41ProjScratch) bindLayerSessionBindings(st *v41ForwardState) {
 	scratch.gatherOps = st.gatherOps
 }
 
-// v41LayerEngramInject runs a declared Engram layer's injection at the START of
-// the layer, into the residual, before attention and before attn_norm
-// (ds41_graph_before_attention).
 func (m *Model) v41LayerEngramInject(l int, tokens []int, x [][]float32, streams [][][]float32, full bool, eps float32, st *v41ForwardState, scratch *v41ProjScratch, resident *v41MHCResident) error {
 	cfg := m.Cfg
 	if cfg.DeepSeekV41 == nil {
@@ -201,9 +181,6 @@ func (m *Model) v41LayerEngramInject(l int, tokens []int, x [][]float32, streams
 			project = st.engramProjection
 		}
 		if resident != nil {
-			// The panel never leaves the device when the session binds the
-			// Engram gate; device-only refuses rather than reach the host
-			// round trip below.
 			if gate := scratch.gatherOps.engramGateFunc(); gate != nil {
 				geometry, layerRows, err := m.v41EngramLayerRows(l, tokens)
 				if err != nil {
@@ -234,11 +211,6 @@ func (m *Model) v41LayerEngramInject(l int, tokens []int, x [][]float32, streams
 	return nil
 }
 
-// v41LayerRequireProjectionWeights fails closed with the typed #13276 refusal
-// before any layer arithmetic when a projection leaf is absent from every store.
-// These projections are applied only through matRows, so they read through the
-// streaming-safe v41ProjMatRows at their use site instead of materializing a
-// whole f32 block (#2150).
 func (m *Model) v41LayerRequireProjectionWeights(l int) error {
 	for _, leaf := range []string{
 		"attn.wq_a.weight", "attn.wq_b.weight", "attn.wkv.weight",
@@ -254,16 +226,6 @@ func (m *Model) v41LayerRequireProjectionWeights(l int) error {
 	return nil
 }
 
-// v41LayerMHCPre computes the per-position mHC mix and the collapsed,
-// normalized attention input (one coefficient split per layer).
-//
-// The mHC mix projection geometry is per-layer, so it is resolved once. The
-// published artifact's hc_attn_fn is the flattened four-stream projection
-// (logical 24 x 4H, stored [4H, 24]); the reference (inference/model.py mHC;
-// v4_flash_oracle_test.go:168) computes it over the four width-H streams laid
-// end to end with a single shared flatten-RMS. The reduced fixture uses the
-// legacy 24 x H single-stream matmul; only its arithmetic is held
-// byte-identical to pre-#13009.
 func (m *Model) v41LayerMHCPre(l int, x [][]float32, streams [][][]float32, full bool, H int, eps float32, hcIters int, hcEps float32, attnNorm, mixBase, mixScale []float32, mhcDevice *v41MHCDevice, resident *v41MHCResident, st *v41ForwardState, scratch *v41ProjScratch) ([]v41MHCMix, [][]float32, error) {
 	cfg := m.Cfg
 	scratch.attentionInputPanel = nil
@@ -299,10 +261,6 @@ func (m *Model) v41LayerMHCPre(l int, x [][]float32, streams [][][]float32, full
 		}
 	}
 	for t := 0; t < seq && resident == nil; t++ {
-		// The reduced path projects the normalized input through the legacy
-		// single-stream [24, H] block; the full path projects the four DISTINCT
-		// persistent streams through the flattened 4H residual with one shared RMS.
-		// Only the reduced stand-in consumes a pre-collapse host norm.
 		var xn []float32
 		if !full {
 			xn = rmsnormCfg(x[t], attnNorm, eps, cfg)
@@ -330,10 +288,6 @@ func (m *Model) v41LayerMHCPre(l int, x [][]float32, streams [][][]float32, full
 			return nil, nil, err
 		}
 		hcByPos[t] = mix
-		// The reduced path reconstructs the reference's stand-in (four identical
-		// copies of the normalized input, byte-identical to pre-#13009) rather than
-		// reading the persistent set; the full path reads the four DISTINCT
-		// persistent streams (stream 0 = live hidden, 1..3 = residual).
 		streams4 := streams[t]
 		if !full {
 			streams4 = [][]float32{xn, xn, xn, xn}
@@ -344,8 +298,6 @@ func (m *Model) v41LayerMHCPre(l int, x [][]float32, streams [][][]float32, full
 		}
 		var collapsed []float32
 		if mhcDevice != nil {
-			// The device publishes hc_pre's BF16 copy; the input norm's own BF16
-			// widening of it is the identity.
 			collapsed, err = mhcDevice.preBF16(l, streams4, pre)
 			if err != nil {
 				return nil, nil, err
@@ -367,8 +319,6 @@ func (m *Model) v41LayerMHCPre(l int, x [][]float32, streams [][][]float32, full
 	return hcByPos, preByPos, nil
 }
 
-// v41LayerQKV is the per-position projected attention input: rotated query
-// heads [t][nH*hd], rotated single-head KV rows [t][hd], and q-lora latents.
 type v41LayerQKV struct {
 	preRoPE  []uint16
 	qHeads   [][]float32
@@ -376,13 +326,6 @@ type v41LayerQKV struct {
 	qLatRows [][]float32
 }
 
-// v41LayerProjectQKV projects q/kv per position across the prefill panel.
-//
-// residentMatMulBatch reads each attn.wq_a / attn.wq_b weight row ONCE and
-// reuses it across all seq prompt tokens instead of re-streaming every weight
-// seq times (#13301). The per-token q_norm and RoPE glue stays scalar, so this
-// is byte-for-byte the per-token v41ProjMatRows path; seq==1 (decode) stays
-// entirely on that scalar path.
 func (m *Model) v41LayerProjectQKV(l, seq int, preByPos [][]float32, full bool, hd, nH, H int, eps float32, scratch *v41ProjScratch, trace *v41ActivationTraceState, captureSparse ...bool) (v41LayerQKV, error) {
 	defer func() { scratch.attentionInputPanel = nil }()
 	cfg := m.Cfg
@@ -391,18 +334,11 @@ func (m *Model) v41LayerProjectQKV(l, seq int, preByPos [][]float32, full bool, 
 		kvRows:   make([][]float32, seq),
 		qLatRows: make([][]float32, seq),
 	}
-	// The reference rotates only the LAST qk_rope_head_dim components of each
-	// head using the interleaved adjacent-pair convention. A head width that
-	// cannot carry that slice is refused rather than silently rotating a wrong
-	// sub-vector.
 	ropeDim := cfg.QKRopeHeadDim
 	if ropeDim <= 0 || ropeDim%2 != 0 || ropeDim > hd {
 		return out, v41StageErr(v41StageAttention, l,
 			fmt.Errorf("%w: attention qk_rope_head_dim must be a positive even value <= head_dim %d, got %d", ErrV41ForwardStage, hd, ropeDim))
 	}
-	// The old joined panel is a snapshot reused after query-normalization and
-	// wq_b callbacks. Borrow only the private canonical producer's chunks and
-	// only when that entire interval cannot expose or mutate their host rows.
 	loan := scratch.attentionInputPanel
 	if !full || trace != nil || seq != len(preByPos) || !loan.valid(scratch) || !loan.matches(l, H, preByPos) {
 		loan = nil
@@ -431,13 +367,6 @@ func (m *Model) v41LayerProjectQKV(l, seq int, preByPos [][]float32, full bool, 
 		for t := 0; t < seq; t++ {
 			qLat := qLatPanel[t*cfg.QLoraRank : (t+1)*cfg.QLoraRank]
 			if full {
-				// Reference: qr = self.q_norm(self.wq_a(x)). The RMSNorm over the
-				// q-lora latent keeps its magnitude O(1) before the wq_b projection;
-				// omitting it lets ~1e18 activations reach the 512-term attention
-				// accumulation and overflow it to +Inf at HeadDim=512 (#13290).
-				// Artifact-only: the reduced fixture carries no q_norm leaf and its
-				// pre-#13009 arithmetic is unchanged. Written back into the panel row
-				// so the batched wq_b panel reads the normed latents.
 				if err := m.v41QueryNormInPlaceWithPublish(l, qLat, eps, scratch.queryNorm.normFunc(), scratch.gatherOps.bf16PublishFunc()); err != nil {
 					return out, err
 				}
@@ -468,23 +397,12 @@ func (m *Model) v41LayerProjectQKV(l, seq int, preByPos [][]float32, full bool, 
 	for t := 0; t < seq; t++ {
 		q := qPanel[t*nH*hd : (t+1)*nH*hd]
 		qLat := qLatPanel[t*cfg.QLoraRank : (t+1)*cfg.QLoraRank]
-		// KV latent seam. The full path projects attn.wkv at the published latent
-		// rank (v41KVLoraRank = 512) and slices the first hd columns for the sink
-		// contraction. On a valid full config hd == v41KVLoraRank == 512, so the
-		// slice is a no-op; an hd wider than the latent rank is refused above. The
-		// reduced fixture keeps its HeadDim-wide projection byte-for-byte.
 		kv := kvPanel[t*kvRank : t*kvRank+hd]
-		// Reference: kv = self.kv_norm(self.wkv(x)) then RoPE on the rope tail
-		// (_window_kv). Omitting the RMSNorm lets an unbounded projection overflow
-		// the 512-term attention accumulation to +Inf at HeadDim=512 (#13290).
-		// Artifact-only, so the reduced fixture's pre-#13009 arithmetic is unchanged.
 		if full {
 			if err := m.v41KVNormWithBinding(l, kv, eps, scratch.kvNorm, scratch.gatherOps); err != nil {
 				return out, err
 			}
 		}
-		// #13325 kv_latent: captured BEFORE RoPE rotates `kv` in place, so a rotary
-		// or geometry fault is distinguishable from a projection fault.
 		trace.record(l, t, v41TraceStageKVLatent, kv)
 		cos, sin := v41RopeTableForLayer(cfg, l, t)
 		q, kv, err = v41AttentionQKRoPEWithPublish(cfg, l, q, kv, cos, sin, nH, hd, ropeDim, scratch.tailRoPE, scratch.gatherOps.bf16PublishFunc())
@@ -492,11 +410,6 @@ func (m *Model) v41LayerProjectQKV(l, seq int, preByPos [][]float32, full bool, 
 			return out, err
 		}
 		if full && seq > 1 {
-			// The projection adapter owns fresh panels, and full RoPE publication
-			// owns its validated outputs even when callbacks alias their results.
-			// Reuse the projected rows only after both publications succeed: keeping
-			// separate published rows would retain a second prompt-sized Q/KV panel
-			// while the unprocessed projection rows are still live.
 			qRow := qPanel[t*nH*hd : (t+1)*nH*hd : (t+1)*nH*hd]
 			kvRow := kvPanel[t*kvRank : t*kvRank+hd : t*kvRank+hd]
 			copy(qRow, q)
@@ -510,8 +423,6 @@ func (m *Model) v41LayerProjectQKV(l, seq int, preByPos [][]float32, full bool, 
 	return out, nil
 }
 
-// v41LayerSources is a layer's resolved attention plan and its compressed
-// KV / index-key publications.
 type v41LayerSources struct {
 	plan           V41AttentionPlan
 	ownsCompressed bool
@@ -520,18 +431,6 @@ type v41LayerSources struct {
 	indexKeys      [][]float32
 }
 
-// v41LayerAttentionSources runs the CED/CSA2 compressor and resolves the
-// lightning-indexer keys (#13006, #12896).
-//
-// A compressed producer pools its pre-attention inputs through the compressor;
-// shared readers consume that publication without private compression. A
-// compressed layer contracts the COMPRESSED stream directly (block-causal
-// visibility, one pooled key/value row per group) instead of expanding the
-// pooled latent back onto causal positions. A declared shared-KV source layer
-// publishes its compressed rows into the session state, and a later reader
-// layer resolves its KV stream from that published source. Malformed geometry
-// fails closed with a typed *V41ForwardError; a config that declares an
-// in-range stage without its weights is refused at admission, not here.
 func (m *Model) v41LayerAttentionSources(l, seq, hd int, full bool, kvRows, preByPos [][]float32, st *v41ForwardState, scratch *v41ProjScratch) (v41LayerSources, error) {
 	cfg := m.Cfg
 	var src v41LayerSources
@@ -569,9 +468,6 @@ func (m *Model) v41LayerAttentionSources(l, seq, hd int, full bool, kvRows, preB
 			return src, err
 		}
 	}
-	// Both publications derive from the same RoPE-free normalized latent.
-	// Rotate only these fresh producer rows, never borrowed source rows; a key
-	// reused from the previous fold is already rotated.
 	for group, latent := range src.compressedKV {
 		var key []float32
 		if src.indexKeys != nil && (reusedKeys == nil || !reusedKeys[group]) {
@@ -596,8 +492,6 @@ func (m *Model) v41LayerAttentionSources(l, seq, hd int, full bool, kvRows, preB
 	return src, nil
 }
 
-// v41LayerIndexList scores each query against the compressed index keys and
-// returns the flattened per-query selection.
 func (m *Model) v41LayerIndexList(l, seq, hd int, src v41LayerSources, qLatRows, preByPos [][]float32, st *v41ForwardState, scratch *v41ProjScratch) ([]int32, error) {
 	cfg := m.Cfg
 	plan := src.plan
@@ -607,10 +501,6 @@ func (m *Model) v41LayerIndexList(l, seq, hd int, src v41LayerSources, qLatRows,
 		candidatePath := m.v41ColdIndexerRoute(st) && l >= m.Cfg.DeepSeekV41.CandidateSourceLayerID
 		var candidateScores [][]float32
 		projected := m.v41IndexerProjectionPanels(l, seq, qLatRows, preByPos, scratch)
-		// Projection, normalization, rotation and memo copies have completed.
-		// Scalar and canonically bound native scoring read causal prefixes of
-		// one stable snapshot. Ordinary callbacks keep fresh mutable inputs.
-		// Revocation copies only the current prefix, then ends panel reuse.
 		var keyPanel []float32
 		binding := scratch.indexerScoreBinding
 		borrow := binding.prepareBorrow(m, st, scratch)
@@ -626,10 +516,6 @@ func (m *Model) v41LayerIndexList(l, seq, hd int, src v41LayerSources, qLatRows,
 			var captured []float32
 			var capture *[]float32
 			if candidatePath {
-				// DeepInfer scores the complete publication width and applies causal
-				// visibility while selecting. Capture those raw values so the source
-				// can publish one immutable mask per query and later indexers can use
-				// their own scores under that mask.
 				scoreGroups = len(indexKeys)
 				capture = &captured
 			}
@@ -671,10 +557,6 @@ func (m *Model) v41LayerIndexList(l, seq, hd int, src v41LayerSources, qLatRows,
 	return m.v41AttentionIndexList(plan, st, localIdx, hd, len(src.sharedKV), seq)
 }
 
-// Only the built-in scalar scorer transfers its fresh result. Selection reads
-// that row without mutation, and no callback receives it before the candidate
-// publication consumes it. Arbitrary scorers may reuse their output on the next
-// query, so they retain the defensive snapshot. Empty captures stay nil.
 func v41CandidateScoreSnapshot(values []float32, owned bool) []float32 {
 	if len(values) == 0 {
 		return nil
@@ -703,9 +585,6 @@ func v41CandidateIndexerErr(layer int, err error) error {
 	return v41StageErr(v41StageIndexer, layer, fmt.Errorf("%w: candidate publication: %v", ErrV41ForwardStage, err))
 }
 
-// v41CandidateIndexList composes the already-computed host score rows with one
-// call-local publication. The producer's own top-k stays unmasked; every later
-// index source must match the producer and query-range identity before reading.
 func (m *Model) v41CandidateIndexList(l, seq, hd int, plan V41AttentionPlan, scores [][]float32, st *v41ForwardState) ([]int32, error) {
 	sourceLayer, kvSourceLayer, ratio, err := m.v41CandidateSourceIdentity(seq)
 	if err != nil {
@@ -752,15 +631,6 @@ func (m *Model) v41CandidateIndexList(l, seq, hd int, plan V41AttentionPlan, sco
 	return indexList, nil
 }
 
-// v41LayerPublishAttentionState seeds the layer's session-owned
-// V41AttentionState and publishes source rows into the per-forward registry.
-//
-// V41AttentionState is the validation anchor for the projected KV window. It
-// runs no projection and never changes the arithmetic; it fails closed on
-// malformed geometry before the sink contraction reads the rows. Each layer
-// gets independent temporal ownership: completed source rows stay in the
-// per-forward registry; retained session state contains only the configured
-// window tail and incomplete compressor group.
 func (m *Model) v41LayerPublishAttentionState(l, seq, hd int, src v41LayerSources, qkv v41LayerQKV, preByPos [][]float32, indexList []int32, st *v41ForwardState) error {
 	cfg := m.Cfg
 	plan := src.plan
@@ -772,10 +642,6 @@ func (m *Model) v41LayerPublishAttentionState(l, seq, hd int, src v41LayerSource
 	if cfg.IndexHeadDim > 0 {
 		layerState.indexHeadDim = cfg.IndexHeadDim
 	}
-	// For a compressed source layer the incomplete trailing group's PRE-ATTENTION
-	// carriers are passed through so the incremental source append (#13480) can
-	// continue a mid-group prefix without replaying the projected latents; a
-	// non-compressed layer passes none and keeps the historical seed byte-for-byte.
 	var seedInputs [][]float32
 	seedRatio := 0
 	if src.ownsCompressed {
@@ -799,21 +665,13 @@ func (m *Model) v41LayerPublishAttentionState(l, seq, hd int, src v41LayerSource
 	if err != nil {
 		return v41StageErr(v41StageAttention, l, err)
 	}
-	// A declared source layer publishes its compressed rows and index keys so
-	// later readers can resolve them within this same forward pass (the
-	// V41AttentionState source-then-consumer ordering).
 	updates := m.v41AttentionSourceUpdates(plan, src.compressedKV, qkv.qLatRows, src.indexKeys)
 	if len(updates) > 0 {
 		if err := registry.publishUpdates(updates); err != nil {
 			return v41StageErr(v41StageAttention, l, err)
 		}
 	}
-	// No owner becomes visible until both its rows and the registry rows
-	// passed validation. Registry publication above has no partial-error path.
 	st.setLayerState(l, cfg.NumLayers, layerState)
-	// An index source publishes its own per-position top-k selection (one row per
-	// published query position) so a later reader layer can reuse it without
-	// recomputing the scoring path.
 	if indexSourceAt(cfg.DeepSeekV41, l) && indexList != nil && plan.TopKWidth > 0 {
 		rows := make([][]int32, seq)
 		for t := range rows {
@@ -827,26 +685,14 @@ func (m *Model) v41LayerPublishAttentionState(l, seq, hd int, src v41LayerSource
 	return nil
 }
 
-// v41LayerAttentionContract runs the sparse sink contraction per position and
-// returns the rotated attention output rows awaiting the output projection.
 func (m *Model) v41LayerAttentionContract(l, seq, nH, hd int, src v41LayerSources, qkv v41LayerQKV, indexList []int32, sink []float32, st *v41ForwardState, scratch *v41ProjScratch) ([][]float32, error) {
 	return m.v41LayerAttentionContractWithQueryScratch(l, seq, nH, hd, src, qkv, indexList, sink, st, scratch, false)
 }
 
-// ownedQueries is granted only by the full cold-layer composer after fresh QKV
-// publication. Direct callers keep the borrowed contract above. Reuse changes
-// host retention, not attention arithmetic, callback order or device admission.
 func (m *Model) v41LayerAttentionContractWithQueryScratch(l, seq, nH, hd int, src v41LayerSources, qkv v41LayerQKV, indexList []int32, sink []float32, st *v41ForwardState, scratch *v41ProjScratch, ownedQueries bool) ([][]float32, error) {
 	cfg := m.Cfg
 	plan := src.plan
 	sharedKV := src.sharedKV
-	// A batch-capable canonical device binding contracts every position in one
-	// call with per-position-identical arithmetic; otherwise the loop below runs.
-	// The clock hook runs only once a batch is selected, as it would before a
-	// per-position dispatch. The attribution ledger then counts the one batched
-	// dispatch (not seq contractions), and the cold layer does not seed the
-	// session KV mirror: the first decode step reseeds it once per layer, which
-	// the mirror does on any position mismatch.
 	if s, op := v41ColdBatchedAttentionOp(seq, scratch); op != nil {
 		batchOpened := m.v41NowNanos()
 		batched, err := m.v41ColdBatchedAttention(s, op, l, seq, nH, hd, src, qkv, indexList, sink)
@@ -864,30 +710,15 @@ func (m *Model) v41LayerAttentionContractWithQueryScratch(l, seq, nH, hd int, sr
 		}
 		return attnProjectionInput, nil
 	}
-	// Keep the exact seeded owner that a successful forward commits for Step.
-	// Decline the whole cold layer before device effects if its window or bank
-	// would exceed the existing mirror's capacity or increase KV upload volume.
 	coldAttentionOwner := v41ColdAttentionResidentOwner(st.layerState(l), seq, cfg.windowForLayer(l), len(sharedKV), scratch.sharedAttentionFunc())
 	scale := cfg.attnScale()
 	attnProjectionInput := make([][]float32, seq)
-	// Every position contracts against the same immutable bank, so it is
-	// finite-scanned once per layer rather than once per position.
 	var validated v41ValidatedPrefix
-	// The composer's validation also covers the device preparation while each
-	// position's proof is consumed; a proof the composer does not hand to the
-	// core stops minting for the rest of the layer.
 	var coldProof *v41SharedAttentionContinuation
 	if coldAttentionOwner != nil && (plan.Ratio > 0 || plan.Role == V41AttentionRoleReader) {
 		coldProof = newV41ColdSharedAttentionContinuation(m, l, plan, st, coldAttentionOwner, scratch)
 	}
-	// Without a batch-capable device binding the position loop stays scalar per
-	// token: score/softmax/value must keep their exact per-position reduction
-	// order (the batched device kernel keeps it per position too). Routed-expert prefill batching lives in the
-	// cohort's grouped GEMM arm instead; attention projections already batch
-	// through the dense funnel when rows > 1.
 	for t := 0; t < seq; t++ {
-		// The reference concatenates this layer's window with selected source
-		// groups before ONE sink contraction, even before a group completes.
 		if plan.Ratio > 0 || plan.Role == V41AttentionRoleReader {
 			keys := v41PlainWindowKeys(t, cfg.windowForLayer(l))
 			window := make([][]float32, len(keys))
@@ -927,13 +758,6 @@ func (m *Model) v41LayerAttentionContractWithQueryScratch(l, seq, nH, hd int, sr
 			attnProjectionInput[t] = v41ColdAttentionRetainOutput(qkv.qHeads[t], o, reuseQuery)
 			continue
 		}
-		// #13303: the plain layer's visible keys are its CONFIGURED causal
-		// window, not the unconditioned full prefix. A positive
-		// Config.Window[l] restricts the row set to the trailing w causal keys
-		// max(0,t-w+1)..t; the -1 sentinel (and a nil/short Window, which
-		// windowForLayer defaults to -1) keeps the historical full-causal
-		// prefix 0..t byte-for-byte. The window changes only WHICH ordered rows
-		// are contracted; the score/softmax/value math is untouched.
 		window := cfg.windowForLayer(l)
 		keys := v41PlainWindowKeys(t, window)
 		idx := v41PlainWindowIndexList(keys)
@@ -971,19 +795,10 @@ func (m *Model) v41LayerAttentionContractWithQueryScratch(l, seq, nH, hd int, sr
 	return attnProjectionInput, nil
 }
 
-// Capture the binding after the clock hook and before the actual dispatch. The
-// canonical core snapshots request.q in v41PrepareSharedAttentionRows before
-// backend calls; a nil binding uses the synchronous host contraction. Ordinary
-// callbacks may retain Q, even if they restore a canonical binding before return.
-// Immutable native provenance, not function identity or a post-call check,
-// distinguishes those routes. This grants no validation or device-status bypass.
 func v41ColdAttentionCopiesQuery(binding *v41SharedAttentionBinding) bool {
 	return binding.attentionFunc() == nil || binding.native.core != nil
 }
 
-// Only a successful inverse-RoPE publication reaches this point. Keep failed
-// and unvisited query rows intact; copy the already-published values without
-// modifying callback output or any later row in the packed query allocation.
 func v41ColdAttentionRetainOutput(query, output []float32, owned bool) []float32 {
 	if !owned || len(query) == 0 || len(query) != len(output) || cap(query) != len(query) {
 		return output
@@ -992,8 +807,6 @@ func v41ColdAttentionRetainOutput(query, output []float32, owned bool) []float32
 	return query
 }
 
-// v41LayerProjectAttentionOutput applies the grouped output projection,
-// offering a multi-token full panel to the session's callback owner first.
 func (m *Model) v41LayerProjectAttentionOutput(l, seq int, full bool, nH, hd, H int, attnProjectionInput [][]float32, projectOutput func([]float32) ([]float32, error), st *v41ForwardState) ([][]float32, error) {
 	cfg := m.Cfg
 	attnOut := make([][]float32, seq)

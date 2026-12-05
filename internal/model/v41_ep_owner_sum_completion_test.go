@@ -13,7 +13,6 @@ import (
 	"time"
 )
 
-// Record only bytes accepted by the real TCP connection. Read after joining.
 type epOwnerCompletionConn struct {
 	net.Conn
 	written []byte
@@ -118,7 +117,6 @@ func TestV41EPOwnerSumPreservesFailureStatus(t *testing.T) {
 							wg.Add(1)
 							go func(rank int, g *DistComm) {
 								defer wg.Done()
-								// The fixture owns teardown on Goexit. This is not a production verdict.
 								defer g.Close()
 								func() {
 									defer func() { payloads[rank] = recover() }()

@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// Source-only authored witnesses; runtime estimates are unmeasured. This pins
-// the graph equations, not whole-checkpoint or physical-device parity.
 // fak-test:runtime medium est=3s lane=default
 func TestV41FullMHCGraph(t *testing.T) {
 	t.Parallel()

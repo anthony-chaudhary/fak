@@ -72,7 +72,6 @@ func TestRouterStatusWithRosterAndAfter503Failover(t *testing.T) {
 	srv := newTestFailoverGateway(t, roster, tracker)
 	handler := srv.Handler()
 
-	// Before any traffic: all targets healthy, totals zero.
 	rec0 := httptest.NewRecorder()
 	handler.ServeHTTP(rec0, httptest.NewRequest(http.MethodGet, "/v1/router/status", nil))
 	if rec0.Code != http.StatusOK {
@@ -95,13 +94,11 @@ func TestRouterStatusWithRosterAndAfter503Failover(t *testing.T) {
 		t.Fatalf("unexpected route[1]: %+v", before.Routes[1])
 	}
 
-	// Trigger a 503 failover on "default".
 	chatRec := postChatCompletion(t, handler, "default")
 	if chatRec.Code != http.StatusOK {
 		t.Fatalf("chat status=%d body=%s", chatRec.Code, chatRec.Body.String())
 	}
 
-	// Advance clock by 5s so cooldown_remaining_ms should be 25000ms.
 	now = now.Add(5 * time.Second)
 	rec1 := httptest.NewRecorder()
 	handler.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, "/v1/router/status", nil))
@@ -216,7 +213,6 @@ func TestMetricsRouterAfterFailover(t *testing.T) {
 		}
 	}
 
-	// Advance clock past the 30s cooldown; cooldown gauge returns to 0.
 	now = now.Add(31 * time.Second)
 	rec2 := httptest.NewRecorder()
 	handler.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/metrics", nil))

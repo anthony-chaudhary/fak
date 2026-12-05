@@ -1,39 +1,5 @@
 package model
 
-// v41_compress_index_ref_test.go - the REFERENCE-EXECUTED pinned-vector arm for
-// the DeepSeek V4.1 CED/CSA2 compressor and lightning indexer (fak#13151).
-//
-// Why this file exists. Before it, the only numeric witnesses for these two
-// stages were (a) the in-package port's own hand-computed constants and (b) the
-// independent transcription in `internal/model/v41`, which is a sibling port
-// rather than the pinned artifact itself. Both are useful, but neither produces
-// its expected values by EXECUTING the pinned reference: the fixture bytes and
-// the code under test descend from the same reading of the same equation, so a
-// correlated mis-read of the official equations would pass silently. This file
-// closes that gap for the compressor and the indexer.
-//
-// What "reference-executed" means here. The expected values in
-// testdata/v41_oracle/compress_index_ref.json are produced by v41RefExecFixture,
-// a from-scratch scalar transcription of the pinned reference
-// (deepseek-ai/DeepSeek-V4.1-Flash inference/model.py Compressor +
-// lightning indexer, revision
-// helper with the production path under test, nor with the `model/v41`
-// transcription: it re-implements the BF16 round-to-nearest-even cast, the
-// stable-softmax pooling, the learned-RMSNorm tail, the rectified per-head
-// reduction and the block/top-k selection from the equation text, in float64.
-// The test re-derives the fixture at run time and compares the PRODUCTION
-// V41CompressorPool / V41IndexerScore / V41SelectCandidateBlocks /
-// V41SelectIndexRows against the independently executed reference numbers.
-//
-// source: the Compressor and lightning-indexer stages of the reference
-// inference/model.py at that revision. The fixture records that revision so a
-// drift is caught by the revision check, exactly like the sibling oracle.
-//
-// Scope honesty. Test-only; no production behavior changes; no checkpoint, no
-// hardware, no full-model generation. It exercises the two stages in isolation,
-// at the boundaries v41_compress_index.go declares (projected inputs in,
-// pooled latent / selected rows out).
-
 import (
 	"encoding/json"
 	"math"
@@ -44,15 +10,9 @@ import (
 
 const v41CompressIndexRefPath = "testdata/v41_oracle/compress_index_ref.json"
 
-// v41CompressIndexRefFixture is the checked-in reference-executed fixture:
-// one compressor case (pooled latent through the BF16 + learned-RMSNorm tail)
-// and one indexer case (rectified scores, candidate mask, selected rows).
 type v41CompressIndexRefFixture struct {
 	Revision string `json:"revision"`
 
-	// Compressor case: ratio, width, per-position projected KV/score rows, the
-	// learned norm weight, eps, and the reference-executed pooled-latent output
-	// for every emitted group.
 	Compress struct {
 		Ratio       int         `json:"ratio"`
 		Width       int         `json:"width"`
@@ -63,8 +23,6 @@ type v41CompressIndexRefFixture struct {
 		Pooled      [][]float32 `json:"pooled"`
 	} `json:"compress"`
 
-	// Indexer case: geometry, projected query/keys/head weights, and the
-	// reference-executed rectified score vector, candidate mask and rows.
 	Index struct {
 		NHeads      int       `json:"n_heads"`
 		HeadDim     int       `json:"head_dim"`
@@ -82,9 +40,6 @@ type v41CompressIndexRefFixture struct {
 	} `json:"index"`
 }
 
-// v41RefBF16 is an independent round-to-nearest-even BF16 cast written in
-// float64, matching the reference dtype boundary. It shares no code with
-// v41RoundBF16 / v41BF16.
 func v41RefBF16(v float64) float64 {
 	f := float32(v)
 	bits := math.Float32bits(f)
@@ -92,10 +47,6 @@ func v41RefBF16(v float64) float64 {
 	return float64(math.Float32frombits(bits & 0xffff0000))
 }
 
-// v41RefCompressorGroups executes the reference compressor pooling on the
-// projected rows: per-dimension stable softmax over the token group, weighted
-// sum, then the BF16 cast + FP32 RMSNorm + learned weight + BF16 cast tail.
-// Written from the equation text in float64; reuses nothing from production.
 func v41RefCompressorGroups(ratio, width int, kv, score [][]float32, normWeight []float32, eps float64) [][]float32 {
 	var out [][]float32
 	for start := 0; start+ratio <= len(kv); start += ratio {
@@ -134,9 +85,6 @@ func v41RefCompressorGroups(ratio, width int, kv, score [][]float32, normWeight 
 	return out
 }
 
-// v41RefIndexerScoreExec executes the reference lightning-indexer reduction:
-// per-head dot, per-element ReLU, then the learned per-head weighted sum.
-// Written from the equation text in float64; reuses nothing from production.
 func v41RefIndexerScoreExec(q, keys []float32, weights []float32, nHeads, headDim, compressLen int) []float32 {
 	out := make([]float32, compressLen)
 	for t := 0; t < compressLen; t++ {
@@ -156,9 +104,6 @@ func v41RefIndexerScoreExec(q, keys []float32, weights []float32, nHeads, headDi
 	return out
 }
 
-// v41RefCandidateMaskExec executes the reference block selection: top-k blocks
-// by block max, with the newest block pinned on ties. Written from the equation
-// text; reuses nothing from production.
 func v41RefCandidateMaskExec(scores []float32, compressLen, topKBlocks, blockSize int) []bool {
 	if topKBlocks <= 0 || blockSize <= 0 || compressLen <= 0 {
 		return nil
@@ -207,10 +152,6 @@ func v41RefCandidateMaskExec(scores []float32, compressLen, topKBlocks, blockSiz
 	return mask
 }
 
-// v41RefIndexRowsExec executes the reference final row selection: the top-k
-// causal-visible positions by score, returned in position order and shifted by
-// offset, padded with -1 for invisible slots. Written from the equation text;
-// reuses nothing from production.
 func v41RefIndexRowsExec(scores []float32, compressLen, topK, offset int, mask []bool) []int32 {
 	if topK < 0 {
 		return nil
@@ -258,14 +199,9 @@ func v41RefIndexRowsExec(scores []float32, compressLen, topK, offset int, mask [
 	return out
 }
 
-// v41RefExecFixture builds the deterministic inputs and executes the reference
-// transcription above to produce every expected value in the fixture. It is the
-// generator the checked-in JSON is produced from; the test calls it again and
-// also checks the checked-in bytes, so a hand-edited or stale fixture is caught.
 func v41RefExecFixture() v41CompressIndexRefFixture {
 	f := v41CompressIndexRefFixture{Revision: v41OracleRevision}
 
-	// ---- compressor: ratio 2, width 3, four positions -> two groups ----
 	f.Compress.Ratio = 2
 	f.Compress.Width = 3
 	f.Compress.Eps = 1e-6
@@ -287,7 +223,6 @@ func v41RefExecFixture() v41CompressIndexRefFixture {
 		f.Compress.ProjectedKV, f.Compress.Score,
 		f.Compress.NormWeight, float64(f.Compress.Eps))
 
-	// ---- indexer: 2 heads x width 2, 5 compressed positions, 2 blocks of 3 ----
 	f.Index.NHeads = 2
 	f.Index.HeadDim = 2
 	f.Index.CompressLen = 5
@@ -314,11 +249,6 @@ func v41RefExecFixture() v41CompressIndexRefFixture {
 	return f
 }
 
-// TestV41CompressIndexReferenceExecuted is the #13151 reference-executed arm for
-// the CED/CSA2 compressor and the lightning indexer. It pins the production
-// stages against values produced by executing an independent transcription of
-// the pinned reference, with a revision check and non-vacuity controls so a
-// correlated mis-read or a stale fixture cannot pass.
 func TestV41CompressIndexReferenceExecuted(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(v41CompressIndexRefPath))
 	if err != nil {
@@ -332,8 +262,6 @@ func TestV41CompressIndexReferenceExecuted(t *testing.T) {
 		t.Fatalf("fixture revision %q, want pinned %q", want.Revision, v41OracleRevision)
 	}
 
-	// Re-execute the reference: the checked-in bytes must be exactly what the
-	// pinned-equation transcription produces now.
 	got := v41RefExecFixture()
 	if !v41RefFixtureEqual(t, got, want) {
 		t.Fatal("fixture is stale: re-executing the pinned reference no longer reproduces it")
@@ -419,10 +347,6 @@ func TestV41CompressIndexReferenceExecuted(t *testing.T) {
 			t.Fatal("changing the norm weight did not move the pooled latent; fixture is vacuous")
 		}
 
-		// Selection non-vacuity needs MORE visible positions than the top-k, so
-		// a score change can actually reorder the picked set. With the fixture's
-		// mask {3,4} and topK=1, raising position 4 above position 3 must flip
-		// the single pick from 103 to 104.
 		baseRows := v41RefIndexRowsExec(
 			want.Index.Score, want.Index.CompressLen, 1, want.Index.Offset, want.Index.Mask)
 		if !v41RefRowsEqual(baseRows, []int32{103}) {

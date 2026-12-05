@@ -19,8 +19,6 @@ func TestQwen35PrefillNormInto(t *testing.T) {
 			}
 		}
 	}
-	// The untouched allocating implementation is the scalar-order oracle.
-	// Include configured fallbacks, signed zero, NaN payloads and infinities.
 	inputs := [][]float32{
 		nil,
 		{0, math.Float32frombits(0x80000000), 1, -2, 3.25},
@@ -56,7 +54,6 @@ func TestQwen35PrefillNormInto(t *testing.T) {
 			}
 		}
 	}
-	// Only dst must be disjoint. Shared read-only x/w is still legal.
 	shared := []float32{1, -2, 3, .5}
 	got, want := make([]float32, 3), make([]float32, 3)
 	cfg := Config{NormGain1p: true}
@@ -86,8 +83,6 @@ func TestQwen35PrefillNormInto(t *testing.T) {
 		}
 		equalBits("panic leaves destination unchanged", got, want)
 	}
-	// One explicit, bounded software allocation witness. This does not measure
-	// whole-model latency or RSS and remains unrun until this command executes.
 	x, w, dst := make([]float32, 5120), make([]float32, 5120), make([]float32, 5120)
 	for i := range x {
 		x[i], w[i] = float32(i%7-3)*.125, float32(i%5-2)*.25

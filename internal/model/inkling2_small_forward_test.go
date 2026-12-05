@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// inkling2SmallTinyModel is the tiny loop model with its core removed, the
-// shape of the loopless Inkling-2-Small graph.
 func inkling2SmallTinyModel(at int) (Inkling2LoopHParams, *Inkling2LoopWeights) {
 	hp, w := inkling2TinyModel()
 	hp.CoreStart, hp.CoreEnd, hp.Passes = at, at, 1
@@ -64,8 +62,6 @@ func TestInkling2SmallEmptyCoreRejectsExtraPasses(t *testing.T) {
 	}
 }
 
-// The first pass never applies controllers, so one pass over a dummy core must
-// equal the loopless forward bit for bit.
 func TestInkling2SmallEmptyCoreMatchesOnePassDummyCore(t *testing.T) {
 	hp, w := inkling2SmallTinyModel(2)
 	small := inkling2SmallRun(t, hp, w)

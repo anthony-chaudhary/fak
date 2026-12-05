@@ -70,8 +70,6 @@ func TestValidateBackendForwardConfigRejectsConfiguredRoPE(t *testing.T) {
 		})
 	}
 
-	// Dedicated routes retain their own contracts. These are admission controls,
-	// not execution or numerical qualification for synthetic model configurations.
 	for _, modelType := range []string{"deepseek41", "deepseek2", "glm_moe_dsa", "minimax_m3", "gemma4"} {
 		cfg := base
 		cfg.ModelType, cfg.RopeScaling = modelType, "yarn"

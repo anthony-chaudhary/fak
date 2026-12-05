@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// writePLEMetadata writes raw checkpoint metadata to a temp file and returns its
-// path. Fixtures live under t.TempDir() so nothing lands in the repo tree.
 func writePLEMetadata(t *testing.T, raw string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "manifest.json")
@@ -26,10 +24,6 @@ func readPLEMetadata(t *testing.T, path string) []byte {
 	return raw
 }
 
-// TestPLEDtypeMetadataDetection pins that the PLE table's dtype is read from the
-// checkpoint's own metadata rather than assumed to be the model default. It
-// fails if the code assumes the default when the metadata declares a different
-// dtype (the upstream TensorRT-LLM ple.py:69 defect).
 func TestPLEDtypeMetadataDetection(t *testing.T) {
 	const modelDefault = "bfloat16"
 
@@ -72,8 +66,6 @@ func TestPLEDtypeMetadataDetection(t *testing.T) {
 	})
 
 	t.Run("declared_wins_over_model_default", func(t *testing.T) {
-		// The model default is bfloat16; the metadata declares f32. Assuming the
-		// default here is exactly the wrong-precision lookup upstream fixed.
 		path := writePLEMetadata(t, `{"dtype":"bfloat16","ple_embedding_dtype":"f32"}`)
 		got, err := ResolvePLEDType(readPLEMetadata(t, path), modelDefault)
 		if err != nil {

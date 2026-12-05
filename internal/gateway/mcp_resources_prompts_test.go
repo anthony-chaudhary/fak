@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-// rpcRoundTrip drives one JSON-RPC frame through the real dispatch path (the same
-// path ServeStdio and POST /mcp use) and decodes the wire response a client sees.
 func rpcRoundTrip(t *testing.T, s *Server, method string, params string) rpcResponse {
 	t.Helper()
 	frame := `{"jsonrpc":"2.0","id":1,"method":"` + method + `"`
@@ -26,9 +24,6 @@ func rpcRoundTrip(t *testing.T, s *Server, method string, params string) rpcResp
 	return *resp
 }
 
-// resultMap re-marshals the response Result back to the wire and decodes it into a
-// generic map — the shape a real MCP client parses — so assertions read the same
-// bytes a client would, not the in-process `any`.
 func resultMap(t *testing.T, resp rpcResponse) map[string]any {
 	t.Helper()
 	if resp.Error != nil {
@@ -45,9 +40,6 @@ func resultMap(t *testing.T, resp rpcResponse) map[string]any {
 	return m
 }
 
-// TestInitializeAdvertisesAllThreePrimitives pins that initialize now advertises
-// resources and prompts alongside tools — the gate a spec-compliant client uses to
-// decide whether to call resources/* and prompts/* at all (#213).
 func TestInitializeAdvertisesAllThreePrimitives(t *testing.T) {
 	srv := newTestServer(t)
 	caps, ok := srv.initializeResult(nil)["capabilities"].(map[string]any)
@@ -61,9 +53,6 @@ func TestInitializeAdvertisesAllThreePrimitives(t *testing.T) {
 	}
 }
 
-// TestResourcesListAndRead exercises the MCP resource primitive end to end: list
-// surfaces the capabilities resource, and read returns content DERIVED from live
-// server state (the running version and the real tool catalog).
 func TestResourcesListAndRead(t *testing.T) {
 	srv := newTestServer(t)
 
@@ -91,8 +80,6 @@ func TestResourcesListAndRead(t *testing.T) {
 	entry := contents[0].(map[string]any)
 	text, _ := entry["text"].(string)
 
-	// The body is derived: it must carry the running version and the real tools,
-	// not a hand-stamped snapshot.
 	var doc struct {
 		Name             string `json:"name"`
 		Version          string `json:"version"`
@@ -121,7 +108,6 @@ func TestResourcesListAndRead(t *testing.T) {
 	for _, tl := range doc.Tools {
 		names = append(names, tl.Name)
 	}
-	// It must reflect the actual catalog — fak_adjudicate is a load-bearing tool.
 	if !contains(names, "fak_adjudicate") {
 		t.Errorf("capabilities resource omitted fak_adjudicate; tools=%v", names)
 	}
@@ -223,8 +209,6 @@ func TestMCPListAndReadResultsCarryCacheHints(t *testing.T) {
 	}
 }
 
-// TestResourceReadUnknownURI confirms an unknown URI is a structured parameter
-// fault, not a panic or a silent empty body.
 func TestResourceReadUnknownURI(t *testing.T) {
 	srv := newTestServer(t)
 	resp := rpcRoundTrip(t, srv, "resources/read", `{"uri":"fak://server/nope"}`)
@@ -322,8 +306,6 @@ func TestQueryAuditRecordsMissingContextDefaultAndAssumptionLink(t *testing.T) {
 	}
 }
 
-// TestPromptsListAndGet exercises the MCP prompt primitive: list surfaces the
-// guarded-call template, and get expands it with the caller's argument.
 func TestPromptsListAndGet(t *testing.T) {
 	srv := newTestServer(t)
 
@@ -344,7 +326,6 @@ func TestPromptsListAndGet(t *testing.T) {
 	}
 	content := messages[0].(map[string]any)["content"].(map[string]any)
 	text, _ := content["text"].(string)
-	// The argument must be interpolated and the guidance must name the real verb.
 	if !strings.Contains(text, "Bash") {
 		t.Errorf("expanded prompt did not interpolate the tool argument: %q", text)
 	}
@@ -356,7 +337,6 @@ func TestPromptsListAndGet(t *testing.T) {
 	}
 }
 
-// TestPromptGetUnknownName confirms an unknown prompt is a structured parameter fault.
 func TestPromptGetUnknownName(t *testing.T) {
 	srv := newTestServer(t)
 	resp := rpcRoundTrip(t, srv, "prompts/get", `{"name":"does_not_exist"}`)

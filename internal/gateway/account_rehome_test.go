@@ -1,9 +1,5 @@
 package gateway
 
-// account_rehome_test.go — the POST /v1/fak/account/rehome contract: inert 404 with no
-// swap function installed, POST-only, optional body, the wired function's result served
-// verbatim on 200, and its refusal surfaced as the 409 account_rehome_unavailable code.
-
 import (
 	"encoding/json"
 	"errors"
@@ -111,8 +107,6 @@ func TestAccountRehomeRefusalIs409(t *testing.T) {
 	}
 }
 
-// SetAccountRehomeFunc must be a safe no-op on a nil Server (the seam contract every
-// host-injected provider on Server follows).
 func TestAccountRehomeNilServerSafe(t *testing.T) {
 	var s *Server
 	s.SetAccountRehomeFunc(func(string) (AccountRehome, error) { return AccountRehome{}, nil })

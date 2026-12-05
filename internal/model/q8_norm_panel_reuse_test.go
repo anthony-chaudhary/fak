@@ -9,7 +9,6 @@ import (
 	"time"
 )
 
-// Frozen original native Q8 prefill with fresh normalization panels.
 func (s *Session) prefillFreshNormReference(ids []int) []float32 {
 	dispatchWorkers := currentWorkerCount()
 	m, cfg := s.M, s.M.Cfg
@@ -23,9 +22,6 @@ func (s *Session) prefillFreshNormReference(ids []int) []float32 {
 	P := len(ids)
 	base := s.Cache.Len()
 
-	// legacy reconstructs the pre-optimization prefill (legacy per-element GEMM + serial
-	// SwiGLU + naive single-accumulator attention dot) so FAK_QGEMM=legacy gives a clean
-	// same-environment before/after A/B of the whole prefill, not just the GEMM kernel.
 	legacy := qgemmMode == qgemmModeLegacy
 	scoreDot := fdot
 	if legacy {
@@ -51,9 +47,6 @@ func (s *Session) prefillFreshNormReference(ids []int) []float32 {
 		toc(&tGemm, t)
 		return r
 	}
-	// One reused scratch panel for all 4×NumLayers activation quantizations: each panel is
-	// fully consumed before the next is built (q/k/v → o → gate/up → down), so a single
-	// buffer is safe and avoids ~120 large allocations per prefill.
 	scratch := &q8Panel{}
 	qz := func(X []float32, P, width int) *q8Panel {
 		t := tic()
@@ -79,9 +72,6 @@ func (s *Session) prefillFreshNormReference(ids []int) []float32 {
 		lp := func(str string) string { return layerName(l, str) }
 		ql := m.q8Layer(l)
 
-		// q8PrefillNeedsTokenLoop (kv.go:825) has no LayerNorm term, so a quantized PreNorm
-		// LayerNorm family prefills HERE while decoding through the bias-aware blockStep. The
-		// learned input_layernorm.bias must therefore ride along; rmsnormCfg hard-passes nil.
 		Xn := make([]float32, P*H)
 		parFor(P, dispatchWorkers, func(lo, hi int) {
 			wIn := m.tensor(lp("input_layernorm.weight"))
@@ -104,9 +94,6 @@ func (s *Session) prefillFreshNormReference(ids []int) []float32 {
 			m.applyLayerQKNorm(l, Q[t*nH*hd:(t+1)*nH*hd], K[t*w:(t+1)*w])
 		}
 
-		// Stash raw (pre-RoPE, post-qk-norm) K straight into the cache, THEN RoPE K in place — this is the
-		// same bytes the old `Kraw := append(nil, K...)` temp captured, without the extra
-		// 196KB alloc+copy per layer (~5.9MB/prefill of GC churn the "rest" phase paid for).
 		s.Cache.Kraw[l] = append(s.Cache.Kraw[l], K...)
 		parFor(P, dispatchWorkers, func(lo, hi int) {
 			for t := lo; t < hi; t++ {
@@ -186,9 +173,6 @@ func (s *Session) prefillFreshNormReference(ids []int) []float32 {
 			P, ms(total), ms(tGemm), ms(tAttn), ms(tQuant), ms(rest))
 	}
 	last := X[(P-1)*H : P*H]
-	// finalNorm, not a hand-rolled normCfg: it is the ONE place the final-norm weight, its
-	// optional bias, and eps are bound together, so this lane cannot drift from the per-token
-	// path again the way the hard-coded nil bias here did.
 	return m.finalNorm(last)
 }
 
@@ -248,10 +232,6 @@ func TestQ8NormPanelReuseExactAndAllocation(t *testing.T) {
 			before, after := measure(true), measure(false)
 			t.Logf("engine=fak-native CPU mode=%s workers=%d before=%d after=%d B/op exact=true", mode, workers, before, after)
 			expectedSaving := int64((2*cfg.NumLayers - 1) * len(ids) * cfg.HiddenSize * 4)
-			// Benchmark byte totals include unrelated runtime allocations and truncate
-			// independently averaged B/op. Require 90% of the removed panel bytes,
-			// not an exact lower bound that can fail on a one-byte rounding difference.
-			// The original fresh-panel path saves approximately zero and must fail.
 			minimumSaving := expectedSaving * 9 / 10
 			if before-after < minimumSaving {
 				t.Fatalf("missing normalization panel savings: %d -> %d", before, after)

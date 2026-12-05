@@ -1,7 +1,3 @@
-// SPDX-License-Identifier: Apache-2.0
-// MLA attention variants (YaRN RoPE latent MQA, NoPE absorbed MLA, gated MLA
-// with optional mRoPE) for DFly2 drafter layers.
-
 package model
 
 import (
@@ -19,8 +15,6 @@ const (
 	dfly2DefaultQKRopeHeadDim       = 64
 )
 
-// DFly2YaRNRoPEConfig configures YaRN inverse frequencies on trailing rotary
-// channels. When OriginalSeqLen <= 0, standard RoPE frequencies are used.
 type DFly2YaRNRoPEConfig struct {
 	RopeTheta      float64
 	RopeFactor     float64
@@ -45,8 +39,6 @@ func (c DFly2YaRNRoPEConfig) withDefaults() DFly2YaRNRoPEConfig {
 	return c
 }
 
-// DFly2YaRNInvFreq computes the ropeDim/2 inverse frequencies for YaRN RoPE
-// (or plain RoPE when OriginalSeqLen <= 0).
 func DFly2YaRNInvFreq(ropeDim int, cfg DFly2YaRNRoPEConfig) ([]float32, error) {
 	if ropeDim <= 0 || ropeDim%2 != 0 {
 		return nil, fmt.Errorf("dfly2: rope_dim must be positive and even, got %d", ropeDim)
@@ -110,9 +102,6 @@ func DFly2YaRNCosSin(positions []int, ropeDim int, cfg DFly2YaRNRoPEConfig) ([]f
 	return cos, sin, nil
 }
 
-// DFly2ApplyTrailingRoPE rotates the trailing ropeDim channels of x in place
-// using adjacent (real, imag) pairs. cos and sin are [rows, ropeDim/2].
-// When inverse is true, the conjugate rotation (-sin) is applied.
 func DFly2ApplyTrailingRoPE(x []float32, rows, heads, headDim, ropeDim int, cos, sin []float32, inverse bool) error {
 	if rows < 0 || heads <= 0 || headDim <= 0 || ropeDim <= 0 || ropeDim%2 != 0 || ropeDim > headDim {
 		return fmt.Errorf("dfly2: invalid trailing RoPE geometry rows=%d heads=%d headDim=%d ropeDim=%d", rows, heads, headDim, ropeDim)
@@ -170,8 +159,6 @@ type DFly2DSV41AttentionWeights struct {
 	WoB      []float32 // [HiddenSize, OGroups*OLoraRank]
 }
 
-// DFly2DSV41Attention implements absorbed 512-wide latent MQA with YaRN RoPE,
-// per-head sinks, and grouped inverse-RoPE output projection.
 type DFly2DSV41Attention struct {
 	cfg     DFly2DSV41AttentionConfig
 	weights DFly2DSV41AttentionWeights
@@ -231,9 +218,6 @@ func (a *DFly2DSV41Attention) ProjectLatent(hidden []float32, positions []int) (
 	return latent, nil
 }
 
-// Forward runs one draft-block pass of DFly2DSV41Attention over context ++ draft latents.
-// If contextLatent is non-nil, it is used directly as the pre-projected [ctxLen, HeadDim]
-// context latents (KV Share). If sparseKVIndices is nil, every key in [0, ctxLen+draftLen) is attended.
 func (a *DFly2DSV41Attention) Forward(
 	draftHidden []float32,
 	contextHidden []float32,
@@ -550,8 +534,6 @@ type DFly2Hy4AttentionWeights struct {
 	PostProjNorm       []float32 // optional [HiddenSize]
 }
 
-// DFly2Hy4Attention implements gated MLA with optional learnable sink,
-// post-projection RMSNorm, and 1D RoPE or 3D M-RoPE.
 type DFly2Hy4Attention struct {
 	cfg     DFly2Hy4AttentionConfig
 	weights DFly2Hy4AttentionWeights
@@ -621,8 +603,6 @@ func NewDFly2Hy4Attention(cfg DFly2Hy4AttentionConfig, weights DFly2Hy4Attention
 	return &DFly2Hy4Attention{cfg: cfg, weights: weights}, nil
 }
 
-// hy4CosSin returns [rows, ropeDim] cos and sin tables in split layout.
-// pos1D is [rows] for 1D RoPE; pos3D is [3][rows] (t, h, w) when MRoPE is active.
 func (a *DFly2Hy4Attention) hy4CosSin(pos1D []int, pos3D [3][]int, rows int) ([]float32, []float32, error) {
 	half := a.cfg.QKRopeHeadDim / 2
 	invFreq := make([]float32, half)
@@ -678,8 +658,6 @@ func (a *DFly2Hy4Attention) hy4CosSin(pos1D []int, pos3D [3][]int, rows int) ([]
 	return cos, sin, nil
 }
 
-// hy4ApplyInterleavedSplitRoPE permutes interleaved pairs [re0, im0, ...] to
-// split layout [re0, ..., im0, ...] and applies split-half RoPE in place.
 func hy4ApplyInterleavedSplitRoPE(vec []float32, ropeDim int, cos, sin []float32) {
 	half := ropeDim / 2
 	split := make([]float32, ropeDim)
@@ -733,8 +711,6 @@ func (a *DFly2Hy4Attention) ProjectLatent(hidden []float32, pos1D []int, pos3D [
 	return out, nil
 }
 
-// Forward runs one draft-block pass of DFly2Hy4Attention in absorbed latent form.
-// For 1D RoPE pass draftPos1D/ctxPos1D; for 3D M-RoPE pass draftPos3D/ctxPos3D.
 func (a *DFly2Hy4Attention) Forward(
 	draftHidden []float32,
 	contextHidden []float32,

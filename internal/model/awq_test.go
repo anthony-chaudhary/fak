@@ -1,14 +1,9 @@
 package model
 
-// awq_test.go — oracle tests for AWQ (Activation-aware Weight Quantization) support.
-// These tests verify AWQ dequantization correctness against reference implementations
-// and ensure bit-exact argmax results for greedy decoding.
-
 import (
 	"testing"
 )
 
-// TestAWQUnpack4bit verifies the 4-bit unpacking function extracts correct values.
 func TestAWQUnpack4bit(t *testing.T) {
 	tests := []struct {
 		b      byte
@@ -32,9 +27,7 @@ func TestAWQUnpack4bit(t *testing.T) {
 	}
 }
 
-// TestAWQDequantRowScalar verifies scalar dequantization produces correct values.
 func TestAWQDequantRowScalar(t *testing.T) {
-	// Test data: packed 4-bit weights with scale
 	scale := float32(0.1)
 	packed := []byte{0x12, 0xab, 0x47, 0x89} // 8 weights
 	want := []float32{
@@ -58,20 +51,10 @@ func TestAWQDequantRowScalar(t *testing.T) {
 	}
 }
 
-// TestAWQDotProductScalar verifies scalar dot product computation.
 func TestAWQDotProductScalar(t *testing.T) {
 	scale := float32(0.1)
 	packed := []byte{0x12, 0x34, 0x56, 0x78} // 8 weights
 	x := []float32{1, 2, 3, 4, 5, 6, 7, 8}
-
-	// Manually compute expected result
-	// packed weights: 2, 1, 4, 3, 6, 5, 8, 7
-	// (after subtracting zero point 8 and scaling by 0.1)
-	// = -0.6, -0.7, -0.4, -0.5, -0.2, -0.3, 0.0, -0.1
-	// dot with x = (-0.6*1) + (-0.7*2) + (-0.4*3) + (-0.5*4) +
-	//              (-0.2*5) + (-0.3*6) + (0.0*7) + (-0.1*8)
-	// = -0.6 + -1.4 + -1.2 + -2.0 + -1.0 + -1.8 + 0.0 + -0.8
-	// = -8.8
 
 	got := awqDotProductScalar(&packed[0], scale, &x[0], len(x))
 	want := float32(-8.8)
@@ -81,10 +64,8 @@ func TestAWQDotProductScalar(t *testing.T) {
 	}
 }
 
-// TestAWQQuantizeFromRaw verifies tensor construction from raw bytes.
 func TestAWQQuantizeFromRaw(t *testing.T) {
 	scale := float32(1.0)
-	// 4 output channels, 8 inputs each -> packed size = 4 * 8 / 2 = 16 bytes
 	packed := make([]byte, 16)
 	scales := []float32{scale, scale, scale, scale} // 4 output channels
 
@@ -98,9 +79,7 @@ func TestAWQQuantizeFromRaw(t *testing.T) {
 	}
 }
 
-// TestAWQMatRows verifies the AWQ GEMV implementation.
 func TestAWQMatRows(t *testing.T) {
-	// Create a simple AWQ tensor: 2 output channels, 4 inputs each
 	out, in := 2, 4
 	packed := []byte{
 		0x88, 0x88, // Row 0: weights [0, 0] (both nibbles = 8 - 8 = 0)
@@ -110,14 +89,10 @@ func TestAWQMatRows(t *testing.T) {
 
 	qt := quantizeAWQFromRaw(packed, scales, out, in)
 
-	// Input vector: [1, 2, 3, 4]
 	x := []float32{1, 2, 3, 4}
 
 	y := awqMatRows(qt, x)
 
-	// Expected:
-	// Row 0: 0*1 + 0*2 + 0*3 + 0*4 = 0
-	// Row 1: (-8)*1 + 0*2 + 0*3 + (-8)*4 = -8 + 0 + 0 - 32 = -40
 	if y[0] != 0 {
 		t.Errorf("y[0] = %f, want 0", y[0])
 	}
@@ -126,7 +101,6 @@ func TestAWQMatRows(t *testing.T) {
 	}
 }
 
-// TestAWQCosineSimilarity verifies cosine similarity computation.
 func TestAWQCosineSimilarity(t *testing.T) {
 	tests := []struct {
 		a, b []float32
@@ -162,14 +136,9 @@ func TestAWQCosineSimilarity(t *testing.T) {
 	}
 }
 
-// TestAWQOracleThreshold verifies the cosine similarity threshold for AWQ.
-// Note: This test uses naive uniform scaling; real AWQ uses activation-aware calibration
-// which achieves better accuracy. The threshold here is adjusted for the simplified test.
 func TestAWQOracleThreshold(t *testing.T) {
-	// Create reference f32 weights with a narrower range for better 4-bit representation
 	f32Weights := []float32{1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0}
 
-	// Simulate AWQ quantization with better scale selection
 	maxAbs := float32(0)
 	for _, w := range f32Weights {
 		if w < 0 {
@@ -181,12 +150,10 @@ func TestAWQOracleThreshold(t *testing.T) {
 	}
 	scale := maxAbs / 7.0 // Use max/7 instead of max/15 for narrower range
 
-	// Quantize to 4-bit
 	packed := make([]byte, len(f32Weights)/2)
 	for i := 0; i < len(f32Weights); i += 2 {
 		code0 := int8((f32Weights[i] / scale) + 8)
 		code1 := int8((f32Weights[i+1] / scale) + 8)
-		// Clamp to [0, 15]
 		if code0 < 0 {
 			code0 = 0
 		}
@@ -202,32 +169,23 @@ func TestAWQOracleThreshold(t *testing.T) {
 		packed[i/2] = byte(code0) | (byte(code1) << 4)
 	}
 
-	// Dequantize
 	dequant := make([]float32, len(f32Weights))
 	awqDequantRowScalar(dequant, scale, &packed[0], len(f32Weights))
 
-	// Compute cosine similarity
 	sim := cosineSimilarity(f32Weights, dequant)
 
-	// With properly scaled weights, should achieve ≥0.95 similarity
-	// Real AWQ with activation-aware calibration achieves ≥0.995
 	if sim < 0.95 {
 		t.Errorf("AWQ cosine similarity = %f, want ≥0.95 (naive scale, real AWQ achieves ≥0.995)", sim)
 	}
 }
 
-// TestAWQTierDetection verifies AVX tier detection runs without panic.
 func TestAWQTierDetection(t *testing.T) {
-	// Just verify the tier detector returns a valid value
 	switch awqTier {
 	case awqTierScalar, awqTierAVX2, awqTierAVX512:
-		// OK
 	default:
 		t.Errorf("awqTier = %d, unexpected", awqTier)
 	}
 }
-
-// Helper function
 
 func float32Close(a, b float32) bool {
 	const epsilon = 1e-5
@@ -238,7 +196,6 @@ func float32Close(a, b float32) bool {
 	if diff < 0 {
 		diff = -diff
 	}
-	// Use relative tolerance for larger values
 	maxAbs := b
 	if a > maxAbs {
 		maxAbs = a
@@ -249,7 +206,6 @@ func float32Close(a, b float32) bool {
 	return diff < epsilon
 }
 
-// BenchmarkAWQMatRows benchmarks AWQ matmul performance.
 func BenchmarkAWQMatRows(b *testing.B) {
 	out, in := 4096, 4096
 	packed := make([]byte, out*in/2)
@@ -266,7 +222,6 @@ func BenchmarkAWQMatRows(b *testing.B) {
 	}
 }
 
-// BenchmarkAWQDotProductScalar benchmarks dot product performance.
 func BenchmarkAWQDotProductScalar(b *testing.B) {
 	n := 4096
 	packed := make([]byte, n/2)

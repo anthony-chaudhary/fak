@@ -1,22 +1,5 @@
 package model_test
 
-// v41_attention_lifecycle_contract_test.go — external conformance corpus for the
-// two DeepSeek-V4.1 attention-state owners shipped in this module:
-//
-//   * package model — internal/model/v41_attention_state.go (the root owner)
-//   * package v41   — internal/model/v41/v41_attention_state.go (the reference copy)
-//
-// The two owners keep INDEPENDENT arithmetic, and this file keeps it that way: it
-// asserts only the LIFECYCLE promises they share, through small local adapters, so
-// an overlapping rule cannot drift silently while the independent math stays
-// independent. No production code is added and no equation is merged.
-//
-// Out of scope by design: incremental Step ordering / append mutation
-// (fak#13305-#13313), storage-resolver admission (fak#13321), latent-norm
-// arithmetic (fak#13322), activation checkpoints (fak#13325), the root owner's
-// compressor-source seams, and every intentional geometry/admission difference
-// between the owners.
-
 import (
 	"math"
 	"testing"
@@ -29,14 +12,9 @@ const (
 	lifecycleDim      = 4
 	lifecycleRatio    = 2
 	lifecycleRatioCap = 4
-	// lifecycleWindow is the pinned reference ModelArgs sliding-window default
-	// (v41WindowSize in both owners); WindowKV always returns this many slots.
-	lifecycleWindow = 128
+	lifecycleWindow   = 128
 )
 
-// lifecycleRow is the corpus's deterministic projected KV row for an absolute
-// position. Every expected value below is derived from this arithmetic alone; no
-// owner's output is ever used as the oracle for the other.
 func lifecycleRow(dim, pos int) []float32 {
 	row := make([]float32, dim)
 	for d := range row {
@@ -58,10 +36,6 @@ type lifecycleUpdate struct {
 	indexKey []float32
 }
 
-// lifecycleOwner is the neutral adapter the corpus drives. Both owners expose
-// exactly these reader/writer promises; anything they do not share (the root
-// owner's compressor-source seams, the config geometry guards) is absent by
-// design, so the corpus never imposes one owner's extra API on the other.
 type lifecycleOwner interface {
 	name() string
 	prefill(kv [][]float32, updates []lifecycleUpdate) error
@@ -75,8 +49,6 @@ type lifecycleOwner interface {
 	publishTopK(ratio int, rows [][]int32) error
 	topK() ([][]int32, int, bool)
 }
-
-// --- root owner (package model) -------------------------------------------
 
 type rootLifecycleOwner struct{ s *model.V41AttentionState }
 
@@ -133,8 +105,6 @@ func (o *rootLifecycleOwner) publishTopK(ratio int, rows [][]int32) error {
 
 func (o *rootLifecycleOwner) topK() ([][]int32, int, bool) { return o.s.TopK() }
 
-// --- reference owner (package v41) ----------------------------------------
-
 type v41LifecycleOwner struct{ s *v41.V41AttentionState }
 
 func newV41LifecycleOwner(dim, cap int) (lifecycleOwner, error) {
@@ -190,11 +160,6 @@ func (o *v41LifecycleOwner) publishTopK(ratio int, rows [][]int32) error {
 
 func (o *v41LifecycleOwner) topK() ([][]int32, int, bool) { return o.s.TopK() }
 
-// --- shared corpus --------------------------------------------------------
-
-// TestV41AttentionLifecycleContract runs one documented lifecycle corpus against
-// both owners. Failure of either arm fails the test; there is no arm that skips.
-//
 // fak-test:runtime fast est=30ms lane=default
 func TestV41AttentionLifecycleContract(t *testing.T) {
 	owners := []struct {
@@ -207,8 +172,6 @@ func TestV41AttentionLifecycleContract(t *testing.T) {
 	for _, o := range owners {
 		o := o
 		t.Run(o.name, func(t *testing.T) {
-			// Each lifecycle corpus starts from a freshly constructed owner, so
-			// no contract can observe another contract's mutations.
 			fresh := func(t *testing.T) lifecycleOwner {
 				t.Helper()
 				owner, err := o.open(lifecycleDim, lifecycleRatioCap)
@@ -225,8 +188,6 @@ func TestV41AttentionLifecycleContract(t *testing.T) {
 	}
 }
 
-// seedSource prefills one KV+index source layer over a 4-position chunk, which
-// completes floor(4/2) = 2 groups, and returns the chunk for expected-value use.
 func seedSource(t *testing.T, o lifecycleOwner) [][]float32 {
 	t.Helper()
 	const positions = 4
@@ -249,9 +210,6 @@ func seedSource(t *testing.T, o lifecycleOwner) [][]float32 {
 	return chunk
 }
 
-// assertSeedWindow derives the post-Prefill logical window from position
-// arithmetic alone: the newest len(chunk) rows sit in the tail, oldest first,
-// and every slot before them is untouched (zero) in a fresh state.
 func assertSeedWindow(t *testing.T, o lifecycleOwner, w, chunk [][]float32) {
 	t.Helper()
 	if len(w) != lifecycleWindow {
@@ -307,8 +265,6 @@ func sameBools(a, b []bool) bool {
 	return true
 }
 
-// lifecycleResetContract: Reset clears every row and publication, and the state
-// accepts a fresh Prefill of the same geometry.
 func lifecycleResetContract(t *testing.T, o lifecycleOwner) {
 	t.Helper()
 	chunk := seedSource(t, o)
@@ -353,8 +309,6 @@ func lifecycleResetContract(t *testing.T, o lifecycleOwner) {
 	assertSeedWindow(t, o, o.windowKV(), chunk)
 }
 
-// lifecycleSnapshotContract: every reader returns an owned copy, and no reader
-// aliases caller-supplied input.
 func lifecycleSnapshotContract(t *testing.T, o lifecycleOwner) {
 	t.Helper()
 	chunk := seedSource(t, o)
@@ -383,12 +337,10 @@ func lifecycleSnapshotContract(t *testing.T, o lifecycleOwner) {
 		t.Fatalf("%s: top-k=(%v,%v) want [[3,1],[4,2]]", o.name(), tk, tok)
 	}
 
-	// Two reader calls must not hand back the same backing array.
 	if w2 := o.windowKV(); &w2[0][0] == &w[0][0] {
 		t.Fatalf("%s: two WindowKV calls alias one backing array", o.name())
 	}
 
-	// Mutating a returned snapshot must not reach internal state.
 	w[len(w)-1][0] = -1
 	rows[0][0] = -1
 	keys[0][0] = -1
@@ -411,7 +363,6 @@ func lifecycleSnapshotContract(t *testing.T, o lifecycleOwner) {
 		t.Fatalf("%s: TopK reader aliased internal state", o.name())
 	}
 
-	// Mutating caller-supplied input after a call must not reach internal state.
 	mask := []bool{true, false, true}
 	if err := o.publishCandidates(lifecycleRatio, mask); err != nil {
 		t.Fatalf("%s: republish candidates: %v", o.name(), err)
@@ -434,9 +385,6 @@ func lifecycleSnapshotContract(t *testing.T, o lifecycleOwner) {
 	}
 }
 
-// lifecycleRejectionContract: a rejected update must commit nothing, and a
-// valid update must still be accepted afterward (rejecting everything cannot
-// pass this arm).
 func lifecycleRejectionContract(t *testing.T, o lifecycleOwner) {
 	t.Helper()
 	seedSource(t, o)
@@ -444,8 +392,7 @@ func lifecycleRejectionContract(t *testing.T, o lifecycleOwner) {
 	beforeCand, _, _ := o.candidates()
 
 	malformed := []struct {
-		name string
-		// layer the bad update would publish under, if it were accepted.
+		name  string
 		layer int
 		up    lifecycleUpdate
 	}{
@@ -472,7 +419,6 @@ func lifecycleRejectionContract(t *testing.T, o lifecycleOwner) {
 		}
 	}
 
-	// Descending layer order within one call is malformed as a whole.
 	desc := []lifecycleUpdate{
 		{ref: lifecycleRef{layer: 9, ratio: lifecycleRatio, kvSource: true}, latent: lifecycleRow(lifecycleDim, 4)},
 		{ref: lifecycleRef{layer: 7, ratio: lifecycleRatio, kvSource: true}, latent: lifecycleRow(lifecycleDim, 4)},
@@ -482,7 +428,6 @@ func lifecycleRejectionContract(t *testing.T, o lifecycleOwner) {
 	}
 	assertWindowUnchanged(t, o, before, o.windowKV())
 
-	// A Prefill on a non-empty state is refused atomically.
 	fresh := make([][]float32, 2)
 	for i := range fresh {
 		fresh[i] = lifecycleRow(lifecycleDim, i)
@@ -492,15 +437,11 @@ func lifecycleRejectionContract(t *testing.T, o lifecycleOwner) {
 	}
 	assertWindowUnchanged(t, o, before, o.windowKV())
 
-	// Positive control: a well-formed step is still accepted.
 	if err := o.step(lifecycleRow(lifecycleDim, 4), nil); err != nil {
 		t.Fatalf("%s: a well-formed step was refused: %v", o.name(), err)
 	}
 }
 
-// lifecyclePublicationContract: a source layer publishes its rows in group order
-// under its own layer id, an unpublished layer reports nothing, and the
-// selection readers return the publishing ratio.
 func lifecyclePublicationContract(t *testing.T, o lifecycleOwner) {
 	t.Helper()
 	seedSource(t, o)

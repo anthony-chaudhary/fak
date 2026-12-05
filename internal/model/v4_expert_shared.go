@@ -8,29 +8,12 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// ErrV4SharedExpert is the fail-closed marker for the always-on DeepSeek V4
-// shared expert. When the admitted config declares one or more shared experts
-// but their resident w1/w2/w3 weights are absent, the live FFN refuses rather
-// than silently degrading to a routed-only token.
 var ErrV4SharedExpert = errors.New("model: DeepSeek V4 shared expert forward failed")
 
-// v4SharedExpertName returns the canonical resident name of one shared-expert
-// projection. The promoted Flash loader installs the Q8 pair under exactly this
-// name (v4DenseFP8RoleForName), and the f32 test/fixture path uses the same key.
 func v4SharedExpertName(layer int, projection string) string {
 	return "layers." + itoa(layer) + ".ffn.shared_experts." + projection + ".weight"
 }
 
-// v4SharedExpertForward executes the always-on shared expert for one normalized
-// token and returns its host f32 contribution (length hidden). It mirrors the
-// pinned routed-expert arithmetic exactly:
-//
-//	w2(SiLU(clamp(w1(x))) * clamp(w3(x)))
-//
-// with the same asymmetric clamp the routed path applies (v4_expert_compose.go):
-// the gate is clamped only from above, the up projection symmetrically. The
-// shared expert carries no router weight. Every intermediate compute.Tensor is
-// freed; the resident matmul weights are borrowed and never freed here.
 func (s *Session) v4SharedExpertForward(layer int, x []float32, swigluLimit float32, hidden, intermediate int) ([]float32, error) {
 	if s == nil || s.M == nil || s.Backend == nil {
 		return nil, fmt.Errorf("%w: session is not ready", ErrV4SharedExpert)

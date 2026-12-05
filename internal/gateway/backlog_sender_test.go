@@ -33,7 +33,6 @@ func TestSendBacklog(t *testing.T) {
 	if len(got) != 5 {
 		t.Fatalf("delivered %v, want 5 messages", got)
 	}
-	// A new send behind a non-empty backlog must not jump the queue.
 	out2 := make(chan int, 1)
 	s2 := NewBacklogSender(out2)
 	s2.Send(1)

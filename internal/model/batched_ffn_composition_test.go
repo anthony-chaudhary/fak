@@ -6,15 +6,6 @@ import (
 	"testing"
 )
 
-// batched_ffn_composition_test.go pins the migration of fuseGatedMLPPanels onto the
-// shared ffn.ApplyInPlace fusion (fak#13446). The batched gated-MLP tail used to
-// carry its own activation*up loop; it now delegates that loop to the ffn package.
-// The migration must be numerically invisible: bit-for-bit identical gate panels,
-// read-only up panels, and the same zero-row no-op.
-
-// legacyFuseGatedMLPPanels is the PRE-refactor body, transcribed verbatim from the
-// commit before the migration. It is the independent original-arithmetic oracle:
-// the production fuseGatedMLPPanels is compared against it with math.Float32bits.
 func legacyFuseGatedMLPPanels(m *Model, lp func(string) string, G, U []float32, N, I int, cfg Config) {
 	for row := 0; row < N; row++ {
 		m.addBiasIfPresent(G[row*I:(row+1)*I], lp("mlp.gate_proj.bias"))
@@ -25,8 +16,6 @@ func legacyFuseGatedMLPPanels(m *Model, lp func(string) string, G, U []float32, 
 	}
 }
 
-// batchedFFNFixture builds a one-layer synthetic model. When withBias is set it also
-// carries mlp.{gate,up}_proj.bias so the unconditional bias-add path runs.
 func batchedFFNFixture(t *testing.T, cfg Config, I int, withBias bool) *Model {
 	t.Helper()
 	H := cfg.HiddenSize
@@ -58,11 +47,6 @@ func batchedFFNFixture(t *testing.T, cfg Config, I int, withBias bool) *Model {
 	return &Model{Cfg: cfg, manifest: man, raw: raw}
 }
 
-// TestBatchedGatedMLPApplyInPlaceParity proves the migrated fuseGatedMLPPanels is
-// bit-identical to the pre-refactor loop over a real Model's panels, for both the
-// bias-free and the bias-carrying cases, and that the shared path leaves the up panel
-// untouched. It exercises the real consumer code path (fuseGatedMLPPanels, called by
-// batchedGatedMLP) rather than a bare helper.
 func TestBatchedGatedMLPApplyInPlaceParity(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -87,7 +71,6 @@ func TestBatchedGatedMLPApplyInPlaceParity(t *testing.T) {
 			m := batchedFFNFixture(t, cfg, tc.I, tc.withBias)
 			lp := func(s string) string { return layerName(0, s) }
 
-			// Two identical deterministic panels; one runs production, one the oracle.
 			seed := make([]float32, tc.N*tc.I)
 			up := make([]float32, tc.N*tc.I)
 			for i := range seed {
@@ -107,15 +90,12 @@ func TestBatchedGatedMLPApplyInPlaceParity(t *testing.T) {
 					t.Fatalf("gate[%d] bits=%#x legacy=%#x", i, math.Float32bits(prodG[i]), math.Float32bits(legacyG[i]))
 				}
 			}
-			// The bias add intentionally rewrites U in place (pre-existing design), so the
-			// migration must reproduce the legacy U bit-for-bit, not restore the seed.
 			for i := range prodU {
 				if math.Float32bits(prodU[i]) != math.Float32bits(legacyU[i]) {
 					t.Fatalf("up[%d] bits=%#x legacy=%#x", i, math.Float32bits(prodU[i]), math.Float32bits(legacyU[i]))
 				}
 			}
 			if !tc.withBias {
-				// Bias-free: the panel must be byte-identical to the input the caller passed.
 				for i := range up {
 					if math.Float32bits(prodU[i]) != math.Float32bits(up[i]) {
 						t.Fatalf("bias-free up[%d] mutated: bits=%#x want=%#x", i, math.Float32bits(prodU[i]), math.Float32bits(up[i]))
@@ -126,10 +106,6 @@ func TestBatchedGatedMLPApplyInPlaceParity(t *testing.T) {
 	}
 }
 
-// TestBatchedGatedMLPPanelsZeroRowNoOp preserves the pre-refactor empty-panel
-// behavior: a zero-row panel does not panic and does not touch the slices. The
-// shared ffn.ApplyInPlace refuses an empty row, so the migration must retain the
-// early no-op rather than call into it.
 func TestBatchedGatedMLPPanelsZeroRowNoOp(t *testing.T) {
 	cfg := Config{
 		HiddenSize: 4, NumLayers: 1, NumHeads: 2, NumKVHeads: 1, HeadDim: 2,

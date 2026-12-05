@@ -4,38 +4,14 @@ import (
 	"fmt"
 )
 
-// moe_hot_expert_split.go: model-agnostic per-pick split routing for host-placed MoE layers
-// that have hot experts pinned in VRAM. Gated by static placement; the hot set is empty unless
-// residency sizing pinned something.
-//
-// Contract. The routed sum of one layer is out = ((0 + w_0*y_0) + w_1*y_1) + ... in pick order,
-// where y_k is the unweighted down projection of pick k and every product and sum is a float32
-// operation (v41HybridAccumulate). Each y_k is a pure function of (layer, expert, q8 hidden row),
-// so it is the same whichever side computes it. The split therefore keeps the pick order and only
-// changes WHERE each y_k is computed:
-//
-//   - a hot (VRAM-resident) pick is evaluated on the device as a one-pick row (rows=n_hot, K=1,
-//     weight 1): the device's ordered combine of one term returns y_k exactly, and the host applies
-//     the pick weight itself, in pick order;
-//   - every other pick is evaluated by the host q8 kernel on the single q8 hidden row.
-//
-// The device and host halves run concurrently; the combine waits for both and then runs in pick
-// order. Padding picks (negative expert id) contribute nothing and are skipped; adding a zero term
-// to a +0 accumulator is exact, so skipping them does not change the sum.
-
 // moeHotSplitStats counts one split call.
 type moeHotSplitStats struct {
 	Device int
 	Host   int
 }
 
-// moeHotDeviceHook reports whether (layer, expert) is VRAM-resident for the hot set. nil means no
-// expert is resident.
 type moeHotDeviceHook func(layer, expert int) bool
 
-// moeHotSplitLayerRouted computes the routed sum of one host-placed layer with hot experts split
-// between the device dispatcher dev and the host kernel kern. With dev nil or resident nil every
-// pick goes to the host, and the result equals V41HybridHostLayerRouted bit for bit.
 func moeHotSplitLayerRouted(kern v41HostQ8ExpertKernel, dev v41DeviceQ8Dispatcher, resident moeHotDeviceHook,
 	layer int, picks []v41HybridPick, hidden []float32, dim int) ([]float32, moeHotSplitStats, error) {
 	var st moeHotSplitStats
@@ -136,8 +112,6 @@ func moeHotSplitLayerRouted(kern v41HostQ8ExpertKernel, dev v41DeviceQ8Dispatche
 	return out, st, nil
 }
 
-// moeHotResidentSet is the pinned (layer, expert) set of the hot-expert residency. It is built
-// once at install and read by every decode call, so it is immutable after construction.
 type moeHotResidentSet struct {
 	pinned map[[2]int]bool
 	// perLayer counts pinned experts per layer; a layer with none takes the plain host route.
@@ -176,9 +150,6 @@ func (s *moeHotResidentSet) size() int {
 	return len(s.pinned)
 }
 
-// bindMoEHotDevice installs the device dispatcher for pinned hot experts. A nil dispatcher clears
-// it, and every host layer then takes the plain host route. The write is serialized with the
-// decode read through the state's hotMu.
 func (m *Model) bindMoEHotDevice(d v41DeviceQ8Dispatcher) {
 	if m == nil || m.v41Hybrid == nil {
 		return
@@ -189,8 +160,6 @@ func (m *Model) bindMoEHotDevice(d v41DeviceQ8Dispatcher) {
 	hs.hotDev = d
 }
 
-// moeHotDispatcherFor returns the hot device dispatcher and the resident set for one decode call.
-// Both are read under hotMu so a bind between two calls cannot tear the pair.
 func (hs *v41HybridServeState) moeHotDispatcherFor() (v41DeviceQ8Dispatcher, *moeHotResidentSet) {
 	hs.hotMu.Lock()
 	defer hs.hotMu.Unlock()

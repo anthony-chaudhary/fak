@@ -5,11 +5,6 @@ import (
 )
 
 func TestQwen35PreallocatedStateBankWitness(t *testing.T) {
-	// First witness requirements (#9956):
-	// 1. Preallocate request-indexed GDN state bank at warmup
-	// 2. Two active sessions keep stable unit identities across alternating decode steps
-	// 3. Release one session unit and verify only that unit is reused
-	// 4. Exactly zero state-buffer allocations after bank warmup
 
 	cfg := Config{
 		ModelType:           "qwen3_5_text",
@@ -36,7 +31,6 @@ func TestQwen35PreallocatedStateBankWitness(t *testing.T) {
 		t.Fatalf("expected 0 runtime allocations, got %d", initialReceipt.RuntimeAllocations)
 	}
 
-	// 2. Acquire two active sessions
 	u0, layers0, err := bank.Acquire()
 	if err != nil || u0 != 0 {
 		t.Fatalf("acquire session 0: got unit %d, err %v", u0, err)
@@ -61,7 +55,6 @@ func TestQwen35PreallocatedStateBankWitness(t *testing.T) {
 		}
 	}
 
-	// 3. Release session 0 (unit 0)
 	if err := bank.Release(u0); err != nil {
 		t.Fatalf("release u0 failed: %v", err)
 	}
@@ -79,7 +72,6 @@ func TestQwen35PreallocatedStateBankWitness(t *testing.T) {
 		t.Fatalf("reused unit 0 buffer not zeroed: %v", layersReused[0].ConvBuffer[0])
 	}
 
-	// 4. Verify ZERO runtime allocations
 	finalReceipt := bank.Receipt()
 	if finalReceipt.RuntimeAllocations != 0 {
 		t.Fatalf("runtime allocations after warmup = %d, want 0", finalReceipt.RuntimeAllocations)

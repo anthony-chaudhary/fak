@@ -8,15 +8,11 @@ import (
 
 var errV41DeviceOnlyHostOp = errors.New("model: V4.1 forward op runs on host under device-only policy")
 
-// v41HostOp is one V4.1 forward op with no device dispatch yet. site names the
-// host function that computes it, so a refusal points at the next slice.
 type v41HostOp struct {
 	name string
 	site string
 }
 
-// v41DeviceOnlyHostOpError names V4.1 host work that blocks device-only
-// admission: static inventory, then session prerequisites and unbound seams.
 type v41DeviceOnlyHostOpError struct {
 	ops []v41HostOp
 }
@@ -34,9 +30,6 @@ func (e *v41DeviceOnlyHostOpError) Error() string {
 
 func (e *v41DeviceOnlyHostOpError) Is(target error) bool { return target == errV41DeviceOnlyHostOp }
 
-// v41DeviceOnlyHostOps is the closed inventory the device-only gate refuses on.
-// Remove an entry only in the change that moves that op onto the device seam;
-// an empty inventory is the V4.1 admission condition.
 var v41DeviceOnlyHostOps = []v41HostOp{}
 
 func v41DeviceOnlyRefusal() error {

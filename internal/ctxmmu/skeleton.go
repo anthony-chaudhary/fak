@@ -9,11 +9,6 @@ import (
 	"go/token"
 )
 
-// SkeletonizeGo parses Go source code and produces a lightweight structural
-// skeleton: function and method bodies are elided into empty blocks while
-// package declarations, imports, type definitions, interface methods,
-// signatures, parameter types, return types, global constants/variables,
-// and docstrings are preserved.
 func SkeletonizeGo(src []byte) ([]byte, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "", src, parser.ParseComments)
@@ -39,8 +34,6 @@ func SkeletonizeGo(src []byte) ([]byte, error) {
 		}
 	}
 
-	// Filter out comments originating inside elided function bodies,
-	// while preserving package, type, field, global, and function doc comments.
 	if len(elidedSpans) > 0 {
 		var kept []*ast.CommentGroup
 		for _, cg := range file.Comments {

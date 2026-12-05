@@ -22,7 +22,6 @@ func TestQwen35HeadlessPrefixAdmission(t *testing.T) {
 	newSession := func(t *testing.T, path string, capBytes int64) (*Session, *sequencePrefillBackend) {
 		t.Helper()
 		m := NewSynthetic(qwen35HybridTestCfg())
-		// An untied name makes staging the output distinguishable from the input.
 		m.manifest["lm_head.weight"] = m.manifest["model.embed_tokens.weight"]
 		base := newSequencePrefillBackend(m)
 		capped := &cappedSequencePrefillBackend{sequencePrefillBackend: base, maxBufferBytes: capBytes}
@@ -71,7 +70,6 @@ func TestQwen35HeadlessPrefixAdmission(t *testing.T) {
 	})
 	t.Run("all_logits_builder_keeps_head", func(t *testing.T) {
 		s, _ := newSession(t, headless, 0)
-		// The verifier sets NeedAllLogits after this existing builder returns.
 		r := s.qwen35SequencePrefillRequest([]int{3, 7}, false)
 		r.NeedAllLogits = true
 		if r.Output.Buf() == nil || r.NeedLogits {

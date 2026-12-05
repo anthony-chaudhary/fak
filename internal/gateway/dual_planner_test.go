@@ -1,11 +1,5 @@
 package gateway
 
-// dual_planner_test.go — the small-local-model-ALONGSIDE-API seam (dual_planner.go).
-// The contract under test: in dual mode the proxy side is the DEFAULT (an omitted or
-// API model id is byte-for-byte the proxy-only path — including the Anthropic
-// byte-preserving passthrough), while a request naming the local model id (or the
-// literal "local") decodes in-kernel and must NEVER ride raw bytes upstream.
-
 import (
 	"context"
 	"encoding/json"
@@ -19,7 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/tokenizer"
 )
 
-// dualSide is a minimal recording planner standing in for one side of the split.
 type dualSide struct {
 	id    string
 	calls int
@@ -32,7 +25,6 @@ func (p *dualSide) Complete(_ context.Context, _ []agent.Message, _ []agent.Tool
 
 func (p *dualSide) Model() string { return p.id }
 
-// dualStreamSide additionally implements the StreamingPlanner seam.
 type dualStreamSide struct {
 	dualSide
 	streamCalls int
@@ -106,7 +98,6 @@ func TestNewDualPlannerValidates(t *testing.T) {
 	if _, err := NewDualPlanner(&dualSide{id: "p"}, nil, "l"); err == nil {
 		t.Error("nil local must be refused")
 	}
-	// An empty local id defaults to "local" rather than capturing omitted-model requests.
 	d, err := NewDualPlanner(&dualSide{id: "p"}, &dualSide{id: ""}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -119,9 +110,6 @@ func TestNewDualPlannerValidates(t *testing.T) {
 	}
 }
 
-// The dual planner advertises the planner-seam stream when either side can stream, and
-// EMULATES for a picked side that cannot (one final fragment) — the gateway never has
-// to unwind a streaming path it committed to before knowing the requested model.
 func TestDualPlannerStreamEmulation(t *testing.T) {
 	proxy := &dualStreamSide{dualSide: dualSide{id: "api-model"}}
 	local := &dualSide{id: "tiny-local"} // NOT a StreamingPlanner (like InKernelPlanner)
@@ -133,7 +121,6 @@ func TestDualPlannerStreamEmulation(t *testing.T) {
 		t.Fatal("StreamingSupported() = false, want true when the proxy side streams")
 	}
 
-	// API-bound request: delegated to the proxy's live stream.
 	var got []string
 	sink := func(delta string) error { got = append(got, delta); return nil }
 	if _, err := d.CompleteStream(context.Background(), sink, nil, nil, agent.WithModel("api-model")); err != nil {
@@ -143,7 +130,6 @@ func TestDualPlannerStreamEmulation(t *testing.T) {
 		t.Errorf("API-bound stream: streamCalls=%d deltas=%v, want the proxy's live stream", proxy.streamCalls, got)
 	}
 
-	// Local-bound request: the non-streaming side is emulated as one final fragment.
 	got = nil
 	comp, err := d.CompleteStream(context.Background(), sink, nil, nil, agent.WithModel("tiny-local"))
 	if err != nil {
@@ -156,7 +142,6 @@ func TestDualPlannerStreamEmulation(t *testing.T) {
 		t.Errorf("local-bound stream: deltas=%v comp=%q, want the buffered content as one fragment", got, comp.Message.Content)
 	}
 
-	// Neither side streams → the planner seam reports no stream (buffered path).
 	nostream, err := NewDualPlanner(&dualSide{id: "p"}, &dualSide{id: "l"}, "l")
 	if err != nil {
 		t.Fatal(err)
@@ -166,10 +151,6 @@ func TestDualPlannerStreamEmulation(t *testing.T) {
 	}
 }
 
-// Per-request passthrough: in dual mode an API-bound request keeps the Anthropic
-// byte-preserving passthrough (prompt-cache preservation), while a request addressed
-// to the LOCAL model must not be a passthrough — its bytes decode in-kernel and never
-// reach the remote API.
 func TestAnthropicPassthroughForDualMode(t *testing.T) {
 	proxy := &agent.HTTPPlanner{Provider: agent.ProviderAnthropic}
 	local := &dualSide{id: "tiny-local"}
@@ -195,7 +176,6 @@ func TestAnthropicPassthroughForDualMode(t *testing.T) {
 		t.Error("the literal \"local\" alias must NOT be a passthrough")
 	}
 
-	// The unwrap helper feeds the passthrough relay + retry observability seams.
 	if unwrapHTTPPlanner(d) != proxy {
 		t.Error("unwrapHTTPPlanner(dual) must expose the proxy side")
 	}
@@ -204,10 +184,6 @@ func TestAnthropicPassthroughForDualMode(t *testing.T) {
 	}
 }
 
-// New()-level wiring: a live proxy AND a loaded in-kernel model+tokenizer in one
-// Config selects the dual planner (historically the proxy silently won and the loaded
-// weights were dead), /healthz reports planner:"dual", and /v1/models advertises BOTH
-// ids so an OpenAI-wire client can discover the local side.
 func TestNewSelectsDualPlannerAndAdvertisesBothModels(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})

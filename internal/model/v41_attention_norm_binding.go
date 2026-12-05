@@ -6,9 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/stepobs"
 )
 
-// v41AttentionNormBinding keeps both ordinary attention-input norm edges with
-// their optional canonical owner. Replacing either edge discards panel authority;
-// copying a binding preserves identity without granting a new lifetime.
 type v41AttentionNormBinding struct {
 	normalize v41AttentionInputNormFunc
 	publish   v41BF16BoundaryFunc
@@ -75,10 +72,6 @@ func (s *v41ProjScratch) attentionBF16Func() v41BF16BoundaryFunc {
 	return s.attentionNormBinding.publishFunc()
 }
 
-// coldPanel selects only a live canonical resident cold-forward binding. Input
-// refusal is decided before any effect and keeps the original scalar row order.
-// Within a selected chunk, numerical checks and output publications retain that
-// order; physical dispatch and cleanup timing intentionally become chunk-local.
 func (b *v41AttentionNormBinding) coldPanel(m *Model, st *v41ForwardState, scratch *v41ProjScratch, resident *v41MHCResident, layer int, input [][]float32, eps float32) ([][]float32, bool, error) {
 	if scratch != nil {
 		scratch.attentionInputPanel = nil
@@ -109,10 +102,6 @@ func (b *v41AttentionNormBinding) coldPanel(m *Model, st *v41ForwardState, scrat
 			return nil, false, nil
 		}
 	}
-	// A loan is eligible only before any normalized storage exists. Canonical
-	// Read returns fresh storage; canonical publication/upload neither exposes
-	// nor retains it. Unknown observers, clocks and replacement callbacks retain
-	// the snapshot path. Pointer equality checks identity, not ownership.
 	loan := b.newInputPanel(m, st, scratch, layer, width, len(input))
 	output := make([][]float32, len(input))
 	for lo := 0; lo < len(input); lo += v41ProjPanelRowChunk {
@@ -158,9 +147,6 @@ func (b *v41AttentionNormBinding) coldPanel(m *Model, st *v41ForwardState, scrat
 			output[row] = values[start : start+width : start+width]
 		}
 	}
-	// Publish only after the complete norm panel succeeds. This scratch belongs
-	// to forwardV41's stack-local continuation; neither chunks nor row headers
-	// enter Session state before QKV has consumed both projections.
 	if loan != nil && loan.valid(scratch) && loan.matches(layer, width, output) {
 		scratch.attentionInputPanel = loan
 	}
@@ -179,9 +165,6 @@ func (n *v41BoundAttentionNorm) failBinding() (cause error) {
 	return cause
 }
 
-// v41ReleaseNormPanelTensors attempts every chunk free before a publication can
-// retire the owner. Deferred frees also drain on Goexit. Completion is separate
-// from recover's payload, since legacy panic(nil) carries no nonnil value.
 func v41ReleaseNormPanelTensors(backend compute.Backend, owned *[]compute.Tensor, cause *error, completed *bool) {
 	primary := recover()
 	interrupted := !*completed
@@ -221,10 +204,6 @@ func v41ReleaseNormPanelTensors(backend compute.Backend, owned *[]compute.Tensor
 	}
 }
 
-// v41AttentionInputPanel is a private synchronous loan from coldPanel to QKV.
-// It is not a generic slice-admission API: only the canonical producer mints it,
-// before its fresh rows can escape. The forward remains exclusive and its
-// configuration, adapters and callback bindings remain immutable until return.
 type v41AttentionInputPanel struct {
 	owner              *Session
 	model              *Model
@@ -269,9 +248,6 @@ func (p *v41AttentionInputPanel) valid(scratch *v41ProjScratch) bool {
 	return p != nil && compute.V41HostInputBorrowSafe(p.backend) && p.scopeValid(scratch)
 }
 
-// scopeValid alone grants no borrow authority; valid also requires the sealed
-// exact backend. Keeping the metadata predicate separate permits CPU-only
-// regression checks without forging a canonical device backend.
 func (p *v41AttentionInputPanel) scopeValid(scratch *v41ProjScratch) bool {
 	if p == nil || p.owner == nil || p.model == nil || scratch == nil || p.state == nil ||
 		p.norm == nil || p.norm.native == nil || p.route == nil || p.query == nil || p.gather == nil || p.publication == nil ||
@@ -306,8 +282,6 @@ func (p *v41AttentionInputPanel) scopeValid(scratch *v41ProjScratch) bool {
 	if !member {
 		return false
 	}
-	// The normal ledger is harmless. An injected clock is a callback and may
-	// mutate captured rows, so it must keep the original snapshot semantics.
 	if ledger := v41ExpertFaultLedgerOf(m, false); ledger != nil {
 		ledger.mu.Lock()
 		custom := ledger.nowNanos != nil
@@ -319,10 +293,6 @@ func (p *v41AttentionInputPanel) scopeValid(scratch *v41ProjScratch) bool {
 	return true
 }
 
-// v41AttentionInputRun binds a cold forward's temporary state to the live
-// Session source that minted it. It is never snapshot or continuation data.
-// Keeping both endpoints and the live token prevents copied/stale run states
-// from acquiring authority merely by carrying the same callback owner.
 type v41AttentionInputRun struct {
 	owner       *Session
 	source, run *v41ForwardState

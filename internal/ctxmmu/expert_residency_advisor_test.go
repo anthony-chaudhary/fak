@@ -4,11 +4,8 @@ import (
 	"testing"
 )
 
-// fakeAdvisor is an ExpertResidencyAdvisor with a controllable band and recorded membership calls,
-// so the policy's seam behavior is testable without importing internal/model.
 type fakeAdvisor struct {
-	heat map[expertResidencyKey]float64
-	// margin reproduces the learner's band: admit iff ch > v + v*margin + abs.
+	heat   map[expertResidencyKey]float64
 	margin float64
 	abs    float64
 	hotSet []ExpertAccess
@@ -56,9 +53,6 @@ func (a *fakeAdvisor) ClearResident(layer, expert int) {
 	a.clears = append(a.clears, expertResidencyKey{layer, expert})
 }
 
-// TestAdvisorGateBypassesLukewarmChallenger witnesses decision 1: inside the displacement band a
-// cold decode touch that would evict a resident is BYPASSED — served from backing, not made
-// resident, no hot eviction, counted in DecodeBypasses.
 func TestAdvisorGateBypassesLukewarmChallenger(t *testing.T) {
 	backing := &countingBacking{bytes: 100}
 	ad := newFakeAdvisor(0.25, 4)
@@ -68,14 +62,12 @@ func TestAdvisorGateBypassesLukewarmChallenger(t *testing.T) {
 		t.Fatalf("NewExpertResidencyPolicyWithAdvisor: %v", err)
 	}
 
-	// Seed two residents (the ring is now full); each carries heat 10 on the advisor side.
 	for e := 0; e < 2; e++ {
 		if _, ok := p.Decode(0, e); !ok {
 			t.Fatalf("seed decode expert %d missed", e)
 		}
 		ad.heat[expertResidencyKey{0, e}] = 10
 	}
-	// The challenger clears nothing: heat 14 against victim heat 10 needs > 10+2.5+4 = 16.5.
 	ad.heat[expertResidencyKey{0, 9}] = 14
 	d, ok := p.Decode(0, 9)
 	if !ok || d.Expert != 9 {
@@ -97,14 +89,11 @@ func TestAdvisorGateBypassesLukewarmChallenger(t *testing.T) {
 	if got := p.Tier(0, 0); got != TierResident {
 		t.Fatalf("incumbent tier=%q after bypass, want resident", got)
 	}
-	// Two seed loads plus exactly one load for the bypassed serve.
 	if backing.loads != 3 {
 		t.Fatalf("backing loads=%d, want 3 (two seeds + the bypassed serve)", backing.loads)
 	}
 }
 
-// TestAdvisorGateAdmitsClearChallenger witnesses the other arm of decision 1: past the band the
-// newcomer IS admitted, displacing the LRU victim, and the membership sync reaches the advisor.
 func TestAdvisorGateAdmitsClearChallenger(t *testing.T) {
 	backing := &countingBacking{bytes: 100}
 	ad := newFakeAdvisor(0.25, 4)
@@ -119,7 +108,6 @@ func TestAdvisorGateAdmitsClearChallenger(t *testing.T) {
 		}
 		ad.heat[expertResidencyKey{0, e}] = 10
 	}
-	// Challenger heat 20 > 10 + 2.5 + 4 = 16.5: it clears the band and displaces the LRU victim.
 	ad.heat[expertResidencyKey{0, 9}] = 20
 	if _, ok := p.Decode(0, 9); !ok {
 		t.Fatal("clear challenger missed")
@@ -137,8 +125,6 @@ func TestAdvisorGateAdmitsClearChallenger(t *testing.T) {
 	if got := p.Tier(0, 9); got != TierResident {
 		t.Fatalf("admitted challenger tier=%q, want resident", got)
 	}
-	// Membership sync: the seed inserts marked both incumbents, the admission marked the
-	// challenger and cleared exactly one evicted victim.
 	var marked int
 	for _, k := range ad.marks {
 		if k == (expertResidencyKey{0, 9}) {
@@ -153,8 +139,6 @@ func TestAdvisorGateAdmitsClearChallenger(t *testing.T) {
 	}
 }
 
-// TestAdvisorWarmStartSeedsLearnedHotSet witnesses the warm-start half of the seam: the advisor's
-// committed hot-set seeds the resident ring, loading each descriptor from backing exactly once.
 func TestAdvisorWarmStartSeedsLearnedHotSet(t *testing.T) {
 	backing := &countingBacking{bytes: 100}
 	ad := newFakeAdvisor(0.25, 4)
@@ -175,7 +159,6 @@ func TestAdvisorWarmStartSeedsLearnedHotSet(t *testing.T) {
 			t.Fatalf("seeded expert (0,%d) tier=%q, want resident", e, got)
 		}
 	}
-	// A second call seeds nothing new: the units are already resident.
 	if seeded := p.WarmStartFromAdvisor(); seeded != 0 {
 		t.Fatalf("repeat warm start seeded %d experts, want 0", seeded)
 	}
@@ -184,8 +167,6 @@ func TestAdvisorWarmStartSeedsLearnedHotSet(t *testing.T) {
 	}
 }
 
-// TestAdvisorWarmStartStopsAtBudget pins the fit-stop rule: seeding halts at the budget rather
-// than evicting an already-seeded hotter unit.
 func TestAdvisorWarmStartStopsAtBudget(t *testing.T) {
 	backing := &countingBacking{bytes: 100}
 	ad := newFakeAdvisor(0.25, 4)
@@ -203,9 +184,6 @@ func TestAdvisorWarmStartStopsAtBudget(t *testing.T) {
 	}
 }
 
-// TestAdvisorNilKeepsPlainLRU witnesses the default-off contract: a nil advisor leaves every
-// decision byte-for-byte plain LRU — admissions always happen, DecodeBypasses stays 0, and
-// WarmStartFromAdvisor seeds nothing.
 func TestAdvisorNilKeepsPlainLRU(t *testing.T) {
 	backing := &countingBacking{bytes: 100}
 	p, err := NewExpertResidencyPolicyWithAdvisor(
@@ -213,7 +191,6 @@ func TestAdvisorNilKeepsPlainLRU(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewExpertResidencyPolicyWithAdvisor(nil): %v", err)
 	}
-	// Three 100-byte decodes into a 200-byte ring: the third evicts the first, no gate in between.
 	for e := 0; e < 3; e++ {
 		if _, ok := p.Decode(0, e); !ok {
 			t.Fatalf("decode expert %d missed", e)
@@ -234,8 +211,6 @@ func TestAdvisorNilKeepsPlainLRU(t *testing.T) {
 	}
 }
 
-// TestSizeTransientRing pins the sizing arithmetic: observed breadth minus the committed hot set,
-// priced at the average expert bytes, clamped to the cap, degenerate inputs yield zero.
 func TestSizeTransientRing(t *testing.T) {
 	cases := []struct {
 		name     string

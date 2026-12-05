@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// The boot's page-cache residency reaches /debug/vars startup.model_load.page_cache
-// with its startup case, a cold zero stays visible, and an unmeasured boot omits it.
 // fak-test:runtime fast est=10ms lane=default
 func TestModelLoadResidencyDebugVars(t *testing.T) {
 	wire := func(p *ModelLoadProfile) map[string]any {

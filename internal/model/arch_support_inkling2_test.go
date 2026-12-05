@@ -11,7 +11,6 @@ import (
 func TestInkling2LoopRefuseBackendAdmitsCUDAAndMetal(t *testing.T) {
 	admitted := []string{"cuda"}
 	refused := map[string]string{"": "cpu", "cpu": "cpu", "vulkan": "vulkan", "rocm": "rocm", "Metal": "Metal"}
-	// only a build that links the native target admits metal
 	if inkling2MetalLinked {
 		admitted = append(admitted, "metal")
 	} else {
@@ -46,8 +45,6 @@ func TestInkling2LoopGenericArchSupportStillRefuses(t *testing.T) {
 	}
 }
 
-// The safetensors path keeps refusing inkling2_loop, still as the typed
-// execution refusal, but now names the GGUF aliases that do run.
 func TestArchSupportInkling2SafetensorsRefusalPointsAtGGUFAliases(t *testing.T) {
 	data, err := os.ReadFile(inkling2MiniConfigPath)
 	if err != nil {

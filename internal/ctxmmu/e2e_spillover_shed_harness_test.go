@@ -182,7 +182,6 @@ func TestE2EPageOutBackendIDPreserved(t *testing.T) {
 				t.Fatalf("ReFault returned mismatched bytes (len %d vs %d)", len(gotBytes), len(verboseBody))
 			}
 
-			// Fail closed when custom backend reports corruption (must not silently fall back).
 			backend.mu.Lock()
 			backend.corruptErr = fmt.Errorf("corrupt blob payload on %s", customBackendID)
 			backend.mu.Unlock()
@@ -205,14 +204,12 @@ func TestE2EPageOutBackendIDPreserved(t *testing.T) {
 		lateEnvBackend := newRecordingPageOutBackend()
 		abi.RegisterPageOutBackend(lateEnvID, lateEnvBackend)
 
-		// Construct MMU while FAK_PAGEOUT_BACKEND is temporarily reset to default ("blob").
 		t.Setenv("FAK_PAGEOUT_BACKEND", "")
 		mmu := ctxmmu.New()
 		if got := mmu.PageOutBackendID(); got != "blob" {
 			t.Fatalf("initial MMU.PageOutBackendID() = %q, want \"blob\"", got)
 		}
 
-		// Case A: CompactorConfig.PageOutBackendID overrides MMU default in both pageOutToCAS & ReFault.
 		compOverride := ctxmmu.NewCompactorWithMMU(ctxmmu.CompactorConfig{
 			WindowSizeK:            1,
 			VerboseThresholdBytes:  256,
@@ -241,7 +238,6 @@ func TestE2EPageOutBackendIDPreserved(t *testing.T) {
 			t.Fatalf("ReFault(override) mismatch: err=%v pageIn=%d", err, overrideBackend.pageInCalls)
 		}
 
-		// Case B: FAK_PAGEOUT_BACKEND changed after MMU creation also overrides MMU default symmetrically.
 		t.Setenv("FAK_PAGEOUT_BACKEND", lateEnvID)
 		compLateEnv := ctxmmu.NewCompactorWithMMU(ctxmmu.CompactorConfig{
 			WindowSizeK:            1,
@@ -370,7 +366,6 @@ func TestE2EPrefixPreservationAndMiddleOutShedding(t *testing.T) {
 			t.Fatalf("expected turn 1 tombstone CAS ref")
 		}
 
-		// Corrupt on-disk blob and ensure ReFault fails closed (ignores any in-memory fixture fallback).
 		corruptBlobFileOnDisk(t, blobDir, midRef)
 		for i := range afterPages {
 			if afterPages[i].Tombstone.Active && afterPages[i].TurnIndex == 1 {
@@ -434,8 +429,6 @@ func TestE2EPrefixPreservationAndMiddleOutShedding(t *testing.T) {
 			t.Fatalf("HostRAMBytes() = %d exceeded HostMaxRAMBytes() = %d", vc.HostRAMBytes(), vc.HostMaxRAMBytes())
 		}
 
-		// Project under tight token budget: middle tool outputs shed to digest cards,
-		// immutable prefix stays byte-identical, negative finding and recent turns stay resident.
 		unconstrained := vc.ProjectView(0)
 		tightBudget := unconstrained.TotalTokens / 2
 		proj, err := vc.SpillMiddleOutUnderBudget(tightBudget)
@@ -461,7 +454,6 @@ func TestE2EPrefixPreservationAndMiddleOutShedding(t *testing.T) {
 			t.Fatalf("NVMeSpilledCount() = %d, want >= 6", vc.NVMeSpilledCount())
 		}
 
-		// Cold digest was evicted from RAM CAS -> PageIn faults it back from blobfs on demand.
 		gotCold, err := vc.PageIn(coldDigest)
 		if err != nil {
 			t.Fatalf("PageIn cold middle tool output: %v", err)
@@ -483,8 +475,6 @@ func TestE2ESingleNodeGPUHostRAMToNVMeSpilloverAndPolicies(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = store.Close() })
 
-		// Build a pool with 4 GPU physical blocks, fixed host RAM budget = 1 page bytes,
-		// forcing spilled pages beyond 1 page to cascade Host RAM -> blobfs NVMe.
 		probeCfg := ctxmmu.KVPoolConfig{
 			TokensPerPage:          4,
 			NumLayers:              2,
@@ -530,7 +520,6 @@ func TestE2ESingleNodeGPUHostRAMToNVMeSpilloverAndPolicies(t *testing.T) {
 			t.Fatalf("PhysicalBlocksAllocated() = %d, want 3", pool.PhysicalBlocksAllocated())
 		}
 
-		// Spill all 3 pages from GPU -> host RAM -> blobfs NVMe, reclaiming GPU VRAM.
 		for pageIdx := 0; pageIdx < 3; pageIdx++ {
 			if err := pool.SpillBlock("seq-cold", pageIdx); err != nil {
 				t.Fatalf("SpillBlock(page=%d): %v", pageIdx, err)
@@ -546,7 +535,6 @@ func TestE2ESingleNodeGPUHostRAMToNVMeSpilloverAndPolicies(t *testing.T) {
 			t.Fatalf("SwapNVMeCount() = %d, want 3", pool.SwapNVMeCount())
 		}
 
-		// Reading/writing spilled page fails cleanly with ErrBlockSwapped.
 		if _, _, err := pool.ReadTokenKV("seq-cold", 1, 0); !errors.Is(err, ctxmmu.ErrBlockSwapped) {
 			t.Fatalf("ReadTokenKV on spilled page = %v, want ErrBlockSwapped", err)
 		}
@@ -554,7 +542,6 @@ func TestE2ESingleNodeGPUHostRAMToNVMeSpilloverAndPolicies(t *testing.T) {
 			t.Fatalf("WriteTokenKV on spilled page = %v, want ErrBlockSwapped", err)
 		}
 
-		// Prove freed GPU capacity is usable for a hot concurrent sequence using all 4 GPU pages.
 		if _, err := pool.CreateSequence("seq-hot"); err != nil {
 			t.Fatalf("CreateSequence(seq-hot): %v", err)
 		}
@@ -568,7 +555,6 @@ func TestE2ESingleNodeGPUHostRAMToNVMeSpilloverAndPolicies(t *testing.T) {
 			t.Fatalf("ReleaseSequence(seq-hot): %v", err)
 		}
 
-		// Demand SwapInBlock of evicted-to-NVMe page 0 restores exact GPU K/V bytes.
 		if err := pool.SwapInBlock("seq-cold", 0); err != nil {
 			t.Fatalf("SwapInBlock(page=0): %v", err)
 		}
@@ -614,7 +600,6 @@ func TestE2ESingleNodeGPUHostRAMToNVMeSpilloverAndPolicies(t *testing.T) {
 			t.Fatalf("FlushSwapToNVMe got (%d, %v, nvme=%d), want (1, nil, 1)", flushed, err, wbPool.SwapNVMeCount())
 		}
 
-		// buffer_only + write_back resolves to write_through and releases transient host RAM after NVMe persist.
 		boDir := t.TempDir()
 		boStore, err := blobfs.New(boDir)
 		if err != nil {
@@ -693,7 +678,6 @@ func TestE2ESingleNodeGPUHostRAMToNVMeSpilloverAndPolicies(t *testing.T) {
 			t.Fatalf("Put asst-2: %v", err)
 		}
 
-		// RoleAssistant LRU ("asst-1") was evicted from RAM to blobfs while RoleSystem remained resident.
 		if !cache.ContainsID("sys-1") || cache.ContainsID("asst-1") {
 			t.Fatalf("expected sys-1 resident and asst-1 spilled out of RAM")
 		}
@@ -702,7 +686,6 @@ func TestE2ESingleNodeGPUHostRAMToNVMeSpilloverAndPolicies(t *testing.T) {
 			t.Fatalf("expected spilled prompt entries in blobfs, got %+v", sp)
 		}
 
-		// Demand Get transparently restores evicted assistant entry from blobfs with intact buffer bytes.
 		restored, ok := cache.Get([]int{10, 11, 12, 13, 14})
 		if !ok || restored == nil || restored.Buffer == nil {
 			t.Fatalf("expected demand Get of spilled assistant entry to succeed")
@@ -765,7 +748,6 @@ func TestE2EBlobfsRestartRecoveryChecksumAndFailClosedCorruption(t *testing.T) {
 		page1Digest := pool1.SwappedNVMeDigest("seq-persist", 0)
 		_ = store1.Close()
 
-		// Simulate process restart with fresh blobfs.Store and KVPool.
 		store2, err := blobfs.New(dir)
 		if err != nil {
 			t.Fatalf("blobfs.New(2): %v", err)
@@ -796,7 +778,6 @@ func TestE2EBlobfsRestartRecoveryChecksumAndFailClosedCorruption(t *testing.T) {
 			page1Digest = pool2.SwappedNVMeDigest("seq-persist", 0)
 		}
 
-		// Demand page-in page 1 cleanly from disk.
 		if err := pool2.SwapInBlock("seq-persist", 1); err != nil {
 			t.Fatalf("SwapInBlock(1) after restart: %v", err)
 		}
@@ -805,7 +786,6 @@ func TestE2EBlobfsRestartRecoveryChecksumAndFailClosedCorruption(t *testing.T) {
 			t.Fatalf("recovered page 1 K/V mismatch: err=%v", err)
 		}
 
-		// Fail-closed 1: checksum mismatch on demand SwapInBlock.
 		if !pool2.CorruptSwapChecksumForTest("seq-persist", 0) {
 			t.Fatalf("expected CorruptSwapChecksumForTest to locate page 0")
 		}
@@ -813,7 +793,6 @@ func TestE2EBlobfsRestartRecoveryChecksumAndFailClosedCorruption(t *testing.T) {
 			t.Fatalf("SwapInBlock after checksum tamper = %v, want ErrKVTransferChecksumMismatch", err)
 		}
 
-		// Fail-closed 2: on-disk blob byte corruption on restart recovery.
 		pool3, err := ctxmmu.NewKVPool(ctxmmu.KVPoolConfig{
 			TokensPerPage:          4,
 			NumLayers:              2,
@@ -835,7 +814,6 @@ func TestE2EBlobfsRestartRecoveryChecksumAndFailClosedCorruption(t *testing.T) {
 			t.Fatalf("SwapInBlock after on-disk corruption = %v, want ErrCorruptSpillover", err)
 		}
 
-		// Fail-closed 3: tampered KVTransferChecksum in manifest fails RecoverSequenceFromNVMe immediately.
 		pool4, _ := ctxmmu.NewKVPool(ctxmmu.KVPoolConfig{
 			TokensPerPage: 4, NumLayers: 1, NumKVHeads: 1, HeadDim: 8, TotalPages: 4,
 			DiskStore: store2, EnableTransferChecksum: true,
@@ -905,7 +883,6 @@ func TestE2EBlobfsRestartRecoveryChecksumAndFailClosedCorruption(t *testing.T) {
 			t.Fatalf("vc2.PageIn content mismatch")
 		}
 
-		// Reopen cleanly, corrupt on-disk tool blob, ensure PageIn fails closed.
 		corruptBlobFileOnDisk(t, dir, toolDigest)
 		vc3, err := ctxmmu.RecoverVirtualContextFromDisk(ctx, store2, snapDigest, ctxmmu.VirtualContextConfig{
 			EnableTransferChecksum: true,
@@ -967,7 +944,6 @@ func TestE2EBlobfsRestartRecoveryChecksumAndFailClosedCorruption(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RecoverVirtualContextFromDisk after middle-out shed: %v", err)
 		}
-		// Recovered PageIn must fault original tool output from blobfs, NOT digest card or ErrCorruptSpillover.
 		got, err := vc2.PageIn(midDigest)
 		if err != nil {
 			t.Fatalf("vc2.PageIn(midDigest) after restart: %v", err)
@@ -975,7 +951,6 @@ func TestE2EBlobfsRestartRecoveryChecksumAndFailClosedCorruption(t *testing.T) {
 		if !bytes.Equal(got, midToolBody) {
 			t.Fatalf("vc2.PageIn(midDigest) returned wrong bytes (len=%d want=%d)", len(got), len(midToolBody))
 		}
-		// Recovered projection still preserves prefix and digest card without bloating context.
 		proj2 := vc2.ProjectView(unconstrained.TotalTokens / 2)
 		if !bytes.Equal(proj2.PrefixBytes, proj1.PrefixBytes) {
 			t.Fatalf("prefix bytes diverged across middle-out shed restart recovery")
@@ -1027,7 +1002,6 @@ func TestE2EBlobfsRestartRecoveryChecksumAndFailClosedCorruption(t *testing.T) {
 			t.Fatalf("RestoreByID after restart: restored=%+v err=%v", restored, err)
 		}
 
-		// Corrupt persisted prompt entry blob (found via manifest) and verify RestoreByID fails closed.
 		c3, err := ctxmmu.RecoverTieredPromptCacheFromDisk(ctx, store2, cfg, manifestDigest)
 		if err != nil {
 			t.Fatalf("RecoverTieredPromptCacheFromDisk(c3): %v", err)

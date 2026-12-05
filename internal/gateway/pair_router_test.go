@@ -25,7 +25,6 @@ func TestPairRouter(t *testing.T) {
 		VRAMBytes: 64 << 30, FreeVRAMBytes: 64 << 30, Capabilities: []string{"kv"}, Load: 0.0,
 	})
 
-	// PreferLocal selects healthy local capability-matched device over remote.
 	plan, err := r.Select(PairRouteRequest{
 		RequiredCaps: []string{"fp8", "kv"},
 		MinVRAMBytes: 16 << 30,
@@ -38,7 +37,6 @@ func TestPairRouter(t *testing.T) {
 		t.Fatalf("PreferLocal plan=%+v, want gpu-local-busy", plan)
 	}
 
-	// Without PreferLocal, lowest-load healthy capability-matched device wins.
 	plan, err = r.Select(PairRouteRequest{
 		RequiredCaps: []string{"fp8", "kv"},
 		MinVRAMBytes: 16 << 30,
@@ -47,7 +45,6 @@ func TestPairRouter(t *testing.T) {
 		t.Fatalf("lowest-load plan=%+v err=%v, want gpu-remote", plan, err)
 	}
 
-	// Request larger than any single GPU (30 GiB) triggers cross-device split across the 2 healthy fp8 GPUs.
 	plan, err = r.Select(PairRouteRequest{
 		RequiredCaps: []string{"fp8", "kv"},
 		MinVRAMBytes: 30 << 30,
@@ -59,7 +56,6 @@ func TestPairRouter(t *testing.T) {
 		t.Fatalf("expected 2-stage cross-device split, got %+v", plan)
 	}
 
-	// Unsatisfiable capability returns ErrNoEligiblePairDevice.
 	if _, err := r.Select(PairRouteRequest{RequiredCaps: []string{"nvfp4"}}); !errors.Is(err, ErrNoEligiblePairDevice) {
 		t.Fatalf("missing cap err=%v, want ErrNoEligiblePairDevice", err)
 	}

@@ -7,19 +7,9 @@ import (
 	"math"
 )
 
-// twin (iq3xxsDequantSuperBlock, quant_iquant.go) stays as the reference and the non-AVX2
-// fallback; this drives the same math through the 8-lane iq3xxsGroupAVX2 kernel when the
-// load-path kernel); model cannot import ggufload (import cycle on the residentMatRows path,
-// per quant_iquant.go), so the kernel and its sign-mask precompute are duplicated here.
-// FAK_QKERNEL=scalar pins the scalar path (qtier resolves to tierScalar) for A/B measurement.
-
 //go:noescape
 func iq3xxsGroupAVX2(dst *float32, packed uint64, signMask *uint32, scale float32)
 
-// iq3xxsAVX2SignMasks[signs][lane] is 0x80000000 exactly when the scalar path would multiply
-// that lane by -1 (signs bit `lane` set), else 0 — so a single VXORPS applies the same sign
-// flip the scalar s1/s2 factors do. signs is a ksignsIQ2XS value: lanes 0..3 carry the g1
-// bytes' signs (scalar j), lanes 4..7 the g2 bytes' signs (scalar j+4).
 var iq3xxsAVX2SignMasks = initIQ3XXSAVX2SignMasks()
 
 func initIQ3XXSAVX2SignMasks() [256][8]uint32 {
@@ -34,9 +24,6 @@ func initIQ3XXSAVX2SignMasks() [256][8]uint32 {
 	return masks
 }
 
-// iq3xxsDequantSuperBlockArch dequantizes one IQ3_XXS super-block through the AVX2 kernel,
-// bit-identical to iq3xxsDequantSuperBlock. It returns false (so kQuantDequantSuperBlock falls
-// back to the scalar reference) when the resolved tier lacks AVX2.
 func iq3xxsDequantSuperBlockArch(dst []float32, blk []byte) bool {
 	if qtier < tierAVX2 {
 		return false
@@ -64,13 +51,6 @@ func init() {
 	iq2DequantSuperBlockArch = iq2DequantSuperBlockAVX2
 }
 
-// iq2DequantSuperBlockAVX2 reuses the existing eight-byte magnitude/scale/sign
-// kernel for the IQ2 family. Block indices/scales mirror the in-tree scalar
-//
-// For a finite f16 scale, every scaled magnitude remains finite in float32.
-// Moving a lane's sign flip after that multiplication preserves every bit,
-// including signed zero. Nonfinite scales retain the scalar path so NaN payload
-// and sign behavior is not changed by the SIMD multiply-then-XOR formulation.
 func iq2DequantSuperBlockAVX2(dst []float32, blk []byte, kind kQuantKind) bool {
 	if qtier < tierAVX2 || len(dst) != qkK {
 		return false
@@ -118,8 +98,6 @@ func iq2DequantSuperBlockAVX2(dst []float32, blk []byte, kind kQuantKind) bool {
 				grid = iq2SGrid[index]
 				signs = blk[2+qkK/8+group]
 			default:
-				// only the three IQ2 kinds above pass the outer guard; any other kind
-				// falls back to the scalar decoder instead of decoding with zeroed tables
 				return false
 			}
 			iq3xxsGroupAVX2(&dst[group*8], grid, &iq3xxsAVX2SignMasks[signs][0], db[l/2])

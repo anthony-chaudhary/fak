@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// Fused splits reject pre-existing output components, but a plain component
-// loaded after the split is an accepted overwrite. Preserve that ordering.
 // fak-test:runtime fast est=30ms lane=default
 func TestSafetensorsPreflightFusedCollisionMatchesLoadOrder(t *testing.T) {
 	cfg := Config{ModelType: "llama", NumLayers: 1, HiddenSize: 32, IntermediateSize: 64, NumHeads: 2, NumKVHeads: 1, HeadDim: 16}
@@ -84,8 +82,6 @@ func TestSafetensorsPreflightFusedCollisionMatchesLoadOrder(t *testing.T) {
 				t.Errorf("fused role error=%q, want conflict=%t", msg, tc.conflict)
 			}
 
-			// Exercise the actual per-shard named loader with one shared Q8 store,
-			// including the accepted later-plain-overwrite controls.
 			m := &Model{Cfg: cfg, manifest: map[string]tensorMeta{}, q8w: map[string]*q8Tensor{}}
 			var raw []byte
 			off := 0

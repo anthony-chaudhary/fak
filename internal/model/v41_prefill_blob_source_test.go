@@ -1,9 +1,5 @@
 package model
 
-// CPU witnesses for the tier-served raw blob source and the staging budget (v41_prefill_blob_source.go). No
-// device is used. The fixture is a GGUF-shaped byte image held by an expert checkpoint tier; the expected blob is
-// built from that image directly, never through the tier.
-
 import (
 	"bytes"
 	"fmt"
@@ -12,11 +8,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41TierFixtureProjs are the three routed projections in blob order: gate (w1), up (w3), down (w2).
 var v41TierFixtureProjs = [3]string{"gate_proj", "up_proj", "down_proj"}
 
-// v41TierFixture builds a GGUF-shaped image of L layers, each with gate, up and down fused [E, rows, cols] IQ2_XXS
-// tensors, indexes it in a tier, and returns the tier plus the fixture bytes per layer and projection.
 func v41TierFixture(t *testing.T, L, E, H, I int) (*ExpertCheckpointTier, [][3][]byte) {
 	t.Helper()
 	var data []byte
@@ -115,7 +108,6 @@ func TestV41PrefillBlobSourceStagingNeedAndFit(t *testing.T) {
 	}
 }
 
-// v41CapacityWireFake reports a probed device capacity, so the installer's budget check runs.
 type v41CapacityWireFake struct {
 	v41WireFake
 	total, free int64

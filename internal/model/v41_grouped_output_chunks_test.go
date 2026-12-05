@@ -50,7 +50,6 @@ func TestV41GroupedPanelChunks(t *testing.T) {
 	}
 }
 
-// Integration witness: requires the model package fixtures.
 // fak-test:runtime fast est=500ms lane=default
 func TestV41GroupedOutputWidenedChunkParity(t *testing.T) {
 	for _, tc := range []struct{ rows, chunks int }{{9, 1}, {15, 1}, {16, 1}, {31, 1}, {32, 1}, {63, 1}, {64, 1}, {65, 2}, {127, 2}, {256, 4}, {511, 8}} {
@@ -70,7 +69,6 @@ func TestV41GroupedOutputWidenedChunkParity(t *testing.T) {
 	}
 }
 
-// CPU-backed selected-operation failure/ownership witness, not hardware timing.
 // fak-test:runtime fast est=500ms lane=default
 func TestV41GroupedOutputTailSelectedFailure(t *testing.T) {
 	for _, fault := range []string{"tail_matmul", "readback", "publication-partial", "aliased-output", "record-input", "record-prior"} {
@@ -107,8 +105,6 @@ func TestV41GroupedOutputTailSelectedFailure(t *testing.T) {
 			if len(b.deferredPending) != 0 {
 				t.Fatalf("pending status records=%d", len(b.deferredPending))
 			}
-			// Selected failure clears the session memo; the model still owns
-			// immutable weights independently of the retired backend session.
 			weights := map[compute.Buffer]bool{}
 			resident := m.immutableDeviceWeights(b)
 			resident.mu.Lock()

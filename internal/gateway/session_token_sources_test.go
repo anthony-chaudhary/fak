@@ -17,7 +17,6 @@ func TestSessionTokenSources(t *testing.T) {
 	srv := newTestServer(t)
 	const trace = "trace-multi-source-live"
 
-	// 1. Simulate network turn observation (Turn 1, CallID "call-1")
 	turn := servedSessionTurn{
 		traceID:   trace,
 		turnIndex: 1,
@@ -33,8 +32,6 @@ func TestSessionTokenSources(t *testing.T) {
 	}
 	srv.debitServedSessionTurn(context.Background(), turn, netUsage, time.Second, nil)
 
-	// 2. Simulate overlapping transcript observation for Turn 1, CallID "call-1".
-	// Transcript has same turn/call but lower priority, with cache enrichment.
 	srv.IngestSessionTokenRecord(session.TokenRecord{
 		Source:        session.TokenSourceNativeTranscript,
 		SessionID:     trace,
@@ -50,7 +47,6 @@ func TestSessionTokenSources(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// 3. GET /v1/fak/session/{trace} should report total tokens from Network ground truth (150, not 300)
 	resp, err := http.Get(ts.URL + "/v1/fak/session/" + trace)
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +66,6 @@ func TestSessionTokenSources(t *testing.T) {
 		t.Fatalf("TokenUsage = %d, want 150", st.TokenUsage)
 	}
 
-	// 4. GET /v1/fak/session/{trace}/tokens should report merged totals and cache enrichment
 	respTokens, err := http.Get(ts.URL + "/v1/fak/session/" + trace + "/tokens")
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +91,6 @@ func TestSessionTokenSources(t *testing.T) {
 		t.Fatalf("CachedTokens = %d, want 25 (enriched from transcript)", tokenResp.CachedTokens)
 	}
 
-	// 5. Add turn 2 only present in transcript
 	srv.IngestSessionTokenRecord(session.TokenRecord{
 		Source:       session.TokenSourceNativeTranscript,
 		SessionID:    trace,
@@ -107,7 +101,6 @@ func TestSessionTokenSources(t *testing.T) {
 		TotalTokens:  120,
 	})
 
-	// Total across session should now be 150 + 120 = 270
 	promptTot, outputTot, totalTot, _, _, ok := srv.SessionTokenTotals(trace)
 	if !ok || totalTot != 270 {
 		t.Fatalf("SessionTokenTotals total = %d (ok=%v), want 270", totalTot, ok)
@@ -116,7 +109,6 @@ func TestSessionTokenSources(t *testing.T) {
 		t.Fatalf("prompt=%d, output=%d, want 180 and 90", promptTot, outputTot)
 	}
 
-	// GET /v1/fak/sessions verifies list reflects 270
 	listResp, err := http.Get(ts.URL + "/v1/fak/sessions")
 	if err != nil {
 		t.Fatal(err)
@@ -139,7 +131,6 @@ func TestSessionTokenSources(t *testing.T) {
 		t.Fatalf("session %q not found in list response", trace)
 	}
 
-	// 6. Isolation check: another session should not bleed into this one
 	const otherTrace = "trace-isolated-other"
 	srv.IngestSessionTokenRecord(session.TokenRecord{
 		Source:       session.TokenSourceNetwork,
@@ -163,7 +154,6 @@ func TestSessionUsageSourcePriority(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// 1. Post Fallback observation for Turn 1
 	bodyFallback, _ := json.Marshal(map[string]any{
 		"source":        "fallback",
 		"turn_index":    1,
@@ -190,7 +180,6 @@ func TestSessionUsageSourcePriority(t *testing.T) {
 		t.Fatalf("after fallback: TokensUsed = %d, want 200", st.TokensUsed)
 	}
 
-	// 2. Post Transcript observation for same Turn 1 (higher priority than Fallback)
 	bodyTranscript, _ := json.Marshal(map[string]any{
 		"source":        "transcript",
 		"turn_index":    1,
@@ -216,7 +205,6 @@ func TestSessionUsageSourcePriority(t *testing.T) {
 		t.Fatalf("after transcript: TokensUsed = %d, want 180", st.TokensUsed)
 	}
 
-	// 3. Post Stdout observation for same Turn 1 (higher priority than Transcript)
 	bodyStdout, _ := json.Marshal(map[string]any{
 		"source":        "stdout",
 		"turn_index":    1,
@@ -241,7 +229,6 @@ func TestSessionUsageSourcePriority(t *testing.T) {
 		t.Fatalf("after stdout: TokensUsed = %d, want 170", st.TokensUsed)
 	}
 
-	// 4. Post Network observation for same Turn 1 (highest priority)
 	bodyNetwork, _ := json.Marshal(map[string]any{
 		"source":        "network",
 		"turn_index":    1,
@@ -266,7 +253,6 @@ func TestSessionUsageSourcePriority(t *testing.T) {
 		t.Fatalf("after network: TokensUsed = %d, want 160", st.TokensUsed)
 	}
 
-	// 5. Post lower priority observation again: network should remain unchanged
 	resp, err = http.Post(ts.URL+"/v1/fak/session/"+trace+"/tokens", "application/json", bytes.NewReader(bodyTranscript))
 	if err != nil {
 		t.Fatal(err)
@@ -283,7 +269,6 @@ func TestSessionUsageSourcePriority(t *testing.T) {
 		t.Fatalf("after second transcript: TokensUsed = %d, want 160", st.TokensUsed)
 	}
 
-	// Check cached tokens were preserved/enriched
 	_, _, _, cached, _, ok := srv.SessionTokenTotals(trace)
 	if !ok || cached != 30 {
 		t.Fatalf("cached tokens = %d (ok=%v), want 30", cached, ok)

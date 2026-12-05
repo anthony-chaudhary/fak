@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// buildQ4KEmbeddingSplitModel returns a synthetic Qwen3.5-hybrid model whose token table
-// equals the dequantized rows of a packed Q4_K table. packed=true swaps the f32 table for
-// the packed one (the pinned Qwen3.8 Q4_K_M serve shape) and keeps an untied head on the
-// same bytes, so both variants compute the same function.
 func buildQ4KEmbeddingSplitModel(t *testing.T, packed bool) *Model {
 	t.Helper()
 	cfg := qwen35GraphTestCfg()
@@ -33,10 +29,6 @@ func buildQ4KEmbeddingSplitModel(t *testing.T, packed bool) *Model {
 	return m
 }
 
-// A device-backed Q4K session with a packed Q4_K token table and a dense GPU layer split must
-// decode exactly like the same model with the f32 table: the row is gathered on the host and
-// uploaded as layer 0's input, and the split reads the residual back before the host tail.
-//
 // fak-test:runtime fast est=2s
 func TestQ4KEmbeddingDeviceLayerSplitMatchesF32Embedding(t *testing.T) {
 	ref0, packed0 := buildQ4KEmbeddingSplitModel(t, false), buildQ4KEmbeddingSplitModel(t, true)
@@ -61,9 +53,6 @@ func TestQ4KEmbeddingDeviceLayerSplitMatchesF32Embedding(t *testing.T) {
 	}
 }
 
-// The device-split admission is Q4_K-only and device-only: every neighbouring shape keeps the
-// historical refusal.
-//
 // fak-test:runtime fast est=1s
 func TestQ4KEmbeddingDeviceLayerSplitGuardBoundaries(t *testing.T) {
 	m := buildQ4KEmbeddingSplitModel(t, true)

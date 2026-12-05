@@ -7,8 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// TestV41Q8KeysByLayerOrderAndShape pins the keysByLayer layout the residency bind reads: every
-// device layer lists 3 keys per expert, experts in order, gate/up/down within an expert.
 func TestV41Q8KeysByLayerOrderAndShape(t *testing.T) {
 	keyOf := func(l, e, p int) string { return fmt.Sprintf("l%d.e%d.p%d", l, e, p) }
 	got := v41Q8KeysByLayer([]int{3, 7}, 2, keyOf)
@@ -27,8 +25,6 @@ func TestV41Q8KeysByLayerOrderAndShape(t *testing.T) {
 	}
 }
 
-// TestV41Q8FormatOfAdmitsOnlyDecodedFormats maps the three device formats to their fmt codes and
-// refuses every other k-quant kind, so the device path never reads bytes the kernel cannot decode.
 func TestV41Q8FormatOfAdmitsOnlyDecodedFormats(t *testing.T) {
 	cases := []struct {
 		kind kQuantKind
@@ -50,9 +46,6 @@ func TestV41Q8FormatOfAdmitsOnlyDecodedFormats(t *testing.T) {
 	}
 }
 
-// TestV41Q8KeysFeedResidencyBindOnCPU is the CPU wiring check for the device binding. Keys come
-// from v41Q8KeysByLayer; a single non-resident projection of layer 1 skips that layer with the
-// counted unpinned reason, while fully pinned layer 0 takes the device dispatch.
 func TestV41Q8KeysFeedResidencyBindOnCPU(t *testing.T) {
 	const dim = 512
 	t.Setenv(V41StaticPlacementEnvVar, "1")
@@ -85,8 +78,6 @@ func TestV41Q8KeysFeedResidencyBindOnCPU(t *testing.T) {
 	}
 }
 
-// TestV41InstallDeviceQ8IsOffWithoutContractFlag checks the install hook is inert unless
-// FAK_V41_Q8_CONTRACT=1: no dispatcher is bound, and no ring or backend is touched.
 func TestV41InstallDeviceQ8IsOffWithoutContractFlag(t *testing.T) {
 	t.Setenv(V41Q8ContractEnvVar, "")
 	m := &Model{}
@@ -100,8 +91,6 @@ func TestV41InstallDeviceQ8IsOffWithoutContractFlag(t *testing.T) {
 	}
 }
 
-// TestV41InstallDeviceQ8FailsClosedWithoutRing checks that a contract-flagged install refuses to
-// bind when the device ring is missing, rather than leaving a device layer unpinned and unchecked.
 func TestV41InstallDeviceQ8FailsClosedWithoutRing(t *testing.T) {
 	t.Setenv(V41Q8ContractEnvVar, "1")
 	m := &Model{}
@@ -116,9 +105,6 @@ func TestV41InstallDeviceQ8FailsClosedWithoutRing(t *testing.T) {
 	}
 }
 
-// TestV41NewDeviceQ8BinderProductionWiring verifies that the V4.1 device q8 stager
-// path constructs a valid MoEExpertBinder with an ExpertRefillSource and releases it
-// cleanly via v41ReleaseDeviceQ8.
 func TestV41NewDeviceQ8BinderProductionWiring(t *testing.T) {
 	m := &Model{}
 	m.Cfg.HiddenSize = 512

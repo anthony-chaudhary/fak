@@ -9,26 +9,15 @@ import (
 	"sync"
 )
 
-// ExpertRouteTraceSchema names the JSONL routed-expert selection trace: one
-// ExpertRouteEvent per (token, layer) router decision, optionally preceded by a
-// header line carrying the same schema plus the routed geometry.
 const ExpertRouteTraceSchema = "fak.expert-route.trace/v1"
 
-// ExpertRouteTraceEnv names the opt-in JSONL sink. When set to a path, every
-// observed router decision in the process is appended to that file.
 const ExpertRouteTraceEnv = "FAK_EXPERT_TRACE"
 
-// ExpertRouteEvent is one router decision. Token is the absolute sequence
-// position the router ran for (-1 when the caller does not know it). A
-// full-history recompute re-routes earlier positions, so the same (Token,
-// Layer) can legitimately appear more than once; consumers dedupe on it.
 type ExpertRouteEvent struct {
-	Layer   int    `json:"layer"`
-	Token   int    `json:"token"`
-	Phase   string `json:"phase"`
-	Experts []int  `json:"experts"`
-	// Weights contains the signed gate weights aligned with Experts. An absent
-	// or null array means unavailable; explicit zero weights remain valid.
+	Layer   int       `json:"layer"`
+	Token   int       `json:"token"`
+	Phase   string    `json:"phase"`
+	Experts []int     `json:"experts"`
 	Weights []float32 `json:"weights,omitempty"`
 }
 
@@ -40,12 +29,8 @@ type ExpertRouteTraceHeader struct {
 	TopK    int    `json:"top_k,omitempty"`
 }
 
-// ExpertRouteEventObserver receives a router decision. ev.Experts and ev.Weights
-// are fresh copies owned by the observer.
 type ExpertRouteEventObserver func(ev ExpertRouteEvent)
 
-// SetExpertRouteEventObserver installs or clears the positional route seam. Like
-// SetExpertRouteObserver it must not change concurrently with a forward pass.
 func (m *Model) SetExpertRouteEventObserver(obs ExpertRouteEventObserver) {
 	m.expertRouteEventObs = obs
 }
@@ -103,9 +88,6 @@ func (s *expertRouteTraceSink) writeLine(v any) {
 	}
 }
 
-// emitExpertRouteAt fans one router decision out to the id-only replay
-// observer, the positional observer, and the opt-in JSONL sink. With none set
-// it returns before allocating.
 func (m *Model) emitExpertRouteAt(layer, token int, picks []routePick) {
 	if m == nil {
 		return
@@ -134,8 +116,6 @@ func (m *Model) emitExpertRouteAt(layer, token int, picks []routePick) {
 			finite = false
 		}
 	}
-	// JSON cannot encode non-finite numbers. Preserve the complete ID trace
-	// while marking the whole weight array unavailable rather than inventing zeros.
 	if !finite {
 		weights = nil
 	}

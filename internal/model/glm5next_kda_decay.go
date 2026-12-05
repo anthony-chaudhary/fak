@@ -24,9 +24,6 @@ func kdaSigmoid(x float32) float32 {
 	return 1.0 / (1.0 + float32(math.Exp(-float64(x))))
 }
 
-// ComputeGLM5NextKDADecay computes the per-head retention factor alpha in (0, 1].
-// alpha[h] = exp(-softplus(logits[h]) * baseDecay[h]).
-// If baseDecay is nil or empty, default baseDecay[h] = 1.0 is used.
 func ComputeGLM5NextKDADecay(logits []float32, baseDecay []float32) []float32 {
 	n := len(logits)
 	alpha := make([]float32, n)

@@ -8,8 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/session"
 )
 
-// IngestSessionTokenRecord merges a token observation from any source (network,
-// stdout, native transcript, fallback) into the session's priority merger.
 func (s *Server) IngestSessionTokenRecord(r session.TokenRecord) {
 	if s == nil || s.activity == nil || r.SessionID == "" {
 		return
@@ -33,8 +31,6 @@ func (s *Server) SessionTokenRecords(sessionID string) []session.TokenRecord {
 	return s.activity.tokenRecords(sessionID)
 }
 
-// enrichSessionState folds multi-source merged token totals and action counts
-// onto the wire session state.
 func (s *Server) enrichSessionState(st SessionState) SessionState {
 	if s == nil || s.activity == nil || st.TraceID == "" {
 		return st

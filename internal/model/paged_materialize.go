@@ -2,33 +2,6 @@ package model
 
 import "fmt"
 
-// paged_materialize.go — materialize a live contiguous *KVCache straight out of the
-// paged/block KV allocator's page-table gather (pagedkv.go; paged_evict.go Kraw plane).
-// This is the "paged -> live cache" bridge paired with RestoreFromHost (paged_swap.go):
-// it lets a swap-restored sequence resume on the proven f32 decode path (kvcache.go /
-// kv.go) with byte-for-byte the cache a contiguous prefill of the same tokens would hold.
-//
-// Scope (honest, file:line):
-//   - [SHIPPED] paged_materialize.go ToKVCache: gather K/V (+ Kraw on a 3-plane pool)
-//     into a fresh KVCache, relabel pos to logical index, and resume decode through
-//     Session; paged_swap_test.go proves the restored cache drives bit-identical logits.
-//   - [GAP] This helper MATERIALIZES the gather into a fresh contiguous cache (a copy). It is
-//     NOT a device-side paged-attention kernel that reads non-contiguous physical pages without
-//     copying; device-native paged gather remains a backend follow-on.
-//   - [GAP] Dense softmax K/V/Kraw planes only. A hybrid Gated-DeltaNet recurrence, the GLM-DSA
-//     index/state cache, and the MiniMax MSA key cache are not paged, so ToKVCache leaves those
-//     sub-caches at their NewKVCache defaults — the same scope boundary the paged allocator and
-//     paged_evict.go already draw.
-
-// KVCacheToPaged snapshots a dense softmax KVCache into a fresh 3-plane paged sequence
-// (K, V, Kraw) backed by pool. It is the production twin of the paged-evict witness setup:
-// every logical token row is copied byte-for-byte into paged blocks so SwapToHost can move
-// the scheduler victim's KV at page granularity.
-//
-// The helper is deliberately narrow. Hybrid recurrent, GLM-DSA, and MiniMax sparse-index
-// caches carry extra state outside the dense K/V/Kraw rows, so snapshotting only those rows
-// would fabricate a resumable cache. Those variants must use recompute until their paged
-// state has a first-class representation.
 func KVCacheToPaged(pool *PagedKVPool, c *KVCache) (*PagedKV, error) {
 	if pool == nil {
 		return nil, fmt.Errorf("model: cannot snapshot KVCache into nil PagedKVPool")
@@ -67,16 +40,6 @@ func KVCacheToPaged(pool *PagedKVPool, c *KVCache) (*PagedKV, error) {
 	return seq, nil
 }
 
-// ToKVCache reconstructs a live, contiguous *KVCache holding exactly this paged sequence's K and
-// V (and pre-RoPE Kraw, on a 3-plane NewPagedKVPoolWithRaw pool) in logical token order, with
-// each entry's absolute position relabeled to its logical index. The result is byte-for-byte the
-// dense KV a contiguous prefill of the same tokens would hold, so a Session built on it decodes
-// bit-identically to the contiguous path.
-//
-// cfg must be the model config the cache was filled under; its layer geometry must match the
-// pool the sequence was minted from. On a 2-plane K/V pool the returned cache carries no Kraw
-// (it cannot later Evict — the same contract the pool itself has), but decode, which reads only
-// K/V/pos, is unaffected.
 func (s *PagedKV) ToKVCache(cfg Config) *KVCache {
 	return s.copyKVRows(cfg, nil)
 }

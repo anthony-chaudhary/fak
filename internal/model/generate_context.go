@@ -9,9 +9,6 @@ func contextOrBackground(ctx context.Context) context.Context {
 	return ctx
 }
 
-// GenerateContext greedily decodes n tokens after prompt, checking ctx before
-// prefill and between every decode step. On cancellation it returns the tokens
-// produced so far plus ctx.Err().
 func (s *Session) GenerateContext(ctx context.Context, prompt []int, n int) ([]int, error) {
 	ctx = contextOrBackground(ctx)
 	if err := ctx.Err(); err != nil {
@@ -43,9 +40,6 @@ func (s *Session) GenerateContext(ctx context.Context, prompt []int, n int) ([]i
 	return out, nil
 }
 
-// GenerateBatchContext is GenerateBatch with a cancellation point before prefill
-// and between every ragged-batch decode step. On cancellation it returns the
-// per-lane tokens produced so far plus ctx.Err().
 func (bs *BatchSession) GenerateBatchContext(ctx context.Context, prompts [][]int, n int) ([][]int, error) {
 	ctx = contextOrBackground(ctx)
 	if err := ctx.Err(); err != nil {

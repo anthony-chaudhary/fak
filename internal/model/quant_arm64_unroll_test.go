@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-// TestQdot8Unroll4Sane checks the 4-accumulator probe kernel is numerically close to the scalar
-// reference (it is NOT bit-identical — different reduction order — so only a tolerance check).
 func TestQdot8Unroll4Sane(t *testing.T) {
 	if !detectDotProd() {
 		t.Skip("no FEAT_DotProd")
@@ -28,11 +26,6 @@ func TestQdot8Unroll4Sane(t *testing.T) {
 	}
 }
 
-// TestQdot8Unroll4Qwen25OracleArgmaxAndCosine is the real-model gate for issue #6:
-// under the default arm64 Q8 decode tier, qMatRowsRange -> qdot8GEMV dispatches each
-// decode row through qdot8unroll4NEON. The kernel is not scalar-bit-identical, so the
-// production contract is the external HF oracle: every teacher-forced prompt position
-// must keep the HF argmax, and the last-position logit vector must remain high-cosine.
 func TestQdot8Unroll4Qwen25OracleArgmaxAndCosine(t *testing.T) {
 	if !detectDotProd() {
 		t.Skip("FEAT_DotProd (asimddp) not available; qdot8unroll4NEON is inactive")
@@ -85,9 +78,6 @@ func TestQdot8Unroll4Qwen25OracleArgmaxAndCosine(t *testing.T) {
 		matched, total, worstCos, minCosine)
 }
 
-// BenchmarkDotKernelSingleCore measures SINGLE-CORE Q8 dot throughput (no parFor) for the current
-// per-cell qdot8asm vs the 4-accumulator/4-temp probe, at decode GEMV shapes. Isolates whether the
-// kernel is latency-bound (probe wins) or capped (probe ~= asm).
 func BenchmarkDotKernelSingleCore(b *testing.B) {
 	shapes := []struct{ in, out int }{{1536, 1536}, {8960, 1536}, {1536, 8960}}
 	for _, s := range shapes {
@@ -119,7 +109,6 @@ func BenchmarkDotKernelSingleCore(b *testing.B) {
 	}
 }
 
-// TestQGemm8Row4Sane checks the load-reusing row4 kernel matches qgemm8cell(...,4) bit-for-bit.
 func TestQGemm8Row4Sane(t *testing.T) {
 	if !detectDotProd() {
 		t.Skip("no FEAT_DotProd")
@@ -140,8 +129,6 @@ func TestQGemm8Row4Sane(t *testing.T) {
 	}
 }
 
-// BenchmarkGemmKernelSingleCore A/Bs prefill GEMM kernels single-core: per-cell qdot8unroll4NEON
-// (reloads weights per token) vs qgemm8row4NEON (weight block reused across 4 tokens).
 func BenchmarkGemmKernelSingleCore(b *testing.B) {
 	for _, s := range []struct{ out, in, P int }{{512, 1536, 64}, {512, 8960, 64}} {
 		w := mkVec(s.out*s.in, uint64(s.out*s.in*131+7))
@@ -173,7 +160,6 @@ func BenchmarkGemmKernelSingleCore(b *testing.B) {
 	}
 }
 
-// TestQGemm8Tile2x4Sane checks the 2×4 tile matches qgemm8cell(...,4) bit-for-bit for all 8 cells.
 func TestQGemm8Tile2x4Sane(t *testing.T) {
 	if !detectDotProd() {
 		t.Skip("no FEAT_DotProd")
@@ -198,7 +184,6 @@ func TestQGemm8Tile2x4Sane(t *testing.T) {
 	}
 }
 
-// BenchmarkGemmTile2x4SingleCore A/Bs row4 (1×4) vs tile2x4 (2×4) single-core at in=1536.
 func BenchmarkGemmTile2x4SingleCore(b *testing.B) {
 	const out, in, P = 512, 1536, 64
 	w := mkVec(out*in, uint64(out*in*131+7))

@@ -8,19 +8,11 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41AttentionBF16Func binds the ordinary finite publications surrounding the
-// existing attention RMSNorm. Missing capability retains the old route before
-// selection. A selected failure retires this Session without host replay.
-// Backend identity is immutable for the Session lifetime; restored state binds
-// a new closure to its destination owner.
 func (s *Session) v41AttentionBF16Func() v41BF16BoundaryFunc {
 	publish, _, _ := s.v41AttentionBF16WithProvenance()
 	return publish
 }
 
-// v41AttentionBF16WithProvenance reports the exact model/backend captured by
-// the ordinary closure, after admission callbacks have run. Callers must not
-// infer that provenance from Session fields before or after those callbacks.
 func (s *Session) v41AttentionBF16WithProvenance() (v41BF16BoundaryFunc, *Model, compute.Backend) {
 	if s == nil || s.M == nil || s.Backend == nil || !s.Backend.Caps().DeviceMemory ||
 		!backendHasComparableIdentity(s.Backend) ||
@@ -46,8 +38,6 @@ func (s *Session) v41AttentionBF16WithProvenance() (v41BF16BoundaryFunc, *Model,
 			if s.halClosed {
 				return
 			}
-			// A secondary Close panic must not replace the selected failure
-			// or leave this session eligible for another operation.
 			defer func() { s.halClosed = true; _ = recover() }()
 			s.closeBackendOwned()
 		}
@@ -63,9 +53,6 @@ func (s *Session) v41AttentionBF16WithProvenance() (v41BF16BoundaryFunc, *Model,
 		}
 		ownedReadStarted, ownedReadReturned, ownedReadCompleted := false, false, false
 		var ownedReadPrimary error
-		// This outer completion fence runs after run's transient cleanup. Goexit
-		// does not return the backend error; it must still retire the selected
-		// session without closing it before input cleanup has been attempted.
 		defer func() {
 			if ownedReadStarted && !ownedReadCompleted {
 				result = nil
@@ -131,8 +118,6 @@ func (s *Session) v41AttentionBF16WithProvenance() (v41BF16BoundaryFunc, *Model,
 			var owned []compute.Tensor
 			defer func() {
 				primaryPanic := recover()
-				// Preserve the selected primary if cleanup itself calls Goexit,
-				// which prevents run's return values reaching the outer frame.
 				if ownedReadStarted && !ownedReadCompleted {
 					ownedReadPrimary = cause
 					if ownedReadPrimary == nil && primaryPanic != nil {
@@ -216,8 +201,6 @@ func (s *Session) v41AttentionBF16WithProvenance() (v41BF16BoundaryFunc, *Model,
 				return nil, errV41BF16BoundaryResult
 			}
 			for _, value := range read {
-				// Defense in depth after device status success. Reading happens
-				// only after the checked operation has accepted its own record.
 				if !finite32(value) || math.Float32bits(value)&0xffff != 0 {
 					return nil, errV41BF16BoundaryResult
 				}

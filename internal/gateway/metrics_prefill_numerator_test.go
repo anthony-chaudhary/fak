@@ -5,8 +5,6 @@ import (
 	"time"
 )
 
-// Prefill tok/s divides the tokens actually prefilled by prefill time, so a
-// cache-read prompt must not count its cached tokens in the numerator.
 func TestPrefillNumeratorExcludesCacheHitTokens(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 	m.observeInferenceTimed(1000, 20, 800, 0, "stop", 3*time.Second, time.Second)
@@ -23,8 +21,6 @@ func TestPrefillNumeratorKeepsCacheWriteTokens(t *testing.T) {
 	}
 }
 
-// output_tokens_per_second is deliberately blended: its denominator is the whole
-// turn, prefill included. The decode-only rate must exclude the prefill seconds.
 func TestDecodeRateExcludesPrefillSeconds(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 	m.observeInferenceTimed(1000, 100, 0, 0, "stop", 5*time.Second, 4*time.Second)

@@ -1,14 +1,5 @@
 package model
 
-// kimik31_moe_test.go — parity + composition witness for the K3.1 decoder
-// layer's FFN/MoE block (ticket 1611-kimi-k31). The block was the missing half
-// of the L8 composite: attention ran, the routed/shared expert compute did not.
-// These tests pin the block against an INDEPENDENT float64 transcription of the
-// reference's `_forward_unfused` ordering (router -> latent front -> weighted
-// expert sum -> reduce-before-norm -> up tail -> +shared), and prove the
-// composite now runs the full reference layer order when the FFN params are
-// present (a layer with them differs from the attention-only layer).
-//
 // fak-test:runtime fast est=15ms lane=default
 
 import (
@@ -18,8 +9,6 @@ import (
 	"testing"
 )
 
-// refSitu is the float64 transcription of the SiTU gate/up fused activation
-// (kimi_k3_situ_and_mul.py): beta*tanh(g/beta)*sigmoid(g) * linear_beta*tanh(u/linear_beta).
 func refSitu(g, u, beta, linearBeta float64) float64 {
 	gl := beta * math.Tanh(g/beta) * (1.0 / (1.0 + math.Exp(-g)))
 	ul := u
@@ -29,14 +18,9 @@ func refSitu(g, u, beta, linearBeta float64) float64 {
 	return gl * ul
 }
 
-// refMoEBlock is an independent float64 transcription of the block's algebra:
-// router selection by sigmoid(logit)+bias (unbiased, renormalized weights),
-// latent down-projection, per-expert SiTU FFN in latent space, weighted sum,
-// then RMSNorm of the reduced latent, up-projection, and the shared expert.
 func refMoEBlock(p *KimiK31MoEParams, xn []float64) []float64 {
 	H, L, I := p.Hidden, p.Latent, p.ExpertIntermediate
 
-	// Router: selection by score+bias, weights = unbiased sigmoid renormalized.
 	scores := make([]float64, p.Experts)
 	type cand struct {
 		e   int
@@ -57,7 +41,6 @@ func refMoEBlock(p *KimiK31MoEParams, xn []float64) []float64 {
 		}
 		cands[e] = cand{e: e, w: s, sel: sel}
 	}
-	// Stable descending selection (ties by lower id).
 	for i := 0; i < p.Experts; i++ {
 		for j := i + 1; j < p.Experts; j++ {
 			if cands[j].sel > cands[i].sel || (cands[j].sel == cands[i].sel && cands[j].e < cands[i].e) {
@@ -78,7 +61,6 @@ func refMoEBlock(p *KimiK31MoEParams, xn []float64) []float64 {
 		picks[i].w = w * float64(p.RouteScale)
 	}
 
-	// Latent front.
 	routed := make([]float64, L)
 	for o := 0; o < L; o++ {
 		var s float64
@@ -88,7 +70,6 @@ func refMoEBlock(p *KimiK31MoEParams, xn []float64) []float64 {
 		routed[o] = s
 	}
 
-	// Weighted expert sum, in latent space.
 	acc := make([]float64, L)
 	for _, pk := range picks {
 		e := &p.Expert1[pk.e]
@@ -116,7 +97,6 @@ func refMoEBlock(p *KimiK31MoEParams, xn []float64) []float64 {
 		}
 	}
 
-	// Reduce-before-norm: RMSNorm the reduced latent, then up-project.
 	normed := naiveRMS(acc, f64s(p.LatentNorm), float64(p.RMSNormEps))
 	out := make([]float64, H)
 	for o := 0; o < H; o++ {
@@ -127,7 +107,6 @@ func refMoEBlock(p *KimiK31MoEParams, xn []float64) []float64 {
 		out[o] = s
 	}
 
-	// Shared expert at hidden width.
 	if p.SharedIntermediate > 0 {
 		SI := p.SharedIntermediate
 		g := make([]float64, SI)
@@ -156,8 +135,6 @@ func refMoEBlock(p *KimiK31MoEParams, xn []float64) []float64 {
 	return out
 }
 
-// tinyMoEParams builds a small, fully-specified K3.1 MoE layer (hidden 4,
-// latent 3, expert intermediate 2, 5 experts, top-2, one shared expert).
 func tinyMoEParams(seed int64) *KimiK31MoEParams {
 	rng := rand.New(rand.NewSource(seed))
 	pick := func(n int) []float32 {
@@ -185,9 +162,6 @@ func tinyMoEParams(seed int64) *KimiK31MoEParams {
 	return p
 }
 
-// TestKimiK31MoEBlockMatchesReference is the parity witness: the Go block and an
-// independent float64 transcription of the reference ordering agree on
-// non-trivial synthetic weights.
 func TestKimiK31MoEBlockMatchesReference(t *testing.T) {
 	p := tinyMoEParams(17)
 	if err := ValidateKimiK31MoEParams(p); err != nil {
@@ -207,20 +181,14 @@ func TestKimiK31MoEBlockMatchesReference(t *testing.T) {
 	}
 }
 
-// TestKimiK31MoEBlockReusesLandedOracles is the no-drift witness: the block's
-// router and latent front equal the landed oracles called directly, so the block
-// cannot silently re-derive a different contract.
 func TestKimiK31MoEBlockReusesLandedOracles(t *testing.T) {
 	p := tinyMoEParams(23)
 	xn := []float32{0.4, -1.1, 0.7, 0.2}
 
-	// The block's latent front is exactly KimiK31LatentRoutedInput on the same
-	// weights (a re-derivation would have to reproduce this bit-for-bit).
 	lf := KimiK31LatentMoEConfig{Hidden: p.Hidden, Latent: p.Latent, ExpertIntermediate: p.ExpertIntermediate, LatentUseNorm: true, RMSNormEps: p.RMSNormEps}
 	lw := KimiK31LatentMoEWeights{DownProj: p.DownProj, UpProj: p.UpProj, LatentNorm: p.LatentNorm}
 	wantFront := KimiK31LatentRoutedInput(lf, lw, xn)
 
-	// The block's router picks are exactly RouteKimiK31MoE's.
 	logits := kdaMatVecMul(p.WGate, xn, p.Experts, p.Hidden)
 	picks, err := RouteKimiK31MoE(logits, p.ScoreBias, KimiK31RouterConfig{Experts: p.Experts, TopK: p.TopK, RouteScale: p.RouteScale, Renormalize: p.Renormalize, GroupCount: 1})
 	if err != nil {
@@ -229,11 +197,9 @@ func TestKimiK31MoEBlockReusesLandedOracles(t *testing.T) {
 	if len(picks) != p.TopK {
 		t.Fatalf("picks = %d, want %d", len(picks), p.TopK)
 	}
-	// Sanity: the front the block uses has the latent width the oracle produces.
 	if len(wantFront) != p.Latent {
 		t.Fatalf("front width %d != latent %d", len(wantFront), p.Latent)
 	}
-	// The block must run (not refuse) and produce the hidden width.
 	got := ForwardKimiK31MoEToken(p, xn)
 	if len(got) != p.Hidden {
 		t.Fatalf("block output width %d != hidden %d", len(got), p.Hidden)
@@ -245,14 +211,9 @@ func TestKimiK31MoEBlockReusesLandedOracles(t *testing.T) {
 	}
 }
 
-// TestKimiK31ForwardRunsTheFFNHalf is the composition witness: a composite layer
-// carrying post-norm + FFN params produces a different hidden vector than the
-// attention-only layer, and the delta is the FFN contribution run through the
-// block — i.e. the layer's full reference order now executes.
 func TestKimiK31ForwardRunsTheFFNHalf(t *testing.T) {
 	cfg := tinyKimiK31CompositeConfig()
 	attnOnly := tinyKimiK31CompositeParams(cfg)
-	// A synthetic attention-only forward (no post-norm / FFN).
 	stA, err := NewKimiK31ForwardState(cfg, attnOnly, 4)
 	if err != nil {
 		t.Fatalf("state: %v", err)
@@ -264,7 +225,6 @@ func TestKimiK31ForwardRunsTheFFNHalf(t *testing.T) {
 	}
 	outAttnOnly := ForwardKimiK31Token(cfg, attnOnly, stA, append([]float32(nil), x...))
 
-	// The same composite WITH the FFN half on every layer.
 	full := tinyKimiK31CompositeParams(cfg)
 	full.PostNorm = make([][]float32, cfg.NumLayers)
 	full.Moe = make([]*KimiK31MoEParams, cfg.NumLayers)
@@ -293,9 +253,6 @@ func TestKimiK31ForwardRunsTheFFNHalf(t *testing.T) {
 	}
 }
 
-// TestKimiK31ForwardRefusesPartialFFN pins the fail-closed contract: a layer
-// with a post-norm but no FFN block (or vice versa) is an unrepresentable
-// partial load and refuses rather than dropping compute silently.
 func TestKimiK31ForwardRefusesPartialFFN(t *testing.T) {
 	cfg := tinyKimiK31CompositeConfig()
 	p := tinyKimiK31CompositeParams(cfg)
@@ -303,7 +260,6 @@ func TestKimiK31ForwardRefusesPartialFFN(t *testing.T) {
 	for l := range p.PostNorm {
 		p.PostNorm[l] = []float32{1, 1, 1, 1}
 	}
-	// Moe is left nil: post-norm without a block.
 	st, err := NewKimiK31ForwardState(cfg, p, 4)
 	if err != nil {
 		t.Fatalf("state: %v", err)
@@ -316,8 +272,6 @@ func TestKimiK31ForwardRefusesPartialFFN(t *testing.T) {
 	ForwardKimiK31Token(cfg, p, st, []float32{0.1, 0.2, 0.3, 0.4})
 }
 
-// TestKimiK31MoEValidateRefuses proves the block validator fails closed, naming
-// the offending field for the shapes a partial checkpoint load would produce.
 func TestKimiK31MoEValidateRefuses(t *testing.T) {
 	p := tinyMoEParams(41)
 	if err := ValidateKimiK31MoEParams(p); err != nil {
@@ -349,16 +303,6 @@ func TestKimiK31MoEValidateRefuses(t *testing.T) {
 	}
 }
 
-// TestKimiK31ForwardShapeFaithful93Layer is the strongest host-side "the K3.1
-// concept works" witness: the composite runs ALL 93 published layers (69 KDA +
-// 24 Gated-DSA in the published 1-based membership rule, pause the final layer)
-// with the full reference layer order (attention + FFN/MoE block) end to end on
-// synthetic weights, at the published per-layer KIND split the config classifier
-// names. It proves the composite's layer-count/kind dispatch is not just a
-// 3-layer toy: the same ForwardKimiK31Token walk covers the real stack, every
-// layer's state advances, and the output is finite. Per-layer WIDTHs stay tiny
-// (this is a dispatch/composition witness, not a numerics run) so the test is
-// cheap; the kernel/loader leaves own the real geometry.
 func TestKimiK31ForwardShapeFaithful93Layer(t *testing.T) {
 	var cfg Config
 	if err := json.Unmarshal([]byte(kimiK31ConfigFixture(93)), &cfg); err != nil {
@@ -367,7 +311,6 @@ func TestKimiK31ForwardShapeFaithful93Layer(t *testing.T) {
 	if !cfg.IsKimiK31() || cfg.NumLayers != 93 {
 		t.Fatalf("fixture precondition: IsKimiK31=%v layers=%d", cfg.IsKimiK31(), cfg.NumLayers)
 	}
-	// The published split: 24 full-attention (Gated-DSA) layers, 69 KDA.
 	kdaLayers, dsaLayers := 0, 0
 	for l := 0; l < cfg.NumLayers; l++ {
 		switch {
@@ -383,8 +326,6 @@ func TestKimiK31ForwardShapeFaithful93Layer(t *testing.T) {
 		t.Fatalf("layer kinds = %d KDA + %d DSA, want 69 + 24", kdaLayers, dsaLayers)
 	}
 
-	// A tiny-geometry stack over the SAME 93-layer kind layout, with the full
-	// reference order (post-norm + FFN block) on every layer.
 	const H = 4
 	cfg.HiddenSize = H
 	cfg.RMSNormEps = 1e-5
@@ -427,10 +368,6 @@ func TestKimiK31ForwardShapeFaithful93Layer(t *testing.T) {
 	}
 }
 
-// TestKimiK31MoEDenseLayerRunsTheMLP pins the Experts == 0 dense branch: K3.1's
-// first_k_dense_replace layer 0 has no router — it is a single SiTU MLP at hidden
-// width (the reference's KimiK3MLP). The block must produce the same answer as
-// that MLP, not refuse.
 func TestKimiK31MoEDenseLayerRunsTheMLP(t *testing.T) {
 	rng := rand.New(rand.NewSource(53))
 	pick := func(n int) []float32 {
@@ -453,7 +390,6 @@ func TestKimiK31MoEDenseLayerRunsTheMLP(t *testing.T) {
 	xn := []float32{0.3, -0.8, 0.5, 0.1}
 	got := ForwardKimiK31MoEToken(p, xn)
 
-	// Independent float64 transcription of the dense SiTU MLP.
 	g := naiveMatVec(f64s(p.SharedWGate), f64s(xn), SI, H)
 	u := naiveMatVec(f64s(p.SharedWUp), f64s(xn), SI, H)
 	act := make([]float64, SI)
@@ -467,7 +403,6 @@ func TestKimiK31MoEDenseLayerRunsTheMLP(t *testing.T) {
 		}
 	}
 
-	// A dense layer with no MLP weights refuses rather than returning zeros.
 	bad := *p
 	bad.SharedWGate = nil
 	if err := ValidateKimiK31MoEParams(&bad); err == nil {
@@ -475,10 +410,6 @@ func TestKimiK31MoEDenseLayerRunsTheMLP(t *testing.T) {
 	}
 }
 
-// tinyKimiK31KDACompositeParams builds a minimal valid KDA layer at hidden h
-// (2 heads x 2 dims, conv 2) — the same tiny geometry the composite smoke uses
-// (the KDA oracle's own test fixture is pinned at hidden 3, which the 93-layer
-// stack's hidden 4 cannot share).
 func tinyKimiK31KDACompositeParams(h int) *KimiK31KDAParams {
 	rng := rand.New(rand.NewSource(int64(h) + 1000))
 	pick := func(n int) []float32 {
@@ -507,8 +438,6 @@ func tinyKimiK31KDACompositeParams(h int) *KimiK31KDAParams {
 	}
 }
 
-// tinyKimiK31DSACompositeParams builds a minimal valid Gated-DSA layer at
-// hidden h.
 func tinyKimiK31DSACompositeParams(h int) *KimiK31DSAParams {
 	rng := rand.New(rand.NewSource(int64(h) + 2000))
 	pick := func(n int) []float32 {

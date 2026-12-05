@@ -14,8 +14,6 @@ func batchReceiptRecorder() *httptest.ResponseRecorder {
 	return httptest.NewRecorder()
 }
 
-// TestNativeBatchReceiptHeadersBuffered proves a valid coordinated receipt
-// emits the exact three-header evidence set with cohort values preserved.
 func TestNativeBatchReceiptHeadersBuffered(t *testing.T) {
 	rr := batchReceiptRecorder()
 	applyNativeBatchReceiptHeaders(rr, &agent.InKernelBatchReceipt{CohortID: 4294967297, CohortSize: 4, SharedPanels: 3, SharedMACs: 99})
@@ -30,8 +28,6 @@ func TestNativeBatchReceiptHeadersBuffered(t *testing.T) {
 	}
 }
 
-// TestNativeBatchReceiptHeadersZeroSharedPanels proves a zero shared-panel
-// count is preserved as an authoritative serial value, not omitted.
 func TestNativeBatchReceiptHeadersZeroSharedPanels(t *testing.T) {
 	rr := batchReceiptRecorder()
 	applyNativeBatchReceiptHeaders(rr, &agent.InKernelBatchReceipt{CohortID: 7, CohortSize: 1, SharedPanels: 0})
@@ -46,8 +42,6 @@ func TestNativeBatchReceiptHeadersZeroSharedPanels(t *testing.T) {
 	}
 }
 
-// TestNativeBatchReceiptHeadersOmitted proves a nil receipt or a receipt with
-// no cohort writes no header at all, so absence stays "unknown".
 func TestNativeBatchReceiptHeadersOmitted(t *testing.T) {
 	for name, receipt := range map[string]*agent.InKernelBatchReceipt{
 		"nil":         nil,
@@ -72,9 +66,6 @@ func TestNativeBatchReceiptHeadersOmitted(t *testing.T) {
 	}
 }
 
-// TestNativeBatchReceiptHeadersMalformed proves malformed cohort size or
-// shared-panel values refuse the WHOLE set rather than emitting a partial or
-// inferred one.
 func TestNativeBatchReceiptHeadersMalformed(t *testing.T) {
 	for name, receipt := range map[string]*agent.InKernelBatchReceipt{
 		"negative-size":   {CohortID: 9, CohortSize: -1, SharedPanels: 2},
@@ -93,9 +84,6 @@ func TestNativeBatchReceiptHeadersMalformed(t *testing.T) {
 	}
 }
 
-// TestNativeBatchReceiptHeadersStreamRefused proves the header set is never
-// emitted when the receipt is unavailable, i.e. the buffered opt-in gate is
-// what admits it — a streaming request never carries the native receipt at all.
 func TestNativeBatchReceiptHeadersStreamRefused(t *testing.T) {
 	srv := nativeReceiptServer(t)
 	body := `{"messages":[{"role":"user","content":"x"}],"stream":true,"fak":{"native_inference_receipt":true}}`
@@ -113,9 +101,6 @@ func TestNativeBatchReceiptHeadersStreamRefused(t *testing.T) {
 	}
 }
 
-// TestNativeBatchReceiptHeadersConcurrentIsolation proves two request-local
-// header writers never cross-contaminate: each recorder carries only its own
-// cohort triple.
 func TestNativeBatchReceiptHeadersConcurrentIsolation(t *testing.T) {
 	const n = 32
 	recorders := make([]*httptest.ResponseRecorder, n)

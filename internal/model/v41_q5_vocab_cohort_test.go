@@ -93,9 +93,6 @@ func v41Q5EligibilityFixture(t *testing.T) (*Model, *v41Q5EligibilityBackend) {
 	return m, be
 }
 
-// This is metadata-only: it proves the actual 1017 Q5_K head shape reaches the
-// capability probe without allocating or materializing its 455,065,600 bytes.
-// The provider owns physical allocation and arithmetic qualification.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41Q5HeadBatchEligibility(t *testing.T) {
 	t.Run("actual checkpoint geometry", func(t *testing.T) {
@@ -137,8 +134,6 @@ func TestV41Q5HeadBatchEligibility(t *testing.T) {
 	}
 }
 
-// The public batch entrypoint must use one cached packed Q5_K weight, while its
-// independent ordinary Step oracles retain scalar rows=1 arithmetic and state.
 // fak-test:runtime medium est=5s lane=default
 func TestV41Q5HeadBatchStep(t *testing.T) {
 	t.Setenv(v41StepBatchEnv, "1")

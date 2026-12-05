@@ -7,14 +7,6 @@ import (
 
 const glmDsaInnerNormEps = 1e-6
 
-// glmDsaAttentionOutputFromTopK reproduces the GLM-MoE-DSA attention sublayer
-// from already-selected DSA top-k indices. It wires the real GLM tensor geometry:
-// q_a/q_b MLA query projection, kv_a/kv_b key/value projection, GLM's interleaved
-// RoPE for main attention, sparse causal masking by top-k, and o_proj.
-//
-// It deliberately accepts topK as input. Computing the learned DSA indexer trace
-// is a separate rung; this helper is the native attention-output rung that the
-// optional HF trace can now verify.
 func glmDsaAttentionOutputFromTopK(m *Model, layer int, hidden []float32, seq int, topK [][]int) ([]float32, bool) {
 	xn, ok := glmDsaNormalizeLayerInput(m, layer, hidden, seq)
 	if !ok {
@@ -41,12 +33,6 @@ func glmDsaAttentionOutputFromTopKNormed(m *Model, layer int, xnFlat []float32, 
 	qANorm := m.tensor(ap + "q_a_layernorm.weight")
 	kvANorm := m.tensor(ap + "kv_a_layernorm.weight")
 
-	// Batched MLA projections: residentMatMulBatch reads each weight row ONCE and reuses it
-	// across all seq prompt tokens (vs GEMV-per-token re-streaming every weight seq times).
-	// The per-token norm/bias/RoPE glue below operates on the small already-projected vectors,
-	// so this is byte-for-byte the per-token residentMatRows path (residentMatMulBatch's contract)
-	// while raising prefill arithmetic intensity — the same batched-prefill win prefill_batch.go
-	// gives dense/GQA, now for GLM-5.2's MLA. See glm_dsa_batch_test.go for the bit-exact witness.
 	qResidB := m.residentMatMulBatch(ap+"q_a_proj.weight", xnFlat, qLora, H, seq)
 	qABias := m.tensorOptional(ap + "q_a_proj.bias")
 	for t := 0; t < seq; t++ {
@@ -94,8 +80,6 @@ func glmDsaAttentionOutputFromTopKNormed(m *Model, layer int, xnFlat []float32, 
 		}
 	}
 
-	// DeepSeek/GLM-MLA softmax scale = mscale / sqrt(qk_head); ropeAttentionFactor()==1 for
-	// non-YaRN models (see glmDsaAttendCached / #996). Keeps prefill and decode scales identical.
 	scale := float32(cfg.ropeAttentionFactor() / math.Sqrt(float64(qkHead)))
 	attnConcatB := make([]float32, seq*nH*vHead)
 	for t := 0; t < seq; t++ {
@@ -122,8 +106,6 @@ func glmDsaAttentionOutputFromTopKNormed(m *Model, layer int, xnFlat []float32, 
 			}
 		}
 	}
-	// Batched output projection: all seq attention-concat rows through o_proj in one GEMM,
-	// then the per-token bias add — bit-identical to the per-token residentMatRows + bias.
 	outB := m.residentMatMulBatch(ap+"o_proj.weight", attnConcatB, H, nH*vHead, seq)
 	oBias := m.tensorOptional(ap + "o_proj.bias")
 	for t := 0; t < seq; t++ {
@@ -158,9 +140,6 @@ func glmDsaTopKIndicesNormed(m *Model, layer int, xnFlat []float32, seq int) ([]
 	kNormW := m.tensor(ap + "indexer.k_norm.weight")
 	kNormB := m.tensor(ap + "indexer.k_norm.bias")
 
-	// Batched indexer projections (one weight read reused across all seq tokens) — the same
-	// batched-prefill win as the MLA path above, bit-identical to the per-token residentMatRows
-	// loop it replaces (residentMatMulBatch contract). Per-token norm/RoPE glue stays scalar.
 	qABias := m.tensorOptional(ap + "q_a_proj.bias")
 	qResidB := m.residentMatMulBatch(ap+"q_a_proj.weight", xnFlat, qLora, H, seq)
 	for t := 0; t < seq; t++ {
@@ -228,10 +207,6 @@ func glmDsaSelectedCausalKeys(row []int, queryPos, seq int) ([]int, bool) {
 	return selected, true
 }
 
-// glmDsaValidSelection guards a device-returned top-k selection before it is trusted: every position
-// must be causal (0..queryPos) and unique. A device that returned a malformed list (out of range or a
-// duplicate) is rejected so the caller falls back to the host f64 selection — the device path can only
-// ever MATCH the host, never silently corrupt the selection.
 func glmDsaValidSelection(sel []int, queryPos int) bool {
 	if len(sel) == 0 {
 		return false
@@ -257,15 +232,6 @@ func glmDsaIndexerIsFull(cfg Config, layer int) bool {
 	return glmDsaIndexerKind(cfg, layer) == "full"
 }
 
-// glmDsaIndexerIsDense reports whether a layer runs NO sparse lightning indexer and
-// therefore attends its full causal prefix, the same selection the IndexNHeads==0
-// dense-MLA seam uses. It is the correct role for a layer that carries no indexer
-// tensors AND has no preceding full-indexer layer to reuse: there is no "previous
-// selection" to share, so "shared" is unsatisfiable (dsaIndexShare refuses a
-// leading shared layer). DeepSeek V4.1 Flash's published schedule is exactly this:
-// its lightning indexer is strided and starts at layer 2 (index_source_layer_ids
-// = {2,8,14,20,24,28,32,36}), so layers 0/1 have no source and are dense-causal
-// (their compress ratios are 0 in the reference's admitDeepSeekV41Published).
 func glmDsaIndexerIsDense(cfg Config, layer int) bool {
 	return glmDsaIndexerKind(cfg, layer) == "dense"
 }
@@ -286,11 +252,6 @@ func glmDsaIndexerKind(cfg Config, layer int) string {
 	}
 }
 
-// glmDsaBandStartOK reports whether a band may legally BEGIN at layer lo. A "full"
-// layer recomputes its own top-k; a "dense" layer attends its full causal prefix
-// and needs no predecessor state either, so both are valid band heads. Only a
-// "shared" layer is refused: it reuses the preceding full layer's selection, which
-// a band that starts on it would never have computed.
 func glmDsaBandStartOK(cfg Config, lo int) bool {
 	return !glmDsaIndexerIsShared(cfg, lo)
 }

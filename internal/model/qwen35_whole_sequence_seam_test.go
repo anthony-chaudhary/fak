@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// fakeWholeSequenceSession is a non-Qwen WholeSequenceSession double. It proves
-// the backend-neutral seam can be driven without any Qwen35/Metal type, and that
-// the operation validator is expressed purely against the neutral tokens.
 type fakeWholeSequenceSession struct {
 	path      string
 	executed  WholeSequenceEvidenceState
@@ -60,11 +57,6 @@ func (f *fakeWholeSequenceSession) WholeSequenceSelectorOnState() WholeSequenceS
 	return f.selector
 }
 
-// TestWholeSequenceSeam drives the backend-neutral whole-sequence witness with a
-// non-Qwen test double and asserts the same operation-validation outcomes the
-// concrete Metal receipt produced. It pins the seam contract: enable/finalize,
-// before/after receipts, handoff counters, and the path + evidence-state tokens
-// are all reachable without naming Qwen35 or Metal.
 func TestWholeSequenceSeam(t *testing.T) {
 	seam := &fakeWholeSequenceSession{
 		path:     "native/whole-sequence-v1",
@@ -96,8 +88,6 @@ func TestWholeSequenceSeam(t *testing.T) {
 		Tokens: 1, CommandBuffers: 1, TerminalWaits: 1, TerminalReadbacks: 1,
 		Committed: true, CompletedWait: true,
 	}
-	// The whole-token route requires a fresh receipt and exactly one accepted
-	// block call. This is the same outcome the concrete Metal witness asserts.
 	wholeToken := WholeSequenceOperation{
 		Before: WholeSequenceReceipt{Path: seam.WholeSequencePath(), Available: true, SelectorState: seam.WholeSequenceSelectorOnState(), EvidenceState: seam.WholeSequenceExecutedEvidence(), Tokens: 32, CommandBuffers: 1},
 		After:  wholeTokenAfter,
@@ -113,8 +103,6 @@ func TestWholeSequenceSeam(t *testing.T) {
 		t.Fatalf("valid whole-token operation rejected: %v", err)
 	}
 
-	// A per-layer fallback that advanced the block counter, or one whose after
-	// receipt is not a fresh executed receipt, must be rejected.
 	fallback := wholeToken
 	fallback.After = fallback.Before
 	if err := ValidateWholeSequenceOperation("whole-token", seam.WholeSequencePath(), seam.WholeSequenceExecutedEvidence(), fallback); err == nil {
@@ -136,8 +124,6 @@ func TestWholeSequenceSeam(t *testing.T) {
 		t.Fatal("accepted a resident-accept advance on the whole-token route")
 	}
 
-	// The source-control per-layer route requires an unchanged receipt and exactly
-	// one block call, with no mixer/resident advance.
 	perLayer := WholeSequenceOperation{
 		Before:       wholeToken.Before,
 		After:        wholeToken.Before,
@@ -162,10 +148,6 @@ func TestWholeSequenceSeam(t *testing.T) {
 		t.Fatal("accepted a Step that did not advance exactly one cache position")
 	}
 
-	// Readback of a serialized backend-general artifact must pass the capability
-	// token the report recorded at build time (the concrete runtime token, not the
-	// neutral contract constant). The validator must never trust a path the receipt
-	// declares for itself, and must refuse an empty required path.
 	concretePath := wholeToken
 	concretePath.After.Path = Qwen35MetalGDNSequenceForwardPath
 	concretePath.Before.Path = Qwen35MetalGDNSequenceForwardPath
@@ -184,9 +166,6 @@ func TestWholeSequenceSeam(t *testing.T) {
 	}
 }
 
-// TestWholeSequenceReceiptAdapterIsNeutral pins that the concrete Qwen35 Metal
-// receipt adapts into the neutral shape field-for-field (minus the Metal-only
-// state-identity binding) and that the reverse handoff conversion is exact.
 func TestWholeSequenceReceiptAdapterIsNeutral(t *testing.T) {
 	concrete := Qwen35MetalForwardSequenceReceipt{
 		Path: Qwen35MetalGDNSequenceForwardPath, Available: true,
@@ -211,10 +190,6 @@ func TestWholeSequenceReceiptAdapterIsNeutral(t *testing.T) {
 	}
 }
 
-// neutralWholeTokenOperation builds one valid neutral whole-token operation for
-// the given capability path. It names only the neutral tokens and receipt shape:
-// no Qwen35/Metal type and no session is constructed, so it is the receipt half
-// of the contract, decoupled from whichever model owns the execution.
 func neutralWholeTokenOperation(path string) WholeSequenceOperation {
 	return WholeSequenceOperation{
 		Before: WholeSequenceReceipt{
@@ -234,14 +209,6 @@ func neutralWholeTokenOperation(path string) WholeSequenceOperation {
 	}
 }
 
-// TestV41WholeSequenceOwnerRefusedByCapabilityNotReceipt drives the two distinct
-// predicates the whole-token witness gates on: a real deepseek_v41_text session
-// advertises NO whole-sequence capability (admission) and reports a typed V4.1
-// refusal (diagnosis), even when handed a well-formed neutral operation receipt.
-// Ownership admission is deliberately separate from receipt validation: the
-// validator only checks the receipt shape against a path the caller must already
-// own, so a plausible unrelated (Qwen/Metal) receipt cannot promote an
-// unsupported session, and a nil/unknown-session control is refused too.
 func TestV41WholeSequenceOwnerRefusedByCapabilityNotReceipt(t *testing.T) {
 	_, cfg := readDeepSeekV41Config(t)
 	m := &Model{Cfg: cfg}
@@ -263,22 +230,14 @@ func TestV41WholeSequenceOwnerRefusedByCapabilityNotReceipt(t *testing.T) {
 		t.Fatalf("V4.1 refusal=%v typed=%#v, want a named refusal on %q", err, typed, WholeSequencePath)
 	}
 
-	// A plausible neutral receipt of the unrelated Qwen/Metal capability is not an
-	// ownership credential. Validated against the borrowed capability token it
-	// still passes, which proves the session's refusal above came from admission,
-	// not from receipt shape — the validator does not authenticate a model owner.
 	borrowed := neutralWholeTokenOperation(Qwen35MetalGDNSequenceForwardPath)
 	if err := ValidateWholeSequenceOperation("whole-token", Qwen35MetalGDNSequenceForwardPath, WholeSequenceEvidenceExecuted, borrowed); err != nil {
 		t.Fatalf("valid borrowed-capability receipt rejected: %v", err)
 	}
-	// Under the V4.1 session's own (empty) capability path the same operation is
-	// refused: an unsupported model cannot be promoted by a well-formed receipt.
 	if err := ValidateWholeSequenceOperation("whole-token", path, WholeSequenceEvidenceExecuted, borrowed); err == nil {
 		t.Fatal("accepted a whole-token operation under the V4.1 session's empty capability path")
 	}
 
-	// Nil and non-V4.1 controls: no V4.1 identity means no named refusal, so the
-	// refusal is gated on IsDeepSeekV41 and cannot leak onto another family.
 	if err := (*Session)(nil).WholeSequenceUnsupportedReason(); err != nil {
 		t.Fatalf("nil session refusal=%v want nil", err)
 	}
@@ -291,11 +250,6 @@ func TestV41WholeSequenceOwnerRefusedByCapabilityNotReceipt(t *testing.T) {
 	}
 }
 
-// TestWholeSequenceEvidenceRefusesMalformedNeutralReceipts mutates a valid
-// neutral whole-token operation one field at a time and requires
-// ValidateWholeSequenceOperation to refuse each, while the unmutated control
-// still passes. It exercises the real validation contract with no session and no
-// model named, so receipt validation and ownership admission stay independent.
 func TestWholeSequenceEvidenceRefusesMalformedNeutralReceipts(t *testing.T) {
 	path := Qwen35MetalGDNSequenceForwardPath
 	valid := neutralWholeTokenOperation(path)

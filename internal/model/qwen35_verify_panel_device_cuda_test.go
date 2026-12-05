@@ -11,9 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// requiredCUDASequenceBackend returns the CUDA backend when it advertises the
-// whole-sequence and all-row logits contracts. FAK_CUDA_REQUIRE_DEVICE=1 turns
-// a missing device into a failure on an acceptance node.
 func requiredCUDASequenceBackend(t *testing.T) compute.Backend {
 	t.Helper()
 	be := compute.Pick("cuda")
@@ -53,9 +50,6 @@ func compareCUDASequenceRow(t *testing.T, label string, got, want []float32) {
 	}
 }
 
-// cudaQwen35AllLogitsTestCfg narrows the hybrid fixture to the attention
-// geometry the CUDA prompt-attention panel admits (4 KV heads x 256) while
-// keeping every other axis tiny, so the test fits beside a resident service.
 func cudaQwen35AllLogitsTestCfg() Config {
 	cfg := qwen35HybridTestCfg()
 	cfg.HiddenSize, cfg.IntermediateSize = 64, 128
@@ -64,11 +58,6 @@ func cudaQwen35AllLogitsTestCfg() Config {
 	return cfg
 }
 
-// TestCUDAQwen35SequenceAllLogitsRowsMatchCPU is the CUDA arm of the resident
-// verification contract n-gram speculation relies on: one sequence call with
-// NeedAllLogits returns a logits row per draft token equal to serial CPU decode,
-// and the following ordinary step continues from the committed state.
-//
 // fak-test:runtime fast est=2s lane=default
 func TestCUDAQwen35SequenceAllLogitsRowsMatchCPU(t *testing.T) {
 	backend := requiredCUDASequenceBackend(t)

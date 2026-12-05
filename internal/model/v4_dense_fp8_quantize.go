@@ -6,12 +6,6 @@ import (
 	"math"
 )
 
-// quantizeV4DenseFP8Q8 adapts Flash-0731's E8M0 scale grid to the bounded
-// FP8-to-Q8 converter. It reuses fp8_quantize.go's attributed ktransformers LUT
-// port while retaining decodeV4DenseFP8's scale and non-finite semantics. Only
-// the scale grid widens before conversion, avoiding the full decoded-FP8
-// temporary. Existing Q8 accelerator caches still apply. The model still stores
-// Q8, not native FP8 (partial fak#12639).
 func quantizeV4DenseFP8Q8(name string, shape []int, weights, scales []byte) (*q8Tensor, error) {
 	if len(shape) != 2 || shape[0] <= 0 || shape[1] <= 0 {
 		return nil, fmt.Errorf("safetensors: V4 dense weight %s shape %v, want positive rank-2", name, shape)
@@ -33,9 +27,6 @@ func quantizeV4DenseFP8Q8(name string, shape []int, weights, scales []byte) (*q8
 	if !ok {
 		return nil, fmt.Errorf("safetensors: V4 dense scale for %s overflows float32 byte count", name)
 	}
-	// Preserve the reference's failure ordering: weight NaNs, then scale NaNs,
-	// then finite operands whose product overflows. No Q8 allocation precedes
-	// validation of the complete pair.
 	for i, value := range weights {
 		if value&0x7f == 0x7f {
 			return nil, fmt.Errorf("safetensors: V4 dense weight %s byte %d is E4M3 NaN", name, i)

@@ -8,9 +8,6 @@ import (
 
 // Adapted from DeepInfer at 774ce244; see third_party/deepinfer-v41-admission/NOTICE.
 
-// ErrV41EngramDerivation refuses a converter-supplied Engram layout whose table
-// primes, pad id or hash multipliers disagree with what DeepInfer derives from
-// the published config.
 var ErrV41EngramDerivation = errors.New("model: V4.1 Engram layout disagrees with its derivation")
 
 const (
@@ -22,10 +19,6 @@ const (
 
 var v41PublishedEngramLayerIDs = []int{1, 14}
 
-// ValidateV41PublishedEngramLayout checks a layout with the published
-// V4.1-Flash Engram geometry against its derivation. Neither GGUF dialect
-// carries the table vocabulary, so the published one is assumed and any other
-// geometry is admitted unchecked.
 func ValidateV41PublishedEngramLayout(layerIDs []int, l V41EngramLayout) error {
 	if !v41EqualInts(layerIDs, v41PublishedEngramLayerIDs) ||
 		l.MaxNgramSize != v41PublishedEngramMaxNgram || l.HeadsPerNgram != v41PublishedEngramHeads {
@@ -66,9 +59,6 @@ func validateV41EngramDerived(l V41EngramLayout, vocab int) error {
 	return nil
 }
 
-// deriveV41EngramPrimes returns, per layer, the [ngram][head]-flattened table
-// sizes: for each ngram table the search restarts at vocab-1, takes the next
-// prime per head, and skips any prime already used by an earlier layer or head.
 func deriveV41EngramPrimes(vocab, heads, maxNgram, layers int) ([][]uint32, error) {
 	if vocab < 1 || heads < 1 || maxNgram < 2 || layers < 1 {
 		return nil, fmt.Errorf("%w: derivation geometry vocab=%d heads=%d max_ngram=%d layers=%d", ErrV41EngramDerivation, vocab, heads, maxNgram, layers)

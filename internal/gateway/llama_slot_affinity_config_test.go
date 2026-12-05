@@ -8,10 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/modelroute"
 )
 
-// TestNewConfiguredHTTPPlannerCarriesLlamaSlotAffinity pins the opt-in seam: the probe is
-// off on a zero Config (so gateway fake upstreams never see a /props request) and
-// Config.LlamaSlotAffinity reaches the proxy planner `fak serve` builds.
-//
 // fak-test:runtime fast est=20ms
 func TestNewConfiguredHTTPPlannerCarriesLlamaSlotAffinity(t *testing.T) {
 	for _, on := range []bool{false, true} {
@@ -29,9 +25,6 @@ func TestNewConfiguredHTTPPlannerCarriesLlamaSlotAffinity(t *testing.T) {
 	}
 }
 
-// TestChatRouteSelfHostedPlannerCarriesLlamaSlotAffinity: a routed chat planner to a
-// self-hosted account inherits Config.LlamaSlotAffinity; a vendor account never probes.
-//
 // fak-test:runtime fast est=50ms
 func TestChatRouteSelfHostedPlannerCarriesLlamaSlotAffinity(t *testing.T) {
 	roster := &modelroute.Roster{

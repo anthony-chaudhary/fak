@@ -41,8 +41,6 @@ func (b *v41FinalNormTestBackend) Free(x compute.Tensor) {
 	b.v41DenseTestBackend.Free(x)
 }
 
-// The recorder delegates to cpu-ref. This witnesses dispatch and final-norm
-// semantics only; physical device execution and performance remain unqualified.
 // fak-test:runtime fast est=500ms lane=default
 func TestV41FinalNormDeviceDispatch(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {
@@ -129,8 +127,6 @@ func TestV41FinalNormDeviceDispatch(t *testing.T) {
 	}
 }
 
-// Pinned model.py:288–294,1008–1012,1268–1269: the final learned RMSNorm
-// publishes BF16; the head widens it to F32. Estimates below are unmeasured.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41FullFinalNormBF16Owner(t *testing.T) {
 	t.Parallel()
@@ -194,7 +190,6 @@ func TestV41FullFinalNormBF16Owner(t *testing.T) {
 			}
 		}
 	}
-	// Direct device callback ABI is still F32; only the full graph owner rounds.
 	b := newV41DenseTestBackend()
 	device := v41DenseTestSession(t, m, b)
 	direct, err := device.v41State().finalNorm()(input)
@@ -205,7 +200,6 @@ func TestV41FullFinalNormBF16Owner(t *testing.T) {
 	if reflect.DeepEqual(direct, want) {
 		t.Fatal("direct callback was rounded or the ABI control is vacuous")
 	}
-	// Exact output ties discriminate ties-to-even independently of RMS arithmetic.
 	ties, tiesWant := make([]float32, H), make([]float32, H)
 	for i := range ties {
 		ties[i] = []float32{1.00390625, 1.01171875, -1.00390625, -1.01171875}[i%4]

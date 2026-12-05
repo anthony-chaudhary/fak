@@ -18,10 +18,6 @@ type ThinkingBudgetConfig struct {
 	MaxBytes int
 }
 
-// ValidateThinkingBudgetMessage validates the configured thinking-budget
-// message. When Enabled is false, validation succeeds. When Enabled is true,
-// an empty, whitespace-only, non-UTF-8, control-character-containing, or
-// oversized message is refused.
 func ValidateThinkingBudgetMessage(cfg ThinkingBudgetConfig) error {
 	if !cfg.Enabled {
 		return nil

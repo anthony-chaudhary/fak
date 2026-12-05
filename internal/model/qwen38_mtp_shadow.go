@@ -10,8 +10,6 @@ import (
 // Qwen38MTPShadowReceiptSchema identifies the schema version for MTP shadow receipts.
 const Qwen38MTPShadowReceiptSchema = "fak/qwen38-mtp-shadow-receipt/v1"
 
-// Qwen38MTPShadowReceipt witnesses the comparative shadow execution between native MTP
-// and target-only decode.
 type Qwen38MTPShadowReceipt struct {
 	SchemaVersion    string          `json:"schema_version"`
 	Engine           Qwen38MTPEngine `json:"engine"`
@@ -98,9 +96,6 @@ func NewQwen38MTPShadowRunner(model *Model, cfg ...Qwen38MTPShadowConfig) *Qwen3
 	}
 }
 
-// Run executes native MTP and target-only decode concurrently or back-to-back from identical initial prefix.
-// It serves the target-only (or configured primary) result while recording shadow telemetry;
-// shadow failures never disrupt generation.
 func (r *Qwen38MTPShadowRunner) Run(prompt []int, maxTokens int) ([]int, *Qwen38MTPShadowReceipt, error) {
 	if r.model == nil {
 		return nil, nil, errors.New("model: shadow runner requires non-nil model")

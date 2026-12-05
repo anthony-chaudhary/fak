@@ -9,7 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/polymodel"
 )
 
-// SW-VERIFIED only: recording CPU backend, no hardware qualification.
 func deviceOnlyExpertRingPanic(fn func()) (value any) {
 	defer func() { value = recover() }()
 	fn()

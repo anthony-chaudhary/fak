@@ -8,9 +8,6 @@ type qwen35QKVQualificationBackend interface {
 	Q4KQKVSharedInputQualification(wq, wk, wv, x compute.Tensor) (compute.Tensor, compute.Tensor, compute.Tensor, bool, error)
 }
 
-// This explicit qualification build probes only the combined Q/QG projection
-// layout already used by the ordinary CUDA full-attention path. Bias, QK norm,
-// query/gate splitting and attention retain their existing order and semantics.
 func (s *Session) qwen35QKVQualification(layer int, x compute.Tensor) (compute.Tensor, compute.Tensor, compute.Tensor, bool, error) {
 	candidate, ok := s.Backend.(qwen35QKVQualificationBackend)
 	if !ok {

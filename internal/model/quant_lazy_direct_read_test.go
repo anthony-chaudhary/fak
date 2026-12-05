@@ -8,8 +8,6 @@ import (
 	"unsafe"
 )
 
-// lazyDirectReadProbe records the actual destination of each bounded read. It
-// synthesizes bytes instead of retaining a second large checkpoint fixture.
 type lazyDirectReadProbe struct {
 	calls int
 	ptrs  [2]*byte

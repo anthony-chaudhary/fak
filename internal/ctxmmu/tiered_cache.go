@@ -42,8 +42,6 @@ func (r PromptRole) IsValid() bool {
 	}
 }
 
-// RetentionPriority returns the retention priority score (higher = retained longer).
-// RoleSystem (3, retain longest) > RoleUser (2) > RoleAssistant (1, evict first).
 func (r PromptRole) RetentionPriority() int {
 	switch r {
 	case RoleSystem:
@@ -57,8 +55,6 @@ func (r PromptRole) RetentionPriority() int {
 	}
 }
 
-// EvictionPriority returns the eviction order rank (lower = evicted earlier).
-// RoleAssistant (1, evict first) -> RoleUser (2, evict next) -> RoleSystem (3, evict last).
 func (r PromptRole) EvictionPriority() int {
 	switch r {
 	case RoleAssistant:
@@ -72,8 +68,6 @@ func (r PromptRole) EvictionPriority() int {
 	}
 }
 
-// CacheBuffer represents an allocated KV cache buffer slab that supports in-place
-// zero-allocation logical sequence trimming.
 type CacheBuffer struct {
 	mu          sync.RWMutex
 	SequenceLen int    `json:"sequence_len"`
@@ -196,14 +190,8 @@ type TieredCacheConfig struct {
 	DiskStore              *blobfs.Store      `json:"-"`
 	EnableTransferChecksum bool               `json:"enable_transfer_checksum,omitempty"`
 
-	// LadderRetainDepth > 0 makes pressure sheds keep each lineage's deepest N rungs
-	// before interior rungs. 0 = flat whole-entry role-then-LRU eviction.
-	LadderRetainDepth int `json:"ladder_retain_depth,omitempty"`
-	// MinSlotTokens > 0 refuses a shorter prompt when the cache is full and every
-	// resident entry is at least 4x longer. 0 = no guard.
-	MinSlotTokens int `json:"min_slot_tokens,omitempty"`
-	// DefaultTenantQuotaBytes > 0 sets the default per-tenant KV byte quota when
-	// no explicit override is registered via SetTenantQuotaBytes.
+	LadderRetainDepth       int   `json:"ladder_retain_depth,omitempty"`
+	MinSlotTokens           int   `json:"min_slot_tokens,omitempty"`
 	DefaultTenantQuotaBytes int64 `json:"default_tenant_quota_bytes,omitempty"`
 	// TenantQuotaPolicy governs per-tenant quota breaches ("evict" default, or "refuse").
 	TenantQuotaPolicy TenantQuotaPolicy `json:"tenant_quota_policy,omitempty"`
@@ -213,8 +201,6 @@ type TieredCacheConfig struct {
 	ImagePayloads [][]byte `json:"-"`
 }
 
-// TieredCacheSpillStats reports single-node NVMe spillover and integrity metrics
-// separately so TieredCacheStats equality checks stay unchanged.
 type TieredCacheSpillStats struct {
 	SpilledEntries     int   `json:"spilled_entries"`
 	SpilledTotal       int64 `json:"spilled_total"`
@@ -276,8 +262,6 @@ type TieredCacheStats struct {
 	Evictions        int64 `json:"evictions"`
 }
 
-// TieredPromptCache implements role-tiered prompt cache eviction with trimmable prefix reuse.
-// Eviction hierarchy: assistant (evict first) -> user (evict next) -> system (retain longest).
 type TieredPromptCache struct {
 	mu              sync.RWMutex
 	trie            *PromptTrie
@@ -333,8 +317,6 @@ func NewTieredPromptCache(cfg TieredCacheConfig) *TieredPromptCache {
 	}
 }
 
-// NewTieredPromptCacheWithOptions validates HiCache options and constructs a TieredPromptCache
-// with optional blobfs NVMe spillover and KVTransferChecksum verification.
 func NewTieredPromptCacheWithOptions(cfg TieredCacheConfig) (*TieredPromptCache, error) {
 	if _, err := ResolveHiCacheTier(cfg.HiCache); err != nil {
 		return nil, err
@@ -444,9 +426,6 @@ func (c *TieredPromptCache) shouldEvict(additionalTokens int, additionalBytes in
 	return false
 }
 
-// evictOne removes a single entry according to the tiered eviction hierarchy:
-// assistant (evict first) -> user (evict next) -> system (retain longest).
-// Within each tier, the least-recently-used (LRU) entry is evicted.
 func (c *TieredPromptCache) evictOne() bool {
 	var targetID string
 
@@ -666,8 +645,6 @@ func (c *TieredPromptCache) PutWithID(id string, role PromptRole, tokens []int, 
 	return entry, nil
 }
 
-// Get performs an exact match lookup for the given token sequence, faulting spilled
-// entries back from blobfs NVMe (and verifying SHA-256 + KVTransferChecksum) on demand.
 func (c *TieredPromptCache) Get(tokens []int) (*PromptEntry, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -694,8 +671,6 @@ func (c *TieredPromptCache) Get(tokens []int) (*PromptEntry, bool) {
 	return nil, false
 }
 
-// GetByID looks up a cached entry by its identifier and updates its access recency,
-// faulting spilled entries back from blobfs NVMe on demand.
 func (c *TieredPromptCache) GetByID(id string) (*PromptEntry, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -763,8 +738,6 @@ func (c *TieredPromptCache) GetLongestPrefix(tokens []int) (*PromptEntry, int, b
 	return nil, 0, false
 }
 
-// LookupTrimmable searches for an exact match, longest prefix match, or trimmable prefix match.
-// If a trimmable match is found (trimLen > 0), the caller can reuse the first matchedLen tokens.
 func (c *TieredPromptCache) LookupTrimmable(tokens []int) (entry *PromptEntry, matchedLen int, trimLen int, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -783,8 +756,6 @@ func (c *TieredPromptCache) LookupTrimmable(tokens []int) (entry *PromptEntry, m
 	return nil, 0, 0, false
 }
 
-// TrimCache trims an existing cached sequence matching tokens down to targetLen in-place,
-// updating its logical sequence bounds and trie index without allocating new memory.
 func (c *TieredPromptCache) TrimCache(tokens []int, targetLen int) (*PromptEntry, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1042,13 +1013,6 @@ func (c *TieredPromptCache) Clear() {
 	c.totalBytes = 0
 }
 
-// SurrogateImageTokenIds returns a copy of tokens for use as a CACHE KEY ONLY, in which
-// each contiguous run of padID tokens (one image) is replaced by high-bit surrogate ids
-// derived from the SHA-256 of that image's raw bytes (consumed in order from images).
-// Distinct images therefore produce distinct keys and identical bytes the same key,
-// instead of every image sharing the pad id. The caller keeps feeding the original
-// tokens to the forward pass; the input slice is never modified. Runs beyond
-// len(images) are left as-is. Clean-room, inspired by mtplx multimodal surrogate hashing.
 func SurrogateImageTokenIds(tokens []int, padID int, images [][]byte) []int {
 	out := make([]int, len(tokens))
 	copy(out, tokens)
@@ -1261,8 +1225,6 @@ func (c *TieredPromptCache) recoverEntryLocked(id string) (*PromptEntry, error) 
 	return entry, nil
 }
 
-// RestoreByID returns a cached entry from RAM or faults a spilled entry back from blobfs,
-// surfacing integrity or checksum errors directly (fail closed on corruption).
 func (c *TieredPromptCache) RestoreByID(id string) (*PromptEntry, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1298,8 +1260,6 @@ func (c *TieredPromptCache) FlushToNVMe() (int, error) {
 	return flushed, nil
 }
 
-// SaveManifestToDisk flushes all resident entries and persists an index manifest protected by
-// KVTransferChecksum to blobfs, returning the manifest SHA-256 digest.
 func (c *TieredPromptCache) SaveManifestToDisk(ctx context.Context) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1334,9 +1294,6 @@ func (c *TieredPromptCache) SaveManifestToDisk(ctx context.Context) (string, err
 	return encodeJSONToBlobfs(ctx, c.diskStore, manifest, true)
 }
 
-// RecoverTieredPromptCacheFromDisk reconstructs a TieredPromptCache after process restart
-// using a manifest digest stored in blobfs, verifying KVTransferChecksum and failing closed
-// on any corruption. Recovered entries are lazily faulted in on Get / GetByID / RestoreByID.
 func RecoverTieredPromptCacheFromDisk(ctx context.Context, store *blobfs.Store, cfg TieredCacheConfig, manifestDigest string) (*TieredPromptCache, error) {
 	if store == nil {
 		return nil, ErrSpilloverDiskUnavailable

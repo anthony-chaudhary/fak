@@ -12,11 +12,6 @@ import (
 )
 
 // fak-test:runtime fast est=40ms
-//
-// (draft/MTP) load must open ONLY the shards whose index entries hold a wanted key, while
-// the full-load path still opens every shard. The witness is the exact set of shard files
-// the loader opens, recorded by the injected opener — so the test fails if the filter
-// opens a shard that holds no wanted key.
 func TestSafetensorsShardFilter(t *testing.T) {
 	t.Parallel()
 
@@ -27,9 +22,6 @@ func TestSafetensorsShardFilter(t *testing.T) {
 		shard4 = "model-00004-of-00004.safetensors"
 	)
 
-	// shard1 holds the target/backbone keys, shard2 and shard3 hold the draft (mtp.*)
-	// keys, shard4 holds the head/norm. A draft load wants only the mtp.* keys, which
-	// live in shards 2 and 3 — shards 1 and 4 must never be opened.
 	shardTensors := map[string]map[string]tinySTTensor{
 		shard1: {
 			"model.embed_tokens.weight":              {dtype: "F32", shape: []int{4, 32}, data: f32TestBytes(sequenceFloats(128, 0.01))},
@@ -69,8 +61,6 @@ func TestSafetensorsShardFilter(t *testing.T) {
 		t.Fatalf("write index: %v", err)
 	}
 
-	// recordingOpener records every shard path the loader opens and serves the fixture
-	// bytes; an unexpected path is a hard error so a stray open cannot pass silently.
 	newOpener := func() (*[]string, safetensorsFileOpener) {
 		var opened []string
 		open := func(path string) (*safetensorsFile, error) {
@@ -88,7 +78,6 @@ func TestSafetensorsShardFilter(t *testing.T) {
 
 	t.Run("only-shards-holding-a-wanted-key", func(t *testing.T) {
 		opened, open := newOpener()
-		// A draft load wants the mtp.0.* keys, which live only in shard2.
 		_, err := loadSafetensorsDirFiltered(dir, cfg, open, []string{"mtp.0."})
 		if err != nil {
 			t.Fatalf("draft load: %v", err)
@@ -100,7 +89,6 @@ func TestSafetensorsShardFilter(t *testing.T) {
 
 	t.Run("key-spread-across-shards-selects-all", func(t *testing.T) {
 		opened, open := newOpener()
-		// The "mtp." prefix matches keys in shard2 AND shard3, so both must be opened.
 		_, err := loadSafetensorsDirFiltered(dir, cfg, open, []string{"mtp."})
 		if err != nil {
 			t.Fatalf("draft load: %v", err)
@@ -113,7 +101,6 @@ func TestSafetensorsShardFilter(t *testing.T) {
 	})
 
 	t.Run("empty-wanted-set-selects-all-shards", func(t *testing.T) {
-		// The full-load path must be unchanged: a nil wanted set opens every shard.
 		for _, wanted := range [][]string{nil, []string{}} {
 			opened, open := newOpener()
 			if _, err := loadSafetensorsDirFiltered(dir, cfg, open, wanted); err != nil {
@@ -139,7 +126,6 @@ func TestSafetensorsShardFilter(t *testing.T) {
 	})
 
 	t.Run("selection-is-pure", func(t *testing.T) {
-		// The selection helper is the unit under test; pin its contract directly too.
 		sel := selectSafetensorsShards(weightMap, []string{"mtp.0."})
 		if !reflect.DeepEqual(sel.Shards, []string{shard2}) || len(sel.Missing) != 0 {
 			t.Fatalf("select mtp.0. = %+v, want shards [%s]", sel, shard2)

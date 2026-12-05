@@ -6,8 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Union chunking must never project a row through another row's expert. The run helper
-// bounds each grouped chunk to the rows that share one gate/up/down handle triple.
 // fak-test:runtime fast est=50ms lane=default
 func TestV41SameRoutedTripleRunStopsAtMixedTriples(t *testing.T) {
 	const H, I = 256, 256
@@ -38,8 +36,6 @@ func TestV41SameRoutedTripleRunStopsAtMixedTriples(t *testing.T) {
 	}
 }
 
-// Handle identity needs the same live buffer; two distinct weights and empty tensors never
-// match, so the grouped path cannot fuse projections across experts.
 // fak-test:runtime fast est=50ms lane=default
 func TestV41SameRoutedTensorHandleRequiresSameBufferAndDtype(t *testing.T) {
 	const H, I = 256, 256

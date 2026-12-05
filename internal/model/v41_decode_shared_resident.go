@@ -7,8 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Only the lane's already-owned, matching callback binding may retain shared
-// intermediates. A decline happens before any resident work is selected.
 func (m *Model) v41SharedExpertStepOwner(cfg Config, scratch *v41ProjScratch) *Session {
 	publish := scratch.gatherOps.bf16PublishFunc()
 	if scratch.gatherOps != nil && scratch.denseProjection() != nil && scratch.sharedActivation != nil && publish != nil {
@@ -29,8 +27,6 @@ func (m *Model) v41SharedExpertStepOwner(cfg Config, scratch *v41ProjScratch) *S
 	return nil
 }
 
-// v41SharedExpertForStep retains the shared-only control: four existing
-// publication kernels and their ordered records at one final row read.
 func (m *Model) v41SharedExpertForStep(layer int, input []float32, cfg Config, scratch *v41ProjScratch) ([]float32, error) {
 	if s := m.v41SharedExpertStepOwner(cfg, scratch); s != nil {
 		output, selected, cause := s.v41DeferredSharedExpertChain(layer)(input)
@@ -41,15 +37,10 @@ func (m *Model) v41SharedExpertForStep(layer int, input []float32, cfg Config, s
 	return m.v41SharedExpertSwiGLUWithPublish(layer, input, cfg, scratch.denseProjection(), scratch.sharedActivation, scratch.gatherOps.bf16PublishFunc())
 }
 
-// v41SharedExpertAddForStep consumes the live shared output before its cleanup,
-// retaining the original routed-then-shared F32 addition. Only the sum crosses
-// the host boundary. Neither a tensor nor an owner scope escapes this call.
 func (m *Model) v41SharedExpertAddForStep(layer int, input, routed []float32, cfg Config, routeCfg v41RouterConfig, scratch *v41ProjScratch) ([]float32, error) {
 	return m.v41SharedExpertAddThenForStep(layer, input, routed, cfg, routeCfg, scratch, nil, nil)
 }
 
-// afterChecked borrows the finite-validated, unrounded sum only when the caller
-// belongs to the same owned session. A declined chain retains the host control.
 func (m *Model) v41SharedExpertAddThenForStep(layer int, input, routed []float32, cfg Config, routeCfg v41RouterConfig, scratch *v41ProjScratch, owner *Session, afterChecked func(compute.Tensor) error) ([]float32, error) {
 	if s := m.v41SharedExpertStepOwner(cfg, scratch); s != nil && scratch.sharedAdd != nil {
 		consume := func(shared compute.Tensor, own func(compute.Tensor) bool, stage *string) (compute.Tensor, error) {

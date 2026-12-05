@@ -12,8 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The recorder runs CPU reference arithmetic with the real outer chunk's
-// owner, publication and cleanup protocol. It does not execute a native tile.
 type v41SharedDownPanelRecorder struct {
 	*v41ColdSharedRecorder
 	owner                sync.Mutex
@@ -171,8 +169,6 @@ func v41SharedDownPanelFixture() *Model {
 	return m
 }
 
-// One bounded orchestration regression covers default decline, selection,
-// partial-result ownership and the unchanged deferred fault ordering.
 // fak-test:runtime fast est=500ms lane=default
 func TestV41SharedDown64TokenPanel(t *testing.T) {
 	t.Setenv(v41DeferredBF16PublishEnv, "1")
@@ -246,8 +242,6 @@ func TestV41SharedDown64TokenPanel(t *testing.T) {
 					b.reportedOwner = &sync.Mutex{}
 				}
 				got, chosen, err = s.v41ColdSharedExpertPanel(0)(input, rows)
-				// Restore the injected binding only so the ordinary teardown can
-				// exercise its real owner path after the helper refused drift.
 				if mode == "scope-drift" {
 					s.backendExecutionScope = scope
 				}
@@ -279,7 +273,6 @@ func TestV41SharedDown64TokenPanel(t *testing.T) {
 				t.Fatalf("legacy projections=%v, want %d; selected work replayed", b.batchedRows, wantLegacy)
 			}
 			if want == nil {
-				// The unchanged scalar shared expert is an independent composer.
 				ref := newV41SharedDownPanelRecorder()
 				r := &Session{M: m, Backend: ref, halW: map[string]compute.Tensor{}}
 				var expected []float32
@@ -329,8 +322,6 @@ func TestV41SharedDown64TokenPanel(t *testing.T) {
 			if !selectedTiles && (len(b.gatherRows) != 0 || len(b.tileRows) != 0) {
 				t.Fatal("declined path issued tile work")
 			}
-			// Closing the real pin releases model residents; all owned and
-			// partial tensors must then have exactly one matching release.
 			s.Close()
 			if err := m.CloseWeights(); err != nil {
 				t.Fatal(err)

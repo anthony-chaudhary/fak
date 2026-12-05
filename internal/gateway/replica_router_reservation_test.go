@@ -111,8 +111,6 @@ func assertReservationFleetClean(t *testing.T, m *FleetMembership) {
 	}
 }
 
-// The winner must be booked before the membership lock is released. Otherwise a
-// concurrent drain removes it while its planner is already serving the request.
 func TestReplicaDispatchReservationKeepsWinnerUntilSendFinishes(t *testing.T) {
 	m := nativeReservationFleet(t, "w1")
 	release := make(chan struct{})
@@ -170,8 +168,6 @@ func (p namedPickPolicy) Pick(candidates []PlannerReplica, _ []string, _ func(st
 	return PlannerReplica{}, false
 }
 
-// A policy result that cannot be booked must be rejected before the send and fall
-// back to a real admissible replica under the same membership lock.
 func TestReplicaDispatchBookingFailureFallsBackBeforeSend(t *testing.T) {
 	m := nativeReservationFleet(t, "w1")
 	booked := &reservationTestPlanner{worker: "w1", membership: m}
@@ -195,8 +191,6 @@ func TestReplicaDispatchBookingFailureFallsBackBeforeSend(t *testing.T) {
 	assertReservationFleetClean(t, m)
 }
 
-// Cancellation is terminal for the request: release its one booking exactly once
-// and do not re-send the canceled request to a fallback.
 func TestReplicaDispatchCancellationReleasesWithoutFallback(t *testing.T) {
 	m := nativeReservationFleet(t, "w1", "w2")
 	if err := m.Acquire("w1"); err != nil {
@@ -240,9 +234,6 @@ func TestReplicaDispatchCancellationReleasesWithoutFallback(t *testing.T) {
 	assertReservationFleetClean(t, m)
 }
 
-// Endpoint failure retargets the same logical reservation to an untried worker.
-// Both physical sends must see a booking, and the final release must leave zero
-// (never negative) occupancy on every worker.
 func TestReplicaDispatchEndpointFailureRetargetsBookedFallback(t *testing.T) {
 	m := nativeReservationFleet(t, "w1", "w3")
 	mustAdd(t, m, WorkerSpec{

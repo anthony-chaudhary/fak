@@ -13,7 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ctxplan"
 )
 
-// #11831: restoration is a tool result, not the answer to the user's task.
 func TestResponsesRestoreContinuation(t *testing.T) {
 	t.Run("failed quarantine reset stops sampling", func(t *testing.T) {
 		cache := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

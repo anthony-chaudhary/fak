@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// scopeServe runs one request through the full middleware stack with the
-// optionally-set X-Fak-Auth-Scope header, the same path agent traffic takes.
 func scopeServe(t *testing.T, method, target, scope string) *httptest.ResponseRecorder {
 	t.Helper()
 	s, err := New(Config{EngineID: "mock", Model: "m", Provider: "openai"})
@@ -25,10 +23,6 @@ func scopeServe(t *testing.T, method, target, scope string) *httptest.ResponseRe
 	return rec
 }
 
-// TestAuthScopeGuardAbsentHeaderLegacyPath pins the P3 invariant: with no
-// X-Fak-Auth-Scope header the guard is invisible -- every verb on every route
-// takes the legacy path (405 method guards come from the handlers, not the
-// scope matrix).
 func TestAuthScopeGuardAbsentHeaderLegacyPath(t *testing.T) {
 	cases := []struct {
 		method, target string
@@ -45,7 +39,6 @@ func TestAuthScopeGuardAbsentHeaderLegacyPath(t *testing.T) {
 			t.Errorf("no-header %s %s = %d, want %d", tc.method, tc.target, rec.Code, tc.wantStatus)
 		}
 	}
-	// A refusal would have minted a counter row; the legacy path must not.
 	s, err := New(Config{EngineID: "mock", Model: "m", Provider: "openai"})
 	if err != nil {
 		t.Fatal(err)
@@ -55,11 +48,7 @@ func TestAuthScopeGuardAbsentHeaderLegacyPath(t *testing.T) {
 	}
 }
 
-// TestAuthScopeGuardObservationMatrix proves a read-scoped watcher survives on
-// the observation plane (GET 200) and is refused on any mutating verb with the
-// machine-readable 403 + counter increment.
 func TestAuthScopeGuardObservationMatrix(t *testing.T) {
-	// read + GET observation -> 200
 	if rec := scopeServe(t, http.MethodGet, "/v1/fak/observation", "read"); rec.Code != http.StatusOK {
 		t.Errorf("read GET /v1/fak/observation = %d, want 200", rec.Code)
 	}
@@ -67,7 +56,6 @@ func TestAuthScopeGuardObservationMatrix(t *testing.T) {
 		t.Errorf("read GET /v1/fak/observation/requests = %d, want 200", rec.Code)
 	}
 
-	// read + POST -> 403 scope_forbidden {scope, method}
 	rec := scopeServe(t, http.MethodPost, "/v1/fak/observation", "read")
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("read POST /v1/fak/observation = %d, want 403", rec.Code)
@@ -86,7 +74,6 @@ func TestAuthScopeGuardObservationMatrix(t *testing.T) {
 		t.Errorf("method = %q, want POST", body["method"])
 	}
 
-	// The refusal was counted under (read, observation).
 	s, err := New(Config{EngineID: "mock", Model: "m", Provider: "openai"})
 	if err != nil {
 		t.Fatal(err)
@@ -112,9 +99,6 @@ func TestAuthScopeGuardObservationMatrix(t *testing.T) {
 	}
 }
 
-// TestAuthScopeGuardWriteScopeAllowed proves scope=write passes every verb the
-// handler itself permits (the 405s below are the route's own method guards, so
-// the write claim demonstrably reached them).
 func TestAuthScopeGuardWriteScopeAllowed(t *testing.T) {
 	if rec := scopeServe(t, http.MethodGet, "/v1/fak/observation", "write"); rec.Code != http.StatusOK {
 		t.Errorf("write GET /v1/fak/observation = %d, want 200", rec.Code)
@@ -125,9 +109,6 @@ func TestAuthScopeGuardWriteScopeAllowed(t *testing.T) {
 
 }
 
-// TestAuthScopeGuardAdminRequiresWrite pins the admin arm: /v1/admin/* needs a
-// write claim for EVERY verb -- including GET -- because the companion daemon
-// drains via POST and a read token must not probe the admin plane.
 func TestAuthScopeGuardAdminRequiresWrite(t *testing.T) {
 	rec := scopeServe(t, http.MethodGet, "/v1/admin/drain", "read")
 	if rec.Code != http.StatusForbidden {
@@ -140,14 +121,11 @@ func TestAuthScopeGuardAdminRequiresWrite(t *testing.T) {
 	if body["error"] != "scope_forbidden" || body["scope"] != "read" {
 		t.Errorf("admin refusal body = %v, want scope_forbidden/read", body)
 	}
-	// write + GET admin is allowed through the guard (the unwired route 404s).
 	if rec := scopeServe(t, http.MethodGet, "/v1/admin/drain", "write"); rec.Code == http.StatusForbidden {
 		t.Errorf("write GET /v1/admin/drain = 403, want pass-through the guard")
 	}
 }
 
-// TestAuthScopeGuardParseMatrix covers the parser edges: case-insensitive,
-// trimmed, whitespace-only = absent, unknown values fail CLOSED to read.
 func TestAuthScopeGuardParseMatrix(t *testing.T) {
 	if rec := scopeServe(t, http.MethodGet, "/v1/fak/observation", "  READ  "); rec.Code != http.StatusOK {
 		t.Errorf("trimmed/upper READ GET observation = %d, want 200", rec.Code)

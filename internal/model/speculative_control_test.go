@@ -27,7 +27,6 @@ func TestSpeculativeControl_InitializationAndClamping(t *testing.T) {
 		t.Fatalf("expected IsActive=true for depth=4")
 	}
 
-	// Initialization clamping for defaultK
 	ctrlUnder := NewSpeculativeControl(kMax, -5, 0.5)
 	if ctrlUnder.GetDepth() != 0 {
 		t.Fatalf("expected defaultK=-5 clamped to 0, got %d", ctrlUnder.GetDepth())
@@ -41,7 +40,6 @@ func TestSpeculativeControl_InitializationAndClamping(t *testing.T) {
 		t.Fatalf("expected defaultK=100 clamped to %d, got %d", kMax, ctrlOver.GetDepth())
 	}
 
-	// Initialization clamping for defaultThreshold
 	ctrlLowThresh := NewSpeculativeControl(kMax, 2, -0.5)
 	if ctrlLowThresh.GetAcceptanceThreshold() != 0.0 {
 		t.Fatalf("expected defaultThreshold=-0.5 clamped to 0.0, got %f", ctrlLowThresh.GetAcceptanceThreshold())
@@ -52,7 +50,6 @@ func TestSpeculativeControl_InitializationAndClamping(t *testing.T) {
 		t.Fatalf("expected defaultThreshold=2.5 clamped to 1.0, got %f", ctrlHighThresh.GetAcceptanceThreshold())
 	}
 
-	// Clamping via SetDepth
 	if err := ctrl.SetDepth(-10); err != nil {
 		t.Fatalf("unexpected error on SetDepth(-10): %v", err)
 	}
@@ -74,7 +71,6 @@ func TestSpeculativeControl_InitializationAndClamping(t *testing.T) {
 		t.Fatalf("expected depth 5, got %d", ctrl.GetDepth())
 	}
 
-	// Clamp method
 	if clamped := ctrl.Clamp(-1); clamped != 0 {
 		t.Fatalf("Clamp(-1) = %d, want 0", clamped)
 	}
@@ -85,7 +81,6 @@ func TestSpeculativeControl_InitializationAndClamping(t *testing.T) {
 		t.Fatalf("Clamp(3) = %d, want 3", clamped)
 	}
 
-	// Threshold hot-swap and range validation
 	if err := ctrl.SetAcceptanceThreshold(-0.01); !errors.Is(err, ErrInvalidAcceptanceThreshold) {
 		t.Fatalf("expected ErrInvalidAcceptanceThreshold for -0.01, got %v", err)
 	}
@@ -117,13 +112,11 @@ func TestSpeculativeControl_InitializationAndClamping(t *testing.T) {
 		t.Fatalf("expected threshold=0.85, got %f", ctrl.GetAcceptanceThreshold())
 	}
 
-	// Snapshot
 	snap := ctrl.Snapshot()
 	if snap.KMax != kMax || snap.Depth != 5 || math.Abs(snap.AcceptanceThreshold-0.85) > 1e-6 || !snap.IsActive {
 		t.Fatalf("snapshot mismatch: %+v", snap)
 	}
 
-	// Nil receiver safety
 	var nilCtrl *SpeculativeControl
 	if nilCtrl.GetDepth() != 0 || nilCtrl.KMax() != 0 || nilCtrl.IsActive() || nilCtrl.GetAcceptanceThreshold() != 0.0 {
 		t.Fatalf("nilCtrl should return safe zero values")
@@ -152,7 +145,6 @@ func TestSpeculativeControl_ConcurrentHotSwap(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Add(numWorkers * 3)
 
-	// Depth writers: concurrent updates with out-of-bound and in-bound values
 	for w := 0; w < numWorkers; w++ {
 		go func(workerID int) {
 			defer wg.Done()
@@ -163,7 +155,6 @@ func TestSpeculativeControl_ConcurrentHotSwap(t *testing.T) {
 		}(w)
 	}
 
-	// Threshold writers: concurrent updates with valid thresholds
 	thresholds := []float64{0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0}
 	for w := 0; w < numWorkers; w++ {
 		go func(workerID int) {
@@ -175,7 +166,6 @@ func TestSpeculativeControl_ConcurrentHotSwap(t *testing.T) {
 		}(w)
 	}
 
-	// Readers: concurrently validating invariants
 	for w := 0; w < numWorkers; w++ {
 		go func() {
 			defer wg.Done()
@@ -225,7 +215,6 @@ func TestSpeculativeControl_KZeroBypass(t *testing.T) {
 		t.Fatalf("expected Bypass=true when K=0")
 	}
 
-	// Test StepOrBypass with K=0: fallback should run, speculative must NOT run
 	speculativeCalled := false
 	fallbackCalled := false
 
@@ -249,7 +238,6 @@ func TestSpeculativeControl_KZeroBypass(t *testing.T) {
 		t.Fatalf("fallback target function was not called for K=0 bypass")
 	}
 
-	// Test ExecuteWithBypass with K=0
 	specTokensCalled := false
 	fallbackTokensCalled := false
 	res, err := ctrl.ExecuteWithBypass(
@@ -275,7 +263,6 @@ func TestSpeculativeControl_KZeroBypass(t *testing.T) {
 		t.Fatalf("unexpected fallback tokens: %v", res)
 	}
 
-	// Now switch K to 4: speculative path should run, fallback must NOT run
 	if err := ctrl.SetDepth(4); err != nil {
 		t.Fatalf("failed to set depth: %v", err)
 	}
@@ -319,7 +306,6 @@ func TestSpeculativeControl_KZeroBypass(t *testing.T) {
 		t.Fatalf("expected observedThresh=0.7, got %f", observedThresh)
 	}
 
-	// ExecuteWithBypass when K=4
 	specTokensCalled = false
 	fallbackTokensCalled = false
 	res, err = ctrl.ExecuteWithBypass(
@@ -350,7 +336,6 @@ func TestSpeculativeControl_ZeroAllocation(t *testing.T) {
 	kMax := 8
 	ctrl := NewSpeculativeControl(kMax, 4, 0.75)
 
-	// Test GetDepth zero-allocation
 	allocs := testing.AllocsPerRun(1000, func() {
 		_ = ctrl.GetDepth()
 	})
@@ -358,7 +343,6 @@ func TestSpeculativeControl_ZeroAllocation(t *testing.T) {
 		t.Fatalf("GetDepth allocated %f times, expected 0", allocs)
 	}
 
-	// Test Clamp zero-allocation
 	allocs = testing.AllocsPerRun(1000, func() {
 		_ = ctrl.Clamp(5)
 	})
@@ -366,7 +350,6 @@ func TestSpeculativeControl_ZeroAllocation(t *testing.T) {
 		t.Fatalf("Clamp allocated %f times, expected 0", allocs)
 	}
 
-	// Test GetAcceptanceThreshold zero-allocation
 	allocs = testing.AllocsPerRun(1000, func() {
 		_ = ctrl.GetAcceptanceThreshold()
 	})
@@ -374,7 +357,6 @@ func TestSpeculativeControl_ZeroAllocation(t *testing.T) {
 		t.Fatalf("GetAcceptanceThreshold allocated %f times, expected 0", allocs)
 	}
 
-	// Test IsActive zero-allocation
 	allocs = testing.AllocsPerRun(1000, func() {
 		_ = ctrl.IsActive()
 	})
@@ -382,7 +364,6 @@ func TestSpeculativeControl_ZeroAllocation(t *testing.T) {
 		t.Fatalf("IsActive allocated %f times, expected 0", allocs)
 	}
 
-	// Test KMax zero-allocation
 	allocs = testing.AllocsPerRun(1000, func() {
 		_ = ctrl.KMax()
 	})
@@ -390,7 +371,6 @@ func TestSpeculativeControl_ZeroAllocation(t *testing.T) {
 		t.Fatalf("KMax allocated %f times, expected 0", allocs)
 	}
 
-	// Test ActiveDraftSlice zero-allocation
 	allocs = testing.AllocsPerRun(1000, func() {
 		_ = ctrl.ActiveDraftSlice()
 	})
@@ -398,7 +378,6 @@ func TestSpeculativeControl_ZeroAllocation(t *testing.T) {
 		t.Fatalf("ActiveDraftSlice allocated %f times, expected 0", allocs)
 	}
 
-	// Test ActiveDraftSlice32 zero-allocation
 	allocs = testing.AllocsPerRun(1000, func() {
 		_ = ctrl.ActiveDraftSlice32()
 	})
@@ -437,7 +416,6 @@ func TestSpeculativeControl_PreallocatedBuffers(t *testing.T) {
 		t.Fatalf("ActiveDraftSlice32 length=%d cap=%d, want len=3 cap=%d", len(slice32), cap(slice32), kMax)
 	}
 
-	// Update depth to 7
 	depth := 7
 	_ = ctrl.SetDepth(depth)
 	slice = ctrl.ActiveDraftSlice()
@@ -445,24 +423,18 @@ func TestSpeculativeControl_PreallocatedBuffers(t *testing.T) {
 		t.Fatalf("ActiveDraftSlice length=%d cap=%d, want len=%d cap=%d", len(slice), cap(slice), depth, kMax)
 	}
 
-	// Slices point to same underlying array (no reallocation)
 	slice[0] = 42
 	if ctrl.DraftTokensIntBuffer()[0] != 42 {
 		t.Fatalf("ActiveDraftSlice should share backing array with DraftTokensIntBuffer")
 	}
 }
 
-// TestBatchedBlockVerifyGate pins the StepBlockVerify admission rule through
-// SpeculativeControl's hot-swapped drafter state: batched only when the
-// drafter is live AND the block holds more than one token; otherwise the
-// serial verifyNative path remains the only visible route.
 func TestBatchedBlockVerifyGate(t *testing.T) {
 	ctrl := NewSpeculativeControl(8, 4, 0.5)
 	var batchedCalls, serialCalls int
 	batchedFn := func() error { batchedCalls++; return nil }
 	serialFn := func() error { serialCalls++; return nil }
 
-	// Drafter absent (default) -> serial, zero batched operations.
 	receipt, err := ctrl.StepBlockVerify(4, batchedFn, serialFn)
 	if err != nil {
 		t.Fatalf("StepBlockVerify failed: %v", err)
@@ -474,7 +446,6 @@ func TestBatchedBlockVerifyGate(t *testing.T) {
 		t.Errorf("calls = batched %d / serial %d, want 0/1", batchedCalls, serialCalls)
 	}
 
-	// Block size 1 -> serial even with the drafter live.
 	ctrl.SetDrafterAvailable(true)
 	receipt, err = ctrl.StepBlockVerify(1, batchedFn, serialFn)
 	if err != nil {
@@ -487,7 +458,6 @@ func TestBatchedBlockVerifyGate(t *testing.T) {
 		t.Errorf("calls = batched %d / serial %d, want 0/2", batchedCalls, serialCalls)
 	}
 
-	// Drafter live + block >= 2 -> batched, exactly one batched operation.
 	receipt, err = ctrl.StepBlockVerify(4, batchedFn, serialFn)
 	if err != nil {
 		t.Fatalf("StepBlockVerify(live, 4) failed: %v", err)
@@ -499,14 +469,12 @@ func TestBatchedBlockVerifyGate(t *testing.T) {
 		t.Errorf("calls = batched %d / serial %d, want 1/2", batchedCalls, serialCalls)
 	}
 
-	// Hot-swap back to unavailable -> serial again.
 	ctrl.SetDrafterAvailable(false)
 	receipt, _ = ctrl.StepBlockVerify(4, batchedFn, serialFn)
 	if receipt.Mode != "serial" || receipt.BatchedOps != 0 {
 		t.Errorf("after hot-swap off receipt = %+v, want serial", receipt)
 	}
 
-	// Nil receiver admits serial with zero depth.
 	var nilCtrl *SpeculativeControl
 	before := serialCalls
 	receipt, err = nilCtrl.StepBlockVerify(4, batchedFn, serialFn)
@@ -520,7 +488,6 @@ func TestBatchedBlockVerifyGate(t *testing.T) {
 		t.Errorf("nil-receiver serial calls = %d, want %d", serialCalls, before+1)
 	}
 
-	// A fn error propagates while the admission decision stays observable.
 	boom := errors.New("verify boom")
 	ctrl.SetDrafterAvailable(true)
 	receipt, err = ctrl.StepBlockVerify(4, func() error { return boom }, serialFn)
@@ -532,10 +499,6 @@ func TestBatchedBlockVerifyGate(t *testing.T) {
 	}
 }
 
-// TestSpeculativeControl_BatchedBlockVerifyParity pins the owed parity at the
-// gate: over a pinned step count at a fixed seed, the greedy token stream
-// emitted through the admitted batched whole-block verify is identical to the
-// serial per-position walk over the same fused logit rows.
 func TestSpeculativeControl_BatchedBlockVerifyParity(t *testing.T) {
 	const (
 		vocab     = 89
@@ -579,8 +542,6 @@ func TestSpeculativeControl_BatchedBlockVerifyParity(t *testing.T) {
 			rows[j] = rowFor(truth[pos+j])
 		}
 
-		// Serial reference: per-position walk over the same fused rows, emitted
-		// independently of the gate's admission decision.
 		serialOut := make([]int, 0, len(rows))
 		for j, row := range rows {
 			target := -1

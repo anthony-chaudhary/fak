@@ -7,10 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41ProjectionRouteBinding is an immutable pair of ordinary callbacks. A
-// replacement creates a new pair, so state and scratch copies cannot observe
-// another owner's callback replacement. Canonical native halves carry no device
-// tensors and only synchronous capability. Snapshots omit the entire binding.
 type v41ProjectionRouteBinding struct {
 	projection       v41DenseProjectionFunc
 	router           v41RouterTopKFunc
@@ -40,8 +36,6 @@ func (b *v41ProjectionRouteBinding) routerFunc() v41RouterTopKFunc {
 	return b.router
 }
 
-// Replacements retain only ordinary callbacks. Optional execution capabilities
-// must never be inherited by an arbitrary wrapper around an old callback.
 func (b *v41ProjectionRouteBinding) withProjection(projection v41DenseProjectionFunc) *v41ProjectionRouteBinding {
 	return newV41ProjectionRouteBinding(projection, b.routerFunc())
 }
@@ -74,9 +68,6 @@ func (scratch *v41ProjScratch) routerTopK() v41RouterTopKFunc {
 	return scratch.projectionRoute.routerFunc()
 }
 
-// Canonical products share one operation core with their ordinary adapters.
-// Provenance is used only for native selection; ordinary closures keep their
-// existing Session dereferences and the router's factory-captured operation.
 type v41DenseProjectionCore func(int, string, []float32, int, int, int, *v41ProjectionContinuation) ([]float32, v41DenseProjectionOutcome, error)
 type v41RouterTopKCore func(int, []float32, []float32, v41RouterConfig, bool, *v41RouterResidentInput) ([]routePick, error)
 
@@ -154,8 +145,6 @@ func (c *v41ProjectionContinuation) invoke(t compute.Tensor, loan *v41Projection
 	complete = true
 }
 
-// The projection remains the owner. Only its synchronous router continuation
-// may retire this loan, inside the router's existing selected-operation guard.
 type v41ProjectionLoan struct {
 	backend   compute.Backend
 	protected compute.Buffer
@@ -182,11 +171,6 @@ type v41ProjectionCleanup struct {
 	legacy  any
 }
 
-// releaseIndexCleanup detaches first and schedules every owner before any
-// callback executes. Goexit in one Free still runs the remaining defers, and
-// completion is written through out even when this function cannot return.
-// Router cleanup keeps its existing behavior; only the closed index purpose
-// uses this stronger all-releases-scheduled retirement.
 func (l *v41ProjectionLoan) releaseIndexCleanup(out *v41ProjectionCleanup) {
 	owned := l.owned
 	l.owned = nil
@@ -281,8 +265,6 @@ func (b *v41ProjectionRouteBinding) nativeOwner(m *Model, scratch *v41ProjScratc
 		return nil
 	}
 
-	// Metadata only: the role-finish branch must not call tensor before its
-	// projection. The held immutable raw view will be safe at its original site.
 	meta, ok := m.manifest[layerName(layer, "ffn.gate.e_score_correction_bias")]
 	n, valid := checkedMulInt(cfg.Experts, 4)
 	if !ok || !valid || !strings.EqualFold(meta.Dtype, "F32") || len(meta.Shape) != 1 || meta.Shape[0] != cfg.Experts ||
@@ -292,8 +274,6 @@ func (b *v41ProjectionRouteBinding) nativeOwner(m *Model, scratch *v41ProjScratc
 	return s
 }
 
-// This composer is synchronous: picks cannot escape until the projection loan
-// has been retired. Ordinary replacement callbacks never reach its native arm.
 func (m *Model) v41RouterPicksForStep(layer int, input []float32, hidden int, cfg v41RouterConfig, full bool, scratch *v41ProjScratch, bias func() []float32) ([]routePick, error) {
 	req, err := m.v41AdmitProjectionRows(layer, "ffn.gate.weight", input, cfg.Experts, hidden, 1)
 	if err != nil {

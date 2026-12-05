@@ -5,8 +5,6 @@ import (
 	"sync"
 )
 
-// MCPToolDescriptor represents an MCP tool descriptor struct with schema, annotations,
-// and granular capability hints.
 type MCPToolDescriptor struct {
 	Name            string              `json:"name"`
 	Description     string              `json:"description,omitempty"`

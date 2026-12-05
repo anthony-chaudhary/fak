@@ -183,7 +183,6 @@ func TestQwen38GPUDirect_RoundTripStateExact(t *testing.T) {
 		t.Fatalf("NewQwen38GPUDirectSwapper failed: %v", err)
 	}
 
-	// 24 tokens spans 2 blocks (16 in block 0, 8 in block 1)
 	cache := newTestSyntheticCache(cfg, 24)
 
 	desc, err := engine.SwapOutDirect(cache, "session-roundtrip-1")
@@ -219,7 +218,6 @@ func TestQwen38GPUDirect_RoundTripStateExact(t *testing.T) {
 		t.Errorf("expected non-zero GDN recurrent bytes")
 	}
 
-	// Swap In from NVMe directly
 	restored, err := engine.SwapInDirect(desc)
 	if err != nil {
 		t.Fatalf("SwapInDirect failed: %v", err)
@@ -229,12 +227,10 @@ func TestQwen38GPUDirect_RoundTripStateExact(t *testing.T) {
 		t.Fatalf("restored token length mismatch: got %d, want %d", restored.Len(), cache.Len())
 	}
 
-	// Assert exact position equivalence
 	if !reflect.DeepEqual(restored.pos, cache.pos) {
 		t.Fatalf("token positions mismatch: got %v, want %v", restored.pos, cache.pos)
 	}
 
-	// Assert exact float equivalence across full attention planes
 	for _, l := range desc.FullLayers {
 		if !reflect.DeepEqual(restored.K[l], cache.K[l]) {
 			t.Fatalf("layer %d K plane mismatch", l)
@@ -247,7 +243,6 @@ func TestQwen38GPUDirect_RoundTripStateExact(t *testing.T) {
 		}
 	}
 
-	// Assert exact equivalence across linear GDN conv and recurrent states
 	if restored.linear == nil || cache.linear == nil {
 		t.Fatalf("linear cache is nil")
 	}
@@ -291,7 +286,6 @@ func TestQwen38GPUDirect_PrefetchAcceleration(t *testing.T) {
 		t.Fatalf("SwapOutDirect failed: %v", err)
 	}
 
-	// Evict slab blocks from VRAM so the cache is cold in memory, backing store is NVMe
 	if err := engine.ReleaseSlabBlocks(desc); err != nil {
 		t.Fatalf("ReleaseSlabBlocks failed: %v", err)
 	}
@@ -301,7 +295,6 @@ func TestQwen38GPUDirect_PrefetchAcceleration(t *testing.T) {
 		t.Fatalf("expected 0 allocated blocks after eviction, got %d", slabCold.Allocated)
 	}
 
-	// Prefetch descriptor asynchronously to warm the slab cache
 	done := engine.PrefetchDescriptor(desc)
 	select {
 	case err := <-done:
@@ -312,13 +305,11 @@ func TestQwen38GPUDirect_PrefetchAcceleration(t *testing.T) {
 		t.Fatalf("PrefetchDescriptor timed out")
 	}
 
-	// Verify slab cache is warmed (blocks pre-read into VRAM)
 	slabWarmed := slab.Stats()
 	if slabWarmed.Allocated == 0 {
 		t.Fatalf("expected blocks allocated after prefetch warming, got 0")
 	}
 
-	// Readmit cache via SwapIn: should hit the warmed slab cache
 	restored, err := engine.SwapInDirect(desc)
 	if err != nil {
 		t.Fatalf("SwapInDirect failed: %v", err)
@@ -335,7 +326,6 @@ func TestQwen38GPUDirect_PrefetchAcceleration(t *testing.T) {
 		t.Errorf("expected 0 staging copies, got %d", desc.StagingCopyCount())
 	}
 
-	// Verify state integrity
 	if !reflect.DeepEqual(restored.pos, cache.pos) {
 		t.Errorf("restored pos mismatch")
 	}
@@ -348,7 +338,6 @@ func TestQwen38GPUDirect_PrefetchAcceleration(t *testing.T) {
 
 func TestQwen38GPUDirect_DescriptorFreeAndReuse(t *testing.T) {
 	hal := compute.NewAMDGPUDirectHAL(compute.AMDGPUDirectConfig{})
-	// Restrict slab to 8 blocks to prove freeing works and prevents exhaustion
 	slab, err := compute.NewDirectStorageMemorySlab(hal, 0, 64*1024, 8, 0x8000000000)
 	if err != nil {
 		t.Fatalf("NewDirectStorageMemorySlab failed: %v", err)
@@ -362,7 +351,6 @@ func TestQwen38GPUDirect_DescriptorFreeAndReuse(t *testing.T) {
 
 	cache := newTestSyntheticCache(cfg, 32) // 2 KV blocks + 1 conv + 1 rec = 4 slab blocks
 
-	// First swap out
 	desc1, err := engine.SwapOutDirect(cache, "session-reuse-1")
 	if err != nil {
 		t.Fatalf("SwapOutDirect 1 failed: %v", err)
@@ -373,7 +361,6 @@ func TestQwen38GPUDirect_DescriptorFreeAndReuse(t *testing.T) {
 		t.Fatalf("expected 4 allocated slab blocks, got %d", slabStats1.Allocated)
 	}
 
-	// Collect LBAs from desc1
 	lbas1 := make(map[uint64]bool)
 	for _, b := range desc1.KVBlocks {
 		lbas1[b.NVMeLBA] = true
@@ -385,7 +372,6 @@ func TestQwen38GPUDirect_DescriptorFreeAndReuse(t *testing.T) {
 		lbas1[desc1.GDNRecurrentLBA] = true
 	}
 
-	// Free descriptor 1
 	engine.FreeDescriptor(desc1)
 
 	slabStatsFreed := slab.Stats()
@@ -393,13 +379,11 @@ func TestQwen38GPUDirect_DescriptorFreeAndReuse(t *testing.T) {
 		t.Fatalf("expected 0 allocated slab blocks after FreeDescriptor, got %d", slabStatsFreed.Allocated)
 	}
 
-	// Second swap out: should reuse the freed slab blocks and LBAs without exhaustion error
 	desc2, err := engine.SwapOutDirect(cache, "session-reuse-2")
 	if err != nil {
 		t.Fatalf("SwapOutDirect 2 failed: %v", err)
 	}
 
-	// Verify LBA reuse
 	for _, b := range desc2.KVBlocks {
 		if !lbas1[b.NVMeLBA] {
 			t.Errorf("expected KV block LBA %d to be reused from desc1", b.NVMeLBA)
@@ -412,7 +396,6 @@ func TestQwen38GPUDirect_DescriptorFreeAndReuse(t *testing.T) {
 		t.Errorf("expected recurrent LBA %d to be reused from desc1", desc2.GDNRecurrentLBA)
 	}
 
-	// Clean up desc2
 	engine.FreeDescriptor(desc2)
 	slabStatsFinal := slab.Stats()
 	if slabStatsFinal.Allocated != 0 {
@@ -425,13 +408,10 @@ func TestQwen38GPUDirect_LongContextParity(t *testing.T) {
 	cfg := newTestQwen38ModelConfig()
 	m := NewSynthetic(cfg)
 
-	// Test sequence lengths spanning across multiple blocks: 512, 1024, and 2048 tokens.
 	seqLengths := []int{512, 1024, 2048}
 
 	for _, seqLen := range seqLengths {
 		t.Run(fmt.Sprintf("tokens=%d", seqLen), func(t *testing.T) {
-			// For 2048 tokens with blockTokens=16, we need 128 KV blocks + 2 GDN blocks = 130 blocks.
-			// Allocate slab with 512 blocks (64 KiB each = 32 MiB).
 			slab, err := compute.NewDirectStorageMemorySlab(hal, 0, 64*1024, 512, 0x8000000000)
 			if err != nil {
 				t.Fatalf("NewDirectStorageMemorySlab failed: %v", err)
@@ -460,7 +440,6 @@ func TestQwen38GPUDirect_LongContextParity(t *testing.T) {
 				t.Errorf("expected 0 host staging copies, got %d", desc.StagingCopyCount())
 			}
 
-			// Evict slab blocks from VRAM so backing store is NVMe only
 			if err := engine.ReleaseSlabBlocks(desc); err != nil {
 				t.Fatalf("ReleaseSlabBlocks failed: %v", err)
 			}
@@ -468,22 +447,18 @@ func TestQwen38GPUDirect_LongContextParity(t *testing.T) {
 				t.Fatalf("expected 0 allocated slab blocks after eviction, got %d", slab.Stats().Allocated)
 			}
 
-			// Prefetch descriptor to warm slab cache
 			done := engine.PrefetchDescriptor(desc)
 			if err := <-done; err != nil {
 				t.Fatalf("PrefetchDescriptor failed: %v", err)
 			}
 
-			// Swap back into GPU VRAM
 			restored, err := engine.SwapInDirect(desc)
 			if err != nil {
 				t.Fatalf("SwapInDirect failed for seqLen %d: %v", seqLen, err)
 			}
 
-			// Assert 100% bit-exact parity across full cache
 			assertCachesBitExact(t, desc, cache, restored)
 
-			// Step continuation test: unswapped baseline vs swapped session
 			baseSession := &Session{M: m, Cache: cache}
 			restoredSession := &Session{M: m, Cache: restored}
 
@@ -522,7 +497,6 @@ func TestQwen38GPUDirect_TokenGenerationExactMatch(t *testing.T) {
 		t.Fatalf("NewQwen38GPUDirectSwapper failed: %v", err)
 	}
 
-	// 24-token prompt prefill (spans 2 blocks: 16 tokens in block 0, 8 tokens in block 1)
 	prompt := []int{3, 7, 11, 5, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 2, 4}
 
 	sessionA := m.NewSession()
@@ -533,7 +507,6 @@ func TestQwen38GPUDirect_TokenGenerationExactMatch(t *testing.T) {
 
 	assertFloat32ExactBits(t, "prefill logits", logitsA, logitsB)
 
-	// Session B is swapped out to NVMe via GPU Direct
 	desc, err := engine.SwapOutDirect(sessionB.Cache, "session-b-tokengen")
 	if err != nil {
 		t.Fatalf("SwapOutDirect failed: %v", err)
@@ -545,7 +518,6 @@ func TestQwen38GPUDirect_TokenGenerationExactMatch(t *testing.T) {
 		t.Fatalf("expected 2 KV blocks, got %d", len(desc.KVBlocks))
 	}
 
-	// Evict slab blocks from VRAM slab
 	if err := engine.ReleaseSlabBlocks(desc); err != nil {
 		t.Fatalf("ReleaseSlabBlocks failed: %v", err)
 	}
@@ -553,10 +525,8 @@ func TestQwen38GPUDirect_TokenGenerationExactMatch(t *testing.T) {
 		t.Fatalf("expected 0 allocated slab blocks after eviction, got %d", slab.Stats().Allocated)
 	}
 
-	// Clear sessionB cache pointer (adversarial proof: no lingering VRAM/host pointer)
 	sessionB.Cache = nil
 
-	// Prefetch descriptor and swap back in via GPU Direct
 	done := engine.PrefetchDescriptor(desc)
 	if err := <-done; err != nil {
 		t.Fatalf("PrefetchDescriptor failed: %v", err)
@@ -568,10 +538,8 @@ func TestQwen38GPUDirect_TokenGenerationExactMatch(t *testing.T) {
 	}
 	sessionB.Cache = restored
 
-	// Assert that swapped-in cache is 100% bit-exact and byte-exact to Session A's cache
 	assertCachesBitExact(t, desc, sessionA.Cache, sessionB.Cache)
 
-	// Generate 32 tokens on both sessions: Session A unswapped, Session B swapped-in
 	tokA := argmaxF32(logitsA)
 	tokB := argmaxF32(logitsB)
 	if tokA != tokB {
@@ -588,7 +556,6 @@ func TestQwen38GPUDirect_TokenGenerationExactMatch(t *testing.T) {
 		stepLogitsA := sessionA.Step(tokA)
 		stepLogitsB := sessionB.Step(tokB)
 
-		// Assert that floating-point logits match down to the exact bit!
 		assertFloat32ExactBits(t, fmt.Sprintf("step %d continuation logits", step), stepLogitsA, stepLogitsB)
 
 		tokA = argmaxF32(stepLogitsA)
@@ -602,7 +569,6 @@ func TestQwen38GPUDirect_TokenGenerationExactMatch(t *testing.T) {
 		t.Fatalf("generated token stream mismatch: tokensA=%v tokensB=%v", tokensA, tokensB)
 	}
 
-	// Final verification: post-generation cache state must remain bit-exact
 	assertCachesBitExact(t, desc, sessionA.Cache, sessionB.Cache)
 
 	engine.FreeDescriptor(desc)
@@ -643,7 +609,6 @@ func TestQwen38GPUDirect_MultipleInterleavedSwaps(t *testing.T) {
 	const tokensPerRound = 4
 
 	for round := 0; round < numRounds; round++ {
-		// Generate tokens for this round
 		for s := 0; s < tokensPerRound; s++ {
 			stepLogitsA := sessionA.Step(tokA)
 			stepLogitsB := sessionB.Step(tokB)
@@ -657,7 +622,6 @@ func TestQwen38GPUDirect_MultipleInterleavedSwaps(t *testing.T) {
 			}
 		}
 
-		// Swap out Session B to NVMe
 		desc, err := engine.SwapOutDirect(sessionB.Cache, fmt.Sprintf("session-interleaved-%d", round))
 		if err != nil {
 			t.Fatalf("round %d SwapOutDirect failed: %v", round, err)
@@ -666,7 +630,6 @@ func TestQwen38GPUDirect_MultipleInterleavedSwaps(t *testing.T) {
 			t.Errorf("round %d staging copy count = %d, want 0", round, desc.StagingCopyCount())
 		}
 
-		// Evict from VRAM slab
 		if err := engine.ReleaseSlabBlocks(desc); err != nil {
 			t.Fatalf("round %d ReleaseSlabBlocks failed: %v", round, err)
 		}
@@ -675,7 +638,6 @@ func TestQwen38GPUDirect_MultipleInterleavedSwaps(t *testing.T) {
 		}
 		sessionB.Cache = nil // wipe pointer
 
-		// Alternating prefetch
 		if round%2 == 0 {
 			done := engine.PrefetchDescriptor(desc)
 			if err := <-done; err != nil {
@@ -683,17 +645,14 @@ func TestQwen38GPUDirect_MultipleInterleavedSwaps(t *testing.T) {
 			}
 		}
 
-		// Swap back in
 		restored, err := engine.SwapInDirect(desc)
 		if err != nil {
 			t.Fatalf("round %d SwapInDirect failed: %v", round, err)
 		}
 		sessionB.Cache = restored
 
-		// Verify 100% bit-exact cache match after swap-in
 		assertCachesBitExact(t, desc, sessionA.Cache, sessionB.Cache)
 
-		// Free descriptor for next round's reuse
 		engine.FreeDescriptor(desc)
 	}
 
@@ -728,18 +687,15 @@ func TestQwen38GPUDirect_AdversarialBitCorruptionDetection(t *testing.T) {
 		t.Fatalf("SwapOutDirect failed: %v", err)
 	}
 
-	// 1. Corrupt magic
 	badMagicDesc := *desc
 	badMagicDesc.Magic = "CORRUPTMAGIC"
 	if _, err := engine.SwapInDirect(&badMagicDesc); err == nil {
 		t.Errorf("expected error for corrupted magic, got nil")
 	}
 
-	// 2. Corrupt a single bit in KV block payload and assert it fails bit-exact check
 	kvLBA := desc.KVBlocks[0].NVMeLBA
 	origKVPayload := append([]byte(nil), engine.nvmeStorage[kvLBA]...)
 
-	// Flip 1 bit in float data (after 4 byte count + 16*8 pos = offset 132)
 	corruptKVPayload := append([]byte(nil), origKVPayload...)
 	corruptKVPayload[132] ^= 0x01
 	engine.nvmeStorage[kvLBA] = corruptKVPayload
@@ -749,7 +705,6 @@ func TestQwen38GPUDirect_AdversarialBitCorruptionDetection(t *testing.T) {
 		t.Fatalf("SwapIn failed: %v", err)
 	}
 
-	// Verify bit mismatch is detected
 	bitDiffFound := false
 	for _, l := range desc.FullLayers {
 		for i := range cache.K[l] {
@@ -762,10 +717,8 @@ func TestQwen38GPUDirect_AdversarialBitCorruptionDetection(t *testing.T) {
 	if !bitDiffFound {
 		t.Errorf("expected 1-bit corruption in K plane to be detected, but all bits matched")
 	}
-	// Restore clean payload
 	engine.nvmeStorage[kvLBA] = origKVPayload
 
-	// 3. Corrupt a single bit in GDN conv payload
 	if desc.GDNConvBytes > 0 {
 		origConvPayload := append([]byte(nil), engine.nvmeStorage[desc.GDNConvLBA]...)
 		corruptConvPayload := append([]byte(nil), origConvPayload...)
@@ -793,13 +746,11 @@ func TestQwen38GPUDirect_AdversarialBitCorruptionDetection(t *testing.T) {
 		engine.nvmeStorage[desc.GDNConvLBA] = origConvPayload
 	}
 
-	// 4. Truncate payload and verify graceful error refusal
 	engine.nvmeStorage[kvLBA] = origKVPayload[:10]
 	if _, err := engine.SwapInDirect(desc); err == nil {
 		t.Errorf("expected error on truncated KV payload, got nil")
 	}
 	engine.nvmeStorage[kvLBA] = origKVPayload
 
-	// 5. Clean up
 	engine.FreeDescriptor(desc)
 }

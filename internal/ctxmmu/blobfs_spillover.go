@@ -14,17 +14,11 @@ import (
 )
 
 var (
-	// ErrCorruptSpillover is returned when a paged-out or recovered payload fails
-	// SHA-256 content-address or KVTransferChecksum integrity verification.
 	ErrCorruptSpillover = errors.New("ctxmmu: spillover payload corrupt or checksum mismatch")
 
-	// ErrSpilloverDiskUnavailable is returned when a durable NVMe/disk spillover
-	// operation is requested without a configured blobfs store.
 	ErrSpilloverDiskUnavailable = errors.New("ctxmmu: durable blobfs store unavailable")
 )
 
-// verifyPayloadSHA256 checks that body hashes to expectedDigest when expectedDigest
-// is a valid 64-character hex SHA-256 address. Empty digests are rejected fail-closed.
 func verifyPayloadSHA256(expectedDigest string, body []byte) error {
 	clean := cleanDigest(expectedDigest)
 	if !isHex64(clean) {
@@ -53,8 +47,6 @@ func verifyTombstoneDigest(ref string, digest [32]byte, body []byte) error {
 	return nil
 }
 
-// isCorruptionError reports whether err indicates payload corruption, tampering,
-// or checksum mismatch so callers fail closed instead of falling back to another store.
 func isCorruptionError(err error) bool {
 	if err == nil {
 		return false
@@ -72,8 +64,6 @@ func isCorruptionError(err error) bool {
 		strings.Contains(msg, "checksum mismatch")
 }
 
-// spillToBlobfs persists body unconditionally to store using PageOut (so even small
-// payloads <= blobfs.InlineMax land durably on disk) and returns its canonical sha256 digest.
 func spillToBlobfs(ctx context.Context, store *blobfs.Store, body []byte, pin bool) (string, error) {
 	if store == nil {
 		return "", ErrSpilloverDiskUnavailable
@@ -101,8 +91,6 @@ func spillToBlobfs(ctx context.Context, store *blobfs.Store, body []byte, pin bo
 	return gotDigest, nil
 }
 
-// recoverFromBlobfs resolves a digest from store and verifies SHA-256 integrity,
-// failing closed on any missing or corrupted on-disk payload.
 func recoverFromBlobfs(ctx context.Context, store *blobfs.Store, digest string) ([]byte, error) {
 	if store == nil {
 		return nil, ErrSpilloverDiskUnavailable

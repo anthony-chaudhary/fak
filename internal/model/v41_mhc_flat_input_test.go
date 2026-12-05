@@ -27,8 +27,6 @@ func TestV41MHCProjectorBorrowsFlatInput(t *testing.T) {
 	rsqrt := float32(1 / math.Sqrt(float64(ss/float32(width)+1e-6)))
 	want := make([]float32, v41MHCMixWidth)
 	for i := range want {
-		// The optimization must retain fdot's exact reduction, not replace it
-		// with a serial accumulator or move the RMS scale into the input.
 		want[i] = fdot(logical[i*width:(i+1)*width], input) * rsqrt
 	}
 	for _, leaf := range []string{"mhc.mixes.weight", "mhc.ffn_mixes.weight"} {

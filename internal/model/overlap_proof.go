@@ -25,8 +25,6 @@ type OverlapReceipt struct {
 	Rollback                string `json:"rollback"`
 }
 
-// ProveOperationOverlap validates interval ordering and every declared dependency,
-// then reports only witnessed overlap. Missing dependencies fail closed.
 func ProveOperationOverlap(ops []OverlapOperation, acceptedTokens int) (OverlapReceipt, error) {
 	if acceptedTokens < 0 {
 		return OverlapReceipt{}, fmt.Errorf("model: negative accepted tokens")

@@ -40,8 +40,6 @@ func TestCompressColdKVCrossoverCanReject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Exact sparse residuals plus tiny-row metadata can cost more; receipt reports zero
-	// avoided bytes so policy can keep the FP32 rollback instead of claiming a win.
 	if receipt.CompressedBytes <= receipt.OriginalBytes || receipt.ReadBytesAvoided != 0 {
 		t.Fatalf("expected reversal shape: %+v", receipt)
 	}

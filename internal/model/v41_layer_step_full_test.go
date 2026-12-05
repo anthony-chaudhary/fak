@@ -1,51 +1,11 @@
 package model
 
-// v41_layer_step_full_test.go — the fak#13433 witness for the FULL-geometry
-// (full=true) branches of the #13306 single-position plain-layer decode seam.
-//
-// Every existing witness for v41LayerStep (TestV41LayerStepPlain and siblings in
-// v41_layer_step_test.go) runs on the REDUCED fixture (v41ForwardGeometry returns
-// full=false: HiddenSize=64, NumHeads=2, HeadDim=32). The full-only branches of
-// the seam are therefore compiled but never executed:
-//
-//   - v41MHCProjectFull — the flattened four-stream mHC mix projection (the
-//     artifact's stored [4H,24] transpose), not the reduced 24 x H matmul;
-//   - the q-lora latent norm (attn.wq_a_norm) applied to the wq_a output before
-//     wq_b (v41_layer_step.go:204-211); and
-//   - the KV latent norm (attn.kv_norm) applied at the published v41KVLoraRank
-//     (512) width before the rope tail (v41_layer_step.go:217-240).
-//
-// This file adds an independent full-geometry witness that asserts the SAME
-// parity the reduced witness asserts — prefix + one-token v41LayerStep equals
-// m.forwardV41(prefix + token)'s final row — on a small but internally consistent
-// full model built by the existing #13258 fixture (v41RawFullFlattenedMHC: a
-// materialized synthetic raw checkpoint whose mhc.mixes.weight is the stored
-// [4H,24] transpose).
-//
-// The full first-layer seed uses four independently owned BF16 embedding copies
-// and one-hot incoming carry. Later layers require the previous FFN's carry and
-// cannot be seeded by replaying first-layer embeddings.
-//
-// Branch coverage is demonstrated non-vacuously:
-//   - the flattened mHC path is gated by v41MHCWeightLayout reporting the stored
-//     [4H,24] transpose, which is exactly the condition v41LayerStep branches on
-//     to call v41MHCProjectFull; and
-//   - the two latent norms are shown to be READ by the step: a second fixture
-//     with nonuniform, non-unit q/kv norm gains produces a different step row
-//     than the unit-gain fixture, and still matches forwardV41. A step that
-//     dropped, mis-ordered or unit-substituted either norm would break the parity.
-//
-// Test-only: no production behavior change; the reduced witness is untouched.
-
 import (
 	"errors"
 	"math"
 	"testing"
 )
 
-// v41FullStepModel is the full-geometry fixture with an explicit global
-// (full-causal) window so the retained-ring boundary is reachable, mirroring the
-// reduced witness's m.Cfg.Window = []int{-1}.
 func v41FullStepModel(t *testing.T) *Model {
 	t.Helper()
 	m := v41RawFullFlattenedMHC(t)
@@ -53,10 +13,6 @@ func v41FullStepModel(t *testing.T) *Model {
 	return m
 }
 
-// v41FullStepPatchedNorms is v41FullStepModel with deterministic nonuniform,
-// non-unit q-lora and KV latent gain vectors written into the two norm tensors.
-// The gains are a smooth ramp strictly inside (0.5,1.5), so a step that ignores,
-// reorders or unit-substitutes either norm cannot coincidentally agree.
 func v41FullStepPatchedNorms(t *testing.T) *Model {
 	t.Helper()
 	m := v41RawFullFlattenedMHC(t)
@@ -78,12 +34,6 @@ func v41FullStepPatchedNorms(t *testing.T) *Model {
 	return m
 }
 
-// v41FullStepSeed builds layer 0's retained decode state from a prefix, mirroring
-// the FULL forward's per-position KV row: the row is projected from the mHC
-// PRE-COLLAPSE of the persistent streams four BF16 embedding copies under one-hot carry, through the
-// flattened projection, then BF16 attention input normalization, the KV latent
-// norm at the published width, and the rope tail. An empty prefix yields a freshly
-// constructed state (position 0's step seeds it), matching the append-only contract.
 func v41FullStepSeed(t *testing.T, m *Model, l int, prefix []int) *V41AttentionState {
 	t.Helper()
 	cfg := m.Cfg
@@ -112,7 +62,6 @@ func v41FullStepSeed(t *testing.T, m *Model, l int, prefix []int) *V41AttentionS
 	kvNorm := m.tensor(layerName(l, "attn.kv_norm.weight"))
 	rows := make([][]float32, len(prefix))
 	for pos := range prefix {
-		// Repeated BF16 streams with initial [1,0,0,0] carry collapse to embedding.
 		collapsed := v41LatentNormOracleBF16(x[pos])
 		collapsed = v41AttentionInputNormOracle(collapsed, m.tensor(layerName(l, "attn_norm.weight")), eps)
 		kvFull, err := m.v41ProjMatRows(l, "attn.wkv.weight", collapsed, v41KVLoraRank, H)
@@ -122,7 +71,6 @@ func v41FullStepSeed(t *testing.T, m *Model, l int, prefix []int) *V41AttentionS
 		kv := v41AttentionInputNormOracle(kvFull[:hd], kvNorm, eps)
 		cos, sin := v41RopeTableForLayer(cfg, l, pos)
 		applyRopeTailInterleaved(kv, cos, sin, cfg.QKRopeHeadDim)
-		// model.py apply_rotary_emb copies the rotated tail back to BF16.
 		rows[pos] = v41LatentNormOracleBF16(kv)
 	}
 	if err := state.seedTemporal(rows, 0, cfg.windowForLayer(l)); err != nil {
@@ -131,9 +79,6 @@ func v41FullStepSeed(t *testing.T, m *Model, l int, prefix []int) *V41AttentionS
 	return state
 }
 
-// v41RunFullStep seeds layer 0's retained state from prefix and steps the NEXT
-// token through the full-geometry seam, returning the advanced hidden row. It
-// asserts the step committed exactly one position.
 func v41RunFullStep(t *testing.T, m *Model, prefix []int, next int) []float32 {
 	t.Helper()
 	full, err := v41ForwardGeometry(m.Cfg)
@@ -152,8 +97,6 @@ func v41RunFullStep(t *testing.T, m *Model, prefix []int, next int) []float32 {
 	return v41GraphOracleCollapse(streams, scratch.mhcCarry.pre[0])
 }
 
-// assertV41RowsClose fails when any element of got differs from want by more
-// than tol or is non-finite.
 func assertV41RowsClose(t *testing.T, what string, got, want []float32, tol float64) {
 	t.Helper()
 	if len(got) != len(want) {
@@ -167,10 +110,6 @@ func assertV41RowsClose(t *testing.T, what string, got, want []float32, tol floa
 	}
 }
 
-// TestV41LayerStepFullGeometry is the #13433 acceptance witness. It drives the
-// real full-geometry (full=true) branches of v41LayerStep and requires the same
-// parity the reduced fixture proves, plus explicit evidence that the q/kv latent
-// norms and the flattened mHC projection are engaged.
 func TestV41LayerStepFullGeometry(t *testing.T) {
 	const tol = 1e-6
 
@@ -179,16 +118,11 @@ func TestV41LayerStepFullGeometry(t *testing.T) {
 		if full, err := v41ForwardGeometry(m.Cfg); err != nil || !full {
 			t.Fatalf("fixture geometry = (%v,%v), want (true,nil)", full, err)
 		}
-		// v41MHCWeightLayout's flat+transposed verdict is exactly the condition
-		// v41LayerStep branches on to call v41MHCProjectFull (v41_layer_step.go:164,
-		// :171-172). A reduced [24,H] weight would report flat=false and take the
-		// matRows stand-in instead, so this assertion is the branch gate.
 		flat, transposed, ok := m.v41MHCWeightLayout(0)
 		if !ok || !flat || !transposed {
 			t.Fatalf("mHC layout = (flat=%v, transposed=%v, ok=%v), want the stored [4H,24] transpose that selects v41MHCProjectFull",
 				flat, transposed, ok)
 		}
-		// The full-only latent-norm leaves must be present for the step to read.
 		for _, leaf := range []string{"attn.wq_a_norm.weight", "attn.kv_norm.weight"} {
 			if !m.has(layerName(0, leaf)) {
 				t.Fatalf("full fixture is missing %s", layerName(0, leaf))
@@ -247,10 +181,6 @@ func TestV41LayerStepFullGeometry(t *testing.T) {
 	})
 
 	t.Run("q and kv latent norms are read by the step", func(t *testing.T) {
-		// Same prefix/next on a unit-gain model and a patched non-unit-gain model:
-		// the step rows must DIFFER, proving the norm weights are read (non-vacuous).
-		// The parity subtest above then proves they are applied at the pinned width
-		// and order.
 		base := v41FullStepModel(t)
 		patched := v41FullStepPatchedNorms(t)
 		prefix := []int{1, 3, 5}
@@ -260,8 +190,6 @@ func TestV41LayerStepFullGeometry(t *testing.T) {
 		if v41RowsAgree(baseRow, patchedRow, tol) {
 			t.Fatal("step row is identical with unit and non-unit latent-norm gains; the norm path is not read by v41LayerStep")
 		}
-		// The patched model must ALSO match forwardV41, so the divergent row is the
-		// correct one, not just a different one.
 		ids := append(append([]int(nil), prefix...), next)
 		want, err := patched.forwardV41(ids, nil)
 		if err != nil {
@@ -271,10 +199,6 @@ func TestV41LayerStepFullGeometry(t *testing.T) {
 	})
 
 	t.Run("flattened mHC projection is load-bearing", func(t *testing.T) {
-		// Perturb the flattened mhc.mixes.weight and confirm the step row MOVES
-		// while STILL matching forwardV41. That proves v41MHCProjectFull's output
-		// feeds the step result (the branch is not dead) and that the step applies
-		// the same projection the full forward does.
 		m := v41FullStepModel(t)
 		prefix := []int{1, 3, 5}
 		next := 7
@@ -300,7 +224,6 @@ func TestV41LayerStepFullGeometry(t *testing.T) {
 	})
 }
 
-// v41RowsAgree reports whether a and b are within tol on every element.
 func v41RowsAgree(a, b []float32, tol float64) bool {
 	if len(a) != len(b) {
 		return false

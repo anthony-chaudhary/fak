@@ -9,16 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// probeSessionBodyAtStep builds a Claude-Code-shaped /v1/messages body for a session that has
-// run `step` turn-pairs. It mirrors the real flagship shape the head anchor targets (#1407):
-//   - a stable `system` head that marks its OWN cache_control breakpoint (the cached head),
-//   - alternating user/assistant messages,
-//   - a RECENT message cache_control breakpoint (Claude Code marks recent turns), so the
-//     first-breakpoint anchor is starved and only the head anchor can shed the middle,
-//   - a few EARLY oversized tool_result turns (big file reads) that are the elidable/compactible
-//     middle a real coding session accumulates.
-//
-// bigSteps names the (user) turn indices that carry an oversized ~24 KB tool_result.
 func probeSessionBodyAtStep(t *testing.T, step int, bigSteps map[int]bool) []byte {
 	t.Helper()
 	type block map[string]any
@@ -33,7 +23,6 @@ func probeSessionBodyAtStep(t *testing.T, step int, bigSteps map[int]bool) []byt
 		var blk block
 		switch {
 		case role == "user" && bigSteps[i/2]:
-			// A big tool_result (file read / command output) ~24 KB — over the 16 KB elide bar.
 			blk = block{"type": "tool_result", "content": strings.Repeat("file contents line of a big read. ", 720)}
 		case role == "user":
 			blk = block{"type": "tool_result", "content": strings.Repeat("small tool result. ", 20)}
@@ -66,12 +55,7 @@ func probeSessionBodyAtStep(t *testing.T, step int, bigSteps map[int]bool) []byt
 	return raw
 }
 
-// TestProbeFakFiresEarlyPerStep MEASURES (does not assert) the step at which the default
-// `fak guard -- claude` path first saves fak-authored value on a realistic warm session,
-// sweeping the compaction budget to test whether a lower budget fires earlier AND profitably.
-// Run: go test ./internal/gateway/ -run TestProbeFakFiresEarlyPerStep -v
 func TestProbeFakFiresEarlyPerStep(t *testing.T) {
-	// A realistic heavy-ish coding session: big file reads at turn-pairs 1, 3, 5, 8, 12.
 	bigSteps := map[int]bool{1: true, 3: true, 5: true, 8: true, 12: true}
 
 	for _, budget := range []int{DefaultCompactHistoryBudget} {
@@ -93,7 +77,6 @@ func TestProbeFakFiresEarlyPerStep(t *testing.T) {
 				t.Fatalf("decode step %d: %v", step, err)
 			}
 			bodyTokens := len(body) / 4
-			// Same order as the live path: compaction, then elision. Warm trace (no wired turnsLeft).
 			compFired, compReason := s.compactAnthropicRawWithReason(req, 0, trace)
 			s.maybeElideAnthropicRaw(req)
 
@@ -107,7 +90,6 @@ func TestProbeFakFiresEarlyPerStep(t *testing.T) {
 				t.Logf("step %2d | body~%6d tok | comp_fired=%-5v reason=%-18s | step_shed=%6d | cum_shed=%d",
 					step, bodyTokens, compFired, compReason, stepShed, sum.CompactionShedTokens)
 			}
-			// Advance served-turn depth and keep the trace warm (fires the assumed-length prior).
 			s.metrics.observeHarnessCoherence(trace, now, "", compFired, "", false, false, 0, 0, 0)
 		}
 		t.Logf("budget=%d → FIRST fak value at step: %d (0 = never in 40 steps)", budget, firstFire)

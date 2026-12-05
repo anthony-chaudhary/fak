@@ -36,7 +36,6 @@ func v41RowViewState(t testing.TB, n int) *V41AttentionState {
 	return s
 }
 
-// v41RowViewMapRows is the pre-view borrow: one publication lookup per row.
 func v41RowViewMapRows(s *V41AttentionState, index bool, source int) ([][]float32, bool) {
 	end := s.kvPublishedEnd[source]
 	if index {
@@ -76,9 +75,6 @@ func v41RowViewCountRebuilds(t *testing.T) *int {
 	return &rebuilds
 }
 
-// v41RowViewSame requires every borrow to return exactly the map path's row
-// pointers, with a capacity that forces a consumer append to reallocate, and the
-// view to retain no row beyond the published end.
 func v41RowViewSame(t *testing.T, edge string, s *V41AttentionState) {
 	t.Helper()
 	for _, index := range []bool{false, true} {
@@ -104,9 +100,6 @@ func v41RowViewSame(t *testing.T, edge string, s *V41AttentionState) {
 	}
 }
 
-// The view serves exactly the map path's rows across every lifecycle edge and
-// only the first borrow after a state is created, forked, restored or reset
-// walks the maps; publish and rollback keep the view without a rebuild.
 // fak-test:runtime fast est=20ms lane=default
 func TestV41AttentionStateRowViewLifecycle(t *testing.T) {
 	rebuilds := v41RowViewCountRebuilds(t)
@@ -202,8 +195,6 @@ func TestV41AttentionStateRowViewLifecycle(t *testing.T) {
 	})
 }
 
-// Malformed registries still refuse through the map walk even when the live
-// state already holds an armed view, and copying readers stay deep copies.
 // fak-test:runtime fast est=10ms lane=default
 func TestV41AttentionStateRowViewRefusals(t *testing.T) {
 	t.Run("missing-store", func(t *testing.T) {
@@ -272,8 +263,6 @@ func TestV41AttentionStateRowViewRefusals(t *testing.T) {
 	})
 }
 
-// Steady-state borrows allocate nothing and walk no publications at any
-// history length; a forced map walk allocates, so the witness discriminates.
 // fak-test:runtime fast est=50ms lane=default
 func TestV41AttentionStateRowViewBorrowConstant(t *testing.T) {
 	rebuilds := v41RowViewCountRebuilds(t)
@@ -306,9 +295,6 @@ func TestV41AttentionStateRowViewBorrowConstant(t *testing.T) {
 	}
 }
 
-// The decode role step is the view's caller: across consecutive positions it
-// serves every source and reader borrow from the view, and stays bit-identical
-// to a run whose views are dropped before every layer.
 // fak-test:runtime fast est=3s lane=default
 func TestV41AttentionStateRowViewRoleStep(t *testing.T) {
 	for _, indexed := range []bool{false, true} {

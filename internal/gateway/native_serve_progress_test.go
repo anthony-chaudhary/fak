@@ -1,17 +1,5 @@
 package gateway
 
-// native_serve_progress_test.go — the golden witness for #5148 (harness-native program
-// #2388/#2387): the native owned-loop stream carries the loop's typed STATE, not only its
-// prose. A multi-turn `serve --native` stream in which one tool call is DENIED and one is
-// EXECUTED emits the full typed lifecycle sequence in order —
-//
-//	turn_started → (tool_started → call_adjudicated{verdict} → result_admitted{taint})+ → turn_done
-//
-// per turn — interleaved with the text deltas, terminating on message_stop carrying the
-// fak.native_arm ArmMetrics. The kernel verdict (DENY on delete_account, ALLOW on
-// book_flight) rides the call_adjudicated event a client can gate on. Runs under a
-// deterministic mock streaming planner: no model serving, so it is witnessable on any box.
-
 import (
 	"bufio"
 	"bytes"
@@ -30,10 +18,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/session"
 )
 
-// progressStreamingPlanner drives a deterministic 3-turn owned-loop run for the structured
-// progress witness: turn 1 emits a policy-DENIED delete_account call, turn 2 an ALLOWED
-// book_flight call, turn 3 a streamed text final answer. The tool-call turns do not stream
-// text (sink is left untouched); only the final turn streams, exactly as a real turn would.
 type progressStreamingPlanner struct {
 	turns int32
 }
@@ -81,7 +65,6 @@ func (p *progressStreamingPlanner) complete(_ context.Context, sink agent.Stream
 	}
 }
 
-// progressStep is one custom lifecycle SSE frame decoded to the fields the sequence asserts.
 type progressStep struct {
 	kind    string
 	turn    int
@@ -92,10 +75,6 @@ type progressStep struct {
 }
 
 func TestNativeStreamStructuredEvents(t *testing.T) {
-	// RunArm(fak=true) builds its own kernel.New("localtools") + Configure() (registers the
-	// localtools engine and the agent policy that DENIES delete_account); Configure here so
-	// New validates against a registered engine, and re-register the inline region backend
-	// in case a sibling test's abi.ResetForTest wiped it (blob's init registers the default).
 	agent.Configure()
 	abi.RegisterRegionBackend(inlineBackend{})
 
@@ -146,8 +125,6 @@ func TestNativeStreamStructuredEvents(t *testing.T) {
 
 	frames := readAnthropicSSE(t, bufio.NewReader(resp.Body))
 
-	// Partition the frames: the ordered lifecycle steps, the streamed text, and whether the
-	// terminal message_stop carried the ArmMetrics witness.
 	progressKinds := map[string]bool{"turn_started": true, "tool_started": true, "call_adjudicated": true, "result_admitted": true, "turn_done": true}
 	var steps []progressStep
 	var text string
@@ -162,7 +139,6 @@ func TestNativeStreamStructuredEvents(t *testing.T) {
 			if f.id == "" {
 				t.Fatalf("%s event has no SSE id", f.event)
 			}
-			// Every custom lifecycle event carries the session trace tag.
 			if obj["session"] != trace {
 				t.Fatalf("%s event missing//wrong session tag: got %v want %q", f.event, obj["session"], trace)
 			}
@@ -186,9 +162,6 @@ func TestNativeStreamStructuredEvents(t *testing.T) {
 		}
 	}
 
-	// (1) The full typed lifecycle sequence, in order. Two tool turns (delete DENIED, book
-	// ALLOWED) each wrap tool_started → call_adjudicated → result_admitted; a final
-	// answer turn carries only its boundary events.
 	want := []progressStep{
 		{kind: "turn_started", turn: 1},
 		{kind: "tool_started", turn: 1, callID: "call_del", tool: "delete_account"},
@@ -212,9 +185,6 @@ func TestNativeStreamStructuredEvents(t *testing.T) {
 		}
 	}
 
-	// (2) The denied call carried a closed refusal reason (a client can gate on it); the
-	// executed call did not. Reason is checked separately so the ordered compare above can
-	// stay reason-agnostic (the exact token is the policy's to name).
 	for _, f := range frames {
 		if f.event != "call_adjudicated" {
 			continue
@@ -230,9 +200,6 @@ func TestNativeStreamStructuredEvents(t *testing.T) {
 		}
 	}
 
-	// (3) The text still streamed and the terminal witness still rode message_stop — the
-	// structured events are ADDITIVE to the existing text+ArmMetrics stream, not a
-	// replacement.
 	if text != "All done." {
 		t.Fatalf("streamed text = %q, want the final answer deltas", text)
 	}
@@ -241,23 +208,10 @@ func TestNativeStreamStructuredEvents(t *testing.T) {
 	}
 }
 
-// TestNativeStreamUnwiredLoopIsUnchanged is the OTHER half of #5148's done-when: the
-// observer is a pure additive RunOption, so with none wired the owned loop is
-// byte-for-byte the historical loop. The golden test above witnesses the WIRED path (the
-// HTTP handler always passes a non-nil observer, so it can never reach the unwired arm of
-// runNativeArmStream's `if onProgress != nil`); this drives the same deterministic 3-turn
-// run through runNativeArmStream twice — once unwired, once observed — and pins that
-// observation changes NOTHING the loop produces: same streamed text, same ArmMetrics
-// (compared as marshalled bytes, the literal reading of "byte-for-byte"). Watching the
-// loop must not perturb it.
 func TestNativeStreamUnwiredLoopIsUnchanged(t *testing.T) {
-	// Same bootstrap as the golden test: RunArm(fak=true) builds its own kernel, and
-	// runNativeArmStream's ensureGovernedRungs() self-heals a sibling's abi.ResetForTest.
 	agent.Configure()
 	abi.RegisterRegionBackend(inlineBackend{})
 
-	// One fresh planner per run — the turn script is a stateful counter, so a shared
-	// planner would make the second run start mid-script and the compare meaningless.
 	run := func(obs agent.ProgressObserver) (agent.ArmMetrics, string) {
 		t.Helper()
 		srv := &Server{planner: &progressStreamingPlanner{}, nativeMaxTurns: 8}
@@ -279,16 +233,6 @@ func TestNativeStreamUnwiredLoopIsUnchanged(t *testing.T) {
 	var seen []agent.ProgressEvent
 	obsArm, obsText := run(func(ev agent.ProgressEvent) { seen = append(seen, ev) })
 
-	// Non-vacuity FIRST: if the observed run never actually emitted, the equality below
-	// would compare two identical unwired runs and prove nothing. Pin that the observed
-	// run really did see the full lifecycle — both kernel verdicts included.
-	//
-	// The count is a RELATION over what this run actually did, not a frozen total. The
-	// documented sequence is turn_started → (tool_started → call_adjudicated →
-	// result_admitted)+ → turn_done, so the emission is two boundary events per turn plus
-	// three per adjudicated call. Anchoring the turn count to the UNWIRED run's ArmMetrics
-	// is what keeps this non-vacuous: an observer that emitted nothing scores zero turns
-	// and fails here instead of agreeing with itself.
 	byKind := map[agent.ProgressEventKind]int{}
 	for _, ev := range seen {
 		byKind[ev.Kind]++
@@ -316,27 +260,18 @@ func TestNativeStreamUnwiredLoopIsUnchanged(t *testing.T) {
 		t.Fatalf("observed verdicts = %v, want one DENY (delete_account) and one ALLOW (book_flight)", verdicts)
 	}
 
-	// ...and that the unwired run actually DROVE the loop. Without this the byte compare
-	// below could pass on two zero-value ArmMetrics.
 	if bareArm.Turns != 3 || bareArm.Denies != 1 || bareArm.FinalAnswer != "All done." {
 		t.Fatalf("unwired run did not drive the 3-turn script: turns=%d denies=%d final=%q",
 			bareArm.Turns, bareArm.Denies, bareArm.FinalAnswer)
 	}
 
-	// Second vacuity guard: the unwired run must have actually DRIVEN the loop. An
-	// all-zero ArmMetrics on both sides would satisfy the byte compare below while
-	// witnessing nothing, so pin the real outcome of the 3-turn script — the denied call,
-	// the executed one, and the final answer.
 	if bareArm.Turns != 3 || bareArm.ToolCalls != 2 || bareArm.Denies != 1 || bareArm.EngineCalls != 1 || bareArm.FinalAnswer != "All done." {
 		t.Fatalf("unwired run did not drive the full script: %+v", bareArm)
 	}
 
-	// The loop's own output is identical wired vs unwired.
 	if bareText != obsText {
 		t.Fatalf("streamed text differs with an observer wired: unwired=%q observed=%q", bareText, obsText)
 	}
-	// Compare semantic outcomes; independently timed tool executions need not
-	// take identical wall-clock time. Preserve the raw measurements above.
 	bareComparable, obsComparable := bareArm, obsArm
 	bareComparable.ToolElapsedMs, obsComparable.ToolElapsedMs = 0, 0
 	bareJSON, err := json.Marshal(bareComparable)

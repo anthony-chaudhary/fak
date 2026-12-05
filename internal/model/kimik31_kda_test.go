@@ -1,14 +1,5 @@
 package model
 
-// kimik31_kda_test.go — fixed-tensor parity tests for the K3.1 KDA layer
-// forward (ticket 1611-kimi-k31 leaf L5). No runnable reference dump is
-// obtainable without a staged K3.1 artifact (PF-11), so the recurrence
-// contract is pinned two ways: (1) hand-derived closed-form values for a
-// single token from a zero state, and (2) an independent float64
-// transcription of the documented llama.cpp recurrence (build_kda_layer +
-// build_delta_net_autoregressive order, see kimik31_kda_naive_test.go) over
-// a multi-token sequence, for both decay-gate forms.
-
 import (
 	"errors"
 	"fmt"
@@ -16,8 +7,6 @@ import (
 	"testing"
 )
 
-// Tiny geometry shared by the L5 tests: 2 heads x 2 dims, hidden 3, conv
-// kernel 2 — small enough that every intermediate is hand-verifiable.
 const (
 	tNH   = 2
 	tD    = 2
@@ -26,14 +15,6 @@ const (
 	tDI   = tNH * tD // 4
 )
 
-// tinyKimiK31KDAParams builds the shared fixture. Weights are chosen so the
-// projections have sparse structure (hand-computable intermediates):
-//
-//	qRaw = [x0, x1, x2, 0]      kRaw = [x2, 0, 0, 0]      vRaw = [x0+x1+x2, 0, 0, 0]
-//	fa   = [x0, x1]             fRaw(pre-bias) = [fa0, fa1, fa0+fa1, 0]
-//	betaRaw = [x0, x2]          gateRaw = [x1, x2, 0, 0]
-//	ConvQ mixes the previous raw row (tap0=0.5) with the current (tap1=1.0);
-//	ConvK/ConvV are identity-on-current (tap0=0).
 func tinyKimiK31KDAParams(lb float32) KimiK31KDAParams {
 	conv := func(tap0, tap1 float32) *GLM5NextKDAConvFilter {
 		f := NewGLM5NextKDAConvFilter(tDI, tKern)
@@ -93,7 +74,6 @@ func kimiK31KDAClose(t *testing.T, label string, got, want, relTol float64) {
 }
 
 func TestKimiK31KDAWeightNames(t *testing.T) {
-	// Pins the L2 canonical vocabulary byte-for-byte (layer 7, arbitrary).
 	want := KimiK31KDAWeightNames{
 		QProj:    "model.layers.7.self_attn.q_proj.weight",
 		KProj:    "model.layers.7.self_attn.k_proj.weight",
@@ -155,11 +135,6 @@ func TestKimiK31KDAValidation(t *testing.T) {
 	}
 }
 
-// TestKimiK31KDAStepClosedFormZeroState pins the single-token recurrence from
-// a zero state against HAND-DERIVED closed forms (no transcription involved):
-// with the fixture weights, token x=[1,2,3] leaves exactly one nonzero state
-// entry S[head0][0][0] = 18*sigmoid(1)/sqrt(9+eps) and one nonzero output
-// channel out[0] = sigmoid(2)*o0/sqrt(o0^2/2+eps) (gateRaw[0] = x1 = 2).
 func TestKimiK31KDAStepClosedFormZeroState(t *testing.T) {
 	const eps = 1e-5
 	sig := func(v float64) float64 { return 1 / (1 + math.Exp(-v)) }
@@ -169,14 +144,6 @@ func TestKimiK31KDAStepClosedFormZeroState(t *testing.T) {
 	st := NewGLM5NextKDALayerState(tNH, tD, tKern)
 	out := ForwardKimiK31KDAStep(st, &p, []float32{1, 2, 3})
 
-	// Hand derivation (head 0, channel 0; all other state entries stay 0).
-	// With x=[1,2,3] and empty conv history:
-	//   qRaw=[1,2,3,0]  kRaw=[3,0,0,0]  vRaw=[6,0,0,0]
-	//   qc = silu(qRaw) = [s1,s2,s3,0]   kc = [s3,0,0,0]   vc = [s6,0,0,0]
-	//     where s1=silu(1), s2=silu(2), s3=silu(3), s6=silu(6)
-	//   khat[0] = s3/sqrt(s3^2+eps);  beta0 = sigmoid(x0) = sigmoid(1)
-	//   zero state -> kv = 0 -> delta[0] = beta0*s6
-	//   S[0][0] = khat[0]*delta[0] = s3*beta0*s6/sqrt(s3^2+eps)
 	s1, s2 := silu(1), silu(2)
 	s3, s6 := silu(3), silu(6)
 	wantS00 := s3 * sig(1) * s6 / math.Sqrt(s3*s3+eps)
@@ -188,8 +155,6 @@ func TestKimiK31KDAStepClosedFormZeroState(t *testing.T) {
 		kimiK31KDAClose(t, fmt.Sprintf("S[head1][%d] zero", i), float64(st.HeadMatrix(1)[i]), 0, 1e-9)
 	}
 
-	// Readout: qhat[0] = s1/sqrt(s1^2+s2^2+eps)/sqrt(2); o0 = S[0][0]*qhat[0];
-	// y0 = o0 * rsqrt(o0^2/2 + eps) * ONorm[0] * sigmoid(gateRaw[0]=x1=2).
 	qhat0 := s1 / math.Sqrt(s1*s1+s2*s2+eps) / math.Sqrt(2)
 	o0 := wantS00 * qhat0
 	wantOut0 := sig(2) * o0 / math.Sqrt(o0*o0/2+eps)
@@ -198,10 +163,6 @@ func TestKimiK31KDAStepClosedFormZeroState(t *testing.T) {
 	kimiK31KDAClose(t, "out[2] zero", float64(out[2]), 0, 1e-9)
 }
 
-// TestKimiK31KDAStepMatchesNaiveTranscription runs a 3-token sequence through
-// the oracle and compares every output and the final state matrices against
-// the independent float64 transcription, for BOTH decay-gate forms
-// (safe-gate lb=-5.0 and key-absent softplus lb=0).
 func TestKimiK31KDAStepMatchesNaiveTranscription(t *testing.T) {
 	toks := [][]float64{{1, 2, 3}, {0.5, -1, 0.25}, {-0.5, 0.25, 1}}
 	for _, tc := range []struct {
@@ -232,8 +193,6 @@ func TestKimiK31KDAStepMatchesNaiveTranscription(t *testing.T) {
 	}
 }
 
-// TestKimiK31KDAPrefillSeqEqualsSteps checks the prefill wrapper reproduces
-// successive single-token steps bit-for-bit on identical states.
 func TestKimiK31KDAPrefillSeqEqualsSteps(t *testing.T) {
 	p := tinyKimiK31KDAParams(-5.0)
 	seq := []float32{1, 2, 3, 0.5, -1, 0.25, -0.5, 0.25, 1}
@@ -265,8 +224,6 @@ func TestKimiK31KDAPrefillSeqEqualsSteps(t *testing.T) {
 	}
 }
 
-// TestKimiK31KDAConfigDispatch pins the layer_types tokens the L8 composite
-// will switch on.
 func TestKimiK31KDAConfigDispatch(t *testing.T) {
 	cfg := Config{LayerTypes: []string{"kda", "dsa", "kda"}}
 	if !cfg.IsKimiK31KDALayer(0) || !cfg.IsKimiK31KDALayer(2) {

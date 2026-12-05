@@ -1,9 +1,5 @@
 package model
 
-// CPU witnesses for the production wiring of the fused routed prefill (v41_prefill_routed_wire.go). No device
-// is used: the installer is driven against a host fake that records the prepare call, and the whole-layer
-// prefetch ordering is driven through the pipeline with the recording fake from v41_prefill_routed_fused_test.go.
-
 import (
 	"bytes"
 	"fmt"
@@ -13,7 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41WireFake is the host fake for the installer: the fused operation set plus the CUDA reservation seam.
 type v41WireFake struct {
 	v41FusedFake
 	prepErr   error
@@ -27,8 +22,6 @@ func (f *v41WireFake) V41PrefillRoutedPrepare(maxTokens, E, H, I, maxBlobBytes, 
 	return f.prepErr
 }
 
-// v41WireModel builds a host model whose resident kQuant store holds every routed projection of L layers
-// and E experts. Each projection has a distinct fill byte so the packed order is observable.
 func v41WireModel(L, E, H, I int) *Model {
 	m := &Model{
 		Cfg: Config{NumLayers: L, NumExperts: E, HiddenSize: H, MoEIntermediateSize: I},
@@ -46,7 +39,6 @@ func v41WireModel(L, E, H, I int) *Model {
 	return m
 }
 
-// v41WireWant is the blob the installer must pack for experts (gate, up, down per expert, in order).
 func v41WireWant(m *Model, layer int, experts []int) []byte {
 	var out []byte
 	for _, e := range experts {
@@ -104,7 +96,6 @@ func TestV41PrefillWireInstallPacksWholeLayerAndPreparesOnce(t *testing.T) {
 			t.Fatalf("layer %d whole-layer blob was rebuilt instead of served from the cache", l)
 		}
 	}
-	// A subset of experts is packed uncached, in the order given.
 	sub, err := src.Blob(1, []int{2, 0})
 	if err != nil {
 		t.Fatalf("subset blob: %v", err)
@@ -170,7 +161,6 @@ func TestV41PrefillBlobCacheKeepsTwoLayers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// 0 and 1 were built once each; 2 dropped the layer farthest from it (0), so a later 0 rebuilds.
 	if builds[0] != 1 || builds[1] != 1 || builds[2] != 1 {
 		t.Fatalf("builds = %v, want each layer once", builds)
 	}
@@ -207,7 +197,6 @@ func TestV41PrefillExpandGroupsWholeLayer(t *testing.T) {
 	}
 }
 
-// v41WireStageEvents keeps the stage and release events of a recording fake, in order.
 func v41WireStageEvents(events []string) []string {
 	var out []string
 	for _, e := range events {
@@ -257,8 +246,6 @@ func TestV41PrefillAdvancePrefetchOrdering(t *testing.T) {
 
 	t.Run("whole-layer prefetch crosses layers", func(t *testing.T) {
 		fake := run(t, 512)
-		// Layer L+1 stages during layer L's advance, before L's own stage is needed; each layer is staged once
-		// and released once, and the last layer prefetches nothing.
 		want := []string{
 			"stage:110", // advance(0) prefetches layer 1 before layer 0 computes
 			"stage:100", // compute(0) stages layer 0 (not prefetched: it is the first layer)

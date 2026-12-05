@@ -9,8 +9,6 @@ import (
 	"sync"
 )
 
-// gpuBusyPath is the first amdgpu gpu_busy_percent counter on the host, the
-// same file `fak bench h2h --gpu-busy auto` samples; "" when none exists.
 var gpuBusyPath = sync.OnceValue(func() string {
 	m, _ := filepath.Glob("/sys/class/drm/card*/device/gpu_busy_percent")
 	if len(m) == 0 {
@@ -23,8 +21,6 @@ var gpuBusyPath = sync.OnceValue(func() string {
 // sampleGPUBusy is swapped by tests; production reads the drm sysfs counter.
 var sampleGPUBusy = func() *int { return readGPUBusy(gpuBusyPath()) }
 
-// readGPUBusy returns the counter's percentage, or nil when the file is absent,
-// unreadable, or out of range, so a missing counter never reads as an idle GPU.
 func readGPUBusy(path string) *int {
 	if path == "" {
 		return nil

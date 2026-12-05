@@ -51,9 +51,6 @@ func TestFoldBatchBudgetsMatchesIndependentOracle(t *testing.T) {
 	}
 }
 
-// referenceBatchBudgetFold is intentionally expressed separately from the
-// production severity comparison: it classifies the whole input, then selects
-// the stable identity from the winning class.
 func referenceBatchBudgetFold(checks []batchBudgetCheck) batchBudgetCheck {
 	wantStatus := batchBudgetAvailable
 	var reached, exhausted []batchBudgetCheck
@@ -140,8 +137,6 @@ func TestAdmissionBuiltInBatchBudgetsComposeIndependently(t *testing.T) {
 	if got := ctl.Offer(SeqRequest{TraceID: "a", Tokens: 6}); got != VerdictAdmitted {
 		t.Fatalf("a verdict = %s, want admitted", got)
 	}
-	// This request reaches both independent budgets exactly: 2 sequences and
-	// 10 tokens. It still fits, but the next request must wait.
 	if got := ctl.Offer(SeqRequest{TraceID: "b", Tokens: 4}); got != VerdictAdmitted {
 		t.Fatalf("b verdict = %s, want admitted at the composed boundary", got)
 	}

@@ -1,22 +1,5 @@
 package model
 
-// Teeth for the Falcon-variant support fence (falcon_variant.go).
-//
-// The two unimplemented Falcon variants are dangerous precisely because they are
-// SILENT: their fused self_attention.query_key_value tensor holds exactly the same
-// number of rows as the contiguous q|k|v cut fak performs, so splitFusedProjections'
-// row-count guard passes and the checkpoint loads clean and decodes wrong. Each
-// refusal test below therefore proves BOTH halves:
-//
-//	(1) the silence — running the real materialize + split passes on the same
-//	    fixture returns nil AND produces a q_proj that is demonstrably not HF's q
-//	    (a named row-index mismatch, on distinct fixture values), so the fence is
-//	    not guarding a defect the existing guard already catches; and
-//	(2) the refusal — newModel returns a typed *UnsupportedFalconVariantError
-//	    naming the variant.
-//
-// Everything is weight-free and synthetic: no checkpoint download, no t.Skip.
-
 import (
 	"encoding/binary"
 	"encoding/json"
@@ -28,9 +11,6 @@ import (
 
 const falconFenceHeadDim = 4
 
-// falconFenceFill gives every tensor a distinct, non-zero, deterministic value.
-// LayerNorm gains sit near 1 and biases away from 0 so no term can be masked; the
-// fused qkv rows get a wide draw so two different row indices cannot collide.
 func falconFenceFill(name string, next func() float32) float32 {
 	switch {
 	case strings.HasSuffix(name, "ln_attn.weight"), strings.HasSuffix(name, "ln_mlp.weight"),
@@ -46,14 +26,6 @@ func falconFenceFill(name string, next func() float32) float32 {
 	}
 }
 
-// falconFenceFixture builds a Falcon-vocabulary synthetic checkpoint at the given
-// head geometry. dualNorm selects the new_decoder_architecture block shape
-// (ln_attn + ln_mlp, no input_layernorm); otherwise the single shared
-// input_layernorm Falcon-7B and Falcon-RW both ship.
-//
-// The fused qkv width is HF's own qkv_out_dim = (num_heads + 2*num_kv_heads)*head_dim,
-// which collapses to (nH+2)*hd for multi_query (nKV==1) and to 3*nH*hd for RW
-// (nKV==nH) — the identity that makes the RW mis-cut undetectable by row count.
 func falconFenceFixture(t *testing.T, nH, nKV int, dualNorm bool) (Config, map[string]tensorMeta, []byte) {
 	t.Helper()
 	hd := falconFenceHeadDim
@@ -105,8 +77,6 @@ func falconFenceFixture(t *testing.T, nH, nKV int, dualNorm bool) (Config, map[s
 	return cfg, man, raw
 }
 
-// falconFenceRawRow reads row r of a [rows, in] f32 tensor straight out of the raw
-// blob, so a check can compare the SOURCE bytes against what the split produced.
 func falconFenceRawRow(raw []byte, meta tensorMeta, r, in int) []float32 {
 	out := make([]float32, in)
 	for c := 0; c < in; c++ {
@@ -115,15 +85,6 @@ func falconFenceRawRow(raw []byte, meta tensorMeta, r, in int) []float32 {
 	return out
 }
 
-// assertFalconSplitIsSilentlyWrong runs the REAL materialize + split passes and
-// proves the mis-cut is undetectable by the existing guards: the split returns nil,
-// and the q_proj it produced reads the CONTIGUOUS fused row for (head, dim) where
-// HF's interleaved layout reads a different row — with different bytes. This is the
-// vacuity floor: without it, a refusal test would prove only that the fence fires,
-// not that anything was wrong.
-// head selects which query head to probe: it must be one the two layouts disagree
-// about (for the per-KV-group layout the heads of group 0 coincide with the
-// contiguous cut, so the probe has to reach into a later group).
 func assertFalconSplitIsSilentlyWrong(t *testing.T, cfg Config, man map[string]tensorMeta, raw []byte, head int, hfRowFor func(head, dim int) int) {
 	t.Helper()
 	fused := man["transformer.h.0.self_attention.query_key_value.weight"]
@@ -142,8 +103,6 @@ func assertFalconSplitIsSilentlyWrong(t *testing.T, cfg Config, man map[string]t
 	if want := nH * hd; q.Shape[0] != want {
 		t.Fatalf("split q_proj rows = %d, want %d (contiguous cut)", q.Shape[0], want)
 	}
-	// dim 0 of the probed head: the contiguous cut reads fused row head*hd; HF reads
-	// hfRowFor(head, 0).
 	const dim = 0
 	gotRow, wantRow := head*hd+dim, hfRowFor(head, dim)
 	if gotRow == wantRow {
@@ -158,9 +117,6 @@ func assertFalconSplitIsSilentlyWrong(t *testing.T, cfg Config, man map[string]t
 		" splitFusedProjections returned nil", head, dim, gotRow, got[0], wantRow, hf[0])
 }
 
-// assertRefusedFalconVariant asserts newModel refuses with the named variant and
-// that the message is operator-actionable: it must name the variant AND say what IS
-// supported, unlike the generic "required canonical tensor ... has no source".
 func assertRefusedFalconVariant(t *testing.T, cfg Config, man map[string]tensorMeta, raw []byte, want FalconVariant) {
 	t.Helper()
 	m, err := newModel(cfg, man, raw)
@@ -187,10 +143,6 @@ func assertRefusedFalconVariant(t *testing.T, cfg Config, man map[string]tensorM
 	t.Logf("refusal: %s", msg)
 }
 
-// TestFalconRWVariantRefusedAtLoad — Falcon-RW-1B / RW-7B (neither multi_query nor
-// new_decoder_architecture) is plain MHA with a PER-HEAD INTERLEAVED fused qkv
-// ((num_heads, 3, head_dim), so q of head h starts at fused row h*3*head_dim). The
-// contiguous cut takes row h*head_dim instead. Both layouts hold 3*nH*hd rows.
 func TestFalconRWVariantRefusedAtLoad(t *testing.T) {
 	const nH = 6
 	hfRow := func(head, dim int) int { return head*3*falconFenceHeadDim + dim }
@@ -205,11 +157,6 @@ func TestFalconRWVariantRefusedAtLoad(t *testing.T) {
 	assertRefusedFalconVariant(t, cfg2, man2, raw2, FalconRW)
 }
 
-// TestFalconNewDecoderArchVariantRefusedAtLoad — Falcon-40B / 180B
-// (new_decoder_architecture=true) interleaves PER KV GROUP: group g holds
-// (nH/nKV) q-heads then 1 k-head then 1 v-head, so q of head h starts at fused row
-// (h/g)*(g+2)*hd + (h%g)*hd. The contiguous cut takes h*hd. Both layouts hold
-// (nH+2*nKV)*hd rows. The structural tell is the ln_attn/ln_mlp block-norm pair.
 func TestFalconNewDecoderArchVariantRefusedAtLoad(t *testing.T) {
 	const nH, nKV = 6, 2
 	g := nH / nKV
@@ -221,18 +168,12 @@ func TestFalconNewDecoderArchVariantRefusedAtLoad(t *testing.T) {
 	if _, ok := man["transformer.h.0.input_layernorm.weight"]; ok {
 		t.Fatal("new_decoder_architecture fixture must NOT carry input_layernorm")
 	}
-	// Probe the first head of GROUP 1 (head index g): group 0's q-heads happen to
-	// land on the same rows under both layouts, so only a later group diverges.
 	assertFalconSplitIsSilentlyWrong(t, cfg, man, raw, g, hfRow)
 
 	cfg2, man2, raw2 := falconFenceFixture(t, nH, nKV, true)
 	assertRefusedFalconVariant(t, cfg2, man2, raw2, FalconNewDecoderArch)
 }
 
-// TestFalconMultiQueryVariantStillLoads is the over-firing guard: the ONE variant
-// fak implements (Falcon-7B, multi_query=true, num_kv_heads=1) must load exactly as
-// before and produce the canonical contiguous q/k/v views. A fence that also refused
-// the supported variant would be a regression, not a fence.
 func TestFalconMultiQueryVariantStillLoads(t *testing.T) {
 	cfg, man, raw := falconFenceFixture(t, 6, 1, false)
 	if err := refuseUnsupportedFalconVariant(cfg, man); err != nil {
@@ -257,10 +198,6 @@ func TestFalconMultiQueryVariantStillLoads(t *testing.T) {
 	}
 }
 
-// TestFalconFenceIgnoresNonFalcon proves the fence is scoped by the fused-qkv
-// Falcon source vocabulary and not by anything broader: a manifest with no
-// transformer.h.*.self_attention.query_key_value tensor is never refused, even at
-// num_kv_heads == num_attention_heads (which is the ordinary MHA case for Llama).
 func TestFalconFenceIgnoresNonFalcon(t *testing.T) {
 	cfg := Config{NumLayers: 2, NumHeads: 8, NumKVHeads: 8, HeadDim: 4, ModelType: "llama"}
 	man := map[string]tensorMeta{
@@ -270,8 +207,6 @@ func TestFalconFenceIgnoresNonFalcon(t *testing.T) {
 	if err := refuseUnsupportedFalconVariant(cfg, man); err != nil {
 		t.Fatalf("fence fired on a non-Falcon MHA manifest: %v", err)
 	}
-	// A single-head Falcon is also not refused: at nH==1 the per-head interleaved
-	// layout and the contiguous layout are the same bytes, so there is no divergence.
 	cfg1, man1, raw1 := falconFenceFixture(t, 1, 1, false)
 	_ = raw1
 	if err := refuseUnsupportedFalconVariant(cfg1, man1); err != nil {
@@ -279,21 +214,6 @@ func TestFalconFenceIgnoresNonFalcon(t *testing.T) {
 	}
 }
 
-// TestFalconRWConfigDerivesMHAAndAlibi pins the config half of the RW divergence
-// straight from a Falcon-RW-shaped config.json, so the derivation cannot drift out
-// from under the fence:
-//
-//   - multi_query=false leaves the multi_query branch of deriveConfigAxes unfired and
-//     num_kv_heads absent, so the fallback sets NumKVHeads = NumHeads (config.go) —
-//     which is exactly the structural tell refuseUnsupportedFalconVariant reads.
-//   - "alibi": true DOES reach Config.Alibi: the field carries json:"alibi" and
-//     Config.UnmarshalJSON decodes the whole blob into the embedded alias, so ALiBi is
-//     not silently dropped in favour of RoPE. (The remaining RW/ALiBi divergence is the
-//     SCALING convention, named in the refusal message: HF Falcon folds the bias into
-//     the logits as (scores+alibi)*1/sqrt(head_dim) while fak adds the MPT-convention
-//     bias after the scale.)
-//   - parallel_attn=false keeps the block off ParallelResidual, so RW is not the
-//     Falcon-7B parallel block either.
 func TestFalconRWConfigDerivesMHAAndAlibi(t *testing.T) {
 	const rwConfigJSON = `{
 		"model_type": "falcon",

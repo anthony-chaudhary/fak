@@ -12,10 +12,6 @@ import (
 func TestQuantRegistryBuiltinRegistration(t *testing.T) {
 	ResetDefaultQuantDescriptors()
 
-	// dtype/supportsHAL are the legacy expectations. A kind whose descriptor reports a
-	// native raw i-quant dtype (compute.IsRawIQ, ticket 05f) is instead held to the raw
-	// contract below, so the table stays green as further i-quants move over.
-	// mustBeRaw pins the kinds that have already moved.
 	mustBeRaw := map[kQuantKind]bool{kindIQ4XS: true, kindIQ3XXS: true, kindIQ1M: true, kindIQ4NL: true}
 	tests := []struct {
 		kind         kQuantKind
@@ -83,11 +79,6 @@ func TestQuantRegistryBuiltinRegistration(t *testing.T) {
 	}
 }
 
-// assertRawIQDescriptor holds a native raw i-quant descriptor to the 05f contract: it
-// reports its own format's compute raw dtype, stays off the HAL k-quant staging path
-// (dense-seam-only admission), agrees with compute on the block size, and builds a host
-// tensor of that dtype. compute carries every raw i-quant as 256-weight super-blocks, so a
-// 32-weight-block kind (IQ4_NL) is compared at 256/blockWeights blocks per super-block.
 func assertRawIQDescriptor(t *testing.T, name string, desc QuantDescriptor, blockBytes, blockWeights int) {
 	t.Helper()
 	blockBytes *= 256 / blockWeights
@@ -134,7 +125,6 @@ func TestQuantRegistryLookupByName(t *testing.T) {
 func TestQuantRegistryHostTensorBuilders(t *testing.T) {
 	ResetDefaultQuantDescriptors()
 
-	// Q5_K host tensor construction
 	descQ5, ok := LookupQuantDescriptor(kindQ5K)
 	if !ok {
 		t.Fatal("Q5_K not found")
@@ -145,7 +135,6 @@ func TestQuantRegistryHostTensorBuilders(t *testing.T) {
 		t.Fatalf("expected Q5_K tensor, got %v", tensorQ5.Dtype)
 	}
 
-	// Q6_K host tensor construction
 	descQ6, ok := LookupQuantDescriptor(kindQ6K)
 	if !ok {
 		t.Fatal("Q6_K not found")
@@ -156,7 +145,6 @@ func TestQuantRegistryHostTensorBuilders(t *testing.T) {
 		t.Fatalf("expected Q6_K tensor, got %v", tensorQ6.Dtype)
 	}
 
-	// Q2_K host tensor construction
 	descQ2, ok := LookupQuantDescriptor(kindQ2K)
 	if !ok {
 		t.Fatal("Q2_K not found")
@@ -167,7 +155,6 @@ func TestQuantRegistryHostTensorBuilders(t *testing.T) {
 		t.Fatalf("expected Q2_K tensor, got %v", tensorQ2.Dtype)
 	}
 
-	// Unsupported host tensor construction panics cleanly
 	descQ8, ok := LookupQuantDescriptor(kindQ8_0)
 	if !ok {
 		t.Fatal("Q8_0 not found")
@@ -209,7 +196,6 @@ func TestQuantRegistryCustomRegistrationAndConcurrency(t *testing.T) {
 		t.Fatalf("custom descriptor attributes mismatch: %+v", desc)
 	}
 
-	// Concurrent lookups and registrations must not race
 	var wg sync.WaitGroup
 	for i := 0; i < 30; i++ {
 		wg.Add(1)
@@ -263,7 +249,6 @@ func TestWeightHALKQuantRegistryDispatch(t *testing.T) {
 		t.Fatalf("expected cached key 'kquant-raw:w_q5' in halW")
 	}
 
-	// Repeated call must be cached
 	_ = s.weightHALKQuant("w_q5", qtQ5)
 	if len(rec.uploads) != 1 {
 		t.Fatalf("expected 1 upload due to cache hit, got %d", len(rec.uploads))
@@ -280,9 +265,6 @@ func TestWeightHALKQuantRegistryRefusal(t *testing.T) {
 		halW:    map[string]compute.Tensor{},
 	}
 
-	// Q4_0 stays non-HAL and has no compute raw dtype, so weightHALKQuant must refuse
-	// it before staging anything. Guard the precondition so a later format move fails
-	// here loudly rather than silently testing an admitted kind.
 	const unsupported = kindQ4_0
 	desc, ok := LookupQuantDescriptor(unsupported)
 	if !ok {
@@ -303,7 +285,6 @@ func TestWeightHALKQuantRegistryRefusal(t *testing.T) {
 		if len(s.halW) != 0 {
 			t.Fatalf("refused kind cached %d HAL weights, want none", len(s.halW))
 		}
-		// No typed error exists for this refusal; only require that it names the kind.
 		if msg, ok := r.(string); !ok || !strings.Contains(msg, unsupported.String()) {
 			t.Fatalf("refusal panic does not name %s: %v", unsupported, r)
 		}
@@ -345,7 +326,6 @@ func TestWeightHALKQuantCustomRegistrationDispatch(t *testing.T) {
 		t.Fatalf("expected cached key 'custom-raw:custom_layer' in halW")
 	}
 
-	// expertWeight halKey must use the custom prefix
 	ew := expertWeight{name: "custom_layer", kq: qtCustom}
 	if key := ew.halKey(); key != "custom-raw:custom_layer" {
 		t.Fatalf("expertWeight.halKey() = %q, want 'custom-raw:custom_layer'", key)
@@ -388,13 +368,11 @@ func TestMatWeightHALAndLMHeadHALRegistryIntegration(t *testing.T) {
 		halW:    map[string]compute.Tensor{},
 	}
 
-	// matWeightHAL routing
 	t1 := s.matWeightHAL("attn.weight")
 	if t1.Dtype != compute.Q6_K {
 		t.Fatalf("expected matWeightHAL to stage Q6_K, got %v", t1.Dtype)
 	}
 
-	// lmHeadMatHAL routing
 	t2 := s.lmHeadMatHAL()
 	if t2.Dtype != compute.Q6_K {
 		t.Fatalf("expected lmHeadMatHAL to stage Q6_K, got %v", t2.Dtype)
@@ -414,7 +392,6 @@ func TestIQ3XXSHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 	ResetDefaultQuantDescriptors()
 	defer ResetDefaultQuantDescriptors()
 
-	// 1. Exact block metadata
 	desc, ok := LookupQuantDescriptor(kindIQ3XXS)
 	if !ok {
 		t.Fatalf("LookupQuantDescriptor(kindIQ3XXS) not found")
@@ -438,7 +415,6 @@ func TestIQ3XXSHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 		t.Errorf("KeyPrefix = %q, want 'kquant-raw:'", desc.KeyPrefix())
 	}
 
-	// 2. Stable dtype identity
 	if desc.Dtype() != compute.IQ3_XXS {
 		t.Fatalf("desc.Dtype() = %v, want compute.IQ3_XXS", desc.Dtype())
 	}
@@ -452,7 +428,6 @@ func TestIQ3XXSHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 		t.Errorf("IQ3_XXS.Bytes() = %d, want 1", compute.IQ3_XXS.Bytes())
 	}
 
-	// 3. Default state is fail-closed (HALSupported == false)
 	if desc.SupportsHAL() {
 		t.Fatalf("IQ3_XXS default descriptor must NOT support HAL before capability is registered")
 	}
@@ -460,8 +435,6 @@ func TestIQ3XXSHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 		t.Fatalf("SupportsHALKQuant(kindIQ3XXS) must be false by default")
 	}
 
-	// 4. Typed refusal without capability
-	// 4a. Nil backend
 	vNil := AdmitIQ3XXSHAL(nil)
 	if vNil.Admitted {
 		t.Fatalf("AdmitIQ3XXSHAL(nil) admitted, want refusal")
@@ -470,7 +443,6 @@ func TestIQ3XXSHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 		t.Fatalf("AdmitIQ3XXSHAL(nil) refusal = %v, want reason %s", vNil.Refusal, IQ3XXSRefusalNilBackend)
 	}
 
-	// 4b. Incapable default backend
 	defaultBE := compute.Default()
 	vDefault := AdmitIQ3XXSHAL(defaultBE)
 	if vDefault.Admitted {
@@ -483,7 +455,6 @@ func TestIQ3XXSHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 		t.Errorf("vDefault.Dtype = %v, want compute.IQ3_XXS", vDefault.Dtype)
 	}
 
-	// 4c. Backend explicitly denying capability
 	deniedBE := &mockIQ3XXSCapableBackend{Backend: compute.Default(), capable: false}
 	vDenied := AdmitIQ3XXSHAL(deniedBE)
 	if vDenied.Admitted {
@@ -493,7 +464,6 @@ func TestIQ3XXSHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 		t.Fatalf("AdmitIQ3XXSHAL(deniedBE) refusal = %v, want reason %s", vDenied.Refusal, IQ3XXSRefusalCapabilityDenied)
 	}
 
-	// 4d. Typed refusal via AdmitHALQuant
 	_, err := AdmitHALQuant(kindIQ3XXS, defaultBE)
 	if err == nil {
 		t.Fatalf("AdmitHALQuant(kindIQ3XXS, defaultBE) want typed refusal, got nil")
@@ -503,7 +473,6 @@ func TestIQ3XXSHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 		t.Fatalf("AdmitHALQuant error %T is not *IQ3XXSHALAdmissionRefusal", err)
 	}
 
-	// 5. Admission only when a matching backend capability is injected
 	capableBE := &mockIQ3XXSCapableBackend{Backend: compute.Default(), capable: true}
 	vCapable := AdmitIQ3XXSHAL(capableBE)
 	if !vCapable.Admitted {
@@ -524,7 +493,6 @@ func TestIQ3XXSHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 		t.Errorf("admittedDtype = %v, want compute.IQ3_XXS", admittedDtype)
 	}
 
-	// 6. Fail-closed: descriptor with HALSupported: true must NOT bypass backend capability requirement
 	capableDesc := BaseQuantDescriptor{
 		QuantKind:     kindIQ3XXS,
 		QuantName:     "IQ3_XXS",
@@ -560,7 +528,6 @@ func TestIQ3SHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 	ResetDefaultQuantDescriptors()
 	defer ResetDefaultQuantDescriptors()
 
-	// 1. Exact block metadata
 	desc, ok := LookupQuantDescriptor(kindIQ3S)
 	if !ok {
 		t.Fatalf("LookupQuantDescriptor(kindIQ3S) not found")
@@ -584,7 +551,6 @@ func TestIQ3SHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 		t.Errorf("KeyPrefix = %q, want 'kquant-raw:'", desc.KeyPrefix())
 	}
 
-	// 2. Stable dtype identity
 	if desc.Dtype() != compute.IQ3_S {
 		t.Fatalf("desc.Dtype() = %v, want compute.IQ3_S", desc.Dtype())
 	}
@@ -598,7 +564,6 @@ func TestIQ3SHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 		t.Errorf("IQ3_S.Bytes() = %d, want 1", compute.IQ3_S.Bytes())
 	}
 
-	// 3. Default state is fail-closed (HALSupported == false)
 	if desc.SupportsHAL() {
 		t.Fatalf("IQ3_S default descriptor must NOT support HAL before capability is registered")
 	}
@@ -606,8 +571,6 @@ func TestIQ3SHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 		t.Fatalf("SupportsHALKQuant(kindIQ3S) must be false by default")
 	}
 
-	// 4. Typed refusal without capability
-	// 4a. Nil backend
 	vNil := AdmitIQ3SHAL(nil)
 	if vNil.Admitted {
 		t.Fatalf("AdmitIQ3SHAL(nil) admitted, want refusal")
@@ -616,7 +579,6 @@ func TestIQ3SHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 		t.Fatalf("AdmitIQ3SHAL(nil) refusal = %v, want reason %s", vNil.Refusal, IQ3SRefusalNilBackend)
 	}
 
-	// 4b. Incapable default backend
 	defaultBE := compute.Default()
 	vDefault := AdmitIQ3SHAL(defaultBE)
 	if vDefault.Admitted {
@@ -629,7 +591,6 @@ func TestIQ3SHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 		t.Errorf("vDefault.Dtype = %v, want compute.IQ3_S", vDefault.Dtype)
 	}
 
-	// 4c. Backend explicitly denying capability
 	deniedBE := &mockIQ3SCapableBackend{Backend: compute.Default(), capable: false}
 	vDenied := AdmitIQ3SHAL(deniedBE)
 	if vDenied.Admitted {
@@ -639,7 +600,6 @@ func TestIQ3SHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 		t.Fatalf("AdmitIQ3SHAL(deniedBE) refusal = %v, want reason %s", vDenied.Refusal, IQ3SRefusalCapabilityDenied)
 	}
 
-	// 4d. Typed refusal via AdmitHALQuant
 	_, err := AdmitHALQuant(kindIQ3S, defaultBE)
 	if err == nil {
 		t.Fatalf("AdmitHALQuant(kindIQ3S, defaultBE) want typed refusal, got nil")
@@ -649,7 +609,6 @@ func TestIQ3SHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 		t.Fatalf("AdmitHALQuant error %T is not *IQ3SHALAdmissionRefusal", err)
 	}
 
-	// 4e. Fail-closed: descriptor with HALSupported: true must NOT bypass backend capability requirement
 	capableDesc := BaseQuantDescriptor{
 		QuantKind:     kindIQ3S,
 		QuantName:     "IQ3_S",
@@ -671,7 +630,6 @@ func TestIQ3SHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 		t.Fatalf("AdmitIQ3SHAL(defaultBE) refusal = %v, want %s", vBypass.Refusal, IQ3SRefusalNoCapability)
 	}
 
-	// 5. Admission only when a matching backend capability is injected
 	capableBE := &mockIQ3SCapableBackend{Backend: compute.Default(), capable: true}
 	vCapable := AdmitIQ3SHAL(capableBE)
 	if !vCapable.Admitted {
@@ -706,7 +664,6 @@ func TestIQ2XXSHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 	ResetDefaultQuantDescriptors()
 	defer ResetDefaultQuantDescriptors()
 
-	// 1. Exact block metadata
 	desc, ok := LookupQuantDescriptor(kindIQ2XXS)
 	if !ok {
 		t.Fatalf("LookupQuantDescriptor(kindIQ2XXS) not found")
@@ -730,7 +687,6 @@ func TestIQ2XXSHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 		t.Errorf("KeyPrefix = %q, want 'kquant-raw:'", desc.KeyPrefix())
 	}
 
-	// 2. Stable dtype identity
 	if desc.Dtype() != compute.IQ2_XXS {
 		t.Fatalf("desc.Dtype() = %v, want compute.IQ2_XXS", desc.Dtype())
 	}
@@ -744,7 +700,6 @@ func TestIQ2XXSHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 		t.Errorf("IQ2_XXS.Bytes() = %d, want 1", compute.IQ2_XXS.Bytes())
 	}
 
-	// 3. Default state is fail-closed (HALSupported == false)
 	if desc.SupportsHAL() {
 		t.Fatalf("IQ2_XXS default descriptor must NOT support HAL before capability is registered")
 	}
@@ -752,8 +707,6 @@ func TestIQ2XXSHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 		t.Fatalf("SupportsHALKQuant(kindIQ2XXS) must be false by default")
 	}
 
-	// 4. Typed refusal without capability
-	// 4a. Nil backend
 	vNil := AdmitIQ2XXSHAL(nil)
 	if vNil.Admitted {
 		t.Fatalf("AdmitIQ2XXSHAL(nil) admitted, want refusal")
@@ -762,7 +715,6 @@ func TestIQ2XXSHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 		t.Fatalf("AdmitIQ2XXSHAL(nil) refusal = %v, want reason %s", vNil.Refusal, IQ2XXSRefusalNilBackend)
 	}
 
-	// 4b. Incapable default backend
 	defaultBE := compute.Default()
 	vDefault := AdmitIQ2XXSHAL(defaultBE)
 	if vDefault.Admitted {
@@ -775,7 +727,6 @@ func TestIQ2XXSHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 		t.Errorf("vDefault.Dtype = %v, want compute.IQ2_XXS", vDefault.Dtype)
 	}
 
-	// 4c. Backend explicitly denying capability
 	deniedBE := &mockIQ2XXSCapableBackend{Backend: compute.Default(), capable: false}
 	vDenied := AdmitIQ2XXSHAL(deniedBE)
 	if vDenied.Admitted {
@@ -785,7 +736,6 @@ func TestIQ2XXSHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 		t.Fatalf("AdmitIQ2XXSHAL(deniedBE) refusal = %v, want reason %s", vDenied.Refusal, IQ2XXSRefusalCapabilityDenied)
 	}
 
-	// 4d. Typed refusal via AdmitHALQuant
 	_, err := AdmitHALQuant(kindIQ2XXS, defaultBE)
 	if err == nil {
 		t.Fatalf("AdmitHALQuant(kindIQ2XXS, defaultBE) want typed refusal, got nil")
@@ -795,7 +745,6 @@ func TestIQ2XXSHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 		t.Fatalf("AdmitHALQuant error %T is not *IQ2XXSHALAdmissionRefusal", err)
 	}
 
-	// 4e. Fail-closed: descriptor with HALSupported: true must NOT bypass backend capability requirement
 	capableDesc := BaseQuantDescriptor{
 		QuantKind:     kindIQ2XXS,
 		QuantName:     "IQ2_XXS",
@@ -817,7 +766,6 @@ func TestIQ2XXSHALAdmissionRequiresRegisteredCapability(t *testing.T) {
 		t.Fatalf("AdmitIQ2XXSHAL(defaultBE) refusal = %v, want %s", vBypass.Refusal, IQ2XXSRefusalNoCapability)
 	}
 
-	// 5. Admission only when a matching backend capability is injected
 	capableBE := &mockIQ2XXSCapableBackend{Backend: compute.Default(), capable: true}
 	vCapable := AdmitIQ2XXSHAL(capableBE)
 	if !vCapable.Admitted {

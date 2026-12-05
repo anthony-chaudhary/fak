@@ -6,20 +6,12 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Prepare outside the attention timer, just as the original flat packing was.
-// Borrow only fully valid cold plain inputs with an already-admitted owner.
-// The generic row and flat validators have different error precedence: any
-// questionable input must retain the original flat path and its first error.
-// This predicate performs no dispatch, device work, or state mutation. The
-// selected adapter still performs its complete validation after admission.
 func v41ColdPlainAttentionInput(q, sink []float32, kvRows [][]float32, keys, idx []int32, opt V41SparseAttentionSinkOptions, owner *V41AttentionState, attend v41SharedAttentionFunc) (flat []float32, window [][]float32) {
 	if attend != nil && owner != nil && !v41ResidentKVDisabled &&
 		v41ColdPlainAttentionCanBorrow(q, sink, kvRows, keys, idx, opt) {
 		first, end := int(keys[0]), int(keys[len(keys)-1])+1
 		return nil, kvRows[first:end:end]
 	}
-	// Keep historical packing even for malformed rows: the flat validator, not
-	// admission, owns their error and its ordering relative to other inputs.
 	flat = make([]float32, 0, len(keys)*opt.HeadDim)
 	for _, key := range keys {
 		flat = append(flat, kvRows[key]...)
@@ -69,13 +61,7 @@ func v41ColdPlainAttentionCanBorrow(q, sink []float32, kvRows [][]float32, keys,
 	return true
 }
 
-// Dispatch once at the existing timed boundary. Borrowed rows live only for
-// this synchronous callback. A capability decline inside the adapter keeps its
-// existing selected-row packing; no new backend capability is assumed here.
 func v41ColdPlainAttentionSink(layer int, q, flat, sink []float32, window [][]float32, idx []int32, opt V41SparseAttentionSinkOptions, resident *v41ResidentKVView, attend v41SharedAttentionFunc) ([]float32, error) {
-	// Recheck the original dispatch guards after the timer boundary. If a
-	// hook changed either, reconstruct the original flat payload rather than
-	// assuming admission permanently bound residency or a selected callback.
 	if window != nil && (attend == nil || v41ResidentKVDisabled) {
 		flat = make([]float32, 0, len(window)*opt.HeadDim)
 		for _, row := range window {
@@ -92,11 +78,6 @@ func v41ColdPlainAttentionSink(layer int, q, flat, sink []float32, window [][]fl
 	}, attend)
 }
 
-// v41ColdPlainHostAttention borrows a validated window only across a callback-free
-// host contraction. The timing boundary is part of that proof: check and sample
-// the built-in clock under one ledger lock, then release it before arithmetic.
-// An installed clock may mutate the original rows, so it retains the historical
-// pre-clock packed snapshot. Missing ledgers and malformed inputs also decline.
 func (m *Model) v41ColdPlainHostAttention(q, sink []float32, kvRows [][]float32, keys, idx []int32, opt V41SparseAttentionSinkOptions) (out []float32, opened int64, handled bool, err error) {
 	ledger := v41ExpertFaultLedgerOf(m, false)
 	if ledger == nil {
@@ -109,8 +90,6 @@ func (m *Model) v41ColdPlainHostAttention(q, sink []float32, kvRows [][]float32,
 		if ledger.nowNanos != nil {
 			return
 		}
-		// The original timed host path included validation. Keep it inside
-		// this measurement too; a declined attempt discards the timestamp.
 		started := ledger.nowLocked()
 		if !v41ColdPlainAttentionCanBorrow(q, sink, kvRows, keys, idx, opt) {
 			return
@@ -122,8 +101,6 @@ func (m *Model) v41ColdPlainHostAttention(q, sink []float32, kvRows [][]float32,
 	if window == nil {
 		return
 	}
-	// Validation excluded Inverse, and the checked core invokes no other user
-	// code. The result is fresh; the borrowed window never escapes this call.
 	handled = true
 	out, err = v41SparseAttentionSinkChecked(q, sink, idx, opt, v41SparseSinkRows{window: window})
 	return

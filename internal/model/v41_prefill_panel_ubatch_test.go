@@ -7,13 +7,6 @@ import (
 )
 
 // fak-test:runtime fast est=10ms lane=default
-//
-// TestV41PrefillPanelUbatchLadderCoversEveryRow checks the per-layer panel
-// offer over the prefill ubatch ladder (512, 1024, 2048, 4096). One expert
-// receiving a full ubatch of rows (the worst case for a single expert group in
-// one layer) must plan bounded chunks that cover every row exactly once in
-// original order, and a ubatch at or under the admission ceiling must offer the
-// whole group as one panel.
 func TestV41PrefillPanelUbatchLadderCoversEveryRow(t *testing.T) {
 	cap := compute.V41PrefillExpertPanelMaxRows
 	for _, ubatch := range []int{512, 1024, 2048, 4096} {
@@ -47,11 +40,6 @@ func TestV41PrefillPanelUbatchLadderCoversEveryRow(t *testing.T) {
 }
 
 // fak-test:runtime fast est=1ms lane=default
-//
-// TestV41PrefillPanelQualifiedDeclinesWithoutBackendQualification checks the
-// fallback gate: a nil backend and a CUDA backend that has not explicitly
-// qualified the batched panel both decline, so the caller keeps the per-row
-// stream byte-for-byte.
 func TestV41PrefillPanelQualifiedDeclinesWithoutBackendQualification(t *testing.T) {
 	if v41PrefillExpertPanelQualified(nil) {
 		t.Fatal("nil backend qualified the prefill expert panel")
@@ -61,8 +49,6 @@ func TestV41PrefillPanelQualifiedDeclinesWithoutBackendQualification(t *testing.
 	}
 }
 
-// v41PanelUnqualifiedCUDAStub stands in for a CUDA backend that has acquired
-// the panel methods during development but has not qualified them for serving.
 type v41PanelUnqualifiedCUDAStub struct{ compute.Backend }
 
 func (v41PanelUnqualifiedCUDAStub) Name() string { return "cuda" }

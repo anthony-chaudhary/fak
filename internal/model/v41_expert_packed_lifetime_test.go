@@ -29,8 +29,6 @@ func (b *v41PackedLifetimeBackend) GemvExpertFP8Block32E8M0(o, i int, weight, sc
 	panic("MXFP4 fixture selected the FP8 path")
 }
 
-// The existing reduced-profile fixture is process-global, so this root and its
-// subtests must remain nonparallel; every contender joins before restoration.
 // fak-test:runtime fast est=100ms lane=race
 func TestV41ExpertPackedModelLifetime(t *testing.T) {
 	saved := v41ExpertQuantSpecs
@@ -146,7 +144,6 @@ func TestV41ExpertPackedModelLifetime(t *testing.T) {
 			if closeErr != nil {
 				t.Fatal(closeErr)
 			}
-			// Either lock winner is legal; both must end on the same closed owner.
 			if installErr != nil && !errors.Is(installErr, ErrV4ExpertQuantMetadata) {
 				t.Fatalf("unexpected install refusal: %v", installErr)
 			}
@@ -229,7 +226,6 @@ func TestV41ExpertPackedModelLifetime(t *testing.T) {
 					case <-stop:
 						return
 					default:
-						// Separate observations may straddle retirement.
 						m.V41ExpertDeviceInstalled(name)
 						m.V41ExpertDevicePackedPreserved()
 					}
@@ -281,8 +277,6 @@ func TestV41ExpertPackedModelLifetime(t *testing.T) {
 			t.Fatal(err)
 		}
 		b := &v41PackedLifetimeBackend{Backend: compute.Default(), during: func() {
-			// Reentrant model teardown proves no owner/store lock crosses the
-			// backend call. Only a local immutable pair remains live afterward.
 			if err := m.CloseWeights(); err != nil {
 				t.Fatal(err)
 			}

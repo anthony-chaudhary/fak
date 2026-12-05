@@ -18,11 +18,7 @@ func TestV4ScoredRouteMatchesIndependentOracle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Independent scalar transcription of pinned Gate.forward. It deliberately
-	// does not call any production scoring, sorting, or normalization helper.
 	score := func(z float32) float64 { return math.Sqrt(math.Log1p(math.Exp(float64(z)))) }
-	// Biased selection ranks experts 5, 4, 7. The gathered weights remain
-	// unbiased, which is the important noaux_tc contract.
 	wantExperts := []int{5, 4, 7}
 	denom := score(logits[5]) + score(logits[4]) + score(logits[7])
 	for i, expert := range wantExperts {
@@ -100,19 +96,11 @@ func TestV4HashRouteIsExplicitlyUnsupported(t *testing.T) {
 	}
 }
 
-// v4NextAfter32 returns the next representable float32 above v, used to build
-// near-ties exactly one ULP apart.
 func v4NextAfter32(v float32) float32 {
 	return math.Nextafter32(v, float32(math.Inf(1)))
 }
 
-// TestV4BitonicTopKMatchesStableSort is the load-bearing equivalence witness:
-// over adversarial fixtures the opt-in partial-selection kernel must return the
-// exact same expert-index order as the reference stable sort, flag OFF vs ON.
 func TestV4BitonicTopKMatchesStableSort(t *testing.T) {
-	// want pins the expected top-6 selection order INDEPENDENT of the reference
-	// sort: descending value, lower expert index first on ties. It is derived by
-	// hand so a bug shared by both the kernel and ref() cannot hide here.
 	fixtures := map[string]struct {
 		choice []float32
 		want   []int
@@ -187,17 +175,12 @@ func TestV4BitonicTopKMatchesStableSort(t *testing.T) {
 			if len(ref) != len(choice) {
 				t.Fatalf("reference returned %d indices, want full width %d", len(ref), len(choice))
 			}
-			// The kernel returns only the selected k; the router consumes only
-			// the first k of the reference. Compare the load-bearing prefix.
 			if !reflect.DeepEqual(got, ref[:k]) {
 				t.Fatalf("bitonic order %v != reference top-k %v", got, ref[:k])
 			}
 			if len(got) != k {
 				t.Fatalf("got %d indices, want %d", len(got), k)
 			}
-			// Independent contract check: the reference prefix AND the kernel
-			// result must both equal the hand-derived order, so a mistaken
-			// tie-break shared by both cannot pass.
 			if !reflect.DeepEqual(got, fx.want) {
 				t.Fatalf("bitonic order %v != expected %v", got, fx.want)
 			}
@@ -208,16 +191,10 @@ func TestV4BitonicTopKMatchesStableSort(t *testing.T) {
 	}
 }
 
-// TestV4BitonicTopKFallbackContract pins the fail-closed contract. The helper
-// must return a safe reference result, never a panic or a short/overlong
-// slice, when it is handed an out-of-range k (the kernel-error path itself is
-// unreachable through the routers, which validate top_k first, but the helper
-// is package-visible and guards k directly).
 func TestV4BitonicTopKFallbackContract(t *testing.T) {
 	defer SetV4BitonicTopK(false) // restore the package-global default
 	choice := []float32{5, 1, 4, 4, 9, 0}
 
-	// k == len(choice) is serviceable by the kernel; the result must match.
 	SetV4BitonicTopK(false)
 	ref := v4TopKIndices(choice, len(choice))
 	SetV4BitonicTopK(true)
@@ -226,8 +203,6 @@ func TestV4BitonicTopKFallbackContract(t *testing.T) {
 		t.Fatalf("full-selection order %v != reference %v", got, ref)
 	}
 
-	// An out-of-range k must fall through to ref(), which yields the full
-	// width, rather than indexing past it or panicking.
 	SetV4BitonicTopK(true)
 	if out := v4TopKIndices(choice, len(choice)+5); len(out) != len(choice) {
 		t.Fatalf("k>len fallback width=%d, want %d", len(out), len(choice))
@@ -236,7 +211,6 @@ func TestV4BitonicTopKFallbackContract(t *testing.T) {
 		t.Fatalf("k=0 fallback width=%d, want %d", len(out), len(choice))
 	}
 
-	// Minimal valid width stays deterministic on both paths.
 	minimal := []float32{42}
 	SetV4BitonicTopK(false)
 	refMin := v4TopKIndices(minimal, 1)
@@ -247,9 +221,6 @@ func TestV4BitonicTopKFallbackContract(t *testing.T) {
 	}
 }
 
-// TestV41AndV4BitonicTopKWiringPreservesOracleSelection reruns the existing
-// independent-oracle scenarios with the kernel flag ON, proving the flag does
-// not perturb expert selection or weights.
 func TestV41AndV4BitonicTopKWiringPreservesOracleSelection(t *testing.T) {
 	defer SetV4BitonicTopK(false) // restore the package-global default
 	SetV4BitonicTopK(true)
@@ -305,21 +276,6 @@ func TestV41AndV4BitonicTopKWiringPreservesOracleSelection(t *testing.T) {
 	})
 }
 
-// TestV4PartialTopKFlagSelectsBoundedKernel is the fak#12975 reproduction
-// witness. Before the fix the flagged arm delegated to compute.PersistentBitonicTopK,
-// a FULL padded sort: at E=384 it materialised a 512-wide entry array and ran
-// ~11520 compare-exchanges, so opting in was a pessimisation and no O(E log k)
-// partial selection existed on the production path.
-//
-// The kernels are semantically equivalent (both return the correct top-k), so no
-// input value distinguishes them -- only their WORK does. The witness therefore
-// pins the flagged arm's deterministic allocation footprint, measured with
-// testing.Benchmark's AllocedBytesPerOp (allocation bytes, not wall-clock time,
-// so it is host-independent and reproducible). The O(E log k) heap retains a
-// k-wide working set and allocates ~152 B/op; the retired full sort padded to
-// 512 entries and allocated ~4144 B/op. The threshold 1000 B/op sits an order of
-// magnitude above the heap and far below the full sort, so a future swap back to
-// a full-sort kernel fails this witness loudly while machine noise cannot.
 func TestV4PartialTopKFlagSelectsBoundedKernel(t *testing.T) {
 	defer SetV4BitonicTopK(false) // restore the package-global default
 	const E, K = V41RouterExperts, V41RouterTopK
@@ -331,20 +287,17 @@ func TestV4PartialTopKFlagSelectsBoundedKernel(t *testing.T) {
 		choice[i] = rng.Float32()
 	}
 
-	// The bounded-heap kernel is exactly k wide, not E.
 	partial := v4PartialTopKIndices(choice, K)
 	if len(partial) != K {
 		t.Fatalf("partial-select width = %d, want %d (a bounded top-k, not a full sort)", len(partial), K)
 	}
 
-	// Flag OFF -> the reference full ordering (E wide).
 	SetV4BitonicTopK(false)
 	ref := v4TopKIndices(choice, K)
 	if len(ref) != E {
 		t.Fatalf("reference width = %d, want the full E=%d ordering", len(ref), E)
 	}
 
-	// Flag ON -> the bounded kernel selects the same experts in the pinned order.
 	SetV4BitonicTopK(true)
 	got := v4TopKIndices(choice, K)
 	if len(got) != K {
@@ -359,9 +312,6 @@ func TestV4PartialTopKFlagSelectsBoundedKernel(t *testing.T) {
 		t.Fatalf("flagged arm %v did not route through v4PartialTopKIndices %v", got, partial)
 	}
 
-	// The load-bearing cost witness: the flagged seam must not carry a full-sort
-	// allocation. This is the assertion that FAILS against the retired bitonic
-	// delegation (~4144 B/op) and PASSES only with the bounded heap.
 	flagged := testing.Benchmark(func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
 			_ = v4TopKIndices(choice, K)
@@ -372,8 +322,6 @@ func TestV4PartialTopKFlagSelectsBoundedKernel(t *testing.T) {
 			"full-sort kernel (the O(E log k) bounded heap allocates ~152 B/op)", bytes, boundedFootprintBytes)
 	}
 
-	// The retired kernel's own receipt proves the full-sort shape the flagged
-	// arm no longer carries; this keeps the contrast in the same test.
 	_, receipt, err := compute.PersistentBitonicTopK(choice, K)
 	if err != nil {
 		t.Fatalf("retired bitonic kernel: %v", err)
@@ -385,8 +333,6 @@ func TestV4PartialTopKFlagSelectsBoundedKernel(t *testing.T) {
 		t.Fatalf("retired full sort ran %d comparisons, want > E=%d (not a partial select)", receipt.Comparisons, E)
 	}
 
-	// Degenerate k must fail closed to the reference width on both the kernel
-	// helper and the flagged seam.
 	for _, k := range []int{0, -3, E + 1} {
 		if w := len(v4PartialTopKIndices(choice, k)); w != E {
 			t.Fatalf("degenerate k=%d kernel width = %d, want %d", k, w, E)
@@ -398,23 +344,14 @@ func TestV4PartialTopKFlagSelectsBoundedKernel(t *testing.T) {
 	}
 }
 
-// TestV4PartialTopKQualificationDefaultDecision qualifies the pinned default
-// posture of the opt-in top-k kernel against a small, independent oracle. The
-// oracle is an insertion-based selection written in-test (descending value,
-// lower expert index first on ties) and calls NO production helper, so a
-// tie-break bug shared by the reference sort and the kernel cannot hide here.
 func TestV4PartialTopKQualificationDefaultDecision(t *testing.T) {
 	const E, K = V41RouterExperts, V41RouterTopK
 
-	// (1) The opt-in kernel is undeclared by default. Pin that observation
-	// before touching anything, and restore on every exit path.
 	if v4BitonicTopKEnabled() {
 		t.Fatal("default posture violated: v4BitonicTopKEnabled() = true, want false (kernel is opt-in)")
 	}
 	defer SetV4BitonicTopK(false)
 
-	// (2) Deterministic E=384 fixture: seeded noise plus a deliberate 7-way
-	// tie block so the lower-index-first tie-break is load-bearing.
 	rng := rand.New(rand.NewSource(20261003))
 	choice := make([]float32, E)
 	for i := range choice {
@@ -425,11 +362,9 @@ func TestV4PartialTopKQualificationDefaultDecision(t *testing.T) {
 		choice[i] = 42.5
 	}
 
-	// (3) Independent oracle: insertion-based top-K, no production helper.
 	oracle := func(src []float32, k int) []int {
 		out := make([]int, 0, k)
 		for i := range src {
-			// rank a ahead of b: higher value, else lower index.
 			ahead := func(a, b int) bool {
 				if src[a] != src[b] {
 					return src[a] > src[b]
@@ -454,9 +389,6 @@ func TestV4PartialTopKQualificationDefaultDecision(t *testing.T) {
 	}
 
 	want := oracle(choice, K)
-	// The oracle's own output must be self-consistent before it is used as a
-	// reference: exactly K entries, each a valid expert index, strictly
-	// decreasing in the pinned ranking.
 	if len(want) != K {
 		t.Fatalf("oracle width = %d, want %d", len(want), K)
 	}
@@ -478,7 +410,6 @@ func TestV4PartialTopKQualificationDefaultDecision(t *testing.T) {
 		}
 	}
 
-	// (4) Flag OFF: the reference E-wide stable ordering; first K equals oracle.
 	SetV4BitonicTopK(false)
 	ref := v4TopKIndices(choice, K)
 	if len(ref) != E {
@@ -491,8 +422,6 @@ func TestV4PartialTopKQualificationDefaultDecision(t *testing.T) {
 		t.Fatal("flag OFF read-back = true, want false")
 	}
 
-	// (5) Flag ON: exactly K bounded indices, equal to the oracle, and the
-	// production partial-select kernel agrees with the seam.
 	SetV4BitonicTopK(true)
 	got := v4TopKIndices(choice, K)
 	if len(got) != K {
@@ -506,8 +435,6 @@ func TestV4PartialTopKQualificationDefaultDecision(t *testing.T) {
 		t.Fatalf("v4PartialTopKIndices = %v, want oracle %v (kernel parity)", partial, want)
 	}
 
-	// (6) Fail-closed widths: k<=0 or k>len(choice) returns the full reference
-	// ordering on both flag postures.
 	for _, k := range []int{0, -1, E + 1} {
 		for _, on := range []bool{false, true} {
 			SetV4BitonicTopK(on)
@@ -517,23 +444,12 @@ func TestV4PartialTopKQualificationDefaultDecision(t *testing.T) {
 		}
 	}
 
-	// (7) Restore checked default; the deferred Set is the safety net.
 	SetV4BitonicTopK(false)
 	if v4BitonicTopKEnabled() {
 		t.Fatal("post-condition violated: v4BitonicTopKEnabled() = true, want false")
 	}
 }
 
-// BenchmarkV4TopKIndicesE384 measures the E=384 top-k selection three ways: the
-// reference full stable sort, the opt-in partial-selection kernel the flag now
-// selects (v4PartialTopKIndices), and the retired full bitonic network it
-// replaced, so the issue's before/after routing-time criterion is answerable.
-//
-// The partial-select arm is the O(E log k) bounded heap (fak#12975): at E=384,
-// k=6 it beats the reference. The bitonic arm is retained as the documented
-// negative: it pads 384 -> 512 and runs a full network (~11520 compare-
-// exchanges) against the reference sort's ~3300, so it is slower -- which is
-// exactly why the flag now selects the heap and not the bitonic kernel.
 func BenchmarkV4TopKIndicesE384(b *testing.B) {
 	defer SetV4BitonicTopK(false) // restore the package-global default
 	const E, K = V41RouterExperts, V41RouterTopK

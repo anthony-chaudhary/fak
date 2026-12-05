@@ -6,8 +6,6 @@ import (
 	"strings"
 )
 
-// ProviderFamilyConfig describes a model-family-specific configuration under a
-// multi-model provider host.
 type ProviderFamilyConfig struct {
 	Family      string
 	EndpointFmt string

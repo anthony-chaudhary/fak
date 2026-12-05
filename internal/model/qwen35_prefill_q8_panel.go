@@ -1,14 +1,7 @@
 package model
 
-// Names are the complete synchronous consumer set for this activation. No
-// descriptor or activation is retained by the target-aware quantizer.
 type hybridQ4KQuantize func(x []float32, rows, width int, names ...string) *q8Panel
 
-// qwen35PrefillQ8PanelUnused admits only panels that projectRotated cannot read:
-// resident Q4/K/Q2 consumers use f32, and a declared Prism Q8 consumer builds its
-// own rotated Q8 panel. Any undeclared Q8/on-demand target keeps the old eager
-// panel. Classification follows the exact resident-format dispatch precedence;
-// a Q8 shadow must not override a resident compact-format target.
 func (s *Session) qwen35PrefillQ8PanelUnused(x []float32, rows, width int, names []string) bool {
 	if s == nil || s.M == nil || s.Backend != nil || s.MetalQ4K || s.PhaseProfiler != nil ||
 		s.tapActive != nil || s.M.attnObs != nil || s.M.lora != nil || q8PanelBuildHook != nil || qprofOn ||

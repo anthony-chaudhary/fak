@@ -38,8 +38,6 @@ type PoolSignals struct {
 	TPOT          time.Duration `json:"tpot_ns"`
 }
 
-// WorkerSignals carries the same L2 signal shape at per-worker granularity for
-// replay and for operators that want to explain a pool aggregate.
 type WorkerSignals struct {
 	WorkerID      string        `json:"worker_id"`
 	Role          WorkerRole    `json:"role"`
@@ -57,10 +55,6 @@ type ServingSignals struct {
 	Workers []WorkerSignals `json:"workers,omitempty"`
 }
 
-// ServingSignalsFromMetricRows folds normalized serving telemetry rows into the
-// split-pool signal shape the autoscaler plans over. Worker roles come from the
-// membership registry so scraped vLLM/SGLang/native metric rows do not need to
-// grow a fak-only role label.
 func ServingSignalsFromMetricRows(m *FleetMembership, rows []ServingMetricRow) ServingSignals {
 	var out ServingSignals
 	if m == nil || len(rows) == 0 {
@@ -159,21 +153,16 @@ func meanServingHistogramDuration(h ServingHistogram) time.Duration {
 
 // PoolObjective is the bounded SLO/goodput target for one pool.
 type PoolObjective struct {
-	MinReplicas   int
-	MaxReplicas   int
-	ScaleStep     int
-	GoodputTarget float64
-	QueueHigh     int
-	QueueLow      int
-	KVUtilHigh    float64
-	KVUtilLow     float64
-	TTFTSLO       time.Duration
-	TPOTSLO       time.Duration
-	// ScaleDownSensitivity gates a consolidation-aware survivor-load veto. When
-	// >0, a below-low-water scale-down is refused if re-predicting the survivors'
-	// load (backlog scaled by current/survivors) would breach this fraction of
-	// the SLA high-water band, so a shrink that would instantly re-breach and
-	// flap back is held instead. 0 disables the veto.
+	MinReplicas          int
+	MaxReplicas          int
+	ScaleStep            int
+	GoodputTarget        float64
+	QueueHigh            int
+	QueueLow             int
+	KVUtilHigh           float64
+	KVUtilLow            float64
+	TTFTSLO              time.Duration
+	TPOTSLO              time.Duration
 	ScaleDownSensitivity float64
 	ZeroToOneImmediate   bool
 }
@@ -188,8 +177,6 @@ type ServingAutoscalerConfig struct {
 	TraceSink       ScaleTraceSink
 }
 
-// ScaleActuator starts new replicas. Scale-down is deliberately driven through
-// FleetMembership.Drain so in-flight work is allowed to quiesce before removal.
 type ScaleActuator interface {
 	Start(ctx context.Context, role WorkerRole, count int) ([]WorkerSpec, error)
 }
@@ -197,8 +184,6 @@ type ScaleActuator interface {
 // NativeWorkerFactory mints a worker spec for a native fak worker launch request.
 type NativeWorkerFactory func(role WorkerRole, ordinal int) WorkerSpec
 
-// NativePoolActuator is the native fak start seam. It does not provision GPUs or
-// kill processes; it mints the worker specs the host start loop registers.
 type NativePoolActuator struct {
 	mu      sync.Mutex
 	next    map[WorkerRole]int
@@ -264,8 +249,6 @@ func (a *NativePoolActuator) Start(ctx context.Context, role WorkerRole, count i
 	return out, nil
 }
 
-// ScaleDecision is the structured, replayable trace emitted for every role on
-// every autoscaler tick.
 type ScaleDecision struct {
 	At              time.Time       `json:"at"`
 	Mode            ScaleMode       `json:"mode"`
@@ -286,8 +269,6 @@ type ScaleTraceSink interface {
 	ObserveScaleDecision(ScaleDecision)
 }
 
-// ScaleDecisionJournal is an append-only in-memory trace sink. Hosts can render
-// JSONLines() to logs or persist Records() for replay.
 type ScaleDecisionJournal struct {
 	mu      sync.Mutex
 	records []ScaleDecision
@@ -335,8 +316,6 @@ type roleScaleState struct {
 	lastAction   time.Time
 }
 
-// ServingAutoscaler computes and applies bounded replica targets for the split
-// prefill/decode pools.
 type ServingAutoscaler struct {
 	membership *FleetMembership
 	actuator   ScaleActuator
@@ -617,11 +596,6 @@ func (o PoolObjective) target(current int, sig PoolSignals) (int, string) {
 	return current, "within_band"
 }
 
-// survivorWouldBreach re-predicts the survivors' load after a N->N-step
-// scale-down by redistributing the pool's backlog onto the smaller survivor set
-// (consolidation = current/survivors) and reports whether that projected load
-// would breach a sensitivity-fraction of the SLA high-water band. This vetoes a
-// scale-down whose lone survivor would instantly re-breach and flap back up.
 func (o PoolObjective) survivorWouldBreach(current int, sig PoolSignals) bool {
 	if o.ScaleDownSensitivity <= 0 {
 		return false
@@ -641,8 +615,6 @@ func (o PoolObjective) survivorWouldBreach(current int, sig PoolSignals) bool {
 	return o.breachesSensitivity(projected)
 }
 
-// breachesSensitivity reports whether a projected signal set crosses a
-// sensitivity-scaled fraction of any SLA high-water threshold.
 func (o PoolObjective) breachesSensitivity(sig PoolSignals) bool {
 	s := o.ScaleDownSensitivity
 	if o.QueueHigh > 0 && float64(sig.QueueDepth) >= s*float64(o.QueueHigh) {
@@ -730,10 +702,6 @@ func appendReason(base, extra string) string {
 	return base + "," + extra
 }
 
-// shadowDecision is calculation-only and can only run on a dedicated shadow
-// controller. It never enters Reconcile, scaleUp, scaleDown, Drain, or an actuator.
-// The separate instance owns its own hysteresis; shadow ticks cannot prime a
-// live controller. Current is the caller's complete healthy group count.
 func (a *ServingAutoscaler) shadowDecision(now time.Time, current, incumbent int, known bool, sig PoolSignals, obj PoolObjective) ScaleDecision {
 	d := ScaleDecision{At: now, Mode: ScaleMode("shadow"), Role: RoleUnified, Action: ScaleActionHold, CurrentReplicas: current, DesiredReplicas: incumbent, AppliedReplicas: current, Signals: sig, MinReplicas: obj.MinReplicas, MaxReplicas: obj.MaxReplicas}
 	if a.cfg.Mode != ScaleMode("shadow") {
@@ -757,8 +725,6 @@ func (a *ServingAutoscaler) shadowDecision(now time.Time, current, incumbent int
 		return d
 	}
 	d.DesiredReplicas = target
-	// This timestamp is shadow-intent cooldown only; AppliedReplicas stays the
-	// observed count and Action remains hold. No action is advertised as applied.
 	a.noteAction(RoleUnified, now)
 	return d
 }

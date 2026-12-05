@@ -5,52 +5,18 @@ import (
 	"time"
 )
 
-// These tests are clean-room study artifacts for the Modular OSS follow-up
-// (candidate A: throughput-scored verification widths). They are written purely
-// from the paraphrased behavioral contract under study and from this package's
-// own governor source; no upstream implementation bytes were consulted or
-// copied. The contract clauses exercised:
-//
-//  1. score each width by accepted-token yield divided by step time;
-//  2. keep per-batch-size cost buckets;
-//  3. periodically probe the widest width;
-//  4. switch only past a margin.
-//
-// The live decision function under test is
-// Qwen38MTPAdaptiveDepthGovernor.ObserveStep (qwen38_mtp_adaptive.go).
-
-// TestVerificationWidthNoPeriodicWidestProbe is a disconfirming replay of
-// clause 3. It builds a supported single-stream workload whose per-width
-// yield surface makes width 4 strictly best while widths 2 and 3 sit inside
-// the governor's deadband [1.05, 1.20):
-//
-//	width 1: speedup ~0.95 (net-negative)
-//	width 2: speedup  1.10 (deadband-stable)
-//	width 3: speedup  1.10 (deadband-stable)
-//	width 4: speedup ~1.45 (best)
-//
-// A cold-started governor observes only what it executes. At width 2 every
-// observation is deadband-stable, so the hysteresis machine holds forever and
-// never samples widths 3 or 4. The replay asserts that after 60 steady-state
-// steps the governor still sits at width 2 with zero probes executed, while an
-// identical world reached through a transient favorable regime parks at width
-// 4. Same world, same steady state, different settled width: the gap is the
-// absent periodic widest-width probe, not a broken ramp mechanism.
 func TestVerificationWidthNoPeriodicWidestProbe(t *testing.T) {
 	const (
 		targetLatNS = int64(11_000_000) // one serial target step, ns
 		steadySteps = 60
 		warmSteps   = 6 // favorable transient: ramps 2 -> 3 -> 4 (hysteresis 3 + 3)
 	)
-	// Steady-world step latency per width (ns), chosen so the measured-path
-	// speedup (TargetLatency*(A+1)/StepLatency with A = depth-1) lands as above.
 	stepLatNS := map[int]int64{
 		1: 11_578_947, // 11e6*1/11_578_947 ~= 0.95 < 1.00
 		2: 20_000_000, // 11e6*2/20e6    = 1.10 exactly
 		3: 30_000_000, // 11e6*3/30e6    = 1.10 exactly
 		4: 30_344_827, // 11e6*4/30_344_827 ~= 1.45
 	}
-	// Transient favorable regime: every width scores ~1.45.
 	favorableLatNS := map[int]int64{
 		2: 15_172_413, // 11e6*2/15_172_413 ~= 1.45
 		3: 22_758_620, // 11e6*3/22_758_620 ~= 1.45
@@ -72,7 +38,6 @@ func TestVerificationWidthNoPeriodicWidestProbe(t *testing.T) {
 		}
 	}
 
-	// Trajectory A: cold start straight into the steady world.
 	govA := newGov()
 	for i := 0; i < steadySteps; i++ {
 		d := govA.CurrentDepth()
@@ -101,8 +66,6 @@ func TestVerificationWidthNoPeriodicWidestProbe(t *testing.T) {
 		t.Fatalf("trajectory A receipt validation: %v", err)
 	}
 
-	// Trajectory B: six favorable steps first (the ramp machinery works), then
-	// the identical steady world.
 	govB := newGov()
 	for i := 0; i < warmSteps; i++ {
 		d := govB.CurrentDepth()
@@ -135,21 +98,9 @@ func TestVerificationWidthNoPeriodicWidestProbe(t *testing.T) {
 		t.Fatalf("trajectory B receipt validation: %v", err)
 	}
 
-	// Disconfirmation: identical steady world, two settled widths. Trajectory A
-	// yields ~1.10x per step at width 2 while width 4 would have yielded ~1.45x;
-	// nothing in the active-state machine ever re-samples the widest width.
 	t.Logf("steady world: width 2 settles at ~1.10x (locked), width 4 yields ~1.45x; cold-start governor never probed width 4")
 }
 
-// TestVerificationWidthScoreBlindToMeasuredLatencyWhenBaselineUnset is a
-// disconfirming replay of clause 1 against the production wiring. No
-// production path calls SetTargetLatency or SetStepCostFn on the coordinator,
-// so obs.TargetLatency is zero and ComputeSpeedup falls back to the static
-// analytic model (accepted+1)/(1+0.25*proposed), which ignores the measured
-// StepLatency entirely. The replay shows two worlds with identical acceptance
-// but a 10x difference in measured step cost produce bit-identical scores and
-// identical depth trajectories, while arming the baseline flips the verdict to
-// immediate target-only escape.
 func TestVerificationWidthScoreBlindToMeasuredLatencyWhenBaselineUnset(t *testing.T) {
 	newGov := func() *Qwen38MTPAdaptiveDepthGovernor {
 		gov, err := NewQwen38MTPAdaptiveDepthGovernor(DefaultQwen38AdaptiveConfig())
@@ -158,8 +109,6 @@ func TestVerificationWidthScoreBlindToMeasuredLatencyWhenBaselineUnset(t *testin
 		}
 		return gov
 	}
-	// One round executed at the given depth: full-minus-one acceptance while
-	// drafting, or zero draft proposals/acceptances after target-only escape.
 	roundAt := func(depth int, targetLat, stepLat time.Duration) Qwen38AdaptiveStepObservation {
 		return Qwen38AdaptiveStepObservation{
 			ProposedTokens: depth,

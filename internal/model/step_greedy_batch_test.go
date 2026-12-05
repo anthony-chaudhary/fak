@@ -7,8 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The recorder executes actual CPU-reference math through Session. Its batch and
-// graph methods record call ordering only; they do not emulate GPU execution time.
 type retainedGreedyBatchBackend struct {
 	compute.Backend
 	cloner                                                 compute.TensorCloner
@@ -59,8 +57,6 @@ func (b *retainedGreedyBatchBackend) Free(x compute.Tensor) {
 	b.Backend.Free(x)
 }
 
-// Exercise the optional full-logit fused branch too, with the reference math.
-// This is a capability/ordering fixture, not a native fused-kernel witness.
 type retainedGreedyFusedBackend struct{ *retainedGreedyBatchBackend }
 
 func (b *retainedGreedyFusedBackend) RMSNormMatMul(w, x, norm compute.Tensor, eps float32) compute.Tensor {
@@ -199,8 +195,6 @@ func TestStepGreedyRetainedArgmaxPanicStillClosesBatch(t *testing.T) {
 	}
 }
 
-// The split path ends its batch before its host suffix. Retention must keep the
-// pre-existing upload -> backend Argmax sequence, including a nonzero winner.
 // fak-test:runtime fast est=50ms lane=default
 func TestStepGreedyRetainedSplitKeepsBackendSelection(t *testing.T) {
 	full, selected, b := retainedGreedyBatchFixture(t, true, false)

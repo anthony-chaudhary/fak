@@ -39,10 +39,6 @@ func TestQwen35VulkanResidentQKNormMatchesCPUWithZeroTransfers(t *testing.T) {
 		t.Fatalf("physical Vulkan backend %T lacks transfer/dispatch observability", be)
 	}
 
-	// These are the production Qwen3.5-27B/Qwen3.8 attention dimensions. The
-	// fixture deliberately contains only this operation's weights and inputs: it
-	// proves the production method and shader dispatch without pretending to be a
-	// full-checkpoint quality or throughput run.
 	const (
 		nH    = 24
 		nKV   = 4
@@ -77,7 +73,6 @@ func TestQwen35VulkanResidentQKNormMatchesCPUWithZeroTransfers(t *testing.T) {
 	}
 	q := uploadHostF32Class(be, []int{nH * hd}, qHost, compute.MemoryActivation, "qwen35-qknorm-witness-q")
 	k := uploadHostF32Class(be, []int{nKV * hd}, kHost, compute.MemoryActivation, "qwen35-qknorm-witness-k")
-	// Stage immutable gains before opening the measured operation window.
 	_ = s.normWeightHAL(layerName(layer, "self_attn.q_norm.weight"))
 	_ = s.normWeightHAL(layerName(layer, "self_attn.k_norm.weight"))
 

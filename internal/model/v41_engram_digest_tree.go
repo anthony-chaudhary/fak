@@ -1,24 +1,5 @@
 package model
 
-// v41_engram_digest_tree.go — the versioned content-address schemes a V4.1
-// Engram artifact binding carries (fak#13668).
-//
-// The flat "sha256:" scheme hashes the served row bytes as one stream. For the
-// published Q2_K table the served rows are the f32 expansion, ~12x the
-// checkpoint bytes, so binding two tables ran the whole 172 s strix3 load on
-// ~3 cores (sha256 70-75%, Q2_K dequant 22-28%). Acquisition now binds a tree
-// digest instead: fixed-size leaves hash on a bounded pool and a domain-separated
-// root commits to the encoding, the extent size, the leaf size and every leaf in
-// extent order. When the reader names the encoded bytes its rows decode from
-// (V41EngramEncodedRows), the tree covers exactly those bytes, so a Q2_K table is
-// hashed at checkpoint size and never dequantized to be bound. The served rows
-// are a deterministic decode of the bound bytes, so the binding still pins them.
-//
-// The scheme is part of the digest string. The verifier recomputes the scheme a
-// binding declares, so a value of one scheme is never compared against a value
-// of another, and a flat "sha256:" binding stays verifiable. Changing the leaf
-// size, the domain or the root layout requires a new scheme tag.
-
 import (
 	"crypto/sha256"
 	"encoding/binary"
@@ -31,18 +12,10 @@ import (
 	"sync/atomic"
 )
 
-// V41EngramEncodingQ2K names Q2_K super-blocks: one 84-byte block per 256-wide
-// Engram row ([16 scale][64 q][f16 d][f16 min]).
 const V41EngramEncodingQ2K = "q2_k"
 
-// V41EngramEncodingQ4K names one 144-byte Q4_K super-block per 256-wide row.
-// Its encoded content address is distinct from Q2_K. The loader serves bounded
-// f32 rows; this tag does not enable the Q2_K-only packed cache/device decoder.
 const V41EngramEncodingQ4K = "q4_k"
 
-// V41EngramEncodingIQ4NL names eight 18-byte IQ4_NL blocks per 256-wide row.
-// Although its stride equals Q4_K, its bytes and decode have a distinct identity.
-// It serves bounded f32 rows; the Q2_K-only packed cache/device path is unchanged.
 const V41EngramEncodingIQ4NL = "iq4_nl"
 
 const (
@@ -57,25 +30,16 @@ const (
 	v41EngramQ2KEncodedRowBytes = 84
 )
 
-// v41EngramEncodedRowBytes is the closed set of encodings a tree digest may
-// cover, with the encoded width of one row.
 var v41EngramEncodedRowBytes = map[string]int{
 	V41EngramEncodingQ2K:   v41EngramQ2KEncodedRowBytes,
 	V41EngramEncodingQ4K:   144,
 	V41EngramEncodingIQ4NL: 144,
 }
 
-// V41EngramEncodedRows is implemented by a reader whose served rows are a
-// deterministic decode of an encoded extent. It returns the reader and the
-// [offset, offset+size) extent holding the encoded form of rows
-// [start, start+count), and the encoding's name.
 type V41EngramEncodedRows interface {
 	V41EngramEncodedRows(start, count int) (r io.ReaderAt, offset, size int64, encoding string, err error)
 }
 
-// v41EngramParseDigest normalizes a binding digest and returns its scheme. It
-// refuses an unknown scheme, an unknown tree encoding, and anything but 64 hex
-// digits, so a malformed value is refused before any comparison.
 func v41EngramParseDigest(digest string) (string, string, error) {
 	d := strings.ToLower(strings.TrimSpace(digest))
 	i := strings.LastIndexByte(d, ':')
@@ -98,9 +62,6 @@ func v41EngramParseDigest(digest string) (string, string, error) {
 	return d, scheme, nil
 }
 
-// v41EngramEncodedExtent resolves the encoded extent behind binding's rows. ok is
-// false when the reader names no encoded form; a reader that names one must name
-// a known encoding whose extent is exactly Rows encoded rows.
 func v41EngramEncodedExtent(reader io.ReaderAt, binding V41EngramArtifactBinding, rowBytes int) (r io.ReaderAt, offset, size int64, encoding string, ok bool, err error) {
 	enc, ok := reader.(V41EngramEncodedRows)
 	if !ok {
@@ -123,8 +84,6 @@ func v41EngramEncodedExtent(reader io.ReaderAt, binding V41EngramArtifactBinding
 	return r, offset, size, encoding, true, nil
 }
 
-// v41EngramAcquireDigest is the digest acquisition binds: the tree over the
-// encoded extent when the reader names one, else the tree over the served rows.
 func v41EngramAcquireDigest(reader io.ReaderAt, binding V41EngramArtifactBinding, rowBytes int) (string, error) {
 	r, off, size, encoding, ok, err := v41EngramEncodedExtent(reader, binding, rowBytes)
 	if err != nil {
@@ -136,9 +95,6 @@ func v41EngramAcquireDigest(reader io.ReaderAt, binding V41EngramArtifactBinding
 	return v41EngramTreeDigest(r, off, size, encoding, v41EngramTreeWorkers(size))
 }
 
-// v41EngramBindingDigest recomputes, from reader, the digest of the scheme the
-// binding declares. A tree-over-encoding scheme refuses a reader that cannot name
-// that encoding rather than falling back to another scheme.
 func v41EngramBindingDigest(reader io.ReaderAt, binding V41EngramArtifactBinding, scheme string, rowBytes int) (string, error) {
 	if scheme == v41EngramDigestFlat {
 		return v41EngramDigestExtent(reader, binding.Offset, binding.Size)
@@ -157,9 +113,6 @@ func v41EngramBindingDigest(reader io.ReaderAt, binding V41EngramArtifactBinding
 	return v41EngramTreeDigest(r, off, size, encoding, v41EngramTreeWorkers(size))
 }
 
-// v41EngramTreeWorkers sizes the leaf pool: one worker per available core up to
-// a fixed cap, never more than the extent has leaves. Host memory is one leaf
-// buffer per worker (16 MiB at the cap).
 func v41EngramTreeWorkers(size int64) int {
 	leaves := (size + v41EngramTreeLeaf - 1) / v41EngramTreeLeaf
 	w := runtime.GOMAXPROCS(0)
@@ -175,11 +128,6 @@ func v41EngramTreeWorkers(size int64) int {
 	return w
 }
 
-// v41EngramTreeDigest is scheme sha256t1-<encoding> over [offset, offset+size):
-// leaf k is sha256 of bytes [k*L, min((k+1)*L, size)) with L = 1 MiB, and the
-// root is sha256(domain || encoding || 0x00 || u64le(size) || u64le(L) || leaf
-// digests in order). Leaves hash on up to workers goroutines. The reported
-// read error is the one at the lowest failing leaf, which is the serial loop's.
 func v41EngramTreeDigest(reader io.ReaderAt, offset, size int64, encoding string, workers int) (string, error) {
 	if size <= 0 {
 		return "", fmt.Errorf("extent size %d must be positive", size)

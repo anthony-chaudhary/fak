@@ -12,9 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/pkg/deadlineadmit"
 )
 
-// saturatedDeadlineServer primes the node estimator with the strix1 incident:
-// six requests in flight, each a 1.6k-token prefill in 87 s plus a 315-token
-// decode in 163 s. The estimator clock is injected and frozen.
 func saturatedDeadlineServer(t *testing.T) *Server {
 	t.Helper()
 	srv := newTestServer(t)

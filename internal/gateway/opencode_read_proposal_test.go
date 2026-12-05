@@ -42,7 +42,6 @@ func TestOpenCodeReadProposalPreservesClientArguments(t *testing.T) {
 	if kept[0].Function.Name != "read" || got["filePath"] != "witness.txt" || got["offset"] != float64(1) || got["limit"] != float64(4) || got["file_path"] != nil {
 		t.Fatalf("client schema changed: %v", kept)
 	}
-	// A policy denial remains a denial; restoring client spelling grants nothing.
 	monitor.SetPolicy(adjudicator.Policy{Deny: map[string]abi.ReasonCode{"read": abi.ReasonPolicyBlock}})
 	kept, _, dropped = srv.adjudicateProposed(context.Background(), calls, "opencode-read-deny")
 	if dropped != 1 || len(kept) != 0 {
@@ -130,8 +129,6 @@ func TestOpenCodeReadStreamUsesAdvertisedClientPathDialect(t *testing.T) {
 		t.Fatalf("snake-schema client arguments=%v", got)
 	}
 
-	// Differing aliases are ambiguous. The gateway must deny the call instead
-	// of choosing or silently discarding either path.
 	advertisedKey = "filePath"
 	responseArgs = `{"file_path":"canonical.txt","filePath":"conflict.txt","offset":2}`
 	code, raw = postStream(t, gateway.URL, request)

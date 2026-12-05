@@ -9,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Real CPU RMSNorm and existing Session callbacks exercise owner retirement.
-// The recorder does not add an exact-norm or query-prefix capability.
 type v41RMSRetirementRecorder struct {
 	*v41DenseTestBackend
 	owner                     *Session
@@ -84,8 +82,6 @@ func v41RMSRetirementFinite(t *testing.T, row []float32, width int) {
 	}
 }
 
-// All five existing callback constructors share the selected generic helper.
-// An incoming typed error names another operation but must retire this owner.
 // fak-test:runtime medium est=3s lane=default
 func TestV41RMSNormRetiresIncomingForwardError(t *testing.T) {
 	if b := compute.Default(); b == nil || b.Name() != "cpu-ref" || b.Caps().DeviceMemory {
@@ -159,8 +155,6 @@ func TestV41RMSNormRetiresIncomingForwardError(t *testing.T) {
 	}
 }
 
-// Real query-norm consumers distinguish returned malformed-readback failure
-// from an incoming typed panic, with and without a secondary Close failure.
 // fak-test:runtime medium est=4s lane=default
 func TestV41RMSNormSessionRetirement(t *testing.T) {
 	if b := compute.Default(); b == nil || b.Name() != "cpu-ref" || b.Caps().DeviceMemory {

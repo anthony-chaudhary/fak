@@ -253,7 +253,6 @@ func TestLiveIntegrityTapNonBlockingDropOnFull(t *testing.T) {
 		tap.Close()
 	}()
 
-	// Trigger one report to block the worker inside observer.
 	tap.Observe(LiveIntegrityObservation{
 		SessionID:    "block",
 		FinishReason: "stop",
@@ -264,7 +263,6 @@ func TestLiveIntegrityTapNonBlockingDropOnFull(t *testing.T) {
 		t.Fatalf("worker did not enter observer")
 	}
 
-	// Flood past queue capacity; Observe must never block.
 	done := make(chan struct{})
 	go func() {
 		for i := 0; i < LiveIntegrityQueueCapacity*2; i++ {

@@ -62,18 +62,11 @@ func TestQwen35LinearAttnBatchedResumesState(t *testing.T) {
 	}
 }
 
-// TestQwen35LinearAttnBatchedMatchesScalar is the issue #443 box-1 witness: the batched-projection
-// Gated-DeltaNet prefill path (linearAttnSeqBatched) is bit-for-bit identical to the scalar
-// reference (linearAttnSeq) on the f32 path, layer-by-layer over an arbitrary input panel AND
-// end-to-end through Forward with the FAK_GDN_BATCHED opt-in engaged. Float32bits equality (not a
-// tolerance) is the strongest possible f32 parity gate — every matMulBatch row reduces in the same
-// fdot i-order as the per-token GEMV it replaces, so nothing rounds differently.
 func TestQwen35LinearAttnBatchedMatchesScalar(t *testing.T) {
 	cfg := qwen35HybridTestCfg()
 	m := NewSynthetic(cfg)
 	H := cfg.HiddenSize
 
-	// A deterministic, non-trivial normalized-input panel per linear-attention layer.
 	mkPanel := func(seq, seed int) [][]float32 {
 		xn := make([][]float32, seq)
 		for t := 0; t < seq; t++ {
@@ -103,7 +96,6 @@ func TestQwen35LinearAttnBatchedMatchesScalar(t *testing.T) {
 		}
 	}
 
-	// End-to-end: the batched opt-in must reproduce the scalar Forward logits bit-for-bit.
 	prompt := []int{3, 7, 11, 5, 17, 19, 23, 2, 29}
 	scalarLogits := m.Forward(prompt).Logits
 
@@ -120,17 +112,10 @@ func TestQwen35LinearAttnBatchedMatchesScalar(t *testing.T) {
 	}
 }
 
-// TestQwen35ChunkedBatchedMatchesScalar aliases TestQwen35LinearAttnBatchedMatchesScalar
-// under the TestQwen35Chunked test witness namespace.
 func TestQwen35ChunkedBatchedMatchesScalar(t *testing.T) {
 	TestQwen35LinearAttnBatchedMatchesScalar(t)
 }
 
-// TestQwen35ChunkedLinearAttnBatchedResumedStateMatchesStep is the issue #11987 witness:
-// resumes batched GDN from a committed prefix of length > K (e.g. prefix 5, K=4), verifies
-// that processing three new rows via linearAttnSeqBatchedStateful produces bit-identical
-// output, conv state, and recurrent state compared to ordinary native linearAttnStep.
-// Also proves cacheless wrapper equality and malformed-state refusal before mutation.
 func TestQwen35ChunkedLinearAttnBatchedResumedStateMatchesStep(t *testing.T) {
 	cfg := qwen35HybridTestCfg()
 	m := NewSynthetic(cfg)
@@ -146,7 +131,6 @@ func TestQwen35ChunkedLinearAttnBatchedResumedStateMatchesStep(t *testing.T) {
 		return row
 	}
 
-	// Find the first linear attention layer.
 	var linearLayer int = -1
 	for l := 0; l < cfg.NumLayers; l++ {
 		if cfg.isLinearAttnLayer(l) {
@@ -158,7 +142,6 @@ func TestQwen35ChunkedLinearAttnBatchedResumedStateMatchesStep(t *testing.T) {
 		t.Fatal("no linear attention layer in test cfg")
 	}
 
-	// 1. Cacheless wrapper equality: linearAttnSeqBatched == linearAttnSeqBatchedStateful(nil).
 	seqSample := [][]float32{mkRow(1), mkRow(2), mkRow(3)}
 	wrapperOut := m.linearAttnSeqBatched(linearLayer, seqSample)
 	directOut, err := m.linearAttnSeqBatchedStateful(linearLayer, seqSample, nil)
@@ -172,7 +155,6 @@ func TestQwen35ChunkedLinearAttnBatchedResumedStateMatchesStep(t *testing.T) {
 		assertFloat32BitsEqual(t, "cacheless wrapper equality row "+itoa(i), wrapperOut[i], directOut[i])
 	}
 
-	// 2. Malformed-state refusal before mutation.
 	badState := linearAttnLayerState{
 		recurrent: make([][]float32, nV-1), // malformed: wrong head count
 	}
@@ -185,7 +167,6 @@ func TestQwen35ChunkedLinearAttnBatchedResumedStateMatchesStep(t *testing.T) {
 		t.Fatal("malformed state was mutated despite error refusal")
 	}
 
-	// 3. Resumed-prefix > K (prefix len 5 > K=4) plus three new rows.
 	prefixLen := K + 1 // 5
 	prefixRows := make([][]float32, prefixLen)
 	for i := 0; i < prefixLen; i++ {
@@ -193,7 +174,6 @@ func TestQwen35ChunkedLinearAttnBatchedResumedStateMatchesStep(t *testing.T) {
 	}
 	newRows := [][]float32{mkRow(101), mkRow(102), mkRow(103)} // 3 new rows
 
-	// Advance a session using linearAttnStep through the prefix to build committed native state.
 	sStep := m.NewSession()
 	mat := residentKernel{m}
 	for i := 0; i < prefixLen; i++ {
@@ -201,22 +181,18 @@ func TestQwen35ChunkedLinearAttnBatchedResumedStateMatchesStep(t *testing.T) {
 	}
 	stepCacheLayer := sStep.Cache.linear.layer(cfg, linearLayer)
 
-	// Clone the committed prefix state for the batched resume path.
 	batchedState := stepCacheLayer.clone()
 
-	// Step the remaining 3 new rows sequentially using linearAttnStep.
 	wantStepOutputs := make([][]float32, len(newRows))
 	for i := 0; i < len(newRows); i++ {
 		wantStepOutputs[i] = sStep.linearAttnStep(linearLayer, newRows[i], mat)
 	}
 
-	// Process the 3 new rows in a single batch using linearAttnSeqBatchedStateful, resuming from committed state.
 	gotBatchedOutputs, err := m.linearAttnSeqBatchedStateful(linearLayer, newRows, &batchedState)
 	if err != nil {
 		t.Fatalf("linearAttnSeqBatchedStateful resume failed: %v", err)
 	}
 
-	// Check outputs: all 3 rows must be bit-identical.
 	if len(gotBatchedOutputs) != len(wantStepOutputs) {
 		t.Fatalf("output rows count mismatch: got %d, want %d", len(gotBatchedOutputs), len(wantStepOutputs))
 	}
@@ -224,7 +200,6 @@ func TestQwen35ChunkedLinearAttnBatchedResumedStateMatchesStep(t *testing.T) {
 		assertFloat32BitsEqual(t, "resumed GDN output row "+itoa(i), wantStepOutputs[i], gotBatchedOutputs[i])
 	}
 
-	// Check convolution state: must match exactly.
 	if len(batchedState.conv) != len(stepCacheLayer.conv) {
 		t.Fatalf("conv window len mismatch: got %d, want %d", len(batchedState.conv), len(stepCacheLayer.conv))
 	}
@@ -232,7 +207,6 @@ func TestQwen35ChunkedLinearAttnBatchedResumedStateMatchesStep(t *testing.T) {
 		assertFloat32BitsEqual(t, "resumed GDN conv row "+itoa(i), stepCacheLayer.conv[i], batchedState.conv[i])
 	}
 
-	// Check recurrent state: all nV heads must match bit-for-bit.
 	if len(batchedState.recurrent) != nV {
 		t.Fatalf("recurrent head count mismatch: got %d, want %d", len(batchedState.recurrent), nV)
 	}
@@ -241,8 +215,6 @@ func TestQwen35ChunkedLinearAttnBatchedResumedStateMatchesStep(t *testing.T) {
 	}
 }
 
-// TestQwen35LinearAttnBatchedResumedStateMatchesStep aliases
-// TestQwen35ChunkedLinearAttnBatchedResumedStateMatchesStep for compatibility.
 func TestQwen35LinearAttnBatchedResumedStateMatchesStep(t *testing.T) {
 	TestQwen35ChunkedLinearAttnBatchedResumedStateMatchesStep(t)
 }

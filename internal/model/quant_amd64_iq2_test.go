@@ -70,7 +70,6 @@ func TestIQ2AVX2FamilyMatchesScalarAndOrdinaryPrefill(t *testing.T) {
 		if !slices.Equal(X, beforeX) || !bytes.Equal(raw, beforeRaw) {
 			t.Fatal("ordinary prefill changed input ownership")
 		}
-		// Nonfinite scales keep the scalar decoder's exact NaN/Inf behavior.
 		for _, half := range []uint16{0x7c00, 0xfc00, 0x7e00, 0xfe01} {
 			blk := raw[:tc.kind.blockBytes()]
 			binary.LittleEndian.PutUint16(blk, half)

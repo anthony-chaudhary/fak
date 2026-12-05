@@ -127,7 +127,6 @@ func TestObservedPrefillReplacementAndReleasedReservation(t *testing.T) {
 	if replacement.startObservedPrefill(replacement.worker, replacement.prefillEpoch, 50, 0) != nil {
 		t.Fatal("released start accepted")
 	}
-	// Releasing occupancy/cancelling a request cannot assert physical work stopped.
 	if s := observedTestStatus(t, m, "a"); s.ObservedPrefillTokens != 200 || s.Inflight != 0 {
 		t.Fatal(s)
 	}
@@ -250,7 +249,6 @@ func TestObservedPrefillPlacementEpochFencesABA(t *testing.T) {
 	if _, err := r.Retarget("", nil, nil, pick("b"), nil); err != nil {
 		t.Fatal(err)
 	}
-	// Restore A's health, deliberately allowing API-level same-worker reuse.
 	m.ProbeOnce(context.Background())
 	if _, err := r.Retarget("", nil, nil, pick("a"), nil); err != nil {
 		t.Fatal(err)

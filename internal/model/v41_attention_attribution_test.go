@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// v41AttributionClock advances by a fixed amount on every read. The attention
-// entrypoint reads it immediately before and after one contraction, making the
-// expected elapsed time independent of wall-clock scheduling.
 func v41AttributionClock(step int64) func() int64 {
 	var now int64
 	return func() int64 {
@@ -17,9 +14,6 @@ func v41AttributionClock(step int64) func() int64 {
 	}
 }
 
-// TestV41AttentionAttributionActualPaths is a [SW-VERIFIED] accounting witness.
-// It drives the real reduced V4.1 Prefill/Step paths for both plain and ratio-2
-// attention; it does not claim physical-device timing.
 // fak-test:runtime fast est=2s lane=default
 func TestV41AttentionAttributionActualPaths(t *testing.T) {
 	for _, tc := range []struct {
@@ -28,9 +22,6 @@ func TestV41AttentionAttributionActualPaths(t *testing.T) {
 		wantDecodeCalls int
 	}{
 		{name: "plain", model: v41ReducedModel, wantDecodeCalls: 1},
-		// The compressed Step currently replays the three-position prefix through
-		// the full ratio-2 path, so all three attempted contractions belong to the
-		// decode phase of that one Step.
 		{name: "compressed_ratio_2", model: v41AttentionModel, wantDecodeCalls: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -67,9 +58,6 @@ func TestV41AttentionAttributionActualPaths(t *testing.T) {
 	}
 }
 
-// TestV41AttentionAttributionAttemptAndGuards pins the accounting boundary:
-// an attempted contraction is counted even when it returns a typed stage error,
-// an unknown phase is inert, and a backwards clock cannot subtract lifetime time.
 // fak-test:runtime fast est=1s lane=default
 func TestV41AttentionAttributionAttemptAndGuards(t *testing.T) {
 	t.Run("typed_error_counts_attempt", func(t *testing.T) {

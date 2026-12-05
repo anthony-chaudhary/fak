@@ -126,8 +126,6 @@ func TestReplicaDispatchKeyedPlacementAndForwardsInputs(t *testing.T) {
 
 	messages := []agent.Message{{Role: agent.RoleUser, Content: "hi"}}
 	tools := []agent.ToolDef{{Type: "function", Function: agent.ToolDefFunction{Name: "search"}}}
-	// A keyed rendezvous is deterministic: the SAME request always lands on the
-	// same replica. Five identical requests all hit one winner (no rotation).
 	var got []string
 	for i := 0; i < 5; i++ {
 		comp, err := router.Complete(context.Background(), messages, tools, agent.WithMaxTokens(17), agent.WithModel("client-model"))
@@ -141,8 +139,6 @@ func TestReplicaDispatchKeyedPlacementAndForwardsInputs(t *testing.T) {
 			t.Fatalf("identical requests were placed on different replicas: %v (placement is not a pure function of the request)", got)
 		}
 	}
-	// Distinct request identities spread across the replica set: over enough
-	// prefixes every replica is chosen at least once (no counter involved).
 	seen := map[string]bool{}
 	for i := 0; i < 64; i++ {
 		key := fmt.Sprintf("distinct-prefix-%d", i)
@@ -188,8 +184,6 @@ func TestReplicaDispatchCompleteIsConcurrentSafe(t *testing.T) {
 	wg.Wait()
 	aComplete, _ := a.counts()
 	bComplete, _ := b.counts()
-	// Keyed placement is deterministic for a fixed request identity, so every
-	// identical concurrent call lands on the SAME replica (no cursor to race).
 	if aComplete+bComplete != calls {
 		t.Fatalf("complete counts = r1:%d r2:%d, want %d total", aComplete, bComplete, calls)
 	}
@@ -198,10 +192,6 @@ func TestReplicaDispatchCompleteIsConcurrentSafe(t *testing.T) {
 	}
 }
 
-// dispatchCounts runs n Completes with DISTINCT request identities (a distinct
-// leading message yields a distinct rendezvous key) and tallies which replica
-// served each. Because placement is a pure function of request identity, distinct
-// requests spread across the eligible replicas with no counter.
 func dispatchCounts(t *testing.T, router *ReplicaDispatch, n int) map[string]int {
 	t.Helper()
 	got := make(map[string]int)
@@ -246,20 +236,15 @@ func TestReplicaDispatchRoutesOnlyToHealthyWorkersWithHysteresis(t *testing.T) {
 	router.WithMembership(mem)
 	ctx := context.Background()
 
-	// Freshly registered workers are UNKNOWN, so nothing is admissible and the
-	// router returns the typed verdict rather than route to an unprobed upstream.
 	if _, err := router.Complete(ctx, nil, nil); !errors.Is(err, ErrNoHealthyWorker) {
 		t.Fatalf("unprobed fleet: Complete err = %v, want ErrNoHealthyWorker", err)
 	}
 
-	// One probe tick admits both (HealthyAfter=1); distinct request identities
-	// spread across them with no counter.
 	mem.ProbeOnce(ctx)
 	if got := dispatchCounts(t, router, 16); got["ra"] == 0 || got["rb"] == 0 || got["ra"]+got["rb"] != 16 {
 		t.Fatalf("healthy fleet keyed spread = %v, want both replicas serving 16 requests", got)
 	}
 
-	// w-b begins failing. ONE failed tick must NOT evict it (UnhealthyAfter=2).
 	mu.Lock()
 	healthy["w-b"] = false
 	mu.Unlock()
@@ -268,8 +253,6 @@ func TestReplicaDispatchRoutesOnlyToHealthyWorkersWithHysteresis(t *testing.T) {
 		t.Fatalf("single transient failure flapped w-b out of rotation: %v", got)
 	}
 
-	// A second consecutive failure crosses w-b to unhealthy: the router drops it
-	// within the bounded health interval and every request now lands on w-a.
 	mem.ProbeOnce(ctx)
 	if got := dispatchCounts(t, router, 16); got["rb"] != 0 || got["ra"] != 16 {
 		t.Fatalf("unhealthy worker still in rotation: %v, want ra:16 rb:0", got)
@@ -300,7 +283,6 @@ func TestReplicaDispatchDrainStopsNewWorkAndTypedVerdict(t *testing.T) {
 	ctx := context.Background()
 	mem.ProbeOnce(ctx) // both healthy
 
-	// Drain w-a: the router must route NO new work to it while w-b keeps serving.
 	if err := mem.Drain("w-a"); err != nil {
 		t.Fatalf("Drain(w-a): %v", err)
 	}
@@ -308,8 +290,6 @@ func TestReplicaDispatchDrainStopsNewWorkAndTypedVerdict(t *testing.T) {
 		t.Fatalf("drained worker still received new work: %v, want ra:0 rb:4", got)
 	}
 
-	// Drain the survivor too: with no admissible worker left, a pick is the typed
-	// verdict, never a silent drop.
 	if err := mem.Drain("w-b"); err != nil {
 		t.Fatalf("Drain(w-b): %v", err)
 	}
@@ -318,9 +298,6 @@ func TestReplicaDispatchDrainStopsNewWorkAndTypedVerdict(t *testing.T) {
 	}
 }
 
-// TestReplicaDispatchWithoutMembershipStaysPolicyFree pins the opt-in contract: a
-// router with no membership attached keeps the pure keyed placement over every
-// replica (still spreading distinct requests, still deterministic per request).
 func TestReplicaDispatchWithoutMembershipStaysPolicyFree(t *testing.T) {
 	a := &replicaDispatchTestPlanner{name: "ra"}
 	b := &replicaDispatchTestPlanner{name: "rb"}
@@ -343,8 +320,6 @@ func TestReplicaDispatchStreamsOnlyWhenEveryReplicaSupportsStreaming(t *testing.
 	if mixed.StreamingSupported() {
 		t.Fatalf("mixed router advertised streaming support")
 	}
-	// Route one request at the streaming replica and one at the buffered replica by
-	// keyed identity; the buffered winner must surface ErrStreamingUnsupported.
 	streamMsg := messageKeyingTo(t, mixed, "stream")
 	if _, err := mixed.CompleteStream(context.Background(), nil, streamMsg, nil); err != nil {
 		t.Fatalf("first streaming replica should stream: %v", err)
@@ -363,7 +338,6 @@ func TestReplicaDispatchStreamsOnlyWhenEveryReplicaSupportsStreaming(t *testing.
 	if !router.StreamingSupported() {
 		t.Fatalf("streaming router did not advertise streaming support")
 	}
-	// Distinct request identities spread across both streaming replicas.
 	seen := map[string]bool{}
 	for i := 0; i < 8; i++ {
 		comp, err := router.CompleteStream(context.Background(), func(delta string) error {
@@ -382,9 +356,6 @@ func TestReplicaDispatchStreamsOnlyWhenEveryReplicaSupportsStreaming(t *testing.
 	}
 }
 
-// messageKeyingTo finds a synthetic request whose shared-prefix rendezvous selects
-// the replica named want, so a test can steer a keyed (counter-free) dispatch to a
-// specific replica without reaching into its internals.
 func messageKeyingTo(t *testing.T, router *ReplicaDispatch, want string) []agent.Message {
 	t.Helper()
 	for i := 0; i < 4096; i++ {

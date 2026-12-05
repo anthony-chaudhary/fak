@@ -12,10 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// This is a software HAL witness, not device evidence. The ordinary HAL runs
-// real Q8 primitives; GDN invokes native Q8 math with state reconstructed from
-// the actual HAL-owned tensors on EVERY call. No private reference history can
-// conceal a broken COW restore. F32 matrix entries are removed from the fixture.
 type dflash2HALTestBackend struct {
 	*recordingQwen35Backend
 	owner                       sync.Mutex
@@ -152,8 +148,6 @@ func (b *dflash2HALTestBackend) SwiGLU(g, u compute.Tensor) compute.Tensor {
 func (b *dflash2HALTestBackend) AddInPlace(dst, src compute.Tensor) {
 	b.owned("residual")
 	b.Backend.AddInPlace(dst, src)
-	// Independent observation of the two residual additions per layer. This
-	// does not invoke the feature hook and observes the actual post-FFN value.
 	b.adds++
 	if b.adds%2 == 0 {
 		b.current = append(b.current, append([]float32(nil), b.Backend.Read(dst)...))
@@ -239,8 +233,6 @@ func dflash2HALTestModel(t *testing.T) *Model {
 	cfg := qwen35HybridTestCfg()
 	cfg.AttnOutputGate = false // isolate the new read/fence boundary from legacy bridges
 	m := NewSynthetic(cfg)
-	// NewSynthetic forces tied embeddings. Install a distinct, nonzero head
-	// AFTER construction: [0.25, 0.5) cannot equal the [-0.2, 0.2) embedding.
 	man, raw := synthBuildRaw([]synthTensor{{"lm_head.weight", []int{cfg.VocabSize, cfg.HiddenSize}}}, func(_ string, next func() float32) float32 {
 		return 0.375 + next()*0.125
 	})
@@ -515,9 +507,6 @@ func TestDFlash2ReferenceQuantizedHALGreedyRounds(t *testing.T) {
 		}
 		before = next
 	}
-	// The shared head must copy its borrowed Read before Free/Recycle and must
-	// not retire the target's immutable weight. Cancellation/read failure must
-	// leave its execution owner available for the next call.
 	hidden := make([]float32, g.hidden)
 	hidden[0] = 1
 	b.protectHead = true

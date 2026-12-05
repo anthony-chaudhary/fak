@@ -8,10 +8,6 @@ import (
 // fak-test:justify why=regression when=changed:internal/gateway/**
 // fak-test:runtime fast est=10ms lane=default
 func TestDeadlineAdmissionUsesFullResidentPromptCurrency(t *testing.T) {
-	// Each turn is a 2000-token resident prompt with a 10 s time to first token.
-	// Only the uncached part was prefilled in those 10 s, so a cache read makes
-	// the measured prefill rate slower (500 t / 10 s), and a later admission of
-	// the same prompt is fast only when the same prefix is predicted resident.
 	tests := []struct {
 		name                         string
 		uncached, cached, cacheWrite int

@@ -39,9 +39,6 @@ type sessionArrivalState struct {
 	observations int
 }
 
-// CachePostureAdvisor tracks per-session inter-arrival rates and selects
-// between ephemeral (5m) and 1-hour prompt-cache TTL postures to minimize net
-// cache write+read cost.
 type CachePostureAdvisor struct {
 	mu       sync.Mutex
 	sessions map[string]sessionArrivalState
@@ -71,8 +68,6 @@ func cachePostureAdvisorForServer(s *Server) *CachePostureAdvisor {
 	return adv
 }
 
-// Observe records a request arrival for sessionKey at now and returns the
-// cost-optimal prompt-cache TTL posture.
 func (a *CachePostureAdvisor) Observe(sessionKey string, now time.Time) CacheTTLDecision {
 	key := strings.TrimSpace(sessionKey)
 	if a == nil || key == "" {
@@ -115,8 +110,6 @@ func (a *CachePostureAdvisor) Observe(sessionKey string, now time.Time) CacheTTL
 	return SelectCacheTTLPosture(smoothed)
 }
 
-// SelectCacheTTLPosture picks 1h TTL when inter-arrival falls between the 5m
-// ephemeral expiry and the 1h horizon, and ephemeral otherwise.
 func SelectCacheTTLPosture(interArrival time.Duration) CacheTTLDecision {
 	if interArrival > ephemeralCacheTTLWindow && interArrival <= oneHourCacheTTLWindow {
 		return CacheTTLDecision{
@@ -138,8 +131,6 @@ func SelectCacheTTLPosture(interArrival time.Duration) CacheTTLDecision {
 	}
 }
 
-// EstimateNetCacheCost returns normalized multi-turn cache cost (in base input
-// token-equivalents) for turns separated by interArrival under posture.
 func EstimateNetCacheCost(posture CacheTTLPosture, interArrival time.Duration, turns int) float64 {
 	if turns <= 0 {
 		return 0
@@ -156,8 +147,6 @@ func EstimateNetCacheCost(posture CacheTTLPosture, interArrival time.Duration, t
 	return float64(turns) * ephemeralWriteCostMult
 }
 
-// ApplyDynamicCachePosture updates the server's live 1h TTL posture from the
-// observed session inter-arrival rate.
 func (s *Server) ApplyDynamicCachePosture(sessionKey string, now time.Time) CacheTTLDecision {
 	if s == nil {
 		return CacheTTLDecision{Posture: CacheTTLEphemeral, Reason: "nil_server"}

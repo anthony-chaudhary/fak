@@ -6,21 +6,6 @@ import (
 	"testing"
 )
 
-// These are the bounded-memory WINDOWED-decode witnesses the sliding-window doc
-// (SLIDING-WINDOW-RESULTS.md) and v0.12.0 release notes cite for
-// Session.TrimToWindow. They run on the weight-free synthetic model (swaTestCfg),
-// so they are always available; the cross-path numerics vs HuggingFace are proven
-// separately by the rung-3 oracle (TestKVQuarantineEqualsNeverSaw) that
-// TrimToWindow composes via KVCache.Evict.
-
-// TestBoundedWindowMatchesFullWindow is the argmax-identity witness: a windowed
-// decode whose aged-out K/V is trimmed every step (so the cache peaks at 2·window)
-// is ARGMAX-IDENTICAL, step for step (teacher-forced), to the same windowed decode
-// over the full cache. This holds because TrimToWindow composes the proven
-// KVCache.Evict, which renumbers survivors into a contiguous [0, w) window; RoPE is
-// relative, so every within-window attention score is preserved exactly — the same
-// argument TestSlidingWindowSurvivesEvict makes for a one-shot evict, exercised here
-// as a rolling trim over a long stream.
 func TestBoundedWindowMatchesFullWindow(t *testing.T) {
 	const W = 4
 	cfg := swaTestCfg()
@@ -28,8 +13,6 @@ func TestBoundedWindowMatchesFullWindow(t *testing.T) {
 	m := NewSynthetic(cfg)
 	const slack = W // peak cache = W + slack = 2·W (the doc's "peaks at 2·window")
 
-	// A deterministic teacher-forced stream well past the window so trimming fires
-	// repeatedly. Vocab is 97 (swaTestCfg); ids are in range and non-degenerate.
 	stream := []int{3, 17, 5, 23, 41, 2, 19, 8, 31, 14, 7, 11, 29, 13, 37, 6, 25, 9, 33, 21, 15, 27, 1, 10}
 
 	full := m.NewSession()
@@ -58,7 +41,6 @@ func TestBoundedWindowMatchesFullWindow(t *testing.T) {
 		}
 	}
 
-	// Non-vacuous: the full cache grew with the stream while the bounded one did not.
 	if full.Cache.Len() != len(stream) {
 		t.Fatalf("full cache len %d != stream len %d (the full-cache arm must grow)", full.Cache.Len(), len(stream))
 	}
@@ -69,10 +51,6 @@ func TestBoundedWindowMatchesFullWindow(t *testing.T) {
 		steps, full.Cache.Len(), W+slack, maxDelta)
 }
 
-// TestBoundedWindowMemoryIsBounded is the memory witness: the cache stays
-// O(window) — never exceeding W+slack — over a long stream that would otherwise
-// grow without bound. Default 4096 tokens (fast); FAK_LONGCTX_N raises it (the
-// doc's million-token knob) to prove the bound holds at extreme length.
 func TestBoundedWindowMemoryIsBounded(t *testing.T) {
 	const W = 4
 	n := 4096
@@ -107,9 +85,6 @@ func TestBoundedWindowMemoryIsBounded(t *testing.T) {
 		n, peak, W, slack)
 }
 
-// TestTrimToWindowNoOpWithoutWindow guards the no-op story: with no window
-// configured (the Llama/Qwen default), MaxWindow()==0 and TrimToWindow is a no-op,
-// so a non-SWA model is byte-identical to a run that never called it.
 func TestTrimToWindowNoOpWithoutWindow(t *testing.T) {
 	m := NewSynthetic(swaTestCfg()) // Window nil -> MaxWindow()==0
 	s := m.NewSession()

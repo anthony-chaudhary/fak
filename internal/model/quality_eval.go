@@ -48,8 +48,6 @@ type QualityReport struct {
 	Results       []TaskResult `json:"results"`
 }
 
-// ValidateCodeOutput verifies that output defines the required function,
-// contains a return statement, and preserves valid indentation in the function body.
 func ValidateCodeOutput(requiredFunc string, output string) (bool, string) {
 	if strings.TrimSpace(requiredFunc) == "" {
 		return false, "missing required function name"
@@ -118,8 +116,6 @@ func countLeadingWhitespace(s string) int {
 	return indent
 }
 
-// ValidateJSONOutput extracts JSON from output (stripping code fences if any),
-// unmarshals into map[string]any, and asserts all required fields exist and are non-empty.
 func ValidateJSONOutput(requiredFields []string, output string) (bool, string) {
 	clean := strings.TrimSpace(output)
 	if clean == "" {
@@ -235,8 +231,6 @@ func DefaultQualitySuite() []QualityTask {
 	}
 }
 
-// RunQualityEvaluation runs each task through the generator, measures duration and tokens per second,
-// evaluates outputs against validators, and compiles a QualityReport.
 func RunQualityEvaluation(
 	tasks []QualityTask,
 	generate func(prompt string) (output string, tokens int, draftAccepted int, err error),

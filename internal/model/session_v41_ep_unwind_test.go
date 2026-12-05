@@ -61,8 +61,6 @@ func TestSessionV41EPGuardPreservesIncompleteUnwind(t *testing.T) {
 							}
 							panic(secondary)
 						}}
-						// This concrete transport witnesses a local abort attempt only. Zero ranks
-						// and no coordinator deliberately avoid distributed admission/announcement.
 						previous := m.epColl
 						m.epColl = &v41ExpertParallelCollective{g: &DistComm{coord: conn}}
 						b.hook = func(site string) {

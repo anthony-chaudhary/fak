@@ -8,9 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute/slotstream"
 )
 
-// cylceSource is a deterministic mock NVMe expert source: it fabricates a
-// serialized expert record for any (layer, expert) without touching disk, so the
-// streaming logic can be witnessed software-side ([SW-VERIFIED]).
 type cycleSource struct {
 	reads int
 }
@@ -18,7 +15,6 @@ type cycleSource struct {
 func (s *cycleSource) ExpertBytes(layer, expert int) ([]byte, error) {
 	s.reads++
 	buf := make([]byte, slotstream.ExpertChunkBytes)
-	// Encode the first few f32 weights deterministically; the codec reads them.
 	seed := float32(expert+1) * 0.01
 	for i := 0; i < 3*16 && i*4+4 <= len(buf); i++ {
 		binary.LittleEndian.PutUint32(buf[i*4:], math.Float32bits(seed))
@@ -26,8 +22,6 @@ func (s *cycleSource) ExpertBytes(layer, expert int) ([]byte, error) {
 	return buf, nil
 }
 
-// headerCodec decodes the leading bytes of a slot buffer into a small SwiGLU
-// expert, treating (inDim, interDim) as the geometry to fill.
 type headerCodec struct{}
 
 func (headerCodec) Decode(slotData []byte, inDim, interDim int) (GLM5NextExpertWeight, error) {
@@ -52,9 +46,6 @@ func (headerCodec) Decode(slotData []byte, inDim, interDim int) (GLM5NextExpertW
 	return GLM5NextExpertWeight{WAct: g, WUp: u, WDown: d}, nil
 }
 
-// TestGLM5NextSlotStreamTopology asserts criterion 1: the plan serves the
-// 288-expert routed topology from 54 resident slots per layer with LRU
-// replacement, within the VRAM budget.
 func TestGLM5NextSlotStreamTopology(t *testing.T) {
 	plan, err := NewGLM5NextSlotStreamPlan(42)
 	if err != nil {
@@ -74,9 +65,6 @@ func TestGLM5NextSlotStreamTopology(t *testing.T) {
 		t.Fatalf("pool VRAM %d exceeds budget %d", plan.Pool.TotalVRAMBytes, slotstream.DefaultVRAMBudgetBytes)
 	}
 
-	// LRU via the real streaming path: fill all 54 slots, warm expert 0 with a
-	// later access, then page a 55th expert and confirm the oldest (expert 1)
-	// is the victim.
 	ids := make([]int, slotstream.DefaultGLM5NextSlotsPerLayer)
 	for e := range ids {
 		ids[e] = e
@@ -100,8 +88,6 @@ func TestGLM5NextSlotStreamTopology(t *testing.T) {
 	if hits, _, _, err := plan.Engine.StreamPicks(3, []int{999}, 2001); err != nil || hits != 1 {
 		t.Fatalf("expert 999 warm-read hits=%d err=%v, want 1 hit", hits, err)
 	}
-	// Expert 1 was the least-recently-used and must have been evicted; a bare
-	// pool inspection (not AcquireSlot, which overwrites a victim) proves it.
 	residentExperts := map[int]bool{}
 	for _, s := range plan.Pool.Slots[3] {
 		if s.Resident {
@@ -116,9 +102,6 @@ func TestGLM5NextSlotStreamTopology(t *testing.T) {
 	}
 }
 
-// TestGLM5NextStreamedMoEForward asserts criterion 2: the forward pass returns
-// finite hidden states with mock NVMe page-in, counts hits/misses truthfully,
-// and never streams more experts than the resident-slot ceiling.
 func TestGLM5NextStreamedMoEForward(t *testing.T) {
 	const inDim = 8
 	const interDim = 16
@@ -130,7 +113,6 @@ func TestGLM5NextStreamedMoEForward(t *testing.T) {
 	}
 	src := &cycleSource{}
 
-	// Shared expert stays resident (not paged).
 	shared := GLM5NextExpertWeight{
 		WAct:  make([]float32, interDim*inDim),
 		WUp:   make([]float32, interDim*inDim),
@@ -176,7 +158,6 @@ func TestGLM5NextStreamedMoEForward(t *testing.T) {
 		t.Fatalf("reported slots = %d, want %d", res.Slots, slotstream.DefaultGLM5NextSlotsPerLayer)
 	}
 
-	// Second call with the same top-8 is all hits and re-reads nothing.
 	src.reads = 0
 	res2, err := ExecuteGLM5NextStreamedMoE(3, x, route, shared, inDim, interDim, plan, src, headerCodec{}, 200)
 	if err != nil {
@@ -194,8 +175,6 @@ func TestGLM5NextStreamedMoEForward(t *testing.T) {
 		}
 	}
 
-	// A slot count below the expert count bounds the resident working set: per
-	// layer the pool holds SlotsPerLayer expert records, never all 288.
 	allResident := int64(numExperts) * slotstream.ExpertChunkBytes
 	slotted := int64(plan.SlotsPerLayer) * slotstream.ExpertChunkBytes
 	if slotted >= allResident {

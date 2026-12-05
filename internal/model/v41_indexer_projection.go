@@ -59,15 +59,10 @@ func (m *Model) v41IndexRowsWithOperations(l, pos int, qLat, hidden []float32, k
 	return m.v41IndexRowsWithDeviceOps(l, pos, qLat, hidden, keys, project, score, health, nil)
 }
 
-// v41IndexRowsWithDeviceOps also offers the row selection to the session's
-// device index-select seam when ops binds one (Ref #13668).
 func (m *Model) v41IndexRowsWithDeviceOps(l, pos int, qLat, hidden []float32, keys [][]float32, project v41DenseProjectionFunc, score v41IndexerScoreFunc, health v41IndexerScoreHealthFunc, ops *v41DeviceGatherOps, views ...*v41IndexerKeyView) ([]int32, error) {
 	return m.v41IndexRowsWithPreparedKeys(l, pos, qLat, hidden, keys, project, score, health, ops, nil, views...)
 }
 
-// v41ColdIndexerKeyPanel snapshots a completed layer's stable keys. A malformed
-// panel declines reuse so the ordinary per-query validator still reports a bad
-// row only when that row becomes visible. Finiteness is checked by the scorer.
 func v41ColdIndexerKeyPanel(keys [][]float32, dim int) []float32 {
 	elements, valid := checkedMulInt(len(keys), dim)
 	if dim <= 0 || !valid || elements == 0 {
@@ -85,16 +80,11 @@ func v41ColdIndexerKeyPanel(keys [][]float32, dim int) []float32 {
 	return panel
 }
 
-// Only the scalar scorer borrows a prepared prefix. Arbitrary callbacks retain
-// their independent mutable flat input, including when a panel is supplied.
-// No prepared storage is retained in continuation or publication state.
 func (m *Model) v41IndexRowsWithPreparedKeys(l, pos int, qLat, hidden []float32, keys [][]float32, project v41DenseProjectionFunc, score v41IndexerScoreFunc, health v41IndexerScoreHealthFunc, ops *v41DeviceGatherOps, prepared []float32, views ...*v41IndexerKeyView) ([]int32, error) {
 	ordinary := v41IndexerScoreBinding{ordinary: score}
 	return m.v41IndexRowsWithPreparedBinding(l, pos, qLat, hidden, keys, project, &ordinary, health, ops, prepared, nil, views...)
 }
 
-// Native borrowing requires the same immutable binding that supplies the
-// invoked scorer. Ordinary callers cannot inherit this synchronous authority.
 func (m *Model) v41IndexRowsWithPreparedBinding(l, pos int, qLat, hidden []float32, keys [][]float32, project v41DenseProjectionFunc, binding *v41IndexerScoreBinding, health v41IndexerScoreHealthFunc, ops *v41DeviceGatherOps, prepared []float32, borrow *v41IndexerScoreBorrow, views ...*v41IndexerKeyView) ([]int32, error) {
 	return m.v41IndexRowsWithPreparedProjection(l, pos, qLat, hidden, keys, project, binding, health, ops, prepared, borrow, nil, views...)
 }
@@ -107,9 +97,6 @@ func (m *Model) v41IndexRowsWithPanelRow(l, pos int, qLat, hidden []float32, key
 	return m.v41IndexRowsWithPanelRowCapture(l, pos, qLat, hidden, keys, project, binding, health, ops, prepared, borrow, projection, panel, nil, nil, views...)
 }
 
-// Capturing a built-in score row does not turn its read-only scalar consumer
-// into an arbitrary callback. Decide prepared-key ownership from the original
-// binding before wrapping it; a nonnil ordinary scorer still gets private keys.
 func (m *Model) v41IndexRowsWithPanelRowCapture(l, pos int, qLat, hidden []float32, keys [][]float32, project v41DenseProjectionFunc, binding *v41IndexerScoreBinding, health v41IndexerScoreHealthFunc, ops *v41DeviceGatherOps, prepared []float32, borrow *v41IndexerScoreBorrow, projection *v41ProjectionRouteBinding, panel v41IndexerPanelRow, captured *[]float32, captureState *v41ForwardState, views ...*v41IndexerKeyView) ([]int32, error) {
 	if projection != nil {
 		project = projection.projectionFunc()
@@ -136,8 +123,6 @@ func (m *Model) v41IndexRowsWithPanelRowCapture(l, pos int, qLat, hidden []float
 			}
 			return values, err
 		}
-		// The cold candidate route never owns a canonical native binding.
-		// As with its former ordinary wrapper, it cannot inherit a native loan.
 		borrow = nil
 	}
 	if borrow == nil || borrow.binding != binding || !borrow.valid() {
@@ -187,8 +172,6 @@ func (m *Model) v41IndexRowsWithPanelRowCapture(l, pos int, qLat, hidden []float
 			return nil, err
 		}
 	}
-	// Both the BF16 linear and the reference's FP8 GEMM return BF16 in the
-	// pinned BF16 execution profile. This does not emulate FP8 input quantization.
 	publish := ops.bf16PublishFunc()
 	if !published {
 		q, err = v41IndexBF16Publish(l, "indexer.wq_b.weight", "projection", q, publish)
@@ -223,13 +206,6 @@ func (m *Model) v41IndexRowsWithPanelRowCapture(l, pos int, qLat, hidden []float
 	return v41IndexRowsSelectedWithBorrowObserved(l, q, flat, weights, nHeads, dim, len(keys), topKBlocks, blockSize, cfg.IndexTopK, score, health, ops.indexSelectFunc(), borrow, observe)
 }
 
-// v41CompressedPublicationRoPE runs only on a producer's fresh rows, after the
-// index key has been projected and normalized from the unrotated latent. The
-// position is the first absolute token of the completed group. Readers and
-// restored publications already contain this rotation and must not call it.
-// Normalized latent and index key are widened BF16: the reference's in-place
-// rotary copyback rounds their tails back to BF16. Reference FP4 quantization
-// remains separate work.
 func (m *Model) v41CompressedPublicationRoPE(l, pos int, latent, indexKey []float32) error {
 	return m.v41CompressedPublicationRoPEWithDevice(l, pos, latent, indexKey, nil)
 }
@@ -253,8 +229,6 @@ func (m *Model) v41CompressedPublicationRoPEWithDeviceObserved(l, pos int, laten
 		if indexKey != nil {
 			rows = 2
 		}
-		// Only consumed tails enter the operation. Prefix bits (including
-		// non-finite payloads) retain their historical untouched semantics.
 		tails := make([]float32, 0, rows*rd)
 		if indexKey != nil {
 			tails = append(tails, indexKey[len(indexKey)-rd:]...)
@@ -268,8 +242,6 @@ func (m *Model) v41CompressedPublicationRoPEWithDeviceObserved(l, pos int, laten
 		if err != nil {
 			return &V41TailRoPEOperationError{Layer: l, Cause: v41StageErr(v41StageCompress, l, err)}
 		}
-		// The captured session has completed both checked BF16 conversions
-		// on owned storage. Publish neither tail until that whole call succeeds.
 		if indexKey != nil {
 			copy(indexKey[len(indexKey)-rd:], finished[:rd])
 		}
@@ -364,10 +336,6 @@ func (m *Model) v41IndexRoPEPublishedObserved(l, pos int, values []float32, head
 	return v41IndexTailsBF16Observed(l, values, heads, dim, rd, publish, observe)
 }
 
-// v41IndexTailsBF16 publishes every head's rotary tail as one row and writes the
-// results back only after the whole publication succeeds. Without a bound
-// publication one call-local scratch is reused across heads. Each head copies
-// back only after its complete tail validates, preserving partial-error state.
 func v41IndexTailsBF16(l int, values []float32, heads, dim, rd int, publish v41BF16BoundaryFunc) error {
 	return v41IndexTailsBF16Observed(l, values, heads, dim, rd, publish, nil)
 }
@@ -402,25 +370,17 @@ func v41IndexTailsBF16Observed(l int, values []float32, heads, dim, rd int, publ
 	return nil
 }
 
-// v41IndexBF16Publish is v41IndexBF16Copyback routed through the session's
-// ordinary device publication when one is bound.
 func v41IndexBF16Publish(l int, leaf, phase string, values []float32, publish v41BF16BoundaryFunc) ([]float32, error) {
 	return v41PublishBF16(l, leaf+" "+phase, values, publish, func(values []float32) ([]float32, error) {
 		return v41IndexBF16Copyback(l, leaf, phase, values)
 	})
 }
 
-// v41IndexBF16Copyback owns its result so a projection or norm callback's
-// storage is never changed by the dtype boundary. Validate before bit rounding:
-// a NaN payload can otherwise wrap into a finite value, and finite F32 can
-// overflow BF16. Neither failure can be repaired by replaying token history.
 func v41IndexBF16Copyback(l int, leaf, phase string, values []float32) ([]float32, error) {
 	out := make([]float32, len(values))
 	return v41IndexBF16CopybackInto(l, leaf, phase, values, out)
 }
 
-// out is private scratch with len(values) elements and must not alias values.
-// Keeping writes private until success preserves the caller's error boundary.
 func v41IndexBF16CopybackInto(l int, leaf, phase string, values, out []float32) ([]float32, error) {
 	return v41IndexBF16CopybackIntoObserved(l, leaf, phase, values, out, nil)
 }

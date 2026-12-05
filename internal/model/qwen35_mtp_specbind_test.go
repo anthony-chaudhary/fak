@@ -66,9 +66,6 @@ func testQwen35MTPInputs() (Qwen35MTPTargetHidden, Qwen35MTPTokenEmbedding) {
 
 func TestQwen35MTPDrafterProductionPathCallsForward(t *testing.T) {
 	m := qwen35MTPTinyForwardModel(t)
-	// The older tiny-forward witness uses epsilon zero and zero attention
-	// projections, which can yield NaN in Q/K normalization. This adapter witness
-	// needs a real, finite argmax from the shared head.
 	m.Cfg.RMSNormEps = 1e-5
 	control, err := m.NewQwen35MTPForward()
 	if err != nil {

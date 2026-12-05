@@ -1,6 +1,3 @@
-// SPDX-License-Identifier: MIT
-// Pooling/hidden-output contract adapted from llama.cpp at
-// THIRD_PARTY_NOTICES.md ("llama.cpp").
 package model
 
 import (
@@ -13,9 +10,6 @@ import (
 // CausalEmbeddingMaxTokens is an admission bound, not a model context extension.
 const CausalEmbeddingMaxTokens = 256
 
-// ValidateCausalEmbedding admits only the ordinary dense, resident-F32/Q8_0 Llama
-// forward. It never promotes a causal checkpoint to a trained embedding model.
-// Config/weights must remain immutable after normal model publication.
 func (m *Model) ValidateCausalEmbedding() error {
 	if m == nil || !m.holdModelWeights() {
 		return fmt.Errorf("embedding: model weights closing or unavailable")
@@ -41,8 +35,6 @@ func (m *Model) validateCausalEmbedding() error {
 		math.IsNaN(c.RopeTheta) || math.IsInf(c.RopeTheta, 0) || c.RopeTheta <= 0 {
 		return fmt.Errorf("embedding: invalid or unbounded dense geometry")
 	}
-	// Fail closed on additional architecture axes, including future Config fields.
-	// These are the exact standard-Llama mechanics admitted by this provider.
 	clean := c
 	clean.HiddenSize = 0
 	clean.NumLayers = 0
@@ -157,10 +149,6 @@ func (m *Model) validateCausalEmbedding() error {
 	return nil
 }
 
-// CausalEmbedding returns an owned L2-normalized final-norm mean/last vector.
-// It intentionally never constructs Activations history or invokes the LM head.
-// Cancellation is checked at layer boundaries, not inside a running CPU kernel.
-// The fixed numerical workspace admission is not a Go allocator/RSS guarantee.
 func (m *Model) CausalEmbedding(ctx context.Context, ids []int, pooling string) ([]float32, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("embedding: nil context")
@@ -188,8 +176,6 @@ func (m *Model) CausalEmbedding(ctx context.Context, ids []int, pooling string) 
 		}
 	}
 	S, H, I := int64(len(ids)), int64(c.HiddenSize), int64(c.IntermediateSize)
-	// Conservative numerical admission includes hidden/norm/projection/MLP panels,
-	// attention score work and RoPE. It does not count immutable model weights.
 	if 64*S*(H+I)+8*S*S*int64(c.NumHeads) > 256<<20 {
 		return nil, fmt.Errorf("embedding: numerical workspace exceeds admission limit")
 	}
@@ -242,9 +228,6 @@ func (m *Model) CausalEmbedding(ctx context.Context, ids []int, pooling string) 
 	return out, nil
 }
 
-// CausalEmbeddingPrecision describes the projections actually selected by the
-// existing resident kernel. Norms, hidden state and embedding rows remain F32.
-// It does not reinterpret the stored/source GGUF precision or claim quality.
 func (m *Model) CausalEmbeddingPrecision() string {
 	q8, f32 := 0, 0
 	if m == nil {

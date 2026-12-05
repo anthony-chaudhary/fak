@@ -65,8 +65,6 @@ func validateChatRequestIngress(w http.ResponseWriter, req ChatRequest) bool {
 	return true
 }
 
-// rejectInvalidStructuredOutputs refuses a non-object structured_outputs before
-// dispatch; null stays absent, as it does for the other guided carriers.
 func rejectInvalidStructuredOutputs(w http.ResponseWriter, raw json.RawMessage) bool {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || trimmed[0] == '{' {

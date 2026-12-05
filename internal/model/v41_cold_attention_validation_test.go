@@ -7,9 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// An installed clock runs between cold positions and may mutate the original
-// rows, so cold prefill must not mint proofs while one is installed: every
-// position falls back to the strict preparation with identical output.
 // fak-test:runtime fast est=3s lane=default
 func TestV41ColdAttentionProofDeclinesInstalledClock(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {

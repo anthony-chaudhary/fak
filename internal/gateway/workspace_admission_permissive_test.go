@@ -25,14 +25,10 @@ func (permissiveAdmissionTestAdj) Adjudicate(ctx context.Context, call *abi.Tool
 
 func newPermissiveAdmissionTestServer(t *testing.T, permissive bool) *Server {
 	t.Helper()
-	// Reuse the fixture's engine and adjudicator registration, but construct the
-	// subject with the operator setting rather than mutating a live server.
 	newTestServer(t)
 	registerTestAdjudicator(t, -1, permissiveAdmissionTestAdj{})
 	cfg := Config{EngineID: "test", Model: "test-model", VDSO: true, WorkspaceAdmissionPermissive: permissive}
 	if !permissive {
-		// Zero-value semantics changed: an unset mode now resolves to open, so the
-		// legacy strict arm names strict explicitly.
 		cfg.WorkspaceAdmission = string(WorkspaceAdmissionStrict)
 	}
 	srv, err := New(cfg)
@@ -204,8 +200,6 @@ func TestWorkspaceAdmissionPermissiveSyscallExecution(t *testing.T) {
 				registerTestAdjudicator(t, 0, toolAdj{})
 				cfg := Config{EngineID: "permissive-execution", Model: "test-model", VDSO: true, WorkspaceAdmissionPermissive: tc.permissive}
 				if !tc.permissive {
-					// Zero-value semantics changed: an unset mode now resolves to open,
-					// so the legacy strict arm names strict explicitly.
 					cfg.WorkspaceAdmission = string(WorkspaceAdmissionStrict)
 				}
 				if plugins {

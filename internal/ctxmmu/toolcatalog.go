@@ -10,18 +10,12 @@ import (
 
 const toolCatalogPageName = "fak.toolcatalog.snapshot/v1"
 
-// ToolCatalogPage pins one verified model-facing tool snapshot in the ctxmmu
-// content-addressed tool-page store. SnapshotDigest identifies the catalog
-// selection; PageHash identifies the exact stored bytes.
 type ToolCatalogPage struct {
 	SnapshotDigest string `json:"snapshot_digest"`
 	PageHash       string `json:"page_hash"`
 	Deduplicated   bool   `json:"deduplicated"`
 }
 
-// RegisterToolCatalogSnapshot verifies and stores a model-facing snapshot. The
-// installed registry is deliberately not accepted here: only an already-selected
-// snapshot may cross into the provider-request path.
 func (t *ToolPageTable) RegisterToolCatalogSnapshot(snapshot toolcatalog.Snapshot) (ToolCatalogPage, error) {
 	if t == nil {
 		return ToolCatalogPage{}, fmt.Errorf("ctxmmu: nil tool page table")
@@ -37,9 +31,6 @@ func (t *ToolPageTable) RegisterToolCatalogSnapshot(snapshot toolcatalog.Snapsho
 	return ToolCatalogPage{SnapshotDigest: snapshot.Digest, PageHash: hash, Deduplicated: dedup}, nil
 }
 
-// FaultToolCatalogSnapshot reads and re-verifies a pinned snapshot. Callers pass
-// both identities so a stale page substitution and a stale selection both fail
-// closed before a request is built.
 func (t *ToolPageTable) FaultToolCatalogSnapshot(ctx context.Context, pageHash, snapshotDigest string) (toolcatalog.Snapshot, error) {
 	if t == nil {
 		return toolcatalog.Snapshot{}, fmt.Errorf("ctxmmu: nil tool page table")

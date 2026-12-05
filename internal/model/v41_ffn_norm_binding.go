@@ -6,11 +6,6 @@ import (
 	"sync/atomic"
 )
 
-// Copies share one logical normalization-loop claim. A native MISS does not
-// mutate host data or native owners, but the scalar continuation still executes
-// this loop once; copied carriers cannot replay that completed scalar work.
-// Copies share one consumption state. Only the mHC retained readback constructor
-// can preserve its flat allocation; arbitrary row slices cannot mint a carrier.
 type v41OwnedFFNCollapse struct {
 	state *v41OwnedFFNCollapseState
 	rows  [][]float32
@@ -30,8 +25,6 @@ func newV41OwnedFFNCollapse(owner *v41MHCResident, flat []float32, rows, width i
 	return out
 }
 
-// Replacing ordinary behavior constructs a product without native authority.
-// No function-pointer identity or inherited wrapper method grants a panel loan.
 const v41FFNPoolPanelRows = 64
 const v41FFNPoolPanelFallbackRows = 32
 
@@ -76,8 +69,6 @@ func (s *Session) v41FFNPanelFailure(layer int, stage string, cause error) error
 	return s.halFailure
 }
 
-// panel takes one exclusive carrier, falling back within untouched chunks. Once
-// native transport selects, a failure is fatal and the original input is consumed.
 func (b *v41FFNNormBinding) panel(m *Model, st *v41ForwardState, scratch *v41ProjScratch, resident *v41MHCResident, layer int, input *v41OwnedFFNCollapse, eps float32) (out [][]float32, handled bool, cause error) {
 	carrierFailure := func() ([][]float32, bool, error) {
 		if input != nil && input.state != nil {
@@ -91,8 +82,6 @@ func (b *v41FFNNormBinding) panel(m *Model, st *v41ForwardState, scratch *v41Pro
 		}
 		return nil, true, errV41ProjectionResult
 	}
-	// A claimed carrier may contain raw F32 output. Reject it before any
-	// binding or payload decline, including callback replacement after a loan.
 	if input != nil {
 		if input.state == nil || input.state.loopClaimed.Load() {
 			return carrierFailure()
@@ -162,8 +151,6 @@ func (b *v41FFNNormBinding) panel(m *Model, st *v41ForwardState, scratch *v41Pro
 				break
 			}
 			hi := min(lo+v41FFNPoolPanelRows, len(input.rows))
-			// Exactly the scalar-required first-row publication/copy. A native miss
-			// continues with this prepared row, rather than publishing it a second time.
 			first, err := v41LatentNormBF16Publish(layer, leaf, "collapse", input.rows[lo], publish)
 			if err != nil {
 				cause = err
@@ -238,8 +225,6 @@ func (b *v41FFNNormBinding) panel(m *Model, st *v41ForwardState, scratch *v41Pro
 					break
 				}
 				if published != nil {
-					// Raw finiteness above precedes every rounding fault in this
-					// row. Global device minimum is translated to a row-local index.
 					out[row], err = published.Row(row - lo)
 					if err != nil {
 						err = s.v41CloseBF16PublicationFailure(b.backend, layer, leaf+" normalization", "checked publication", err)

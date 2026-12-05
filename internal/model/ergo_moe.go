@@ -19,24 +19,11 @@ const (
 	ergoRouterNormEps float64 = 1e-20
 )
 
-// ErgoMoERouteResult holds the top-k routed expert indices and their
-// normalized, scaled routing weights.
 type ErgoMoERouteResult struct {
 	ExpertIndices []int
 	Weights       []float32
 }
 
-// ErgoSigmoidTopKRoute implements Amazon Ergo's sigmoid_topk routing with
-// DeepSeek-style aux-loss-free load-balance bias (ErgoTopkRouter in
-// huggingface/transformers#51575):
-//  1. logits = W_router @ x (row-major [numExperts, hiddenSize])
-//  2. scores = sigmoid(logits)
-//  3. top-k indices selected on scores + e_score_correction_bias
-//  4. weights gathered from un-biased scores
-//  5. weights = (weights / (sum(weights) + 1e-20)) * routedScalingFactor
-//
-// If eScoreCorrectionBias is nil, zero bias is assumed. If routedScalingFactor <= 0,
-// ErgoDefaultRoutedScalingFactor (2.8284271247461903) is used.
 func ErgoSigmoidTopKRoute(
 	x, wRouter, eScoreCorrectionBias []float32,
 	numExperts, topK int,
@@ -65,8 +52,6 @@ func ErgoSigmoidTopKRoute(
 	return ErgoSigmoidTopKRouteLogits(logits, eScoreCorrectionBias, topK, routedScalingFactor)
 }
 
-// ErgoSigmoidTopKRouteLogits performs sigmoid_topk routing directly from
-// precomputed router logits.
 func ErgoSigmoidTopKRouteLogits(
 	logits, eScoreCorrectionBias []float32,
 	topK int,
@@ -136,10 +121,6 @@ func ErgoSigmoidTopKRouteLogits(
 	return res, nil
 }
 
-// ErgoExpertOutputRMSNorm applies per-expert output RMSNorm (ErgoExpertNorm)
-// to an expert's output vector before weighted accumulation.
-//
-// If eps <= 0, ErgoDefaultRMSNormEps (1e-12) is used.
 func ErgoExpertOutputRMSNorm(expertOut, normWeight []float32, eps float32) ([]float32, error) {
 	if len(expertOut) == 0 {
 		return nil, fmt.Errorf("ergo moe: expertOut must be nonempty")
@@ -153,10 +134,6 @@ func ErgoExpertOutputRMSNorm(expertOut, normWeight []float32, eps float32) ([]fl
 	return norm.SerialRMSNorm(expertOut, normWeight, eps), nil
 }
 
-// ErgoMoELayerParams holds the weights and hyperparameters for a single-token
-// host reference forward pass of an Amazon Ergo MoE layer.
-//
-// All projection matrices are row-major [outDim, inDim].
 type ErgoMoELayerParams struct {
 	HiddenSize             int
 	NumExperts             int
@@ -180,14 +157,6 @@ type ErgoMoELayerParams struct {
 	SharedNormWeight []float32 // optional [HiddenSize]; applied when non-empty
 }
 
-// ErgoMoELayerForward computes the host reference forward pass for one token
-// through an Amazon Ergo MoE layer:
-//  1. Route x via ErgoSigmoidTopKRoute.
-//  2. For each selected expert e: W_down[e] @ ReLU2(W_up[e] @ x), apply
-//     ErgoExpertOutputRMSNorm (when ExpertOutputNormWeights is provided), and
-//     accumulate with ffn.AddScaled using the unbiased normalized router weight.
-//  3. If SharedIntermediateSize > 0, evaluate the shared non-gated ReLU^2 FFN
-//     (plus optional RMSNorm when SharedNormWeight is provided) and add it.
 func ErgoMoELayerForward(x []float32, p ErgoMoELayerParams) ([]float32, error) {
 	if p.HiddenSize <= 0 {
 		return nil, fmt.Errorf("ergo moe: HiddenSize must be positive, got %d", p.HiddenSize)

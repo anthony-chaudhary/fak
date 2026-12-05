@@ -1,11 +1,5 @@
 package gateway
 
-// live_token_stream_test.go — #920: the LIVE token-stream dedupe witness. A planner
-// that forwards one sink delta per token must reach the client as one content chunk per
-// token, and the reassembled chunks must equal the planner's returned Completion content.
-// The gateway reconciles the live bytes against the buffered post-lift content
-// (stream_proxy.go liftRemainder), so a token-sink-served turn is NOT replayed whole.
-
 import (
 	"context"
 	"net/http"
@@ -17,10 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// liveTokenPlanner is a stub StreamingPlanner whose CompleteStream invokes sink once per
-// token of a known multi-token string, then returns a Completion whose Content is the
-// concatenation of those tokens — the exact shape a per-token in-kernel turn produces
-// with FAK_STREAM_INKERNEL_PER_TOKEN on.
 type liveTokenPlanner struct {
 	model          string
 	tokens         []string
@@ -62,9 +52,6 @@ func (p *liveTokenPlanner) CompleteStream(ctx context.Context, sink agent.Stream
 
 var _ agent.StreamingPlanner = (*liveTokenPlanner)(nil)
 
-// TestLiveTokenStreamOneChunkPerToken drives the live SSE path with a per-token planner
-// and asserts (i) one content chunk per token and (ii) reassembled content equals the
-// completion content — the no-whole-turn-replay dedupe contract.
 func TestLiveTokenStreamOneChunkPerToken(t *testing.T) {
 	tokens := []string{"alpha", " beta", " gamma", " delta"}
 	planner := &liveTokenPlanner{model: "test-model", tokens: tokens}

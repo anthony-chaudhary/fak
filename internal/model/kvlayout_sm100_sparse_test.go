@@ -78,7 +78,6 @@ func TestSM100FP8SparseIndexScorerF32OracleAcrossPages(t *testing.T) {
 			keys[row][d] = float32(((row+3)*(d+5))%37-18) / 16
 		}
 	}
-	// Put distinct maxima immediately around both page boundaries.
 	for _, row := range []int{pageSize - 1, pageSize, 2*pageSize - 1, 2 * pageSize} {
 		for d := range keys[row] {
 			keys[row][d] = q[d] * float32(row+1)
@@ -95,8 +94,6 @@ func TestSM100FP8SparseIndexScorerF32OracleAcrossPages(t *testing.T) {
 	}
 }
 
-// referenceSparseIndexScoreAndTopK intentionally does not call production dot,
-// scorer, sorting, or selection helpers: it is the independent CPU witness.
 func referenceSparseIndexScoreAndTopK(q []float32, keys [][]float32, topK int) ([]float32, []int) {
 	scores := make([]float32, len(keys))
 	for row := range keys {

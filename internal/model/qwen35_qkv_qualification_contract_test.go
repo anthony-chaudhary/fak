@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// Binding/source regression only. CUDA numerical/full-forward witnesses remain
-// separate; this test does not simulate or claim their execution.
 func TestQwen35QKVQualificationBinding(t *testing.T) {
 	read := func(path string) string {
 		t.Helper()

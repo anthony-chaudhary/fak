@@ -1,27 +1,5 @@
 package gateway
 
-// toolproc_reuse_test.go — the ACCEPTANCE WITNESS for #5119: the three safety
-// properties of the live toolproc reuse seam, exercised through the REAL gateway
-// loop (adjudicateProposedServed → admitInboundResults), not a model of it.
-//
-// What each test proves, mapped to the issue's acceptance gate:
-//
-//	"an immutable skill re-read is served locally (receipt shows the digest key)"
-//	  → TestToolprocReuseServesImmutableRereadOnLiveSeam
-//	"a mutation is never served stale"
-//	  → TestToolprocReuseInvalidatesOnMutation
-//	"a mutable status poll coalesces only inside its freshness window"
-//	  → TestToolprocReuseCoalescesQueryOnlyInsideFreshnessWindow
-//	"a write/unknown is never reused"
-//	  → TestToolprocReuseNeverServesWriteOrUnknown
-//	"…and arming it is opt-in, so the pre-#5119 path is byte-identical"
-//	  → TestToolprocReuseUnarmedIsInert (and TestServedInlineGuardTrace next door,
-//	    whose measured 0 served-inline on native names still holds unarmed)
-//
-// The digest-witness refusal (TestToolprocReuseRefusesReadWithoutDigestWitness) is
-// the property that makes the first one SOUND rather than merely fast: without a
-// current content digest there is no key, and without a key nothing is served.
-
 import (
 	"context"
 	"os"
@@ -36,10 +14,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/toolproc"
 )
 
-// newToolprocReuseServer builds a gateway with the real result-side admission stack
-// and the toolproc reuse seam ARMED over root. VDSOProxyFill stays OFF on purpose:
-// every serve below must be attributable to THIS seam, not to the vDSO probe that
-// shares adjudicateProposedServed.
 func newToolprocReuseServer(t *testing.T, root string, cfg toolproc.ArmedConfig) *Server {
 	t.Helper()
 	srv := newBareReuseServer(t)
@@ -48,8 +22,6 @@ func newToolprocReuseServer(t *testing.T, root string, cfg toolproc.ArmedConfig)
 	return srv
 }
 
-// newBareReuseServer builds the same gateway with NOTHING armed — the default
-// posture, and the negative control for every serve assertion below.
 func newBareReuseServer(t *testing.T) *Server {
 	t.Helper()
 	abi.ResetForTest()
@@ -57,12 +29,6 @@ func newBareReuseServer(t *testing.T) *Server {
 	abi.RegisterEngine("test", echoEngine{})
 	registerTestAdjudicator(t, 0, allowAllAdj{})
 	abi.RegisterResultAdmitter(10, ctxmmu.New())
-	// ResetForTest clears reg.reasons, and the REUSE_* vocabulary is registered by
-	// toolprocgate's package INIT — which already ran, and does not run again. Without
-	// this restore a served hit still serves, but cites the REASON_<n> forward-compat
-	// spelling instead of its stable token: the same drift any gateway test that resets
-	// the registry inflicts on every init-registered vocabulary. Production never
-	// resets, so this is the harness paying back what it took, not a seam workaround.
 	for _, pr := range toolproc.ReuseReasonPairs() {
 		abi.RegisterReason(pr.Code, pr.Name)
 	}
@@ -74,10 +40,6 @@ func newBareReuseServer(t *testing.T) *Server {
 	return srv
 }
 
-// reuseTurn drives ONE proposed tool call through the real seam and, when the call
-// survived to the wire, feeds its result back exactly as the proxy flow does — the
-// serve half and the deposit half of the same loop, in the order messages.go runs
-// them. It returns whether the call was answered locally and the served line.
 func reuseTurn(t *testing.T, srv *Server, ctx context.Context, trace, id, tool, args, result string) (served bool, line string) {
 	t.Helper()
 	call := agent.ToolCall{ID: id, Type: "function", Function: agent.Func{Name: tool, Arguments: args}}
@@ -97,8 +59,6 @@ func reuseTurn(t *testing.T, srv *Server, ctx context.Context, trace, id, tool, 
 	if len(kept) != 1 {
 		t.Fatalf("%s %s: miss must keep the call, got kept=%d", tool, args, len(kept))
 	}
-	// The client ran it: hand the result back through the ADMISSION path, which is
-	// where the deposit half lives.
 	inbound := []agent.Message{
 		{Role: agent.RoleUser, Content: "go"},
 		{Role: agent.RoleAssistant, ToolCalls: []agent.ToolCall{call}},
@@ -110,7 +70,6 @@ func reuseTurn(t *testing.T, srv *Server, ctx context.Context, trace, id, tool, 
 	return false, ""
 }
 
-// writeReuseFile writes one file under a fresh temp dir and returns (dir, name).
 func writeReuseFile(t *testing.T, name, content string) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -120,9 +79,6 @@ func writeReuseFile(t *testing.T, name, content string) (string, string) {
 	return dir, name
 }
 
-// TestToolprocReuseServesImmutableRereadOnLiveSeam is the acceptance gate's first
-// clause: a repeated immutable read is answered LOCALLY on the live seam, and the
-// receipt names the (resolved path + content digest) key it was served under.
 func TestToolprocReuseServesImmutableRereadOnLiveSeam(t *testing.T) {
 	dir, name := writeReuseFile(t, "skill.md", "# the skill body that must not be re-fetched\n")
 	srv := newToolprocReuseServer(t, dir, toolproc.ArmedConfig{})
@@ -130,12 +86,9 @@ func TestToolprocReuseServesImmutableRereadOnLiveSeam(t *testing.T) {
 	args := `{"file_path":"` + name + `"}`
 	const body = `{"content":"# the skill body that must not be re-fetched"}`
 
-	// Turn 1: nothing is cached, so the read must reach the client and its result
-	// must be deposited.
 	if served, _ := reuseTurn(t, srv, ctx, "tr", "c1", "Read", args, body); served {
 		t.Fatal("first read must NOT be served: nothing has been fetched yet")
 	}
-	// Turn 2: the identical re-read is answered locally.
 	served, line := reuseTurn(t, srv, ctx, "tr", "c2", "Read", args, body)
 	if !served {
 		t.Fatal("re-read of an unchanged file must be served locally")
@@ -144,8 +97,6 @@ func TestToolprocReuseServesImmutableRereadOnLiveSeam(t *testing.T) {
 		t.Fatalf("served line must carry the cached body, got %q", line)
 	}
 
-	// The RECEIPT: the identity is the digest key, and the verdict/provenance are
-	// the registered reuse vocabulary — not free text.
 	_, meta, ok := srv.reuseServe(ctx, "Read", args)
 	if !ok {
 		t.Fatal("reuseServe must report the same hit the live seam took")
@@ -166,16 +117,11 @@ func TestToolprocReuseServesImmutableRereadOnLiveSeam(t *testing.T) {
 	if meta[ReuseSavedBytesMetaKey] == "" {
 		t.Error("a served hit must report the bytes it did not re-fetch")
 	}
-	// A digest-keyed hit is keyed on the content as it is RIGHT NOW, so it is not
-	// stale by any amount and must carry no age clause.
 	if _, hasAge := meta["age_ms"]; hasAge {
 		t.Errorf("an immutable digest-keyed hit must carry no age, got %q", meta["age_ms"])
 	}
 }
 
-// TestToolprocReuseInvalidatesOnMutation: a file mutated between two reads forms a
-// NEW key, so the stale body is never served — the invalidation-after-mutation
-// contract, on the live seam.
 func TestToolprocReuseInvalidatesOnMutation(t *testing.T) {
 	dir, name := writeReuseFile(t, "skill.md", "original\n")
 	srv := newToolprocReuseServer(t, dir, toolproc.ArmedConfig{})
@@ -194,15 +140,11 @@ func TestToolprocReuseInvalidatesOnMutation(t *testing.T) {
 	if served {
 		t.Fatalf("a read after a mutation must NOT be served from the stale entry, got %q", line)
 	}
-	// And the fresh content, once deposited under the new key, serves again.
 	if served, line := reuseTurn(t, srv, ctx, "tr", "c4", "Read", args, `{"content":"MUTATED"}`); !served || !strings.Contains(line, "MUTATED") {
 		t.Fatalf("post-mutation re-read must serve the NEW content, served=%v line=%q", served, line)
 	}
 }
 
-// TestToolprocReuseCoalescesQueryOnlyInsideFreshnessWindow: a registered mutable
-// status command coalesces inside its window and STOPS at the boundary, and the hit
-// exposes its stale-age and freshness-window provenance.
 func TestToolprocReuseCoalescesQueryOnlyInsideFreshnessWindow(t *testing.T) {
 	installEmptyTestLeaseAuthority(t)
 	dir := t.TempDir()
@@ -263,9 +205,6 @@ func TestToolprocReuseCoalescesQueryOnlyInsideFreshnessWindow(t *testing.T) {
 	})
 }
 
-// TestToolprocReuseNeverServesWriteOrUnknown: the fail-closed half. A registered
-// write, an unregistered command, and a write-SHAPED tool name are each refused
-// twice over — never retained on the deposit side, never answered on the serve side.
 func TestToolprocReuseNeverServesWriteOrUnknown(t *testing.T) {
 	installEmptyTestLeaseAuthority(t)
 	dir, name := writeReuseFile(t, "notes.md", "notes\n")
@@ -295,10 +234,6 @@ func TestToolprocReuseNeverServesWriteOrUnknown(t *testing.T) {
 	}
 }
 
-// TestToolprocReuseRefusesReadWithoutDigestWitness: with no way to witness the
-// target's CURRENT content, there is no key — and toolproc's own path-only fallback
-// (right for offline analytics of a finished rollout) must not be allowed to serve
-// a live read whose file may have changed.
 func TestToolprocReuseRefusesReadWithoutDigestWitness(t *testing.T) {
 	_, name := writeReuseFile(t, "skill.md", "body\n")
 	srv := newBareReuseServer(t)
@@ -313,8 +248,6 @@ func TestToolprocReuseRefusesReadWithoutDigestWitness(t *testing.T) {
 		}
 	}
 
-	// Same call, but under a root that CAN witness the file: the only difference is
-	// the digest, which is what makes this a witness and not an availability quirk.
 	dir2, name2 := writeReuseFile(t, "skill.md", "body\n")
 	srv2 := newToolprocReuseServer(t, dir2, toolproc.ArmedConfig{})
 	args2 := `{"file_path":"` + name2 + `"}`
@@ -324,9 +257,6 @@ func TestToolprocReuseRefusesReadWithoutDigestWitness(t *testing.T) {
 	}
 }
 
-// TestToolprocReuseUnarmedIsInert: the default. An unarmed Server never serves,
-// never retains, and its adjudication path is the pre-#5119 one — which is what
-// makes arming this a per-operator decision rather than a fleet-wide flip.
 func TestToolprocReuseUnarmedIsInert(t *testing.T) {
 	_, name := writeReuseFile(t, "skill.md", "body\n")
 	srv := newBareReuseServer(t)
@@ -346,7 +276,6 @@ func TestToolprocReuseUnarmedIsInert(t *testing.T) {
 		t.Errorf("an unarmed Server must have no seam, got %+v", sm)
 	}
 
-	// Disarming an armed Server returns it to exactly this state, dropping the bytes.
 	dir2, name2 := writeReuseFile(t, "skill.md", "body\n")
 	srv2 := newToolprocReuseServer(t, dir2, toolproc.ArmedConfig{})
 	args2 := `{"file_path":"` + name2 + `"}`
@@ -357,9 +286,6 @@ func TestToolprocReuseUnarmedIsInert(t *testing.T) {
 	}
 }
 
-// TestToolprocReuseHonorsForceFresh: the model's _fak_fresh escape hatch must beat
-// this cache too, or "force a fresh read" would be a lie for exactly the calls this
-// seam is best at serving.
 func TestToolprocReuseHonorsForceFresh(t *testing.T) {
 	dir, name := writeReuseFile(t, "skill.md", "body\n")
 	srv := newToolprocReuseServer(t, dir, toolproc.ArmedConfig{})
@@ -386,9 +312,6 @@ func (s stubResultAdmitter) Admit(context.Context, *abi.ToolCall, *abi.Result) a
 	return s.verdict
 }
 
-// TestToolprocReuseAdmitsCleanDeferAndBlocksQuarantine verifies that non-blocking
-// DEFER result admissions (e.g. toolprocgate / ifc-stamp in production) still warm the
-// toolproc reuse cache, while QUARANTINE admissions never become servable bytes.
 func TestToolprocReuseAdmitsCleanDeferAndBlocksQuarantine(t *testing.T) {
 	ctx := WithPrincipal(context.Background(), "tenantReuse")
 

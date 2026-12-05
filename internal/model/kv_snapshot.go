@@ -6,9 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/kvcache"
 )
 
-// CaptureNVFP4Snapshot quantizes a dense FP32 KVCache into a model-agnostic
-// block-16 NVFP4 kvcache.Snapshot for 7x-compressed prefix storage or transfer.
-// It returns overflow=true if any K/V element exceeds NVFP4 block range or is non-finite.
 func CaptureNVFP4Snapshot(c *KVCache, tokens []int) (*kvcache.Snapshot, bool, error) {
 	if c == nil {
 		return nil, false, fmt.Errorf("model: nil KVCache")
@@ -61,8 +58,6 @@ func CaptureNVFP4Snapshot(c *KVCache, tokens []int) (*kvcache.Snapshot, bool, er
 	}, anyOverflow, nil
 }
 
-// RestoreNVFP4Snapshot decodes a block-16 NVFP4 kvcache.Snapshot into a
-// dense FP32 KVCache compatible with cfg.
 func RestoreNVFP4Snapshot(snap *kvcache.Snapshot, cfg Config) (*KVCache, error) {
 	if snap == nil {
 		return nil, fmt.Errorf("model: nil snapshot")

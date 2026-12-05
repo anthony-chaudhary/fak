@@ -31,9 +31,6 @@ func (b *selectedCallCompletionBackend) AddInPlace(dst, src compute.Tensor) {
 }
 func (b *selectedCallCompletionBackend) Recycle() { b.recycles++ }
 
-// The actual factories allocate and unwind their own tensors. These CPU
-// recorders witness selected-call policy and owner release, not native safety
-// or a complete drain after an interrupted cleanup callback.
 // fak-test:runtime fast est=40ms lane=default
 func TestV41SelectedDeviceCallCompletion(t *testing.T) {
 	v41SelectedRetirementCPU(t)

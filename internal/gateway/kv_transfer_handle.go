@@ -116,8 +116,6 @@ func (m *KVTransferManager) FinishTransfer(handle *KVTransferHandle, err error) 
 	return nil
 }
 
-// CanReclaimBlock checks whether a device block is free of in-flight transfer locks.
-// If an in-flight transfer touches the block, reclamation/eviction is strictly refused.
 func (m *KVTransferManager) CanReclaimBlock(blockID int) (bool, string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

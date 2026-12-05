@@ -17,11 +17,6 @@ func init() {
 	compute.DeclareHostFallbackStage(hostFallbackEmbedRowUpload)
 }
 
-// q2kEmbeddingRowGatherHAL stages the raw Q2_K embedding table once as an immutable
-// device weight and returns a gather that dequantizes one token row on the device, bit
-// for bit as Q2KEmbedding.GatherRow at unit scale, as the resident [hidden] token input.
-// It returns nil when the table encoding or the backend gather is unavailable; the
-// caller keeps the host gather and upload then.
 func (s *Session) q2kEmbeddingRowGatherHAL() func(id int) compute.Tensor {
 	cfg := s.M.Cfg
 	hidden, vocab := cfg.HiddenSize, cfg.VocabSize

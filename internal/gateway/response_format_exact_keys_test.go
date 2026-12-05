@@ -28,7 +28,6 @@ func TestResponseFormatCapsUseExactWireKeys(t *testing.T) {
 			}
 		})
 	}
-	// Existing valid boolean and type-less object schemas remain provider-owned.
 	for _, tc := range []struct {
 		schema   string
 		maxBytes int

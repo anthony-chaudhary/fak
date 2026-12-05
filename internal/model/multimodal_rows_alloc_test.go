@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// Frozen pre-change row assembly oracle from public eecb3d5.
 func legacyMultimodalRows(m *Model, req MultimodalRequest) ([][]float32, MultimodalVerdict, error) {
 	policy := req.Policy.withDefaults()
 	verdict := MultimodalVerdict{Decision: MultimodalAllow, Mode: policy.Mode}
@@ -134,7 +133,6 @@ func TestMultimodalRowSlabParityAndValidation(t *testing.T) {
 			checkMultimodalRowBits(t, got, want)
 		})
 	}
-	// The same rows feed the actual small-model forward path.
 	before, _, err := legacyMultimodalRows(m, valid)
 	if err != nil {
 		t.Fatal(err)
@@ -173,7 +171,6 @@ func TestMultimodalRowSlabParityAndValidation(t *testing.T) {
 func TestMultimodalRowSlabOwnership(t *testing.T) {
 	m := multimodalTestModel()
 	req := multimodalAllocationRequest(m, 3)
-	// Verify non-canonical float bits are copied, not transformed, for image rows.
 	req.Parts[1].Image.Vectors[0][0] = math.Float32frombits(0x80000000)
 	req.Parts[1].Image.Vectors[1][0] = math.Float32frombits(0x7fc00017)
 	want, _, err := legacyMultimodalRows(m, req)
@@ -203,7 +200,6 @@ func TestMultimodalRowSlabOwnership(t *testing.T) {
 		}
 		row[0] = old
 	}
-	// Mutating caller-owned image storage cannot mutate output, and vice versa.
 	source := req.Parts[1].Image.Vectors[2][0]
 	rows[5][0] = 999
 	if req.Parts[1].Image.Vectors[2][0] != source {
@@ -214,7 +210,6 @@ func TestMultimodalRowSlabOwnership(t *testing.T) {
 	if rows[5][0] != source {
 		t.Fatal("input aliases output")
 	}
-	// Text output likewise remains detached from the model embedding table.
 	embed := m.embedRows()
 	original := embed[m.Cfg.HiddenSize]
 	rows[0][0] = 888

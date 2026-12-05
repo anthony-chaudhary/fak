@@ -8,10 +8,6 @@ import (
 )
 
 func pinnedV4Config() Config {
-	// MaxPositionEmbeddings is set because it is part of the admitted contract: a
-	// config without a declared window makes InKernelPlanner.ContextWindow() return 0
-	// and refuseContextLength a no-op, so AdmitDeepSeekV4Config refuses it. The Pro
-	// checkpoint declares the same 1048576 position limit as Flash.
 	return Config{ModelType: "deepseek_v4", NumLayers: 61, HiddenSize: 7168, NumExperts: 384, NumExpertsPerTok: 6, MoEIntermediateSize: 3072, NSharedExperts: 1, ExpertDtype: "fp4", NormTopKProb: true, RoutedScalingFactor: 2.5, ScoringFunc: "sqrtsoftplus", TopKMethod: "noaux_tc", SwigluLimit: 10, MaxPositionEmbeddings: 1048576}
 }
 
@@ -55,13 +51,7 @@ func TestAdmitDeepSeekV4ConfigFailsClosed(t *testing.T) {
 	}
 }
 
-// TestAdmitDeepSeekV4ConfigMegaMoELayout pins the SGLang v0.5.19 W4A4 MegaMoE
-// descriptor: a DeepSeek-V4 config that declares the MegaMoE layout must carry a
-// coherent (format, block-scale) pair, and every malformed/unknown descriptor must
-// fail closed through ErrV4ConfigAdmission. Without this check a V4 config could
-// name an unimplemented W4A4 layout and reach runtime weight I/O.
 func TestAdmitDeepSeekV4ConfigMegaMoELayout(t *testing.T) {
-	// A declared MegaMoE layout with a coherent MXFP4 (block 32 / E8M0) pair admits.
 	ok := pinnedV4Config()
 	ok.MoELayout = "w4a4_megamoe"
 	ok.MoEWeightFormat = "mxfp4"
@@ -71,8 +61,6 @@ func TestAdmitDeepSeekV4ConfigMegaMoELayout(t *testing.T) {
 		t.Fatalf("coherent megamoe descriptor rejected: %v", err)
 	}
 
-	// A config that names NO MegaMoE layout stays on the legacy path: the descriptor
-	// fields are ignored, so a pinned non-MegaMoE V4 config still admits unchanged.
 	legacy := pinnedV4Config()
 	if err := AdmitDeepSeekV4Config(legacy); err != nil {
 		t.Fatalf("legacy layout rejected: %v", err)

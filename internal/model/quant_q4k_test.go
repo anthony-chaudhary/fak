@@ -10,17 +10,10 @@ import (
 	"unsafe"
 )
 
-// randQ4KBlock fills blk with random bytes but constrains the d/min f16 scales (bytes 0-3)
-// to finite, non-denormal values, so the dequant produces finite weights. Real GGUF Q4_K
-// blocks are always finite (a quantizer wrote them); purely random bytes can hit the f16
-// all-ones exponent (0x1f) and yield NaN/Inf scales that poison the dot. Constraining only
-// the 4 scale bytes still exercises every code nibble and all 12 packed scale bytes.
 func randQ4KBlock(rng *rand.Rand, blk []byte) {
 	for i := range blk {
 		blk[i] = byte(rng.Intn(256))
 	}
-	// f16 little-endian: byte0 = frac low 8, byte1 = sign(1)|exp(5)|frac high(2). Force the
-	// 5-bit exponent into [1,30] (finite, non-denormal); keep sign and frac random.
 	for s := 0; s < 2; s++ {
 		hi := blk[s*2+1]
 		exp := int((hi >> 2) & 0x1f)
@@ -31,9 +24,6 @@ func randQ4KBlock(rng *rand.Rand, blk []byte) {
 	}
 }
 
-// sameFloat reports whether a and b are equal, treating two NaNs as equal (they arose from
-// the identical input/algorithm in these tests, so a NaN-vs-NaN mismatch is the comparison
-// artifact, not a dequant difference).
 func sameFloat(a, b float32) bool {
 	if math.IsNaN(float64(a)) && math.IsNaN(float64(b)) {
 		return true
@@ -41,10 +31,6 @@ func sameFloat(a, b float32) bool {
 	return a == b
 }
 
-// dequantQ4KRef is a verbatim copy of ggufload.dequantQ4K (the loader's f32 reference path),
-// kept here as the correctness oracle for the resident dequant. It MUST agree with
-// q4kDequantSuperBlock to the ULP — that equality is what lets the resident GEMV claim
-// "correct by construction against the same f32 weights the loader would have produced."
 func dequantQ4KRef(out []float32, raw []byte) {
 	const block = q4kBlockBytes
 	for b := 0; b < len(out)/qkK; b++ {
@@ -73,9 +59,6 @@ func dequantQ4KRef(out []float32, raw []byte) {
 	}
 }
 
-// TestQ4KDequantSuperBlockMatchesRef pins q4kDequantSuperBlock to the loader reference
-// dequant over many random super-blocks. Any byte pattern is a valid Q4_K block, so random
-// bytes exercise every code/scale/min branch. Equality must be exact (same arithmetic).
 func TestQ4KDequantSuperBlockMatchesRef(t *testing.T) {
 	rng := rand.New(rand.NewSource(42))
 	blk := make([]byte, q4kBlockBytes)
@@ -83,7 +66,6 @@ func TestQ4KDequantSuperBlockMatchesRef(t *testing.T) {
 	refBuf := make([]float32, q4kBlockBytes*4) // room for a few blocks for the ref path
 	for trial := 0; trial < 2000; trial++ {
 		randQ4KBlock(rng, blk)
-		// Reference: dequant the same single block via the full-row loader algorithm.
 		dequantQ4KRef(refBuf[:qkK], blk)
 
 		q4kDequantSuperBlock(got, blk)
@@ -95,13 +77,6 @@ func TestQ4KDequantSuperBlockMatchesRef(t *testing.T) {
 	}
 }
 
-// TestQ4KMatRowsMatchesF32 checks the resident-Q4_K f32 GEMV (q4kMatRowsRange — the scalar
-// dequant+dot path, which is the byte-identical fallback when the int8 SDOT path is off) against
-// a plain f32 matvec on the dequantized weights. Both paths dequant identically, so the only
-// difference is float32 accumulation order; the bound is therefore far tighter than a
-// quantization-quality gate (which this is NOT — it is a packing/dequant correctness gate).
-// The int8 SDOT path (the default decode route on arm64+SDOT, P2) carries its own tolerance gate
-// in TestQ4KInt8DotMatchesF32. max-abs/RMS here must be tiny.
 func TestQ4KMatRowsMatchesF32(t *testing.T) {
 	const out, in = 32, 768 // in is a multiple of qkK (3 super-blocks/row)
 	rng := rand.New(rand.NewSource(7))
@@ -116,7 +91,6 @@ func TestQ4KMatRowsMatchesF32(t *testing.T) {
 	}
 	qt := quantizeQ4KFromRaw(raw, out, in)
 
-	// Reference weights: dequant every row, then a naive sequential dot.
 	wflat := make([]float32, out*in)
 	for o := 0; o < out; o++ {
 		dequantQ4KRef(wflat[o*in:(o+1)*in], raw[o*nblk*q4kBlockBytes:(o+1)*nblk*q4kBlockBytes])
@@ -151,16 +125,12 @@ func TestQ4KMatRowsMatchesF32(t *testing.T) {
 			maxRel = rel
 		}
 	}
-	// Same dequant arithmetic on both sides; only float32 summation order differs over a
-	// 768-wide reduction. 1e-3 is generous for that and still catches any real dequant/packing
-	// or sign bug (which would blow this up by orders of magnitude).
 	if maxRel > 1e-3 {
 		t.Fatalf("Q4_K GEMV max-abs/RMS %.3e exceeds 1e-3 (reorder-only tolerance)", maxRel)
 	}
 	t.Logf("Q4_K GEMV max-abs/RMS = %.3e (in=%d, rms=%.4g)", maxRel, in, rms)
 }
 
-// TestQ4KKernelMatchesQ4KMatRows pins the matKernel wrapper to the direct GEMV.
 func TestQ4KKernelMatchesQ4KMatRows(t *testing.T) {
 	const out, in = 8, 256 // exactly one super-block per row
 	rng := rand.New(rand.NewSource(3))
@@ -229,8 +199,6 @@ func TestQ4KFromRawAlignsResidentBytesForMetalNoCopy(t *testing.T) {
 	}
 }
 
-// TestQ4KFromRawGuards pins the precondition panics: a non-multiple-of-256 reduction dim
-// and a payload-size mismatch both fail loudly instead of mis-super-blocking every row.
 func TestQ4KFromRawGuards(t *testing.T) {
 	defer func() {
 		if recover() == nil {

@@ -8,7 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41StreamsFreeRecorder counts frees so ownership hand-offs are observable.
 type v41StreamsFreeRecorder struct {
 	compute.Backend
 	freed map[compute.Buffer]int

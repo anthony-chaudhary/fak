@@ -14,8 +14,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/policy"
 )
 
-// streamedUpstreamBody posts one stream:true chat request through the live
-// streaming emitter and returns the body the gateway sent upstream.
 func streamedUpstreamBody(t *testing.T, srv *Server, upstream *httptest.Server, captured func() []byte, body string) []byte {
 	t.Helper()
 	srv.planner = agent.NewHTTPPlanner(upstream.URL+"/v1", "looped-cap-model", "")
@@ -79,9 +77,6 @@ func upstreamXArgsLoops(t *testing.T, body []byte) (int, bool) {
 	return *wire.VLLMXArgs.Loops, true
 }
 
-// TestStreamedChatForwardsLoopDepth proves a stream:true request on a looped model
-// carries the resolved depth upstream as vllm_xargs.loops, as the buffered path
-// does, while a non-looped streamed request keeps its pre-seam upstream body.
 // fak-test:runtime fast est=300ms lane=default
 func TestStreamedChatForwardsLoopDepth(t *testing.T) {
 	t.Setenv("FAK_MODEL_CAPABILITIES", `{"looped-cap-model":{"max_loops":6}}`)

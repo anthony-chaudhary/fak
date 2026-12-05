@@ -20,8 +20,6 @@ type NegationAffineLayer struct {
 	Pairs []NegationAffinePair `json:"pairs"`
 }
 
-// NegationAffineOperator contains both fitted candidates. ApplyAffine is the general
-// transform; ApplySteering is the single-vector baseline.
 type NegationAffineOperator struct {
 	Layer    int         `json:"layer"`
 	Steering []float64   `json:"steering"`
@@ -66,8 +64,6 @@ func FitNegationAffine(layer int, pairs []NegationAffinePair) (NegationAffineOpe
 			op.Steering[j] += (p.Negated[j] - p.Affirmed[j]) / float64(len(train))
 		}
 	}
-	// Solve each output coordinate against [h,1] using normal equations. The tiny
-	// diagonal term only stabilizes degenerate fixtures; it does not encode a direction.
 	width := dim + 1
 	gram := make([][]float64, width)
 	for i := range gram {
@@ -128,8 +124,6 @@ func (o NegationAffineOperator) ApplyAffine(hidden []float64) ([]float64, error)
 	return out, nil
 }
 
-// Hook returns a residual hook that applies this operator only at its fitted layer.
-// Shape or operator errors panic because they indicate invalid forward-pass setup.
 func (o NegationAffineOperator) Hook() ResidualHook {
 	return func(layer int, hidden []float32) {
 		if layer != o.Layer {

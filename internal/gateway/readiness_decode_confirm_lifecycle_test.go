@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-// This executes the production lifecycle primitive, not a replacement gateway.
-// HTTP/readiness integration remains the responsibility of gateway package tests.
 func TestDecodeConfirmLifecycleInterrupted(t *testing.T) {
 	for _, mode := range []string{"timeout", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
@@ -62,8 +60,6 @@ func TestDecodeConfirmLifecycleInterrupted(t *testing.T) {
 				}
 				life.end()
 				held = false
-				// Even a retry that would disable measurement cannot acquire the
-				// warmup reservation until the previous backend acknowledges.
 				if err := life.begin(); !errors.Is(err, ErrWarmupTimeout) {
 					t.Fatalf("retry before acknowledgment = %v", err)
 				}
@@ -122,8 +118,6 @@ func TestDecodeConfirmLifecycleCompleted(t *testing.T) {
 	}
 }
 
-// Passing on both baseline and candidate rules out a blanket failure that merely
-// refuses every probe, including a normally returned measurement.
 func TestDecodeConfirmLifecycleAcknowledgesCompletion(t *testing.T) {
 	var life warmupProbeLifecycle
 	var completed bool
@@ -161,8 +155,6 @@ func TestDecodeConfirmLifecycleCompletedCancellation(t *testing.T) {
 		if !errors.Is(err, context.Canceled) || !errors.Is(measurement, context.Canceled) {
 			t.Fatalf("completed canceled callback lifecycle=%v measurement=%v", err, measurement)
 		}
-		// Positive termination acknowledgment permits a new attempt; it does not
-		// retroactively turn the canceled attempt into a successful startup.
 		if err := life.begin(); err != nil {
 			t.Fatalf("completed callback was not acknowledged: %v", err)
 		}

@@ -10,17 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/modelroute"
 )
 
-// route_accounts_dispatch_test.go — the served-gateway witnesses for #2528: a routed
-// abstract model id is BOUND through a modelroute.Roster to its account-resolved
-// Target.EngineRoute() BEFORE Submit, so the kernel dispatches to the account's engine
-// and the residency PDP adjudicates the account-resolved remote/local route. These are
-// the gateway half of the epic-#595 spine (fak route --accounts already ships the pure
-// resolver + the no-spend api-host probes); this file proves the LIVE dispatch binding.
-
-// acctServer wires an isolated chain with the real residency floor, a routing manifest,
-// AND an account roster, registering one engine per account-resolved EngineRoute so a
-// resolved dispatch reaches a controllable marker. Mirrors routeServer/ensembleServer but
-// for the roster-bound path. Not parallel-safe (mutates the global registry).
 func acctServer(t *testing.T, m *modelroute.Manifest, roster *modelroute.Roster, engines map[string]abi.EngineDriver) *Server {
 	t.Helper()
 	abi.ResetForTest()
@@ -39,8 +28,6 @@ func acctServer(t *testing.T, m *modelroute.Manifest, roster *modelroute.Roster,
 	return srv
 }
 
-// openaiWorkRoster binds the abstract id "guard-a" to a REMOTE OpenAI account with a
-// distinct upstream wire model. Its Target.EngineRoute() is "openai:openai-work/gpt-5.5".
 func openaiWorkRoster() *modelroute.Roster {
 	return &modelroute.Roster{
 		Version: modelroute.RosterVersion,
@@ -53,10 +40,6 @@ func openaiWorkRoster() *modelroute.Roster {
 	}
 }
 
-// A single-model route resolves THROUGH the roster: buildCall binds the account-resolved
-// EngineRoute (not the bare plan member "guard-a") pre-submit, and an allowed non-sensitive
-// call dispatches to the engine registered under that route with the account/kind/upstream
-// recorded in the result meta (the #2528 observability acceptance, no secret values).
 func TestRouteAccountsResolvesSingleModelToEngineRoute(t *testing.T) {
 	const route = "openai:openai-work/gpt-5.5"
 	s := acctServer(t, pickManifest("allow_run", "guard-a"), openaiWorkRoster(),
@@ -90,8 +73,6 @@ func TestRouteAccountsResolvesSingleModelToEngineRoute(t *testing.T) {
 	}
 }
 
-// The observability records the credential env NAME but never the secret VALUE — the
-// #2528 "no secret values" acceptance, proven with a live secret set in the environment.
 func TestRouteAccountsObservabilityCarriesNoSecret(t *testing.T) {
 	t.Setenv("OPENAI_WORK_API_KEY", "sk-super-secret-value")
 	const route = "openai:openai-work/gpt-5.5"
@@ -115,9 +96,6 @@ func TestRouteAccountsObservabilityCarriesNoSecret(t *testing.T) {
 	}
 }
 
-// An ensemble resolves EVERY member through the roster independently: member "guard-a"
-// binds to a remote OpenAI account, member "guard-b" to a local account, each dispatches
-// to its own account-resolved engine, and the fold stays in Plan.Members order.
 func TestRouteAccountsEnsembleResolvesEachMember(t *testing.T) {
 	roster := &modelroute.Roster{
 		Version: modelroute.RosterVersion,
@@ -150,10 +128,6 @@ func TestRouteAccountsEnsembleResolvesEachMember(t *testing.T) {
 	}
 }
 
-// THE load-bearing residency test: a tenant/sensitive payload routed to a REMOTE account is
-// DENIED by the existing residency floor — proving the ACCOUNT-resolved route (not the bare
-// plan member) is visible before adjudication. No engine need be registered; the deny lands
-// before dispatch.
 func TestRouteAccountsSensitiveRemoteDeniedByResidency(t *testing.T) {
 	s := acctServer(t, pickManifest("fetch", "guard-a"), openaiWorkRoster(), nil)
 	ctx := context.Background()
@@ -175,13 +149,10 @@ func TestRouteAccountsSensitiveRemoteDeniedByResidency(t *testing.T) {
 	}
 }
 
-// A routed id with no binding and no default account FAILS LOUD at buildCall — never a
-// silent fallback to the default engine. The error names the id and is recoverable.
 func TestRouteAccountsUnknownBindingFailsLoud(t *testing.T) {
 	roster := &modelroute.Roster{
 		Version:  modelroute.RosterVersion,
 		Accounts: []modelroute.Account{{ID: "openai-work", Kind: modelroute.KindOpenAI, CredEnv: "OPENAI_WORK_API_KEY"}},
-		// No binding for "guard-a" and no Default => an unresolvable route.
 		Bindings: []modelroute.Binding{{Model: "other", Account: "openai-work"}},
 	}
 	s := acctServer(t, pickManifest("allow_run", "guard-a"), roster, nil)
@@ -195,17 +166,12 @@ func TestRouteAccountsUnknownBindingFailsLoud(t *testing.T) {
 	}
 }
 
-// A NATIVE-provider account whose adapter is NOT wired fails LOUD at dispatch ("no engine
-// registered for route") rather than silently running through the OpenAI-compatible default
-// engine — the #2528 fail-loud-native acceptance. The route is bound and adjudicated (the
-// residency-honest anthropic route is visible), then dispatch refuses the missing adapter.
 func TestRouteAccountsNativeProviderNoAdapterFailsLoud(t *testing.T) {
 	roster := &modelroute.Roster{
 		Version:  modelroute.RosterVersion,
 		Accounts: []modelroute.Account{{ID: "claude-sub", Kind: modelroute.KindAnthropic, CredEnv: "CLAUDE_CODE_OAUTH_TOKEN"}},
 		Bindings: []modelroute.Binding{{Model: "guard-a", Account: "claude-sub", UpstreamModel: "claude-opus-4-6"}},
 	}
-	// Deliberately register NO engine for the anthropic route.
 	s := acctServer(t, pickManifest("allow_run", "guard-a"), roster, nil)
 	ctx := context.Background()
 

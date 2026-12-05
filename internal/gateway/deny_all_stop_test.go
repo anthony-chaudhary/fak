@@ -12,9 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/abi"
 )
 
-// TestRecordAdjudicationOutcomeCountsAndResets pins the pure accumulator: a deny-all turn
-// bumps both the cumulative count and the consecutive run; any non-deny-all turn resets the
-// consecutive run to 0 while leaving the cumulative count intact.
 func TestRecordAdjudicationOutcomeCountsAndResets(t *testing.T) {
 	m := newGatewayMetrics(time.Unix(0, 0))
 
@@ -23,13 +20,10 @@ func TestRecordAdjudicationOutcomeCountsAndResets(t *testing.T) {
 	if stops, consec := m.denyAllSnapshot(); stops != 2 || consec != 2 {
 		t.Fatalf("after two deny-all turns: stops=%d consec=%d, want 2/2", stops, consec)
 	}
-	// Same fingerprint both turns -> the same-issue run climbs alongside the blind one.
 	if same := m.denyAllSameSnapshot(); same != 2 {
 		t.Fatalf("after two identical deny-all turns: same=%d, want 2", same)
 	}
 
-	// A non-deny-all turn (a survivor, or a pure-text turn) resets the consecutive run but not
-	// the cumulative total.
 	m.recordAdjudicationOutcome(adjudicationOutcomeReset, "")
 	if stops, consec := m.denyAllSnapshot(); stops != 2 || consec != 0 {
 		t.Fatalf("after reset turn: stops=%d consec=%d, want 2/0", stops, consec)
@@ -38,7 +32,6 @@ func TestRecordAdjudicationOutcomeCountsAndResets(t *testing.T) {
 		t.Fatalf("after reset turn: same=%d, want 0", same)
 	}
 
-	// A fresh deny-all run starts both consecutive counts over from 1.
 	m.recordAdjudicationOutcome(adjudicationOutcomeDenyAll, "fp-a")
 	if stops, consec := m.denyAllSnapshot(); stops != 3 || consec != 1 {
 		t.Fatalf("after new deny-all: stops=%d consec=%d, want 3/1", stops, consec)
@@ -47,7 +40,6 @@ func TestRecordAdjudicationOutcomeCountsAndResets(t *testing.T) {
 		t.Fatalf("after new deny-all: same=%d, want 1", same)
 	}
 
-	// The render surfaces both series, and the summary carries the cumulative count.
 	var b strings.Builder
 	m.writeDenyAllMetrics(&b)
 	out := b.String()
@@ -65,14 +57,9 @@ func TestRecordAdjudicationOutcomeCountsAndResets(t *testing.T) {
 	}
 }
 
-// TestDenyAllSameConsecutiveFold pins the same-issue accumulator distinct from the blind one:
-// the SAME fingerprint turn after turn climbs, a CHANGED fingerprint re-seeds to 1 (so a varied
-// session never accumulates toward a stop) while the blind run keeps climbing, an empty
-// fingerprint fails open (never climbs past 1), and any non-deny-all turn zeroes it.
 func TestDenyAllSameConsecutiveFold(t *testing.T) {
 	m := newGatewayMetrics(time.Unix(0, 0))
 
-	// Six identical refusals in a row -> same-issue run reaches 6 (the default give-up depth).
 	for i := 0; i < 6; i++ {
 		m.recordAdjudicationOutcome(adjudicationOutcomeDenyAll, "Write\x1fSELF_MODIFY")
 	}
@@ -83,8 +70,6 @@ func TestDenyAllSameConsecutiveFold(t *testing.T) {
 		t.Fatalf("six deny-all turns: blind consec=%d, want 6", consec)
 	}
 
-	// A DIFFERENT issue every turn: the blind run keeps climbing but the same-issue run is pinned
-	// at 1 — the whole point, so an exploring session is never given up.
 	m2 := newGatewayMetrics(time.Unix(0, 0))
 	for i, fp := range []string{"A\x1fMISROUTE", "B\x1fLEASE_HELD", "C\x1fSELF_MODIFY", "D\x1fMISROUTE"} {
 		m2.recordAdjudicationOutcome(adjudicationOutcomeDenyAll, fp)
@@ -96,8 +81,6 @@ func TestDenyAllSameConsecutiveFold(t *testing.T) {
 		t.Fatalf("four varied deny-all turns: blind consec=%d, want 4 (blind still climbs)", consec)
 	}
 
-	// An empty fingerprint (nothing fingerprintable) fails open: it never climbs past 1, even
-	// when repeated, so an unidentifiable turn cannot drive a give-up.
 	m3 := newGatewayMetrics(time.Unix(0, 0))
 	m3.recordAdjudicationOutcome(adjudicationOutcomeDenyAll, "")
 	m3.recordAdjudicationOutcome(adjudicationOutcomeDenyAll, "")
@@ -105,41 +88,33 @@ func TestDenyAllSameConsecutiveFold(t *testing.T) {
 		t.Fatalf("two empty-fingerprint deny-all turns: same=%d, want 1 (fail-open, never accumulates)", same)
 	}
 
-	// A tool-feedback turn zeroes the same-issue run just like the blind one.
 	m.recordAdjudicationOutcome(adjudicationOutcomeToolFeedback, "")
 	if same := m.denyAllSameSnapshot(); same != 0 {
 		t.Fatalf("after tool-feedback turn: same=%d, want 0", same)
 	}
 }
 
-// TestDenyAllFingerprintIdentity pins the fingerprint's identity rules: it is order- and
-// duplicate-insensitive over (tool, reason) pairs, distinguishes a different tool or reason,
-// excludes admitted/allowed entries, and is empty when nothing is fingerprintable.
 func TestDenyAllFingerprintIdentity(t *testing.T) {
 	deny := func(tool, reason string) ToolAdjudication {
 		return ToolAdjudication{Tool: tool, Admitted: false, Verdict: WireVerdict{Kind: "DENY", Reason: reason}}
 	}
 
-	// Order- and duplicate-insensitive: same set of (tool, reason) pairs -> same fingerprint.
 	a := denyAllFingerprint([]ToolAdjudication{deny("Write", "SELF_MODIFY"), deny("Bash", "LEASE_HELD")})
 	b := denyAllFingerprint([]ToolAdjudication{deny("Bash", "LEASE_HELD"), deny("Write", "self_modify"), deny("Write", "SELF_MODIFY")})
 	if a == "" || a != b {
 		t.Fatalf("fingerprint not order/dup/case-insensitive: a=%q b=%q", a, b)
 	}
 
-	// A different reason (or tool) is a different issue.
 	if denyAllFingerprint([]ToolAdjudication{deny("Write", "SELF_MODIFY")}) ==
 		denyAllFingerprint([]ToolAdjudication{deny("Write", "MISROUTE")}) {
 		t.Fatal("different reason must yield a different fingerprint")
 	}
 
-	// Admitted / allowed entries do not contribute to the issue identity.
 	admitted := ToolAdjudication{Tool: "Read", Admitted: true, Verdict: WireVerdict{Kind: "ALLOW"}}
 	if got := denyAllFingerprint([]ToolAdjudication{admitted, deny("Write", "SELF_MODIFY")}); got != denyAllFingerprint([]ToolAdjudication{deny("Write", "SELF_MODIFY")}) {
 		t.Fatalf("admitted entry leaked into fingerprint: %q", got)
 	}
 
-	// Nothing fingerprintable -> empty (fail-open at the fold).
 	if got := denyAllFingerprint([]ToolAdjudication{{Tool: "", Verdict: WireVerdict{Kind: "DENY"}}}); got != "" {
 		t.Fatalf("unfingerprintable turn: got %q, want empty", got)
 	}
@@ -192,8 +167,6 @@ func TestMalformedToolCallsDriveFeedbackNotDenyAllStop(t *testing.T) {
 	}
 }
 
-// TestNilMetricsRecordAdjudicationOutcomeNoPanic guards the nil-receiver contract the other
-// observe methods hold: a Server built without metrics must not panic on the hot path.
 func TestNilMetricsRecordAdjudicationOutcomeNoPanic(t *testing.T) {
 	var m *gatewayMetrics
 	m.recordAdjudicationOutcome(adjudicationOutcomeDenyAll, "fp") // must be a no-op, not a nil deref
@@ -205,9 +178,6 @@ func TestNilMetricsRecordAdjudicationOutcomeNoPanic(t *testing.T) {
 	}
 }
 
-// TestAnthropicStreamRetryablePolicyDenyDoesNotCountDenyAllStop is the end-to-end
-// witness that call-scoped policy feedback remains retryable: the streamed tool denial is
-// returned to the model without incrementing the session-wide deny-all stop gauges.
 func TestAnthropicStreamRetryablePolicyDenyDoesNotCountDenyAllStop(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -259,7 +229,6 @@ func TestAnthropicStreamRetryablePolicyDenyDoesNotCountDenyAllStop(t *testing.T)
 	if err != nil {
 		t.Fatalf("post: %v", err)
 	}
-	// Drain the stream so the turn fully completes (the deny-all fold happens at message_delta).
 	frames := readAnthropicSSE(t, httpResp.Body)
 	_ = httpResp.Body.Close()
 	if len(frames) == 0 {
@@ -269,7 +238,6 @@ func TestAnthropicStreamRetryablePolicyDenyDoesNotCountDenyAllStop(t *testing.T)
 	if got := srv.AdjudicationSummary().DenyAllStops; got != 0 {
 		t.Fatalf("DenyAllStops = %d, want 0 (retryable policy feedback must not count as a session-wide deny-all stop)", got)
 	}
-	// Retryable feedback must also stay out of both gauges polled by the Stop hook.
 	rendered := srv.renderMetrics()
 	if !strings.Contains(rendered, "fak_guard_deny_all_consecutive 0") {
 		t.Fatalf("metrics did not keep the consecutive deny-all gauge at zero")

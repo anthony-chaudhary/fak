@@ -174,12 +174,9 @@ func v41ParallelReadBarrier(t *testing.T, r *v41ParallelReadProbe) func() {
 	return unblock
 }
 
-// Actual source/gather/attachment calls, not an isolated scheduler witness.
-// CPU-only contract source; no device, SSD or throughput result is implied.
 // fak-test:justify why=regression when=changed:internal/model/**
 // fak-test:runtime medium est=5s lane=default
 func TestV41EngramParallelReads(t *testing.T) {
-	// Do not t.Parallel: the production-wide additional-read credit is shared.
 	t.Run("same spans bytes order and immutable output", func(t *testing.T) {
 		ids := []uint32{7, 1, 3, 5, 7, 9, 11}
 		serial, sr, _ := v41ParallelReadCache(t, 0, 4)
@@ -396,8 +393,6 @@ func TestV41EngramParallelReads(t *testing.T) {
 	})
 }
 
-// Identical cold miss trace, actual gather and fixed synthetic ReaderAt delays.
-// Includes scheduler/copy/cache overhead; NOT an SSD/device/whole-model result.
 // fak-test:runtime medium est=5s lane=optin
 func BenchmarkV41EngramParallelReads(b *testing.B) {
 	for _, capacity := range []int{4, 16} {

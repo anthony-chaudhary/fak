@@ -110,7 +110,6 @@ func TestDensePrefixSnapshotOwnership(t *testing.T) {
 			t.Fatal("zero-reference backing remained retained")
 		}
 	}
-	// The opt-in reclaimed slot can be reused without exposing the old bytes.
 	fresh := pool.NewSequence()
 	rows := [][]float32{make([]float32, 8), make([]float32, 8)}
 	fresh.AppendRaw(rows, rows, rows)
@@ -178,10 +177,6 @@ func TestDensePrefixSnapshotAdmissionAndEmpty(t *testing.T) {
 	assertDensePrefixEqual(t, different, copy.Materialize())
 }
 
-// rawDensePrefixCapacityOracle reads backing capacities independently of all
-// production accounting methods. Inputs are distinct live owner handles, not
-// references to count repeatedly. This prices numeric storage reachable through
-// those owners, not process RSS, allocation peaks, Go headers/maps/strings or logits.
 func rawDensePrefixCapacityOracle(owners ...*DensePrefixSnapshot) (metadata, pools int64) {
 	seen := make(map[*PagedKVPool]bool)
 	intBytes := int64(strconv.IntSize / 8)
@@ -203,7 +198,6 @@ func rawDensePrefixCapacityOracle(owners ...*DensePrefixSnapshot) (metadata, poo
 	return metadata, pools
 }
 
-// Estimate is unmeasured; this fixed-size fixture performs no model inference.
 // fak-test:runtime fast est=500ms lane=default
 func TestDensePrefixSnapshotIndependentCapacityOracle(t *testing.T) {
 	check := func(label string, owners ...*DensePrefixSnapshot) (int64, int64) {
@@ -248,8 +242,6 @@ func TestDensePrefixSnapshotIndependentCapacityOracle(t *testing.T) {
 	}
 	defer branch.Free()
 	check("partial-tail COW", root, prefix, branch)
-	// A second independent pool must be charged separately, not deduplicated
-	// merely because its geometry and token contents happen to match.
 	otherPlan, ok := PlanDensePrefixCapture(densePrefixFixture(33), nil)
 	if !ok {
 		t.Fatal("independent fixture refused")
@@ -284,7 +276,5 @@ func TestDensePrefixSnapshotIndependentCapacityOracle(t *testing.T) {
 			t.Fatalf("last owner release retained page %d backing", i)
 		}
 	}
-	// The local pool pointer may still retain ref/free metadata. Zero owner
-	// census is not a claim that every test/process-held allocation disappeared.
 	t.Logf("test-only detached pool metadata capacity: ref=%d free=%d; excluded from live-owner census", cap(pool.ref), cap(pool.free))
 }

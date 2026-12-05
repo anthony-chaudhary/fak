@@ -16,7 +16,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/session"
 )
 
-// Provider counts are scalars in tiny JSON bodies, not allocation sizes.
 // fak-test:runtime fast est=1s
 func TestProviderContextOverflowEnforcesSessionBudget(t *testing.T) {
 	t.Setenv("FAK_PROVIDER_EXTRA_BODY_JSON", "")

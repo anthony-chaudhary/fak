@@ -13,8 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// glmOverlapTestBackend runs actual cpu-ref primitives while modeling the device
-// ownership/capability contract. It supplies no device/performance evidence.
 type glmOverlapTestBackend struct {
 	compute.Backend
 	mu            sync.Mutex
@@ -214,7 +212,6 @@ func TestGLMSharedOverlapActualApply(t *testing.T) {
 		}()
 	}
 
-	// Destructive failure is last: later admissions never reuse a possibly failed Session.
 	before := b.calls
 	successfulBeforeFailure := s.glmSharedExpertOverlapCount
 	b.failAt = before + 2 // Router succeeds; first shared projection fails after launch.

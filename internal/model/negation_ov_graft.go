@@ -5,8 +5,6 @@ import (
 	"sort"
 )
 
-// NegationHeadProbe captures the two causal ingredients of a copy-and-invert
-// circuit: attention mass on the negated concept and the head's OV output there.
 type NegationHeadProbe struct {
 	Layer       int
 	Head        int
@@ -24,8 +22,6 @@ type NegationHeadScore struct {
 	Failure     float64
 }
 
-// AttributeNegationHeads ranks heads that copy the concept strongly but fail to
-// invert its valence. Stable layer/head ordering breaks equal-score ties.
 func AttributeNegationHeads(probes []NegationHeadProbe) ([]NegationHeadScore, error) {
 	if len(probes) == 0 {
 		return nil, fmt.Errorf("empty negation head probes")
@@ -51,8 +47,6 @@ func AttributeNegationHeads(probes []NegationHeadProbe) ([]NegationHeadScore, er
 	return out, nil
 }
 
-// OVCircuitGraft is a rank-one valence reflection installed only for a selected
-// head and negated route. Clean traffic returns without allocating or writing.
 type OVCircuitGraft struct {
 	Layer       int
 	Head        int

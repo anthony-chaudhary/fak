@@ -31,7 +31,6 @@ func TestExpertRouteTraceGateWeights(t *testing.T) {
 			m.SetExpertRouteEventObserver(func(got ExpertRouteEvent) { ev = got })
 			picks := []routePick{{expert: 7, weight: tc.weights[0]}, {expert: 2, weight: tc.weights[1]}, {expert: 9, weight: tc.weights[2]}}
 			m.emitExpertRouteAt(3, 11, picks)
-			// The event must own its arrays, independent of later router reuse.
 			picks[0] = routePick{expert: 99, weight: 99}
 			if ev.Layer != 3 || ev.Token != 11 || ev.Phase != "decode" || !reflect.DeepEqual(ev.Experts, []int{7, 2, 9}) {
 				t.Fatalf("event = %+v, want layer 3 token 11 decode IDs [7 2 9]", ev)

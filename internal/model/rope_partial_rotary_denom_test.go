@@ -5,23 +5,11 @@ import (
 	"testing"
 )
 
-// Partial rotary is not a Qwen-only axis. Any GGUF whose rope.dimension_count is smaller
-// than its head_dim sets Config.PartialRotaryFactor (ggufload/gguf_config.go builds it as
-// ropeDim/headDim), which is how GPT-NeoX (rotary_pct), StableLM (partial_rotary_factor)
-// and Phi-2 all arrive. invFreqDenom used to hand back the FULL head_dim for every family
-// except Qwen3.5/MiniMax, so those tables were built as 1/theta^(2j/head_dim) instead of
-// HF's 1/theta^(2j/rotary_dim): every frequency came out too high and the rotation drifted
-// further from HF the deeper into the context it ran. It went unnoticed because the two
-// formulas agree exactly at j==0 -- the first frequency always matches.
-
 func TestInvFreqDenomIsTheRotaryDimForEveryPartialRotaryFamily(t *testing.T) {
-	// head_dim 16 at rotary_pct 0.25 -> rotary_dim 4, the published Pythia/GPT-NeoX geometry.
 	cfg := Config{
 		HiddenSize: 64, NumLayers: 2, NumHeads: 4, NumKVHeads: 4, HeadDim: 16,
 		RopeTheta: 10000, PartialRotaryFactor: 0.25,
 	}
-	// Guard the premise: this must be reached through the FALL-THROUGH, otherwise the test
-	// is only re-proving the Qwen3.5/MiniMax special case it is meant to generalize past.
 	if cfg.IsQwen35Hybrid() || cfg.isMiniMax() {
 		t.Fatal("fixture drifted into the Qwen3.5/MiniMax branch; it must exercise the fall-through")
 	}
@@ -45,9 +33,6 @@ func TestInvFreqDenomIsTheRotaryDimForEveryPartialRotaryFamily(t *testing.T) {
 			t.Fatalf("inv_freq[%d] = %.17g, want %.17g (HF: 1/theta^(2j/rotary_dim))", j, inv[j], want)
 		}
 	}
-	// j==0 agrees under both denominators, so the numeric check above is only load-bearing
-	// from j==1 on. Pin that entry against the head_dim table explicitly so a regression to
-	// HeadDim cannot slip through on a fixture that happens to be too small to tell.
 	if len(inv) < 2 {
 		t.Fatalf("fixture too small to observe the divergence: %d frequencies", len(inv))
 	}
@@ -57,9 +42,6 @@ func TestInvFreqDenomIsTheRotaryDimForEveryPartialRotaryFamily(t *testing.T) {
 }
 
 func TestInvFreqDenomIsUnchangedForFullRotary(t *testing.T) {
-	// The fix widens the denominator to rotaryDim(), which already collapses to HeadDim
-	// whenever the factor is absent, non-positive, or >=1. Pin that it moves nothing for
-	// the full-rotary families -- every Llama/Qwen2/Mistral table must stay bit-identical.
 	for _, prf := range []float64{0, -1, 1, 1.5} {
 		cfg := Config{
 			HiddenSize: 64, NumLayers: 2, NumHeads: 4, NumKVHeads: 4, HeadDim: 16,
@@ -72,9 +54,6 @@ func TestInvFreqDenomIsUnchangedForFullRotary(t *testing.T) {
 }
 
 func TestInvFreqDenomKeepsItsBranchOrder(t *testing.T) {
-	// MLA keeps qk_rope_head_dim: cfg.HeadDim there comes from the larger MLA latent
-	// attention.key_length, so the rotary width is the explicit qk_rope_head_dim, not a
-	// fraction of head_dim.
 	mla := Config{ModelType: "deepseek2", HeadDim: 24, QKRopeHeadDim: 8, RopeTheta: 10000}
 	if !mla.usesMLAMoELayout() {
 		t.Fatal("fixture is not an MLA/MoE layout; it cannot exercise the MLA branch")
@@ -83,9 +62,6 @@ func TestInvFreqDenomKeepsItsBranchOrder(t *testing.T) {
 		t.Fatalf("MLA invFreqDenom() = %d, want qk_rope_head_dim 8", got)
 	}
 
-	// And the ORDER: a config that is both a Qwen3.5 hybrid and an MLA layout must keep the
-	// rotary_dim. The first branch reads redundant next to the fall-through but is not --
-	// deleting it would silently hand this config the qk_rope_head_dim instead.
 	both := Config{
 		ModelType: "deepseek2", HeadDim: 24, QKRopeHeadDim: 8, RopeTheta: 10000,
 		PartialRotaryFactor: 0.5, LayerTypes: []string{"linear_attention"},

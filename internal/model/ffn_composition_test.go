@@ -127,18 +127,6 @@ func TestFFNGatedAdaptersBitExact(t *testing.T) {
 	})
 }
 
-// TestFFNSharedExpertOriginalBodyParity proves that the benchmark's original-body
-// arm (legacyV41SharedExpertSwiGLU) reproduces the shipped shared adapter
-// (v41SharedExpertSwiGLU) bit-for-bit on the benchmark's own reduced V4.1 fixture,
-// across both activation policies the benchmark times.
-//
-// Scope note: the shipped adapter runs clampSwiGLUProjections at cfg.SwigluLimit
-// while the pre-#13435 original body does not. The clamp is INERT on this fixture
-// (the reduced weights keep every projection well under the inherited limit of
-// 10), so this parity holds because the clamp is a no-op here, not because the two
-// bodies are unconditionally equivalent. Do not raise the fixture scale without
-// revisiting this comparison.
-//
 // fak-test:runtime fast est=80ms lane=default
 func TestFFNSharedExpertOriginalBodyParity(t *testing.T) {
 	t.Parallel()
@@ -168,13 +156,6 @@ func TestFFNSharedExpertOriginalBodyParity(t *testing.T) {
 	}
 }
 
-// TestFFNAdapterActivationMatrix extends the independent old-body parity of
-// TestFFNGatedAdaptersBitExact across every supported activation policy for each
-// of the three production adapters (routed V4.1, shared V4.1, dense). The prior
-// test paired each adapter with a single policy, so the adapter's dispatch of
-// act() was never compared against the old inline body for the policies it did
-// not happen to use. It also pins that both gelu flags resolve to tanh, and that
-// the adapters leave the caller-owned input and weights bit-identical.
 func TestFFNAdapterActivationMatrix(t *testing.T) {
 	policies := []struct {
 		name string
@@ -203,8 +184,6 @@ func TestFFNAdapterActivationMatrix(t *testing.T) {
 				got := v41SwiGLU(w1, w3, w2, xn, I, H, pol.cfg)
 				assertFloat32BitsEqual(t, "v41 routed expert", want, got)
 
-				// The adapter owns its gate/up scratch; the caller's input and
-				// weights must come back bit-identical.
 				assertFloat32BitsEqual(t, "routed xn", xnBefore, xn)
 				assertFloat32BitsEqual(t, "routed w1", w1Before, w1)
 				assertFloat32BitsEqual(t, "routed w3", w3Before, w3)
@@ -276,9 +255,6 @@ func TestFFNAdapterActivationMatrix(t *testing.T) {
 		}
 	})
 
-	// act() checks ActGeluTanh before ActGeluErf, so a config that carries both
-	// must run tanh. Pin the precedence at the primitive and at the adapter so a
-	// future reorder cannot silently switch the working activation.
 	t.Run("both flags resolve to tanh", func(t *testing.T) {
 		both := Config{ActGeluTanh: true, ActGeluErf: true}
 		tanhOnly := Config{ActGeluTanh: true}
@@ -319,11 +295,6 @@ func legacyV41SwiGLU(w1, w3, w2, xn []float32, I, H int, cfg Config) []float32 {
 	return matRows(w2, h, H, I)
 }
 
-// legacyV41SharedExpertSwiGLU is the shared-expert composition as it stood at the
-// pre-#13435 baseline: the three shared-expert leaves projected through
-// v41ProjMatRows and an inline act(h1)*h3 elementwise product, with no
-// clampSwiGLUProjections call. It is the original body the shared adapter is
-// measured against, not a reimplementation of the adapter.
 func legacyV41SharedExpertSwiGLU(m *Model, l int, xn []float32, cfg Config) ([]float32, error) {
 	I, H := cfg.MoEIntermediateSize, cfg.HiddenSize
 	h1, err := m.v41ProjMatRows(l, "ffn.shared_experts.w1.weight", xn, I, H)

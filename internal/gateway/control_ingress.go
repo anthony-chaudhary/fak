@@ -37,9 +37,6 @@ var errControlJournalOwned = errors.New("control ingress: journal already has a 
 
 var errControlJournalReplaced = errors.New("control ingress: journal path no longer names the owned file")
 
-// ControlDirective is a durable request for an operator-side control action.
-// This provisional transport records the directive but does not confer human
-// authority or execution priority on its caller.
 type ControlDirective struct {
 	ID         string          `json:"id"`
 	Target     string          `json:"target"`
@@ -48,10 +45,6 @@ type ControlDirective struct {
 	Payload    json.RawMessage `json:"payload,omitempty"`
 }
 
-// ControlReceipt reports the latest state of a directive. State "unknown" with
-// reason "journal_indeterminate" means an append or sync failed after the write
-// began; callers should retry the same ID and digest or read it back after the
-// ingress restarts and recovers the journal.
 type ControlReceipt struct {
 	ID         string    `json:"id"`
 	Target     string    `json:"target"`
@@ -64,8 +57,6 @@ type ControlReceipt struct {
 	AcceptedAt time.Time `json:"accepted_at,omitempty"`
 }
 
-// DurableControlIngressOptions bounds the independent durable control store
-// and supplies its asynchronous delivery callback.
 type DurableControlIngressOptions struct {
 	JournalPath     string
 	MaxJournalBytes int64
@@ -112,9 +103,6 @@ func (o *controlJournalOwnership) Close() error {
 	return releaseErr
 }
 
-// DurableControlIngress owns a bounded index and append-only journal. Its
-// acknowledgement path never calls Deliver; a dedicated worker performs
-// at-least-once delivery after the accepted record has been synced.
 type DurableControlIngress struct {
 	mu sync.Mutex
 
@@ -140,9 +128,6 @@ type DurableControlIngress struct {
 	closeErr  error
 }
 
-// OpenDurableControlIngress opens and validates the complete journal before
-// making the ingress available. Any malformed, corrupt, or torn frame fails
-// closed; recovery never silently truncates accepted control intent.
 func OpenDurableControlIngress(opts DurableControlIngressOptions) (*DurableControlIngress, error) {
 	configuredPath := strings.TrimSpace(opts.JournalPath)
 	if configuredPath == "" {
@@ -241,9 +226,6 @@ func OpenDurableControlIngress(opts DurableControlIngressOptions) (*DurableContr
 			return nil, fmt.Errorf("control ingress: restrict journal permissions: %w", err)
 		}
 	}
-	// Flush the exact recovered file before replaying pending delivery or
-	// accepting a new directive. A prior process may have returned an unknown
-	// receipt after Sync failed even though its complete frame remained cached.
 	if err := journal.Sync(); err != nil {
 		_ = journal.Close()
 		return nil, fmt.Errorf("control ingress: sync recovered journal: %w", err)
@@ -281,8 +263,6 @@ func readControlJournal(ownership *controlJournalOwnership, maxBytes int64) ([]b
 	return data, ownership.info, nil
 }
 
-// Close stops new acceptance and closes the journal. A delivery callback that
-// ignores context cannot delay Close; it has no access to the journal itself.
 func (d *DurableControlIngress) Close() error {
 	if d == nil {
 		return nil
@@ -302,9 +282,6 @@ func (d *DurableControlIngress) Close() error {
 	return d.closeErr
 }
 
-// ServeHTTP handles the provisional collection POST and item GET directly.
-// Authentication and canonical route registration are owned by the later
-// gateway wiring leaf; possession of a bearer token is not human proof.
 func (d *DurableControlIngress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == durableControlDirectivePath {
 		if r.Method != http.MethodPost {
@@ -431,9 +408,6 @@ func (d *DurableControlIngress) accept(directive ControlDirective) (ControlRecei
 		} else {
 			unknown.Reason = "journal_indeterminate"
 		}
-		// Retain the indeterminate receipt so GET and a same-ID retry report
-		// uncertainty until restart recovery establishes whether this exact
-		// digest reached durable storage.
 		d.receipts[directive.ID] = unknown
 		return unknown, http.StatusServiceUnavailable
 	}

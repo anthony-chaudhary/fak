@@ -29,8 +29,6 @@ type BlackboardStats struct {
 	ActiveRefs    int64 `json:"active_refs"`
 }
 
-// Blackboard provides an in-process, thread-safe memory blackboard with topic-keyed
-// immutable memory slices (*abi.Ref) and reference counting.
 type Blackboard struct {
 	mu            sync.RWMutex
 	entries       map[string]*BlackboardEntry
@@ -49,8 +47,6 @@ func NewBlackboard() *Blackboard {
 	}
 }
 
-// Publish registers a topic-keyed immutable memory slice (*abi.Ref) into the blackboard.
-// The entry is initialized with a reference count of 1.
 func (b *Blackboard) Publish(topic string, ref *abi.Ref, epoch uint64, metadata map[string]string) (string, error) {
 	if topic == "" {
 		return "", errors.New("ctxmmu: blackboard publish requires non-empty topic")
@@ -103,8 +99,6 @@ func (b *Blackboard) Publish(topic string, ref *abi.Ref, epoch uint64, metadata 
 	return id, nil
 }
 
-// Subscribe returns all active blackboard entries published under topic.
-// Each returned entry counts toward zero-copy read diagnostics.
 func (b *Blackboard) Subscribe(topic string) []*BlackboardEntry {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -126,8 +120,6 @@ func (b *Blackboard) Subscribe(topic string) []*BlackboardEntry {
 	return res
 }
 
-// Lookup retrieves a single blackboard entry by its unique ID.
-// Successful retrieval increments zero-copy read diagnostics.
 func (b *Blackboard) Lookup(id string) (*BlackboardEntry, bool) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -154,8 +146,6 @@ func (b *Blackboard) Retain(id string) error {
 	return nil
 }
 
-// Release decrements the reference count of the entry identified by id.
-// If the reference count drops to zero, the entry is reaped from the blackboard.
 func (b *Blackboard) Release(id string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -176,8 +166,6 @@ func (b *Blackboard) Release(id string) error {
 	return nil
 }
 
-// InvalidateEpoch reaps all entries matching epoch (e.g. when parent turns close or leases expire).
-// Returns the count of reaped entries.
 func (b *Blackboard) InvalidateEpoch(epoch uint64) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()

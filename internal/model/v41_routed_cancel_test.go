@@ -79,7 +79,6 @@ func (b *v41RoutedCancelRecorder) V41CancelDeferred(statuses []compute.V41Deferr
 }
 
 // fak-test:runtime fast est=3s lane=default
-// Runs the actual two model paths; host recorders prove ownership/wiring only.
 func TestV41RoutedAbortCancellationOwnership(t *testing.T) {
 	t.Setenv(v41LayerExpertBatchEnv, "1")
 	t.Setenv(v41RoutedIDEnv, "0")

@@ -38,7 +38,6 @@ func TestMTPCacheCoexist_EmptyDataSpecTolerance(t *testing.T) {
 		t.Fatalf("prompt cache len = %d, want 1", promptCache.Len())
 	}
 
-	// Capture a prefill-time checkpoint with EMPTY data_spec
 	cp, err := session.Checkpoint(true, nil)
 	if err != nil {
 		t.Fatalf("checkpoint failed: %v", err)
@@ -47,12 +46,10 @@ func TestMTPCacheCoexist_EmptyDataSpecTolerance(t *testing.T) {
 		t.Fatalf("expected empty DataSpec in prefill checkpoint, got %v", cp.DataSpec)
 	}
 
-	// Rollback with empty data_spec tolerance enabled
 	if err := session.Rollback(cp); err != nil {
 		t.Fatalf("rollback with empty data_spec failed: %v", err)
 	}
 
-	// Verify KV cache and prompt cache are retained!
 	if target.Cache.Len() != initialCacheLen {
 		t.Fatalf("target cache wiped or corrupted! len = %d, want %d", target.Cache.Len(), initialCacheLen)
 	}
@@ -63,7 +60,6 @@ func TestMTPCacheCoexist_EmptyDataSpecTolerance(t *testing.T) {
 		t.Fatalf("EmptySpecRollbackCount = %d, want 1", session.EmptySpecRollbackCount)
 	}
 
-	// Now test with tolerance disabled: should wipe cache
 	session.Config.EmptyDataSpecTolerance = false
 	cp2, err := session.Checkpoint(true, []int{})
 	if err != nil {
@@ -98,7 +94,6 @@ func TestMTPCacheCoexist_RecurrentRollbackWithinDepth(t *testing.T) {
 	}
 	t.Cleanup(session.Close)
 
-	// Step 1: Initial prefill
 	prompt1 := []int{0, 1, 2, 0, 1, 2}
 	res1, err := session.PrefillWithCache(prompt1)
 	if err != nil {
@@ -108,7 +103,6 @@ func TestMTPCacheCoexist_RecurrentRollbackWithinDepth(t *testing.T) {
 		t.Fatal("expected cold prefill for prompt1")
 	}
 
-	// Step 2: New prompt shares first 4 tokens {0, 1, 2, 0}, diverges by 2 tokens {2, 1}
 	prompt2 := []int{0, 1, 2, 0, 2, 1}
 	res2, err := session.PrefillWithCache(prompt2)
 	if err != nil {
@@ -134,7 +128,6 @@ func TestMTPCacheCoexist_RecurrentRollbackWithinDepth(t *testing.T) {
 		t.Fatalf("expected MTP retained and draft ready, got %+v", res2)
 	}
 
-	// Verify MTP draft proposals work after recurrent rollback
 	draft, err := session.Draft(prompt2)
 	if err != nil {
 		t.Fatalf("draft proposal after recurrent rollback failed: %v", err)
@@ -144,7 +137,6 @@ func TestMTPCacheCoexist_RecurrentRollbackWithinDepth(t *testing.T) {
 	}
 }
 
-// TestMTPCacheCoexistPromptDivergenceRollbackAndFallback binds the witness cited in docs/claims.
 func TestMTPCacheCoexistPromptDivergenceRollbackAndFallback(t *testing.T) {
 	t.Run("RecurrentRollbackWithinDepth", TestMTPCacheCoexist_RecurrentRollbackWithinDepth)
 	t.Run("PromptDivergenceExceedsRollbackDepth_GracefulFallback", TestMTPCacheCoexist_PromptDivergenceExceedsRollbackDepth_GracefulFallback)
@@ -167,21 +159,18 @@ func TestMTPCacheCoexist_PromptDivergenceExceedsRollbackDepth_GracefulFallback(t
 	}
 	t.Cleanup(session.Close)
 
-	// Cached prompt has 10 tokens
 	prompt1 := []int{0, 1, 2, 0, 1, 2, 0, 1, 2, 0}
 	_, err = session.PrefillWithCache(prompt1)
 	if err != nil {
 		t.Fatalf("initial prefill: %v", err)
 	}
 
-	// New prompt diverges at index 2 (shares {0, 1}, divergence = 10 - 2 = 8 tokens > 4)
 	prompt2 := []int{0, 1, 1, 2, 0}
 	res2, err := session.PrefillWithCache(prompt2)
 	if err != nil {
 		t.Fatalf("divergent prefill should not error: %v", err)
 	}
 
-	// Must trigger graceful fallback
 	if !res2.ColdPrefillFallback {
 		t.Fatal("expected ColdPrefillFallback to be true when divergence exceeds rollback depth")
 	}
@@ -195,12 +184,10 @@ func TestMTPCacheCoexist_PromptDivergenceExceedsRollbackDepth_GracefulFallback(t
 		t.Fatalf("ColdPrefillFallbackCount = %d, want 1", session.ColdPrefillFallbackCount)
 	}
 
-	// Prompt cache store entries must survive!
 	if promptCache.Len() < 1 {
 		t.Fatalf("prompt cache should retain prior entries, got len %d", promptCache.Len())
 	}
 
-	// Draft recovery: Proposing drafts on the new prompt succeeds!
 	draft, err := session.Draft(prompt2)
 	if err != nil {
 		t.Fatalf("draft proposal failed after cold fallback: %v", err)
@@ -225,7 +212,6 @@ func TestMTPCacheCoexist_MultiTurnCacheRetentionAndDraftRecovery(t *testing.T) {
 	}
 	t.Cleanup(session.Close)
 
-	// Turn 1: Cold prefill prompt A
 	turn1Prompt := []int{0, 1, 2}
 	res1, err := session.PrefillWithCache(turn1Prompt)
 	if err != nil || res1.CacheHit {
@@ -236,7 +222,6 @@ func TestMTPCacheCoexist_MultiTurnCacheRetentionAndDraftRecovery(t *testing.T) {
 		t.Fatalf("turn 1 draft: err=%v, len=%d", err, len(draft1))
 	}
 
-	// Turn 2: Extension of prompt A (cache hit) + prefill checkpoint with empty data_spec
 	turn2Prompt := append(append([]int(nil), turn1Prompt...), 0, 1)
 	res2, err := session.PrefillWithCache(turn2Prompt)
 	if err != nil || !res2.CacheHit {
@@ -257,7 +242,6 @@ func TestMTPCacheCoexist_MultiTurnCacheRetentionAndDraftRecovery(t *testing.T) {
 		t.Fatalf("turn 2 cache wiped: len=%d, want %d", target.Cache.Len(), len(turn2Prompt))
 	}
 
-	// Turn 3: Severely divergent prompt -> graceful fallback
 	turn3Prompt := []int{1, 2, 0, 1}
 	res3, err := session.PrefillWithCache(turn3Prompt)
 	if err != nil {
@@ -267,7 +251,6 @@ func TestMTPCacheCoexist_MultiTurnCacheRetentionAndDraftRecovery(t *testing.T) {
 		t.Fatal("turn 3 expected cold prefill fallback")
 	}
 
-	// Turn 4: Subsequent query proves draft recovery!
 	turn4Prompt := append(append([]int(nil), turn3Prompt...), 2)
 	res4, err := session.PrefillWithCache(turn4Prompt)
 	if err != nil {
@@ -299,7 +282,6 @@ func TestMTPCacheCoexist_SessionErrorsAndEdgeCases(t *testing.T) {
 		t.Fatalf("failed to create session: %v", err)
 	}
 
-	// Empty prompt error
 	if _, err := session.PrefillWithCache(nil); err != ErrMTPCacheEmptyPrompt {
 		t.Fatalf("expected ErrMTPCacheEmptyPrompt, got %v", err)
 	}
@@ -307,7 +289,6 @@ func TestMTPCacheCoexist_SessionErrorsAndEdgeCases(t *testing.T) {
 		t.Fatalf("expected ErrMTPCacheEmptyPrompt for empty slice, got %v", err)
 	}
 
-	// Invalid checkpoint error
 	if err := session.Rollback(nil); err != ErrMTPCacheInvalidCheckpoint {
 		t.Fatalf("expected ErrMTPCacheInvalidCheckpoint for nil cp, got %v", err)
 	}
@@ -316,7 +297,6 @@ func TestMTPCacheCoexist_SessionErrorsAndEdgeCases(t *testing.T) {
 		t.Fatalf("expected ErrMTPCacheInvalidCheckpoint for unowned cp, got %v", err)
 	}
 
-	// Close session and verify ErrMTPCacheSessionClosed
 	session.Close()
 	if _, err := session.PrefillWithCache([]int{1, 2}); err != ErrMTPCacheSessionClosed {
 		t.Fatalf("expected ErrMTPCacheSessionClosed on prefill, got %v", err)
@@ -331,7 +311,6 @@ func TestMTPCacheCoexist_SessionErrorsAndEdgeCases(t *testing.T) {
 		t.Fatalf("expected ErrMTPCacheSessionClosed on draft, got %v", err)
 	}
 
-	// Multiple close should be safe
 	session.Close()
 }
 
@@ -364,7 +343,6 @@ func TestMTPCache_PromptCacheConcurrentThreadSafety(t *testing.T) {
 		t.Fatal("expected positive prompt cache length after concurrent runs")
 	}
 
-	// Nil cache safety
 	var nilCache *MTPPromptCache
 	if nilCache.Len() != 0 {
 		t.Fatal("nilCache.Len should return 0")

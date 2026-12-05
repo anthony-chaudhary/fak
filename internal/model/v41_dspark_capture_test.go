@@ -14,8 +14,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// This is a synthetic full-four-stream target, never checkpoint/hardware proof.
-// Alias immutable layer-0 weights into three layers; each layer has real Engram.
 func v41DSparkCaptureFixture(t *testing.T) (*Model, V41EngramLayout) {
 	t.Helper()
 	m, layout := v41FullEngramModel(t)
@@ -27,7 +25,6 @@ func v41DSparkCaptureFixture(t *testing.T) (*Model, V41EngramLayout) {
 	draft.TargetLayerIDs = []int{0, 1, 2}
 	meta.DSpark = &draft
 	meta.CompressRatios = make([]int, 6)
-	// This synthetic three-layer target uses window-only attention.
 	meta.KVSourceLayerIDs = nil
 	meta.IndexSourceLayerIDs = nil
 	meta.CandidateSourceLayerID = -1
@@ -71,7 +68,6 @@ func v41DSparkCaptureSession(t *testing.T, m *Model) *Session {
 	return s
 }
 
-// Independent ordered-F32 mean and BF16 RNE; never calls the production mean.
 func v41DSparkCaptureMeanOracle(streams [][]float32) []float32 {
 	out := make([]float32, len(streams[0]))
 	for d := range out {
@@ -261,7 +257,6 @@ func TestV41DSparkCaptureNativePaths(t *testing.T) {
 			if !reflect.DeepEqual(captureV41ForwardSnapshot(s.v41Forward), captureV41ForwardSnapshot(ref.v41Forward)) {
 				t.Fatalf("six-step retained prefix %d differs from serial target", keep)
 			}
-			// Both branches must remain usable after the rejected suffix is drained.
 			got, _, err := m.forwardV41Step(1, s.v41Forward, nil)
 			want, _, refErr := m.forwardV41Step(1, ref.v41Forward, nil)
 			if err != nil || refErr != nil || !reflect.DeepEqual(got, want) {
@@ -271,8 +266,6 @@ func TestV41DSparkCaptureNativePaths(t *testing.T) {
 	})
 }
 
-// Tail capture is the input to future BootstrapCommittedTail, not that missing
-// draft operation itself. This verifies absolute lineage and bounded ownership.
 // fak-test:runtime medium est=12s lane=default
 func TestV41DSparkCaptureTailAndFailure(t *testing.T) {
 	m, _ := v41DSparkCaptureFixture(t)
@@ -454,7 +447,6 @@ func TestV41DSparkCaptureTailAndFailure(t *testing.T) {
 	})
 }
 
-// A cpu-ref STORAGE recorder for the optional contract, not a device kernel.
 type v41DSparkMeanRangeRecorder struct {
 	compute.Backend
 	allow              bool
@@ -478,7 +470,6 @@ func (b *v41DSparkMeanRangeRecorder) V41DSparkMeanRange(input compute.Tensor, fi
 		out.Shape = []int{count, input.Shape[2]}
 		return out, nil
 	}
-	// Direct storage access simulates a device op; never calls the model's Read.
 	in := b.Backend.Read(input)
 	H := input.Shape[2]
 	values := make([]float32, count*H)
@@ -581,8 +572,6 @@ func TestV41DSparkCaptureResidentContract(t *testing.T) {
 			}
 		})
 	}
-	// A quarter-first collapse can stay finite here. The required ordered
-	// unscaled F32 sum overflows and must refuse rather than change arithmetic.
 	huge := math.Float32frombits(0x7f7f0000)
 	if _, err := v41DSparkMeanStreams([][]float32{{huge}, {huge}, {huge}, {huge}}, 1); err == nil {
 		t.Fatal("overflowing mean silently changed to quarter-first arithmetic")

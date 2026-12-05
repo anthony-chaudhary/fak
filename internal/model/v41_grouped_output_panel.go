@@ -22,9 +22,6 @@ type v41GroupedPanelStatus struct {
 	width  int
 }
 
-// v41GroupedOutputPanel contracts a whole prompt's attention outputs in bounded
-// row tiles. Capability refusal happens before activation work; after selection
-// every failure retires the owner and is never replayed by the scalar arm.
 func (s *Session) v41GroupedOutputPanel(layer int, panel []float32, rows, heads, headDim, groups, rank, dim int) ([][]float32, v41DenseProjectionOutcome, error) {
 	return s.v41GroupedOutputPanelOwned(nil, layer, panel, rows, heads, headDim, groups, rank, dim)
 }
@@ -33,10 +30,6 @@ func (s *Session) v41GroupedOutputPanelOwned(owner *v41GroupedOutputCohort, laye
 	return s.v41GroupedOutputPanelInput(owner, layer, panel, nil, rows, heads, headDim, groups, rank, dim)
 }
 
-// v41GroupedOutputPanelRows borrows the forward's fresh inverse-output rows
-// only for this synchronous call. Every row is checked before backend work;
-// each admitted tile copies its group inputs into ordinary owned upload buffers.
-// No whole-prompt flattening or arithmetic change is needed.
 func (s *Session) v41GroupedOutputPanelRows(layer int, panelRows [][]float32, rows, heads, headDim, groups, rank, dim int) ([][]float32, v41DenseProjectionOutcome, error) {
 	return s.v41GroupedOutputPanelInput(nil, layer, nil, panelRows, rows, heads, headDim, groups, rank, dim)
 }
@@ -149,10 +142,6 @@ func (s *Session) v41GroupedOutputPanelInput(owner *v41GroupedOutputCohort, laye
 			return nil, v41GroupedPanelDecline(layer, rows, "tile_weight_b"), nil
 		}
 	}
-	// Widen only after the historical tiles have passed admission. Each larger
-	// chunk must be supported by both weight families and every publication;
-	// older Q2/Q3 modules therefore keep their original 8/4/2/1 path. The
-	// backend owns inner kernel tiling and per-row reduction order.
 	tiles = v41GroupedPanelChunks(rows, func(n int) bool {
 		for _, width := range []int{groupIn, rank, dim, joined} {
 			count, valid := checkedMulInt(n, width)
@@ -209,8 +198,6 @@ func (s *Session) v41GroupedOutputPanelInput(owner *v41GroupedOutputCohort, laye
 	return result, v41ProjectionHandled, nil
 }
 
-// Resolve the immutable handle before materializing or validating its payload.
-// Both session hits and model-owned borrowed hits have already staged these bytes.
 func (s *Session) v41GroupedPanelWeight(key string, source v41GroupedWeight, offset, out, in int) (weight compute.Tensor, err error) {
 	var payload error
 	var recovered any
@@ -220,9 +207,6 @@ func (s *Session) v41GroupedPanelWeight(key string, source v41GroupedWeight, off
 		weight = s.cachedImmutableWeight(key, key, func() compute.Tensor {
 			host, cause := source.host(offset, out, in)
 			if cause != nil {
-				// The staging callback cannot return an error. Unwind its cache
-				// lock without publishing a failed handle, then return the original
-				// error to the selected-call boundary. Backend panics pass through.
 				payload = cause
 				panic(&payload)
 			}
@@ -234,8 +218,6 @@ func (s *Session) v41GroupedPanelWeight(key string, source v41GroupedWeight, off
 		if recovered == &payload {
 			return compute.Tensor{}, payload
 		}
-		// Only the private error sentinel is converted. A legacy nil panic
-		// must reach the selected boundary; Goexit never returns from capture.
 		panic(recovered)
 	}
 	return weight, nil
@@ -270,9 +252,6 @@ func v41GroupedPanelWeightSupports(be compute.Backend, w compute.Tensor, rows in
 		op, ok := be.(compute.V41Q3KTokenPanelBackend)
 		return ok && op.SupportsV41Q3KTokenPanel(w, rows)
 	case compute.F32:
-		// The row-log device backend's F32 kernel assigns one workgroup per
-		// token; P changes its grid, not the per-row serial reduction. Other
-		// quantized GEMMs stay bounded until their wider dispatch is qualified.
 		return true
 	default:
 		return rows <= 8
@@ -329,8 +308,6 @@ func (s *Session) v41GroupedOutputTile(owner *v41GroupedOutputCohort, rows compu
 		p := primary
 		present := bodyReturned && primaryPresent
 		if owner != nil {
-			// Selected cohort cleanup drains each owned resource once. Preserve the
-			// original arithmetic/transport failure if a later release also panics.
 			var cleanup any
 			var cleanupPresent bool
 			attempt := func(f func()) {
@@ -565,8 +542,6 @@ func v41GroupedPanelReadRows(deferred compute.V41DeferredStatusBackend, panelRea
 	return v41GroupedPanelHostRows(values, count, dim, packed, independent)
 }
 
-// Independence comes only from the sealed read result after numeric verdicts.
-// Unknown readers retain copies; returning one row never retains sibling rows.
 func v41GroupedPanelHostRows(values [][]float32, count, dim int, packed, independent bool) ([][]float32, error) {
 	if packed {
 		if len(values) != count {

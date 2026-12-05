@@ -8,16 +8,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// TestTurnLineSplitsPastBudgetNonFire is the diagnostic half of the compaction-solvency work. A
-// bare `compact=none` conflated two OPPOSITE readings — "resident is under the budget line, nothing
-// to shed" (benign) and "resident is already past the line and the burst gate refused anyway"
-// (the pathology). That conflation is precisely how the problem hid: across 3191 real served turns
-// 1622 ran over the line without firing (median 23.4k over, max 97.6k over) and every one of them
-// rendered as an unremarkable `compact=none`, while the same runs reported "14 fired, shed 241349
-// tokens" — which reads as success. The past-budget non-fire must carry its own label.
 func TestTurnLineSplitsPastBudgetNonFire(t *testing.T) {
 	const budget = 96000
-	// resident = prompt + cacheRead + cacheCreate (the same sum compactionBudgetPast folds).
 	for _, tc := range []struct {
 		name                 string
 		prompt, read, create int
@@ -40,17 +32,12 @@ func TestTurnLineSplitsPastBudgetNonFire(t *testing.T) {
 		}
 	}
 
-	// With the lever OFF (budget 0) there is no line to be past, so the label never appears —
-	// a disabled compactor must not manufacture an alarm.
 	off := formatTurnDebugStatsWithBudget("t1", "wire", false, "end_turn", 200000, 100, 0, 0, false, 0, ResetDecision{}, false)
 	if strings.Contains(off, "none-past-budget") {
 		t.Fatalf("budget 0 (lever off) must render a plain compact=none, got: %s", off)
 	}
 }
 
-// TestSolvencyForcedFiresCountedApart proves a forced (deliberately unprofitable) fire is counted
-// as a SUBSET of fired rather than replacing it, so the exit summary can say "x of N fired" and the
-// cache-value ledger never books survival spending as a cache win.
 func TestSolvencyForcedFiresCountedApart(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 	m.observeCompaction(agent.CompactOutcome{Reason: agent.CompactReasonNone, Dropped: 3, ShedTokens: 700}, false)
@@ -73,9 +60,6 @@ func TestSolvencyForcedFiresCountedApart(t *testing.T) {
 	}
 }
 
-// TestSolvencyFloorReachesTheCompactor wires Config → Server → CompactOptions, so the operator flag
-// is provably not inert. Without this the floor could be plumbed everywhere except the one call
-// that consults it and every other test would still pass.
 func TestSolvencyFloorReachesTheCompactor(t *testing.T) {
 	s := newTestServerWithConfig(t, Config{
 		EngineID: "test", Model: "test-model",
@@ -87,7 +71,6 @@ func TestSolvencyFloorReachesTheCompactor(t *testing.T) {
 		t.Fatalf("Config.CompactSolvencyFloorTokens did not reach the server: got %d, want 143000",
 			s.compactSolvencyFloorTokens)
 	}
-	// The default stays disarmed, so every caller that does not opt in keeps pure economics.
 	plain := newTestServerWithConfig(t, Config{EngineID: "test", Model: "test-model", CompactHistoryBudget: 10000})
 	if plain.compactSolvencyFloorTokens != 0 {
 		t.Fatalf("the solvency floor must default to disarmed, got %d", plain.compactSolvencyFloorTokens)

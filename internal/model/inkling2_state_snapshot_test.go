@@ -30,7 +30,6 @@ func TestPrefixSnapshotInkling2StateRoundTrip(t *testing.T) {
 		unparked.PrefillToken(tok, i == len(prompt)-1)
 	}
 
-	// Non-boundary capture (e.g. unaligned prefill_chunk or pos=0) must fail closed.
 	if _, err := unparked.StateSnapshot(Inkling2SnapshotBoundary{
 		Kind:      Inkling2SnapshotBoundaryPrefillChunk,
 		ChunkSize: Inkling2PrefillSnapshotChunk,
@@ -39,7 +38,6 @@ func TestPrefixSnapshotInkling2StateRoundTrip(t *testing.T) {
 		t.Fatalf("unaligned prefill_chunk snapshot err = %v, want ErrInkling2SnapshotBoundary", err)
 	}
 
-	// Capture at turn_end boundary.
 	snap, err := unparked.StateSnapshot(Inkling2SnapshotBoundary{
 		Kind: Inkling2SnapshotBoundaryTurnEnd,
 		Pos:  unparked.Pos(),
@@ -77,7 +75,6 @@ func TestPrefixSnapshotInkling2StateRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Next greedy token (and one follow-up step) must match the unparked host.
 	suffixTok := 4
 	wantTok1 := argmaxTestLogits(unparked.Step(suffixTok))
 	gotTok1 := argmaxTestLogits(restored.Step(suffixTok))
@@ -103,7 +100,6 @@ func TestPrefixSnapshotInkling2StateFailsClosed(t *testing.T) {
 	h.PrefillToken(2, false)
 	h.PrefillToken(5, true)
 
-	// Chunk boundary of 2 is valid at pos=2.
 	snap, err := h.StateSnapshot(Inkling2SnapshotBoundary{
 		Kind:      Inkling2SnapshotBoundaryPrefillChunk,
 		ChunkSize: 2,

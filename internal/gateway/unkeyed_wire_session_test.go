@@ -59,7 +59,6 @@ func unkeyedWirePost(t *testing.T, handler http.Handler, path, body, remote stri
 	return w.Code, w.Header().Get(traceHeader), w.Body.String()
 }
 
-// Existing-API parent witness through both real wire adapters and TCP clients.
 // fak-test:runtime medium est=1s lane=default
 func TestUnkeyedWireConversationContinuity(t *testing.T) {
 	for _, wire := range unkeyedWireFixtures() {
@@ -114,8 +113,6 @@ func TestUnkeyedWireConversationContinuity(t *testing.T) {
 	}
 }
 
-// Generated provenance stays request-local; canonical raw tuples keep fidelity
-// without changing either adapter's parser, auth, or explicit trace policy.
 // fak-test:runtime medium est=1s lane=default
 func TestUnkeyedWireConversationBoundaries(t *testing.T) {
 	for _, wire := range unkeyedWireFixtures() {

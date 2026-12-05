@@ -7,14 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/guideddecode"
 )
 
-// The guided-decode adapter test drives GuidedByteMask over a tiny synthetic token
-// vocabulary (id -> exact decoded bytes). Using a hand-built vocab lets each test
-// state be reached by a single history token whose bytes ARE the desired prefix, so
-// the (elsewhere-tested) real tokenizer is not needed here — the adapter's contract
-// is purely "given TokenBytes + a schema, mask the illegal tokens".
-
-// guidedVocab maps a synthetic token id to the exact bytes it decodes to. The multi-
-// byte "prefix" tokens (P*) exist only to seed a decode state via a 1-token history.
 var guidedVocab = map[int][]byte{
 	0:  []byte("{"),                          // legal first byte at start
 	1:  []byte("x"),                          // illegal first byte at start
@@ -38,15 +30,10 @@ var guidedVocab = map[int][]byte{
 
 const guidedVocabSize = 18
 
-// tokenBytesFrom returns a TokenBytes-shaped closure over the synthetic vocab.
 func tokenBytesFrom(v map[int][]byte) func(int) []byte {
 	return func(id int) []byte { return v[id] }
 }
 
-// legalContinuation is the INDEPENDENT soundness oracle: it replays the byte-level
-// guideddecode FSM over prefix+tb directly (no reference to the adapter's code) and
-// reports whether the whole byte sequence stays on a valid path. The adapter must
-// mask a token iff this returns false — that equivalence is the soundness property.
 func legalContinuation(prefix, tb []byte, schema guideddecode.ToolSchema) bool {
 	if len(tb) == 0 {
 		return false
@@ -81,24 +68,20 @@ func TestGuidedByteMaskAdapter(t *testing.T) {
 		{
 			name:    "start: empty prefix",
 			history: nil,
-			// '{' opens; the full PRE token walks legally to the enum boundary.
-			admit:  []int{0, 2},
-			reject: []int{1, 3, 4, 5, 8, 16},
+			admit:   []int{0, 2},
+			reject:  []int{1, 3, 4, 5, 8, 16},
 		},
 		{
 			name:    "enum boundary: prefix == PRE",
 			history: []int{2}, // {"name":"
-			// first name bytes: 'g' (get/get_weather), 'l' (list); "et"/"ex" don't start a name.
-			admit:  []int{4, 7},
-			reject: []int{1, 5, 6, 8, 9, 12, 16},
+			admit:   []int{4, 7},
+			reject:  []int{1, 5, 6, 8, 9, 12, 16},
 		},
 		{
 			name:    "mid-name: prefix == {\"name\":\"g",
 			history: []int{13}, // {"name":"g
-			// after 'g' only 'e' (get*) is legal. "e" admits; "et" = e then t => "get", legal.
-			// "t" alone diverges (prefix has only 'g', not 'ge'); "ex" = e then x diverges.
-			admit:  []int{5, 6},
-			reject: []int{1, 4, 8, 9, 11, 12, 16},
+			admit:   []int{5, 6},
+			reject:  []int{1, 4, 8, 9, 11, 12, 16},
 		},
 		{
 			name:    "unconstrained: full skeleton consumed",
@@ -109,7 +92,6 @@ func TestGuidedByteMaskAdapter(t *testing.T) {
 		{
 			name:    "dead end: prefix left every envelope",
 			history: []int{17}, // {"name":"z  -> no name starts 'z'
-			// documented no-op: nothing is masked (the adapter declines to zero the whole vector).
 			allFree: true,
 			admit:   []int{0, 1, 4, 8, 15},
 		},
@@ -131,7 +113,6 @@ func TestGuidedByteMaskAdapter(t *testing.T) {
 				}
 			}
 
-			// allFree: assert NO token was masked at all (whole distribution intact).
 			if c.allFree {
 				for id := 0; id < guidedVocabSize; id++ {
 					if isNegInf(logits[id]) {
@@ -140,11 +121,6 @@ func TestGuidedByteMaskAdapter(t *testing.T) {
 				}
 			}
 
-			// Soundness sweep (acceptance #3): for EVERY id, the adapter's verdict must
-			// exactly match the independent byte-level FSM oracle — never mask a legal
-			// continuation (no false reject), always mask an illegal one. On an
-			// unconstrained/dead-end prefix the adapter is a deliberate no-op, so the
-			// oracle-equivalence is only asserted on the CONSTRAINED states.
 			if !c.allFree {
 				prefix := decodePrefixFor(guidedVocab, c.history)
 				for id := 0; id < guidedVocabSize; id++ {
@@ -164,7 +140,6 @@ func TestGuidedByteMaskAdapter(t *testing.T) {
 	}
 }
 
-// decodePrefixFor mirrors the adapter's prefix reconstruction for the oracle.
 func decodePrefixFor(v map[int][]byte, history []int) []byte {
 	var prefix []byte
 	for _, id := range history {
@@ -173,8 +148,6 @@ func decodePrefixFor(v map[int][]byte, history []int) []byte {
 	return prefix
 }
 
-// TestGuidedByteMaskNilSafe pins the identity contracts: a nil receiver, a nil
-// TokenBytes, and an empty-logits call are all no-ops that never panic.
 func TestGuidedByteMaskNilSafe(t *testing.T) {
 	var nilMask *GuidedByteMask
 	nilMask.MaskLogits([]int{1, 2}, make([]float32, 4)) // nil receiver: no panic
@@ -189,10 +162,6 @@ func TestGuidedByteMaskNilSafe(t *testing.T) {
 	}
 }
 
-// TestGuidedByteMaskViaSeam proves the adapter plugs into the existing DecodeConstraint
-// seam as a LogitMask, and stays dormant unless FAK_NATIVE_GUIDED_DECODE=1 — the
-// default-off contract acceptance #4 requires. With the flag off the constraint is
-// inert (Active()==false) even though a real Mask is attached.
 func TestGuidedByteMaskViaSeam(t *testing.T) {
 	var _ LogitMask = (*GuidedByteMask)(nil) // compile-time: implements the seam
 

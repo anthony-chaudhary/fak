@@ -7,9 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41FP4ProjectionBackend composes the existing dense-projection recorder with
-// the candidate's FP4 fake. It keeps the test on the production projection
-// callback while giving a successful FP4 launch an observable device result.
 type v41FP4ProjectionBackend struct {
 	*v41DenseTestBackend
 	fp4  *fakeFP4Backend
@@ -54,9 +51,6 @@ func newV41FP4ProjectionFixture(t *testing.T, native bool) (*Model, *v41FP4Proje
 	return m, be, v41DenseTestSession(t, m, be), shape[0], shape[1]
 }
 
-// TestV41FP4ProjectionBinding exercises the ordinary callback captured by a
-// real Session. It therefore covers weight staging, multi-row admission,
-// selected FP4 output publication, and the ordinary dense fallback boundary.
 // fak-test:runtime fast est=300ms lane=default
 func TestV41FP4ProjectionBinding(t *testing.T) {
 	const rows = 3

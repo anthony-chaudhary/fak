@@ -25,8 +25,6 @@ func defaultGrammarMaskByteTrie() *TokenTrie {
 	return grammarMaskByteTrie
 }
 
-// rejectInvalidResponseFormatCarrier applies the shared ingress validator before
-// dispatch, preserving the closed 422 envelope and deployment cap overrides.
 func rejectInvalidResponseFormatCarrier(w http.ResponseWriter, raw json.RawMessage) bool {
 	maxBytes := jsonSchemaCap(os.Getenv("FAK_GATEWAY_JSON_SCHEMA_MAX_BYTES"), defaultJSONSchemaMaxBytes)
 	maxDepth := jsonSchemaCap(os.Getenv("FAK_GATEWAY_JSON_SCHEMA_MAX_DEPTH"), defaultJSONSchemaMaxDepth)

@@ -49,8 +49,6 @@ func TestMessagesPlannerSampleOptsWireReplayTemperature(t *testing.T) {
 	}
 }
 
-// This recorder witnesses the public Messages handler's selected planner options.
-// Its content callbacks are software controls, not native latency measurements.
 type messagesPerTokenPlanner struct {
 	mu                           sync.Mutex
 	supported                    bool
@@ -96,7 +94,6 @@ func (p *messagesPerTokenPlanner) CompleteStream(_ context.Context, sink agent.S
 }
 
 // fak-test:runtime medium est=1s lane=default
-// Unmeasured estimate. Loopback HTTP/SSE and a scripted planner; no native model.
 func TestAnthropicMessagesNativePerTokenOptionIsLiveOnly(t *testing.T) {
 	t.Setenv("FAK_EP_FANOUT_ADDRS", "")
 	for _, tc := range []struct {

@@ -1,6 +1,3 @@
-// SPDX-License-Identifier: Apache-2.0
-// Unit tests for DFly2 attentive hidden-states correction.
-
 package model
 
 import (
@@ -102,7 +99,6 @@ func TestDFly2AttentiveCorrectionContextAndBlockKeys(t *testing.T) {
 		ctxLatent[i] = float32((i%7)-3) * 0.1
 	}
 
-	// Slot 0 has no context keys (-1) but still reads block key 0; slot 1 reads context key 1 + block keys 0..1.
 	indices := [][]int32{{-1, -1}, {1, -1}}
 	out, alive, err := ApplyDFly2AttentiveCorrection(hidden, embed, []int{3, 4}, ctxLatent, 3, indices, 2, w)
 	if err != nil {
@@ -124,7 +120,6 @@ func TestDFly2AttentiveCorrectionContextAndBlockKeys(t *testing.T) {
 		t.Fatal("expected non-zero correction output with non-zero OProj")
 	}
 
-	// Without block keys, slot 0 with all -1 indices must be inactive and zero.
 	wNoBlock := makeTestAttentiveCorrectionWeights(4, 2, 3, 4, 2, 2, 2, false, false)
 	copy(wNoBlock.OProj, w.OProj)
 	outNoBlock, aliveNoBlock, err := ApplyDFly2AttentiveCorrection(hidden, embed, []int{3, 4}, ctxLatent, 3, indices, 2, wNoBlock)
@@ -154,7 +149,6 @@ func TestDFly2AttentiveCorrectionGatedBlockGate(t *testing.T) {
 	}
 	indices := [][]int32{{-1, -1}, {-1, -1}}
 
-	// With zero-initialized BlockGate and BlockGateBias, gated block read contributes 0.
 	outClosed, _, err := ApplyDFly2AttentiveCorrection(hidden, embed, []int{3, 4}, ctxLatent, 3, indices, 2, w)
 	if err != nil {
 		t.Fatalf("gated closed failed: %v", err)
@@ -165,7 +159,6 @@ func TestDFly2AttentiveCorrectionGatedBlockGate(t *testing.T) {
 		}
 	}
 
-	// Open the gate via BlockGateBias; output must become non-zero.
 	for i := range w.BlockGateBias {
 		w.BlockGateBias[i] = 1.0
 	}

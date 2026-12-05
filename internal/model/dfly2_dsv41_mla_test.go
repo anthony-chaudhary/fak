@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: Apache-2.0
-
 package model
 
 import (
@@ -51,11 +49,9 @@ func TestDFly2DSV41YaRNRoPE(t *testing.T) {
 	if err != nil {
 		t.Fatalf("plain DFly2YaRNInvFreq: %v", err)
 	}
-	// High-frequency pair 0 uses pure extrapolation (matches plain RoPE).
 	if math.Abs(float64(invFreq[0]-plain[0])) > 1e-7 {
 		t.Fatalf("high-freq invFreq[0]=%g != plain[0]=%g", invFreq[0], plain[0])
 	}
-	// Low-frequency pair 31 is interpolated by factor 16.
 	if math.Abs(float64(invFreq[31]-plain[31]/16)) > 1e-9 {
 		t.Fatalf("low-freq invFreq[31]=%g != plain[31]/16=%g", invFreq[31], plain[31]/16)
 	}
@@ -73,14 +69,12 @@ func TestDFly2DSV41YaRNRoPE(t *testing.T) {
 	if err := DFly2ApplyTrailingRoPE(rot, len(positions), heads, headDim, 64, cos, sin, false); err != nil {
 		t.Fatalf("forward RoPE: %v", err)
 	}
-	// Leading 448 channels must be untouched.
 	for r := range positions {
 		for h := 0; h < heads; h++ {
 			base := (r*heads + h) * headDim
 			assertSliceClose(t, "leading_nope", rot[base:base+448], orig[base:base+448], 0)
 		}
 	}
-	// Inverse RoPE must recover original trailing channels.
 	if err := DFly2ApplyTrailingRoPE(rot, len(positions), heads, headDim, 64, cos, sin, true); err != nil {
 		t.Fatalf("inverse RoPE: %v", err)
 	}
@@ -132,7 +126,6 @@ func TestDFly2DSV41Attention(t *testing.T) {
 		t.Fatalf("output len=%d, want %d", len(outFromHidden), 2*cfg.HiddenSize)
 	}
 
-	// KV Share: pre-projected contextLatent must match contextHidden bit-for-bit.
 	ctxLatent, err := attn.ProjectLatent(ctxHidden, ctxPos)
 	if err != nil {
 		t.Fatalf("ProjectLatent: %v", err)
@@ -143,7 +136,6 @@ func TestDFly2DSV41Attention(t *testing.T) {
 	}
 	assertSliceClose(t, "kv_share_parity", outFromLatent, outFromHidden, 0)
 
-	// Sparse indices with -1 padding must produce finite output.
 	sparseIdx := [][]int32{{0, 2, -1, 3, 4}, {1, -1, -1, 3, 4}}
 	outSparse, err := attn.Forward(draftHidden, nil, draftPos, nil, sparseIdx, ctxLatent)
 	if err != nil {
@@ -189,7 +181,6 @@ func TestDFly2GLM53Attention(t *testing.T) {
 		t.Fatalf("Forward: %v", err)
 	}
 
-	// Verify KV Share parity with pre-projected contextLatent.
 	ctxLatent, err := attn.ProjectLatent(ctxHidden, ctxLen)
 	if err != nil {
 		t.Fatalf("ProjectLatent: %v", err)
@@ -200,7 +191,6 @@ func TestDFly2GLM53Attention(t *testing.T) {
 	}
 	assertSliceClose(t, "glm53_kv_share", gotShare, got, 0)
 
-	// Verify absorbed MLA matches expanded-KV attention oracle.
 	draftLatent, err := attn.ProjectLatent(draftHidden, draftLen)
 	if err != nil {
 		t.Fatalf("ProjectLatent(draft): %v", err)

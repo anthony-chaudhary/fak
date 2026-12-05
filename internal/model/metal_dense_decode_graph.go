@@ -2,39 +2,14 @@
 
 package model
 
-// metal_dense_decode_graph.go — the dense whole-token Q4_K Metal decode graph
-// (fak#13599). For a dense PreNorm SwiGLU model (Qwen2.5 / Llama family) on the
-// resident-Q4_K Metal session it encodes the WHOLE token into one ProjectionGraph:
-//
-//	embed → per layer: RMSNorm, q/k/v (+bias), RoPE + device-KV append + ungated
-//	attention, o_proj, residual, RMSNorm, gate/up, SwiGLU, down, residual →
-//	final RMSNorm → LM head → one FinishRead(logits, per-layer KRaw/KPost/V)
-//
-// i.e. exactly one command buffer and one completion wait per token, replacing the
-// per-op GEMV command buffers (q, k, v, o and the fused MLP per layer, plus the head)
-// that blockStep commits. Attention reads a session-owned device KV mirror
-// (denseDecodeGraphState) so no host prefix is uploaded per token.
-//
-// The host KVCache stays authoritative: the token's KRaw/K/V rows are read back in
-// the same terminal pack and appended exactly as blockStep appends them, so Evict,
-// Truncate, Clone and prefix reuse keep working and simply invalidate the mirror.
-// Every failure happens before the host cache is mutated, so the route is fully
-// fail-open: the caller replays the token through blockStep. A dense model has no
-// recurrent state that a failed graph could have advanced.
-
 import (
 	"fmt"
 
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 )
 
-// denseDecodeMaxGraphFailures bounds consecutive post-Begin failures before the route
-// stops trying for the session.
 const denseDecodeMaxGraphFailures = 3
 
-// tryDenseQ4KMetalDecodeGraph runs token id at pos through the dense decode graph and
-// returns its (logit-scaled) logits. ok=false means the token was declined or failed
-// before any host mutation and must run through the blockStep path.
 func (s *Session) tryDenseQ4KMetalDecodeGraph(id, pos int) ([]float32, bool) {
 	if s == nil || s.M == nil || !s.Q4K || !s.MetalQ4K {
 		return nil, false
@@ -52,8 +27,6 @@ func (s *Session) tryDenseQ4KMetalDecodeGraph(id, pos int) ([]float32, bool) {
 	return logits, true
 }
 
-// denseDecodeGraphAdmission is the pre-Begin admission. It returns "" to admit or a
-// decline reason; it mutates nothing but the cached model-readiness verdict.
 func (s *Session) denseDecodeGraphAdmission(st *denseDecodeGraphState, id, pos int) string {
 	if !denseQ4KDecodeGraphEnabled() {
 		return denseDeclineDisabled
@@ -96,9 +69,6 @@ func (s *Session) denseDecodeGraphAdmission(st *denseDecodeGraphState, id, pos i
 	return ""
 }
 
-// denseDecodeGraphArchitectureOK admits exactly the dense PreNorm SwiGLU families whose
-// blockStep full-attention branch the graph reproduces op-for-op: no gate, softcap,
-// sliding window, ALiBi, qk-norm, MoE, recurrent/linear layers, MLA or sparse attention.
 func denseDecodeGraphArchitectureOK(cfg Config) bool {
 	if !q8FastPreNormOK(cfg) || !siluGatedMLP(cfg) || cfg.IsHybrid() || cfg.IsQwen35Hybrid() || cfg.IsMoE() ||
 		cfg.DenseMLP || cfg.QKNorm || cfg.Alibi || cfg.HasQSASparseAttn() || cfg.usesMLAMoELayout() ||
@@ -113,8 +83,6 @@ func denseDecodeGraphArchitectureOK(cfg Config) bool {
 	return true
 }
 
-// denseDecodeGraphGeometryOK mirrors the native attention entry's limits (one 256-lane
-// threadgroup per head, even rotate-half RoPE) and the host RoPE table width.
 func denseDecodeGraphGeometryOK(cfg Config) bool {
 	hd, nH, nKV := cfg.HeadDim, cfg.NumHeads, cfg.NumKVHeads
 	if cfg.NumLayers <= 0 || cfg.HiddenSize <= 0 || cfg.IntermediateSize <= 0 || cfg.VocabSize <= 0 ||
@@ -125,10 +93,6 @@ func denseDecodeGraphGeometryOK(cfg Config) bool {
 	return rotary >= 2 && rotary <= hd && rotary%2 == 0 && len(cachedInvFreq(cfg, 0)) == rotary/2
 }
 
-// denseDecodeGraphModelReady verifies, once per model, that every tensor the graph
-// reads exists in the supported form: plain RMSNorm weights (no LayerNorm bias, no
-// Gemma sandwich norms), no attention sinks, well-shaped optional biases, and every
-// projection resolvable to a resident Metal handle (Q4_K, Q6_K or Q8) before Begin.
 func denseDecodeGraphModelReady(m *Model) string {
 	cfg := m.Cfg
 	H, I := cfg.HiddenSize, cfg.IntermediateSize
@@ -180,10 +144,6 @@ func denseDecodeGraphProjectionNames(l int) []string {
 	}
 }
 
-// resolveDenseQ4KMetalHead resolves the LM head in headResident's order (q4k, k-quant,
-// then q2/q4/q8/GPTQ/f32) and returns a device handle only for the formats the graph
-// can encode with the same weights the host head would read: Q4_K, Q6_K, or Q8. A head
-// headResident would serve from another store (Q2_K, int4, GPTQ, tied f32) declines.
 func resolveDenseQ4KMetalHead(m *Model) (qwen35MetalMTPHead, bool) {
 	if qt := m.q4khead; qt != nil || m.q4kw[m.q4kHeadName()] != nil {
 		name := m.q4kHeadName()
@@ -216,9 +176,6 @@ func resolveDenseQ4KMetalHead(m *Model) (qwen35MetalMTPHead, bool) {
 	return qwen35MetalMTPHead{q8: w}, w != nil
 }
 
-// denseDecodeKVLimitBytes is denseDecodeKVLimit over the live device: its working-set
-// budget, the model's resident weights and every OTHER live device KV mirror (the
-// caller frees its own before asking).
 func denseDecodeKVLimitBytes(m *Model) int64 {
 	total, ok := metalgemm.DeviceMemoryTotal()
 	if !ok {
@@ -227,10 +184,6 @@ func denseDecodeKVLimitBytes(m *Model) int64 {
 	return denseDecodeKVLimit(denseDecodeKVBudgetBytes.Load(), int64(total), m.ResidentReport().TotalResidentBytes, metalgemm.DeviceKVResidentBytes())
 }
 
-// prepare returns a device KV mirror holding exactly the host cache's Len() rows with
-// room for `need` rows, reusing the current mirror when it is still valid (catching up
-// rows appended outside the graph) and otherwise (re)allocating and reseeding it from
-// the host cache. Seeding is one offset-addressed upload per layer and side.
 func (st *denseDecodeGraphState) prepare(s *Session, need int) (*metalgemm.DeviceKV, uint64, string) {
 	c, cfg := s.Cache, s.M.Cfg
 	L, w := cfg.NumLayers, cfg.NumKVHeads*cfg.HeadDim
@@ -251,8 +204,6 @@ func (st *denseDecodeGraphState) prepare(s *Session, need int) (*metalgemm.Devic
 			if capTokens < need {
 				return nil, 0, denseDeclineKVBudget
 			}
-			// Attend-only: the attention reads KPost/V; the host cache keeps KRaw (read
-			// back per token), so a device KRaw side would never be read.
 			kv := metalgemm.NewDeviceKVAttendOnly(L, capTokens, w)
 			if kv == nil {
 				return nil, 0, denseDeclineDeviceKV
@@ -291,9 +242,6 @@ func (st *denseDecodeGraphState) onesFor(n int) []float32 {
 	return st.ones
 }
 
-// denseGraphBias adds a projection bias in place when present (or when required by
-// AttentionBias, which admission already proved present), matching applyProjBias /
-// addBiasIfPresent on the host.
 func denseGraphBias(g *metalgemm.ProjectionGraph, m *Model, r *metalgemm.GraphResult, name string) error {
 	if !m.has(name) {
 		return nil
@@ -301,8 +249,6 @@ func denseGraphBias(g *metalgemm.ProjectionGraph, m *Model, r *metalgemm.GraphRe
 	return g.AddBiasInPlace(r, m.tensor(name))
 }
 
-// runDenseQ4KMetalDecodeGraph encodes, commits and reads back one token. It returns the
-// logits or a decline reason; on a decline the host cache is untouched.
 func (s *Session) runDenseQ4KMetalDecodeGraph(st *denseDecodeGraphState, id int) ([]float32, string) {
 	m, cfg := s.M, s.M.Cfg
 	head, ok := resolveDenseQ4KMetalHead(m)
@@ -333,8 +279,6 @@ func (s *Session) runDenseQ4KMetalDecodeGraph(st *denseDecodeGraphState, id int)
 	}
 	committed := false
 	fail := func(err error) ([]float32, string) {
-		// The graph may have appended row `base` to the device slices; drop the mirror
-		// so the next token reseeds from the (untouched) host cache.
 		st.invalidate()
 		if committed {
 			// A graph that committed and then failed still cost a command buffer.
@@ -441,9 +385,6 @@ func (s *Session) runDenseQ4KMetalDecodeGraph(st *denseDecodeGraphState, id int)
 	if err != nil {
 		return fail(err)
 	}
-	// Host mutation starts here and cannot fail: append the token's KV rows exactly as
-	// blockStep does (KRaw pre-RoPE post-bias, K post-RoPE, V post-bias), then its
-	// position; the mirror already holds row `base` from the graph's device append.
 	for l := 0; l < L; l++ {
 		s.Cache.Kraw[l] = append(s.Cache.Kraw[l], outs[1+3*l]...)
 		s.Cache.K[l] = append(s.Cache.K[l], outs[2+3*l]...)

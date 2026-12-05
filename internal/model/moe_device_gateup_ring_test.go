@@ -9,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/polymodel"
 )
 
-// This recorder executes the real CPU kernels. Freed-weight rejection makes the
-// lifetime witness independent of whether CPU Free happens to poison its buffer.
 type gateUpRingRecorder struct {
 	compute.Backend
 	weights       map[compute.Buffer]int
@@ -323,9 +321,6 @@ func TestExpertGateUpRingLifetime(t *testing.T) {
 	})
 }
 
-// Ref #13815. A peer demand between activation upload and GEMM must not evict
-// a selected down weight. These synchronous interleavings witness ownership,
-// not physical device deallocation or concurrent Session use.
 // fak-test:runtime medium est=7s lane=default
 func TestExpertDownRingLifetime(t *testing.T) {
 	if compute.Default().Name() != "cpu-ref" || compute.Default().Caps().DeviceMemory {
@@ -410,8 +405,6 @@ func TestExpertDownRingLifetime(t *testing.T) {
 					}
 				}
 				b.onActivation = func() {
-					// This occurs outside the subject's staging span. A different
-					// session can therefore make a real shared-ring demand here.
 					b.onActivation = nil
 					observations++
 					wantHolds := 1
@@ -492,8 +485,6 @@ func TestExpertDownRingLifetime(t *testing.T) {
 	})
 }
 
-// expertSeamMultiLayerModel extends the tiny Q4_K expert fixture to `layers` layers of
-// `experts` routed experts each, so a regression of the per-layer growth is visible.
 func expertSeamMultiLayerModel(t *testing.T, hidden, layers, experts int) *Model {
 	t.Helper()
 	m := expertRingTestModel(t, hidden, experts)
@@ -519,14 +510,6 @@ func halRoutedExpertKeys(s *Session) int {
 
 // fak-test:runtime medium est=2s lane=default
 // fak-test:justify Pins ds41-streamed-arm-device-oom-layer33: a ring-less cpu-offload session must not memoize routed experts on the device.
-//
-// TestExpertSeamCPUOffloadNoRingFreesPerCall is the GPU-free witness for the aegis
-// ds41 layer-33 OOM: on a --cpu-offload-experts session with no routed-expert ring
-// (ExpertRingBytes == 0), every gate/up/down stage the V4.1 device seam makes must be
-// freed when the call releases it, so live routed-expert device bytes stay bounded by
-// one in-flight expert regardless of how many (layer, expert) pairs have run. Pre-fix
-// the ring-less fallback memoized each projection in halW with a no-op release, so the
-// recorder's Free counts stayed 0 and halW grew by 3 entries per distinct expert.
 func TestExpertSeamCPUOffloadNoRingFreesPerCall(t *testing.T) {
 	if compute.Default().Name() != "cpu-ref" || compute.Default().Caps().DeviceMemory {
 		t.Fatal("requires the actual cpu-ref backend; recorder is software evidence only")
@@ -549,8 +532,6 @@ func TestExpertSeamCPUOffloadNoRingFreesPerCall(t *testing.T) {
 		return append([]float32(nil), out...)
 	}
 
-	// Historical control: a non-offload, ring-less session keeps the memoized path, so
-	// its outputs are the arithmetic reference and its halW holds every projection.
 	ref, refBackend := gateUpRingSession(m, 0)
 	want := map[[2]int][]float32{}
 	for l := 0; l < L; l++ {
@@ -571,7 +552,6 @@ func TestExpertSeamCPUOffloadNoRingFreesPerCall(t *testing.T) {
 	s.CPUOffloadExperts = true
 	t.Cleanup(s.Close)
 	calls := 0
-	// Two passes: the second revisits every (layer, expert) and must re-upload, not hit a memo.
 	for pass := 0; pass < 2; pass++ {
 		for l := 0; l < L; l++ {
 			for e := 0; e < E; e++ {

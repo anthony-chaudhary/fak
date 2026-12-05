@@ -7,10 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41Q2KParityBackend stands in for Vulkan's two Q2_K kernels: one-row MatMul
-// is the per-token reference, while a Q2_K BatchedMatMul is perturbed by one
-// ulp, as q2k_matmul's sequential order differs from q2k_matvec (Ref #12640).
-// The optional token panel reproduces the per-row MatMul bits.
 type v41Q2KParityBackend struct {
 	*v41DenseTestBackend
 	tile                  bool
@@ -48,15 +44,10 @@ func (b *v41Q2KParityBackend) V41Q2KTokenPanel(w, x compute.Tensor, rows int) (c
 	return compute.NewF32(b.Backend, []int{rows * out}, values), nil
 }
 
-// v41Q2KParityNoTile hides the token-panel interface entirely.
 type v41Q2KParityNoTile struct{ *v41Q2KParityBackend }
 
 func (v41Q2KParityNoTile) SupportsV41Q2KTokenPanel() {}
 
-// A multi-row attn.wkv Q2_K panel must equal the per-token projection bit for
-// bit, via the token panel when admitted and per-row MatMul otherwise, and must
-// never reach the Q2_K BatchedMatMul whose order differs (Ref #12640). wq_a
-// stays on BatchedMatMul: its goldens are pinned on that order.
 // fak-test:runtime fast est=300ms lane=default
 func TestV41Q2KTokenParityKVPanelMatchesPerToken(t *testing.T) {
 	for _, tc := range []struct {

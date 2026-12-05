@@ -7,16 +7,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// ggufReadAheadRange is an optional mapped-reader capability. It starts an OS
-// payload readahead hint without a host buffer or a Go worker. A nil error
-// reports an accepted hint only; demand staging still owns the actual read.
 type ggufReadAheadRange interface {
 	ReadAheadRange(off, size int64) error
 }
 
-// ExpertCheckpointReadaheadStats separates optional OS advice from completed
-// checkpoint reads. Bytes counts payload spans for accepted hints, excluding
-// page-boundary rounding; it is not physical I/O or resident-byte accounting.
 type ExpertCheckpointReadaheadStats struct {
 	Hints       int    `json:"hints"`
 	Bytes       int64  `json:"bytes"`
@@ -25,9 +19,6 @@ type ExpertCheckpointReadaheadStats struct {
 	LastError   string `json:"last_error,omitempty"`
 }
 
-// readAhead advises the same indexed source the borrowed demand path
-// will read. Advice failures are recorded, but cannot fail otherwise valid
-// inference; the later read and upload retain their ordinary error behavior.
 func (t *ExpertCheckpointTier) readAhead(name string) {
 	if t == nil {
 		return
@@ -88,10 +79,6 @@ type expertReadAheadSpan struct {
 	name     string
 }
 
-// readAheadCoalesced adapts llama.cpp's sorted range union to indexed checkpoint
-// payloads. Unlike page-rounded address merging, it never bridges a payload hole.
-// The existing reader owns page alignment and EOF clamping. Advice is synchronous;
-// no payload buffer, cache residency, worker, or model lifetime is created here.
 func (t *ExpertCheckpointTier) readAheadCoalesced(names []string) {
 	if t == nil || !expertMappedReadaheadQualification || len(names) == 0 {
 		return
@@ -149,8 +136,6 @@ func (t *ExpertCheckpointTier) readAheadCoalesced(names []string) {
 			t.readahead.Failures++
 			t.readahead.LastError = fmt.Sprintf("%s: readahead offset %d size %d: %v", span.name, span.off, size, err)
 		} else {
-			// Hints counts accepted calls; Bytes is the selected payload union,
-			// not page-rounded bytes, physical I/O, or proof of residency.
 			t.readahead.Hints++
 			t.readahead.Bytes += size
 		}

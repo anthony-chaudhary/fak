@@ -29,8 +29,6 @@ func TestHistQuantile(t *testing.T) {
 			wantOK: false,
 		},
 		{
-			// The source's docstring example:
-			// buckets = {"0.1": 20, "0.5": 60, "1.0": 90, "+Inf": 100}
 			name: "docstring_example",
 			buckets: []HistogramBucket{
 				{Bound: 0.1, Count: 20},
@@ -52,8 +50,6 @@ func TestHistQuantile(t *testing.T) {
 			},
 		},
 		{
-			// Power-of-two bounds: every intermediate value is exactly
-			// representable in binary64, so the results are clean.
 			name: "powers_of_two",
 			buckets: []HistogramBucket{
 				{Bound: 0.25, Count: 10},
@@ -75,8 +71,6 @@ func TestHistQuantile(t *testing.T) {
 			},
 		},
 		{
-			// No +Inf bucket: total count comes from the last finite bucket
-			// (90), mirroring bucket_cumulative[sorted_keys[-1]].
 			name: "no_inf_bucket",
 			buckets: []HistogramBucket{
 				{Bound: 0.1, Count: 20},
@@ -97,7 +91,6 @@ func TestHistQuantile(t *testing.T) {
 			},
 		},
 		{
-			// All observations in one finite bucket: pure linear sweep.
 			name: "single_bucket",
 			buckets: []HistogramBucket{
 				{Bound: 1.0, Count: 100},

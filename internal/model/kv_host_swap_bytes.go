@@ -5,11 +5,6 @@ import (
 	"fmt"
 )
 
-// KVCacheHostSwapBytes returns the exact serialized extent of the scheduler's
-// dense or Qwen hybrid host-swap route, before allocating pages or a blob.
-// It is not an RSS estimate: resident KV, temporary pages, logits, Go headers
-// and allocator rounding are separate. The caller must hold exclusive cache
-// ownership until serialization completes and verify the returned blob extent.
 func KVCacheHostSwapBytes(c *KVCache, blockTokens int) (int, error) {
 	if c == nil || blockTokens <= 0 {
 		return 0, fmt.Errorf("model: host swap size requires a cache and positive block size")
@@ -45,8 +40,6 @@ func KVCacheHostSwapBytes(c *KVCache, blockTokens int) (int, error) {
 	if c.cfg.usesMLAMoELayout() || c.cfg.isMiniMaxSparseAttn() {
 		return 0, fmt.Errorf("model: KVCacheToPaged supports dense softmax KV only")
 	}
-	// Use the same raw-pool geometry and checked size primitive as the
-	// production snapshot/serializer. No pool blocks are allocated here.
 	pool := NewPagedKVPoolWithRaw(c.cfg, blockTokens)
 	rows, ok := qwenSwapSizeProduct(c.Len(), pool.stride)
 	if !ok || pool.nLayers != c.cfg.NumLayers || pool.stride != c.kvStride() ||

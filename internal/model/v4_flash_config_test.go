@@ -68,10 +68,6 @@ func TestDeepSeekV4FlashRejectsMixedFlashAndProTuples(t *testing.T) {
 }
 
 func TestDeepSeekV4RejectsUndeclaredContextWindow(t *testing.T) {
-	// The declared position limit is the window the native planner enforces. A
-	// config that drops it makes InKernelPlanner.ContextWindow() return 0, which
-	// turns refuseContextLength into a no-op: the engine would accept an
-	// arbitrarily long request it cannot represent instead of refusing it.
 	tests := []struct {
 		name   string
 		window int

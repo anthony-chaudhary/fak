@@ -1,16 +1,5 @@
 package model
 
-// kimik31_forward_test.go - the L8 composite-dispatch witness for ticket
-// 1611-kimi-k31 / issue #14363. It pins the two halves the keystone asks for:
-//
-//  1. ClassifyForwardPath on a kimi_k31 config returns the K3.1 forward-path
-//     class (ForwardKimiK31) - never the generic attnSeq fall-through that
-//     would panic on the KDA/DSA weight set (there is no self_attn.q_proj), and
-//     never the qwen35 GDN path (K3.1 shares no layer_types token with it).
-//  2. A small-tensor forward smoke through the KDA/DSA/trio composition on
-//     synthetic weights produces FINITE logits and advances the per-layer
-//     recurrent/cell state.
-//
 // fak-test:runtime fast est=40ms lane=default
 
 import (
@@ -19,9 +8,6 @@ import (
 	"testing"
 )
 
-// TestKimiK31ClassifiesToForwardPath is the #14363 keystone witness: the
-// published 93-layer K3.1 config classifies to ForwardKimiK31 (the L8 path),
-// distinct from both the attnSeq default and the qwen35 GDN hybrid.
 func TestKimiK31ClassifiesToForwardPath(t *testing.T) {
 	var cfg Config
 	if err := json.Unmarshal([]byte(kimiK31ConfigFixture(93)), &cfg); err != nil {
@@ -45,10 +31,6 @@ func TestKimiK31ClassifiesToForwardPath(t *testing.T) {
 	}
 }
 
-// TestKimiK31ClassifyHonorsLayerKind pins that the classifier's answer and the
-// composite's per-layer dispatch read the SAME predicates (IsKimiK31KDALayer /
-// IsKimiK31DSALayer): a config the classifier names ForwardKimiK31 has a
-// kda/dsa token on every layer the composite will run.
 func TestKimiK31ClassifyHonorsLayerKind(t *testing.T) {
 	cfg := tinyKimiK31CompositeConfig()
 	if got, err := ClassifyForwardPath(cfg, nil); err != nil || got != ForwardKimiK31 {
@@ -61,10 +43,6 @@ func TestKimiK31ClassifyHonorsLayerKind(t *testing.T) {
 	}
 }
 
-// TestKimiK31ForwardSmokeFiniteLogits is the #14363 small-tensor forward smoke:
-// two KDA layers + one Gated-DSA layer run end to end on synthetic weights and
-// produce finite logits through a synthetic lm_head, with the DSA cell cache and
-// the KDA recurrent state advancing across the sequence.
 func TestKimiK31ForwardSmokeFiniteLogits(t *testing.T) {
 	cfg := tinyKimiK31CompositeConfig()
 	p := tinyKimiK31CompositeParams(cfg)
@@ -88,7 +66,6 @@ func TestKimiK31ForwardSmokeFiniteLogits(t *testing.T) {
 		t.Fatalf("ForwardKimiK31 produced a non-finite hidden value")
 	}
 
-	// Synthetic lm_head (vocab x hidden): the "finite logits" half of the witness.
 	vocab := 5
 	head := make([]float32, vocab*p.Hidden)
 	for i := range head {
@@ -101,8 +78,6 @@ func TestKimiK31ForwardSmokeFiniteLogits(t *testing.T) {
 		}
 	}
 
-	// State advanced: the DSA layer cached T cells; each KDA layer's recurrence
-	// moved off zero.
 	dsaLayer := cfg.NumLayers - 1
 	if st.DSA[dsaLayer].Len() != T {
 		t.Fatalf("DSA layer %d cached %d cells, want %d", dsaLayer, st.DSA[dsaLayer].Len(), T)
@@ -122,9 +97,6 @@ func TestKimiK31ForwardSmokeFiniteLogits(t *testing.T) {
 	}
 }
 
-// TestKimiK31ForwardDecodeMatchesPrefill pins that a stepwise decode of the
-// same ids reproduces the sequence forward bit-for-bit (the same state threading
-// the decode loop uses).
 func TestKimiK31ForwardDecodeMatchesPrefill(t *testing.T) {
 	cfg := tinyKimiK31CompositeConfig()
 	p := tinyKimiK31CompositeParams(cfg)
@@ -158,10 +130,6 @@ func TestKimiK31ForwardDecodeMatchesPrefill(t *testing.T) {
 	}
 }
 
-// TestKimiK31ForwardStateRefusesMissingParams proves the composite stays
-// fail-closed: a layer the config marks KDA/DSA with no oracle params, and a
-// config whose layer carries no kda/dsa token, both refuse rather than running a
-// wrong oracle.
 func TestKimiK31ForwardStateRefusesMissingParams(t *testing.T) {
 	cfg := tinyKimiK31CompositeConfig()
 
@@ -183,8 +151,6 @@ func TestKimiK31ForwardStateRefusesMissingParams(t *testing.T) {
 	})
 }
 
-// tinyKimiK31CompositeConfig is a minimal K3.1 stack: two KDA layers then one
-// Gated-DSA layer, hidden 4 - the layer-kind mix the composite dispatches on.
 func tinyKimiK31CompositeConfig() Config {
 	return Config{
 		ModelType:  "kimi_k31",
@@ -195,8 +161,6 @@ func tinyKimiK31CompositeConfig() Config {
 	}
 }
 
-// tinyKimiK31CompositeParams builds synthetic oracle params matching the tiny
-// config's geometry (hidden 4; KDA 2 heads x 2 dims, conv 2; DSA hidden 4).
 func tinyKimiK31CompositeParams(cfg Config) *KimiK31ForwardParams {
 	rng := rand.New(rand.NewSource(3))
 	pick := func(n int) []float32 {

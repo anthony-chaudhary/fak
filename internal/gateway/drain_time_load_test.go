@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// TestExpectedDrainTimeEqualInFlightHigherThroughputWins pins the core axis: at
-// equal in-flight work, the higher-throughput worker drains sooner and is
-// preferred.
 func TestExpectedDrainTimeEqualInFlightHigherThroughputWins(t *testing.T) {
 	fast := DrainLoad{InFlight: 10, Throughput: 10} // drains in 1.0s
 	slow := DrainLoad{InFlight: 10, Throughput: 5}  // drains in 2.0s
@@ -26,9 +23,6 @@ func TestExpectedDrainTimeEqualInFlightHigherThroughputWins(t *testing.T) {
 	}
 }
 
-// TestExpectedDrainTimeEqualThroughputMoreInFlightLoses pins monotonicity in
-// load: at equal throughput, more in-flight work drains later and is not
-// preferred.
 func TestExpectedDrainTimeEqualThroughputMoreInFlightLoses(t *testing.T) {
 	light := DrainLoad{InFlight: 4, Throughput: 2} // 2.0s
 	heavy := DrainLoad{InFlight: 8, Throughput: 2} // 4.0s
@@ -42,9 +36,6 @@ func TestExpectedDrainTimeEqualThroughputMoreInFlightLoses(t *testing.T) {
 	}
 }
 
-// TestFasterWorkerWithMoreInFlightStillWins is the whole point of the term: a
-// worker with MORE in-flight work can still be the better pick when it is fast
-// enough to drain sooner than a lighter but slower peer.
 func TestFasterWorkerWithMoreInFlightStillWins(t *testing.T) {
 	fastBusy := DrainLoad{InFlight: 30, Throughput: 30} // 1.0s, more in-flight
 	slowIdle := DrainLoad{InFlight: 5, Throughput: 2}   // 2.5s, less in-flight
@@ -56,15 +47,11 @@ func TestFasterWorkerWithMoreInFlightStillWins(t *testing.T) {
 	if !PreferByExpectedDrain(fastBusy, slowIdle) {
 		t.Fatalf("faster worker with more in-flight should still be preferred")
 	}
-	// A raw least-loaded comparison would (wrongly) pick slowIdle; the drain-time
-	// score must rank fastBusy above it.
 	if !(DrainPreferenceScore(fastBusy) > DrainPreferenceScore(slowIdle)) {
 		t.Fatalf("drain score should rank the faster busy worker above the slow idle one")
 	}
 }
 
-// TestZeroInFlightIsZeroDrain pins the idle case: no in-flight work drains in
-// zero time regardless of speed, so an idle worker is maximally preferred.
 func TestZeroInFlightIsZeroDrain(t *testing.T) {
 	idle := DrainLoad{InFlight: 0, Throughput: 3}
 	busy := DrainLoad{InFlight: 1, Throughput: 3}
@@ -78,16 +65,12 @@ func TestZeroInFlightIsZeroDrain(t *testing.T) {
 	if got := DrainPreferenceScore(idle); got != 1.0 {
 		t.Fatalf("idle drain score = %v, want 1.0 (max)", got)
 	}
-	// Idle even when throughput is unknown: nothing to drain.
 	idleUnknown := DrainLoad{InFlight: 0, Throughput: 0}
 	if got := ExpectedDrainTime(idleUnknown); got != 0 {
 		t.Fatalf("idle worker with unknown rate drain = %v, want 0", got)
 	}
 }
 
-// TestNonPositiveThroughputFailsClosed pins the divide-by-zero guard: a zero or
-// negative (or non-finite) throughput on a loaded worker makes it infinitely
-// slow and never preferred — never a NaN/panic.
 func TestNonPositiveThroughputFailsClosed(t *testing.T) {
 	loaded := DrainLoad{InFlight: 5, Throughput: 1} // finite 5.0s
 	for _, bad := range []DrainLoad{
@@ -112,10 +95,6 @@ func TestNonPositiveThroughputFailsClosed(t *testing.T) {
 	}
 }
 
-// TestExpectedDrainTiesAreNotStrictPreference keeps the comparison a clean
-// less-than: equal drain times (and two infinitely slow workers) never flip a
-// strict preference, so a caller can break ties on a lower-order axis and a
-// stalled fleet does not flap.
 func TestExpectedDrainTiesAreNotStrictPreference(t *testing.T) {
 	a := DrainLoad{InFlight: 6, Throughput: 3} // 2.0s
 	b := DrainLoad{InFlight: 4, Throughput: 2} // 2.0s

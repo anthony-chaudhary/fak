@@ -11,29 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// prefix_reuse_attribution.go — one cache scope for every planner path, plus the
-// served-path attribution of in-kernel prefix reuse to the agent conversation that paid for
-// it.
-//
-// Scope: subagents launched by a third-party harness (Claude Code, Pi, OpenCode, Codex)
-// share their parent's system prompt, tool catalog, and repo context. Those prefixes can
-// only be reused when every turn from one principal lands in ONE radix namespace. Binding
-// the prefix-cache identity in buffered complete() alone split an authenticated principal
-// across two namespaces (streamed turns stayed in the legacy unscoped namespace), so the
-// streamed coordinator and its buffered subagents never shared. plannerTurnContext is the
-// single binding every planner call site uses.
-//
-// Attribution: the planner reports per-turn prompt and matched-prefix tokens on the
-// Completion (in-kernel turns only). The gateway splits each turn's matched tokens into
-// what this conversation could have cached itself (bounded by its own earlier
-// prompt+completion length) and the remainder, which another conversation — a sibling
-// subagent or another session — prefilled. The cross part also feeds the cross-agent
-// reuse ledger keyed on the harness launch session (X-Fak-Session-Id, else X-Trace-Id).
-// Only hashes and integer counts are retained; no prompt text crosses.
-//
-// Hot path: observation is a hash computed outside any lock plus an O(1) map update under
-// one short mutex. No I/O, no channel, no allocation proportional to the transcript.
-
 // inKernelProducer is the cachemeta producer the in-kernel planner stamps on its Completion.
 const inKernelProducer = "fak-inkernel"
 
@@ -85,13 +62,6 @@ func prefixReuseSessionFromContext(ctx context.Context) string {
 	return s
 }
 
-// plannerTurnContext is the ONE binding applied before every planner call — buffered
-// Complete and every streaming CompleteStream. It binds the authenticated principal to the
-// in-kernel prefix-cache identity at tenant scope (agent left empty so sibling agents of
-// one principal share prefixes), carries the harness session id for attribution, and binds
-// the Context Epoch tag last so an epoch turn-over restamps the cache namespace for every
-// planner path at once. r may be nil when the caller's ctx already descends from
-// beginServedRequest.
 func plannerTurnContext(ctx context.Context, r *http.Request, messages []agent.Message, epoch *ContextEpochGate) context.Context {
 	if principal := principalFromContext(ctx); principal != "" {
 		ctx = agent.WithPrefixCacheIdentity(ctx, principal, "")
@@ -131,9 +101,6 @@ type prefixReuseAttribution struct {
 
 var prefixReuseSeed = maphash.MakeSeed()
 
-// conversationKey identifies an agent conversation by its stable head: the leading system
-// messages plus the first non-system message, scoped by principal. A subagent differs from
-// its coordinator in that head while sharing the cached system/tool prefix.
 func conversationKey(principal string, messages []agent.Message) uint64 {
 	var h maphash.Hash
 	h.SetSeed(prefixReuseSeed)
@@ -156,9 +123,6 @@ func (a *prefixReuseAttribution) observe(session string, conv uint64, promptToke
 	return a.observeTurn(session, conv, promptTokens, matchedTokens, completionTokens, true)
 }
 
-// observeTurn with reported=false counts an upstream that stated no cached count at all:
-// the turn is unknown, never a cold miss, but its footprint still bounds later same-session
-// attribution because the prefill happened.
 func (a *prefixReuseAttribution) observeTurn(session string, conv uint64, promptTokens, matchedTokens, completionTokens int, reported bool) prefixReuseOrigin {
 	if promptTokens <= 0 {
 		return prefixReuseCold
@@ -270,9 +234,6 @@ func (a *prefixReuseAttribution) snapshot() prefixReuseSnapshot {
 	return snap
 }
 
-// observePrefixReuseTurn is the served-path hook every planner call site runs after a
-// successful turn. In-kernel turns and self-hosted proxy turns (llama-server) are observed;
-// vendor passthrough carries no local prefix reuse and is skipped.
 func (s *Server) observePrefixReuseTurn(ctx context.Context, messages []agent.Message, comp *agent.Completion) {
 	if s == nil || comp == nil {
 		return
@@ -285,11 +246,6 @@ func (s *Server) observePrefixReuseTurn(ctx context.Context, messages []agent.Me
 	s.prefixReuse.observeTurn(prefixReuseSessionFromContext(ctx), conv, comp.Usage.ContextWindowTokens(), matched, comp.Usage.CompletionTokens, reported)
 }
 
-// prefixReuseMatched resolves one turn's reused prompt tokens. A proxied llama-server turn
-// reports through usage cached_tokens or, on builds that omit it, timings.cache_n; Anthropic
-// /v1/messages turns report through usage cache_read_input_tokens (and
-// cache_creation_input_tokens on cold cache writes). When none is present the count is
-// unknown rather than zero.
 func (s *Server) prefixReuseMatched(ctx context.Context, comp *agent.Completion) (matched int, reported, observed bool) {
 	inKernel := comp.ProviderCache != nil && comp.ProviderCache.Derivation.Producer == inKernelProducer
 	if !inKernel && comp.Timings == nil && s.chatServingLocality(ctx, comp.Model) != localitySelfHosted {
@@ -307,8 +263,6 @@ func (s *Server) prefixReuseMatched(ctx context.Context, comp *agent.Completion)
 	return matched, reported || inKernel, true
 }
 
-// writePrefixReuseAttributionMetrics renders the same-session vs cross-session split of
-// in-kernel prefix reuse and the cross-agent ledger rollup.
 func (s *Server) writePrefixReuseAttributionMetrics(b *strings.Builder) {
 	snap := s.prefixReuse.snapshot()
 	writeHelpType(b, "fak_gateway_kv_prefix_reused_tokens_by_origin_total",

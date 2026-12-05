@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// linearAttnStepAllocatingReference freezes the pre-reuse implementation at
-// independent of linearDecodeScratch so poison/reuse parity is non-circular.
 func (s *Session) linearAttnStepAllocatingReference(l int, xn []float32, mat matKernel) []float32 {
 	dispatchWorkers := currentWorkerCount()
 	m, cfg := s.M, s.M.Cfg
@@ -32,9 +30,6 @@ func (s *Session) linearAttnStepAllocatingReference(l int, xn []float32, mat mat
 
 	t := s.phaseStart()
 	xp := mat.prep(xn)
-	// The four GDN in_proj weights all read the same normed input xp — group them so the
-	// resident-Q4_K Metal kernel issues the q4_k-resident members (qkv, z) in a single command
-	// buffer (the per-token decode lever, #67); the tiny b/a fall back per-call.
 	in4 := mulGroup(mat, []string{
 		p("linear_attn.in_proj_qkv.weight"), p("linear_attn.in_proj_z.weight"),
 		p("linear_attn.in_proj_b.weight"), p("linear_attn.in_proj_a.weight"),
@@ -98,13 +93,6 @@ func (s *Session) linearAttnStepAllocatingReference(l int, xn []float32, mat mat
 	s.phaseEnd("qwen35_linear_step_qk_norm", t)
 	s.tapOp(l, "qk_norm", qNorm)
 	t = s.phaseStart()
-	// Each value head's Gated-DeltaNet update is self-contained — it reads the shared (now
-	// read-only) qNorm/kNorm and v, mutates only its OWN recurrent state lst.recurrent[h], and
-	// writes the disjoint core[h*vHd:(h+1)*vHd]. The kvmem/delta scratch is the only shared
-	// hazard, so each worker takes its own. The arithmetic per head is identical to the serial
-	// loop, so the result is BIT-IDENTICAL regardless of worker count (pinned by the bit-exact
-	// hybrid split-prefill/decode witness in qwen35_test.go) — this just spreads the nV
-	// independent heads across cores, the per-token decode lever for the 75%-of-layers GDN scan.
 	headStep := func(h int, kvmem, delta []float32) {
 		kh := h / repeat
 		qn := qNorm[kh*kHd : (kh+1)*kHd]
@@ -200,8 +188,6 @@ func TestQwen35DecodeScratchReuse(t *testing.T) {
 						ref := want.linearAttnStepAllocatingReference(l, input, f32Kernel{m})
 						assertFloat32BitsEqual(t, "output", out, ref)
 						assertLinearDecodeState(t, got, want)
-						// An independent session must not share workspace, and later calls must
-						// not mutate a previously returned projection output.
 						other.linearAttnStep(l, input, f32Kernel{m})
 						otherWant.linearAttnStepAllocatingReference(l, input, f32Kernel{m})
 						assertLinearDecodeState(t, other, otherWant)
@@ -256,9 +242,6 @@ func TestQwen35DecodeScratchReuse(t *testing.T) {
 	})
 }
 
-// BenchmarkQwen38LinearDecodeScratch exercises the complete production mixer,
-// including projections, at Qwen3.8 GDN head geometry with a synthetic H=32 model.
-// It is a CPU component fixture, not a full-checkpoint throughput claim.
 func BenchmarkQwen38LinearDecodeScratch(b *testing.B) {
 	cfg := qwen35HybridTestCfg()
 	cfg.LinearKeyHeadDim, cfg.LinearValueHeadDim = 128, 128

@@ -18,16 +18,11 @@ const nvidiaDriverMarker = "/proc/driver/nvidia"
 
 const memInfoKilobyte = int64(1024)
 
-// memInfoReader supplies the kernel memory report text. Tests inject a fixed
-// reader so the probe never depends on a real /proc/meminfo existing.
 var memInfoReader = func() (string, error) {
 	data, err := os.ReadFile(memInfoPath)
 	return string(data), err
 }
 
-// ParseMemAvailable extracts MemAvailable from /proc/meminfo text in bytes.
-// ok is false when the field is absent or unparseable, including values that
-// do not fit int64 after the kB-to-bytes conversion.
 func ParseMemAvailable(text string) (int64, bool) {
 	for _, line := range strings.Split(text, "\n") {
 		kv := strings.SplitN(line, ":", 2)
@@ -50,8 +45,6 @@ func ParseMemAvailable(text string) (int64, bool) {
 	return 0, false
 }
 
-// ProbeMemAvailable returns the kernel MemAvailable in bytes through the
-// active reader. ok is false when the report is unreadable or unparsable.
 func ProbeMemAvailable() (int64, bool) {
 	text, err := memInfoReader()
 	if err != nil {
@@ -60,13 +53,8 @@ func ProbeMemAvailable() (int64, bool) {
 	return ParseMemAvailable(text)
 }
 
-// integratedDetector decides whether the active compute device is
-// integrated/UMA. Tests replace it to pin either side of the gate.
 var integratedDetector = detectIntegratedDevice
 
-// IsIntegratedDevice reports whether the active compute device is
-// integrated/UMA (shares one DRAM aperture with the CPU, e.g. a Strix Halo
-// iGPU or DGX Spark). It is consulted at KV pool init only.
 func IsIntegratedDevice() bool {
 	d := integratedDetector
 	if d == nil {
@@ -92,10 +80,6 @@ func detectIntegratedDevice() bool {
 	return err == nil
 }
 
-// EffectiveFreeForIntegratedDevice is the pure sizing formula for an
-// integrated/UMA device: max(cudaFree, min(memAvailable, total)). It never
-// lowers the raw device probe and, whenever cudaFree <= total (which holds
-// for any real device), never exceeds the total aperture.
 func EffectiveFreeForIntegratedDevice(cudaFree, memAvailable, total int64) int64 {
 	candidate := memAvailable
 	if candidate > total {
@@ -107,13 +91,6 @@ func EffectiveFreeForIntegratedDevice(cudaFree, memAvailable, total int64) int64
 	return candidate
 }
 
-// FitIntegratedKVPool applies the integrated-device sizing rule at KV pool
-// init. When the active device is integrated/UMA it probes the kernel
-// MemAvailable, computes the effective free estimate, and fits the pool via
-// FitPoolToAvailableMemory; when the kernel fact is unavailable the raw
-// device probe alone drives the fit. On any other device it leaves the pool
-// untouched and never consults the kernel probe. It returns the pool's
-// effective token ceiling after the call.
 func FitIntegratedKVPool(p *SharedTokenPool, cudaFree int64) int {
 	if p == nil {
 		return 0

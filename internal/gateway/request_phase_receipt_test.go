@@ -19,9 +19,6 @@ import (
 
 var phaseTestDispatches, phaseTestSubmitWait atomic.Uint64
 
-// phasePlanner stands in for a native turn with known engine phases: 8 ms
-// prefill and 9 ms decode reported on the planner clock, inside ~20 ms of real
-// work, and a decode window whose device submit-wait (kernel) is 2 ms.
 type phasePlanner struct{}
 
 func (phasePlanner) Model() string { return "phase-model" }
@@ -167,8 +164,7 @@ func TestRequestPhaseReceiptBooksAdmissionModelLoadAndOutput(t *testing.T) {
 		began:     began,
 		admitted:  began.Add(5 * time.Millisecond),
 		engineEnd: began.Add(30 * time.Millisecond),
-		// The boot load finished 3 ms after arrival: the request waited on it.
-		load: modelLoadLifecycle{LoadID: "l1", RecordedUnixMS: began.Add(3 * time.Millisecond).UnixMilli(), LoadSeconds: 0.010},
+		load:      modelLoadLifecycle{LoadID: "l1", RecordedUnixMS: began.Add(3 * time.Millisecond).UnixMilli(), LoadSeconds: 0.010},
 	}
 	env, ok := buildRequestPhaseReceipt(rec, nativeperf.PhaseReceipt{}, false, marks)
 	if !ok {
@@ -197,9 +193,6 @@ func TestRequestPhaseReceiptBooksAdmissionModelLoadAndOutput(t *testing.T) {
 		t.Fatalf("wall = %s unattributed = %v, want 35ms booked + 5ms unattributed", env.Receipt.Wall, env.UnattributedMS)
 	}
 
-	// The burndown now explains admission, load and output: unexplained drops
-	// from API wall - engine (20 ms) to the 5 ms no mark could place, and the
-	// boot load lands in weight_load.
 	obs := modelperfobs.Observation{Schema: modelperfobs.Schema, RequestID: "r1", Model: "m", Backend: env.Backend, Status: http.StatusOK, DurationMS: 40}
 	bucketMS := func(env modelperfobs.RequestPhaseReceipt) map[string]float64 {
 		t.Helper()
@@ -222,8 +215,6 @@ func TestRequestPhaseReceiptBooksAdmissionModelLoadAndOutput(t *testing.T) {
 		t.Fatalf("unexplained %g -> %g ms, weight_load %g ms; want 20 -> 5, 3", before[modelperfobs.BucketUnexplained], after[modelperfobs.BucketUnexplained], after[modelperfobs.BucketWeightLoad])
 	}
 
-	// Marks that disagree with the engine work are not booked: they fall back
-	// to unattributed instead of stretching or overlapping engine phases.
 	for _, tc := range []struct {
 		name          string
 		marks         requestPhaseMarks

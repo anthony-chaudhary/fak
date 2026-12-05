@@ -66,9 +66,6 @@ func (s *Server) chatBeamSearchSupported(reqModel string) bool {
 	return ok && capable.NativeBeamSearchSupported()
 }
 
-// NativeBeamSearchWireReceipt deliberately contains NO model content or token
-// IDs. The internal agent receipt is trusted, raw search state; copying it onto
-// the public wire would bypass the normal winner's adjudication/redaction.
 type NativeBeamSearchWireReceipt struct {
 	Schema           string                         `json:"schema"`
 	Width            int                            `json:"width"`
@@ -88,9 +85,6 @@ type NativeBeamSearchWireSequence struct {
 	FinishReason      string  `json:"finish_reason"`
 }
 
-// nativeBeamWireReceipt copies only finite, bounded non-content fields and
-// closed-vocabulary strings. Invalid internal metadata is omitted, never used
-// as an alternate text publication channel. Winner admission is unchanged.
 func nativeBeamWireReceipt(in *agent.NativeBeamSearchReceipt) *NativeBeamSearchWireReceipt {
 	if in == nil || in.Schema != "fak.native-beam-search/1" ||
 		in.SessionOwnership != "serial-fresh-owned-cpu-replay" ||

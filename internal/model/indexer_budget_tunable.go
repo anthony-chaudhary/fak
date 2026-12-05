@@ -23,9 +23,6 @@ const (
 	IndexerBudgetAlignment = 16
 )
 
-// NormalizeIndexerBudget clamps raw to [MinIndexerBudget, MaxIndexerBudget]
-// and rounds down to a multiple of IndexerBudgetAlignment.
-// Non-positive inputs resolve to DefaultIndexerBudget.
 func NormalizeIndexerBudget(raw int) int {
 	if raw <= 0 {
 		return DefaultIndexerBudget

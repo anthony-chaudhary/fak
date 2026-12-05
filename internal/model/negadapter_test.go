@@ -88,7 +88,6 @@ func TestNegAdapterInversionAccuracyAndBounds(t *testing.T) {
 		correct := 0
 		for _, item := range eval {
 			out := runNegAdapterForward(item.hidden, depth, hook)
-			// The affirmative world-state is represented by a positive answer axis.
 			if out[1] > 0 {
 				correct++
 			}

@@ -20,8 +20,6 @@ type v4ConfigCheck struct {
 	got  any
 }
 
-// IsDeepSeekV4 reports only the architecture identity. Call AdmitDeepSeekV4Config
-// before constructing a runtime; identity alone never authorizes a fallback path.
 func (c Config) IsDeepSeekV4() bool {
 	return c.ModelType == "deepseek_v4"
 }
@@ -46,19 +44,6 @@ func AdmitDeepSeekV4Config(c Config) error {
 		{"scoring_func", c.ScoringFunc == "sqrtsoftplus", c.ScoringFunc},
 		{"topk_method", c.TopKMethod == "noaux_tc", c.TopKMethod},
 		{"swiglu_limit", c.SwigluLimit >= 0 && !math.IsNaN(c.SwigluLimit) && !math.IsInf(c.SwigluLimit, 0), c.SwigluLimit},
-		// The declared position limit is load-bearing for agent use: it is the window
-		// the native planner enforces (InKernelPlanner.ContextWindow) and the capacity
-		// the model catalog advertises. The pinned Flash checkpoint declares 1048576,
-		// and nothing else in this ladder reads the field, so a config that silently
-		// dropped the window would be admitted while serving no enforced context at all
-		// (ContextWindow() returns 0 and refuseContextLength becomes a no-op).
-		//
-		// The predicate is "declared and positive" rather than a literal, because this
-		// ladder admits BOTH the Pro and Flash profiles and only the Flash fixture is
-		// in-tree; pinning one number would invent a value for a checkpoint this repo
-		// cannot read. The exact Flash value is pinned by
-		// TestDeepSeekV4FlashOfficialConfigIsPinnedAndAdmitted's config digest, which
-		// covers the magic number end to end.
 		{"max_position_embeddings declared", c.MaxPositionEmbeddings > 0, c.MaxPositionEmbeddings},
 	}
 	if flashProfile {
@@ -95,12 +80,6 @@ func isDeepSeekV4FlashProfile(c Config) bool {
 		c.RoutedScalingFactor == 1.5
 }
 
-// deepSeekV4MegaMoELayout is the only expert-dispatch layout fak admits today:
-// SGLang v0.5.19's W4A4 MegaMoE with MXFP4 weights, a 32-element block scale, and
-// an E8M0 (pure power-of-two) shared scale. The pair is checked as a unit because a
-// MXFP4 payload decoded with an NVFP4 scale stride would read every scale block at
-// the wrong offset. Keep the vocabulary aligned with FP4FormatMXFP4 / FP4ScaleE8M0
-// in fp4meta.go so the two descriptor surfaces never drift apart.
 const deepSeekV4MegaMoELayout = "w4a4_megamoe"
 
 func isDeepSeekV4MegaMoELayout(c Config) bool {

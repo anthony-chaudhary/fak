@@ -15,7 +15,6 @@ func TestInkling2LoopConvolveStaticAndDynamic(t *testing.T) {
 	for _, x := range xs {
 		got = h.convolve(0, x, w, nil, 0, 0)
 	}
-	// x[t-3..t] = 1,2,3,4 against taps oldest-first 1,2,3,4 plus the residual, over sqrt(5)
 	want0 := (4 + (1*1 + 2*2 + 3*3 + 4*4)) / float32(math.Sqrt(5))
 	want1 := (-4 + -(1*10 + 2*20 + 3*30 + 4*40)) / float32(math.Sqrt(5))
 	if math.Abs(float64(got[0]-want0)) > 1e-5 || math.Abs(float64(got[1]-want1)) > 1e-4 {
@@ -28,7 +27,6 @@ func TestInkling2LoopConvolveStaticAndDynamic(t *testing.T) {
 	for _, x := range xs {
 		got = h.convolve(0, x, zero, dyn, 1, 0)
 	}
-	// lag 0 -> x[t]=4, lag 1 -> 3, lag 3 -> 1
 	wantDyn := (4 + 0.5*4 + 0.25*3 + 1*1) / float32(3)
 	if math.Abs(float64(got[0]-wantDyn)) > 1e-5 {
 		t.Fatalf("dynamic conv = %v, want %v", got[0], wantDyn)
@@ -40,7 +38,6 @@ func TestInkling2LoopMixWeightsNormalizedStates(t *testing.T) {
 	b := []float32{0, 5, 0, 0}
 	q := []float32{2, 0, 0, 0}
 	got := inkling2Mix([][]float32{a}, b, q)
-	// normalized a = (2,0,0,0), b = (0,2,0,0); scores 4/2 and 0
 	wa := math.Exp(2) / (math.Exp(2) + 1)
 	want := []float32{float32(2 * wa), float32(2 * (1 - wa)), 0, 0}
 	for i := range want {
@@ -237,9 +234,6 @@ func TestInkling2LoopHostRejectsMisalignedCore(t *testing.T) {
 	}
 }
 
-// inkling2ReverseBatcher runs each batch back to front, so a forward that
-// leaned on job order or on MatVecs running before the batch returns would
-// diverge from the unbatched path.
 type inkling2ReverseBatcher struct{ batches, jobs int }
 
 func (b *inkling2ReverseBatcher) MatVecBatch(jobs []Inkling2LoopMatVecJob) {

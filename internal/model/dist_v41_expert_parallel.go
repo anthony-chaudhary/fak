@@ -9,15 +9,8 @@ import (
 	"time"
 )
 
-// ErrV41ExpertParallel is fatal to the distributed request. It deliberately does
-// not wrap ErrV41ForwardStage: a failed collective must never authorize local
-// full-history replay against peers that already advanced their protocol.
 var ErrV41ExpertParallel = errors.New("model: V4.1 expert-parallel request failed")
 
-// V41ExpertParallelBinding declares the common checkpoint content and runtime
-// source identities, each a lowercase SHA-256 hex digest. The caller must obtain
-// these from its loader/build provenance. Agreement is not artifact attestation;
-// this software transport does not qualify a sharded GGUF load or a device.
 type V41ExpertParallelBinding struct {
 	ArtifactSHA256 string
 	SourceSHA256   string
@@ -32,10 +25,6 @@ type v41ExpertParallelCollective struct {
 	failure                                       error // Serial, like DistComm; the first failed round is terminal.
 }
 
-// NewV41ExpertParallelCollective binds exact per-pick transport to an existing
-// TCP group. It cannot be used as the generic reassociating GLM reduction. The
-// native Session caller owns execution; production serve remains fenced until
-// the loader verifies the binding and mixed Q2/Q3 owner-device residency.
 func NewV41ExpertParallelCollective(g *DistComm, binding V41ExpertParallelBinding) (Collective, error) {
 	if g == nil || g.Size() < 2 || g.Rank() < 0 || g.Rank() >= g.Size() {
 		return nil, fmt.Errorf("%w: invalid process group", ErrV41ExpertParallel)
@@ -59,9 +48,6 @@ func (*v41ExpertParallelCollective) AllGather([][]float32, TPPlan) ([]float32, e
 	return nil, fmt.Errorf("%w: use the checked root-ordered reduction", ErrV41ExpertParallel)
 }
 
-// Abort closes socket handles without mutating DistComm's connection table, so
-// it also safely interrupts a pending read. The normal group owner still Close's
-// the group. A failed round is terminal; there is no reuse or local fallback.
 func (g *DistComm) abortV41EP() {
 	if g == nil {
 		return
@@ -76,15 +62,10 @@ func (g *DistComm) abortV41EP() {
 	}
 }
 
-// Every owner contributes a fixed identity/status header, even with zero picks.
-// Payload widths are header + owned picks*H, never ranks*topK*H padding. Using
-// positive header widths preserves TPPlan's nonempty-band invariant.
 const v41EPHeaderWords = 10
 const v41EPWireVersion = uint32(0x56343102)
 const v41EPRoundTimeout = 30 * time.Second
 
-// Bound both aggregate host storage and each length-prefixed wire payload before
-// allocation. This is an admission limit, not a throughput qualification.
 const v41EPMaxFrameBytes = 64 << 20
 const v41EPMaxWords = (v41EPMaxFrameBytes - 5) / 4
 
@@ -132,13 +113,6 @@ func v41EPHeader(part []float32, digest [32]byte, failed bool) {
 
 var _ Collective = (*v41ExpertParallelCollective)(nil)
 
-// V41ExpertParallelTransportStats counts completed gather/reduce/broadcast rounds
-// on this rank only. CompletedGathers counts physical exchanges and retains
-// its existing public field name. CompletedRows counts logical rows, credited
-// only when the entire local exchange completes; scalar rounds credit one.
-// As with the byte/time fields, concurrent snapshots are not transactional.
-// It excludes decode broadcasts, failed partial I/O and TCP/IP overhead. It is
-// mechanism telemetry, not throughput or device-execution qualification.
 type V41ExpertParallelTransportStats struct {
 	CompletedGathers   uint64
 	CompletedRows      uint64
@@ -183,9 +157,6 @@ func (g *DistComm) v41EPDeadline(deadline time.Time) error {
 	return nil
 }
 
-// Called under the coordinator mutex for both announcement and shutdown. Idle
-// follower waits remain indefinite, but no selected root request can wait
-// forever for a connected peer that stopped entering frame exchanges.
 func (c *EPDecodeCoordinator) broadcast(payload []byte) (out []byte, err error) {
 	if c.v41Timeout <= 0 {
 		return c.g.BroadcastFromRoot(payload)

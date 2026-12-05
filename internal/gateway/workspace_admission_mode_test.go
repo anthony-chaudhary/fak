@@ -11,8 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/abi"
 )
 
-// newWorkspaceAdmissionModeTestServer builds an isolated server pinned to the
-// named admission mode for the mode-matrix tests.
 func newWorkspaceAdmissionModeTestServer(t *testing.T, mode WorkspaceAdmissionMode) *Server {
 	t.Helper()
 	newTestServer(t)
@@ -74,8 +72,6 @@ func TestWorkspaceAdmissionDowngradeMatrix(t *testing.T) {
 	}
 }
 
-// installWorkspaceAdmissionModeAuthority installs a workspace authority that either
-// fails closed (authorityErr) or reports a peer lease holding protected/**.
 func installWorkspaceAdmissionModeAuthority(t *testing.T, root string, authorityErr error, peer bool) {
 	t.Helper()
 	SetLeasePlaneProviders(nil, func(context.Context) (LeasePresenceView, error) {
@@ -112,16 +108,12 @@ func TestWorkspaceAdmissionModeAdjudicatePosture(t *testing.T) {
 		wouldDeny        string
 		detailKind       string
 	}{
-		// DEFAULT_DENY-class refusal (unavailable authority): open admits-and-logs,
-		// permissive admits-and-logs, strict refuses.
 		{mode: WorkspaceAdmissionOpen, authorityErr: errWorkspaceAuthorityUnavailable, args: writeArgs, kind: "ALLOW", by: "lease-admission-open", wouldDeny: "DEFAULT_DENY", detailKind: "open"},
 		{mode: WorkspaceAdmissionPermissive, authorityErr: errWorkspaceAuthorityUnavailable, args: writeArgs, kind: "ALLOW", by: "lease-admission-permissive", wouldDeny: "DEFAULT_DENY", detailKind: "permissive"},
 		{mode: WorkspaceAdmissionStrict, authorityErr: errWorkspaceAuthorityUnavailable, args: writeArgs, kind: "DENY", reason: "DEFAULT_DENY", by: "lease-admission"},
-		// Peer LEASE_HELD conflict: open downgrades it too; permissive and strict stand.
 		{mode: WorkspaceAdmissionOpen, peer: true, args: peerArgs, kind: "ALLOW", by: "lease-admission-open", wouldDeny: "LEASE_HELD", detailKind: "open"},
 		{mode: WorkspaceAdmissionPermissive, peer: true, args: peerArgs, kind: "DENY", reason: "LEASE_HELD", by: "lease-admission"},
 		{mode: WorkspaceAdmissionStrict, peer: true, args: peerArgs, kind: "DENY", reason: "LEASE_HELD", by: "lease-admission"},
-		// Kernel policy denial stands in every mode: lease admission never runs after a DENY.
 		{mode: WorkspaceAdmissionOpen, args: `{"tool":"deny_write","arguments":{"file_path":"x"}}`, kind: "DENY", reason: abi.ReasonName(abi.ReasonPolicyBlock), by: "test"},
 		{mode: WorkspaceAdmissionStrict, args: `{"tool":"deny_write","arguments":{"file_path":"x"}}`, kind: "DENY", reason: abi.ReasonName(abi.ReasonPolicyBlock), by: "test"},
 	} {
@@ -159,18 +151,10 @@ func TestWorkspaceAdmissionModeOperatorApprovalOverride(t *testing.T) {
 	for _, mode := range []WorkspaceAdmissionMode{WorkspaceAdmissionOpen, WorkspaceAdmissionPermissive, WorkspaceAdmissionStrict} {
 		t.Run(string(mode), func(t *testing.T) {
 			root := t.TempDir()
-			// Install ONLY the workspace admission authority, leaving the lease-plane
-			// presence provider nil: an unprovable shell footprint then fails closed
-			// (DEFAULT_DENY) at the presence stage, which is the refusal the
-			// operator-approval override admits. A working empty presence view would
-			// admit the call through the kernel verdict alone and never exercise the
-			// override.
 			SetWorkspaceLeaseAdmissionProvider(func(context.Context) (WorkspaceLeaseAdmissionView, error) {
 				return WorkspaceLeaseAdmissionView{WorkspaceRoot: root}, nil
 			})
 			t.Cleanup(func() { SetWorkspaceLeaseAdmissionProvider(nil) })
-			// The fixture adjudicator allows bash; swap in the operator-approved floor
-			// record for exactly one command so the override path is exercised in every mode.
 			newTestServer(t)
 			registerTestAdjudicator(t, -1, approvedBashAdj{approvedCmd: approved})
 			srv, err := New(Config{EngineID: "test", Model: "test-model", VDSO: true, WorkspaceAdmission: string(mode)})

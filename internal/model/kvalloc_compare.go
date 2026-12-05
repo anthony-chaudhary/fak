@@ -11,9 +11,6 @@ const (
 	KVAllocationVirtual    KVAllocationMode = "virtual-growth"
 )
 
-// KVAllocationReceipt makes storage geometry and growth-copy costs comparable at
-// one accepted-token envelope. BlockTouches is the conservative TLB/cache working-
-// set proxy; serving benchmarks can attach latency without changing this accounting.
 type KVAllocationReceipt struct {
 	Schema                string           `json:"schema"`
 	Engine                string           `json:"engine"`
@@ -31,8 +28,6 @@ type KVAllocationReceipt struct {
 	Rollback              string           `json:"rollback"`
 }
 
-// CompareKVAllocation derives net byte and allocation costs for equal token and
-// tensor geometry. rowBytes includes every layer/plane for one token.
 func CompareKVAllocation(mode KVAllocationMode, tokens, admittedTokens, rowBytes, blockTokens int) (KVAllocationReceipt, error) {
 	if tokens < 0 || admittedTokens < tokens || rowBytes <= 0 || blockTokens <= 0 {
 		return KVAllocationReceipt{}, fmt.Errorf("model: invalid KV allocation envelope")

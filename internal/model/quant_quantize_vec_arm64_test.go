@@ -7,19 +7,6 @@ import (
 	"testing"
 )
 
-// TestQuantizeVecQ8NEONMatchesScalar pins the issue #476 NEON decode quantizer (quantizeVecQ8NEON)
-// to the scalar reference quantizeRowQ8scalar BIT-FOR-BIT — identical codes AND identical scale
-// bits — over the same representative vectors the row test uses: a generic block, the real decode
-// inner dims (576, 1536), an all-zero (d==0) row, an all-negative row, a denormal row whose amax
-// underflows to 0, a row of exact round-half boundaries (x*inv == k+0.5), and a row with one zero
-// block among nonzero ones. As a differential oracle it also cross-checks against the PRODUCTION
-// NEON row kernel (quantizeRowAsmNEON): two independently-authored NEON quantizers must agree.
-//
-// Bit-match is the gate (FRINTA's round-to-nearest-ties-away reproduces q8round exactly). The goal
-// permits a fallback: if a code genuinely differed, the dequantized vector must still pass
-// argmax-exact + high cosine vs the scalar reference — that path is exercised below so a future
-// kernel that trades a ULP for speed still has a defined, asserted contract instead of silently
-// shifting the Q8 logits. Skips on an arm64 part without FEAT_DotProd (NEON kernel not dispatched).
 func TestQuantizeVecQ8NEONMatchesScalar(t *testing.T) {
 	if !detectDotProd() {
 		t.Skip("FEAT_DotProd (asimddp) not available — NEON quantizer inactive, scalar path only")
@@ -43,7 +30,6 @@ func TestQuantizeVecQ8NEONMatchesScalar(t *testing.T) {
 		wantD := make([]float32, nblk)
 		quantizeRowQ8scalar(x, wantQ, wantD, nblk)
 
-		// Differential cross-check: the production NEON row kernel must agree bit-for-bit too.
 		refQ := make([]int8, len(x))
 		refD := make([]float32, nblk)
 		quantizeRowAsmNEON(&x[0], &refQ[0], &refD[0], nblk)
@@ -79,8 +65,6 @@ func TestQuantizeVecQ8NEONMatchesScalar(t *testing.T) {
 		if bitMatch {
 			continue // the preferred outcome: bit-for-bit == scalar
 		}
-		// Fallback contract (the goal permits non-bit-match only if it still clears this gate):
-		// dequantized NEON vector argmax-exact and cosine ~1 vs the scalar dequant.
 		gotF := dequantQ8Blocks(got.q, got.d, nblk)
 		wantF := dequantQ8Blocks(wantQ, wantD, nblk)
 		if argmaxF32(gotF) != argmaxF32(wantF) {
@@ -93,8 +77,6 @@ func TestQuantizeVecQ8NEONMatchesScalar(t *testing.T) {
 	}
 }
 
-// dequantQ8Blocks reconstructs the float vector a Q8_0 (codes,scales) pair represents: code*scale
-// per element, the block scale repeated across its 32 codes — the value a Q8_0 dot reads back.
 func dequantQ8Blocks(q []int8, d []float32, nblk int) []float32 {
 	out := make([]float32, nblk*qBlk)
 	for b := 0; b < nblk; b++ {

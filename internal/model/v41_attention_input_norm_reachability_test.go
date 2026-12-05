@@ -6,8 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// This reproducer uses only pre-existing APIs so the identical test executes
-// against the pre-fix source. The CPU recorder proves dispatch, not silicon.
 // fak-test:runtime medium est=1s lane=default
 func TestV41AttentionInputNormDeviceReachability(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {

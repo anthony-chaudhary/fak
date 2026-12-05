@@ -25,7 +25,6 @@ func TestV41IndexerParallelRowsPreserveSerialOrder(t *testing.T) {
 			keys[i] = float32(i%23-11) / 32
 		}
 		keysBefore := slices.Clone(keys)
-		// Independent serial oracle: no production scoring helper or worker pool.
 		want := make([]float32, rows)
 		for row := range want {
 			var acc float32

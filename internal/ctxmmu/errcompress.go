@@ -30,9 +30,6 @@ var (
 	rePTXASEntry   = regexp.MustCompile(`Entry function\s+'([^']+)'`)
 )
 
-// CompressBuildErrors parses Go, CUDA, and Metal compiler and test output into
-// deduplicated structured lines of the form "file:line | symbol | err_class",
-// capped deterministically at 20 lines.
 func CompressBuildErrors(raw string) string {
 	if strings.TrimSpace(raw) == "" {
 		return ""

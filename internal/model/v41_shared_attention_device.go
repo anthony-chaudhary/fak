@@ -8,28 +8,17 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Binding is session-local. Nil means the original host function; a selected
-// callback has no decline outcome and must be rebound after clone or restore.
 type v41SharedAttentionFunc func(layer int, request v41SharedAttentionRequest) ([]float32, error)
 
-// v41SharedAttentionResult carries a fresh host allocation from the canonical
-// core, after readback validation and before tensor retirement. Ordinary
-// callbacks and any future borrowed resident outputs cannot mint this result.
 type v41SharedAttentionResult struct {
 	values []float32
 }
 
-// Both entries share one selected-operation lifecycle. Ordinary calls always
-// validate every row; only the synchronous composer can supply validated rows.
 type v41SharedAttentionCore struct {
 	run       v41SharedAttentionFunc
 	validated func(int, *v41SharedAttentionRequest, *v41SharedAttentionValidation) (v41SharedAttentionResult, error)
 }
 
-// A continuation captures ownership before projections and other callbacks.
-// It is local to one role step, including each serial incremental suffix token,
-// or to one cold/full-prefill position. Ordinary callback reconstruction never
-// receives it.
 type v41SharedAttentionContinuation struct {
 	binding                                 *v41SharedAttentionBinding
 	rowOwner                                *V41AttentionState
@@ -81,9 +70,6 @@ func newV41SharedAttentionContinuation(m *Model, layer, pos int, plan V41Attenti
 	return c
 }
 
-// configLive rechecks current model metadata rather than trusting the memoized
-// plan after callbacks. For an in-range nonzero layer, nearest-source identity
-// gives exactly v41AttentionRoles' role without allocating a whole-layer map.
 func (c *v41SharedAttentionContinuation) configLive(m *Model, cfg Config, plan V41AttentionPlan, window int) bool {
 	current, layer := m.Cfg, c.layer
 	if layer < 0 || layer >= current.NumLayers || current.DeepSeekV41 != cfg.DeepSeekV41 || current.NumLayers != cfg.NumLayers || current.NumHeads != c.heads ||
@@ -102,13 +88,6 @@ func (c *v41SharedAttentionContinuation) configLive(m *Model, cfg Config, plan V
 	return resolved == plan && resolved.kvGroupSize(current) == c.sourceRatio
 }
 
-// The proof never travels in the ordinary request. It names the exact local
-// request and borrowed stream descriptors, and is consumed even on mismatch.
-// Between the composer's original-row validation and consumption there are no
-// arbitrary callbacks; session ownership excludes concurrent row mutation.
-// Compressed rows covered by the composer's v41ValidatedPrefix memo were proven
-// finite by an earlier call; they are trusted only as immutable publications
-// that no code between calls can alias or write.
 type v41SharedAttentionValidation struct {
 	continuation       *v41SharedAttentionContinuation
 	request            *v41SharedAttentionRequest
@@ -144,9 +123,6 @@ func (v *v41SharedAttentionValidation) consume(core *v41SharedAttentionCore, lay
 	return v.accepted
 }
 
-// Rows borrow the host window and append-only compressed log only for the
-// synchronous callback. Neither the callback nor the mirror retains or mutates
-// these slices; device uploads own their storage before the callback returns.
 type v41SharedAttentionRows struct {
 	window, compressed [][]float32
 }
@@ -160,8 +136,6 @@ func (r *v41SharedAttentionRows) row(i int) []float32 {
 	return r.compressed[i-len(r.window)]
 }
 
-// Keep original inputs intact until validation completes. Gathering first would
-// incorrectly hide invalid padding indices or non-finite invisible source rows.
 type v41SharedAttentionRequest struct {
 	mode        compute.V41SharedAttentionMode
 	q, kv, sink []float32
@@ -169,20 +143,11 @@ type v41SharedAttentionRequest struct {
 	plain       V41SparseAttentionSinkOptions
 	values      [][]float32
 	compressed  V41AttentionSharedKVOptions
-	// rowKV is an alternative to flat kv for plain combined attention. It
-	// survives loss of resident capability so fallback gathers selected rows.
-	rowKV *v41SharedAttentionRows
-	// resident names the decode step's flat KV rows in the session mirror; nil
-	// keeps the per-call KV upload. sinkKey names the checkpoint tensor the sink
-	// was read from; residency is never inferred from a layer index.
-	resident *v41ResidentKVView
-	sinkKey  string
+	rowKV       *v41SharedAttentionRows
+	resident    *v41ResidentKVView
+	sinkKey     string
 }
 
-// V41SharedAttentionOperationError identifies a selected contraction failure.
-// Continuation must exclude this type from host replay even when its cause wraps
-// ErrV41ForwardStage. Teardown preserves the existing per-token suffix rollback
-// boundary; this operation does not make a whole prefill call atomic.
 type V41SharedAttentionOperationError struct {
 	Layer int
 	Cause error
@@ -253,8 +218,6 @@ func v41PrepareSharedAttention(request v41SharedAttentionRequest) (v41SharedAtte
 	return v41PrepareSharedAttentionWithRows(request, nil)
 }
 
-// Only selection descriptors borrow scratch. The caller must finish consuming
-// the payload, including fault attribution, before reusing these descriptors.
 func v41PrepareSharedAttentionWithRows(request v41SharedAttentionRequest, sourceRows []int) (v41SharedAttentionPayload, error) {
 	return v41PrepareSharedAttentionRows(request, sourceRows, false)
 }
@@ -353,8 +316,6 @@ func v41PrepareSharedAttentionRows(request v41SharedAttentionRequest, sourceRows
 			return bad("row index %d out of range at original slot %d", row, i)
 		}
 	}
-	// Only now apply length/causal masks. No sorting, deduplication, selection
-	// recomputation, BF16 conversion, or publication/cache mutation occurs here.
 	if request.mode == compute.V41SharedAttentionPlain {
 		if request.plain.TopKLength != nil {
 			slots = int(request.plain.TopKLength[0])
@@ -454,10 +415,6 @@ func v41SharedAttentionCause(layer int, p v41SharedAttentionPayload, cause error
 		}
 		return errors.Join(v41CompressedNonFinite(layer, producer, 0, arithmetic.Head, group, element, math.Float32frombits(arithmetic.ValueBits)), cause)
 	}
-	// Retain the selected-operation wrapper and original arithmetic cause.
-	// Valid plain sparse-sink arithmetic shares the host refusal contract;
-	// malformed status was rejected above and cannot acquire this sentinel.
-	// Output failures still do not invent a producer.
 	selected := fmt.Errorf("%w: selected attention layer=%d mode=%d head=%d slot=%d stage=%d: %w", ErrV41ForwardStage, layer, p.mode, arithmetic.Head, slot, arithmetic.Stage, cause)
 	if p.mode == compute.V41SharedAttentionPlain {
 		return errors.Join(ErrV41SparseSinkNonFinite, selected)
@@ -465,12 +422,6 @@ func v41SharedAttentionCause(layer int, p v41SharedAttentionPayload, cause error
 	return selected
 }
 
-// One nonempty call uploads Q, selected shared KV, and a transient sink. Upload
-// bytes are 4*(H*D+R*D+H) with a sink, or 4*(H*D+R*D+1) without one; result
-// readback is 4*H*D, plus the primitive's 16*H status readback. A decode step
-// that names its rows in the session KV mirror (#13821) instead uploads Q plus
-// only the rows the mirror lacks, and reads its sink from the tensor named by
-// sinkKey; sink residency is never inferred from a layer/cache key.
 func (s *Session) v41SharedAttentionFunc() v41SharedAttentionFunc {
 	return s.v41BindSharedAttention().attentionFunc()
 }
@@ -489,8 +440,6 @@ func (s *Session) v41BindSharedAttention() *v41SharedAttentionBinding {
 		return nil
 	}
 	resident := s.newV41ResidentKV()
-	// Session ownership remains serial. Lease this metadata through cleanup and
-	// fault attribution; reentrant calls get independent descriptors instead.
 	var sourceRows []int
 	selectionInUse := false
 	run := func(layer int, request v41SharedAttentionRequest, rowsValidated bool) (result []float32, cause error) {
@@ -555,13 +504,9 @@ func (s *Session) v41BindSharedAttention() *v41SharedAttentionBinding {
 		run := func() (result []float32, cause error) {
 			var owned []compute.Tensor
 			defer func() {
-				// Cleanup must not replace the selected operation's error or
-				// original panic. Still attempt every owned release.
 				primaryPanic := recover()
 				var cleanupPanic any
 				for i := len(owned) - 1; i >= 0; i-- {
-					// Try every release even if one backend Free panics. The
-					// outer selected-operation guard still retires the session.
 					func() {
 						defer func() {
 							if r := recover(); r != nil && cleanupPanic == nil {
@@ -685,8 +630,6 @@ func (s *Session) v41BindSharedAttention() *v41SharedAttentionBinding {
 		if err != nil {
 			return v41SharedAttentionResult{}, err
 		}
-		// run returns a fresh zero row or clones checked readback before freeing
-		// its tensors. The ownership grant is never attached to partial results.
 		return v41SharedAttentionResult{values: values}, nil
 	}
 	ordinary := func(layer int, request v41SharedAttentionRequest) ([]float32, error) {

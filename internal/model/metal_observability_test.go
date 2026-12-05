@@ -24,9 +24,6 @@ func TestModelMetalFallbackLiveTallyAllRoutes(t *testing.T) {
 	}
 }
 
-// TestMetalFallbackRouteIndexRoundTrip pins the stable slot mapping (#12875): every route in the
-// order vector round-trips through index→route, and an unknown route is reported absent rather
-// than silently aliasing slot 0.
 func TestMetalFallbackRouteIndexRoundTrip(t *testing.T) {
 	for i, route := range metalFallbackRouteOrder {
 		got, ok := metalFallbackRouteIndex(route)
@@ -48,9 +45,6 @@ func TestMetalFallbackRouteIndexRoundTrip(t *testing.T) {
 	}
 }
 
-// TestModelMetalFallbackLiveTally pins that the live counter accumulates across calls (surviving
-// per-request Session churn) and reports the per-route breakdown. This is the counter /healthz
-// reads at request time instead of the frozen startup snapshot.
 func TestModelMetalFallbackLiveTally(t *testing.T) {
 	m := &Model{}
 	if snap := m.MetalFallbackSnapshot(); snap.Total != 0 || snap.Observed {
@@ -74,8 +68,6 @@ func TestModelMetalFallbackLiveTally(t *testing.T) {
 	}
 }
 
-// TestModelMetalFallbackUnknownRouteCountsTotal pins that a route with no dedicated slot still
-// advances the scalar total, so an unmapped future route can never be dropped from the count.
 func TestModelMetalFallbackUnknownRouteCountsTotal(t *testing.T) {
 	m := &Model{}
 	m.recordMetalFallbackLive(MetalFallbackRoute("future-route"))
@@ -88,8 +80,6 @@ func TestModelMetalFallbackUnknownRouteCountsTotal(t *testing.T) {
 	}
 }
 
-// TestModelMetalResidencySnapshot records and reports device-resident counts, and keeps
-// "not yet observed" distinct from a genuine zero.
 func TestModelMetalResidencySnapshot(t *testing.T) {
 	m := &Model{}
 	if _, _, known := m.MetalResidencySnapshot(); known {

@@ -10,9 +10,6 @@ import (
 
 type mcpAuthenticatedLaunchKey struct{}
 
-// handleAuthenticatedMCPHTTP authenticates the guard launch before the MCP
-// dispatcher derives its request context. It grants provenance, not lease
-// ownership; the admission provider must independently establish any lease.
 func (s *Server) handleAuthenticatedMCPHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := s.authenticateMCPSession(r.Context(), r.Header.Get("X-Fak-MCP-Session"))
 	if s.mcpAgentID != "" {
@@ -22,16 +19,11 @@ func (s *Server) handleAuthenticatedMCPHTTP(w http.ResponseWriter, r *http.Reque
 		}
 		ctx = WithPrincipal(ctx, s.mcpAgentID)
 		r = r.Clone(ctx)
-		// The authenticated source host fixes the authority class; a caller's
-		// empty or human-looking header cannot convert this agent into a human.
 		r.Header.Set(inboundPrincipalHeader, string(PrincipalSelfModel))
 	}
 	s.handleMCPHTTP(w, r.WithContext(ctx))
 }
 
-// authenticateMCPSession accepts only the dedicated per-launch bearer emitted
-// in the generated MCP config. Request trace and principal text are not proof
-// of launch origin. The gateway's separate Authorization header remains intact.
 func (s *Server) authenticateMCPSession(ctx context.Context, authorization string) context.Context {
 	if s == nil || !s.mcpSessionAuthEnabled {
 		return ctx

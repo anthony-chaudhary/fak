@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// The oracle retains the former snapshot-plus-normalize reader path.
 func v41StepTopKCopyOracle(m *Model, state *V41AttentionState, l int, plan V41AttentionPlan, groups int) ([]int32, error) {
 	if plan.TopKWidth <= 0 || groups <= 0 {
 		return nil, nil

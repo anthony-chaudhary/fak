@@ -109,7 +109,6 @@ func (b *embeddingCompletionBackend) Free(x compute.Tensor) {
 		if b.fault == "cleanup-nil" {
 			panic(nil)
 		}
-		// A successful callback must own a copy before releasing this storage.
 		for i := range b.lastRead {
 			b.lastRead[i] = 999
 		}
@@ -118,9 +117,6 @@ func (b *embeddingCompletionBackend) Free(x compute.Tensor) {
 	b.Backend.Free(x)
 }
 
-// The real embedding consumer already rejects a missing panel. This witness
-// requires the selected primary and closed-session latch, rather than crediting
-// that later width refusal as preservation of the original failure.
 // fak-test:runtime fast est=80ms lane=default
 func TestV41EmbeddingCompletion(t *testing.T) {
 	v41SelectedRetirementCPU(t)

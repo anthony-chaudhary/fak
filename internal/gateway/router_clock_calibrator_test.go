@@ -3,7 +3,6 @@ package gateway
 import "testing"
 
 func TestAIPerf202611278RouterPongAndCalibration(t *testing.T) {
-	// Disabled router pong observation ignores router pongs.
 	disabled := NewRouterClockCalibrator(RouterClockConfig{
 		ObserveRouterPongs: false,
 		MinActiveSamples:   2,
@@ -26,7 +25,6 @@ func TestAIPerf202611278RouterPongAndCalibration(t *testing.T) {
 		t.Fatal("expected IsCurrentlyCalibrating=true before MinActiveSamples")
 	}
 
-	// True offset is +1_000_000 ns; include one outlier with large RTT.
 	samples := []RouterPongSample{
 		{ClientSendPerfNS: 1000, ClientRecvPerfNS: 1200, RouterSentWallNS: 1001100, IsRouterPong: true}, // rtt=200, offset=1_000_000
 		{ClientSendPerfNS: 2000, ClientRecvPerfNS: 2040, RouterSentWallNS: 1002020, IsRouterPong: true}, // rtt=40,  offset=1_000_000 (best)

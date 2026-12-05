@@ -9,34 +9,12 @@ import (
 	"time"
 )
 
-// StepRound executes one speculative draft-verify-rollback cycle or serial step.
-// Given committed token sequence and current boundary logits:
-//  1. Verifies logit finiteness and temperature-zero tripwire.
-//  2. If in fallback mode or drafter absent: performs serial autoregressive Step.
-//  3. Otherwise:
-//     a. Generates K draft tokens from resident MTP head (K=2..4).
-//     b. Validates vocabulary bounds of draft tokens.
-//     c. Records draft in Context-MMU with speculative page tracking.
-//     d. Evaluates draft tokens via wide-M verification dispatch in 1 pass.
-//     e. Evaluates greedy acceptance against target argmax up to first divergence.
-//     f. Atomically commits accepted token pages and immediately frees rejected pages in Context-MMU.
-//     g. Rolls back unaccepted KV cache positions in target session.
-//     h. Advances target session with the bonus token.
-//     i. Records rolling acceptance rate (falling back to serial if < 50%).
 func (c *MetalMTPCoordinator) StepRound(ctx context.Context, committed []int, boundaryLogits []float32) (accepted []int, bonus int, nextLogits []float32, err error) {
 	return c.stepRoundImpl(ctx, committed, boundaryLogits, -1, -1)
 }
 
-// mtpEOSStop is the bonus sentinel returned by a bounded round when EOS was hit:
-// the round committed only the admitted prefix and generation must stop.
 const mtpEOSStop = -2
 
-// admitRoundPrefix trims a verified round to the tokens a caller may actually
-// commit. budget is the remaining output budget (maxNew minus already-emitted);
-// budget < 0 means unbounded. Accepted tokens and the bonus are admitted only
-// while they stay within budget, and eos is never admitted (eos < 0 disables
-// the EOS exclusion). When a token equal to eos is reached the returned bonus is
-// mtpEOSStop so the caller terminates instead of re-proposing the same boundary.
 func admitRoundPrefix(accepted []int, bonus, budget, eos int) ([]int, int) {
 	if budget < 0 {
 		return accepted, bonus
@@ -61,11 +39,6 @@ func admitRoundPrefix(accepted []int, bonus, budget, eos int) ([]int, int) {
 	return accepted, bonus
 }
 
-// stepRoundImpl executes one StepRound with an optional admission budget. When
-// budget >= 0 the round commits at most `budget` accepted tokens and never
-// commits a token equal to eos, so a caller applying maxNew/EOS truncation can
-// keep target and Context-MMU state in lockstep with the output it returns
-// (issue #12344). budget < 0 preserves the unbounded public StepRound contract.
 func (c *MetalMTPCoordinator) effectiveDraftDepth() int {
 	activeDepth := c.cfg.DraftDepth
 	if c.governor != nil {
@@ -465,14 +438,9 @@ func (c *MetalMTPCoordinator) stepRoundQwen35P4Locked(start time.Time, target0 i
 		return abort(tripErr)
 	}
 
-	// Bound the committed round to the caller's admission budget so target and
-	// Context-MMU state never include a token discarded by maxNew/EOS (#12344).
 	verifiedAccepted := len(accTokens)
 	accTokens, bonusTok = admitRoundPrefix(accTokens, bonusTok, budget, eos)
 	numAccepted := len(accTokens)
-	// Commit the external Context-MMU while the target transaction still owns
-	// its pre-panel rollback state. A failed external commit cannot expose the
-	// verified live target or any accepted output.
 	if c.checkpointMgr != nil && c.sessionID != "" {
 		if _, _, commitErr := c.checkpointMgr.CommitMTPDraft(c.sessionID, numAccepted); commitErr != nil {
 			return abort(fmt.Errorf("model: commit Context-MMU MTP draft: %w", commitErr))
@@ -505,8 +473,6 @@ func (c *MetalMTPCoordinator) stepRoundQwen35P4Locked(start time.Time, target0 i
 	return accTokens, bonusTok, nextLogits, nil
 }
 
-// Generate drives the complete in-kernel speculative generation loop from prompt to maxNew tokens.
-// Output token sequence identity is 100% bit-exact with non-speculative autoregressive decode at temperature zero.
 func (c *MetalMTPCoordinator) Generate(ctx context.Context, prompt []int, maxNew int) ([]int, error) {
 	if c == nil {
 		return nil, ErrMetalMTPNilTarget
@@ -541,21 +507,10 @@ func (c *MetalMTPCoordinator) Generate(ctx context.Context, prompt []int, maxNew
 			return output, err
 		}
 
-		// The serial/fallback and early-return StepRound paths emit the boundary
-		// argmax as their single token without consulting the admission budget.
-		// Stop before that round when the next greedy token is EOS so no EOS
-		// position is committed and no EOS is emitted, preserving the pre-round
-		// state == prompt+output invariant on every path.
 		if eos >= 0 && argmaxF32(boundaryLogits) == eos {
 			break
 		}
 
-		// StepRound commits the whole accepted round plus its bonus token to the
-		// target and the Context-MMU before returning. The round can overshoot the
-		// output boundary chosen here by maxNew truncation or EOS exclusion, so
-		// bound the commit to the tokens this call will actually admit: pass the
-		// remaining maxNew budget and let StepRound trim accepted tokens at EOS
-		// (issue #12344). Reply state then shares one stop boundary with output.
 		accTokens, bonusTok, nextLogits, err := c.stepRoundLimited(ctx, committed, boundaryLogits, maxNew-len(output), eos)
 		if err != nil {
 			return output, err
@@ -585,10 +540,6 @@ func (c *MetalMTPCoordinator) Generate(ctx context.Context, prompt []int, maxNew
 	return output, nil
 }
 
-// stepRoundLimited is StepRound with an explicit admission budget: it never
-// commits more than `budget` accepted tokens nor any token equal to eos, so the
-// target KV/GDN/hidden state and the Context-MMU accepted-page count stay in
-// lockstep with the output that Generate returns. budget < 0 means unbounded.
 func (c *MetalMTPCoordinator) stepRoundLimited(ctx context.Context, committed []int, boundaryLogits []float32, budget, eos int) (accepted []int, bonus int, nextLogits []float32, err error) {
 	return c.stepRoundImpl(ctx, committed, boundaryLogits, budget, eos)
 }

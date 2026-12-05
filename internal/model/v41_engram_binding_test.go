@@ -1,11 +1,5 @@
 package model
 
-// v41_engram_binding_test.go is the pub#13663 witness: the forward must consume
-// the DEQUANTIZED-f32 Engram dialect (1024 bytes/row, the published vcruz Q2_K
-// table) beside the packed 264-byte dialect, under the same verified artifact
-// binding. It is the internal/model half split out of #13662; it makes no loader,
-// fence, parity, or throughput claim.
-
 import (
 	"bytes"
 	"encoding/binary"
@@ -14,10 +8,6 @@ import (
 	"testing"
 )
 
-// v41EngramF32RowsForPacked builds the dequantized-f32 view of packed rows using
-// the SAME arithmetic production's dequantV41EngramRow applies (E4M3 weight times
-// 2^(scale-127), bf16-rounded), serialized little-endian. A parity test can then
-// assert the two dialects produce byte-identical forward results.
 func v41EngramF32RowsForPacked(packed []byte, rows, dim int) []byte {
 	out := make([]byte, rows*V41EngramF32RowBytes)
 	for r := 0; r < rows; r++ {
@@ -32,17 +22,11 @@ func v41EngramF32RowsForPacked(packed []byte, rows, dim int) []byte {
 	return out
 }
 
-// TestV41EngramF32BindingAdmitsOnlyMatchingArtifact covers the fail-closed half:
-// an f32-row (1024 B/row) source is admitted only under a matching artifact
-// binding, and a tampered byte, a wrong shard, a wrong offset, a wrong row count,
-// and an unsupported width each refuse with a typed error before a single row is
-// served.
 // fak-test:runtime fast est=1s lane=default
 func TestV41EngramF32BindingAdmitsOnlyMatchingArtifact(t *testing.T) {
 	const rows, dim = 8, 256
 	packed := v41EngramTestPackedRows(rows)
 	f32 := v41EngramF32RowsForPacked(packed, rows, dim)
-	// Every row is exactly one f32 table row: dim float32 values.
 	if len(f32) != rows*V41EngramF32RowBytes {
 		t.Fatalf("fixture f32 extent %d, want %d", len(f32), rows*V41EngramF32RowBytes)
 	}
@@ -57,7 +41,6 @@ func TestV41EngramF32BindingAdmitsOnlyMatchingArtifact(t *testing.T) {
 		Offset: binding.Offset, Size: binding.Size, Rows: binding.Rows,
 	}
 
-	// The matching f32 shard is admitted and reports the bound width.
 	src, err := NewV41VerifiedEngramRowSource(bytes.NewReader(f32), shard, binding)
 	if err != nil {
 		t.Fatalf("matching f32 shard refused: %v", err)
@@ -69,7 +52,6 @@ func TestV41EngramF32BindingAdmitsOnlyMatchingArtifact(t *testing.T) {
 		t.Fatalf("verified f32 source binding = %+v ok=%t, want %+v", gotBinding, ok, binding)
 	}
 
-	// A tampered byte is refused at construction, before any row is served.
 	wrong := append([]byte(nil), f32...)
 	wrong[0] ^= 0xff
 	var typed *V41EngramStreamError
@@ -77,7 +59,6 @@ func TestV41EngramF32BindingAdmitsOnlyMatchingArtifact(t *testing.T) {
 		t.Fatalf("tampered f32 bytes: err=%v, want typed kind %q", err, V41EngramStreamBindingMismatch)
 	}
 
-	// A wrong shard name, a shifted offset, and a wrong row count each refuse.
 	badName := shard
 	badName.ID, badName.ExpectedID = "layer-2.engram.safetensors", "layer-2.engram.safetensors"
 	if _, err := NewV41VerifiedEngramRowSource(bytes.NewReader(f32), badName, binding); !errors.As(err, &typed) || typed.Kind != V41EngramStreamShardMismatch {
@@ -94,15 +75,12 @@ func TestV41EngramF32BindingAdmitsOnlyMatchingArtifact(t *testing.T) {
 		t.Fatalf("shifted f32 range under original binding: err=%v, want a typed refusal", err)
 	}
 
-	// An unsupported row width is refused by validate() before any IO.
 	badWidth := binding
 	badWidth.RowBytes = 100
 	if _, err := NewV41VerifiedEngramRowSource(bytes.NewReader(f32), shard, badWidth); err == nil {
 		t.Fatal("unsupported f32 row width was admitted")
 	}
 
-	// The packed dialect is unchanged: the same bytes as a 264-packed binding are
-	// still admitted and report 264.
 	packedBinding := V41EngramArtifactBinding{
 		Shard: "layer-1.engram.safetensors", Offset: 0,
 		Size: int64(len(packed)), Rows: rows, RowBytes: V41EngramPackedRowBytes,
@@ -121,24 +99,16 @@ func TestV41EngramF32BindingAdmitsOnlyMatchingArtifact(t *testing.T) {
 	}
 }
 
-// TestV41EngramF32ForwardConsumeParity witnesses the forward-consume half: a
-// model whose Engram stage is wired with a verified f32-row source consumes it and
-// produces byte-identical logits to the same model wired with the packed-264
-// source carrying the equivalent rows. The f32 fixture is the exact dequantization
-// of the packed fixture, so parity is the contract; the packed path is untouched.
 // fak-test:runtime fast est=1s lane=default
 func TestV41EngramF32ForwardConsumeParity(t *testing.T) {
 	ids := []int{1, 3, 5}
 
-	// Packed model: the existing reduced fixture, wired with packed rows.
 	mPacked, layout := v41ReducedEngramModel(t)
 	want := mPacked.Forward(ids)
 	if want == nil || len(want.Logits) != len(ids) {
 		t.Fatalf("packed Forward returned %v positions", want)
 	}
 
-	// Same model, rewired with a verified f32-row source carrying the exact
-	// dequantization of the packed rows.
 	mF32, _ := v41ReducedEngramModel(t)
 	rows := int(layout.Rows[0])
 	dim := mF32.Cfg.DeepSeekV41.EngramHeadDim
@@ -158,8 +128,6 @@ func TestV41EngramF32ForwardConsumeParity(t *testing.T) {
 		t.Fatalf("verified f32 source construction: %v", err)
 	}
 
-	// Rewire the same model onto the f32 dialect. The wire seam enforces one
-	// dialect across sources and the cache width follows src.RowBytes().
 	mF32.v41DetachEngramStage()
 	if err := mF32.wireV41Engram(layout, []V41EngramRowSource{verified}, int64(V41EngramF32RowBytes)*4); err != nil {
 		t.Fatalf("wire f32 Engram stage: %v", err)

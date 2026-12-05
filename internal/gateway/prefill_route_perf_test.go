@@ -9,9 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/perfledger"
 )
 
-// TestPrefillRouteFromReceiptRecordsDeclineReason pins that a declined
-// whole-sequence prefill reaches the perf row with its stable decline reason, so
-// a scalar token-replay turn is attributable from the ledger alone.
 func TestPrefillRouteFromReceiptRecordsDeclineReason(t *testing.T) {
 	receipt := &model.NativeInferenceReceipt{
 		Qwen35SequencePrefillRoute: &model.NativeSequencePrefillRouteReceipt{
@@ -35,8 +32,6 @@ func TestPrefillRouteFromReceiptRecordsDeclineReason(t *testing.T) {
 	}
 }
 
-// TestPrefillRouteFromReceiptOmitsAbsentRoute pins that a receipt with no route
-// block yields no perf-row field, rather than a fabricated route.
 func TestPrefillRouteFromReceiptOmitsAbsentRoute(t *testing.T) {
 	for name, receipt := range map[string]*model.NativeInferenceReceipt{
 		"nil-receipt": nil,
@@ -80,8 +75,6 @@ func TestPrefillRouteFromReceiptAggregateEvidence(t *testing.T) {
 		name      string
 		aggregate model.NativeSequencePrefillRouteReceipt
 	}{
-		// Matches the producer regression's qualifying T32 followed by an
-		// unobserved T1. The representative status cannot qualify both calls.
 		{"mixed_observed_and_unobserved", model.NativeSequencePrefillRouteReceipt{
 			PrefillCalls: 2, ObservedCalls: 1, Status: qualifying,
 		}},

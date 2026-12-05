@@ -1,26 +1,5 @@
 package model
 
-// weightdelta.go — WeightDelta: typed, CAS-named, reversible weight-state mutation
-// applied hot against a live loaded Model (continual-engine §4 P2, phase 1).
-//
-// Weights move through one funnel: ModelWeightSource adapts a Model to
-// compute.WeightSource (Weight(name, want Dtype)). A WeightDeltaSource sits INSIDE
-// that funnel: it serves patched tensors under UNCHANGED names, so the forward loop
-// never learns deltas exist. The first delta kind is LoRA-as-delta — a re-expression
-// of the proven LoRA merge path (LoRASet.MergeInto) with zero base mutation: the
-// base f32 blob is never touched, the patched copy is materialized off-band and
-// swapped in atomically, so a round trip through the delta layer is bit-identical to
-// the existing LoRA merge path by construction (same math, same order, same inputs).
-//
-// Weight-epoch accounting: every committed transition advances a monotonically
-// increasing generation (never reused or rewound) and recomputes the state's content
-// digest (CAS identity: a delta is identified by its result digest, and re-applying
-// an already-active delta is idempotent). KV spans stamp the epoch they were computed
-// under (kvmmu.Segment); each delta declares its kv-compat impact, and serving a span
-// across an epoch_bump boundary fails closed — the never-silent-recompute doctrine
-// (internal/engine/cacheevents.go SilentRecompute; the engine package cites it, it
-// does not own this seam).
-
 import (
 	"crypto/sha256"
 	"encoding/binary"
@@ -35,17 +14,9 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// ---- Delta kinds -----------------------------------------------------------------
-
-// WeightDeltaKind names a class of weight-state mutation. Kinds are a closed set:
-// an unknown kind is refused with ErrUnknownWeightDeltaKind, never guessed at.
 type WeightDeltaKind uint8
 
 const (
-	// WeightDeltaLoRAAdapterAdd composes additive LoRA adapters into the current
-	// weight state (ΔW = Σ scaling·B·A per target, the proven merge math). Zero base
-	// mutation: the base f32 bytes stay untouched and the patched copy is served from
-	// the delta layer.
 	WeightDeltaLoRAAdapterAdd WeightDeltaKind = iota
 )
 
@@ -58,11 +29,6 @@ func (k WeightDeltaKind) String() string {
 	}
 }
 
-// WeightDeltaKVCompat declares how a delta affects KV spans computed under earlier
-// weight epochs. Compatible means the prefix cache survives (representation-only
-// changes such as quant re-packs); EpochBump means KV under the old epoch must be
-// evicted or lazily recomputed — silently serving it is exactly the failure this
-// declaration exists to prevent.
 type WeightDeltaKVCompat uint8
 
 const (
@@ -104,46 +70,23 @@ type WeightDeltaReceipt struct {
 	Reverted     bool // true when the transition restored the last-known-good state
 }
 
-// WeightEpochStamp identifies a weight state for KV-span accounting: the monotonic
-// generation plus the content digest of the state a span was computed under.
 type WeightEpochStamp struct {
 	Generation uint64
 	Digest     string
 }
 
-// Sentinels: errors.Is-assertable, closed vocabulary (anti-brittle: callers match
-// these, never error prose).
 var (
 	// ErrUnknownWeightDeltaKind: the delta's kind is outside the closed set.
 	ErrUnknownWeightDeltaKind = errors.New("model: unknown weight-delta kind")
 	// ErrEmptyWeightDelta: the delta carries no adapters to apply.
-	ErrEmptyWeightDelta = errors.New("model: weight delta carries no adapters")
-	// ErrWeightDeltaBaseMismatch: the CAS guard failed — the delta was computed
-	// against a different weight state than the live one. Refused, never merged.
-	ErrWeightDeltaBaseMismatch = errors.New("model: weight-delta base digest does not match the live weight state")
-	// ErrWeightDeltaTargetNotResident: a delta target is absent from the f32 manifest
-	// or not 2-D [out,in] — merging needs the f32 weight.
+	ErrEmptyWeightDelta             = errors.New("model: weight delta carries no adapters")
+	ErrWeightDeltaBaseMismatch      = errors.New("model: weight-delta base digest does not match the live weight state")
 	ErrWeightDeltaTargetNotResident = errors.New("model: weight-delta target is not an f32-resident 2-D weight")
 	// ErrWeightDeltaRevertEmpty: Revert with an empty active chain.
-	ErrWeightDeltaRevertEmpty = errors.New("model: nothing to revert: weight-state history is empty")
-	// ErrPatchedWeightQuantStoreRefused: a patched name requested from a quantized
-	// store the delta layer cannot patch (Q4_K/Q4_0/AWQ/...): refusing beats serving
-	// the unpatched quantized bytes silently.
+	ErrWeightDeltaRevertEmpty         = errors.New("model: nothing to revert: weight-state history is empty")
 	ErrPatchedWeightQuantStoreRefused = errors.New("model: patched weight cannot be served from a quantized store (delta layer serves f32 and Q8_0 only)")
 )
 
-// ---- State machine ---------------------------------------------------------------
-
-// WeightDeltaSource fronts a Model's weight funnel with typed, reversible deltas.
-// It wraps ModelWeightSource (the Weight(name, want Dtype) funnel) and serves
-// patched tensors under unchanged names; every other name passes through to the base
-// funnel untouched. The live state is the ACTIVE DELTA CHAIN: a deduplicated,
-// ordered list of committed deltas, and the patched tensors are always re-derived
-// from the PRISTINE base plus the whole chain (never incrementally from a prior
-// patched state), so revert is exact and the state is a pure function of the chain.
-// Construction pins the base-inventory digest; Apply/Revert advance the monotonic
-// generation and recompute the state digest. All exported methods are safe for
-// concurrent use.
 type WeightDeltaSource struct {
 	m     *Model
 	be    compute.Backend
@@ -159,10 +102,6 @@ type WeightDeltaSource struct {
 	q8cache map[string]*q8Tensor  // memoized on-demand Q8_0 of patched f32; cleared on every transition
 }
 
-// NewWeightDeltaSource wraps the model's weight funnel (be, or the registered Default
-// reference backend when nil — the same rule Model.WeightSource applies) with an
-// empty delta layer at generation 0. The initial digest is the base-state digest:
-// the stable identity of the un-patched state.
 func NewWeightDeltaSource(m *Model, be compute.Backend) *WeightDeltaSource {
 	if be == nil {
 		be = compute.Default()
@@ -177,12 +116,6 @@ func NewWeightDeltaSource(m *Model, be compute.Backend) *WeightDeltaSource {
 	}
 }
 
-// baseInventoryFingerprints the model's weight inventory (every tensor name + shape,
-// sorted) into the state-digest seed. It anchors the CAS chain to WHICH checkpoint
-// the state belongs to; geometry is additionally hard-validated per target at apply
-// time, so a structurally identical checkpoint still applies cleanly (the operator
-// chose the adapter for those values) while a different layout refuses at the CAS or
-// geometry check.
 func baseInventoryFingerprint(m *Model) string {
 	names := make([]string, 0, len(m.manifest))
 	for name := range m.manifest {
@@ -201,20 +134,11 @@ func baseInventoryFingerprint(m *Model) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// baseStateDigest is the content identity of the UN-patched state: the
-// base-inventory fingerprint folded through one hash round (the zero-delta chain),
-// so a span stamped before any delta layer is installed matches the generation-0
-// digest of an installed layer exactly.
 func baseStateDigest(invFP string) string {
 	sum := sha256.Sum256([]byte(invFP))
 	return hex.EncodeToString(sum[:])
 }
 
-// stateDigestOf computes the content identity of a weight state: the base-inventory
-// fingerprint chained with every active delta's payload, in active order. Two states
-// with the same active chain hash identically; popping a delta (revert) hashes back
-// to the earlier value, which is what makes re-apply idempotence and revert
-// restoration provable by equality.
 func (s *WeightDeltaSource) stateDigestOf(active []WeightDelta) string {
 	if len(active) == 0 {
 		return baseStateDigest(s.invFP)
@@ -243,8 +167,6 @@ func (s *WeightDeltaSource) stateDigestOf(active []WeightDelta) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// writeF32s writes a float32 slice into h as little-endian IEEE-754 bytes — the
-// stable binary encoding the state digest hashes over.
 func writeF32s(h io.Writer, v []float32) {
 	for _, f := range v {
 		var b [4]byte
@@ -253,8 +175,6 @@ func writeF32s(h io.Writer, v []float32) {
 	}
 }
 
-// f32sEqual reports bitwise equality of two float32 slices (bit patterns compared,
-// so NaN payloads distinguish too).
 func f32sEqual(a, b []float32) bool {
 	if len(a) != len(b) {
 		return false
@@ -267,9 +187,6 @@ func f32sEqual(a, b []float32) bool {
 	return true
 }
 
-// weightDeltaSamePayload reports whether two deltas carry the same kind and the same
-// factor payloads in the same order — the active-chain dedup key. Bundle names count:
-// they are the unit of dynamic switching in the underlying LoRASet.
 func weightDeltaSamePayload(a, b WeightDelta) bool {
 	if a.Kind != b.Kind || len(a.Adapters) != len(b.Adapters) {
 		return false
@@ -292,8 +209,6 @@ func weightDeltaSamePayload(a, b WeightDelta) bool {
 	return true
 }
 
-// targetNames returns the distinct base-weight names a delta patches, sorted — the
-// deterministic iteration order candidate materialization runs in.
 func targetNames(d WeightDelta) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -307,12 +222,6 @@ func targetNames(d WeightDelta) []string {
 	return out
 }
 
-// materialize derives the full patched state from the PRISTINE base plus the active
-// delta chain: one fresh copy per target, merged with every active delta that touches
-// it, in active order — the EXACT production merge math (LoRASet.MergeInto), so the
-// result is bit-identical to the existing LoRA path by construction. Deriving from
-// the base (never incrementally from a prior patched state) keeps revert exact and
-// makes the state a pure function of the chain.
 func (s *WeightDeltaSource) materialize(active []WeightDelta) (map[string][]float32, error) {
 	targets := map[string]bool{}
 	for _, d := range active {
@@ -347,8 +256,6 @@ func (s *WeightDeltaSource) materialize(active []WeightDelta) (map[string][]floa
 	return out, nil
 }
 
-// movedBytes prices a state's materialized patched footprint: the bytes the delta
-// layer holds beyond the base blob (the transfer side of a delta's true cost).
 func movedBytes(patched map[string][]float32) int64 {
 	var n int64
 	for _, w := range patched {
@@ -357,8 +264,6 @@ func movedBytes(patched map[string][]float32) int64 {
 	return n
 }
 
-// Epoch reports the current monotonic generation (0 until the first committed
-// transition).
 func (s *WeightDeltaSource) Epoch() uint64 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -372,18 +277,12 @@ func (s *WeightDeltaSource) Digest() string {
 	return s.digest
 }
 
-// Stamp reports the weight-epoch pair KV spans record: the generation plus the
-// content digest of the state they were computed under.
 func (s *WeightDeltaSource) Stamp() WeightEpochStamp {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return WeightEpochStamp{Generation: s.epoch, Digest: s.digest}
 }
 
-// DeclarationsSince returns the kv-compat declarations of every transition committed
-// AFTER the stamped generation, oldest first — the window a span-check consults. A
-// stamped generation at or past the current one yields an empty window (the check
-// then decides on digests alone, and fails closed on a rewind).
 func (s *WeightDeltaSource) DeclarationsSince(stamped uint64) []WeightDeltaKVCompat {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -393,14 +292,6 @@ func (s *WeightDeltaSource) DeclarationsSince(stamped uint64) []WeightDeltaKVCom
 	return s.decls[stamped:]
 }
 
-// Apply validates and commits one delta against the live state, returning the
-// receipt. The protocol is whole-old-or-whole-new: every validation (kind, CAS
-// guard, target geometry) and the entire candidate materialization run BEFORE any
-// state field changes; a failure leaves the state — weights, digest, epoch,
-// declarations — exactly as it was. The commit is one locked section: swap the
-// patched map, advance the generation, extend the active chain, append the
-// declaration. Re-applying a delta that is already active is an idempotent no-op
-// (CAS identity): same receipt, no generation bump, no chain growth.
 func (s *WeightDeltaSource) Apply(d WeightDelta) (WeightDeltaReceipt, error) {
 	if d.Kind != WeightDeltaLoRAAdapterAdd {
 		return WeightDeltaReceipt{}, fmt.Errorf("%w: %v", ErrUnknownWeightDeltaKind, d.Kind)
@@ -412,11 +303,6 @@ func (s *WeightDeltaSource) Apply(d WeightDelta) (WeightDeltaReceipt, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// Idempotence (CAS identity) comes FIRST: a payload-identical delta already in
-	// the active chain changes nothing — no generation bump, no chain growth — even
-	// when the re-dispatch carries its original (now historical) BaseDigest. Its
-	// effect is already in the state, so refusing it would punish a retry of an
-	// applied delta while accepting a genuinely stale one below.
 	for _, prev := range s.active {
 		if weightDeltaSamePayload(prev, d) {
 			return WeightDeltaReceipt{
@@ -431,9 +317,6 @@ func (s *WeightDeltaSource) Apply(d WeightDelta) (WeightDeltaReceipt, error) {
 		return WeightDeltaReceipt{}, ErrWeightDeltaBaseMismatch
 	}
 
-	// Geometry: every adapter must target a 2-D f32-resident weight whose shape it
-	// matches — the same hard check MergeLoRA runs, so a bad adapter is named here,
-	// not as an out-of-range panic deep in a matvec.
 	for _, a := range d.Adapters {
 		if a == nil {
 			return WeightDeltaReceipt{}, fmt.Errorf("%w: nil adapter", ErrWeightDeltaTargetNotResident)
@@ -448,8 +331,6 @@ func (s *WeightDeltaSource) Apply(d WeightDelta) (WeightDeltaReceipt, error) {
 		}
 	}
 
-	// Candidate materialization, off-band and complete: the whole state re-derived
-	// from the pristine base plus the would-be active chain.
 	nextActive := append(append([]WeightDelta{}, s.active...), d)
 	candidate, err := s.materialize(nextActive)
 	if err != nil {
@@ -471,11 +352,6 @@ func (s *WeightDeltaSource) Apply(d WeightDelta) (WeightDeltaReceipt, error) {
 	}, nil
 }
 
-// Revert restores the last-known-good state (the one before the most recent
-// committed transition): both the weights AND their digest identity come back, so KV
-// spans stamped under that state are servable again — while the generation still
-// advances (monotonic: the counter records transitions, the digest records content).
-// Returns ErrWeightDeltaRevertEmpty when the active chain is empty.
 func (s *WeightDeltaSource) Revert() (WeightDeltaReceipt, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -502,12 +378,6 @@ func (s *WeightDeltaSource) Revert() (WeightDeltaReceipt, error) {
 	}, nil
 }
 
-// Weight serves the named weight at the requested dtype through the delta layer:
-// patched names come back as the materialized patched tensor (an f32 view, or an
-// on-demand Q8_0 of it — the same quantize-on-request rule the base funnel applies
-// to f32-resident weights), and every other name passes through to the base funnel
-// untouched. A patched name requested from a quantized store the delta layer cannot
-// patch (Q4_K/Q4_0/AWQ/...) is refused, never answered from the stale store.
 func (s *WeightDeltaSource) Weight(name string, want compute.Dtype) (compute.Tensor, error) {
 	switch want {
 	case compute.F32, compute.F16, compute.BF16, compute.Q8_0:
@@ -555,15 +425,8 @@ func (s *WeightDeltaSource) isPatched(name string) bool {
 	return ok
 }
 
-// static assertion: *WeightDeltaSource satisfies the compute.WeightSource seam — it
-// IS the funnel the forward loop consumes, with deltas invisible behind it.
 var _ compute.WeightSource = (*WeightDeltaSource)(nil)
 
-// ---- Model / loader wiring -------------------------------------------------------
-
-// SetWeightDeltaSource installs (or clears, with nil) the delta layer fronting this
-// model's weight funnel. Mirrors SetLoRA: the loader stays the sole place weights
-// are named; installing the delta layer is an explicit operator action.
 func (m *Model) SetWeightDeltaSource(wds *WeightDeltaSource) {
 	if m == nil {
 		return
@@ -571,10 +434,6 @@ func (m *Model) SetWeightDeltaSource(wds *WeightDeltaSource) {
 	m.wds = wds
 }
 
-// WeightEpoch reports the model's current weight-state stamp: generation 0 with the
-// base-state digest when no delta layer is installed, the live layer's stamp
-// otherwise. The KV-MMU stamps it onto appended spans through the abi.KVBackend seam
-// (kvBackend.WeightEpoch).
 func (m *Model) WeightEpoch() WeightEpochStamp {
 	if m == nil {
 		return WeightEpochStamp{}
@@ -585,11 +444,6 @@ func (m *Model) WeightEpoch() WeightEpochStamp {
 	return WeightEpochStamp{Digest: baseStateDigest(baseInventoryFingerprint(m))}
 }
 
-// LoadLoRADelta loads a PEFT adapter directory through the proven AddLoRAAdapter
-// path and packages its factors as a ready-to-apply WeightDelta: the CAS guard is
-// the baseDigest the caller read from the live state, and kvCompat declares the
-// delta's impact on earlier-epoch KV spans. This is the "LoRA-as-first-delta" entry
-// point: no new loading machinery, the existing loader re-expressed as a delta.
 func LoadLoRADelta(dir, baseDigest string, kvCompat WeightDeltaKVCompat) (WeightDelta, error) {
 	set := NewLoRASet()
 	if err := AddLoRAAdapter(set, dir); err != nil {

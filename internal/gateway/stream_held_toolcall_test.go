@@ -20,8 +20,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ratelimit"
 )
 
-// pacedToolCallUpstream streams a tool-call-only turn: the role frame, then each
-// argument fragment after gap, then blocks on release before the finish frame.
 func pacedToolCallUpstream(t *testing.T, gap time.Duration, fragments []string, release <-chan struct{}) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -71,9 +69,6 @@ func startToolStream(t *testing.T, url string) <-chan *http.Response {
 	return got
 }
 
-// TestToolCallOnlyStreamCommitsBeforeTurnEnds: a turn whose only output is a tool call
-// (the common agent step) must put the 200 and the opening role chunk on the wire as
-// soon as the model starts decoding, not when the whole call has been generated.
 func TestToolCallOnlyStreamCommitsBeforeTurnEnds(t *testing.T) {
 	release := make(chan struct{})
 	up := pacedToolCallUpstream(t, 0, []string{`{"a":1}`}, release)
@@ -108,9 +103,6 @@ func TestToolCallOnlyStreamCommitsBeforeTurnEnds(t *testing.T) {
 	}
 }
 
-// TestHeldToolCallStreamEmitsKeepalive: while a long tool call is held for adjudication
-// the committed stream must not go silent, or a downstream stall watchdog cuts a healthy
-// turn. The held call itself still arrives whole, after the keepalives.
 func TestHeldToolCallStreamEmitsKeepalive(t *testing.T) {
 	release := make(chan struct{})
 	close(release)
@@ -155,8 +147,6 @@ func TestHeldToolCallStreamEmitsKeepalive(t *testing.T) {
 	}
 }
 
-// liveChatFailWriter returns errors without canceling the request itself.
-// Counters distinguish suppressed wrapper operations from physical retries.
 type liveChatFailWriter struct {
 	mu                            sync.Mutex
 	header                        http.Header
@@ -295,9 +285,6 @@ func TestLiveChatCompletionErrorPrecedence(t *testing.T) {
 	}
 }
 
-// A real HTTPPlanner receives only tool-call deltas. No content sink invocation
-// is needed for failed opening role, held keepalive, or heartbeat cancellation.
-// Timers enforce the existing keepalive interval and bound waits; not a benchmark.
 // fak-test:runtime medium est=8000ms lane=default
 func TestLiveChatHeldAndHeartbeatWriteFailureCancelsHTTPPlanner(t *testing.T) {
 	for _, mode := range []string{"role-error", "role-short", "held-error", "heartbeat-error"} {
@@ -344,8 +331,6 @@ func TestLiveChatHeldAndHeartbeatWriteFailureCancelsHTTPPlanner(t *testing.T) {
 				signalCanceled()
 			}))
 			defer up.Close()
-			// Cancel and join before closing the upstream even when a negative control
-			// hits its timeout. The parent stays live throughout the positive witness.
 			defer cancel()
 			srv := newTestServer(t)
 			srv.planner = agent.NewHTTPPlanner(up.URL, "test-model", "")
@@ -442,7 +427,6 @@ func (p *liveChatCompletedAfterWriteFailure) CompleteStream(ctx context.Context,
 	p.calls++
 	p.sinkError = sink("generated text")
 	p.childError = ctx.Err()
-	// A completed generation may return successfully despite its client sink error.
 	return &agent.Completion{Message: agent.Message{Role: agent.RoleAssistant, Content: "generated text"}, FinishReason: "stop", Usage: agent.Usage{PromptTokens: 9, CompletionTokens: 4, TotalTokens: 13}}, nil
 }
 

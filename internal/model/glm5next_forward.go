@@ -1,39 +1,11 @@
 package model
 
-// GLM-5.3-Flash (glm5_next) native text forward — the weights-bound engine rung
-// of the epic #9433 native track. Adapted from HuggingFace Transformers
-//
-// What this file owns (and the oracle leaves glm5next_kda_*/glm5next_cadence do
-// NOT): the full decoder executed against REAL checkpoint tensor names, so a
-// recognized glm5_next checkpoint loads, prefills and decodes through the native
-// engine instead of dying in the typed refusal. Structure per the pinned
-// checkpoint (zai-org/GLM-5.3-Flash@04c4e9e9):
-//
-//   - 45 layers, 3:1 KDA:DSA cadence (layer%4==3 is DSA); dense MLP on 0..2,
-//     288-expert top-8 sigmoid-routed MoE after
-//   - mHC hyper-connections: hc_mult parallel residual streams per site
-//     (hc_attn_* / hc_ffn_*), Sinkhorn-projected stream combiner, unweighted
-//     stream-mean head before the final norm
-//   - KDA: separate q/k/v projections + per-branch causal depthwise conv (silu),
-//     f_a/f_b forget gate (A_log/dt_bias, lower-bound sigmoid), b_proj beta,
-//     l2-normalized delta-rule recurrence, gated RMSNorm output + o_proj
-//   - DSA: nope-only MLA (qk_rope_head_dim=0) + k-pool indexer (pooled key
-//     scoring, top-k pool select, always-select tail) + sparse attention
-//   - clamped SwiGLU (swiglu_limit) on every MLP branch; fp32 router math
-//
-// Decode is stepwise by construction: prefill advances the same per-token
-// session the decode loop uses, so Forward(seq) and a session fed the same ids
-// token-by-token are the same computation (glm5next_forward_test pins it).
-
 import (
 	"fmt"
 	"math"
 	"sort"
 )
 
-// glm5NextTensor resolves a GLM-5.3-Flash tensor by its model-internal suffix,
-// trying the multimodal-wrapper prefix first (model.language_model.*) then the
-// bare model.* form — the two layouts ValidateGLM5NextManifest already accepts.
 func glm5NextTensor(m *Model, suffix string) []float32 {
 	if v := m.tensor("model.language_model." + suffix); v != nil {
 		return v
@@ -45,10 +17,6 @@ func glm5NextHas(m *Model, suffix string) bool {
 	return m.has("model.language_model."+suffix) || m.has("model."+suffix)
 }
 
-// glm5NextDims carries the resolved per-forward geometry. Standard axes come
-// from the parsed Config; the glm5-specific knobs fall back to the pinned
-// canonical values when the config does not state them (the exact-identity
-// gate already guarantees those values for a recognized checkpoint).
 type glm5NextDims struct {
 	hidden, layers         int
 	heads, kvHeads         int
@@ -125,8 +93,6 @@ func glm5NextDimsFromCfg(cfg Config) glm5NextDims {
 		d.convWindow = def.ConvWindowSize
 	}
 	if d.gateLowerBound == 0 {
-		// The pinned checkpoint gates with lower_bound=-5 (decay factor in
-		// (e^-5, 1)); a literal 0 means the HF no-bound softplus path.
 		d.gateLowerBound = -5.0
 	}
 	if d.indexHeads == 0 {
@@ -181,10 +147,6 @@ func glm5NextDimsFromCfg(cfg Config) glm5NextDims {
 	return d
 }
 
-// validateGLM5NextEngineManifest fails the load closed when any tensor the
-// native forward reads is absent, naming the first missing key per class so an
-// operator sees the seam instead of a mid-request panic. Runs at admission,
-// after the shape-level ValidateGLM5NextManifest.
 func validateGLM5NextEngineManifest(cfg Config, man map[string]tensorMeta) error {
 	pick := func(suffix string) bool {
 		if _, ok := man["model.language_model."+suffix]; ok {
@@ -201,9 +163,6 @@ func validateGLM5NextEngineManifest(cfg Config, man map[string]tensorMeta) error
 			return missing("global", s)
 		}
 	}
-	// The pinned checkpoint keeps the untied LM head at the top level
-	// (lm_head.weight, no model.* prefix); accept that form or the prefixed
-	// variants, else a tied-embedding fallback.
 	if _, ok := man["lm_head.weight"]; !ok && !pick("lm_head.weight") && !cfg.TieWordEmbeddings {
 		return missing("output head", "lm_head.weight")
 	}
@@ -257,10 +216,6 @@ func validateGLM5NextEngineManifest(cfg Config, man map[string]tensorMeta) error
 	return nil
 }
 
-// GLM5NextSession advances a GLM-5.3-Flash text model one token at a time,
-// owning the per-layer recurrent (KDA) and cached (DSA) state between steps.
-// It is the native decode seam: prefill is N steps, decode continues the same
-// session. Snapshot/Restore support prefix reuse.
 type GLM5NextSession struct {
 	m          *Model
 	d          glm5NextDims
@@ -290,9 +245,6 @@ func NewGLM5NextSession(m *Model) (*GLM5NextSession, error) {
 		return nil, fmt.Errorf("model: glm5_next session on non-glm5_next model")
 	}
 	d := glm5NextDimsFromCfg(m.Cfg)
-	// The pinned checkpoint is nope-only MLA (qk_rope_head_dim=0, mla_use_nope);
-	// a rope-carrying variant needs the interleaved-rope seam wired before it
-	// can run — refuse it here rather than silently dropping the rotation.
 	if d.qkRope != 0 {
 		return nil, fmt.Errorf("model: glm5_next native forward requires qk_rope_head_dim=0 (mla_use_nope), got %d", d.qkRope)
 	}
@@ -397,8 +349,6 @@ func (s *GLM5NextSession) Restore(snap *GLM5NextSession) {
 	}
 }
 
-// Step advances one token (already-embedded input row) through all layers and
-// returns the final stream-mean hidden the logits tail consumes.
 func (s *GLM5NextSession) Step(embed []float32) []float32 {
 	d := s.d
 	hc := d.hcMult
@@ -412,7 +362,6 @@ func (s *GLM5NextSession) Step(embed []float32) []float32 {
 		s.layerTrace(-1, mean)
 	}
 	for l := 0; l < d.layers; l++ {
-		// --- attention site ---
 		residual := make([][]float32, hc)
 		for h := range streams {
 			residual[h] = streams[h]
@@ -427,7 +376,6 @@ func (s *GLM5NextSession) Step(embed []float32) []float32 {
 		}
 		streams = s.hcCombine(residual, post, comb, attnOut)
 
-		// --- MLP site ---
 		residual = make([][]float32, hc)
 		for h := range streams {
 			residual[h] = streams[h]
@@ -475,9 +423,6 @@ func (s *GLM5NextSession) Logits(hidden []float32) []float32 {
 	return mat.mul(head, mat.prep(xf), s.d.vocab, s.d.hidden)
 }
 
-// hcProject runs one mHC site: pre-collapse weights, post placement weights and
-// the Sinkhorn-projected stream combiner, plus the collapsed input the sublayer
-// consumes. attnSite selects the hc_attn_* vs hc_ffn_* parameter set.
 func (s *GLM5NextSession) hcProject(streams [][]float32, layer int, attnSite bool) (post []float32, comb [][]float32, collapsed []float32) {
 	d := s.d
 	hc := d.hcMult
@@ -522,8 +467,6 @@ func (s *GLM5NextSession) hcProject(streams [][]float32, layer int, attnSite boo
 		}
 		comb[h] = sm
 	}
-	// Column-normalize, then alternate row/column normalizes for the remaining
-	// Sinkhorn iterations (each division re-adds hc_eps, per the reference).
 	colNorm := func() {
 		for j := 0; j < hc; j++ {
 			sum := float32(0)
@@ -562,8 +505,6 @@ func (s *GLM5NextSession) hcProject(streams [][]float32, layer int, attnSite boo
 	return post, comb, collapsed
 }
 
-// hcCombine folds a sublayer output back into the residual streams:
-// new[h] = post[h]*out + sum_j comb[j][h]*residual[j].
 func (s *GLM5NextSession) hcCombine(residual [][]float32, post []float32, comb [][]float32, out []float32) [][]float32 {
 	hc := len(residual)
 	next := make([][]float32, hc)
@@ -713,8 +654,6 @@ func (s *GLM5NextSession) kdaLayer(l int, x []float32) []float32 {
 	return glm5MatVec(glm5NextTensor(s.m, lp+"o_proj.weight"), normed, d.hidden, qkvDim)
 }
 
-// convStep runs the causal depthwise short conv for one branch, shifting the
-// current mixed input into the rolling state, and applies the silu activation.
 func (s *GLM5NextSession) convStep(rt *glm5NextKDARuntime, branch int, in []float32, weight []float32) []float32 {
 	w := s.d.convWindow
 	qkvDim := len(in)
@@ -727,8 +666,6 @@ func (s *GLM5NextSession) convStep(rt *glm5NextKDARuntime, branch int, in []floa
 	for c := 0; c < qkvDim; c++ {
 		var sum float32
 		wBase := c * w
-		// st holds the last `have` inputs, most recent last: input from k steps
-		// ago is st[have-k]; missing history reads as the left zero pad.
 		for u := 0; u < w-1; u++ {
 			k := w - 1 - u
 			if k > have {
@@ -750,9 +687,6 @@ func (s *GLM5NextSession) convStep(rt *glm5NextKDARuntime, branch int, in []floa
 	return out
 }
 
-// dsaLayer runs one DSA sparse-attention layer for the current token: nope-only
-// MLA projections, the k-pool indexer over the cached keys, and sparse attention
-// restricted to the selected token indices.
 func (s *GLM5NextSession) dsaLayer(l int, x []float32) []float32 {
 	d := s.d
 	lp := fmt.Sprintf("layers.%d.self_attn.", l)
@@ -793,8 +727,6 @@ func (s *GLM5NextSession) dsaLayer(l int, x []float32) []float32 {
 	return glm5MatVec(glm5NextTensor(s.m, lp+"o_proj.weight"), attn, d.hidden, d.heads*d.vHead)
 }
 
-// dsaSelect scores pooled keys and returns the selected token indices for the
-// current query (length indexTopk + kpool-1 when the tail is always selected).
 func (s *GLM5NextSession) dsaSelect(l int, rt *glm5NextDSARuntime, qIdx []float32, tokens int) []int {
 	d := s.d
 	kp := d.indexKpool
@@ -804,9 +736,6 @@ func (s *GLM5NextSession) dsaSelect(l int, rt *glm5NextDSARuntime, qIdx []float3
 
 	nPools := tokens / kp // only complete pools are selectable
 	if nPools == 0 {
-		// Incomplete first pool (tokens < kp): the reference drops the
-		// incomplete pool and attends the always-selected tail, which for
-		// tokens <= kp-1 is every visible token 0..t.
 		out := make([]int, 0, tokens+d.indexTopk)
 		for i := 0; i < tokens; i++ {
 			out = append(out, i)
@@ -823,8 +752,6 @@ func (s *GLM5NextSession) dsaSelect(l int, rt *glm5NextDSARuntime, qIdx []float3
 	poolKeys := make([][]float32, nPools)
 	for p := 0; p < nPools; p++ {
 		keys := make([]float32, dim)
-		// Weighted average over the pool's tokens: softmax over the dim axis of
-		// (gate_i[j] + ape[j]) per token i, then sum prob_i[j]*kIdx_i[j].
 		for i := p * kp; i < (p+1)*kp; i++ {
 			logits := make([]float32, dim)
 			for j := 0; j < dim; j++ {
@@ -838,8 +765,6 @@ func (s *GLM5NextSession) dsaSelect(l int, rt *glm5NextDSARuntime, qIdx []float3
 		poolKeys[p] = keys
 	}
 
-	// Per-head ReLU scores against pooled keys, head-weighted sum per query.
-	// qIdx is the CURRENT token's indexer query: [indexHeads x indexDim].
 	t := tokens - 1
 	if len(qIdx) < d.indexHeads*d.indexDim {
 		return []int{t}
@@ -870,10 +795,6 @@ func (s *GLM5NextSession) dsaSelect(l int, rt *glm5NextDSARuntime, qIdx []float3
 		}
 		idxScores[p] = sum
 	}
-	// Causal visibility: a pool is selectable only when its LAST token is
-	// visible to the query (HF valid_candidates = pool_visible & pool_valid).
-	// The attention gather re-checks per token; this keeps the SELECTION
-	// identical to the reference instead of wasting slots on future pools.
 	for p := 0; p < nPools; p++ {
 		if p*kp+kp-1 > tokens-1 {
 			idxScores[p] = -float32(math.MaxFloat32)
@@ -919,8 +840,6 @@ func (s *GLM5NextSession) dsaSelect(l int, rt *glm5NextDSARuntime, qIdx []float3
 	return out[:target]
 }
 
-// glm5DSASparseAttend computes the sparse attention output for the current
-// query over the selected token indices (softmax restricted to valid entries).
 func glm5DSASparseAttend(qFlat, K, V []float32, topk []int, tokens, heads, qkDim, vHead int) []float32 {
 	out := make([]float32, heads*vHead)
 	scale := float32(1 / math.Sqrt(float64(qkDim)))
@@ -994,8 +913,6 @@ func (s *GLM5NextSession) moeMLP(l int, x []float32) []float32 {
 	for i := range order {
 		order[i] = i
 	}
-	// noaux_tc grouped selection; n_group==1 degenerates to the plain top-k
-	// (the single group always wins its topk_group slot).
 	if d.nGroup > 1 && d.numExperts%d.nGroup == 0 {
 		g := d.nGroup
 		per := d.numExperts / g
@@ -1069,8 +986,6 @@ func (s *GLM5NextSession) moeMLP(l int, x []float32) []float32 {
 	return out
 }
 
-// forwardGLM5Next is the Model-level entry: full prefill over already-embedded
-// rows, collecting per-layer collapsed means and per-position logits.
 func (m *Model) forwardGLM5Next(x [][]float32) *Activations {
 	s, err := NewGLM5NextSession(m)
 	if err != nil {
@@ -1188,8 +1103,6 @@ func glm5MatVec(w, x []float32, outDim, inDim int) []float32 {
 	return out
 }
 
-// glm5ClampedSwiglu is the GLM-5.3-Flash MLP activation: gate clamped to
-// (−inf, limit], up clamped to [−limit, limit], then silu(gate)*up, down-proj.
 func glm5ClampedSwiglu(x, gateW, upW, downW []float32, inter, hidden int, limit float64) []float32 {
 	gate := glm5MatVec(gateW, x, inter, hidden)
 	up := glm5MatVec(upW, x, inter, hidden)

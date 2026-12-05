@@ -1,10 +1,5 @@
 package gateway
 
-// session_admit_test.go — the PROXY-path enforcement of session control: a paused /
-// draining / stopped session's next /v1/chat/completions request is refused with 409
-// (operator "cancel a request in flight"), while running / unknown / no-route-wired
-// fail OPEN (the request proceeds, byte-for-byte the pre-control path).
-
 import (
 	"context"
 	"encoding/json"
@@ -51,7 +46,6 @@ func chatPostWithTrace(t *testing.T, url, trace string) *http.Response {
 
 func TestSessionAdmitRefusesHeldSessionsOnProxy(t *testing.T) {
 	srv := newTestServer(t)
-	// The operator-set DRIVE state for this trace; the test flips it per case.
 	var run, reason string
 	srv.observeSession = func(_ context.Context, trace string) SessionState {
 		return SessionState{TraceID: trace, Run: run, Reason: reason}
@@ -59,7 +53,6 @@ func TestSessionAdmitRefusesHeldSessionsOnProxy(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// Non-advancing states refuse the next request with 409 + a session_<state> code.
 	for _, st := range []string{"paused", "draining", "stopped"} {
 		run, reason = st, "operator-"+st
 		resp := chatPostWithTrace(t, ts.URL, "held-"+st)
@@ -79,14 +72,12 @@ func TestSessionAdmitFailsOpenWhenRunningOrUnwired(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// (1) No observeSession wired ⇒ fail OPEN: the guard must not produce a 409.
 	resp := chatPostWithTrace(t, ts.URL, "trace-unwired")
 	resp.Body.Close()
 	if resp.StatusCode == http.StatusConflict {
 		t.Fatalf("unwired session route must not refuse; got 409")
 	}
 
-	// (2) An advancing state (running) is admitted — the guard does not 409 it.
 	srv.observeSession = func(_ context.Context, trace string) SessionState {
 		return SessionState{TraceID: trace, Run: "running"}
 	}
@@ -96,7 +87,6 @@ func TestSessionAdmitFailsOpenWhenRunningOrUnwired(t *testing.T) {
 		t.Fatalf("running session must be admitted; got 409")
 	}
 
-	// (3) throttled is admitted too (pace shapes fak's own loop, not proxy admission).
 	srv.observeSession = func(_ context.Context, trace string) SessionState {
 		return SessionState{TraceID: trace, Run: "throttled"}
 	}
@@ -107,12 +97,6 @@ func TestSessionAdmitFailsOpenWhenRunningOrUnwired(t *testing.T) {
 	}
 }
 
-// TestSessionAdmitBoundToLifecycleVocabulary pins the proxy admission gate to the
-// shared internal/lifecycle vocabulary: it refuses EXACTLY the non-advancing shared
-// phases (Paused/Draining/Stopped) and admits Running plus the layer-specific extras
-// and unknown tokens. The expected-refusal keys are the lifecycle.Token* constants,
-// so a future rename of a shared token can never silently drift this gate away from
-// the served session's own RunState wire output (#912).
 func TestSessionAdmitBoundToLifecycleVocabulary(t *testing.T) {
 	srv := newTestServer(t)
 	var run string
@@ -368,10 +352,6 @@ func TestSessionContextBudgetRefusalCarriesCacheAffinityDirective(t *testing.T) 
 	}
 }
 
-// TestResetOnBudgetContinuesTransparently proves the opt-in human-like reset: once a
-// session's context budget drains (the case that 409s in the test above), a wired
-// ResetOnBudget hook re-arms a fresh session and the client's NEXT request succeeds
-// (200) on the new trace with the carryover seed spliced, instead of being refused.
 func TestResetOnBudgetContinuesTransparently(t *testing.T) {
 	srv := newTestServer(t)
 	tbl := session.NewTable()
@@ -380,8 +360,6 @@ func TestResetOnBudgetContinuesTransparently(t *testing.T) {
 	})
 	wireSessionTableForTest(srv, tbl)
 
-	// The host's reset action: re-arm a fresh session under the continuation id and
-	// hand back a one-line carryover seed. Records that it fired and what it saw.
 	var fired bool
 	var sawMessages int
 	srv.resetOnBudget = func(_ context.Context, trace string, msgs []agent.Message) (string, []agent.Message, bool) {
@@ -402,7 +380,6 @@ func TestResetOnBudgetContinuesTransparently(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// Turn 1 drains the context budget to Draining/Stopped with a continuation id.
 	resp := chatPostWithTrace(t, ts.URL, "sess-reset")
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -412,7 +389,6 @@ func TestResetOnBudgetContinuesTransparently(t *testing.T) {
 		t.Fatalf("expected a continuation id after context drain, got %+v", st)
 	}
 
-	// Turn 2 would 409 — but with ResetOnBudget wired it transparently continues (200).
 	resp = chatPostWithTrace(t, ts.URL, "sess-reset")
 	raw, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
@@ -425,7 +401,6 @@ func TestResetOnBudgetContinuesTransparently(t *testing.T) {
 	if sawMessages == 0 {
 		t.Fatal("ResetOnBudget hook got no transcript to distill")
 	}
-	// The seed was spliced ahead of the live messages the planner saw (1 user + 1 seed).
 	if cp.seen < 2 {
 		t.Fatalf("planner saw %d messages, want >=2 (seed spliced ahead of live turn)", cp.seen)
 	}
@@ -464,8 +439,6 @@ func TestResetSeedSpliceIdempotentAndNonMutating(t *testing.T) {
 	}
 }
 
-// seedCapturePlanner records how many messages reached the planner, so a test can
-// assert the carryover seed was spliced ahead of the live turn.
 type seedCapturePlanner struct {
 	comp *agent.Completion
 	seen int
@@ -477,9 +450,6 @@ func (p *seedCapturePlanner) Complete(_ context.Context, m []agent.Message, _ []
 }
 func (*seedCapturePlanner) Model() string { return "seed-capture" }
 
-// TestResetOnBudgetUnwiredStillRefuses is the no-regression guard: with NO reset hook
-// wired, a budget drain still produces the historical 409 + directive — the reset is
-// strictly opt-in.
 func TestResetOnBudgetUnwiredStillRefuses(t *testing.T) {
 	srv := newTestServer(t)
 	tbl := session.NewTable()
@@ -505,9 +475,6 @@ func TestResetOnBudgetUnwiredStillRefuses(t *testing.T) {
 	}
 }
 
-// TestCoherenceResetArmConsumeOnce pins the #3159 armed-latch semantics: an unarmed trace is
-// false, arming makes the NEXT consume true, and the latch clears so a second consume is false
-// (a given escalation actuates at most once). Empty trace is inert.
 func TestCoherenceResetArmConsumeOnce(t *testing.T) {
 	srv := newTestServer(t)
 	if srv.consumeCoherenceReset("x") {
@@ -526,9 +493,6 @@ func TestCoherenceResetArmConsumeOnce(t *testing.T) {
 	}
 }
 
-// TestResetOnCoherenceIfArmedActuates proves the #3159 full actuation: with a host ResetOnBudget
-// wired and a trace armed, the admitted-path helper the wire handlers call fires the reset, re-admits
-// on the fresh trace, splices the carryover seed, consumes the latch, and counts the actuated reset.
 func TestResetOnCoherenceIfArmedActuates(t *testing.T) {
 	srv := newTestServer(t)
 	var fired bool
@@ -565,19 +529,15 @@ func TestResetOnCoherenceIfArmedActuates(t *testing.T) {
 	}
 }
 
-// TestResetOnCoherenceIfArmedNoop is the no-regression guard: an unarmed trace (and a wired-but-
-// unarmed trace) is a cheap passthrough — inputs unchanged, ok=true, the resetter never called.
 func TestResetOnCoherenceIfArmedNoop(t *testing.T) {
 	srv := newTestServer(t)
 	msgs := []agent.Message{{Role: agent.RoleUser, Content: "hi"}}
 
-	// No resetter wired, nothing armed: passthrough.
 	nt, out, _, ok, canceled := srv.resetOnCoherenceIfArmed(context.Background(), "t", msgs, servedSessionTurn{})
 	if canceled || !ok || nt != "t" || len(out) != 1 {
 		t.Fatalf("unwired/unarmed must pass through: nt=%q ok=%v canceled=%v n=%d", nt, ok, canceled, len(out))
 	}
 
-	// Resetter wired but the trace is NOT armed: still a passthrough, resetter untouched.
 	var fired bool
 	srv.resetOnBudget = func(_ context.Context, _ string, _ []agent.Message) (string, []agent.Message, bool) {
 		fired = true
@@ -701,7 +661,6 @@ func TestGatewayNewWiresSessionTableDefaults(t *testing.T) {
 		t.Fatalf("expected 1 session in list, got %+v", list)
 	}
 
-	// Test WatchRevisions -> PublishSessionRevision
 	tbl.SetPriority("wire-trace", 99)
 
 	events, _ := s.sessionFeed.drain(0)

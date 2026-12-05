@@ -24,8 +24,6 @@ func TestSelectPuzzletronSubblocks_OptimalParetoChoice(t *testing.T) {
 		},
 	}
 
-	// Budget = 200 params (must shed at least 100 params from baseline 300).
-	// Optimal: L0_prune50 (0.05) + L1_prune50 (0.02) + L2_full (0.00) = 200 params, loss 0.07.
 	plan, err := SelectPuzzletronSubblocks(layers, PuzzletronConstraints{
 		MaxParams:             200,
 		MaxQualityLoss:        0.10,
@@ -60,7 +58,6 @@ func TestSelectPuzzletronSubblocks_InfeasibleConstraints(t *testing.T) {
 		},
 	}
 
-	// Param budget forces both halves (loss 0.4), exceeding MaxQualityLoss 0.25.
 	_, err := SelectPuzzletronSubblocks(layers, PuzzletronConstraints{
 		MaxParams:             100,
 		MaxQualityLoss:        0.25,
@@ -70,7 +67,6 @@ func TestSelectPuzzletronSubblocks_InfeasibleConstraints(t *testing.T) {
 		t.Fatalf("expected ErrPuzzletronInfeasible, got %v", err)
 	}
 
-	// Param budget below minimum possible params (100).
 	_, err = SelectPuzzletronSubblocks(layers, PuzzletronConstraints{MaxParams: 90})
 	if !errors.Is(err, ErrPuzzletronInfeasible) {
 		t.Fatalf("expected ErrPuzzletronInfeasible for tight MaxParams, got %v", err)

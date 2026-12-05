@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// Existing injection APIs must refuse malformed hidden rows before any earlier
-// position is published. Full injection used to silently truncate short x rows;
-// missing positions and reduced short rows instead panicked after partial writes.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41EngramHiddenGeometry(t *testing.T) {
 	t.Parallel()
@@ -29,8 +26,6 @@ func TestV41EngramHiddenGeometry(t *testing.T) {
 			for _, shape := range []string{"missing_position", "short_later_row", "wide_later_row", "valid_extra_position"} {
 				t.Run(shape, func(t *testing.T) {
 					x, streams := v41FullEngramAsymmetricStreams(ids, H)
-					// Independently owned full x must be synchronized too; the malformed
-					// cases retain the production stream-0 alias to catch partial writes.
 					valid := shape == "valid_extra_position"
 					switch shape {
 					case "missing_position":
@@ -43,8 +38,6 @@ func TestV41EngramHiddenGeometry(t *testing.T) {
 						for i := range x {
 							x[i] = append([]float32(nil), x[i]...)
 						}
-						// Only the requested prefix is consumed; unused rows need not
-						// have HiddenSize width and must remain untouched.
 						x = append(x, []float32{7})
 					}
 					if !mode.full {

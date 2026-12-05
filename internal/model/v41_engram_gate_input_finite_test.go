@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// Shared gate parameters must be valid before this injection call publishes any
-// position. Later arithmetic overflow and whole-session rollback are separate
-// contracts. All APIs below exist on the unchanged parent.
 // fak-test:runtime medium est=1s lane=default
 func TestV41EngramGateInputFiniteBoundary(t *testing.T) {
 	t.Parallel()
@@ -52,8 +49,6 @@ func TestV41EngramGateInputFiniteBoundary(t *testing.T) {
 					t.Run(route+"/"+tc.name, func(t *testing.T) {
 						q, k := make([]float32, stage.hc*H), make([]float32, stage.hc*H)
 						for i := range q {
-							// Both learned gains retain valid zero/negative values.
-							// Their product is zero, so finite controls have a fixed gate.
 							if i%2 == 0 {
 								q[i], k[i] = 0, -1
 							} else {
@@ -115,9 +110,6 @@ func TestV41EngramGateInputFiniteBoundary(t *testing.T) {
 							if err != nil || calls != len(ids) {
 								t.Fatalf("finite control err=%v projection calls=%d", err, calls)
 							}
-							// Unit hidden/key rows keep norm operands positive for eps=-.5.
-							// Zero dot gives sigmoid(.001), whose BF16 publications yield
-							// 1.5 per full stream, or 1+4*.5=3 for the reduced reduction.
 							want := float32(3)
 							if mode.full {
 								want = 1.5

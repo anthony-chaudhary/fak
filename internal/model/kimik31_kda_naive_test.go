@@ -1,12 +1,5 @@
 package model
 
-// kimik31_kda_naive_test.go — the independent float64 transcription of the
-// K3.1 KDA recurrence used as the parity oracle for the L5 host oracle. It is
-// written straight from the documented formula list (llama.cpp master
-// build_kda_layer projection/gate/readout order + build_delta_net_autoregressive
-// decay/predict/delta/update/readout order), not from the oracle's code, and
-// accumulates in float64 throughout so it doubles as the numerical reference.
-
 import "math"
 
 type naiveKimiK31KDAParams struct {
@@ -48,7 +41,6 @@ func naiveProj(w [][]float64, x []float64) []float64 {
 	return out
 }
 
-// naiveL2 is FLA's l2norm: x * rsqrt(sum(x^2) + eps) (sum, not mean).
 func naiveL2(x []float64, eps float64) []float64 {
 	var ss float64
 	for _, v := range x {
@@ -62,7 +54,6 @@ func naiveL2(x []float64, eps float64) []float64 {
 	return out
 }
 
-// naiveFromTiny reshapes the shared tiny fixture into 2-D float64 form.
 func naiveFromTiny(p KimiK31KDAParams) naiveKimiK31KDAParams {
 	res := func(rows, cols int, flat []float32) [][]float64 {
 		m := make([][]float64, rows)
@@ -105,8 +96,6 @@ func naiveFromTiny(p KimiK31KDAParams) naiveKimiK31KDAParams {
 	}
 }
 
-// naiveKimiK31KDA runs the documented recurrence over toks and returns the
-// per-token outputs plus the final per-head state matrices S[h][i][c].
 func naiveKimiK31KDA(p naiveKimiK31KDAParams, toks [][]float64) ([][]float64, [][][]float64) {
 	di := p.nh * p.d
 	states := make([][][]float64, p.nh)
@@ -120,9 +109,6 @@ func naiveKimiK31KDA(p naiveKimiK31KDAParams, toks [][]float64) ([][]float64, []
 	histK := make([][]float64, 0, p.kernel-1)
 	histV := make([][]float64, 0, p.kernel-1)
 
-	// Causal depthwise conv over the window [hist..., current] then SiLU;
-	// hist keeps the last kernel-1 PRE-conv raw rows (oldest first), left
-	// zero-padded while fewer than kernel-1 tokens have been seen.
 	conv := func(w [][]float64, raw []float64, hist *[][]float64) []float64 {
 		win := make([][]float64, 0, p.kernel)
 		for pad := len(*hist); pad < p.kernel-1; pad++ {

@@ -13,9 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/session"
 )
 
-// unkeyedPerConnectionTrace is the reserved DefaultTraceID that asks the gateway
-// for one session per header-less connection (fak-private#930). Spelled as a
-// literal so this test also compiles against the pre-fix gateway.
 const unkeyedPerConnectionTrace = "unkeyed:per-connection"
 
 func headerlessRequest(remoteAddr string) *http.Request {
@@ -58,9 +55,6 @@ func TestUnkeyedPerConnectionTraceSplitsHeaderlessCallers(t *testing.T) {
 	}
 }
 
-// The witnessed defect: one header-less agent exhausting its context budget 409'd
-// every other header-less client on the endpoint. With per-connection identity the
-// exhaustion stays on the connection that spent it.
 func TestUnkeyedBudgetExhaustionDoesNotPoisonOtherConnections(t *testing.T) {
 	const capTokens = 1000
 	tbl := session.NewTable()
@@ -107,8 +101,6 @@ func TestUnkeyedBudgetExhaustionDoesNotPoisonOtherConnections(t *testing.T) {
 	}
 }
 
-// Ref #13777: unchanged conversation accounting survives reconnects; distinct
-// conversations sharing one connection do not share their exhausted budget.
 // fak-test:runtime fast est=100ms lane=default
 func TestUnkeyedHandlerConversationContinuity(t *testing.T) {
 	const capTokens = 1000
@@ -226,8 +218,6 @@ func unkeyedContinuityPost(t *testing.T, handler http.Handler, body, remote stri
 	return w.Code, w.Header().Get(traceHeader)
 }
 
-// All requests cross Handler(), including real keyset authentication. Inputs use
-// existing APIs so the same test can be overlaid on the unmodified parent.
 // fak-test:runtime medium est=1s lane=default
 func TestUnkeyedHandlerConversationBoundaries(t *testing.T) {
 	const root = `{"model":"test-model","messages":[{"role":"user","content":"root"}]}`

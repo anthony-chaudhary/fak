@@ -10,8 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 )
 
-// denseGraphQ6KTensor is a Q6_K tensor with random payload and the f16 super-block scale pinned
-// to 2^-13, so dequantized weights stay in the ~0.1 band the synthetic forward tolerates.
 func denseGraphQ6KTensor(out, in int, seed uint64) *kQuantTensor {
 	nblk := in / qkK
 	bb := kindQ6K.blockBytes()
@@ -23,8 +21,6 @@ func denseGraphQ6KTensor(out, in int, seed uint64) *kQuantTensor {
 	return quantizeKQuantFromRaw(raw, out, in, kindQ6K)
 }
 
-// denseGraphTestModel is the Qwen2.5 q4_k_m residency shape in miniature: q/k Q8 (q8w), v and
-// down Q6_K on even layers / Q4_K on odd layers, o/gate/up Q4_K, plus q/k/v projection bias.
 func denseGraphTestModel(t *testing.T, layers int) *Model {
 	t.Helper()
 	cfg := Config{HiddenSize: 256, NumLayers: layers, NumHeads: 4, NumKVHeads: 2, HeadDim: 64,
@@ -67,8 +63,6 @@ type denseGraphRun struct {
 	graphDeclines     int
 }
 
-// runDenseGraphPrefill prefills chunks on a fresh MetalQ4K session with the dense layer graph
-// on or off, returning each chunk's last hidden, the final cache, and the CB split.
 func runDenseGraphPrefill(t *testing.T, m *Model, chunks [][]int, graph bool) denseGraphRun {
 	t.Helper()
 	SetDenseQ4KPrefillGraph(graph)
@@ -113,10 +107,6 @@ func denseGraphChunks(sizes ...int) [][]int {
 	return chunks
 }
 
-// requireDenseGraphParity holds the graph route to the per-projection host route it replaces:
-// same GEMM kernels and weights, so the only drift is device RMSNorm/SwiGLU/residual float order
-// and the device vs host Q8 activation quantize — a wiring bug (wrong weight, missed residual,
-// dropped bias) diverges O(1) and blows past these bounds.
 func requireDenseGraphParity(t *testing.T, m *Model, ref, got denseGraphRun) {
 	t.Helper()
 	for i := range ref.hidden {
@@ -138,10 +128,6 @@ func requireDenseGraphParity(t *testing.T, m *Model, ref, got denseGraphRun) {
 			if len(side.a) != len(side.b) {
 				t.Fatalf("layer %d %s len %d != %d", l, side.name, len(side.b), len(side.a))
 			}
-			// q/k are Q8 projections: a device-vs-host float-order difference in the norm can
-			// flip one Q8 activation code, an error of one Q8 step (1/127 of the block absmax).
-			// So the elementwise bound sits above that granularity while the aggregate relative
-			// RMS stays tight; a wiring bug is O(1) on both.
 			var sq, dsq, mx float64
 			for i := range side.a {
 				d := math.Abs(float64(side.a[i] - side.b[i]))
@@ -163,10 +149,6 @@ func requireDenseGraphParity(t *testing.T, m *Model, ref, got denseGraphRun) {
 	}
 }
 
-// TestDenseQ4KPrefillGraphMatchesHostRoute is the #13599 prefill gate: the dense layer graph
-// matches the per-projection host route over unequal chunks (nonzero RoPE/cache bases), pays
-// exactly L+1 command buffers per prefill and no per-projection dispatches, while the host route
-// pays at most 5 per layer (q+k group, v, o, gate+up group, down — Step A).
 func TestDenseQ4KPrefillGraphMatchesHostRoute(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
@@ -188,9 +170,6 @@ func TestDenseQ4KPrefillGraphMatchesHostRoute(t *testing.T) {
 	requireDenseGraphParity(t, m, ref, got)
 }
 
-// TestDenseQ4KPrefillGraphMidPrefillDeclineFallsBack injects a decline at the second segment:
-// the first segment's device result is kept, the rest of the prefill runs on the host route
-// from the unchanged residual, the outcome still matches, and the decline is recorded.
 func TestDenseQ4KPrefillGraphMidPrefillDeclineFallsBack(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
@@ -213,8 +192,6 @@ func TestDenseQ4KPrefillGraphMidPrefillDeclineFallsBack(t *testing.T) {
 	}
 }
 
-// TestDenseQ4KPrefillGraphLongPromptPanels walks a prompt longer than one graph panel and holds
-// it to the single host pass.
 // fak-test:runtime medium est=6s
 func TestDenseQ4KPrefillGraphLongPromptPanels(t *testing.T) {
 	if !metalgemm.Available() {
@@ -231,8 +208,6 @@ func TestDenseQ4KPrefillGraphLongPromptPanels(t *testing.T) {
 	requireDenseGraphParity(t, m, ref, got)
 }
 
-// TestDenseQ4KPrefillGraphDeclinesUnsupportedShapes keeps the graph off where its device ops
-// would change semantics: LayerNorm, GELU, and o_proj bias all stay on the host route.
 func TestDenseQ4KPrefillGraphDeclinesUnsupportedShapes(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")

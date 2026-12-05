@@ -1,14 +1,5 @@
 package model
 
-// v41_cache.go — single-node bounded caching + streaming telemetry for native DeepSeek
-// V4.1 Flash execution (issue #12904, leaf of parent #12640). When the main weights exceed
-// physical RAM, routed experts and Engram embedding rows are demand-streamed from slower
-// storage. This file makes that streaming cost MEASURABLE rather than assumed: a bounded
-// byte-budget LRU expert cache with deterministic eviction, and an Engram row cache with
-// eager bounded prefetch that reports page amplification (bytes read / useful bytes).
-// There is no distributed placement, no quantization change, and no performance claim here;
-// only the cache and its traffic counters.
-
 import (
 	"fmt"
 	"sync"
@@ -20,17 +11,10 @@ type V41ExpertCacheOptions struct {
 	MaxEntries  int   // max entries; <=0 means unbounded entry count
 }
 
-// V41ExpertCache is a bounded LRU byte cache for routed-expert payloads, keyed by a
-// caller-supplied (layer, expert) identity. Eviction is by least-recently-used with
-// deterministic tie-break: an explicit monotonic clock makes recency unique by
-// construction, and victims are taken from an ordered residency slice (never map
-// iteration) so a replay is reproducible.
 type V41ExpertCache struct {
 	budgetBytes int64
 	maxEntries  int
 
-	// clockRowBytes > 0 selects the fixed-width Engram CLOCK arm only.
-	// cached then holds reference bits; generic expert caches retain LRU clocks.
 	clockRowBytes int
 	clockHand     int
 
@@ -85,9 +69,6 @@ func (c *V41ExpertCache) Get(layer, expert int) ([]byte, bool) {
 	return payload, true
 }
 
-// Put stores payload for (layer, expert), evicting other entries to honor the budget.
-// The payload is copied (owned by the cache). Returns an error if the single payload
-// exceeds the whole byte budget or entry budget — in that case it is NOT stored.
 func (c *V41ExpertCache) Put(layer, expert int, payload []byte) error {
 	key := v41ExpertKey{layer: layer, expert: expert}
 	if c.budgetBytes > 0 && int64(len(payload)) > c.budgetBytes {
@@ -123,16 +104,6 @@ func (c *V41ExpertCache) Put(layer, expert int, payload []byte) error {
 	return nil
 }
 
-// putClockRow adapts the Engram row cache from Niko1221/Strata at
-// Copyright (c) 2026 Peasant Smith and the Project Maya contributors.
-// Copyright (c) 2026 Niko1221 and the Strata contributors.
-// MIT license and Maya lineage: THIRD_PARTY_NOTICES.md ("Strata", "Project Maya").
-//
-// The caller holds the Engram mutex. Unlike upstream's mutable block slots,
-// payloads remain separate owned copies: an evicted row may still be borrowed
-// by Row's caller. Full-cache insertion replaces one order slot without a
-// slice shift. A sweep clears at most N reference bits, then selects a victim
-// (N+1 actions in the all-referenced case); this is amortized, not worst-case O(1).
 func (c *V41ExpertCache) putClockRow(key v41ExpertKey, payload []byte) error {
 	if len(payload) != c.clockRowBytes || c.maxEntries <= 0 {
 		return fmt.Errorf("model: V41 Engram CLOCK requires %d-byte rows and positive capacity", c.clockRowBytes)
@@ -155,8 +126,6 @@ func (c *V41ExpertCache) putClockRow(key v41ExpertKey, payload []byte) error {
 			c.cached[old] = 0
 			victim = (victim + 1) % len(c.order)
 		}
-		// If every slot was referenced, one whole turn cleared them and
-		// returned to the initial slot, which is now an eligible victim.
 		old := c.order[victim]
 		c.resident -= int64(len(c.entries[old]))
 		delete(c.entries, old)
@@ -222,23 +191,12 @@ func (c *V41ExpertCache) removeFromOrder(key v41ExpertKey) {
 	}
 }
 
-// V41EngramRowSource is the backing read seam for Engram rows, so tests can inject
-// an in-memory or synthetic NVMe source without a real file.
 type V41EngramRowSource interface {
 	// RowBytes returns the byte width of one row (constant per table).
 	RowBytes() int
-	// ReadRows reads count contiguous rows starting at row index `start` into dst,
-	// returning the number of bytes written. Implementations count the physical IO.
 	ReadRows(start, count int, dst []byte) (int, error)
 }
 
-// V41EngramCachePolicy selects an immutable row-cache replacement policy.
-// Empty and LRU preserve the default. CLOCK is an experimental Strata adaptation;
-// it changes residency/hit ratio, never row bytes or model arithmetic. Select it
-// through V41EngramAttachSpec when attaching a fresh model. Roll back by attaching
-// a fresh model with LRU, not by changing an already-live cache's policy.
-// The ordinary loader's four-row LRU default is unchanged and has no demonstrated
-// CLOCK performance benefit. No environment or device setting selects this arm.
 type V41EngramCachePolicy string
 
 const (
@@ -272,14 +230,9 @@ type V41EngramRowCacheOptions struct {
 	PrefetchRows   int                  // rows to prefetch ahead on a miss; <=0 disables prefetch
 	PrefetchWindow int                  // max readahead window in rows (clamped >= PrefetchRows)
 	CachePolicy    V41EngramCachePolicy // empty/LRU by default; CLOCK is explicit opt-in
-	// ReadWorkers is constructor-only. Zero/one keeps serial reads; 2..4 opts
-	// eligible, retained sources into bounded parallel miss-span reads. Ordinary
-	// and unowned/custom readers remain serial; no extra row IDs are prefetched.
-	ReadWorkers int
+	ReadWorkers    int
 }
 
-// V41EngramRowCache is a bounded row cache over a V41EngramRowSource with eager,
-// bounded prefetch and page-amplification telemetry.
 type V41EngramRowCache struct {
 	mu    sync.Mutex
 	src   V41EngramRowSource
@@ -314,10 +267,6 @@ func NewV41EngramRowCache(src V41EngramRowSource, opts V41EngramRowCacheOptions)
 	if opts.BudgetBytes < int64(opts.RowBytes) {
 		return nil, fmt.Errorf("model: V41 Engram budget %d smaller than one row %d", opts.BudgetBytes, opts.RowBytes)
 	}
-	// The declared row width must equal the source's actual width: the cache slices
-	// reads with opts.RowBytes as its stride, so a mismatch would misalign every row.
-	// Refuse by structure before allocating the inner cache or issuing any ReadRows.
-	// This is checked after the budget rule so a too-small budget keeps precedence.
 	if src.RowBytes() != opts.RowBytes {
 		return nil, fmt.Errorf("model: V41 Engram row bytes %d does not match source row bytes %d", opts.RowBytes, src.RowBytes())
 	}
@@ -341,8 +290,6 @@ func NewV41EngramRowCache(src V41EngramRowSource, opts V41EngramRowCacheOptions)
 	return c, nil
 }
 
-// Row returns row `idx`, serving from cache on hit and reading via the source on miss,
-// additionally issuing a best-effort eager prefetch of the next <=PrefetchRows rows.
 func (c *V41EngramRowCache) Row(idx int) ([]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -371,11 +318,6 @@ func (c *V41EngramRowCache) rowLocked(idx int) ([]byte, error) {
 	c.stats.BytesServed += int64(n)
 	c.stats.UsefulBytes += int64(n)
 
-	// Retain the row the caller just faulted so a revisit is a RAM hit, not another
-	// shard read (fak#13703). The inner cache owns a copy and admits the payload only
-	// within BudgetBytes, so this cannot grow residency beyond the declared bound; if
-	// the single row exceeds the whole budget, Put refuses and the row still returns.
-	// This is the demand-path counterpart to prefetch's look-ahead Put.
 	_ = c.inner.Put(0, idx, row)
 
 	if c.opts.PrefetchRows > 0 {
@@ -404,8 +346,6 @@ func (c *V41EngramRowCache) invalidateRows() {
 	c.inner.clockHand = 0
 }
 
-// Stats returns hit/miss, bytes read from source, bytes served, useful bytes, and the
-// page-amplification ratio (bytes read / useful bytes), 0 when no useful bytes.
 func (c *V41EngramRowCache) Stats() V41EngramRowStats {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -452,10 +392,6 @@ func (c *V41EngramRowCache) prefetch(idx int) {
 	}
 }
 
-// V41EngramGeometryFromConfig returns (rowBytes, totalRows) for the Engram table at
-// engLayerIndex within c.DeepSeekV41, using EngramNumEmbeddings and EngramHeadDim. A row
-// is one hidden vector, so rowBytes = EngramHeadDim. It errors if DeepSeekV41 is nil or
-// the index is out of range.
 func V41EngramGeometryFromConfig(c Config, engLayerIndex int) (rowBytes, totalRows int, err error) {
 	m := c.DeepSeekV41
 	if m == nil {

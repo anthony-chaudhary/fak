@@ -8,10 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41ColdAttentionBatch is one cold layer's position-batched selection: every
-// position contracts rows of one bank (the layer's seq window rows, then the
-// shared compressed rows) in exactly the slot order its per-position request
-// would gather them.
 type v41ColdAttentionBatch struct {
 	bank    [][]float32
 	rows    []int32 // [seq, maxRows] bank indices, padded with -1
@@ -19,12 +15,6 @@ type v41ColdAttentionBatch struct {
 	maxRows int
 }
 
-// v41ColdAttentionBatchPlan mirrors the per-position cold loop's selection:
-// the combined branch's window keys, canonical IDs and causal mask
-// (v41CombinedAttentionValidated) and the plain branch's window keys
-// (v41PlainWindowIndexList). It validates every bank row, query, sink and ID
-// once per layer before any device effect; refusal messages follow the
-// per-position composer, though one batch may name a different first offender.
 func (m *Model) v41ColdAttentionBatchPlan(l, seq, nH, hd int, src v41LayerSources, qkv v41LayerQKV, indexList []int32, sink []float32) (*v41ColdAttentionBatch, error) {
 	cfg, plan := m.Cfg, src.plan
 	combined := plan.Ratio > 0 || plan.Role == V41AttentionRoleReader
@@ -123,8 +113,6 @@ func (m *Model) v41ColdAttentionBatchPlan(l, seq, nH, hd int, src v41LayerSource
 	return b, nil
 }
 
-// v41ColdBatchedAttentionOp returns the session's batch-capable device
-// operation for a canonical binding, or nil to keep the per-position loop.
 func v41ColdBatchedAttentionOp(seq int, scratch *v41ProjScratch) (*Session, compute.V41SharedAttentionBatchBackend) {
 	if seq <= 1 || scratch == nil {
 		return nil, nil
@@ -144,12 +132,6 @@ func v41ColdBatchedAttentionOp(seq int, scratch *v41ProjScratch) (*Session, comp
 	return s, op
 }
 
-// v41ColdBatchedAttention contracts every cold position of one layer in one
-// device call (ds41-g4-device-sparse-attn-prefill-batch-20261201): one query
-// panel, one bank and one sink upload, one launch, one readback. Each
-// position's output is bit-identical to its per-position device call. The
-// caller selects it with v41ColdBatchedAttentionOp. A selected failure retires
-// the session exactly like the per-position binding: there is no host replay.
 func (m *Model) v41ColdBatchedAttention(s *Session, op compute.V41SharedAttentionBatchBackend, l, seq, nH, hd int, src v41LayerSources, qkv v41LayerQKV, indexList []int32, sink []float32) (out [][]float32, err error) {
 	plan, err := m.v41ColdAttentionBatchPlan(l, seq, nH, hd, src, qkv, indexList, sink)
 	if err != nil {
@@ -177,9 +159,6 @@ func (m *Model) v41ColdBatchedAttention(s *Session, op compute.V41SharedAttentio
 	return out, nil
 }
 
-// v41SharedAttentionBatchRun is the batched device dispatch. Like the
-// per-position core it owns every tensor it allocates, retires the session on
-// any selected failure, and returns a fresh host copy of checked readback.
 func (s *Session) v41SharedAttentionBatchRun(layer int, op compute.V41SharedAttentionBatchBackend, plan *v41ColdAttentionBatch, queries [][]float32, sink []float32, nH, hd int, scale float32) (result []float32, cause error) {
 	s.ensureOpenBackendSession()
 	stage := "payload"

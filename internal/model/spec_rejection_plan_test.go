@@ -237,8 +237,6 @@ func TestSpecRejectionPlanCanonicalTargetProbabilityRows(t *testing.T) {
 				if err != nil || q[0]+q[1] != 1 {
 					t.Fatalf("derived q = %v, %v", q, err)
 				}
-				// Check both sides of the only CDF boundary against the actual
-				// producer sampler, plus its endpoint/fallback behavior.
 				boundary := int(math.Ceil(float64(raw[0]) * (1 << 24)))
 				for _, draw := range []int{0, boundary - 1, boundary, (1 << 24) - 1} {
 					u := float32(draw) / (1 << 24)
@@ -259,8 +257,6 @@ func TestSpecRejectionPlanCanonicalTargetProbabilityRows(t *testing.T) {
 				if err != nil || plan.RejectedAt != 0 || plan.CorrectionToken != wantCorrection {
 					t.Fatalf("raw=%v compact=%v: plan=%+v err=%v", raw, compact, plan, err)
 				}
-				// Identical scaled dyadic masses must not round alpha below 1
-				// while the consistently scaled residual is exactly zero.
 				for i := range in.TargetProbabilityRows {
 					in.TargetProbabilityRows[i] = SpecProbabilityRow{Weights: []float64{q[0] * 7, q[1] * 7}, Mass: 7}
 				}

@@ -12,10 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// fakeLlamaServer answers chat completions the way llama.cpp's server does: usage plus
-// an engine `timings` object (250ms of decode for 5 tokens), on a buffered response and
-// on the final usage chunk of a stream. It holds each request past the reported decode
-// time so the engine phases fit inside the gateway's wall clock.
 func fakeLlamaServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	const usage = `"usage":{"completion_tokens":5,"prompt_tokens":40,"total_tokens":45,"prompt_tokens_details":{"cached_tokens":30}}`
@@ -38,10 +34,6 @@ func fakeLlamaServer(t *testing.T) *httptest.Server {
 	return up
 }
 
-// TestProxiedTurnTimingsFeedLatencySeries proves a proxied /v1/chat/completions
-// turn whose upstream reports llama.cpp timings lands in the TTFT/TPOT/prefill/decode
-// series end to end, on both the buffered and the streamed client wire. Before, every
-// such turn counted as unmeasured, so an always-on appliance scraped ttft_turns_total 0.
 func TestProxiedTurnTimingsFeedLatencySeries(t *testing.T) {
 	for _, stream := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
@@ -66,7 +58,6 @@ func TestProxiedTurnTimingsFeedLatencySeries(t *testing.T) {
 				"fak_gateway_inference_ttft_turns_total 1\n",
 				"fak_gateway_inference_ttft_seconds_count 1\n",
 				"fak_gateway_inference_tpot_seconds_count 1\n",
-				// decode = 5 completion tokens / the engine's 250ms decode phase.
 				"fak_gateway_inference_decode_tokens_per_second 20\n",
 			} {
 				if !strings.Contains(text, want) {

@@ -1,7 +1,3 @@
-// SPDX-License-Identifier: Apache-2.0
-// Copyright 2023-2024 SGLang Team
-// Dense retained-prefix ownership adapted from SGLang radix_cache.py at
-// PagedKV allocator and request-private contiguous Session cache.
 package model
 
 import (
@@ -10,10 +6,6 @@ import (
 	"strconv"
 )
 
-// DensePrefixSnapshot is an immutable dense-FP32 cache owner. It shares physical
-// pages only with snapshots derived from the same admitted prefix. Materialize
-// returns a private contiguous cache, not a zero-copy Session. All methods,
-// including materialization and Free, require the owning tree's external lock.
 type DensePrefixSnapshot struct {
 	seq     *PagedKV
 	cfg     Config
@@ -22,9 +14,6 @@ type DensePrefixSnapshot struct {
 	lineage tokenLineage
 }
 
-// DensePrefixCapture is a synchronous, pre-allocation plan. The source cache
-// and prefix must remain unchanged under the same external lock until Capture.
-// It owns no pages before Capture and must not be queued for asynchronous use.
 type DensePrefixCapture struct {
 	source        *KVCache
 	prefix        *DensePrefixSnapshot
@@ -113,8 +102,6 @@ func PlanDensePrefixCaptureWithPageTokens(c *KVCache, prefix *DensePrefixSnapsho
 	if newBlocks > maxInt-len(pool.blocks) {
 		return nil, false
 	}
-	// Ignore currently free IDs when pricing metadata growth: intervening
-	// budget evictions can only make this synchronous upper bound smaller.
 	slots := len(pool.blocks) + newBlocks
 	additional := densePrefixMetadataBytes(c.Len(), blocks)
 	floats, ok := qwenSwapSizeProduct(newBlocks, pool.blockFloats())
@@ -133,9 +120,6 @@ func PlanDensePrefixCaptureWithPageTokens(c *KVCache, prefix *DensePrefixSnapsho
 	return &DensePrefixCapture{source: c, prefix: prefix, pool: pool, blocks: blocks, slots: slots, additional: additional}, true
 }
 
-// AdditionalBytes bounds the increase in retained numeric backing, including
-// page tables, pool ref/free arrays, positions and exact token lineage. It does
-// not price transient conversion views, Go headers, allocator rounding or RSS.
 func (p *DensePrefixCapture) AdditionalBytes() int64 {
 	if p == nil {
 		return math.MaxInt64
@@ -188,9 +172,6 @@ func densePrefixReserveMetadata(p *PagedKVPool, slots int) {
 	}
 }
 
-// Capture consumes one plan synchronously. The existing Fork/AppendRaw COW
-// and Free operations remain the only physical-page ownership mechanisms.
-// Call once after successful retained-byte admission under the same lock.
 func (p *DensePrefixCapture) Capture() *DensePrefixSnapshot {
 	if p == nil || p.source == nil {
 		return nil
@@ -202,8 +183,6 @@ func (p *DensePrefixCapture) Capture() *DensePrefixSnapshot {
 	if p.prefix != nil {
 		seq = p.prefix.seq.Fork()
 	}
-	// Exact table capacity makes the retained-byte preflight independent of
-	// Go append growth. Fork's short-lived table is not retained by the owner.
 	table := make([]int, len(seq.table), p.blocks)
 	copy(table, seq.table)
 	seq.table = table
@@ -222,8 +201,6 @@ func (p *DensePrefixCapture) Capture() *DensePrefixSnapshot {
 	return &DensePrefixSnapshot{seq: seq, cfg: c.cfg, prec: c.prec, pos: pos, lineage: tokenLineage{ids: ids, fault: c.lineage.fault}}
 }
 
-// PrefixMetadataBytes prices an independently owned prefix view before Fork.
-// No physical page is copied until a later branch writes a shared partial tail.
 func (s *DensePrefixSnapshot) PrefixMetadataBytes(n int) (int64, bool) {
 	if s == nil || s.seq == nil || n < 0 || n > s.seq.nTokens {
 		return 0, false
@@ -250,8 +227,6 @@ func (s *DensePrefixSnapshot) ForkPrefix(n int) *DensePrefixSnapshot {
 	return &DensePrefixSnapshot{seq: seq, cfg: s.cfg, prec: s.prec, pos: pos, lineage: tokenLineage{ids: ids, fault: s.lineage.fault}}
 }
 
-// Materialize preserves absolute positions and lineage. The older ToKVCache
-// helper intentionally relabels positions; it is not this snapshot's contract.
 func (s *DensePrefixSnapshot) Materialize() *KVCache {
 	if s == nil || s.seq == nil {
 		return nil
@@ -266,8 +241,6 @@ func (s *DensePrefixSnapshot) Materialize() *KVCache {
 	return c
 }
 
-// Free is idempotent. Only this store's pools detach zero-reference backing;
-// unrelated legacy paged pools keep their existing warm free-list behavior.
 func (s *DensePrefixSnapshot) Free() {
 	if s == nil || s.seq == nil {
 		return
@@ -287,9 +260,6 @@ func (s *DensePrefixSnapshot) MetadataBytes() int64 {
 		densePrefixBytes(cap(s.pos), strconv.IntSize/8)), densePrefixBytes(cap(s.lineage.ids), 4))
 }
 
-// DensePrefixAccounting counts each shared pool once, including retained free
-// slots and numeric allocator metadata. Zero refs do not by themselves imply
-// reclaimed backing. The zero value starts one externally serialized census.
 type DensePrefixAccounting struct{ seen map[*PagedKVPool]bool }
 
 func (a *DensePrefixAccounting) Add(s *DensePrefixSnapshot) int64 {

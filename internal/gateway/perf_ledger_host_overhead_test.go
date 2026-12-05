@@ -15,9 +15,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/perfledger"
 )
 
-// hostOverheadGapFields mirrors the receipt-v3 closed field vocabulary so the
-// seam test can check the "<field>=<reason>" grammar without nativeperf's
-// unexported state.
 var hostOverheadGapFields = map[string]bool{
 	"host_phase_us":                true,
 	"kernel_launch_count":          true,
@@ -28,9 +25,6 @@ var hostOverheadGapFields = map[string]bool{
 	"graph_replay_degraded_tokens": true,
 }
 
-// checkHostOverheadContract asserts one recorded decomposition forms the
-// closed contract: every absent field carries exactly one "<field>=<reason>"
-// entry with a closed reason, and no gap names a field the repetition records.
 func checkHostOverheadContract(t *testing.T, rep *nativeperf.Repetition) {
 	t.Helper()
 	recorded := map[string]bool{
@@ -79,7 +73,6 @@ func TestObserveDecodeWindowReceiptClaimsHostOverheadOnce(t *testing.T) {
 
 	ctx, _ := nativeperf.WithDecodeHostWork(context.Background())
 	span := nativeperf.StartDecodeSpan()
-	// Spin past a Windows process-CPU tick (~15.6ms) so the window measures CPU.
 	for deadline := time.Now().Add(40 * time.Millisecond); time.Now().Before(deadline); {
 	}
 	profile = compute.KernelProfile{
@@ -129,7 +122,6 @@ func TestObserveDecodeWindowReceiptClaimsHostOverheadOnce(t *testing.T) {
 		t.Fatalf("host_phase_us = %v, want a finite non-negative measurement", rep.HostPhaseUs)
 	}
 
-	// Claim-once: a second pass over the same observation books nothing new.
 	if _, ok := m.observeDecodeWindowReceipt(perfSource{observation: o}); ok {
 		t.Fatal("second pass returned a phase receipt, want none")
 	}
@@ -138,7 +130,6 @@ func TestObserveDecodeWindowReceiptClaimsHostOverheadOnce(t *testing.T) {
 		t.Fatal("second pass replaced or lost the retained decomposition")
 	}
 
-	// A turn that never decoded claims nothing through the same seam.
 	plain := &requestObservation{digest: sha256.New(), phaseContext: context.Background()}
 	if _, ok := m.observeDecodeWindowReceipt(perfSource{observation: plain}); ok {
 		t.Fatal("no-decode turn returned a phase receipt, want none")
@@ -195,13 +186,10 @@ func TestPerfLedgerPersistsHostOverhead(t *testing.T) {
 	o := &requestObservation{digest: sha256.New(), phaseContext: ctx, requestID: "req-success"}
 	src := perfSource{observation: o}
 
-	// Record a successful completion.
 	m.recordPerf(localitySelfHosted, 128, 4, 0, "stop", 50*time.Millisecond, 10*time.Millisecond, perfDetail{src: src})
 
-	// Repeated completion observation on same request should not duplicate host-overhead measurements.
 	m.recordPerf(localitySelfHosted, 128, 4, 0, "stop", 50*time.Millisecond, 10*time.Millisecond, perfDetail{src: src})
 
-	// Record a failure on a separate request that also executed decode host work.
 	ctxFail, _ := nativeperf.WithDecodeHostWork(context.Background())
 	spanFail := nativeperf.StartDecodeSpan()
 	spanFail.Finish(ctxFail, 2)
@@ -209,7 +197,6 @@ func TestPerfLedgerPersistsHostOverhead(t *testing.T) {
 	srcFail := perfSource{observation: oFail}
 	m.recordPerfFailure(srcFail, localitySelfHosted, perfledger.ErrorDeadline, 504, 30*time.Millisecond, 0)
 
-	// Record a turn that never decoded (no-decode request).
 	plain := &requestObservation{digest: sha256.New(), phaseContext: context.Background(), requestID: "req-nodecode"}
 	srcPlain := perfSource{observation: plain}
 	m.recordPerf(localitySelfHosted, 128, 0, 0, "stop", 10*time.Millisecond, 0, perfDetail{src: srcPlain})
@@ -223,7 +210,6 @@ func TestPerfLedgerPersistsHostOverhead(t *testing.T) {
 		t.Fatalf("rows count = %d, want 4", len(rows))
 	}
 
-	// 1. Success row:
 	recSuccess := rows[0]
 	if recSuccess.HostOverhead == nil {
 		t.Fatal("successful row must persist HostOverhead block")
@@ -241,25 +227,21 @@ func TestPerfLedgerPersistsHostOverhead(t *testing.T) {
 		t.Fatal("unobserved fields must carry gap reasons")
 	}
 
-	// 2. Second record on same request: claim-once preserves same decomposition without duplication.
 	recSecond := rows[1]
 	if recSecond.HostOverhead == nil || *recSecond.HostOverhead.KernelLaunchCount != 10 {
 		t.Fatal("second observation must retain the same claimed decomposition")
 	}
 
-	// 3. Failure row after decode:
 	recFail := rows[2]
 	if recFail.HostOverhead == nil {
 		t.Fatal("failure row after decode must persist HostOverhead block")
 	}
 
-	// 4. No-decode row:
 	recNoDecode := rows[3]
 	if recNoDecode.HostOverhead != nil {
 		t.Fatalf("no-decode request must omit HostOverhead block, got %+v", recNoDecode.HostOverhead)
 	}
 
-	// 5. Historical row without host_overhead decodes cleanly with HostOverhead == nil.
 	var hist perfledger.Record
 	historicalJSON := []byte(`{"schema":"` + perfledger.Schema + `","unix_ms":123456789,"e2e_ms":10}`)
 	if err := json.Unmarshal(historicalJSON, &hist); err != nil {

@@ -28,9 +28,6 @@ type ReseedResult struct {
 	Reason           string `json:"reason,omitempty"`
 }
 
-// AssembleInvariantReseed builds a fresh positive query. It never emits an
-// amnesiac seed: absent or token-incomplete invariants are refused so callers
-// can fall back to a fuller carry.
 func AssembleInvariantReseed(req ReseedRequest) (ReseedResult, error) {
 	goal := strings.TrimSpace(req.CorrectedGoal)
 	invariant := strings.TrimSpace(req.Invariant)
@@ -39,8 +36,6 @@ func AssembleInvariantReseed(req ReseedRequest) (ReseedResult, error) {
 		return ReseedResult{Refused: true, Reason: ErrReseedMissingInvariant.Error()}, ErrReseedMissingInvariant
 	}
 
-	// Deliberately exclude PriorContext: restart-over-negate constructs current
-	// positive state instead of broadcasting an "ignore the above" ledger.
 	candidate := "Current goal: " + goal + "\nOriginating-task invariant: " + invariant
 	query := negframe.Reframe(candidate)
 	if !containsAllReseedTokens(query, invariant) {

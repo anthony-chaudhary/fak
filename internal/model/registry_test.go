@@ -186,7 +186,6 @@ func TestMatchDeviceRequirement(t *testing.T) {
 		host HostProfile
 		want bool
 	}{
-		// Memory
 		{
 			name: "memory: device vram meets requirement",
 			req:  DeviceRequirement{MinMemoryBytes: 4000},
@@ -212,7 +211,6 @@ func TestMatchDeviceRequirement(t *testing.T) {
 			want: true,
 		},
 
-		// Architecture
 		{
 			name: "arch: cuda exact arch match",
 			req:  DeviceRequirement{BackendName: "cuda", MinDeviceArch: "sm_80"},
@@ -298,7 +296,6 @@ func TestMatchDeviceRequirement(t *testing.T) {
 			want: true,
 		},
 
-		// Features
 		{
 			name: "features: all required features present",
 			req:  DeviceRequirement{RequiredFeatures: []string{"fp16", "dotprod"}},
@@ -330,7 +327,6 @@ func TestMatchDeviceRequirement(t *testing.T) {
 			want: true,
 		},
 
-		// Platform flags
 		{
 			name: "platform: misspelled backend fails closed",
 			req:  DeviceRequirement{BackendName: "cdua"},

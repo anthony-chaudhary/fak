@@ -56,7 +56,6 @@ func TestResponsesToolElisionAndCASRestoreDogfoodProbe(t *testing.T) {
 
 	planner := &scriptedMultiTurnPlanner{
 		turns: []*agent.Completion{
-			// Turn 1: Model requests allow_read_data
 			{
 				FinishReason: "tool_calls",
 				Message: agent.Message{
@@ -70,7 +69,6 @@ func TestResponsesToolElisionAndCASRestoreDogfoodProbe(t *testing.T) {
 					},
 				},
 			},
-			// Turn 2: Model receives large result, proposes allow_step_1
 			{
 				FinishReason: "tool_calls",
 				Message: agent.Message{
@@ -84,7 +82,6 @@ func TestResponsesToolElisionAndCASRestoreDogfoodProbe(t *testing.T) {
 					},
 				},
 			},
-			// Turn 3: Model proposes allow_step_2
 			{
 				FinishReason: "tool_calls",
 				Message: agent.Message{
@@ -98,7 +95,6 @@ func TestResponsesToolElisionAndCASRestoreDogfoodProbe(t *testing.T) {
 					},
 				},
 			},
-			// Turn 4: Model proposes allow_step_3
 			{
 				FinishReason: "tool_calls",
 				Message: agent.Message{
@@ -112,7 +108,6 @@ func TestResponsesToolElisionAndCASRestoreDogfoodProbe(t *testing.T) {
 					},
 				},
 			},
-			// Turn 5: Model proposes allow_step_4 (now 4 recent small results exist)
 			{
 				FinishReason: "tool_calls",
 				Message: agent.Message{
@@ -126,7 +121,6 @@ func TestResponsesToolElisionAndCASRestoreDogfoodProbe(t *testing.T) {
 					},
 				},
 			},
-			// Turn 6: Model detects elision in older turn and proposes context restore
 			{
 				FinishReason: "tool_calls",
 				Message: agent.Message{
@@ -143,7 +137,6 @@ func TestResponsesToolElisionAndCASRestoreDogfoodProbe(t *testing.T) {
 					},
 				},
 			},
-			// Turn 7: Model concludes
 			{
 				FinishReason: "stop",
 				Message: agent.Message{
@@ -224,7 +217,6 @@ func TestResponsesToolElisionAndCASRestoreDogfoodProbe(t *testing.T) {
 		return resp
 	}
 
-	// 1. Turn 1: User prompt
 	conversation := []any{
 		map[string]any{"type": "message", "role": "user", "content": "analyze big telemetry dataset"},
 	}
@@ -233,7 +225,6 @@ func TestResponsesToolElisionAndCASRestoreDogfoodProbe(t *testing.T) {
 		t.Fatalf("expected tool call allow_read_data, got: %+v", resp1.Output)
 	}
 
-	// 2. Turn 2: Return 40 KiB tool result
 	conversation = append(conversation,
 		map[string]any{
 			"type":      "function_call",
@@ -252,7 +243,6 @@ func TestResponsesToolElisionAndCASRestoreDogfoodProbe(t *testing.T) {
 		t.Fatalf("expected tool call allow_step_1, got: %+v", resp2.Output)
 	}
 
-	// 3. Turns 3..6: Add 4 recent tool calls and results (allow_step_1 .. allow_step_4)
 	steps := []string{"allow_step_1", "allow_step_2", "allow_step_3", "allow_step_4"}
 	callIDs := []string{"c_step1", "c_step2", "c_step3", "c_step4"}
 	for i, step := range steps {
@@ -278,10 +268,8 @@ func TestResponsesToolElisionAndCASRestoreDogfoodProbe(t *testing.T) {
 		}
 	}
 
-	// 4. Turn 7: Large output is now beyond the 4-turn recent window and should be elided!
 	respFinal := sendResponsesTurn(conversation)
 
-	// Verify CAS file was persisted to disk under casDir
 	casFile := filepath.Join(casDir, digest)
 	diskBytes, err := os.ReadFile(casFile)
 	if err != nil {
@@ -291,8 +279,6 @@ func TestResponsesToolElisionAndCASRestoreDogfoodProbe(t *testing.T) {
 		t.Fatalf("CAS file content mismatch: got %d bytes, want %d bytes", len(diskBytes), len(largePayload))
 	}
 
-	// The model consumes a structured restore result before answering; restored
-	// evidence itself must never masquerade as a completed assistant answer.
 	if respFinal.OutputText != "dogfood probe completed successfully with restored context" {
 		t.Fatalf("expected the model's post-restore answer, got: %q", respFinal.OutputText)
 	}
@@ -308,12 +294,10 @@ func TestResponsesToolElisionAndCASRestoreDogfoodProbe(t *testing.T) {
 		t.Fatalf("expected bounded restored evidence with continuation, got %d bytes", len(restored.Bytes))
 	}
 
-	// Verify telemetry counter incremented
 	if srv.AdjudicationSummary().CompactionRestoredTurns == 0 {
 		t.Fatal("expected CompactionRestoredTurns > 0 after in-band context restoration")
 	}
 
-	// 5. Cold cache restore proof: force stash miss with a fresh trace, resolve directly from disk CAS
 	coldRes, err := srv.restoreContext("", ContextRestoreRequest{
 		ID:      "sha256:" + digest,
 		TraceID: "t-cold-trace-miss",

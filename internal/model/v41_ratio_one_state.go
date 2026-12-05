@@ -6,12 +6,6 @@ import (
 	"strconv"
 )
 
-// v41RatioOneStep carries explicitly resolved ownership. An index-query source
-// is not necessarily an index-key owner: only IndexKeySourceLayer==Layer may
-// project a fresh key, and that layer must also own compressed KV. Reader layers
-// never call producer callbacks. Selection remains in consume, which receives
-// owned proposed rows and may use v41CombinedAttention before anything commits.
-// Callbacks are invocation-local and are never retained by the state/snapshot.
 type v41RatioOneStep struct {
 	Layer, KVSourceLayer, IndexKeySourceLayer int
 	Pos, Window, Heads                        int
@@ -23,16 +17,6 @@ type v41RatioOneStep struct {
 	Consume                                   func(window, compressed, indexKeys [][]float32) ([]float32, error)
 }
 
-// stepRatioOne stages the producer's projection -> learned RMSNorm -> optional
-// unrotated-latent index projection -> finalization, then consumes the combined
-// rows. A reader only resolves the declared shared source. Successful calls
-// commit this layer's window and both cursors exactly once, plus any fresh owner
-// and registry publications. Returned errors and callback panics occur before
-// mutation; no partial-group or gate path exists for ratio one.
-//
-// This is internal composition source, not public architecture admission. The
-// public ratio-one and candidate-source fences remain intact. Exact FP8/FP4
-// activation/cache arithmetic is still separate, unqualified work.
 func (s *V41AttentionState) stepRatioOne(registry *V41AttentionState, request v41RatioOneStep) ([]float32, error) {
 	fail := func(message string) ([]float32, error) {
 		return nil, v41StageErr(v41StageAttention, request.Layer, fmt.Errorf("%w: ratio-one composition %s", ErrV41ForwardStage, message))
@@ -89,8 +73,6 @@ func (s *V41AttentionState) stepRatioOne(registry *V41AttentionState, request v4
 	if ownsKV {
 		expectedRows--
 	}
-	// Source readers allocate a row-descriptor slice before copying payloads.
-	// Refuse corrupt counters and overflowing byte geometry before calling them.
 	historyFits := func(rows, width int) bool {
 		count, countOK := checkedMulInt(rows, width)
 		_, bytesOK := checkedMulInt(count, 4)
@@ -205,8 +187,6 @@ func (s *V41AttentionState) stepRatioOne(registry *V41AttentionState, request v4
 			return nil, err
 		}
 		updates = []V41AttentionStateUpdate{{
-			// IsIndexSource denotes key publication ownership at this boundary,
-			// not an index-only query/selection source later in the layer stack.
 			Ref:    V41AttentionStateRef{LayerID: request.Layer, Ratio: 1, IsKVSource: true, IsIndexSource: ownsKeys},
 			Latent: append([]float32(nil), latent...), IndexKey: append([]float32(nil), key...),
 		}}
@@ -221,8 +201,6 @@ func (s *V41AttentionState) stepRatioOne(registry *V41AttentionState, request v4
 			keys = append(keys, append([]float32(nil), key...))
 		}
 	}
-	// The consumer owns its copies, so even a callback that mutates them cannot
-	// change staged publication bytes or a caller's original window input.
 	result, err := request.Consume(window, compressed, keys)
 	if err != nil {
 		return nil, err
@@ -235,8 +213,6 @@ func (s *V41AttentionState) stepRatioOne(registry *V41AttentionState, request v4
 	}
 	result = append([]float32(nil), result...)
 
-	// No error-returning operation remains. Never call State.Step here: it would
-	// combine a source append with a second increment of the compressor cursor.
 	s.publish(updates)
 	registry.publish(updates)
 	copy(s.window[request.Pos%s.windowSize], currentWindow)

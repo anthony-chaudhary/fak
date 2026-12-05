@@ -1,10 +1,5 @@
 package gateway
 
-// tenant_observability_test.go — the #14452 two-tenant route witnesses:
-// /v1/fak/events drains filtered by caller ownership, and the operator-grade
-// observability routes refused to tenant keys while the metrics bearer and the
-// full operator key keep their doors.
-
 import (
 	"encoding/json"
 	"net/http"
@@ -17,14 +12,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/journal"
 )
 
-// twoTenantServer arms a keyset gateway with two tenant keys plus both operator
-// doors (#14452): the full-strength RequireKey bearer and the read-scoped
-// metrics bearer. AllowLAN is off and every request below presents an off-box
-// peer address, so no loopback/LAN exemption can shortcut the doors under test.
 func twoTenantServer(t *testing.T) *Server {
 	t.Helper()
-	// init() registers "mock", but earlier in-package tests call abi.ResetForTest()
-	// and that registration does not survive test order; register it here.
 	abi.RegisterEngine("mock", engine.MockEngine)
 	s, err := New(Config{
 		EngineID:      "mock",
@@ -41,9 +30,6 @@ func twoTenantServer(t *testing.T) *Server {
 	return s
 }
 
-// getOffBox issues one GET through the full handler chain from an off-box peer
-// (TEST-NET-3: neither private nor loopback, so no exemption applies) with the
-// given bearer ("" = none).
 func getOffBox(t *testing.T, s *Server, path, bearer string) *httptest.ResponseRecorder {
 	t.Helper()
 	rec := httptest.NewRecorder()
@@ -56,10 +42,6 @@ func getOffBox(t *testing.T, s *Server, path, bearer string) *httptest.ResponseR
 	return rec
 }
 
-// TestEventsTenantIsolation is the #14452 two-tenant route witness: tenant A's
-// /v1/fak/events drain carries no tenant-B rows, tool names or trace ids, the
-// cursor still advances over B's walked rows, and the single-tenant drain keeps
-// its exact historical shape (whole tail + attribution map).
 func TestEventsTenantIsolation(t *testing.T) {
 	s := twoTenantServer(t)
 	j := journal.OpenMemory()
@@ -142,10 +124,6 @@ func TestEventsTenantIsolation(t *testing.T) {
 	})
 }
 
-// TestMetricsScopeTenantDenied witnesses the #14452 operator-scope floor:
-// tenant keys get 403 on every operator-grade observability route whatever
-// their source address, while the metrics bearer and the full operator key keep
-// scraping, and tenants retain their own scoped reads.
 func TestMetricsScopeTenantDenied(t *testing.T) {
 	s := twoTenantServer(t)
 	prev := activeJournal

@@ -8,51 +8,22 @@ import (
 	"os"
 )
 
-// speculative_contract.go — seam-first capability contract isolating speculative
-// draft proposers from core KV cache and attention buffers (#10937).
-//
-// The core architectural invariant:
-// Draft proposers (n-gram lookahead, speculative heads, co-resident small models,
-// or external endpoints) own their internal draft state and receive only committed token
-// IDs. They NEVER touch, borrow, or hold references to core KV cache buffers, attention
-// projections, or device state.
-//
-// Verification is mediated entirely through DraftVerifier (e.g. SessionDraftVerifier wrapping
-// Session.VerifyForward), which evaluates linear or tree proposals in a single batched/masked
-// forward pass and manages all KV admission, rollback, and correction/bonus token selection.
-
-// DraftProposer is the capability contract for speculative candidate proposers.
-// Proposers own their internal state and generate draft candidate sequences
-// or trees strictly from committed token history, without direct access to core
-// KV cache or attention buffers.
 type DraftProposer interface {
-	// Propose generates candidate tokens given committed context.
-	// Proposer owns its internal draft state and does not touch core KV buffers directly.
 	Propose(ctx context.Context, committed []int, maxDraft int) (DraftProposal, error)
 }
 
 type DraftEvidenceProvenance string
 
-// DraftSamplingLaw identifies how the producer maps its random draw to the
-// original ProcessedQ row. Probabilities alone do not describe finite-grid CDF
-// selection or the producer's tail behavior.
 type DraftSamplingLaw uint8
 
 const (
 	DraftSamplingLawUnspecified DraftSamplingLaw = iota
-	// DraftSamplingLawQwen38UnitCDF24 uses a uniform integer in [0, 2^24),
-	// divided by 2^24, a float64 cumulative sum in original row order, strict
-	// draw < cumulative comparison, and the final row index as fallback.
 	DraftSamplingLawQwen38UnitCDF24
 )
 
 const (
-	// DraftEvidenceModelSoftmaxGreedy records a model-logit softmax alongside
-	// a token selected by deterministic argmax/coverage gates. It is not q.
 	DraftEvidenceModelSoftmaxGreedy DraftEvidenceProvenance = "model_softmax_greedy"
-	// DraftEvidenceSampledProcessedQ is reserved for the exact processed q
-	// distribution that an actual stochastic sampler used to select the token.
-	DraftEvidenceSampledProcessedQ DraftEvidenceProvenance = "sampled_processed_q"
+	DraftEvidenceSampledProcessedQ  DraftEvidenceProvenance = "sampled_processed_q"
 )
 
 var (
@@ -60,19 +31,11 @@ var (
 	ErrDraftEvidenceNotProcessedSamplingQ = errors.New("model: draft evidence is not sampler-processed q")
 )
 
-// DraftTokenEvidence binds one proposed token to associated distribution
-// evidence. Provenance is authoritative: model-softmax evidence from greedy
-// selection must never be consumed as stochastic q. TokenIDs is nil for
-// full-vocabulary rows, where LogProbs index directly by token ID; compact
-// projections carry an explicit coordinate map.
 type DraftTokenEvidence struct {
-	Token      int
-	LogProbs   []float32
-	TokenIDs   []int
-	Provenance DraftEvidenceProvenance
-	// ProcessedQ preserves the original sampler probabilities without a lossy
-	// log/exp round trip. It is optional for legacy consumers; canonical target
-	// probability verification requires it and validates it against LogProbs.
+	Token       int
+	LogProbs    []float32
+	TokenIDs    []int
+	Provenance  DraftEvidenceProvenance
 	ProcessedQ  []float32
 	SamplingLaw DraftSamplingLaw
 }
@@ -86,9 +49,6 @@ type DraftProposal struct {
 	Metadata      map[string]any       // proposer provenance, confidence, etc.
 }
 
-// StochasticDraftEvidence admits only complete, normalized rows produced by
-// the stochastic sampler that selected the proposal. Callers must not read
-// DraftEvidence directly for rejection sampling.
 func (p DraftProposal) StochasticDraftEvidence() ([]DraftTokenEvidence, error) {
 	if len(p.Tokens) == 0 || len(p.DraftEvidence) != len(p.Tokens) {
 		return nil, ErrDraftEvidenceIncomplete
@@ -191,9 +151,7 @@ type VerificationResult struct {
 	RollbackKVCount     int
 	TargetLogits        [][]float32
 	ScalarVerifyDiscard *ScalarVerifyDiscard
-	// LastAcceptedLogits identifies the final accepted tree node's logits when
-	// accepted nodes are not contiguous in TargetLogits panel order.
-	LastAcceptedLogits []float32
+	LastAcceptedLogits  []float32
 }
 
 type ScalarVerifyDiscard struct {
@@ -201,8 +159,6 @@ type ScalarVerifyDiscard struct {
 	StepWallNS int64
 }
 
-// DeriveMask computes the N x N causal attention mask for the candidate tree.
-// mask[j][i] is true iff node i is an ancestor of node j (including self).
 func (t *CandidateTree) DeriveMask() ([][]bool, error) {
 	if t == nil || len(t.Nodes) == 0 {
 		return nil, errors.New("model: candidate tree has no nodes")
@@ -242,8 +198,6 @@ func (t *CandidateTree) Tokens() []int {
 	return tokens
 }
 
-// BuildCandidateTreeFromBranches constructs a CandidateTree trie from candidate token branches.
-// Shared prefix tokens across branches are deduplicated into common ancestor nodes.
 func BuildCandidateTreeFromBranches(branches [][]int) (*CandidateTree, error) {
 	tree := &CandidateTree{Nodes: make([]CandidateNode, 0)}
 	for _, branch := range branches {
@@ -322,9 +276,6 @@ func NewLinearProposal(tokens []int, metadata map[string]any) DraftProposal {
 	}
 }
 
-// NgramDraftProposer adapts an NgramDrafter to the DraftProposer interface.
-// It generates speculative candidate proposals strictly from token history with no weights,
-// session, or KV cache access.
 type NgramDraftProposer struct {
 	drafter     NgramDrafter
 	treeMode    bool
@@ -393,8 +344,6 @@ func (p *NgramDraftProposer) Propose(ctx context.Context, committed []int, maxDr
 	return NewLinearProposal(tokens, metadata), nil
 }
 
-// SessionDraftVerifier adapts a model.Session and its VerifyForward engine to DraftVerifier.
-// It owns the target verification forward pass, KV rollback, and bonus/correction token selection.
 type SessionDraftVerifier struct {
 	session      *Session
 	lastLogits   []float32

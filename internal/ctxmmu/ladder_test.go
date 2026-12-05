@@ -21,7 +21,6 @@ func TestPrefixLadderInheritanceOnPartialHit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Partial hit: request diverges after 30 tokens of the 40-token entry.
 	req := append(seq(30), 999)
 	entry, matched, ok := c.GetLongestPrefix(req)
 	if !ok || entry == nil {
@@ -31,7 +30,6 @@ func TestPrefixLadderInheritanceOnPartialHit(t *testing.T) {
 	if !reflect.DeepEqual(got, []int{10, 20}) {
 		t.Fatalf("ladder at restore %d = %v, want [10 20]", matched, got)
 	}
-	// Trim preserves rungs at or below the new length.
 	if err := c.TrimEntry(entry, 15); err != nil {
 		t.Fatal(err)
 	}
@@ -47,8 +45,6 @@ func TestPressureShedRetainsDeepestRungs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Flat LRU would drop the oldest (10) first; here 10 and 20 are interior only if
-	// they have >=2 deeper extensions: 10 (3 deeper), 20 (2 deeper), 30 (1), 40 (0).
 	if got := c.EvictUnderPressure(c.config.MaxTokens + 1); got != 0 && c.Len() == 0 {
 		t.Fatalf("unbounded cache must not shed, evicted %d", got)
 	}
@@ -62,7 +58,6 @@ func TestPressureShedRetainsDeepestRungs(t *testing.T) {
 	if _, ok := c.Get(seq(30)); !ok {
 		t.Fatal("second-deepest rung 30 was shed")
 	}
-	// Forced shed still reaches its target even when everything is protected.
 	c.config.MaxEntries = 1
 	c.EvictUnderPressure(1)
 	if c.Len() != 0 {
@@ -72,18 +67,15 @@ func TestPressureShedRetainsDeepestRungs(t *testing.T) {
 
 func TestShortPromptAdmissionGuard(t *testing.T) {
 	c := NewTieredPromptCache(TieredCacheConfig{MaxEntries: 2, MinSlotTokens: 8})
-	// Not full: short prompt admitted.
 	if _, err := c.Put(RoleUser, seq(100), nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.Put(RoleUser, []int{7, 7, 7}, nil); err != nil {
 		t.Fatalf("short prompt must be admitted when not full: %v", err)
 	}
-	// Full and not uniformly long (3 < 4*3): another short prompt is admitted.
 	if _, err := c.Put(RoleUser, []int{8, 8, 8}, nil); err != nil {
 		t.Fatalf("short prompt must be admitted when residents are not uniformly long: %v", err)
 	}
-	// Full with only long residents: refuse.
 	c2 := NewTieredPromptCache(TieredCacheConfig{MaxEntries: 2, MinSlotTokens: 8})
 	c2.Put(RoleSystem, seq(100), nil)
 	c2.Put(RoleSystem, append([]int{500}, seq(99)...), nil)

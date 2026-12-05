@@ -6,16 +6,6 @@ import (
 	"testing"
 )
 
-// placement_delta_test.go — phase-3 witness for the CONTINUAL-ENGINE PlacementDelta +
-// rebalance cadence (ticket continual-engine-placement-delta-cadence-20261104): the
-// closed-kind delta grammar, the quarter-first-fire / steady-interval / in-flight
-// cadence gate, and the dry-run → apply → receipt loop over ActiveRankMask membership.
-// Pure Go, no GPU, no wall clock — every tick is an explicit step argument. [SW-VERIFIED]
-
-// TestRebalanceCadenceFirstFireAtQuarter is the REQUIRED ticket witness: with
-// FirstFireFraction=0.25 the first fire is denied TooEarly at step < horizon/4 and
-// allowed at >= horizon/4; after the first fire the default steady cadence (the same
-// quarter period) denies TooSoon until the interval elapses.
 func TestRebalanceCadenceFirstFireAtQuarter(t *testing.T) {
 	c, err := NewRebalanceCadence(0.25, 0)
 	if err != nil {
@@ -33,7 +23,6 @@ func TestRebalanceCadenceFirstFireAtQuarter(t *testing.T) {
 		t.Fatalf("step 25: Allow = (%v, %v), want (true, OK)", ok, reason)
 	}
 
-	// Fire the first rebalance; the steady quarter-period cadence then gates the rest.
 	if err := c.Begin(); err != nil {
 		t.Fatalf("Begin: %v", err)
 	}
@@ -51,8 +40,6 @@ func TestRebalanceCadenceFirstFireAtQuarter(t *testing.T) {
 	}
 }
 
-// TestRebalanceCadenceSteadyIntervalGate pins an EXPLICIT MinIntervalSteps: fires are
-// spaced by exactly that many steps, independent of the first-fire fraction.
 func TestRebalanceCadenceSteadyIntervalGate(t *testing.T) {
 	c, err := NewRebalanceCadence(0.25, 30)
 	if err != nil {
@@ -95,9 +82,6 @@ func TestRebalanceCadenceSteadyIntervalGate(t *testing.T) {
 	}
 }
 
-// TestRebalanceCadenceInFlightGate pins the in-flight guard: once a rebalance is
-// proposed (Begin), every tick denies InFlight — even past the threshold and interval —
-// until the proposal is applied or discarded. An abort consumes no cadence.
 func TestRebalanceCadenceInFlightGate(t *testing.T) {
 	c := DefaultRebalanceCadence()
 	const horizon = 100
@@ -113,15 +97,11 @@ func TestRebalanceCadenceInFlightGate(t *testing.T) {
 	if err := c.Abort(); err != nil {
 		t.Fatalf("Abort: %v", err)
 	}
-	// The aborted proposal consumed nothing: the first fire is still gated only on the
-	// quarter threshold.
 	if ok, reason := c.Allow(25, horizon); !ok || reason != CadenceOK {
 		t.Fatalf("after abort, step 25: Allow = (%v, %v), want (true, OK)", ok, reason)
 	}
 }
 
-// TestRebalanceCadenceThresholdCeilingOnOddHorizon pins the fail-LATER direction on a
-// non-divisible horizon: 0.25 × 101 = 25.25 → threshold 26, so step 25 stays denied.
 func TestRebalanceCadenceThresholdCeilingOnOddHorizon(t *testing.T) {
 	c, err := NewRebalanceCadence(0.25, 0)
 	if err != nil {
@@ -138,8 +118,6 @@ func TestRebalanceCadenceThresholdCeilingOnOddHorizon(t *testing.T) {
 	}
 }
 
-// TestRebalanceCadenceMalformedTicksFailClosed pins that garbage ticks never allow:
-// negative steps and non-positive horizons deny TooEarly instead of firing.
 func TestRebalanceCadenceMalformedTicksFailClosed(t *testing.T) {
 	c := DefaultRebalanceCadence()
 	cases := []struct{ step, horizon int }{
@@ -155,8 +133,6 @@ func TestRebalanceCadenceMalformedTicksFailClosed(t *testing.T) {
 	}
 }
 
-// TestRebalanceCadenceConstructorValidation pins the knob bounds: fraction in (0,1],
-// interval >= 0, and the shipped default.
 func TestRebalanceCadenceConstructorValidation(t *testing.T) {
 	badFractions := []float64{0, -0.5, 1.5, math.NaN(), math.Inf(1)}
 	for _, f := range badFractions {
@@ -184,9 +160,6 @@ func TestRebalanceCadenceConstructorValidation(t *testing.T) {
 	}
 }
 
-// TestRebalanceCadenceStateTransitionsFailClosed pins the paired-transition contract:
-// Complete/Abort with nothing in flight, a double Begin, and a negative fire step all
-// refuse with ErrRebalanceState.
 func TestRebalanceCadenceStateTransitionsFailClosed(t *testing.T) {
 	c := DefaultRebalanceCadence()
 	if err := c.Complete(1); !errors.Is(err, ErrRebalanceState) {
@@ -209,10 +182,6 @@ func TestRebalanceCadenceStateTransitionsFailClosed(t *testing.T) {
 	}
 }
 
-// TestPlacementDeltaKindsClosedSet pins the closed kind set: all three kinds construct
-// with consistent payloads, and any other kind value fails closed with the sentinel
-// ErrPlacementDeltaKind — both through the constructor and through Validate on a
-// hand-built literal.
 func TestPlacementDeltaKindsClosedSet(t *testing.T) {
 	all, err := AllActive(4)
 	if err != nil {
@@ -259,9 +228,6 @@ func TestPlacementDeltaKindsClosedSet(t *testing.T) {
 	}
 }
 
-// TestPlacementDeltaKindPayloadConsistency pins each kind's payload contract: re-rank
-// keeps membership fixed and carries a valid world-sized plan; promote is a strict
-// superset move; demote a strict subset; anything else refuses with ErrPlacementDelta.
 func TestPlacementDeltaKindPayloadConsistency(t *testing.T) {
 	all, _ := AllActive(4)
 	two, _ := NewActiveRankMask(4, []int{0, 1})
@@ -291,9 +257,6 @@ func TestPlacementDeltaKindPayloadConsistency(t *testing.T) {
 	}
 }
 
-// TestPlacementDeltaRanksDerived pins that Ranks() is derived from From/To/Plan and
-// never stored: promote lists the recovered ranks, demote the failed ones, re-rank
-// every rank the new partition re-declares.
 func TestPlacementDeltaRanksDerived(t *testing.T) {
 	all, _ := AllActive(4)
 	two, _ := NewActiveRankMask(4, []int{0, 1})
@@ -323,13 +286,8 @@ func TestPlacementDeltaRanksDerived(t *testing.T) {
 	}
 }
 
-// skewedLoad is the shared test load vector: four hot experts then four cold, the same
-// skew expert_balance_test.go uses to prove the balanced plan beats count-even bands.
 func skewedLoad() []int { return []int{10, 10, 10, 10, 1, 1, 1, 1} }
 
-// TestPlacementDeltaSourcePlanDryRunChangesNothing pins the dry-run contract: Plan
-// proposes (the store goes in flight) but changes nothing else — generation, mask, and
-// live plan are untouched until Apply.
 func TestPlacementDeltaSourcePlanDryRunChangesNothing(t *testing.T) {
 	mask, _ := AllActive(2)
 	initial, _ := ExpertParallelPlan(8, 2) // count-even bands: all hot experts on rank 0
@@ -362,15 +320,11 @@ func TestPlacementDeltaSourcePlanDryRunChangesNothing(t *testing.T) {
 	if store.Pending() == nil {
 		t.Fatalf("dry run did not mark the delta in flight")
 	}
-	// The cadence is in flight too: the gate now denies InFlight.
 	if ok, reason := src.cadence.Allow(25, 100); ok || reason != CadenceInFlight {
 		t.Fatalf("after Plan, Allow = (%v, %v), want (false, InFlight)", ok, reason)
 	}
 }
 
-// TestPlacementDeltaSourceApplyBumpsGenerationOnce pins the apply contract: exactly one
-// generation bump per applied delta, the receipt stamps Generation and AppliedAt, the
-// live placement swaps to the recommended banding, and the pending slot clears.
 func TestPlacementDeltaSourceApplyBumpsGenerationOnce(t *testing.T) {
 	mask, _ := AllActive(2)
 	initial, _ := ExpertParallelPlan(8, 2)
@@ -409,7 +363,6 @@ func TestPlacementDeltaSourceApplyBumpsGenerationOnce(t *testing.T) {
 	if store.LastReceipt() == nil || store.LastReceipt().Step != 25 {
 		t.Fatalf("LastReceipt = %+v, want the applied receipt at step 25", store.LastReceipt())
 	}
-	// Nothing left to apply: a second apply must refuse, not double-bump.
 	if _, err := src.Apply(26, load); !errors.Is(err, ErrPlacementDelta) {
 		t.Fatalf("second Apply: err = %v, want ErrPlacementDelta", err)
 	}
@@ -418,9 +371,6 @@ func TestPlacementDeltaSourceApplyBumpsGenerationOnce(t *testing.T) {
 	}
 }
 
-// TestPlacementDeltaSourceCASBaseMismatch pins the fail-closed CAS guard: a delta whose
-// From is not the live mask is refused at Propose — a stale snapshot is refused, not
-// merged.
 func TestPlacementDeltaSourceCASBaseMismatch(t *testing.T) {
 	live, _ := AllActive(4)
 	staleFrom, _ := NewActiveRankMask(4, []int{0, 1, 2})
@@ -441,10 +391,6 @@ func TestPlacementDeltaSourceCASBaseMismatch(t *testing.T) {
 	}
 }
 
-// TestPlacementDeltaSourceAbortClearsInFlight pins the abort path: discarding the
-// pending delta releases both the store's pending slot and the cadence's in-flight
-// mark without consuming cadence or bumping generation; a double proposal while in
-// flight is denied InFlight.
 func TestPlacementDeltaSourceAbortClearsInFlight(t *testing.T) {
 	mask, _ := AllActive(2)
 	initial, _ := ExpertParallelPlan(8, 2)
@@ -458,7 +404,6 @@ func TestPlacementDeltaSourceAbortClearsInFlight(t *testing.T) {
 	if _, changed, err := src.Plan(25, 100, load); err != nil || !changed {
 		t.Fatalf("Plan: changed=%v err=%v", changed, err)
 	}
-	// A second proposal while in flight is denied by the gate, not stacked.
 	if _, _, err := src.Plan(25, 100, load); !errors.Is(err, ErrRebalanceDenied) {
 		t.Fatalf("double Plan: err = %v, want ErrRebalanceDenied", err)
 	} else if reason, ok := DenialReason(err); !ok || reason != CadenceInFlight {
@@ -474,7 +419,6 @@ func TestPlacementDeltaSourceAbortClearsInFlight(t *testing.T) {
 	if store.Generation() != 0 {
 		t.Fatalf("abort bumped generation to %d", store.Generation())
 	}
-	// No cadence consumed: the first fire is still gated only on the quarter threshold.
 	if ok, reason := src.cadence.Allow(25, 100); !ok || reason != CadenceOK {
 		t.Fatalf("after abort, Allow = (%v, %v), want (true, OK)", ok, reason)
 	}
@@ -483,9 +427,6 @@ func TestPlacementDeltaSourceAbortClearsInFlight(t *testing.T) {
 	}
 }
 
-// TestPlacementDeltaSourceNoOpConsumesNoCadence pins the anti-churn property: when the
-// live plan is already load-optimal, Plan proposes nothing, marks nothing, and consumes
-// no cadence — the engine does not rebalance a balanced workload.
 func TestPlacementDeltaSourceNoOpConsumesNoCadence(t *testing.T) {
 	flat := []int{4, 4, 4, 4, 4, 4}
 	optimal, err := LoadBalancedExpertBands(flat, 3)
@@ -505,20 +446,15 @@ func TestPlacementDeltaSourceNoOpConsumesNoCadence(t *testing.T) {
 	if store.Pending() != nil {
 		t.Fatalf("no-op Plan marked a delta in flight")
 	}
-	// Same tick still allowed: nothing fired, so the gate state is unchanged.
 	if _, changed, err := src.Plan(25, 100, flat); err != nil || changed {
 		t.Fatalf("repeat no-op Plan: changed=%v err=%v", changed, err)
 	}
-	// A real drift still fires at the same tick once the load skews.
 	skewed := []int{9, 9, 9, 1, 1, 1}
 	if _, changed, err := src.Plan(25, 100, skewed); err != nil || !changed {
 		t.Fatalf("Plan on skewed load: changed=%v err=%v, want a real delta", changed, err)
 	}
 }
 
-// TestPlacementDeltaSourceGatedByCadence pins the gate in front of the recommendation:
-// before the quarter the source refuses with the closed-vocabulary denial and proposes
-// nothing; at the quarter it proceeds.
 func TestPlacementDeltaSourceGatedByCadence(t *testing.T) {
 	mask, _ := AllActive(2)
 	initial, _ := ExpertParallelPlan(8, 2)
@@ -543,9 +479,6 @@ func TestPlacementDeltaSourceGatedByCadence(t *testing.T) {
 	}
 }
 
-// TestPlacementDeltaSourcePromoteDemoteRoundTrip pins the membership-move path: a rank
-// recovery promotes (mask widens), a later failure demotes (mask narrows), each through
-// one gated, generation-stamped delta; the expert→rank plan is untouched by either.
 func TestPlacementDeltaSourcePromoteDemoteRoundTrip(t *testing.T) {
 	three, _ := NewActiveRankMask(4, []int{0, 1, 2}) // rank 3 dead
 	plan, _ := NewTPPlan(8, 4)
@@ -582,8 +515,6 @@ func TestPlacementDeltaSourcePromoteDemoteRoundTrip(t *testing.T) {
 		t.Fatalf("membership move touched the expert plan: %v", store.Plan().Shards)
 	}
 
-	// Rank 1 fails next: a strict subset is a demote, gated by the steady cadence
-	// (step 50 - 25 = 25 = the quarter-period interval).
 	d, changed, err = src.PlanMembership(50, 100, []int{0, 2, 3})
 	if err != nil || !changed {
 		t.Fatalf("PlanMembership(fail): changed=%v err=%v", changed, err)
@@ -605,9 +536,6 @@ func TestPlacementDeltaSourcePromoteDemoteRoundTrip(t *testing.T) {
 	}
 }
 
-// TestPlacementDeltaReceiptBalancedness pins the phase-3 witness: an applied re-rank's
-// receipt carries the balancedness before and after, scored against the measured load —
-// and the load-balanced banding strictly improves it over the count-even incumbent.
 func TestPlacementDeltaReceiptBalancedness(t *testing.T) {
 	mask, _ := AllActive(2)
 	initial, _ := ExpertParallelPlan(8, 2)
@@ -636,9 +564,6 @@ func TestPlacementDeltaReceiptBalancedness(t *testing.T) {
 		*receipt.BalancedBefore, *receipt.BalancedAfter)
 }
 
-// TestPlacementDeltaReceiptUndefinedOnZeroTraffic pins the honest-metric rule: with no
-// routed traffic the apply still succeeds but the receipt leaves both metrics undefined
-// (nil) rather than fabricating a 1.0.
 func TestPlacementDeltaReceiptUndefinedOnZeroTraffic(t *testing.T) {
 	mask, _ := AllActive(2)
 	initial, _ := ExpertParallelPlan(8, 2)
@@ -649,7 +574,6 @@ func TestPlacementDeltaReceiptUndefinedOnZeroTraffic(t *testing.T) {
 	src := NewPlacementDeltaSource(store, DefaultRebalanceCadence())
 	zero := []int{0, 0, 0, 0, 0, 0, 0, 0}
 
-	// The zero-load optimum differs from the count-even bands, so Plan proposes.
 	if _, changed, err := src.Plan(25, 100, zero); err != nil || !changed {
 		t.Fatalf("Plan on zero load: changed=%v err=%v, want a proposed delta", changed, err)
 	}
@@ -662,9 +586,6 @@ func TestPlacementDeltaReceiptUndefinedOnZeroTraffic(t *testing.T) {
 	}
 }
 
-// TestPlacementDeltaMixedMembershipRefused pins the one-delta-one-change rule: a target
-// membership that both recovers and loses ranks is neither a pure promote nor a pure
-// demote, so it is refused fail-closed with nothing proposed.
 func TestPlacementDeltaMixedMembershipRefused(t *testing.T) {
 	three, _ := NewActiveRankMask(4, []int{0, 1, 2})
 	plan, _ := NewTPPlan(8, 4)

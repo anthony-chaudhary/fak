@@ -2,7 +2,6 @@ package model
 
 import "testing"
 
-// Warm name lookups must not retain the caller's temporary expert suffix.
 // fak-test:runtime fast est=10ms lane=default
 func TestLayerNameWarmExpertAllocations(t *testing.T) {
 	layerNames.mu.Lock()

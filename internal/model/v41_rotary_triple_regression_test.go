@@ -8,25 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// TestV41RotaryTripleRegression pins the three V4.1 rotary fixes landed on
-// 2026-10-09 in one place, so reverting any one of them turns this test red:
-//
-//   - 56346cb8 fix(model): correct V4.1 per-layer rotary tables
-//     (ratio-0 layers: base theta, no YaRN; nonzero ratios: compressed theta + YaRN)
-//   - cbf95b03 fix(model): restore V4.1 inverse attention rotation
-//     (the attention output is conjugate-rotated at its query position before
-//     the grouped output projection)
-//   - 72ade8c9 fix(model): fix compressed rotary cache publication
-//     (published compressed latent/index rows carry the rotation at the group's
-//     FIRST absolute position, applied after normalization/index projection)
-//
-// Every expected value is computed here from the closed-form rotary equation
-// (or the independent v41OracleRopeTable transcription); no production table or
-// rotation helper feeds an expected value. One synthetic two-layer compressed
-// model (ratio 2, layer 0 KV/index source, layer 1 reader) carries the forward
-// checks; its base and compressed thetas differ so a wrong-base table is caught
-// on the executed path too. This is a host software witness, not a device or
-// full-model parity claim.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=5s lane=default
 func TestV41RotaryTripleRegression(t *testing.T) {
@@ -34,7 +15,6 @@ func TestV41RotaryTripleRegression(t *testing.T) {
 		baseTheta       = 256.0
 		compressedTheta = 4096.0
 	)
-	// angleTable is the independent unscaled interleaved-pair table.
 	angleTable := func(pos int, theta float64, rd int) (cos, sin []float32) {
 		cos, sin = make([]float32, rd/2), make([]float32, rd/2)
 		for j := range cos {
@@ -43,8 +23,6 @@ func TestV41RotaryTripleRegression(t *testing.T) {
 		}
 		return cos, sin
 	}
-	// rotateTail rotates (sign=+1) or conjugate-rotates (sign=-1) the trailing rd
-	// components of each headDim-wide head as adjacent complex pairs.
 	rotateTail := func(row []float32, headDim, rd, pos int, theta float64, sign float32) []float32 {
 		out := append([]float32(nil), row...)
 		cos, sin := angleTable(pos, theta, rd)
@@ -82,7 +60,6 @@ func TestV41RotaryTripleRegression(t *testing.T) {
 				}
 			}
 		}
-		// Ratio-0 layer 0 must be the bare base-theta table (no YaRN, unit amplitude).
 		cos0, sin0 := v41RopeTableForLayer(cfg, 0, 7)
 		bareCos, bareSin := angleTable(7, cfg.RopeTheta, cfg.QKRopeHeadDim)
 		if !reflect.DeepEqual(cos0, bareCos) || !reflect.DeepEqual(sin0, bareSin) {
@@ -94,7 +71,6 @@ func TestV41RotaryTripleRegression(t *testing.T) {
 		}
 	})
 
-	// One tiny synthetic compressed model drives the two executed-path checks.
 	m := v41CompressorTestFixtureIndex(t, 128)
 	t.Cleanup(func() {
 		if err := m.CloseWeights(); err != nil {
@@ -114,8 +90,6 @@ func TestV41RotaryTripleRegression(t *testing.T) {
 		if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {
 			t.Skip("inverse-output software witness requires cpu-ref")
 		}
-		// Round trip: an independent forward rotation followed by the production
-		// inverse is the identity on the whole head (prefix untouched).
 		row := make([]float32, heads*hd)
 		for i := range row {
 			row[i] = float32(i%17)/8 - 1
@@ -135,9 +109,6 @@ func TestV41RotaryTripleRegression(t *testing.T) {
 			}
 		}
 
-		// Forward: the grouped projection must consume the contraction output
-		// conjugate-rotated at the query's absolute position with the layer's
-		// (compressed) theta, on both the source and the reader layer.
 		st := &v41ForwardState{}
 		positions, contractionPositions := map[int]int{}, map[int]int{}
 		type projectionOracle struct {
@@ -155,10 +126,7 @@ func TestV41RotaryTripleRegression(t *testing.T) {
 			}
 			pos := contractionPositions[layer]
 			contractionPositions[layer]++
-			// Cold forward contracts all rows of a layer before projecting them.
-			// Own both the raw row and its oracle before production rotates out.
 			raw := append([]float32(nil), out...)
-			// model.py780-781: BF16 attention output, F32 inverse rotation, BF16 copyback.
 			want := v41LatentNormOracleBF16(rotateTail(v41LatentNormOracleBF16(raw), hd, rd, pos, compressedTheta, -1))
 			oracles = append(oracles, projectionOracle{layer: layer, position: pos, raw: raw, expected: want})
 			return out, nil
@@ -239,8 +207,6 @@ func TestV41RotaryTripleRegression(t *testing.T) {
 		for group := range rows {
 			first, closing := group*2, group*2+1
 			want := publishedLatent(group, first)
-			// Group 0's first position is 0 (identity), so only later groups can
-			// separate "rotated at group-first" from "never rotated".
 			unrotated := bf16Tail(append([]float32(nil), latents[0][group]...), rd)
 			if reflect.DeepEqual(want, publishedLatent(group, closing)) || (first > 0 && reflect.DeepEqual(want, unrotated)) {
 				t.Fatalf("group %d: fixture cannot distinguish group-first rotation from closing/unrotated", group)

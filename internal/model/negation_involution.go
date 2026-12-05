@@ -13,8 +13,6 @@ const (
 	NegationUnconstrained NegationOperatorKind = "unconstrained"
 )
 
-// NegationOperator applies a small learned linear map to a hidden slice. Strict and
-// pi-rotation forms satisfy N^2=I structurally; unconstrained is the A/B control.
 type NegationOperator struct {
 	Kind    NegationOperatorKind
 	Enabled bool

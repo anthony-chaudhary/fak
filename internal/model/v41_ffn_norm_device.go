@@ -1,9 +1,5 @@
 package model
 
-// The full FFN input collapses the attention-post streams with attn_pre.
-// The owner stages BF16 input/output around this unchanged F32 learned RMSNorm
-// callback. The reduced graph retains its legacy hidden input. A callback has no decline
-// result: failures cannot fall through to host normalization or replay.
 type v41FFNNormFunc func(layer int, input []float32) ([]float32, error)
 
 func (s *Session) v41FFNNormFunc() v41FFNNormFunc {

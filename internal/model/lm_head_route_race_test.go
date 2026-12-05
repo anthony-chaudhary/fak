@@ -10,10 +10,6 @@ import (
 
 const lmHeadRouteRaceChildEnv = "FAK_TEST_LMHEAD_ROUTE_RACE_CHILD"
 
-// TestLMHeadRouteConcurrentWithQ8StoreWrites: LMHeadRoute resolves the head through
-// residentHeadName, which probes q8w while decode can write it under q8Mu. An unlocked
-// probe aborts the process with a concurrent map read and map write, which no recover
-// can catch, so the hammer runs in a child process and this test asserts it exits clean.
 func TestLMHeadRouteConcurrentWithQ8StoreWrites(t *testing.T) {
 	if os.Getenv(lmHeadRouteRaceChildEnv) == "1" {
 		hammerLMHeadRouteWithQ8Writes(t)

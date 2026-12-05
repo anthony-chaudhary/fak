@@ -19,8 +19,6 @@ const (
 	// SpecAcceptStochastic accepts draft token with probability min(1, p_target(x)/p_draft(x)).
 	SpecAcceptStochastic SpeculativeAcceptanceMode = "stochastic"
 
-	// SpecAcceptSynthetic applies a synthetic calibration acceptance rate [0, 1]
-	// strictly for throughput benchmarking. Prohibited from supporting quality/accuracy claims.
 	SpecAcceptSynthetic SpeculativeAcceptanceMode = "synthetic_calibrated"
 )
 

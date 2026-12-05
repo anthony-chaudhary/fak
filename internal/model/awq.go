@@ -1,24 +1,5 @@
 package model
 
-// awq.go — AWQ (Activation-aware Weight Quantization) 4-bit weight path.
-// AWQ achieves near-float performance at 4-bit with per-channel scaling and
-// activation-aware calibration. This implements the AWQ format compatible with
-// HuggingFace AutoAWQ and llama.cpp's AWQ loader.
-//
-// Format specification:
-// - 4-bit weights packed 2 per byte (nibble-packed)
-// - Per-channel scales (one float32 per output channel)
-// - Symmetric quantization (zero_point = 8 for unsigned 4-bit)
-// - Weights stored as [out, in/2] bytes (in must be even)
-//
-// Dequantization: weight = scale[o] * (code - 8)
-// where code is the unpacked 4-bit value (0-15) and 8 is the zero-point for
-// symmetric 4-bit quantization.
-//
-// Correctness discipline: AWQ is lossy 4-bit quantization, so the gate is
-// greedy-continuation agreement with HuggingFace transformers AWQ reference
-// and cosine similarity ≥ 0.995 vs FP32 baseline.
-
 import (
 	"encoding/binary"
 	"encoding/json"
@@ -31,10 +12,6 @@ import (
 
 // awqTensor is a resident AWQ 4-bit weight matrix [out, in], where in is the
 
-// awqTensor is a resident AWQ 4-bit weight matrix [out, in], where in is the
-// original input dimension (must be even). raw holds the packed 4-bit weights
-// as [out, in/2] bytes. scales[o] is the per-channel scale for output channel o.
-// Dequantization: weight[o*in + i] = scales[o] * (unpack4bit(raw[o*in/2 + i/2]) - 8)
 type awqTensor struct {
 	out, in int
 	raw     []byte    // [out, in/2] packed 4-bit weights
@@ -44,18 +21,10 @@ type awqTensor struct {
 // awqRowBytes is the byte length of one AWQ row (in/2 bytes for packed 4-bit).
 func (qt *awqTensor) awqRowBytes() int { return qt.in / 2 }
 
-// unpack4bit extracts two 4-bit values from one byte. The low nibble is the first
-// weight, high nibble is the second weight. Returns (lo, hi) where lo, hi ∈ [0, 15].
 func unpack4bit(b byte) (lo, hi uint8) {
 	return b & 0x0f, b >> 4
 }
 
-// awqDequantRow writes the dequantized float32 weights of one output channel
-// into dst (len >= in). For each input weight i:
-//
-//	dst[i] = scales[o] * (code - 8)
-//
-// where 8 is the symmetric zero-point for unsigned 4-bit quantization.
 func awqDequantRow(dst []float32, scales []float32, o int, raw []byte, in int) {
 	scale := scales[o]
 	const zeroPoint = 8 // symmetric 4-bit zero-point
@@ -66,9 +35,6 @@ func awqDequantRow(dst []float32, scales []float32, o int, raw []byte, in int) {
 	}
 }
 
-// awqMatRows is the AWQ 4-bit GEMV: y[o] = dot(weight row o, x). Row-parallel
-// like other matmul kernels. Each row is dequantized on-the-fly and dotted
-// against the input vector x.
 func awqMatRows(qt *awqTensor, x []float32) []float32 {
 	y := make([]float32, qt.out)
 	awqMatRowsInto(qt, x, y)
@@ -100,9 +66,6 @@ func awxMatRowsRange(qt *awqTensor, x, y []float32, lo, hi int) {
 	}
 }
 
-// awqGemm is the AWQ 4-bit PREFILL GEMM: Y[t*out+o] = dot(weight row o, X[t*in:(t+1)*in])
-// for all t in [0,P). Each weight row is dequantized once and reused across all P
-// activation rows, amortizing the dequantization cost.
 func awqGemm(qt *awqTensor, X []float32, P int) []float32 {
 	Y := make([]float32, P*qt.out)
 	awqGemmInto(qt, X, P, Y)
@@ -143,9 +106,6 @@ func awxGemmRange(qt *awqTensor, X []float32, P int, Y []float32, lo, hi int) {
 	}
 }
 
-// quantizeAWQFromRaw wraps a raw AWQ 4-bit payload into a resident awqTensor.
-// raw must be the packed 4-bit weights [out, in/2]. scales is the per-channel
-// scale vector [out]. in must be even.
 func quantizeAWQFromRaw(raw []byte, scales []float32, out, in int) *awqTensor {
 	if in%2 != 0 {
 		panic("model: AWQ input dimension must be even")
@@ -174,17 +134,6 @@ func (m *Model) AWQShape(name string) (out, in int) {
 	return 0, 0
 }
 
-// ---- AWQ Loader ------------------------------------------------------------
-
-// LoadAWQ loads an AWQ-quantized model from a directory containing AWQ safetensors
-// files. The directory should contain:
-// - config.json: the model config
-// - model.safetensors or pytorch_model.bin: AWQ quantized weights
-//
-// AWQ tensors are identified by their _scale suffix. For each weight tensor
-// "name.weight" with a corresponding "name.weight_scale" tensor, we create an
-// AWQ 4-bit tensor. The packed weights are expected as unsigned 4-bit values
-// stored in the weight tensor (2 weights per byte).
 func LoadAWQ(dir string) (*Model, error) {
 	// Load config
 	cfgPath := filepath.Join(dir, "config.json")
@@ -211,10 +160,6 @@ func LoadAWQ(dir string) (*Model, error) {
 	return nil, fmt.Errorf("awq load: no model.safetensors or pytorch_model.bin found in %s", dir)
 }
 
-// loadAWQSafetensors loads AWQ weights from a safetensors file. A genuine AutoAWQ
-// export (qweight/qzeros/scales triples — the format real Llama-2/3 & Qwen2 AWQ
-// checkpoints ship) is routed to the group-wise asymmetric loader; the legacy
-// "<name>_scale" symmetric stub is handled below for back-compat.
 func loadAWQSafetensors(path string, cfg Config) (*Model, error) {
 	if err := refuseDeepSeekV41Native(cfg); err != nil {
 		return nil, err
@@ -315,17 +260,6 @@ func loadAWQSafetensors(path string, cfg Config) (*Model, error) {
 	return &Model{Cfg: cfg, awqw: awqw}, nil
 }
 
-// loadAWQGroupSafetensors loads a genuine AutoAWQ export: for every "<name>.qweight"
-// it pairs the sibling "<name>.qzeros" and "<name>.scales" and builds a resident
-// group-wise asymmetric tensor (awq_group.go). On disk AutoAWQ stores:
-//   - qweight  int32 [in,         out/8]   8 codes per int32, awqPackOrder reorder
-//   - qzeros   int32 [in/group,   out/8]   per-group 4-bit zero-points, same packing
-//   - scales   f16   [in/group,   out]     per-group float scales
-//
-// We transpose into the output-major resident layout and dequant as
-// (code - zero) * scale. Byte-equality vs a stored HF fixture is left to an oracle
-// fixture (absent here); the on-host witness is the pack/unpack round-trip plus the
-// FP32 cos>=0.995 oracle.
 func loadAWQGroupSafetensors(sf *safetensorsFile, cfg Config) (*Model, error) {
 	if err := refuseDeepSeekV41Native(cfg); err != nil {
 		return nil, err
@@ -461,13 +395,9 @@ func bytesToU32LE(b []byte) []uint32 {
 	return out
 }
 
-// loadAWQPytorchBin loads AWQ weights from a pytorch_model.bin file.
-// This is a simplified loader for AutoAWK exports that use pytorch bin format.
 func loadAWQPytorchBin(path string, cfg Config) (*Model, error) {
 	if err := refuseDeepSeekV41Native(cfg); err != nil {
 		return nil, err
 	}
-	// Pytorch bin format loader would go here
-	// For now, redirect to safetensors with a helpful error
 	return nil, fmt.Errorf("awq load: pytorch_model.bin format not yet supported, please use safetensors export")
 }

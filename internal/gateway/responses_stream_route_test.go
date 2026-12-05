@@ -60,8 +60,6 @@ func newResponsesRouteWire(t *testing.T, name string) (*httptest.Server, func() 
 	}
 }
 
-// Exercise authentication, real roster binding, the public Responses handler and
-// real HTTPPlanner transport. No internal context binding is injected here.
 // fak-test:runtime fast est=1s lane=default
 func TestResponsesLiveHonorsAuthenticatedRosterRoute(t *testing.T) {
 	abi.ResetForTest()
@@ -193,14 +191,11 @@ func (p *responsesBoundGatePlanner) ResponsesWireStreamsLive(provider agent.Prov
 	return p.gateAllows
 }
 
-// Exposing only these interfaces deliberately hides Provider and force metadata.
 type responsesOpaqueGatePlanner struct {
 	agent.StreamingPlanner
 	responsesLiveGate
 }
 
-// These are seam-level controls. Current public Responses ingress does not accept
-// the injected raw-body, API-key or beta sampling carriers used below.
 // fak-test:runtime fast est=100ms lane=default
 func TestResponsesLiveUsesBoundPlannerGateAndOptions(t *testing.T) {
 	for _, tc := range []struct {

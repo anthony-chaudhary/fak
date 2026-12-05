@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// statefulGDNBackend is a host-memory resident GDN owner double: it seeds and
-// snapshots per-handle flat state exactly as the Metal backend's contract does,
-// so the restored-prefix seeding and owner->host synchronization seams are
-// exercised without any device.
 type statefulGDNBackend struct {
 	*fakeQwen35GDNSequenceBackend
 	state     map[Qwen35GDNAuxState]qwen35GDNLayerSnapshot
@@ -39,7 +35,6 @@ func (b *statefulGDNBackend) SnapshotQwen35GDNAuxState(state Qwen35GDNAuxState) 
 	return append([]float32(nil), got.conv...), append([]float32(nil), got.recurrent...), nil
 }
 
-// installStatefulGDNFactory makes Enable admit the host double on any build.
 func installStatefulGDNFactory(t *testing.T, b *statefulGDNBackend) {
 	t.Helper()
 	prevFactory, prevAdmission := newQwen35MetalGDNSequenceBackend, qwen35MetalForwardProjectionAdmission
@@ -50,8 +45,6 @@ func installStatefulGDNFactory(t *testing.T, b *statefulGDNBackend) {
 	})
 }
 
-// restoredHybridSession returns a resident-flagged session restored from a host
-// prefix of n tokens, plus the model.
 func restoredHybridSession(t *testing.T, n int) (*Model, *Session) {
 	t.Helper()
 	m := NewSynthetic(qwen35HybridTestCfg())
@@ -81,8 +74,6 @@ func hostLinearFlat(t *testing.T, cfg Config, c *KVCache, layer int) qwen35GDNLa
 	return qwen35GDNLayerSnapshot{layer: layer, conv: conv, recurrent: recurrent}
 }
 
-// advanceOwners overwrites every owner with distinct synthetic state, standing in
-// for device-side recurrence the host cache never observed.
 func advanceOwners(s *Session, b *statefulGDNBackend, bias float32) map[int]qwen35GDNLayerSnapshot {
 	cfg := s.M.Cfg
 	_, nV, kHd, vHd, _, _, convDim := cfg.linearAttnDims()
@@ -118,7 +109,6 @@ func assertHostLinearEquals(t *testing.T, label string, cfg Config, c *KVCache, 
 	}
 }
 
-// assertHostCacheUnchanged checks KV rows and the host linear-attention state.
 func assertHostCacheUnchanged(t *testing.T, label string, cfg Config, want, got *KVCache) {
 	t.Helper()
 	assertKVCacheQuantClose(t, label, want, got)
@@ -133,10 +123,6 @@ func assertHostCacheUnchanged(t *testing.T, label string, cfg Config, want, got 
 	}
 }
 
-// oracleQwen35GDNSeedLayout is written independently of
-// flattenQwen35HostGDNLayer: the owner seed layout is exactly K-1 convolution
-// rows oldest first, with leading zero rows standing in for causal history the
-// host never saw (history < K-1), followed by recurrent state head-major.
 func oracleQwen35GDNSeedLayout(t *testing.T, cfg Config, st *linearAttnLayerState) (conv, recurrent []float32) {
 	t.Helper()
 	_, nV, kHd, vHd, _, _, convDim := cfg.linearAttnDims()
@@ -217,8 +203,6 @@ func TestQwen35GDNEnableSeedsOwnersFromRestoredHostPrefix(t *testing.T) {
 	}
 }
 
-// Enable must refuse a session whose resident GDN state is not reseedable: a
-// recorded failure (and its audit record) or live promoted decode owners.
 func TestQwen35GDNEnableRefusesFailedOrPromotedSession(t *testing.T) {
 	t.Run("recorded failure", func(t *testing.T) {
 		b := newStatefulGDNBackend()

@@ -1,17 +1,10 @@
 package model
 
-// blockstep_splitk_test.go — parity witness for blockStep's parallel decode attend
-// (#13693). attnDecodeStep replaced the serial per-head loop; its exact regime must stay
-// bit-identical to that loop at any worker count, and its split-K regime (chunks over
-// the KV span plus a log-sum-exp merge) must stay within f32 rounding of it and decode
-// the same greedy tokens.
-
 import (
 	"math"
 	"testing"
 )
 
-// pinDecodeWorkers pins the worker budget for one test and restores it afterwards.
 func pinDecodeWorkers(t *testing.T, n int) {
 	t.Helper()
 	workerBudgetMu.Lock()
@@ -27,7 +20,6 @@ func pinDecodeWorkers(t *testing.T, n int) {
 	})
 }
 
-// pinSplitK sets the split-K regime knobs for one test and restores them afterwards.
 func pinSplitK(t *testing.T, enabled bool, minPos int) {
 	t.Helper()
 	prevOn, prevMin := decodeSplitKEnabled, decodeSplitKMinPos
@@ -35,9 +27,6 @@ func pinSplitK(t *testing.T, enabled bool, minPos int) {
 	t.Cleanup(func() { decodeSplitKEnabled, decodeSplitKMinPos = prevOn, prevMin })
 }
 
-// serialDecodeAttendRef is the pre-#13693 blockStep attend loop verbatim: one head at a
-// time, the full row decoded per head on q8, scalar dot, softcap, sink-aware softmax,
-// then saxpy over j in order.
 func serialDecodeAttendRef(c *KVCache, l int, q []float32, lo, nPos, nH, hd, grp int, scale, softcap float32, sinks []float32) []float32 {
 	w := c.kvStride()
 	out := make([]float32, nH*hd)
@@ -130,7 +119,6 @@ func TestBlockStepSplitKKernelParity(t *testing.T) {
 				}, &sc)
 				return out
 			}
-			// Exact regime: bit-identical to the serial loop, serial or parallel.
 			for _, nw := range []int{1, 3, 8} {
 				got := run(nw, false)
 				for i := range ref {
@@ -139,7 +127,6 @@ func TestBlockStepSplitKKernelParity(t *testing.T) {
 					}
 				}
 			}
-			// Split-K regime: within f32 rounding of the serial loop.
 			got := run(8, true)
 			var maxD, maxRef float64
 			for i := range ref {
@@ -155,9 +142,6 @@ func TestBlockStepSplitKKernelParity(t *testing.T) {
 	}
 }
 
-// TestBlockStepSplitKDecodeParity: a 128-token greedy decode at a context long enough
-// to take the split-K regime is token-identical to the exact (serial-arithmetic) decode.
-//
 // fak-test:runtime medium est=10s lane=default
 func TestBlockStepSplitKDecodeParity(t *testing.T) {
 	m := NewSynthetic(Config{

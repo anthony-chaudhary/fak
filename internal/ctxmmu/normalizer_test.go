@@ -154,7 +154,6 @@ func TestWorkspacePathCanonicalization(t *testing.T) {
 		})
 	}
 
-	// Unix path tests
 	wsRootUnix := "/home/runner/work/fak"
 	normUnix := ctxmmu.NewNormalizer("", wsRootUnix)
 
@@ -295,7 +294,6 @@ func TestToolOutputDurationNormalization(t *testing.T) {
 }
 
 func TestLCPAndPrefixDivergenceHelpers(t *testing.T) {
-	// Exact match
 	s1 := "hello world"
 	s2 := "hello world"
 	if lcp := ctxmmu.ComputeLCP(s1, s2); lcp != len(s1) {
@@ -308,7 +306,6 @@ func TestLCPAndPrefixDivergenceHelpers(t *testing.T) {
 		t.Errorf("LCPPreservationRatio(%q, %q) = %f, want 1.0", s1, s2, pres)
 	}
 
-	// Extension: s2 extends s1
 	s1 = "prefix block "
 	s2 = "prefix block with appended turn content"
 	if lcp := ctxmmu.ComputeLCP(s1, s2); lcp != len(s1) {
@@ -321,7 +318,6 @@ func TestLCPAndPrefixDivergenceHelpers(t *testing.T) {
 		t.Errorf("LCPPreservationRatio(%q, %q) = %f, want 1.0", s1, s2, pres)
 	}
 
-	// Complete divergence
 	s1 = "alpha"
 	s2 = "beta"
 	if lcp := ctxmmu.ComputeLCP(s1, s2); lcp != 0 {
@@ -331,7 +327,6 @@ func TestLCPAndPrefixDivergenceHelpers(t *testing.T) {
 		t.Errorf("PrefixDivergenceRatio(%q, %q) = %f, want 1.0", s1, s2, div)
 	}
 
-	// Empty strings
 	if div := ctxmmu.PrefixDivergenceRatio("", ""); div != 0.0 {
 		t.Errorf("PrefixDivergenceRatio for empty strings = %f, want 0.0", div)
 	}
@@ -341,7 +336,6 @@ func TestLCPAndPrefixDivergenceHelpers(t *testing.T) {
 }
 
 func TestLCPPreservationAcrossTurns(t *testing.T) {
-	// Simulate 5 subagent turns with volatile timestamps, PIDs, workspace paths, and temp files.
 	wsRoot := `C:\Users\devuser\OneDrive\Desktop\work\fak`
 	norm := ctxmmu.NewNormalizer("$SESSION_START_TIME", wsRoot)
 
@@ -399,7 +393,6 @@ func TestLCPPreservationAcrossTurns(t *testing.T) {
 
 	renderTurnPrompt := func(upToTurn int, canonicalize bool) string {
 		var sb strings.Builder
-		// Immutable system header with environment injection
 		rawSysHeader := fmt.Sprintf(
 			"System Instructions for Subagent\n"+
 				"Workspace root: %s\n"+
@@ -418,7 +411,6 @@ func TestLCPPreservationAcrossTurns(t *testing.T) {
 			sb.WriteString(rawSysHeader)
 		}
 
-		// Interactive turns history
 		for i := 0; i <= upToTurn; i++ {
 			td := turns[i]
 			rawTurn := fmt.Sprintf(
@@ -445,7 +437,6 @@ func TestLCPPreservationAcrossTurns(t *testing.T) {
 		return sb.String()
 	}
 
-	// 1. Verify that when canonicalized, consecutive turns preserve >= 98% of previous turn prompt
 	for i := 0; i < len(turns)-1; i++ {
 		canonCurrent := renderTurnPrompt(i, true)
 		canonNext := renderTurnPrompt(i+1, true)
@@ -461,14 +452,12 @@ func TestLCPPreservationAcrossTurns(t *testing.T) {
 		if div > 0.02 {
 			t.Errorf("Turns %d -> %d: prefix divergence ratio = %.4f (> 0.02)", i+1, i+2, div)
 		}
-		// In fact, the canonicalized current turn prompt is 100% byte-identical to the prefix of next turn!
 		if lcp != len(canonCurrent) {
 			t.Errorf("Turns %d -> %d: expected full prefix match (%d bytes), got %d",
 				i+1, i+2, len(canonCurrent), lcp)
 		}
 	}
 
-	// 2. Demonstrate that volatile headers alone across turns 1-5 have 100% LCP when canonicalized
 	for i := 0; i < len(turns); i++ {
 		for j := i + 1; j < len(turns); j++ {
 			hdrA := fmt.Sprintf("Header @ %s PID %d in %s temp %s",
@@ -476,7 +465,6 @@ func TestLCPPreservationAcrossTurns(t *testing.T) {
 			hdrB := fmt.Sprintf("Header @ %s PID %d in %s temp %s",
 				turns[j].timestamp, turns[j].pid, wsRoot, turns[j].tempFile)
 
-			// Uncanonicalized headers diverge almost immediately on timestamp/pid
 			rawLCP := ctxmmu.ComputeLCP(hdrA, hdrB)
 			rawPres := ctxmmu.LCPPreservationRatio(hdrA, hdrB)
 			if rawPres >= 0.98 {
@@ -484,7 +472,6 @@ func TestLCPPreservationAcrossTurns(t *testing.T) {
 			}
 			_ = rawLCP
 
-			// Canonicalized headers match 100%
 			canonA := norm.NormalizeHeader(hdrA)
 			canonB := norm.NormalizeHeader(hdrB)
 			canonPres := ctxmmu.LCPPreservationRatio(canonA, canonB)
@@ -538,7 +525,6 @@ func TestMMUAdmissionNormalizer(t *testing.T) {
 		t.Errorf("Admit output mismatch:\nGot:      %q\nExpected: %q", gotStr, expectedOutput)
 	}
 
-	// Verify specific volatile artifacts were canonicalized
 	if strings.Contains(gotStr, "2026-09-05T12:00:00Z") {
 		t.Errorf("Volatile timestamp was not canonicalized: %s", gotStr)
 	}

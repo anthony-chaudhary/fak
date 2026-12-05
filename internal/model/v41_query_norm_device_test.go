@@ -58,8 +58,6 @@ func (b *v41QueryNormTestBackend) Read(x compute.Tensor) []float32 {
 
 func (b *v41QueryNormTestBackend) Free(x compute.Tensor) {
 	if b.outputs[x.Buf()] {
-		// Poison backend-owned storage: the production readback must be retained
-		// before Free rather than returning a slice into the released allocation.
 		values := b.Backend.Read(x)
 		for i := range values {
 			values[i] = float32(math.NaN())
@@ -69,8 +67,6 @@ func (b *v41QueryNormTestBackend) Free(x compute.Tensor) {
 	b.v41DenseTestBackend.Free(x)
 }
 
-// This recorder uses cpu-ref arithmetic. It establishes dispatch, operands,
-// transfers, and cleanup only; it is not a hardware or throughput witness.
 // fak-test:runtime medium est=5s lane=default
 func TestV41QueryNormDeviceDispatch(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {
@@ -109,8 +105,6 @@ func TestV41QueryNormDeviceDispatch(t *testing.T) {
 			if !reflect.DeepEqual(b.gain, m.tensor(layerName(0, "attn.wq_a_norm.weight"))) {
 				t.Fatal("query norm did not consume the learned gain")
 			}
-			// Direct output parity is non-vacuous even when later attention hides
-			// a normalization error. Free poisoning also exercises owned readback.
 			input := append([]float32(nil), b.input...)
 			got, err := s.v41State().queryNorm.normFunc()(0, input)
 			if err != nil {

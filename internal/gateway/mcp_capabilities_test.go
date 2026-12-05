@@ -111,11 +111,6 @@ func TestMCPCapabilitiesExposesNativePerformanceStages(t *testing.T) {
 	}
 }
 
-// A successful capabilities lookup is stable and side-effect-free. Once the
-// MCP boundary has returned it, identical immediate retries should reuse that
-// result instead of reopening and rebuilding the catalog each time. The cache's
-// execution/hit counters make the boundary observable without replacing the
-// production loader: calls 2..5 must all be reuse hits.
 func TestMCPCapabilitiesReusesIdenticalSuccessfulDiscovery(t *testing.T) {
 	srv := newTestServer(t)
 	root := writeMCPIndexRepo(t)
@@ -139,8 +134,6 @@ func TestMCPCapabilitiesReusesIdenticalSuccessfulDiscovery(t *testing.T) {
 		t.Fatalf("call 6 executed=%d reused=%d, want bounded refresh at executed=2 reused=4", executions, hits)
 	}
 
-	// The reuse key includes every request field. A changed discovery request
-	// must execute and return its own ranked response.
 	changed := callMCPTool[selfquery.CapabilitiesResponse](t, srv, "fak_capabilities", map[string]any{
 		"root": root, "query": "inspect policy",
 	})
@@ -167,7 +160,6 @@ func TestSyscallPreservesCapabilitiesCards(t *testing.T) {
 	registerTestAdjudicator(t, 1, allowCapabilitiesAdj{})
 	root := writeMCPIndexRepo(t)
 
-	// Call fak_capabilities through guarded syscall
 	args, _ := json.Marshal(map[string]any{"root": root, "query": "inspect policy"})
 	wv, env, err := srv.syscall(context.Background(), "fak_capabilities", string(args), false, "", "trace-test-cap")
 	if err != nil {
@@ -195,11 +187,6 @@ func TestSyscallPreservesCapabilitiesCards(t *testing.T) {
 	}
 }
 
-// TestMCPCompactDiscoveryRoundTrip witnesses the bounded task-scoped discovery round trip (#11552):
-// 1. Initial name-only discovery reveals the compact query path (fak_capabilities) without dumping schemas.
-// 2. Client requests one intent-matching card with actionable fields via query/limit.
-// 3. Client retrieves only its selected tool schema with exact selected-tool lookup.
-// 4. Client verifies bounded non-paged responses and exact equivalence to the full catalog schema.
 func TestMCPCompactDiscoveryRoundTrip(t *testing.T) {
 	srv := newTestServerWithConfig(t, Config{
 		EngineID:        "test",
@@ -214,7 +201,6 @@ func TestMCPCompactDiscoveryRoundTrip(t *testing.T) {
 		t.Fatalf("expected large catalog with at least 15 tools, got %d", len(allExposed))
 	}
 
-	// 1. Initial name-only discovery reveals compact query path without requiring full catalog output.
 	nameOnlyReq, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,
@@ -245,7 +231,6 @@ func TestMCPCompactDiscoveryRoundTrip(t *testing.T) {
 	var searchResp ToolsSearchResponse
 	decodeMCPResult(t, rpcResp1.Result, &searchResp)
 
-	// Assert compact query path is revealed
 	if searchResp.CompactQueryPath == "" {
 		t.Fatal("name-only discovery missing compact_query_path in response")
 	}
@@ -254,7 +239,6 @@ func TestMCPCompactDiscoveryRoundTrip(t *testing.T) {
 		t.Fatalf("compact_query_path = %q, want %q", queryTool, CompactDiscoveryToolName)
 	}
 
-	// Assert bounded, non-paged, schema-free name list
 	foundCap := false
 	for _, td := range searchResp.Tools {
 		name, _ := td["name"].(string)
@@ -278,7 +262,6 @@ func TestMCPCompactDiscoveryRoundTrip(t *testing.T) {
 		t.Fatalf("name-only discovery tools missing %q", queryTool)
 	}
 
-	// 2. Request one intent-matching card via compact query path
 	const intent = "compact my context"
 	capReq, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
@@ -320,7 +303,6 @@ func TestMCPCompactDiscoveryRoundTrip(t *testing.T) {
 		t.Fatalf("matched card name = %q, want memory-driver:compact", matchedCard.Name)
 	}
 
-	// Assert actionable fields on matched card
 	selectedTool := matchedCard.Request.MCPTool
 	if selectedTool == "" {
 		t.Fatalf("matched card missing actionable MCPTool in request: %+v", matchedCard.Request)
@@ -335,7 +317,6 @@ func TestMCPCompactDiscoveryRoundTrip(t *testing.T) {
 		t.Fatalf("matched card request command is empty: %+v", matchedCard.Request)
 	}
 
-	// 3. Retrieve only its selected schema via exact selected-tool schema lookup
 	schemaReq, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      3,
@@ -367,7 +348,6 @@ func TestMCPCompactDiscoveryRoundTrip(t *testing.T) {
 	var schemaResp ToolsSearchResponse
 	decodeMCPResult(t, rpcResp3.Result, &schemaResp)
 
-	// Assert bounded non-paged response returning ONLY the selected tool
 	if len(schemaResp.Tools) != 1 {
 		t.Fatalf("expected exactly 1 tool schema returned, got %d", len(schemaResp.Tools))
 	}
@@ -380,7 +360,6 @@ func TestMCPCompactDiscoveryRoundTrip(t *testing.T) {
 		t.Fatalf("retrieved tool %q missing inputSchema: %+v", selectedTool, retrievedTool)
 	}
 
-	// 4. Assert equal selected-tool correctness against the large catalog
 	var catalogSchema any
 	for _, td := range allExposed {
 		if td["name"] == selectedTool {
@@ -413,7 +392,6 @@ func TestMCPCompactDiscoveryRoundTrip(t *testing.T) {
 		t.Fatalf("retrieved schema does not match catalog schema:\n got %#v\nwant %#v", gotSchema, wantSchema)
 	}
 
-	// 5. Verify explicit full-detail compatibility (returning all tools when no exact tool is requested)
 	fullReq, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      4,

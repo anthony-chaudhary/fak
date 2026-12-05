@@ -1,8 +1,5 @@
 package model
 
-// Native reference adaptation of Z Lab's DFlash2 math at commit
-// This uses FAK-owned BF16 reads and native Go math, never a Python runtime.
-
 import (
 	"context"
 	"errors"
@@ -25,18 +22,6 @@ type dflash2ContextKV struct {
 	keys, values []float32 // row-major [context tokens, KV heads, head dimension]
 }
 
-// dflash2Reference executes all five pretrained layers. Persistent K/V contains
-// only committed target features; block K/V is ephemeral. AppendCommitted is
-// failure-atomic across all five layers, and Propose never changes context K/V.
-// One caller owns this reference and its target Session through Close; concurrent
-// target Step/Close/restore and reference calls are unsupported.
-//
-// Draft math is the bounded host-f32 correctness path. An admitted HAL target
-// uses explicit host taps and its packed shared head. It streams BF16 weight rows,
-// rather than retaining a second expanded checkpoint. Its context K/V is f32
-// (up to80MiB for stock geometry), not the40MiB BF16 device representation.
-// Draft arithmetic need not reproduce another runtime's BF16 rounding; exact
-// output tokens still require the target's greedy verification and transaction.
 type dflash2Reference struct {
 	w            *dflash2Weights
 	target       *Session
@@ -49,9 +34,6 @@ type dflash2Reference struct {
 	closeErr     error
 }
 
-// This internal experimental constructor verifies the stock sidecar and target
-// geometry. It is not a serving-admission decision: selected target/tokenizer/
-// template digests and a qualified native device implementation remain required.
 func newQwen38DFlash2Reference(ctx context.Context, target *Session, path string, firstContextPosition int) (*dflash2Reference, error) {
 	if target == nil || target.M == nil || target.M.Cfg.NumLayers != 64 || target.M.Cfg.HiddenSize != 5120 || target.M.Cfg.VocabSize != 248320 || !target.M.Cfg.IsQwen35Hybrid() || target.M.Cfg.IsDeepSeekV41() {
 		return nil, errors.New("dflash2: stock Qwen3.8 target geometry required")
@@ -67,10 +49,6 @@ func newQwen38DFlash2Reference(ctx context.Context, target *Session, path string
 	return f, nil
 }
 
-// newQwen38DFlash2ReferenceWithSidecar verifies the stock target geometry and
-// borrows a load-retained sidecar. A released or unavailable handle refuses
-// before any target state moves; on success the reference never closes the
-// shared reader — the retaining load owns its lifetime.
 func newQwen38DFlash2ReferenceWithSidecar(ctx context.Context, target *Session, sidecar *Qwen38DFlash2Sidecar, firstContextPosition int) (*dflash2Reference, error) {
 	w, err := sidecar.borrow()
 	if err != nil {
@@ -82,17 +60,10 @@ func newQwen38DFlash2ReferenceWithSidecar(ctx context.Context, target *Session, 
 	return newDFlash2ReferenceWithOwnership(w, target, qwen38DFlash2Geometry(), firstContextPosition, false)
 }
 
-// The private geometry seam permits real five-layer arithmetic with tiny BF16
-// fixtures. Only the stock constructors above are production artifact openers.
-// On success the reference owns w and holds the target Model's weight lifetime.
 func newDFlash2Reference(w *dflash2Weights, target *Session, g dflash2Geometry, first int) (*dflash2Reference, error) {
 	return newDFlash2ReferenceWithOwnership(w, target, g, first, true)
 }
 
-// newDFlash2ReferenceWithOwnership keeps the exact validation of
-// newDFlash2Reference; ownsWeights decides whether Close retires the reader
-// too. The borrowed form is how one load-retained sidecar feeds many requests
-// without closing the shared file.
 func newDFlash2ReferenceWithOwnership(w *dflash2Weights, target *Session, g dflash2Geometry, first int, ownsWeights bool) (*dflash2Reference, error) {
 	if w == nil || first < 0 {
 		return nil, errors.New("dflash2: live target and weight owner required")
@@ -144,9 +115,6 @@ func (f *dflash2Reference) ready(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// proposalReady requires every retained context position, not just matching
-// token lineage. A new or partially seeded reference cannot draft from an empty
-// or truncated tail, even when its absolute next position looks plausible.
 func (f *dflash2Reference) proposalReady(ctx context.Context) error {
 	if err := f.ready(ctx); err != nil {
 		return err
@@ -173,10 +141,6 @@ func (f *dflash2Reference) Close() error {
 		f.target, f.w = nil, nil
 		f.closeErr = errors.New("dflash2: reference cleanup did not complete")
 		var closeErr error
-		// Keep the durable incomplete error until file close AND final model
-		// retirement return. Both releases run even if a sibling calls Goexit.
-		// A borrowed sidecar reader belongs to the retaining load, not this
-		// reference: retire only the model pin in that case.
 		if f.ownsWeights {
 			runBackendSiblingCleanup(func() { closeErr = w.Close() }, m.releaseWeightSession)
 		} else {
@@ -190,10 +154,6 @@ func (f *dflash2Reference) Close() error {
 	return f.closeErr
 }
 
-// linear streams bounded spans of complete BF16 matrix rows. Every output dot
-// keeps its original increasing-k accumulation order. Scratch is at most
-// 65,536 f32 values plus 131,072 BF16 bytes (384 KiB), independent of matrix
-// size; neither the scratch nor expanded weights survive this invocation.
 func (f *dflash2Reference) linear(ctx context.Context, name string, x []float32, in, out int) ([]float32, error) {
 	if in < 1 || in > dflash2MaxReadElements || out < 1 || len(x)%in != 0 {
 		return nil, fmt.Errorf("dflash2: invalid linear input %s", name)
@@ -242,8 +202,6 @@ func (f *dflash2Reference) norm(ctx context.Context, name string, x []float32, w
 	return y, nil
 }
 
-// The dynamic kernel is [row, pre/post, tap, group], and base is
-// [pre/post, tap, channel]. Causal convolution resets at each proposal block.
 func dflash2Convolve(x, dynamic, base []float32, hidden, group, side int) []float32 {
 	y := make([]float32, len(x))
 	groups := hidden / group
@@ -304,8 +262,6 @@ func (f *dflash2Reference) projectKV(ctx context.Context, name string, x []float
 	return dflash2ContextKV{k, v}, nil
 }
 
-// AppendCommitted consumes only contiguous rows already committed in the live
-// target. A later restore/fork requires a new reference seeded from that prefix.
 func (f *dflash2Reference) AppendCommitted(ctx context.Context, rows []qwen35TargetFeatureRow) error {
 	if err := f.ready(ctx); err != nil {
 		return err
@@ -422,8 +378,6 @@ func (f *dflash2Reference) attention(ctx context.Context, layer int, x []float32
 	return f.linear(ctx, name+".o_proj.weight", output, g.heads*g.headDim, g.hidden)
 }
 
-// inputEmbeddings gathers the anchor first, then one immutable mask row for
-// this proposal. Each output row owns its range; nothing is cached across calls.
 func (f *dflash2Reference) inputEmbeddings(anchor, proposals int) ([]float32, error) {
 	g := f.g
 	x := make([]float32, (proposals+1)*g.hidden)
@@ -501,9 +455,6 @@ func (f *dflash2Reference) hidden(ctx context.Context, anchor, proposals int) ([
 	return f.norm(ctx, "norm.weight", x[g.hidden:], g.hidden)
 }
 
-// Propose returns one to seven tokens after the known anchor. Top-k selection is
-// greedy and deterministic (lower token ID wins unary ties). It is only a draft;
-// these IDs must never be emitted before exact native target verification.
 func (f *dflash2Reference) Propose(ctx context.Context, anchor, proposals int) ([]int, error) {
 	if err := f.proposalReady(ctx); err != nil {
 		return nil, err
@@ -519,8 +470,6 @@ func (f *dflash2Reference) Propose(ctx context.Context, anchor, proposals int) (
 	return f.selectCandidates(ctx, anchor, hidden)
 }
 
-// The selector is separate from layer execution so its trained Markov edges can
-// be checked against an independent oracle without target rejection hiding bugs.
 func (f *dflash2Reference) selectCandidates(ctx context.Context, anchor int, hidden []float32) ([]int, error) {
 	g := f.g
 	proposals := len(hidden) / g.hidden
@@ -586,13 +535,6 @@ func (f *dflash2Reference) selectCandidates(ctx context.Context, anchor int, hid
 	return path, nil
 }
 
-// GreedyRound is the native reference vertical slice: trained draft math,
-// exact target verification, accepted-prefix commit, and draft-context commit.
-// Nothing is published before both owners commit. maxTokens bounds returned
-// token IDs (1..8); EOS ends the accepted prefix. Streaming stop-string policy
-// remains the caller's responsibility. beforeLogits must belong to the exact
-// current target boundary; width is checked, provenance is a caller precondition.
-// There is no sampling path, serving flag, external runtime, or draft-only output.
 func (f *dflash2Reference) GreedyRound(ctx context.Context, beforeLogits []float32, maxTokens int) (tokens []int, nextLogits []float32, err error) {
 	if err = f.proposalReady(ctx); err != nil {
 		return nil, nil, err

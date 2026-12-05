@@ -10,7 +10,6 @@ import (
 	"testing"
 )
 
-// cosSim is the cosine similarity between two equal-length vectors.
 func cosSim(a, b []float32) float64 {
 	var dot, na, nb float64
 	for i := range a {
@@ -24,12 +23,9 @@ func cosSim(a, b []float32) float64 {
 	return dot / (math.Sqrt(na) * math.Sqrt(nb))
 }
 
-// TestEXL2BitStreamRoundTrip proves the variable-width packer is bijective for
-// every supported bpw, including codes that straddle a uint32 word boundary.
 func TestEXL2BitStreamRoundTrip(t *testing.T) {
 	for _, bits := range []int{2, 3, 4, 5, 6, 8} {
 		maxCode := (1 << uint(bits)) - 1
-		// Lay out enough codes to cross several word boundaries at this width.
 		n := 200
 		words := make([]uint32, (n*bits+31)/32)
 		want := make([]int, n)
@@ -51,9 +47,6 @@ func TestEXL2BitStreamRoundTrip(t *testing.T) {
 	}
 }
 
-// TestEXL2QuantizeDequantCosine quantizes a random FP32 matrix into a single 4-bit
-// group and checks the dequant tracks the original to cosine >= 0.995 (the AWQ-grade
-// fidelity gate).
 func TestEXL2QuantizeDequantCosine(t *testing.T) {
 	out, in := 16, 64
 	w := make([]float32, out*in)
@@ -75,10 +68,6 @@ func TestEXL2QuantizeDequantCosine(t *testing.T) {
 	}
 }
 
-// TestEXL2MixedBitGroups exercises the defining EXL2 feature: a single tensor whose
-// input axis is split into groups at DIFFERENT bit widths. Higher-bpw groups must
-// dequantize more faithfully than lower-bpw ones, and the whole matrix tracks the
-// original to a sane cosine.
 func TestEXL2MixedBitGroups(t *testing.T) {
 	out := 8
 	groupBits := []int{2, 4, 8}
@@ -101,7 +90,6 @@ func TestEXL2MixedBitGroups(t *testing.T) {
 		exl2DequantRow(row, qt, o)
 		copy(deq[o*in:(o+1)*in], row)
 	}
-	// Per-group MSE should fall monotonically as bpw rises (2 < 4 < 8 bits).
 	groupMSE := func(g, lo, hi int) float64 {
 		var se float64
 		var n int
@@ -120,28 +108,21 @@ func TestEXL2MixedBitGroups(t *testing.T) {
 	if !(mse2 > mse4 && mse4 > mse8) {
 		t.Fatalf("expected MSE to fall with bpw: 2bit=%.3e 4bit=%.3e 8bit=%.3e", mse2, mse4, mse8)
 	}
-	// The 2-bit group (a coarse 4-level quantizer) caps the aggregate cosine; the
-	// mixed-precision mechanism is proven by the monotone per-group MSE above.
 	if cs := cosSim(w, deq); cs < 0.97 {
 		t.Fatalf("mixed-bit dequant cosine %.5f < 0.97", cs)
 	}
 }
 
-// TestEXL2ActOrderGEMV checks that the inverse act-order permutation is honored:
-// the EXL2 GEMV against a logical-order activation vector matches the FP32 baseline
-// to cosine >= 0.995, even though the weights are stored in a permuted order.
 func TestEXL2ActOrderGEMV(t *testing.T) {
 	out, in := 12, 48
 	w := make([]float32, out*in)
 	for i := range w {
 		w[i] = float32(math.Sin(float64(i)*0.21) + 0.3*math.Cos(float64(i)*0.05))
 	}
-	// A non-identity permutation: storage column i -> logical channel perm[i].
 	perm := make([]int32, in)
 	for i := range perm {
 		perm[i] = int32((i*5 + 7) % in)
 	}
-	// Validate it is a permutation (defensive; the test would be meaningless otherwise).
 	seen := make([]bool, in)
 	for _, p := range perm {
 		if seen[p] {
@@ -158,7 +139,6 @@ func TestEXL2ActOrderGEMV(t *testing.T) {
 		x[i] = float32(math.Cos(float64(i) * 0.4))
 	}
 	got := exl2MatRows(qt, x)
-	// FP32 baseline: logical-order weight times logical-order activation.
 	want := make([]float32, out)
 	for o := 0; o < out; o++ {
 		var acc float32
@@ -172,8 +152,6 @@ func TestEXL2ActOrderGEMV(t *testing.T) {
 	}
 }
 
-// TestEXL2GemmMatchesGEMV checks the prefill GEMM agrees with the per-row GEMV for
-// every token (the dequant-once-reuse path must equal the one-row path).
 func TestEXL2GemmMatchesGEMV(t *testing.T) {
 	out, in, P := 10, 32, 4
 	w := make([]float32, out*in)
@@ -199,7 +177,6 @@ func TestEXL2GemmMatchesGEMV(t *testing.T) {
 	}
 }
 
-// TestEXL2BuildColGroupRejects checks the malformed-partition guards.
 func TestEXL2BuildColGroupRejects(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -219,17 +196,12 @@ func TestEXL2BuildColGroupRejects(t *testing.T) {
 	}
 }
 
-// ---- synthetic safetensors writer (test-only) -------------------------------
-
 type stTestTensor struct {
 	dtype string
 	shape []int
 	data  []byte
 }
 
-// writeSafetensorsFile writes a minimal valid single-file safetensors checkpoint
-// (8-byte header length + JSON header + concatenated tensor data) so LoadEXL2 can be
-// driven end to end without a real multi-GB ExLlamaV2 export.
 func writeSafetensorsFile(t *testing.T, path string, tensors map[string]stTestTensor) {
 	t.Helper()
 	type entry struct {
@@ -298,10 +270,6 @@ func f32Bytes(v []float32) []byte {
 	return b
 }
 
-// TestLoadEXL2RoundTrip builds an EXL2 checkpoint on disk from a quantized matrix,
-// loads it via LoadEXL2 (config + mmap safetensors + metadata parse + two-level
-// scale reconstruction), and checks the loaded tensor reproduces the in-memory
-// dequant exactly and tracks the original FP32 to cosine >= 0.995.
 func TestLoadEXL2RoundTrip(t *testing.T) {
 	out, in := 8, 64
 	groupBits := []int{4, 8}
@@ -310,7 +278,6 @@ func TestLoadEXL2RoundTrip(t *testing.T) {
 	for i := range w {
 		w[i] = float32(math.Sin(float64(i)*0.17) * 0.6)
 	}
-	// Non-identity act-order permutation.
 	perm := make([]int32, in)
 	for i := range perm {
 		perm[i] = int32((i*3 + 11) % in)
@@ -320,8 +287,6 @@ func TestLoadEXL2RoundTrip(t *testing.T) {
 		t.Fatalf("quantize: %v", err)
 	}
 
-	// Split each effective per-(out,group) scale into a two-level (q_scale,
-	// q_scale_max) form with a power-of-two max so the f32 product is exact.
 	G := len(groupBits)
 	scaleMax := make([]float32, G)
 	for g := range scaleMax {
@@ -378,8 +343,6 @@ func TestLoadEXL2RoundTrip(t *testing.T) {
 		exl2DequantRow(row, qt, o)
 		copy(deqMem[o*in:(o+1)*in], row)
 	}
-	// Power-of-two scale split is exact, so the loaded dequant must match the
-	// in-memory quantizer bit-for-bit.
 	for i := range deqLoaded {
 		if deqLoaded[i] != deqMem[i] {
 			t.Fatalf("loaded dequant[%d]=%v != in-memory %v", i, deqLoaded[i], deqMem[i])
@@ -389,7 +352,6 @@ func TestLoadEXL2RoundTrip(t *testing.T) {
 		t.Fatalf("loaded dequant cosine %.5f < 0.995", cs)
 	}
 
-	// The EXL2Model.MatRows compute seam must match the standalone GEMV.
 	x := make([]float32, in)
 	for i := range x {
 		x[i] = float32(math.Cos(float64(i) * 0.3))
@@ -403,7 +365,6 @@ func TestLoadEXL2RoundTrip(t *testing.T) {
 	}
 }
 
-// TestLoadEXL2Rejects checks the loader fails closed on a non-EXL2 directory.
 func TestLoadEXL2Rejects(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{}`), 0o644); err != nil {

@@ -7,8 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// qwen35SplitKVLen is the halKV stand-in for the CPU device double: it tracks only the resident
-// length, which is all the split route reads from the device KV store.
 type qwen35SplitKVLen struct {
 	compute.KVStore
 	n int
@@ -16,11 +14,6 @@ type qwen35SplitKVLen struct {
 
 func (k *qwen35SplitKVLen) Len() int { return k.n }
 
-// qwen35SplitDeviceDouble stands in for a CUDA backend that advertises the layer-prefix sequence
-// op with raw-hidden capture. It embeds the CPU reference backend for tensor transfers. Its
-// Qwen35SequencePrefill runs the requested layers with the per-token-equivalent host band walk
-// on the same session, which is where the device layers' KV and GDN state land in this fixture,
-// and returns the residual after the last requested layer as RawHiddenRows.
 type qwen35SplitDeviceDouble struct {
 	compute.Backend
 	s     *Session
@@ -29,7 +22,6 @@ type qwen35SplitDeviceDouble struct {
 	last  compute.Qwen35SequencePrefillRequest
 }
 
-// Name reports the CUDA identity the device-band gate requires; the double stands in for CUDA.
 func (d *qwen35SplitDeviceDouble) Name() string { return "cuda" }
 
 func (d *qwen35SplitDeviceDouble) Qwen35SequencePrefillPath() string {
@@ -52,10 +44,6 @@ func (d *qwen35SplitDeviceDouble) Qwen35SequencePrefill(req compute.Qwen35Sequen
 	}, nil
 }
 
-// pinQwen35SplitBandParityKernelsForTest pins the kernels these split-route parity tests compare
-// across: the f32 decode GEMV (SDOT off, like the sibling prefill parity tests) and, per arch,
-// a prefill GEMM whose drift against decode is tier-independent (pinQwen35SplitBandGEMMForTest).
-// Prior values are restored exactly rather than forced on.
 func pinQwen35SplitBandParityKernelsForTest(t *testing.T) {
 	t.Helper()
 	prevSDOT := q4kSDOTForce
@@ -64,10 +52,6 @@ func pinQwen35SplitBandParityKernelsForTest(t *testing.T) {
 	pinQwen35SplitBandGEMMForTest(t)
 }
 
-// TestQwen35SplitDeviceBandMatchesTokenLoop proves the split route end to end through
-// prefillHALContext with the switch on: the device band (a prefix sequence request over layers
-// [0,4)) feeds its raw-hidden residual to the host band [4,8), and the result matches the
-// per-token Q4K loop on prefill logits, argmax, cache state and four greedy decode steps.
 func TestQwen35SplitDeviceBandMatchesTokenLoop(t *testing.T) {
 	pinQwen35SplitBandParityKernelsForTest(t)
 	SetQwen35SplitPrefill(true)
@@ -102,8 +86,6 @@ func TestQwen35SplitDeviceBandMatchesTokenLoop(t *testing.T) {
 	if dev.calls != 1 {
 		t.Fatalf("device band calls = %d, want 1", dev.calls)
 	}
-	// The band request is split-scoped: it carries only the device layers (so no host layer's
-	// weights are staged on the device), no output head, and the request-scoped raw-hidden admission.
 	if last := dev.last; !last.SplitBand || !last.CaptureRawHidden || len(last.Layers) != 4 ||
 		len(last.RoPEThetaForLayer) != 4 || last.Output.Buf() != nil {
 		t.Fatalf("device band request: split_band=%v raw=%v layers=%d thetas=%d output=%v, want true true 4 4 absent",
@@ -146,8 +128,6 @@ func TestQwen35SplitDeviceBandMatchesTokenLoop(t *testing.T) {
 	}
 }
 
-// TestQwen35SplitDeviceBandSwitchOffNeverRuns proves a switched-off split session never reaches
-// the device band: no sequence request is issued and no route status is recorded.
 func TestQwen35SplitDeviceBandSwitchOffNeverRuns(t *testing.T) {
 	SetQwen35SplitPrefill(false)
 	cfg := qwen35SplitTestCfg8()
@@ -172,9 +152,6 @@ func TestQwen35SplitDeviceBandSwitchOffNeverRuns(t *testing.T) {
 	}
 }
 
-// TestQwen35SplitPrefillDeclinesMoE proves a qwen3_5_moe hybrid never takes the split route: the
-// device band's dense FFN request cannot carry expert weights, so the decline is typed and recorded
-// and the token loop runs.
 func TestQwen35SplitPrefillDeclinesMoE(t *testing.T) {
 	SetQwen35SplitPrefill(true)
 	t.Cleanup(func() { SetQwen35SplitPrefill(false) })
@@ -202,10 +179,6 @@ func TestQwen35SplitPrefillDeclinesMoE(t *testing.T) {
 	}
 }
 
-// TestQwen35SplitDeviceBandContinuationMatchesTokenLoop proves the split route on a non-empty
-// session: a served chat request restores a reused prefix and then prefills only the tail, so
-// the route must resume both bands at the restored position. Two chunks through the split route
-// match the per-token Q4K loop over the concatenated prompt on logits, argmax and cache state.
 func TestQwen35SplitDeviceBandContinuationMatchesTokenLoop(t *testing.T) {
 	pinQwen35SplitBandParityKernelsForTest(t)
 	SetQwen35SplitPrefill(true)
@@ -260,9 +233,6 @@ func TestQwen35SplitDeviceBandContinuationMatchesTokenLoop(t *testing.T) {
 	assertLinearAttnCacheQuantClose(t, "split continuation", ref.Cache.linear, got.Cache.linear)
 }
 
-// TestQwen35SplitPrefillDeclinesBandPositionSkew proves a session whose device KV and host cache
-// disagree on length declines with a typed reason instead of appending one band at the wrong
-// position.
 func TestQwen35SplitPrefillDeclinesBandPositionSkew(t *testing.T) {
 	SetQwen35SplitPrefill(true)
 	t.Cleanup(func() { SetQwen35SplitPrefill(false) })

@@ -51,9 +51,6 @@ type fixedOverheadStats struct {
 	max time.Duration
 }
 
-// TestFixedOverheadBudget measures the real HTTP handler with an instant planner.
-// Its component probes are standalone and overlapping: they locate likely offenders,
-// but are deliberately not added together or presented as an exact decomposition.
 func TestFixedOverheadBudget(t *testing.T) {
 	if os.Getenv(fixedOverheadChild) != "1" {
 		ledgerDir := filepath.Join(t.TempDir(), "session-ledger")
@@ -93,7 +90,6 @@ func TestFixedOverheadBudget(t *testing.T) {
 	longMessages := fixedOverheadLongTranscript()
 	longBody := fixedOverheadChatBody(t, longMessages)
 
-	// Warm route maps, JSON encoders, and the ledger file before collecting samples.
 	for i := 0; i < 3; i++ {
 		fixedOverheadServe(t, handler, planner, "/healthz", nil, false, i)
 		fixedOverheadServe(t, handler, planner, "/v1/chat/completions", smallBody, true, i)

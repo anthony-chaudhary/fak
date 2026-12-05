@@ -5,22 +5,11 @@ import (
 	"testing"
 )
 
-// TestGatedMLPFusionEligibility pins the centralized gated-FFN fusion admission that
-// denseSwiGLU, expertSwiGLU (HAL and Metal) and qwen35SharedExpert now share. The table
-// walks the default SiLU path, each/both GELU flags, and each bias-presence position, and
-// cross-checks the shared decision against an independent inline reference so a regression
-// in the extracted predicate cannot pass by matching itself.
-//
-// Comparing the decision, not the arithmetic, is deliberate: the fused on-GPU fast path is
-// inert on a non-Metal build (q4kFusedMLP declines), so the only platform-independent
-// contract is the admission decision the four call sites now delegate to. The consumer
-// subtests below then exercise a real adapter on both sides of that decision.
 func TestGatedMLPFusionEligibility(t *testing.T) {
 	const I = 4
 	p := func(suffix string) string { return layerName(0, suffix) }
 	gateBias, upBias, downBias := p("mlp.gate_proj.bias"), p("mlp.up_proj.bias"), p("mlp.down_proj.bias")
 
-	// reference is the pre-extraction inline decision, spelled out independently.
 	reference := func(cfg Config, biases map[string]bool) bool {
 		if cfg.ActGeluTanh || cfg.ActGeluErf {
 			return false
@@ -60,11 +49,6 @@ func TestGatedMLPFusionEligibility(t *testing.T) {
 	}
 }
 
-// TestGatedMLPFusionEligibilityConsumers proves the extracted decision is the one the real
-// adapters consult: an eligible (default-SiLU, bias-free) projection triple and a refusing
-// (GELU or biased) one both run their adapter to a correct, finite result, and the refusing
-// configuration reproduces the non-fused arithmetic bit-for-bit. The dense, routed-expert
-// and Qwen shared-expert consumers are each exercised through the shared predicate.
 func TestGatedMLPFusionEligibilityConsumers(t *testing.T) {
 	const H, I = 3, 5
 	xn := []float32{0.75, -0.5, 0.25}
@@ -101,9 +85,6 @@ func TestGatedMLPFusionEligibilityConsumers(t *testing.T) {
 					t.Fatalf("admission = %v, want %v", admit, pol.admit)
 				}
 
-				// The consumer must produce the exact non-fused arithmetic in every case:
-				// with the predicate refusing it is the only path, and with it admitting the
-				// non-Metal fused fast path declines and falls through to the same arithmetic.
 				g := matRows(m.tensor(p("mlp.gate_proj.weight")), xn, I, H)
 				u := matRows(m.tensor(p("mlp.up_proj.weight")), xn, I, H)
 				if pol.bias {
@@ -222,7 +203,6 @@ func TestGatedMLPFusionEligibilityConsumers(t *testing.T) {
 	})
 }
 
-// assertFinite fails when any element of v is NaN or Inf.
 func assertFinite(t *testing.T, v []float32) {
 	t.Helper()
 	for i, x := range v {

@@ -9,15 +9,11 @@ import (
 // FeatureOutcomeUsed records an accepted execution, not a configured or planned one.
 const FeatureOutcomeUsed = "used"
 
-// FeatureActivationSnapshot separates ingress configuration from observed execution.
-// Its slices are detached, sorted, and contain only closed catalog identifiers.
 type FeatureActivationSnapshot struct {
 	Enabled []ServeFeature
 	Used    []ServeFeature
 }
 
-// FeatureActivationTracker holds one request's evidence, including concurrent tool work.
-// Finalize must run after that request's workers have joined.
 type FeatureActivationTracker struct {
 	mu         sync.Mutex
 	enabled    []ServeFeature
@@ -53,9 +49,6 @@ func FeatureActivationTrackerFromContext(ctx context.Context) *FeatureActivation
 	return tracker
 }
 
-// RecordActivation returns true only for the first accepted use of a known feature.
-// Callers must witness the execution before recording it. Configuration mismatches
-// do not suppress actual evidence; Used may therefore contain an ID absent from Enabled.
 func (t *FeatureActivationTracker) RecordActivation(feature ServeFeature, outcome string) bool {
 	if t == nil || outcome != FeatureOutcomeUsed || !knownServeFeature(feature) {
 		return false
@@ -85,8 +78,6 @@ func (t *FeatureActivationTracker) Snapshot() FeatureActivationSnapshot {
 	return t.snapshotLocked()
 }
 
-// Finalize freezes execution evidence and returns true exactly once. The caller
-// uses that boolean to fold cumulative request metrics once, including error turns.
 func (t *FeatureActivationTracker) Finalize() (FeatureActivationSnapshot, bool) {
 	if t == nil {
 		return t.Snapshot(), false
@@ -114,8 +105,6 @@ func sortedActivationFeatures(features map[ServeFeature]struct{}) []ServeFeature
 	return result
 }
 
-// markFeatureActivationIncomplete prevents a final trailer from certifying a
-// request whose asynchronous worker has not joined (for example, cancellation).
 func markFeatureActivationIncomplete(ctx context.Context) {
 	t := FeatureActivationTrackerFromContext(ctx)
 	if t == nil {

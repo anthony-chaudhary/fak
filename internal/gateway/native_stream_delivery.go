@@ -5,15 +5,6 @@ import (
 	"sync"
 )
 
-// runNativeStreamDelivery is the native owned-loop transport lifecycle. The
-// actual handler supplies its generator and wire renderers; this helper neither
-// changes model/tool semantics nor creates another HTTP writer. A qualified
-// async consumer owns both renderers until the terminal join returns. Without
-// interruptible writer deadlines the same generator/renderers run synchronously.
-//
-// Generation and delivery errors remain separate so the handler preserves its
-// existing failure classification. A generation panic propagates after cancel
-// and join; a delivery panic follows CoalescingSender's existing failure path.
 func runNativeStreamDelivery(
 	ctx context.Context,
 	deadlineQualified bool,

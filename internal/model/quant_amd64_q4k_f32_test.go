@@ -8,11 +8,6 @@ import (
 	"testing"
 )
 
-// TestQ4KRowDotF32AVX2MatchesScalar pins the AVX2 f32 decode kernel (q4kMatRowsRangeArch) BIT-FOR-BIT
-// against the scalar reference q4kMatRowsRange. Because the kernel adds no activation quantization and
-// reproduces the scalar's stride-4 4-accumulator reduction with separate mul/sub/add (no FMA), the two
-// must agree with max|Δ|==0 — the same bit-identity discipline q4kReduceRowAsmAVX2 is held to. Skips on
-// a box (or FAK_QKERNEL pin) without AVX2, where the arch path declines and the scalar runs anyway.
 func TestQ4KRowDotF32AVX2MatchesScalar(t *testing.T) {
 	if qtier < tierAVX2 {
 		t.Skipf("AVX2 f32 Q4_K kernel inactive (qtier=%d < tierAVX2); scalar path is current", qtier)
@@ -38,7 +33,6 @@ func TestQ4KRowDotF32AVX2MatchesScalar(t *testing.T) {
 
 		x := make([]float32, sh.in)
 		for i := range x {
-			// Mix of magnitudes/signs so a lane- or affine-min bug shows up, not just small noise.
 			x[i] = float32(rng.NormFloat64()) * float32(1+(i%9))
 		}
 
@@ -60,9 +54,6 @@ func TestQ4KRowDotF32AVX2MatchesScalar(t *testing.T) {
 	}
 }
 
-// BenchmarkQ4KF32GEMVAVX2 is the AVX2 f32 kernel twin of BenchmarkQ4KF32GEMV (the scalar reference,
-// same 2048x6144 shape): A/B them under FAK_QKERNEL=avx2 to read the exact-decode speedup on an
-// AVX2-only host (da33). Single-worker so it measures the kernel, not the scheduler.
 func BenchmarkQ4KF32GEMVAVX2(b *testing.B) {
 	if qtier < tierAVX2 {
 		b.Skipf("AVX2 f32 Q4_K kernel inactive (qtier=%d)", qtier)

@@ -1,9 +1,5 @@
 //go:build vulkan && (windows || linux) && cgo && !v41_indexer_witness && !v41_bf16_boundary_witness && !v41_logit_scale_witness && !v41_tail_rope_exact_witness
 
-// Run serially from the repository root with the coupled V12/72 shader bundle:
-// FAK_VULKAN_SPIRV="$PWD/internal/compute/spirv" FAK_VULKAN_REQUIRE_DEVICE=1 go test -tags vulkan ./internal/model -run '^TestV41CompressedPublicationRoPEVulkan$' -count=1
-// Ordinary archive only; synthetic fixtures; no checkpoint, coherence or performance claim.
-
 package model
 
 import (
@@ -13,11 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The compressed publication RoPE runs on the ordinary build's strict tail-RoPE
-// twin by default (#13816). Rotated BF16 tails and untouched prefixes are
-// bit-identical to the host arm, including subnormal, signed-zero and tie
-// vectors, and the default session forward routes every completed group through
-// the seam, matching the host-arm session and the host greedy tokens.
 // fak-test:justify why=integration when=changed:internal/model/v41_compressed_publication_rope*
 // fak-test:runtime slow est=20s lane=optin
 func TestV41CompressedPublicationRoPEVulkan(t *testing.T) {
@@ -193,8 +184,6 @@ func TestV41CompressedPublicationRoPEVulkan(t *testing.T) {
 		}, func(st *v41ForwardState) {
 			st.gatherOps.compressedPublicationRoPE = nil
 		}, func(m *Model) int {
-			// One call per completed group of each compressed producer layer over
-			// the 3-token prompt plus the decoded tokens fed back by Step.
 			positions := 3 + v41DeviceParitySteps - 1
 			roles, want := m.v41AttentionRolesCached(), 0
 			for l := 0; l < m.Cfg.NumLayers; l++ {

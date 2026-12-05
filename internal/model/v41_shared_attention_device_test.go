@@ -19,8 +19,6 @@ type v41SharedAttentionTestCall struct {
 	hasSink          bool
 }
 
-// This recorder uses CPU storage to test adapter contracts. It is not device
-// qualification, and neither numerical control calls production attention.
 type v41SharedAttentionTestBackend struct {
 	*v41DenseTestBackend
 	supported                   bool
@@ -168,8 +166,6 @@ func (b *v41SharedAttentionTestBackend) Free(x compute.Tensor) {
 	}
 }
 
-// Explicit rounding through float64 avoids relying on compiler FMA choices.
-// This is the sequential F32 control, separate from the real-number oracle.
 func v41SharedAttentionRoundedControl(c v41SharedAttentionTestCall) ([]float32, error) {
 	f32add := func(a, b float32) float32 { return float32(float64(a) + float64(b)) }
 	f32mul := func(a, b float32) float32 { return float32(float64(a) * float64(b)) }
@@ -292,7 +288,6 @@ func v41SharedAttentionNear(t *testing.T, got []float32, want []float64) {
 		rel := delta / math.Max(math.Abs(want[i]), 1e-30)
 		maxAbs = math.Max(maxAbs, delta)
 		maxRel = math.Max(maxRel, rel)
-		// Frozen before device qualification; not measured hardware tolerance.
 		if delta > 2e-5+2e-5*math.Abs(want[i]) {
 			t.Fatalf("element %d got=%g want=%g abs=%g rel=%g", i, v, want[i], delta, rel)
 		}
@@ -300,8 +295,6 @@ func v41SharedAttentionNear(t *testing.T, got []float32, want []float64) {
 	t.Logf("software control max absolute=%g max relative=%g", maxAbs, maxRel)
 }
 
-// Runtime estimate only, unmeasured in this source-only packet. A single compact
-// corpus covers routing, independent arithmetic, ownership and error mapping.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41SharedAttentionDeviceAdapter(t *testing.T) {
 	newSession := func(t *testing.T) (*Session, *v41SharedAttentionTestBackend) {
@@ -350,7 +343,6 @@ func TestV41SharedAttentionDeviceAdapter(t *testing.T) {
 				if !reflect.DeepEqual(q, beforeQ) || !reflect.DeepEqual(kv, beforeKV) || !reflect.DeepEqual(idx, beforeIdx) || !reflect.DeepEqual(tc.sink, beforeSink) {
 					t.Fatal("caller input mutated")
 				}
-				// A second call and poisoned readback must not alter a prior result.
 				_, err = v41SparseAttentionSinkWithDevice(4, q, kv, tc.sink, idx, o, s.v41SharedAttentionFunc())
 				if err != nil {
 					t.Fatal(err)
@@ -403,7 +395,6 @@ func TestV41SharedAttentionDeviceAdapter(t *testing.T) {
 				t.Fatal("compressed dispatch missing")
 			}
 		}
-		// No index list means all complete groups in ascending source order.
 		o := V41AttentionSharedKVOptions{Ratio: 2, QueryOffset: 3, Groups: 2, Heads: 2, HeadDim: 2, Softmax: 1}
 		p, err := v41PrepareSharedAttention(v41SharedAttentionRequest{mode: compute.V41SharedAttentionCompressed, q: q, values: values, compressed: o})
 		if err != nil || !reflect.DeepEqual(p.sourceRows, []int{0, 1}) {
@@ -617,8 +608,6 @@ func TestV41SharedAttentionDeviceAdapter(t *testing.T) {
 				t.Fatal("unsupported backend selected")
 			}
 			out, err := v41SparseAttentionSinkWithDevice(0, []float32{sign * math.MaxFloat32}, []float32{2}, nil, []int32{0}, one, s.v41SharedAttentionFunc())
-			// The host guard introduced by 1882b2f8849 refuses both signs of
-			// arithmetic overflow rather than publishing NaN or a zero result.
 			if out != nil || !errors.Is(err, ErrV41SparseSinkNonFinite) || len(b.calls) != 0 {
 				t.Fatalf("host sparse-sink refusal lost: out=%v err=%v", out, err)
 			}
@@ -697,8 +686,6 @@ func TestV41SharedAttentionDeviceAdapter(t *testing.T) {
 }
 
 // fak-test:runtime fast est=5ms lane=default
-// Estimate is unmeasured. CPU recorder checks the callback contract only; no
-// current native-backend double fault or physical qualification is claimed.
 func TestV41SharedAttentionPrimaryFailureSurvivesCleanup(t *testing.T) {
 	for _, cleanup := range []any{&compute.BackendError{Backend: "cleanup", Class: compute.VulkanClassExecutionFailed, Err: errors.New("release failure")}, "unclassified release panic"} {
 		for _, tc := range []struct {

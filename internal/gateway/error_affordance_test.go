@@ -47,10 +47,6 @@ func TestErrorAffordanceAppearsBeforeReasonInRefusalNote(t *testing.T) {
 	}
 }
 
-// TestSelfModifyRefusalCarriesActionableAffordance fences #4988: a SELF_MODIFY
-// refusal that renders no specific remedy previously fell through to the bare
-// reason token, which a governed agent read as an end_turn stop. The affordance
-// now supplies a sanctioned next step, so the note names a recovery command.
 func TestSelfModifyRefusalCarriesActionableAffordance(t *testing.T) {
 	adj := ToolAdjudication{Tool: "shell", Verdict: WireVerdict{Kind: "DENY", Reason: "SELF_MODIFY", Disposition: "TERMINAL"}}
 	got := adjudicationNote([]ToolAdjudication{adj})

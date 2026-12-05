@@ -9,10 +9,6 @@ import (
 // ExpertRouteOverlapSchema names the cross-stream overlap report.
 const ExpertRouteOverlapSchema = "fak.expert-route.overlap/v1"
 
-// ExpertRouteBalanceStat is per-step expert-parallel balance over routed steps
-// (one router decision per layer per step). MoeLB is DeepInfer's measured
-// moe_lb: sum over steps of the busiest rank's picks divided by the sum of the
-// mean rank's picks, so 1.0 is perfect and R is all picks on one rank.
 type ExpertRouteBalanceStat struct {
 	Steps         int     `json:"steps"`
 	MoeLB         float64 `json:"moe_lb"`
@@ -20,12 +16,6 @@ type ExpertRouteBalanceStat struct {
 	P99StepRatio  float64 `json:"p99_step_ratio"`
 }
 
-// ExpertRouteRankBalance compares placements of one layer's experts across
-// Ranks contiguous bands. LoadBanded is fitted per layer on the first half of
-// that layer's steps and scored on the second half (held-out), next to
-// CountEven on the same steps. LoadBandedInSample is fitted and scored on every
-// step, which is what an in-sample predicted balance reports. Floor is the best
-// any assignment of the observed picks could reach: ceil(picks/R) per step.
 type ExpertRouteRankBalance struct {
 	Ranks              int                    `json:"ranks"`
 	FitSteps           int                    `json:"fit_steps"`
@@ -36,10 +26,6 @@ type ExpertRouteRankBalance struct {
 	LoadBandedInSample ExpertRouteBalanceStat `json:"load_banded_in_sample"`
 }
 
-// ExpertRouteStreamOverlap reports how much expert weight traffic concurrent
-// streams would share if their i-th routed steps ran in the same batch step.
-// Streams are aligned per layer by routed-step order; steps past the shortest
-// stream for a layer are not counted.
 type ExpertRouteStreamOverlap struct {
 	Schema         string                   `json:"schema"`
 	Phase          string                   `json:"phase,omitempty"`
@@ -140,9 +126,6 @@ func stepLoadHistogram(steps [][]int, n int) []int {
 	return load
 }
 
-// expertRouteRankBalance scores count-even and load-banded placements per
-// routed step. A step's picks may repeat an expert when several streams share
-// it: each repeat is one more token routed to that expert's rank.
 func expertRouteRankBalance(byLayer map[int][][]int, n int, ranks []int) ([]ExpertRouteRankBalance, error) {
 	layers := make([]int, 0, len(byLayer))
 	for l := range byLayer {
@@ -194,9 +177,6 @@ func expertRouteRankBalance(byLayer map[int][][]int, n int, ranks []int) ([]Expe
 	return out, nil
 }
 
-// AnalyzeExpertRouteStreams aligns separately recorded streams by routed-step
-// order per layer and reports the shared fraction of expert reads plus the rank
-// balance of the merged batch steps. It is pure.
 func AnalyzeExpertRouteStreams(traces []ExpertRouteTrace, opts ExpertRouteAnalyzeOptions) (ExpertRouteStreamOverlap, error) {
 	rep := ExpertRouteStreamOverlap{Schema: ExpertRouteOverlapSchema, Phase: opts.Phase, Streams: len(traces)}
 	if len(traces) < 2 {

@@ -7,14 +7,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41CompressedPublicationRoPEFunc consumes one latent tail or two packed tails
-// (index first, latent second). It returns fresh owned, already widened-BF16
-// tails after both checked copybacks succeed. It never publishes destination rows.
 type v41CompressedPublicationRoPEFunc func(layer int, tails, cos, sin []float32, rows, rotaryDim int) ([]float32, error)
 
-// Session.Backend is immutable for the session lifetime. Capture its comparable
-// identity for operation, transfers and ownership; restored gatherOps rebinds to
-// the destination Session rather than retaining a source-session closure.
 func (s *Session) v41CompressedPublicationRoPEFunc() v41CompressedPublicationRoPEFunc {
 	if s == nil || s.M == nil || s.Backend == nil || !s.Backend.Caps().DeviceMemory ||
 		!backendHasComparableIdentity(s.Backend) ||
@@ -26,13 +20,6 @@ func (s *Session) v41CompressedPublicationRoPEFunc() v41CompressedPublicationRoP
 	if !ok || !operation.V41TailRoPEExactAvailable() || !operation.V41TailRoPERowsAvailable() {
 		return nil
 	}
-	// Two exact tables cover the interleaved ratio-two/ratio-one decode
-	// publications. Two admitted table extents stay live; replacement briefly
-	// adds a third. For maximum admitted extent R, table storage is bounded by
-	// 2*R*4 bytes steady and 3*R*4 bytes during replacement, even across geometry
-	// changes. Native quarantine after uncertain completion is not recycled.
-	// Payload and output tensors remain transient. Cold layer-major prefill may
-	// miss this bounded cache; no position-keyed or model-global storage is kept.
 	cache := newV41RoPETableCache(s, backend, "v41-compressed-publication-rope-table:0", "v41-compressed-publication-rope-table:1")
 	return func(layer int, out, cos, sin []float32, rows, rotaryDim int) (result []float32, cause error) {
 		s.ensureOpenBackendSession()
@@ -44,8 +31,6 @@ func (s *Session) v41CompressedPublicationRoPEFunc() v41CompressedPublicationRoP
 			if s.halClosed {
 				return
 			}
-			// Cleanup can panic before Close marks the session closed; retain the
-			// selected primary and prohibit reuse even when cleanup is incomplete.
 			defer func() {
 				s.halClosed = true
 				_ = recover()
@@ -167,10 +152,6 @@ func (s *Session) v41CompressedPublicationRoPEFunc() v41CompressedPublicationRoP
 				len(rotated.Shape) != 2 || rotated.Shape[0] != rows || rotated.Shape[1] != rotaryDim {
 				return nil, errV41TailRoPEResult
 			}
-			// The ordinary publication rounds both rotated rows while resident, so
-			// under the bf16-boundary binding no tail is rounded on the host. Its
-			// numeric verdict keeps each row's host error; a backend without the
-			// publication keeps the host copybacks below, except under device-only.
 			stage = "rotary BF16 publication"
 			publicationErr := func(err error) error {
 				var numeric *compute.V41BF16CheckedArithmeticError
@@ -228,8 +209,6 @@ func (s *Session) v41CompressedPublicationRoPEFunc() v41CompressedPublicationRoP
 			if len(values) != width {
 				return nil, errV41TailRoPEResult
 			}
-			// Read may lend scratch storage invalidated by the next backend call
-			// or Free. Finish both conversions before cleanup or publication.
 			owned := append([]float32(nil), values...)
 			if rows == 2 {
 				stage = "index rotary BF16 copyback"

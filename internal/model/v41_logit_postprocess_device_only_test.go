@@ -11,10 +11,6 @@ import (
 
 var v41LogitPostprocessOps = []string{"logit-scale", "logit-softcap", "logit-token-suppression"}
 
-// The official V4.1 Flash config sets no logit scale, softcap or suppressed
-// tokens, so its head postprocess is the identity and no logit op is device-only
-// debt. A config that sets one is refused typed unless a device seam binds it;
-// softcap and suppression have none. cpu-ref recorders only; no device claim.
 // fak-test:runtime fast est=1s lane=default
 func TestV41DeviceOnlyLogitPostprocessBindings(t *testing.T) {
 	for _, op := range v41DeviceOnlyHostOps {
@@ -93,9 +89,6 @@ func TestV41DeviceOnlyLogitPostprocessBindings(t *testing.T) {
 	}
 }
 
-// Under device-only no host arm of the head postprocess runs: each used op
-// without a device seam refuses before any device work and leaves the row
-// untouched; the identity returns the projected row itself.
 // fak-test:runtime fast est=1s lane=default
 func TestV41ScaleHeadLogitsDeviceOnlyRefusesHostArms(t *testing.T) {
 	type outcome struct {
@@ -185,12 +178,6 @@ func TestV41ScaleHeadLogitsDeviceOnlyRefusesHostArms(t *testing.T) {
 	})
 }
 
-// The head consumer carries the owning session's live policy: under
-// device-only it refuses typed and retires the session; a model-only state or
-// a host session keeps the host postprocess. As in the other device-only
-// consumer tests, cpu recorders cannot run a whole device-only forward (the
-// embedding gather refuses first), so this drives the head with the session's
-// own bound state. The physical whole-forward run is the Vulkan witness.
 // fak-test:runtime medium est=2s lane=default
 func TestV41DeviceOnlyLogitPostprocessHeadRefusesTyped(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {

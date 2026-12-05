@@ -39,7 +39,6 @@ func engProjQ2(out, in int, seed uint64) []byte {
 		raw[i] = byte(seed >> 40)
 	}
 	for offset := 0; offset < len(raw); offset += 84 {
-		// Modest finite scales and varied codes keep the Engram contribution visible without saturation.
 		binary.LittleEndian.PutUint16(raw[offset+80:], 0x1400)
 		binary.LittleEndian.PutUint16(raw[offset+82:], 0)
 	}
@@ -305,8 +304,6 @@ func engProjLoaderPhase(t *testing.T, m *model.Model, phase string) map[string]f
 	return values
 }
 
-// The complete GGUF is about 10 MiB; the largest ordinary F32 tensor is a 3 MiB expert slab.
-// Its Engram KV is 645120 packed bytes versus 7864320 materialized F32 bytes.
 // fak-test:justify why=integration when=changed:internal/**
 // fak-test:runtime medium est=5s lane=default
 func TestV41EngramProjectionGGUFLoaderToDefaultSession(t *testing.T) {

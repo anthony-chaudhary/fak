@@ -8,9 +8,6 @@ import (
 	"math"
 )
 
-// v41DSparkRows joins the already validated original-format draft inventories.
-// It borrows immutable shards; its caller keeps them open until the reference
-// closes. No whole tensor or checkpoint expansion is retained.
 type v41DSparkRows struct {
 	inv    *V41DSparkInventory
 	shards map[string]*V41DSparkPackedShard
@@ -59,8 +56,6 @@ func newV41DSparkRows(cfg Config, shards []*V41DSparkPackedShard) (*v41DSparkRow
 
 const v41DSparkReferenceRowBytes = 256 << 10
 
-// row reads one logical matrix row (a vector is row zero). The lock spans both
-// payload and scale reads. A short/error read publishes no decoded row.
 func (w *v41DSparkRows) row(ctx context.Context, name string, row int) ([]float32, error) {
 	if ctx == nil || w == nil || w.inv == nil {
 		return nil, fmt.Errorf("%w: missing row reader/context", errV41DSparkReference)
@@ -159,10 +154,6 @@ func (w *v41DSparkRows) row(ctx context.Context, name string, row int) ([]float3
 	return out, nil
 }
 
-// v41DSparkActFP8 is the native scalar act_quant reference: E4M3 with an
-// E8M0 power-of-two scale per 32 values, amax floor 1e-4, ties-to-even.
-// This preserves the original draft activation format independently of target
-// NVFP4. It does not claim GPU GEMM accumulation or transcendental bit parity.
 func v41DSparkActFP8(x []float32) ([]float32, error) {
 	if len(x) == 0 || len(x)%32 != 0 {
 		return nil, fmt.Errorf("%w: FP8 activation width", errV41DSparkReference)

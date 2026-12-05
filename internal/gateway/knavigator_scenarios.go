@@ -1,7 +1,3 @@
-// Copyright (c) 2026 fak contributors
-// SPDX-License-Identifier: Apache-2.0
-//
-// batching and admission tests in internal/gateway.
 package gateway
 
 import "fmt"
@@ -63,8 +59,6 @@ type KNavScenarioReport struct {
 	PeakBatchSize int
 }
 
-// RunKNavScenario expands sc into requests, drives h.Admit for each, and
-// records admission, rejection, prefix-hit, and peak queue/batch telemetry.
 func RunKNavScenario(h KNavSchedulerHarness, sc KNavWorkloadScenario) KNavScenarioReport {
 	rep := KNavScenarioReport{Scenario: sc.Name}
 	if h == nil {

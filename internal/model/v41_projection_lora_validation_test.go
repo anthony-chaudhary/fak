@@ -31,8 +31,6 @@ func (b *v41LoRAValidationBackend) Read(x compute.Tensor) []float32 {
 func TestV41ProjectionNoLoRADuplicateValidation(t *testing.T) {
 	t.Parallel()
 	t.Run("nil_adapter_has_one_output_traversal", func(t *testing.T) {
-		// Bind the optimization to the actual production control flow. Runtime
-		// values alone cannot distinguish one finite traversal from two identical ones.
 		fset := token.NewFileSet()
 		file, err := parser.ParseFile(fset, "v41_forward_weights.go", nil, 0)
 		if err != nil {
@@ -130,8 +128,6 @@ func TestV41ProjectionNoLoRADuplicateValidation(t *testing.T) {
 					}
 					m.SetLoRA(set)
 				}
-				// A zero delta still counts as selected; the following row has a
-				// nonzero delta. Reporting must not inspect numerical values.
 				for _, input := range [][]float32{{0, 0}, {1, 1}} {
 					got := []float32{1, 2}
 					applied := m.loraApply("lm_head.weight", input, got)
@@ -163,7 +159,6 @@ func TestV41ProjectionNoLoRADuplicateValidation(t *testing.T) {
 		{name: "active_adapter_overflow", adapter: true, overflow: true, stage: "lora"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Only a 2x2 head is needed; no full model/session forward or device is used.
 			m := &Model{Cfg: Config{HiddenSize: 2, VocabSize: 2}}
 			defer func() {
 				if err := m.CloseWeights(); err != nil {

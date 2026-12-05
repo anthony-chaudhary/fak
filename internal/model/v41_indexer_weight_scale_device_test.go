@@ -9,9 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// A cpu-ref recorder for the strict scalar multiply on top of the ordinary
-// publication recorder. It witnesses the Session wiring, operation order,
-// ownership and fail-closed policy, not a physical Vulkan command.
 type v41IndexWeightScaleRecorder struct {
 	*v41BF16PublishRecorder
 	available bool
@@ -60,9 +57,6 @@ func v41IndexWeightScaleRequireCPU(t *testing.T) {
 	}
 }
 
-// v41IndexWeightScaleRows are finite projections: BF16 ties both ways, signed
-// zero, subnormals, the largest finite BF16 and values whose F32 product is
-// not BF16, so both boundaries and the multiply's own rounding are exercised.
 func v41IndexWeightScaleRows(heads int) [][]float32 {
 	words := []uint32{
 		0x3f800000, 0x3f848000, 0x3f808000, 0x3f818000, 0xbf808000, 0x80000000, 0x00000000,
@@ -80,9 +74,6 @@ func v41IndexWeightScaleRows(heads int) [][]float32 {
 	return rows
 }
 
-// The bound seam is bit-exact against the host arm for every scale geometry:
-// it uploads the published projection, multiplies once on the strict module by
-// the host's own F32 scalar and publishes the resident product at site 25.
 // fak-test:runtime fast est=200ms lane=default
 func TestV41IndexWeightScaleDeviceMatchesHost(t *testing.T) {
 	v41IndexWeightScaleRequireCPU(t)
@@ -136,8 +127,6 @@ func TestV41IndexWeightScaleDeviceMatchesHost(t *testing.T) {
 	}
 }
 
-// Admission binds the row only with the strict multiply and the publication;
-// under device-only an unbound seam refuses typed before any host multiply.
 // fak-test:runtime fast est=200ms lane=default
 func TestV41IndexWeightScaleDeviceOnlyBinding(t *testing.T) {
 	v41IndexWeightScaleRequireCPU(t)
@@ -193,8 +182,6 @@ func TestV41IndexWeightScaleDeviceOnlyBinding(t *testing.T) {
 	}
 }
 
-// A selected failure retires the session typed and never replays on the host;
-// an input outside the published-BF16 domain refuses before any dispatch.
 // fak-test:runtime fast est=200ms lane=default
 func TestV41IndexWeightScaleDeviceFailsClosed(t *testing.T) {
 	v41IndexWeightScaleRequireCPU(t)
@@ -253,8 +240,6 @@ func TestV41IndexWeightScaleDeviceFailsClosed(t *testing.T) {
 	}
 }
 
-// A real indexer session routes every weight scale through the seam and keeps
-// the host-multiply session's logits bit for bit.
 // fak-test:runtime medium est=3s lane=default
 func TestV41IndexWeightScaleSessionParity(t *testing.T) {
 	v41IndexWeightScaleRequireCPU(t)

@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// recomputeGemma4Inv is the pre-cache inline build, kept verbatim as the witness
-// oracle: gemma4InvFreq must return a table bit-identical to this for every key.
 func recomputeGemma4Inv(cfg Config, l, ropeDim int, ropeFreqs []float64) []float64 {
 	half := ropeDim / 2
 	theta := cfg.ropeThetaForLayer(l)
@@ -37,19 +35,13 @@ func bitsEqual(t *testing.T, name string, got, want []float64) {
 	}
 }
 
-// TestGemma4InvFreqBitIdentical proves the memoized inv_freq table equals a fresh
-// inline recompute, bit-for-bit, across the axes that differ per layer: sliding vs
-// non-sliding (rope_freqs division only on non-sliding), distinct per-layer theta
-// and ropeDim, and the absent-rope_freqs case. A cache hit must also return the
-// same table as the first miss.
 func TestGemma4InvFreqBitIdentical(t *testing.T) {
 	cfg := Config{
 		HeadDim:           8,
 		RopeTheta:         10000,
 		RopeThetaPerLayer: []float64{1000000, 10000},
 		RopeDimPerLayer:   []int{8, 4},
-		// layer 0 sliding (no rope_freqs division), layer 1 full (divides).
-		LayerTypes: []string{"sliding_attention", "full_attention"},
+		LayerTypes:        []string{"sliding_attention", "full_attention"},
 	}
 	m := &Model{Cfg: cfg}
 	ropeFreqs := []float64{1.5, 2.0, 0.0, 3.25}

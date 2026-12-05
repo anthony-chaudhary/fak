@@ -8,9 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// cudaSequenceOnlyGatewayBackend models the resident CUDA surface that exists
-// before the MTP paths: sequence prefill and all-row logits, but no draft fuse,
-// raw-hidden capture or prefix replay.
 type cudaSequenceOnlyGatewayBackend struct {
 	compute.Backend
 }
@@ -29,8 +26,6 @@ func (cudaSequenceOnlyGatewayBackend) Qwen35SequenceAllLogitsPath() string {
 	return compute.Qwen35SequenceAllLogitsPath
 }
 
-// cudaMTPCapabilityGatewayBackend advertises every resident MTP path with a
-// configurable identity so each capability can be made stale in turn.
 type cudaMTPCapabilityGatewayBackend struct {
 	cudaSequenceOnlyGatewayBackend
 	prefill, allLogits, rawHidden, draft, replay string
@@ -62,11 +57,6 @@ func (b cudaMTPCapabilityGatewayBackend) Qwen35SequencePrefixReplayPath() string
 	return b.replay
 }
 
-// TestCUDAMTPAdmittedOnlyWithEveryResidentPath pins the CUDA arm of the
-// resident MTP gate: a CUDA backend is admitted only when it advertises the
-// draft fuse, sequence prefill, all-row logits, raw-hidden and prefix-replay
-// paths; the CUDA surface without the MTP paths stays on ordinary decode.
-//
 // fak-test:runtime fast est=10ms lane=default
 func TestCUDAMTPAdmittedOnlyWithEveryResidentPath(t *testing.T) {
 	cfg := admittedVulkanMTPConfig(t)

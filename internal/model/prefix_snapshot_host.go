@@ -8,13 +8,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// ErrHostPrefixSnapshotState identifies continuation state that the host image
-// cannot represent. Complete live PrefixSnapshot reuse remains independent.
 var ErrHostPrefixSnapshotState = errors.New("model: host prefix snapshot cannot represent V4.1 continuation state")
 
-// HostPrefixSnapshot is a complete PrefixSnapshot payload copied into ordinary
-// process-owned host DRAM. It includes the host model cache, attention K/Kraw/V,
-// positions, and every Qwen3.5/3.6 convolution/recurrent tensor needed to resume.
 type HostPrefixSnapshot struct {
 	cache      *KVCache
 	kv         compute.KVHostSnapshot
@@ -39,11 +34,6 @@ type hostTensor struct {
 	data  []float32
 }
 
-// ResidencyBytes splits this live snapshot's accounted payload by memory tier. On
-// a device backend, KV positions and the model cache remain host metadata while
-// K/Kraw/V and Qwen recurrent tensors are device-resident. V4.1 continuation
-// state remains on the host, retaining ResidentBytes' conservative per-snapshot
-// publication charge even when immutable rows are shared.
 func (p *PrefixSnapshot) ResidencyBytes() (host, device int64) {
 	if p == nil || p.Cache == nil {
 		return 0, 0
@@ -80,9 +70,6 @@ func (p *PrefixSnapshot) ResidencyBytes() (host, device int64) {
 	return host, device
 }
 
-// CloneToHost copies the complete prefix into host DRAM without mutating the live
-// snapshot. Callers can therefore stage first and free the device owner only after
-// the host copy is confirmed, preserving the capacity adapter's fail-safe ordering.
 func (p *PrefixSnapshot) CloneToHost() (out *HostPrefixSnapshot, err error) {
 	if p == nil {
 		return nil, errors.New("model: prefix snapshot has no complete backend state to stage")
@@ -101,8 +88,6 @@ func (p *PrefixSnapshot) cloneToHostOwned() (out *HostPrefixSnapshot, err error)
 	if p.gemma4 != nil || p.Cache.cfg.isGemma4() {
 		return nil, fmt.Errorf("%w: host staging has no Gemma4 state format", ErrGemma4CachedContinuation)
 	}
-	// The host image has no V4.1 continuation or identity fields. Refuse both
-	// declared V4.1 models and inconsistent snapshots carrying any V4.1 marker.
 	if p.Cache.cfg.IsDeepSeekV41() || p.v41 != nil || p.v41Tokens != 0 || p.hasV41Tokens ||
 		p.v41DeviceIdentity != nil || p.hasV41DeviceIdentity {
 		return nil, ErrHostPrefixSnapshotState
@@ -164,8 +149,6 @@ func tensorToHost(be compute.Backend, t compute.Tensor) (hostTensor, error) {
 	return hostTensor{shape: append([]int(nil), t.Shape...), data: data}, nil
 }
 
-// Restore materializes an independently owned live PrefixSnapshot on the original
-// backend. The host image remains intact for later L2 hits.
 func (h *HostPrefixSnapshot) Restore() (out *PrefixSnapshot, err error) {
 	if h == nil {
 		return nil, errors.New("model: invalid host prefix snapshot restore")
@@ -181,14 +164,9 @@ func (h *HostPrefixSnapshot) restoreOwned(scope *backendExecutionScope) (out *Pr
 	if h == nil || h.cache == nil || h.backend == nil {
 		return nil, errors.New("model: invalid host prefix snapshot restore")
 	}
-	// Also reject previously constructed or decoded incomplete V4.1 images
-	// before the backend allocates KV or uploads any payload.
 	if h.cache.cfg.IsDeepSeekV41() {
 		return nil, ErrHostPrefixSnapshotState
 	}
-	// Keep attempt ownership separate from the published result. Every successful
-	// allocation is recorded before the next backend call; rollback must attempt
-	// all releases even if one backend cleanup callback panics.
 	var kv compute.KVStore
 	var tensors []compute.Tensor
 	if h.qwen35 != nil {
@@ -279,8 +257,6 @@ func (h *HostPrefixSnapshot) ResidentBytes() int64 {
 	return bytes
 }
 
-// TransferBytes reports D2H/H2D payload bytes for one stage/restore. Host-only
-// cache metadata and positions are excluded because they never cross the device bus.
 func (h *HostPrefixSnapshot) TransferBytes() int64 {
 	if h == nil || h.backend == nil || !h.backend.Caps().DeviceMemory {
 		return 0
@@ -303,8 +279,6 @@ func (h *HostPrefixSnapshot) Tokens() int {
 	return h.tokens
 }
 
-// TokenLineageMetadataBytes reports the lineage payload retained by this host
-// image for a later verified restore.
 func (h *HostPrefixSnapshot) TokenLineageMetadataBytes() int64 {
 	if h == nil || h.cache == nil {
 		return 0

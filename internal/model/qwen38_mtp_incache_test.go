@@ -12,8 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Read the wire counters so the regression can also be applied to the previous
-// implementation: absent accounting must fail, not silently mean zero work.
 func qwen38InCacheWork(t *testing.T, r *Qwen38MTPBatchedReceipt) (string, int, int) {
 	t.Helper()
 	data, err := json.Marshal(r)
@@ -193,7 +191,6 @@ func TestQwen38MTP_InCacheCommitRetirementFailure(t *testing.T) {
 			}
 			assertQwen35MTPTargetStateEqual(t, target, serial)
 			assertTargetHiddenHistoryMatches(t, target, serial, prefix)
-			// This is the persistent caller's scalar retry after an ordinary error.
 			next := argmaxF32(boundary)
 			assertFloat32BitsEqual(t, "safe scalar retry", target.Step(next), serial.Step(next))
 		})
@@ -244,8 +241,6 @@ func TestQwen38MTP_InCacheVerification(t *testing.T) {
 				target.captureTargetHidden, serial.captureTargetHidden = tc.hidden, tc.hidden
 				var boundary, want []float32
 				if scalarPrefix {
-					// Generic batched Prefill does not capture raw hidden history.
-					// Seed an actual captured prefix without changing that API here.
 					for _, token := range prefix {
 						boundary, want = target.Step(token), serial.Step(token)
 					}
@@ -303,8 +298,6 @@ func TestQwen38MTP_InCacheVerification(t *testing.T) {
 		}
 	}
 
-	// The injected provider uses a host numerical oracle, not physical GPU
-	// execution. Its independent call counters make serial replay observable.
 	for _, accepted := range []int{3, 2, 0} {
 		t.Run("device_contract/accept_"+itoa(accepted), func(t *testing.T) {
 			m := qwen38HybridMTPEnabledSyntheticModel(t)

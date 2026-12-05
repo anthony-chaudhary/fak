@@ -9,12 +9,6 @@ import (
 	"sync/atomic"
 )
 
-// This is an explicit producer contract, not unforgeable factory provenance.
-// A producer declares immutable geometry/bytes, concurrent-safe row and encoded
-// reads, and an upper bound on its own staging bytes per requested row. Lifetime
-// retention is separate and must succeed before any background read starts.
-// The requested row width must match the producer: otherwise an adapter could
-// silently allocate covering rows outside the declared per-row staging bound.
 type v41EngramLookAheadSource interface {
 	V41EngramLookAheadReadPolicy(rowBytes int) (stagingBytesPerRow int, eligible bool)
 }
@@ -44,9 +38,6 @@ func (s *v41EngramQ2KRowSource) V41EngramLookAheadReadPolicy(rowBytes int) (int,
 	if !s.readAheadEncoding() || rowBytes != s.rowBytes {
 		return 0, false
 	}
-	// EncodedForm only constructs this source from verified, row-aligned F32
-	// geometry. The original provider indexes 1024-byte decoded rows even
-	// though this source returns their authenticated quantized blocks.
 	return v41EngramForwardLookAheadPolicy(s.enc, V41EngramF32RowBytes)
 }
 
@@ -57,19 +48,8 @@ const (
 	v41EngramLookAheadCacheMetadata = 64 << 10
 )
 
-// One process-wide job, including its ready panel and synchronous consumption.
-// The value is a conservative logical allocation charge, NOT an RSS guarantee.
-// Map and position-slice cardinalities are each bounded by MaxRows. Their fixed
-// allowance does not claim exact accounting of Go's allocator or GC retention.
 var v41EngramLookAheadCharge atomic.Int64
 
-// The explicit per-call Step path owns one transaction and must
-// consume synchronously or close the future on every exit. The callback must not
-// retain panel slices or call close/the backing source's Close on its own lease.
-// cancel is concurrent-safe; close joins both gathering and an active callback.
-// Transaction mutation remains serial: the caller must close/join this future
-// before tx.close or releasing model/transaction state. This is not a lock for
-// tx.closed or the model, and does not authorize concurrent transaction mutation.
 type v41EngramLookAhead = interface {
 	wait()
 	consume(*v41StepTransaction, int, []uint32, func(*v41EngramGatheredRows) error) error
@@ -113,9 +93,6 @@ func v41EngramLookAheadCost(cache *V41EngramRowCache, count, staging int) (int64
 		width != V41EngramPackedRowBytes && width != V41EngramF32RowBytes {
 		return 0, false
 	}
-	// This first envelope admits only small, immutable-geometry caches. The
-	// ordinary loader uses four rows. A larger pre-existing cache can otherwise
-	// resize its maps/order on one insertion, independently of this batch size.
 	inner := cache.inner
 	if cache.opts.BudgetBytes > int64(v41EngramLookAheadMaxRows*width) || inner == nil || inner.budgetBytes != cache.opts.BudgetBytes ||
 		len(inner.entries) > v41EngramLookAheadMaxRows || len(inner.cached) != len(inner.entries) || len(inner.order) != len(inner.entries) || cap(inner.order) > 2*v41EngramLookAheadMaxRows {
@@ -126,23 +103,10 @@ func v41EngramLookAheadCost(cache *V41EngramRowCache, count, staging int) (int64
 			return 0, false
 		}
 	}
-	// Panel + possible new cache payload copies; output slice headers, copied
-	// IDs, unique/missing arrays; all source inputs and producer staging across
-	// the gather, not only its largest coalesced span. Coalescing joins only
-	// consecutive requested misses; with prefetch off it cannot amplify gaps.
-	// The metadata allowance covers map entries, position slices, and fixed job
-	// state. Count/width/staging caps make every multiplication representable.
-	// A separate logical allowance covers growth of the two bounded cache maps
-	// and order slice. Existing residency is separately cache-budgeted; transient
-	// new payload copies are charged above. Neither allowance is an RSS claim.
 	charge := int64(v41EngramLookAheadMetadata+v41EngramLookAheadCacheMetadata) + int64(count)*(3*int64(width)+int64(staging)+int64(3*strconv.IntSize/8+12))
 	return charge, charge <= v41EngramLookAheadBudget
 }
 
-// Unsupported sources, disabled opt-in and occupied credit remain outside the
-// async path (nil, nil). Once an eligible source is selected, a failed hold is a
-// lifetime error, never permission to read without retention. Speculative cache
-// and I/O effects may precede consumption; they are not synchronous-I/O parity.
 func (m *Model) startV41EngramLookAhead(ctx context.Context, tx *v41StepTransaction, enabled bool, layer int, ids []uint32, eps float32) (v41EngramLookAhead, error) {
 	if !enabled {
 		return nil, nil
@@ -243,9 +207,6 @@ func (f *v41EngramLookAheadJob) gather() {
 		close(f.done)
 	}()
 	if f.err = f.stopError(); f.err == nil {
-		// Gate metadata was validated synchronously. Do not revisit model weight
-		// slices on the worker: its lease covers the row source, not arbitrary
-		// model tensor owners. The actual cache/gather operation stays shared.
 		cache := f.geometry.stage.caches[f.geometry.cacheIdx]
 		staging, eligible := v41EngramForwardLookAheadPolicy(cache.src, cache.opts.RowBytes)
 		charge, admitted := v41EngramLookAheadCost(cache, len(f.ids), staging)
@@ -254,8 +215,6 @@ func (f *v41EngramLookAheadJob) gather() {
 			returned = true
 			return
 		}
-		// The immutable options and fixed-width insertion invariant retain the
-		// bounded geometry across this revalidation/gather lock handoff.
 		rows, encoded, err := cache.gatherKnownRowsOwned(f.ids, true)
 		if err != nil {
 			f.err = v41StageErr(v41StageEngram, f.layer, fmt.Errorf("%w: %w", ErrV41NativeUnsupported, err))
@@ -268,8 +227,6 @@ func (f *v41EngramLookAheadJob) gather() {
 
 func (f *v41EngramLookAheadJob) cancel() { f.cancelled.Store(true) }
 
-// wait observes completion only; errors remain pending until consumption and
-// the ready panel remains charged. It never releases the owner or credit.
 func (f *v41EngramLookAheadJob) wait() { <-f.done }
 
 func (f *v41EngramLookAheadJob) consume(tx *v41StepTransaction, layer int, ids []uint32, apply func(*v41EngramGatheredRows) error) (err error) {
@@ -328,25 +285,11 @@ func (f *v41EngramLookAheadJob) releaseJoined() {
 	})
 }
 
-// StepWithV41EngramLookAhead explicitly opts one seeded V4.1 decode into bounded
-// Engram look-ahead. Ordinary Step, Prefill and later calls remain synchronous.
-// It has Step's serial Session ownership and panic-on-error contract. The context
-// applies to Engram look-ahead, not arbitrary model operations. Cancellation can
-// wait indefinitely for an underlying ReaderAt to return; source/model buffers
-// are retained until that read and its consumption have joined.
-//
-// Ineligible sources and occupied global credit use the ordinary synchronous
-// gather. Once an eligible producer's hold is attempted, refusal fails closed.
-// Speculative I/O and cache effects may precede consumption or an earlier-layer
-// failure. No synchronous I/O-order equivalence or throughput benefit is promised.
 func (s *Session) StepWithV41EngramLookAhead(ctx context.Context, id int) []float32 {
 	_, logits := s.stepWithV41EngramLookAhead(ctx, id, false)
 	return logits
 }
 
-// StepGreedyWithV41EngramLookAhead applies the same per-call ownership and
-// cancellation contract while preserving StepGreedy's device selection, retained
-// logits and host-fallback accounting. It does not force device-only execution.
 func (s *Session) StepGreedyWithV41EngramLookAhead(ctx context.Context, id int) (int, []float32) {
 	return s.stepWithV41EngramLookAhead(ctx, id, true)
 }
@@ -371,9 +314,6 @@ func (s *Session) stepWithV41EngramLookAhead(ctx context.Context, id int, greedy
 	return 0, s.Step(id)
 }
 
-// The serial transaction owns this slot. There is at most one pending layer,
-// including an error that must not be published before that layer is reached.
-// No goroutine reads this slot or the transaction itself.
 type v41StepEngramLookAhead struct {
 	m      *Model
 	tx     *v41StepTransaction
@@ -413,8 +353,6 @@ func (a *v41StepEngramLookAhead) inject(layer int, apply func(*v41EngramGathered
 		return a.err
 	}
 	if a.future != nil {
-		// The consumer unwinds before close joins it. In particular, its callback
-		// must not call transaction teardown while it still owns consumerDone.
 		f := a.future
 		func() {
 			defer func() { f.close(); a.future = nil }()
@@ -424,8 +362,6 @@ func (a *v41StepEngramLookAhead) inject(layer int, apply func(*v41EngramGathered
 		err = apply(nil)
 	}
 	if err == nil {
-		// The consumed panel's credit has been released. Start the next declared
-		// layer while this layer's attention and MLP still have work to perform.
 		a.issueAfter(layer)
 	}
 	return err

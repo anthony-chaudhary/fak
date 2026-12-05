@@ -74,7 +74,6 @@ func TestFirstTokenSubsequenceAVX512Parity(t *testing.T) {
 			tokensI32[i] = int32(i*3 + 1)
 		}
 
-		// Test target match at every valid position
 		for pos := 0; pos < size; pos++ {
 			patternLen := 1
 			if pos+3 <= size {
@@ -96,7 +95,6 @@ func TestFirstTokenSubsequenceAVX512Parity(t *testing.T) {
 			}
 		}
 
-		// Test target not present
 		missingPattern := []int{999999, 999998}
 		missingPatternI32 := []int32{999999, 999998}
 		if got := firstTokenSubsequence(tokens, missingPattern); got != -1 {
@@ -107,7 +105,6 @@ func TestFirstTokenSubsequenceAVX512Parity(t *testing.T) {
 		}
 	}
 
-	// Overlap edge cases
 	overlapTokens := []int{1, 2, 1, 2, 1, 2, 3, 4}
 	overlapPattern := []int{1, 2, 3}
 	if got := firstTokenSubsequence(overlapTokens, overlapPattern); got != 4 {
@@ -120,7 +117,6 @@ func TestFirstTokenSubsequenceAVX512Parity(t *testing.T) {
 		t.Fatalf("I32 overlap tokens got %d, want 4", got)
 	}
 
-	// Direct testing of scanNextMatchAVX512_I64 and scanNextMatchAVX512_I32 when supported
 	if hasAVX512() {
 		for _, size := range []int{0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 100} {
 			tokens := make([]int, size)
@@ -130,7 +126,6 @@ func TestFirstTokenSubsequenceAVX512Parity(t *testing.T) {
 				tokens32[i] = int32(i * 2)
 			}
 
-			// Direct bounds and negative start tests
 			if size == 0 {
 				if got := scanNextMatchAVX512_I64(nil, 0, 0, 10); got != -1 {
 					t.Fatalf("expected -1 for empty slice, got %d", got)
@@ -158,7 +153,6 @@ func TestFirstTokenSubsequenceAVX512Parity(t *testing.T) {
 				target := tokens[pos]
 				target32 := tokens32[pos]
 				for start := 0; start <= size; start++ {
-					// Scalar expectation
 					want := -1
 					for i := start; i < size; i++ {
 						if tokens[i] == target {
@@ -183,7 +177,6 @@ func TestFirstTokenSubsequenceAVX512Parity(t *testing.T) {
 }
 
 func TestNgramDraftTreeExtraction(t *testing.T) {
-	// 1. Short history (< 2) returns nil
 	d := NgramDrafter{Enabled: true, MinMatch: 2, MaxMatch: 4, MaxDraft: 3}
 	if tree := d.DraftTree([]int{1}, 2); tree != nil {
 		t.Fatalf("history len < 2 expected nil tree, got %+v", tree)
@@ -192,7 +185,6 @@ func TestNgramDraftTreeExtraction(t *testing.T) {
 		t.Fatalf("nil history expected nil tree, got %+v", tree)
 	}
 
-	// 2. No match found returns CandidateDraftTree with 0 counts and nil slices
 	noMatchHistory := []int{10, 20, 30, 40, 50, 60, 70, 80}
 	treeNoMatch := d.DraftTree(noMatchHistory, 2)
 	if treeNoMatch == nil {
@@ -205,8 +197,6 @@ func TestNgramDraftTreeExtraction(t *testing.T) {
 		t.Fatalf("expected nil Tokens and Branches, got Tokens=%v Branches=%v", treeNoMatch.Tokens, treeNoMatch.Branches)
 	}
 
-	// 3. Basic single branch match
-	// History has suffix [1, 2, 3] at end, and [1, 2, 3] earlier followed by [4, 5, 6, 7]
 	history := []int{1, 2, 3, 4, 5, 6, 7, 100, 1, 2, 3}
 	tree := d.DraftTree(history, 2)
 	if tree == nil {
@@ -229,8 +219,6 @@ func TestNgramDraftTreeExtraction(t *testing.T) {
 		t.Errorf("expected Branches[0]=%v, got %v", expectedTokens, tree.Branches[0])
 	}
 
-	// 4. Multiple branches
-	// Suffix [1, 2] appears 3 times before the end
 	multiHistory := []int{
 		1, 2, 10, 11, // match at 0 -> [10, 11]
 		1, 2, 20, 21, // match at 4 -> [20, 21]
@@ -258,7 +246,6 @@ func TestNgramDraftTreeExtraction(t *testing.T) {
 		t.Errorf("expected Tokens=[10, 11], got %v", treeMulti.Tokens)
 	}
 
-	// 5. Longest suffix match priority
 	longestHistory := []int{10, 20, 30, 40, 99, 98, 5, 6, 30, 40, 77, 76, 10, 20, 30, 40}
 	dLongest := NgramDrafter{Enabled: true, MinMatch: 2, MaxMatch: 4, MaxDraft: 2}
 	treeLongest := dLongest.DraftTree(longestHistory, 2)
@@ -272,13 +259,11 @@ func TestNgramDraftTreeExtraction(t *testing.T) {
 		t.Errorf("expected Tokens=[99, 98], got %v", treeLongest.Tokens)
 	}
 
-	// 6. Copy safety
 	tree.Tokens[0] = 999
 	if history[3] != 4 {
 		t.Fatal("DraftTree mutated input history")
 	}
 
-	// 7. Package-level DraftTree and DraftTreeScalar functions
 	pkgTree := DraftTree(history, 2)
 	if pkgTree == nil || pkgTree.MatchLength != 3 {
 		t.Fatalf("package DraftTree failed: %+v", pkgTree)
@@ -299,13 +284,11 @@ func TestNgramAVX512BitIdenticalToScalar(t *testing.T) {
 			history[i] = rnd.Intn(50) + 1
 		}
 
-		// Inject repeated n-gram suffix
 		suffixLen := 4
 		if size > 16 {
 			for i := 0; i < suffixLen; i++ {
 				history[size-suffixLen+i] = 100 + i
 			}
-			// Copy earlier at 1 or 2 locations
 			pos1 := size / 4
 			for i := 0; i < suffixLen; i++ {
 				history[pos1+i] = 100 + i
@@ -343,7 +326,6 @@ func TestNgramAVX512BitIdenticalToScalar(t *testing.T) {
 				}
 			}
 
-			// Verify Draft(history) matches the most recent branch
 			draftTokens := d.Draft(history)
 			var latestBranch []int
 			if len(treeAVX.Branches) > 0 {
@@ -354,7 +336,6 @@ func TestNgramAVX512BitIdenticalToScalar(t *testing.T) {
 			}
 		}
 
-		// Also test findContinuationBranchesAVX512 vs findContinuationBranchesScalar
 		pattern := history[size-suffixLen:]
 		branchesAVX := findContinuationBranchesAVX512(history, pattern, 4, 3)
 		branchesScalar := findContinuationBranchesScalar(history, pattern, 4, 3)
@@ -363,7 +344,6 @@ func TestNgramAVX512BitIdenticalToScalar(t *testing.T) {
 		}
 	}
 
-	// Test environment variable override FAK_NGRAM_AVX512=0
 	t.Run("EnvOverrideDisableAVX512", func(t *testing.T) {
 		t.Setenv("FAK_NGRAM_AVX512", "0")
 		if hasAVX512() {
@@ -386,13 +366,11 @@ func BenchmarkNgramScanner32k(b *testing.B) {
 		history[i] = rnd.Intn(1000)
 	}
 
-	// Insert repeated n-grams periodically
 	suffix := []int{42, 43, 44, 45, 46}
 	copy(history[size-len(suffix):], suffix)
 	for i := 1; i <= 8; i++ {
 		pos := size * i / 10
 		copy(history[pos:pos+len(suffix)], suffix)
-		// Give some varied continuations
 		history[pos+len(suffix)] = i * 10
 	}
 
@@ -456,11 +434,6 @@ func ngramEqualInts(a, b []int) bool {
 }
 
 func TestNgramDrafterBackwardMatchPreference(t *testing.T) {
-	// A phrase appears multiple times in context with different continuations:
-	// Occurrence 1 (earliest): [10, 20, 30] followed by [100, 101, 102]
-	// Occurrence 2 (middle):   [10, 20, 30] followed by [200, 201, 202]
-	// Occurrence 3 (latest):   [10, 20, 30] followed by [300, 301, 302]
-	// Current suffix:          [10, 20, 30]
 	history := []int{
 		10, 20, 30, 100, 101, 102,
 		99,
@@ -484,7 +457,6 @@ func TestNgramDrafterBackwardMatchPreference(t *testing.T) {
 		t.Fatalf("Draft got %v, want continuation from most recent match %v", got, want)
 	}
 
-	// Also verify with MinN / MaxN aliases
 	dAliases := NgramDrafter{
 		Enabled:  true,
 		MinN:     3,
@@ -507,12 +479,10 @@ func TestNgramDrafterAdaptiveBlockExpansion(t *testing.T) {
 		MaxAdaptiveDraft:  16,
 	}
 
-	// Baseline draft length should be 4
 	if eff := d.EffectiveDraftLen(); eff != 4 {
 		t.Fatalf("initial EffectiveDraftLen = %d, want 4", eff)
 	}
 
-	// Saturated round 1: 4 proposed, 4 accepted -> expands to 8
 	d.RecordVerificationResult(4, 4)
 	if d.ConsecutiveHits != 1 || d.ConsecutiveSaturatedRounds != 1 {
 		t.Fatalf("after round 1, ConsecutiveHits = %d, want 1", d.ConsecutiveHits)
@@ -521,7 +491,6 @@ func TestNgramDrafterAdaptiveBlockExpansion(t *testing.T) {
 		t.Fatalf("after round 1, EffectiveDraftLen = %d, want 8", eff)
 	}
 
-	// Saturated round 2: 8 proposed, 8 accepted -> expands to 12
 	d.RecordVerificationResult(8, 8)
 	if d.ConsecutiveHits != 2 || d.ConsecutiveSaturatedRounds != 2 {
 		t.Fatalf("after round 2, ConsecutiveHits = %d, want 2", d.ConsecutiveHits)
@@ -530,7 +499,6 @@ func TestNgramDrafterAdaptiveBlockExpansion(t *testing.T) {
 		t.Fatalf("after round 2, EffectiveDraftLen = %d, want 12", eff)
 	}
 
-	// Saturated round 3: 12 proposed, 12 accepted -> expands to 16
 	d.RecordVerificationResult(12, 12)
 	if d.ConsecutiveHits != 3 || d.ConsecutiveSaturatedRounds != 3 {
 		t.Fatalf("after round 3, ConsecutiveHits = %d, want 3", d.ConsecutiveHits)
@@ -539,7 +507,6 @@ func TestNgramDrafterAdaptiveBlockExpansion(t *testing.T) {
 		t.Fatalf("after round 3, EffectiveDraftLen = %d, want 16", eff)
 	}
 
-	// Saturated round 4: 16 proposed, 16 accepted -> capped at MaxAdaptiveDraft (16)
 	d.RecordVerificationResult(16, 16)
 	if d.ConsecutiveHits != 4 || d.ConsecutiveSaturatedRounds != 4 {
 		t.Fatalf("after round 4, ConsecutiveHits = %d, want 4", d.ConsecutiveHits)
@@ -548,7 +515,6 @@ func TestNgramDrafterAdaptiveBlockExpansion(t *testing.T) {
 		t.Fatalf("after round 4 capped, EffectiveDraftLen = %d, want 16", eff)
 	}
 
-	// Verify Draft() actually proposes up to 16 tokens when context allows
 	history := make([]int, 0, 50)
 	history = append(history, 1, 2, 3)
 	for i := 100; i < 120; i++ {
@@ -577,7 +543,6 @@ func TestNgramDrafterAdaptiveContractionUponRejection(t *testing.T) {
 		MaxAdaptiveDraft:  16,
 	}
 
-	// Expand to 16
 	d.RecordVerificationResult(4, 4)
 	d.RecordVerificationResult(8, 8)
 	d.RecordVerificationResult(12, 12)
@@ -585,7 +550,6 @@ func TestNgramDrafterAdaptiveContractionUponRejection(t *testing.T) {
 		t.Fatalf("EffectiveDraftLen before rejection = %d, want 16", eff)
 	}
 
-	// Case 1: Partial acceptance (short match): 10 accepted out of 16 -> resets to baseline 4
 	d.RecordVerificationResult(10, 16)
 	if d.ConsecutiveHits != 0 || d.ConsecutiveSaturatedRounds != 0 {
 		t.Fatalf("after partial match, ConsecutiveHits = %d, want 0", d.ConsecutiveHits)
@@ -594,13 +558,11 @@ func TestNgramDrafterAdaptiveContractionUponRejection(t *testing.T) {
 		t.Fatalf("after partial match, EffectiveDraftLen = %d, want baseline 4", eff)
 	}
 
-	// Expand again to 8
 	d.RecordVerificationResult(4, 4)
 	if eff := d.EffectiveDraftLen(); eff != 8 {
 		t.Fatalf("EffectiveDraftLen = %d, want 8", eff)
 	}
 
-	// Case 2: Zero acceptance: 0 accepted out of 8 -> resets to baseline 4
 	d.RecordVerificationResult(0, 8)
 	if d.ConsecutiveHits != 0 || d.ConsecutiveSaturatedRounds != 0 {
 		t.Fatalf("after zero acceptance, ConsecutiveHits = %d, want 0", d.ConsecutiveHits)
@@ -609,7 +571,6 @@ func TestNgramDrafterAdaptiveContractionUponRejection(t *testing.T) {
 		t.Fatalf("after zero acceptance, EffectiveDraftLen = %d, want baseline 4", eff)
 	}
 
-	// Case 3: Draft proposed with baseline
 	history := make([]int, 0, 50)
 	history = append(history, 1, 2, 3)
 	for i := 100; i < 120; i++ {
@@ -624,9 +585,6 @@ func TestNgramDrafterAdaptiveContractionUponRejection(t *testing.T) {
 }
 
 func TestNgramHybridDraftFillsWindowFromModelDrafter(t *testing.T) {
-	// Suffix [1,2,3] earlier occurred at index 0, followed by [4,5,1,2,3] — five
-	// tokens, so with a six-wide window the n-gram match leaves one slot for the
-	// model drafter.
 	history := []int{1, 2, 3, 4, 5, 1, 2, 3}
 	d := NgramDrafter{Enabled: true, MinMatch: 3, MaxMatch: 3, MaxDraft: 6}
 	got := d.HybridDraft(history, func() []int { return []int{77, 88, 99} })
@@ -703,8 +661,6 @@ func TestSpecDecodeGreedyWithNgramHybridMatchesPlainGreedy(t *testing.T) {
 
 	ngram := NgramDrafter{Enabled: true, MinMatch: 3, MaxMatch: 3, MaxDraft: 4}
 	k := 4
-	// Stateless model-drafter continuation: a fresh session per round keeps the
-	// closure free of KV rollback while still running a real second drafter.
 	proposeCalls := 0
 	propose := func(committed []int) []int {
 		proposeCalls++
@@ -732,8 +688,6 @@ func TestSpecDecodeGreedyWithNgramHybridMatchesPlainGreedy(t *testing.T) {
 	if run.DraftedTokens == 0 {
 		t.Fatal("hybrid proposed no tokens; verify path was not exercised")
 	}
-	// Round one's committed history is the prompt, whose n-gram match saturates the
-	// four-wide window, so the lazy seam must have skipped the model drafter there.
 	if proposeCalls >= run.Rounds {
 		t.Fatalf("model drafter ran %d of %d rounds; expected a saturated round to skip it", proposeCalls, run.Rounds)
 	}
@@ -749,7 +703,6 @@ func TestNgramDrafterAdaptiveDisabled(t *testing.T) {
 		MaxAdaptiveDraft:  16,
 	}
 
-	// When adaptive expansion is disabled, EffectiveDraftLen stays at baseline
 	if eff := d.EffectiveDraftLen(); eff != 4 {
 		t.Fatalf("EffectiveDraftLen = %d, want 4", eff)
 	}

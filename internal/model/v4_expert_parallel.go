@@ -14,16 +14,12 @@ const (
 	v4ExpertRankEnv  = "FAK_V4_EXPERT_RANK"
 )
 
-// V4ExpertPlacement deterministically partitions the pinned V4 routed-expert
-// namespace into contiguous, equally-sized rank-local ranges.
 type V4ExpertPlacement struct {
 	WorldSize int `json:"world_size"`
 	Rank      int `json:"rank"`
 	Experts   int `json:"experts"`
 }
 
-// V4ExpertDispatch retains a route's original composition position and weight
-// while naming the rank that owns its expert payload.
 type V4ExpertDispatch struct {
 	Rank     int     `json:"rank"`
 	Position int     `json:"position"`

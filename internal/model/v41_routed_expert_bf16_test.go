@@ -9,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Independent scalar graph oracle. The route weight is multiplied in F32
-// before BF16 down-input publication, never after down projection.
 func v41RoutedExpertBF16Oracle(w1, w3, w2, input []float32, I, H int, limit, weight float32) []float32 {
 	x := make([]float32, len(input))
 	for i, v := range input {
@@ -213,8 +211,6 @@ func TestV41RoutedSelectedFailures(t *testing.T) {
 	}
 }
 
-// Read returns shared borrowed storage and Free poisons it. Both full device
-// bindings must own their publications before another Read/Free occurs.
 type v41RoutedBorrowedBackend struct {
 	*v41HalSeamBackend
 	scratch []float32
@@ -372,8 +368,6 @@ func TestV41FullRoutedGroupedHostMaterializesOnce(t *testing.T) {
 	if v41Retentions() != 0 || len(scratch.layerExperts) != 0 {
 		t.Fatal("grouped host retained expert triples")
 	}
-	// Independent source-order arithmetic uses separately faulted immutable weights
-	// after taking the read-count receipt above; no production activation is called.
 	for token := range inputs {
 		want := make([]float32, cfg.HiddenSize)
 		for expert := 0; expert < 2; expert++ {
@@ -454,8 +448,6 @@ func TestV41RoutedWeightScratchOwnership(t *testing.T) {
 	}
 	copy(fused, before)
 
-	// The pre-reuse handled-gate/down path retained a separate weighted row.
-	// Keep that exact successful ownership sequence as the allocation control.
 	legacy := func() ([]float32, error) {
 		x, err := v41RoutedBF16Publish(0, "gate/up", input, 1, nil)
 		if err != nil {
@@ -495,8 +487,6 @@ func TestV41RoutedWeightScratchOwnership(t *testing.T) {
 		t.Fatalf("separate weighted-row control=%g allocations, reused scratch=%g; want at least one fewer", old, current)
 	}
 
-	// A late invalid element must still refuse before down, and cannot expose
-	// partially weighted scratch through the callback's original storage.
 	for _, bad := range []float32{math.Float32frombits(0x7fc00001), float32(math.Inf(1))} {
 		fused[width-1] = bad
 		calls := downCalls

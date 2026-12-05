@@ -23,11 +23,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/computebuild"
 )
 
-// This reviewed execution record binds the test binary to the ordinary archive
-// and canonical verifier result for the same source. The canonical production
-// binary is distinct from this test binary. Neither this record nor file hashing
-// attests to bytes loaded before process startup; the external execution review
-// must enforce immutable artifacts and the recorded build/link commands.
 type v41AttentionBF16PhysicalRecord struct {
 	Schema              string   `json:"schema"`
 	Revision            string   `json:"source_revision"`
@@ -88,7 +83,6 @@ func v41AttentionBF16PhysicalProvenance(t *testing.T) {
 		t.Fatal(e)
 	}
 	registryHash := sha256.Sum256(registryBytes)
-	// Bind the census this source's builder stamps, not a frozen successor that later modules retire.
 	if !slices.Contains(stems, "v41_bf16_checked") {
 		t.Fatal("current registry policy lacks checked attention BF16 publication")
 	}
@@ -125,8 +119,6 @@ func v41AttentionBF16PhysicalProvenance(t *testing.T) {
 			t.Fatalf("reviewed %s bytes changed", kind)
 		}
 	}
-	// Read only the stable CLI projection, not a second receipt verifier. The
-	// external pinned record must bind the actual canonical verification command.
 	verified, e := os.ReadFile(record.Files["canonical_verification"].Path)
 	if e != nil {
 		t.Fatal(e)
@@ -168,7 +160,6 @@ type v41AttentionBF16PhysicalObserver struct {
 
 func (w *v41AttentionBF16PhysicalObserver) snapshot() compute.BackendExecutionSnapshot {
 	w.t.Helper()
-	// Free parks rows in the backend reuse pool; drain it so live bytes count owned allocations only.
 	if pool, ok := w.backend.(interface{ Trim() }); ok {
 		pool.Trim()
 	}
@@ -236,8 +227,6 @@ func (w *v41AttentionBF16PhysicalObserver) normalization(s *Session, run v41Atte
 			w.t.Fatal(e)
 		}
 		c := d.Counters
-		// Gain residency can survive a same-model restored Session. Count the real
-		// one/two uploads without treating an empty session memo as a cold allocation.
 		if c.ComputeDispatches != 1 || c.H2DCount < 1 || c.H2DCount > 2 || c.H2DBytes != uint64(4*len(row))*c.H2DCount || c.D2HCount != 1 || c.D2HBytes != uint64(4*len(row)) || c.Fallbacks != 0 || len(result) != len(row) {
 			w.t.Fatal("unchanged RMSNorm physical dispatch/transfer contract", c)
 		}
@@ -267,10 +256,6 @@ func v41AttentionBF16PhysicalIsolate(st *v41ForwardState) {
 	st.setAttentionBF16(publish)
 }
 
-// Exact H5120 publication and small real Session routes are separate controls.
-// This source requires an actual selected ordinary device run; a skipped or
-// compile-only result cannot qualify the operation or remove any inventory row.
-// It does not claim checkpoint parity, whole-model device execution or speed.
 // fak-test:runtime integration est=30s lane=optin
 func TestV41AttentionBF16Vulkan(t *testing.T) {
 	if os.Getenv("FAK_VULKAN_REQUIRE_DEVICE") != "1" || os.Getenv("FAK_VULKAN_EXPECT_DEVICE") == "" || os.Getenv("FAK_VULKAN_DISPATCH_PROFILE") != "1" {

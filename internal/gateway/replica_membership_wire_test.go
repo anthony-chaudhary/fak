@@ -10,10 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// fleetWireReplica is a local Planner fake: it echoes its own name back as the
-// completion content so a test can tally which replica served each Complete. It
-// deliberately does NOT expose ProbeReachability, so *fleetWireReplica satisfies
-// agent.Planner alone and newReplicaHealthProbe must fail it closed.
 type fleetWireReplica struct {
 	name string
 
@@ -36,8 +32,6 @@ func (p *fleetWireReplica) count() int {
 	return p.completeN
 }
 
-// fleetWireProbeReplica is a fleetWireReplica that ALSO exposes the readiness
-// surface newReplicaHealthProbe looks for, so it can be scripted healthy/unhealthy.
 type fleetWireProbeReplica struct {
 	fleetWireReplica
 
@@ -70,9 +64,6 @@ func (p *fleetWireProbeReplica) probes() int {
 	return p.probeCalls
 }
 
-// fleetWireTally runs n Completes with DISTINCT request identities (a distinct
-// leading message keys a distinct rendezvous slot) and tallies which replica
-// served each. Keyed placement is counter-free, so distinct requests spread.
 func fleetWireTally(t *testing.T, router *ReplicaDispatch, n int) map[string]int {
 	t.Helper()
 	got := make(map[string]int)
@@ -87,10 +78,6 @@ func fleetWireTally(t *testing.T, router *ReplicaDispatch, n int) map[string]int
 	return got
 }
 
-// TestReplicaMembershipWireUnhealthyReplicaDropsFromRotation is the acceptance test:
-// with a live membership attached, a two-replica router spreads traffic across both
-// while healthy, then sends EVERY subsequent request to the survivor once peer B
-// crosses to unhealthy — and records which planner served each call.
 func TestReplicaMembershipWireUnhealthyReplicaDropsFromRotation(t *testing.T) {
 	a := &fleetWireReplica{name: "ra"}
 	b := &fleetWireReplica{name: "rb"}
@@ -140,8 +127,6 @@ func TestReplicaMembershipWireUnhealthyReplicaDropsFromRotation(t *testing.T) {
 	}
 }
 
-// TestReplicaMembershipWireDrainExcludesReplica pins the drain arm: draining B (idle,
-// healthy) drops it from rotation and A carries every call.
 func TestReplicaMembershipWireDrainExcludesReplica(t *testing.T) {
 	a := &fleetWireReplica{name: "ra"}
 	b := &fleetWireReplica{name: "rb"}
@@ -174,10 +159,6 @@ func TestReplicaMembershipWireDrainExcludesReplica(t *testing.T) {
 	}
 }
 
-// TestReplicaMembershipWireAllUnhealthyVerdict asserts that an all-unhealthy fleet
-// fails open (the request is still served), while a fleet with no placeable worker
-// at all (every replica draining) yields ErrNoHealthyWorker — a typed verdict, never
-// a silent drop or a nil completion.
 func TestReplicaMembershipWireAllUnhealthyVerdict(t *testing.T) {
 	a := &fleetWireReplica{name: "ra"}
 	b := &fleetWireReplica{name: "rb"}
@@ -225,9 +206,6 @@ func TestReplicaMembershipWireAllUnhealthyVerdict(t *testing.T) {
 	}
 }
 
-// TestReplicaMembershipWireOptOutStaysBlind pins the opt-in contract: a router with
-// no membership (or WithMembership(nil)) keeps the blind round-robin over BOTH
-// replicas regardless of any fleet state.
 func TestReplicaMembershipWireOptOutStaysBlind(t *testing.T) {
 	a := &fleetWireReplica{name: "ra"}
 	b := &fleetWireReplica{name: "rb"}
@@ -242,16 +220,12 @@ func TestReplicaMembershipWireOptOutStaysBlind(t *testing.T) {
 		t.Fatalf("no-membership policy-free spread = %v, want both replicas over 4 distinct requests", got)
 	}
 
-	// Explicit nil restores the same policy-free keyed placement.
 	router.WithMembership(nil)
 	if got := fleetWireTally(t, router, 4); got["ra"]+got["rb"] != 4 || got["ra"] == 0 || got["rb"] == 0 {
 		t.Fatalf("WithMembership(nil) policy-free spread = %v, want both replicas over 4 distinct requests", got)
 	}
 }
 
-// TestReplicaMembershipWireSingleUpstreamBuildsNoFleet is the reachability guard: a
-// single base URL must yield a planner whose replicaDispatchOf is nil — proving the
-// single-upstream path builds no membership at all.
 func TestReplicaMembershipWireSingleUpstreamBuildsNoFleet(t *testing.T) {
 	planner, err := newProxyPlanner(Config{Provider: "openai", APIKey: "k"}, "m", []string{"http://127.0.0.1:1/v1"})
 	if err != nil {
@@ -272,10 +246,6 @@ func plannerFleetMembership(p agent.Planner) *FleetMembership {
 	return nil
 }
 
-// TestReplicaMembershipWireBuildRegistersReplicaIDs is the production-wiring
-// reachability check: buildReplicaMembership over two hand-built replicas must
-// register exactly two workers whose IDs EQUAL the replica Names, and a router armed
-// with the returned membership must honor a scripted unhealthy flip.
 func TestReplicaMembershipWireBuildRegistersReplicaIDs(t *testing.T) {
 	a := &fleetWireProbeReplica{fleetWireReplica: fleetWireReplica{name: "ra"}}
 	b := &fleetWireProbeReplica{fleetWireReplica: fleetWireReplica{name: "rb"}}
@@ -313,9 +283,6 @@ func TestReplicaMembershipWireBuildRegistersReplicaIDs(t *testing.T) {
 	}
 
 	b.setProbeErr(errors.New("upstream refused"))
-	// buildReplicaMembership installs the membership with a Probe only, so the
-	// hysteresis defaults apply: UnhealthyAfter=2 means ONE failed beat must not
-	// evict a healthy worker. Two consecutive failures cross B to unhealthy.
 	fm.ProbeOnce(context.Background())
 	if got := fleetWireTally(t, router, 16); got["rb"] == 0 {
 		t.Fatalf("a single failed beat flapped replica B out of rotation: %v", got)
@@ -330,9 +297,6 @@ func TestReplicaMembershipWireBuildRegistersReplicaIDs(t *testing.T) {
 	}
 }
 
-// TestReplicaMembershipWireProbeFailsClosedWithoutReachability pins the fail-closed
-// probe edge: a replica whose planner does NOT implement ProbeReachability is never
-// admitted, while a replica that does is admitted when the probe succeeds.
 func TestReplicaMembershipWireProbeFailsClosedWithoutReachability(t *testing.T) {
 	noProbe := &fleetWireReplica{name: "no-probe"}
 	prober := &fleetWireProbeReplica{fleetWireReplica: fleetWireReplica{name: "prober"}}
@@ -360,7 +324,6 @@ func TestReplicaMembershipWireProbeFailsClosedWithoutReachability(t *testing.T) 
 		t.Fatalf("worker with a successful ProbeReachability was NOT admitted: %v", admissible)
 	}
 
-	// Flip the prober unhealthy: the probe must now fail it too.
 	prober.setProbeErr(errors.New("503"))
 	fm.ProbeOnce(context.Background())
 	for _, spec := range fm.Admissible() {

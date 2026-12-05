@@ -19,7 +19,6 @@ func TestLazyQ4KAdmission(t *testing.T) {
 		reason   string
 		expected string
 	}{
-		// GGUF [128,2] has one complete total block, but neither model row is valid.
 		{"unaligned_row", []int{2, 128}, 144, "multiple of 256", "unavailable"},
 		{"zero_rows", []int{0, 256}, 0, "positive", "unavailable"},
 		{"negative_rows", []int{-1, 256}, -144, "positive", "unavailable"},
@@ -28,7 +27,6 @@ func TestLazyQ4KAdmission(t *testing.T) {
 		{"short", []int{1, 256}, 143, "mismatch", "144"},
 		{"long", []int{1, 256}, 145, "mismatch", "144"},
 		{"negative_bytes", []int{1, 256}, -1, "mismatch", "144"},
-		// The old multiplication wrapped to -144 and accepted this descriptor.
 		{"byte_overflow", []int{maxInt, 256}, -144, "overflows int", "unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -39,8 +37,6 @@ func TestLazyQ4KAdmission(t *testing.T) {
 				}
 			}()
 			err := b.AddLazyQ4K(name, tc.shape, LazyQ4KRange{Bytes: tc.bytes})
-			// Keep the same regression compilable on the unfixed parent, where the
-			// new exported error type does not exist yet.
 			if fmt.Sprintf("%T", err) != "*model.LazyQ4KPayloadError" {
 				t.Fatalf("error = %T %v; want *model.LazyQ4KPayloadError", err, err)
 			}

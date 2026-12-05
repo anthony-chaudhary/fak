@@ -19,14 +19,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/vdso"
 )
 
-// fastPathLookupReceipt probes the registered vDSO fast paths (the same
-// abi.FastPaths() registry kernel.Submit consults) for a fresh cached answer,
-// returning the first hit. It is the served-turn analogue of the kernel's
-// fast-path loop — Lookup-only, so a miss executes nothing — and respects
-// whichever vDSO instance the gateway wired. The returned receipt retains real
-// vDSO provenance from the same lookup that supplies the response (the caller
-// checks receipt.Matches(res)); consumers still enforce freshness and result
-// gates.
 func fastPathLookupReceipt(ctx context.Context, c *abi.ToolCall) (*abi.Result, bool, *vdso.LookupReceipt) {
 	ctx, receipt := vdso.WithLookupReceipt(ctx)
 	for _, fp := range abi.FastPaths() {
@@ -39,15 +31,6 @@ func fastPathLookupReceipt(ctx context.Context, c *abi.ToolCall) (*abi.Result, b
 
 const ReasonLoopBodyUnwitnessed = "LOOP_DONE_UNWITNESSED"
 
-// toolCallDropRefusal renders a dropped-but-typed tool call as a typed gateway
-// refusal. When Completion.ToolCallsDroppedReason names a closed abi.ReasonCode,
-// the refusal carries that token as the error `code` (so a client can branch on
-// the closed vocabulary rather than parse prose) and a message naming the reason.
-// It reports typed=false for ReasonNone — the generic unparseable-upstream-format
-// case, whose historical opaque message is preserved. This is the #2088 fix: an
-// empty-`properties` forced tool schema used to surface as an opaque 502 because
-// the runtime could not synthesize the forced call; it now surfaces as a typed
-// MALFORMED refusal.
 func toolCallDropRefusal(comp *agent.Completion) (msg, code string, typed bool) {
 	if comp == nil || comp.ToolCallsDroppedReason == abi.ReasonNone {
 		return "", "", false
@@ -63,8 +46,6 @@ func toolCallDropRefusal(comp *agent.Completion) (msg, code string, typed bool) 
 	return "upstream tool-call format not recognized; refusing to skip adjudication (typed refusal: " + name + " — the model's tool call could not be formed into an adjudicable call)", name, true
 }
 
-// toolCallDropReasonName is the log-only companion to toolCallDropRefusal: the
-// closed reason name, or NONE when unspecified.
 func toolCallDropReasonName(comp *agent.Completion) string {
 	if comp == nil {
 		return abi.ReasonName(abi.ReasonNone)
@@ -72,49 +53,14 @@ func toolCallDropReasonName(comp *agent.Completion) string {
 	return abi.ReasonName(comp.ToolCallsDroppedReason)
 }
 
-// ReasonLivelockFuse is the refusal reason stamped when the livelock hard fuse
-// converts a repeated admitted call into a denial. It is RETRYABLE per-tool feedback
-// (the model can make progress by changing approach), never a deny-all session stop.
 const ReasonLivelockFuse = "LIVELOCK_FUSE"
 
-// ReasonSubagentDepthExceeded is the refusal reason stamped when a spawn-shaped tool
-// is proposed by a session whose child would exceed policy.SubagentDepthRule (#12631).
-// It is RETRYABLE per-tool feedback: the model can decompose the work instead of
-// recursing, and the refusal never reaches the wire (Admitted:false => dropped).
 const ReasonSubagentDepthExceeded = "SUBAGENT_DEPTH_EXCEEDED"
 
-// ReasonRestoreAffordanceUnadvertised is the wire-affordance gate's (#2498) decline
-// reason: the active client wire declares tools but carries no restore tool def, so
-// the restore call cannot be executed on this wire. RETRYABLE per-tool feedback —
-// the model can re-address the affordance correctly (or drop the call) next turn.
 const ReasonRestoreAffordanceUnadvertised = "RESTORE_AFFORDANCE_UNADVERTISED"
 
-// ReasonRestoreAdjudicateError is the explicit-deny gate's fail-closed refusal: an
-// adjudicate error on a restore call while an operator rule is configured. A
-// configured rule the gateway cannot evaluate must not be read as "no deny", so the
-// restore is refused with this typed reason rather than served.
 const ReasonRestoreAdjudicateError = "RESTORE_ADJUDICATE_ERROR"
 
-// adjudicateProposedServed is the served-turn vDSO fast path (issue: vDSO live in
-// the hot path). It is adjudicateProposed plus a vDSO Lookup probe FIRST for every
-// read-only-shaped proposed call: on a fresh cache hit the answer is served LOCALLY
-// (no engine round-trip, no client re-execution) and folded into servedText, and the
-// call is dropped from kept. On a miss it is byte-identical to adjudicateProposed —
-// the call falls through to the normal adjudicate -> k.Decide -> return-to-client path.
-//
-// Why a direct vdso.Default.Lookup and not k.Syscall: Submit would dispatch to an
-// engine (which the proxy does not own for a client's arbitrary tools), store a
-// pending call, and bump the kernel VDSOHits counter. We want ONLY the fast-path
-// probe: Lookup executes nothing on a miss (vdso.go) and a hit equals a fresh call
-// (world-versioned + integrity-gated). Served bytes are screened through
-// ctxmmu.ScreenBytes before folding, so a poisoned cache entry can never enter the
-// model-visible transcript as prose.
-//
-// The three result buckets are DISJOINT: a call is in exactly one of kept (survives
-// to the wire as tool_use), dropped (denied), or servedHits (answered inline). A
-// served hit is NOT a surviving tool call, so the caller's stop-reason logic (keyed
-// on len(kept)) collapses a fully-served turn to end_turn/stop correctly, and the
-// deny-all guard must exclude servedHits (a served turn is a SUCCESS, not a deny).
 func (s *Server) tryServeInlineRestore(ctx context.Context, tc, probeTC agent.ToolCall, idx int, argsDigest, reqTrace string, verdicts servedVerdicts) (servedLine string, adj *ToolAdjudication, hit, drop bool) {
 	tool := tc.Function.Name
 	if !isRestoreTool(tool) {
@@ -322,31 +268,17 @@ func (s *Server) adjudicateProposedServed(ctx context.Context, calls []agent.Too
 	return kept, adjs, dropped, servedText, servedHits
 }
 
-// admitServedHit folds this server's current adjudicator chain over a call a
-// cache seam is about to answer inline: cached bytes were admitted under some
-// earlier policy or another server's chain, so they prove nothing about this
-// call now. Plain ALLOW serves, and transparent dispatch-shape redirects
-// (monitor/*_to_fak_*, emitted only after the floor already allowed the call)
-// also serve because no backend engine dispatch occurs on a local hit. A refusal
-// is returned for the caller to record as dropped; any other TRANSFORM (secret
-// redaction, command sidestep) or build error returns (false, nil) so the call
-// takes the ordinary adjudicateProposed path, which owns repaired arguments and
-// MALFORMED handling.
 func (s *Server) admitServedHit(ctx context.Context, tc agent.ToolCall, origin int, argsDigest, reqTrace string, verdicts servedVerdicts) (bool, *ToolAdjudication) {
 	if s.k == nil {
 		return false, nil
 	}
 	tool := advertisedClientToolName(ctx, tc.Function.Name)
 	policyArgs := clientToolPolicyArguments(tool, tc.Function.Arguments)
-	// The probe takes its own sequence number and hands it to the adjudicator. A
-	// fall-through that reuses this verdict records that same number (#3947).
 	seq := s.nextOriginSeq()
 	wv, repaired, from, gen, err := s.adjudicateWithSeqGen(ctx, tool, policyArgs, false, "", reqTrace, seq)
 	if err != nil {
 		return false, nil
 	}
-	// Remember the verdict this probe paid for, keyed by this call's position. A
-	// non-serving TRANSFORM falls through to adjudicateProposed, which must reuse it.
 	verdicts.remember(origin, servedVerdict{tool: tool, policyArgs: policyArgs, wv: wv, repaired: repaired, seq: seq, from: from, gen: gen})
 	switch wv.Kind {
 	case "ALLOW":
@@ -361,17 +293,6 @@ func (s *Server) admitServedHit(ctx context.Context, tc agent.ToolCall, origin i
 	}
 }
 
-// restoreExplicitDeny returns a refusal when an explicit operator Deny (POLICY_BLOCK)
-// binds a fak_context_restore call that would otherwise be served inline. Any other
-// verdict, including the default-posture DEFAULT_DENY, returns nil so the restore
-// serve proceeds as before. An adjudication error fails CLOSED when an adjudicator
-// is configured: the error may hide an operator Deny, so the restore is refused with
-// ReasonRestoreAdjudicateError. With no adjudicator registered there is no rule to
-// bind and the restore keeps serving.
-//
-// The verdict is remembered in verdicts (#3949): when the inline serve fails and the
-// call falls through to adjudicateProposed, that path reuses this verdict instead of
-// adjudicating the same call a second time.
 func (s *Server) restoreExplicitDeny(ctx context.Context, tc agent.ToolCall, origin int, argsDigest, reqTrace string, verdicts servedVerdicts) *ToolAdjudication {
 	if s.k == nil {
 		return nil
@@ -394,8 +315,6 @@ func (s *Server) restoreExplicitDeny(ctx context.Context, tc agent.ToolCall, ori
 	return &ToolAdjudication{ToolCallID: tc.ID, Tool: tool, ArgsDigest: argsDigest, Admitted: false, Verdict: wv}
 }
 
-// isDispatchRedirectTransform reports whether a TRANSFORM verdict is solely a
-// host->fak_* dispatch redirect emitted after the floor already allowed the call.
 func isDispatchRedirectTransform(wv WireVerdict) bool {
 	by := wv.By
 	if kby := wv.Detail["kernel_by"]; kby != "" {
@@ -413,21 +332,12 @@ func isDispatchRedirectTransform(wv WireVerdict) bool {
 	}
 }
 
-// fakFreshMarker is the reserved arg key the served-cache line tells the model to set
-// to force a fresh read. It is namespaced under "_fak_" so it cannot collide with a real
-// tool argument (no real tool defines a leading-underscore _fak_-prefixed param).
 const (
 	fakFreshMarker     = "_fak_fresh"
 	fakMaxAgeMSMarker  = "_fak_max_age_ms"
 	fakReuseOnlyMarker = "_fak_reuse_only"
 )
 
-// servedToolLine renders one vDSO-served tool result as an assistant-text line — the
-// only wire-valid surface for a locally-served answer (a tool_result block is a
-// user-turn block, illegal in an assistant response). The model's next turn reads it
-// as the assistant's own statement of the tool's result. When the hit carries an age
-// (tier-2 only), the line names how stale the read is AND how to force a fresh one, so
-// the model can decide for itself whether the cached value is good enough.
 func servedToolLine(tool string, body []byte, meta map[string]string) string {
 	suffix := "served from cache"
 	if age, ok := cacheAgeLabel(meta); ok {
@@ -436,9 +346,6 @@ func servedToolLine(tool string, body []byte, meta map[string]string) string {
 	return "[fak] " + tool + " (" + suffix + "): " + strings.TrimSpace(string(body))
 }
 
-// cacheAgeLabel turns a tier-2 hit's age_ms into a coarse human/model label ("3m", "45s").
-// ok=false when no age_ms is present (tier-1 pure / tier-3 static hits, or a non-vdso
-// caller), so the line renders WITHOUT an age clause — byte-identical to the pre-age text.
 func cacheAgeLabel(meta map[string]string) (string, bool) {
 	if meta == nil {
 		return "", false
@@ -458,11 +365,6 @@ func cacheAgeLabel(meta map[string]string) (string, bool) {
 	}
 }
 
-// SetToolMaxAge sets the operator's served-read freshness ceiling for one tool (#1349):
-// a vDSO tier-2 hit older than d is declined inline and runs fresh (see
-// servedHitOverMaxAge). A zero/negative d removes the ceiling. It is a wiring-time seam
-// (the same inject-after-New posture as the other host-set knobs) — set it before Serve
-// accepts turns; the served path reads maxAgeByTool without a lock.
 func (s *Server) SetToolMaxAge(tool string, d time.Duration) {
 	if s == nil || tool == "" {
 		return
@@ -477,13 +379,6 @@ func (s *Server) SetToolMaxAge(tool string, d time.Duration) {
 	s.maxAgeByTool[tool] = d
 }
 
-// servedHitOverMaxAge reports whether a tier-2 served hit for tool exceeds the tool's
-// configured max-age ceiling (#1349) — the deterministic gate adjudicateProposedServed
-// uses to decline an over-age inline serve. It is fail-open by construction: no config
-// for the tool, a non-positive ceiling, or a hit that carries no age (tier-1 pure /
-// tier-3 static, which recompute every hit and so have no staleness) all return false,
-// leaving the served path byte-identical to today. Only a tool WITH a positive ceiling
-// AND a hit whose age_ms strictly exceeds it declines the serve.
 func (s *Server) servedHitOverMaxAge(tool string, meta map[string]string) bool {
 	if s == nil || len(s.maxAgeByTool) == 0 {
 		return false
@@ -499,10 +394,6 @@ func (s *Server) servedHitOverMaxAge(tool string, meta map[string]string) bool {
 	return time.Duration(ms)*time.Millisecond > max
 }
 
-// callRequestsFresh reports whether the proposed call's JSON args set _fak_fresh truthy —
-// the model's signal to bypass the served-inline cache and run the tool for real. A
-// non-JSON or unparseable args blob is treated as NO marker (today's behavior), so a model
-// that ignores the affordance gets exactly today's served-inline path.
 func callRequestsFresh(args string) bool {
 	if !strings.Contains(args, fakFreshMarker) {
 		return false // fast reject: no substring, no parse
@@ -519,10 +410,6 @@ func callRequestsFresh(args string) bool {
 	return json.Unmarshal(raw, &b) == nil && b
 }
 
-// parseModelCacheControl parses the reserved _fak_* cache-control directives from a
-// proposed tool call's JSON arguments, returning the parsed directives and strippedArgs
-// (with _fak_max_age_ms and _fak_reuse_only removed when present; _fak_fresh is
-// preserved for existing caller compatibility).
 func parseModelCacheControl(args string) (forceFresh bool, maxAgeMS int64, hasMaxAge bool, reuseOnly bool, strippedArgs string) {
 	if !strings.Contains(args, fakFreshMarker) && !strings.Contains(args, fakMaxAgeMSMarker) && !strings.Contains(args, fakReuseOnlyMarker) {
 		return false, 0, false, false, args
@@ -566,9 +453,6 @@ func parseModelCacheControl(args string) (forceFresh bool, maxAgeMS int64, hasMa
 	return forceFresh, maxAgeMS, hasMaxAge, reuseOnly, strippedArgs
 }
 
-// hitExceedsModelMaxAge reports whether a served cache hit's age_ms strictly exceeds the
-// model-requested maxAgeMS bound. Hits without a valid non-negative age_ms (e.g.
-// digest-verified immutable reads) pass unless maxAgeMS == 0 already forced fresh.
 func hitExceedsModelMaxAge(meta map[string]string, maxAgeMS int64, hasMaxAge bool) bool {
 	if !hasMaxAge || meta == nil {
 		return false
@@ -580,9 +464,6 @@ func hitExceedsModelMaxAge(meta map[string]string, maxAgeMS int64, hasMaxAge boo
 	return ms > maxAgeMS
 }
 
-// livelockObservationOf builds the livelock observation for one adjudicated tool
-// call — the identical field-fill the admitted and failed observation paths both
-// record.
 func livelockObservationOf(trace string, a ToolAdjudication) guardrsi.LivelockObservation {
 	return guardrsi.LivelockObservation{
 		TraceID:     trace,
@@ -594,12 +475,6 @@ func livelockObservationOf(trace string, a ToolAdjudication) guardrsi.LivelockOb
 	}
 }
 
-// reusableCapabilityDiscovery reports the exact tool identities through
-// which fak's MCP capabilities operation reaches adjudication. That operation is
-// side-effect-free and its MCP implementation bounds successful-result reuse, so
-// applying the generic call-level livelock advisory as well only spams the model.
-// Exact identities are intentional: another discovery tool, another MCP server,
-// or any stateful call keeps the generic detector.
 func reusableCapabilityDiscovery(a ToolAdjudication) bool {
 	if !a.Admitted || a.Verdict.Kind != "ALLOW" {
 		return false
@@ -609,21 +484,6 @@ func reusableCapabilityDiscovery(a ToolAdjudication) bool {
 		a.Tool == "mcp__fak_guard__fak_capabilities"
 }
 
-// annotateToolLivelock attaches the livelock envelope to each repeated adjudication
-// and, when an admitted call's envelope has armed the hard Fuse, converts that call
-// into a retryable DENY in place. It returns the set of tool-call IDs it fused so the
-// caller can drop them from the kept slice (they were admitted before the fuse ran).
-//
-// KNOWN BOUND (ticket #2498 DoD): the livelock/advisory path observes only calls the
-// guard adjudicated. A client-executed tool (e.g. pi's bash) fails CLIENT-side — the
-// failure surfaces in the client's next tool-result message, never as a guard
-// adjudication — so the fuse cannot fire on it. This is a documented bound,
-// deliberately not fixed here: teaching the fuse about every client-executed tool is
-// out of scope per the ticket's gold-plating boundary. The wire-affordance gate
-// (adjudicateProposedServed, RESTORE_AFFORDANCE_UNADVERTISED) is the fix for the
-// restore-shaped instance of that blindness: it declines the unexecutable restore
-// call at the guard, where the livelock detector CAN see the repeat, instead of
-// letting the model loop on a shell spelling the guard never observes fail.
 func (s *Server) annotateToolLivelock(trace string, adjs []ToolAdjudication) map[string]struct{} {
 	if s == nil || trace == "" {
 		return nil
@@ -642,8 +502,6 @@ func (s *Server) annotateToolLivelock(trace string, adjs []ToolAdjudication) map
 	for i := range adjs {
 		a := adjs[i]
 		if reusableCapabilityDiscovery(a) {
-			// Ignore rather than clear: interleaving a cached discovery call must
-			// not reset a stateful tool's generic livelock run.
 			sawReusableDiscovery = true
 			continue
 		}
@@ -673,21 +531,6 @@ func (s *Server) annotateToolLivelock(trace string, adjs []ToolAdjudication) map
 	for _, h := range hits {
 		env := h.env
 		adjs[h.idx].Livelock = &env
-		// Hard fuse: an ADMITTED call that has repeated identically past the fuse count
-		// has ignored every advisory note. Admitting it again just burns tokens on a loop
-		// the model won't leave on its own, so convert it into a real refusal here. The
-		// refusal is retryable per-tool feedback (not a deny-all session stop): the
-		// existing adjudicationNote machinery renders LIVELOCK_FUSE as "fak refused this
-		// repeated call", which is the structural break the advisory note alone never was.
-		//
-		// Terminal escalation: once the run passes the ABORT count (env.Escalate), even
-		// the retryable fuse has been ignored turn after turn — the model keeps
-		// re-proposing the identical call and the auto-continue burns tokens without end
-		// (worker #2704: an identical Bash call fused at 6, then spun to ~125k tokens
-		// because RETRYABLE feedback is auto-continued). Stamp the refusal TERMINAL so
-		// toolRejectionIsRetryableFeedback returns false and the all-refused turn becomes
-		// a deny-all — the bounded give-up path that actually ends the session. This only
-		// engages far above the fuse, so the advisory + retryable fuse always fire first.
 		switch {
 		case env.Fuse && adjs[h.idx].Admitted:
 			disposition := "RETRYABLE"
@@ -711,11 +554,6 @@ func (s *Server) annotateToolLivelock(trace string, adjs []ToolAdjudication) map
 				fused[id] = struct{}{}
 			}
 		case env.Escalate && !adjs[h.idx].Admitted:
-			// An ALREADY-denied call the model keeps re-proposing past the abort count:
-			// its per-tool refusal is being ignored just like the admitted loop, so lift
-			// its retryable disposition to TERMINAL and let the all-refused turn escalate
-			// to a deny-all stop. (MALFORMED/MISROUTE reasons stay retryable by classifier
-			// design — those are genuinely fixable, not a stuck loop.)
 			adjs[h.idx].Verdict.Disposition = "TERMINAL"
 			adjs[h.idx].Verdict.By = "livelock-abort"
 		}
@@ -755,21 +593,10 @@ func toolRejectionIsRetryableFeedback(v WireVerdict) bool {
 	return strings.EqualFold(strings.TrimSpace(v.Disposition), "RETRYABLE")
 }
 
-// denyAllFingerprint builds a stable identity for a deny-all turn: the sorted, distinct set of
-// (tool, reason) pairs the capability floor hard-refused. Two deny-all turns share a fingerprint
-// iff they refused the SAME tools for the SAME reasons — the "same issue" test the guard Stop
-// hook keys its bounded give-up on (a session that re-proposes the identical refused action turn
-// after turn is genuinely spinning; one hitting a fresh block each turn is exploring and must not
-// be stopped). Order- and args-insensitive by construction, mirroring session.DenyAllBreaker's
-// tool+reason identity. Returns "" when nothing is fingerprintable (no refused call carried a
-// tool name or reason), which the fold treats as fail-open — an unidentifiable turn never
-// accumulates toward a stop.
 func denyAllFingerprint(adjs []ToolAdjudication) string {
 	seen := make(map[string]struct{}, len(adjs))
 	pairs := make([]string, 0, len(adjs))
 	for _, a := range adjs {
-		// A deny-all turn admitted nothing, but guard against a stray admitted entry so the
-		// fingerprint only ever reflects the refusals that define the issue.
 		if a.Admitted || a.Verdict.Kind == "ALLOW" || a.Verdict.Kind == "TRANSFORM" {
 			continue
 		}
@@ -789,10 +616,6 @@ func denyAllFingerprint(adjs []ToolAdjudication) string {
 	return strings.Join(pairs, "\x1e")
 }
 
-// servedVerdict is one adjudication a served-hit probe already ran for a proposed call.
-// policyArgs is the exact policy-argument string it was run on, and seq is the sequence
-// number the adjudicator saw: the memo is only reused when the fall-through call would
-// adjudicate those same arguments, and the fall-through records that same seq.
 type servedVerdict struct {
 	tool       string
 	policyArgs string
@@ -800,22 +623,13 @@ type servedVerdict struct {
 	repaired   string
 	seq        uint64
 	// from and gen bound the adjudication-generation span the probe occupied; see currentAt.
-	from uint64
-	gen  uint64
-	// poisoned marks a position that was remembered more than once in the turn, or
-	// whose verdict was already handed out. Such a verdict is never reused.
+	from     uint64
+	gen      uint64
 	poisoned bool
 }
 
-// servedVerdicts is the per-turn memo of served-hit verdicts, keyed by the call's position
-// in the turn's tool-call slice (#3947). The position is the identity: tool-call ids are
-// model-supplied and may be empty or reused, so an id cannot name a call. A call that was
-// never probed has no entry and is always adjudicated fresh.
 type servedVerdicts map[int]servedVerdict
 
-// remember records the verdict the probe for the call at origin paid for. A second
-// remember on the same position poisons it: the probe ran twice, so neither verdict is
-// handed out and the call is adjudicated fresh.
 func (m servedVerdicts) remember(origin int, v servedVerdict) {
 	if m == nil {
 		return
@@ -827,10 +641,6 @@ func (m servedVerdicts) remember(origin int, v servedVerdict) {
 	m[origin] = v
 }
 
-// take returns the verdict remembered for the call at origin, but only when it was
-// computed for the same tool and the same policy arguments. Every take leaves a poisoned
-// tombstone, so the verdict is handed out at most once and a later remember on the same
-// position is still seen as a repeat.
 func (m servedVerdicts) take(origin int, tool, policyArgs string) (servedVerdict, bool) {
 	v, ok := m[origin]
 	if !ok {
@@ -843,9 +653,6 @@ func (m servedVerdicts) take(origin int, tool, policyArgs string) (servedVerdict
 	return v, true
 }
 
-// noteAdjudicationDone advances the adjudication generation when an adjudication completes
-// and returns the generation it produced. The advance and the capture are one atomic op, so
-// the value returned is exactly the one this completion stamped (#3947).
 func (s *Server) noteAdjudicationDone() uint64 {
 	return atomic.AddUint64(&s.adjudicationGen, 1)
 }
@@ -855,14 +662,6 @@ func (s *Server) adjudicationCount() uint64 {
 	return atomic.LoadUint64(&s.adjudicationGen)
 }
 
-// currentAt reports whether a remembered probe verdict may stand in for a fresh
-// adjudication at generation gen. It is stale once any adjudication has completed since the
-// probe paid for it: a same-turn sibling may have changed stateful kernel rules the probe
-// never saw (#3947). Two checks make that exact. The verdict's gen must still be the current
-// generation, so no sibling completed after the probe. And the probe's span must be exactly
-// its own completion (from+1 == gen): a sibling that completed while the probe was still in
-// flight advances the count between from and gen, and the verdict is not current even
-// though gen still matches. Poisoned verdicts are never current.
 func (v servedVerdict) currentAt(gen uint64) bool {
 	return !v.poisoned && v.gen == gen && v.from+1 == v.gen
 }
@@ -871,17 +670,10 @@ func (s *Server) adjudicateProposed(ctx context.Context, calls []agent.ToolCall,
 	return s.adjudicateProposedMemo(ctx, calls, nil, reqTrace, nil)
 }
 
-// adjudicateProposedMemo is adjudicateProposed with the served-hit verdict memo: a call
-// whose own served-hit probe already produced a verdict on the same policy arguments is
-// not adjudicated a second time (#3947). origin[i] is the position of calls[i] in the
-// turn's original tool-call slice; it is only read when verdicts is non-nil.
 func (s *Server) adjudicateProposedMemo(ctx context.Context, calls []agent.ToolCall, origin []int, reqTrace string, verdicts servedVerdicts) ([]agent.ToolCall, []ToolAdjudication, int) {
 	kept := make([]agent.ToolCall, 0, len(calls))
 	adjs := make([]ToolAdjudication, 0, len(calls))
 	dropped := 0
-	// One clock for the whole turn's admitted-activity stamps (#2627): the calls in a
-	// single adjudicateProposed are effectively simultaneous, so a shared `now` keeps the
-	// agents pane's last_tool/idle deterministic and spares a time.Now() per call.
 	now := time.Now()
 	for i, tc := range calls {
 		originalTool := tc.Function.Name
@@ -898,11 +690,6 @@ func (s *Server) adjudicateProposedMemo(ctx context.Context, calls []agent.ToolC
 		}
 		policyArguments := clientToolPolicyArguments(tool, tc.Function.Arguments)
 		var seq uint64
-		// SUBAGENT DEPTH GATE (#12631): a spawn-shaped call is refused BEFORE any spend
-		// or backend adjudication when the caller's session depth would push the child
-		// past the policy-bound fan-out cap. The refusal is a structured, RETRYABLE
-		// denial — the model can decompose instead of recursing — and Admitted:false
-		// means the call is dropped and never reaches the wire.
 		if wv, refused := s.subagentDepthRefusal(ctx, tool); refused {
 			dropped++
 			adjs = append(adjs, ToolAdjudication{ToolCallID: tc.ID, Tool: tool, ArgsDigest: argsDigest, Admitted: false,
@@ -921,8 +708,6 @@ func (s *Server) adjudicateProposedMemo(ctx context.Context, calls []agent.ToolC
 			}
 		}
 		if reused {
-			// Reuse the probe's verdict together with the seq the adjudicator saw, so the
-			// origin-seq bookkeeping below records the same number as the verdict.
 			wv, repaired, seq = memo.wv, memo.repaired, memo.seq
 		} else {
 			seq = s.nextOriginSeq()
@@ -946,9 +731,6 @@ func (s *Server) adjudicateProposedMemo(ctx context.Context, calls []agent.ToolC
 		case "TRANSFORM":
 			adj.Admitted = true
 			if repaired != "" {
-				// The in-kernel read redirect targets fak_read's schema. Here
-				// execution stays in the client and retains its original tool name,
-				// so restore its path spelling without undoing repaired values.
 				repaired = clientToolArguments(ctx, tool, tc.Function.Arguments, repaired)
 				tc.Function.Arguments = repaired
 				adj.RepairedArguments = json.RawMessage(repaired)
@@ -960,9 +742,6 @@ func (s *Server) adjudicateProposedMemo(ctx context.Context, calls []agent.ToolC
 			dropped++
 		}
 		adjs = append(adjs, adj)
-		// Stamp the agents pane's live-status cell (#2627) for admitted calls only: an
-		// admitted call is what the trace is actually DOING. last_tool takes the last
-		// admitted tool of the turn; spawn_count counts admitted subagent-shaped calls.
 		if adj.Admitted {
 			s.activity.stampProposed(reqTrace, tool, now)
 		}
@@ -970,15 +749,6 @@ func (s *Server) adjudicateProposedMemo(ctx context.Context, calls []agent.ToolC
 	return kept, adjs, dropped
 }
 
-// subagentDepthRefusal decides whether a proposed spawn-shaped call exceeds the
-// policy-bound subagent fan-out cap (#12631) and, if so, returns the structured
-// refusal verdict. Non-spawn tools and calls that pass the cap return (_, false).
-//
-// The rule is nil-safe: an absent policy runtime or an absent subagent_depth block
-// evaluates the nil *policy.SubagentDepthRule, whose AdmitChildOf applies the
-// fail-closed DefaultMaxSubagentDepth — so recursion is bounded even when nothing
-// is declared. The check runs at the adjudication seam, before adjudicateWithSeq,
-// so a refused spawn spends nothing and is never forwarded.
 func (s *Server) subagentDepthRefusal(ctx context.Context, tool string) (WireVerdict, bool) {
 	if !s.subagentSpawnOperation(tool) {
 		return WireVerdict{}, false
@@ -1003,8 +773,6 @@ func (s *Server) subagentDepthRefusal(ctx context.Context, tool string) (WireVer
 	return WireVerdict{}, false
 }
 
-// withTextToolOffer snapshots this call's pre-prune names. It replaces inherited
-// extensions and never consults another request's client-schema context.
 func withTextToolOffer(ctx context.Context, tools []agent.ToolDef) context.Context {
 	counts := make(map[string]int, len(tools))
 	for _, tool := range tools {
@@ -1022,10 +790,6 @@ func withTextToolOffer(ctx context.Context, tools []agent.ToolDef) context.Conte
 	})
 }
 
-// withToolCallParseObserver installs the text-lift observer on the served-turn
-// context so a promoted text-form tool call is counted as a parse outcome
-// rather than only logged. The observer fires once per lift event with the
-// dialect name and the number of calls promoted.
 func (s *Server) withToolCallParseObserver(ctx context.Context) context.Context {
 	m := s.metrics
 	return agent.WithTextToolLiftObserver(ctx, func(dialect string, liftedCalls int) {
@@ -1045,30 +809,12 @@ func withClientToolSchemas(ctx context.Context, tools []agent.ToolDef) context.C
 	return context.WithValue(ctx, clientToolSchemasContextKey{}, tools)
 }
 
-// restoreAffordanceCorrection is the model-actionable line the wire-affordance
-// gate (#2498) serves INSTEAD of the restore banner when the active wire declares
-// tools but no restore tool. It corrects the mis-spelling the pi session looped on:
-// fak_context_restore is a tool call, not a shell command, and the CLI verb does
-// not exist (`unknown verb "context"` is the honest fak-sync behavior and stays).
-// It deliberately carries NO `[fak: restored context` banner prefix and NO handle —
-// a declined restore must never read as a success, and the only id in play is one
-// the model invented. It rides the same served slice as a genuine serve, so
-// applyAdjudicatedTurn folds it into assistant prose unchanged.
 const restoreAffordanceCorrection = "[fak] fak_context_restore is a tool call, not a shell command: " +
 	"this session's tool list does not include it, so the call cannot be executed here. " +
 	"The CLI spelling does not exist either — `fak-sync context restore` fails with unknown verb \"context\". " +
 	"Do not retry the shell form; if a compaction tombstone advertised a restorable id, " +
 	"the affordance is a tool call named fak_context_restore on a wire that offers it."
 
-// wireAdvertisesRestoreTool reports whether the request's declared client tools
-// (the withClientToolSchemas ctx value) contain a restore tool def, and whether
-// the ctx carries a tools list at all. The boolean pair is the gate's whole
-// contract: wired=false (no schemas in ctx — the direct-call/test shape, and every
-// wire that does not ride req.Tools into ctx) means the caller CANNOT know the
-// wire's affordance surface, so the historical serve behavior stands; only
-// wired=true && !advertised (an EXPLICIT tools list lacking a restore def) is
-// positive evidence the wire offers no restore affordance and the call must be
-// declined with a correction instead of served with a fabricated banner.
 func wireAdvertisesRestoreTool(ctx context.Context) (advertised, wired bool) {
 	tools, ok := ctx.Value(clientToolSchemasContextKey{}).([]agent.ToolDef)
 	if !ok || len(tools) == 0 {
@@ -1122,8 +868,6 @@ func clientToolArguments(ctx context.Context, tool, original, repaired string) s
 		}
 		return repaired
 	}
-	// Preserve the pre-schema read repair fallback for clients that do not send
-	// tool definitions. It can restore only a spelling the model itself used.
 	if !strings.EqualFold(tool, "read") {
 		return repaired
 	}
@@ -1146,8 +890,6 @@ func clientToolArguments(ctx context.Context, tool, original, repaired string) s
 	return repaired
 }
 
-// clientReadArguments retains the focused read-repair seam introduced by #12824.
-// The generic adapter delegates all standard coding tools through the same rules.
 func clientReadArguments(ctx context.Context, tool, original, repaired string) string {
 	return clientToolArguments(ctx, tool, original, repaired)
 }
@@ -1263,8 +1005,6 @@ func argumentAliasValue(args map[string]json.RawMessage, aliases []string) (json
 			continue
 		}
 		if count == 0 {
-			// The canonical alias is first. A repair may update it while the
-			// policy-only compatibility aliases retain their pre-repair value.
 			value = candidate
 		}
 		count++
@@ -1422,9 +1162,6 @@ func turnHasEffectCapableCall(calls []agent.ToolCall) bool {
 	return false
 }
 
-// isRestoreTool recognizes fak_context_restore under every client dialect spelling
-// NormalizeToolDialect decodes (functions., mcp__<server>__, mcp:<server>:, OpenCode's
-// fak_fak_ double prefix).
 func isRestoreTool(tool string) bool {
 	return NormalizeToolName(tool) == "fak_context_restore"
 }

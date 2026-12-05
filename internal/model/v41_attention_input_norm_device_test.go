@@ -9,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// cpu-ref-backed recording witnesses production dispatch, BF16 operands,
-// session ownership and cleanup; it makes no physical-device or speed claim.
 // fak-test:runtime medium est=5s lane=default
 func TestV41AttentionInputNormDeviceDispatch(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {
@@ -106,8 +104,6 @@ func TestV41AttentionInputNormDeviceDispatch(t *testing.T) {
 	})
 }
 
-// The resident mHC branch has separate call sites in grouped and one-token
-// forward. Both must reach the same normalization callback as host-held streams.
 // fak-test:runtime medium est=3s lane=default
 func TestV41AttentionInputNormResidentDispatch(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {
@@ -137,8 +133,6 @@ func TestV41AttentionInputNormResidentDispatch(t *testing.T) {
 	}
 }
 
-// An odd BF16 tie makes both dtype boundaries observable independently of the
-// later attention projections. The callback's output remains caller-owned.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41AttentionInputNormDeviceBoundaries(t *testing.T) {
 	t.Parallel()

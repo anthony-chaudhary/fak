@@ -2,50 +2,6 @@ package model
 
 import "fmt"
 
-// tensor_parallel.go — tensor-parallel (intra-layer) sharding for native multi-GPU
-// serving. This is the "tensor parallelism within a layer" lever that
-// GLM-5.2-NATIVE-ENGINE-GAP names as the remaining multi-A100 step AFTER the
-// pipeline-parallel arc (partition.go / pipeline.go) landed. Pipeline parallelism
-// splits the layer STACK across workers and crosses a hidden state at each boundary;
-// tensor parallelism splits a SINGLE layer's matmuls across workers and crosses a
-// collective (AllGather / AllReduce) inside the layer. The two compose: a real
-// 8-GPU server plan is a grid of pipeline stages × tensor-parallel ranks.
-//
-// The decomposition here is the canonical Megatron-LM one, and the repo's existing
-// numeric discipline (parallel.go) is exactly what makes it honest:
-//
-//   - COLUMN-PARALLEL (shard the OUTPUT features): y = x·Wᵀ, W split into row-bands
-//     [W_0; W_1; …]; rank r computes y_r = x·W_rᵀ over its output band, and the parts
-//     are AllGather-concatenated in rank order into the full y. Each output element
-//     y[o] is still fdot(W[o], x) computed by exactly ONE rank in the SAME inner order
-//     as the monolithic matRows — only the assignment of which rank computes which
-//     output row differs. That is precisely parMatRows' argument, so column-parallel is
-//     BIT-EXACT vs the single-device matmul (max|Δ|=0). This is the TP analog of
-//     pipeline.go's "separately-loaded stages == monolith" proof.
-//
-//   - ROW-PARALLEL (shard the CONTRACTION dim): y = x·Wᵀ, W split into column-bands
-//     and x into matching segments; rank r computes a PARTIAL y over its slice of the
-//     contraction, and the parts are AllReduce-summed. This REASSOCIATES the reduction
-//     (sum-of-per-shard-fdots, not one fdot over the whole row), so it is NOT bit-exact
-//     vs the monolithic matRows — it drifts ~1e-6, the same non-associativity parallel.go
-//     already documents for fdot. It IS bit-exact vs a shard-grouped reference (the sum,
-//     in rank order, of each shard's fdot), which is the invariant the gate pins.
-//
-// Megatron uses exactly these two: attention is QKV column-parallel (shard heads) then
-// output-proj row-parallel; the FFN is gate/up column-parallel then down row-parallel —
-// one AllReduce per block, the intermediate never gathered. TensorParallelFFN below is
-// that composed block, and its test is the real "TP within a layer" proof.
-//
-// The Collective interface is the AllGather/AllReduce seam, the TP counterpart of
-// pipeline.go's StageTransport: LocalCollective is the bit-exact single-box default, and
-// the "real NCCL collective" is a swap (implement two methods), not a rewrite of the
-// matmul decomposition. Nothing here is wired into the live Forward path yet — like
-// WithLayerWindow/PipelineStage before it, this lands the proven primitive the
-// forward-path attention/FFN sharding builds on.
-
-// TPShard is the half-open [Lo,Hi) band of a sharded dimension one rank owns. For a
-// column-parallel matmul the sharded dimension is the OUTPUT features; for a
-// row-parallel matmul it is the CONTRACTION (input) dimension.
 type TPShard struct {
 	Rank   int
 	Lo, Hi int
@@ -54,19 +10,11 @@ type TPShard struct {
 // Width is the number of indices this shard owns.
 func (s TPShard) Width() int { return s.Hi - s.Lo }
 
-// TPPlan is a validated tiling of a single dimension [0,Dim) into Ranks contiguous,
-// non-overlapping, complete shards — the tensor-parallel analog of PartitionPlan
-// (which tiles the LAYER stack). It is dimension-agnostic: the same plan over Dim==out
-// drives a column-parallel matmul and over Dim==in drives a row-parallel one.
 type TPPlan struct {
 	Dim    int
 	Shards []TPShard
 }
 
-// NewTPPlan tiles [0,dim) into `ranks` near-even contiguous shards (the first
-// dim%ranks shards get one extra index, so widths differ by at most 1). It fails closed
-// rather than emit a degenerate plan: ranks must be in [1,dim] so no shard is empty —
-// an empty shard would mean a rank with no work, which the collective then cannot place.
 func NewTPPlan(dim, ranks int) (TPPlan, error) {
 	if dim <= 0 {
 		return TPPlan{}, fmt.Errorf("model: TPPlan dim = %d, want > 0", dim)
@@ -96,10 +44,6 @@ func NewTPPlan(dim, ranks int) (TPPlan, error) {
 	return p, nil
 }
 
-// Validate fails closed on any malformed tiling, mirroring PartitionPlan.Validate:
-// the shards must tile [0,Dim) contiguously (first Lo==0, last Hi==Dim, each Lo ==
-// previous Hi — no gap, no overlap), every shard non-empty and in range, and rank r
-// labelled r so AllGather's rank-ordered concatenation is unambiguous.
 func (p TPPlan) Validate() error {
 	if p.Dim <= 0 {
 		return fmt.Errorf("model: TPPlan Dim = %d, want > 0", p.Dim)
@@ -128,36 +72,13 @@ func (p TPPlan) Validate() error {
 	return nil
 }
 
-// Collective is the rank-to-rank reduction seam — the tensor-parallel counterpart of
-// pipeline.go's StageTransport. A column-parallel matmul ends in AllGather (concatenate
-// each rank's output band); a row-parallel matmul ends in AllReduceSum (sum each rank's
-// partial). This is the seam the "real NCCL collective" plugs into: LocalCollective is
-// the single-box, bit-exact default, and a fleet swaps in an NCCL/RDMA implementation
-// without touching the matmul decomposition or the gates that pin it.
-//
-// Both methods fail closed on ragged input (parts of mismatched length, or a part whose
-// width disagrees with the plan) rather than producing a silently-truncated result.
 type Collective interface {
-	// AllGather concatenates the per-rank parts in rank order into one slice. parts[r]
-	// must be exactly p.Shards[r].Width() long. Used to recombine a column-parallel
-	// matmul's output bands.
 	AllGather(parts [][]float32, p TPPlan) ([]float32, error)
-	// AllReduceSum returns the element-wise sum of equal-length per-rank partials, added
-	// in rank order (a FIXED order, so the result is deterministic and the row-parallel
-	// gate is exact vs its shard-grouped reference). Used to recombine a row-parallel
-	// matmul's partial sums.
 	AllReduceSum(parts [][]float32) ([]float32, error)
 }
 
-// LocalCollective is the default single-box Collective: AllGather concatenates, and
-// AllReduceSum adds in rank order. It is exact by construction and is what the in-process
-// TP primitives use. A real fleet swaps this for an NCCL/RDMA implementation; the bytes
-// it exchanges are exactly these per-rank slices, so the two are interchangeable.
 type LocalCollective struct{}
 
-// AllGather concatenates parts[0]‖parts[1]‖… after checking each rank's width against the
-// plan, so a mis-sized rank output is rejected at the boundary instead of shifting every
-// downstream feature.
 func (LocalCollective) AllGather(parts [][]float32, p TPPlan) ([]float32, error) {
 	if len(parts) != len(p.Shards) {
 		return nil, fmt.Errorf("model: AllGather got %d parts, plan has %d shards", len(parts), len(p.Shards))
@@ -175,9 +96,6 @@ func (LocalCollective) AllGather(parts [][]float32, p TPPlan) ([]float32, error)
 	return out, nil
 }
 
-// AllReduceSum sums equal-length partials in rank order: acc = parts[0]; acc += parts[r]
-// for r=1.. . The fixed order makes the result deterministic and bit-identical to the
-// shard-grouped reference the row-parallel gate compares against.
 func (LocalCollective) AllReduceSum(parts [][]float32) ([]float32, error) {
 	if len(parts) == 0 {
 		return nil, fmt.Errorf("model: AllReduceSum has no parts")
@@ -196,17 +114,10 @@ func (LocalCollective) AllReduceSum(parts [][]float32) ([]float32, error) {
 	return acc, nil
 }
 
-// shardWeightRows returns the contiguous output-row band W[lo:hi) of a row-major
-// [out,in] weight — the column-parallel shard, a zero-copy view since output rows are
-// already contiguous. (Naming follows HF: y = x·Wᵀ, so an OUTPUT feature is a ROW of W.)
 func shardWeightRows(w []float32, in, lo, hi int) []float32 {
 	return w[lo*in : hi*in]
 }
 
-// shardWeightColumns gathers the contraction-dim band [lo,hi) from every row of a
-// row-major [out,in] weight into a packed [out, hi-lo] matrix — the row-parallel shard.
-// Unlike the column-parallel case this is a real copy, because a contraction-dim band is
-// strided across the original rows. The matching input segment is x[lo:hi].
 func shardWeightColumns(w []float32, out, in, lo, hi int) []float32 {
 	wsh := hi - lo
 	dst := make([]float32, out*wsh)
@@ -216,12 +127,6 @@ func shardWeightColumns(w []float32, out, in, lo, hi int) []float32 {
 	return dst
 }
 
-// ColumnParallelMatMul computes y = x·Wᵀ (W row-major [out,in]) sharded across the OUTPUT
-// features by plan (plan.Dim must == out): each rank runs matRows over its output band,
-// then coll.AllGather concatenates the bands in rank order. The result is BIT-EXACT vs the
-// single-device matRows(w,x,out,in): every y[o] is fdot(W[o],x) computed by one rank in
-// the identical inner order; only which rank owns row o differs. A nil collective defaults
-// to LocalCollective.
 func ColumnParallelMatMul(w, x []float32, out, in int, plan TPPlan, coll Collective) ([]float32, error) {
 	if err := plan.Validate(); err != nil {
 		return nil, err
@@ -246,13 +151,6 @@ func ColumnParallelMatMul(w, x []float32, out, in int, plan TPPlan, coll Collect
 	return coll.AllGather(parts, plan)
 }
 
-// RowParallelMatMul computes y = x·Wᵀ (W row-major [out,in]) sharded across the
-// CONTRACTION dimension by plan (plan.Dim must == in): rank r holds the [Lo,Hi) column
-// band of W and the matching x segment, computes a PARTIAL out-vector, then
-// coll.AllReduceSum adds the partials in rank order. This reassociates the reduction, so
-// it is NOT bit-exact vs the monolithic matRows (it drifts ~1e-6, the fdot non-associativity
-// parallel.go documents); it IS bit-exact vs RowParallelReference, which the gate pins. A
-// nil collective defaults to LocalCollective.
 func RowParallelMatMul(w, x []float32, out, in int, plan TPPlan, coll Collective) ([]float32, error) {
 	if err := plan.Validate(); err != nil {
 		return nil, err
@@ -277,12 +175,6 @@ func RowParallelMatMul(w, x []float32, out, in int, plan TPPlan, coll Collective
 	return coll.AllReduceSum(parts)
 }
 
-// RowParallelReference is the shard-grouped oracle RowParallelMatMul is pinned to
-// bit-for-bit: for each output o, sum (in rank order) the fdot of W's [Lo,Hi) column band
-// against x's matching segment. It deliberately reproduces the reassociated reduction —
-// it is what the monolithic matRows WOULD compute if it summed per-shard partials instead
-// of one fdot over the whole row — so the gate proves the sharded path adds nothing beyond
-// the unavoidable, documented round-off, not a logic error.
 func RowParallelReference(w, x []float32, out, in int, plan TPPlan) ([]float32, error) {
 	if err := plan.Validate(); err != nil {
 		return nil, err
@@ -302,18 +194,6 @@ func RowParallelReference(w, x []float32, out, in int, plan TPPlan) ([]float32, 
 	return y, nil
 }
 
-// TensorParallelFFN is the composed Megatron FFN block sharded across `plan` over the
-// INTERMEDIATE dimension I (plan.Dim must == I): gate and up are COLUMN-parallel (each
-// rank computes its I-band of silu(gate·x)*up·x locally — the intermediate is never
-// gathered), and down is ROW-parallel over that same I-band (each rank's down columns
-// against its local activation), with a SINGLE AllReduceSum producing the [H] output. It
-// is the real "tensor parallelism within a layer" demonstration: one collective per block,
-// matching the single-device FFN within the down-projection's documented AllReduce
-// round-off (~1e-5), while each rank's activation band is bit-exact vs the monolith's
-// corresponding slice.
-//
-// gateW/upW are row-major [I,H]; downW is row-major [H,I]; x is [H]; the result is [H]. A
-// nil collective defaults to LocalCollective.
 func TensorParallelFFN(gateW, upW, downW, x []float32, h, inter int, plan TPPlan, coll Collective) ([]float32, error) {
 	if err := plan.Validate(); err != nil {
 		return nil, err
@@ -336,37 +216,21 @@ func TensorParallelFFN(gateW, upW, downW, x []float32, h, inter int, plan TPPlan
 	return coll.AllReduceSum(tensorParallelFFNPartials(gateW, upW, downW, x, h, inter, plan))
 }
 
-// tensorParallelFFNPartials computes each rank's [hidden] down-projection partial — the
-// per-rank result the FFN's single AllReduceSum combines. Factored out so TensorParallelFFN
-// (which reduces via the Collective) and TensorParallelFFNReference (which sums in rank
-// order directly) share the IDENTICAL partial computation and differ ONLY in the reduction,
-// which is what the bit-exact reference is meant to pin. Assumes shapes are already
-// validated by the caller.
 func tensorParallelFFNPartials(gateW, upW, downW, x []float32, h, inter int, plan TPPlan) [][]float32 {
 	parts := make([][]float32, len(plan.Shards))
 	for r, s := range plan.Shards {
 		w := s.Width()
-		// Column-parallel gate/up over the I-band: bit-exact vs the monolith's [Lo,Hi)
-		// slice of g and u.
 		gShard := matRows(shardWeightRows(gateW, h, s.Lo, s.Hi), x, w, h)
 		uShard := matRows(shardWeightRows(upW, h, s.Lo, s.Hi), x, w, h)
 		for i := 0; i < w; i++ {
 			gShard[i] = silu(gShard[i]) * uShard[i]
 		}
-		// Row-parallel down over the same I-band: this rank's down columns [Lo,Hi) against
-		// its local activation, a [hidden] partial. The AllReduceSum is the one collective.
 		downShard := shardWeightColumns(downW, h, inter, s.Lo, s.Hi)
 		parts[r] = matRows(downShard, gShard, h, w)
 	}
 	return parts
 }
 
-// sumPartialsRankOrder sums equal-length per-rank partials in RANK ORDER (acc = parts[0];
-// acc += parts[r]), independently of any Collective. It is the bit-exact spec the
-// row-parallel reductions must satisfy: a Collective (Local today, NCCL later) is correct
-// only if its AllReduceSum equals this. References use it so a reduction that reorders,
-// drops, or double-counts a rank — which the loose vs-monolith bound cannot see, since it
-// stays within round-off — is caught at max|Δ|=0.
 func sumPartialsRankOrder(parts [][]float32) []float32 {
 	if len(parts) == 0 {
 		return nil
@@ -380,12 +244,6 @@ func sumPartialsRankOrder(parts [][]float32) []float32 {
 	return acc
 }
 
-// TensorParallelFFNReference is the shard-grouped bit-exact oracle for TensorParallelFFN:
-// the identical per-rank partials, summed in rank order directly rather than through the
-// Collective. Pinning TensorParallelFFN == this at max|Δ|=0 proves the collective reduces
-// the down-projection partials in rank order — the contract the row-parallel bit-exactness
-// depends on — independently of the loose vs-monolith round-off bound. Validation mirrors
-// TensorParallelFFN so the reference rejects the same malformed inputs.
 func TensorParallelFFNReference(gateW, upW, downW, x []float32, h, inter int, plan TPPlan) ([]float32, error) {
 	if err := plan.Validate(); err != nil {
 		return nil, err

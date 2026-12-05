@@ -20,57 +20,19 @@ import (
 // ResponsesElisionsHeader is the response header reporting the count of elided tool outputs.
 const ResponsesElisionsHeader = "X-Fak-Context-Elisions"
 
-// responses.go is the inbound OpenAI **Responses API** wire (`POST /v1/responses`)
-// — the third client-facing chat surface, alongside /v1/chat/completions and the
-// Anthropic /v1/messages. It exists so a Responses-API-native agent (the OpenAI
-// Codex CLI, the Terminal-Bench `terminus` agent) can repoint its OpenAI base URL at
-// fak and have EVERY proposed tool call cross the kernel's capability floor — the
-// same default-deny adjudication the chat wire already runs. Without it a Responses
-// client 404s on the gateway and fak cannot sit in its tool loop at all (#925).
-//
-// This file is SHAPE TRANSLATION only. It maps the Responses request onto the
-// gateway's internal agent.Message/agent.ToolDef vocabulary, runs the IDENTICAL
-// served-turn core every other wire uses (beginServedSessionTurn -> admitInboundResults
-// -> completeServed -> adjudicateProposed), then renders the kept assistant turn back
-// into the Responses output-item shape. The verdict pass is reused verbatim; no new
-// trust decision lives here. The authoritative field layout is the OUTBOUND Responses
-// adapter in internal/agent/adapters.go (openAIResponsesItem/Tool/Response); these
-// gateway-local DTOs are its inbound mirror, exactly as ChatRequest mirrors the chat
-// adapter.
-//
-// Streaming is SYNTHESIZED from the buffered turn: the gateway adjudicates the
-// complete proposed-tool-call set, then re-serializes a well-formed SSE stream
-// (response.created → response.output_item.added → response.output_item.done →
-// response.completed). This matches the non-tool-path behavior of the chat wire, where
-// the kernel's adjudication invariant forces buffering before any byte hits the wire.
-
-// ResponsesRequest is the inbound POST /v1/responses body (the minimal faithful
-// subset of the OpenAI Responses API). Input is raw because the Responses wire
-// allows EITHER a bare string OR an array of typed input items; decodeResponsesInput
-// folds both into the gateway's []agent.Message — the same union trick normalizeStop
-// uses for the chat `stop` field. Text carries the structured-output control
-// (`text.format`), which responsesTextResponseFormat maps onto the chat wire's
-// `response_format`. Other unknown top-level fields (reasoning, metadata) are accepted
-// and ignored for drop-in compatibility; there is, by construction, no Ref field to
-// smuggle.
 type ResponsesRequest struct {
-	Model           string          `json:"model"`
-	Input           json.RawMessage `json:"input"`
-	Instructions    string          `json:"instructions,omitempty"`
-	Tools           []responsesTool `json:"tools,omitempty"`
-	MaxOutputTokens int             `json:"max_output_tokens,omitempty"`
-	Temperature     *float64        `json:"temperature,omitempty"`
-	TopP            *float64        `json:"top_p,omitempty"`
-	Stream          bool            `json:"stream,omitempty"`
-	Text            json.RawMessage `json:"text,omitempty"`
-	// Store controls whether this completed response may be addressed by a later
-	// previous_response_id. Omitted follows the Responses API default and stores it;
-	// explicit false leaves no continuation state behind.
-	Store              *bool  `json:"store,omitempty"`
-	PreviousResponseID string `json:"previous_response_id,omitempty"`
-	// ToolChoice is forwarded to the upstream planner after refusing any forced
-	// hosted tool the upstream cannot run.
-	ToolChoice json.RawMessage `json:"tool_choice,omitempty"`
+	Model              string          `json:"model"`
+	Input              json.RawMessage `json:"input"`
+	Instructions       string          `json:"instructions,omitempty"`
+	Tools              []responsesTool `json:"tools,omitempty"`
+	MaxOutputTokens    int             `json:"max_output_tokens,omitempty"`
+	Temperature        *float64        `json:"temperature,omitempty"`
+	TopP               *float64        `json:"top_p,omitempty"`
+	Stream             bool            `json:"stream,omitempty"`
+	Text               json.RawMessage `json:"text,omitempty"`
+	Store              *bool           `json:"store,omitempty"`
+	PreviousResponseID string          `json:"previous_response_id,omitempty"`
+	ToolChoice         json.RawMessage `json:"tool_choice,omitempty"`
 	// Reasoning carries Responses API reasoning controls (e.g. effort).
 	Reasoning *responsesReasoning `json:"reasoning,omitempty"`
 	// ServiceTier is the optional OpenAI service tier; see parseClientServiceTier.
@@ -81,10 +43,6 @@ type responsesReasoning struct {
 	Effort string `json:"effort,omitempty"`
 }
 
-// responsesTool is the inbound Responses function-tool declaration. Unlike the chat
-// wire's nested {type:"function", function:{name,...}}, the Responses wire FLATTENS
-// the function fields to the top level: {type:"function", name, description,
-// parameters}. responsesToolsToToolDefs maps it onto agent.ToolDef.
 type responsesTool struct {
 	Type        string          `json:"type"`
 	Name        string          `json:"name"`
@@ -102,11 +60,6 @@ func (t *responsesTool) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// responsesInputItem is one element of an `input` array. The Responses wire is a
-// tagged union over `type`: a `message` carries a role + content parts; a
-// `function_call` is an assistant tool call the client is echoing back; a
-// `function_call_output` is a tool RESULT the client executed (the bytes the
-// result-side floor must screen). Fields not relevant to a given type are absent.
 type responsesInputItem struct {
 	Type    string          `json:"type"`
 	Role    string          `json:"role,omitempty"`
@@ -121,11 +74,6 @@ type responsesInputItem struct {
 	Output json.RawMessage `json:"output,omitempty"`
 }
 
-// responsesResponse is the outbound POST /v1/responses body. The `fak` extension
-// carries the per-tool-call adjudications for a fak-aware client, exactly as the
-// chat/messages wires expose it; a fak-unaware Responses client simply never sees a
-// denied call (it is absent from `output`). OutputText is the convenience flattened
-// assistant text the Responses SDK surfaces as response.output_text.
 type responsesResponse struct {
 	ID                string                `json:"id"`
 	Object            string                `json:"object"`
@@ -146,11 +94,6 @@ type responsesIncomplete struct {
 	Reason string `json:"reason"`
 }
 
-// responsesOutputItem is one element of the `output` array: a `message` item
-// (assistant prose, content = output_text parts) or a `function_call` item (one
-// KEPT tool call, carrying call_id so the client matches its next
-// function_call_output). The two shapes share a struct; only the fields for the
-// active type are populated (the rest are omitempty).
 type responsesOutputItem struct {
 	Type   string `json:"type"`
 	ID     string `json:"id,omitempty"`
@@ -170,9 +113,6 @@ type responsesContentPart struct {
 	Text string `json:"text"`
 }
 
-// handleResponses serves POST /v1/responses. Its spine is handleChatCompletions
-// step-for-step over the same served-turn core; only the request decode and the
-// response render differ (the Responses shape vs the chat shape).
 type responsesTurnSetup struct {
 	req                 ResponsesRequest
 	reqModel            string
@@ -573,8 +513,6 @@ func newResponsesID() string {
 	if _, err := rand.Read(entropy[:]); err == nil {
 		return "resp_fak_" + hex.EncodeToString(entropy[:])
 	}
-	// crypto/rand failure is exceptional; the monotonic process timestamp remains
-	// reject-on-duplicate at insertion, so it cannot overwrite an existing response.
 	return "resp_fak_" + itoa(uint64(time.Now().UnixNano()))
 }
 
@@ -595,9 +533,6 @@ func responsesAssistantMessage(resp responsesResponse) agent.Message {
 	return out
 }
 
-// responsesContinuationAdmissionProjection supplies historical assistant calls for
-// call-ID origin lookup and the current input for admission. Historical tool results
-// are deliberately absent, so their admission effects cannot run twice.
 func responsesContinuationAdmissionProjection(prior, current []agent.Message) ([]agent.Message, int) {
 	needed := make(map[string]struct{})
 	for _, message := range current {
@@ -634,8 +569,6 @@ func responsesContinuationAdmissionProjection(prior, current []agent.Message) ([
 	return projection, offset
 }
 
-// settleResponsesContinuationResults carries admission rewrites into the authoritative
-// model input while preserving any budget/coherence seed inserted during request admit.
 func settleResponsesContinuationResults(messages, current []agent.Message) {
 	used := make([]bool, len(messages))
 	for currentIndex := len(current) - 1; currentIndex >= 0; currentIndex-- {
@@ -654,15 +587,6 @@ func settleResponsesContinuationResults(messages, current []agent.Message) {
 	}
 }
 
-// decodeResponsesInput folds the Responses `input` (a bare string OR an array of
-// typed input items) plus the top-level `instructions` into the gateway's
-// []agent.Message. A bare string is one user message. An array is walked item by
-// item: a `message` becomes a role-tagged message with its content parts flattened;
-// a `function_call` is folded into an assistant message's ToolCalls; a
-// `function_call_output` becomes a RoleTool message keyed by call_id (so
-// admitInboundResults screens it like any other inbound tool result); an unknown
-// type is skipped (drop-in tolerance). `instructions`, when present, is prepended as
-// a leading RoleSystem message — the Responses analogue of the chat system turn.
 func decodeResponsesInput(raw json.RawMessage, instructions string) ([]agent.Message, error) {
 	var msgs []agent.Message
 	if instructions != "" {
@@ -716,10 +640,6 @@ func decodeResponsesInput(raw json.RawMessage, instructions string) ([]agent.Mes
 					}},
 				})
 			case "function_call_output":
-				// A tool RESULT the client executed — normalize the Responses wire's
-				// documented string|input_text union, then send the canonical bytes through
-				// the same result-side floor. Representation skew may degrade safely; policy
-				// and malformed content still fail closed.
 				output, err := decodeResponsesFunctionCallOutput(it.Output)
 				if err != nil {
 					return nil, err
@@ -730,8 +650,6 @@ func decodeResponsesInput(raw json.RawMessage, instructions string) ([]agent.Mes
 					Content:    output,
 				})
 			default:
-				// Unknown item type (reasoning, image, etc.) — skip rather than 400, so a
-				// richer client degrades to a text+tools turn instead of being rejected.
 			}
 		}
 		return msgs, nil
@@ -748,11 +666,7 @@ type errInput string
 func (e errInput) Error() string { return string(e) }
 
 const (
-	// Codex currently emits a short list of textual MCP result parts. Keep that
-	// compatibility path finite even when a hostile client sends tiny fragments.
 	maxResponsesFunctionOutputParts = 256
-	// The route-level transcript limit is the compatibility ceiling for a single
-	// decoded tool result too; no valid HTTP request can exceed it.
 	maxResponsesFunctionOutputBytes = maxTranscriptBody
 )
 
@@ -761,11 +675,6 @@ type responsesFunctionOutputPart struct {
 	Text *string `json:"text,omitempty"`
 }
 
-// decodeResponsesFunctionCallOutput normalizes the Responses output union without
-// weakening result admission. Legacy strings retain their exact decoded value.
-// Structured output accepts only textual input-content parts; image, file, unknown,
-// and malformed parts are refused instead of silently disappearing before the
-// result-side policy sees them.
 func decodeResponsesFunctionCallOutput(raw json.RawMessage) (string, error) {
 	b := trimLeadingWS(raw)
 	if len(b) == 0 {
@@ -821,11 +730,6 @@ func decodeResponsesFunctionCallOutput(raw json.RawMessage) (string, error) {
 	}
 }
 
-// responsesContentText flattens a Responses message item's `content` (a bare string
-// OR an array of typed parts: input_text / output_text / text) to a single string.
-// The chat wire's agent.contentPartText does NOT recognize the Responses-specific
-// `input_text`/`output_text` part types, so this wire needs its own part flattener
-// or user/assistant content silently drops.
 func responsesContentText(raw json.RawMessage, role ...string) string {
 	b := trimLeadingWS(raw)
 	if len(b) == 0 {
@@ -902,9 +806,6 @@ func stripTagBlock(s, openTag, closeTag string) string {
 	return strings.TrimSpace(res)
 }
 
-// responsesRole maps a Responses message role to the gateway's internal role. The
-// Responses wire uses developer/system/user/assistant; `developer` is the Responses
-// rename of the system instruction channel, so it folds to RoleSystem.
 func responsesRole(role string) string {
 	switch role {
 	case "system", "developer":
@@ -923,8 +824,6 @@ const (
 	mcpCanonPrefix  = "mcp__fak" + "_guard__"
 )
 
-// determineResponsesRestoreTool inspects req.Tools to determine the restore tool name
-// and whether a context restore tool is already present in the tool list.
 func determineResponsesRestoreTool(tools []responsesTool) (restoreToolName string, present bool) {
 	for _, t := range tools {
 		if t.Name == "mcp__fak_guard__fak_context_restore" {
@@ -949,22 +848,6 @@ func determineResponsesRestoreTool(tools []responsesTool) (restoreToolName strin
 	return "mcp__fak__fak_context_restore", false
 }
 
-// normalizeServingToolDefs folds one dialect's decoded tool declarations into the
-// gateway's single serving-input contract, so every mounted HTTP dialect hands the
-// served core the same folded catalog instead of each route keeping its own ad-hoc
-// cleanup pass. Closed contract (pinned by TestDialectToolNormalizationParity):
-//   - non-function carriers (Responses custom/freeform/web_search) pass through
-//     untouched — they carry no function name for adjudication to gate;
-//   - function entries with an empty name drop (a declaration that names no tool
-//     carries nothing for the capability floor to check);
-//   - an MCP legacy mcp__fak__X entry drops when its canonical mcp__fak_guard__X
-//     counterpart is present anywhere in the same catalog, regardless of order —
-//     the canonical guard namespace wins;
-//   - exact duplicate function names keep the FIRST occurrence only, so the
-//     served core never sees two capabilities under one name.
-//
-// Dialect-specific CAPABILITY checks stay distinct: this fold normalizes the
-// serving input; it does not adjudicate any tool.
 func normalizeServingToolDefs(defs []agent.ToolDef) []agent.ToolDef {
 	if len(defs) == 0 {
 		return nil
@@ -1001,13 +884,6 @@ func normalizeServingToolDefs(defs []agent.ToolDef) []agent.ToolDef {
 	return out
 }
 
-// responsesToolsToToolDefs maps the Responses wire tool shape onto agent.ToolDef
-// (the nested chat shape) so the planner sees one canonical catalog. A non-function
-// tool (web_search, file_search, custom, ...) is carried as an opaque ResponsesWire
-// entry rather than 400'd: fak adjudicates FUNCTION tool calls, and only a Responses
-// upstream can execute the rest. The mapping is pure wire-shape translation; the
-// serving-input fold (empty-name drop, dedupe, MCP legacy/canonical collapse) runs
-// once in normalizeServingToolDefs, shared with the other mounted dialects.
 func responsesToolsToToolDefs(tools []responsesTool) []agent.ToolDef {
 	if len(tools) == 0 {
 		return nil
@@ -1032,12 +908,6 @@ func responsesToolsToToolDefs(tools []responsesTool) []agent.ToolDef {
 
 const reservedGuardBanner = "[fak] BLOCKED_BY_GUARD"
 
-// demoteReservedGuardBanner keeps kernel terminal receipts distinguishable from model
-// prose. BLOCKED_BY_GUARD is emitted only by blockedResponsesCompletion after the
-// kernel has indexed real denied call IDs. If an upstream model writes the same reserved
-// prefix in ordinary assistant content, mark it untrusted before it reaches the client;
-// otherwise invented call IDs can masquerade as a kernel receipt and falsely stop the
-// managed harness (#6810).
 func demoteReservedGuardBanner(text string) string {
 	if !strings.Contains(text, reservedGuardBanner) {
 		return text
@@ -1045,13 +915,6 @@ func demoteReservedGuardBanner(text string) string {
 	return strings.ReplaceAll(text, reservedGuardBanner, "[model text; not a fak receipt] BLOCKED_BY_GUARD")
 }
 
-// responsesOutputFromAssistant renders the adjudicated assistant turn into Responses
-// output items: a `message` item carrying the assistant prose as an output_text part
-// (emitted when there is any content), followed by one `function_call` item per KEPT
-// tool call. A TRANSFORM-repaired call's Arguments already carry the kernel's
-// canonical bytes (adjudicateProposed rewrote them in place), so the client runs the
-// repaired form. call_id is the tool call's id so the client can match its next
-// function_call_output to it.
 func responsesOutputFromAssistant(asst agent.Message) []responsesOutputItem {
 	out := make([]responsesOutputItem, 0, 1+len(asst.ToolCalls))
 	if asst.Content != "" {
@@ -1097,9 +960,6 @@ func lowInfoReceiptFuseNote(adms []ResultAdmission) string {
 	return ""
 }
 
-// responsesStatusFor maps the planner finish reason to a Responses status. A turn
-// truncated by the output-token ceiling or provider content filter is `incomplete`;
-// other finish reasons retain their existing `completed` mapping.
 func responsesStatusFor(finishReason string) string {
 	if finishReason == "length" || finishReason == "content_filter" {
 		return "incomplete"
@@ -1107,13 +967,6 @@ func responsesStatusFor(finishReason string) string {
 	return "completed"
 }
 
-// validateResponsesSampling enforces the Responses sampling-param contract on
-// ingress, mirroring validateSampling on the chat wire but naming the Responses
-// field (`max_output_tokens`). It returns the first invalid field's 400 message, or
-// "" when every present field is in range. As on the chat wire, 0 is NOT rejected
-// (an omitted omitempty int and an explicit 0 are indistinguishable and both fall
-// through to the planner default); only impossible values (negatives, out-of-band
-// floats) are caught.
 func validateResponsesSampling(req ResponsesRequest) string {
 	if req.MaxOutputTokens < 0 {
 		return "max_output_tokens: must be a positive integer"
@@ -1121,10 +974,6 @@ func validateResponsesSampling(req ResponsesRequest) string {
 	return validateSamplingRanges(req.Temperature, req.TopP)
 }
 
-// responsesTextResponseFormat inverts agent.responsesText: json_schema members move
-// back under a `json_schema` wrapper with their raw bytes intact, so the shared schema
-// caps measure what the client sent; other non-text types pass through verbatim. nil
-// with ok is the ordinary route; !ok is a malformed envelope.
 func responsesTextResponseFormat(raw json.RawMessage) (json.RawMessage, bool) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -1179,9 +1028,6 @@ func responsesTextResponseFormat(raw json.RawMessage) (json.RawMessage, bool) {
 	return out.Bytes(), true
 }
 
-// trimLeadingWS returns raw with leading JSON whitespace stripped, so a caller can
-// branch on the first significant byte (the string|array union discriminator). It
-// mirrors the inline whitespace skip in rawArgs/normalizeStop.
 func trimLeadingWS(raw json.RawMessage) []byte {
 	b := []byte(raw)
 	i := 0
@@ -1204,8 +1050,6 @@ func (s *Server) isForceResponsesStream() bool {
 	return false
 }
 
-// isUnsupportedChatGPTModel reports whether model cannot be served by OpenAI's ChatGPT
-// backend (such as non-OpenAI model families or unsupported slugs like gpt-5.3-codex).
 func isUnsupportedChatGPTModel(model string) bool {
 	m := strings.ToLower(strings.TrimSpace(model))
 	if m == "" {
@@ -1240,18 +1084,6 @@ func (s *Server) Planner() agent.Planner {
 	return s.planner
 }
 
-// emitResponsesTerminalReceipt emits ONE terminal UpstreamFailureReceipt when a served
-// Responses turn fails at the GATEWAY boundary with a failure the transport observer could
-// NOT have witnessed (#11567). The transport observer (upstream_observe.go) records
-// transport round-trip errors, provider HTTP >= 400 statuses, and mid-body read errors —
-// every failure that has a transport-layer counterpart. But an upstream that answers
-// HTTP 200 and then yields an unusable completion (empty choices, undecodable body) fails
-// ABOVE the transport, so it left counters incremented by writeUpstreamErr with NO receipt
-// at all: a live guard showed 97 upstream errors classified "other" and a journal carrying
-// no terminal receipt for them. This closes that gap, without double-emitting: it fires
-// ONLY for an UNCLASSIFIED (upstreamErrorKind == "other") failure, i.e. exactly the class
-// with no transport witness, so a provider status / unreachable / stalled / in-kernel
-// failure keeps its single existing observation. Sanitized and bounded like every receipt.
 func (s *Server) emitResponsesTerminalReceipt(r *http.Request, reqTrace string, err error) {
 	if s == nil || s.upstreamFailureObserver == nil || err == nil {
 		return
@@ -1279,10 +1111,6 @@ func (s *Server) emitResponsesTerminalReceipt(r *http.Request, reqTrace string, 
 	s.upstreamFailureObserver(rec)
 }
 
-// refuseForcedHostedTool writes a 400 when tool_choice forces a provider-hosted tool
-// and the selected upstream is not the Responses wire, which is the only wire that
-// can execute it. An optional hosted tool is left alone: the model may simply not
-// call it.
 func (s *Server) refuseForcedHostedTool(w http.ResponseWriter, r *http.Request, toolChoice json.RawMessage) bool {
 	typ := forcedHostedToolType(toolChoice)
 	if typ == "" {
@@ -1296,8 +1124,6 @@ func (s *Server) refuseForcedHostedTool(w http.ResponseWriter, r *http.Request, 
 	return true
 }
 
-// forcedHostedToolType returns the hosted tool type a tool_choice object forces, or
-// "" when tool_choice is absent, a mode string, or names a function tool.
 func forcedHostedToolType(toolChoice json.RawMessage) string {
 	var choice struct {
 		Type string `json:"type"`

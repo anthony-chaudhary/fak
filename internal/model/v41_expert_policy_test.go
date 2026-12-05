@@ -2,8 +2,6 @@ package model
 
 import "testing"
 
-// TestV41ExpertPolicyTraceGeneratorResumable is acceptance criterion 3: a resumable per-layer
-// trace generator emits per-layer histograms consumable as warm-start input.
 func TestV41ExpertPolicyTraceGeneratorResumable(t *testing.T) {
 	trace := ExpertAccessTrace{
 		Schema: ExpertReplayTraceSchema,
@@ -24,7 +22,6 @@ func TestV41ExpertPolicyTraceGeneratorResumable(t *testing.T) {
 		t.Fatalf("initial progress emitted=%d remaining=%d, want 0/3", emitted, remaining)
 	}
 
-	// Ascending layer order: 0, then 1, then 2.
 	h0, ok := g.Next()
 	if !ok || h0.Layer != 0 {
 		t.Fatalf("first layer=%d ok=%t, want layer 0", h0.Layer, ok)
@@ -59,8 +56,6 @@ func TestV41ExpertPolicyTraceGeneratorResumable(t *testing.T) {
 	}
 }
 
-// TestV41ExpertPolicyWarmStartPlan checks the deterministic per-layer plan and its inference of
-// the expert width from the trace when the caller does not supply it.
 func TestV41ExpertPolicyWarmStartPlan(t *testing.T) {
 	trace := ExpertAccessTrace{
 		Schema: ExpertReplayTraceSchema,
@@ -76,7 +71,6 @@ func TestV41ExpertPolicyWarmStartPlan(t *testing.T) {
 	if plan[0].Layer != 0 || plan[1].Layer != 1 {
 		t.Fatalf("plan layer order=%d,%d want ascending", plan[0].Layer, plan[1].Layer)
 	}
-	// Layer 0: expert 3 (count 2) beats expert 5 (count 1).
 	if h := plan[0]; h.TopExperts(1)[0] != 3 || h.NumExperts != 6 {
 		t.Fatalf("layer 0 plan top=%v width=%d, want top 3, width 6 (derived)", h.TopExperts(1), h.NumExperts)
 	}

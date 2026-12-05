@@ -7,13 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model/softmax"
 )
 
-// TestSoftmaxLeafAdapterParity proves the two model-package consumers now
-// delegate to the shared softmax leaf and that the shared implementation still
-// equals the pre-extraction arithmetic they replaced, bit-for-bit.
-//
-// The pre-migration bodies are reproduced verbatim here as independent oracles
-// (softmaxInPlaceLegacy, softmaxOfLegacy) rather than importing the leaf, so a
-// regression inside the leaf cannot silently satisfy its own parity check.
 func softmaxInPlaceLegacy(s []float32) {
 	mx := s[0]
 	for _, v := range s {
@@ -83,15 +76,12 @@ func TestSoftmaxLeafAdapterParity(t *testing.T) {
 	}
 
 	for i, tc := range cases {
-		// Attention path: the model wrapper must equal the legacy in-place math.
 		want := append([]float32(nil), tc...)
 		softmaxInPlaceLegacy(want)
 		got := append([]float32(nil), tc...)
 		softmaxInPlace(got)
 		assertSoftmaxBits(t, "softmaxInPlace", want, got)
 
-		// Router path: the model wrapper must equal the legacy allocating math,
-		// leave its input unmutated, and return a fresh allocation.
 		inBefore := append([]float32(nil), tc...)
 		wantRouter := softmaxOfLegacy(tc)
 		gotRouter := softmaxOf(tc)
@@ -102,9 +92,6 @@ func TestSoftmaxLeafAdapterParity(t *testing.T) {
 		}
 	}
 
-	// Prove the model wrappers are the leaf, not a private copy: an input the
-	// leaf and the wrapper both see must agree, and mutating through the
-	// wrapper's output must not disturb a Copy result computed independently.
 	probe := []float32{1, 2, 3, 4}
 	leafIn := append([]float32(nil), probe...)
 	softmax.InPlace(leafIn)

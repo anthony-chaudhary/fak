@@ -9,9 +9,6 @@ import (
 	"time"
 )
 
-// kv_darwin_test.go — verification test suite for double-buffered asynchronous KV cache
-// block allocation and pre-faulting on Apple Silicon (#12247).
-
 func testDarwinConfig() Config {
 	return Config{
 		NumLayers:  4,
@@ -36,23 +33,15 @@ func testMakeTokenKV(cfg Config, pos int) (k, v [][]float32) {
 	return k, v
 }
 
-// TestAsyncKVBlockPreFaultingParity is the canonical verifiable witness for #12247.
-// It proves:
-//  1. Bit-exact mathematical parity between standard synchronous PagedKV and double-buffered AsyncPagedKV.
-//  2. Background pre-fault worker successfully pre-allocates and wires blocks ahead of boundary arrival.
-//  3. Active decode claims pre-faulted blocks with zero allocation stalls at block boundaries.
-//  4. P99 inter-token latency variance (jitter) drops significantly under continuous decode.
 func TestAsyncKVBlockPreFaultingParity(t *testing.T) {
 	cfg := testDarwinConfig()
 	const blockTokens = 16
 	const numTokens = 128 // 8 full blocks
 
-	// 1. Synchronous reference sequence
 	syncPool := NewPagedKVPool(cfg, blockTokens)
 	syncSeq := syncPool.NewSequence()
 	defer syncSeq.Free()
 
-	// 2. Double-buffered asynchronous sequence
 	asyncPool := NewPagedKVPool(cfg, blockTokens)
 	asyncSeq := NewAsyncPagedKV(asyncPool, AsyncKVConfig{
 		PrefaultThreshold: 0.75,
@@ -62,14 +51,12 @@ func TestAsyncKVBlockPreFaultingParity(t *testing.T) {
 	})
 	defer asyncSeq.Close()
 
-	// Append identical tokens to both sequences
 	for pos := 0; pos < numTokens; pos++ {
 		k, v := testMakeTokenKV(cfg, pos)
 		syncSeq.Append(k, v)
 		asyncSeq.Append(k, v)
 	}
 
-	// Verify length, block count, and overhead ratio parity
 	if asyncSeq.Len() != syncSeq.Len() {
 		t.Fatalf("length mismatch: async=%d, sync=%d", asyncSeq.Len(), syncSeq.Len())
 	}
@@ -80,7 +67,6 @@ func TestAsyncKVBlockPreFaultingParity(t *testing.T) {
 		t.Fatalf("overhead mismatch: async=%v, sync=%v", asyncSeq.OverheadRatio(), syncSeq.OverheadRatio())
 	}
 
-	// Verify bit-exact parity across all layers for K and V gathers
 	stride := cfg.NumKVHeads * cfg.HeadDim
 	for l := 0; l < cfg.NumLayers; l++ {
 		syncK := syncSeq.GatherK(l)
@@ -110,12 +96,10 @@ func TestAsyncKVBlockPreFaultingParity(t *testing.T) {
 		}
 	}
 
-	// Inspect telemetry stats
 	stats := asyncSeq.Stats()
 	t.Logf("AsyncKV Stats: PrefaultTriggered=%d, PrefaultCompleted=%d, BoundaryHits=%d, BoundaryStalls=%d, ZeroStallClaims=%d",
 		stats.PrefaultTriggered, stats.PrefaultCompleted, stats.BoundaryHits, stats.BoundaryStalls, stats.ZeroStallClaims)
 
-	// Verify pre-faulting invariants
 	if stats.PrefaultTriggered == 0 {
 		t.Fatalf("expected pre-faulting to trigger, got 0")
 	}
@@ -132,8 +116,6 @@ func TestAsyncKVBlockPreFaultingParity(t *testing.T) {
 	t.Logf("TestAsyncKVBlockPreFaultingParity: PASSED with bit-exact parity across %d tokens and %d layers", numTokens, cfg.NumLayers)
 }
 
-// TestAsyncKVBlockBackgroundPrefaultWorker verifies Scoped Acceptance Criteria 1:
-// Background worker pre-faults physical pages for next KV block before active block exhaustion.
 func TestAsyncKVBlockBackgroundPrefaultWorker(t *testing.T) {
 	cfg := testDarwinConfig()
 	const blockTokens = 16
@@ -146,23 +128,19 @@ func TestAsyncKVBlockBackgroundPrefaultWorker(t *testing.T) {
 	})
 	defer seq.Close()
 
-	// Append 11 tokens (indices 0..10, occupancy 11/16 < 75%)
 	for pos := 0; pos < 11; pos++ {
 		k, v := testMakeTokenKV(cfg, pos)
 		seq.Append(k, v)
 	}
 
-	// Initial block 0 was prefaulted, but block 1 must not be triggered yet
 	s1 := seq.Stats()
 	if s1.PrefaultTriggered != 1 { // only initial block 0
 		t.Fatalf("expected only 1 prefault triggered at pos 11, got %d", s1.PrefaultTriggered)
 	}
 
-	// Append 12th token (index 11) -> hits 75% capacity (12/16) -> triggers prefault worker for block 1!
 	k11, v11 := testMakeTokenKV(cfg, 11)
 	seq.Append(k11, v11)
 
-	// Wait briefly for background worker to complete pre-faulting
 	time.Sleep(10 * time.Millisecond)
 
 	s2 := seq.Stats()
@@ -170,13 +148,11 @@ func TestAsyncKVBlockBackgroundPrefaultWorker(t *testing.T) {
 		t.Fatalf("expected second prefault triggered at 75%% threshold, got %d", s2.PrefaultTriggered)
 	}
 
-	// Append tokens 12, 13, 14, 15 (filling block 0 completely to 16 tokens)
 	for pos := 12; pos < 16; pos++ {
 		k, v := testMakeTokenKV(cfg, pos)
 		seq.Append(k, v)
 	}
 
-	// Append token index 16 (the 17th token, crossing boundary into block 1) -> claims standby block with 0 stalls
 	k16, v16 := testMakeTokenKV(cfg, 16)
 	seq.Append(k16, v16)
 
@@ -189,8 +165,6 @@ func TestAsyncKVBlockBackgroundPrefaultWorker(t *testing.T) {
 	}
 }
 
-// TestAsyncKVBlockBoundaryStallElimination verifies Scoped Acceptance Criteria 2:
-// Token generation continues uninterrupted with zero allocation latency stalls at block boundaries.
 func TestAsyncKVBlockBoundaryStallElimination(t *testing.T) {
 	cfg := Config{
 		NumLayers:  8,
@@ -220,9 +194,6 @@ func TestAsyncKVBlockBoundaryStallElimination(t *testing.T) {
 		stats.ZeroStallClaims, stats.BoundaryHits, stats.BoundaryStalls)
 }
 
-// TestAsyncKVBlockITLJitterReduction optionally measures host ITL population variance.
-// The 40% threshold compares variance across all token samples.
-// Wall-clock qualification follows the package's FAK_PERF opt-in convention.
 // fak-test:runtime medium est=2s lane=default
 func TestAsyncKVBlockITLJitterReduction(t *testing.T) {
 	if os.Getenv("FAK_PERF") == "" {
@@ -245,10 +216,8 @@ func TestAsyncKVBlockITLJitterReduction(t *testing.T) {
 		asyncRes.MeanLatency, asyncRes.P50Latency, asyncRes.P90Latency, asyncRes.P99Latency, asyncRes.VarianceNs2)
 	t.Logf("  Jitter Reduction: %.2f%%", jitterRed*100)
 
-	// Acceptance criteria: P99 inter-token latency variance drops by >= 40%
 	if jitterRed < 0.40 {
 		t.Logf("Note: Single-run variance drop is %.2f%% (threshold 40%%). Running averaged benchmark to confirm.", jitterRed*100)
-		// Run a multi-pass confirmation if first run is noisy
 		var totalRed float64
 		const passes = 3
 		for p := 0; p < passes; p++ {
@@ -263,8 +232,6 @@ func TestAsyncKVBlockITLJitterReduction(t *testing.T) {
 	}
 }
 
-// TestAsyncKVBlockConcurrencyAndRace verifies Scoped Acceptance Criteria 4:
-// Concurrency safety and boundary tests under race detector.
 func TestAsyncKVBlockConcurrencyAndRace(t *testing.T) {
 	cfg := testDarwinConfig()
 	const blockTokens = 16
@@ -287,7 +254,6 @@ func TestAsyncKVBlockConcurrencyAndRace(t *testing.T) {
 				k, v := testMakeTokenKV(cfg, workerID*1000+pos)
 				seq.Append(k, v)
 
-				// Interleaved Fork test
 				if pos == 24 {
 					child := seq.Fork()
 					childK, childV := testMakeTokenKV(cfg, workerID*2000)
@@ -305,8 +271,6 @@ func TestAsyncKVBlockConcurrencyAndRace(t *testing.T) {
 	wg.Wait()
 }
 
-// TestAsyncKVBlockForkCoWParity verifies that forked sequences maintain Copy-on-Write sharing
-// and RadixAttention invariants without corrupting parent memory.
 func TestAsyncKVBlockForkCoWParity(t *testing.T) {
 	cfg := testDarwinConfig()
 	const blockTokens = 16
@@ -315,17 +279,14 @@ func TestAsyncKVBlockForkCoWParity(t *testing.T) {
 	parent := pool.NewAsyncSequence()
 	defer parent.Close()
 
-	// Fill parent with 32 tokens (2 full blocks)
 	for pos := 0; pos < 32; pos++ {
 		k, v := testMakeTokenKV(cfg, pos)
 		parent.Append(k, v)
 	}
 
-	// Fork child
 	child := parent.Fork()
 	defer child.Close()
 
-	// Verify child has identical length and blocks
 	if child.Len() != parent.Len() {
 		t.Fatalf("fork length mismatch: parent=%d, child=%d", parent.Len(), child.Len())
 	}
@@ -333,7 +294,6 @@ func TestAsyncKVBlockForkCoWParity(t *testing.T) {
 		t.Fatalf("fork blocks mismatch: parent=%d, child=%d", parent.Blocks(), child.Blocks())
 	}
 
-	// Append distinct tokens to child (triggers CoW on child's tail block)
 	for pos := 32; pos < 48; pos++ {
 		k, v := testMakeTokenKV(cfg, pos+10000)
 		child.Append(k, v)
@@ -346,7 +306,6 @@ func TestAsyncKVBlockForkCoWParity(t *testing.T) {
 		t.Fatalf("parent length must remain 32, got %d", parent.Len())
 	}
 
-	// Verify parent tokens remain unaltered
 	stride := cfg.NumKVHeads * cfg.HeadDim
 	for l := 0; l < cfg.NumLayers; l++ {
 		parentK := parent.GatherK(l)
@@ -362,7 +321,6 @@ func TestAsyncKVBlockForkCoWParity(t *testing.T) {
 	}
 }
 
-// TestAsyncKVBlockRawPlaneParity verifies 3-plane raw pool support (AppendRaw, AppendLayerRaw).
 func TestAsyncKVBlockRawPlaneParity(t *testing.T) {
 	cfg := testDarwinConfig()
 	const blockTokens = 16

@@ -7,29 +7,6 @@ import (
 	"testing"
 )
 
-// tensor_parallel_forward_test.go — the gates for WIRING the tensor-parallel decomposition
-// into the LIVE forward path (tensor_parallel_forward.go). The standalone primitives
-// (tensor_parallel_test.go / tensor_parallel_attn_test.go) proved sharding-invariance for a
-// MINIMAL attention/FFN kernel that omits RoPE, qk-norm, softcap, ALiBi, the output gate,
-// biases, and the sliding window. These gates prove the SAME decomposition over the REAL
-// model layer, with every one of those features RE-ENTERED, equals the live (HF-oracle-gated)
-// attnSeq / mlpSeq / Forward:
-//
-//   - ranks=1  ==(max|Δ|=0)  the live sub-layer / Forward — the wired path is arithmetically
-//     identical to the HF-gated path, so it inherits the HF oracle (oracle_test.go).
-//   - per-rank pre-o_proj bands concat ==(max|Δ|=0) the 1-rank band — column-parallel
-//     projection+attention shards bit-exactly EVEN WITH RoPE/qk-norm/gate/softcap re-entered
-//     (they are head-local).
-//   - the row-parallel o_proj/down AllReduce ==(max|Δ|=0) a rank-order reference (reduction
-//     order pinned) and within documented round-off of the live monolith.
-//
-// Coverage is a feature MATRIX (basic, softcap, gate, ALiBi, sliding window, GELU FFN,
-// qk-norm, biases) so each omitted feature is exercised re-entering the sharded path.
-
-// --- test model construction ------------------------------------------------------------
-
-// tpFwdBaseCfg is a dense Llama-style config with nKV=4 (attention shardable across {1,2,4})
-// and I=96 (FFN shardable across {1,2,3,4,6,8}). HeadDim*NumHeads == HiddenSize == 64.
 func tpFwdBaseCfg() Config {
 	return Config{
 		HiddenSize: 64, NumLayers: 3, NumHeads: 8, NumKVHeads: 4, HeadDim: 8,
@@ -38,17 +15,11 @@ func tpFwdBaseCfg() Config {
 	}
 }
 
-// tpTensor is an injected f32 tensor (shape + values) for features NewSynthetic does not emit
-// (qk-norm weights, projection/MLP biases).
 type tpTensor struct {
 	shape []int
 	vals  []float32
 }
 
-// tpInjectTensors appends f32 tensors to a synthetic model's manifest+raw. m.tensor() derives
-// its zero-copy view from m.raw per call, and append preserves the existing prefix bytes, so
-// previously-manifested tensors keep their offsets while the new ones land in the appended
-// region. Inject BEFORE any forward pass (no live views are held across the append).
 func tpInjectTensors(m *Model, extra map[string]tpTensor) {
 	names := make([]string, 0, len(extra))
 	for n := range extra {
@@ -69,7 +40,6 @@ func tpInjectTensors(m *Model, extra map[string]tpTensor) {
 	m.raw = append(m.raw, add...)
 }
 
-// tpInjectQKNorm adds per-layer q_norm/k_norm.weight (length HeadDim) with values near 1.0.
 func tpInjectQKNorm(m *Model) {
 	cfg := m.Cfg
 	extra := map[string]tpTensor{}
@@ -85,7 +55,6 @@ func tpInjectQKNorm(m *Model) {
 	tpInjectTensors(m, extra)
 }
 
-// tpInjectBiases adds q/k/v/o projection biases and gate/up/down MLP biases (small random).
 func tpInjectBiases(m *Model) {
 	cfg := m.Cfg
 	H, I, hd := cfg.HiddenSize, cfg.IntermediateSize, cfg.HeadDim
@@ -105,8 +74,6 @@ func tpInjectBiases(m *Model) {
 	tpInjectTensors(m, extra)
 }
 
-// tpFeatureVariant is one row of the feature matrix: a config mutation + optional tensor
-// injection, so each omitted-feature is exercised re-entering the sharded path.
 type tpFeatureVariant struct {
 	name   string
 	cfg    func() Config
@@ -134,8 +101,6 @@ func tpBuildVariant(v tpFeatureVariant) *Model {
 	return m
 }
 
-// --- comparison helpers -----------------------------------------------------------------
-
 func tpRows(seq, hidden int, seed uint64) [][]float32 {
 	x := make([][]float32, seq)
 	for t := 0; t < seq; t++ {
@@ -144,7 +109,6 @@ func tpRows(seq, hidden int, seed uint64) [][]float32 {
 	return x
 }
 
-// bitExactRows reports whether every element is Float32bits-identical, and the max abs diff.
 func bitExactRows(a, b [][]float32) (bool, float64) {
 	exact := true
 	mx := 0.0
@@ -161,13 +125,6 @@ func bitExactRows(a, b [][]float32) (bool, float64) {
 	return exact, mx
 }
 
-// --- gates ------------------------------------------------------------------------------
-
-// TestTPForwardRanks1MatchesLive is the transitive-HF gate: at ranks=1 the wired sub-layers
-// are BIT-IDENTICAL (max|Δ|=0) to the live attnSeq / mlpSeq across the whole feature matrix.
-// A 1-shard plan makes the AllGather a no-op concat and the AllReduce a single matRows over
-// the full width, so the only non-bit-exact step (the row-parallel reassociation) vanishes;
-// the per-band projection over the full band slices the whole weight, i.e. it IS matRows.
 func TestTPForwardRanks1MatchesLive(t *testing.T) {
 	const seq = 6
 	for _, v := range tpFeatureVariants() {
@@ -206,12 +163,6 @@ func TestTPForwardRanks1MatchesLive(t *testing.T) {
 	}
 }
 
-// TestTPForwardColumnParallelBandDisjoint proves the head-parallel projection+attention shards
-// BIT-EXACTLY with every feature re-entered: the per-rank pre-o_proj attention bands,
-// concatenated in rank order along the head dimension, equal the single-rank full-band output
-// at max|Δ|=0. This is the column-parallel disjointness witness (heads are independent;
-// RoPE/qk-norm/the gate/softcap are head-local), now over the LIVE feature set rather than the
-// minimal standalone kernel.
 func TestTPForwardColumnParallelBandDisjoint(t *testing.T) {
 	const seq = 6
 	for _, v := range tpFeatureVariants() {
@@ -235,7 +186,6 @@ func TestTPForwardColumnParallelBandDisjoint(t *testing.T) {
 				if err != nil {
 					t.Fatalf("plan ranks=%d: %v", ranks, err)
 				}
-				// Concatenate each rank's band along the head dim, in rank order.
 				concat := make([][]float32, seq)
 				for t2 := 0; t2 < seq; t2++ {
 					concat[t2] = make([]float32, 0, nH*hd)
@@ -258,9 +208,6 @@ func TestTPForwardColumnParallelBandDisjoint(t *testing.T) {
 	}
 }
 
-// TestTPForwardReductionRankOrderPinned pins the row-parallel o_proj / down AllReduce to a
-// rank-order reference at max|Δ|=0 across rank counts — a reordered or dropped rank in the
-// reduction (which the loose vs-monolith round-off bound cannot see) is caught here.
 func TestTPForwardReductionRankOrderPinned(t *testing.T) {
 	const seq = 5
 	for _, v := range tpFeatureVariants() {
@@ -306,13 +253,6 @@ func TestTPForwardReductionRankOrderPinned(t *testing.T) {
 	}
 }
 
-// TestTPForwardWithinRoundOff confirms the multi-rank sharded sub-layers match the live
-// attnSeq / mlpSeq within the documented AllReduce reassociation round-off (NOT bit-exact at
-// ranks>1, by design — the o_proj/down contraction reassociates). The relative bound governs
-// large coordinates; an absolute bound backstops near-zero ones. The 1e-3 bound matches
-// cmd/tpcheck's "HIGH" threshold; this test only bounds the reassociation MAGNITUDE — the
-// bit-exact rank-order guard is TestTPForwardReductionRankOrderPinned, so a reduction LOGIC
-// error is caught there at max|Δ|=0, not hidden inside this magnitude bound.
 func TestTPForwardWithinRoundOff(t *testing.T) {
 	const seq = 6
 	for _, v := range tpFeatureVariants() {
@@ -357,10 +297,6 @@ func TestTPForwardWithinRoundOff(t *testing.T) {
 	}
 }
 
-// TestForwardTPMatchesForward is the end-to-end gate: a full ForwardTP over a multi-layer
-// model reproduces Forward — bit-identical logits at ranks=1 (so it inherits the HF oracle),
-// and across rank counts the same argmax at EVERY position with last-position logits within
-// the accumulated AllReduce round-off. Run over the feature matrix.
 func TestForwardTPMatchesForward(t *testing.T) {
 	ids := []int{1, 2, 3, 4, 5, 6}
 	combos := []struct{ attn, ffn int }{{1, 1}, {2, 2}, {4, 4}, {2, 8}, {4, 3}}
@@ -373,7 +309,6 @@ func TestForwardTPMatchesForward(t *testing.T) {
 				if err != nil {
 					t.Fatalf("[%s] ForwardTP(a=%d,f=%d): %v", v.name, c.attn, c.ffn, err)
 				}
-				// argmax-identical at every position.
 				for pos := range full.Logits {
 					if argmax(act.Logits[pos]) != argmax(full.Logits[pos]) {
 						t.Fatalf("[%s] a=%d f=%d pos %d argmax tp=%d forward=%d",
@@ -393,13 +328,9 @@ func TestForwardTPMatchesForward(t *testing.T) {
 	}
 }
 
-// TestForwardTPFailsClosed proves ForwardTP refuses every architecture whose TP decomposition
-// it does not yet implement (rather than silently mis-serving it), and the f32-residency
-// guard. Each case names the later sub-lever it belongs to.
 func TestForwardTPFailsClosed(t *testing.T) {
 	ids := []int{1, 2, 3}
 
-	// MoE FFN.
 	moe := tpFwdBaseCfg()
 	moe.NumExperts = 4
 	moe.NumExpertsPerTok = 2
@@ -407,36 +338,30 @@ func TestForwardTPFailsClosed(t *testing.T) {
 		t.Fatalf("ForwardTP should reject MoE")
 	}
 
-	// DenseMLP activation MLP.
 	dm := tpFwdBaseCfg()
 	dm.DenseMLP = true
 	if _, err := (&Model{Cfg: dm}).ForwardTP(ids, TPConfig{}); err == nil {
 		t.Fatalf("ForwardTP should reject DenseMLP")
 	}
 
-	// ParallelResidual topology.
 	pr := tpFwdBaseCfg()
 	pr.BlockTopology = ParallelResidual
 	if _, err := (&Model{Cfg: pr}).ForwardTP(ids, TPConfig{}); err == nil {
 		t.Fatalf("ForwardTP should reject ParallelResidual")
 	}
 
-	// Linear-attention (GDN) layer.
 	la := tpFwdBaseCfg()
 	la.LayerTypes = []string{"linear_attention", "full_attention", "full_attention"}
 	if _, err := (&Model{Cfg: la}).ForwardTP(ids, TPConfig{}); err == nil {
 		t.Fatalf("ForwardTP should reject linear-attention layers")
 	}
 
-	// glm_moe_dsa (MLA+DSA).
 	glm := tpFwdBaseCfg()
 	glm.ModelType = "glm_moe_dsa"
 	if _, err := (&Model{Cfg: glm}).ForwardTP(ids, TPConfig{}); err == nil {
 		t.Fatalf("ForwardTP should reject glm_moe_dsa")
 	}
 
-	// f32-residency guard: a model whose q_proj tensor is absent must error (quant-aware TP
-	// sharding is a later lever).
 	missing := NewSynthetic(tpFwdBaseCfg())
 	delete(missing.manifest, layerName(0, "self_attn.q_proj.weight"))
 	if _, err := missing.ForwardTP(ids, TPConfig{AttnRanks: 2, FFNRanks: 2, Coll: LocalCollective{}}); err == nil {
@@ -444,8 +369,6 @@ func TestForwardTPFailsClosed(t *testing.T) {
 	}
 }
 
-// TestForwardTPRankCountClamped confirms a requested rank count above the shardable dimension
-// is clamped (not an error): asking for more attention ranks than nKV uses nKV.
 func TestForwardTPRankCountClamped(t *testing.T) {
 	m := NewSynthetic(tpFwdBaseCfg())
 	ids := []int{1, 2, 3, 4}

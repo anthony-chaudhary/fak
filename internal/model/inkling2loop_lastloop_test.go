@@ -65,8 +65,6 @@ func TestInkling2LoopLastLoopKVFirstStepMatchesAndDecodeIsMeasured(t *testing.T)
 	if !reflect.DeepEqual(last.Step(1), per.Step(1)) {
 		t.Fatal("first token from an empty cache differs between KV modes")
 	}
-	// Teacher-forced on the per-loop greedy path: agreement and mean KL of
-	// the next-token distribution are the acceptance measure, not equality.
 	tok, agree, steps, kl, differs := 1, 0, 24, 0.0, false
 	for i := 0; i < steps; i++ {
 		p, q := per.Step(tok), last.Step(tok)

@@ -130,7 +130,6 @@ func qwen35GDNTensorFile(name string) string { return name + ".f32le" }
 func qwen35GDNFixtureInput(step, hidden int) []float32 {
 	x := make([]float32, hidden)
 	for i := range x {
-		// Four deterministic, distinct, well-scaled normalized-input vectors.
 		v := ((step+1)*(i+5)*17 + i*i*3 + 11) % 101
 		x[i] = (float32(v) - 50) / 53
 	}

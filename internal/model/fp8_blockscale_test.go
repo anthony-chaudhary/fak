@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// TestFP8E4M3ToF32Golden pins the float8_e4m3fn decode byte-for-byte. Every e4m3
-// value is exactly representable in f32, so these are equality assertions, not
-// tolerances. The table covers ±0, the smallest subnormal, a mid subnormal, the
-// normal/subnormal boundary, unit and negative values, the max finite (448), and the
-// sole NaN pattern (0x7F / 0xFF).
 func TestFP8E4M3ToF32Golden(t *testing.T) {
 	cases := []struct {
 		b    byte
@@ -35,11 +30,9 @@ func TestFP8E4M3ToF32Golden(t *testing.T) {
 		}
 	}
 
-	// Signed zero: 0x80 is -0, distinct from +0 only by the sign bit.
 	if got := fp8E4M3ToF32(0x80); got != 0 || !math.Signbit(float64(got)) {
 		t.Errorf("fp8E4M3ToF32(0x80) = %v, want -0", got)
 	}
-	// The only NaN pattern, both signs.
 	for _, b := range []byte{0x7f, 0xff} {
 		if got := fp8E4M3ToF32(b); !math.IsNaN(float64(got)) {
 			t.Errorf("fp8E4M3ToF32(0x%02x) = %v, want NaN", b, got)
@@ -47,10 +40,7 @@ func TestFP8E4M3ToF32Golden(t *testing.T) {
 	}
 }
 
-// TestDecodeFP8BlockScaleSingleBlock is a hand-golden 2x2 tensor whose whole extent
-// fits one 128x128 block, so every element multiplies the same scale.
 func TestDecodeFP8BlockScaleSingleBlock(t *testing.T) {
-	// weight = [[1.0, 2.0], [0.5, -1.0]], scaleInv = [3.0].
 	weight := []byte{0x38, 0x40, 0x30, 0xB8}
 	got, err := decodeFP8BlockScale("t", 2, 2, weight, []float32{3.0})
 	if err != nil {
@@ -64,18 +54,12 @@ func TestDecodeFP8BlockScaleSingleBlock(t *testing.T) {
 	}
 }
 
-// TestDecodeFP8BlockScaleTiling exercises the 128x128 tiling and ragged-edge crop: a
-// 130x130 all-ones (0x38) weight spans a 2x2 grid of scale blocks whose final row and
-// column are only 2 wide/tall. Each element must pick up its own block's scale, which
-// proves both the block-index math (o/128, i/128) and the crop of the short edge tiles.
 func TestDecodeFP8BlockScaleTiling(t *testing.T) {
 	const O, I = 130, 130
 	weight := make([]byte, O*I)
 	for i := range weight {
 		weight[i] = 0x38 // 1.0, so dequant == the block scale
 	}
-	// scaleInv row-major [2,2] — one distinct scale per block so a mis-indexed
-	// element lands on the wrong value and fails the assertion.
 	scaleInv := []float32{10, 20, 30, 40}
 	got, err := decodeFP8BlockScale("t", O, I, weight, scaleInv)
 	if err != nil {
@@ -91,8 +75,6 @@ func TestDecodeFP8BlockScaleTiling(t *testing.T) {
 	}
 }
 
-// TestDecodeFP8BlockScaleFailClosed: a length or shape that disagrees with the tensor
-// is a hard error, never a silent mis-load.
 func TestDecodeFP8BlockScaleFailClosed(t *testing.T) {
 	cases := []struct {
 		name     string

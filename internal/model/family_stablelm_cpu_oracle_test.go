@@ -1,63 +1,11 @@
 package model
 
-// family_stablelm_cpu_oracle_test.go — the weight-free, checkpoint-independent CPU
-// numeric oracle for the StableLM family (#1271 Lane 1, support-maturity epic #1243).
-// Companion to family_cpu_oracle_test.go, which states the doctrine and carries the
-// OLMo2 (PostNorm) and Qwen2/3 (PreNorm) precedents; StableLM lives in its own file
-// so the shared one stops growing and concurrent family lanes do not collide.
-//
-// Independence discipline (family_cpu_oracle_test.go:13-24): the reference below is a
-// plain scalar transcription of HuggingFace transformers/models/stablelm/
-// modeling_stablelm.py. It reuses NONE of the production machinery — tensors come
-// straight out of the manifest bytes via cpuOracleTensor, every matmul/norm/softmax is
-// a naive in-order scalar loop, and the block dataflow is hardcoded to StableLM's
-// published topology instead of being routed through cfg.BlockTopology.
-//
-// What StableLM actually does, transcribed from the HF source (not from the family's
-// reputation):
-//
-//   - NORM: mean-subtracting nn.LayerNorm with a LEARNED WEIGHT AND BIAS, not RMSNorm.
-//     StableLmDecoderLayer builds input_layernorm / post_attention_layernorm and
-//     StableLmModel builds the final norm as nn.LayerNorm(hidden_size,
-//     eps=config.layer_norm_eps) — bias defaults to True on nn.LayerNorm, so all three
-//     carry a .bias. This is the axis config.go:657 turns on (cfg.LayerNorm) and the
-//     one arch.go:483 layernorm() implements.
-//   - PARTIAL ROTARY: only the leading rotary_dim = int(head_dim *
-//     partial_rotary_factor) entries of EACH head are rotated; the tail
-//     (query_pass / key_pass) is concatenated back unrotated. Two sub-facts matter and
-//     are easy to get half-right:
-//     (a) the rotate_half pairing runs INSIDE the rotated slice — element j pairs with
-//     j + rotary_dim/2, NOT with j + head_dim/2; and
-//     (b) the inv_freq exponent DENOMINATOR is rotary_dim, not head_dim:
-//     StableLmRotaryEmbedding is constructed with dim = int(partial_rotary_factor *
-//     head_dim) and computes inv_freq = 1/base**(arange(0,dim,2)/dim). Modern
-//     transformers routes the same model through
-//     modeling_rope_utils._compute_default_rope_parameters, which computes
-//     dim = int(head_dim * partial_rotary_factor) and the identical expression — so
-//     the denominator is rotary_dim on both the pre- and post-refactor code paths.
-//   - ATTENTION: causal GQA, scores divided by sqrt(head_dim) (the FULL head dim, not
-//     the rotary width), softmax in fp32, o_proj is bias=False.
-//   - PROJECTION BIAS: q/k/v carry bias=config.use_qkv_bias (the StableLM-2 lineage
-//     sets it; stablelm-3b-4e1t does not), o_proj never does. Both lineages run below.
-//   - MLP: the standard gated form down(act(gate(x)) * up(x)) with act = hidden_act,
-//     which is "silu" for every published StableLmForCausalLM checkpoint.
-//   - TOPOLOGY: use_parallel_residual defaults False and is False on the published
-//     checkpoints, giving the sequential PreNorm block x += attn(ln1(x)); x += mlp(ln2(x)).
-//
-// The fixture is built with synthBuildRaw on StableLM's REAL tensor roster — the
-// canonical identity names the resolver's stableLMSpec (tensor_resolver.go:444) pins,
-// PLUS the .bias twin of every LayerNorm — and gives every norm weight a distinct
-// NON-UNIT gain and every norm bias a distinct NON-ZERO offset, so norm routing and
-// bias application are numerically live rather than masked by 1.0 / 0.0.
-
 import (
 	"encoding/binary"
 	"math"
 	"testing"
 )
 
-// stablelmOracleLayerNorm is the plain HF nn.LayerNorm: (x-mean)/sqrt(var+eps)*w + b,
-// with the biased (1/N) variance torch uses. bias may be nil (weight-only LayerNorm).
 func stablelmOracleLayerNorm(x, w, b []float32, eps float32) []float32 {
 	var mean float32
 	for _, v := range x {
@@ -80,11 +28,6 @@ func stablelmOracleLayerNorm(x, w, b []float32, eps float32) []float32 {
 	return out
 }
 
-// stablelmOraclePartialRope rotates ONE head vector (length head_dim) in place at
-// position pos, StableLM style: the leading rot = int(head_dim*partial_rotary_factor)
-// entries take HF's non-interleaved rotate_half rotation with inv_freq[j] =
-// base^-(2j/rot) — the denominator is the ROTARY width — and hv[rot:] is left exactly
-// as it was (HF's query_pass / key_pass concatenated back unchanged).
 func stablelmOraclePartialRope(hv []float32, pos, rot int, theta float64) {
 	half := rot / 2
 	for j := 0; j < half; j++ {
@@ -96,19 +39,10 @@ func stablelmOraclePartialRope(hv []float32, pos, rot int, theta float64) {
 	}
 }
 
-// stablelmOracleRotaryDim is int(head_dim * partial_rotary_factor), StableLM's
-// rotary_ndims. Kept as a local scalar so the reference never consults
-// cfg.rotaryDim() (production machinery).
 func stablelmOracleRotaryDim(hd int, factor float64) int {
 	return int(float64(hd) * factor)
 }
 
-// stablelmOracleCfg is the tiny StableLM fixture config. head_dim 16 with the family's
-// published partial_rotary_factor 0.25 gives rotary_dim 4 (half 2) — deliberately more
-// than 2, because at rotary_dim==2 the single frequency is base^0==1 and BOTH the
-// pairing width and the inv_freq denominator become unobservable. nH*head_dim (64)
-// also differs from HiddenSize (24) so a projection-width/hidden-width conflation
-// cannot cancel, and nKV<nH keeps the GQA grouping live.
 func stablelmOracleCfg() Config {
 	return Config{
 		HiddenSize:          24,
@@ -126,9 +60,6 @@ func stablelmOracleCfg() Config {
 	}
 }
 
-// isStableLMOracleNormTensor reports whether a fixture tensor is a LayerNorm weight or
-// bias (as opposed to a matmul weight or a projection bias). Norm weights get distinct
-// non-unit gains and norm biases distinct non-zero offsets.
 func isStableLMOracleNormTensor(name string) (norm, bias bool) {
 	switch {
 	case hasCPUOracleSuffix(name, "layernorm.weight"), name == "model.norm.weight":
@@ -143,11 +74,6 @@ func hasCPUOracleSuffix(name, suffix string) bool {
 	return len(name) >= len(suffix) && name[len(name)-len(suffix):] == suffix
 }
 
-// newStableLMOracleModel builds the fixture on StableLM's REAL tensor roster: the
-// canonical split q/k/v/o projections and SwiGLU MLP (stableLMSpec is the identity
-// name set), input_layernorm + post_attention_layernorm + model.norm each with BOTH a
-// .weight and a .bias, and — for the use_qkv_bias lineage — q/k/v projection biases.
-// o_proj is never biased (HF hardcodes bias=False).
 func newStableLMOracleModel(qkvBias bool) *Model {
 	cfg := stablelmOracleCfg()
 	nH, nKV, hd := cfg.NumHeads, cfg.NumKVHeads, cfg.HeadDim
@@ -199,9 +125,6 @@ func newStableLMOracleModel(qkvBias bool) *Model {
 	return &Model{Cfg: cfg, manifest: man, raw: raw}
 }
 
-// stablelmReference runs the independent StableLM forward: per-position logits for ids.
-// Every step is the HF StableLm dataflow, hardcoded — NOT routed through
-// cfg.BlockTopology, normCfg, rotaryDim, applyRopeRow or any other production helper.
 func stablelmReference(t *testing.T, m *Model, ids []int, qkvBias bool) [][]float32 {
 	t.Helper()
 	cfg := m.Cfg
@@ -239,7 +162,6 @@ func stablelmReference(t *testing.T, m *Model, ids []int, qkvBias bool) [][]floa
 		wu := cpuOracleTensor(t, m, p+"mlp.up_proj.weight")
 		wd := cpuOracleTensor(t, m, p+"mlp.down_proj.weight")
 
-		// --- attention sub-layer, sequential Pre-Norm: x += attn(input_layernorm(x)) ---
 		q := make([][]float32, seq)
 		k := make([][]float32, seq)
 		v := make([][]float32, seq)
@@ -249,12 +171,10 @@ func stablelmReference(t *testing.T, m *Model, ids []int, qkvBias bool) [][]floa
 			k[tt] = cpuOracleMatVec(wk, xn, nKV*hd, H)
 			v[tt] = cpuOracleMatVec(wv, xn, nKV*hd, H)
 			if qkvBias {
-				// HF: q/k/v carry bias=config.use_qkv_bias; o_proj never does.
 				addVec(q[tt], cpuOracleTensor(t, m, p+"self_attn.q_proj.bias"))
 				addVec(k[tt], cpuOracleTensor(t, m, p+"self_attn.k_proj.bias"))
 				addVec(v[tt], cpuOracleTensor(t, m, p+"self_attn.v_proj.bias"))
 			}
-			// Partial rotary: only hv[:rot] rotates; hv[rot:] is query_pass/key_pass.
 			for h := 0; h < nH; h++ {
 				stablelmOraclePartialRope(q[tt][h*hd:(h+1)*hd], tt, rot, theta)
 			}
@@ -262,7 +182,6 @@ func stablelmReference(t *testing.T, m *Model, ids []int, qkvBias bool) [][]floa
 				stablelmOraclePartialRope(k[tt][h*hd:(h+1)*hd], tt, rot, theta)
 			}
 		}
-		// HF divides the raw scores by sqrt(head_dim) — the FULL head dim.
 		scale := float32(1.0 / math.Sqrt(float64(hd)))
 		for tt := 0; tt < seq; tt++ {
 			concat := make([]float32, nH*hd)
@@ -293,7 +212,6 @@ func stablelmReference(t *testing.T, m *Model, ids []int, qkvBias bool) [][]floa
 			}
 		}
 
-		// --- MLP sub-layer, Pre-Norm: x += SwiGLU(post_attention_layernorm(x)) ---
 		for tt := 0; tt < seq; tt++ {
 			xn := stablelmOracleLayerNorm(x[tt], postW, postB, eps)
 			gate := cpuOracleMatVec(wg, xn, I, H)
@@ -318,12 +236,6 @@ func stablelmReference(t *testing.T, m *Model, ids []int, qkvBias bool) [][]floa
 	return logits
 }
 
-// TestStableLMCPUNumericOracle is the StableLM×cpu M4 witness: the production forward
-// (Forward, and the cached Prefill/Step decode path) must reproduce the independent
-// HF-semantics reference on every position within cpuOracleTol, for both published
-// lineages (use_qkv_bias off — stablelm-3b-4e1t — and on — the StableLM-2 line).
-// If this test reds, the honesty fence demotes the cell back to M3 (drop the
-// covmatrix OracleInCI bit with it).
 func TestStableLMCPUNumericOracle(t *testing.T) {
 	for _, lineage := range []struct {
 		name    string
@@ -337,8 +249,6 @@ func TestStableLMCPUNumericOracle(t *testing.T) {
 			if err := m.Cfg.deriveConfigAxes(configJSONHints{}); err != nil {
 				t.Fatalf("deriveConfigAxes: %v", err)
 			}
-			// The derivation must land the published StableLM axes — the reference
-			// hardcodes them.
 			if m.Cfg.BlockTopology != PreNorm {
 				t.Fatalf("stablelm derived topology = %v, want PreNorm", m.Cfg.BlockTopology)
 			}
@@ -352,7 +262,6 @@ func TestStableLMCPUNumericOracle(t *testing.T) {
 			ids := []int{3, 17, 5, 23, 41, 2, 19}
 			ref := stablelmReference(t, m, ids, lineage.qkvBias)
 
-			// Full-prefill Forward: every position must match the reference.
 			act := m.Forward(ids)
 			for tt := range ids {
 				if d := cpuOracleMaxAbsDiff(act.Logits[tt], ref[tt]); d > cpuOracleTol {
@@ -360,9 +269,6 @@ func TestStableLMCPUNumericOracle(t *testing.T) {
 				}
 			}
 
-			// Cached decode path: Prefill then Step must match the reference at the same
-			// positions (the reference is cacheless, so Step(id) at position len(ids) is
-			// compared against a reference run over the extended prompt).
 			s := m.NewSession()
 			pf := s.Prefill(ids)
 			if d := cpuOracleMaxAbsDiff(pf, ref[len(ids)-1]); d > cpuOracleTol {
@@ -378,11 +284,6 @@ func TestStableLMCPUNumericOracle(t *testing.T) {
 	}
 }
 
-// TestStableLMCPUNumericOracleIsSensitive proves the StableLM reference comparison is
-// non-vacuous: perturbing ONE raw fixture element must move the compared logits far
-// beyond the tolerance. Two perturbations are exercised — a matmul weight and a
-// LayerNorm BIAS — because a reference that silently ignored the LayerNorm bias would
-// stay green under the second one.
 func TestStableLMCPUNumericOracleIsSensitive(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

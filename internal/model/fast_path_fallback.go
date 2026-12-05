@@ -27,8 +27,6 @@ var fastPathFallbackLogged struct {
 	seen map[string]bool
 }
 
-// logFastPathFallbackOnce prints one greppable line per stage per process, so an
-// operator sees the slow route without a flood of per-prompt output.
 func logFastPathFallbackOnce(stage, reason, detail string) {
 	fastPathFallbackLogged.mu.Lock()
 	defer fastPathFallbackLogged.mu.Unlock()

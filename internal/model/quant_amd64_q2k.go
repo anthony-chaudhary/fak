@@ -7,21 +7,12 @@ import (
 	"math"
 )
 
-// quant_amd64_q2k.go owns the amd64 Q2_K dequantization ladder. Go constructs the
-// 16 lookup tables with exactly the scalar operation order; assembly only unpacks
-// two-bit indices and permutes those already-rounded float32 values. Keeping all
-// floating-point arithmetic here makes the SIMD result bit-identical for signed
-// zero, infinities, and NaN payloads as well as ordinary finite values.
-
 //go:noescape
 func q2kDequantSuperBlockAsmAVX2(dst *float32, q *byte, tables *float32)
 
 //go:noescape
 func q2kDequantSuperBlockAsmAVX512(dst *float32, q *byte, tables *float32)
 
-// q2kDequantSuperBlockArch dequantizes one Q2_K super-block on amd64. It returns
-// false when the resolved quant tier lacks AVX2 so the caller can use the scalar
-// reference.
 func q2kDequantSuperBlockArch(dst []float32, blk []byte) bool {
 	if qtier < tierAVX2 {
 		return false

@@ -8,15 +8,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41IndexSelectFunc selects one query's index rows from its indexer scores on
-// the device: the candidate-block mask (topKBlocks > 0) and the final top-k, with
-// the host selectors' tie order and -1 sentinels. A nil callback keeps the host
-// selectors; a selected call has no decline arm and no host retry.
 type v41IndexSelectFunc func(layer int, scores []float32, topK, topKBlocks, blockSize int) ([]int32, error)
 
-// v41IndexSelectBackend is the model-side view of the device index selection:
-// one query's candidate-block mask and final top-k over an F32 [rows] score
-// tensor, returned as min(topK,rows) exact-integer row indices with -1 sentinels.
 type v41IndexSelectBackend interface {
 	V41IndexSelectAvailable() bool
 	V41IndexSelect(scores compute.Tensor, rows, topK, topKBlocks, blockSize int) (compute.Tensor, error)
@@ -27,10 +20,6 @@ const v41IndexSelectMaxRows = 1 << 24
 
 var errV41IndexSelectResult = errors.New("model: invalid selected V4.1 index selection result")
 
-// Refs #13668. Uploads one query's scores and reads back min(topK,rows) row
-// indices: 4*rows upload bytes and 4*min(topK,rows) readback bytes per call.
-// The empty selections (rows == 0 or topK == 0) publish no rows and dispatch
-// nothing, exactly as the host selectors return an empty row list.
 func (s *Session) v41IndexSelectFunc() v41IndexSelectFunc {
 	if s == nil || s.M == nil || s.Backend == nil || !s.Backend.Caps().DeviceMemory ||
 		!compute.BackendSupportsDeviceWeightDtype(s.Backend, compute.F32) {
@@ -51,8 +40,6 @@ func (s *Session) v41IndexSelectFunc() v41IndexSelectFunc {
 			if s.halClosed {
 				return
 			}
-			// A secondary Close panic must not replace the selected failure
-			// or leave this session eligible for another operation.
 			defer func() { s.halClosed = true; _ = recover() }()
 			s.closeBackendOwned()
 		}
@@ -67,9 +54,6 @@ func (s *Session) v41IndexSelectFunc() v41IndexSelectFunc {
 		}
 		ownedReadStarted, ownedReadReturned, ownedReadCompleted := false, false, false
 		var ownedReadPrimary error
-		// This outer completion fence runs after run's transient cleanup. Goexit
-		// does not return the backend error; it must still retire the selected
-		// session without closing it before input cleanup has been attempted.
 		defer func() {
 			if ownedReadStarted && !ownedReadCompleted {
 				result = nil
@@ -137,8 +121,6 @@ func (s *Session) v41IndexSelectFunc() v41IndexSelectFunc {
 							cleanupPresent := false
 							drainReturned := false
 							func() {
-								// Register every owner before the first Free so Goexit still
-								// attempts the remaining releases in reverse acquisition order.
 								for _, tensor := range owned {
 									defer func(tensor compute.Tensor) {
 										returned := false
@@ -154,16 +136,12 @@ func (s *Session) v41IndexSelectFunc() v41IndexSelectFunc {
 								}
 							}()
 							drainReturned = true
-							// A primary unwind or returned error wins. Cleanup Goexit never
-							// returns here and must not become an invented nil panic.
 							if drainReturned && cleanupPresent && !failed {
 								panic(cleanup)
 							}
 							return
 						}
 						primaryPanic := recover()
-						// Preserve the selected primary if cleanup itself calls Goexit,
-						// which prevents run's return values reaching the outer frame.
 						if ownedReadStarted && !ownedReadCompleted {
 							ownedReadPrimary = cause
 							if ownedReadPrimary == nil && primaryPanic != nil {

@@ -6,19 +6,12 @@ import (
 	"time"
 )
 
-// affinityLen reports the number of recorded affinities under the policy lock so
-// the capacity witness can read the live map without racing concurrent picks.
 func affinityLen(p *CacheAwarePolicy) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return len(p.affinities)
 }
 
-// TestPickWithAffinity_CapacityBounds is the #10883 witness: transient session
-// affinity keys that are never queried again must not grow the map without bound.
-// The pre-fix policy retains every unique key until it is re-queried after its
-// TTL, so 50k one-shot session ids leave 50k live entries. This test fails on the
-// parent (map exceeds 10000) and passes once the map is capacity-bounded.
 func TestPickWithAffinity_CapacityBounds(t *testing.T) {
 	const max = 10000
 	simTime := time.Unix(2000, 0)

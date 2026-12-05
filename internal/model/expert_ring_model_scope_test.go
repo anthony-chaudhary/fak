@@ -8,11 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// expert_ring_model_scope_test.go — a serve builds one session per request. With a session-scoped
-// ring every request paid the checkpoint page-in again; the model-scoped ring keeps residency
-// across requests, so the second request's identical expert is a hit with no checkpoint read and
-// byte-identical output.
-
 func modelScopeCheckOutput(t *testing.T, label string, got, want []float32) {
 	t.Helper()
 	if len(got) != len(want) {
@@ -107,8 +102,6 @@ func TestEnableSharedExpertRingRefusesUndeclaredBudget(t *testing.T) {
 	}
 }
 
-// lockedExpertHALBackend serializes the recording backend so concurrent sessions measure the
-// ring's discipline rather than the test double's counters.
 type lockedExpertHALBackend struct {
 	*expertHALRecordingBackend
 	mu sync.Mutex
@@ -148,8 +141,6 @@ func (b *lockedExpertHALBackend) Free(t compute.Tensor) {
 func TestModelSharedExpertRingConcurrentAttachDetach(t *testing.T) {
 	t.Parallel()
 	const agents, rounds = 4, 3
-	// Each agent holds its expert's three projections pinned while it computes, so a shared
-	// budget must exceed agents x one expert or a peer's staging finds every resident pinned.
 	f := newCheckpointSessionFixture(t, false)
 	if err := f.tier.SetDeviceRingBudget(agents * 256 * (84 + 84 + 110)); err != nil {
 		t.Fatal(err)

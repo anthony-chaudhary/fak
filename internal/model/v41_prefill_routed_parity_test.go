@@ -1,10 +1,5 @@
 package model
 
-// CPU end-to-end parity for the fused routed prefill hook (v41_prefill_routed_hook.go). The installer
-// (v41InstallPrefillRouted) packs the routed experts from real IQ2_XXS raw bytes; a host fake backend computes
-// the routed MoE in f32 from those staged blobs with its own matvec loops. The reference is the historical
-// token-major contraction on the same dequantized weights. No device is used.
-
 import (
 	"encoding/binary"
 	"fmt"
@@ -15,18 +10,14 @@ import (
 )
 
 const (
-	v41ParityH     = 256 // one IQ2_XXS superblock per gate/up row
-	v41ParityI     = 256
-	v41ParityE     = 8
-	v41ParityTopK  = 2
-	v41ParityLimit = float32(0.75)
-	// bf16 0x3A00 == 2^-11: the per-block scale. Keeps row magnitudes O(1) so f32 cancellation stays small, and the
-	// SwiGLU clamp engages on the test inputs.
+	v41ParityH         = 256 // one IQ2_XXS superblock per gate/up row
+	v41ParityI         = 256
+	v41ParityE         = 8
+	v41ParityTopK      = 2
+	v41ParityLimit     = float32(0.75)
 	v41ParityScaleBF16 = 0x3A00
 )
 
-// v41ParityFusedBackend is a host V41PrefillRoutedBackend. Run decodes the staged whole-layer blob by
-// expert order and contracts each group row with naive f32 matvecs, independent of the model's matRows.
 type v41ParityFusedBackend struct {
 	compute.Backend
 	cfg      Config
@@ -103,7 +94,6 @@ func (f *v41ParityFusedBackend) V41PrefillRoutedRun(handle any, dt compute.Dtype
 			h1 := v41ParityMatvec(w1, xn, I, H)
 			h3 := v41ParityMatvec(w3, xn, I, H)
 			for j := range h1 {
-				// SwiGLU clamp: gate capped above, up clamped to [-limit, limit].
 				g := h1[j]
 				if limit > 0 && g > limit {
 					g = limit
@@ -130,12 +120,10 @@ func v41ParityClamp(v, limit float32) float32 {
 	return v
 }
 
-// v41ParityBytes is the raw IQ2_XXS size of a [rows, cols] projection (cols is a whole number of superblocks).
 func v41ParityBytes(rows, cols int) int {
 	return rows * (cols / 256) * kindIQ2XXS.blockBytes()
 }
 
-// v41ParityDecode dequantizes a [rows, cols] IQ2_XXS raw projection to row-major f32.
 func v41ParityDecode(raw []byte, rows, cols int) []float32 {
 	bb := kindIQ2XXS.blockBytes()
 	out := make([]float32, rows*cols)
@@ -161,8 +149,6 @@ func v41ParityMatvec(w, x []float32, rows, cols int) []float32 {
 	return out
 }
 
-// v41ParityRoutedModel builds an L-layer host model whose routed experts are resident IQ2_XXS raw bytes
-// (the installer's only admitted source). Each block carries the v41ParityScaleBF16 scale.
 func v41ParityRoutedModel(L, E, H, I int) *Model {
 	m := &Model{
 		Cfg: Config{NumLayers: L, NumExperts: E, HiddenSize: H, MoEIntermediateSize: I,
@@ -195,7 +181,6 @@ func v41ParityRoutedModel(L, E, H, I int) *Model {
 	return m
 }
 
-// v41ParityPicks routes each token to v41ParityTopK distinct experts with deterministic weights.
 func v41ParityPicks(T, layer int) [][]routePick {
 	picks := make([][]routePick, T)
 	for t := range picks {
@@ -210,7 +195,6 @@ func v41ParityPicks(T, layer int) [][]routePick {
 	return picks
 }
 
-// rowPeak is the largest |v| in one reference row; the parity tolerance scales with it.
 func rowPeak(row []float32) float64 {
 	peak := 0.0
 	for _, v := range row {
@@ -230,8 +214,6 @@ func v41ParityRows(T, H, layer int) [][]float32 {
 	return rows
 }
 
-// v41ParityHistorical is the token-major reference: each pick contracted by the historical v41SwiGLU on the
-// same dequantized weights, weighted and summed in slot order.
 func v41ParityHistorical(m *Model, layer int, x [][]float32, picks [][]routePick) [][]float32 {
 	cfg := m.Cfg
 	H, I := cfg.HiddenSize, cfg.MoEIntermediateSize
@@ -289,7 +271,6 @@ func TestV41PrefillRoutedHookCPUParityWithHistoricalContraction(t *testing.T) {
 						d := math.Abs(float64(got[tok][j] - want[tok][j]))
 						maxDelta = math.Max(maxDelta, d)
 						maxPeak = math.Max(maxPeak, math.Abs(float64(want[tok][j])))
-						// Tolerance is relative to the token row's peak: the historical matRows accumulates in f32, the fake in f64.
 						if d > 1e-4*(1+rowPeak(want[tok])) {
 							t.Fatalf("layer %d token %d lane %d: fused=%g historical=%g", layer, tok, j, got[tok][j], want[tok][j])
 						}

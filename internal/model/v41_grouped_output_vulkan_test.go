@@ -1,8 +1,5 @@
 //go:build vulkan && linux && cgo
 
-// Run serially from repository root: FAK_VULKAN_SPIRV="$PWD/internal/compute/spirv" FAK_VULKAN_REQUIRE_DEVICE=1 FAK_VULKAN_DISPATCH_PROFILE=1 go test -tags vulkan ./internal/model -run '^TestV41GroupedOutputVulkan$' -count=1 -timeout=5m
-// This bounded synthetic payload witnesses actual Radeon 8060S execution, not a full checkpoint.
-
 package model
 
 import (

@@ -11,8 +11,6 @@ import (
 const DefaultGDNPrefixCacheCapacity = 4
 
 var (
-	// ErrBackwardRewind is returned when Put attempts to rewind or shrink the prefix length
-	// for an irreversible linear recurrence state.
 	ErrBackwardRewind = errors.New("gdn prefix cache: backward rewind refused by extend-only invariant")
 
 	// ErrPrefixDivergence is returned when Put attempts to update state for a divergent token prefix.
@@ -252,16 +250,6 @@ func (c *GDNPrefixCache) Clear() {
 	c.lru.Init()
 }
 
-// Get looks up a cached GDN state snapshot for sessionID that is a strict prefix of tokenIDs.
-//
-// Invariant check:
-//   - Returns (snapshot, true) if and only if prompt starts with heldIds
-//     (len(tokenIDs) >= len(held) && tokenIDs[:len(held)] == held).
-//   - Returns (StateSnapshot{}, false) on miss, session not found, backward rewind
-//     (len(tokenIDs) < len(held)), or divergent prefix.
-//
-// On a hit, the session is promoted to most-recently-used in the LRU order, and an
-// independent deep copy of StateSnapshot is returned.
 func (c *GDNPrefixCache) Get(sessionID string, tokenIDs []int) (StateSnapshot, bool) {
 	if sessionID == "" || len(tokenIDs) == 0 {
 		c.mu.Lock()
@@ -301,16 +289,6 @@ func (c *GDNPrefixCache) Get(sessionID string, tokenIDs []int) (StateSnapshot, b
 	return entry.state.Clone(), true
 }
 
-// Put stores or extends the GDN recurrent state snapshot for sessionID.
-//
-// Invariant check:
-//   - If sessionID already exists, tokenIDs must be an extension of the held prefix:
-//     1. len(tokenIDs) >= len(held) (backward rewinds refused with ErrBackwardRewind).
-//     2. tokenIDs[:len(held)] == held (divergence refused with ErrPrefixDivergence).
-//   - If sessionID is new, it is inserted at the front of the LRU. If capacity is exceeded,
-//     the least-recently-used session is evicted.
-//
-// Returns nil on success, or a typed error if the extend-only invariant is violated.
 func (c *GDNPrefixCache) Put(sessionID string, tokenIDs []int, state StateSnapshot) error {
 	if sessionID == "" {
 		c.mu.Lock()
@@ -382,8 +360,6 @@ func (c *GDNPrefixCache) Put(sessionID string, tokenIDs []int, state StateSnapsh
 	return nil
 }
 
-// Evict explicitly removes the sessionID from the cache, releasing its state.
-// This is called when a session resets, forks, or completes.
 func (c *GDNPrefixCache) Evict(sessionID string) {
 	if sessionID == "" {
 		return

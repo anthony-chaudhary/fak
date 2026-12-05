@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// State-only prefill has real continuation state but no logits coverage receipt.
-// Artifact separation cannot depend on that optional receipt (#13893). The
-// reduced fixtures witness ownership, not published checkpoint or device parity.
 // fak-test:runtime fast est=500ms lane=default
 func TestV41StateOnlyPrefixModelIdentity(t *testing.T) {
 	m := v41IncrementalPlainModel(t, 2)
@@ -39,8 +36,6 @@ func TestV41StateOnlyPrefixModelIdentity(t *testing.T) {
 	}
 	t.Cleanup(fork.Close)
 
-	// Keep the foreign target at the same position so token-count admission
-	// cannot mask a missing model-identity check.
 	target := foreign.NewSession()
 	t.Cleanup(target.Close)
 	target.PrefillNoLogits(prefix)
@@ -57,8 +52,6 @@ func TestV41StateOnlyPrefixModelIdentity(t *testing.T) {
 		t.Fatal("refused restore consumed or changed the snapshot")
 	}
 
-	// A refused foreign restore must leave the same-model cache hit usable.
-	// Both ordinary clones and immutable cache forks retain that legal reuse.
 	ordinary, err := cached.Clone()
 	if err != nil {
 		t.Fatal(err)

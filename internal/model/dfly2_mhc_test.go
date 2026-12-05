@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: Apache-2.0
-
 package model
 
 import (
@@ -42,7 +40,6 @@ func TestDFly2MHC(t *testing.T) {
 		t.Fatalf("len(mixes)=%d, want %d", len(mixes), rows)
 	}
 
-	// Verify Sinkhorn doubly-stochastic row and column sums on comb.
 	for r, m := range mixes {
 		if len(m.Pre) != hc || len(m.Post) != hc || len(m.Comb) != hc*hc {
 			t.Fatalf("row %d: unexpected mix lengths", r)
@@ -84,7 +81,6 @@ func TestDFly2MHC(t *testing.T) {
 		}
 	}
 
-	// Error guard: invalid hc_mult != 4.
 	badW := w
 	badW.HCMult = 2
 	if _, err := DFly2MHCMixes(h, rows, hidden, badW); err == nil {

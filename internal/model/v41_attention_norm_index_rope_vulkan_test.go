@@ -1,9 +1,5 @@
 //go:build vulkan && (windows || linux) && cgo
 
-// Run serially from the repository root with the coupled shader bundle:
-// FAK_VULKAN_SPIRV="$PWD/internal/compute/spirv" FAK_VULKAN_REQUIRE_DEVICE=1 go test -tags vulkan ./internal/model -run '^TestV41(AttentionInputNorm|IndexRoPE)Vulkan$' -count=1
-// Synthetic fixtures; no checkpoint, coherence or performance claim.
-
 package model
 
 import (
@@ -52,7 +48,6 @@ func v41SeamDispatches(t *testing.T, be compute.Backend, run func()) uint64 {
 	return delta.Counters.ComputeDispatches
 }
 
-// v41SeamBF16Ulps is the BF16 ulp distance between two finite BF16 values.
 func v41SeamBF16Ulps(t *testing.T, label string, got, want float32) int {
 	t.Helper()
 	g, w := math.Float32bits(got), math.Float32bits(want)
@@ -72,11 +67,6 @@ func v41SeamBF16Ulps(t *testing.T, label string, got, want float32) int {
 	return d
 }
 
-// v41SeamGreedy decodes one prompt in two default Vulkan sessions that differ
-// only in the named seam: arm A keeps it on the device and counts its calls,
-// arm B unbinds it so the forward runs that op's host arm. A must match B within
-// the seam parity bound and keep the host reference's greedy tokens; logit drift
-// that A shares with B belongs to the other bound seams, so it is only logged.
 func v41SeamGreedy(t *testing.T, label string, fixture func() *Model, be compute.Backend, wrap func(*v41ForwardState) *int, unbind func(*v41ForwardState), wantCalls func(*Model) int) {
 	t.Helper()
 	prompt := []int{1, 2, 3}
@@ -135,10 +125,6 @@ func v41SeamGreedy(t *testing.T, label string, fixture func() *Model, be compute
 	}
 }
 
-// The attention-input RMSNorm runs on the device seam by default in a
-// full-geometry session (#13810). The seam matches the host arm within one BF16
-// ulp per lane, and the default session forward routes every layer and token
-// through it, matching the host-arm session and the host greedy tokens.
 // fak-test:justify why=integration when=changed:internal/model/v41_attention_input_norm*
 // fak-test:runtime slow est=20s lane=optin
 func TestV41AttentionInputNormVulkan(t *testing.T) {
@@ -222,10 +208,6 @@ func TestV41AttentionInputNormVulkan(t *testing.T) {
 	})
 }
 
-// The indexer query RoPE runs on the tail-RoPE rows seam by default (#13817).
-// Prefix lanes stay bit-exact and the BF16 tails match the host arm within one
-// BF16 ulp; the default session forward routes every index-source layer through
-// the seam, matching the host-arm session and the host greedy tokens.
 // fak-test:justify why=integration when=changed:internal/model/v41_index*
 // fak-test:runtime slow est=20s lane=optin
 func TestV41IndexRoPEVulkan(t *testing.T) {

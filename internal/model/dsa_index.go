@@ -8,15 +8,6 @@ import (
 	"sort"
 )
 
-// dsaIndexScores computes GLM-MoE-DSA's indexer score formula from already
-// projected indexer tensors. HF computes, per query/key:
-//
-//	sum_h weights[q,h] * relu(scale * dot(index_q[q,h], index_k[k]))
-//
-// The learned projections (wq_b, wk, weights_proj, norms, and RoPE) happen before
-// this helper. Keeping that boundary explicit lets tests witness the native DSA
-// scoring and sparse-attention semantics without claiming the full GLM layer is
-// executable.
 func dsaIndexScores(indexQ [][][]float64, indexK [][]float64, indexWeights [][]float64, scale float64) ([][]float64, bool) {
 	if len(indexQ) == 0 || len(indexK) == 0 || len(indexWeights) != len(indexQ) || scale <= 0 {
 		return nil, false
@@ -56,13 +47,6 @@ func dsaIndexScores(indexQ [][][]float64, indexK [][]float64, indexWeights [][]f
 	return out, true
 }
 
-// dsaTopKIndices selects the top-k key positions for each query after applying
-// the DSA causal mask. It models the cache-relevant part of GLM-MoE-DSA's
-// indexer: score every candidate key, mask keys whose absolute position is
-// greater than the query position, then keep top-k indices. The real GLM indexer
-// produces these scores from learned q/k/weight projections; this helper starts
-// from the already-computed scores so tests can witness causality and reuse
-// without claiming a native DSA forward kernel.
 func dsaTopKIndices(scores [][]float64, queryPositions, keyPositions []int, topK int) ([][]int, bool) {
 	if topK <= 0 || len(scores) != len(queryPositions) || len(keyPositions) == 0 {
 		return nil, false
@@ -108,10 +92,6 @@ func dsaTopKIndices(scores [][]float64, queryPositions, keyPositions []int, topK
 	return out, true
 }
 
-// dsaSparseAttention applies the DSA-selected sparse key set to the actual
-// attention output. topK holds key positions, not dense row offsets, mirroring
-// the indexer/cache boundary: only selected, causal positions are materialized
-// into the softmax. A non-causal or unknown key selection fails closed.
 func dsaSparseAttention(query, key, value [][][]float64, queryPositions, keyPositions []int, topK [][]int, scale float64) ([][][]float64, bool) {
 	if len(query) == 0 || len(key) == 0 || len(key) != len(value) ||
 		len(queryPositions) != len(query) || len(keyPositions) != len(key) ||
@@ -201,12 +181,6 @@ func dsaSparseAttention(query, key, value [][][]float64, queryPositions, keyPosi
 	return out, true
 }
 
-// dsaFoldedMTPTopK selects the read-once sparse-index fold for MTP query
-// positions. It is deliberately narrower than cross-layer IndexShare: only a
-// full indexer reusing one prior MTP decision may fold, and only for the
-// upstream-witnessed q_len range [2,8]. The selected keys must also be causal
-// for the earliest folded query. Every other shape or route retains the
-// unfolded fak-native path as its oracle/fallback.
 func dsaFoldedMTPTopK(queryPositions, priorSelection []int, reusePrior, crossLayerIndexShare bool) ([]int, bool) {
 	if len(queryPositions) < 2 || len(queryPositions) > 8 || !reusePrior || crossLayerIndexShare || len(priorSelection) == 0 {
 		return nil, false
@@ -230,15 +204,6 @@ func dsaFoldedMTPTopK(queryPositions, priorSelection []int, reusePrior, crossLay
 	return append([]int(nil), priorSelection...), true
 }
 
-// dsaIndexShare expands full-indexer decisions over a layer plan where "full"
-// layers compute indices and "shared" layers reuse the immediately preceding
-// full layer's top-k. This is the IndexShare contract GLM-5.2 relies on for
-// every-four-layer sharing; it is metadata/control-flow only, not attention math.
-//
-// A "dense" layer ships no indexer and has no preceding full layer to reuse
-// (DeepSeek V4.1's strided indexer starts at layer 2, so layers 0/1 are dense);
-// it publishes no sparse selection, so it yields an empty decision and clears the
-// share source — a later "shared" layer must still follow a real "full" layer.
 func dsaIndexShare(layerTypes []string, fullByLayer map[int][][]int) (map[int][][]int, bool) {
 	out := make(map[int][][]int, len(layerTypes))
 	var current [][]int

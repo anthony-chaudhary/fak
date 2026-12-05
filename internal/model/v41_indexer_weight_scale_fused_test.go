@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// CPU-only wiring/ownership recorder. Its host oracle is not a GPU witness.
 type v41FusedIndexScaleRecorder struct {
 	*v41IndexWeightScaleRecorder
 	enabled              bool

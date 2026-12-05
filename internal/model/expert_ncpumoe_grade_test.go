@@ -9,13 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// expert_ncpumoe_grade_test.go — the graded --n-cpu-moe placement on the streamed cpu-offload arm
-// (ds41 G4 ncpumoe grading). The fixtures are pure: a per-layer byte table stands in for the
-// checkpoint index, and the tier fixtures read a two-layer in-memory slab.
-
-// ncpumoeLayers is a four-layer MoE checkpoint whose layers each carry 100 expert bytes over a
-// 50-byte dense base. Ordinals are deliberately non-contiguous (a hybrid checkpoint whose first
-// layers are dense) so "first N" is proven to mean first N MoE ordinals, not 0..N-1.
 var ncpumoeLayers = []int{3, 4, 5, 6}
 
 func ncpumoeBytes() []int64 { return []int64{100, 100, 100, 100} }
@@ -24,9 +17,6 @@ func ncpumoeRoutedName(layer, expert int) string {
 	return fmt.Sprintf("model.layers.%d.mlp.experts.%d.gate_proj.weight", layer, expert)
 }
 
-// TestCPUOffloadNCPUMoEAutoPicksMinimalSpill: a 250-byte budget over a 50-byte base and 400 expert
-// bytes cannot hold everything; the smallest spill that fits moves exactly two layers, the FIRST two
-// MoE ordinals, and the ring takes the remaining 200 bytes.
 func TestCPUOffloadNCPUMoEAutoPicksMinimalSpill(t *testing.T) {
 	p, err := NewGradedExpertSpillPlacement(ncpumoeLayers, ncpumoeBytes(), 50, 250, -1)
 	if err != nil {
@@ -43,8 +33,6 @@ func TestCPUOffloadNCPUMoEAutoPicksMinimalSpill(t *testing.T) {
 	}
 }
 
-// TestCPUOffloadNCPUMoEExplicitNSpillsFirstNMoEOrdinals: an explicit N spills exactly the first N
-// MoE ordinals, and a count that does not fit is refused by name rather than silently clamped.
 func TestCPUOffloadNCPUMoEExplicitNSpillsFirstNMoEOrdinals(t *testing.T) {
 	p, err := NewGradedExpertSpillPlacement(ncpumoeLayers, ncpumoeBytes(), 50, 250, 2)
 	if err != nil {
@@ -62,8 +50,6 @@ func TestCPUOffloadNCPUMoEExplicitNSpillsFirstNMoEOrdinals(t *testing.T) {
 	}
 }
 
-// TestCPUOffloadNCPUMoEZeroSpillsNothingAllSpillsEverything: N=0 is the no-spill placement with every
-// layer device-ring-bound, and N = layer count spills every layer and leaves no ring.
 func TestCPUOffloadNCPUMoEZeroSpillsNothingAllSpillsEverything(t *testing.T) {
 	zero, err := NewGradedExpertSpillPlacement(ncpumoeLayers, ncpumoeBytes(), 50, 1000, 0)
 	if err != nil {
@@ -84,9 +70,6 @@ func TestCPUOffloadNCPUMoEZeroSpillsNothingAllSpillsEverything(t *testing.T) {
 	}
 }
 
-// TestCPUOffloadNCPUMoEPredicateSpillsExactlyNLayers: the graded predicate sends exactly the spilled
-// layers' ROUTED experts to host. Resident layers, the shared expert and dense weights stay on the
-// device on every arm.
 func TestCPUOffloadNCPUMoEPredicateSpillsExactlyNLayers(t *testing.T) {
 	p, err := NewGradedExpertSpillPlacement(ncpumoeLayers, ncpumoeBytes(), 50, 250, 2)
 	if err != nil {
@@ -109,8 +92,6 @@ func TestCPUOffloadNCPUMoEPredicateSpillsExactlyNLayers(t *testing.T) {
 	}
 }
 
-// TestCPUOffloadNCPUMoEUngradedPlanLeavesSessionUnchanged: a placement that spills nothing installs
-// no grade, so the session keeps the historical ring path and no spilled pick is ever transient.
 func TestCPUOffloadNCPUMoEUngradedPlanLeavesSessionUnchanged(t *testing.T) {
 	p, err := NewGradedExpertSpillPlacement(ncpumoeLayers, ncpumoeBytes(), 50, 1000, 0)
 	if err != nil {
@@ -126,9 +107,6 @@ func TestCPUOffloadNCPUMoEUngradedPlanLeavesSessionUnchanged(t *testing.T) {
 	}
 }
 
-// TestCPUOffloadNCPUMoEGradedSessionBypassesRingForSpilled: once a graded plan is applied, a routed
-// pick on a spilled layer takes the transient path (never the ring), while a resident-layer pick does
-// not, and a session on a nil backend never does.
 func TestCPUOffloadNCPUMoEGradedSessionBypassesRingForSpilled(t *testing.T) {
 	p, err := NewGradedExpertSpillPlacement(ncpumoeLayers, ncpumoeBytes(), 50, 250, 2)
 	if err != nil {
@@ -152,9 +130,6 @@ func TestCPUOffloadNCPUMoEGradedSessionBypassesRingForSpilled(t *testing.T) {
 	}
 }
 
-// TestCPUOffloadNCPUMoEPresolvedPlanIsReusedByPlanner: a placement presolved before the load is what
-// ResolveExpertSpillPlacement returns for AUTO and the same N, and any other explicit N is refused
-// instead of re-grading a tier that was already loaded under one grade.
 func TestCPUOffloadNCPUMoEPresolvedPlanIsReusedByPlanner(t *testing.T) {
 	p, err := NewGradedExpertSpillPlacement(ncpumoeLayers, ncpumoeBytes(), 50, 250, 2)
 	if err != nil {
@@ -171,17 +146,12 @@ func TestCPUOffloadNCPUMoEPresolvedPlanIsReusedByPlanner(t *testing.T) {
 	}
 }
 
-// TestCPUOffloadNCPUMoERefusesUnfitBase: a device budget that does not hold the dense base is refused
-// with the typed unfit error, not served with a placement that cannot fit.
 func TestCPUOffloadNCPUMoERefusesUnfitBase(t *testing.T) {
 	if _, err := NewGradedExpertSpillPlacement(ncpumoeLayers, ncpumoeBytes(), 500, 250, -1); !errors.Is(err, ErrExpertSpillUnfit) {
 		t.Fatalf("a base larger than the budget must refuse as unfit, got %v", err)
 	}
 }
 
-// ncpumoeTierFixture builds a two-layer routed-expert tier over an in-memory slab. Each layer carries
-// gate, up and down projections for two experts (a tier only indexes complete expert groups), and the
-// per-expert stride is returned. Each layer therefore indexes 6 * stride bytes.
 func ncpumoeTierFixture(t *testing.T, hostBytes int64) (*ExpertCheckpointTier, int64) {
 	t.Helper()
 	stride := int64(q4kBlockBytes)
@@ -208,8 +178,6 @@ func ncpumoeTierFixture(t *testing.T, hostBytes int64) (*ExpertCheckpointTier, i
 	return tier, stride
 }
 
-// ncpumoeQuantTier indexes gate, up and down for one expert per layer in the given encoding, one
-// super-block row each, so the tier reports each projection's quant without any payload IO.
 func ncpumoeQuantTier(t *testing.T, layers int, quant ExpertCheckpointQuant) *ExpertCheckpointTier {
 	t.Helper()
 	_, stride, ok := quant.blockGeometry()
@@ -233,8 +201,6 @@ func ncpumoeQuantTier(t *testing.T, layers int, quant ExpertCheckpointQuant) *Ex
 	return tier
 }
 
-// TestCPUOffloadTierRetainsOnlySpilledLayers: with the graded set {0}, faulting one expert from each
-// layer retains only layer 0's bytes in the host pool. Layer 1 streams through and is never charged.
 func TestCPUOffloadTierRetainsOnlySpilledLayers(t *testing.T) {
 	tier, stride := ncpumoeTierFixture(t, 1<<20)
 	tier.SetRetainedExpertLayers(map[int]bool{0: true})
@@ -249,8 +215,6 @@ func TestCPUOffloadTierRetainsOnlySpilledLayers(t *testing.T) {
 	}
 }
 
-// TestCPUOffloadTierExpertLayerBytesFromIndex: the tier reports indexed expert bytes per layer with no
-// payload IO, which is what the graded sizing consumes before the load.
 func TestCPUOffloadTierExpertLayerBytesFromIndex(t *testing.T) {
 	tier, stride := ncpumoeTierFixture(t, 0)
 	layers, bytes := tier.ExpertLayerBytes()
@@ -259,9 +223,6 @@ func TestCPUOffloadTierExpertLayerBytesFromIndex(t *testing.T) {
 	}
 }
 
-// TestCPUOffloadNCPUMoEPlanRingMatchesTierDeclared: the ring a graded plan resolves is accepted as the
-// tier's declared device ring budget by construction, which is the equality the session's
-// ExpertRingBytes is later checked against.
 func TestCPUOffloadNCPUMoEPlanRingMatchesTierDeclared(t *testing.T) {
 	tier, stride := ncpumoeTierFixture(t, 0)
 	layers, layerBytes := tier.ExpertLayerBytes()
@@ -282,9 +243,6 @@ func TestCPUOffloadNCPUMoEPlanRingMatchesTierDeclared(t *testing.T) {
 	}
 }
 
-// TestCPUOffloadNCPUMoEResidentPartialSpillIsNotGraded: the resident --n-cpu-moe path also yields a
-// non-nil spilled set for a partial N, but it is not a graded placement. Its session must keep the
-// historical ring path, so no spilled pick is routed around the ring.
 func TestCPUOffloadNCPUMoEResidentPartialSpillIsNotGraded(t *testing.T) {
 	p := ExpertSpillPlacement{
 		Fit:       ExpertSpillFit{SpillLayers: 1, Fits: true},
@@ -301,10 +259,6 @@ func TestCPUOffloadNCPUMoEResidentPartialSpillIsNotGraded(t *testing.T) {
 	}
 }
 
-// TestCPUOffloadNCPUMoEGradedSeamSkipsRingForSpilledLayer drives the real device seam (gate/up and
-// down) on a graded session. A pick on the spilled layer never becomes a ring resident, while a pick
-// on a resident layer does, so the bypass in expertInputDeviceWeight and q4kExpertDownDeviceWeight is
-// exercised rather than only the predicate.
 func TestCPUOffloadNCPUMoEGradedSeamSkipsRingForSpilledLayer(t *testing.T) {
 	if compute.Default().Name() != "cpu-ref" || compute.Default().Caps().DeviceMemory {
 		t.Fatal("requires the actual cpu-ref backend; recorder is software evidence only")
@@ -351,9 +305,6 @@ func TestCPUOffloadNCPUMoEGradedSeamSkipsRingForSpilledLayer(t *testing.T) {
 	gateUpRingFreedOnce(t, b)
 }
 
-// TestCPUOffloadNCPUMoEGradedPrefetchSkipsSpilledLayer: the layer-entry prefetch of a graded session
-// never stages a spilled layer's expert into the device ring, while a resident layer's picks do reach
-// it. Same cpu-ref seam fixture as the GEMM test above (the ring residency is the observable).
 func TestCPUOffloadNCPUMoEGradedPrefetchSkipsSpilledLayer(t *testing.T) {
 	if compute.Default().Name() != "cpu-ref" || compute.Default().Caps().DeviceMemory {
 		t.Fatal("requires the actual cpu-ref backend; recorder is software evidence only")
@@ -386,10 +337,6 @@ func TestCPUOffloadNCPUMoEGradedPrefetchSkipsSpilledLayer(t *testing.T) {
 	gateUpRingFreedOnce(t, b)
 }
 
-// TestCPUOffloadNCPUMoEPackedHostGEMVDeclinesSpilledSeam: with the packed host GEMV selected
-// (SetHostExpertPackedGEMV), a graded spilled layer's pick is DECLINED by both device seams, so the
-// V4.1 host triple computes it from the tier's host bytes, while a resident layer still runs on the
-// device ring. Clearing the GEMV restores the transient device upload for the spilled layer.
 func TestCPUOffloadNCPUMoEPackedHostGEMVDeclinesSpilledSeam(t *testing.T) {
 	if compute.Default().Name() != "cpu-ref" || compute.Default().Caps().DeviceMemory {
 		t.Fatal("requires the actual cpu-ref backend; recorder is software evidence only")
@@ -415,15 +362,11 @@ func TestCPUOffloadNCPUMoEPackedHostGEMVDeclinesSpilledSeam(t *testing.T) {
 		return ok, dok
 	}
 	m.SetHostExpertPackedGEMV(2)
-	// A spilled layer whose tier encoding has no device-order host kernel keeps the transient
-	// upload even with the GEMV on: host compute must never change the greedy output.
 	s.expertHostDecodeStep = true
 	m.expertCheckpoint = ncpumoeQuantTier(t, L, ExpertCheckpointQ4K)
 	if g, d := seams(0); !g || !d {
 		t.Fatalf("packed host GEMV on, Q4_K tier: spilled layer 0 seams declined (gate/up=%v down=%v), want transient upload", g, d)
 	}
-	// Outside stepV41's single-token decode (prefill, suffix, verify) the seams keep the device:
-	// those routes' host fallbacks are not in the device kernel's order.
 	s.expertHostDecodeStep = false
 	m.expertCheckpoint = ncpumoeQuantTier(t, L, ExpertCheckpointIQ2XXS)
 	if g, d := seams(0); !g || !d {
@@ -433,8 +376,6 @@ func TestCPUOffloadNCPUMoEPackedHostGEMVDeclinesSpilledSeam(t *testing.T) {
 	if g, d := seams(1); !g || !d {
 		t.Fatalf("packed host GEMV on: resident layer 1 seams declined (gate/up=%v down=%v), want device", g, d)
 	}
-	// The guard mirrors the packed plan: a resident copy makes the plan decline, so the seam must
-	// not decline either. With the layer tier-only, a decode-step pick is host-computed.
 	gate := expertName(0, 0, "gate_proj.weight")
 	if s.expertSpilledHostCompute(gate) {
 		t.Fatal("resident spilled expert selected host compute; the packed plan would decline it")
@@ -452,8 +393,6 @@ func TestCPUOffloadNCPUMoEPackedHostGEMVDeclinesSpilledSeam(t *testing.T) {
 	if !s.expertSpilledHostCompute(gate) {
 		t.Fatal("tier-only IQ2_XXS spilled expert in a decode step did not select host compute")
 	}
-	// A resident sibling (here the down projection) makes the plan decline the whole expert, so the
-	// gate seam must not decline either.
 	down := expertName(0, 0, "down_proj.weight")
 	m.q4kw[down] = q4k[down]
 	if s.expertSpilledHostCompute(gate) {

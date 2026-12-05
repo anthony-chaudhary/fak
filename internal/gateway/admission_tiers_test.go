@@ -13,8 +13,6 @@ func TestTierAdmissionNoHoLBlocking(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AutotuneTiersFromTokenBudget: %v", err)
 	}
-	// Cap L1 master concurrency at 1 slot so a second L1 orchestrator queues
-	// without cannibalizing L2/L3 headroom.
 	plan.Specs[0].MaxSlots = 1
 	pool, err := kvbudget.NewTierPool(plan.TotalTokenCapacity, plan.Specs)
 	if err != nil {
@@ -24,7 +22,6 @@ func TestTierAdmissionNoHoLBlocking(t *testing.T) {
 	ctl := NewAdmissionController(DefaultAdmissionPolicy())
 	ctl.SetTierPool(pool)
 
-	// 1. Admit 1x128k L1 master slot.
 	v1, masterLease1, _ := ctl.OfferTiered(SeqRequest{
 		TraceID: "master-1",
 		Tokens:  131072,
@@ -33,7 +30,6 @@ func TestTierAdmissionNoHoLBlocking(t *testing.T) {
 		t.Fatalf("master-1 verdict = %v, want %v", v1, VerdictAdmitted)
 	}
 
-	// 2. Offer 2nd L1 master request -> queued because L1 is full.
 	v2, _, verdict2 := ctl.OfferTiered(SeqRequest{
 		TraceID: "master-2",
 		Tokens:  131072,
@@ -46,7 +42,6 @@ func TestTierAdmissionNoHoLBlocking(t *testing.T) {
 		t.Fatalf("master-2 advice.Code = %q, want DOWNGRADE_TO_WORKER", advice.Code)
 	}
 
-	// 3. Offer 4x32k L2 worker requests: must NOT be HoL-blocked by master-2!
 	workerLeases := make([]kvbudget.TierLease, 0, 4)
 	for i := 0; i < 4; i++ {
 		vw, wLease, _ := ctl.OfferTiered(SeqRequest{
@@ -59,7 +54,6 @@ func TestTierAdmissionNoHoLBlocking(t *testing.T) {
 		workerLeases = append(workerLeases, wLease)
 	}
 
-	// 4. Offer 32x4k L3 micro requests: must NOT be HoL-blocked by master-2!
 	microLeases := make([]kvbudget.TierLease, 0, 32)
 	for i := 0; i < 32; i++ {
 		vm, mLease, _ := ctl.OfferTiered(SeqRequest{
@@ -72,19 +66,16 @@ func TestTierAdmissionNoHoLBlocking(t *testing.T) {
 		microLeases = append(microLeases, mLease)
 	}
 
-	// 5. ScheduleTiered while master-1 is still active leaves master-2 queued.
 	if promoted := ctl.ScheduleTiered(); len(promoted) != 0 {
 		t.Fatalf("ScheduleTiered promoted %d requests while master-1 active, want 0", len(promoted))
 	}
 
-	// 6. Complete master-1 -> ScheduleTiered promotes master-2.
 	ctl.CompleteTiered(masterLease1)
 	promoted := ctl.ScheduleTiered()
 	if len(promoted) != 1 || promoted[0].Request.TraceID != "master-2" {
 		t.Fatalf("ScheduleTiered after master-1 release = %+v, want [master-2]", promoted)
 	}
 
-	// Clean up remaining leases (exercise Complete cleanup on worker-0).
 	if !ctl.Complete("worker-0") {
 		t.Fatal("ctl.Complete(worker-0) = false, want true")
 	}

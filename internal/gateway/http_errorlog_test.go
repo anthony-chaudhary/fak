@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// TestLogfWriterRoutesThroughLogf pins the #2772 fix: net/http's ErrorLog must drain into the
-// gateway's logf sink, not os.Stderr. A single (possibly multi-line) message — the shape of a
-// net/http panic-recovery dump — is forwarded verbatim minus the trailing newline that log adds.
 func TestLogfWriterRoutesThroughLogf(t *testing.T) {
 	var got []string
 	w := logfWriter{logf: func(format string, args ...any) {
@@ -30,9 +27,6 @@ func TestLogfWriterRoutesThroughLogf(t *testing.T) {
 	}
 }
 
-// TestLogfWriterNilLogfIsSilentNoOp is the guard-default path: when --log is off, s.logf is a
-// no-op and (belt-and-braces) may be nil. The ErrorLog write must then drop the bytes and emit
-// nothing — that is what keeps a recovered panic OFF the wrapped agent's controlling TTY.
 func TestLogfWriterNilLogfIsSilentNoOp(t *testing.T) {
 	w := logfWriter{logf: nil}
 	msg := []byte("http: panic serving X: boom\n")

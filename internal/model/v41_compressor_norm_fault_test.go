@@ -33,8 +33,6 @@ func v41CompressorNormAssertNoTransient(t *testing.T, b *v41CompressorNormRecord
 	}
 }
 
-// Canonical checks use bit identity, including the sign of zero. Both cast
-// overflow cases start finite, distinguishing post-cast checks from payload checks.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime fast est=300ms lane=default
 func TestV41CompressorNormSelectedOperandFailure(t *testing.T) {
@@ -129,8 +127,6 @@ func TestV41CompressorNormSelectedDeviceFailure(t *testing.T) {
 	}
 }
 
-// A fault in layer 1 follows layer 0's newly published group. The whole Session
-// boundary must roll back both layers and must not replay history on the host.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=3s lane=default
 func TestV41CompressorNormSelectedFailure(t *testing.T) {
@@ -186,8 +182,6 @@ func TestV41CompressorNormSelectedFailure(t *testing.T) {
 	}
 }
 
-// The existing index helper publishes KV before projection. Verify rollback at
-// the actual Session transaction, rather than assuming that helper is atomic.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=1s lane=default
 func TestV41CompressorNormDownstreamIndexRollback(t *testing.T) {

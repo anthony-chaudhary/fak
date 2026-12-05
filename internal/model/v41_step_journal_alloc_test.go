@@ -46,8 +46,6 @@ func TestV41StepJournalAllocationAndRollback(t *testing.T) {
 		}
 	})
 	t.Logf("two-layer journal stage/rollback: %g allocations", allocs)
-	// One journal, one layer ledger, two registry ledgers and two owned ring
-	// backups. Per-field backing arrays must not return to the decode path.
 	if allocs > 6 {
 		t.Fatalf("journal allocated %g objects, want at most 6", allocs)
 	}

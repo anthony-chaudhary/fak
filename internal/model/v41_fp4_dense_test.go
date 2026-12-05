@@ -11,9 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// fakeFP4Backend is a test double for the DS4.1 FP4 dense surface. The embedded
-// nil Backend makes any non-FP4 call panic, so a test fails loudly if the twin
-// path reaches for the default dense kernels.
 type fakeFP4Backend struct {
 	compute.Backend
 	native   bool
@@ -48,7 +45,6 @@ func (f *fakeFP4Backend) V41FP4GEMM(w compute.V41FP4Handle, x compute.Tensor, m 
 
 func (f *fakeFP4Backend) V41FP4LaunchCount() (uint64, error) { return f.launches, nil }
 
-// withEnvUnset clears key and restores its original state after the test.
 func withEnvUnset(t *testing.T, key string) {
 	t.Helper()
 	prev, had := os.LookupEnv(key)
@@ -91,8 +87,6 @@ func v41FP4RelRMS(got, ref []float32) float64 {
 	return math.Sqrt(num / den)
 }
 
-// v41FP4F16Bits encodes a positive normal float32 as IEEE half bits. Truncating the
-// mantissa is fine for the synthetic scales used here.
 func v41FP4F16Bits(v float32) uint16 {
 	b := math.Float32bits(v)
 	exp := int((b>>23)&0xff) - 127 + 15
@@ -100,9 +94,6 @@ func v41FP4F16Bits(v float32) uint16 {
 	return uint16(exp)<<10 | mant
 }
 
-// v41FP4SyntheticQ5K builds GGUF Q5_K super-blocks with realistic scale ranges and
-// random 5-bit codes. Each 256-weight block is 176 bytes: d, dmin (f16), 12 scale
-// bytes, 32 high-bit bytes, 128 low-nibble bytes.
 func v41FP4SyntheticQ5K(rng *rand.Rand, out, in int) []byte {
 	nblk := in / 256
 	raw := make([]byte, out*nblk*176)
@@ -120,8 +111,6 @@ func v41FP4SyntheticQ5K(rng *rand.Rand, out, in int) []byte {
 func TestV41FP4DenseRequant(t *testing.T) {
 	rng := rand.New(rand.NewSource(7))
 
-	// Q8_0: synthetic weights quantized to GGUF-style blocks, dequantized with the
-	// model's Q8 helper, then requantized to NVFP4.
 	const q8Out, q8In = 64, 512
 	wq8 := make([]float32, q8Out*q8In)
 	for i := range wq8 {
@@ -139,7 +128,6 @@ func TestV41FP4DenseRequant(t *testing.T) {
 		t.Fatalf("Q8_0 requant relRMS %.4f >= 0.15", rel8)
 	}
 
-	// Q5_K: the real GGUF super-block decoder produces the source values.
 	const q5Out, q5In = 64, 1024
 	raw5 := v41FP4SyntheticQ5K(rng, q5Out, q5In)
 	deq5, err := compute.V41FP4DequantQ5K(raw5, q5Out, q5In)
@@ -267,7 +255,6 @@ func TestV41FP4TransientUnavailableRetries(t *testing.T) {
 	if set := requireV41FP4Bind(t, m, fake); set != nil {
 		t.Fatal("twin set built while FP4 was unavailable")
 	}
-	// A bind during graph capture or a stream fault must not latch the refusal.
 	fake.native = true
 	if set := requireV41FP4Bind(t, m, fake); set == nil {
 		t.Fatal("later bind did not build twins after FP4 became available")
@@ -302,7 +289,6 @@ func TestV41FP4GEMMErrorSurfaces(t *testing.T) {
 	if requireV41FP4Bind(t, m, fake) == nil {
 		t.Fatal("no twins built")
 	}
-	// A selected launch failure must reach the bound projection unchanged.
 	if _, err := requireV41FP4Bind(t, m, fake).v41FP4DenseGEMM(name, compute.Tensor{}, 4); err == nil {
 		t.Fatal("GEMM refusal was swallowed")
 	}

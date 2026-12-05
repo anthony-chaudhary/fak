@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// SyntheticMLPReceipt records host operators compared with a local float64 formula.
-// No HuggingFace runtime or downloaded model weights execute in this test.
 type SyntheticMLPReceipt struct {
 	Schema               string  `json:"schema"`
 	Issue                int     `json:"issue"`
@@ -36,7 +34,6 @@ func TestSyntheticGLMMLPSoftwareReceipt(t *testing.T) {
 		x[i] = float32(i%5-2) * 0.25
 	}
 
-	// Synthetic GLM-style dense operator check
 	glmDenseParams := GLM5NextDenseMLPParams{
 		InDim:    inDim,
 		InterDim: interDim,
@@ -53,7 +50,6 @@ func TestSyntheticGLMMLPSoftwareReceipt(t *testing.T) {
 	}
 	glmDenseNative := ExecuteGLM5NextDenseMLP(x, glmDenseParams)
 
-	// Independent local float64 formula (SwiGLU: down(silu(act(x)) * up(x)))
 	formula := func(params GLM5NextDenseMLPParams) []float32 {
 		result := make([]float32, inDim)
 		act := make([]float64, interDim)
@@ -63,7 +59,6 @@ func TestSyntheticGLMMLPSoftwareReceipt(t *testing.T) {
 				act[o] += float64(params.WAct[o*inDim+i]) * float64(x[i])
 				up[o] += float64(params.WUp[o*inDim+i]) * float64(x[i])
 			}
-			// silu
 			act[o] = act[o] / (1.0 + math.Exp(-act[o]))
 		}
 		for o := 0; o < inDim; o++ {
@@ -83,7 +78,6 @@ func TestSyntheticGLMMLPSoftwareReceipt(t *testing.T) {
 		t.Fatalf("GLM-5.3 Dense cosine similarity %g < 0.9999", glmDenseCos)
 	}
 
-	// Synthetic GLM-style MoE composition check
 	routerW := make([]float32, numExperts*inDim)
 	for i := range routerW {
 		routerW[i] = float32(i%5-2) * 0.1
@@ -113,7 +107,6 @@ func TestSyntheticGLMMLPSoftwareReceipt(t *testing.T) {
 	route := RouteGLM5NextMoE(x, routerW, numExperts, 2)
 	glmMoENative := ExecuteGLM5NextSparseMoE(x, route, glmMoEParams)
 
-	// Golden MoE reference calculation
 	glmMoEFormulaRef := make([]float32, inDim)
 	for idx, expID := range route.ExpertIndices {
 		w := route.Weights[idx]
@@ -131,7 +124,6 @@ func TestSyntheticGLMMLPSoftwareReceipt(t *testing.T) {
 		t.Fatalf("GLM-5.3 MoE cosine similarity %g < 0.9999", glmMoECos)
 	}
 
-	// 3. Emit receipt
 	receipt := SyntheticMLPReceipt{
 		Schema:               "fak-synthetic-glm-mlp-software-check/v2",
 		Issue:                10949,

@@ -5,36 +5,6 @@ import (
 	"testing"
 )
 
-// proj_bias_batched_lanes_test.go — the PROJECTION-BIAS axis for the batched lanes, the
-// sibling of norm_bias_batched_lanes_test.go (which covers the NORM-bias axis).
-//
-// The tensors under test are self_attn.o_proj.bias and mlp.{gate,up,down}_proj.bias. They
-// are presence-driven, not flag-driven: newModel never filters the manifest down to a
-// family's required set (tensor_resolver.go is a standalone read-only API — see its header),
-// identitySpec already declares self_attn.o_proj.bias as an optional canonical tensor
-// (tensor_resolver.go:192), and every per-token site reads them through
-// m.addBiasIfPresent (arch.go:203). So ANY checkpoint that physically carries them gets
-// them applied by the per-token path with no config knob involved — which is exactly what a
-// Llama-architecture export with HF's attention_bias / mlp_bias knobs turned on ships.
-//
-// Why the existing contract tests could not catch this: TestPrefillBatchedMatchesSerial
-// runs on loadFixture's SmolLM2 export and TestBatchedDecodeMatchesSerial /
-// TestPrefillEachRectangularMatchesSerial run on a plain NewSynthetic config. Neither
-// carries a single projection-bias tensor, so a lane that drops them is bit-identical to one
-// that applies them and the assertion passes vacuously on this axis.
-//
-// The gates have no bias term either: q8PrefillNeedsTokenLoop (kv.go:825),
-// batchPreNormFastPathOK (batch.go:109) and verifyForwardBatchedOK (verify.go:64) all key
-// on MoE / DenseMLP / ALiBi / topology / RoPE shape and never on whether the checkpoint
-// carries a projection bias. A bias-carrying PreNorm gated-MLP model is therefore admitted
-// into every batched lane below.
-//
-// Fixtures are weight-free (newSyntheticExtra), deliberately: this class survived precisely
-// because the checkpoint-backed gates SKIP in CI.
-
-// projBiasArchConfig is the plain Llama-shaped PreNorm SwiGLU config every batched f32 lane
-// admits — deliberately the same shape TestBatchedDecodeMatchesSerial uses, so the ONLY
-// difference from that already-green test is the projection-bias tensors added below.
 func projBiasArchConfig() Config {
 	return Config{
 		HiddenSize: 64, NumLayers: 3, NumHeads: 4, NumKVHeads: 2, HeadDim: 16,
@@ -43,8 +13,6 @@ func projBiasArchConfig() Config {
 	}
 }
 
-// projBiasExtras names the four projection biases a bias-carrying dense gated-MLP layer
-// holds: the attention output projection and all three SwiGLU projections.
 func projBiasExtras(cfg Config) map[string][]int {
 	H, I := cfg.HiddenSize, cfg.IntermediateSize
 	extra := map[string][]int{}
@@ -58,10 +26,6 @@ func projBiasExtras(cfg Config) map[string][]int {
 	return extra
 }
 
-// newProjBiasModel builds the fixture and runs the two guards that keep every case here
-// non-vacuous: the biases must actually be PRESENT (the per-token path reads them through
-// addBiasIfPresent, so an absent tensor is a silent no-op) and they must be NON-ZERO (an
-// all-zero bias is indistinguishable from a dropped one).
 func newProjBiasModel(t *testing.T, cfg Config) *Model {
 	t.Helper()
 	extra := projBiasExtras(cfg)
@@ -84,8 +48,6 @@ func newProjBiasModel(t *testing.T, cfg Config) *Model {
 	return m
 }
 
-// assertProjBiasEqualF32 compares two f32 runs bit-for-bit. The message names the class of
-// defect this file exists to catch so a future regression reads as what it is.
 func assertProjBiasEqualF32(t *testing.T, what string, want, got []float32) {
 	t.Helper()
 	if len(want) != len(got) {
@@ -100,9 +62,6 @@ func assertProjBiasEqualF32(t *testing.T, what string, want, got []float32) {
 	}
 }
 
-// assertProjBiasCaches pins the KV cache too. o_proj.bias and the MLP biases both feed the
-// residual stream, so layer l's biases move layer l+1's cached K/V — a lane that matched on
-// logits but built a different cache would silently break Evict/Clone/prefix reuse.
 func assertProjBiasCaches(t *testing.T, label string, cfg Config, want, got *KVCache) {
 	t.Helper()
 	if want.Len() != got.Len() {
@@ -120,7 +79,6 @@ func assertProjBiasCaches(t *testing.T, label string, cfg Config, want, got *KVC
 	}
 }
 
-// projBiasPrompt is a deterministic in-vocabulary token sequence.
 func projBiasPrompt(vocab, n, salt int) []int {
 	p := make([]int, n)
 	for i := range p {
@@ -129,16 +87,8 @@ func projBiasPrompt(vocab, n, salt int) []int {
 	return p
 }
 
-// TestPrefillBatchedProjBias is the load-bearing case: prefillBatched (prefill_batch.go)
-// against the per-token tokenHidden loop it declares itself BIT-IDENTICAL to in its own
-// file header. The per-token path is the numerics oracle — denseSwiGLU (moe.go:139/140/145)
-// adds all three MLP biases and kv.go:573 adds o_proj.bias — so any difference here is
-// prefillBatched's.
 func TestPrefillBatchedProjBias(t *testing.T) {
 	cfg := projBiasArchConfig()
-	// Premise guard: this config must actually REACH the batched lane, or the test proves
-	// nothing about production. Prefill routes to prefillBatched exactly when
-	// q8PrefillNeedsTokenLoop is false (kv.go:720).
 	if q8PrefillNeedsTokenLoop(cfg) {
 		t.Fatal("premise broken: this config no longer routes to prefillBatched, so the test is vacuous")
 	}
@@ -146,7 +96,6 @@ func TestPrefillBatchedProjBias(t *testing.T) {
 
 	prompt := projBiasPrompt(cfg.VocabSize, 12, 0)
 
-	// Reference: the per-token forward (blockStep -> denseSwiGLU, and kv.go's o_proj bias).
 	ref := m.NewSession()
 	var refX []float32
 	for _, id := range prompt {
@@ -161,12 +110,6 @@ func TestPrefillBatchedProjBias(t *testing.T) {
 	assertProjBiasCaches(t, "prefillBatched", cfg, ref.Cache, bat.Cache)
 }
 
-// TestBatchedDecodeProjBias pins the batched f32 decode (stepBatchF32, batch_step.go)
-// against serial Session.Step, the contract TestBatchedDecodeMatchesSerial states.
-//
-// The prompts are deliberately NON-rectangular (distinct lengths), so PrefillEach takes its
-// per-session fallback (batch_prefill.go:19) and BOTH sides enter the decode loop through
-// the identical prefill lane. Any mismatch below is therefore the decode step's alone.
 func TestBatchedDecodeProjBias(t *testing.T) {
 	cfg := projBiasArchConfig()
 	if !batchDecodeFastPathOK(cfg, false) {
@@ -214,9 +157,6 @@ func TestBatchedDecodeProjBias(t *testing.T) {
 	}
 }
 
-// TestVerifyForwardProjBias pins verifyForwardBatched (verify.go), the single-pass
-// speculative-verify lane, to its own documented contract: the chain logits and appended KV
-// are "bit-identical to P sequential Session.Step calls" (verify.go:18).
 func TestVerifyForwardProjBias(t *testing.T) {
 	cfg := projBiasArchConfig()
 	m := newProjBiasModel(t, cfg)
@@ -239,11 +179,6 @@ func TestVerifyForwardProjBias(t *testing.T) {
 	assertProjBiasCaches(t, "verify chain", cfg, ref.Cache, got.Cache)
 }
 
-// TestBatchRectPrefillProjBias is the LANE-VERSUS-LANE witness, and it is the one that makes
-// the divergence undeniable without appealing to any oracle: prefillEachRectF32
-// (batch_prefill.go) APPLIES these biases while Session.Prefill's prefillBatched does not,
-// so today the two batched prefill lanes disagree with EACH OTHER on the same weights.
-// Whichever lane one calls correct, they cannot both be.
 func TestBatchRectPrefillProjBias(t *testing.T) {
 	cfg := projBiasArchConfig()
 	if !batchRectFastPathOK(cfg, false) {
@@ -278,20 +213,6 @@ func TestBatchRectPrefillProjBias(t *testing.T) {
 	}
 }
 
-// TestBatchedDecodeQProjBias covers the Q8_0 multi-user decode (stepBatchQ, batch_step.go),
-// the one batched lane where bit-equality with the per-token path is the WRONG oracle: it is
-// deliberately not bit-identical to the serial qdot8 decode because the tile GEMM reduces in
-// a different lane order (its own header, and TestBatchedDecodeQMatchesF32, say so).
-//
-// The exact statement that IS available on this axis is that the biases must be LOAD-BEARING.
-// Both arms prefill through the SAME model with the biases intact, so their KV caches are
-// byte-identical; only then are the bias tensors zeroed in place, and only the decode step
-// sees the change. If stepBatchQ reads the biases the two decodes must differ. The pre-fix
-// lane never read them — it went straight from ql.oProj / ql.gateProj / ql.upProj /
-// ql.downProj to the residual — so the two decodes came out bit-equal.
-//
-// Zeroing in place is safe here: the biases are 1-D and Model.Quantize only quantizes 2-D
-// weights (quant.go:274), so the Q8 weight store is untouched by it.
 func TestBatchedDecodeQProjBias(t *testing.T) {
 	cfg := projBiasArchConfig()
 	if !batchDecodeFastPathOK(cfg, true) {
@@ -311,8 +232,6 @@ func TestBatchedDecodeQProjBias(t *testing.T) {
 		next[b] = (b*31 + 5) % V
 	}
 
-	// Two independently prefilled Q8 batch sessions over the same model and prompts: same
-	// weights, same lane, so their caches and their decode inputs are identical.
 	newPrefilled := func() *BatchSession {
 		bs := m.NewBatchSession(B)
 		bs.SetQuant(true)
@@ -322,7 +241,6 @@ func TestBatchedDecodeQProjBias(t *testing.T) {
 	withBias := newPrefilled()
 	zeroed := newPrefilled()
 
-	// StepBatch's rows alias a reused per-session buffer, so snapshot before the second run.
 	got := withBias.StepBatch(next)
 	before := make([][]float32, B)
 	for b := 0; b < B; b++ {

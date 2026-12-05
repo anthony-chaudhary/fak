@@ -29,7 +29,6 @@ func TestBlackboard_BasicPublishSubscribeLookup(t *testing.T) {
 		t.Fatal("Publish returned empty id")
 	}
 
-	// Lookup by ID
 	entry, ok := bb.Lookup(id)
 	if !ok || entry == nil {
 		t.Fatalf("Lookup(%q) failed", id)
@@ -47,7 +46,6 @@ func TestBlackboard_BasicPublishSubscribeLookup(t *testing.T) {
 		t.Errorf("expected metadata subagent=worker-1, got %q", entry.Metadata["subagent"])
 	}
 
-	// Subscribe by topic
 	entries := bb.Subscribe("subagent:analysis")
 	if len(entries) != 1 {
 		t.Fatalf("expected 1 entry from Subscribe, got %d", len(entries))
@@ -56,7 +54,6 @@ func TestBlackboard_BasicPublishSubscribeLookup(t *testing.T) {
 		t.Errorf("expected entry ID %s, got %s", id, entries[0].ID)
 	}
 
-	// Non-existent lookups
 	if _, found := bb.Lookup("non-existent"); found {
 		t.Error("expected Lookup on non-existent id to return false")
 	}
@@ -64,7 +61,6 @@ func TestBlackboard_BasicPublishSubscribeLookup(t *testing.T) {
 		t.Errorf("expected empty subscribe for non-existent topic, got %d", len(entries))
 	}
 
-	// Invalid inputs
 	if _, err := bb.Publish("", ref, 1, nil); err == nil {
 		t.Error("expected error publishing with empty topic")
 	}
@@ -96,7 +92,6 @@ func TestBlackboard_ReferenceCounting(t *testing.T) {
 		t.Fatalf("expected EntryCount=1, got %d", stats.EntryCount)
 	}
 
-	// Retain increments refcount
 	if err := bb.Retain(id); err != nil {
 		t.Fatalf("Retain failed: %v", err)
 	}
@@ -110,7 +105,6 @@ func TestBlackboard_ReferenceCounting(t *testing.T) {
 		t.Fatalf("expected entry refcount 2, got %d", entry.RefCount)
 	}
 
-	// Release decrements refcount
 	if err := bb.Release(id); err != nil {
 		t.Fatalf("Release failed: %v", err)
 	}
@@ -119,12 +113,10 @@ func TestBlackboard_ReferenceCounting(t *testing.T) {
 		t.Fatalf("expected ActiveRefs=1 after first Release, got %d", stats.ActiveRefs)
 	}
 
-	// Entry still exists
 	if _, ok := bb.Lookup(id); !ok {
 		t.Fatal("entry should still exist when RefCount == 1")
 	}
 
-	// Second Release drops refcount to 0, reaping the entry
 	if err := bb.Release(id); err != nil {
 		t.Fatalf("second Release failed: %v", err)
 	}
@@ -139,12 +131,10 @@ func TestBlackboard_ReferenceCounting(t *testing.T) {
 		t.Fatalf("expected MemoryBytes=0, got %d", stats.MemoryBytes)
 	}
 
-	// Entry is gone
 	if _, ok := bb.Lookup(id); ok {
 		t.Fatal("entry should be reaped when RefCount == 0")
 	}
 
-	// Additional Release / Retain on reaped entry must fail
 	if err := bb.Release(id); err == nil {
 		t.Fatal("expected error on Release of already-reaped entry")
 	}
@@ -158,7 +148,6 @@ func TestBlackboard_EpochInvalidation(t *testing.T) {
 
 	ref := &abi.Ref{Kind: abi.RefInline, Inline: []byte("epoch data"), Len: 10}
 
-	// Publish 3 entries in epoch 1, 2 in epoch 2, 1 in epoch 3
 	var epoch1IDs []string
 	for i := 0; i < 3; i++ {
 		id, err := bb.Publish("topic:epoch", ref, 1, nil)
@@ -186,7 +175,6 @@ func TestBlackboard_EpochInvalidation(t *testing.T) {
 		t.Fatalf("expected 6 active refs, got %d", stats.ActiveRefs)
 	}
 
-	// Invalidate epoch 1
 	reaped := bb.InvalidateEpoch(1)
 	if reaped != 3 {
 		t.Fatalf("expected 3 entries reaped for epoch 1, got %d", reaped)
@@ -200,14 +188,12 @@ func TestBlackboard_EpochInvalidation(t *testing.T) {
 		t.Fatalf("expected 3 active refs, got %d", stats.ActiveRefs)
 	}
 
-	// Verify epoch 1 entries are gone
 	for _, id := range epoch1IDs {
 		if _, ok := bb.Lookup(id); ok {
 			t.Fatalf("entry %s from epoch 1 should have been reaped", id)
 		}
 	}
 
-	// Invalidate epoch 2
 	reaped = bb.InvalidateEpoch(2)
 	if reaped != 2 {
 		t.Fatalf("expected 2 entries reaped for epoch 2, got %d", reaped)
@@ -216,7 +202,6 @@ func TestBlackboard_EpochInvalidation(t *testing.T) {
 		t.Fatalf("expected 1 remaining entry, got %d", bb.Stats().EntryCount)
 	}
 
-	// Invalidate non-existent epoch
 	reaped = bb.InvalidateEpoch(999)
 	if reaped != 0 {
 		t.Fatalf("expected 0 entries reaped for non-existent epoch, got %d", reaped)
@@ -243,14 +228,12 @@ func TestBlackboard_Stats(t *testing.T) {
 		t.Errorf("expected ActiveRefs=2, got %d", stats.ActiveRefs)
 	}
 
-	// Read via Lookup -> +1 zeroCopyReads
 	_, _ = bb.Lookup(id1)
 	_, _ = bb.Lookup(id2)
 	if bb.Stats().ZeroCopyReads != 2 {
 		t.Errorf("expected ZeroCopyReads=2 after 2 Lookups, got %d", bb.Stats().ZeroCopyReads)
 	}
 
-	// Read via Subscribe -> +2 zeroCopyReads (2 entries returned)
 	_ = bb.Subscribe("topic:stats")
 	if bb.Stats().ZeroCopyReads != 4 {
 		t.Errorf("expected ZeroCopyReads=4 after Subscribe, got %d", bb.Stats().ZeroCopyReads)

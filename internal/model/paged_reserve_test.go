@@ -5,17 +5,10 @@ import (
 	"testing"
 )
 
-// paged_reserve_test.go — #34 proof: the paged allocator's Reserve / Clone / CloneWithReserve
-// preserve the contiguous KVCache's reuse semantics (kvcache.go) bit-exactly. All on real
-// float32 KV with no GPU and on a plain 2-plane K/V pool, so the proof stands on the committed
-// #277 allocator alone (it does not depend on the 3-plane Kraw path).
-
 func pagedReserveCfg() Config {
 	return Config{NumLayers: 2, NumKVHeads: 2, HeadDim: 3} // stride = 6
 }
 
-// appendPagedToken appends one deterministic token (distinct per token/layer/lane) to s and
-// mirrors the same bytes into wantK/wantV, so a later GatherK/GatherV must reproduce them.
 func appendPagedToken(s *PagedKV, wantK, wantV [][]float32, tok int) {
 	nL, stride := s.pool.nLayers, s.pool.stride
 	k := make([][]float32, nL)
@@ -35,7 +28,6 @@ func appendPagedToken(s *PagedKV, wantK, wantV [][]float32, tok int) {
 	s.Append(k, v)
 }
 
-// newPagedSeq mints a sequence of n deterministic tokens plus the contiguous K/V it must gather.
 func newPagedSeq(pool *PagedKVPool, n int) (*PagedKV, [][]float32, [][]float32) {
 	wantK := make([][]float32, pool.nLayers)
 	wantV := make([][]float32, pool.nLayers)
@@ -58,10 +50,6 @@ func assertGathersEqual(t *testing.T, tag string, s *PagedKV, wantK, wantV [][]f
 	}
 }
 
-// TestPagedReservePreservesContentAndPreAllocates proves Reserve grows the page table to the
-// blocks a future growth will need WITHOUT changing Len or any gathered byte, and that the
-// reserved blocks then absorb appends with no further pool allocation — yet the grown sequence
-// is byte-for-byte identical to one built without reserving.
 func TestPagedReservePreservesContentAndPreAllocates(t *testing.T) {
 	pool := NewPagedKVPool(pagedReserveCfg(), 4) // 4 tokens/block
 	seq, wantK, wantV := newPagedSeq(pool, 7)    // 7 tokens -> ceil(7/4) = 2 blocks
@@ -80,31 +68,24 @@ func TestPagedReservePreservesContentAndPreAllocates(t *testing.T) {
 	if pb := pool.PhysicalBlocks(); pb != 5 {
 		t.Fatalf("Reserve must own its reserved blocks: PhysicalBlocks=%d, want 5", pb)
 	}
-	// Live content untouched — reserved blocks sit past the live tail.
 	assertGathersEqual(t, "post-reserve", seq, wantK, wantV)
 
-	// Grow into the reserved space: tokens 7..15 (9 more -> 16 total, still <= 17 reserved).
 	for tok := 7; tok < 16; tok++ {
 		appendPagedToken(seq, wantK, wantV, tok)
 	}
 	if seq.Len() != 16 {
 		t.Fatalf("post-grow Len=%d, want 16", seq.Len())
 	}
-	// 16 tokens occupy ceil(16/4)=4 blocks, all within the 5 reserved — no new pool alloc.
 	if pb := pool.PhysicalBlocks(); pb != 5 {
 		t.Fatalf("append into reserved space minted a block: PhysicalBlocks=%d, want 5", pb)
 	}
 	assertGathersEqual(t, "post-grow", seq, wantK, wantV)
 
-	// And the grown sequence equals one built fresh to 16 tokens (reserve is invisible to content).
 	ref, refK, refV := newPagedSeq(NewPagedKVPool(pagedReserveCfg(), 4), 16)
 	_ = ref
 	assertGathersEqual(t, "reserve-vs-fresh", seq, refK, refV)
 }
 
-// TestPagedCloneIsEagerDeepCopyAndIndependent proves Clone is an eager, fully-private deep copy
-// (shares no block, contrast Fork's copy-on-write share), is bit-identical to the source, and is
-// mutation-independent in both directions.
 func TestPagedCloneIsEagerDeepCopyAndIndependent(t *testing.T) {
 	pool := NewPagedKVPool(pagedReserveCfg(), 4)
 	seq, wantK, wantV := newPagedSeq(pool, 7) // 2 blocks
@@ -116,20 +97,17 @@ func TestPagedCloneIsEagerDeepCopyAndIndependent(t *testing.T) {
 	if clone.Len() != 7 || clone.Blocks() != 2 {
 		t.Fatalf("clone Len=%d Blocks=%d, want 7/2", clone.Len(), clone.Blocks())
 	}
-	// Eager deep copy: the clone added its own 2 physical blocks (Fork would have added 0).
 	if pb := pool.PhysicalBlocks(); pb != 4 {
 		t.Fatalf("Clone must be an eager deep copy (no sharing): PhysicalBlocks=%d, want 4", pb)
 	}
 	assertGathersEqual(t, "clone", clone, wantK, wantV)
 
-	// Contrast: Fork shares the source's blocks copy-on-write, minting nothing.
 	fork := seq.Fork()
 	if pb := pool.PhysicalBlocks(); pb != 4 {
 		t.Fatalf("Fork must share (COW), not copy: PhysicalBlocks=%d, want 4", pb)
 	}
 	_ = fork
 
-	// Snapshot the source, mutate the clone, and confirm the source is byte-for-byte unchanged.
 	srcK := make([][]float32, pool.nLayers)
 	srcV := make([][]float32, pool.nLayers)
 	for l := 0; l < pool.nLayers; l++ {
@@ -143,8 +121,6 @@ func TestPagedCloneIsEagerDeepCopyAndIndependent(t *testing.T) {
 	assertGathersEqual(t, "source-after-clone-mutated", seq, srcK, srcV)
 }
 
-// TestPagedCloneWithReserve proves CloneWithReserve = Clone + Reserve: an independent, bit-exact
-// prefix copy with room pre-allocated for the continuation.
 func TestPagedCloneWithReserve(t *testing.T) {
 	pool := NewPagedKVPool(pagedReserveCfg(), 4)
 	seq, wantK, wantV := newPagedSeq(pool, 7) // 2 blocks
@@ -158,12 +134,10 @@ func TestPagedCloneWithReserve(t *testing.T) {
 	}
 	assertGathersEqual(t, "clone-with-reserve", cwr, wantK, wantV)
 
-	// Independent of the source: source(2) + clone's deep-copied(2) + reserved(3) = 7 live blocks.
 	if pb := pool.PhysicalBlocks(); pb != 7 {
 		t.Fatalf("CloneWithReserve sharing leak: PhysicalBlocks=%d, want 7", pb)
 	}
 
-	// Grow the clone into its reserved space without minting blocks or touching the source.
 	before := pool.PhysicalBlocks()
 	cloneK, cloneV := wantK, wantV
 	for tok := 7; tok < 16; tok++ {

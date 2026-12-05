@@ -10,11 +10,6 @@ import (
 	"time"
 )
 
-// TestEPFanoutURLsFromEnv covers address parsing — scheme defaulting, delimiter
-// variety, trailing-slash trimming — and, per route, that every follower URL carries
-// the route the FRONT rank is serving. The legacy row is #5523: the suffix used to be
-// hardcoded to the chat wire, so a legacy front rank would have asked its followers
-// for a route with a different request schema.
 func TestEPFanoutURLsFromEnv(t *testing.T) {
 	t.Setenv("FAK_EP_FANOUT_ADDRS", "127.0.0.1:8001, http://127.0.0.1:8002/ ;https://rank3.example")
 	for _, tc := range []struct {
@@ -44,9 +39,6 @@ func TestEPFanoutURLsFromEnv(t *testing.T) {
 	}
 }
 
-// TestEPFanoutURLsFromEnvIsInertUnconfigured pins what makes this bug survivable on a
-// single-rank serve — and what makes any fanout assertion vacuous unless the test
-// configures a follower: with no addresses there are no follower URLs on any route.
 func TestEPFanoutURLsFromEnvIsInertUnconfigured(t *testing.T) {
 	t.Setenv("FAK_EP_FANOUT_ADDRS", "")
 	for _, route := range []string{epRouteChatCompletions, epRouteCompletions} {
@@ -88,12 +80,6 @@ func TestStartEPFanoutFollowersMirrorsBodyAndMarksFollower(t *testing.T) {
 	}
 }
 
-// TestStartEPFanoutFollowersMirrorsStreamingRequest captures the #4855 regression:
-// a stream:true request used to return before starting any follower, so ranks 1-7
-// never entered the shared forward pass and the front rank stalled on its first
-// collective. The follower must now receive the identical streaming body, and the
-// helper must drain the whole SSE stream (not a fixed prefix) without hanging the
-// test process. Against the pre-fix code the follower is never called and this fails.
 func TestStartEPFanoutFollowersMirrorsStreamingRequest(t *testing.T) {
 	body := `{"model":"glm-5.2","messages":[{"role":"user","content":"ok"}],"max_tokens":32,"stream":true}`
 	seen := make(chan string, 1)
@@ -103,8 +89,6 @@ func TestStartEPFanoutFollowersMirrorsStreamingRequest(t *testing.T) {
 		}
 		b, _ := io.ReadAll(r.Body)
 		seen <- string(b)
-		// Emit a small SSE stream and terminate, mirroring a streaming follower's
-		// per-step chunks so the helper's full-body drain returns.
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n")

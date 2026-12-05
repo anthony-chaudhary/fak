@@ -11,8 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Reuse the existing owner probe; encoded extents borrow a different ReaderAt
-// so the witness can distinguish the original source hold from payload reads.
 type v41EngramIQ4NLStagingProbe struct {
 	*v41EngramOwnerProbe
 	raw      *v41EngramOwnerProbe
@@ -27,8 +25,6 @@ func (p *v41EngramIQ4NLStagingProbe) V41EngramEncodedRows(start, count int) (io.
 		int64(count)*v41EngramIQ4NLEncodedRowBytes + p.sizeSkew, p.encoding, nil
 }
 
-// One authenticated, offset view proves exact encoded staging and consumption;
-// metadata refusal is observed before payload reads, not inferred from an error.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41EngramIQ4NLAuthenticatedStaging(t *testing.T) {
 	const base, dim = 5, 97
@@ -131,7 +127,6 @@ func TestV41EngramIQ4NLAuthenticatedStaging(t *testing.T) {
 			}
 		}
 	}
-	// Equal byte width never authenticates Q4_K as IQ4_NL.
 	q4Digest := strings.Replace(digest, V41EngramEncodingIQ4NL, V41EngramEncodingQ4K, 1)
 	if v41EngramBoundEncoded(probe, q4Digest) != nil {
 		t.Fatal("same-width Q4_K digest admitted the IQ4_NL cache")

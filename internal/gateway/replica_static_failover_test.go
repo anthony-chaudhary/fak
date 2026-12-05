@@ -16,9 +16,6 @@ import (
 )
 
 // fak-test:runtime fast est=8s
-// The real HTTP planners must share one request budget across serial placement,
-// including immediate credential resends. These controls keep provider-directed
-// waits and already-delivered stream content from becoming a failover loophole.
 func TestReplicaSerialFailover(t *testing.T) {
 	t.Setenv("FAK_PLANNER_MAX_ATTEMPTS", "2")
 	t.Setenv("FAK_PLANNER_RETRY_BUDGET", "0")

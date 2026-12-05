@@ -9,7 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The CPU recorder observes uploads and ownership, never physical traffic.
 type v41RouterBiasRecorder struct {
 	*v41DenseTestBackend
 	biasUploads  []compute.Tensor
@@ -96,8 +95,6 @@ func v41RouterBiasFreeCount(t *testing.T, b *v41RouterBiasRecorder, start, end, 
 	}
 }
 
-// Existing APIs only: parent behavior must fail on repeated canonical uploads,
-// not on new symbols or synthetic cache helpers.
 // fak-test:runtime medium est=5s lane=default
 func TestV41DecodeResidentH2DRouterBias(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {
@@ -107,8 +104,6 @@ func TestV41DecodeResidentH2DRouterBias(t *testing.T) {
 		m, oracle := v41RouterBiasModel(t), v41RouterBiasModel(t)
 		b := newV41RouterBiasRecorder()
 		s := v41DenseTestSession(t, m, b)
-		// Same device seams, host routing: only router-bias residency differs.
-		// The pure host session reduces grouped output in another order.
 		host := v41DenseTestSession(t, oracle, newV41DenseTestBackend())
 		if got, want := s.Prefill([]int{1}), host.Prefill([]int{1}); !reflect.DeepEqual(got, want) {
 			t.Fatal("resident router bias changed prefill logits")
@@ -182,8 +177,6 @@ func TestV41DecodeResidentH2DRouterBias(t *testing.T) {
 		if len(b.biasUploads) != 4 {
 			t.Fatal("transient caller poisoned canonical cache")
 		}
-		// Missing/malformed canonical metadata must not introduce a view panic
-		// or freeze an arbitrary input into the model's immutable cache.
 		name := layerName(0, "ffn.gate.e_score_correction_bias")
 		original := m.manifest[name]
 		invalid := original

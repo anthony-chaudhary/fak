@@ -92,8 +92,6 @@ func TestQwen35UnusedQ8PanelsKeepOrdinaryHybridState(t *testing.T) {
 	if !ok {
 		t.Fatal("ordinary candidate declined")
 	}
-	// This real producer gives Q4_K gate/up/down and a Q8 GDN minority: the former
-	// has no unrotated-Q8 consumer, while the latter must keep its shared panel.
 	p := layerPrefix(0)
 	x := make([]float32, len(prompt)*cfg.HiddenSize)
 	if !got.qwen35PrefillQ8PanelUnused(x, len(prompt), cfg.HiddenSize, []string{p + "mlp.gate_proj.weight", p + "mlp.up_proj.weight"}) || got.qwen35PrefillQ8PanelUnused(x, len(prompt), cfg.HiddenSize, []string{p + "linear_attn.in_proj_qkv.weight", p + "linear_attn.in_proj_z.weight"}) {

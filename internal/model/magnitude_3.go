@@ -64,8 +64,6 @@ func RoundingCellWidth(d float64, dtype ActivationDType) (float64, error) {
 	return math.Ldexp(1.0, exp-mantBits), nil
 }
 
-// AdmitNumericalCandidate evaluates sqrt(sum((c-d)^2) / sum(w_T(d)^2 / 12)) <= alpha.
-// Integer, boolean, and non-finite values require exact bit-for-bit equality.
 func AdmitNumericalCandidate(candidate, baseline []float64, dtype ActivationDType, alpha float64) (NumericalAdmissionResult, error) {
 	if len(candidate) != len(baseline) {
 		return NumericalAdmissionResult{}, fmt.Errorf("model: length mismatch candidate=%d baseline=%d", len(candidate), len(baseline))

@@ -8,17 +8,10 @@ import (
 	"strings"
 )
 
-// ToolDescriptorsForResolver returns the tool descriptors for use by the
-// protocol-generic capindex MCP resolver. This function is exported to allow
-// the resolver to index MCP tools as generic Capabilities, proving the loader
-// is protocol-blind (issue #1108, C5).
 func ToolDescriptorsForResolver() []map[string]any {
 	return toolDescriptors()
 }
 
-// validateToolDescriptors verifies that every registered MCP tool provides a
-// well-formed, provider-conforming OpenAPI 3.0 schema at startup (#10769).
-// Fails loud rather than discover schema dialect incompatibilities at runtime.
 func validateToolDescriptors() error {
 	for _, td := range toolDescriptors() {
 		name, _ := td["name"].(string)
@@ -87,9 +80,6 @@ func validateOpenAPISchemaNode(path string, schema map[string]any) error {
 	return nil
 }
 
-// toolRegistryNames returns the bare names of every tool in the built-in
-// registry, in registry order. It is the universe compileToolExposeAllow
-// validates --expose patterns against and exposedToolDescriptors filters.
 func toolRegistryNames() []string {
 	all := toolDescriptors()
 	names := make([]string, 0, len(all))
@@ -101,15 +91,6 @@ func toolRegistryNames() []string {
 	return names
 }
 
-// compileToolExposeAllow turns the raw --expose patterns (Config.ExposeTools)
-// into an allowlist predicate over tool names. Each raw entry may be
-// comma-separated; entries are trimmed and empties dropped, so `--expose a,b`
-// and `--expose a --expose b` compile identically. An empty result set returns
-// (nil, nil) — the full-surface default. Otherwise every pattern is validated
-// as a path.Match glob that matches ≥1 registered tool; a malformed glob or a
-// zero-match pattern is a fail-loud error (a typo must never silently hide the
-// whole surface). The returned predicate reports whether a tool NAME matches
-// any pattern.
 func compileToolExposeAllow(raw []string) (func(string) bool, error) {
 	var patterns []string
 	for _, entry := range raw {
@@ -165,13 +146,6 @@ func (s *Server) supportsVision() bool {
 	return false
 }
 
-// exposedToolDescriptors is toolDescriptors filtered by the optional --expose
-// allowlist and model capability constraints (e.g. vision support for view_image).
-// It is the SINGLE choke point every discovery view routes through
-// (tools/list, fak_tools_search, the capabilities resource + self-feature
-// catalog, fak_feature_query, fak_capabilities), so a hidden tool never appears
-// in any of them. When no allowlist is in force (s.exposeAllow == nil) it
-// returns the eligible registry filtered by model capabilities.
 func (s *Server) exposedToolDescriptors() []map[string]any {
 	all := toolDescriptors()
 	hasVision := s.supportsVision()

@@ -26,8 +26,6 @@ type NegationTransferRow struct {
 	RequiresRefit bool    `json:"requires_refit"`
 }
 
-// FitNegationTransferDirection learns one additive positive-complement direction
-// from an anchor checkpoint. The returned artifact is held fixed during transfer.
 func FitNegationTransferDirection(pairs []NegationTransferPair) ([]float64, error) {
 	if len(pairs) == 0 || len(pairs[0].Negated) == 0 {
 		return nil, fmt.Errorf("empty negation transfer pairs")
@@ -67,8 +65,6 @@ func transferRMSE(direction []float64, pairs []NegationTransferPair) (float64, e
 	return math.Sqrt(sum / float64(n)), nil
 }
 
-// EvaluateNegationTransfer compares one held-fixed anchor fit with each checkpoint's
-// refit upper bound. Threshold is declared by the caller rather than hidden.
 func EvaluateNegationTransfer(anchor []float64, probes []NegationCheckpointProbe, threshold float64) ([]NegationTransferRow, error) {
 	if len(anchor) == 0 || threshold <= 0 {
 		return nil, fmt.Errorf("invalid negation transfer configuration")

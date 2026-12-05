@@ -25,8 +25,6 @@ func TestHandleFakVCacheScoreReturnsForecastReportWhenIdle(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &rep); err != nil {
 		t.Fatalf("decode: %v\n%s", err, rec.Body.String())
 	}
-	// Idle (no provider witness) headlines the modeled FORECAST, honestly labeled --
-	// never a modeled number dressed as observed (#1089 C_MODELED_NOT_OBSERVED).
 	if rep.Schema != "fak.vcache.score.v1" || rep.ActiveSource != vcachescore.ActiveSourceForecast {
 		t.Fatalf("report schema/source=%q/%q, want forecast vcache score", rep.Schema, rep.ActiveSource)
 	}

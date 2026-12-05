@@ -1,15 +1,5 @@
 package model
 
-// DS4.1 prefill panel routing witness (ticket ds41-prefill-gemm-20261202, step 4).
-//
-// Mirrors the CUDA qualifier contract: V41PrefillExpertPanelQualified answers
-// true only under FAK_V41_PREFILL_EXPERT_PANEL=1. With the gate unset the seam
-// must not bind the panel and the grouped ubatch must fall back to the per-row
-// stream with zero batched dispatches, bit-identical to the per-pick arm. With
-// the gate set, the same ubatch must route through three batched projections
-// per chunk and remain bit-identical. Software-only: every backend here
-// forwards to cpu-ref, so no device qualification is claimed.
-
 import (
 	"math"
 	"os"
@@ -18,8 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41EnvQualifiedPanelFake is the qualified fake with the CUDA qualifier's env
-// contract: it qualifies only when FAK_V41_PREFILL_EXPERT_PANEL=1.
 type v41EnvQualifiedPanelFake struct {
 	*v41PrefillPanelFake
 }
@@ -48,7 +36,6 @@ func TestV41PrefillPanelEnvGateRoutesOrFallsBack(t *testing.T) {
 		totalRows += len(p)
 	}
 
-	// Reference: the per-pick arm, no panel callback.
 	rowBe := &v41HalSeamBackend{Backend: compute.Default()}
 	rowSess := &Session{M: m, Backend: rowBe, halW: map[string]compute.Tensor{}}
 	want := make([][]float32, len(picks))

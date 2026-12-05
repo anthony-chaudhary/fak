@@ -8,8 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41StepBatchEnv disables the step recording window when set to "0", so the
-// per-operation submit path stays one switch away for A/B and bisection.
 const v41StepBatchEnv = "FAK_V41_STEP_BATCH"
 
 type v41StepBatchError struct {
@@ -19,9 +17,6 @@ type v41StepBatchError struct {
 func (e *v41StepBatchError) Error() string { return fmt.Sprintf("v41 step batch: %v", e.err) }
 func (e *v41StepBatchError) Unwrap() error { return e.err }
 
-// v41BeginStepBatch opens the backend's V4.1 step recording window when the
-// backend offers one and returns the closer. The closer reports a submission
-// fault from the final flush; it never replays work on the host.
 func (s *Session) v41BeginStepBatch() func() error {
 	b, ok := s.Backend.(compute.V41StepBatchBackend)
 	if !ok || os.Getenv(v41StepBatchEnv) == "0" || !b.BeginV41StepBatch() {
@@ -33,10 +28,6 @@ func (s *Session) v41BeginStepBatch() func() error {
 			if complete && err == nil {
 				return
 			}
-			// Host continuation state can already be committed when submission
-			// fails. It cannot be retried or published as a reusable prefix.
-			// Completion, rather than recover()!=nil, also fences Goexit and
-			// legacy panic(nil) without changing the original unwind.
 			s.halClosed = true
 			cause := err
 			if cause == nil {
@@ -48,8 +39,6 @@ func (s *Session) v41BeginStepBatch() func() error {
 					Path: "v41-step-batch", Layer: -1, Stage: "submit", Cause: cause,
 				}
 			}
-			// The terminal latch precedes all callbacks. A secondary cleanup
-			// panic must not replace the original submission failure.
 			suppressBackendCleanupPanic(s.closeBackendOwned)
 		}()
 		if endErr := b.EndV41StepBatch(); endErr != nil {

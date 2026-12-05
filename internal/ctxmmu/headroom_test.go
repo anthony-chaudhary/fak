@@ -180,7 +180,6 @@ func TestAssessHeadroom_EdgeCases(t *testing.T) {
 		}
 		maxCapacity := 10000
 
-		// At 87% (8700 tokens): below custom 90% threshold, should be Tier 1 tombstone and not escalate
 		assessment87 := AssessHeadroom(8700, maxCapacity, customPolicy)
 		if assessment87.ExceedsEscalation {
 			t.Errorf("at 87%%: ExceedsEscalation = true, want false for 90%% threshold")
@@ -189,7 +188,6 @@ func TestAssessHeadroom_EdgeCases(t *testing.T) {
 			t.Errorf("at 87%%: RecommendedAction = %q, want %q", assessment87.RecommendedAction, ActionTier1Tombstone)
 		}
 
-		// At 90% (9000 tokens): reaches custom threshold, should trigger Tier 2 compaction and escalation
 		assessment90 := AssessHeadroom(9000, maxCapacity, customPolicy)
 		if !assessment90.ExceedsEscalation {
 			t.Errorf("at 90%%: ExceedsEscalation = false, want true for 90%% threshold")
@@ -205,7 +203,6 @@ func TestAssessHeadroom_EdgeCases(t *testing.T) {
 		}
 		maxCapacity := 10000
 
-		// At 81% (8100 tokens): above custom 80% threshold, should escalate
 		assessment := AssessHeadroom(8100, maxCapacity, customPolicy)
 		if !assessment.ExceedsEscalation {
 			t.Errorf("at 81%%: ExceedsEscalation = false, want true for 80%% threshold")
@@ -232,7 +229,6 @@ func TestPrefixPreservingByteSplice(t *testing.T) {
 	prefixTools := []byte(`[{"name":"bash","desc":"run shell"},{"name":"read","desc":"read file"}]`)
 
 	pages := []TokenPage{
-		// Turn 0: Pinned immutable prefix
 		{
 			ID:        1,
 			TurnIndex: 0,
@@ -253,7 +249,6 @@ func TestPrefixPreservingByteSplice(t *testing.T) {
 			Resident:  true,
 			Pinned:    true,
 		},
-		// Turn 1: Middle turn user + tool result (should be compacted)
 		{
 			ID:        3,
 			TurnIndex: 1,
@@ -273,7 +268,6 @@ func TestPrefixPreservingByteSplice(t *testing.T) {
 			Tokens:    250,
 			Resident:  true,
 		},
-		// Turn 2: Middle turn assistant + tool result (should be compacted)
 		{
 			ID:        5,
 			TurnIndex: 2,
@@ -293,7 +287,6 @@ func TestPrefixPreservingByteSplice(t *testing.T) {
 			Tokens:    400,
 			Resident:  true,
 		},
-		// Turn 3: Active window (recent turn, should be kept verbatim)
 		{
 			ID:        7,
 			TurnIndex: 3,
@@ -318,14 +311,12 @@ func TestPrefixPreservingByteSplice(t *testing.T) {
 	beforeSnapshot := make([]TokenPage, len(pages))
 	copy(beforeSnapshot, pages)
 
-	// Keep last 1 turn as active window (Turn 3), compact middle turns (Turns 1 and 2)
 	compacted, reclaimed := PrefixPreservingByteSplice(pages, 1)
 
 	if reclaimed <= 0 {
 		t.Fatalf("expected positive tokens reclaimed, got %d", reclaimed)
 	}
 
-	// 1. Prefix Warmth Verification: Token 0 system & tool pages must be bit-for-bit preserved
 	if !VerifyPrefixWarmth(beforeSnapshot, compacted) {
 		t.Fatalf("VerifyPrefixWarmth failed: prefix was modified during byte-splice compaction!")
 	}
@@ -336,7 +327,6 @@ func TestPrefixPreservingByteSplice(t *testing.T) {
 		t.Fatalf("Tools prefix bytes corrupted")
 	}
 
-	// 2. Middle turn tool results must have been replaced with Tier 1 tombstones
 	page4 := compacted[3] // Turn 1 tool result
 	if !page4.Tombstone.Active {
 		t.Errorf("Turn 1 tool result tombstone not active")
@@ -356,7 +346,6 @@ func TestPrefixPreservingByteSplice(t *testing.T) {
 		t.Errorf("Turn 2 tool result content = %q, want %q", string(page6.Content), Tier1TombstoneMarker)
 	}
 
-	// 3. Active window (Turn 3) tool result must remain unmodified
 	page8 := compacted[7]
 	if page8.Tombstone.Active {
 		t.Errorf("Turn 3 active tool result was tombstoned; should be kept verbatim")

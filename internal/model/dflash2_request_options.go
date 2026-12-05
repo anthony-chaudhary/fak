@@ -8,8 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// DFlash2TargetPanel selects target verification only. Draft math and bootstrap
-// remain host/serial. Width includes the mandatory target anchor.
 type DFlash2TargetPanel uint8
 
 const (
@@ -18,8 +16,6 @@ const (
 	DFlash2TargetPanel8
 )
 
-// Qwen38DFlash2RequestOptions is copied at construction and never mutated.
-// The zero value preserves the existing host-draft, serial-verification route.
 type Qwen38DFlash2RequestOptions struct {
 	TargetPanel DFlash2TargetPanel
 }
@@ -37,9 +33,6 @@ func (o Qwen38DFlash2RequestOptions) panelWidth() (int, error) {
 	}
 }
 
-// ValidateBackend refuses unsupported selections before artifact acquisition.
-// Exact scalar arithmetic, geometry and position are checked again on the
-// fresh Session and on every selected transaction. There is no serial fallback.
 func (o Qwen38DFlash2RequestOptions) ValidateBackend(be compute.Backend) error {
 	width, err := o.panelWidth()
 	if err != nil || width == 0 {
@@ -62,9 +55,6 @@ func (o Qwen38DFlash2RequestOptions) ValidateBackend(be compute.Backend) error {
 	return nil
 }
 
-// NewQwen38DFlash2RequestWithOptions transfers target ownership only on success.
-// Invalid/unsupported selections refuse before opening the sidecar. Zero options
-// delegate directly to the original constructor.
 func NewQwen38DFlash2RequestWithOptions(ctx context.Context, target *Session, sidecarPath string, options Qwen38DFlash2RequestOptions) (*Qwen38DFlash2Request, error) {
 	width, err := options.panelWidth()
 	if err != nil {
@@ -94,11 +84,6 @@ func NewQwen38DFlash2RequestWithOptions(ctx context.Context, target *Session, si
 	return q, nil
 }
 
-// NewQwen38DFlash2RequestWithOptionsWithSidecar mirrors
-// NewQwen38DFlash2RequestWithOptions over a load-retained sidecar: invalid or
-// unsupported selections refuse before any draft state forms, and the built
-// request borrows the sidecar without closing it. Zero options delegate
-// directly to the borrowing constructor.
 func NewQwen38DFlash2RequestWithOptionsWithSidecar(ctx context.Context, target *Session, sidecar *Qwen38DFlash2Sidecar, options Qwen38DFlash2RequestOptions) (*Qwen38DFlash2Request, error) {
 	width, err := options.panelWidth()
 	if err != nil {

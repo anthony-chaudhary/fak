@@ -38,8 +38,6 @@ func TestSessionGPUKeepAliveQ4Reachability(t *testing.T) {
 		stop()
 		assertInactive(before)
 	}
-	// Resident Q4 uses MetalQ4K independently of the f16 Metal flag. Exercise the
-	// real session hook with that exact flag combination without allocating a model.
 	q4 := &Session{MetalQ4K: true}
 	t.Setenv("FAK_METAL_KEEPALIVE", "off")
 	before := metalgemm.KeepAliveState()

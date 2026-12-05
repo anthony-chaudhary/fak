@@ -1,6 +1,3 @@
-// SPDX-License-Identifier: Apache-2.0
-// Manifold-constrained hyper-connections (mHC) multi-stream residual mixing for DFly2.
-
 package model
 
 import (
@@ -15,8 +12,6 @@ const (
 	dfly2DefaultHCEps           = float32(1e-6)
 )
 
-// DFly2MHCWeights holds the learnable mHC projection, scaling, and bias
-// parameters for one sub-layer residual mixing step.
 type DFly2MHCWeights struct {
 	HCMult        int       // number of residual streams (4)
 	SinkhornIters int       // Sinkhorn-Knopp iterations (default 20)
@@ -69,9 +64,6 @@ func (w DFly2MHCWeights) normalized(hiddenSize int) (DFly2MHCWeights, error) {
 	return w, nil
 }
 
-// DFly2MHCMixes computes per-token pre, post, and doubly-stochastic comb
-// coefficients from multi-stream hidden states h [rows, HCMult, hiddenSize]
-// using v41MHCSplit.
 func DFly2MHCMixes(h []float32, rows, hiddenSize int, w DFly2MHCWeights) ([]DFly2MHCMix, error) {
 	if rows <= 0 {
 		return nil, fmt.Errorf("dfly2: mHC rows must be positive, got %d", rows)
@@ -115,8 +107,6 @@ func DFly2MHCMixes(h []float32, rows, hiddenSize int, w DFly2MHCWeights) ([]DFly
 	return out, nil
 }
 
-// DFly2MHCPre collapses multi-stream hidden states h [rows, HCMult, hiddenSize]
-// into [rows, hiddenSize] using v41MHCPre.
 func DFly2MHCPre(h []float32, rows, hiddenSize int, mixes []DFly2MHCMix) ([]float32, error) {
 	if rows <= 0 || hiddenSize <= 0 {
 		return nil, fmt.Errorf("dfly2: invalid mHC pre shape rows=%d hidden=%d", rows, hiddenSize)
@@ -144,9 +134,6 @@ func DFly2MHCPre(h []float32, rows, hiddenSize int, mixes []DFly2MHCMix) ([]floa
 	return out, nil
 }
 
-// DFly2MHCPost refills multi-stream residual states [rows, HCMult, hiddenSize]
-// from sub-layer output x [rows, hiddenSize] and residual [rows, HCMult, hiddenSize]
-// using v41MHCPost.
 func DFly2MHCPost(x, residual []float32, rows, hiddenSize int, mixes []DFly2MHCMix) ([]float32, error) {
 	if rows <= 0 || hiddenSize <= 0 {
 		return nil, fmt.Errorf("dfly2: invalid mHC post shape rows=%d hidden=%d", rows, hiddenSize)
@@ -176,9 +163,6 @@ func DFly2MHCPost(x, residual []float32, rows, hiddenSize int, mixes []DFly2MHCM
 	return out, nil
 }
 
-// DFly2MHCStep executes one complete mHC sub-layer step: computes mixes from
-// multi-stream h, collapses h via DFly2MHCPre, runs sublayer(collapsed), and
-// updates all streams via DFly2MHCPost.
 func DFly2MHCStep(
 	h []float32,
 	rows, hiddenSize int,

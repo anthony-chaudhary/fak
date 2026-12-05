@@ -6,12 +6,6 @@ import (
 	"testing"
 )
 
-// TestKVAwareFleetRoutingHitRate is the committed witness for the kv-cache-aware
-// fleet-routing rows in the industry scorecard (kv-cache-aware-routing,
-// kv-aware-routing-locality). It pins the deterministic hit-rates the harness
-// produces on the standing workload, so the committed artifact
-// experiments/kv-fleet-routing/kv-fleet-routing-hitrate-20260627.json and the
-// scorecard `fak_value` cannot silently drift from the code that produced them.
 func TestKVAwareFleetRoutingHitRate(t *testing.T) {
 	res := MeasureKVAwareFleetRouting(DefaultKVFleetWorkload)
 
@@ -39,15 +33,10 @@ func TestKVAwareFleetRoutingHitRate(t *testing.T) {
 		t.Errorf("hit-rate lift = %.16f, want %.16f", res.HitRateLift, wantLift)
 	}
 
-	// The whole point of locality routing: it must beat the cache-blind baseline
-	// on the same request stream — the fleet analogue of the on-instance
-	// FCFS -> cache-aware recovery.
 	if res.KVAware.HitRate <= res.CacheBlind.HitRate {
 		t.Errorf("kv-aware hit-rate %.4f must exceed cache-blind %.4f",
 			res.KVAware.HitRate, res.CacheBlind.HitRate)
 	}
-	// And it must clear the published cross-replica cache-hit bar it is read
-	// against (Baseten-on-Dynamo 0.89), the apples-to-apples competitor point.
 	if res.KVAware.HitRate < res.Competitor.CrossReplicaHit {
 		t.Errorf("kv-aware hit-rate %.4f below competitor cross-replica hit %.4f",
 			res.KVAware.HitRate, res.Competitor.CrossReplicaHit)

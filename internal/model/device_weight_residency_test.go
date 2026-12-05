@@ -8,9 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// immutableWeightRecordingBackend makes the device-memory ownership boundary observable
-// without requiring a GPU. Its operations remain the cpu-ref oracle; only Caps and the
-// upload/free ledger model a device whose immutable uploads have a real lifetime.
 type immutableWeightRecordingBackend struct {
 	compute.Backend
 	mu            sync.Mutex
@@ -397,7 +394,6 @@ func TestImmutableWeightUploadSitesRemainWeightClassed(t *testing.T) {
 }
 
 // fak-test:runtime fast est=5ms lane=default
-// Metadata visitor controls; estimate unmeasured. No physical device operations.
 func TestImmutableDeviceWeightVisitorOnlyObservesExistingOwnedHandles(t *testing.T) {
 	m := &Model{}
 	be := newImmutableWeightRecordingBackend()
@@ -440,8 +436,6 @@ func TestImmutableDeviceWeightVisitorReleasesLocksAfterRejectedObservation(t *te
 	if !m.VisitImmutableDeviceWeights(be, func(compute.Tensor) bool { return true }) {
 		t.Fatal("owner locks retained after rejection")
 	}
-	// Prove each ownership lock is held during the callback without scheduling
-	// another goroutine or allowing a tensor to escape the protected observation.
 	if !m.VisitImmutableDeviceWeights(be, func(compute.Tensor) bool {
 		if m.weightCloser.mu.TryLock() {
 			m.weightCloser.mu.Unlock()
@@ -491,7 +485,6 @@ func TestDeviceWeightResidencyTracksCumulativeResidentBytes(t *testing.T) {
 		t.Fatalf("unrelated backend ResidentDeviceWeightBytes = %d, want 0", got)
 	}
 
-	// Re-fetching or borrowing the same weight from another session must not double-count.
 	s2, err := m.NewBackendSessionChecked(be)
 	if err != nil {
 		s1.Close()
@@ -502,7 +495,6 @@ func TestDeviceWeightResidencyTracksCumulativeResidentBytes(t *testing.T) {
 		t.Fatalf("ResidentBytes after duplicate/borrowed weight = %d, want %d", got, wantNorm)
 	}
 
-	// Staging a second distinct weight accumulates cumulatively.
 	wEmbed := s2.weightHAL("model.embed_tokens.weight")
 	wantTotal := wantNorm + tensorBytesOf(wEmbed)
 	if got := resident.ResidentBytes(); got != wantTotal {

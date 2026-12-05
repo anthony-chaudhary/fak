@@ -15,8 +15,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/blobfs"
 )
 
-// Compactor implements sliding-window semantic compaction. The default scan and
-// reclamation path avoids allocation; opt-in file-window recognition allocates.
 type Compactor struct {
 	mu        sync.RWMutex
 	mmu       *MMU
@@ -144,8 +142,6 @@ func (c *Compactor) Scan(pages []TokenPage) ScanReport {
 	return report
 }
 
-// ScanInto writes context analysis into out. The default scan avoids heap
-// allocations; opt-in file-window recognition allocates tracking state.
 func (c *Compactor) ScanInto(pages []TokenPage, out *ScanReport) {
 	if out == nil {
 		return
@@ -244,8 +240,6 @@ func (c *Compactor) ScanInto(pages []TokenPage, out *ScanReport) {
 	}
 }
 
-// CompactInPlace compacts pages in place. Opt-in file-window recognition
-// allocates tracking state; the default scan and compaction path is unchanged.
 func (c *Compactor) CompactInPlace(pages []TokenPage, out *CompactionReport) ([]TokenPage, error) {
 	var report CompactionReport
 	if out == nil {
@@ -318,8 +312,6 @@ func (c *Compactor) CompactInPlace(pages []TokenPage, out *CompactionReport) ([]
 			continue
 		}
 
-		// Keep the newest complete view of each exact tool/payload pair. Older
-		// identical views close only when the normal tombstone format is smaller.
 		if window, ok := windows[r]; ok {
 			if window.duplicate {
 				if c.config.CASPageOut {
@@ -446,43 +438,18 @@ func (c *Compactor) Compact(ctx context.Context, pages []TokenPage) ([]TokenPage
 	return compacted, report, err
 }
 
-// CommittedReasoning holds one assistant turn's committed reasoning span from
-// the session's committed stream, plus the identifiers used to verify a live
-// page still belongs to that turn before its reasoning is carried onto it.
 type CommittedReasoning struct {
 	// Interior is the committed reasoning interior; "" when the turn had none.
 	Interior string
 	// Gate is the visible content of the turn before any tool call.
-	Gate string
-	// Tools is the ordered tool-call identity of the turn; nil when it made
-	// no calls. A branch switch that changed only the calls must not inherit
-	// reasoning that argued for the old calls.
+	Gate  string
 	Tools []string
 }
 
-// NormalizeReasoningGate reduces raw visible turn content to the gate form
-// both sides of a reasoning substitution compare through: surrounding
-// whitespace stripped, otherwise byte-exact. Comparing both sides through this
-// single normalizer keeps client-laundered turns from reading as rewritten.
 func NormalizeReasoningGate(content []byte) string {
 	return strings.TrimSpace(string(content))
 }
 
-// SubstituteCommittedReasoning positionally carries committed reasoning spans
-// onto matching assistant pages. It walks the pages in order; each assistant
-// turn (an assistant page plus the contiguous tool-call pages sharing its
-// turn index) consumes one committed span. Prefix rule: the first turn whose
-// gate or tool identity mismatches its committed span closes substitution for
-// itself and every later turn, because a rewritten historical turn makes the
-// positional mapping untrustworthy. Assistant pages that render to nothing
-// consume no span.
-//
-// Current-turn carve-out: the final assistant turn is owned by the active
-// request, so its gate and tool identity are verified against the last
-// committed span independently of earlier mismatches; an edited historical
-// turn never strips the current turn's reasoning span. Each span is carried
-// at most once. Returns a copy of pages with Reasoning set on carried turns
-// and the number of spans carried.
 func SubstituteCommittedReasoning(pages []TokenPage, committed []CommittedReasoning) ([]TokenPage, int) {
 	if len(pages) == 0 {
 		return nil, 0
@@ -509,8 +476,6 @@ func SubstituteCommittedReasoning(pages []TokenPage, committed []CommittedReason
 			tools = append(tools, out[j].ToolName)
 		}
 		if NormalizeReasoningGate(p.Content) == "" && len(tools) == 0 {
-			// Renders to nothing: the committed stream never saw this turn,
-			// so it must not shift the positional mapping.
 			continue
 		}
 		turns = append(turns, liveTurn{pageIdx: i, gate: NormalizeReasoningGate(p.Content), tools: tools})
@@ -557,8 +522,6 @@ func SubstituteCommittedReasoning(pages []TokenPage, committed []CommittedReason
 		}
 	}
 
-	// Current-turn carve-out: re-match the final assistant turn against the
-	// last committed span even when the walk closed on an earlier mismatch.
 	last := turns[len(turns)-1]
 	if match(last, committed[len(committed)-1]) && carry(last.pageIdx, committed[len(committed)-1]) {
 		substituted++
@@ -604,8 +567,6 @@ func (c *Compactor) pageOutToCAS(body []byte) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// ReFault reads back the original payload bytes for a tombstoned page from the CAS store,
-// verifying SHA-256 integrity against the tombstone digest/ref and failing closed on corruption.
 func (c *Compactor) ReFault(ctx context.Context, page *TokenPage) ([]byte, error) {
 	if page == nil {
 		return nil, errors.New("ctxmmu: nil token page")
@@ -681,8 +642,6 @@ func (c *Compactor) ReFault(ctx context.Context, page *TokenPage) ([]byte, error
 	return nil, fmt.Errorf("ctxmmu: ref %s not found in CAS store (backend=%s)", ref, backendID)
 }
 
-// VerifyPrefixWarmth confirms that all prefix pages (system prompt, tool definitions)
-// remain 100% byte-identical between before and after context states.
 func VerifyPrefixWarmth(before, after []TokenPage) bool {
 	prefixCount := 0
 	for i := range before {
@@ -708,11 +667,7 @@ func VerifyPrefixWarmth(before, after []TokenPage) bool {
 	return true
 }
 
-// HistoryClose reports where a sequential prefix substitution closed and what
-// the carve-out preserved.
 type HistoryClose struct {
-	// MismatchTurn is the first historical turn whose content was edited
-	// after it became resident; zero when the history is unedited.
 	MismatchTurn int
 	// Closed reports whether the substitution closed at a historical mismatch.
 	Closed bool
@@ -720,22 +675,6 @@ type HistoryClose struct {
 	ReasoningPreserved int
 }
 
-// PreserveCurrentTurnReasoning performs sequential prefix substitution over
-// stored context pages given the set of historically edited turns.
-//
-// The walk is sequential from the front of the context: the pinned prefix stays
-// warm, and stored pages are trusted turn by turn until the first historical
-// mismatch - the earliest edited turn - where the substitution closes. Under
-// the standard rule, every stored page at or after the close point is stale and
-// stripped, including reasoning from later turns. The carve-out keeps the
-// active (current) turn's reasoning span: assistant reasoning pages of the
-// highest interactive turn persist independently of earlier edits.
-//
-// An unedited history (nil or empty edited set) returns the context
-// byte-identical: no page is dropped, reordered, or rewritten.
-//
-// This deliberately does not adopt mtplx's oldest-first eviction: nothing is
-// evicted by age; the close point is content-driven.
 func PreserveCurrentTurnReasoning(pages []TokenPage, editedTurns map[int]bool) ([]TokenPage, HistoryClose) {
 	var closeInfo HistoryClose
 	if len(pages) == 0 {
@@ -789,8 +728,6 @@ func (c *Compactor) CompactPositive(turns []TurnRecord, originalGoal string) *Po
 	return CompactPositiveState(turns, originalGoal)
 }
 
-// EpisodeTracker returns a semantic episode tracker backed by the provided CASStore, or a new
-// CASStore if omitted or nil.
 func (c *Compactor) EpisodeTracker(store ...*CASStore) *EpisodeTracker {
 	var s *CASStore
 	if len(store) > 0 {
@@ -799,8 +736,6 @@ func (c *Compactor) EpisodeTracker(store ...*CASStore) *EpisodeTracker {
 	return NewEpisodeTracker(s)
 }
 
-// CompactEpisodes delegates context page compaction to the provided EpisodeTracker.
-// If tracker is nil, a new EpisodeTracker is created.
 func (c *Compactor) CompactEpisodes(pages []TokenPage, tracker ...*EpisodeTracker) ([]TokenPage, CompactionReport, error) {
 	var t *EpisodeTracker
 	if len(tracker) > 0 && tracker[0] != nil {

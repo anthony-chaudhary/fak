@@ -7,8 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// The V4.1 routed-dispatch family renders per phase and arm, and stays silent
-// until a batched routed layer ran (fak#13820).
 // fak-test:runtime fast est=1s lane=default
 func TestV41RoutedDispatchMetrics(t *testing.T) {
 	var empty strings.Builder
@@ -36,7 +34,6 @@ func TestV41RoutedDispatchMetrics(t *testing.T) {
 	}
 }
 
-// The CPU-miss family renders only once the host arm computed a miss.
 // fak-test:runtime fast est=1s lane=default
 func TestV41CPUMissMetrics(t *testing.T) {
 	var off strings.Builder

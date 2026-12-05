@@ -10,18 +10,6 @@ import (
 // errV41DeviceStreams reports a malformed or foreign device stream panel.
 var errV41DeviceStreams = errors.New("model: invalid V4.1 device-resident stream panel")
 
-// v41DeviceStreams is the device-resident mHC residual stream panel of one
-// forward: one F32 row-major tensor [rows, 4, hidden] on the session backend.
-// Row r holds token r's four hyper-connection streams laid end to end, so the
-// flattened [rows, 4*hidden] view is exactly the mHC projection input. Every
-// publication into the panel is BF16-rounded, so its values are
-// BF16-representable.
-//
-// The panel owns its tensor. Tensor and Flat lend it until the next Replace or
-// Free. A device op that produces successor streams (the mHC post-mix, the
-// Engram gate/add) returns a fresh tensor and hands it to Replace, which takes
-// ownership and frees the predecessor; the op never writes the lent tensor in
-// place.
 type v41DeviceStreams struct {
 	be     compute.Backend
 	t      compute.Tensor
@@ -29,8 +17,6 @@ type v41DeviceStreams struct {
 	hidden int
 }
 
-// newV41DeviceStreams takes ownership of t, which must be a live F32 row-major
-// [rows, 4, hidden] tensor on be. On error the caller still owns t.
 func newV41DeviceStreams(be compute.Backend, t compute.Tensor) (*v41DeviceStreams, error) {
 	if !v41DeviceStreamsShapeOK(be, t) {
 		return nil, errV41DeviceStreams
@@ -56,9 +42,6 @@ func (d *v41DeviceStreams) Flat() compute.Tensor {
 func (d *v41DeviceStreams) Rows() int   { return d.rows }
 func (d *v41DeviceStreams) Hidden() int { return d.hidden }
 
-// Replace takes ownership of next, a fresh panel of the same geometry on the same
-// backend, and frees the predecessor. On error the caller still owns next and
-// the panel is unchanged.
 func (d *v41DeviceStreams) Replace(next compute.Tensor) error {
 	if d == nil || d.t.Buf() == nil || !v41DeviceStreamsShapeOK(d.be, next) || !slices.Equal(next.Shape, d.t.Shape) || next.Buf() == d.t.Buf() {
 		return errV41DeviceStreams
@@ -69,8 +52,6 @@ func (d *v41DeviceStreams) Replace(next compute.Tensor) error {
 	return nil
 }
 
-// ReadHost returns an owned host copy [rows][4][hidden]. It is the host fence
-// for a caller that still has a host-side consumer of the streams.
 func (d *v41DeviceStreams) ReadHost() ([][][]float32, error) {
 	if d == nil || d.t.Buf() == nil {
 		return nil, errV41DeviceStreams

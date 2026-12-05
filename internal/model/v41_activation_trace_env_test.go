@@ -9,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/computetrace"
 )
 
-// withV41ActivationTraceEnv points the cached FAK_V41_ACTIVATION_TRACE lookup at
-// path for one test.
 func withV41ActivationTraceEnv(t *testing.T, path string) {
 	t.Helper()
 	prev := v41ActivationTraceEnvPath
@@ -19,7 +17,6 @@ func withV41ActivationTraceEnv(t *testing.T, path string) {
 }
 
 func TestV41ActivationTraceEnv(t *testing.T) {
-	// The reduced fixture admits one layer; a second needs an Engram row source.
 	const layers = 1
 	m := v41ReducedModel(t)
 	ids := []int{1, 3, 5}
@@ -67,8 +64,6 @@ func TestV41ActivationTraceEnv(t *testing.T) {
 			if e.Shapes[0][0] != 4*H || !slices.Equal(e.SampleIndices, computetrace.ActivationSampleIndices(4*H, 8)) {
 				t.Fatalf("residual layer=%d token=%d shape=%v indices=%v", e.Layer, e.Token, e.Shapes, e.SampleIndices)
 			}
-			// The reduced graph carries stream 0 as x and zero side streams, and
-			// its per-layer hidden is flatten(x) after the layer.
 			hidden := got.Hidden[e.Layer+1][e.Token*H : (e.Token+1)*H]
 			for i, j := range e.SampleIndices {
 				want := float32(0)
@@ -105,9 +100,6 @@ func TestV41ActivationTraceEnv(t *testing.T) {
 	})
 }
 
-// TestV41ActivationTraceEnvKernelEvents is the strix3 regression: per-kernel
-// matmul events share the process recorder and used to spend the env budget,
-// so only layers 0-6 of a 41-layer, 7-token prefill survived.
 func TestV41ActivationTraceEnvKernelEvents(t *testing.T) {
 	const layers, tokens = 41, 7
 	m := v41ReducedModel(t)

@@ -6,11 +6,6 @@ import (
 	"sort"
 )
 
-// Markov beam-tree drafting, adapted from Niko1221/Strata (MIT) at
-// c6f6427d9de9: the backbone hidden rows depend only on the anchor and mask
-// block, so one backbone pass serves every beam; only the recurrent Markov
-// head runs per beam.
-
 type inkling2DSparkBeam struct {
 	state []float32
 	prev  int
@@ -18,12 +13,6 @@ type inkling2DSparkBeam struct {
 	node  int // tree index of the beam's last token, -1 at the anchor
 }
 
-// DraftTree proposes a token tree after anchor (the token at pos): at each of
-// the Block-1 depths every live beam offers its width best next tokens, and
-// the width best by cumulative draft log-probability become tree nodes and
-// the next beams. Nodes are ordered by depth, then by descending score, so a
-// node's parent always precedes it. maxNodes bounds the tree (the verify
-// cost); width 1 reproduces Draft's greedy chain.
 func (d *Inkling2DSparkDraft) DraftTree(anchor, pos, width, maxNodes int) ([]Inkling2TreeNode, error) {
 	hp := d.HP
 	if width < 1 || maxNodes < 1 {
@@ -63,8 +52,6 @@ func (d *Inkling2DSparkDraft) DraftTree(anchor, pos, width, maxNodes int) ([]Ink
 	return nodes, nil
 }
 
-// markovStep is one step of Draft's recurrent head: it advances a copy of
-// state from prev and returns it with the unpadded draft logits.
 func (d *Inkling2DSparkDraft) markovStep(state []float32, prev int, h, fRNN []float32) ([]float32, []float32) {
 	hp := d.HP
 	r := hp.MarkovRank

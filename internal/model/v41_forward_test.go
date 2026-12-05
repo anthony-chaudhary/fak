@@ -1,30 +1,5 @@
 package model
 
-// v41_forward_test.go — the independent oracle witness for the reduced DeepSeek
-// V4.1 text forward assembled in v41_forward.go (issue #12901). It builds a tiny
-// in-memory *Model with deterministic f32 weights and compares the production
-// assembly against a plain in-order scalar transcription.
-//
-// Independence discipline (family_cpu_oracle_test.go): the reference below
-// reuses NONE of the production forward machinery that it is checking — not
-// matRows, not rmsnormCfg, not applyRopeRow, not v41MHCSplit/v41MHCPre/v41MHCPost,
-// not v41Route/v41SharedExpertAdd, not V41SparseAttentionSink, not
-// V41GroupedOutputProjection. It reads the fixture's own f32 bytes, hardcodes the
-// reduced dataflow, and reuses only the weight-free scalar oracle helpers that
-// v41_oracle_test.go already declares (oracleV41MHCKernel, oracleV41Route,
-// oracleV41SharedExpertAdd, oracleV41Score) plus the generic cpuOracle* scalar
-// primitives. Those helpers are themselves naive transcriptions, so this is a
-// genuine cross-implementation comparison for the assembly wiring, not a
-// production-vs-production tautology.
-//
-// Scope honesty. The reduced fixture exercises: embedding, mHC split/pre/post,
-// the MLA-style q/kv projections + pairwise RoPE, the sink attention contraction,
-// the grouped output projection, the router + routed/shared experts, the final
-// norm and the head. Engram, compressor and the lightning indexer are NOT
-// exercised here — their packed-row / compressed-stream inputs cannot be
-// faithfully materialized in a weight-free in-memory fixture (see the scope note
-// in v41_forward.go); the assembly omits them explicitly rather than silently.
-
 import (
 	"errors"
 	"fmt"
@@ -33,26 +8,17 @@ import (
 	"testing"
 )
 
-// v41ReducedModel builds the tiny V4.1 fixture. The routed+shared leaf
-// (v41_router.go) admits only the published 384-expert / top-6 envelope, so the
-// fixture keeps 384 experts (each tiny) and top-6; the mHC mix width is
-// (2+4)*4 = 24.
 func v41ReducedModel(t *testing.T) *Model {
 	t.Helper()
 	return v41ReducedModelLayers(t, 1)
 }
 
-// v41ReducedModelLayers is v41ReducedModel with an explicit layer count, so a
-// witness can exercise cross-layer behavior (e.g. a per-layer store transition
-// for the same leaf) on a model with more than one decoder layer.
 func v41ReducedModelLayers(t testing.TB, layers int) *Model {
 	t.Helper()
 	cfg := v41TestReducedConfig(t, layers, V41RouterExperts)
 	cfg.NumExpertsPerTok = V41RouterTopK
 	cfg.NSharedExperts = 1
 	cfg.RoutedScalingFactor = 1.5
-	// Pin a scaling-free RoPE so the scalar oracle can rebuild the table from
-	// theta and the head width alone (see rope.go invFreqDenom / ropeAttentionFactor).
 	cfg.RopeScaling = ""
 	cfg.LongRope = nil
 	cfg.RopeFactor = 0
@@ -124,16 +90,6 @@ func hasSuffix(s, suffix string) bool {
 	return len(s) >= len(suffix) && s[len(s)-len(suffix):] == suffix
 }
 
-// cpuOracleRopeTailInterleaved is the independent transcription of the published
-// DeepSeek-V4.1-Flash rotary contract, deliberately NOT applyRopeRow (half-split,
-// whole-row) and NOT v41RopeTableForLayer/applyRopeTailInterleaved (production):
-//
-//	freqs_cis = precompute_freqs_cis(ropeDim, ...)        # ropeDim-wide table
-//	x[..., -ropeDim:] viewed as complex adjacent pairs (view_as_complex) and
-//	multiplied by freqs_cis, then view_as_real(...).flatten(-2)
-//
-// so ONLY the last ropeDim components of hv rotate, and the pair (2j, 2j+1) is the
-// complex pair in both directions. The table is rebuilt from theta here.
 func cpuOracleRopeTailInterleaved(hv []float32, pos, hd, ropeDim int, theta float64) {
 	tail := hd - ropeDim
 	for j := 0; j < ropeDim/2; j++ {
@@ -146,7 +102,6 @@ func cpuOracleRopeTailInterleaved(hv []float32, pos, hd, ropeDim int, theta floa
 	}
 }
 
-// v41OracleForward is the independent scalar reference for the reduced forward.
 func v41OracleForward(t *testing.T, m *Model, ids []int) [][]float32 {
 	t.Helper()
 	cfg := m.Cfg
@@ -305,7 +260,6 @@ func v41OracleForward(t *testing.T, m *Model, ids []int) [][]float32 {
 	return logits
 }
 
-// v41OracleGroupedOutput mirrors V41GroupedOutputProjection scalar.
 func v41OracleGroupedOutput(o, woA, woB []float32, heads, headDim, groups, oLoRARank, dim int) []float32 {
 	headsPerGroup := heads / groups
 	aRow := headsPerGroup * headDim
@@ -376,9 +330,6 @@ func v41LogitsClose(t *testing.T, name string, got, want []float32) {
 	}
 }
 
-// TestV41Forward is the #12901 acceptance witness: the reduced assembly matches
-// the independent scalar oracle, Prefill+Step is consistent with one longer
-// Forward, and every missing-stage path fails closed with a typed error.
 func TestV41Forward(t *testing.T) {
 	m := v41ReducedModel(t)
 
@@ -406,8 +357,6 @@ func TestV41Forward(t *testing.T) {
 	})
 
 	t.Run("missing stage fails closed", func(t *testing.T) {
-		// Remove exactly one required stage weight: the assembly must refuse with
-		// ErrV41ForwardStage and emit no logits.
 		broken := v41ReducedModel(t)
 		delete(broken.manifest, layerName(0, "attn.wq_b.weight"))
 		if err := broken.v41ForwardAdmitted(); !errors.Is(err, ErrV41ForwardStage) {
@@ -420,8 +369,6 @@ func TestV41Forward(t *testing.T) {
 			t.Fatalf("Forward missing-stage panic = %v, want ErrV41ForwardStage", err)
 		}
 
-		// The weightless probe (the #12967 fence) must still yield the native-
-		// unsupported verdict so v41_failclosed_test.go keeps passing.
 		_, cfg := readDeepSeekV41Config(t)
 		weightless := &Model{Cfg: cfg}
 		if err := panicAsError(func() { _ = weightless.Forward([]int{1, 2, 3}) }); !errors.Is(err, ErrV41NativeUnsupported) {
@@ -430,22 +377,7 @@ func TestV41Forward(t *testing.T) {
 	})
 }
 
-// TestV41ForwardEngramDeclaredFailsClosed is the #13007 fail-closed witness: the
-// reduced assembly now EXECUTES the Engram stage when it is wired, so a config
-// that declares an Engram layer WITHIN the model's layer range but carries no
-// packed-row source must refuse rather than silently emit non-Engram logits as if
-// Engram were absent. Out-of-range declared Engram layers (the reduced oracle
-// fixture: NumLayers=1 with EngramLayerIDs [1,14]) stay admitted, because the
-// assembly never reaches them.
-//
-// Error-class note (#13007): before this leaf the in-range declaration wrapped
-// ErrV41ForwardStage. It now wraps ErrV41NativeUnsupported, because the stage
-// cannot execute without its packed-row source — the same native-forward-
-// unavailable class the #12967 weightless fence uses. The intent is unchanged:
-// the model still fails closed and emits no logits.
 func TestV41ForwardEngramDeclaredFailsClosed(t *testing.T) {
-	// In-range declaration with no wired row source: layer 0 is inside the
-	// single reduced decoder layer and has no stage, so it must refuse.
 	declared := v41ReducedModel(t)
 	declared.Cfg.DeepSeekV41.EngramLayerIDs = []int{0}
 	declared.Cfg.DeepSeekV41.EngramNumEmbeddings = []int{8}
@@ -457,24 +389,13 @@ func TestV41ForwardEngramDeclaredFailsClosed(t *testing.T) {
 		t.Fatalf("in-range Engram Forward panic = %v, want ErrV41NativeUnsupported", err)
 	}
 
-	// The reduced oracle fixture declares only out-of-range Engram layers, so the
-	// existing reduced forward must keep running (no regression).
 	reduced := v41ReducedModel(t)
 	if err := reduced.v41ForwardAdmitted(); err != nil {
 		t.Fatalf("reduced out-of-range Engram admission error = %v, want nil", err)
 	}
 }
 
-// TestV41ForwardCompressIndexDeclaredFailsClosed is the #13006 fail-closed
-// witness: a config whose active compressor or indexer lacks required weights
-// must refuse rather than silently omit that stage. A ratio-zero layer does not
-// execute the indexer even if its declaration lists that layer. Declarations
-// that only touch out-of-range layers
-// (the reduced oracle fixture derives from the published 40-layer config but
-// narrows NumLayers to 1, so ratios above index 0 and index sources {2,8,...} are
-// all unreachable) stay admitted, because the assembly never reaches them.
 func TestV41ForwardCompressIndexDeclaredFailsClosed(t *testing.T) {
-	// In-range compressed layer 0 (ratio 2 = CED/CSA2): must refuse.
 	compressed := v41ReducedModel(t)
 	compressed.Cfg.DeepSeekV41.CompressRatios = []int{2}
 	if err := compressed.v41ForwardAdmitted(); !errors.Is(err, ErrV41ForwardStage) {
@@ -484,8 +405,6 @@ func TestV41ForwardCompressIndexDeclaredFailsClosed(t *testing.T) {
 		t.Fatalf("in-range compressor Forward panic = %v, want ErrV41ForwardStage", err)
 	}
 
-	// A real ratio-two index source with one missing index tensor must refuse
-	// at that named indexer leaf, rather than fail at an earlier compressor leaf.
 	indexed := v41ReducedCompressIndexModel(t)
 	missingIndex := layerName(0, "indexer.wq_b.weight")
 	delete(indexed.manifest, missingIndex)
@@ -497,22 +416,12 @@ func TestV41ForwardCompressIndexDeclaredFailsClosed(t *testing.T) {
 		t.Fatalf("in-range indexer Forward panic = %v, want ErrV41ForwardStage", err)
 	}
 
-	// The reduced oracle fixture declares only out-of-range compressor/indexer
-	// axes (ratio 0 at layer 0; index sources >= 2), so the existing reduced
-	// forward must keep running (no regression).
 	reduced := v41ReducedModel(t)
 	if err := reduced.v41ForwardAdmitted(); err != nil {
 		t.Fatalf("reduced out-of-range compress/index admission error = %v, want nil", err)
 	}
 }
 
-// TestV41ForwardCompressRatioMalformedFailsClosed pins the malformed-ratio arm
-// of the compressor admission seam. v41CompressIndexForwardAdmitted must refuse
-// negative ratios and incomplete schedules rather than silently treating them
-// as window-only layers. Ratio-one assembly admission has its own witness below.
-// Before this guard the > 1 arm alone admitted a negative ratio, so a config with
-// a corrupt compression schedule would run the generic per-layer attention
-// contraction over a model the published artifact never describes.
 func TestV41ForwardCompressRatioMalformedFailsClosed(t *testing.T) {
 	for _, ratio := range []int{-1, -2} {
 		malformed := v41ReducedModel(t)
@@ -525,15 +434,11 @@ func TestV41ForwardCompressRatioMalformedFailsClosed(t *testing.T) {
 		}
 	}
 
-	// A schedule shorter than the model's layer range leaves the uncovered layers
-	// with no declared regime; that omission must also fail closed rather than
-	// being silently read as ratio 0.
 	short := v41ReducedModel(t)
 	short.Cfg.DeepSeekV41.CompressRatios = nil
 	if err := short.v41ForwardAdmitted(); !errors.Is(err, ErrV41ForwardStage) {
 		t.Fatalf("short compressor schedule admission error = %v, want ErrV41ForwardStage", err)
 	}
-	// Ratio zero remains window-only, so the reduced oracle fixture keeps running.
 	ok := v41ReducedModel(t)
 	ok.Cfg.DeepSeekV41.CompressRatios = []int{0}
 	if err := ok.v41ForwardAdmitted(); err != nil {
@@ -541,9 +446,6 @@ func TestV41ForwardCompressRatioMalformedFailsClosed(t *testing.T) {
 	}
 }
 
-// Ratio one is admitted only when correctly sourced: a producer without its
-// compressor tensors, or a flat schedule with no V4.1 metadata to resolve its
-// sources, still refuses before any arithmetic.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41ForwardRatioOneUnsourcedFailsClosed(t *testing.T) {
 	check := func(label string, err error) {
@@ -570,8 +472,6 @@ func TestV41ForwardRatioOneUnsourcedFailsClosed(t *testing.T) {
 		}
 		check(label, panicAsError(func() { _ = m.Forward([]int{1, 2}) }))
 	}
-	// The canonical GGUF identity can carry only the flat schedule before typed
-	// metadata is attached. Its active ratio-one declaration must also refuse.
 	flat := v41ReducedModel(t)
 	flat.Cfg.ModelType = "deepseek41"
 	flat.Cfg.DeepSeekV41 = nil
@@ -585,8 +485,6 @@ func TestV41ForwardRatioOneUnsourcedFailsClosed(t *testing.T) {
 		t.Fatalf("flat-only inactive auxiliary ratio changed admission: %v", err)
 	}
 
-	// A narrowed backbone ignores auxiliary schedule entries. An index-source
-	// declaration on its active ratio-zero layer is dormant and needs no weights.
 	plain := v41ReducedModel(t)
 	plain.Cfg.DeepSeekV41.CompressRatios = []int{0, 1, 1}
 	plain.Cfg.DeepSeekV41.IndexSourceLayerIDs = []int{0}
@@ -598,17 +496,7 @@ func TestV41ForwardRatioOneUnsourcedFailsClosed(t *testing.T) {
 	}
 }
 
-// TestV41ForwardKVSourceDeclaredFailsClosed is the shared-KV-source fail-closed
-// witness: the reduced assembly projects its own per-layer attn.wkv.weight and
-// never consumes a KV source layer's shared key/value state, so a config that
-// declares a shared-KV source layer WITHIN the model's layer range must refuse
-// rather than silently emit logits from a per-layer KV cache as if the shared
-// source were absent. Out-of-range declared KV sources (the reduced oracle
-// fixture derives from the published 40-layer config but narrows NumLayers to 1,
-// so kv sources {2,8,14,20} are all unreachable) stay admitted, because the
-// assembly never reaches them.
 func TestV41ForwardKVSourceDeclaredFailsClosed(t *testing.T) {
-	// In-range KV source layer 0: must refuse.
 	shared := v41ReducedModel(t)
 	shared.Cfg.DeepSeekV41.KVSourceLayerIDs = []int{0}
 
@@ -619,23 +507,13 @@ func TestV41ForwardKVSourceDeclaredFailsClosed(t *testing.T) {
 		t.Fatalf("in-range KV source Forward panic = %v, want ErrV41ForwardStage", err)
 	}
 
-	// The reduced oracle fixture declares only out-of-range KV sources (>= 2), so
-	// the existing reduced forward must keep running (no regression).
 	reduced := v41ReducedModel(t)
 	if err := reduced.v41ForwardAdmitted(); err != nil {
 		t.Fatalf("reduced out-of-range KV source admission error = %v, want nil", err)
 	}
 }
 
-// TestV41ForwardHCMultDeclaredFailsClosed is the mHC-multiplicity fail-closed
-// witness: the reduced assembly hardcodes the four-stream hyperconnection
-// geometry (v41MHCSplit called with hc=4, four identical stand-in streams, and
-// the width-24 mix projection v41MHCMixWidth), so it executes only the published
-// hc_mult=4 layout. A config that declares a different hc_mult must refuse rather
-// than silently run the four-stream geometry for a model the assembly never ran.
-// hc_mult=4 (the published artifact and every reduced fixture) stays admitted.
 func TestV41ForwardHCMultDeclaredFailsClosed(t *testing.T) {
-	// A declared multiplicity other than 4: must refuse.
 	other := v41ReducedModel(t)
 	other.Cfg.DeepSeekV41.HCMult = 2
 	if err := other.v41ForwardAdmitted(); !errors.Is(err, ErrV41ForwardStage) {
@@ -645,7 +523,6 @@ func TestV41ForwardHCMultDeclaredFailsClosed(t *testing.T) {
 		t.Fatalf("hc_mult=2 Forward panic = %v, want ErrV41ForwardStage", err)
 	}
 
-	// The published/reduced hc_mult=4 must keep running (no regression).
 	reduced := v41ReducedModel(t)
 	if reduced.Cfg.DeepSeekV41.HCMult != 4 {
 		t.Fatalf("reduced fixture hc_mult = %d, want 4", reduced.Cfg.DeepSeekV41.HCMult)
@@ -655,15 +532,7 @@ func TestV41ForwardHCMultDeclaredFailsClosed(t *testing.T) {
 	}
 }
 
-// TestV41FullGeometryRouterConfigFailsClosed witnesses the #13009 router-geometry
-// reduction: the real forward path must source its routed+shared geometry through
-// v41RouterConfigFromConfig (the published 384/top-6/1-shared/1.5-scale envelope),
-// not read an arbitrary live Config. A config whose router axis departs from the
-// published envelope must fail closed with the typed ErrV41ForwardStage at the
-// admission boundary -- never silently run a different MoE geometry -- while the
-// published/reduced envelope keeps running.
 func TestV41FullGeometryRouterConfigFailsClosed(t *testing.T) {
-	// A non-published expert count must refuse.
 	fewerExperts := v41ReducedModel(t)
 	fewerExperts.Cfg.NumExperts = V41RouterExperts / 2
 	if err := fewerExperts.v41ForwardAdmitted(); !errors.Is(err, ErrV41ForwardStage) {
@@ -673,21 +542,18 @@ func TestV41FullGeometryRouterConfigFailsClosed(t *testing.T) {
 		t.Fatalf("NumExperts=%d Forward panic = %v, want ErrV41ForwardStage", fewerExperts.Cfg.NumExperts, err)
 	}
 
-	// A non-published top-k must refuse.
 	badTopK := v41ReducedModel(t)
 	badTopK.Cfg.NumExpertsPerTok = V41RouterTopK + 1
 	if err := badTopK.v41ForwardAdmitted(); !errors.Is(err, ErrV41ForwardStage) {
 		t.Fatalf("NumExpertsPerTok=%d admission error = %v, want ErrV41ForwardStage", badTopK.Cfg.NumExpertsPerTok, err)
 	}
 
-	// A non-published route scale must refuse.
 	badScale := v41ReducedModel(t)
 	badScale.Cfg.RoutedScalingFactor = 2.5
 	if err := badScale.v41ForwardAdmitted(); !errors.Is(err, ErrV41ForwardStage) {
 		t.Fatalf("RoutedScalingFactor=%g admission error = %v, want ErrV41ForwardStage", badScale.Cfg.RoutedScalingFactor, err)
 	}
 
-	// The published/reduced envelope must keep running (no regression).
 	reduced := v41ReducedModel(t)
 	if reduced.Cfg.NumExperts != V41RouterExperts || reduced.Cfg.NumExpertsPerTok != V41RouterTopK ||
 		reduced.Cfg.NSharedExperts != V41RouterSharedCount || reduced.Cfg.RoutedScalingFactor != float64(V41RouterRouteScale) {
@@ -699,23 +565,6 @@ func TestV41FullGeometryRouterConfigFailsClosed(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// #13007 Engram retrieval witness
-//
-// This section wires a synthetic packed-row Engram stage into a variant of the
-// reduced fixture and checks the production injection against an independent
-// scalar transcription of the reference schedule (antirez/ds4 @ bd66c402,
-// ds41_graph_before_attention + kernel_dsv41_engram_add). The reference's
-// four-stream residual is reduced to the single stand-in vector exactly as
-// v41_forward_engram.go documents: x[t][i] += sum_s bf16(gate_s * bf16(value[i])).
-// The oracle re-transcribes the dequant/projection/gate/mix itself; it reuses
-// only GatherV41EngramRows (the retrieval primitive under test) and the generic
-// cpuOracle* scalar primitives.
-// ---------------------------------------------------------------------------
-
-// v41EngramTestLayout is the synthetic hash layout for the reduced Engram
-// fixture: one table, MaxNgramSize=4, HeadsPerNgram=8 (so cols=24), and 24 primes
-// of 2 giving 48 rows.
 func v41EngramTestLayout(cfg Config) V41EngramLayout {
 	primes := make([]uint32, 24)
 	for i := range primes {
@@ -737,8 +586,6 @@ func v41EngramTestLayout(cfg Config) V41EngramLayout {
 	}
 }
 
-// v41EngramTestPackedRows fills rows valid packed rows: 256 E4M3 codes that are
-// never the NaN byte, plus 8 E8M0 scale bytes in [120,127] that are never 0xff.
 func v41EngramTestPackedRows(rows int) []byte {
 	out := make([]byte, rows*V41EngramPackedRowBytes)
 	for r := 0; r < rows; r++ {
@@ -756,7 +603,6 @@ func v41EngramTestPackedRows(rows int) []byte {
 	return out
 }
 
-// v41EngramMemorySource is an in-memory V41EngramRowSource over fixed packed rows.
 type v41EngramMemorySource struct {
 	packed []byte
 	rows   int
@@ -773,10 +619,6 @@ func (s *v41EngramMemorySource) ReadRows(start, count int, dst []byte) (int, err
 	return n, nil
 }
 
-// v41ReducedEngramModel builds a two-layer reduced fixture whose in-range layer 1
-// is a declared Engram layer with the three mixing tensors and a wired synthetic
-// packed-row source. Engram geometry: MaxNgramSize=4, NHeads=8 (cols=24),
-// HeadDim=H=64, hc=4.
 func v41ReducedEngramModel(t *testing.T) (*Model, V41EngramLayout) {
 	t.Helper()
 	cfg := v41TestReducedConfig(t, 2, V41RouterExperts)
@@ -838,7 +680,6 @@ func v41ReducedEngramModel(t *testing.T) (*Model, V41EngramLayout) {
 			)
 		}
 	}
-	// The Engram mixing tensors at the in-range Engram layer.
 	for _, id := range cfg.DeepSeekV41.EngramLayerIDs {
 		tensors = append(tensors,
 			ts{layerName(id, "engram_kv.weight"), []int{cols * cfg.DeepSeekV41.EngramHeadDim, (4 + 1) * H}},
@@ -871,7 +712,6 @@ func v41ReducedEngramModel(t *testing.T) (*Model, V41EngramLayout) {
 	return m, layout
 }
 
-// v41OracleBF16 is an independent bf16 round-half-to-even (mirrors dsv41_bf16).
 func v41OracleBF16(x float32) float32 {
 	bits := math.Float32bits(x)
 	if bits&0x7f800000 != 0x7f800000 {
@@ -880,7 +720,6 @@ func v41OracleBF16(x float32) float32 {
 	return math.Float32frombits(bits & 0xffff0000)
 }
 
-// v41OracleEngramDequant decodes one packed row independently of production.
 func v41OracleEngramDequant(t *testing.T, row []byte, dim int) []float32 {
 	t.Helper()
 	if len(row) != V41EngramPackedRowBytes {
@@ -898,8 +737,6 @@ func v41OracleEngramDequant(t *testing.T, row []byte, dim int) []float32 {
 	return out
 }
 
-// v41OracleEngramInject is the independent scalar transcription of the reference
-// Engram add for one in-range layer, into the single stand-in residual vector.
 func v41OracleEngramInject(t *testing.T, m *Model, layout V41EngramLayout, l int, x [][]float32, ids []int, eps float32) {
 	t.Helper()
 	cfg := m.Cfg
@@ -973,8 +810,6 @@ func v41OracleEngramInject(t *testing.T, m *Model, layout V41EngramLayout, l int
 	}
 }
 
-// v41OracleEngramForward mirrors v41OracleForward with the Engram injection at
-// the start of every declared in-range Engram layer.
 func v41OracleEngramForward(t *testing.T, m *Model, layout V41EngramLayout, ids []int) [][]float32 {
 	t.Helper()
 	cfg := m.Cfg
@@ -1142,11 +977,6 @@ func v41OracleEngramForward(t *testing.T, m *Model, layout V41EngramLayout, ids 
 	return logits
 }
 
-// TestV41EngramRetrievalForward is the #13007 acceptance witness: at a declared
-// in-range Engram layer the reduced assembly retrieves, dequantizes, projects,
-// gates, and mixes the packed rows, and its logits match the independent scalar
-// oracle within cpuOracleTol. It also proves the injection is live (not a no-op)
-// by comparing against the same model with the Engram layer moved out of range.
 func TestV41EngramRetrievalForward(t *testing.T) {
 	m, layout := v41ReducedEngramModel(t)
 	ids := []int{1, 3, 5}
@@ -1163,9 +993,6 @@ func TestV41EngramRetrievalForward(t *testing.T) {
 		v41LogitsClose(t, "engram-forward", act.Logits[tPos], want[tPos])
 	}
 
-	// Live-injection control: move the Engram layer out of range on the same
-	// weights and confirm the logits DIFFER, so a silently skipped stage would
-	// fail this test.
 	off, _ := v41ReducedEngramModel(t)
 	off.Cfg.DeepSeekV41.EngramLayerIDs = []int{99}
 	off.Cfg.DeepSeekV41.EngramNumEmbeddings = []int{48}
@@ -1186,12 +1013,8 @@ func TestV41EngramRetrievalForward(t *testing.T) {
 	}
 }
 
-// TestV41EngramNoSourceFailsClosed is the #13007 negative witness: an in-range
-// declared Engram layer with no wired row source must refuse at admission AND at
-// Forward with ErrV41NativeUnsupported, and emit no logits.
 func TestV41EngramNoSourceFailsClosed(t *testing.T) {
 	m, _ := v41ReducedEngramModel(t)
-	// Drop the stage to model an in-range declaration whose source is absent.
 	m.v41DetachEngramStage()
 
 	if err := m.v41ForwardAdmitted(); !errors.Is(err, ErrV41NativeUnsupported) {
@@ -1205,11 +1028,6 @@ func TestV41EngramNoSourceFailsClosed(t *testing.T) {
 	}
 }
 
-// An in-range candidate source runs while its pool selects every block (the
-// unexecuted candidate mask is the identity there) and refuses typed once the
-// compressed rows pass topk_blocks*block_size or the pool is malformed
-// (src/models/deepseek41.cpp:32-34@5210c7c). An out-of-range source (the reduced
-// oracle fixture narrows NumLayers to 1, so source 20 is unreachable) is inert.
 func TestV41ForwardCandidateSourcePoolBound(t *testing.T) {
 	refused := func(label string, err error) {
 		t.Helper()
@@ -1245,11 +1063,6 @@ func TestV41ForwardCandidateSourcePoolBound(t *testing.T) {
 	}
 }
 
-// v41ReducedCompressIndexModel builds the reduced V4.1 fixture with a compressed
-// layer 0 (ratio 2) and index source 0 wired: it carries the compressor's wkv /
-// wgate / norm tensors and the indexer's wq_b / wk / k_norm / weights_proj
-// tensors, so the #13006 stages can actually execute. The compressor width and
-// the indexer geometry match the reduced geometry.
 func v41ReducedCompressIndexModel(t *testing.T) *Model {
 	t.Helper()
 	m := v41ReducedModel(t)
@@ -1290,13 +1103,7 @@ func v41ReducedCompressIndexModel(t *testing.T) *Model {
 	return m
 }
 
-// TestV41CEDCSA2Stages is the #13006 acceptance gate. It witnesses that a config
-// declaring an in-range CED/CSA2 compressor regime and a lightning-indexer source
-// now EXECUTES both stages (admitted, finite logits) instead of refusing, and that
-// the stage primitives reproduce an independent hand computation. It also pins the
-// malformed-schedule arm as still fail-closed.
 func TestV41CEDCSA2Stages(t *testing.T) {
-	// --- stage execution: a declared in-range compressor + index source runs ---
 	m := v41ReducedCompressIndexModel(t)
 	if err := m.v41ForwardAdmitted(); err != nil {
 		t.Fatalf("declared in-range compressor/index admission error = %v, want nil (stage now executes)", err)
@@ -1316,8 +1123,6 @@ func TestV41CEDCSA2Stages(t *testing.T) {
 		}
 	}
 
-	// The compressed run must differ from the uncompressed run (unwired ratio-0
-	// schedule): the compressor pooled rows and the arithmetic actually changed.
 	plain := v41ReducedCompressIndexModel(t)
 	plain.Cfg.DeepSeekV41.CompressRatios = []int{0}
 	plain.Cfg.DeepSeekV41.IndexSourceLayerIDs = nil
@@ -1342,7 +1147,6 @@ func TestV41CEDCSA2Stages(t *testing.T) {
 		t.Fatal("compressed forward logits equal the uncompressed forward; compressor stage did not execute")
 	}
 
-	// --- compressor primitive: independent per-dimension softmax pooling oracle ---
 	pool, err := NewV41CompressorPool(2, 2)
 	if err != nil {
 		t.Fatal(err)
@@ -1354,8 +1158,6 @@ func TestV41CEDCSA2Stages(t *testing.T) {
 	if err != nil || !emitted {
 		t.Fatalf("completed group = (%v,%v,%v), want emitted", got, emitted, err)
 	}
-	// Independent hand computation: per dimension, subtract the max score, exp,
-	// normalize, then take the score-weighted sum of the KV values.
 	w0 := float32(math.Exp(float64(-float32(math.Log(3)))))
 	w1 := float32(1)
 	d0 := w0 + w1
@@ -1368,7 +1170,6 @@ func TestV41CEDCSA2Stages(t *testing.T) {
 		t.Fatalf("pooled = %v, want [%g %g]", got, v0, v1)
 	}
 
-	// --- indexer primitive: independent ReLU-then-head-weighted reduction ---
 	q := []float32{1, 1, 1, -1}
 	keys := []float32{1, 1, 1, -1, 2, 2, 3, -1}
 	weights := []float32{0.5, 2.0}
@@ -1383,7 +1184,6 @@ func TestV41CEDCSA2Stages(t *testing.T) {
 		}
 	}
 
-	// --- fail-closed: a malformed schedule still refuses ---
 	for _, ratio := range []int{-1, -2} {
 		bad := v41ReducedCompressIndexModel(t)
 		bad.Cfg.DeepSeekV41.CompressRatios = []int{ratio}
@@ -1397,8 +1197,6 @@ func TestV41CEDCSA2Stages(t *testing.T) {
 		t.Fatalf("short compressor schedule admission error = %v, want ErrV41ForwardStage", err)
 	}
 
-	// A declared in-range compressed layer WITHOUT its compressor weights must
-	// still fail closed: the stage cannot execute, so admission refuses.
 	missing := v41ReducedModel(t)
 	missing.Cfg.DeepSeekV41.CompressRatios = []int{2}
 	if err := missing.v41ForwardAdmitted(); !errors.Is(err, ErrV41ForwardStage) {
@@ -1406,13 +1204,7 @@ func TestV41CEDCSA2Stages(t *testing.T) {
 	}
 }
 
-// TestV41CEDCSA2StagesIndependent is the independent test-plane witness for the
-// #13006 CED/CSA2 compressor + lightning-indexer execution. It shares no
-// assertion values with TestV41CEDCSA2Stages: every expected number below is
-// re-derived by a fresh scalar loop in this file. The fixture is rebuilt here so
-// the compressor/indexer wiring is exercised from independent inputs.
 func TestV41CEDCSA2StagesIndependent(t *testing.T) {
-	// ---- fixture: a reduced model with compressor + index source wired ----
 	m := v41ReducedModel(t)
 	cfg := m.Cfg
 	H := cfg.HiddenSize
@@ -1449,7 +1241,6 @@ func TestV41CEDCSA2StagesIndependent(t *testing.T) {
 		m.raw[k] = v
 	}
 
-	// ---- (a) in-range compressor + index source, tensors present, admits ----
 	if err := m.v41ForwardAdmitted(); err != nil {
 		t.Fatalf("(a) admission error = %v, want nil", err)
 	}
@@ -1468,7 +1259,6 @@ func TestV41CEDCSA2StagesIndependent(t *testing.T) {
 		}
 	}
 
-	// ---- (b) same config WITHOUT compressor weights fails closed ----
 	noW := v41ReducedModel(t)
 	{
 		c2 := noW.Cfg
@@ -1486,7 +1276,6 @@ func TestV41CEDCSA2StagesIndependent(t *testing.T) {
 		t.Fatalf("(b) missing-compressor Forward panic = %v, want ErrV41ForwardStage", err)
 	}
 
-	// ---- (c) negative ratio fails closed ----
 	for _, r := range []int{-1, -7} {
 		bad := v41ReducedModel(t)
 		bad.Cfg.DeepSeekV41.CompressRatios = []int{r}
@@ -1495,9 +1284,6 @@ func TestV41CEDCSA2StagesIndependent(t *testing.T) {
 		}
 	}
 
-	// ---- (d) compressor primitive: independent scalar softmax pooling ----
-	// Ratio 3, width 2, deliberately non-trivial scores so each dim weights
-	// differently. Expected computed by a standalone loop, never by Push.
 	p3, err := NewV41CompressorPool(3, 2)
 	if err != nil {
 		t.Fatal(err)
@@ -1546,11 +1332,6 @@ func TestV41CEDCSA2StagesIndependent(t *testing.T) {
 		}
 	}
 
-	// ---- (e) indexer ReLU-before-head-reduction, not ReLU-after ----
-	// nHeads=2, headDim=2. Head 0 dot is strongly negative, head 1 positive.
-	//   before: relu(-5)*10 + relu(1)*1 = 0 + 1 = 1
-	//   after : relu((-5)*10 + 1*1) = relu(-49) = 0
-	// The two semantics differ; we assert the before-semantics (==1).
 	qi := []float32{1, 1, 1, -1} // head0=(1,1), head1=(1,-1)
 	ki := []float32{-2, -3}      // single key (headDim=2): head0 dot=-5, head1 dot=1
 	wi := []float32{10, 1}
@@ -1562,8 +1343,6 @@ func TestV41CEDCSA2StagesIndependent(t *testing.T) {
 		t.Fatalf("(e) score = %g, want 1 (ReLU-before); ReLU-after would be 0", got)
 	}
 
-	// Sanity: the same inputs scored with the ReLU deferred to after the head
-	// reduction would be 0, proving the assertion above actually discriminates.
 	d0 := qi[0]*ki[0] + qi[1]*ki[1]
 	d1 := qi[2]*ki[0] + qi[3]*ki[1]
 	after := float32(0)
@@ -1575,19 +1354,6 @@ func TestV41CEDCSA2StagesIndependent(t *testing.T) {
 	}
 }
 
-// TestV41ForwardRopeTailInterleavedContract pins the reference DeepSeek-V4.1-Flash
-// rotary contract on the two production helpers the native forward now uses:
-// v41RopeTableForLayer (a rope_head_dim-wide table) and applyRopeTailInterleaved
-// (tail-only, adjacent-pair). It checks, at several positions:
-//
-//  1. TAIL-ONLY: the leading nope_head_dim components are byte-identical to the
-//     pre-rotation vector, so no rotation leaks into the non-rope lanes.
-//  2. INTERLEAVED: the rotated tail equals the independent reference transcription
-//     cpuOracleRopeTailInterleaved (view_as_complex -> complex multiply ->
-//     view_as_real), NOT the whole-row half-split applyRopeRow.
-//  3. At a non-zero position the full-row applyRopeRow moves the prefix and
-//     produces a different tail, so the two conventions are genuinely distinct
-//     (the old production path).
 func TestV41ForwardRopeTailInterleavedContract(t *testing.T) {
 	const (
 		hd      = 32
@@ -1624,10 +1390,6 @@ func TestV41ForwardRopeTailInterleavedContract(t *testing.T) {
 				t.Fatalf("pos %d: tail-interleaved[%d] = %g, oracle %g", pos, i, got[i], want[i])
 			}
 		}
-		// At a non-zero position the old whole-row half-split must differ on both
-		// lanes, proving the test discriminates the two conventions rather than
-		// agreeing by construction. Position 0 is the identity rotation for both
-		// conventions, so it is excluded here (it still exercised the prefix rule).
 		if pos == 0 {
 			continue
 		}
@@ -1650,11 +1412,6 @@ func TestV41ForwardRopeTailInterleavedContract(t *testing.T) {
 	}
 }
 
-// TestV41ForwardRopeDimFailsClosed is the negative control: a malformed
-// qk_rope_head_dim (zero, odd, or wider than head_dim) must make the native
-// forward refuse with a typed ErrV41ForwardStage error rather than silently
-// rotating a wrong sub-vector. It exercises the real Forward entry point so the
-// guard is proven on the production path, not just in isolation.
 func TestV41ForwardRopeDimFailsClosed(t *testing.T) {
 	for _, tc := range []struct {
 		name string

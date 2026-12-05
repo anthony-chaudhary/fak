@@ -8,8 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// TestQwen35IndependentDecodeBatchSimulatedDeclinePreservesSerialFallback is a
-// portable backend-decline witness. It does not claim execution on Metal.
 // fak-test:runtime fast est=20ms lane=default
 func TestQwen35IndependentDecodeBatchSimulatedDeclinePreservesSerialFallback(t *testing.T) {
 	m := NewSynthetic(qwen35HybridTestCfg())
@@ -41,9 +39,6 @@ func TestQwen35IndependentDecodeBatchSimulatedDeclinePreservesSerialFallback(t *
 	}
 }
 
-// TestQwen35IndependentDecodeBatchSimulatedPostMutationPoisonsEveryLaneWithoutReplay
-// exercises the portable model lifecycle contract. It does not prove that the
-// Vulkan backend invokes this lifecycle after a native batch failure.
 // fak-test:runtime fast est=20ms lane=default
 func TestQwen35IndependentDecodeBatchSimulatedPostMutationPoisonsEveryLaneWithoutReplay(t *testing.T) {
 	m := NewSynthetic(qwen35HybridTestCfg())

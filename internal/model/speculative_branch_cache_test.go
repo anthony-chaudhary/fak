@@ -8,15 +8,11 @@ import (
 	"time"
 )
 
-// TestSpeculativeBranchCache_ReclaimAndParity verifies unaccepted candidate tree branch
-// preservation, sub-5µs probe and reclaim, >= 40% compute reduction on repetitive branching,
-// exact numerical parity with uncached baseline verification, and zero memory leaks (#12529).
 func TestSpeculativeBranchCache_ReclaimAndParity(t *testing.T) {
 	ctx := context.Background()
 	cfg := syntheticDecodeCfg()
 	m := NewSynthetic(cfg)
 
-	// Step 1: Session initialization and prompt prefill
 	target := m.NewSession()
 	prompt := []int{1, 2, 3}
 	lastLogits := target.Prefill(prompt)
@@ -31,9 +27,6 @@ func TestSpeculativeBranchCache_ReclaimAndParity(t *testing.T) {
 	AttachBranchCache(target, cache)
 	defer DetachBranchCache(target)
 
-	// Step 2: Build candidate tree with 2 distinct branches originating at rootTok
-	// Branch 1: [rootTok, 10, 20]
-	// Branch 2: [rootTok, 11, 21]
 	branch1 := []int{rootTok, 10, 20}
 	branch2 := []int{rootTok, 11, 21}
 	tree, err := BuildCandidateTreeFromBranches([][]int{branch1, branch2})
@@ -46,13 +39,11 @@ func TestSpeculativeBranchCache_ReclaimAndParity(t *testing.T) {
 		t.Fatalf("NewTreeProposal failed: %v", err)
 	}
 
-	// Capture initial stats
 	initialStats := cache.Stats()
 	if initialStats.PreservedBranches != 0 {
 		t.Fatalf("initial preserved branches = %d, want 0", initialStats.PreservedBranches)
 	}
 
-	// Run initial parallel tree verification
 	res1, err := ParallelVerifyKernel(ctx, target, prompt, proposal, lastLogits, nil, nil)
 	if err != nil {
 		t.Fatalf("ParallelVerifyKernel failed: %v", err)
@@ -65,7 +56,6 @@ func TestSpeculativeBranchCache_ReclaimAndParity(t *testing.T) {
 		t.Fatalf("first accepted token = %d, want %d", res1.AcceptedTokens[0], rootTok)
 	}
 
-	// Step 3: Verify unaccepted branch KV buffers and logits were preserved before rollback
 	statsAfterRound1 := cache.Stats()
 	if statsAfterRound1.PreservedBranches < 1 {
 		t.Fatalf("PreservedBranches = %d, want >= 1 after tree rollback", statsAfterRound1.PreservedBranches)
@@ -77,7 +67,6 @@ func TestSpeculativeBranchCache_ReclaimAndParity(t *testing.T) {
 		t.Fatalf("cache.Bytes() = %d, want > 0", cache.Bytes())
 	}
 
-	// Determine which branch was unaccepted
 	var unacceptedTokens []int
 	unacceptedBranch := branch2
 	for _, tok := range res1.AcceptedTokens[1:] {
@@ -88,12 +77,10 @@ func TestSpeculativeBranchCache_ReclaimAndParity(t *testing.T) {
 	}
 	unacceptedTokens = unacceptedBranch
 
-	// Step 4: Probe the branch cache for the unaccepted branch
 	probeStart := time.Now()
 	entry, found := cache.Probe(prompt, unacceptedTokens)
 	probeDur := time.Since(probeStart)
 	if !found || entry == nil {
-		// Also probe just the unaccepted suffix
 		entry, found = cache.Probe(append(prompt, rootTok), unacceptedTokens[1:])
 	}
 	if !found || entry == nil {
@@ -103,7 +90,6 @@ func TestSpeculativeBranchCache_ReclaimAndParity(t *testing.T) {
 		t.Logf("probe duration %v (informational; benchmark validates p99 sub-5µs)", probeDur)
 	}
 
-	// Verify entry has populated KV activations and logits
 	if len(entry.Logits) == 0 {
 		t.Fatalf("cached branch has empty logits")
 	}
@@ -111,8 +97,6 @@ func TestSpeculativeBranchCache_ReclaimAndParity(t *testing.T) {
 		t.Fatalf("cached branch has empty KV tensors")
 	}
 
-	// Step 5: Repetitive branching — explore the previously unaccepted branch
-	// Using VerifyTreeWithBranchCache to evaluate repetitive branching compute reduction
 	repBranchTree, err := BuildCandidateTreeFromBranches([][]int{unacceptedTokens})
 	if err != nil {
 		t.Fatalf("BuildCandidateTreeFromBranches(repBranch): %v", err)
@@ -122,7 +106,6 @@ func TestSpeculativeBranchCache_ReclaimAndParity(t *testing.T) {
 		t.Fatalf("NewTreeProposal(repBranch): %v", err)
 	}
 
-	// Fresh target at prompt position to test parity and compute savings
 	targetRep := m.NewSession()
 	repPromptLogits := targetRep.Prefill(prompt)
 
@@ -136,7 +119,6 @@ func TestSpeculativeBranchCache_ReclaimAndParity(t *testing.T) {
 		t.Fatalf("ForwardPassesSaved = %d, want >= 1 on repetitive branching", statsAfterRep.ForwardPassesSaved)
 	}
 
-	// Verify >= 40% compute reduction on repetitive branching
 	totalEvaluated := statsAfterRep.ForwardTokensComputed + statsAfterRep.ForwardTokensSaved
 	if totalEvaluated > 0 {
 		reduction := float64(statsAfterRep.ForwardTokensSaved) / float64(totalEvaluated)
@@ -148,7 +130,6 @@ func TestSpeculativeBranchCache_ReclaimAndParity(t *testing.T) {
 			reduction*100, statsAfterRep.ForwardTokensSaved, totalEvaluated)
 	}
 
-	// Step 6: Verify exact numerical parity with uncached baseline verification
 	targetBaseline := m.NewSession()
 	basePromptLogits := targetBaseline.Prefill(prompt)
 	resBaseline, err := ParallelVerifyKernel(ctx, targetBaseline, prompt, repProposal, basePromptLogits, nil, nil)
@@ -166,7 +147,6 @@ func TestSpeculativeBranchCache_ReclaimAndParity(t *testing.T) {
 		t.Fatalf("CorrectionToken mismatch: cached=%d baseline=%d", resCached.CorrectionToken, resBaseline.CorrectionToken)
 	}
 
-	// Check logits delta between cached and uncached baseline
 	if len(resCached.TargetLogits) != len(resBaseline.TargetLogits) {
 		t.Fatalf("TargetLogits row count mismatch: cached=%d baseline=%d",
 			len(resCached.TargetLogits), len(resBaseline.TargetLogits))
@@ -186,8 +166,6 @@ func TestSpeculativeBranchCache_ReclaimAndParity(t *testing.T) {
 		}
 	}
 
-	// Step 7: Zero leaks verification
-	// BytesUsed must match sum of individual entry ByteSize
 	var sumBytes int64
 	for _, e := range cache.entries {
 		sumBytes += e.ByteSize
@@ -196,7 +174,6 @@ func TestSpeculativeBranchCache_ReclaimAndParity(t *testing.T) {
 		t.Fatalf("cache.Bytes() = %d does not match sum of resident entries = %d", cache.Bytes(), sumBytes)
 	}
 
-	// Clear and verify complete deallocation
 	cache.Clear()
 	if cache.Len() != 0 {
 		t.Fatalf("after Clear, Len() = %d, want 0", cache.Len())
@@ -206,10 +183,7 @@ func TestSpeculativeBranchCache_ReclaimAndParity(t *testing.T) {
 	}
 }
 
-// TestSpeculativeBranchCache_LRUEvictionAndMemoryCap tests that memory is strictly bounded
-// and least-recently-used entries are evicted first.
 func TestSpeculativeBranchCache_LRUEvictionAndMemoryCap(t *testing.T) {
-	// Configure cache with capacity 3 entries
 	cfg := SpeculativeBranchCacheConfig{
 		MaxEntries:   3,
 		MaxBytes:     1024 * 1024,
@@ -217,7 +191,6 @@ func TestSpeculativeBranchCache_LRUEvictionAndMemoryCap(t *testing.T) {
 	}
 	cache := NewSpeculativeBranchCache(cfg)
 
-	// Simulate adding 5 branches under same prompt
 	prompt := []int{100, 101}
 	for i := 1; i <= 5; i++ {
 		tree, err := BuildCandidateTreeFromBranches([][]int{{i, 10 + i}})
@@ -228,7 +201,6 @@ func TestSpeculativeBranchCache_LRUEvictionAndMemoryCap(t *testing.T) {
 			{float32(i), float32(i + 1)},
 			{float32(i + 2), float32(i + 3)},
 		}
-		// Unaccepted tree (acceptedIndices nil)
 		cache.PreserveUnacceptedBranches(nil, prompt, tree, nil, 0, dummyRows)
 	}
 
@@ -239,7 +211,6 @@ func TestSpeculativeBranchCache_LRUEvictionAndMemoryCap(t *testing.T) {
 		t.Fatalf("cache evictions = %d, want 2", cache.Stats().Evictions)
 	}
 
-	// Branches 1 and 2 should have been evicted; branch 5 should be present
 	_, found1 := cache.Probe(prompt, []int{1, 11})
 	if found1 {
 		t.Fatalf("oldest branch 1 was not evicted")
@@ -250,13 +221,7 @@ func TestSpeculativeBranchCache_LRUEvictionAndMemoryCap(t *testing.T) {
 	}
 }
 
-// TestSpeculativeBranchCache_CausalMaskInvariants tests that alternative sibling candidate
-// branches remain causally isolated when preserved and reclaimed.
 func TestSpeculativeBranchCache_CausalMaskInvariants(t *testing.T) {
-	// Sibling branches:
-	// Root: 10
-	// Branch A: 10 -> 20 -> 30
-	// Branch B: 10 -> 21 -> 31
 	branches := [][]int{
 		{10, 20, 30},
 		{10, 21, 31},
@@ -271,17 +236,13 @@ func TestSpeculativeBranchCache_CausalMaskInvariants(t *testing.T) {
 		t.Fatalf("DeriveMask: %v", err)
 	}
 
-	// Node 1 (20) and Node 3 (21) are siblings: neither must attend to the other
-	// Node 1: index 1; Node 3: index 3
 	if mask[1][3] || mask[3][1] {
 		t.Fatalf("causal mask violation between siblings: mask[1][3]=%v, mask[3][1]=%v", mask[1][3], mask[3][1])
 	}
-	// Node 2 (30) and Node 4 (31): neither must attend to the other
 	if mask[2][4] || mask[4][2] {
 		t.Fatalf("causal mask violation between leaves: mask[2][4]=%v, mask[4][2]=%v", mask[2][4], mask[4][2])
 	}
 
-	// Verify branch cache preserves each branch under its valid causal ancestry
 	cache := NewSpeculativeBranchCache(DefaultSpeculativeBranchCacheConfig())
 	prompt := []int{1, 2}
 	dummyRows := make([][]float32, len(tree.Nodes))
@@ -289,11 +250,9 @@ func TestSpeculativeBranchCache_CausalMaskInvariants(t *testing.T) {
 		dummyRows[i] = []float32{float32(i)}
 	}
 
-	// Accept Branch A: Node 0 (10), Node 1 (20), Node 2 (30)
 	acceptedIndices := []int{0, 1, 2}
 	cache.PreserveUnacceptedBranches(nil, prompt, tree, acceptedIndices, 0, dummyRows)
 
-	// Branch B (21, 31) should be preserved under prefix [1, 2, 10]
 	entry, found := cache.Probe(append(prompt, 10), []int{21, 31})
 	if !found || entry == nil {
 		t.Fatalf("unaccepted branch B was not preserved under valid causal prefix")
@@ -303,8 +262,6 @@ func TestSpeculativeBranchCache_CausalMaskInvariants(t *testing.T) {
 	}
 }
 
-// TestSpeculativeBranchCache_Sub5MicrosecondLookup verifies that branch cache probe latency
-// is consistently sub-5µs.
 func TestSpeculativeBranchCache_Sub5MicrosecondLookup(t *testing.T) {
 	cache := NewSpeculativeBranchCache(DefaultSpeculativeBranchCacheConfig())
 	prompt := []int{1, 2, 3, 4, 5}
@@ -317,7 +274,6 @@ func TestSpeculativeBranchCache_Sub5MicrosecondLookup(t *testing.T) {
 	}
 	cache.PreserveUnacceptedBranches(nil, prompt, tree, nil, 0, dummyRows)
 
-	// Perform 10,000 lookups and verify average time is well under 5µs
 	const iters = 10000
 	start := time.Now()
 	for i := 0; i < iters; i++ {
@@ -335,8 +291,6 @@ func TestSpeculativeBranchCache_Sub5MicrosecondLookup(t *testing.T) {
 	}
 }
 
-// TestSpeculativeBranchCache_ProposalGeneratorReclaim verifies that CachedBranchProposalGenerator
-// queries branch cache and emits reclaimed proposals before falling back to draft generation.
 func TestSpeculativeBranchCache_ProposalGeneratorReclaim(t *testing.T) {
 	ctx := context.Background()
 	cache := NewSpeculativeBranchCache(DefaultSpeculativeBranchCacheConfig())
@@ -358,7 +312,6 @@ func TestSpeculativeBranchCache_ProposalGeneratorReclaim(t *testing.T) {
 
 	gen := NewCachedBranchProposalGenerator(mockFallback, cache)
 
-	// Propose for prompt where branch is cached
 	prop, err := gen.Propose(ctx, prompt, 3)
 	if err != nil {
 		t.Fatalf("Propose failed: %v", err)
@@ -373,7 +326,6 @@ func TestSpeculativeBranchCache_ProposalGeneratorReclaim(t *testing.T) {
 		t.Fatalf("proposal metadata missing cached_branch=true")
 	}
 
-	// Propose for prompt where branch is NOT cached: should call fallback
 	propMiss, err := gen.Propose(ctx, []int{999}, 2)
 	if err != nil {
 		t.Fatalf("Propose miss failed: %v", err)
@@ -386,7 +338,6 @@ func TestSpeculativeBranchCache_ProposalGeneratorReclaim(t *testing.T) {
 	}
 }
 
-// BenchmarkSpeculativeBranchCache_ProbeReclaim measures high-concurrency throughput of probe and reclaim.
 func BenchmarkSpeculativeBranchCache_ProbeReclaim(b *testing.B) {
 	cache := NewSpeculativeBranchCache(DefaultSpeculativeBranchCacheConfig())
 	prompt := []int{1, 2, 3, 4}

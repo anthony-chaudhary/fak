@@ -8,7 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute/hostiq"
 )
 
-// hostiqRandRaw returns nblk random super-blocks of kind with a finite header scale.
 func hostiqRandRaw(rng *rand.Rand, kind kQuantKind, nblk int) []byte {
 	bb := kind.blockBytes()
 	raw := make([]byte, 0, nblk*bb)
@@ -32,11 +31,6 @@ func hostiqCoveredKinds() []kQuantKind {
 	return []kQuantKind{kindIQ2XXS, kindIQ2XS, kindIQ1M}
 }
 
-// TestHostIQAdapterExactMatchesPackedGEMV pins the adapter's exact mode to the
-// production packed host GEMV, bit for bit, for every covered kind and worker count.
-// IQ2_XXS is the exception: the packed GEMV reduces it in the device kernel's order
-// (iq2xxsDeviceOrderRowDot, commit 8e81b440c6), while hostiq ModeExact keeps the
-// FDot order of RefExactRow. For IQ2_XXS the oracle is therefore RefExactRow.
 func TestHostIQAdapterExactMatchesPackedGEMV(t *testing.T) {
 	rng := rand.New(rand.NewSource(31))
 	const rows, cols = 40, 1024
@@ -71,7 +65,6 @@ func TestHostIQAdapterExactMatchesPackedGEMV(t *testing.T) {
 	}
 }
 
-// TestHostIQAdapterDeclinesUncoveredKinds keeps every other kind on the packed path.
 func TestHostIQAdapterDeclinesUncoveredKinds(t *testing.T) {
 	q := &kQuantTensor{out: 2, in: 256, nblk: 1, kind: kindIQ4XS, raw: make([]byte, 2*kindIQ4XS.blockBytes())}
 	ok, err := kQuantHostIQRowsInto(q, make([]float32, 256), make([]float32, 2), nil, hostiq.ModeExact)
@@ -80,7 +73,6 @@ func TestHostIQAdapterDeclinesUncoveredKinds(t *testing.T) {
 	}
 }
 
-// TestHostIQModeDefaultsToExact checks that the fast mode is strictly opt-in.
 func TestHostIQModeDefaultsToExact(t *testing.T) {
 	t.Setenv(hostiqEnvQ8, "")
 	if hostiqModeFromEnv() != hostiq.ModeExact {
@@ -92,9 +84,6 @@ func TestHostIQModeDefaultsToExact(t *testing.T) {
 	}
 }
 
-// TestHostIQQ8KPassesAgreementGate runs the opt-in fast mode against the exact
-// reference and applies the top-1 and KL gate to a projected logit vector. The gate
-// is the condition that must hold before ModeQ8K is ever made a default.
 func TestHostIQQ8KPassesAgreementGate(t *testing.T) {
 	rng := rand.New(rand.NewSource(63))
 	const rows, cols = 256, 2048

@@ -6,14 +6,9 @@ import (
 	"testing"
 )
 
-// TestAutoFitExpertSpillEndpoints pins the two endpoints: a budget that fits everything spills
-// nothing (N=0), and a budget the dense base alone overruns fails closed at the maximal spill
-// with Fits=false (never a negative or over-count spill).
 func TestAutoFitExpertSpillEndpoints(t *testing.T) {
-	// base=100, per-layer=10, 8 layers => full resident = 100 + 80 = 180.
 	b := ExpertSpillBudget{MoELayers: 8, ExpertBytesPerLayer: 10, DeviceBaseBytes: 100}
 
-	// Budget fits everything -> N=0.
 	b.BudgetBytes = 200
 	got, err := AutoFitExpertSpill(b)
 	if err != nil {
@@ -23,7 +18,6 @@ func TestAutoFitExpertSpillEndpoints(t *testing.T) {
 		t.Fatalf("fits-all: got %+v, want N=0 Fits=true resident=180 host=0", got)
 	}
 
-	// Budget below the dense base -> spill all, fail closed.
 	b.BudgetBytes = 50 // < base(100)
 	got, err = AutoFitExpertSpill(b)
 	if err != nil {
@@ -37,11 +31,7 @@ func TestAutoFitExpertSpillEndpoints(t *testing.T) {
 	}
 }
 
-// TestAutoFitExpertSpillPartial pins the graded boundary: the MINIMAL N that fits, and that N-1
-// does not fit while N does.
 func TestAutoFitExpertSpillPartial(t *testing.T) {
-	// base=100, per-layer=10, 8 layers, budget=155. full=180. Need to shed >=25 -> ceil(25/10)=3.
-	// resident(3)=100+50=150<=155 (fits); resident(2)=100+60=160>155 (does not).
 	b := ExpertSpillBudget{MoELayers: 8, ExpertBytesPerLayer: 10, DeviceBaseBytes: 100, BudgetBytes: 155}
 	got, err := AutoFitExpertSpill(b)
 	if err != nil {
@@ -50,7 +40,6 @@ func TestAutoFitExpertSpillPartial(t *testing.T) {
 	if got.SpillLayers != 3 || !got.Fits || got.DeviceResidentBytes != 150 {
 		t.Fatalf("got %+v, want N=3 Fits=true resident=150", got)
 	}
-	// Verify minimality against the explicit-N residency at N-1.
 	prev, err := ResolveExpertSpill(b, got.SpillLayers-1)
 	if err != nil {
 		t.Fatalf("prev resolve err: %v", err)
@@ -59,7 +48,6 @@ func TestAutoFitExpertSpillPartial(t *testing.T) {
 		t.Fatalf("minimality broken: N-1=%d already fits (%+v)", got.SpillLayers-1, prev)
 	}
 
-	// Exact-boundary budget: full=180, budget=160 -> need 20 -> N=2 exactly, resident=160.
 	b.BudgetBytes = 160
 	got, err = AutoFitExpertSpill(b)
 	if err != nil {
@@ -70,8 +58,6 @@ func TestAutoFitExpertSpillPartial(t *testing.T) {
 	}
 }
 
-// TestAutoFitExpertSpillMonotone checks device residency is monotone non-increasing in N and that
-// auto-fit returns the least fitting N across a sweep of budgets.
 func TestAutoFitExpertSpillMonotone(t *testing.T) {
 	b := ExpertSpillBudget{MoELayers: 12, ExpertBytesPerLayer: 7, DeviceBaseBytes: 40}
 	prev := int64(1 << 62)
@@ -84,7 +70,6 @@ func TestAutoFitExpertSpillMonotone(t *testing.T) {
 			t.Fatalf("residency not monotone at N=%d: %d > %d", n, f.DeviceResidentBytes, prev)
 		}
 		prev = f.DeviceResidentBytes
-		// Auto-fit for a budget exactly at this residency must return the minimal N <= n.
 		bb := b
 		bb.BudgetBytes = f.DeviceResidentBytes
 		af, err := AutoFitExpertSpill(bb)
@@ -100,11 +85,9 @@ func TestAutoFitExpertSpillMonotone(t *testing.T) {
 	}
 }
 
-// TestResolveExpertSpillExplicit pins explicit-N honoring and range validation.
 func TestResolveExpertSpillExplicit(t *testing.T) {
 	b := ExpertSpillBudget{MoELayers: 8, ExpertBytesPerLayer: 10, DeviceBaseBytes: 100, BudgetBytes: 130}
 
-	// Honored exactly: N=5 -> resident=100+3*10=130, fits.
 	got, err := ResolveExpertSpill(b, 5)
 	if err != nil {
 		t.Fatalf("N=5 err: %v", err)
@@ -113,7 +96,6 @@ func TestResolveExpertSpillExplicit(t *testing.T) {
 		t.Fatalf("N=5: got %+v, want N=5 resident=130 Fits=true host=50", got)
 	}
 
-	// N=0 and N=MoELayers are valid boundaries.
 	if _, err := ResolveExpertSpill(b, 0); err != nil {
 		t.Fatalf("N=0 should be valid: %v", err)
 	}
@@ -121,7 +103,6 @@ func TestResolveExpertSpillExplicit(t *testing.T) {
 		t.Fatalf("N=MoELayers should be valid: %v", err)
 	}
 
-	// Out-of-range -> typed error, no silent clamp.
 	for _, bad := range []int{-1, 9, 100} {
 		_, err := ResolveExpertSpill(b, bad)
 		var re *ExpertSpillRangeError
@@ -134,9 +115,7 @@ func TestResolveExpertSpillExplicit(t *testing.T) {
 	}
 }
 
-// TestExpertSpillEdgeCases covers zero-layer, zero-per-layer, and negative-input fail-closed.
 func TestExpertSpillEdgeCases(t *testing.T) {
-	// Zero MoE layers: nothing to spill; fit is just base vs budget.
 	z := ExpertSpillBudget{MoELayers: 0, ExpertBytesPerLayer: 10, DeviceBaseBytes: 50, BudgetBytes: 60}
 	got, err := AutoFitExpertSpill(z)
 	if err != nil {
@@ -151,7 +130,6 @@ func TestExpertSpillEdgeCases(t *testing.T) {
 		t.Fatalf("zero-layer overrun: got %+v, want N=0 Fits=false", got)
 	}
 
-	// Per-layer cost 0 but base overruns: spilling frees nothing -> spill all, fail closed.
 	zc := ExpertSpillBudget{MoELayers: 6, ExpertBytesPerLayer: 0, DeviceBaseBytes: 100, BudgetBytes: 50}
 	got, err = AutoFitExpertSpill(zc)
 	if err != nil {
@@ -161,7 +139,6 @@ func TestExpertSpillEdgeCases(t *testing.T) {
 		t.Fatalf("zero-cost: got %+v, want N=6 Fits=false resident=100", got)
 	}
 
-	// Negative fields fail closed.
 	for _, bad := range []ExpertSpillBudget{
 		{MoELayers: -1},
 		{ExpertBytesPerLayer: -1},
@@ -177,12 +154,7 @@ func TestExpertSpillEdgeCases(t *testing.T) {
 	}
 }
 
-// TestExpertSpillOverflow pins the overflow protections required by #14252:
-// - Product overflow (layers * per-layer) is refused by validate.
-// - Full residency sum overflow (base + total expert) is refused by validate.
-// - Ceiling division numerator overflow in AutoFitExpertSpill is avoided for representable totals.
 func TestExpertSpillOverflow(t *testing.T) {
-	// Product overflow: 2 layers * MaxInt64.
 	bProd := ExpertSpillBudget{
 		MoELayers:           2,
 		ExpertBytesPerLayer: math.MaxInt64,
@@ -196,7 +168,6 @@ func TestExpertSpillOverflow(t *testing.T) {
 		t.Fatalf("ResolveExpertSpill accepted product overflow: %+v", bProd)
 	}
 
-	// Full residency sum overflow: 1 layer * (MaxInt64 - 10) with base 20.
 	bSum := ExpertSpillBudget{
 		MoELayers:           1,
 		ExpertBytesPerLayer: math.MaxInt64 - 10,
@@ -210,10 +181,6 @@ func TestExpertSpillOverflow(t *testing.T) {
 		t.Fatalf("ResolveExpertSpill accepted sum overflow: %+v", bSum)
 	}
 
-	// Ceiling numerator overflow safe: 1 layer of MaxInt64 bytes, base 0, budget 0.
-	// need = MaxInt64 - 0 = MaxInt64.
-	// Old code did (need + perLayer - 1) which overflowed MaxInt64 + MaxInt64 - 1.
-	// Correct behavior: N = 1, spilling 1 layer fits budget 0 (resident 0 <= 0).
 	bCeil := ExpertSpillBudget{
 		MoELayers:           1,
 		ExpertBytesPerLayer: math.MaxInt64,

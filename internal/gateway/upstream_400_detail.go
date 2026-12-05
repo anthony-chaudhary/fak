@@ -12,30 +12,19 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model"
 )
 
-// upstream400Detail is what the gateway can learn from an upstream 400 body without
-// forwarding the body itself. ContextOverflow and the two token counts are typed values
-// (a bool and integers), so they can ride to any caller; Message is the upstream's raw
-// prose and is only ever surfaced scrubbed, bounded, and opt-in.
 type upstream400Detail struct {
 	ContextOverflow bool
 	// PromptTokens is the upstream-reported prompt size (llama-server n_prompt_tokens).
-	PromptTokens int
-	// ContextWindow is the upstream-reported per-request window (llama-server n_ctx,
-	// which is the per-slot context, not the whole --ctx-size across --parallel slots).
+	PromptTokens  int
 	ContextWindow int
 	Message       string
 }
 
-// upstreamContextOverflowCodes are the typed error code/type values engines put on a
-// context-window overflow. Matched before any message text.
 var upstreamContextOverflowCodes = map[string]bool{
 	"context_length_exceeded":   true, // OpenAI-compatible code
 	"exceed_context_size_error": true, // llama-server type
 }
 
-// upstreamContextOverflowPhrases are lowercase message substrings naming an overflow,
-// used only when no typed code/type decided it (vLLM and some OpenAI-compatible servers
-// put the reason in the message alone).
 var upstreamContextOverflowPhrases = []string{
 	"exceeds the available context size", // llama-server
 	"maximum context length",             // OpenAI / vLLM
@@ -53,10 +42,6 @@ type upstreamErrorObject struct {
 	SlotWindow    json.RawMessage `json:"n_ctx"`
 }
 
-// parseUpstream400 classifies an upstream 400 body. Typed fields win: the JSON error
-// code/type decide an overflow first, the message text only as a fallback, and a body
-// that is not JSON (or was truncated at the agent seam) falls back to the raw-body
-// signature match.
 func parseUpstream400(body string) upstream400Detail {
 	var d upstream400Detail
 	trimmed := strings.TrimSpace(body)
@@ -133,10 +118,6 @@ func rawPositiveInt(raw json.RawMessage) int {
 	return int(v)
 }
 
-// upstreamErrorFields returns the extra typed fields the OpenAI error envelope carries
-// beside code/message for a context overflow or an upstream 400: prompt_tokens and
-// context_window (integers, safe on every path) and, only where upstream detail exposure
-// is enabled, a scrubbed and bounded upstream_message. nil when there is nothing to add.
 func (s *Server) upstreamErrorFields(err error, code string) map[string]any {
 	fields := map[string]any{}
 	var contextErr *agent.InKernelContextLengthError
@@ -144,10 +125,6 @@ func (s *Server) upstreamErrorFields(err error, code string) map[string]any {
 	var bfo *model.BackendForwardOperationError
 	switch {
 	case errors.As(err, &bfo):
-		// A fail-closed device-stage failure carries its op (the Path, e.g. "v41-mhc-pre-collapse")
-		// and layer as typed fields so a client or the perf ledger can branch on WHICH stage failed
-		// without parsing the message (#3518). The cause is never forwarded (it can carry backend
-		// error text); only the op + layer cross the boundary.
 		if code == "in_kernel_device_stage_failed" {
 			if op := strings.TrimSpace(string(bfo.Path)); op != "" {
 				fields["op"] = op
@@ -188,9 +165,6 @@ func putPositive(fields map[string]any, key string, v int) {
 	}
 }
 
-// exposeUpstreamErrorDetailEnv lets a host that owns its callers (an appliance whose
-// clients are its own router/agents) opt the externally-exposed serve path into the
-// scrubbed upstream 400 detail. Off unless FAK_EXPOSE_UPSTREAM_ERROR_DETAIL is truthy.
 func exposeUpstreamErrorDetailEnv() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("FAK_EXPOSE_UPSTREAM_ERROR_DETAIL"))) {
 	case "1", "true", "on", "yes":

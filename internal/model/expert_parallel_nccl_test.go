@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// LocalCollectiveEPReceipt describes a synthetic host operator check, not NCCL qualification.
 type LocalCollectiveEPReceipt struct {
 	Schema                   string  `json:"schema"`
 	Issue                    int     `json:"issue"`
@@ -25,10 +24,8 @@ type LocalCollectiveEPReceipt struct {
 
 // fak-test:runtime fast est=10ms lane=default
 func TestLocalCollectiveExpertParallelDeltaReceipt(t *testing.T) {
-	// Build synthetic 8-expert MoE model
 	m := epGenMoeModel(8, 4)
 
-	// Rank 1 reference (host expert delta)
 	plan1, err := ExpertParallelPlan(8, 1)
 	if err != nil {
 		t.Fatalf("ExpertParallelPlan(8, 1) failed: %v", err)
@@ -50,7 +47,6 @@ func TestLocalCollectiveExpertParallelDeltaReceipt(t *testing.T) {
 		t.Fatalf("single-rank EP delta failed: %v", err)
 	}
 
-	// Host-only EP partial reduction (ranks = 2, 4, 8)
 	ranksList := []int{2, 4, 8}
 	var maxAbsDiff float64
 	var minCosine float64 = 1.0
@@ -77,7 +73,6 @@ func TestLocalCollectiveExpertParallelDeltaReceipt(t *testing.T) {
 		}
 	}
 
-	// Emit witness receipt
 	receipt := LocalCollectiveEPReceipt{
 		Schema:                   "fak-local-ep-software-check/v2",
 		Issue:                    10946,

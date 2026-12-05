@@ -129,8 +129,6 @@ func (m *KVCordonManager) CancelRequest(requestID string) error {
 	return nil
 }
 
-// CanRecycleBlock checks whether a block can be safely recycled.
-// Blocks under active OR cancelled cordons whose transfer is still in-flight are strictly protected.
 func (m *KVCordonManager) CanRecycleBlock(blockID int) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

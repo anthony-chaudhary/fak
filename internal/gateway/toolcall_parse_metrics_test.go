@@ -15,18 +15,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// toolcall_parse_metrics_test.go — adversarial witness for the
-// fak_gateway_toolcall_parse_total{outcome,dialect,reason} family: tool-call
-// parse outcomes must be a live scrapeable counter, not only a log line.
-//
-// These drive the REAL production entrypoints — (*Server).validateChatCompletionConformance,
-// (*Server).failClosedOnUnparsedToolCalls, (*Server).withToolCallParseObserver and
-// (*Server).renderMetrics — so the assertions are on the served path, not a
-// re-implementation of it.
-
 const toolCallParseFamily = "fak_gateway_toolcall_parse_total"
 
-// toolCallParseDefs builds the offered-tool set a text lift is admitted against.
 func toolCallParseDefs(names ...string) []agent.ToolDef {
 	tools := make([]agent.ToolDef, len(names))
 	for i, n := range names {
@@ -35,8 +25,6 @@ func toolCallParseDefs(names ...string) []agent.ToolDef {
 	return tools
 }
 
-// toolCallParseSampleLines returns the family's SAMPLE lines (the ones carrying a
-// `{` label set), in render order, so a test can assert both content and order.
 func toolCallParseSampleLines(scrape string) []string {
 	var out []string
 	for _, line := range strings.Split(scrape, "\n") {
@@ -47,27 +35,16 @@ func toolCallParseSampleLines(scrape string) []string {
 	return out
 }
 
-// toolCallParseCount reads one (outcome,dialect,reason) series out of a live
-// metrics receiver. A missing series reads 0, which is what a scrape would show.
 func toolCallParseCount(m *gatewayMetrics, outcome, dialect, reason string) uint64 {
 	return m.toolCallParseSnapshot()[toolCallParseKey{outcome: outcome, dialect: dialect, reason: reason}]
 }
 
-// renderToolCallParseFamily renders just this family. The full (*Server).renderMetrics
-// needs a fully-wired kernel, so the family-level assertions use the named contract
-// renderer; the end-to-end wiring through renderMetrics is asserted separately on a
-// real server in the zero-event subtest.
 func renderToolCallParseFamily(m *gatewayMetrics) string {
 	var b strings.Builder
 	writeToolCallParseMetrics(&b, m)
 	return b.String()
 }
 
-// parsePromLabelValues parses the `{k="v",k2="v2"}` label set of one sample line
-// and returns the DECODED values. It fails on any raw newline, an unterminated
-// quote, or a trailing backslash — i.e. exactly the ways a scrape line can be
-// malformed. This is a real parser, not a quote count: an escaped `\"` is a
-// legitimate quote character inside a value.
 func parsePromLabelValues(t *testing.T, line string) map[string]string {
 	t.Helper()
 	open := strings.Index(line, "{")
@@ -132,10 +109,6 @@ func parsePromLabelValues(t *testing.T, line string) map[string]string {
 	return values
 }
 
-// TestToolCallParseMetrics is the ticket's mandatory witness. It covers the
-// fail-closed and structured outcomes through the real conformance gate, the
-// nil-metrics regression risk, the zero-event header, nil-receiver safety,
-// render determinism, and label escaping.
 func TestToolCallParseMetrics(t *testing.T) {
 	t.Run("fail_closed_through_conformance_gate", func(t *testing.T) {
 		m := newGatewayMetrics(time.Now())
@@ -157,11 +130,9 @@ func TestToolCallParseMetrics(t *testing.T) {
 		if got := toolCallParseCount(m, toolCallParseOutcomeFailClosed, "", "MALFORMED"); got != 1 {
 			t.Fatalf("fail_closed/MALFORMED = %d, want 1 (snapshot=%v)", got, m.toolCallParseSnapshot())
 		}
-		// The spec pins dialect empty for fail_closed: no other series may exist.
 		if snap := m.toolCallParseSnapshot(); len(snap) != 1 {
 			t.Fatalf("fail_closed recorded extra series: %v", snap)
 		}
-		// The rendered scrape must carry the exact sample line.
 		scrape := renderToolCallParseFamily(m)
 		want := `fak_gateway_toolcall_parse_total{outcome="fail_closed",dialect="",reason="MALFORMED"} 1`
 		if !strings.Contains(scrape, want+"\n") {
@@ -170,8 +141,6 @@ func TestToolCallParseMetrics(t *testing.T) {
 	})
 
 	t.Run("fail_closed_reason_none_is_NONE", func(t *testing.T) {
-		// The spec: reason carries the closed abi drop-reason name, "NONE" when
-		// unspecified. ReasonNone is the unspecified case.
 		m := newGatewayMetrics(time.Now())
 		s := &Server{logf: func(string, ...any) {}, metrics: m}
 		comp := &agent.Completion{
@@ -219,9 +188,6 @@ func TestToolCallParseMetrics(t *testing.T) {
 	})
 
 	t.Run("dropped_flag_with_calls_present_counts_structured", func(t *testing.T) {
-		// Adversarial edge (mirrors floor_2088's dropped-but-calls-present case):
-		// ToolCallsDropped=true but calls DID survive. The gate must not refuse,
-		// and the outcome must be structured — never fail_closed.
 		m := newGatewayMetrics(time.Now())
 		s := &Server{logf: func(string, ...any) {}, metrics: m}
 		comp := &agent.Completion{
@@ -245,9 +211,6 @@ func TestToolCallParseMetrics(t *testing.T) {
 	})
 
 	t.Run("nil_metrics_server_does_not_panic", func(t *testing.T) {
-		// Two existing tests (floor_2088_test.go, toolcall_refusal_log_test.go)
-		// build a bare &Server{logf: ...} with NO metrics. Driving the same
-		// conformance gate through it must not panic.
 		s := &Server{logf: func(string, ...any) {}}
 		if s.metrics != nil {
 			t.Fatal("fixture precondition: metrics must be nil for this probe")
@@ -264,12 +227,10 @@ func TestToolCallParseMetrics(t *testing.T) {
 		if rec.Code != http.StatusBadGateway {
 			t.Fatalf("status = %d, want 502", rec.Code)
 		}
-		// The streamed sibling shares the same nil-metrics risk.
 		rec2 := httptest.NewRecorder()
 		if !s.failClosedOnUnparsedToolCalls(rec2, comp, false, "pre", "mid", func() {}) {
 			t.Fatal("nil-metrics server did not take the streamed fail-closed turn")
 		}
-		// And the structured arm of the streamed rule.
 		structured := &agent.Completion{Message: agent.Message{Role: agent.RoleAssistant,
 			ToolCalls: []agent.ToolCall{{ID: "c", Type: "function", Function: agent.Func{Name: "Read", Arguments: `{}`}}}}}
 		if s.failClosedOnUnparsedToolCalls(httptest.NewRecorder(), structured, false, "pre", "mid", func() {}) {
@@ -279,7 +240,6 @@ func TestToolCallParseMetrics(t *testing.T) {
 
 	t.Run("nil_receiver_observer_and_snapshot", func(t *testing.T) {
 		var nilMetrics *gatewayMetrics
-		// Must not panic.
 		nilMetrics.observeToolCallParse(toolCallParseOutcomeFailClosed, "", "MALFORMED")
 		nilMetrics.observeToolCallParse(toolCallParseOutcomeLifted, "hermes", "")
 		nilMetrics.observeToolCallParse(toolCallParseOutcomeStructured, "", "")
@@ -290,7 +250,6 @@ func TestToolCallParseMetrics(t *testing.T) {
 		if len(snap) != 0 {
 			t.Fatalf("nil receiver snapshot = %v, want empty", snap)
 		}
-		// A nil-metrics Server's observer install must also be inert, not panicking.
 		s := &Server{}
 		ctx := s.withToolCallParseObserver(context.Background())
 		if ctx == nil {
@@ -312,7 +271,6 @@ func TestToolCallParseMetrics(t *testing.T) {
 		if lines := toolCallParseSampleLines(out); len(lines) != 0 {
 			t.Fatalf("zero-event render emitted sample lines: %v", lines)
 		}
-		// The same must hold through the full server scrape.
 		srv := newTestServer(t)
 		scrape := srv.renderMetrics()
 		if !strings.Contains(scrape, "# HELP "+toolCallParseFamily) || !strings.Contains(scrape, "# TYPE "+toolCallParseFamily+" counter") {
@@ -351,12 +309,10 @@ func TestToolCallParseMetrics(t *testing.T) {
 		if forward != backward {
 			t.Fatalf("render is insertion-order dependent:\n--- forward ---\n%s\n--- reversed ---\n%s", forward, backward)
 		}
-		// And the order is the documented sorted (outcome, dialect, reason) order.
 		lines := toolCallParseSampleLines(forward)
 		if !sort.SliceIsSorted(lines, func(i, j int) bool { return lines[i] < lines[j] }) {
 			t.Fatalf("sample lines are not in sorted order:\n%s", strings.Join(lines, "\n"))
 		}
-		// The repeated hermes lift must have accumulated to 2, not been overwritten.
 		if !strings.Contains(forward, `fak_gateway_toolcall_parse_total{outcome="lifted",dialect="hermes",reason=""} 2`) {
 			t.Fatalf("repeated lift did not accumulate:\n%s", forward)
 		}
@@ -364,8 +320,6 @@ func TestToolCallParseMetrics(t *testing.T) {
 
 	t.Run("label_values_are_prometheus_quoted", func(t *testing.T) {
 		m := newGatewayMetrics(time.Now())
-		// A hostile dialect/reason: a quote, a backslash and a newline. A raw
-		// newline would split the scrape into a malformed line.
 		m.observeToolCallParse(toolCallParseOutcomeLifted, "evil\"dialect\ninjected", "")
 		m.observeToolCallParse(toolCallParseOutcomeFailClosed, "", "REASON\\WITH\"QUOTE\nAND_NEWLINE")
 		var b strings.Builder
@@ -383,22 +337,18 @@ func TestToolCallParseMetrics(t *testing.T) {
 			if !strings.HasPrefix(line, toolCallParseFamily+"{") || !strings.HasSuffix(line, "} 1") {
 				t.Fatalf("malformed sample line: %q", line)
 			}
-			// A real label parser: it rejects a raw newline, an unterminated
-			// quote, or a dangling backslash, and decodes the escapes.
 			values := parsePromLabelValues(t, line)
 			if len(values) != 3 {
 				t.Fatalf("label set = %v, want exactly outcome/dialect/reason", values)
 			}
 			seen[values["outcome"]] = values["dialect"] + "\x00" + values["reason"]
 		}
-		// The hostile values must round-trip through the escape/parse cycle.
 		if got := seen[toolCallParseOutcomeLifted]; got != "evil\"dialect\ninjected\x00" {
 			t.Fatalf("dialect did not round-trip: %q", got)
 		}
 		if got := seen[toolCallParseOutcomeFailClosed]; got != "\x00REASON\\WITH\"QUOTE\nAND_NEWLINE" {
 			t.Fatalf("reason did not round-trip: %q", got)
 		}
-		// And the raw bytes must be the escaped form, not the literal one.
 		if !strings.Contains(out, `dialect="evil\"dialect\ninjected"`) {
 			t.Fatalf("dialect was not escaped as a valid Prometheus label:\n%s", out)
 		}
@@ -408,11 +358,6 @@ func TestToolCallParseMetrics(t *testing.T) {
 	})
 
 	t.Run("lifted_through_real_text_lift_observer", func(t *testing.T) {
-		// Drive a REAL text lift end to end: an upstream that emits a Hermes
-		// <tool_call> block as CONTENT, through the real HTTPPlanner, with the
-		// gateway's own observer installed on the request context. The lift is
-		// performed by agent.normalizeCompletionToolCalls, the same code the
-		// served chat path runs.
 		const content = `before <tool_call>{"name":"Bash","arguments":{"command":"ls"}}</tool_call> after`
 		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			quoted, _ := json.Marshal(content)
@@ -443,10 +388,6 @@ func TestToolCallParseMetrics(t *testing.T) {
 	})
 
 	t.Run("full_server_scrape_carries_the_sample_line", func(t *testing.T) {
-		// The end-to-end wiring claim: a REAL server (metrics built by New) that
-		// refused a turn must show the sample line in its FULL /metrics scrape,
-		// not just in the family renderer. This is the assertion that
-		// renderMetrics actually invokes writeToolCallParseMetrics.
 		srv := newTestServer(t)
 		comp := &agent.Completion{
 			ToolCallsDropped:       true,
@@ -467,8 +408,6 @@ func TestToolCallParseMetrics(t *testing.T) {
 	})
 
 	t.Run("concurrent_observe_and_snapshot", func(t *testing.T) {
-		// The spec: the snapshot copies the live map UNDER ITS LOCK. A torn read
-		// or a lost increment shows up here (run with -race for the full check).
 		m := newGatewayMetrics(time.Now())
 		const writers, perWriter = 8, 200
 		done := make(chan struct{})
@@ -480,7 +419,6 @@ func TestToolCallParseMetrics(t *testing.T) {
 				}
 			}(w)
 		}
-		// Concurrent readers must never observe a torn map.
 		for r := 0; r < 4; r++ {
 			go func() {
 				defer func() { done <- struct{}{} }()
@@ -502,12 +440,9 @@ func TestToolCallParseMetrics(t *testing.T) {
 	})
 
 	t.Run("observer_ignores_zero_call_lifts", func(t *testing.T) {
-		// The observer contract: a lift event with zero promoted calls is not an
-		// outcome. A rejected/unoffered block must not mint a lifted series.
 		m := newGatewayMetrics(time.Now())
 		s := &Server{metrics: m}
 		ctx := s.withToolCallParseObserver(context.Background())
-		// "Other" is not offered, so the block is rejected and nothing lifts.
 		content := `<tool_call>{"name":"Other","arguments":{}}</tool_call>`
 		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			quoted, _ := json.Marshal(content)
@@ -525,8 +460,6 @@ func TestToolCallParseMetrics(t *testing.T) {
 	})
 }
 
-// toolCallParseExcerpt trims a full scrape down to the family's own lines so a
-// failure message stays readable.
 func toolCallParseExcerpt(scrape string) string {
 	var out []string
 	for _, line := range strings.Split(scrape, "\n") {

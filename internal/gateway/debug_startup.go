@@ -104,10 +104,6 @@ func debugStartupProfile(s startupSnapshot, report string, modelLoad *debugModel
 	return out
 }
 
-// appendDebugMemoryPlanVar folds one memory-plan demand row (from either the
-// request-memory or model-load reporter, which carry structurally identical rows)
-// into the shared debug var shape, dropping zero/negative-byte rows. Single source
-// of the class/scope/dtype label-mapping the request and model-load paths shared.
 func appendDebugMemoryPlanVar(out []debugModelLoadMemoryPlanVars, class, scope string, bytes int64, detail, dtype string) []debugModelLoadMemoryPlanVars {
 	if bytes <= 0 {
 		return out
@@ -121,8 +117,6 @@ func appendDebugMemoryPlanVar(out []debugModelLoadMemoryPlanVars, class, scope s
 	})
 }
 
-// appendDebugCapacityVar folds one memory-capacity row into the shared debug var
-// shape. FreeKnown is gated on Known to match the prior inline behavior.
 func appendDebugCapacityVar(out []debugModelLoadCapacityVars, scope string, totalBytes, freeBytes int64, known, freeKnown bool) []debugModelLoadCapacityVars {
 	return append(out, debugModelLoadCapacityVars{
 		Scope:      modelLoadScope(scope),

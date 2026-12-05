@@ -9,7 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// CPU protocol witness only: the mutex is a recording domain, not a GPU.
 type v41CohortLeaseWitness struct {
 	*v41ScalarCohortWitness
 	owner   sync.Mutex
@@ -148,8 +147,6 @@ func TestV41RoutedCohortLeaseProtocol(t *testing.T) {
 		if !reflect.DeepEqual(b.uploads, []string{"moe expert gate/up activation", "moe expert gate/up activation", "V4.1 routed-sum accumulator", "V4.1 routed-sum accumulator"}) {
 			t.Fatalf("inputs were not reused by lane: %v", b.uploads)
 		}
-		// Expert-major recording changes only cross-lane order. Each scalar
-		// gate/up/down operand and output matches the original lane execution.
 		for row, original := range []int{0, 2, 1, 3} {
 			for stage := 0; stage < 3; stage++ {
 				if !v41SameBits(b.matmulInputs[3*row+stage], control.matmulInputs[3*original+stage]) || !v41SameBits(b.matmulOutputs[3*row+stage], control.matmulOutputs[3*original+stage]) {

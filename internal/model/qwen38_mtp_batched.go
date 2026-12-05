@@ -11,9 +11,6 @@ import (
 // Qwen38MTPBatchedReceiptSchema is the canonical schema for batched MTP verification receipts.
 const Qwen38MTPBatchedReceiptSchema = "fak/qwen38-mtp-batched-receipt/v1"
 
-// Qwen38MTPBatchedReceipt records verification and commit work separately.
-// OneOperation concerns verification, not accepted-prefix replay or end-to-end
-// speedup. FullTargetReplaySteps and RecurrentRepairTokens describe commit work.
 type Qwen38MTPBatchedReceipt struct {
 	SchemaVersion                string                    `json:"schema_version"`
 	Engine                       Qwen38MTPEngine           `json:"engine"`
@@ -40,8 +37,6 @@ type Qwen38MTPBatchedReceipt struct {
 	AcceptedLogits               []float32                 `json:"-"`
 }
 
-// Validate verifies that the receipt represents a strictly fak-native execution path
-// and internally consistent token and timing accounting. It strictly rejects foreign runtimes.
 func (r Qwen38MTPBatchedReceipt) Validate() error {
 	if r.SchemaVersion != Qwen38MTPBatchedReceiptSchema {
 		return fmt.Errorf("model: qwen3.8 batched receipt schema %q, want %q", r.SchemaVersion, Qwen38MTPBatchedReceiptSchema)
@@ -67,9 +62,6 @@ func (r Qwen38MTPBatchedReceipt) Validate() error {
 	return nil
 }
 
-// Qwen38BatchedVerifier evaluates proposed MTP blocks with a single target-side
-// verification operation rather than N serial target decode steps. On unsupported
-// configurations, it safely downgrades to ordinary fak-native target decode.
 type Qwen38BatchedVerifier struct {
 	Target *Session
 }
@@ -87,10 +79,6 @@ func (v *Qwen38BatchedVerifier) VerifyBlock(draftTokens []int, boundaryLogits []
 	return v.VerifyBlockWithDraftTime(draftTokens, boundaryLogits, 0)
 }
 
-// VerifyBlockWithDraftTime verifies and commits one accepted prefix through the
-// existing target transaction, retaining explicit ordinary native downgrade.
-// The caller must own Target exclusively until this synchronous method returns.
-// Inclusive wall time includes setup, commit and the supplied measured draft time.
 func (v *Qwen38BatchedVerifier) VerifyBlockWithDraftTime(draftTokens []int, boundaryLogits []float32, draftTime time.Duration) (result *Qwen38MTPBatchedReceipt, err error) {
 	if v == nil || v.Target == nil || v.Target.M == nil {
 		return nil, errors.New("model: qwen3.8 batched verifier requires active target session")
@@ -111,10 +99,6 @@ func (v *Qwen38BatchedVerifier) VerifyBlockWithDraftTime(draftTokens []int, boun
 	if err != nil {
 		return nil, err
 	}
-	// Keep a rollback owner beyond tx.finish: a resident release callback can
-	// fail after Commit has published accepted state and retired its snapshot.
-	// An ordinary error return permits the persistent caller to retry scalar
-	// decode, so it must always refer to the exact pre-round target state.
 	var rollback *PrefixSnapshot
 	committed, returned := false, false
 	defer func() {
@@ -137,11 +121,6 @@ func (v *Qwen38BatchedVerifier) VerifyBlockWithDraftTime(draftTokens []int, boun
 	tx.receipt.Accounting.KnownMemoryBytes += rollback.ResidentBytes()
 	result, err = func() (*Qwen38MTPBatchedReceipt, error) {
 
-		// Preserve the existing ordinary-model verifier. It mutates live state only
-		// on its actual batched path; the cacheless path must never earn adoption.
-		// A device with no raw-hidden panel capability keeps scalar HAL fallback,
-		// which captures raw residuals. An advertised but wrong identity is still
-		// refused by the canonical transaction rather than treated as absence.
 		legacy := !v.Target.M.Cfg.IsQwen35Hybrid()
 		if v.Target.captureTargetHidden && qwen35DevicePanelAdvertised(v.Target) {
 			_, rawHiddenDeclared := v.Target.Backend.(compute.Qwen35SequenceRawHiddenBackend)
@@ -150,15 +129,11 @@ func (v *Qwen38BatchedVerifier) VerifyBlockWithDraftTime(draftTokens []int, boun
 		if legacy {
 			tx.verify = func(draft []int) ([][]float32, TargetVerificationReceipt, error) {
 				if !v.Target.M.Cfg.IsQwen35Hybrid() && v.Target.captureTargetHidden {
-					// Generic batched verification does not retain raw hidden rows.
-					// Ordinary Step does; decline before any panel mutation.
 					return nil, TargetVerificationReceipt{
 						Schema: targetVerificationReceiptSchema, Engine: targetVerificationEngine,
 						Path: targetVerificationDecodePath, DraftTokens: len(draft),
 					}, targetVerificationDowngrade("generic batched verification cannot preserve raw target-hidden history")
 				}
-				// Verify already owns the execution domain. Reentering the public
-				// acquiring method here would deadlock an execution-owned backend.
 				rows, receipt, verifyErr := v.Target.verifyForwardOneOperation(draft, tx.beforeLogits, nil)
 				tx.verifiedLive = verifyErr == nil && receipt.Path == targetVerificationBatchedPath
 				return rows, receipt, verifyErr
@@ -192,9 +167,6 @@ func (v *Qwen38BatchedVerifier) VerifyBlockWithDraftTime(draftTokens []int, boun
 		bonusToken := -1
 		if accepted == len(draftTokens) {
 			bonusToken = argmaxF32(rows[len(rows)-1])
-			// The canonical ordinary fallback also advances the complete live
-			// target. Adopt only its proven full prefix, avoiding a second scalar
-			// replay. Partial/zero acceptance still uses transaction restoration.
 			verified := tx.VerificationReceipt()
 			if !tx.verifiedLive && !verified.OneOperation && verified.Path == targetVerificationDecodePath && verified.TargetDecodeSteps == len(draftTokens) {
 				tx.verifiedLive = true
@@ -211,8 +183,6 @@ func (v *Qwen38BatchedVerifier) VerifyBlockWithDraftTime(draftTokens []int, boun
 		accounting := verified.Accounting
 		accounting.Drafting = SpeculativeCostComponent{Nanoseconds: draftTime.Nanoseconds(), Measured: draftTime > 0}
 		accounting.Rejection = rejection
-		// The transaction measured its snapshot and retained result storage before
-		// retirement. This is known transaction memory, not process/device peak.
 		accounting.MemoryMeasured = true
 		fallback, reason := Qwen38MTPEngine(""), Qwen38MTPDowngradeReason("")
 		if !verified.OneOperation {
@@ -249,8 +219,6 @@ func (v *Qwen38BatchedVerifier) VerifyBlockWithDraftTime(draftTokens []int, boun
 	return result, err
 }
 
-// qwen38BatchedCleanup contains only a nested cleanup panic. An outer unwind
-// remains untouched, and Goexit still runs the caller's registered siblings.
 func qwen38BatchedCleanup(action func() error) (err error) {
 	completed := false
 	defer func() {
@@ -270,8 +238,6 @@ func qwen38BatchedCleanup(action func() error) (err error) {
 
 func retireQwen38BatchedRound(tx *qwen35MTPTargetTransaction, rollback *PrefixSnapshot, committed, returned bool, result **Qwen38MTPBatchedReceipt, err *error) {
 	normal := returned
-	// Register all independent owners first. Fail-closed panics are reserved for
-	// a normal return with no proven retry state; they never replace an unwind.
 	defer func() {
 		if rollback == nil {
 			return
@@ -325,9 +291,6 @@ func retireQwen38BatchedRound(tx *qwen35MTPTargetTransaction, rollback *PrefixSn
 	}
 }
 
-// abortQwen38BatchedTransaction terminally detaches all owners even if restoring
-// the target panics or exits the goroutine. Restoration failure still fails the
-// round; releasing the snapshot does not assert that the target was restored.
 func abortQwen38BatchedTransaction(tx *qwen35MTPTargetTransaction) (err error) {
 	if tx == nil || tx.closed {
 		return nil
@@ -335,8 +298,6 @@ func abortQwen38BatchedTransaction(tx *qwen35MTPTargetTransaction) (err error) {
 	scope := tx.target.beginBackendExecution()
 	defer scope.finishError(&err)
 	returned := false
-	// This cleanup must run before releasing the execution domain. Secondary
-	// cleanup panics must not replace a restore panic or an existing error.
 	defer func() {
 		finished := false
 		suppressBackendCleanupPanic(func() {
@@ -352,8 +313,6 @@ func abortQwen38BatchedTransaction(tx *qwen35MTPTargetTransaction) (err error) {
 	return err
 }
 
-// VerifyMTPBlockBatched evaluates draft tokens against the target session in a single
-// batched forward operation, returning a receipt with exact acceptance and latency accounting.
 func VerifyMTPBlockBatched(target *Session, draftTokens []int, boundaryLogits []float32, draftTime ...time.Duration) (*Qwen38MTPBatchedReceipt, error) {
 	v, err := NewQwen38BatchedVerifier(target)
 	if err != nil {

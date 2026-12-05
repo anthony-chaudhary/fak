@@ -7,9 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// TestExpertReplayCapturesObservedQuantizedRoutes is the end-to-end spine for #4233:
-// the real MoE router emits its selected experts, the recorder sizes the actual resident
-// Q8 payloads, and the existing KV Belady oracle scores pagedRing's LRU policy.
 func TestExpertReplayCapturesObservedQuantizedRoutes(t *testing.T) {
 	cfg := moeCfgForTest()
 	m := NewSyntheticMoE(cfg)
@@ -54,11 +51,6 @@ func TestExpertReplayCapturesObservedQuantizedRoutes(t *testing.T) {
 	if !report.Oracle.Exact {
 		t.Fatal("small observed fixture unexpectedly used the approximate Belady fallback")
 	}
-	// THE OBSERVED ANSWER on this deterministic routed fixture: at a two-expert
-	// resident budget, pagedRing LRU recovers none of the hits the exact offline
-	// oracle preserves (GoodDecisionRatio=0), even though observed recency has a
-	// positive next-use correlation over the layer-sequential null. Temporal locality
-	// exists here, but it is not sufficient evidence that plain LRU is a good policy.
 	if report.PagedRingLRU.GoodDecisionRatio != 0 {
 		t.Fatalf("observed LRU GoodDecisionRatio=%v, want the adjudicated fixture answer 0", report.PagedRingLRU.GoodDecisionRatio)
 	}
@@ -85,8 +77,6 @@ func TestExpertReplayExposesLRURegretAgainstBelady(t *testing.T) {
 			{Layer: 0, Expert: 2, WeightBytes: bytes},
 		},
 	}
-	// Even a caller requesting only a comparison policy still receives the mandatory
-	// pagedRing-LRU row: the issue's primary gauge cannot disappear by option choice.
 	report, err := ReplayExpertAccessTrace(trace, compute.KVEvictCostAware)
 	if err != nil {
 		t.Fatalf("ReplayExpertAccessTrace: %v", err)
@@ -97,9 +87,6 @@ func TestExpertReplayExposesLRURegretAgainstBelady(t *testing.T) {
 	if report.PagedRingLRU.HitTokens != 0 || report.PagedRingLRU.GoodDecisionRatio != 0 {
 		t.Fatalf("LRU hits=%d ratio=%v, want 0/0", report.PagedRingLRU.HitTokens, report.PagedRingLRU.GoodDecisionRatio)
 	}
-	// Drive the actual pagedRing policy over the same composite expert identities and
-	// byte budget. Its realized hit bytes must agree with the reused replay simulator;
-	// this catches a future victim-order drift between polymodel.Pool and KVEvictLRU.
 	ring := newPagedRing(nil, 2*bytes)
 	x := compute.NewF32(compute.Default(), []int{1}, []float32{1})
 	for _, event := range trace.Events {

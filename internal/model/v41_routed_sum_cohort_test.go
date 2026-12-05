@@ -59,7 +59,6 @@ func (b *v41SumReadbackWitness) Free(x compute.Tensor) {
 	}
 }
 
-// CPU ownership/control-flow witness only: API reads, not hardware fences or timing.
 // fak-test:runtime fast est=20ms lane=default
 func TestV41RoutedSumReadbackCohort(t *testing.T) {
 	t.Setenv(v41PrefillExpertPanelEnv, "0")
@@ -81,7 +80,6 @@ func TestV41RoutedSumReadbackCohort(t *testing.T) {
 		if o == nil {
 			t.Fatal("owner declined")
 		}
-		// Mixed retained/unretained slots exercise both lifetimes.
 		for row := range picks {
 			tensor := b.Upload(compute.NewF32(compute.Default(), []int{width}, inputs[row][0]), compute.F32)
 			if n, err := o.handoff([]v41ExpertRow{{Token: row, Slot: 0}}).adopt([]compute.Tensor{tensor}); n != 1 || err != nil {

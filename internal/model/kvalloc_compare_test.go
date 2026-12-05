@@ -36,8 +36,6 @@ func TestCompareKVAllocationCosts(t *testing.T) {
 }
 
 func TestCompareKVAllocationReversalShapes(t *testing.T) {
-	// Tight admission makes paging avoid arena over-reservation; exact power-of-two
-	// growth makes virtual allocation pay relocation bytes despite zero final slack.
 	paged, _ := CompareKVAllocation(KVAllocationPaged, 17, 17, 1024, 16)
 	arena, _ := CompareKVAllocation(KVAllocationContiguous, 17, 1024, 1024, 16)
 	virtual, _ := CompareKVAllocation(KVAllocationVirtual, 1024, 1024, 1024, 16)

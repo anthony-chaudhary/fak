@@ -13,8 +13,6 @@ import (
 func v41MHCConstantFixture(t *testing.T) *Model {
 	t.Helper()
 	m := v41FullStepPatchedNorms(t)
-	// Two full layers distinguish cache keys even when checkpoint bytes are
-	// shared. Attention and FFN constants already differ in this fixture.
 	for name, meta := range m.manifest {
 		if leaf, ok := strings.CutPrefix(name, "model.layers.0."); ok {
 			m.manifest[layerName(1, leaf)] = meta
@@ -44,10 +42,6 @@ func v41MHCConstantFrees(t *testing.T, b *v41MHCTestBackend, first, last, want i
 	}
 }
 
-// This records only mHC split-constant upload bytes over CPU storage. It does
-// not measure all H2D traffic, physical submits, latency, or KV residency.
-// The changed recorder accepts both the parent's activation class and the
-// candidate's weight class, so identical test bytes witness repeated uploads.
 // fak-test:runtime medium est=5s lane=default
 func TestV41DecodeResidentH2DMHCConstants(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {
@@ -57,8 +51,6 @@ func TestV41DecodeResidentH2DMHCConstants(t *testing.T) {
 		m, oracle := v41MHCConstantFixture(t), v41MHCConstantFixture(t)
 		b := v41MHCConstantRecorder()
 		first := v41DenseTestSession(t, m, b)
-		// Same dense seams, host mHC: only constant residency differs. The
-		// pure host session reduces grouped output in another order.
 		host := v41DenseTestSession(t, oracle, newV41DenseTestBackend())
 		if got, want := first.Prefill([]int{1, 2}), host.Prefill([]int{1, 2}); !reflect.DeepEqual(got, want) {
 			t.Fatal("constant residency changed prefill numerics")
@@ -159,8 +151,6 @@ func TestV41DecodeResidentH2DMHCConstants(t *testing.T) {
 		base[len(base)-1] = float32(math.NaN())
 		v41WriteTensorF32(t, m, layerName(0, "mhc.base"), base)
 		r := &v41MHCResident{d: s.v41MHCDeviceSeam()}
-		// A nil stream pins admission before projection or stream access, even
-		// when immutable device parameters already exist for this exact key.
 		_, err := r.mixes(0, nil, "mhc.mixes.weight", "mhc.scale", "mhc.base", 1, 1e-6, 1e-6)
 		var malformed *V41ForwardError
 		if !errors.As(err, &malformed) || malformed.Stage != v41StageMHC || malformed.Layer != 0 || malformed.Err.Error() != "model: non-finite V41 mHC coefficient at 26" {

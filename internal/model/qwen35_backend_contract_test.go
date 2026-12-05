@@ -38,11 +38,6 @@ func (*markerOnlyQwen35CUDA) Qwen35GDNPath() string { return Qwen35GDNCUDAPath }
 var errInjectedQwen35GDN = errors.New("injected Qwen35 GDN operation failure")
 var errInjectedQwen35Clone = errors.New("injected Qwen35 recurrent clone failure")
 
-// recordingQwen35Backend is a model-dispatch witness, not a second GDN oracle. Its
-// Qwen35GDNDecode implementation delegates the normalized input to the existing
-// Session.linearAttnStep CPU/reference object, while the outer HAL remains the production
-// implementation under test. Calls made by the operation use the embedded backend directly,
-// so wrapper Read/Host counters expose only forbidden model-side fallback.
 type recordingQwen35Backend struct {
 	compute.Backend
 	lifecycleMu     sync.Mutex
@@ -189,9 +184,6 @@ func (b *recordingQwen35Backend) Qwen35GDNDecode(
 	} else {
 		b.stateIdentity[layer] = identity
 	}
-	// Mutate a marker in each backend-owned state buffer and verify the next call sees it.
-	// These reads deliberately bypass b.Read: they are the test backend's operation body,
-	// not model-side state readback.
 	for _, state := range []compute.Tensor{convState, recurrentState} {
 		data := b.Backend.Read(state)
 		if len(data) == 0 {
@@ -390,9 +382,6 @@ func TestQwen35HybridHALFullLogitParityDispatchAndStateLifecycle(t *testing.T) {
 	if be.hostCalls != 0 {
 		t.Fatalf("model called Backend.Host %d times", be.hostCalls)
 	}
-	// Per full layer/token: q+k partial-RoPE reads plus gate+attention reads. Only the
-	// split Prefill result and three Step results add final-logit reads. Any state or
-	// linear fallback read makes this exact count fail.
 	wantReads := tokens*fullLayers*4 + 1 + len(prompt[4:])
 	if be.readCalls != wantReads {
 		t.Fatalf("backend Read calls=%d, want %d (full-attention bridge + returned logits only)", be.readCalls, wantReads)
@@ -478,8 +467,6 @@ func TestQwen35DeferredStateConstructorSkipsEagerZeroUpload(t *testing.T) {
 		}
 	}
 
-	// The ordinary constructor still materializes the zero state, so the deferred
-	// path is an opt-in narrowing rather than a behavior change for every caller.
 	plain := newRecordingQwen35Backend(m)
 	ps, err := m.NewBackendSessionChecked(plain)
 	if err != nil {
@@ -771,8 +758,6 @@ func TestQwen35RecurrentSnapshotCopyOnWriteIsolation(t *testing.T) {
 		assertBitsEqual("untouched recurrent layer "+itoa(layer), got.recurrentData, original.recurrentData)
 	}
 
-	// Two siblings may reach first write together. Per-owner locking serializes the
-	// refcount transition while each branch receives its own physical pair.
 	concurrentSnap, err := root.PrefixSnapshot()
 	if err != nil {
 		t.Fatal(err)
@@ -863,8 +848,6 @@ func TestQwen35RecurrentSnapshotCopyOnWriteIsolation(t *testing.T) {
 		t.Fatal("stale restore transferred ownership before refusing")
 	}
 
-	// The shared owner remembers its allocating backend; final release does not
-	// depend on the snapshot/session wrapper still carrying that pointer.
 	branchA.qwen35HAL.free(nil)
 	branchA.qwen35HAL = nil
 	branchA.Close()
@@ -884,10 +867,6 @@ func TestQwen35RecurrentSnapshotCopyOnWriteIsolation(t *testing.T) {
 		}
 	}
 
-	// A transactional pair clone may need to discard the convolution clone when
-	// cloning recurrent state fails. That compensating Free must run only after
-	// the handle and owner locks are released because backend cleanup may re-enter
-	// Session.closeQwen35HALState.
 	failureModel := NewSynthetic(qwen35HybridTestCfg())
 	failureBackend := newRecordingQwen35Backend(failureModel)
 	failureRoot, err := failureModel.NewBackendSessionChecked(failureBackend)
@@ -983,8 +962,6 @@ func (kv *reentrantPrefixSnapshotKV) Free() {
 	}
 }
 
-// ownedQwen35CloseBackend uses CPU primitives; the mutex witnesses recording
-// domain ownership during cleanup, not physical device execution.
 type ownedQwen35CloseBackend struct {
 	*recordingQwen35Backend
 	owner sync.Mutex
@@ -1043,8 +1020,6 @@ func TestQwen35PrefixSnapshotCloseReentrantCleanup(t *testing.T) {
 				state := snap.qwen35.layers[layer]
 				buffers = append(buffers, state.conv.Buf(), state.recurrent.Buf())
 			}
-			// The snapshot keeps the shared recurrent owners alive after its source
-			// closes; it must perform their final physical release exactly once.
 			s.Close()
 			for _, buffer := range buffers {
 				if got := be.freeCalls[buffer]; got != 0 {
@@ -1208,12 +1183,10 @@ func TestQwen35GDNCapabilityIdentity(t *testing.T) {
 		path:    Qwen35GDNCapabilityIdentity,
 	}
 
-	// Prove ValidateBackendForwardConfig admits it for a Qwen35 hybrid config.
 	if err := ValidateBackendForwardConfig(cfg, npuBackend); err != nil {
 		t.Fatalf("ValidateBackendForwardConfig refused synthetic GDN backend: %v", err)
 	}
 
-	// Prove a backend with an unsupported path (e.g. "legacy/unsupported") is refused with UnsupportedBackendForwardError.
 	unsupportedBackend := &mockThirdPartyGDNBackend{
 		Backend: compute.Default(),
 		name:    "synthetic-npu",
@@ -1225,7 +1198,6 @@ func TestQwen35GDNCapabilityIdentity(t *testing.T) {
 		t.Fatalf("ValidateBackendForwardConfig error=%T %v, want *UnsupportedBackendForwardError", err, err)
 	}
 
-	// Prove prefix snapshot decode accepts the synthetic backend.
 	m := NewSynthetic(cfg)
 	recBe := newRecordingQwen35Backend(m)
 	s, err := m.NewBackendSessionChecked(recBe)
@@ -1259,7 +1231,6 @@ func TestQwen35GDNCapabilityIdentity(t *testing.T) {
 		t.Fatalf("decoded snapshot did not bind synthetic backend: %+v", decoded.qwen35)
 	}
 
-	// Prove prefix snapshot decode refuses unsupported backend.
 	if _, err := DecodeHostPrefixSnapshot(wire, unsupportedBackend, cfg); err == nil {
 		t.Fatal("DecodeHostPrefixSnapshot accepted backend with unsupported GDN path")
 	}
@@ -1289,8 +1260,6 @@ func TestValidateBackendForwardConfigRejectsGenericLayerNorm(t *testing.T) {
 			t.Fatalf("RMSNorm gain=%t refused: %v", gain, err)
 		}
 	}
-	// These are admission pass-through controls, not evidence that artificial
-	// LayerNorm variants of every dedicated architecture are executable.
 	for _, cfg := range []Config{
 		{ModelType: "deepseek41", LayerNorm: true},
 		{ModelType: "deepseek2", LayerNorm: true},
@@ -1365,8 +1334,6 @@ func TestGenericLayerNormRefusesBeforeSessionResourcesAndPreservesReference(t *t
 	if before != after || be.newKV != 0 || be.resets != 0 || be.uploads != 0 {
 		t.Fatalf("refusal acquired resources: holds=%d->%d kv=%d reset=%d uploads=%d", before, after, be.newKV, be.resets, be.uploads)
 	}
-	// NewBackendSessionChecked(nil) selects the default HAL. NewSession is the
-	// actual legacy reference API, and must remain usable for LayerNorm models.
 	legacy := m.NewSession()
 	defer legacy.Close()
 	if legacy.Backend != nil {

@@ -1,31 +1,5 @@
 package model
 
-// v41_engram_folded_gate_test.go is the #14121 acceptance witness: the DS4.1
-// Engram gate may consume its per-cell coefficient either UNFOLDED (the two
-// F32 norm tensors engram_q_norm.weight / engram_k_norm.weight, whose product
-// the host recomputes at runtime) or FOLDED (one F32 tensor
-// engram_folded_gate.weight carrying the pre-composed product, the form the upstream
-// DS4.1 converter/runtime publishes — the reference keeps engram_q and
-// engram_k apart but only ever uses their product). Exactly one form per
-// Engram layer is admitted; co-presence is refused as ambiguous, and every
-// unimplemented combination fails closed with ErrV41NativeUnsupported before
-// retrieval, projection, or publication.
-//
-// Arms:
-//  1. folded-only reduced + full injection matches independent f64 oracles
-//     that consume the folded cells directly (never reconstructing q/k);
-//  2. bit-identity: unfolded q=g, k=ones publishes byte-identical results to
-//     folded coef=g (g[i]*1.0 is exact), proving no BF16 boundary moved;
-//  3. fail-closed: non-finite folded cell (both entry routes), mis-shaped
-//     folded tensor, co-presence, and neither-form-present are all typed
-//     refusals with zero projection calls, no cache movement, and no partial
-//     publication;
-//  4. admission: v41EngramForwardAdmitted admits folded-only and refuses the
-//     mixed and missing combinations.
-//
-// Loader aliasing of the upstream GGUF spelling onto engram_folded_gate.weight is a
-// follow-up leaf (ggufload); this file pins the model-side contract.
-
 import (
 	"encoding/binary"
 	"errors"
@@ -34,11 +8,6 @@ import (
 	"testing"
 )
 
-// v41FoldedTestCoefficients builds hc*H deterministic coefficients, strictly
-// varying per (stream, index) inside (-0.9, 0.9) and never exactly zero
-// ((i*7+s*3)%17 is an integer while the zero of the ramp sits at 8.5), so a
-// dropped, reordered, or unit-substituted coefficient cannot coincidentally
-// agree with the oracle.
 func v41FoldedTestCoefficients(hc, H int) []float32 {
 	coef := make([]float32, hc*H)
 	for s := 0; s < hc; s++ {
@@ -49,11 +18,6 @@ func v41FoldedTestCoefficients(hc, H int) []float32 {
 	return coef
 }
 
-// v41SetGateForms reshapes the layer's gate-coefficient forms on a fixture
-// model: removeQK deletes the unfolded q/k norm tensors, and a non-nil coef
-// appends a folded engram_folded_gate.weight tensor to the raw blob and manifest
-// (mirroring how a future upstream GGUF would publish the pre-composed
-// product). coef == nil leaves the layer with whatever q/k form remains.
 func v41SetGateForms(t *testing.T, m *Model, layer int, removeQK bool, coef []float32) {
 	t.Helper()
 	if removeQK {
@@ -75,8 +39,6 @@ func v41SetGateForms(t *testing.T, m *Model, layer int, removeQK bool, coef []fl
 	m.manifest[name] = tensorMeta{Dtype: "F32", Shape: []int{len(coef)}, Offset: off, Nbytes: len(coef) * 4}
 }
 
-// v41FoldedGateGeometry asserts the layer resolved the folded form: coef
-// populated, q/k empty, cells == hc*H.
 func v41FoldedGateGeometry(t *testing.T, m *Model, l, hc, H int) v41EngramGeometry {
 	t.Helper()
 	g, err := m.v41EngramInjectionGeometry(l, 1)
@@ -90,12 +52,6 @@ func v41FoldedGateGeometry(t *testing.T, m *Model, l, hc, H int) v41EngramGeomet
 	return g
 }
 
-// v41OracleFoldedEngramInject is the independent scalar transcription of the
-// reduced Engram add for one in-range layer, consuming the folded coefficient
-// cells directly (never reconstructing q/k). It mirrors v41OracleEngramInject
-// except the dot product multiplies by coef[s,i] instead of qNorm[k]*kNorm[k];
-// h2/k2/dot accumulate in float64, matching the f32 forward within
-// cpuOracleTol. It mutates x in place.
 func v41OracleFoldedEngramInject(t *testing.T, m *Model, layout V41EngramLayout, l int, x [][]float32, ids []int, eps float32, coef []float32) {
 	t.Helper()
 	cfg := m.Cfg
@@ -167,11 +123,6 @@ func v41OracleFoldedEngramInject(t *testing.T, m *Model, layout V41EngramLayout,
 	}
 }
 
-// v41OracleFoldedFullEngramUpdates independently transcribes the full
-// per-stream schedule WITHOUT calling v41EngramInject, consuming the folded
-// coefficient cells directly. It mirrors v41OracleFullEngramUpdates with the
-// dot product multiplied by coef[s,i]; h2/k2/dot accumulate in float64. It
-// returns the expected post-call stream values as [position][stream][dim].
 func v41OracleFoldedFullEngramUpdates(t *testing.T, m *Model, layout V41EngramLayout, l int, streams [][][]float32, ids []int, eps float32, coef []float32) [][][]float32 {
 	t.Helper()
 	cfg := m.Cfg
@@ -245,10 +196,6 @@ func v41OracleFoldedFullEngramUpdates(t *testing.T, m *Model, layout V41EngramLa
 	return want
 }
 
-// TestV41EngramFoldedGate is the #14121 witness: folded Engram gate
-// coefficients are consumed directly (no q/k reconstruction), the unfolded
-// path stays bit-identical, and every unimplemented combination fails closed.
-//
 // fak-test:runtime medium est=2s lane=default
 func TestV41EngramFoldedGate(t *testing.T) {
 	t.Parallel()
@@ -293,7 +240,6 @@ func TestV41EngramFoldedGate(t *testing.T) {
 				}
 			}
 		}
-		// Non-vacuity: the injection moved the hidden state.
 		moved := false
 		for tt := range ids {
 			for i := 0; i < H; i++ {
@@ -341,9 +287,6 @@ func TestV41EngramFoldedGate(t *testing.T) {
 
 	t.Run("bit_identity_unfolded_vs_folded", func(t *testing.T) {
 		t.Parallel()
-		// Unfolded q=g, k=ones: the runtime product is g[i]*1.0 == g[i] exactly,
-		// so the unfolded path must publish BYTE-IDENTICAL results to the folded
-		// path with coef=g — proving no BF16 boundary moved.
 		buildX := func() [][]float32 {
 			H := 64
 			x := make([][]float32, len(ids))
@@ -443,9 +386,6 @@ func TestV41EngramFoldedGate(t *testing.T) {
 
 	t.Run("fail_closed_prepared_route_defense_in_depth", func(t *testing.T) {
 		t.Parallel()
-		// A geometry built OUTSIDE v41EngramInjectionGeometry (hand-assembled
-		// with a non-finite folded cell) must still be refused by the
-		// defense-in-depth recheck before retrieval or publication.
 		m, _ := v41ReducedEngramModel(t)
 		l, H := 1, m.Cfg.HiddenSize
 		coef := v41FoldedTestCoefficients(hc, H)
@@ -544,9 +484,6 @@ func TestV41EngramFoldedGate(t *testing.T) {
 	})
 }
 
-// Admission must inspect every declared Engram layer, whether the first layer
-// uses unfolded norms or the upstream folded coefficient. A valid first layer
-// must not hide a missing or malformed later layer before retrieval begins.
 // fak-test:justify why=regression when=changed:internal/model/**
 // fak-test:runtime medium est=1s lane=default
 func TestV41EngramAdmissionChecksEveryLayer(t *testing.T) {
@@ -584,8 +521,6 @@ func TestV41EngramAdmissionChecksEveryLayer(t *testing.T) {
 	}
 }
 
-// A folded coefficient plus either legacy norm is ambiguous, not a complete
-// folded-only publication. Both admission and geometry must reject it before I/O.
 // fak-test:justify why=regression when=changed:internal/model/**
 // fak-test:runtime medium est=1s lane=default
 func TestV41EngramFoldedGateRejectsPartialNorms(t *testing.T) {

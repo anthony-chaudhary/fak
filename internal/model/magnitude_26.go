@@ -65,8 +65,6 @@ func (a ModelAssessment) IsFit() bool {
 	return a.Verdict == AssessmentFits
 }
 
-// AssessModelFit evaluates whether a model fits within context and memory budgets,
-// returning a typed Fits, DoesNotFit (with limiting resource and deficit bytes), or Unsupported verdict.
 func AssessModelFit(in ModelAssessmentInput) (ModelAssessment, error) {
 	if in.RequestedContext < 0 {
 		return ModelAssessment{}, fmt.Errorf("model: requested context must be non-negative: %d", in.RequestedContext)

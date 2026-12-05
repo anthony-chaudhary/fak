@@ -50,8 +50,6 @@ func TestUsageRecordOncePerCompletedTurn(t *testing.T) {
 	if first.UnixMillis == 0 {
 		t.Fatal("first record unix_millis unset")
 	}
-	// The join key against the native per-turn plane: the record's family+millis must
-	// match the vcache Turn the same chokepoint recorded.
 	turns, _ := m.vcacheTurnsSnapshot()
 	if len(turns) != 2 || turns[0].Family != first.Family || turns[0].UnixMillis != first.UnixMillis {
 		t.Fatalf("vcache turns do not join to usage records: turns=%+v record=%+v", turns, first)
@@ -86,8 +84,6 @@ func TestUsageRecordCacheRatioAndAlignment(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 	s := &Server{metrics: m}
 
-	// 80%+ cached: aligned. 50% cached: not. Anthropic shape (prompt excludes the
-	// cached span) and OpenAI shape (prompt includes it) must read the same ratio.
 	s.logInferenceTurn("aligned", "wire", false, agent.Usage{
 		PromptTokens:         20,
 		CacheReadInputTokens: 80,
@@ -212,8 +208,6 @@ func TestFakUsageCacheAlignmentSummaryAndJoin(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 	s := &Server{metrics: m}
 
-	// Warm family: a cold write, then a served-from-cache read — the native governor
-	// posture (ride natural) and the provider behavior agree on the second turn.
 	s.logInferenceTurn("warm", "wire", false, agent.Usage{
 		PromptTokens:             100,
 		CacheCreationInputTokens: 900,
@@ -222,8 +216,6 @@ func TestFakUsageCacheAlignmentSummaryAndJoin(t *testing.T) {
 		PromptTokens:         50,
 		CacheReadInputTokens: 950,
 	}, "stop", time.Millisecond, false)
-	// Misaligned family: fak's warm posture says the prefix should be warm, but the
-	// provider served nothing from cache (the invalidated-prefix case).
 	s.logInferenceTurn("broken", "wire", false, agent.Usage{
 		PromptTokens:             100,
 		CacheCreationInputTokens: 900,
@@ -231,7 +223,6 @@ func TestFakUsageCacheAlignmentSummaryAndJoin(t *testing.T) {
 	s.logInferenceTurn("broken", "wire", false, agent.Usage{
 		PromptTokens: 1000,
 	}, "stop", time.Millisecond, false)
-	// No native warm-state receipt: a turn with no cache axes at all.
 	s.logInferenceTurn("tiny", "wire", false, agent.Usage{PromptTokens: 10}, "stop", time.Millisecond, false)
 
 	rec := httptest.NewRecorder()
@@ -249,9 +240,6 @@ func TestFakUsageCacheAlignmentSummaryAndJoin(t *testing.T) {
 	if rep.Summary.CacheAligned != 1 {
 		t.Fatalf("summary.cache_aligned = %d, want 1 (only the 950/1000 read clears the threshold)", rep.Summary.CacheAligned)
 	}
-	// Per-record class against the family's latest native posture: warm t1 (the
-	// write) and both broken rows ride a warm posture without a provider read;
-	// warm t2 agrees; tiny's family never engaged the cache plane.
 	if rep.Summary.JoinAligned != 1 || rep.Summary.JoinMisaligned != 3 || rep.Summary.JoinWarmUnknown != 1 {
 		t.Fatalf("summary join classes = %+v, want aligned=1 misaligned=3 warm_unknown=1", rep.Summary)
 	}
@@ -278,8 +266,6 @@ func TestFakUsageCacheAlignmentSummaryAndJoin(t *testing.T) {
 		t.Fatalf("join classes by family = %v", classes)
 	}
 
-	// The misaligned row must expose both sides of the divergence: the native warm
-	// posture expected a warm prefix, the provider served nothing from cache.
 	for _, row := range rep.Records {
 		if row.Family == "broken" && row.Ordinal == 2 {
 			if !row.Join.NativeWarmExpected || row.Join.ProviderServedFromCache {

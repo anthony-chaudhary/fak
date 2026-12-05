@@ -891,7 +891,6 @@ func TestStrictNullableUnions(t *testing.T) {
 }
 
 func TestToOpenAIStrictComplexUnions(t *testing.T) {
-	// Direct unit tests of strictMakeNullable
 	t.Run("strictMakeNullable direct flattening and deduplication", func(t *testing.T) {
 		inputProp := map[string]any{
 			"description": "direct test",
@@ -922,7 +921,6 @@ func TestToOpenAIStrictComplexUnions(t *testing.T) {
 			t.Fatalf("out[anyOf] is not []any: %T", out["anyOf"])
 		}
 
-		// Expected branches: string, $ref, null
 		if len(branches) != 3 {
 			t.Fatalf("expected 3 branches, got %d: %v", len(branches), branches)
 		}

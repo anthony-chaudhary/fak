@@ -8,7 +8,6 @@ import (
 	"unsafe"
 )
 
-// lcgBytes fills b with a deterministic LCG byte stream (no math/rand dependency / seed flake).
 func lcgBytes(b []byte, seed uint64) {
 	s := seed
 	for i := range b {
@@ -17,9 +16,6 @@ func lcgBytes(b []byte, seed uint64) {
 	}
 }
 
-// f16One is the IEEE-754 half-precision encoding of 1.0 (0x3C00), written little-endian into a
-// super-block's scale field so random code bytes decode to FINITE values (a random f16 d could be
-// inf/NaN and break the bit-exact compare).
 const f16One = 0x3C00
 
 func TestResidentQ6KPageAlignment(t *testing.T) {
@@ -58,10 +54,6 @@ func TestResidentQ6KPageAlignment(t *testing.T) {
 	}
 }
 
-// refKQuantMatRows is the reference resident-k-quant GEMV: dequant each super-block via the SAME
-// per-block routine, materialize the full f32 row, then the SAME fixed-order 4-accumulator dot.
-// kQuantMatRows must equal this BIT-FOR-BIT — it proves the streaming GEMV wrapper (and its row
-// parallelism) is arithmetically identical to a dequant-then-dot.
 func refKQuantMatRows(qt *kQuantTensor, x []float32) []float32 {
 	bb := qt.kind.blockBytes()
 	blockWeights := qt.kind.blockWeights()
@@ -88,10 +80,6 @@ func refKQuantMatRows(qt *kQuantTensor, x []float32) []float32 {
 }
 
 func TestKQuantMatRowsMatchesDequantRef(t *testing.T) {
-	// This asserts kQuantMatRows is BIT-IDENTICAL to dequant-then-dot, which only the f32 GEMV is —
-	// the int8 Q5_K path is approximate (activation quantization). Pin the f32 path so a production
-	// FAK_KQ_INT8=1 in the env does not flip kQuantMatRows to int8 and muddy this bit-identity check
-	// (TestQ5KInt8MatchesF32 covers the int8 path under its own cosine gate).
 	setKQuantSDOTForTest(false)
 	t.Cleanup(func() { kQuantSDOTForce = 0 })
 	const (
@@ -127,19 +115,7 @@ func TestKQuantMatRowsMatchesDequantRef(t *testing.T) {
 	}
 }
 
-// TestKQuantMatRowsIntoBatchMatchesPerToken pins the dequant-once batched prefill GEMM
-// (kQuantMatRowsIntoBatch, the #2378 lever) BIT-IDENTICAL to looping kQuantMatRowsInto per token.
-// The batch variant dequantizes each weight super-block once and dots it against all P token
-// columns; since each (row,token) uses the SAME super-block order and the SAME (s0+s1)+(s2+s3)
-// four-accumulator dot as the per-token GEMV, the result must equal the per-token loop float-for-
-// float (==, not a tolerance). Pure CPU (no Metal) — runs on any OS. Covers Q6_K + Q5_K (the two
-// resident dense k-quant weight kinds) at P=1,3,16 (single token, small batch, and a wider batch
-// that exercises the row-parallel split across output rows).
 func TestKQuantMatRowsIntoBatchMatchesPerToken(t *testing.T) {
-	// Pin the f32 path: the bit-identity claim is for the f32 dequant-once GEMM, matching the f32
-	// per-token GEMV. A production FAK_KQ_INT8=1 must not flip either side to the approximate int8
-	// path and break the == compare (the batch variant falls back to the per-token loop under SDOT,
-	// which is trivially identical but not what this bit-exactness test is asserting).
 	setKQuantSDOTForTest(false)
 	t.Cleanup(func() { kQuantSDOTForce = 0 })
 	const (
@@ -163,12 +139,10 @@ func TestKQuantMatRowsIntoBatchMatchesPerToken(t *testing.T) {
 					for i := range X {
 						X[i] = float32((i*13)%37) - 18
 					}
-					// Reference: loop the per-token GEMV, exactly as the old prefill branch did.
 					want := make([]float32, P*out)
 					for tok := 0; tok < P; tok++ {
 						kQuantMatRowsInto(qt, X[tok*in:(tok+1)*in], want[tok*out:(tok+1)*out])
 					}
-					// Batched dequant-once GEMM.
 					got := make([]float32, P*out)
 					kQuantMatRowsIntoBatch(qt, X, P, got)
 					for tok := 0; tok < P; tok++ {
@@ -186,7 +160,6 @@ func TestKQuantMatRowsIntoBatchMatchesPerToken(t *testing.T) {
 	}
 }
 
-// itoaP renders a small non-negative int without strconv (keeps the test import set minimal).
 func itoaP(n int) string {
 	if n == 0 {
 		return "0"
@@ -222,15 +195,9 @@ func pinResidentQuantScales(raw []byte, out, nblk int, kind kQuantKind) {
 	}
 }
 
-// TestKQuantDequantGolden breaks the port-circularity with HAND-DERIVED goldens: a super-block
-// constructed with chosen d/min/scales/codes must dequantize to the value the GGML k-quant
-// formula predicts by hand. A wrong port (mis-packed scales, wrong code assembly) fails here.
 func TestKQuantDequantGolden(t *testing.T) {
-	// Q6_K: d=2.0, all 16 int8 scales=1, all ql/qh=0 -> code q = 0 assembled, minus 32 = -32;
-	// weight = d * scale * q = 2 * 1 * (-32) = -64 for all 256.
 	t.Run("Q6_K", func(t *testing.T) {
 		blk := make([]byte, q6kBlockBytes)
-		// ql[0:128]=0, qh[128:192]=0 already zero.
 		for i := 0; i < qkK/16; i++ { // 16 scales
 			blk[qkK/2+qkK/4+i] = 1
 		}
@@ -243,18 +210,14 @@ func TestKQuantDequantGolden(t *testing.T) {
 			}
 		}
 	})
-	// Q5_K: d=2.0, min=0, scales packed so every (scale,min)=(1,0), qh=0, ql=0x33
-	// -> low/high nibble code=3, +hi(0); weight = d1*(3) - m1 = 2*1*3 - 0 = 6 for all 256.
 	t.Run("Q5_K", func(t *testing.T) {
 		blk := make([]byte, q5kBlockBytes)
 		binary.LittleEndian.PutUint16(blk[0:], f16Two()) // d=2
 		binary.LittleEndian.PutUint16(blk[2:], 0)        // min=0
-		// scales (12 B) so GetScaleMinK4(0..7) -> (1,0): see quant_kquant.go packing.
 		sc := blk[4 : 4+12]
 		sc[0], sc[1], sc[2], sc[3] = 1, 1, 1, 1
 		sc[4], sc[5], sc[6], sc[7] = 0, 0, 0, 0
 		sc[8], sc[9], sc[10], sc[11] = 1, 1, 1, 1
-		// qh (32 B) = 0; ql (128 B) = 0x33 (both nibbles = 3).
 		ql := blk[4+12+qkK/8 : q5kBlockBytes]
 		for i := range ql {
 			ql[i] = 0x33
@@ -267,12 +230,6 @@ func TestKQuantDequantGolden(t *testing.T) {
 			}
 		}
 	})
-	// Q4_0 pins the ggml nibble INTERLEAVE, which is the only way this format can be ported
-	// wrong while still looking plausible. d=2, every code byte 0xA1: the LOW nibble (1) is
-	// element j, so elements 0..15 = (1-8)*2 = -14; the HIGH nibble (0xA=10) is element j+16,
-	// so elements 16..31 = (10-8)*2 = +4. The re-quantized int4 store packs consecutive
-	// elements into the low then high nibble of the SAME byte, which would instead produce
-	// -14,+4,-14,+4,... — so that mis-port cannot pass this block.
 	t.Run("Q4_0", func(t *testing.T) {
 		blk := make([]byte, q4_0BlockBytes)
 		binary.LittleEndian.PutUint16(blk[0:], f16Two()) // d=2
@@ -361,12 +318,8 @@ func TestKQuantDequantGolden(t *testing.T) {
 	})
 }
 
-// f16Two returns the IEEE-754 half encoding of 2.0 (0x4000).
 func f16Two() uint16 { return 0x4000 }
 
-// TestResidentMatRowsDispatchesKQuant proves the host expert decode seam routes a resident
-// k-quant weight to kQuantMatRows (the dispatch the GLM CPU-offloaded experts take), and that
-// AddResidentQ6K/Q5K store under an eligible name.
 func TestResidentMatRowsDispatchesKQuant(t *testing.T) {
 	const out, in = 4, 256
 	name := "model.layers.3.mlp.experts.1.down_proj.weight"
@@ -377,7 +330,6 @@ func TestResidentMatRowsDispatchesKQuant(t *testing.T) {
 		binary.LittleEndian.PutUint16(raw[o*bb+q6kBlockBytes-2:], f16One)
 	}
 
-	// AddResidentQ6K stores under the eligible name.
 	b := NewQuantBuilder(Config{}, false)
 	if err := b.AddResidentQ6K(name, []int{out, in}, raw); err != nil {
 		t.Fatalf("AddResidentQ6K: %v", err)
@@ -386,7 +338,6 @@ func TestResidentMatRowsDispatchesKQuant(t *testing.T) {
 		t.Fatalf("AddResidentQ6K did not store %q in kqw", name)
 	}
 
-	// residentMatRows dispatches the resident k-quant weight to kQuantMatRows.
 	m := &Model{kqw: map[string]*kQuantTensor{name: quantizeKQuantFromRaw(raw, out, in, kindQ6K)}}
 	x := make([]float32, in)
 	for i := range x {
@@ -450,8 +401,6 @@ func TestResidentMatRowsDispatchesIQAndQ8RawExperts(t *testing.T) {
 
 // fak-test:runtime fast est=1ms
 func TestIQ4NLDequantGolden(t *testing.T) {
-	// d=2.0; byte j=0x1F puts code 15 (kvalues 113) at weight j and code 1 (kvalues -104)
-	// at weight j+16, so weights are 226 and -208.
 	blk := make([]byte, iq4nlBlockBytes)
 	binary.LittleEndian.PutUint16(blk[0:], 0x4000)
 	for j := 0; j < 16; j++ {

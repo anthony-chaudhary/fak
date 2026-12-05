@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// replicaNames builds a proxy fleet from the given base URLs and returns each
-// replica's identity in registry (round-robin) order. It fails the test if the
-// planner is not the multi-replica router.
 func replicaNames(t *testing.T, urls ...string) []string {
 	t.Helper()
 	p, err := newProxyPlanner(Config{Provider: "openai"}, "fleet-model", urls)
@@ -25,8 +22,6 @@ func replicaNames(t *testing.T, urls ...string) []string {
 	return names
 }
 
-// AC1: same URL set in different flag order yields identical replica names —
-// identity attaches to the endpoint, not the flag position.
 func TestReplicaNamesOrderIndependent(t *testing.T) {
 	a := "http://10.0.0.1:8001/v1"
 	b := "http://10.0.0.2:8002/v1"
@@ -35,11 +30,9 @@ func TestReplicaNamesOrderIndependent(t *testing.T) {
 	fwd := replicaNames(t, a, b, c)
 	rev := replicaNames(t, c, b, a)
 
-	// Per-endpoint identity is stable across the reorder (fwd[i] pairs with rev[len-1-i]).
 	if fwd[0] != rev[2] || fwd[1] != rev[1] || fwd[2] != rev[0] {
 		t.Fatalf("names are not endpoint-stable across reorder: fwd=%v rev=%v", fwd, rev)
 	}
-	// Positional replica-N naming is gone: a reorder used to relabel every survivor.
 	for _, n := range append(append([]string{}, fwd...), rev...) {
 		if n == "replica-1" || n == "replica-2" || n == "replica-3" {
 			t.Fatalf("got positional name %q, want endpoint-derived identity", n)
@@ -47,8 +40,6 @@ func TestReplicaNamesOrderIndependent(t *testing.T) {
 	}
 }
 
-// AC2: removing one URL leaves the other replicas' names (and thus metric labels
-// and residency slots) unchanged.
 func TestReplicaNamesSurviveRemoval(t *testing.T) {
 	a := "http://10.0.0.1:8001/v1"
 	b := "http://10.0.0.2:8002/v1"
@@ -65,7 +56,6 @@ func TestReplicaNamesSurviveRemoval(t *testing.T) {
 	}
 }
 
-// AC3: name=URL parses to the operator-chosen id; a bare URL keeps the derived name.
 func TestReplicaNameExplicitAndDerived(t *testing.T) {
 	names := replicaNames(t, "primary=http://10.0.0.1:8001/v1", "http://10.0.0.2:8002/v1")
 	if names[0] != "primary" {
@@ -85,10 +75,8 @@ func TestParseReplicaEntry(t *testing.T) {
 	}{
 		{"http://h:1/v1", "", "http://h:1/v1"},
 		{"nm=http://h:1/v1", "nm", "http://h:1/v1"},
-		// '=' inside a query string must not be read as a name split.
 		{"http://h:1/v1?k=v", "", "http://h:1/v1?k=v"},
 		{"  spaced = http://h:1/v1  ", "spaced", "http://h:1/v1"},
-		// A leading '=' (empty name) is not a name; treat the whole thing as the URL.
 		{"=http://h:1/v1", "", "=http://h:1/v1"},
 	}
 	for _, c := range cases {
@@ -101,19 +89,15 @@ func TestParseReplicaEntry(t *testing.T) {
 
 func TestDeriveReplicaNameEndpointScoped(t *testing.T) {
 	n := deriveReplicaName("http://h:1/v1")
-	// Deterministic.
 	if n != deriveReplicaName("http://h:1/v1") {
 		t.Fatal("deriveReplicaName is not deterministic")
 	}
-	// Endpoint-scoped: identity is scheme://host:port, path-independent.
 	if n != deriveReplicaName("http://h:1/other") {
 		t.Fatalf("identity should be path-independent: %q vs %q", n, deriveReplicaName("http://h:1/other"))
 	}
-	// A different endpoint gets a different identity.
 	if n == deriveReplicaName("http://h:2/v1") {
 		t.Fatal("distinct endpoints collided on one identity")
 	}
-	// Shape: replica- plus 6 hex chars.
 	if !strings.HasPrefix(n, "replica-") || len(n) != len("replica-")+6 {
 		t.Fatalf("derived name %q is not replica-<6 hex>", n)
 	}

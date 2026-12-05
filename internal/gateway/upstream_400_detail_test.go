@@ -10,13 +10,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// llamaOverflowBody is the llama-server context-overflow 400 shape.
 const llamaOverflowBody = `{"error":{"code":400,"message":"request (40141 tokens) exceeds the available context size (32768 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":40141,"n_ctx":32768}}`
 
-// TestParseUpstream400Classifies pins the typed-first classification: the JSON code/type
-// decide an overflow, message text is the fallback, and a non-JSON or truncated body
-// still classifies through the raw signature match.
-//
 // fak-test:runtime fast est=5ms
 func TestParseUpstream400Classifies(t *testing.T) {
 	cases := []struct {
@@ -58,10 +53,6 @@ func writeUpstreamErrEnvelope(t *testing.T, s *Server, err error) (int, map[stri
 	return rec.Code, env.Error
 }
 
-// TestWriteUpstreamErrContextOverflowCarriesTypedWindow: a proxied llama-server overflow
-// reaches the client as context_length_exceeded with the upstream's prompt size and
-// per-request window as integer fields, and no upstream prose on the default path.
-//
 // fak-test:runtime fast est=5ms
 func TestWriteUpstreamErrContextOverflowCarriesTypedWindow(t *testing.T) {
 	status, e := writeUpstreamErrEnvelope(t, &Server{}, &agent.UpstreamStatusError{Status: http.StatusBadRequest, Body: llamaOverflowBody})
@@ -76,10 +67,6 @@ func TestWriteUpstreamErrContextOverflowCarriesTypedWindow(t *testing.T) {
 	}
 }
 
-// TestWriteUpstreamErrGeneric400UpstreamMessageIsOptIn: a non-overflow 400 keeps
-// upstream_invalid_request; upstream_message appears only where detail exposure is on,
-// scrubbed of credential-shaped runs and bounded.
-//
 // fak-test:runtime fast est=5ms
 func TestWriteUpstreamErrGeneric400UpstreamMessageIsOptIn(t *testing.T) {
 	body := `{"error":{"message":"invalid role: tool_result (key sk-abcdefghijklmnop0123) ` + strings.Repeat("x ", 400) + `","type":"invalid_request_error"}}`
@@ -111,9 +98,6 @@ func TestWriteUpstreamErrGeneric400UpstreamMessageIsOptIn(t *testing.T) {
 	}
 }
 
-// TestWriteUpstreamErrInKernelOverflowCarriesTypedWindow: the in-kernel overflow carries
-// the same typed fields, so a client reads one shape whichever side refused.
-//
 // fak-test:runtime fast est=5ms
 func TestWriteUpstreamErrInKernelOverflowCarriesTypedWindow(t *testing.T) {
 	_, e := writeUpstreamErrEnvelope(t, &Server{}, &agent.InKernelContextLengthError{PromptTokens: 9000, MaxNewTokens: 100, MaxContext: 8192})
@@ -122,8 +106,6 @@ func TestWriteUpstreamErrInKernelOverflowCarriesTypedWindow(t *testing.T) {
 	}
 }
 
-// TestErrObjectStandardKeysWin: extra fields cannot overwrite the four standard keys.
-//
 // fak-test:runtime fast est=1ms
 func TestErrObjectStandardKeysWin(t *testing.T) {
 	obj := errObject(http.StatusBadRequest, "c", "m", map[string]any{"code": "x", "message": "y", "context_window": 1})
@@ -132,8 +114,6 @@ func TestErrObjectStandardKeysWin(t *testing.T) {
 	}
 }
 
-// TestExposeUpstreamErrorDetailEnvOptIn: FAK_EXPOSE_UPSTREAM_ERROR_DETAIL opts a serve in.
-//
 // fak-test:runtime fast est=20ms
 func TestExposeUpstreamErrorDetailEnvOptIn(t *testing.T) {
 	t.Setenv("FAK_EXPOSE_UPSTREAM_ERROR_DETAIL", "")

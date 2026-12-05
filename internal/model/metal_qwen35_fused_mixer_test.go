@@ -438,7 +438,6 @@ func TestFusedLinearAttentionMixerDeclineAndFailure(t *testing.T) {
 }
 
 func TestFusedLinearAttentionMixerPackedBTreeShapeGuards(t *testing.T) {
-	// 1. Validate shape guard helper
 	if !IsGDNPackedBTreeEligible(128, 128) {
 		t.Errorf("IsGDNPackedBTreeEligible(128, 128) = false, want true")
 	}
@@ -462,7 +461,6 @@ func TestFusedLinearAttentionMixerPackedBTreeShapeGuards(t *testing.T) {
 		t.Skip("no Metal device available")
 	}
 
-	// 2. Hybrid test config has Dk=8, Dv=8 -> should not support packed
 	cfg := qwen35HybridTestCfg()
 	m := NewSynthetic(cfg)
 	m.Quantize()
@@ -486,7 +484,6 @@ func TestFusedLinearAttentionMixerPackedBTreeShapeGuards(t *testing.T) {
 		t.Errorf("receipt.PackedRecurrence = true on Dk=8, want false")
 	}
 
-	// 3. Force baseline option
 	forcedBaselineMixer, err := NewFusedLinearAttentionMixerWithOptions(m, 0, FusedLinearAttentionMixerOptions{
 		ForceBaselineRecurrence: true,
 	})

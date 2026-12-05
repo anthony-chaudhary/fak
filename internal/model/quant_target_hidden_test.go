@@ -20,7 +20,6 @@ func TestQuantizedHybridStepPublishesTargetHidden(t *testing.T) {
 	t.Cleanup(ref.Close)
 	s.Quant, ordinary.Quant, ref.Quant = true, true, true
 
-	// Construct the raw Q8 residual independently of tokenHiddenQ's publication.
 	rawStep := func(token, pos int) []float32 {
 		x := append([]float32(nil), m.embedRows()[token*cfg.HiddenSize:(token+1)*cfg.HiddenSize]...)
 		scaleEmbedInPlace(x, cfg)
@@ -35,7 +34,6 @@ func TestQuantizedHybridStepPublishesTargetHidden(t *testing.T) {
 	var first []float32
 	var prefix, refPrefix *KVCache
 	for pos, token := range []int{3, 7, 11, 5} {
-		// A disabled prefix must stay unavailable when capture is later enabled.
 		if pos == 2 {
 			s.captureTargetHidden = true
 		}
@@ -85,8 +83,6 @@ func TestQuantizedHybridStepPublishesTargetHidden(t *testing.T) {
 		t.Fatalf("token history = %v", s.targetHiddenTokens)
 	}
 
-	// Restore full prefix snapshots, including recurrent state. Hybrid caches
-	// deliberately reject span eviction; hidden history still contains the old tail.
 	if prefix == nil || refPrefix == nil {
 		t.Fatal("missing prefix snapshots")
 	}
@@ -125,7 +121,6 @@ func TestQuantizedHybridTargetHiddenFailureOrdering(t *testing.T) {
 				if finalNorm {
 					missing = "model.norm.weight"
 				} else {
-					// attentionNorms permits the post-attention norm as a fallback.
 					delete(m.manifest, layerName(cfg.NumLayers-1, "post_attention_layernorm.weight"))
 				}
 				delete(m.manifest, missing)
@@ -138,7 +133,6 @@ func TestQuantizedHybridTargetHiddenFailureOrdering(t *testing.T) {
 					s.tokenHidden(3, 0)
 				}()
 				if finalNorm {
-					// Match F32: cache and raw hidden are published before finalNorm.
 					if s.Cache.Len() != 1 || len(s.targetHidden) != 1 || !reflect.DeepEqual(s.targetHiddenTokens, []int{3}) {
 						t.Fatal("finalNorm failure changed pre-norm publication ordering")
 					}

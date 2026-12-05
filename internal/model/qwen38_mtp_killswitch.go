@@ -11,8 +11,6 @@ import (
 // Qwen38MTPDrillReceiptSchema is the canonical schema for MTP kill switch rollback drill receipts.
 const Qwen38MTPDrillReceiptSchema = "fak/qwen38-mtp-drill-receipt/v1"
 
-// Qwen38MTPKillSwitch provides thread-safe, atomic runtime governance and instant rollback
-// for Qwen3.8 MTP speculative execution.
 type Qwen38MTPKillSwitch struct {
 	mu                 sync.RWMutex
 	engaged            atomic.Bool
@@ -57,8 +55,6 @@ func (ks *Qwen38MTPKillSwitch) Admit(in *Qwen38MTPEligibilityInput) (bool, Qwen3
 	return true, Qwen38MTPEligible
 }
 
-// RegisterTransaction registers an active transaction for atomic rollback coordination.
-// If the kill switch is engaged upon registration, the transaction is immediately rolled back.
 func (ks *Qwen38MTPKillSwitch) RegisterTransaction(tx *MTPTransaction) (uint64, func()) {
 	if tx == nil {
 		return 0, func() {}
@@ -87,8 +83,6 @@ func (ks *Qwen38MTPKillSwitch) RegisterTransaction(tx *MTPTransaction) (uint64, 
 	return id, unregister
 }
 
-// Engage immediately trips the kill switch, disabling MTP for incoming requests and
-// executing an immediate rollback on all active speculative rounds.
 func (ks *Qwen38MTPKillSwitch) Engage(reason string) error {
 	ks.mu.Lock()
 	defer ks.mu.Unlock()
@@ -217,9 +211,6 @@ func (r Qwen38MTPDrillReceipt) Validate() error {
 	return nil
 }
 
-// ExecuteRollbackDrill exercises the kill switch mid-generation, proves state rollback to baseline,
-// verifies clean session continuation on target decode without corruption, tests safe re-enabling,
-// and produces a verified Qwen38MTPDrillReceipt.
 func (ks *Qwen38MTPKillSwitch) ExecuteRollbackDrill(cfg Qwen38MTPDrillConfig) (*Qwen38MTPDrillReceipt, error) {
 	startTotal := time.Now()
 

@@ -4,9 +4,6 @@ import (
 	"testing"
 )
 
-// TestDefaultModelShapePreservesHistoricalDefaults locks the decoupled default
-// shape to the literals SaveInPlaceCheckpoint used before routing through
-// ModelShape, so the abstraction change is behavior-neutral.
 func TestDefaultModelShapePreservesHistoricalDefaults(t *testing.T) {
 	want := ModelShape{
 		AttentionHeadCount: 32,
@@ -38,9 +35,6 @@ func newShapeTestManager(t *testing.T, sessionID string) (*CheckpointManager, st
 	return cm, sessionID
 }
 
-// TestSetModelShapeRoutesIntoSequenceDescriptor proves per-model shape values
-// injected via SetModelShape reach the saved descriptor instead of hardcoded
-// literals.
 func TestSetModelShapeRoutesIntoSequenceDescriptor(t *testing.T) {
 	cm, sessionID := newShapeTestManager(t, "model-shape-routed")
 
@@ -81,8 +75,6 @@ func TestSetModelShapeRoutesIntoSequenceDescriptor(t *testing.T) {
 	}
 }
 
-// TestModelShapeZeroFieldsFallBackToDefaults proves a partially specified
-// shape keeps the historical defaults for every unset field.
 func TestModelShapeZeroFieldsFallBackToDefaults(t *testing.T) {
 	cm, sessionID := newShapeTestManager(t, "model-shape-fallback")
 	cm.SetModelShape(ModelShape{AttentionHeadCount: 48})

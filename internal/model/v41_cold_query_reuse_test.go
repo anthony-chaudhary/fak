@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// The cold layer owns its query rows; ordinary callbacks do not promise to
-// release them. Exercise both attention layouts and a callback replacement at
-// the timed dispatch boundary. This is a host ownership witness, not GPU proof.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41ColdAttentionQueryReuse(t *testing.T) {
 	for _, mode := range []string{"host-plain", "native-plain", "native-combined", "retaining-rebind", "selected-failure", "borrowed"} {
@@ -49,8 +46,6 @@ func TestV41ColdAttentionQueryReuse(t *testing.T) {
 				}
 				scratch.sharedAttentionBinding = binding
 			}
-			// The borrowed legacy entry supplies the numerical control and must
-			// never overwrite a query even when the selected core is canonical.
 			want, err := m.v41LayerAttentionContract(0, seq, cfg.NumHeads, cfg.HeadDim, src, qkv, nil, nil, st, scratch)
 			if err != nil || !reflect.DeepEqual(panel, before) {
 				t.Fatalf("borrowed control: err=%v query changed=%v", err, !reflect.DeepEqual(panel, before))
@@ -61,9 +56,6 @@ func TestV41ColdAttentionQueryReuse(t *testing.T) {
 			}
 			var retained []float32
 			if mode == "retaining-rebind" {
-				// A clock hook replaces the original canonical binding immediately
-				// before dispatch. The wrapper retains Q and then restores canonical
-				// binding: a post-call provenance check would wrongly recycle Q.
 				installed := false
 				m.v41SetExpertTimeClock(func() int64 {
 					if !installed {

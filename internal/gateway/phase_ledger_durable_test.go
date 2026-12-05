@@ -13,17 +13,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/nativeperf"
 )
 
-// phase_ledger_durable_test.go — the per-request native phase receipts persisted
-// beside the default durable perf ledger. Before this unit the six-bucket
-// same-run breakdown (CPU, copies, weight loading, kernels, sync, unexplained)
-// was computable only from the in-memory ring served at /v1/fak/perf/phases,
-// which dies with the process; the durable gateway-perf.jsonl carried latency
-// axes only. This case serves one native turn through the real HTTP edge with
-// the default ledger attached, then reads the phase receipts back OFF DISK from
-// the .phases.jsonl sibling and reduces them into the closed campaign buckets.
-
 // fak-test:runtime fast est=3s lane=default — synthetic planner on the CPU
-// reference path; no weights, no network.
 func TestPhaseLedgerDurableSiblingJoinsPerfRowAndReducesBuckets(t *testing.T) {
 	t.Cleanup(compute.RegisterDeviceWorkReader("phase-durable", func() compute.DeviceWork {
 		return compute.DeviceWork{Dispatches: phaseTestDispatches.Load(), SubmitWaitNS: phaseTestSubmitWait.Load(), SubmitWaitObserved: true}
@@ -64,8 +54,6 @@ func TestPhaseLedgerDurableSiblingJoinsPerfRowAndReducesBuckets(t *testing.T) {
 		t.Fatalf("durable receipt kernel = %s, want the measured 2 ms decode submit-wait", exclusive[nativeperf.PhaseKernel])
 	}
 
-	// The same-run six-bucket breakdown now comes from default artifacts alone:
-	// the durable perf row plus its phase sibling, no live scrape required.
 	obs := modelperfobs.Observation{Schema: modelperfobs.Schema, RequestID: row.RequestID, Model: row.Model, Backend: env.Backend, Status: http.StatusOK, DurationMS: row.E2EMS}
 	burndown, err := modelperfobs.ReduceTimeBurndownBuckets([]modelperfobs.Observation{obs}, receipts, modelperfobs.BurndownTargets{PrefillMS: 4, DecodeMS: 20}, nil)
 	if err != nil {

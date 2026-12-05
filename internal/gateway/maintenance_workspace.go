@@ -13,9 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/pkg/remotemaint"
 )
 
-// maintenanceWorkspaceAdmission reads both canonical ownership planes at the
-// host-selected grant root. It deliberately has no injectable ALLOW provider,
-// caller-supplied workspace, or holder-text ownership exemption.
 func maintenanceWorkspaceAdmission(ctx context.Context, grant remotemaint.Grant) (WireVerdict, bool) {
 	if grant.Reservation == nil {
 		return WireVerdict{}, false
@@ -27,9 +24,6 @@ func maintenanceWorkspaceAdmission(ctx context.Context, grant remotemaint.Grant)
 	}
 	readCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	// The live-plane subprocess lives in dosdecision so this Adjudicator
-	// package stays os/exec-free; any read fault maps to the same fail-closed
-	// refusal.
 	liveRows, err := dosdecision.ReadLiveRows(readCtx, canonical)
 	if err != nil {
 		return maintenanceWorkspaceReadRefusal()
@@ -47,9 +41,6 @@ func maintenanceWorkspaceAdmission(ctx context.Context, grant remotemaint.Grant)
 		}
 		leases = append(leases, adjudicateClassifiedLease{TreeGlobs: trees})
 	}
-	// StrictSnapshot rejects missing/corrupt blobs rather than dropping unknown
-	// peers. Validate row semantics before expiry filtering: an invalid clock or
-	// empty tree cannot disguise unknown ownership as an expired lease.
 	gitLeases, err := leaseref.NewInDir(canonical).StrictSnapshot(readCtx)
 	if err != nil {
 		return maintenanceWorkspaceReadRefusal()
@@ -61,8 +52,6 @@ func maintenanceWorkspaceAdmission(ctx context.Context, grant remotemaint.Grant)
 		}
 		activeAt := max(row.AcquiredAt, row.RenewedAt)
 		if row.TTLSeconds > math.MaxInt64-activeAt {
-			// Expired adds activeAt+TTL. A corrupt clock must never wrap into
-			// the past and silently remove an overlapping peer from admission.
 			return maintenanceWorkspaceReadRefusal()
 		}
 		if row.Expired(time.Now()) {

@@ -9,9 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Preserve the optional KV geometry needed by the CPU attention oracle while
-// retaining the owner assertions on allocation, clone, eviction and retirement.
-// The V41 owner fixture does not need this dense-attention capability.
 type persistentExecutionOwnerBackend struct{ *executionOwnerTestBackend }
 
 type persistentExecutionOwnerKV struct {
@@ -36,19 +33,12 @@ func (k *persistentExecutionOwnerKV) Clone() compute.KVStore {
 
 // fak-test:runtime medium est=1s lane=default
 func TestBackendExecutionOwnerPersistentPromptCache(t *testing.T) {
-	// The retained tiny Qwen MTP model has vocabulary [0,3). Disable drafting
-	// deliberately: this witness isolates the public persistent wrapper's HAL
-	// replay, reset/reuse and acquiring prompt-cache publication boundaries.
-	// It does not claim a resident MTP draft or hybrid GDN execution witness.
 	m := qwen35MTPEnabledSyntheticModel(t)
 	var owner sync.Mutex
 	b := &persistentExecutionOwnerBackend{newExecutionOwnerTestBackend(&owner)}
 	other := &persistentExecutionOwnerBackend{newExecutionOwnerTestBackend(&owner)}
 	calls := map[string]int{}
 	b.hook = func(site string) { calls[site]++ }
-	// Run the entire tiny lifecycle behind one completion channel. A recursive
-	// mutex regression fails at the bounded wait rather than blocking test cleanup
-	// on the same leaked lock; every resource is CPU-reference fixture storage.
 	done := executionOwnerAsync(func() {
 		target, err := m.NewBackendSessionChecked(b)
 		if err != nil {
@@ -123,9 +113,6 @@ func TestBackendExecutionOwnerPersistentPromptCache(t *testing.T) {
 		if len(sess.CommittedTokens()) != 0 || sess.TurnCount() != 0 || len(sess.lastLogits) != 0 {
 			panic("reset: persistent conversational state survived")
 		}
-		// Reset itself only clears host conversational state in the existing API.
-		// The next Prefill must restore the device prefix and extend it, without
-		// replaying or attempting to borrow a stale execution scope.
 		resets, clones = calls["graph-reset"], calls["clone-kv"]
 		prefill("reset-cache-hit", []int{0, 1, 2})
 		if calls["graph-reset"] != resets || calls["clone-kv"] < clones+3 {

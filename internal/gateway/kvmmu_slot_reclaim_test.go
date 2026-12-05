@@ -9,25 +9,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model"
 )
 
-// kvmmu_slot_reclaim_test.go is the #915 witness: a drain/stop SlotEvent, projected onto the
-// gateway's wire-neutral SlotFreed, drives a REAL KV free (kvmmu.Context.EvictColdest ->
-// model.KVCache.Evict) for that session's residency — the load-bearing drain/stop↔evict edge
-// of #912. It proves three things the acceptance names: (1) a terminal transition frees real
-// positions a waiting sequence can allocate; (2) the freed-slot→freed-KV edge fires once per
-// terminal transition and never on a HOLD; (3) flag-off is byte-identical (no reclaim at all).
-
-// newSlotReclaimServer is the minimal Server the slot-freed consumer needs: only logf and the
-// kvReclaimer seam are exercised, so a bare struct keeps the witness isolated from the gateway's
-// engine/abi global registration (no cross-test races on shared registries).
 func newSlotReclaimServer() *Server {
 	return &Server{logf: func(string, ...any) {}}
 }
 
-// liveResidencyReclaimer wraps a real kvmmu.Context and, on a terminal slot-freed event, frees
-// the WHOLE residency the ended session held — EvictUnderBudget(0) means "evict everything
-// unpinned" via the existing EvictColdest path. This is the existing reclaim ROUTED by the
-// slot-freed edge, not a new policy: it drives the proven model.KVCache.Evict (re-RoPE +
-// renumber) under the hood, exactly what the issue points EvictColdest/Evict at.
 type liveResidencyReclaimer struct{ ctx *kvmmu.Context }
 
 func (r liveResidencyReclaimer) ReclaimResidency(trace string) int {
@@ -38,8 +23,6 @@ func (r liveResidencyReclaimer) ReclaimResidency(trace string) int {
 	return freed
 }
 
-// recordingReclaimer counts ReclaimResidency calls (the edge firings) so a test can assert the
-// freed-slot→freed-KV edge fires EXACTLY once per terminal transition and never on a hold.
 type recordingReclaimer struct {
 	mu    sync.Mutex
 	calls []string
@@ -58,17 +41,12 @@ func (r *recordingReclaimer) snapshot() []string {
 	return append([]string(nil), r.calls...)
 }
 
-// TestSlotFreedDrivesRealKVReclaim is the #915 deliverable: with the in-kernel KVMMU flag on, a
-// Draining slot-freed event drives a REAL EvictColdest/Evict over a live residency, and the
-// model KV cache shrinks — the positions a waiting sequence can now allocate.
 func TestSlotFreedDrivesRealKVReclaim(t *testing.T) {
 	t.Setenv("FAK_INKERNEL_KVMMU", "on")
 
 	m := model.NewSynthetic(kvmmuSynthCfg())
 	sess := m.NewSession()
 	ctx := kvmmu.New(sess)
-	// Append two NON-system (unpinned, hence evictable) spans of real K/V — the residency a
-	// running session would hold. EvictColdest excludes pinned spans, so use user/tool roles.
 	ctx.Append("seg-user", "user", []int{1, 2, 3, 4})
 	ctx.Append("seg-tool", "fetch", []int{5, 6, 7})
 
@@ -97,9 +75,6 @@ func TestSlotFreedDrivesRealKVReclaim(t *testing.T) {
 	t.Logf("#915: Draining SlotEvent -> real EvictColdest freed %d KV positions (Len %d->%d)", freed, before, after)
 }
 
-// TestSlotFreedEdgeFiresOncePerTerminalTransition is the once-per-boundary witness: each of the
-// two terminal causes drives EXACTLY one reclaim, and the two HOLD causes (paused,
-// budget-exhausted) drive none — the slot is free for scheduling but its warm KV is kept.
 func TestSlotFreedEdgeFiresOncePerTerminalTransition(t *testing.T) {
 	t.Setenv("FAK_INKERNEL_KVMMU", "on")
 
@@ -107,14 +82,12 @@ func TestSlotFreedEdgeFiresOncePerTerminalTransition(t *testing.T) {
 	srv := newSlotReclaimServer()
 	srv.SetKVResidencyReclaimer(rec)
 
-	// Terminal transitions free KV exactly once each.
 	for _, cause := range []string{lifecycle.TokenDraining, lifecycle.TokenStopped} {
 		freed, fired := srv.ReclaimKVOnSlotFreed(SlotFreed{TraceID: "t-" + cause, Cause: cause})
 		if !fired || freed != 3 {
 			t.Fatalf("terminal cause %q: got fired=%v freed=%d, want true/3", cause, fired, freed)
 		}
 	}
-	// Holds never free KV (a paused session may resume and reuse its warm residency).
 	for _, cause := range []string{lifecycle.TokenPaused, "budget-exhausted"} {
 		freed, fired := srv.ReclaimKVOnSlotFreed(SlotFreed{TraceID: "t-" + cause, Cause: cause})
 		if fired || freed != 0 {
@@ -134,9 +107,6 @@ func TestSlotFreedEdgeFiresOncePerTerminalTransition(t *testing.T) {
 	}
 }
 
-// TestSlotFreedFlagOffUnchanged is the posture guard: with FAK_INKERNEL_KVMMU off (the
-// default), NO slot-freed cause — terminal or hold — drives a reclaim; the served path is
-// byte-for-byte the pre-#915 behavior until an operator opts in.
 func TestSlotFreedFlagOffUnchanged(t *testing.T) {
 	t.Setenv("FAK_INKERNEL_KVMMU", "") // explicitly off (the default)
 
@@ -155,9 +125,6 @@ func TestSlotFreedFlagOffUnchanged(t *testing.T) {
 	}
 }
 
-// TestSlotFreedNoReclaimerWiredIsNoOp proves the armed-but-unwired posture: flag on and a
-// terminal cause, but no reclaimer injected yet, returns (0,false) rather than panicking — the
-// edge is live but there is nothing to free.
 func TestSlotFreedNoReclaimerWiredIsNoOp(t *testing.T) {
 	t.Setenv("FAK_INKERNEL_KVMMU", "on")
 

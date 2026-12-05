@@ -9,24 +9,11 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// TestCUDAGLMMoeDsaBackendForward is the on-device #86/#413 witness: a lean (Q8-resident)
-// GLM-MoE-DSA Prefill with the cuda backend runs GLM-5.2's MoE/FFN experts+router, the vocab head,
-// AND the DSA attention's dense projections (q_a/q_b, kv_a/kv_b, indexer wq_b/wk/weights_proj,
-// o_proj — mat threaded into glmDsaAttentionStep) through k_q8_gemm on the GPU, AND now the DSA
-// SPARSE-ATTENTION compute itself — the per-head softmax(scale·q·k)·ΣwV over the top-k selected keys
-// — through k_dsa_sparse_attend (the compute.DSASparseBackend seam). So the attention math runs on
-// the kernel; only the genuinely sparse SELECTION (the f64 index-score dots + top-k, which picks
-// WHICH keys attend) + the DSA KV cache stay host-resident — the selection is host-computed by
-// design so the device attends the SAME keys (no flipped top-k), keeping the forward argmax-exact.
-// It must match the all-host CPU Q8 forward argmax-exact within the recorded Approx cosine floor
-// (k_q8_gemm + k_dsa_sparse_attend reduction order differs from the host). A skip (no reachable GPU)
-// is NOT a pass. Run on an sm_80+ node via tools/dgx_glm_gpu_witness.sh.
 func TestCUDAGLMMoeDsaBackendForward(t *testing.T) {
 	be, ok := compute.Lookup("cuda")
 	if !ok {
 		t.Skip("cuda backend not registered (no reachable CUDA device)")
 	}
-	// The sparse attention must route to the device kernel, not silently fall back to the host loop.
 	if _, ok := be.(compute.DSASparseBackend); !ok {
 		t.Fatalf("cuda backend does not implement DSASparseBackend — GLM-DSA sparse attention would run host-resident, not on k_dsa_sparse_attend")
 	}
@@ -40,12 +27,10 @@ func TestCUDAGLMMoeDsaBackendForward(t *testing.T) {
 	}
 	prompt := []int{3, 17, 5, 23}
 
-	// All-host CPU Q8 reference.
 	sCPU := lean.NewSession()
 	sCPU.Quant = true
 	lCPU := sCPU.Prefill(prompt)
 
-	// cuda backend: GLM-5.2 MoE/FFN + head GEMMs on k_q8_gemm (the GPU pure kernel).
 	sCu := lean.NewBackendSession(be)
 	sCu.Quant = true
 	lCu := sCu.Prefill(prompt)
@@ -67,22 +52,11 @@ func TestCUDAGLMMoeDsaBackendForward(t *testing.T) {
 	}
 }
 
-// TestCUDAGLMMoeDsaIndexSelectMatches is the on-device witness for the LAST GLM-5.2 compute that was
-// host-resident even after the projections AND the sparse-attention math moved to the kernel: the
-// learned-indexer SCORE + top-k SELECTION (k_dsa_index_score + k_dsa_index_topk, the compute.
-// DSAIndexBackend seam). A lean GLM-DSA DECODE STEP on the cuda backend runs the indexer score (f64
-// accumulated on-device) and the top-k selection on the GPU; the gate is NOT a cosine but SET
-// EQUALITY — because the device scores in f64 over the same losslessly-widened-f32 operands and
-// selects with the identical total order, the selected key set is bit-identical to the host, so the
-// decode logits must be argmax-exact vs the all-host Q8 decode. A flipped selection would diverge the
-// output far past the Approx floor, so argmax-exactness here directly witnesses selection stability on
-// real hardware. A skip (no reachable GPU) is NOT a pass. Run on an sm_80+ node.
 func TestCUDAGLMMoeDsaIndexSelectMatches(t *testing.T) {
 	be, ok := compute.Lookup("cuda")
 	if !ok {
 		t.Skip("cuda backend not registered (no reachable CUDA device)")
 	}
-	// The index selection must route to the device kernel, not silently fall back to the host loop.
 	if _, ok := be.(compute.DSAIndexBackend); !ok {
 		t.Fatalf("cuda backend does not implement DSAIndexBackend — GLM-DSA index selection would run host-resident, not on k_dsa_index_score + k_dsa_index_topk")
 	}
@@ -97,13 +71,11 @@ func TestCUDAGLMMoeDsaIndexSelectMatches(t *testing.T) {
 	prompt := []int{3, 17, 5, 23}
 	const next = 11 // the token decoded after the prompt (this is where glmDsaIndexStep runs)
 
-	// All-host CPU Q8 reference: prefill then one decode step.
 	sCPU := lean.NewSession()
 	sCPU.Quant = true
 	sCPU.Prefill(prompt)
 	lCPU := sCPU.Step(next)
 
-	// cuda backend: the decode step's index selection runs on k_dsa_index_score + k_dsa_index_topk.
 	sCu := lean.NewBackendSession(be)
 	sCu.Quant = true
 	sCu.Prefill(prompt)

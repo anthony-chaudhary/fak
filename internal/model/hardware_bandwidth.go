@@ -36,8 +36,6 @@ type SustainableBandwidthReceipt struct {
 	StopRule             string  `json:"stop_rule"`
 }
 
-// MeasureSustainableBandwidth integrates time-aligned samples and keeps hardware
-// derating separate from software byte amplification.
 func MeasureSustainableBandwidth(samples []HardwareSample) (SustainableBandwidthReceipt, error) {
 	r := SustainableBandwidthReceipt{Schema: "fak-sustainable-bandwidth/1", Engine: "fak-native", Samples: len(samples), MinClockMHz: 1e100, QualityConstraint: "same accepted-token output and model artifact", StopRule: "invalidate samples with non-monotonic time or negative counters"}
 	if len(samples) < 2 {

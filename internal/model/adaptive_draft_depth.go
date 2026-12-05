@@ -6,8 +6,6 @@ import (
 	"math"
 )
 
-// AdaptiveDraftDepthController bounds speculative depth using observed acceptance with
-// hysteresis. Target verification remains authoritative; this controls proposed work only.
 type AdaptiveDraftDepthController struct {
 	MinDepth, MaxDepth               int
 	RaiseAcceptance, LowerAcceptance float64
@@ -71,15 +69,8 @@ func (c *AdaptiveDraftDepthController) Observe(s AdaptiveDraftSample) (int, erro
 	return c.depth, nil
 }
 
-// Generation reports how many times the fitted depth has moved since
-// construction. A serving path that caches the fitted draft limit compares
-// generations before each draft: an advanced counter means the cached limit
-// is stale and must be re-read via Limit; an unchanged one means the cache
-// stays valid.
 func (c *AdaptiveDraftDepthController) Generation() int { return c.generation }
 
-// Limit reports the currently fitted draft depth - MinDepth until the first
-// fit moves it. It is the value a drafter refreshes when Generation advances.
 func (c *AdaptiveDraftDepthController) Limit() int {
 	if c.depth == 0 {
 		return c.MinDepth
@@ -87,8 +78,6 @@ func (c *AdaptiveDraftDepthController) Limit() int {
 	return c.depth
 }
 
-// W9DiscardedComputeRatio returns the fraction of proposed verification tokens
-// that were discarded (W9 speculative waste = (proposed - accepted) / proposed).
 func W9DiscardedComputeRatio(proposed, accepted int) float64 {
 	if proposed <= 0 {
 		return 0
@@ -128,14 +117,8 @@ func EvaluateAdaptiveDraftDepth(c AdaptiveDraftDepthController, fixed int, sampl
 	return r, nil
 }
 
-// ErrInvalidAdaptiveDraftModule fails closed on empty artifacts, non-positive
-// draft lengths, or empty compiled modules.
 var ErrInvalidAdaptiveDraftModule = errors.New("model: invalid adaptive draft module")
 
-// AdaptiveDraftModuleKey names a compiled spec-decode module by its base
-// artifact plus the draft length the compiler observed. Keying the name by
-// draft length keeps a length-mismatched request from reusing an artifact
-// built for another draft length.
 func AdaptiveDraftModuleKey(artifact string, draftLength int) (string, error) {
 	if artifact == "" || draftLength <= 0 {
 		return "", ErrInvalidAdaptiveDraftModule
@@ -143,9 +126,6 @@ func AdaptiveDraftModuleKey(artifact string, draftLength int) (string, error) {
 	return fmt.Sprintf("%s_d%d", artifact, draftLength), nil
 }
 
-// AdaptiveDraftModuleRegistry caches compiled spec-decode artifacts under
-// their draft-length keys. A lookup at any other draft length is a miss,
-// never a hit: the caller recompiles instead of binding a mismatched module.
 type AdaptiveDraftModuleRegistry struct {
 	modules map[string]string
 }
@@ -171,8 +151,6 @@ func (r *AdaptiveDraftModuleRegistry) Compile(artifact string, draftLength int, 
 	return nil
 }
 
-// Lookup returns the compiled module bound to exactly (artifact, draftLength);
-// every other draft length reports a miss so the caller recompiles.
 func (r *AdaptiveDraftModuleRegistry) Lookup(artifact string, draftLength int) (string, bool) {
 	key, err := AdaptiveDraftModuleKey(artifact, draftLength)
 	if err != nil {
@@ -182,11 +160,6 @@ func (r *AdaptiveDraftModuleRegistry) Lookup(artifact string, draftLength int) (
 	return module, ok
 }
 
-// AdaptiveNgramVerifyAccepted counts the leading ngram drafts accepted by the
-// target. By default (forceGreedy=false) verification follows the sampler
-// unchanged: draft i is accepted when it equals sampled[i]. With forceGreedy
-// (SGLang NGRAM forced-greedy verify, default off) acceptance is routed through
-// greedy argmax[i] regardless of sampler settings. Draft generation is untouched.
 func AdaptiveNgramVerifyAccepted(forceGreedy bool, drafts, argmax, sampled []int) int {
 	ref := sampled
 	if forceGreedy {
@@ -199,10 +172,6 @@ func AdaptiveNgramVerifyAccepted(forceGreedy bool, drafts, argmax, sampled []int
 	return n
 }
 
-// AdaptiveDraftReplayRing is a bounded FIFO ring of recently verified drafts
-// (TensorRT-LLM MTP replay). A repeated key replays the recorded accepted
-// count without calling the verifier; an evicted key recomputes. The verifier
-// itself is unchanged. A zero capacity disables replay (every call recomputes).
 type AdaptiveDraftReplayRing struct {
 	cap  int
 	keys []string
@@ -216,8 +185,6 @@ func NewAdaptiveDraftReplayRing(capacity int) *AdaptiveDraftReplayRing {
 	return &AdaptiveDraftReplayRing{cap: capacity, vals: make(map[string]int)}
 }
 
-// Verify returns the accepted count for key, replaying from the ring when present
-// and otherwise calling recompute and recording its result (evicting the oldest).
 func (r *AdaptiveDraftReplayRing) Verify(key string, recompute func() int) (accepted int, replayed bool) {
 	if v, ok := r.vals[key]; ok {
 		r.Hits++

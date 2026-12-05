@@ -7,16 +7,11 @@ import (
 	"strings"
 )
 
-// External assembly declarations
-//
-//go:noescape
 func scanNextMatchAVX512_I32(tokens *int32, start int, n int, target int32) int
 
 //go:noescape
 func scanNextMatchAVX512_I64(tokens *int, start int, n int, target int) int
 
-// hasAVX512 reports whether AVX-512 vector scanning is supported by the CPU
-// and operating system, and not disabled by the FAK_NGRAM_AVX512 environment variable.
 func hasAVX512() bool {
 	if v := os.Getenv("FAK_NGRAM_AVX512"); v != "" {
 		switch strings.ToLower(strings.TrimSpace(v)) {
@@ -27,8 +22,6 @@ func hasAVX512() bool {
 	return detectAVX512()
 }
 
-// scanTokenSubsequenceAVX512 finds the first occurrence of pattern in tokens
-// using vectorized AVX-512 64-bit integer scanning.
 func scanTokenSubsequenceAVX512(tokens, pattern []int) int {
 	if !hasAVX512() {
 		return firstTokenSubsequenceScalar(tokens, pattern)
@@ -64,8 +57,6 @@ func scanTokenSubsequenceAVX512(tokens, pattern []int) int {
 	return -1
 }
 
-// scanTokenSubsequenceI32AVX512 finds the first occurrence of pattern in tokens
-// using vectorized AVX-512 32-bit integer scanning.
 func scanTokenSubsequenceI32AVX512(tokens, pattern []int32) int {
 	if !hasAVX512() {
 		return firstTokenSubsequenceI32Scalar(tokens, pattern)

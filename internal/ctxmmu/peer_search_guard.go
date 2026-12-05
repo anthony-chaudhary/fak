@@ -44,8 +44,6 @@ func maxTaint(a, b abi.TaintLabel) abi.TaintLabel {
 	return b
 }
 
-// isShareableScope reports whether a scope is authorized to be shared across agents (ScopeFleet or ScopeTenant).
-// ScopeAgent (0, fail-closed default) is strictly private to an agent and must never cross sibling boundaries.
 func isShareableScope(scope abi.ShareScope) bool {
 	return scope == abi.ScopeFleet || scope == abi.ScopeTenant
 }
@@ -239,8 +237,6 @@ func NewPeerSearchGuard() *PeerSearchGuard {
 	}
 }
 
-// Search executes a query against peer context, applying strict scope redaction, line extraction,
-// output budget clamping (<=500 tokens / 2KB total), and taint preservation.
 func (g *PeerSearchGuard) Search(peerCtx *PeerContext, query string) *PeerSearchResult {
 	if g == nil {
 		g = NewPeerSearchGuard()
@@ -400,8 +396,6 @@ func (g *PeerSearchGuard) Search(peerCtx *PeerContext, query string) *PeerSearch
 	return g.FilterAndClamp(items, query)
 }
 
-// FilterAndClamp filters discrete items by scope, extracts matching lines, clamps to output budget,
-// and preserves taint across sibling boundaries.
 func (g *PeerSearchGuard) FilterAndClamp(items []PeerContextItem, query string) *PeerSearchResult {
 	if g == nil {
 		g = NewPeerSearchGuard()
@@ -586,8 +580,6 @@ func (g *PeerSearchGuard) FilterAndClamp(items []PeerContextItem, query string) 
 	}
 }
 
-// ClampToolOutput is a convenience method for clamping a single large tool output
-// to the peer search budget with scope validation and taint preservation.
 func (g *PeerSearchGuard) ClampToolOutput(output []byte, query string, scope abi.ShareScope, taint abi.TaintLabel) (*PeerSearchHit, error) {
 	if !isShareableScope(scope) {
 		return nil, fmt.Errorf("ctxmmu: cannot search private scope %v", scope)
@@ -634,8 +626,6 @@ func (g *PeerSearchGuard) emptyResult(query string) *PeerSearchResult {
 	}
 }
 
-// extractMatchingSnippet finds matching lines for query in content and returns matching lines
-// with surrounding context lines, merging overlapping ranges.
 func extractMatchingSnippet(content string, query string, contextLines int) string {
 	if query == "" {
 		return content
@@ -698,8 +688,6 @@ func extractMatchingSnippet(content string, query string, contextLines int) stri
 	return sb.String()
 }
 
-// clampSnippet clamps byte slice b to at most maxTokens (via EstimateTokens) and maxBytes,
-// preserving valid UTF-8 boundary.
 func clampSnippet(b []byte, maxTokens, maxBytes int) []byte {
 	if maxTokens <= 0 || maxBytes <= 0 || len(b) == 0 {
 		return nil

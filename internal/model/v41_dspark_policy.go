@@ -1,31 +1,3 @@
-// v41_dspark_policy.go — V4.1 DSpark confidence-scheduled variable-length
-//
-// scheduler (deepseek-ai/DeepInfer, csrc/engine/mtp_varlen.hpp, schedule() at
-// lines 150-267 plus its two runtime estimators, pin
-// reimplemented from that reading; no upstream source text is copied.
-//
-// The policy decides how many draft positions each scheduled request gets
-// verified in one decode step:
-//   - Total verification work is chosen from AGE-SEPARATED N-2 confidence
-//     estimates only, so a future round's confidences never influence an
-//     earlier decision. A paired request (ProcessCnt == ScheduleCnt) reports
-//     its newest round as N-1, so its N-2 rates sit in PrevAcceptRates; an
-//     unpaired request (ScheduleCnt == ProcessCnt+1) still carries N-2 in
-//     AcceptRates. Both cases feed the total-work queue with N-2 rates.
-//   - Distribution of the chosen extra slots uses the newest available
-//     per-position rates (N-1 when paired, N-2 otherwise), sorted descending
-//     with ties broken by request index.
-//   - Requests missing rate evidence pad conservatively: 1.0 per position when
-//     drafts are known to exist, 0.0 otherwise.
-//   - Each candidate total batch size maps to the smallest profiled CUDA graph
-//     that holds it and scores expected accepted tokens over
-//     baseline + learnedForwardSlope*graphSize + learnedSamplerTime.
-//
-// Scope stops at allocation: no draft generation, target forward, or rollback
-// lives here; those remain the hardware-gated P1 successor. This complements,
-// and does not replace, the existing spec-depth confidence gate in
-// internal/polymodel.
-
 package model
 
 import (
@@ -36,43 +8,23 @@ import (
 )
 
 var (
-	// ErrV41DSparkVarlenNoProfile marks scheduling attempted without any
-	// recorded decode performance observations to bound the learned terms.
-	ErrV41DSparkVarlenNoProfile = errors.New("model: dspark varlen policy has no decode performance profile")
-	// ErrV41DSparkVarlenInvalidRequest marks a request violating the
-	// schedule/process counter invariant or its rate lengths.
-	ErrV41DSparkVarlenInvalidRequest = errors.New("model: dspark varlen request violates the counter or rate-length invariant")
-	// ErrV41DSparkVarlenBatchExceedsProfile marks a batch no profiled graph
-	// can hold.
+	ErrV41DSparkVarlenNoProfile           = errors.New("model: dspark varlen policy has no decode performance profile")
+	ErrV41DSparkVarlenInvalidRequest      = errors.New("model: dspark varlen request violates the counter or rate-length invariant")
 	ErrV41DSparkVarlenBatchExceedsProfile = errors.New("model: dspark varlen batch exceeds every profiled graph size")
 )
 
-// V41DSparkPerfPoint is one profiled decode-step cost sample: the largest total
-// verification batch the named CUDA graph size holds, and its measured forward
-// time in milliseconds before any learned correction.
 type V41DSparkPerfPoint struct {
 	GraphSize  int
 	BaselineMS float64
 }
 
-// V41DSparkVarlenRequest is the per-request evidence the varlen policy consumes
-// for one scheduled decode step. Counters mirror the upstream pairing
-// invariant ProcessCnt <= ScheduleCnt <= ProcessCnt+1.
 type V41DSparkVarlenRequest struct {
 	// DraftCount is the number of draft tokens the request produced this step.
-	DraftCount int
-	// HasDraftInfo is independent knowledge that the request carries drafts
-	// even when its counters do not yet prove it.
+	DraftCount   int
 	HasDraftInfo bool
-	// ScheduleCnt counts engine schedulings; ProcessCnt counts forwards that
-	// produced an accept-rate record. Equal means the newest record is the
-	// current round (N-1); ScheduleCnt == ProcessCnt+1 means the newest record
-	// is one round old (N-2).
-	ScheduleCnt int
-	ProcessCnt  int
-	// AcceptRates holds the newest completed round's per-position acceptance
-	// probabilities, one entry per draft position. Nil means unknown.
-	AcceptRates []float64
+	ScheduleCnt  int
+	ProcessCnt   int
+	AcceptRates  []float64
 	// PrevAcceptRates holds the round immediately older than AcceptRates.
 	PrevAcceptRates []float64
 }
@@ -84,8 +36,6 @@ const (
 	v41DSparkSlopeMinPerGraph  = 10
 )
 
-// V41DSparkSamplerTimeEstimator keeps a sliding window of observed sampler
-// times and reports their median once enough samples exist.
 type V41DSparkSamplerTimeEstimator struct {
 	samples [v41DSparkSamplerWindowSize]float64
 	next    int
@@ -109,13 +59,6 @@ func (e *V41DSparkSamplerTimeEstimator) Get() (float64, bool) {
 	return v41DSparkMedian(e.samples[:e.size]), true
 }
 
-// V41DSparkForwardSlopeEstimator learns the per-token forward-time slope above
-// the profiled baseline. It keeps the most recent observations grouped by
-// graph size, admits a group's median once the group holds enough samples, and
-// reports the median of the admitted group medians. Recomputing from the
-// retained window on read is observationally identical to the upstream
-// incremental multiset maintenance and stays deterministic without ordering
-// state.
 type V41DSparkForwardSlopeEstimator struct {
 	window []v41DSparkSlopeSample
 }
@@ -133,8 +76,6 @@ func (e *V41DSparkForwardSlopeEstimator) Update(graphSize int, residualMS float6
 	}
 }
 
-// Get reports the learned slope in ms per token, zero until some graph size
-// holds enough samples.
 func (e *V41DSparkForwardSlopeEstimator) Get() float64 {
 	if len(e.window) == 0 {
 		return 0
@@ -165,10 +106,6 @@ func v41DSparkMedian(values []float64) float64 {
 	return sorted[mid]
 }
 
-// V41DSparkVarlenPolicy allocates variable-length verification slots across
-// scheduled requests from age-separated confidence queues plus learned runtime
-// terms. All inputs arrive as arguments or recorded observations; the policy
-// holds no clock and no randomness.
 type V41DSparkVarlenPolicy struct {
 	curve           []V41DSparkPerfPoint
 	slope           V41DSparkForwardSlopeEstimator
@@ -176,9 +113,6 @@ type V41DSparkVarlenPolicy struct {
 	samplerFallback *V41DSparkSamplerTimeEstimator
 }
 
-// NewV41DSparkVarlenPolicy builds a policy over a profiled decode performance
-// curve whose graph sizes are strictly increasing. An empty curve is admitted:
-// scheduling then verifies every draft position.
 func NewV41DSparkVarlenPolicy(curve []V41DSparkPerfPoint) (*V41DSparkVarlenPolicy, error) {
 	p := &V41DSparkVarlenPolicy{
 		samplerBySeqs:   map[int]*V41DSparkSamplerTimeEstimator{},
@@ -190,8 +124,6 @@ func NewV41DSparkVarlenPolicy(curve []V41DSparkPerfPoint) (*V41DSparkVarlenPolic
 	return p, nil
 }
 
-// SetDecodePerfCurve replaces the profiled curve. Graph sizes must be positive
-// and strictly increasing; baselines must be finite.
 func (p *V41DSparkVarlenPolicy) SetDecodePerfCurve(curve []V41DSparkPerfPoint) error {
 	clean := make([]V41DSparkPerfPoint, len(curve))
 	copy(clean, curve)
@@ -207,10 +139,6 @@ func (p *V41DSparkVarlenPolicy) SetDecodePerfCurve(curve []V41DSparkPerfPoint) e
 	return nil
 }
 
-// UpdateRuntime folds one observed decode step into the learned terms. The
-// forward residual is normalized per token against the baseline of the
-// smallest profiled graph that holds graphSize; the sampler time updates both
-// the num-seqs-specific estimator and the global fallback.
 func (p *V41DSparkVarlenPolicy) UpdateRuntime(numSeqs, graphSize int, forwardMS, samplerMS float64) error {
 	if numSeqs < 0 || graphSize <= 0 || math.IsNaN(forwardMS) || math.IsInf(forwardMS, 0) || math.IsNaN(samplerMS) || math.IsInf(samplerMS, 0) {
 		return fmt.Errorf("%w: num_seqs=%d graph_size=%d forward_ms=%v sampler_ms=%v", ErrV41DSparkVarlenInvalidRequest, numSeqs, graphSize, forwardMS, samplerMS)
@@ -235,9 +163,6 @@ func (p *V41DSparkVarlenPolicy) UpdateRuntime(numSeqs, graphSize int, forwardMS,
 	return nil
 }
 
-// Schedule assigns each request its verification length: one golden token plus
-// the draft positions the chosen total batch verifies. It returns one entry per
-// request in input order.
 func (p *V41DSparkVarlenPolicy) Schedule(reqs []V41DSparkVarlenRequest) ([]int, error) {
 	numSeqs := len(reqs)
 	totalDrafts := 0
@@ -245,8 +170,6 @@ func (p *V41DSparkVarlenPolicy) Schedule(reqs []V41DSparkVarlenRequest) ([]int, 
 		if err := v41DSparkValidateRequest(r); err != nil {
 			return nil, fmt.Errorf("request %d: %w", i, err)
 		}
-		// Every sequence also needs one golden token. Bound the combined
-		// count before addition, allocation, or an individual 1+DraftCount.
 		if r.DraftCount > int(^uint(0)>>1)-numSeqs-totalDrafts {
 			return nil, fmt.Errorf("request %d: %w: total verification tokens overflow int", i, ErrV41DSparkVarlenInvalidRequest)
 		}

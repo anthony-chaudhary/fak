@@ -13,19 +13,11 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// harness_prefix_normalize_test.go — parent and subagent requests from a third-party
-// harness must render to the SAME system+tools head so radix prefix-KV reuse fires.
-// The witnesses read the body the gateway actually forwards to an OpenAI-compatible
-// upstream (the strix serving shape: fak proxying to llama-server), for both the
-// Anthropic /v1/messages wire and the /v1/chat/completions wire.
-
 type forwardedChat struct {
 	Messages []capturedMessage `json:"messages"`
 	Tools    json.RawMessage   `json:"tools"`
 }
 
-// captureForwardedChats records every request body an OpenAI-compatible mock upstream
-// receives and answers each with a trivial no-tool completion.
 func captureForwardedChats(t *testing.T, got *[]forwardedChat) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -78,8 +70,6 @@ func postPrefixJSON(t *testing.T, url string, body any) {
 	}
 }
 
-// renderedHead is the forwarded request's system+tools section as one text: the
-// order a chat template lays it out (tools, then the standing system prompt).
 func renderedHead(fc forwardedChat) string {
 	var sys strings.Builder
 	for _, m := range fc.Messages {
@@ -92,7 +82,6 @@ func renderedHead(fc forwardedChat) string {
 	return string(fc.Tools) + "\n" + sys.String()
 }
 
-// renderedFull is renderedHead followed by the conversation turns.
 func renderedFull(fc forwardedChat) string {
 	var b strings.Builder
 	b.WriteString(renderedHead(fc))
@@ -105,9 +94,6 @@ func renderedFull(fc forwardedChat) string {
 	return b.String()
 }
 
-// assertSharedHead is the closed contract: the parent's and child's rendered text
-// agree through the end of the system+tools section, the heads are non-empty, tools
-// arrive sorted by name, and the billing header never reaches the upstream.
 func assertSharedHead(t *testing.T, got []forwardedChat, wantTools []string) {
 	t.Helper()
 	if len(got) != 2 {
@@ -145,8 +131,6 @@ func assertSharedHead(t *testing.T, got []forwardedChat, wantTools []string) {
 	}
 }
 
-// assertVolatileRelocated: the volatile date line left the system prompt but was not
-// dropped — it rides the first user turn.
 func assertVolatileRelocated(t *testing.T, fc forwardedChat, line string) {
 	t.Helper()
 	for _, m := range fc.Messages {
@@ -250,12 +234,10 @@ func TestNormalizeHarnessPrefixIdentityAndNoMutation(t *testing.T) {
 		}
 	}
 
-	// No user turn to carry it: volatile metadata stays put (never dropped).
 	lone := []agent.Message{{Role: agent.RoleSystem, Content: "Rules.\nToday's date: 2026-10-04"}}
 	if got, _ := normalizeHarnessPrefix(lone, nil); got[0].Content != lone[0].Content {
 		t.Fatalf("system without a user turn rewritten: %q", got[0].Content)
 	}
-	// Already-canonical input passes through unchanged.
 	plain := []agent.Message{{Role: agent.RoleSystem, Content: "Rules."}, {Role: agent.RoleUser, Content: "u"}}
 	if got, _ := normalizeHarnessPrefix(plain, nil); got[0].Content != plain[0].Content || got[1].Content != plain[1].Content {
 		t.Fatal("canonical transcript changed")
@@ -346,7 +328,6 @@ func TestHarnessPrefixMultiHarnessOpenCode(t *testing.T) {
 
 	assertSharedHead(t, got, []string{"bash", "mcp_search"})
 
-	// Stable <env> lines must remain inside the system head.
 	sysHead := got[0].Messages[0].Content
 	if !strings.Contains(sysHead, "<env>") || !strings.Contains(sysHead, "Platform: linux") || !strings.Contains(sysHead, "Is directory a git repo: yes") {
 		t.Fatalf("system head lost stable <env> wrapper/lines: %q", sysHead)
@@ -354,7 +335,6 @@ func TestHarnessPrefixMultiHarnessOpenCode(t *testing.T) {
 	if strings.Contains(sysHead, "<gitStatus>") || strings.Contains(sysHead, "ses_alpha111") {
 		t.Fatalf("system head retained volatile gitStatus or session token: %q", sysHead)
 	}
-	// Parameter keys inside forwarded tools must be canonically sorted.
 	if !strings.Contains(string(got[0].Tools), `"properties":{"limit":{"type":"integer"},"query":{"maxLength":`) {
 		t.Fatalf("forwarded tool parameters not canonically sorted: %s", got[0].Tools)
 	}
@@ -506,7 +486,6 @@ func TestHarnessPrefixMultiHarnessPiCursorBulleted(t *testing.T) {
 
 // fak-test:runtime fast est=10ms lane=default
 func TestVolatileExtractionSafetyInvariants(t *testing.T) {
-	// 1. Fenced code blocks must NOT have example timestamps/paths/tokens stripped.
 	fencedPrompt := "Standing instructions.\n" +
 		"```log\n" +
 		"2026-11-28T12:00:00Z INFO Working directory: /tmp/example-should-stay\n" +
@@ -524,7 +503,6 @@ func TestVolatileExtractionSafetyInvariants(t *testing.T) {
 		t.Fatalf("fenced code block was corrupted: %q", cleaned)
 	}
 
-	// 2. Empty <env></env> shell is dropped when all inner lines are volatile.
 	allVolatileEnv := "Rules.\n<env>\nWorking directory: /tmp/work\nToday's date: 2026-11-28\n</env>\nEnd."
 	cleanedEnv, extractedEnv := ExtractVolatileMetadata(allVolatileEnv)
 	if strings.Contains(cleanedEnv, "<env>") || strings.Contains(cleanedEnv, "</env>") {
@@ -534,7 +512,6 @@ func TestVolatileExtractionSafetyInvariants(t *testing.T) {
 		t.Fatalf("expected 2 extracted lines from <env>, got %v", extractedEnv)
 	}
 
-	// 3. canonicalizeJSONRaw: nil/empty preserved, non-JSON fallback, large ints preserved.
 	if got := canonicalizeJSONRaw(nil); got != nil {
 		t.Fatalf("nil raw changed to %q", got)
 	}

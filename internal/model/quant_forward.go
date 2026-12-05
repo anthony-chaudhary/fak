@@ -1,15 +1,5 @@
 package model
 
-// quant_forward.go — the quantized twins of tokenHidden (decode) and prefillBatched
-// (prefill). They are deliberate structural copies of the f32 originals in kv.go /
-// prefill_batch.go, differing in exactly one way: each weight matmul quantizes its
-// activation to Q8_0 and calls the int8 kernel (qMatRows for decode / qGemm8 for the
-// register-blocked prefill GEMM) against the prebuilt Q8_0 weight, instead of the f32 fdot
-// kernels. Everything else — RMSNorm, RoPE,
-// the GQA attention over the f32 KV cache, the residuals, the SwiGLU — is identical f32
-// math. Keeping them as separate functions (rather than branching inside the hot f32
-// loops) is what guarantees the proven f32 path is not perturbed by a single instruction.
-
 import (
 	"fmt"
 	"os"
@@ -19,13 +9,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// qprofOn enables coarse phase timing in prefillBatchedQ (FAK_QPROFILE=1), printed to
-// stderr per prefill — used to locate the prefill bottleneck (GEMM vs attention vs quant).
 var qprofOn = os.Getenv("FAK_QPROFILE") != ""
 
-// headQ applies the Q8_0-quantized LM head to a post-final-norm hidden vector. The head
-// (the 49,152×576 tied embedding, the single largest weight) is the biggest single
-// beneficiary of quantization on the decode path.
 func (s *Session) headQ(xf []float32) []float32 {
 	y, t := s.headLogitsBuf()
 	xq := s.quantizeVecQ8(xf)
@@ -37,10 +22,6 @@ func (s *Session) headQ(xf []float32) []float32 {
 	return y
 }
 
-// quantizeVecQ8 quantizes a decode/head-path activation through the session-owned scratch
-// buffer (s.qScratch) instead of allocating a fresh q8Vec per projection. It changes only
-// which buffer the quantizer writes into, never the quantized values, so it composes
-// cleanly with the config-driven blockStep path used by tokenHiddenQ below.
 func (s *Session) quantizeVecQ8(x []float32) q8Vec {
 	return quantizeVecQ8Into(&s.qScratch, x)
 }
@@ -56,10 +37,6 @@ type qDecodeBuf struct {
 	qsaBlockScores                                  []float32
 }
 
-// Reserve grows the KV cache plus quantized decode scratch for a known decode tail without
-// changing the current sequence. It is the session-level counterpart to KVCache.Reserve:
-// callers that know they will decode N more tokens can avoid both KV growth copies and
-// per-step scratch growth in the hot loop.
 func (s *Session) Reserve(extraPositions int) {
 	maxPositions := extraPositions
 	if s.Cache != nil {
@@ -176,8 +153,6 @@ func q8FastDecodeOK(cfg Config) bool {
 	return q8FastPreNormOK(cfg)
 }
 
-// HasVectorizedDeltaNet reports whether the vectorized Gated-DeltaNet operator kernel
-// is registered and available for accelerated decode execution.
 func HasVectorizedDeltaNet() bool {
 	if env := os.Getenv("FAK_VECTORIZED_DELTANET"); env == "0" || strings.EqualFold(env, "false") || strings.EqualFold(env, "no") || strings.EqualFold(env, "off") {
 		return false
@@ -185,20 +160,14 @@ func HasVectorizedDeltaNet() bool {
 	return compute.HasVectorizedDeltaNet()
 }
 
-// HasVectorizedDeltaNetFor reports both executable ISA support and kernel
-// coverage for a specific recurrent head geometry.
 func HasVectorizedDeltaNetFor(kHd, vHd int) bool {
 	return compute.HasVectorizedDeltaNetFor(kHd, vHd)
 }
 
-// HasTiledChannelTranspose reports whether the tiled memory channel transpose
-// kernel for DeltaNet linear attention conv concat is available.
 func HasTiledChannelTranspose() bool {
 	return compute.HasTiledChannelTranspose()
 }
 
-// HasQSASparseRowGather reports whether the true QSA sparse row gather
-// kernel for long-context attention decode is available.
 func HasQSASparseRowGather() bool {
 	return compute.HasQSASparseRowGather()
 }
@@ -218,30 +187,13 @@ func q8FastDecodeSessionOK(s *Session, cfg Config) bool {
 	return q8FastDecodeOK(cfg)
 }
 
-// qwen35DecodeCBTrace is the decode command-buffer trace opt-in. It is a
-// config-surface seam rather than an environment read: a diagnostic tracing posture
-// is behavior, not a credential, so it lives on the config surface
-// (internal/envconfiglint's CONFIG_NOT_ENV rule; the former
-// FAK_QWEN35_DECODE_CB_TRACE env read was relocated here). Default (false) keeps
-// the trace silent, so the default decode path is unchanged.
 var qwen35DecodeCBTrace bool
 
-// SetQwen35DecodeCBTrace declares whether the resident-Q4_K Qwen3.5 decode path
-// emits its per-token command-buffer trace. It is the config-surface replacement
-// for the retired FAK_QWEN35_DECODE_CB_TRACE env read.
 func SetQwen35DecodeCBTrace(on bool) { qwen35DecodeCBTrace = on }
 
 // qwen35DecodeCBTraceEnabled reports whether the decode command-buffer trace is on.
 func qwen35DecodeCBTraceEnabled() bool { return qwen35DecodeCBTrace }
 
-// tokenHiddenQ is the Q8_0 decode path. It is now a thin shell over the shared
-// single-position blockStep, selecting the Q8 kernel (q8Kernel): the block skeleton —
-// RMSNorm, RoPE+Kraw stash, GQA over the f32 KV cache, residuals, SwiGLU — is the
-// SAME code the f32 decode (tokenHidden) runs; only the weight matmuls are the int8
-// GEMV qMatRows against the prebuilt Q8_0 weights, with the activation quantized once
-// per (qkv / gate-up) group exactly as the prior hand-copy did. Appends this position's
-// (f32) K/V to the kernel-owned cache, so Evict/Clone and the KV semantics are unchanged;
-// returns the post-final-norm hidden (caller applies headQ).
 func (s *Session) tokenHiddenQ(id, pos int) (out []float32) {
 	s.qwen35Logits = nil
 	cbTrace := qwen35DecodeCBTraceEnabled()
@@ -257,23 +209,12 @@ func (s *Session) tokenHiddenQ(id, pos int) (out []float32) {
 				pos, s.MetalCommandBuffers(), s.MetalGraphCommandBuffers(), s.MetalDispatchCommandBuffers())
 		}
 	}()
-	// Fail closed BY NAME for a per-layer-head_dim arch (gemma4) whose q_norm/k_norm the
-	// generic block path's scalar-HeadDim qk-norm band cannot express — instead of the
-	// cryptic deep panic in applyQKNormCfg on the first token (issue #4274).
 	s.requireResidentQuantForwardSupported()
 	m, cfg := s.M, s.M.Cfg
 	H, hd := cfg.HiddenSize, cfg.HeadDim
 	nH, nKV := cfg.NumHeads, cfg.NumKVHeads
 	grp := cfg.GroupSize()
 	eps := float32(cfg.RMSNormEps)
-	// Arm the FAK_HIDDEN_TAP decode-time hidden dump for THIS forward when it is the
-	// tapped position — exactly as the f32 tokenHidden does. This is the real failing
-	// path (the 27B GGUF runs s.Quant): the token-3 drift and #4273 long-context collapse
-	// both live here, so without arming the tap the "decisive next witness" capture
-	// (FAK_HIDDEN_TAP=… fak run --model qwen3.6-27b-q4_k_m.gguf) would dump nothing —
-	// blockStep's dumpLayer / linearAttnStep's dumpOp are all gated on s.tapActive, and no
-	// meta.json would be written for the probe to load. The per-op GDN taps ride the shared
-	// blockStep→linearAttnStep path (the slow, resident-Q4_K/Q8 branch the hybrid always takes).
 	tap := s.activeTap()
 	if tap != nil && !tap.wants(pos) {
 		tap = nil
@@ -282,11 +223,6 @@ func (s *Session) tokenHiddenQ(id, pos int) (out []float32) {
 	s.tapActive = tap
 	defer func() { s.tapActive = prevTap }()
 	if cfg.IsHybrid() || cfg.IsQwen35Hybrid() || !q8FastDecodeSessionOK(s, cfg) {
-		// Whole-token one-command-buffer decode (W1 keystone): once the resident GDN
-		// owners are promoted, the exact Qwen3.8 hybrid can encode all 64 layers —
-		// GDN recurrence, full-attention SDPA, every MLP, and the final norm — into a
-		// single Metal command buffer, replacing ~225 per-GEMV submit/sync round trips
-		// per token. Declines fail open to the historical blockStep path below.
 		if cfg.IsQwen35Hybrid() {
 			if hidden, ok, err := s.tryQwen35MetalDecodeWholeToken(id); ok {
 				if err != nil {
@@ -322,12 +258,6 @@ func (s *Session) tokenHiddenQ(id, pos int) (out []float32) {
 			tap.writeMeta(cfg, H, pos)
 		}
 		s.rememberTargetHidden(pos, id, x)
-		// finalNorm, not rmsnormCfg. This branch is entered precisely BECAUSE
-		// q8FastDecodeSessionOK said no, and q8FastPreNormOK (line 145) refuses every
-		// cfg.LayerNorm config — so a biased-LayerNorm family (StableLM, GPT-NeoX, Falcon,
-		// biased Cohere) decodes here by construction, and rmsnormCfg's hard-coded nil bias
-		// threw its learned model.norm.bias away after blockStep had applied every per-layer
-		// norm bias correctly.
 		out = m.finalNorm(x)
 		aborted = false
 		return out
@@ -361,12 +291,6 @@ func (s *Session) tokenHiddenQ(id, pos int) (out []float32) {
 
 	for l := 0; l < cfg.NumLayers; l++ {
 		ql := m.q8Layer(l)
-		// Phase brackets (q8_*) are opt-in coarse timing: phaseStart returns the zero Time
-		// when no PhaseProfiler is attached and phaseEnd no-ops on it, so the proven decode
-		// path pays only a nil-pointer check per phase when profiling is off, and not a single
-		// instruction touches x/q/kk/etc — the Q8 decode numerics are byte-for-byte unchanged.
-		// When ON, they split this fast path into the breakdown the decode-gap roofline needs
-		// (qkv/attn/o/mlp), which tokenHiddenQ previously left entirely unattributed.
 		tNorm := s.phaseStart()
 		xnF := grow(db.Xn, H)
 		db.Xn = xnF
@@ -380,10 +304,6 @@ func (s *Session) tokenHiddenQ(id, pos int) (out []float32) {
 		vv := grow(db.V, w)
 		db.V = vv
 		tQKV := s.phaseStart()
-		// Grouped GEMV: q/k/v share xn under ONE parFor (k/v's 256 rows fold into q's sweep
-		// instead of two poorly-parallelized tiny dispatches). Bit-identical to the three separate
-		// qMatRowsInto calls (TestQMatRowsIntoManyMatchesSeparate). xn (== s.qScratch) is fully
-		// consumed here before the o_proj quantize below overwrites it.
 		qMatRowsIntoMany(xn, qMatTarget{ql.qProj, q}, qMatTarget{ql.kProj, kk}, qMatTarget{ql.vProj, vv})
 		s.phaseEnd("q8_qkv_proj", tQKV)
 		tRoPE := s.phaseStart()
@@ -406,8 +326,6 @@ func (s *Session) tokenHiddenQ(id, pos int) (out []float32) {
 		} else if currentWorkerCount() <= 1 {
 			db.scores = attnDecodeOne(attnOut, q, s.Cache, l, nH, hd, w, grp, scale, fdot, scoreDot3, db.scores)
 		} else if q8PackedDecodeExperimental && s.Cache.quantized() && s.q8PackedBoundaryEligible(l, pos) {
-			// False is read-only admission decline. Once work starts, faults
-			// propagate through the Session operation; never recover and replay.
 			var handled bool
 			db.scores, handled = attnDecodeQ8Packed(attnOut, q, s.Cache, l, nH, hd, w, grp, cfg.windowForLayer(l), scale, db.scores, s.M.attnObs)
 			if !handled {
@@ -457,9 +375,6 @@ func (s *Session) tokenHiddenQ(id, pos int) (out []float32) {
 			x[i] += down[i]
 		}
 		s.phaseEnd("q8_mlp", tMLP)
-		// The optimized resident-Q8 loop bypasses blockStep, so carry the same
-		// default-off bidirectional residual hook explicitly at its layer boundary.
-		// This is outside every timed phase and costs only a nil branch when unarmed.
 		if tap != nil {
 			tap.applySteer(l, pos, x)
 			tap.dumpLayer(l, layerKindLabel(cfg, l), x)
@@ -509,12 +424,6 @@ func attnDecodeOne(attnOut, Q []float32, cache *KVCache, layer, nH, hd, w, grp i
 	return scoreScratch
 }
 
-// attnDecodeQSA executes true QSA sparse row gather attention (Issue #465) for one decode position:
-//  1. Validates dynamic gating threshold (N_kv >= 16,384 tokens).
-//  2. Scores attention blocks on-device without CPU round-trips.
-//  3. Uses native HIP radix top-k selection (2,048 top-k tokens + 256 local tail tokens).
-//  4. Gathers selected rows into contiguous scratch memory (4.72 MB, 100% resident in Strix Halo 32 MB Infinity Cache).
-//  5. Evaluates attention strictly over the gathered rows, eliminating dense masking overhead.
 func (s *Session) attnDecodeQSA(
 	attnOut, Q []float32,
 	cache *KVCache,
@@ -525,9 +434,6 @@ func (s *Session) attnDecodeQSA(
 	scoreDot3 func(a, b, c, x []float32) (float32, float32, float32),
 ) [][]float32 {
 	if cache.quantized() {
-		// QSA's block scoring/gather reads packed-or-f32 rows through packedHead; a
-		// q8 cache dequantizes on attend instead, so skip the sparse path and take the
-		// dense decode over the dequantized layer. Partial fidelity, full correctness.
 		return attnDecodeOne(attnOut, Q, cache, layer, nH, hd, w, grp, scale, scoreDot, scoreDot3, db.scores)
 	}
 	Kl, Vl := cache.attentionRows(layer)
@@ -606,36 +512,20 @@ func (s *Session) attnDecodeQSA(
 	return db.scores
 }
 
-// tokenHiddenQKernel is the matKernel tokenHiddenQ hands blockStep on its non-fast path.
-// The batched resident-quant prefill lanes run an admitted MoE arch's per-row FFN on this
-// same kernel (prefillRowFFN), so the routed FFN arithmetic cannot drift from the token loop.
 func (s *Session) tokenHiddenQKernel() matKernel {
 	m := s.M
 	if s.Q4 && m.q4w != nil {
-		// Resident int4 decode: the Qwen3.6 hybrid (and every non-fast-PreNorm arch)
-		// runs the shared blockStep skeleton; swapping the kernel to int4 streams ~1.8×
-		// fewer weight bytes/token than Q8, raising the decode ceiling. The block
-		// orchestration (RMSNorm, RoPE, GQA, GDN recurrent scan, SwiGLU) is unchanged.
 		return sessionQ4Kernel{s}
 	}
 	if s.Q4K && (m.q4kw != nil || len(m.kqw) > 0 || len(m.q2w) > 0) {
-		// Resident raw Q4_K decode (plan P1): same blockStep skeleton, but the q4_k_m
-		// matmul majority streams at 0.5625 B/weight (raw GGUF bytes, no round-trip) and
-		// the Q6_K minority (attn_qkv/ffn_down) falls back to the Q8 GEMV inside the kernel.
 		return sessionQ4KKernel{s}
 	}
 	if m.Cfg.IsMoE() {
-		// MoE routing reuses the original prepared router/expert operand after nested
-		// down-projection prep calls, so keep the allocation-safe kernel for that path.
 		return q8Kernel{m}
 	}
 	return sessionQ8Kernel{s}
 }
 
-// q8AttnProj returns layer l's Q8 attention projections. Dense arches read the prebuilt
-// q8layers cache; an MoE model has no dense mlp.* tensors, so initQ8CacheIfComplete never
-// builds that cache and the projections come from m.q8 by name, the same lookup the token
-// loop's q8Kernel.mul performs.
 func (m *Model) q8AttnProj(l int) (q, k, v, o *q8Tensor) {
 	if l >= 0 && l < len(m.q8layers) {
 		ql := &m.q8layers[l]
@@ -645,13 +535,8 @@ func (m *Model) q8AttnProj(l int) (q, k, v, o *q8Tensor) {
 		m.q8(layerName(l, "self_attn.v_proj.weight")), m.q8(layerName(l, "self_attn.o_proj.weight"))
 }
 
-// q8PrefillOProjDstObserver is an optional test hook called before self_attn.o_proj
-// GEMM in prefillBatchedQ, allowing unit tests to witness destination buffer reuse.
 var q8PrefillOProjDstObserver func(layer int, dst []float32)
 
-// prefillBatchedQ is the Q8_0 prefill path: the structural twin of prefillBatched, with
-// the projections run as quantized batched GEMMs (each weight row reused across all P
-// pre-quantized activation rows). Fills the same f32 KV cache the f32 path builds.
 func (s *Session) prefillBatchedQ(ids []int) []float32 {
 	dispatchWorkers := currentWorkerCount()
 	m, cfg := s.M, s.M.Cfg
@@ -665,9 +550,6 @@ func (s *Session) prefillBatchedQ(ids []int) []float32 {
 	P := len(ids)
 	base := s.Cache.Len()
 
-	// legacy reconstructs the pre-optimization prefill (legacy per-element GEMM + serial
-	// SwiGLU + naive single-accumulator attention dot) so FAK_QGEMM=legacy gives a clean
-	// same-environment before/after A/B of the whole prefill, not just the GEMM kernel.
 	legacy := qgemmMode == qgemmModeLegacy
 	scoreDot := fdot
 	if legacy {
@@ -692,9 +574,6 @@ func (s *Session) prefillBatchedQ(ids []int) []float32 {
 		qGemm8Into(qt, qp, dst)
 		toc(&tGemm, t)
 	}
-	// One reused scratch panel for all 4×NumLayers activation quantizations: each panel is
-	// fully consumed before the next is built (q/k/v → o → gate/up → down), so a single
-	// buffer is safe and avoids ~120 large allocations per prefill.
 	scratch := &q8Panel{}
 	qz := func(X []float32, P, width int) *q8Panel {
 		t := tic()
@@ -725,16 +604,9 @@ func (s *Session) prefillBatchedQ(ids []int) []float32 {
 		cosP[t], sinP[t] = ropeRow(cfg, base+t)
 	}
 
-	// Normalization consumers finish synchronously before the next norm stage.
-	// Every row is overwritten, so one request-local panel serves both stages.
 	normPanel := make([]float32, P*H)
 	// Attention and projection consumers finish before the next layer reuses this panel.
 	attnOut := make([]float32, P*nH*hd)
-	// GEMM fully overwrites these separate panels; all consumers finish before reuse.
-	// prefillBatchedMoEOK admits MoE here: its attention is batched like the dense arch,
-	// while each row's routed FFN runs through prefillRowFFN on q8Kernel, the kernel
-	// tokenHiddenQ hands blockStep for MoE. MoE has no dense mlp.* tensors, so it has no
-	// q8layers cache and no dense G/U/Down panels.
 	moe := cfg.IsMoE()
 	I := cfg.IntermediateSize
 	var G, U, Down []float32
@@ -753,9 +625,6 @@ func (s *Session) prefillBatchedQ(ids []int) []float32 {
 		lp := func(str string) string { return layerName(l, str) }
 		qProj, kProj, vProj, oProj := m.q8AttnProj(l)
 
-		// q8PrefillNeedsTokenLoop (kv.go:825) has no LayerNorm term, so a quantized PreNorm
-		// LayerNorm family prefills HERE while decoding through the bias-aware blockStep. The
-		// learned input_layernorm.bias must therefore ride along; rmsnormCfg hard-passes nil.
 		Xn := normPanel
 		parFor(P, dispatchWorkers, func(lo, hi int) {
 			wIn := m.tensor(lp("input_layernorm.weight"))
@@ -765,8 +634,6 @@ func (s *Session) prefillBatchedQ(ids []int) []float32 {
 				case cfg.NormGain1p || cfg.LayerNorm:
 					copy(Xn[t*H:(t+1)*H], normCfg(X[t*H:(t+1)*H], wIn, bIn, eps, cfg))
 				case moe:
-					// The MoE token loop is blockStep (serial normCfg), not the fdot fast
-					// decode the dense lane matches, so take its serial reduction here.
 					prefillNormIntoDisjoint(Xn[t*H:(t+1)*H], X[t*H:(t+1)*H], wIn, bIn, eps, cfg)
 				default:
 					rmsnormInto(Xn[t*H:(t+1)*H], X[t*H:(t+1)*H], wIn, eps)
@@ -775,8 +642,6 @@ func (s *Session) prefillBatchedQ(ids []int) []float32 {
 		})
 		Xnq := qz(Xn, P, H)
 
-		// Eligible CPU groups share one worker launch; the existing dispatcher
-		// retains per-weight fallback for every other tier, mode and panel size.
 		tGroup := tic()
 		qGemm8IntoMany(Xnq, qgemm8Target{qt: qProj, Y: Q},
 			qgemm8Target{qt: kProj, Y: K}, qgemm8Target{qt: vProj, Y: V})
@@ -786,9 +651,6 @@ func (s *Session) prefillBatchedQ(ids []int) []float32 {
 			m.applyLayerQKNorm(l, Q[t*nH*hd:(t+1)*nH*hd], K[t*w:(t+1)*w])
 		}
 
-		// Stash raw (pre-RoPE, post-qk-norm) K straight into the cache, THEN RoPE K in place — this is the
-		// same bytes the old `Kraw := append(nil, K...)` temp captured, without the extra
-		// 196KB alloc+copy per layer (~5.9MB/prefill of GC churn the "rest" phase paid for).
 		s.Cache.Kraw[l] = append(s.Cache.Kraw[l], K...)
 		parFor(P, dispatchWorkers, func(lo, hi int) {
 			for t := lo; t < hi; t++ {
@@ -877,15 +739,10 @@ func (s *Session) prefillBatchedQ(ids []int) []float32 {
 			P, ms(total), ms(tGemm), ms(tAttn), ms(tQuant), ms(rest))
 	}
 	last := X[(P-1)*H : P*H]
-	// finalNorm, not a hand-rolled normCfg: it is the ONE place the final-norm weight, its
-	// optional bias, and eps are bound together, so this lane cannot drift from the per-token
-	// path again the way the hard-coded nil bias here did.
 	return m.finalNorm(last)
 }
 
 const (
-	// DefaultMALLCapacityBlocks is the exact number of 256 KiB sequence blocks that fit in 32MB MALL cache:
-	// 32MB / 256 KiB = 128 blocks = 8,192 tokens.
 	DefaultMALLCapacityBlocks = 128
 
 	// DefaultBlockTokens is the standard sequence block token count (64 tokens).
@@ -906,8 +763,6 @@ type CachePolicyHint struct {
 }
 
 var (
-	// CacheHintTemporal directs CUs to fetch tokens with temporal caching (SLC=0, GLC=0, NT=0),
-	// pinning hot KV blocks and tree masks in the 32MB MALL cache.
 	CacheHintTemporal = CachePolicyHint{
 		SLC:        0,
 		GLC:        0,
@@ -918,8 +773,6 @@ var (
 		PolicyName: "TEMPORAL_PINNED",
 	}
 
-	// CacheHintStreamingBypass directs CUs to use non-temporal streaming bypass (NT=1, SLC=1),
-	// bypassing MALL to prevent cache pollution from divergent tokens or model weight streaming.
 	CacheHintStreamingBypass = CachePolicyHint{
 		SLC:        1,
 		GLC:        0,
@@ -931,9 +784,6 @@ var (
 	}
 )
 
-// ClassifyKVBlockCacheHint assigns the RDNA 3.5 cache allocation directive for a KV cache block:
-//   - Blocks 0..127 (< DefaultMALLCapacityBlocks): CacheHintTemporal (MALL-pinned).
-//   - Blocks >= 128: CacheHintStreamingBypass (streamed from DRAM).
 func ClassifyKVBlockCacheHint(blockID ...int) CachePolicyHint {
 	bID := 0
 	tokens := DefaultBlockTokens
@@ -958,8 +808,6 @@ func ClassifyKVBlockCacheHint(blockID ...int) CachePolicyHint {
 	return hint
 }
 
-// ClassifyTreeMaskCacheHint returns the RDNA 3.5 cache allocation directive for candidate tree
-// attention masks, tagging them for temporal pinning in MALL (SLC=0, GLC=0, NT=0).
 func ClassifyTreeMaskCacheHint(numNodes ...int) CachePolicyHint {
 	n := 0
 	if len(numNodes) > 0 {
@@ -974,35 +822,22 @@ func ClassifyTreeMaskCacheHint(numNodes ...int) CachePolicyHint {
 	return hint
 }
 
-// ClassifyWeightTensorCacheHint returns the non-temporal streaming bypass policy (NT=1, SLC=1)
-// for streaming model weights to avoid polluting the pinned KV cache in MALL.
 func ClassifyWeightTensorCacheHint(tensorName ...string) CachePolicyHint {
 	return CacheHintStreamingBypass
 }
 
-// AttachWeightCacheHint returns the streaming weight bypass policy hint (NT=1, SLC=1)
-// to attach to weight tensor memory loads during speculative verification.
 func (s *Session) AttachWeightCacheHint(tensorName ...string) CachePolicyHint {
 	return ClassifyWeightTensorCacheHint(tensorName...)
 }
 
-// AttachTreeMaskCacheHint returns the temporal pinned cache policy hint (SLC=0, GLC=0, NT=0)
-// to attach to candidate tree attention mask memory loads.
 func (s *Session) AttachTreeMaskCacheHint(numNodes ...int) CachePolicyHint {
 	return ClassifyTreeMaskCacheHint(numNodes...)
 }
 
-// AttachKVCacheHint returns the cache policy hint (temporal pinned for root context blocks < 128,
-// streaming bypass beyond) to attach to KV cache block loads.
 func (s *Session) AttachKVCacheHint(blockID ...int) CachePolicyHint {
 	return ClassifyKVBlockCacheHint(blockID...)
 }
 
-// q8PackedBoundaryEligible is read-only admission at tokenHiddenQ's attention
-// seam. The Session operation already owns cache geometry through worker join.
-// Current layer K/V has been appended, but appendPosition commits the new logical
-// position only after every layer, hence rows == len(pos)+1 here. This scan is an
-// explicit opt-in cost and is not paid by the default-off or F32 hot paths.
 func (s *Session) q8PackedBoundaryEligible(layer, position int) bool {
 	if s == nil || s.M == nil || s.Cache == nil || !s.Quant || s.Backend != nil ||
 		s.Metal || s.MetalQ4K || s.Q4 || s.Q4K || s.F16 || s.GPTQ ||

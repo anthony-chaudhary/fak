@@ -6,7 +6,6 @@ import "testing"
 func TestKQuantResidentBytesUsesLazyDescriptor(t *testing.T) {
 	t.Parallel()
 	const payloadBytes = 2 * q6kBlockBytes
-	// Header-only accounting must work before any checkpoint reader or raw payload is needed.
 	qt := &kQuantTensor{
 		out: 2, in: qkK, nblk: 1, kind: kindQ6K,
 		lazy: &LazyQ4KRange{Bytes: payloadBytes},
@@ -18,7 +17,6 @@ func TestKQuantResidentBytesUsesLazyDescriptor(t *testing.T) {
 		t.Fatal("device-byte accounting materialized the lazy host payload")
 	}
 
-	// Both activated-set and next-layer hints must decline the raw-only builder.
 	w := expertWeight{name: "model.layers.0.mlp.experts.0.gate_proj.weight", kq: qt}
 	key, mk, dtype, residentBytes, ok := w.ringStaging()
 	if ok || key != "" || mk != nil || dtype != 0 || residentBytes != 0 {

@@ -14,8 +14,6 @@ type ClientMarkerSpec struct {
 	End   string
 }
 
-// ParseClientMarkerSpecs parses comma- or semicolon-separated marker specs.
-// A spec of the form "START...END" defines a bounded span; any other non-empty token is a literal marker.
 func ParseClientMarkerSpecs(raw string) ([]ClientMarkerSpec, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {

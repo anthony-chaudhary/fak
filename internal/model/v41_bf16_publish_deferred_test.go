@@ -10,12 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41DeferredLedger adds the deferred-status publication to a cpu-ref
-// publication recorder. It rounds with the same integer RNE oracle and
-// attributes the same lowest-index verdict the synchronous recorders return,
-// so a session through it witnesses wiring, read order and ownership only,
-// never a physical command. A nil ledger declines, which keeps every existing
-// recorder on its synchronous status readback.
 type v41DeferredLedger struct {
 	owner             func() compute.Backend
 	deferredPublishes int
@@ -57,8 +51,6 @@ func (l *v41DeferredLedger) V41BF16PublishDeferred(x compute.Tensor, site uint32
 		verdict = l.deferredFault
 	}
 	if verdict != nil {
-		// The kernel still wrote a row; poison it so a row used past its
-		// verdict cannot pass for a published one.
 		for i := range values {
 			values[i] = 7
 		}
@@ -71,8 +63,6 @@ func (l *v41DeferredLedger) V41BF16PublishDeferred(x compute.Tensor, site uint32
 
 func (l *v41DeferredLedger) V41ReadDeferred(statuses []compute.V41DeferredStatus, rows []compute.Tensor) ([]error, [][]float32, error) {
 	l.deferredFences++
-	// The backend consumes status storage even when transport fails; row
-	// tensors remain owned by the caller.
 	defer func() {
 		for _, st := range statuses {
 			if _, ok := l.deferredPending[st.Record.Buf()]; ok {
@@ -107,8 +97,6 @@ func newV41DeferredPublishRecorder() *v41BF16PublishRecorder {
 	return b
 }
 
-// Count actual releases of just the publication's input, output and status,
-// independently of the ledger's pending-verdict bookkeeping.
 type v41DeferredOwnershipRecorder struct {
 	*v41BF16PublishRecorder
 	frees map[compute.Buffer]int
@@ -147,8 +135,6 @@ func v41DeferredBitsEqual(t *testing.T, label string, got, want []float32) {
 	}
 }
 
-// v41DeferredPublishSites is every ordinary model boundary plus the two final
-// norm sites, in a stable order.
 func v41DeferredPublishSites(layers int) []struct {
 	layer int
 	name  string
@@ -171,10 +157,6 @@ func v41DeferredPublishSites(layers int) []struct {
 	return sites
 }
 
-// Every ordinary site publishes the same bits through the deferred status as
-// through the synchronous one, on the host and resident paths alike, with one
-// fence per publication and no synchronous status readback; "0" in the A/B
-// switch restores the synchronous form.
 // fak-test:justify why=contract when=changed:internal/model/v41_bf16_publish*
 // fak-test:runtime fast est=300ms lane=default
 func TestV41BF16PublishDeferredMatchesSynchronous(t *testing.T) {
@@ -254,10 +236,6 @@ func TestV41BF16PublishDeferredMatchesSynchronous(t *testing.T) {
 	}
 }
 
-// A nonfinite word at k (with a later overflow) fails closed on the deferred
-// read exactly as on the synchronous one: the same typed boundary, layer, site,
-// stage and lowest index, no row, a retired session, a consumed status record
-// and no replay.
 // fak-test:justify why=contract when=changed:internal/model/v41_bf16_publish*
 // fak-test:runtime fast est=200ms lane=default
 func TestV41BF16PublishDeferredFaultAttribution(t *testing.T) {
@@ -305,8 +283,6 @@ func TestV41BF16PublishDeferredFaultAttribution(t *testing.T) {
 	}
 }
 
-// A transport failure leaves the verdict unknown, publishes no row and
-// releases each seam-owned allocation before retiring without replay.
 // fak-test:justify why=contract when=changed:internal/model/v41_bf16_publish*
 // fak-test:runtime fast est=100ms lane=default
 func TestV41BF16PublishDeferredReadFailure(t *testing.T) {
@@ -353,9 +329,6 @@ func TestV41BF16PublishDeferredReadFailure(t *testing.T) {
 	}
 }
 
-// The three resident callers fold the status into their own row read: the
-// same rows as the synchronous status, one fence per publication, and an
-// injected verdict fails with the caller's own typed identity and stage.
 // fak-test:justify why=contract when=changed:internal/model/v41_bf16_publish*
 // fak-test:runtime fast est=500ms lane=default
 func TestV41ResidentBF16DeferredCallers(t *testing.T) {
@@ -473,7 +446,6 @@ func TestV41ResidentBF16DeferredCallers(t *testing.T) {
 				b.v41BF16PublishRecorder.faultAt, b.v41BF16PublishRecorder.fault = faultAt, numeric
 			}
 			s := v41DenseTestSession(t, m, b)
-			// The seam takes the projection after its own publication.
 			widened := make([]float32, len(row))
 			for i, v := range row {
 				widened[i] = v41RoundBF16(v)
@@ -509,9 +481,6 @@ func TestV41ResidentBF16DeferredCallers(t *testing.T) {
 	})
 }
 
-// A full-profile session through the deferred status keeps the synchronous
-// session's logits bit for bit, publishes the same ordinary sites, and reads
-// none of their status records on its own; the switch restores the old route.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=5s lane=default
 func TestV41BF16PublishDeferredSession(t *testing.T) {

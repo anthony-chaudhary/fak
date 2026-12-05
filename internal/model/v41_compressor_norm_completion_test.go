@@ -75,8 +75,6 @@ func (b *compressorNormCompletionBackend) Free(x compute.Tensor) {
 	}
 }
 
-// The actual pool must not report a completed nil row after its selected
-// normalization unwinds. This is a pool-completion witness, not a full forward.
 // fak-test:runtime fast est=500ms lane=default
 func TestV41CompressorNormCompletion(t *testing.T) {
 	v41SelectedRetirementCPU(t)

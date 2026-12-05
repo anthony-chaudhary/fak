@@ -10,12 +10,6 @@ import (
 )
 
 func TestHTTPTransactionCassetteWitness(t *testing.T) {
-	// First witness requirements (#9910):
-	// 1. Capture one full HTTP streaming request (method, path, headers, body).
-	// 2. Stream response chunks with observed relative timings.
-	// 3. Replay byte-for-byte through ResponseWriter.
-	// 4. Effects explicitly disabled during replay.
-	// 5. Timing explicitly classified as "observed".
 
 	traceID := "trace-cassette-test-12345"
 	reqBody := `{"model":"qwen3.8","messages":[{"role":"user","content":"Hello cassette"}],"stream":true}`
@@ -39,7 +33,6 @@ func TestHTTPTransactionCassetteWitness(t *testing.T) {
 		2 * time.Millisecond,
 	}
 
-	// 1 & 2. Record full HTTP transaction cassette
 	cassette, err := RecordStreamingHTTPTransaction(
 		traceID,
 		httpReq,
@@ -53,7 +46,6 @@ func TestHTTPTransactionCassetteWitness(t *testing.T) {
 		t.Fatalf("RecordStreamingHTTPTransaction failed: %v", err)
 	}
 
-	// 4 & 5. Verify cassette metadata
 	if !cassette.EffectsDisabled {
 		t.Fatal("expected EffectsDisabled = true")
 	}
@@ -67,7 +59,6 @@ func TestHTTPTransactionCassetteWitness(t *testing.T) {
 		t.Fatalf("expected 3 recorded chunks, got %d", len(cassette.ResponseChunks))
 	}
 
-	// Round-trip serialize / deserialize verification
 	serialized, err := cassette.Serialize()
 	if err != nil {
 		t.Fatalf("Serialize failed: %v", err)
@@ -80,13 +71,11 @@ func TestHTTPTransactionCassetteWitness(t *testing.T) {
 		t.Fatalf("deserialization mismatch: %+v", deserialized)
 	}
 
-	// 3. Replay byte-for-byte into ResponseWriter
 	rec := httptest.NewRecorder()
 	if err := ReplayHTTPCassette(rec, deserialized); err != nil {
 		t.Fatalf("ReplayHTTPCassette failed: %v", err)
 	}
 
-	// Verify headers in replayed response
 	if rec.Header().Get("X-Fak-Cassette-Replay") != "true" {
 		t.Fatal("expected X-Fak-Cassette-Replay header")
 	}
@@ -100,7 +89,6 @@ func TestHTTPTransactionCassetteWitness(t *testing.T) {
 		t.Fatalf("expected Content-Type text/event-stream, got %s", rec.Header().Get("Content-Type"))
 	}
 
-	// Verify exact byte-for-byte replayed payload
 	var wantPayload bytes.Buffer
 	for _, c := range streamChunks {
 		wantPayload.WriteString(c)

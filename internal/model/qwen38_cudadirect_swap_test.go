@@ -28,7 +28,6 @@ func TestQwen38CUDADirectSwapRoundTrip(t *testing.T) {
 		t.Fatalf("NewQwen38CUDADirectSwapper failed: %v", err)
 	}
 
-	// 4 KV pages, 1024 bytes each, with distinct byte patterns
 	kvPages := make([][]byte, 4)
 	for i := range kvPages {
 		kvPages[i] = make([]byte, 1024)
@@ -112,7 +111,6 @@ func TestQwen38CUDADirectZeroCopyAssertion(t *testing.T) {
 		t.Fatalf("SwapOut failed: %v", err)
 	}
 
-	// Zero-copy assertion: StagingCopyCount must strictly be 0
 	if staging := desc.StagingCopyCount(); staging != 0 {
 		t.Fatalf("StagingCopyCount assertion violated: got %d, want 0", staging)
 	}
@@ -135,7 +133,6 @@ func TestQwen38CUDADirectZeroCopyAssertion(t *testing.T) {
 }
 
 func TestQwen38ContextRestoration32K(t *testing.T) {
-	// 32K context with 16 tokens/block = 2048 blocks
 	tokenCount := 32768
 	blockTokens := 16
 	numBlocks := tokenCount / blockTokens // 2048
@@ -203,10 +200,8 @@ func TestQwen38FlashNextMoESlotStreaming(t *testing.T) {
 	}
 
 	swapper := coord.Swapper()
-	// Configure with 8 slots for testing cache hits and evictions
 	swapper.ConfigureMoESlots(8, 1024*1024)
 
-	// Stream first batch of 4 experts
 	layer0 := 0
 	expertsBatch1 := []int{2, 5, 8, 11}
 	if err := coord.StreamMoEExperts(layer0, expertsBatch1); err != nil {
@@ -224,7 +219,6 @@ func TestQwen38FlashNextMoESlotStreaming(t *testing.T) {
 		t.Errorf("expected 0 cache hits on initial stream, got %d", stats1.ExpertCacheHits)
 	}
 
-	// Stream again with same experts (should be all cache hits)
 	if err := coord.StreamMoEExperts(layer0, expertsBatch1); err != nil {
 		t.Fatalf("StreamMoEExperts batch 1 repeat failed: %v", err)
 	}
@@ -237,7 +231,6 @@ func TestQwen38FlashNextMoESlotStreaming(t *testing.T) {
 		t.Errorf("expert prefetches should still be 4, got %d", stats2.ExpertPrefetches)
 	}
 
-	// Stream mixed batch: 2 hits (2, 5) and 2 new (14, 17)
 	mixedBatch := []int{2, 5, 14, 17}
 	if err := coord.StreamMoEExperts(layer0, mixedBatch); err != nil {
 		t.Fatalf("StreamMoEExperts mixed batch failed: %v", err)
@@ -251,7 +244,6 @@ func TestQwen38FlashNextMoESlotStreaming(t *testing.T) {
 		t.Errorf("expected 6 cumulative prefetches, got %d", stats3.ExpertPrefetches)
 	}
 
-	// Stream more experts to trigger slot eviction across the 8 capacity slots
 	evictionBatch := []int{20, 21, 22, 23, 24, 25}
 	if err := coord.StreamMoEExperts(layer0, evictionBatch); err != nil {
 		t.Fatalf("StreamMoEExperts eviction batch failed: %v", err)
@@ -274,37 +266,30 @@ func TestQwen38UVAEmbeddingOffload(t *testing.T) {
 		t.Fatalf("expected non-nil VocabParallelEmbedding")
 	}
 
-	// 1. Verify embedding resides in Tier 1 Host DRAM
 	if emb.Tier != compute.Tier1HostDRAM {
 		t.Errorf("expected Tier1HostDRAM (%v), got %v", compute.Tier1HostDRAM, emb.Tier)
 	}
 
-	// 2. Verify HostPinned flag is set for UVA direct GPU addressing
 	if !emb.HostPinned {
 		t.Errorf("expected HostPinned=true for UVA access")
 	}
 
-	// 3. Verify size is 2.37 GB nominal BF16 (152064 * 8192 * 2 = 2,491,482,112 bytes)
 	expectedSize := uint64(152064) * 8192 * 2
 	if emb.SizeBytes != expectedSize {
 		t.Errorf("embedding SizeBytes mismatch: got %d, want %d", emb.SizeBytes, expectedSize)
 	}
 
-	// 4. Verify VRAM (Tier 0) usage does not consume memory for the embedding table
 	vram := coord.VRAMUsageBytes()
 	host := coord.HostRAMUsageBytes()
 
-	// Pinned weights (~15GB) are in VRAM
 	if vram < 15*1024*1024*1024 {
 		t.Errorf("expected VRAM usage >= 15GB for weights, got %d", vram)
 	}
 
-	// Host RAM contains the 2.37GB embedding table
 	if host < emb.SizeBytes {
 		t.Errorf("expected Host RAM usage >= embedding size (%d), got %d", emb.SizeBytes, host)
 	}
 
-	// 5. Test UVA host gather / lookup operations
 	testTokenID := 42
 	testVector := make([]float32, emb.HiddenDim)
 	for i := range testVector {
@@ -327,7 +312,6 @@ func TestQwen38UVAEmbeddingOffload(t *testing.T) {
 		}
 	}
 
-	// 6. Test invalid token ID boundary check
 	if _, err := emb.Lookup([]int{-1}); err == nil {
 		t.Errorf("expected error for negative token ID, got nil")
 	}
@@ -364,39 +348,32 @@ func TestQwen38CUDADirectErrors(t *testing.T) {
 		t.Fatalf("NewQwen38CUDADirectSwapper failed: %v", err)
 	}
 
-	// Empty session
 	if _, err := swapper.SwapOut("", 16, nil, nil, nil); err == nil {
 		t.Errorf("expected error for empty sessionID, got nil")
 	}
 
-	// Negative tokens
 	if _, err := swapper.SwapOut("s1", -1, nil, nil, nil); err == nil {
 		t.Errorf("expected error for negative token count, got nil")
 	}
 
-	// Bad magic on SwapIn
 	badDesc := &Qwen38CUDADirectDescriptor{Magic: "INVALID"}
 	if _, _, _, err := swapper.SwapIn(badDesc); err == nil {
 		t.Errorf("expected error for invalid magic, got nil")
 	}
 
-	// Nil descriptor on SwapIn
 	if _, _, _, err := swapper.SwapIn(nil); err == nil {
 		t.Errorf("expected error for nil descriptor, got nil")
 	}
 
-	// Unknown session on RestoreContext32K
 	if _, _, err := swapper.RestoreContext32K("non-existent-session"); err == nil {
 		t.Errorf("expected error for unknown session, got nil")
 	}
 
-	// Unsupported arch
 	if _, err := NewBlackwellModelCoordinator("unsupported-arch", nil, nil); err == nil {
 		t.Errorf("expected error for unsupported arch, got nil")
 	}
 }
 
-// Aliases matching TestQwen38CUDA filter pattern
 func TestQwen38CUDAContextRestoration32K(t *testing.T) {
 	TestQwen38ContextRestoration32K(t)
 }

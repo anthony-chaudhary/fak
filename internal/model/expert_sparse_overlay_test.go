@@ -5,25 +5,10 @@ import (
 	"testing"
 )
 
-// expert_sparse_overlay_test.go — the witnesses for #13030 (the disk-backed Engram sparse-overlay
-// expert layout with per-rank row copies), the MoE disk-backed serving spine's #13008 parent.
-//
-// The rung's claims are byte claims, so the tests are byte tests. The central witness registers a
-// per-rank overlay over ONE shared checkpoint shard, then proves two things at once: an expert the
-// overlay bands is served from its copied rows (and the overlay ledger counts exactly those bytes),
-// while an expert outside the band falls through to the dense stride byte-for-byte. The default-off
-// witness is the one that would catch the easy mistake: with no overlay registered, the tier must
-// be byte-identical to the historical dense-stride path.
-
-// overlayTestModel builds the same streamed MoE the checkpoint-tier witnesses use, then registers a
-// per-rank sparse overlay on the gate fused tensor carrying ONLY the named expert indices' rows.
-// It returns the model, the tier and the per-expert byte stride.
 func overlayTestModel(t *testing.T, hidden, experts, topK int, presentExperts []int) (*Model, *ExpertCheckpointTier, int64) {
 	t.Helper()
 	m, tier, stride := expertCheckpointTestModel(t, hidden, experts, topK, 0)
 
-	// Rebuild the gate projection's fused slab so the overlay carries the SAME bytes the shard
-	// does; a divergence would make the overlay-vs-dense comparison meaningless.
 	resident := expertPrefetchModel(t, hidden, experts, topK)
 	overlay, err := NewExpertSparseOverlay("blk.0.ffn_gate_exps.weight", experts)
 	if err != nil {
@@ -42,18 +27,9 @@ func overlayTestModel(t *testing.T, hidden, experts, topK int, presentExperts []
 	return m, tier, stride
 }
 
-// TestEngramSparseOverlayServesPresentRowsAndFallsThrough is this rung's headline. On ONE shared
-// shard, expert 0's gate projection is registered in the rank's overlay and expert 1's is not:
-//   - expert 0 faults from the overlay's copied rows and moves exactly its stride via the overlay
-//     ledger (AC1, AC2), and it is byte-identical to the dense-stride read (so the overlay copy is
-//     the honest rows, not a placeholder);
-//   - expert 1, outside the band, falls through to the dense stride and is byte-identical to the
-//     same expert read before any overlay existed (AC3).
 func TestEngramSparseOverlayServesPresentRowsAndFallsThrough(t *testing.T) {
 	const H, E, K = 256, 8, 4
 
-	// Baseline: the dense-stride bytes for both experts on an overlay-free tier, so every later
-	// comparison is against the ACTUAL historical path rather than a restatement of the overlay.
 	_, plain, stride := expertCheckpointTestModel(t, H, E, K, 0)
 	wantPresent, err := plain.fault(expertName(0, 0, "gate_proj.weight"))
 	if err != nil {
@@ -94,8 +70,6 @@ func TestEngramSparseOverlayServesPresentRowsAndFallsThrough(t *testing.T) {
 	if st.OverlayBytesRead != stride {
 		t.Fatalf("OverlayBytesRead=%d, want the %d-byte stride the overlay row moved", st.OverlayBytesRead, stride)
 	}
-	// The fall-through expert must be booked on the DENSE ledger, not the overlay one, or the
-	// overlay ledger would over-report the offload win.
 	if st.BytesRead != stride {
 		t.Fatalf("BytesRead=%d, want %d — exactly the one fall-through expert's stride", st.BytesRead, stride)
 	}
@@ -104,9 +78,6 @@ func TestEngramSparseOverlayServesPresentRowsAndFallsThrough(t *testing.T) {
 	}
 }
 
-// TestEngramSparseOverlayDefaultOffIsByteIdentical is the default-off gate (AC4). A tier with no
-// overlay registered must read exactly as it did before the overlay existed: same bytes, same
-// dense ledger, and an overlay ledger that stays at zero.
 func TestEngramSparseOverlayDefaultOffIsByteIdentical(t *testing.T) {
 	const H, E, K = 256, 8, 4
 
@@ -131,10 +102,6 @@ func TestEngramSparseOverlayDefaultOffIsByteIdentical(t *testing.T) {
 	}
 }
 
-// TestEngramSparseOverlayBitmapRefusesMalformed drives the row-presence bitmap's fail-closed edge:
-// an out-of-range row index and an empty row are refused at registration, and an overlay naming a
-// fused tensor no shard carries is refused by the tier — a mis-registered band must not silently
-// serve nothing.
 func TestEngramSparseOverlayBitmapRefusesMalformed(t *testing.T) {
 	const H, E = 256, 4
 
@@ -171,19 +138,9 @@ func TestEngramSparseOverlayBitmapRefusesMalformed(t *testing.T) {
 	}
 }
 
-// TestEngramSparseOverlayDiskBackedRowsAreNotResident is the disk-backed-row witness. A per-rank
-// overlay registers ONE expert's gate stride as a DISK-BACKED extent over a shared reader (the
-// [off,size) form the 183.25 GiB routed-expert figure requires) instead of a resident copy:
-//   - the fault is byte-identical to the dense-stride read of the same expert, so the extent names
-//     the honest rows and not a placeholder (AC1);
-//   - the overlay holds ZERO resident row bytes for it — BackedRows()==1 and the resident row map
-//     is empty — proving the rank's band costs no host RAM for the expert it bands (AC2);
-//   - the overlay ledger still books exactly the stride the fault moved, so the offload win is a
-//     measured number rather than an assertion (AC3).
 func TestEngramSparseOverlayDiskBackedRowsAreNotResident(t *testing.T) {
 	const H, E, K = 256, 8, 4
 
-	// Baseline dense-stride bytes for the expert this overlay will band.
 	_, plain, _ := expertCheckpointTestModel(t, H, E, K, 0)
 	want, err := plain.fault(expertName(0, 0, "gate_proj.weight"))
 	if err != nil {
@@ -191,9 +148,6 @@ func TestEngramSparseOverlayDiskBackedRowsAreNotResident(t *testing.T) {
 	}
 	name := expertName(0, 0, "gate_proj.weight")
 
-	// Rebuild the SAME resident rows the shard holds, then publish them through a shared ReaderAt
-	// the overlay reads on demand. The extent deliberately starts at a non-zero offset so an
-	// off-by-base read cannot pass by coincidence.
 	resident := expertPrefetchModel(t, H, E, K)
 	row := resident.q4kw[name].raw
 	shard := append([]byte("PREAMBLE"), row...)
@@ -232,9 +186,6 @@ func TestEngramSparseOverlayDiskBackedRowsAreNotResident(t *testing.T) {
 	}
 }
 
-// TestEngramSparseOverlayDiskBackedFailsClosed drives the extent source's fail-closed edges: a
-// short/truncated backing read must NOT be served as a zero-byte weight, a name may not be claimed
-// by both the resident and the backed form, and a malformed extent is refused at registration.
 func TestEngramSparseOverlayDiskBackedFailsClosed(t *testing.T) {
 	const H, E = 256, 4
 	name := expertName(0, 0, "gate_proj.weight")
@@ -243,7 +194,6 @@ func TestEngramSparseOverlayDiskBackedFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewExpertSparseOverlay: %v", err)
 	}
-	// A nil reader, a negative offset, and a zero size are each refused at registration.
 	if err := o.SetRowBacked(0, name, nil, 0, 4); err == nil {
 		t.Fatal("SetRowBacked accepted a nil reader")
 	}
@@ -257,7 +207,6 @@ func TestEngramSparseOverlayDiskBackedFailsClosed(t *testing.T) {
 		t.Fatalf("a malformed backed overlay marked %d rows present, want 0", o.PresentRows())
 	}
 
-	// A name already claimed resident cannot also be claimed backed.
 	if err := o.SetRow(0, name, []byte{9, 9}); err != nil {
 		t.Fatalf("SetRow: %v", err)
 	}
@@ -265,8 +214,6 @@ func TestEngramSparseOverlayDiskBackedFailsClosed(t *testing.T) {
 		t.Fatal("SetRowBacked shadowed an already-resident row")
 	}
 
-	// A truncated extent: the shard holds fewer bytes than the row declares, so the read falls
-	// short and row() must report the row absent rather than serving a partial weight.
 	short, err := NewExpertSparseOverlay("blk.0.ffn_gate_exps.weight", E)
 	if err != nil {
 		t.Fatalf("NewExpertSparseOverlay: %v", err)
@@ -279,8 +226,6 @@ func TestEngramSparseOverlayDiskBackedFailsClosed(t *testing.T) {
 	if err := tier.SetExpertSparseOverlay(short); err != nil {
 		t.Fatalf("SetExpertSparseOverlay: %v", err)
 	}
-	// The bitmap says present, but the extent cannot be read: the fault must fall through to the
-	// dense stride (a real read), never return the 3 available bytes or a zero-length row.
 	got, err := tier.fault(expertName(0, 1, "gate_proj.weight"))
 	if err != nil {
 		t.Fatalf("fault after a short backed read: %v", err)
@@ -292,9 +237,6 @@ func TestEngramSparseOverlayDiskBackedFailsClosed(t *testing.T) {
 		t.Fatalf("OverlayRows=%d, want 0 — the short read must not be booked as an overlay hit", st.OverlayRows)
 	}
 
-	// A ReaderAt that returns fewer bytes than requested WITHOUT an error is a loose implementation
-	// (the io.ReaderAt contract forbids it, but a shard wrapper can lose the error). The explicit
-	// n==size check must still fail the row closed rather than serving a zero-padded weight.
 	loose, err := NewExpertSparseOverlay("blk.0.ffn_gate_exps.weight", E)
 	if err != nil {
 		t.Fatalf("NewExpertSparseOverlay: %v", err)
@@ -308,8 +250,6 @@ func TestEngramSparseOverlayDiskBackedFailsClosed(t *testing.T) {
 	}
 }
 
-// shortReaderAt is an io.ReaderAt that returns min(len(p), len(data)) bytes and NO error — the loose
-// implementation the explicit n==size check in row() must defend against.
 type shortReaderAt struct{ data []byte }
 
 func (s shortReaderAt) ReadAt(p []byte, off int64) (int, error) {

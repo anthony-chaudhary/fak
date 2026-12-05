@@ -13,8 +13,6 @@ type TrieNode struct {
 	Depth    int
 }
 
-// PromptTrie is a thread-safe prefix tree indexing cached prompt sequences by token IDs.
-// It supports exact match, longest prefix match, and trimmable match search.
 type PromptTrie struct {
 	mu   sync.RWMutex
 	root *TrieNode
@@ -53,8 +51,6 @@ func (n *TrieNode) CollectDescendantEntries() []*PromptEntry {
 	return entries
 }
 
-// FindBestDescendantEntry finds the descendant entry in the subtree with highest retention priority,
-// breaking ties by most recent access.
 func (n *TrieNode) FindBestDescendantEntry() *PromptEntry {
 	entries := n.CollectDescendantEntries()
 	if len(entries) == 0 {
@@ -153,8 +149,6 @@ func (t *PromptTrie) ExactMatch(tokens []int) *PromptEntry {
 	return curr.Entry
 }
 
-// LongestPrefix returns the entry corresponding to the longest prefix of tokens present in the trie,
-// along with the matched prefix length.
 func (t *PromptTrie) LongestPrefix(tokens []int) (*PromptEntry, int) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -177,14 +171,6 @@ func (t *PromptTrie) LongestPrefix(tokens []int) (*PromptEntry, int) {
 	return bestEntry, bestLen
 }
 
-// FindTrimmablePrefix finds the best cached sequence matching an incoming token sequence.
-// It searches for:
-//  1. An exact match (matchedLen == len(tokens), trimLen == 0).
-//  2. A descendant entry sharing the longest common prefix (K tokens) with the incoming tokens.
-//     If the descendant entry has length L > K, it can be trimmed by L - K tokens to reuse the K tokens.
-//  3. An ancestor entry matching an exact prefix of length A <= len(tokens) (trimLen == 0).
-//
-// It returns (entry, matchedLen, trimLen, ok).
 func (t *PromptTrie) FindTrimmablePrefix(tokens []int) (entry *PromptEntry, matchedLen int, trimLen int, ok bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -222,9 +208,6 @@ func (t *PromptTrie) FindTrimmablePrefix(tokens []int) (entry *PromptEntry, matc
 		return curr.Entry, depthReached, 0, true
 	}
 
-	// Case 2: Check for a descendant entry under the deepest reached node.
-	// If a descendant entry has length L > depthReached, its first depthReached tokens
-	// match tokens[:depthReached] identically. Trimming L - depthReached tokens allows reusing them.
 	descendant := curr.FindBestDescendantEntry()
 	if descendant != nil && len(descendant.Tokens) > depthReached {
 		trim := len(descendant.Tokens) - depthReached

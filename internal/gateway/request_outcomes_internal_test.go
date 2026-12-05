@@ -13,8 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// Candidate-only tests: these new ledger symbols are deliberately excluded from
-// the parent-compatible HTTP feature-absence witness.
 func outcomeTestRecord(sequence uint64, now time.Time) requestOutcomeRecord {
 	return requestOutcomeRecord{
 		key: requestOutcomeKey{"owner", fmt.Sprintf("trace-%d", sequence),

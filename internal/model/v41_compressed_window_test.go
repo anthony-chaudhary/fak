@@ -10,10 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// A projected-input wiring witness for inference/model.py:700-780 at
-// zero queries make the one-sink denominator independently calculable. This
-// does not qualify projection/norm numerics, FP8 window or FP4 cache arithmetic,
-// full-model parity, or physical device execution. Runtime is not yet measured.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=10s lane=default
 func TestV41CompressedWindowComposition(t *testing.T) {
@@ -89,9 +85,6 @@ func TestV41CompressedWindowComposition(t *testing.T) {
 			attendPos[layer]++
 			contractions++
 			width := min(pos+1, m.Cfg.Window[layer])
-			// Cold forward owns a private transactional registry. Its payload
-			// contains all completed prefix groups, even for an early query;
-			// causal masking belongs to idx, not to the stored row count.
 			groups := (pos + 1) / 2
 			if recordCold {
 				groups = len(ids) / 2
@@ -153,7 +146,6 @@ func TestV41CompressedWindowComposition(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			// q=0 gives one equal score per valid slot, plus exactly one sink.
 			want := make([]float32, len(out))
 			denominator := math.Exp(float64(r.sink[0]))
 			for _, id := range r.idx {
@@ -176,13 +168,8 @@ func TestV41CompressedWindowComposition(t *testing.T) {
 			} else if !duplicateReader {
 				near(out, coldOutputs[layer][pos])
 			}
-			// Full attention publishes BF16 before inverse rotation and copies
-			// the F32 complex result back to BF16 before grouped projection.
-			// Full forward may collect all attention rows before projecting them.
 			expected[layer] = append(expected[layer], v41LatentNormOracleBF16(v41InverseOutputOracle(v41LatentNormOracleBF16(want), m.Cfg.NumHeads, m.Cfg.HeadDim, m.Cfg.QKRopeHeadDim, pos, 4096)))
 			if duplicateReader && layer == 0 {
-				// Only the incremental call uses this active registry directly.
-				// Its source has published exactly one newest selection row.
 				if st.attn == nil || len(st.attn.topk) != 1 {
 					t.Fatal("duplicate witness requires the active incremental registry")
 				}
@@ -244,7 +231,6 @@ func TestV41CompressedWindowComposition(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Exercise actual slot overwrite without a long-prefix fixture.
 		s.windowSize, s.window, s.indexHeadDim = 3, s.window[:3], m.Cfg.IndexHeadDim
 		st.setLayerState(layer, 2, s)
 	}
@@ -277,8 +263,6 @@ func TestV41CompressedWindowComposition(t *testing.T) {
 	if failures != 3 || contractions != 30 || projections != 27 {
 		t.Fatalf("unexpected selected/finished/failure counts: %d/%d/%d", contractions, projections, failures)
 	}
-	// Keep duplicate-ID reuse coverage on a real active continuation, after
-	// the ordinary source selections have established cold/step parity above.
 	duplicateReader = true
 	bind(st, len(ids))
 	if _, stats, err := m.forwardV41Step(7, st, nil); err != nil || !stats.Committed {

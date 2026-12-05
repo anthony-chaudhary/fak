@@ -1,12 +1,5 @@
 package model
 
-// weightdelta_test.go — pins the phase-1 WeightDelta/WeightEpoch invariants:
-// bit-identical LoRA round trip, zero base mutation, monotonic generations, atomic
-// all-or-nothing apply, revert restoration of weights AND digest identity, typed
-// fail-closed refusals (errors.Is sentinels, never prose), idempotent re-apply, and
-// the kv-compat declaration window the span-check consumes. All witnesses are
-// [SW-VERIFIED]: synthetic in-memory model, CPU reference backend, no hardware.
-
 import (
 	"errors"
 	"reflect"
@@ -15,8 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// weightDeltaTestTarget is the tiny synthetic q_proj the LoRA witnesses use
-// ([Out=32, In=32] under loraTestCfg).
 const weightDeltaTestTarget = "model.layers.0.self_attn.q_proj.weight"
 
 func weightDeltaFixture(t *testing.T) (*Model, *WeightDeltaSource, []float32) {
@@ -40,8 +31,6 @@ func mustWeight(t *testing.T, wds *WeightDeltaSource, name string, want compute.
 	return tn
 }
 
-// hostF32Of extracts the host f32 bytes of a tensor served through the CPU reference
-// (the compute.HostBuffer seam), failing the test on any non-host storage.
 func hostF32Of(t *testing.T, tn compute.Tensor) []float32 {
 	t.Helper()
 	hb, ok := tn.Buf().(compute.HostBuffer)
@@ -60,7 +49,6 @@ func firstDiffIndex(a, b []float32) int {
 	return -1
 }
 
-// int8sEqual reports byte-wise equality of two int8 slices (Q8_0 codes are signed).
 func int8sEqual(a, b []int8) bool {
 	if len(a) != len(b) {
 		return false
@@ -73,11 +61,6 @@ func int8sEqual(a, b []int8) bool {
 	return true
 }
 
-// TestWeightDeltaLoRARoundTripMatchesMergePath pins the phase-1 acceptance: serving
-// a patched tensor through the delta layer is BIT-IDENTICAL to the existing LoRA
-// merge path (a fresh copy of the base folded with LoRASet.MergeInto), the base blob
-// is never mutated (zero base mutation), and un-patched names pass through the base
-// funnel untouched.
 func TestWeightDeltaLoRARoundTripMatchesMergePath(t *testing.T) {
 	m, wds, base := weightDeltaFixture(t)
 	a := newTestAdapter("math", weightDeltaTestTarget, 32, 32, 4, 8, 7)
@@ -100,7 +83,6 @@ func TestWeightDeltaLoRARoundTripMatchesMergePath(t *testing.T) {
 
 	got := hostF32Of(t, mustWeight(t, wds, weightDeltaTestTarget, compute.F32))
 
-	// The existing LoRA path: a fresh copy of the base folded with the proven merge.
 	ref := append([]float32(nil), base...)
 	set := NewLoRASet()
 	if err := set.Add(a); err != nil {
@@ -113,12 +95,10 @@ func TestWeightDeltaLoRARoundTripMatchesMergePath(t *testing.T) {
 		t.Fatalf("delta-layer round trip diverges from the existing LoRA merge path at element %d", diff)
 	}
 
-	// Zero base mutation: the resident blob is still byte-identical to before.
 	if diff := firstDiffIndex(m.tensor(weightDeltaTestTarget), base); diff >= 0 {
 		t.Fatalf("base blob was mutated by Apply at element %d (zero-base-mutation violated)", diff)
 	}
 
-	// Un-patched names pass through the base funnel untouched.
 	other := "model.layers.0.self_attn.k_proj.weight"
 	baseOther := append([]float32(nil), m.tensor(other)...)
 	if diff := firstDiffIndex(hostF32Of(t, mustWeight(t, wds, other, compute.F32)), baseOther); diff >= 0 {
@@ -126,9 +106,6 @@ func TestWeightDeltaLoRARoundTripMatchesMergePath(t *testing.T) {
 	}
 }
 
-// TestWeightDeltaMultiAdapterComposition pins additive composition across deltas:
-// two deltas on the same target sum exactly like the LoRASet multi-adapter path, and
-// each transition keeps its own receipt.
 func TestWeightDeltaMultiAdapterComposition(t *testing.T) {
 	_, wds, base := weightDeltaFixture(t)
 	a1 := newTestAdapter("math", weightDeltaTestTarget, 32, 32, 4, 8, 11)
@@ -147,7 +124,6 @@ func TestWeightDeltaMultiAdapterComposition(t *testing.T) {
 
 	got := hostF32Of(t, mustWeight(t, wds, weightDeltaTestTarget, compute.F32))
 
-	// The existing path for the composed state: one set, both adapters, one merge.
 	ref := append([]float32(nil), base...)
 	set := NewLoRASet()
 	if err := set.Add(a1); err != nil {
@@ -164,9 +140,6 @@ func TestWeightDeltaMultiAdapterComposition(t *testing.T) {
 	}
 }
 
-// TestWeightDeltaEpochMonotonicAcrossApplyAndRevert pins invariant 1: generation
-// values are never reused or rewound — every committed apply AND every revert
-// advances them, and no value ever repeats.
 func TestWeightDeltaEpochMonotonicAcrossApplyAndRevert(t *testing.T) {
 	_, wds, _ := weightDeltaFixture(t)
 	seen := []uint64{wds.Epoch()} // 0
@@ -208,10 +181,6 @@ func TestWeightDeltaEpochMonotonicAcrossApplyAndRevert(t *testing.T) {
 	}
 }
 
-// TestWeightDeltaRevertRestoresWeightsAndDigest pins "revert restores prior weights
-// + epoch": the content comes back bit-identically AND its digest identity is
-// restored (spans stamped under it become servable again), while the generation
-// counter keeps advancing. A two-level revert lands on the intermediate state.
 func TestWeightDeltaRevertRestoresWeightsAndDigest(t *testing.T) {
 	m, wds, base := weightDeltaFixture(t)
 	preDigest := wds.Digest()
@@ -243,12 +212,10 @@ func TestWeightDeltaRevertRestoresWeightsAndDigest(t *testing.T) {
 	if wds.Epoch() <= preEpoch {
 		t.Fatalf("epoch %d did not advance past pre-apply %d (monotonicity)", wds.Epoch(), preEpoch)
 	}
-	// Revert with an empty active chain is a typed refusal.
 	if _, err := wds.Revert(); !errors.Is(err, ErrWeightDeltaRevertEmpty) {
 		t.Fatalf("Revert on empty chain: err=%v, want ErrWeightDeltaRevertEmpty", err)
 	}
 
-	// Two-level revert lands on the intermediate state, not the base.
 	kTarget := "model.layers.0.self_attn.k_proj.weight"
 	b := newTestAdapter("kv", kTarget, 16, 32, 4, 8, 33)
 	dA := weightDeltaOf(a)
@@ -286,10 +253,6 @@ func TestWeightDeltaRevertRestoresWeightsAndDigest(t *testing.T) {
 	}
 }
 
-// TestWeightDeltaAtomicAllOrNothing pins invariant 2 (atomic apply): a delta whose
-// second adapter fails geometry validation leaves the live state EXACTLY as it was —
-// weights, digest, epoch — and a CAS mismatch is refused before any materialization;
-// failed attempts leave no residue behind.
 func TestWeightDeltaAtomicAllOrNothing(t *testing.T) {
 	_, wds, base := weightDeltaFixture(t)
 	beforeDigest := wds.Digest()
@@ -313,7 +276,6 @@ func TestWeightDeltaAtomicAllOrNothing(t *testing.T) {
 		t.Fatalf("failed Apply left partial patched bytes behind at element %d", diff)
 	}
 
-	// CAS mismatch is refused before any materialization, state intact.
 	d2 := weightDeltaOf(good)
 	d2.BaseDigest = "stale-digest"
 	if _, err := wds.Apply(d2); !errors.Is(err, ErrWeightDeltaBaseMismatch) {
@@ -323,7 +285,6 @@ func TestWeightDeltaAtomicAllOrNothing(t *testing.T) {
 		t.Fatalf("CAS refusal moved the state")
 	}
 
-	// The failed attempts left no residue: a clean apply now succeeds.
 	d3 := weightDeltaOf(good)
 	d3.BaseDigest = wds.Digest()
 	if _, err := wds.Apply(d3); err != nil {
@@ -331,9 +292,6 @@ func TestWeightDeltaAtomicAllOrNothing(t *testing.T) {
 	}
 }
 
-// TestWeightDeltaUnknownKindFailsClosed pins invariant 3 (typed, errors.Is-assertable
-// refusal): an unknown delta kind, an empty delta, and a ghost target are each
-// refused with their sentinel, and the state stays put.
 func TestWeightDeltaUnknownKindFailsClosed(t *testing.T) {
 	_, wds, _ := weightDeltaFixture(t)
 
@@ -356,9 +314,6 @@ func TestWeightDeltaUnknownKindFailsClosed(t *testing.T) {
 	}
 }
 
-// TestWeightDeltaReapplyIsIdempotent pins invariant 2 (CAS identity): re-applying a
-// delta that is already active is a no-op — no generation bump, no chain growth,
-// receipt marked NoOp — and a subsequent revert still sees exactly one transition.
 func TestWeightDeltaReapplyIsIdempotent(t *testing.T) {
 	_, wds, _ := weightDeltaFixture(t)
 	a := newTestAdapter("math", weightDeltaTestTarget, 32, 32, 4, 8, 61)
@@ -381,7 +336,6 @@ func TestWeightDeltaReapplyIsIdempotent(t *testing.T) {
 	if rec2.ResultDigest != rec1.ResultDigest {
 		t.Fatalf("re-apply changed the state digest")
 	}
-	// Exactly one committed transition: one revert works, the next is refused.
 	if _, err := wds.Revert(); err != nil {
 		t.Fatalf("revert after idempotent re-apply: %v", err)
 	}
@@ -390,9 +344,6 @@ func TestWeightDeltaReapplyIsIdempotent(t *testing.T) {
 	}
 }
 
-// TestWeightDeltaDeclarationsSince pins the span-check window: declarations are
-// recorded per committed transition, oldest first; no-ops record nothing; and a
-// revert records an epoch_bump (a revert IS a weight change).
 func TestWeightDeltaDeclarationsSince(t *testing.T) {
 	_, wds, _ := weightDeltaFixture(t)
 	a1 := newTestAdapter("math", weightDeltaTestTarget, 32, 32, 4, 8, 71)
@@ -434,11 +385,6 @@ func TestWeightDeltaDeclarationsSince(t *testing.T) {
 	check(0, []WeightDeltaKVCompat{KVCompatEpochBump, KVCompatCompatible, KVCompatEpochBump})
 }
 
-// TestWeightDeltaQ8ServingConsistent pins the quantized side of the funnel: a
-// patched name requested as Q8_0 quantizes the PATCHED f32 on demand (bit-identical
-// codes and scales to quantizing the reference-merged copy), and a patched name
-// requested from a quantized store the delta layer cannot patch is refused, not
-// answered stale.
 func TestWeightDeltaQ8ServingConsistent(t *testing.T) {
 	_, wds, _ := weightDeltaFixture(t)
 	a := newTestAdapter("math", weightDeltaTestTarget, 32, 32, 4, 8, 81)
@@ -472,21 +418,14 @@ func TestWeightDeltaQ8ServingConsistent(t *testing.T) {
 		}
 	}
 
-	// A patched name from a quantized store the delta layer cannot patch refuses.
 	if _, err := wds.Weight(weightDeltaTestTarget, compute.Q4_K); !errors.Is(err, ErrPatchedWeightQuantStoreRefused) {
 		t.Fatalf("patched name from Q4_K store: err=%v, want ErrPatchedWeightQuantStoreRefused", err)
 	}
-	// An UNPATCHED name from that store passes through to the base funnel's own
-	// refusal (its contract, not this layer's).
 	if _, err := wds.Weight("model.layers.0.self_attn.k_proj.weight", compute.Q4_K); err == nil {
 		t.Fatalf("unpatched name from Q4_K store: expected the base funnel's refusal")
 	}
 }
 
-// TestWeightEpochStampThreadsThroughKVBackendSeam pins the stack threading: the
-// session's abi.KVBackend adapter exposes the live weight-state stamp, it moves with
-// every committed transition, and a model without a delta layer reports generation 0
-// with the base-inventory digest.
 func TestWeightEpochStampThreadsThroughKVBackendSeam(t *testing.T) {
 	m, wds, _ := weightDeltaFixture(t)
 	m.SetWeightDeltaSource(wds)
@@ -515,8 +454,6 @@ func TestWeightEpochStampThreadsThroughKVBackendSeam(t *testing.T) {
 		t.Fatalf("stamp after apply = %+v, want generation 1 / a new digest", cur)
 	}
 
-	// A model without a delta layer reports generation 0 + the base-state digest —
-	// the same value an installed layer starts at, so pre-install spans match.
 	m2 := NewSynthetic(loraTestCfg())
 	st := m2.WeightEpoch()
 	if st.Generation != 0 || st.Digest != baseStateDigest(baseInventoryFingerprint(m2)) {

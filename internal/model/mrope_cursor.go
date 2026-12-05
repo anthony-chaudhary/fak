@@ -63,8 +63,6 @@ func (c *MRoPECursor) AdvanceText(numTokens int) ([]MRoPEAxisPosition, error) {
 	return positions, nil
 }
 
-// AdvanceImage advances positions for a 2D image grid of patch tokens.
-// If M-RoPE is disabled, it returns ErrMRoPEDisabled instead of silently flattening.
 func (c *MRoPECursor) AdvanceImage(grid VisionImageGrid) ([]MRoPEAxisPosition, error) {
 	if !c.Enabled {
 		return nil, ErrMRoPEDisabled

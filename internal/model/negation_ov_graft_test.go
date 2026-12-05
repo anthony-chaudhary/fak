@@ -49,8 +49,6 @@ func TestNegationGraftCausal(t *testing.T) {
 		t.Fatalf("clean path applied=%v err=%v got=%v want=%v", applied, err, clean, cleanWant)
 	}
 
-	// Capture the causally edited head output, then inject it through the shipped
-	// ActivationPatch seam on a fresh residual to prove the effect is portable.
 	edited := []float64{.8, .2}
 	if _, err := graft.Apply(3, 1, true, edited); err != nil {
 		t.Fatal(err)

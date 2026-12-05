@@ -2,20 +2,6 @@ package ctxmmu
 
 import "sync/atomic"
 
-// admin_export.go - typed admin export for the context MMU: pure, read-only
-// projections of the counters that already exist on MMU and its backing
-// PagedStore (mmu.go Evicted/HeldLen/Screened/Digested/PollutionRate,
-// paged_store.go Stats). Nothing here mutates engine state, adds work to the
-// serving path, or widens the quarantine gate; it only folds the existing
-// public accessors into one value operators can serialize. Nil and zero-value
-// receivers answer with a zero snapshot instead of panicking.
-
-// AdminPagingSnapshot is a point-in-time view of the MMU quarantine/paging
-// state for cache-admin tooling. The Quarantine block mirrors mmu.go's
-// bounded held ledger; the Results block mirrors the admission counters; the
-// Staging block mirrors the backing PagedStore read-through store
-// (paged_store.go). Worth reading together: HeldLen plateaus at the maxHeld
-// cap while Evicted climbs - the leak-fix observability contract.
 type AdminPagingSnapshot struct {
 	// Quarantine ledger (bounded by maxHeld; oldest entries evicted FIFO).
 	HeldLen  int   // quarantined results currently held (== len(held))
@@ -38,13 +24,6 @@ type AdminPagingSnapshot struct {
 	StagingBytes  int64 // resident staged bytes
 }
 
-// SnapshotPaging folds the MMU quarantine/paging ledgers and its backing
-// PagedStore counters into an AdminPagingSnapshot. It reads through the same
-// accessors the recall/serving surfaces use (Held, Cleared, HeldLen, Evicted,
-// PollutionRate) plus the paged-store Stats triple - no new locks, no
-// mutation, no hot-path work. Copied maps make the read defensive: a caller
-// can never mutate the live gate. A nil or zero-value MMU yields a zero
-// snapshot, never a panic.
 func SnapshotPaging(m *MMU) AdminPagingSnapshot {
 	if m == nil {
 		return AdminPagingSnapshot{}
@@ -65,8 +44,6 @@ func SnapshotPaging(m *MMU) AdminPagingSnapshot {
 	return out
 }
 
-// SnapshotPagingStore folds a standalone PagedStore into the same snapshot
-// shape, with only the staging block populated. Nil/zero-value safe.
 func SnapshotPagingStore(ps *PagedStore) AdminPagingSnapshot {
 	if ps == nil {
 		return AdminPagingSnapshot{}
@@ -77,9 +54,6 @@ func SnapshotPagingStore(ps *PagedStore) AdminPagingSnapshot {
 	return out
 }
 
-// snapshotBackingStore folds one PagedStore into the flat staging fields.
-// Stats() already guards a nil receiver, but the explicit triage here keeps
-// the sentinel zero-values exact for a nil store handed in directly.
 func snapshotBackingStore(ps *PagedStore) (bytes, hits, misses, entries, staged, evicted int64) {
 	if ps == nil {
 		return

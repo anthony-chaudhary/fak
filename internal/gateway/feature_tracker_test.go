@@ -44,7 +44,6 @@ func TestFeatureTrackerLifecycle(t *testing.T) {
 	if accepted.Load() != 1 {
 		t.Fatalf("duplicate activation accepted %d times", accepted.Load())
 	}
-	// A real observed operation remains visible even if catalog configuration disagrees.
 	if !tracker.RecordActivation(FeaturePolicyFloor, FeatureOutcomeUsed) {
 		t.Fatal("suppressed observed use absent from configuration")
 	}

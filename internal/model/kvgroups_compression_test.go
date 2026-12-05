@@ -2,24 +2,6 @@ package model
 
 import "testing"
 
-// kvgroups_compression_test.go — the #13617 regression: the FAK_HYBRID_KV layer-group
-// residency plane must never size a model that declares a per-layer compression schedule
-// as window-only. #13556 landed that guard for the two model-level sizing surfaces it
-// names (the KV-shape and header-sizing surfaces); the arithmetic
-// in kvgroups.go classifies a layer through windowForLayer() alone, so a DeepSeek-V4
-// Flash / V4.1 config (sliding_window: 128 plus a compress_ratios schedule) caps EVERY
-// layer at min(window, ctx) and drops the compressed rows and indexer keys entirely.
-//
-// These tests exercise the surfaces the issue names — KVLayerGroupOf,
-// KVLayerResidentPositions, KVLayerResidentFloats, ResidentKVFloats and
-// KVGroupSavingsAt — and must pass for the non-compressed models the plane was built for
-// (that no-regression arm lives in kvgroups_test.go's hybridKVGroupCfg).
-
-// compressionScheduleCfg is a minimal, deterministic compressed-schedule model: two
-// layers, both declaring a window, with a per-layer compress_ratios schedule. It mirrors
-// the DeepSeek-V4 shape (a sliding_window that lands in Config.Window plus a schedule)
-// without depending on a checkpoint fixture, so the residency classification is
-// exercised in isolation.
 func compressionScheduleCfg() Config {
 	return Config{
 		NumLayers:      2,
@@ -31,10 +13,6 @@ func compressionScheduleCfg() Config {
 	}
 }
 
-// TestKVLayerGroupCompressionScheduleNeverWindowOnly pins the fix on the minimal config:
-// a compressed-schedule layer must not be sized window-only, because windowForLayer()
-// omits the compressed rows the layer retains.
-//
 // fak-test:runtime fast est=1ms
 func TestKVLayerGroupCompressionScheduleNeverWindowOnly(t *testing.T) {
 	cfg := compressionScheduleCfg()
@@ -54,10 +32,6 @@ func TestKVLayerGroupCompressionScheduleNeverWindowOnly(t *testing.T) {
 	}
 }
 
-// TestResidentKVFloatsV41CompressionNeverWindowOnly is the issue's headline witness on
-// the published V4.1 fixture: with the gate on, ResidentKVFloats must not equal the
-// window-only figure the unguarded classifier produces.
-//
 // fak-test:runtime fast est=1ms
 func TestResidentKVFloatsV41CompressionNeverWindowOnly(t *testing.T) {
 	_, cfg := readDeepSeekV41Config(t)
@@ -67,7 +41,6 @@ func TestResidentKVFloatsV41CompressionNeverWindowOnly(t *testing.T) {
 	t.Setenv("FAK_HYBRID_KV", "1")
 
 	const ctx = 1048576
-	// The window-only figure is what the classifier produces when it reads Window alone.
 	windowOnly := 0
 	for l := 0; l < cfg.NumLayers; l++ {
 		w := cfg.windowForLayer(l)

@@ -180,8 +180,6 @@ func TestNativeMessagesStreamPerfCoverage(t *testing.T) {
 				if row.TTFTMS <= 0 || row.TTFTMS > row.E2EMS || report.Summary.TTFTMeasured != 1 {
 					t.Errorf("ttft/e2e/measured = %v/%v/%d, want 0 < ttft <= e2e and 1", row.TTFTMS, row.E2EMS, report.Summary.TTFTMeasured)
 				}
-				// The role frame precedes content, and completion follows it; neither
-				// boundary can substitute for the first visible content measurement.
 				if tc.wantSplit && (row.TTFTMS < timingFloorMS || row.E2EMS-row.TTFTMS < timingFloorMS) {
 					t.Errorf("first-content timing ttft/decode = %v/%v ms, want each >= %v", row.TTFTMS, row.E2EMS-row.TTFTMS, timingFloorMS)
 				}

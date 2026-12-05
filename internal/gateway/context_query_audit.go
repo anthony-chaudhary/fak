@@ -10,9 +10,6 @@ import (
 
 const maxContextQueryAuditRecords = 1024
 
-// ContextQueryAuditRecord is the replayable runtime provenance row for a
-// managed-context clarification. It ties the question, the answer source
-// (default/user/inferred), and the later assumption row together by ID.
 type ContextQueryAuditRecord struct {
 	Seq                 uint64 `json:"seq"`
 	ID                  string `json:"id"`

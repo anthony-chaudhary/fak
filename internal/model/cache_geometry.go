@@ -16,9 +16,6 @@ const (
 	CacheRebuildRollbackFailed = "CACHE_REBUILD_ROLLBACK_FAILED"
 )
 
-// CacheGeometry is the native session-owned memory split that can be rebuilt
-// without reloading model weights. RecurrentBytes is derived from the model and
-// includes the fixed recurrent matrices and complete short-convolution windows.
 type CacheGeometry struct {
 	ExpertRingBytes  int64
 	KVCapacityTokens int
@@ -59,8 +56,6 @@ func (e *CacheRebuildError) Error() string {
 }
 func (e *CacheRebuildError) Unwrap() error { return e.Err }
 
-// cacheGeometryAllocator is replaceable only by same-package tests to witness
-// allocation and rollback failures deterministically.
 type allocatedCacheGeometry struct {
 	cache *KVCache
 	ring  *pagedRing
@@ -84,8 +79,6 @@ func planCacheGeometry(cfg Config, req CacheGeometryRequest) (CacheGeometry, err
 	if !ok {
 		return CacheGeometry{}, &CacheRebuildError{Reason: CacheRebuildInvalidBudget, Err: errors.New("recurrent geometry overflows int64")}
 	}
-	// Reserve deterministic activation headroom and already-resident device weights
-	// so KV/expert pools cannot starve concurrent-decode activation headroom.
 	poolBudget := compute.BudgetAfterHeadroomFloor(req.DeviceBudgetBytes, compute.DefaultDeviceHeadroomFraction, compute.DefaultDeviceHeadroomFloorBytes)
 	poolBudget -= req.ResidentWeightBytes
 	if poolBudget < 0 {
@@ -201,9 +194,6 @@ func (s *Session) currentCacheGeometry() CacheGeometry {
 	return g
 }
 
-// RebuildCacheGeometry atomically replaces native expert, KV, recurrent, and
-// window pools while no forward operation is active. Model weights are untouched.
-// Existing context is deliberately invalidated because allocator identities change.
 func (s *Session) RebuildCacheGeometry(req CacheGeometryRequest) (report CacheRebuildReport, err error) {
 	scope := s.beginBackendExecution()
 	defer scope.finishError(&err)
@@ -244,8 +234,6 @@ func (s *Session) rebuildCacheGeometryOwned(req CacheGeometryRequest) (report Ca
 		s.halKV.Free()
 		s.halKV = nil
 	}
-	// A kept exec this session captured addresses the freed KV and GDN state: drop it,
-	// and run one uncaptured logits step on the new geometry before capturing again.
 	if s.graphCaptured {
 		s.graphCaptured = false
 		if gr, ok := s.Backend.(interface{ GraphReset() }); ok {

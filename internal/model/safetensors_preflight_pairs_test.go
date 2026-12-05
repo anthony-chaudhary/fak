@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// Pair admission and companion consumption are one boundary: admitting U8 scales
-// without validating the same-shard pair would turn the old false refusal into
-// false readiness for malformed metadata.
 // fak-test:runtime fast est=30ms lane=default
 func TestSafetensorsPreflightMXFP4PairBoundaries(t *testing.T) {
 	cfg := Config{ModelType: "gpt_oss", NumLayers: 1, NumExperts: 2, HiddenSize: 32, IntermediateSize: 64, NumHeads: 1, NumKVHeads: 1, HeadDim: 32}
@@ -111,8 +108,6 @@ func TestSafetensorsPreflightMXFP4PairBoundaries(t *testing.T) {
 	}
 }
 
-// A global companion census must not hide the existing per-shard FP8 loader's
-// missing-scale refusal either.
 // fak-test:runtime fast est=10ms lane=default
 func TestSafetensorsPreflightFP8PairStaysInShard(t *testing.T) {
 	const weight = "model.layers.0.self_attn.q_proj.weight"
@@ -146,8 +141,6 @@ func TestSafetensorsPreflightFP8PairStaysInShard(t *testing.T) {
 	}
 }
 
-// The admitted pair's decoded [E,C,R] axes must agree with the real decoder and
-// source-MoE transforms, including source roles which cannot consume rank 3.
 // fak-test:runtime fast est=10ms lane=default
 func TestSafetensorsPreflightMXFP4DecodedRoleMatchesLoader(t *testing.T) {
 	cfg := Config{ModelType: "gpt_oss", NumLayers: 1, NumExperts: 2, HiddenSize: 32, IntermediateSize: 64}

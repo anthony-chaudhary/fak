@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-// Frozen allocating native CPU prefill oracle for #11595. Keep Xn and Xn2
-// independently allocated inside each layer; do not apply reuse optimizations here.
 func (s *Session) prefillQ4KFreshNormReference(ids []int) []float32 {
 	dispatchWorkers := currentWorkerCount()
 	m, cfg := s.M, s.M.Cfg
@@ -37,9 +35,6 @@ func (s *Session) prefillQ4KFreshNormReference(ids []int) []float32 {
 			*d += time.Since(t)
 		}
 	}
-	// One reused Q8 activation-panel scratch for the minority projections that need it
-	// (q/k always; plus any Q6_K minority such as down_proj). Each panel is fully consumed
-	// before the next is built, so a single buffer is safe — same discipline as prefillBatchedQ.
 	scratch := &q8Panel{}
 	qz := func(X []float32, P, width int) *q8Panel {
 		t := tic()
@@ -47,19 +42,6 @@ func (s *Session) prefillQ4KFreshNormReference(ids []int) []float32 {
 		toc(&tQuant, t)
 		return scratch
 	}
-	// proj dispatches a batched projection [P,out] by resident format: q4kw-resident →
-	// q4kGemmDispatch on the f32 activation Xf; kqw-resident → kQuantGemmDispatch;
-	// otherwise → q8GemmDispatch on the Q8 panel Xq (with m.q8 quantizing on demand from
-	// the f32 manifest if un-quantized). The width is inferred from the resident tensor's
-	// .out, so the caller does not pass it. Xq may be nil when the caller knows the projection
-	// is q4k-resident (it is only read on the q8 branch); passing the matching panel is the
-	// caller's responsibility for minority names.
-	//
-	// q4kGemmDispatch is the CPU q4kGemm by default (pure-Go build, bit-identical to before);
-	// under -tags fakmetal with s.MetalQ4K set it routes the q4_k-majority batched GEMM to the
-	// Metal q4_k dequant-GEMM, the same GPU path decode's GEMV already takes — so the resident-
-	// Q4_K prefill runs on the GPU instead of the slow CPU GEMM that timed out real prompts
-	// (#1071), mirroring the already-dispatched qwen35-hybrid prefill (qwen35_prefill_q4k.go).
 	proj := func(name string, Xf []float32, Xq *q8Panel) []float32 {
 		t := tic()
 		var r []float32
@@ -95,10 +77,6 @@ func (s *Session) prefillQ4KFreshNormReference(ids []int) []float32 {
 	for l := 0; l < cfg.NumLayers; l++ {
 		lp := func(str string) string { return layerName(l, str) }
 
-		// kv.go:670 routes here on !q8PrefillNeedsTokenLoop, which has no LayerNorm term, so a
-		// resident-Q4_K PreNorm LayerNorm family prefills HERE while decoding through the
-		// bias-aware blockStep. The learned input_layernorm.bias must ride along; rmsnormCfg
-		// hard-passes nil.
 		Xn := make([]float32, P*H)
 		parFor(P, dispatchWorkers, func(lo, hi int) {
 			wIn := m.tensor(lp("input_layernorm.weight"))
@@ -111,9 +89,6 @@ func (s *Session) prefillQ4KFreshNormReference(ids []int) []float32 {
 				}
 			}
 		})
-		// Xnq feeds the Q8-minority projections (q/k at minimum). The q4_k_m majority reads
-		// raw f32 Xn directly, so the panel is built once and consumed by whichever of
-		// q/k/v are on the Q8 path; a q4k-resident v just ignores it.
 		Xnq := qz(Xn, P, H)
 
 		Q := proj(lp("self_attn.q_proj.weight"), Xn, Xnq)
@@ -124,8 +99,6 @@ func (s *Session) prefillQ4KFreshNormReference(ids []int) []float32 {
 			m.applyLayerQKNorm(l, Q[t*nH*hd:(t+1)*nH*hd], K[t*w:(t+1)*w])
 		}
 
-		// Stash raw (pre-RoPE, post-qk-norm) K straight into the cache, THEN RoPE K in place —
-		// same bytes the per-token path's Kraw captures, no extra alloc+copy per layer.
 		s.Cache.Kraw[l] = append(s.Cache.Kraw[l], K...)
 		parFor(P, dispatchWorkers, func(lo, hi int) {
 			for t := lo; t < hi; t++ {
@@ -199,9 +172,6 @@ func (s *Session) prefillQ4KFreshNormReference(ids []int) []float32 {
 			P, ms(total), ms(tGemm), ms(tAttn), ms(tQuant), ms(rest))
 	}
 	last := X[(P-1)*H : P*H]
-	// finalNorm, not a hand-rolled normCfg: it is the ONE place the final-norm weight, its
-	// optional bias, and eps are bound together, so this lane cannot drift from the per-token
-	// path again the way the hard-coded nil bias here did.
 	return m.finalNorm(last)
 }
 
@@ -223,7 +193,6 @@ func TestPrefillQ4KNormReuseExactAndAllocation(t *testing.T) {
 				var projs [][2]any
 				for l := 0; l < cfg.NumLayers; l++ {
 					p := layerPrefix(l)
-					// Q/K stay Q8; native Q4_K consumes both normalization panels directly.
 					projs = append(projs,
 						[2]any{p + "self_attn.v_proj.weight", cfg.NumKVHeads * cfg.HeadDim},
 						[2]any{p + "self_attn.o_proj.weight", cfg.HiddenSize},
@@ -254,7 +223,6 @@ func TestPrefillQ4KNormReuseExactAndAllocation(t *testing.T) {
 					}
 				}
 				total := 0
-				// Unequal chunks exercise nonzero RoPE/cache bases and request-local resizing.
 				chunks := [][]int{{1, 3, 5, 7, 9, 11, 13, 15, 17}, {19, 21, 23}, {25, 27, 29, 31, 33}}
 				for chunk, ids := range chunks {
 					got, want := a.prefillBatchedQ4K(ids), b.prefillQ4KFreshNormReference(ids)
@@ -282,8 +250,6 @@ func TestPrefillQ4KNormReuseExactAndAllocation(t *testing.T) {
 					}
 				}
 				t.Log("engine=fak-native CPU exact hidden/logits/FULL KV parity; bases=0,9,12")
-				// Both routes are warm above; model weights and lazy Q8 conversions are shared.
-				// Each measured request owns a fresh session and executes the real native path.
 				measure := func(reference bool) int64 {
 					return testing.Benchmark(func(bb *testing.B) {
 						for bb.Loop() {
@@ -299,8 +265,6 @@ func TestPrefillQ4KNormReuseExactAndAllocation(t *testing.T) {
 					}).AllocedBytesPerOp()
 				}
 				before, after := measure(true), measure(false)
-				// Hoisting two panels removes 2*(layers-1) allocations; aliasing the panels
-				// safely may save one more. Allow 10% for independently averaged runtime noise.
 				expected := int64(2 * (cfg.NumLayers - 1) * len(chunks[0]) * cfg.HiddenSize * 4)
 				minimum := expected * 9 / 10
 				t.Logf("engine=fak-native CPU allocating=%d reused=%d B/op saving=%d required=%d", before, after, before-after, minimum)

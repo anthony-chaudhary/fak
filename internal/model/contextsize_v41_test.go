@@ -20,8 +20,6 @@ func TestContextSizeV41RealizedPrecision(t *testing.T) {
 					t.Errorf("requested %s changed V4.1's F32 projection: got %#v, want %#v", requested, got, want)
 				}
 				for _, tokens := range []int{1, 256, 16384} {
-					// Preserve the existing conservative uniform tier. This is not
-					// a complete bound on V4.1 fixed rings or device-log capacities.
 					uniform := int64(tokens) * 40 * 512 * 3 * 4
 					kvDemands := 0
 					for _, demand := range got.PerContextMemoryPlan(tokens) {
@@ -38,9 +36,6 @@ func TestContextSizeV41RealizedPrecision(t *testing.T) {
 								t.Errorf("requested %s tokens=%d KV demand=%#v, want %d uniform f32 bytes", requested, tokens, demand, uniform)
 							}
 						default:
-							// #13914: gate-on sizes the plan from the kept KV — one
-							// compressed-rows demand strictly below the uniform store,
-							// plus the compressor in-flight rows in SessionState.
 							switch demand.Detail {
 							case "compressed-kv-rows":
 								if demand.Bytes != got.KVBytes(tokens) || demand.Bytes >= uniform {
@@ -62,8 +57,6 @@ func TestContextSizeV41RealizedPrecision(t *testing.T) {
 				}
 			}
 
-			// Generic dense caches do realize q8. Do not remove their density
-			// credit or change any unrelated projection field.
 			dense := Config{ModelType: "llama", NumLayers: 2, NumHeads: 2, NumKVHeads: 1,
 				HeadDim: 64, HiddenSize: 128, IntermediateSize: 256, VocabSize: 8,
 				MaxPositionEmbeddings: 16384}

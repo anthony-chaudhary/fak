@@ -9,11 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The cpu-ref recorder transcribes the Engram gate/add and the compressor gated
-// pool from the reference equations. Its DeviceMemory promise tests routing,
-// ownership and failure typing only; numerical device parity is
-// TestVulkanV41EngramGate / TestVulkanV41CompressorPool in internal/compute.
-
 func (b *v41MHCTestBackend) SupportsV41EngramGate() bool { return b.engram }
 
 func (b *v41MHCTestBackend) V41EngramGate(streams, projected, norms compute.Tensor, rows, hidden int, eps float32) (compute.Tensor, compute.Tensor, error) {
@@ -116,8 +111,6 @@ func TestV41EngramGateKeepsTheResidentPanelOnDevice(t *testing.T) {
 			assertV41RowsClose(t, "Engram suffix", s.Prefill([]int{2, 5}), host.Prefill([]int{2, 5}), 1e-6)
 			host.Close()
 		}
-		// Every Engram injection the gate-less control round-trips through the
-		// host is one gate dispatch here, and the panel is never republished.
 		if hostTrip.calls["engram"] != 0 || hostTrip.streamUploads < 2*len(m.Cfg.DeepSeekV41.EngramLayerIDs) {
 			t.Fatalf("control without the gate: calls=%d republications=%d, want the host round trip", hostTrip.calls["engram"], hostTrip.streamUploads)
 		}

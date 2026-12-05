@@ -8,10 +8,6 @@ import (
 	"strings"
 )
 
-// quantizeV4DenseFP8TensorInto consumes the dense FP8 pair published by
-// an E4M3 weight and its E8M0 sibling scale. The scale sorts before the weight,
-// so its first visit validates and defers the pair; the weight visit performs one
-// decode and installs only the Q8 resident tensor.
 func quantizeV4DenseFP8TensorInto(
 	name string,
 	hdr map[string]json.RawMessage,
@@ -83,9 +79,6 @@ func v4DenseFP8PairEntries(weightName, scaleName string, wantWeight [2]int, hdr 
 		return stEntry{}, stEntry{}, fmt.Errorf("safetensors: V4 dense weight %s shape %v, want rank-2", weightName, weightEntry.Shape)
 	}
 	if strings.HasSuffix(weightName, "attn.wo_a.weight") {
-		// The grouped output projection is the one role whose flat row axis is a
-		// derived grouped geometry, so check it against the config before the
-		// hardcoded published-shape table, which would otherwise mask the mismatch.
 		if _, err := v4ValidateGroupedWoAWeightShape(cfg, weightEntry.Shape[0], weightEntry.Shape[1]); err != nil {
 			return stEntry{}, stEntry{}, err
 		}

@@ -9,9 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41RouterTopKFunc routes one token on the session backend (Refs #13668). A
-// nil callback keeps the host route; a selected call has no decline arm and
-// never replays on the host.
 type v41RouterTopKFunc func(layer int, logits, correctionBias []float32, cfg v41RouterConfig, full bool) ([]routePick, error)
 
 var errV41DeviceRouteResult = errors.New("model: invalid selected V4.1 device route result")
@@ -33,11 +30,6 @@ func v41RouteForGeometryWith(layer int, logits, correctionBias []float32, cfg v4
 	return picks, nil
 }
 
-// v41DeviceRoute routes rows of device-resident router logits in one dispatch.
-// Only the k picks per row (indices, weights, status words) are read back: the
-// host needs them to schedule routed-expert paging into the activated-expert
-// ring, and the logits stay on the device. A numeric fault maps to the host
-// router's refusal field.
 func v41DeviceRoute(op compute.V41RouterTopKBackend, logits, bias compute.Tensor, rows int, cfg v41RouterConfig, full, hasBias bool) ([][]routePick, error) {
 	rowsOut, _, err := v41DeviceRouteCore(op, logits, bias, rows, cfg, full, hasBias)
 	return rowsOut, err
@@ -58,15 +50,11 @@ func v41DeviceRouteCore(op compute.V41RouterTopKBackend, logits, bias compute.Te
 	return out, completed, err
 }
 
-// v41RoutePicksFromDevice validates a device publication of rows*TopK picks
-// and converts it into per-row routes.
 func v41RoutePicksFromDevice(got compute.V41RouterPicks, rows int, cfg v41RouterConfig) ([][]routePick, error) {
 	if len(got.Experts) != rows*cfg.TopK || len(got.Weights) != rows*cfg.TopK {
 		return nil, &v4RouteError{Field: "device_route", Reason: errV41DeviceRouteResult.Error()}
 	}
 	out := make([][]routePick, rows)
-	// Keep one owned slab per publication; capped row views preserve append
-	// isolation while avoiding one allocation per token in a prefill panel.
 	picks := make([]routePick, len(got.Experts))
 	for row := range out {
 		start, end := row*cfg.TopK, (row+1)*cfg.TopK
@@ -101,11 +89,6 @@ func v41RouterFaultError(f *compute.V41RouterTopKFault) error {
 	return &v4RouteError{Field: "device_route", Reason: f.Error()}
 }
 
-// v41RouterTopKFunc binds the router to the session backend when it offers the
-// optional V4.1 router primitive. This host-row adapter uploads the 4*E logit
-// row per call, borrowing canonical checkpoint bias from the immutable owner.
-// Arbitrary caller bias remains a transient 4*E upload. It reads back 8*k pick
-// bytes plus 16 status bytes; v41DeviceRoute also accepts resident logits.
 func (s *Session) v41RouterTopKFunc() v41RouterTopKFunc { return s.v41BindRouterTopK().ordinary }
 
 func (s *Session) v41BindRouterTopK() v41BoundRouterTopK {
@@ -130,9 +113,6 @@ func (s *Session) v41BindRouterTopK() v41BoundRouterTopK {
 	return v41BoundRouterTopK{ordinary: ordinary, core: core, owner: s, model: s.M, backend: boundBackend}
 }
 
-// v41SelectedRouterRows shares the ordinary one-row adapter's ownership and
-// failure boundary. Only cold prefill supplies multiple rows; resident decode
-// loans remain one row. scopeValid is nil for the unchanged ordinary adapters.
 func v41SelectedRouterRows(s *Session, op compute.V41RouterTopKBackend, layer int, logits, correctionBias []float32, count int, cfg v41RouterConfig, full bool, residentInput *v41RouterResidentInput, scopeValid func() bool) ([][]routePick, error) {
 	return v41SelectedDeviceCall(s, layer, "v41-router-topk", func(stage *string) (result [][]routePick, cause error) {
 		ownerBackend := s.Backend
@@ -257,13 +237,6 @@ func v41SelectedRouterRows(s *Session, op compute.V41RouterTopKBackend, layer in
 	})
 }
 
-// v41RouterBiasTensor stages the correction bias for a device route: a [1]
-// dummy without bias, the borrowed checkpoint tensor when correctionBias is
-// the immutable checkpoint view, and otherwise a transient upload the caller
-// frees. Production passes the immutable checkpoint view. Callbacks also
-// accept arbitrary caller slices: equal values, a layer id, or a backend name
-// do not establish checkpoint identity, and a bare callback session without a
-// held model lifetime stays transient.
 func (s *Session) v41RouterBiasTensor(layer int, correctionBias []float32) (bt compute.Tensor, transient bool) {
 	bias := []float32{0}
 	hasBias := len(correctionBias) != 0
@@ -279,8 +252,6 @@ func (s *Session) v41RouterBiasTensor(layer int, correctionBias []float32) (bt c
 			meta.Offset >= 0 && meta.Offset <= len(s.M.raw) && bytes <= len(s.M.raw)-meta.Offset {
 			canonical := s.M.tensor(name)
 			if &canonical[0] == &bias[0] {
-				// Existing cache ownership separates loaded-model and
-				// exact-backend identities and owns final release.
 				return s.weightHAL(name), false
 			}
 		}
@@ -288,15 +259,6 @@ func (s *Session) v41RouterBiasTensor(layer int, correctionBias []float32) (bt c
 	return s.uploadHostF32([]int{len(bias)}, bias, compute.MemoryActivation, "V4.1 router correction bias"), true
 }
 
-// v41ColdRouterPanel batches selection, not the preceding projection. Ordinary
-// callback replacements and observable routes retain their per-token boundary:
-// a later-row fault must not erase earlier observer or JSONL publications.
-// Its caller has already routed and emitted token0, so inspecting the process
-// sink here preserves its original lazy initialization timing.
-// The existing multirow primitive preserves numeric row/stage order, but checks
-// all status records before picked IDs/weights. Mixed malformed publications
-// may therefore report a different diagnostic than separate scalar calls;
-// every selected failure still closes the owner without replay or state commit.
 func (m *Model) v41ColdRouterPanel(layer int, logits, bias []float32, rows int, cfg v41RouterConfig, full bool, scratch *v41ProjScratch) ([][]routePick, bool, error) {
 	if rows <= 1 || scratch == nil || m.expertRouteObs != nil || m.expertRouteEventObs != nil || strings.TrimSpace(os.Getenv(ExpertRouteTraceEnv)) != "" {
 		return nil, false, nil
@@ -310,8 +272,6 @@ func (m *Model) v41ColdRouterPanel(layer int, logits, bias []float32, rows int, 
 	if s == nil || processExpertRouteSink() != nil {
 		return nil, false, nil
 	}
-	// Native provenance already captured availability. Do not reprobe a changed
-	// module or infer qualification from a backend name here.
 	op, ok := binding.nativeRouter.backend.(compute.V41RouterTopKBackend)
 	if !ok {
 		return nil, false, nil

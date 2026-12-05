@@ -7,8 +7,6 @@ import (
 )
 
 // fak-test:runtime fast est=10ms lane=default
-// Exercises the public capture/clone/restore route on CPU-owned storage. The
-// serving planner reapplies its own placement; this is the direct API contract.
 func TestPrefixSnapshotClonePreservesLayerPlacement(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

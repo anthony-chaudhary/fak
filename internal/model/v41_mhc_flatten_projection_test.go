@@ -1,24 +1,10 @@
 package model
 
-// v41_mhc_flatten_projection_test.go — the #13258 math witness for the published
-// flattened-four-stream mHC mix projection (the forward-side rung that follows the
-// admission half in v41_mhc_geometry_test.go).
-//
-// The reference (inference/model.py mHC; transcribed at v4_flash_oracle_test.go:168
-// oracleV4FlashMHCProjection) projects the four width-H residual streams laid end
-// to end (width 4H) through hc_attn_fn with a SINGLE shared rsqrt over the whole
-// flattened vector, then scales the 24 outputs by that rsqrt. The artifact stores
-// hc_attn_fn as [4H, 24] (input-major), the transpose of the logical [24, 4H].
-// v41MHCProjectFull must reproduce that math for both admitted orientations and
-// refuse a residual/weight that does not carry the flattened geometry.
-
 import (
 	"math"
 	"testing"
 )
 
-// v41FlattenStreams lays the four width-H streams end to end, mirroring the
-// reference's oracleV4FlashFlattenStreams.
 func v41FlattenStreams(streams [][]float32) []float32 {
 	out := make([]float32, 0, len(streams[0])*len(streams))
 	for _, s := range streams {
@@ -27,9 +13,6 @@ func v41FlattenStreams(streams [][]float32) []float32 {
 	return out
 }
 
-// v41ScalarMHCProjection is the hand-rolled scalar transcription of
-// oracleV4FlashMHCProjection: expected[m] = dot(hcFn[m], xflat) * rsqrt, where
-// hcFn is the logical [24, 4H] row-major coefficient block.
 func v41ScalarMHCProjection(xflat, hcFn []float32) []float32 {
 	flatWidth := len(xflat)
 	var ss float32
@@ -49,8 +32,6 @@ func v41ScalarMHCProjection(xflat, hcFn []float32) []float32 {
 	return out
 }
 
-// v41TransposeMixBlock returns the [4H, 24] transpose of a logical [24, 4H]
-// row-major block.
 func v41TransposeMixBlock(logical []float32, flatWidth int) []float32 {
 	stored := make([]float32, flatWidth*v41MHCMixWidth)
 	for m := 0; m < v41MHCMixWidth; m++ {
@@ -61,9 +42,6 @@ func v41TransposeMixBlock(logical []float32, flatWidth int) []float32 {
 	return stored
 }
 
-// TestV41MHCProjectFullBothLayouts pins the projection math for the logical
-// [24, 4H] and stored [4H, 24] orientations against a scalar transcription, and
-// proves the stored transpose yields the SAME 24 outputs as the logical block.
 func TestV41MHCProjectFullBothLayouts(t *testing.T) {
 	const H = 5
 	streams := [][]float32{
@@ -101,9 +79,6 @@ func TestV41MHCProjectFullBothLayouts(t *testing.T) {
 	}
 }
 
-// TestV41MHCProjectFullRefusesBadGeometry retains the fail-closed contract: a
-// residual or weight that does not carry the flattened four-stream geometry must
-// refuse rather than silently projecting a wrong sub-matrix.
 func TestV41MHCProjectFullRefusesBadGeometry(t *testing.T) {
 	const H = 4
 	good := [][]float32{{1, 2, 3, 4}, {5, 6, 7, 8}, {9, 10, 11, 12}, {13, 14, 15, 16}}
@@ -127,10 +102,6 @@ func TestV41MHCProjectFullRefusesBadGeometry(t *testing.T) {
 	}
 }
 
-// TestV41MHCProjectFullFlattenedForwardFinite drives the real forward on a
-// full-geometry (mhcFlat) model whose mhc.mixes.weight is stored [4H, 24]: the
-// flattened projection must execute and produce finite logits instead of the
-// pre-fix named refusal at the mHC stage.
 func TestV41MHCProjectFullFlattenedForwardFinite(t *testing.T) {
 	m := v41RawFullFlattenedMHC(t)
 	if err := m.v41ForwardAdmitted(); err != nil {
@@ -159,16 +130,9 @@ func TestV41MHCProjectFullFlattenedForwardFinite(t *testing.T) {
 	}
 }
 
-// v41RawFullFlattenedMHC builds a small, raw-backed FULL-geometry V4.1 model
-// whose mhc.mixes.weight is the artifact's stored [4H, 24] orientation, so the
-// real forward executes v41MHCProjectFull. Everything else is the same synthetic
-// [-scale, scale] layout v41ReducedModel uses.
 func v41RawFullFlattenedMHC(t *testing.T) *Model {
 	t.Helper()
 	cfg := v41FullGeometryConfig(t)
-	// v41FullGeometryConfig narrows NumHeads to 1 and OGroups to 2 (fine for its
-	// admission-only use). A real forward needs the grouped output heads divisible
-	// by the groups, so make the tiny fixture self-consistent.
 	cfg.OGroups = 1
 	H := cfg.HiddenSize
 	I := cfg.MoEIntermediateSize

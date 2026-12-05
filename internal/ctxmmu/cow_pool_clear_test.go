@@ -18,8 +18,6 @@ func TestCOWPageTable_CandidatePoolClearsEntireBuffer(t *testing.T) {
 	}
 	dirty.immutable.Store(true)
 	dirty.refCount.Store(0)
-	// The pool is unused. Supplying its first object through New avoids relying
-	// on sync.Pool retaining a Put across a GC or a scheduler migration.
 	table.blockPool.New = func() any { return dirty }
 
 	got := table.allocBlockLockFree()

@@ -12,15 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// model_alias_fallback_test.go — ticket claude-alias-fallback (audit finding 2):
-// a variant-spelled model id (`<alias>[1m]`, `<alias>-1m`) must resolve to its
-// served base so the turn is served, a variant with no resolvable base must fail
-// closed with a typed model_not_found, and a non-variant id must keep the
-// facade's pass-through contract untouched.
-
-// TestResolveAliasVariantTable is the table-driven edge witness for the pure
-// resolver: marker shapes, case, whitespace, stacking, the modelreg-equivalent
-// base, and the three verdict classes (pass-through, fallback, fail-closed).
 func TestResolveAliasVariantTable(t *testing.T) {
 	canonical := func(id string) string {
 		switch strings.ToLower(strings.TrimSpace(id)) {
@@ -67,9 +58,6 @@ func TestResolveAliasVariantTable(t *testing.T) {
 	}
 }
 
-// TestStripAliasVariantMarkers pins the stripper's contract directly: only
-// trailing markers strip, the base keeps the client's case, and a bare marker
-// strips to the empty string while still reporting marker-shaped.
 func TestStripAliasVariantMarkers(t *testing.T) {
 	tests := []struct {
 		in         string
@@ -93,7 +81,6 @@ func TestStripAliasVariantMarkers(t *testing.T) {
 	}
 }
 
-// postMessages posts an Anthropic /v1/messages body and returns the response.
 func postMessages(t *testing.T, ts *httptest.Server, model string, stream bool) *http.Response {
 	t.Helper()
 	reqBody := map[string]any{
@@ -114,10 +101,6 @@ func postMessages(t *testing.T, ts *httptest.Server, model string, stream bool) 
 	return resp
 }
 
-// TestAnthropicMessagesAliasVariantFallsBack is the audited DOA shape, witnessed
-// on both response surfaces: a variant-spelled id resolves to the served base,
-// the turn is SERVED, the response names the base, and HeaderAliasFallback
-// annotates the rewrite.
 func TestAnthropicMessagesAliasVariantFallsBack(t *testing.T) {
 	for _, stream := range []bool{false, true} {
 		name := "buffered"
@@ -179,9 +162,6 @@ func TestAnthropicMessagesAliasVariantFallsBack(t *testing.T) {
 	}
 }
 
-// TestAnthropicMessagesAliasVariantUnknownBaseFailsClosed pins the fail-closed
-// class: a variant-shaped id whose base resolves to nothing is refused with a
-// typed model_not_found BEFORE any planner turn is spent.
 func TestAnthropicMessagesAliasVariantUnknownBaseFailsClosed(t *testing.T) {
 	for _, model := range []string{"zzz.unknown[1m]", "zzz.unknown-1m", "[1m]"} {
 		t.Run(model, func(t *testing.T) {
@@ -221,10 +201,6 @@ func TestAnthropicMessagesAliasVariantUnknownBaseFailsClosed(t *testing.T) {
 	}
 }
 
-// TestAnthropicMessagesNonVariantUnknownPassesThrough pins the boundary of the
-// fallback: an id with NO variant marker keeps the facade's existing
-// pass-through contract (the client's label is not this seam's concern), so the
-// audited fix cannot flip admission for the ids the adapter tests rely on.
 func TestAnthropicMessagesNonVariantUnknownPassesThrough(t *testing.T) {
 	srv := newTestServer(t)
 	planner := &mockQwenPlanner{output: "served answer"}
@@ -242,10 +218,6 @@ func TestAnthropicMessagesNonVariantUnknownPassesThrough(t *testing.T) {
 	}
 }
 
-// TestNormalizeAnthropicRequestModelSplicesRaw witnesses the raw half of the
-// fallback wiring: when the fallback fires, the request's verbatim bytes carry
-// the resolved base too, so the anthropic→anthropic passthrough forwards the
-// resolved id; a non-variant request leaves req.Raw byte-identical.
 func TestNormalizeAnthropicRequestModelSplicesRaw(t *testing.T) {
 	srv := newTestServer(t)
 	decode := func(t *testing.T, raw []byte) *agent.AnthropicMessagesRequest {
@@ -293,10 +265,6 @@ func TestNormalizeAnthropicRequestModelSplicesRaw(t *testing.T) {
 	})
 }
 
-// TestSpliceAnthropicModel is the table-driven edge witness for the raw splice:
-// only the top-level model value is touched, a "model" literal inside a client
-// string or a nested schema is never mistaken for the key, and every ambiguity
-// is fail-safe identity.
 func TestSpliceAnthropicModel(t *testing.T) {
 	tests := []struct {
 		name string

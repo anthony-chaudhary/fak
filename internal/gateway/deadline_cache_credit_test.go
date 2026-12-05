@@ -15,9 +15,6 @@ import (
 	"github.com/anthony-chaudhary/fak/pkg/deadlineadmit"
 )
 
-// cacheReportingPlanner answers every turn and reports cachedTok of its prompt
-// as a provider prompt-cache hit. One completion token keeps the estimator's
-// synthetic rates untouched.
 type cacheReportingPlanner struct {
 	cachedTok int
 	calls     int
@@ -38,8 +35,6 @@ func (p *cacheReportingPlanner) Complete(_ context.Context, msgs []agent.Message
 
 func (*cacheReportingPlanner) Model() string { return "cache-reporting" }
 
-// piToolTurns is a pi read task: turn 1 ends in a 47k-token tool result, turn 2
-// resends it with the reply and a 2k-token tool result (about 50k tokens).
 func piToolTurns(toolChars int) (turn1, turn2 []agent.Message) {
 	turn1 = []agent.Message{
 		{Role: "system", Content: strings.Repeat("s", 4000)},
@@ -107,9 +102,6 @@ func TestDeadlineCacheHistoryDoesNotAdmitUnsupportedWarmPrefix(t *testing.T) {
 	if rec := postDeadlineCreditTurn(t, srv, turn1, ""); rec.Code != http.StatusOK {
 		t.Fatalf("turn 1: status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	// Confirm the peer ledger still retains a positive historical estimate.
-	// This is deliberately insufficient for current residency: this planner
-	// exposes no owned-prefix acquisition or eviction-bound evidence.
 	ticket := newDeadlineCacheTicket("", nil, turn2)
 	if cached, outcome := srv.metrics.warmPrefixLedger().lookup(ticket, time.Now()); cached < 40_000 || outcome != cacheCreditCredited {
 		t.Fatalf("historical observation = %d/%s; want retained positive estimate", cached, outcome)
@@ -150,8 +142,6 @@ func TestDeadlineCacheCreditNoCreditOnPrefixMismatch(t *testing.T) {
 	if rec := postDeadlineCreditTurn(t, srv, turn1, ""); rec.Code != http.StatusOK {
 		t.Fatalf("turn 1: status=%d", rec.Code)
 	}
-	// The history was rewritten (as a compaction would): only the short head
-	// still matches, so the large tool result is priced cold.
 	turn2[3] = agent.Message{Role: "tool", Content: strings.Repeat("x", 188_000)}
 	wantDeadlineRefusal(t, postDeadlineCreditTurn(t, srv, turn2, "600"), "rewritten history")
 }
@@ -173,8 +163,6 @@ func TestDeadlineCacheCreditNeedsUpstreamCacheEvidence(t *testing.T) {
 func TestDeadlineCacheCreditBoundsColdOverrun(t *testing.T) {
 	srv := haloPiDeadlineServer(t)
 	srv.planner = &cacheReportingPlanner{cachedTok: 80_000}
-	// ~100k tokens prices ~1170 s cold, beyond 1.5x the 540 s ceiling: a wrong
-	// credit could overrun the deadline by more than the bound, so none is given.
 	turn1, turn2 := piToolTurns(400_000)
 	if rec := postDeadlineCreditTurn(t, srv, turn1, ""); rec.Code != http.StatusOK {
 		t.Fatalf("turn 1: status=%d", rec.Code)
@@ -192,8 +180,6 @@ func TestDeadlineCacheHistoryCannotSurviveRouteChangeAsAdmissionCredit(t *testin
 	if rec := postDeadlineCreditTurn(t, srv, turn1, ""); rec.Code != http.StatusOK {
 		t.Fatalf("recording turn: status=%d", rec.Code)
 	}
-	// The selected owner changes while the historical record remains warm.
-	// A new owner reporting no cache cannot inherit the old owner's credit.
 	replacement := &cacheReportingPlanner{cachedTok: 0}
 	srv.planner = replacement
 	wantDeadlineRefusal(t, postDeadlineCreditTurn(t, srv, turn2, "600"), "changed route with stale history")
@@ -212,7 +198,6 @@ func TestDeadlineCacheHistoryMissReplacesObservation(t *testing.T) {
 	if rec := postDeadlineCreditTurn(t, srv, turn1, ""); rec.Code != http.StatusOK {
 		t.Fatalf("warm observation: status=%d", rec.Code)
 	}
-	// A successful later miss changes history; neither record authorizes credit.
 	planner.cachedTok = 0
 	if rec := postDeadlineCreditTurn(t, srv, turn1, ""); rec.Code != http.StatusOK {
 		t.Fatalf("miss observation: status=%d", rec.Code)

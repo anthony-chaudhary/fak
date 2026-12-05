@@ -17,8 +17,6 @@ type v41TailRoPECall struct {
 	heads, headDim, rotaryDim int
 }
 
-// This recorder executes an independent scalar formula over cpu-ref storage.
-// Its DeviceMemory promise tests routing only, never physical qualification.
 type v41TailRoPETestBackend struct {
 	*v41DenseTestBackend
 	supported                bool
@@ -59,8 +57,6 @@ func (b *v41TailRoPETestBackend) UploadClass(x compute.Tensor, dt compute.Dtype,
 	if b.fault == "upload" && b.uploadCount+1 == b.failCall {
 		panic(b.cause)
 	}
-	// Device uploads own storage. The test must not hide input mutation behind
-	// cpu-ref's otherwise identity Upload implementation.
 	values := append([]float32(nil), b.Backend.Read(x)...)
 	y := compute.NewF32(b, append([]int(nil), x.Shape...), values)
 	if site == "V4.1 tail-RoPE table" {
@@ -150,9 +146,6 @@ func (b *v41TailRoPETestBackend) Read(x compute.Tensor) []float32 {
 			values[0] = math.Float32frombits(math.Float32bits(values[0]) ^ 1)
 		}
 	}
-	// Reuse a host readback buffer, then poison it on Free. Both kinds of
-	// borrowing are invalid: Q must be retained before KV's read and both rows
-	// must be retained before output release.
 	if cap(b.readScratch) < len(values) {
 		b.readScratch = make([]float32, len(values))
 	}
@@ -191,7 +184,6 @@ func v41TailRoPECheckBits(t *testing.T, label string, got, want []float32) {
 
 func v41TailRoPEOnly(s *Session) {
 	st := s.v41State()
-	// Isolate this boundary; other selected components have their own witnesses.
 	st.expertGateUp, st.expertDown = nil, nil
 	st.setDenseProjection(nil)
 	st.groupedOutput, st.engramProjection = nil, nil
@@ -200,9 +192,6 @@ func v41TailRoPEOnly(s *Session) {
 	st.ffnNorm, st.sharedActivation = nil, nil
 }
 
-// Refs #13668. One bounded software witness covers exact operands, all three
-// assembly blocks, continuation ownership, transfers and selected failures.
-// Shader/NoContraction and cross-device tail tolerance remain physical gates.
 // fak-test:runtime medium est=5s lane=default
 func TestV41TailRoPEDeviceDispatch(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {
@@ -224,9 +213,6 @@ func TestV41TailRoPEDeviceDispatch(t *testing.T) {
 			b := newV41TailRoPETestBackend()
 			s := &Session{M: &Model{}, Backend: b}
 			t.Cleanup(s.Close)
-			// Arbitrary scaled tables remain part of the device operation's ABI.
-			// Generate this synthetic table through ordinary HF RoPE; the pinned
-			// V4.1 model itself uses unit-amplitude complex exponentials.
 			cfg := Config{HeadDim: rd, RopeTheta: 10000, RopeScaling: "yarn", LongRope: &RopeScaling{Type: "yarn", AttentionFactor: 1.75}}
 			cos, sin := ropeRowForLayer(cfg, 0, 7)
 			table := make([]float32, rd)
@@ -256,8 +242,6 @@ func TestV41TailRoPEDeviceDispatch(t *testing.T) {
 			if b.uploadCount != 3 || b.readCount != 2 || b.uploadBytes != 4*((heads+1)*hd+rd) || b.readBytes != 4*(heads+1)*hd || len(b.transients) != 0 {
 				t.Fatalf("transfer/ownership contract failed: upload=%d/%d read=%d/%d live=%d", b.uploadCount, b.uploadBytes, b.readCount, b.readBytes, len(b.transients))
 			}
-			// Controls must disagree at the seam, before later projections can
-			// hide a wrong pairing, missing amplitude, or BF16 substitution.
 			prefix := append([]float32(nil), q...)
 			for h := 0; h < heads; h++ {
 				copy(prefix[h*hd:h*hd+rd], v41TailRoPEExactOracle(q[h*hd:h*hd+rd], table, rd, rd))
@@ -284,8 +268,6 @@ func TestV41TailRoPEDeviceDispatch(t *testing.T) {
 				t.Fatal("prefix/half-split/scale/BF16 controls do not discriminate")
 			}
 		}
-		// The product (1+2^-23)*(1-2^-23) rounds to 1 before
-		// subtraction. A fused multiply-add preserves a nonzero residual.
 		b := newV41TailRoPETestBackend()
 		s := &Session{M: &Model{}, Backend: b}
 		t.Cleanup(s.Close)
@@ -326,8 +308,6 @@ func TestV41TailRoPEDeviceDispatch(t *testing.T) {
 		call([]float32{.75}, []float32{.125}, 4)
 		s.cacheGeometryEpoch++
 		call([]float32{.75}, []float32{.125}, 5)
-		// Rebinding replaces the same bounded slots; an older callback must
-		// reject its stale handle even when its remembered bytes still match.
 		old := rotate
 		rotate = s.v41TailRoPEFunc()
 		call([]float32{.625}, []float32{.375}, 6)
@@ -460,9 +440,6 @@ func TestV41TailRoPEDeviceDispatch(t *testing.T) {
 		m := v41IncrementalPlainModel(t, 2)
 		s, b := newSession(t, m)
 		s.Prefill([]int{1, 2})
-		// Existing suffix semantics commit each successful token. Independently
-		// advance a host snapshot through the first suffix token; failure in the
-		// second must restore this boundary, not the whole Prefill call boundary.
 		expected := captureV41ForwardSnapshot(s.v41Forward).restore()
 		scratch := &v41ProjScratch{tailRoPE: s.v41State().tailRoPE}
 		if _, _, err := m.forwardV41Step(3, expected, scratch); err != nil {
@@ -548,8 +525,6 @@ func TestV41TailRoPEDeviceDispatch(t *testing.T) {
 			}
 			before := captureV41ForwardSnapshot(s.v41Forward)
 			b.fault, b.failCall = tc.fault, len(b.calls)+m.Cfg.NumLayers
-			// A structural sentinel hidden inside a selected error is still a
-			// selected failure. Step and suffix must not re-fold on the host.
 			b.cause = &compute.BackendError{Backend: "test-device", Class: compute.VulkanClassExecutionFailed, Err: fmt.Errorf("selected cause: %w", ErrV41ForwardStage)}
 			invoke := func() {
 				if tc.entry == "step" {
@@ -660,8 +635,6 @@ func TestV41FullAttentionRoPEAliasedOutputsAndAtomicFailure(t *testing.T) {
 			t.Fatalf("input refusal called rotary: calls=%d err=%v", calls, err)
 		}
 	}
-	// Finite BF16 inputs can overflow only after the rotation, which must still
-	// return neither row and leave both original rows untouched.
 	large := make([]float32, hd)
 	large[hd-2], large[hd-1] = math.Float32frombits(0x7f7f0000), math.Float32frombits(0x7f7f0000)
 	coefficient := float32(math.Sqrt(.5))
@@ -718,8 +691,6 @@ func TestV41TailRoPEHostTableSnapshot(t *testing.T) {
 		t.Fatal("signed-zero table aliased a different-bit snapshot")
 	}
 
-	// Exercise the actual selected callback: mutating caller operands during
-	// query upload cannot change the table snapshot chosen before that callback.
 	b := newV41TailRoPETestBackend()
 	s := &Session{M: &Model{}, Backend: b}
 	t.Cleanup(s.Close)
@@ -752,7 +723,6 @@ func TestV41TailRoPEHostTableSnapshot(t *testing.T) {
 	if b.tableUploads != 2 {
 		t.Fatal("later changed input did not replace the table")
 	}
-	// Warm snapshots never authorize non-finite payloads or bypass admission.
 	c[0] = float32(math.NaN())
 	if _, _, err := rotate(0, q, q, c, sn, 1, 4, 2); err == nil || !s.BackendSessionClosed() || len(b.calls) != 3 || len(b.tables) != 0 {
 		t.Fatal("non-finite caller table reused cached admission or leaked ownership")

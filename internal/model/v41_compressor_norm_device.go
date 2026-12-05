@@ -8,24 +8,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41CompressorNormFunc owns the complete raw-pool -> BF16 -> learned RMSNorm
-// -> BF16 tail and returns one owned, finite, widened-BF16 row. It has no decline
-// outcome: once selected, any failure closes the session instead of replaying on
-// the host. The gated pool is its own seam (v41CompressorPoolFunc); both BF16
-// boundaries publish on the device when the backend has the ordinary operation.
 type v41CompressorNormFunc func(layer int, pooled, gain []float32, eps float32) ([]float32, error)
 
-// v41CompressorNormBackend is an explicit exact-publication qualification, not
-// a generic RMSNorm availability flag. A true result promises both BF16
-// boundaries and bit-identical cache publications for the full claimed input
-// and learned-gain domain at width/eps. A finite corpus cannot prove this for
-// arbitrary inputs or gains. A narrower artifact/gain qualification needs a
-// separately designed admission identity before hardware can opt in.
-//
-// Ordinary Vulkan intentionally does not implement this capability: its generic
-// RMSNorm reduction is not bit-exact. Vulkan binds this seam only through the
-// dedicated compute.V41ExactRMSNormBackend operation, which v41ExactRMSNormFunc
-// prefers over this qualification (Ref #13668).
 type v41CompressorNormBackend interface {
 	SupportsV41CompressorNorm(width int, eps float32) bool
 }
@@ -88,8 +72,6 @@ func (s *Session) v41CompressorNormFunc() v41CompressorNormFunc {
 				result, cause = nil, closeFailure(err)
 				return
 			}
-			// The common RMSNorm helper may already have closed the session
-			// before rethrowing an unknown panic. Keep that original latch.
 			if !s.halClosed {
 				err, ok := r.(error)
 				if !ok {
@@ -113,8 +95,6 @@ func (s *Session) v41CompressorNormFunc() v41CompressorNormFunc {
 					}
 				}
 
-				// The common helper resolves its gain and epsilon from the model. Do
-				// not let that silently substitute different operands for the pool's.
 				stage = "canonical operands"
 				name := layerName(layer, "attn.compressor.norm.weight")
 				meta, present := s.M.manifest[name]
@@ -159,8 +139,6 @@ func (s *Session) v41CompressorNormFunc() v41CompressorNormFunc {
 				stage = "rmsnorm"
 				values, err := normalize(name, input, width, "v41-compressor-norm", layer)
 				if err != nil {
-					// The common helper closed/latches its exact device failure phase;
-					// only add the selected compress marker required by token rollback.
 					return nil, v41CompressorNormOperationErr(layer, err)
 				}
 				stage = "BF16 output"

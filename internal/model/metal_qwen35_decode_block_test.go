@@ -356,10 +356,6 @@ func (b *recordingQwen35WholeTokenBackend) callCount() int {
 	return b.calls
 }
 
-// TestQwen35WholeTokenDecodeRecordsExecutedForwardReceipt pins the W1 receipt
-// honesty fix: an accepted one-command-buffer whole-token decode must leave the
-// session reporting selector=on/evidence=executed so the serve forward_path
-// names the native GDN sequence route instead of the historical hybrid label.
 func TestQwen35WholeTokenDecodeRecordsExecutedForwardReceipt(t *testing.T) {
 	cfg := qwen35HybridQ4KTestCfg()
 	executed := Qwen35MetalForwardSequenceReceipt{
@@ -389,8 +385,6 @@ func TestQwen35WholeTokenDecodeRecordsExecutedForwardReceipt(t *testing.T) {
 	}
 }
 
-// TestQwen35WholeTokenDecodeDeclinedLeavesStatusUnselected pins the negative:
-// a declined whole-token decode must not fabricate executed evidence.
 func TestQwen35WholeTokenDecodeDeclinedLeavesStatusUnselected(t *testing.T) {
 	cfg := qwen35HybridQ4KTestCfg()
 	backend := &recordingQwen35WholeTokenBackend{

@@ -26,8 +26,6 @@ func TestDSAIndexScoresUsesProjectedWeightsAndRelu(t *testing.T) {
 	if !ok {
 		t.Fatal("DSA projected index scores failed")
 	}
-	// key 0: 0.25 * relu(0.5 * dot([2,0],[4,0])) = 1.
-	// key 1: both heads score negative/zero after ReLU, so it contributes 0.
 	if !float64Close(scores[0][0], 1, 1e-12) || !float64Close(scores[0][1], 0, 1e-12) {
 		t.Fatalf("projected DSA scores = %v, want [[1 0]]", scores)
 	}
@@ -36,9 +34,6 @@ func TestDSAIndexScoresUsesProjectedWeightsAndRelu(t *testing.T) {
 func TestDSATopKIndicesAreCausalAndPrefixReusable(t *testing.T) {
 	keyPositions := []int{0, 1, 2, 3, 4}
 	queryPositions := []int{0, 1, 2, 3, 4}
-	// Future keys deliberately carry huge scores. A causal DSA indexer must still
-	// ignore them, so prefix decisions for queries 0..2 are identical whether the
-	// suffix keys 3..4 exist or not.
 	fullScores := [][]float64{
 		{1, 900, 800, 700, 600},
 		{2, 5, 800, 700, 600},
@@ -402,8 +397,6 @@ func TestDSAFoldedMTPTopKMatchesUnfoldedOracle(t *testing.T) {
 				return
 			}
 
-			// Independent unfolded CPU oracle: clone the prior list per query,
-			// then gather deterministic scalar values for each selected position.
 			oracleSelections := make([][]int, len(tc.queries))
 			oracleOutputs := make([]int, len(tc.queries))
 			for q := range tc.queries {

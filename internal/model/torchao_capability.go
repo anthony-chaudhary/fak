@@ -43,8 +43,6 @@ type TorchAOCapability struct {
 	Artifact string          `json:"artifact,omitempty"`
 }
 
-// TorchAOCapabilityResult keeps recipe discovery separate from artifact identity,
-// runtime execution, and any measured hardware claim.
 type TorchAOCapabilityResult struct {
 	Decision         TorchAODecision   `json:"decision"`
 	Reason           TorchAOReasonCode `json:"reason"`
@@ -55,9 +53,6 @@ type TorchAOCapabilityResult struct {
 	MeasuredEnvelope string            `json:"measured_envelope,omitempty"`
 }
 
-// DiscoverTorchAOCapability parses and adjudicates a torchao capability request.
-// Supported recipes still delegate execution to torchao; discovery does not claim
-// an artifact conversion or a measured hardware envelope.
 func DiscoverTorchAOCapability(data []byte) TorchAOCapabilityResult {
 	var capability TorchAOCapability
 	if err := json.Unmarshal(data, &capability); err != nil {

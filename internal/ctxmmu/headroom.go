@@ -13,24 +13,15 @@ const (
 	DefaultEscalationThreshold = 0.85
 	DefaultTier1Threshold      = 0.70
 
-	// Tier1TombstoneMarker is the standardized mechanical tombstone marker
-	// for cleared tool execution payloads.
 	Tier1TombstoneMarker = "[Old tool result content cleared]"
 )
 
 // HeadroomPolicy defines context window headroom monitoring and escalation thresholds.
 type HeadroomPolicy struct {
-	// EscalationThreshold is the fraction of maxCapacity at or above which Tier 2
-	// emergency compaction is triggered (escalation buffer to prevent cliff aborts).
-	// Defaults to DefaultEscalationThreshold (0.85).
 	EscalationThreshold float64 `json:"escalation_threshold,omitempty"`
 
-	// Tier1Threshold is the fraction of maxCapacity at or above which Tier 1
-	// mechanical tombstoning is recommended. Defaults to DefaultTier1Threshold (0.70).
 	Tier1Threshold float64 `json:"tier1_threshold,omitempty"`
 
-	// TargetRatio is the desired post-compaction utilization ratio used to calculate
-	// ReclaimTargetTokens. Defaults to Tier1Threshold (0.70).
 	TargetRatio float64 `json:"target_ratio,omitempty"`
 }
 
@@ -51,11 +42,6 @@ type HeadroomAssessment struct {
 	ReclaimTargetTokens int     `json:"reclaim_target_tokens"`
 }
 
-// AssessHeadroom evaluates current token usage against effective context capacity
-// according to the given policy. It implements two-tier compaction advice:
-//   - Under 70%: "none" (safe working window)
-//   - 70% - 85%: "tier1_tombstone" (mechanical clearance of older tool results)
-//   - >= 85%: "tier2_compaction" (headroom escalation buffer triggered to prevent cliff aborts)
 func AssessHeadroom(currentTokens int, maxCapacity int, policy HeadroomPolicy) HeadroomAssessment {
 	if maxCapacity <= 0 || currentTokens <= 0 {
 		return HeadroomAssessment{
@@ -115,10 +101,6 @@ func AssessHeadroom(currentTokens int, maxCapacity int, policy HeadroomPolicy) H
 	}
 }
 
-// PrefixPreservingByteSplice performs Tier 1 prefix-preserving byte-splice compaction
-// on token pages, replacing middle-turn tool outputs with compact tombstones while
-// guaranteeing that token 0 system instructions and tool schemas remain bit-for-bit verbatim.
-// Returns a slice of compacted pages and the total number of tokens reclaimed.
 func PrefixPreservingByteSplice(pages []TokenPage, activeKeepTurns int) ([]TokenPage, int) {
 	if len(pages) == 0 {
 		return nil, 0

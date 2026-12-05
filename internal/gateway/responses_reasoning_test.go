@@ -10,8 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// TestResponsesReasoningDecodeDropsItems proves that historical items of type "reasoning"
-// and "thought" are explicitly dropped during decodeResponsesInput.
 func TestResponsesReasoningDecodeDropsItems(t *testing.T) {
 	inputJSON := []byte(`[
 		{"type": "reasoning", "summary": [{"type": "summary_text", "text": "historical reasoning item"}]},
@@ -36,8 +34,6 @@ func TestResponsesReasoningDecodeDropsItems(t *testing.T) {
 	}
 }
 
-// TestResponsesReasoningContentTextStripsThinkingBlocks proves that <think>...</think> and <thought>...</thought>
-// blocks are stripped from assistant messages.
 func TestResponsesReasoningContentTextStripsThinkingBlocks(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -93,8 +89,6 @@ func TestResponsesReasoningContentTextStripsThinkingBlocks(t *testing.T) {
 	}
 }
 
-// TestResponsesReasoningHandleClearsAssistantReasoningContent proves historical assistant messages
-// have ReasoningContent cleared before calling completeServed.
 func TestResponsesReasoningHandleClearsAssistantReasoningContent(t *testing.T) {
 	srv := newTestServer(t)
 	planner := &capturingResponsesPlanner{
@@ -133,10 +127,7 @@ func TestResponsesReasoningHandleClearsAssistantReasoningContent(t *testing.T) {
 	}
 }
 
-// TestResponsesReasoningUsagePreservesReasoningTokens proves responsesUsageFrom correctly preserves
-// ReasoningTokens from current turn completion.
 func TestResponsesReasoningUsagePreservesReasoningTokens(t *testing.T) {
-	// Unit test on responsesUsageFrom.
 	u := agent.Usage{
 		PromptTokens:     200,
 		CompletionTokens: 100,
@@ -153,7 +144,6 @@ func TestResponsesReasoningUsagePreservesReasoningTokens(t *testing.T) {
 		t.Fatalf("ReasoningTokens = %d, want 64", ru.OutputTokensDetails.ReasoningTokens)
 	}
 
-	// End-to-end test through POST /v1/responses.
 	srv := newTestServer(t)
 	srv.planner = &reasoningTokensPlanner{
 		reasoningTokens: 88,

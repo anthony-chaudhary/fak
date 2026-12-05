@@ -5,21 +5,7 @@ import (
 	"testing"
 )
 
-// TestV41PlainWindowMask is the #13303 witness: it pins the configured
-// causal-window row selection for V4.1 PLAIN attention against an INDEPENDENT
-// scalar oracle that duplicates the visibility math directly, and never calls
-// the production helpers under test (v41PlainWindowKeys / v41PlainWindowIndexList).
-//
-// The oracle is defined in this file by first principles — for a positive window
-// w the attended absolute row IDs are exactly max(0,q-w+1)..q; the -1 sentinel
-// (and w<=0) is the full causal prefix 0..q — so a bug shared between the
-// production helper and its test cannot hide. Both the row-ID sets and the
-// resulting sink outputs are asserted, across the query positions the ticket
-// names (0, 1, 127, 128, 129) and the window values that exercise the boundary
-// (global -1, a window wider than the prefix, and a window narrower than it).
 func TestV41PlainWindowMask(t *testing.T) {
-	// Independent scalar oracle: attended absolute row IDs for query position q
-	// and window w. Deliberately NOT the production helper.
 	oracle := func(q, w int) []int32 {
 		if q < 0 {
 			return nil
@@ -62,9 +48,6 @@ func TestV41PlainWindowMask(t *testing.T) {
 							q, tc.w, i, got[i], want[i], got, want)
 					}
 				}
-				// The index list is POSITIONAL over the flattened selected rows
-				// (the sink indexes its kv array), so it is 0..n-1 plus the
-				// trailing -1 empty slot.
 				idx := v41PlainWindowIndexList(got)
 				if len(idx) != len(want)+1 {
 					t.Fatalf("q=%d w=%d: idx len %d, want %d", q, tc.w, len(idx), len(want)+1)
@@ -82,20 +65,12 @@ func TestV41PlainWindowMask(t *testing.T) {
 	}
 }
 
-// TestV41PlainWindowMaskSinkOutput pins that feeding the window-selected rows to
-// the EXISTING sink contraction reproduces, element for element, a scalar
-// oracle that computes softmax attention over exactly those rows directly. A
-// window that hides a row R the oracle also hides must match; a global layer
-// must match the full-causal reference. This is the "outputs" half of the
-// witness and proves the seam changes only WHICH rows are visible, never the
-// arithmetic.
 func TestV41PlainWindowMaskSinkOutput(t *testing.T) {
 	const (
 		nH   = 2
 		hd   = 4
 		rows = 6
 	)
-	// Deterministic q and KV rows.
 	q := make([]float32, nH*hd)
 	for i := range q {
 		q[i] = float32((i*7)%11) - 5
@@ -106,8 +81,6 @@ func TestV41PlainWindowMaskSinkOutput(t *testing.T) {
 	}
 	scale := float32(1.0 / math.Sqrt(float64(hd)))
 
-	// Scalar oracle: softmax over the given absolute rows, per head, exactly the
-	// reference's score/softmax/value accumulation over `visible`.
 	oracle := func(visible []int32) []float32 {
 		out := make([]float32, nH*hd)
 		for h := 0; h < nH; h++ {
@@ -144,14 +117,12 @@ func TestV41PlainWindowMaskSinkOutput(t *testing.T) {
 		return out
 	}
 
-	// full causal prefix 0..rows-1 is the reference the global layer must match.
 	full := make([]int32, rows)
 	for i := range full {
 		full[i] = int32(i)
 	}
 	fullOracle := oracle(full)
 
-	// A global window (-1) must reproduce the full-causal contraction exactly.
 	gotKeys := v41PlainWindowKeys(rows-1, -1)
 	if len(gotKeys) != rows {
 		t.Fatalf("global window selected %d rows, want %d", len(gotKeys), rows)
@@ -174,8 +145,6 @@ func TestV41PlainWindowMaskSinkOutput(t *testing.T) {
 		}
 	}
 
-	// A narrow window (w=3) at q=5 selects rows 3..5; the sink must reproduce the
-	// oracle restricted to exactly those rows, NOT the full prefix.
 	const w = 3
 	qpos := rows - 1
 	vis := v41PlainWindowKeys(qpos, w)
@@ -207,10 +176,6 @@ func TestV41PlainWindowMaskSinkOutput(t *testing.T) {
 	}
 }
 
-// TestV41PlainWindowMaskEmptyAndRefused pins the degenerate inputs: a negative
-// query position yields no rows (there is no query), and the empty index list
-// the sink receives is just the trailing -1, which the reference treats as an
-// empty (all-zero) output rather than a panic.
 func TestV41PlainWindowMaskEmptyAndRefused(t *testing.T) {
 	if got := v41PlainWindowKeys(-1, 128); got != nil {
 		t.Fatalf("q=-1: rows=%v, want nil", got)
@@ -221,24 +186,9 @@ func TestV41PlainWindowMaskEmptyAndRefused(t *testing.T) {
 	}
 }
 
-// TestV41PlainWindowMaskProductionPath drives the REAL forward call path on the
-// reduced V4.1 fixture and proves the configured window is honored in
-// production, not merely in the helper. The fixture inherits the published
-// config, whose Window is wider than any prompt these tests use, so it is a
-// no-op there; this test pins both endpoints explicitly:
-//
-//   - an explicit all -1 Window (global) is byte-identical to the historical
-//     full-causal contraction, so the seam does not perturb a global layer; and
-//   - a window of 1 admits only each query's own key, a strictly narrower
-//     visible set for a multi-token prompt, so the logits MUST change — proof
-//     the configured window reaches the production attention path.
-//
-// Both runs stay finite.
 func TestV41PlainWindowMaskProductionPath(t *testing.T) {
 	ids := []int{1, 3, 5, 7}
 
-	// Explicit global sentinel: full causal. This is the reference the narrow
-	// window must differ from.
 	global := v41ReducedModel(t)
 	global.Cfg.Window = []int{-1}
 	globalAct := global.Forward(ids)
@@ -246,10 +196,6 @@ func TestV41PlainWindowMaskProductionPath(t *testing.T) {
 		t.Fatalf("global Forward returned %d positions, want %d", len(globalAct.Logits), len(ids))
 	}
 
-	// A window of 1 admits only the query's own key for every position, which for
-	// a multi-token prompt is a strictly narrower visible set than the full
-	// causal prefix at every position t > 0. The logits must therefore differ
-	// from the global reference and remain finite.
 	narrow := v41ReducedModel(t)
 	narrow.Cfg.Window = []int{1}
 	narrowAct := narrow.Forward(ids)

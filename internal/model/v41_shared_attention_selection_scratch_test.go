@@ -10,7 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// CPU storage witnesses selection lifetime and allocations, not GPU throughput.
 type v41SelectionScratchBackend struct {
 	compute.Backend
 	hook func() error

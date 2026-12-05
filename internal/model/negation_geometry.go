@@ -14,8 +14,6 @@ type NegationPair struct {
 	Split    string    `json:"split"`
 }
 
-// NegationGeometryReport records cross-concept direction consistency and held-out
-// reconstruction. SharedMap is the affine map h -> h + MeanDisplacement learned on train.
 type NegationGeometryReport struct {
 	MeanCosine                float64   `json:"mean_cosine"`
 	TopSingularValueFraction  float64   `json:"top_singular_value_fraction"`
@@ -27,9 +25,6 @@ type NegationGeometryReport struct {
 	SingularFractionThreshold float64   `json:"singular_fraction_threshold"`
 }
 
-// MeasureNegationGeometry fits a shared affine negation map on train concepts and evaluates
-// unseen concepts. The per-concept baseline cannot transfer a memorized displacement to an
-// unseen concept, so its held-out prediction is the affirmed activation (identity).
 func MeasureNegationGeometry(pairs []NegationPair, cosineThreshold, singularThreshold float64) (NegationGeometryReport, error) {
 	if cosineThreshold <= -1 || cosineThreshold > 1 || singularThreshold <= 0 || singularThreshold > 1 {
 		return NegationGeometryReport{}, fmt.Errorf("invalid negation geometry thresholds")

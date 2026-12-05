@@ -1,15 +1,5 @@
 package gateway
 
-// subagent_depth_test.go — the #12631 witness: the depth-1 leaf subagent recursion
-// cap is enforced at the gateway adjudication seam. A spawn-shaped tool proposed by
-// a session whose child would exceed policy.SubagentDepthRule is refused with a
-// structured SUBAGENT_DEPTH_EXCEEDED denial BEFORE any spend or backend forwarding.
-//
-// The tests drive the REAL adjudicateProposed seam and the REAL policy rule (not
-// doubles), and assert the depth gate specifically (Reason == ReasonSubagentDepthExceeded)
-// rather than the whole verdict, since the kernel may deny `task` for unrelated policy
-// reasons.
-
 import (
 	"bytes"
 	"context"
@@ -28,8 +18,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/vdso"
 )
 
-// depthServer builds a server whose subagent_depth cap is 1, wiring the same abi
-// fixture chain other gateway tests use.
 func depthServer(t *testing.T) *Server {
 	t.Helper()
 	abi.ResetForTest()
@@ -49,8 +37,6 @@ func depthCall(id, tool string) agent.ToolCall {
 	return agent.ToolCall{ID: id, Type: "function", Function: agent.Func{Name: tool, Arguments: `{}`}}
 }
 
-// TestGatewaySubagentDepthAdjudicationDepthZeroAllowsChild: a root coordinator
-// (depth 0) may spawn a child under a cap of 1; the depth gate must not fire.
 func TestGatewaySubagentDepthAdjudicationDepthZeroAllowsChild(t *testing.T) {
 	srv := depthServer(t)
 	ctx := WithSessionDepth(context.Background(), 0)
@@ -63,8 +49,6 @@ func TestGatewaySubagentDepthAdjudicationDepthZeroAllowsChild(t *testing.T) {
 	}
 }
 
-// TestGatewaySubagentDepthAdjudicationDepthOneRefusesChild: a depth-1 worker's child
-// would be depth 2 > cap 1, so the spawn must be refused and dropped.
 func TestGatewaySubagentDepthAdjudicationDepthOneRefusesChild(t *testing.T) {
 	srv := depthServer(t)
 	ctx := WithSessionDepth(context.Background(), 1)
@@ -93,8 +77,6 @@ func TestGatewaySubagentDepthAdjudicationDepthOneRefusesChild(t *testing.T) {
 	}
 }
 
-// TestGatewaySubagentDepthAdjudicationRefusalPayloadStructure: the refusal must be a
-// RETRYABLE, inspectable per-tool denial, not a bare string.
 func TestGatewaySubagentDepthAdjudicationRefusalPayloadStructure(t *testing.T) {
 	srv := depthServer(t)
 	ctx := WithSessionDepth(context.Background(), 1)
@@ -117,8 +99,6 @@ func TestGatewaySubagentDepthAdjudicationRefusalPayloadStructure(t *testing.T) {
 	}
 }
 
-// TestGatewaySubagentDepthAdjudicationNonSpawnToolUnaffected: the gate only fires on
-// spawn-shaped tools; a normal tool at depth 5 is not refused for depth.
 func TestGatewaySubagentDepthAdjudicationNonSpawnToolUnaffected(t *testing.T) {
 	srv := depthServer(t)
 	ctx := WithSessionDepth(context.Background(), 5)
@@ -131,8 +111,6 @@ func TestGatewaySubagentDepthAdjudicationNonSpawnToolUnaffected(t *testing.T) {
 	}
 }
 
-// TestGatewaySubagentDepthAdjudicationSpawnShapes: every recognized spawn shape is
-// refused at depth 1 under a cap of 1.
 func TestGatewaySubagentDepthAdjudicationSpawnShapes(t *testing.T) {
 	srv := depthServer(t)
 	ctx := WithSessionDepth(context.Background(), 1)
@@ -144,8 +122,6 @@ func TestGatewaySubagentDepthAdjudicationSpawnShapes(t *testing.T) {
 	}
 }
 
-// Admission distinguishes child creation from child inspection; the fold witness
-// deliberately remains conservative for both families' unwitnessed done claims.
 // fak-test:runtime fast est=100ms lane=default
 func TestGatewaySubagentDepthAdjudicationOperationNames(t *testing.T) {
 	srv := depthServer(t)
@@ -209,8 +185,6 @@ func TestGatewaySubagentDepthAdjudicationOperationNames(t *testing.T) {
 	if _, tainted := subagentDoneVerdict("list_agents", "I shipped the change.", WireVerdict{Kind: "ALLOW"}); !tainted {
 		t.Fatal("the conservative fold witness must still taint an unbacked look-alike claim")
 	}
-	// A policy-backed single-underscore alias must retain the same classification
-	// as buildCall. An explicitly declared get_task is not an alias for task.
 	srv.SetPolicyRuntime(&policy.Runtime{
 		SubagentDepth: &policy.SubagentDepthRule{MaxDepth: 1},
 		Adjudicator: adjudicator.Policy{Allow: map[string]bool{
@@ -224,9 +198,6 @@ func TestGatewaySubagentDepthAdjudicationOperationNames(t *testing.T) {
 	}
 }
 
-// Exercise a real vDSO hit rather than only the served path's miss fall-through.
-// A read-shaped namespace must not hide a spawn, but an actual read stays usable
-// at the cap. Warming uses the fixture echo engine, never a child-task executor.
 // fak-test:runtime fast est=100ms lane=default
 func TestGatewaySubagentDepthAdjudicationServedOperationNames(t *testing.T) {
 	installEmptyTestLeaseAuthority(t)
@@ -280,8 +251,6 @@ func TestGatewaySubagentDepthAdjudicationServedOperationNames(t *testing.T) {
 	}
 }
 
-// TestSessionDepthFromRequest verifies header extraction precedence and monotonic
-// context preservation at the HTTP boundary (#14534).
 // fak-test:runtime fast est=50ms lane=default
 func TestSessionDepthFromRequest(t *testing.T) {
 	if got := sessionDepthFromRequest(nil); got != 0 {
@@ -331,11 +300,6 @@ func TestSessionDepthFromRequest(t *testing.T) {
 	}
 }
 
-// TestHTTPServedBoundarySubagentDepthRule proves X-Fak-Session-Depth and
-// X-Fak-Parent-Session-Id enforce SubagentDepthRule end-to-end across every HTTP
-// served-request wire — buffered and streaming OpenAI Chat Completions, OpenAI
-// Responses, buffered and planner-streaming Anthropic Messages, and buffered and
-// streaming Gemini generateContent (#14534).
 // fak-test:runtime fast est=200ms lane=default
 func TestHTTPServedBoundarySubagentDepthRule(t *testing.T) {
 	newHTTPDepthServer := func(t *testing.T, maxDepth int, stream bool) *Server {
@@ -496,8 +460,6 @@ func TestHTTPServedBoundarySubagentDepthRule(t *testing.T) {
 	}
 }
 
-// responseSurvivedTools extracts the set of tool names that actually survived to
-// the client-facing response wire (excluding the fak.adjudications audit block).
 func responseSurvivedTools(t *testing.T, path string, stream bool, raw string) map[string]bool {
 	t.Helper()
 	out := make(map[string]bool)
@@ -632,10 +594,6 @@ func responseSurvivedTools(t *testing.T, path string, stream bool, raw string) m
 	return out
 }
 
-// TestAnthropicPassthroughLiveStreamSubagentDepthHeaders verifies the flagship
-// Claude Code / OpenCode live SSE passthrough (/v1/messages stream:true fronting an
-// Anthropic upstream) enforces SubagentDepthRule from both X-Fak-Session-Depth and
-// X-Fak-Parent-Session-Id (#14534).
 // fak-test:runtime fast est=100ms lane=default
 func TestAnthropicPassthroughLiveStreamSubagentDepthHeaders(t *testing.T) {
 	abi.ResetForTest()

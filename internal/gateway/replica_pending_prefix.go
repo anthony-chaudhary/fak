@@ -1,6 +1,3 @@
-// Adapted from sgl-project/sglang sgl-router/src/state/kv_events/pending.rs:1-60
-// Reimplemented cleanly in Go to compose with CacheAwarePolicy and PrefixResidencyIndex.
-
 package gateway
 
 import (
@@ -13,42 +10,24 @@ import (
 )
 
 const (
-	// DefaultPendingPrefixMaxRecords bounds retained pending prefix stakes when
-	// MaxRecords is left zero.
 	DefaultPendingPrefixMaxRecords = 1 << 16
 
-	// MaxPendingPrefixMaxRecords caps MaxRecords at SGLang's 1<<20 limit so
-	// unbounded configurations cannot exhaust gateway memory.
 	MaxPendingPrefixMaxRecords = 1 << 20
 )
 
-// PendingPrefixConfig configures PendingPrefixIndex. Zero TTL disables pending
-// prefix tracking by default.
 type PendingPrefixConfig struct {
-	// TTL is how long a cold-prefix stake stays active after routing.
-	// Zero disables pending prefix records (default off).
 	TTL time.Duration
 
-	// MaxFollowers caps how many subsequent requests may follow an active stake
-	// after the initial request places it.
 	MaxFollowers int
 
-	// ConsultBelow restricts pending stake lookup to stake owners whose current
-	// load is strictly below ConsultBelow (load < ConsultBelow). Zero leaves
-	// pending consultation unconstrained by owner load.
 	ConsultBelow int
 
-	// MaxRecords bounds total retained pending stakes (FIFO/expiry evicted).
-	// Zero defaults to DefaultPendingPrefixMaxRecords; values above
-	// MaxPendingPrefixMaxRecords are clamped.
 	MaxRecords int
 
 	// Now supplies the clock source (defaults to time.Now).
 	Now func() time.Time
 }
 
-// DefaultPendingPrefixConfig returns the standing safe defaults with pending
-// tracking disabled (TTL=0).
 func DefaultPendingPrefixConfig() PendingPrefixConfig {
 	return PendingPrefixConfig{
 		TTL:          0,
@@ -83,9 +62,6 @@ func newPendingTrieNode(parent *pendingTrieNode, segment string) *pendingTrieNod
 	}
 }
 
-// PendingPrefixIndex tracks short-lived cold-prefix stakes per worker so a cold
-// burst sharing a prefix converges onto one replica instead of scattering across
-// idle workers before confirmed KV events arrive. Safe for concurrent use.
 type PendingPrefixIndex struct {
 	mu           sync.Mutex
 	ttl          time.Duration
@@ -100,9 +76,6 @@ type PendingPrefixIndex struct {
 	order  []*pendingStake
 }
 
-// NewPendingPrefixIndex validates cfg and returns a PendingPrefixIndex.
-// Negative config parameters fail closed with an error; TTL=0 builds a valid
-// disabled index.
 func NewPendingPrefixIndex(cfg PendingPrefixConfig) (*PendingPrefixIndex, error) {
 	if cfg.TTL < 0 {
 		return nil, fmt.Errorf("gateway: pending prefix TTL must be >= 0, got %s", cfg.TTL)
@@ -180,8 +153,6 @@ func pendingStakeKey(worker string, prefix []string) string {
 	return worker + "\x1e" + residencyKey(prefix)
 }
 
-// Record places or refreshes a pending stake of prefix against worker for TTL.
-// It is a no-op when pending tracking is disabled (TTL == 0) or inputs are empty.
 func (p *PendingPrefixIndex) Record(worker string, prefix []string) {
 	if !p.Enabled() {
 		return
@@ -298,9 +269,6 @@ func (p *PendingPrefixIndex) stakeConsultableLocked(s *pendingStake, worker stri
 	return true
 }
 
-// PendingOverlap returns the longest pending prefix match length held by worker
-// for prefix, subject to TTL freshness, maxFollowers, and workerLoad < ConsultBelow.
-// This lookup is read-only and does not consume a follower slot.
 func (p *PendingPrefixIndex) PendingOverlap(worker string, prefix []string, workerLoad int) int {
 	if !p.Enabled() {
 		return 0
@@ -360,8 +328,6 @@ func (p *PendingPrefixIndex) claimOrStakeLocked(worker string, norm []string, wo
 		stake.followers++
 		return
 	}
-	// Do not overwrite an active saturated stake on the same exact (worker, prefix)
-	// before its TTL expires; only insert when no unexpired stake exists there.
 	key := pendingStakeKey(worker, norm)
 	if existing, ok := p.byKey[key]; ok && now.Before(existing.expiresAt) {
 		return
@@ -369,10 +335,6 @@ func (p *PendingPrefixIndex) claimOrStakeLocked(worker string, norm []string, wo
 	p.recordLocked(worker, norm, now)
 }
 
-// PendingPrefixPolicy integrates PendingPrefixIndex with fak's existing
-// CacheAwarePolicy / PrefixResidencyIndex path so cold same-prefix bursts
-// converge onto a stake owner up to MaxFollowers while owner load < ConsultBelow,
-// and fall back cleanly to confirmed residency + load balancing past SkewThreshold.
 type PendingPrefixPolicy struct {
 	mu        sync.Mutex
 	confirmed ResidencyView
@@ -380,9 +342,6 @@ type PendingPrefixPolicy struct {
 	pending   *PendingPrefixIndex
 }
 
-// NewPendingPrefixPolicy wraps an existing CacheAwarePolicy's residency index and
-// skew guard with pending prefix tracking. When base is nil, a fresh
-// PrefixResidencyIndex and DefaultSkewThreshold are used.
 func NewPendingPrefixPolicy(base *CacheAwarePolicy, pending *PendingPrefixIndex) *PendingPrefixPolicy {
 	var confirmed ResidencyView
 	skew := DefaultSkewThreshold()
@@ -395,8 +354,6 @@ func NewPendingPrefixPolicy(base *CacheAwarePolicy, pending *PendingPrefixIndex)
 	return NewPendingPrefixPolicyWithView(confirmed, skew, pending)
 }
 
-// NewPendingPrefixPolicyWithView builds a PendingPrefixPolicy over any
-// ResidencyView (for example PrefixResidencyIndex or PrefixResidencyScorer).
 func NewPendingPrefixPolicyWithView(confirmed ResidencyView, skew SkewThreshold, pending *PendingPrefixIndex) *PendingPrefixPolicy {
 	def := DefaultSkewThreshold()
 	if skew.AbsLoad < 1 {
@@ -412,8 +369,6 @@ func NewPendingPrefixPolicyWithView(confirmed ResidencyView, skew SkewThreshold,
 	}
 }
 
-// Pick implements PickPolicy over candidates using max(confirmed, pending) overlap
-// and the dual abs+rel SkewThreshold balance fallback.
 func (p *PendingPrefixPolicy) Pick(candidates []PlannerReplica, prefix []string, load func(name string) int) (PlannerReplica, bool) {
 	if p == nil || len(candidates) == 0 {
 		return PlannerReplica{}, false

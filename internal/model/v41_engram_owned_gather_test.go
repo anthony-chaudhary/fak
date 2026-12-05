@@ -11,8 +11,6 @@ import (
 // fak-test:justify why=regression when=changed:internal/model/**
 // fak-test:runtime fast est=1s lane=default
 func TestV41EngramHostOwnedGather(t *testing.T) {
-	// Keep this workload identical in parent/candidate receipts. The parent
-	// records actual injection allocations before failing the owned-route check.
 	const positions, cols, dim, H, hc = 2, 3, 8, 4, 4
 	ids := []uint32{2, 0, 2, 1, 2, 0}
 	for _, rowBytes := range []int{V41EngramPackedRowBytes, V41EngramF32RowBytes, v41EngramQ2KEncodedRowBytes} {
@@ -131,8 +129,6 @@ func TestV41EngramHostOwnedGather(t *testing.T) {
 						t.Fatalf("cold/warm pass %d differs from public gather accounting", pass)
 					}
 				}
-				// Both paths are resident now, so stack observation and reference
-				// construction allocate nothing inside this measured host route.
 				reads := len(src.reads)
 				allocs := testing.AllocsPerRun(100, run)
 				t.Logf("actual host injection allocations/op=%.0f positions=%d rows=%d rowBytes=%d full=%t", allocs, positions, len(ids), rowBytes, full)

@@ -1,10 +1,5 @@
 package gateway
 
-// session_checkpoint_test.go — the wire half of #2425's witness: POST
-// /v1/fak/session/{id}/checkpoint mints the two-axis record, echoes BOTH hashes, and a
-// re-check names the axis that moved. The binding itself is proven hermetically in
-// internal/sessionledger (TestCheckpointWitnessBinds); this proves the route.
-
 import (
 	"bytes"
 	"encoding/json"
@@ -15,8 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/sessionledger"
 )
 
-// postCheckpoint drives the checkpoint verb against the given ledger and returns the
-// recorder, with teleportLedger (the control-plane verbs' ledger seam) pointed at it.
 func postCheckpoint(t *testing.T, l *sessionledger.Ledger, trace string, body CheckpointRequest) *httptest.ResponseRecorder {
 	t.Helper()
 	prev := teleportLedger
@@ -42,9 +35,6 @@ func decodeCheckpointResp(t *testing.T, rr *httptest.ResponseRecorder) Checkpoin
 	return got
 }
 
-// TestSessionCheckpointRouteBindsBothAxes is the route's acceptance: mint, then verify
-// clean, then verify against a mutated tree — which must be refused NAMING the tree axis
-// while the transcript half is untouched.
 func TestSessionCheckpointRouteBindsBothAxes(t *testing.T) {
 	l, trace := seedHostA(t)
 	head := l.Head(trace)
@@ -63,8 +53,6 @@ func TestSessionCheckpointRouteBindsBothAxes(t *testing.T) {
 	if got.TraceID != trace {
 		t.Fatalf("trace_id = %q, want %q", got.TraceID, trace)
 	}
-	// Both hashes, in one record: the transcript head it was minted over and the tree
-	// witness it binds to.
 	if got.Checkpoint.LedgerHead != head {
 		t.Fatalf("ledger_head = %q, want the pre-checkpoint head %q", got.Checkpoint.LedgerHead, head)
 	}
@@ -81,7 +69,6 @@ func TestSessionCheckpointRouteBindsBothAxes(t *testing.T) {
 		t.Fatalf("a mint carries no verdict, got %+v", got.Verified)
 	}
 
-	// A peer re-checks the claim with the same witness: it holds.
 	check := witness
 	check.Verify = true
 	rr = postCheckpoint(t, l, trace, check)
@@ -96,8 +83,6 @@ func TestSessionCheckpointRouteBindsBothAxes(t *testing.T) {
 		t.Fatalf("verify re-derived a different checkpoint: %s vs %s", ok.Checkpoint.Hash, got.Checkpoint.Hash)
 	}
 
-	// One tracked file's bytes move: the claim no longer holds, and the failure names
-	// the TREE axis (409 — the request is fine, the world conflicts with the claim).
 	drifted := CheckpointRequest{
 		HeadSHA: witness.HeadSHA,
 		Dirty:   []sessionledger.DirtyEntry{{Path: "internal/gateway/http.go", Status: " M", SHA256: "11aa-EDITED"}},
@@ -116,9 +101,6 @@ func TestSessionCheckpointRouteBindsBothAxes(t *testing.T) {
 	}
 }
 
-// TestSessionCheckpointRouteFailsClosed pins the refusals: no tree witness is a 400 (a
-// checkpoint with only one axis is not a checkpoint), and a verify against a trace that
-// never minted one is a 404 rather than an invented pass.
 func TestSessionCheckpointRouteFailsClosed(t *testing.T) {
 	l, trace := seedHostA(t)
 

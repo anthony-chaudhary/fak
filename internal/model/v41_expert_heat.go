@@ -2,9 +2,6 @@ package model
 
 import "io"
 
-// v41_expert_heat.go: backward-compatible DS4.1 aliases for the model-agnostic
-// routing-frequency heat counters in moe_expert_heat.go.
-
 // V41ExpertHeatFileEnvVar names the heat file read at install and written by DumpV41ExpertHeat.
 const V41ExpertHeatFileEnvVar = MoEExpertHeatFileLegacyEnvVar
 

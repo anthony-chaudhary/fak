@@ -69,8 +69,6 @@ func TestNegationActivationPatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Run a fresh forward pass through the real gated residual seam. The operator
-	// must remain quiet at other layers and mutate only its fitted install point.
 	m := &Model{Cfg: Config{EnableResidualHook: true}}
 	m.SetResidualHook(op.Hook())
 	hidden := []float32{0.25, 0.5}
@@ -84,7 +82,6 @@ func TestNegationActivationPatch(t *testing.T) {
 		t.Fatalf("fresh-pass patched=%v want=%v", hidden, want)
 	}
 
-	// The generic capture/inject harness must carry the same fitted state.
 	patch, err := NewActivationPatch(candidate.Layer)
 	if err != nil {
 		t.Fatal(err)

@@ -9,30 +9,13 @@ import (
 	"strings"
 )
 
-// ErrV41ArtifactProfile is the typed fail-closed refusal for DeepSeek V4.1
-// release artifact intake: a presented shard set or profile structure that does
-// not exactly match a pinned release profile. It is metadata/provenance
-// admission only; it enables no execution path.
 var ErrV41ArtifactProfile = errors.New("model: DeepSeek V4.1 release artifact profile mismatch")
 
 const (
-	// DeepSeekV41Flash1017ModelID and DeepSeekV41Flash1017Revision pin the
-	// official 1017 target release. They are a DISTINCT artifact identity from
-	// DeepSeekV41FlashModelID/DeepSeekV41FlashRevision (the pre-1017 release):
-	// the old constants stay untouched, and no model architecture enum gains a
-	// date-suffix value — the 1017 release is the same deepseek_v41 family with
-	// its own artifact/provenance profile.
 	DeepSeekV41Flash1017ModelID  = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
 	DeepSeekV41Flash1017Revision = "1bae0e1088993b9b82de08f59de5be5a34e42170"
 )
 
-// V41FilePin binds one release file by exact name, content identity and byte
-// size. LFS-published weight shards carry their lowercase SHA-256 hex; plain
-// git objects (config.json, the tokenizer files, the safetensors index) carry
-// the lowercase git blob SHA-1 hex the registry reports. A pin never mixes the
-// two schemes, and this package deliberately performs no cross-format
-// comparison: a GGUF extent hash is not comparable to a safetensors whole-file
-// hash, and attempting such a comparison here would fabricate membership.
 type V41FilePin struct {
 	Name string `json:"name"`
 	ID   string `json:"id"`
@@ -40,13 +23,6 @@ type V41FilePin struct {
 	LFS  bool   `json:"lfs"`
 }
 
-// V41DraftSelection records how a release profile sources its bundled DSpark
-// draft. V41DraftStatusUnavailable is the header-only fixture path: the
-// inspected storage revision cannot supply the draft, and Repository/Revision
-// pin that inspected storage while Reason records the witnessed gap.
-// V41DraftStatusSelected names a separately qualified draft repository and
-// revision instead. Neither status enables speculative decoding:
-// RefuseDeepSeekV41DSpark stays the fail-closed serving gate.
 type V41DraftSelection struct {
 	Status     string `json:"status"`
 	Repository string `json:"repository"`
@@ -59,9 +35,6 @@ const (
 	V41DraftStatusSelected    = "selected"
 )
 
-// V41DSparkIntake retains the release's bundled DSpark draft declaration read
-// from its pinned config: the multi-token-prediction head count and the
-// dspark_* markers. It is intake metadata only and admits no draft execution.
 type V41DSparkIntake struct {
 	NextNPredictLayers int   `json:"num_nextn_predict_layers"`
 	BlockSize          int   `json:"dspark_block_size"`
@@ -71,19 +44,6 @@ type V41DSparkIntake struct {
 	NumExpertsPerTok   int   `json:"dspark_num_experts_per_tok"`
 }
 
-// DeepSeekV41ReleaseArtifactProfile is a distinct, pinned artifact/provenance
-// profile for one DeepSeek V4.1 Flash release. It binds the target revision
-// and the complete ordered weight-shard manifest, the tokenizer/encoder and
-// config identities, the Engram encoded extents, the bundled DSpark intake,
-// and a separately selected draft revision or an explicit unavailable status.
-// It prevents silently pairing old weights, Engram or draft with the new
-// target: admission below demands the exact pinned content identity of every
-// shard, so a same-name/same-size shard from another release fails closed.
-//
-// The profile is metadata intake only. It is not an artifact receipt, makes no
-// checkpoint-membership or numerical-qualification claim, and is not the
-// legacy geometry-based graph selector (that remains
-// DeepSeekV41NumericalProfileRequest, which stays fail-closed).
 type DeepSeekV41ReleaseArtifactProfile struct {
 	SchemaVersion int `json:"schema_version"`
 
@@ -96,9 +56,6 @@ type DeepSeekV41ReleaseArtifactProfile struct {
 	// Metadata pins the config and tokenizer/encoder files (git blob ids).
 	Metadata []V41FilePin `json:"metadata"`
 
-	// EngramShardNames names the WeightShards entries carrying the Engram
-	// payload; EngramLayerIDs/EngramNumEmbeddings retain the published encoded
-	// row extents per Engram layer.
 	EngramShardNames    []string `json:"engram_shard_names"`
 	EngramLayerIDs      []int    `json:"engram_layer_ids"`
 	EngramNumEmbeddings []int    `json:"engram_num_embeddings"`
@@ -120,8 +77,6 @@ func v41LowerHex(s string, wantLen int) bool {
 	return true
 }
 
-// v41RequiredV41MetadataNames is the closed set of non-weight files a release
-// profile must pin.
 var v41RequiredV41MetadataNames = []string{
 	"config.json",
 	"tokenizer.json",
@@ -129,11 +84,6 @@ var v41RequiredV41MetadataNames = []string{
 	"model.safetensors.index.json",
 }
 
-// Validate checks the profile's internal consistency: schema version, target
-// identity, the ordered 48-shard manifest naming, well-formed pins, the
-// required metadata files, Engram extents inside the manifest, a coherent
-// DSpark intake and a coherent draft selection. It validates profile
-// structure only; it makes no claim about any loaded artifact.
 func (p *DeepSeekV41ReleaseArtifactProfile) Validate() error {
 	if p == nil {
 		return fmt.Errorf("%w: nil profile", ErrV41ArtifactProfile)
@@ -200,8 +150,6 @@ func (p *DeepSeekV41ReleaseArtifactProfile) Validate() error {
 	sel := &p.Draft
 	switch sel.Status {
 	case V41DraftStatusUnavailable:
-		// The unavailable fixture still pins the inspected storage whose gap
-		// was witnessed, so a later re-inspection can diff against it.
 		if strings.TrimSpace(sel.Reason) == "" || strings.TrimSpace(sel.Repository) == "" || !v41LowerHex(sel.Revision, 40) {
 			return fmt.Errorf("%w: unavailable draft selection lacks inspected-storage identity or reason (%+v)", ErrV41ArtifactProfile, *sel)
 		}
@@ -215,12 +163,6 @@ func (p *DeepSeekV41ReleaseArtifactProfile) Validate() error {
 	return nil
 }
 
-// AdmitV41ArtifactAgainstProfile validates a presented weight-shard set
-// against the profile's pinned manifest: every pinned shard present with the
-// exact name, content identity and size, and nothing else. Presentation order
-// is irrelevant. A same-name/same-size shard from another release (for example
-// the pre-1017 Engram shards under the 1017 profile) fails closed because its
-// content identity differs even though its shape matches.
 func AdmitV41ArtifactAgainstProfile(p *DeepSeekV41ReleaseArtifactProfile, presented []V41FilePin) error {
 	if err := p.Validate(); err != nil {
 		return err
@@ -250,19 +192,10 @@ func AdmitV41ArtifactAgainstProfile(p *DeepSeekV41ReleaseArtifactProfile, presen
 	return nil
 }
 
-// ReleaseProvenance returns the stable cache/trace provenance tag distinguishing
-// this release from every other: repository@revision. Two profiles of the same
-// family differ on this tag whenever their target revisions differ, so caches
-// and traces keyed by it cannot alias across releases.
 func (p *DeepSeekV41ReleaseArtifactProfile) ReleaseProvenance() string {
 	return p.TargetRepository + "@" + p.TargetRevision
 }
 
-// ProvenanceDigest hashes the profile's complete pinned content (manifest,
-// metadata, Engram extents, DSpark intake, draft selection) into a lowercase
-// SHA-256 hex over the canonical JSON encoding. It distinguishes releases even
-// when a repository/revision pair is reused or a single pin drifts, and is the
-// value trace/cache consumers key on for release separation.
 func (p *DeepSeekV41ReleaseArtifactProfile) ProvenanceDigest() (string, error) {
 	if err := p.Validate(); err != nil {
 		return "", err
@@ -275,17 +208,6 @@ func (p *DeepSeekV41ReleaseArtifactProfile) ProvenanceDigest() (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// DeepSeekV41Flash1017Artifact is the pinned 1017 release profile. The weight
-// manifest and metadata identities were read from the official registry API at
-// revision 1bae0e10... (?blobs=true, observed 2026-10-29); the raw config.json
-// bytes hash to SHA-256 8be45ce0476004a3f529fd896115a4a2e800a129ad2d3ec05b16050f52e21879,
-// matching the retained V41Placement1017ConfigSHA256 constant. All 48 shards
-// changed SHA-256 versus the pre-1017 release dba1be0a..., including the
-// same-name/same-size Engram shards 47/48, while config.json, the tokenizer
-// files and the safetensors index are byte-identical across the two releases
-// (same registry blob ids). The DSpark intake values are read from the pinned
-// config.json text_config. No full model load or hardware performance is
-// claimed; this is header/metadata intake only.
 var DeepSeekV41Flash1017Artifact = DeepSeekV41ReleaseArtifactProfile{
 	SchemaVersion:    1,
 	TargetRepository: DeepSeekV41Flash1017ModelID,

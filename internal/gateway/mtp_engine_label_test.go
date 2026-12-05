@@ -11,10 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// TestResidentMTPHeaderNamesExecutingBackend pins the x-fak-speculative wire
-// value to the receipt's backend label: a CUDA run reports "mtp-cuda", a Vulkan
-// run keeps "mtp-vulkan", and an unknown engine label stamps nothing.
-//
 // fak-test:runtime fast est=20ms lane=default
 func TestResidentMTPHeaderNamesExecutingBackend(t *testing.T) {
 	abi.RegisterEngine("test", echoEngine{})

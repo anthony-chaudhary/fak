@@ -12,8 +12,6 @@ const (
 	// RecoveryTargetDistribution samples directly from the target model's conditioned distribution.
 	RecoveryTargetDistribution RecoverySamplingStrategy = "target-distribution"
 
-	// RecoveryResidualDistribution samples from the normalized positive residual (target - draft).
-	// Known to cause runaway generation loops and elevated truncation rates on hard prompts.
 	RecoveryResidualDistribution RecoverySamplingStrategy = "residual-distribution"
 )
 
@@ -58,9 +56,6 @@ func SimulateGenerationTurn(prompt string, strategy RecoverySamplingStrategy, ma
 	return tokens, tokens >= maxTokens
 }
 
-// EvaluateSpeculativeRecoveryRunaway evaluates hard-prompt corpora against recovery strategies,
-// proving that target-distribution recovery preserves baseline truncation rates while
-// residual recovery causes runaway truncation spikes.
 func EvaluateSpeculativeRecoveryRunaway(
 	hardPrompts []string,
 	maxTokens int,

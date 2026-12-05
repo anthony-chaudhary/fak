@@ -10,8 +10,6 @@ import (
 	"testing"
 )
 
-// hostPackedQuants are the V4.1 low-bit expert encodings the packed host GEMV
-// must reproduce exactly, plus Q2_K as a non-IQ k-quant control.
 var hostPackedQuants = []struct {
 	name  string
 	quant ExpertCheckpointQuant
@@ -23,8 +21,6 @@ var hostPackedQuants = []struct {
 	{"Q2_K", ExpertCheckpointQ2K, kindQ2K},
 }
 
-// hostPackedRaw fills rows*nblk blocks with deterministic bytes and a small,
-// finite per-block scale so every dot stays finite.
 func hostPackedRaw(kind kQuantKind, rows, nblk int, seed uint32) []byte {
 	bb := kind.blockBytes()
 	raw := make([]byte, rows*nblk*bb)
@@ -38,8 +34,6 @@ func hostPackedRaw(kind kQuantKind, rows, nblk int, seed uint32) []byte {
 	for off := 0; off < len(raw); off += bb {
 		switch kind {
 		case kindIQ1M:
-			// IQ1_M spreads its F16 scale across four nibbles (see
-			// TestExpertCheckpointIQuantBoundedFault).
 			raw[off+49] &= 15
 			raw[off+51] &= 15
 			raw[off+53] = raw[off+53]&15 | 0xc0
@@ -82,10 +76,6 @@ func requireSameBits(t *testing.T, label string, got, want []float32) {
 	}
 }
 
-// The packed kernel must equal the historical host math, f32 expansion then
-// matRows, bit for bit, at every worker count. IQ2_XXS is the exception: it
-// must equal the device kernel's order (iq2xxsDeviceOrderRowDot) instead.
-//
 // fak-test:runtime fast est=300ms lane=default
 func TestHostExpertPackedRowsBitIdenticalIQ2XXSFamily(t *testing.T) {
 	const out, nblk = 96, 3
@@ -115,8 +105,6 @@ func TestHostExpertPackedRowsBitIdenticalIQ2XXSFamily(t *testing.T) {
 	}
 }
 
-// hostPackedExpertModel builds a one-layer V4.1-shaped model whose routed
-// experts live only in the checkpoint tier, encoded as kind.
 func hostPackedExpertModel(t *testing.T, quant ExpertCheckpointQuant, kind kQuantKind, H, I int) *Model {
 	t.Helper()
 	cfg := expertHALTestConfig(H)
@@ -142,12 +130,6 @@ func hostPackedExpertModel(t *testing.T, quant ExpertCheckpointQuant, kind kQuan
 	return m
 }
 
-// The decode host triple, swapped for the packed projection, must publish the
-// same routed-expert output bits as the f32 triple, never materialize the f32
-// blocks, and never reopen the device down seam the triple path skips. IQ2_XXS
-// follows the device order instead of the f32 triple, so there the reference is
-// the one-worker packed decode and the check is worker invariance.
-//
 // fak-test:runtime fast est=2s lane=default
 func TestHostExpertPackedDecodeMatchesF32TripleIQ2XXSFamily(t *testing.T) {
 	const H, I = 512, 256
@@ -200,9 +182,6 @@ func TestHostExpertPackedDecodeMatchesF32TripleIQ2XXSFamily(t *testing.T) {
 	}
 }
 
-// After a handled device gate/up, the down contraction still takes the f32
-// down weight; the packed projection must keep matRows there.
-//
 // fak-test:runtime fast est=100ms lane=default
 func TestHostExpertPackedKeepsF32DownAfterHandledGateUp(t *testing.T) {
 	const H, I = 512, 256
@@ -235,9 +214,6 @@ func TestHostExpertPackedKeepsF32DownAfterHandledGateUp(t *testing.T) {
 	requireSameBits(t, "handled gate/up then host down", outs[1], outs[0])
 }
 
-// The planner keeps the historical path whenever it cannot prove all three
-// projections come from the tier as k-quants.
-//
 // fak-test:runtime fast est=50ms lane=default
 func TestHostExpertPackedPlannerDeclines(t *testing.T) {
 	m := hostPackedExpertModel(t, ExpertCheckpointIQ2XXS, kindIQ2XXS, 512, 256)
@@ -261,8 +237,6 @@ func TestHostExpertPackedPlannerDeclines(t *testing.T) {
 	if packed == nil {
 		t.Fatal("packed projection declined an all-tier IQ2_XXS expert")
 	}
-	// Fused row dequant+dot is booked as one combined host stage, never as
-	// a contraction with zero dequant time.
 	if packed.combinedHostStage() {
 		t.Fatal("combined stage claimed before the weights were faulted")
 	}
@@ -282,10 +256,6 @@ func TestHostExpertPackedPlannerDeclines(t *testing.T) {
 	}
 }
 
-// Each IQ2 block decode must see exactly one 256-wide destination. An open
-// tail made the AVX2 hook decline and the scalar decoder rewrite the whole
-// rest of the tensor per block, which is quadratic in tensor size.
-//
 // fak-test:runtime fast est=100ms lane=default
 func TestHostExpertDequantDestinationIsOneBlockIQ2XXS(t *testing.T) {
 	const out, nblk = 8, 4
@@ -303,18 +273,12 @@ func TestHostExpertDequantDestinationIsOneBlockIQ2XXS(t *testing.T) {
 	if _, err := expertWeightF32Into(expertWeight{kq: q}, nil); err != nil {
 		t.Fatal(err)
 	}
-	// The packed IQ2_XXS rows run the device-order dot, which reads the packed bytes directly
-	// and decodes no block, so only the f32 expansion above calls the hook.
 	kQuantPackedRowsInto(q, hostPackedInput(q.in, 0.3), make([]float32, out), 1, nil)
 	if want := out * nblk; calls != want {
 		t.Fatalf("block decodes = %d, want %d", calls, want)
 	}
 }
 
-// BenchmarkHostExpertPackedIQ2XXS times one IQ2_XXS gate projection at the
-// published V4.1 expert geometry (I=2304, H=5120): the historical f32 triple
-// (expand + serial matRows) against the packed kernel at rising worker counts.
-// Thread scaling is the claim; run it on the target host, not a shared box.
 func BenchmarkHostExpertPackedIQ2XXS(b *testing.B) {
 	const H, I = 5120, 2304
 	nblk := H / qkK
@@ -348,20 +312,10 @@ func BenchmarkHostExpertPackedIQ2XXS(b *testing.B) {
 	}
 }
 
-// hostPackedDRAMSlabBytes is the packed working set of the DRAM benchmark. It
-// is well past any last-level cache, so every projection streams from memory,
-// as a decode token's host-spilled experts do.
 const hostPackedDRAMSlabBytes = 768 << 20
 
-// hostPackedBandwidthSink keeps the read-bandwidth reduction observable.
 var hostPackedBandwidthSink uint64
 
-// BenchmarkHostExpertPackedIQ2XXSDRAM judges the packed host GEMV against the
-// host's own read bandwidth. Each op contracts one distinct IQ2_XXS gate
-// projection (I=2304, H=5120) from a rotation larger than the LLC, so MB/s is
-// packed bytes streamed from DRAM per second. membw/workers=N reads the same
-// projection bytes with the same worker split and no arithmetic: the ceiling.
-// Run it on the target host, not a shared box.
 func BenchmarkHostExpertPackedIQ2XXSDRAM(b *testing.B) {
 	const H, I = 5120, 2304
 	nblk := H / qkK
@@ -382,9 +336,6 @@ func BenchmarkHostExpertPackedIQ2XXSDRAM(b *testing.B) {
 		}
 	}
 	workerCounts = append(workerCounts, maxWorkers)
-	// dequant-fdot is the pre-device-order host math on one worker: SIMD block
-	// dequant, then fdot. Its gap to packed/workers=1 is what the device kernel's
-	// fma order costs on the host.
 	b.Run("dequant-fdot/workers=1", func(b *testing.B) {
 		b.SetBytes(int64(one))
 		y := make([]float32, I)

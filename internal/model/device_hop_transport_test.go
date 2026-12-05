@@ -8,8 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// qwen35ThreePeriodModel is the tiny Qwen3.5 hybrid extended to three
-// [linear, linear, linear, full] periods so a three-device plan has a legal cut per band.
 func qwen35ThreePeriodModel(t *testing.T) *Model {
 	t.Helper()
 	cfg := qwen35HybridTestCfg()
@@ -21,8 +19,6 @@ func qwen35ThreePeriodModel(t *testing.T) *Model {
 	return NewSynthetic(cfg)
 }
 
-// planThreeDevices plans the tiny model over three devices whose budgets force one
-// period per device, the same shape as the laptop's 4070 + two eGPUs.
 func planThreeDevices(t *testing.T, cfg Config) DeviceBandPlan {
 	t.Helper()
 	w := make([]int64, cfg.NumLayers)

@@ -45,8 +45,6 @@ func callFakAdjudicate(t *testing.T, srv *Server, arguments string) (SyscallResp
 }
 
 func TestMCPRouteCarriesLaunchProvenanceWithoutLeaseOwnership(t *testing.T) {
-	// Own the process-global test registry so this witness is independent of which
-	// registry-mutating gateway test ran immediately before it.
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("mock", engine.MockEngine)
@@ -440,8 +438,6 @@ func TestFakAdjudicateChecksTransformedWriteTarget(t *testing.T) {
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
 	registerTestAdjudicator(t, 0, protectedWriteTransformAdj{target: "protected/transformed.txt"})
-	// Pin the legacy strict posture explicitly: the zero-value mode now resolves
-	// to open, which would admit the peer-held transformed write this witness refuses.
 	srv, err := New(Config{EngineID: "test", Model: "test-model", VDSO: true, WorkspaceAdmission: string(WorkspaceAdmissionStrict)})
 	if err != nil {
 		t.Fatal(err)

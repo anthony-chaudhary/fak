@@ -7,14 +7,6 @@ import (
 	"testing"
 )
 
-// TestQ6KReduceAsmMatchesScalar pins the arm64 NEON SDOT Q6_K reduction kernel to the scalar
-// reference on the integer reductions it owns (IS = Σ q6*qx, SS = Σ qx), bit-for-bit — the arm64
-// twin of the amd64 AVX2/VNNI check. The float combine is shared Go, so once the int32 reductions
-// match, the full asm-path dot equals the scalar-int8-path dot exactly. The Q6_K 2-bit qh is
-// reassembled per-position with masks+shifts; a mismatch here means a real qh-bit / nibble /
-// position bug in the asm. SDOT and the ones-vector sum are associative with no overflow on these
-// ranges, so any lane order yields the same int32. Skips on a part without FEAT_DotProd (where the
-// dispatcher never calls the asm).
 func TestQ6KReduceAsmMatchesScalar(t *testing.T) {
 	if !detectDotProd() {
 		t.Skip("FEAT_DotProd (asimddp) not available — q6k asm inactive")

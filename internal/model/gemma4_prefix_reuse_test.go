@@ -6,17 +6,6 @@ import (
 	"testing"
 )
 
-// gemma4_prefix_reuse_test.go — the model-level half of the #5548 witness.
-//
-// internal/agent/inkernel_gemma4_reuse_test.go proves the SERVING consequence (a partial
-// radix hit served wrong logits). These arms pin the rule underneath it at the API every
-// reuser goes through, so the next caller to build a session from a cached prefix inherits
-// the refusal instead of re-deriving — and re-missing — the reasoning.
-
-// tinyGemma4ReuseCfg mirrors internal/ggufload's tinyGemma4GGUF geometry: interleaved
-// sliding/global layers with DIFFERENT per-layer head_dim and kv-head counts. The
-// heterogeneity is not decorative here — it is why gemma4 has a dedicated cacheless
-// forward, which is why its Session is a recompute bridge, which is why its cache is empty.
 func tinyGemma4ReuseCfg() Config {
 	const H, I, V, nH = 32, 64, 41, 4
 	return Config{
@@ -45,10 +34,6 @@ func tinyGemma4ReuseCfg() Config {
 	}
 }
 
-// TestGemma4CacheIsNotAPrefix is the premise the whole fix rests on: after ingesting a
-// prompt, a gemma4 session's KVCache is EMPTY while its real state (the token history) is
-// full. A reuser holding only the *KVCache therefore cannot tell "no prefix" from "a
-// zero-length prefix", which is why the predicate has to live on the Config.
 func TestGemma4CacheIsNotAPrefix(t *testing.T) {
 	m := NewSyntheticGemma4(tinyGemma4ReuseCfg())
 	ids := []int{3, 9, 14, 27, 6, 31, 2, 18}
@@ -69,8 +54,6 @@ func TestGemma4CacheIsNotAPrefix(t *testing.T) {
 		len(ids), len(s.gemma4Hist), s.Cache.Len(), len(ids))
 }
 
-// TestKVPrefixReuseSupportedIsNarrow keeps the refusal from becoming a blanket one: it
-// must exclude the recompute bridge and nothing else.
 func TestKVPrefixReuseSupportedIsNarrow(t *testing.T) {
 	if tinyGemma4ReuseCfg().KVPrefixReuseSupported() {
 		t.Error("gemma4's empty cache is not a complete prefix — KVPrefixReuseSupported must be false")
@@ -82,10 +65,6 @@ func TestKVPrefixReuseSupportedIsNarrow(t *testing.T) {
 	}
 }
 
-// TestSessionFromPrefixRefusesGemma4 pins the loud failure. Before #5548 this call
-// returned a session that had ingested nothing while its caller believed it held the
-// prefix; a panic naming the architecture is strictly better than logits that are wrong
-// with no error and no panic.
 func TestSessionFromPrefixRefusesGemma4(t *testing.T) {
 	m := NewSyntheticGemma4(tinyGemma4ReuseCfg())
 	prime := m.NewSession()
@@ -109,23 +88,6 @@ func TestSessionFromPrefixRefusesGemma4(t *testing.T) {
 	m.SessionFromPrefix(prime.Cache)
 }
 
-// TestNewBatchFromPrefixRefusesGemma4 closes the one construction site the #5548 fix left
-// ungated. SessionFromPrefix is not the only way to build a session from a cached prefix:
-// NewBatchFromPrefixReserve assembles Session structs by hand (batch.go), so it never asked
-// the predicate and inherited the exact defect the ticket named — one rung further out,
-// because it fans the empty prefix across every lane at once.
-//
-// The batch path is the cross-agent reuse lever: prefill a shared system prompt ONCE, clone
-// it into n agents. For gemma4 that clone carries nothing, so all n lanes decode as if the
-// shared prefix did not exist. Nothing downstream notices, for the same reason nothing
-// noticed on the radix path: the empty cache is a well-formed zero-length prefix, and
-// StepBatch's serial fallback happily routes each lane to the recompute Step over a history
-// holding only that lane's own generated tokens.
-//
-// It refuses instead of carrying gemma4Hist for the reason c11aedade already settled: the
-// gemma4 forward is cacheless, so a "reused" batch would recompute every lane's prefix
-// anyway — there is no prefill saving to preserve, and reporting one would misstate the
-// cross-agent lever this constructor exists to measure.
 func TestNewBatchFromPrefixRefusesGemma4(t *testing.T) {
 	m := NewSyntheticGemma4(tinyGemma4ReuseCfg())
 	shared := []int{5, 12, 30, 7, 21, 9}
@@ -154,9 +116,6 @@ func TestNewBatchFromPrefixRefusesGemma4(t *testing.T) {
 	m.NewBatchFromPrefix(base.Cache, lanes)
 }
 
-// TestNewBatchFromPrefixStaysOpenForCachedArches keeps the batch refusal as narrow as the
-// session one: the cross-agent prefix-clone lever must still work for every architecture
-// whose K/V rows really are its whole state.
 func TestNewBatchFromPrefixStaysOpenForCachedArches(t *testing.T) {
 	m := NewSynthetic(Config{
 		HiddenSize: 32, IntermediateSize: 64, VocabSize: 41, NumLayers: 2,

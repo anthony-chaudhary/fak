@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// sampleCanonicalMCPSchema returns a rich canonical JSON Schema exercising all
-// schema facets: required & optional fields, nested objects, arrays, union types,
-// rich constraints, markdown descriptions, and formats.
 func sampleCanonicalMCPSchema() map[string]any {
 	return map[string]any{
 		"$schema":     "http://json-schema.org/draft-07/schema#",
@@ -70,13 +67,11 @@ func sampleCanonicalMCPSchema() map[string]any {
 	}
 }
 
-// TestSchemaAdapter_ResolveProfile verifies model string resolution to profiles.
 func TestSchemaAdapter_ResolveProfile(t *testing.T) {
 	tests := []struct {
 		model string
 		want  SchemaAdaptationProfile
 	}{
-		// OpenAI / Astra / Structured Outputs
 		{"gpt-4o", StrictOpenAIV2},
 		{"gpt-4o-2024-08-06", StrictOpenAIV2},
 		{"gpt-4o-mini", StrictOpenAIV2},
@@ -94,7 +89,6 @@ func TestSchemaAdapter_ResolveProfile(t *testing.T) {
 		{"StrictOpenAIV2", StrictOpenAIV2},
 		{"strict", StrictOpenAIV2},
 
-		// Claude / Anthropic Thinking
 		{"claude-3-5-sonnet-20241022", PermissiveClaudeThinking},
 		{"claude-3-7-sonnet", PermissiveClaudeThinking},
 		{"claude-3-opus-20240229", PermissiveClaudeThinking},
@@ -103,7 +97,6 @@ func TestSchemaAdapter_ResolveProfile(t *testing.T) {
 		{"PermissiveClaudeThinking", PermissiveClaudeThinking},
 		{"claude", PermissiveClaudeThinking},
 
-		// Gemini / Google Vertex
 		{"gemini-1.5-pro", GeminiToolsDialect},
 		{"gemini-1.5-flash", GeminiToolsDialect},
 		{"gemini-2.0-flash", GeminiToolsDialect},
@@ -112,7 +105,6 @@ func TestSchemaAdapter_ResolveProfile(t *testing.T) {
 		{"GeminiToolsDialect", GeminiToolsDialect},
 		{"gemini", GeminiToolsDialect},
 
-		// Standard Draft 7 / Fallback
 		{"meta-llama/Llama-3-70b-Instruct", StandardDraft7},
 		{"deepseek-ai/DeepSeek-V3", StandardDraft7},
 		{"mistralai/Mistral-Large-Instruct-2407", StandardDraft7},
@@ -132,7 +124,6 @@ func TestSchemaAdapter_ResolveProfile(t *testing.T) {
 	}
 }
 
-// TestSchemaAdapter_StrictOpenAIV2 verifies OpenAI strict mode transformations.
 func TestSchemaAdapter_StrictOpenAIV2(t *testing.T) {
 	orig := sampleCanonicalMCPSchema()
 	adapted, err := AdaptMCPSchema(orig, StrictOpenAIV2)
@@ -140,7 +131,6 @@ func TestSchemaAdapter_StrictOpenAIV2(t *testing.T) {
 		t.Fatalf("AdaptMCPSchema failed: %v", err)
 	}
 
-	// 1. Must serialize cleanly and pass ValidateOpenAIStrictMode
 	rawJSON, err := json.Marshal(adapted)
 	if err != nil {
 		t.Fatalf("marshal error: %v", err)
@@ -150,13 +140,11 @@ func TestSchemaAdapter_StrictOpenAIV2(t *testing.T) {
 		t.Errorf("ValidateOpenAIStrictMode returned errors: %v", validationErrs)
 	}
 
-	// 2. Root and nested objects must have additionalProperties: false
 	if ap, ok := adapted["additionalProperties"].(bool); !ok || ap {
 		t.Errorf("expected root additionalProperties: false, got %v", adapted["additionalProperties"])
 	}
 	props := adapted["properties"].(map[string]any)
 	metadataProp := props["metadata"].(map[string]any)
-	// Metadata might be wrapped in nullable anyOf because it was optional
 	if anyOfList, ok := metadataProp["anyOf"].([]any); ok {
 		branch0 := anyOfList[0].(map[string]any)
 		if ap, ok := branch0["additionalProperties"].(bool); !ok || ap {
@@ -166,7 +154,6 @@ func TestSchemaAdapter_StrictOpenAIV2(t *testing.T) {
 		t.Errorf("expected nested metadata additionalProperties: false, got %v", metadataProp["additionalProperties"])
 	}
 
-	// 3. Every property must be in required
 	reqList, ok := adapted["required"].([]any)
 	if !ok {
 		t.Fatalf("expected required to be []any, got %T", adapted["required"])
@@ -181,7 +168,6 @@ func TestSchemaAdapter_StrictOpenAIV2(t *testing.T) {
 		}
 	}
 
-	// 4. Originally optional fields (email, role, tags) must be made nullable via anyOf
 	emailProp := props["email"].(map[string]any)
 	emailAnyOf, ok := emailProp["anyOf"].([]any)
 	if !ok || len(emailAnyOf) != 2 {
@@ -198,7 +184,6 @@ func TestSchemaAdapter_StrictOpenAIV2(t *testing.T) {
 		t.Errorf("expected nullable union for optional email, got %v", emailAnyOf)
 	}
 
-	// 5. Stripped draft keywords: $schema, $id, minLength, maxLength, pattern, minItems, default
 	if _, hasSchema := adapted["$schema"]; hasSchema {
 		t.Errorf("expected $schema to be stripped in StrictOpenAIV2")
 	}
@@ -214,7 +199,6 @@ func TestSchemaAdapter_StrictOpenAIV2(t *testing.T) {
 	}
 }
 
-// TestSchemaAdapter_PermissiveClaudeThinking verifies Claude permissive transformations.
 func TestSchemaAdapter_PermissiveClaudeThinking(t *testing.T) {
 	orig := sampleCanonicalMCPSchema()
 	adapted, err := AdaptMCPSchema(orig, PermissiveClaudeThinking)
@@ -222,27 +206,22 @@ func TestSchemaAdapter_PermissiveClaudeThinking(t *testing.T) {
 		t.Fatalf("AdaptMCPSchema failed: %v", err)
 	}
 
-	// 1. Preserves markdown description
 	desc, ok := adapted["description"].(string)
 	if !ok || !strings.Contains(desc, "## User Profile Tool") {
 		t.Errorf("expected markdown description preserved, got %v", adapted["description"])
 	}
 
-	// 2. Permissive additionalProperties: metadata had additionalProperties: true, must remain true!
 	props := adapted["properties"].(map[string]any)
 	metadataProp := props["metadata"].(map[string]any)
 	if ap, ok := metadataProp["additionalProperties"].(bool); !ok || !ap {
 		t.Errorf("expected metadata additionalProperties: true preserved, got %v", metadataProp["additionalProperties"])
 	}
-	// Root additionalProperties was not set in orig, so must NOT be forced to false!
 	if ap, hasAP := adapted["additionalProperties"]; hasAP && ap == false {
 		t.Errorf("expected permissive root additionalProperties, got false")
 	}
 
-	// 3. Required should NOT force all optional properties!
 	reqList, ok := adapted["required"].([]any)
 	if !ok {
-		// might be []string or []any
 		if reqStrList, ok2 := adapted["required"].([]string); ok2 {
 			reqList = make([]any, len(reqStrList))
 			for i, s := range reqStrList {
@@ -256,7 +235,6 @@ func TestSchemaAdapter_PermissiveClaudeThinking(t *testing.T) {
 		t.Errorf("expected required to contain only ['userId'], got %v", reqList)
 	}
 
-	// 4. Preserves rich constraints
 	userIdProp := props["userId"].(map[string]any)
 	if userIdProp["minLength"] != 3 || userIdProp["maxLength"] != 64 {
 		t.Errorf("expected minLength and maxLength preserved on userId, got %v", userIdProp)
@@ -276,7 +254,6 @@ func TestSchemaAdapter_PermissiveClaudeThinking(t *testing.T) {
 	}
 }
 
-// TestSchemaAdapter_GeminiToolsDialect verifies OpenAPI 3.0 / Gemini transformations.
 func TestSchemaAdapter_GeminiToolsDialect(t *testing.T) {
 	orig := sampleCanonicalMCPSchema()
 	adapted, err := AdaptMCPSchema(orig, GeminiToolsDialect)
@@ -284,7 +261,6 @@ func TestSchemaAdapter_GeminiToolsDialect(t *testing.T) {
 		t.Fatalf("AdaptMCPSchema failed: %v", err)
 	}
 
-	// 1. additionalProperties MUST BE STRIPPED everywhere (Gemini rejects additionalProperties)
 	if _, hasAP := adapted["additionalProperties"]; hasAP {
 		t.Errorf("Gemini schema must NOT contain root additionalProperties")
 	}
@@ -294,7 +270,6 @@ func TestSchemaAdapter_GeminiToolsDialect(t *testing.T) {
 		t.Errorf("Gemini schema must NOT contain metadata additionalProperties")
 	}
 
-	// 2. $schema and $id must be stripped
 	if _, hasSchema := adapted["$schema"]; hasSchema {
 		t.Errorf("Gemini schema must NOT contain $schema")
 	}
@@ -302,8 +277,6 @@ func TestSchemaAdapter_GeminiToolsDialect(t *testing.T) {
 		t.Errorf("Gemini schema must NOT contain $id")
 	}
 
-	// 3. Union type: score had type: ["number", "null"].
-	// Gemini OpenAPI 3.0 requires single string type and nullable: true boolean.
 	scoreProp := props["score"].(map[string]any)
 	if scoreType, ok := scoreProp["type"].(string); !ok || scoreType != "number" {
 		t.Errorf("expected score type to be 'number', got %v", scoreProp["type"])
@@ -312,8 +285,6 @@ func TestSchemaAdapter_GeminiToolsDialect(t *testing.T) {
 		t.Errorf("expected score nullable: true, got %v", scoreProp["nullable"])
 	}
 
-	// 4. anyOf nullable: nickname had anyOf: [{"type": "string", "maxLength": 30}, {"type": "null"}].
-	// Gemini OpenAPI 3.0 unwraps this to type: "string", maxLength: 30, nullable: true.
 	nicknameProp := props["nickname"].(map[string]any)
 	if _, hasAnyOf := nicknameProp["anyOf"]; hasAnyOf {
 		t.Errorf("expected nickname anyOf nullable union unwrapped in GeminiToolsDialect, got %v", nicknameProp["anyOf"])
@@ -328,13 +299,11 @@ func TestSchemaAdapter_GeminiToolsDialect(t *testing.T) {
 		t.Errorf("expected nickname maxLength preserved, got %v", nicknameProp["maxLength"])
 	}
 
-	// 5. Preserves valid OpenAPI 3.0 keywords
 	userIdProp := props["userId"].(map[string]any)
 	if userIdProp["type"] != "string" || userIdProp["minLength"] != 3 {
 		t.Errorf("userId constraints corrupted: %v", userIdProp)
 	}
 
-	// 6. Required only has userId
 	reqList, _ := adapted["required"].([]any)
 	if reqStrList, ok := adapted["required"].([]string); ok {
 		reqList = make([]any, len(reqStrList))
@@ -347,7 +316,6 @@ func TestSchemaAdapter_GeminiToolsDialect(t *testing.T) {
 	}
 }
 
-// TestSchemaAdapter_StandardDraft7 verifies standard Draft 7 passthrough.
 func TestSchemaAdapter_StandardDraft7(t *testing.T) {
 	orig := sampleCanonicalMCPSchema()
 	adapted, err := AdaptMCPSchema(orig, StandardDraft7)
@@ -355,17 +323,14 @@ func TestSchemaAdapter_StandardDraft7(t *testing.T) {
 		t.Fatalf("AdaptMCPSchema failed: %v", err)
 	}
 
-	// 1. Root $schema is set to draft-07
 	if schemaVal, ok := adapted["$schema"].(string); !ok || !strings.Contains(schemaVal, "draft-07") {
 		t.Errorf("expected draft-07 $schema, got %v", adapted["$schema"])
 	}
 
-	// 2. Type is object
 	if adapted["type"] != "object" {
 		t.Errorf("expected type object, got %v", adapted["type"])
 	}
 
-	// 3. Properties and constraints preserved intact
 	props := adapted["properties"].(map[string]any)
 	metadataProp := props["metadata"].(map[string]any)
 	if ap, ok := metadataProp["additionalProperties"].(bool); !ok || !ap {
@@ -378,7 +343,6 @@ func TestSchemaAdapter_StandardDraft7(t *testing.T) {
 	}
 }
 
-// TestSchemaAdapter_DeepCloneImmutability verifies caller's map is never mutated.
 func TestSchemaAdapter_DeepCloneImmutability(t *testing.T) {
 	orig := sampleCanonicalMCPSchema()
 	origJSONBefore, err := json.Marshal(orig)
@@ -408,7 +372,6 @@ func TestSchemaAdapter_DeepCloneImmutability(t *testing.T) {
 	}
 }
 
-// TestSchemaAdapter_NilAndInvalidInputs verifies fail-closed error handling.
 func TestSchemaAdapter_NilAndInvalidInputs(t *testing.T) {
 	_, err := AdaptMCPSchema(nil, StrictOpenAIV2)
 	if err == nil {
@@ -422,7 +385,6 @@ func TestSchemaAdapter_NilAndInvalidInputs(t *testing.T) {
 	}
 }
 
-// TestSchemaAdapter_ConstToEnumInGemini verifies const: "val" converts to enum: ["val"].
 func TestSchemaAdapter_ConstToEnumInGemini(t *testing.T) {
 	schema := map[string]any{
 		"type": "object",
@@ -447,7 +409,6 @@ func TestSchemaAdapter_ConstToEnumInGemini(t *testing.T) {
 	}
 }
 
-// TestSchemaAdapter_EmptySchemaEdgeCases verifies empty maps adapt safely without panics.
 func TestSchemaAdapter_EmptySchemaEdgeCases(t *testing.T) {
 	emptySchema := map[string]any{}
 	profiles := []SchemaAdaptationProfile{
@@ -471,8 +432,6 @@ func TestSchemaAdapter_EmptySchemaEdgeCases(t *testing.T) {
 	}
 }
 
-// TestSchemaAdapter_TransformerInterface verifies that GetSchemaTransformer returns
-// the transformer interface and executes properly.
 func TestSchemaAdapter_TransformerInterface(t *testing.T) {
 	transformer, err := GetSchemaTransformer(StrictOpenAIV2)
 	if err != nil {
@@ -497,7 +456,6 @@ func TestSchemaAdapter_TransformerInterface(t *testing.T) {
 	}
 }
 
-// TestSchemaAdapter_DeepNestedObjectValidation tests deeply nested structures across profiles.
 func TestSchemaAdapter_DeepNestedObjectValidation(t *testing.T) {
 	nested := map[string]any{
 		"type": "object",

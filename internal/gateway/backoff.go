@@ -1,8 +1,5 @@
 package gateway
 
-// backoff.go — transient-only bounded exponential backoff with typed fail-fast
-// reasons for non-transient faults (fak#13160).
-
 import (
 	"context"
 	"errors"
@@ -23,9 +20,7 @@ const (
 	DefaultBackoffMultiplier = 2.0
 	// DefaultBackoffMaxAttempts is the total attempt budget (initial + retries) when unset.
 	DefaultBackoffMaxAttempts = 4
-	// MaxBackoffAttempts is the hard upper bound on attempts so misconfiguration
-	// cannot produce an unbounded retry storm.
-	MaxBackoffAttempts = 32
+	MaxBackoffAttempts        = 32
 )
 
 // FaultClass is the closed fault classification vocabulary for gateway retry decisions.
@@ -133,8 +128,6 @@ func MarkPermanent(err error, reason FaultReason) error {
 	}
 }
 
-// NonTransientFaultError is returned immediately when Backoff encounters a
-// non-transient fault, failing fast with a typed Class and Reason.
 type NonTransientFaultError struct {
 	Class   FaultClass
 	Reason  FaultReason
@@ -179,9 +172,6 @@ func (e *BackoffExhaustedError) Unwrap() error {
 	return e.Cause
 }
 
-// ClassifyFault maps err to a closed (FaultClass, FaultReason) pair.
-// Only genuinely transient transport, shed/rate-limit, or retryable HTTP status
-// errors are classified as FaultTransient; everything else fails fast.
 func ClassifyFault(err error) (FaultClass, FaultReason) {
 	if err == nil {
 		return FaultPermanent, FaultReasonPermanentError
@@ -257,9 +247,7 @@ type BackoffConfig struct {
 	MaxDelay    time.Duration
 	Multiplier  float64
 	MaxAttempts int
-	// Jitter optionally perturbs the computed exponential delay; output is still
-	// clamped to [0, MaxDelay].
-	Jitter func(delay time.Duration, attempt int) time.Duration
+	Jitter      func(delay time.Duration, attempt int) time.Duration
 	// Sleep optionally overrides timer waiting (used for deterministic tests).
 	Sleep func(ctx context.Context, d time.Duration) error
 }
@@ -316,8 +304,6 @@ func (b *Backoff) MaxAttempts() int {
 	return b.maxAttempts
 }
 
-// Delay returns the bounded exponential wait after failed 1-based attempt.
-// Growth is overflow-safe and strictly capped at [0, MaxDelay].
 func (b *Backoff) Delay(attempt int) time.Duration {
 	if b == nil {
 		b = NewBackoff(BackoffConfig{})
@@ -350,8 +336,6 @@ func (b *Backoff) Delay(attempt int) time.Duration {
 	return d
 }
 
-// Do runs fn up to MaxAttempts, retrying transient faults with bounded exponential
-// backoff and failing fast with *NonTransientFaultError on non-transient faults.
 func (b *Backoff) Do(ctx context.Context, fn func(ctx context.Context, attempt int) error) (int, error) {
 	if b == nil {
 		b = NewBackoff(BackoffConfig{})

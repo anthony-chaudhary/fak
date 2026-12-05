@@ -1,7 +1,5 @@
 package gateway
 
-// recordAdjudicationOutcome keeps the existing metrics fold and evaluates the
-// default-off reload canary at the same once-per-served-turn seam.
 func (s *Server) recordAdjudicationOutcome(signal adjudicationOutcomeSignal, fingerprint string) {
 	s.metrics.recordAdjudicationOutcome(signal, fingerprint)
 	if s.policyCanaryTurns <= 0 {

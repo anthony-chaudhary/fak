@@ -21,7 +21,6 @@ func TestCtxMMUIslandsWiring(t *testing.T) {
 			t.Fatal("expected non-nil SlidingWindow from MMU.SlidingWindow()")
 		}
 
-		// Add pages and verify scan/compact works
 		sw.AddPrefixSystem([]byte("System prompt instructions"))
 		sw.AddUserTurn(1, []byte("User request"))
 		sw.AddToolResult(1, "bash", []byte("1234567890"))
@@ -47,7 +46,6 @@ func TestCtxMMUIslandsWiring(t *testing.T) {
 			{Role: "tool", ToolCallName: "inspect_schema", Content: "OK"},
 		}
 
-		// Test MMU.CompactPositive
 		hist := m.CompactPositive(turns, "Run database migration")
 		if hist == nil {
 			t.Fatal("expected non-nil PositiveCompactedHistory from MMU.CompactPositive")
@@ -59,7 +57,6 @@ func TestCtxMMUIslandsWiring(t *testing.T) {
 			t.Fatalf("expected verified facts preserved, got %v", hist.VerifiedFacts)
 		}
 
-		// Test Compactor.CompactPositive
 		c := m.Compactor()
 		hist2 := c.CompactPositive(turns, "Run database migration")
 		if hist2 == nil || hist2.ShedTurnsCount != hist.ShedTurnsCount {

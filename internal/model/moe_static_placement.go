@@ -11,16 +11,6 @@ import (
 	"strings"
 )
 
-// moe_static_placement.go: model-agnostic static hybrid placement planner for MoE models.
-// Mode is gated by FAK_MOE_STATIC_PLACEMENT=1 (or legacy FAK_V41_STATIC_PLACEMENT=1);
-// default-off keeps the greedy/demand path unchanged.
-//
-// The planner is pure: it takes measured per-layer routed bytes plus the VRAM budget and
-// returns which whole MoE layers live on device and which stay host-resident. Non-routed
-// tensors (attention, norms, shared experts, token embedding, output head) are always
-// device-resident and are charged to the budget first. Fail-closed: if the non-routed set
-// plus the KV/workspace reserve does not fit, planning refuses instead of spilling.
-
 const (
 	// MoEStaticPlacementEnvVar gates the static placement mode for any MoE model.
 	MoEStaticPlacementEnvVar = "FAK_MOE_STATIC_PLACEMENT"
@@ -49,8 +39,6 @@ func moeEnvIsOne(primary, legacy string) bool {
 	return moeEnvString(primary, legacy) == "1"
 }
 
-// MoEStaticPlacementEnabled reports whether FAK_MOE_STATIC_PLACEMENT=1 (or legacy
-// FAK_V41_STATIC_PLACEMENT=1) is set.
 func MoEStaticPlacementEnabled() bool {
 	return moeEnvIsOne(MoEStaticPlacementEnvVar, MoEStaticPlacementLegacyEnvVar)
 }
@@ -80,10 +68,6 @@ type MoEStaticPlacementOutcome struct {
 	DeviceBudgetBytes int64
 }
 
-// PlanMoEStaticPlacement assigns whole routed layers to device in ascending layer
-// order while they fit the remaining budget (free - non-routed - reserve). A layer
-// that does not fit is host-resident and the scan continues, so smaller later
-// layers can still use leftover VRAM. The result is deterministic for a given input.
 func PlanMoEStaticPlacement(in MoEStaticPlacementInput) (MoEStaticPlacementOutcome, error) {
 	if in.NonRoutedBytes < 0 || in.FreeVRAMBytes < 0 || in.ReserveBytes < 0 {
 		return MoEStaticPlacementOutcome{}, fmt.Errorf("%w: negative byte input", ErrMoEStaticPlacement)
@@ -125,9 +109,6 @@ type MoEHotExpert struct {
 	Count  int64
 }
 
-// ParseMoEHotExperts reads a routing-frequency file with one "layer<TAB>expert<TAB>count"
-// record per line (whitespace also accepted). Blank lines and '#' comments are skipped,
-// and a single non-numeric header line is tolerated. Negative values are refused.
 func ParseMoEHotExperts(r io.Reader) ([]MoEHotExpert, error) {
 	var out []MoEHotExpert
 	sc := bufio.NewScanner(r)
@@ -162,10 +143,6 @@ func ParseMoEHotExperts(r io.Reader) ([]MoEHotExpert, error) {
 	return out, nil
 }
 
-// PlanMoEHotExperts pins the hottest (layer, expert) records that live on host layers
-// into leftover VRAM. perExpertBytes maps a layer to the bytes of one expert in it;
-// records whose layer is device-resident or missing from the map are skipped. Ordering
-// is by Count descending, then layer and expert ascending, so the result is deterministic.
 func PlanMoEHotExperts(hot []MoEHotExpert, hostLayers []int, perExpertBytes map[int]int64, leftoverBytes int64) []MoEHotExpert {
 	if leftoverBytes <= 0 || len(hot) == 0 {
 		return nil

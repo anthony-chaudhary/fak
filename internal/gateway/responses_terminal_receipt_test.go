@@ -1,17 +1,5 @@
 package gateway
 
-// responses_terminal_receipt_test.go — #11567. A terminal Responses failure that the
-// transport observer CANNOT witness (upstream answered HTTP 200, then the completion
-// failed to decode/semantically validate) must still leave EXACTLY ONE truthful terminal
-// receipt at the gateway boundary, distinct from a provider HTTP status or a transport
-// attempt. Before the fix, writeUpstreamErr incremented counters without ever emitting an
-// UpstreamFailureObserver receipt, so a live guard showed 97 "other" upstream errors and a
-// journal with no terminal receipt for them.
-//
-// Both tests below use ONLY APIs present before the fix, so they build on the parent and
-// the first one genuinely fails there (red-then-green): on the parent it observes zero
-// receipts for the post-200 decode failure.
-
 import (
 	"bytes"
 	"encoding/json"
@@ -22,18 +10,9 @@ import (
 	"testing"
 )
 
-// TestResponsesHTTP200InvalidCompletionEmitsTerminalReceipt drives a real loopback HTTP
-// upstream that returns 200 with an unusable body (empty choices), through the real
-// POST /v1/responses route (real HTTP planner, real gateway). It asserts the downstream
-// turn fails as a 502 AND the gateway emits exactly one terminal receipt naming itself —
-// not zero (the pre-fix gap) and not a transport/provider mislabel.
 func TestResponsesHTTP200InvalidCompletionEmitsTerminalReceipt(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		// HTTP 200, valid JSON, but ZERO choices: the planner decodes this to an
-		// untyped "no choices" error AFTER the transport already saw a 200. The
-		// transport observer emits nothing for this class; only a terminal receipt
-		// at the gateway boundary can.
 		_, _ = w.Write([]byte(`{"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":0,"total_tokens":11}}`))
 	}))
 	defer upstream.Close()
@@ -113,10 +92,6 @@ func TestResponsesHTTP200InvalidCompletionEmitsTerminalReceipt(t *testing.T) {
 	}
 }
 
-// TestResponsesProviderStatusDoesNotEmitGatewayReceipt pins the discrimination: a provider
-// HTTP status failure is witnessed by the TRANSPORT observer (provider layer), so the
-// gateway terminal path must NOT relabel it as a "gateway" terminal failure. A 400 is
-// non-retryable, so this stays fast.
 func TestResponsesProviderStatusDoesNotEmitGatewayReceipt(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Openai-Request-Id", "prov-400")

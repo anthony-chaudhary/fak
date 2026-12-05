@@ -19,8 +19,6 @@ var (
 	ErrSpeculativeShortArgmaxVector  = errors.New("model: tripwire target argmax vector is too short for the draft")
 )
 
-// ProposalGenerator is the capability contract for speculative candidate proposal generators.
-// It abstracts MTP heads, sidecar draft models, and prompt n-gram heuristics behind a uniform interface.
 type ProposalGenerator interface {
 	// Name returns the identifier of the proposal generator (e.g. "mtp", "draft_model", "ngram").
 	Name() string
@@ -265,9 +263,6 @@ func TripwireVerify(draft []int, targetArgmax []int, lastLogits []float32, targe
 		return nil, 0, errors.New("model: empty target argmax in tripwire verification")
 	}
 
-	// The caller must supply one argmax slot per draft token plus a bonus slot.
-	// A short vector would otherwise index past its end below (#12422): refuse it
-	// with a typed error before any state is exposed rather than panicking.
 	if len(targetArgmax) < len(draft)+1 {
 		return nil, 0, fmt.Errorf("model: target argmax vector has %d slots for %d draft tokens (need %d): %w",
 			len(targetArgmax), len(draft), len(draft)+1, ErrSpeculativeShortArgmaxVector)
@@ -295,12 +290,6 @@ func TripwireVerify(draft []int, targetArgmax []int, lastLogits []float32, targe
 	return acceptedTokens, bonusToken, nil
 }
 
-// SpeculativeVerificationRound owns provisional target state through emission.
-// Finish counts accepted draft tokens only; callers advance an emitted
-// correction/bonus exactly once after Finish. Result is immutable and Receipt
-// remains at a stable address. No other target operation may overlap this owner.
-// SpeculativePanelWork reports physical composition separately from one logical
-// target pass. A target panel can contain scalar heads or several admitted tiles.
 type SpeculativePanelWork struct {
 	LayerPanels     int
 	HeadProjections int
@@ -345,8 +334,6 @@ func (r *SpeculativeVerificationRound) Finish(emitted int) (err error) {
 	return err
 }
 
-// Abort is safe as a direct defer: rollback/retirement cannot replace an active
-// primary panic. It is idempotent after either successful or failed completion.
 func (r *SpeculativeVerificationRound) Abort() (err error) {
 	primary := recover()
 	if primary != nil {
@@ -447,8 +434,6 @@ func parallelVerifyKernelOwned(
 		return parallelVerifyTree(ctx, target, committed, proposal, lastLogits, sanitizer, counts)
 	}
 
-	// Read the boundary in place until a target forward can reuse its backing.
-	// Empty drafts and known first-token rejections never mutate it.
 	lastLogitsCopy := lastLogits
 	draft := proposal.Tokens
 	if len(draft) == 0 {
@@ -496,8 +481,6 @@ func parallelVerifyKernelOwned(
 		}, nil
 	}
 
-	// Snapshot before any target operation: quantized Step may reuse the caller
-	// boundary buffer. The non-forwarding fast returns above need no copy.
 	lastLogitsCopy = append([]float32(nil), lastLogits...)
 
 	// Single target forward pass for all K draft tokens (cloning row buffers to avoid aliasing in quantized modes)
@@ -574,18 +557,9 @@ func parallelVerifyKernelOwned(
 		return VerificationResult{}, fmt.Errorf("model: parallel verify forward returned %d rows for %d draft tokens", len(rows), len(draft))
 	}
 
-	// Compute penalized argmax array: [0..K]. Each penalized row is consumed by argmax
-	// before the next is built, so one per-round scratch row serves all of them.
 	targetArgmax := make([]int, len(draft)+1)
 	targetArgmax[0] = boundaryArgmax
 
-	// Simulate running count for speculative steps to properly penalize each draft step.
-	// The copy is taken unless a sanitizer is present but inactive: a nil sanitizer
-	// (plain verify) and an active one both need it, so the penalty path's only
-	// per-round cost over a plain verify stays the one reused scratch row
-	// (TestSpeculativePenaltyScratchReuseMatchesClone), while a present-but-inactive
-	// sanitizer still skips the vocabulary-sized clone
-	// (TestServeGreedyVerifySkipsInactiveCountClone).
 	var simCounts []int32
 	if sanitizer == nil || sanitizer.penalizes(counts) {
 		simCounts = append([]int32(nil), counts...)
@@ -638,9 +612,6 @@ func scalarVerifyDiscard(stepNS []int64, accepted int) *ScalarVerifyDiscard {
 	return &ScalarVerifyDiscard{Rows: len(stepNS) - accepted, StepWallNS: discarded}
 }
 
-// parallelVerifyV41Step runs one entry of an already-owned speculative round
-// through the same per-token brackets as Session.stepV41. The round remains
-// responsible for retaining the accepted prefix or undoing the whole attempt.
 func (s *Session) parallelVerifyV41Step(round *v41StepRound, tok int) (row []float32, err error) {
 	s.M.v41SetExpertFaultPhase(V41PhaseDecode)
 	defer s.M.v41SetExpertFaultPhase(V41PhaseUnknown)
@@ -668,11 +639,6 @@ func (s *Session) parallelVerifyV41Step(round *v41StepRound, tok int) (row []flo
 	if err != nil {
 		var selectedScore *V41IndexerScoreOperationError
 		if errors.As(err, &selectedScore) {
-			// The public V4.1 boundary retires a selected indexer failure only
-			// after forward rollback. Undo the entire speculative round while
-			// the backend is live, then let the existing converter latch and
-			// retire it. A direct abort defer preserves the selected primary
-			// over any secondary cleanup failure.
 			s.v41IndexerScoreRecovering(func() []float32 {
 				func() {
 					defer round.abort()
@@ -843,10 +809,6 @@ func parallelVerifyTree(
 	}
 
 	preserveUnacceptedBranches(target, committed, tree, acceptedIndices, tBase, rows)
-	// VerifyForward appended every tree node in panel order. Keep the selected
-	// root-to-leaf path resident by compacting those rows into linear decode order;
-	// replay is retained only as the conservative fallback for a cache/layout that
-	// cannot prove the tree-compaction contract.
 	compacted := validAcceptedTreePath(tree, acceptedIndices)
 	if compacted {
 		compacted = PruneAndCompactTreeKV(target.Cache, tBase, acceptedIndices, N) == nil
@@ -868,10 +830,6 @@ func parallelVerifyTree(
 	}, nil
 }
 
-// validAcceptedTreePath proves that acceptedIndices names one contiguous
-// root-to-leaf path whose logical positions are prefix+depth. The KV compactor
-// deliberately accepts indices rather than the tree, so this topology check
-// remains at the verifier boundary that owns both values.
 func validAcceptedTreePath(tree *CandidateTree, acceptedIndices []int) bool {
 	if tree == nil || len(acceptedIndices) == 0 {
 		return false
@@ -904,15 +862,9 @@ type SpeculativeEngineConfig struct {
 	MaxBranches        int
 	BranchCache        *SpeculativeBranchCache
 
-	// MinAcceptanceRate is the rolling acceptance floor (default 0.50). When the
-	// full AcceptanceWindow falls below it, the engine falls back to unassisted
-	// serial decode for the rest of the request. A non-positive value disables
-	// the fallback trigger (observe-only).
 	MinAcceptanceRate float64
 	// AcceptanceWindow is the rolling evaluation window in tokens (default 32).
 	AcceptanceWindow int
-	// FallbackToSerial enables fail-closed fallback to serial decode when the
-	// rolling acceptance rate drops below MinAcceptanceRate. Default true.
 	FallbackToSerial bool
 }
 
@@ -939,10 +891,6 @@ type SpeculativeEngineStats struct {
 	MeanAcceptanceRate   float64 `json:"mean_acceptance_rate"`
 }
 
-// SpeculativeAcceptanceStats reports the native rolling acceptance monitor for
-// the Qwen3.8 MTP speculative loop. RollingRate is computed over the last
-// AcceptanceWindow drafted tokens; WindowTokens is the number of tokens
-// currently in that window (less than the window size until it fills).
 type SpeculativeAcceptanceStats struct {
 	WindowProposed    int     `json:"window_proposed"`
 	WindowAccepted    int     `json:"window_accepted"`
@@ -969,10 +917,6 @@ type SpeculativeEngine struct {
 	lastLogits       []float32
 	branchCache      *SpeculativeBranchCache
 
-	// Native rolling acceptance monitor (Qwen3.8 MTP). windowOutcomes holds one
-	// bool per drafted token over the trailing AcceptanceWindow tokens; a false
-	// entry is a rejected draft token. The window is filled before the floor is
-	// evaluated so a single bad round cannot trip the fallback prematurely.
 	windowOutcomes  []bool
 	windowHead      int
 	inFallback      bool
@@ -1224,8 +1168,6 @@ func (e *SpeculativeEngine) stepOwned(
 	return res.AcceptedTokens, res.CorrectionToken, nextLogits, nil
 }
 
-// Generate runs speculative decoding end-to-end for prompt up to maxNew tokens.
-// It asserts exact output identity with autoregressive greedy generation under temperature zero.
 func (e *SpeculativeEngine) Generate(ctx context.Context, prompt []int, maxNew int) ([]int, error) {
 	if e == nil {
 		return nil, errors.New("model: nil speculative engine")
@@ -1307,25 +1249,11 @@ func (e *SpeculativeEngine) Generate(ctx context.Context, prompt []int, maxNew i
 		}
 	}
 
-	// #12422: a Step can verify and accept a draft run longer than the remaining
-	// maxNew budget, leaving the target session's KV holding accepted tokens that
-	// this call never returns. Truncate the resident state to exactly the tokens
-	// emitted here so the caller's history and the reusable model state agree.
 	e.reconcileCommittedState(target, len(prompt)+len(generated))
 
 	return generated, nil
 }
 
-// reconcileCommittedState rolls back any resident speculative suffix the caller
-// did not receive, leaving the target session's KV holding exactly the first
-// keep positions. It is the single commit/rollback seam for a completed Generate
-// call (#12422); a no-op when the target already holds exactly keep positions.
-//
-// The resident length MUST be read from the same store evictKV mutates. evictKV
-// targets halKV only when Backend != nil && halKV != nil (token_lineage.go), so
-// this uses the identical predicate rather than a looser "halKV != nil" test:
-// reading a device length while evicting the host cache would evict by a stale
-// count (#12422 device-store counterexample).
 func (e *SpeculativeEngine) reconcileCommittedState(target *Session, keep int) {
 	if target == nil {
 		return
@@ -1337,9 +1265,6 @@ func (e *SpeculativeEngine) reconcileCommittedState(target *Session, keep int) {
 	target.evictKV(keep, curr-keep)
 }
 
-// speculativeResidentLen reports the resident KV length in the store that
-// evictKV will mutate. Its predicate is intentionally identical to evictKV's
-// (token_lineage.go): halKV is authoritative only for a backend session.
 func (s *Session) speculativeResidentLen() int {
 	if s == nil {
 		return 0
@@ -1353,11 +1278,6 @@ func (s *Session) speculativeResidentLen() int {
 	return 0
 }
 
-// RollbackResidentSuffix rolls back the last n resident KV positions through the
-// store-aware eviction seam (#12422). Unlike RollbackSpeculative, which truncates
-// only the host Cache, this routes through evictKV so a backend/HAL session
-// releases its device store and lineage by the same indices. It is the rollback
-// the in-kernel planner uses to drop a verified-but-unemitted accepted suffix.
 func (s *Session) RollbackResidentSuffix(n int) {
 	scope := s.beginBackendExecution()
 	defer scope.finish()
@@ -1393,8 +1313,6 @@ func (e *SpeculativeEngine) RecordVerification(generated, accepted, rollback int
 	e.RecordVerificationOutcome(generated, accepted, rollback, true)
 }
 
-// normalizeSpeculativeEngineConfig fills the production defaults the rolling
-// acceptance monitor depends on, so both constructors honor them uniformly.
 func normalizeSpeculativeEngineConfig(cfg SpeculativeEngineConfig) SpeculativeEngineConfig {
 	if cfg.MaxDraft <= 0 {
 		cfg.MaxDraft = 4
@@ -1438,8 +1356,6 @@ func (e *SpeculativeEngine) AcceptanceStats() SpeculativeAcceptanceStats {
 	return stats
 }
 
-// InFallback reports whether the rolling acceptance monitor has tripped the
-// serial-decode fallback for this engine.
 func (e *SpeculativeEngine) InFallback() bool {
 	if e == nil {
 		return false
@@ -1449,8 +1365,6 @@ func (e *SpeculativeEngine) InFallback() bool {
 	return e.inFallback
 }
 
-// Reset clears accumulated statistics, the rolling acceptance window, and any
-// active serial fallback so a new request starts speculative.
 func (e *SpeculativeEngine) Reset() {
 	if e == nil {
 		return

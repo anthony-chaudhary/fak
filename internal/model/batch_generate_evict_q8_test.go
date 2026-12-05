@@ -2,13 +2,6 @@ package model
 
 import "testing"
 
-// TestGenerateBatchReclaimsFinishedSlotsQ8 is the quantized-decode companion to
-// TestGenerateBatchReclaimsFinishedSlots: it proves the #36 finished-slot reclamation in
-// GenerateBatch holds bit-exactly on the Q8 (int8 SDOT) decode path — the path the hybrid-Metal
-// / NEON serving lane actually runs — so the issue's "bit-identical to serial Generate for
-// surviving sequences" guarantee spans BOTH the f32 and the quantized kernels, not just f32.
-// There is no prior GenerateBatch-vs-serial witness on the Q8 path, so this also closes that
-// coverage gap: the batched Q8 generation must match Q8 serial Generate token-for-token.
 func TestGenerateBatchReclaimsFinishedSlotsQ8(t *testing.T) {
 	cfg := Config{
 		HiddenSize: 64, NumLayers: 2, NumHeads: 4, NumKVHeads: 2, HeadDim: 16,
@@ -31,7 +24,6 @@ func TestGenerateBatchReclaimsFinishedSlotsQ8(t *testing.T) {
 		prompts[b] = p
 	}
 
-	// full[b]: each lane's untruncated Q8 serial continuation (EOS disabled).
 	full := make([][]int, B)
 	for b := 0; b < B; b++ {
 		s := m.NewSession()
@@ -42,8 +34,6 @@ func TestGenerateBatchReclaimsFinishedSlotsQ8(t *testing.T) {
 		}
 	}
 
-	// Pick an EOS id that makes the run ragged: at least one lane emits it within n steps and at
-	// least one never does.
 	eos := -1
 	for cand := 0; cand < V && eos < 0; cand++ {
 		finishes, survives := false, false
@@ -77,8 +67,6 @@ func TestGenerateBatchReclaimsFinishedSlotsQ8(t *testing.T) {
 		t.Fatalf("setup: Q8 run is not ragged (finishedEarly=%d survived=%d)", finishedEarly, survived)
 	}
 
-	// Post-prefill cache length under Q8 (the same prefill GenerateBatch runs), so the
-	// reclamation assertion is independent of prefill internals.
 	probe := m.NewBatchSession(B)
 	probe.SetQuant(true)
 	probe.PrefillEach(prompts)

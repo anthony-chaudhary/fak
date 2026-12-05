@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// These controls pin only the BF16 tensor boundaries in the reference's BF16
-// execution profile. They do not emulate FP8/FP4 quantization or qualify a
-// projection/reduction implementation. Runtime estimates are unmeasured.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime fast est=10ms lane=default
 func TestV41IndexerBF16Boundaries(t *testing.T) {
@@ -69,7 +66,6 @@ func TestV41IndexerBF16Boundaries(t *testing.T) {
 			normalize := func(_ int, input, _ []float32, _ float32) ([]float32, error) {
 				normCalls++
 				checkBits(t, input, []float32{1, 1, 1, 1})
-				// Exact halfway values exercise ties to both even neighbors.
 				return normResult, nil
 			}
 			keys, err := m.v41IndexKeysWithOperations(0, [][]float32{{1, 0, 0, 0}}, project, normalize)
@@ -82,14 +78,10 @@ func TestV41IndexerBF16Boundaries(t *testing.T) {
 			if err != nil || len(keys) != 1 {
 				t.Fatalf("host norm keys=%v err=%v", keys, err)
 			}
-			// After projection copyback, variance=1 and epsilon=8, so the
-			// F32 normalized values are +/-1/3 and +/-2/3 before BF16.
 			checkBits(t, keys[0], []float32{0.333984375, 0.66796875, -0.333984375, -0.66796875})
 			scoreCalls := 0
 			score := func(_ int, q, _, _ []float32, _, _, _ int) ([]float32, error) {
 				scoreCalls++
-				// Projection ties precede RoPE; each head rounds only its
-				// rotary tail again at copyback. All expected bits are literal.
 				checkBits(t, q, []float32{1, 1.015625, -0.30078125, 1.3828125, -1, -2.5, 0.5390625, 0.83984375})
 				return []float32{0}, nil
 			}
@@ -101,10 +93,6 @@ func TestV41IndexerBF16Boundaries(t *testing.T) {
 	}
 }
 
-// A late source has already advanced an earlier source's publication when the
-// host BF16 boundary refuses a finite F32 norm result. This is a model failure,
-// not evidence of device loss: rollback must occur without replay or a made-up
-// backend close/latch. The callback-owned result must remain unchanged.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=1s lane=default
 func TestV41IndexerBF16LateFailureRollsBackWithoutReplay(t *testing.T) {
@@ -150,9 +138,6 @@ func TestV41IndexerBF16LateFailureRollsBackWithoutReplay(t *testing.T) {
 	}
 }
 
-// Invalid original values must never reach bit rounding, and finite F32 values
-// that overflow BF16 must never reach the next operation or lose no-replay
-// attribution. The NaN payload below would round to signed zero unchecked.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime fast est=10ms lane=default
 func TestV41IndexerBF16RejectsNonfiniteBoundaries(t *testing.T) {

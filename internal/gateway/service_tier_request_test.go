@@ -63,7 +63,6 @@ func TestClientServiceTierEchoPrefersRealizedMode(t *testing.T) {
 	}
 }
 
-// tierCapturePlanner records the service mode each turn was sampled with.
 type tierCapturePlanner struct {
 	mu    sync.Mutex
 	modes []modelroute.ServiceMode
@@ -140,7 +139,6 @@ func TestClientServiceTierChatEchoAndForward(t *testing.T) {
 		t.Fatalf("flex: status=%d service_tier=%s forwarded=%q body=%s", code, fields["service_tier"], planner.last(), raw)
 	}
 
-	// Negative control: a request without the field gets no echo and no tier.
 	code, fields, raw = postTierJSON(t, ts.URL+"/v1/chat/completions", map[string]any{"model": "m", "messages": messages})
 	if code != http.StatusOK {
 		t.Fatalf("status = %d: %s", code, raw)

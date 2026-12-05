@@ -2,14 +2,8 @@ package model
 
 import "os"
 
-// This adds up to 2*C*I float32 gate/up values to the host shared-expert live
-// set. The byte cap is not a planner reservation or a whole-process/RSS bound.
-// Operators must plan that headroom before opting in; the default stays scalar.
 var v41HostSharedCohortEnabled = os.Getenv("FAK_V41_HOST_SHARED_COHORT") == "1"
 
-// v41PlanHostSharedCohort selects only an immutable, callback-free full host
-// path. Metadata refusal has no payload, publication, numeric-buffer or I/O effects.
-// Lazy/NUMA/SDOT/adapted and all device/custom callback paths remain unchanged.
 func (m *Model) v41PlanHostSharedCohort(in v41LayerMoEInput, panel v41LayerFFNPanel) *v41HostSharedCohort {
 	if !v41HostSharedCohortEnabled || !in.full || in.resident != nil || in.mhcDevice != nil ||
 		in.scratch == nil || m.lora != nil || m.prism != nil {
@@ -34,8 +28,6 @@ func (m *Model) v41PlanHostSharedCohort(in v41LayerMoEInput, panel v41LayerFFNPa
 		return nil
 	}
 	for _, row := range panel.inputs {
-		// The unchanged scalar routine publishes a private copy of this row.
-		// Only identity BF16 input lets future raw dots borrow it in advance.
 		if len(row) != H || !v41BF16Widened(row) {
 			return nil
 		}
@@ -86,10 +78,6 @@ type v41HostSharedCohort struct {
 	ready                      [2]bool
 }
 
-// projection changes only the private raw projection supplier. Input/gate/up
-// BF16, activation, down, shared add, trace and post-mix stay in their original
-// per-row routine and call order. In particular up never runs before the first
-// row's gate publication succeeds, and down is never prefetched or batched.
 func (c *v41HostSharedCohort) projection(row int) v41DenseProjectionFunc {
 	if row == c.first+c.count {
 		c.first = row
@@ -119,16 +107,12 @@ func (c *v41HostSharedCohort) project(layer int, leaf string, input []float32, o
 		c.ready[stage] = true
 	}
 	lo := c.row * c.inner
-	// Original host BF16 publication copies this capped view before activation.
-	// Neither the reusable panel nor a future row is exposed to any callback.
 	return c.values[stage][lo : lo+c.inner : lo+c.inner], v41ProjectionHandled, nil
 }
 
 func (c *v41HostSharedCohort) projectStage(stage int) {
 	opened, succeeded := c.model.v41NowNanos(), 0
 	defer func() {
-		// One actual host projection wave, C actually computed raw rows. No
-		// cached-return call, device attribution or fabricated split timing.
 		c.model.v41NoteDenseProjection(0, 1, 0, succeeded, 0, 0, opened)
 	}()
 	n := c.count * c.inner
@@ -140,8 +124,6 @@ func (c *v41HostSharedCohort) projectStage(stage int) {
 	qt, y := c.weights[stage], c.values[stage]
 	bb, stride := qt.kind.blockBytes(), qt.rowBytes()
 	inputs := c.inputs[c.first : c.first+c.count]
-	// Match the original scalar route's worker budget AND work threshold;
-	// batching must not silently replace its bounded decode-width dispatch.
 	parForRangeWorkers(qt.out, c.work, kQuantDecodeWorkers(), func(lo, hi int) {
 		var block [qkK]float32
 		var acc [v41ExpertCohortRows]float32
@@ -154,8 +136,6 @@ func (c *v41HostSharedCohort) projectStage(stage int) {
 				kQuantDequantSuperBlock(block[:], raw[b*bb:(b+1)*bb], qt.kind)
 				for r, input := range inputs {
 					x := input[b*qkK : (b+1)*qkK]
-					// Exact kQuantMatRowsRangeRaw four-accumulator order,
-					// followed by the original ascending super-block fold.
 					var s0, s1, s2, s3 float32
 					for i := 0; i < qkK; i += 4 {
 						s0 += block[i] * x[i]

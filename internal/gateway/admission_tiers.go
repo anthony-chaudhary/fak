@@ -7,8 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/kvbudget"
 )
 
-// TierAdvice is the structured 429 downgrade/compaction guidance returned when a
-// tiered admission request cannot be admitted in its requested tier.
 type TierAdvice struct {
 	Code            string                `json:"code"`
 	Message         string                `json:"message"`
@@ -17,16 +15,12 @@ type TierAdvice struct {
 	AvailableTiers  []kvbudget.TierStatus `json:"available_tiers,omitempty"`
 }
 
-// TieredAdmission pairs a promoted SeqRequest with its acquired KV tier lease
-// and admission verdict.
 type TieredAdmission struct {
 	Request SeqRequest
 	Lease   kvbudget.TierLease
 	Verdict kvbudget.TierVerdict
 }
 
-// SetTierPool attaches an optional multi-level KV tier pool to the admission
-// controller. Passing nil detaches it and restores legacy single-pool behavior.
 func (c *AdmissionController) SetTierPool(p *kvbudget.TierPool) {
 	if c == nil {
 		return
@@ -45,8 +39,6 @@ func (c *AdmissionController) SetTierPool(p *kvbudget.TierPool) {
 	c.refreshFastConfigLocked()
 }
 
-// TierPoolSnapshot returns a point-in-time snapshot of the attached tier pool,
-// or an inert snapshot with Enabled=false if no tier pool is configured.
 func (c *AdmissionController) TierPoolSnapshot() kvbudget.TierPoolSnapshot {
 	if c == nil {
 		return kvbudget.TierPoolSnapshot{Enabled: false}
@@ -60,8 +52,6 @@ func (c *AdmissionController) TierPoolSnapshot() kvbudget.TierPoolSnapshot {
 	return p.Snapshot()
 }
 
-// BuildTierAdvice translates a refused/exhausted kvbudget.TierVerdict into
-// actionable client/agent downgrade or compaction guidance.
 func BuildTierAdvice(verdict kvbudget.TierVerdict, requestedTokens int) TierAdvice {
 	var workerAvail, microAvail int
 	var workerMaxCtx, microMaxCtx int
@@ -181,9 +171,6 @@ func (c *AdmissionController) hasWaitingForTierLocked(tier string) bool {
 	return false
 }
 
-// OfferTiered offers a request to the admission gate with tier-aware,
-// non-head-of-line scheduling. When no TierPool is attached, it delegates to
-// Offer so legacy behavior is 100% unchanged.
 func (c *AdmissionController) OfferTiered(req SeqRequest) (AdmissionVerdict, kvbudget.TierLease, kvbudget.TierVerdict) {
 	c.mu.Lock()
 	if c.tierPool == nil {
@@ -294,9 +281,6 @@ func (c *AdmissionController) OfferTiered(req SeqRequest) (AdmissionVerdict, kvb
 	}
 }
 
-// ScheduleTiered runs one non-HoL admission round across all waiting tiers.
-// A blocked L1 (master) waiter never blocks L2 (worker) or L3 (micro) waiters
-// when their tier has floor or elastic capacity.
 func (c *AdmissionController) ScheduleTiered() []TieredAdmission {
 	c.mu.Lock()
 	if c.tierPool == nil {
@@ -397,8 +381,6 @@ func (c *AdmissionController) ScheduleTiered() []TieredAdmission {
 	return admitted
 }
 
-// CompleteTiered releases a TierLease back to the attached TierPool and
-// removes the associated trace from the running set.
 func (c *AdmissionController) CompleteTiered(lease kvbudget.TierLease) {
 	if c == nil {
 		return

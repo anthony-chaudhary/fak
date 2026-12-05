@@ -62,8 +62,6 @@ type Qwen38MTPQualityReceipt struct {
 	DowngradeReason        Qwen38MTPDowngradeReason     `json:"downgrade_reason,omitempty"`
 }
 
-// Validate verifies that the receipt represents a complete 4-domain acceptance run
-// and complies with strict parity constraints.
 func (r Qwen38MTPQualityReceipt) Validate() error {
 	if r.SchemaVersion != Qwen38MTPQualityReceiptSchema {
 		return fmt.Errorf("model: quality receipt schema %q, want %q", r.SchemaVersion, Qwen38MTPQualityReceiptSchema)
@@ -126,8 +124,6 @@ type Qwen38MTPQualityCorpus struct {
 	Prompts []Qwen38CorpusPrompt `json:"prompts"`
 }
 
-// NewDefaultQwen38QualityCorpus initializes the standardized acceptance corpus
-// covering Coding, AgentToolCall, LongContext (>4k), and OrdinaryGeneration.
 func NewDefaultQwen38QualityCorpus() *Qwen38MTPQualityCorpus {
 	corpus := &Qwen38MTPQualityCorpus{}
 
@@ -198,8 +194,6 @@ func NewDefaultQwen38QualityCorpus() *Qwen38MTPQualityCorpus {
 	return corpus
 }
 
-// BuildLongContextPrompt generates a representative long-context prompt (> 4096 tokens)
-// with an embedded needle token at a specified position.
 func BuildLongContextPrompt(length int, needleToken int, needlePos int) Qwen38CorpusPrompt {
 	if length <= 4096 {
 		length = 4100
@@ -255,8 +249,6 @@ func DefaultQwen38CorpusEvaluationConfig(mode string) Qwen38MTPCorpusEvaluationC
 	}
 }
 
-// Evaluate runs comparative evaluation across all corpus prompts and produces a verified
-// Qwen38MTPQualityReceipt.
 func (c *Qwen38MTPQualityCorpus) Evaluate(model *Model, cfg Qwen38MTPCorpusEvaluationConfig) (*Qwen38MTPQualityReceipt, error) {
 	if model == nil {
 		return nil, errors.New("model: quality evaluation requires non-nil model")

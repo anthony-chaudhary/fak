@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// This probe checks delegation only. Real retained-read/Close ordering belongs
-// to the loader's separate TestV41EngramServingReaderOwnership witness.
 type v41EngramOwnerProbe struct {
 	io.ReaderAt
 	closing  chan struct{}
@@ -41,13 +39,10 @@ func (p *v41EngramEncodedOwnerProbe) V41EngramEncodedRows(start, count int) (io.
 		int64(count) * v41EngramQ2KEncodedRowBytes, V41EngramEncodingQ2K, nil
 }
 
-// Local structural gating keeps this same test compilable before the bridge.
 type v41EngramTestSourceOwner interface {
 	V41EngramHoldSourceReads() (func(), <-chan struct{}, bool)
 }
 
-// TestV41EngramModelSourceOwnership observes the actual source retained by the
-// production stage/cache wiring, including its Q2_K encoded-form substitution.
 // fak-test:runtime fast est=1s lane=default
 func TestV41EngramModelSourceOwnership(t *testing.T) {
 	cfg := Config{VocabSize: 4, DeepSeekV41: &DeepSeekV41Config{

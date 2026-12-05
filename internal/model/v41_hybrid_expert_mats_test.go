@@ -10,13 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute/hostiq"
 )
 
-// v41_hybrid_expert_mats_test.go: witnesses for the production host expert matrix provider
-// (ticket ds41-hybrid-serve-20261202, lane P2 fix W1). The routed expert bytes come from the
-// model's own store, not from a test matrix table. The pinned-slate fixture keeps its Engram,
-// attention and router; only its routed experts are re-stored as the GGUF IQ formats the host
-// kernel admits (gate IQ2_XXS, up IQ2_XS, down IQ1_M), so the host path computes real experts.
-
-// v41HybridKQuantKind maps a hostiq format to the resident k-quant kind that carries its bytes.
 func v41HybridKQuantKind(t *testing.T, f hostiq.Format) kQuantKind {
 	t.Helper()
 	switch f {
@@ -31,9 +24,6 @@ func v41HybridKQuantKind(t *testing.T, f hostiq.Format) kQuantKind {
 	return 0
 }
 
-// v41HybridIQSlate is the pinned-slate fixture with every routed expert projection stored in
-// the resident k-quant store as an admitted IQ format. Gate is IQ2_XXS, up is IQ2_XS and down
-// is IQ1_M, so the witness covers all three formats in one decode.
 func v41HybridIQSlate(t *testing.T) *Model {
 	t.Helper()
 	m := v41PinnedSlateFixture(t, false)
@@ -57,9 +47,6 @@ func v41HybridIQSlate(t *testing.T) *Model {
 	return m
 }
 
-// v41HybridIQDecode runs a greedy decode on a fresh IQ slate with every layer host-placed. The
-// kernel is the production one (ref=false) or the scalar q8-contract reference over the same
-// provider (ref=true). It returns the logits and the model.
 func v41HybridIQDecode(t *testing.T, steps int, ref bool) ([][]float32, *Model) {
 	t.Helper()
 	m := v41HybridIQSlate(t)
@@ -75,9 +62,6 @@ func v41HybridIQDecode(t *testing.T, steps int, ref bool) ([][]float32, *Model) 
 	return v41RoutedLayerSteps(t, s, []int{1, 2, 3}, steps), m
 }
 
-// TestV41HybridExpertMatsAliasResidentBytes: the provider's matrices alias the model's own
-// expert bytes at the expert's offset. Nothing is copied, so the host kernel reads the same
-// memory the loader holds.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime fast est=1s lane=default
 func TestV41HybridExpertMatsAliasResidentBytes(t *testing.T) {
@@ -105,9 +89,6 @@ func TestV41HybridExpertMatsAliasResidentBytes(t *testing.T) {
 	}
 }
 
-// TestV41HybridExpertMatsRefusesNonIQFormat: the pinned slate's native Q2_K and Q3_K experts are
-// not a hostiq format. The provider refuses them with the typed routing error rather than
-// reading the bytes as IQ blocks.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime fast est=1s lane=default
 func TestV41HybridExpertMatsRefusesNonIQFormat(t *testing.T) {
@@ -118,10 +99,6 @@ func TestV41HybridExpertMatsRefusesNonIQFormat(t *testing.T) {
 	}
 }
 
-// TestV41HybridServeProviderMatchesReference: the production host kernel, fed by the model's own
-// expert bytes, decodes every layer on the host path. host_layer_calls moves, no layer falls
-// back to no_host_kernel, and the decode is bit-identical to the scalar q8-contract reference
-// over the same provider.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime fast est=3s lane=default
 func TestV41HybridServeProviderMatchesReference(t *testing.T) {

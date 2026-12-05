@@ -13,9 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// With FAK_V41_FP4=1, the first eligible session bind prepares block-16 E2M1
-// copies of the attention projection weights for multi-row prefill. Decode
-// keeps the GGUF weights, so the twin never sees the M=1 GEMV path.
 const (
 	v41FP4Env = "FAK_V41_FP4"
 	// v41FP4LaunchVar is the /debug/vars key for the device launch counter.
@@ -39,8 +36,6 @@ type v41FP4Twins struct {
 	bytes   int64
 }
 
-// v41FP4Holder is the twin state owned by one Model. It hangs off the Model so it
-// is collected with the Model and released by finishWeightClose.
 type v41FP4Holder struct {
 	mu sync.Mutex
 	// done records a completed scan of the model weights.
@@ -64,9 +59,6 @@ func (m *Model) v41FP4Holder() *v41FP4Holder {
 	return m.fp4
 }
 
-// v41FP4EnsureTwins builds the twin set for this Model when the env gate is on and
-// the backend reports native FP4. It is a no-op with the gate off, which keeps
-// allocations identical to the unmodified path.
 func (m *Model) v41FP4EnsureTwins(be compute.Backend) (*v41FP4Twins, error) {
 	if m == nil || !v41FP4Enabled() || !backendHasComparableIdentity(be) {
 		return nil, nil
@@ -82,8 +74,6 @@ func (m *Model) v41FP4EnsureTwins(be compute.Backend) (*v41FP4Twins, error) {
 	}
 	d, ok := compute.V41FP4DenseOf(be)
 	if !ok || !d.V41FP4Available() {
-		// Not available now: no native sm_120f/sm_120a image, a graph capture is open,
-		// or the stream is faulted. Do not latch, so a later bind can still build.
 		h.warn.Do(func() {
 			log.Printf("WARNING: %s=1 but the NVFP4 dense MMA is not available yet (no sm_120f/sm_120a image, graph capture open, or stream fault); using the default dense path and retrying on later binds", v41FP4Env)
 		})
@@ -97,8 +87,6 @@ func (m *Model) v41FP4EnsureTwins(be compute.Backend) (*v41FP4Twins, error) {
 	return h.set, nil
 }
 
-// releaseV41FP4Twins frees the device payloads and drops the holder. It runs from
-// finishWeightClose after every session has detached, so no GEMM reads them.
 func (m *Model) releaseV41FP4Twins() {
 	if m == nil {
 		return
@@ -144,9 +132,6 @@ func (tw *v41FP4Twins) free() {
 	}
 }
 
-// addTensor dequantizes one tensor, requantizes it, and uploads it. Only Q8_0 and
-// Q5_K sources are twinned; other formats have no source here and are left alone.
-// One tensor is resident as F32 at a time to bound host memory.
 func (tw *v41FP4Twins) addTensor(m *Model, name string) error {
 	var (
 		w       []float32
@@ -188,8 +173,6 @@ func (tw *v41FP4Twins) addTensor(m *Model, name string) error {
 	return nil
 }
 
-// v41FP4Handle returns the twin for name when this call should route to FP4:
-// rows must be >1 (prefill), and the twin set must exist. Nil means the default path.
 func (set *v41FP4Twins) v41FP4Handle(name string, rows int) compute.V41FP4Handle {
 	if rows <= 1 {
 		return nil
@@ -202,8 +185,6 @@ func (set *v41FP4Twins) v41FP4Handle(name string, rows int) compute.V41FP4Handle
 
 var v41FP4FirstGEMM sync.Once
 
-// v41FP4DenseGEMM runs the NVFP4 dense GEMM for a routed name. The caller has
-// already checked v41FP4Handle, so a missing twin is a programming error.
 func (set *v41FP4Twins) v41FP4DenseGEMM(name string, x compute.Tensor, rows int) (compute.Tensor, error) {
 	if rows <= 1 {
 		return compute.Tensor{}, fmt.Errorf("%w: %s rows=%d", errV41FP4NoTwin, name, rows)
@@ -224,8 +205,6 @@ func (set *v41FP4Twins) v41FP4DenseGEMM(name string, x compute.Tensor, rows int)
 	return y, err
 }
 
-// v41FP4LiveBox is the backend whose counter /debug/vars reads. It is replaced
-// by the most recent build, and the expvar is registered once per process.
 type v41FP4LiveBox struct{ d compute.V41FP4DenseBackend }
 
 var (

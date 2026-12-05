@@ -5,32 +5,8 @@ import (
 	"fmt"
 )
 
-// v4_flash_attention.go - the first bounded slice of DeepSeek-V4-Flash-0731
-// per-layer attention (parent #12636, epic #12635).
-//
-// gives every attention layer a 128-token sliding window and EXACTLY ONE
-// compression ratio per layer (Config.CompressRatios):
-//
-//   - ratio 0   -> window only. This is the smallest token tracer and the only
-//     regime implemented here; it runs through the existing SWA window path.
-//   - ratio 4   -> overlapping compressor + 64-head indexer (top-k 512).
-//   - ratio 128 -> non-overlapping compressor, no indexer.
-//
-// Ratios 4 and 128 carry compressor/indexer KV state that is not implemented
-// yet. They MUST fail closed: a V4 session whose schedule contains either must
-// refuse before any prefill/decode, never fall through to the generic Q/K/V
-// attention path (the defect #12636 exists to prevent).
-
-// V4FlashWindowSize is the published sliding-window width for every
-// DeepSeek-V4-Flash-0731 attention layer ("sliding_window": 128).
 const V4FlashWindowSize = 128
 
-// V4FlashRatioScheduleClosedSet reports the published closed set of per-layer
-// compression ratios for the DeepSeek-V4-Flash-0731 schedule. It is DERIVED
-// from the single declared schedule source (deepSeekV4FlashCompressRatios), so
-// a second hardcoded literal cannot drift from the admitted schedule. The
-// official V4.1 schedule ({0,1,2}) is a DIFFERENT closed set and is owned by
-// the deepseek_v41 admission path; it is deliberately not admitted here.
 func V4FlashRatioScheduleClosedSet() []int {
 	seen := make(map[int]bool, 3)
 	for _, r := range deepSeekV4FlashCompressRatios {
@@ -45,10 +21,6 @@ func V4FlashRatioScheduleClosedSet() []int {
 	return out
 }
 
-// V4FlashScheduleAdmitsRatio reports whether ratio is a member of the declared
-// V4 Flash 0731 closed set. Membership is derived from the single declared
-// schedule source, never a second literal. It is exported so the v41 layout
-// package can share the one source of truth instead of copying the set.
 func V4FlashScheduleAdmitsRatio(ratio int) bool {
 	for _, r := range deepSeekV4FlashCompressRatios {
 		if r == ratio {
@@ -62,35 +34,18 @@ func V4FlashScheduleAdmitsRatio(ratio int) bool {
 func v4FlashScheduleAdmitsRatio(ratio int) bool { return V4FlashScheduleAdmitsRatio(ratio) }
 
 var (
-	// ErrV4FlashAttentionUnimplemented reports that a DeepSeek-V4 session
-	// carries an attention compression ratio whose native forward is not
-	// implemented. It is the typed, fail-closed quarantine: the model stays
-	// loadable at component level while the full token path is connected.
 	ErrV4FlashAttentionUnimplemented = errors.New("model: DeepSeek V4 Flash compressed attention is not implemented")
 
-	// ErrV4FlashAttentionRatioInvalid reports malformed per-layer metadata: a
-	// compression ratio outside the published closed set. The set is derived
-	// from the declared schedule (V4FlashRatioScheduleClosedSet) rather than a
-	// second hardcoded literal.
 	ErrV4FlashAttentionRatioInvalid = errors.New("model: DeepSeek V4 Flash compression ratio is invalid")
 )
 
-// V4FlashAttentionRegime is the closed per-layer attention regime selected by
-// one compression ratio.
 type V4FlashAttentionRegime int
 
 const (
-	// V4FlashAttentionWindowOnly is ratio 0: the 128-token sliding window with
-	// no compressor. Implemented (the ratio-0 tracer).
 	V4FlashAttentionWindowOnly V4FlashAttentionRegime = iota + 1
-	// V4FlashAttentionCompressed is ratio 4 or 128: window plus a compressor
-	// plane and, for ratio 4, an indexer. Metadata-valid but unimplemented.
 	V4FlashAttentionCompressed
 )
 
-// v4FlashAttentionRegime classifies one published compression ratio. ok is
-// false for any value outside the closed set DECLARED by the Flash schedule
-// (derived via v4FlashScheduleAdmitsRatio), never a second hardcoded literal.
 func v4FlashAttentionRegime(ratio int) (V4FlashAttentionRegime, bool) {
 	if !v4FlashScheduleAdmitsRatio(ratio) {
 		return 0, false
@@ -101,10 +56,6 @@ func v4FlashAttentionRegime(ratio int) (V4FlashAttentionRegime, bool) {
 	return V4FlashAttentionCompressed, true
 }
 
-// v4FlashCompressedLayerRatios returns the 1-based layer numbers whose
-// compression ratio is metadata-valid but unimplemented, and the layer whose
-// ratio is outside the published closed set (0 if none). A non-V4 config, or a
-// V4 config without a per-layer schedule (the V4 Pro path), yields no layers.
 func v4FlashCompressedLayerRatios(cfg Config) (compressed []int, invalidLayer int) {
 	if !cfg.IsDeepSeekV4() || len(cfg.CompressRatios) == 0 {
 		return nil, 0
@@ -123,22 +74,6 @@ func v4FlashCompressedLayerRatios(cfg Config) (compressed []int, invalidLayer in
 	return compressed, invalidLayer
 }
 
-// refuseUnimplementedV4FlashAttention is the fail-closed admission for V4 Flash
-// attention. GenerateContext returns the refusal as an error; the direct
-// Prefill, PrefillNoLogits and Step APIs have no error return and panic with
-// the same typed error before entering a forward or advancing session state.
-// It returns:
-//
-//   - ErrV4FlashAttentionRatioInvalid when any layer declares a ratio outside
-//     the declared Flash closed set (malformed metadata);
-//   - ErrV4FlashAttentionUnimplemented when any layer declares ratio 4 or 128
-//     (metadata-valid, native forward not implemented).
-//
-// A non-V4 config, and a ratio-0-only schedule, return nil.
-//
-// This only closes the direct session admission gap in #12636. It does not
-// implement Flash attention or promote the existing ratio-0 generic tracer to
-// a checkpoint-qualified Flash forward. Empty prefill calls remain no-ops.
 func (s *Session) refuseUnimplementedV4FlashAttention() error {
 	if s == nil || s.M == nil {
 		return nil

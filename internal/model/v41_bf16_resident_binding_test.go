@@ -220,7 +220,6 @@ func TestV41BF16ResidentBindingReplacement(t *testing.T) {
 	if _, err := replacement.publicationFunc()(0, "arbitrary", nil); err != marker {
 		t.Fatal("wrapper refusal lost")
 	}
-	// Raw ordinary callers still execute their ordinary upload/publication path.
 	got, err := old.publicationFunc()(0, "indexer.wq_b.weight projection", []float32{1.1, 2.2, 3.3, 4.4})
 	if err != nil || !v41BF16Widened(got) || b.uploads != 1 || b.groupReads != 1 {
 		t.Fatalf("ordinary adapter changed: %v %v uploads=%d reads=%d", got, err, b.uploads, b.groupReads)

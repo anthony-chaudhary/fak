@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// These compatibility cases were authored after reviewing the issue 12604
-// candidate. They supplement, rather than replace, the blind regression suite.
 // fak-test:runtime fast est=1ms lane=default
 func TestAuditMissingEOSPreservesDecodeHistory(t *testing.T) {
 	for _, tc := range []struct {
@@ -48,8 +46,6 @@ func TestAuditMissingEOSPreservesDecodeHistory(t *testing.T) {
 					t.Fatalf("first decode error = %v, want error = %v", err, tc.wantError)
 				}
 			}
-			// Value copies must retain decode history. Do not require rollback
-			// after the failed decode: existing decoding can mutate other fields.
 			copied := cfg
 			for overlay := 1; overlay <= 2; overlay++ {
 				if err := json.Unmarshal([]byte(`{}`), &copied); err != nil {

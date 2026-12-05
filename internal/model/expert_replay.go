@@ -14,13 +14,8 @@ import (
 // ExpertReplayTraceSchema is the host-free schema for expert-residency policy replay.
 const ExpertReplayTraceSchema = "fak.expert-residency.trace/v1"
 
-// ExpertRouteObserver receives the final routed expert ids for one layer invocation.
-// experts is a fresh copy owned by the observer. The observer cannot mutate route weights
-// or expert execution order.
 type ExpertRouteObserver func(layer int, experts []int)
 
-// SetExpertRouteObserver installs or clears the observed-routing trace seam. It is not
-// safe to change concurrently with a forward pass; install it before the measured window.
 func (m *Model) SetExpertRouteObserver(obs ExpertRouteObserver) { m.expertRouteObs = obs }
 
 // ExpertRouteObserverSet reports whether observed routing is currently being captured.
@@ -30,10 +25,6 @@ func (m *Model) emitExpertRoute(layer int, picks []routePick) {
 	m.emitExpertRouteAt(layer, -1, picks)
 }
 
-// ExpertResidentWeightBytes reports the resident quantized footprint of one routed
-// expert's gate/up/down projections. It deliberately does not fall back to the f32
-// manifest: the gauge models the Q4_K/Q5_K/Q6_K/Q8 bytes pagedRing would budget, not a
-// four-byte-per-weight expansion. Zero means no supported quantized representation exists.
 func (m *Model) ExpertResidentWeightBytes(layer, expert int) int64 {
 	if m == nil || layer < 0 || expert < 0 {
 		return 0
@@ -56,16 +47,12 @@ func (m *Model) ExpertResidentWeightBytes(layer, expert int) int64 {
 	return total
 }
 
-// ExpertAccessTraceEvent is one routed-expert touch. Identity is (Layer, Expert):
-// expert 7 in adjacent layers names different resident weights.
 type ExpertAccessTraceEvent struct {
 	Layer       int   `json:"layer"`
 	Expert      int   `json:"expert"`
 	WeightBytes int64 `json:"weight_bytes"`
 }
 
-// ExpertAccessTrace is a replayable expert-residency corpus. UnsizedTouches makes an
-// unsupported/f32-only observation visible rather than silently inventing a byte size.
 type ExpertAccessTrace struct {
 	Schema           string                   `json:"schema"`
 	Name             string                   `json:"name"`
@@ -77,9 +64,6 @@ type ExpertAccessTrace struct {
 	UnsizedTouches   int                      `json:"unsized_touches,omitempty"`
 }
 
-// ExpertLocalityReport tests the prior behind LRU. Positive correlation means weights
-// used recently also tend to be reused sooner. The null preserves layer order and touch
-// volume while deterministically removing observed expert-identity ordering.
 type ExpertLocalityReport struct {
 	Samples                        int     `json:"samples"`
 	RecencyNextUseCorrelation      float64 `json:"recency_next_use_correlation"`
@@ -88,8 +72,6 @@ type ExpertLocalityReport struct {
 	ObservedMinusNull              float64 `json:"observed_minus_null"`
 }
 
-// ExpertReplayReport is the quality-not-rate gauge for pagedRing's LRU policy.
-// PagedRingLRU is explicit so consumers need not know compute's policy enum.
 type ExpertReplayReport struct {
 	Name           string                                           `json:"name"`
 	Source         string                                           `json:"source"`
@@ -108,8 +90,6 @@ type ExpertTraceRecorder struct {
 	trace ExpertAccessTrace
 }
 
-// NewExpertTraceRecorder creates an observed-routing recorder. Install Observer with
-// SetExpertRouteObserver for the measured forward window, then call Snapshot.
 func NewExpertTraceRecorder(m *Model, name string, budgetBytes int64) *ExpertTraceRecorder {
 	if name == "" {
 		name = "observed-expert-routing"
@@ -218,9 +198,6 @@ func GenerateExpertReplaySyntheticTrace(opts ExpertReplaySyntheticOptions) Exper
 	}
 }
 
-// ReplayExpertAccessTrace maps resident bytes onto the existing KV simulator: its Tokens
-// field is an integer capacity unit, so here one unit is one resident byte. The Belady DP,
-// fallback, policy replay, and GoodDecisionRatio are reused unchanged.
 func ReplayExpertAccessTrace(trace ExpertAccessTrace, policies ...compute.KVEvictPolicy) (ExpertReplayReport, error) {
 	events, err := trace.replayEvents()
 	if err != nil {

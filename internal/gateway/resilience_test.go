@@ -26,7 +26,6 @@ func TestBackoffTransientOnlyAndBoundedDelay(t *testing.T) {
 		},
 	})
 
-	// Bounded exponential schedule: 10ms, 20ms, 40ms, 50ms (capped), 50ms (capped), even at huge attempt.
 	wantSchedule := []time.Duration{
 		10 * time.Millisecond,
 		20 * time.Millisecond,
@@ -46,7 +45,6 @@ func TestBackoffTransientOnlyAndBoundedDelay(t *testing.T) {
 		t.Fatalf("MaxAttempts = %d, want capped %d", capped.MaxAttempts(), MaxBackoffAttempts)
 	}
 
-	// Transient fault sequence recovers on attempt 5 after 4 bounded waits.
 	transientSeq := []error{
 		io.ErrUnexpectedEOF,
 		context.DeadlineExceeded,
@@ -75,7 +73,6 @@ func TestBackoffTransientOnlyAndBoundedDelay(t *testing.T) {
 		t.Fatalf("slept = %v, want %v", slept, wantSlept)
 	}
 
-	// Persistent transient fault stops at MaxAttempts with *BackoffExhaustedError.
 	slept = nil
 	attempts, err = bo.Do(context.Background(), func(_ context.Context, _ int) error {
 		return MarkTransient(errors.New("temporary socket reset"))
@@ -88,7 +85,6 @@ func TestBackoffTransientOnlyAndBoundedDelay(t *testing.T) {
 		t.Fatalf("slept count = %d, want 5", len(slept))
 	}
 
-	// Non-transient faults fail fast on attempt 1 with zero sleep and a typed reason.
 	nonTransientCases := []struct {
 		name       string
 		err        error
@@ -193,7 +189,6 @@ func TestBreakerFourStateMachineAndOpenRejection(t *testing.T) {
 	}
 
 	boom := errors.New("upstream 503")
-	// 1st failure stays CLOSED; success resets consecutive failure count.
 	_ = brk.Execute(context.Background(), func(context.Context) error { return boom })
 	if brk.State() != BreakerClosed {
 		t.Fatalf("state after 1 failure = %s, want CLOSED", brk.State())
@@ -204,13 +199,11 @@ func TestBreakerFourStateMachineAndOpenRejection(t *testing.T) {
 		t.Fatalf("intermediate success must reset failure streak, got %s", brk.State())
 	}
 
-	// 2nd consecutive failure -> OPEN (trip #1).
 	_ = brk.Execute(context.Background(), func(context.Context) error { return boom })
 	if brk.State() != BreakerOpen {
 		t.Fatalf("state = %s, want OPEN", brk.State())
 	}
 
-	// Rejected-call contract while OPEN: downstream fn is NOT invoked.
 	called := false
 	now = now.Add(2 * time.Second)
 	err := brk.Execute(context.Background(), func(context.Context) error {
@@ -228,7 +221,6 @@ func TestBreakerFourStateMachineAndOpenRejection(t *testing.T) {
 		t.Fatalf("OPEN rejection = %+v, want state=OPEN retry_after=3s", rej)
 	}
 
-	// Cooldown elapses -> HALF_OPEN; single probe admitted, concurrent second caller rejected.
 	now = now.Add(3 * time.Second)
 	if brk.State() != BreakerHalfOpen {
 		t.Fatalf("state after OpenDuration = %s, want HALF_OPEN", brk.State())
@@ -240,33 +232,27 @@ func TestBreakerFourStateMachineAndOpenRejection(t *testing.T) {
 	if _, satErr := brk.Allow(); !errors.Is(satErr, ErrBreakerRejected) {
 		t.Fatalf("expected concurrent caller during HALF_OPEN probe saturation to be rejected, got %v", satErr)
 	}
-	// Probe succeeds -> CLOSED and openTrips resets.
 	doneProbe(nil)
 	if brk.State() != BreakerClosed || brk.OpenTrips() != 0 {
 		t.Fatalf("after successful HALF_OPEN probe: state=%s trips=%d, want CLOSED/0", brk.State(), brk.OpenTrips())
 	}
 
-	// Escalate through unrecovered cycles to QUARANTINED (QuarantineThreshold = 3):
-	// Trip 1: CLOSED -> OPEN (2 consecutive failures)
 	_ = brk.Execute(context.Background(), func(context.Context) error { return boom })
 	_ = brk.Execute(context.Background(), func(context.Context) error { return boom })
 	if brk.State() != BreakerOpen || brk.OpenTrips() != 1 {
 		t.Fatalf("trip 1: state=%s trips=%d", brk.State(), brk.OpenTrips())
 	}
-	// Trip 2: HALF_OPEN probe fails -> OPEN
 	now = now.Add(5 * time.Second)
 	_ = brk.Execute(context.Background(), func(context.Context) error { return boom })
 	if brk.State() != BreakerOpen || brk.OpenTrips() != 2 {
 		t.Fatalf("trip 2: state=%s trips=%d, want OPEN/2", brk.State(), brk.OpenTrips())
 	}
-	// Trip 3: HALF_OPEN probe fails again -> QUARANTINED
 	now = now.Add(5 * time.Second)
 	_ = brk.Execute(context.Background(), func(context.Context) error { return boom })
 	if brk.State() != BreakerQuarantined || brk.OpenTrips() != 3 {
 		t.Fatalf("trip 3: state=%s trips=%d, want QUARANTINED/3", brk.State(), brk.OpenTrips())
 	}
 
-	// Time passing never auto-recovers QUARANTINED without explicit Reset.
 	now = now.Add(1 * time.Hour)
 	if brk.State() != BreakerQuarantined {
 		t.Fatalf("QUARANTINED auto-exited after time advance: got %s", brk.State())
@@ -294,8 +280,6 @@ func TestHeartbeatDistinguishesWedgedFromSlowStream(t *testing.T) {
 		},
 	})
 
-	// Slow-but-live stream: emits 1 token every 300ms (> Interval=100ms, < StallTimeout=500ms)
-	// across 1.8s total (> 3x StallTimeout). Heartbeats emit SLOW liveness, never STALLED.
 	sawSlow := false
 	for step := 1; step <= 18; step++ {
 		now = now.Add(100 * time.Millisecond)
@@ -324,8 +308,6 @@ func TestHeartbeatDistinguishesWedgedFromSlowStream(t *testing.T) {
 		t.Fatalf("closed stream state = %+v, want CLOSED/not-stalled", sig)
 	}
 
-	// Wedged stream: remains connected (receiving wire keepalives every 100ms),
-	// emits initial token, then stops progressing past StallTimeout (500ms).
 	hbWedged := NewStallHeartbeat(StallHeartbeatConfig{
 		Interval:     100 * time.Millisecond,
 		StallTimeout: 500 * time.Millisecond,
@@ -350,7 +332,6 @@ func TestHeartbeatDistinguishesWedgedFromSlowStream(t *testing.T) {
 		t.Fatalf("Err() = %v, want ErrStreamStalled", hbWedged.Err())
 	}
 
-	// Live ticker loop emits liveness signals and terminates once STALLED.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	liveHB := NewStallHeartbeat(StallHeartbeatConfig{
@@ -383,7 +364,6 @@ func TestSpoolResumeLastEventIDNoGapNoDuplication(t *testing.T) {
 		}
 	}
 
-	// Resume from s1:2 -> exact s1:3..s1:6 (no gap, no duplication).
 	resumed, err := spool.Resume("s1:2")
 	if err != nil {
 		t.Fatalf("Resume(s1:2) failed: %v", err)
@@ -398,13 +378,11 @@ func TestSpoolResumeLastEventIDNoGapNoDuplication(t *testing.T) {
 		}
 	}
 
-	// Resume at head s1:6 -> empty slice (zero duplication).
 	atHead, err := spool.Resume("s1:6")
 	if err != nil || len(atHead) != 0 {
 		t.Fatalf("Resume at head = (%v, %v), want (empty, nil)", atHead, err)
 	}
 
-	// Invalid or future cursors fail closed.
 	if _, err := spool.Resume("bogus"); !errors.Is(err, ErrSpoolCursorInvalid) {
 		t.Fatalf("expected ErrSpoolCursorInvalid for malformed cursor, got %v", err)
 	}
@@ -412,7 +390,6 @@ func TestSpoolResumeLastEventIDNoGapNoDuplication(t *testing.T) {
 		t.Fatalf("expected ErrSpoolCursorInvalid for future cursor, got %v", err)
 	}
 
-	// Live subscriber reconnecting at s1:4 receives buffered 5..6 + live 7..10 gaplessly.
 	sub, err := spool.Subscribe("s1:4")
 	if err != nil {
 		t.Fatalf("Subscribe(s1:4) failed: %v", err)
@@ -420,7 +397,6 @@ func TestSpoolResumeLastEventIDNoGapNoDuplication(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	// Drain buffered 5 and 6 first, then append 7..10 concurrently and close.
 	var gotSeqs []uint64
 	for range 2 {
 		ev, ok, err := sub.Next(ctx)
@@ -450,8 +426,6 @@ func TestSpoolResumeLastEventIDNoGapNoDuplication(t *testing.T) {
 		t.Fatalf("subscriber sequence = %v, want exact %v", gotSeqs, wantSeqs)
 	}
 
-	// With MaxEvents=6 and 10 appended, retained window is [5..10]:
-	// s1:3 was evicted (gap at 4) -> ErrSpoolCursorEvicted; s1:4 -> exact [5..10].
 	if _, err := spool.Resume("s1:3"); !errors.Is(err, ErrSpoolCursorEvicted) {
 		t.Fatalf("expected ErrSpoolCursorEvicted for s1:3, got %v", err)
 	}
@@ -493,7 +467,6 @@ func TestAffinityHRWStabilityAndMinimalRemap(t *testing.T) {
 		}
 	}
 
-	// Add 5th node: keys may ONLY move to "node-e" (~1/5 of keys), NEVER between old nodes.
 	expanded := NewHRWAffinity(append(append([]string(nil), baseNodes...), "node-e"))
 	movedToNew := 0
 	for i := range numKeys {
@@ -509,12 +482,10 @@ func TestAffinityHRWStabilityAndMinimalRemap(t *testing.T) {
 			movedToNew++
 		}
 	}
-	// Expected ~400/2000 (20%); assert tight [14%, 26%] band.
 	if movedToNew < 280 || movedToNew > 520 {
 		t.Fatalf("movedToNew = %d/%d, expected ~20%% minimal remap", movedToNew, numKeys)
 	}
 
-	// Remove "node-c" from baseNodes: keys NOT on "node-c" must experience ZERO remaps.
 	shrunk := NewHRWAffinity([]string{"node-a", "node-b", "node-d"})
 	removedCount := 0
 	for i := range numKeys {
@@ -536,7 +507,6 @@ func TestAffinityHRWStabilityAndMinimalRemap(t *testing.T) {
 		t.Fatalf("expected non-zero keys initially mapped to node-c")
 	}
 
-	// Verify PlannerReplica helper matches node ID selection.
 	replicas := []PlannerReplica{{Name: "node-a"}, {Name: "node-b"}, {Name: "node-d"}}
 	rep, ok := SelectReplicaHRW(replicas, "session-key-00042")
 	wantName, _ := shrunk.Select("session-key-00042")

@@ -8,12 +8,6 @@ import (
 	"testing"
 )
 
-// TestIQ3XXSDequantAsmMatchesScalar pins the AVX2 IQ3_XXS decode-dequant kernel
-// (iq3xxsDequantSuperBlockArch) to the scalar reference (iq3xxsDequantSuperBlock), bit-for-bit,
-// across many super-blocks whose qs/sign/scale bytes sweep all 256 grid entries, all 128 sign
-// selectors, and all 16 db exponents. The AVX2 path flips signs by XORing the IEEE sign bit
-// while the scalar path multiplies by ±1 — identical for finite floats — so any deviation is a
-// real grid-index, sign-lane, or byte-packing bug in the asm. Skips on a CPU without AVX2.
 func TestIQ3XXSDequantAsmMatchesScalar(t *testing.T) {
 	if qtier < tierAVX2 {
 		t.Skip("AVX2 not available — iq3xxs asm inactive")

@@ -1,42 +1,5 @@
 package model
 
-// lora.go — LoRA (Low-Rank Adaptation) adapters for the in-kernel model (#291, A-011).
-//
-// A fine-tuned variant rarely ships a whole new checkpoint; it ships a small LoRA
-// adapter — two low-rank factor matrices per patched linear weight. For a base
-// projection W of shape [Out, In], PEFT stores a down-projection A of shape
-// [Rank, In] and an up-projection B of shape [Out, Rank]; the effective weight
-// delta is
-//
-//	ΔW = (alpha/Rank) · B · A          (shape [Out, In])
-//
-// applied to the layer as y = W·x + ΔW·x. Because Rank ≪ min(In,Out), the adapter
-// is a few MB next to a multi-GB base, and there are two honest ways to use it:
-//
-//   - MERGE: fold ΔW into the resident f32 weight once at load (MergeInto /
-//     Model.MergeLoRA). Decode is then the unmodified matRows over W' — exactly
-//     ZERO per-token overhead. This is the path the "within 5% overhead"
-//     acceptance criterion is met by (0% < 5%); the cost is a per-adapter merged
-//     copy of the weights, so it suits one pinned adapter.
-//   - DYNAMIC: keep the factors separate and add the small delta each decode step
-//     (Delta). No merged weight copy, so several adapters can be switched per
-//     request, at a bounded compute overhead of Rank·(In+Out)/(In·Out) MACs
-//     (OverheadFraction) — ~1.6% for a rank-16 adapter on a 2048×2048 projection.
-//
-// Multiple adapters that target the SAME weight COMPOSE additively
-// (ΔW_total = Σ ΔW_k), the standard multi-LoRA semantics, so a LoRASet supports
-// 2+ adapters simultaneously and can switch bundles on/off without reloading.
-//
-// The math here is the same matRows reduction the base forward uses, so a merged
-// forward and the dynamic Delta agree to f32 reassociation tolerance
-// (TestLoRAAdapterDeltaMatchesMerge), and a merged synthetic forward is proven to
-// differ from the base while an empty/nil set leaves it byte-identical
-// (TestMergeLoRA*). What remains for the full epic — wiring Delta into every
-// production forward path (q/k/v/o/gate/up/down across the f32/Q8/Q4_K/AWQ/GPTQ
-// and CUDA seams) and a measured end-to-end <5% wall-clock on a GPU node — is
-// tracked on #291; this file is the load/merge/apply/compose/switch core those
-// steps build on.
-
 import (
 	"encoding/binary"
 	"encoding/json"
@@ -47,11 +10,6 @@ import (
 	"strings"
 )
 
-// LoRAAdapter is one low-rank adapter for a single base weight of shape [Out, In].
-// A is the down-projection [Rank, In] (row-major), B the up-projection [Out, Rank]
-// (row-major) — the layout matRows expects, so applying either factor is a matRows
-// call. Adapter names the bundle it came from (for dynamic switching); Target names
-// the base weight it patches (e.g. "model.layers.0.self_attn.q_proj.weight").
 type LoRAAdapter struct {
 	Adapter string  // bundle name, e.g. "math-lora" — the unit of dynamic switching
 	Target  string  // base weight patched, e.g. "model.layers.0.self_attn.q_proj.weight"
@@ -66,9 +24,6 @@ type LoRAAdapter struct {
 // Scaling is the PEFT scaling factor alpha/Rank that ΔW is multiplied by.
 func (a *LoRAAdapter) Scaling() float32 { return float32(a.Alpha / float64(a.Rank)) }
 
-// validate checks the factor shapes are internally consistent before the adapter
-// is admitted to a set — a bad shape is named here, not as an out-of-range panic
-// deep in a matvec.
 func (a *LoRAAdapter) validate() error {
 	if a.Rank <= 0 || a.In <= 0 || a.Out <= 0 {
 		return fmt.Errorf("lora %q/%q: non-positive dim (rank=%d in=%d out=%d)", a.Adapter, a.Target, a.Rank, a.In, a.Out)
@@ -85,11 +40,6 @@ func (a *LoRAAdapter) validate() error {
 	return nil
 }
 
-// Delta returns the decode-time additive term ΔW·x = scaling·B·(A·x) for an input
-// activation x of length In. It computes the two small matvecs (A·x is [Rank],
-// B·that is [Out]) through matRows so the reduction matches the base path, and it
-// never materializes the dense [Out,In] ΔW — this is the "apply at decode time"
-// primitive. The returned slice is freshly allocated and owned by the caller.
 func (a *LoRAAdapter) Delta(x []float32) []float32 {
 	if len(x) != a.In {
 		panic(fmt.Sprintf("lora %q/%q: Delta input len %d != in %d", a.Adapter, a.Target, len(x), a.In))
@@ -103,11 +53,6 @@ func (a *LoRAAdapter) Delta(x []float32) []float32 {
 	return bax
 }
 
-// MergeInto folds this adapter's ΔW into a base weight w (row-major [Out, In]) in
-// place: w[o*In+i] += scaling · Σ_r B[o*Rank+r]·A[r*In+i]. After the merge the
-// decode path is the unmodified matRows over w, so the per-token overhead is
-// exactly zero. matRows over the merged weight equals matRows over the base plus
-// Delta(x) up to f32 summation order — the equivalence the tests pin.
 func (a *LoRAAdapter) MergeInto(w []float32) error {
 	if len(w) != a.Out*a.In {
 		return fmt.Errorf("lora %q/%q: base weight has %d values, want out*in=%d", a.Adapter, a.Target, len(w), a.Out*a.In)
@@ -130,22 +75,10 @@ func (a *LoRAAdapter) MergeInto(w []float32) error {
 	return nil
 }
 
-// OverheadFraction is the dynamic-apply compute overhead of this adapter relative
-// to the base matmul: the two factor matvecs add Rank·(In+Out) MACs on top of the
-// base In·Out, so the fraction is Rank·(In+Out)/(In·Out). It is the number a caller
-// (or the "within 5% overhead" gate) checks to decide dynamic-vs-merge; the merge
-// path is 0 by construction. Pure arithmetic, no allocation.
 func (a *LoRAAdapter) OverheadFraction() float64 {
 	return float64(a.Rank) * float64(a.In+a.Out) / (float64(a.In) * float64(a.Out))
 }
 
-// LoRASet is a switchable collection of loaded adapters keyed by the base weight
-// they patch. More than one adapter may target the same weight — they compose
-// additively — so the set is how "2+ adapters simultaneously" is expressed.
-// Adapters belong to a named bundle (LoRAAdapter.Adapter); a bundle can be toggled
-// with Activate/Deactivate for dynamic switching without reloading, and only
-// active bundles contribute to a Delta or a merge. The zero value is not usable;
-// build one with NewLoRASet.
 type LoRASet struct {
 	byTarget map[string][]*LoRAAdapter // base weight name -> adapters, in add order
 	active   map[string]bool           // bundle name -> on (absent/false => off)
@@ -156,9 +89,6 @@ func NewLoRASet() *LoRASet {
 	return &LoRASet{byTarget: map[string][]*LoRAAdapter{}, active: map[string]bool{}}
 }
 
-// Add validates an adapter and registers it, activating its bundle by default so a
-// freshly loaded adapter is live. Adding a second adapter to the same target stacks
-// it (composition); adding another adapter of an already-active bundle keeps it on.
 func (s *LoRASet) Add(a *LoRAAdapter) error {
 	if a == nil {
 		return fmt.Errorf("lora: nil adapter")
@@ -173,10 +103,6 @@ func (s *LoRASet) Add(a *LoRAAdapter) error {
 	return nil
 }
 
-// Activate / Deactivate toggle a bundle. Deactivating a bundle removes its
-// contribution from every Delta and merge without dropping the loaded factors, so
-// it can be switched back on. Toggling an unknown bundle is a no-op that records
-// the desired state (a later Add of that bundle honors it).
 func (s *LoRASet) Activate(bundle string)   { s.active[bundle] = true }
 func (s *LoRASet) Deactivate(bundle string) { s.active[bundle] = false }
 
@@ -210,8 +136,6 @@ func (s *LoRASet) activeFor(target string) []*LoRAAdapter {
 	return out
 }
 
-// Targets returns the base weight names that have at least one ACTIVE adapter,
-// sorted — the set of weights a merge or a dynamic apply must touch.
 func (s *LoRASet) Targets() []string {
 	var out []string
 	for target := range s.byTarget {
@@ -223,9 +147,6 @@ func (s *LoRASet) Targets() []string {
 	return out
 }
 
-// Delta returns the summed decode-time term Σ_k ΔW_k·x over every active adapter
-// patching target, or nil when none is active — so the no-adapter path costs one
-// map lookup and allocates nothing. This is the dynamic multi-adapter apply.
 func (s *LoRASet) Delta(target string, x []float32) []float32 {
 	active := s.activeFor(target)
 	if len(active) == 0 {
@@ -251,17 +172,6 @@ func (s *LoRASet) MergeInto(target string, w []float32) error {
 	return nil
 }
 
-// MergeLoRA folds a set's active adapters into this model's resident f32 weights
-// in place, so the unmodified forward/decode path then reflects the adapter at zero
-// per-token overhead. It reads each target's [Out,In] geometry from the manifest
-// and mutates the zero-copy f32 view, validating that every adapter's dims match
-// the base weight. A nil/empty set is a no-op, so the proven forward is
-// byte-identical unless an adapter is explicitly merged.
-//
-// It operates on the f32-resident weights (the path NewSynthetic, Load, and the
-// oracle use). A target that was quantized away from f32 residency (Q8/Q4_K/AWQ/…)
-// is reported, not silently skipped — merging into a quantized store is a later
-// step of #291.
 func (m *Model) MergeLoRA(set *LoRASet) error {
 	if set == nil {
 		return nil
@@ -288,22 +198,11 @@ func (m *Model) MergeLoRA(set *LoRASet) error {
 	return nil
 }
 
-// SetLoRA installs a set of adapters to apply dynamically at the named-projection
-// seam (residentMatRows), so decode reflects them with no merged weight copy and at
-// the bounded OverheadFraction cost. Passing nil (or ClearLoRA) restores the
-// unadapted, byte-identical path. The set is held by reference, so toggling a
-// bundle on it (Activate/Deactivate) switches adapters live between decode steps.
 func (m *Model) SetLoRA(set *LoRASet) { m.lora = set }
 
 // ClearLoRA removes any installed adapters, restoring the unadapted decode path.
 func (m *Model) ClearLoRA() { m.lora = nil }
 
-// loraApply adds the active LoRA delta for a named projection into y in place. It
-// is the decode-time seam residentMatRows calls: a guarded no-op when no set is
-// installed or no active adapter targets this projection, so the unadapted path
-// pays one nil check and nothing else.
-// The result reports selection of a non-nil delta, including an all-zero
-// delta. Callers that do not need this distinction may ignore it.
 func (m *Model) loraApply(name string, x, y []float32) bool {
 	if m.lora == nil {
 		return false
@@ -326,10 +225,6 @@ type LoRAConfig struct {
 	PeftType      string   `json:"peft_type"`
 }
 
-// LoadLoRAAdapter loads one PEFT adapter directory (adapter_config.json +
-// adapter_model.safetensors) into a fresh, active LoRASet. The bundle is named for
-// the directory. This is the "load single LoRA adapter" path; load more adapters
-// into the same set with AddLoRAAdapter to compose/switch them.
 func LoadLoRAAdapter(dir string) (*LoRASet, error) {
 	set := NewLoRASet()
 	if err := AddLoRAAdapter(set, dir); err != nil {
@@ -338,9 +233,6 @@ func LoadLoRAAdapter(dir string) (*LoRASet, error) {
 	return set, nil
 }
 
-// AddLoRAAdapter loads a PEFT adapter directory into an existing set as one named
-// bundle, so several adapters can be composed and switched. The bundle name is the
-// directory's base name.
 func AddLoRAAdapter(set *LoRASet, dir string) error {
 	var cfg LoRAConfig
 	if err := readJSON(filepath.Join(dir, "adapter_config.json"), &cfg); err != nil {
@@ -369,9 +261,6 @@ func AddLoRAAdapter(set *LoRASet, dir string) error {
 	return nil
 }
 
-// readLoRASafetensors decodes every f32/bf16/f16 tensor of an adapter safetensors
-// file into loader-neutral NamedTensorF32 payloads, reusing the model's safetensors
-// reader and decoder. Adapter files are small (a few MB), so a full decode is fine.
 func readLoRASafetensors(path string) ([]NamedTensorF32, error) {
 	sf, err := openSafetensorsFile(path)
 	if err != nil {
@@ -399,8 +288,6 @@ func readLoRASafetensors(path string) ([]NamedTensorF32, error) {
 	return out, nil
 }
 
-// f32sFromLE copies little-endian f32 bytes into a freshly owned []float32 (the
-// source may be a transient or mmap-backed buffer).
 func f32sFromLE(b []byte) []float32 {
 	n := len(b) / 4
 	out := make([]float32, n)
@@ -410,12 +297,6 @@ func f32sFromLE(b []byte) []float32 {
 	return out
 }
 
-// parseLoRATensors groups a bundle's lora_A/lora_B tensors by the base weight they
-// patch and pairs them into adapters. PEFT names a factor
-// "[base_model.model.]<base-weight-path>.lora_{A,B}.weight"; the target base weight
-// is that path with ".weight" re-appended. Rank/In/Out are read from the factor
-// shapes (A is [Rank,In], B is [Out,Rank]) and cross-checked, so a shape that does
-// not pair is named rather than silently dropped.
 func parseLoRATensors(bundle string, cfg LoRAConfig, tensors []NamedTensorF32) ([]*LoRAAdapter, error) {
 	type pair struct{ a, b *NamedTensorF32 }
 	pairs := map[string]*pair{}

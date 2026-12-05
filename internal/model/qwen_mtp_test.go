@@ -8,7 +8,6 @@ import (
 )
 
 func TestMTPDoubleShiftProtection(t *testing.T) {
-	// Case 1: Trunk weights without MTP keys
 	weightsWithoutMTP := map[string][]float32{
 		"model.norm.weight":                      {0.0, 0.0, 0.0},
 		"model.layers.0.input_layernorm.weight":  {0.1, -0.2, 0.05},
@@ -18,7 +17,6 @@ func TestMTPDoubleShiftProtection(t *testing.T) {
 
 	sanitized1 := SanitizeTrunkNorms(weightsWithoutMTP)
 
-	// Verify trunk norm weights shifted by +1.0 exactly once
 	norm1 := sanitized1["model.norm.weight"]
 	if len(norm1) != 3 || norm1[0] != 1.0 || norm1[1] != 1.0 || norm1[2] != 1.0 {
 		t.Fatalf("model.norm.weight without MTP = %v, want [1.0 1.0 1.0]", norm1)
@@ -36,7 +34,6 @@ func TestMTPDoubleShiftProtection(t *testing.T) {
 		t.Fatalf("embed_tokens unexpectedly modified: %v", embed1)
 	}
 
-	// Case 2: Trunk weights WITH MTP keys present
 	weightsWithMTP := map[string][]float32{
 		"model.norm.weight":                            {0.0, 0.0, 0.0},
 		"model.layers.0.input_layernorm.weight":        {0.1, -0.2, 0.05},
@@ -51,7 +48,6 @@ func TestMTPDoubleShiftProtection(t *testing.T) {
 
 	sanitized2 := SanitizeTrunkNorms(weightsWithMTP)
 
-	// Verify trunk norms are shifted by +1.0 EXACTLY ONCE (not +2.0 from double-shifting)
 	norm2 := sanitized2["model.norm.weight"]
 	if len(norm2) != 3 || norm2[0] != 1.0 || norm2[1] != 1.0 || norm2[2] != 1.0 {
 		t.Fatalf("model.norm.weight with MTP = %v, want [1.0 1.0 1.0] (double-shifted if 2.0)", norm2)
@@ -61,15 +57,12 @@ func TestMTPDoubleShiftProtection(t *testing.T) {
 		t.Fatalf("input_layernorm with MTP = %v, want [1.1 0.8 ...]", inputLN2)
 	}
 
-	// Verify MTP keys were stripped from the sanitized trunk weights
 	for k := range sanitized2 {
 		if strings.HasPrefix(k, "mtp.") {
 			t.Fatalf("sanitized trunk weights still contain MTP key: %s", k)
 		}
 	}
 
-	// Case 3: Double-shift defense / Idempotency
-	// Running SanitizeTrunkNorms again on already-sanitized weights must NOT re-apply the shift
 	sanitized3 := SanitizeTrunkNorms(sanitized2)
 	norm3 := sanitized3["model.norm.weight"]
 	if norm3[0] != 1.0 || norm3[1] != 1.0 || norm3[2] != 1.0 {
@@ -113,26 +106,21 @@ func TestMTPHeadIsolationAndInjection(t *testing.T) {
 		}
 	}
 
-	// Sanitize trunk norms
 	sanitizedTrunk := SanitizeTrunkNorms(trunk)
 	if sanitizedTrunk["model.norm.weight"][0] != 1.0 {
 		t.Fatalf("sanitized trunk norm = %v, want 1.0", sanitizedTrunk["model.norm.weight"])
 	}
 
-	// Inject MTP head into sanitized trunk
 	merged := InjectMTPHead(sanitizedTrunk, head)
 	if len(merged) != len(weights) {
 		t.Fatalf("merged weights len = %d, want %d", len(merged), len(weights))
 	}
-	// Verify trunk norm remains 1.0
 	if merged["model.norm.weight"][0] != 1.0 {
 		t.Fatalf("injected merged model.norm.weight = %v, want 1.0", merged["model.norm.weight"])
 	}
-	// Verify MTP norm was not shifted (remains 1.0)
 	if merged["mtp.norm.weight"][0] != 1.0 {
 		t.Fatalf("injected merged mtp.norm.weight = %v, want 1.0", merged["mtp.norm.weight"])
 	}
-	// Verify MTP FC preserved
 	if merged["mtp.fc.weight"][0] != 0.1 {
 		t.Fatalf("injected merged mtp.fc.weight = %v, want 0.1", merged["mtp.fc.weight"])
 	}
@@ -141,13 +129,9 @@ func TestMTPHeadIsolationAndInjection(t *testing.T) {
 func TestMTPRejectionSamplingGreedy(t *testing.T) {
 	sampler := NewRejectionSampler(nil)
 
-	// Vocab size = 4
-	// Greedy Accept Case: Target and Draft both peak at token 2
 	pTargetAccept := []float32{0.05, 0.05, 0.85, 0.05}
 	pDraftAccept := []float32{0.1, 0.1, 0.7, 0.1}
 
-	// For token 2: P_target(2)/P_draft(2) = 0.85/0.70 > 1.0 => alpha = 1.0
-	// Any random value in [0, 1) must result in acceptance!
 	for _, r := range []float32{0.0, 0.25, 0.5, 0.75, 0.99} {
 		res := sampler.VerifyToken(2, pTargetAccept, pDraftAccept, r)
 		if !res.Accepted {
@@ -158,17 +142,13 @@ func TestMTPRejectionSamplingGreedy(t *testing.T) {
 		}
 	}
 
-	// Greedy Reject Case: Draft proposed token 1, but Target peaks at token 3
 	pTargetReject := []float32{0.0, 0.0, 0.0, 1.0} // token 3 is target argmax
 	pDraftReject := []float32{0.0, 1.0, 0.0, 0.0}  // token 1 is draft argmax
 
-	// For token 1: P_target(1)/P_draft(1) = 0.0/1.0 = 0.0 => alpha = 0.0
-	// Any random value r > 0 must result in rejection
 	resReject := sampler.VerifyToken(1, pTargetReject, pDraftReject, 0.01)
 	if resReject.Accepted {
 		t.Fatalf("greedy reject: token 1 unexpectedly accepted")
 	}
-	// On rejection, residual distribution must place all mass on target argmax (token 3)
 	if resReject.ReplacementToken != 3 {
 		t.Fatalf("replacement token = %d, want 3 (target argmax)", resReject.ReplacementToken)
 	}
@@ -235,7 +215,6 @@ func TestMTPResidualDistributionSumToOne(t *testing.T) {
 func TestMTPSampleAcceptance(t *testing.T) {
 	sampler := NewRejectionSampler(nil)
 
-	// pTarget(0) = 0.4, pDraft(0) = 0.8 => alpha = 0.4 / 0.8 = 0.5
 	pTarget := []float32{0.4, 0.6}
 	pDraft := []float32{0.8, 0.2}
 
@@ -244,20 +223,16 @@ func TestMTPSampleAcceptance(t *testing.T) {
 		t.Fatalf("alpha = %g, want 0.5", alpha)
 	}
 
-	// Exact check: r <= alpha (0.5) must accept
 	res1 := sampler.VerifyToken(0, pTarget, pDraft, 0.49)
 	if !res1.Accepted {
 		t.Fatalf("expected accept for r=0.49 <= 0.5, got reject")
 	}
 
-	// Exact check: r > alpha (0.5) must reject
 	res2 := sampler.VerifyToken(0, pTarget, pDraft, 0.51)
 	if res2.Accepted {
 		t.Fatalf("expected reject for r=0.51 > 0.5, got accept")
 	}
 
-	// When pTarget >= pDraft, alpha must be 1.0
-	// pTarget(1) = 0.6, pDraft(1) = 0.2 => alpha = min(1, 0.6/0.2 = 3.0) = 1.0
 	alpha1 := sampler.AcceptanceProbability(pTarget[1], pDraft[1])
 	if alpha1 != 1.0 {
 		t.Fatalf("alpha1 = %g, want 1.0", alpha1)
@@ -271,7 +246,6 @@ func TestMTPSampleAcceptance(t *testing.T) {
 func TestMTPDistributionConsistency(t *testing.T) {
 	sampler := NewRejectionSampler(nil)
 
-	// Analytical verification: P_effective(x) == P_target(x) for all x
 	sizes := []int{4, 8, 32, 128}
 	for _, size := range sizes {
 		pTarget := makeRandomDist(size, int64(size*7))
@@ -282,7 +256,6 @@ func TestMTPDistributionConsistency(t *testing.T) {
 		}
 	}
 
-	// Empirical Monte Carlo verification
 	vocab := 4
 	pTarget := []float32{0.4, 0.3, 0.2, 0.1}
 	pDraft := []float32{0.1, 0.5, 0.2, 0.2}
@@ -294,7 +267,6 @@ func TestMTPDistributionConsistency(t *testing.T) {
 	const trials = 40000
 
 	for i := 0; i < trials; i++ {
-		// Draft model samples a token from pDraft
 		draftTok := mcSampler.Sample(pDraft)
 		res := mcSampler.VerifyToken(draftTok, pTarget, pDraft, -1)
 		if res.Accepted {
@@ -304,7 +276,6 @@ func TestMTPDistributionConsistency(t *testing.T) {
 		}
 	}
 
-	// Verify empirical frequency matches target distribution within 3 sigma (~0.01)
 	for v := 0; v < vocab; v++ {
 		empFreq := float64(counts[v]) / float64(trials)
 		wantProb := float64(pTarget[v])
@@ -321,7 +292,6 @@ func TestMTPAcceptanceRateTracking(t *testing.T) {
 	pTarget := []float32{0.5, 0.5}
 	pDraft := []float32{0.5, 0.5}
 
-	// 3 accepts, 1 reject
 	sampler.VerifyToken(0, pTarget, pDraft, 0.1)                          // accept
 	sampler.VerifyToken(0, pTarget, pDraft, 0.2)                          // accept
 	sampler.VerifyToken(0, pTarget, pDraft, 0.3)                          // accept
@@ -341,7 +311,6 @@ func TestMTPAcceptanceRateTracking(t *testing.T) {
 		t.Fatalf("acceptance rate = %g, want 0.75", rate)
 	}
 
-	// Test Reset
 	sampler.Reset()
 	if sampler.AcceptanceRate() != 0.0 {
 		t.Fatalf("rate after reset = %g, want 0.0", sampler.AcceptanceRate())
@@ -351,7 +320,6 @@ func TestMTPAcceptanceRateTracking(t *testing.T) {
 func TestMTPDraftSequence(t *testing.T) {
 	sampler := NewRejectionSampler(nil)
 
-	// Draft 3 tokens: [1, 2, 3]
 	draftTokens := []int{1, 2, 3}
 	pTargets := [][]float32{
 		{0.1, 0.9, 0.0, 0.0}, // pos 0: token 1 has alpha 1.0
@@ -365,7 +333,6 @@ func TestMTPDraftSequence(t *testing.T) {
 		{0.0, 0.0, 0.9, 0.1},
 	}
 
-	// Case 1: All accepted
 	res := sampler.VerifyDraftSequence(draftTokens, pTargets, pDrafts, []float32{0.1, 0.1, 0.1})
 	if res.AcceptedCount != 3 {
 		t.Fatalf("accepted count = %d, want 3", res.AcceptedCount)
@@ -377,7 +344,6 @@ func TestMTPDraftSequence(t *testing.T) {
 		t.Fatalf("accepted tokens = %v, want [1 2 3]", res.AcceptedTokens)
 	}
 
-	// Case 2: Rejected at position 1
 	pTargetsFail := [][]float32{
 		{0.1, 0.9, 0.0, 0.0}, // pos 0: token 1 accepted
 		{1.0, 0.0, 0.0, 0.0}, // pos 1: token 2 has pTarget=0.0 => alpha=0.0; target is token 0

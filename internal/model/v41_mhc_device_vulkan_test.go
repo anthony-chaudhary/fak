@@ -1,9 +1,5 @@
 //go:build vulkan && (windows || linux) && cgo
 
-// Run from the repository root with the coupled shader bundle:
-// FAK_VULKAN_SPIRV="$PWD/internal/compute/spirv" FAK_VULKAN_REQUIRE_DEVICE=1 go test -tags vulkan ./internal/model -run '^TestV41MHCDeviceVulkan$' -count=1 -timeout=10m
-// The synthetic payload witnesses the session seam on a physical GPU, not a checkpoint.
-
 package model
 
 import (
@@ -87,14 +83,11 @@ func TestV41MHCDeviceVulkan(t *testing.T) {
 				worst = max(worst, ulps)
 			}
 		}
-		// Bound and basis: compute.v41MHCSplitULPBound (TestVulkanV41MHC).
 		if worst > 32 {
 			t.Fatalf("split coefficients differ by %d ulps (> 32)", worst)
 		}
 		t.Logf("split max ulp=%d", worst)
 
-		// Pre and post consume the host coefficients so their bit witness is
-		// independent of the split tolerance.
 		wantPre, err := v41MHCPreBF16(0, streams, wantMix.pre)
 		if err != nil {
 			t.Fatal(err)
@@ -130,7 +123,6 @@ func TestV41MHCDeviceVulkan(t *testing.T) {
 		if s.v41State().mhcDevice == nil {
 			t.Fatal("device session did not bind the mHC seam")
 		}
-		// Same backend and every other seam; only the mHC ops stay on the host.
 		control.v41State().mhcDevice = nil
 		ids := []int{1, 2}
 		got, want := s.Prefill(ids), control.Prefill(ids)
@@ -138,10 +130,6 @@ func TestV41MHCDeviceVulkan(t *testing.T) {
 		gotStep, wantStep := s.Step(3), control.Step(3)
 		stepDiff := v41MHCVulkanMaxDiff(t, gotStep, wantStep)
 		t.Logf("device-vs-host mHC logits max diff: prefill=%g step=%g", diff, stepDiff)
-		// Bit-exact pre/post leave only the split's few-ulp coefficients, which
-		// reach the logits through BF16 stream publications (TICKET-02d class).
-		// Measured 0 on RX 7600 (2026-10-10); the bound is the session parity
-		// tolerance the other V4.1 seams use.
 		if diff > 1e-4 || stepDiff > 1e-4 {
 			t.Fatalf("mHC seam moved logits by prefill=%g step=%g (> 1e-4)", diff, stepDiff)
 		}

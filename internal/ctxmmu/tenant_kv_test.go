@@ -27,7 +27,6 @@ func TestTenantKVIdentityDerivation(t *testing.T) {
 		t.Fatalf("identical tokens across tenants produced colliding keys: %q vs %q", keyA, keyB)
 	}
 
-	// Length-prefix framing prevents boundary-shift collisions.
 	rawPrefix := []byte("system: shared instructions")
 	bKeyA, err := DeriveTenantPrefixBytesIdentity("tenant-alpha", rawPrefix)
 	if err != nil {
@@ -77,7 +76,6 @@ func TestTenantKVCrossTenantIsolationRefusesIdenticalPrefix(t *testing.T) {
 		t.Fatalf("unexpected charge receipt for tenant-a: %+v", recA)
 	}
 
-	// Same tenant reuses exact, longest-prefix, trimmable, and ID lookups.
 	gotA, hitRec, ok := cache.GetForTenant("tenant-a", sharedTokens)
 	if !ok || gotA != entryA || hitRec.Outcome != KVOutcomeReused || hitRec.ReusedBytes != 24 {
 		t.Fatalf("same-tenant exact reuse failed: entry=%v ok=%v rec=%+v", gotA, ok, hitRec)
@@ -91,7 +89,6 @@ func TestTenantKVCrossTenantIsolationRefusesIdenticalPrefix(t *testing.T) {
 		t.Fatalf("same-tenant trimmable reuse failed: matched=%d trim=%d ok=%v rec=%+v", trimMatched, trimLen, ok, trimRec)
 	}
 
-	// Different tenant with identical tokens is strictly refused on every lookup path.
 	if gotB, refRec, ok := cache.GetForTenant("tenant-b", sharedTokens); ok || gotB != nil || refRec.Outcome != KVOutcomeRefusedCrossTenant {
 		t.Fatalf("cross-tenant GetForTenant = (%v, %+v, %v), want refused_cross_tenant", gotB, refRec, ok)
 	}
@@ -108,7 +105,6 @@ func TestTenantKVCrossTenantIsolationRefusesIdenticalPrefix(t *testing.T) {
 		t.Fatalf("cross-tenant PutWithIDForTenant err = %v, want ErrCrossTenantReuseRefused", err)
 	}
 
-	// Unscoped callers cannot read or delete tenant-scoped entries either.
 	if _, ok := cache.Get(sharedTokens); ok {
 		t.Fatal("unscoped Get matched tenant-scoped tokens")
 	}
@@ -119,7 +115,6 @@ func TestTenantKVCrossTenantIsolationRefusesIdenticalPrefix(t *testing.T) {
 		t.Fatal("unscoped DeleteByID deleted tenant-scoped entry")
 	}
 
-	// Identical raw prefix bytes admitted by two tenants never reuse across tenants.
 	bEntryA, bRecA, err := cache.AdmitTenantPrefixBytes("tenant-a", RoleSystem, sharedBytes)
 	if err != nil {
 		t.Fatalf("AdmitTenantPrefixBytes(tenant-a): %v", err)
@@ -166,12 +161,10 @@ func TestTenantKVByteQuotasEvictionAndRefusal(t *testing.T) {
 			t.Fatalf("SetTenantQuotaBytes: %v", err)
 		}
 
-		// Seed tenant-b with 48 bytes; tenant-a churn must never evict tenant-b.
 		if _, _, err := cache.PutForTenant("tenant-b", RoleUser, seq(12), nil); err != nil {
 			t.Fatalf("seed tenant-b: %v", err)
 		}
 
-		// Tenant-a inserts three 16-byte (4-token) entries under a 32-byte quota -> 1 quota eviction.
 		if _, _, err := cache.PutForTenant("tenant-a", RoleAssistant, []int{1, 2, 3, 4}, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -188,7 +181,6 @@ func TestTenantKVByteQuotasEvictionAndRefusal(t *testing.T) {
 		if got := cache.TenantBytes("tenant-b"); got != 48 {
 			t.Fatalf("tenant-b bytes = %d, want 48 (must remain untouched)", got)
 		}
-		// Assistant tier was evicted first within tenant-a.
 		if _, _, ok := cache.GetForTenant("tenant-a", []int{1, 2, 3, 4}); ok {
 			t.Fatal("expected assistant entry in tenant-a to be evicted under quota")
 		}
@@ -196,7 +188,6 @@ func TestTenantKVByteQuotasEvictionAndRefusal(t *testing.T) {
 			t.Fatal("expected system entry in tenant-a to remain resident")
 		}
 
-		// Single entry exceeding tenant-a's entire 32-byte quota is refused without disturbing residents.
 		if _, rec, err := cache.PutForTenant("tenant-a", RoleUser, seq(10), nil); !errors.Is(err, ErrTenantQuotaExceeded) || rec.Outcome != KVOutcomeRefusedQuota {
 			t.Fatalf("oversized entry = (%+v, %v), want ErrTenantQuotaExceeded + refused_quota", rec, err)
 		}
@@ -254,26 +245,22 @@ func TestTenantKVNeutralReceiptsScrubSecretsAndExportMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1) Cold admit on tenant A (4 tokens = 16 bytes charged).
 	if _, rec, err := cache.AdmitTenantKV(secretTenantA, RoleSystem, []int{10, 20, 30, 40}, nil); err != nil {
 		t.Fatal(err)
 	} else if rec.Outcome != KVOutcomeCharged || rec.ChargedBytes != 16 || rec.ReusedBytes != 0 {
 		t.Fatalf("step 1 receipt = %+v", rec)
 	}
 
-	// 2) Partial prefix reuse on tenant A (extends 4 -> 7 tokens: 16B reused, 12B suffix charged).
 	if _, rec, err := cache.AdmitTenantKV(secretTenantA, RoleUser, []int{10, 20, 30, 40, 50, 60, 70}, nil); err != nil {
 		t.Fatal(err)
 	} else if rec.Outcome != KVOutcomeCharged || rec.ReusedBytes != 16 || rec.ChargedBytes != 12 || rec.ReusedTokens != 4 || rec.ChargedTokens != 3 {
 		t.Fatalf("step 2 partial-reuse receipt = %+v", rec)
 	}
 
-	// 3) Cross-tenant lookup by tenant B on tenant A's prefix -> refused_cross_tenant.
 	if _, rec, ok := cache.GetForTenant(secretTenantB, []int{10, 20, 30, 40}); ok || rec.Outcome != KVOutcomeRefusedCrossTenant {
 		t.Fatalf("step 3 expected cross-tenant refusal, got ok=%v rec=%+v", ok, rec)
 	}
 
-	// 4) Quota refusal on tenant B (10 tokens = 40B > 32B quota).
 	if _, rec, err := cache.AdmitTenantKV(secretTenantB, RoleUser, seq(10), nil); !errors.Is(err, ErrTenantQuotaExceeded) || rec.Outcome != KVOutcomeRefusedQuota {
 		t.Fatalf("step 4 expected quota refusal, got err=%v rec=%+v", err, rec)
 	}

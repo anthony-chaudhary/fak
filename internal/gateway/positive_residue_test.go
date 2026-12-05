@@ -91,8 +91,6 @@ func TestPositiveResidualSubstitutionRestore(t *testing.T) {
 		return req
 	}
 
-	// The production gateway gate is explicit and default-off: even when compaction fires,
-	// disabled mode neither substitutes the negated span nor creates a residual restore entry.
 	off := anthropicPassthroughServer(700)
 	off.compactAnchorHead = true
 	reqOff := decode()

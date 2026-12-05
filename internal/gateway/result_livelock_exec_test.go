@@ -27,7 +27,6 @@ func TestResultLivelockObservesExecPollingAndResetsOnProgress(t *testing.T) {
 		t.Fatalf("progress did not reset polling run: %+v", again[0])
 	}
 
-	// Verify todowrite low-info receipt livelock detection
 	for i := 0; i < 9; i++ {
 		got = mk("todowrite", string(guardrsi.ArgsDigest("Plan updated")))
 		s.annotateResultLivelock("todowrite-poll", got)

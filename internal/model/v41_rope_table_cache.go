@@ -5,10 +5,6 @@ import (
 	"math"
 )
 
-// v41RoPETableCache owns at most two exact table extents through Session.halW.
-// The caller chooses one or two stable, operation-specific keys. A replacement
-// stays caller-owned until validation and retirement of the prior slot finish.
-// Unknown native completion is quarantined by Backend.Free, never recycled here.
 type v41RoPETableCache struct {
 	owner   *Session
 	backend compute.Backend
@@ -61,9 +57,6 @@ func (c *v41RoPETableCache) lookup(table []float32, dim int) compute.Tensor {
 	return compute.Tensor{}
 }
 
-// install transfers only a validated fresh table; the caller retains its cleanup
-// owner until this returns. Detach the old slot before Free so a panic cannot
-// cause either old storage to be retried or fresh storage to lose its owner.
 func (c *v41RoPETableCache) install(t compute.Tensor, values []float32) {
 	if c.owner.halW == nil {
 		c.owner.halW = make(map[string]compute.Tensor)
@@ -81,11 +74,6 @@ func (c *v41RoPETableCache) install(t compute.Tensor, values []float32) {
 // The fixed inventory covers both consumers, including callback rebinding.
 var v41RoPETableKeys = [...]string{"v41-indexer-query-rope-table:0", "v41-compressed-publication-rope-table:0", "v41-compressed-publication-rope-table:1"}
 
-// retireV41RoPETables follows the completion-aware routed-output release
-// protocol: detach every owner first, schedule every attempt before invoking
-// Free, and preserve the first cleanup panic including legacy panic(nil).
-// Free returning is not a claim of physical retirement: native deferred release
-// and uncertain-submission quarantine remain backend-owned.
 func (s *Session) retireV41RoPETables() (failure backendCleanupPanic) {
 	var owned [len(v41RoPETableKeys)]compute.Tensor
 	n := 0
@@ -103,8 +91,6 @@ func (s *Session) retireV41RoPETables() (failure backendCleanupPanic) {
 		}
 	}()
 	func() {
-		// Reverse registration preserves inventory order; Goexit still runs all
-		// pending defers and never returns an apparent successful outcome.
 		for i := n - 1; i >= 0; i-- {
 			defer func(t compute.Tensor) {
 				returned := false

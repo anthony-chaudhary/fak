@@ -74,14 +74,6 @@ func evaluateDedupWitnessProgram(program GraphInlineProgram) ([]float32, error) 
 }
 
 func TestDeduplicateGraphFunctionsWitness(t *testing.T) {
-	// First witness requirements (#9973):
-	// 1. Two equivalent leaves (e.g. leaf_a, leaf_b)
-	// 2. Two callers that become equivalent ONLY after leaf dedup (caller_a, caller_b)
-	// 3. One constant-order negative control (neg_ctrl_1 vs neg_ctrl_2)
-	// 4. Deterministic representative selection (lexicographically smallest)
-	// 5. Cascading call rewrites
-	// 6. Exact outputs matching reference evaluator
-	// 7. No merge of the negative control
 
 	program := GraphInlineProgram{
 		Entry: "main",
@@ -99,7 +91,6 @@ func TestDeduplicateGraphFunctionsWitness(t *testing.T) {
 					{Call: "neg_ctrl_2", Results: []string{"n2"}},
 				},
 			},
-			// Caller A calls leaf_a
 			{
 				Name:         "caller_a",
 				Arguments:    []string{"x", "y"},
@@ -111,7 +102,6 @@ func TestDeduplicateGraphFunctionsWitness(t *testing.T) {
 					{Call: "leaf_a", Arguments: []string{"xp1", "y"}, Results: []string{"ret_a"}},
 				},
 			},
-			// Caller B calls leaf_b (different callee initially, so not equivalent until leaf dedup!)
 			{
 				Name:         "caller_b",
 				Arguments:    []string{"u", "v"},
@@ -123,7 +113,6 @@ func TestDeduplicateGraphFunctionsWitness(t *testing.T) {
 					{Call: "leaf_b", Arguments: []string{"up1", "v"}, Results: []string{"ret_b"}},
 				},
 			},
-			// Equivalent leaf A: takes (p, q), returns p + q
 			{
 				Name:         "leaf_a",
 				Arguments:    []string{"p", "q"},
@@ -133,7 +122,6 @@ func TestDeduplicateGraphFunctionsWitness(t *testing.T) {
 					{Operation: "add", Arguments: []string{"p", "q"}, Results: []string{"sum_a"}},
 				},
 			},
-			// Equivalent leaf B: takes (m, n), returns m + n
 			{
 				Name:         "leaf_b",
 				Arguments:    []string{"m", "n"},
@@ -143,7 +131,6 @@ func TestDeduplicateGraphFunctionsWitness(t *testing.T) {
 					{Operation: "add", Arguments: []string{"m", "n"}, Results: []string{"sum_b"}},
 				},
 			},
-			// Negative control 1: const 10, then const 20, then sub (10 - 20 = -10)
 			{
 				Name:         "neg_ctrl_1",
 				Results:      []string{"nc1"},
@@ -154,7 +141,6 @@ func TestDeduplicateGraphFunctionsWitness(t *testing.T) {
 					{Operation: "sub", Arguments: []string{"c_ten", "c_twenty"}, Results: []string{"nc1_res"}},
 				},
 			},
-			// Negative control 2 (reversed constant order): const 20, then const 10, then sub (20 - 10 = +10)
 			{
 				Name:         "neg_ctrl_2",
 				Results:      []string{"nc2"},
@@ -183,12 +169,10 @@ func TestDeduplicateGraphFunctionsWitness(t *testing.T) {
 		t.Fatalf("evaluate after dedup: %v", err)
 	}
 
-	// 6. Assert exact outputs match
 	if !reflect.DeepEqual(gotOutput, wantOutput) {
 		t.Fatalf("program output changed after dedup: got=%v, want=%v", gotOutput, wantOutput)
 	}
 
-	// 1 & 4. Verify deterministic leaf dedup: leaf_a selected as representative, leaf_b merged
 	var hasLeafA, hasLeafB bool
 	var hasCallerA, hasCallerB bool
 	var hasNeg1, hasNeg2 bool
@@ -214,17 +198,14 @@ func TestDeduplicateGraphFunctionsWitness(t *testing.T) {
 		t.Fatalf("expected leaf_a retained and leaf_b merged, got leaf_a=%t, leaf_b=%t", hasLeafA, hasLeafB)
 	}
 
-	// 2 & 5. Verify cascading caller dedup: caller_b merged into caller_a
 	if !hasCallerA || hasCallerB {
 		t.Fatalf("expected caller_a retained and caller_b merged, got caller_a=%t, caller_b=%t", hasCallerA, hasCallerB)
 	}
 
-	// 7. Verify negative controls NOT merged
 	if !hasNeg1 || !hasNeg2 {
 		t.Fatalf("negative control was wrongly merged: neg1=%t, neg2=%t", hasNeg1, hasNeg2)
 	}
 
-	// 5. Verify cascading call rewrites in main
 	var mainFn GraphInlineFunction
 	for _, fn := range dedupProgram.Functions {
 		if fn.Name == "main" {
@@ -241,7 +222,6 @@ func TestDeduplicateGraphFunctionsWitness(t *testing.T) {
 		}
 	}
 
-	// Verify caller_a calls leaf_a
 	for _, fn := range dedupProgram.Functions {
 		if fn.Name == "caller_a" {
 			for _, inst := range fn.Instructions {

@@ -10,10 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Guard on real hardware: FAK_V41_DEVICE_SPARSE_ATTN=1 binds the exact CUDA
-// sink through the session, the call dispatches the device kernel (witnessed
-// by its dispatch counter), and the result matches the host contraction. With
-// the flag off nothing binds. A skip (no reachable GPU) is not a pass.
 // fak-test:runtime fast est=1s lane=default
 func TestV41DeviceSparseAttentionCUDASessionUsesDevice(t *testing.T) {
 	be, ok := compute.Lookup("cuda")

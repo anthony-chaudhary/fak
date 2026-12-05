@@ -15,8 +15,6 @@ type MultiTierBlockState struct {
 	ExternalLastAccess time.Time `json:"external_last_access"`
 }
 
-// MultiTierRecencyManager ensures device-tier hits refresh external-tier (host/disk) LRU recency,
-// preventing cold evictions of hot prefixes when external tiers face memory pressure.
 type MultiTierRecencyManager struct {
 	mu            sync.Mutex
 	blocks        map[string]*MultiTierBlockState
@@ -78,8 +76,6 @@ func (m *MultiTierRecencyManager) RecordDeviceHit(id string, now time.Time) erro
 	return nil
 }
 
-// ReclaimExternalUnderPressure reclaims oldest external-tier blocks until remaining count <= targetCapacity.
-// Returns the list of reclaimed block IDs.
 func (m *MultiTierRecencyManager) ReclaimExternalUnderPressure(targetCapacity int) []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()

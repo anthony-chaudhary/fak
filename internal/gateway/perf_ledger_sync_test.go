@@ -18,8 +18,6 @@ var syncTestDevice struct {
 	w  compute.DeviceWork
 }
 
-// syncPlanner stands in for a profile-off decode loop on a backend that
-// counts host syncs: 4 steps, 2ms device idle, 8 status flushes and 4 readbacks.
 type syncPlanner struct{}
 
 func (syncPlanner) Model() string { return "sync-model" }

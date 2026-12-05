@@ -25,8 +25,6 @@ func TestV41AuthenticatedArtifactTraceSeparation(t *testing.T) {
 		t.Fatal("fixture claims checkpoint membership")
 	}
 	id := AuthenticatedArtifactIdentity{ManifestSHA256: strings.Repeat("a", 64), ShardSetSHA256: strings.Repeat("b", 64)}
-	// Internal fixture injection stands in for the separately tested loader.
-	// No published checkpoint membership or serving qualification is asserted.
 	m.authenticatedArtifact = &id
 	old := capture()
 	changed := id
@@ -42,7 +40,6 @@ func TestV41AuthenticatedArtifactTraceSeparation(t *testing.T) {
 			t.Fatalf("cross-artifact verdict: %+v", got)
 		}
 	}
-	// A new local path does not change authenticated byte identity.
 	changed.ManifestSHA256 = strings.Repeat("e", 64)
 	relocated := capture()
 	if got := computetrace.CompareActivationTraces(newer, relocated, computetrace.ActivationTolerance{}); got.Verdict != computetrace.TraceEqual {

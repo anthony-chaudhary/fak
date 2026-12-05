@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// approxEqual reports whether a and b agree within a float32-friendly tolerance.
 func approxEqual(a, b float32, tol float32) bool {
 	return float32(math.Abs(float64(a-b))) <= tol
 }
@@ -23,8 +22,6 @@ func rowsApproxEqual(a, b []float32, tol float32) bool {
 	return true
 }
 
-// TestHadamardRoundTripIdentity checks the involution: rotate then un-rotate restores
-// the original row for every supported power-of-two length.
 func TestHadamardRoundTripIdentity(t *testing.T) {
 	const tol = 1e-4
 	rows := [][]float32{
@@ -48,7 +45,6 @@ func TestHadamardRoundTripIdentity(t *testing.T) {
 	}
 }
 
-// TestHadamardKnownH2 pins the normalized H_2 result against a hand-computed value.
 func TestHadamardKnownH2(t *testing.T) {
 	const tol = 1e-6
 	inv := float32(1.0 / math.Sqrt(2))
@@ -71,8 +67,6 @@ func TestHadamardKnownH2(t *testing.T) {
 	}
 }
 
-// TestHadamardKnownH4 pins the normalized H_4 result: a unit spike at index 0 becomes an
-// even 0.5 across all four dimensions, and the constant row collapses to the first bin.
 func TestHadamardKnownH4(t *testing.T) {
 	const tol = 1e-6
 	cases := []struct {
@@ -81,7 +75,6 @@ func TestHadamardKnownH4(t *testing.T) {
 	}{
 		{[]float32{1, 0, 0, 0}, []float32{0.5, 0.5, 0.5, 0.5}},
 		{[]float32{1, 1, 1, 1}, []float32{2, 0, 0, 0}},
-		// Row [1,2,3,4]: unnormalized WHT = [10,-2,-4,0], /sqrt(4)=2 -> [5,-1,-2,0].
 		{[]float32{1, 2, 3, 4}, []float32{5, -1, -2, 0}},
 	}
 	for _, c := range cases {
@@ -95,7 +88,6 @@ func TestHadamardKnownH4(t *testing.T) {
 	}
 }
 
-// TestHadamardLinearity checks H(a*x + b*y) == a*H(x) + b*H(y).
 func TestHadamardLinearity(t *testing.T) {
 	const tol = 1e-4
 	x := []float32{2, -1, 0.5, 3, -4, 1, 0, 6}
@@ -127,9 +119,6 @@ func TestHadamardLinearity(t *testing.T) {
 	}
 }
 
-// TestHadamardSpreadsOutlier checks the core purpose: a single large outlier is spread
-// across dimensions after the forward rotation, so the peak magnitude and the
-// concentration ratio both drop sharply.
 func TestHadamardSpreadsOutlier(t *testing.T) {
 	row := []float32{8, 0, 0, 0, 0, 0, 0, 0}
 	beforePeak := MaxAbs(row)
@@ -147,7 +136,6 @@ func TestHadamardSpreadsOutlier(t *testing.T) {
 	if !(afterRatio < beforeRatio) {
 		t.Fatalf("expected outlier ratio to drop: before=%v after=%v", beforeRatio, afterRatio)
 	}
-	// The spike 8 at one of 8 bins becomes 8/sqrt(8)=2.828... in every bin; ratio -> 1.
 	wantPeak := float32(8.0 / math.Sqrt(8))
 	if !approxEqual(afterPeak, wantPeak, 1e-4) {
 		t.Fatalf("spread peak: got %v want %v", afterPeak, wantPeak)
@@ -157,8 +145,6 @@ func TestHadamardSpreadsOutlier(t *testing.T) {
 	}
 }
 
-// TestHadamardRejectsNonPowerOfTwo checks that non-power-of-two lengths return the typed
-// ErrNotPowerOfTwo and leave the row untouched.
 func TestHadamardRejectsNonPowerOfTwo(t *testing.T) {
 	for _, n := range []int{0, 3, 5, 6, 7, 9, 12} {
 		row := make([]float32, n)

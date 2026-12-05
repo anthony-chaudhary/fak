@@ -9,9 +9,6 @@ import (
 )
 
 func TestV4ExpertQuantPinnedContractDecodesOCPMXFP4(t *testing.T) {
-	// Each repeated byte puts the same E2M1 code in both nibble positions.
-	// The first 16 packed bytes therefore cover all 16 positive/negative codes;
-	// the second 16 prove the next scale group is selected exactly at K=32.
 	packedCodes := []byte{0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff}
 	weights := make([]byte, 3072*3584)
 	for row := 0; row < 3072; row++ {
@@ -50,7 +47,6 @@ func TestV4ExpertQuantPinnedContractDecodesOCPMXFP4(t *testing.T) {
 			}
 		}
 	}
-	// E8M0 byte zero is the OCP minimum 2^-127, not zero.
 	index := 64
 	if gotBits, wantBits := binary.LittleEndian.Uint32(got[index*4:]), math.Float32bits(float32(math.Ldexp(.5, -127))); gotBits != wantBits {
 		t.Fatalf("E8M0 byte zero decode bits=%08x, want %08x", gotBits, wantBits)

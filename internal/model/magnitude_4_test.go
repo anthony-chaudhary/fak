@@ -8,7 +8,6 @@ import (
 func TestMagnitude4PairedSignWinsAndEarlyStop(t *testing.T) {
 	cfg := DefaultPairedSignConfig()
 
-	// 8 consecutive challenger wins: at n=7, M_7 = 128/8 = 16 < 20; at n=8, M_8 = 256/9 = 28.44 >= 20.
 	wins := make([]PairedRound, 10)
 	for i := range wins {
 		wins[i] = PairedRound{Challenger: 9.5, Incumbent: 10.0}
@@ -27,7 +26,6 @@ func TestMagnitude4PairedSignWinsAndEarlyStop(t *testing.T) {
 		t.Fatalf("Martingale=%v < Threshold=%v", res.Martingale, res.Threshold)
 	}
 
-	// Stop at first not-ahead round.
 	notAhead := []PairedRound{
 		{Challenger: 9.5, Incumbent: 10.0},
 		{Challenger: 9.8, Incumbent: 10.0},

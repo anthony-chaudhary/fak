@@ -11,12 +11,8 @@ import (
 )
 
 const (
-	// DefaultMaxSubturnTokens is the default resident context token threshold
-	// at which the mid-turn token yield valve activates.
 	DefaultMaxSubturnTokens = 160000
 
-	// DefaultMaxSubturnToolCalls is the default threshold for continuous
-	// sub-turn tool calls / results before the yield valve activates.
 	DefaultMaxSubturnToolCalls = 30
 
 	// SubturnYieldHeader is the response header set when the sub-turn yield valve intercepts.
@@ -25,17 +21,9 @@ const (
 	// SubturnYieldMessage is the synthetic concluding prompt returned to trigger native context compaction.
 	SubturnYieldMessage = "Context threshold reached (resident sub-turn token yield valve activated). Concluding current turn; client-managed compaction and continuation are required. Please summarize progress and resume from the latest state."
 
-	// responsesSubturnYieldIncompleteReason is the typed Responses `incomplete_details.reason`
-	// stamped when the yield valve intercepts a turn. It keeps the synthetic yield response
-	// from masquerading as a genuine model completion for clients that do not understand
-	// X-Fak-Subturn-Yield (#11764): status=incomplete + this reason is the wire distinction
-	// between "the model is done" and "the gateway yielded for compaction".
 	responsesSubturnYieldIncompleteReason = "subturn_yield"
 )
 
-// resolveSubturnYieldThresholds returns the configurable thresholds for sub-turn tokens and tool calls.
-// Defaults to 160000 tokens and 30 tool calls, overridable via environment variables:
-// FAK_RESPONSES_MAX_SUBTURN_TOKENS and FAK_RESPONSES_MAX_SUBTURN_TOOL_CALLS.
 func resolveSubturnYieldThresholds() (maxTokens int, maxToolCalls int) {
 	maxTokens = DefaultMaxSubturnTokens
 	if v := strings.TrimSpace(os.Getenv("FAK_RESPONSES_MAX_SUBTURN_TOKENS")); v != "" {
@@ -60,9 +48,6 @@ func resolveSubturnYieldThresholds() (maxTokens int, maxToolCalls int) {
 	return maxTokens, maxToolCalls
 }
 
-// activeSubturnMessages returns the slice of messages occurring after the last user message.
-// If the last message is a user message, an empty slice is returned.
-// If there are no user messages, all messages are returned.
 func activeSubturnMessages(messages []agent.Message) []agent.Message {
 	lastUserIdx := -1
 	for i := len(messages) - 1; i >= 0; i-- {
@@ -88,9 +73,6 @@ func isUserRawInputItem(it responsesInputItem) bool {
 	return responsesRole(it.Role) == agent.RoleUser
 }
 
-// activeSubturnRawItems returns the slice of raw input items occurring after the last user message.
-// If the last item is a user message, an empty slice is returned.
-// If there are no user messages, all items are returned.
 func activeSubturnRawItems(items []responsesInputItem) []responsesInputItem {
 	lastUserIdx := -1
 	for i := len(items) - 1; i >= 0; i-- {
@@ -105,8 +87,6 @@ func activeSubturnRawItems(items []responsesInputItem) []responsesInputItem {
 	return items
 }
 
-// countSubturnToolCalls counts the total tool results / function calls in the decoded messages
-// for the active sub-turn (messages after the last user message).
 func countSubturnToolCalls(messages []agent.Message) int {
 	calls := 0
 	results := 0
@@ -125,8 +105,6 @@ func countSubturnToolCalls(messages []agent.Message) int {
 	return calls
 }
 
-// countSubturnToolCallsFromRaw counts function_call and function_call_output items from raw input JSON
-// for the active sub-turn (items after the last user message).
 func countSubturnToolCallsFromRaw(raw json.RawMessage) int {
 	b := trimLeadingWS(raw)
 	if len(b) == 0 || b[0] != '[' {
@@ -152,8 +130,6 @@ func countSubturnToolCallsFromRaw(raw json.RawMessage) int {
 	return calls
 }
 
-// totalSubturnToolCalls returns the maximum tool call / result count observed across
-// decoded messages and raw input for the active sub-turn.
 func totalSubturnToolCalls(messages []agent.Message, rawInput json.RawMessage) int {
 	c1 := countSubturnToolCalls(messages)
 	c2 := countSubturnToolCallsFromRaw(rawInput)
@@ -163,8 +139,6 @@ func totalSubturnToolCalls(messages []agent.Message, rawInput json.RawMessage) i
 	return c1
 }
 
-// estimateSubturnTokens estimates prompt tokens for the resident context using
-// messages, tool definitions, and raw input bytes.
 func estimateSubturnTokens(messages []agent.Message, tools []agent.ToolDef, rawInput json.RawMessage) int {
 	chars := servedPromptChars(messages, tools)
 	tokens := (chars + 3) / 4
@@ -180,9 +154,6 @@ func estimateSubturnTokens(messages []agent.Message, tools []agent.ToolDef, rawI
 	return tokens
 }
 
-// detectSubturnRepetitionRunaway identifies sub-turn runaway conditions:
-// 1. Tool call count exceeding 2x the configured limit.
-// 2. Continuous repetition of identical tool calls with identical arguments.
 func detectSubturnRepetitionRunaway(messages []agent.Message, toolCallCount, maxToolCalls int) bool {
 	if maxToolCalls > 0 && toolCallCount >= maxToolCalls*2 {
 		return true
@@ -206,9 +177,6 @@ func detectSubturnRepetitionRunaway(messages []agent.Message, toolCallCount, max
 	return false
 }
 
-// lastAssistantMessageWasYield checks whether the last assistant message in messages
-// (or raw input) was SubturnYieldMessage, indicating the previous turn already yielded
-// to request context compaction/summary.
 func lastAssistantMessageWasYield(messages []agent.Message, rawInput json.RawMessage) bool {
 	for i := len(messages) - 1; i >= 0; i-- {
 		if messages[i].Role == agent.RoleAssistant {
@@ -235,9 +203,6 @@ func lastAssistantMessageWasYield(messages []agent.Message, rawInput json.RawMes
 	return false
 }
 
-// shouldYieldResponsesSubturn checks whether the mid-turn token yield valve should activate.
-// Yields when resident context tokens exceed the threshold AND tool call count exceeds the limit,
-// or if a sub-turn repetition runaway is detected.
 func shouldYieldResponsesSubturn(messages []agent.Message, tools []agent.ToolDef, rawInput json.RawMessage) (bool, int, int) {
 	// Terminal synthetic responses require explicit client-support opt-in.
 	enabled, err := strconv.ParseBool(strings.TrimSpace(os.Getenv("FAK_RESPONSES_SUBTURN_YIELD")))
@@ -261,11 +226,6 @@ func shouldYieldResponsesSubturn(messages []agent.Message, tools []agent.ToolDef
 	return false, estTokens, toolCallCount
 }
 
-// makeSubturnYieldResponse constructs the synthetic terminal response that instructs
-// the harness/agent to trigger native context compaction. It is deliberately NOT a
-// fabricated successful completion: status=incomplete + a typed reason + finish_reason
-// "yield" keep a client that does not understand X-Fak-Subturn-Yield from reading the
-// yield as a genuine `completed`/`stop` model answer (#11764).
 func makeSubturnYieldResponse(reqModel string, admissions []ResultAdmission) responsesResponse {
 	resp := responsesResponse{
 		ID:                "resp_fak_" + itoa(uint64(time.Now().UnixNano())),

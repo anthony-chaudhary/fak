@@ -135,8 +135,6 @@ func TestMetalQ6KResidencySharesMTPHeadExecutesAndReleases(t *testing.T) {
 		t.Fatalf("target release freed live draft alias: live=%d want=%d", got, base+1)
 	}
 
-	// Releasing the final model owner frees the native slot exactly once. Repeated teardown and
-	// repeated per-handle Release are both no-ops, and the tombstoned slot is reused.
 	releaseMetalQ4KResidency(draft)
 	releaseMetalQ4KResidency(draft)
 	draftWeight.Release()
@@ -169,9 +167,6 @@ func TestMetalQ6KConcurrentReleaseReuseNeverAliases(t *testing.T) {
 	kQuantMatRowsInto(first, x, wantFirst)
 	kQuantMatRowsInto(second, x, wantSecond)
 
-	// Each round races use of the old handle against its final release and immediate tombstone
-	// reuse. The operation may run before release or observe the invalidated handle, but it must
-	// never read the replacement weight through the reused native id.
 	for round := 0; round < 32; round++ {
 		weight := metalgemm.UploadQ6K(first.raw, out, in)
 		if weight == nil {
@@ -222,7 +217,6 @@ func TestMetalQ6KConcurrentReleaseReuseNeverAliases(t *testing.T) {
 		}
 	}
 
-	// Stress independent uploads, aliases, releases, native live-count reads, and slot reuse.
 	const workers, rounds = 8, 24
 	start := make(chan struct{})
 	done := make(chan struct{})
@@ -437,9 +431,6 @@ func TestMetalQ6KReversedDuplicateBatchReleaseDoesNotDeadlock(t *testing.T) {
 		t.Fatal("sequential batch reference declined")
 	}
 
-	// Both calls use every shared q4k.m scratch family. Repeating a simultaneous start makes
-	// cross-call scratch corruption observable as numerical divergence, while the execution
-	// mutex guarantees that each completed call owns scratch until its final host readback.
 	for round := 0; round < 32; round++ {
 		forward := make([]float32, len(wantForward))
 		reverse := make([]float32, len(wantReverse))
@@ -512,9 +503,6 @@ func TestMetalQ6KReversedDuplicateBatchReleaseDoesNotDeadlock(t *testing.T) {
 	}
 }
 
-// alignedQ6KTensor builds a resident kindQ6K tensor whose raw payload is page-aligned Go-heap
-// storage, the exact precondition UploadQ6KGoOwned/Q6KCanAlias require for no-copy residency. The
-// randomQ6KTensor helper deliberately returns an unaligned slice, so it pins the copy fallback.
 func alignedQ6KTensor(out, in int, seed int64) *kQuantTensor {
 	base := randomQ6KTensor(out, in, seed)
 	aligned := makePageAlignedResidentBytes(len(base.raw))
@@ -526,10 +514,6 @@ func alignedQ6KTensor(out, in int, seed int64) *kQuantTensor {
 	return base
 }
 
-// TestQ6KGoOwnedNoCopyAccessorWitnessesAlias pins deliverable (3)/(d): an aligned Go-owned Q6_K
-// payload yields a handle whose NoCopy() accessor is true and whose bytes alias the same underlying
-// memory (a mutation through the Go slice changes the GPU result), while an unaligned payload takes
-// the copied route and reports NoCopy()==false.
 func TestQ6KGoOwnedNoCopyAccessorWitnessesAlias(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
@@ -576,7 +560,6 @@ func TestQ6KGoOwnedNoCopyAccessorWitnessesAlias(t *testing.T) {
 	if copied.NoCopy() {
 		t.Fatal("unaligned UploadQ6KGoOwned handle reports NoCopy()==true; want copied route")
 	}
-	// The copied buffer is independent: mutating the Go slice must not change GPU output.
 	copiedBefore := make([]float32, out)
 	copied.GEMV(x, copiedBefore)
 	unaligned.raw[208] ^= 0x40
@@ -587,10 +570,6 @@ func TestQ6KGoOwnedNoCopyAccessorWitnessesAlias(t *testing.T) {
 	}
 }
 
-// TestMetalQ6KPromotionPublishesNoCopyAliasBand pins deliverable (2)/(3)/(4) end to end: a model
-// whose whole Q6_K band is page-aligned promotes all-or-nothing as a no-copy alias, the band is
-// cached with alias=true, LiveQ6KWeights shows the published tensors, and the Metal GEMV matches
-// the CPU reference (numerical equivalence of the aliased path).
 func TestMetalQ6KPromotionPublishesNoCopyAliasBand(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
@@ -628,7 +607,6 @@ func TestMetalQ6KPromotionPublishesNoCopyAliasBand(t *testing.T) {
 	if got := metalgemm.LiveQ6KWeights(); got != base+len(names) {
 		t.Fatalf("live Q6_K after promotion = %d, want %d", got, base+len(names))
 	}
-	// Numerical equivalence: the aliased handle's GPU GEMV matches the CPU kQuant reference.
 	x := randomVecF(in, 0x6b03)
 	w := m.metalQ6KWeight(names[0], qt0)
 	got := make([]float32, out)
@@ -638,10 +616,6 @@ func TestMetalQ6KPromotionPublishesNoCopyAliasBand(t *testing.T) {
 	requireMetalQ6KClose(t, want, got, "aliased Q6_K promotion GEMV")
 }
 
-// TestMetalQ6KPromotionUnalignedTakesAdditiveRoute pins deliverable (2)/(b): when a payload cannot
-// be aliased (unaligned Go storage), promotion does NOT claim alias evidence — it falls back to the
-// additive route (alias=false) and still publishes a working handle. The pure additive OOM refusal
-// itself is pinned by TestQ6KAdditiveGateStillGuardsCopies.
 func TestMetalQ6KPromotionUnalignedTakesAdditiveRoute(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
@@ -653,7 +627,6 @@ func TestMetalQ6KPromotionUnalignedTakesAdditiveRoute(t *testing.T) {
 	t.Cleanup(func() { releaseMetalQ4KResidency(m) })
 
 	if err := m.promoteMetalQ6Residency(); err != nil {
-		// Only acceptable on a genuinely over-budget device; then it must be a typed refusal.
 		var unavailable *MetalQ6ResidencyUnavailableError
 		if !errors.As(err, &unavailable) {
 			t.Fatalf("unaligned promotion declined with %T %v, want *MetalQ6ResidencyUnavailableError", err, err)

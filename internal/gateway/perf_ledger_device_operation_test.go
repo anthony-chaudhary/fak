@@ -28,8 +28,6 @@ func (b *deviceOperationRecordingBackend) Upload(t compute.Tensor, dtype compute
 	return b.Backend.Upload(t, dtype)
 }
 
-// SW-VERIFIED only: the actual native planner must report its existing architecture
-// policy refusal; this synthetic CPU fixture does not qualify DeepSeek device compute.
 // fak-test:runtime fast est=500ms
 func TestDeviceOnlyExpertRingNativePolicyFailureReachesDefaultPerfLedger(t *testing.T) {
 	cfg := kvmmuSynthCfg()

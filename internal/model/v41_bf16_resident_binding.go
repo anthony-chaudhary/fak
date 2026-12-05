@@ -7,9 +7,6 @@ import (
 	"math"
 )
 
-// This immutable product carries ordinary behavior and separately typed native
-// authority. No serving call site invokes the resident core yet. Wrapping an
-// ordinary callback must construct a new product and cannot retain authority.
 type v41BF16PublicationBinding struct {
 	ordinary v41BF16BoundaryFunc
 	core     func(int, string, []float32, *v41BF16ResidentInput) ([]float32, error)
@@ -30,9 +27,6 @@ func (b *v41BF16PublicationBinding) withPublication(f v41BF16BoundaryFunc) *v41B
 
 var errV41BF16ResidentScope = errors.New("model: V4.1 resident BF16 projection scope changed")
 
-// V41BF16GroupedReadError distinguishes a new grouped transport boundary from
-// either of the old independent reads. It retains context and the exact cause;
-// it does not claim equivalence to the timing of either historical fence.
 type V41BF16GroupedReadError struct {
 	Layer int
 	Site  string
@@ -44,12 +38,6 @@ func (e *V41BF16GroupedReadError) Error() string {
 }
 func (e *V41BF16GroupedReadError) Unwrap() error { return e.Cause }
 
-// The projection owns this synchronous loan. rawCheck must validate the complete
-// raw projection before a BF16 verdict is considered; its contextual selected
-// failure stays authoritative. Neither raw nor published storage escapes on a
-// fault. Rejection before admission leaves the loan with its projection caller;
-// after admission this arm retires it before selected failure closes the session.
-// valid pins the caller's immutable binding, epoch and execution scope.
 type v41BF16ResidentInput struct {
 	tensor   compute.Tensor
 	loan     *v41ProjectionLoan
@@ -73,8 +61,6 @@ func (r *v41BF16ResidentInput) admitted(s *Session, m *Model, b compute.Backend)
 	return false
 }
 
-// The ordinary adapter never calls this arm. Native composition must select it
-// only after confirming deferred capability; a selected failure never declines.
 func v41RunResidentBF16(s *Session, m *Model, b compute.Backend, layer int, site string, siteID uint32, count int, r *v41BF16ResidentInput, stage *string) (result []float32, cause error) {
 	defer func() {
 		primary := recover()
@@ -153,8 +139,6 @@ func v41RunResidentBF16(s *Session, m *Model, b compute.Backend, layer int, site
 		v41BF16ResidentCalls.Add(1)
 		v41BF16DeferredCalls.Add(1)
 	}
-	// V41ReadDeferred consumes the status on success or failure. Transfer its
-	// ownership before entering that boundary, so cleanup never retries it.
 	owned = owned[:len(owned)-1]
 	*stage = "grouped projection/publication readback"
 	verdicts, rows, err := deferred.V41ReadDeferred([]compute.V41DeferredStatus{status}, []compute.Tensor{input, out})
@@ -167,8 +151,6 @@ func v41RunResidentBF16(s *Session, m *Model, b compute.Backend, layer int, site
 	if !r.admitted(s, m, b) {
 		return nil, errV41BF16ResidentScope
 	}
-	// A later raw nonfinite beats an earlier finite BF16 overflow, matching the
-	// original complete projection validation before publication.
 	if err := r.rawCheck(rows[0]); err != nil {
 		return nil, err
 	}

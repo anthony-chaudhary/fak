@@ -11,12 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/cacheobs"
 )
 
-// metrics_kvprefix_test.go — the in-kernel KV-prefix reuse family on /metrics
-// (fak_gateway_kv_prefix_*). It is the live measurement of the frozen-trajectory cache
-// cliff: the planner feeds cacheobs.Default the realized reuse on every served in-kernel
-// turn, and the gateway scrapes it here. The process-global tap may carry counts from
-// sibling tests, so the family-present checks assert the series exist; the live-read
-// asserts an Observe moves the reused-tokens counter and the frozen-regime bucket.
 func TestMetricsExposesKVPrefixReuse(t *testing.T) {
 	srv := newTestServer(t)
 
@@ -36,8 +30,6 @@ func TestMetricsExposesKVPrefixReuse(t *testing.T) {
 		}
 	}
 
-	// Live read: a frozen-regime turn (990/1000 reused) must move the reused-tokens
-	// counter and increment the frozen bucket.
 	before := cacheobs.Default.Snapshot()
 	cacheobs.Default.Observe(1000, 990)
 	after := cacheobs.Default.Snapshot()
@@ -146,11 +138,6 @@ func metricUint64(t *testing.T, text, name string) uint64 {
 	return n
 }
 
-// TestMetricsExposesKVPrefixBySource covers the provenance axis (#3896): the same in-kernel
-// prompt tokens split by WHERE they were served from, orthogonal to the reuse-depth family.
-// The process-global tap may carry counts from sibling tests, so the family-present check
-// asserts the three source series exist, and the live-read asserts an ObserveBySource on the
-// external-transfer bucket (the disaggregation dividend) moves the scraped counter.
 func TestMetricsExposesKVPrefixBySource(t *testing.T) {
 	srv := newTestServer(t)
 
@@ -165,8 +152,6 @@ func TestMetricsExposesKVPrefixBySource(t *testing.T) {
 		}
 	}
 
-	// Live read: booking external-transfer tokens (the disaggregation dividend) must move the
-	// external_kv_transfer series, and the scraped value must be >= what the tap now holds.
 	before := cacheobs.Default.SourceSnapshot()
 	cacheobs.Default.ObserveBySource(cacheobs.SourceExternalTransfer, 512)
 	after := cacheobs.Default.SourceSnapshot()
@@ -668,7 +653,6 @@ func TestMetricsRenderExportsLocalSSDTierCounters(t *testing.T) {
 		}
 	}
 
-	// Verify derived retention_seconds = capacity / write_rate is positive (~20s).
 	const retPrefix = `fak_gateway_kv_prefix_tier_retention_seconds{backend="radixkv",tier="local_ssd_l3"} `
 	idx := strings.Index(text, retPrefix)
 	if idx < 0 {

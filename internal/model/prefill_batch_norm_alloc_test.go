@@ -23,16 +23,12 @@ func TestPrefillSerialNormIntoIntegration(t *testing.T) {
 			}
 		}
 	}
-	// Unsupported flags retain the original bias/gain-aware path, including
-	// LayerNorm's precedence when both flags are true; plain RMS ignores bias.
 	for _, cfg := range []Config{{}, {LayerNorm: true}, {NormGain1p: true}, {LayerNorm: true, NormGain1p: true}} {
 		x, w, bias := []float32{1, -2, 3}, []float32{0.5, 2, -1}, []float32{0.25, 0.5, 0.75}
 		got := make([]float32, len(x))
 		prefillNormIntoDisjoint(got, x, w, bias, 1e-5, cfg)
 		bits("configured fallback", got, normCfg(x, w, bias, 1e-5, cfg))
 	}
-	// Reach the actual ordinary-f32 batched route, with an independent per-token
-	// reference. Existing norm-bias tests cover the unchanged configured branch.
 	cfg := llamaArchConfig()
 	if q8PrefillNeedsTokenLoop(cfg) {
 		t.Fatal("synthetic fixture bypasses batched route")

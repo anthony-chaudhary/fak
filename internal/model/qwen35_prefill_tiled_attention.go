@@ -6,24 +6,11 @@ import (
 	"unsafe"
 )
 
-// License and notices: THIRD_PARTY_NOTICES.md ("llama.cpp").
-// The borrowed unit is the multi-query/KV tile, packed K/V reuse, and running
-// maximum/sum/output rescale. FAK keeps its existing fdot and saxpy primitives,
-// F32 activations, causal/window indexing and softcap expression. This is not
-// the donor's SIMD GEMM, quantized KV, sink, or ALiBi implementation.
-//
-// Online normalization changes reduction order. It is qualification-only, not
-// bit-exact attention or a measured speedup. Validation and packing are included
-// in the caller's existing attention phase; no global cache or retained owner.
 const (
 	qwen35AttentionQueryTile = 8
 	qwen35AttentionKVTile    = 32
 )
 
-// qwen35PrefillTiledAttentionInto may borrow only a builtin producer's dead,
-// exclusively owned qf allocation. false means NO writes to any argument.
-// Success overwrites the full output and joins all workers before returning.
-// Observer/device/custom-callback routes retain their original implementation.
 func qwen35PrefillTiledAttentionInto(out, q, k, v, scratch []float32, rows, base, heads, dim, kvWidth, group, window int, scale, cap float32, obs AttnObserver) bool {
 	if !qwen35PrefillTiledAttentionQualification {
 		return false
@@ -43,9 +30,6 @@ func qwen35PrefillTiledAttentionRun(out, q, k, v, scratch []float32, rows, base,
 	if kvWidth != kvHeads*dim || rows > len(q)/width || rows > len(out)/width || positions > len(k)/kvWidth || positions > len(v)/kvWidth {
 		return false
 	}
-	// The division guards cover every scratch product, without extending a
-	// short loan to its capacity. The original worker budget is never reduced
-	// merely to make the candidate fit.
 	const fixed = qwen35AttentionQueryTile*qwen35AttentionKVTile + 2*qwen35AttentionQueryTile
 	const perDim = 2*qwen35AttentionKVTile + qwen35AttentionQueryTile
 	if dim > (maxInt-fixed)/perDim {
@@ -75,11 +59,6 @@ func qwen35PrefillTiledAttentionRun(out, q, k, v, scratch []float32, rows, base,
 	if qwen35AttentionRowsOverlap(out, scratch) {
 		return false
 	}
-	// Preflight ALL exceptional-data refusals before either scratch or output
-	// publication. Returning false after a partial tile would corrupt the
-	// legacy zero-output oracle. Bounds conservatively exclude possible F32
-	// dot/scale or unnormalized-value overflow; unsupported inputs use the
-	// untouched legacy path, including its NaN/Inf behavior.
 	qmax, qok := qwen35AttentionFiniteMax(q)
 	kmax, kok := qwen35AttentionFiniteMax(k)
 	vmax, vok := qwen35AttentionFiniteMax(v)
@@ -121,8 +100,6 @@ func qwen35PrefillTiledAttentionRun(out, q, k, v, scratch []float32, rows, base,
 				if n > qwen35AttentionKVTile {
 					n = qwen35AttentionKVTile
 				}
-				// Each source K/V row is packed ONCE for all query rows in this
-				// tile, not once per head/token. Tail rows are never read.
 				for j := 0; j < n; j++ {
 					start := (keyTile+j)*kvWidth + kvHead*dim
 					copy(packedK[j*dim:(j+1)*dim], k[start:start+dim])
@@ -188,10 +165,6 @@ func qwen35PrefillTiledAttentionRun(out, q, k, v, scratch []float32, rows, base,
 			unit += workers
 		}
 	}
-	// Synchronous, disjoint worker loans; cancellation remains at the existing
-	// joined layer boundary, with no background owner or partial fallback.
-	// Match the original attention worker lifetime instead of holding the
-	// process-wide parFor dispatch mutex across a long attention operation.
 	if workers == 1 {
 		work(0)
 		return true

@@ -80,9 +80,6 @@ func requireOwnedJournalError(t *testing.T, err error) {
 	}
 }
 
-// TestDurableWriterProcessHelper is executed only as a subprocess. It keeps an
-// ingress live until its parent kills the process, giving the parent a real OS
-// lock lifetime instead of an in-process approximation.
 func TestDurableWriterProcessHelper(t *testing.T) {
 	path := os.Getenv(durableWriterHelperEnv)
 	if path == "" {

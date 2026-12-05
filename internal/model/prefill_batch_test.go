@@ -5,12 +5,6 @@ import (
 	"testing"
 )
 
-// TestPrefillBatchedMatchesSerial proves the batched prefill is BIT-IDENTICAL to the
-// per-token tokenHidden loop — same last-token logits AND same full KV-cache state
-// (K, Kraw, V, pos) in every layer. This is the contract that lets Session.Prefill run
-// batched while R2/R3/R14 (which assert exact fak-vs-fak cache identity) stay green: a
-// batched prefill that builds a byte-for-byte different cache than the proven path would
-// silently break eviction/reuse correctness even if the logits looked fine.
 func TestPrefillBatchedMatchesSerial(t *testing.T) {
 	m, _ := loadFixture(t)
 	vocab := m.Cfg.VocabSize
@@ -19,7 +13,6 @@ func TestPrefillBatchedMatchesSerial(t *testing.T) {
 		prompt[i] = (i*1299709 + 17) % vocab
 	}
 
-	// per-token reference cache + logits
 	ref := m.NewSession()
 	var refXf []float32
 	for _, id := range prompt {
@@ -27,7 +20,6 @@ func TestPrefillBatchedMatchesSerial(t *testing.T) {
 	}
 	refLogits := ref.head(refXf)
 
-	// batched
 	bat := m.NewSession()
 	batXf := bat.prefillBatched(prompt)
 	batLogits := bat.head(batXf)

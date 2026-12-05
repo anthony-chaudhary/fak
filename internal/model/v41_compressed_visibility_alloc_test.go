@@ -207,7 +207,6 @@ func BenchmarkV41CompressedVisibility(b *testing.B) {
 	}
 }
 
-// Captured unchanged contraction oracle from public41126964; only function name differs.
 func v41CompressedVisibilityBaseline(q []float32, values [][]float32, opt V41AttentionSharedKVOptions) ([]float32, error) {
 	if opt.Ratio < 1 {
 		return nil, v41StageErr(v41StageAttention, opt.Layer,
@@ -238,8 +237,6 @@ func v41CompressedVisibilityBaseline(q []float32, values [][]float32, opt V41Att
 		return nil, v41StageErr(v41StageAttention, opt.Layer,
 			fmt.Errorf("%w: compressed attention head dim %d does not match the compressed row width", ErrV41ForwardStage, opt.HeadDim))
 	}
-	// Groups describes the supplied completed stream, not spare capacity. Check
-	// it before allocating a mask or indexing a causally visible source row.
 	if len(values) != opt.Groups {
 		return nil, v41StageErr(v41StageAttention, opt.Layer,
 			fmt.Errorf("%w: compressed stream has %d rows, want %d", ErrV41ForwardStage, len(values), opt.Groups))
@@ -316,10 +313,6 @@ func v41CompressedVisibilityBaseline(q []float32, values [][]float32, opt V41Att
 		qBase := t * opt.Heads * opt.HeadDim
 		for h := 0; h < opt.Heads; h++ {
 			hBase := qBase + h*opt.HeadDim
-			// Resolve this position's visible groups. When the caller supplied
-			// an index list, a group is visible only if it is both selected (-1
-			// means empty) and causally complete; otherwise the causal mask is
-			// the visibility authority.
 			var visible []int
 			if opt.Idx != nil {
 				idxBase := t * opt.IndexTopK

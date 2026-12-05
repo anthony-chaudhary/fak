@@ -2,19 +2,6 @@ package model
 
 import "testing"
 
-// paged_capacity_test.go — #3386 proof: the capacity-aware, ALL-OR-NOTHING batch reserve.
-// PagedKVPool.MaxBlocks (0 == unbounded) bounds the pool's growth for reservations, and
-// PagedKV.TryReserveBlocks(n) either mints the WHOLE n-block batch (true) or — on any
-// shortfall against free list + remaining growth budget — mints NOTHING and returns false,
-// leaving the pool and page table untouched (no partial commit, so no rollback path).
-// PagedKV.Reserve is backed by the same check, so a bounded pool fails a too-large
-// reservation cleanly instead of growing unbounded, while MaxBlocks == 0 preserves the
-// pre-#3386 always-succeeds contract for every existing caller.
-//
-// Tests intentionally live in their own file (not paged_reserve_test.go) and reuse its
-// pagedReserveCfg helper; blockTokens is 4 throughout so token↔block arithmetic is explicit.
-
-// poolSnapshot captures the observable allocator state a refused reservation must not touch.
 type poolSnapshot struct {
 	nBlocks  int
 	nFree    int
@@ -57,7 +44,6 @@ func assertPoolUnchanged(t *testing.T, tag string, p *PagedKVPool, want poolSnap
 	}
 }
 
-// (a) Sufficient budget: TryReserveBlocks returns true and mints exactly n owned blocks.
 func TestTryReserveBlocksSufficientBudget(t *testing.T) {
 	pool := NewPagedKVPool(pagedReserveCfg(), 4)
 	pool.MaxBlocks = 8
@@ -80,14 +66,11 @@ func TestTryReserveBlocksSufficientBudget(t *testing.T) {
 	if got := len(pool.free); got != 0 {
 		t.Fatalf("len(pool.free) = %d after fresh mint, want 0", got)
 	}
-	// Len is untouched: reserved blocks sit past the live tail.
 	if got := s.Len(); got != 0 {
 		t.Fatalf("Len() = %d after reserve, want 0", got)
 	}
 }
 
-// (b) Insufficient budget (MaxBlocks set low): false, and the pool is observably unchanged —
-// free-list (count and content), len(blocks), refcounts, and the page table all identical.
 func TestTryReserveBlocksInsufficientBudgetMutatesNothing(t *testing.T) {
 	pool := NewPagedKVPool(pagedReserveCfg(), 4)
 	pool.MaxBlocks = 2
@@ -108,8 +91,6 @@ func TestTryReserveBlocksInsufficientBudgetMutatesNothing(t *testing.T) {
 	}
 }
 
-// (c) MaxBlocks == 0: unbounded, the pre-#3386 contract — every batch succeeds, and Reserve
-// grows exactly as before.
 func TestTryReserveBlocksUnboundedDefaultPreserved(t *testing.T) {
 	pool := NewPagedKVPool(pagedReserveCfg(), 4) // MaxBlocks left at zero value
 	s := pool.NewSequence()
@@ -121,7 +102,6 @@ func TestTryReserveBlocksUnboundedDefaultPreserved(t *testing.T) {
 		t.Fatalf("Blocks() = %d, want 64", got)
 	}
 
-	// Reserve on an unbounded pool still always satisfies: 1000 tokens at blockTokens=4.
 	s2 := pool.NewSequence()
 	s2.Reserve(1000)
 	if got, want := s2.Blocks(), pool.blocksForTokens(1000); got != want {
@@ -129,8 +109,6 @@ func TestTryReserveBlocksUnboundedDefaultPreserved(t *testing.T) {
 	}
 }
 
-// (d) Partial availability — some free blocks, but free + growth budget still short of n:
-// false, and NOTHING is minted or consumed from the free list.
 func TestTryReserveBlocksPartialAvailabilityAllOrNothing(t *testing.T) {
 	pool := NewPagedKVPool(pagedReserveCfg(), 4)
 	pool.MaxBlocks = 4
@@ -159,7 +137,6 @@ func TestTryReserveBlocksPartialAvailabilityAllOrNothing(t *testing.T) {
 		t.Fatalf("Blocks() = %d after refused partial reserve, want 0 (nothing minted)", got)
 	}
 
-	// The exact fit (free + growth) still succeeds afterwards: all-or-nothing, not sticky-failed.
 	if !s.TryReserveBlocks(2) {
 		t.Fatalf("TryReserveBlocks(2) = false with 2 satisfiable, want true")
 	}
@@ -171,9 +148,6 @@ func TestTryReserveBlocksPartialAvailabilityAllOrNothing(t *testing.T) {
 	}
 }
 
-// Reserve is backed by the same all-or-nothing check: on a bounded pool a reservation that
-// cannot be FULLY satisfied is a clean no-op instead of unbounded growth, and a later
-// reservation that fits still succeeds.
 func TestReserveBackedByCapacityCheck(t *testing.T) {
 	pool := NewPagedKVPool(pagedReserveCfg(), 4)
 	pool.MaxBlocks = 2
@@ -192,7 +166,6 @@ func TestReserveBackedByCapacityCheck(t *testing.T) {
 	}
 }
 
-// Non-positive n is trivially satisfied: true, nothing minted.
 func TestTryReserveBlocksNonPositiveNoOp(t *testing.T) {
 	pool := NewPagedKVPool(pagedReserveCfg(), 4)
 	pool.MaxBlocks = 1
@@ -209,9 +182,6 @@ func TestTryReserveBlocksNonPositiveNoOp(t *testing.T) {
 	}
 }
 
-// Integration: blocks minted by TryReserveBlocks are real reserved capacity — subsequent
-// Appends draw from the page table without minting new pool blocks, and the appended bytes
-// gather back bit-exact (the #34 Reserve contract carried through the #3386 path).
 func TestTryReserveBlocksThenAppendReusesReservedBlocks(t *testing.T) {
 	pool := NewPagedKVPool(pagedReserveCfg(), 4)
 	pool.MaxBlocks = 2
@@ -236,8 +206,6 @@ func TestTryReserveBlocksThenAppendReusesReservedBlocks(t *testing.T) {
 // fak-test:runtime fast est=1ms lane=default
 func TestPagedKVDownwardCap(t *testing.T) {
 	t.Parallel()
-	// Keep the feature witness compilable on the parent: absence is a missing
-	// capability, not a claim that a serving path already used this setter.
 	type downwardCap interface{ LowerMaxBlocks(int) bool }
 	lowerer := func(t *testing.T, p *PagedKVPool) downwardCap {
 		t.Helper()
@@ -349,8 +317,6 @@ func TestPagedKVDownwardCap(t *testing.T) {
 // fak-test:runtime fast est=1ms lane=default
 func TestPagedKVDownwardCapLegacyConfiguration(t *testing.T) {
 	t.Parallel()
-	// This control stays green on the parent: without a successful lowering,
-	// MaxBlocks remains the same mutable optional cap, including negative values.
 	for _, configured := range []int{-1, 0, 2} {
 		p := NewPagedKVPool(pagedReserveCfg(), 4)
 		p.MaxBlocks = configured

@@ -5,8 +5,6 @@ import (
 	"math"
 )
 
-// PairedSignConfig configures an anytime-valid sequential paired sign test
-// using a uniform-p mixture martingale (Ville's inequality).
 type PairedSignConfig struct {
 	Alpha          float64
 	MinRounds      int
@@ -14,8 +12,6 @@ type PairedSignConfig struct {
 	StopOnNotAhead bool
 }
 
-// DefaultPairedSignConfig returns the default sequential test configuration
-// (alpha = 0.05, minimum 7 rounds, stop on first not-ahead round).
 func DefaultPairedSignConfig() PairedSignConfig {
 	return PairedSignConfig{
 		Alpha:          0.05,
@@ -93,8 +89,6 @@ func NewPairedSignTester(cfg PairedSignConfig) (*PairedSignTester, error) {
 	}, nil
 }
 
-// UniformMixtureMartingale computes M_n = 2^n * k!(n-k)! / (n+1)! for k wins
-// out of n rounds under the uniform-p mixture over H0: p <= 0.5.
 func UniformMixtureMartingale(wins, rounds int) float64 {
 	if rounds <= 0 {
 		return 1.0
@@ -112,8 +106,6 @@ func UniformMixtureMartingale(wins, rounds int) float64 {
 	return math.Exp(logM)
 }
 
-// RecordRound records one paired round (challenger vs incumbent, lower is better)
-// and returns the updated verdict.
 func (t *PairedSignTester) RecordRound(challenger, incumbent float64) (PairedSignResult, error) {
 	if math.IsNaN(challenger) || math.IsNaN(incumbent) || challenger <= 0 || incumbent <= 0 {
 		return PairedSignResult{}, fmt.Errorf("paired sign test: measurements must be finite and > 0, got (%v, %v)", challenger, incumbent)

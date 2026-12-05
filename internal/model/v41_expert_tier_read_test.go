@@ -1,46 +1,13 @@
 package model
 
-// v41_expert_tier_read_test.go — the #13278 witness for the DeepSeek-V4.1
-// routed-expert READ from the R5 checkpoint tier.
-//
-// On the streamed arm a routed expert is by design ABSENT from every resident
-// store (manifest/q8w/q4w/q4kw/kqw/q2w/gptqw): the tier exists to fault exactly
-// one expert's stride out of a fused checkpoint slab only when it is routed.
-// v41AdmitShape already falls through to m.expertCheckpoint.Has, so a tier-only
-// routed expert ADMITS; the per-layer READ in v41Layer went through m.tensor,
-// which resolves ONLY the f32 manifest and panics on the absent weight -- the
-// physical strix3 refusal:
-//
-//	panic: model: missing tensor model.layers.0.ffn.experts.75.w1.weight
-//	  internal/model/manifestTensor (weights.go:549)
-//	  internal/model.(*Model).v41Layer (v41_forward.go:1488)
-//
-// This test builds a reduced V4.1 model whose routed experts live ONLY in a
-// checkpoint tier and drives the real forwardV41. On the parent commit the
-// m.tensor read panics with that exact message; after the fix the forward faults
-// the tier, dequantizes each expert to f32, and emits finite logits.
-//
-// Deliberately built on pre-existing API only (no v41ExpertF32 / expertWeightF32
-// helper), so the same test compiles against the parent commit and fails at
-// runtime there -- the red-then-green symptom witness the land gate requires.
-
 import (
 	"bytes"
 	"math"
 	"testing"
 )
 
-// v41TierGeometry is the reduced forward's width when its routed experts are
-// served from a k-quant checkpoint tier. Every tier representation is a 256-weight
-// super-block form, so both the hidden width and the expert intermediate width
-// must be multiples of qkK; the shared default fixture (H=64, I=32) cannot carry a
-// k-quant slab.
 const v41TierWidth = qkK
 
-// v41TierOnlyModel builds a reduced V4.1 Model at H=I=256 whose 384 routed-expert
-// w1/w3/w2 projections are carried ONLY by an attached ExpertCheckpointTier. The
-// f32 manifest deliberately contains no routed-expert leaves, so the only way the
-// forward's read can succeed is through the tier.
 func v41TierOnlyModel(t *testing.T, quant ExpertCheckpointQuant) *Model {
 	t.Helper()
 	cfg := v41TestReducedConfig(t, 1, V41RouterExperts)
@@ -89,7 +56,6 @@ func v41TierOnlyModel(t *testing.T, quant ExpertCheckpointQuant) *Model {
 			ts{layerName(l, "ffn.shared_experts.w3.weight"), []int{I, H}},
 			ts{layerName(l, "ffn.shared_experts.w2.weight"), []int{H, I}},
 		)
-		// NOTE: no ffn.experts.<e>.* tensors -- the routed experts are tier-only.
 	}
 
 	man, raw := synthBuildRaw(tensors, func(name string, next func() float32) float32 {
@@ -108,9 +74,6 @@ func v41TierOnlyModel(t *testing.T, quant ExpertCheckpointQuant) *Model {
 	})
 	m := &Model{Cfg: cfg, manifest: man, raw: raw}
 
-	// Build one fused [Experts, Rows, Cols] slab per routed projection, exactly
-	// as the loader would index the published deepseek41 artifact, and attach it
-	// as the sole source of the routed experts.
 	blockWeights, blockBytes, ok := quant.blockGeometry()
 	if !ok {
 		t.Fatalf("fixture quant %s reports no block geometry", quant)
@@ -131,9 +94,6 @@ func v41TierOnlyModel(t *testing.T, quant ExpertCheckpointQuant) *Model {
 		}
 		perExpert := p.rows * (p.cols / blockWeights) * blockBytes
 		blob := make([]byte, perExpert*V41RouterExperts)
-		// Fill each expert's stride with VALID super-blocks so the tier fault
-		// dequantizes to finite f32 values (an arbitrary byte pattern would
-		// produce inf/nan scales and mask the read under test).
 		for e := 0; e < V41RouterExperts; e++ {
 			expertBytes := buildRawQ4K(t, p.rows, p.cols, 7000+e)
 			if len(expertBytes) != perExpert {
@@ -153,15 +113,9 @@ func v41TierOnlyModel(t *testing.T, quant ExpertCheckpointQuant) *Model {
 	return m
 }
 
-// TestV41ExpertTierRead is the #13278 acceptance witness: a model whose routed
-// experts live ONLY in the R5 checkpoint tier runs the real reduced forward and
-// emits finite logits. On the parent commit the routed-expert read panics
-// "model: missing tensor model.layers.0.ffn.experts.<e>.w1.weight".
 func TestV41ExpertTierRead(t *testing.T) {
 	m := v41TierOnlyModel(t, ExpertCheckpointQ4K)
 
-	// The routed-expert leaves must be absent from every resident store, or the
-	// tier read is not exercised.
 	for e := 0; e < V41RouterExperts; e++ {
 		for _, leaf := range []string{"w1", "w3", "w2"} {
 			name := layerName(0, "ffn.experts."+itoa(e)+"."+leaf+".weight")
@@ -174,12 +128,10 @@ func TestV41ExpertTierRead(t *testing.T) {
 		}
 	}
 
-	// Admission is residency-complete and must pass (it consults the tier index).
 	if err := m.v41ForwardAdmitted(); err != nil {
 		t.Fatalf("tier-only admission error = %v, want nil", err)
 	}
 
-	// The real forward must run instead of panicking in m.tensor.
 	act, err := m.forwardV41([]int{1, 3}, nil)
 	if err != nil {
 		t.Fatalf("tier-only routed-expert forward error = %v, want nil", err)
@@ -196,12 +148,8 @@ func TestV41ExpertTierRead(t *testing.T) {
 	}
 }
 
-// TestV41ExpertTierReadFailsClosed pins the retained fail-closed property: a
-// routed expert present in NEITHER a resident store NOR the tier still refuses by
-// name rather than panicking or silently producing zeros.
 func TestV41ExpertTierReadFailsClosed(t *testing.T) {
 	m := v41TierOnlyModel(t, ExpertCheckpointQ4K)
-	// Detach the tier: the routed experts are now reachable nowhere.
 	m.expertCheckpoint = nil
 
 	if err := m.v41ForwardAdmitted(); err == nil {

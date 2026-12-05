@@ -115,9 +115,6 @@ func TestQwen35PrefillRopeRowsExact(t *testing.T) {
 
 // fak-test:runtime fast est=2000ms
 // fak-test:justify why=contract when=changed:internal/model/qwen35_prefill*
-// Exercises the real full-attention consumers, not a trigonometry-only kernel.
-// The legacy nil-owner entry is the bit-exact control; Q4_K uses both resident
-// Q4_K and Q8-minority projections, with the same synchronous local callbacks.
 func TestQwen35PrefillRopeRowsFullAttention(t *testing.T) {
 	for _, q4k := range []bool{false, true} {
 		cfg := qwen35RopeRowsTestConfig(q4k)

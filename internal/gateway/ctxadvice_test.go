@@ -1,11 +1,5 @@
 package gateway
 
-// ctxadvice_test.go — the #2424 witnesses for ctxadvice.go: the step_advice verdict is
-// PUSHED to the model once per pressure-state entry and reads identically to the pulled
-// /v1/fak/ctxvalue report for the same trace, and a window that refills to the compaction
-// limit turn after turn takes the closed COMPACTION_THRASH verdict at the session gate and
-// shows up in the CompactionBailReasons breakdown.
-
 import (
 	"bytes"
 	"context"
@@ -19,9 +13,6 @@ import (
 	"time"
 )
 
-// wireStepAdvice reads the verdict the PULL surface serves for one trace — the live
-// GET /v1/fak/ctxvalue wire, decoded, not a re-derivation — so a test comparing the pushed
-// advisory against it is comparing two independent renderings of one decision.
 func wireStepAdvice(t *testing.T, s *Server, trace string) CtxStepAdvice {
 	t.Helper()
 	rec := httptest.NewRecorder()
@@ -39,17 +30,10 @@ func wireStepAdvice(t *testing.T, s *Server, trace string) CtxStepAdvice {
 	return snap.Sessions[0].StepAdvice
 }
 
-// TestCtxValueAdviceSpliced is the #2424 push witness. A synthetic near-full session gets
-// EXACTLY ONE checkpoint advisory, its text string-equal to the rendering of the very
-// verdict /v1/fak/ctxvalue serves for the same trace — the property that makes the pushed
-// line trustworthy: it is not a second heuristic that can drift, it is the same decision
-// delivered a second way.
 func TestCtxValueAdviceSpliced(t *testing.T) {
 	const trace = "tr-near-full"
 	s := &Server{compactHistoryBudget: 1000, metrics: newGatewayMetrics(time.Now())}
 
-	// A session cruising at half the window says nothing: the advice is readable on request,
-	// but bounded/any are not worth spending a model-facing block on.
 	s.observeCtxValue(trace, 500, 0, 0, 20, false)
 	if got := wireStepAdvice(t, s, trace).StepClass; got != StepClassBounded {
 		t.Fatalf("mid-window step_class = %q, want %q (fixture no longer models the state it claims)", got, StepClassBounded)
@@ -58,7 +42,6 @@ func TestCtxValueAdviceSpliced(t *testing.T) {
 		t.Fatalf("bounded state pushed an advisory %q — only checkpoint/rebuild are worth the model's attention", note)
 	}
 
-	// The window fills to 90% of the budget: the verdict crosses into checkpoint.
 	s.observeCtxValue(trace, 900, 0, 0, 20, false)
 	wire := wireStepAdvice(t, s, trace)
 	if wire.StepClass != StepClassCheckpoint {
@@ -76,7 +59,6 @@ func TestCtxValueAdviceSpliced(t *testing.T) {
 		t.Fatalf("advisory %q drops the step class or the deciding numbers the verdict named", note)
 	}
 
-	// EXACTLY ONE: sitting in the same state says nothing more, however many turns pass.
 	if again := s.ctxAdviceNoteOnce(trace); again != "" {
 		t.Fatalf("checkpoint advisory repeated within one state: %q", again)
 	}
@@ -85,8 +67,6 @@ func TestCtxValueAdviceSpliced(t *testing.T) {
 		t.Fatalf("still checkpoint, advisory fired twice for one state entry: %q", again)
 	}
 
-	// Once per STATE ENTRY, not once per session: a compaction rewrites the window, the
-	// verdict becomes rebuild, and the model is told about the NEW state.
 	s.observeCtxValue(trace, 200, 0, 0, 20, true)
 	rebuilt := wireStepAdvice(t, s, trace)
 	if rebuilt.StepClass != StepClassRebuild {
@@ -104,9 +84,6 @@ func TestCtxValueAdviceSpliced(t *testing.T) {
 	}
 }
 
-// TestCtxValueAdviceNoPhantom: a trace the gateway has never served a turn for gets no
-// advisory. The push must never invent pressure for a session it has not observed — the
-// same no-phantom invariant the multi-session snapshot holds.
 func TestCtxValueAdviceNoPhantom(t *testing.T) {
 	s := &Server{compactHistoryBudget: 1000}
 	for _, trace := range []string{"", "   ", "never-served"} {
@@ -120,17 +97,12 @@ func TestCtxValueAdviceNoPhantom(t *testing.T) {
 	}
 }
 
-// TestCompactionThrashVerdict is the #2424 telemetry witness. Three consecutive
-// refill-to-limit turns end the session with COMPACTION_THRASH at the served session gate,
-// and the verdict surfaces as a CompactionBailReasons row plus its own /metrics counter.
 func TestCompactionThrashVerdict(t *testing.T) {
 	const trace = "tr-thrash"
 	t.Setenv(envCompactionThrashStop, "1")
 	s := &Server{compactHistoryBudget: 1000, metrics: newGatewayMetrics(time.Now())}
 	ctx := context.Background()
 
-	// Two back-to-back context events is an ordinary burst, not thrash: the session still
-	// admits. A stop that fired here would kill healthy sessions.
 	for i := 0; i < ctxThrashConsecutiveRefills-1; i++ {
 		s.observeCtxValue(trace, 1000, 0, 0, 20, true)
 	}
@@ -142,7 +114,6 @@ func TestCompactionThrashVerdict(t *testing.T) {
 		t.Fatalf("thrash counted at %d consecutive refills = %d, want 0", ctxThrashConsecutiveRefills-1, got)
 	}
 
-	// The third consecutive refill is the verdict.
 	s.observeCtxValue(trace, 1000, 0, 0, 20, true)
 	turn, ok, canceled := s.beginServedSessionTurn(ctx, trace)
 	if ok || canceled {
@@ -155,13 +126,10 @@ func TestCompactionThrashVerdict(t *testing.T) {
 	if turn.state.TraceID != trace {
 		t.Fatalf("refusal state lost the trace: %+v", turn.state)
 	}
-	// It must NOT read as a budget drain: a thrashing session is not continued by minting a
-	// continuation id, it is stopped.
 	if isBudgetResetReason(turn.state) {
 		t.Fatalf("COMPACTION_THRASH graded as a budget-reset reason (%+v) — it would silently re-arm the same traffic in a fresh window", turn.state)
 	}
 
-	// The refusal names itself on the wire rather than blaming an operator who never acted.
 	rec := httptest.NewRecorder()
 	writeSessionRefusal(rec, turn.state)
 	if rec.Code != http.StatusConflict {
@@ -175,8 +143,6 @@ func TestCompactionThrashVerdict(t *testing.T) {
 		t.Fatalf("thrash refusal blamed operator control; nobody paused this session:\n%s", body)
 	}
 
-	// /metrics: the CompactionBailReasons row an operator reads to answer "why is compaction
-	// not holding this session", plus the dedicated counter.
 	sum := s.metrics.adjudicationSummary()
 	if got := sum.CompactionBailReasons[ReasonCompactionThrash]; got != 1 {
 		t.Fatalf("CompactionBailReasons[%s] = %d, want 1 (rows: %v)", ReasonCompactionThrash, got, sum.CompactionBailReasons)
@@ -193,13 +159,11 @@ func TestCompactionThrashVerdict(t *testing.T) {
 		t.Fatal("thrash was emitted as a bail_reason label — that HELP claims a CLOSED set owned by the compactor's own vocabulary")
 	}
 
-	// ONE verdict per thrashing stretch: a fourth refill does not re-count.
 	s.observeCtxValue(trace, 1000, 0, 0, 20, true)
 	if got := s.metrics.adjudicationSummary().CompactionBailReasons[ReasonCompactionThrash]; got != 1 {
 		t.Fatalf("thrash counted %d times for one stretch, want 1 — the counter measures sessions, not turns", got)
 	}
 
-	// A turn that fires no context event breaks the run: the window stopped refilling.
 	s.observeCtxValue(trace, 300, 0, 0, 20, false)
 	if streak := s.compactionThrashStreak(trace); streak != 0 {
 		t.Fatalf("streak = %d after a non-event turn, want 0", streak)
@@ -209,9 +173,6 @@ func TestCompactionThrashVerdict(t *testing.T) {
 	}
 }
 
-// TestCompactionThrashStopIsOptIn: with FAK_COMPACTION_THRASH_STOP unset the served path is
-// byte-for-byte historical — a thrashing session is COUNTED but never refused. Detection
-// ships on; enforcement soaks first.
 func TestCompactionThrashStopIsOptIn(t *testing.T) {
 	const trace = "tr-thrash-unarmed"
 	t.Setenv(envCompactionThrashStop, "")
@@ -230,9 +191,6 @@ func TestCompactionThrashStopIsOptIn(t *testing.T) {
 	}
 }
 
-// TestCompactionThrashIsARegisteredReason: the verdict is not free text. It has to resolve
-// in the repo's refusal vocabulary (dos.toml — what `dos man wedge COMPACTION_THRASH --explain`
-// reads), so the token the wire carries is the token an operator can look up.
 func TestCompactionThrashIsARegisteredReason(t *testing.T) {
 	toml, err := os.ReadFile(filepath.Join("..", "..", "dos.toml"))
 	if err != nil {

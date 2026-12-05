@@ -15,15 +15,9 @@ type toolFailureNote struct {
 	Command    string
 	Recovery   string
 	Token      auditreason.ToolFailure
-	// Digest is the content hash of the failing tool result, the admission-ledger key
-	// that dedups this recovery note to once per unique result across client replays.
-	Digest string
+	Digest     string
 }
 
-// toolFailureNotes detects known tool-executor failures in replayed tool results.
-// A result body is only the failure witness: the command is recovered from the
-// paired assistant tool call by ToolCallID, so quoted transcripts cannot trigger
-// a recovery note.
 func toolFailureNotes(messages []agent.Message) []toolFailureNote {
 	gitGhShellSucceeded := hasSuccessfulGitGhShellCall(messages)
 	out := make([]toolFailureNote, 0, 1)
@@ -77,11 +71,6 @@ func toolFailureNoteText(notes []toolFailureNote) string {
 	return "[fak] " + token + ": " + itoa(uint64(len(notes))) + " Bash git/gh commands ended with exit 143; recovery: " + strings.Join(recoveries, " ; ")
 }
 
-// toolFailureNoteOnce surfaces the exit-143 recovery note ONCE per unique failing
-// result per trace. Dedup is now a query against the admission ledger (#2417) keyed on
-// the result's content hash — the same entry admission keys to — so the separate
-// notedToolFailures map is gone. An empty trace has no session to key on and always
-// emits (the un-deduped fallback).
 func (s *Server) toolFailureNoteOnce(trace string, messages []agent.Message) string {
 	notes := toolFailureNotes(messages)
 	if s == nil || trace == "" {

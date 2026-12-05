@@ -9,12 +9,6 @@ import (
 	"time"
 )
 
-// TestStreamResponseOutlivesServerWriteTimeout pins the queued-subagent fix: a server-wide
-// WriteTimeout (90s for proxy backends) bounds the WHOLE response, so an SSE turn that
-// waited behind siblings was cut mid-stream. Through the metrics recorder every route
-// shares, a 200 text/event-stream response clears that deadline while a buffered one
-// keeps it.
-//
 // fak-test:runtime fast est=1s
 func TestStreamResponseOutlivesServerWriteTimeout(t *testing.T) {
 	const timeout = 200 * time.Millisecond

@@ -2,10 +2,6 @@
 
 package model
 
-// qGemm8SIMDTokenTail replaces serial scalar token-tail arithmetic with the
-// existing exact tile kernels. Only the absent token columns are zero-padded;
-// the caller's panel and weights are never changed. SIMD lanes within a valid
-// output cell do not mix with padded cells, so its FMA/reduction order is intact.
 func qGemm8SIMDTokenTail(qt *q8Tensor, qp *q8Panel, Y []float32, first int, wide bool) bool {
 	if first == qp.P || qt.out == 0 {
 		return true
@@ -57,9 +53,6 @@ func qGemm8SIMDTokenTail(qt *q8Tensor, qp *q8Panel, Y []float32, first int, wide
 	return true // existing worker barrier completes before scratch is released
 }
 
-// qGemm8AVX2RowTail handles only the one/two final weight rows and the even
-// token bulk. Padding is local and bounded by three weight rows; caller-owned
-// output sees only valid cells. The odd token column belongs to the helper above.
 func qGemm8AVX2RowTail(qt *q8Tensor, qp *q8Panel, Y []float32, first, tokens int) bool {
 	if first == qt.out || tokens == 0 {
 		return true

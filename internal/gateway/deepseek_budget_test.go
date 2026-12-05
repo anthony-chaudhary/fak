@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// TestDeepSeekBudgetConstantsPinned pins the #3015 acceptance that Pro/Flash
-// configured constants come from the official sources and the table FAILS CLOSED for
-// any other model id — the same discipline the price table holds.
 func TestDeepSeekBudgetConstantsPinned(t *testing.T) {
 	want := map[string]DeepSeekModelSpec{
 		"deepseek-v4-pro": {
@@ -54,13 +51,11 @@ func TestDeepSeekBudgetConstantsPinned(t *testing.T) {
 			t.Errorf("%s spec carries no source URL — a pinned constant must cite its source", model)
 		}
 	}
-	// The pre-V4 aliases resolve to the flash tier.
 	for _, alias := range []string{"deepseek-chat", "deepseek-reasoner"} {
 		if spec, ok := deepSeekBudgetSpecFor(alias); !ok || spec.Model != "deepseek-v4-flash" {
 			t.Errorf("alias %q resolved to (%q, %v), want the flash tier", alias, spec.Model, ok)
 		}
 	}
-	// Fail closed on anything else.
 	if _, ok := deepSeekBudgetSpecFor("gpt-4o"); ok {
 		t.Error("deepSeekBudgetSpecFor resolved a non-DeepSeek model — the table must fail closed")
 	}
@@ -69,10 +64,6 @@ func TestDeepSeekBudgetConstantsPinned(t *testing.T) {
 	}
 }
 
-// TestDeepSeekBudgetEveryRowLabeled is the acceptance witness that the report FAILS
-// (here: is caught) if any emitted row lacks provenance. Every flattened row must
-// carry a non-empty label from the closed vocabulary, and the deterministic report
-// must never emit WITNESSED (there is no fak measurement behind it).
 func TestDeepSeekBudgetEveryRowLabeled(t *testing.T) {
 	for _, model := range []string{"deepseek-v4-pro", "deepseek-v4-flash"} {
 		rep, ok := DeepSeekBudget(model, BudgetInputs{})
@@ -92,7 +83,6 @@ func TestDeepSeekBudgetEveryRowLabeled(t *testing.T) {
 			}
 		}
 	}
-	// The closed-vocabulary predicate itself: empty and junk are rejected, known labels accepted.
 	if DeepSeekBudgetProvenanceValid("") {
 		t.Error("empty provenance was accepted — an unlabeled row must be rejected")
 	}
@@ -106,9 +96,6 @@ func TestDeepSeekBudgetEveryRowLabeled(t *testing.T) {
 	}
 }
 
-// TestDeepSeekBudgetRefusesNativeSupport witnesses the honest-refusal condition: a
-// deterministic report NEVER grants a "1M native support" claim, and it names the
-// three missing measured witnesses instead of laundering MODELED numbers into a yes.
 func TestDeepSeekBudgetRefusesNativeSupport(t *testing.T) {
 	rep, ok := DeepSeekBudget("deepseek-v4-pro", BudgetInputs{V32KVBytesPerToken: 128})
 	if !ok {
@@ -129,8 +116,6 @@ func TestDeepSeekBudgetRefusesNativeSupport(t *testing.T) {
 	}
 }
 
-// TestDeepSeekBudgetWeightStorageBounds witnesses the FP4/FP8 mixed-precision bounds:
-// the floor is the all-FP4 lower bound, strictly below the all-FP8 ceiling, MODELED.
 func TestDeepSeekBudgetWeightStorageBounds(t *testing.T) {
 	rep, _ := DeepSeekBudget("deepseek-v4-pro", BudgetInputs{})
 	ws := rep.WeightStorage
@@ -148,12 +133,7 @@ func TestDeepSeekBudgetWeightStorageBounds(t *testing.T) {
 	}
 }
 
-// TestDeepSeekBudgetKVBaselineSeam witnesses the seam where a witnessed baseline plugs
-// in: with no baseline the KV rows are ratio-only (PAPER_CLAIMED, zero absolute); with
-// a baseline supplied the absolute KV grows linearly with context and turns MODELED —
-// but never WITNESSED, because ratio×baseline is still a model.
 func TestDeepSeekBudgetKVBaselineSeam(t *testing.T) {
-	// Default: ratio-only.
 	def, _ := DeepSeekBudget("deepseek-v4-flash", BudgetInputs{})
 	for _, c := range def.Contexts {
 		if c.AbsoluteKVBytes != 0 {
@@ -166,13 +146,10 @@ func TestDeepSeekBudgetKVBaselineSeam(t *testing.T) {
 			t.Errorf("KV ratio = %.2f, want %.2f", c.KVRatioVsV32, DeepSeekV4FlashKVRatioVsV32)
 		}
 	}
-	// With a baseline: absolute KV, MODELED, monotonically increasing in context.
 	withBase, _ := DeepSeekBudget("deepseek-v4-flash", BudgetInputs{V32KVBytesPerToken: 100})
 	var prev float64 = -1
 	sawAbsolute := false
 	for _, c := range withBase.Contexts {
-		// Compute the expected value through the same runtime float64 path (not
-		// constant folding) so the check is exact rather than off by ulps.
 		ratio := DeepSeekV4FlashKVRatioVsV32
 		baseline := 100.0
 		want := ratio * baseline * float64(c.ContextTokens)
@@ -191,17 +168,12 @@ func TestDeepSeekBudgetKVBaselineSeam(t *testing.T) {
 	if !sawAbsolute {
 		t.Fatal("no context rows emitted with a baseline supplied")
 	}
-	// A supplied baseline must not manufacture a WITNESSED grant.
 	if withBase.NativeSupport.Granted {
 		t.Error("a MODELED absolute KV granted native support — a model is not a witness")
 	}
 }
 
-// TestDeepSeekBudgetContextClamp witnesses that the default 4K..1M buckets are emitted
-// in ascending order and no bucket exceeds the documented context ceiling.
 func TestDeepSeekBudgetContextClamp(t *testing.T) {
-	// 2_000_000 is above the 1,000,000 ceiling and must be dropped; the exact-ceiling
-	// bucket must be kept.
 	rep, _ := DeepSeekBudget("deepseek-v4-pro", BudgetInputs{Contexts: []int{4096, DeepSeekV4MaxContextTokens, 2_000_000, 32768}})
 	var last int
 	for _, c := range rep.Contexts {
@@ -221,8 +193,6 @@ func TestDeepSeekBudgetContextClamp(t *testing.T) {
 	}
 }
 
-// TestDeepSeekBudgetRenderJSONMarkdown witnesses acceptance row #1: the report emits
-// JSON + markdown, each carrying per-row provenance labels.
 func TestDeepSeekBudgetRenderJSONMarkdown(t *testing.T) {
 	rep, _ := DeepSeekBudget("deepseek-v4-pro", BudgetInputs{})
 

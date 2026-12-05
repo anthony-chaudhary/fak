@@ -11,9 +11,6 @@ import (
 )
 
 // fak-test:runtime integration est=3s lane=cuda
-// Executes the actual two routed model consumers on CUDA with deterministic
-// Q2_K/Q3_K fixture weights. This is pipeline integration, not full-model
-// numerical/performance qualification; existing MMID parity tests remain required.
 func TestV41RoutedFullQualificationCUDA(t *testing.T) {
 	if os.Getenv("FAK_CUDA_REQUIRE_DEVICE") != "1" {
 		t.Fatal("qualification requires FAK_CUDA_REQUIRE_DEVICE=1; no skip/fallback")

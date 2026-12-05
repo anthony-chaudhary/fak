@@ -10,9 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/guardvars"
 )
 
-// ObservationSnapshotSchemaV1 is the compatibility contract for the aggregate
-// gateway read. Each source remains a guardvars.ObservationEnvelope so source
-// evolution is bounded independently of the outer snapshot.
 const ObservationSnapshotSchemaV1 = "fak-observation-snapshot/1"
 
 const (
@@ -35,17 +32,12 @@ const (
 	observationProvenanceHarness      = "host.harness_sampler"
 )
 
-// ObservationSnapshot is one point-in-time, payload-free gateway view. ObservedAt
-// is the request boundary shared by every source captured at that instant; a
-// source envelope may carry an older source-specific timestamp when it is stale.
 type ObservationSnapshot struct {
 	Schema     string                     `json:"schema"`
 	ObservedAt string                     `json:"observed_at"`
 	Sources    ObservationSnapshotSources `json:"sources"`
 }
 
-// ObservationSnapshotSources is the stable set of source families required by
-// the first observation contract.
 type ObservationSnapshotSources struct {
 	Sessions         guardvars.ObservationEnvelope `json:"sessions"`
 	CacheAttribution guardvars.ObservationEnvelope `json:"cache_attribution"`
@@ -54,9 +46,6 @@ type ObservationSnapshotSources struct {
 	FeaturesProof    guardvars.ObservationEnvelope `json:"features_proof"`
 }
 
-// ObservationSessionData is the payload-free live-session projection shared
-// with /debug/vars, plus an explicit count so a clean zero is data rather than
-// an omitted or null collection.
 type ObservationSessionData struct {
 	Sessions []guardvars.SessionVars `json:"sessions"`
 	Count    int                     `json:"count"`

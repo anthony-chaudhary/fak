@@ -53,9 +53,6 @@ func v41CompressorNormAssertPublications(t *testing.T, got, want *v41ForwardStat
 	}
 }
 
-// Real Session entry points with CPU-recording arithmetic. Both exact latent
-// publications and reader selections are checked independently of final logits.
-// Neither the ratio-two shared reader nor the ratio-zero layer owns a compressor.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=5s lane=default
 func TestV41CompressorNormSession(t *testing.T) {
@@ -77,8 +74,6 @@ func TestV41CompressorNormSession(t *testing.T) {
 				if s.v41State().compressorNorm == nil {
 					t.Fatal("qualified session did not bind compressor normalization")
 				}
-				// Malformed IDs still refuse; continuation below must use the
-				// reduced fixture's vocabulary rather than token positions.
 				if err := recoverError(func() { s.Prefill([]int{m.Cfg.VocabSize}) }); !errors.Is(err, ErrV41ForwardStage) || len(s.v41State().history) != 0 || len(b.records) != 0 {
 					t.Fatal("out-of-range token did not refuse before compressor work")
 				}
@@ -167,8 +162,6 @@ func TestV41CompressorNormSession(t *testing.T) {
 	}
 }
 
-// Direct step exposes the borrowed scratch so its callback lifetime is observable;
-// the session tests above exercise public entry points and transaction ownership.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=1s lane=default
 func TestV41CompressorNormEphemeralScratch(t *testing.T) {

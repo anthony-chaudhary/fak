@@ -6,7 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The backend publication is preallocated to isolate host pick materialization.
 type v41PickSlabBackend struct {
 	compute.Backend
 	picks compute.V41RouterPicks
@@ -57,7 +56,6 @@ func TestV41DeviceRoutePickSlabOwnershipAndAllocations(t *testing.T) {
 	if got[0][0].expert != 0 || got[0][0].weight != 1.0/1024 {
 		t.Fatal("backend publication aliases retained picks")
 	}
-	// Two output buffers plus the existing error-classification storage.
 	if allocs > 3 {
 		t.Fatalf("pick materialization allocated %g objects for %d rows, want at most 3", allocs, rows)
 	}

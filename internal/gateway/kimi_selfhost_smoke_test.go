@@ -13,33 +13,6 @@ import (
 	"time"
 )
 
-// Kimi K2 self-hosted baseline smoke (sibling of deepseek_selfhost_smoke_test.go).
-//
-// This is the OPTIONAL live half of the self-host baseline described in
-// docs/benchmarks/KIMI-SELFHOST-BASELINE-RUNBOOK.md. It exercises the
-// OpenAI-compatible upstream contract that `fak serve --provider
-// openai-compatible --base-url $KIMI_SELFHOST_BASE_URL` forwards to — the
-// gateway's proxy planner posts to `BaseURL + "/chat/completions"`, so this
-// smoke drives the same wire against a real vLLM/SGLang/NIM Kimi K2 server
-// brought up by scripts/dgx-kimi-serve.sh.
-//
-// It is KEYLESS from fak's perspective: the test skips cleanly (never fails)
-// when KIMI_SELFHOST_BASE_URL is unset, so `go test ./internal/gateway` stays
-// green on a box with no model server. When the env var IS set it collects the
-// minimum evidence for a "supported self-hosted route":
-//
-//  1. readiness    — GET  {base}/models returns 200 with a model roster
-//  2. non-stream   — POST {base}/chat/completions (stream:false) returns
-//     content + a usage block
-//  3. streaming    — POST {base}/chat/completions (stream:true) yields SSE
-//     deltas terminated by [DONE]
-//
-// NO throughput/latency headline is claimed here — that requires a real tuned
-// baseline per the runbook. This is a wire-readiness witness only.
-//
-// Note the route split: Kimi K3 is Moonshot's CLOUD API (not self-hostable) and
-// is witnessed by internal/agent/kimi_k3_test.go against the Moonshot wire; this
-// file witnesses the SELF-HOST K2 wire fak fronts. They are different targets.
 const (
 	kimiSelfhostBaseEnv  = "KIMI_SELFHOST_BASE_URL"
 	kimiSelfhostModelEnv = "KIMI_SELFHOST_MODEL"
@@ -47,10 +20,6 @@ const (
 	kimiSelfhostDefModel = "moonshotai/Kimi-K2-Instruct"
 )
 
-// kimiSelfhostConfig reads the env-provided upstream shape, or signals skip when
-// the base URL is unset. The base URL is used verbatim as the OpenAI-compatible
-// root (typically ending in "/v1"), matching how the gateway proxy planner
-// treats Config.BaseURL.
 func kimiSelfhostConfig(t *testing.T) (base, model, key string) {
 	t.Helper()
 	base = strings.TrimRight(strings.TrimSpace(os.Getenv(kimiSelfhostBaseEnv)), "/")
@@ -80,14 +49,6 @@ func kimiSelfhostDo(t *testing.T, req *http.Request, key string) *http.Response 
 	return resp
 }
 
-// kimiSelfhostSkipIfOverloaded turns an upstream capacity signal into a clean
-// skip rather than a failure. A shared or busy serving node throttling this
-// probe (HTTP 429/503, or a gRPC-style "ResourceExhausted" body — the exact
-// shape a pooled vLLM/SGLang/NIM endpoint returns under load) is NOT a fak wire
-// defect: the wire can only be judged when the upstream actually served the
-// request. This keeps a transient capacity 503 from reddening the suite while
-// still failing hard on a genuine wire break (4xx contract errors, malformed
-// bodies, missing [DONE]).
 func kimiSelfhostSkipIfOverloaded(t *testing.T, status int, body []byte) {
 	t.Helper()
 	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable ||
@@ -98,9 +59,6 @@ func kimiSelfhostSkipIfOverloaded(t *testing.T, status int, body []byte) {
 	}
 }
 
-// TestKimiSelfHostReadiness is the readiness rung: the served engine answers
-// /models with the roster fak needs to route. Skips cleanly when no upstream is
-// configured.
 func TestKimiSelfHostReadiness(t *testing.T) {
 	base, model, key := kimiSelfhostConfig(t)
 
@@ -134,8 +92,6 @@ func TestKimiSelfHostReadiness(t *testing.T) {
 			served = true
 		}
 	}
-	// A roster that does not name the configured model is a routing mismatch worth
-	// surfacing honestly, not a hard failure — the operator may front an alias.
 	if !served {
 		t.Logf("readiness OK, but configured model %q is not in the roster %v — "+
 			"set %s to a served id before quoting a result", model, ids, kimiSelfhostModelEnv)
@@ -143,17 +99,12 @@ func TestKimiSelfHostReadiness(t *testing.T) {
 	t.Logf("readiness OK: %d model(s) served: %v", len(ids), ids)
 }
 
-// TestKimiSelfHostNonStreaming is the non-streaming completion rung: one tiny
-// chat completion returns content and an honest usage block.
 func TestKimiSelfHostNonStreaming(t *testing.T) {
 	base, model, key := kimiSelfhostConfig(t)
 
 	reqBody, _ := json.Marshal(map[string]any{
-		"model":    model,
-		"messages": []map[string]string{{"role": "user", "content": "Reply with the single word: ready"}},
-		// 64, not 16: a Kimi "thinking" variant can spend the budget on
-		// reasoning_content and leave message.content empty. 64 gives visible
-		// content room while staying a trivially cheap probe.
+		"model":       model,
+		"messages":    []map[string]string{{"role": "user", "content": "Reply with the single word: ready"}},
 		"max_tokens":  64,
 		"temperature": 0,
 		"stream":      false,
@@ -191,9 +142,6 @@ func TestKimiSelfHostNonStreaming(t *testing.T) {
 	if len(out.Choices) == 0 {
 		t.Fatalf("non-streaming completion returned no choices: %s", body)
 	}
-	// A thinking-mode turn is a live wire even when message.content is empty: the
-	// tokens land in reasoning_content instead. Treat either as content evidence;
-	// only both-empty is a real wire failure.
 	msg := out.Choices[0].Message
 	if strings.TrimSpace(msg.Content) == "" && strings.TrimSpace(msg.ReasoningContent) == "" {
 		t.Fatalf("non-streaming completion returned no content and no reasoning_content: %s", body)
@@ -202,9 +150,6 @@ func TestKimiSelfHostNonStreaming(t *testing.T) {
 		t.Logf("non-streaming completion produced reasoning_content but empty content — " +
 			"thinking-mode consumed the token budget; wire is live (raise max_tokens for visible content)")
 	}
-	// Usage/counter behavior, documented honestly rather than assumed: a compliant
-	// engine reports token counts; a build that omits them is a recorded gap, not a
-	// synthesized number.
 	if out.Usage.TotalTokens == 0 {
 		t.Logf("non-streaming completion OK but usage block is absent/zero — record "+
 			"the counter gap honestly in the runbook (prompt=%d completion=%d)",
@@ -215,9 +160,6 @@ func TestKimiSelfHostNonStreaming(t *testing.T) {
 	}
 }
 
-// TestKimiSelfHostStreaming is the streaming rung: a stream:true request yields
-// incremental SSE deltas terminated by the [DONE] sentinel, assembling non-empty
-// content.
 func TestKimiSelfHostStreaming(t *testing.T) {
 	base, model, key := kimiSelfhostConfig(t)
 

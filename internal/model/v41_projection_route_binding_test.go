@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// Replacing an ordinary seam must preserve its opaque wrapper's output and
-// captured refusal. The old binding remains usable by an already-bound scratch.
 // fak-test:runtime fast est=10ms lane=default
 func TestV41ProjectionRouteBindingEquivalence(t *testing.T) {
 	var calls []string

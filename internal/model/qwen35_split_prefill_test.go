@@ -6,8 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// qwen35SplitTestCfg8 is the 8-layer twin of qwen35HybridQ4KTestCfg (two 3:1 groups), so a
-// device boundary of 4 is group-aligned and strictly inside the stack.
 func qwen35SplitTestCfg8() Config {
 	cfg := qwen35HybridQ4KTestCfg()
 	cfg.NumLayers = 8
@@ -18,10 +16,6 @@ func qwen35SplitTestCfg8() Config {
 	return cfg
 }
 
-// newQwen35SplitTestSession returns a split-placement decision fixture: a host session with
-// the first gpuLayers layers marked device-side. The cpu-ref backend cannot run qwen35 GDN
-// sessions (NewBackendSession panics), so it is attached to the built session directly. The
-// decline ladder reads only session fields and never executes a device op.
 func newQwen35SplitTestSession(t *testing.T, m *Model, gpuLayers int, q4k bool) *Session {
 	t.Helper()
 	be := compute.Pick("cpu-ref")
@@ -32,14 +26,10 @@ func newQwen35SplitTestSession(t *testing.T, m *Model, gpuLayers int, q4k bool) 
 	s.Backend = be
 	s.DenseGPULayers = gpuLayers
 	s.Q4K = q4k
-	// The route status lives on the backend-owned qwen35 HAL state, which a real device
-	// session allocates on open; the fixture allocates the same empty holder directly.
 	s.qwen35HAL = &qwen35HALState{}
 	return s
 }
 
-// TestQwen35SplitPrefillFlagOffLeavesRouteUnchanged proves the default (switch off) leaves a
-// split qwen35 prefill exactly on the existing token loop: no used result and no route status.
 func TestQwen35SplitPrefillFlagOffLeavesRouteUnchanged(t *testing.T) {
 	SetQwen35SplitPrefill(false)
 	cfg := qwen35HybridQ4KTestCfg()
@@ -53,8 +43,6 @@ func TestQwen35SplitPrefillFlagOffLeavesRouteUnchanged(t *testing.T) {
 	}
 }
 
-// TestQwen35SplitPrefillFlagOnRecordsTypedDeclines proves that with the switch on, each
-// precondition miss is recorded with its typed reason rather than falling back silently.
 func TestQwen35SplitPrefillFlagOnRecordsTypedDeclines(t *testing.T) {
 	SetQwen35SplitPrefill(true)
 	t.Cleanup(func() { SetQwen35SplitPrefill(false) })
@@ -88,8 +76,6 @@ func TestQwen35SplitPrefillFlagOnRecordsTypedDeclines(t *testing.T) {
 	}
 }
 
-// TestQwen35SplitPrefillNonSplitSessionIgnoresSwitch proves the switch never touches a session
-// whose placement is not split (no device layers), even when it is on.
 func TestQwen35SplitPrefillNonSplitSessionIgnoresSwitch(t *testing.T) {
 	SetQwen35SplitPrefill(true)
 	t.Cleanup(func() { SetQwen35SplitPrefill(false) })
@@ -102,12 +88,6 @@ func TestQwen35SplitPrefillNonSplitSessionIgnoresSwitch(t *testing.T) {
 	}
 }
 
-// TestPrefillQwen35SplitHostBandMatchesTokenLoop proves the handoff the split route relies on:
-// a device-band panel (layers [0,2), stood in on the host here) followed by the batched host
-// band over layers [2,4) yields the same logits, KV and linear-attention caches as the per-token
-// Q4K loop, and the same greedy tokens for several decode steps after the prefill. The
-// withBackend case attaches a device backend to the split session, as production does, so the
-// host band runs with the layer-level backend flag a real split session sees.
 func TestPrefillQwen35SplitHostBandMatchesTokenLoop(t *testing.T) {
 	setQ4KSDOTForTest(false)
 	t.Cleanup(func() { setQ4KSDOTForTest(true) })
@@ -145,7 +125,6 @@ func TestPrefillQwen35SplitHostBandMatchesTokenLoop(t *testing.T) {
 			assertKVCacheQuantCloseTol(t, "split host band", ref.Cache, got.Cache, kTol, vTol)
 			assertLinearAttnCacheQuantClose(t, "split host band", ref.Cache.linear, got.Cache.linear)
 
-			// Greedy decode from both states: every step must pick the same token and stay close.
 			refState := m.NewSession()
 			refState.Q4K = true
 			for _, id := range prompt {
@@ -165,9 +144,6 @@ func TestPrefillQwen35SplitHostBandMatchesTokenLoop(t *testing.T) {
 	}
 }
 
-// TestQwen35SplitPrefillDeclineCountedOnce proves a split decline reaches the prefill fallback
-// counter exactly once, with its typed reason, and that the whole-sequence route is told to stand
-// aside for the same prompt.
 func TestQwen35SplitPrefillDeclineCountedOnce(t *testing.T) {
 	SetQwen35SplitPrefill(true)
 	t.Cleanup(func() { SetQwen35SplitPrefill(false) })

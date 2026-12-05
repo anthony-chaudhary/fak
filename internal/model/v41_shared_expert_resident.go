@@ -14,8 +14,6 @@ type v41ColdSharedWeight struct {
 	resolve func() compute.Tensor
 }
 
-// Reuse the scalar projection's resident format, optional native capability,
-// cache identity and lazy staging. Admission never reads or uploads weight data.
 func (s *Session) v41ColdSharedWeight(name string, out, in int) (v41ColdSharedWeight, bool) {
 	dtype, ok := s.v41HeadProjectionDtype(name, out, in)
 	if !ok {
@@ -505,28 +503,17 @@ func (s *Session) v41SharedExpertPanelChunk(layer int, input []float32, rows, H,
 	return result, nil
 }
 
-// A decode-only consumer borrows the final published row before cleanup. It
-// registers every new temporary with own before issuing dependent work. The
-// consumer returns an unrounded F32 sum; the chain owns its checked readback.
 type v41SharedResidentConsumer func(shared compute.Tensor, own func(compute.Tensor) bool, stage *string) (compute.Tensor, error)
 
-// The layer takes this read-only snapshot once, after its other projections.
-// Only this chain stages weights inside the subsequent shared-expert loop.
-// Appending its lazy resolutions protects future tokens without rescanning the
-// whole model cache for every row or temporary tensor.
 func (s *Session) v41ColdSharedExpertChain(layer int) v41ColdSharedResidentFunc {
 	return s.v41SharedExpertChain(layer, true, nil, nil)
 }
 
-// Both cold prefill and the owner-bound decode tail select one packed read for
-// the four existing status records.
 func (s *Session) v41DeferredSharedExpertChain(layer int) v41ColdSharedResidentFunc {
 	return s.v41SharedExpertChain(layer, true, nil, nil)
 }
 
 func (s *Session) v41SharedExpertChain(layer int, deferredChecks bool, consume v41SharedResidentConsumer, afterChecked func(compute.Tensor) error) v41ColdSharedResidentFunc {
-	// Reserve the resident snapshot plus this chain's three lazy weight resolutions.
-	// Keep the full snapshot: a malformed backend result may alias any resident.
 	residentCount := 0
 	if s != nil {
 		residentCount = len(s.halW)

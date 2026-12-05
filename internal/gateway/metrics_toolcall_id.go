@@ -9,17 +9,12 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// toolCallIDMetrics carries the two tool-call id invariant signals (see
-// docs/notes/TOOL-CALL-ID-INVARIANT.md). Both stay zero on a healthy front door
-// except reminted, which counts the ids the wire had to replace.
 type toolCallIDMetrics struct {
 	mu             sync.Mutex
 	reminted       map[string]uint64
 	dupTranscripts uint64
 }
 
-// recordToolCallRemints adds n re-minted tool-call ids, labeled by the wire that
-// rendered them. A nil receiver or n <= 0 is a no-op.
 func (m *gatewayMetrics) recordToolCallRemints(wire string, n int) {
 	if m == nil || n <= 0 {
 		return
@@ -32,8 +27,6 @@ func (m *gatewayMetrics) recordToolCallRemints(wire string, n int) {
 	m.toolCallIDs.reminted[wire] += uint64(n)
 }
 
-// recordInboundToolCallIDs counts an inbound request whose transcript already names
-// one tool-call id on more than one assistant call.
 func (m *gatewayMetrics) recordInboundToolCallIDs(messages []agent.Message) {
 	if m == nil || len(agent.DuplicateToolCallIDs(messages)) == 0 {
 		return
@@ -43,8 +36,6 @@ func (m *gatewayMetrics) recordInboundToolCallIDs(messages []agent.Message) {
 	m.toolCallIDs.dupTranscripts++
 }
 
-// writeToolCallIDMetrics writes fak_gateway_tool_call_id_reminted_total{wire} and
-// fak_gateway_inbound_duplicate_tool_call_id_total.
 func (m *gatewayMetrics) writeToolCallIDMetrics(b *strings.Builder) {
 	m.toolCallIDs.mu.Lock()
 	wires := make([]string, 0, len(m.toolCallIDs.reminted))

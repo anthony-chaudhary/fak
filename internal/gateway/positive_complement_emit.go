@@ -16,8 +16,6 @@ var positiveComplementSubstitutions atomic.Uint64
 var negframeRewriteSubstitutions atomic.Uint64
 var negationOperatorSubstitutions atomic.Uint64
 
-// positiveComplementEmitEnabled is default-off. Only an explicit truthy value enables mutation.
-// FAK_POSITIVE_COMPLEMENT is the #4445 soak flag; #4448 owns the broader lexical rewrite flag.
 func positiveComplementEmitEnabled() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("FAK_POSITIVE_COMPLEMENT"))) {
 	case "1", "true", "on", "yes":
@@ -36,8 +34,6 @@ func negframeRewriteEnabled() bool {
 	}
 }
 
-// negationOperatorEnabled controls the unified L1/L2 operator. It is default-on so managed
-// turns receive bounded positive-state normalization unless the benchmark ablation says off.
 func negationOperatorEnabled() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("FAK_NEGATION_OP"))) {
 	case "off", "0", "false", "no":
@@ -47,8 +43,6 @@ func negationOperatorEnabled() bool {
 	}
 }
 
-// applyNegframeRequestPass is the common managed-turn request seam. FAK_NEGATION_OP is the
-// master ablation: off means byte-identical input even if a legacy soak flag is set.
 func applyNegframeRequestPass(messages []agent.Message, traceID string) []agent.Message {
 	enabled := negationOperatorEnabled()
 	result := negframe.ReframeResult{}
@@ -68,8 +62,6 @@ func applyNegframeRequestPass(messages []agent.Message, traceID string) []agent.
 	return messages
 }
 
-// applyEmitNegationPass applies equivalence-gated L1 NNF followed by exact L2 finite-domain
-// complements. Refused and residual counts are content-free journal inputs.
 func applyEmitNegationPass(messages []agent.Message) ([]agent.Message, negframe.ReframeResult) {
 	result := negframe.ReframeResult{}
 	for i := range messages {
@@ -128,9 +120,6 @@ func applyMechanicalNegframeRewrite(messages []agent.Message, enabled bool) []ag
 	return messages
 }
 
-// applyPositiveComplementEmit is the request-side L2 hook. It walks model-visible message prose,
-// substitutes only exact finite-domain complements, and leaves the slice byte-for-byte equivalent
-// when disabled. The registry and ResolvePositive remain owned by negframe.
 func applyPositiveComplementEmit(messages []agent.Message, enabled bool) []agent.Message {
 	if !enabled {
 		return messages

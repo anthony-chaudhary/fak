@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// CPU ownership/continuation witness using the existing compressed source-reader
-// fixture. The estimate is unmeasured; no physical cache-hit speed is claimed.
 // fak-test:runtime medium est=3s lane=default
 func TestV41ImmutablePrefixFork(t *testing.T) {
 	t.Run("sealed_forks_restore_rollback_and_reset_independently", func(t *testing.T) {
@@ -39,8 +37,6 @@ func TestV41ImmutablePrefixFork(t *testing.T) {
 			t.Fatal("repeated admission replaced an already sealed owner")
 		}
 
-		// Cache publication precedes hits. Concurrent hits only read the sealed
-		// maps, retaining the same row allocations and independent mutable state.
 		var forks [4]*PrefixSnapshot
 		var errs [4]error
 		var wg sync.WaitGroup
@@ -152,8 +148,6 @@ func TestV41ImmutablePrefixFork(t *testing.T) {
 		state.publish([]V41AttentionStateUpdate{{Ref: V41AttentionStateRef{LayerID: 0}, Latent: []float32{1, 2}, IndexKey: []float32{3, 4}}})
 		state.sealPublications()
 		base := state.publicationPrefix
-		// An overwritten local key must charge and materialize only its visible
-		// value. Different lengths make accidental double-counting non-vacuous.
 		state.kvPublications[key] = []float32{5, 6, 7}
 		bytes, canonical := state.residentBytes(), state.clone()
 		if bytes != canonical.residentBytes() {

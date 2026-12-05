@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// GLM5NextOperatingEnvelopeReceipt schema for Issue #9438.
 type GLM5NextOperatingEnvelopeReceipt struct {
 	Schema                  string                 `json:"schema"`
 	Issue                   int                    `json:"issue"`
@@ -44,31 +43,24 @@ func TestGLM5NextOperatingEnvelope(t *testing.T) {
 		}
 	}
 
-	// 1. Stage checks
 	shortStage := env.Stages[0]
 	if shortStage.ContextTokens != 4096 {
 		t.Fatalf("stage 0 context tokens: %d, want 4096", shortStage.ContextTokens)
 	}
-	// Fixed KDA ballast is ~142.6 MB
 	if shortStage.KDABallastBytes != 142606336 {
 		t.Fatalf("unexpected KDA ballast bytes: %d", shortStage.KDABallastBytes)
 	}
-	// 1M stage check
 	oneMillionStage := env.Stages[4]
 	if oneMillionStage.ContextTokens != 1048576 {
 		t.Fatalf("stage 4 context tokens: %d, want 1048576", oneMillionStage.ContextTokens)
 	}
-	// DSA KV at 1M: 11 * 512 * 2 * 1048576 = 11,811,160,064 bytes (~11.81 GB)
 	if oneMillionStage.DSAKVBytes != 11811160064 {
 		t.Fatalf("unexpected 1M DSA KV bytes: %d", oneMillionStage.DSAKVBytes)
 	}
-	// Total at 1M: ~18.2GB weights + 11.81GB KV + 0.14GB KDA = ~30.15 GB, feasible on 96GB/128GB
 	if !oneMillionStage.FeasibleOn96GB || !oneMillionStage.FeasibleOn128GB {
 		t.Fatalf("1M context with active experts should be feasible on 96GB/128GB")
 	}
 
-	// 2. Admission checks
-	// On 24 GB VRAM: 4k fits, 1M exceeds
 	vram24GB := int64(24 * 1024 * 1024 * 1024)
 	if err := env.AdmitGLM5NextContext(4096, vram24GB); err != nil {
 		t.Fatalf("expected 4k context to admit on 24GB: %v", err)
@@ -77,18 +69,15 @@ func TestGLM5NextOperatingEnvelope(t *testing.T) {
 		t.Fatalf("expected 1M context to refuse on 24GB")
 	}
 
-	// 1M context admits on 96 GB
 	vram96GB := int64(96 * 1024 * 1024 * 1024)
 	if err := env.AdmitGLM5NextContext(1048576, vram96GB); err != nil {
 		t.Fatalf("expected 1M context to admit on 96GB: %v", err)
 	}
 
-	// Beyond 1M refuses
 	if err := env.AdmitGLM5NextContext(2000000, vram96GB); err == nil {
 		t.Fatalf("expected >1M context to refuse")
 	}
 
-	// 3. Emit witness receipt
 	receipt := GLM5NextOperatingEnvelopeReceipt{
 		Schema:                  "fak-native-operating-envelope/v1",
 		Issue:                   9438,

@@ -62,8 +62,6 @@ func TestPhysicalBlockAllocationIncarnation(t *testing.T) {
 		t.Fatalf("replacement after stale operations = (%p, %v), want (%p, nil)", got, err, replacement)
 	}
 
-	// Retirement is keyed by the allocator's private incarnation identity, not
-	// the exported ID mirror on the block object.
 	replacementID := replacement.ID
 	replacement.ID = oldID
 	if got, err := alloc.GetBlock(replacementID); err != nil || got != replacement {

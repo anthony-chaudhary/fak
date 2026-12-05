@@ -11,18 +11,6 @@ import (
 	"time"
 )
 
-// TestServeSmokeE2E boots the REAL gateway over an actual TCP socket — the full
-// New() -> Serve(listener) lifecycle, not httptest with a stubbed Handler — and
-// drives a first-time client's three core live-API surfaces end to end: the
-// unauthenticated health check, the OpenAI-compatible chat-completions proxy, and
-// the native Anthropic /v1/messages server. It then cancels the context and asserts
-// the server drains cleanly.
-//
-// This is the automated analogue of the manual scripts/dogfood-claude.sh --smoke
-// witness. CI runs `go test ./...` on Linux, so this gates every commit to the
-// serve wire: a regression in real startup, listener-bind, graceful shutdown, or a
-// full client request/response roundtrip now fails CI rather than slipping past the
-// httptest-only unit tests (which never bind a port).
 func TestServeSmokeE2E(t *testing.T) {
 	srv := newTestServer(t) // offline mock planner + a tool-adjudicating kernel, no auth
 
@@ -50,13 +38,10 @@ func TestServeSmokeE2E(t *testing.T) {
 	client := &http.Client{Timeout: 5 * time.Second}
 	waitServing(t, client, base+"/healthz")
 
-	// 1) /healthz — unauthenticated liveness over the real socket.
 	if code, body := smokeGet(t, client, base+"/healthz"); code != http.StatusOK || body["ok"] != true {
 		t.Fatalf("/healthz = %d %v, want 200 ok:true", code, body)
 	}
 
-	// 2) OpenAI /v1/chat/completions — the proxy surface. The offline mock proposes
-	// a tool call; the kernel adjudicates it before the body crosses the boundary.
 	code, chat := smokePost(t, client, base+"/v1/chat/completions",
 		`{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"allow_x","parameters":{"type":"object"}}}]}`)
 	if code != http.StatusOK {
@@ -66,7 +51,6 @@ func TestServeSmokeE2E(t *testing.T) {
 		t.Fatalf("/v1/chat/completions missing choices: %v", chat)
 	}
 
-	// 3) Anthropic /v1/messages — the native Claude-Code-facing surface.
 	code, msg := smokePost(t, client, base+"/v1/messages",
 		`{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`)
 	if code != http.StatusOK {
@@ -80,9 +64,6 @@ func TestServeSmokeE2E(t *testing.T) {
 	}
 }
 
-// waitServing polls url until the bound listener accepts and answers (the Serve
-// goroutine reaches hs.Serve a beat after MarkReady), failing the test if the
-// gateway never comes up within the budget.
 func waitServing(t *testing.T, client *http.Client, url string) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)

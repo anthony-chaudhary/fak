@@ -21,10 +21,6 @@ type expertHALRecordingBackend struct {
 func (b *expertHALRecordingBackend) Name() string                     { return "cuda-test" }
 func (b *expertHALRecordingBackend) SupportsRoutedExpertKQuant() bool { return true }
 
-// SupportsDeviceWeightDtype delegates to the wrapped backend: this recorder is a pass-through
-// shim (it only counts MatMul/SwiGLU/Upload), so it serves exactly the weight dtypes its
-// underlying backend does. In these tests that backend is compute.Default() (cpu-ref), which
-// genuinely serves Q4_K/Q5_K/Q6_K in MatMul — so the delegation is honest, not a blanket true.
 func (b *expertHALRecordingBackend) SupportsDeviceWeightDtype(dt compute.Dtype) bool {
 	return compute.BackendSupportsDeviceWeightDtype(b.Backend, dt)
 }
@@ -104,7 +100,6 @@ func TestExpertSwiGLUUsesResidentHALQ4K(t *testing.T) {
 		}
 	}
 
-	// A second token reuses all three resident weights; only the activation upload repeats.
 	expertSwiGLU(m, 0, 0, x, sessionQ4KKernel{s: s})
 	if be.uploads[compute.Q4_K] != 3 {
 		t.Fatalf("resident weights reuploaded: %d", be.uploads[compute.Q4_K])
@@ -122,7 +117,6 @@ func TestExpertSwiGLUStagesQ6KOnceRaw(t *testing.T) {
 	for i, name := range []string{gn, un} {
 		m.q4kw[name] = &q4kTensor{out: H, in: H, raw: buildRawQ4K(t, H, H, 71+i), nblk: 1}
 	}
-	// Zero Q6_K blocks are valid and dequantize to a zero down projection.
 	m.kqw = map[string]*kQuantTensor{dn: {out: H, in: H, nblk: 1, kind: kindQ6K, raw: make([]byte, H*kindQ6K.blockBytes())}}
 	be := &expertHALRecordingBackend{Backend: compute.Default(), uploads: map[compute.Dtype]int{}}
 	s := &Session{M: m, Backend: be, Q4K: true, halW: map[string]compute.Tensor{}}
@@ -176,9 +170,6 @@ func expertHALQ6KTensor(out, in int, seed int64) *kQuantTensor {
 }
 
 func TestExpertSwiGLUHALParity(t *testing.T) {
-	// Compare the backend against the exact f32 Q4_K oracle. On arm64 the
-	// production resident path defaults to activation-quantized int8 SDOT,
-	// which has its own quality contract and is not a 1e-5 f32 reference.
 	setQ4KSDOTForTest(false)
 	t.Cleanup(func() { setQ4KSDOTForTest(true) })
 
@@ -227,8 +218,6 @@ func TestExpertSwiGLUHALParity(t *testing.T) {
 					scale = a
 				}
 			}
-			// The recording backend executes the same f32 math as the scalar reference.
-			// CUDA retains Q5_K/Q6_K bytes raw and has its own native-kernel parity gate.
 			tol := 1e-5 * math.Max(1, scale)
 			if maxAbs > tol {
 				t.Fatalf("%s expert parity maxAbs=%g > tol=%g", tc.name, maxAbs, tol)
@@ -263,8 +252,6 @@ func TestExpertParallelRankLocalKQuantPrefersHALAndStagesOnlyOwned(t *testing.T)
 	cfg.NumExperts = 2
 	m := NewSyntheticMoE(cfg)
 
-	// Model a rank-0 sharded load: only expert 0 is resident. Gate/up are raw Q4_K
-	// and down is Q6_K, the same combination accepted by hostBatchedGLMExperts.
 	m.q4kw = map[string]*q4kTensor{}
 	m.kqw = map[string]*kQuantTensor{}
 	for i, proj := range []string{"gate_proj.weight", "up_proj.weight"} {

@@ -170,9 +170,6 @@ func TestQwen38MTPMixedQ4KMDraftVocabFilterProjectsResidentQ6KSubset(t *testing.
 	}
 	t.Cleanup(forward.Close)
 
-	// Metal has no row-subset GEMV contract. Keep the opt-in filter on the
-	// deterministic resident CPU path and compare it with that same full-head
-	// projection, rather than presenting it as a zero-fallback Metal witness.
 	forward.draft.MetalQ4K = false
 	if forward.draft.M.kqw["lm_head.weight"] == nil {
 		t.Fatal("mixed-layout draft is missing its resident Q6_K LM head")

@@ -8,12 +8,6 @@ import (
 	"testing"
 )
 
-// session_changes_test.go — the drive-state revision stream (#630). It covers the
-// bounded ring's cursor/trim semantics, the host-pushed publish path, the GET/POST
-// HTTP drain (incl. the bad-cursor and bad-method guards), and the ServeMux exact-
-// match precedence that lets /v1/fak/session/changes win over the /v1/fak/session/
-// control subtree.
-
 func TestSessionFeedDrainCursor(t *testing.T) {
 	f := newSessionFeed(0)
 	f.add(SessionState{TraceID: "a", Run: "running"}) // seq 1
@@ -33,7 +27,6 @@ func TestSessionFeedDrainCursor(t *testing.T) {
 		t.Fatalf("drain(2): got %+v cursor %d; want [seq3 b] cursor 3", tail, cur)
 	}
 
-	// A client at head sees nothing and stays at head.
 	none, cur := f.drain(3)
 	if len(none) != 0 || cur != 3 {
 		t.Fatalf("drain(3): got %d events cursor %d; want 0 events cursor 3", len(none), cur)
@@ -50,15 +43,12 @@ func TestSessionFeedBoundedRingDropsOldest(t *testing.T) {
 	if len(all) != 2 || all[0].TraceID != "b" || all[1].TraceID != "c" {
 		t.Fatalf("bounded ring: got %+v; want [b c]", all)
 	}
-	// The cursor still reflects the highest seq ever assigned (3), so a lapsed
-	// client that missed 'a' re-syncs to head rather than re-reading forever.
 	if cur != 3 {
 		t.Fatalf("cursor after eviction = %d, want 3", cur)
 	}
 }
 
 func TestPublishSessionRevisionNilSafe(t *testing.T) {
-	// A server with no feed (the zero Server a route test builds) must not panic.
 	var s Server
 	s.PublishSessionRevision(SessionState{TraceID: "x"}) // no-op, must not panic
 	if ev, cur := s.sessionChanges(0); len(ev) != 0 || cur != 0 {
@@ -71,7 +61,6 @@ func TestHandleFakSessionChangesHTTP(t *testing.T) {
 	s.PublishSessionRevision(SessionState{TraceID: "gw-1", Run: "running", Rev: 1})
 	s.PublishSessionRevision(SessionState{TraceID: "gw-1", Run: "paused", Rev: 2})
 
-	// GET full tail.
 	rr := httptest.NewRecorder()
 	s.handleFakSessionChanges(rr, httptest.NewRequest(http.MethodGet, "/v1/fak/session/changes", nil))
 	if rr.Code != http.StatusOK {
@@ -88,7 +77,6 @@ func TestHandleFakSessionChangesHTTP(t *testing.T) {
 		t.Fatalf("event carries seq+rev+run: %+v", got.Events[1])
 	}
 
-	// GET ?since= drains only newer.
 	rr = httptest.NewRecorder()
 	s.handleFakSessionChanges(rr, httptest.NewRequest(http.MethodGet, "/v1/fak/session/changes?since=1", nil))
 	got = SessionChangesResponse{}
@@ -97,7 +85,6 @@ func TestHandleFakSessionChangesHTTP(t *testing.T) {
 		t.Fatalf("GET ?since=1 = %+v; want only seq 2", got.Events)
 	}
 
-	// POST {since}.
 	rr = httptest.NewRecorder()
 	s.handleFakSessionChanges(rr, httptest.NewRequest(http.MethodPost, "/v1/fak/session/changes", strings.NewReader(`{"since":1}`)))
 	got = SessionChangesResponse{}
@@ -106,14 +93,12 @@ func TestHandleFakSessionChangesHTTP(t *testing.T) {
 		t.Fatalf("POST since=1 = %+v; want only seq 2", got.Events)
 	}
 
-	// Bad cursor → 400.
 	rr = httptest.NewRecorder()
 	s.handleFakSessionChanges(rr, httptest.NewRequest(http.MethodGet, "/v1/fak/session/changes?since=abc", nil))
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("GET ?since=abc status = %d, want 400", rr.Code)
 	}
 
-	// Wrong method → 405.
 	rr = httptest.NewRecorder()
 	s.handleFakSessionChanges(rr, httptest.NewRequest(http.MethodDelete, "/v1/fak/session/changes", nil))
 	if rr.Code != http.StatusMethodNotAllowed {
@@ -121,10 +106,6 @@ func TestHandleFakSessionChangesHTTP(t *testing.T) {
 	}
 }
 
-// TestSessionChangesRouteWinsOverSubtree proves the exact /v1/fak/session/changes
-// pattern is matched ahead of the /v1/fak/session/ control subtree by net/http's
-// ServeMux (the longer, exact pattern wins) — so the feed is reachable and a session
-// id is never mistaken for the feed path.
 func TestSessionChangesRouteWinsOverSubtree(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/fak/session/changes", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("changes")) })

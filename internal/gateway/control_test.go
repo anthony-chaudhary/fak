@@ -145,7 +145,6 @@ func TestControlConfigPatch(t *testing.T) {
 		t.Errorf("LogLevel = %q, want 'debug'", resp.Config.LogLevel)
 	}
 
-	// Verify subsequent GET reflects epoch 2 and updated values
 	getReq := httptest.NewRequest(http.MethodGet, "/v1/control/config", nil)
 	getRR := httptest.NewRecorder()
 	handler.ServeHTTP(getRR, getReq)
@@ -232,7 +231,6 @@ func TestControlConfigValidation(t *testing.T) {
 		})
 	}
 
-	// Verify disallowed method returns 405
 	postReq := httptest.NewRequest(http.MethodPost, "/v1/control/config", bytes.NewReader([]byte("{}")))
 	postRR := httptest.NewRecorder()
 	handler.ServeHTTP(postRR, postReq)
@@ -250,7 +248,6 @@ func TestControlConfigConcurrentReadWriteRaceFree(t *testing.T) {
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
 
-	// Concurrently read scalar config lock-free
 	for i := 0; i < readers; i++ {
 		wg.Add(1)
 		go func() {
@@ -273,7 +270,6 @@ func TestControlConfigConcurrentReadWriteRaceFree(t *testing.T) {
 		}()
 	}
 
-	// Concurrently mutate configuration
 	for i := 1; i <= iterations; i++ {
 		budget := 1000 + i
 		wait := uint32(100 + (i % 50))
@@ -305,7 +301,6 @@ func TestControlConfigMaxWaitingAdmissionEnforcement(t *testing.T) {
 		t.Fatalf("expected MaxWaiting 10, got %d", ctl.MaxWaiting())
 	}
 
-	// Patch MaxWaitingSeqs to 3
 	newMax := uint32(3)
 	_, _, err := srv.PatchScalarConfig(ScalarConfigPatch{
 		MaxWaitingSeqs: &newMax,
@@ -341,7 +336,6 @@ func TestControlConfigCompletionDeadlineEnforcement(t *testing.T) {
 	srv.planner = &delayedMockPlanner{delay: 40 * time.Millisecond}
 	handler := srv.Handler()
 
-	// Initial state: CompletionDeadlineMs is 0 (disabled). Request finishes successfully.
 	reqBody := `{"model":"mock","messages":[{"role":"user","content":"ping"}]}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader([]byte(reqBody)))
 	req.Header.Set("Content-Type", "application/json")
@@ -352,7 +346,6 @@ func TestControlConfigCompletionDeadlineEnforcement(t *testing.T) {
 		t.Fatalf("initial request should succeed, got %d (body: %s)", rr.Code, rr.Body.String())
 	}
 
-	// Hot-swap completion deadline down to 10ms.
 	shortDeadline := uint32(10)
 	_, _, err := srv.PatchScalarConfig(ScalarConfigPatch{
 		CompletionDeadlineMs: &shortDeadline,
@@ -361,7 +354,6 @@ func TestControlConfigCompletionDeadlineEnforcement(t *testing.T) {
 		t.Fatalf("PatchScalarConfig: %v", err)
 	}
 
-	// New request takes 40ms, which exceeds 10ms deadline -> should be timed out.
 	req2 := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader([]byte(reqBody)))
 	req2.Header.Set("Content-Type", "application/json")
 	rr2 := httptest.NewRecorder()
@@ -384,7 +376,6 @@ func TestControlConfigUnixDomainSocketIPC(t *testing.T) {
 	}
 	defer cs.Close()
 
-	// 1. Test HTTP over Unix socket
 	client := &http.Client{
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -411,14 +402,12 @@ func TestControlConfigUnixDomainSocketIPC(t *testing.T) {
 		t.Errorf("got budget %d, want 40000", getResp.Config.CompactHistoryBudget)
 	}
 
-	// 2. Test raw line-delimited JSON IPC over Unix socket
 	conn, err := net.Dial("unix", socketPath)
 	if err != nil {
 		t.Fatalf("net.Dial unix: %v", err)
 	}
 	defer conn.Close()
 
-	// Send raw JSON get_config command
 	ipcReq := `{"operation":"get_config"}` + "\n"
 	if _, err := conn.Write([]byte(ipcReq)); err != nil {
 		t.Fatalf("conn.Write get_config: %v", err)
@@ -438,7 +427,6 @@ func TestControlConfigUnixDomainSocketIPC(t *testing.T) {
 		t.Fatalf("unexpected IPC get_config response: %+v", ipcResp)
 	}
 
-	// Send raw JSON patch_config command
 	newWait := uint32(999)
 	patchReq, _ := json.Marshal(map[string]any{
 		"operation": "patch_config",
@@ -468,7 +456,6 @@ func TestControlConfigUnixDomainSocketIPC(t *testing.T) {
 		t.Fatalf("unexpected IPC patch response: %+v", ipcPatchResp)
 	}
 
-	// Verify server state was mutated
 	if srv.ScalarConfig().MaxWaitingSeqs != 999 {
 		t.Errorf("server ScalarConfig().MaxWaitingSeqs = %d, want 999", srv.ScalarConfig().MaxWaitingSeqs)
 	}
@@ -483,7 +470,6 @@ func TestControlConfigUnixDomainSocketLoadIPC(t *testing.T) {
 	})
 	srv.SetAdmissionController(ctl)
 
-	// Offer one request so it is admitted and running, and one that waits
 	v1 := ctl.Offer(SeqRequest{TraceID: "req-1", Tokens: 50})
 	if v1 != VerdictAdmitted {
 		t.Fatalf("Offer req-1 verdict = %v, want %v", v1, VerdictAdmitted)
@@ -500,7 +486,6 @@ func TestControlConfigUnixDomainSocketLoadIPC(t *testing.T) {
 	}
 	defer cs.Close()
 
-	// 1. Test with "get_load" op
 	conn, err := net.Dial("unix", socketPath)
 	if err != nil {
 		t.Fatalf("net.Dial unix: %v", err)
@@ -546,7 +531,6 @@ func TestControlConfigUnixDomainSocketLoadIPC(t *testing.T) {
 		t.Errorf("Load.Queued = %d, want 1", resp.Load.Queued)
 	}
 
-	// 2. Test with "load" op
 	conn2, err := net.Dial("unix", socketPath)
 	if err != nil {
 		t.Fatalf("net.Dial unix for load: %v", err)

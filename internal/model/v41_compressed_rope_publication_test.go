@@ -7,16 +7,11 @@ import (
 	"testing"
 )
 
-// This witness covers the existing ratio-two assembly's publication boundary,
-// not reference FP4 quantization or ratio-one compressor execution.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=3s lane=default
 func TestV41CompressedRotaryPublication(t *testing.T) {
 	t.Parallel()
 
-	// With rotary width two, the sole pair's phase is the absolute position.
-	// Keep the independent expected arithmetic explicit instead of invoking a
-	// production rotary helper or deriving position from the emitted row count.
 	rotate := func(row []float32, pos int) []float32 {
 		out := append([]float32(nil), row...)
 		i := len(out) - 2

@@ -46,8 +46,6 @@ func v41EPFixtureShard(full *Model, band TPShard) *Model {
 	return m
 }
 
-// A real loopback group with joined teardown, including the timeout failure arm.
-// Unlike a Fatal-only watchdog, no socket or follower goroutine survives a test.
 func v41EPTestGroup(t *testing.T, fn func(*DistComm) error) []error {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -107,8 +105,6 @@ func v41EPTestGroup(t *testing.T, fn func(*DistComm) error) []error {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		closeSockets()
-		// Never unwind into model/session cleanup while a worker still uses
-		// it. Test/process deadlines bound this join after socket cancellation.
 		<-done
 		t.Fatal("EP operation exceeded bounded regression deadline; joined workers after socket cancellation")
 	}
@@ -440,7 +436,6 @@ func TestV41ExpertParallelAnnouncementBoundsStalledPeer(t *testing.T) {
 			return err
 		}
 		if g.Rank() == 2 {
-			// Keep TCP connected but do not enter the announcement protocol.
 			var one [1]byte
 			_, err := g.coord.Read(one[:])
 			return err

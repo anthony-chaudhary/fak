@@ -1,23 +1,5 @@
 package model
 
-// metal_prefill_hybrid_core.go — the backend-agnostic core of the Qwen3.6 hybrid (Gated-DeltaNet)
-// batched prefill. It is built in EVERY configuration (no build tag, no cgo): the projection /
-// MLP GEMMs are abstracted behind an injected `hybridGemmFn`, so the same recurrence + attention +
-// norm body runs against ANY matmul backend. The Metal twin (metal_prefill_hybrid.go on Apple
-// Silicon+cgo) passes a GPU f16 GEMM; the parity test (metal_prefill_hybrid_core_test.go) passes a
-// CPU Q8 GEMM that reproduces the proven prefillQwen35HybridQHidden path bit-for-bit (up to the
-// documented grouped-vs-ungrouped float-order drift), which is what makes the twin's CPU-side logic
-// witnessable host-independently — without a Mac Metal runtime (#71).
-//
-// This file is a structural copy of the Q8 CPU template prefillQwen35HybridQHidden /
-// prefillQwen35LinearLayerQ / prefillQwen35FullAttnLayerQ (qwen35_prefill.go): every elementwise
-// op — the embedding scale, both RMSNorms, the full-attention RoPE/GQA/output-gate, the conv1d+
-// SiLU mixer, the q/k L2-norm, the delta-rule recurrent scan, the gated RMSNorm readout, and all
-// the residuals — is the identical f32 CPU math, and ONLY the projection GEMMs are routed through
-// `mm`. The split is the measured lever: the projection GEMMs are the bulk of the prefill wall
-// while the GDN scan is ~0.5% (FAK_QPROFILE; #65, #977), so moving the projections to a FLOP-rich
-// backend and keeping the recurrence on the CPU is the whole win (#71).
-
 import (
 	"fmt"
 	"math"
@@ -25,14 +7,8 @@ import (
 	"time"
 )
 
-// hybridGemmFn computes Y[P,out] = X[P,in] * W[name]^T into a fresh row-major buffer, where `in`
-// is inferred from len(X)/P. It is the one substitution between the CPU template (Q8 qGemm8) and
-// the Metal twin (GPU f16 MatMul); everything else in this file is identical f32 CPU math.
 type hybridGemmFn = func(name string, X []float32, out int) []float32
 
-// prefillQwen35HybridViaMM is the backend-agnostic Qwen3.6 hybrid batched prefill. It returns the
-// last token's post-final-norm hidden (the caller applies the head); it assumes base == 0, the
-// fresh-prefill precondition the routing gates on (s.Cache.Len() == 0).
 func (s *Session) prefillQwen35HybridViaMM(ids []int, mm hybridGemmFn) []float32 {
 	dispatchWorkers := currentWorkerCount()
 	m, cfg := s.M, s.M.Cfg
@@ -42,13 +18,6 @@ func (s *Session) prefillQwen35HybridViaMM(ids []int, mm hybridGemmFn) []float32
 		return nil
 	}
 	profile := os.Getenv("FAK_QPROFILE") != ""
-	// Prefill isolation-split diagnostics (#2725, mirroring #67's decode FAK_DECODE_NO_ATTN /
-	// FAK_DECODE_MATMUL_ONLY): zeroing a per-layer stage's output measures its share of the prefill
-	// wall on-device, where an async GPU GEMM can overlap CPU work in a way a pure timer
-	// misattributes. FAK_PREFILL_NO_GDN drops the Gated-DeltaNet recurrence layers; FAK_PREFILL_NO_ATTN
-	// drops the full-attention layers; setting BOTH leaves only the GEMMs+norms (the matmul-only
-	// floor). Diagnostic ONLY: a skipped stage leaves its cache unfilled, so a skip run is for TIMING
-	// a bottleneck, never for a correct forward. The default path (neither var set) is untouched.
 	noGDN := os.Getenv("FAK_PREFILL_NO_GDN") != ""
 	noAttn := os.Getenv("FAK_PREFILL_NO_ATTN") != ""
 	var start time.Time
@@ -89,10 +58,6 @@ func (s *Session) prefillQwen35HybridViaMM(ids []int, mm hybridGemmFn) []float32
 			}
 		})
 
-		// Attribute each hybrid stage its ex-GEMM CPU time so the split names the actual serialized
-		// bottleneck (GDN recurrence vs full-attention vs QK-norm) rather than lumping all three into
-		// one "rest" bucket (#2725). gemmTime is snapshotted around the body call, so the stage total
-		// is its wall time minus the GEMM roundtrip that ran inside it.
 		var o []float32
 		if cfg.isLinearAttnLayer(l) {
 			switch {
@@ -124,9 +89,6 @@ func (s *Session) prefillQwen35HybridViaMM(ids []int, mm hybridGemmFn) []float32
 		})
 
 		if cfg.IsMoE() {
-			// Routed FFN: each row picks its own top-k experts, so it runs per row on the
-			// CPU through the token loop's exact PreNorm sublayer and kernel; only the
-			// attention/GDN projections above ride the backend GEMM.
 			t := s.phaseStart()
 			s.prefillQwen35RowFFNQ(l, X, P)
 			s.phaseEnd("qwen35_moe_row_ffn", t)
@@ -173,10 +135,6 @@ func (s *Session) prefillQwen35HybridViaMM(ids []int, mm hybridGemmFn) []float32
 	out := rmsnormCfg(X[(P-1)*H:P*H], m.tensor("model.norm.weight"), eps, cfg)
 	if profile {
 		total := time.Since(start)
-		// norm+act is the remainder — both RMSNorms plus the SwiGLU elementwise — i.e. total minus the
-		// three isolated stages (GEMM roundtrip, the GDN recurrence, the full-attention body). qk-norm
-		// is a sub-slice of full-attn, surfaced separately for #2725's named QK-norm suspect, so it is
-		// NOT subtracted a second time.
 		norm := total - gemmTime - gdnCPU - attnCPU
 		if norm < 0 {
 			norm = 0
@@ -189,20 +147,10 @@ func (s *Session) prefillQwen35HybridViaMM(ids []int, mm hybridGemmFn) []float32
 	return out
 }
 
-// qwen35MetalHybridMoEKeepsTokenLoop reports whether a qwen3_5_moe session admitted by
-// metalQwen35HybridPrefillOK must still take the token loop: the cfg-only Metal route has no
-// session half, so the session observers that run only inside blockStep (tap, residual hook,
-// target-hidden capture, PRISM, packed KV, sinks) are checked here for the MoE arm. The dense
-// hybrid's historical Metal routing is unchanged.
 func (s *Session) qwen35MetalHybridMoEKeepsTokenLoop() bool {
 	return s.M.Cfg.IsMoE() && !s.qwen35HybridPrefillObserversOK()
 }
 
-// prefillQwen35LinearLayerMM is the backend-agnostic twin of prefillQwen35LinearLayerQ: the five
-// linear_attn projection GEMMs (in_proj_qkv/z/b/a + out_proj) run through mm, the conv1d+SiLU
-// mixer, the q/k L2-norm, the per-head delta-rule recurrent scan, and the gated RMSNorm readout
-// are the identical f32 CPU recurrence, and the linearAttnCache it advances is the same one decode
-// reads.
 func (s *Session) prefillQwen35LinearLayerMM(l int, Xn []float32, P int, mm hybridGemmFn) []float32 {
 	dispatchWorkers := currentWorkerCount()
 	m, cfg := s.M, s.M.Cfg
@@ -341,10 +289,6 @@ func (s *Session) prefillQwen35LinearLayerMM(l int, Xn []float32, P int, mm hybr
 	return mm(p("linear_attn.out_proj.weight"), core, H)
 }
 
-// prefillQwen35FullAttnLayerMM is the backend-agnostic twin of prefillQwen35FullAttnLayerQ: the
-// q⧺gate, k, v and o projection GEMMs run through mm; the q/gate split, the projection bias and
-// per-head QK-norm, RoPE, the causal GQA attention, the sigmoid output gate, and the Kraw/K/V
-// cache appends are the identical f32 CPU math, so the KV cache it builds matches the proven path.
 func (s *Session) prefillQwen35FullAttnLayerMM(l int, Xn []float32, P, base int, mm hybridGemmFn, qkNormNs *time.Duration) []float32 {
 	dispatchWorkers := currentWorkerCount()
 	m, cfg := s.M, s.M.Cfg
@@ -376,9 +320,6 @@ func (s *Session) prefillQwen35FullAttnLayerMM(l int, Xn []float32, P, base int,
 			m.applyProjBias(l, Q[t*qWidth:(t+1)*qWidth], K[t*w:(t+1)*w], V[t*w:(t+1)*w])
 		}
 	})
-	// QK-norm is timed as its own pass (#2725 names it a suspect). Splitting the bias and QK-norm
-	// passes is numerically identical: every token gets its bias applied before any QK-norm runs, the
-	// same order as the fused loop, and neither op reads another token's row.
 	var qk0 time.Time
 	if qkNormNs != nil {
 		qk0 = time.Now()

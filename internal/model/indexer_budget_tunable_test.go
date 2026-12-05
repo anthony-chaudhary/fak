@@ -58,7 +58,6 @@ func TestResolveIndexerBudget(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		// 3000 / 16 * 16 = 2992
 		if got != 2992 {
 			t.Fatalf("got %d, want 2992", got)
 		}

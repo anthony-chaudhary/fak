@@ -6,21 +6,7 @@ import (
 	"testing"
 )
 
-// MXFP8 (OCP microscaling) decode/encode witnesses. The layout under test is
-// the one NVIDIA ModelOpt emits for nvidia/Kimi-K3.1-Pro-NVFP4's attention and
-// shared-expert tensors: E4M3 data bytes with one E8M0 scale byte per
-// 32-element block along the last dim, out[i] = e4m3(data[i]) * 2^(scale-127).
-// The E4M3 element decode is the package's golden-pinned fp8E4M3ToF32, so these
-// tests pin the block geometry, the E8M0 scale rule, and the encoder's agreement
-// with that decoder — not the E4M3 table itself.
-//
-// Hand-picked finite codes used below: 0x00=+0, 0x80=-0, 0x01=2^-9 (min
-// subnormal), 0x07=7*2^-9 (max subnormal), 0x08=2^-6, 0x30=0.5, 0x38=1.0,
-// 0x44=3.0, 0x48=4.0, 0x78=256, 0x7C=384, 0x7E=448, 0xFE=-448, 0xB8=-1.0,
-// 0xC0=-2.0.
-
 func TestMXFP8DecodeHandVector(t *testing.T) {
-	// One row of 32: four real codes then zeros. Scale byte 127 -> scale 1.0.
 	data := make([]byte, 32)
 	copy(data, []byte{0x38, 0xB8, 0x40, 0x30}) // 1, -1, 2, 0.5
 	got, err := DecodeMXFP8ToF32("hand", []int{1, 32}, data, []byte{127})
@@ -35,8 +21,6 @@ func TestMXFP8DecodeHandVector(t *testing.T) {
 		}
 	}
 
-	// Byte 129 -> 2^2 = 4.0; byte 125 -> 2^-2 = 0.25; byte 140 -> 2^13.
-	// Every product is exact.
 	for _, tc := range []struct {
 		scale byte
 		want  [4]float32
@@ -58,8 +42,6 @@ func TestMXFP8DecodeHandVector(t *testing.T) {
 }
 
 func TestMXFP8DecodeBlockBoundaries(t *testing.T) {
-	// Two rows, two different scale bytes: block indexing must not bleed
-	// across the 32-element row boundary.
 	data := make([]byte, 64)
 	for i := range data {
 		data[i] = 0x38 // 1.0
@@ -77,8 +59,6 @@ func TestMXFP8DecodeBlockBoundaries(t *testing.T) {
 		}
 	}
 
-	// A block of 32 zeros decodes to zeros under any scale byte, including
-	// the extreme E8M0 exponents.
 	zeros := make([]byte, 32)
 	for _, sb := range []byte{0, 127, 254} {
 		got, err := DecodeMXFP8ToF32("zeros", []int{1, 32}, zeros, []byte{sb})
@@ -94,11 +74,6 @@ func TestMXFP8DecodeBlockBoundaries(t *testing.T) {
 }
 
 func TestMXFP8RoundTripExact(t *testing.T) {
-	// Exactness class: a value round-trips exactly iff its scaled magnitude is
-	// exactly an E4M3 value. The block scale is a power of two and power-of-two
-	// division is exact in f32, so every E4M3 value times an in-range power of
-	// two round-trips bit-exactly (f32 and bf16); arbitrary f32 values only
-	// round-trip to within E4M3 round-to-nearest.
 	codes := []byte{0x00, 0x80, 0x01, 0x07, 0x08, 0x30, 0x38, 0x44, 0x48, 0x78, 0x7C, 0x7E, 0xFE, 0xB8, 0xC0}
 	base := make([]float32, 32)
 	for i := range base {
@@ -142,8 +117,6 @@ func TestMXFP8RoundTripExact(t *testing.T) {
 				t.Fatalf("%s: decoded[%d] = %v, want %v", tc.name, i, got[i], values[i])
 			}
 		}
-		// The bf16 form is bit-exact too: every E4M3 value and every power-of-two
-		// scale is exactly representable in bf16's 8-bit significand.
 		bf, _, err := DecodeMXFP8ToBF16Bytes(tc.name, []int{1, n}, data, scales)
 		if err != nil {
 			t.Fatalf("%s: bf16 decode: %v", tc.name, err)
@@ -155,9 +128,6 @@ func TestMXFP8RoundTripExact(t *testing.T) {
 		}
 	}
 
-	// RTNE tie and rounding behavior at scale 1.0: amax 1.0625 -> e = -8, so
-	// the scaled values are 272 (halfway between 256 and 288 -> ties-to-even
-	// picks 256) and 256 (exact).
 	data, scales, _, err := QuantizeMXFP8ToBytes("rtne", []int{1, 2}, []float32{1.0625, 1.0})
 	if err != nil {
 		t.Fatalf("rtne: %v", err)
@@ -169,7 +139,6 @@ func TestMXFP8RoundTripExact(t *testing.T) {
 		t.Fatalf("rtne data = %#02x %#02x, want 0x78 0x78 (272 ties to even 256)", data[0], data[1])
 	}
 
-	// Scale-byte rule spot checks: smallest power of two with amax/s <= 448.
 	for _, tc := range []struct {
 		amax float32
 		want byte
@@ -190,7 +159,6 @@ func TestMXFP8RoundTripExact(t *testing.T) {
 		}
 	}
 
-	// Zero block: neutral scale byte 127, all-zero codes.
 	data, scales, _, err = QuantizeMXFP8ToBytes("zero", []int{1, 32}, make([]float32, 32))
 	if err != nil {
 		t.Fatalf("zero block: %v", err)
@@ -205,11 +173,6 @@ func TestMXFP8RoundTripExact(t *testing.T) {
 	}
 }
 
-// TestMXFP8EncodeAgreesWithDecode is the exhaustive encoder/decoder agreement
-// witness: for every finite E4M3 code, re-encoding its decoded value must
-// reproduce the same byte (an exactly representable value rounds to itself,
-// including -0 and the subnormal band). This is what makes it impossible for
-// mxfp8EncodeE4M3 and fp8E4M3ToF32 to disagree about what a code means.
 func TestMXFP8EncodeAgreesWithDecode(t *testing.T) {
 	for c := 0; c < 256; c++ {
 		b := byte(c)
@@ -223,9 +186,6 @@ func TestMXFP8EncodeAgreesWithDecode(t *testing.T) {
 }
 
 func TestMXFP8TailRule(t *testing.T) {
-	// Last dim 33: block 0 covers cols 0..31, block 1 covers col 32 alone —
-	// its scale is computed over the 1 real element (the 31 zero pads
-	// contribute no magnitude) and col 32 decodes with that scale.
 	values := make([]float32, 33)
 	values[0] = 1
 	values[32] = 3
@@ -253,7 +213,6 @@ func TestMXFP8TailRule(t *testing.T) {
 		t.Fatalf("tail33 decoded[0]=%v [32]=%v, want 1 and 3", got[0], got[32])
 	}
 
-	// Last dim 31: the whole row is one short block; one scale byte.
 	values31 := make([]float32, 31)
 	values31[30] = 0.25
 	data31, scales31, shape31, err := QuantizeMXFP8ToBytes("tail31", []int{1, 31}, values31)
@@ -274,8 +233,6 @@ func TestMXFP8TailRule(t *testing.T) {
 		t.Fatalf("tail31 decoded[30] = %v, want 0.25", got31[30])
 	}
 
-	// Two ragged rows: row r owns scale blocks [r*2, r*2+2); a flat 32-step
-	// would mix row 0's tail with row 1's head, so pin the isolation.
 	values2 := make([]float32, 66)
 	values2[32] = 3 // row 0, col 32 (short block)
 	values2[65] = 6 // row 1, col 32 (short block)
@@ -297,8 +254,6 @@ func TestMXFP8TailRule(t *testing.T) {
 		t.Fatalf("tail2x33 decoded tails = %v %v, want 3 and 6", got2[32], got2[65])
 	}
 
-	// Raw decode with a tail: 33 data bytes, 2 scale bytes, col 32 scaled by
-	// its own block byte.
 	raw := make([]byte, 33)
 	raw[0] = 0x38  // 1.0, scaled by block 0's byte
 	raw[32] = 0x44 // 3.0, scaled by block 1's byte
@@ -311,11 +266,6 @@ func TestMXFP8TailRule(t *testing.T) {
 	}
 }
 
-// TestMXFP8CrossCheckFP8BlockScale pins the scale application against the
-// package's existing 128x128 FP8 block-scale decode: with a power-of-two f32
-// scaleInv = 2^-e, decodeFP8BlockScale's e4m3*scaleInv must equal the MXFP8
-// decode at scale byte 127-e for every element (same E4M3 element decode, same
-// multiply-by-power-of-two convention).
 func TestMXFP8CrossCheckFP8BlockScale(t *testing.T) {
 	const O, I = 2, 128
 	weight := make([]byte, O*I)
@@ -371,9 +321,6 @@ func TestMXFP8Refusals(t *testing.T) {
 	}
 }
 
-// TestMXFP8BytesForms pins the two byte-form adapters: little-endian f32 out of
-// DecodeMXFP8ToBytes (the safetensors-load form) and bf16 out of
-// DecodeMXFP8ToBF16Bytes.
 func TestMXFP8BytesForms(t *testing.T) {
 	data := make([]byte, 32)
 	copy(data, []byte{0x38, 0xB8, 0x40, 0x30})

@@ -9,29 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model/ffn"
 )
 
-// v41_swiglu_parallel_test.go — INDEPENDENT adversarial witness for the
-// DeepSeek-V4.1 routed-expert contraction `v41SwiGLU`.
-//
-// Contract under test (from v41_forward.go):
-//
-//	y = down( silu_or_gelu(clamp(w1 . x)) * clamp(w3 . x) )
-//
-// with w1,w3 [I,H] row-major, w2 [H,I] row-major, xn length H, y length H,
-// clamps applied to both projections when cfg.SwigluLimit > 0, and activation
-// chosen by cfg.ActGeluTanh / cfg.ActGeluErf (else SiLU). v41SwiGLU's output
-// MUST be bit-for-bit identical (math.Float32bits) to this independently
-// derived serial reference:
-//
-//	h1 := matRows(w1, xn, I, H); h3 := matRows(w3, xn, I, H)
-//	clampSwiGLUProjections(h1, h3, float32(cfg.SwigluLimit))
-//	y  := ffn.Gated(h1, h3, act(v,cfg), matRows(w2, activated, H, I))
-//
-// matRows, clampSwiGLUProjections, ffn.Gated, act, v41SwiGLU,
-// v41SwiGLUDispatches, enableV41SwiGLUWitness, and parThreshold are all
-// reachable from package `model`; this file uses only that surface.
-
-// v41TestLCG is a deterministic float32 generator (no rng, no time) so every
-// witness here is byte-reproducible across runs and hosts.
 func v41TestLCG(n int, seed uint64) []float32 {
 	v := make([]float32, n)
 	s := seed
@@ -42,8 +19,6 @@ func v41TestLCG(n int, seed uint64) []float32 {
 	return v
 }
 
-// v41ClampRef is the independent serial reference: it reassembles the contract
-// from package primitives instead of calling v41SwiGLU.
 func v41ClampRef(w1, w3, w2, xn []float32, I, H int, cfg Config) []float32 {
 	h1 := matRows(w1, xn, I, H)
 	h3 := matRows(w3, xn, I, H)
@@ -57,9 +32,6 @@ func v41ClampRef(w1, w3, w2, xn []float32, I, H int, cfg Config) []float32 {
 	return y
 }
 
-// v41NoClampRef is the reference with the clamp deliberately omitted. It exists
-// only for the guarded RED probe showing the bit-identity witness discriminates
-// an unclamped body.
 func v41NoClampRef(w1, w3, w2, xn []float32, I, H int, cfg Config) []float32 {
 	h1 := matRows(w1, xn, I, H)
 	h3 := matRows(w3, xn, I, H)
@@ -72,8 +44,6 @@ func v41NoClampRef(w1, w3, w2, xn []float32, I, H int, cfg Config) []float32 {
 	return y
 }
 
-// v41AssertBitsEqual compares EVERY element bit-for-bit and fails with the
-// first mismatching index, value, and bits.
 func v41AssertBitsEqual(t *testing.T, tag string, want, got []float32) {
 	t.Helper()
 	if len(want) != len(got) {
@@ -88,12 +58,6 @@ func v41AssertBitsEqual(t *testing.T, tag string, want, got []float32) {
 	}
 }
 
-// TestV41SwiGLUIndependentBitIdentity is the load-bearing witness: across
-// shapes {1,1},{7,3},{192,576},{576,576} (below and above parThreshold) x
-// activations {SiLU, ActGeluTanh, ActGeluErf} x SwigluLimit {0, 2.5}, every
-// output element must be bit-identical to the serial reference computed from
-// FRESH, independent input copies.
-//
 // fak-test:runtime fast est=250ms lane=short
 func TestV41SwiGLUIndependentBitIdentity(t *testing.T) {
 	shapes := []struct{ I, H int }{
@@ -112,10 +76,6 @@ func TestV41SwiGLUIndependentBitIdentity(t *testing.T) {
 	}
 	limits := []float64{0, 2.5}
 
-	// Both kernels of the fak#13294 seam are covered: the package-level serial
-	// reference (v41SwiGLU, which every adapter witness compares against) and the
-	// bulk-prefill row-parallel twin (v41SwiGLUParallel) the MoE contraction now
-	// calls for a multi-token panel.
 	impls := []struct {
 		name string
 		run  func(w1, w3, w2, xn []float32, I, H int, cfg Config) []float32
@@ -132,9 +92,6 @@ func TestV41SwiGLUIndependentBitIdentity(t *testing.T) {
 				cfg.SwigluLimit = lim
 				tag := fmt.Sprintf("%s/lim=%v I=%d H=%d", pol.name, lim, I, H)
 
-				// Two wholly independent input sets: one for the reference, one
-				// for the under-test call. The reference cannot observe or share
-				// the under-test buffer.
 				refW1 := v41TestLCG(I*H, uint64(I*131+H+1))
 				refW3 := v41TestLCG(I*H, uint64(I*977+H*7+2))
 				refW2 := v41TestLCG(H*I, uint64(H*53+I*3+3))
@@ -161,15 +118,10 @@ func TestV41SwiGLUIndependentBitIdentity(t *testing.T) {
 	}
 }
 
-// TestV41SwiGLUIndependentClamp pins the asymmetric clamp semantics: the gate
-// is upper-clamped only; the up branch is clamped on BOTH bounds. Weights of
-// magnitude 1e6 make an unclamped path produce visibly different bits.
-//
 // fak-test:runtime fast est=40ms lane=short
 func TestV41SwiGLUIndependentClamp(t *testing.T) {
 	const L = 2.0
 	cfg := Config{SwigluLimit: L}
-	// I=H=1: raw gate = w1[0]*x, raw up = w3[0]*x, y = w2[0]*act(gate)*up.
 	cases := []struct {
 		name       string
 		w1, w3, x  float32
@@ -192,7 +144,6 @@ func TestV41SwiGLUIndependentClamp(t *testing.T) {
 			got := v41SwiGLUParallel(append([]float32{}, w1...), append([]float32{}, w3...),
 				append([]float32{}, w2...), append([]float32{}, xn...), 1, 1, cfg)
 
-			// Independently compute the explicitly-clamped expected output.
 			exp := matRows([]float32{1.0}, []float32{act(c.expGate, cfg) * c.expUp}, 1, 1)
 			v41AssertBitsEqual(t, "clamp/"+c.name, exp, got)
 
@@ -207,11 +158,6 @@ func TestV41SwiGLUIndependentClamp(t *testing.T) {
 	}
 }
 
-// TestV41SwiGLUIndependentMutationAndIdempotence asserts the reference is built
-// from fresh, non-aliasing copies (so the test cannot pass by comparing a
-// buffer with itself) and that two fresh-input calls return identical bits:
-// v41SwiGLU mutates only its internal gate scratch, never the caller's weights.
-//
 // fak-test:runtime fast est=120ms lane=short
 func TestV41SwiGLUIndependentMutationAndIdempotence(t *testing.T) {
 	const I, H = 192, 576 // above parThreshold: exercises the parallel path
@@ -235,7 +181,6 @@ func TestV41SwiGLUIndependentMutationAndIdempotence(t *testing.T) {
 		t.Fatal("first and second outputs alias one backing array; idempotence is vacuous")
 	}
 
-	// A third, independently generated reference must match both.
 	refW1 := append([]float32{}, w1a...)
 	refW3 := append([]float32{}, w3a...)
 	refW2 := append([]float32{}, w2a...)
@@ -247,9 +192,6 @@ func TestV41SwiGLUIndependentMutationAndIdempotence(t *testing.T) {
 	}
 }
 
-// TestV41SwiGLUIndependentShapeRobustness asserts len(y)==H for every covered
-// shape; a wrong length must fail rather than silently truncate.
-//
 // fak-test:runtime fast est=120ms lane=short
 func TestV41SwiGLUIndependentShapeRobustness(t *testing.T) {
 	shapes := []struct{ I, H int }{{1, 1}, {7, 3}, {192, 576}, {576, 576}}
@@ -275,11 +217,6 @@ func TestV41SwiGLUIndependentShapeRobustness(t *testing.T) {
 	}
 }
 
-// TestV41SwiGLUIndependentDegenerate pins the degenerate shapes. I==0 yields
-// empty gate/up, which ffn.Gated rejects, and v41SwiGLU panics on that error;
-// H==0 yields an empty down projection and a length-0 result. recover() asserts
-// the panic instead of crashing the suite.
-//
 // fak-test:runtime fast est=20ms lane=short
 func TestV41SwiGLUIndependentDegenerate(t *testing.T) {
 	t.Run("I_zero_panics", func(t *testing.T) {
@@ -316,11 +253,6 @@ func TestV41SwiGLUIndependentDegenerate(t *testing.T) {
 	})
 }
 
-// TestV41SwiGLUIndependentWitnessCounter probes the package-level dispatch
-// witness. Witness OFF must leave the counter at zero (production posture);
-// witness ON for a contraction at/above parThreshold must advance it by one.
-// It restores the OFF posture on exit so order does not leak.
-//
 // fak-test:runtime fast est=120ms lane=short
 func TestV41SwiGLUIndependentWitnessCounter(t *testing.T) {
 	const I, H = 576, 576
@@ -334,7 +266,6 @@ func TestV41SwiGLUIndependentWitnessCounter(t *testing.T) {
 	w2 := v41TestLCG(H*I, 33)
 	xn := v41TestLCG(H, 44)
 
-	// Arm 1: witness OFF must stay at zero.
 	v41SwiGLUWitnessOn = false
 	atomic.StoreInt64(&v41SwiGLUParallelCalls, 0)
 	v41SwiGLU(w1, w3, w2, xn, I, H, Config{})
@@ -342,14 +273,12 @@ func TestV41SwiGLUIndependentWitnessCounter(t *testing.T) {
 		t.Fatalf("witness off: dispatches=%d, want 0", n)
 	}
 
-	// Arm 2: witness ON must observe exactly one large contraction.
 	enableV41SwiGLUWitness()
 	v41SwiGLUParallel(w1, w3, w2, xn, I, H, Config{})
 	if n := v41SwiGLUDispatches(); n != 1 {
 		t.Fatalf("witness on: dispatches=%d, want 1 (large contraction not counted)", n)
 	}
 
-	// Arm 3: a below-threshold contraction must NOT advance the counter.
 	enableV41SwiGLUWitness()
 	v41SwiGLUParallel([]float32{1}, []float32{1}, []float32{1}, []float32{1}, 1, 1, Config{})
 	if n := v41SwiGLUDispatches(); n != 0 {
@@ -357,16 +286,10 @@ func TestV41SwiGLUIndependentWitnessCounter(t *testing.T) {
 	}
 }
 
-// TestV41SwiGLUIndependentRedProbe shows the bit-identity witness can FAIL: a
-// deliberately wrong (unclamped) reference must NOT match v41SwiGLU when a
-// clamp binds. The check is guarded so the suite stays green.
-//
 // fak-test:runtime fast est=40ms lane=short
 func TestV41SwiGLUIndependentRedProbe(t *testing.T) {
 	cfg := Config{SwigluLimit: 0.5}
 	I, H := 4, 4
-	// Same-sign large-magnitude weights so each raw projection sums to a large
-	// nonzero value (a mixed-sign row would cancel to 0 and never bind the clamp).
 	w1 := []float32{1e6, 1e6, 1e6, 1e6, 1e6, 1e6, 1e6, 1e6, 1e6, 1e6, 1e6, 1e6, 1e6, 1e6, 1e6, 1e6}
 	w3 := []float32{1e6, 1e6, 1e6, 1e6, 1e6, 1e6, 1e6, 1e6, 1e6, 1e6, 1e6, 1e6, 1e6, 1e6, 1e6, 1e6}
 	w2 := v41TestLCG(H*I, 9090)
@@ -377,10 +300,8 @@ func TestV41SwiGLUIndependentRedProbe(t *testing.T) {
 	good := v41ClampRef(w1, w3, w2, xn, I, H, cfg)
 	wrong := v41NoClampRef(w1, w3, w2, xn, I, H, cfg)
 
-	// Positive control: the correct reference matches.
 	v41AssertBitsEqual(t, "red-probe/correct-reference", good, got)
 
-	// Negative control: the unclamped reference must differ somewhere.
 	same := true
 	for i := range wrong {
 		if math.Float32bits(wrong[i]) != math.Float32bits(got[i]) {

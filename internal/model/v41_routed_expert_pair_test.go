@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// CPU arithmetic recorder: the paired method delegates each arm to the same
-// scalar oracle. Its call count witnesses orchestration, not native GPU parity.
 type v41ExpertPairWitness struct {
 	*v41ExpertGateUp32Witness
 	pairEnabled bool

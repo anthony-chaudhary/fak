@@ -42,17 +42,11 @@ func assertQwen35RestoredParity(t *testing.T, label string, want, got []float32)
 	}
 }
 
-// T1: a session restored from a host prefix admits the resident sequence at
-// base>0 with owners seeded from the restored Cache.linear, matching an
-// uncached reference through prefill and the first resident decode step.
 func TestMetalQwen35RestoredPrefixSeedsResidentSequenceParity(t *testing.T) {
 	m, prompt := qwen35RestoredMetalModel(t)
 	runQwen35RestoredPrefixSeedParity(t, m, prompt, 32)
 }
 
-// T1 short-history variant: the restored prefix is shorter than K-1, so the host
-// carries fewer convolution rows than the owner layout and the seed must supply
-// the causal zero padding as the oldest rows.
 func TestMetalQwen35RestoredShortPrefixSeedsResidentSequenceParity(t *testing.T) {
 	m, prompt := qwen35RestoredMetalModel(t)
 	short := m.Cfg.LinearConvKernelDim - 2
@@ -120,18 +114,12 @@ func runQwen35RestoredPrefixSeedParity(t *testing.T, m *Model, prompt []int, bas
 	assertQwen35RestoredParity(t, "restored resident decode", ref.Step(next), got.Step(next))
 }
 
-// T2: a PrefixSnapshot (and a bare post-finalize KV clone) of a session whose
-// resident owners hold live GDN state carries that state into a plain host
-// session, and the owner session itself continues correctly afterwards.
 func TestMetalQwen35OwnerBackedPrefixSnapshotCarriesGDNState(t *testing.T) {
 	m, prompt := qwen35RestoredMetalModel(t)
 	ref := qwen35ResidentQ4KSession(m)
 	defer ref.Close()
 	ref.PrefillNoLogits(prompt[:32])
 	refPrefix := ref.Cache.Clone() // host-recurrence state at the checkpoint
-	// Prefill/Step return the session-owned logits buffer (headLogitsBuf reuses
-	// s.qDecode.Logits), so each reference is copied before the next ref call
-	// overwrites it in place.
 	want := append([]float32(nil), ref.Prefill(prompt[32:64])...)
 	next := argmax(want)
 	wantNext := append([]float32(nil), ref.Step(next)...)
@@ -145,14 +133,10 @@ func TestMetalQwen35OwnerBackedPrefixSnapshotCarriesGDNState(t *testing.T) {
 	}
 	got.PrefillNoLogits(prompt[:32])
 
-	// Sequence-phase checkpoint, as the agent takes mid-request.
 	snap, err := got.PrefixSnapshot()
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The logits below are only weakly sensitive to a stale prefix state (the
-	// last panel row sees two conv rows and a decayed recurrence), so witness the
-	// carried linear-attention state directly against host recurrence.
 	assertQwen35LinearStateClose(t, m.Cfg, refPrefix, snap.Cache, 1e-4)
 	plain := qwen35ResidentQ4KSession(m)
 	defer plain.Close()
@@ -166,7 +150,6 @@ func TestMetalQwen35OwnerBackedPrefixSnapshotCarriesGDNState(t *testing.T) {
 	if executed, err := got.FinalizeQwen35MetalGDNPreprojectedSequence(); err != nil || !executed {
 		t.Fatalf("finalize executed=%v err=%v", executed, err)
 	}
-	// Bare host KV clone at the full-prompt admission boundary.
 	bare := m.NewSession()
 	defer bare.Close()
 	bare.Q4K, bare.MetalQ4K = true, true
@@ -174,7 +157,6 @@ func TestMetalQwen35OwnerBackedPrefixSnapshotCarriesGDNState(t *testing.T) {
 	assertQwen35RestoredParity(t, "post-finalize bare clone decode", wantNext, bare.Step(next))
 
 	assertQwen35RestoredParity(t, "owner resident decode", wantNext, got.Step(next))
-	// Decode-phase snapshot: owners advanced past the finalized host copy.
 	snap, err = got.PrefixSnapshot()
 	if err != nil {
 		t.Fatal(err)
@@ -188,9 +170,6 @@ func TestMetalQwen35OwnerBackedPrefixSnapshotCarriesGDNState(t *testing.T) {
 	assertQwen35RestoredParity(t, "decode-checkpoint restored host step", wantNext2, plain2.Step(next2))
 }
 
-// T3: a batched prefill on a session already promoted to resident decode
-// continues from the live owner state (demoted to the host), not from the
-// stale prompt-boundary host copy.
 func TestMetalQwen35PrefillAfterResidentDecodeUsesLiveState(t *testing.T) {
 	m, prompt := qwen35RestoredMetalModel(t)
 	ref := qwen35ResidentQ4KSession(m)
@@ -218,8 +197,6 @@ func TestMetalQwen35PrefillAfterResidentDecodeUsesLiveState(t *testing.T) {
 	assertQwen35RestoredParity(t, "decode after demoted prefill", ref.Step(nextMore), got.Step(nextMore))
 }
 
-// assertQwen35LinearStateClose compares every linear-attention layer's conv rows
-// and recurrent heads of got against want within an absolute tolerance.
 func assertQwen35LinearStateClose(t *testing.T, cfg Config, want, got *KVCache, tol float64) {
 	t.Helper()
 	for layer := 0; layer < cfg.NumLayers; layer++ {

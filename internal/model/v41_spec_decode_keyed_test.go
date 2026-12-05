@@ -5,15 +5,6 @@ import (
 	"testing"
 )
 
-// v41KeyedCapability is the per-request RNG-identity capability #13195 requires,
-// expressed as an interface so this file COMPILES against the parent commit as
-// well as the fix: every post-fix symbol is reached through a method on this
-// interface rather than a direct call. On the parent the type assertion fails
-// (red); at the fix it holds (green).
-//
-// The keyed coin is exposed on V41SpecDecodeConfig (a type that already exists
-// at the parent), so `any(cfg).(v41KeyedCapability)` is a runtime assertion, not
-// a compile-time reference to a post-fix symbol.
 type v41KeyedCapability interface {
 	KeyFold(requestID string) uint64
 	AcceptCoin(step int) (float32, bool)
@@ -22,9 +13,6 @@ type v41KeyedCapability interface {
 	KeyedAcceptedPrefix(anchor int, draft []int, alpha []float32, base []int) ([]int, bool)
 }
 
-// keyedCfg arms a request key through the capability interface, failing the test
-// (at RUNTIME) when the capability is absent -- which is exactly the parent-tree
-// case the symptom witness must observe as red.
 func keyedCfg(t *testing.T, requestID string) v41KeyedCapability {
 	t.Helper()
 	base := V41SpecDecodeConfig{Enabled: true, DraftLen: 4, Layout: V41SpecDecodeLayoutBonus1N}
@@ -41,24 +29,15 @@ func keyedCfg(t *testing.T, requestID string) v41KeyedCapability {
 	return kc
 }
 
-// TestV41SpecDecodeKeyedSlotReAdmissionInvariance is the witness for #13195: the
-// V4.1 spec-decode accept/bonus coins are drawn from the request identity alone,
-// so a request re-admitted into a DIFFERENT batch slot reproduces the identical
-// accepted-token sequence. Per-slot churn is simulated with unrelated state that
-// a slot-derived implementation would have consumed; only the request id may
-// influence the result.
 func TestV41SpecDecodeKeyedSlotReAdmissionInvariance(t *testing.T) {
 	base := []int{1, 2, 3, 4, 5, 6, 7, 8}
 	draft := base[1:5] // [2,3,4,5]
-	// Mid-range alphas so the keyed coins yield a mix of accepts/rejects rather
-	// than a degenerate all-true or all-false sequence.
 	alpha := []float32{0.9, 0.3, 0.7, 0.1}
 
 	seqA, okA := keyedCfg(t, "req-v41-spec-decode-13195").KeyedAcceptedPrefix(base[0], draft, alpha, base)
 	if !okA {
 		t.Fatal("slot A keyed prefix failed to derive")
 	}
-	// Simulate re-admission churn: interleave unrelated slot state.
 	slotChurn := 0
 	for i := 0; i < 7; i++ {
 		slotChurn += i * 3
@@ -85,10 +64,6 @@ func TestV41SpecDecodeKeyedSlotReAdmissionInvariance(t *testing.T) {
 	}
 }
 
-// TestV41SpecDecodeKeyedCoinsAreRequestKeyed proves the accept coin is a pure
-// function of (request key, step): same key+step reproduces the same coin, and a
-// different request draws a different one for the same step. It also proves the
-// accept and bonus domains are separated, so a step's two draws never collide.
 func TestV41SpecDecodeKeyedCoinsAreRequestKeyed(t *testing.T) {
 	key := keyedCfg(t, "req-a")
 	other := keyedCfg(t, "req-b")
@@ -125,9 +100,6 @@ func TestV41SpecDecodeKeyedCoinsAreRequestKeyed(t *testing.T) {
 	}
 }
 
-// TestV41SpecDecodeKeyedFailsClosedWithoutKey proves the keyed seam fails closed
-// on an unarmed (empty) request id: it derives no verdicts and no prefix rather
-// than drawing from an unkeyed stream.
 func TestV41SpecDecodeKeyedFailsClosedWithoutKey(t *testing.T) {
 	base := V41SpecDecodeConfig{Enabled: true, DraftLen: 2, Layout: V41SpecDecodeLayoutBonus1N}
 	kc, ok := any(base).(v41KeyedCapability)
@@ -151,8 +123,6 @@ func TestV41SpecDecodeKeyedFailsClosedWithoutKey(t *testing.T) {
 	}
 }
 
-// TestV41SpecDecodeKeyedAcceptFailsClosedOnMissingAlpha proves a position with no
-// acceptance probability is a rejection rather than an admitted unweighed draft.
 func TestV41SpecDecodeKeyedAcceptFailsClosedOnMissingAlpha(t *testing.T) {
 	key := keyedCfg(t, "req-alpha")
 	draft := []int{2, 3, 4}

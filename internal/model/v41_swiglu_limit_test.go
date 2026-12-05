@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// Pin the configured V4.1 expert equation through both projection adapters.
-// Rectangular matrices expose every clamp branch without a square-only shortcut.
 // fak-test:runtime fast est=10ms lane=default
 func TestV41SwigluLimitRoutedAndStreaming(t *testing.T) {
 	t.Parallel()
@@ -77,12 +75,9 @@ func TestV41SwigluLimitRoutedAndStreaming(t *testing.T) {
 			}
 		})
 	}
-	// The negative gate is -5 while the limit is 2. Its output remains the
-	// negative-gate SiLU result; a lower gate clamp changes this isolated channel.
 	t.Log("SW-VERIFIED routed and f32-store shared projections; no physical GPU qualification")
 }
 
-// This oracle does not call matRows, act, silu, or the shared FFN component.
 func v41SwigluLimitReference(w1, w3, w2, x []float32, intermediate, hidden int, limit float32) []float32 {
 	project := func(weights, input []float32, rows, cols int) []float32 {
 		out := make([]float32, rows)

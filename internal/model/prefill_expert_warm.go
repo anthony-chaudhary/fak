@@ -8,9 +8,6 @@ import (
 	"weak"
 )
 
-// PrefillExpertWarmEnv opts an expert-ring/offload session into the packed-prefill
-// next-layer expert warm (the Strata layer-major borrow). Unset or any value other
-// than 1/true/on leaves the hook disarmed and the prefill walk byte-for-byte unchanged.
 const PrefillExpertWarmEnv = "FAK_PREFILL_EXPERT_WARM"
 
 func prefillExpertWarmEnvOn() bool {
@@ -21,20 +18,8 @@ func prefillExpertWarmEnvOn() bool {
 	return false
 }
 
-// prefillWarmRecorders counts next-layer warmer arms over the process life (never
-// decremented), so the MoE router seam pays one atomic load, not a map lookup, in a
-// process that never armed one.
 var prefillWarmRecorders atomic.Int64
 
-// prefillNextLayerWarmer is the production hook body: at layer L's entry it stages
-// layer L+1's most recently realized activated set into the session's expert ring.
-// The prediction is the session's own last routing for L+1 (the previous chunk,
-// prompt or decode step); a cold session has none and the fire is a no-op. Staging
-// goes through prefetchActivatedExperts, so it inherits the hint rules: budget
-// prefix only, no heat, no permanent-residency fallback, inert without a ring.
-//
-// It holds the session weakly: the arm lives in a package map keyed by a weak
-// pointer, and a strong reference here would keep the session alive forever.
 type prefillNextLayerWarmer struct {
 	sess  weak.Pointer[Session]
 	fires atomic.Int64
@@ -75,10 +60,6 @@ func (w *prefillNextLayerWarmer) record(layer int, picks []routePick) {
 	w.mu.Unlock()
 }
 
-// armPrefillExpertWarmFromEnv arms the next-layer warm hook on a session that has an
-// expert ring, when PrefillExpertWarmEnv is on. It is called from the ring/offload
-// session setup; with the env off, or no ring budget, it leaves any existing arm
-// untouched and does nothing.
 func (s *Session) armPrefillExpertWarmFromEnv() bool {
 	if s == nil || s.ExpertRingBytes <= 0 || !prefillExpertWarmEnvOn() {
 		return false
@@ -117,8 +98,6 @@ func (s *Session) prefillWarmer() *prefillNextLayerWarmer {
 	return a.warmer
 }
 
-// recordPrefillWarmPicks remembers layer's realized picks for a session armed with a
-// next-layer warmer. Unarmed processes pay one atomic load.
 func (s *Session) recordPrefillWarmPicks(layer int, picks []routePick) {
 	if s == nil || len(picks) == 0 || prefillWarmRecorders.Load() == 0 {
 		return

@@ -9,7 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// CPU storage records ownership and avoided boundaries, not device performance.
 type v41RouterResidentRecorder struct {
 	allocated map[compute.Buffer]bool
 
@@ -90,8 +89,6 @@ func (b *v41RouterResidentRecorder) BatchedMatMul(w, x compute.Tensor, rows int)
 	return out
 }
 func (b *v41RouterResidentRecorder) Read(t compute.Tensor) []float32 {
-	// Inherited CPU primitives own their outputs. Never let changed tensor
-	// metadata bypass this recorder's allocation history after retirement.
 	if t.Backend() == b.Backend && !b.allocated[t.Buf()] {
 		return b.Backend.Read(t)
 	}
@@ -149,8 +146,6 @@ func (b *v41RouterResidentRecorder) V41RouterTopK(logits, bias compute.Tensor, r
 	return out, nil
 }
 
-// Register before Session construction: scope finish and Session.Close run
-// first, then the held model weights retire, then all allocations are checked.
 func v41RouterResidentModelCleanup(t *testing.T, m *Model, backends ...*v41RouterResidentRecorder) {
 	t.Helper()
 	t.Cleanup(func() {
@@ -384,8 +379,6 @@ func TestV41RouterResidentBindingOwnership(t *testing.T) {
 		b.Backend.Free(x)
 		b.Backend.Free(gain)
 		b.Free(owned)
-		// Tensor owner metadata is private to compute. Model the adversarial
-		// alias directly: a CPU-labelled buffer with recorder allocation history.
 		alias := compute.NewF32(b.Backend, []int{2}, []float32{3, 4})
 		b.allocated[alias.Buf()] = true
 		b.live[alias.Buf()] = "recorded CPU-labelled alias"
@@ -531,8 +524,6 @@ func TestV41RouterResidentBindingOwnership(t *testing.T) {
 	})
 }
 
-// Both production incremental branches must select only after cold Prefill has
-// kept its ordinary panel projection and host-row router behavior.
 // fak-test:runtime medium est=5s lane=default
 func TestV41RouterResidentBothStepBranches(t *testing.T) {
 	for _, role := range []bool{false, true} {
@@ -547,8 +538,6 @@ func TestV41RouterResidentBothStepBranches(t *testing.T) {
 			v41RouterResidentModelCleanup(t, m, b, ordinary)
 			s, control := v41DenseTestSession(t, m, b), v41DenseTestSession(t, m, ordinary)
 			controlState := control.v41State()
-			// Replacing the ordinary projection with itself deliberately drops
-			// the whole native pair while retaining the exact bound callbacks.
 			controlState.setDenseProjection(controlState.denseProjection())
 			if got, want := s.Prefill([]int{1, 2}), control.Prefill([]int{1, 2}); !reflect.DeepEqual(got, want) ||
 				!reflect.DeepEqual(captureV41ForwardSnapshot(s.v41State()), captureV41ForwardSnapshot(control.v41State())) {

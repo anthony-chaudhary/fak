@@ -16,17 +16,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/perfledger"
 )
 
-// requestPhaseForwardPath names the receipt layout: measured queue_admission
-// (HTTP accept -> admission verdict, model_load nested where the boot load
-// overlapped it), engine-measured prefill and decode laid end to end after it,
-// decode-window kernel/synchronization nested in decode, then output (engine end
-// -> perf commit). Admission and output are booked only when their marks are on
-// the request's own clock and the engine work fits between them.
 const requestPhaseForwardPath = "request_engine_phases"
 
-// requestPhaseMarks are the request's measured instants on the HTTP-edge clock:
-// arrival, admission verdict, last engine phase end, and the model-load
-// lifecycle captured at admission. A zero instant is unmeasured.
 type requestPhaseMarks struct {
 	began, admitted, engineEnd time.Time
 	load                       modelLoadLifecycle
@@ -46,11 +37,6 @@ func requestPhaseMarksFrom(src perfSource) requestPhaseMarks {
 	return marks
 }
 
-// spans resolves the measured non-engine spans for request wall e2e holding
-// engine work engine: admit is HTTP accept -> admission verdict; out is last
-// engine phase end -> perf commit; [loadStart, loadEnd) is the boot model load's
-// overlap with admission. A span whose marks disagree with the engine work (the
-// engine would not fit between them) stays zero, so it remains unattributed.
 func (m requestPhaseMarks) spans(e2e, engine time.Duration) (admit, out, loadStart, loadEnd time.Duration) {
 	if m.began.IsZero() {
 		return 0, 0, 0, 0
@@ -77,9 +63,6 @@ func (m requestPhaseMarks) spans(e2e, engine time.Duration) (admit, out, loadSta
 	return admit, out, loadStart, loadEnd
 }
 
-// requestPhaseRing is the bounded, drop-oldest ring of fak-request-phases/1
-// envelopes served at /v1/fak/perf/phases. refused counts native rows whose
-// receipt failed to build or validate; they are omitted, never emitted partial.
 type requestPhaseRing struct {
 	mu      sync.Mutex
 	rows    []modelperfobs.RequestPhaseReceipt
@@ -107,9 +90,6 @@ func (r *requestPhaseRing) snapshot(n int) ([]modelperfobs.RequestPhaseReceipt, 
 	return append([]modelperfobs.RequestPhaseReceipt(nil), r.rows[start:]...), r.dropped
 }
 
-// recordRequestPhases books one committed native perf row as a full-request
-// phase receipt. Non-native rows (no engine anatomy or no engine phase) are not
-// receipt candidates and are skipped without counting a refusal.
 func (m *gatewayMetrics) recordRequestPhases(rec perfledger.Record, decode nativeperf.PhaseReceipt, decodeOK bool, marks requestPhaseMarks) {
 	if m == nil || rec.Error != "" || rec.Engine == nil || rec.NativeTiming == nil {
 		return
@@ -120,19 +100,11 @@ func (m *gatewayMetrics) recordRequestPhases(rec perfledger.Record, decode nativ
 		return
 	}
 	m.requestPhases.add(row)
-	// The durable sibling gets the same complete envelope; a nil sink (no
-	// default ledger installed) leaves the ring memory-only. Offer sits after
-	// the successful build, so partial rows are never persisted.
 	if sink := m.phaseSink.Load(); sink != nil {
 		sink.Offer(row)
 	}
 }
 
-// buildRequestPhaseReceipt reconciles the row's measured phases to a complete
-// fak-native receipt. The receipt wall is the measured spans only (admission
-// with nested model load, prefill, decode, output); the rest of the request wall
-// (tokenization, routing, gaps a mark could not place) is reported as
-// unattributed_ms rather than booked into a fabricated phase.
 func buildRequestPhaseReceipt(rec perfledger.Record, decode nativeperf.PhaseReceipt, decodeOK bool, marks requestPhaseMarks) (modelperfobs.RequestPhaseReceipt, bool) {
 	n := rec.NativeTiming
 	if strings.TrimSpace(rec.RequestID) == "" || strings.TrimSpace(rec.Model) == "" {
@@ -159,9 +131,6 @@ func buildRequestPhaseReceipt(rec perfledger.Record, decode nativeperf.PhaseRece
 	}
 	recorder := nativeperf.NewPhaseRecorder("inkernel", backend, requestPhaseForwardPath, wall)
 	recorder.SetFallbackActive(rec.PrefillRoute != nil && rec.PrefillRoute.FallbackActive)
-	// accept -> admission verdict is gateway-owned execution (body read, parse,
-	// routing, session gate decision): this wiring refuses rather than queues,
-	// so it is active work. A boot load it waited on is nested as a wait.
 	if admit > 0 && recorder.Add(nativeperf.PhaseQueueAdmission, "", 0, admit, nativeperf.WorkActive) != nil {
 		return modelperfobs.RequestPhaseReceipt{}, false
 	}
@@ -179,8 +148,6 @@ func buildRequestPhaseReceipt(rec perfledger.Record, decode nativeperf.PhaseRece
 		if decodeOK {
 			kernel := exclusivePhaseWall(decode, nativeperf.PhaseKernel)
 			syncWait := exclusivePhaseWall(decode, nativeperf.PhaseSynchronization)
-			// The decode window and decode_ms are separate clocks; nest only a
-			// split that fits, never stretch decode to hold it.
 			if kernel+syncWait <= dec {
 				if kernel > 0 && recorder.Add(nativeperf.PhaseKernel, nativeperf.PhaseDecode, decodeAt, decodeAt+kernel, nativeperf.WorkActive) != nil {
 					return modelperfobs.RequestPhaseReceipt{}, false
@@ -218,8 +185,6 @@ func exclusivePhaseWall(r nativeperf.PhaseReceipt, phase nativeperf.Phase) time.
 	return 0
 }
 
-// msDuration converts a nonnegative finite millisecond value; an absent (zero)
-// phase is a zero duration.
 func msDuration(ms float64) (time.Duration, bool) {
 	if ms < 0 || math.IsNaN(ms) || math.IsInf(ms, 0) || ms > float64(math.MaxInt64)/float64(time.Millisecond) {
 		return 0, false
@@ -227,12 +192,6 @@ func msDuration(ms float64) (time.Duration, bool) {
 	return time.Duration(math.Round(ms * float64(time.Millisecond))), true
 }
 
-// handleFakPerfPhases serves GET /v1/fak/perf/phases: the retained
-// fak-request-phases/1 envelopes as JSONL, oldest first, keyed by the same
-// request_id the /v1/fak/perf/recent rows carry. It is the --phases input of
-// `fak model-observe time-burndown`.
-//
-//	?n=<int> newest envelopes to return (default all retained)
 func (s *Server) handleFakPerfPhases(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")

@@ -47,9 +47,6 @@ func (s *Server) ResearchArmCoordinator() *researcharm.Coordinator {
 	return s.researchArms
 }
 
-// SetArmAdmitWait sets how long a proxied request may queue at a saturated
-// research-arm concurrency limit before the 429 refusal (0 = legacy immediate
-// refusal). Guarded by researchArmsMu alongside the coordinator itself.
 func (s *Server) SetArmAdmitWait(d time.Duration) {
 	if s == nil {
 		return
@@ -69,8 +66,6 @@ func (s *Server) armAdmitWaitDuration() time.Duration {
 	return s.armAdmitWait
 }
 
-// handleFakArms serves GET /v1/fak/arms, returning the snapshot of all research project arms,
-// their current in-flight requests, and active leases.
 func (s *Server) handleFakArms(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return
@@ -83,8 +78,6 @@ func (s *Server) handleFakArms(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, c.Snapshot())
 }
 
-// handleFakArmsTraffic serves GET /v1/fak/arms/traffic, returning a list of currently active
-// in-flight requests and their caller PIDs/endpoints.
 func (s *Server) handleFakArmsTraffic(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return

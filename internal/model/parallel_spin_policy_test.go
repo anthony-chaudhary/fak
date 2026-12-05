@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// resetParkIdleOnDevice restores the process-wide park default so tests stay order-independent.
 func resetParkIdleOnDevice(t *testing.T) {
 	t.Helper()
 	parParkIdleOnDevice.Store(false)
@@ -55,8 +54,6 @@ func TestParkIdleWorkersCUDAAppliesWhenEnvUnset(t *testing.T) {
 	}
 }
 
-// TestParkIdleWorkersRaceFreeWithPool toggles the park default while pool workers spin and
-// dispatch. Run under -race: any non-atomic access to the flag is reported.
 func TestParkIdleWorkersRaceFreeWithPool(t *testing.T) {
 	resetParkIdleOnDevice(t)
 	t.Setenv(parSpinEnvName, "")

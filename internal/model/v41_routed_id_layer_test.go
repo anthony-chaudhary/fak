@@ -10,10 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41RoutedIDTestBackend serves the id stages by composing the per-pick
-// recorder's operations, so a session through it witnesses the batched
-// layer's id wiring: slot map, verdict order, sum order and the dispatch
-// counter. The Vulkan kernels' bit parity is TestVulkanV41RoutedIDMatchesPerPick.
 type v41RoutedIDTestBackend struct {
 	*v41RoutedLayerTestBackend
 	idCalls      map[string]int
@@ -95,7 +91,6 @@ func (b *v41RoutedIDTestBackend) V41MatVecID(weights []compute.Tensor, ids compu
 	return b.concat(out), nil
 }
 
-// record keeps the per-pick statuses under one multi-record status.
 func (b *v41RoutedIDTestBackend) record(kind compute.V41DeferredStatusKind, count int, site uint32, parts []compute.V41DeferredStatus) compute.V41DeferredStatus {
 	t := b.Backend.Upload(compute.NewF32(compute.Default(), []int{4 * len(parts)}, make([]float32, 4*len(parts))), compute.F32)
 	b.multiPending[t.Buf()] = parts
@@ -145,7 +140,6 @@ func (b *v41RoutedIDTestBackend) V41RoutedPublishSumDeferred(down, ids compute.T
 	return acc, b.record(compute.V41DeferredBF16Publish, width, site, parts), nil
 }
 
-// V41ReadDeferred expands a multi-record status into its per-pick verdicts.
 func (b *v41RoutedIDTestBackend) V41ReadDeferred(statuses []compute.V41DeferredStatus, rows []compute.Tensor) ([]error, [][]float32, error) {
 	var flat []compute.V41DeferredStatus
 	for _, st := range statuses {
@@ -161,10 +155,6 @@ func (b *v41RoutedIDTestBackend) V41ReadDeferred(statuses []compute.V41DeferredS
 	return b.v41RoutedLayerTestBackend.V41ReadDeferred(flat, rows)
 }
 
-// The id arm of the batched routed layer is the per-pick arm bit for bit:
-// identical decode logits, the same activations and publications, one fence
-// per layer, five recorded routed dispatches per layer instead of six per
-// pick, and the counter attributes every decode layer to the id arm.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime slow est=30s lane=default
 func TestV41RoutedLayerIDMatchesPerPick(t *testing.T) {
@@ -246,8 +236,6 @@ func TestV41RoutedLayerIDMatchesPerPick(t *testing.T) {
 	}
 }
 
-// The id arm is opt-in: unset, empty, "0" or any value but "1" keeps the batched
-// layer on its per-pick dispatches even on an id-capable backend.
 // fak-test:runtime slow est=20s lane=default
 func TestV41RoutedIDDefaultsOffUntilOptedIn(t *testing.T) {
 	t.Setenv(v41LayerExpertBatchEnv, "1")
@@ -300,8 +288,6 @@ func TestV41RoutedIDDefaultsOffUntilOptedIn(t *testing.T) {
 	}
 }
 
-// A fault in pick k reaches the id arm as the same typed error the per-pick
-// arm raises: the lowest faulting pick wins, SwiGLU before publication.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=5s lane=default
 func TestV41RoutedLayerIDFaultAttribution(t *testing.T) {

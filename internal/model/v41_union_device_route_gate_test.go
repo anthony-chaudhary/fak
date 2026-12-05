@@ -2,9 +2,6 @@ package model
 
 import "testing"
 
-// The union cohort dispatches the device routed SwiGLU and BF16 publish seams, whose numerics
-// differ from the host route. With union on and either seam not opted in by its own env, the
-// cohort is not offered (one device_route_off decline per group) and the default route runs.
 // fak-test:runtime fast est=20ms lane=default
 func TestV41UnionCohortNeedsDeviceRoute(t *testing.T) {
 	t.Setenv("FAK_CUDA_V41_GROUPED_UNION", "on")

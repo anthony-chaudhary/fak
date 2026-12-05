@@ -9,28 +9,6 @@ import (
 	"sync/atomic"
 )
 
-// pager.go — Batched row readahead and lazy tensor gather for SSD-backed 51B engram / PLE tables (#469).
-//
-// Frontier hybrid architectures incorporate a 51B-parameter Per-Layer Embedding
-// (PLE) n-gram table (~26.8 GiB in 4-bit quant, ~51.2 GiB in FP8, ~95 GiB in FP16). On 64 GB/128 GB unified memory
-// systems (e.g. AMD Strix Halo APUs), pinning this table in unified GPU GTT RAM consumes 30%–50% of capacity,
-// leaving inadequate room for the KV cache and restricting context to <= 48k tokens.
-//
-// Furthermore, standard OS mmap sequential readahead fetches 128 KiB per read for 130-byte embedding rows,
-// generating 249.7 GiB of disk read traffic for a single 512-token prompt and choking the NVMe bus.
-//
-// LazyTensorGather implements Lazy Tensor Read (--tensor-read-lazy) and SSD-GTT gather to resolve both bottlenecks:
-//  1. Advises the operating system that the mapping has random access patterns (MADV_RANDOM), suppressing
-//     wasteful 128 KiB sequential readahead.
-//  2. Implements ubatch prefetch: inspects the upcoming batch of token IDs and issues batched madvise(MADV_WILLNEED)
-//     over exact row offsets, reducing resident RAM footprint to <= 2.0 GiB RSS (typically ~1.0–1.4 GiB) and
-//     sustaining >= 300 tok/s prefill without NVMe thrashing.
-//  3. Preserves the unified memory carveout via SSD-GTT gather: the engram table remains host-mapped and is never
-//     uploaded wholesale into unified GPU GTT aperture, unlocking the full 262,144-token context window.
-//  4. Defaults to lazy tensor reading (--tensor-read-lazy=true / TensorReadLazy: true) with fallback flag
-//     (--pin-engram-ram / PinEngramRAM) for high-capacity systems (>= 256 GB DRAM) to pin the entire table in RAM
-//     for sub-millisecond TTFT gains.
-
 const (
 	// DefaultPLEHeads is the standard number of attention heads indexing the PLE table in frontier hybrid models.
 	DefaultPLEHeads = 16
@@ -129,10 +107,6 @@ type GatherOptions struct {
 	// PinEngramRAM enables full RAM pinning for high-DRAM systems (>= 256 GB) to maximize TTFT.
 	PinEngramRAM bool
 
-	// TensorReadLazy enables lazy SSD-GTT tensor reading (--tensor-read-lazy, default: true).
-	// When true, embedding rows are read and prefetched lazily from SSD/host memory using MADV_RANDOM
-	// and batched MADV_WILLNEED, preserving GPU GTT memory for KV cache. When PinEngramRAM is enabled,
-	// TensorReadLazy defaults to false.
 	TensorReadLazy bool `json:"tensor_read_lazy"`
 
 	// HostMapped asserts that the table remains host-mapped rather than uploaded to GTT. Must be true.
@@ -243,8 +217,6 @@ func NewLazyTensorGather(opts GatherOptions) (*LazyTensorGather, error) {
 	return g, nil
 }
 
-// NewLazyTensorGatherFromData instantiates a paging engine from an existing memory slice
-// (useful for testing, mocked buffers, or pre-mapped memory regions).
 func NewLazyTensorGatherFromData(data []byte, opts GatherOptions) (*LazyTensorGather, error) {
 	opts = normalizeOptions(opts, int64(len(data)))
 
@@ -306,15 +278,11 @@ func (g *LazyTensorGather) initMapping() error {
 	}
 
 	if g.opts.PinEngramRAM {
-		// High-capacity RAM pinning mode (>= 256 GB DRAM):
-		// Advise WILLNEED across all pages to bring entire table resident for sub-ms TTFT.
 		if len(g.data) > 0 {
 			g.advisor.MadviseWillneed(g.data, 0, len(g.data))
 		}
 		g.madvRandomApplied = false
 	} else {
-		// Standard production mode on 64 GB/128 GB APUs:
-		// Issue MADV_RANDOM to suppress wasteful 128 KiB sequential readahead.
 		if len(g.data) > 0 {
 			g.madvRandomApplied = g.advisor.MadviseRandom(g.data)
 		} else {
@@ -324,8 +292,6 @@ func (g *LazyTensorGather) initMapping() error {
 	return nil
 }
 
-// PrefetchUBatch inspects an upcoming batch of token IDs and issues batched madvise(MADV_WILLNEED)
-// over the exact row offsets required across all attention heads.
 func (g *LazyTensorGather) PrefetchUBatch(tokens []int) (int, error) {
 	if len(tokens) == 0 {
 		return 0, nil
@@ -379,9 +345,6 @@ func (g *LazyTensorGather) PrefetchUBatch(tokens []int) (int, error) {
 	atomic.AddInt64(&g.prefetchedRows, int64(count))
 	atomic.AddInt64(&g.prefetchBatches, 1)
 
-	// Bandwidth savings calculation:
-	// Without MADV_RANDOM, OS pulls DefaultOSReadaheadChunk (128 KiB) per random row.
-	// With lazy batched readahead, only RowSizeBytes (~130 bytes) is pulled.
 	avoided := int64(count) * (DefaultOSReadaheadChunk - int64(g.opts.RowSizeBytes))
 	if avoided > 0 {
 		atomic.AddInt64(&g.sequentialBytesAvoided, avoided)
@@ -496,8 +459,6 @@ func (g *LazyTensorGather) GatherTokenEmbedding(tokenID int, headIdx int) ([]byt
 	return g.GatherRow(rowIdx)
 }
 
-// GatherBatch gathers all embedding rows for a batch of tokens across all heads.
-// Returns a 3D slice formatted as [token_idx][head_idx][row_bytes].
 func (g *LazyTensorGather) GatherBatch(tokens []int) ([][][]byte, error) {
 	out := make([][][]byte, len(tokens))
 	for tIdx, tok := range tokens {
@@ -544,17 +505,12 @@ func (g *LazyTensorGather) estimatedResidentRSSLocked() int64 {
 	return rss
 }
 
-// EstimatedResidentRSS calculates the estimated resident RAM footprint.
-// In lazy gather mode, resident RSS is bounded by the active working set pages (~1.0–1.4 GiB).
-// In pinned mode, resident RSS equals the entire table size.
 func (g *LazyTensorGather) EstimatedResidentRSS() int64 {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	return g.estimatedResidentRSSLocked()
 }
 
-// AssertResidentRAMFootprint verifies that the engram table resident memory
-// does not exceed the allowed threshold (default <= 2.0 GiB RSS).
 func (g *LazyTensorGather) AssertResidentRAMFootprint(maxAllowedBytes int64) error {
 	if maxAllowedBytes <= 0 {
 		maxAllowedBytes = g.opts.MaxResidentRSS

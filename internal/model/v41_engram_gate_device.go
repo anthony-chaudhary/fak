@@ -7,23 +7,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41EngramGateFunc applies one Engram layer to the resident mHC panel (Refs
-// #13668, #13811): it decodes the gathered rows into the projection input
-// [positions, cols*dim] (on the device when the backend binds the row decode),
-// projects it through engram_kv.weight, runs the gate/add over the panel and
-// replaces it with the published successor. handled=false is a decline before
-// any device work (an unsupported projection weight or geometry); after
-// selection a failure closes the session and is never replayed on the host.
 type v41EngramGateFunc func(layer int, streams *v41DeviceStreams, rows *v41EngramGatheredRows, positions int, geometry v41EngramGeometry, eps float32) (handled bool, err error)
 
 var errV41EngramGateResult = errors.New("model: invalid selected V4.1 device Engram gate result")
 
-// v41EngramGateFunc binds the resident Engram gate/add when the backend
-// exposes the dedicated operation. The projection shares the Engram projection
-// seam's immutable weight cache key, so both arms stage one device weight. With
-// the device row decode bound, the stored row bytes are the only Engram data
-// the host touches; a decode fault poisons the projection so the gate's status
-// refuses the layer, and only then is the decode status read back.
 func (s *Session) v41EngramGateFunc() v41EngramGateFunc {
 	if s == nil || s.M == nil || s.Backend == nil || !s.Backend.Caps().DeviceMemory {
 		return nil
@@ -31,8 +18,6 @@ func (s *Session) v41EngramGateFunc() v41EngramGateFunc {
 	return s.v41EngramGateFuncWith(s.v41EngramRowDecoder())
 }
 
-// v41EngramGateFuncWith binds the gate with an explicit row decoder; nil keeps
-// the host decode arm, which device-only refuses.
 func (s *Session) v41EngramGateFuncWith(decoder compute.V41EngramRowDecodeBackend) v41EngramGateFunc {
 	if s == nil || s.M == nil || s.Backend == nil || !s.Backend.Caps().DeviceMemory {
 		return nil
@@ -145,8 +130,6 @@ func (s *Session) v41EngramGateFuncWith(decoder compute.V41EngramRowDecodeBacken
 			}
 			defer s.Backend.Free(projected)
 			if stored != nil {
-				// A faulting row turns row 0's first value element into NaN, which
-				// the gate's status refuses before any stream publishes.
 				*stage = "row decode poison"
 				if err := decoder.V41EngramRowDecodePoison(projected, decodeStatus, count, g.hc*g.H); err != nil {
 					return struct{}{}, err
@@ -191,8 +174,6 @@ func (s *Session) v41EngramGateFuncWith(decoder compute.V41EngramRowDecodeBacken
 							return struct{}{}, fault
 						}
 					}
-					// The host projection refuses a non-finite BF16 key or value
-					// before any stream publishes; the panel is left unchanged.
 					return struct{}{}, errV41ProjectionResult
 				}
 			}
@@ -220,11 +201,6 @@ func v41EngramGateAliases(t compute.Tensor, inputs []compute.Tensor) bool {
 	return false
 }
 
-// v41EngramInjectResident applies one Engram layer to the resident panel. The
-// host gathers the stored rows (retrieval, like a weight read); the decode, when
-// the backend binds it, the projection, gate and stream publication run on the
-// device seam. handled is false only when the seam declined before any device
-// work.
 func (m *Model) v41EngramInjectResident(l int, streams *v41DeviceStreams, positions int, layerRows []uint32, eps float32, geometry v41EngramGeometry, gate v41EngramGateFunc) (gatheredRows int, handled bool, err error) {
 	gathered, err := m.v41EngramGatherRows(l, positions, layerRows, eps, geometry)
 	if err != nil {

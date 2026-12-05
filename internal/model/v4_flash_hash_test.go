@@ -52,9 +52,6 @@ func TestDeepSeekV4FlashHashRouteRejectsWidthAndExpertIDMismatches(t *testing.T)
 	}
 }
 
-// TestDeepSeekV4FlashExpertRuntimeHashPrimitive is a 32-dimensional synthetic
-// component witness. It proves the admitted Flash profile selects and evaluates
-// six FP4 experts; it makes no full-model geometry or token-generation claim.
 func TestDeepSeekV4FlashExpertRuntimeHashPrimitive(t *testing.T) {
 	restoreSpecs := useTinyV4RuntimeQuantSpecs()
 	defer restoreSpecs()
@@ -97,9 +94,6 @@ func TestDeepSeekV4FlashExpertRuntimeHashPrimitive(t *testing.T) {
 	}
 }
 
-// TestDeepSeekV4FlashHashRejectsOutOfRangeRowBeforeExpertRead uses the same
-// 32-dimensional synthetic fixture and proves an invalid hash ID is rejected
-// before any expert tensor payload is read.
 func TestDeepSeekV4FlashHashRejectsOutOfRangeRowBeforeExpertRead(t *testing.T) {
 	restoreSpecs := useTinyV4RuntimeQuantSpecs()
 	defer restoreSpecs()

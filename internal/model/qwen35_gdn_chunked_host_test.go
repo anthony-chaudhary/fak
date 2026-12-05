@@ -45,9 +45,6 @@ func TestQwen35GDNChunkedHostContract(t *testing.T) {
 			qwen35GDNHostCheck(t, "continued state", got.state[h], b.state[h], 3e-5)
 		}
 
-		// Refusal after a late finite-input overflow must not leak earlier heads
-		// or chunks. NaN, infinity, malformed geometry and oversized indices also
-		// keep the original scalar path's ownership and exceptional behavior.
 		cases := []qwen35GDNHostInput{
 			qwen35GDNHostCloneInput(in), qwen35GDNHostCloneInput(in),
 			qwen35GDNHostCloneInput(in), qwen35GDNHostCloneInput(in),
@@ -103,16 +100,11 @@ func TestQwen35GDNChunkedHostContract(t *testing.T) {
 			if !qwen35GDNChunkedHostQualification {
 				tol = 0
 			}
-			// Both panels enter the ordinary batched route, the second from an
-			// existing convolution/recurrent prefix. Each has a partial chunk.
 			for _, count := range []int{65, 67} {
 				ids := make([]int, count)
 				for i := range ids {
 					ids[i] = (i*7 + 3 + oracle.Cache.Len()) % cfg.VocabSize
 				}
-				// Restrict only this invocation to the old recurrence. The candidate
-				// still enters ordinary Session.Prefill, and every other stage/tag
-				// is identical to the baseline's normal batched pipeline.
 				var want []float32
 				if q4 {
 					hidden := oracle.prefillQwen35HybridQ4KHiddenWithGDNMode(ids, oracle.newQwen35PrefillNormWorkspace(len(ids)), qwen35GDNHostForceScalar)
@@ -196,7 +188,6 @@ func qwen35GDNHostFixture(p, nk, nv, kd, vd int) qwen35GDNHostInput {
 			in.state[h][i] = float32(math.Sin(float64(i+h+1)*0.31)) * 0.05
 		}
 	}
-	// Include exact rounded-decay reset and near-zero/unit beta in a tail.
 	in.a[(p-2)*nv] = 10000
 	in.b[(p-3)*nv] = -1000
 	in.b[(p-1)*nv] = 1000
@@ -244,8 +235,6 @@ func qwen35GDNHostSlice(in qwen35GDNHostInput, lo, hi int, state [][]float32) qw
 	return in
 }
 
-// This oracle deliberately retains the serial decode order, not the triangular
-// equations being tested: decay, decayed-state key projection, delta, update, q.
 func qwen35GDNHostScalarOracle(input qwen35GDNHostInput) qwen35GDNHostResult {
 	in := qwen35GDNHostCloneInput(input)
 	nv, kd, vd := in.valueHeads, in.keyWidth, in.valueWidth

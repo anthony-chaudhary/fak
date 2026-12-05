@@ -67,8 +67,6 @@ type AdmissionGate struct {
 	inFlight            int
 }
 
-// NewAdmissionGate constructs a gate with totalSlots capacity and reservedInteractive slots
-// held back from non-interactive requests.
 func NewAdmissionGate(totalSlots, reservedInteractive int) *AdmissionGate {
 	if totalSlots < 0 {
 		totalSlots = 0

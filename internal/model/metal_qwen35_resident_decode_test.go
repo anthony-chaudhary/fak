@@ -61,12 +61,10 @@ func TestQwen35ResidentMetalDecoderGreedyTokenMatchSequentialSteps(t *testing.T)
 	m.Quantize()
 	fillQ4KMajority(t, m, cfg)
 
-	// CPU reference session
 	cpu := m.NewSession()
 	cpu.Q4K = true
 	defer cpu.Close()
 
-	// Metal resident session & decoder
 	metalSession := m.NewSession()
 	metalSession.Q4K = true
 	metalSession.MetalQ4K = true
@@ -149,7 +147,6 @@ func TestQwen35ResidentMetalDecoderStageProfileAccountingAndSyncAmortization(t *
 		t.Fatalf("unexpected fallback: %s", profile.FallbackReason)
 	}
 
-	// Verify all 5 stages are attributed and positive
 	if profile.HostCopy <= 0 || profile.HostCopyMS <= 0 {
 		t.Fatalf("stage attribution host copy must be positive: %v (%v ms)", profile.HostCopy, profile.HostCopyMS)
 	}
@@ -166,7 +163,6 @@ func TestQwen35ResidentMetalDecoderStageProfileAccountingAndSyncAmortization(t *
 		t.Fatalf("stage attribution total must be positive: %v (%v ms)", profile.Total, profile.TotalMS)
 	}
 
-	// Verify synchronization amortization: pays synchronization once per token instead of per layer
 	if profile.Synchronizations != 1 {
 		t.Fatalf("synchronizations paid=%d, want exactly 1 per token", profile.Synchronizations)
 	}
@@ -180,7 +176,6 @@ func TestQwen35ResidentMetalDecoderStageProfileAccountingAndSyncAmortization(t *
 }
 
 func TestQwen35ResidentMetalDecoderUnsupportedGeometryFallback(t *testing.T) {
-	// 1. Non-hybrid model configuration
 	t.Run("NonHybridDecline", func(t *testing.T) {
 		cfg := qwen35HybridQ4KTestCfg()
 		cfg.LayerTypes = nil // IsQwen35Hybrid() == false
@@ -213,7 +208,6 @@ func TestQwen35ResidentMetalDecoderUnsupportedGeometryFallback(t *testing.T) {
 		}
 	})
 
-	// 2. MoE architecture configuration
 	t.Run("MoEDecline", func(t *testing.T) {
 		cfg := qwen35HybridQ4KTestCfg()
 		cfg.NumExperts = 8
@@ -233,7 +227,6 @@ func TestQwen35ResidentMetalDecoderUnsupportedGeometryFallback(t *testing.T) {
 		}
 	})
 
-	// 3. Unaligned / unsupported HiddenSize
 	t.Run("UnalignedHiddenDecline", func(t *testing.T) {
 		cfg := qwen35HybridQ4KTestCfg()
 		cfg.HiddenSize = 250 // not a multiple of 32
@@ -252,7 +245,6 @@ func TestQwen35ResidentMetalDecoderUnsupportedGeometryFallback(t *testing.T) {
 		}
 	})
 
-	// 4. Invalid linear attention dimensions
 	t.Run("InvalidLinearDimsDecline", func(t *testing.T) {
 		cfg := qwen35HybridQ4KTestCfg()
 		cfg.LinearKeyHeadDim = 0

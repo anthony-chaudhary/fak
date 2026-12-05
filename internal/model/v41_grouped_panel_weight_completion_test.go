@@ -22,9 +22,6 @@ func (r *v41GroupedWeightCompletionReader) ReadAt(p []byte, offset int64) (int, 
 	return r.ReaderAt.ReadAt(p, offset)
 }
 
-// A selected checkpoint read must not become a zero weight or proceed to
-// activation work. The real panel caller, lazy payload and residency lock are
-// exercised here; the CPU recorder does not establish physical device behavior.
 // fak-test:runtime medium est=15s lane=default
 func TestV41GroupedPanelWeightCompletion(t *testing.T) {
 	v41SelectedRetirementCPU(t)

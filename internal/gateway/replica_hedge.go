@@ -15,11 +15,6 @@ const hedgeReceiptSchema = "fak-gateway-hedge-receipt/1"
 
 var hedgeFamilySequence atomic.Uint64
 
-// HedgePolicy is the default-off admission contract for one delayed buffered hedge.
-// Enabling it declares that calls reaching this router are read-only and provider
-// cancellation/duplicate-request semantics are understood by the operator. The
-// router still rejects tool-bearing, non-deterministic, mismatched-model, and
-// capacity-ineligible calls.
 type HedgePolicy struct {
 	Enabled             bool
 	PolicyVersion       string
@@ -31,10 +26,8 @@ type HedgePolicy struct {
 	DrainTimeout        time.Duration
 	DuplicateWorkBudget int
 	SpareCapacity       func() bool
-	// Validate applies the caller's accepted-output contract. The built-in
-	// checks still reject nil, empty, and tool-call-dropped completions.
-	Validate func(*agent.Completion) error
-	Observe  func(HedgeReceipt)
+	Validate            func(*agent.Completion) error
+	Observe             func(HedgeReceipt)
 }
 
 // HedgeAttemptReceipt describes one physical attempt without exposing response bodies.
@@ -194,9 +187,6 @@ func (r *ReplicaDispatch) completeHedged(ctx context.Context, primary reservedPl
 		case res := <-result:
 			finishAttempt(&receipt.Primary, res, policy)
 			emit()
-			// The existing classification is the validator's one decision for this
-			// late primary. Abstaining from a second attempt cannot accept output
-			// that this same receipt rejected, or call a stateful validator again.
 			if res.err == nil && receipt.Primary.TerminalClass != "valid" {
 				return nil, errors.New("primary completion after hedge abstention: invalid_completion")
 			}

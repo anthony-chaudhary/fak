@@ -11,9 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// This recorder exercises the existing ordinary control. A future composer can
-// reuse its source-buffer and event observations without enabling a new path here.
-// CPU arithmetic and API byte counts are not device-performance evidence.
 type v41HeadScaleLoanRecorder struct {
 	*v41DenseTestBackend
 	executionOwner                     sync.Mutex
@@ -32,16 +29,11 @@ type v41HeadScaleLoanRecorder struct {
 	headCleanupPanic                   bool
 }
 
-// This float-only fixture uses synchronous CPU arithmetic underneath the dense
-// recorder. Rehome fresh outputs before that recorder records buffer identities;
-// every projection input/output then belongs to the same outer execution owner.
-// Copy before retiring the temporary CPU tensor, never create an owning alias.
 type v41HeadScaleLoanCPU struct {
 	compute.Backend
 	identity compute.Backend
 }
 
-// Only the F32 resident-weight path is implemented by this fixture adapter.
 func (b *v41HeadScaleLoanCPU) SupportsDeviceWeightDtype(dt compute.Dtype) bool {
 	return dt == compute.F32
 }
@@ -72,7 +64,6 @@ func newV41HeadScaleLoanRecorder() *v41HeadScaleLoanRecorder {
 	return b
 }
 
-// A retained loan requires the same explicit execution domain as native backends.
 func (b *v41HeadScaleLoanRecorder) ForwardExecutionOwner() *sync.Mutex {
 	return &b.executionOwner
 }
@@ -176,9 +167,6 @@ func (b *v41HeadScaleLoanRecorder) Free(x compute.Tensor) {
 	}
 }
 
-// This fixes the ordinary control and raw-finite fence before any production
-// head-to-scale loan is added. Replacing the callback intentionally removes
-// canonical composition authority, even if its ordinary implementation is equal.
 // fak-test:runtime medium est=1s lane=default
 func TestV41HeadScaleLoanOrdinaryControlAndRawFence(t *testing.T) {
 	for _, nonfinite := range []bool{false, true} {

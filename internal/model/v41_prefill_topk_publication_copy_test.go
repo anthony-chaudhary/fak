@@ -31,7 +31,6 @@ func TestV41PrefillTopKPublicationCopy(t *testing.T) {
 		}
 		return st
 	}
-	// Exercise the production layer publication, rather than a stand-in row builder.
 	st := publish(input)
 	if !st.attn.topkSet || st.attn.topkRatio != 2 || len(st.attn.topk) != seq {
 		t.Fatal("missing source publication")
@@ -56,8 +55,6 @@ func TestV41PrefillTopKPublicationCopy(t *testing.T) {
 			}
 		}
 	}
-	// The same real seam with nil indices isolates all non-top-k layer setup.
-	// Only two row-header slabs and one owned payload per row may be added per source.
 	var retained *v41ForwardState
 	baseAllocs := testing.AllocsPerRun(5, func() { retained = publish(nil) })
 	topKAllocs := testing.AllocsPerRun(5, func() { retained = publish(input) })
@@ -76,7 +73,6 @@ func TestV41PrefillTopKPublicationCopy(t *testing.T) {
 	if want := float64(sources * (seq + 2)); addedAllocs != want {
 		t.Fatalf("top-k allocations = %g, want %g (one owned copy per row)", addedAllocs, want)
 	}
-	// Leave room for allocator rounding of the two header slabs, but not another payload copy.
 	if maxBytes := uint64(sources * (seq*width*4 + 3*seq*24)); addedBytes > maxBytes {
 		t.Fatalf("top-k allocated %d bytes, max %d", addedBytes, maxBytes)
 	}

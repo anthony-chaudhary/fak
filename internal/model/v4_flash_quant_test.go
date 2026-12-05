@@ -10,10 +10,6 @@ import (
 	"testing"
 )
 
-// DeepSeek-V4-Flash-0731 routed-expert FP4 dimensions are pinned from the
-//
-// These tests use the real packed tensor dimensions but deterministic in-memory
-// bytes. They neither contain nor read the published checkpoint weights.
 func TestDeepSeekV4FlashExpertQuantDecodesOfficialPackedShapes(t *testing.T) {
 	proDefaults := cloneV4ExpertQuantSpecs()
 	defer func() { v4ExpertQuantSpecs = proDefaults }()
@@ -42,9 +38,6 @@ func TestDeepSeekV4FlashExpertQuantDecodesOfficialPackedShapes(t *testing.T) {
 			weights := make([]byte, weightBytes)
 			scales := make([]byte, scaleBytes)
 
-			// One E8M0 byte scales 16 packed bytes / 32 unpacked values.
-			// Pin positive zero, negative zero, negative values, nibble order,
-			// and the exact boundary between the first two scale groups.
 			weights[0] = 0x90  // low=+0, high=-0.5
 			weights[1] = 0x08  // low=-0, high=+0
 			weights[15] = 0xa4 // final pair under scale group zero: +2, -1
@@ -86,8 +79,6 @@ func TestDeepSeekV4FlashExpertQuantDecodesOfficialPackedShapes(t *testing.T) {
 			}
 		})
 
-		// Each real-shape decode expands to about 32 MiB. Keep the cases
-		// sequential and make the completed case collectible before the next.
 		runtime.GC()
 	}
 }

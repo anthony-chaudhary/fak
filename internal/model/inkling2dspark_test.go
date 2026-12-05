@@ -111,8 +111,6 @@ func inkling2DSparkMaxDiff(a, b [][]float32) float64 {
 	return m
 }
 
-// RoPE makes the draft depend only on relative positions: shifting the whole
-// context and block keeps every hidden row and drafted token.
 func TestInkling2DSparkRelativePositionInvariant(t *testing.T) {
 	features := inkling2DSparkTestFeatures(9, 3, 16, 1)
 	base, baseHidden := inkling2DSparkRun(t, inkling2DSparkTestDraft(t, []bool{false, false}, 0), features, 0)
@@ -130,8 +128,6 @@ func TestInkling2DSparkRelativePositionInvariant(t *testing.T) {
 	}
 }
 
-// Local layers ignore context older than SlidingWindow before the anchor; a
-// global layer does not, and Rewind restores the shorter context exactly.
 func TestInkling2DSparkLocalWindowAndRewind(t *testing.T) {
 	features := inkling2DSparkTestFeatures(8, 3, 16, 2)
 	perturbed := inkling2DSparkTestFeatures(8, 3, 16, 2)

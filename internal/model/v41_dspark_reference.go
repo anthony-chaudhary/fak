@@ -1,25 +1,3 @@
-// Copyright (c) 2023 DeepSeek
-//
-// Permission is hereby granted, free of charge, to any person obtaining a copy
-// of this software and associated documentation files (the "Software"), to deal
-// in the Software without restriction, including without limitation the rights
-// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-// copies of the Software, and to permit persons to whom the Software is
-// furnished to do so, subject to the following conditions:
-// The above copyright notice and this permission notice shall be included in all
-// copies or substantial portions of the Software.
-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-// SOFTWARE.
-//
-// Native scalar adaptation of inference/model.py at
-// https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash.
-// These reference-code revisions are separate from the artifact revision
-// DeepSeekV41FlashRevision. No physical checkpoint completeness is asserted.
 package model
 
 import (
@@ -36,10 +14,6 @@ import (
 
 var errV41DSparkReference = errors.New("model: V4.1 DSpark reference refused")
 
-// v41DSparkContextRow is owned target data captured BEFORE the named layer's
-// attention, AFTER its Engram injection. Hidden contains the BF16 mean of all
-// four residual streams, not a layer output or stream-zero approximation.
-// Only a future committed target capture transaction may supply serving rows.
 type v41DSparkContextRow struct {
 	Position, Token int
 	Layers          []int
@@ -68,8 +42,6 @@ func v41DSparkMeanStreams(streams [][]float32, hidden int) ([]float32, error) {
 	return v41MHCBF16(-1, out)
 }
 
-// Anchor is already chosen by the target. All five Proposed tokens are new;
-// verification must cover anchor plus five, not reinterpret block5 as four.
 type v41DSparkProposal struct {
 	Anchor, AnchorPosition                  int
 	Proposed                                [5]int
@@ -78,14 +50,6 @@ type v41DSparkProposal struct {
 	hidden                                  [5][]float32 // pre-norm collapsed rows; retained for scalar witnesses
 }
 
-// v41DSparkReference is an internal correctness path, never serving admission.
-// It executes all three original-format draft stages using native Go math.
-// The target Session remains exclusively caller-owned: Step/Close/restore must
-// not run concurrently. Borrowed shards must remain immutable and open.
-// AppendCommitted publishes all three rings atomically. Propose is read-only;
-// transient noise KV never enters a persistent ring. Captured-feature integration
-// and retained-prefix publication use the internal captured-tail/round seams.
-// Exact acceptance policy, checkpoint authentication and serving remain separate.
 type v41DSparkReference struct {
 	mu      sync.Mutex
 	w       *v41DSparkRows
@@ -200,9 +164,6 @@ func (f *v41DSparkReference) Close() error {
 	return nil
 }
 
-// AppendCommitted only consumes contiguous rows already in the bound target's
-// committed history. Up to128 rows may be supplied per call, including prefill.
-// Every projection is staged; cancellation, read failure or panic changes no ring.
 func (f *v41DSparkReference) AppendCommitted(ctx context.Context, rows []v41DSparkContextRow) error {
 	if f == nil {
 		return errV41DSparkReference
@@ -225,17 +186,12 @@ func (f *v41DSparkReference) AppendCommitted(ctx context.Context, rows []v41DSpa
 	return nil
 }
 
-// nativeHostLocked is rechecked at use, not just at construction. Changing the
-// target's execution policy cannot turn this correctness path into device admission.
 func (f *v41DSparkReference) nativeHostLocked() bool {
 	return f.target != nil && f.target.Backend == nil && !f.target.halClosed &&
 		f.target.executionPolicy != ExecutionPolicyDeviceOnly &&
 		f.target.PrecisionPolicy == nil && f.target.PrecisionSchedule == nil
 }
 
-// stageRowsLocked preserves AppendCommitted's arithmetic and row order. It
-// borrows target history only under the caller's exclusive Session ownership.
-// No reference field or existing ring row is mutated by projection or failure.
 func (f *v41DSparkReference) stageRowsLocked(ctx context.Context, rows []v41DSparkContextRow, start int) ([3][v41WindowSize][]float32, error) {
 	staged := f.ring
 	if ctx == nil || start < 0 || start > len(f.state.history) || len(rows) == 0 ||
@@ -527,8 +483,6 @@ func (f *v41DSparkReference) moe(ctx context.Context, stage int, x []float32) ([
 	return v41MHCBF16(stage, sum)
 }
 
-// Propose executes a fixed five-row block, then applies the learned Markov head
-// sequentially. Greedy-only: no sampled proposal q or verifier is fabricated.
 func (f *v41DSparkReference) Propose(ctx context.Context, anchor int) (*v41DSparkProposal, error) {
 	if f == nil {
 		return nil, errV41DSparkReference

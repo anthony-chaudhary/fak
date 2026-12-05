@@ -1,5 +1,3 @@
-// Default suites: go test ./internal/model and go test ./... (also under -race).
-// Focused suite: go test ./internal/model -run '^TestRetainMappedQ4KResidency' -count=1.
 package model
 
 import (

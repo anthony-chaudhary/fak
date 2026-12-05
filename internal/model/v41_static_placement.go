@@ -2,9 +2,6 @@ package model
 
 import "io"
 
-// v41_static_placement.go: backward-compatible DS4.1 aliases for the model-agnostic
-// static hybrid placement planner in moe_static_placement.go.
-
 // V41StaticPlacementEnvVar gates the static placement mode (legacy alias for MoEStaticPlacementEnvVar).
 const V41StaticPlacementEnvVar = MoEStaticPlacementLegacyEnvVar
 

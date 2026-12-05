@@ -8,7 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// CPU storage exercises the selected callback's failure contract, not hardware.
 type v41IndexSelectCleanupBackend struct {
 	*v41DenseTestBackend
 	fault                 string
@@ -78,8 +77,6 @@ func (b *v41IndexSelectCleanupBackend) Free(x compute.Tensor) {
 	panic("unexpected index-select release")
 }
 
-// Refs #13668. This selected-path software regression does not qualify the
-// default-off indexer-score shader tracked separately in #13806.
 // fak-test:runtime fast est=5ms lane=default
 func TestV41IndexSelectPrimaryFailureSurvivesCleanup(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {
@@ -127,8 +124,6 @@ func TestV41IndexSelectPrimaryFailureSurvivesCleanup(t *testing.T) {
 				recovered := v41IndexerTestRecover(func() { out, err = selectRows(4, []float32{2, 1}, 1, 0, 1) })
 				wantCause, wantPanic := any(primary), tc.panicValue
 				if tc.fault == "" {
-					// The output is released first; a later score-release panic
-					// must not replace that first cleanup-only failure.
 					wantCause = cleanup.values[1]
 					if _, ok := wantCause.(error); !ok {
 						wantPanic = wantCause

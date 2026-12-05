@@ -1,19 +1,5 @@
 package model
 
-// v41_incremental_test.go — the fak#13311 independent regression for the
-// full-stack incremental V4.1 decode step (forwardV41Step). It is authored
-// against the CONTRACT, not the implementation: a step consumes the next token
-// at pos = len(st.history), runs every layer via v41LayerStep then v41Head,
-// commits history only after the whole stack succeeds, and rolls back by scalar
-// restoration (nextWindowPos) on any fault — never replacing retained storage.
-//
-// The witness is deliberately atomic: parity against a full-prefix
-// recomputation, invocation count, last-layer rollback, a structural
-// copy/alloc independence probe, and the fail-closed edges. It reuses the
-// production seed path (v41LayerStepSeed / v41LayerStepInputs) from
-// v41_layer_step_test.go rather than hand-rolling stand-in state, so parity
-// compares against rows the model actually produces.
-
 import (
 	"errors"
 	"math"
@@ -21,12 +7,6 @@ import (
 	"testing"
 )
 
-// v41IncrementalPlainModel builds a reduced V4.1 model whose layers are all
-// PLAIN per-layer roles and installs a global (full-causal) window, so the
-// incremental step's plain-layer seam accepts every layer. The reduced fixture
-// inherits the official 40-layer compression schedule, which marks later layers
-// compressed/indexed; forcing all-zero ratios and clearing the source sets keeps
-// the fixture inside the seam's supported regime.
 func v41IncrementalPlainModel(t *testing.T, layers int) *Model {
 	t.Helper()
 	m := v41DecodeStateModel(t, layers)
@@ -39,13 +19,6 @@ func v41IncrementalPlainModel(t *testing.T, layers int) *Model {
 	return m
 }
 
-// v41IncrementalState seeds a full-stack continuation state by running the
-// PRODUCTION prefill seed path over prefix: forwardV41(prefix, st) projects each
-// layer's retained KV rows from that layer's OWN per-position hidden input and
-// commits prefix to history. This is the only seed that is a full-prefix
-// reference for layers > 0; the leaf-06 per-layer helper v41LayerStepSeed builds
-// every layer's rows from the raw embedding and is therefore a correct prefix
-// seed for layer 0 alone.
 func v41IncrementalState(t *testing.T, m *Model, prefix []int) *v41ForwardState {
 	t.Helper()
 	st := &v41ForwardState{}
@@ -63,8 +36,6 @@ func v41IncrementalState(t *testing.T, m *Model, prefix []int) *v41ForwardState 
 	return st
 }
 
-// v41IncrementalPrefix builds a deterministic token prefix and its continuation
-// token under the fixture's vocab.
 func v41IncrementalPrefix(cfg Config, prefixLen int) ([]int, int) {
 	prefix := make([]int, prefixLen)
 	for i := range prefix {
@@ -73,8 +44,6 @@ func v41IncrementalPrefix(cfg Config, prefixLen int) ([]int, int) {
 	return prefix, (prefixLen*7 + 3) % cfg.VocabSize
 }
 
-// v41AllNextWindowPos records each layer's retained window position so a
-// rollback can assert scalar restoration (never a prefix-sized clone).
 func v41AllNextWindowPos(st *v41ForwardState) []int {
 	out := make([]int, len(st.layers))
 	for l := range st.layers {
@@ -85,20 +54,7 @@ func v41AllNextWindowPos(st *v41ForwardState) []int {
 	return out
 }
 
-// TestV41Incremental is the primary witness: several continuation steps each
-// match the FULL-PREFIX recomputation's last-position logits (full vocab) and
-// the retained per-layer state agrees, at a pre-declared tolerance. Clause 1
-// (pos = len(st.history)), 2 (embed + 4 streams + all layers + head), 3 (commit
-// after success) and 7 (parity + retained state). The sibling
-// TestV41Incremental... tests below cover invocation count, rollback, copy
-// independence and the fail-closed edges.
 func TestV41Incremental(t *testing.T) {
-	// The retained ring is a fixed 128 rows (v41WindowSize); keep prefixes at or
-	// below the ring so a global (full-causal) layer's step reproduces the full
-	// prefix exactly. tolerance is the same 1e-6 the sibling v41_layer_step
-	// witness uses; the step and the full forward run the same f32 kernels in the
-	// same order, so the observed delta is 0 and the declared bound is pure
-	// margin.
 	const tol = 1e-6
 
 	for _, prefixLen := range []int{1, 7, 127} {
@@ -108,9 +64,6 @@ func TestV41Incremental(t *testing.T) {
 		st := v41IncrementalState(t, m, prefix)
 		history := append([]int(nil), prefix...)
 
-		// A global step needs positions 0..pos in the 128-row ring, so stop
-		// before pos reaches v41WindowSize. A short prefix gets three
-		// continuation steps; a near-ring prefix gets one.
 		nSteps := 3
 		if avail := v41WindowSize - prefixLen; avail < nSteps {
 			nSteps = avail
@@ -160,8 +113,6 @@ func TestV41Incremental(t *testing.T) {
 					t.Fatalf("prefix %d step %d: logits[%d] = %g, want %g (delta %g)", prefixLen, i, j, got[j], wantRow[j], delta)
 				}
 			}
-			// Retained per-layer state must agree with the full-prefix seed: the
-			// step advanced every layer by exactly one window row.
 			for l := 0; l < cfg.NumLayers; l++ {
 				if got := st.layerState(l).nextWindowPos; got != len(history) {
 					t.Fatalf("prefix %d step %d layer %d: nextWindowPos = %d, want %d", prefixLen, i, l, got, len(history))
@@ -171,17 +122,6 @@ func TestV41Incremental(t *testing.T) {
 	}
 }
 
-// TestV41IncrementalLastLayerRollback forces a deterministic fault in the LAST
-// layer and proves the all-or-nothing commit: typed error, no commit,
-// LayersRolledBack == NumLayers, every layer's nextWindowPos restored to its
-// pre-step scalar, and history unchanged. Clause 4, 5, 6.
-//
-// The fault is forced WITHOUT reading the implementation by installing a
-// DELIBERATELY unsupported state on the last layer: its append-only cursor is
-// poisoned to a value that is not pos, so the layer's step refuses before
-// mutating. Earlier layers therefore genuinely step and advance their cursors,
-// and only the final layer refuses — so a rollback that skipped the faulting
-// layer or leaked the earlier layers' advancement would be caught.
 func TestV41IncrementalLastLayerRollback(t *testing.T) {
 	m := v41IncrementalPlainModel(t, 3)
 	cfg := m.Cfg
@@ -189,7 +129,6 @@ func TestV41IncrementalLastLayerRollback(t *testing.T) {
 	prefix, next := v41IncrementalPrefix(cfg, 4)
 	st := v41IncrementalState(t, m, prefix)
 
-	// Advance once successfully so every layer holds a committed row.
 	if _, stats, err := m.forwardV41Step(next, st, &v41ProjScratch{}); err != nil || !stats.Committed {
 		t.Fatalf("priming step: err=%v committed=%t", err, stats.Committed)
 	}
@@ -222,24 +161,6 @@ func TestV41IncrementalLastLayerRollback(t *testing.T) {
 	}
 }
 
-// TestV41IncrementalRingRollbackPreservesWrappedSlot is the regression the
-// pre-#13311 rollback missed: once the fixed ring has wrapped, restoring only
-// each layer's nextWindowPos leaves the slot that the failed step's
-// V41AttentionState.Step overwrote holding the FAILED step's KV row, which
-// retainedTailRows() then exposes.
-//
-// The test seeds prefix == v41WindowSize tokens so every layer's nextWindowPos
-// sits exactly at the ring's wrap point (nextWindowPos % windowSize == 0), then
-// poisons the LAST layer's cursor so it refuses inside the layer loop after
-// layer 0 has genuinely wrapped and overwritten slot 0. The assertion that fails
-// against the pre-fix implementation (which restored the cursor alone) and
-// passes now is the byte-identical ring-slot comparison in clause 6.
-//
-// The poisoned layer's cursor is restored to the POISONED value, not to
-// v41WindowSize: the composition restores every staged cursor to its pre-call
-// value, and the last layer's pre-call value is the poisoned cursor. This test
-// therefore asserts the poisoned layer only through LayersRolledBack, and pins
-// the ring contents / cursor / history invariants of LAYER 0.
 func TestV41IncrementalRingRollbackPreservesWrappedSlot(t *testing.T) {
 	m := v41IncrementalPlainModel(t, 2)
 	cfg := m.Cfg
@@ -247,14 +168,12 @@ func TestV41IncrementalRingRollbackPreservesWrappedSlot(t *testing.T) {
 		t.Fatalf("fixture has %d layers, want at least 2", cfg.NumLayers)
 	}
 
-	// Seed EXACTLY the ring width so the next step is the first wrapped write.
 	prefix, next := v41IncrementalPrefix(cfg, v41WindowSize)
 	st := v41IncrementalState(t, m, prefix)
 	if len(st.history) != v41WindowSize {
 		t.Fatalf("seed history length = %d, want %d", len(st.history), v41WindowSize)
 	}
 
-	// Precondition: every layer's cursor is at the wrap point.
 	for l := 0; l < cfg.NumLayers; l++ {
 		ls := st.layerState(l)
 		if ls.nextWindowPos != v41WindowSize {
@@ -265,7 +184,6 @@ func TestV41IncrementalRingRollbackPreservesWrappedSlot(t *testing.T) {
 		}
 	}
 
-	// Capture the PHYSICAL ring row layer 0's wrapped step will overwrite.
 	layer0 := st.layerState(0)
 	if layer0.nextWindowPos%layer0.windowSize != 0 {
 		t.Fatalf("layer 0 wrap slot = %d, want 0", layer0.nextWindowPos%layer0.windowSize)
@@ -273,8 +191,6 @@ func TestV41IncrementalRingRollbackPreservesWrappedSlot(t *testing.T) {
 	slot := layer0.nextWindowPos % layer0.windowSize
 	capturedRow := append([]float32(nil), layer0.window[slot]...)
 
-	// Poison the LAST layer's cursor so it refuses inside the layer loop while
-	// layer 0 genuinely steps and wraps.
 	last := cfg.NumLayers - 1
 	st.layerState(last).nextWindowPos = len(st.history) + 5
 
@@ -292,10 +208,6 @@ func TestV41IncrementalRingRollbackPreservesWrappedSlot(t *testing.T) {
 		t.Fatalf("wrapped-ring fault LayersRolledBack = %d, want %d", stats.LayersRolledBack, cfg.NumLayers)
 	}
 
-	// The regression: layer 0's physical ring slot must be byte-identical to its
-	// pre-step contents. Against the pre-fix implementation (which restored only
-	// nextWindowPos) this slot holds the failed step's KV row and this
-	// reflect.DeepEqual FAILS.
 	if !reflect.DeepEqual(layer0.window[slot], capturedRow) {
 		t.Fatalf("layer 0 wrapped ring slot %d was not restored: got %v, want %v", slot, layer0.window[slot], capturedRow)
 	}
@@ -307,9 +219,6 @@ func TestV41IncrementalRingRollbackPreservesWrappedSlot(t *testing.T) {
 	}
 }
 
-// TestV41IncrementalMiddleLayerRollback proves LayersRolledBack == l+1
-// distinguishes the failing layer: an unsupported state in layer 1 of 3 rolls
-// back exactly two layers, and layer 2 never runs. Clause 5.
 func TestV41IncrementalMiddleLayerRollback(t *testing.T) {
 	m := v41IncrementalPlainModel(t, 3)
 	cfg := m.Cfg
@@ -345,18 +254,6 @@ func TestV41IncrementalMiddleLayerRollback(t *testing.T) {
 	}
 }
 
-// TestV41IncrementalAdmissionRefusalCommitsNothing exercises a PRE-LOOP
-// ADMISSION refusal: forwardV41Step calls m.v41ForwardAdmitted() before the layer
-// loop, and that admission runs v41AdmitShape over ffn.shared_experts.w2.weight
-// for every layer, so deleting the last layer's manifest entry refuses at
-// admission rather than inside the layer's own MoE stage. LayerCalls == 0 pins
-// that characterization.
-//
-// The refusal must commit nothing and move no cursor: history and every layer
-// cursor stay at their pre-step values, and the step does not commit. Because no
-// layer ran, LayersRolledBack is 0 (there is nothing staged to roll back) — in
-// contrast to a cursor refusal inside the layer loop, which reports
-// LayersRolledBack == NumLayers.
 func TestV41IncrementalAdmissionRefusalCommitsNothing(t *testing.T) {
 	m := v41IncrementalPlainModel(t, 3)
 	cfg := m.Cfg
@@ -391,19 +288,6 @@ func TestV41IncrementalAdmissionRefusalCommitsNothing(t *testing.T) {
 	}
 }
 
-// TestV41IncrementalCopyFootprintIndependentOfPrefix is the copy/allocation
-// probe. A brittle exact alloc-count equality is deliberately avoided (the
-// ticket flags it as possibly flaky); instead the retained per-layer state is
-// measured structurally with the package's own counters.
-//
-// Two honest, contract-derived properties are asserted:
-//  1. bounded: every layer's retainedWindowRows / retainedCopies never exceed the
-//     configured window, and retainedTailRows() never exceeds the fixed ring,
-//     for ANY prefix length; and
-//  2. saturated-independence: for two prefixes that both exceed the window
-//     (7 and 12 on a window of 4), the per-layer retained footprint is IDENTICAL
-//     — a prefix-sized clone or a rollback that snapshotted the prefix would
-//     keep growing with the prefix instead of saturating at the window.
 func TestV41IncrementalCopyFootprintIndependentOfPrefix(t *testing.T) {
 	const window = 4
 	m := v41IncrementalPlainModel(t, 2)
@@ -450,38 +334,12 @@ func TestV41IncrementalCopyFootprintIndependentOfPrefix(t *testing.T) {
 		return out
 	}
 
-	// Property 1: a short (sub-window) prefix stays bounded too.
 	_ = footprint(3)
-	// Property 2: two post-window prefixes saturate to the same footprint.
 	if short, long := footprint(7), footprint(12); !reflect.DeepEqual(short, long) {
 		t.Fatalf("retained footprint scales with prefix: prefix7=%v prefix12=%v, want identical", short, long)
 	}
 }
 
-// TestV41IncrementalStepFootprintIndependentOfPrefix is the STEP-scoped
-// complement to TestV41IncrementalCopyFootprintIndependentOfPrefix. That sibling
-// asserts on retainedWindowRows / retainedCopies, which seedTemporal sets and the
-// incremental Step never touches, so it witnesses the SEED's bounded footprint,
-// not the step's.
-//
-// The fixture installs a POSITIVE per-layer window (a local sliding window), so a
-// wrapped step (pos >= v41WindowSize) is legal: the visible key set is bounded by
-// the window, so the ring always covers it. Both probe prefixes are at or past
-// the wrap point, so a prefix-sized rollback ledger would be maximally visible.
-//
-// The probe records the step's observable effect on the retained state — the
-// cursor delta, the retainedTailRows() length, and the history delta — and
-// asserts the contract-level facts:
-//
-//   - the step's cursor delta is exactly one and history grows by exactly one,
-//     regardless of prefix length; and
-//   - the post-step retained tail is saturated at the fixed ring
-//     (v41WindowSize), i.e. it does not grow with the prefix.
-//
-// Honest limitation: this is a structural saturation probe, not an
-// allocation-count witness. It cannot observe the rollback ledger's size
-// directly; it observes that the retained STATE the step produces is bounded by
-// the ring and independent of the prefix.
 func TestV41IncrementalStepFootprintIndependentOfPrefix(t *testing.T) {
 	const window = 8
 	m := v41IncrementalPlainModel(t, 2)
@@ -522,7 +380,6 @@ func TestV41IncrementalStepFootprintIndependentOfPrefix(t *testing.T) {
 		return out
 	}
 
-	// The EXACT ring width: the next step is the first wrapped write.
 	wrapped := probe(v41WindowSize)
 	for l := range wrapped.cursorDelta {
 		if wrapped.cursorDelta[l] != 1 {
@@ -536,9 +393,6 @@ func TestV41IncrementalStepFootprintIndependentOfPrefix(t *testing.T) {
 		t.Fatalf("history delta = %d, want exactly 1", wrapped.historyLen)
 	}
 
-	// A deeper prefix must observe the SAME per-step effect: cursor +1 and a
-	// fully saturated tail. If the retained footprint grew with the prefix, the
-	// deeper seed's pre-step tail would already be larger and this would break.
 	long := probe(v41WindowSize + 6)
 	if !reflect.DeepEqual(long.cursorDelta, wrapped.cursorDelta) {
 		t.Fatalf("step cursor delta depends on prefix: %v vs %v", long.cursorDelta, wrapped.cursorDelta)
@@ -551,14 +405,6 @@ func TestV41IncrementalStepFootprintIndependentOfPrefix(t *testing.T) {
 	}
 }
 
-// TestV41IncrementalNestedPrefixUnawareStep stacks incrementally-projected layers
-// on top of each other and checks the step contract still holds: a prefix seeded
-// by one incremental step is a valid, append-ready session for the next. It runs
-// the real pipeline (embed -> per-layer projection -> prefill seed -> incremental
-// step) over more than one step and asserts the append-only, all-or-nothing
-// invariants. It is NOT claimed as a ring-rollback or footprint witness
-// (stacked incremental layers do not reproduce the full-sequence reference, so no
-// parity is asserted).
 func TestV41IncrementalNestedPrefixUnawareStep(t *testing.T) {
 	m := v41IncrementalPlainModel(t, 2)
 	cfg := m.Cfg
@@ -566,14 +412,12 @@ func TestV41IncrementalNestedPrefixUnawareStep(t *testing.T) {
 	prefix, next := v41IncrementalPrefix(cfg, 5)
 	st := v41IncrementalState(t, m, prefix)
 
-	// First step: a plain incremental step over the seeded prefix.
 	if _, stats, err := m.forwardV41Step(next, st, &v41ProjScratch{}); err != nil || !stats.Committed {
 		t.Fatalf("first nested step: err=%v committed=%t", err, stats.Committed)
 	}
 	if len(st.history) != len(prefix)+1 {
 		t.Fatalf("after first step history = %d, want %d", len(st.history), len(prefix)+1)
 	}
-	// Second step: the state produced by the first step must be append-ready.
 	tok2 := (next*3 + 1) % cfg.VocabSize
 	got, stats, err := m.forwardV41Step(tok2, st, &v41ProjScratch{})
 	if err != nil {
@@ -595,11 +439,6 @@ func TestV41IncrementalNestedPrefixUnawareStep(t *testing.T) {
 	}
 }
 
-// TestV41IncrementalFailClosedEdges proves the fail-closed edges (clause 6):
-// out-of-range token ids and a nil continuation state refuse with the typed
-// error and commit nothing. Clause 3. It also records the implementation's
-// cold-start guard: a step over an EMPTY, unseeded history refuses rather than
-// seeding a prefix from nothing (prefill owns the first token).
 func TestV41IncrementalFailClosedEdges(t *testing.T) {
 	m := v41IncrementalPlainModel(t, 2)
 	cfg := m.Cfg
@@ -624,15 +463,12 @@ func TestV41IncrementalFailClosedEdges(t *testing.T) {
 		}
 	}
 
-	// A nil continuation state must fail closed, not panic.
 	if _, stats, err := m.forwardV41Step(1, nil, &v41ProjScratch{}); err == nil || !errors.Is(err, ErrV41ForwardStage) {
 		t.Fatalf("nil-state step error = %v, want errors.Is(ErrV41ForwardStage)", err)
 	} else if stats.Committed {
 		t.Fatal("nil-state step reported Committed = true")
 	}
 
-	// An empty, unseeded history is a cold start: the step refuses rather than
-	// fabricating a prefix seed, and commits nothing.
 	{
 		cold := &v41ForwardState{}
 		_, stats, err := m.forwardV41Step(1, cold, &v41ProjScratch{})

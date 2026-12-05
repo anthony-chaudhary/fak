@@ -9,31 +9,6 @@ import (
 	"testing"
 )
 
-// glm_test.go — best-effort native-kernel support witnesses for the GLM family
-// (zai-org GLM-5.2, model_type "glm_moe_dsa": a MoE model with Dynamic Sparse
-// Attention + IndexShare + an MTP head). These tests are the "synthetic-witnessed"
-// tier of the MODEL-ARCH-SUPPORT-AUDIT: they prove loader/family/MoE wiring and
-// a quant-loaded GLM DSA execution smoke from in-repo artifacts only, with no HF
-// download and no 753B checkpoint. The matching real-artifact GLM-MoE-DSA
-// witnesses live in oracle_test.go (boundary, DSA trace reproduction, dense-prefix
-// layer parity, and cacheless Forward parity) and are skipped until a tiny
-// glm_moe_dsa oracle is exported.
-//
-// What is claimed here and what is NOT:
-//   - CLAIMED: the GLM family is recognized; the MTP/vision tensors are dropped
-//     at load; the generic MoE FFN forward path runs finite for a GLM-shaped
-//     MoE config; and a tiny GLM DSA safetensors fixture can quantize/drop its
-//     MLA/indexer projection f32 weights while Forward and Session still run.
-//   - NOT CLAIMED by these synthetic weights: HF numeric parity for DSA. The real
-//     DSA boundary and cacheless attention math are witnessed by the optional
-//     tiny GLM-MoE-DSA oracle tests in oracle_test.go.
-
-// TestGLMFamilyDerivationFromConfig proves the GLM family is recognized from the
-// HF config metadata the loader reads: model_type + architectures. The
-// archFamilyKey lowercases and strips separators, so "glm_moe_dsa" -> "glmmoedsa".
-// A plain dense "glm" model_type is GLM but NOT the DSA variant; a non-GLM
-// model_type (llama) is neither. This is the deterministic mapping the rest of
-// the GLM load path (mtp skip, boundary witness) keys off.
 func TestGLMFamilyDerivationFromConfig(t *testing.T) {
 	dsa := `{
 		"hidden_size": 8, "num_hidden_layers": 2, "num_attention_heads": 2,
@@ -57,7 +32,6 @@ func TestGLMFamilyDerivationFromConfig(t *testing.T) {
 			cfg.NumExperts, cfg.NumExpertsPerTok, cfg.IsMoE())
 	}
 
-	// A plain dense GLM model_type is GLM but not the DSA variant.
 	var dense Config
 	if err := json.Unmarshal([]byte(`{
 		"hidden_size": 8, "num_hidden_layers": 1, "num_attention_heads": 2,
@@ -73,7 +47,6 @@ func TestGLMFamilyDerivationFromConfig(t *testing.T) {
 		t.Fatalf("glm4: isGLMMoeDsa=true, want false (no dsa in family key)")
 	}
 
-	// A non-GLM family is neither. Guards against a substring false-positive.
 	var llama Config
 	if err := json.Unmarshal([]byte(`{
 		"hidden_size": 8, "num_hidden_layers": 1, "num_attention_heads": 2,
@@ -87,12 +60,6 @@ func TestGLMFamilyDerivationFromConfig(t *testing.T) {
 	}
 }
 
-// TestGLMDropsMtpAndVisualTensorsAtLoad proves the GLM load path drops the
-// vision tower ("model.visual.") and MTP head ("mtp.") tensors before they are
-// decoded into the f32 buffer — the same OOM-avoidance skip Qwen3.5 has, because
-// GLM-5.2 ships a multimodal vision encoder and an MTP speculative-decoding head
-// that the text causal-LM forward never reads. Attention and MLP tensors are
-// kept, and a Llama config is completely unaffected (the Llama-invariance gate).
 func TestGLMDropsMtpAndVisualTensorsAtLoad(t *testing.T) {
 	glmCfg := Config{ModelType: "glm_moe_dsa", Architectures: []string{"GlmMoeDsaForCausalLM"}}
 	if !glmCfg.dropsMtpAndVisualAtLoad() {
@@ -120,9 +87,6 @@ func TestGLMDropsMtpAndVisualTensorsAtLoad(t *testing.T) {
 		}
 	}
 
-	// Llama invariance: a dense Llama config keeps everything, including any
-	// hypothetical mtp.* name (Llama has no MTP head, but the skip must be
-	// gated on the family, not on the prefix alone).
 	llamaCfg := Config{ModelType: "llama"}
 	if llamaCfg.dropsMtpAndVisualAtLoad() {
 		t.Fatalf("llama: dropsMtpAndVisualAtLoad=true, want false")
@@ -135,17 +99,6 @@ func TestGLMDropsMtpAndVisualTensorsAtLoad(t *testing.T) {
 	}
 }
 
-// TestGLMMoEForwardRunsThroughNativeKernel proves the generic MoE FFN forward
-// path dispatches for a GLM-family MoE config and yields finite logits through
-// the native in-kernel Prefill + decode. GLM-family MoE expert FFNs use the same
-// router -> top-k -> per-expert SwiGLU -> weighted-sum dataflow the canonical MoE
-// path already proves for Mixtral/Qwen3-MoE/gpt-oss. This witness runs that path
-// on a synthetic GLM-shaped checkpoint (NewSyntheticMoE with a glm_moe config),
-// so it needs no HF download and no 753B weights.
-//
-// It is deliberately a MoE-FFN witness only: it does NOT exercise the Dynamic
-// Sparse Attention forward, which needs GLM-MoE-DSA q_a/q_b/kv_a/kv_b and indexer
-// tensors. The DSA path is covered by the optional real-artifact oracle tests.
 func TestGLMMoEForwardRunsThroughNativeKernel(t *testing.T) {
 	cfg := Config{
 		HiddenSize:       32,
@@ -175,7 +128,6 @@ func TestGLMMoEForwardRunsThroughNativeKernel(t *testing.T) {
 		t.Fatalf("synthetic GLM config not MoE")
 	}
 
-	// Cacheless full forward: finite per-layer hidden states and per-position logits.
 	prompt := []int{3, 17, 5, 23, 11, 7}
 	act := m.Forward(prompt)
 	if len(act.Hidden) != cfg.NumLayers+1 {
@@ -202,9 +154,6 @@ func TestGLMMoEForwardRunsThroughNativeKernel(t *testing.T) {
 		}
 	}
 
-	// Cached path (the one the KV-quarantine bridge exercises): Prefill then a
-	// couple of decode steps must agree with the cacheless forward at the last
-	// position and stay finite.
 	s := m.NewSession()
 	cached := s.Prefill(prompt)
 	last := len(prompt) - 1
@@ -688,13 +637,6 @@ func tinyGLMDsaSafetensorsFixture(t *testing.T, dtype string, tied, omitSharedIn
 	return tinyGLMDsaSafetensorsFixtureN(t, dtype, 2, []string{"full", "shared"}, tied, omitSharedIndexer, withMoE, withSharedExperts)
 }
 
-// tinyGLMDsaSafetensorsFixtureN is the layer-count-parameterized form of the GLM
-// DSA fixture. numLayers and indexerTypes (one "full"/"shared" per layer) let a
-// pipeline-partition test build a checkpoint with a valid interior cut on a FULL
-// indexer layer (e.g. 3 layers ["full","shared","full"], cut at layer 2), which
-// the default 2-layer ["full","shared"] fixture cannot express (its only interior
-// boundary is the shared layer, correctly rejected). The 2-layer caller above is
-// byte-identical to the prior hardcoded fixture.
 func tinyGLMDsaSafetensorsFixtureN(t *testing.T, dtype string, numLayers int, indexerTypes []string, tied, omitSharedIndexer, withMoE, withSharedExperts bool) (map[string]tinySTTensor, Config) {
 	t.Helper()
 	if len(indexerTypes) != numLayers {
@@ -785,11 +727,6 @@ func tinyGLMDsaSafetensorsFixtureN(t *testing.T, dtype string, numLayers int, in
 		addOnes(ap+"kv_a_layernorm.weight", cfg.KVLoraRank)
 		addSeq(ap+"kv_b_proj.weight", []int{nH * (cfg.QKNopeHeadDim + cfg.VHeadDim), cfg.KVLoraRank})
 		addSeq(ap+"o_proj.weight", []int{H, nH * cfg.VHeadDim})
-		// Indexer tensors are emitted ONLY on a "full" layer. A "shared" layer reuses a
-		// prior full layer's selection; a "dense" layer ships no indexer at all and
-		// attends its full causal prefix (the real V4.1 artifact's layers 0/1). The
-		// omitSharedIndexer flag additionally strips them from shared layers so a
-		// constrained-load test can prove the forward reads none there.
 		if !glmDsaIndexerIsDense(cfg, l) && (!omitSharedIndexer || !glmDsaIndexerIsShared(cfg, l)) {
 			addSeq(ap+"indexer.wq_b.weight", []int{cfg.IndexNHeads * cfg.IndexHeadDim, cfg.QLoraRank})
 			addSeq(ap+"indexer.wk.weight", []int{cfg.IndexHeadDim, H})
@@ -827,18 +764,12 @@ func writeTinyGLMDsaShardedSafetensorsDir(t *testing.T, dtype string, tied, omit
 	return writeShardedDirFromTensors(t, tensors, cfg)
 }
 
-// writeTinyGLMDsaShardedSafetensorsDirN is the layer-parameterized sibling: it
-// writes an N-layer GLM DSA sharded checkpoint so a pipeline-partition test can
-// load each stage standalone via WithLayerWindow with a valid full-indexer cut.
 func writeTinyGLMDsaShardedSafetensorsDirN(t *testing.T, dtype string, numLayers int, indexerTypes []string, tied, omitSharedIndexer, withMoE, withSharedExperts bool) (string, Config) {
 	t.Helper()
 	tensors, cfg := tinyGLMDsaSafetensorsFixtureN(t, dtype, numLayers, indexerTypes, tied, omitSharedIndexer, withMoE, withSharedExperts)
 	return writeShardedDirFromTensors(t, tensors, cfg)
 }
 
-// writeShardedDirFromTensors round-robins a tensor set across two safetensors
-// shards + an index.json and returns the temp dir — the shared body of both GLM
-// DSA sharded-dir writers above.
 func writeShardedDirFromTensors(t *testing.T, tensors map[string]tinySTTensor, cfg Config) (string, Config) {
 	t.Helper()
 	dir := t.TempDir()

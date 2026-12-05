@@ -31,8 +31,6 @@ type v4ExpertBatch struct {
 	Tensors []v4ExpertTensor
 }
 
-// planV4ExpertBatch resolves a router selection to complete expert tensor groups
-// and performs all identity, completeness, and byte-cap checks before payload IO.
 func (s *v4ExpertSource) planV4ExpertBatch(layer int, selected []int, byteCap int64) (v4ExpertBatchPlan, error) {
 	if layer < 0 || len(selected) == 0 || byteCap < 0 {
 		return v4ExpertBatchPlan{}, fmt.Errorf("%w: layer=%d selected=%d cap=%d", ErrV4ExpertSelection, layer, len(selected), byteCap)

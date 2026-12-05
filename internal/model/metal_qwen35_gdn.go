@@ -2,8 +2,6 @@ package model
 
 import "fmt"
 
-// Qwen35MetalGDNDecodeForwardPath is emitted only after a finalized prompt has
-// promoted every linear layer to a session-owned fak-native Metal state owner.
 const Qwen35MetalGDNDecodeForwardPath = "fak-native/metal/qwen35-gdn-resident-decode-v1"
 
 type qwen35GDNStateSeeder interface {
@@ -15,9 +13,6 @@ type qwen35GDNLayerSnapshot struct {
 	conv, recurrent []float32
 }
 
-// promoteQwen35MetalGDNDecode seeds every owner before selecting the decode
-// path. A missing capability or seed failure releases all owners and leaves the
-// historical host cache as the sole state authority.
 func (s *Session) promoteQwen35MetalGDNDecode(snapshots []qwen35GDNLayerSnapshot) (bool, error) {
 	q := s.qwen35HAL
 	if len(snapshots) == 0 {
@@ -69,8 +64,6 @@ func (s *Session) tryQwen35MetalGDNDecode(layer int, mixed, z, b, a, convWeight,
 	return result.Core, true, nil
 }
 
-// ResetQwen35MetalGDNDecode releases all resident owners and clears path
-// identity. A later prompt must explicitly admit and seed a new owner set.
 func (s *Session) ResetQwen35MetalGDNDecode() {
 	if s == nil || s.qwen35HAL == nil {
 		return
@@ -81,8 +74,6 @@ func (s *Session) ResetQwen35MetalGDNDecode() {
 	s.qwen35HAL.decodeHandoff = Qwen35DecodeHandoffReceipt{}
 }
 
-// Qwen35GDNDecodePath reports selected execution identity without inferring it
-// from configuration. The false result means decode remains on the host path.
 func (s *Session) Qwen35GDNDecodePath() (string, bool) {
 	if s == nil || s.qwen35HAL == nil || !s.qwen35HAL.decodeAccepted {
 		return "", false
@@ -90,9 +81,6 @@ func (s *Session) Qwen35GDNDecodePath() (string, bool) {
 	return s.qwen35HAL.decodePath, true
 }
 
-// qwen35GDNOwnersHoldLiveState reports whether session-owned resident GDN owners
-// (admitted sequence or promoted decode) are the authority for linear-attention
-// state, so host Cache.linear may be stale until explicitly synchronized.
 func (s *Session) qwen35GDNOwnersHoldLiveState() bool {
 	if s == nil || s.qwen35HAL == nil || s.Backend != nil {
 		return false
@@ -109,9 +97,6 @@ func (s *Session) qwen35GDNOwnersHoldLiveState() bool {
 	return false
 }
 
-// snapshotQwen35GDNOwners reads and shape-checks every live resident owner. It
-// never mutates host or owner state; on error it names the failing layer/stage so
-// the caller can apply its own failure policy.
 func (s *Session) snapshotQwen35GDNOwners() ([]qwen35GDNLayerSnapshot, int, string, error) {
 	q := s.qwen35HAL
 	snapshotter, ok := q.sequenceBackend.(qwen35GDNSequenceSnapshotter)
@@ -139,8 +124,6 @@ func (s *Session) snapshotQwen35GDNOwners() ([]qwen35GDNLayerSnapshot, int, stri
 	return snapshots, -1, "", nil
 }
 
-// writeQwen35GDNSnapshotsToHost installs flat owner snapshots into the host
-// linear-attention cache (conv rows oldest first, recurrent per value head).
 func writeQwen35GDNSnapshotsToHost(cfg Config, cache *KVCache, snapshots []qwen35GDNLayerSnapshot) {
 	if cache == nil || len(snapshots) == 0 {
 		return
@@ -163,10 +146,6 @@ func writeQwen35GDNSnapshotsToHost(cfg Config, cache *KVCache, snapshots []qwen3
 	}
 }
 
-// SyncQwen35ResidentGDNStateToHost copies live resident GDN owner state into the
-// host Cache.linear so a bare host KV clone (or PrefixSnapshot) carries the
-// current recurrent/convolution state. Owners stay authoritative and unchanged;
-// it is a no-op when no resident owner holds live state.
 func (s *Session) SyncQwen35ResidentGDNStateToHost() error {
 	if !s.qwen35GDNOwnersHoldLiveState() {
 		if s != nil && s.Backend == nil && s.qwen35HAL != nil && s.qwen35HAL.sequenceFailure != nil {
@@ -182,9 +161,6 @@ func (s *Session) SyncQwen35ResidentGDNStateToHost() error {
 	return nil
 }
 
-// qwen35HostGDNSeedSnapshots flattens a restored host Cache.linear into the
-// owner seed layout for every linear-attention layer. It returns a decline
-// reason (and no snapshots) when the host state is not a complete prefix state.
 func (s *Session) qwen35HostGDNSeedSnapshots() ([]qwen35GDNLayerSnapshot, string) {
 	cfg := s.M.Cfg
 	_, nV, kHd, vHd, _, _, convDim := cfg.linearAttnDims()
@@ -224,8 +200,6 @@ func (s *Session) qwen35HostGDNSeedSnapshots() ([]qwen35GDNLayerSnapshot, string
 	return out, ""
 }
 
-// seedQwen35GDNOwnersFromHost seeds the freshly admitted sequence owners from
-// flattened host state. It mutates only owner state.
 func (s *Session) seedQwen35GDNOwnersFromHost(snapshots []qwen35GDNLayerSnapshot) error {
 	q := s.qwen35HAL
 	seeder, ok := q.sequenceBackend.(qwen35GDNStateSeeder)
@@ -243,10 +217,6 @@ func (s *Session) seedQwen35GDNOwnersFromHost(snapshots []qwen35GDNLayerSnapshot
 	return nil
 }
 
-// demoteQwen35ResidentGDNDecodeToHost hands a promoted decode owner set back to
-// the host cache before a batched host prefill walk, which only consults owners
-// in the admitted-sequence phase. The owners are synchronized into Cache.linear
-// and released; a caller may then re-admit (and re-seed) from that host state.
 func (s *Session) demoteQwen35ResidentGDNDecodeToHost() error {
 	if s == nil || s.qwen35HAL == nil || s.qwen35HAL.sequenceAccepted || !s.qwen35HAL.decodeAccepted {
 		return nil
@@ -258,9 +228,6 @@ func (s *Session) demoteQwen35ResidentGDNDecodeToHost() error {
 	return nil
 }
 
-// flattenQwen35HostGDNLayer converts one host linear-attention layer to the flat
-// owner layout: conv is keep rows right-aligned (missing oldest rows are the
-// causal zero padding the host step applies), recurrent is head-major.
 func flattenQwen35HostGDNLayer(st *linearAttnLayerState, keep, convDim, layer int) qwen35GDNLayerSnapshot {
 	conv := make([]float32, keep*convDim)
 	start := keep - len(st.conv)

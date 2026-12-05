@@ -13,11 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41EngramRowDecodeRef transcribes the device row decode contract
-// (shaders/v41_engram_row_decode.comp) independently of the host decode: the
-// packed product is built from integer fields, the Q2_K table from explicitly
-// rounded binary32 steps. It returns the F32 bits of the first dim elements and
-// the row status word.
 func v41EngramRowDecodeRef(row []byte, encoding compute.V41EngramRowEncoding, dim int) ([]uint32, uint32) {
 	out := make([]uint32, dim)
 	fault := uint32(math.MaxUint32)
@@ -140,10 +135,6 @@ func (b *v41MHCTestBackend) V41EngramRowDecodePoison(target, status compute.Tens
 	return nil
 }
 
-// The device contract's integer packed product and explicitly rounded Q2_K
-// table equal the host decode bit for bit: every E4M3 code against every E8M0
-// scale, random Q2_K blocks (with zero, subnormal, Inf and NaN f16 scales) and
-// F32 rows, with the same first refusal.
 // fak-test:runtime fast est=1s lane=default
 func TestV41EngramRowDecodeReferenceMatchesHostDecode(t *testing.T) {
 	const dim = 256
@@ -189,7 +180,6 @@ func TestV41EngramRowDecodeReferenceMatchesHostDecode(t *testing.T) {
 			row[256+s] = byte(scale)
 		}
 		check("packed", row, compute.V41EngramRowPacked, V41EngramPackedRowBytes)
-		// Every code in its own row, so one fault cannot hide another.
 		for code := 0; code < 256; code++ {
 			single := make([]byte, V41EngramPackedRowBytes)
 			single[0] = byte(code)
@@ -220,8 +210,6 @@ func TestV41EngramRowDecodeReferenceMatchesHostDecode(t *testing.T) {
 			binary.LittleEndian.PutUint16(row[82:], uint16(rng.Intn(0x7c00))|uint16(rng.Intn(2))<<15)
 		}
 		if runtime.GOARCH == "amd64" {
-			// Elsewhere Go may fuse the host table's dl*3 - ml; the device keeps
-			// the two roundings amd64 performs.
 			check("q2_k", row, compute.V41EngramRowQ2K, v41EngramQ2KEncodedRowBytes)
 		}
 		f32 := make([]byte, V41EngramF32RowBytes)
@@ -245,8 +233,6 @@ func TestV41EngramRowDecodeRunsOnDeviceWithNoHostDecode(t *testing.T) {
 		hostDecode.rowDecode = false
 		device, hostArm := v41DenseTestSession(t, m, b), v41DenseTestSession(t, control, hostDecode)
 		prefix, next := v41IncrementalPrefix(m.Cfg, 4)
-		// The cpu-ref fakes round BF16 on the host themselves, so host rounds are
-		// witnessed on hardware (TestV41EngramRowDecodeVulkan), not here.
 		run := func(s *Session) (logits [][]float32, decodes int64) {
 			stop := enableV41BF16Witness()
 			v41HostEngramRowDecodes.Store(0)
@@ -281,8 +267,6 @@ func TestV41EngramRowDecodeRunsOnDeviceWithNoHostDecode(t *testing.T) {
 	}
 }
 
-// A malformed row refuses with the host decode's typed error, closes the
-// session, invalidates the layer cache and never publishes the panel.
 // fak-test:runtime fast est=2s lane=default
 func TestV41EngramRowDecodeFaultMatchesHostRefusal(t *testing.T) {
 	refusal := func(rowDecode bool) (error, *v41MHCTestBackend, *Session) {
@@ -328,9 +312,6 @@ func TestV41EngramRowDecodeFaultMatchesHostRefusal(t *testing.T) {
 	}
 }
 
-// Under device-only a gate without the row decode refuses typed at the Engram
-// layer before decoding anything on the host (admission names it first:
-// TestV41DeviceOnlyNamesHostEngramRowDecode).
 // fak-test:runtime fast est=2s lane=default
 func TestV41DeviceOnlyRefusesHostEngramRowDecode(t *testing.T) {
 	m, _ := v41IncrementalEngramFixture(t, false)
@@ -352,9 +333,6 @@ func TestV41DeviceOnlyRefusesHostEngramRowDecode(t *testing.T) {
 	}
 }
 
-// v41EngramQ2KFixtureSource returns a verified Q2_K source over random blocks:
-// its served rows are their host dequantization, and its binding is the tree
-// over the blocks, so the stage caches the blocks themselves.
 func v41EngramQ2KFixtureSource(t *testing.T, rows int, seed int64) (V41EngramRowSource, []byte) {
 	t.Helper()
 	rng := rand.New(rand.NewSource(seed))
@@ -381,9 +359,6 @@ func v41EngramQ2KFixtureSource(t *testing.T, rows int, seed int64) (V41EngramRow
 	return src, decoded
 }
 
-// A verified Q2_K table is cached as its blocks and decoded where consumed: the
-// host arm's logits equal those of the same table served as dequantized rows,
-// and a device decode session matches them bit for bit with no host decode.
 // fak-test:runtime medium est=5s lane=default
 func TestV41EngramQ2KBlocksDecodeWhereConsumed(t *testing.T) {
 	wire := func(encoded bool) *Model {
@@ -439,10 +414,6 @@ func TestV41EngramQ2KBlocksDecodeWhereConsumed(t *testing.T) {
 	assertV41RowsClose(t, "Q2_K device decode", dev, want.Logits[len(ids)-1], 1e-6)
 }
 
-// v41EngramRoleFixture is the device-only-admitted Q2_K/Q3_K routed-expert role
-// fixture (compressed KV and the indexer) with layer 0 declared an Engram layer
-// whose table is served in the given dialect: packed 264-byte rows, or a
-// verified Q2_K table the stage caches as its blocks.
 func v41EngramRoleFixture(t *testing.T, encoding compute.V41EngramRowEncoding) *Model {
 	t.Helper()
 	m := v41IncrementalExpertFixture(t, true, false)
@@ -486,8 +457,6 @@ func v41EngramRoleFixture(t *testing.T, encoding compute.V41EngramRowEncoding) *
 	return m
 }
 
-// On the role fixture the device decode session's logits equal the host
-// decode session's bit for bit in both dialects, with no host row decode.
 // fak-test:runtime medium est=10s lane=default
 func TestV41EngramRoleFixtureDecodeParity(t *testing.T) {
 	for _, encoding := range []compute.V41EngramRowEncoding{compute.V41EngramRowPacked, compute.V41EngramRowQ2K} {

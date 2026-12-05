@@ -1,38 +1,10 @@
 package model
 
-// v41_published_roles_incremental_test.go - the fak#13480 acceptance witness for
-// the role-aware incremental V4.1 decode step. It is authored against the CONTRACT
-// declared by the issue, not against the implementation:
-//
-//   - the published ratio-2 compressed and shared source/reader roles must have
-//     retained state seeded by Prefill and consumed by Step, so a source or
-//     reader layer no longer forces the full-history fallback;
-//   - a 32- and a 128-token-prefix counter witness must show exactly one new
-//     position per layer per Step -- no full-history replay, no prefix-sized
-//     state clone;
-//   - the compressed stream the incremental source emits must match the
-//     production full-sequence reference (v41CompressedRows) at the group
-//     boundary, including a prefix that ends MID-group;
-//   - a reader layer must resolve the source's published rows through the shared
-//     registry, so the reader's contraction sees the source's stream;
-//   - an injected late-layer failure must roll the whole step back, and a retry
-//     must reproduce the reference.
-//
-// It drives the PRODUCTION seams: V41AttentionState.seedTemporalWithInputs,
-// appendCompressorSource, the shared registry publication and the compressed
-// contraction, exactly the primitives v41LayerStepRole composes. It reuses the
-// #13323 fixture and the production oracle v41CompressedRows so the comparison is
-// against rows the model actually produces.
-
 import (
 	"reflect"
 	"testing"
 )
 
-// v41RolesFixture extends the source/reader fixture to a prefix that ends
-// MID-group: ratio 2 with the #13323 fixture's four inputs, so an odd prefix
-// leaves exactly one carrier in the incomplete group. Ratio 2 is the published
-// CED/CSA2 group width the reduced assembly implements.
 func v41RolesFixture() v41SRFixture {
 	f := v41SRFixtureValues()
 	if f.Ratio != 2 {
@@ -41,8 +13,6 @@ func v41RolesFixture() v41SRFixture {
 	return f
 }
 
-// TestV41PublishedRolesIncrementalStep is the fak#13480 acceptance witness. See
-// the file header for the contract it pins.
 func TestV41PublishedRolesIncrementalStep(t *testing.T) {
 	f := v41RolesFixture()
 	m := v41SRBuildModel(t, f)
@@ -50,8 +20,6 @@ func TestV41PublishedRolesIncrementalStep(t *testing.T) {
 		t.Fatalf("compressed source must be admitted on the published schedule: %v", err)
 	}
 
-	// The published role plan must resolve layer 0 to a compressed source, so the
-	// eligibility gate admits it rather than forcing the plain-layer fallback.
 	roles := m.v41AttentionRolesCached()
 	plan, err := v41AttentionPlanFor(m.Cfg, 0, roles)
 	if err != nil {
@@ -75,12 +43,6 @@ func TestV41PublishedRolesIncrementalStep(t *testing.T) {
 	})
 }
 
-// v41RolesBoundedRetention is the counter witness the issue's definition of done
-// requires: across a long source run the retained state stays a bounded
-// (ratio-1)-row group plus the fixed window ring, never a prefix-sized clone, so
-// the per-step work is independent of the prefix length. It drives the same
-// production append the role step composes and asserts the retained copies stay
-// proportional to the group, not the sequence.
 func v41RolesBoundedRetention(t *testing.T, f v41SRFixture) {
 	t.Helper()
 	width := f.Width
@@ -91,7 +53,6 @@ func v41RolesBoundedRetention(t *testing.T, f v41SRFixture) {
 	if err != nil {
 		t.Fatalf("NewV41AttentionState: %v", err)
 	}
-	// A long run: 128 positions, well past the fixed 128-row ring and any group.
 	const n = 128
 	maxRetained := 0
 	for pos := 0; pos < n; pos++ {
@@ -117,9 +78,6 @@ func v41RolesBoundedRetention(t *testing.T, f v41SRFixture) {
 	t.Logf("peak retained copies over %d source positions = %d (bounded by the ring + group)", n, maxRetained)
 }
 
-// v41RolesSourceStepParity steps a source layer one position at a time through the
-// production append and asserts the emitted compressed stream equals the
-// full-sequence reference at every boundary, for both an even and an odd prefix.
 func v41RolesSourceStepParity(t *testing.T, m *Model, f v41SRFixture) {
 	t.Helper()
 	width := f.Width
@@ -161,23 +119,18 @@ func v41RolesSourceStepParity(t *testing.T, m *Model, f v41SRFixture) {
 	}
 }
 
-// v41RolesSeededMidGroup proves the seed a mid-group prefix produces lets the next
-// append complete the group with the reference's row, i.e. the seeded carriers are
-// the PRE-ATTENTION inputs the append projects -- not a mis-seeded projected row.
 func v41RolesSeededMidGroup(t *testing.T, m *Model, f v41SRFixture) {
 	t.Helper()
 	width := f.Width
 	projKV := v41LCProjector(f.WKV, width, f.Hidden)
 	projScore := v41LCProjector(f.WGate, width, f.Hidden)
 
-	// Odd prefix leaves one row in the incomplete group (ratio 2).
 	prefix := 3
 	projected := make([][]float32, prefix)
 	for pos := 0; pos < prefix; pos++ {
 		projected[pos] = matRows(f.WKV, f.Inputs[pos], width, f.Hidden)
 	}
 
-	// Seed a state exactly as v41Layer's seed site does for a compressed layer.
 	seed, err := NewV41AttentionState(width, f.Ratio)
 	if err != nil {
 		t.Fatalf("NewV41AttentionState: %v", err)
@@ -196,7 +149,6 @@ func v41RolesSeededMidGroup(t *testing.T, m *Model, f v41SRFixture) {
 		t.Fatalf("seeded partial positions %v, want [2]", seed.partialPositions)
 	}
 
-	// The next append must COMPLETE the group and match the reference's row.
 	latent, emitted, start, end, err := seed.appendCompressorSource(
 		0, f.Ratio, prefix, f.Inputs[prefix], mustPool(t, f.Ratio, width),
 		projKV, projScore, f.NormWeight, float32(f.Eps))
@@ -214,18 +166,12 @@ func v41RolesSeededMidGroup(t *testing.T, m *Model, f v41SRFixture) {
 	if err != nil {
 		t.Fatalf("v41CompressedRows: %v", err)
 	}
-	// The reference over the full prefix emits one row per complete group; the
-	// seeded append's group [groupLo,prefix+1) is the reference's last row.
 	wantIdx := (prefix + 1) / f.Ratio
 	if len(ref) != wantIdx || !rowsEqual(latent, ref[wantIdx-1]) {
 		t.Fatal("the seeded-mid-group append did not reproduce the reference row")
 	}
 }
 
-// v41RolesRegistryReaderView proves the source's publication mirrored into the
-// shared registry is the view a reader resolves: after a group completes, a reader
-// reads exactly the source's emitted rows through the registry accessor the role
-// step uses.
 func v41RolesRegistryReaderView(t *testing.T, m *Model, f v41SRFixture) {
 	t.Helper()
 	width := f.Width
@@ -253,7 +199,6 @@ func v41RolesRegistryReaderView(t *testing.T, m *Model, f v41SRFixture) {
 			continue
 		}
 		want = append(want, append([]float32(nil), latent...))
-		// Mirror into the registry exactly as v41LayerStepRole does.
 		upd := V41AttentionStateUpdate{
 			Ref:    V41AttentionStateRef{LayerID: 0, Ratio: f.Ratio, IsKVSource: true},
 			Latent: latent,

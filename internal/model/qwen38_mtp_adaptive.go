@@ -87,9 +87,6 @@ func (cfg Qwen38AdaptiveConfig) Validate() error {
 	return nil
 }
 
-// Qwen38AdaptiveStepObservation records feedback for one decode step. Positive
-// Speedup overrides timing; absent timing uses an analytical estimate, not a
-// measured performance witness.
 type Qwen38AdaptiveStepObservation struct {
 	ProposedTokens int           `json:"proposed_tokens"`
 	AcceptedTokens int           `json:"accepted_tokens"`
@@ -111,14 +108,10 @@ func (obs Qwen38AdaptiveStepObservation) ComputeSpeedup() float64 {
 		costPerToken := float64(obs.StepLatency.Nanoseconds()) / float64(tokensProduced)
 		return float64(obs.TargetLatency.Nanoseconds()) / costPerToken
 	}
-	// Fallback analytical model if latency not provided:
-	// speedup = (accepted + 1) / (1 + 0.25 * proposed)
 	costFactor := 1.0 + 0.25*float64(obs.ProposedTokens)
 	return float64(tokensProduced) / costFactor
 }
 
-// Qwen38AdaptiveTraceRecord records an audited, deterministic step decision.
-// The NetNegative field explicitly prevents hiding negative net performance.
 type Qwen38AdaptiveTraceRecord struct {
 	Step               int           `json:"step"`
 	DepthBefore        int           `json:"depth_before"`
@@ -171,9 +164,6 @@ func (r Qwen38AdaptiveDepthReceipt) Validate() error {
 	return nil
 }
 
-// Qwen38MTPAdaptiveDepthGovernor dynamically controls speculative draft depth K in [0, MaxDepth]
-// based on exponential moving averages of acceptance rate and net speedup.
-// Features target-only escape when speedup < 1.0, probe re-evaluation, and full deterministic audit traces.
 type Qwen38MTPAdaptiveDepthGovernor struct {
 	mu                sync.Mutex
 	config            Qwen38AdaptiveConfig
@@ -222,8 +212,6 @@ func (g *Qwen38MTPAdaptiveDepthGovernor) CurrentDepth() int {
 	return g.currentDepth
 }
 
-// DowngradeReason returns Qwen38MTPNetLatencyRegressed when depth is 0 (target-only escape),
-// or Qwen38MTPEligible when drafting is active.
 func (g *Qwen38MTPAdaptiveDepthGovernor) DowngradeReason() Qwen38MTPDowngradeReason {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -247,10 +235,6 @@ func (g *Qwen38MTPAdaptiveDepthGovernor) IsProbing() bool {
 	return g.isProbing
 }
 
-// SetCostRule attaches a modeled draft-depth cost rule so per-row keep/more
-// adjudication and round accounting price from measured verify costs instead
-// of wall-clock latency. Passing nil detaches it. The rule is not safe for
-// concurrent use; this governor serializes all access under its lock.
 func (g *Qwen38MTPAdaptiveDepthGovernor) SetCostRule(rule *DraftDepthRule) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -264,9 +248,6 @@ func (g *Qwen38MTPAdaptiveDepthGovernor) CostRule() *DraftDepthRule {
 	return g.costRule
 }
 
-// ModeledKeep prices draft k at running chain confidence run with the
-// attached cost model; row 1 is always kept. Fail-closed (false) while no
-// rule is attached: an unpriced row is never silently free.
 func (g *Qwen38MTPAdaptiveDepthGovernor) ModeledKeep(k int, run float64) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -276,8 +257,6 @@ func (g *Qwen38MTPAdaptiveDepthGovernor) ModeledKeep(k int, run float64) bool {
 	return g.costRule.Keep(k, run)
 }
 
-// ModeledMore prices level k+1 (its row plus one chain level) the same way;
-// fail-closed (false) while no rule is attached.
 func (g *Qwen38MTPAdaptiveDepthGovernor) ModeledMore(k int, run float64) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -287,14 +266,10 @@ func (g *Qwen38MTPAdaptiveDepthGovernor) ModeledMore(k int, run float64) bool {
 	return g.costRule.More(k, run)
 }
 
-// ObserveStep processes an execution step observation, updates EMAs, evaluates target-only escape
-// and hysteresis transitions, and returns the next draft depth along with the deterministic trace record.
 func (g *Qwen38MTPAdaptiveDepthGovernor) ObserveStep(obs Qwen38AdaptiveStepObservation) (int, Qwen38AdaptiveTraceRecord, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	// Refuse before changing counters, hysteresis, probe progress or the attached
-	// cost rule. A malformed observation must not poison subsequent valid work.
 	if obs.ProposedTokens < 0 || obs.AcceptedTokens < 0 || obs.AcceptedTokens > obs.ProposedTokens {
 		return g.currentDepth, Qwen38AdaptiveTraceRecord{}, errors.New("model: invalid adaptive token counts")
 	}
@@ -338,11 +313,6 @@ func (g *Qwen38MTPAdaptiveDepthGovernor) ObserveStep(obs Qwen38AdaptiveStepObser
 		g.netNegativeSteps++
 	}
 
-	// Fold this step into the attached cost model's token/ms EMAs from the
-	// modeled costs only, never wall clock, so split ranks price alike: a
-	// drafting step earns accepted+1 tokens against a proposed+1-row verify
-	// window plus one chain level; a target-only step earns one token
-	// against a one-row verify plus one level.
 	if g.costRule != nil {
 		if obs.ProposedTokens > 0 {
 			g.costRule.Done(obs.AcceptedTokens+1, obs.ProposedTokens+1, 1)
@@ -504,9 +474,6 @@ func (g *Qwen38MTPAdaptiveDepthGovernor) Trace() []Qwen38AdaptiveTraceRecord {
 	return copied
 }
 
-// Receipt summarizes governor decisions and feedback. MeanSpeedup is a per-step
-// arithmetic mean that may include analytical estimates or explicit overrides;
-// it is not an independently verified end-to-end performance improvement.
 func (g *Qwen38MTPAdaptiveDepthGovernor) Receipt() Qwen38AdaptiveDepthReceipt {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -539,9 +506,6 @@ func (g *Qwen38MTPAdaptiveDepthGovernor) Receipt() Qwen38AdaptiveDepthReceipt {
 	}
 }
 
-// Reset clears recorded steps and restarts from cold start depth. The
-// attached cost rule, if any, is retained: it is device-measured pricing,
-// not step state.
 func (g *Qwen38MTPAdaptiveDepthGovernor) Reset() {
 	g.mu.Lock()
 	defer g.mu.Unlock()

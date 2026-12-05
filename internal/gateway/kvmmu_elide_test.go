@@ -8,19 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model"
 )
 
-// kvmmu_elide_test.go is the gateway-level integration witness for the SECOND half of issue #579:
-// the model-side PLANNED-ELISION residency BRIDGE (internal/kvmmu's ApplyPlan) wired onto the LIVE
-// serve path. Where kvmmu_evict_test.go drives a trust QUARANTINE through the REAL InKernelPlanner,
-// these drive a CAPACITY plan: a context-planner elision evicts the over-budget spans' K/V so the
-// kernel-owned residency shrinks to the O(1) view — asserted bit-exact end-to-end (in the provable
-// direction), not via the synthetic-model unit witness.
-
-// TestLiveKVResidencyShrinksToView is the #579 planned-elision deliverable: a transcript whose
-// over-budget tail spans are elided by the planner drives a real model.KVCache.Evict over those
-// spans, and the resulting cache is BIT-IDENTICAL to a session that only ever prefilled the
-// resident prefix (the O(1)-residency invariant) — on the REAL in-kernel planner, end-to-end. The
-// elided spans are the positional SUFFIX (the provable direction the user scoped #579 to): the
-// early spans stay resident and the later low-density candidates are shed.
 func TestLiveKVResidencyShrinksToView(t *testing.T) {
 	planner := liveInKernelPlanner(t)
 
@@ -30,8 +17,6 @@ func TestLiveKVResidencyShrinksToView(t *testing.T) {
 		{Role: agent.RoleAssistant, Content: "an over-budget candidate that lost the knapsack"},
 		{Role: agent.RoleUser, Content: "another over-budget candidate shed by the planner"},
 	}
-	// Provable direction: keep the first two spans resident, elide the later two (the over-budget
-	// tail). SegElisionPlan keys the plan by the same segIDFor ids the bridge lowers into.
 	elided := []bool{false, false, true, true}
 	plan := agent.SegElisionPlan(messages, elided)
 
@@ -49,11 +34,6 @@ func TestLiveKVResidencyShrinksToView(t *testing.T) {
 	t.Logf("LIVE #579 planned-elision: %d segments evicted on the real in-kernel path; KV residency bit-exact to the O(1) view", freed)
 }
 
-// TestLiveKVResidencyPrefixElisionShrinksNotExact is the honesty control for the OTHER direction
-// (issue #579, "bit-exact provable direction only"): eliding an old PREFIX that the resident tail
-// already attended to still shrinks residency (the K/V is evicted) but is NOT reported bit-exact —
-// a re-RoPE cannot un-see attention a surviving later token already absorbed, so the bridge
-// reports reposition_exact=false rather than overclaiming.
 func TestLiveKVResidencyPrefixElisionShrinksNotExact(t *testing.T) {
 	planner := liveInKernelPlanner(t)
 	messages := []agent.Message{
@@ -62,7 +42,6 @@ func TestLiveKVResidencyPrefixElisionShrinksNotExact(t *testing.T) {
 		{Role: agent.RoleAssistant, Content: "an old cold answer the planner drops"},
 		{Role: agent.RoleUser, Content: "the recent resident question"},
 	}
-	// Non-provable direction: elide the leading PREFIX, keep the recent tail resident.
 	elided := []bool{true, true, false, false}
 	plan := agent.SegElisionPlan(messages, elided)
 	elider, _ := any(planner).(agent.KVSpanElider)
@@ -76,9 +55,6 @@ func TestLiveKVResidencyPrefixElisionShrinksNotExact(t *testing.T) {
 	t.Logf("LIVE #579: prefix elision shrank residency (%d evicted) but is honestly NOT bit-exact", freed)
 }
 
-// TestLiveKVResidencyDefaultOff is the posture guard: with the bridge flag OFF (the default), the
-// SAME live planner does NOT drive a residency eviction — the served path is byte-for-byte the
-// pre-bridge behavior until an operator opts in.
 func TestLiveKVResidencyDefaultOff(t *testing.T) {
 	t.Setenv("FAK_INKERNEL_KVMMU", "") // explicitly OFF (the default)
 	t.Setenv("FAK_INKERNEL_RADIX", "off")
@@ -100,8 +76,6 @@ func TestLiveKVResidencyDefaultOff(t *testing.T) {
 	}
 }
 
-// TestLiveKVResidencyNoOpWhenNothingElided is the boundary control: a plan that elides nothing is a
-// no-op — eviction is driven by the plan, not fired unconditionally.
 func TestLiveKVResidencyNoOpWhenNothingElided(t *testing.T) {
 	planner := liveInKernelPlanner(t)
 	ev, _ := any(planner).(agent.KVSpanElider)
@@ -115,15 +89,6 @@ func TestLiveKVResidencyNoOpWhenNothingElided(t *testing.T) {
 	}
 }
 
-// TestServeLoopElidesKVResidencyThroughGate is the #1531 deliverable: the LIVE serve-loop GLUE —
-// Server.maybeElideKVResidency, the exact call site complete() drives on every served
-// /v1/chat/completions and /v1/messages turn (gateway.go, right after maybePlanMessages shrinks the
-// view), NOT the KVSpanElider interface in isolation — turns a planner elision into a real
-// model-side KV-residency eviction when FAK_INKERNEL_KVMMU is on. The planned view is a clean
-// trailing SUFFIX of the full history (an older prefix elided), so residency shrinks (freed>0)
-// though honestly NOT bit-exact in this direction — witnessed via the glue's own "KV residency
-// shrank" log line, which the glue emits only when freed>0. This closes the #1531 gap the prior
-// witnesses left open: they drove ElideKVSpans directly, never through the Server serve-loop call.
 func TestServeLoopElidesKVResidencyThroughGate(t *testing.T) {
 	planner := liveInKernelPlanner(t) // FAK_INKERNEL_KVMMU=on, a real in-kernel planner
 	var lines []string
@@ -137,8 +102,6 @@ func TestServeLoopElidesKVResidencyThroughGate(t *testing.T) {
 		{Role: agent.RoleAssistant, Content: "an old cold answer the planner drops"},
 		{Role: agent.RoleUser, Content: "the recent resident question"},
 	}
-	// The shape complete() hands the glue after planning: the resident view is the trailing two
-	// messages (the leading prefix was elided as over-budget cold history).
 	planned := fullHistory[2:]
 
 	srv.maybeElideKVResidency(fullHistory, planned)
@@ -158,10 +121,6 @@ func TestServeLoopElidesKVResidencyThroughGate(t *testing.T) {
 	t.Logf("LIVE #1531: serve-loop glue drove KV-residency eviction on the gated path: %q", residencyLine)
 }
 
-// TestServeLoopKVResidencyDefaultOff is the posture guard for #1531: with FAK_INKERNEL_KVMMU OFF
-// (the default), the SAME serve-loop glue drives NO residency eviction on the SAME elision — the
-// planned view shrinks the text only, byte-for-byte the pre-bridge behavior, until an operator opts
-// the gate in. Proves the live-loop bridge is genuinely gated, not always-on.
 func TestServeLoopKVResidencyDefaultOff(t *testing.T) {
 	t.Setenv("FAK_INKERNEL_KVMMU", "") // explicitly OFF (the default)
 	t.Setenv("FAK_INKERNEL_RADIX", "off")
@@ -187,9 +146,6 @@ func TestServeLoopKVResidencyDefaultOff(t *testing.T) {
 	}
 }
 
-// TestElidedPrefixMaskSuffixGuard checks the gateway's pre-filter: it recovers the elided-prefix
-// mask only when the planned view is a clean trailing suffix of the full history. A rewritten or
-// reordered plan yields ok=false, so the residency bridge never fires on the wrong spans.
 func TestElidedPrefixMaskSuffixGuard(t *testing.T) {
 	full := []agent.Message{
 		{Role: agent.RoleSystem, Content: "sys"},

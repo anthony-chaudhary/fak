@@ -2,10 +2,6 @@ package model
 
 import "github.com/anthony-chaudhary/fak/internal/compute"
 
-// v41LogitScaleBinding is immutable after construction. State copies share the
-// callback/provenance value, never mutable callback slots or device tensors.
-// A replacement creates an ordinary-only binding even when it wraps the same
-// function; function-pointer identity cannot grant native composition authority.
 type v41LogitScaleBinding struct {
 	ordinary  v41LogitScaleFunc
 	owner     *Session

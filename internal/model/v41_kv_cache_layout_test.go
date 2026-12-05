@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: Apache-2.0
-
 package model
 
 import (
@@ -8,10 +6,6 @@ import (
 	"testing"
 )
 
-// TestV41TwoPoolLayoutCheck pins the two-pool fp8 pair contract: one shared row
-// index must address both pools for every row, so a deliberately shorter second
-// pool is refused rather than walked off the end. Failing cases assert the
-// closed sentinel; passing cases assert no error.
 func TestV41TwoPoolLayoutCheck(t *testing.T) {
 	if V41TwoPoolNopeRowBytes != 512 || V41TwoPoolQuantTile != 64 {
 		t.Fatalf("published two-pool constants moved: nope row %d B (want 512), quant tile %d (want 64)",

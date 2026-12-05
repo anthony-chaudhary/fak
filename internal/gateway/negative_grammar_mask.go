@@ -6,8 +6,6 @@ import (
 	"math"
 )
 
-// ErrGrammarMaskWidenedDomain is emitted when a grammar constraint attempts to turn a previously
-// impossible (-inf) token into a finite probability, violating domain monotonicity.
 var ErrGrammarMaskWidenedDomain = errors.New("gateway: grammar mask violated domain monotonicity by unmasking impossible token")
 
 // GrammarMaskDomainMonotonicityReceipt records validation evidence that grammar application never widens model domain.
@@ -19,9 +17,6 @@ type GrammarMaskDomainMonotonicityReceipt struct {
 	DomainMonotonicityOK   bool `json:"domain_monotonicity_ok"`
 }
 
-// ApplyGrammarMaskWithMonotonicity applies an allowed-token grammar filter to logits,
-// guaranteeing that tokens that were already -inf (e.g. padded vocabulary tails or EOS restrictions)
-// can never become finite candidates under any grammar state.
 func ApplyGrammarMaskWithMonotonicity(
 	logits []float32,
 	allowedTokens map[int]bool,

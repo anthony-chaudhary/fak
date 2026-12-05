@@ -6,10 +6,6 @@ import (
 	"unsafe"
 )
 
-// v41GatherScratchFake records the identity and capacity of each ReadRows
-// destination so tests can witness whether a gather reuses one bounded
-// source-read slab across coalesced miss spans instead of allocating a fresh
-// buffer per span.
 type v41GatherScratchFake struct {
 	rowBytes int
 	starts   []int
@@ -56,11 +52,6 @@ func v41GatherScratchCache(t *testing.T, src V41EngramRowSource, tableRows, rowB
 	return c
 }
 
-// [SW-VERIFIED] A gather whose sorted misses form three coalesced spans of 2, 1
-// and 2 rows reads through one reused source-read slab: every ReadRows
-// destination is backed by the same array with the full slab capacity, while
-// the issued ranges, payload bytes and stats stay unchanged from the
-// per-miss allocation behavior.
 func TestV41EngramGatherScratchReusedAcrossSpans(t *testing.T) {
 	const rowBytes = 16
 	src := &v41GatherScratchFake{rowBytes: rowBytes}
@@ -84,8 +75,6 @@ func TestV41EngramGatherScratchReusedAcrossSpans(t *testing.T) {
 			t.Fatalf("span %d = (%d,%d) want (%d,%d)", i, src.starts[i], src.counts[i], wantStarts[i], wantCounts[i])
 		}
 	}
-	// The largest planned span is two rows; every destination must be a view of
-	// one slab sized for it, not a fresh exact-size allocation per span.
 	slabSize := 2 * rowBytes
 	for i := 0; i < 3; i++ {
 		if src.dstCaps[i] != slabSize {
@@ -122,9 +111,6 @@ func TestV41EngramGatherScratchReusedAcrossSpans(t *testing.T) {
 	t.Logf("[SW-VERIFIED] gather allocs/op over 2/1/2 spans, fresh miss each run = %.0f", allocs)
 }
 
-// [SW-VERIFIED] Duplicate demand positions and the retained cache copy stay
-// independent of the shared source-read slab: mutating one output cannot reach
-// its duplicate or the cached payload.
 func TestV41EngramGatherScratchIndependentOutputs(t *testing.T) {
 	const rowBytes = 16
 	src := &v41GatherScratchFake{rowBytes: rowBytes}
@@ -159,8 +145,6 @@ func TestV41EngramGatherScratchIndependentOutputs(t *testing.T) {
 	}
 }
 
-// [SW-VERIFIED] A source failure mid-gather returns an error with no partial
-// output, after issuing exactly the spans up to the failing read.
 func TestV41EngramGatherScratchNoPartialOutputOnFailure(t *testing.T) {
 	const rowBytes = 16
 	src := &v41GatherScratchFake{rowBytes: rowBytes, failAt: 2}
@@ -179,8 +163,6 @@ func TestV41EngramGatherScratchNoPartialOutputOnFailure(t *testing.T) {
 	}
 }
 
-// [SW-VERIFIED] A legal row wider than the coalescing ceiling keeps its
-// singleton reads working through the same bounded slab path.
 func TestV41EngramGatherScratchOversizedSingleton(t *testing.T) {
 	const rowBytes = 70000 // exceeds the 64 KiB batch ceiling -> maxRows clamps to 1
 	src := &v41GatherScratchFake{rowBytes: rowBytes}

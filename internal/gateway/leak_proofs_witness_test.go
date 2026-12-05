@@ -44,7 +44,6 @@ func TestProofLeakL2_A2APushSecondaryConservationStateMachine(t *testing.T) {
 	}
 
 	var activeIDs []string
-	// Pre-seed near capacity so the PRNG trace exercises eviction immediately.
 	const preseed = a2aMaxTasks - 16
 	for i := 0; i < preseed; i++ {
 		id := fmt.Sprintf("pre-%05d", i)
@@ -67,9 +66,6 @@ func TestProofLeakL2_A2APushSecondaryConservationStateMachine(t *testing.T) {
 		}
 	}
 
-	// Keep activeIDs synced with store.tasks after evictions. Sorted, because map iteration
-	// order is random and rng.Intn indexes into this slice: an unsorted list makes the seeded
-	// trace differ run to run.
 	syncActiveIDs := func() {
 		store.mu.RLock()
 		activeIDs = activeIDs[:0]
@@ -122,7 +118,6 @@ func TestProofLeakL2_A2APushSecondaryConservationStateMachine(t *testing.T) {
 					UpdatedAt: ts,
 				})
 				store.mu.Unlock()
-				// insertLocked evicts at capacity even on overwrite, so the cached list can go stale.
 				syncActiveIDs()
 			}
 
@@ -155,7 +150,6 @@ func TestProofLeakL2_A2APushSecondaryConservationStateMachine(t *testing.T) {
 			}
 		}
 
-		// Assert conservation and capacity invariants after EVERY transition.
 		store.mu.RLock()
 		taskCount := len(store.tasks)
 		ps.mu.RLock()
@@ -258,7 +252,6 @@ func TestProofLeakL1_ServerCloseIdempotentStateMachine(t *testing.T) {
 			}
 		}
 
-		// Assert exact global sync.Map membership and evictor state after EVERY transition.
 		for _, g := range live {
 			if _, ok := reuseSeams.Load(g.srv); ok != g.armed {
 				t.Fatalf("step %d (op=%d): live reuseSeams.Load = %v, want %v", step, op, ok, g.armed)

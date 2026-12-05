@@ -212,7 +212,6 @@ func TestTraceObserveRouteValidationAndDisabled(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// Disabled (no observeTrace injected) => 404, not a silent clean reading.
 	r, err := http.Get(ts.URL + "/v1/fak/trace/sess-9")
 	if err != nil {
 		t.Fatal(err)
@@ -224,7 +223,6 @@ func TestTraceObserveRouteValidationAndDisabled(t *testing.T) {
 
 	srv.observeTrace = func(context.Context, string) (string, bool) { return "trusted", false }
 
-	// Empty trace id on the subtree => 400.
 	r, err = http.Get(ts.URL + "/v1/fak/trace/")
 	if err != nil {
 		t.Fatal(err)
@@ -234,7 +232,6 @@ func TestTraceObserveRouteValidationAndDisabled(t *testing.T) {
 		t.Fatalf("empty-id trace observe status = %d, want 400", r.StatusCode)
 	}
 
-	// POST to the subtree id-path is not the observe verb => 405 (observe is GET-only).
 	r, err = http.Post(ts.URL+"/v1/fak/trace/sess-9", "application/json", strings.NewReader(`{}`))
 	if err != nil {
 		t.Fatal(err)

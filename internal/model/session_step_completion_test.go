@@ -106,7 +106,6 @@ func TestSessionStepOwnerPreservesIncompleteUnwind(t *testing.T) {
 						boundaryReturned = true
 					}()
 					<-done
-					// No parallel cases; restore the shared seam only after the worker joins.
 					beginSessionGPUKeepAlive = previous
 					wantReturn := tc.site == "normal" && tc.cleanup == "none"
 					if returned != wantReturn || boundaryReturned == (tc.fault == "goexit") {

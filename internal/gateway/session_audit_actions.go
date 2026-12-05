@@ -11,9 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/sessionaudit"
 )
 
-// handleFakSessionAuditActions serves the recent-session action ledger used by
-// the guard/session pressure gate. It is read-only: no route or transcript is
-// changed by this endpoint, and the gate verdict is advisory for callers.
 func (s *Server) handleFakSessionAuditActions(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return

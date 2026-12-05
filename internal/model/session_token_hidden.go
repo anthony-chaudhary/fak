@@ -1,10 +1,5 @@
 package model
 
-// tokenHidden runs one position (absolute index pos, embedding-looked-up hidden x)
-// through all layers against the cache, appending this position's K/V, and returns
-// the post-final-norm hidden vector (NOT yet projected to logits). Immediately before
-// finalNorm it captures the exact target residual required by Qwen3.8 MTP; the head
-// is applied by the caller.
 func (s *Session) tokenHidden(id, pos int) (out []float32) {
 	if s.Quant {
 		return s.tokenHiddenQ(id, pos)
@@ -25,10 +20,6 @@ func (s *Session) tokenHidden(id, pos int) (out []float32) {
 	return s.tokenHiddenRow(id, pos, x)
 }
 
-// tokenHiddenRow advances the ordinary f32 session with an already embedded row.
-// lineageID is the token identity recorded beside the resulting KV position; callers
-// supplying non-text rows use their template placeholder id so rollback bookkeeping
-// remains aligned with the expanded sequence.
 func (s *Session) tokenHiddenRow(lineageID, pos int, x []float32) (out []float32) {
 	m, cfg := s.M, s.M.Cfg
 	H := cfg.HiddenSize

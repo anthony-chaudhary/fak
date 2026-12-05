@@ -181,14 +181,7 @@ func replaceAnthropicRawRange(raw []byte, start, end int, repl []byte) ([]byte, 
 	return b, true
 }
 
-// spliceMaxTokens replaces the integer value of the top-level "max_tokens" key in an Anthropic
-// /v1/messages body with cap, by a byte splice that touches ONLY that number — every other byte
-// (and so the cache_control prefix) is preserved verbatim. It returns ok=false (caller leaves
-// req.Raw unchanged) when the key is absent, the value is not a bare integer, or the splice
-// would not re-decode to a valid request — fail-safe identity, never a cache-busting rewrite.
 func spliceMaxTokens(raw []byte, cap int) ([]byte, bool) {
-	// Locate the "max_tokens" key, then the JSON number that follows its colon. We scan for the
-	// key bytes; a false match inside a string value is caught by the re-decode + value check.
 	key := []byte(`"max_tokens"`)
 	ki := bytes.Index(raw, key)
 	if ki < 0 {

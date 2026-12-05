@@ -10,14 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// debug_request_admission_test.go — the #13120 witness suite for the /debug/vars
-// request_admission join. It asserts the one-trace contract: the block renders the last
-// admission decision AND the last native phase for the SAME most-recent live trace, is
-// deterministic, omits itself when neither producer is present, and still renders the half
-// available when only one producer is wired.
-
-// phaseOnlyPlanner is a minimal agent.Planner that also satisfies agent.NativePhaseReporter.
-// It exists ONLY to drive the debug phase half; its Complete is never reached by the read path.
 type phaseOnlyPlanner struct {
 	stubPlanner
 	byTrace map[string]agent.NativePhaseObservation
@@ -28,18 +20,14 @@ func (p *phaseOnlyPlanner) NativePhaseObservation(traceID string) (agent.NativeP
 	return o, ok
 }
 
-// liveSessions returns a listSessions stub that reports the given states verbatim.
 func liveSessions(states ...SessionState) func(context.Context) []SessionState {
 	return func(context.Context) []SessionState { return states }
 }
 
-// TestDebugRequestAdmissionJoinsBothHalves is the primary witness: with both producers wired
-// the block renders the decision and phase halves bound to the SAME most-recent live trace.
 func TestDebugRequestAdmissionJoinsBothHalves(t *testing.T) {
 	srv := newTestServer(t)
 	at := time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC)
 
-	// "newer" has the greater Rev, so it is the deterministic pick over "older".
 	srv.listSessions = liveSessions(
 		SessionState{TraceID: "older", Run: "running", Rev: 1},
 		SessionState{TraceID: "newer", Run: "running", Rev: 9},
@@ -88,7 +76,6 @@ func TestDebugRequestAdmissionJoinsBothHalves(t *testing.T) {
 		t.Errorf("phase at_unix_nano = %d, want %d", got.NativePhase.AtUnixNano, at.Add(2*time.Second).UnixNano())
 	}
 
-	// The full debug response must serialize the block under its wire key.
 	b, err := json.Marshal(srv.debugVars(at.Add(3 * time.Second)))
 	if err != nil {
 		t.Fatalf("marshal debugVars: %v", err)
@@ -101,9 +88,6 @@ func TestDebugRequestAdmissionJoinsBothHalves(t *testing.T) {
 	}
 }
 
-// TestDebugRequestAdmissionTraceChoiceIsDeterministic pins the pick rule directly: stopped
-// sessions and blank trace ids are excluded, the greatest Rev wins, and an equal-Rev tie is
-// broken by the lexicographically smaller trace id (so repeated scrapes agree).
 func TestDebugRequestAdmissionTraceChoiceIsDeterministic(t *testing.T) {
 	srv := newTestServer(t)
 
@@ -148,13 +132,9 @@ func TestDebugRequestAdmissionTraceChoiceIsDeterministic(t *testing.T) {
 	}
 }
 
-// TestDebugRequestAdmissionOmittedWhenNeitherProducer asserts the all-absent contract: a
-// proxy/mock serve with no admission controller and a non-reporting planner omits the block
-// entirely (no fabricated zero row) from both the accessor and the serialized response.
 func TestDebugRequestAdmissionOmittedWhenNeitherProducer(t *testing.T) {
 	srv := newTestServer(t)
 	srv.listSessions = liveSessions(SessionState{TraceID: "live", Run: "running", Rev: 1})
-	// srv.planner defaults to a plain stubPlanner (not a NativePhaseReporter).
 
 	if got := srv.debugRequestAdmission(time.Now()); got != nil {
 		t.Fatalf("debugRequestAdmission = %+v, want nil with neither producer", got)
@@ -168,9 +148,6 @@ func TestDebugRequestAdmissionOmittedWhenNeitherProducer(t *testing.T) {
 	}
 }
 
-// TestDebugRequestAdmissionRendersDecisionHalfOnly asserts the partial case: with just the
-// admission controller wired the block renders, the decision half is populated, and the phase
-// half is nil rather than a fabricated empty observation.
 func TestDebugRequestAdmissionRendersDecisionHalfOnly(t *testing.T) {
 	srv := newTestServer(t)
 	srv.listSessions = liveSessions(SessionState{TraceID: "live", Run: "running", Rev: 1})
@@ -191,8 +168,6 @@ func TestDebugRequestAdmissionRendersDecisionHalfOnly(t *testing.T) {
 	}
 }
 
-// TestDebugRequestAdmissionRendersPhaseHalfOnly asserts the mirrored partial case: with only a
-// phase-reporting planner wired the decision half is nil but the phase half still renders.
 func TestDebugRequestAdmissionRendersPhaseHalfOnly(t *testing.T) {
 	srv := newTestServer(t)
 	at := time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC)
@@ -213,8 +188,6 @@ func TestDebugRequestAdmissionRendersPhaseHalfOnly(t *testing.T) {
 	}
 }
 
-// TestDebugRequestAdmissionNilWhenNoLiveTrace asserts the no-trace guard: producers wired but
-// no live session means no join key, so the block is nil (never keyed on a phantom trace).
 func TestDebugRequestAdmissionNilWhenNoLiveTrace(t *testing.T) {
 	srv := newTestServer(t)
 	srv.listSessions = liveSessions(SessionState{TraceID: "gone", Run: "stopped", Rev: 5})

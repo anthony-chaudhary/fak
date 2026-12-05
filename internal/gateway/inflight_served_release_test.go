@@ -17,8 +17,6 @@ import (
 )
 
 // fak-test:runtime integration est=1s lane=default
-// Serial: newTestServer shares process state. The inflight gate is per-Server (#14453),
-// so each subtest installs its own on its own Server. Estimate is unmeasured.
 func TestServedInflightReleasesEveryDimension(t *testing.T) {
 	t.Setenv("FAK_PROVIDER_EXTRA_BODY_JSON", "")
 	t.Setenv("FAK_PLANNER_MAX_ATTEMPTS", "1")
@@ -111,7 +109,6 @@ func TestServedInflightReleasesEveryDimension(t *testing.T) {
 		if got := gate.Snapshot().InFlight; got != 0 {
 			t.Fatalf("refused request retained %d global holds", got)
 		}
-		// The later gate's refusal must leave the same key and principal reusable.
 		srv.SetTokenRateGate(nil)
 		lease, err = srv.beginServedAdmission(ctx, turn, nil, nil, 8)
 		if err != nil || lease == nil {

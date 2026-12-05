@@ -10,9 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/guardrsi"
 )
 
-// #11831: a restored page is input to the model, never a synthetic final answer.
-// These budgets apply to gateway-owned tools only; client-registered MCP tools
-// retain their ordinary tool round trip and full restoration schema.
 const (
 	responsesRestoreCallLimit        = 4
 	responsesRestoreByteLimit        = 64 << 10
@@ -50,11 +47,6 @@ func responsesRestoreSchema() json.RawMessage {
 	return nil
 }
 
-// continueRestores consumes only gateway-owned restores. A mixed proposal's other
-// calls have not run: defer them explicitly and ask the next sample to reissue
-// any still needed. Never manufacture results for client-owned tools.
-// completeServed applies the same admission, cancellation, and usage debits as the
-// original sample. The returned history is also used by denial recovery.
 func (r *responsesRestoreContinuation) continueRestores(ctx context.Context, s *Server, turn servedSessionTurn, comp *agent.Completion, messages []agent.Message, tools []agent.ToolDef, opts ...agent.SampleOpt) (*agent.Completion, []agent.Message) {
 	for {
 		var calls []agent.ToolCall
@@ -95,8 +87,6 @@ func (r *responsesRestoreContinuation) continueRestores(ctx context.Context, s *
 			if req.Limit <= 0 || req.Limit > responsesRestorePageLimit {
 				req.Limit = responsesRestorePageLimit
 			}
-			// Bound before restoreContext's offset+limit arithmetic and before any
-			// page is admitted into the continuation history.
 			if remaining := responsesRestoreByteLimit - r.bytes; req.Limit > remaining {
 				req.Limit = remaining
 			}
@@ -119,13 +109,6 @@ func (r *responsesRestoreContinuation) continueRestores(ctx context.Context, s *
 			err := decodeErr
 			if err == nil {
 				if s.toolGuardOff {
-					// RAW PASS-THROUGH (ToolGuard off, #14327): the restore
-					// continuation itself is fak-owned serving (the gateway
-					// reading its own CAS), but the Decide fold and the
-					// result-admission fold below are guard processing — both
-					// are skipped raw. The model's request runs as-is under
-					// this continuation's own byte/page bounds (clamped above),
-					// and restored bytes enter without result admission.
 					adj.Verdict = WireVerdict{Kind: "ALLOW", Reason: "RAW_PASSTHROUGH", By: "toolguard"}
 					caller, _ := s.traceOwnerOf(turn.traceID)
 					result, err = s.restoreContext(caller, req)
@@ -139,9 +122,6 @@ func (r *responsesRestoreContinuation) continueRestores(ctx context.Context, s *
 						err = fmt.Errorf("context restoration refused: %s", adj.Verdict.Reason)
 					}
 					if err == nil && repaired != "" {
-						// Execute only the policy's repaired request, provided it remains
-						// within this continuation's resource envelope. Do not rewrite a
-						// policy decision back into the model's original arguments.
 						req = ContextRestoreRequest{}
 						err = json.Unmarshal([]byte(repaired), &req)
 						if err == nil && (req.Range != "" || req.Offset < 0 || req.Limit <= 0 || req.Limit > responsesRestorePageLimit || req.Limit > responsesRestoreByteLimit-r.bytes) {
@@ -179,10 +159,6 @@ func (r *responsesRestoreContinuation) continueRestores(ctx context.Context, s *
 				return r.incomplete(comp, "the serialized context result exceeds the remaining retrieval budget"), messages
 			}
 			if adj.Admitted && !s.toolGuardOff {
-				// Restored bytes cross the same result admission boundary as MCP
-				// output before they can enter the next model sample. Raw
-				// pass-through (#14327) skips the fold: the bytes are the
-				// gateway's own CAS content and the guard is disarmed.
 				wv, env, admitErr := s.admitOpWithSeq(ctx, "restore_admit", call.Function.Name, string(content), "", turn.traceID, seq)
 				if wv.Kind == "QUARANTINE" {
 					admitErr = s.resetEngineCacheAfterQuarantine(ctx, []ResultAdmission{{Verdict: wv}})

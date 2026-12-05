@@ -10,11 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ctxmmu"
 )
 
-// admin_export_test.go - dead-island revival proofs for the ctxmmu admin export:
-// zero-value/nil safety, counter monotonicity after forced ledger eviction, and
-// the paged-store fold failing safe on nil receivers.
-
-// TestSnapshotPagingZeroValueSafety covers the nil and unused-MMU guards.
 func TestSnapshotPagingZeroValueSafety(t *testing.T) {
 	var nilMMU *ctxmmu.MMU
 	got := ctxmmu.SnapshotPaging(nilMMU)
@@ -30,10 +25,6 @@ func TestSnapshotPagingZeroValueSafety(t *testing.T) {
 	}
 }
 
-// TestSnapshotPagingCounterMonotonicAfterEvict drives enough distinct quarantines
-// through Admit to force FIFO ledger eviction, then asserts the exported counters
-// moved strictly forward: HeldLen plateaus at the cap, Evicted accounts every drop,
-// Quarantined reflects every hold, and re-snapshotting never rolls anything back.
 func TestSnapshotPagingCounterMonotonicAfterEvict(t *testing.T) {
 	ctx := context.Background()
 	const cap = 4
@@ -68,15 +59,12 @@ func TestSnapshotPagingCounterMonotonicAfterEvict(t *testing.T) {
 	if after.Cleared != 0 {
 		t.Fatalf("after.Cleared = %d, want 0 (no witness Clears in this test)", after.Cleared)
 	}
-	// Read-only: re-snapshotting is stable and never rolls counters back.
 	again := ctxmmu.SnapshotPaging(m)
 	if again.Evicted != after.Evicted || again.HeldLen != after.HeldLen {
 		t.Fatalf("snapshot mutated ledger: %+v then %+v", after, again)
 	}
 }
 
-// TestSnapshotPagingReflectsClear marks a held id cleared and checks the Cleared
-// export follows (cleared stays observable as a subset of held).
 func TestSnapshotPagingReflectsClear(t *testing.T) {
 	ctx := context.Background()
 	m := ctxmmu.NewWithLimit(4)
@@ -92,10 +80,6 @@ func TestSnapshotPagingReflectsClear(t *testing.T) {
 	}
 }
 
-// TestSnapshotPagingStoreZeroValueSafety proves the standalone paged-store fold
-// is nil-safe and tracks Stage/Get/eviction counters on a real store. Keyed with
-// non-64-hex digests so the integrity path stays inert and this test exercises
-// only the staging counters (integrity is paged_store_test.go's job).
 func TestSnapshotPagingStoreZeroValueSafety(t *testing.T) {
 	var nilStore *ctxmmu.PagedStore
 	if got := ctxmmu.SnapshotPagingStore(nilStore); got.StagedEntries != 0 || got.StagingBytes != 0 {
@@ -127,8 +111,6 @@ func TestSnapshotPagingStoreZeroValueSafety(t *testing.T) {
 	}
 }
 
-// poisonAdmin mirrors leak_test.go poison: a body that trips ScreenBytes with a
-// unique tail so every quarantine is a distinct payload.
 func poisonAdmin(i int) []byte {
 	return []byte(fmt.Sprintf("api_key=sk-abcdef0123456789abcdef%010d leaked", i))
 }

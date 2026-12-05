@@ -43,8 +43,6 @@ func foldTestJournal(t *testing.T, path string) toolproc.Table {
 	return tab
 }
 
-// A brokered fak_syscall becomes a DONE tool process in the journal — the
-// seam-3 observation half, driven through the REAL dispatch path.
 func TestMCPSyscallJournalsSpawnExit(t *testing.T) {
 	journal := mcpToolprocTestJournal(t)
 	srv := newTestServer(t)
@@ -64,8 +62,6 @@ func TestMCPSyscallJournalsSpawnExit(t *testing.T) {
 	}
 }
 
-// notifications/cancelled kills the correlated call: journaled AND armed in
-// the seam-2 revocation table (a racing completion quarantines).
 func TestMCPCancelledKillsAndArmsRevocation(t *testing.T) {
 	journal := mcpToolprocTestJournal(t)
 	srv := newTestServer(t)
@@ -75,7 +71,6 @@ func TestMCPCancelledKillsAndArmsRevocation(t *testing.T) {
 	if callID != "tp-trace-9" {
 		t.Fatalf("spawn call id = %q", callID)
 	}
-	// The real dispatch path routes the id-less frame to the notify handler.
 	if r := srv.dispatchRPC(context.Background(), []byte(
 		`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"req-9"}}`)); r != nil {
 		t.Fatalf("notification must produce no response, got %+v", r)
@@ -91,7 +86,6 @@ func TestMCPCancelledKillsAndArmsRevocation(t *testing.T) {
 	}
 }
 
-// An unmatched cancel is a silent no-op: nothing killed, nothing journaled.
 func TestMCPCancelledUnknownRequestIsNoOp(t *testing.T) {
 	journal := mcpToolprocTestJournal(t)
 	srv := newTestServer(t)
@@ -104,7 +98,6 @@ func TestMCPCancelledUnknownRequestIsNoOp(t *testing.T) {
 	}
 }
 
-// notifications/progress pulses a known call and drops an unknown token.
 func TestMCPProgressPulsesKnownCallOnly(t *testing.T) {
 	journal := mcpToolprocTestJournal(t)
 	srv := newTestServer(t)
@@ -120,10 +113,6 @@ func TestMCPProgressPulsesKnownCallOnly(t *testing.T) {
 	}
 }
 
-// A brokered MCP call runs in-process: it exposes no PID/cancel handle, so its
-// spawn row is stamped advice-only coverage — the leak boundary can observe and
-// quarantine it but cannot kill it. Absence of a PID must be VISIBLE on the
-// folded proc, never silently treated as full coverage (#2363).
 func TestMCPSpawnStampsAdviceOnlyCoverage(t *testing.T) {
 	journal := mcpToolprocTestJournal(t)
 	callID := mcpToolprocSpawn(context.Background(), "tp-trace-cov", "search_kb")
@@ -135,9 +124,6 @@ func TestMCPSpawnStampsAdviceOnlyCoverage(t *testing.T) {
 	}
 }
 
-// The spawn row folds under the AgentRun envelope this server runs beneath, so
-// a brokered tool-call process shares the SAME run-boundary session as ordinary
-// spawned agents — not an opaque "mcp" tag that the supervisor can't correlate.
 func TestMCPSpawnFoldsUnderAgentRunSession(t *testing.T) {
 	journal := mcpToolprocTestJournal(t)
 	t.Setenv(toolprocgate.EnvAgentRunID, "run-42")
@@ -149,8 +135,6 @@ func TestMCPSpawnFoldsUnderAgentRunSession(t *testing.T) {
 	}
 }
 
-// A client-reused trace id becomes a new generation (trace@2), so the shared
-// journal still folds instead of refusing on duplicate spawn.
 func TestMCPReusedTraceGetsGeneration(t *testing.T) {
 	journal := mcpToolprocTestJournal(t)
 	ctx := context.Background()
@@ -167,20 +151,12 @@ func TestMCPReusedTraceGetsGeneration(t *testing.T) {
 	}
 }
 
-// The respawn-counter map is bounded like its byRPC sibling: a gateway brokering
-// fak_syscall across many unique trace ids (a fresh process-unique trace per call
-// when no default trace is pinned) must not grow mcpTP.spawned for the process
-// lifetime (#3287). Spawning well past the cap holds the map at mcpToolprocMaxLive,
-// evicting oldest-first — so a re-used-after-eviction trace restarts its generation
-// suffix while a still-live recent trace keeps incrementing. Journal is off: this
-// pins the in-memory bound only, with no per-spawn disk I/O.
 func TestMCPSpawnCounterMapIsBounded(t *testing.T) {
 	t.Setenv(mcpToolprocEnvJournal, "off")
 	mcpToolprocReset()
 	t.Cleanup(mcpToolprocReset)
 	ctx := context.Background()
 
-	// The very first trace is the eviction victim once the cap overflows.
 	const oldest = "trace-oldest"
 	mcpToolprocSpawn(ctx, oldest, "tool")
 	for i := 1; i < mcpToolprocMaxLive; i++ { // fill exactly to the cap
@@ -193,7 +169,6 @@ func TestMCPSpawnCounterMapIsBounded(t *testing.T) {
 		t.Fatalf("map size at fill = %d, want the cap %d", atCap, mcpToolprocMaxLive)
 	}
 
-	// Overflow with a full cap of fresh traces: the map must stay pinned, never grow.
 	for i := 0; i < mcpToolprocMaxLive; i++ {
 		mcpToolprocSpawn(ctx, "overflow-"+strconv.Itoa(i), "tool")
 	}
@@ -211,8 +186,6 @@ func TestMCPSpawnCounterMapIsBounded(t *testing.T) {
 		t.Errorf("oldest trace %q survived; the FIFO must evict oldest-first", oldest)
 	}
 
-	// The evicted oldest, re-spawned, restarts at generation 1 (bare id); a still-live
-	// recent trace advances to @2 — the counter semantics survive the bounding.
 	if got := mcpToolprocSpawn(ctx, oldest, "tool"); got != oldest {
 		t.Errorf("re-spawned evicted trace id = %q, want bare %q (counter reset)", got, oldest)
 	}

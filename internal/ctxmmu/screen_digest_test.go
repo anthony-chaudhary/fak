@@ -13,12 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ctxmmu"
 )
 
-// digestMarkerScreen is a test-only abi.SemanticScreen that returns a ScreenDigest
-// advisory for bodies carrying a unique marker and is inert otherwise. It is registered
-// once per test binary (registerOnce) — the global registry has no unregister — but the
-// marker guard means it NEVER fires for any other test's body, so it cannot perturb the
-// floor/screen behaviour those tests assert. It proves the rung-3 wiring without depending
-// on FAK_WIRE_SCREEN (an init-time env this binary does not set).
 type digestMarkerScreen struct{}
 
 func (digestMarkerScreen) ScreenResult(_ context.Context, _ *abi.ToolCall, body []byte) abi.ScreenAdvice {
@@ -38,18 +32,11 @@ func ensureDigestScreen() {
 	registerOnce.Do(func() { abi.RegisterSemanticScreen(digestMarkerScreen{}) })
 }
 
-// TestAdmitScreenDigestProducesDigestStubAndByteExactRestore is the rung-3 witness /
-// acceptance test (issue #570): a ScreenDigest advisory on an oversize-benign body
-// produces a Transform verdict whose stub carries the authored digest (useful page-out),
-// AND the original stays pinned in CAS so a witness Clear + PageIn restores it
-// byte-exact — the digest is lossy display, never the witness.
 func TestAdmitScreenDigestProducesDigestStubAndByteExactRestore(t *testing.T) {
 	ensureDigestScreen()
 	ctx := context.Background()
 	m := ctxmmu.New()
 
-	// An oversize body that survives the floor (distinct windows, no secret/injection)
-	// and carries the marker so the test screen advises a digest.
 	body := append(distinctOversize(8*1024), []byte(" digest-me-marker")...)
 	if len(body) <= ctxmmu.OversizeBytes {
 		t.Fatalf("body must exceed OversizeBytes, got %d", len(body))
@@ -70,7 +57,6 @@ func TestAdmitScreenDigestProducesDigestStubAndByteExactRestore(t *testing.T) {
 	if !ok {
 		t.Fatalf("Transform verdict payload is not TransformPayload: %T", v.Payload)
 	}
-	// The stub must carry the authored digest (the useful page-out), not just an opaque pointer.
 	stubBytes := resolveBody(t, ctx, tp.NewArgs)
 	var stub map[string]any
 	if err := json.Unmarshal(stubBytes, &stub); err != nil {
@@ -90,7 +76,6 @@ func TestAdmitScreenDigestProducesDigestStubAndByteExactRestore(t *testing.T) {
 		t.Errorf("stub digest = %q, want %q", digest, want)
 	}
 
-	// The original is the witness: it must restore byte-exact via PageIn AFTER a Clear.
 	id := r.Meta["pageout_id"]
 	if id == "" {
 		t.Fatalf("expected a pageout_id in result meta (held-ledger witness)")
@@ -108,10 +93,6 @@ func TestAdmitScreenDigestProducesDigestStubAndByteExactRestore(t *testing.T) {
 	}
 }
 
-// TestScreenDigestOnSmallBodyIsAdmittedAsIs proves the one-sided scope: a ScreenDigest
-// advisory on a NON-oversize body is captured but NOT applied (the full bytes are strictly
-// better than a lossy digest), so the body enters context unchanged. The digest only
-// upgrades the oversize page-out path.
 func TestScreenDigestOnSmallBodyIsAdmittedAsIs(t *testing.T) {
 	ensureDigestScreen()
 	ctx := context.Background()
@@ -132,9 +113,6 @@ func TestScreenDigestOnSmallBodyIsAdmittedAsIs(t *testing.T) {
 	}
 }
 
-// TestOpaqueOversizeUnchangedWithoutDigest proves the ScreenDigest wiring did not perturb
-// the v0.1 opaque oversize page-out: with no digest advised (no marker), an oversize body
-// pages out to the opaque {_paged,ref,len} stub exactly as before, with no digest field.
 func TestOpaqueOversizeUnchangedWithoutDigest(t *testing.T) {
 	ensureDigestScreen()
 	ctx := context.Background()

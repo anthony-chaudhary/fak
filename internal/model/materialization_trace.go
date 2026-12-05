@@ -27,9 +27,6 @@ type MaterializationReceipt struct {
 	Rollback                string  `json:"rollback"`
 }
 
-// EliminateRedundantMaterialization removes identity conversions and adjacent
-// A→B→A round trips only when neither edge is required. It never invents a new
-// representation edge, so the kept graph remains explicit and reversible.
 func EliminateRedundantMaterialization(steps []MaterializationStep, acceptedTokens int) ([]MaterializationStep, MaterializationReceipt, error) {
 	if acceptedTokens < 0 {
 		return nil, MaterializationReceipt{}, fmt.Errorf("model: negative accepted tokens")

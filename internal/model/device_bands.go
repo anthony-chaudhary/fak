@@ -8,23 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// device_bands.go — the VRAM-aware planner that splits one model's transformer layers
-// into contiguous bands, one per CUDA device in a single process. It sits on top of the
-// pipeline contract (pipeline.go): every plan converts to a validated PartitionPlan, so
-// the band boundaries it picks obey the same rules ForwardBand and RunPipeline enforce.
-//
-// Ownership rule: a layer's state lives on the device that runs the layer. Each band is
-// charged its own weights, the KV of its full-attention layers at the planned context,
-// and the fixed Gated-DeltaNet conv+recurrent state of its linear-attention layers. No
-// state is shared across a boundary; only the residual hidden state crosses it. For a
-// Qwen3.5-family hybrid the planner also cuts only right after a full-attention layer, so
-// every band holds whole [linear..., full] periods and its KV store has full-attention rows.
-//
-// Objective: minimize the largest per-device utilization (band bytes / usable bytes) over
-// contiguous bands in the caller's device order. Device order is pipeline order: the first
-// device embeds and the last runs the final norm and LM head. A plan that cannot fit fails
-// closed with ErrDeviceBandsDoNotFit before any weight is uploaded.
-
 // Sentinel errors for callers and tests (errors.Is).
 var (
 	ErrDeviceBandsInvalid   = errors.New("model: invalid device band request")
@@ -32,12 +15,8 @@ var (
 	ErrDeviceBandsTooFewCut = errors.New("model: not enough legal cut points for the device count")
 )
 
-// DefaultDeviceBandHeadroom is the fraction of free device memory a band may use. It is
-// the same 15% headroom the single-device context auto-sizer keeps (cmd/fak serve fit).
 const DefaultDeviceBandHeadroom = 0.85
 
-// DeviceBudget is one CUDA device available to a band: its ordinal in the process and the
-// free bytes measured before load (cudaMemGetInfo or nvidia-smi memory.total-memory.used).
 type DeviceBudget struct {
 	Device    int    `json:"device"`
 	Name      string `json:"name,omitempty"`
@@ -56,20 +35,14 @@ type BandLayerCost struct {
 type DeviceBandCosts struct {
 	Layers []BandLayerCost `json:"layers"`
 	// EmbedBytes is charged to the first band (token embedding lookup).
-	EmbedBytes int64 `json:"embed_bytes"`
-	// HeadBytes is charged to the last band (final norm + LM head; a tied head repeats the
-	// embedding bytes because the last device must hold its own copy).
-	HeadBytes int64 `json:"head_bytes"`
-	// FixedBytesPerDevice is charged to every band (cuBLAS workspace, HAL transients,
-	// handoff staging).
+	EmbedBytes          int64 `json:"embed_bytes"`
+	HeadBytes           int64 `json:"head_bytes"`
 	FixedBytesPerDevice int64 `json:"fixed_bytes_per_device"`
 	ContextTokens       int   `json:"context_tokens"`
 }
 
 // DeviceBandOptions tunes the planner. The zero value is the default policy.
 type DeviceBandOptions struct {
-	// Headroom is the usable fraction of DeviceBudget.FreeBytes; 0 selects
-	// DefaultDeviceBandHeadroom. It must be in (0, 1].
 	Headroom float64
 }
 
@@ -124,11 +97,6 @@ func (p DeviceBandPlan) MaxUtilization() float64 {
 	return worst
 }
 
-// HybridDeviceBandCosts builds the cost table for a Config from per-layer weight bytes
-// (for a GGUF, ggufload.LayerWeightCensus). KV is charged only to layers that append to
-// the HAL KV store (every layer for a dense model, the full-attention layers for a
-// Qwen3.5-family hybrid) at the store's precision; GDN conv+recurrent state is charged
-// to each linear-attention layer with the shapes initQwen35HALState allocates.
 func HybridDeviceBandCosts(cfg Config, layerWeightBytes []int64, embedBytes, headBytes, fixedPerDevice int64, contextTokens int, prec compute.KVPrecision) (DeviceBandCosts, error) {
 	if cfg.NumLayers <= 0 || len(layerWeightBytes) != cfg.NumLayers {
 		return DeviceBandCosts{}, fmt.Errorf("%w: %d layer weight entries for %d layers", ErrDeviceBandsInvalid, len(layerWeightBytes), cfg.NumLayers)
@@ -165,9 +133,6 @@ func HybridDeviceBandCosts(cfg Config, layerWeightBytes []int64, embedBytes, hea
 	return DeviceBandCosts{Layers: layers, EmbedBytes: embedBytes, HeadBytes: headBytes, FixedBytesPerDevice: fixedPerDevice, ContextTokens: contextTokens}, nil
 }
 
-// legalBandCuts lists the interior boundaries a band may start at. A hybrid cuts only
-// right after a full-attention layer; a GLM-MoE-DSA model only where ForwardBand admits a
-// band start; anything else may cut at every layer boundary.
 func legalBandCuts(cfg Config, costs DeviceBandCosts) []int {
 	n := len(costs.Layers)
 	var cuts []int
@@ -183,10 +148,6 @@ func legalBandCuts(cfg Config, costs DeviceBandCosts) []int {
 	return cuts
 }
 
-// PlanDeviceBands assigns one contiguous band to each device, in order, minimizing the
-// largest utilization. Every device gets at least one layer; pass only the devices the
-// plan should use. It fails closed on an invalid request, on too few legal cut points, and
-// with ErrDeviceBandsDoNotFit when even the best split overfills a device.
 func PlanDeviceBands(cfg Config, costs DeviceBandCosts, devices []DeviceBudget, opts DeviceBandOptions) (DeviceBandPlan, error) {
 	n := len(costs.Layers)
 	if n == 0 || n != cfg.NumLayers {
@@ -244,8 +205,6 @@ func PlanDeviceBands(cfg Config, costs DeviceBandCosts, devices []DeviceBudget, 
 	}
 	util := func(dev, lo, hi int) float64 { return float64(bandBytes(dev, lo, hi)) / float64(usable[dev]) }
 
-	// best[d][j]: min over splits of the max utilization when devices [0,d] cover layers
-	// [0, bounds[j]). from[d][j] is the bound index the band on device d starts at.
 	B := len(bounds)
 	inf := math.Inf(1)
 	best := make([][]float64, D)

@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// Exercise the live QKV producer, including callback outputs that alias each
-// other and a later-row refusal after earlier rows have been published.
 func TestV41QKVPanelReusePublication(t *testing.T) {
 	for _, failSecond := range []bool{false, true} {
 		name := "complete"
@@ -66,8 +64,6 @@ func TestV41QKVPanelReusePublication(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			}
-			// Neither projection nor rotation callback storage may escape through the
-			// returned rows, including the successful prefix of an interrupted call.
 			for _, buffers := range [][][]float32{projectionBuffers, callbackBuffers} {
 				for _, values := range buffers {
 					for i := range values {

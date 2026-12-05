@@ -34,7 +34,6 @@ func TestResponsesToolsDeduplicateMCPNamespaces(t *testing.T) {
 		t.Errorf("expected canonical fak_guard description to be preserved, got %q", defs[0].Function.Description)
 	}
 
-	// Also verify reverse order collapses identically into canonical fak_guard.
 	reverse := []responsesTool{inbound[1], inbound[0]}
 	defsRev := responsesToolsToToolDefs(reverse)
 	if len(defsRev) != 1 {
@@ -50,7 +49,6 @@ func TestCodexGuardedToolInventoryNoDuplicates(t *testing.T) {
 		{Type: "function", Name: "exec_command", Description: "Run shell command"},
 		{Type: "function", Name: "apply_patch", Description: "Apply file modifications"},
 		{Type: "web_search"},
-		// Guard MCP tools
 		{Type: "function", Name: "mcp__fak_guard__fak_adjudicate", Description: "Adjudicate tool call"},
 		{Type: "function", Name: "mcp__fak_guard__fak_admit", Description: "Admit tool call"},
 		{Type: "function", Name: "mcp__fak_guard__fak_syscall", Description: "Kernel syscall"},
@@ -67,7 +65,6 @@ func TestCodexGuardedToolInventoryNoDuplicates(t *testing.T) {
 		{Type: "function", Name: "mcp__fak_guard__fak_context_spans", Description: "Query context spans"},
 		{Type: "function", Name: "mcp__fak_guard__fak_context_restore", Description: "Restore context"},
 		{Type: "function", Name: "mcp__fak_guard__fak_resume_history", Description: "Query resume history"},
-		// Duplicate definitions under mcp__fak__ namespace
 		{Type: "function", Name: "mcp__fak__fak_adjudicate", Description: "Duplicate adjudicate"},
 		{Type: "function", Name: "mcp__fak__fak_admit", Description: "Duplicate admit"},
 		{Type: "function", Name: "mcp__fak__fak_syscall", Description: "Duplicate syscall"},
@@ -84,11 +81,8 @@ func TestCodexGuardedToolInventoryNoDuplicates(t *testing.T) {
 		{Type: "function", Name: "mcp__fak__fak_context_spans", Description: "Duplicate context spans"},
 		{Type: "function", Name: "mcp__fak__fak_context_restore", Description: "Duplicate context restore"},
 		{Type: "function", Name: "mcp__fak__fak_resume_history", Description: "Duplicate resume history"},
-		// Standalone tool only under mcp__fak__
 		{Type: "function", Name: "mcp__fak__standalone_tool", Description: "Standalone tool"},
-		// Third-party tool
 		{Type: "function", Name: "mcp__github__create_issue", Description: "Create GitHub issue"},
-		// Exact duplicate name entry
 		{Type: "function", Name: "exec_command", Description: "Duplicate exec_command"},
 	}
 

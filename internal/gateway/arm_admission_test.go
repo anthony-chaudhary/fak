@@ -1,10 +1,5 @@
 package gateway
 
-// arm_admission_test.go — the served-boundary contract of the research-arm capacity
-// refusal: a saturated arm answers with a TYPED, closed-vocabulary 429 (machine-readable
-// code + reason token + structured counters + a measured Retry-After), not free-text
-// exception prose; and the admission queue is observable on /metrics.
-//
 // fak-test:runtime medium est=6s lane=default
 
 import (
@@ -19,8 +14,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/researcharm"
 )
 
-// TestArmAdmissionRefusalTypedBody pins the shed wire shape: 429, a wait-derived
-// Retry-After, the machine-readable code, the closed reason token, and the arm's counters.
 func TestArmAdmissionRefusalTypedBody(t *testing.T) {
 	coord := researcharm.NewCoordinator(1)
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
@@ -71,8 +64,6 @@ func TestArmAdmissionRefusalTypedBody(t *testing.T) {
 	}
 }
 
-// TestArmAdmissionRefusalIgnoresNonCapacityErrors pins that a non-capacity coordinator
-// error is NOT dressed as a capacity signal — a held lease keeps its own rendering.
 func TestArmAdmissionRefusalIgnoresNonCapacityErrors(t *testing.T) {
 	rec := httptest.NewRecorder()
 	if writeArmAdmissionRefusal(rec, researcharm.ErrExclusiveLeaseHeld) {
@@ -83,8 +74,6 @@ func TestArmAdmissionRefusalIgnoresNonCapacityErrors(t *testing.T) {
 	}
 }
 
-// TestRefuseArmAdmissionFallsBackToProse pins the fallback: a non-capacity error keeps the
-// historical prose 429 + Retry-After: 1, so lease handling is unchanged.
 func TestRefuseArmAdmissionFallsBackToProse(t *testing.T) {
 	srv := &Server{}
 	rec := httptest.NewRecorder()
@@ -97,8 +86,6 @@ func TestRefuseArmAdmissionFallsBackToProse(t *testing.T) {
 	}
 }
 
-// TestArmAdmissionServedPathAnswersTyped429 pins the behaviour end-to-end through the
-// gateway handler: a saturated arm yields the typed 429 (not the old prose body).
 func TestArmAdmissionServedPathAnswersTyped429(t *testing.T) {
 	srv := newArmsTestServer(t)
 	coord := researcharm.NewCoordinator(1)
@@ -137,8 +124,6 @@ func TestArmAdmissionServedPathAnswersTyped429(t *testing.T) {
 	}
 }
 
-// TestArmQueueMetrics pins the queue telemetry: per-arm depth/saturation/counters, and
-// nothing at all until a coordinator is wired.
 func TestArmQueueMetrics(t *testing.T) {
 	var off strings.Builder
 	(&Server{}).writeArmQueueMetrics(&off)
@@ -175,9 +160,6 @@ func TestArmQueueMetrics(t *testing.T) {
 	}
 }
 
-// TestArmAdmissionReasonDeclaredInDosToml is the closed-vocabulary conformance witness:
-// the token the runtime emits at the shed boundary MUST be a declared, refusable dos.toml
-// [reasons] table, or dos_check_reason ARM_CONCURRENCY_SATURATED returns known=false.
 func TestArmAdmissionReasonDeclaredInDosToml(t *testing.T) {
 	content := readRepoDosTomlForReversibility(t)
 	header := "[reasons." + researcharm.ReasonArmConcurrencySaturated + "]"

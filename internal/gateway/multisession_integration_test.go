@@ -22,17 +22,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/session"
 )
 
-// multisession_integration_test.go — the multi-session multiplexing integration witness
-// for Issue #10857:
-//  1. fak serve multiplexes 100 concurrent session streams over a single loopback port
-//     without port proliferation or process sprawl.
-//  2. Scheduling across active sessions satisfies weighted fairness without starving
-//     high-priority sessions.
-//  3. 100 concurrent simulated sessions through admission.go and session.Table, verifying
-//     <= 50 MB resident footprint delta and zero dropped turns.
-//  4. Shared token pool enforcement and session lifecycle endpoints (list, pause, resume,
-//     throttle, stop, SSE/NDJSON subscribe).
-
 func setupMultiSessionTestServer(t *testing.T, tbl *session.Table, sched *session.Scheduler, pool *session.Pool, admPolicy AdmissionPolicy) (*Server, *AdmissionController, *httptest.Server) {
 	t.Helper()
 	abi.ResetForTest()
@@ -104,10 +93,6 @@ func postChatTurn(client *http.Client, url, trace string, maxTokens int) (*http.
 	return resp, respBytes, nil
 }
 
-// TestMultiSessionMultiplexing100ConcurrentWitness proves that fak serve multiplexes 100
-// concurrent session streams over a single loopback port with continuous batching admission,
-// achieving zero dropped turns, table state recorded for all sessions, and <= 50 MB resident
-// memory delta.
 func TestMultiSessionMultiplexing100ConcurrentWitness(t *testing.T) {
 	tbl := session.NewTable()
 	sched := session.NewScheduler(session.WeightedFair)
@@ -133,7 +118,6 @@ func TestMultiSessionMultiplexing100ConcurrentWitness(t *testing.T) {
 	}
 	defer transport.CloseIdleConnections()
 
-	// 1. Record baseline resident memory
 	runtime.GC()
 	var m1 runtime.MemStats
 	runtime.ReadMemStats(&m1)
@@ -147,7 +131,6 @@ func TestMultiSessionMultiplexing100ConcurrentWitness(t *testing.T) {
 	errCh := make(chan error, expectedTurns)
 	var successCount int64
 
-	// Launch 100 concurrent session streams
 	for i := 1; i <= numSessions; i++ {
 		wg.Add(1)
 		go func(sessIdx int) {
@@ -177,12 +160,10 @@ func TestMultiSessionMultiplexing100ConcurrentWitness(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 2. Verify zero dropped turns: all 500 requests returned HTTP 200 OK
 	if successCount != expectedTurns {
 		t.Fatalf("successful turns = %d, want %d (zero dropped turns)", successCount, expectedTurns)
 	}
 
-	// 3. Verify session.Table records state for all 100 sessions
 	snap := tbl.Snapshot()
 	if len(snap) != numSessions {
 		t.Fatalf("table snapshot len = %d, want %d", len(snap), numSessions)
@@ -195,7 +176,6 @@ func TestMultiSessionMultiplexing100ConcurrentWitness(t *testing.T) {
 		}
 	}
 
-	// 4. Verify resident footprint delta <= 50 MB
 	runtime.GC()
 	var m2 runtime.MemStats
 	runtime.ReadMemStats(&m2)
@@ -207,9 +187,6 @@ func TestMultiSessionMultiplexing100ConcurrentWitness(t *testing.T) {
 	}
 }
 
-// TestMultiSessionWeightedFairScheduling verifies that scheduling across competing sessions
-// with different priorities satisfies weighted fairness (high priority gets proportionally
-// more turns) without starving low priority sessions.
 func TestMultiSessionWeightedFairScheduling(t *testing.T) {
 	tbl := session.NewTable()
 	sched := session.NewScheduler(session.WeightedFair)
@@ -222,13 +199,9 @@ func TestMultiSessionWeightedFairScheduling(t *testing.T) {
 
 	srv, admCtl, ts := setupMultiSessionTestServer(t, tbl, sched, nil, admPolicy)
 
-	// High Priority (0) vs Low Priority (2)
-	// Weight(0) = (2-0)+1 = 3
-	// Weight(2) = (2-2)+1 = 1
 	tbl.SetPriority("sess-high", 0)
 	tbl.SetPriority("sess-low", 2)
 
-	// Level 1: Deterministic schedule order via AdmissionController with session.Scheduler
 	admCtl.Offer(SeqRequest{TraceID: "blocker-init", Tokens: 100})
 	for i := 1; i <= 6; i++ {
 		admCtl.Offer(SeqRequest{TraceID: fmt.Sprintf("high-%d", i), SessionID: "sess-high", Tokens: 10})
@@ -258,7 +231,6 @@ func TestMultiSessionWeightedFairScheduling(t *testing.T) {
 		}
 	}
 
-	// Level 2: End-to-end HTTP multiplexing with constrained concurrency (MaxNumSeqs = 1)
 	var mu sync.Mutex
 	var servedTraces []string
 	gateUnblock := make(chan struct{})
@@ -289,7 +261,6 @@ func TestMultiSessionWeightedFairScheduling(t *testing.T) {
 		Timeout: 30 * time.Second,
 	}
 
-	// Start gate blocker
 	go func() {
 		body, _ := json.Marshal(map[string]any{
 			"model":    "test-model",
@@ -304,7 +275,6 @@ func TestMultiSessionWeightedFairScheduling(t *testing.T) {
 		}
 	}()
 
-	// Wait until gate blocker holds the running slot
 	for {
 		if admCtl.Stats().Running == 1 {
 			break
@@ -312,7 +282,6 @@ func TestMultiSessionWeightedFairScheduling(t *testing.T) {
 		time.Sleep(2 * time.Millisecond)
 	}
 
-	// Queue 6 turns for sess-high and 2 turns for sess-low
 	var httpWg sync.WaitGroup
 	postTurn := func(sessID string) {
 		httpWg.Add(1)
@@ -344,7 +313,6 @@ func TestMultiSessionWeightedFairScheduling(t *testing.T) {
 		postTurn("sess-low")
 	}
 
-	// Wait until all 8 requests are queued in waiting
 	for {
 		if admCtl.Stats().Waiting == 8 {
 			break
@@ -352,7 +320,6 @@ func TestMultiSessionWeightedFairScheduling(t *testing.T) {
 		time.Sleep(2 * time.Millisecond)
 	}
 
-	// Unblock gate and wait for completion
 	close(gateUnblock)
 	httpWg.Wait()
 
@@ -373,7 +340,6 @@ func TestMultiSessionWeightedFairScheduling(t *testing.T) {
 		t.Fatalf("expected 6 high and 2 low turns, got high=%d low=%d (all=%v)", highCount, lowCount, results)
 	}
 
-	// Verify low priority is never starved (served smoothly amidst high priority turns)
 	firstLowIdx := -1
 	for i, tr := range results {
 		if tr == "sess-low" {
@@ -386,9 +352,6 @@ func TestMultiSessionWeightedFairScheduling(t *testing.T) {
 	}
 }
 
-// TestMultiSessionSharedTokenPool verifies that when a shared token pool is configured across
-// sessions, continuous batching sheds requests (HTTP 429) once the pool is exhausted and never
-// exceeds the pool ceiling.
 func TestMultiSessionSharedTokenPool(t *testing.T) {
 	tbl := session.NewTable()
 	sched := session.NewScheduler(session.WeightedFair)
@@ -402,7 +365,6 @@ func TestMultiSessionSharedTokenPool(t *testing.T) {
 	}
 	srv, admCtl, ts := setupMultiSessionTestServer(t, tbl, sched, pool, admPolicy)
 
-	// Planner that holds in-flight requests until released
 	holdCh := make(chan struct{})
 	var releaseOnce sync.Once
 	releaseHeld := func() { releaseOnce.Do(func() { close(holdCh) }) }
@@ -424,9 +386,6 @@ func TestMultiSessionSharedTokenPool(t *testing.T) {
 		Timeout: 30 * time.Second,
 	}
 
-	// Each turn asks for max_tokens: 25 -> estimateServedAdmissionTokens = 26 tokens.
-	// Pool ceiling is 60 tokens: 2 concurrent requests draw 52 tokens (8 remaining).
-	// Subsequent concurrent requests require 26 tokens > 8 remaining and are shed with HTTP 429.
 	type result struct {
 		traceID string
 		status  int
@@ -449,9 +408,6 @@ func TestMultiSessionSharedTokenPool(t *testing.T) {
 		}(i)
 	}
 
-	// Keep both admitted requests in flight until every excess request has
-	// completed admission. Releasing as soon as two run lets late arrivals reuse
-	// their budget and makes the shedding assertion depend on scheduling.
 	early := make([]result, 0, 3)
 	deadline := time.NewTimer(10 * time.Second)
 	defer deadline.Stop()
@@ -491,12 +447,10 @@ func TestMultiSessionSharedTokenPool(t *testing.T) {
 		t.Fatalf("expected AdmissionController.Stats().Shed > 0, got %d", admCtl.Stats().Shed)
 	}
 
-	// Verify pool ceiling was never exceeded
 	if pool.Remaining() < 0 || pool.Remaining() > poolCeiling {
 		t.Fatalf("pool remaining = %d, want between 0 and %d", pool.Remaining(), poolCeiling)
 	}
 
-	// Verify that when pool is completely drained, new requests are immediately shed with HTTP 429
 	pool.Draw(pool.Remaining())
 	if pool.Remaining() != 0 {
 		t.Fatalf("expected 0 remaining in pool, got %d", pool.Remaining())
@@ -511,10 +465,6 @@ func TestMultiSessionSharedTokenPool(t *testing.T) {
 	}
 }
 
-// TestMultiSessionLifecycleEndpoints tests the session lifecycle surface:
-//   - GET /v1/fak/sessions: returns active sessions, states, and tokens_used
-//   - POST /v1/fak/session/{id}/{pause|resume|throttle|stop}: verifies state changes and 409 refusals
-//   - GET /v1/fak/session/{id}/subscribe: live state transitions stream via SSE and NDJSON
 func TestMultiSessionLifecycleEndpoints(t *testing.T) {
 	tbl := session.NewTable()
 	sched := session.NewScheduler(session.WeightedFair)
@@ -529,7 +479,6 @@ func TestMultiSessionLifecycleEndpoints(t *testing.T) {
 
 	client := http.DefaultClient
 
-	// 1. GET /v1/fak/sessions: returns active sessions, states, and token usage (tokens_used)
 	resp, body, err := postChatTurn(client, ts.URL, "session-live", 0)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("setup turn failed: status=%d, body=%s, err=%v", resp.StatusCode, string(body), err)
@@ -573,14 +522,12 @@ func TestMultiSessionLifecycleEndpoints(t *testing.T) {
 		t.Fatalf("GET /v1/fak/sessions wire JSON missing 'tokens_used': %s", string(listBytes))
 	}
 
-	// 2. Control endpoints: POST pause, resume, throttle, stop
 	targetSession := "session-lifecycle"
 	resp, body, err = postChatTurn(client, ts.URL, targetSession, 0)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("initial turn failed: status=%d, body=%s, err=%v", resp.StatusCode, string(body), err)
 	}
 
-	// POST pause
 	pauseResp, err := client.Post(ts.URL+"/v1/fak/session/"+targetSession+"/pause", "application/json", strings.NewReader(`{"reason":"operator-paused"}`))
 	if err != nil || pauseResp.StatusCode != http.StatusOK {
 		t.Fatalf("POST pause failed: status=%v, err=%v", pauseResp.StatusCode, err)
@@ -589,7 +536,6 @@ func TestMultiSessionLifecycleEndpoints(t *testing.T) {
 	if st := tbl.Get(targetSession); st.Run != session.Paused {
 		t.Fatalf("expected state Paused, got %s", st.Run)
 	}
-	// Subsequent turn must be refused with 409
 	resp, body, err = postChatTurn(client, ts.URL, targetSession, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -598,7 +544,6 @@ func TestMultiSessionLifecycleEndpoints(t *testing.T) {
 		t.Fatalf("paused session turn status = %d, want 409 Conflict (body: %s)", resp.StatusCode, string(body))
 	}
 
-	// POST resume
 	resumeResp, err := client.Post(ts.URL+"/v1/fak/session/"+targetSession+"/resume", "application/json", nil)
 	if err != nil || resumeResp.StatusCode != http.StatusOK {
 		t.Fatalf("POST resume failed: status=%v, err=%v", resumeResp.StatusCode, err)
@@ -607,13 +552,11 @@ func TestMultiSessionLifecycleEndpoints(t *testing.T) {
 	if st := tbl.Get(targetSession); st.Run != session.Running {
 		t.Fatalf("expected state Running, got %s", st.Run)
 	}
-	// Subsequent turn must succeed with 200 OK
 	resp, body, err = postChatTurn(client, ts.URL, targetSession, 0)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("resumed session turn failed: status=%d, body=%s, err=%v", resp.StatusCode, string(body), err)
 	}
 
-	// POST throttle
 	throttleResp, err := client.Post(ts.URL+"/v1/fak/session/"+targetSession+"/throttle", "application/json", strings.NewReader(`{"reason":"traffic-pace"}`))
 	if err != nil || throttleResp.StatusCode != http.StatusOK {
 		t.Fatalf("POST throttle failed: status=%v, err=%v", throttleResp.StatusCode, err)
@@ -622,13 +565,11 @@ func TestMultiSessionLifecycleEndpoints(t *testing.T) {
 	if st := tbl.Get(targetSession); st.Run != session.Throttled {
 		t.Fatalf("expected state Throttled, got %s", st.Run)
 	}
-	// Subsequent turn still proceeds with 200 OK (throttled is advancing)
 	resp, body, err = postChatTurn(client, ts.URL, targetSession, 0)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("throttled session turn failed: status=%d, body=%s, err=%v", resp.StatusCode, string(body), err)
 	}
 
-	// POST stop
 	stopResp, err := client.Post(ts.URL+"/v1/fak/session/"+targetSession+"/stop", "application/json", strings.NewReader(`{"reason":"done"}`))
 	if err != nil || stopResp.StatusCode != http.StatusOK {
 		t.Fatalf("POST stop failed: status=%v, err=%v", stopResp.StatusCode, err)
@@ -637,7 +578,6 @@ func TestMultiSessionLifecycleEndpoints(t *testing.T) {
 	if st := tbl.Get(targetSession); st.Run != session.Stopped {
 		t.Fatalf("expected state Stopped, got %s", st.Run)
 	}
-	// Subsequent turn must be refused with 409
 	resp, body, err = postChatTurn(client, ts.URL, targetSession, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -646,8 +586,6 @@ func TestMultiSessionLifecycleEndpoints(t *testing.T) {
 		t.Fatalf("stopped session turn status = %d, want 409 Conflict (body: %s)", resp.StatusCode, string(body))
 	}
 
-	// 3. GET /v1/fak/session/{id}/subscribe with SSE and NDJSON
-	// SSE subscription
 	subscribeSSE := "session-sub-sse"
 	ctxSSE, cancelSSE := context.WithCancel(context.Background())
 	defer cancelSSE()
@@ -667,7 +605,6 @@ func TestMultiSessionLifecycleEndpoints(t *testing.T) {
 		t.Fatalf("SSE Content-Type = %q, want text/event-stream", ct)
 	}
 
-	// Trigger live state transition to paused
 	go func() {
 		time.Sleep(20 * time.Millisecond)
 		r, err := client.Post(ts.URL+"/v1/fak/session/"+subscribeSSE+"/pause", "application/json", strings.NewReader(`{"reason":"sse-transition"}`))
@@ -696,7 +633,6 @@ func TestMultiSessionLifecycleEndpoints(t *testing.T) {
 	}
 	cancelSSE()
 
-	// NDJSON subscription
 	subscribeND := "session-sub-ndjson"
 	ctxND, cancelND := context.WithCancel(context.Background())
 	defer cancelND()
@@ -716,7 +652,6 @@ func TestMultiSessionLifecycleEndpoints(t *testing.T) {
 		t.Fatalf("NDJSON Content-Type = %q, want application/x-ndjson", ct)
 	}
 
-	// Trigger live state transition to paused
 	go func() {
 		time.Sleep(20 * time.Millisecond)
 		r, err := client.Post(ts.URL+"/v1/fak/session/"+subscribeND+"/pause", "application/json", strings.NewReader(`{"reason":"ndjson-transition"}`))

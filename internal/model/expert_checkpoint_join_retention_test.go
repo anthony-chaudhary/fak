@@ -13,15 +13,10 @@ type checkpointJoinReachabilityReader struct {
 }
 
 func (r *checkpointJoinReachabilityReader) ReadAt(p []byte, off int64) (int, error) {
-	// This is the source's actual independently allocated read destination,
-	// not the fixture backing bytes. The weak observation owns no payload.
 	r.probe <- weak.Make(&p[0])
 	return bytes.NewReader(r.data).ReadAt(p, off)
 }
 
-// Keep all strong payload locals in this frame, which returns before collection.
-// No finalizer or timing-sensitive callback is used. The allocation is 9216B,
-// well above the runtime's tiny-object batching range.
 func checkpointJoinReachabilityFixture(t *testing.T) (func(), weak.Pointer[byte]) {
 	t.Helper()
 	const rows = 64
@@ -61,9 +56,6 @@ func checkpointJoinReachabilityFixture(t *testing.T) (func(), weak.Pointer[byte]
 }
 
 func checkpointJoinCollected(p weak.Pointer[byte]) bool {
-	// Bounded repeated complete collections, not elapsed-time polling. The
-	// dropped-join control below must prove this runtime actually reclaims the
-	// same fixture; lack of collection is not interpreted as a device result.
 	for i := 0; i < 32; i++ {
 		runtime.GC()
 		runtime.Gosched()
@@ -83,7 +75,6 @@ func checkpointJoinDroppedProbe(t *testing.T) weak.Pointer[byte] {
 // fak-test:justify why=regression when=changed:internal/model/expert_checkpoint_tier.go
 // fak-test:runtime fast est=500ms lane=default
 func TestExpertCheckpointJoinedCompletionReleasesPayload(t *testing.T) {
-	// First distinguish a reachability defect from a collector/fixture problem.
 	if !checkpointJoinCollected(checkpointJoinDroppedProbe(t)) {
 		t.Fatal("GC control did not reclaim dropped-join payload; retention witness is inconclusive")
 	}

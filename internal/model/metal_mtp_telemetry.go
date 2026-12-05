@@ -45,16 +45,10 @@ func (c *MetalMTPCoordinator) CheckSamplingTripwire(temperature float64, repeatP
 	return nil
 }
 
-// recordAcceptanceLocked updates the rolling tested-position window and lifetime
-// metrics under lock. Verification stops at the first rejection; later proposed
-// positions have no observed outcome and must not bias the fallback statistic.
-// The lifetime proposal and rollback counters still include the full draft.
 func (c *MetalMTPCoordinator) recordAcceptanceLocked(proposed, accepted int) {
 	c.recordObservedAcceptanceLocked(proposed, accepted, accepted, accepted < proposed)
 }
 
-// recordObservedAcceptanceLocked separates admitted lifetime accounting from
-// verification outcomes. Admission limits and tree exhaustion are not rejection.
 func (c *MetalMTPCoordinator) recordObservedAcceptanceLocked(proposed, accepted, verifiedAccepted int, rejected bool) {
 	c.totalProposed += proposed
 	c.totalAccepted += accepted
@@ -76,8 +70,6 @@ func (c *MetalMTPCoordinator) recordObservedAcceptanceLocked(proposed, accepted,
 		}
 	}
 
-	// Smoothly fall back to serial autoregressive decode if rolling acceptance < 50%
-	// (only active when adaptive governor is not managing dynamic depth and target-only escape)
 	if c.governor == nil && c.cfg.FallbackToSerial && len(c.windowOutcomes) >= 8 {
 		rate := c.windowRateLocked()
 		if rate < c.cfg.MinAcceptanceRate {
@@ -187,9 +179,6 @@ func (c *MetalMTPCoordinator) Stats() MetalMTPAcceptanceStats {
 	return stats
 }
 
-// LastTargetVerificationReceipt returns the most recent speculative target
-// verification receipt. The bool is false when the latest round did not run a
-// target verification transaction (for example, target-only fallback).
 func (c *MetalMTPCoordinator) LastTargetVerificationReceipt() (MetalMTPTargetVerificationReceipt, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

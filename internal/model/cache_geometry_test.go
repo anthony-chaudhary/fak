@@ -226,7 +226,6 @@ func TestPlanCacheGeometryReservesResidentWeightsAndActivationHeadroom24GB(t *te
 		t.Fatalf("expected positive maxTokens on 24 GB with 18 GiB weights, got %d", maxTokens)
 	}
 
-	// Fitting within (deviceBudget - activationHeadroom - residentWeights) succeeds.
 	geom, err := planCacheGeometry(cfg, CacheGeometryRequest{
 		KVCapacityTokens:    maxTokens,
 		DeviceBudgetBytes:   device24GB,
@@ -239,7 +238,6 @@ func TestPlanCacheGeometryReservesResidentWeightsAndActivationHeadroom24GB(t *te
 		t.Fatalf("planned pool %d > available %d (starves activation headroom %d)", geom.TotalBytes, availPool, headroomReserve)
 	}
 
-	// One extra token encroaches on the 24 GB activation headroom and must be rejected.
 	_, err = planCacheGeometry(cfg, CacheGeometryRequest{
 		KVCapacityTokens:    maxTokens + 1,
 		DeviceBudgetBytes:   device24GB,
@@ -250,7 +248,6 @@ func TestPlanCacheGeometryReservesResidentWeightsAndActivationHeadroom24GB(t *te
 		t.Fatalf("over-headroom plan err = %v, want %s", err, CacheRebuildInvalidBudget)
 	}
 
-	// RebuildCacheGeometry automatically accounts for Model.ResidentDeviceWeightBytes(be).
 	m := NewSynthetic(immutableResidencyTestConfig())
 	be := newImmutableWeightRecordingBackend()
 	s, err := m.NewBackendSessionChecked(be)
@@ -263,7 +260,6 @@ func TestPlanCacheGeometryReservesResidentWeightsAndActivationHeadroom24GB(t *te
 	if resident <= 0 {
 		t.Fatalf("expected positive resident weight bytes, got %d", resident)
 	}
-	// Choose a device budget where after headroom + resident, 1 token (192 bytes) barely does not fit.
 	tightBudget := compute.DefaultDeviceHeadroomFloorBytes + resident + 100
 	if compute.BudgetAfterHeadroomFloor(tightBudget, compute.DefaultDeviceHeadroomFraction, compute.DefaultDeviceHeadroomFloorBytes)-resident >= 192 {
 		t.Fatalf("test setup error: tightBudget=%d leaves too much room", tightBudget)

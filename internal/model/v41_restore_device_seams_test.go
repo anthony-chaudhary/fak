@@ -7,24 +7,18 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// These are software binding contracts over cpu-ref arithmetic. They do not
-// qualify Vulkan prefix reuse or physical DeepSeek V4.1 Flash execution.
-
 // fak-test:runtime fast est=1s lane=default
 func TestV41RestoredSessionRebindsDeviceSeams(t *testing.T) {
 	priorSDOTForce := q4kSDOTForce
 	setQ4KSDOTForTest(false)
 	t.Cleanup(func() { q4kSDOTForce = priorSDOTForce })
 	m := v41MixedQuantExpertModel(t)
-	// A zero limit selects the fused SwiGLU path counted below.
 	m.Cfg.SwigluLimit = 0
 	be := &v41HalSeamBackend{Backend: compute.Default()}
 	source := &Session{M: m, Backend: be, halW: map[string]compute.Tensor{}}
 	defer source.Close()
 	sourceState := source.v41State()
 	sourceState.history = []int{1, 3, 5}
-	// Use the existing continuation fixture to carry window/compressor and
-	// publication state through the callback-only repair.
 	continuation := v41BackendSnapshotSession(t, 2, []int{1, 2}, []int{1, 3, 5})
 	defer continuation.Close()
 	sourceState.attn = continuation.v41Forward.attn.clone()
@@ -47,8 +41,6 @@ func TestV41RestoredSessionRebindsDeviceSeams(t *testing.T) {
 	if restored.expertGateUp == nil || restored.expertDown == nil {
 		t.Fatal("restored device session did not bind both callbacks")
 	}
-	// Q2_K fixture scales are 1.0; bound the fused intermediate
-	// so reduction-order cancellation does not dominate output-relative parity.
 	x := make([]float32, m.Cfg.HiddenSize)
 	for i := range x {
 		x[i] = float32((i%11)-5) / 1024
@@ -85,8 +77,6 @@ func TestV41RestoredSessionRebindsDeviceSeams(t *testing.T) {
 	wantDown := make([]float32, m.Cfg.HiddenSize)
 	kQuantMatRowsRange(m.kqw[layerName(0, "ffn.experts.0.w2.weight")], fused, wantDown, 0, m.Cfg.HiddenSize)
 	assertV41LogitsClose(t, got, wantDown, "restored down vs host contraction")
-	// Compare identical operands on the unsnapshotted device binding as well.
-	// The preceding ownership checks must run before the source is used here.
 	freshDown, freshOutcome, err := source.v41State().expertDown(0, "ffn.experts.0", fused)
 	if err != nil || freshOutcome != v41DownHandled || !reflect.DeepEqual(got, freshDown) {
 		t.Fatalf("restored down differs from fresh device binding: outcome=%v err=%v", freshOutcome, err)
@@ -190,8 +180,6 @@ func TestV41RestoreEagerDeviceSeams(t *testing.T) {
 	source := v41BackendSnapshotSession(t, 2, []int{1, 2}, []int{1, 3, 5})
 	defer source.Close()
 	v41BackendSeedHALKV(t, source, []int{3, 4})
-	// The backend remains the already-qualified cpu-ref identity. Presenting
-	// DeviceMemory here exercises callback binding without widening qualification.
 	be := &v41HalSeamBackend{Backend: source.Backend}
 	source.Backend = be
 	for _, hadState := range []bool{true, false} {

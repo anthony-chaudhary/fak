@@ -10,10 +10,6 @@ import (
 
 var v41GroupedFreshAllocationSink [][]float32
 
-// The control retains the public-to-package legacy helper, including its
-// externally visible zero rows. Both arms call the actual shared contraction.
-// Handled routed rows exercise planning, BF16 publication, and full replay
-// without introducing backend allocations into the paired comparison.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41GroupedFreshAvoidsDeadFullRows(t *testing.T) {
 	const tokens, hidden = 32, 64
@@ -59,8 +55,6 @@ func TestV41GroupedFreshAvoidsDeadFullRows(t *testing.T) {
 	if legacy-fresh != tokens {
 		t.Fatalf("removed full-row allocations=%g, want %d (legacy=%g fresh=%g)", legacy-fresh, tokens, legacy, fresh)
 	}
-	// Observe the actual legacy output buffers before its first sum overwrites
-	// them. The fresh entry never exposes its private table at this point.
 	out := make([][]float32, tokens)
 	bytes := 0
 	scratch.setRoutedSum(func(_ int, _ []routePick, _ [][]float32, _ int) ([]float32, error) {
@@ -149,8 +143,6 @@ func TestV41GroupedFreshFullAndReducedParity(t *testing.T) {
 
 func v41GroupedFreshRecover(run func()) (p any) { defer func() { p = recover() }(); run(); return nil }
 
-// The old output parameter is unchanged on error. The new private entry
-// exposes no partial result, with identical callback order and primary fault.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41GroupedFreshFailureAndPanicParity(t *testing.T) {
 	for _, mode := range []string{"routed-error", "sum-error", "routed-panic", "sum-panic"} {
@@ -239,9 +231,6 @@ func TestV41GroupedFreshBoundaryAndLegacyAdmission(t *testing.T) {
 	}
 }
 
-// Exercise the sole changed production callsite through public full forward.
-// V4.1 emits positional expert events before contraction. Those events own
-// their callback buffers.
 // fak-test:runtime medium est=5s lane=default
 func TestV41GroupedFreshPublicFullObserverParity(t *testing.T) {
 	prior := v41ForceTokenMajor

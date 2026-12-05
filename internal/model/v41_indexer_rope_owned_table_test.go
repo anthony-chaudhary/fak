@@ -80,8 +80,6 @@ func TestV41IndexerOwnedRotaryTable(t *testing.T) {
 				}
 			}
 			v41OwnedTableEqual(t, values, want)
-			// A callback may retain its tables/input. Later writes cannot corrupt the
-			// returned caller buffer or another invocation's fresh table generation.
 			for i := range heldInput {
 				heldInput[i] = 123
 			}
@@ -190,8 +188,6 @@ func TestV41IndexerOwnedRotaryTableAllocs(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("selected query allocations=%g; compressed publication=%g", query, publication)
-	// Fresh cos/sin + defensive input/output + one BF16 scratch for query;
-	// fresh cos/sin + packed owned tails for compressed publication.
 	if query > 5 || publication > 3 {
 		t.Fatalf("redundant rotary table copies: query=%g publication=%g", query, publication)
 	}

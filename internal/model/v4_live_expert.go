@@ -12,8 +12,6 @@ import (
 
 var ErrV4LiveExpert = errors.New("model: DeepSeek V4 live expert forward failed")
 
-// ErrV4ExpertOwnerClosed means the (model, backend) V4 runtime owner has been torn down by
-// weight close, so no session may attach a new one to it.
 var ErrV4ExpertOwnerClosed = errors.New("model: V4 expert runtime owner is closed")
 
 const (
@@ -27,10 +25,6 @@ type v4LiveExpertRuntime interface {
 	Stats() v4ExpertRuntimeStats
 }
 
-// v4LiveExpertRuntimeBuilder is the construction seam for the shared V4 runtime. The shipped
-// implementation builds the concrete paged-ring runtime; tests inject a counting fake so the
-// lifetime contract (one build across sessions, one free at teardown) is measurable without
-// touching real weights.
 var v4LiveExpertRuntimeBuilder = func(dir string, cfg Config, be compute.Backend) (v4LiveExpertRuntime, error) {
 	return newV4LiveExpert(dir, cfg, be)
 }
@@ -39,17 +33,6 @@ type v4LiveExpert struct {
 	runtime *v4ExpertRuntime
 }
 
-// v4ExpertOwner is the single bounded V4 routed-expert runtime for ONE (Model, Backend) pair.
-// It is the missing mechanism under perf(model) fak#13479: before it, each Session built its own
-// runtime (newV4LiveExpert) and Session.Close freed the ring, so sequential requests paid the
-// expert page-in again and concurrent requests could hold duplicate rings under separate budgets.
-//
-// Sessions keep their own logits/KV/router state; only the model-constant routed-expert bytes and
-// their ring are shared. attach() refuses a backend whose identity differs from the owner's,
-// because a device handle is only valid on the device that produced it.
-//
-// Lifetime: attach() refcounts; detach() releases the session without freeing. free() runs once,
-// from Model.CloseWeights, after the last detach. The mutex guards clients/build/closed.
 type v4ExpertOwner struct {
 	mu      sync.Mutex
 	m       *Model
@@ -72,8 +55,6 @@ func (o *v4ExpertOwner) attach(m *Model, be compute.Backend) (v4LiveExpertRuntim
 		if m.sourceDir == "" {
 			return nil, fmt.Errorf("%w: model was not loaded from an indexed safetensors directory", ErrV4LiveExpert)
 		}
-		// Fail fast on invalid ring/open caps before constructing anything, so a
-		// misconfiguration is reported as a typed V4 error rather than a partial build.
 		if _, _, err := v4RuntimeLimits(); err != nil {
 			return nil, err
 		}
@@ -87,8 +68,6 @@ func (o *v4ExpertOwner) attach(m *Model, be compute.Backend) (v4LiveExpertRuntim
 	return o.build, nil
 }
 
-// detach releases one client WITHOUT freeing resident pages: the bytes belong to the (model,
-// device) pair, so a conversation ending must leave them for the sessions still using them.
 func (o *v4ExpertOwner) detach() {
 	if o == nil {
 		return
@@ -100,8 +79,6 @@ func (o *v4ExpertOwner) detach() {
 	o.mu.Unlock()
 }
 
-// free releases the ring exactly once, at model-weight teardown, after the last session has
-// detached. It is a no-op on a second call and on an owner that never built a runtime.
 func (o *v4ExpertOwner) free() (err error) {
 	if o == nil {
 		return nil
@@ -132,8 +109,6 @@ func (o *v4ExpertOwner) freeOwned() error {
 	return err
 }
 
-// v4ExpertOwnerFor returns the model's sole V4 runtime owner, building the registry lazily. The
-// owner is NOT freed here; Model.CloseWeights calls each owner's free once.
 func (m *Model) v4ExpertOwnerFor(be compute.Backend) *v4ExpertOwner {
 	v4ExpertOwnerInitMu.Lock()
 	defer v4ExpertOwnerInitMu.Unlock()
@@ -150,8 +125,6 @@ func (m *Model) v4ExpertOwnerFor(be compute.Backend) *v4ExpertOwner {
 
 var v4ExpertOwnerInitMu sync.Mutex
 
-// freeV4ExpertOwners frees every (model, backend) V4 runtime owner exactly once, at
-// model-weight teardown. It is the single owner-side free the issue's acceptance gate names.
 func (m *Model) freeV4ExpertOwners() {
 	if m == nil {
 		return
@@ -243,9 +216,6 @@ func (s *Session) ensureV4LiveExpert() (v4LiveExpertRuntime, error) {
 	if s.v4Expert != nil {
 		return s.v4Expert, nil
 	}
-	// Attach to the (Model, Backend)-scoped owner rather than constructing a per-session
-	// runtime (fak#13479). The bytes and ring are model-constant; only session state stays
-	// per-session. The owner is freed once, by Model.CloseWeights.
 	owner := s.M.v4ExpertOwnerFor(s.Backend)
 	rt, err := owner.attach(s.M, s.Backend)
 	if err != nil {
@@ -256,9 +226,6 @@ func (s *Session) ensureV4LiveExpert() (v4LiveExpertRuntime, error) {
 	return rt, nil
 }
 
-// applyV4ExpertHAL is the live HAL seam for the V4 routed FFN. It keeps the
-// residual tensor resident while the bounded expert runtime operates on one
-// normalized token and returns the selected-expert contribution.
 func (s *Session) applyV4ExpertHAL(layer, tokenID int, residual, postAttnNorm compute.Tensor, eps float32) error {
 	normalized := s.Backend.RMSNorm(residual, postAttnNorm, eps)
 	defer s.Backend.Free(normalized)
@@ -303,21 +270,11 @@ func (s *Session) v4ExpertForward(layer, tokenID int, normalized compute.Tensor)
 	if len(out) != s.M.Cfg.HiddenSize {
 		return compute.Tensor{}, fmt.Errorf("%w: expert output width=%d want %d", ErrV4LiveExpert, len(out), s.M.Cfg.HiddenSize)
 	}
-	// The always-on shared expert runs on every token and its contribution is
-	// added to the routed sum. Compute routed first, then shared, then combine
-	// as routed+shared: float addition order is observable, so the order is
-	// pinned here and the combine reuses the single pinned shared-add helper
-	// (v41_router.go). Scope: the Flash profile (epic #12638) is the admitted
-	// model whose shared expert must execute; the Pro profile keeps its prior
-	// routed-only behavior, and a shared-less profile (NSharedExperts==0)
-	// likewise stays routed-only.
 	if s.M.Cfg.NSharedExperts > 0 && isDeepSeekV4FlashProfile(s.M.Cfg) {
 		shared, err := s.v4SharedExpertForward(layer, x, float32(s.M.Cfg.SwigluLimit), s.M.Cfg.HiddenSize, s.M.Cfg.MoEIntermediateSize)
 		if err != nil {
 			return compute.Tensor{}, err
 		}
-		// A device backend adds on the shared-add seam; a selected device
-		// failure keeps its typed identity and never replays the host add.
 		combined, err := v41SharedExpertAddWith(layer, out, shared, v41RouterConfig{SharedCount: s.M.Cfg.NSharedExperts}, s.v41SharedAddFunc())
 		if err != nil {
 			return compute.Tensor{}, fmt.Errorf("%w: shared add: %w", ErrV4SharedExpert, err)

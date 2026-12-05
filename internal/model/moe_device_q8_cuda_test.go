@@ -222,7 +222,6 @@ func TestCUDAMoEDeviceQ8StaticPlacementAndHotSplit(t *testing.T) {
 				t.Fatalf("binder family=%v, want %v", m.v41Hybrid.binder, tc.wantFamily)
 			}
 
-			// 1. Device-placed layer 0 on real CUDA kernel vs hostiq CPU oracle.
 			devPicks := []routePick{{expert: 1, weight: 0.625}, {expert: 3, weight: 0.375}}
 			devHP := []v41HybridPick{{Expert: 1, Weight: 0.625}, {Expert: 3, Weight: 0.375}}
 			devBefore := v41HybridCounter(v41HybridVarDeviceQ8)
@@ -239,7 +238,6 @@ func TestCUDAMoEDeviceQ8StaticPlacementAndHotSplit(t *testing.T) {
 			}
 			assertMoECUDAOutputClose(t, tc.name+"/device_layer0", gotDev, wantDevCPU)
 
-			// 2. Host-placed layer 1 split: hot expert 0 on CUDA GPU + cold expert 2 on hostiq CPU.
 			sh := m.SharedExpertRingFor(be)
 			if sh == nil {
 				t.Fatal("missing shared expert ring after static install")
@@ -278,7 +276,6 @@ func TestCUDAMoEDeviceQ8StaticPlacementAndHotSplit(t *testing.T) {
 			}
 			assertMoECUDAOutputClose(t, tc.name+"/hot_split_layer1", gotSplit, wantSplitCPU)
 
-			// Clean up stager before CloseWeights releases the shared ring.
 			m.bindMoEHotDevice(nil)
 			hotStage.release()
 			if err := m.CloseWeights(); err != nil {

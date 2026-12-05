@@ -25,23 +25,6 @@ const (
 	mcpCacheScopePrivate    = "private"
 )
 
-// MCP ecosystem surface beyond the tool registry (#213). The gateway already
-// serves the "tools" primitive (tools/list + tools/call = tool auto-discovery);
-// this file adds the other two standard MCP primitives so the kernel is a
-// fuller MCP server, not just an adjudication tool endpoint:
-//
-//	resources/list + resources/read  — readable, URI-addressed content
-//	prompts/list    + prompts/get    — reusable server-provided prompt templates
-//
-// Both are advertised in the initialize capabilities (see initializeResult), so
-// a spec-compliant client knows to call them. The content is DERIVED from live
-// server state (the tool catalog, the negotiated protocol revisions, the running
-// version) — never hand-stamped — so a resource read can never drift from what
-// the server actually offers.
-
-// mcpResource is one server-provided resource. build is evaluated at read time
-// against live server state, so the bytes a client reads always reflect the
-// running server (its version, its current tool catalog), not a frozen snapshot.
 type mcpResource struct {
 	uri   string
 	name  string
@@ -50,11 +33,6 @@ type mcpResource struct {
 	build func(s *Server) string
 }
 
-// resources is the resource registry. Adding a resource is one literal here; the
-// list/read handlers and the advertised capability need no further edit. Today it
-// holds the kernel's machine-readable self-description — the one document a
-// discovering MCP client reads to learn the server name/version, which MCP
-// revisions it speaks, and the full tool catalog in one fetch.
 func (s *Server) resources() []mcpResource {
 	return []mcpResource{
 		jsonMCPResource(
@@ -228,8 +206,6 @@ func (s *Server) selfFeatureSummary() map[string]any {
 	}
 }
 
-// resourceDescriptors is the resources/list payload: {uri, name, description,
-// mimeType} per resource (no content — the client fetches that via resources/read).
 func (s *Server) resourceDescriptors() []map[string]any {
 	rs := s.resources()
 	out := make([]map[string]any, 0, len(rs))
@@ -244,8 +220,6 @@ func (s *Server) resourceDescriptors() []map[string]any {
 	return out
 }
 
-// resourceTemplateDescriptors is the resources/templates/list payload:
-// {uriTemplate, name, description, mimeType} per template resource (#10014).
 func (s *Server) resourceTemplateDescriptors() []map[string]any {
 	rs := s.resources()
 	out := make([]map[string]any, 0, len(rs))
@@ -262,10 +236,6 @@ func (s *Server) resourceTemplateDescriptors() []map[string]any {
 	return out
 }
 
-// readResource handles resources/read. params is {uri}; the response is the MCP
-// {contents:[{uri, mimeType, text}]} shape. An unknown URI is a parameter fault
-// (InvalidParams), the same convention this file's tools/call uses for an unknown
-// tool — not a JSON-RPC internal error.
 func (s *Server) readResource(params json.RawMessage) (any, *rpcError) {
 	var p struct {
 		URI string `json:"uri"`
@@ -315,9 +285,6 @@ func (s *Server) readResource(params json.RawMessage) (any, *rpcError) {
 	return nil, &rpcError{Code: rpcInvalidParams, Message: "unknown resource: " + p.URI}
 }
 
-// toolCatalogSummary projects the tools/list descriptors down to {name,
-// description} — the same source of truth the tool registry serves, so the
-// capabilities resource can never list a tool the server does not actually offer.
 func (s *Server) toolCatalogSummary() []map[string]string {
 	tds := s.exposedToolDescriptors()
 	out := make([]map[string]string, 0, len(tds))
@@ -329,10 +296,6 @@ func (s *Server) toolCatalogSummary() []map[string]string {
 	return out
 }
 
-// promptDescriptors is the prompts/list payload. fak_guarded_call is the canonical
-// adjudication workflow as a reusable template: a client (or a user via a slash
-// command) can instantiate it to make the assistant route a risky call through
-// fak_adjudicate before executing.
 func promptDescriptors() []map[string]any {
 	return []map[string]any{
 		{
@@ -346,10 +309,6 @@ func promptDescriptors() []map[string]any {
 	}
 }
 
-// getPrompt handles prompts/get. params is {name, arguments}; the response is the
-// MCP {description, messages:[{role, content:{type,text}}]} shape. The template is
-// expanded against the live tool vocabulary so the guidance names the real verdict
-// kinds the kernel returns.
 func (s *Server) getPrompt(params json.RawMessage) (any, *rpcError) {
 	var p struct {
 		Name      string            `json:"name"`
@@ -496,8 +455,6 @@ func (s *Server) unsubscribeResource(peerID, uri string) {
 	}
 }
 
-// RegisterMCPNotificationSink registers a sink callback for the given peer ID.
-// Returns an unregister function.
 func (s *Server) RegisterMCPNotificationSink(peerID string, sink func(method string, params any)) func() {
 	st := s.getMCPHardwareState()
 	st.subMu.Lock()
@@ -561,9 +518,6 @@ func (s *Server) SetHardwareInventory(report hil.InventoryReport) {
 	st.invMu.Unlock()
 }
 
-// UpdateHardwareInventory updates the cached hardware inventory report.
-// If a hardware status transition is detected compared to the previous cached report,
-// it emits notifications/resources/updated to subscribed clients. Returns true if transition occurred.
 func (s *Server) UpdateHardwareInventory(report hil.InventoryReport) bool {
 	scrubbed := scrubInventoryReport(report)
 	st := s.getMCPHardwareState()
@@ -588,8 +542,6 @@ func (s *Server) UpdateHardwareInventory(report hil.InventoryReport) bool {
 	return transition
 }
 
-// ProbeAndRefreshHardwareInventory probes live hardware and updates the inventory cache,
-// emitting notifications if a status transition is detected.
 func (s *Server) ProbeAndRefreshHardwareInventory(ctx context.Context, lanHost string) (hil.InventoryReport, bool) {
 	rep := hil.ProbeInventory(ctx, lanHost)
 	transitioned := s.UpdateHardwareInventory(rep)

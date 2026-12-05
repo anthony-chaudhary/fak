@@ -14,9 +14,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// threeCallPlanner proposes one allow, one deny, one transform — the same shape the
-// chat-completions proxy test uses, so the Anthropic wire is asserted to run the
-// IDENTICAL kernel filter.
 func threeCallPlanner() stubPlanner {
 	return stubPlanner{comp: &agent.Completion{
 		Message: agent.Message{Role: agent.RoleAssistant, ToolCalls: []agent.ToolCall{
@@ -50,7 +47,6 @@ func TestAnthropicMessagesFiltersAndRepairs(t *testing.T) {
 	if resp.StopReason != "tool_use" {
 		t.Errorf("stop_reason = %q, want tool_use", resp.StopReason)
 	}
-	// allow_a verbatim + transform_c repaired; deny_b must be gone.
 	var ids []string
 	var repaired string
 	for _, b := range resp.Content {
@@ -78,10 +74,6 @@ func TestAnthropicMessagesFiltersAndRepairs(t *testing.T) {
 		t.Errorf("usage not forwarded: %+v", resp.Usage)
 	}
 
-	// The kernel dropped deny_b and repaired transform_c. On the Anthropic wire —
-	// the one Claude Code reads — that must be LEGIBLE, not silent: a leading
-	// in-band text note names the refusal + repair so the agent adapts instead of
-	// re-proposing the dropped call or proceeding unaware its args were rewritten.
 	if len(resp.Content) == 0 || resp.Content[0].Type != "text" {
 		t.Fatalf("first block must be the [fak] decision note, got %+v", resp.Content)
 	}
@@ -92,8 +84,6 @@ func TestAnthropicMessagesFiltersAndRepairs(t *testing.T) {
 	if !strings.Contains(note, "transform_c") {
 		t.Errorf("in-band note must name the repaired call transform_c, got %q", note)
 	}
-	// The structured verdicts also ride back as the `fak` extension, the Anthropic
-	// twin of the OpenAI wire's resp.Fak — one ToolAdjudication per proposed call.
 	if resp.Fak == nil || len(resp.Fak.Adjudications) != 3 {
 		t.Fatalf("fak extension must carry all 3 adjudications, got %+v", resp.Fak)
 	}
@@ -130,24 +120,14 @@ func TestAnthropicMessagesAllDeniedNote(t *testing.T) {
 	}
 }
 
-// parrotNote renders the assistant turn Claude Code replays when the model has ECHOED
-// fak's refusal note back as its own text — the empirically-observed loop: a small
-// local model, told a tool was refused, stops proposing tools and parrots the
-// `[fak] refused …` line every turn until the harness turn-cap, "succeeding" with an
-// empty result. The parrot guard reads exactly this trailing run of [fak] echoes.
 func parrotNote() string {
 	return `{"role":"assistant","content":[{"type":"text","text":"[fak] refused 1 tool call(s): Write (DEFAULT_DENY/TERMINAL). Do not re-propose a refused call unchanged; choose an allowed alternative."}]}`
 }
 
-// verbatimRefusal renders the assistant turn for the SECOND observed loop: after the
-// echo loop is broken, a small model often settles into repeating the SAME graceful
-// refusal prose verbatim every turn. A trailing run of these is also degenerate.
 func verbatimRefusal() string {
 	return `{"role":"assistant","content":[{"type":"text","text":"I'm sorry, but I can't complete this request due to a security policy that prevents the use of certain tools."}]}`
 }
 
-// A single trailing degenerate turn is BELOW loopBreakThreshold: not yet a loop, so the
-// guard must NOT short-circuit — the planner still runs and the real turn proceeds.
 func TestAnthropicMessagesRepetitionBelowThresholdNoSteer(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = stubPlanner{comp: &agent.Completion{
@@ -174,11 +154,8 @@ func TestAnthropicMessagesRepetitionBelowThresholdNoSteer(t *testing.T) {
 	}
 }
 
-// Once a trailing `[fak]`-echo streak reaches loopBreakThreshold, the guard short-circuits
-// BEFORE the planner with a terminal steer turn (plain text, never [fak]-prefixed).
 func TestAnthropicMessagesParrotLoopSteers(t *testing.T) {
 	srv := newTestServer(t)
-	// A planner that, if reached, would itself parrot — proving the guard fired PRE-planner.
 	srv.planner = stubPlanner{comp: &agent.Completion{
 		Message:      agent.Message{Role: agent.RoleAssistant, Content: "[fak] refused 1 tool call(s): Write (DEFAULT_DENY/TERMINAL)."},
 		FinishReason: "stop",
@@ -208,8 +185,6 @@ func TestAnthropicMessagesParrotLoopSteers(t *testing.T) {
 	}
 }
 
-// The SECOND loop class: the model repeating its OWN identical prose (not a [fak] echo)
-// verbatim each turn. Four identical trailing refusals → at threshold → steer.
 func TestAnthropicMessagesVerbatimRepeatSteers(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = stubPlanner{comp: &agent.Completion{
@@ -234,11 +209,6 @@ func TestAnthropicMessagesVerbatimRepeatSteers(t *testing.T) {
 	}
 }
 
-// A degenerate tail must NOT steer when the pending input carries fresh user prose the
-// model has never answered. The observed victim is Claude Code's prompt-based Stop hook:
-// its evaluator replays the stuck session PLUS a novel trailing judge prompt and must
-// answer with structured JSON — steering it substituted prose for the verdict and every
-// stop errored with "JSON validation failed". Fresh input is not a dead loop.
 func TestAnthropicMessagesFreshUserInputVetoesSteer(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = stubPlanner{comp: &agent.Completion{
@@ -269,9 +239,6 @@ func TestAnthropicMessagesFreshUserInputVetoesSteer(t *testing.T) {
 	}
 }
 
-// A trailing user turn that is kernel-originated (`[fak]`) or a verbatim repeat of an
-// already-answered nudge is NOT fresh input — the mechanical continuation the steer
-// exists for must still trip it.
 func TestAnthropicMessagesKernelNoteTailStillSteers(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = stubPlanner{comp: &agent.Completion{
@@ -293,10 +260,6 @@ func TestAnthropicMessagesKernelNoteTailStillSteers(t *testing.T) {
 	}
 }
 
-// A clean all-allow turn must NOT inject an in-band [fak] note (that channel is
-// reserved for drops/repairs the agent must react to), while the structured `fak`
-// extension still records the allow for fak-aware tooling — the same asymmetry the
-// OpenAI wire has. This is what keeps the legibility signal HIGH-SIGNAL.
 func TestAnthropicMessagesCleanAllowNoNote(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = stubPlanner{comp: &agent.Completion{
@@ -385,7 +348,6 @@ func TestAnthropicMessagesSSE(t *testing.T) {
 	}
 	raw, _ := io.ReadAll(r.Body)
 	body := string(raw)
-	// The full, ordered event sequence must be present.
 	for _, want := range []string{
 		"event: message_start",
 		"event: content_block_start",
@@ -403,7 +365,6 @@ func TestAnthropicMessagesSSE(t *testing.T) {
 			t.Errorf("SSE stream missing %q\n---\n%s", want, body)
 		}
 	}
-	// Ordering: message_start precedes message_stop.
 	if strings.Index(body, "message_start") > strings.Index(body, "message_stop") {
 		t.Error("message_start must precede message_stop")
 	}
@@ -616,20 +577,12 @@ func TestAnthropicCountTokens(t *testing.T) {
 	}
 }
 
-// TestAnthropicMessagesOversizedBodyIs413 pins the resume-body cap behavior: a
-// /v1/messages body past the transcript cap returns a clean 413, NOT a silently
-// truncated body forwarded upstream (which surfaced as an opaque upstream 400 when
-// a long-context session re-sent its whole transcript every turn). A body just
-// under the cap is accepted, so a legitimate large resume is never refused.
 func TestAnthropicMessagesOversizedBodyIs413(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = threeCallPlanner()
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// Build a body just over maxTranscriptBody by padding the user content. The
-	// JSON envelope adds a few hundred bytes, so a content blob of maxTranscriptBody
-	// guarantees the whole body exceeds the cap.
 	over := strings.Repeat("x", maxTranscriptBody+1)
 	body := `{"model":"claude-opus-4-8","messages":[{"role":"user","content":"` + over + `"}]}`
 	r, err := http.Post(ts.URL+"/v1/messages", "application/json", strings.NewReader(body))
@@ -641,8 +594,6 @@ func TestAnthropicMessagesOversizedBodyIs413(t *testing.T) {
 		t.Fatalf("oversized body status = %d, want 413", r.StatusCode)
 	}
 
-	// A body comfortably under the cap is still served (200), proving the raised cap
-	// did not regress the normal path.
 	small := `{"model":"claude-opus-4-8","messages":[{"role":"user","content":"go"}],
 		"tools":[{"name":"allow_a","input_schema":{"type":"object"}}]}`
 	var resp anthropicMessageResponse

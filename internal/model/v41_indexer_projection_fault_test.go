@@ -146,8 +146,6 @@ func TestV41IndexerProjectionUnknownAndClosedPanicIdentity(t *testing.T) {
 			if !reflect.DeepEqual(before, captureV41ForwardSnapshot(s.v41Forward)) {
 				t.Fatal("unknown indexer panic changed retained state")
 			}
-			// The selected boundary closes on any failure while preserving the
-			// panic identity; an already-closed latch keeps priority.
 			var latch *BackendForwardOperationError
 			if !s.BackendSessionClosed() || !errors.As(s.halFailure, &latch) || (closed && s.halFailure != cause) {
 				t.Fatal("unknown panic changed Session closure priority")
@@ -208,7 +206,6 @@ func TestV41IndexerProjectionQuantHotCacheAndRelease(t *testing.T) {
 					sumAbsTerms[row] += math.Abs(term)
 				}
 			}
-			// The two dot orders budget 2*in rounding steps plus scale/min operations for eight Q4 subgroups.
 			const unitRoundoff = 1.0 / (1 << 24)
 			gamma := float64(2*in+32) * unitRoundoff / (1 - float64(2*in+32)*unitRoundoff)
 			m := v41IndexerTestFixture(t)

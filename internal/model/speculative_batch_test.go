@@ -126,7 +126,6 @@ func TestSpeculativeBatchDeepContextDecomposition(t *testing.T) {
 		MaxContextLength:    262144, // 256K tokens
 	}
 
-	// Deep-context prompt execution (>200K tokens: 210,000 tokens)
 	promptTokens := 210000
 	draftTokens := 128
 	startPos := 0
@@ -143,7 +142,6 @@ func TestSpeculativeBatchDeepContextDecomposition(t *testing.T) {
 		t.Errorf("TotalDraftTokens = %d, want %d", plan.TotalDraftTokens, draftTokens)
 	}
 
-	// 210,000 tokens / 1024 = 205 full chunks + 1 chunk of 80 tokens = 206 chunks total.
 	wantChunks := 206
 	if len(plan.PromptChunks) != wantChunks {
 		t.Fatalf("len(plan.PromptChunks) = %d, want %d", len(plan.PromptChunks), wantChunks)
@@ -186,7 +184,6 @@ func TestSpeculativeBatchDeepContextDecomposition(t *testing.T) {
 		t.Fatalf("total chunked prompt tokens %d != %d", accumTokens, promptTokens)
 	}
 
-	// Verify speculative batches
 	if len(plan.SpeculativeBatches) != 1 {
 		t.Fatalf("expected 1 speculative batch, got %d", len(plan.SpeculativeBatches))
 	}
@@ -209,7 +206,6 @@ func TestSpeculativeBatchDeepContextDecomposition(t *testing.T) {
 		t.Errorf("ContextRemaining = %d, want %d", plan.ContextRemaining, wantRemaining)
 	}
 
-	// Verify context bound guard
 	_, err = cfg.PlanDeepContextExecution(262140, 10, 0)
 	if err == nil {
 		t.Fatalf("expected context overflow error for 262140 + 10 > 262144, got nil")
@@ -235,7 +231,6 @@ func TestSpeculativeBatchGraphCaptureKeyStability(t *testing.T) {
 		t.Fatalf("SpeculativeCaptureKey = %s, want %s", specKey.String(), expectedSpecKeyStr)
 	}
 
-	// Varying primary prompt chunk sizes must NOT alter the speculative capture key
 	varyingChunkSizes := []int{1024, 768, 512, 256, 128, 64, 32, 16, 1}
 	for _, size := range varyingChunkSizes {
 		primaryKey := planner.PrimaryCaptureKey(size)
@@ -244,14 +239,12 @@ func TestSpeculativeBatchGraphCaptureKeyStability(t *testing.T) {
 			t.Errorf("PrimaryCaptureKey(%d) = %s, want %s", size, primaryKey.String(), expectedPrimaryStr)
 		}
 
-		// Speculative capture key remains invariant
 		currentSpecKey := planner.SpeculativeCaptureKey()
 		if currentSpecKey.String() != expectedSpecKeyStr {
 			t.Errorf("for prompt chunk size %d, SpeculativeCaptureKey changed to %s", size, currentSpecKey.String())
 		}
 	}
 
-	// Test GraphRunner execution with varying dynamic draft lengths
 	runner := compute.NewSpeculativeGraphRunner(planner)
 
 	dynamicDraftLengths := []int{4, 8, 16, 32, 64, 128, 256, 512}
@@ -268,8 +261,6 @@ func TestSpeculativeBatchGraphCaptureKeyStability(t *testing.T) {
 	}
 
 	stats := runner.Stats()
-	// The very first run captures the graph (1 miss).
-	// All subsequent 7 runs are hits because the fixed speculative dimension is reused.
 	if stats.SpeculativeMisses != 1 {
 		t.Errorf("SpeculativeMisses = %d, want 1", stats.SpeculativeMisses)
 	}
@@ -280,7 +271,6 @@ func TestSpeculativeBatchGraphCaptureKeyStability(t *testing.T) {
 		t.Errorf("CapturesTotal = %d, want 1", stats.CapturesTotal)
 	}
 
-	// Now execute primary prompt chunks with varying sizes
 	for _, chunkSize := range []int{1024, 512, 1024} {
 		err := runner.ExecutePrimaryChunk(chunkSize, func(size int) error {
 			return nil
@@ -291,7 +281,6 @@ func TestSpeculativeBatchGraphCaptureKeyStability(t *testing.T) {
 	}
 
 	statsAfterPrimary := runner.Stats()
-	// Primary chunking must not invalidate speculative draft capture key or stats
 	if statsAfterPrimary.SpeculativeHits != len(dynamicDraftLengths)-1 {
 		t.Errorf("post-primary SpeculativeHits = %d, want %d",
 			statsAfterPrimary.SpeculativeHits, len(dynamicDraftLengths)-1)
@@ -300,7 +289,6 @@ func TestSpeculativeBatchGraphCaptureKeyStability(t *testing.T) {
 		t.Errorf("post-primary SpeculativeMisses = %d, want 1", statsAfterPrimary.SpeculativeMisses)
 	}
 
-	// And another speculative draft run should still be a hit!
 	err = runner.ExecuteSpeculativeDraft(42, func(effectiveBatch int) error {
 		return nil
 	})
@@ -330,7 +318,6 @@ func TestSpeculativeBatchShapeValidation(t *testing.T) {
 		t.Fatalf("limits.Validate() failed: %v", err)
 	}
 
-	// 1. Valid runtime shapes pass reachability validation
 	validShapes := []struct {
 		name  string
 		shape SpeculativeShape
@@ -417,7 +404,6 @@ func TestSpeculativeBatchShapeValidation(t *testing.T) {
 		})
 	}
 
-	// 2. Synthetic impossible shapes rejected with clear errors
 	invalidCases := []struct {
 		name    string
 		shape   SpeculativeShape
@@ -573,7 +559,6 @@ func TestSpeculativeProfileShapeDerivation(t *testing.T) {
 		t.Fatalf("GenerateProfileShapes() returned empty slice")
 	}
 
-	// Verify that every derived shape passes reachability validation
 	for i, s := range shapes {
 		if err := ValidateSchedulerReachable(s, limits); err != nil {
 			t.Errorf("derived profile shape %d (%+v) failed reachability: %v", i, s, err)
@@ -590,7 +575,6 @@ func TestSpeculativeProfileShapeDerivation(t *testing.T) {
 func TestSpeculativeBatchPlanReachabilityAndReceipts(t *testing.T) {
 	cfg := DefaultSpeculativeBatchConfig()
 
-	// 1. Planning with a valid reachable shape
 	validShape := SpeculativeShape{
 		NumSequences:    4,
 		TokensPerSeq:    []int{8, 8, 8, 8},
@@ -614,7 +598,6 @@ func TestSpeculativeBatchPlanReachabilityAndReceipts(t *testing.T) {
 		t.Errorf("plan.TotalDraftTokens = %d, want 32", plan.TotalDraftTokens)
 	}
 
-	// 2. Planning with an unreachable shape must fail
 	unreachableShape := SpeculativeShape{
 		NumSequences:    128, // > MaxActiveSeqs (64)
 		MaxTokensPerSeq: 8,
@@ -625,7 +608,6 @@ func TestSpeculativeBatchPlanReachabilityAndReceipts(t *testing.T) {
 		t.Fatalf("expected PlanSpeculativeBatch to reject unreachable shape, got nil")
 	}
 
-	// 3. Receipts properly record SchedulerReachable: true
 	var targetReceipt TargetVerificationReceipt
 	targetReceipt.StampSchedulerReachable(validShape)
 
@@ -651,7 +633,6 @@ func TestSpeculativeBatchPlanReachabilityAndReceipts(t *testing.T) {
 		t.Errorf("batchReceipt.SchedulerReachable = false, want true")
 	}
 
-	// 4. PlanDeepContextExecution stamps SchedulerReachable: true
 	deepPlan, err := cfg.PlanDeepContextExecution(2048, 128, 0)
 	if err != nil {
 		t.Fatalf("PlanDeepContextExecution failed: %v", err)

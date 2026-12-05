@@ -15,7 +15,6 @@ import (
 
 func TestResponsesRestoreToolAutoAdvertise(t *testing.T) {
 	t.Run("determine_priority_order", func(t *testing.T) {
-		// 1. mcp__fak_guard__fak_context_restore when explicitly present
 		name, present := determineResponsesRestoreTool([]responsesTool{
 			{Name: "exec_command"},
 			{Name: "mcp__fak_guard__fak_context_restore"},
@@ -24,7 +23,6 @@ func TestResponsesRestoreToolAutoAdvertise(t *testing.T) {
 			t.Fatalf("expected mcp__fak_guard__fak_context_restore, got %q (present=%v)", name, present)
 		}
 
-		// 2. mcp__fak__fak_context_restore when present
 		name, present = determineResponsesRestoreTool([]responsesTool{
 			{Name: "exec_command"},
 			{Name: "mcp__fak__fak_context_restore"},
@@ -33,7 +31,6 @@ func TestResponsesRestoreToolAutoAdvertise(t *testing.T) {
 			t.Fatalf("expected mcp__fak__fak_context_restore, got %q (present=%v)", name, present)
 		}
 
-		// 3. fak_context_restore when present
 		name, present = determineResponsesRestoreTool([]responsesTool{
 			{Name: "fak_context_restore"},
 		})
@@ -41,7 +38,6 @@ func TestResponsesRestoreToolAutoAdvertise(t *testing.T) {
 			t.Fatalf("expected fak_context_restore, got %q (present=%v)", name, present)
 		}
 
-		// 4. mcp__fak_guard__ prefix inference
 		name, present = determineResponsesRestoreTool([]responsesTool{
 			{Name: "mcp__fak_guard__fak_read"},
 		})
@@ -49,7 +45,6 @@ func TestResponsesRestoreToolAutoAdvertise(t *testing.T) {
 			t.Fatalf("expected inferred mcp__fak_guard__fak_context_restore, got %q (present=%v)", name, present)
 		}
 
-		// 5. Default fallback to mcp__fak__fak_context_restore
 		name, present = determineResponsesRestoreTool([]responsesTool{
 			{Name: "exec_command"},
 			{Name: "custom_tool"},
@@ -71,7 +66,6 @@ func TestResponsesRestoreToolAutoAdvertise(t *testing.T) {
 		ts := httptest.NewServer(srv.Handler())
 		defer ts.Close()
 
-		// Request without any restore tool declared
 		body := map[string]any{
 			"model": "test-model",
 			"input": "test prompt",
@@ -90,7 +84,6 @@ func TestResponsesRestoreToolAutoAdvertise(t *testing.T) {
 			t.Fatalf("expected 200, got %d", status)
 		}
 
-		// Verify the restore tool was auto-advertised to the planner
 		var found bool
 		for _, tool := range planner.tools {
 			if tool.Function.Name == "mcp__fak__fak_context_restore" {
@@ -115,14 +108,12 @@ func TestResponsesRestoreToolInBandInterception(t *testing.T) {
 	srv := newTestServer(t)
 	const trace = "t-restore-in-band"
 
-	// Stash a known context payload
 	originalBytes := []byte("CRITICAL_RECOVERY_PAYLOAD_FOR_IN_BAND_TEST")
 	sum := sha256.Sum256(originalBytes)
 	digest := hex.EncodeToString(sum[:])
 	srv.stashRestore(trace, digest, "recovery test", originalBytes)
 	srv.stashRestore(trace, "sha256:"+digest, "recovery test", originalBytes)
 
-	// Planner returns a tool call to mcp__fak__fak_context_restore
 	planner := &scriptedMultiTurnPlanner{
 		turns: []*agent.Completion{
 			toolCallTurn("call_restore_1", "mcp__fak__fak_context_restore", `{"id":"sha256:`+digest+`"}`),
@@ -166,7 +157,6 @@ func TestResponsesRestoreToolInBandInterception(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify the tool call was intercepted in-band and served inline
 	for _, item := range resp.Output {
 		if item.Type == "function_call" && item.Name == "mcp__fak__fak_context_restore" {
 			t.Fatalf("tool call was leaked to client instead of intercepted in-band: %+v", item)

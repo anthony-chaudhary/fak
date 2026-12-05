@@ -26,12 +26,8 @@ var (
 	// ErrMetalMTPInvalidDraftDepth is returned when draft depth is outside supported bounds [1, 4].
 	ErrMetalMTPInvalidDraftDepth = errors.New("model: Metal MTP draft depth must be between 1 and 4")
 
-	// ErrMetalMTPDraftProfilerUnavailable reports that no coordinator-owned
-	// Qwen3.8 MTP draft session exists. Injected drafters never expose a profiler.
 	ErrMetalMTPDraftProfilerUnavailable = errors.New("model: coordinator-owned Metal MTP draft profiler is unavailable")
 
-	// ErrMetalMTPDraftProfilerTargetAlias prevents target and draft execution
-	// from being aggregated into one PhaseProfiler receipt.
 	ErrMetalMTPDraftProfilerTargetAlias = errors.New("model: Metal MTP draft profiler must be distinct from target profiler")
 )
 
@@ -43,15 +39,11 @@ type MetalMTPConfig struct {
 	// DraftDepth is the speculative draft depth K (1..4, default 4).
 	DraftDepth int `json:"draft_depth"`
 
-	// MinAcceptanceRate is the threshold (default 0.50) below which the coordinator smoothly
-	// falls back to serial autoregressive decode without dropping or corrupting the session.
 	MinAcceptanceRate float64 `json:"min_acceptance_rate"`
 
 	// WindowSize is the rolling evaluation window size in tokens (default 32).
 	WindowSize int `json:"window_size"`
 
-	// EnforceGreedyTripwire enforces temperature=0.0 and repeat_penalty=1.0 during speculative
-	// verification passes to protect draft token acceptance from sampling distortion.
 	EnforceGreedyTripwire bool `json:"enforce_greedy_tripwire"`
 
 	// FallbackToSerial enables fail-closed fallback to unassisted serial decode.
@@ -63,9 +55,6 @@ type MetalMTPConfig struct {
 	// AdaptiveConfig specifies custom configuration for the adaptive depth governor.
 	AdaptiveConfig *Qwen38AdaptiveConfig `json:"adaptive_config,omitempty"`
 
-	// costRule attaches an optional modeled-cost rule to the adaptive
-	// depth governor so per-row keep/more and round EMA accounting price from
-	// measured verify costs instead of wall clock.
 	costRule *DraftDepthRule
 }
 
@@ -103,16 +92,11 @@ type MetalMTPAcceptanceStats struct {
 	DowngradeReason  Qwen38MTPDowngradeReason    `json:"downgrade_reason,omitempty"`
 }
 
-// MetalMTPTargetVerificationReceipt couples the generic target-verification
-// accounting with the exact admitted Metal panel and its state transaction.
 type MetalMTPTargetVerificationReceipt struct {
 	TargetVerificationReceipt
 	Panel *Qwen35MetalMTPVerifyPanelReceipt `json:"panel,omitempty"`
 }
 
-// MetalMTPDraftPhaseProfilerReceipt is an immutable readback from the profiler
-// attached to the coordinator-owned Qwen3.8 MTP draft Session. The two embedded
-// receipts remain independently schema-validated by their owning packages.
 type MetalMTPDraftPhaseProfilerReceipt struct {
 	MetalFallback  MetalFallbackReceipt       `json:"metal_fallback"`
 	MetalExecution metalgemm.ExecutionReceipt `json:"metal_execution"`
@@ -164,20 +148,14 @@ func (s *MTPDraftTracker) RollbackDraft() (freedPages int, err error) {
 	return freed, err
 }
 
-// MetalMTPCoordinator coordinates resident MTP candidate proposal generation,
-// wide-M Metal verification dispatch, atomic Context-MMU page commit/rollback,
-// and greedy temperature-zero tripwires into an autonomous speculative decode loop.
 type MetalMTPCoordinator struct {
 	mu           sync.Mutex
 	generationMu sync.Mutex
 
-	target   *Session
-	cfg      MetalMTPConfig
-	drafter  ProposalGenerator
-	draftSes *Qwen35MTPDraftSession
-	// draftProfiler is a coordinator configuration, not the target profiler. It
-	// survives replacement of an owned draft session and is rebound to the new
-	// Qwen35MTPForward.draft Session before that session executes.
+	target        *Session
+	cfg           MetalMTPConfig
+	drafter       ProposalGenerator
+	draftSes      *Qwen35MTPDraftSession
 	draftProfiler *PhaseProfiler
 
 	// Adaptive depth governance
@@ -202,9 +180,6 @@ type MetalMTPCoordinator struct {
 	totalAccepted  int
 	totalRollbacks int
 
-	// Most recent target verification transaction. This diagnostic receipt keeps
-	// one-operation panel execution distinguishable from an honest K-step target
-	// decode downgrade.
 	lastTargetVerification MetalMTPTargetVerificationReceipt
 	hasTargetVerification  bool
 
@@ -325,8 +300,6 @@ func (c *MetalMTPCoordinator) rebindDraftPhaseProfilerLocked() {
 		return
 	}
 	ds := c.draftSes
-	// Reset the owned session to its native default before deciding whether the
-	// stored profiler remains admissible for the current target.
 	ds.step = qwen35MTPForwardFeedback
 	if ds.forward != nil && ds.forward.draft != nil {
 		ds.forward.draft.PhaseProfiler = nil
@@ -336,9 +309,6 @@ func (c *MetalMTPCoordinator) rebindDraftPhaseProfilerLocked() {
 		return
 	}
 	ds.forward.draft.PhaseProfiler = profiler
-	// A draft session can recreate its Qwen35MTPForward when the committed
-	// prefix diverges. Reattach immediately before every native feedback step so
-	// that the replacement draft Session keeps the coordinator's profiler.
 	ds.step = func(forward *Qwen35MTPForward, pos int, priorHidden, embedding []float32) ([]float32, []float32, error) {
 		if forward != nil && forward.draft != nil {
 			forward.draft.PhaseProfiler = profiler
@@ -360,9 +330,6 @@ func (c *MetalMTPCoordinator) boundDraftPhaseProfilerLocked() (*PhaseProfiler, e
 	return c.draftProfiler, nil
 }
 
-// SetDraftPhaseProfiler installs a profiler only on the coordinator-owned MTP
-// draft Session. It rejects injected drafters, nil profilers, and the target's
-// profiler, and reapplies the profiler whenever the owned drafter is rebound.
 func (c *MetalMTPCoordinator) SetDraftPhaseProfiler(profiler *PhaseProfiler) error {
 	if c == nil {
 		return ErrMetalMTPDraftProfilerUnavailable
@@ -390,9 +357,6 @@ func (c *MetalMTPCoordinator) SetDraftPhaseProfiler(profiler *PhaseProfiler) err
 	return err
 }
 
-// DraftPhaseProfilerReceipt safely snapshots the actual profiler currently
-// attached to the internally owned draft Session. It waits for active
-// generation before reading the profiler's otherwise single-owner state.
 func (c *MetalMTPCoordinator) DraftPhaseProfilerReceipt() (MetalMTPDraftPhaseProfilerReceipt, error) {
 	if c == nil {
 		return MetalMTPDraftPhaseProfilerReceipt{}, ErrMetalMTPDraftProfilerUnavailable
@@ -434,8 +398,6 @@ func (c *MetalMTPCoordinator) SetDrafter(p ProposalGenerator) {
 	c.drafter = p
 }
 
-// setDraftDepthCostRule attaches (or detaches) a modeled draft-depth cost rule
-// on the coordinator's adaptive governor. No-op when adaptive depth is disabled.
 func (c *MetalMTPCoordinator) setDraftDepthCostRule(rule *DraftDepthRule) {
 	if c == nil {
 		return
@@ -448,8 +410,6 @@ func (c *MetalMTPCoordinator) setDraftDepthCostRule(rule *DraftDepthRule) {
 	c.governor.SetCostRule(rule)
 }
 
-// draftDepthCostRule returns the modeled draft-depth cost rule attached to the
-// coordinator's adaptive governor, or nil when unset or adaptive mode is off.
 func (c *MetalMTPCoordinator) draftDepthCostRule() *DraftDepthRule {
 	if c == nil {
 		return nil
@@ -491,10 +451,6 @@ func (c *MetalMTPCoordinator) SetTargetSession(s *Session) {
 	if c.closed {
 		return
 	}
-	// draftSes is present only for the coordinator-created drafter. It is bound
-	// to target hidden history and therefore must never survive a request target
-	// switch. An injected drafter has no draftSes owner and is intentionally
-	// preserved across switches.
 	if c.draftSes != nil {
 		c.draftSes.Close()
 		c.draftSes = nil

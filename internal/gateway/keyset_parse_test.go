@@ -1,26 +1,16 @@
 package gateway
 
-// keyset_parse_test.go — the operator-facing keyset spec contract (#5332).
-//
-// ParseKeyPrincipals is what turns the `fak serve --key-principal PRINCIPAL=ENV_VAR`
-// flag into Config.KeyPrincipals, so these cases pin the boundary an operator actually
-// touches: which specs boot, which REFUSE to boot, and that a spec set which does boot
-// really authenticates and attributes each tenant through withAuth.
-
 import (
 	"net/http"
 	"strings"
 	"testing"
 )
 
-// envOf builds a lookupEnv over a fixed map — the deterministic stand-in for os.Getenv.
 func envOf(m map[string]string) func(string) string {
 	return func(name string) string { return m[name] }
 }
 
 func TestParseKeyPrincipalsEmptyLeavesSingleKeyPathUnchanged(t *testing.T) {
-	// The no-keyset answer must be a nil map (not an empty one): newKeyset returns a nil
-	// *keyset for it, which is what keeps the RequireKey-only gate byte-for-byte.
 	for name, specs := range map[string][]string{
 		"nil":   nil,
 		"empty": {},
@@ -52,8 +42,6 @@ func TestParseKeyPrincipalsResolvesKeysFromEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseKeyPrincipals: %v", err)
 	}
-	// The map is keyed by the SECRET and valued by the principal — never the reverse, and
-	// never the env var name (that would authenticate the literal string "ACME_KEY").
 	want := map[string]string{
 		"acme-secret":   "acme",
 		"beta-secret":   "beta",
@@ -70,8 +58,6 @@ func TestParseKeyPrincipalsResolvesKeysFromEnv(t *testing.T) {
 }
 
 func TestParseKeyPrincipalsAllowsRotationOfOnePrincipal(t *testing.T) {
-	// Two live keys for ONE tenant is key rotation, not a collision: during the overlap
-	// both the retiring and the incoming key must authenticate as the same org.
 	env := envOf(map[string]string{"ACME_OLD": "old-secret", "ACME_NEW": "new-secret"})
 	got, err := ParseKeyPrincipals([]string{"acme=ACME_OLD", "acme=ACME_NEW"}, env)
 	if err != nil {
@@ -89,9 +75,6 @@ func TestParseKeyPrincipalsAllowsRotationOfOnePrincipal(t *testing.T) {
 }
 
 func TestParseKeyPrincipalsFailsClosed(t *testing.T) {
-	// Every one of these must REFUSE to produce a keyset. A silently-dropped binding is
-	// the failure this guards: the operator believes the tenant's key is armed, the
-	// gateway 401s it, and nothing says why.
 	env := envOf(map[string]string{
 		"ACME_KEY":  "acme-secret",
 		"DUP_KEY":   "acme-secret", // byte-identical to ACME_KEY
@@ -130,9 +113,6 @@ func TestParseKeyPrincipalsFailsClosed(t *testing.T) {
 }
 
 func TestParseKeyPrincipalsFeedsWithAuthAttribution(t *testing.T) {
-	// End to end over the seam an operator crosses: flag-shaped specs -> resolved map ->
-	// gateway.Config -> withAuth authenticates each tenant AND stamps its principal, while
-	// an unknown key still 401s. This is what makes `fak serve` "accept a keyset".
 	env := envOf(map[string]string{"ACME_KEY": "acme-secret", "BETA_KEY": "beta-secret"})
 	keyPrincipals, err := ParseKeyPrincipals([]string{"acme=ACME_KEY", "beta=BETA_KEY"}, env)
 	if err != nil {

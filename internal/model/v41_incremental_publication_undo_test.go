@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// The estimates below are unmeasured. These authored witnesses establish the
-// rollback staging contract, not measured allocation counts or decode speed.
 // fak-test:runtime fast est=20ms lane=default
 func TestV41StepRegistryJournalBoundAndOwnership(t *testing.T) {
 	for _, history := range []int{1, 128} {
@@ -66,8 +64,6 @@ func TestV41StepRegistryJournalBoundAndOwnership(t *testing.T) {
 		if &state.kvPublications[first][0] != &kvFirst[0] || &state.indexPublications[first][0] != &indexFirst[0] || &state.topk[0][0] != &oldTopK[0][0] || &state.candidates[0] != &oldCandidates[0] {
 			t.Fatal("rollback replaced retained payload ownership")
 		}
-		// Public reads and external snapshots must remain deep copies even though
-		// the internal transactional journal now retains immutable references.
 		kv, _ := state.KVSourceRows(0)
 		keys, _ := state.IndexKeys(0)
 		selections, _, _ := state.TopK()
@@ -115,8 +111,6 @@ func TestV41StepRegistryJournalPresenceSemantics(t *testing.T) {
 			}
 		}
 	}
-	// No publication is legal on nil maps, but staging/restoring untouched lazy
-	// state must preserve nil rather than eagerly allocating maps or selections.
 	state := &V41AttentionState{}
 	undo := stageV41StepRegistry(state, 2)
 	undo.restore()
@@ -154,8 +148,6 @@ func TestV41StepRegistryLiveFailureRestoration(t *testing.T) {
 			oldKV, oldIndex := kvAlias[key], indexAlias[key]
 			sentinel := errors.New("selected journal rollback fault")
 			sawPublication := false
-			// Source expert execution follows compression publication and top-k
-			// publication, so this observes real live mutation before the later fault.
 			st.expertGateUp = func(layer int, _ string, _ []float32) ([]float32, v41ExpertGateUpOutcome, error) {
 				if layer == 0 {
 					expected := oldKVEnd

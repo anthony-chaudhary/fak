@@ -38,7 +38,6 @@ func TestMetalMTPCoordinatorDraftDepthCostRuleE2E(t *testing.T) {
 		t.Fatal("ModeledKeep(2, 0.10) = true, want false at low confidence")
 	}
 
-	// Drive an observation through the governor and verify the modeled-cost EMA updates.
 	obs := Qwen38AdaptiveStepObservation{
 		ProposedTokens: 4,
 		AcceptedTokens: 3,
@@ -52,7 +51,6 @@ func TestMetalMTPCoordinatorDraftDepthCostRuleE2E(t *testing.T) {
 		t.Fatalf("rule rate/tokens/ms = (%v, %v, %v), want > 0 after ObserveStep", rule.Rate(), rule.Tokens(), rule.MS())
 	}
 
-	// Detach via setDraftDepthCostRule(nil) and verify fail-closed ModeledKeep.
 	coord.setDraftDepthCostRule(nil)
 	if coord.draftDepthCostRule() != nil {
 		t.Fatal("draftDepthCostRule() != nil after setDraftDepthCostRule(nil)")

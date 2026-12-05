@@ -9,21 +9,6 @@ import (
 	"strings"
 )
 
-// bindUnkeyedWireConversation uses the already-bounded body retained by the
-// Anthropic or Gemini handler, before routing, normalization or admission. Their
-// canonical transcripts can discard image bytes or flatten parts, so identity
-// retains the original wire system, tools and prefix through the first wire-user
-// turn. No raw payload is rewritten or retained in the session table.
-//
-// Object key order and whitespace do not affect the tuple. UseNumber preserves
-// exact numeric values without float64 collisions or unbounded big-number work;
-// different numeric spellings may conservatively start new accounting. Streaming,
-// sampling, token limits, stop settings and other top-level generation options
-// are excluded. Wire namespaces are distinct and the OpenAI key is unchanged.
-//
-// As with OpenAI, model/tools/system/root changes or LRU eviction reset budgets.
-// Identical anonymous tuples share accounting; this is not agent identity or an
-// abuse-resistant quota. Missing recognized user turns retain connection fallback.
 func (s *Server) bindUnkeyedWireConversation(w http.ResponseWriter, r *http.Request, wire, model string, raw []byte) {
 	if s == nil || r == nil || s.DefaultTraceID() != UnkeyedPerConnectionTraceID ||
 		r.Context().Value(unkeyedTraceGeneratedKey{}) != true {

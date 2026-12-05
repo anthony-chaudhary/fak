@@ -1,20 +1,3 @@
-// shared_attention_geometry.go — shared-attention geometry contract: GQA/RoPE shape
-// validation, byte-mask attention-view checks, and KV-cache append slot/buffer rules.
-//
-//   - Shape: query heads must divide KV heads (GQA), the head dimension is bounded at
-//     256 and 32-aligned, the rotary range fits the head and is even, and the key
-//     capacity is positive, u32-bounded, and free of element-count overflow.
-//   - View: the byte mask[row*stride+key] ALONE decides which keys each row sees — no
-//     causal structure is inferred from positions; rows/keys are bounded, the stride
-//     covers the keys, the scale is finite, and the output store is disjoint from every
-//     input store.
-//   - Append: cache writes go to unique physical slots (no repeat, none past capacity)
-//     on pairwise-disjoint K/V/cache stores.
-//
-// ForwardTP consults the shape half before native dispatch when
-// TPConfig.SharedAttentionGeometry is set; the view and append validators pin the same
-// contract for native kernel dispatch and cache-append consumers that build explicit
-// views.
 package model
 
 import (
@@ -32,8 +15,6 @@ const (
 	sharedAttentionF32Bytes      = 4   // one float32 element
 )
 
-// Sentinel errors for the shared-attention geometry contract. Callers match these with
-// errors.Is; the wrapped detail names the offending value.
 var (
 	// ErrSharedAttentionShape: the GQA/RoPE shape violates the shared-attention contract.
 	ErrSharedAttentionShape = errors.New("model: shared-attention shape refused")
@@ -62,9 +43,6 @@ type SharedAttentionShape struct {
 	Capacity   int // maximum cached keys; > 0 and u32-bounded
 }
 
-// Validate enforces the shared-attention shape contract. A zero RotaryDim is legal
-// (no rotation); every other failure is ErrSharedAttentionShape with the offending
-// value named.
 func (s SharedAttentionShape) Validate() error {
 	switch {
 	case s.QueryHeads <= 0 || s.KVHeads <= 0 || s.QueryHeads%s.KVHeads != 0:
@@ -78,20 +56,12 @@ func (s SharedAttentionShape) Validate() error {
 	case s.Capacity <= 0 || s.Capacity > math.MaxUint32:
 		return fmt.Errorf("%w: capacity=%d must be in (0,%d]", ErrSharedAttentionShape, s.Capacity, math.MaxUint32)
 	}
-	// Element-count overflow guard: capacity * kv_heads * head_dim must stay addressable
-	// in f32 bytes. Each factor is individually bounded above, so this only bites on a
-	// future widened bound — kept because the upstream contract carries the same mul.
 	if uint64(s.Capacity)*uint64(s.KVHeads)*uint64(s.HeadDim) > uint64(math.MaxInt64)/sharedAttentionF32Bytes {
 		return fmt.Errorf("%w: capacity*kv_heads*head_dim element count overflows", ErrSharedAttentionShape)
 	}
 	return nil
 }
 
-// SharedAttentionBuffer names one contiguous backing store plus a byte window into it.
-// ID identifies the store (device buffer or host slab); two views alias exactly when
-// they share an ID — conservative, matching the upstream rule that read/write
-// operations use separate resources even at disjoint offsets. An empty ID is treated
-// as unidentified and therefore aliases every other empty-ID buffer (fail-closed).
 type SharedAttentionBuffer struct {
 	ID    string // backing-store handle
 	Bytes int    // total window bytes available at Off
@@ -121,9 +91,6 @@ func aliased(a, b SharedAttentionBuffer) error {
 	return nil
 }
 
-// SharedAttentionView is one shared-attention call over an explicit key set: Rows of
-// queries attend to Keys keys under a byte mask whose ONLY visible-key authority is
-// Mask[Row*MaskStride+Key]. No causal structure is inferred from positions.
 type SharedAttentionView struct {
 	Shape      SharedAttentionShape
 	Rows       int     // query rows, 1..maxSharedAttentionRows
@@ -137,8 +104,6 @@ type SharedAttentionView struct {
 	Mask       SharedAttentionBuffer // exactly Rows*MaskStride bytes
 }
 
-// Validate enforces the shared-attention view contract: bounds first, then buffer
-// sizes/alignment, then output-vs-input disjointness.
 func (v SharedAttentionView) Validate() error {
 	s := v.Shape
 	if err := s.Validate(); err != nil {
@@ -187,8 +152,6 @@ func finiteSharedAttentionScale(x float32) bool {
 	return !math.IsNaN(fx) && !math.IsInf(fx, 0)
 }
 
-// SharedAttentionAppend moves prepared K/V rows directly into unique physical cache
-// slots; the caller orders any subsequent attention.
 type SharedAttentionAppend struct {
 	Shape  SharedAttentionShape
 	Slots  []int // physical slots: 1..maxSharedAttentionRows entries, unique, each < Capacity
@@ -198,8 +161,6 @@ type SharedAttentionAppend struct {
 	CacheV SharedAttentionBuffer
 }
 
-// Validate enforces the append contract: batch bounds, in-capacity unique slots,
-// buffer sizes, and pairwise disjointness of the four stores.
 func (a SharedAttentionAppend) Validate() error {
 	s := a.Shape
 	if err := s.Validate(); err != nil {

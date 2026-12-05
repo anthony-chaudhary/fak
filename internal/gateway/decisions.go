@@ -12,19 +12,11 @@ import (
 )
 
 const (
-	// DecisionsPromptFormatVersion is the only prompt_format_version the wire
-	// serves; any other value is refused before the engine is consulted.
 	DecisionsPromptFormatVersion = 1
-	// maxDecisionsOptions bounds one request to the A-Z label alphabet: the i-th
-	// option (0-based) carries label 'A'+i, so the 27th option has no label.
-	maxDecisionsOptions = 26
+	maxDecisionsOptions          = 26
 )
 
-// Closed refusal sentinels. Callers branch on these with errors.Is, never on
-// message prose; each maps to exactly one HTTP status + error code below.
 var (
-	// ErrDecisionsMalformedBody: unparseable JSON, an empty option id, or an
-	// empty prompt — shape violations of the request contract.
 	ErrDecisionsMalformedBody = errors.New("gateway: decisions malformed body")
 	// ErrDecisionsPromptFormat: prompt_format_version is not 1.
 	ErrDecisionsPromptFormat = errors.New("gateway: decisions unsupported prompt_format_version")
@@ -37,17 +29,11 @@ var (
 	// ErrDecisionsTooManyOptions: more than 26 options (the A-Z label cap).
 	ErrDecisionsTooManyOptions = errors.New("gateway: decisions more than 26 options")
 	// ErrDecisionsHookUnwired: no engine scoring hook is installed (route inert).
-	ErrDecisionsHookUnwired = errors.New("gateway: decisions scoring hook not installed")
-	// ErrDecisionsOverflow: a non-finite logit, or a partition that cannot
-	// normalize — the softmax overflow class.
-	ErrDecisionsOverflow = errors.New("gateway: decisions logit overflow")
-	// ErrDecisionsScoringFailed: the installed hook errored or returned a logit
-	// count that does not match the option count.
+	ErrDecisionsHookUnwired   = errors.New("gateway: decisions scoring hook not installed")
+	ErrDecisionsOverflow      = errors.New("gateway: decisions logit overflow")
 	ErrDecisionsScoringFailed = errors.New("gateway: decisions engine scoring failed")
 )
 
-// DecisionsOption is one candidate choice. ID must be non-empty and unique
-// across the request; Text is optional free text handed to the engine hook.
 type DecisionsOption struct {
 	ID   string `json:"id"`
 	Text string `json:"text,omitempty"`
@@ -60,9 +46,7 @@ type DecisionsRequest struct {
 	// Temperature divides the logits before the softmax; finite and > 0.
 	Temperature float64 `json:"temperature"`
 	// Prompt is the decision context the engine scores the options against.
-	Prompt string `json:"prompt"`
-	// Model is optional and echoed back; a gateway serves one resident model,
-	// so it selects nothing.
+	Prompt  string            `json:"prompt"`
 	Model   string            `json:"model,omitempty"`
 	Options []DecisionsOption `json:"options"`
 }
@@ -76,10 +60,6 @@ type DecisionsResult struct {
 	Probability float64 `json:"probability"`
 }
 
-// DecisionsResponse is the 200 body. Object is always "decisions"; the result
-// probabilities sum to 1 within floating-point rounding, and LabelMass carries
-// the probability mass per label (each label owns exactly one option, so its
-// mass equals that option's probability).
 type DecisionsResponse struct {
 	Object              string             `json:"object"`
 	PromptFormatVersion int                `json:"prompt_format_version"`
@@ -89,9 +69,6 @@ type DecisionsResponse struct {
 	LabelMass           map[string]float64 `json:"label_mass"`
 }
 
-// DecisionsScoreInput is everything the engine hook needs to score one
-// validated request: the context, the option identities, and their optional
-// texts, all in request order.
 type DecisionsScoreInput struct {
 	Model       string
 	Prompt      string
@@ -99,9 +76,6 @@ type DecisionsScoreInput struct {
 	OptionTexts []string
 }
 
-// DecisionsScorerFunc is the engine scoring hook behind POST /v1/decisions: it
-// returns exactly one FINITE logit per option, in option order. It must be safe
-// for concurrent use (requests are served concurrently).
 type DecisionsScorerFunc func(ctx context.Context, in DecisionsScoreInput) ([]float64, error)
 
 var (
@@ -109,10 +83,6 @@ var (
 	decisionsScorerFn DecisionsScorerFunc
 )
 
-// InstallDecisionsScorer installs (or, with nil, clears) the process-wide
-// engine scoring hook. The host CLI wires it to the resident engine at serve
-// start; tests install deterministic fakes. Passing nil detaches the hook and
-// makes the route inert again.
 func InstallDecisionsScorer(fn DecisionsScorerFunc) {
 	decisionsScorerMu.Lock()
 	decisionsScorerFn = fn
@@ -138,10 +108,6 @@ func decisionsScorer() DecisionsScorerFunc {
 	return decisionsScorerFn
 }
 
-// validateDecisionsRequest checks the closed client contract and returns the
-// matching sentinel. Check order is fixed (and documented in the OpenAPI spec)
-// so a request violating several rules always gets the same refusal:
-// prompt_format_version, temperature, option count, then option ids.
 func validateDecisionsRequest(req *DecisionsRequest) error {
 	if req.PromptFormatVersion != DecisionsPromptFormatVersion {
 		return ErrDecisionsPromptFormat
@@ -172,8 +138,6 @@ func validateDecisionsRequest(req *DecisionsRequest) error {
 	return nil
 }
 
-// decisionsRefusalStatus maps a validation sentinel to its HTTP status and
-// typed error code — the closed client-facing refusal table.
 func decisionsRefusalStatus(err error) (status int, code string) {
 	switch {
 	case errors.Is(err, ErrDecisionsMalformedBody):
@@ -193,12 +157,6 @@ func decisionsRefusalStatus(err error) (status int, code string) {
 	}
 }
 
-// softmaxDecisionProbs maps raw engine logits to option probabilities at the
-// request temperature using the numerically stable form (subtract the maximum
-// logit before exponentiating, so no exp argument is ever positive). It refuses
-// the overflow class: a non-finite logit has no defined exp, and a partition
-// sum that is not finite and positive cannot normalize. On success the
-// probabilities are finite, in [0,1], and sum to 1 within rounding.
 func softmaxDecisionProbs(logits []float64, temperature float64) ([]float64, error) {
 	if len(logits) == 0 {
 		return nil, ErrDecisionsNoOptions
@@ -231,11 +189,6 @@ func softmaxDecisionProbs(logits []float64, temperature float64) ([]float64, err
 	return probs, nil
 }
 
-// handleDecisions serves POST /v1/decisions. Refusal precedence is fixed:
-// method (405), then inert-unwired (404 decisions_hook_unwired), then the
-// closed client-contract refusals (400, typed codes), then engine-side
-// failures (503 decisions_scoring_failed for a hook error or a mismatched
-// logit count; 400 decisions_logit_overflow for a non-finite logit).
 func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return

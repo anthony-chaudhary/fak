@@ -12,10 +12,6 @@ type responseFormatError struct {
 	code, message, path string
 }
 
-// validateResponseFormatCarrier checks the envelope, the TGI properties
-// precheck, and the schema resource caps. Schema keywords remain the
-// upstream's contract: their meaning differs across JSON Schema drafts.
-// Admitted schemas pass through without rewriting.
 func validateResponseFormatCarrier(raw json.RawMessage, maxBytes, maxDepth int) *responseFormatError {
 	reject := func(code, message, path string) *responseFormatError {
 		return &responseFormatError{code: code, message: message, path: path}
@@ -24,8 +20,6 @@ func validateResponseFormatCarrier(raw json.RawMessage, maxBytes, maxDepth int) 
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil
 	}
-	// The raw object is forwarded unchanged. Refuse ambiguous recognized keys so
-	// case-folding or duplicate-key choices cannot change which value is checked.
 	format, ok := responseFormatMembers(trimmed, "type", "json_schema")
 	if !ok {
 		return reject("invalid_response_format", "response_format must be a JSON object", "")
@@ -62,10 +56,6 @@ func validateResponseFormatCarrier(raw json.RawMessage, maxBytes, maxDepth int) 
 		return reject("json_schema_not_object", "schema must be a JSON object or boolean", "#")
 	}
 	if schema[0] == '{' {
-		// TGI front-door precheck: an object schema must declare properties so the
-		// upstream grammar compiler constrains at least one named member. Ambiguous
-		// spellings or duplicates of the key are refused like other carrier keys;
-		// the value shape stays provider-owned.
 		members, ok := responseFormatMembers(schema, "properties")
 		if !ok {
 			return reject("invalid_response_format", "response_format.json_schema.schema has invalid or ambiguous members", "#")
@@ -77,9 +67,6 @@ func validateResponseFormatCarrier(raw json.RawMessage, maxBytes, maxDepth int) 
 	return nil
 }
 
-// responseFormatMembers selects exact carrier keys and refuses their duplicates
-// or case aliases. Unknown fields remain upstream-owned; schema keyword objects
-// are decoded as raw values and are not constrained by this envelope check.
 func responseFormatMembers(raw []byte, keys ...string) (map[string]json.RawMessage, bool) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
@@ -123,13 +110,6 @@ func responseFormatMembers(raw []byte, keys ...string) (map[string]json.RawMessa
 	return members, true
 }
 
-// Structured-output resource caps and the object-schema properties precheck,
-// adapted from PR #13718's TGI-style grammar-input guard (huggingface/
-// text-generation-inference router/src/validation.rs:341-406 @b4adbf2,
-// Apache-2.0; validation half only, no grammar compilation). Only
-// response_format.json_schema.schema is bounded: its
-// whitespace-trimmed bytes and all object/array nesting, including data keywords.
-// Tool definitions and other fields keep their existing whole-request limit.
 const (
 	defaultJSONSchemaMaxBytes = 64 << 10
 	defaultJSONSchemaMaxDepth = 32
@@ -143,9 +123,6 @@ func jsonSchemaCap(raw string, def int) int {
 	return def
 }
 
-// jsonNestingDepth scans already-decoded JSON without interpreting schema keywords
-// or allocating a recursive tree. An empty object is depth 1, a boolean is depth 0,
-// and brackets inside strings do not count. Stop as soon as the cap is exceeded.
 func jsonNestingDepth(raw []byte, limit int) int {
 	depth, maxDepth := 0, 0
 	inString, escaped := false, false

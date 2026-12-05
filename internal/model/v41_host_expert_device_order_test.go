@@ -10,14 +10,11 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// fmaExact32 is the reference fmaf: a*b+c computed exactly in big.Float, then rounded once to
-// float32 with round-to-nearest-even.
 func fmaExact32(a, b, c float32) float32 {
 	const prec = 512
 	p := new(big.Float).SetPrec(prec).SetFloat64(float64(a))
 	p.Mul(p, new(big.Float).SetPrec(prec).SetFloat64(float64(b)))
 	p.Add(p, new(big.Float).SetPrec(prec).SetFloat64(float64(c)))
-	// An exact zero loses its sign in big.Float; callers compare zeros by value.
 	f, _ := p.Float32()
 	return f
 }
@@ -39,7 +36,6 @@ func TestFMA32IsCorrectlyRounded(t *testing.T) {
 		}
 	}
 	for i := 0; i < 20000; i++ {
-		// Bounded exponents keep every case finite while still mixing magnitudes.
 		f := func() float32 {
 			v := next()
 			exp := (v>>23)&0x1f + 112
@@ -47,7 +43,6 @@ func TestFMA32IsCorrectlyRounded(t *testing.T) {
 		}
 		check(f(), f(), f())
 	}
-	// Float32 subnormal results and overflow to Inf.
 	tiny := math.Float32frombits(0x00000001)
 	minNormal := math.Float32frombits(0x00800000)
 	for i := 0; i < 5000; i++ {
@@ -58,8 +53,6 @@ func TestFMA32IsCorrectlyRounded(t *testing.T) {
 		check(m, math.MaxFloat32, math.MaxFloat32)
 		check(m*0.5, 2, -math.MaxFloat32)
 	}
-	// Ties: c is an exact float32 and a*b adds exactly half an ulp of c, plus or minus a tiny bit.
-	// A naive float64-then-float32 conversion double-rounds some of these.
 	for i := 0; i < 5000; i++ {
 		c := math.Float32frombits(0x3f800000 | next()&0x7fffff)
 		half := float32(math.Ldexp(1, -24))
@@ -70,8 +63,6 @@ func TestFMA32IsCorrectlyRounded(t *testing.T) {
 	}
 }
 
-// iq2xxsDeviceRaw is out rows of in/256 IQ2_XXS super-blocks with arbitrary grid, sign and scale
-// bytes, which are all valid IQ2_XXS, and d values cycling through 0.0625..0.5.
 func iq2xxsDeviceRaw(out, in int, seed uint64) []byte {
 	raw := make([]byte, out*(in/qkK)*66)
 	st := seed | 1
@@ -88,7 +79,6 @@ func iq2xxsDeviceRaw(out, in int, seed uint64) []byte {
 	return raw
 }
 
-// iq2xxsDeviceX is a BF16-valued activation, as the routed seam publishes it.
 func iq2xxsDeviceX(n int, phase float64) []float32 {
 	x := make([]float32, n)
 	for i := range x {
@@ -98,9 +88,6 @@ func iq2xxsDeviceX(n int, phase float64) []float32 {
 	return x
 }
 
-// warpOracleIQ2XXSRow transcribes k_iq2xxs_gemv thread by thread: each of the 32 lanes runs its own
-// super-block loop with fmaExact32, and __shfl_down_sync is simulated with a register snapshot per
-// step (a lane whose source is out of range reads its own value, which only lanes >= delta do).
 func warpOracleIQ2XXSRow(row []byte, x []float32) float32 {
 	nsb := len(row) / 66
 	var reg [32]float32
@@ -147,9 +134,6 @@ func warpOracleIQ2XXSRow(row []byte, x []float32) float32 {
 	return reg[0]
 }
 
-// The host device-order row must equal the thread-by-thread kernel transcription bit for bit at the
-// V4.1 Flash expert shapes (hidden 4096 into gate/up, intermediate 2048 into down).
-//
 // fak-test:runtime fast est=3s lane=default
 func TestIQ2XXSDeviceOrderRowMatchesWarpOracle(t *testing.T) {
 	for _, sh := range []struct{ out, in int }{{24, 4096}, {24, 2048}, {8, 256}} {
@@ -166,9 +150,6 @@ func TestIQ2XXSDeviceOrderRowMatchesWarpOracle(t *testing.T) {
 	}
 }
 
-// The fixture must tell the orders apart: the previous host order (f32 dequant, then fdot) differs
-// from the device order on some row, so the device-order test above would fail on it.
-//
 // fak-test:runtime fast est=300ms lane=default
 func TestIQ2XXSDeviceOrderDiffersFromF32TripleOrder(t *testing.T) {
 	const out, in = 64, 4096
@@ -196,9 +177,6 @@ func TestIQ2XXSDeviceOrderDiffersFromF32TripleOrder(t *testing.T) {
 	t.Logf("%d/%d rows differ between the f32-triple order and the device order", differ, out)
 }
 
-// On a CUDA build with a device, the packed host GEMV must equal the device IQ2_XXS MatMul (P=1)
-// bit for bit. It skips on a workstation without the cuda backend.
-//
 // fak-test:runtime fast est=2s lane=default
 func TestIQ2XXSDeviceOrderMatchesCUDAKernel(t *testing.T) {
 	be, ok := compute.Lookup("cuda")

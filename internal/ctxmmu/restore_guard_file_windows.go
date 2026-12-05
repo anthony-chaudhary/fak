@@ -16,9 +16,6 @@ const (
 var quarantineMoveFileExW = syscall.NewLazyDLL("kernel32.dll").NewProc("MoveFileExW")
 
 func syncQuarantineLedgerCreation(string) error {
-	// appendBytesLocked has already FlushFileBuffers'd the newly created file.
-	// NTFS has no portable directory-handle fsync; snapshot namespace commits use
-	// MoveFileExW(MOVEFILE_WRITE_THROUGH) below.
 	return nil
 }
 

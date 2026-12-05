@@ -34,18 +34,15 @@ func makeValidNanbeige42Manifest() (Config, map[string]tensorMeta, []byte, int) 
 
 	offset := 0
 	for l := 0; l < cfg.NumLayers; l++ {
-		// Input layernorm
 		man[layerName(l, "input_layernorm.weight")] = tensorMeta{
 			Dtype:  "f32",
 			Shape:  []int{cfg.HiddenSize},
 			Offset: offset,
 			Nbytes: normBytes,
 		}
-		// Write distinct marker value
 		binary.LittleEndian.PutUint32(raw[offset:], math.Float32bits(float32(100+l)))
 		offset += normBytes
 
-		// Post attention layernorm
 		man[layerName(l, "post_attention_layernorm.weight")] = tensorMeta{
 			Dtype:  "f32",
 			Shape:  []int{cfg.HiddenSize},
@@ -55,7 +52,6 @@ func makeValidNanbeige42Manifest() (Config, map[string]tensorMeta, []byte, int) 
 		binary.LittleEndian.PutUint32(raw[offset:], math.Float32bits(float32(200+l)))
 		offset += normBytes
 
-		// Q proj: [48*128, 3072] = [6144, 3072]
 		man[layerName(l, "self_attn.q_proj.weight")] = tensorMeta{
 			Dtype:  "f32",
 			Shape:  []int{cfg.NumHeads * cfg.HeadDim, cfg.HiddenSize},
@@ -65,7 +61,6 @@ func makeValidNanbeige42Manifest() (Config, map[string]tensorMeta, []byte, int) 
 		binary.LittleEndian.PutUint32(raw[offset:], math.Float32bits(float32(1000+l)))
 		offset += qBytes
 
-		// K proj: [8*128, 3072] = [1024, 3072]
 		man[layerName(l, "self_attn.k_proj.weight")] = tensorMeta{
 			Dtype:  "f32",
 			Shape:  []int{cfg.NumKVHeads * cfg.HeadDim, cfg.HiddenSize},
@@ -75,7 +70,6 @@ func makeValidNanbeige42Manifest() (Config, map[string]tensorMeta, []byte, int) 
 		binary.LittleEndian.PutUint32(raw[offset:], math.Float32bits(float32(2000+l)))
 		offset += kBytes
 
-		// V proj: [8*128, 3072] = [1024, 3072]
 		man[layerName(l, "self_attn.v_proj.weight")] = tensorMeta{
 			Dtype:  "f32",
 			Shape:  []int{cfg.NumKVHeads * cfg.HeadDim, cfg.HiddenSize},
@@ -150,7 +144,6 @@ func TestNanbeige42SharedWeightMapping(t *testing.T) {
 	t.Run("maps 22 physical blocks across loops without duplicating weights", func(t *testing.T) {
 		cfg, man, raw, totalPhysicalBytes := makeValidNanbeige42Manifest()
 
-		// Initial physical block count in manifest is 22 blocks
 		initialTensorCount := len(man)
 		if initialTensorCount != 22*5 {
 			t.Fatalf("initial tensor count = %d, want %d", initialTensorCount, 22*5)
@@ -161,14 +154,11 @@ func TestNanbeige42SharedWeightMapping(t *testing.T) {
 			t.Fatalf("newModel failed: %v", err)
 		}
 
-		// Loop count NumLoops: 2 must NOT duplicate raw memory allocation.
-		// Exactly 22 physical blocks allocated in raw, not 44.
 		if len(m.raw) != totalPhysicalBytes {
 			t.Fatalf("len(m.raw) = %d bytes, want exactly %d bytes for 22 physical blocks (44 blocks would be %d)",
 				len(m.raw), totalPhysicalBytes, totalPhysicalBytes*2)
 		}
 
-		// Verify that all 22 layers in loop 1 (layers 22 to 43) exist and reference shared physical weights
 		for l := 0; l < 22; l++ {
 			loop1Layer := l + 22
 
@@ -191,7 +181,6 @@ func TestNanbeige42SharedWeightMapping(t *testing.T) {
 					t.Fatalf("missing mapped loop 1 tensor %s", loop1Name)
 				}
 
-				// Must share exact same offset and size in raw storage
 				if loop1Meta.Offset != physMeta.Offset {
 					t.Fatalf("%s offset %d != %s offset %d (duplicate allocation detected)",
 						loop1Name, loop1Meta.Offset, physName, physMeta.Offset)
@@ -203,7 +192,6 @@ func TestNanbeige42SharedWeightMapping(t *testing.T) {
 					t.Fatalf("%s shape %v != %s shape %v", loop1Name, loop1Meta.Shape, physName, physMeta.Shape)
 				}
 
-				// Verify actual pointer identity in memory: layers across loops reference the shared physical weights
 				physTensor := m.tensor(physName)
 				loop1Tensor := m.tensor(loop1Name)
 				if unsafe.SliceData(physTensor) != unsafe.SliceData(loop1Tensor) {
@@ -211,13 +199,11 @@ func TestNanbeige42SharedWeightMapping(t *testing.T) {
 						physName, loop1Name, unsafe.SliceData(physTensor), unsafe.SliceData(loop1Tensor))
 				}
 
-				// Data value match
 				if physTensor[0] != loop1Tensor[0] {
 					t.Fatalf("tensor %s value %f != %s value %f", physName, physTensor[0], loop1Name, loop1Tensor[0])
 				}
 			}
 
-			// Verify attentionNorms also resolves identical slices
 			physNorms := m.attentionNorms(l)
 			loop1Norms := m.attentionNorms(loop1Layer)
 			if unsafe.SliceData(physNorms.pre) != unsafe.SliceData(loop1Norms.pre) {
@@ -229,7 +215,6 @@ func TestNanbeige42SharedWeightMapping(t *testing.T) {
 					l, loop1Layer, unsafe.SliceData(physNorms.post), unsafe.SliceData(loop1Norms.post))
 			}
 
-			// Verify physical layer mapping helper
 			if phys := m.NanbeigePhysicalLayer(loop1Layer); phys != l {
 				t.Fatalf("NanbeigePhysicalLayer(%d) = %d, want %d", loop1Layer, phys, l)
 			}
@@ -243,7 +228,6 @@ func TestNanbeige42SharedWeightMapping(t *testing.T) {
 	t.Run("validates actual Q/K/V shapes", func(t *testing.T) {
 		cfg := validNanbeige42TestConfig()
 
-		// Verify expected shape values
 		wantQ := []int{48 * 128, 3072} // [6144, 3072]
 		wantK := []int{8 * 128, 3072}  // [1024, 3072]
 		wantV := []int{8 * 128, 3072}  // [1024, 3072]
@@ -336,7 +320,6 @@ func TestNanbeige42SharedWeightMapping(t *testing.T) {
 	t.Run("rejects duplicate weight allocation for loop layers", func(t *testing.T) {
 		cfg, man, raw, _ := makeValidNanbeige42Manifest()
 
-		// Artificially inject a duplicate weight tensor for layer 22 with a distinct offset
 		duplicateName := layerName(22, "self_attn.q_proj.weight")
 		man[duplicateName] = tensorMeta{
 			Dtype:  "f32",

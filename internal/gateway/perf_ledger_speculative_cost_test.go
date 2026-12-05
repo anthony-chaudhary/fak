@@ -148,8 +148,6 @@ func TestPerfLedgerSpeculativeCostServedAndFailedRoutes(t *testing.T) {
 				cost.Completed.InclusiveElapsed = time.Hour
 				cost.Cancelled.MeasuredAttempts = 99
 			}
-			// The writer and bounded reader must retain the request snapshot, not
-			// a pointer into the planner's mutable Completion.
 			durable := h.durable()
 			if len(durable) != 1 {
 				t.Fatalf("durable rows = %d, want one", len(durable))

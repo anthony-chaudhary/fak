@@ -84,8 +84,6 @@ func RecordStreamingHTTPTransaction(
 	}, nil
 }
 
-// ReplayHTTPCassette streams the cassette back through http.ResponseWriter byte-for-byte
-// with effects disabled and timing explicitly reported as observed.
 func ReplayHTTPCassette(w http.ResponseWriter, cassette HTTPTransactionCassette) error {
 	if w == nil {
 		return fmt.Errorf("response writer must not be nil")

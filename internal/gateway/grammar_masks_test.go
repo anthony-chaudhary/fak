@@ -52,7 +52,6 @@ func TestGrammarMasksTokenTrieSubtreePruningAndBitset(t *testing.T) {
 		pieces = append(pieces, []byte(fmt.Sprintf("bad_%02d", i)))
 	}
 
-	// Copy piece 3 so we can verify TokenTrie snapshots caller slices defensively.
 	mutCheck := append([]byte(nil), pieces[3]...)
 	dec := sliceTokenDecoder(pieces)
 	trie, err := NewTokenTrie(len(pieces), 0, dec, 1)
@@ -66,7 +65,6 @@ func TestGrammarMasksTokenTrieSubtreePruningAndBitset(t *testing.T) {
 
 	spy := &spyMaskRecognizer{
 		allowByte: func(prefix []byte, b byte) bool {
-			// Admit only bytes along "ok_b" (plus "ok" prefix).
 			want := "ok_b"
 			if len(prefix) >= len(want) {
 				return false
@@ -85,13 +83,10 @@ func TestGrammarMasksTokenTrieSubtreePruningAndBitset(t *testing.T) {
 	if spy.acceptedPushes != spy.pops || len(spy.prefix) != 0 {
 		t.Fatalf("unbalanced recognizer stack: accepted=%d pops=%d remaining=%q", spy.acceptedPushes, spy.pops, spy.prefix)
 	}
-	// Subtree "bad_*" has 64 tokens all sharing 'b'; rejecting 'b' at root must skip all 64 in one attempt.
 	if spy.attempts > 10 {
 		t.Fatalf("expected subtree pruning to skip bad_* subtree, got %d TryPushByte attempts", spy.attempts)
 	}
 
-	// Token 0 (EOS) is admitted because spy.accept("ok_b") is false at root!
-	// Wait: at root prefix == "", spy.AllowEOS() is false; "ok" (6), "ok_b" (4), "ok_b" dup (5) are allowed.
 	wantAllowed := []int{4, 5, 6}
 	if got := bitset.AllowedIDs(); !slices.Equal(got, wantAllowed) {
 		t.Fatalf("AllowedIDs = %v, want %v", got, wantAllowed)
@@ -100,7 +95,6 @@ func TestGrammarMasksTokenTrieSubtreePruningAndBitset(t *testing.T) {
 		t.Fatalf("unexpected special/empty/disallowed token in %v", bitset.AllowedIDs())
 	}
 
-	// Now advance spy to "ok_b" and check EOS admission + logit monotonicity.
 	spy.prefix = []byte("ok_b")
 	bitset2, err := trie.AllowedTokens(spy)
 	if err != nil {
@@ -110,7 +104,6 @@ func TestGrammarMasksTokenTrieSubtreePruningAndBitset(t *testing.T) {
 		t.Fatalf("at accepting state with no continuations, AllowedIDs = %v, want [0]", bitset2.AllowedIDs())
 	}
 
-	// ApplyToLogits must never resurrect pre-existing -inf logits (even if EOS=0 were -inf).
 	logits := make([]float32, len(pieces)+8)
 	for i := range logits {
 		logits[i] = float32(i)
@@ -183,7 +176,6 @@ func TestGrammarMasksJSONSchemaPerStepAllowLists(t *testing.T) {
 		t.Fatalf("NewGrammarMaskEngine: %v", err)
 	}
 
-	// Step 0: forced prefix {"a":" is uniquely determined and token 1 matches it.
 	step0, err := eng.StepMask()
 	if err != nil {
 		t.Fatalf("StepMask 0: %v", err)
@@ -201,7 +193,6 @@ func TestGrammarMasksJSONSchemaPerStepAllowLists(t *testing.T) {
 		t.Fatalf("step 0 allowed = %v, want [1 11]", got)
 	}
 
-	// Committing an illegal token must fail transactionally without mutating state.
 	if err := eng.CommitToken(9); !errors.Is(err, ErrGrammarRejectedToken) {
 		t.Fatalf("expected ErrGrammarRejectedToken on wrong-order token, got %v", err)
 	}
@@ -209,7 +200,6 @@ func TestGrammarMasksJSONSchemaPerStepAllowLists(t *testing.T) {
 		t.Fatalf("failed CommitToken mutated MatchedBytes: %q", eng.MatchedBytes())
 	}
 
-	// Commit token 1 (`{"a":"`), then check step 1: `hi"` (2) and `}` (3, valid string char) are allowed, raw "\n" (13) is rejected.
 	if err := eng.CommitToken(1); err != nil {
 		t.Fatalf("CommitToken(1): %v", err)
 	}
@@ -224,7 +214,6 @@ func TestGrammarMasksJSONSchemaPerStepAllowLists(t *testing.T) {
 		t.Fatalf("CommitToken(2): %v", err)
 	}
 
-	// After `{"a":"hi"`, valid continuations are `}` (3), `,"b":true` (4), `,"c":[10,20]` (5), `,"d":"ab1"}` (6).
 	allowed2, err := eng.NextAllowedTokens()
 	if err != nil {
 		t.Fatalf("NextAllowedTokens 2: %v", err)
@@ -233,7 +222,6 @@ func TestGrammarMasksJSONSchemaPerStepAllowLists(t *testing.T) {
 		t.Fatalf("step 2 allowed = %v, want [3 4 5 6]", allowed2)
 	}
 
-	// Walk through b -> c -> d -> EOS, checking invalid pattern/trailing/duplicate tokens stay excluded.
 	if err := eng.CommitToken(4); err != nil {
 		t.Fatalf("CommitToken(4): %v", err)
 	}
@@ -258,7 +246,6 @@ func TestGrammarMasksJSONSchemaPerStepAllowLists(t *testing.T) {
 		t.Fatalf("CommitToken(6): %v", err)
 	}
 
-	// Object complete: only EOS is admitted.
 	stepFinal, err := eng.StepMask()
 	if err != nil {
 		t.Fatalf("StepMask final: %v", err)
@@ -270,7 +257,6 @@ func TestGrammarMasksJSONSchemaPerStepAllowLists(t *testing.T) {
 		t.Fatalf("final allowed = %v, want [%d]", got, eos)
 	}
 
-	// ApplyMask on logits with a padded tail -inf verifies domain monotonicity.
 	logits := make([]float32, len(pieces)+2)
 	for i := range logits {
 		logits[i] = 1.0
@@ -311,7 +297,6 @@ func TestGrammarMasksRecursiveJSONRefAndAnyOf(t *testing.T) {
 		},
 		"$ref": "#/$defs/node"
 	}`)
-	// Default GrammarOptions allows standard JSON whitespace [ \t\n\r]*.
 	g, err := CompileJSONSchemaGrammar(schema, GrammarOptions{})
 	if err != nil {
 		t.Fatalf("CompileJSONSchemaGrammar recursive $ref: %v", err)
@@ -350,7 +335,6 @@ func TestGrammarMasksRecursiveJSONRefAndAnyOf(t *testing.T) {
 		}
 	}
 
-	// Nested node open: token 4 finishes nested + outer object; token 7 (extra '}') must be masked out.
 	allowed, err := eng.NextAllowedTokens()
 	if err != nil {
 		t.Fatalf("NextAllowedTokens nested: %v", err)
@@ -375,7 +359,6 @@ func TestGrammarMasksRecursiveJSONRefAndAnyOf(t *testing.T) {
 
 // fak-test:runtime fast est=10ms lane=default
 func TestGrammarMasksRegexUTF8SplitTokensAndChoices(t *testing.T) {
-	// 4-byte UTF-8 grinning face U+1F600 is F0 9F 98 80.
 	g, err := CompileRegexGrammar(`^id-[0-9]+-😀$`)
 	if err != nil {
 		t.Fatalf("CompileRegexGrammar: %v", err)
@@ -403,7 +386,6 @@ func TestGrammarMasksRegexUTF8SplitTokensAndChoices(t *testing.T) {
 		t.Fatalf("NewGrammarMaskEngine: %v", err)
 	}
 
-	// Step through split UTF-8 tokens: 1 ("id-") -> 2 ("7") -> 3 ("-") -> 4 (F0 9F) -> 5 (98 80) -> 0 (EOS).
 	for _, tok := range []int{1, 2, 3, 4} {
 		if err := eng.CommitToken(tok); err != nil {
 			t.Fatalf("CommitToken(%d): %v", tok, err)
@@ -427,7 +409,6 @@ func TestGrammarMasksRegexUTF8SplitTokensAndChoices(t *testing.T) {
 		t.Fatalf("finalAllowed = %v, want [0]", finalAllowed)
 	}
 
-	// CompileChoiceGrammar with prefix-shared choices.
 	choiceG, err := CompileChoiceGrammar([]string{"tool_alpha", "tool_alpha_v2", "tool_beta"})
 	if err != nil {
 		t.Fatalf("CompileChoiceGrammar: %v", err)
@@ -457,7 +438,6 @@ func TestGrammarMasksRegexUTF8SplitTokensAndChoices(t *testing.T) {
 	if err := cEng.CommitToken(2); err != nil {
 		t.Fatalf("CommitToken(alpha): %v", err)
 	}
-	// At "tool_alpha", both EOS (complete choice) and "_v2" (longer choice) must be admitted.
 	if got, err := cEng.NextAllowedTokens(); err != nil || !slices.Equal(got, []int{0, 3}) {
 		t.Fatalf("choices at tool_alpha = %v (err=%v), want [0 3]", got, err)
 	}
@@ -494,19 +474,16 @@ term ::= [0-9]+ | "(" expr ")"
 		t.Fatalf("NewGrammarMaskEngine: %v", err)
 	}
 
-	// Root cannot accept empty input.
 	if got, err := eng.NextAllowedTokens(); err != nil || !slices.Equal(got, []int{1, 2, 4}) {
 		t.Fatalf("initial CFG allowed = %v (err=%v), want [1 2 4]", got, err)
 	}
 
-	// Speculative fork 1 explores "(12+34)".
 	forkA := eng.Fork()
 	for _, tok := range []int{1, 2, 3, 4} {
 		if err := forkA.CommitToken(tok); err != nil {
 			t.Fatalf("forkA CommitToken(%d): %v", tok, err)
 		}
 	}
-	// Inside open paren after "(12+34", EOS must NOT be admitted until ")" closes; "+" and ")" and digits are valid.
 	allowedA, err := forkA.NextAllowedTokens()
 	if err != nil {
 		t.Fatalf("forkA NextAllowedTokens: %v", err)
@@ -521,7 +498,6 @@ term ::= [0-9]+ | "(" expr ")"
 		t.Fatal("expected forkA to accept balanced expression")
 	}
 
-	// Original engine must remain completely untouched at offset 0.
 	if len(eng.MatchedBytes()) != 0 {
 		t.Fatalf("parent MatchedBytes mutated by fork: %q", eng.MatchedBytes())
 	}
@@ -535,13 +511,11 @@ term ::= [0-9]+ | "(" expr ")"
 		t.Fatalf("expected unbalanced ')' to be rejected, got %v", err)
 	}
 
-	// Reset clears state back to initial position.
 	eng.Reset()
 	if eng.IsAccepting() || len(eng.MatchedBytes()) != 0 {
 		t.Fatalf("expected Reset to clear parser state")
 	}
 
-	// Unsupported and invalid grammars fail closed with typed errors.
 	if _, err := CompileJSONSchemaGrammar([]byte(`{"type":"integer","minimum":5}`), GrammarOptions{}); !errors.Is(err, ErrUnsupportedGrammar) {
 		t.Fatalf("expected ErrUnsupportedGrammar for minimum, got %v", err)
 	}

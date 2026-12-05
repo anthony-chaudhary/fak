@@ -12,11 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/polymodel"
 )
 
-// V41CPUMissHaloReferenceProfile returns the historical strix3 Q4 estimates
-// (docs/benchmarks/receipts/halo-v41-100-30/v41-q4-cpu-miss-20261013-strix3.md):
-// device H2D ~3.5 GB/s solo, host streaming ~25 GB/s under contention, one
-// V4.1 Flash Q2_K/Q3_K expert slab per miss. This is an explicitly selected
-// reference preset, NOT current calibration or a default for any backend.
 func V41CPUMissHaloReferenceProfile() MoEBandwidthProfile {
 	return MoEBandwidthProfile{
 		PCIeBandwidthBytesPerSec: 3.5e9,
@@ -26,17 +21,10 @@ func V41CPUMissHaloReferenceProfile() MoEBandwidthProfile {
 	}
 }
 
-// ErrExpertCPUMissFlag refuses an unparseable FAK_EXPERT_CPU_MISS. It is not
-// an ErrV41ForwardStage, so stepV41 raises it instead of silently replaying
-// the token on the whole-history fallback.
 var ErrExpertCPUMissFlag = errors.New("model: invalid " + ExpertCPUMissEnv)
 
-// ErrExpertCPUMissProfile is a selected, non-replayable profile refusal, not
-// ErrV41ForwardStage. Supply valid facts to a fresh session before inference.
 var ErrExpertCPUMissProfile = errors.New("model: invalid or missing V4.1 CPU-miss execution profile")
 
-// ExpertCPUMissChannels declares the resource assumption behind supplied rates.
-// It is not inferred from device names, cache capacity or memory placement.
 type ExpertCPUMissChannels string
 
 const (
@@ -44,11 +32,6 @@ const (
 	ExpertCPUMissSharedChannels      ExpertCPUMissChannels = "shared"
 )
 
-// ExpertCPUMissProfile is caller-declared execution input, not proof of hardware
-// qualification. Source identifies a calibration or explicitly labeled estimate.
-// Shared-channel rates must account for concurrent host/device contention; the
-// unchanged solver's max-of-channel estimate is not a shared-bandwidth measurement.
-// No discovery, calibration, CUDA admission or native-device-only claim occurs here.
 type ExpertCPUMissProfile struct {
 	Bandwidth MoEBandwidthProfile
 	Channels  ExpertCPUMissChannels
@@ -84,10 +67,6 @@ type v41CPUMissProfileBinding struct {
 	checkpoint *ExpertCheckpointTier
 }
 
-// SetV41CPUMissProfile copies an explicit profile once, after selecting the
-// model/backend/execution policy and before binding V4.1 state. It does not
-// enable CPU-miss: FAK_EXPERT_CPU_MISS=exact remains separately required.
-// Sessions are single-owner; profile installation is not concurrent with use.
 func (s *Session) SetV41CPUMissProfile(profile ExpertCPUMissProfile) error {
 	if s == nil || s.M == nil || !s.M.Cfg.IsDeepSeekV41() || !backendHasComparableIdentity(s.Backend) || s.halClosed {
 		return fmt.Errorf("%w: select an open V4.1 session and an identity-bearing backend first", ErrExpertCPUMissProfile)
@@ -115,9 +94,6 @@ func (b *v41CPUMissProfileBinding) validate(s *Session) error {
 	return nil
 }
 
-// v41CPUMissArm computes a layer's device-ring misses on the host while the
-// batched routed layer runs the resident picks. plan returns the pick slots the
-// host takes and how many misses still stream to the device.
 type v41CPUMissArm struct {
 	err        error
 	controller *ExpertCPUMissController
@@ -151,9 +127,6 @@ func (s *Session) v41CPUMissArmFor(st *v41ForwardState) *v41CPUMissArm {
 	return arm
 }
 
-// v41CPUMissPlan classifies each pick against device residency and lets the
-// controller partition the misses. A pick whose projections the device cannot
-// stage is left to the device path, which owns that refusal.
 func (s *Session) v41CPUMissPlan(c *ExpertCPUMissController, layer int, picks []routePick) ([]int, int, error) {
 	if len(picks) == 0 {
 		return nil, 0, nil
@@ -216,8 +189,6 @@ func (s *Session) v41CPUMissPlan(c *ExpertCPUMissController, layer int, picks []
 	if len(misses) == 0 {
 		return nil, 0, nil
 	}
-	// Every solver candidate and the capped split use counts up to this actual
-	// unique-miss count. Scalar-valid rates/latency can still overflow here.
 	streamTime, hostTime := c.Policy.Profile.EstimateChannelTimes(len(misses), len(misses))
 	if math.IsInf(streamTime, 0) || math.IsNaN(streamTime) || math.IsInf(hostTime, 0) || math.IsNaN(hostTime) {
 		return nil, 0, fmt.Errorf("%w: channel estimates overflow for %d misses", ErrExpertCPUMissProfile, len(misses))
@@ -237,10 +208,6 @@ func (s *Session) v41CPUMissPlan(c *ExpertCPUMissController, layer int, picks []
 	return cpu, streamed, nil
 }
 
-// v41RoutedLayerStepCPUMiss runs the planned misses on the host concurrently
-// with the batched device layer over the remaining picks, then adds the host
-// rows into the device partial in v41RoutedSumOrder. A device decline discards
-// the host rows so the per-pick loop sees every pick, as without the arm.
 func (m *Model) v41RoutedLayerStepCPUMiss(l int, picks []routePick, x []float32, scratch *v41ProjScratch) (sum []float32, handled bool, err error) {
 	arm := scratch.cpuMiss
 	H := m.Cfg.HiddenSize
@@ -331,9 +298,6 @@ func (m *Model) v41RoutedLayerStepCPUMiss(l int, picks []routePick, x []float32,
 	return sum, true, nil
 }
 
-// v41CPUMissRows faults every projection of the host picks concurrently, then
-// contracts the picks one after another so each GEMV takes the full decode
-// worker budget. Row i is pick i's BF16-published routed-down output.
 func (m *Model) v41CPUMissRows(l int, picks []routePick, x []float32) ([][]float32, error) {
 	weights := make([][3]v41CPUMissWeight, len(picks))
 	errs := make([]error, 3*len(picks))
@@ -370,8 +334,6 @@ func (m *Model) v41CPUMissRows(l int, picks []routePick, x []float32) ([][]float
 	return rows, nil
 }
 
-// v41CPUMissWeight is one routed projection as the host GEMV reads it: packed
-// k-quant or Q4_K bytes, or an f32 block when the model holds it unpacked.
 type v41CPUMissWeight struct {
 	expert expertWeight
 	f32    []float32
@@ -420,10 +382,6 @@ func v41CPUMissGEMV(w v41CPUMissWeight, x []float32, out, in int) ([]float32, bo
 	return y, true
 }
 
-// v41CPUMissExpert is the host routed expert over packed weights: the same
-// BF16 gate/up publication, clamp-SwiGLU, route weight, down publication and
-// order as the host triple arm of v41FullRoutedExpertPublished, with the GEMVs
-// reading the packed bytes instead of an f32 expansion.
 func (m *Model) v41CPUMissExpert(l int, stem string, x []float32, weight float32, w [3]v41CPUMissWeight) (out []float32, err error) {
 	defer func() {
 		if r := recover(); r != nil {

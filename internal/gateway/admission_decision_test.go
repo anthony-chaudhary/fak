@@ -7,12 +7,6 @@ import (
 	"time"
 )
 
-// admission_decision_test.go — the #13120 witness suite for the durable per-request
-// AdmissionDecisionReceipt. Authored independently of the implementation: every assertion
-// reads LastAdmissionDecision back through the public API and checks the RECEIPT against the
-// spec, never against an internal field the test happened to poke.
-
-// fixedClock returns a controller whose injectable clock always reports at, so At is exact.
 func fixedClock(t *testing.T, at time.Time) *AdmissionController {
 	t.Helper()
 	c := NewAdmissionController(DefaultAdmissionPolicy())
@@ -20,8 +14,6 @@ func fixedClock(t *testing.T, at time.Time) *AdmissionController {
 	return c
 }
 
-// TestAdmissionReceiptAdmittedRoundTrip drives the happy path through the LIVE Acquire
-// boundary (the gateway's actual entry point) and checks every receipt field lands.
 func TestAdmissionReceiptAdmittedRoundTrip(t *testing.T) {
 	at := time.Date(2026, 9, 15, 9, 30, 0, 0, time.UTC)
 	c := fixedClock(t, at)
@@ -64,8 +56,6 @@ func TestAdmissionReceiptAdmittedRoundTrip(t *testing.T) {
 	}
 }
 
-// TestAdmissionReceiptOfferRecordsAdmitted also pins the pure Offer path: Offer records the
-// same admitted receipt but keyed on the caller's RAW trace id (Offer assigns no suffix).
 func TestAdmissionReceiptOfferRecordsAdmitted(t *testing.T) {
 	c := NewAdmissionController(DefaultAdmissionPolicy())
 	if v := c.Offer(SeqRequest{TraceID: "bare", Tokens: 5}); v != VerdictAdmitted {
@@ -80,9 +70,6 @@ func TestAdmissionReceiptOfferRecordsAdmitted(t *testing.T) {
 	}
 }
 
-// TestAdmissionReceiptRefusedImpossibleEnvelope pins the refused verdict: a request whose
-// footprint exceeds the entire budget can never be admitted by waiting, so it is refused
-// (not queued/shed) and names the deciding budget axis.
 func TestAdmissionReceiptRefusedImpossibleEnvelope(t *testing.T) {
 	c := NewAdmissionController(AdmissionPolicy{TokenBudget: 64, MaxWaiting: 32, AgingRounds: 1})
 
@@ -105,8 +92,6 @@ func TestAdmissionReceiptRefusedImpossibleEnvelope(t *testing.T) {
 	}
 }
 
-// TestAdmissionReceiptDeniedTrustVerdict pins the governance denial: a denying trust verdict
-// rejects regardless of free headroom and carries the tenant reason verbatim.
 func TestAdmissionReceiptDeniedTrustVerdict(t *testing.T) {
 	c := NewAdmissionController(DefaultAdmissionPolicy())
 
@@ -130,8 +115,6 @@ func TestAdmissionReceiptDeniedTrustVerdict(t *testing.T) {
 	}
 }
 
-// TestAdmissionReceiptShedWhenWaitingAtBound pins the backpressure shed: once the running set
-// and the waiting queue are both saturated the next arrival is shed, not queued unboundedly.
 func TestAdmissionReceiptShedWhenWaitingAtBound(t *testing.T) {
 	c := NewAdmissionController(AdmissionPolicy{MaxNumSeqs: 1, MaxWaiting: 2, AgingRounds: 1})
 
@@ -157,9 +140,6 @@ func TestAdmissionReceiptShedWhenWaitingAtBound(t *testing.T) {
 	}
 }
 
-// TestAdmissionReceiptAcquireSuffixBindingDistinguishesRequests is the identity witness: two
-// HTTP requests for the SAME served session acquire DISTINCT suffixed traces, each with its
-// own receipt, so the record is per-request rather than per-session.
 func TestAdmissionReceiptAcquireSuffixBindingDistinguishesRequests(t *testing.T) {
 	c := NewAdmissionController(AdmissionPolicy{MaxNumSeqs: 8, MaxWaiting: 8, AgingRounds: 1})
 
@@ -190,11 +170,7 @@ func TestAdmissionReceiptAcquireSuffixBindingDistinguishesRequests(t *testing.T)
 	}
 }
 
-// TestAdmissionReceiptQueuedThenPromotedRefresh drives the Acquire queued->promoted refresh:
-// a request blocked behind a full running set is recorded Queued, and when the holder
-// completes and the waiter is promoted, the SAME trace's receipt is refreshed to Admitted.
 func TestAdmissionReceiptQueuedThenPromotedRefresh(t *testing.T) {
-	// One running slot, budget for exactly one 10-token request at a time.
 	c := NewAdmissionController(AdmissionPolicy{MaxNumSeqs: 1, TokenBudget: 10, MaxWaiting: 8, AgingRounds: 0})
 
 	holder, err := c.Acquire(context.Background(), SeqRequest{TraceID: "holder", Tokens: 10})
@@ -202,7 +178,6 @@ func TestAdmissionReceiptQueuedThenPromotedRefresh(t *testing.T) {
 		t.Fatalf("Acquire(holder): %v", err)
 	}
 
-	// The second Acquire must queue (no headroom) rather than return immediately.
 	leaseCh := make(chan *AdmissionLease, 1)
 	errCh := make(chan error, 1)
 	go func() {
@@ -214,10 +189,8 @@ func TestAdmissionReceiptQueuedThenPromotedRefresh(t *testing.T) {
 		leaseCh <- l
 	}()
 
-	// Wait until the waiter's receipt exists as queued (bounded poll, no fixed sleep).
 	waitForVerdict(t, c, "waiter#2", "queued")
 
-	// Free the slot; the promote promotes the waiter and refreshes its receipt.
 	holder.Release()
 	lease, err := waitForLease(t, leaseCh, errCh)
 	if err != nil {
@@ -234,9 +207,6 @@ func TestAdmissionReceiptQueuedThenPromotedRefresh(t *testing.T) {
 	}
 }
 
-// TestAdmissionReceiptContextCancelIsTerminal is the terminal-on-cancel witness: a waiter whose
-// context is cancelled while still queued records a terminal Expired receipt naming the
-// cancellation reason (there is no "cancelled" member in the closed verdict enum).
 func TestAdmissionReceiptContextCancelIsTerminal(t *testing.T) {
 	c := NewAdmissionController(AdmissionPolicy{MaxNumSeqs: 1, TokenBudget: 5, MaxWaiting: 8, AgingRounds: 0})
 
@@ -274,8 +244,6 @@ func TestAdmissionReceiptContextCancelIsTerminal(t *testing.T) {
 	}
 }
 
-// TestAdmissionReceiptRetentionEvictsOldest is the bounded-growth witness: the retained ring
-// caps at admissionDecisionHistory and drops oldest-first, so a long serve cannot grow it.
 func TestAdmissionReceiptRetentionEvictsOldest(t *testing.T) {
 	c := NewAdmissionController(AdmissionPolicy{
 		TokenBudget: 1 << 20, MaxNumSeqs: 1 << 20, MaxWaiting: 1 << 20, AgingRounds: 1,
@@ -303,9 +271,6 @@ func TestAdmissionReceiptRetentionEvictsOldest(t *testing.T) {
 	}
 }
 
-// TestAdmissionReceiptUnknownAndNilSafety covers the miss path and nil-receiver safety on the
-// read-back API: an unknown trace reports not-found (never a fabricated zero receipt), and a
-// nil controller answers false rather than panicking.
 func TestAdmissionReceiptUnknownAndNilSafety(t *testing.T) {
 	c := NewAdmissionController(DefaultAdmissionPolicy())
 	if rec, ok := c.LastAdmissionDecision("ghost"); ok {
@@ -318,7 +283,6 @@ func TestAdmissionReceiptUnknownAndNilSafety(t *testing.T) {
 	}
 }
 
-// waitForVerdict polls (bounded, 2s max) until traceID's retained receipt carries want.
 func waitForVerdict(t *testing.T, c *AdmissionController, traceID, want string) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
@@ -331,8 +295,6 @@ func waitForVerdict(t *testing.T, c *AdmissionController, traceID, want string) 
 	t.Fatalf("receipt %s never reached verdict %q", traceID, want)
 }
 
-// waitForLease waits (bounded, 3s max) for the promoted Acquire either to yield a lease or an
-// error, so the test never blocks forever on a scheduling bug.
 func waitForLease(t *testing.T, leaseCh chan *AdmissionLease, errCh chan error) (*AdmissionLease, error) {
 	t.Helper()
 	select {

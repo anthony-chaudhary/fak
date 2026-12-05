@@ -1,13 +1,5 @@
 package gateway
 
-// a2a_pushnotify_test.go — contract tests for the A2A pushNotificationConfig surface and
-// its best-effort webhook delivery (a2a_pushnotify.go). They pin the four load-bearing
-// properties: (1) the outbound body is a re-fetch pointer with NO fak-asserted terminal
-// status field; (2) delivery rides an allowlist/SSRF admission floor and a non-admissible
-// target is refused with the closed reason and NEVER dialed; (3) a witnessed terminal
-// transition fires exactly one POST carrying that pointer body; (4) the per-POST overhead
-// is metered against a declared budget and names the closed OVERHEAD_BUDGET_EXCEEDED token.
-
 import (
 	"bytes"
 	"context"
@@ -25,8 +17,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/turntaxmeter"
 )
 
-// resetA2APushStoreForTest swaps in a fresh push store so a test that mutates the singleton
-// (allowlist, client, configs) does not leak into another. Same-package test-only helper.
 func resetA2APushStoreForTest() *a2aPushStore {
 	a2aPushMu.Lock()
 	defer a2aPushMu.Unlock()
@@ -34,11 +24,6 @@ func resetA2APushStoreForTest() *a2aPushStore {
 	return a2aPushSingleton
 }
 
-// TestA2APushNotificationHasNoClaimedField reflectively walks the outbound webhook body type
-// and fails if any field (by Go name or json tag) asserts a terminal status — claimed,
-// completed, success, status, or state. The contract: the receiver is handed a re-fetch
-// POINTER, never a fak-asserted completion (the same distrust the relay VerifiedProgress
-// fold enforces, projected onto the push body).
 func TestA2APushNotificationHasNoClaimedField(t *testing.T) {
 	banned := map[string]bool{"claimed": true, "completed": true, "success": true, "status": true, "state": true}
 	visited := map[reflect.Type]bool{}
@@ -99,8 +84,6 @@ func TestA2AWebhookAdmit(t *testing.T) {
 	}
 }
 
-// countingRT is an http.RoundTripper that records how many times it was invoked, so a test
-// can prove a refused delivery NEVER dials.
 type countingRT struct{ n int32 }
 
 func (c *countingRT) RoundTrip(*http.Request) (*http.Response, error) {
@@ -191,8 +174,6 @@ func TestA2APushMeterOverheadBudget(t *testing.T) {
 	}
 }
 
-// postA2AMessageWithCaller mirrors postA2AMessage (a2a_cancel_session_test.go) but lets the
-// test choose the caller id, so a push-config owner-scoping assertion has a second identity.
 func postA2AMessageOwned(t *testing.T, srv *Server, caller string, content map[string]interface{}) string {
 	t.Helper()
 	body, _ := json.Marshal(map[string]interface{}{"message_id": "m-push", "from": caller, "content": content})
@@ -211,8 +192,6 @@ func postA2AMessageOwned(t *testing.T, srv *Server, caller string, content map[s
 	if id == "" {
 		t.Fatalf("no task_id: %v", resp)
 	}
-	// Keep the shared singleton task store neutral: drop the task (and its push config)
-	// this test created so order-dependent whole-store assertions elsewhere are unaffected.
 	t.Cleanup(func() {
 		store := getA2AStore()
 		store.mu.Lock()
@@ -227,7 +206,6 @@ func TestA2APushConfigSetGetRoundTrip(t *testing.T) {
 	srv := newTestServer(t)
 	taskID := postA2AMessageOwned(t, srv, "peer-agent", map[string]interface{}{"method": "laptop.status"})
 
-	// Set a (syntactically valid) webhook.
 	setBody, _ := json.Marshal(map[string]interface{}{"url": "https://hooks.example.com/cb"})
 	setReq := httptest.NewRequest(http.MethodPost, "/a2a/v1/tasks/"+taskID+"/pushNotificationConfig", bytes.NewReader(setBody))
 	setReq.Header.Set("X-Caller-ID", "peer-agent")
@@ -237,7 +215,6 @@ func TestA2APushConfigSetGetRoundTrip(t *testing.T) {
 		t.Fatalf("set pushNotificationConfig = %d, body = %s", setW.Code, setW.Body.String())
 	}
 
-	// Get it back.
 	getReq := httptest.NewRequest(http.MethodGet, "/a2a/v1/tasks/"+taskID+"/pushNotificationConfig", nil)
 	getReq.Header.Set("X-Caller-ID", "peer-agent")
 	getW := httptest.NewRecorder()
@@ -253,7 +230,6 @@ func TestA2APushConfigSetGetRoundTrip(t *testing.T) {
 		t.Fatalf("round-tripped url = %v, want the registered webhook", got["url"])
 	}
 
-	// A different caller may not read another caller's task webhook.
 	otherReq := httptest.NewRequest(http.MethodGet, "/a2a/v1/tasks/"+taskID+"/pushNotificationConfig", nil)
 	otherReq.Header.Set("X-Caller-ID", "someone-else")
 	otherW := httptest.NewRecorder()
@@ -285,9 +261,6 @@ func TestA2APushConfigSetRefusesMalformedURL(t *testing.T) {
 	}
 }
 
-// TestA2ACancelFiresWebhookExactlyOnce drives a REAL session-bound cancel (as the cancel
-// tests do) and asserts the witnessed terminal transition fires exactly one pointer POST at
-// the registered webhook.
 func TestA2ACancelFiresWebhookExactlyOnce(t *testing.T) {
 	var count int32
 	var mu sync.Mutex
@@ -317,7 +290,6 @@ func TestA2ACancelFiresWebhookExactlyOnce(t *testing.T) {
 		"session_id": "sess-push-1",
 	})
 
-	// Register the webhook before the transition.
 	setBody, _ := json.Marshal(map[string]interface{}{"url": hook.URL + "/cb"})
 	setReq := httptest.NewRequest(http.MethodPost, "/a2a/v1/tasks/"+taskID+"/pushNotificationConfig", bytes.NewReader(setBody))
 	setReq.Header.Set("X-Caller-ID", "peer-agent")
@@ -327,7 +299,6 @@ func TestA2ACancelFiresWebhookExactlyOnce(t *testing.T) {
 		t.Fatalf("set pushNotificationConfig = %d, body = %s", setW.Code, setW.Body.String())
 	}
 
-	// Drive the witnessed transition: cancel the real session.
 	cancelReq := httptest.NewRequest(http.MethodPost, "/a2a/v1/tasks/"+taskID+"/cancel", nil)
 	cancelReq.Header.Set("X-Caller-ID", "peer-agent")
 	cancelW := httptest.NewRecorder()

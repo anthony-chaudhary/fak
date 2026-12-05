@@ -6,7 +6,7 @@ Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-    http://www.apache.org/licenses/LICENSE-2.0
+	http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -14,8 +14,6 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 */
-// Modified for fak: explicit source/incarnation/freshness checks and existing
-// membership bookings instead of an upstream ledger. See third_party/resource-topology/NOTICE.
 package gateway
 
 import (
@@ -23,8 +21,6 @@ import (
 	"time"
 )
 
-// TopologyPressureObservation is supplied telemetry, not a live probe receipt.
-// Nil counters mean unknown; a measured zero must be explicitly present.
 type TopologyPressureObservation struct {
 	TopologyID    string    `json:"topology_id"`
 	RankID        string    `json:"rank_id"`
@@ -62,8 +58,6 @@ func topologyPressure(now time.Time, epoch uint64, st WorkerStatus, o TopologyPr
 	if o.ObservedAt.IsZero() || o.ObservedAt.After(now) || o.TTLSeconds <= 0 || o.TTLSeconds > 86400 || now.Sub(o.ObservedAt) >= time.Duration(o.TTLSeconds)*time.Second {
 		return unknown("observation_stale")
 	}
-	// The bound also keeps float-to-int conversion and queue arithmetic safe on
-	// every supported architecture; fractional request counts are not observations.
 	validCount := func(v *float64) bool {
 		return v != nil && !math.IsNaN(*v) && !math.IsInf(*v, 0) && *v >= 0 && *v <= 1e8 && math.Trunc(*v) == *v
 	}
@@ -71,8 +65,6 @@ func topologyPressure(now time.Time, epoch uint64, st WorkerStatus, o TopologyPr
 		return unknown("observation_unknown")
 	}
 	waiting, running := int(*o.Waiting), int(*o.Running)
-	// llm-d Detector.queueDepth: only locally booked work absent from the scrape
-	// is added. Scraped running is NOT queued, and KV remains measured, not summed.
 	queue := waiting + max(0, st.Inflight-waiting-running)
 	return TopologyPressure{Known: true, QueueDepth: queue, KVUtilization: *o.KVUtilization, Reason: "supplied_observation"}
 }

@@ -1,5 +1,3 @@
-// Default suites: go test ./internal/model and go test ./... (also under -race).
-// These small in-memory contracts require no artifact, subprocess, or opt-in.
 package model
 
 import (
@@ -63,9 +61,6 @@ func quantArenaExactStorage(t *testing.T, b *QuantBuilder, m *Model) {
 	if cap(m.raw) != len(m.raw) {
 		t.Fatalf("final F32 raw length=%d capacity=%d; capacity must equal length", len(m.raw), cap(m.raw))
 	}
-	// Examine ownership, not field names or a particular chunk representation.
-	// The returned Model owns its buffers. A builder reference wholly within the
-	// final raw range is only an alias; independent byte/F32 backing is retained work.
 	modelValue := reflect.ValueOf(m)
 	rawPointer := reflect.ValueOf(m.raw).Pointer()
 	rawBytes := uintptr(len(m.raw))
@@ -108,7 +103,6 @@ func quantArenaExactStorage(t *testing.T, b *QuantBuilder, m *Model) {
 				}
 				return nil
 			}
-			// Pointer-bearing backing storage remains live beyond the slice length.
 			full := v.Slice(0, v.Cap())
 			for i := 0; i < full.Len(); i++ {
 				if err := walk(full.Index(i), depth+1); err != nil {

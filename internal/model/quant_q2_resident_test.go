@@ -6,11 +6,6 @@ import (
 	"testing"
 )
 
-// refDequantQ2G128T1 is the T1 reference dequant (ggufload.dequantQ2_0Scalar) re-stated
-// locally in its original scalar form — f16 scale d, code j at bits 2*(j%4) of byte j/4,
-// y = (int(q)-1)*d — so the resident path is checked against an INDEPENDENT statement of
-// the container's semantics, not against its own per-block decode. (The model package
-// cannot import ggufload — ggufload imports model — hence the local copy.)
 func refDequantQ2G128T1(raw []byte, out, in int) []float32 {
 	nblk := in / qBlk2G128
 	w := make([]float32, out*in)
@@ -28,11 +23,6 @@ func refDequantQ2G128T1(raw []byte, out, in int) []float32 {
 	return w
 }
 
-// TestQ2ResidentMatchesDequant is the #4870 done-condition witness: a GEMV against the
-// packed-resident Q2_0 tensor — routed through the forward dispatch seam
-// (residentMatRows → q2MatRows → q2G128MatRowsRange) — is argmax-exact and within
-// |Δ|<=1e-4 of the same tensor taken through the T1 dequant-to-f32 path, at the packed
-// resident footprint (34 B per 128 weights) rather than the ~15× larger f32 expansion.
 func TestQ2ResidentMatchesDequant(t *testing.T) {
 	const (
 		out = 9   // odd, to exercise the parallel row split's tail
@@ -41,9 +31,6 @@ func TestQ2ResidentMatchesDequant(t *testing.T) {
 	nblk := in / qBlk2G128
 	raw := make([]byte, out*nblk*q2G128BlockBytes)
 	lcgBytes(raw, 0x2545f4914f6cdd1d)
-	// Pin each block's f16 scale to a small exact power of two (varied per block so a
-	// scale-indexing bug cannot cancel): random scale bytes could decode to inf/NaN, and
-	// large scales would let f32 reassociation noise crowd the 1e-4 gate.
 	scaleBits := []uint16{0x1C00, 0x2000, 0x1800, 0x2400} // 2^-8, 2^-7, 2^-9, 2^-6
 	for o := 0; o < out; o++ {
 		for b := 0; b < nblk; b++ {
@@ -56,13 +43,10 @@ func TestQ2ResidentMatchesDequant(t *testing.T) {
 		x[i] = float32((i*7)%23-11) / 16
 	}
 
-	// Resident side: the raw GGUF bytes wrapped verbatim, read through the SAME dispatch
-	// seam the CPU forward uses (residentMatRows on the q2w store).
 	qt := wrapQ2G128FromRaw(raw, out, in)
 	m := &Model{q2w: map[string]*q2Tensor{"blk.ternary.weight": qt}}
 	got := m.residentMatRows("blk.ternary.weight", x, out, in)
 
-	// Reference side: the T1 dequant-to-f32 expansion, then the dense f32 GEMV.
 	want := matRows(refDequantQ2G128T1(raw, out, in), x, out, in)
 
 	if len(got) != out {
@@ -92,8 +76,6 @@ func TestQ2ResidentMatchesDequant(t *testing.T) {
 	}
 	t.Logf("max |Δ| = %g over %d rows", maxDiff, out)
 
-	// Footprint: the resident tensor holds the GGUF bytes verbatim (34 B per 128 weights,
-	// 0.266 B/weight); the dequant-to-f32 expansion is 4 B/weight = 512/34 ≈ 15.06× larger.
 	packed := qt.footprintBytes()
 	if packed != len(raw) {
 		t.Fatalf("footprintBytes=%d, want the verbatim GGUF payload %d", packed, len(raw))
@@ -104,8 +86,6 @@ func TestQ2ResidentMatchesDequant(t *testing.T) {
 	}
 	t.Logf("packed=%d B, f32=%d B (%.2fx)", packed, f32Bytes, float64(f32Bytes)/float64(packed))
 
-	// The dequantQ2Tensor g128 arm must agree element-for-element with the T1 reference —
-	// the resident dequant IS the T1 semantics, not merely close to it.
 	wGot := dequantQ2Tensor(qt)
 	wWant := refDequantQ2G128T1(raw, out, in)
 	for i := range wWant {

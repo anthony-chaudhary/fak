@@ -35,8 +35,6 @@ func modelOptNVFP4TestTensors(scaleSuffix, globalSuffix string) map[string]tinyS
 
 // fak-test:runtime fast est=20ms lane=default
 func TestModelOptNVFP4SourceWeightOwnershipAndCPUParity(t *testing.T) {
-	// The initial source contract is deliberately single-file. Sharded ModelOpt
-	// assembly remains outside this acceptance test until the loader exposes it.
 	families := []struct {
 		name, scale, global string
 	}{

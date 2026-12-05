@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// Original channel/tap loop retained as the arithmetic and missing-history oracle.
 func conv4Original(out, mixed, weights []float32, history [][]float32, rows, width int) {
 	for t := 0; t < rows; t++ {
 		outRow := out[t*width : (t+1)*width]
@@ -53,8 +52,6 @@ func TestPrefillConv4KeepsScalarOrderAndSkippedTaps(t *testing.T) {
 				for i := range weights {
 					weights[i] = float32(i%23-11) / 17
 				}
-				// For cold t=0 these leading nonfinite weights must never be
-				// multiplied by fabricated zero rows. Only tap3 actually exists.
 				weights[0], weights[1], weights[2] = float32(math.Inf(1)), math.Float32frombits(0x7fc12345), float32(math.Inf(-1))
 				mixed[len(mixed)-1] = math.Float32frombits(0x80000000)
 				history := make([][]float32, kept)

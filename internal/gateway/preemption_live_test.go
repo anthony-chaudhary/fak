@@ -12,8 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/modelengine"
 )
 
-// TestKVPreemptorRendersIntoLiveMetrics proves the #31 metrics are on the actual
-// /metrics render path, not only the standalone WriteMetrics fragment.
 func TestKVPreemptorRendersIntoLiveMetrics(t *testing.T) {
 	srv := newTestServer(t)
 

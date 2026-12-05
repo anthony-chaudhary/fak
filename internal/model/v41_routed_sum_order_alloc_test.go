@@ -36,8 +36,6 @@ func TestV41RoutedSumOrderStableAllocations(t *testing.T) {
 		if got == nil {
 			t.Fatal("empty order lost the original non-nil slice contract")
 		}
-		// Every original slot appears once, ordered by expert and then by its
-		// original position within each equal-expert group.
 		if len(got) != len(picks) {
 			t.Fatalf("order length=%d, want one slot per input pick (%d)", len(got), len(picks))
 		}

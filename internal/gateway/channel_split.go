@@ -1,10 +1,5 @@
 package gateway
 
-// ADAPT/INSPIRE of ai-dynamo/aiperf (Apache-2.0),
-// dual-channel hot path. The dispatch side is receive-only; results return on a
-// separate send-only channel, so a slow consumer of results can never stall
-// dispatch. Component and host oracle only: not wired into a serve path.
-
 // ChannelSplitJob is one unit of dispatched work.
 type ChannelSplitJob struct {
 	ID      int

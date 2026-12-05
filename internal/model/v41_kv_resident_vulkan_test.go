@@ -11,9 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// TestV41DecodeResidentH2DVulkan is the device half of the #13821 KV-mirror
-// witness: with the mirror on, steady per-step H2D bytes are equal at ctx 4
-// and 64, and every logit equals the per-step upload path bit for bit.
 // fak-test:justify why=integration when=changed:internal/model/**
 // fak-test:runtime slow est=30s lane=optin
 func TestV41DecodeResidentH2DVulkan(t *testing.T) {

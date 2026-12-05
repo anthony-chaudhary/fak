@@ -10,8 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Admission uses only geometry, never ID filtering. This independent small
-// integer oracle includes entirely unused compressed banks.
 // fak-test:runtime fast est=10ms lane=default
 func TestV41ColdAttentionResidentAdmission(t *testing.T) {
 	prior := v41ResidentKVDisabled
@@ -52,7 +50,6 @@ func TestV41ColdAttentionResidentAdmission(t *testing.T) {
 			t.Fatalf("boundary %+v: admitted=%t", tc, got != nil)
 		}
 	}
-	// Overflow of the halved triangular product means savings exceed any int G.
 	large := &V41AttentionState{windowSize: maxInt}
 	if v41ColdAttentionResidentOwner(large, maxInt, maxInt, maxInt, attend) != large {
 		t.Fatal("overflow-safe triangular admission declined")
@@ -80,10 +77,6 @@ type v41ColdAttentionRun struct {
 	observed        []v41ColdAttentionObserved
 }
 
-// Named sinks belong to the model's immutable pool. Session.Close must retire
-// every bank and transient while preserving exactly those borrowed handles;
-// Model.CloseWeights must then release the sinks as well. Neither an arbitrary
-// survivor count nor a borrowed flag alone establishes the correct lifetime.
 func v41ColdAttentionClose(t *testing.T, s *Session, recorder *v41SharedAttentionTestBackend) {
 	t.Helper()
 	sinks := map[compute.Buffer]bool{}
@@ -122,9 +115,6 @@ func v41ColdAttentionClose(t *testing.T, s *Session, recorder *v41SharedAttentio
 	t.Logf("attention lifetime: session-owned buffers released=%d; exact borrowed sinks retained=%v; after model close allocations=0", sessionOwned, keys)
 }
 
-// Observe real adapter uploads using the existing CPU-storage recorder. Query
-// and sink bytes are removed only after checking the exact total byte count.
-// This is a source/transfer contract, not a physical-device performance result.
 func v41ColdAttentionSessionRun(t *testing.T, m *Model, seq int, step, rowLog, disabled, admitted bool) v41ColdAttentionRun {
 	t.Helper()
 	prior := v41ResidentKVDisabled
@@ -237,10 +227,6 @@ func v41ColdAttentionSessionRun(t *testing.T, m *Model, seq int, step, rowLog, d
 	return run
 }
 
-// Actual cold Prefill and first Step preserve every attention operand/output,
-// full-vocabulary logits, and the complete captured continuation state. Wrap
-// crosses the device ring modulus; oversized cold windows remain per-call.
-// Estimates are unmeasured; execution requires the separately reviewed grant.
 // fak-test:runtime medium est=30s lane=default
 func TestV41ColdAttentionResidentSession(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {
@@ -316,8 +302,6 @@ func TestV41ColdAttentionResidentSession(t *testing.T) {
 	}
 }
 
-// Pinned projected inputs expose duplicate selections, future masks, unused
-// bank rows, and an unfavorable tiny bank that must decline before allocation.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41ColdAttentionResidentProjectedRows(t *testing.T) {
 	prior := v41ResidentKVDisabled
@@ -411,8 +395,6 @@ func TestV41ColdAttentionResidentProjectedRows(t *testing.T) {
 			t.Logf("projected fixture=%s actual KV rows=%d/%d delta=%d attention H2D bytes=%d/%d gathers=%d (CPU storage only)", tc.name, on.rows, off.rows, on.rows-off.rows, on.bytes, off.bytes, on.gathers)
 		})
 	}
-	// Malformed future/unselected rows and invalid IDs cannot be hidden by the
-	// residency admission or masks; reject before the selected callback runs.
 	v41ResidentKVDisabled = false
 	for _, invalid := range []string{"future-row", "unused-row", "padding-id"} {
 		t.Run(invalid, func(t *testing.T) {

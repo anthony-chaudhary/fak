@@ -74,11 +74,6 @@ func TestComposeV4RoutedExpertsMatchesIndependentResidentOracle(t *testing.T) {
 	if reads.tensorReads != 6 || stats.SourceReads != 6 || stats.SourceBytes != 6*24 || stats.PageIn != 6 {
 		t.Fatalf("source/stage evidence reads=%d stats=%+v", reads.tensorReads, stats)
 	}
-	// Each projection is now staged one GEMM ahead of its demand (#13044), so the demand
-	// matMul finds it resident: all six page-ins are HITS on the demand path, not misses.
-	// The page-in count, read count and eviction count are unchanged from the on-demand
-	// path — the same six weights are read, uploaded and evicted — only the demand's view
-	// of them moves from miss to hit, which is exactly the overlap the fuse buys.
 	if stats.Hits != 6 || stats.Evictions != 4 || stats.PeakResidentBytes != 2*24 {
 		t.Fatalf("bounded ring stats=%+v, want hits=6 evictions=4 peak=48", stats)
 	}
@@ -92,9 +87,6 @@ func TestComposeV4RoutedExpertsAppliesOfficialAsymmetricSwiGLULimit(t *testing.T
 		layer = 3
 		limit = float32(10)
 	)
-	// Identity w1/w3 expose every clamp branch directly. w2 sums pairs so all
-	// four dimensions affect the observed output: gate below/above the limit and
-	// up below/above each symmetric bound.
 	tensors := map[string]tinySTTensor{
 		v4ComposeTensorName(layer, 0, "w1"): {dtype: "F32", shape: []int{4, 4}, data: f32TestBytes([]float32{
 			1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
@@ -156,9 +148,6 @@ func TestComposeV4RoutedExpertsAppliesOfficialAsymmetricSwiGLULimit(t *testing.T
 			t.Fatalf("limited output[%d]=%.9g want %.9g delta %.3g", i, got[i], want[i], delta)
 		}
 	}
-	// Symmetrically clamping the negative gate would produce a materially
-	// different first component; this assertion specifically witnesses the
-	// official upper-only gate clamp.
 	symmetricGate := float32(-float64(limit) / (1 + math.Exp(float64(limit))))
 	symmetricFirst := symmetricGate*(-limit) + v4SiLU(limit)*(-limit)
 	if math.Abs(float64(got[0]-symmetricFirst)) < 1e-3 {
@@ -219,8 +208,6 @@ func TestComposeV4RoutedExpertsRejectsInvalidInputs(t *testing.T) {
 	}
 	be.Free(cases[len(cases)-1].x)
 
-	// A malformed complete selection is refused before any source IO or ring
-	// mutation, even when the malformed expert appears after a valid one.
 	badTensors := map[string]tinySTTensor{
 		v4ComposeTensorName(layer, 0, "w1"): {dtype: "F32", shape: []int{1, 1}, data: f32TestBytes([]float32{1})},
 		v4ComposeTensorName(layer, 0, "w2"): {dtype: "F32", shape: []int{1, 1}, data: f32TestBytes([]float32{1})},
@@ -249,13 +236,6 @@ func TestComposeV4RoutedExpertsRejectsInvalidInputs(t *testing.T) {
 	}
 }
 
-// v4OverlapBackend models a device whose host->device transfer lands while OTHER compute
-// runs: any pending fence is satisfied the moment a MatMul completes. That is the physical
-// behaviour staging a projection a GEMM ahead exists to exploit, and it is what makes the
-// fuse observable rather than merely asserted — a transfer issued before a GEMM is Done by
-// the time its own demand arrives (overlap), while one issued with no GEMM in between must
-// be waited on (blocking). MatMul also flags any GEMM against a not-yet-landed weight, so a
-// skipped fence fails the test rather than quietly multiplying stale bytes.
 type v4OverlapBackend struct {
 	compute.Backend
 	inflight      map[compute.Buffer]bool // weights whose transfer has not yet landed
@@ -299,19 +279,12 @@ func (b *v4OverlapBackend) MatMul(w, x compute.Tensor) compute.Tensor {
 		b.unfencedGEMMs++
 	}
 	out := b.Backend.MatMul(w, x)
-	// Completing a GEMM lets every in-flight transfer land, modelling overlap.
 	for buf := range b.inflight {
 		delete(b.inflight, buf)
 	}
 	return out
 }
 
-// TestComposeV4RoutedExpertsStagesAheadOnAnAsyncBackend is the #13044 witness: on a
-// backend whose transfers land while other compute runs, staging a projection a GEMM ahead
-// of its demand lets that transfer land underneath the work between them, so the fuse is
-// observable as overlap rather than merely asserted. The backend flags any GEMM run against
-// a weight whose own transfer had not landed, so a skipped fence fails the test instead of
-// silently producing wrong numbers; the outputs are checked against the resident oracle.
 func TestComposeV4RoutedExpertsStagesAheadOnAnAsyncBackend(t *testing.T) {
 	const layer = 9
 	weights := map[int]map[string][]float32{
@@ -394,8 +367,6 @@ func newV4ComposeFixtureSource(t *testing.T, tensors map[string]tinySTTensor) (*
 	return source, rr
 }
 
-// residentV4CompositionOracle deliberately does not call the production stager,
-// backend MatMul, or SiLU helper. It is an independent row-major scalar oracle.
 func residentV4CompositionOracle(x []float32, routes []v4RoutedExpert, weights map[int]map[string][]float32) []float32 {
 	out := make([]float32, len(x))
 	for _, route := range routes {

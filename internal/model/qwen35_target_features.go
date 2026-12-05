@@ -10,11 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// This is a host-f32/HAL diagnostic target primitive for #12727, not a DFlash2 decoder or
-// artifact admission. It captures actual post-block residuals and reuses the
-// complete Qwen speculative transaction (attention KV, recurrent/conv state,
-// lineage and final-hidden history). No state is reconstructed from embeddings.
-// The eventual sidecar adapter must separately bind the checkpoint and its taps.
 const qwen35TargetFeatureMaxTokens = 8
 
 type qwen35TargetFeatureRow struct {
@@ -35,12 +30,6 @@ func (c *qwen35TargetLayerCapture) record(token, position, layer int, hidden []f
 	}
 }
 
-// qwen35TargetFeatureTransaction stages features privately until Commit. The
-// caller owns the Session exclusively from begin through Commit/Abort, just as
-// for the existing target transaction: no concurrent Step/Close/prefix restore,
-// no streaming publication before Commit. Independent sessions share no mutable
-// feature state. The active-session pointer rejects nested transactions; it is
-// not a replacement for the engine's single-session execution owner.
 type qwen35TargetFeatureTransaction struct {
 	tx         *qwen35MTPTargetTransaction
 	layers     []int
@@ -74,8 +63,6 @@ func beginQwen35TargetFeatureTransaction(target *Session, beforeLogits []float32
 	}
 	f := &qwen35TargetFeatureTransaction{tx: tx, layers: append([]int(nil), layers...)}
 	target.qwen35TargetFeatureTxn = f
-	// Explicit serial native execution is the reference, not a claimed single
-	// target panel. It also avoids the MTP panel's final-hidden-only capture.
 	tx.verify = f.verifyNative
 	return f, nil
 }
@@ -96,9 +83,6 @@ func (f *qwen35TargetFeatureTransaction) release() {
 	f.panelValid = nil
 }
 
-// Verify returns next-token logits after each supplied token. The caller must
-// prepend its beforeLogits when comparing proposals. Features remain private;
-// accepted is selected by exact target verification, not drafter confidence.
 func (f *qwen35TargetFeatureTransaction) Verify(ctx context.Context, tokens []int) ([][]float32, error) {
 	if !f.active() || f.tx.verifyStarted {
 		return nil, errors.New("model: target feature transaction is closed or already verified")
@@ -185,12 +169,6 @@ func (f *qwen35TargetFeatureTransaction) verifyNative(tokens []int) (rows [][]fl
 	return rows, receipt, nil
 }
 
-// Commit returns only accepted feature rows, in target token order, and the
-// logits at that boundary. A partial commit uses the existing complete snapshot
-// restore + native Step replay, or the explicitly selected device panel
-// reuses retained GDN projections; bare KV eviction cannot restore Qwen GDN state.
-// The returned rows own their storage independently of the Session and future
-// transactions. This method does not decide acceptance or emit tokens.
 func (f *qwen35TargetFeatureTransaction) Commit(ctx context.Context, accepted int) ([]float32, []qwen35TargetFeatureRow, error) {
 	if !f.active() || !f.tx.verifyStarted || !f.tx.verifiedLive {
 		return nil, nil, errors.New("model: target features require successful verification before commit")
@@ -241,9 +219,6 @@ func (f *qwen35TargetFeatureTransaction) Abort() error {
 	return nil
 }
 
-// admitQwen35TargetFeaturePanel is allocation-free with respect to backend
-// resources. Callers may probe it before sidecar acquisition; dispatch repeats
-// it under the live execution owner. It never enables a Session/global policy.
 func admitQwen35TargetFeaturePanel(s *Session, layers []int, width int) error {
 	if err := validateQwen35TargetFeatureSession(s); err != nil {
 		return err
@@ -308,8 +283,6 @@ func qwen35TargetFeaturePanelPosition(cfg Config, base, rows int) error {
 		return errors.New("model: target feature panel position range is invalid")
 	}
 	for layer := 0; layer < cfg.NumLayers; layer++ {
-		// Scalar Step may switch to QSA on any row, while the sequence operation
-		// computes dense attention. Refuse even a crossing in the last row.
 		if cfg.ShouldUseQSASparseGather(layer, base+rows, 1) {
 			return errors.New("model: target feature panel would cross scalar QSA selection")
 		}
@@ -317,8 +290,6 @@ func qwen35TargetFeaturePanelPosition(cfg Config, base, rows int) error {
 	return nil
 }
 
-// This additive constructor is deliberately not called by the default DFlash
-// request. A later typed per-request policy must explicitly choose width 4 or 8.
 func beginQwen35TargetFeaturePanelTransaction(s *Session, beforeLogits []float32, layers []int, width int) (*qwen35TargetFeatureTransaction, error) {
 	if err := admitQwen35TargetFeaturePanel(s, layers, width); err != nil {
 		return nil, err
@@ -360,8 +331,6 @@ func beginQwen35TargetFeaturePanelTransaction(s *Session, beforeLogits []float32
 		}
 		rows, _, receipt, err = s.verifyQwen35DeviceFeaturePanel(tokens, f.tx.beforeLogits, true, f)
 		if err != nil {
-			// Selected failure cannot trigger tx.verifyOwned's generic downgrade
-			// fallback, which has neither intermediate taps nor panel accounting.
 			return nil, receipt, fmt.Errorf("model: selected target feature panel failed: %v", err)
 		}
 		if !f.panelValid() {
@@ -389,8 +358,6 @@ func (f *qwen35TargetFeatureTransaction) verifyPanelOwned(tokens []int) (rows []
 	completed := false
 	defer func() {
 		if !completed {
-			// The inner execution scope has already unwound. Preserve its primary
-			// failure while aborting every transaction-owned sibling.
 			suppressBackendCleanupPanic(func() { _ = f.Abort() })
 		}
 	}()
@@ -416,9 +383,6 @@ func (f *qwen35TargetFeatureTransaction) readPanelFeatures(tokens []int, base in
 	hidden, backend := f.tx.target.M.Cfg.HiddenSize, f.tx.target.Backend
 	var grouped [][]float32
 	if reader, ok := compute.ResolveV41DeferredStatus(backend); ok && len(panels) > 1 {
-		// The existing reader accepts any owned F32 shape. With no status
-		// records it borrows every tap tensor and returns one flat host row
-		// per tensor behind a single checked host fence.
 		tensors := make([]compute.Tensor, len(panels))
 		for i, panel := range panels {
 			tensor := panel.Rows

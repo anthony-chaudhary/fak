@@ -2,20 +2,12 @@
 
 package model
 
-// q4kBlockDot256x2AVX2 computes two independent exact four-accumulator dots
-// against one decoded 256-value block. The output holds the two block sums.
-//
-//go:noescape
 func q4kBlockDot256x2AVX2(weights, x0, x1, dst *float32)
 
 func init() {
 	q4kGemmF32RangeArch = q4kGemmF32RangeAVX2
 }
 
-// q4kGemmF32RangeAVX2 retains the scalar GEMM's once-per-block dequantization
-// across all P tokens. Token pairs share each decoded weight load in the SIMD
-// block dot, but never share an accumulator. Each block sum is then added in
-// the original order. The existing caller owns parallel output-row partitioning.
 func q4kGemmF32RangeAVX2(qt *q4kTensor, X []float32, P int, Y []float32, lo, hi int) bool {
 	if qtier < tierAVX2 || qgemmMode == qgemmModeLegacy || qgemmMode == qgemmModeAccel ||
 		qt == nil || P <= 1 || qt.out <= 0 || qt.in <= 0 || qt.nblk <= 0 ||

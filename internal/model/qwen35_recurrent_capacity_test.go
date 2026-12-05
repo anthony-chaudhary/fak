@@ -5,11 +5,6 @@ import (
 )
 
 func TestQwen35RecurrentPricingAndCapacityWitness(t *testing.T) {
-	// First witness requirements (#9957):
-	// 1. Tiny geometry fixture emits exact conv + recurrent bytes per unit
-	// 2. Accepts N units at capacity
-	// 3. Deterministically refuses N+1 before any backend buffer is allocated
-	// 4. Free unit tracking and reuse
 
 	cfg := Config{
 		ModelType:           "qwen3_5_text",
@@ -28,7 +23,6 @@ func TestQwen35RecurrentPricingAndCapacityWitness(t *testing.T) {
 		t.Fatalf("ComputeQwen35RecurrentPricing failed: %v", err)
 	}
 
-	// 1. Verify exact bytes per layer and per unit
 	if pricing.StateDtype != "f32" {
 		t.Fatalf("stateDtype = %q, want f32", pricing.StateDtype)
 	}
@@ -59,7 +53,6 @@ func TestQwen35RecurrentPricingAndCapacityWitness(t *testing.T) {
 		t.Fatalf("NewQwen35RecurrentUnitManager failed: %v", err)
 	}
 
-	// 2. Accept exactly N=3 units
 	u0, err := mgr.Admit()
 	if err != nil || u0 < 0 {
 		t.Fatalf("admit unit 0 failed: %v", err)
@@ -77,13 +70,11 @@ func TestQwen35RecurrentPricingAndCapacityWitness(t *testing.T) {
 		t.Fatalf("expected 3 active, 0 free units; got %d active, %d free", mgr.ActiveUnits(), mgr.FreeUnits())
 	}
 
-	// 3. Deterministically refuse N+1
 	u3, err := mgr.Admit()
 	if err == nil {
 		t.Fatalf("admit N+1 unexpectedly succeeded with unit %d", u3)
 	}
 
-	// 4. Releasing a unit permits subsequent admission
 	if err := mgr.Release(u1); err != nil {
 		t.Fatalf("release u1 failed: %v", err)
 	}
@@ -98,10 +89,6 @@ func TestQwen35RecurrentPricingAndCapacityWitness(t *testing.T) {
 }
 
 func TestQwen35Recurrent16BitPricingAndCapacityWitness(t *testing.T) {
-	// Requirements (#11103):
-	// 1. 16-bit recurrent pricing halves memory consumption per unit (50% recurrent state bytes).
-	// 2. Capacity allows doubling max concurrent units within the same total byte budget.
-	// 3. State allocation produces exact 16-bit byte buffers for admitted units.
 
 	cfg := Config{
 		ModelType:           "qwen3_5_text",
@@ -127,7 +114,6 @@ func TestQwen35Recurrent16BitPricingAndCapacityWitness(t *testing.T) {
 				t.Fatalf("ComputeQwen35RecurrentPricingWithDtype(%s) failed: %v", dtype, err)
 			}
 
-			// 1. Prove 16-bit recurrent pricing halves memory consumption per unit
 			if pricing16.StateDtype != dtype {
 				t.Fatalf("stateDtype = %q, want %q", pricing16.StateDtype, dtype)
 			}
@@ -158,9 +144,6 @@ func TestQwen35Recurrent16BitPricingAndCapacityWitness(t *testing.T) {
 	}
 
 	t.Run("double_capacity_within_same_byte_budget", func(t *testing.T) {
-		// 2. Prove capacity allows doubling max concurrent units within the same total byte budget
-		// Budget: f32Pricing.TotalCapacityBytes (3584 * 3 = 10752 bytes).
-		// Under 16-bit (1792 bytes/unit), double the units (6 units) requires exactly 10752 bytes.
 		doubleUnits := maxUnits * 2
 		pricingDouble, err := ComputeQwen35RecurrentPricingWithDtype(cfg, doubleUnits, "f16")
 		if err != nil {
@@ -208,13 +191,11 @@ func TestQwen35Recurrent16BitPricingAndCapacityWitness(t *testing.T) {
 				mgrDouble.CommittedBytes(), f32Pricing.TotalCapacityBytes)
 		}
 
-		// (2N + 1)-th unit must be deterministically refused
 		extraUnit, err := mgrDouble.Admit()
 		if err == nil {
 			t.Fatalf("admit 2N+1 unexpectedly succeeded with unit %d", extraUnit)
 		}
 
-		// Releasing a unit frees it and allows reuse
 		if err := mgrDouble.Release(admitted[2]); err != nil {
 			t.Fatalf("release unit failed: %v", err)
 		}
@@ -230,19 +211,16 @@ func TestQwen35Recurrent16BitPricingAndCapacityWitness(t *testing.T) {
 	})
 
 	t.Run("validation_and_defaults", func(t *testing.T) {
-		// Empty defaults to f32
 		pDefault, err := ComputeQwen35RecurrentPricingWithDtype(cfg, 1, "")
 		if err != nil || pDefault.StateDtype != "f32" || pDefault.ElementBytes != 4 {
 			t.Fatalf("expected f32 default, got %+v, err %v", pDefault, err)
 		}
 
-		// Unsupported dtype rejected
 		_, err = ComputeQwen35RecurrentPricingWithDtype(cfg, 1, "int8")
 		if err == nil {
 			t.Fatal("expected error for int8 dtype")
 		}
 
-		// Invalid maxUnits rejected
 		_, err = ComputeQwen35RecurrentPricingWithDtype(cfg, 0, "f16")
 		if err == nil {
 			t.Fatal("expected error for maxUnits = 0")
@@ -275,8 +253,6 @@ func TestQwen35StateConsumersRejectInvalidGeometry(t *testing.T) {
 	if _, err := NewQwen35PreallocatedStateBank(badLayers, 1); err == nil {
 		t.Error("bank accepted zero hybrid layers")
 	}
-	// Both consumers must reject aggregate overflow before allocating state.
-	// Use geometry that exceeds int64 total bytes on both 32- and 64-bit hosts.
 	cfg.LinearKeyHeadDim = int(^uint(0)>>1) / 8
 	cfg.NumLayers = 32
 	cfg.LayerTypes = make([]string, cfg.NumLayers)

@@ -11,9 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// An OpenAI prompt array of two or more strings is a batch; merging it into one
-// prompt silently returns one choice for N prompts, so the route refuses it
-// before admission and before any SSE preamble.
 // fak-test:runtime fast est=50ms
 func TestCompletionsPromptArrayBatchRefused(t *testing.T) {
 	srv := newTestServer(t)

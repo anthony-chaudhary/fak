@@ -14,8 +14,6 @@ import (
 	"github.com/anthony-chaudhary/fak/pkg/turncost"
 )
 
-// bindWarmupStreams uses the live admission bound, never a reporter-supplied
-// stream count. A missing or unbounded controller cannot reserve fixed state.
 func bindWarmupStreams(cap kvbudget.WarmupCapacity, ctl *AdmissionController) kvbudget.WarmupCapacity {
 	if cap.FixedBytesPerStream > 0 {
 		cap.MaxConcurrentStreams = 0
@@ -38,8 +36,6 @@ func kvStatsWarmupCapacity(st agent.KVMemoryStats, ctl *AdmissionController) (kv
 		UsableBytes: usable, BytesPerToken: st.BytesPerToken,
 		FixedBytesPerStream: st.FixedBytesPerStream,
 	}, ctl)
-	// Preserve legacy missing-measurement behavior for uniform layouts. Known
-	// fixed state must instead reach the derive, including its refusal reasons.
 	return cap, st.FixedBytesPerStream > 0 || (st.BytesPerToken > 0 && usable > 0)
 }
 
@@ -257,11 +253,6 @@ func (s *Server) CheckMaxTotalTokens(n int) error {
 	return nil
 }
 
-// SetAdmissionController wires the native serving admission gate (#35) onto the Server so its
-// L2 serving-metrics fragment (fak_sched_*) renders into the live /metrics surface. The host
-// calls this once the native iteration scheduler (modelengine.NativeScheduler) is on the serve
-// loop; passing nil detaches it (the surface goes inert — no fak_sched_* series). Settable
-// after New, mirroring SetFleetMembership / SetKVResidencyReclaimer. A nil receiver is a no-op.
 func (s *Server) SetAdmissionController(c *AdmissionController) {
 	if s == nil {
 		return
@@ -270,9 +261,6 @@ func (s *Server) SetAdmissionController(c *AdmissionController) {
 	s.admissionCtl = c
 	s.admissionMu.Unlock()
 	if c != nil {
-		// Retain declared fixed state even before RunWarmup. Both initialization
-		// orders must enforce a refused derive on the served path, including when
-		// an explicit token budget would otherwise skip measured derivation.
 		if cap, found := s.WarmupCapacity(); found && cap.FixedBytesPerStream > 0 {
 			s.SetWarmupCapacity(cap)
 		}
@@ -301,10 +289,6 @@ func (s *Server) SetAdmissionController(c *AdmissionController) {
 	}
 }
 
-// writeAdmissionMetrics folds the wired admission gate's L2 serving-metrics fragment
-// (fak_sched_running/waiting/admitted/...) onto the gateway /metrics surface (#35). A Server
-// with no controller attached emits nothing — no phantom zero series — the same host-injected,
-// inert-by-default posture as writeFleetMembershipMetrics and the KV-residency seams.
 func (s *Server) writeAdmissionMetrics(b *strings.Builder) {
 	if s == nil || b == nil {
 		return
@@ -318,13 +302,6 @@ func (s *Server) writeAdmissionMetrics(b *strings.Builder) {
 	c.WriteMetrics(b)
 }
 
-// writeTenantAdmissionMetrics folds the wired per-tenant admission gates' shed counters
-// onto the gateway /metrics surface (#14453): one labeled counter row per tenant ever
-// shed, per gate family — rate (the request-rate bucket), inflight (the request-count
-// caps), token (the per-principal rolling-window allotment book). A Server with no
-// tenant gate attached emits nothing — no phantom zero series — the same host-injected,
-// inert-by-default posture as writeAdmissionMetrics. Rows are sorted by tenant then gate
-// so a scrape is deterministic.
 func (s *Server) writeTenantAdmissionMetrics(b *strings.Builder) {
 	if s == nil || b == nil {
 		return
@@ -367,11 +344,6 @@ func (s *Server) writeTenantAdmissionMetrics(b *strings.Builder) {
 	}
 }
 
-// admitStreamedTurn is beginServedAdmission plus the refusal both streaming surfaces own
-// identically: a refused admission is logged with the surface's own `lane` word, answered on w as
-// an upstream error, and reported ok=false — the caller's cue to stop and return "response
-// owned". On ok=true the caller MUST defer the returned lease's Release, exactly as it would with
-// beginServedAdmission directly; the lease is nil-safe when no admission control is attached.
 func (s *Server) admitStreamedTurn(ctx context.Context, w http.ResponseWriter, lane string, turn servedSessionTurn, messages []agent.Message, tools []agent.ToolDef, maxTokens int) (*AdmissionLease, bool) {
 	lease, err := s.beginServedAdmission(ctx, turn, messages, tools, maxTokens)
 	if err != nil {
@@ -382,26 +354,6 @@ func (s *Server) admitStreamedTurn(ctx context.Context, w http.ResponseWriter, l
 	return lease, true
 }
 
-// beginServedAdmission is the served request's admission boundary, coarsest bound
-// first: the per-principal request-rate bucket (the Server's requestRateGate, #14453 —
-// TensorFold borrow, integer ns-token credit on a monotonic clock, consulted ahead of
-// EVERYTHING so a request arriving faster than its principal's rate is shed before it
-// can queue, hold, or reserve; the one-token debit stands once admitted and a
-// later-stage refusal cancels it) — then the request-count inflight gate (the Server's
-// inflightGate, #14453 — TensorFold borrow, global/per-key/per-principal caps on
-// concurrent requests, consulted ahead of the rest so a request that cannot fit the
-// node's inflight caps never queues or reserves) — then the
-// scheduler slot (admissionCtl, #35); a queued request must not hold token budget while
-// it waits — then the caller's OWN per-principal allotment (principalTokenRates, #5379),
-// then the shared provider token window (tokenRateGate, #2019). A shed at any stage
-// frees everything the earlier stages granted. With no gate attached it is inert (nil
-// lease, nil error) and the request path is byte-for-byte historical.
-//
-// The per-principal allotment is checked BEFORE the shared provider window on purpose: a
-// tenant already over its own cap must be shed without first reserving — and briefly
-// holding — a slice of the budget every other tenant is competing for. The reverse order
-// would let a tenant that is going to be refused anyway still push the shared window
-// toward saturation.
 func (s *Server) beginServedAdmission(ctx context.Context, turn servedSessionTurn, messages []agent.Message, tools []agent.ToolDef, maxTokens int, queuedObserver ...func()) (*AdmissionLease, error) {
 	if s == nil {
 		return nil, nil
@@ -421,13 +373,6 @@ func (s *Server) beginServedAdmission(ctx context.Context, turn servedSessionTur
 	ig := s.inflightGate
 	s.admissionMu.RUnlock()
 	prl := s.principalRateLimiterInstance()
-	// The per-principal request-rate bucket (TensorFold borrow) is consulted FIRST —
-	// coarser than even the request-count inflight gate: a host-level arrival-rate bound
-	// sheds before any hold is taken, so a refusal here frees nothing. The one-token
-	// debit stands once admitted (the request consumed rate budget at admission); a
-	// later-stage refusal CANCELS it (the provider was never called), and the seat rides
-	// the request's single lease-release path like the inflight hold. A Server with no
-	// installed gate leaves the request path byte-for-byte historical.
 	var rateHold *RateLease
 	if rg != nil {
 		p := principalFromContext(ctx)
@@ -451,10 +396,6 @@ func (s *Server) beginServedAdmission(ctx context.Context, turn servedSessionTur
 			return nil, err
 		}
 	}
-	// Zero disables the controller's token limit, so a refused fixed-state
-	// derive must stop here rather than install zero or retain a default budget.
-	// Validate the SAME captured controller used for Acquire: a concurrent
-	// replacement must not check one stream bound then acquire under another.
 	if err := fixedWarmupCapacityAdmissionError(cap, c, fraction); err != nil {
 		prlHold.Cancel()
 		rateHold.Cancel() // nil-safe: the provider was never called
@@ -466,12 +407,6 @@ func (s *Server) beginServedAdmission(ctx context.Context, turn servedSessionTur
 	if c == nil && g == nil && b == nil && ig == nil && rateHold == nil && prlHold == nil {
 		return nil, nil
 	}
-	// The request-count inflight gate (TensorFold borrow) is consulted ahead of the
-	// scheduler slot — the coarsest COUNT bound: a request that cannot even fit the
-	// node's inflight caps must not queue, reserve a slot, or touch any tenant budget.
-	// TensorFold keys its per-key caps by the verified key digest — the request's
-	// principal; fak's authenticated principal IS the keyset-bound identity, so both
-	// axes take it. A host using the kernel directly may pass a finer key.
 	var hold *InflightLease
 	if ig != nil {
 		p := principalFromContext(ctx)
@@ -492,9 +427,6 @@ func (s *Server) beginServedAdmission(ctx context.Context, turn servedSessionTur
 				Priority: turn.state.Priority,
 				Tokens:   estimateServedAdmissionTokensWithCap(messages, tools, maxTokens, preallocCeiling),
 			}
-			// The ingress context already carries the effective client deadline.
-			// Preserve that absolute boundary for the controller's existing EDF
-			// tiebreak; do not restart the original budget after request preparation.
 			if ctx != nil {
 				if deadline, ok := ctx.Deadline(); ok {
 					req.CreatedAt = time.Now()
@@ -514,8 +446,6 @@ func (s *Server) beginServedAdmission(ctx context.Context, turn servedSessionTur
 	var res *TokenReservation
 	if b != nil {
 		var err error
-		// principalFromContext is "" for an unidentified caller; the book charges those to
-		// its single shared allotment rather than to a fresh (bypassable) one.
 		res, err = b.Admit(principalFromContext(ctx), estimate)
 		if err != nil {
 			prlHold.Cancel()
@@ -528,9 +458,6 @@ func (s *Server) beginServedAdmission(ctx context.Context, turn servedSessionTur
 	if g != nil {
 		shared, err := g.Admit(estimate)
 		if err != nil {
-			// The provider window refused, so the provider is never called: cancel (charge
-			// nothing) rather than Release (charge the estimate) the allotment this tenant
-			// held for one instant — a neighbour's saturation must not spend its budget.
 			prlHold.Cancel()
 			rateHold.Cancel() // nil-safe: refund the rate token — the provider was never called
 			res.cancel()
@@ -547,11 +474,6 @@ func (s *Server) beginServedAdmission(ctx context.Context, turn servedSessionTur
 		}
 		lease.tokenRes = res
 	}
-	// Tie the inflight hold's release to the request's single lease-release path: ride
-	// the TokenReservation linked chain when a token reservation exists, or become the
-	// lease's sole tokenRes when it does not (the beginCausalEmbeddingAdmission
-	// precedent). A double Release cannot double-decrement: every carrier settles under
-	// its own sync.Once.
 	if hold != nil {
 		tail := res
 		for tail != nil && tail.linked != nil {
@@ -566,11 +488,6 @@ func (s *Server) beginServedAdmission(ctx context.Context, turn servedSessionTur
 			lease.tokenRes = hold.head
 		}
 	}
-	// Tie the rate seat's release to the SAME single lease-release path as the inflight
-	// hold: the request consumed rate budget at admission, so the seat lives until the
-	// request's lease releases (a later-stage refusal already cancelled it above, which
-	// is idempotent against this release). Ride the linked chain when one exists, or
-	// become the lease's sole tokenRes when it does not.
 	if rateHold != nil {
 		if lease == nil {
 			lease = &AdmissionLease{}
@@ -602,11 +519,6 @@ func (s *Server) beginServedAdmission(ctx context.Context, turn servedSessionTur
 	return lease, nil
 }
 
-// inflightShedReason maps the live inflight gate's closed refusal classes onto the shed
-// reason a client sees, naming WHICH class fired (global / key / capacity) — the
-// actionable difference between "the node is full" and "your key is over its cap". The
-// wording follows the borrowed upstream operator messages; HTTP mapping stays 429
-// through admissionErrorStatus.
 func inflightShedReason(err error) string {
 	switch {
 	case errors.Is(err, ErrInflightGlobal):
@@ -620,11 +532,6 @@ func inflightShedReason(err error) string {
 	}
 }
 
-// rateShedReason maps the live rate gate's closed refusal classes onto the shed reason a
-// client sees, naming WHICH class fired — the actionable difference between "you are
-// sending requests too fast, wait N seconds" and "the node's rate-table is full". The
-// wording follows the borrowed upstream operator messages; HTTP mapping stays 429
-// through admissionErrorStatus.
 func rateShedReason(err error) string {
 	switch {
 	case errors.Is(err, ErrRequestRateLimited):
@@ -676,9 +583,6 @@ func acquireObserved(ctx context.Context, c *AdmissionController, req SeqRequest
 	}
 }
 
-// servedPromptChars is the raw character volume of one served turn's prompt side —
-// messages plus tool schemas — shared by the scheduler gate's single-axis estimate and
-// the token-rate gate's input/output split.
 func servedPromptChars(messages []agent.Message, tools []agent.ToolDef) int {
 	chars := 0
 	for _, m := range messages {
@@ -700,8 +604,6 @@ func estimateServedAdmissionTokens(messages []agent.Message, tools []agent.ToolD
 	return estimateServedAdmissionTokensWithCap(messages, tools, maxTokens, DefaultPreallocCeiling)
 }
 
-// servedPromptTokenEstimate is the admission gate's pre-tokenization prompt size: one token per
-// four characters, never zero for a non-empty prompt.
 func servedPromptTokenEstimate(messages []agent.Message, tools []agent.ToolDef) int {
 	chars := servedPromptChars(messages, tools)
 	tokens := chars / 4
@@ -711,13 +613,6 @@ func servedPromptTokenEstimate(messages []agent.Message, tools []agent.ToolDef) 
 	return tokens
 }
 
-// servedAdmissionMaxTokens applies the in-kernel context clamp to the output budget the
-// admission gate charges. Without it a prompt that fits the served window is still charged
-// its full max_tokens reservation, which can exceed the scheduler token budget and be refused
-// as context_length_exceeded although the planner would clamp and decode. The clamp is only
-// applied when the planner reports a window (in-kernel); upstream planners keep their own
-// limits. When the estimate says the prompt cannot fit, the request is left unchanged and the
-// planner decides from exact token counts.
 func servedAdmissionMaxTokens(messages []agent.Message, tools []agent.ToolDef, maxTokens int, window int) int {
 	if window <= 0 || maxTokens <= 0 {
 		return maxTokens
@@ -780,8 +675,6 @@ func admissionErrorStatus(err error) (status int, code, msg string, ok bool) {
 		return http.StatusBadRequest, "context_length_exceeded", reason, true
 	case VerdictShed:
 		msg := "scheduler overloaded — back off and retry"
-		// A token-rate shed (#2019) names the provider cap that fired so the client's
-		// backoff can be informed; the historical slot shed carries no reason.
 		if reason := strings.TrimSpace(ae.Reason); reason != "" {
 			msg += ": " + reason
 		}

@@ -4,9 +4,6 @@ package model
 
 import "github.com/anthony-chaudhary/fak/internal/metalgemm"
 
-// metalDecodeProjection resolves one resident decode projection: the native k-quant handle when
-// the loader kept the checkpoint's Q4_K/Q5_K/Q6_K rows, else the Q8 handle. ok is false when the
-// projection has no resident Metal form.
 func (m *Model) metalDecodeProjection(name string) (*metalgemm.Q8Weight, metalgemm.KQuantProjection, bool) {
 	if qt := m.q4kw[name]; qt != nil {
 		w := m.metalQ4KWeight(name, qt)
@@ -31,8 +28,6 @@ func (m *Model) metalDecodeProjection(name string) (*metalgemm.Q8Weight, metalge
 	return nil, metalgemm.KQuantProjection{}, false
 }
 
-// qwen35MixerDecodeWeights resolves the five linear-attention mixer projections of layer into a
-// decode weight set, each served as Q8 or from its native k-quant rows.
 func (m *Model) qwen35MixerDecodeWeights(layer int) (metalgemm.Qwen35DecodeWeights, bool) {
 	var w metalgemm.Qwen35DecodeWeights
 	q8 := [5]**metalgemm.Q8Weight{&w.InQKV, &w.InZ, &w.InB, &w.InA, &w.Out}

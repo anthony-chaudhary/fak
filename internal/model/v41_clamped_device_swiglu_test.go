@@ -11,8 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// [SW-VERIFIED]: the recorder executes real packed Q2_K MatMul through cpu-ref.
-// Only public Backend.Read calls are charged as device-to-host transfers.
 type v41ClampedReadBackend struct {
 	*v41HalSeamBackend
 	reads, readBytes             int
@@ -115,7 +113,6 @@ func (b *v41ClampedLimitBackend) SwiGLUWithLimit(g, u compute.Tensor, limit floa
 	gate, up := b.Backend.Read(g), b.Backend.Read(u)
 	values := make([]float32, len(gate))
 	for i := range values {
-		// Independent closed form: gate has no lower bound.
 		clampedGate := min(gate[i], limit)
 		clampedUp := max(-limit, min(up[i], limit))
 		values[i] = clampedGate / (1 + float32(math.Exp(float64(-clampedGate)))) * clampedUp
@@ -178,8 +175,6 @@ func TestV41ClampedDeviceSwiGLUSessionStepAndSuffix(t *testing.T) {
 					t.Fatal(err)
 				}
 				b.session = s
-				// Keep this routed-expert activation witness's transfer envelope
-				// separate from the shared-expert activation witness.
 				s.v41State().sharedActivation = nil
 				t.Cleanup(s.Close)
 				if len(s.Prefill([]int{1, 2, 3})) == 0 || !s.v41IncrementalEligible() {
@@ -328,7 +323,6 @@ func TestV41ClampedDeviceSwiGLUWidth2048AndLegacyFallback(t *testing.T) {
 			s.Close()
 		}
 	}
-	// A configured nonpositive limit retains the historical device SwiGLU path.
 	for _, limit := range []float64{0, -2, math.NaN(), math.Inf(1)} {
 		m.Cfg.SwigluLimit = limit
 		b := &v41ClampedLimitBackend{v41ClampedReadBackend: newV41ClampedReadBackend()}
@@ -364,7 +358,6 @@ func TestV41ClampedDeviceSwiGLUFailureFreesAndRetries(t *testing.T) {
 				t.Fatal(err)
 			}
 			b.session = s
-			// Fault injection and attribution in this test target routed experts.
 			s.v41State().sharedActivation = nil
 			t.Cleanup(s.Close)
 			s.Prefill([]int{1, 2, 3})
@@ -412,8 +405,6 @@ func TestV41ClampedDeviceSwiGLUFailureFreesAndRetries(t *testing.T) {
 			}
 			b.failActivation, b.failRead = false, false
 			b.failReadAt, b.failMatmulAt = 0, 0
-			// A selected-device failure closes the session (no CPU retry); the
-			// retry is a fresh session over the same model and backend.
 			var closed *BackendForwardOperationError
 			if err := panicAsError(func() { s.Step(4) }); !errors.As(err, &closed) || !errors.Is(err, compute.ErrVulkanExecutionFailed) {
 				t.Errorf("failed selected activation left the session usable: %v", err)

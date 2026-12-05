@@ -8,22 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// quant_kquant_int8_q2k_test.go is the manifest-declared parity witness for the Q2_K int8 GEMV
-// (internal/model/quant_kquant_int8_q2k.go). It is authored against the SPECIFICATION, not the
-// implementation: the oracle is the f32 kQuantMatRows / kQuantMatRowsRange path (byte-layout
-// authority = q2kDequantSuperBlockScalar), and the candidate is the int8 path under the SDOT gate.
-//
-// Q2_K is AFFINE with 16-wide sub-blocks: w[j] = d*sc_s*q2[j] - min*m_s, q8 activation
-// x[j] = dx_b*qx[j] per 32-wide block. The int8 path is therefore APPROXIMATE (it adds activation
-// quantization) so the f32 x-oracle gap is dominated by quantization noise, not kernel error. Two
-// independent checks separate those: (a) cosine + the canonical per-row relative bound, and (b) a
-// float64 EXACT oracle — dot(dequant(w), dequant_activation) — which the kernel must match to a
-// small absolute error. (b) is the invariant that actually fails on a swapped half / wrong
-// sub-block map; (a) alone is cancellation-sensitive (even the shipped Q5_K/Q6_K metric exceeds
-// 0.02 on some seeds).
-
-// q2kTestTensor builds a resident Q2_K tensor over randomized LCG code/scale bytes, forcing d = 1.0
-// (f16One) and a caller-supplied finite min so no Inf/NaN can appear.
 func q2kTestTensor(out, in int, seed uint64, minBits uint16) *kQuantTensor {
 	nblk := in / qkK
 	bb := kindQ2K.blockBytes()
@@ -39,8 +23,6 @@ func q2kTestTensor(out, in int, seed uint64, minBits uint16) *kQuantTensor {
 	return quantizeKQuantFromRaw(raw, out, in, kindQ2K)
 }
 
-// q2kTestActivation returns a non-trivial activation; variant 0 is the established deterministic
-// pattern, variant 1 is a seeded pseudo-random variant.
 func q2kTestActivation(in int, seed uint64, variant int) []float32 {
 	x := make([]float32, in)
 	if variant == 0 {
@@ -57,8 +39,6 @@ func q2kTestActivation(in int, seed uint64, variant int) []float32 {
 	return x
 }
 
-// q2kCosineMaxRel reports cosine similarity and the max per-row relative error (denominator floored
-// at 1) — the established Q5_K/Q6_K parity metric.
 func q2kCosineMaxRel(got, want []float32) (cos, maxRel float64) {
 	var dot, ng, nw float64
 	for o := range want {
@@ -76,9 +56,6 @@ func q2kCosineMaxRel(got, want []float32) (cos, maxRel float64) {
 	return dot / (math.Sqrt(ng)*math.Sqrt(nw) + 1e-12), maxRel
 }
 
-// q2kExactOracleErr returns max_o |got[o] - exact_oracle[o]| / scale, where the exact oracle is
-// dot(dequant(w_o), dequant_activation) accumulated in float64 and scale = max_o |f32 oracle|. A
-// wrong 2-bit decode, swapped 16-lane half, or off-by-one scale index moves this far above 0.
 func q2kExactOracleErr(qt *kQuantTensor, qv q8Vec, got, want []float32) float64 {
 	scale := 1.0
 	for _, v := range want {
@@ -118,10 +95,6 @@ func q2kSameBits(a, b []float32) bool {
 	return true
 }
 
-// TestQ2KQ8KInt8MatchesF32 is the canonical oracle-parity test: with the finite canonical fixture the
-// int8 path (gate ON) must track the f32 path (gate OFF) within the established cosine / relative
-// bounds, match an independent float64 exact oracle, and the raw range kernel must track the f32
-// range over the same rows.
 func TestQ2KQ8KInt8MatchesF32(t *testing.T) {
 	const (
 		out = 9   // odd, to exercise the parallel row split's tail
@@ -149,7 +122,6 @@ func TestQ2KQ8KInt8MatchesF32(t *testing.T) {
 		t.Fatalf("int8 Q2_K vs exact f64 oracle normalized abs err %.6g > 1e-4", e)
 	}
 
-	// Direct raw-range kernel vs the f32 range over the same rows.
 	direct := make([]float32, qt.out)
 	q2kMatRowsRangeInt8Raw(qt.raw, qt, qv, direct, 0, qt.out)
 	ref := make([]float32, qt.out)
@@ -161,10 +133,6 @@ func TestQ2KQ8KInt8MatchesF32(t *testing.T) {
 	t.Logf("Q2_K int8 vs f32: cosine=%.8f maxRel=%.5f (raw-range cos=%.8f)", cos, maxRel, cos2)
 }
 
-// TestQ2KInt8RandomizedSeeds is the adversarial breadth test: over six distinct randomized weight
-// seeds and two activation variants, the kernel must track the f32 oracle and match the exact f64
-// oracle. A swapped 16-lane half, a wrong scale index, or a wrong sub-block->activation-block map
-// would blow the exact-oracle bound.
 func TestQ2KInt8RandomizedSeeds(t *testing.T) {
 	const (
 		out = 9
@@ -205,9 +173,6 @@ func seedName(si, variant int) string {
 	return string([]byte{'s', hexd[si%16], '/', 'v', byte('0' + variant)})
 }
 
-// q2kSetCode packs a 2-bit code into the Q2_K q-region for sub-block s, lane l, following the
-// dequant byte layout: within a 128-weight chunk, four columns j = 0..3 with shift 2*j; column j's
-// low 16 lanes live at q[chunk*32 + l] and the high 16 at q[chunk*32 + 16 + l].
 func q2kSetCode(q []byte, s, l int, code byte) {
 	chunk := s / 8
 	sl := s % 8
@@ -218,10 +183,6 @@ func q2kSetCode(q []byte, s, l int, code byte) {
 	q[idx] = (q[idx] &^ (3 << shift)) | ((code & 3) << shift)
 }
 
-// TestQ2KInt8SubBlockAlignment is the adversarial sub-block fixture: all 16 per-sub-block scales are
-// distinct, the low-16 and high-16 code halves differ, and adjacent sub-blocks that share one
-// 32-wide activation block carry different codes. A swapped half, an off-by-one scale index, or a
-// wrong sub-block->activation-block map all move the int8 result away from the f32 oracle.
 func TestQ2KInt8SubBlockAlignment(t *testing.T) {
 	const (
 		out = 4
@@ -233,7 +194,6 @@ func TestQ2KInt8SubBlockAlignment(t *testing.T) {
 		blk := raw[o*bb:]
 		scales := blk[:16]
 		for s := 0; s < 16; s++ {
-			// low nibble = s (all 16 distinct), high nibble = 15-s (all distinct).
 			scales[s] = byte((15-s)<<4) | byte(s)
 		}
 		q := blk[16:80]
@@ -254,7 +214,6 @@ func TestQ2KInt8SubBlockAlignment(t *testing.T) {
 	}
 	qt := quantizeKQuantFromRaw(raw, out, in, kindQ2K)
 
-	// Per-32-block growing amplitude makes a wrong activation-block map visibly wrong.
 	x := make([]float32, in)
 	for i := range x {
 		x[i] = float32(1+i/32) * (float32((i*7)%23) - 11)
@@ -281,8 +240,6 @@ func TestQ2KInt8SubBlockAlignment(t *testing.T) {
 	t.Logf("Q2_K sub-block alignment: cosine=%.8f maxRel=%.5f", cos, maxRel)
 }
 
-// TestQ2KInt8Zero pins the zero contract: an all-zero activation yields exactly zero (no NaN), and
-// an all-zero code region with min = 0 also yields exactly zero. The f32 oracle must agree.
 func TestQ2KInt8Zero(t *testing.T) {
 	const (
 		out = 6
@@ -315,7 +272,6 @@ func TestQ2KInt8Zero(t *testing.T) {
 
 	t.Run("zero-codes-min-zero", func(t *testing.T) {
 		qt := q2kTestTensor(out, in, 0x0c0de5, 0) // min = 0
-		// Zero the 64-byte q region of every super-block so every 2-bit code is 0.
 		nblk := in / qkK
 		bb := kindQ2K.blockBytes()
 		for o := 0; o < out; o++ {
@@ -349,8 +305,6 @@ func TestQ2KInt8Zero(t *testing.T) {
 	})
 }
 
-// TestQ2KInt8Finite asserts every int8 output over randomized finite blocks/activation is finite and
-// tracks the f32 oracle and the exact float64 oracle.
 func TestQ2KInt8Finite(t *testing.T) {
 	const (
 		out = 11
@@ -384,10 +338,6 @@ func TestQ2KInt8Finite(t *testing.T) {
 	}
 }
 
-// TestQ2KInt8ReachableDispatch proves the gate actually routes kindQ2K to the int8 kernel: gate-ON
-// kQuantMatRows equals a direct q2kMatRowsRangeInt8Raw computation bit-for-bit, and gate-OFF equals
-// the f32 path bit-for-bit. It also drives the two multi-row callers (kQuantBatchRows and
-// kQuantMatRowsSubset) and checks each reaches the Q2_K path.
 func TestQ2KInt8ReachableDispatch(t *testing.T) {
 	const (
 		out = 7
@@ -397,7 +347,6 @@ func TestQ2KInt8ReachableDispatch(t *testing.T) {
 	x := q2kTestActivation(in, 0xbeef, 0)
 	subset := []int{0, 2, 3, out - 1}
 
-	// Gate ON: kQuantMatRows must be the int8 kernel.
 	setKQuantSDOTForTest(true)
 	t.Cleanup(func() { kQuantSDOTForce = 0 })
 	gotOn := kQuantMatRows(qt, x)
@@ -408,14 +357,12 @@ func TestQ2KInt8ReachableDispatch(t *testing.T) {
 		t.Fatalf("gate-ON kQuantMatRows not bit-identical to q2kMatRowsRangeInt8Raw: got=%v direct=%v", gotOn, direct)
 	}
 
-	// Batch caller (one tensor, rowsPer == out, per-expert activation) reaches the same kernel.
 	yb := [][]float32{make([]float32, qt.out)}
 	kQuantBatchRows([]*kQuantTensor{qt}, [][]float32{x}, qt.out, yb)
 	if !q2kSameBits(yb[0], gotOn) {
 		t.Fatalf("kQuantBatchRows (gate ON) not bit-identical to kQuantMatRows: got=%v want=%v", yb[0], gotOn)
 	}
 
-	// Subset caller reaches the same kernel for each requested row.
 	gOn := kQuantMatRowsSubset(qt, x, subset)
 	for i, tok := range subset {
 		if math.Float32bits(gOn[i]) != math.Float32bits(gotOn[tok]) {
@@ -423,7 +370,6 @@ func TestQ2KInt8ReachableDispatch(t *testing.T) {
 		}
 	}
 
-	// Gate OFF: kQuantMatRows must stay the byte-identical f32 path.
 	setKQuantSDOTForTest(false)
 	gotOff := kQuantMatRows(qt, x)
 	ref := make([]float32, qt.out)
@@ -444,15 +390,12 @@ func TestQ2KInt8ReachableDispatch(t *testing.T) {
 		}
 	}
 
-	// Oracle cross-check: gate-ON vs gate-OFF within the approximate tolerance.
 	cos, maxRel := q2kCosineMaxRel(gotOn, gotOff)
 	if cos < 0.9999 || maxRel > 0.02 {
 		t.Fatalf("gate-ON vs gate-OFF: cosine %.6f maxRel %.4f", cos, maxRel)
 	}
 }
 
-// TestQ2KInt8GateContract pins the Q2_K-specific gate contract: kindQ2K is enabled by the gate, it
-// tracks kQuantSDOTDefault when the force is 0, and the test force overrides it both ways.
 func TestQ2KInt8GateContract(t *testing.T) {
 	restore := kQuantSDOTForce
 	t.Cleanup(func() { kQuantSDOTForce = restore })
@@ -475,17 +418,6 @@ func TestQ2KInt8GateContract(t *testing.T) {
 	kQuantSDOTForce = 0
 }
 
-// TestQ2KQ8KNumaDispatch witnesses the ticket spec clause "Extend kQuantSDOT gate; correct 16-wide
-// Q2 scale/min handling plus NUMA and non-NUMA dispatch" — specifically the NUMA-pool dispatch
-// branch of the extended kQuantSDOT gate for kindQ2K in kQuantMatRowsIntoWorkers. With an eligible
-// two-node pool attached and replicas nil (rawForNode falls back to qt.raw for both nodes), the
-// SDOT-ON arm must route every row through q2kMatRowsRangeInt8Raw: the full output is asserted
-// BIT-EXACT against the int8 reference ranger over all rows, and explicitly NOT bit-identical to
-// the f32 oracle — only that pair of facts proves the NUMA branch took the int8 K-quant ranger
-// rather than silently falling back to f32. The SDOT-OFF arm must still route Q2_K to the f32
-// kQuantMatRowsRange, bit-exact. No performance, GPU, or whole-model claim is made; on this host
-// thread pinning is unsupported and the pool ignores the pin error, so correctness must not depend
-// on actual pinning.
 func TestQ2KQ8KNumaDispatch(t *testing.T) {
 	const (
 		out = 9 // odd: exercises the static [lo,hi) split tail across the two node placements
@@ -507,17 +439,10 @@ func TestQ2KQ8KNumaDispatch(t *testing.T) {
 	}
 	defer pool.Close()
 
-	// Random LCG code/scale bytes give every one of the 16 per-super-block sub-blocks its own
-	// distinct (scale, min) pair — the varying 16-wide Q2 scale/min state the spec clause targets,
-	// now split across workers by static [lo,hi) ranges instead of parForRangeWorkers.
 	qt := q2kTestTensor(out, in, 0x5eaf0c0def00d, 0x3000) // finite min = 0.125
 	qt.numaPool = pool
 	qt.replicas = nil // rawForNode(nodeID) returns qt.raw for both nodes
 
-	// Adversarial activation: the base pattern spans -11..11 (negative values, magnitudes above 1),
-	// and each 32-wide Q8 block gets one dominant ±64 outlier that saturates its code at ±127,
-	// so Q8_0 clamping engages on every block while the remaining codes stay well inside range.
-	// All values finite.
 	x := make([]float32, in)
 	for i := range x {
 		x[i] = float32((i*7)%23) - 11
@@ -530,14 +455,12 @@ func TestQ2KQ8KNumaDispatch(t *testing.T) {
 		}
 	}
 
-	// Gate-independent references: int8 ranger over all rows vs the f32 oracle over all rows.
 	qv := quantizeVecQ8(x)
 	refOn := make([]float32, out)
 	q2kMatRowsRangeInt8Raw(qt.raw, qt, qv, refOn, 0, out)
 	refOff := make([]float32, out)
 	kQuantMatRowsRange(qt, x, refOff, 0, out)
 
-	// Gate ON: the NUMA branch must take the int8 K-quant ranger for kindQ2K.
 	setKQuantSDOTForTest(true)
 	t.Cleanup(func() { kQuantSDOTForce = 0 })
 	gotOn := kQuantMatRows(qt, x)
@@ -553,7 +476,6 @@ func TestQ2KQ8KNumaDispatch(t *testing.T) {
 		t.Fatalf("gate-ON NUMA dispatch is bit-identical to the f32 oracle — the int8 ranger was not taken")
 	}
 
-	// Gate OFF: the NUMA branch's non-SDOT arm must keep routing Q2_K to the f32 path.
 	setKQuantSDOTForTest(false)
 	gotOff := kQuantMatRows(qt, x)
 	for o := 0; o < out; o++ {

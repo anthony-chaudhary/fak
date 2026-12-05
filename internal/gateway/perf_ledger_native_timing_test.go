@@ -146,8 +146,6 @@ func TestPerfLedgerNativeTimingSurvivesChatAndOwnedLoopHTTP(t *testing.T) {
 			t.Errorf("row %d cached_tokens=%d, want %d", i, r.CachedTokens, wantCached[i])
 		}
 	}
-	// The streamed owned-loop row has a client-observed TTFT, but its full loop
-	// wall time is not an engine prefill/decode estimate.
 	if rep.Records[2].TTFTMS <= 0 || rep.Records[2].PrefillTPS != 0 || rep.Records[2].DecodeTPS != 0 {
 		t.Errorf("streamed owned-loop client axes = %+v, want ttft measured and wall-derived rates absent", rep.Records[2])
 	}

@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// prefetchOverlap counts reads across several checkpoint readers and records the peak in flight.
 type prefetchOverlap struct {
 	mu       sync.Mutex
 	inflight int
@@ -33,8 +32,6 @@ func (o *prefetchOverlapReader) ReadAt(p []byte, off int64) (int, error) {
 	return n, err
 }
 
-// A joined prefetch returns only after every read it started has settled, and its handoffs
-// still serve the demand faults that follow.
 // fak-test:runtime fast est=200ms lane=default
 func TestExpertCheckpointPrefetchJoinedSettlesItsReads(t *testing.T) {
 	tier, src, _, _ := prefetchTestTier(t)
@@ -64,9 +61,6 @@ func TestExpertCheckpointPrefetchJoinedSettlesItsReads(t *testing.T) {
 	}
 }
 
-// FAK_V41_ROUTED_PREFETCH=1 reads a batched layer's checkpoint misses concurrently, serves every
-// demand from those reads, leaves none in flight when the layer returns, and keeps the routed sum
-// bit-identical to demand-only page-in.
 // fak-test:runtime fast est=500ms lane=default
 func TestV41RoutedPrefetchJoinsLayerReads(t *testing.T) {
 	t.Setenv(v41LayerExpertBatchEnv, "1")

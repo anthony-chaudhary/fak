@@ -116,8 +116,6 @@ type RulerResidencyScore struct {
 	ResidencyRatio float64 `json:"residency_ratio"`
 }
 
-// ScoreRulerResidency checks whether expected appears in actual and computes
-// effective/target context residency ratio.
 func ScoreRulerResidency(expected, actual string, effectiveCtxTokens, targetCtxTokens int) RulerResidencyScore {
 	matched := expected != "" && strings.Contains(actual, expected)
 	ratio := 0.0

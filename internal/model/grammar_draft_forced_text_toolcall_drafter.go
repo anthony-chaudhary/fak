@@ -12,8 +12,6 @@ var (
 	ErrGrammarDraftConfig = errors.New("model: invalid grammar forced-text tool-call drafter config")
 )
 
-// GrammarForcedTextSource supplies grammar-constrained deterministic forced-text
-// continuations and optional allowed-token sets for tool-call drafting.
 type GrammarForcedTextSource interface {
 	ForcedPrefix(history []uint32) (tokens []uint32, ok bool)
 	AllowedTokens(history []uint32) ([]uint32, error)
@@ -45,9 +43,6 @@ type GrammarDraftProposal struct {
 	SampledCount int
 }
 
-// GrammarForcedTextToolCallDrafter drafts tool-call tokens under a grammar by
-// emitting deterministic forced-text prefixes and optionally sampling when
-// multiple grammar continuations are valid.
 type GrammarForcedTextToolCallDrafter struct {
 	cfg     GrammarDraftConfig
 	source  GrammarForcedTextSource

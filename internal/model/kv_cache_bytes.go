@@ -5,13 +5,8 @@ import (
 	"strconv"
 )
 
-// OwnedPayloadBytes counts backing capacities of KV numeric arrays, including
-// recurrent state and token lineage. It excludes Go headers, allocator rounding,
-// and external session/device buffers; it is not a process RSS estimate.
 func (c *KVCache) OwnedPayloadBytes() int64 { return c.cachePayloadBytes(false) }
 
-// ClonePayloadBytes counts numeric backing storage allocated by Clone, before
-// allocating it. Clone copies live elements without the source's spare capacity.
 func (c *KVCache) ClonePayloadBytes() int64 { return c.cachePayloadBytes(true) }
 
 func (c *KVCache) cachePayloadBytes(clone bool) int64 {
@@ -45,9 +40,6 @@ func (c *KVCache) cachePayloadBytes(clone bool) int64 {
 	f32(c.K)
 	f32(c.Kraw)
 	f32(c.V)
-	// Packed q8_0 rows: 1 byte per int8 code + 4 bytes per f32 scale (the exact
-	// kvPackedRow layout). Counted so a q8 cache's OwnedPayloadBytes does not report
-	// only its f32 Kraw row and understate residency.
 	packed := func(rows []kvPackedRow) {
 		for i := range rows {
 			add(count(len(rows[i].codes), cap(rows[i].codes)), 1)

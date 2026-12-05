@@ -12,8 +12,6 @@ import (
 	"testing"
 )
 
-// hotFakeKernel is a host q8 expert kernel with a per-expert output that depends on the q8 row, so
-// the pick order and the expert identity both change the float sum. calls counts evaluations.
 type hotFakeKernel struct {
 	dim   int
 	calls int
@@ -28,8 +26,6 @@ func (k *hotFakeKernel) ExpertForwardQ8(layer, expert int, x v41Q8Row) ([]float3
 	return hotFakeY(layer, expert, x, k.dim), nil
 }
 
-// hotFakeY is the reference expert output: a deterministic float function of (layer, expert) and the
-// q8 row. The scale terms keep the result non-trivially rounded, so reordering the combine would show.
 func hotFakeY(layer, expert int, x v41Q8Row, dim int) []float32 {
 	y := make([]float32, dim)
 	for i := range y {
@@ -40,8 +36,6 @@ func hotFakeY(layer, expert int, x v41Q8Row, dim int) []float32 {
 	return y
 }
 
-// hotFakeDevice evaluates a routed call the way the device q8 kernel contracts: for each row, the
-// K picks are combined in k order as acc = acc + float32(w*y). It records the calls it received.
 type hotFakeDevice struct {
 	dim   int
 	calls []v41DeviceQ8Call
@@ -100,8 +94,6 @@ func hotBitsEqual(a, b []float32) bool {
 	return true
 }
 
-// TestV41HotSplitBitIdentityAcrossResidency: the routed sum is bit-identical for every residency
-// split of the same picks, and equal to the all-host q8 reference and the all-device reference.
 func TestV41HotSplitBitIdentityAcrossResidency(t *testing.T) {
 	const dim = 512
 	rng := rand.New(rand.NewSource(401))
@@ -158,8 +150,6 @@ func TestV41HotSplitBitIdentityAcrossResidency(t *testing.T) {
 	}
 }
 
-// TestV41HotSplitPaddingAndNilPaths: padding ids (negative) contribute nothing, a nil device or nil
-// hook takes the all-host route bit for bit, and bad inputs fail closed.
 func TestV41HotSplitPaddingAndNilPaths(t *testing.T) {
 	const dim = 256
 	rng := rand.New(rand.NewSource(402))
@@ -192,8 +182,6 @@ func TestV41HotSplitPaddingAndNilPaths(t *testing.T) {
 	}
 }
 
-// TestV41HotSplitDeviceFailuresSurface: a device error or a short device output is returned, not
-// swallowed, and the host half is still drained (no goroutine is left writing after return).
 func TestV41HotSplitDeviceFailuresSurface(t *testing.T) {
 	const dim = 256
 	rng := rand.New(rand.NewSource(403))
@@ -215,8 +203,6 @@ func TestV41HotSplitDeviceFailuresSurface(t *testing.T) {
 	}
 }
 
-// TestV41HotResidentSetAndHook: the resident set reports pinned experts and layers, and the hot
-// hook on the model splits only layers that have a pin, with the dispatcher bound.
 func TestV41HotResidentSetAndHook(t *testing.T) {
 	const dim = 256
 	set := newV41HotResidentSet([]V41HotExpert{{Layer: 5, Expert: 9, Count: 4}, {Layer: 5, Expert: 9, Count: 4}, {Layer: 6, Expert: 2, Count: 1}})
@@ -247,7 +233,6 @@ func TestV41HotResidentSetAndHook(t *testing.T) {
 	if err != nil || !handled || !hotBitsEqual(got, ref) || len(dev.calls) != 1 {
 		t.Fatalf("split host route: handled=%v err=%v calls=%d equal=%v", handled, err, len(dev.calls), hotBitsEqual(got, ref))
 	}
-	// Layer 6 has a pin for expert 2 only; this call has no pinned expert, so the device is not used.
 	before := len(dev.calls)
 	if _, _, err := m.v41HybridHostRouted(6, hidden, []routePick{{expert: 4, weight: 1}}); err != nil {
 		t.Fatal(err)
@@ -255,7 +240,6 @@ func TestV41HotResidentSetAndHook(t *testing.T) {
 	if len(dev.calls) != before {
 		t.Fatalf("device called for a layer with no pinned pick")
 	}
-	// Heat counts both layers, padding skipped.
 	m.v41Hybrid.recordHeat(5, []routePick{{expert: -1}, {expert: 3}})
 	heat := m.v41Hybrid.heat.Snapshot()
 	if len(heat) == 0 {
@@ -267,11 +251,8 @@ func TestV41HotResidentSetAndHook(t *testing.T) {
 	}
 }
 
-// TestV41ComputeHotResidencyBudget: leftover VRAM after device layers and staging, hottest first,
-// exact byte accounting, and the expected host bytes per token before and after the pins.
 func TestV41ComputeHotResidencyBudget(t *testing.T) {
 	const experts, topK = 8, 2
-	// Two host layers of 800 bytes each (100 per expert); device budget leaves 250 bytes.
 	placement := V41StaticPlacementOutcome{
 		DeviceLayers:      []int{0},
 		HostLayers:        []int{1, 2},
@@ -300,20 +281,15 @@ func TestV41ComputeHotResidencyBudget(t *testing.T) {
 	if out.PinnedBytes != 200 {
 		t.Fatalf("pinned bytes %d, want 200", out.PinnedBytes)
 	}
-	// Before: every host layer sends topK*100 bytes per token on average, 2 layers => 400.
 	if out.HostBytesPerTokenBefore != 400 {
 		t.Fatalf("before %.3f, want 400", out.HostBytesPerTokenBefore)
 	}
-	// After: layer 1 pins expert 3 (share 0.9), leaving expert 0 (share 0.1) on the host, 2*100*0.1 = 20.
-	// Layer 2 pins its only recorded expert (share 1.0), leaving nothing on the host.
 	wantAfter := 2 * 100 * (1 - 0.9)
 	if diff := out.HostBytesPerTokenAfter - wantAfter; diff > 1e-9 || diff < -1e-9 {
 		t.Fatalf("after %.6f, want %.6f", out.HostBytesPerTokenAfter, wantAfter)
 	}
 }
 
-// TestV41ComputeHotResidencyStagingAndRefusals: the prefill panel reserves two slots of the largest
-// host layer; a too-small leftover pins nothing without error; malformed inputs refuse.
 func TestV41ComputeHotResidencyStagingAndRefusals(t *testing.T) {
 	placement := V41StaticPlacementOutcome{HostLayers: []int{1, 2}, DeviceBudgetBytes: 1000, DeviceRoutedBytes: 100}
 	layerBytes := map[int]int64{1: 800, 2: 400}
@@ -323,7 +299,6 @@ func TestV41ComputeHotResidencyStagingAndRefusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Staging is two slots of the largest host layer (2*800); the negative leftover clamps to zero.
 	if out.StagingBytes != 2*800 || out.LeftoverBytes != 0 {
 		t.Fatalf("staging %d leftover %d, want 1600 and 0", out.StagingBytes, out.LeftoverBytes)
 	}
@@ -344,7 +319,6 @@ func TestV41ComputeHotResidencyStagingAndRefusals(t *testing.T) {
 		t.Fatalf("pinned %+v", out.Pinned)
 	}
 
-	// Uniform fallback: no heat for layer 2 means every expert of it has share 1/8.
 	if _, err := ComputeV41HotResidency(V41HotResidencyInput{Placement: placement, LayerBytes: layerBytes, NumExperts: 0, TopK: 2}); !errors.Is(err, ErrV41HybridRouting) {
 		t.Fatalf("zero experts: %v", err)
 	}
@@ -356,8 +330,6 @@ func TestV41ComputeHotResidencyStagingAndRefusals(t *testing.T) {
 	}
 }
 
-// TestV41ExpertHeatRoundTrip: the heat file survives a write, a read and a load into fresh counters;
-// a missing file reads as empty; malformed or unversioned documents are refused.
 func TestV41ExpertHeatRoundTrip(t *testing.T) {
 	h := newV41ExpertHeat()
 	h.Record(3, []int{9, 9, 2, -1})
@@ -407,8 +379,6 @@ func TestV41ExpertHeatRoundTrip(t *testing.T) {
 	}
 }
 
-// TestV41ExpertHeatFileEnvSeedAndDump: FAK_V41_EXPERT_HEAT_FILE seeds the counters at install and the
-// model dump writes the live counts back to the same file.
 func TestV41ExpertHeatFileEnvSeedAndDump(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "heat.json")
 	t.Setenv(V41ExpertHeatFileEnvVar, path)
@@ -435,7 +405,6 @@ func TestV41ExpertHeatFileEnvSeedAndDump(t *testing.T) {
 	if !bytes.Contains(raw, []byte(`"count": 3`)) {
 		t.Fatalf("dump lacks merged count: %s", raw)
 	}
-	// Unset env: dump is a no-op and seeding is empty.
 	t.Setenv(V41ExpertHeatFileEnvVar, "")
 	if err := m.DumpV41ExpertHeat(); err != nil {
 		t.Fatal(err)
@@ -446,7 +415,6 @@ func TestV41ExpertHeatFileEnvSeedAndDump(t *testing.T) {
 	}
 }
 
-// TestV41ExpertHeatRecordIsNilSafe: a nil counter records nothing and a nil model dumps nothing.
 func TestV41ExpertHeatRecordIsNilSafe(t *testing.T) {
 	var h *v41ExpertHeat
 	h.Record(0, []int{1})

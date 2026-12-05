@@ -1,18 +1,5 @@
 package model
 
-// gptq.go — AutoGPTQ/GPTQModel weight-only quantization support.
-//
-// GPTQ checkpoints store quantized matmul weights as qweight/qzeros/scales triples:
-//
-//   - <base>.qweight: int32 [in/pack, out], with pack = 32 / bits
-//   - <base>.qzeros:  int32 [groups, out/pack], zero-points packed across output rows
-//   - <base>.scales:  f16/bf16/f32 [groups, out]
-//   - <base>.g_idx:   optional int32/int64 [in] activation-order group index
-//
-// The runtime matmul name is <base>.weight because the decoder asks for HuggingFace
-// projection names such as model.layers.0.self_attn.q_proj.weight. The GPTQ zero-point
-// convention is AutoGPTQ's: unpack(qzeros)+1 is the effective zero point.
-
 import (
 	"encoding/binary"
 	"encoding/json"
@@ -60,10 +47,6 @@ type gptqOpenedFile struct {
 	sf   *safetensorsFile
 }
 
-// LoadGPTQ loads an AutoGPTQ/GPTQModel safetensors checkpoint directory. Normal
-// float tensors (embeddings, norms, biases, untied heads) stay in the f32 manifest;
-// qweight/qzeros/scales triples become resident GPTQ tensors consumed only by
-// Session.GPTQ and residentMatRows.
 func LoadGPTQ(dir string) (*Model, error) {
 	var cfg Config
 	if err := readJSON(filepath.Join(dir, "config.json"), &cfg); err != nil {
@@ -398,10 +381,6 @@ func decodeGPTQGIdx(base string, part *gptqPart, in int) ([]int, error) {
 	return out, nil
 }
 
-// decodeGroupIdxWords fills out from consecutive little-endian words of the given byte
-// width, sign-extending each word exactly as its source dtype does: I32/U32 read as a
-// signed 32-bit word, I64/U64 as a signed 64-bit one. The width test is hoisted above the
-// element loop, so neither dtype pays a per-element branch for the other's existence.
 func decodeGroupIdxWords(out []int, data []byte, width int) {
 	if width == 8 {
 		for i := range out {
@@ -586,10 +565,5 @@ func (s *Session) tokenHiddenGPTQ(id, pos int) []float32 {
 		x = s.blockStep(l, pos, x, cos, sin, mat)
 	}
 	s.Cache.appendPosition(pos, id)
-	// finalNorm, not rmsnormCfg: nothing gates a GPTQ session on the norm kind (kv.go:686 keys
-	// only on s.GPTQ), so a GPTQ checkpoint of a LayerNorm family carries a learned
-	// model.norm.bias that rmsnormCfg's hard-coded nil would drop — while the blockStep loop
-	// above already applies the per-layer norm biases. finalNorm binds weight+bias+eps in one
-	// place so this tail cannot drift from the block body again.
 	return m.finalNorm(x)
 }

@@ -93,10 +93,6 @@ func TestToolCallLogFinishReasonClosedVocabulary(t *testing.T) {
 	}
 }
 
-// refusalTurnPlanner is a scripted planner whose single turn is a budget-cut
-// tool call: nothing lifted, the drop typed OVERSIZE, and the decode ended on
-// the output-token budget. It drives the real chat handler end to end so the
-// refusal witness runs the production path, not a re-implementation.
 type refusalTurnPlanner struct{ comp *agent.Completion }
 
 func (p *refusalTurnPlanner) Complete(_ context.Context, _ []agent.Message, _ []agent.ToolDef, _ ...agent.SampleOpt) (*agent.Completion, error) {
@@ -105,12 +101,6 @@ func (p *refusalTurnPlanner) Complete(_ context.Context, _ []agent.Message, _ []
 
 func (p *refusalTurnPlanner) Model() string { return "test-model" }
 
-// TestToolCallRefusalLogCarriesFinishReason is the #13562 per-turn-log half: a
-// refused chat turn still spent a full decode, so it keeps its
-// gateway_inference_turn row with the finish reason and token usage — otherwise
-// a budget-cut tool call is indistinguishable from a served length stop. The
-// refusal response itself (typed 502 / in-band SSE error) is unchanged, and no
-// reply text enters the log.
 // fak-test:runtime fast est=100ms lane=default
 func TestToolCallRefusalLogCarriesFinishReason(t *testing.T) {
 	const secretReply = "SECRET_REPLY_13562"
@@ -143,7 +133,6 @@ func TestToolCallRefusalLogCarriesFinishReason(t *testing.T) {
 			}
 			rr := postNativeReceipt(t, srv, body)
 
-			// The refusal response stays behavior-unchanged.
 			if tc.stream {
 				if !strings.Contains(rr.Body.String(), `"code":"OVERSIZE"`) {
 					t.Fatalf("stream refusal lost its typed code: %s", rr.Body.String())

@@ -1,24 +1,5 @@
 package model
 
-// profile.go — modular bottleneck-observability for the in-kernel forward pass.
-//
-// This is the "self-inspection" tool: it attributes, per operation class
-// (qkv-projection, RoPE, attention, output-projection, MLP, RMSNorm, LM-head),
-// the EXACT multiply-accumulates and weight-bytes-streamed (computed analytically
-// from the shapes, not sampled) and the MEASURED wall time, then derives each
-// class's arithmetic intensity and a roofline verdict (memory- vs compute-bound)
-// against this machine's MEASURED memory bandwidth.
-//
-// It is an instrumented TWIN of the proven decode path (Session.tokenHidden +
-// head): the proven hot path stays pristine (zero instrumentation overhead, no
-// clutter), and TestProfileMatchesProven pins this twin to it bit-for-bit, so the
-// profiler can never silently drift from the code it claims to measure — the same
-// witness discipline the whole model lane uses.
-//
-// Why this matters for the fusion thesis: it turns "decode is memory-bandwidth
-// bound; prefill is GEMV-per-token" from prose into a measured, reproducible
-// artifact — the kernel inspecting its own attention-state operations.
-
 import (
 	"crypto/sha256"
 	"encoding/json"
@@ -74,9 +55,6 @@ type Profile struct {
 	Summary       string   `json:"summary"`
 }
 
-// CleanDecode is an uninstrumented decode throughput measurement over the proven
-// Session.Step path. It is emitted alongside ProfileDecode so modelprof's roofline
-// attribution is not mistaken for achievable clean decode latency.
 type CleanDecode struct {
 	Mode         string  `json:"mode"`
 	Model        string  `json:"model"`
@@ -87,10 +65,6 @@ type CleanDecode struct {
 	Summary      string  `json:"summary"`
 }
 
-// PhaseStat is a coarse wall-time bucket from an opt-in Session phase profile.
-// Unlike Profile's analytic roofline stats, this is intentionally lightweight:
-// it answers "which real phase ate this Qwen3.6 run?" for the same Session.Prefill
-// and Session.Step calls modelbench measures.
 type PhaseStat struct {
 	Phase   string  `json:"phase"`
 	Calls   int     `json:"calls"`
@@ -111,8 +85,6 @@ type PhaseProfile struct {
 	Bottleneck string      `json:"bottleneck"`
 }
 
-// PhaseProfiler records coarse phase timings when attached to Session.PhaseProfiler.
-// It is not goroutine-safe; model sessions are already single-owner during generation.
 type PhaseProfiler struct {
 	stat           map[string]*PhaseStat
 	order          []string
@@ -139,19 +111,10 @@ const (
 	MetalFallbackFusedMLPDispatch       MetalFallbackRoute = "fused-mlp-caller-dispatch"
 	MetalFallbackFusedMLPQ6DownDispatch MetalFallbackRoute = "fused-mlp-q6down-caller-dispatch"
 	MetalFallbackFusedMLPBatchDispatch  MetalFallbackRoute = "fused-mlp-q6down-batch-caller-dispatch"
-	// MetalFallbackDensePrefillGraphHost: an admitted dense resident-Q4_K prefill layer graph
-	// declined (encode refusal, stall, quarantine) and the rest of that prefill panel ran on
-	// the per-projection host route; a later panel of a long prompt retries the graph.
-	MetalFallbackDensePrefillGraphHost MetalFallbackRoute = "dense-prefill-graph-host"
-	// MetalFallbackPrefillAttentionCPU: the device prefill attention kernel (fak#13695) declined
-	// after admission (allocation or a bounded-wait stall) and the layer ran the host loop.
-	MetalFallbackPrefillAttentionCPU MetalFallbackRoute = "prefill-attn-cpu"
+	MetalFallbackDensePrefillGraphHost  MetalFallbackRoute = "dense-prefill-graph-host"
+	MetalFallbackPrefillAttentionCPU    MetalFallbackRoute = "prefill-attn-cpu"
 )
 
-// metalFallbackRouteOrder is the stable slot order for the live per-route counter vector
-// (#12875). Its index i <=> metalFallbackRouteIndex(route)==i <=> metalFallbackRouteByIndex(i).
-// Keep it in sync with the const block above; a route absent here is simply not per-route
-// tallied (the scalar total still counts it).
 var metalFallbackRouteOrder = [...]MetalFallbackRoute{
 	MetalFallbackQ4KGEMMCPU,
 	MetalFallbackQ4KGEMVPanelCPU,
@@ -172,8 +135,6 @@ var metalFallbackRouteOrder = [...]MetalFallbackRoute{
 	MetalFallbackPrefillAttentionCPU,
 }
 
-// metalFallbackRouteIndex returns the stable vector slot for route, or ok=false when the route
-// has no dedicated slot. It is a small linear scan over 17 entries, off the hot path.
 func metalFallbackRouteIndex(route MetalFallbackRoute) (int, bool) {
 	for i, r := range metalFallbackRouteOrder {
 		if r == route {
@@ -183,8 +144,6 @@ func metalFallbackRouteIndex(route MetalFallbackRoute) (int, bool) {
 	return 0, false
 }
 
-// metalFallbackRouteByIndex maps a vector slot back to its route string. Out-of-range slots
-// return "" so a corrupted read can never fabricate a route name.
 func metalFallbackRouteByIndex(i int) string {
 	if i < 0 || i >= len(metalFallbackRouteOrder) {
 		return ""
@@ -200,8 +159,6 @@ const (
 	metalFallbackReceiptSchema      = "fak-metal-fallback-receipt/v1"
 )
 
-// MetalFallbackEvent records whether a declined candidate actually executed CPU work or merely
-// returned control to the caller's ordinary native dispatcher. Sequence is session-local.
 type MetalFallbackEvent struct {
 	Sequence        int                          `json:"sequence"`
 	Route           MetalFallbackRoute           `json:"route"`
@@ -351,8 +308,6 @@ func metalFallbackTemplate(route MetalFallbackRoute) (MetalFallbackEvent, bool) 
 	case MetalFallbackFusedMLPBatchDispatch:
 		return dispatch(metalgemm.ExecutionQ4KFusedMLPQ6DownBatch), true
 	case MetalFallbackDensePrefillGraphHost:
-		// The declined layer graph's work is re-dispatched per projection on the Metal host
-		// route (still Metal, not CPU), so it is a caller-dispatch decline like the groups.
 		return dispatch(metalgemm.ExecutionQ4KGEMMGroup), true
 	case MetalFallbackPrefillAttentionCPU:
 		return cpu(metalgemm.ExecutionPrefillAttention), true
@@ -394,8 +349,6 @@ func (p *PhaseProfiler) record(phase string, nanos int64) {
 	s.Nanos += nanos
 }
 
-// Reset clears accumulated phase timings so a caller can profile decode after an
-// unprofiled prefill on the same Session.
 func (p *PhaseProfiler) Reset() {
 	if p == nil {
 		return
@@ -408,9 +361,6 @@ func (p *PhaseProfiler) Reset() {
 	p.metalFallbacks = nil
 }
 
-// Snapshot returns a sorted copy of the current timings. totalNanos should be the
-// externally measured wall time for the whole operation; if omitted, percentages use
-// the sum of recorded phase nanos.
 func (p *PhaseProfiler) Snapshot(mode string, tokens, steps int, totalNanos int64) *PhaseProfile {
 	if p == nil {
 		return nil
@@ -456,17 +406,12 @@ func (s *Session) phaseStart() time.Time {
 	return time.Now()
 }
 
-// tapOp hands one stage's output tensor to an active op tap. The nil/ops guard is the
-// reason this is a call and not a bare tap.dumpOp: every stage in a taped kernel ends with
-// the same three-line conditional, and only the stage name and the tensor differ.
 func (s *Session) tapOp(l int, op string, out []float32) {
 	if tap := s.tapActive; tap != nil && tap.ops {
 		tap.dumpOp(l, op, out)
 	}
 }
 
-// headLogitsBuf returns the reused, grown logits buffer for one decode head together with a
-// fresh phase timer — the shared setup of headQ / headQ4 / headQ4K / headGPTQ.
 func (s *Session) headLogitsBuf() ([]float32, time.Time) {
 	if s.qDecode == nil {
 		s.qDecode = &qDecodeBuf{}
@@ -504,18 +449,6 @@ func (p *profiler) rec(class string, macs, bytes, nanos int64) {
 	s.Nanos += nanos
 }
 
-// profToken is the instrumented twin of tokenHidden+head. It MUST stay numerically
-// identical to the proven path; TestProfileMatchesProven enforces that. withHead
-// mirrors the prefill optimization (head only on the consumed position).
-//
-// It drives the projections through parMatRows — the SAME row-parallel matmul kernel
-// tokenHidden/head use — not the serial matRows. parMatRows is bit-identical to matRows
-// (same fdot, same inner i-order; only the assignment of output rows to cores differs),
-// so the numbers TestProfileMatchesProven pins are unchanged, but the per-op WALL TIME
-// now reflects the parallel decode the proven path actually runs. Using serial matRows
-// here was the root cause of issue #31: decode is memory-bandwidth-bound and one core
-// taps ~41% of aggregate bandwidth, so a serial profiler reported ~2.7x the per-token
-// latency of the parallel Session.Step path that modelbench/q8bench measure.
 func (s *Session) profToken(p *profiler, id, pos int, withHead bool) []float32 {
 	m, cfg := s.M, s.M.Cfg
 	H, hd := cfg.HiddenSize, cfg.HeadDim
@@ -570,14 +503,6 @@ func (s *Session) profToken(p *profiler, id, pos int, withHead bool) []float32 {
 				saxpy(out, vh, wj)
 			}
 		}
-		// attn LOADS K and V from the cache once per QUERY head (nH), not per KV head:
-		// with GQA the grp=nH/nKV query heads in a group each re-read their shared KV
-		// head's K/V column, so the loads the code actually issues are 2*nH*nPos*hd, not
-		// the 2*nKV minimal footprint. We charge loads-issued (intensity 0.5, consistent
-		// with every other GEMV) to keep this "what the pass streams" not "optimal-kernel
-		// lower bound". NB the KV cache at these nPos is L2-resident, so attn's *DRAM*
-		// traffic is far below this — which is exactly why its measured GB/s (~2) sits
-		// well under the weight ops' ~10.6: attn is latency/overhead-bound, not BW-bound.
 		p.rec(opAttn, int64(2*nH*nPos*hd), int64(2*nH*nPos*hd*4), time.Since(t).Nanoseconds())
 
 		t = time.Now()
@@ -618,15 +543,6 @@ func (s *Session) profToken(p *profiler, id, pos int, withHead bool) []float32 {
 	return logits
 }
 
-// ProfileDecode prefills a prompt (untimed warm-up of the cache) then profiles
-// `steps` real decode steps — the batch=1 autoregressive regime the agent loop
-// actually runs in. The head fires every decode step (its logits are consumed).
-//
-// profToken now drives the SAME parMatRows kernel Session.Step uses, so the per-token
-// total here agrees with MeasureCleanDecode (and hence modelbench/q8bench) to within the
-// small per-op timing overhead — TestProfileDecodeAgreesWithCleanDecode pins that. The
-// only residual gap is the time.Now()/time.Since() bracketing each op class, which is why
-// the modelprof header still labels this figure "instrumented".
 func (m *Model) ProfileDecode(promptLen, steps int) *Profile {
 	vocab := m.Cfg.VocabSize
 	s := m.NewSession()
@@ -645,9 +561,6 @@ func (m *Model) ProfileDecode(promptLen, steps int) *Profile {
 	return m.finishProfile(p, "decode", promptLen, steps, total)
 }
 
-// MeasureCleanDecode prefills a prompt, then times the proven uninstrumented
-// Session.Step decode loop over the same deterministic token stream ProfileDecode
-// uses. It deliberately records no per-op attribution.
 func (m *Model) MeasureCleanDecode(promptLen, steps int) *CleanDecode {
 	vocab := m.Cfg.VocabSize
 	s := m.NewSession()
@@ -679,9 +592,6 @@ func (m *Model) MeasureCleanDecode(promptLen, steps int) *CleanDecode {
 	}
 }
 
-// ProfilePrefill profiles a fresh P-token prefill (head only on the last position,
-// matching Session.Prefill) — the compute-bound-in-principle regime that fak runs
-// as GEMV-per-token, so the tool shows why it stays memory-bound here.
 func (m *Model) ProfilePrefill(promptLen int) *Profile {
 	vocab := m.Cfg.VocabSize
 	s := m.NewSession()
@@ -696,9 +606,6 @@ func (m *Model) ProfilePrefill(promptLen int) *Profile {
 
 func (m *Model) finishProfile(p *profiler, mode string, promptLen, steps int, totalNanos int64) *Profile {
 	memBW := MeasureMemBandwidthGBps(len(m.raw))
-	// roofline ridge: peak compute / peak bandwidth. We don't have a measured peak
-	// FLOP/s here; report intensity per class and classify against a conservative
-	// CPU ridge (~ machine can do far more flops/byte than batch=1 GEMV's 0.5).
 	pr := &Profile{
 		Mode: mode, Model: "SmolLM2-135M (f32)", PromptTokens: promptLen, Steps: steps,
 		TotalNanos: totalNanos, MemBWGBps: memBW,
@@ -720,8 +627,6 @@ func (m *Model) finishProfile(p *profiler, mode string, promptLen, steps int, to
 		if st.Bytes > 0 {
 			st.IntensFB = 2 * float64(st.MACs) / float64(st.Bytes)
 		}
-		// batch=1 projection/head ops are pure GEMV: ~0.5 flops/weight-byte -> the
-		// memory system, not the ALUs, is the limit. attn reads cache at similar AI.
 		if st.IntensFB < 4 || st.Class == opAttn || st.Class == opHead {
 			st.Verdict = "memory-bound"
 		} else {
@@ -747,9 +652,6 @@ func (m *Model) finishProfile(p *profiler, mode string, promptLen, steps int, to
 	return pr
 }
 
-// MeasureMemBandwidthGBps runs a STREAM-triad (a[i]=b[i]+scalar*c[i]) over buffers
-// sized like the model's weights, single-threaded, to anchor the roofline at the
-// SAME access pattern the single-threaded forward pass sees. Returns GB/s.
 func MeasureMemBandwidthGBps(modelBytes int) float64 {
 	n := modelBytes / 4 / 3 // three f32 buffers ~ one model's worth of traffic
 	if n < 1<<20 {

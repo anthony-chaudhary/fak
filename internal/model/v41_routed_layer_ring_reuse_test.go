@@ -31,11 +31,6 @@ func (b *v41RoutedLayerReuseBackend) Upload(src compute.Tensor, dt compute.Dtype
 	return b.v41RoutedLayerTestBackend.Upload(src, dt)
 }
 
-// A full ring contains the later selected expert B, then newer unselected C.
-// Staging picks [A, B] must evict C, retaining B's original three handles. The
-// historical staging loop instead evicted B while loading A, then uploaded B
-// again, despite the complete demand set fitting exactly in the same budget.
-// This is a CPU recorder ownership/traffic witness, not a GPU speed claim.
 // fak-test:runtime medium est=5s lane=default
 func TestV41RoutedLayerKeepsResidentDemand(t *testing.T) {
 	t.Setenv(v41LayerExpertBatchEnv, "1")
@@ -74,8 +69,6 @@ func TestV41RoutedLayerKeepsResidentDemand(t *testing.T) {
 				}
 			}
 			t.Cleanup(s.Close)
-			// Warm B first, then C, releasing each projection. Neither is held
-			// when the layer begins; plain LRU would choose B as the victim.
 			for _, expert := range []int{1, 2} {
 				for _, name := range names(expert) {
 					_, release, ok := s.expertInputDeviceWeight(name)
@@ -143,7 +136,6 @@ func TestV41RoutedLayerKeepsResidentDemand(t *testing.T) {
 				}
 			}
 			checkReleased()
-			// A fully warm replay has identical arithmetic and six real hits.
 			want, outcome, err := layer(0, picks, x)
 			if err != nil || outcome != v41RoutedExpertHandled || !reflect.DeepEqual(got, want) {
 				t.Fatalf("cold/warm arithmetic differs: outcome=%v error=%v", outcome, err)
@@ -153,8 +145,6 @@ func TestV41RoutedLayerKeepsResidentDemand(t *testing.T) {
 				t.Fatalf("warm replay uploaded weights: before=%+v after=%+v", after, warm)
 			}
 			checkReleased()
-			// Repeated picks alias the same HAL keys. Extra temporary holds
-			// must nest, without phantom uploads or a lingering ownership count.
 			duplicates := []routePick{{expert: 1, weight: .25}, {expert: 1, weight: .5}}
 			if _, outcome, err := layer(0, duplicates, x); outcome != v41RoutedExpertHandled || err != nil {
 				t.Fatalf("duplicate key outcome=%v error=%v", outcome, err)
@@ -164,8 +154,6 @@ func TestV41RoutedLayerKeepsResidentDemand(t *testing.T) {
 				t.Fatalf("duplicate keys changed residency traffic: before=%+v after=%+v", warm, duplicated)
 			}
 			checkReleased()
-			// A late dtype decline must unwind the lookahead holds as well as
-			// gate/up acquisition, without removing a pre-existing durable pin.
 			w, _ := s.resolveExpertWeight(names(1)[0])
 			pinnedKey := polymodel.ModelID(w.halKey())
 			pinned, _ := r.pool.Get(pinnedKey)
@@ -180,9 +168,6 @@ func TestV41RoutedLayerKeepsResidentDemand(t *testing.T) {
 			if pinned, ok := r.pool.Get(pinnedKey); !ok || !pinned.Pinned {
 				t.Fatal("decline cleared a pre-existing pin")
 			}
-			// Remove only the test's durable pin, then fail the second new
-			// upload. Gate acquisition and all lookahead holds must unwind
-			// before selected-device failure closes/detaches the session.
 			pinned.Pinned = false
 			r.repin(pinnedKey, pinned)
 			b.declineQ3 = false

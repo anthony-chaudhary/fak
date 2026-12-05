@@ -8,9 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Exercise the actual public cold-prefill consumer with an ordinary legacy
-// reader. This backend cannot mint compute's private independent-storage grant;
-// these cases prove defensive-copy lifetime and public failure ordering only.
 // fak-test:runtime medium est=20s lane=default
 func TestV41ColdPrefillLegacyReadIsolation(t *testing.T) {
 	t.Setenv(v41DeferredBF16PublishEnv, "1")
@@ -47,8 +44,6 @@ func TestV41ColdPrefillLegacyReadIsolation(t *testing.T) {
 			}
 			retained := map[compute.Buffer]*retainedRow{}
 			targetReads, poisoned := 0, 0
-			// These count actual backend contractions, activations, publications
-			// and reads, independently of the model's phase ledger and hook count.
 			operations := func() [4]int { return [4]int{b.matmuls, b.calls, b.publishes, b.deferredReads} }
 			var atRead [4]int
 			b.routedRead = func(statuses []compute.V41DeferredStatus, rows []compute.Tensor, verdicts []error, values [][]float32, err error) ([]error, [][]float32, error) {
@@ -111,8 +106,6 @@ func TestV41ColdPrefillLegacyReadIsolation(t *testing.T) {
 					t.Fatal("target published output freed more than once")
 				}
 				if healthy {
-					// The hook runs after the real Free. Corrupt precisely the reader's
-					// returned scratch, after the consumer must have made its copy.
 					for i := range row.scratch {
 						row.scratch[i] = float32(math.NaN())
 					}

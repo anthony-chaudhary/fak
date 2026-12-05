@@ -1,12 +1,6 @@
 package gateway
 
 // fak-test:runtime integration est=2s lane=gateway
-// Two-tenant fairness witness for #14453: with the per-tenant request-rate, in-flight,
-// and token-window gates wired PER SERVER onto a real served path, the over-budget
-// tenant receives a 429 rate_limit_error while the other tenant's success rate is
-// unchanged, and the per-tenant shed counters are exported on /metrics. The gates are
-// Server state, not process-global: a second Server on the same process stays inert
-// even while the first is saturated.
 
 import (
 	"context"
@@ -45,7 +39,6 @@ func TestTenantAdmissionTwoTenantFairness(t *testing.T) {
 		srv := newTestServer(t)
 		srv.keyset = newKeyset(map[string]string{"fixture-key-a": "org-a", "fixture-key-b": "org-b"})
 		srv.planner = &agent.HTTPPlanner{Provider: agent.ProviderOpenAI, BaseURL: upstream.URL, ModelID: "tenant-fairness-fixture", Client: upstream.Client(), MaxTokens: 8}
-		// Burst 2 at a frozen clock: exactly two requests fit before the bucket empties.
 		rg := NewRequestRateGate(RateBucketPolicy{RequestsPerSecond: 2, RequestBurst: 2})
 		rg.SetClock(func() time.Time { return time.Unix(0, 0).UTC() })
 		srv.SetRequestRateGate(rg)
@@ -70,7 +63,6 @@ func TestTenantAdmissionTwoTenantFairness(t *testing.T) {
 			return res.StatusCode, string(body)
 		}
 
-		// org-a spends its burst: two admits, then the 429 OpenAI-shaped rate_limit_error.
 		for i := 0; i < 2; i++ {
 			status, body := post("fixture-key-a")
 			if status != http.StatusOK {
@@ -97,7 +89,6 @@ func TestTenantAdmissionTwoTenantFairness(t *testing.T) {
 			t.Fatalf("429 message=%q does not name the fired rate class", envelope.Error.Message)
 		}
 
-		// org-b is untouched by org-a's saturation: full success rate.
 		for i := 0; i < 2; i++ {
 			status, body := post("fixture-key-b")
 			if status != http.StatusOK {
@@ -108,7 +99,6 @@ func TestTenantAdmissionTwoTenantFairness(t *testing.T) {
 			t.Fatalf("upstream hits=%d, want 4 — the shed request never reached the provider", got)
 		}
 
-		// Counters exported per tenant: only org-a was shed, once.
 		sheds := rg.ShedCounts()
 		if sheds["org-a"] != 1 {
 			t.Fatalf("org-a shed counter=%d, want 1", sheds["org-a"])
@@ -121,8 +111,6 @@ func TestTenantAdmissionTwoTenantFairness(t *testing.T) {
 			t.Fatalf("live /metrics missing the per-tenant rate shed row:\n%s", out)
 		}
 
-		// Per-SERVER isolation: a second Server on this process is inert even though
-		// srv's gate is saturated (the pre-#14453 process-global would have leaked).
 		plain := newTestServer(t)
 		lease, err := plain.beginServedAdmission(context.Background(), servedSessionTurn{traceID: "tenant-isolation"}, nil, nil, 1)
 		if err != nil || lease != nil {
@@ -146,7 +134,6 @@ func TestTenantAdmissionTwoTenantFairness(t *testing.T) {
 		if !errors.As(err, &ae) || ae.Verdict != VerdictShed || !strings.HasPrefix(ae.Reason, "inflight per-key") {
 			t.Fatalf("org-a saturated err = %v, want the per-principal (key) class named in the shed", err)
 		}
-		// org-b is unaffected: its own principal carrier still has room.
 		ctxB := WithPrincipal(context.Background(), "org-b")
 		leaseB, err := srv.beginServedAdmission(ctxB, turn, nil, nil, 1)
 		if err != nil || leaseB == nil {
@@ -182,7 +169,6 @@ func TestTenantAdmissionTwoTenantFairness(t *testing.T) {
 		if !errors.As(err, &ae) || ae.Verdict != VerdictShed || !strings.Contains(ae.Reason, `principal "org-a"`) {
 			t.Fatalf("org-a over-cap err = %v, want the shed naming its own allotment", err)
 		}
-		// org-b reserves against its OWN allotment: org-a's spent window does not touch it.
 		ctxB := WithPrincipal(context.Background(), "org-b")
 		leaseB, err := srv.beginServedAdmission(ctxB, turn, msgs, nil, 60)
 		if err != nil || leaseB == nil {

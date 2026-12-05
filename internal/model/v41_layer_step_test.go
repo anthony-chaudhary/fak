@@ -1,11 +1,5 @@
 package model
 
-// v41_layer_step_test.go — the fak#13306 independent regression for the
-// single-position plain-layer seam. It is authored against the CONTRACT, not the
-// implementation: a step appended to a prefix must reproduce the leaf-13
-// full-sequence forward's final row for a plain layer, and must refuse every
-// unsupported role/position BEFORE mutating retained state.
-
 import (
 	"errors"
 	"math"
@@ -13,10 +7,6 @@ import (
 	"testing"
 )
 
-// v41LayerStepCloneState builds the retained state for layer l from a prefix by
-// running the production seed path over the layer's projected KV rows. The rows
-// are produced by the SAME projection helper the layer uses, so the state input
-// is not a hand-rolled stand-in.
 func v41LayerStepSeed(t *testing.T, m *Model, l int, prefix []int) *V41AttentionState {
 	t.Helper()
 	cfg := m.Cfg
@@ -34,12 +24,6 @@ func v41LayerStepSeed(t *testing.T, m *Model, l int, prefix []int) *V41Attention
 		scaleEmbedInPlace(x[t], cfg)
 	}
 	attnNorm := m.tensor(layerName(l, "attn_norm.weight"))
-	// The per-position KV row is projected from the mHC PRE-COLLAPSE vector, not
-	// from the raw attn-normed hidden: the full forward's `c` in its projection
-	// loop is `preByPos[t]` (v41_forward.go v41Layer). Reproduce that pre-collapse
-	// here with the same mHC arithmetic so the seeded retained row is the layer's
-	// real KV row; a seed built from the wrong carrier makes the parity witness
-	// compare against a row the model never produces.
 	wMix, err := m.v41MHCMixF32Into(l, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -98,8 +82,6 @@ func v41LayerStepSeed(t *testing.T, m *Model, l int, prefix []int) *V41Attention
 	if err != nil {
 		t.Fatal(err)
 	}
-	// An empty prefix has nothing to seed: the state stays freshly constructed
-	// and the position-0 step seeds it with its first row.
 	if len(prefix) == 0 {
 		return state
 	}
@@ -109,15 +91,6 @@ func v41LayerStepSeed(t *testing.T, m *Model, l int, prefix []int) *V41Attention
 	return state
 }
 
-// TestV41LayerStepPlain is the leaf witness: the final hidden row after a
-// prefix+one-token step matches the full-sequence forward's final row, for a
-// plain layer, at empty/short prefixes and the exact 127/128 boundaries for a
-// global (full-causal) layer. The retained ring is a fixed 128 rows
-// (v41WindowSize), so a global layer's full-prefix parity holds exactly while
-// every retained key is visible, i.e. pos <= 128; beyond that a bounded state
-// cannot reproduce the unbounded prefix and the step is asserted against the
-// same 128-row window the ring actually holds (the leaf-13 configured-mask
-// semantics) rather than against an unreachable full prefix.
 func TestV41LayerStepPlain(t *testing.T) {
 	m := v41DecodeStateModel(t, 1)
 	m.Cfg.Window = []int{-1} // global layer: full causal prefix, exercises 128/129
@@ -128,8 +101,6 @@ func TestV41LayerStepPlain(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Within the retained ring a global layer's step must reproduce the full
-	// forward's final row exactly.
 	for _, prefixLen := range []int{0, 1, 7, 126, 127, 128} {
 		prefix := make([]int, prefixLen)
 		for i := range prefix {
@@ -144,10 +115,6 @@ func TestV41LayerStepPlain(t *testing.T) {
 		}
 		wantX := lastHiddenRow(want)
 
-		// The step path: seed the layer state from the prefix, then step the NEXT
-		// token's embedded row through this layer. Layer 0's input at a new
-		// position is that token's (scaled) embedding; streams 1..3 are the
-		// persistent zero residuals a full forward initializes them to.
 		state := v41LayerStepSeed(t, m, 0, prefix)
 		x, streams := v41LayerStepInputs(t, m, next, full)
 		if err := m.v41LayerStep(0, x, streams, prefixLen, state, &v41ProjScratch{}); err != nil {
@@ -168,10 +135,6 @@ func TestV41LayerStepPlain(t *testing.T) {
 		}
 	}
 
-	// Past the ring a global layer's step must FAIL CLOSED: the oldest causal
-	// keys are gone and a bounded state cannot reproduce the unbounded prefix, so
-	// silently contracting the surviving tail would emit logits from a truncated
-	// context. The refusal must not mutate retained state.
 	{
 		const prefixLen = 129
 		prefix := make([]int, prefixLen)
@@ -194,7 +157,6 @@ func TestV41LayerStepPlain(t *testing.T) {
 		}
 	}
 
-	// An out-of-order position is refused before mutation.
 	state := v41LayerStepSeed(t, m, 0, []int{1, 3})
 	beforePos := state.nextWindowPos
 	x, streams := v41LayerStepInputs(t, m, 4, full)
@@ -207,10 +169,6 @@ func TestV41LayerStepPlain(t *testing.T) {
 	}
 }
 
-// TestV41LayerStepRefusesNonPlainRoles proves the fail-closed contract: a
-// compressed, source or reader layer is refused BEFORE any mutation, so the
-// seam can never silently run the per-layer window path for a schedule the
-// checkpoint did not declare.
 func TestV41LayerStepRefusesNonPlainRoles(t *testing.T) {
 	m := v41DecodeStateModel(t, 3)
 	cfg := m.Cfg
@@ -220,7 +178,6 @@ func TestV41LayerStepRefusesNonPlainRoles(t *testing.T) {
 	}
 	x, streams := v41LayerStepInputs(t, m, 5, full)
 
-	// A reader layer (compressed regime following a declared source) must refuse.
 	m.Cfg.DeepSeekV41.KVSourceLayerIDs = []int{0}
 	m.Cfg.DeepSeekV41.CompressRatios = []int{2, 2, 0}
 	m.Cfg.DeepSeekV41.IndexSourceLayerIDs = nil
@@ -244,15 +201,11 @@ func TestV41LayerStepRefusesNonPlainRoles(t *testing.T) {
 		t.Fatalf("refused reader step mutated position to %d, want %d", state.nextWindowPos, beforePos)
 	}
 
-	// A nil state must refuse too, not panic.
 	if err := m.v41LayerStep(1, x, streams, 0, nil, &v41ProjScratch{}); err == nil || !errors.Is(err, ErrV41ForwardStage) {
 		t.Fatalf("nil-state step error = %v, want errors.Is(ErrV41ForwardStage)", err)
 	}
 }
 
-// TestV41LayerStepLocalWindowRetainsBoundaryRows exercises the leaf-13 window
-// boundary: a local layer with window 4 at positions 0..5 attends exactly the
-// trailing 4 rows, and the step's ordered key set must match the full forward's.
 func TestV41LayerStepLocalWindowRetainsBoundaryRows(t *testing.T) {
 	for _, w := range []int{1, 4, 128} {
 		for _, prefixLen := range []int{0, 1, 3, 5, 127, 128, 129} {
@@ -273,7 +226,6 @@ func TestV41LayerStepLocalWindowRetainsBoundaryRows(t *testing.T) {
 		}
 	}
 
-	// A local layer parity check at the exact window boundary.
 	m := v41DecodeStateModel(t, 1)
 	m.Cfg.Window = []int{4}
 	cfg := m.Cfg
@@ -310,8 +262,6 @@ func TestV41LayerStepLocalWindowRetainsBoundaryRows(t *testing.T) {
 	}
 }
 
-// TestV41LayerStepCountsOneNewRow proves the step processes exactly one new row:
-// the retained window position advances by exactly one and no more.
 func TestV41LayerStepCountsOneNewRow(t *testing.T) {
 	m := v41DecodeStateModel(t, 1)
 	m.Cfg.Window = []int{-1}
@@ -331,12 +281,6 @@ func TestV41LayerStepCountsOneNewRow(t *testing.T) {
 	}
 }
 
-// TestV41LayerStepMultiStepDecode proves a session can advance MORE THAN ONE
-// position: two sequential steps on the same retained state reproduce the full
-// forward's final row at each appended position. This is the defect the single
-// step witness missed -- V41AttentionState.Step does not grow its
-// retainedWindowRows counter, so a step that read that counter would under-count
-// the retained tail and spuriously refuse (or truncate) the second step.
 func TestV41LayerStepMultiStepDecode(t *testing.T) {
 	m := v41DecodeStateModel(t, 1)
 	m.Cfg.Window = []int{-1}
@@ -380,10 +324,6 @@ func TestV41LayerStepMultiStepDecode(t *testing.T) {
 	}
 }
 
-// TestV41LayerStepRefusesWindowWiderThanRing proves the fail-closed guard covers
-// a LOCAL layer whose configured window is wider than the fixed retained ring:
-// its oldest visible keys are not retained, so the step must refuse rather than
-// silently contract a truncated context.
 func TestV41LayerStepRefusesWindowWiderThanRing(t *testing.T) {
 	m := v41DecodeStateModel(t, 1)
 	m.Cfg.Window = []int{v41WindowSize + 2}
@@ -392,7 +332,6 @@ func TestV41LayerStepRefusesWindowWiderThanRing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A prefix that fills the ring so the oldest visible key falls below it.
 	prefixLen := v41WindowSize + 5
 	prefix := make([]int, prefixLen)
 	for i := range prefix {
@@ -415,10 +354,6 @@ func lastHiddenRow(act *Activations) []float32 {
 	if act == nil || len(act.Hidden) == 0 {
 		return nil
 	}
-	// act.Hidden[i] is flatten(x) AFTER layer i (Hidden[0] is the embedding row
-	// panel). Each entry is a flat seq*H slice; the row for the LAST position is
-	// its trailing H values. Recover H from the model's own width by dividing the
-	// flat length by the sequence length, never by the flat length itself.
 	if act.Seq <= 0 {
 		return nil
 	}
@@ -430,9 +365,6 @@ func lastHiddenRow(act *Activations) []float32 {
 	return append([]float32(nil), flat[(act.Seq-1)*H:]...)
 }
 
-// v41LayerStepInputs builds the input carrier for a step of the NEXT token id
-// through layer 0: the token's scaled embedding in stream 0 and the persistent
-// zero residuals on reduced geometry; full geometry repeats the BF16 embedding.
 func v41LayerStepInputs(t *testing.T, m *Model, next int, full bool) ([]float32, [][]float32) {
 	t.Helper()
 	cfg := m.Cfg

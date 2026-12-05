@@ -8,9 +8,6 @@ import (
 	"time"
 )
 
-// scriptedProbe returns a Probe whose per-worker result is read from a shared map
-// the test mutates between ticks, so a test can flip a worker healthy/unhealthy
-// deterministically and count how many ticks the loop takes to react.
 type scriptedProbe struct {
 	mu     sync.Mutex
 	result map[string]bool // worker id -> next probe result (absent => true)
@@ -43,9 +40,6 @@ func admissibleIDs(m *FleetMembership) map[string]bool {
 	return out
 }
 
-// Acceptance: a membership registry exists that the router reads; entries carry
-// id/role/engine/health; an unknown worker is not admissible until it probes
-// healthy, and the registry replaces a flat endpoint list as the live fleet view.
 func TestFleetMembershipRegistryAndInitialAdmission(t *testing.T) {
 	sp := newScriptedProbe()
 	m := NewFleetMembership(MembershipConfig{Probe: sp.probe})
@@ -59,7 +53,6 @@ func TestFleetMembershipRegistryAndInitialAdmission(t *testing.T) {
 		t.Fatalf("duplicate Add error = %v, want ErrWorkerExists", err)
 	}
 
-	// Before any probe both workers are unknown -> not admissible.
 	if got := m.Admissible(); len(got) != 0 {
 		t.Fatalf("unprobed fleet admissible = %+v, want none", got)
 	}
@@ -70,7 +63,6 @@ func TestFleetMembershipRegistryAndInitialAdmission(t *testing.T) {
 		t.Fatalf("after probe admissible = %v, want both", adm)
 	}
 
-	// The snapshot carries the per-worker identity a router reads.
 	snap := m.Snapshot()
 	if len(snap) != 2 {
 		t.Fatalf("snapshot len = %d, want 2", len(snap))
@@ -83,9 +75,6 @@ func TestFleetMembershipRegistryAndInitialAdmission(t *testing.T) {
 	}
 }
 
-// Acceptance: the router drops an unhealthy worker within the bounded health
-// interval (unhealthyAfter ticks), AND a single transient failure does not flap a
-// worker out (hysteresis).
 func TestFleetMembershipDropsUnhealthyWithinBoundAndHysteresis(t *testing.T) {
 	sp := newScriptedProbe()
 	const unhealthyAfter = 3
@@ -96,7 +85,6 @@ func TestFleetMembershipDropsUnhealthyWithinBoundAndHysteresis(t *testing.T) {
 		t.Fatalf("w1 not admissible after a healthy probe")
 	}
 
-	// Hysteresis: a single failure between healthy probes must NOT drop w1.
 	sp.set("w1", false)
 	m.ProbeOnce(context.Background())
 	if !admissibleIDs(m)["w1"] {
@@ -108,7 +96,6 @@ func TestFleetMembershipDropsUnhealthyWithinBoundAndHysteresis(t *testing.T) {
 		t.Fatalf("w1 dropped after recovery")
 	}
 
-	// Sustained failure: w1 must leave the admissible set within unhealthyAfter ticks.
 	sp.set("w1", false)
 	for tick := 1; tick <= unhealthyAfter; tick++ {
 		m.ProbeOnce(context.Background())
@@ -122,8 +109,6 @@ func TestFleetMembershipDropsUnhealthyWithinBoundAndHysteresis(t *testing.T) {
 	}
 }
 
-// Acceptance: Drain marks a worker non-admissible (router routes no NEW work to
-// it) while existing in-flight requests are allowed to finish before removal.
 func TestFleetMembershipDrainFinishesInflightBeforeRemoval(t *testing.T) {
 	sp := newScriptedProbe()
 	m := NewFleetMembership(MembershipConfig{Probe: sp.probe})
@@ -131,13 +116,10 @@ func TestFleetMembershipDrainFinishesInflightBeforeRemoval(t *testing.T) {
 	mustAdd(t, m, WorkerSpec{ID: "w2"})
 	m.ProbeOnce(context.Background())
 
-	// A request is in flight on w1.
 	if err := m.Acquire("w1"); err != nil {
 		t.Fatalf("Acquire w1: %v", err)
 	}
 
-	// Drain w1: it must drop out of the admissible set at once, but NOT be removed
-	// while a request is still in flight.
 	if err := m.Drain("w1"); err != nil {
 		t.Fatalf("Drain w1: %v", err)
 	}
@@ -151,7 +133,6 @@ func TestFleetMembershipDrainFinishesInflightBeforeRemoval(t *testing.T) {
 		t.Fatalf("w1 removed before its in-flight request finished")
 	}
 
-	// The in-flight request finishes -> w1 is removed (drain-before-remove done).
 	m.Release("w1")
 	snap := m.Snapshot()
 	if len(snap) != 1 || snap[0].Spec.ID != "w2" {
@@ -159,9 +140,6 @@ func TestFleetMembershipDrainFinishesInflightBeforeRemoval(t *testing.T) {
 	}
 }
 
-// Acceptance: an in-flight request on a lost worker is re-routed to a healthy
-// worker (failover), and there is no silent drop — when all admissible workers
-// fail the caller gets a typed verdict.
 func TestFleetMembershipDispatchFailoverAndTypedVerdict(t *testing.T) {
 	sp := newScriptedProbe()
 	m := NewFleetMembership(MembershipConfig{Probe: sp.probe})
@@ -169,8 +147,6 @@ func TestFleetMembershipDispatchFailoverAndTypedVerdict(t *testing.T) {
 	mustAdd(t, m, WorkerSpec{ID: "w2"})
 	m.ProbeOnce(context.Background())
 
-	// Keyed placement is deterministic, so the FIRST worker tried is fixed for the
-	// empty key; fail exactly that one and the request must fail over to the other.
 	first, err := m.pickKeyedForModel("", nil, "")
 	if err != nil {
 		t.Fatalf("pickKeyedForModel: %v", err)
@@ -196,12 +172,10 @@ func TestFleetMembershipDispatchFailoverAndTypedVerdict(t *testing.T) {
 	if len(served) != 2 || served[0] != first.ID || served[1] != other {
 		t.Fatalf("send order = %v, want [%s %s] (tried %s then failed over)", served, first.ID, other, first.ID)
 	}
-	// A failover transition was recorded against the worker we moved off of.
 	if !hasEvent(m.DrainEvents(), EventFailover, first.ID) {
 		t.Fatalf("no failover event recorded for %s", first.ID)
 	}
 
-	// Now make EVERY admissible worker fail the send: no silent drop, typed verdict.
 	_, err = m.Dispatch(context.Background(), func(_ context.Context, _ WorkerSpec) error {
 		return errors.New("down")
 	})
@@ -209,14 +183,12 @@ func TestFleetMembershipDispatchFailoverAndTypedVerdict(t *testing.T) {
 		t.Fatalf("all-fail Dispatch err = %v, want ErrNoHealthyWorker", err)
 	}
 
-	// And with zero admissible workers, Dispatch refuses rather than dropping.
 	empty := NewFleetMembership(MembershipConfig{Probe: sp.probe})
 	if _, err := empty.Dispatch(context.Background(), func(context.Context, WorkerSpec) error { return nil }); !errors.Is(err, ErrNoHealthyWorker) {
 		t.Fatalf("empty Dispatch err = %v, want ErrNoHealthyWorker", err)
 	}
 }
 
-// Acceptance: the loop works identically for an external-adapter worker and a
 // fak-native worker.
 func TestFleetMembershipUniformAcrossEngineKinds(t *testing.T) {
 	for _, kind := range []EngineKind{EngineExternal, EngineNative} {
@@ -239,8 +211,6 @@ func TestFleetMembershipUniformAcrossEngineKinds(t *testing.T) {
 	}
 }
 
-// Acceptance: membership/health/drain/failover transitions are emitted with a
-// per-worker label.
 func TestFleetMembershipEmitsPerWorkerTransitions(t *testing.T) {
 	sp := newScriptedProbe()
 	m := NewFleetMembership(MembershipConfig{HealthyAfter: 1, UnhealthyAfter: 1, Probe: sp.probe})
@@ -263,13 +233,11 @@ func TestFleetMembershipEmitsPerWorkerTransitions(t *testing.T) {
 			t.Fatalf("event[%d] missing per-worker label: %+v", i, ev)
 		}
 	}
-	// DrainEvents clears the log.
 	if got := m.DrainEvents(); len(got) != 0 {
 		t.Fatalf("DrainEvents did not clear: %+v", got)
 	}
 }
 
-// The continuous loop's real-time driver probes immediately and returns on cancel.
 func TestFleetMembershipRunHealthLoopProbesThenStops(t *testing.T) {
 	sp := newScriptedProbe()
 	m := NewFleetMembership(MembershipConfig{Probe: sp.probe})

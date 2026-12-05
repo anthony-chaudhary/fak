@@ -6,11 +6,6 @@ import (
 	"testing"
 )
 
-// v41RopeF32InvFreq emulates DeepInfer's float32 inverse-frequency build for
-// one V4.1 layer: float32 pow and reciprocal, then the YaRN blend in its
-// upstream operand order with every step rounded to float32. It uses correctly
-// rounded host pow and makes no bitwise CUDA powf or torch parity claim.
-// Production keeps its float64 table; this unwired oracle only measures the gap.
 func v41RopeF32InvFreq(cfg Config, layer int) []float32 {
 	dim := cfg.QKRopeHeadDim
 	theta := v41RopeThetaForLayer(cfg, layer)
@@ -49,8 +44,6 @@ func v41RopeF32InvFreq(cfg Config, layer int) []float32 {
 	}
 	for j := range inv {
 		ramp := min(max(float32(float32(float32(j)-float32(low))/float32(high-low)), 0), 1)
-		// Upstream blends with mask = 1-ramp and weights interpolation by 1-mask;
-		// in float32 that is not the same value as ramp.
 		mask := float32(1) - ramp
 		interp := float32(1) / float32(float32(factor)*pos[j])
 		inv[j] = float32(float32(interp*float32(1-mask)) + float32(inv[j]*mask))

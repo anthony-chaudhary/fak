@@ -13,19 +13,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ctxplan"
 )
 
-// pinSurvivalGoalMarker is the wire sentinel a pinned steer carries. It is spelled out here (the
-// compactor's own constant is unexported) but is NOT the thing under test: the classifier calls
-// agent.IsGoalPinnedMessage, so TestPinnedPageSurvivesCompaction fails loudly if this literal ever
-// stops being what the compactor honours — the goal turn would simply not be hoisted.
 const pinSurvivalGoalMarker = "[fak:goal]"
 
-// pinSurvivalWireBody builds a real-Claude-Code-shaped Anthropic body: a stable system head that
-// marks its OWN cache_control (so head re-anchoring has an anchor), nMsgs alternating turns, a
-// recent message breakpoint two turns from the end (which therefore sits inside the kept window,
-// not the dropped middle), and a [fak:goal]-marked steer at goalIdx in the compactible middle.
-//
-// goalPad scales the steer's size, which is what lets one builder produce both the ordinary case
-// and the case where the pinned floor cannot fit the budget.
 func pinSurvivalWireBody(t *testing.T, nMsgs, goalIdx, goalPad int) []byte {
 	t.Helper()
 	type block map[string]any
@@ -69,8 +58,6 @@ func pinSurvivalWireBody(t *testing.T, nMsgs, goalIdx, goalPad int) []byte {
 	return raw
 }
 
-// pinSurvivalPinnedBytes returns the verbatim messages[] element bytes of every page the gate
-// classes PINNED — the exact byte strings a compacted body must still contain.
 func pinSurvivalPinnedBytes(t *testing.T, raw []byte) [][]byte {
 	t.Helper()
 	_, pinned, ok := anthropicSurvivalPages(raw)
@@ -83,14 +70,6 @@ func pinSurvivalPinnedBytes(t *testing.T, raw []byte) [][]byte {
 	return pinned
 }
 
-// TestPinnedPageSurvivesCompaction is the acceptance witness for #2421: across 100 forced
-// compactions of a synthetic long session — one per turn as the session GROWS, which is the shape
-// that actually strands state upstream — every PINNED page's bytes come out of the compactor
-// byte-identical, and the body still decodes.
-//
-// This is stronger than "the compactor happened to keep them": the classification is recomputed
-// from the pre-compaction body each round (so the continuation seed moves as the session grows),
-// and the check is a verbatim byte-substring match against the compacted output.
 func TestPinnedPageSurvivesCompaction(t *testing.T) {
 	const rounds = 100
 	fired := 0
@@ -129,14 +108,7 @@ func TestPinnedPageSurvivesCompaction(t *testing.T) {
 	}
 }
 
-// TestPinEvictRefused is the second acceptance witness: a budget too small for the pinned set
-// yields PIN_EVICT_REFUSED and forwards the body UNCHANGED, rather than compacting lossily.
-//
-// The counterfactual runs the IDENTICAL body with only the budget raised above the pinned floor
-// and gets a clean fire, so the refusal is attributable to the budget-vs-pinned-floor relation and
-// not to any of the compactor's other bails.
 func TestPinEvictRefused(t *testing.T) {
-	// A steer large enough that it alone overruns the small budget below.
 	raw := pinSurvivalWireBody(t, 120, 10, 1200)
 
 	req, err := agent.DecodeAnthropicMessagesRequest(raw)
@@ -163,7 +135,6 @@ func TestPinEvictRefused(t *testing.T) {
 		}
 	}
 
-	// Counterfactual: same body, a budget that clears the pinned floor — fires cleanly.
 	reqOK, err := agent.DecodeAnthropicMessagesRequest(raw)
 	if err != nil {
 		t.Fatalf("decode counterfactual: %v", err)
@@ -181,10 +152,6 @@ func TestPinEvictRefused(t *testing.T) {
 	}
 }
 
-// TestPinEvictRefusedIsARegisteredRefusal: the token is not free text. It has to resolve in the
-// repo's refusal vocabulary (dos.toml, what `dos man wedge PIN_EVICT_REFUSED --explain` reads) AND in the
-// compaction bail vocabulary the gateway's own metric HELP enumerates as a closed set — one token
-// from the planner, through the wire, to the operator.
 func TestPinEvictRefusedIsARegisteredRefusal(t *testing.T) {
 	if agent.CompactReasonPinEvictRefused != ctxplan.ReasonPinEvictRefused {
 		t.Fatalf("the compaction reason %q and the planner refusal %q must be ONE token",
@@ -214,8 +181,6 @@ func TestPinEvictRefusedIsARegisteredRefusal(t *testing.T) {
 	}
 }
 
-// TestAnthropicSurvivalPagesClassification pins the kind assignment: it is structural, total over
-// the eviction domain, and — the load-bearing property — not reachable from model prose.
 func TestAnthropicSurvivalPagesClassification(t *testing.T) {
 	raw := []byte(`{"model":"claude","max_tokens":16,"messages":[` +
 		`{"role":"user","content":[{"type":"text","text":"` + pinSurvivalGoalMarker + ` the standing goal"}]},` +
@@ -245,9 +210,6 @@ func TestAnthropicSurvivalPagesClassification(t *testing.T) {
 			t.Errorf("page %d (%s) kind = %q, want %q", i, pages[i].ID, pages[i].Kind, w)
 		}
 	}
-	// Page 5 mentions the marker MID-SENTENCE. It is pinned only because it is the continuation
-	// seed — the marker rule (leading / line-start) refused it, which is what stops a model from
-	// pinning its own turn by quoting the sentinel.
 	if ctxplan.ClassOf(pages[5].Kind) != ctxplan.ClassPinned {
 		t.Fatal("fixture sanity: the last user turn is the continuation seed")
 	}
@@ -259,18 +221,14 @@ func TestAnthropicSurvivalPagesClassification(t *testing.T) {
 	}
 }
 
-// TestSurvivalGateInertOnUnclassifiableBody: a body with no eviction domain leaves the gate out of
-// the way entirely, so an unparseable request is never made worse by the contract.
 func TestSurvivalGateInertOnUnclassifiableBody(t *testing.T) {
 	for _, raw := range [][]byte{[]byte(`not json`), []byte(`{"model":"claude"}`), []byte(`{"messages":[]}`)} {
 		if _, _, ok := anthropicSurvivalPages(raw); ok {
 			t.Fatalf("body %q must not classify", raw)
 		}
 	}
-	// And the gate delegates straight through to the bare compactor for such a body.
 	s := anthropicPassthroughServer(1200)
 	raw := []byte(`{"model":"claude","max_tokens":16}`)
-	// "" trace: a non-session caller records no continuation contract (#2422).
 	out, outcome := s.compactWithSurvivalClasses(raw, agent.CompactOptions{Budget: 1200}, "")
 	if !bytes.Equal(out, raw) || outcome.Reason == agent.CompactReasonPinEvictRefused {
 		t.Fatalf("an unclassifiable body must pass through unchanged with the compactor's own reason, got reason=%q", outcome.Reason)
@@ -341,8 +299,6 @@ func TestCompactWithSurvivalClassesAppliesAnnotatedPlan(t *testing.T) {
 	if _, _, ok := anthropicSurvivalPages(raw); !ok {
 		t.Fatal("fixture did not classify")
 	}
-	// Leave room for the two tombstone message frames while requiring both large middle pages
-	// to be evicted. The postcondition checks the actual serialized resident cost.
 	s := anthropicPassthroughServer(60)
 	out, outcome := s.compactWithSurvivalClasses(raw, agent.CompactOptions{Budget: 1}, "")
 	if outcome.Reason != agent.CompactReasonNone || outcome.Dropped != 2 {

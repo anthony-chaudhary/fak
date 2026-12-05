@@ -124,8 +124,6 @@ func (h *DFlashDiffusionHead) CommittedLen() int {
 	return h.committedLen
 }
 
-// UnmaskTargetCount returns the cumulative number of block positions that must be
-// unmasked after completing the given 0-based denoising step.
 func (h *DFlashDiffusionHead) UnmaskTargetCount(step int) int {
 	if step < 0 {
 		return 0

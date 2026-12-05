@@ -17,8 +17,6 @@ type v41IndexSelectCall struct {
 	rows, topK, topKBlocks, blockSize int
 }
 
-// This recorder selects through compute's portable rank-count mirror of the
-// device kernel over cpu-ref storage. DeviceMemory tests routing, not silicon.
 type v41IndexSelectTestBackend struct {
 	*v41DenseTestBackend
 	calls    []v41IndexSelectCall
@@ -84,7 +82,6 @@ func v41IndexSelectOnly(s *Session) {
 	st.indexScoreHealth = nil
 }
 
-// v41IndexSelectHost is the existing host selection pair the device must match.
 func v41IndexSelectHost(scores []float32, topK, topKBlocks, blockSize int) ([]int32, error) {
 	var mask []bool
 	var err error
@@ -96,8 +93,6 @@ func v41IndexSelectHost(scores []float32, topK, topKBlocks, blockSize int) ([]in
 	return V41SelectIndexRows(scores, len(scores), topK, 0, mask)
 }
 
-// Refs #13668. The device rank-count selection is the host selection: the same
-// rows, in the same order, with the same ties, pinning and -1 sentinels.
 // fak-test:runtime fast est=500ms lane=default
 func TestV41IndexSelectMatchesHostSelectors(t *testing.T) {
 	negZero := float32(math.Copysign(0, -1))
@@ -113,7 +108,6 @@ func TestV41IndexSelectMatchesHostSelectors(t *testing.T) {
 	for n := 1; n <= 70; n += 3 {
 		row := make([]float32, n)
 		for i := range row {
-			// Few distinct values force ties across blocks.
 			row[i] = float32(rng.Intn(5)-2) * 0.5
 			if rng.Intn(11) == 0 {
 				row[i] = ninf
@@ -145,9 +139,6 @@ func TestV41IndexSelectMatchesHostSelectors(t *testing.T) {
 	}
 }
 
-// Refs #13668. The selected seam replaces only the selection: the forward is
-// bit-identical to the host session, a failure fails closed without host
-// re-selection, and a device-only session without the op refuses.
 // fak-test:runtime medium est=5s lane=default
 func TestV41IndexSelectDeviceDispatch(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {
@@ -245,9 +236,6 @@ func TestV41IndexSelectDeviceDispatch(t *testing.T) {
 	})
 }
 
-// v41IndexSelectRankCountRef mirrors the device kernel's integer-keyed rank
-// count (shaders/v41_index_select.comp) so the parity test holds that
-// formulation against the host sort-based selectors. It is test-only.
 func v41IndexSelectRankCountRef(scores []float32, topK, topKBlocks, blockSize int) ([]int32, error) {
 	rows := len(scores)
 	if rows <= 0 || topK <= 0 || topKBlocks < 0 || (topKBlocks > 0 && blockSize <= 0) {

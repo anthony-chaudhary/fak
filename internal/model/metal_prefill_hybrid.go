@@ -2,24 +2,6 @@
 
 package model
 
-// metal_prefill_hybrid.go — the Metal GPU twin of the Qwen3.6 hybrid (Gated-DeltaNet) prefill.
-// Built by default on Apple Silicon with cgo. It is deliberately thin: the entire prefill body — both
-// RMSNorms, the conv1d+SiLU mixer, the q/k L2-norm, the per-head delta-rule recurrent scan, the
-// gated RMSNorm readout, the full-attention RoPE/GQA/output-gate, and every residual — lives in
-// the backend-agnostic core prefillQwen35HybridViaMM (metal_prefill_hybrid_core.go), proven
-// host-independently against the CPU template by TestQwen35HybridViaMMMatchesCPUTemplate. This
-// file supplies only the one substitution that core abstracts: a GPU f16 GEMM for the projection
-// /MLP matmuls. Keeping the GDN recurrence on the CPU and moving just the projections to the
-// device is the measured lever (the projections are the prefill wall; the GDN scan is ~0.5%;
-// #65, #977), and lifting requirePreNorm("Metal prefill") for the hybrid is what lets it use the
-// Metal prefill at all (#71).
-//
-// Weights: like metalWeights(), the GPU holds an f16 copy of each projection, dequantized once
-// from the Q8_0 store and cached per *Model. The hybrid's projection set is per-layer: every
-// layer carries the three MLP matmuls, while the per-layer mixer is EITHER the five linear_attn
-// projections (linear_attention layers) OR the four self_attn projections (full_attention
-// layers), dispatched by isLinearAttnLayer — the same split the core's mm calls walk.
-
 import (
 	"crypto/sha256"
 	"errors"
@@ -47,28 +29,20 @@ type metalQwen35GDNSequenceBackend struct {
 	forwardRan                      bool
 	injectForwardPostSubmitFailure  bool
 	injectMTPPanelPostSubmitFailure bool
-	// deviceKV is the sequence-scoped device KV pair the panel walk threads across
-	// panels when the device-resident lever is admitted (#13087). It is set by
-	// DeviceKVPrefix / the walk owner and cleared when the walk ends. Nil keeps the
-	// historical per-panel host append + prefix re-upload byte-identical.
-	deviceKV                       *metalgemm.DeviceKV
-	deviceKVCache                  *KVCache
-	deviceKVRows, deviceKVCapacity int
-	deviceKVLineageLen             int
-	deviceKVLineageTail            uint32
-	deviceKVLineage                []uint32
-	deviceKVPersistent             bool
-	// decodeKV is the whole-token decode's own attend-only KV mirror: it holds the host
-	// cache's full-attention KPost/V rows so a decode token attends on the device
-	// instead of re-uploading the whole prefix. It is caught up from the host cache
-	// before each token and reseeded after any cache mutation.
-	decodeKV         *metalgemm.DeviceKV
-	decodeKVCache    *KVCache
-	decodeKVGen      uint64
-	decodeKVRows     int
-	decodeKVCapacity int
-	decodeKVReseeds  int
-	traceLastEnd     time.Time // FAK_QWEN35_WHOLE_TOKEN_TRACE host gap between tokens
+	deviceKV                        *metalgemm.DeviceKV
+	deviceKVCache                   *KVCache
+	deviceKVRows, deviceKVCapacity  int
+	deviceKVLineageLen              int
+	deviceKVLineageTail             uint32
+	deviceKVLineage                 []uint32
+	deviceKVPersistent              bool
+	decodeKV                        *metalgemm.DeviceKV
+	decodeKVCache                   *KVCache
+	decodeKVGen                     uint64
+	decodeKVRows                    int
+	decodeKVCapacity                int
+	decodeKVReseeds                 int
+	traceLastEnd                    time.Time // FAK_QWEN35_WHOLE_TOKEN_TRACE host gap between tokens
 }
 
 const (
@@ -84,8 +58,6 @@ type Qwen35MetalMTPKVPanel struct {
 	KRaw, KPost, V []float32
 }
 
-// Qwen35MetalMTPVerifyPanelResult returns every terminal value needed to adopt
-// the speculative panel plus the independent owner needed to undo it.
 type Qwen35MetalMTPVerifyPanelResult struct {
 	Logits     [][]float32
 	RawHidden  [][]float32
@@ -207,9 +179,6 @@ func (b *metalQwen35GDNSequenceBackend) bindQwen35MetalStateIdentity(identity Qw
 	}
 	cloned := cloneQwen35MetalStateIdentityReceipt(identity)
 	b.forwardReceipt.StateIdentity = &cloned
-	// FinishRead accounts the graph's one terminal pack. The GDN finalizer's
-	// existing snapshot/seed transfers are outside GraphReceipt, so fold their
-	// exact bytes into the model-level total only after every operation succeeds.
 	b.forwardReceipt.HostReadbackBytes += identity.GDNStateD2HBytes
 	b.forwardReceipt.HostUploadBytes += identity.GDNStateH2DBytes
 }
@@ -224,8 +193,6 @@ func qwen35GraphProjection(g *metalgemm.ProjectionGraph, s *Session, name string
 		return g.EncodeQ4KFrom(w, input)
 	}
 	if qt := m.kqw[name]; qt != nil {
-		// kqw also carries Q5_K/Q3_K/Q2_K tensors; only Q6_K and Q5_K have graph encoders,
-		// so any other kind must refuse rather than upload its bytes under another layout.
 		if qt.kind == kindQ5K {
 			w := m.metalQ5KWeight(name, qt)
 			if w == nil {
@@ -372,8 +339,6 @@ func qwen35MetalMTPProjectionReady(m *Model, name string) bool {
 
 func qwen35MetalForwardProjectionError(s *Session) error {
 	s.prefillQwen35HybridQ4KMetalUpload()
-	// Whole forward uses the same layer projections as MTP, but returns hidden
-	// rows rather than logits, so it does not require the MTP LM-head handle.
 	for _, name := range qwen35MetalMTPPanelProjectionNames(s.M.Cfg) {
 		if !qwen35MetalMTPProjectionReady(s.M, name) {
 			return &UnsupportedGDNPreprojectedSequenceError{
@@ -390,10 +355,6 @@ func qwen35MetalMTPPanelAdmission(s *Session, ids []int) (*metalQwen35GDNSequenc
 		s.qwen35HAL.decodePath != Qwen35MetalGDNDecodeForwardPath || s.activeTap() != nil {
 		return nil, qwen35MetalMTPHead{}, false
 	}
-	// The panel embeds its draft rows through embedRowsInto (packed-aware row gather). The
-	// Q2_K/Q4_K packed stores keep their established decline (the untied 27B envelope); a tied
-	// Q6_K table (fak#13567) is admitted because its head resolves through kqHeadName to the
-	// same shared Q6_K tensor (resolveQwen35MetalMTPHead), so no whole-table expansion occurs.
 	if m := s.M; m != nil && m.Q2KEmbedding != nil && !m.TiedQ6KEmbeddingShared() {
 		return nil, qwen35MetalMTPHead{}, false
 	}
@@ -562,9 +523,6 @@ func (b *metalQwen35GDNSequenceBackend) encodeQwen35MetalMTPP4(g *metalgemm.Proj
 	return logits, x, kvResults, err
 }
 
-// Qwen35MetalMTPVerifyPanel executes the exact production P=4 target panel.
-// accepted becomes true before BeginProjectionGraph: after selection no error
-// may fall through to the f32 verifier or ordinary target decode.
 func (s *Session) Qwen35MetalMTPVerifyPanel(ids []int) (result Qwen35MetalMTPVerifyPanelResult, accepted bool, err error) {
 	b, head, admitted := qwen35MetalMTPPanelAdmission(s, ids)
 	if !admitted {
@@ -578,9 +536,6 @@ func (s *Session) Qwen35MetalMTPVerifyPanel(ids []int) (result Qwen35MetalMTPVer
 	m, cfg := s.M, s.M.Cfg
 	base, H := s.Cache.Len(), cfg.HiddenSize
 	X := make([]float32, len(ids)*H)
-	// embedRowsInto is the packed-embedding-aware lookup (Q2_K/Q4_K row gather) and
-	// applies the config embedding scale in place; a raw embedRows() panics on a
-	// packed store, which is the Qwen3.8 Q4_K_M tied-embedding case.
 	m.embedRowsInto(X, ids, H, cfg)
 	g, err := metalgemm.BeginProjectionGraph(X, nil, nil, len(ids), H)
 	if err != nil {
@@ -660,12 +615,6 @@ func splitQwen35MetalMTPRows(flat []float32, rows, width int) [][]float32 {
 }
 
 func (b *metalQwen35GDNSequenceBackend) Qwen35MetalForwardSequence(s *Session, ids []int) ([]float32, Qwen35MetalForwardSequenceReceipt, bool, error) {
-	// Admit a prompt panel of any width the Qwen3.8 graph witnesses in one command
-	// buffer (metalgemm.PromptPanelWitnessed), not just the historical exact-32 panel.
-	// A declined width returns accepted=false with KV/state unmutated, so the caller
-	// keeps the historical host path (fail-open). Widening this admission is the
-	// #13041 lever: a long prompt then pays one commit+terminal-wait per panel
-	// instead of one per 32 tokens.
 	if s == nil || s.M == nil || s.Backend != nil || !s.Q4K || !s.MetalQ4K || s.qwen35HAL == nil || !s.qwen35HAL.sequenceAccepted || !metalgemm.PromptPanelWitnessed(len(ids)) {
 		return nil, Qwen35MetalForwardSequenceReceipt{}, false, nil
 	}
@@ -674,21 +623,9 @@ func (b *metalQwen35GDNSequenceBackend) Qwen35MetalForwardSequence(s *Session, i
 		return nil, Qwen35MetalForwardSequenceReceipt{}, true, err
 	}
 	base, H, P := s.Cache.Len(), cfg.HiddenSize, len(ids)
-	// The ordered-panel full attention (mg_qwen35_graph_attention) switches from
-	// the register-resident score<=4096 path to qg_attn_online above 4096, an
-	// O(head_dim) ordered online-softmax recurrence with no fixed context cap.
-	// The former hard 4096 bail here was a pre-online limitation; long prompts
-	// now stay on the batched wide panel (up to metalgemm.PromptPanelMaxTokens
-	// tokens per call, #13041) instead of falling back to the CPU per-token loop
-	// (the ~3-7 tok/s prefill wall). Proven by
-	// TestProjectionGraphQwenOrderedLongContextAttention (P32/base20000).
-	// Resolve every resident handle before graph construction. Once Begin succeeds,
-	// any failure remains accepted and cannot replay through the host forward.
 	if qwen35MetalForwardProjectionError(s) != nil {
 		return nil, Qwen35MetalForwardSequenceReceipt{}, false, nil
 	}
-	// embedRowsInto gathers through the packed Q2_K/Q4_K store when present and applies
-	// the embedding scale; embedRows() itself refuses (panics) a packed table.
 	X := make([]float32, P*H)
 	m.embedRowsInto(X, ids, H, cfg)
 	g, err := metalgemm.BeginProjectionGraph(X, nil, nil, P, H)
@@ -696,17 +633,8 @@ func (b *metalQwen35GDNSequenceBackend) Qwen35MetalForwardSequence(s *Session, i
 		return nil, Qwen35MetalForwardSequenceReceipt{}, true, err
 	}
 	defer g.Free()
-	// Route the graph's Q4_K and Q6_K projections through the process-selected candidates. Since
-	// fak#13692 the default for P >= metalgemm.Q4KMulMMMinPrompt is the mul_mm port for
-	// both formats; with that default switched off the pre-#13692 selector applies (scalar, or the
-	// wide-tile M5 candidate where its device/version/P-band crossover admits this box). Both
-	// setters are fail-closed for an unavailable pipeline, so a false return simply leaves the
-	// graph on the scalar/naive kernel; it never mutates state.
 	_ = g.SetQ4KGEMMMode(metalgemm.Q4KGEMMModeForPrompt(P))
 	_ = g.SetQ6KGEMMMode(metalgemm.Q6KGEMMModeForPrompt(P))
-	// The graph reports the candidate it will encode for every Q4_K projection (scalar
-	// unless SetQ4KGEMMMode accepted the request), so the prefill observation names the
-	// kernel this panel's projections actually encode (#13694).
 	s.observeQ4KPrefillGEMM(q4kPrefillGEMMExecutionLabel(
 		metalgemm.Q4KGEMMIdentityForMode(P, g.Q4KGEMMMode(), metalgemm.Q4KGEMMNotExecuted).Requested))
 	if b.injectForwardPostSubmitFailure {
@@ -722,12 +650,6 @@ func (b *metalQwen35GDNSequenceBackend) Qwen35MetalForwardSequence(s *Session, i
 		kraw, kpost, v *metalgemm.GraphResult
 	}
 	var kvResults []kvResult
-	// deviceKV is the sequence-scoped device KV pair threaded by the panel walk
-	// (tryPrefillQwen35HybridQ4K) when the device-resident lever is admitted. When
-	// non-nil the full-attention layers read their prefix from the device and append
-	// their new K/V rows on the device, so this panel pays no host prefix memcpy and
-	// its K/Kpost/V rows are NOT read back here; the walk downloads the pair once at
-	// the end. nil keeps the historical host-append walk byte-identical.
 	deviceKV := b.deviceKV
 	deviceAttnOrdinal := 0
 	eps := float32(cfg.RMSNormEps)
@@ -788,11 +710,6 @@ func (b *metalQwen35GDNSequenceBackend) Qwen35MetalForwardSequence(s *Session, i
 			var attention metalgemm.Qwen35GraphAttentionResult
 			var runErr2 error
 			if deviceKV != nil {
-				// Device-resident KV (#13087): the prefix lives in the persistent triple
-				// at this layer's slice, and the panel appends its new rows on the device.
-				// Its K/Kpost/V rows are not read back per panel; the walk downloads once.
-				// The triple is indexed by full-attention ORDINAL, not absolute layer
-				// index, so only full-attention layers consume a slice.
 				attention, runErr2 = g.FullAttentionDevice(q, qkv[1], qkv[2], gate, deviceKV, deviceAttnOrdinal,
 					qnorm, knorm, cosv, sinv, base, cfg.NumHeads, cfg.NumKVHeads, cfg.HeadDim, rotary, cfg.attnScale(), cfg.qkNormEps(), cfg.NormGain1p, cfg.QKNorm)
 				deviceAttnOrdinal++
@@ -886,13 +803,6 @@ func (b *metalQwen35GDNSequenceBackend) Qwen35MetalForwardSequence(s *Session, i
 	for i, id := range ids {
 		s.Cache.appendPosition(base+i, id)
 	}
-	// On the device-resident path the full-attention K/Kraw/V rows live in the
-	// sequence-scoped device KV pair, not this panel's readback: kvResults is empty,
-	// so the host append above is a no-op here and the panel records its device
-	// window instead. The walk downloads the pair once after the last panel and
-	// appends the rows to s.Cache, keeping the host cache contract the decode path
-	// depends on. This is what makes TerminalReadbacks/HostReadbackBytes flat in
-	// panel count while CommandBuffers stays ceil(L/128).
 	if deviceKV != nil {
 		s.q4kHybridPrefillDevicePanels++
 		s.q4kHybridPrefillDeviceRows += P
@@ -907,23 +817,6 @@ func (b *metalQwen35GDNSequenceBackend) Qwen35MetalForwardSequence(s *Session, i
 	return hidden, receipt, true, nil
 }
 
-// Qwen35MetalDecodeToken runs one decode position (id at absolute position
-// s.Cache.Len()) through the WHOLE 64-layer Qwen3.8 hybrid forward — every
-// linear-attention layer's GDN recurrence, every full-attention layer's SDPA,
-// every MLP, and the final norm — encoded into ONE ProjectionGraph and therefore
-// ONE Metal command buffer. It reuses the exact layer-ordered graph walk proven by
-// the P=32 Qwen35MetalForwardSequence prefill panels, with the resident GDN decode
-// owners promoted by FinalizeQwen35MetalGDNPreprojectedSequence.
-//
-// The host full-attention KV prefix is uploaded per full-attention layer and the
-// appended K/V is read back to the host cache, exactly as the P=32 walk does; the
-// split-KV/online attention keeps the GPU work bounded as context grows. This collapses the ~225
-// command-buffer round trips of the historical per-GEMV decode to one commit and
-// one completion wait per token.
-//
-// Fail-open: any pre-submit decline returns accepted=false and leaves the caller
-// on the historical blockStep/host path. Once the graph commits, accepted stays
-// true and the caller must not replay (resident GDN state may have advanced).
 type qwen35KVGraphResult struct {
 	layer          int
 	kraw, kpost, v *metalgemm.GraphResult
@@ -1219,17 +1112,8 @@ func (b *metalQwen35GDNSequenceBackend) Qwen35MetalDecodeToken(s *Session, id in
 	return outputs[0], receipt, true, nil
 }
 
-// qwen35WholeTokenFlushDefault is the whole-token flush schedule for a 32-layer
-// stack, in completed layers: the first segment is one layer so the GPU starts
-// almost at once, and each later segment is a few times longer because host
-// encode runs several times faster than the GPU executes a layer. Deeper stacks
-// scale the points proportionally.
 var qwen35WholeTokenFlushDefault = []int{1, 4, 12, 24}
 
-// qwen35WholeTokenFlushLayers returns, per layer index, whether the graph commits
-// its encoded prefix before encoding that layer. FAK_QWEN35_WHOLE_TOKEN_FLUSH=0
-// restores the single command buffer; a comma list of completed-layer counts
-// overrides the scaled default.
 func qwen35WholeTokenFlushLayers(layers int) []bool {
 	at := make([]bool, layers)
 	points := qwen35WholeTokenFlushDefault
@@ -1388,10 +1272,6 @@ func (b *metalQwen35GDNSequenceBackend) FreeQwen35GDNAuxState(handles Qwen35GDNA
 	return nil
 }
 
-// metalWeightsQwen35Hybrid returns this model's GPU projection table for the hybrid prefill,
-// uploading it once. It mirrors metalWeights() (same dequantQ8 -> f16 Upload, big f32 buffer
-// freed after each upload) but uploads the hybrid's per-layer projection set instead of the seven
-// uniform standard-attention names.
 func (m *Model) metalWeightsQwen35Hybrid() map[string]*metalgemm.Weight {
 	metalHybridMu.Lock()
 	defer metalHybridMu.Unlock()
@@ -1404,16 +1284,11 @@ func (m *Model) metalWeightsQwen35Hybrid() map[string]*metalgemm.Weight {
 	}
 	slots := 8 * cfg.NumLayers // maximum: three MLP plus five mixer projections
 	w := make(map[string]*metalgemm.Weight, slots)
-	// Upload returns a fresh, current-attempt handle; none is borrowed from a
-	// published table. Register every possible rollback slot before the first
-	// native allocation, so recording a successful Upload cannot itself allocate.
 	owned := make([]*metalgemm.Weight, slots)
 	published := false
 	for i := range owned {
 		defer func() {
 			if !published && owned[i] != nil {
-				// Keep the original construction unwind. All sibling defers still
-				// run if a cleanup panics or exits; no success is published here.
 				suppressBackendCleanupPanic(owned[i].Free)
 			}
 		}()
@@ -1431,8 +1306,6 @@ func (m *Model) metalWeightsQwen35Hybrid() map[string]*metalgemm.Weight {
 	}
 	for l := 0; l < cfg.NumLayers; l++ {
 		if !cfg.IsMoE() {
-			// A qwen3_5_moe layer has no dense mlp.* tensors: its routed FFN runs per row
-			// on the CPU token-loop kernel (prefillQwen35RowFFNQ), so nothing to upload.
 			upload(layerName(l, "mlp.gate_proj.weight"))
 			upload(layerName(l, "mlp.up_proj.weight"))
 			upload(layerName(l, "mlp.down_proj.weight"))
@@ -1455,27 +1328,16 @@ func (m *Model) metalWeightsQwen35Hybrid() map[string]*metalgemm.Weight {
 	return w
 }
 
-// prefillBatchedMetalQwen35Hybrid is the Metal hybrid prefill: it feeds the backend-agnostic core
-// a GPU f16 GEMM (Y[P,out] = X[P,in] * W[name]^T) for each projection and lets the core run the
-// recurrence/attention/norm body on the CPU. It fills the same f32 KV + linear-attn caches the
-// CPU hybrid paths build (so decode stays valid) and returns the last token's post-final-norm
-// hidden (caller applies the head). Reached only for a fresh prefill via metalQwen35HybridPrefillOK.
 func (s *Session) prefillBatchedMetalQwen35Hybrid(ids []int) []float32 {
 	if s.qwen35MetalHybridMoEKeepsTokenLoop() {
 		return s.tokenLoopHidden(s.tokenHiddenQ, ids)
 	}
-	// The hybrid f16 projections require MPS in addition to the shared Metal
-	// device. Decline before uploading weights or mutating prompt state when that
-	// capability is absent; the established Q8 implementation remains fak-native
-	// and preserves the same hidden-state contract for the caller-owned head.
 	if !metalHybridMPSAvailable() {
 		return s.prefillQwen35HybridQHidden(ids)
 	}
 	m := s.M
 	P := len(ids)
 	gw := m.metalWeightsQwen35Hybrid()
-	// mm runs Y[P,out] = X[P,in] * W[name]^T on the GPU into a fresh buffer; `in` is implicit in
-	// the uploaded weight, so the core's hybridGemmFn signature drops it.
 	mm := func(name string, X []float32, out int) []float32 {
 		Y := make([]float32, P*out)
 		gw[name].MatMul(X, P, Y)

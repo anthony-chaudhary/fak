@@ -17,20 +17,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// kv_darwin.go — double-buffered asynchronous KV cache block allocation and pre-faulting on Apple Silicon (#12247).
-//
-// Autoregressive token decode allocates physical KV blocks on-demand as generation crosses page boundaries.
-// On macOS with Apple Silicon unified memory (UMA), synchronous kernel zeroing and page table faults during
-// decode step execution incur high-latency kernel stalls, manifesting as inter-token latency (ITL) jitter.
-//
-// This file implements double-buffered asynchronous KV cache block management:
-//  1. When the currently active physical KV block reaches 75% capacity, a background pre-fault worker is dispatched.
-//  2. The worker pre-allocates the subsequent physical block from the shared pool, issues Mach VM memory advisories
-//     via madvise(MADV_WILLNEED), and pre-touches memory at hardware page granularity to ensure physical pages are
-//     allocated and wired in unified RAM.
-//  3. When token generation reaches the block boundary (100% capacity), the active decode thread claims the pre-faulted
-//     slab immediately with zero kernel stalls, eliminating boundary latency spikes and dropping P99 ITL jitter by >= 40%.
-
 var (
 	// ErrAsyncKVClosed is returned when attempting operations on a closed async sequence.
 	ErrAsyncKVClosed = errors.New("model: async KV sequence closed")
@@ -53,20 +39,14 @@ func getKVSyncMutex(p *PagedKVPool) *sync.Mutex {
 	return mu
 }
 
-// AsyncKVPrefaultAvailable reports whether the host platform and architecture
-// feature double-buffered asynchronous KV block allocation and Mach VM pre-faulting.
 func AsyncKVPrefaultAvailable() bool {
 	return true
 }
 
 // AsyncKVConfig configures double-buffered asynchronous KV block pre-faulting on Apple Silicon.
 type AsyncKVConfig struct {
-	// PrefaultThreshold is the fractional occupancy of the active KV block
-	// at which the background worker triggers pre-allocation of the subsequent slab (default 0.75).
 	PrefaultThreshold float64
 
-	// WirePages instructs the worker to touch memory at VM page granularity
-	// forcing the kernel to allocate and zero physical page frames in the background.
 	WirePages bool
 
 	// MadviseWillneed instructs the worker to issue madvise(MADV_WILLNEED) to Mach VM.
@@ -138,8 +118,6 @@ func (p *AsyncPagedKVManager) NewAsyncSequence(cfgs ...AsyncKVConfig) *AsyncPage
 	return newAsyncPagedKV(p.PagedKVPool, p.mu, cfgs...)
 }
 
-// AsyncPagedKV manages double-buffered asynchronous block allocation and pre-faulting
-// for a single sequence view over a PagedKVPool on Apple Silicon.
 type AsyncPagedKV struct {
 	seq         *PagedKV
 	cfg         AsyncKVConfig
@@ -250,8 +228,6 @@ func (s *AsyncPagedKV) runPrefaultWorker(standby *asyncStandbyBlock) {
 	s.mu.Unlock()
 }
 
-// prepareBoundaryBlock ensures a pre-faulted physical block is claimed when crossing a boundary.
-// Must be called with s.mu locked.
 func (s *AsyncPagedKV) prepareBoundaryBlock(pos int) {
 	blockTokens := s.seq.pool.blockTokens
 	if blockTokens <= 0 {
@@ -292,8 +268,6 @@ func (s *AsyncPagedKV) prepareBoundaryBlock(pos int) {
 	s.seq.table = append(s.seq.table, id)
 }
 
-// maybeTriggerPrefault checks if active block has reached the pre-fault threshold (e.g. 75%).
-// Must be called with s.mu locked.
 func (s *AsyncPagedKV) maybeTriggerPrefault() {
 	if s.closed.Load() {
 		return

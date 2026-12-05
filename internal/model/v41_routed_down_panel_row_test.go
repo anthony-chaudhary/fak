@@ -33,7 +33,6 @@ func (b *v41DownPanelRowWitness) V41RoutedDownPanelRowDeferred(p compute.Tensor,
 	}
 	width := p.Shape[1]
 	values := b.Backend.Read(p)
-	// Host-backed fixture transport is not a device gather or timing measurement.
 	x := b.Backend.Upload(compute.NewF32(compute.Default(), []int{width}, values[row*width:(row+1)*width]), compute.F32)
 	defer b.Backend.Free(x)
 	out, st, err := b.v41RoutedLayerTestBackend.V41BF16PublishDeferred(x, compute.V41BF16PublishRoutedDown)

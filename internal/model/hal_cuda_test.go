@@ -9,13 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// hal_cuda_test.go — the on-box witness that the REAL in-kernel model (a synthetic Llama
-// checkpoint with the genuine weight layout) runs its decode forward pass on the GPU via
-// the compute HAL (the peer's NewBackendSession path), and matches the native cpuref path
-// within the Approx gate: greedy argmax-exact + prefill-logit cosine ≥ 0.999. Compiled
-// only under -tags cuda; skips if no CUDA device. The CPU-ref bit-equality witness lives
-// in hal_test.go (TestHALSessionMatchesLegacyCPUReference).
-
 func TestHALDeviceForwardMatchesNative(t *testing.T) {
 	be := compute.Pick("cuda")
 	if be.Name() != "cuda" {
@@ -33,7 +26,6 @@ func TestHALDeviceForwardMatchesNative(t *testing.T) {
 	prompt := []int{3, 9, 44, 1, 77, 22}
 	const n = 10
 
-	// prefill-logit cosine: native (cpuref f32) vs device (Approx)
 	nativeLogits := m.NewSession().Prefill(prompt)
 	devLogits := m.NewBackendSession(be).Prefill(prompt)
 	var dot, na, nd float64
@@ -47,7 +39,6 @@ func TestHALDeviceForwardMatchesNative(t *testing.T) {
 		t.Fatalf("device prefill logit cosine %.6f < 0.999", cos)
 	}
 
-	// greedy decode argmax-exact
 	nativeTokens := m.NewSession().Generate(prompt, n)
 	devTokens := m.NewBackendSession(be).Generate(prompt, n)
 	if len(nativeTokens) != len(devTokens) {

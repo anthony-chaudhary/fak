@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// Exercise the production composer with synthetic typed-core transport.
-// This does not qualify physical readback or the full session constructor.
 func v41SharedAttentionOutputFixture(values []float32, failure error) (*v41SharedAttentionContinuation, v41SharedAttentionFunc, *[]float32) {
 	var last []float32
 	core := &v41SharedAttentionCore{}
@@ -93,7 +91,6 @@ func TestV41SharedAttentionOutputAllocations(t *testing.T) {
 	call := func() {
 		output, _ = v41CombinedAttentionWithContinuation(1, 0, 1, 1, 2, q, nil, window, nil, nil, 1, view, ordinary, c)
 	}
-	// Add precisely the former final clone to the identical canonical path.
 	before := testing.AllocsPerRun(100, func() { call(); output = append([]float32(nil), output...) })
 	after := testing.AllocsPerRun(100, call)
 	if len(output) != 2 || before-after != 1 {

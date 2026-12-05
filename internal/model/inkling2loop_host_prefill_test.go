@@ -41,7 +41,6 @@ func TestInkling2PromptPanelsPreserveCausalState(t *testing.T) {
 	got, _ := NewInkling2LoopHost(hp, w)
 	got.FeatureVisits = []int{0, got.Visits() / 2, got.Visits()}
 	want.FeatureVisits = got.FeatureVisits
-	// Begin from occupied cache slots; span two panels and the local window.
 	got.Step(2)
 	want.Step(2)
 	tokens := make([]int, got.prefillWidth()+hp.SlidingWindow+3)

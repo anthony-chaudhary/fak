@@ -5,9 +5,6 @@ import (
 	"strings"
 )
 
-// recordDeferredToolDefinitions remembers which tools one trace deferred and logs the
-// names the first time each is deferred on that trace. The transform repeats the same
-// cold set every turn, so this logs a session's cold set once, not per request.
 func (s *Server) recordDeferredToolDefinitions(trace string, names []string) {
 	if s == nil || trace == "" || len(names) == 0 {
 		return
@@ -47,9 +44,6 @@ func (s *Server) recordDeferredToolDefinitions(trace string, names []string) {
 	}
 }
 
-// observeDeferredToolProposal counts, once per trace/tool, a model call to a tool this
-// trace deferred. The call is legal (tool search loaded it), but it shows the run
-// needed a tool the hot set left out.
 func (s *Server) observeDeferredToolProposal(trace, tool string) {
 	tool = strings.TrimSpace(tool)
 	if s == nil || trace == "" || tool == "" {

@@ -8,9 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 )
 
-// Qwen35MetalDecodeBlock lowers one exact Qwen3.8 P=1 PreNorm
-// linear-attention block to the caller-owned graph. Every model and resident
-// weight condition is resolved before RunQwen35Decode constructs the graph.
 func (b *metalQwen35GDNSequenceBackend) Qwen35MetalDecodeBlock(s *Session, layer int, x []float32) ([]float32, qwen35DecodeBlockReceipt, bool, error) {
 	return b.qwen35MetalDecodeBlock(s, layer, x, false)
 }

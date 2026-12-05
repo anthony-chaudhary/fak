@@ -32,8 +32,6 @@ func TestNativeMCPFilterABProof(t *testing.T) {
 		}
 	}
 
-	// Security parity: a tool excluded by --expose is neither rediscovered nor
-	// callable in either arm. The optimization cannot widen the capability set.
 	s.exposeAllow = func(name string) bool { return name != "fak_memory_run" }
 	if hasToolName(s.rankToolNamesByIntent("run memory"), "fak_memory_run") {
 		t.Fatal("filtered-out tool leaked through search")

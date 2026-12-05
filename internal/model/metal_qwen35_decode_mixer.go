@@ -8,9 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 )
 
-// Qwen35MetalDecodeMixer lowers one exact Qwen3.8 linear-attention layer to the
-// caller-owned P=1 graph. Capability and all five weight handles are resolved
-// before graph construction; missing support therefore remains a clean decline.
 func (b *metalQwen35GDNSequenceBackend) Qwen35MetalDecodeMixer(s *Session, layer int, xn []float32) ([]float32, qwen35DecodeMixerReceipt, bool, error) {
 	if s == nil || s.M == nil || s.Backend != nil || !s.Q4K || !s.MetalQ4K || s.qwen35HAL == nil ||
 		!s.qwen35HAL.decodeAccepted || layer < 0 || layer >= len(s.qwen35HAL.sequenceLayers) || !s.M.Cfg.isLinearAttnLayer(layer) {

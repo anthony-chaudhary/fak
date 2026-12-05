@@ -9,10 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Device seams for the full-geometry routed-expert sum and the shared-expert
-// add (Refs #13668). Both compose the backend's F32 AddInPlace, so no new
-// kernel is needed. A nil callback keeps the host sites; a selected call has no
-// decline arm and never replays on the host.
 type v41RoutedSumFunc func(layer int, picks []routePick, outputs [][]float32, width int) ([]float32, error)
 type v41SharedAddFunc func(layer int, routed, shared []float32) ([]float32, error)
 
@@ -49,8 +45,6 @@ func v41SharedExpertAddWith(layer int, routed, shared []float32, cfg v41RouterCo
 	return out, nil
 }
 
-// v41RoutedSumOrder is the host v41FullRoutedSum contribution order: ascending
-// expert, stable slot order on equal experts.
 func v41RoutedSumOrder(picks []routePick) []int {
 	order := make([]int, len(picks))
 	for i := range order {
@@ -60,11 +54,6 @@ func v41RoutedSumOrder(picks []routePick) []int {
 	return order
 }
 
-// v41DeviceAccumulate adds device-resident rows into acc in the given order,
-// one F32 AddInPlace per row. With acc zero-initialized this is the host
-// sum[i] = float32(sum[i] + v) sequence, including +0 + -0 = +0. Bit parity
-// with the host holds on a backend whose add is IEEE round-to-nearest; a
-// backend that flushes F32 subnormals differs only on subnormal operands.
 func v41DeviceAccumulate(be compute.Backend, acc compute.Tensor, rows []compute.Tensor, order []int) {
 	for _, slot := range order {
 		be.AddInPlace(acc, rows[slot])
@@ -75,8 +64,6 @@ func (s *Session) v41DeviceSumAvailable() bool {
 	return s != nil && s.M != nil && s.Backend != nil && s.Backend.Caps().DeviceMemory
 }
 
-// v41SelectedDeviceCall runs one selected V4.1 device operation. Every
-// failure after selection closes the backend session, like the other seams.
 func v41SelectedDeviceCall[T any](s *Session, layer int, path string, run func(stage *string) (T, error)) (result T, cause error) {
 	var zero T
 	s.ensureOpenBackendSession()
@@ -88,8 +75,6 @@ func v41SelectedDeviceCall[T any](s *Session, layer int, path string, run func(s
 		if s.halClosed {
 			return
 		}
-		// An incoming typed fault can belong to another operation or owner.
-		// Retire this owner without replacing its primary if Close also fails.
 		defer func() { s.halClosed = true; _ = recover() }()
 		s.closeBackendOwned()
 	}
@@ -118,8 +103,6 @@ func v41SelectedDeviceCall[T any](s *Session, layer int, path string, run func(s
 	if completed {
 		return result, cause
 	}
-	// The capture returns after panic(nil), including its legacy nil payload.
-	// Goexit never returns through it and cannot become an operation result.
 	r := recovered
 	if err, ok := r.(error); ok {
 		var closed *BackendForwardOperationError
@@ -148,8 +131,6 @@ func v41SelectedDeviceCall[T any](s *Session, layer int, path string, run func(s
 	panic(r)
 }
 
-// v41DeviceSumReadback owns a checked copy of a device row. Read may expose
-// reusable backend memory, so the copy is taken before any Free.
 func (s *Session) v41DeviceSumReadback(t compute.Tensor, width int, invalid error) ([]float32, error) {
 	values := s.Backend.Read(t)
 	if len(values) != width {
@@ -163,11 +144,6 @@ func (s *Session) v41DeviceSumReadback(t compute.Tensor, width int, invalid erro
 	return append([]float32(nil), values...), nil
 }
 
-// v41RoutedSumFunc binds the full-geometry routed-expert sum to the session
-// backend. It uploads a zero accumulator and each expert row, adds them on the
-// device in host order, and reads back one H-wide row: 4*H*(k+1) upload bytes
-// and 4*H readback bytes per call. A resident caller uses v41DeviceAccumulate
-// directly and skips both transfers.
 func (s *Session) v41RoutedSumFunc() v41RoutedSumFunc {
 	if !s.v41DeviceSumAvailable() {
 		return nil
@@ -205,9 +181,6 @@ func (s *Session) v41RoutedSumFunc() v41RoutedSumFunc {
 	}
 }
 
-// v41SharedAddFunc binds the routed + shared add to the session backend: it
-// uploads both rows, adds shared into an owned copy of routed on the device,
-// and reads back one row (8*H upload, 4*H readback bytes per call).
 func (s *Session) v41SharedAddFunc() v41SharedAddFunc {
 	if !s.v41DeviceSumAvailable() {
 		return nil

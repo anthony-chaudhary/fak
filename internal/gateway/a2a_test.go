@@ -9,7 +9,6 @@ import (
 )
 
 func TestA2AHandlers(t *testing.T) {
-	// Create a minimal gateway server for testing
 	srv, err := New(Config{
 		EngineID: "mock",
 		Model:    "test-model",
@@ -19,9 +18,7 @@ func TestA2AHandlers(t *testing.T) {
 	}
 	defer srv.Close()
 
-	// Set up audit logging
 	srv.SetA2AAuditLog(func(log a2aAuditLog) {
-		// For testing, just verify the log entry is structured correctly
 		if log.TaskID == "" {
 			t.Errorf("audit log missing task_id")
 		}
@@ -44,7 +41,6 @@ func TestA2AHandlers(t *testing.T) {
 			Timestamp: time.Now(),
 		}
 		_, _ = json.Marshal(msg)
-		// Test is minimal for now - just ensure the handler compiles
 	})
 
 	t.Run("handleA2AGetExtendedAgentCard", func(t *testing.T) {
@@ -63,9 +59,6 @@ func TestA2AHandlers(t *testing.T) {
 			t.Fatalf("failed to decode response: %v", err)
 		}
 
-		// The card's identity carries the configured engine (#5642) — this server
-		// was built with EngineID "mock", so every fak process no longer answers to
-		// the same bare "fleet-fak".
 		if card["id"] != "fleet-fak-mock" {
 			t.Errorf("expected card id 'fleet-fak-mock', got %v", card["id"])
 		}
@@ -85,9 +78,6 @@ func TestA2AHandlers(t *testing.T) {
 	})
 
 	t.Run("handleA2AListTasks empty", func(t *testing.T) {
-		// The A2A store is intentionally process-global, so other tests (or other
-		// Server instances) may already have tasks. Prove the filtered empty view
-		// instead of assuming package execution history left the singleton blank.
 		id, err := generateTaskID()
 		if err != nil {
 			t.Fatal(err)
@@ -247,13 +237,11 @@ func TestA2AAgentCardRegistryProjection(t *testing.T) {
 		t.Fatalf("expected skills array")
 	}
 
-	// Verify that skills match the method registry
 	expectedCount := len(a2aMethodRegistry)
 	if len(skills) != expectedCount {
 		t.Errorf("expected %d skills from registry, got %d", expectedCount, len(skills))
 	}
 
-	// Check that each skill has the right shape
 	for _, skillInterface := range skills {
 		skill, ok := skillInterface.(map[string]interface{})
 		if !ok {
@@ -265,7 +253,6 @@ func TestA2AAgentCardRegistryProjection(t *testing.T) {
 			t.Errorf("skill missing required fields: %v", skill)
 		}
 
-		// Verify the method exists in the registry
 		methodName, _ := skill["name"].(string)
 		if methodName != "" {
 			if _, exists := a2aMethodRegistry[methodName]; !exists {
@@ -275,19 +262,6 @@ func TestA2AAgentCardRegistryProjection(t *testing.T) {
 	}
 }
 
-// TestA2AListTasksIsolatedFromPriorTasks is the focused regression for #4252.
-//
-// The A2A task store is intentionally process-global (getA2AStore returns a
-// singleton), so earlier tests in the package leave durable tasks in it. A
-// list-tasks precondition that assumes an empty store is therefore order/state
-// sensitive under the full package run — the original bug was
-// handleA2AListTasks_empty asserting a bare count of 0 and seeing 7 tasks left
-// by prior tests.
-//
-// This seeds prior tasks into the shared store, then proves that a caller-scoped
-// list view starts from the intended isolated state EVEN WHEN the store is
-// already populated — without weakening the store's persistence semantics (the
-// seeded tasks stay in the singleton and remain visible under their own caller).
 func TestA2AListTasksIsolatedFromPriorTasks(t *testing.T) {
 	srv, err := New(Config{
 		EngineID: "mock",
@@ -298,10 +272,6 @@ func TestA2AListTasksIsolatedFromPriorTasks(t *testing.T) {
 	}
 	defer srv.Close()
 
-	// Reproduce the "durable tasks left by earlier tests" precondition: seed
-	// several prior tasks under a caller unique to this test into the shared,
-	// process-global store. Track ids for deterministic cleanup so this test
-	// leaves the singleton as it found it.
 	store := getA2AStore()
 	const priorCaller = "prior-caller-4252"
 	var seeded []string
@@ -324,25 +294,16 @@ func TestA2AListTasksIsolatedFromPriorTasks(t *testing.T) {
 		store.mu.Unlock()
 	})
 
-	// Positive control: the shared store is genuinely populated. Scoped to the
-	// seeding caller the list must return exactly the tasks we seeded, proving
-	// the empty result below comes from caller-scoping and not from an empty
-	// store (which is what made the old assertion accidentally order-sensitive).
 	if got := a2aListTasksCount(t, srv, priorCaller); got != len(seeded) {
 		t.Fatalf("seeded caller %q: expected %d tasks, got %d", priorCaller, len(seeded), got)
 	}
 
-	// Isolation property (the #4252 invariant): a fresh caller that owns no
-	// tasks lists zero even though the process-global store is non-empty. This
-	// is exactly the state under which the full suite previously failed.
 	freshCaller := "fresh-caller-4252-" + seeded[0]
 	if got := a2aListTasksCount(t, srv, freshCaller); got != 0 {
 		t.Errorf("fresh caller %q: expected 0 tasks from a populated store, got %d", freshCaller, got)
 	}
 }
 
-// a2aListTasksCount issues GET /a2a/v1/tasks?caller_id=<caller> against the
-// handler fixture and returns the reported task count for that caller.
 func a2aListTasksCount(t *testing.T, srv *Server, caller string) int {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "/a2a/v1/tasks?caller_id="+caller, nil)

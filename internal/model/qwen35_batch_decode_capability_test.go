@@ -68,8 +68,6 @@ func TestQwen35IndependentDecodeCohortLimit(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			bs, be, _ := newPortableQwen35Batch(t, 9)
 			first, last := bs.Seqs[0], bs.Seqs[8]
-			// Opposite sides of the 7+2 boundary: checking only each submitted
-			// batch would incorrectly admit these aliases.
 			switch name {
 			case "physical_alias":
 				st := &last.qwen35HAL.layers[0]
@@ -171,8 +169,6 @@ func TestQwen35IndependentDecodeCohortLimit(t *testing.T) {
 	}
 }
 
-// This provider witnesses model dispatch and ownership, not a device kernel or
-// numerical parity. Its projection receipts and logits are deliberately synthetic.
 type portableQwen35BatchBackend struct {
 	*sequencePrefillBackend
 	batchPath    string
@@ -199,8 +195,6 @@ func (b *portableQwen35BatchBackend) NewKV(cfg compute.KVConfig) compute.KVStore
 	return kv
 }
 
-// This host-only witness recognizes its own KV allocations and complete host
-// state ranges. It does not qualify native storage or perform backend work.
 func (b *portableQwen35BatchBackend) Qwen35IndependentDecodeCohortOwned(kvs []compute.KVStore, states [][]compute.Qwen35SequenceState) bool {
 	b.cohortCalls++
 	b.cohortStores, b.cohortStates = kvs, states
@@ -273,7 +267,6 @@ func (b *portableQwen35BatchBackend) Qwen35IndependentDecodeBatch(req compute.Qw
 			b.Backend.Free(row)
 			attention++
 		}
-		// Capture real fixture mutation before production retirement can clear KV.
 		b.mutatedKV = append(b.mutatedKV, lane.KV.Len())
 	}
 	b.logits = compute.NewF32(b.Backend, []int{len(req.Lanes), vocab}, flat)
@@ -305,8 +298,6 @@ func newPortableQwen35Batch(t *testing.T, lanes int) (*BatchSession, *portableQw
 	return bs, be, ids
 }
 
-// Exercise the actual generic selector with no native override. The same test
-// source is available without Vulkan or cgo; it makes no hardware support claim.
 // fak-test:runtime fast est=100ms lane=default
 func TestQwen35IndependentDecodeBatchCapabilityDispatch(t *testing.T) {
 	old := qwen35HybridQ4KBatchStep
@@ -453,8 +444,6 @@ func TestQwen35IndependentDecodeBatchCapabilityDispatch(t *testing.T) {
 			if !s.BackendSessionClosed() || s.halFailure != be.batchErr {
 				t.Fatalf("lane %d failed to retain terminal lifecycle", i)
 			}
-			// A cleanup panic can interrupt clearing the container pointer, but
-			// every recurrent owner must already have been detached.
 			if s.qwen35HAL != nil {
 				for _, state := range s.qwen35HAL.layers {
 					if state.owner != nil || state.conv.Buf() != nil || state.recurrent.Buf() != nil {
@@ -471,12 +460,8 @@ func TestQwen35IndependentDecodeBatchCapabilityDispatch(t *testing.T) {
 	})
 
 	// fak-test:runtime fast est=100ms lane=default
-	// Both failures happen after the actual provider has mutated every lane.
-	// The estimate is inherited from this existing small synthetic host family.
 	for _, output := range []string{"malformed_selected_receipt", "short_selected_logits"} {
 		for _, cleanupPanic := range []bool{false, true} {
-			// Short logits frees its output before validation; inject retained-state
-			// cleanup failure only on the receipt branch, not that earlier Free.
 			if output == "short_selected_logits" && cleanupPanic {
 				continue
 			}
@@ -522,8 +507,6 @@ func TestQwen35IndependentDecodeBatchCapabilityDispatch(t *testing.T) {
 				if cleanupPanic && (bs.Seqs[0].qwen35HAL == nil || bs.Seqs[0].halKV == nil) {
 					t.Error("cleanup-panic fixture did not retain both structural pointers for batch retry")
 				}
-				// Restore a healthy provider: retry refusal must come from session state,
-				// not another provider error. Keep output ownership cleanup fixture-local.
 				be.freeHook = nil
 				be.badReceipt, be.shortLogits = false, false
 				if be.freeCalls[be.logits.Buf()] == 0 {

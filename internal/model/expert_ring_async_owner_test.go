@@ -7,13 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// expert_ring_async_owner_test.go — the ring routes a backend that is BOTH placement-aware
-// (UploadClass) and recording-domain owned (ForwardExecutionOwnerBackend) — the CUDA shape —
-// through compute.ClassedAsyncUploader, but only while a drain is joined to the live execution
-// scope, so no in-flight transfer outlives the lease that issued it.
-
-// ownedClassedAsyncBackend is expertAsyncBackend plus the two capabilities that used to force the
-// ring synchronous: a recording-domain owner and classed placement.
 type ownedClassedAsyncBackend struct {
 	*expertAsyncBackend
 	owner      *sync.Mutex
@@ -99,7 +92,6 @@ func TestExpertRingAsyncOnOwnedClassedBackendOverlapsInsideTheScope(t *testing.T
 	requireOwnerReleased(t, &owner)
 }
 
-// Without a live scope there is no drain to join, so the same backend stays synchronous.
 // fak-test:runtime fast est=200ms lane=default
 func TestExpertRingAsyncOnOwnedBackendStaysSynchronousOutsideAScope(t *testing.T) {
 	const H, E, K = 256, 8, 4
@@ -119,8 +111,6 @@ func TestExpertRingAsyncOnOwnedBackendStaysSynchronousOutsideAScope(t *testing.T
 	}
 }
 
-// An undemanded prefetch still in flight when the forward ends is settled before the recording
-// domain is released, without booking the overlap meter, and the stale arming is inert afterwards.
 // fak-test:runtime fast est=100ms lane=default
 func TestExpertRingScopeReleaseDrainsUndemandedTransfers(t *testing.T) {
 	var owner sync.Mutex

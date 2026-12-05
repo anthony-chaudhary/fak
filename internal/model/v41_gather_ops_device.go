@@ -6,21 +6,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41DeviceGatherOps carries the session's slice-3 device bindings (Ref #13668):
-// the inverse output rotation, the attention index selection and the
-// embedding gather. One pointer keeps the forward plumbing to a single field per
-// carrier. It is a per-session binding, never continuation data, so snapshots
-// omit it and a restored session rebinds through Session.v41State.
-//
-// A nil operation keeps its historical host arm, except under
-// ExecutionPolicyDeviceOnly: there the accessor returns a refusal that closes
-// the session with a typed error naming the op, so no host compute runs.
 type v41DeviceGatherOps struct {
-	owner *Session
-	// This optional allowance covers index-key residency and its replacement/
-	// staging peak only; query, weight and score transients remain unchanged.
-	// Zero preserves the ordinary upload path. Set before enabling this owner;
-	// lowering it never grants fresh work over already charged live handles.
+	owner                     *Session
 	indexerKeyBudgetBytes     int64
 	indexerKeys               *v41IndexerKeyCache
 	indexerKeyCall            *v41IndexerKeyCall // synchronous score invocation only
@@ -36,18 +23,8 @@ type v41DeviceGatherOps struct {
 	indexWeightScale          v41IndexWeightScaleFunc
 }
 
-// v41IndexerKeyHeadroom is the fraction of live device headroom kept off the
-// resident indexer-key allowance, so the KV cache, activations and per-op
-// scratch that do not pass through this budget still have room to grow.
 const v41IndexerKeyHeadroom = 0.5
 
-// v41IndexerKeyAdmissionBytes derives the device-resident indexer-key allowance
-// from the backend's own device-memory admission (Ref #13870). It returns 0 —
-// preserving the historical per-token host repack — unless the backend both
-// reports a device capacity AND implements the resident row-log primitive the
-// scorer needs. Unknown or exhausted capacity fails open to the host path,
-// never to an unbounded device reservation: the score caller keeps its host
-// fallback with the named reason "no admitted indexer-key budget".
 func (s *Session) v41IndexerKeyAdmissionBytes() int64 {
 	if s == nil || s.Backend == nil {
 		return 0
@@ -63,11 +40,6 @@ func (s *Session) v41IndexerKeyAdmissionBytes() int64 {
 	return compute.BudgetAfterHeadroom(free, v41IndexerKeyHeadroom)
 }
 
-// v41DeviceGatherOpsFunc binds every available slice-3 operation. The policy is
-// read at call time, because a session may enter device-only after binding.
-// The indexer-key allowance is fixed here, before the owner is enabled, from
-// device admission; a backend that cannot report capacity keeps the zero
-// (host-repack) default.
 func (s *Session) v41DeviceGatherOpsFunc() *v41DeviceGatherOps {
 	if s == nil {
 		return nil
@@ -79,8 +51,6 @@ func (s *Session) v41DeviceGatherOpsFunc() *v41DeviceGatherOps {
 	return ops
 }
 
-// bf16PublishFunc returns the ordinary BF16 publication; under device-only an
-// unbound seam refuses typed instead of rounding on the host.
 func (o *v41DeviceGatherOps) bf16PublishFunc() v41BF16BoundaryFunc {
 	if o == nil {
 		return nil
@@ -94,14 +64,10 @@ func (o *v41DeviceGatherOps) bf16PublishFunc() v41BF16BoundaryFunc {
 	return publish
 }
 
-// setBF16Publication replaces ordinary behavior without inheriting native
-// authority. The prior product remains immutable for an in-flight observer.
 func (o *v41DeviceGatherOps) setBF16Publication(publish v41BF16BoundaryFunc) {
 	o.bf16Publish = o.bf16Publish.withPublication(publish)
 }
 
-// indexWeightScaleFunc returns the device index weight scale; under device-only
-// an unbound seam refuses typed instead of multiplying on the host.
 func (o *v41DeviceGatherOps) indexWeightScaleFunc() v41IndexWeightScaleFunc {
 	if o == nil {
 		return nil
@@ -166,8 +132,6 @@ func (s *Session) v41DeviceOnlyPolicy() bool {
 	return s != nil && s.executionPolicy == ExecutionPolicyDeviceOnly
 }
 
-// v41DeviceOnlyMissingOp closes a device-only session whose backend lacks the
-// device operation for op. The cause wraps errV41DeviceOnlyHostOp.
 func (s *Session) v41DeviceOnlyMissingOp(layer int, op string) error {
 	backend := ""
 	if s.Backend != nil {
@@ -183,10 +147,6 @@ func (s *Session) v41DeviceOnlyMissingOp(layer int, op string) error {
 	return closed
 }
 
-// compressedPublicationRoPEFunc keeps the ordinary host arm while the strict
-// arithmetic profile is unavailable. Under device-only an unbound seam refuses
-// typed instead of rotating on the host; ordinary Vulkan binds it only when the
-// strict tail-RoPE twin is admitted for the selected device.
 func (o *v41DeviceGatherOps) compressedPublicationRoPEFunc() v41CompressedPublicationRoPEFunc {
 	if o == nil {
 		return nil
@@ -199,9 +159,6 @@ func (o *v41DeviceGatherOps) compressedPublicationRoPEFunc() v41CompressedPublic
 	return o.compressedPublicationRoPE
 }
 
-// engramGateFunc returns the resident Engram gate/add seam. Under device-only an
-// unbound or declining seam refuses typed instead of handing the panel back to
-// the host injection.
 func (o *v41DeviceGatherOps) engramGateFunc() v41EngramGateFunc {
 	if o == nil {
 		return nil
@@ -222,8 +179,6 @@ func (o *v41DeviceGatherOps) engramGateFunc() v41EngramGateFunc {
 	}
 }
 
-// compressorPoolFunc returns the gated-pool seam; under device-only an unbound
-// seam refuses typed instead of pooling on the host.
 func (o *v41DeviceGatherOps) compressorPoolFunc() v41CompressorPoolFunc {
 	if o == nil {
 		return nil

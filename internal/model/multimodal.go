@@ -11,9 +11,6 @@ import (
 	"strings"
 )
 
-// MultimodalMode selects whether image-bearing input can become model-visible.
-// The zero value is fail-closed: text-only prompts are allowed, but image input is
-// quarantined until the caller explicitly opts into the quarantine rollout mode.
 type MultimodalMode string
 
 const (
@@ -21,9 +18,6 @@ const (
 	MultimodalModeQuarantine MultimodalMode = "quarantine"
 )
 
-// VisionTemplateAssociation selects how template image placeholders are paired with
-// supplied images before the governed multimodal forward. The zero value preserves the
-// historical strict one-placeholder-per-image contract.
 type VisionTemplateAssociation string
 
 const (
@@ -47,13 +41,6 @@ const (
 	defaultMultimodalMaxEmbeddingTokens = 1024
 )
 
-// defaultAllowedImageContentTypes is the fail-closed default of the content-type
-// axis: the raster media types a CLIP/LLaVA image pipeline actually consumes.
-// Active-content image types — notably image/svg+xml, which is XML that can carry
-// scripts/external references — are deliberately OFF the default list, so an
-// image-bearing part has to name a safe raster type (or the operator must opt the
-// risky type back in explicitly). A caller widens the axis with an explicit
-// AllowedContentTypes (e.g. {"image/*"} to admit any image subtype).
 var defaultAllowedImageContentTypes = []string{
 	"image/png",
 	"image/jpeg",
@@ -67,9 +54,6 @@ var (
 	ErrMultimodalDenied      = errors.New("model: multimodal input denied")
 )
 
-// MultimodalPolicy is the opt-in governance envelope for image-bearing prompts.
-// Mode must be MultimodalModeQuarantine before image embeddings can be released to
-// the model; the raw image bytes never enter the decoder path.
 type MultimodalPolicy struct {
 	Mode                MultimodalMode
 	TemplateAssociation VisionTemplateAssociation
@@ -77,17 +61,9 @@ type MultimodalPolicy struct {
 	MaxImageBytes       int64
 	MaxImagePixels      int64
 	MaxEmbeddingTokens  int
-	// AllowedContentTypes is the content-type axis of the image quarantine gate: an
-	// explicit allow-list of normalized image media types (e.g. "image/png"). An
-	// image part whose media type is not on the list is denied. The wildcard entries
-	// "image/*" or "*" admit any image subtype. When empty it defaults to the
-	// fail-closed defaultAllowedImageContentTypes raster set.
 	AllowedContentTypes []string
 }
 
-// MultimodalImage is the bounded image metadata used for governance. Bytes are
-// optional when a caller supplies precomputed embeddings from a trusted external
-// vision encoder, but width/height and media type are still required for admission.
 type MultimodalImage struct {
 	MediaType string
 	Bytes     []byte
@@ -95,22 +71,15 @@ type MultimodalImage struct {
 	Height    int
 }
 
-// VisionEmbedding is the VLM seam: a CLIP/LLaVA-style image encoder supplies one
-// or more hidden-size vectors that are spliced into the prompt sequence.
 type VisionEmbedding struct {
 	Image   MultimodalImage
 	Vectors [][]float32
 }
 
-// VisionEncoder is the integration point for a CLIP-like image tower. The model
-// package governs and consumes hidden-size vectors; concrete image decoders/encoders
-// stay outside this text-forward core.
 type VisionEncoder interface {
 	EncodeImage(MultimodalImage) (VisionEmbedding, error)
 }
 
-// MultimodalPart is one ordered prompt part. A part is either text token ids or
-// one precomputed image embedding, never both.
 type MultimodalPart struct {
 	TokenIDs []int
 	Image    *VisionEmbedding
@@ -122,8 +91,6 @@ type MultimodalRequest struct {
 	Policy MultimodalPolicy
 }
 
-// MultimodalVerdict records the governance decision and bounded accounting for a
-// request. QuarantineID is a digest pointer to the held image bytes/metadata.
 type MultimodalVerdict struct {
 	Decision        MultimodalDecision
 	Mode            MultimodalMode
@@ -134,17 +101,8 @@ type MultimodalVerdict struct {
 	EmbeddingTokens int
 }
 
-// ForwardMultimodal runs a governed text+image prompt. Text-only requests work
-// under the zero policy; image-bearing requests require Mode=quarantine and must
-// pass the image byte/pixel/embedding-token limits.
 func (m *Model) ForwardMultimodal(req MultimodalRequest) (*Activations, MultimodalVerdict, error) {
 	if m.Cfg.IsDeepSeekV41() {
-		// A V4.1 config matches none of forwardHiddenRows's arch predicates
-		// (gemma4 / MLA-MoE / MiniMax), so it would fall through to the generic
-		// m.layer() Q/K/V attention path -- bypassing every V4.1 fail-closed guard
-		// (Engram, compressor/indexer, shared-KV source, candidate source, mHC
-		// multiplicity). Refuse the governed multimodal entry point rather than
-		// emit generic-attention logits for a model it never executes.
 		verdict := MultimodalVerdict{Decision: MultimodalDeny, Mode: req.Policy.withDefaults().Mode}
 		err := v41StageErr(v41StageEmbedding, -1,
 			fmt.Errorf("%w: multimodal forward is not implemented for DeepSeek V4.1", ErrV41ForwardStage))
@@ -208,8 +166,6 @@ func (m *Model) prepareMultimodalRows(req MultimodalRequest) ([][]float32, Multi
 		verdict.QuarantineID = multimodalQuarantineID(req.Parts)
 		return nil, verdict, fmt.Errorf("%w: %s", ErrMultimodalQuarantined, verdict.Reason)
 	}
-	// Bound the byte-sized slab before multiplying. This runs after all input
-	// admission/quarantine checks, preserving their error and verdict ordering.
 	maxRows := int(^uint(0)>>1) / 4 / H
 	// The outer slice also allocates three machine words per row header.
 	if headerLimit := int(^uint(0)>>1) / (3 * (strconv.IntSize / 8)); headerLimit < maxRows {
@@ -329,11 +285,6 @@ func admitVisionEmbedding(img *VisionEmbedding, policy MultimodalPolicy, verdict
 	return nil
 }
 
-// admitImageMetadata is the PIXEL-FREE half of image admission: the image count, media
-// type, dimension and byte-budget axes — every check that needs only MultimodalImage, not
-// an encoded embedding. It is split out so the pre-encode gate (vision_prompt.go) can
-// apply these exact bounds, in this exact order, before an image is decoded, instead of
-// inventing a second governance ordering that could disagree with this one.
 func admitImageMetadata(meta MultimodalImage, policy MultimodalPolicy, verdict *MultimodalVerdict) error {
 	verdict.Images++
 	if verdict.Images > policy.MaxImages {
@@ -361,9 +312,6 @@ func admitImageMetadata(meta MultimodalImage, policy MultimodalPolicy, verdict *
 	return nil
 }
 
-// normalizeMediaType lower-cases, trims, and strips any "; param" suffix from a
-// media type so "Image/PNG; charset=binary" and "image/png" compare equal on the
-// content-type axis.
 func normalizeMediaType(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
 	if i := strings.IndexByte(s, ';'); i >= 0 {
@@ -372,10 +320,6 @@ func normalizeMediaType(s string) string {
 	return s
 }
 
-// contentTypeAllowed reports whether a normalized image media type is admitted by
-// the content-type axis. The wildcard entries "image/*" or "*" admit any subtype;
-// otherwise the match is exact. The allow-list entries are already normalized by
-// MultimodalPolicy.withDefaults.
 func contentTypeAllowed(media string, allow []string) bool {
 	for _, a := range allow {
 		if a == "*" || a == "image/*" || a == media {

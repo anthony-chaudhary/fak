@@ -2,10 +2,6 @@ package model
 
 import "github.com/anthony-chaudhary/fak/internal/compute"
 
-// The same-expert cold cohort may share Q2_K weight decoding across input rows.
-// Each activation/down/publication remains in its original row order. Row-log
-// gathers are fresh device copies, not aliases or host readbacks. Native tile
-// availability includes its explicit opt-in; no additional default is enabled.
 type v41ExpertTile struct {
 	input    func(row, rows int) (compute.Tensor, error)
 	backend  compute.V41Q2KTokenPanelBackend
@@ -35,8 +31,6 @@ func newV41ExpertTile(be compute.Backend, gate, up compute.Tensor, count int) *v
 	if !haveTile || !haveCopies || count < 2 || gate.Dtype != compute.Q2_K || up.Dtype != compute.Q2_K || !copies.V41RowLogAvailable() {
 		return nil
 	}
-	// Qualify every needed tile width before any upload or dispatch. Repeated
-	// eight-row chunks need only one probe for each weight.
 	var checked uint
 	for remaining := count; remaining >= 2; {
 		rows := v41ExpertTileSize(remaining)
@@ -51,21 +45,12 @@ func newV41ExpertTile(be compute.Backend, gate, up compute.Tensor, count int) *v
 	return &v41ExpertTile{backend: tile, copies: copies, gateW: gate, upW: up}
 }
 
-// qualifyColdGrid widens a cold cohort after the existing Q3 down schedule
-// has qualified. Both exact Q2 weight bindings must admit the complete
-// row extent before any upload; legacy modules keep their 8/4/2 schedule.
-// Counts 2/4/8 already use one tile and need no additional capability probe.
-// This does not change down batching or the ordered deferred-status window.
 func (p *v41ExpertTile) qualifyColdGrid(count int) {
 	if p != nil && count > 2 && count != 4 && count != 8 && count <= v41ExpertCohortRows && p.backend.SupportsV41Q2KTokenPanel(p.gateW, count) && p.backend.SupportsV41Q2KTokenPanel(p.upW, count) {
 		p.gridRows = count
 	}
 }
 
-// project transfers every fresh allocation to the cohort's existing row owner,
-// including outputs returned alongside a selected error. Panel owners survive
-// until the cohort's final status read and cleanup. A selected error never
-// declines; only a nil helper or singleton uses the historical scalar path.
 func (p *v41ExpertTile) project(s *Session, inputs [][]float32, row, hidden, inter int, allowPanelRow bool, chunkRows int, own func(compute.Tensor) bool, valid func(compute.Tensor, int) bool) (gate, up compute.Tensor, handled bool, panelRow compute.V41RoutedSwiGLUPanelRowBackend, panelChunk compute.V41RoutedSwiGLUPanelChunkBackend, err error) {
 	if p == nil || (row >= p.end && len(inputs)-row == 1) {
 		return compute.Tensor{}, compute.Tensor{}, false, nil, nil, nil
@@ -109,8 +94,6 @@ func (p *v41ExpertTile) project(s *Session, inputs [][]float32, row, hidden, int
 			p.note()
 		}
 		if pair, ok := p.backend.(compute.V41Q2KTokenPairBackend); allowPanelRow && ok && pair.SupportsV41Q2KTokenPair(p.gateW, p.upW, rows) {
-			// One selected gate/up transport boundary. Both physical outputs
-			// enter the existing owner before any selected error is returned.
 			g, u, selectedErr := pair.V41Q2KTokenPair(p.gateW, p.upW, x, rows)
 			freshG, freshU := own(g), own(u)
 			if selectedErr != nil {
@@ -131,9 +114,6 @@ func (p *v41ExpertTile) project(s *Session, inputs [][]float32, row, hidden, int
 		}
 		p.start, p.end = row, row+rows
 	}
-	// Both panels already belong to the cohort owner. Refusal happens before
-	// either row gather or activation is issued. A selected row call remains
-	// fatal on error; the caller must never replay it through the scalar path.
 	if allowPanelRow && chunkRows >= 2 && row+chunkRows <= p.end {
 		if direct, ok := p.backend.(compute.V41RoutedSwiGLUPanelChunkBackend); ok && direct.SupportsV41RoutedSwiGLUPanelChunk(p.gate, p.up, row-p.start, chunkRows) {
 			return p.gate, p.up, true, nil, direct, nil

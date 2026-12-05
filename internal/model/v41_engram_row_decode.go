@@ -10,18 +10,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Engram table rows are activation input: the stored bytes of the demanded
-// rows are gathered on the host (a byte read, like a weight read), and the
-// decode to F32 runs where the row is consumed. A session with the device
-// decode hands the stored bytes to compute.V41EngramRowDecodeBackend; the host
-// arm decodes with decodeV41EngramRow. Verified Q2_K and IQ4_NL sources are
-// cached as their bound 84-byte and 144-byte rows, so neither arm dequantizes
-// at cache fill (Ref #13668).
-
 const v41EngramIQ4NLEncodedRowBytes = qkK / iq4nlBlockWeights * iq4nlBlockBytes
 
-// v41HostEngramRowDecodes counts host Engram row decodes while the BF16 witness
-// is on (enableV41BF16Witness), beside v41HostBF16Rounds.
 var v41HostEngramRowDecodes atomic.Int64
 
 func v41NoteHostEngramRowDecode() {
@@ -30,8 +20,6 @@ func v41NoteHostEngramRowDecode() {
 	}
 }
 
-// v41EngramBoundEncoded returns reader's encoded-row seam when digest commits
-// to a supported exact encoded dialect, never merely a matching row width.
 func v41EngramBoundEncoded(reader io.ReaderAt, digest string) V41EngramEncodedRows {
 	_, scheme, err := v41EngramParseDigest(digest)
 	if err != nil || (scheme != v41EngramDigestTreePrefix+V41EngramEncodingQ2K &&
@@ -42,9 +30,6 @@ func v41EngramBoundEncoded(reader io.ReaderAt, digest string) V41EngramEncodedRo
 	return enc
 }
 
-// v41EngramQ2KRowSource retains its historical name and original encoded
-// owner/lifetime forwarding. Its immutable encoding/width now also name IQ4_NL.
-// Q4_K's equal 144-byte width does not make it an IQ4_NL source.
 type v41EngramQ2KRowSource struct {
 	enc      V41EngramEncodedRows
 	shard    string
@@ -54,8 +39,6 @@ type v41EngramQ2KRowSource struct {
 	rowBytes int
 }
 
-// v41EngramEncodedForm returns only an authenticated, supported encoded source.
-// Binding offsets retain served-F32 units; source reads use encoded-row units.
 func v41EngramEncodedForm(src V41EngramRowSource) (*v41EngramQ2KRowSource, bool) {
 	v, ok := src.(*v41VerifiedEngramRowSource)
 	if !ok || v == nil || v.encoded == nil || v.rowBytes != V41EngramF32RowBytes || v.binding.Offset%int64(v.rowBytes) != 0 {
@@ -113,20 +96,14 @@ func (s *v41EngramQ2KRowSource) ReadRows(start, count int, dst []byte) (int, err
 	return n, nil
 }
 
-// dequantV41EngramQ2KRow decodes one 84-byte Q2_K row with the host scalar
-// super-block dequantization and returns its first dim values.
 func dequantV41EngramQ2KRow(row []byte, dim int) ([]float32, error) {
 	return allocateV41EngramRow(row, dim, v41EngramQ2KEncodedRowBytes)
 }
 
-// dequantV41EngramIQ4NLRow reuses the existing split-half scalar block decoder.
-// This is the pre-selected host arm, never replay of a selected device failure.
 func dequantV41EngramIQ4NLRow(row []byte, dim int) ([]float32, error) {
 	return allocateV41EngramRow(row, dim, v41EngramIQ4NLEncodedRowBytes)
 }
 
-// v41EngramGatheredRows is one Engram layer's gathered rows on the resident
-// path, position-major [positions*cols], still in the stage's stored dialect.
 type v41EngramGatheredRows struct {
 	layer    int
 	stage    *v41EngramStage
@@ -158,8 +135,6 @@ func (g *v41EngramGatheredRows) encoding() (compute.V41EngramRowEncoding, bool) 
 	return encoding, g.dim > 0 && g.dim <= compute.V41EngramRowDecodeMaxDim
 }
 
-// stored borrows the resident gather's owned panel for one synchronous upload.
-// Hand-built or noncontiguous rows retain the historical concatenation path.
 func (g *v41EngramGatheredRows) stored() ([]byte, bool) {
 	if g == nil || g.stage == nil {
 		return nil, false
@@ -188,8 +163,6 @@ func (g *v41EngramGatheredRows) stored() ([]byte, bool) {
 	return out, true
 }
 
-// decodeHost is the host arm: rows decode in position-major order and the first
-// refusal invalidates the layer's cache, as the host injection does.
 func (g *v41EngramGatheredRows) decodeHost() ([]float32, error) {
 	panel := make([]float32, len(g.rows)*g.dim)
 	for i, row := range g.rows {
@@ -201,8 +174,6 @@ func (g *v41EngramGatheredRows) decodeHost() ([]float32, error) {
 	return panel, nil
 }
 
-// deviceFault returns the host decode's refusal for the first faulting row of a
-// device status readback, or nil when every row decoded cleanly.
 func (g *v41EngramGatheredRows) deviceFault(words []float32) error {
 	for _, word := range words {
 		bits := math.Float32bits(word)
@@ -233,8 +204,6 @@ func (g *v41EngramGatheredRows) deviceFault(words []float32) error {
 	return nil
 }
 
-// v41EngramGatherRows gathers layer l's stored rows for positions tokens
-// without decoding them.
 func (m *Model) v41EngramGatherRows(l, positions int, layerRows []uint32, eps float32, geometry v41EngramGeometry) (*v41EngramGatheredRows, error) {
 	stage, cacheIdx, cols := geometry.stage, geometry.cacheIdx, geometry.cols
 	count, ok := checkedMulInt(positions, cols)

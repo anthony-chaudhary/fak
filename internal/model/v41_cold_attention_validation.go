@@ -1,23 +1,7 @@
 package model
 
-// v41SharedAttentionPrepareScanProbe observes the row-KV elements the device
-// preparation finite-scans. Tests set it; production leaves it nil.
 var v41SharedAttentionPrepareScanProbe func(elements int)
 
-// newV41ColdSharedAttentionContinuation returns a per-layer template that lets
-// cold/full-prefill positions reuse the combined composer's original-row
-// validation, so the device preparation does not re-scan the window plus the
-// whole compressed bank on every position. Each position takes a fresh
-// one-use copy from at; consume still binds the exact request, row slices and
-// resident view. Cold prefill runs on a step-local state, so liveness pins
-// that state, the committed session state and the seeded layer owner instead
-// of decode's history position. Positions after the first trust the composer's
-// per-layer v41ValidatedPrefix memo, which is sound because the cold bank is
-// private to the layer loop: a source layer's compressed rows are rotated before
-// the loop, readers use copied payload rows, the resident mirror packs its own
-// staging copies, and callbacks between positions see only the output row. An
-// installed clock may mutate rows between positions, so it declines, as the cold
-// host contraction does.
 func newV41ColdSharedAttentionContinuation(m *Model, layer int, plan V41AttentionPlan, st *v41ForwardState, owner *V41AttentionState, scratch *v41ProjScratch) *v41SharedAttentionContinuation {
 	if m == nil || st == nil || owner == nil || scratch == nil || v41ColdAttentionClockInstalled(m) {
 		return nil
@@ -57,8 +41,6 @@ func newV41ColdSharedAttentionContinuation(m *Model, layer int, plan V41Attentio
 	return c
 }
 
-// at mints the one-use proof for one cold position. Its first key matches
-// v41ColdAttentionResidentView over v41PlainWindowKeys.
 func (c *v41SharedAttentionContinuation) at(pos, window int) *v41SharedAttentionContinuation {
 	if c == nil {
 		return nil

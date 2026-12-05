@@ -448,7 +448,6 @@ func TestMiniMaxM4CPUNumericOracle(t *testing.T) {
 		t.Fatalf("CloneWithReserve len = %d, want %d", cloned.Len(), len(prompt))
 	}
 
-	// Middle-span Evict(2, 2): verify survivor re-RoPE is bit-exact on C and IndexK.
 	s2 := &Session{M: m, Cache: NewKVCache(m.Cfg)}
 	s2.Prefill(prompt)
 	if removed := s2.Cache.Evict(2, 2); removed != 2 || s2.Cache.Len() != len(prompt)-2 {
@@ -473,7 +472,6 @@ func TestMiniMaxM4CPUNumericOracle(t *testing.T) {
 		}
 	}
 
-	// Tail-span Evict + Step must match fresh Forward on the truncated prefix + new token.
 	s3 := &Session{M: m, Cache: NewKVCache(m.Cfg)}
 	s3.Prefill(prompt)
 	if removed := s3.Cache.Evict(len(prompt)-2, 2); removed != 2 {
@@ -487,7 +485,6 @@ func TestMiniMaxM4CPUNumericOracle(t *testing.T) {
 		t.Fatalf("tail Evict + Step vs fresh Forward maxAbsDiff = %g > 1e-4", diff)
 	}
 
-	// Non-vacuity: changing lookahead (2 vs 1) or topK (3 vs 5) must change logits.
 	mLook1, _ := buildMiniMaxM4Fixture(t, 1, 4, 3)
 	look1Act := mLook1.Forward(prompt)
 	if diff := maxAbsDiffF32(goLogits, look1Act.Logits[len(look1Act.Logits)-1]); diff < 1e-6 {

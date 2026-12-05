@@ -15,9 +15,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/polymodel"
 )
 
-// A synchronous host provider exercises the real ring/HAL, not CUDA. Its slot
-// owns an independently copied payload; replacement changes the handle while
-// retaining exactly the same payload allocation. Old handles are rejected.
 type refillTestSlot struct {
 	f   []float32
 	raw []byte
@@ -171,7 +168,6 @@ func refillTestRun(s *Session, e int, x []float32) []float32 {
 }
 func refillTestDirect(b *refillTestBackend, budget int64) *pagedRing {
 	r := newPagedRing(b, budget)
-	// Single-threaded fixture emulates an already acquired domain, without native work.
 	r.drainScope = &backendExecutionScope{owner: b.ForwardExecutionOwner(), live: true}
 	return r
 }
@@ -281,9 +277,6 @@ func TestExpertRingStaticRefill(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("owned Goexit hung")
 		}
-		// The existing legacy scope.finish converts its terminal drain failure into
-		// a cleanup panic during Goexit. Pin that boundary; do not mislabel it as
-		// end-to-end Goexit preservation. No successful output may escape either way.
 		err, ok := got.(error)
 		if normal || !ok || !expertRingIsTransferError(err) || s.backendExecutionScope != nil ||
 			s.expertRing.refill == nil || s.expertRing.refill.failure == nil || s.expertRing.used() != bytes ||
@@ -317,7 +310,6 @@ func TestExpertRingStaticRefill(t *testing.T) {
 		if chosen == nil || chosen == a.Buf() || !r.isResident("a") || r.isResident("b") {
 			t.Fatal("repin victim changed")
 		}
-		// A live hold prevents any overwrite of a. A durable pin prevents c too.
 		r.hold("a")
 		desc, _ := r.pool.Get("c")
 		desc.Pinned = true
@@ -348,8 +340,6 @@ func TestExpertRingStaticRefill(t *testing.T) {
 			case "shared":
 				r.shared = &SharedExpertRing{}
 			}
-			// A synthetic empty shared owner has bookkeeping requirements unrelated to
-			// this test; check the pure selection refusal without stage bookkeeping.
 			if mode == "shared" {
 				if _, used := r.tryRefill(mk(), polymodel.Model{ID: "b", WeightBytes: 8}, compute.F32); used || b.probes != 0 {
 					t.Fatal("shared refill")
@@ -365,7 +355,6 @@ func TestExpertRingStaticRefill(t *testing.T) {
 		if expertRingRefillGeometry(a, a) {
 			t.Fatal("side-channel scales admitted")
 		}
-		// Absent provider remains the original ring path.
 		r := newPagedRing(compute.Default(), 8)
 		r.stage("a", refillTestF32(1), compute.F32, 8, false)
 		r.stage("b", refillTestF32(2), compute.F32, 8, false)

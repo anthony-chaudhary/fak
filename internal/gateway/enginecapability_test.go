@@ -12,19 +12,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/testenv/repotest"
 )
 
-// fakeCapProducer is a wire-neutral stand-in for an engine-specific adapter: it
-// satisfies engine.CacheCapabilityProducer without being one of the real
-// vLLM/SGLang/llama adapters (#1551–#1553). The gateway read path must work against
-// any producer, so the test uses a fake — item 32 defines the shape, not the data.
 type fakeCapProducer struct{ cc engine.CacheCapability }
 
 func (f fakeCapProducer) CacheCapability() engine.CacheCapability { return f.cc }
 
-// TestReportEngineCacheCapabilityClosedVocabulary drives the gateway read path with a
-// fake producer for every closed-vocabulary verdict and asserts the reported value
-// stays in the closed vocabulary — the issue's default/evidence target ("gateway
-// reports what the upstream engine can expose") proven without importing any
-// engine-specific package.
 func TestReportEngineCacheCapabilityClosedVocabulary(t *testing.T) {
 	for _, v := range engine.CacheVerdicts() {
 		cc := engine.CacheCapability{
@@ -47,8 +38,6 @@ func TestReportEngineCacheCapabilityClosedVocabulary(t *testing.T) {
 	}
 }
 
-// TestReportEngineCacheCapabilityNilProducer: a nil producer reports the safe default,
-// never a phantom capability.
 func TestReportEngineCacheCapabilityNilProducer(t *testing.T) {
 	got := ReportEngineCacheCapability(nil)
 	if got.Verdict != engine.CacheUnknown {
@@ -62,8 +51,6 @@ func TestReportEngineCacheCapabilityNilProducer(t *testing.T) {
 	}
 }
 
-// TestReportEngineCacheCapabilityFailsClosed: an adapter returning an out-of-vocabulary
-// verdict or provenance is reported as the safe default, not trusted verbatim.
 func TestReportEngineCacheCapabilityFailsClosed(t *testing.T) {
 	got := ReportEngineCacheCapability(fakeCapProducer{engine.CacheCapability{
 		Verdict:    "totally-bogus",
@@ -77,10 +64,6 @@ func TestReportEngineCacheCapabilityFailsClosed(t *testing.T) {
 	}
 }
 
-// TestReportEngineCacheCapabilityColdPathGate: an ACTIVE verdict whose cold path is
-// not witnessed correct is demoted to unknown; the same verdict with a witnessed
-// cold path is reported as-is. Cold-path correctness stays explicit for active
-// behavior.
 func TestReportEngineCacheCapabilityColdPathGate(t *testing.T) {
 	for _, v := range engine.CacheVerdicts() {
 		if !v.Active() {
@@ -103,12 +86,6 @@ func TestReportEngineCacheCapabilityColdPathGate(t *testing.T) {
 	}
 }
 
-// TestReportEngineCacheCapabilityIsWireNeutral is the import-hygiene witness for item
-// 32: the gateway's cache-capability read path reports what an engine can expose
-// WITHOUT importing an engine-specific package into core. It parses the read-path
-// source and asserts its imports include the wire-neutral engine contract but none of
-// the engine-specific adapter packages (internal/enginecache's SGLang/vLLM client, or
-// the #1551–#1553 adapters). Fails before enginecapability.go exists; passes after.
 func TestReportEngineCacheCapabilityIsWireNeutral(t *testing.T) {
 	readPath := filepath.Join(repotest.PackageDir(t), "enginecapability.go")
 
@@ -127,7 +104,6 @@ func TestReportEngineCacheCapabilityIsWireNeutral(t *testing.T) {
 		imports = append(imports, p)
 	}
 
-	// The read path MUST consume the wire-neutral contract...
 	const contract = "github.com/anthony-chaudhary/fak/internal/engine"
 	sawContract := false
 	for _, p := range imports {
@@ -139,9 +115,6 @@ func TestReportEngineCacheCapabilityIsWireNeutral(t *testing.T) {
 		t.Errorf("read path does not import the wire-neutral contract %q; imports=%v", contract, imports)
 	}
 
-	// ...and MUST NOT import any engine-specific adapter package. The forbidden set is
-	// the current SGLang/vLLM control client plus the per-engine adapters that will
-	// land as #1551–#1553; a substring match catches them whatever they are named.
 	forbidden := []string{
 		"internal/enginecache",
 		"internal/vllmcache",

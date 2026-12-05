@@ -2,28 +2,6 @@ package model
 
 import "fmt"
 
-// Phi-3/3.5/4 fused-tensor split (Stage 6, MODEL-ARCH-SEAM.md §4).
-//
-// Phi ships a SINGLE fused attention projection `self_attn.qkv_proj.weight`
-// (rows = q ++ k ++ v) and a SINGLE fused MLP input projection
-// `mlp.gate_up_proj.weight` (rows = gate ++ up) instead of the separate
-// q/k/v and gate/up tensors the Llama-shaped forward pass reads. Every
-// forward-pass site (forward.go, kv.go, prefill_batch.go, batch.go,
-// quant_forward.go, profile.go) calls m.tensor("…q_proj.weight") etc., so a
-// Phi checkpoint cannot load unless the fused tensor is cut into the
-// canonical components at LOAD time.
-//
-// The cut is a pure CONTIGUOUS BYTE-RANGE slice on axis-0. A weight is
-// row-major [out, in], so its `out` rows are contiguous in memory and a
-// component is an unbroken byte range [rowStart*in*4, rowEnd*in*4). The
-// component manifest entries point at sub-ranges of the SAME raw blob — zero
-// arithmetic, zero copy — so the split tensors are byte-identical to a
-// checkpoint that stored q/k/v/gate/up separately. The forward pass is
-// untouched and the f32 bit-exact rungs (R2/R14) carry no new claim.
-//
-// A non-Phi (already-unfused) checkpoint has no fused tensor, so this is a
-// no-op there and the Llama path stays bit-identical.
-
 const (
 	suffixQKVProj    = "self_attn.qkv_proj.weight"
 	suffixGateUpProj = "mlp.gate_up_proj.weight"
@@ -35,22 +13,11 @@ const (
 	suffixUpProj   = "mlp.up_proj.weight"
 )
 
-// fusedPart names one component carved out of a fused tensor: its output-name
-// suffix and how many axis-0 rows it owns.
 type fusedPart struct {
 	suffix string
 	rows   int
 }
 
-// splitFusedProjections rewrites the manifest in place: wherever a layer
-// carries a fused qkv_proj / gate_up_proj tensor, it is replaced by its
-// component tensors, each a contiguous axis-0 byte-range view into the same
-// raw blob. Returns an error if a fused tensor's row count does not equal the
-// sum of the component row counts the config implies (a corrupt / mismatched
-// checkpoint) — fail closed rather than emit a silently-wrong slice.
-//
-// Pure manifest surgery: `raw` is never touched, so the component entries are
-// bit-identical reinterpretations of the fused bytes.
 func splitFusedProjections(cfg Config, man map[string]tensorMeta) error {
 	nH, nKV, hd := cfg.NumHeads, cfg.NumKVHeads, cfg.HeadDim
 	I := cfg.IntermediateSize
@@ -77,9 +44,6 @@ func splitFusedProjections(cfg Config, man map[string]tensorMeta) error {
 	return nil
 }
 
-// splitOneFused carves the fused tensor `pre+fusedSuffix` (if present) into the
-// given parts and deletes the fused entry. The parts are laid out in order
-// along axis-0; each part's byte range is [cursor, cursor+rows*in*4).
 func splitOneFused(man map[string]tensorMeta, pre, fusedSuffix string, parts []fusedPart) error {
 	fusedName := pre + fusedSuffix
 	meta, ok := man[fusedName]
@@ -99,8 +63,6 @@ func splitOneFused(man map[string]tensorMeta, pre, fusedSuffix string, parts []f
 		return fmt.Errorf("model: fused tensor %s has %d rows, config implies %d (%s)",
 			fusedName, out, wantRows, partsDesc(parts))
 	}
-	// The fused blob must be exactly out*in f32 = out*in*4 bytes; guard against a
-	// dtype/shape mismatch that would make the byte cut land off the row boundary.
 	if meta.Nbytes != out*in*4 {
 		return fmt.Errorf("model: fused tensor %s has %d bytes, shape [%d,%d] f32 implies %d",
 			fusedName, meta.Nbytes, out, in, out*in*4)

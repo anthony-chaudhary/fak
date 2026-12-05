@@ -12,8 +12,6 @@ func (m *Model) v41EPRequested() bool {
 	return m != nil && m.Cfg.IsDeepSeekV41() && m.epRanks > 1
 }
 
-// Only an explicitly bound, rank-consistent exact transport permits omission of
-// nonowned expert weights. Generic Local/GLM/device reductions cannot admit it.
 func (m *Model) v41EPPlan() (*v41ExpertParallelCollective, TPPlan, error) {
 	if !m.v41EPRequested() {
 		return nil, TPPlan{}, nil
@@ -33,14 +31,10 @@ func (m *Model) v41EPPlan() (*v41ExpertParallelCollective, TPPlan, error) {
 	return c, owners, nil
 }
 
-// v41EPGuard is deferred before announcement/admission. A local failure closes
-// the selected transport, unblocking peer reads without authorizing any replay.
 func (s *Session) v41EPGuard(completed *bool) {
 	if *completed {
 		return
 	}
-	// Preserve the caller's active panic or Goexit. Recover only a secondary
-	// abort panic; the existing first-fault transport sequence stays unchanged.
 	defer func() { _ = recover() }()
 	if c, ok := s.M.epColl.(*v41ExpertParallelCollective); ok && c != nil {
 		c.g.abortV41EP()
@@ -60,8 +54,6 @@ func (s *Session) bindV41ExpertParallel(st *v41ForwardState) {
 	}
 	routed, err := s.v41EPOwnerDeviceBinding(owners, st.routedExpert)
 	if err != nil {
-		// v41State publishes callbackOwner before binding EP. A refused
-		// binding must not leave its local-only callbacks reusable on retry.
 		st.callbackOwner = nil
 		c.g.abortV41EP()
 		panic(err)
@@ -72,8 +64,6 @@ func (s *Session) bindV41ExpertParallel(st *v41ForwardState) {
 		panic(fmt.Errorf("%w: config identity: %v", ErrV41ExpertParallel, err))
 	}
 	configDigest := sha256.Sum256(config)
-	// The session-local ordinal binds repeated layer/route calls; the existing
-	// coordinator serializes frames and resets follower sessions on pos=0.
 	var ordinal uint64
 	nextIdentity := func(layer, position int, prefill bool, picks []routePick, input []float32) [32]byte {
 		ordinal++
@@ -183,8 +173,6 @@ func (m *Model) v41EPOwnerSum(c *v41ExpertParallelCollective, owners TPPlan, dig
 	}()
 	v41EPHeader(part, digest, localErr != nil)
 	sum, err = c.reduce(part, v41EPReduction{owners: owners, digest: digest, layer: layer, picks: picks, width: H, sum: st.routedSumFunc()})
-	// A failed owner receives only the generic root refusal. Preserve its own
-	// selected-operation cause locally, after participating in the failed round.
 	if localErr != nil {
 		c.failure = fmt.Errorf("%w: owner %d layer %d: %w", ErrV41ExpertParallel, rank, layer, localErr)
 		return nil, c.failure
@@ -236,13 +224,8 @@ func v41EPUnpack(gathered []float32, plan, owners TPPlan, digest [32]byte, picks
 	return outputs, nil
 }
 
-// Public Close calls this after releasing backend execution ownership. Internal
-// selected-operation cleanup must not take the coordinator mutex while its
-// forward holds it. A cleanup failure also invalidates the distributed group.
 func (s *Session) finishV41EPOwner(complete bool) {
 	if !complete {
-		// The original panic or Goexit is still unwinding in Close. Discard
-		// only a secondary transport-cleanup panic, including panic(nil).
 		defer func() { _ = recover() }()
 	}
 	if s != nil && s.M != nil && s.M.Cfg.IsDeepSeekV41() && s.M.epCoord != nil {

@@ -10,11 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/engine"
 )
 
-// context_epoch_test.go — witness tests for the Context Epoch port
-// (internal/gateway/context_epoch.go; upstream anomalyco/opencode @ 4eb29a64f005,
-// MIT). One behavior per test; closed contracts only (typed outcomes, exact tag
-// strings, snapshot contents), never error prose.
-
 func epochConstSource(key, value string) ContextEpochSource {
 	return ContextEpochSource{
 		Key:      key,
@@ -106,7 +101,6 @@ func TestContextEpochStaleReplacementSeqIsIgnored(t *testing.T) {
 	store := NewContextEpochStore()
 	source := epochConstSource("gateway/system", "sys")
 	first := store.Prepare(context.Background(), "sess-1", []ContextEpochSource{source}, 0, 5)
-	// replacementSeq <= the stored BaselineSeq must not turn the epoch over
 	second := store.Prepare(context.Background(), "sess-1", []ContextEpochSource{source}, 5, 9)
 	if second.Outcome != ContextEpochUnchanged || second.Turnover {
 		t.Fatalf("outcome=%d turnover=%v, want Unchanged/false", second.Outcome, second.Turnover)
@@ -123,7 +117,6 @@ func TestContextEpochChangedSourceWithoutUpdateTurnsOver(t *testing.T) {
 		Key:      "gateway/system",
 		Load:     func(context.Context) (string, bool) { return value, false },
 		Baseline: func(v string) string { return v },
-		// Update nil: the change has no in-place representation.
 	}
 	first := store.Prepare(context.Background(), "sess-1", []ContextEpochSource{source}, 0, 1)
 	value = "sys-b"
@@ -169,9 +162,7 @@ func TestContextEpochUndecodableStoredValueTurnsOver(t *testing.T) {
 		Key:      "gateway/system",
 		Load:     func(context.Context) (string, bool) { return "sys", false },
 		Baseline: func(v string) string { return v },
-		// Decode always fails: the stored value cannot be compared (upstream
-		// codec Incompatible path).
-		Decode: func(string) (string, bool) { return "", false },
+		Decode:   func(string) (string, bool) { return "", false },
 	}
 	store.Prepare(context.Background(), "sess-1", []ContextEpochSource{source}, 0, 1)
 	second := store.Prepare(context.Background(), "sess-1", []ContextEpochSource{source}, 0, 2)
@@ -192,7 +183,6 @@ func TestContextEpochRemovedSourceWithoutRemovalRendererTurnsOver(t *testing.T) 
 		Key:      "b",
 		Load:     func(context.Context) (string, bool) { return "B", false },
 		Baseline: func(v string) string { return v },
-		// Removed nil: the disappearance cannot be rendered in place.
 	}
 	store.Prepare(context.Background(), "sess-1", []ContextEpochSource{keep, gone}, 0, 1)
 	second := store.Prepare(context.Background(), "sess-1", []ContextEpochSource{keep}, 0, 2)
@@ -288,7 +278,6 @@ func TestContextEpochGateIsDefaultOff(t *testing.T) {
 	if _, ok := gate.store.Lookup("sess-1"); ok {
 		t.Fatalf("unarmed gate stored an epoch row")
 	}
-	// A nil receiver must be inert, never panic.
 	var nilGate *ContextEpochGate
 	if tag := contextEpochTagFromContext(nilGate.bind(ctx, messages)); tag != "" {
 		t.Fatalf("nil gate bound tag %q, want empty", tag)
@@ -308,23 +297,19 @@ func TestContextEpochGateBindsTagAndTurnoverRestamps(t *testing.T) {
 	if got := contextEpochTagFromContext(bound1); got != want1 {
 		t.Fatalf("turn 1 tag = %q, want %q", got, want1)
 	}
-	// Same messages: identical tag, no churn.
 	bound2 := gate.bind(base, turn1)
 	if got := contextEpochTagFromContext(bound2); got != want1 {
 		t.Fatalf("turn 2 tag = %q, want identical %q", got, want1)
 	}
-	// A different leading system block turns the epoch over and restamps the tag.
 	turn3 := []agent.Message{{Role: agent.RoleSystem, Content: "beta"}}
 	bound3 := gate.bind(base, turn3)
 	tag3 := contextEpochTagFromContext(bound3)
 	if tag3 == "" || tag3 == want1 {
 		t.Fatalf("turn 3 tag = %q, want a fresh non-empty tag distinct from %q", tag3, want1)
 	}
-	// A ctx with no session identity binds no tag.
 	if got := contextEpochTagFromContext(gate.bind(context.Background(), turn1)); got != "" {
 		t.Fatalf("session-less ctx bound tag %q, want empty", got)
 	}
-	// The bound prefix-cache identity carries the same tag.
 	identified := agent.WithPrefixCacheIdentity(base, "tenant-a", "")
 	boundIdentified := gate.bind(identified, turn1)
 	owner, ok := agent.PrefixCacheIdentityFromContext(boundIdentified)
@@ -336,15 +321,8 @@ func TestContextEpochGateBindsTagAndTurnoverRestamps(t *testing.T) {
 	}
 }
 
-// TestContextEpochGateSessionlessTurnMintsNoEpoch pins a KNOWN, WITNESSED
-// LIMITATION of the Context Epoch port: bind returns early when the turn carries no
-// harness session identity, even if a prefix-cache owner is bound, so an
-// unauthenticated/sessionless turn is deliberately NOT epoch-isolated. Any future
-// fix that closes this gap must rename this test deliberately.
 func TestContextEpochGateSessionlessTurnMintsNoEpoch(t *testing.T) {
 	gate := newContextEpochGate(true)
-	// A bound prefix-cache identity without a harness prefix-reuse session: the
-	// session == "" branch in bind must return ctx untouched.
 	ctx := agent.WithPrefixCacheIdentity(context.Background(), "tenant-a", "")
 	messages := []agent.Message{{Role: agent.RoleSystem, Content: "alpha"}}
 	bound := gate.bind(ctx, messages)
@@ -364,8 +342,6 @@ func TestContextEpochGateSessionlessTurnMintsNoEpoch(t *testing.T) {
 }
 
 func TestContextEpochGateReusesGateOnRealServerPath(t *testing.T) {
-	// A sibling test in this package resets the ABI; re-register the mock engine so
-	// this witness is order-independent under the focused -run selection.
 	abi.RegisterEngine("mock", engine.MockEngine)
 	t.Setenv("FAK_ABLATE_CONTEXT_EPOCH", "1")
 	armed := newAblateLeverServer(t, Config{})

@@ -20,10 +20,6 @@ func kdaRMSNorm(x []float32, eps float32) {
 	}
 }
 
-// ApplyGLM5NextKDAOutputModulationAndProj processes the concatenated linear attention outputs:
-// 1. Applies per-head RMSNorm across each head's Dv elements.
-// 2. Multiplies by SiLU(mod) element-wise.
-// 3. Projects down through Wout (shape hiddenSize x (numHeads*Dv)) to produce residual vector.
 func ApplyGLM5NextKDAOutputModulationAndProj(
 	attnOut []float32, // [numHeads * Dv]
 	modLogits []float32, // [numHeads * Dv]

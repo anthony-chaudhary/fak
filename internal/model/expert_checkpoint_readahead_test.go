@@ -86,10 +86,6 @@ func TestExpertCheckpointReadAheadEligibilityAndFailureAccounting(t *testing.T) 
 	}
 }
 
-// The actual batched-layer callback must advise only selected, nonresident
-// payloads before its first demand read. The CPU recorder proves ordering,
-// admission and failure semantics; Linux syscall acceptance is tested by the
-// loader package, and physical I/O overlap remains a native benchmark question.
 // fak-test:runtime slow est=30s lane=default
 func TestV41RoutedLayerReadAheadSelectedPayloads(t *testing.T) {
 	t.Setenv(v41LayerExpertBatchEnv, "1")
@@ -160,7 +156,6 @@ func TestV41RoutedLayerReadAheadSelectedPayloads(t *testing.T) {
 				s.ExpertPrefetch = ExpertPrefetchOnDemand
 			}
 			if mode == "bias_refusal" {
-				// Admission needs only presence; no bias payload is read.
 				m.manifest[layerName(0, "ffn.experts.2.w3.bias")] = tensorMeta{}
 			}
 			if mode == "resident" {
@@ -206,9 +201,6 @@ func TestV41RoutedLayerReadAheadSelectedPayloads(t *testing.T) {
 				panicErr = fmt.Errorf("%v", panicValue)
 			}
 			if mode == "demand_failure" {
-				// Existing checkpoint staging re-panics with a diagnostic string.
-				// Preserve that contract while also checking the tier's original
-				// typed I/O cause, rather than claiming panic error identity.
 				if !strings.Contains(fmt.Sprint(panicValue), boom.Error()) || !errors.Is(tier.lastErr, boom) {
 					t.Fatalf("real demand error lost: returned=%v panic=%v", err, panicErr)
 				}
@@ -230,8 +222,6 @@ func TestV41RoutedLayerReadAheadSelectedPayloads(t *testing.T) {
 				}
 			}
 			if expertMappedReadaheadQualification && len(events) >= wantHints {
-				// The selected collector sorts by shard/offset; all selected hints
-				// must still precede the first demand, with the same payload set.
 				got := append([]string(nil), events[:wantHints]...)
 				want := append([]string(nil), expected...)
 				slices.Sort(got)

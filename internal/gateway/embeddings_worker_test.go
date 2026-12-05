@@ -1,10 +1,5 @@
 package gateway
 
-// embeddings_worker_test.go — pins TestEmbeddingsEncoderWorkerContract: the
-// model-worker-backed /v1/embeddings seam (embedding_worker.go) and its wired
-// 200/refusal matrix over handleEmbeddings. Software witness only: fake
-// encoders, no throughput or hardware claim.
-
 import (
 	"context"
 	"encoding/base64"
@@ -20,10 +15,6 @@ import (
 	"time"
 )
 
-// encoderContractFake is the deterministic fake encoder behind the contract. It
-// writes every admitted row to the end even when ctx is done (borrowed storage
-// survives cancellation to completion), records what it observed, and can be
-// told to leave trailing rows unwritten or to report generated tokens.
 type encoderContractFake struct {
 	calls     int
 	finish    EmbeddingFinish
@@ -148,9 +139,6 @@ func mustUnmarshalRequest(t *testing.T, body string) EmbeddingsRequest {
 	return req
 }
 
-// joinIDRow renders n token IDs cycled through the fixture vocabulary as a
-// JSON array literal, so oversized shapes trip the shape bound, not the
-// vocabulary guard.
 func joinIDRow(n, vocab int) string {
 	parts := make([]string, n)
 	for i := range parts {
@@ -315,7 +303,6 @@ func TestEmbeddingsEncoderWorkerContract(t *testing.T) {
 			}
 		}
 
-		// The 64 KiB raw-input admission bound, isolated from the text-length cap.
 		big := append(append([]byte{'"'}, strings.Repeat("z", embedWorkerMaxInputBytes+1)...), '"')
 		if _, _, err := workerSequences(json.RawMessage(big)); !errors.Is(err, ErrEmbeddingWorkerInput) {
 			t.Fatalf("raw-size bound: %v", err)
@@ -414,8 +401,6 @@ func TestEmbeddingsEncoderWorkerContract(t *testing.T) {
 		installEncoderWorker(t, wk)
 		s := &Server{model: "tiny-encoder", metrics: newGatewayMetrics(time.Now())}
 
-		// 200 matrix: one EmbeddingData per input in request order, pooling
-		// identity header, exact usage.
 		code, bodyOut, header := postEmbeddings(t, s, `{"input":["one two","three"]}`, nil)
 		if code != http.StatusOK {
 			t.Fatalf("wired 200 %d %s", code, bodyOut)
@@ -438,8 +423,6 @@ func TestEmbeddingsEncoderWorkerContract(t *testing.T) {
 			t.Fatalf("usage %+v, want %d", resp.Usage, wantTokens)
 		}
 
-		// Base64 form round-trips through little-endian float32 std-base64 to the
-		// same values as the float form.
 		floats, ok := resp.Data[0].Embedding.([]any)
 		if !ok {
 			t.Fatalf("float form %T", resp.Data[0].Embedding)
@@ -470,8 +453,6 @@ func TestEmbeddingsEncoderWorkerContract(t *testing.T) {
 			}
 		}
 
-		// Refusal matrix over the wire: capability 400, cancel 408 with zero data
-		// rows, terminal-completion refusal 422.
 		if code, bodyOut, _ := postEmbeddings(t, s, `{"input":"ab","dimensions":16}`, nil); code != http.StatusBadRequest || strings.Contains(bodyOut, `"data"`) {
 			t.Fatalf("capability 400 %d %s", code, bodyOut)
 		}
@@ -486,7 +467,6 @@ func TestEmbeddingsEncoderWorkerContract(t *testing.T) {
 			t.Fatalf("terminal refusal 422 %d %s", code, bodyOut)
 		}
 
-		// Without a worker: byte-for-byte historical hashing backend.
 		SetEmbeddingEncoderWorker(nil)
 		code, bodyOut, header = postEmbeddings(t, s, `{"input":"a b","dimensions":3}`, nil)
 		if code != http.StatusOK || header.Get("X-Fak-Embedding-Mode") != "" {

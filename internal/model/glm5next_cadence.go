@@ -1,13 +1,5 @@
 package model
 
-// Adapted from HuggingFace Transformers (transformers/models/glm5_next) under Apache-2.0 license.
-// GLM5Next architecture defines a 4-layer repeating cadence (3:1 KDA-to-DSA ratio):
-// - Layers where layer%4 != 3: KDA linear attention recurrent mixer
-// - Layers where layer%4 == 3 (e.g. layer 3, 7, ...): Decoupled Sparse Attention (DSA)
-//   with KPool 1D key downsampling (stride 4), top-K indexer scoring, and sparse multi-head attention.
-// - MLP sublayers: layers 0..2 use dense SwiGLU; layers 3+ use routed MoE (top-8 of 288 experts + shared expert).
-// - Residual sublayer: Manifold-constrained Hidden Channel (mHC) sphere projection across all layers.
-
 import (
 	"math"
 	"math/rand"
@@ -439,8 +431,6 @@ func (s *GLM5Next4LayerOracleState) EnsureParams(hiddenSize int) {
 	}
 }
 
-// NewGLM5NextCadenceOracleState initializes oracle states for an arbitrary number of layers.
-// Layers with layer%4 != 3 receive KDA states, while layers with layer%4 == 3 receive DSA buffers and configs.
 func NewGLM5NextCadenceOracleState(numLayers, numHeads, headDim, convWindow int) *GLM5Next4LayerOracleState {
 	if numHeads <= 0 {
 		numHeads = 2
@@ -523,10 +513,6 @@ func projectVector(x []float32, W []float32, outDim int) []float32 {
 	return out
 }
 
-// RunGLM5Next4LayerCadenceBlock executes one 4-layer block (layers 0..3) on input vector x [hiddenSize]:
-// - For layers 0, 1, 2: KDA linear mixer + Dense MLP + mHC residual
-// - For layer 3: DSA sparse mixer + MoE MLP (top-8 of 288 + shared) + mHC residual
-// Returns transformed hidden vector [hiddenSize].
 func RunGLM5Next4LayerCadenceBlock(
 	x []float32,
 	state *GLM5Next4LayerOracleState,
@@ -539,8 +525,6 @@ func RunGLM5Next4LayerCadenceBlock(
 
 	for layer := 0; layer < 4; layer++ {
 		if layer < 3 {
-			// Layers 0, 1, 2: KDA linear attention + Dense MLP + mHC residual
-			// 1. KDA linear mixer
 			st := state.KDAStates[layer]
 			if st != nil {
 				var kdaOut []float32
@@ -572,8 +556,6 @@ func RunGLM5Next4LayerCadenceBlock(
 				cur = runMHCOracle(cur, hiddenSize)
 			}
 		} else {
-			// Layer 3: DSA sparse mixer + MoE MLP + mHC residual
-			// 1. DSA sparse mixer via explicit oracle boundary
 			var dsaOut []float32
 			if state.Params != nil && state.Params.DSAOracle != nil {
 				dsaOut = state.Params.DSAOracle(cur, state, hiddenSize)
@@ -604,8 +586,6 @@ func RunGLM5Next4LayerCadenceBlock(
 	return cur
 }
 
-// RunGLM5Next4LayerCadencePrefill processes a sequence of T tokens through the 4-layer cadence block,
-// updating state and returning concatenated outputs [T * hiddenSize].
 func RunGLM5Next4LayerCadencePrefill(
 	xSeq []float32,
 	state *GLM5Next4LayerOracleState,

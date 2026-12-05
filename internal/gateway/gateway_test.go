@@ -23,12 +23,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/sessionctl"
 )
 
-// ---------------------------------------------------------------------------
-// test doubles (mirroring internal/kernel/kernel_test.go's isolated chain, so the
-// gateway's wire/transport logic is tested deterministically — independent of the
-// real ifc/plancfi/grammar adjudicators, which have their own tests).
-// ---------------------------------------------------------------------------
-
 type inlineRes struct{}
 
 func (inlineRes) Resolve(ctx context.Context, r abi.Ref) ([]byte, error) { return r.Inline, nil }
@@ -42,8 +36,6 @@ type inlineBackend struct{}
 func (inlineBackend) Resolver() abi.Resolver { return inlineRes{} }
 func (inlineBackend) Caps() []abi.Capability { return nil }
 
-// echoEngine returns the (possibly transform-rewritten) args verbatim as the
-// result payload, so a test can assert the executed bytes.
 type echoEngine struct{}
 
 func (echoEngine) Caps() []abi.Capability { return nil }
@@ -52,8 +44,6 @@ func (echoEngine) Complete(ctx context.Context, c *abi.ToolCall) (*abi.Result, e
 		Meta: map[string]string{"engine": "echo"}}, nil
 }
 
-// toolAdj decides by tool-name prefix, so one registered adjudicator drives every
-// verdict shape the gateway must render.
 type toolAdj struct{}
 
 func (toolAdj) Caps() []abi.Capability { return nil }
@@ -103,10 +93,6 @@ func (s stubPlanner) Complete(ctx context.Context, m []agent.Message, t []agent.
 }
 func (stubPlanner) Model() string { return "stub" }
 
-// recordingPlanner captures the per-request SampleOpts the gateway forwarded, so a
-// handler test can assert that a client's max_tokens/temperature reached the planner
-// seam (the #62 proof). It folds the variadic opts into the exported SampleParams by
-// applying each — SampleOpt is func(*SampleParams), so a foreign package can run them.
 type recordingPlanner struct {
 	comp *agent.Completion
 	got  agent.SampleParams
@@ -144,22 +130,13 @@ type forcedStreamingHTTPPlanner struct {
 
 func (forcedStreamingHTTPPlanner) StreamingSupported() bool { return true }
 
-// newTestServer wires an isolated chain and returns a ready Server bound to the
-// echo engine. Not parallel-safe (mutates the global ABI registry).
 func newTestServer(t *testing.T) *Server {
 	t.Helper()
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	// Restore the "mock" engine that internal/engine's init registered and
-	// ResetForTest just wiped: tests running AFTER this one (in-package order)
-	// construct servers with EngineID "mock" directly and rely on the package-init
-	// invariant that it is always registered.
 	abi.RegisterEngine("mock", engine.MockEngine)
 	registerTestAdjudicator(t, 0, toolAdj{})
-	// The fixture pins the LEGACY strict lease-admission posture explicitly: the
-	// zero-value mode now resolves to open (the going-forward default), and the
-	// suite's refusal expectations were written against the shipped strict floor.
 	srv, err := New(Config{EngineID: "test", Model: "test-model", VDSO: true, WorkspaceAdmission: string(WorkspaceAdmissionStrict)})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -185,10 +162,6 @@ func TestBuildCall_StampsRedactedArgsLabel(t *testing.T) {
 		}
 	}
 }
-
-// ---------------------------------------------------------------------------
-// pure unit: the verdict-on-the-wire projection.
-// ---------------------------------------------------------------------------
 
 func TestRenderVerdict(t *testing.T) {
 	cases := []struct {
@@ -274,10 +247,6 @@ func TestLoopbackOnly(t *testing.T) {
 		}
 	}
 }
-
-// ---------------------------------------------------------------------------
-// HTTP — fak-native syscall / adjudicate.
-// ---------------------------------------------------------------------------
 
 func TestHTTPSyscallAllow(t *testing.T) {
 	srv := newTestServer(t)
@@ -378,8 +347,6 @@ func TestServedAdjudicateEmitsDecisionEvents(t *testing.T) {
 }
 
 func TestHTTPSyscallWitnessFailsClosed(t *testing.T) {
-	// Through the full syscall (no witness resolver registered in this isolated
-	// chain), a require-witness gate resolves to a fail-closed deny.
 	srv := newTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
@@ -480,19 +447,12 @@ func TestHTTPModelsAndHealth(t *testing.T) {
 	}
 }
 
-// TestHealthReportsMockPlanner is the #81 regression guard for the silent
-// MockPlanner fallback. On the no-base-url / no-gguf path the gateway must
-// (a) advertise planner:"mock" on /healthz so a probe can detect that chat is the
-// deterministic offline mock, and (b) have emitted a loud startup warning that the
-// responses are scripted, not model output. In proxy mode (--base-url) the same
-// field must instead reflect the real backend ("proxy").
 func TestHealthReportsMockPlanner(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
 	registerTestAdjudicator(t, 0, toolAdj{})
 
-	// Silent-fallback path: planner:"mock" + a loud, captured startup warning.
 	var warn strings.Builder
 	srv, err := New(Config{
 		EngineID: "test", Model: "m", VDSO: true,
@@ -514,7 +474,6 @@ func TestHealthReportsMockPlanner(t *testing.T) {
 		t.Errorf("silent fallback must emit a loud mock-planner warning, got %q", w)
 	}
 
-	// Proxy path (--base-url set): the field reflects the real backend, not "mock".
 	psrv, err := New(Config{EngineID: "test", Model: "m", BaseURL: "http://127.0.0.1:1/v1", Provider: "openai", VDSO: true})
 	if err != nil {
 		t.Fatal(err)
@@ -528,9 +487,6 @@ func TestHealthReportsMockPlanner(t *testing.T) {
 		t.Errorf(`/healthz planner = %v, want "proxy" in --base-url proxy mode`, phealth["planner"])
 	}
 
-	// Fail-safe: an unrecognized planner reports "unknown" rather than masquerading
-	// as a real backend ("mock"/"proxy"/"inkernel") — the worst outcome would be a
-	// scripted/unknown planner that a probe reads as a live model.
 	srv.planner = stubPlanner{}
 	var uhealth map[string]any
 	getJSON(t, ts.URL+"/healthz", &uhealth)
@@ -585,7 +541,6 @@ func TestGatewayReplicaBaseURLsKeyedProxy(t *testing.T) {
 		t.Fatalf(`/healthz engine = %v, want configured tool engine "test" independently of replica planner`, health["engine"])
 	}
 
-	// Distinct request identities spread across both replicas with no counter.
 	seen := map[string]bool{}
 	for i := 0; i < 16; i++ {
 		var resp ChatResponse
@@ -672,7 +627,6 @@ func TestHTTPAuth(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// No bearer -> 401.
 	body, _ := json.Marshal(SyscallRequest{Tool: "allow_read"})
 	r, _ := http.Post(ts.URL+"/v1/fak/syscall", "application/json", bytes.NewReader(body))
 	if r.StatusCode != 401 {
@@ -680,7 +634,6 @@ func TestHTTPAuth(t *testing.T) {
 	}
 	r.Body.Close()
 
-	// Correct bearer -> 200.
 	req, _ := http.NewRequest("POST", ts.URL+"/v1/fak/syscall", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer sekret")
@@ -693,7 +646,6 @@ func TestHTTPAuth(t *testing.T) {
 		t.Errorf("correct bearer must be 200, got %d", r2.StatusCode)
 	}
 
-	// Health is exempt from auth.
 	rh, _ := http.Get(ts.URL + "/healthz")
 	if rh.StatusCode != 200 {
 		t.Errorf("/healthz must be unauthenticated, got %d", rh.StatusCode)
@@ -701,12 +653,6 @@ func TestHTTPAuth(t *testing.T) {
 	rh.Body.Close()
 }
 
-// TestMetricsAndVarsLoopbackExempt pins the auth posture for the read-only
-// observability surface: on an authenticated gateway /metrics, /debug/vars, and
-// /v1/fak/observation are reachable WITHOUT a token from loopback (so a panel
-// link opens from the host / an SSH tunnel) but still require the bearer from a
-// remote peer (so the counters are never exposed off-box). Driven through the
-// real Handler so the withAuth middleware is exercised, not bypassed.
 func TestMetricsAndVarsLoopbackExempt(t *testing.T) {
 	abi.RegisterEngine("test", echoEngine{})
 	srv, err := New(Config{EngineID: "test", Model: "m", RequireKey: "sekret"})
@@ -716,7 +662,6 @@ func TestMetricsAndVarsLoopbackExempt(t *testing.T) {
 	h := srv.Handler()
 
 	for _, path := range []string{"/metrics", "/debug/vars", "/v1/fak/observation", "/v1/fak/observation/requests"} {
-		// Loopback peer, no token -> allowed.
 		loop := httptest.NewRecorder()
 		rl := httptest.NewRequest("GET", path, nil)
 		rl.RemoteAddr = "127.0.0.1:54321"
@@ -725,7 +670,6 @@ func TestMetricsAndVarsLoopbackExempt(t *testing.T) {
 			t.Errorf("%s from loopback with no token must be allowed, got 401", path)
 		}
 
-		// Remote peer, no token -> still 401.
 		rem := httptest.NewRecorder()
 		rr := httptest.NewRequest("GET", path, nil)
 		rr.RemoteAddr = "203.0.113.7:40000"
@@ -734,7 +678,6 @@ func TestMetricsAndVarsLoopbackExempt(t *testing.T) {
 			t.Errorf("%s from a remote peer with no token must be 401, got %d", path, rem.Code)
 		}
 
-		// Remote peer WITH the bearer -> allowed.
 		ok := httptest.NewRecorder()
 		ra := httptest.NewRequest("GET", path, nil)
 		ra.RemoteAddr = "203.0.113.7:40001"
@@ -745,8 +688,6 @@ func TestMetricsAndVarsLoopbackExempt(t *testing.T) {
 		}
 	}
 
-	// A non-exempt route from loopback still needs the token (the exemption is
-	// scoped to the observability paths, not "anything from localhost").
 	guarded := httptest.NewRecorder()
 	rg := httptest.NewRequest("GET", "/v1/models", nil)
 	rg.RemoteAddr = "127.0.0.1:54322"
@@ -755,10 +696,6 @@ func TestMetricsAndVarsLoopbackExempt(t *testing.T) {
 		t.Errorf("/v1/models from loopback with no token must still be 401, got %d", guarded.Code)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// HTTP — the /v1/chat/completions adjudication proxy.
-// ---------------------------------------------------------------------------
 
 func TestChatProxyFiltersAndRepairs(t *testing.T) {
 	srv := newTestServer(t)
@@ -787,7 +724,6 @@ func TestChatProxyFiltersAndRepairs(t *testing.T) {
 	if resp.Choices[0].FinishReason != "tool_calls" {
 		t.Errorf("finish_reason = %q, want tool_calls", resp.Choices[0].FinishReason)
 	}
-	// The surviving calls are allow_a (verbatim) and transform_c (repaired).
 	var sawAllow, sawRepaired bool
 	for _, tc := range msg.ToolCalls {
 		switch tc.Function.Name {
@@ -908,12 +844,6 @@ func TestChatProxyProviderAdaptersEndToEnd(t *testing.T) {
 	}
 }
 
-// TestAnthropicMessagesPassthroughPreservesCacheAndAdjudicates is the end-to-end
-// proof of the first-class "Claude Code → fak → real Anthropic API" path: when fak
-// fronts the real Anthropic wire, the inbound /v1/messages request is forwarded
-// upstream BYTE-FOR-BYTE (cache_control prefix survives → a real cache hit), the
-// client's OWN key is forwarded, the kernel STILL adjudicates the response (deny_b
-// dropped), and the upstream's cache usage flows back to the client.
 func TestAnthropicMessagesPassthroughPreservesCacheAndAdjudicates(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -1065,12 +995,6 @@ func TestAnthropicMessagesGuardRecoveryPromptInjectedOnce(t *testing.T) {
 	}
 }
 
-// TestAnthropicMessagesPinnedOAuthSubscription proves the subscription path: with
-// PinUpstreamCredential set and an OAuth token configured, the gateway authenticates
-// upstream with its OWN token sent as Authorization: Bearer + the oauth beta, IGNORES
-// the inbound client's placeholder credential, and forwards the client's inbound
-// anthropic-beta flags (unioned with the oauth beta). This is what makes
-// `fak guard --anthropic-oauth -- claude` reach Anthropic on a Pro/Max subscription.
 func TestAnthropicMessagesPinnedOAuthSubscription(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -1104,7 +1028,6 @@ func TestAnthropicMessagesPinnedOAuthSubscription(t *testing.T) {
 
 	req, _ := http.NewRequest("POST", ts.URL+"/v1/messages", bytes.NewReader(inbound))
 	req.Header.Set("Content-Type", "application/json")
-	// The wrapped client sends a PLACEHOLDER key (guard injects one) and its own betas.
 	req.Header.Set("x-api-key", "fak-guard-oauth-placeholder")
 	req.Header.Set("anthropic-beta", "claude-code-20250219,fine-grained-tool-streaming-2025-05-14")
 	httpResp, err := http.DefaultClient.Do(req)
@@ -1310,9 +1233,6 @@ func TestChatProxyOpenAICompatibleAliasIsHostAgnostic(t *testing.T) {
 			defer ts.Close()
 
 			body := map[string]any{
-				// The client requests the opaque model by name; #82 forwards it to the
-				// upstream VERBATIM (and echoes it back), so the gateway proves it neither
-				// mangles a host-shaped model id nor silently substitutes its own.
 				"model": c.model,
 				"messages": []map[string]string{
 					{"role": "user", "content": "call tools"},
@@ -1473,11 +1393,6 @@ func TestChatProxyOpenAICompatibleStreamModeStreamsAdjudicatedCalls(t *testing.T
 		if err := json.Unmarshal(raw, &req); err != nil {
 			t.Fatalf("decode upstream request: %v\n%s", err, raw)
 		}
-		// Tool-bearing stream=true requests now take the LIVE path, which asks the
-		// upstream to stream. This server SIMULATES one that ignores stream:true and
-		// answers with a single buffered JSON body — the gateway's CompleteStream
-		// detects the non-event-stream content-type and parses it, holding every tool
-		// call for adjudication exactly as the true-SSE path does.
 		if req.Stream == nil || !*req.Stream {
 			t.Fatalf("gateway must ask upstream to stream for the live tool-bearing path: %s", raw)
 		}
@@ -1557,9 +1472,6 @@ func TestChatProxyOpenAICompatibleStreamModeStreamsAdjudicatedCalls(t *testing.T
 	if !sawDone {
 		t.Fatalf("stream missing [DONE]: %s", respRaw)
 	}
-	// The stream is an opening role+tool-call chunk, one or more incremental content
-	// chunks, then a terminal finish chunk — so at least three chunks for a reply
-	// that carries content.
 	if len(chunks) < 3 {
 		t.Fatalf("chunks = %d, want >=3 (opening + content + terminal): %s", len(chunks), respRaw)
 	}
@@ -1570,11 +1482,9 @@ func TestChatProxyOpenAICompatibleStreamModeStreamsAdjudicatedCalls(t *testing.T
 	if first.Model != "opaque-stream:model" {
 		t.Fatalf("first model = %q, want configured stream model", first.Model)
 	}
-	// Content streams incrementally; concatenating every content delta reproduces it.
 	var content strings.Builder
 	for _, c := range chunks {
 		if len(c.Choices) == 0 {
-			// The opted-in usage-only terminal frame has an empty choices array.
 			continue
 		}
 		content.WriteString(c.Choices[0].Delta.Content)
@@ -1582,9 +1492,6 @@ func TestChatProxyOpenAICompatibleStreamModeStreamsAdjudicatedCalls(t *testing.T
 	if got := content.String(); got != "checking" {
 		t.Fatalf("reassembled streamed content = %q, want checking", got)
 	}
-	// The live path emits content first, then the surviving + repaired tool calls in a
-	// dedicated delta (never the denied one) — so collect tool calls across every chunk
-	// rather than only the opening one.
 	var tools []ChatDeltaToolCall
 	for _, c := range chunks {
 		if len(c.Choices) == 0 {
@@ -1611,9 +1518,6 @@ func TestChatProxyOpenAICompatibleStreamModeStreamsAdjudicatedCalls(t *testing.T
 	if !sawAllow || !sawRepaired {
 		t.Fatalf("allow=%v repaired=%v tools=%+v", sawAllow, sawRepaired, tools)
 	}
-	// The finish-bearing chunk carries finish_reason; the opted-in usage arrives in
-	// its own empty-choice terminal frame with the fak adjudications preserved on
-	// the finish chunk.
 	var finishChunk, usageChunk *ChatStreamResponse
 	for i := range chunks {
 		if len(chunks[i].Choices) > 0 && chunks[i].Choices[0].FinishReason != nil {
@@ -1647,9 +1551,6 @@ func TestChatProxyOpenAICompatibleHostProfileConformance(t *testing.T) {
 		wantContent   string
 		clientContent any
 		wantClient    string
-		// wantRespModel, when set, is the model the response must echo: the model the
-		// UPSTREAM reported it served (#82). Empty => the gateway falls back to the
-		// forwarded request model (== c.model here, since the client sends c.model).
 		wantRespModel string
 	}{
 		{
@@ -1658,7 +1559,6 @@ func TestChatProxyOpenAICompatibleHostProfileConformance(t *testing.T) {
 			model:         "profile-null-arguments:model",
 			clientTools:   []string{"allow_null", "deny_null"},
 			wantToolsSent: 2,
-			// The upstream names a served model; #82 echoes THAT, not the requested id.
 			wantRespModel: "upstream-ignored",
 			upstreamBody: `{
 				"id":"host-extra",
@@ -1890,8 +1790,6 @@ func TestChatProxyOpenAICompatibleHostProfileConformance(t *testing.T) {
 				clientContent = c.clientContent
 			}
 			body := map[string]any{
-				// #82: the client's model is forwarded to the upstream verbatim, so the
-				// stub asserts it received c.model below.
 				"model": c.model,
 				"messages": []map[string]any{
 					{"role": "system", "content": "system rules"},
@@ -2079,12 +1977,6 @@ func TestChatProxyAllDeniedYieldsStopWithSummary(t *testing.T) {
 	}
 }
 
-// TestChatProxyForwardsClientModelAndEchoesServedModel proves the #82 contract on
-// the OpenAI proxy: the client's requested model reaches the upstream request body
-// VERBATIM (not the gateway's configured model), and the response echoes the model
-// the UPSTREAM reported it served (not the requested id, not the configured id).
-// It also proves the omitted-model fallback: --model is forwarded as the default
-// when the client names no model, so it stays the advertised /v1/models id.
 func TestChatProxyForwardsClientModelAndEchoesServedModel(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -2129,8 +2021,6 @@ func TestChatProxyForwardsClientModelAndEchoesServedModel(t *testing.T) {
 		t.Errorf("response model = %q, want the upstream's served model", resp.Model)
 	}
 
-	// Omitted model: the gateway forwards its configured default upstream — #82 keeps
-	// --model as the fallback (and the advertised /v1/models id) when the client omits.
 	code = postJSON(t, ts.URL+"/v1/chat/completions", ChatRequest{
 		Messages: []agent.Message{{Role: agent.RoleUser, Content: "hi"}},
 	}, &resp)
@@ -2142,11 +2032,6 @@ func TestChatProxyForwardsClientModelAndEchoesServedModel(t *testing.T) {
 	}
 }
 
-// TestChatProxyUnknownModelSurfacesUpstream404 proves the core #82 fix: a request
-// for a model the upstream does not serve is no longer silently answered with 200
-// by the configured model. The client's model reaches the upstream, the upstream
-// 404s, and the gateway SURFACES that 404 (a non-200) — without leaking the
-// upstream's raw error body across the trust boundary.
 func TestChatProxyUnknownModelSurfacesUpstream404(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -2191,20 +2076,12 @@ func TestChatProxyUnknownModelSurfacesUpstream404(t *testing.T) {
 	}
 }
 
-// TestChatProxyUnreachableUpstreamFailsFast proves the #346 fix: a misconfigured
-// --base-url pointed at a port nothing is listening on (connection refused) (a)
-// fails FAST instead of stalling ~8s on the 4-attempt retry/backoff loop, and (b)
-// surfaces the distinct, actionable code "upstream_unreachable" instead of the
-// opaque code:null "upstream model error" — without leaking the underlying dial
-// detail across the trust boundary.
 func TestChatProxyUnreachableUpstreamFailsFast(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
 	registerTestAdjudicator(t, 0, toolAdj{})
 
-	// A guaranteed-refused address: bind a loopback port, then release it so
-	// nothing is listening when the planner dials it.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -2230,16 +2107,12 @@ func TestChatProxyUnreachableUpstreamFailsFast(t *testing.T) {
 	defer httpResp.Body.Close()
 	respRaw, _ := io.ReadAll(httpResp.Body)
 
-	// (a) Fast fail: the old path burned ~8.4s on 4 attempts (0 + 0.6 + 2.4 + 5.4s
-	// of backoff). A refused connection now returns on the first attempt, so well
-	// under any single backoff round.
 	if elapsed > 2*time.Second {
 		t.Fatalf("unreachable upstream took %s — want fast fail (no retry/backoff stall)", elapsed)
 	}
 	if httpResp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502 for an unreachable upstream: %s", httpResp.StatusCode, respRaw)
 	}
-	// (b) Distinct, actionable code.
 	var env struct {
 		Error struct {
 			Code    string `json:"code"`
@@ -2252,17 +2125,11 @@ func TestChatProxyUnreachableUpstreamFailsFast(t *testing.T) {
 	if env.Error.Code != "upstream_unreachable" {
 		t.Fatalf("error.code = %q, want %q: %s", env.Error.Code, "upstream_unreachable", respRaw)
 	}
-	// The raw dial detail (host:port, "connection refused") must not cross the
-	// trust boundary verbatim.
 	if strings.Contains(strings.ToLower(string(respRaw)), "connection refused") || strings.Contains(string(respRaw), refused) {
 		t.Fatalf("underlying dial detail leaked across the trust boundary: %s", respRaw)
 	}
 }
 
-// TestChatCompletionsEmptyMessagesIsBadRequest proves an empty or missing messages
-// array is rejected at the gateway with a 400 ("messages: field required") rather
-// than being forwarded and surfacing the upstream's own error as a confusing 502
-// (#82). The wired planner must never be reached — the 400 short-circuits first.
 func TestChatCompletionsEmptyMessagesIsBadRequest(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = stubPlanner{comp: &agent.Completion{
@@ -2290,14 +2157,6 @@ func TestChatCompletionsEmptyMessagesIsBadRequest(t *testing.T) {
 	}
 }
 
-// TestChatCompletionsInvalidSamplingParamsIsBadRequest proves the sampling-param
-// ingress floor (#326): a negative max_tokens, an out-of-range temperature, or an
-// out-of-range top_p is rejected at the gateway with a 400 naming the offending
-// field, rather than being forwarded so the upstream silently answers bad input (a
-// wire-contract deviation). The wired planner must never be reached on a rejected
-// request. A request whose sampling fields are at their valid boundaries — and one
-// that sends max_tokens:0 (treated as "unset", the planner default) — is NOT
-// rejected and reaches the planner for a 200.
 func TestChatCompletionsInvalidSamplingParamsIsBadRequest(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = stubPlanner{comp: &agent.Completion{
@@ -2332,8 +2191,6 @@ func TestChatCompletionsInvalidSamplingParamsIsBadRequest(t *testing.T) {
 		}
 	}
 
-	// Valid boundaries (temperature=2, top_p=1) and the omitempty-zero max_tokens:0
-	// must pass the floor and reach the planner.
 	for _, body := range []string{
 		`{"model":"m","temperature":2,"top_p":1` + msgs + `}`,
 		`{"model":"m","max_tokens":0` + msgs + `}`,
@@ -2425,10 +2282,6 @@ func TestContextChangeRoutesFailClosedWithoutActBoundLease(t *testing.T) {
 	assertRecallImageUnchanged(t, ctx, mcpDir)
 }
 
-// ---------------------------------------------------------------------------
-// MCP — JSON-RPC over stdio + the dispatch faults.
-// ---------------------------------------------------------------------------
-
 func TestMCPStdioRoundtrip(t *testing.T) {
 	srv := newTestServer(t)
 	frames := []string{
@@ -2449,12 +2302,9 @@ func TestMCPStdioRoundtrip(t *testing.T) {
 		t.Fatalf("got %d responses, want 4 (notification suppressed)", len(resps))
 	}
 
-	// initialize
 	if got := resps[0].Result.(map[string]any)["protocolVersion"]; got != "2024-11-05" {
 		t.Errorf("initialize protocolVersion = %v", got)
 	}
-	// tools/list exposes the default-on resident bootstrap. Cold schemas remain
-	// discoverable through fak_tools_search and callable through tools/call.
 	list := resps[1].Result.(map[string]any)
 	tools := list["tools"].([]any)
 	if len(tools) != len(srv.toolsListDescriptors()) {
@@ -2464,12 +2314,10 @@ func TestMCPStdioRoundtrip(t *testing.T) {
 	if meta["mode"] != "active" || meta["saved_bytes"].(float64) <= 0 {
 		t.Errorf("tools/list filter receipt = %+v, want active savings", meta)
 	}
-	// tools/call fak_syscall (allow) -> verdict ALLOW in the embedded text
 	sc := unwrapToolResult(t, resps[2])
 	if sc.Verdict.Kind != "ALLOW" {
 		t.Errorf("fak_syscall verdict = %q, want ALLOW", sc.Verdict.Kind)
 	}
-	// tools/call fak_adjudicate (deny) -> a DENY result, NOT a JSON-RPC error
 	if resps[3].Error != nil {
 		t.Fatalf("a deny must be a tool result, not a JSON-RPC error: %+v", resps[3].Error)
 	}
@@ -2559,16 +2407,10 @@ func TestMCPSessionResetDebitsAndRearmsContinuation(t *testing.T) {
 	}
 }
 
-// TestMCPMemoryAlgebraRoundtrip exercises the three memq tools through the live
-// tools/call dispatch path — the count assertion in TestMCPStdioRoundtrip only proves
-// they are advertised, not that an agent can drive them. drivers lists the registered
-// strategies, explain compiles a named driver to a plan WITHOUT a backend, and run
-// executes against the in-memory demo corpus under the fail-closed (dry-run) default.
 func TestMCPMemoryAlgebraRoundtrip(t *testing.T) {
 	srv := newTestServer(t)
 	ctx := context.Background()
 
-	// fak_memory_drivers — the registered strategy catalog, each with a compiled plan.
 	driversParams, _ := json.Marshal(map[string]any{"name": "fak_memory_drivers"})
 	res, rerr := srv.callTool(ctx, driversParams)
 	if rerr != nil {
@@ -2594,7 +2436,6 @@ func TestMCPMemoryAlgebraRoundtrip(t *testing.T) {
 		}
 	}
 
-	// fak_memory_explain — a named driver compiles to a valid plan, no backend touched.
 	explainParams, _ := json.Marshal(map[string]any{
 		"name":      "fak_memory_explain",
 		"arguments": map[string]any{"driver": "render", "intent": "the task at hand"},
@@ -2609,8 +2450,6 @@ func TestMCPMemoryAlgebraRoundtrip(t *testing.T) {
 		t.Fatalf("fak_memory_explain(render) not a valid non-empty plan: %+v", plan)
 	}
 
-	// fak_memory_run — default (no apply) is a dry run against the demo corpus: it
-	// renders a working set but enacts zero effects.
 	runParams, _ := json.Marshal(map[string]any{
 		"name":      "fak_memory_run",
 		"arguments": map[string]any{"driver": "render", "intent": "the task at hand"},
@@ -2628,7 +2467,6 @@ func TestMCPMemoryAlgebraRoundtrip(t *testing.T) {
 		t.Errorf("fak_memory_run without apply must enact zero effects, got %d", result.Stats.EffectsApplied)
 	}
 
-	// An unknown driver is an invalid-params rpc error, not a silent empty result.
 	badParams, _ := json.Marshal(map[string]any{
 		"name":      "fak_memory_run",
 		"arguments": map[string]any{"driver": "no-such-driver"},
@@ -2642,21 +2480,17 @@ func TestMCPDispatchFaults(t *testing.T) {
 	srv := newTestServer(t)
 	ctx := context.Background()
 
-	// parse error
 	if r := srv.dispatchRPC(ctx, []byte("{not json")); r == nil || r.Error == nil || r.Error.Code != rpcParseError {
 		t.Errorf("bad frame must be %d, got %+v", rpcParseError, r)
 	}
-	// unknown method
 	r := srv.dispatchRPC(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"no/such"}`))
 	if r == nil || r.Error == nil || r.Error.Code != rpcMethodNotFound {
 		t.Errorf("unknown method must be %d, got %+v", rpcMethodNotFound, r)
 	}
-	// wrong jsonrpc version -> invalid request
 	rv := srv.dispatchRPC(ctx, []byte(`{"jsonrpc":"1.0","id":2,"method":"tools/list"}`))
 	if rv == nil || rv.Error == nil || rv.Error.Code != rpcInvalidRequest {
 		t.Errorf("non-2.0 jsonrpc must be %d, got %+v", rpcInvalidRequest, rv)
 	}
-	// notification -> no response
 	if r := srv.dispatchRPC(ctx, []byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)); r != nil {
 		t.Errorf("notification must yield no response, got %+v", r)
 	}
@@ -2664,8 +2498,6 @@ func TestMCPDispatchFaults(t *testing.T) {
 
 func TestMCPVersionNegotiation(t *testing.T) {
 	srv := newTestServer(t)
-	// A supported version is echoed; an unsupported one falls back to the server's
-	// own default (never falsely claims support for an arbitrary revision).
 	supported := srv.initializeResult(json.RawMessage(`{"protocolVersion":"2025-06-18"}`))
 	if supported["protocolVersion"] != "2025-06-18" {
 		t.Errorf("supported version must be echoed, got %v", supported["protocolVersion"])
@@ -2689,8 +2521,6 @@ func TestAuthRejectsBareTokenWithoutScheme(t *testing.T) {
 	defer ts.Close()
 
 	body, _ := json.Marshal(SyscallRequest{Tool: "allow_read"})
-	// A bare token with no "Bearer " scheme must be rejected (no scheme-stripping
-	// leniency).
 	req, _ := http.NewRequest("POST", ts.URL+"/v1/fak/syscall", bytes.NewReader(body))
 	req.Header.Set("Authorization", "sekret")
 	r, err := http.DefaultClient.Do(req)
@@ -2722,20 +2552,15 @@ func TestAuthAcceptsAnthropicXAPIKey(t *testing.T) {
 		return r.StatusCode
 	}
 
-	// Claude Code (and the Anthropic SDKs) authenticate with x-api-key when pointed at
-	// the gateway via ANTHROPIC_BASE_URL — a valid one must pass the auth floor.
 	if got := status(func(req *http.Request) { req.Header.Set("x-api-key", "sekret") }); got == http.StatusUnauthorized {
 		t.Errorf("valid x-api-key must authenticate, got 401")
 	}
-	// A wrong x-api-key is still rejected.
 	if got := status(func(req *http.Request) { req.Header.Set("x-api-key", "nope") }); got != http.StatusUnauthorized {
 		t.Errorf("invalid x-api-key must be 401, got %d", got)
 	}
-	// The pre-existing Authorization: Bearer scheme still authenticates.
 	if got := status(func(req *http.Request) { req.Header.Set("Authorization", "Bearer sekret") }); got == http.StatusUnauthorized {
 		t.Errorf("valid bearer token must authenticate, got 401")
 	}
-	// No credential at all is rejected.
 	if got := status(func(req *http.Request) {}); got != http.StatusUnauthorized {
 		t.Errorf("missing credential must be 401, got %d", got)
 	}
@@ -2763,9 +2588,6 @@ func TestMCPOverHTTP(t *testing.T) {
 	}
 }
 
-// TestChatCompletionsForwardsMaxTokens proves the OpenAI proxy path forwards a
-// client's max_tokens (and temperature) to the planner seam rather than dropping it
-// at the gateway — the #62 fix on /v1/chat/completions.
 func TestChatCompletionsForwardsMaxTokens(t *testing.T) {
 	srv := newTestServer(t)
 	rp := &recordingPlanner{comp: &agent.Completion{
@@ -2884,9 +2706,6 @@ func TestSeedUnsupportedReturnsHTTP400BeforeSSE(t *testing.T) {
 	}
 }
 
-// TestChatCompletionsOmittedMaxTokensIsDefault proves the non-breaking guarantee:
-// an OpenAI request with no max_tokens leaves the option unset, so the planner keeps
-// its configured default rather than receiving a spurious 0.
 func TestChatCompletionsOmittedMaxTokensIsDefault(t *testing.T) {
 	srv := newTestServer(t)
 	rp := &recordingPlanner{comp: &agent.Completion{
@@ -2908,9 +2727,6 @@ func TestChatCompletionsOmittedMaxTokensIsDefault(t *testing.T) {
 	}
 }
 
-// TestAnthropicMessagesForwardsMaxTokens proves the native Anthropic proxy path
-// (/v1/messages, the Claude-Code front door) forwards the required max_tokens to the
-// planner seam — the #62 fix on the wire Claude Code actually speaks.
 func TestAnthropicMessagesForwardsMaxTokens(t *testing.T) {
 	srv := newTestServer(t)
 	rp := &recordingPlanner{comp: &agent.Completion{
@@ -2935,15 +2751,6 @@ func TestAnthropicMessagesForwardsMaxTokens(t *testing.T) {
 	}
 }
 
-// TestAnthropicMessagesForwardsSamplingParams completes the #62 proof on the wire
-// Claude Code actually speaks: max_tokens is already covered above, but the native
-// Anthropic proxy ALSO forwards temperature, top_p, and stop_sequences (messages.go),
-// and those were untested — a regression that silently dropped any of them on the
-// /v1/messages path (the external-adopter front door) would not have failed CI. This
-// asserts all three reach the planner seam when present, and that an omitted optional
-// (top_p / stop_sequences) leaves the option unset so the planner keeps its default —
-// the same non-breaking guarantee TestChatCompletionsOmittedMaxTokensIsDefault gives
-// the OpenAI wire.
 func TestAnthropicMessagesForwardsSamplingParams(t *testing.T) {
 	srv := newTestServer(t)
 	rp := &recordingPlanner{comp: &agent.Completion{
@@ -2954,7 +2761,6 @@ func TestAnthropicMessagesForwardsSamplingParams(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// Present: a Claude-Code-shaped request carrying every sampling knob.
 	body := []byte(`{"model":"m","max_tokens":8192,"temperature":0.3,"top_p":0.9,"stop_sequences":["END","STOP"],"messages":[{"role":"user","content":"hi"}]}`)
 	r, err := http.Post(ts.URL+"/v1/messages", "application/json", bytes.NewReader(body))
 	if err != nil {
@@ -2974,8 +2780,6 @@ func TestAnthropicMessagesForwardsSamplingParams(t *testing.T) {
 		t.Fatalf("planner got stop = %v, want [END STOP]", rp.got.Stop)
 	}
 
-	// Omitted: top_p and stop_sequences absent must leave those options unset so the
-	// planner keeps its configured default rather than receiving a spurious zero/empty.
 	rp.got = agent.SampleParams{}
 	body = []byte(`{"model":"m","max_tokens":8192,"messages":[{"role":"user","content":"hi"}]}`)
 	r, err = http.Post(ts.URL+"/v1/messages", "application/json", bytes.NewReader(body))
@@ -2991,12 +2795,6 @@ func TestAnthropicMessagesForwardsSamplingParams(t *testing.T) {
 	}
 }
 
-// TestChatCompletionsForwardsFrequencyPresencePenalty proves the OpenAI
-// /v1/chat/completions handler forwards frequency_penalty/presence_penalty to the
-// planner seam (#1705): before this, the gateway silently dropped both, so a
-// reasoning model's repetition loop had no way to be broken via the in-kernel
-// sampler even though a client asked for it. Mirrors
-// TestAnthropicMessagesForwardsSamplingParams's present/omitted shape.
 func TestChatCompletionsForwardsFrequencyPresencePenalty(t *testing.T) {
 	srv := newTestServer(t)
 	rp := &recordingPlanner{comp: &agent.Completion{
@@ -3007,7 +2805,6 @@ func TestChatCompletionsForwardsFrequencyPresencePenalty(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// Present: both penalties reach the planner seam.
 	body := []byte(`{"model":"m","frequency_penalty":0.5,"presence_penalty":0.25,"messages":[{"role":"user","content":"hi"}]}`)
 	r, err := http.Post(ts.URL+"/v1/chat/completions", "application/json", bytes.NewReader(body))
 	if err != nil {
@@ -3024,8 +2821,6 @@ func TestChatCompletionsForwardsFrequencyPresencePenalty(t *testing.T) {
 		t.Fatalf("planner got presence_penalty = %v, want 0.25", rp.got.PresencePenalty)
 	}
 
-	// Omitted: both absent must leave the options unset so the planner keeps its
-	// zero-penalty default (byte-for-byte the pre-#1705 behavior), not a spurious 0.
 	rp.got = agent.SampleParams{}
 	body = []byte(`{"model":"m","messages":[{"role":"user","content":"hi"}]}`)
 	r, err = http.Post(ts.URL+"/v1/chat/completions", "application/json", bytes.NewReader(body))
@@ -3041,12 +2836,6 @@ func TestChatCompletionsForwardsFrequencyPresencePenalty(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// test helpers
-// ---------------------------------------------------------------------------
-
-// rpcDecoded mirrors rpcResponse but with Result as a decoded any (the wire
-// Result field is `any` on the way out; on decode we want the parsed value).
 type rpcDecoded struct {
 	JSONRPC string    `json:"jsonrpc"`
 	ID      any       `json:"id"`
@@ -3132,8 +2921,6 @@ func decodeRPCLines(t *testing.T, b []byte) []rpcDecoded {
 	return out
 }
 
-// unwrapToolResult extracts the SyscallResponse from an MCP tool result's text
-// content block.
 func unwrapToolResult(t *testing.T, r rpcDecoded) SyscallResponse {
 	t.Helper()
 	if r.Error != nil {

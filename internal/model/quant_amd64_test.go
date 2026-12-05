@@ -7,11 +7,6 @@ import (
 	"testing"
 )
 
-// TestQdot8KernelsMatchScalar pins BOTH amd64 SIMD kernels (AVX2 and AVX-512BW) to the
-// scalar reference bit-for-bit, directly — independent of which tier qtier resolved to
-// for this run. Skips a kernel the hardware can't run. This is the asm correctness anchor:
-// integer block sums are associative with no overflow, so every kernel computes the same
-// int32 isum and the identical per-block float combine, hence Float32bits equality.
 func TestQdot8KernelsMatchScalar(t *testing.T) {
 	dims := []int{32, 64, 192, 576, 1536}
 	check := func(name string, fn func(qw, qx *int8, dw, dx *float32, nblk int) float32) {

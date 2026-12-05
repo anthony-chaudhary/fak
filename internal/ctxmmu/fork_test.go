@@ -9,12 +9,9 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ctxmmu"
 )
 
-// TestForkLatencyUnder1ms verifies that zero-copy subagent prefix branching via COW page tables
-// executes in O(1) time with subagent fork latency strictly under 1ms, even for 32k-64k prefixes.
 func TestForkLatencyUnder1ms(t *testing.T) {
 	mgr := ctxmmu.NewForkManager()
 
-	// 32k token prefix = 512 blocks of 64 tokens
 	prefixTokensCount := 32768
 	parent, err := mgr.RegisterSession("coord-32k", ctxmmu.BlockGranularity64)
 	if err != nil {
@@ -36,13 +33,11 @@ func TestForkLatencyUnder1ms(t *testing.T) {
 		t.Fatalf("expected 512 pages, got %d", parent.PageCount())
 	}
 
-	// Warm-up fork
 	_, err = mgr.ForkSession("coord-32k", "subagent-warmup")
 	if err != nil {
 		t.Fatalf("Warmup fork failed: %v", err)
 	}
 
-	// Measure 32k fork latency
 	child, err := mgr.ForkSession("coord-32k", "subagent-1")
 	if err != nil {
 		t.Fatalf("ForkSession failed: %v", err)
@@ -68,7 +63,6 @@ func TestForkLatencyUnder1ms(t *testing.T) {
 		t.Fatalf("expected 0 unique pages on fork, got %d", telem.UniquePagesCount)
 	}
 
-	// Test 64k token prefix = 1024 blocks of 64 tokens
 	parent64k, err := mgr.RegisterSession("coord-64k", ctxmmu.BlockGranularity64)
 	if err != nil {
 		t.Fatalf("RegisterSession 64k failed: %v", err)
@@ -95,8 +89,6 @@ func TestForkLatencyUnder1ms(t *testing.T) {
 	}
 }
 
-// TestForkSharedPrefix100PercentHitRate verifies that a forked subagent reuses the shared prefix
-// with 100% KV cache hit rate and coherent GPU virtual addresses on RDNA 3.5.
 func TestForkSharedPrefix100PercentHitRate(t *testing.T) {
 	mgr := ctxmmu.NewForkManager()
 
@@ -129,7 +121,6 @@ func TestForkSharedPrefix100PercentHitRate(t *testing.T) {
 		t.Fatalf("expected 0 unique pages, got %d", telem.UniquePagesCount)
 	}
 
-	// Verify exact token sequence match
 	childTokens := child.ReadTokens()
 	parentTokens := parent.ReadTokens()
 	if len(childTokens) != len(parentTokens) {
@@ -141,7 +132,6 @@ func TestForkSharedPrefix100PercentHitRate(t *testing.T) {
 		}
 	}
 
-	// Verify coherent GPU virtual addresses and host addresses match
 	childEntries := child.PageTableEntries()
 	parentEntries := parent.PageTableEntries()
 	for i := range parentEntries {
@@ -166,12 +156,9 @@ func TestForkSharedPrefix100PercentHitRate(t *testing.T) {
 	}
 }
 
-// TestForkCOWAllocationOnlyOnUniqueAppend verifies that new physical blocks are allocated
-// only when unique divergent tokens are appended or a shared block is mutated.
 func TestForkCOWAllocationOnlyOnUniqueAppend(t *testing.T) {
 	mgr := ctxmmu.NewForkManager()
 
-	// Parent has 100 tokens: 1 full block (64 tokens) and 1 partial block (36 tokens)
 	parent, err := mgr.RegisterSession("parent-cow", ctxmmu.BlockGranularity64)
 	if err != nil {
 		t.Fatalf("RegisterSession failed: %v", err)
@@ -189,7 +176,6 @@ func TestForkCOWAllocationOnlyOnUniqueAppend(t *testing.T) {
 		t.Fatalf("expected 2 active blocks in pool, got %d", mgr.ActiveBlockCount())
 	}
 
-	// Fork to child: zero-copy pointer replication (NO new blocks allocated)
 	child, err := mgr.ForkSession("parent-cow", "child-cow")
 	if err != nil {
 		t.Fatalf("ForkSession failed: %v", err)
@@ -202,16 +188,11 @@ func TestForkCOWAllocationOnlyOnUniqueAppend(t *testing.T) {
 		t.Fatalf("expected 0 COW clones on fork, got %d", child.Telemetry().COWClonesCount)
 	}
 
-	// Child appends 10 unique tokens:
-	// Because block 1 has 36 tokens and capacity 64, but is shared, COW must trigger
-	// to clone block 1 so parent's block 1 is not modified!
 	uniqueTokens := []int32{901, 902, 903, 904, 905, 906, 907, 908, 909, 910}
 	if err := child.AppendTokens(uniqueTokens...); err != nil {
 		t.Fatalf("child AppendTokens failed: %v", err)
 	}
 
-	// Active blocks: block 0 (shared by both), parent block 1 (unique to parent), child block 1' (unique to child)
-	// Total active blocks should be 3
 	if mgr.ActiveBlockCount() != 3 {
 		t.Fatalf("expected 3 active blocks in pool after COW, got %d", mgr.ActiveBlockCount())
 	}
@@ -227,7 +208,6 @@ func TestForkCOWAllocationOnlyOnUniqueAppend(t *testing.T) {
 		t.Fatalf("expected 1 shared page, got %d", childTelem.SharedPagesCount)
 	}
 
-	// Child now appends 80 tokens (overflowing block 1' capacity and allocating block 2)
 	overflowTokens := make([]int32, 80)
 	for i := range overflowTokens {
 		overflowTokens[i] = int32(8000 + i)
@@ -236,8 +216,6 @@ func TestForkCOWAllocationOnlyOnUniqueAppend(t *testing.T) {
 		t.Fatalf("child AppendTokens overflow failed: %v", err)
 	}
 
-	// Total active blocks: block 0 (shared), parent block 1 (unique), child block 1' (unique), child block 2 (unique)
-	// Total active blocks should be 4
 	if mgr.ActiveBlockCount() != 4 {
 		t.Fatalf("expected 4 active blocks in pool, got %d", mgr.ActiveBlockCount())
 	}
@@ -250,8 +228,6 @@ func TestForkCOWAllocationOnlyOnUniqueAppend(t *testing.T) {
 	}
 }
 
-// TestParentDataIsolationOnDivergentAppend verifies that when a child appends divergent tokens,
-// parent data remains completely isolated and untouched, and vice versa.
 func TestParentDataIsolationOnDivergentAppend(t *testing.T) {
 	mgr := ctxmmu.NewForkManager()
 
@@ -275,17 +251,14 @@ func TestParentDataIsolationOnDivergentAppend(t *testing.T) {
 		t.Fatalf("Fork subagent-2 failed: %v", err)
 	}
 
-	// Child1 appends unique tokens
 	if err := child1.AppendTokens(101, 102, 103); err != nil {
 		t.Fatalf("child1 AppendTokens failed: %v", err)
 	}
 
-	// Child2 appends different unique tokens
 	if err := child2.AppendTokens(201, 202, 203, 204); err != nil {
 		t.Fatalf("child2 AppendTokens failed: %v", err)
 	}
 
-	// Parent appends its own tokens
 	if err := parent.AppendTokens(301, 302); err != nil {
 		t.Fatalf("parent AppendTokens failed: %v", err)
 	}
@@ -294,7 +267,6 @@ func TestParentDataIsolationOnDivergentAppend(t *testing.T) {
 	child1Tokens := child1.ReadTokens()
 	child2Tokens := child2.ReadTokens()
 
-	// Verify parent tokens
 	expectedParent := []int32{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 301, 302}
 	if len(parentTokens) != len(expectedParent) {
 		t.Fatalf("parent tokens len mismatch: expected %d, got %d", len(expectedParent), len(parentTokens))
@@ -305,7 +277,6 @@ func TestParentDataIsolationOnDivergentAppend(t *testing.T) {
 		}
 	}
 
-	// Verify child1 tokens
 	expectedChild1 := []int32{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 101, 102, 103}
 	if len(child1Tokens) != len(expectedChild1) {
 		t.Fatalf("child1 tokens len mismatch: expected %d, got %d", len(expectedChild1), len(child1Tokens))
@@ -316,7 +287,6 @@ func TestParentDataIsolationOnDivergentAppend(t *testing.T) {
 		}
 	}
 
-	// Verify child2 tokens
 	expectedChild2 := []int32{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 201, 202, 203, 204}
 	if len(child2Tokens) != len(expectedChild2) {
 		t.Fatalf("child2 tokens len mismatch: expected %d, got %d", len(expectedChild2), len(child2Tokens))
@@ -327,7 +297,6 @@ func TestParentDataIsolationOnDivergentAppend(t *testing.T) {
 		}
 	}
 
-	// Test MutateToken: child1 mutates prefix token at index 2
 	if err := child1.MutateToken(2, 9999); err != nil {
 		t.Fatalf("MutateToken failed: %v", err)
 	}
@@ -347,8 +316,6 @@ func TestParentDataIsolationOnDivergentAppend(t *testing.T) {
 	}
 }
 
-// TestSafeRefcountReclamation verifies that physical blocks are safely reclaimed when
-// refcount reaches zero, whether child releases before parent or parent releases before child.
 func TestSafeRefcountReclamation(t *testing.T) {
 	t.Run("Child releases before parent", func(t *testing.T) {
 		mgr := ctxmmu.NewForkManager()
@@ -368,35 +335,28 @@ func TestSafeRefcountReclamation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ForkSession failed: %v", err)
 		}
-		// Child COW appends unique block
 		if err := child.AppendTokens(10, 20, 30); err != nil {
 			t.Fatalf("child AppendTokens failed: %v", err)
 		}
-		// Total active blocks: 2
 		if mgr.ActiveBlockCount() != 2 {
 			t.Fatalf("expected 2 active blocks, got %d", mgr.ActiveBlockCount())
 		}
 
-		// Release child
 		if err := mgr.ReleaseSession("child-reclaim1"); err != nil {
 			t.Fatalf("ReleaseSession child failed: %v", err)
 		}
-		// Child's unique block reclaimed; parent's block still active
 		if mgr.ActiveBlockCount() != 1 {
 			t.Fatalf("expected 1 active block after child release, got %d", mgr.ActiveBlockCount())
 		}
 
-		// Parent is still intact and readable
 		pTokens := parent.ReadTokens()
 		if len(pTokens) != 3 || pTokens[0] != 1 || pTokens[1] != 2 || pTokens[2] != 3 {
 			t.Fatalf("parent tokens corrupted: %v", pTokens)
 		}
 
-		// Release parent
 		if err := mgr.ReleaseSession("parent-reclaim1"); err != nil {
 			t.Fatalf("ReleaseSession parent failed: %v", err)
 		}
-		// All blocks reclaimed!
 		if mgr.ActiveBlockCount() != 0 {
 			t.Fatalf("expected 0 active blocks, got %d", mgr.ActiveBlockCount())
 		}
@@ -418,41 +378,33 @@ func TestSafeRefcountReclamation(t *testing.T) {
 			t.Fatalf("ForkSession failed: %v", err)
 		}
 
-		// Release parent first
 		if err := mgr.ReleaseSession("parent-reclaim2"); err != nil {
 			t.Fatalf("ReleaseSession parent failed: %v", err)
 		}
 
-		// Block should NOT be freed because child still references it
 		if mgr.ActiveBlockCount() != 1 {
 			t.Fatalf("expected 1 active block kept alive for child, got %d", mgr.ActiveBlockCount())
 		}
 
-		// Child can still read its tokens cleanly
 		cTokens := child.ReadTokens()
 		if len(cTokens) != 3 || cTokens[0] != 100 || cTokens[1] != 200 || cTokens[2] != 300 {
 			t.Fatalf("child tokens corrupted after parent release: %v", cTokens)
 		}
 
-		// Child can append new tokens
 		if err := child.AppendTokens(400, 500); err != nil {
 			t.Fatalf("child AppendTokens failed: %v", err)
 		}
 
-		// Release child
 		if err := mgr.ReleaseSession("child-reclaim2"); err != nil {
 			t.Fatalf("ReleaseSession child failed: %v", err)
 		}
 
-		// All blocks reclaimed!
 		if mgr.ActiveBlockCount() != 0 {
 			t.Fatalf("expected 0 active blocks, got %d", mgr.ActiveBlockCount())
 		}
 	})
 }
 
-// TestMultiAgentFanOut8Subagents simulates a coordinator branching to 8 concurrent subagents
-// sharing a large prefix context window (AST, repo index, tool schemas).
 func TestMultiAgentFanOut8Subagents(t *testing.T) {
 	mgr := ctxmmu.NewForkManager()
 
@@ -461,7 +413,6 @@ func TestMultiAgentFanOut8Subagents(t *testing.T) {
 		t.Fatalf("RegisterSession failed: %v", err)
 	}
 
-	// 4,096 prefix tokens = 64 blocks
 	prefixCount := 4096
 	prefixTokens := make([]int32, prefixCount)
 	for i := range prefixTokens {
@@ -480,7 +431,6 @@ func TestMultiAgentFanOut8Subagents(t *testing.T) {
 	subagents := make([]*ctxmmu.ForkedSession, numSubagents)
 	var wg sync.WaitGroup
 
-	// Fork 8 subagents concurrently
 	for i := 0; i < numSubagents; i++ {
 		subagentID := fmt.Sprintf("subagent-%d", i)
 		child, err := mgr.ForkSession("coordinator", subagentID)
@@ -504,12 +454,10 @@ func TestMultiAgentFanOut8Subagents(t *testing.T) {
 		}
 	}
 
-	// After forking 8 subagents, active blocks in pool must STILL be 64 (zero-copy replication)
 	if mgr.ActiveBlockCount() != 64 {
 		t.Fatalf("expected 64 active blocks after 8 forks, got %d", mgr.ActiveBlockCount())
 	}
 
-	// Verify all shared blocks have refcount == 9 (1 coordinator + 8 subagents)
 	for _, entry := range coordinator.PageTableEntries() {
 		b, err := mgr.Pool().Allocate(ctxmmu.BlockGranularity64)
 		if err == nil {
@@ -518,7 +466,6 @@ func TestMultiAgentFanOut8Subagents(t *testing.T) {
 		_ = entry
 	}
 
-	// Concurrently append unique divergent tokens in each subagent
 	for i := 0; i < numSubagents; i++ {
 		wg.Add(1)
 		go func(idx int, child *ctxmmu.ForkedSession) {
@@ -535,7 +482,6 @@ func TestMultiAgentFanOut8Subagents(t *testing.T) {
 	}
 	wg.Wait()
 
-	// Verify isolation for all 8 subagents
 	for i := 0; i < numSubagents; i++ {
 		tokens := subagents[i].ReadTokens()
 		expectedLen := prefixCount + 3
@@ -548,13 +494,11 @@ func TestMultiAgentFanOut8Subagents(t *testing.T) {
 		}
 	}
 
-	// Coordinator must be completely unaffected
 	coordTokens := coordinator.ReadTokens()
 	if len(coordTokens) != prefixCount {
 		t.Fatalf("coordinator tokens modified: expected %d, got %d", prefixCount, len(coordTokens))
 	}
 
-	// Release all subagents and coordinator concurrently
 	for i := 0; i < numSubagents; i++ {
 		wg.Add(1)
 		go func(idx int) {
@@ -570,17 +514,14 @@ func TestMultiAgentFanOut8Subagents(t *testing.T) {
 		t.Fatalf("Release coordinator failed: %v", err)
 	}
 
-	// Full reclamation: 0 active blocks remaining
 	if mgr.ActiveBlockCount() != 0 {
 		t.Fatalf("expected 0 active blocks after full release, got %d", mgr.ActiveBlockCount())
 	}
 }
 
-// TestBlockGranularity16And64 verifies coherent handling of both 16-token and 64-token block granularities.
 func TestBlockGranularity16And64(t *testing.T) {
 	mgr := ctxmmu.NewForkManager()
 
-	// 16-token block granularity
 	s16, err := mgr.RegisterSession("sess-16", ctxmmu.BlockGranularity16)
 	if err != nil {
 		t.Fatalf("RegisterSession 16 failed: %v", err)
@@ -596,7 +537,6 @@ func TestBlockGranularity16And64(t *testing.T) {
 		t.Fatalf("expected 3 pages for 16-granularity, got %d", s16.PageCount())
 	}
 
-	// Fork 16-token session
 	child16, err := mgr.ForkSession("sess-16", "child-16")
 	if err != nil {
 		t.Fatalf("ForkSession 16 failed: %v", err)
@@ -608,7 +548,6 @@ func TestBlockGranularity16And64(t *testing.T) {
 		t.Fatalf("expected 3 pages in child16, got %d", child16.PageCount())
 	}
 
-	// 64-token block granularity
 	s64, err := mgr.RegisterSession("sess-64", ctxmmu.BlockGranularity64)
 	if err != nil {
 		t.Fatalf("RegisterSession 64 failed: %v", err)
@@ -624,13 +563,11 @@ func TestBlockGranularity16And64(t *testing.T) {
 		t.Fatalf("expected 2 pages for 64-granularity, got %d", s64.PageCount())
 	}
 
-	// Invalid granularity test
 	_, err = mgr.RegisterSession("sess-invalid", 32)
 	if err != ctxmmu.ErrInvalidGranularity {
 		t.Fatalf("expected ErrInvalidGranularity for 32, got %v", err)
 	}
 
-	// Clean up
 	_ = mgr.ReleaseSession("sess-16")
 	_ = mgr.ReleaseSession("child-16")
 	_ = mgr.ReleaseSession("sess-64")
@@ -639,7 +576,6 @@ func TestBlockGranularity16And64(t *testing.T) {
 	}
 }
 
-// TestCoherentUMAMappingRDNA35 tests host Context MMU and RDNA 3.5 GPU virtual address translation.
 func TestCoherentUMAMappingRDNA35(t *testing.T) {
 	mgr := ctxmmu.NewForkManager()
 
@@ -663,7 +599,6 @@ func TestCoherentUMAMappingRDNA35(t *testing.T) {
 			t.Fatalf("entry %d host address is zero", i)
 		}
 
-		// Test Host to GPU VA translation
 		gpuVA, err := mgr.HostToGPUVirtualAddress(entry.HostAddress)
 		if err != nil {
 			t.Fatalf("HostToGPUVirtualAddress failed for entry %d: %v", i, err)
@@ -673,7 +608,6 @@ func TestCoherentUMAMappingRDNA35(t *testing.T) {
 				i, gpuVA, entry.GPUVirtualAddress)
 		}
 
-		// Test GPU VA to Host translation
 		hostAddr, err := mgr.GPUVirtualAddressToHost(entry.GPUVirtualAddress)
 		if err != nil {
 			t.Fatalf("GPUVirtualAddressToHost failed for entry %d: %v", i, err)
@@ -684,7 +618,6 @@ func TestCoherentUMAMappingRDNA35(t *testing.T) {
 		}
 	}
 
-	// Address out of range test
 	_, err = mgr.HostToGPUVirtualAddress(0xdeadbeef)
 	if err != ctxmmu.ErrAddressOutOfRange {
 		t.Fatalf("expected ErrAddressOutOfRange, got %v", err)
@@ -697,11 +630,9 @@ func TestCoherentUMAMappingRDNA35(t *testing.T) {
 	_ = mgr.ReleaseSession("sess-uma")
 }
 
-// TestMMUSessionForkerIntegration tests the MMU method implementations and SessionForker interface.
 func TestMMUSessionForkerIntegration(t *testing.T) {
 	m := ctxmmu.New()
 
-	// Verify SessionForker interface
 	var _ ctxmmu.SessionForker = m
 
 	parent, err := m.RegisterForkSession("mmu-parent", ctxmmu.BlockGranularity64)
@@ -725,7 +656,6 @@ func TestMMUSessionForkerIntegration(t *testing.T) {
 		t.Fatalf("expected child ID 'mmu-child', got %q", child.SessionID())
 	}
 
-	// Direct Fork() method on session
 	grandchild, err := child.Fork("mmu-grandchild")
 	if err != nil {
 		t.Fatalf("grandchild Fork failed: %v", err)
@@ -734,7 +664,6 @@ func TestMMUSessionForkerIntegration(t *testing.T) {
 		t.Fatalf("expected parent ID 'mmu-child', got %q", grandchild.ParentID())
 	}
 
-	// Test error cases
 	_, err = m.ForkSession("non-existent", "child-err")
 	if err != ctxmmu.ErrParentNotFound {
 		t.Fatalf("expected ErrParentNotFound, got %v", err)
@@ -755,7 +684,6 @@ func TestMMUSessionForkerIntegration(t *testing.T) {
 		t.Fatalf("expected ErrInvalidSessionID, got %v", err)
 	}
 
-	// Release sessions
 	if err := m.ReleaseSession("mmu-grandchild"); err != nil {
 		t.Fatalf("ReleaseSession grandchild failed: %v", err)
 	}
@@ -766,14 +694,12 @@ func TestMMUSessionForkerIntegration(t *testing.T) {
 		t.Fatalf("ReleaseSession parent failed: %v", err)
 	}
 
-	// Re-releasing released session
 	err = m.ReleaseSession("mmu-parent")
 	if err != ctxmmu.ErrSessionNotFound {
 		t.Fatalf("expected ErrSessionNotFound for already released session, got %v", err)
 	}
 }
 
-// TestConcurrentForkAndAppendRace tests concurrent forking, appending, and releasing under -race.
 func TestConcurrentForkAndAppendRace(t *testing.T) {
 	mgr := ctxmmu.NewForkManager()
 
@@ -801,7 +727,6 @@ func TestConcurrentForkAndAppendRace(t *testing.T) {
 				return
 			}
 
-			// Append tokens
 			for j := 0; j < appendsPerWorker; j++ {
 				tok := int32(workerID*1000 + j)
 				if err := child.AppendTokens(tok); err != nil {
@@ -810,13 +735,11 @@ func TestConcurrentForkAndAppendRace(t *testing.T) {
 				}
 			}
 
-			// Read tokens
 			toks := child.ReadTokens()
 			if len(toks) != len(rootTokens)+appendsPerWorker {
 				t.Errorf("worker %d token count mismatch: %d", workerID, len(toks))
 			}
 
-			// Release session
 			if err := mgr.ReleaseSession(childID); err != nil {
 				t.Errorf("worker %d release failed: %v", workerID, err)
 			}

@@ -67,11 +67,8 @@ func TestSweepRequestRecords(t *testing.T) {
 		}
 	}
 
-	// Expired by age (> 7 days)
 	writeFileWithTime("expired.json", 50, now.Add(-10*24*time.Hour))
-	// Within age, oldest of remaining -> should be evicted by size cap
 	writeFileWithTime("old.json", 60, now.Add(-3*24*time.Hour))
-	// Within age, newest -> should remain
 	writeFileWithTime("new.json", 40, now.Add(-1*24*time.Hour))
 
 	res, err := SweepRequestRecords(RequestRecordPolicy{

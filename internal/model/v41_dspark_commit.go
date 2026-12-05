@@ -7,14 +7,6 @@ import (
 	"fmt"
 )
 
-// These internal host-reference operations bind token lineage, not checkpoint
-// authentication. The shard reader validates schema only. A verified payload,
-// tokenizer/template identity and qualified quantized shared embedding/head are
-// still required before any serving admission. No caller-supplied digest string
-// is treated as evidence of those properties.
-//
-// The caller exclusively owns the Session through preparation, target drain and
-// publication. f.mu serializes reference calls; it does not lock the Session.
 func (f *v41DSparkReference) captureBindingLocked(c *v41DSparkCapture, round *v41StepRound) bool {
 	if f.closed || f.invalid || f.target == nil || f.model == nil || f.state == nil ||
 		!f.nativeHostLocked() || f.target.M != f.model || !f.target.modelWeightsHeld ||
@@ -32,14 +24,6 @@ func (f *v41DSparkReference) captureBindingLocked(c *v41DSparkCapture, round *v4
 	return true
 }
 
-// BootstrapCapturedTail consumes a successful committed capture into a fresh
-// empty reference. Absolute positions and the entire token-prefix hash survive
-// tail eviction. Empty history already has an empty draft and needs no bootstrap.
-//
-// This does not execute or own cold prefill. In particular, it cannot restore a
-// target published before a late cold cleanup failure. The enclosing cold owner
-// must restore a complete snapshot or discard that Session. A failed projection
-// leaves this draft empty; a consumed capture is not reusable.
 func (f *v41DSparkReference) BootstrapCapturedTail(ctx context.Context, c *v41DSparkCapture) error {
 	if f == nil {
 		return errV41DSparkReference
@@ -77,17 +61,6 @@ func (f *v41DSparkReference) BootstrapCapturedTail(ctx context.Context, c *v41DS
 	return nil
 }
 
-// FinishCapturedRound consumes only an identically bound complete retained
-// round. keep is 1..6: the already-selected anchor plus accepted draft tokens.
-// The caller supplies keep from exact target verification; this helper does not
-// choose an acceptance count. Zero remains an explicit round.abort operation.
-// Foreign or mismatched inputs
-// remain caller-owned and untouched, including their abort/close obligation.
-//
-// All fallible draft work is completed while the target undo journal is live.
-// After finish returns cleanly, only field assignments publish the draft.
-// A clean preparation-error abort preserves the old draft. An incomplete drain
-// permanently invalidates it, but does not mark it closed or release its hold.
 func (f *v41DSparkReference) FinishCapturedRound(ctx context.Context, c *v41DSparkCapture, round *v41StepRound, keep int) (err error) {
 	if f == nil {
 		return errV41DSparkReference
@@ -101,8 +74,6 @@ func (f *v41DSparkReference) FinishCapturedRound(ctx context.Context, c *v41DSpa
 		return fmt.Errorf("%w: retained round ownership or prefix", errV41DSparkReference)
 	}
 	normal, published, finishStarted := false, false, false
-	// Registered before the inner direct abort: observe its final drain state,
-	// including panic(nil)/Goexit, while retaining the reference mutex.
 	defer func() {
 		if !normal || !round.closed || round.poisoned || (finishStarted && !published) {
 			f.invalid = true
@@ -113,8 +84,6 @@ func (f *v41DSparkReference) FinishCapturedRound(ctx context.Context, c *v41DSpa
 	}()
 	err = func() error {
 		defer c.close()
-		// Reuse the target's bounded reverse undo and its documented preservation
-		// of a non-nil primary panic. No stronger compound-unwind promise is made.
 		defer round.abort()
 		rows, err := c.staged(round, keep)
 		if err != nil {

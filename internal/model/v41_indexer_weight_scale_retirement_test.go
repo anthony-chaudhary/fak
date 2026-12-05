@@ -145,8 +145,6 @@ func (b *fusedRetirementRecorder) Free(x compute.Tensor) {
 	}
 }
 
-// Actual selected fused callback and deferred read, with fixture-owned teardown.
-// Free Goexit may interrupt the production drain; remaining cleanup is not credited.
 // fak-test:runtime medium est=2s lane=default
 func TestV41IndexWeightScaleRetirementCompletion(t *testing.T) {
 	v41IndexWeightScaleRequireCPU(t)
@@ -172,7 +170,6 @@ func TestV41IndexWeightScaleRetirementCompletion(t *testing.T) {
 						}
 						b.row = "healthy"
 						b.checkOwner = false
-						// The fixture owns any input abandoned by a Free Goexit.
 						for _, x := range []compute.Tensor{b.status, b.output, b.input} {
 							if x.Buf() != nil && b.frees[x.Buf()] == 0 {
 								b.Free(x)

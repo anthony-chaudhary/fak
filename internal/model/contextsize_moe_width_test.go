@@ -6,8 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// moeOnlyWidthConfig declares the FFN width only as the routed-expert width, as real
-// DeepSeek-V4 checkpoints do (IntermediateSize == 0).
 func moeOnlyWidthConfig() Config {
 	return Config{
 		HiddenSize: 64, MoEIntermediateSize: 96, VocabSize: 128, NumLayers: 2,
@@ -27,7 +25,6 @@ func TestContextSizeScratchPricesMoEOnlyWidth(t *testing.T) {
 		t.Fatalf("MoE-only width scratch = %d, want %d (priced at the expert width)", got, want)
 	}
 
-	// A declared dense width keeps precedence over the expert width.
 	both := moe
 	both.IntermediateSize = 256
 	if w := both.ContextSizeConfig().Scratch.IntermediateSize; w != 256 {

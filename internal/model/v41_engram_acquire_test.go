@@ -35,10 +35,6 @@ func (r *v41EngramCountingReader) ReadAt(p []byte, off int64) (int, error) {
 	return r.inner.ReadAt(p, off)
 }
 
-// TestV41EngramDigestExtentPipelinedMatchesSerial pins the parallel read-ahead
-// digest to the serial reference and to a direct sha256 over the extent, across
-// chunk-boundary sizes, offsets and pool sizes; a read failure reports the same
-// first-failing chunk as the serial loop.
 // fak-test:runtime fast est=1s lane=default
 func TestV41EngramDigestExtentPipelinedMatchesSerial(t *testing.T) {
 	const chunk = v41EngramDigestChunk
@@ -83,10 +79,6 @@ func TestV41EngramDigestExtentPipelinedMatchesSerial(t *testing.T) {
 	}
 }
 
-// TestV41AcquiredEngramRowSourceBindsObservedDigest proves the single-pass
-// acquisition binds the same content address the digest-then-verify route
-// admitted, refuses a caller-supplied digest, and refuses geometry before
-// reading any payload byte.
 // fak-test:runtime fast est=1s lane=default
 func TestV41AcquiredEngramRowSourceBindsObservedDigest(t *testing.T) {
 	const rows = 3000

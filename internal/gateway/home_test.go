@@ -142,8 +142,6 @@ func TestGatewayHomepageCapturedHTML(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// This captured response is the visual witness: it asserts the actual browser
-	// surface has live state, a title, identity, and every API + rich-dashboard route.
 	if got := rec.Header().Get("Content-Security-Policy"); !strings.Contains(got, "script-src 'unsafe-inline'") || !strings.Contains(got, "connect-src 'self'") {
 		t.Fatalf("captured homepage CSP = %q, want script-src 'unsafe-inline' and connect-src 'self'", got)
 	}
@@ -188,7 +186,6 @@ func TestGatewayHomepageCapturedRichDashboardRoutesDoNotAliasGateway(t *testing.
 }
 
 func TestDashboardRoutesAppendPrivacySafeUsageRows(t *testing.T) {
-	// This fixture must not depend on engines registered by earlier tests.
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
@@ -247,9 +244,6 @@ func TestDashboardRoutesAppendPrivacySafeUsageRows(t *testing.T) {
 	}
 }
 
-// TestRecordDashboardAdoptionNeverWritesUnderCwd pins the no-cwd-writes rule for
-// the gateway usage ledger: with no test override and no runtime-state root, the
-// writer must refuse rather than create .fak under the working directory.
 // fak-test:runtime fast est=20ms
 func TestRecordDashboardAdoptionNeverWritesUnderCwd(t *testing.T) {
 	prior := dashboardUsageLedgerPath

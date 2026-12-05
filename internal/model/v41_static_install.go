@@ -8,25 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41_static_install.go: the load-time installer for the static hybrid placement mode
-// (ticket ds41-hybrid-serve-20261202, lane P2 fix W2). It is the one production entry point
-// that turns FAK_V41_STATIC_PLACEMENT=1 into live state on a loaded model. With the flag unset
-// it returns at its first check and the model is not touched.
-//
-// Order, all fail-closed:
-//
-//  1. Plan. v41HybridLoadPlacement runs PlanV41StaticPlacement on the tier's measured per-layer
-//     routed bytes, the caller's non-routed bytes and the free VRAM.
-//  2. Preload. V41StaticPreload warms every device layer through the host prefetch cache.
-//  3. Pin. The model-scoped routed-expert ring for the backend is enabled and every device
-//     layer's projections are staged once with pinned=true (v41StaticPinDeviceLayers).
-//  4. Install. Model.v41Hybrid is set last, so a refused load never leaves a half-installed
-//     hybrid state behind.
-//
-// The sub-steps log to discard; this function writes the single summary line.
-
-// DefaultMoEStaticKVReserveBytes is the default KV-cache and workspace reserve kept free of
-// routed weights when static placement does not specify an override (~6 GB baseline).
 const DefaultMoEStaticKVReserveBytes = int64(6) << 30
 
 const v41StaticKVReserveBytes = DefaultMoEStaticKVReserveBytes
@@ -120,9 +101,6 @@ func (m *Model) installMoEStaticPlacement(be compute.Backend, checkpointBytes, f
 	if err != nil {
 		return MoEStaticPlacementSummary{}, false, err
 	}
-	// Persist the counters of the previous install before the heat file is read back. Dumping
-	// first means a same-process re-install sizes residency from the counts it just persisted
-	// instead of stale file contents. A failed dump is logged, not fatal: the counts are advisory.
 	if err := m.DumpMoEExpertHeat(); err != nil {
 		fmt.Fprintf(log, "moe expert heat dump refused: %v\n", err)
 	}
@@ -168,11 +146,6 @@ func (m *Model) installMoEStaticPlacement(be compute.Backend, checkpointBytes, f
 	return summary, true, nil
 }
 
-// v41StaticPinDeviceLayers stages every device layer's routed projections on the ring with
-// pinned=true, one layer at a time so only one layer's host sources are live at once. The pass
-// fails closed on the first refused stage: the ring rolls back the layer it was pinning, and
-// every earlier layer's newly admitted pins are evicted too, so a failed install leaves no
-// partial device pin set behind.
 func v41StaticPinDeviceLayers(r *pagedRing, t *ExpertCheckpointTier, placement V41StaticPlacementOutcome) (V41DevicePinResult, error) {
 	var total V41DevicePinResult
 	budget := t.DeviceRingBudget()
@@ -206,8 +179,6 @@ func v41StaticPinDeviceLayers(r *pagedRing, t *ExpertCheckpointTier, placement V
 	return total, nil
 }
 
-// v41StaticPinLayer runs one V41PinDeviceSet pass. A panic from the ring (a failed transfer is
-// raised as a panic by pagedRing.stage) is converted to a fail-closed error.
 func v41StaticPinLayer(r *pagedRing, specs []v41PinSpec, budget int64) (res V41DevicePinResult, err error) {
 	defer func() {
 		if p := recover(); p != nil {
@@ -221,9 +192,6 @@ func v41StaticPinLayer(r *pagedRing, specs []v41PinSpec, budget int64) (res V41D
 	return res, nil
 }
 
-// v41StaticLayerPinSpecs builds the pin specs for one device layer. Each projection is faulted
-// through the tier and described by its ring staging, so the pinned ring entry carries the same
-// key, dtype and bytes the demand path stages under and the pin is hit by it.
 func v41StaticLayerPinSpecs(t *ExpertCheckpointTier, layer int) ([]v41PinSpec, error) {
 	names, _ := t.v41StaticNamesForLayers(map[int]bool{layer: true})
 	specs := make([]v41PinSpec, 0, len(names))

@@ -44,8 +44,6 @@ func TestDFlash2InputEmbeddingRowsMatchScalar(t *testing.T) {
 					if len(got) != (proposals+1)*h {
 						t.Fatalf("rows=%d, requested elements=%d", len(got), (proposals+1)*h)
 					}
-					// Independent raw-row oracle retains the original per-position
-					// multiplication, including the identity-scale branch.
 					for row := 0; row <= proposals; row++ {
 						token := f.g.mask
 						if row == 0 {
@@ -111,7 +109,6 @@ func TestDFlash2InputEmbeddingFailureOrder(t *testing.T) {
 	if got != nil || err == nil || err.Error() != want {
 		t.Fatalf("mask failure published partial rows: got=%v err=%v", got, err)
 	}
-	// No draft positions means no mask access, as in the original loop.
 	got, err = f.inputEmbeddings(3, 0)
 	if err != nil || len(got) != f.g.hidden {
 		t.Fatalf("anchor-only lookup touched invalid mask: rows=%d err=%v", len(got), err)

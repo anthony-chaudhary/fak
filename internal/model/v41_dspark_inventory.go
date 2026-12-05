@@ -8,14 +8,8 @@ import (
 	"strings"
 )
 
-// ErrV41DSparkArtifact rejects an unknown or malformed bundled draft artifact.
-// Artifact admission is distinct from runtime admission: this code never relaxes
-// ErrV41DSparkUnsupported or enables a forward/verify path.
 var ErrV41DSparkArtifact = errors.New("model: invalid DeepSeek V4.1 DSpark artifact")
 
-// V41DSparkTensorSpec is a storage contract, not a claim that a remote tensor
-// header was inspected. An opened shard supplies the actual dtype and original
-// source name. BF16/F32 norms are retained as declared, never silently cast.
 type V41DSparkTensorSpec struct {
 	Name          string
 	Class         V41TensorClass
@@ -27,25 +21,12 @@ type V41DSparkTensorSpec struct {
 	ScaleShape    []int
 }
 
-// V41DSparkInventory is separate from V41Inventory. In particular the target's
-// expert count and quantization do not determine the draft's storage format.
-// The original bundled DSpark experts are MXFP4 (E2M1/I8, E8M0 per 32 K), even
-// in NVIDIA's NVFP4 target export. No NVFP4 draft representation is admitted.
 type V41DSparkInventory struct {
 	byName   map[string]V41DSparkTensorSpec
 	names    []string
 	optional []string
 }
 
-// DeepSeekV41DSparkInventory describes the three pretrained mtp.* stages using
-// the original checkpoint namespace. The adapter shares target embed/head at
-// runtime; it must not invent a separate Qwen-style verifier head here.
-//
-// Architecture sources (MIT model/reference, Apache-2.0 vLLM):
-// https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/main/inference/model.py
-// https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/main/inference/convert.py
-// The pinned FAK artifact identity remains DeepSeekV41FlashRevision. Individual
-// artifact headers/hashes must still be captured by the hardware intake receipt.
 func DeepSeekV41DSparkInventory(c Config) (*V41DSparkInventory, error) {
 	if !c.IsDeepSeekV41() || c.DeepSeekV41 == nil || c.DeepSeekV41.DSpark == nil {
 		return nil, fmt.Errorf("%w: V4.1 DSpark metadata is required", ErrV41DSparkArtifact)
@@ -152,9 +133,6 @@ func DeepSeekV41DSparkInventory(c Config) (*V41DSparkInventory, error) {
 		if err := add(p+"ffn.gate.e_score_correction_bias", V41ClassRouterBias, stage, []string{"F32"}, d.NumRoutedExperts); err != nil {
 			return nil, err
 		}
-		// The official export ships a second router bias (bias_vl). The target
-		// maps its e_score_correction_bias_vl twin but never requires or reads
-		// it, so the draft admits it the same way: optional, exact storage.
 		vl := p + "ffn.gate.e_score_correction_bias_vl"
 		inv.byName[vl] = V41DSparkTensorSpec{Name: vl, Class: V41ClassRouterBias, Stage: stage,
 			Shape: []int{d.NumRoutedExperts}, LogicalShape: []int{d.NumRoutedExperts}, AllowedDtypes: []string{"F32"}}
@@ -206,8 +184,6 @@ func DeepSeekV41DSparkInventory(c Config) (*V41DSparkInventory, error) {
 	return inv, nil
 }
 
-// Names returns required canonical weight names, without scale siblings or
-// target-owned embedding/head aliases. It does not imply those weights exist.
 func (inv *V41DSparkInventory) Names() []string {
 	if inv == nil {
 		return nil
@@ -215,9 +191,6 @@ func (inv *V41DSparkInventory) Names() []string {
 	return append([]string(nil), inv.names...)
 }
 
-// Lookup resolves only a declared canonical weight role: a required one from
-// Names or an optional one that Missing never reports. Returned slices are
-// copied so an intake consumer cannot mutate another consumer's contract.
 func (inv *V41DSparkInventory) Lookup(name string) (V41DSparkTensorSpec, bool) {
 	if inv == nil {
 		return V41DSparkTensorSpec{}, false
@@ -230,8 +203,6 @@ func (inv *V41DSparkInventory) Lookup(name string) (V41DSparkTensorSpec, bool) {
 	return spec, ok
 }
 
-// v41DSparkCanonicalName applies only the explicit original-export aliases
-// documented in DeepSeek's convert.py. It never uses suffix/fuzzy matching.
 func v41DSparkCanonicalName(name string) (canonical string, draft bool) {
 	name = strings.TrimPrefix(name, "model.")
 	if !strings.HasPrefix(name, "mtp.") {

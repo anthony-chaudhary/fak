@@ -5,10 +5,6 @@ import (
 	"testing"
 )
 
-// The 1017 reference rebinds shared_attn.index_k even without a new latent.
-// FAK's registry instead resolves persistent publications by source layer. Two
-// owners distinguish retained source history from a stale last-writer pointer.
-// This witnesses registry semantics only, not checkpoint or FP8 parity (#13891).
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime fast est=5ms lane=default
 func TestV41IndexOwnersRetainHistoryDuringIncompleteGroups(t *testing.T) {
@@ -77,8 +73,6 @@ func TestV41IndexOwnersRetainHistoryDuringIncompleteGroups(t *testing.T) {
 		}
 	}
 	for pos := 0; pos < 3; pos++ {
-		// Publish both owners before reading either: a last-writer registry would
-		// incorrectly feed owner 2's keys to reader 1, including at position 2.
 		for owner := range owners {
 			appendRow(owner, pos)
 		}
@@ -89,7 +83,6 @@ func TestV41IndexOwnersRetainHistoryDuringIncompleteGroups(t *testing.T) {
 	if projections != [2]int{1, 1} {
 		t.Fatalf("incomplete group reprojected committed keys: %v", projections)
 	}
-	// Public snapshots stay owned even when readers use the borrowed step view.
 	copyKeys, _ := registry.IndexKeys(0)
 	copyKeys[0][0] = -999
 	checkReader(0, 3)

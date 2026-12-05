@@ -119,12 +119,6 @@ func resetDefaultQuantDescriptors() {
 			return compute.NewQ2K(compute.Default(), []int{out, in}, raw)
 		},
 	})
-	// Q3_K became HAL-capable when internal/compute gained a real device kernel
-	// (vulkan q3k_matmul + the compute.Q3_K resident-scatter upload) — fak#13677. The
-	// model descriptor only says "a HAL kernel exists somewhere"; the backend-level
-	// probe (compute.BackendSupportsDeviceWeightDtype) still gates a specific backend,
-	// so a build without the q3k_matmul shader declines cleanly at the seam rather
-	// than staging a weight this backend cannot multiply.
 	registerDefaultLocked(BaseQuantDescriptor{
 		QuantKind:     kindQ3K,
 		QuantName:     "Q3_K",
@@ -138,10 +132,6 @@ func resetDefaultQuantDescriptors() {
 		},
 	})
 
-	// Native i-quants with a compute raw dtype (ticket 05f). They are NOT generically
-	// HAL-capable (routed-expert and offload seams keep their host path); only the dense
-	// projection seam (useHALKQuantWeight) stages them, and only on a device backend whose
-	// weight-dtype probe admits the raw dtype.
 	for _, item := range []struct {
 		kind  kQuantKind
 		name  string
@@ -197,8 +187,6 @@ func registerDefaultLocked(desc QuantDescriptor) {
 	globalQuantRegistry.byName[desc.Name()] = desc
 }
 
-// RegisterQuantDescriptor registers a descriptor in the global quant registry.
-// If a descriptor for the same kind or name already exists, it is overwritten.
 func RegisterQuantDescriptor(desc QuantDescriptor) {
 	if desc == nil {
 		panic("model: cannot register nil QuantDescriptor")
@@ -225,9 +213,6 @@ func LookupQuantDescriptorByName(name string) (QuantDescriptor, bool) {
 	return desc, ok
 }
 
-// SupportsHALKQuant reports whether kind is registered and supports device HAL weight staging.
-// rawIQDenseHALDtype reports the compute raw dtype of a native i-quant kind (05f) whose
-// dense projections may stage on a backend admitting that dtype.
 func rawIQDenseHALDtype(kind kQuantKind) (compute.Dtype, bool) {
 	desc, ok := LookupQuantDescriptor(kind)
 	if !ok || !compute.IsRawIQ(desc.Dtype()) {
@@ -236,9 +221,6 @@ func rawIQDenseHALDtype(kind kQuantKind) (compute.Dtype, bool) {
 	return desc.Dtype(), true
 }
 
-// rawIQDenseHALDtypeFor is rawIQDenseHALDtype for one tensor: compute carries raw i-quants
-// as 256-weight super-blocks, so a 32-weight-block kind (IQ4_NL) whose row length is not a
-// multiple of 256 keeps its host path.
 func rawIQDenseHALDtypeFor(qt *kQuantTensor) (compute.Dtype, bool) {
 	if qt == nil || qt.in%256 != 0 {
 		return 0, false
@@ -262,14 +244,10 @@ func RegisteredQuantDescriptors() []QuantDescriptor {
 	return descs
 }
 
-// ResetDefaultQuantDescriptors resets the global registry to its default built-in descriptors.
-// This is primarily intended for test isolation.
 func ResetDefaultQuantDescriptors() {
 	resetDefaultQuantDescriptors()
 }
 
-// IQ3XXSCapabilityBackend is the optional capability interface that a device backend
-// implements to declare native execution and staging support for IQ3_XXS weights.
 type IQ3XXSCapabilityBackend interface {
 	SupportsIQ3XXS() bool
 }
@@ -284,8 +262,6 @@ const (
 	IQ3XXSRefusalHALNotRegistered IQ3XXSHALRefusalReason = "HAL_NOT_REGISTERED"
 )
 
-// IQ3XXSHALAdmissionRefusal is the typed, fail-closed refusal returned when
-// IQ3_XXS HAL admission cannot be granted.
 type IQ3XXSHALAdmissionRefusal struct {
 	Kind   kQuantKind
 	Dtype  compute.Dtype
@@ -305,9 +281,6 @@ type IQ3XXSHALAdmissionVerdict struct {
 	Refusal  *IQ3XXSHALAdmissionRefusal
 }
 
-// AdmitIQ3XXSHAL evaluates the model-to-HAL admission contract for IQ3_XXS weights.
-// By default, execution remains denied until a capable backend (implementing
-// IQ3XXSCapabilityBackend with SupportsIQ3XXS() == true) is provided.
 func AdmitIQ3XXSHAL(be compute.Backend) IQ3XXSHALAdmissionVerdict {
 	desc, ok := LookupQuantDescriptor(kindIQ3XXS)
 	dtype := compute.IQ3_XXS
@@ -362,8 +335,6 @@ func AdmitIQ3XXSHAL(be compute.Backend) IQ3XXSHALAdmissionVerdict {
 	}
 }
 
-// AdmitHALQuant evaluates the model-to-HAL admission contract for a quantized format.
-// Returns the compute.Dtype if admitted, or a typed refusal error if denied.
 func AdmitHALQuant(kind kQuantKind, be compute.Backend) (compute.Dtype, error) {
 	if kind == kindIQ3XXS {
 		v := AdmitIQ3XXSHAL(be)
@@ -396,8 +367,6 @@ func AdmitHALQuant(kind kQuantKind, be compute.Backend) (compute.Dtype, error) {
 	return desc.Dtype(), nil
 }
 
-// IQ3SCapabilityBackend is the optional capability interface that a device backend
-// implements to declare native execution and staging support for IQ3_S weights.
 type IQ3SCapabilityBackend interface {
 	SupportsIQ3S() bool
 }
@@ -412,8 +381,6 @@ const (
 	IQ3SRefusalHALNotRegistered IQ3SHALRefusalReason = "HAL_NOT_REGISTERED"
 )
 
-// IQ3SHALAdmissionRefusal is the typed, fail-closed refusal returned when
-// IQ3_S HAL admission cannot be granted.
 type IQ3SHALAdmissionRefusal struct {
 	Kind   kQuantKind
 	Dtype  compute.Dtype
@@ -433,9 +400,6 @@ type IQ3SHALAdmissionVerdict struct {
 	Refusal  *IQ3SHALAdmissionRefusal
 }
 
-// AdmitIQ3SHAL evaluates the model-to-HAL admission contract for IQ3_S weights.
-// By default, execution remains denied until a capable backend (implementing
-// IQ3SCapabilityBackend with SupportsIQ3S() == true) is provided.
 func AdmitIQ3SHAL(be compute.Backend) IQ3SHALAdmissionVerdict {
 	desc, ok := LookupQuantDescriptor(kindIQ3S)
 	dtype := compute.IQ3_S
@@ -490,8 +454,6 @@ func AdmitIQ3SHAL(be compute.Backend) IQ3SHALAdmissionVerdict {
 	}
 }
 
-// IQ2XXSCapabilityBackend is the optional capability interface that a device backend
-// implements to declare native execution and staging support for IQ2_XXS weights.
 type IQ2XXSCapabilityBackend interface {
 	SupportsIQ2XXS() bool
 }
@@ -506,8 +468,6 @@ const (
 	IQ2XXSRefusalHALNotRegistered IQ2XXSHALRefusalReason = "HAL_NOT_REGISTERED"
 )
 
-// IQ2XXSHALAdmissionRefusal is the typed, fail-closed refusal returned when
-// IQ2_XXS HAL admission cannot be granted.
 type IQ2XXSHALAdmissionRefusal struct {
 	Kind   kQuantKind
 	Dtype  compute.Dtype
@@ -527,9 +487,6 @@ type IQ2XXSHALAdmissionVerdict struct {
 	Refusal  *IQ2XXSHALAdmissionRefusal
 }
 
-// AdmitIQ2XXSHAL evaluates the model-to-HAL admission contract for IQ2_XXS weights.
-// By default, execution remains denied until a capable backend (implementing
-// IQ2XXSCapabilityBackend with SupportsIQ2XXS() == true) is provided.
 func AdmitIQ2XXSHAL(be compute.Backend) IQ2XXSHALAdmissionVerdict {
 	desc, ok := LookupQuantDescriptor(kindIQ2XXS)
 	dtype := compute.IQ2_XXS

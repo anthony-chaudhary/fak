@@ -27,9 +27,6 @@ const (
 	SessionMoveCutoverCommitted    SessionMovePhase = "CUTOVER_COMMITTED"
 )
 
-// SessionPlacement names replaceable runtime coordinates. AccountRef is a
-// destination-resolved reference: credentials and provider tokens never enter
-// this structure, a checkpoint, or a movement event.
 type SessionPlacement struct {
 	Provider             string   `json:"provider"`
 	AccountRef           string   `json:"account_ref"`
@@ -98,17 +95,12 @@ type SessionMoveDestinationReceipt struct {
 	ReceiptDigest           string                      `json:"receipt_digest"`
 }
 
-// FinalizeSessionMoveCheckpoint applies the canonical movement schema and digest.
-// It is shared by source-side exporters and destination-side verification.
 func FinalizeSessionMoveCheckpoint(checkpoint SessionMoveCheckpoint) SessionMoveCheckpoint {
 	checkpoint.Schema = sessionMoveSchema
 	checkpoint.Digest = checkpointDigest(checkpoint)
 	return checkpoint
 }
 
-// AdmitSessionMoveCheckpoint is the destination-side adapter. It validates the
-// checkpoint against the destination's concrete placement and emits a receipt
-// bound to the logical ID, source epoch, checkpoint, transcript, and effects.
 func AdmitSessionMoveCheckpoint(checkpoint SessionMoveCheckpoint, destination SessionPlacement) (SessionMoveDestinationReceipt, error) {
 	if checkpoint.Schema != sessionMoveSchema || checkpoint.SessionID == "" || checkpoint.SourceEpoch == "" {
 		return SessionMoveDestinationReceipt{}, errors.New("invalid movement checkpoint identity")
@@ -128,8 +120,6 @@ func AdmitSessionMoveCheckpoint(checkpoint SessionMoveCheckpoint, destination Se
 	return receipt, nil
 }
 
-// RestoreSessionMoveCheckpoint verifies destination materialization and a real
-// provider continuation before upgrading an admission receipt to RESTORED.
 func RestoreSessionMoveCheckpoint(checkpoint, materialized SessionMoveCheckpoint, destination SessionPlacement, provider SessionMoveProviderWitness) (SessionMoveDestinationReceipt, error) {
 	receipt, err := AdmitSessionMoveCheckpoint(checkpoint, destination)
 	if err != nil {
@@ -195,8 +185,6 @@ type SessionMoveResponse struct {
 	Delta       SessionMoveDelta        `json:"delta"`
 }
 
-// SessionMoveHooks connect the protocol state machine to provider/account/model
-// routing and compute placement. Nil admission/restore hooks fail closed.
 type SessionMoveHooks struct {
 	RequestSafePoint    func(context.Context, string) error
 	AdmitDestination    func(context.Context, string, SessionMoveCheckpoint, SessionMoveRequest) error
@@ -221,9 +209,6 @@ func (e *SessionMoveError) Error() string { return e.Message }
 // Unwrap retains callback failures for trusted callers without exposing them over HTTP.
 func (e *SessionMoveError) Unwrap() error { return e.cause }
 
-// SessionMoveJournalHooks persists every movement transition through the
-// crash-safe work-session journal. The destination carries references and
-// capability disclosures only; no credential material is accepted.
 func SessionMoveJournalHooks(path, writerEpoch string) func(context.Context, SessionMoveTransition) error {
 	return func(_ context.Context, transition SessionMoveTransition) error {
 		destination := sessionjournal.PlacementIdentity{Provider: transition.Destination.Provider, AccountRef: transition.Destination.AccountRef, Model: transition.Destination.Model, Compute: transition.Destination.Compute, Capabilities: append([]string(nil), transition.Destination.Capabilities...), CacheLineage: transition.Destination.CacheLineage, SemanticDegradations: append([]string(nil), transition.Destination.SemanticDegradations...)}
@@ -362,8 +347,6 @@ func (s *Server) MoveSession(ctx context.Context, sessionID string, req SessionM
 	delete(rt.leases, sessionID)
 	rt.mu.Unlock()
 	if err := record(SessionMoveCutoverCommitted, checkpoint.Digest); err != nil {
-		// The destination is now authoritative. Preserve the committed epoch and
-		// return a typed post-cutover recovery condition rather than reviving source.
 		committed = true
 		return SessionMoveResponse{}, moveError(http.StatusServiceUnavailable, "CUTOVER_JOURNAL_RECOVERY_REQUIRED", err.Error(), transitions)
 	}
@@ -377,9 +360,6 @@ func (s *Server) MoveSession(ctx context.Context, sessionID string, req SessionM
 
 const sessionMoveRollbackTimeout = 30 * time.Second
 
-// rollbackMove compensates a successfully admitted destination before local cutover.
-// The deadline is cooperative: hooks must honor it. A failed or missing hook does
-// not prove cleanup, quarantine the session, or authorize an automatic retry.
 func rollbackMove(ctx context.Context, hooks SessionMoveHooks, checkpoint SessionMoveCheckpoint, failure *SessionMoveError, cause error) *SessionMoveError {
 	failure.cause = cause
 	var rollbackErr error

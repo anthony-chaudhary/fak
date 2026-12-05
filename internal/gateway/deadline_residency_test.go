@@ -15,8 +15,6 @@ import (
 	"github.com/anthony-chaudhary/fak/pkg/deadlineadmit"
 )
 
-// fakeLlamaSlot is a llama-server upstream with one slot: each chat completion
-// becomes the slot's next task, and GET /slots reports that task's id and prompt.
 type fakeLlamaSlot struct {
 	mu           sync.Mutex
 	task         int
@@ -34,8 +32,6 @@ type fakeLlamaSlot struct {
 func (f *fakeLlamaSlot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/props":
-		// Advertise one slot; the several_slots case models a later mismatch
-		// that the live /slots read must still reject.
 		_, _ = w.Write([]byte(`{"total_slots":1}`))
 	case "/v1/chat/completions":
 		var req struct {
@@ -77,7 +73,6 @@ func (f *fakeLlamaSlot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// otherClient runs a task on the slot without going through the gateway.
 func (f *fakeLlamaSlot) otherClient() {
 	f.mu.Lock()
 	f.task++
@@ -92,9 +87,6 @@ func llamaSlotHaloServer(t *testing.T, f *fakeLlamaSlot) *Server {
 	t.Cleanup(up.Close)
 	planner := agent.NewHTTPPlanner(up.URL+"/v1", "halo", "")
 	planner.LlamaSlotAffinity = true
-	// Prime asynchronous discovery through the real planner. Seeing its
-	// cache_prompt hint proves the capability is published, not merely that
-	// the /props handler has returned. These setup calls bypass the gateway.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for !f.affinitySeen.Load() {
@@ -123,8 +115,6 @@ func postHaloChat(t *testing.T, srv *Server, model string, messages []agent.Mess
 	return rec
 }
 
-// awaitResidencyRead waits until the off-path /slots read after a served turn
-// has completed, so an assertion never races the record.
 func awaitResidencyRead(t *testing.T, f *fakeLlamaSlot, reads int32) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -136,7 +126,6 @@ func awaitResidencyRead(t *testing.T, f *fakeLlamaSlot, reads int32) {
 	}
 }
 
-// awaitResidencyEntry waits until a served turn's residency evidence is recorded.
 func awaitResidencyEntry(t *testing.T, srv *Server) {
 	t.Helper()
 	mem := srv.metrics.deadlineResidencyMem()
@@ -266,7 +255,6 @@ func TestDeadlineAdmissionClearsResidencyTheEngineContradicts(t *testing.T) {
 		t.Fatal("turn 1 left no residency evidence")
 	}
 
-	// The credited turn finds nothing cached: the engine contradicts the credit.
 	if rec := postHaloChat(t, srv, "halo", turn2, "600"); rec.Code != http.StatusOK {
 		t.Fatalf("credited turn 2: status=%d", rec.Code)
 	}
@@ -284,8 +272,6 @@ func TestDeadlineResidencyMultiSlotConcurrentOverlap(t *testing.T) {
 	srv.firstTokenWatchdog = func() time.Duration { return 30 * time.Minute }
 	slot := softDeadlineCold(t, srv, f)
 	est := srv.metrics.deadlineEstimator()
-	// Simulate another slot's prefill/decode already in flight. Multi-slot
-	// soft-slot residency must still credit and admit this request concurrently.
 	endOther := est.Begin()
 	defer endOther()
 	if est.InFlight() != 1 {

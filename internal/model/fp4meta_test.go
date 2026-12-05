@@ -1,20 +1,11 @@
 package model
 
-// fp4meta_test.go pins the four dispositions the FP4 metadata contract keeps apart. The split
-// that matters is abstain vs refuse: an artifact this build cannot READ (a newer schema, a
-// vocabulary word it has no meaning for) must not be reported as a broken artifact, and a
-// document that contradicts the published definition of the format it names must not be
-// accepted just because every field parsed.
-
 import (
 	"encoding/json"
 	"strings"
 	"testing"
 )
 
-// fp4NVFP4 is a well-formed NVFP4 document on a target that runs it natively: E2M1 elements in
-// 16-element blocks, an E4M3 per-block scale under a per-tensor scale (2 levels), fp32
-// accumulate. Each case below mutates exactly one thing, so the mutation is the cause.
 func fp4NVFP4() FP4Metadata {
 	return FP4Metadata{
 		Schema:      FP4MetadataSchema,
@@ -28,9 +19,6 @@ func fp4NVFP4() FP4Metadata {
 	}
 }
 
-// fp4MXFP4 is the OCP microscaling shape: E2M1 elements in 32-element blocks under a single
-// E8M0 power-of-two scale. It is here so a per-format rule that merely hard-coded NVFP4's
-// geometry would fail.
 func fp4MXFP4() FP4Metadata {
 	m := fp4NVFP4()
 	m.Format = FP4FormatMXFP4
@@ -157,8 +145,6 @@ func TestAdjudicateFP4Metadata(t *testing.T) {
 			if tc.detail != "" && !strings.Contains(got.Detail, tc.detail) {
 				t.Fatalf("detail = %q, want it to name %q so an operator can act on the refusal without reading this package", got.Detail, tc.detail)
 			}
-			// Only a readable, coherent document hands its metadata on; an abstain or a refusal
-			// must not pass a document the caller could mistake for a vetted one.
 			if wantEcho := tc.want == FP4Accept || tc.want == FP4Delegate; wantEcho != (got.Metadata != nil) {
 				t.Fatalf("metadata echoed = %v, want %v for disposition %s", got.Metadata != nil, wantEcho, got.Disposition)
 			}
@@ -166,9 +152,6 @@ func TestAdjudicateFP4Metadata(t *testing.T) {
 	}
 }
 
-// TestParseFP4MetadataIsStrict pins the wire half: a document this build would have to read
-// PARTIALLY is refused, because the field it dropped is exactly the one that changes how the
-// payload must be decoded.
 func TestParseFP4MetadataIsStrict(t *testing.T) {
 	good, err := json.Marshal(fp4NVFP4())
 	if err != nil {

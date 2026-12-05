@@ -1,21 +1,5 @@
 package gateway
 
-// arm_admission.go — the gateway's rendering of a research-arm capacity refusal, and the
-// queue telemetry that makes the wait observable (internal/researcharm/saturation.go).
-//
-// The arm path used to answer a saturated arm with `writeErr(w, 429, err.Error())` — the
-// exception sentence as the body, no machine-readable code, and a hardcoded
-// `Retry-After: 1` regardless of how long a slot actually took to free. A client could not
-// branch on the failure, and the hint it was told to honor was a guess: the same free-text
-// drift the closed refusal vocabulary exists to kill, and why the sweep in
-// docs/benchmarks/anthony-concurrency-20261026.md saw 538 identical unactionable 429s.
-//
-// This file renders it the way the rest of the gateway already renders a capacity refusal
-// (writeSessionRefusal's SESSION_CEILING_SATURATED arm): a typed OpenAI-style error
-// envelope carrying a machine-readable `code`, the closed `reason` token, and the
-// structured counters a client or autoscaler needs to act — plus a `Retry-After` derived
-// from MEASURED queue wait rather than a constant.
-
 import (
 	"errors"
 	"fmt"
@@ -26,21 +10,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/researcharm"
 )
 
-// armRefusalCode is the machine-readable OpenAI-style `code` an arm capacity refusal
-// carries (parallel to "session_ceiling_saturated" for the session ceiling).
 const armRefusalCode = "arm_concurrency_saturated"
 
-// writeArmAdmissionRefusal renders a refused research-arm admission. It maps the
-// coordinator's typed error onto a truthful HTTP response:
-//
-//   - a *researcharm.SaturationError (the arm is out of capacity) → 429 with the closed
-//     reason ARM_CONCURRENCY_SATURATED, the arm's live counters, a wait-derived
-//     Retry-After, and the machine-readable code;
-//   - any other coordinator error (a held lease, a closed coordinator) is left to the
-//     caller — a lease conflict is not a capacity signal and must not be dressed as one.
-//
-// It reports whether it wrote a response, so a caller can fall through to its own
-// rendering when the error is not a capacity refusal.
 func writeArmAdmissionRefusal(w http.ResponseWriter, err error) bool {
 	if w == nil || err == nil {
 		return false
@@ -84,11 +55,6 @@ func writeArmAdmissionRefusal(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-// refuseArmAdmission writes the response for a refused research-arm admission: the typed
-// 429 for a capacity shed (saturation.go), or — for any other coordinator refusal (a held
-// exclusive lease, a closed coordinator) — the historical prose 429 this path always
-// emitted. A lease conflict is a different condition from a busy slot and keeps its own
-// rendering rather than being dressed as a capacity signal.
 func (s *Server) refuseArmAdmission(w http.ResponseWriter, err error) {
 	if w == nil || err == nil {
 		return
@@ -100,10 +66,6 @@ func (s *Server) refuseArmAdmission(w http.ResponseWriter, err error) {
 	writeErr(w, http.StatusTooManyRequests, err.Error())
 }
 
-// writeArmQueueMetrics renders the research-arm admission-queue family: per arm, how many
-// requests are WAITING for a slot, how saturated the arm is, and the cumulative
-// queue/shed totals. Absent entirely until a coordinator is wired, the same
-// quiet-until-armed shape the other optional families use.
 func (s *Server) writeArmQueueMetrics(b *strings.Builder) {
 	c := s.ResearchArmCoordinator()
 	if c == nil || b == nil {

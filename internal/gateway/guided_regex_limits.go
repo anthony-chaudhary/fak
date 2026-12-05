@@ -6,8 +6,6 @@ import (
 	"net/http"
 )
 
-// Local request policy from #12406 for the existing provider-native guided
-// regex carriers. This does not add stop_regex or compile a regex locally.
 const maxGuidedRegexBytes = 4096
 
 func rejectGuidedRegexLimits(w http.ResponseWriter, req ChatRequest) bool {

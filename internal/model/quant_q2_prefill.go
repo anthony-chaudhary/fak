@@ -2,8 +2,6 @@ package model
 
 const q2PrefillTileRows = 16
 
-// q2G128MatRowsBatchRange shares the immutable block dequant across tokens while
-// retaining q2G128MatRowsRange's per-block four-lane fold and serial block sum.
 func q2G128MatRowsBatchRange(qt *q2Tensor, X, Y []float32, rows, lo, hi int) {
 	var block [qBlk2G128]float32
 	rowBytes := qt.nblk * q2G128BlockBytes
@@ -33,8 +31,6 @@ func q2G128MatRowsBatchRange(qt *q2Tensor, X, Y []float32, rows, lo, hi int) {
 	}
 }
 
-// q2G32MatRowsBatchRange must not use the g128 block fold: q2MatRowsRange's
-// prototype keeps four accumulators live across all 32-weight blocks.
 func q2G32MatRowsBatchRange(qt *q2Tensor, X, Y []float32, rows, lo, hi int) {
 	var block [qBlk2]float32
 	const quarter = qBlk2 / 4

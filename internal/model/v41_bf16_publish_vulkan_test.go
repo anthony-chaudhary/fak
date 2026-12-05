@@ -1,9 +1,5 @@
 //go:build vulkan && (windows || linux) && cgo
 
-// Run serially from the repository root with the coupled shader bundle:
-// FAK_VULKAN_SPIRV="$PWD/internal/compute/spirv" FAK_VULKAN_REQUIRE_DEVICE=1 FAK_VULKAN_DISPATCH_PROFILE=1 go test -tags vulkan ./internal/model -run '^TestV41BF16PublishVulkan$' -count=1
-// Synthetic fixtures; no checkpoint, coherence or performance claim.
-
 package model
 
 import (
@@ -17,10 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41BF16PublishDeviceOnlyFixture is the full-profile routed-expert fixture with
-// compression and the indexer off: its routed rows all run the fused device
-// seam, and it reaches neither compressed publication nor indexer weights, the
-// two inventory entries that stay host operations.
 func v41BF16PublishDeviceOnlyFixture(t *testing.T) *Model {
 	t.Helper()
 	m := v41IncrementalExpertFixture(t, true, false)
@@ -59,10 +51,6 @@ func v41BF16PublishBitIdentical(t *testing.T, label string, got, want v41DeviceP
 	}
 }
 
-// The ordinary BF16 publication (#13813) replaces every reachable host
-// v41RoundBF16 in a full-profile session. /seam checks each site bit-exactly
-// against the host RNE with its native transfer contract; /default-session runs
-// a device-only session with zero host rounds and host-arm-identical logits.
 // fak-test:justify why=integration when=changed:internal/model/v41_bf16_publish*
 // fak-test:runtime slow est=60s lane=optin
 func TestV41BF16PublishVulkan(t *testing.T) {
@@ -137,7 +125,6 @@ func TestV41BF16PublishVulkan(t *testing.T) {
 				lanes++
 			}
 		}
-		// A resident result published before its one readback.
 		resident := v41BF16PublishRow(width)
 		x := uploadHostF32Class(be, []int{2, width / 2}, resident, compute.MemoryActivation, "V4.1 BF16 resident witness")
 		defer be.Free(x)
@@ -175,9 +162,6 @@ func TestV41BF16PublishVulkan(t *testing.T) {
 		}
 	})
 	t.Run("engram-session", func(t *testing.T) {
-		// Default policy on the three-layer Engram fixture: the device-published
-		// session must match the host-arm session bit for bit. Its routed rows can
-		// decline to host arms, so host rounds are only logged here.
 		prompt := []int{1, 2, 3}
 		devModel, hostArmModel := fixture(), fixture()
 		defer func() {
@@ -213,8 +197,6 @@ func TestV41BF16PublishVulkan(t *testing.T) {
 		t.Logf("V41_BF16_PUBLISH_ENGRAM_SESSION tokens=%v host_arm=%v ab_bit_identical=true publications=%d resident=%d host_rounds_default_policy=%d", got.tokens, alt.tokens, publishes, resident, rounds)
 	})
 	t.Run("deferred-ab", func(t *testing.T) {
-		// The deferred status read is the synchronous session bit for bit: the
-		// same rows and status records cross to the host, behind fewer fences.
 		prompt := []int{1, 2, 3}
 		type arm struct {
 			run                   v41DeviceParityRun
@@ -296,9 +278,6 @@ func TestV41BF16PublishVulkan(t *testing.T) {
 			}
 		}
 		t.Logf("device-only admission with the static inventory: %v", refusal)
-		// The remaining static entries are not BF16 boundaries and this fixture
-		// reaches none of them. Clearing them lets the device-only forward run so
-		// the host-round witness observes it.
 		saved := v41DeviceOnlyHostOps
 		v41DeviceOnlyHostOps = nil
 		defer func() { v41DeviceOnlyHostOps = saved }()
@@ -332,8 +311,6 @@ func TestV41BF16PublishVulkan(t *testing.T) {
 		}
 		tokens := len(prompt) + v41DeviceParitySteps - 1
 		for l := 0; l < devModel.Cfg.NumLayers; l++ {
-			// Rotation is the identity at position 0, so only pre-rotation rows are
-			// guaranteed to need rounding at every token.
 			for _, site := range []string{"attn.wq_a_norm.weight normalization", v41TailRoPEInputSite} {
 				if n := sites[fmt.Sprintf("%s@%d", site, l)]; n < tokens {
 					t.Errorf("layer %d %s published %d times, want >= %d", l, site, n, tokens)
@@ -352,9 +329,6 @@ func TestV41BF16PublishVulkan(t *testing.T) {
 		hs.setAttentionBF16(nil)
 		alt := v41DeviceParitySession(t, hostArm, prompt, v41DeviceParitySteps)
 		v41BF16PublishBitIdentical(t, "device-only", got, alt)
-		// The host-arm session is bit-identical, so any logit drift against the
-		// host reference belongs to the fixture's other device seams; only the
-		// greedy tokens are required to match it.
 		refWorst := 0.0
 		for i := range want.tokens {
 			if got.tokens[i] != want.tokens[i] {

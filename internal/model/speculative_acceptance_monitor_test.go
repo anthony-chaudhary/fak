@@ -2,10 +2,6 @@ package model
 
 import "testing"
 
-// TestSpeculativeRollingAcceptanceFallback is the software witness for the native
-// Qwen3.8 MTP rolling acceptance-rate monitor: a 32-token rolling window tracks
-// draft acceptance, and the engine falls back to unassisted serial decode once
-// the rolling rate drops below the 50% floor, without corrupting session state.
 func TestSpeculativeRollingAcceptanceFallback(t *testing.T) {
 	t.Run("DefaultsMatchProductionContract", func(t *testing.T) {
 		cfg := DefaultSpeculativeEngineConfig()
@@ -22,7 +18,6 @@ func TestSpeculativeRollingAcceptanceFallback(t *testing.T) {
 
 	t.Run("HighAcceptanceStaysSpeculative", func(t *testing.T) {
 		eng := NewSpeculativeEngine(nil, nil, DefaultSpeculativeEngineConfig())
-		// Eight rounds of K=4 drafts, three accepted each (75%): above the floor.
 		for i := 0; i < 8; i++ {
 			eng.RecordVerificationOutcome(4, 3, 1, true)
 		}
@@ -43,7 +38,6 @@ func TestSpeculativeRollingAcceptanceFallback(t *testing.T) {
 
 	t.Run("SustainedLowAcceptanceFallsBackToSerial", func(t *testing.T) {
 		eng := NewSpeculativeEngine(nil, nil, DefaultSpeculativeEngineConfig())
-		// Eight rounds of K=4 drafts, zero accepted (0%): well below the floor.
 		for i := 0; i < 8; i++ {
 			eng.RecordVerificationOutcome(4, 0, 4, false)
 		}
@@ -61,7 +55,6 @@ func TestSpeculativeRollingAcceptanceFallback(t *testing.T) {
 
 	t.Run("PartialWindowBelowFloorDoesNotTripEarly", func(t *testing.T) {
 		eng := NewSpeculativeEngine(nil, nil, DefaultSpeculativeEngineConfig())
-		// One bad round of four tokens is a partial window; it must warn, not abort.
 		eng.RecordVerificationOutcome(4, 0, 4, false)
 		stats := eng.AcceptanceStats()
 		if stats.InFallback {
@@ -77,8 +70,6 @@ func TestSpeculativeRollingAcceptanceFallback(t *testing.T) {
 		if !eng.AcceptanceStats().InFallback {
 			t.Fatal("precondition: engine did not enter fallback")
 		}
-		// A later healthy round must not silently re-enable speculation mid-request;
-		// the fallback is sticky until the engine is explicitly reset.
 		eng.RecordVerificationOutcome(4, 4, 0, true)
 		if !eng.AcceptanceStats().InFallback {
 			t.Error("InFallback cleared without an explicit reset")

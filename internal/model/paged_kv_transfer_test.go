@@ -116,8 +116,6 @@ func TestPagedKVTransferRoundTripCarriesDescriptor(t *testing.T) {
 		t.Fatalf("ok transfer verdict = %s, want hit", got.Verdict().Kind)
 	}
 
-	// Kraw must survive the move: after receipt, a middle-span eviction should be
-	// byte-identical to applying the same eviction before transfer.
 	want.Evict(1, 2, cfg)
 	got.KV.Evict(1, 2, cfg)
 	assertPagedBitsEqual(t, "post-transfer evict", want, got.KV)

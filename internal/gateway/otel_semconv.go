@@ -1,8 +1,3 @@
-// Adapted from ai-dynamo/aiperf
-// src/aiperf/post_processors/strategies/genai_semconv.py:69
-// Pure-data, import-safe OTel GenAI semantic-convention metric mapping table
-// aligned with pkg/stepspan/genai_map.go without modifying span definitions.
-
 package gateway
 
 import (
@@ -43,8 +38,6 @@ const (
 	GenAIAttrServerPort    = "server.port"
 )
 
-// GenAISemconvSpec maps a benchmark/gateway metric tag onto an OTel GenAI
-// semantic-convention metric descriptor and spec histogram boundaries.
 type GenAISemconvSpec struct {
 	Tag              string
 	Aliases          []string
@@ -148,8 +141,6 @@ func cloneGenAISemconvSpec(in GenAISemconvSpec) GenAISemconvSpec {
 	return out
 }
 
-// LookupGenAISemconv looks up a metric tag or alias and returns a defensive
-// copy of its OTel GenAI semantic-convention mapping.
 func LookupGenAISemconv(tag string) (GenAISemconvSpec, bool) {
 	norm := strings.ToLower(strings.TrimSpace(tag))
 	if norm == "" {
@@ -177,8 +168,6 @@ func AllGenAISemconvSpecs() []GenAISemconvSpec {
 	return out
 }
 
-// GenAISemconvBucketBoundaries returns a defensive copy of the spec histogram
-// bucket boundaries for an OTel GenAI metric name.
 func GenAISemconvBucketBoundaries(metricName string) ([]float64, bool) {
 	norm := strings.ToLower(strings.TrimSpace(metricName))
 	for _, spec := range genAISemconvSpecs {

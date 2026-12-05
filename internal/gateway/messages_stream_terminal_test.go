@@ -34,8 +34,6 @@ func TestMessagesStreamMissingTerminalIsNotServed(t *testing.T) {
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
 				w.Header().Set("Content-Type", "text/event-stream")
-				// A clean HTTP EOF after partial output is distinct from the
-				// existing broken-chunk warm-continue transport fixture.
 				frames := warmContinueDeadFrames
 				if completed {
 					frames += "event: content_block_stop\n" +

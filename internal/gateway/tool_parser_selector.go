@@ -11,14 +11,10 @@ import (
 // ToolCallParser parses model output text into prose plus structured tool calls.
 type ToolCallParser func(content string, offered agent.OfferedTools) (string, []agent.ToolCall)
 
-// toolCallParsers is the name -> parser registry, mirroring the SGLang/vLLM
-// --tool-call-parser names. Every name reuses the existing wire parser.
 var toolCallParsers = map[string]ToolCallParser{
 	"qwen3_coder": ParseQwenToolCalls,
 }
 
-// ResolveToolCallParser returns the parser for a named selector. An empty
-// name resolves to ParseQwenToolCalls (the current always-on behavior).
 func ResolveToolCallParser(name string) (ToolCallParser, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -35,9 +31,6 @@ func ResolveToolCallParser(name string) (ToolCallParser, error) {
 	return nil, fmt.Errorf("unknown tool-call parser %q (known: %s)", name, strings.Join(known, ", "))
 }
 
-// ParseToolCallsNamed parses content with the selected parser. autoToolChoice
-// mirrors --enable-auto-tool-choice; pass true to preserve current behavior
-// (the default), false to return content untouched with no calls.
 func ParseToolCallsNamed(name string, autoToolChoice bool, content string, offered agent.OfferedTools) (string, []agent.ToolCall, error) {
 	p, err := ResolveToolCallParser(name)
 	if err != nil {

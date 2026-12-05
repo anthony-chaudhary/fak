@@ -6,9 +6,6 @@ import (
 	"os"
 )
 
-// All Engram addresses depend only on tokens. Issue their page hints as soon
-// as the current token's hashes exist, before any layer needs its first row.
-// The normal verified gather still reads, validates and publishes every row.
 func (e v41StepEngram) adviseEncodedPages() {
 	if e.stage == nil || os.Getenv("FAK_V41_ENGRAM_PAGE_LOOKAHEAD") != "1" ||
 		len(e.rows) == 0 || len(e.rows) > v41EngramLookAheadMaxRows {
@@ -37,8 +34,6 @@ func (s *v41EngramQ2KRowSource) adviseRows(ids []uint32) {
 	if s == nil || s.rows <= 0 || s.base < 0 || s.base > math.MaxInt-s.rows {
 		return
 	}
-	// External readers can define their own extent resolution. Query ahead
-	// only when the original serving producer admits speculative reads.
 	if _, eligible := s.V41EngramLookAheadReadPolicy(s.rowBytes); !eligible {
 		return
 	}

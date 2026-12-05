@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// v41RatioOneForwardFixture is the published layer-20/21+ topology at two
-// layers: layer 0 is the ratio-one KV and index-key source, layer 1 a ratio-one
-// reader of it (an index-query source too when readerQueries). Neither layer
-// owns a gate, and the reader owns no compressor or index-key tensors.
 func v41RatioOneForwardFixture(t *testing.T, readerQueries bool) *Model {
 	t.Helper()
 	m := v41CompressorTestFixtureIndex(t, 128)
@@ -38,9 +34,6 @@ func v41RatioOneForwardFixture(t *testing.T, readerQueries bool) *Model {
 	return m
 }
 
-// v41RatioOneCall is one captured combined contraction: the query, sink and
-// canonical (window-unoffset) compressed IDs the forward selected, plus its
-// output and the position's own projected window row.
 type v41RatioOneCall struct {
 	q, sink, windowRow, out []float32
 	ids                     []int32
@@ -175,10 +168,6 @@ func TestV41CandidateOrdinaryPathRefusesMismatchedPublication(t *testing.T) {
 	})
 }
 
-// Ratio-one prefill and two incremental decode steps match an independent
-// composition oracle (stepRatioOne + v41CombinedAttention, source:
-// every position of both the source and the reader, and the decode logits match
-// a full-history recompute. Host F32 only: not FP8/FP4 or device parity.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=20s lane=default
 func TestV41RatioOneForwardParity(t *testing.T) {
@@ -334,8 +323,6 @@ func TestV41RatioOneForwardParity(t *testing.T) {
 	}
 }
 
-// The production Session routes ratio-one decode through the incremental seam,
-// not the full-history fallback, and each step's logits match a recompute.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime medium est=15s lane=default
 func TestV41RatioOneSessionIncremental(t *testing.T) {
@@ -362,9 +349,6 @@ func TestV41RatioOneSessionIncremental(t *testing.T) {
 	}
 }
 
-// Ratio-one admission is a closed contract over its sources: the published
-// topology admits, and each malformed source refuses with ErrV41ForwardStage at
-// the offending layer before any arithmetic.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime fast est=2s lane=default
 func TestV41RatioOneAdmission(t *testing.T) {
@@ -411,11 +395,6 @@ func TestV41RatioOneAdmission(t *testing.T) {
 	}
 }
 
-// The published Flash schedule (ratio 0/2/1 mix, KV sources 2/8/14/20) resolves
-// every ratio-one layer onto source 20 at its own row span, so only layer 20
-// projects a compressed stream for layers 20-39, the reader/source ratio rule
-// (src/models/deepseek41.cpp:236-243@5210c7c) admits it and refuses a reader
-// moved to another ratio, and candidate source 20 is admitted within its pool.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime fast est=50ms lane=default
 func TestV41RatioOnePublishedSchedule(t *testing.T) {
@@ -441,8 +420,6 @@ func TestV41RatioOnePublishedSchedule(t *testing.T) {
 	if err := v41ReaderSourceRatioAdmitted(cfg); err != nil {
 		t.Fatalf("published schedule refused: %v", err)
 	}
-	// Candidate source 20 (2048 blocks of 8) is the identity through 16384
-	// ratio-one rows and refuses typed past them (deepseek41.cpp:32-34@5210c7c).
 	if err := v41CandidateSourceForwardAdmitted(cfg); err != nil {
 		t.Fatalf("published candidate source refused: %v", err)
 	}

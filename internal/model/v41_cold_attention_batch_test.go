@@ -9,10 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41ColdBatchTestBackend adds the position-batched contraction to the CPU
-// recorder. The batch arithmetic is the CUDA kernel's Go mirror, which is
-// bit-identical to the host sink per position, so any difference from the
-// per-position path is a selection, mask, bank or layout defect.
 type v41ColdBatchTestBackend struct {
 	*v41SharedAttentionTestBackend
 	batches   int
@@ -103,10 +99,6 @@ func v41ColdBatchFixture(t *testing.T, c v41ColdBatchCase, rng *rand.Rand) (*Mod
 	return m, src, qkv, indexList, sink
 }
 
-// CPU oracle: the batched cold layer (one device call per layer) equals the
-// per-position host loop bit for bit across the plain and combined branches,
-// causal compressed masks, explicit and implicit index lists, -1/duplicate
-// IDs, windows and sinks; and it dispatches exactly one batch per layer.
 // fak-test:runtime fast est=1500ms lane=default
 func TestV41ColdAttentionBatchMatchesPerPosition(t *testing.T) {
 	rng := rand.New(rand.NewSource(20261201))
@@ -155,9 +147,6 @@ func TestV41ColdAttentionBatchMatchesPerPosition(t *testing.T) {
 	}
 }
 
-// A single position, or a binding without the batch capability, keeps the
-// per-position path; a selected batch failure retires the session with no host
-// replay, exactly like a per-position selected failure.
 // fak-test:runtime fast est=300ms lane=default
 func TestV41ColdAttentionBatchSelection(t *testing.T) {
 	rng := rand.New(rand.NewSource(7))

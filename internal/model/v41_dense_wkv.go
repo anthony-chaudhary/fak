@@ -8,28 +8,15 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// V41DenseWKVPayloadBytes bounds the exact E4M3 [512,5120] codes and
-// row-major UE8M0 [16,160] tile scales; no F32 weight expansion is retained.
 const V41DenseWKVPayloadBytes = 512*5120 + 16*160
 
-// V41DenseWKV owns an immutable pair, independent of the originating shard.
-// This explicit intake does not register a model or admit native1017 serving.
 type V41DenseWKV struct{ codes, scales []byte }
 
-// v41DenseWKVNames returns the exact on-disk weight/scale pair for one layer's
-// dense WKV projection. The pinned V4.1 checkpoint addresses text tensors in
-// its compact layers.<N> namespace (v41_inventory.go; #14028 read all 48 shard
-// headers directly), not through the model.layers.<N> alias that layerName
-// builds for host stores, so the packed shard must be referenced through the
-// inventory naming scheme or the reader refuses the pair as foreign.
 func v41DenseWKVNames(layer int) (weight, scale string) {
 	prefix := "layers." + itoa(layer) + ".attn.wkv."
 	return prefix + "weight", prefix + "scale"
 }
 
-// ReadV41DenseWKV reads one exact pair. The caller must serialize shard Close
-// against this method. A positive combined bound is mandatory, including when
-// the underlying generic reader permits a legacy unbounded call.
 func (s *V41PackedShard) ReadV41DenseWKV(layer int, bound int64) (*V41DenseWKV, error) {
 	if s == nil || s.file == nil || layer < 0 || bound < V41DenseWKVPayloadBytes {
 		return nil, fmt.Errorf("%w: dense WKV requires live shard, layer and positive pair bound", ErrV41PackedUnsupported)
@@ -82,8 +69,6 @@ func validateV41DenseWKV(codes, scales []byte) error {
 	return nil
 }
 
-// Upload requires qualified production capability. The backend consumes the
-// read-only slices synchronously and must own any retained device allocations.
 func (w *V41DenseWKV) Upload(b compute.V41FP8WKVBackend) (compute.V41FP8WKVWeights, error) {
 	if b == nil || !b.V41FP8WKVQualified() {
 		return nil, fmt.Errorf("%w: dense WKV is not qualified", ErrV41PackedUnsupported)
@@ -99,8 +84,6 @@ func (w *V41DenseWKV) UploadForWitness(b compute.V41FP8WKVBackend) (compute.V41F
 	return b.UploadV41FP8WKV(w.codes, w.scales)
 }
 
-// V41DenseWKVProjection retains one upload across repeated projections. The
-// mutex orders launch/retirement; errors never trigger a host fallback or upload.
 type V41DenseWKVProjection struct {
 	mu      sync.Mutex
 	backend compute.V41FP8WKVBackend
@@ -141,8 +124,6 @@ func (p *V41DenseWKVProjection) Project(input compute.Tensor, rows int) (compute
 	return p.backend.V41FP8WKV(p.weights, input, rows)
 }
 
-// Release retains the handle on failure so native quarantine/recovery remains
-// observable. Only a successful release transitions this owner to closed.
 func (p *V41DenseWKVProjection) Release() error {
 	if p == nil {
 		return nil

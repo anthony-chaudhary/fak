@@ -11,8 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// CPU-owned storage with a real public-entry execution lease. Only attention
-// tensors use the outer identity; unrelated seams remain the existing control.
 type v41ValidatedAttentionRecorder struct {
 	*v41DenseTestBackend
 	owner   sync.Mutex
@@ -61,9 +59,6 @@ func (b *v41ValidatedAttentionRecorder) Free(x compute.Tensor) {
 	b.v41DenseTestBackend.Free(x)
 }
 
-// One owned source/reader fixture covers the shared single-token continuation
-// route and its ordinary-wrapper negative control. This is software evidence;
-// runtime is an estimate until the separately authorized real-package run.
 // fak-test:runtime medium est=10s lane=default
 func TestV41SharedAttentionValidatedContinuation(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {
@@ -87,7 +82,6 @@ func TestV41SharedAttentionValidatedContinuation(t *testing.T) {
 			binding := s.v41State().sharedAttentionBinding
 			core := binding.native.core
 			validated, consumed := core.validated, 0
-			// Test-only observation happens after the unmodified private entry.
 			core.validated = func(layer int, request *v41SharedAttentionRequest, proof *v41SharedAttentionValidation) (v41SharedAttentionResult, error) {
 				out, err := validated(layer, request, proof)
 				if !proof.used || !proof.accepted || !proof.continuation.used || proof.consume(core, layer, request) {
@@ -101,8 +95,6 @@ func TestV41SharedAttentionValidatedContinuation(t *testing.T) {
 				consumed++
 				return out, err
 			}
-			// Cold positions consume one proof per combined position, and the
-			// device preparation then re-scans no row the composer already proved.
 			var proofScans, strictScans int
 			scans := &proofScans
 			v41SharedAttentionPrepareScanProbe = func(elements int) { *scans += elements }

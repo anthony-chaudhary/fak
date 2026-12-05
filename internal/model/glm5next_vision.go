@@ -22,8 +22,6 @@ func DefaultGLM5NextVisionConfig() GLM5NextVisionConfig {
 	}
 }
 
-// ExtractGLM5NextVisionPatches extracts non-overlapping 14x14 RGB patches from a 448x448x3 image.
-// Returns [1024 * (14*14*3)] = [1024 * 588] floats.
 func ExtractGLM5NextVisionPatches(imgRGB []float32, imgH, imgW, patchSize int) []float32 {
 	if patchSize <= 0 {
 		patchSize = 14
@@ -60,10 +58,6 @@ func ExtractGLM5NextVisionPatches(imgRGB []float32, imgH, imgW, patchSize int) [
 	return out
 }
 
-// MergeGLM5NextVisionTokens takes the [gridH * gridW * visionDim] patch features and merges
-// them 2x2 spatially:
-// (gridH/2) * (gridW/2) = (32/2) * (32/2) = 16 * 16 = 256 tokens.
-// Each merged token concatenates 4 patch vectors: 4 * visionDim = 4096 features.
 func MergeGLM5NextVisionTokens(
 	patchFeatures []float32,
 	gridH, gridW, visionDim, mergeSize int,
@@ -135,8 +129,6 @@ func NewGLM5NextVisionProjectorParams(inDim, outDim int) *GLM5NextVisionProjecto
 	return p
 }
 
-// ProjectGLM5NextVisionTokens projects merged 2x2 vision tokens into the language model's hidden dimension.
-// Applies W1 -> GELU -> W2.
 func ProjectGLM5NextVisionTokens(mergedTokens []float32, numTokens int, params *GLM5NextVisionProjectorParams) []float32 {
 	if params == nil || numTokens <= 0 || len(mergedTokens) < numTokens*params.InDim {
 		return nil

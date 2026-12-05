@@ -12,18 +12,11 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/fusedturn"
 )
 
-// AC #5 (issue #693) — /metrics exposes the rung-decision distribution as a labeled
-// prometheus counter fak_kernel_decisions_total{rung,kind,reason}. The gateway
-// registers a passive rungobs Emitter in New; one adjudicated call is enough to give
-// it a decision to bucket, and the metric family (HELP + TYPE + one series) must
-// appear on the scrape. Mirrors the substring style of the existing metrics test.
 func TestMetricsExposesRungDecisionDistribution(t *testing.T) {
 	srv := newTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// Drive one adjudicated allow so the observer has a structural decision to bucket
-	// (allow_read reaches the engine, so it is NOT a vDSO hit).
 	var resp SyscallResponse
 	if code := postJSON(t, ts.URL+"/v1/fak/syscall", SyscallRequest{
 		Tool:      "allow_read",
@@ -85,8 +78,6 @@ func taggedMetricsCall(trace string, class fusedturn.OpClass) *abi.ToolCall {
 	}, class)
 }
 
-// extractDecisions returns just the fak_kernel_decisions_total lines for a readable
-// failure message.
 func extractDecisions(text string) string {
 	var out strings.Builder
 	for _, line := range strings.Split(text, "\n") {

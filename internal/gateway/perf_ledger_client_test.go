@@ -41,7 +41,6 @@ func TestPerfRowCarriesClientAndSyntheticCanaryStaysOutOfLatency(t *testing.T) {
 	agentReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	agentReq.Header.Set("User-Agent", "opencode/1.2.3 ai-sdk/5")
 
-	// The witnessed Halo canary: a cold 25-token prompt the size heuristic misses.
 	srv.metrics.observeInferenceServedTimedFrom(perfSourceFromRequest(canaryReq), localitySelfHosted, "", 25, 21, 0, 0, "stop", 300*time.Millisecond, 100*time.Millisecond)
 	srv.metrics.observeInferenceServedTimedFrom(perfSourceFromRequest(agentReq), localitySelfHosted, "", 4000, 60, 16000, 0, "stop", 9*time.Second, 7*time.Second)
 

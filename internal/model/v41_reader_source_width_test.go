@@ -27,9 +27,6 @@ func v41ReaderWidthFixture(t *testing.T) *Model {
 	return m
 }
 
-// The source's span remains authoritative when the reader's declared ratio
-// differs. This is a pure plan invariant, not a runnable ratio-one assembly or
-// a claim that a mixed-ratio source/reader schedule is a published checkpoint.
 // fak-test:runtime fast est=5ms lane=default
 func TestV41ReaderSourceWidthPlan(t *testing.T) {
 	cfg := Config{NumLayers: 2, DeepSeekV41: &DeepSeekV41Config{
@@ -67,9 +64,6 @@ func v41ReaderWidthClose(t *testing.T, got, want []float32, label string) {
 	}
 }
 
-// Public Prefill seeds the actual source/reader state. An explicit recompute
-// reads all position logits from the same production forward, and its last row
-// must match the public result. This is continuation parity, not a scalar oracle.
 func v41ReaderWidthPosition(t *testing.T, m *Model, ids []int) ([]float32, [][]float32) {
 	t.Helper()
 	s := m.NewSession()
@@ -99,8 +93,6 @@ func v41ReaderWidthPosition(t *testing.T, m *Model, ids []int) ([]float32, [][]f
 	return append([]float32(nil), act.Logits[1]...), rows
 }
 
-// No parallel execution: existing route observers are package-global.
-// Estimated runtime is provisional until executable qualification.
 // fak-test:runtime medium est=10s lane=default
 func TestV41ReaderSourceWidthCausality(t *testing.T) {
 	m := v41ReaderWidthFixture(t)

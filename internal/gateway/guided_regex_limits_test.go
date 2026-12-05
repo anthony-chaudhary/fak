@@ -36,7 +36,6 @@ func (p *guidedRegexLimitPlanner) CompleteStream(ctx context.Context, sink agent
 	return c, err
 }
 
-// Estimate only; this test has not been timed.
 // fak-test:runtime medium est=4s lane=default
 func TestGuidedRegexDecodedByteLimitsBeforeEP(t *testing.T) {
 	deliveries := make(chan string, 128)
@@ -110,7 +109,6 @@ func TestGuidedRegexDecodedByteLimitsBeforeEP(t *testing.T) {
 	}
 }
 
-// Estimate only; this test has not been timed.
 // fak-test:runtime medium est=2s lane=default
 func TestGuidedRegexLimitsPreserveLegacyShapesAndOtherGuidance(t *testing.T) {
 	t.Setenv("FAK_EP_FANOUT_ADDRS", "")

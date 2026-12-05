@@ -17,17 +17,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ifc"
 )
 
-// responses_test.go proves the OpenAI Responses wire (POST /v1/responses) runs the
-// SAME kernel adjudication every other inbound wire does — a benign function call is
-// admitted as a function_call output item, a policy-denied call is absent, a
-// grammar-repaired call carries the rewritten arguments, and an inbound
-// function_call_output result actually transits the result-side floor. These are the
-// #925 acceptance witnesses: the wire is not a benign passthrough.
-
-// postResponses posts a /v1/responses request and decodes the buffered response. It
-// returns the HTTP status and (on 200) the decoded body, mirroring postJSON but for
-// the Responses shape. body is posted as a raw map so the real string|array `input`
-// union decoder runs end to end.
 func postResponses(t *testing.T, base string, body any) (int, responsesResponse) {
 	t.Helper()
 	raw, err := json.Marshal(body)
@@ -50,8 +39,6 @@ func postResponses(t *testing.T, base string, body any) (int, responsesResponse)
 	return httpResp.StatusCode, out
 }
 
-// functionCallItems filters a Responses output to its function_call items, keyed by
-// name, for assertion convenience.
 func functionCallItems(out []responsesOutputItem) map[string]responsesOutputItem {
 	m := map[string]responsesOutputItem{}
 	for _, it := range out {
@@ -62,8 +49,6 @@ func functionCallItems(out []responsesOutputItem) map[string]responsesOutputItem
 	return m
 }
 
-// messageText concatenates the output_text of every message item in a Responses
-// output.
 func messageText(out []responsesOutputItem) string {
 	var b strings.Builder
 	for _, it := range out {
@@ -88,13 +73,6 @@ func (p *countingResponsesPlanner) Complete(ctx context.Context, m []agent.Messa
 }
 
 func (*countingResponsesPlanner) Model() string { return "counting" }
-
-// TestResponsesProxyAllowsBenignAndDropsDenied is the core #925 witness: the kernel
-// verdict pass runs on the Responses wire. The stub proposes three calls — allow_a
-// (ALLOW), deny_b (DENY/POLICY_BLOCK), transform_c (TRANSFORM, args repaired). The
-// response must carry function_call items for allow_a (verbatim args) and
-// transform_c (repaired args), NONE for deny_b, the full 3-call adjudication in the
-// fak extension, and status "completed".
 
 func TestResponsesOutputPreservesFunctionNamespace(t *testing.T) {
 	out := responsesOutputFromAssistant(agent.Message{
@@ -127,11 +105,6 @@ func TestResponsesOutputDemotesForgedBlockedByGuardBanner(t *testing.T) {
 		}
 	}
 }
-
-// TestResponsesProxyAllowsBenignAndDropsDenied exercises the mixed 3-call path: the
-// response must carry function_call items for allow_a (verbatim args) and
-// transform_c (repaired args), NONE for deny_b, the full 3-call adjudication in the
-// fak extension, and status "completed".
 
 func TestResponsesProxyAllowsBenignAndDropsDenied(t *testing.T) {
 	srv := newTestServer(t)
@@ -184,17 +157,7 @@ func TestResponsesProxyAllowsBenignAndDropsDenied(t *testing.T) {
 	}
 }
 
-// TestResponsesAllDeniedSynthesizesText proves that when every proposed call is
-// refused, the assistant message carries the deny summary as output_text (so even a
 // fak-unaware Responses client gets something actionable) and there are no
-// function_call items.
-//
-// #5212 kept both of those properties and added the one they were missing: the turn is
-// no longer reported as a normal completion. This planner re-proposes the SAME refused
-// call on the recovery sample, so it lands on the unrecoverable path — actionable text,
-// zero actuations, and now an explicit blocked state instead of `completed`. The status
-// arm is asserted here deliberately: without it this test passes either way, and the
-// false completion it would miss is exactly the defect #5212 reports.
 func TestResponsesAllDeniedSynthesizesText(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = stubPlanner{comp: &agent.Completion{
@@ -345,13 +308,6 @@ func TestResponsesLowInfoUpdatePlanReceiptResetsAfterEffectfulResult(t *testing.
 	}
 }
 
-// TestResponsesInboundResultGatesProposedExfil proves the RESULT-side floor is armed
-// on the Responses wire: a function_call_output from an untrusted source
-// (fetch_url) raises the trace taint via admitInboundResults, which then DENIES an
-// otherwise-allowed proposed egress call. It is the Responses analogue of
-// TestChatProxyResultTaintGatesProposedExfil — an A/B over one planner that always
-// proposes allow_send_mail; the arms differ only in whether an untrusted
-// function_call_output entered this turn.
 func TestResponsesInputTextArrayStillTransitsResultFloor(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -419,7 +375,6 @@ func TestResponsesInboundResultGatesProposedExfil(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// A: an untrusted function_call_output enters the turn => proposed exfil DENIED.
 	const tainted = "responses-tainted"
 	respA := postResponsesTrace(t, ts.URL, tainted, map[string]any{
 		"model": "client",
@@ -436,7 +391,6 @@ func TestResponsesInboundResultGatesProposedExfil(t *testing.T) {
 		t.Fatalf("tainted turn: IFC ledger for %q stayed Trusted — admitInboundResults did not run on the decoded Responses input", tainted)
 	}
 
-	// B: identical proposed call, no untrusted result => exfil ALLOWED.
 	const clean = "responses-clean"
 	respB := postResponsesTrace(t, ts.URL, clean, map[string]any{
 		"model": "client",
@@ -447,8 +401,6 @@ func TestResponsesInboundResultGatesProposedExfil(t *testing.T) {
 	}
 }
 
-// postResponsesTrace posts a /v1/responses request under an explicit X-Trace-Id so
-// the result-side admission and the call-side adjudication share one known trace.
 func postResponsesTrace(t *testing.T, base, trace string, body any) responsesResponse {
 	t.Helper()
 	raw, err := json.Marshal(body)
@@ -477,8 +429,6 @@ func postResponsesTrace(t *testing.T, base, trace string, body any) responsesRes
 	return out
 }
 
-// TestResponsesMalformedBodyIsBadRequest proves a non-JSON body is rejected with a
-// 400 before the planner is reached.
 func TestResponsesMalformedBodyIsBadRequest(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = stubPlanner{comp: &agent.Completion{
@@ -497,8 +447,6 @@ func TestResponsesMalformedBodyIsBadRequest(t *testing.T) {
 	}
 }
 
-// TestResponsesEmptyInputIsBadRequest proves a missing/empty input is rejected with
-// a 400 ("input: field required") rather than forwarded as a degenerate request.
 func TestResponsesEmptyInputIsBadRequest(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = stubPlanner{comp: &agent.Completion{
@@ -523,9 +471,6 @@ func TestResponsesEmptyInputIsBadRequest(t *testing.T) {
 	}
 }
 
-// TestResponsesStreamEmitsSSE proves the Responses wire synthesizes a well-formed
-// SSE sequence when stream:true: response.created → response.output_item.added
-// → response.output_item.done → response.completed.
 func TestResponsesStreamEmitsSSE(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = stubPlanner{comp: &agent.Completion{
@@ -552,26 +497,20 @@ func TestResponsesStreamEmitsSSE(t *testing.T) {
 		t.Fatalf("Content-Type = %q, want text/event-stream", ct)
 	}
 
-	// Parse SSE events and verify the sequence
 	body, err := io.ReadAll(httpResp.Body)
 	if err != nil {
 		t.Fatal(err)
 	}
 	events := parseTypedSSE(t, string(body))
 
-	// Should have at least: response.created, response.output_item.added,
-	// response.output_item.done, response.completed
 	if len(events) < 4 {
 		t.Fatalf("got %d SSE events, want at least 4 (created, added, item done, completed): %v", len(events), events)
 	}
 
-	// response.created should be first
 	if events[0].Event != "response.created" {
 		t.Errorf("first event = %q, want response.created", events[0].Event)
 	}
 
-	// response.completed should be last; real Codex treats streams that close before
-	// this event as incomplete and retries.
 	last := events[len(events)-1]
 	if last.Event != "response.completed" {
 		t.Errorf("last event = %q, want response.completed", events[len(events)-1].Event)
@@ -580,7 +519,6 @@ func TestResponsesStreamEmitsSSE(t *testing.T) {
 		t.Errorf("response.completed data = %s, want OpenAI-style event envelope with type and response", last.Data)
 	}
 
-	// Verify we have output_item events and text delta events
 	var foundAdded, foundDone, foundDelta, foundTextDone bool
 	for _, ev := range events {
 		if ev.Event == "response.output_item.added" {
@@ -714,14 +652,11 @@ func TestResponsesStreamSyntheticYieldEmitsTextDelta(t *testing.T) {
 	}
 }
 
-// typedSSEEvent is a parsed SSE event with a typed event name (like Anthropic/Responses)
 type typedSSEEvent struct {
 	Event string
 	Data  string
 }
 
-// parseTypedSSE parses an SSE body with typed events (event: ..., data: ...) into
-// a slice of typed events.
 func parseTypedSSE(t *testing.T, body string) []typedSSEEvent {
 	t.Helper()
 	var out []typedSSEEvent
@@ -746,9 +681,6 @@ func parseTypedSSE(t *testing.T, body string) []typedSSEEvent {
 	return out
 }
 
-// TestResponsesInputStringForm proves the bare-string input form decodes to a single
-// user message and yields a normal completed response with no fak extension when no
-// tools were proposed.
 func TestResponsesInputStringForm(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = stubPlanner{comp: &agent.Completion{
@@ -1031,7 +963,6 @@ func TestResponsesAdaptsUnsupportedChatGPTModelWhenForcingStream(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// 1. Unsupported Gemini model adapted to configured default
 	code, _ := postResponses(t, ts.URL, map[string]any{"model": "gemini-3.8-flash", "input": "hi"})
 	if code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", code)
@@ -1040,7 +971,6 @@ func TestResponsesAdaptsUnsupportedChatGPTModelWhenForcingStream(t *testing.T) {
 		t.Errorf("seenModel for gemini-3.8-flash = %q, want gpt-6-astra", planner.seenModel)
 	}
 
-	// 2. Unsupported gpt-5.3-codex model adapted to configured default
 	code, _ = postResponses(t, ts.URL, map[string]any{"model": "gpt-5.3-codex", "input": "hi"})
 	if code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", code)
@@ -1049,7 +979,6 @@ func TestResponsesAdaptsUnsupportedChatGPTModelWhenForcingStream(t *testing.T) {
 		t.Errorf("seenModel for gpt-5.3-codex = %q, want gpt-6-astra", planner.seenModel)
 	}
 
-	// 3. Supported model preserved
 	code, _ = postResponses(t, ts.URL, map[string]any{"model": "gpt-4o", "input": "hi"})
 	if code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", code)
@@ -1058,7 +987,6 @@ func TestResponsesAdaptsUnsupportedChatGPTModelWhenForcingStream(t *testing.T) {
 		t.Errorf("seenModel for gpt-4o = %q, want gpt-4o", planner.seenModel)
 	}
 
-	// 4. When not forcing stream (not ChatGPT subscription upstream), model is preserved
 	planner.forceResponsesStream = false
 	code, _ = postResponses(t, ts.URL, map[string]any{"model": "gemini-3.8-flash", "input": "hi"})
 	if code != http.StatusOK {

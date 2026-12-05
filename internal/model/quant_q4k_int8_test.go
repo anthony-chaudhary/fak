@@ -6,13 +6,6 @@ import (
 	"testing"
 )
 
-// TestQ4KInt8DotMatchesF32 checks the resident-Q4_K int8 SDOT path stays close to the f32 scalar
-// GEMV (the path TestQ4KMatRowsMatchesF32 pins) within activation-quantization tolerance. The int8
-// path quantizes the activation to Q8_0 (per 32-block) and pairs it with the raw Q4_K nibbles, so
-// it is APPROXIMATE vs f32 — the gate is the q4_k_m greedy + first-token agreement, NOT bit-exact.
-// This test is a numeric safety net: a gross mismatch would mean the affine-min handling, the
-// sub-block/scale indexing, or the activation-block alignment is wrong (those blow the error up by
-// orders of magnitude, not percent). Skips where the int8 path is inactive (non-arm64 / scalar pin).
 func TestQ4KInt8DotMatchesF32(t *testing.T) {
 	if !q4kSDOTEnabled() {
 		t.Skip("q4_k int8 SDOT path inactive on this arch (f32 scalar path is current)")
@@ -52,18 +45,12 @@ func TestQ4KInt8DotMatchesF32(t *testing.T) {
 			maxRel = rel
 		}
 	}
-	// Activation Q8_0 quant on gaussian inputs lands well under 1% per-dot; 5% is a generous
-	// ceiling that still catches a real indexing/affine bug (which diverges by orders of magnitude).
 	if maxRel > 0.05 {
 		t.Fatalf("q4_k int8 vs f32 max-abs/RMS %.4f exceeds 0.05 (activation-quant tolerance)", maxRel)
 	}
 	t.Logf("q4_k int8 vs f32 max-abs/RMS = %.4e (in=%d, rms=%.4g)", maxRel, in, rms)
 }
 
-// BenchmarkQ4KMatRowsF32 / BenchmarkQ4KMatRowsInt8 measure the resident-Q4_K decode GEMV on a
-// realistic per-layer shape, f32 scalar (the P1 path, compute-bound) vs the P2 int8 SDOT path.
-// ns/op over [out] rows => the per-token weight-matmul cost; the speedup is the P2 win toward the
-// q4 bandwidth ceiling. Reported as GiB/s of weight stream (in*0.5625 B/param per row).
 func benchQ4KMatRows(b *testing.B, out, in int, int8 bool) {
 	rng := rand.New(rand.NewSource(7))
 	nblk := in / qkK
@@ -95,12 +82,10 @@ func benchQ4KMatRows(b *testing.B, out, in int, int8 bool) {
 	b.ReportMetric(weightGiB, "weightGiB")
 }
 
-// BenchmarkQ4KMatRowsF32 is the P1 baseline (scalar f32 dequant+dot, compute-bound).
 func BenchmarkQ4KMatRowsF32(b *testing.B) {
 	benchQ4KMatRows(b, 5120, 5120, false)
 }
 
-// BenchmarkQ4KMatRowsInt8 is the P2 SDOT path (only active on arm64 + FEAT_DotProd).
 func BenchmarkQ4KMatRowsInt8(b *testing.B) {
 	if !q4kSDOTEnabled() {
 		b.Skip("q4_k int8 SDOT path inactive on this arch")

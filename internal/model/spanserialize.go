@@ -8,9 +8,6 @@ import (
 	"math"
 )
 
-// spanSerMagicV2 intentionally differs from the old write-only "L3KV" image.
-// Cache payloads are regenerable, so an old image is refused instead of guessed
-// into the stricter live-install contract.
 const spanSerMagicV2 = "FAKL3SP2"
 
 const spanSerHeaderBytes = len(spanSerMagicV2) + 4 + 32 + 32 + 5*4
@@ -26,9 +23,6 @@ type serializedSpan struct {
 	v              [][]float32
 }
 
-// SerializeSpan serializes the exact state required to reverse one later
-// [from,from+n) eviction. It includes the original geometry and token lineage so
-// a payload cannot be installed into a merely shape-compatible unrelated cache.
 func (c *KVCache) SerializeSpan(from, n int) ([]byte, error) {
 	if c == nil {
 		return nil, fmt.Errorf("model: SerializeSpan nil cache")
@@ -112,10 +106,6 @@ func (c *KVCache) SerializeSpan(from, n int) ([]byte, error) {
 	return payload, nil
 }
 
-// RestoreSpan installs a version-2 span image as the exact reverse of one
-// eviction. Parsing, checksum/config/lineage validation, and all allocations
-// complete before any field on c is changed. The caller owns exclusive cache
-// mutation; concurrent demand coordination remains a higher-level follow-on.
 func (c *KVCache) RestoreSpan(payload []byte) (int, error) {
 	if c == nil {
 		return 0, fmt.Errorf("model: RestoreSpan nil cache")
@@ -308,10 +298,6 @@ func spanCacheDigest(c *KVCache) ([32]byte, error) {
 	return spanDigestRows(c, -1, 0)
 }
 
-// spanPostEvictionDigest hashes the exact state Evict(from,n) must produce,
-// without cloning the cache or mutating it. K rows after the removed span are
-// rederived from Kraw at their compacted position using the same one-pass RoPE
-// rule as KVCache.Evict.
 func spanPostEvictionDigest(c *KVCache, from, n int) ([32]byte, error) {
 	return spanDigestRows(c, from, n)
 }

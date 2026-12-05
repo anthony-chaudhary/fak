@@ -17,8 +17,6 @@ func fastPathHostFallbackCount(stage string) uint64 {
 	return 0
 }
 
-// captureFastPathFallback redirects the one-line notice and resets the once-per-stage
-// latch, so each case sees its own first log.
 func captureFastPathFallback(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var buf bytes.Buffer

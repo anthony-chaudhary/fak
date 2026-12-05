@@ -1,24 +1,5 @@
 package model
 
-// v41_parity_test.go - the independent token-path parity witness for the reduced
-// DeepSeek V4.1 text forward (#12908). v41_oracle_test.go checks the component
-// math against a scalar transcription; v41_forward_test.go checks one
-// Session.Prefill -> Session.Step continuation against one longer Forward. This
-// file closes the remaining acceptance clause: tiny token-path GOLDEN FIXTURES
-// that pin the production path (Model.Forward / Session.Prefill/Step) against the
-// INDEPENDENT scalar oracle (v41OracleForward, defined in v41_forward_test.go from
-// cpuOracle* primitives - it reuses NONE of the production forward machinery),
-// plus malformed-state negative controls that must refuse rather than emit.
-//
-// Independence discipline. The expected values in
-// testdata/v41_oracle/token_path_golden.json are produced by the independent
-// scalar oracle, never by the production forward under test. The greedy generation
-// arm derives its reference from Model.Forward's argmax (the st == nil pure-prefill
-// path), while the session arm drives Prefill/Step; the parity claim is that
-// incremental decode and whole-history recompute select the same greedy token at
-// every step. No production code changes; no checkpoint, no hardware, no full-model
-// generation or physical-parity claim.
-
 import (
 	"encoding/json"
 	"errors"
@@ -30,9 +11,6 @@ import (
 
 const v41ParityGoldenPath = "testdata/v41_oracle/token_path_golden.json"
 
-// v41ParityGolden is the checked-in independent-oracle token-path fixture: the
-// prompt ids, the vocab/hidden envelope, the independent-oracle argmax per
-// position, and the flattened per-position logits.
 type v41ParityGolden struct {
 	Revision string    `json:"revision"`
 	Note     string    `json:"note,omitempty"`
@@ -43,17 +21,8 @@ type v41ParityGolden struct {
 	Logits   []float32 `json:"logits"`
 }
 
-// v41ParityGoldenProvenance is the checked-in note accompanying the golden; it
-// pins the fixture's authority to the independent scalar oracle, never the
-// production forward under test.
 const v41ParityGoldenProvenance = "Expected token-path values produced by the INDEPENDENT scalar oracle in v41_oracle_test.go (oracleV41* / cpuOracle*) over the reduced in-memory V4.1 fixture built by v41ReducedModel. Never derived from the production forward under test."
 
-// TestV41ParityGoldenRegenerate re-derives the checked-in token-path golden from
-// the independent scalar oracle. It is a regeneration helper, not an assertion:
-// it does nothing unless V41_GOLDEN_UPDATE=1 is set in the environment. Run it
-// (go test ./internal/model -run TestV41ParityGoldenRegenerate -count=1 with the
-// var set) after any deliberate change to the reference rotary contract, then
-// review the diff to confirm the logits moved as the reference requires.
 func TestV41ParityGoldenRegenerate(t *testing.T) {
 	if os.Getenv("V41_GOLDEN_UPDATE") != "1" {
 		t.Skip("set V41_GOLDEN_UPDATE=1 to regenerate the token-path golden")
@@ -105,11 +74,6 @@ func v41LoadParityGolden(t *testing.T) v41ParityGolden {
 	return g
 }
 
-// TestV41Parity is the #12908 token-path acceptance witness. It pins the
-// production forward against the independent scalar oracle through a checked-in
-// golden fixture, and proves the fixture is non-vacuous (a perturbed prompt moves
-// the logits) before using malformed-state negative controls to show the path
-// refuses rather than emits.
 func TestV41Parity(t *testing.T) {
 	g := v41LoadParityGolden(t)
 	m := v41ReducedModel(t)
@@ -122,8 +86,6 @@ func TestV41Parity(t *testing.T) {
 	}
 
 	t.Run("independent oracle reproduces the golden fixture", func(t *testing.T) {
-		// The scalar oracle is the authority for the fixture: re-derive it here
-		// so a fixture/oracle drift is caught even before the production path runs.
 		want := v41OracleForward(t, m, g.IDs)
 		for pos := range g.IDs {
 			base := pos * g.Vocab
@@ -178,8 +140,6 @@ func TestV41Parity(t *testing.T) {
 	})
 
 	t.Run("malformed state refuses rather than emits", func(t *testing.T) {
-		// A required stage weight removed: admission and the public entry points
-		// must fail closed with ErrV41ForwardStage and produce no logits.
 		broken := v41ReducedModel(t)
 		delete(broken.manifest, layerName(0, "ffn.shared_experts.w2.weight"))
 		if err := broken.v41ForwardAdmitted(); !errors.Is(err, ErrV41ForwardStage) {
@@ -189,12 +149,10 @@ func TestV41Parity(t *testing.T) {
 			t.Fatalf("malformed Forward panic = %v, want ErrV41ForwardStage", err)
 		}
 
-		// An out-of-range token id must refuse before any math.
 		if err := panicAsError(func() { _ = m.Forward([]int{0, g.Vocab}) }); !errors.Is(err, ErrV41ForwardStage) {
 			t.Fatalf("out-of-range token panic = %v, want ErrV41ForwardStage", err)
 		}
 
-		// A shape-inconsistent stage (wrong reduction width) must refuse.
 		badShape := v41ReducedModel(t)
 		badShape.manifest[layerName(0, "attn.wq_b.weight")] = tensorMeta{Shape: []int{m.Cfg.NumHeads*m.Cfg.HeadDim + 1, m.Cfg.QLoraRank}}
 		if err := badShape.v41ForwardAdmitted(); !errors.Is(err, ErrV41ForwardStage) {
@@ -203,9 +161,6 @@ func TestV41Parity(t *testing.T) {
 	})
 }
 
-// v41GreedySession runs a greedy decode through the session seam: Prefill seeds
-// the prompt, then each Step consumes the previously selected token and returns
-// the next-token logits. It returns the prompt plus the generated continuation.
 func v41GreedySession(t *testing.T, m *Model, prompt []int, steps int) []int {
 	t.Helper()
 	s := &Session{M: m}
@@ -225,10 +180,6 @@ func v41GreedySession(t *testing.T, m *Model, prompt []int, steps int) []int {
 	return out
 }
 
-// v41GreedyRecompute derives the same greedy continuation by one whole-history
-// Forward per step: after each selected token the entire prompt+continuation is
-// recomputed and the last-position logits are argmaxed. This is the independent
-// reference for the session seam.
 func v41GreedyRecompute(t *testing.T, m *Model, prompt []int, steps int) []int {
 	t.Helper()
 	out := append([]int(nil), prompt...)
@@ -249,10 +200,6 @@ func logitCount(act *Activations) int {
 	return len(act.Logits)
 }
 
-// TestV41GreedyGenerationParity is the #12908 token-path acceptance witness: a
-// short greedy decode through Session.Prefill/Step matches the argmax of the
-// whole-history recompute at every position, is deterministic across identical
-// sessions, and is non-vacuous (a perturbed prompt changes the stream).
 func TestV41GreedyGenerationParity(t *testing.T) {
 	m := v41ReducedModel(t)
 	prompt := []int{1, 3, 5}
@@ -303,31 +250,12 @@ func TestV41GreedyGenerationParity(t *testing.T) {
 	})
 }
 
-// v41ParityStagesModel builds the reduced token-path fixture for the
-// name-the-stages arm (fak#13151). It combines the four architecture-specific
-// V4.1 stages on one model so a single Forward exercises them together:
-//
-//   - mHC:        every layer carries the mhc.mixes/base/scale tensors the
-//     mixing stage reads (v41MHCSplit/v41MHCPre/v41MHCPost).
-//   - Engram:     layer 1 declares Engram with its three mixing tensors and a
-//     wired packed-row source, so v41EngramInject runs.
-//   - CED/CSA2:   layer 0 declares CompressRatios[0]=2 with its compressor
-//     tensors, so v41CompressedRows pools the projected KV.
-//   - indexer:    layer 0 declares itself an index source with its indexer
-//     tensors, so v41IndexRows scores and selects rows.
-//
-// The model is the ordinary reduced envelope + the Engram wiring; no production
-// behavior changes and no checkpoint or hardware is involved.
 func v41ParityStagesModel(t *testing.T) (*Model, V41EngramLayout) {
 	t.Helper()
 	m, layout := v41ReducedEngramModel(t)
 	cfg := m.Cfg
 	H := cfg.HiddenSize
 	width := v41CompressorWidth(cfg)
-	// The compressed + index source is the LAST layer, so no later layer becomes a
-	// reader that would need session-state publication; the Engram layer is the
-	// same last layer, so a single Forward exercises all four stages without a
-	// session.
 	src := cfg.NumLayers - 1
 	ratios := make([]int, cfg.NumLayers)
 	ratios[src] = 2
@@ -365,15 +293,8 @@ func v41ParityStagesModel(t *testing.T) (*Model, V41EngramLayout) {
 	return m, layout
 }
 
-// TestV41ParityStages is the #13151 token-path parity arm that NAMES the four
-// architecture-specific V4.1 stages on the production path: Engram, mHC, the
-// CED/CSA2 compressor, and the lightning indexer. It asserts each stage is
-// present, executes, and is non-vacuous (removing/disabling it moves or breaks
-// the token-path result), so the parity claim cannot be satisfied by a path that
-// silently skips a stage. It is a witness-completeness arm, not a regression.
 func TestV41ParityStages(t *testing.T) {
 	m, layout := v41ParityStagesModel(t)
-	// The four stage names this arm is required to see on the path.
 	stages := []v41ForwardStage{
 		v41StageEngram,   // Engram n-gram retrieval + mixing
 		v41StageMHC,      // four-stream mHC mixing
@@ -391,14 +312,10 @@ func TestV41ParityStages(t *testing.T) {
 		t.Fatalf("expected 4 distinct named stages, got %d", len(named))
 	}
 
-	// Admission must succeed: the fixture carries the weights every declared
-	// stage reads, so nothing is refused and nothing is silently skipped.
 	if err := m.v41ForwardAdmitted(); err != nil {
 		t.Fatalf("stage-complete fixture admission error = %v, want nil", err)
 	}
 
-	// A declared Engram layer must actually have a wired retrieval stage whose
-	// layer set matches the declared Engram layers.
 	stage := m.v41EngramStageFor()
 	if stage == nil {
 		t.Fatal("Engram stage not wired for a model that declares an Engram layer")
@@ -424,12 +341,6 @@ func TestV41ParityStages(t *testing.T) {
 		}
 	}
 
-	// Non-vacuity per stage: disabling each stage must change the token-path
-	// result (or make it refuse), proving the stage is load-bearing and not a
-	// no-op the parity arm would have credited for free.
-
-	// (1) CED/CSA2 + indexer: falling back to the uncompressed regime changes the
-	// logits, so the compressor/indexer stages genuinely feed the contraction.
 	t.Run("CED/CSA2 + indexer change the token path", func(t *testing.T) {
 		plain, _ := v41ParityStagesModel(t)
 		zeros := make([]int, plain.Cfg.NumLayers)
@@ -441,8 +352,6 @@ func TestV41ParityStages(t *testing.T) {
 		}
 	})
 
-	// (2) Engram: stripping the wired row source must make the Engram layer fail
-	// closed rather than silently emit non-Engram logits.
 	t.Run("Engram stage is load-bearing", func(t *testing.T) {
 		noEngram, _ := v41ParityStagesModel(t)
 		noEngram.Cfg.DeepSeekV41.EngramLayerIDs = nil
@@ -452,8 +361,6 @@ func TestV41ParityStages(t *testing.T) {
 		}
 	})
 
-	// (3) mHC: a malformed mHC mixing shape must refuse at admission, so the arm
-	// cannot pass on a path that silently skipped the mHC stage.
 	t.Run("mHC stage is load-bearing", func(t *testing.T) {
 		bad, _ := v41ParityStagesModel(t)
 		H := bad.Cfg.HiddenSize
@@ -464,10 +371,6 @@ func TestV41ParityStages(t *testing.T) {
 	})
 }
 
-// v41StageNamedOnPath reports whether stage is one of the assembly's declared
-// stage names. It is a structural (not behavioral) check: the four V4.1 stages
-// this arm names must exist as distinct named stages so a refusal or failure can
-// be attributed to one of them.
 func v41StageNamedOnPath(stage v41ForwardStage) bool {
 	switch stage {
 	case v41StageEmbedding, v41StageLayer, v41StageMHC, v41StageAttention,
@@ -479,8 +382,6 @@ func v41StageNamedOnPath(stage v41ForwardStage) bool {
 	}
 }
 
-// v41EngramSourceCount reports how many Engram layers a stage owns, tolerating a
-// nil stage.
 func v41EngramSourceCount(stage *v41EngramStage) int {
 	if stage == nil {
 		return 0
@@ -488,7 +389,6 @@ func v41EngramSourceCount(stage *v41EngramStage) int {
 	return len(stage.layerIDs)
 }
 
-// v41LogitsEqual reports whether two activation results carry identical logits.
 func v41LogitsEqual(a, b *Activations) bool {
 	if a == nil || b == nil || len(a.Logits) != len(b.Logits) {
 		return false

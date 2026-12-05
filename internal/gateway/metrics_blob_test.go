@@ -1,14 +1,5 @@
 package gateway
 
-// metrics_blob_test.go — the content-addressed blob store (internal/blob) footprint
-// family on /metrics. The store is the ONE CAS the vDSO tier-2 cache and the
-// context-MMU page-out share; it kept concurrency-safe KPI taps but emitted no
-// metrics, so its resident footprint, content-dedup, and byte-bound eviction were
-// invisible to a scrape. The values come from the process-global store and may carry
-// counts from sibling tests, so the contract is "these families are emitted" — except
-// the live-read assertion below, which stores a unique large blob and confirms the
-// resident-blobs gauge reflects it.
-
 import (
 	"bytes"
 	"context"
@@ -40,9 +31,6 @@ func TestMetricsExposesBlobStats(t *testing.T) {
 		}
 	}
 
-	// Live read: store a unique blob LARGER than InlineMax so it lands in the CAS (not
-	// inline), then confirm the resident-blobs gauge rose to reflect it. Pin it so the
-	// byte bound cannot evict it out from under the assertion.
 	before := blob.Default.Len()
 	payload := bytes.Repeat([]byte("fak-blob-metric-witness-"), 64) // > InlineMax
 	ref, err := blob.Default.Put(context.Background(), payload)
@@ -69,7 +57,6 @@ func TestMetricsExposesBlobStats(t *testing.T) {
 	}
 }
 
-// metricLine returns the first non-comment exposition line for a metric name.
 func metricLine(text, name string) string {
 	for _, ln := range strings.Split(text, "\n") {
 		if strings.HasPrefix(ln, name+" ") {

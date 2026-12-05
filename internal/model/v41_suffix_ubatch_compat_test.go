@@ -11,7 +11,6 @@ func TestV41SuffixUbatchRoutedIndependentRows(t *testing.T) {
 	for _, mode := range []string{"success", "later_row_error"} {
 		t.Run(mode, func(t *testing.T) {
 			m := &Model{Cfg: Config{HiddenSize: 4, MoEIntermediateSize: 3, HeadDim: v41KVLoraRank}}
-			// Continuations own separate rows, not a shared packed panel.
 			inputs := [][]float32{{1, 2, 3, 4}, {-2, -4, 6, 8}}
 			original := [][]float32{{1, 2, 3, 4}, {-2, -4, 6, 8}}
 			works := []*v41LayerStepWork{

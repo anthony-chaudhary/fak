@@ -23,8 +23,6 @@ func newV41SharedActivationRecorder() *v41SharedActivationRecorder {
 }
 
 func (b *v41SharedActivationRecorder) activate(g, u compute.Tensor, limit float32) compute.Tensor {
-	// Shared activation receives two uploaded host rows. Routed activations
-	// receive MatMul outputs; those calls must not inflate this witness.
 	shared := b.uploads[g.Buf()] > 0 && b.uploads[u.Buf()] > 0
 	if shared {
 		b.calls++
@@ -89,8 +87,6 @@ func (b *v41SharedLimitedRecorder) SwiGLUWithLimit(g, u compute.Tensor, limit fl
 	return b.activate(g, u, limit)
 }
 
-// Software dispatch, semantic and lifetime assertions only. The recorder uses
-// scalar host arithmetic, and cannot establish hardware execution or net benefit.
 // fak-test:runtime medium est=10s lane=default
 func TestV41SharedActivationDeviceDispatch(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {
@@ -214,8 +210,6 @@ func TestV41SharedActivationSelectedFailure(t *testing.T) {
 	}
 }
 
-// Independent source-order oracle; no production projection, activation or
-// BF16 helper is used. Generic activation flags do not alter full V4.1.
 func v41SharedExpertBF16Oracle(w1, w3, w2, input []float32, I, H int, limit float32) []float32 {
 	x := make([]float32, len(input))
 	for i, v := range input {
@@ -240,7 +234,6 @@ func v41SharedExpertBF16Oracle(w1, w3, w2, input []float32, I, H int, limit floa
 }
 
 // fak-test:runtime medium est=1s lane=default
-// Estimated only, not measured: bounded synthetic model and ownership cases.
 func TestV41FullSharedExpertHostBF16(t *testing.T) {
 	m := v41FullStepModel(t)
 	cfg := m.Cfg
@@ -263,7 +256,6 @@ func TestV41FullSharedExpertHostBF16(t *testing.T) {
 }
 
 // fak-test:runtime medium est=1s lane=default
-// Estimated only, not measured: bounded synthetic model and ownership cases.
 func TestV41FullSharedExpertCallbackBF16Ownership(t *testing.T) {
 	m := v41FullStepModel(t)
 	cfg := m.Cfg
@@ -342,7 +334,6 @@ func TestV41FullSharedExpertCallbackBF16Ownership(t *testing.T) {
 }
 
 // fak-test:runtime medium est=1s lane=default
-// Estimated only, not measured: bounded synthetic model and ownership cases.
 func TestV41FullSharedExpertBF16Failures(t *testing.T) {
 	for _, leaf := range []string{"ffn.shared_experts.w1.weight", "ffn.shared_experts.w3.weight", "ffn.shared_experts.activation", "ffn.shared_experts.w2.weight"} {
 		for _, bad := range []float32{float32(math.NaN()), float32(math.Inf(1)), math.MaxFloat32} {
@@ -383,7 +374,6 @@ func TestV41FullSharedExpertBF16Failures(t *testing.T) {
 }
 
 // fak-test:runtime medium est=1s lane=default
-// Estimated only, not measured: bounded synthetic model and ownership cases.
 func TestV41FullSharedExpertActivationDeclineAndError(t *testing.T) {
 	m := v41FullStepModel(t)
 	cfg := m.Cfg
@@ -422,10 +412,7 @@ func TestV41FullSharedExpertActivationDeclineAndError(t *testing.T) {
 	}
 }
 
-// Full graph consumer coverage uses the existing F32 software backend seam.
-// It establishes source dispatch/ownership only, not GPU execution parity.
 // fak-test:runtime medium est=4s lane=default
-// Estimated only, not measured: two synthetic session layouts with prefill and step.
 func TestV41FullSharedExpertSessionBF16(t *testing.T) {
 	for _, tokenMajor := range []bool{false, true} {
 		previous := v41ForceTokenMajor
@@ -449,8 +436,6 @@ func TestV41FullSharedExpertSessionBF16(t *testing.T) {
 	}
 }
 
-// A software-only fault recorder. Releases remove recorder ownership before
-// panicking; native reclamation after a failed Free is deliberately not modeled.
 type v41SharedActivationCleanupRecorder struct {
 	*v41SharedLimitedRecorder
 	primary, cleanup any
@@ -481,8 +466,6 @@ func (b *v41SharedActivationCleanupRecorder) Free(x compute.Tensor) {
 }
 
 // fak-test:runtime fast est=100ms lane=default
-// Estimate is unmeasured. This proves a callback contract in source-authored
-// controls; it does not claim an observed native double fault or hardware parity.
 func TestV41SharedActivationPrimaryFailureSurvivesCleanup(t *testing.T) {
 	typed := &compute.BackendError{Backend: "primary", Class: compute.VulkanClassExecutionFailed, Err: errors.New("activation failure")}
 	plain := errors.New("rocm-style plain error")

@@ -7,8 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v4LiveSharedAddBackend advertises device memory so the live expert binds the
-// V4.1 shared-add device seam, and counts or faults its F32 adds.
 type v4LiveSharedAddBackend struct {
 	compute.Backend
 	adds     int

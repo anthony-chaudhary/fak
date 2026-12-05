@@ -40,7 +40,6 @@ func (failingPlanner) StreamingSupported() bool { return true }
 
 func (p failingPlanner) CompleteStream(ctx context.Context, sink agent.StreamSink, m []agent.Message, t []agent.ToolDef, opts ...agent.SampleOpt) (*agent.Completion, error) {
 	if p.emitFirst {
-		// Windows' coarse wall clock can read the same instant across a fast call.
 		time.Sleep(20 * time.Millisecond)
 		if err := sink("partial"); err != nil {
 			return nil, err
@@ -207,9 +206,6 @@ func TestPerfErrorClassClosedVocabulary(t *testing.T) {
 	}
 }
 
-// A buffered turn that outlives the server's WriteTimeout never reaches the client,
-// whether the planner succeeded or failed: its row must say so with no status.
-//
 // fak-test:runtime fast est=1s lane=default
 func TestPerfLedgerBufferedTurnPastWriteTimeout(t *testing.T) {
 	const wt = 100 * time.Millisecond
@@ -335,8 +331,6 @@ func TestPerfLedgerHandlerElapsed(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal("request never reached the body reader")
 			}
-			// Release body decoding only after this real server's write deadline.
-			// The planner itself completes immediately on both paths.
 			select {
 			case <-time.After(3 * writeTimeout):
 			case <-ctx.Done():

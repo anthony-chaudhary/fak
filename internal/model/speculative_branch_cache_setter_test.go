@@ -2,7 +2,6 @@ package model
 
 import "testing"
 
-// Dynamic cache selection must respect target retirement without owning shared cache data.
 // fak-test:runtime fast est=1ms lane=default
 func TestSpeculativeEngineSetBranchCacheRespectsSessionLifetime(t *testing.T) {
 	first, second := &Session{}, &Session{}

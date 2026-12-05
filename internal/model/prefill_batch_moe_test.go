@@ -103,8 +103,6 @@ func assertQ8MoECachesParity(t *testing.T, cfg Config, want, got *Session, exact
 	}
 }
 
-// prefillBatchedMoETestConfig is a Qwen3-MoE-shaped synthetic config (routed experts,
-// QK-norm, GQA, PreNorm, shared RoPE theta): the arch prefillBatchedMoEOK admits.
 func prefillBatchedMoETestConfig() Config {
 	cfg := llamaArchConfig()
 	cfg.NumExperts = 5
@@ -115,9 +113,6 @@ func prefillBatchedMoETestConfig() Config {
 	return cfg
 }
 
-// prefillBatchedQMoETestConfig is the same arch with a Q8_0-blockable expert width:
-// Quantize needs every reduction dim (the expert down_proj's is IntermediateSize) to be a
-// multiple of 32, and 64 keeps it distinct from HiddenSize.
 func prefillBatchedQMoETestConfig() Config {
 	cfg := prefillBatchedMoETestConfig()
 	cfg.IntermediateSize = 64
@@ -147,10 +142,6 @@ func assertPrefillCachesBitEqual(t *testing.T, cfg Config, ref, bat *Session) {
 	}
 }
 
-// TestPrefillBatchedMoEMatchesTokenLoop pins the admitted MoE subset to the per-token
-// loop bit-for-bit: logits and every layer's K/Kraw/V, including a second prefill that
-// appends at a non-zero base. Routing differs per row, so a lane that shared one row's
-// picks across the panel would diverge here. [SW-VERIFIED]
 // fak-test:runtime fast est=50ms lane=default
 func TestPrefillBatchedMoEMatchesTokenLoop(t *testing.T) {
 	cfg := prefillBatchedMoETestConfig()
@@ -178,9 +169,6 @@ func TestPrefillBatchedMoEMatchesTokenLoop(t *testing.T) {
 	}
 	assertPrefillCachesBitEqual(t, cfg, ref, bat)
 
-	// Non-vacuity proxy: the router must split the prompt's rows across different expert
-	// sets (probed on the embedding rows), or a lane that reused one row's route could
-	// pass the parity check above.
 	distinct := false
 	for l := 0; l < cfg.NumLayers && !distinct; l++ {
 		var firstPick []int
@@ -207,9 +195,6 @@ func TestPrefillBatchedMoEMatchesTokenLoop(t *testing.T) {
 	}
 }
 
-// TestPrefillRoutesAdmittedMoEToBatchedLane proves Prefill actually takes prefillBatched
-// for the admitted subset: the token loop's blockStep records the full_attn_decode
-// phase once per (token, layer), the batched lane never does. [SW-VERIFIED]
 // fak-test:runtime fast est=50ms lane=default
 func TestPrefillRoutesAdmittedMoEToBatchedLane(t *testing.T) {
 	cfg := prefillBatchedMoETestConfig()
@@ -228,9 +213,6 @@ func TestPrefillRoutesAdmittedMoEToBatchedLane(t *testing.T) {
 	}
 }
 
-// TestPrefillMoEExcludedAxesKeepTokenLoop pins the admission boundary: an MoE config that
-// also carries an axis prefillBatched does not model keeps the per-token loop, observed
-// through Prefill itself (blockStep attention runs once per token and layer). [SW-VERIFIED]
 // fak-test:runtime fast est=100ms lane=default
 func TestPrefillMoEExcludedAxesKeepTokenLoop(t *testing.T) {
 	for _, tc := range []struct {
@@ -250,8 +232,6 @@ func TestPrefillMoEExcludedAxesKeepTokenLoop(t *testing.T) {
 				t.Fatal("excluded MoE axis was admitted to prefillBatched")
 			}
 			if tc.name == "attn-output-gate" || tc.name == "gpt-oss" {
-				// The gated q_proj is 2x wide and GPT-OSS experts need their own tensors;
-				// the synthetic MoE builder emits neither, so assert the predicate only.
 				return
 			}
 			prompt := prefillBatchedMoEPrompt(cfg, 5)
@@ -265,8 +245,6 @@ func TestPrefillMoEExcludedAxesKeepTokenLoop(t *testing.T) {
 		})
 	}
 
-	// An enabled residual hook runs only inside blockStep, so an admitted MoE session with
-	// one keeps the token loop (and the hook still fires once per token and layer).
 	hookCfg := prefillBatchedMoETestConfig()
 	hookCfg.EnableResidualHook = true
 	hm := NewSyntheticMoE(hookCfg)
@@ -279,8 +257,6 @@ func TestPrefillMoEExcludedAxesKeepTokenLoop(t *testing.T) {
 			calls, len(hookPrompt)*hookCfg.NumLayers)
 	}
 
-	// A layer carrying attention sinks under a non-GPT-OSS arch name is refused by tensor
-	// presence, since prefillBatched's softmax applies no sink.
 	cfg := prefillBatchedMoETestConfig()
 	m := NewSyntheticMoE(cfg)
 	addSyntheticTensor(m, layerName(1, "self_attn.sinks"), cfg.NumHeads)
@@ -289,16 +265,12 @@ func TestPrefillMoEExcludedAxesKeepTokenLoop(t *testing.T) {
 	}
 }
 
-// addSyntheticTensor appends one zero-valued f32 tensor to a synthetic model manifest.
 func addSyntheticTensor(m *Model, name string, n int) {
 	off := len(m.raw)
 	m.raw = append(m.raw, make([]byte, n*4)...)
 	m.manifest[name] = tensorMeta{Dtype: "F32", Shape: []int{n}, Offset: off, Nbytes: n * 4}
 }
 
-// TestPrefillBatchedQMoEMatchesTokenLoop separates exact orchestration parity from
-// native reduction fidelity. Legacy GEMM uses scalar-equivalent qdot8, while optimized
-// AVX-512 and ARM64 GEMV intentionally use different reductions. [SW-VERIFIED]
 // fak-test:runtime fast est=300ms lane=default
 func TestPrefillBatchedQMoEMatchesTokenLoop(t *testing.T) {
 	runQ8MoEParityModes(t, func(t *testing.T, exact bool) {
@@ -321,10 +293,6 @@ func TestPrefillBatchedQMoEMatchesTokenLoop(t *testing.T) {
 	})
 }
 
-// TestPrefillQRoutesAdmittedMoEToBatchedLane proves quantized Prefill and PrefillNoLogits
-// take prefillBatchedQ for the admitted subset (no per-token blockStep attention) and that
-// a target-hidden capture session keeps the token loop, since only tokenHiddenQ records
-// the per-position hidden rows. [SW-VERIFIED]
 // fak-test:runtime fast est=300ms lane=default
 func TestPrefillQRoutesAdmittedMoEToBatchedLane(t *testing.T) {
 	runQ8MoEParityModes(t, func(t *testing.T, exact bool) {

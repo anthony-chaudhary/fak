@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// drafterEmbeddingAliasFixture builds a target model whose token embedding table is
-// a [vocab, hidden] f32 tensor, mirroring the dflash2 fixture's raw+manifest shape.
 func drafterEmbeddingAliasFixture(vocab, hidden int, dtype string) *Model {
 	raw := make([]byte, vocab*hidden*4)
 	for i := 0; i < vocab*hidden; i++ {
@@ -36,7 +34,6 @@ func TestDrafterEmbeddingAlias(t *testing.T) {
 		if err != nil {
 			t.Fatalf("matching drafter refused: %v", err)
 		}
-		// Identity: the alias shares the target's backing storage.
 		targetTable, err := target.TargetEmbeddingTable()
 		if err != nil {
 			t.Fatal(err)
@@ -47,12 +44,10 @@ func TestDrafterEmbeddingAlias(t *testing.T) {
 		if &alias.Data()[0] != &targetTable.Data()[0] {
 			t.Fatal("alias first-element address differs from target")
 		}
-		// Mutation through the alias is visible in the target.
 		alias.Data()[0] = 12345
 		if targetTable.Data()[0] != 12345 {
 			t.Fatalf("mutation through alias not visible in target: got %g", targetTable.Data()[0])
 		}
-		// No second allocation on the alias path.
 		if got := EmbeddingTableAllocCount(); got != before {
 			t.Fatalf("alias path allocated: count %d -> %d", before, got)
 		}

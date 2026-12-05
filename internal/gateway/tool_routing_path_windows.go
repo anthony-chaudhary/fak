@@ -10,10 +10,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// canonicalExistingWorkspacePath resolves Windows reparse points, including
-// directory junctions. filepath.EvalSymlinks alone does not reliably expose a
-// junction's final target on Windows, so lease admission identifies the path by
-// an opened handle before comparing it with the trusted workspace root.
 func canonicalExistingWorkspacePath(path string) (string, error) {
 	path = filepath.Clean(path)
 	name, err := windows.UTF16PtrFromString(path)

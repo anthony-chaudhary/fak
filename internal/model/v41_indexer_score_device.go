@@ -10,20 +10,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// This session-local seam accepts already projected, normalized, rotated and
-// scaled operands. Nil preserves the scalar scorer. Once selected there is no
-// decline or host replay, including when downstream selection rejects NaN.
 type v41IndexerScoreFunc func(layer int, q, keys, weights []float32, heads, headDim, rows int) ([]float32, error)
 
-// Health is bound only when the device scorer may be selected: the backend
-// admits the operation, or admission failed at bind time. Healthy capability
-// absence binds no health seam, so the host path pays no per-call device probe
-// (#13791). A bind-time admission fault keeps the seam, so the first call still
-// reports the shared-backend fault instead of silently scoring on the host.
 type v41IndexerScoreHealthFunc func(layer int) error
 
-// V41IndexerScoreOperationError excludes score-boundary health failures and
-// selected score/selection failures from structural-error full-history replay.
 type V41IndexerScoreOperationError struct {
 	Layer int
 	Cause error
@@ -37,9 +27,6 @@ func (e *V41IndexerScoreOperationError) Unwrap() error { return e.Cause }
 
 var errV41IndexerScoreResult = errors.New("model: invalid selected V4.1 indexer score result")
 
-// Only the synchronous Step composer supplies this carrier. Its source can be
-// the producer's layer state or a reader's shared registry; arbitrary flat-key
-// callbacks never acquire publication authority.
 type v41IndexerKeyView struct {
 	owner  *V41AttentionState
 	source int
@@ -47,10 +34,6 @@ type v41IndexerKeyView struct {
 
 const v41IndexerKeyPrefix = "v41-indexer-keys/"
 
-// A backend whose indexer score reads only the leading rows*width elements of
-// its key buffer may score a [rows,width] view of a row log with spare row
-// capacity (Vulkan does). Exact-extent backends omit it and keep the exact-size
-// log.
 type v41IndexerScoreSpareKeyBackend interface {
 	V41IndexerScoreSpareKeyCapacity() bool
 }
@@ -74,11 +57,9 @@ type v41IndexerKeyEntry struct {
 }
 
 type v41IndexerKeyCache struct {
-	s       *Session
-	ops     compute.V41RowLogBackend
-	entries map[int]v41IndexerKeyEntry
-	// Include orphaned handles from a prior callback binding. Rebinding cannot
-	// make already-live session allocations disappear from the budget ledger.
+	s                 *Session
+	ops               compute.V41RowLogBackend
+	entries           map[int]v41IndexerKeyEntry
 	handles           map[string]compute.Tensor
 	validatedRows     int
 	descriptorLookups int
@@ -128,11 +109,6 @@ func (c *v41IndexerKeyCache) charged() (int64, bool) {
 	return total, true
 }
 
-// Publication rows are immutable owned allocations. publish only appends;
-// rollback restores/deletes the prospective end; reset/reseed replace the map.
-// Thus a still-present terminal anchor identifies the complete cached prefix.
-// Keeping the slice alive prevents address reuse. Cursor equality alone is not
-// used as identity, and neither caller-owned flats nor snapshots carry a cache.
 func (o *v41DeviceGatherOps) residentIndexerScore(m *Model, layer, pos int, rows [][]float32, view *v41IndexerKeyView, score v41IndexerScoreFunc) v41IndexerScoreFunc {
 	if o == nil || o.owner == nil || o.indexerKeyBudgetBytes <= 0 || o.indexerKeyCall != nil || score == nil || view == nil || view.owner == nil || len(rows) == 0 {
 		return nil
@@ -187,11 +163,6 @@ func (o *v41DeviceGatherOps) residentIndexerScore(m *Model, layer, pos int, rows
 	if hit {
 		copyRows, capacity = entry.rows, entry.capacity
 	}
-	// Verify descriptor provenance against the authoritative store without a
-	// retained payload copy/hash. An anchor hit already proves rows before the
-	// anchor are the cached, validated publications; walk only anchor onward.
-	// On a hit, caller rows below the anchor are trusted unchecked: the only
-	// caller passes borrowIndexKeys rows, and scoring reads the device copy.
 	for i := max(0, copyRows-1); i < end; i++ {
 		c.descriptorLookups++
 		published, ok := view.owner.indexPublication(v41AttentionPublicationKey{sourceLayer: source, start: i, end: i + 1})
@@ -232,9 +203,6 @@ func (o *v41DeviceGatherOps) residentIndexerScore(m *Model, layer, pos int, rows
 		if o.indexerKeyCall != nil || s.v41Forward != st || st.gatherOps != o || layer != call.layer {
 			return nil, errV41IndexerScoreResult
 		}
-		// The original bound callback remains authoritative, including its
-		// captured admission error. No extra early backend admission is run.
-		// This carrier exists only while that owned synchronous call executes.
 		o.indexerKeyCall = call
 		defer func() { o.indexerKeyCall = nil }()
 		values, err := score(layer, q, flat, weights, heads, width, count)
@@ -268,8 +236,6 @@ func (p *v41IndexerKeyCall) validate(q, flat, weights []float32, heads, width, r
 	if err := check("query", q, 0); err != nil {
 		return err
 	}
-	// Device rows before copyRows were finite-checked when appended and are
-	// immutable; the anchor hit that set copyRows proves they are unchanged.
 	for i := p.copyRows; i < len(p.rows); i++ {
 		row := p.rows[i]
 		if len(row) != width {
@@ -306,8 +272,6 @@ func (p *v41IndexerKeyCall) acquire(query compute.Tensor) (compute.Tensor, error
 			return compute.Tensor{}, errV41IndexerScoreResult
 		}
 	}
-	// All cache-owned allocations, including staging, enter halW immediately.
-	// Failure cleanup then flushes the owning session before retiring them.
 	adopt := func(key string, t compute.Tensor, rows int) bool {
 		if t.Buf() == nil || t.Backend() != s.Backend || t.Buf() == query.Buf() || c.protected(t) {
 			return false
@@ -332,8 +296,6 @@ func (p *v41IndexerKeyCall) acquire(query compute.Tensor) (compute.Tensor, error
 		}
 		dst = next
 	}
-	// Appending past the committed rows leaves the validated prefix untouched,
-	// so a failure before commit cannot invalidate the cached entry.
 	if n > 0 {
 		var values []float32
 		if n == 1 {
@@ -386,17 +348,12 @@ func v41IndexerScoreOperationErr(layer int, cause error) error {
 	return &V41IndexerScoreOperationError{Layer: layer, Cause: v41StageErr(v41StageIndexer, layer, cause)}
 }
 
-// A successful score dispatch can still produce NaN from finite inputs. The
-// host selectors retain their rejection policy; close the selected session at
-// its public boundary after the normal forward rollback, without replay.
 func (s *Session) v41IndexerScoreGuard() {
 	if primary := recover(); primary != nil {
 		panic(s.v41IndexerScorePanic(primary))
 	}
 }
 
-// Keep the selected-error policy shared with the legacy batch adapter. Unknown
-// payloads retain their identity; only the selected score marker retires here.
 func (s *Session) v41IndexerScorePanic(primary any) any {
 	if err, ok := primary.(error); ok && !s.halClosed {
 		var selected *V41IndexerScoreOperationError
@@ -413,9 +370,6 @@ func (s *Session) v41IndexerScorePanic(primary any) any {
 	return primary
 }
 
-// Conversion runs only after the owned forward and its defers finish. A nil
-// panic remains present even in legacy mode; Goexit never returns from the
-// inner call and therefore cannot become an ordinary result or conversion.
 func (s *Session) v41IndexerScoreRecovering(forward func() []float32) (result []float32) {
 	completed := false
 	var primary any
@@ -430,17 +384,10 @@ func (s *Session) v41IndexerScoreRecovering(forward func() []float32) (result []
 	return result
 }
 
-// Keep the existing publication/selection code on the nil path. The selected
-// path changes only the score producer; the existing selectors retain ties,
-// newest-block pinning, masks, -1 sentinels, infinity handling and NaN rejection.
 func v41IndexRowsWithScore(layer int, q, keys, weights []float32, heads, headDim, rows, topKBlocks, blockSize, topK int, score v41IndexerScoreFunc, health v41IndexerScoreHealthFunc) ([]int32, error) {
 	return v41IndexRowsSelected(layer, q, keys, weights, heads, headDim, rows, topKBlocks, blockSize, topK, score, health, nil)
 }
 
-// v41IndexRowsSelected additionally routes the candidate-block mask and final
-// top-k through a selected device index-select seam. That seam owns the same
-// tie order, pinning and -1 sentinels; its failure propagates without a host
-// re-selection (Ref #13668).
 func v41IndexRowsSelected(layer int, q, keys, weights []float32, heads, headDim, rows, topKBlocks, blockSize, topK int, score v41IndexerScoreFunc, health v41IndexerScoreHealthFunc, sel v41IndexSelectFunc) ([]int32, error) {
 	return v41IndexRowsSelectedWithBorrow(layer, q, keys, weights, heads, headDim, rows, topKBlocks, blockSize, topK, score, health, sel, nil)
 }
@@ -512,8 +459,6 @@ func v41IndexRowsSelectedWithBorrowObserved(layer int, q, keys, weights []float3
 	return selected, nil
 }
 
-// Check the original host operands before any upload, even for an empty row
-// set. The native ABI uses signed 32-bit element indices and host byte counts.
 func v41ValidateIndexerScoreInputs(q, keys, weights []float32, heads, headDim, rows int) error {
 	if err := v41ValidateIndexerScoreGeometry(len(q), len(keys), len(weights), heads, headDim, rows); err != nil {
 		return err
@@ -556,10 +501,6 @@ func (s *Session) v41IndexerScoreHealthFunc() v41IndexerScoreHealthFunc {
 	if !ok {
 		return nil
 	}
-	// Healthy absence at bind time selects the host scorer for the session, so
-	// skip the per-call admission probe (#13791): on Vulkan it takes vulkanMu
-	// on every indexer call for a device op that never runs. A bind-time
-	// admission fault keeps the seam so the first call still reports it.
 	if supported, err := operation.V41IndexerScoreAdmission(); err == nil && !supported {
 		return nil
 	}
@@ -578,10 +519,6 @@ func (s *Session) v41IndexerScoreHealthFunc() v41IndexerScoreHealthFunc {
 	}
 }
 
-// Only the backend's native production capability selects this seam. Name,
-// Class, generic device memory and F32 support alone cannot select it.
-// Scores are returned as an owned host copy; this is not device-resident top-k
-// or whole-model GPU execution. Snapshots never persist the callback.
 func (s *Session) v41IndexerScoreFunc() v41IndexerScoreFunc {
 	return s.v41BindIndexerScore().ordinary
 }
@@ -699,8 +636,6 @@ func (s *Session) v41BindIndexerScore() v41BoundIndexerScore {
 						}
 						var kt compute.Tensor
 						if resident == nil {
-							// Revalidate after the existing admission and query upload, just
-							// before dynamic backend use of the frozen host key operand.
 							keys = keyInput.beforeUpload(keys)
 							kt, err = upload("keys", []int{rows, headDim}, keys)
 						} else {
@@ -730,12 +665,8 @@ func (s *Session) v41BindIndexerScore() v41BoundIndexerScore {
 						if !validRead {
 							return nil, errV41IndexerScoreResult
 						}
-						// Finite inputs may produce +/-Inf or NaN. Do not clamp, rescale,
-						// round, or reject here: the unchanged selector owns that policy.
 						result = values
 						if resident != nil {
-							// Checked Read is the completion boundary for both the score
-							// and every prefix/staging copy feeding its exact-sized input.
 							resident.commit()
 						}
 						return result, nil

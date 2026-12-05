@@ -8,10 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// The offensive cache-breakpoint placement family must witness every attempt outcome (placed +
-// each bail reason) and must emit the "placed" row even at zero, so a passthrough that never
-// placed reads as visible-zero rather than an absent panel. "placed" is the fak-authored slice;
-// "already_set" is the Claude-Code shape fak leaves to the client's own cache.
 func TestCacheBreakpointPlacementMetrics(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 	m.observePlacement(agent.BreakpointOutcome{Reason: agent.BreakpointReasonNone})         // a real placement
@@ -33,8 +29,6 @@ func TestCacheBreakpointPlacementMetrics(t *testing.T) {
 	}
 }
 
-// Zero attempts: the "placed" row still renders at 0 (panel exists pre-first-attempt), and no
-// phantom reason rows appear — the always-on witness reads visible-zero, not absent.
 func TestCacheBreakpointPlacementMetricsZero(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 	var b strings.Builder

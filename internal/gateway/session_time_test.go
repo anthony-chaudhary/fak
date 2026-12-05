@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// TestSessionTimeIsZero pins the omitzero contract: a session with no wall-clock
-// budget must marshal byte-identically to a pre-#1584 SessionState — i.e. the "time"
-// key is absent entirely, not an empty object.
 func TestSessionTimeIsZero(t *testing.T) {
 	if !(SessionTime{}).IsZero() {
 		t.Fatal("zero SessionTime must report IsZero() = true")
@@ -20,7 +17,6 @@ func TestSessionTimeIsZero(t *testing.T) {
 		t.Fatal("a bounded SessionTime must not report IsZero()")
 	}
 
-	// A state with no time budget: the "time" key must be OMITTED from the wire.
 	noTime, err := json.Marshal(SessionState{TraceID: "sess-1", Run: "running"})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -30,8 +26,6 @@ func TestSessionTimeIsZero(t *testing.T) {
 	}
 }
 
-// TestSessionTimeMarshalsWhenPresent confirms a real wall-clock budget crosses the
-// wire with all four legible fields — the projection `fak session status` renders.
 func TestSessionTimeMarshalsWhenPresent(t *testing.T) {
 	st := SessionState{
 		TraceID: "sess-1",

@@ -1,28 +1,11 @@
 package model
 
-// Fixture tests for the family-aware tensor-name resolver (issue #473).
-//
-// These prove the resolver contract directly: given a checkpoint's (model_type,
-// architectures) + a SYNTHETIC tensor manifest, ResolveTensorNames maps every REQUIRED
-// canonical tensor onto a source name present in the manifest, OR fails with a precise
-// error naming the family, the missing canonical tensor, and the source names searched.
-// Manifests are presence-only (the resolver inspects manifest KEYS, never bytes), so each
-// fixture is a tiny set of names — no weights, no real checkpoint.
-//
-// The Llama/SmolLM2/Qwen no-op is proven by TestResolverLlamaIdentityNoOp: every required
-// canonical tensor resolves to ITSELF (zero renames), which is the load-path-unchanged
-// guarantee at the name level (the numeric no-op is TestArchLlamaNoOp). gpt-oss (#24) and
-// DeepSeek MLA (#25) are dependency-gated scaffolds whose per-family completeness proof is a
-// t.Skip naming the missing artifact — see the bottom of this file.
-
 import (
 	"os"
 	"strings"
 	"testing"
 )
 
-// manifestKeys builds a presence-only manifest from a list of tensor names. The tensorMeta
-// value is irrelevant to ResolveTensorNames, which checks key presence only.
 func manifestKeys(names ...string) map[string]tensorMeta {
 	man := make(map[string]tensorMeta, len(names))
 	for _, n := range names {
@@ -31,8 +14,6 @@ func manifestKeys(names ...string) map[string]tensorMeta {
 	return man
 }
 
-// assertResolvesTo runs the resolver and asserts each canonical->source pair holds. It also
-// asserts the resolved family label matches.
 func assertResolvesTo(t *testing.T, cfg Config, man map[string]tensorMeta, wantFamily string, pairs map[string]string) *Resolution {
 	t.Helper()
 	res, err := ResolveTensorNames(cfg, man)
@@ -50,8 +31,6 @@ func assertResolvesTo(t *testing.T, cfg Config, man map[string]tensorMeta, wantF
 	return res
 }
 
-// assertResolveError asserts the resolver fails and the error mentions every wanted
-// substring (family label, the missing canonical tensor, and the "searched:" trailer).
 func assertResolveError(t *testing.T, cfg Config, man map[string]tensorMeta, wantSubstrs ...string) {
 	t.Helper()
 	res, err := ResolveTensorNames(cfg, man)
@@ -65,11 +44,6 @@ func assertResolveError(t *testing.T, cfg Config, man map[string]tensorMeta, wan
 	}
 }
 
-// ---- Llama / SmolLM2 / Qwen identity no-op -----------------------------------------
-
-// TestResolverLlamaIdentityNoOp proves the load path is unchanged at the NAME level for
-// Llama/SmolLM2: a synthetic Llama manifest (built by NewSynthetic, the same layout Load
-// produces) resolves every required canonical tensor to ITSELF, with zero renames.
 func TestResolverLlamaIdentityNoOp(t *testing.T) {
 	cfg := Config{
 		HiddenSize: 8, NumLayers: 2, NumHeads: 4, NumKVHeads: 2, HeadDim: 2,
@@ -91,7 +65,6 @@ func TestResolverLlamaIdentityNoOp(t *testing.T) {
 			t.Errorf("identity broken: canonical %q resolved to source %q (expected identity)", canonical, src)
 		}
 	}
-	// Spot-check the required canonical tensors appear (identity) across both layers.
 	for _, want := range []string{
 		"model.embed_tokens.weight",
 		"model.norm.weight",
@@ -111,9 +84,6 @@ func TestResolverLlamaIdentityNoOp(t *testing.T) {
 	}
 }
 
-// TestResolverQwenRoutesToIdentity confirms a Qwen checkpoint (HF-standard names) routes to
-// the identity (no-op) spec, like Llama/SmolLM2 — it carries q/k/v projection bias, which
-// resolves via the optional bias reqs.
 func TestResolverQwenRoutesToIdentity(t *testing.T) {
 	p := layerPrefix(0)
 	man := manifestKeys(
@@ -133,11 +103,6 @@ func TestResolverQwenRoutesToIdentity(t *testing.T) {
 	})
 }
 
-// ---- GPT-NeoX / Falcon / MPT / StableLM (fused or renamed q/k/v) --------------------
-
-// TestResolverGPTNeoX proves the gpt_neox.* source vocabulary resolves: a fused
-// attention.query_key_value satisfies all three of q/k/v, attention.dense -> o_proj, the
-// dense MLP renames, the embed/final-norm aliases, and the embed_out -> lm_head untie.
 func TestResolverGPTNeoX(t *testing.T) {
 	p := layerPrefix(0)
 	src := "gpt_neox.layers.0."
@@ -170,8 +135,6 @@ func TestResolverGPTNeoX(t *testing.T) {
 	})
 }
 
-// TestResolverGPTNeoXMissingQKVIsPreciseError proves a NeoX manifest missing the fused
-// query_key_value fails naming both the canonical tensor AND the fused source searched.
 func TestResolverGPTNeoXMissingQKVIsPreciseError(t *testing.T) {
 	src := "gpt_neox.layers.0."
 	man := manifestKeys(
@@ -179,7 +142,6 @@ func TestResolverGPTNeoXMissingQKVIsPreciseError(t *testing.T) {
 		"gpt_neox.final_layer_norm.weight",
 		src+"input_layernorm.weight",
 		src+"post_attention_layernorm.weight",
-		// fused query_key_value deliberately absent
 		src+"attention.dense.weight",
 		src+"mlp.dense_h_to_4h.weight",
 		src+"mlp.dense_4h_to_h.weight",
@@ -193,9 +155,6 @@ func TestResolverGPTNeoXMissingQKVIsPreciseError(t *testing.T) {
 	)
 }
 
-// TestResolverFalcon proves the transformer.h.* source vocabulary resolves: fused
-// query_key_value -> q/k/v, self_attention.dense -> o_proj, dense MLP, word_embeddings and
-// ln_f aliases (with final-norm bias).
 func TestResolverFalcon(t *testing.T) {
 	p := layerPrefix(0)
 	src := "transformer.h.0."
@@ -224,9 +183,6 @@ func TestResolverFalcon(t *testing.T) {
 	})
 }
 
-// TestResolverMPT proves the transformer.blocks.* source vocabulary resolves: fused
-// attn.Wqkv -> q/k/v, attn.out_proj -> o_proj, ffn.up_proj/down_proj -> gate/down, the
-// norm_1/norm_2 -> input/post-attention norms, and wte/norm_f globals (MPT is no-bias).
 func TestResolverMPT(t *testing.T) {
 	p := layerPrefix(0)
 	src := "transformer.blocks.0."
@@ -256,9 +212,6 @@ func TestResolverMPT(t *testing.T) {
 	})
 }
 
-// TestResolverStableLM proves StableLM uses the canonical identity name set (it does NOT
-// fuse or rename q/k/v — its LayerNorm-vs-RMSNorm and partial-RoPE axes are config, not
-// tensor renames). Its optional q/k/v projection bias resolves when present.
 func TestResolverStableLM(t *testing.T) {
 	p := layerPrefix(0)
 	man := manifestKeys(
@@ -278,15 +231,10 @@ func TestResolverStableLM(t *testing.T) {
 		p + "input_layernorm.bias":    p + "input_layernorm.bias",
 		"model.norm.bias":             "model.norm.bias",
 	})
-	// Dropping a required projection is a precise error naming the stablelm family.
 	delete(man, p+"self_attn.v_proj.weight")
 	assertResolveError(t, cfg, man, "stablelm family", p+"self_attn.v_proj.weight", "searched:")
 }
 
-// ---- OLMo2 (post-norm + qk-norm) ---------------------------------------------------
-
-// olmo2Manifest builds a complete single-layer OLMo2 manifest (post-norm block: no
-// input_layernorm and no pre_feedforward_layernorm; qk-norm always present).
 func olmo2Manifest() map[string]tensorMeta {
 	p := layerPrefix(0)
 	return manifestKeys(
@@ -310,8 +258,6 @@ func TestResolverOLMo2(t *testing.T) {
 	})
 }
 
-// TestResolverOLMo2MissingQKNormIsPreciseError proves OLMo2's qk-norm is REQUIRED: dropping
-// q_norm fails naming the olmo2 family and the missing canonical tensor.
 func TestResolverOLMo2MissingQKNormIsPreciseError(t *testing.T) {
 	p := layerPrefix(0)
 	man := olmo2Manifest()
@@ -320,8 +266,6 @@ func TestResolverOLMo2MissingQKNormIsPreciseError(t *testing.T) {
 	assertResolveError(t, cfg, man, "olmo2 family", p+"self_attn.q_norm.weight", "searched:")
 }
 
-// TestResolverOLMo2MissingPostFFNNormIsPreciseError proves the post-FFN norm is REQUIRED for
-// the OLMo2 post-norm block.
 func TestResolverOLMo2MissingPostFFNNormIsPreciseError(t *testing.T) {
 	p := layerPrefix(0)
 	man := olmo2Manifest()
@@ -330,10 +274,6 @@ func TestResolverOLMo2MissingPostFFNNormIsPreciseError(t *testing.T) {
 	assertResolveError(t, cfg, man, "olmo2 family", p+"post_feedforward_layernorm.weight")
 }
 
-// ---- Gemma 2 / Gemma 3 (sandwich norms; Gemma3 adds qk-norm) -----------------------
-
-// gemmaManifest builds a single-layer Gemma manifest. withQKNorm adds the Gemma3 per-head
-// qk-norms. Gemma's SandwichNorm reads FOUR norms per layer that the Llama set never had.
 func gemmaManifest(withQKNorm bool) map[string]tensorMeta {
 	p := layerPrefix(0)
 	names := []string{
@@ -352,8 +292,6 @@ func gemmaManifest(withQKNorm bool) map[string]tensorMeta {
 	return manifestKeys(names...)
 }
 
-// TestResolverGemma2 proves a Gemma 2 manifest (no qk-norm) resolves all four sandwich
-// norms, and that dropping the pre-feedforward norm is a precise error.
 func TestResolverGemma2(t *testing.T) {
 	p := layerPrefix(0)
 	cfg := Config{NumLayers: 1, ModelType: "gemma2", QKNorm: false}
@@ -368,8 +306,6 @@ func TestResolverGemma2(t *testing.T) {
 	assertResolveError(t, cfg, man, "gemma family", p+"pre_feedforward_layernorm.weight", "searched:")
 }
 
-// TestResolverGemma3QKNorm proves Gemma 3 (QKNorm on) REQUIRES the per-head qk-norms in
-// addition to the four sandwich norms: dropping k_norm is a precise error.
 func TestResolverGemma3QKNorm(t *testing.T) {
 	p := layerPrefix(0)
 	cfg := Config{NumLayers: 1, ModelType: "gemma3", QKNorm: true}
@@ -382,11 +318,6 @@ func TestResolverGemma3QKNorm(t *testing.T) {
 	assertResolveError(t, cfg, man, "gemma family", p+"self_attn.k_norm.weight")
 }
 
-// ---- Cohere Command-R / R+ / R7B (parallel residual; R7B adds qk-norm) -------------
-
-// cohereManifest builds a single-layer Cohere manifest. Cohere's ParallelResidual block
-// reads ONE shared input_layernorm for both attention and FFN, so post_attention_layernorm
-// is optional. withQKNorm adds the Command-R7B / Cohere2 per-head qk-norms.
 func cohereManifest(withQKNorm bool) map[string]tensorMeta {
 	p := layerPrefix(0)
 	names := []string{
@@ -402,17 +333,12 @@ func cohereManifest(withQKNorm bool) map[string]tensorMeta {
 	return manifestKeys(names...)
 }
 
-// TestResolverCohereSharedNorm proves the original Command-R / R+ (no qk-norm) resolves with
-// a SINGLE shared input_layernorm and no separate post_attention_layernorm (optional) and no
-// qk-norm (optional when QKNorm is off).
 func TestResolverCohereSharedNorm(t *testing.T) {
 	p := layerPrefix(0)
 	cfg := Config{NumLayers: 1, ModelType: "cohere", QKNorm: false}
 	res := assertResolvesTo(t, cfg, cohereManifest(false), "cohere", map[string]string{
 		p + "input_layernorm.weight": p + "input_layernorm.weight",
 	})
-	// post_attention_layernorm and qk-norm are optional here and were absent: they must NOT
-	// appear in the resolution.
 	for _, absent := range []string{
 		p + "post_attention_layernorm.weight",
 		p + "self_attn.q_norm.weight",
@@ -424,32 +350,22 @@ func TestResolverCohereSharedNorm(t *testing.T) {
 	}
 }
 
-// TestResolverCohere2QKNormRequired proves Command-R7B / Cohere2 (QKNorm on) REQUIRES the
-// per-head qk-norms: absent -> precise error; present -> resolves.
 func TestResolverCohere2QKNormRequired(t *testing.T) {
 	p := layerPrefix(0)
 	cfg := Config{NumLayers: 1, ModelType: "cohere2", QKNorm: true}
-	// Missing qk-norm is a precise error.
 	assertResolveError(t, cfg, cohereManifest(false), "cohere family", p+"self_attn.q_norm.weight", "searched:")
-	// With qk-norm present it resolves.
 	assertResolvesTo(t, cfg, cohereManifest(true), "cohere", map[string]string{
 		p + "self_attn.q_norm.weight": p + "self_attn.q_norm.weight",
 		p + "self_attn.k_norm.weight": p + "self_attn.k_norm.weight",
 	})
 }
 
-// ---- generic precise-error contract -------------------------------------------------
-
-// TestResolverPreciseErrorNamesFamilyAndTensor proves the precise-error contract on the
-// identity path: a Llama manifest missing one required projection fails with a message
-// naming the family, the exact missing canonical tensor, and the searched source list.
 func TestResolverPreciseErrorNamesFamilyAndTensor(t *testing.T) {
 	p := layerPrefix(0)
 	man := manifestKeys(
 		"model.embed_tokens.weight", "model.norm.weight",
 		p+"input_layernorm.weight",
 		p+"self_attn.q_proj.weight", p+"self_attn.k_proj.weight",
-		// v_proj deliberately absent
 		p+"self_attn.o_proj.weight",
 		p+"post_attention_layernorm.weight",
 		p+"mlp.gate_proj.weight", p+"mlp.up_proj.weight", p+"mlp.down_proj.weight",
@@ -463,12 +379,6 @@ func TestResolverPreciseErrorNamesFamilyAndTensor(t *testing.T) {
 	)
 }
 
-// ---- dependency-gated scaffolds (#24 gpt-oss MXFP4, #25 DeepSeek MLA) ---------------
-
-// TestResolverGPTOSSScaffold_Skip proves gpt-oss routes to its (globals-only) scaffold spec,
-// then skips the per-layer completeness proof: gpt-oss MoE expert + attention-sink weights
-// ship in the MXFP4 4-bit block format that #24 has not yet exposed, and no real gpt-oss
-// checkpoint is available to pin those names without risking a wrong canonical mapping.
 func TestResolverGPTOSSScaffold_Skip(t *testing.T) {
 	res, err := ResolveTensorNames(
 		Config{NumLayers: 0, ModelType: "gpt_oss"},
@@ -485,11 +395,6 @@ func TestResolverGPTOSSScaffold_Skip(t *testing.T) {
 		"deferred to a real gpt-oss artifact rather than invented from memory.")
 }
 
-// TestResolverDeepSeekMLAScaffold_Skip proves DeepSeek routes to its (globals-only) scaffold
-// spec, then skips the per-layer completeness proof: MLA's low-rank q_a/q_b/kv_a/kv_b
-// projections + latent KV cache are a different attention tensor shape entirely, gated by #25
-// (which has not moved the runtime past the synthetic MLA layout), and pinning their names
-// needs a real DeepSeek manifest this task does not have.
 func TestResolverDeepSeekMLAScaffold_Skip(t *testing.T) {
 	res, err := ResolveTensorNames(
 		Config{NumLayers: 0, ModelType: "deepseek_v3"},
@@ -507,13 +412,7 @@ func TestResolverDeepSeekMLAScaffold_Skip(t *testing.T) {
 		"would silently mis-load weights.")
 }
 
-// ---- real-checkpoint smoke (skip when no artifact is present) -----------------------
-
-// TestResolverRealCheckpointSmoke_SkipWhenAbsent runs ResolveTensorNames against a REAL
 // fak-exported checkpoint (config.json + manifest.json + weights.f32, the layout Load reads)
-// when FAK_RESOLVER_CHECKPOINT_DIR points at one; otherwise it skips. This is the
-// "when artifacts are available" smoke the acceptance criteria asks for, wired so CI without
-// model weights stays green.
 func TestResolverRealCheckpointSmoke_SkipWhenAbsent(t *testing.T) {
 	dir := os.Getenv("FAK_RESOLVER_CHECKPOINT_DIR")
 	if dir == "" {

@@ -7,9 +7,6 @@ import (
 )
 
 // fak-test:runtime fast est=100ms lane=default
-// Runtime estimate is unmeasured. The existing Flash official-pair loader tests
-// exercise the production caller; this witness pins edge-tile conversion and
-// the finite-pair refusal against the preserved scalar decoder.
 func TestV4DenseFP8TiledQuantizeMatchesReference(t *testing.T) {
 	const rows, cols = 129, 160
 	shape := []int{rows, cols}
@@ -20,8 +17,6 @@ func TestV4DenseFP8TiledQuantizeMatchesReference(t *testing.T) {
 			weights[i]--
 		}
 	}
-	// Includes the smallest E8M0 scale, a sub-unit scale and the largest
-	// power-of-two scale for which every finite E4M3 product remains finite.
 	scales := []byte{0, 119, 127, 246}
 	expanded, err := decodeV4DenseFP8("oracle", shape, weights, scales)
 	if err != nil {

@@ -11,8 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/polymodel"
 )
 
-// DeviceDraftVerification is one greedy target decision plus its exact live-state
-// transaction receipt. Correction is the target token after Accepted.
 type DeviceDraftVerification struct {
 	Accepted              []int
 	Correction            int
@@ -22,9 +20,6 @@ type DeviceDraftVerification struct {
 	CommittedPrefixTokens int
 }
 
-// VerifyGreedyDeviceDraft verifies a bounded linear draft with one resident
-// Qwen3.8 sequence invocation. It implements raw temperature-zero argmax only;
-// callers with sampling, penalties, or logit bias must keep ordinary decoding.
 func (s *Session) VerifyGreedyDeviceDraft(ctx context.Context, draft []int, boundaryLogits []float32) (out DeviceDraftVerification, err error) {
 	setupStarted := time.Now()
 	if err := ctx.Err(); err != nil {
@@ -130,9 +125,6 @@ func sessionCommittedPrefixTokens(s *Session) int {
 	return 0
 }
 
-// SpecDecodeGreedyDevice executes a fresh-session greedy run using any linear
-// ProposalGenerator, including prompt n-grams, while the target transaction owns
-// device KV and recurrent commit/restore semantics.
 func SpecDecodeGreedyDevice(ctx context.Context, target *Session, prompt []int, n, k int, generator ProposalGenerator) (polymodel.SpecDecodeRun, error) {
 	if target == nil || target.M == nil || target.Backend == nil {
 		return polymodel.SpecDecodeRun{}, ErrSpeculativeNilTarget

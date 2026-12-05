@@ -5,25 +5,6 @@ import (
 	"testing"
 )
 
-// tensor_parallel_vocab_test.go — the gates for the VOCAB-PARALLEL tensor-parallel subsystem
-// (tensor_parallel_vocab.go, the vLLM VocabParallelEmbedding/ParallelLMHead port). The gate
-// grammar matches tensor_parallel_forward_test.go:
-//
-//   - the masked-input helper == upstream get_masked_input_and_mask's degenerate form
-//     (band test, out-of-band -> row 0 + mask);
-//   - the vocab-parallel embedding == (max|Δ|=0) the monolith embedBand at ANY rank count
-//     (only the owning rank contributes a nonzero row, so the AllReduce adds zeros);
-//   - the vocab-parallel head == (max|Δ|=0) the monolith logitsFromHidden tail at ANY rank
-//     count (each logit is one rank's fdot over the same weight rows; the gather concat in
-//     rank order IS token-id order — the identity form of upstream's
-//     get_sharded_to_full_mapping);
-//   - ForwardTP(VocabRanks=N) == (max|Δ|=0) ForwardTP(VocabRanks<=1) end to end, which is
-//     itself bit-exact vs Forward at ranks=1 (the transitive HF-oracle gate);
-//   - every unsupported seam refuses with a named error (out-of-range id, quant-resident
-//     head, prism transform, LoRA delta, packed Q2K table).
-
-// tpVocabIDs spans the whole fixture vocabulary, including band boundaries for every rank
-// count under test (0 and V-1 are the outer edges; the interior ids cross every band seam).
 func tpVocabIDs(vocab int) []int {
 	ids := make([]int, 0, 12)
 	for _, id := range []int{0, 1, 3, 7, 8, 15, 16, 23, 24, 31, 39} {
@@ -34,9 +15,6 @@ func tpVocabIDs(vocab int) []int {
 	return append(ids, vocab-1)
 }
 
-// TestMaskedVocabShardInputPortsUpstreamMask pins the degenerate form of upstream
-// get_masked_input_and_mask: in-band ids shift to the local band index, out-of-band ids map
-// to local row 0 with the input mask set (the rows masked_fill_ zeroes before the reduce).
 func TestMaskedVocabShardInputPortsUpstreamMask(t *testing.T) {
 	s := TPShard{Rank: 1, Lo: 8, Hi: 24}
 	ids := []int{0, 7, 8, 9, 23, 24, 39}
@@ -50,10 +28,6 @@ func TestMaskedVocabShardInputPortsUpstreamMask(t *testing.T) {
 	}
 }
 
-// TestVocabParallelEmbeddingMatchesMonolith gates the vocab-parallel embedding against the
-// monolith embedBand (which includes the arch embed scale) at max|Δ|=0 for every rank count,
-// including non-divisible tilings (3 and 5 over V=40 exercise the remainder-on-first-shards
-// bands upstream never produces with its padded divide).
 func TestVocabParallelEmbeddingMatchesMonolith(t *testing.T) {
 	m := NewSynthetic(tpFwdBaseCfg())
 	ids := tpVocabIDs(m.Cfg.VocabSize)
@@ -77,16 +51,10 @@ func TestVocabParallelEmbeddingMatchesMonolith(t *testing.T) {
 	}
 }
 
-// TestVocabParallelHeadLogitsMatchesMonolith gates the vocab-parallel head against the
-// monolith tail logitsFromHidden (final norm -> head matmul -> logit scale) at max|Δ|=0,
-// first with the synthetic model's TIED head (head == embed table), then with an UNTIED
-// head (an injected lm_head.weight distinct from the embedding).
 func TestVocabParallelHeadLogitsMatchesMonolith(t *testing.T) {
 	cfg := tpFwdBaseCfg()
 	H, V := cfg.HiddenSize, cfg.VocabSize
 	m := NewSynthetic(cfg)
-	// Any hidden vectors work as the tail's input; use deterministic pseudo-random ones so
-	// the head matmul is exercised on non-degenerate activations.
 	x := make([][]float32, 4)
 	for t := range x {
 		x[t] = tpRand(H, uint64(900+t))
@@ -110,8 +78,6 @@ func TestVocabParallelHeadLogitsMatchesMonolith(t *testing.T) {
 		}
 	}
 
-	// UNTIED head: inject a distinct lm_head.weight; headName() must now resolve to it and
-	// the sharded bands must still reproduce the monolith tail bit-exactly.
 	head := tpRand(V*H, 777)
 	tpInjectTensors(m, map[string]tpTensor{"lm_head.weight": {shape: []int{V, H}, vals: head}})
 	if got := m.headName(); got != "lm_head.weight" {
@@ -137,10 +103,6 @@ func TestVocabParallelHeadLogitsMatchesMonolith(t *testing.T) {
 	}
 }
 
-// TestForwardTPVocabRanksMatchesRanks1AndForward gates the WIRED path end to end:
-// ForwardTP with the vocab tail armed reproduces the monolith-tail ForwardTP bit-exactly
-// (logits AND every hidden layer), and with attn/ffn at 1 rank it reproduces Forward
-// bit-exactly — extending the transitive HF-oracle chain to the vocab-parallel tail.
 func TestForwardTPVocabRanksMatchesRanks1AndForward(t *testing.T) {
 	m := NewSynthetic(tpFwdBaseCfg())
 	ids := tpVocabIDs(m.Cfg.VocabSize)
@@ -169,8 +131,6 @@ func TestForwardTPVocabRanksMatchesRanks1AndForward(t *testing.T) {
 		}
 	}
 
-	// The composed gate: attn=ffn=1 rank + vocab-parallel tail == the monolithic Forward
-	// (bit-exact), so the vocab tail inherits the HF oracle transitively.
 	fwd := m.Forward(ids)
 	got, err := m.ForwardTP(ids, TPConfig{VocabRanks: 4})
 	if err != nil {
@@ -185,10 +145,6 @@ func TestForwardTPVocabRanksMatchesRanks1AndForward(t *testing.T) {
 	}
 }
 
-// TestForwardTPVocabFailClosed pins the named refusals: an out-of-range id, a missing head
-// tensor, a quant-resident head, a prism input transform on the head, an active LoRA delta
-// on the head, and the packed Q2K embedding table — each refuses the whole forward up front
-// instead of mis-serving it.
 func TestForwardTPVocabFailClosed(t *testing.T) {
 	cfg := tpFwdBaseCfg()
 	H, V := cfg.HiddenSize, cfg.VocabSize
@@ -205,37 +161,28 @@ func TestForwardTPVocabFailClosed(t *testing.T) {
 		t.Fatal("negative id: want a named refusal, got nil")
 	}
 
-	// Missing head tensor, unit level: a bare model has neither an f32 head nor any
-	// quant store, so the head refusal names the missing tensor.
 	mb := &Model{Cfg: cfg}
 	if err := mb.requireTPHeadResidentF32(); err == nil || !contains(err.Error(), "no resident tensor") {
 		t.Fatalf("missing head: want the no-resident-tensor refusal, got %v", err)
 	}
-	// ForwardTP level, tied model: the head IS the embed table, so stripping the manifest
-	// fires the EMBEDDING residency refusal first (the correct first refusal).
 	m := NewSynthetic(cfg)
 	delete(m.manifest, "model.embed_tokens.weight")
 	if _, err := m.ForwardTP([]int{1, 2}, TPConfig{VocabRanks: 2}); err == nil || !contains(err.Error(), "not resident f32") {
 		t.Fatalf("stripped tied table: want the embedding residency refusal, got %v", err)
 	}
 
-	// Quant-resident head (untied): lm_head present ONLY in the Q8 store — the monolith
-	// tail would read it via residentMatRows; the sharded band matmul cannot.
 	mq := NewSynthetic(cfg)
 	mq.q8w = map[string]*q8Tensor{"lm_head.weight": {out: V, in: H, nblk: 1}}
 	if _, err := mq.ForwardTP([]int{1, 2}, TPConfig{VocabRanks: 2}); err == nil || !contains(err.Error(), "quant-resident") {
 		t.Fatalf("quant-resident head: want the quant-resident refusal, got %v", err)
 	}
 
-	// Prism input transform on the head (the seam residentMatRows applies and the band
-	// matmul bypasses).
 	mp := NewSynthetic(cfg)
 	mp.prism = &prismHadamardState{weightWidth: map[string]int{"model.embed_tokens.weight": H}}
 	if _, err := mp.ForwardTP([]int{1, 2}, TPConfig{VocabRanks: 2}); err == nil || !contains(err.Error(), "prism") {
 		t.Fatalf("prism head: want the prism refusal, got %v", err)
 	}
 
-	// Active LoRA delta on the head.
 	ml := NewSynthetic(cfg)
 	ml.lora = NewLoRASet()
 	rank := 4
@@ -250,7 +197,6 @@ func TestForwardTPVocabFailClosed(t *testing.T) {
 		t.Fatalf("lora head: want the LoRA refusal, got %v", err)
 	}
 
-	// Packed Q2K embedding table: no f32 rows to shard.
 	mq2 := NewSynthetic(cfg)
 	mq2.Q2KEmbedding = &Q2KEmbedding{}
 	if _, err := mq2.ForwardTP([]int{1, 2}, TPConfig{VocabRanks: 2}); err == nil || !contains(err.Error(), "Q2K") {

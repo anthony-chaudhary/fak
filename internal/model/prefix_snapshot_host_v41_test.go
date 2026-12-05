@@ -9,8 +9,6 @@ import (
 )
 
 // fak-test:runtime fast est=10ms lane=default
-// Direct API coverage: current automatic device-pressure admission separately
-// refuses unqualified V4.1 backends. No physical GPU execution is implied here.
 func TestHostPrefixSnapshotRefusesV41BeforeTransfer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -59,8 +57,6 @@ func TestHostPrefixSnapshotRestoreRefusesV41BeforeAllocation(t *testing.T) {
 		t.Fatalf("ordinary model staging failed: %v", err)
 	}
 	defer host.Close()
-	// A decoded or directly constructed image may declare V4.1 even though its
-	// type cannot hold the required continuation. Restore must check independently.
 	host.cache.cfg.ModelType = "deepseek_v41"
 	cache, backend := host.cache, host.backend
 	wantKV := host.kv.Clone()
@@ -71,7 +67,6 @@ func TestHostPrefixSnapshotRestoreRefusesV41BeforeAllocation(t *testing.T) {
 	if be.restores != 0 || host.cache != cache || host.backend != backend || !reflect.DeepEqual(host.kv, wantKV) {
 		t.Fatal("refusal allocated a KV owner or consumed the host image")
 	}
-	// Keep the existing ordinary-model route and payload ownership intact.
 	host.cache.cfg.ModelType = "llama"
 	live, err = host.Restore()
 	if err != nil || live == nil || be.restores != 1 {

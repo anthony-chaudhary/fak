@@ -9,9 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// compactCell drives the REAL observeCompaction the serve path calls (internal/gateway
-// messages.go), so these numbers are produced by production bookkeeping rather than by a
-// hand-built map. fires counts fired attempts; bails is reason -> count.
 func compactCell(t *testing.T, fires int, bails map[string]int) *gatewayMetrics {
 	t.Helper()
 	m := newGatewayMetrics(time.Now())
@@ -26,9 +23,6 @@ func compactCell(t *testing.T, fires int, bails map[string]int) *gatewayMetrics 
 	return m
 }
 
-// rawBailRate is the rate that shipped before #5443: every non-fire over every attempt.
-// Reproduced here (rather than read from a helper) so the test pins the DEFECT as well as the
-// fix — if the old reading were not really unseparable, the fixture would prove nothing.
 func rawBailRate(m *gatewayMetrics) float64 {
 	snap := m.compactionSnapshotData()
 	fired, bailed := snap.attempts["fired"], snap.attempts["bailed"]
@@ -46,19 +40,6 @@ func candidateBailRateOf(m *gatewayMetrics) float64 {
 
 func round4(v float64) float64 { return math.Round(v*1e4) / 1e4 }
 
-// TestCandidateBailRateSeparatesHealthyFromBrokenWhereRawRateCannot is the #5443 witness.
-//
-// Two cells carry the SAME 900-request non-candidate flood — short auxiliary pings, non-JSON
-// bodies, absent messages[], undecodable messages[] — which is what real mixed fleet traffic
-// looks like once a compaction budget is set and every Anthropic passthrough is attempted:
-//
-//	healthy: 50 fires,  0 eligible bails, 900 non-candidate bails
-//	broken:   1 fire,  49 eligible bails, 900 non-candidate bails
-//
-// The healthy cell compacts on nearly every attempt that COULD compact; the broken one bails
-// 98% of them, mostly to prefix_mismatch — the single fak-fault cache signal. Under the raw
-// rate they read 0.9474 and 0.9989 and no alert threshold usefully separates them. Under the
-// candidate rate they read 0.0000 and 0.9800.
 func TestCandidateBailRateSeparatesHealthyFromBrokenWhereRawRateCannot(t *testing.T) {
 	nonCandidateFlood := map[string]int{
 		agent.CompactReasonTooFewMsgs:   600,
@@ -90,16 +71,10 @@ func TestCandidateBailRateSeparatesHealthyFromBrokenWhereRawRateCannot(t *testin
 	}
 	broken := compactCell(t, 1, brokenBails)
 
-	// --- the DEFECT, pinned. ---
 	rawHealthy, rawBroken := round4(rawBailRate(healthy)), round4(rawBailRate(broken))
 	if rawHealthy != 0.9474 || rawBroken != 0.9989 {
 		t.Fatalf("raw bail rate = healthy %.4f / broken %.4f, want 0.9474 / 0.9989 — the fixture no longer reproduces the reported defect", rawHealthy, rawBroken)
 	}
-	// A conventional "most attempts are declining" alert sits somewhere at or below 0.95. At
-	// any such threshold BOTH cells fire, including the one where the compactor is working
-	// perfectly. The only thresholds that separate them live in the 0.0516-wide sliver
-	// (0.9474, 0.9989] at the very top of the range — which is what "cannot be alerted on"
-	// means concretely.
 	for _, threshold := range []float64{0.5, 0.75, 0.9, 0.9474} {
 		if !(rawHealthy >= threshold && rawBroken >= threshold) {
 			t.Fatalf("raw rate at threshold %.4f: healthy %.4f / broken %.4f — the defect claim requires BOTH to alert", threshold, rawHealthy, rawBroken)
@@ -109,7 +84,6 @@ func TestCandidateBailRateSeparatesHealthyFromBrokenWhereRawRateCannot(t *testin
 		t.Fatalf("raw-rate gap = %.4f, want < 0.06 — a healthy and a broken compactor must be indistinguishable for this fixture to reproduce #5443", gap)
 	}
 
-	// --- the FIX. ---
 	newHealthy, newBroken := round4(candidateBailRateOf(healthy)), round4(candidateBailRateOf(broken))
 	if newHealthy != 0.0000 || newBroken != 0.9800 {
 		t.Fatalf("candidate bail rate = healthy %.4f / broken %.4f, want 0.0000 / 0.9800", newHealthy, newBroken)
@@ -119,7 +93,6 @@ func TestCandidateBailRateSeparatesHealthyFromBrokenWhereRawRateCannot(t *testin
 		t.Fatalf("candidate rate does not separate at the %.2f threshold: healthy %.4f / broken %.4f", alertAt, newHealthy, newBroken)
 	}
 
-	// --- the counters the fix must NOT redefine. ---
 	for _, c := range []struct {
 		name       string
 		m          *gatewayMetrics
@@ -146,9 +119,6 @@ func TestCandidateBailRateSeparatesHealthyFromBrokenWhereRawRateCannot(t *testin
 	}
 }
 
-// TestCandidateBailRateFailsOpenOnUnregisteredReason: a reason internal/agent has not
-// registered must count as a CANDIDATE, so a vocabulary addition that skips registration
-// leaves the rate conservatively high instead of silently shrinking the measured population.
 func TestCandidateBailRateFailsOpenOnUnregisteredReason(t *testing.T) {
 	m := compactCell(t, 1, map[string]int{
 		agent.CompactReasonTooFewMsgs: 98, // never a candidate
@@ -163,9 +133,6 @@ func TestCandidateBailRateFailsOpenOnUnregisteredReason(t *testing.T) {
 	}
 }
 
-// TestCompactionBailRateSeriesRendered drives the real Prometheus rendering function so the
-// fix is reachable from a scrape, not merely computable in a test. Reverting the
-// metrics_render.go edit reds this.
 func TestCompactionBailRateSeriesRendered(t *testing.T) {
 	m := compactCell(t, 1, map[string]int{
 		agent.CompactReasonTooFewMsgs:     900,
@@ -177,12 +144,10 @@ func TestCompactionBailRateSeriesRendered(t *testing.T) {
 	out := b.String()
 
 	for _, want := range []string{
-		// unchanged by this fix
 		`fak_gateway_compaction_attempts_total{outcome="fired"} 1`,
 		`fak_gateway_compaction_attempts_total{outcome="bailed"} 949`,
 		`fak_gateway_compaction_bail_reason_total{reason="too_few_msgs"} 900`,
 		`fak_gateway_compaction_bail_reason_total{reason="prefix_mismatch"} 49`,
-		// added alongside
 		"fak_gateway_compaction_non_candidate_bails_total 900",
 		"fak_gateway_compaction_candidate_bail_rate 0.98",
 		"# TYPE fak_gateway_compaction_candidate_bail_rate gauge",
@@ -194,12 +159,6 @@ func TestCompactionBailRateSeriesRendered(t *testing.T) {
 	}
 }
 
-// TestCompactionBailHelpEnumeratesEveryEmittedReason is the #5441 witness. The HELP for
-// fak_gateway_compaction_bail_reason_total claims its label set is CLOSED; that claim is
-// falsifiable, and it was false — 9 members declared against 13 emitted, so decode_failed
-// (#5387), cached_span, malformed_body and burst_unprofitable were invisible to anyone who
-// built an alert over the declared labels. The list is now derived from
-// agent.CompactBailReasons(), so this asserts the derivation reaches the rendered bytes.
 func TestCompactionBailHelpEnumeratesEveryEmittedReason(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 	var b strings.Builder
@@ -225,7 +184,6 @@ func TestCompactionBailHelpEnumeratesEveryEmittedReason(t *testing.T) {
 			t.Errorf("HELP omits emitted bail reason %q — a closed-set claim that drops a label is what #5441 reports\n--- HELP ---\n%s", r, help)
 		}
 	}
-	// The four that were missing, named explicitly so a regression says WHICH.
 	for _, r := range []string{
 		agent.CompactReasonDecodeFailed,
 		agent.CompactReasonCachedSpan,
@@ -236,7 +194,6 @@ func TestCompactionBailHelpEnumeratesEveryEmittedReason(t *testing.T) {
 			t.Errorf("HELP omits %q — one of the four members the hand-typed closed set dropped", r)
 		}
 	}
-	// A HELP line must stay one line, or the exposition is malformed.
 	if strings.Contains(help[len("# HELP "):], "\n") {
 		t.Errorf("HELP line contains a newline")
 	}

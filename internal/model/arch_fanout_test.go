@@ -11,10 +11,6 @@ import (
 	"testing"
 )
 
-// TestArchFanout verifies via AST inspection that the Stage-2 mechanical-axis
-// helpers in arch.go (applyRopeScaling, applyQKNormCfg) are wired across the
-// forward twins and that no non-test file outside arch.go open-codes RoPE
-// scaling schemes or per-head QK-norm dispatch.
 func TestArchFanout(t *testing.T) {
 	dir, err := os.Getwd()
 	if err != nil {
@@ -39,7 +35,6 @@ func TestArchFanout(t *testing.T) {
 		files[name] = f
 	}
 
-	// 1. arch.go must define applyRopeScaling and applyQKNormCfg.
 	archFile, ok := files["arch.go"]
 	if !ok {
 		t.Fatalf("arch.go not found in %s", dir)
@@ -51,8 +46,6 @@ func TestArchFanout(t *testing.T) {
 		}
 	}
 
-	// 2. No non-test file outside arch.go may open-code a RopeScaling switch or
-	// QKNormPerHeadWeight dispatch branch.
 	var driftViolations []string
 	for name, f := range files {
 		if name == "arch.go" {
@@ -67,9 +60,6 @@ func TestArchFanout(t *testing.T) {
 				}
 			case *ast.SelectorExpr:
 				if x.Sel.Name == "QKNormPerHeadWeight" && hasEnclosingCall(f, x.Pos()) {
-					// Config derivation and capability checks inspect QKNormPerHeadWeight;
-					// only flag if a file outside arch.go also calls applyRMSNormInPlaceCfg
-					// or applyNormInPlaceCfg alongside QKNormPerHeadWeight.
 					if fileCalls(f, "applyRMSNormInPlaceCfg") || fileCalls(f, "applyNormInPlaceCfg") {
 						pos := fset.Position(x.Pos())
 						driftViolations = append(driftViolations, pos.String()+": open-coded QKNormPerHeadWeight norm dispatch outside arch.go")
@@ -84,8 +74,6 @@ func TestArchFanout(t *testing.T) {
 		t.Errorf("open-coded arch drift detected:\n  %s", strings.Join(driftViolations, "\n  "))
 	}
 
-	// 3. Forward twins must invoke the arch.go RoPE scaling and QK-norm helpers
-	// (directly or via their single-source wrappers).
 	ropeHelperCallers := []string{
 		"rope.go",
 	}

@@ -9,9 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// AnthropicMessagesAdapter is the native Anthropic Messages API protocol adapter
-// for local Qwen ChatML serving. It translates between the Anthropic Messages wire
-// protocol (as used by Claude Code and Anthropic SDKs) and local Qwen ChatML conventions.
 type AnthropicMessagesAdapter struct {
 	server *Server
 }
@@ -21,9 +18,6 @@ func NewAnthropicMessagesAdapter(s *Server) *AnthropicMessagesAdapter {
 	return &AnthropicMessagesAdapter{server: s}
 }
 
-// RegisterRoutes registers the Anthropic Messages API endpoints:
-// - POST /v1/messages
-// - POST /v1/messages/count_tokens
 func (a *AnthropicMessagesAdapter) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/v1/messages", a.HandleMessages)
 	mux.HandleFunc("/v1/messages/count_tokens", a.HandleCountTokens)
@@ -58,9 +52,6 @@ func FormatQwenNamedToolResponse(name, content string) string {
 	return FormatQwenToolResponse(content)
 }
 
-// TranslateToQwenChatML maps canonical transcript messages to Qwen ChatML conventions:
-// - Prior assistant tool calls are represented with <tool_call> tags in assistant content.
-// - Inbound tool results (RoleTool) are represented as <tool_response> blocks in user messages.
 func TranslateToQwenChatML(messages []agent.Message) []agent.Message {
 	out := make([]agent.Message, 0, len(messages))
 	for _, m := range messages {
@@ -95,10 +86,6 @@ func TranslateToQwenChatML(messages []agent.Message) []agent.Message {
 	return out
 }
 
-// ParseQwenToolCalls inspects model output text for Qwen ChatML <tool_call> syntax
-// (both Hermes JSON format and Qwen XML <function=...><parameter=...> format).
-// It converts any detected tool calls into structured ToolCalls with "toolu_" IDs,
-// and strips the <tool_call> tags from the content text so only natural language prose remains.
 func ParseQwenToolCalls(content string, offered agent.OfferedTools) (string, []agent.ToolCall) {
 	msg := agent.LiftTextToolCalls(agent.Message{Role: agent.RoleAssistant, Content: content}, offered)
 	prose := strings.TrimSpace(msg.Content)
@@ -126,30 +113,18 @@ func ParseQwenToolCalls(content string, offered agent.OfferedTools) (string, []a
 	return prose, calls
 }
 
-// frontDoorToolCalls returns a copy of the surviving calls whose ids are re-minted for
-// the response being rendered when they lack the "toolu_" prefix, repeat an earlier
-// call, or already name a call in transcript (agent.UniqueToolCallIDs). Render-only:
-// adjudication keeps the upstream ids, and the client echoes the minted id back in
-// tool_result, which the inbound path forwards consistently. reminted counts the ids
-// replaced.
 func frontDoorToolCalls(calls []agent.ToolCall, transcript []agent.Message) ([]agent.ToolCall, int) {
 	return agent.UniqueToolCallIDs(calls, transcript, "toolu_")
 }
 
-// HandleMessages implements POST /v1/messages through the canonical served-request
-// boundary, preserving incremental streaming and whole-turn tool adjudication.
 func (a *AnthropicMessagesAdapter) HandleMessages(w http.ResponseWriter, r *http.Request) {
 	if a == nil || a.server == nil {
 		http.Error(w, "no server configured on adapter", http.StatusInternalServerError)
 		return
 	}
-	// Wrap at the exported handler boundary so direct calls and registered routes
-	// receive the same authentication and metrics as Server.Handler.
 	a.server.withMetrics(a.server.withAuth(http.HandlerFunc(a.server.handleAnthropicMessages))).ServeHTTP(w, r)
 }
 
-// HandleCountTokens implements POST /v1/messages/count_tokens through the same
-// authenticated token-count handler used by Server.Handler.
 func (a *AnthropicMessagesAdapter) HandleCountTokens(w http.ResponseWriter, r *http.Request) {
 	if a == nil || a.server == nil {
 		http.Error(w, "no server configured on adapter", http.StatusInternalServerError)

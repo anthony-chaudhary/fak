@@ -11,15 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 )
 
-// TestMetalPrefillChunkedGraph is the acceptance witness for Issue #12718 and,
-// after #13041, for the wider-panel collapse:
-//  1. One already-admitted Qwen3.8 Metal sequence session executes a normal P128
-//     prefill as a single whole-forward panel, not one P32 panel per 32 tokens.
-//  2. Complete aggregate receipt counters are produced with zero fallback.
-//  3. Bit-exact / numerical parity of logits, greedy continuation, and KV cache.
-//  4. Covers a non-multiple-of-32 prompt on the graph and preserves append semantics.
-//  5. Fail-closed handling after accepted error: never replays through host forward.
-//  6. Exact Qwen3.8-27B geometry acceptance and positive net prefill latency movement.
 func TestMetalPrefillChunkedGraph(t *testing.T) {
 	setQ4KSDOTForTest(false)
 	t.Cleanup(func() { setQ4KSDOTForTest(true) })
@@ -41,13 +32,11 @@ func TestMetalPrefillChunkedGraph(t *testing.T) {
 			prompt[i] = (i*17 + 5) % cfg.VocabSize
 		}
 
-		// Control arm (per-op fallback)
 		control := m.NewSession()
 		control.Q4K, control.MetalQ4K = true, true
 		t.Cleanup(control.Close)
 		wantLogits := control.Prefill(prompt)
 
-		// Candidate arm (wide whole-forward panels)
 		candidate := m.NewSession()
 		candidate.Q4K, candidate.MetalQ4K = true, true
 		t.Cleanup(candidate.Close)
@@ -61,7 +50,6 @@ func TestMetalPrefillChunkedGraph(t *testing.T) {
 
 		gotLogits := candidate.Prefill(prompt)
 
-		// 1. Verify honest aggregate receipt
 		receipt := candidate.Qwen35MetalForwardSequenceReceipt()
 		if !receipt.Available {
 			t.Fatal("candidate omitted Qwen35MetalForwardSequenceReceipt")
@@ -72,8 +60,6 @@ func TestMetalPrefillChunkedGraph(t *testing.T) {
 		if receipt.Tokens != 128 {
 			t.Fatalf("receipt.Tokens = %d, want 128", receipt.Tokens)
 		}
-		// #13041 collapse: 128 tokens ride ONE wide panel, so selected/executed and
-		// every per-panel barrier counter fall to 1 instead of len/32 == 4.
 		if receipt.SelectedPanels != 1 {
 			t.Fatalf("receipt.SelectedPanels = %d, want 1 (one 128-token panel)", receipt.SelectedPanels)
 		}
@@ -108,13 +94,11 @@ func TestMetalPrefillChunkedGraph(t *testing.T) {
 			t.Fatalf("candidate.q4kHybridPrefillChunks = %d, want 1", candidate.q4kHybridPrefillChunks)
 		}
 
-		// 2. Numerical logits and continuation parity
 		assertCosineAtLeast(t, "P128 chunked graph logits", wantLogits, gotLogits, Qwen35GDNParityCosineMin)
 		if argmax(wantLogits) != argmax(gotLogits) {
 			t.Fatalf("argmax mismatch: want %d, got %d", argmax(wantLogits), argmax(gotLogits))
 		}
 
-		// 3. KV cache parity across full-attention layers
 		for l := 0; l < cfg.NumLayers; l++ {
 			if cfg.isLinearAttnLayer(l) {
 				continue
@@ -127,7 +111,6 @@ func TestMetalPrefillChunkedGraph(t *testing.T) {
 			}
 		}
 
-		// 4. GDN owner preservation and explicit caller finalization
 		if !reflect.DeepEqual(candidate.qwen35HAL.sequenceLayers, owners) {
 			t.Fatal("chunked P32 prefill replaced resident GDN owner identity")
 		}
@@ -139,7 +122,6 @@ func TestMetalPrefillChunkedGraph(t *testing.T) {
 			t.Fatal("finalize replaced resident GDN owners")
 		}
 
-		// 5. Decode continuation parity
 		next := argmax(wantLogits)
 		wantStep, gotStep := control.Step(next), candidate.Step(next)
 		assertCosineAtLeast(t, "P128 resident decode continuation", wantStep, gotStep, Qwen35GDNParityCosineMin)
@@ -151,14 +133,6 @@ func TestMetalPrefillChunkedGraph(t *testing.T) {
 		t.Logf("=== P128 Receipt ===\n%s", string(receiptJSON))
 	})
 
-	// Long-context crossing: the P32 panel attention was hard-capped at 4096
-	// context (metal_prefill_hybrid.go bailed base+P>4096; the kernel's
-	// score[4096] register array could not index past it), so any prefill whose
-	// base+P crossed 4096 fell back to the CPU per-token loop -- the ~3-7 tok/s
-	// prefill wall. After the online-softmax rewrite of the panel attention and
-	// the Go bail removal, the batched P32 panel must carry the same prompt with
-	// zero fallback across the 4096 boundary. Control (per-op CPU loop) and
-	// candidate share the same synthetic model, so the logits must still match.
 	t.Run("portable_fixture_long_context_crosses_4096", func(t *testing.T) {
 		cfg := qwen35HybridQ4KTestCfg()
 		cfg.NumHeads = 24
@@ -171,7 +145,6 @@ func TestMetalPrefillChunkedGraph(t *testing.T) {
 		m.Quantize()
 		fillQ4KMajority(t, m, cfg)
 
-		// 128 panels of 32 = 4096, then one more panel crosses the old cap at 4128.
 		prompt := make([]int, 4128)
 		for i := range prompt {
 			prompt[i] = (i*31 + 7) % cfg.VocabSize
@@ -194,7 +167,6 @@ func TestMetalPrefillChunkedGraph(t *testing.T) {
 		if !receipt.Available || receipt.Path != Qwen35MetalGDNSequenceForwardPath {
 			t.Fatalf("long-context receipt=%+v", receipt)
 		}
-		// #13041: 4128 tokens = 17 wide (<=256-token) panels, not 129 P32 panels.
 		if receipt.SelectedPanels != 17 || receipt.ExecutedPanels != 17 {
 			t.Fatalf("long-context panels selected/executed=%d/%d, want 17/17", receipt.SelectedPanels, receipt.ExecutedPanels)
 		}
@@ -225,7 +197,6 @@ func TestMetalPrefillChunkedGraph(t *testing.T) {
 		m.Quantize()
 		fillQ4KMajority(t, m, cfg)
 
-		// 263 tokens is not a multiple of 32; the whole prompt rides graph panels.
 		prompt := make([]int, 263)
 		for i := range prompt {
 			prompt[i] = (i*23 + 11) % cfg.VocabSize
@@ -252,7 +223,6 @@ func TestMetalPrefillChunkedGraph(t *testing.T) {
 		if receipt.Tokens != 263 {
 			t.Fatalf("receipt.Tokens = %d, want 263", receipt.Tokens)
 		}
-		// 263 tokens = two balanced graph panels (132 + 131) and no host remainder.
 		if receipt.SelectedPanels != 2 {
 			t.Fatalf("receipt.SelectedPanels = %d, want 2", receipt.SelectedPanels)
 		}
@@ -305,7 +275,6 @@ func TestMetalPrefillChunkedGraph(t *testing.T) {
 		m.Quantize()
 		fillQ4KMajority(t, m, cfg)
 
-		// Two chunks of 64 tokens each (2 panels each)
 		p1 := make([]int, 64)
 		p2 := make([]int, 64)
 		for i := range p1 {
@@ -392,7 +361,6 @@ func TestMetalPrefillChunkedGraph(t *testing.T) {
 			t.Fatalf("FAK_PREFILL_GRAPH_GGUF file size %d too small for 27B model", info.Size())
 		}
 
-		// Verify exact Qwen3.8-27B physical geometry acceptance
 		exactCfg := qwen35HybridQ4KTestCfg()
 		exactCfg.HiddenSize = 5120
 		exactCfg.IntermediateSize = 17408

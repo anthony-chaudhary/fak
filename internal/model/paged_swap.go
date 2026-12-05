@@ -1,13 +1,5 @@
 package model
 
-// paged_swap.go — host-DRAM swap/restore for the paged KV allocator (#31).
-//
-// The scheduler preemption policy operates on serialized KV bytes. This file is the
-// concrete serializer for PagedKV: it snapshots the sequence's logical page table into a
-// self-describing byte blob, releases the original pages with Free(), and restores the blob
-// into owned pages in a compatible PagedKVPool. Float32 values are stored as raw IEEE bits,
-// so swap/restore is a byte-exact move, not a numeric re-encoding.
-
 import (
 	"bytes"
 	"encoding/binary"
@@ -19,9 +11,6 @@ import (
 
 const pagedKVSwapMagic = "FAKPKV1\n"
 
-// SwapToHost serializes this paged KV sequence into host bytes. The returned blob owns a
-// copy of every logical block in the page table, including reserved tail blocks, so a later
-// RestoreFromHost recreates the same Len, Blocks, and gathered K/V/Kraw content.
 func (s *PagedKV) SwapToHost() ([]byte, error) {
 	if s == nil || s.pool == nil {
 		return nil, errors.New("model: cannot swap nil PagedKV")
@@ -44,8 +33,6 @@ func (s *PagedKV) SwapToHost() ([]byte, error) {
 			return nil, err
 		}
 	}
-	// One owned output preserves the original FAKPKV1 framing and every
-	// physical float, including unused slots and reserved tail blocks.
 	blob := make([]byte, size)
 	copy(blob, pagedKVSwapMagic)
 	off := len(pagedKVSwapMagic)
@@ -71,9 +58,6 @@ func pagedKVSwapGrowSize(size, floats int) (int, error) {
 	return size + floats*4, nil
 }
 
-// RestoreFromHost restores a SwapToHost blob into fresh owned pages in this pool. The pool
-// must have the same page geometry and plane count as the source; that is the structural
-// gate that keeps swap tied to the paged/block allocator rather than the contiguous cache.
 func (p *PagedKVPool) RestoreFromHost(data []byte) (*PagedKV, error) {
 	if p == nil {
 		return nil, errors.New("model: cannot restore PagedKV into nil pool")
@@ -142,8 +126,6 @@ func (p *PagedKVPool) RestoreFromHost(data []byte) (*PagedKV, error) {
 		if len(blk) != p.blockFloats() {
 			return fail(errors.New("model: paged KV pool block geometry changed under restore"))
 		}
-		// Check before multiplying or slicing. Preserve scalar binary.Read's
-		// EOF versus partial-word error, and release only this restore's pages.
 		if len(blk) > len(payload)/4 {
 			err := error(io.EOF)
 			if len(payload)%4 != 0 {

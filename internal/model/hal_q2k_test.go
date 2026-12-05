@@ -70,7 +70,6 @@ func TestWeightHALKQuantQ2K(t *testing.T) {
 		t.Fatalf("expected 1 upload with dtype Q2_K, got %v", rec.uploads)
 	}
 
-	// Verify caching on second call
 	cached := s.weightHALKQuant("test_q2k", qt)
 	if len(rec.uploads) != 1 {
 		t.Fatalf("expected second call to be cached, got %d uploads", len(rec.uploads))

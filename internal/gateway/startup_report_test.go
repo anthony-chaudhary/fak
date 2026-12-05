@@ -5,10 +5,6 @@ import (
 	"time"
 )
 
-// TestStartupReportRoundTripsThroughDebugVars is the witness for the `fak info --startup`
-// read path: a report the host records at boot comes back verbatim on /debug/vars, an
-// unset report stays an EMPTY (omitted) field rather than a fabricated blank page, and
-// clearing restores the omitted state.
 func TestStartupReportRoundTripsThroughDebugVars(t *testing.T) {
 	srv := newTestServer(t)
 	if got := srv.debugVars(time.Now()).StartupReport; got != "" {
@@ -27,8 +23,6 @@ func TestStartupReportRoundTripsThroughDebugVars(t *testing.T) {
 	}
 }
 
-// TestStartupReportSafeOnNilServer pins the nil-Server contract shared by the other
-// Set* seams (SetModelLoadProfile): recording or reading on nil must not panic.
 func TestStartupReportSafeOnNilServer(t *testing.T) {
 	var srv *Server
 	srv.SetStartupReport("x")

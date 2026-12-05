@@ -40,7 +40,6 @@ func TestV41ExpertCallbacksPreserveIncompleteUnwind(t *testing.T) {
 	}
 	input := make([]float32, m.Cfg.HiddenSize)
 	for i := range input {
-		// Bound mixed-quant reduction cancellation without relaxing parity.
 		input[i] = float32((i%11)-5) / 1024
 	}
 	oracle, err := m.v41IncrementalExpert(0, "ffn.experts.0", input, 1, &v41ProjScratch{})

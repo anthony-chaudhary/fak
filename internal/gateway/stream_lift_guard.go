@@ -5,41 +5,11 @@ import (
 	"unicode/utf8"
 )
 
-// stream_lift_guard.go keeps a text-form tool-call dialect from ever reaching the
-// client on the LIVE token stream. The buffered path runs agent.LiftTextToolCalls,
-// which promotes a tool call a model emitted as plain CONTENT TEXT — Hermes
-// <tool_call>{…}</tool_call>, Llama <|python_tag|>{…}, Mistral [TOOL_CALLS][…], a
-// fenced ```json {…}``` block, or a bare JSON object — into a STRUCTURED tool call,
-// stripping the recovered span from the content. The kernel adjudicates only the
-// structured call, so the buffered client never sees the raw call text (and a DENIED
-// call's arguments never reach it at all).
-//
-// On a naive live stream that hazard returns: the content sink would forward the raw
-// dialect bytes the instant the model emits them, BEFORE LiftTextToolCalls strips
-// them — leaking the call text (a denied call included) and diverging from the
-// buffered path. The native delta.tool_calls channel has no such hazard — it is a
-// separate field from delta.content, exactly like an Anthropic tool_use block — so
-// the leak is confined to the text-lift dialects.
-//
-// liftGuard closes it by GUARANTEEING the bytes streamed live are a prefix of the
-// content LiftTextToolCalls leaves behind: it streams prose the instant it is
-// provably outside any dialect span and withholds a span the moment a dialect opener
-// appears (or could appear, split across a chunk boundary). A fenced block is peeked
-// so an ordinary code fence still streams live and only a JSON-bodied fence is held.
-// Whatever a guard withheld is reconciled against the buffered content at finalize.
-
-// delimitedToolCallTags are the UNAMBIGUOUS text-form tool-call openers
-// LiftTextToolCalls recognizes (see internal/agent/toolcall_fallback.go). They never
-// occur in ordinary prose, so holding a stream from the opener onward changes nothing
-// a normal turn streams.
 var delimitedToolCallTags = []string{
 	"<tool_call>",
 	"<function_call>",
 	"<|python_tag|>",
 	"[TOOL_CALLS]",
-	// Inkling-2 writes <|message_model|>NAME<|content_invoke_tool_json|>{…}, and the
-	// bare <function=NAME> form is the Qwen antl-style opener; both are lifted by
-	// LiftTextToolCalls, so both must be held on the live stream.
 	"<|message_model|>",
 	"<|content_invoke_tool_json|>",
 	"<function=",
@@ -47,14 +17,8 @@ var delimitedToolCallTags = []string{
 	"<｜DSML｜tool_calls>",
 }
 
-// toolCallFenceMarker opens a fenced block. A fence is ambiguous — it may carry a JSON
-// tool call (held) or ordinary code (streamed) — so it is peeked rather than held on
-// sight (see fenceDecision).
 const toolCallFenceMarker = "```"
 
-// liftGuard wraps a raw content emitter so the bytes it forwards live are always a
-// prefix of the content the buffered LiftTextToolCalls would leave — i.e. it never
-// emits a span that lift would strip into a separately-adjudicated structured call.
 type liftGuard struct {
 	emit    func(string) error // raw content emitter; lazily opens the SSE stream
 	full    strings.Builder    // every content byte seen, in arrival order
@@ -65,10 +29,6 @@ func newLiftGuard(emit func(string) error) *liftGuard {
 	return &liftGuard{emit: emit}
 }
 
-// utf8FragmentBuffer joins only the incomplete UTF-8 suffix of one upstream
-// fragment to the next. Complete malformed bytes remain visible to encoding/json,
-// which preserves the gateway's established replacement-rune fallback instead of
-// silently dropping model output.
 type utf8FragmentBuffer struct {
 	emit    func(string) error
 	pending []byte
@@ -111,9 +71,6 @@ func (b *utf8FragmentBuffer) flush() error {
 	return b.emit(out)
 }
 
-// write feeds one upstream content fragment through the guard, streaming as much as is
-// provably free of a text-form tool-call dialect and withholding the rest until a
-// later fragment (or finalize) resolves it.
 func (g *liftGuard) write(frag string) error {
 	if frag == "" {
 		return nil
@@ -128,26 +85,14 @@ func (g *liftGuard) write(frag string) error {
 	return g.emit(out)
 }
 
-// streamed returns the exact content bytes already delivered to the client, so the
-// caller can reconcile them against the buffered (post-lift) content at finalize.
 func (g *liftGuard) streamed() string { return g.full.String()[:g.emitted] }
 
-// classifyLiftFlush returns the byte offset in s up to which content is provably safe
-// to stream live, given emitted bytes already went out. It never returns less than
-// emitted (nothing un-streams) and never more than len(s). A held dialect pins the
-// returned offset at the opener, so successive fragments keep re-deciding from there
-// until the dialect either completes (stays held, lifted at finalize) or is refuted.
 func classifyLiftFlush(s string, emitted int) int {
 	region := s[emitted:]
 	if region == "" {
 		return emitted
 	}
 
-	// Bare JSON: when nothing but whitespace has streamed, the whole turn may be a
-	// single JSON value, the shape a buried call uses, so hold from its opener for lift
-	// to decide. Gated on "only whitespace streamed" rather than emitted==0 because a
-	// whitespace-only prefix can flush before the opener arrives — once real prose is
-	// out, the turn is not a bare JSON value.
 	if strings.TrimSpace(s[:emitted]) == "" {
 		if i := firstNonSpaceByte(region); i >= 0 {
 			if c := region[i]; c == '{' || c == '[' {
@@ -165,8 +110,6 @@ func classifyLiftFlush(s string, emitted int) int {
 		}
 	}
 
-	// Fences: scan left to right. A JSON-bodied (or not-yet-decidable) fence becomes the
-	// hold; an ordinary code fence is skipped so the block still streams live.
 	for search := 0; ; {
 		f := strings.Index(region[search:], toolCallFenceMarker)
 		if f < 0 {
@@ -186,8 +129,6 @@ func classifyLiftFlush(s string, emitted int) int {
 	if hold >= 0 {
 		return emitted + hold
 	}
-	// No dialect to hold: stream everything except a trailing PARTIAL opener that a
-	// later fragment might complete.
 	return len(s) - unflushableTail(region)
 }
 
@@ -199,13 +140,6 @@ const (
 	fencePending                     // body has not arrived — hold provisionally
 )
 
-// fenceDecision peeks the body of a fence (afterFence begins with the marker) the way
-// the fenced-JSON extractor does: an optional "json" hint, then whitespace, then the
-// payload. A payload that opens with { or [ is a JSON value the extractor would lift
-// (hold); anything else is ordinary code the extractor leaves alone (release); a body
-// that has not arrived — or is still only a PARTIAL "json" hint, ambiguous between the
-// hint and a code language ("js", "java") — is not yet decidable (pending), so the
-// fence is held provisionally until the next fragment resolves it.
 func fenceDecision(afterFence string) fenceVerdict {
 	body := afterFence[len(toolCallFenceMarker):]
 	switch {
@@ -224,12 +158,6 @@ func fenceDecision(afterFence string) fenceVerdict {
 	return fenceRelease
 }
 
-// unflushableTail returns the length of the longest suffix of region that is a PROPER
-// prefix of a tool-call opener (a delimited tag or the fence marker) — a partial
-// opener split across a chunk boundary that must be withheld until the next fragment
-// completes or refutes it. A COMPLETE opener is found by classifyLiftFlush's Index
-// scan, not here. All openers are ASCII, so the cut never lands inside a multibyte
-// rune.
 func unflushableTail(region string) int {
 	best := 0
 	consider := func(opener string) {
@@ -262,13 +190,6 @@ func firstNonSpaceByte(s string) int {
 	return -1
 }
 
-// liftRemainder returns the content the caller must still emit after the live stream:
-// the buffered (post-lift) content beyond the prose already streamed. The streamed
-// prose is a prefix of cleaned except where lift trimmed leading whitespace, which the
-// second branch absorbs. The third branch is a safety net for an unexpected
-// divergence (a dialect that reached the wire before lift stripped it): it emits
-// cleaned past the common prefix so no prose is dropped, accepting that the
-// already-streamed — but still adjudicated — call text cannot be recalled.
 func liftRemainder(streamed, cleaned string) string {
 	if strings.HasPrefix(cleaned, streamed) {
 		return cleaned[len(streamed):]
@@ -279,13 +200,6 @@ func liftRemainder(streamed, cleaned string) string {
 	return cleaned[commonPrefixLen(streamed, cleaned):]
 }
 
-// flushDroppedRemainder is the mid-stream drop arm's prose flush. A turn whose
-// tool calls were all dropped ends with a typed terminal frame, but the prose the guard
-// still owes (the stripped final content beyond what already streamed) must reach the
-// client before that frame, or the turn silently loses its tail. The remainder ships
-// only when the lift guard itself would release it: a remainder that still carries a
-// dialect opener (an unoffered call the lift did not strip, e.g. with no tools offered)
-// is withheld, so refused call markup never ships as prose.
 func flushDroppedRemainder(g *liftGuard, emit func(string) error, cleaned string) error {
 	streamed := g.streamed()
 	rem := liftRemainder(streamed, cleaned)
@@ -298,11 +212,6 @@ func flushDroppedRemainder(g *liftGuard, emit func(string) error, cleaned string
 	return emit(rem)
 }
 
-// remainderCarriesDialect reports whether a terminal remainder holds a COMPLETE
-// dialect span that must not ship as prose: a delimited opener, a JSON-bodied fence,
-// or a bare JSON value when nothing but whitespace has streamed. Unlike the live
-// classifier it does NOT withhold a trailing partial opener (a lone backtick or '<'):
-// at finalize no later fragment can complete it, so withholding would only drop prose.
 func remainderCarriesDialect(streamed, rem string) bool {
 	if strings.TrimSpace(streamed) == "" {
 		if i := firstNonSpaceByte(rem); i >= 0 && (rem[i] == '{' || rem[i] == '[') {

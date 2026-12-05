@@ -1,14 +1,5 @@
 package model
 
-// v41_routed_expert_grouped_test.go — witness for the cold cohort's grouped GEMM arm
-// (rank-4b): prompt-prefill rows batch into one BatchedMatMul per expert projection
-// instead of per-row MatMul, consumed through the existing optional panel interfaces.
-//
-// [SW-VERIFIED]: the witness backend forwards to cpu-ref (compute.Default()); this is a
-// deterministic software contract, NOT a physical GPU qualification. No [HW-WITNESSED]
-// criterion is claimed. The control arm is the plain scalar witness with no panel
-// interfaces; both arms must agree bit for bit (Float32bits) on every output row.
-
 import (
 	"bytes"
 	"errors"
@@ -22,11 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41GroupedCohortWitness adds the grouped arm's optional capabilities to the scalar
-// cohort witness: counting BatchedMatMul over cpu-ref, CPU row-log gathers, the
-// swiglu-chunk consumer and the down-row publication. Its deferred reader mirrors the
-// native logical-verdict contract: a status with Records n contributes n consecutive
-// verdicts. Capability refusal is not a fault; the flags select the degrade tiers.
 type v41GroupedCohortWitness struct {
 	*v41ScalarCohortWitness
 	swigluChunk bool
@@ -92,9 +78,6 @@ func (b *v41GroupedCohortWitness) SupportsV41RoutedSwiGLUPanelChunk(gate, up com
 	return err == nil
 }
 
-// V41RoutedSwiGLUPanelChunkDeferred reproduces the per-row host activation exactly:
-// BF16-rounded projections, the asymmetric limit clamp, then silu(gate)*up*weight
-// rounded back to BF16. One status owns every row record.
 func (b *v41GroupedCohortWitness) V41RoutedSwiGLUPanelChunkDeferred(gate, up compute.Tensor, first int, limit float32, weights []float32) (compute.Tensor, compute.V41DeferredStatus, error) {
 	if !b.SupportsV41RoutedSwiGLUPanelChunk(gate, up, first, len(weights)) {
 		return compute.Tensor{}, compute.V41DeferredStatus{}, errors.New("grouped witness: panel chunk geometry refused")
@@ -134,8 +117,6 @@ func (b *v41GroupedCohortWitness) SupportsV41RoutedDownPanelRow(panel compute.Te
 	return rows >= 1 && rows <= 64 && width >= 1 && row >= 0 && row < rows
 }
 
-// V41RoutedDownPanelRowDeferred publishes one panel row with the ordinary checked
-// BF16 publication: finite/overflow verdict, integer rounding, RoutedDown site.
 func (b *v41GroupedCohortWitness) V41RoutedDownPanelRowDeferred(panel compute.Tensor, row int) (compute.Tensor, compute.V41DeferredStatus, error) {
 	if !b.SupportsV41RoutedDownPanelRow(panel, row) {
 		return compute.Tensor{}, compute.V41DeferredStatus{}, errors.New("grouped witness: down panel row refused")
@@ -158,8 +139,6 @@ func (b *v41GroupedCohortWitness) V41RoutedDownPanelRowDeferred(panel compute.Te
 	return t, st, nil
 }
 
-// The documented reader contract returns one verdict per record: a status with
-// Records n contributes n consecutive verdicts, mirroring the native reader.
 func (b *v41GroupedCohortWitness) V41ReadDeferred(st []compute.V41DeferredStatus, rows []compute.Tensor) ([]error, [][]float32, error) {
 	b.fences++
 	verdicts := make([]error, 0, len(st))
@@ -184,9 +163,6 @@ func (b *v41GroupedCohortWitness) V41ReadDeferred(st []compute.V41DeferredStatus
 	return verdicts, values, nil
 }
 
-// The grouped arm batches every non-singleton down-schedule chunk of the cold cohort
-// into one BatchedMatMul per projection, keeps every output row bit-identical to the
-// per-row scalar control, and degrades tier by tier when a panel capability is absent.
 // fak-test:runtime medium est=5s lane=default
 func TestV41RoutedExpertGroupedGEMM(t *testing.T) {
 	const H, I = 256, 256
@@ -270,14 +246,10 @@ func TestV41RoutedExpertGroupedGEMM(t *testing.T) {
 			})
 		}
 	}
-	// Chunks follow the down schedule: 8/4/2, singletons stay scalar.
 	check("ten_rows", 10, []int{8, 8, 8, 2, 2, 2}, 0)
 	check("fifteen_rows", 15, []int{8, 8, 8, 4, 4, 4, 2, 2, 2}, 3)
 }
 
-// v41GroupedGEMMAdmitted admits exactly the widths that stay bit-identical under
-// BatchedMatMul: the pinned Q2_K token-panel tree, and Q4_K below the wide-row wave32
-// threshold at or under the mm_cm1 matvec boundary. Everything else declines.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41GroupedGEMMAdmission(t *testing.T) {
 	be := compute.Default()
@@ -302,8 +274,6 @@ func TestV41GroupedGEMMAdmission(t *testing.T) {
 	}
 }
 
-// This CPU source witness pins the grouped-GEMM admission predicate. It does not
-// compile cgo or execute Vulkan.
 // fak-test:runtime fast est=1ms lane=default
 func TestV41RoutedExpertGroupedGEMMContract(t *testing.T) {
 	t.Parallel()
@@ -325,7 +295,6 @@ func TestV41RoutedExpertGroupedGEMMContract(t *testing.T) {
 	if err := format.Node(&got, fset, found); err != nil {
 		t.Fatal(err)
 	}
-	// format.Node prints the declaration without its leading doc comment.
 	const want = `func v41GroupedGEMMAdmitted(be compute.Backend, w compute.Tensor, rows int) bool {
 	switch w.Dtype {
 	case compute.Q2_K:

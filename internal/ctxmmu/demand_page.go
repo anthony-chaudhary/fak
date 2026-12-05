@@ -188,10 +188,6 @@ const (
 	DefaultInitialVirtualCapacity = 64
 )
 
-// VirtualContext coordinates structured virtual memory segmentation, demand-paging,
-// and prefix-cache-invariant context projection over lossy harness compaction.
-// VirtualContextConfig configures demand-paged context storage, HiCache host RAM
-// sizing/write policies, single-node NVMe spillover via blobfs, and KVTransferChecksum checks.
 type VirtualContextConfig struct {
 	RecentTurns            int
 	DeviceBytes            int64
@@ -258,8 +254,6 @@ func NewVirtualContextWithConfig(recentTurns int) *VirtualContext {
 	}
 }
 
-// NewVirtualContextWithOptions constructs a VirtualContext configured with HiCache
-// host-RAM tiering, optional blobfs NVMe spillover, and KVTransferChecksum verification.
 func NewVirtualContextWithOptions(cfg VirtualContextConfig) (*VirtualContext, error) {
 	vc := NewVirtualContextWithConfig(cfg.RecentTurns)
 	if err := vc.ConfigureDiskSpillover(cfg.DiskStore, cfg.HiCache, cfg.HostRAMBytes, cfg.DeviceBytes, cfg.EnableTransferChecksum); err != nil {
@@ -268,8 +262,6 @@ func NewVirtualContextWithOptions(cfg VirtualContextConfig) (*VirtualContext, er
 	return vc, nil
 }
 
-// ConfigureDiskSpillover wires single-node blobfs NVMe persistence and HiCache host
-// sizing/write policies onto an existing VirtualContext.
 func (v *VirtualContext) ConfigureDiskSpillover(store *blobfs.Store, opts HiCacheTierOptions, hostRAMBytes, deviceBytes int64, enableChecksum bool) error {
 	if v == nil {
 		return nil
@@ -428,8 +420,6 @@ func (v *VirtualContext) shouldWriteThroughLocked(c ContextCell) bool {
 	}
 }
 
-// AddCell inserts a ContextCell into virtual memory, indexing its SHA256 digest into the CAS store
-// and applying configured HiCache write policies and NVMe spillover.
 func (v *VirtualContext) AddCell(c ContextCell) uint64 {
 	v.mu.Lock()
 	id := atomic.AddUint64(&v.nextID, 1)
@@ -495,9 +485,6 @@ func (v *VirtualContext) AddCell(c ContextCell) uint64 {
 
 	v.cells = append(v.cells, c)
 
-	// If a new prefix anchor cell is registered at turn 0, invalidate cached prefix bytes
-	// so the initial prefix anchor is rendered completely. Once turns advance past 0,
-	// the prefix anchor is strictly immutable.
 	if c.Kind.IsPrefixAnchor() && c.Turn == 0 {
 		v.prefixBytes = nil
 	}
@@ -601,8 +588,6 @@ func (v *VirtualContext) AddUserTurn(turn int, content []byte) uint64 {
 	})
 }
 
-// PageIn resolves paged-out content from the content-addressed store (RAM or blobfs NVMe)
-// by SHA256 digest, enforcing SHA-256 and KVTransferChecksum integrity (fail closed on corruption).
 func (v *VirtualContext) PageIn(digestHex string) ([]byte, error) {
 	digestHex = strings.TrimPrefix(digestHex, "sha256:")
 
@@ -724,8 +709,6 @@ func (v *VirtualContext) FlushToNVMe() (int, error) {
 	return flushed, nil
 }
 
-// SpillMiddleOutUnderBudget projects middle-out compaction under maxTokens, persists any
-// evicted/paged cell payloads to the bound blobfs store, and releases cold middle-cell RAM CAS copies.
 func (v *VirtualContext) SpillMiddleOutUnderBudget(maxTokens int) (ProjectedContext, error) {
 	projected := v.ProjectView(maxTokens)
 	if v == nil {
@@ -796,8 +779,6 @@ func (v *VirtualContext) SpillMiddleOutUnderBudget(maxTokens int) (ProjectedCont
 	return projected, nil
 }
 
-// SaveSnapshotToDisk flushes all cell payloads to blobfs, builds a KVTransferChecksum over the
-// ordered cell page-index vector, and stores a verifiable manifest blob returning its SHA-256 digest.
 func (v *VirtualContext) SaveSnapshotToDisk(ctx context.Context) (string, error) {
 	if v == nil {
 		return "", fmt.Errorf("ctxmmu: nil VirtualContext")
@@ -855,8 +836,6 @@ func (v *VirtualContext) SaveSnapshotToDisk(ctx context.Context) (string, error)
 			v.mu.Unlock()
 		}
 		mc := c
-		// Keep small immutable prefix anchors inline; keep digest card in DigestCards when
-		// already paged out, and leave raw payloads out of the manifest for demand PageIn.
 		if c.Kind.IsPrefixAnchor() {
 			if len(rawBody) > 0 {
 				prefixInline[c.ID] = append([]byte(nil), rawBody...)
@@ -898,9 +877,6 @@ func (v *VirtualContext) SaveSnapshotToDisk(ctx context.Context) (string, error)
 	return encodeJSONToBlobfs(ctx, disk, manifest, true)
 }
 
-// RecoverVirtualContextFromDisk restores a VirtualContext from a blobfs manifest digest,
-// verifying SHA-256 and KVTransferChecksum integrity (fail closed on corruption or tampering).
-// Cold non-prefix cells remain unloaded in host RAM until demand PageIn faults them back.
 func RecoverVirtualContextFromDisk(ctx context.Context, store *blobfs.Store, manifestDigest string, opts ...VirtualContextConfig) (*VirtualContext, error) {
 	if store == nil {
 		return nil, ErrSpilloverDiskUnavailable
@@ -947,8 +923,6 @@ func RecoverVirtualContextFromDisk(ctx context.Context, store *blobfs.Store, man
 		}
 		manifest.Cells[i] = c
 
-		// Rebuild canonical page-index vector from manifest OriginalBytes/IDs/turns consistently,
-		// regardless of whether Content currently holds a paged-out digest card.
 		idx := vcCellIndices(c)
 		recomputedIndices = append(recomputedIndices, idx...)
 		chkKey := vcCellChecksumKey(c.ID, c.DigestHex)
@@ -971,8 +945,6 @@ func RecoverVirtualContextFromDisk(ctx context.Context, store *blobfs.Store, man
 		if c.DigestHex != "" {
 			vc.nvmeDigests[c.DigestHex] = true
 		}
-		// Only seed RAM CAS from un-paged inline cells (e.g. prefix anchors); never hash or insert
-		// a paged-out digest card under the original payload DigestHex.
 		if !c.PagedOut && len(c.Content) > 0 && c.DigestHex != "" {
 			if err := verifyPayloadSHA256(c.DigestHex, c.Content); err != nil {
 				return nil, err
@@ -1036,8 +1008,6 @@ func formatCell(c *ContextCell) []byte {
 	return []byte(sb.String())
 }
 
-// ProjectView renders a budget-constrained context view, projecting older tool outputs
-// to digest-bound cards while preserving immutable prefix anchors and negative findings.
 func (v *VirtualContext) ProjectView(maxTokens int) ProjectedContext {
 	v.mu.Lock()
 	defer v.mu.Unlock()

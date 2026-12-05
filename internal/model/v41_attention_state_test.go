@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// makeKV returns a deterministic projected KV row tagged by absolute position
-// and dimension, so any state divergence is visible in the comparison.
 func makeKV(dim, pos int) []float32 {
 	row := make([]float32, dim)
 	for d := range row {
@@ -16,9 +14,6 @@ func makeKV(dim, pos int) []float32 {
 	return row
 }
 
-// TestV41AttentionStatePrefillStep is the leaf witness: a full-sequence Prefill
-// and an equivalent token-by-token Step sequence must leave identical logical
-// window, compressed-row, index-key, and selection state.
 func TestV41AttentionStatePrefillStep(t *testing.T) {
 	const (
 		dim   = 4
@@ -27,8 +22,6 @@ func TestV41AttentionStatePrefillStep(t *testing.T) {
 	)
 	ref := V41AttentionStateRef{LayerID: 2, Ratio: ratio, IsKVSource: true, IsIndexSource: true}
 
-	// Prefill path: one chunk of `total` positions, publishing a latent and an
-	// index key for every completed group (positions ratio, 2*ratio, ...).
 	prefillState, err := NewV41AttentionState(dim, ratio)
 	if err != nil {
 		t.Fatal(err)
@@ -48,8 +41,6 @@ func TestV41AttentionStatePrefillStep(t *testing.T) {
 		t.Fatalf("prefill: %v", err)
 	}
 
-	// Step path: prefill position 0, then step through positions 1..total-1,
-	// supplying each group's latent/index key at the step that completes it.
 	stepState, err := NewV41AttentionState(dim, ratio)
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +61,6 @@ func TestV41AttentionStatePrefillStep(t *testing.T) {
 		}
 	}
 
-	// Logical window must match position-for-position.
 	pw := prefillState.WindowKV()
 	sw := stepState.WindowKV()
 	for i := range pw {
@@ -81,7 +71,6 @@ func TestV41AttentionStatePrefillStep(t *testing.T) {
 		}
 	}
 
-	// Compressed rows and index keys must match in count and value.
 	pr, ok := prefillState.KVSourceRows(ref.LayerID)
 	if !ok {
 		t.Fatal("prefill published no KV rows")
@@ -113,14 +102,11 @@ func TestV41AttentionStatePrefillStep(t *testing.T) {
 		}
 	}
 
-	// The number of completed groups must equal floor(total/ratio).
 	if want := total / ratio; len(pr) != want {
 		t.Fatalf("completed groups=%d want %d", len(pr), want)
 	}
 }
 
-// TestV41AttentionStateReadersSeeLatestPublication covers candidate/top-k
-// publication and reuse, plus the readers returning the publisher ratio.
 func TestV41AttentionStateReadersSeeLatestPublication(t *testing.T) {
 	s, err := NewV41AttentionState(4, 4)
 	if err != nil {
@@ -139,7 +125,6 @@ func TestV41AttentionStateReadersSeeLatestPublication(t *testing.T) {
 	if !ok || ratio != 2 || len(first) != 3 || !first[0] || first[1] || !first[2] {
 		t.Fatalf("candidates=(%v,%d,%v)", first, ratio, ok)
 	}
-	// A second publication replaces the first; readers observe the latest.
 	if err := s.PublishCandidates(1, []bool{false, true}); err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +132,6 @@ func TestV41AttentionStateReadersSeeLatestPublication(t *testing.T) {
 	if !ok || ratio != 1 || len(second) != 2 || second[0] || !second[1] {
 		t.Fatalf("updated candidates=(%v,%d,%v)", second, ratio, ok)
 	}
-	// The returned slice is a copy: mutating it must not change state.
 	second[0] = true
 	third, _, _ := s.Candidates()
 	if third[0] {
@@ -169,8 +153,6 @@ func TestV41AttentionStateReadersSeeLatestPublication(t *testing.T) {
 	}
 }
 
-// TestV41AttentionStateMalformedUpdatesAreAtomic proves a validation failure
-// leaves the receiver unchanged, matching the leaf fail-atomic requirement.
 func TestV41AttentionStateMalformedUpdatesAreAtomic(t *testing.T) {
 	const dim = 4
 	s, err := NewV41AttentionState(dim, 4)
@@ -224,8 +206,6 @@ func TestV41AttentionStateMalformedUpdatesAreAtomic(t *testing.T) {
 	}
 }
 
-// TestV41AttentionStateResetClearsOwnership proves Reset removes every row and
-// publication so a reused state cannot leak a prior session.
 func TestV41AttentionStateResetClearsOwnership(t *testing.T) {
 	const dim = 4
 	s, err := NewV41AttentionState(dim, 4)
@@ -267,23 +247,12 @@ func TestV41AttentionStateResetClearsOwnership(t *testing.T) {
 			}
 		}
 	}
-	// A reset state accepts a fresh prefill of the same geometry.
 	if err := s.Prefill(chunk, nil); err != nil {
 		t.Fatalf("post-reset prefill: %v", err)
 	}
 }
 
-// TestV41AttentionGeometryDriftFailsClosed is the #12890 fail-closed witness for
-// the retained Attention envelope. The official 40-layer fixture already pins
-// Attention == the published envelope (admitDeepSeekV41Published). The reduced
-// forward fixture narrows ONLY the flat Config and deliberately leaves Attention
-// holding that published envelope whole, so an exact-envelope retention must stay
-// admitted (no regression). A config whose Attention is neither empty nor the
-// published envelope is lone-axis drift: the assembly would run the flat geometry
-// while a reader trusts the inconsistent envelope, so it must refuse with the
-// typed ErrV41ForwardStage rather than emit logits.
 func TestV41AttentionGeometryDriftFailsClosed(t *testing.T) {
-	// The official fixture retains the published envelope and is admitted.
 	official := v41ReducedModel(t)
 	if got := official.Cfg.DeepSeekV41.Attention; got != v41PublishedAttentionGeometry {
 		t.Fatalf("official Attention=%+v want published envelope", got)
@@ -292,8 +261,6 @@ func TestV41AttentionGeometryDriftFailsClosed(t *testing.T) {
 		t.Fatalf("official admission error = %v, want nil", err)
 	}
 
-	// The reduced fixture narrows the flat geometry but retains the published
-	// envelope whole; that exact-envelope retention is legitimate and admitted.
 	reduced := v41ReducedModel(t)
 	if reduced.Cfg.NumLayers == 40 || reduced.Cfg.HiddenSize == 5120 {
 		t.Fatalf("reduced fixture did not narrow the flat geometry: layers=%d hidden=%d", reduced.Cfg.NumLayers, reduced.Cfg.HiddenSize)
@@ -302,9 +269,6 @@ func TestV41AttentionGeometryDriftFailsClosed(t *testing.T) {
 		t.Fatalf("reduced exact-envelope admission error = %v, want nil", err)
 	}
 
-	// Lone-axis drift: a single axis moved off the published envelope while the
-	// rest stay official. This is the malformed envelope a hand-built Config (or a
-	// stale cache) can carry, and the forward must fail closed.
 	for _, tc := range []struct {
 		name   string
 		mutate func(*DeepSeekV41AttentionGeometry)
@@ -332,8 +296,6 @@ func TestV41AttentionGeometryDriftFailsClosed(t *testing.T) {
 	}
 }
 
-// TestV41AttentionStateWindowIsBoundedRing proves the ring overwrites older
-// slots at the pinned window size rather than growing without bound.
 func TestV41AttentionStateWindowIsBoundedRing(t *testing.T) {
 	const dim = 2
 	s, err := NewV41AttentionState(dim, 2)
@@ -343,8 +305,6 @@ func TestV41AttentionStateWindowIsBoundedRing(t *testing.T) {
 	if err := s.Prefill([][]float32{makeKV(dim, 0)}, nil); err != nil {
 		t.Fatal(err)
 	}
-	// Advance one full window past the prefill so every original slot is
-	// overwritten, then read the logical window oldest-first.
 	for pos := 1; pos <= v41WindowSize; pos++ {
 		if err := s.Step(makeKV(dim, pos), nil); err != nil {
 			t.Fatalf("step %d: %v", pos, err)

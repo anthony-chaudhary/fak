@@ -14,15 +14,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/cachemeta"
 )
 
-// PagedKVTransferSerializerID is the stable serializer axis for the native paged
-// K/Kraw/V wire frame. The frame is host f32 and paged-block granular; high-perf
-// GPUDirect/NVLink/UCX bindings are transport follow-ons behind KVTransport.
 const PagedKVTransferSerializerID = "fak-paged-kv-f32-v1"
 
 const pagedKVTransferMagic = "FAKPKVT1\n"
 
-// KVTransport is the native P/D KV data-plane seam: it moves a paged KV span plus
-// its cachemeta.KVTransfer descriptor and returns the receiver's reconstructed span.
 type KVTransport interface {
 	Send(seq *PagedKV, transfer cachemeta.KVTransfer, from, n int) (PagedKVTransferReceipt, error)
 }
@@ -53,10 +48,6 @@ type pagedKVTransferMeta struct {
 	Transfer    cachemeta.KVTransfer `json:"transfer"`
 }
 
-// MarshalPagedKVTransfer serializes the logical span [from, from+n) of a PagedKV
-// sequence into a self-describing wire frame. The source must be a Kraw-capable
-// paged pool, which is the structural gate that keeps this serializer on the
-// paged/block allocator and preserves exact-span eviction after transfer.
 func MarshalPagedKVTransfer(seq *PagedKV, transfer cachemeta.KVTransfer, from, n int) ([]byte, error) {
 	blockBytes, positions, nBlocks, err := marshalPagedKVBlockBytes(seq, from, n)
 	if err != nil {
@@ -111,8 +102,6 @@ func MarshalPagedKVTransfer(seq *PagedKV, transfer cachemeta.KVTransfer, from, n
 	return frame, nil
 }
 
-// UnmarshalPagedKVTransfer restores a wire frame into fresh owned pages in pool
-// and returns the transfer descriptor that crossed the wire with the bytes.
 func UnmarshalPagedKVTransfer(pool *PagedKVPool, frame []byte) (PagedKVTransferReceipt, error) {
 	if pool == nil {
 		return PagedKVTransferReceipt{}, errors.New("model: cannot receive paged KV into nil pool")
@@ -264,8 +253,6 @@ func digestPagedKVSpan(positions []int, blockBytes []byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// LocalKVTransport moves through the same serializer/deserializer without a socket.
-// It is useful as the behavior oracle for a real framed transport.
 type LocalKVTransport struct {
 	Pool *PagedKVPool
 }
@@ -278,9 +265,6 @@ func (t LocalKVTransport) Send(seq *PagedKV, transfer cachemeta.KVTransfer, from
 	return UnmarshalPagedKVTransfer(t.Pool, frame)
 }
 
-// TCPKVTransport is the loopback-proven wire adapter for native KV transfer. It
-// moves the exact same paged-KV frame over a real stream connection; a UCX/RDMA
-// backend is correct only if it reproduces this byte contract.
 type TCPKVTransport struct {
 	conn net.Conn
 	pool *PagedKVPool
@@ -308,9 +292,6 @@ func (t *TCPKVTransport) Send(seq *PagedKV, transfer cachemeta.KVTransfer, from,
 	return UnmarshalPagedKVTransfer(t.pool, reply)
 }
 
-// EchoKVTransferFrames is the loopback peer for TCPKVTransport: it proves the
-// transport preserves the transfer frame byte-for-byte before a band-running
-// native prefill/decode worker consumes it.
 func EchoKVTransferFrames(conn net.Conn) error {
 	for {
 		frame, err := readFrame(conn)

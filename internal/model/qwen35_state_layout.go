@@ -1,22 +1,10 @@
 package model
 
-// SPDX-License-Identifier: Apache-2.0
-// State-spec planning adapted from Tokenomos.
-// Copyright 2026 Shih-Ying Yeh (aka KohakuBlueLeaf, KBlueLeaf)
-// src/tokenomos/models/contract.py and src/tokenomos/core/pools.py.
-// Modified for FAK: checked native dimensions and explicit dtype; retain FAK's
-// host row ownership and HAL convolution order, not the donor's GPU slot pools
-// or transposed convolution view. The Apache-2.0 license is in root LICENSE.
-
 import (
 	"fmt"
 	"strings"
 )
 
-// Qwen35StateLayout describes one layer's convolution history and recurrent
-// matrix before allocation. Byte counts cover payload only, not allocator or
-// slice metadata. A valid layout proves addressable arithmetic, not memory fit.
-// Consumers must retain their own admission, ownership and lifecycle checks.
 type Qwen35StateLayout struct {
 	StateDtype           string
 	ElementBytes         int
@@ -33,9 +21,6 @@ type Qwen35StateLayout struct {
 	BytesPerLayer        int64
 }
 
-// ComputeQwen35StateLayout derives the immutable per-layer plan without
-// allocating state. Empty dtype means f32; f16/bf16 are accounting contracts,
-// not permission for an F32 consumer to change its realized storage.
 func ComputeQwen35StateLayout(cfg Config, stateDtype string) (Qwen35StateLayout, error) {
 	dtype := strings.ToLower(strings.TrimSpace(stateDtype))
 	if dtype == "" {

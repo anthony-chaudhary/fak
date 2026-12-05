@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// TestAdmissionC2048ConcurrentFastPath exercises 2048 concurrent Acquire/Release
-// round-trips across distinct lanes on the lock-free CAS + per-lane slot ring path.
 func TestAdmissionC2048ConcurrentFastPath(t *testing.T) {
 	c := NewAdmissionController(AdmissionPolicy{
 		MaxNumSeqs:  4096,
@@ -51,8 +49,6 @@ func TestAdmissionC2048ConcurrentFastPath(t *testing.T) {
 	}
 }
 
-// TestAdmissionCASRespectsCapsUnderContention verifies that lock-free CAS reservation
-// never exceeds MaxNumSeqs or TokenBudget under heavy concurrent contention.
 func TestAdmissionCASRespectsCapsUnderContention(t *testing.T) {
 	const maxSeqs = 16
 	const tokenBudget = 160
@@ -108,8 +104,6 @@ func TestAdmissionCASRespectsCapsUnderContention(t *testing.T) {
 	}
 }
 
-// BenchmarkAdmissionC2048 measures parallel Acquire+Release throughput on the lock-free
-// reservation CAS + per-lane slot ring fast path.
 func BenchmarkAdmissionC2048(b *testing.B) {
 	c := NewAdmissionController(AdmissionPolicy{
 		MaxNumSeqs:  8192,

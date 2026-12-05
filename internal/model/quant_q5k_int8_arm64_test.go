@@ -8,14 +8,6 @@ import (
 	"testing"
 )
 
-// TestQ5KReduceAsmMatchesScalar pins the arm64 NEON SDOT Q5_K reduction kernel to the scalar
-// reference on the integer reductions it owns (IS = Σ q5*qx, SS = Σ qx), bit-for-bit — the arm64
-// counterpart of the amd64 AVX2/VNNI test. The float combine is shared Go, so once the int32
-// reductions match, the full asm-path dot equals the scalar-int8-path dot exactly. The Q5_K 5th bit
-// is reassembled from qh with a per-chunk right shift and mask; any mismatch indicates a bug in
-// 5th-bit extraction, nibble unpacking, SDOT accumulation, or register clobber. SDOT and the
-// ones-vector sum are associative with no overflow on these ranges, so any lane order yields the
-// same int32. Skips on a CPU without FEAT_DotProd.
 func TestQ5KReduceAsmMatchesScalar(t *testing.T) {
 	if !detectDotProd() {
 		t.Skip("FEAT_DotProd (asimddp) not available — q5k asm inactive")
@@ -106,7 +98,6 @@ func TestQ5KReduceAsmMatchesScalar(t *testing.T) {
 		in := nblk * qkK
 		bb := kindQ5K.blockBytes()
 
-		// Case 1: all 0xFF weights (q5 = 31 everywhere) with max positive activations (+127)
 		raw := make([]byte, nblk*bb)
 		for i := range raw {
 			raw[i] = 0xFF
@@ -131,7 +122,6 @@ func TestQ5KReduceAsmMatchesScalar(t *testing.T) {
 			}
 		}
 
-		// Case 2: all 0xFF weights with max negative activations (-128)
 		for i := range qx {
 			qx[i] = -128
 		}
@@ -146,7 +136,6 @@ func TestQ5KReduceAsmMatchesScalar(t *testing.T) {
 			}
 		}
 
-		// Case 3: all zero weights and activations
 		for i := range raw {
 			raw[i] = 0
 		}
@@ -166,7 +155,6 @@ func TestQ5KReduceAsmMatchesScalar(t *testing.T) {
 	})
 
 	t.Run("zero_blocks", func(t *testing.T) {
-		// Calling with nblk=0 should cleanly return without touching any memory
 		var dummyRow byte
 		var dummyQx int8
 		var dummyIS, dummySS int32
@@ -174,8 +162,6 @@ func TestQ5KReduceAsmMatchesScalar(t *testing.T) {
 	})
 }
 
-// TestQ5KReduceRowDispatch verifies that q5kReduceRow dispatches to the NEON asm path when
-// neonDot is true, producing identical results to q5kReduceRowScalar.
 func TestQ5KReduceRowDispatch(t *testing.T) {
 	const out, in = 4, 512
 	nblk := in / qkK
@@ -209,8 +195,6 @@ func TestQ5KReduceRowDispatch(t *testing.T) {
 	}
 }
 
-// TestQ5KMatRowsInt8EndToEnd checks that q5kMatRowsRangeInt8 produces bit-identical float results
-// when using the asm reducer versus the scalar reducer.
 func TestQ5KMatRowsInt8EndToEnd(t *testing.T) {
 	const out, in = 8, 512
 	nblk := in / qkK
@@ -235,7 +219,6 @@ func TestQ5KMatRowsInt8EndToEnd(t *testing.T) {
 	yAsm := make([]float32, out)
 	q5kMatRowsRangeInt8(qt, qv, yAsm, 0, out)
 
-	// Compute scalar reference directly
 	ySc := make([]float32, out)
 	IS := make([]int32, nblk*8)
 	SS := make([]int32, nblk*8)

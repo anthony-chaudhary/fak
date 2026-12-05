@@ -17,11 +17,7 @@ import (
 )
 
 // fak-test:runtime fast est=2s — server construction + one in-process /metrics scrape;
-// no model weights are loaded (the dual planner is selected from an empty Config model).
 
-// newStepobsTestServer builds the smallest server that nativeEngineServing() accepts: a
-// live proxy plus a loaded in-kernel model+tokenizer selects the dual planner, which is
-// exactly the `fak serve` shape the fak_engine_* families render on.
 func newStepobsTestServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	abi.ResetForTest()
@@ -76,11 +72,6 @@ func hasLine(body, line string) bool {
 	return false
 }
 
-// TestServerConstructionAttachesTheStepObservers is the anti-fak_sched_preempt witness.
-// The defect this change fixes is a family that has writers and no PRODUCTION
-// attachment, so its board band can never light up. Presence of the recorder is not the
-// claim — INVOKABILITY is: constructing a server, which is what every `fak serve` does,
-// must install the kernel observer on the seam the compute backends already call.
 func TestServerConstructionAttachesTheStepObservers(t *testing.T) {
 	computetrace.SetObserver(nil)
 	enginestep.SetPhaseObserver(nil)
@@ -100,8 +91,6 @@ func TestServerConstructionAttachesTheStepObservers(t *testing.T) {
 		t.Fatal("normal serving metrics blocked the host-input observation scope")
 	}
 
-	// Prove the attachment is INVOKED, not merely present: feed the seam the compute
-	// backends actually call and require the kernel family to move.
 	before := stepobs.Default.Snapshot().KernelEvents
 	computetrace.Record(computetrace.Event{
 		Operation:   "matmul",
@@ -114,12 +103,6 @@ func TestServerConstructionAttachesTheStepObservers(t *testing.T) {
 		t.Fatalf("kernel events after one compute-trace record = %d, want %d", got, before+1)
 	}
 
-	// The sub-planner half needs the same INVOKED proof, and it is the half that was
-	// unwitnessed. enginestep keeps its observer set private, so "an observer exists" is
-	// not observable from here — the honest oracle is the same call internal/agent's
-	// planner makes, on the same process recorder the planner feeds, moving the
-	// planner-step registry. (internal/agent/planner_stepobs_wiring_test.go drives the
-	// real InKernelPlanner.Complete that ends at this seam.)
 	seatBefore := stepobs.Default.Snapshot().PlannerEvents[string(stepobs.StepKindSeat)]
 	enginestep.Default.ObservePhase(enginestep.PhaseDeviceWait, time.Second)
 	if got := stepobs.Default.Snapshot().PlannerEvents[string(stepobs.StepKindSeat)]; got != seatBefore+1 {
@@ -128,7 +111,6 @@ func TestServerConstructionAttachesTheStepObservers(t *testing.T) {
 	if !observation.Unchanged() {
 		t.Fatal("recording metrics changed the installed sink identity")
 	}
-	// Even the same method installed outside stepobs lacks its private token.
 	computetrace.SetObserver(stepobs.Default.ObserveKernel)
 	if observation.Unchanged() || stepobs.CaptureHostInputObservation() != nil {
 		t.Fatal("replacement callback inherited trusted metrics identity")
@@ -150,10 +132,6 @@ func TestServerConstructionAttachesTheStepObservers(t *testing.T) {
 	t.Cleanup(attachStepObservation)
 }
 
-// TestComputeTraceObserverDoesNotChangeTraceSemantics pins that attaching an observer
-// leaves the trace artifact path exactly as it was: Enabled() is still driven by the
-// explicit recorder, so a metrics observer can never switch on per-GEMM device timing
-// (or the model's activation-sample capture) behind the operator's back.
 func TestComputeTraceObserverDoesNotChangeTraceSemantics(t *testing.T) {
 	computetrace.SetObserver(nil)
 	if computetrace.Observed() {
@@ -171,14 +149,9 @@ func TestComputeTraceObserverDoesNotChangeTraceSemantics(t *testing.T) {
 	if !rec.Enabled() {
 		t.Fatal("the explicit recorder stopped being enabled")
 	}
-	// This test detaches a process-level seam; restore the production attachment so a
-	// later test in this binary starts from the state `fak serve` gives it.
 	t.Cleanup(attachStepObservation)
 }
 
-// TestNativeServeRendersKernelAndPlannerStepFamilies pins the /metrics surface: a native
-// serve emits every declared family, and a proxy/mock serve emits NONE of them rather
-// than a phantom idle engine.
 func TestNativeServeRendersKernelAndPlannerStepFamilies(t *testing.T) {
 	body := scrapeMetrics(t, newStepobsTestServer(t))
 	for _, name := range stepobs.MetricFamilies {
@@ -186,17 +159,11 @@ func TestNativeServeRendersKernelAndPlannerStepFamilies(t *testing.T) {
 			t.Fatalf("family %q is missing from /metrics on a native serve", name)
 		}
 	}
-	// The neighbour families must still be there: this change must not displace the
-	// cycle namespace the new families sit inside.
 	for _, name := range enginestep.MetricFamilies {
 		if !strings.Contains(body, "# TYPE "+name+" ") {
 			t.Fatalf("neighbour family %q disappeared from /metrics", name)
 		}
 	}
-	// Both presence bits must be a well-formed 0 or 1 and must be PRESENT — a scrape
-	// that cannot tell "absent" from "missing" is the defect this family set exists to
-	// fix. (stepobs.Default is process-wide, so the recorded value itself is asserted
-	// against a fresh recorder in internal/stepobs rather than here.)
 	for _, name := range []string{stepobs.MetricKernelObserved, stepobs.MetricPlannerStepObserved} {
 		bit := ""
 		for _, line := range strings.Split(body, "\n") {
@@ -210,10 +177,6 @@ func TestNativeServeRendersKernelAndPlannerStepFamilies(t *testing.T) {
 	}
 }
 
-// TestMicroSpanLegsReachThePlannerStepFamily proves the microagent fan-out: a completed
-// span leg recorded on a real MicroTracer — whose store is PER-INSTANCE, so this only
-// works because the observer seam is process level — lands on the closed planner-step
-// family the dashboard reads.
 func TestMicroSpanLegsReachThePlannerStepFamily(t *testing.T) {
 	newStepobsTestServer(t)
 	tracer := metrics.NewMicroTracer()
@@ -232,9 +195,6 @@ func TestMicroSpanLegsReachThePlannerStepFamily(t *testing.T) {
 	}
 }
 
-// TestDecodeStepsAndPhasesReachThePlannerStepFamily pins the native serving-loop fan-out:
-// one decode forward and one device wait both land on the planner-step family, with the
-// decode forward on the "step" kind and the wait on the "seat" kind.
 func TestDecodeStepsAndPhasesReachThePlannerStepFamily(t *testing.T) {
 	newStepobsTestServer(t)
 	stepBefore := stepobs.Default.Snapshot().PlannerEvents[string(stepobs.StepKindStep)]
@@ -257,18 +217,11 @@ func TestDecodeStepsAndPhasesReachThePlannerStepFamily(t *testing.T) {
 	if got := snap.PlannerEvents[string(stepobs.StepKindAdmission)]; got != admissionBefore+1 {
 		t.Fatalf("admission legs = %d, want %d (one admission wait)", got, admissionBefore+1)
 	}
-	// A phase with no closed-vocabulary counterpart must record nothing, not a default.
 	if got := snap.PlannerEvents[string(stepobs.StepKindTool)]; got != 0 {
 		t.Fatalf("tool legs = %d, want 0 (a prefix lookup is not a tool call)", got)
 	}
 }
 
-// TestStepKindVocabularyTracksMicroSpanKind is the drift alarm. stepobs mirrors the
-// MicroSpanKind vocabulary as plain strings so it does not have to import internal/metrics
-// (which would be an import cycle in metrics' own test build). The mirror is only honest
-// while it matches, so this binds every member to the constant itself, in both
-// directions: a renamed or added MicroSpanKind fails here instead of silently landing in
-// the kind-overflow bucket at runtime.
 func TestStepKindVocabularyTracksMicroSpanKind(t *testing.T) {
 	mirror := map[metrics.MicroSpanKind]stepobs.StepKind{
 		metrics.SpanStep:      stepobs.StepKindStep,
@@ -309,8 +262,6 @@ func TestStepKindVocabularyTracksMicroSpanKind(t *testing.T) {
 	}
 }
 
-// TestNonNativeServeRendersNoEngineStepFamilies pins the fail-closed gate: a mock
-// gateway must not claim an idle native engine, sub-seams included.
 func TestNonNativeServeRendersNoEngineStepFamilies(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})

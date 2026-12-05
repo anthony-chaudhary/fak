@@ -18,33 +18,12 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/wirescreen" // PhashScreen: the phash dedup proposer seam
 )
 
-// phash_dedup_test.go is the rung-3 multi-modal screenshot-triage WITNESS / acceptance
-// suite (issue #571). It drives the REAL phash dedup proposer (via wirescreen.PhashScreen)
-// through ctxmmu.MMU.Admit end to end, so the assertions exercise the genuine proposer ->
-// ScreenDigest advisory -> digestToPointer reversible Transform path, not a stand-in.
-//
-// The non-negotiable honesty gate is byte-exact reversibility: a deduped frame must
-// PageIn to the original pixels with zero loss. The default-inert contract (no screen
-// registered when the operator has not opted in) is proven in
-// internal/wirescreen/wirescreen_test.go:TestDefaultInertRegistersNoABIScreen; the cases
-// here prove the one-sided fall-through a NON-duplicate frame gets when the arm IS on.
-
 var registerPhashOnce sync.Once
 
-// ensurePhashScreen registers the phash dedup proposer's abi.SemanticScreen once for the
-// test binary. It mirrors screen_digest_test.go's ensureDigestScreen: the global registry
-// has no unregister, so registration is permanent — but the proposer DECLINES (ScreenAllow)
-// for every non-duplicate image and every non-image body, so it cannot perturb any other
-// ctxmmu test's assertions.
 func ensurePhashScreen() {
 	registerPhashOnce.Do(func() { abi.RegisterSemanticScreen(wirescreen.PhashScreen()) })
 }
 
-// oversizedBase64Image renders a base64-encoded PNG screenshot body that exceeds
-// OversizeBytes (so it routes through the oversize Transform branch) and survives the
-// regex floor (no secret/injection/repeat). The seed varies the frame's structure so two
-// distinct seeds are perceptually different (their pHashes are far apart), while the same
-// seed reproduces the IDENTICAL body — the shape a re-sent screenshot takes.
 func oversizedBase64Image(t *testing.T, seed uint64) []byte {
 	t.Helper()
 	const dim = 128
@@ -56,8 +35,6 @@ func oversizedBase64Image(t *testing.T, seed uint64) []byte {
 	for y := 0; y < dim; y++ {
 		for x := 0; x < dim; x++ {
 			s = s*6364136223846793005 + 1442695040888963407 // Knuth MMIX LCG
-			// Mix x/y/seed in so distinct seeds yield structurally different frames (far-apart
-			// pHashes), while the same seed is byte-identical.
 			img.SetGray(x, y, color.Gray{Y: uint8(s>>33) ^ uint8(x*int(seed+1)) ^ uint8(y)})
 		}
 	}
@@ -75,7 +52,6 @@ func oversizedBase64Image(t *testing.T, seed uint64) []byte {
 	return body
 }
 
-// transformStub materializes a Transform verdict's injected pointer to its stub map.
 func transformStub(t *testing.T, ctx context.Context, v abi.Verdict) map[string]any {
 	t.Helper()
 	tp, ok := v.Payload.(abi.TransformPayload)
@@ -90,27 +66,18 @@ func transformStub(t *testing.T, ctx context.Context, v abi.Verdict) map[string]
 	return stub
 }
 
-// stubDigest returns the "digest" field of a Transform stub ("" when absent) — the field a
-// dedup pointer rides in (the ScreenDigest path), and that the opaque oversize pointer omits.
 func stubDigest(t *testing.T, ctx context.Context, v abi.Verdict) string {
 	t.Helper()
 	d, _ := transformStub(t, ctx, v)["digest"].(string)
 	return d
 }
 
-// TestPhashDedupCollapseAndByteExactRestore is the LOAD-BEARING witness for issue #571: an
-// unchanged screenshot frame admitted after a prior identical frame is collapsed to a
-// sub-PointerMax "unchanged, see frame#k" pointer (VerdictTransform), and the original
-// pixels page into the CAS via pageOut so a witness Clear + PageIn restores them
-// BYTE-EXACT — the dedup pointer is lossy display, the CAS bytes are the witness.
 func TestPhashDedupCollapseAndByteExactRestore(t *testing.T) {
 	ensurePhashScreen()
 	ctx := context.Background()
 	m := ctxmmu.New()
 	body := oversizedBase64Image(t, 1)
 
-	// First sight: a NEW frame. The proposer declines, so the MMU opaquely pages it out —
-	// NOT a dedup. This is the one-sided scope: only a redundant frame is collapsed.
 	c1 := call("screenshot")
 	r1 := result(c1, body)
 	v1 := m.Admit(ctx, c1, r1)
@@ -121,8 +88,6 @@ func TestPhashDedupCollapseAndByteExactRestore(t *testing.T) {
 		t.Fatalf("first sight must NOT be deduped (one-sided: a new frame is not redundant), got digest %q", d)
 	}
 
-	// Second sight: the IDENTICAL frame. The proposer emits a dedup pointer; the MMU pages
-	// the duplicate pixels out to a stub carrying it.
 	c2 := call("screenshot")
 	r2 := result(c2, body)
 	digestedBefore := m.Digested()
@@ -134,11 +99,9 @@ func TestPhashDedupCollapseAndByteExactRestore(t *testing.T) {
 	if !strings.HasPrefix(digest, "unchanged, see frame#") {
 		t.Fatalf("duplicate frame stub digest = %q, want an \"unchanged, see frame#k\" dedup pointer", digest)
 	}
-	// A counter incremented on the dedup collapse (the Digested() peer of Screened()/paged).
 	if m.Digested() != digestedBefore+1 {
 		t.Fatalf("Digested() = %d, want %d (the dedup collapse must be observed)", m.Digested(), digestedBefore+1)
 	}
-	// The dedup pointer (the whole injected stub) must fit under PointerMax.
 	tp, ok := v2.Payload.(abi.TransformPayload)
 	if !ok {
 		t.Fatalf("dedup verdict payload is not TransformPayload: %T", v2.Payload)
@@ -147,7 +110,6 @@ func TestPhashDedupCollapseAndByteExactRestore(t *testing.T) {
 		t.Fatalf("dedup pointer len %d >= PointerMax %d", tp.NewArgs.Len, ctxmmu.PointerMax)
 	}
 
-	// THE WITNESS: the deduped frame's original pixels page back in byte-exact AFTER a Clear.
 	id := r2.Meta["pageout_id"]
 	if id == "" {
 		t.Fatalf("dedup page-out minted no pageout_id (the original is not recoverable)")
@@ -165,11 +127,6 @@ func TestPhashDedupCollapseAndByteExactRestore(t *testing.T) {
 	}
 }
 
-// TestPhashDedupNewAndDifferentFramesFallThrough proves the strictly-one-sided scope: a
-// perceptually DIFFERENT frame (and any first-sight frame) declines, so the MMU pages it
-// out to the OPAQUE oversize pointer — never a dedup pointer, never a new refusal. This is
-// the behaviour a non-duplicate sees whether the arm is on or off (the proposer declines),
-// which is the default-inert guarantee for non-redundant frames.
 func TestPhashDedupNewAndDifferentFramesFallThrough(t *testing.T) {
 	ensurePhashScreen()
 	ctx := context.Background()
@@ -192,20 +149,15 @@ func TestPhashDedupNewAndDifferentFramesFallThrough(t *testing.T) {
 	}
 }
 
-// TestPhashDedupReSendNamesSamePriorFrame proves the dedup pointer is STABLE: repeated
-// re-sends of the same frame collapse to the SAME prior-frame number, and each restores
-// byte-exact — a redundant frame is never lost across multiple collapses.
 func TestPhashDedupReSendNamesSamePriorFrame(t *testing.T) {
 	ensurePhashScreen()
 	ctx := context.Background()
 	m := ctxmmu.New()
 	body := oversizedBase64Image(t, 5)
 
-	// Prime: first sight is opaque (new frame, remembered).
 	r0 := result(call("screenshot"), body)
 	m.Admit(ctx, call("screenshot"), r0)
 
-	// Two re-sends must both dedup to the same prior-frame number and both restore exactly.
 	var firstDigest string
 	for i := 0; i < 2; i++ {
 		r := result(call("screenshot"), body)

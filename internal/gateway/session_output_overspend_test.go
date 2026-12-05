@@ -16,8 +16,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/session"
 )
 
-// The provider reports ordinary scalar counts. The session budget is a
-// post-turn accounting boundary, not an estimate of this response's output.
 // fak-test:runtime fast est=1s
 func TestSessionOutputOverspendRefusesNextRequest(t *testing.T) {
 	t.Setenv("FAK_PROVIDER_EXTRA_BODY_JSON", "")
@@ -99,8 +97,6 @@ func TestSessionOutputOverspendRefusesNextRequest(t *testing.T) {
 			if state.Budget.TokensLeft != tc.wantLeft || state.Budget.TurnsLeft != session.Unbounded || state.Budget.ContextTokensLeft != 0 || state.Run != session.Running || state.ContinuationID != "" {
 				t.Errorf("output debit changed budget or next-boundary timing: %+v", state)
 			}
-			// The second actual request is sent even when the first balance assertion
-			// fails, so the causal baseline exposes the extra provider invocation.
 			status, raw = post()
 			if tc.wantLeft == 0 {
 				if status != http.StatusConflict || requests.Load() != 1 || !strings.Contains(string(raw), session.ReasonBudgetTokens) {

@@ -110,8 +110,6 @@ func TestLiveIntegrity16StreamP99OverheadAndBoundedMemory(t *testing.T) {
 	}
 	t.Logf("16-stream p99: off=%v advisory=%v overhead=%v (< %v)", offP99, advP99, overhead, maxP99Overhead)
 
-	// Verify bounded session-ring memory (MaxSessions=512, WindowTurns=32)
-	// directly through process() so every observation is accounted for without drops.
 	tap := NewLiveIntegrityTap(LiveIntegrityAdvisory, nil)
 	defer tap.Close()
 

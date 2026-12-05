@@ -7,10 +7,6 @@ import (
 	"math"
 )
 
-// license. Model cannot import ggufload (loader -> model cycle). Like the
-// existing resident IQ3 port, reuse its exact unpack/multiply instructions but
-// use model's resolved CPU/OS tier and original scalar exceptional fallback.
-// The ordinary batch loop still decodes each block once across all tokens.
 func init() {
 	q4kDequantSuperBlockArch = q4kDequantSuperBlockAVX2
 	q5kDequantSuperBlockArch = q5kDequantSuperBlockAVX2
@@ -40,8 +36,6 @@ func q5kDequantSuperBlockAVX2(dst []float32, blk []byte) bool {
 		return false
 	}
 	db, mb := binary.LittleEndian.Uint16(blk), binary.LittleEndian.Uint16(blk[2:])
-	// Preserve scalar NaN/Inf payload/order by declining before any output write.
-	// Finite f16 values times <=63 scales and <=31 codes cannot overflow f32.
 	if db&0x7c00 == 0x7c00 || mb&0x7c00 == 0x7c00 {
 		return false
 	}
@@ -95,8 +89,6 @@ func q4kDequantLoAVX2(dst *float32, q *byte, scale, min float32)
 //go:noescape
 func q4kDequantHiAVX2(dst *float32, q *byte, scale, min float32)
 
-// q4kDequantSuperBlockAVX2 serves the once-per-block float prefill decoder,
-// distinct from the existing fused decode-row ASM or opt-in int8 extraction.
 func q4kDequantSuperBlockAVX2(dst []float32, blk []byte) bool {
 	if qtier < tierAVX2 || len(dst) < qkK || len(blk) < q4kBlockBytes {
 		return false

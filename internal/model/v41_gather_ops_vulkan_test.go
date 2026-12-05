@@ -12,11 +12,6 @@ import (
 )
 
 // fak-test:runtime integration est=5s lane=optin
-// Refs #13668. The registered Vulkan backend satisfies the three slice-3 model
-// seams, and each session-bound seam matches its host arm on the device:
-// embedding rows and index rows exactly, the inverse rotation within the
-// tail-RoPE bound (prefix bit-exact, tail 2e-6 abs+rel). The index-select
-// module is optional; FAK_VULKAN_REQUIRE_V41_INDEX_SELECT=1 makes it required.
 func TestV41GatherOpsVulkanSeams(t *testing.T) {
 	be := compute.Pick("vulkan")
 	if be.Name() != "vulkan" {
@@ -37,8 +32,6 @@ func TestV41GatherOpsVulkanSeams(t *testing.T) {
 	}
 
 	t.Run("inverse-output", func(t *testing.T) {
-		// Layer 3 must be a configured decoder layer: the ordinary BF16
-		// publication's closed site table refuses layers outside the model.
 		s := &Session{M: &Model{Cfg: Config{NumLayers: 4}}, Backend: be}
 		t.Cleanup(s.Close)
 		ops := s.v41DeviceGatherOpsFunc()
@@ -65,8 +58,6 @@ func TestV41GatherOpsVulkanSeams(t *testing.T) {
 				}
 				continue
 			}
-			// Both arms round to BF16 after rotation; allow one BF16 ulp of the
-			// 2e-6 F32 tail bound crossing a rounding boundary.
 			if d := math.Abs(float64(got[i]) - float64(want[i])); d > 2e-6+math.Abs(float64(want[i]))/128 {
 				t.Fatalf("tail lane %d got %g want %g", i, got[i], want[i])
 			}

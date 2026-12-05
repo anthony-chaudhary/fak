@@ -12,30 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/cacheobs"
 )
 
-// serving_props_test.go — the /props and /slots contract witness.
-//
-// The two tests here are deliberately different kinds of witness:
-//
-//   - TestServingProps exercises the HANDLERS and asserts the wire contract a
-//     llama-server-shaped consumer parses: 200, and every required key present
-//     with a type it can decode. It is table-driven over server SHAPES because
-//     the honest answer differs by shape — an engine with no admission
-//     controller must OMIT total_slots rather than report a zero, because
-//     "unreported" and "reported zero" are different facts and only the absent
-//     key says the first.
-//   - TestPropsRouteReachability asserts the REGISTRATION, reading the real
-//     http.go so it fails if the route is deleted from routeTable() (a handler
-//     that exists but is unrouted is exactly the 404 this work set out to fix),
-//     and then drives the live mux to prove the pattern really dispatches.
-//
-// The honesty assertions are the load-bearing ones: the admission cases pin
-// total_slots to a policy value chosen by the TEST, so a handler that returned
-// an invented constant could not pass them, and the no-admission case pins the
-// field's ABSENCE.
-
-// propsKeys decodes a JSON object into raw messages so a test can assert both
-// that a key is present and that it carries a JSON number rather than a quoted
-// string — the distinction a flexUint consumer cares about.
 func propsKeys(t *testing.T, body []byte) map[string]json.RawMessage {
 	t.Helper()
 	var out map[string]json.RawMessage
@@ -59,8 +35,6 @@ func servingSlotsGet(t *testing.T, srv *Server) (int, []byte) {
 	return rec.Code, rec.Body.Bytes()
 }
 
-// requireJSONNumber asserts a key decodes as a bare JSON number, which is the
-// only form a flexUint / int consumer will read as a value.
 func requireJSONNumber(t *testing.T, obj map[string]json.RawMessage, key string) float64 {
 	t.Helper()
 	raw, ok := obj[key]
@@ -74,47 +48,29 @@ func requireJSONNumber(t *testing.T, obj map[string]json.RawMessage, key string)
 	return n
 }
 
-// TestServingProps asserts the GET /props and GET /slots wire contract across
-// the server shapes the gateway actually runs in. Table-driven over shape, as
-// the sibling serving-metrics tests are over emitter fixture.
 func TestServingProps(t *testing.T) {
 	t.Run("props", func(t *testing.T) {
 		for _, tt := range []struct {
-			name string
-			srv  *Server
-			// wantTotalSlots is the admission MaxNumSeqs the test pinned into the
-			// policy, or the sentinel -1 meaning the key must be ABSENT. The
-			// sentinel is explicit on every case because the zero value is a
-			// legitimate capacity and would otherwise be indistinguishable from
-			// "this case did not say".
+			name           string
+			srv            *Server
 			wantTotalSlots int
 		}{
 			{
-				// The pure-proxy shape: no admission controller is installed, so
-				// there is no in-kernel running set and NO slot count to report.
-				// Emitting 0 here would read as "an engine with zero slots", which
-				// is a claim this server cannot make.
 				name:           "no_admission_controller_omits_total_slots",
 				srv:            &Server{},
 				wantTotalSlots: -1,
 			},
 			{
-				// A pinned, non-default MaxNumSeqs. A handler returning an invented
-				// constant cannot pass this: the number must come from the policy.
 				name:           "reports_the_live_admission_running_set_cap",
 				srv:            &Server{admissionCtl: NewAdmissionController(AdmissionPolicy{MaxNumSeqs: 7})},
 				wantTotalSlots: 7,
 			},
 			{
-				// MaxNumSeqs <= 0 DISABLES the seq cap, so there is genuinely no
-				// bound to report — the same absent-key posture as no controller.
 				name:           "uncapped_running_set_omits_total_slots",
 				srv:            &Server{admissionCtl: NewAdmissionController(AdmissionPolicy{MaxNumSeqs: 0})},
 				wantTotalSlots: -1,
 			},
 			{
-				// The shipping default, read back from the policy itself rather
-				// than retyped, so the test and the handler cannot drift.
 				name:           "shipping_default_cap",
 				srv:            &Server{admissionCtl: NewAdmissionController(DefaultAdmissionPolicy())},
 				wantTotalSlots: DefaultAdmissionPolicy().MaxNumSeqs,
@@ -127,7 +83,6 @@ func TestServingProps(t *testing.T) {
 				}
 				fields := propsKeys(t, body)
 
-				// The consumer-required shape, whatever the server shape.
 				if _, ok := fields["default_generation_settings"]; !ok {
 					t.Error("default_generation_settings absent; the consumer requires the object")
 				}
@@ -150,7 +105,6 @@ func TestServingProps(t *testing.T) {
 					}
 				}
 
-				// total_slots: present and equal to the live policy, or absent.
 				if tt.wantTotalSlots < 0 {
 					if raw, ok := fields["total_slots"]; ok {
 						t.Errorf("total_slots = %s, want the key ABSENT: this server shape has no running-set cap to report", raw)
@@ -164,9 +118,6 @@ func TestServingProps(t *testing.T) {
 					}
 				}
 
-				// Nothing in this table installs an in-kernel planner, so n_ctx
-				// has NO live source and must be omitted rather than defaulted
-				// to a zero-token engine.
 				var dgs map[string]json.RawMessage
 				if raw, ok := fields["default_generation_settings"]; ok {
 					if err := json.Unmarshal(raw, &dgs); err != nil {
@@ -181,15 +132,9 @@ func TestServingProps(t *testing.T) {
 	})
 
 	t.Run("slots", func(t *testing.T) {
-		// The process-global cacheobs tap may carry counts from sibling tests, so
-		// swap in a fresh observer — the house idiom (vcache_score_test.go) — and
-		// assert against a genuinely idle tap.
 		restore := swapCacheObserver(cacheobs.New())
 		defer restore()
 
-		// Nothing has been observed by the tap, so every counter must be a
-		// truthful zero AND the scope disclosure must be present — a bare zero
-		// with no scope reads as "this engine reuses nothing".
 		srv := &Server{}
 		code, body := servingSlotsGet(t, srv)
 		if code != http.StatusOK {
@@ -208,7 +153,6 @@ func TestServingProps(t *testing.T) {
 				t.Errorf("%s = %v, want 0 on an idle tap", key, got)
 			}
 		}
-		// The honesty disclosure must be on the wire, not only in a comment.
 		var scope string
 		if err := json.Unmarshal(slot["fak_scope"], &scope); err != nil || strings.TrimSpace(scope) == "" {
 			t.Errorf("fak_scope must state that these are process-lifetime totals, got %q", string(slot["fak_scope"]))
@@ -227,11 +171,6 @@ func TestServingProps(t *testing.T) {
 	})
 
 	t.Run("slots_mirrors_the_metrics_tap", func(t *testing.T) {
-		// The whole point of this surface: /slots must read the SAME live state
-		// /metrics renders, not a second tally. Feeding the tap and asserting
-		// both the wire and the scrape carry the identical integers is what pins
-		// that. swapCacheObserver keeps the process-global tap hermetic for the
-		// rest of the package.
 		restore := swapCacheObserver(cacheobs.New())
 		defer restore()
 		cacheobs.Default.Observe(900, 256)
@@ -263,16 +202,6 @@ func TestServingProps(t *testing.T) {
 	})
 }
 
-// TestPropsRouteReachability is the registration witness: it fails if the
-// /props or /slots route is deleted from routeTable(). A handler that exists but
-// is unrouted is exactly the 404 that made a Fak-native engine unobservable to a
-// llama-server-shaped consumer, so the registration is part of the deliverable.
-//
-// It reads the REAL http.go (the house idiom, as in windowgate_test.go and
-// cmd/fak/guard_managed_cache_test.go) rather than calling routeTable(), because
-// a routeTable()-driven assertion would keep passing if the registration moved
-// out of the table the way the mux builds it. Then it drives the live mux to
-// prove the pattern genuinely dispatches.
 func TestPropsRouteReachability(t *testing.T) {
 	src, err := os.ReadFile("http.go")
 	if err != nil {
@@ -288,9 +217,6 @@ func TestPropsRouteReachability(t *testing.T) {
 			t.Errorf("http.go must register %s in routeTable(): without the registration the handler is unreachable and a llama-server-shaped consumer reads a 404", want)
 		}
 	}
-	// The read-scoped auth floor must cover the pair, exactly as it covers
-	// /metrics: a consumer allowed to read the metrics that explain the engine
-	// must be allowed to read the introspection that describes it.
 	authSrc, err := os.ReadFile("http_auth.go")
 	if err != nil {
 		t.Fatalf("read http_auth.go: %v", err)
@@ -299,7 +225,6 @@ func TestPropsRouteReachability(t *testing.T) {
 		t.Error("http_auth.go must admit /props and /slots in readScopedPath alongside /metrics")
 	}
 
-	// Registration present AND dispatching: drive the real mux.
 	srv := newTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
@@ -323,7 +248,6 @@ func TestPropsRouteReachability(t *testing.T) {
 	}
 }
 
-// readAndCloseBody drains and closes a probe response body.
 func readAndCloseBody(t *testing.T, resp *http.Response) []byte {
 	t.Helper()
 	defer resp.Body.Close()
@@ -334,9 +258,6 @@ func readAndCloseBody(t *testing.T, resp *http.Response) []byte {
 	return body
 }
 
-// TestServingPropsAdmissionTokenBudget pins the three admission budget keys to
-// values the test chose, and their absence on the pure-proxy shape: the token
-// budget, not total_slots, is what bounds native concurrency.
 func TestServingPropsAdmissionTokenBudget(t *testing.T) {
 	budgetKeys := []string{"admission_token_budget", "admission_token_budget_source", "admission_prealloc_tokens"}
 

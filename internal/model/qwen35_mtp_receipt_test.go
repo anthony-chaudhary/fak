@@ -45,17 +45,6 @@ func TestQwen35MTPProductionReceiptInstrumentation(t *testing.T) {
 	t.Log("synthetic instrumentation only; no real-artifact performance acceptance")
 }
 
-// The opt-in manifest pins a caller-supplied exported checkpoint. Source identity
-// is an operator attestation; hashes verify the exact local bytes, not upstream
-// authenticity. Run in a dedicated Linux process with a reviewed timeout/budget:
-// FAK_MTP_ACCEPTANCE=/absolute/manifest.json go test ./internal/model -run '^TestQwen38MTPRealArtifactAcceptance$' -count=1 -v -timeout=120s
-// Manifest: {"source":"Qwen/Qwen3.8-...","revision":"<immutable revision>",
-// "directory":"/artifact","sha256":{"config.json":"...","manifest.json":"...","weights.f32":"..."},
-// "prompt":[1,2],"new_tokens":8,"memory_budget_bytes":137438953472}
-// Optional format "hf-safetensors" instead requires hashes for config.json,
-// model.safetensors.index.json and every indexed shard; loads retained BF16/F16/F32
-// tensors through the native loader into F32. Omitted format or "fak-f32" keeps
-// the exported format. Use an immutable snapshot and a reviewed memory budget.
 func TestQwen38MTPRealArtifactAcceptance(t *testing.T) {
 	path := os.Getenv("FAK_MTP_ACCEPTANCE")
 	if path == "" {
@@ -107,8 +96,6 @@ func TestQwen38MTPRealArtifactAcceptance(t *testing.T) {
 				f.Close()
 				t.Fatal(err)
 			}
-			// Reserve conservative room before materializing weights, activations and
-			// snapshots. The eventual process peak remains the acceptance fence.
 			if name == "weights.f32" && stat.Size() > candidate.MemoryBudget/3 {
 				f.Close()
 				t.Fatal("weight materialization exceeds conservative memory budget")
@@ -217,7 +204,6 @@ func TestMTPDirectSafetensorsPreflight(t *testing.T) {
 		t.Run(fault, func(t *testing.T) {
 			cfg := qwen35MTPLoadConfig()
 			_, tensors := qwen35MTPLoadTensors(t, cfg)
-			// This is a tiny synthetic storage fixture, not real-model acceptance.
 			for name, tensor := range tensors {
 				b := make([]byte, len(tensor.data)/2)
 				for i := 0; i < len(b); i += 2 {
@@ -330,9 +316,6 @@ func mtpLoadRetainedSafetensors(dir string, cfg Config) (*Model, error) {
 	return LoadSafetensorsDir(dir, cfg)
 }
 
-// mtpSafetensorsPreflight inspects bounded headers before the loader allocates
-// decoded weights. Hashes attest local bytes; upstream identity remains explicit
-// operator provenance. Run only against an immutable snapshot in a dedicated process.
 func mtpSafetensorsPreflight(dir string, hashes map[string]string, budget int64) (Config, int64, error) {
 	var cfg Config
 	root, err := filepath.EvalSymlinks(dir)

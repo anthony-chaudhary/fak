@@ -21,7 +21,6 @@ func TestApplyGLM5NextKDAOutputModulationAndProj(t *testing.T) {
 		modLogits[i] = 1.0 // SiLU(1.0) approx 0.731
 	}
 
-	// Identity-like projection for first hiddenSize features
 	Wout := make([]float32, hiddenSize*featureDim)
 	for i := 0; i < hiddenSize; i++ {
 		Wout[i*featureDim+i] = 1.0
@@ -32,7 +31,6 @@ func TestApplyGLM5NextKDAOutputModulationAndProj(t *testing.T) {
 		t.Fatalf("len(out) = %d, want %d", len(out), hiddenSize)
 	}
 
-	// 1. Scale invariance test: scale attnOut by 10x
 	attnOutScaled := make([]float32, featureDim)
 	for i := range attnOutScaled {
 		attnOutScaled[i] = attnOut[i] * 10.0
@@ -44,7 +42,6 @@ func TestApplyGLM5NextKDAOutputModulationAndProj(t *testing.T) {
 		}
 	}
 
-	// 2. Output modulation zeroing test: large negative logits
 	modNegative := make([]float32, featureDim)
 	for i := range modNegative {
 		modNegative[i] = -100.0 // SiLU(-100) = 0

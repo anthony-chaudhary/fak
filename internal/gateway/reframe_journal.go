@@ -8,9 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/negframe"
 )
 
-// journalReframePass is the thin gateway sink for #4420. Empty path keeps the
-// journal disabled; write failure is telemetry-only and never changes the emitted
-// note. Control records classify the source without applying a rewrite.
 func journalReframePass(path, traceID, arm, text string, now time.Time) string {
 	if path == "" {
 		return text

@@ -10,10 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// TestUpstreamResponseObserverSeesProviderHeaders proves the Config seam end to end:
-// a planner built by newProxyPlanner with an UpstreamResponseObserver reports every
-// upstream response's status + headers (here the provider's account rate-limit
-// headers) to the host, and a nil observer leaves the transport untouched.
 func TestUpstreamResponseObserverSeesProviderHeaders(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Anthropic-Ratelimit-Unified-5h-Utilization", "0.34")

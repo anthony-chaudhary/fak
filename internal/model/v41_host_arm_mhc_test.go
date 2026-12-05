@@ -51,7 +51,6 @@ func TestV41HostArmMHCScalarSequence(t *testing.T) {
 	if !reflect.DeepEqual(events, want) {
 		t.Fatalf("events = %v, want %v", events, want)
 	}
-	// The observed pre/post execute their actual scalar multiply/add loops.
 	plainPre, err := v41MHCPreObserved(streams, []float32{1, 0, 0, 0}, nil)
 	if err != nil || !reflect.DeepEqual(plainPre, x) {
 		t.Fatalf("scalar pre = %v, %v", plainPre, err)

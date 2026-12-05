@@ -24,7 +24,6 @@ func TestV41RoutedSumBinding(t *testing.T) {
 	} else {
 		owner.release(0, true)
 	}
-	// Even the same extracted ordinary callback loses native authority.
 	st.setRoutedSum(st.routedSumFunc())
 	scratch.copyRoutedSumFrom(st)
 	if scratch.routedSumFunc() == nil || scratch.routedOutputOwner(s, 0, 4, picks) != nil {
@@ -42,8 +41,6 @@ func TestV41RoutedSumBinding(t *testing.T) {
 		t.Fatal("old factory provenance followed changed projection geometry")
 	}
 	m.Cfg.MoEIntermediateSize--
-	// The final capability probe may execute user backend code. Recheck
-	// authority after it, before any publication can be retained.
 	b.ownerQuery = func() { s.Backend = newV41SumTestBackend() }
 	if scratch.routedOutputOwner(s, 0, 4, picks) != nil || s.v41RoutedOutputs != nil {
 		t.Fatal("capability callback transferred stale factory authority")

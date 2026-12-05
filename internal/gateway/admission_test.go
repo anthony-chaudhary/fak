@@ -20,16 +20,12 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/tokenizer"
 )
 
-// TestAdmissionTokenBudget is the issue-#35 AC#1 token-budget witness: a request enters
-// the running set only while the running set has token-budget headroom; one that would
-// overflow the budget waits until a running request completes and frees it.
 func TestAdmissionTokenBudget(t *testing.T) {
 	c := NewAdmissionController(AdmissionPolicy{TokenBudget: 100, MaxWaiting: 16, AgingRounds: 1})
 
 	if v := c.Offer(SeqRequest{TraceID: "a", Tokens: 60}); v != VerdictAdmitted {
 		t.Fatalf("first 60-token request: verdict = %s, want admitted", v)
 	}
-	// 60 + 60 > 100 — no headroom, so B waits rather than overflowing the budget.
 	if v := c.Offer(SeqRequest{TraceID: "b", Tokens: 60}); v != VerdictQueued {
 		t.Fatalf("second 60-token request: verdict = %s, want queued", v)
 	}
@@ -39,7 +35,6 @@ func TestAdmissionTokenBudget(t *testing.T) {
 	if st := c.Stats(); st.Running != 1 || st.TokensInUse != 60 || st.Waiting != 1 {
 		t.Fatalf("before completion: running=%d tokens=%d waiting=%d, want 1/60/1", st.Running, st.TokensInUse, st.Waiting)
 	}
-	// A frees its 60 tokens; the next Schedule round admits the waiter that now fits.
 	if !c.Complete("a") {
 		t.Fatal("Complete(a) reported not-running")
 	}
@@ -52,9 +47,6 @@ func TestAdmissionTokenBudget(t *testing.T) {
 	}
 }
 
-// TestAdmissionMaxNumSeqs is the AC#1 max-num-seqs witness: the running set is capped at
-// max-num-seqs independently of the token budget — a third request waits behind a full
-// 2-slot running set even with unlimited token headroom.
 func TestAdmissionMaxNumSeqs(t *testing.T) {
 	c := NewAdmissionController(AdmissionPolicy{MaxNumSeqs: 2, MaxWaiting: 16, AgingRounds: 1})
 
@@ -79,10 +71,7 @@ func TestAdmissionMaxNumSeqs(t *testing.T) {
 	}
 }
 
-// TestAdmissionPriorityDequeue is the AC#1 priority witness: with two requests waiting,
-// the lower Priority value (higher priority) is admitted first when a slot frees.
 func TestAdmissionPriorityDequeue(t *testing.T) {
-	// AgingRounds large so a single round of aging cannot flip the raw priority order.
 	c := NewAdmissionController(AdmissionPolicy{MaxNumSeqs: 1, MaxWaiting: 16, AgingRounds: 1_000_000})
 
 	c.Offer(SeqRequest{TraceID: "blocker", Priority: 0}) // fills the single slot
@@ -101,26 +90,17 @@ func TestAdmissionPriorityDequeue(t *testing.T) {
 	}
 }
 
-// TestAdmissionNoStarvation is the AC#1 no-starvation witness, asserted in BOTH directions.
-// With aging ON, a low-priority waiter is admitted within a BOUNDED number of rounds even
-// under a continuous flood of higher-priority arrivals; with aging OFF, the same flood
-// starves it indefinitely — proving the guard is load-bearing.
 func TestAdmissionNoStarvation(t *testing.T) {
 	const lowPriority = 10
 	const agingRounds = 2
-	// Effective priority of the waiter reaches the flood's value (0) after lowPriority*
-	// agingRounds rounds, at which point the older enqueue tiebreak admits it. Allow slack.
 	bound := lowPriority*agingRounds + 4
 
-	// flood runs the scenario and returns the round at which "low" was admitted, or -1 if
-	// it was never admitted within maxRounds.
 	flood := func(aging int, maxRounds int) int {
 		c := NewAdmissionController(AdmissionPolicy{MaxNumSeqs: 1, MaxWaiting: 1024, AgingRounds: aging})
 		c.Offer(SeqRequest{TraceID: "blocker", Priority: 0}) // occupy the single slot
 		c.Offer(SeqRequest{TraceID: "low", Priority: lowPriority})
 		running := "blocker"
 		for r := 0; r < maxRounds; r++ {
-			// A fresh top-priority arrival every round — the starvation pressure.
 			c.Offer(SeqRequest{TraceID: floodID(r), Priority: 0})
 			c.Complete(running) // the slot frees
 			admitted := c.Schedule()
@@ -135,21 +115,16 @@ func TestAdmissionNoStarvation(t *testing.T) {
 		return -1
 	}
 
-	// Aging ON: admitted within the bound.
 	gotRound := flood(agingRounds, bound)
 	if gotRound < 0 {
 		t.Fatalf("with aging on, low was NOT admitted within %d rounds — starved", bound)
 	}
 
-	// Aging OFF: the flood starves it — never admitted even over many more rounds.
 	if r := flood(0, bound*5); r >= 0 {
 		t.Fatalf("with aging off, low was admitted at round %d; expected starvation under the flood", r)
 	}
 }
 
-// TestAdmissionTrustDenyRejects is the AC#3 witness: a request carrying a denying trust
-// verdict is rejected outright — never admitted, never queued — even with free headroom,
-// and the rejection maps to HTTP 403.
 func TestAdmissionTrustDenyRejects(t *testing.T) {
 	c := NewAdmissionController(DefaultAdmissionPolicy()) // ample headroom
 
@@ -163,15 +138,11 @@ func TestAdmissionTrustDenyRejects(t *testing.T) {
 	if st := c.Stats(); st.Running != 0 || st.Waiting != 0 || st.Denied != 1 {
 		t.Fatalf("after deny: running=%d waiting=%d denied=%d, want 0/0/1", st.Running, st.Waiting, st.Denied)
 	}
-	// Schedule must never resurrect a denied request.
 	if got := c.Schedule(); len(got) != 0 {
 		t.Fatalf("Schedule admitted %v after a deny, want nothing", got)
 	}
 }
 
-// TestAdmissionShed429 is the AC#2 backpressure witness: driven past the bound (running set
-// saturated AND the waiting queue at its bound), the gate sheds the next request rather
-// than queueing it unboundedly, and the shed maps to HTTP 429.
 func TestAdmissionShed429(t *testing.T) {
 	c := NewAdmissionController(AdmissionPolicy{MaxNumSeqs: 1, MaxWaiting: 1, AgingRounds: 1})
 
@@ -181,7 +152,6 @@ func TestAdmissionShed429(t *testing.T) {
 	if v := c.Offer(SeqRequest{TraceID: "b"}); v != VerdictQueued { // fills the 1-deep waiting bound
 		t.Fatalf("b: verdict = %s, want queued", v)
 	}
-	// Running saturated (1/1) and waiting at bound (1/1): the node sheds.
 	v := c.Offer(SeqRequest{TraceID: "c"})
 	if v != VerdictShed {
 		t.Fatalf("c past the bound: verdict = %s, want shed", v)
@@ -194,9 +164,6 @@ func TestAdmissionShed429(t *testing.T) {
 	}
 }
 
-// TestAdmissionMetricsFragment is the AC#4 witness: the running/waiting/admitted/queued/
-// shed counts render into the shared L2 serving-metrics schema with the documented names
-// and values.
 func TestAdmissionMetricsFragment(t *testing.T) {
 	c := NewAdmissionController(AdmissionPolicy{MaxNumSeqs: 1, MaxWaiting: 1, AgingRounds: 1})
 	c.Offer(SeqRequest{TraceID: "a", Tokens: 7}) // admitted -> running 1, tokens 7
@@ -225,16 +192,9 @@ func TestAdmissionMetricsFragment(t *testing.T) {
 	}
 }
 
-// TestAdmissionControllerRendersIntoLiveMetrics is the issue-#35 AC#4 LIVE-surface witness:
-// a Server emits no fak_sched_* family until a controller is wired (no phantom zero series);
-// once a host attaches one with SetAdmissionController, scraping the real /metrics render
-// surfaces the admission gate's running/waiting/admitted counts in the shared L2 serving-
-// metrics schema; detaching with nil takes the family back off the surface. This proves the
-// schema is exported per-worker on the live surface, not only in the WriteMetrics unit above.
 func TestAdmissionControllerRendersIntoLiveMetrics(t *testing.T) {
 	srv := newTestServer(t)
 
-	// No controller attached -> the family is absent from the live surface (inert by default).
 	if pre := srv.renderMetrics(); strings.Contains(pre, schedMetricPrefix) {
 		t.Fatalf("fak_sched_* present before SetAdmissionController:\n%s", pre)
 	}
@@ -262,17 +222,12 @@ func TestAdmissionControllerRendersIntoLiveMetrics(t *testing.T) {
 		}
 	}
 
-	// Detaching takes the family back off the surface — host-injected, inert by default.
 	srv.SetAdmissionController(nil)
 	if post := srv.renderMetrics(); strings.Contains(post, schedMetricPrefix) {
 		t.Fatalf("fak_sched_* still present after detaching the controller:\n%s", post)
 	}
 }
 
-// TestNativeGatewayNewAttachesAdmissionController is the issue-#35 live-worker witness:
-// a native in-kernel gateway gets the default admission controller at construction time,
-// so a real fak-native worker exposes fak_sched_* load without a separate CLI-only attach.
-// Proxy/mock gateways stay inert unless their host explicitly calls SetAdmissionController.
 func TestNativeGatewayNewAttachesAdmissionController(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -314,9 +269,6 @@ func TestNativeGatewayNewAttachesAdmissionController(t *testing.T) {
 	}
 }
 
-// TestLoadedModelMissingTokenizer is the #13478 startup-admission witness: weights
-// without a tokenizer cannot expose scripted chat, while each intentional serving
-// mode remains available.
 func TestLoadedModelMissingTokenizer(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
@@ -392,10 +344,6 @@ func TestLoadedModelMissingTokenizer(t *testing.T) {
 	})
 }
 
-// TestServedAdmissionSheds429BeforePlanner is the live issue-#35 backpressure witness:
-// with the native serving gate wired into the gateway, one request holds the only running
-// slot, one request fills the waiting queue, and the next request gets a real HTTP 429
-// before it reaches the planner instead of joining an unbounded queue.
 func TestServedAdmissionSheds429BeforePlanner(t *testing.T) {
 	srv := newTestServer(t)
 	ctl := NewAdmissionController(AdmissionPolicy{MaxNumSeqs: 1, MaxWaiting: 1, AgingRounds: 1})
@@ -447,8 +395,6 @@ func TestServedAdmissionSheds429BeforePlanner(t *testing.T) {
 	}
 }
 
-// floodID names the r-th flood arrival without time/randomness, so the scenario is
-// byte-reproducible across machines.
 func floodID(r int) string {
 	return "flood-" + strconv.Itoa(r)
 }
@@ -513,9 +459,6 @@ func postAdmissionChat(t *testing.T, base, trace string) int {
 	return resp.StatusCode
 }
 
-// TestMaxQueuedTokensShed verifies the vLLM-borrowed MaxQueuedTokens TTFT-QoS queue admission cap (#10727).
-// Even if waiting queue length is well below MaxWaiting, a burst of large-prompt requests
-// exceeding MaxQueuedTokens is shed at the front door to protect TTFT.
 func TestMaxQueuedTokensShed(t *testing.T) {
 	c := NewAdmissionController(AdmissionPolicy{
 		MaxNumSeqs:      1,
@@ -524,12 +467,10 @@ func TestMaxQueuedTokensShed(t *testing.T) {
 		AgingRounds:     1,
 	})
 
-	// Fill the running set so subsequent requests must queue.
 	if v := c.Offer(SeqRequest{TraceID: "running", Tokens: 500}); v != VerdictAdmitted {
 		t.Fatalf("running request: verdict = %s, want admitted", v)
 	}
 
-	// First waiting request: 6,000 tokens. Fits within MaxQueuedTokens = 10,000.
 	if v := c.Offer(SeqRequest{TraceID: "req1", Tokens: 6000}); v != VerdictQueued {
 		t.Fatalf("req1: verdict = %s, want queued", v)
 	}
@@ -537,8 +478,6 @@ func TestMaxQueuedTokensShed(t *testing.T) {
 		t.Fatalf("stats after req1: waiting=%d queuedTokens=%d, want 1/6000", st.Waiting, st.QueuedTokens)
 	}
 
-	// Second waiting request: 6,000 tokens. 6,000 + 6,000 = 12,000 > 10,000 => must shed.
-	// Note: waiting count is only 1 < MaxWaiting=100.
 	if v := c.Offer(SeqRequest{TraceID: "req2", Tokens: 6000}); v != VerdictShed {
 		t.Fatalf("req2 exceeding token cap: verdict = %s, want shed", v)
 	}
@@ -546,7 +485,6 @@ func TestMaxQueuedTokensShed(t *testing.T) {
 		t.Fatalf("stats after req2 shed: waiting=%d queuedTokens=%d shed=%d, want 1/6000/1", st.Waiting, st.QueuedTokens, st.Shed)
 	}
 
-	// Release running request and schedule: req1 promotes from waiting to running.
 	c.Complete("running")
 	c.Schedule()
 	if st := c.Stats(); st.Running != 1 || st.Waiting != 0 || st.QueuedTokens != 0 {
@@ -554,19 +492,14 @@ func TestMaxQueuedTokensShed(t *testing.T) {
 	}
 }
 
-// TestDecodeTTLSchedulerWitness (#9914):
-// First witness: queues two requests, advances a fake clock, expires only the old request,
-// and proves the scheduler continues the fresh request.
 func TestDecodeTTLSchedulerWitness(t *testing.T) {
 	c := NewAdmissionController(AdmissionPolicy{MaxNumSeqs: 1, MaxWaiting: 16, AgingRounds: 1})
 
-	// Admit a blocking request so subsequent requests must queue
 	c.Offer(SeqRequest{TraceID: "blocking", Tokens: 10})
 
 	t0 := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
 	c.SetClock(func() time.Time { return t0 })
 
-	// Queue request A: short TTL 100ms
 	vA := c.Offer(SeqRequest{
 		TraceID:   "req_old_a",
 		Tokens:    10,
@@ -577,7 +510,6 @@ func TestDecodeTTLSchedulerWitness(t *testing.T) {
 		t.Fatalf("expected req_old_a queued, got %v", vA)
 	}
 
-	// Queue request B: fresh TTL 500ms
 	vB := c.Offer(SeqRequest{
 		TraceID:   "req_fresh_b",
 		Tokens:    10,
@@ -592,7 +524,6 @@ func TestDecodeTTLSchedulerWitness(t *testing.T) {
 		t.Fatalf("expected 2 waiters, got %d", st.Waiting)
 	}
 
-	// Advance fake clock past req_old_a's TTL (+200ms) but BEFORE req_fresh_b's TTL
 	fakeNow := t0.Add(200 * time.Millisecond)
 
 	expired := c.ExpireRequests(fakeNow)
@@ -604,10 +535,8 @@ func TestDecodeTTLSchedulerWitness(t *testing.T) {
 		t.Fatalf("expected 1 waiter remaining and 1 expired; got waiting=%d, expired=%d", st.Waiting, st.Expired)
 	}
 
-	// Complete the blocking request
 	c.Complete("blocking")
 
-	// Verify the scheduler continues and admits the fresh request B
 	admitted := c.Schedule()
 	if len(admitted) != 1 || admitted[0].TraceID != "req_fresh_b" {
 		t.Fatalf("expected scheduler to continue fresh request [req_fresh_b], got %v", admitted)
@@ -658,7 +587,6 @@ func TestAdmissionSessionPoolBatchBudget(t *testing.T) {
 		t.Fatal("Pool() getter mismatch")
 	}
 
-	// 60 tokens fit within pool (100) and token budget (1000)
 	v1 := c.Offer(SeqRequest{TraceID: "req-1", Tokens: 60})
 	if v1 != VerdictAdmitted {
 		t.Fatalf("expected req-1 admitted, got %v", v1)
@@ -667,13 +595,11 @@ func TestAdmissionSessionPoolBatchBudget(t *testing.T) {
 		t.Fatalf("expected pool remaining 40, got %d", rem)
 	}
 
-	// 50 tokens exceed remaining 40 in pool -> shed
 	v2 := c.Offer(SeqRequest{TraceID: "req-2", Tokens: 50})
 	if v2 != VerdictShed {
 		t.Fatalf("expected req-2 shed due to pool budget, got %v", v2)
 	}
 
-	// Cancel req-1 -> tokens returned to pool
 	c.cancelAdmission("req-1")
 	if rem := pool.Remaining(); rem != 100 {
 		t.Fatalf("expected pool remaining 100 after cancel, got %d", rem)
@@ -701,19 +627,15 @@ func TestAdmissionWeightedFairScheduling(t *testing.T) {
 	tbl.SetPriority("sess-a", 0) // weight (2-0)+1 = 3
 	tbl.SetPriority("sess-b", 2) // weight (2-2)+1 = 1
 
-	// Block admission so requests queue up
 	c.Offer(SeqRequest{TraceID: "blocker", Tokens: 1000})
 
-	// Offer 3 requests for sess-a, 1 for sess-b
 	c.Offer(SeqRequest{TraceID: "req_a1", SessionID: "sess-a", Tokens: 10})
 	c.Offer(SeqRequest{TraceID: "req_a2", SessionID: "sess-a", Tokens: 10})
 	c.Offer(SeqRequest{TraceID: "req_a3", SessionID: "sess-a", Tokens: 10})
 	c.Offer(SeqRequest{TraceID: "req_b1", SessionID: "sess-b", Tokens: 10})
 
-	// Unblock
 	c.Complete("blocker")
 
-	// Schedule should pick in 3:1 smooth sequence: req_a1, req_a2, req_b1, req_a3
 	admitted := c.Schedule()
 	if len(admitted) != 4 {
 		t.Fatalf("expected 4 admitted, got %d", len(admitted))
@@ -726,10 +648,7 @@ func TestAdmissionWeightedFairScheduling(t *testing.T) {
 	}
 }
 
-// TestAdmissionTokenBudgetMeasuredFromWarmupCapacity tests acceptance criteria for issue #5266:
-// deriving admission token budget from measured warmup capacity.
 func TestAdmissionTokenBudgetMeasuredFromWarmupCapacity(t *testing.T) {
-	// AC 1: Native serve with measurable KV capacity sets TokenBudget from measurement (not 8192), witnessed deterministically:
 	srv := newTestServer(t)
 	srv.SetWarmupCapacity(kvbudget.WarmupCapacity{UsableBytes: 100_000, BytesPerToken: 10})
 	ctl := NewAdmissionController(DefaultAdmissionPolicy())
@@ -746,7 +665,6 @@ func TestAdmissionTokenBudgetMeasuredFromWarmupCapacity(t *testing.T) {
 		t.Fatalf("renderMetrics() missing %q, got:\n%s", wantMetric1, metrics)
 	}
 
-	// AC 2: Serve with no measurable capacity is byte-for-byte unchanged:
 	srv2 := newTestServer(t)
 	ctl2 := NewAdmissionController(DefaultAdmissionPolicy())
 	srv2.SetAdmissionController(ctl2)
@@ -762,7 +680,6 @@ func TestAdmissionTokenBudgetMeasuredFromWarmupCapacity(t *testing.T) {
 		t.Fatalf("srv2.renderMetrics() missing %q, got:\n%s", wantMetric2, metrics2)
 	}
 
-	// AC 3: Over-budget max_total_tokens fails fast with actionable message:
 	err := srv.CheckMaxTotalTokens(10000)
 	if err == nil {
 		t.Fatal("CheckMaxTotalTokens(10000) = nil, want error")
@@ -775,10 +692,6 @@ func TestAdmissionTokenBudgetMeasuredFromWarmupCapacity(t *testing.T) {
 	}
 }
 
-// TestAdmissionScheduleOrdersEqualPriorityByDeadline pins the EDF tiebreak: within equal
-// effective priority the earliest deadline (CreatedAt+DecodeTTL) is admitted first, a
-// request with no deadline follows every deadline-carrying one, and no-deadline waiters
-// keep FIFO order. A strictly higher priority still beats an earlier deadline.
 func TestAdmissionScheduleOrdersEqualPriorityByDeadline(t *testing.T) {
 	t0 := time.Date(2026, 10, 6, 0, 0, 0, 0, time.UTC)
 	drain := func(c *AdmissionController, first string) []string {
@@ -828,10 +741,6 @@ func TestAdmissionScheduleOrdersEqualPriorityByDeadline(t *testing.T) {
 	}
 }
 
-// TestAdmissionSplitPrefillAndTotalBudget pins the two-budget round check: with room in
-// the total token budget, a second waiter whose prompt would push the round's admitted
-// prompt tokens over PrefillTokenBudget stays queued until the next round; a zero prefill
-// budget admits both in one round.
 func TestAdmissionSplitPrefillAndTotalBudget(t *testing.T) {
 	round := func(prefill int) (first, second []SeqRequest) {
 		t.Helper()
@@ -953,18 +862,8 @@ func TestAdmissionEDFPreservesBudgetHeadOfLine(t *testing.T) {
 	c.Complete("later")
 }
 
-// TestAdmissionTenantTokenWindow pins the borrowed VTC per-tenant token-fairness
-// tracker (aibrix-3, vllm-project/aibrix pkg/plugins/gateway/algorithms/vtc/
-// token_tracker.go @ a89b94a574b2, Apache-2.0, ADAPT): the gate's per-tenant
-// verdict axis carries a sliding-window input/output token tracker that charges
-// each tenant's ADMISSION-TIME estimate (prompt share at InputWeight, planned
-// decode share at OutputWeight) when its request enters the running set, expires
-// buckets that slide out of the window, and reports per-tenant totals plus the
-// cross-tenant extrema a placement consumer weights by owed tokens.
-//
 // fak-test:runtime fast est=1ms lane=default
 func TestAdmissionTenantTokenWindow(t *testing.T) {
-	// Disabled by default: the surface is inert until installed (zero Window).
 	c0 := NewAdmissionController(DefaultAdmissionPolicy())
 	if w := c0.TenantTokenWindow(); w != (TenantTokenWindow{}) {
 		t.Fatalf("default tenant window = %+v, want zero/disabled", w)
@@ -981,11 +880,9 @@ func TestAdmissionTenantTokenWindow(t *testing.T) {
 	c.SetClock(func() time.Time { return clk })
 	c.SetTenantTokenWindow(TenantTokenWindow{Window: 10 * time.Minute, Bucket: 1 * time.Minute})
 
-	// t1 admitted on the fast path: prompt 40 @ weight 1 + decode 60 @ weight 2 = 160.
 	if v := c.Offer(SeqRequest{TraceID: "r1", SessionID: "t1", Tokens: 100, PromptTokens: 40}); v != VerdictAdmitted {
 		t.Fatalf("r1 verdict = %s, want admitted", v)
 	}
-	// t2 waits behind the saturated slot: queueing charges nothing.
 	if v := c.Offer(SeqRequest{TraceID: "r2", SessionID: "t2", Tokens: 50, PromptTokens: 50}); v != VerdictQueued {
 		t.Fatalf("r2 verdict = %s, want queued", v)
 	}
@@ -999,8 +896,6 @@ func TestAdmissionTenantTokenWindow(t *testing.T) {
 		t.Fatalf("extrema after one charge = (%d,%d,active=%v), want (160,160,true)", mn, mx, active)
 	}
 
-	// Promotion five minutes later charges the waiter's own estimate into a newer
-	// bucket: prompt 50 @ 1 + decode 0 @ 2 = 50.
 	clk = clk.Add(5 * time.Minute)
 	if !c.Complete("r1") {
 		t.Fatal("Complete(r1) reported not-running")
@@ -1018,8 +913,6 @@ func TestAdmissionTenantTokenWindow(t *testing.T) {
 		t.Fatal("unknown tenant reported a total")
 	}
 
-	// Sliding window: past the 10-minute bound the cutoff is 12:01 — t1's 12:00
-	// bucket lapses (its entry is dropped entirely) while t2's 12:05 bucket stays.
 	clk = clk.Add(6 * time.Minute) // 12:11
 	if got, ok := c.TenantTokens("t1"); ok || got != 0 {
 		t.Fatalf("t1 after expiry = %d (ok=%v), want none", got, ok)
@@ -1031,8 +924,6 @@ func TestAdmissionTenantTokenWindow(t *testing.T) {
 		t.Fatalf("extrema after expiry = (%d,%d,active=%v), want (50,50,true)", mn, mx, active)
 	}
 
-	// Non-positive weights fall back to the vtc-basic defaults (1/2), and a
-	// negative planned-decode share clamps to zero instead of refunding.
 	c2 := NewAdmissionController(DefaultAdmissionPolicy())
 	c2.SetClock(func() time.Time { return clk })
 	c2.SetTenantTokenWindow(TenantTokenWindow{Window: time.Hour})
@@ -1046,7 +937,6 @@ func TestAdmissionTenantTokenWindow(t *testing.T) {
 		t.Fatalf("t3 window total = %d (ok=%v), want 40 (40*1 + clamp(10-40)*2)", got, ok)
 	}
 
-	// Reinstalling with a disabled window clears tracked usage.
 	c2.SetTenantTokenWindow(TenantTokenWindow{})
 	if got, ok := c2.TenantTokens("t3"); ok || got != 0 {
 		t.Fatalf("after disable: t3 = %d (ok=%v), want none", got, ok)

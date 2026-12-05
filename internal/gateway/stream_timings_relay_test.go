@@ -13,9 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// timingsRelayUpstream answers /v1/chat/completions like llama-server: the stream
-// ends with a choices:[] usage chunk carrying the engine `timings` object, and the
-// buffered body carries the same object at top level.
 func timingsRelayUpstream(t *testing.T) *httptest.Server {
 	t.Helper()
 	tail := `"usage":{"completion_tokens":16,"prompt_tokens":20,"total_tokens":36},` +
@@ -38,8 +35,6 @@ func timingsRelayUpstream(t *testing.T) *httptest.Server {
 	return up
 }
 
-// completeOnlyPlanner hides agent.StreamingPlanner so the gateway takes the
-// buffered stream emitter.
 type completeOnlyPlanner struct{ agent.Planner }
 
 type relayedTimingsFrame struct {
@@ -83,9 +78,6 @@ func timingsRelayFrames(t *testing.T, planner agent.Planner, includeUsage bool) 
 	return frames
 }
 
-// TestStreamedChatRelaysUpstreamTimings proves a proxied llama-server stream keeps
-// the engine `timings` object on exactly one terminal SSE chunk (the usage-only
-// chunk when opted in, else the finish chunk) on both the live and buffered emitters.
 // fak-test:runtime fast est=500ms lane=default
 func TestStreamedChatRelaysUpstreamTimings(t *testing.T) {
 	up := timingsRelayUpstream(t).URL + "/v1"

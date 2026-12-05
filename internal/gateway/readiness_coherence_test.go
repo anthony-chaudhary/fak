@@ -11,8 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/pkg/deploykit/coherence"
 )
 
-// countProbePlanner answers the warmup turn with "ok" and the known-answer count
-// probe with a scripted answer, recording the probe's sampling parameters.
 type countProbePlanner struct {
 	answer    string
 	err       error
@@ -38,10 +36,6 @@ func (p *countProbePlanner) Complete(_ context.Context, msgs []agent.Message, _ 
 
 func (p *countProbePlanner) Model() string { return "count-probe-test" }
 
-// TestRunWarmupCoherenceProbeGatesReadiness is the served-/healthz witness for the
-// binary/SPIR-V skew defect: fluent-looking noise that passes every shape
-// heuristic still flips readiness off once the known-answer probe is armed, a
-// correct count stays ready, and the probe decodes greedily.
 // fak-test:runtime fast est=1s lane=default
 func TestRunWarmupCoherenceProbeGatesReadiness(t *testing.T) {
 	cases := []struct {
@@ -93,9 +87,6 @@ func TestRunWarmupCoherenceProbeGatesReadiness(t *testing.T) {
 	}
 }
 
-// TestRunWarmupCoherenceProbeErrorHoldsReadiness pins that a probe that cannot
-// answer (planner error) leaves the warmup gate pending rather than advertising a
-// ready serve whose coherence is unknown.
 // fak-test:runtime fast est=1s lane=default
 func TestRunWarmupCoherenceProbeErrorHoldsReadiness(t *testing.T) {
 	sentinel := errors.New("backend refused")
@@ -110,8 +101,6 @@ func TestRunWarmupCoherenceProbeErrorHoldsReadiness(t *testing.T) {
 	}
 }
 
-// TestRunWarmupUnarmedCoherenceProbeIsSilent pins default-silence: a serve that
-// never arms the probe issues no count turn and readiness is unaffected.
 // fak-test:runtime fast est=1s lane=default
 func TestRunWarmupUnarmedCoherenceProbeIsSilent(t *testing.T) {
 	planner := &countProbePlanner{answer: "noise"}

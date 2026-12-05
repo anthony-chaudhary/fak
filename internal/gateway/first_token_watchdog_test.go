@@ -1,10 +1,5 @@
 package gateway
 
-// first_token_watchdog_test.go — the buffered first-token watchdog. A planner that never
-// yields a first token (a wedged/slow-prefill model) must fail loud with the typed
-// UpstreamStalledError{first-token} mapped to the 504 upstream_stalled surface, well before
-// the planner's whole-request timeout, rather than hanging the buffered path silently.
-
 import (
 	"bytes"
 	"encoding/json"
@@ -18,13 +13,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// firstTokenWatchdogBudget bounds how long the test waits for the watchdog to fire — far
-// shorter than the planner timeout the parked planner would otherwise hold the request for.
 const firstTokenWatchdogBudget = 3 * time.Second
 
-// TestFirstTokenWatchdogBufferedStallIsTyped504 parks the planner inside the modeled
-// collective (never released) and asserts a stream:false chat request returns a typed
-// 504 upstream_stalled within the short watchdog window.
 func TestFirstTokenWatchdogBufferedStallIsTyped504(t *testing.T) {
 	planner := newCollectivePlanner("test-model", "never delivered", nil)
 	var releaseOnce sync.Once
@@ -35,7 +25,6 @@ func TestFirstTokenWatchdogBufferedStallIsTyped504(t *testing.T) {
 	srv.firstTokenWatchdog = func() time.Duration { return 150 * time.Millisecond }
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	// LIFO: free the parked decode before Close waits on the live connection.
 	t.Cleanup(release)
 
 	body, err := json.Marshal(map[string]any{
@@ -89,8 +78,6 @@ func TestFirstTokenWatchdogBufferedStallIsTyped504(t *testing.T) {
 	}
 }
 
-// TestFirstTokenWatchdogFastTurnUnaffected proves the watchdog is default-conservative: a
-// planner returning a normal completion still answers 200.
 func TestFirstTokenWatchdogFastTurnUnaffected(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = &recordingPlanner{comp: &agent.Completion{
@@ -126,16 +113,10 @@ func containsFirstToken(msg string) bool {
 	return bytes.Contains([]byte(msg), []byte("first-token watchdog"))
 }
 
-// TestFirstTokenWatchdogDefaultWindowIsConservative exercises the production default branch:
-// with no test seam the window comes from agent.FirstTokenWatchdogTimeout (60s default), so a
-// parked planner must NOT be failed within a short budget. This pins that the watchdog is
-// default-conservative — it converts a hang, not a merely-slow turn, and the no-seam branch is
-// reachable. The planner is released immediately after the budget check so the request drains.
 func TestFirstTokenWatchdogDefaultWindowIsConservative(t *testing.T) {
 	planner := newCollectivePlanner("test-model", "late", nil)
 	srv := newTestServer(t)
 	srv.planner = planner
-	// No srv.firstTokenWatchdog seam: the real agent default applies (>= 60s).
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	t.Cleanup(func() { close(planner.release) })
@@ -162,13 +143,9 @@ func TestFirstTokenWatchdogDefaultWindowIsConservative(t *testing.T) {
 	case <-done:
 		t.Fatal("default-window watchdog fired within a short budget; it must be default-conservative")
 	case <-time.After(750 * time.Millisecond):
-		// Expected: the 60s default has not elapsed, so the request is still in flight.
 	}
 }
 
-// TestFirstTokenWatchdogConfigWindowReachesWatchdog proves Config.FirstTokenWatchdog (the
-// backend-aware window `fak serve` resolves) is the window the buffered watchdog enforces:
-// a positive value pins it, and zero leaves the per-call agent default in charge.
 func TestFirstTokenWatchdogConfigWindowReachesWatchdog(t *testing.T) {
 	unset := newTestServerWithConfig(t, Config{EngineID: "test", Model: "test-model", VDSO: true})
 	if unset.firstTokenWatchdog != nil {

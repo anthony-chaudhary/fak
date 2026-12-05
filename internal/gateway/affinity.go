@@ -1,8 +1,5 @@
 package gateway
 
-// affinity.go — deterministic Highest-Random-Weight (HRW / Rendezvous) affinity
-// with minimal remapping on membership change (fak#13160).
-
 import (
 	"math"
 	"sort"
@@ -14,16 +11,11 @@ type HRWNode struct {
 	Weight float64
 }
 
-// HRWAffinity computes deterministic rendezvous-hash node selection over a
-// canonicalized membership set. Identical membership sets always produce the
-// same selection regardless of input slice order.
 type HRWAffinity struct {
 	nodes     []HRWNode
 	allUnitWt bool
 }
 
-// NewHRWAffinity constructs an unweighted HRWAffinity over the given node IDs.
-// Duplicate or empty IDs are deduplicated/ignored and canonicalized deterministically.
 func NewHRWAffinity(nodeIDs []string) *HRWAffinity {
 	weighted := make([]HRWNode, 0, len(nodeIDs))
 	for _, id := range nodeIDs {
@@ -35,8 +27,6 @@ func NewHRWAffinity(nodeIDs []string) *HRWAffinity {
 	return NewWeightedHRWAffinity(weighted)
 }
 
-// NewWeightedHRWAffinity constructs an HRWAffinity with positive per-node weights.
-// Nodes with Weight <= 0 or NaN/Inf are ignored; duplicate IDs keep the last positive weight.
 func NewWeightedHRWAffinity(nodes []HRWNode) *HRWAffinity {
 	byID := make(map[string]float64, len(nodes))
 	for _, n := range nodes {
@@ -74,8 +64,6 @@ func (a *HRWAffinity) Nodes() []string {
 	return out
 }
 
-// Select returns the deterministic highest-random-weight node ID for key.
-// Returns ("", false) only when membership is empty.
 func (a *HRWAffinity) Select(key string) (string, bool) {
 	if a == nil || len(a.nodes) == 0 {
 		return "", false
@@ -106,8 +94,6 @@ func (a *HRWAffinity) Select(key string) (string, bool) {
 	return bestID, true
 }
 
-// Rank returns up to limit node IDs ordered from highest to lowest HRW score for key
-// (or all nodes when limit <= 0 or limit >= len(nodes)).
 func (a *HRWAffinity) Rank(key string, limit int) []string {
 	if a == nil || len(a.nodes) == 0 {
 		return nil
@@ -192,8 +178,6 @@ func SelectReplicaHRW(candidates []PlannerReplica, key string) (PlannerReplica, 
 	return candidates[bestIdx], true
 }
 
-// hrwHash64 computes an allocation-free 64-bit FNV-1a + SplitMix64 avalanche digest
-// over (key, 0x00, nodeID) so closely named nodes ("node-1", "node-2") diffuse uniformly.
 func hrwHash64(key, nodeID string) uint64 {
 	const (
 		offset64 = 14695981039346656037

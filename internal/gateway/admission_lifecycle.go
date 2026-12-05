@@ -26,13 +26,6 @@ func (c *AdmissionController) nowLocked() time.Time {
 	return time.Now()
 }
 
-// Offer presents a new request to the gate and classifies it. It admits straight to the
-// running set only on the fast path — an underloaded node with no one already waiting and
-// free headroom — so an idle node serves immediately; otherwise the request joins the
-// waiting queue (VerdictQueued), is shed if that queue is at its bound (VerdictShed →
-// 429), or is rejected by a denying trust verdict (VerdictDenied). Admission ORDER among
-// waiters is never decided here — that is Schedule's job, so priority+aging stays the one
-// place order is resolved.
 func (c *AdmissionController) Offer(req SeqRequest) AdmissionVerdict {
 	if req.SessionID == "" {
 		req.SessionID = baseTraceID(req.TraceID)
@@ -98,9 +91,6 @@ func (c *AdmissionController) Offer(req SeqRequest) AdmissionVerdict {
 			return VerdictAdmitted
 		}
 	}
-	// The request must wait. Shed it if the waiting queue is already at its bound — the
-	// backpressure surface that replaces unbounded queueing. Also enforce the queued-token
-	// volume cap (#10727) before long-prompt floods destroy TTFT service levels.
 	if c.policy.MaxWaiting > 0 && len(c.waiting) >= c.policy.MaxWaiting {
 		c.shedTotal.Add(1)
 		c.recordDecisionLocked(req, VerdictShed, "max_waiting", "waiting queue at bound")
@@ -119,11 +109,6 @@ func (c *AdmissionController) Offer(req SeqRequest) AdmissionVerdict {
 	return VerdictQueued
 }
 
-// Acquire is the live gateway boundary over Offer/Schedule: it either returns an
-// admitted lease, returns an AdmissionError for immediate shed/deny, or waits until a
-// queued request is promoted. The controller assigns an internal unique TraceID suffix
-// so two concurrent HTTP requests for the same served session do not overwrite each
-// other in the running map.
 func (c *AdmissionController) Acquire(ctx context.Context, req SeqRequest) (*AdmissionLease, error) {
 	if c == nil {
 		return nil, nil
@@ -219,16 +204,12 @@ func (c *AdmissionController) Acquire(ctx context.Context, req SeqRequest) (*Adm
 	c.queuedTotal.Add(1)
 	c.recordDecisionLocked(req, VerdictQueued, "", "")
 	c.scheduleLocked()
-	// A same-round promotion closes ready before we wait, so refresh the receipt to
-	// admitted when the lease is actually granted below.
 	c.mu.Unlock()
 
 	select {
 	case <-ready:
 	case <-ctx.Done():
 	}
-	// A cancellation and promotion may make both channels ready. Cancellation must
-	// still reclaim any reservation instead of returning a lease to a dead caller.
 	if err := ctx.Err(); err != nil {
 		c.cancelAdmission(req.TraceID)
 		c.recordCancelLocked(req)
@@ -239,18 +220,12 @@ func (c *AdmissionController) Acquire(ctx context.Context, req SeqRequest) (*Adm
 	return &AdmissionLease{ctl: c, traceID: req.TraceID}, nil
 }
 
-// recordGrantLocked refreshes a promoted queued request's receipt to the terminal admitted
-// decision. c.mu is taken here so the caller (past its own unlock) need not hold it.
 func (c *AdmissionController) recordGrantLocked(req SeqRequest) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.recordDecisionLocked(req, VerdictAdmitted, "", "")
 }
 
-// recordCancelLocked records a caller-cancelled queued request's terminal decision. There
-// is no "cancelled" member in the closed AdmissionVerdict enum, so the receipt carries
-// VerdictExpired (the request ended unserved) with a distinguishing Reason. c.mu is taken
-// here so the caller need not hold it.
 func (c *AdmissionController) recordCancelLocked(req SeqRequest) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -265,11 +240,6 @@ func (c *AdmissionController) admissionTraceID(traceID string) string {
 	return fmt.Sprintf("%s#%d", traceID, atomic.AddUint64(&c.seq, 1))
 }
 
-// Grow tops up the token budget held by a currently running request by additionalTokens
-// (issue #5268). It checks whether adding additionalTokens fits within TokenBudget (and
-// fleet_tokens if c.pool != nil), updates req.Tokens += additionalTokens and c.tokens += additionalTokens,
-// and returns nil or an *AdmissionError with VerdictShed if budget exhausted. Negative tokens
-// refunds tokens back to the budget and wakes waiters via scheduleLocked.
 func (c *AdmissionController) Grow(traceID string, additionalTokens int) error {
 	if c == nil || additionalTokens == 0 {
 		return nil
@@ -350,8 +320,6 @@ func (c *AdmissionController) Grow(traceID string, additionalTokens int) error {
 	return nil
 }
 
-// Settle reconciles req.Tokens and reserved tokens with actual usage if over-estimated,
-// freeing excess tokens back to the controller budget and promoting queued waiters (#5268).
 func (c *AdmissionController) Settle(traceID string, actualTokens int) {
 	if c == nil || actualTokens <= 0 {
 		return
@@ -381,15 +349,10 @@ func (c *AdmissionController) refund(traceID string, tokens int) {
 	_ = c.Grow(traceID, -tokens)
 }
 
-// impossibleBudgetLocked reports a capacity constraint that cannot become
-// satisfiable by waiting: the composed fold still exhausts on an otherwise
-// empty running set. Caller holds c.mu.
 func (c *AdmissionController) impossibleBudgetLocked(req SeqRequest) batchBudgetCheck {
 	return foldBatchBudgets(batchBudgetSnapshot{}, req, c.budgets)
 }
 
-// batchBudgetStatusLocked folds every independent budget against the same
-// immutable running-set snapshot. Caller holds c.mu.
 func (c *AdmissionController) batchBudgetStatusLocked(req SeqRequest) batchBudgetCheck {
 	running, tokens := c.runningCounts()
 	return foldBatchBudgets(batchBudgetSnapshot{
@@ -405,19 +368,11 @@ func (r SeqRequest) promptTokens() int {
 	return r.Tokens
 }
 
-// prefillFitsLocked adapts TGI's split batch check (prefill_tokens > prefill_budget,
-// backends/v3/src/queue.rs): tickPrompt is the prompt tokens already admitted this round.
-// Caller holds c.mu.
 func (c *AdmissionController) prefillFitsLocked(tickPrompt int, req SeqRequest) bool {
 	budget := c.policy.PrefillTokenBudget
 	return budget <= 0 || tickPrompt == 0 || tickPrompt+req.promptTokens() <= budget
 }
 
-// deadlineOrder is the primary EDF order or the default policy's equal-priority
-// tiebreak, adapted from microsoft/vidur EDF request queue ordering. The earlier
-// effective deadline is served first; requests without deadlines sort last.
-// decided is false when neither carries a deadline or both deadlines are equal, so the
-// FIFO tiebreak stands.
 func deadlineOrder(a, b SeqRequest) (before, decided bool) {
 	da, okA := requestDeadline(a)
 	db, okB := requestDeadline(b)
@@ -444,19 +399,6 @@ func requestDeadline(r SeqRequest) (time.Time, bool) {
 	return deadline, !deadline.IsZero()
 }
 
-// sloOrderLocked is the SLO-mode order (AdmissionModeSLO), adapted from
-// vllm-project/aibrix pkg/plugins/gateway/queue/slo_queue.go @ a89b94a574b2
-// (its SLO comparator plus the no-SLO-info FIFO fallback): the waiter whose
-// expected SLO-violation margin is largest — closest to missing its own SLO —
-// is served first, and waiters without an SLO target are excluded from the
-// ranking and fall back to arrival order behind every ranked waiter. The
-// margin is deadlineadmit.SloRank over the waited time, the predicted service
-// time (c.sloEstimate when wired; zero when it is not, so the gate never
-// fabricates an expectation), and the SLO target measured from CreatedAt via
-// the shared requestDeadline seam. A waiter past its target carries the
-// largest possible urgency. Equal margins fall back to arrival order then
-// TraceID, so the order is total and a pure function of the queued set
-// (decided is always true). Caller holds c.mu.
 func (c *AdmissionController) sloOrderLocked(a, b waitEntry) (before, decided bool) {
 	da, okA := requestDeadline(a.req)
 	db, okB := requestDeadline(b.req)
@@ -465,8 +407,6 @@ func (c *AdmissionController) sloOrderLocked(a, b waitEntry) (before, decided bo
 		// Ranked waiters precede the FIFO fallback set.
 		return okA, true
 	case !okA:
-		// Neither carries an SLO target: the no-SLO-info FIFO fallback serves
-		// them in arrival order, then TraceID.
 		if a.enqueuedRound != b.enqueuedRound {
 			return a.enqueuedRound < b.enqueuedRound, true
 		}
@@ -490,11 +430,6 @@ func (c *AdmissionController) sloOrderLocked(a, b waitEntry) (before, decided bo
 	return a.req.TraceID < b.req.TraceID, true
 }
 
-// effectivePriorityLocked is a waiting request's priority adjusted for how long it has
-// been passed over: it improves (decreases) by one for every AgingRounds rounds waited.
-// Lower is served first, so an aged request climbs monotonically toward the head and is
-// admitted within a bounded number of rounds once a slot frees — the no-starvation
-// guarantee. AgingRounds ≤ 0 disables aging (raw Priority stands). Caller holds c.mu.
 func (c *AdmissionController) effectivePriorityLocked(e waitEntry) int {
 	if c.policy.AgingRounds <= 0 {
 		return e.req.Priority
@@ -531,8 +466,6 @@ func (c *AdmissionController) Stats() AdmissionStats {
 	}
 }
 
-// maxWaitRoundsLocked is the oldest current waiter's age in rounds (0 when the queue is
-// empty) — the starvation-visibility gauge. Caller holds c.mu.
 func (c *AdmissionController) maxWaitRoundsLocked() int64 {
 	var oldest int64
 	for _, e := range c.waiting {

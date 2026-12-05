@@ -7,9 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/resumemetrics"
 )
 
-// TestDebugVarsWatchdogNilWhenCold pins the fail-quiet contract: a process that has recorded no
-// resume/heal watchdog signal omits the block entirely rather than fabricating an all-zero one —
-// the same nil-when-empty convention the other optional /debug/vars blocks keep (#3803).
 func TestDebugVarsWatchdogNilWhenCold(t *testing.T) {
 	resumemetrics.Reset()
 	t.Cleanup(resumemetrics.Reset)
@@ -20,9 +17,6 @@ func TestDebugVarsWatchdogNilWhenCold(t *testing.T) {
 	}
 }
 
-// TestDebugVarsWatchdogMirrorsCounters proves the fold: once the watchdog records ticks, per-
-// verdict actions, an autoheal result, witnessed progress, and folded health, the /debug/vars
-// block carries each one in its published (normalized) form.
 func TestDebugVarsWatchdogMirrorsCounters(t *testing.T) {
 	resumemetrics.Reset()
 	t.Cleanup(resumemetrics.Reset)

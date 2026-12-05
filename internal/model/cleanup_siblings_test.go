@@ -15,8 +15,6 @@ type siblingOutcome struct {
 	value             any
 }
 
-// The outer goroutine distinguishes Goexit from a recovered legacy nil panic:
-// only a recovered panic resumes after the inner call.
 func siblingRun(fn func()) (out siblingOutcome) {
 	done := make(chan struct{})
 	go func() {
@@ -359,7 +357,6 @@ func TestQwen35SequenceCleanupAttemptsEveryOwner(t *testing.T) {
 	}
 }
 
-// One probe implements the two independent checkpoint close contracts.
 type siblingTransactionResource struct{ close func() }
 
 func (*siblingTransactionResource) CommitPrefix(int, []compute.Qwen35SequenceState) error {
@@ -425,8 +422,6 @@ func TestQwen35TransactionFinishDetachesEverySibling(t *testing.T) {
 	}
 }
 
-// A finish-only test cannot detect commitOwned swallowing panic(nil) after it
-// has assigned the accepted logits. Exercise the public caller as well.
 func TestQwen35TransactionCommitInterruptedCloseCannotPublish(t *testing.T) {
 	t.Setenv("GODEBUG", "panicnil=1")
 	b := &siblingBackend{Backend: compute.Default()}

@@ -1,14 +1,5 @@
 package gateway
 
-// a2a_cancel_session_test.go — the de-simulated A2A cancel (#2758, epic #2753). A
-// message carrying a session_id binds its task to a live served session: the task
-// stays "running" (the run IS the task; nothing completes synchronously), and
-// POST /a2a/v1/tasks/{id}/cancel drives the REAL session to Draining through the
-// injected control seam — the same seam the /v1/fak/session route uses — before the
-// record flips. Fail-closed both ways: a bound task with no seam wired, or whose
-// session cancel is refused, keeps its record unchanged (a "canceled" record over a
-// still-running session is exactly the simulation this de-simulates away).
-
 import (
 	"bytes"
 	"context"
@@ -18,7 +9,6 @@ import (
 	"testing"
 )
 
-// postA2AMessage sends one A2A message and returns the created task's id and state.
 func postA2AMessage(t *testing.T, srv *Server, content map[string]interface{}) (string, string) {
 	t.Helper()
 	body, err := json.Marshal(map[string]interface{}{
@@ -85,7 +75,6 @@ func TestA2ACancelBoundTaskCancelsRealSession(t *testing.T) {
 		"method":     "laptop.status",
 		"session_id": "sess-a2a-2758",
 	})
-	// Bound = the run is the task: nothing completed synchronously.
 	if state != "running" {
 		t.Fatalf("bound task state = %q, want %q (a session-bound task must not simulate synchronous completion)", state, "running")
 	}
@@ -94,7 +83,6 @@ func TestA2ACancelBoundTaskCancelsRealSession(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("cancel status = %d, body = %s", w.Code, w.Body.String())
 	}
-	// The cancel reached the REAL session through the control seam.
 	if gotTrace != "sess-a2a-2758" || gotVerb != "run" || gotRun != "draining" {
 		t.Fatalf("control seam saw (trace=%q verb=%q run=%q), want (sess-a2a-2758, run, draining)", gotTrace, gotVerb, gotRun)
 	}
@@ -144,9 +132,6 @@ func TestA2ACancelBoundTaskFailsClosed(t *testing.T) {
 	})
 }
 
-// TestA2AUnboundTaskKeepsRecordOnlyBehavior pins the unbound path: no session_id
-// means no live run backs the task, so the record still completes synchronously and
-// cancel keeps its historical record-only semantics (a completed record refuses).
 func TestA2AUnboundTaskKeepsRecordOnlyBehavior(t *testing.T) {
 	srv := newTestServer(t)
 	called := false

@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// This projected-input witness exercises composition and transaction
-// semantics, not FP8/FP4 or device qualification.
 // fak-test:justify why=contract when=changed:internal/model/**
 // fak-test:runtime fast est=30ms lane=default
 func TestV41RatioOneComposition(t *testing.T) {
@@ -40,8 +38,6 @@ func TestV41RatioOneComposition(t *testing.T) {
 			return V41SparseAttentionSink(r.q, r.kv, r.sink, r.idx, r.plain)
 		}
 		for _, attend := range []v41SharedAttentionFunc{nil, selected} {
-			// At position 3, source ratio 2 exposes groups 0 and 1. Both
-			// copies of group 0 and its equal-valued window row must survive.
 			out, err := v41CombinedAttention(3, 3, 2, 2, 2, make([]float32, 4), []float32{0, 0}, window, compressed, ids, 1, attend)
 			if err != nil || len(out) != 4 {
 				t.Fatalf("combined contraction: %v, %v", out, err)
@@ -55,7 +51,6 @@ func TestV41RatioOneComposition(t *testing.T) {
 		if calls != 1 {
 			t.Fatalf("selected contraction calls=%d, want one", calls)
 		}
-		// Validation precedes the causal mask, even for an invisible row/ID.
 		compressed[2][0] = float32(math.NaN())
 		if out, err := v41CombinedAttention(3, 0, 2, 1, 2, []float32{0, 0}, nil, window, compressed, ids, 1, selected); err == nil || out != nil || calls != 1 {
 			t.Fatal("invisible non-finite source reached selected execution")
@@ -95,8 +90,6 @@ func TestV41RatioOneComposition(t *testing.T) {
 		if calls != 3 {
 			t.Fatal("selected failure retried the contraction")
 		}
-		// Finite inputs overflow the existing scalar score. The composer must
-		// refuse its non-finite output without relying on a future sink fix.
 		out, err = v41CombinedAttention(0, 0, 1, 1, 1, []float32{math.MaxFloat32}, nil, [][]float32{{2}}, nil, nil, 1, nil)
 		if err == nil || out != nil {
 			t.Fatalf("non-finite scalar result accepted: %v, %v", out, err)
@@ -186,8 +179,6 @@ func TestV41RatioOneComposition(t *testing.T) {
 			if _, err := reader.stepRatioOne(registry, r); err != nil || !reflect.DeepEqual(registry, before) || reader.nextCompressRow != pos+1 || reader.nextWindowPos != pos+1 || len(reader.kvPublications) != 0 {
 				t.Fatalf("reader mutated registry or published/projected its own source: %v", err)
 			}
-			// Clone the actual data-only state mid-prefix, then continue from
-			// the clones on the next loop without carrying any callback.
 			if pos == 1 {
 				owner, reader, registry = owner.clone(), reader.clone(), registry.clone()
 			}
@@ -272,12 +263,10 @@ func TestV41RatioOneComposition(t *testing.T) {
 	})
 
 	t.Run("public-fence", func(t *testing.T) {
-		// A weightless ratio-one producer has no compressor tensors to source it.
 		m := &Model{Cfg: Config{NumLayers: 1, DeepSeekV41: &DeepSeekV41Config{CompressRatios: []int{1}, KVSourceLayerIDs: []int{0}}}}
 		if !errors.Is(m.v41CompressIndexForwardAdmitted(), ErrV41ForwardStage) || !errors.Is(m.v41KVSourceForwardAdmitted(), ErrV41ForwardStage) {
 			t.Fatal("unsourced ratio-one producer was admitted")
 		}
-		// A candidate source with no declared pool is malformed.
 		m.Cfg.DeepSeekV41.CandidateSourceLayerID = 0
 		if !errors.Is(v41CandidateSourceForwardAdmitted(m.Cfg), ErrV41ForwardStage) {
 			t.Fatal("candidate source without a pool was admitted")

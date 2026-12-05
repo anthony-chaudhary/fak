@@ -11,10 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// TestV4ExpertStreamingFixtureSpine is the bounded CPU spine for #4809. It drives
-// official DeepSeek-V4 expert names through the real safetensors ReaderAt seam and
-// the real pagedRing, then compares every streamed GEMM with an always-resident
-// cpu-ref result. This is a fixture witness, not a full-checkpoint performance claim.
 func TestV4ExpertStreamingFixtureSpine(t *testing.T) {
 	const (
 		experts     = 8
@@ -52,7 +48,6 @@ func TestV4ExpertStreamingFixtureSpine(t *testing.T) {
 	}
 	rr.dataBase = sf.dataBase
 
-	// Deliberately non-monotonic scores make the exact selected set and order visible.
 	picks := routeTopKSoftmax([]float32{5, 2, -3, -4, 3, -2, 8, 6}, topK)
 	wantExperts := []int{6, 7, 0, 4, 1, 5}
 	if len(picks) != topK {
@@ -72,7 +67,6 @@ func TestV4ExpertStreamingFixtureSpine(t *testing.T) {
 
 	be := compute.Default()
 	x := be.Upload(compute.NewF32(be, []int{in}, []float32{0.75, -1.25}), compute.F32)
-	// Two weights fit, fewer than the eight-weight fixture and the six selected experts.
 	ring := newPagedRing(be, 2*weightBytes)
 	peakResidentBytes := int64(0)
 
@@ -103,10 +97,8 @@ func TestV4ExpertStreamingFixtureSpine(t *testing.T) {
 	for _, name := range selected {
 		run(name)
 	}
-	// The newest expert is a true cache hit: matMulStaged must not invoke its reader closure.
 	run(selected[len(selected)-1])
 	readsBeforeReload := rr.tensorReads
-	// The first expert was evicted by the bounded two-slot ring and must stream again.
 	run(selected[0])
 	if rr.tensorReads != readsBeforeReload+1 {
 		t.Fatalf("reload tensor reads=%d, want %d", rr.tensorReads, readsBeforeReload+1)

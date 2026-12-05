@@ -68,14 +68,6 @@ func (m *mockMTPRecorder) RollbackMTPDraft(sessionID string) (int, error) {
 	return 0, m.rollbackErr
 }
 
-// TestMetalMTPDraftVerifyRollbackLoop is the comprehensive witness test for Issue #12238:
-// It asserts:
-//  1. Bit-exact token sequence identity against non-speculative autoregressive baseline at temp=0.
-//  2. Candidate draft generation from resident MTP head (K=2..4).
-//  3. Wide-M Metal verification dispatch.
-//  4. Context-MMU atomic page commit and rollback with zero memory leaks.
-//  5. Greedy temperature-zero tripwire enforcement.
-//  6. Rolling 32-token acceptance monitoring and smooth fallback to serial decode on low acceptance.
 func TestMetalMTPDraftVerifyRollbackLoop(t *testing.T) {
 	m := qwen38HybridMTPEnabledSyntheticModel(t)
 	prompt := []int{0, 1, 2}
@@ -84,12 +76,10 @@ func TestMetalMTPDraftVerifyRollbackLoop(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("bit_exact_sequence_identity_against_autoregressive_baseline", func(t *testing.T) {
-		// Non-speculative autoregressive baseline
 		refSes := m.NewSession()
 		t.Cleanup(refSes.Close)
 		wantTokens := refSes.Generate(prompt, maxNew)
 
-		// Speculative Metal MTP decode
 		specSes := m.NewSession()
 		t.Cleanup(specSes.Close)
 		coord, err := specSes.NewMetalMTPCoordinator(DefaultMetalMTPConfig())
@@ -129,12 +119,10 @@ func TestMetalMTPDraftVerifyRollbackLoop(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = coord.Close() })
 
-		// Wire recorder for MMU checkpoint tracking
 		cm := &mockMTPRecorder{}
 		sessionID := "test-metal-mtp-session"
 		coord.SetMMU(cm, sessionID)
 
-		// Prefill and execute 1 round
 		boundary := specSes.Prefill(prompt)
 		committed := append([]int(nil), prompt...)
 
@@ -153,7 +141,6 @@ func TestMetalMTPDraftVerifyRollbackLoop(t *testing.T) {
 		if stats.TotalProposed < 2 {
 			t.Fatalf("expected proposed >= 2, got %d", stats.TotalProposed)
 		}
-		// Context-MMU must have tracked allocations and freed/committed pages
 		if stats.CommittedPages != stats.TotalAccepted {
 			t.Fatalf("Context-MMU committed pages %d != total accepted %d", stats.CommittedPages, stats.TotalAccepted)
 		}
@@ -178,22 +165,18 @@ func TestMetalMTPDraftVerifyRollbackLoop(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = coord.Close() })
 
-		// Greedy sampling (temp=0.0, penalty=1.0) must pass
 		if err := coord.CheckSamplingTripwire(0.0, 1.0); err != nil {
 			t.Fatalf("expected nil error for greedy parameters, got %v", err)
 		}
 
-		// Non-greedy temperature must trip the tripwire
 		if err := coord.CheckSamplingTripwire(0.8, 1.0); !errors.Is(err, ErrMetalMTPTripwireDiverged) {
 			t.Fatalf("expected ErrMetalMTPTripwireDiverged for temp=0.8, got %v", err)
 		}
 
-		// Non-unit penalty must trip the tripwire
 		if err := coord.CheckSamplingTripwire(0.0, 1.2); !errors.Is(err, ErrMetalMTPTripwireDiverged) {
 			t.Fatalf("expected ErrMetalMTPTripwireDiverged for penalty=1.2, got %v", err)
 		}
 
-		// Non-finite logits must trip the tripwire
 		nanLogits := make([]float32, m.Cfg.VocabSize)
 		nanLogits[0] = float32(math.NaN())
 		_, _, _, err = coord.StepRound(ctx, prompt, nanLogits)
@@ -218,8 +201,6 @@ func TestMetalMTPDraftVerifyRollbackLoop(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = coord.Close() })
 
-		// Use target-valid mismatches: an invalid vocabulary token was never
-		// verified and therefore cannot contribute acceptance observations.
 		boundary := specSes.Prefill(prompt)
 		coord.SetDrafter(NewMTPProposalGeneratorWithFn(func(ctx context.Context, committed []int, maxDraft int) ([]int, error) {
 			if len(boundary) != m.Cfg.VocabSize || m.Cfg.VocabSize < 2 {
@@ -237,7 +218,6 @@ func TestMetalMTPDraftVerifyRollbackLoop(t *testing.T) {
 
 		committed := append([]int(nil), prompt...)
 
-		// Run 10 rounds; acceptance will be 0%, triggering smooth serial fallback
 		for r := 0; r < 10; r++ {
 			acc, bonus, nextLogits, err := coord.StepRound(ctx, committed, boundary)
 			if err != nil {
@@ -260,7 +240,6 @@ func TestMetalMTPDraftVerifyRollbackLoop(t *testing.T) {
 			t.Fatalf("expected rolling rate < 0.50, got %.2f", stats.RollingRate)
 		}
 
-		// Verify session continues generating normally even in fallback
 		const fallbackTokens = 8
 		outTokens, err := coord.Generate(ctx, prompt, fallbackTokens)
 		if err != nil {
@@ -278,8 +257,6 @@ func TestMetalMTPCoordinatorP4SequentialDowngradeReceiptIsHonest(t *testing.T) {
 	target.captureTargetHidden = true
 	t.Cleanup(target.Close)
 	boundary := target.Prefill([]int{0, 1, 2})
-	// F16 is outside both the resident Metal P4 and incremental native-F32
-	// panel envelopes, while ordinary target Step remains a valid native path.
 	target.F16 = true
 
 	coord, err := target.NewMetalMTPCoordinator(DefaultMetalMTPConfig())
@@ -648,8 +625,6 @@ func TestMetalMTPCoordinatorDraftPhaseProfilerSurvivesOwnedRebind(t *testing.T) 
 		t.Fatal("owned target rebind did not close the old drafter and reapply its profiler")
 	}
 
-	// Prefix divergence recreates Qwen35MTPForward inside the same owned draft
-	// session. The coordinator-installed step seam must attach before execution.
 	if err := coord.draftSes.recreateForward(); err != nil {
 		t.Fatal(err)
 	}
@@ -836,7 +811,6 @@ func mustMetalMTPGenerate(t *testing.T, coord *MetalMTPCoordinator, prompt []int
 	return out
 }
 
-// BenchmarkMetalMTPDraftVerifyRollbackLoop benchmarks wide-M (M=4) verification against serial decode.
 func BenchmarkMetalMTPDraftVerifyRollbackLoop(b *testing.B) {
 	m := qwen38HybridMTPEnabledSyntheticModelBench(b)
 	prompt := []int{0, 1, 2}
@@ -855,17 +829,12 @@ func BenchmarkMetalMTPDraftVerifyRollbackLoop(b *testing.B) {
 	}
 }
 
-// TestMetalWideMSpeculativeTreeVerification_M16_M24 verifies that evaluating an M=16..24
-// speculative candidate tree in one forward pass and extracting the highest-scoring
-// verified token branch via greedy argmax path selection yields bit-exact equivalence
-// to serial autoregressive decode.
 func TestMetalWideMSpeculativeTreeVerification_M16_M24(t *testing.T) {
 	m := qwen38HybridMTPEnabledSyntheticModel(t)
 	prompt := []int{0, 1, 2}
 	ctx := context.Background()
 
 	t.Run("tree_branch_greedy_argmax_bit_exact_with_serial", func(t *testing.T) {
-		// 1. Establish ground truth serial autoregressive steps
 		goldSes := m.NewSession()
 		t.Cleanup(goldSes.Close)
 		goldBoundary := goldSes.Prefill(prompt)
@@ -883,8 +852,6 @@ func TestMetalWideMSpeculativeTreeVerification_M16_M24(t *testing.T) {
 		wantAccepted := []int{goldT0, goldT1, goldT2}
 		wantBonus := goldT3
 
-		// 2. Build a wide candidate tree (M=16 nodes) containing the winning branch
-		// along with branching distractor candidates:
 		branches := [][]int{
 			{goldT0, goldT1, goldT2},
 			{goldT0, goldT1, (goldT2 + 1) % 100},
@@ -900,7 +867,6 @@ func TestMetalWideMSpeculativeTreeVerification_M16_M24(t *testing.T) {
 			t.Fatalf("BuildCandidateTreeFromBranches failed: %v", err)
 		}
 		if len(tree.Nodes) < 16 {
-			// Pad with additional distractor branches to reach M=16..24
 			for i := len(branches); len(tree.Nodes) < 16; i++ {
 				branches = append(branches, []int{(goldT0 + i) % 100, (goldT1 + i) % 100, (goldT2 + i) % 100})
 				tree, err = BuildCandidateTreeFromBranches(branches)
@@ -912,7 +878,6 @@ func TestMetalWideMSpeculativeTreeVerification_M16_M24(t *testing.T) {
 
 		t.Logf("Constructed M=%d candidate tree for multi-branch verification", len(tree.Nodes))
 
-		// 3. Evaluate candidate tree via MetalMTPCoordinator.StepRoundTree
 		specSes := m.NewSession()
 		t.Cleanup(specSes.Close)
 		boundary := specSes.Prefill(prompt)
@@ -928,7 +893,6 @@ func TestMetalWideMSpeculativeTreeVerification_M16_M24(t *testing.T) {
 			t.Fatalf("StepRoundTree failed: %v", err)
 		}
 
-		// 4. Assert bit-exact match against serial decode
 		if !reflect.DeepEqual(gotAccepted, wantAccepted) {
 			t.Fatalf("accepted tokens mismatch:\n got:  %v\n want: %v", gotAccepted, wantAccepted)
 		}
@@ -939,7 +903,6 @@ func TestMetalWideMSpeculativeTreeVerification_M16_M24(t *testing.T) {
 			t.Fatalf("nextLogits length %d != vocabSize %d", len(nextLogits), m.Cfg.VocabSize)
 		}
 
-		// Verify target session state matches gold session state
 		goldAfterBonus := goldSes.Step(wantBonus)
 		goldTok := argmaxF32(goldAfterBonus)
 		specTok := argmaxF32(nextLogits)
@@ -971,7 +934,6 @@ func TestMetalWideMSpeculativeTreeVerification_M16_M24(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = coord.Close() })
 
-		// Construct tree where NO root candidate matches target0
 		mismatchRoot := (target0 + 1) % 100
 		branches := [][]int{
 			{mismatchRoot, 10, 20},
@@ -998,13 +960,6 @@ func TestMetalWideMSpeculativeTreeVerification_M16_M24(t *testing.T) {
 	})
 }
 
-// TestMetalMTPWideMUsesBatchedVerifier is the witness test for Issue #12349:
-// It proves:
-//  1. The explicitly supported Metal/Qwen hybrid envelope is admitted by verifyForwardBatchedOK.
-//  2. MetalMTPCoordinator selects single-pass batched verification (OneOperation=true, Path=targetVerificationBatchedPath)
-//     rather than falling back to a serial Step loop.
-//  3. Batched verification logits and session cache state match serial step verification bit-for-bit.
-//  4. Unsupported shapes (e.g. F16) fall back cleanly to typed fak-native serial decode (OneOperation=false, Path=targetVerificationDecodePath).
 func TestMetalMTPWideMUsesBatchedVerifier(t *testing.T) {
 	m := qwen38HybridMTPEnabledSyntheticModel(t)
 	prompt := []int{0, 1, 2}
@@ -1016,12 +971,10 @@ func TestMetalMTPWideMUsesBatchedVerifier(t *testing.T) {
 		t.Cleanup(target.Close)
 		boundary := target.Prefill(prompt)
 
-		// Precondition: hybrid session in the supported envelope must be admitted
 		if !verifyForwardBatchedOK(target) {
 			t.Fatal("precondition failed: verifyForwardBatchedOK rejected admitted Qwen hybrid session")
 		}
 
-		// K=3 draft depth exercises wide-M batched verification path
 		coord, err := target.NewMetalMTPCoordinator(MetalMTPConfig{DraftDepth: 3, FallbackToSerial: true})
 		if err != nil {
 			t.Fatalf("NewMetalMTPCoordinator failed: %v", err)
@@ -1033,13 +986,11 @@ func TestMetalMTPWideMUsesBatchedVerifier(t *testing.T) {
 			return append([]int(nil), draft...), nil
 		}))
 
-		// Step round with candidate proposal
 		accepted, bonus, nextLogits, err := coord.StepRound(ctx, nil, boundary)
 		if err != nil {
 			t.Fatalf("StepRound failed: %v", err)
 		}
 
-		// 1. Prove batched dispatch was selected
 		receipt, ok := coord.LastTargetVerificationReceipt()
 		if !ok {
 			t.Fatal("expected LastTargetVerificationReceipt to be present")
@@ -1060,7 +1011,6 @@ func TestMetalMTPWideMUsesBatchedVerifier(t *testing.T) {
 			t.Fatalf("receipt.Engine = %q, want %q", receipt.Engine, targetVerificationEngine)
 		}
 
-		// 2. Prove logits and state parity against serial decode
 		serialRef := m.NewSession()
 		serialRef.captureTargetHidden = true
 		t.Cleanup(serialRef.Close)
@@ -1088,7 +1038,6 @@ func TestMetalMTPWideMUsesBatchedVerifier(t *testing.T) {
 			t.Fatalf("bonus token mismatch: got %d, want %d", bonus, wantBonus)
 		}
 
-		// Replay exact accepted branch + bonus token on ground truth session
 		oracle := m.NewSession()
 		oracle.captureTargetHidden = true
 		t.Cleanup(oracle.Close)
@@ -1098,14 +1047,12 @@ func TestMetalMTPWideMUsesBatchedVerifier(t *testing.T) {
 		}
 		oracleBonusLogits := oracle.Step(wantBonus)
 
-		// Assert nextLogits emitted from StepRound matches oracle bonus logits
 		for i := range nextLogits {
 			if math.Float32bits(nextLogits[i]) != math.Float32bits(oracleBonusLogits[i]) {
 				t.Fatalf("nextLogits[%d] mismatch against oracle: got %v, want %v", i, nextLogits[i], oracleBonusLogits[i])
 			}
 		}
 
-		// Verify subsequent continuation steps match between speculative and oracle sessions
 		for step := 0; step < 3; step++ {
 			nextTok := argmaxF32(nextLogits)
 			nextLogits = target.Step(nextTok)
@@ -1160,7 +1107,6 @@ func TestMetalMTPWideMUsesBatchedVerifier(t *testing.T) {
 	t.Run("verify_forward_batched_matches_serial_step_logits_and_cache", func(t *testing.T) {
 		draft := []int{4, 8, 12, 16}
 
-		// Serial baseline session
 		serial := m.NewSession()
 		t.Cleanup(serial.Close)
 		serial.Prefill(prompt)
@@ -1169,7 +1115,6 @@ func TestMetalMTPWideMUsesBatchedVerifier(t *testing.T) {
 			wantRows[i] = serial.Step(tok)
 		}
 
-		// Batched VerifyForward session
 		target := m.NewSession()
 		t.Cleanup(target.Close)
 		target.Prefill(prompt)
@@ -1208,7 +1153,6 @@ func TestMetalMTPWideMUsesBatchedVerifier(t *testing.T) {
 		t.Cleanup(unsupported.Close)
 		uBoundary := unsupported.Prefill(prompt)
 
-		// F16 must be rejected from batched verify
 		if verifyForwardBatchedOK(unsupported) {
 			t.Fatal("expected verifyForwardBatchedOK to reject F16 session")
 		}
@@ -1250,16 +1194,6 @@ func TestMetalMTPWideMUsesBatchedVerifier(t *testing.T) {
 	})
 }
 
-// TestMetalMTPProposeCancellationLeavesTargetUntouched is the repro witness for
-// #12348: a cancellation returned by the drafter must propagate to the caller as
-// the SAME error, not be swallowed into a draft miss that then steps the target.
-//
-// The propose function returns context.Canceled while the context handed to
-// StepRound is still live, so StepRound's own ctx.Err() pre-check (metal_mtp.go:700)
-// cannot mask the defect: execution reaches the drafter and its error surfaces at
-// the `pErr != nil` draft-miss branch (metal_mtp.go:749), which on the unfixed code
-// steals a target step and bumps totalGenerated. On the fixed code the error is
-// returned with target state and counters untouched.
 func TestMetalMTPProposeCancellationLeavesTargetUntouched(t *testing.T) {
 	m := qwen38HybridMTPEnabledSyntheticModel(t)
 	prompt := []int{0, 1, 2}
@@ -1296,8 +1230,6 @@ func TestMetalMTPProposeCancellationLeavesTargetUntouched(t *testing.T) {
 	if bonus != -1 {
 		t.Fatalf("bonus = %d, want -1 on cancellation", bonus)
 	}
-	// The whole counter surface must be frozen: a cancellation is not a draft
-	// round, so nothing may be proposed, accepted, rolled back, or paged.
 	statsAfter := coord.Stats()
 	if statsAfter.TotalGenerated != statsBefore.TotalGenerated {
 		t.Fatalf("TotalGenerated advanced on cancellation: got %d, want %d", statsAfter.TotalGenerated, statsBefore.TotalGenerated)
@@ -1323,9 +1255,6 @@ func TestMetalMTPProposeCancellationLeavesTargetUntouched(t *testing.T) {
 	}
 }
 
-// summingMTPRecorder accumulates the accepted-token counts reported to the
-// Context-MMU across every CommitMTPDraft so a test can assert that the MMU
-// committed exactly the tokens Generate actually returned (issue #12344).
 type summingMTPRecorder struct {
 	mu       sync.Mutex
 	accepted int
@@ -1350,9 +1279,6 @@ func (m *summingMTPRecorder) acceptedTotal() int {
 	return m.accepted
 }
 
-// assertMTPContinuationParity Steps one further identical token in each session
-// and requires the resulting logits to be bit-identical, proving the committed
-// prefix is not merely equal in shape but a faithful decode frontier.
 func assertMTPContinuationParity(t *testing.T, got, want *Session, next int) {
 	t.Helper()
 	gotNext := got.Step(next)
@@ -1360,31 +1286,15 @@ func assertMTPContinuationParity(t *testing.T, got, want *Session, next int) {
 	assertFloat32BitsEqual(t, "continuation logits", wantNext, gotNext)
 }
 
-// TestMetalMTPGenerateCommitBoundary is the witness for issue #12344: Metal MTP
-// generation must commit exactly prompt plus returned output. StepRound commits
-// accepted drafts plus a bonus token (numAccepted+1 positions) before Generate
-// applies maxNew/EOS truncation, so a bounded round can leave target KV/GDN/
-// hidden state and Context-MMU accepted counts ahead of the returned tokens.
-//
-// The test drives deterministic native synthetic sessions with a drafter that
-// proposes the true greedy continuation, so rounds are genuinely accepted, then
-// covers both the maxNew truncation boundary and the EOS exclusion boundary. For
-// each case it compares complete target state (Cache + hidden history + GDN
-// recurrence) against a fresh prompt-plus-output reference, and asserts no
-// discarded suffix reached the Context-MMU.
 func TestMetalMTPGenerateCommitBoundary(t *testing.T) {
 	m := qwen38HybridMTPEnabledSyntheticModel(t)
 	prompt := []int{0, 1, 2}
 	const horizon = 12
 
-	// Deterministic greedy continuation, used both as the reference sequence and
-	// as the drafter's proposal source so draft rounds are accepted.
 	refSes := m.NewSession()
 	t.Cleanup(refSes.Close)
 	full := append(append([]int(nil), prompt...), refSes.Generate(prompt, horizon)...)
 
-	// freshReference returns a session holding exactly prompt+output state with
-	// target-hidden capture enabled, matching how the coordinator tracks state.
 	freshReference := func(output []int) *Session {
 		s := m.NewSession()
 		s.captureTargetHidden = true
@@ -1397,9 +1307,6 @@ func TestMetalMTPGenerateCommitBoundary(t *testing.T) {
 
 	runGenerate := func(t *testing.T, maxNew, eos, depth int) (*Session, []int, int) {
 		t.Helper()
-		// Set the EOS token before the session is created so the target cache cfg
-		// and the fresh reference cache cfg are identical (cfg is copied at
-		// NewSession time, so a later mutation would make the state oracle skew).
 		if eos >= 0 {
 			m.Cfg.EOSTokenID = eos
 			t.Cleanup(func() { m.Cfg.EOSTokenID = -1 })
@@ -1436,7 +1343,6 @@ func TestMetalMTPGenerateCommitBoundary(t *testing.T) {
 		return coord.TargetSession(), got, rec.acceptedTotal()
 	}
 
-	// case 1: maxNew truncation inside an accepted round (K=4)
 	t.Run("maxnew_truncation", func(t *testing.T) {
 		const maxNew = 2
 		tgt, got, mmuAccepted := runGenerate(t, maxNew, -1, 4)
@@ -1462,10 +1368,7 @@ func TestMetalMTPGenerateCommitBoundary(t *testing.T) {
 		assertMTPContinuationParity(t, tgt, wantSes, full[len(prompt)+maxNew])
 	})
 
-	// case 2: EOS exclusion — an accepted token equal to EOS must not be committed
 	t.Run("eos_exclusion", func(t *testing.T) {
-		// First token of the greedy continuation becomes EOS; Generate must stop
-		// before it and the discarded suffix must not be committed.
 		eos := full[len(prompt)]
 		tgt, got, mmuAccepted := runGenerate(t, horizon, eos, 4)
 		if len(got) != 0 {
@@ -1486,12 +1389,7 @@ func TestMetalMTPGenerateCommitBoundary(t *testing.T) {
 		assertMTPContinuationParity(t, tgt, wantSes, eos)
 	})
 
-	// case 3: EOS reached on the serial/fallback step path (no accepted drafts).
-	// The serial path emits the boundary argmax without consulting the admission
-	// budget, so Generate must stop before committing an EOS position there too.
 	t.Run("serial_fallback_eos", func(t *testing.T) {
-		// First token after 4 emitted tokens becomes EOS; generation must stop
-		// exactly at that boundary with state == prompt+output.
 		eos := full[len(prompt)+4]
 		m.Cfg.EOSTokenID = eos
 		t.Cleanup(func() { m.Cfg.EOSTokenID = -1 })
@@ -1503,7 +1401,6 @@ func TestMetalMTPGenerateCommitBoundary(t *testing.T) {
 			t.Fatalf("NewMetalMTPCoordinator: %v", err)
 		}
 		t.Cleanup(func() { _ = coord.Close() })
-		// Force the serial step path: no drafter + fallback flag.
 		coord.SetDrafter(NewMTPProposalGeneratorWithFn(func(context.Context, []int, int) ([]int, error) {
 			return nil, nil
 		}))

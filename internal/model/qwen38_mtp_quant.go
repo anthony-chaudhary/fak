@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-// Qwen38MTPTensorFormat names either an individual tensor's retained storage or
-// the aggregate execution family selected by an admitted layout.
 type Qwen38MTPTensorFormat string
 
 const (
@@ -19,9 +17,6 @@ const (
 	Qwen38MTPFormatNone Qwen38MTPTensorFormat = ""
 )
 
-// Qwen38MTPTensorLayout is a read-only inventory derived from the model's real
-// resident stores. TensorTypes is exact per-tensor evidence; Format selects the
-// compatible execution family.
 type Qwen38MTPTensorLayout struct {
 	Format      Qwen38MTPTensorFormat `json:"format"`
 	TensorTypes map[string]string     `json:"tensor_types"`
@@ -48,10 +43,6 @@ var qwen38MTPNormTensors = [...]string{
 	"mtp.layers.0.self_attn.k_norm.weight",
 }
 
-// qwen38MTPQ4KMArtifactMatrixTypes is the canonicalized tensor inventory of
-// unsloth/Qwen3.8-27B-GGUF's Q4_K_M artifact. The aggregate layout remains
-// Qwen38MTPFormatQ4K because that selects the mixed resident Q4_K session
-// kernel; TensorTypes preserves the exact per-tensor storage evidence.
 var qwen38MTPQ4KMArtifactMatrixTypes = map[string]Qwen38MTPTensorFormat{
 	"mtp.fc.weight":                        Qwen38MTPFormatQ8,
 	"mtp.layers.0.self_attn.q_proj.weight": Qwen38MTPFormatQ4K,
@@ -63,8 +54,6 @@ var qwen38MTPQ4KMArtifactMatrixTypes = map[string]Qwen38MTPTensorFormat{
 	"mtp.layers.0.mlp.down_proj.weight":    Qwen38MTPFormatQ6K,
 }
 
-// qwen38MTPUDQ2KXLArtifactMatrixTypes is the canonicalized tensor inventory of
-// unsloth/Qwen3.8-27B-GGUF's UD-Q2_K_XL artifact.
 var qwen38MTPUDQ2KXLArtifactMatrixTypes = map[string]Qwen38MTPTensorFormat{
 	"mtp.fc.weight":                        Qwen38MTPFormatQ6K,
 	"mtp.layers.0.self_attn.q_proj.weight": Qwen38MTPFormatQ6K,

@@ -1,11 +1,5 @@
 package model
 
-// checkpoint_policy.go - dependency-free, engine-agnostic KV-cache checkpoint
-// policy layer: lifecycle-event triggers plus heuristics that choose which
-// token positions to persist. A later leaf wires it into the serve path beside
-// gdn_align_cache.go's AlignStateManager.Step, which today snapshots every
-// block boundary unconditionally.
-
 import (
 	"errors"
 	"sort"
@@ -37,9 +31,6 @@ type Checkpoint struct {
 	Position  int // the exact token index to checkpoint at
 }
 
-// CandidateQuery answers the context's candidate queries: the last token
-// position at or before position that the request can be checkpointed at now,
-// or false if there is none. The engine injects it.
 type CandidateQuery func(requestID RequestID, position int) (int, bool)
 
 // Context is the context needed by checkpoint heuristics.
@@ -59,8 +50,6 @@ type candidateResult struct {
 	found    bool
 }
 
-// NewContext initializes the context with the query that answers its
-// candidates.
 func NewContext(query CandidateQuery) *Context {
 	return &Context{
 		query:      query,
@@ -74,8 +63,6 @@ func (c *Context) Events(kind EventKind) []Event {
 	return c.events[kind]
 }
 
-// CandidateAtOrBefore returns the last checkpointable position at or before
-// position, memoized per step so the engine query runs once per distinct ask.
 func (c *Context) CandidateAtOrBefore(requestID RequestID, position int) (int, bool) {
 	key := candidateKey{requestID, position}
 	if r, ok := c.candidates[key]; ok {
@@ -97,9 +84,6 @@ func (c *Context) Reset() {
 	c.candidates = map[candidateKey]candidateResult{}
 }
 
-// Heuristic chooses checkpoints from the events recorded for a step.
-// Instances must be comparable (pointer receivers) so Triggers can dedupe a
-// heuristic subscribed to several kinds into one run per step.
 type Heuristic interface {
 	// Subscribe runs this heuristic on its own event kinds.
 	Subscribe(triggers *Triggers)
@@ -129,9 +113,6 @@ func (t *Triggers) Handles(kind EventKind) bool {
 	return len(t.byKind[kind]) > 0
 }
 
-// Triggered returns the distinct heuristics any of kinds triggers, in
-// first-seen order, so a heuristic subscribed to several pending kinds runs
-// once.
 func (t *Triggers) Triggered(kinds []EventKind) []Heuristic {
 	var out []Heuristic
 	for _, kind := range kinds {
@@ -171,9 +152,6 @@ func (cp *Checkpointer) Handles(kind EventKind) bool {
 	return cp.triggers.Handles(kind)
 }
 
-// Record records an event for the next checkpoint step. Call it before the
-// request's cache can change, for example before releasing it. Events no
-// heuristic handles are dropped.
 func (cp *Checkpointer) Record(event Event) {
 	if !cp.Handles(event.Kind) {
 		return
@@ -182,8 +160,6 @@ func (cp *Checkpointer) Record(event Event) {
 	cp.pending[event.Kind] = true
 }
 
-// Step runs each callback the step's events triggered, once, and returns the
-// distinct checkpoints chosen.
 func (cp *Checkpointer) Step() []Checkpoint {
 	var checkpoints []Checkpoint
 	seen := map[Checkpoint]bool{}
@@ -213,20 +189,14 @@ func (cp *Checkpointer) pendingKinds() []EventKind {
 	return kinds
 }
 
-// ErrMissingCandidateQuery is returned by Build when an enabled checkpointer
-// lacks the candidate_at_or_before query its context needs.
 var ErrMissingCandidateQuery = errors.New("checkpoint: a checkpointer needs a candidate_at_or_before query")
 
-// CheckpointerFactory builds a checkpointer once every query its context needs
-// is provided.
 type CheckpointerFactory struct {
 	heuristics          []Heuristic
 	candidateAtOrBefore CandidateQuery
 	disabled            bool
 }
 
-// NewCheckpointerFactory returns a factory to configure and build a
-// checkpointer.
 func NewCheckpointerFactory() *CheckpointerFactory {
 	return &CheckpointerFactory{}
 }
@@ -237,8 +207,6 @@ func (f *CheckpointerFactory) WithHeuristics(heuristics ...Heuristic) *Checkpoin
 	return f
 }
 
-// WithCandidateAtOrBefore sets the query that answers the context's
-// candidates.
 func (f *CheckpointerFactory) WithCandidateAtOrBefore(query CandidateQuery) *CheckpointerFactory {
 	f.candidateAtOrBefore = query
 	return f
@@ -250,9 +218,6 @@ func (f *CheckpointerFactory) Disabled() *CheckpointerFactory {
 	return f
 }
 
-// Build returns the checkpointer. It fails closed with
-// ErrMissingCandidateQuery when the checkpointer is enabled and lacks a
-// candidate query.
 func (f *CheckpointerFactory) Build() (*Checkpointer, error) {
 	if f.disabled {
 		alwaysNone := func(RequestID, int) (int, bool) { return 0, false }
@@ -269,17 +234,11 @@ func newCheckpointer(ctx *Context) *Checkpointer {
 	return &Checkpointer{ctx: ctx, triggers: NewTriggers(), pending: map[EventKind]bool{}}
 }
 
-// AtEventHeuristic checkpoints requests at the events of the kinds it is
-// given. Each event's request is checkpointed at the last candidate at or
-// before each position targets returns for the event, by default just the
-// event's own position.
 type AtEventHeuristic struct {
 	kinds   []EventKind
 	targets func(Event) []int
 }
 
-// NewAtEventHeuristic builds an AtEventHeuristic. A nil targets defaults to
-// the event's own position.
 func NewAtEventHeuristic(kinds []EventKind, targets func(Event) []int) *AtEventHeuristic {
 	if targets == nil {
 		targets = func(event Event) []int { return []int{event.Position} }
@@ -309,9 +268,6 @@ func (h *AtEventHeuristic) Run(ctx *Context) []Checkpoint {
 	return checkpoints
 }
 
-// EndOfPromptHeuristic checkpoints where a prompt ends and where a replay of
-// it resumes. A replay of the same prompt recomputes its last token to sample
-// from, so it resumes one token short of the prompt's end.
 func EndOfPromptHeuristic() *AtEventHeuristic {
 	return NewAtEventHeuristic([]EventKind{EndOfPrompt}, func(event Event) []int {
 		return []int{event.Position, event.Position - 1}

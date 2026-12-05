@@ -1,42 +1,7 @@
 package model
 
-// Bonsai-2 activation transform, adapted from PrismML's llama.cpp fork
-// (adfffbe41b2c) and its MLX runtime (fcba37d). The stored projection weight has
-// already been rotated on its input axis. At execution, multiply the incoming
-// activation by its explicit signs, then apply normalized H_block to each block.
-// The embedding is stored in that basis and uses the inverse order: H first,
-// then signs. H is self-inverse; HadamardTransform supplies its normalization.
-//
-// PrismML-Eng/llama.cpp original notice:
-//
-// MIT License
-//
-// Copyright (c) 2023-2026 The ggml authors
-// Copyright (c) 2026 PrismML
-//
-// Permission is hereby granted, free of charge, to any person obtaining a copy
-// of this software and associated documentation files (the "Software"), to deal
-// in the Software without restriction, including without limitation the rights
-// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-// copies of the Software, and to permit persons to whom the Software is
-// furnished to do so, subject to the following conditions:
-//
-// The above copyright notice and this permission notice shall be included in all
-// copies or substantial portions of the Software.
-//
-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-// SOFTWARE.
-
 import "fmt"
 
-// PrismHadamardSpec is the canonicalized prism.hadamard GGUF contract. The
-// concatenated SignValues contain one +/-1 vector for each SignWidths entry.
-// WeightNames and InverseNames are canonical model tensor names.
 type PrismHadamardSpec struct {
 	BlockSize    int
 	SignWidths   []int
@@ -51,22 +16,11 @@ type prismHadamardState struct {
 	signs        map[int][]int8
 	weightWidth  map[string]int
 	inverseWidth map[string]int
-	// The loader uses gdnVGrouped to keep the grouped ssm_out input-column
-	// order. Fak's GDN core writes core[h*vHd:] with kh=h/(nV/nK)
-	// (qwen35.go:495-561), i.e. h=k*repeat+r. The loader reorders GGUF's
-	// tiled V/gate rows from h=r*nK+k to that grouped h before recurrence,
-	// so upstream llama.cpp's perm_rep is already satisfied here.
-	gdnVGrouped bool
+	gdnVGrouped  bool
 }
 
-// HasPrismHadamard reports whether validated Prism rotation metadata was
-// attached to this loaded model. The selection receipt uses it to distinguish
-// Bonsai-2 PQ2_0 from the older unrotated Q2_0 resident format.
 func (m *Model) HasPrismHadamard() bool { return m != nil && m.prism != nil }
 
-// SetPrismHadamard validates and attaches the signed Hadamard contract. It
-// retains inverse embedding declarations for transform after row gathering.
-// A malformed or unresolved declared weight is rejected before attachment.
 func (m *Model) SetPrismHadamard(spec PrismHadamardSpec) error {
 	if m == nil || m.prism != nil {
 		return fmt.Errorf("model: Prism Hadamard requires an unconfigured model")
@@ -145,9 +99,6 @@ func (m *Model) SetPrismHadamard(spec PrismHadamardSpec) error {
 	return nil
 }
 
-// prismInverseEmbeddingRow converts one gathered row from the stored rotated
-// basis into model activation space: H first, then signs. It never changes the
-// packed backing or the f32 embedding table.
 func (m *Model) prismInverseEmbeddingRow(name string, row []float32) {
 	if m == nil || m.prism == nil {
 		return
@@ -176,10 +127,6 @@ func (p *prismHadamardState) inverseRow(row []float32, width int) {
 	}
 }
 
-// prismProjectInput returns x unchanged for an undeclared weight. For a
-// rotated weight, it leaves the caller's activation untouched; group members
-// may share x yet require different sign vectors. It is the per-weight input
-// transform seam, so it also tiles the input of a tiled Qwen3.5 out_proj.
 func (m *Model) prismProjectInput(name string, x []float32) []float32 {
 	x = m.qwen35TiledOutProjInput(name, x, 1)
 	if m == nil || m.prism == nil {
@@ -215,9 +162,6 @@ func (m *Model) prismProjectPanel(name string, x []float32, rows int) []float32 
 	}
 	y := make([]float32, len(x))
 	signs := m.prism.signs[width]
-	// Each row owns its complete signed/block-Hadamard output. Use the existing
-	// worker budget and threshold, with the already-validated panel length as an
-	// overflow-free conservative work estimate. No inner transform is split.
 	parForRange(rows, len(x), func(lo, hi int) {
 		for row := lo; row < hi; row++ {
 			base := row * width
@@ -232,11 +176,6 @@ func (m *Model) prismProjectPanel(name string, x []float32, rows int) []float32 
 	return y
 }
 
-// prismPrefillGroupPanel transforms one shared input only when every target has
-// the exact same immutable transform identity. The returned panel is owned by
-// one synchronous builtin projection group, never stored on Model or Session.
-// Production SetPrismHadamard installs one state and one signs allocation per
-// declared width; equality here nevertheless checks identity, not width alone.
 func (s *Session) prismPrefillGroupPanel(names []string, x []float32, rows int) []float32 {
 	if s == nil || s.M == nil || s.Backend != nil || s.MetalQ4K || s.PhaseProfiler != nil ||
 		s.tapActive != nil || s.M.attnObs != nil || s.M.lora != nil || q8PanelBuildHook != nil ||
@@ -260,8 +199,5 @@ func (s *Session) prismPrefillGroupPanel(names []string, x []float32, rows int) 
 			return nil
 		}
 	}
-	// A single x argument is the input-identity authority for the whole group.
-	// Observed/custom routes above decline, so no intervening callback may mutate
-	// x, its transform metadata, or this read-only result between consumers.
 	return m.prismProjectPanel(names[0], x, rows)
 }

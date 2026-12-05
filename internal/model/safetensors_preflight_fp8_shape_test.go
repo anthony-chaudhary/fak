@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// A supported dtype/pair is insufficient when the selected FP8 decoder rejects
-// the source geometry. Host fallback does not inherit direct-Q8 alignment.
 // fak-test:runtime fast est=20ms lane=default
 func TestSafetensorsPreflightFP8ShapeMatchesLoader(t *testing.T) {
 	const direct = "model.layers.0.mlp.up_proj.weight"
@@ -38,7 +36,6 @@ func TestSafetensorsPreflightFP8ShapeMatchesLoader(t *testing.T) {
 			scale := tc.name + "_scale_inv"
 			scaleShape := []int{1, 1}
 			if tc.label == "direct-flat-scale-valid" {
-				// The actual loader uses decoded scale length, not header axes.
 				scaleShape = []int{1}
 			}
 			dir := t.TempDir()
@@ -77,9 +74,6 @@ func TestSafetensorsPreflightFP8ShapeMatchesLoader(t *testing.T) {
 				t.Fatal("missing weight census row")
 			}
 
-			// Real format-specific loader, finite zero weights, and F32 scale 1.
-			// Invalid/overflowing shapes need no payload allocation: the real
-			// decoder rejects their metadata before consuming weight elements.
 			var weights []byte
 			if n, ok := checkedShapeProduct(tc.shape...); ok && n <= 1024 {
 				weights = make([]byte, n)

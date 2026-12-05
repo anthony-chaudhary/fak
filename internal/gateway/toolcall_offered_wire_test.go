@@ -31,8 +31,6 @@ func offeredWireDefs(names ...string) []agent.ToolDef {
 // fak-test:runtime fast est=1s lane=default
 func TestOfferedToolHTTPAndStreamBoundary(t *testing.T) {
 	const content = `before <tool_call>{"name":"Bash","arguments":{}}</tool_call> after`
-	// With Read offered and Bash not, the unoffered call is refused: its markup is
-	// stripped from the final content and the turn is marked dropped (UNKNOWN_TOOL).
 	const stripped = "before  after"
 	for _, mode := range []string{"buffered", "stream-json", "stream-sse"} {
 		t.Run(mode, func(t *testing.T) {
@@ -70,10 +68,6 @@ func TestOfferedToolHTTPAndStreamBoundary(t *testing.T) {
 				if wantDropped && comp.ToolCallsDroppedReason != abi.ReasonUnknownTool {
 					t.Fatalf("drop reason = %v, want UNKNOWN_TOOL", comp.ToolCallsDroppedReason)
 				}
-				// Planner-level streamed pieces. The SSE sink carries the upstream's raw
-				// deltas: the planner does not lift, so the gateway lift guard is what holds
-				// the dialect off the client wire (see TestUnofferedStreamThroughHandler). The
-				// non-SSE fallback delivers the already-normalized final content as one piece.
 				wantStreamed := content
 				if mode == "stream-json" {
 					wantStreamed = wantContent
@@ -268,8 +262,6 @@ func TestUnofferedStreamThroughHandler(t *testing.T) {
 			out.WriteString(choice.Delta.Content)
 		}
 	}
-	// The client receives the stripped final content, never the refused call markup,
-	// and the turn ends with the typed drop frame.
 	if out.String() != unofferedStripped {
 		t.Fatalf("wire=%q want=%q", out.String(), unofferedStripped)
 	}
@@ -280,8 +272,6 @@ func TestUnofferedStreamThroughHandler(t *testing.T) {
 
 const unofferedText = `before <tool_call>{"name":"Bash","arguments":{}}</tool_call> after`
 
-// unofferedStripped is unofferedText with the refused call block removed: the final
-// content every surface must deliver to the client.
 const unofferedStripped = "before  after"
 
 // fak-test:runtime fast est=1s lane=default
@@ -290,10 +280,6 @@ func TestUnofferedDropRemainderOnEverySSESurface(t *testing.T) {
 }
 
 // fak-test:runtime fast est=1s lane=default
-//
-// A remainder that ends in a partial opener (a lone backtick or '<') must still ship:
-// at terminal flush no later fragment can complete it, so withholding it would drop
-// prose the client is owed. Covers chat, Responses and Anthropic SSE.
 func TestUnofferedDropRemainderPartialOpenerTail(t *testing.T) {
 	for _, tail := range []string{" run `ls`", " x <", " see [", " ends with ``"} {
 		t.Run(strings.TrimSpace(tail), func(t *testing.T) {
@@ -302,9 +288,6 @@ func TestUnofferedDropRemainderPartialOpenerTail(t *testing.T) {
 	}
 }
 
-// checkUnofferedRemainderOnSurfaces streams text (carrying an unoffered call block)
-// through every SSE surface and asserts the client receives exactly stripped plus the
-// typed terminal frame, with no call markup on the wire.
 func checkUnofferedRemainderOnSurfaces(t *testing.T, text, stripped string) {
 	t.Helper()
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -321,10 +304,8 @@ func checkUnofferedRemainderOnSurfaces(t *testing.T, text, stripped string) {
 
 	cases := []struct {
 		name, path, body string
-		// text extracts the client-visible content deltas; errType extracts the typed
-		// terminal frame's marker (empty when absent).
-		text    func(f map[string]any) string
-		errKind func(f map[string]any) bool
+		text             func(f map[string]any) string
+		errKind          func(f map[string]any) bool
 	}{
 		{
 			name: "chat",
@@ -406,7 +387,6 @@ func checkUnofferedRemainderOnSurfaces(t *testing.T, text, stripped string) {
 	}
 }
 
-// chatDelta returns the first choice's delta field name as a string, or "".
 func chatDelta(f map[string]any, field string) string {
 	choices, _ := f["choices"].([]any)
 	if len(choices) == 0 {
@@ -419,10 +399,6 @@ func chatDelta(f map[string]any, field string) string {
 }
 
 // fak-test:runtime fast est=1s lane=default
-//
-// A mixed turn: upstream returns an offered structured Read call beside content that
-// carries an unoffered Bash text-form call. The refused markup must not reach the
-// client on the buffered body or the chat SSE content deltas, and the Read call survives.
 func TestMixedTurnUnofferedMarkupStrippedOnWire(t *testing.T) {
 	const text = `before <tool_call>{"name":"Bash","arguments":{}}</tool_call> after`
 	const readArgs = `{\"path\":\"go.mod\"}`

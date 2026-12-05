@@ -10,8 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// The storage and arithmetic are cpu-ref-backed. These tests witness the real
-// Session wiring and lifetime, not execution of a physical Vulkan command.
 type v41AttentionBF16Recorder struct {
 	*v41DenseTestBackend
 	live                                                  map[compute.Buffer]bool
@@ -176,7 +174,6 @@ func TestV41AttentionBF16SessionDispatch(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer snap.Close()
-				// A genuinely fresh target has no synthetic v41State/token authority yet.
 				target := v41AttentionBF16Session(t, m, b)
 				if target.v41Forward != nil {
 					t.Fatal("restore destination is not fresh")
@@ -200,9 +197,6 @@ func TestV41AttentionBF16SessionDispatch(t *testing.T) {
 			})
 		}
 	}
-	// The existing mHC recorder reaches the distinct resident collapse branch.
-	// Its injected publication callback tests that consumer's actual state/scratch
-	// routing; the backend interface and captured owner are covered above.
 	for _, role := range []bool{false, true} {
 		t.Run(fmt.Sprintf("resident-consumer/role=%t", role), func(t *testing.T) {
 			m := v41FullStepPatchedNorms(t)
@@ -327,9 +321,6 @@ func TestV41AttentionBF16SelectedFailure(t *testing.T) {
 					b.closeFault = errors.New("secondary attention Close")
 					err := recoverError(func() {
 						if stage == 1 {
-							// Real session collapses are widened BF16 here, so
-							// exercise the still-required input publication with
-							// a non-BF16 row through the same graph helper.
 							input := make([]float32, m.Cfg.HiddenSize)
 							input[0] = math.Float32frombits(0x3f800001)
 							out, err := m.v41AttentionInputNormWithPublications(0, input, float32(m.Cfg.RMSNormEps), func(int, []float32) ([]float32, error) {
@@ -417,9 +408,6 @@ func TestV41AttentionBF16PayloadOwnership(t *testing.T) {
 	}
 }
 
-// The input identity path copies finite widened BF16 without a publication;
-// normalization and its output boundary still run, in order. This witnesses
-// model routing and owned host bytes, not physical submit counts or a speedup.
 // fak-test:runtime medium est=1s lane=default
 func TestV41AttentionBF16InputIdentity(t *testing.T) {
 	v41AttentionBF16RequireCPU(t)
@@ -456,8 +444,6 @@ func TestV41AttentionBF16InputIdentity(t *testing.T) {
 						t.Fatal("normalization did not receive exact widened BF16")
 					}
 				}
-				// The callback owns its input copy even when publication is the
-				// identity; mutation must not escape to the mHC collapse row.
 				row[0] = 7
 				return normalized, nil
 			}

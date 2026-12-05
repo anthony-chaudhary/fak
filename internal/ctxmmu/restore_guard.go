@@ -34,8 +34,6 @@ type quarantineRecord struct {
 	Time   int64  `json:"time"`
 }
 
-// QuarantineLedger tracks quarantined digests in memory and optionally persists
-// refusal entries to disk/store so refusal survives process restarts (#12055, #12057).
 type QuarantineLedger struct {
 	mu          sync.RWMutex
 	path        string
@@ -59,9 +57,6 @@ func isGoTestBinary() bool {
 	return strings.HasSuffix(base, ".test") || strings.HasSuffix(base, ".test.exe") || strings.Contains(base, ".test.")
 }
 
-// defaultQuarantineLedgerPath returns an explicit state-directory path (never
-// CWD-relative) so importing or running in arbitrary working directories cannot
-// leak .fak/ctxmmu/quarantine.jsonl into the working tree (#14521).
 func defaultQuarantineLedgerPath() string {
 	if isGoTestBinary() {
 		return defaultQuarantineLedgerPathForTest
@@ -78,18 +73,12 @@ func defaultQuarantineLedgerPath() string {
 	return filepath.Join(os.TempDir(), "fak", "ctxmmu", "quarantine.jsonl")
 }
 
-// defaultQuarantineLedgerPathForTest stays empty so test binaries persist
-// nothing unless a test opts in to exercise the durable default.
 var defaultQuarantineLedgerPathForTest string
 
-// SetDefaultQuarantineLedgerPathForTest sets the default ledger path a test
-// binary resolves when no explicit path is configured.
 func SetDefaultQuarantineLedgerPathForTest(path string) {
 	defaultQuarantineLedgerPathForTest = path
 }
 
-// NewQuarantineLedger constructs a new QuarantineLedger. If path is provided,
-// existing entries are loaded and subsequent mutations are appended.
 func NewQuarantineLedger(path ...string) *QuarantineLedger {
 	p := ""
 	if len(path) > 0 && path[0] != "" {
@@ -97,9 +86,6 @@ func NewQuarantineLedger(path ...string) *QuarantineLedger {
 	} else if envPath, ok := os.LookupEnv(quarantineLedgerEnv); ok {
 		switch strings.ToLower(strings.TrimSpace(envPath)) {
 		case "off", "0", "none":
-			// Generic restore has multiple durable sources (gateway CAS, page-out
-			// codecs, active resolvers, and caller-named images). No single process
-			// env switch proves all are absent, so the authority remains mandatory.
 			p = defaultQuarantineLedgerPath()
 		case "":
 			// Empty is the default, not an accidental disable.
@@ -203,9 +189,6 @@ func (l *QuarantineLedger) loadLocked() error {
 	return nil
 }
 
-// parseQuarantineWAL replays the WAL. A crash can only tear the record being
-// appended, so a damaged final line without its newline is reported by offset
-// and skipped; damage anywhere earlier is corruption and fails closed.
 func parseQuarantineWAL(data []byte) (map[string]int64, int64, error) {
 	entries := make(map[string]int64)
 	lineNo := 0
@@ -298,8 +281,6 @@ func (l *QuarantineLedger) acquireFileLock() (func(), error) {
 	if err := ensureQuarantineLedgerDir(dir); err != nil {
 		return nil, err
 	}
-	// The kernel releases a flock when its holder dies, so unlike an O_EXCL
-	// lockfile there is no stale-lock reap that could steal a live lock.
 	lockPath := l.path + ".lock"
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -387,8 +368,6 @@ func (l *QuarantineLedger) RecordQuarantine(digest string) error {
 	if len(l.entries)+1 >= l.effectiveSoftCap() {
 		pruned = l.pruneExpiredLocked(now)
 	}
-	// Only expired denials leave under pressure. A full authority refuses the new
-	// denial so the caller fails closed rather than silently forgetting a live one.
 	if len(l.entries) >= l.maxEntries {
 		return ErrQuarantineLedgerCapacity
 	}
@@ -478,8 +457,6 @@ func (l *QuarantineLedger) ClearQuarantine(digest string) error {
 	return nil
 }
 
-// refreshForRead reloads the WAL when another process changed it. A lock failure
-// is returned to this read only; it is never cached as a permanent load error.
 func (l *QuarantineLedger) refreshForRead() error {
 	if l.path == "" {
 		return nil
@@ -649,9 +626,6 @@ func (l *QuarantineLedger) rewriteSnapshotLocked() error {
 	return nil
 }
 
-// ensureQuarantineLedgerDir makes every missing directory component durable
-// before any quarantine bytes can be published. Syncing only the leaf would
-// still allow a crash to forget a newly-created ancestor such as .fak.
 func ensureQuarantineLedgerDir(dir string) error {
 	dir = filepath.Clean(dir)
 	missing := make([]string, 0, 2)
@@ -687,8 +661,6 @@ func newDefaultQuarantineLedger() *QuarantineLedger {
 	return NewQuarantineLedger()
 }
 
-// DefaultQuarantineLedger returns the process-default QuarantineLedger,
-// lazily initializing it on first use to avoid init()-time filesystem I/O.
 func DefaultQuarantineLedger() *QuarantineLedger {
 	defaultQuarantineLedgerMu.RLock()
 	l := defaultQuarantineLedger
@@ -711,8 +683,6 @@ func SetDefaultQuarantineLedger(l *QuarantineLedger) {
 	defaultQuarantineLedger = l
 }
 
-// ResetQuarantineLedgerForTest resets the process-default QuarantineLedger so
-// the next access re-initializes it lazily from the current environment.
 func ResetQuarantineLedgerForTest() {
 	defaultQuarantineLedgerMu.Lock()
 	defer defaultQuarantineLedgerMu.Unlock()

@@ -9,16 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/pkg/deadlineadmit"
 )
 
-// Schedule runs ONE admission round: it advances the aging clock, orders the waiting queue
-// by the configured priority, EDF, or SLO policy, and promotes waiters while the token
-// budget and the max-num-seqs cap have headroom — stopping at the first request that does
-// not fit so a lower-ranked request cannot bypass the selected queue head
-// (head-of-line discipline). It returns the requests admitted this round, in admission
-// order. The native loop calls it each iteration; a host with a freed slot calls it after
-// Complete. Each call advances priority aging; in EDF mode that aging resolves
-// equal deadlines and cannot overtake an earlier deadline; in SLO mode the
-// violation-margin order stands on its own (equal margins fall back to arrival
-// order then TraceID).
 func (c *AdmissionController) Schedule() []SeqRequest {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -27,13 +17,7 @@ func (c *AdmissionController) Schedule() []SeqRequest {
 
 func (c *AdmissionController) scheduleLocked() []SeqRequest {
 	c.round++
-	// Drive the scheduler's advisory known-coming scan every round — before the
-	// empty-queue early return — so a hint-only round still mints its bounded readback
-	// while never touching admission capacity (pub#13388).
 	c.scanReservationsLocked()
-	// A disconnected caller may not have resumed its Acquire goroutine yet. Prune
-	// its waiter before choosing a winner so it cannot consume capacity or block
-	// a live request under either priority or weighted-fair ordering.
 	kept := c.waiting[:0]
 	for _, e := range c.waiting {
 		if e.ctx != nil && e.ctx.Err() != nil {
@@ -121,8 +105,6 @@ func (c *AdmissionController) scheduleLocked() []SeqRequest {
 		if c.queuedTokens < 0 {
 			c.queuedTokens = 0
 		}
-		// The admitted set is the sorted prefix; keep the rest. Copy so the released entries
-		// are not retained by the backing array across later Offer appends.
 		c.waiting = append([]waitEntry(nil), c.waiting[len(admitted):]...)
 		c.syncWaitingAtomicLocked()
 		return admitted
@@ -257,8 +239,6 @@ func (c *AdmissionController) pickWeightedFairWinnerLocked(candidates []session.
 	return winner.TraceID, true
 }
 
-// ExpireRequests inspects waiting and running requests against now, pruning any request
-// whose per-request DecodeTTL has elapsed without disrupting the healthy scheduler.
 func (c *AdmissionController) ExpireRequests(now time.Time) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -310,9 +290,6 @@ func (c *AdmissionController) ExpireRequests(now time.Time) []string {
 	return expired
 }
 
-// Complete releases a running request's budget when its sequence finishes (the loop's
-// per-lane reclaim edge — modelengine.NativeScheduler.finish). It returns true if the
-// trace was running. The freed headroom is taken by the next Schedule.
 func (c *AdmissionController) Complete(traceID string) bool {
 	req, ok := c.deleteRunning(traceID)
 	if !ok {

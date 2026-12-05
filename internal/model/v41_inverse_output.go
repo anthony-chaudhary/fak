@@ -1,13 +1,5 @@
 package model
 
-// v41InverseAttentionOutputInPlace removes the query's rotation from every
-// attention output head before the grouped output projection. DeepSeek-V4.1's
-// reference Attention.forward conjugates the same layer/absolute-position table
-// used for Q; only the trailing rotary dimensions participate.
-//
-// Both attention implementations return owned host rows. Keep this operation
-// outside their options: the selected shared-attention device contract excludes
-// inverse rotation. Callers have already validated head and rotary geometry.
 func v41InverseAttentionOutputInPlace(cfg Config, layer, pos int, out []float32, heads, headDim int) {
 	cos, sin := v41InverseOutputTable(cfg, layer, pos)
 	for h := 0; h < heads; h++ {
@@ -15,8 +7,6 @@ func v41InverseAttentionOutputInPlace(cfg Config, layer, pos int, out []float32,
 	}
 }
 
-// v41InverseOutputTable negates the sine of the layer/position query table.
-// Negation is exact, so host and device rotate with identical operands.
 func v41InverseOutputTable(cfg Config, layer, pos int) (cos, conjSin []float32) {
 	cos, conjSin = v41RopeTableForLayer(cfg, layer, pos)
 	for j := range conjSin {
@@ -25,8 +15,6 @@ func v41InverseOutputTable(cfg Config, layer, pos int) (cos, conjSin []float32) 
 	return cos, conjSin
 }
 
-// v41InverseAttentionOutputDevice runs the selected inverse rotation and owns
-// its typed failure. The input row is never written.
 func v41InverseAttentionOutputDevice(cfg Config, layer, pos int, out []float32, heads, headDim int, rotate v41InverseOutputRoPEFunc) ([]float32, error) {
 	cos, conjSin := v41InverseOutputTable(cfg, layer, pos)
 	rotated, err := rotate(layer, out, cos, conjSin, heads, headDim, cfg.QKRopeHeadDim)
@@ -39,17 +27,10 @@ func v41InverseAttentionOutputDevice(cfg Config, layer, pos int, out []float32, 
 	return rotated, nil
 }
 
-// v41AttentionOutputForProjection stages sparse_attn's BF16 output before the
-// F32 inverse complex multiply and BF16 copyback (model.py780-781). Returning
-// a fresh full row avoids writing into a borrowed attention callback result.
-// The existing inverse helper remains the reduced/F32 arithmetic seam.
 func v41AttentionOutputForProjection(cfg Config, layer, pos int, out []float32, heads, headDim int) ([]float32, error) {
 	return v41RotatedOutputForProjection(cfg, layer, pos, out, heads, headDim, nil)
 }
 
-// v41RotatedOutputForProjection dispatches the inverse rotation through the
-// session's device seam when ops binds one. The BF16 staging and copyback stay
-// identical; a selected failure propagates without a host retry.
 func v41RotatedOutputForProjection(cfg Config, layer, pos int, out []float32, heads, headDim int, ops *v41DeviceGatherOps) ([]float32, error) {
 	rotate := ops.inverseOutputFunc()
 	full, err := v41ForwardGeometry(cfg)
@@ -85,8 +66,6 @@ func v41RotatedOutputForProjection(cfg Config, layer, pos int, out []float32, he
 	return v41RoPEBF16Publish(layer, v41InverseOutputOutputSite, staged, publish)
 }
 
-// v41RoPEBF16Publish is v41RoPEBF16Copy routed through the session's ordinary
-// device publication when one is bound.
 func v41RoPEBF16Publish(layer int, site string, values []float32, publish v41BF16BoundaryFunc) ([]float32, error) {
 	out, err := v41PublishBF16(layer, site, values, publish, func(values []float32) ([]float32, error) {
 		return v41RoPEBF16Copy(layer, values)

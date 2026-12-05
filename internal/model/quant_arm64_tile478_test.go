@@ -7,28 +7,6 @@ import (
 	"testing"
 )
 
-// TestQGemm8Tile478Gate is the issue-#478 correctness gate for the register-blocked Q8_0 GEMM
-// tile, authored as a NEW gate alongside the isolated-tile bit-identity pin
-// (TestQGemm8TileNEONMatchesCell). Where that test exercises one detached 4×4 qgemm8tileNEON tile,
-// this one drives the FULL dispatcher qGemm8TileInto — the 4×4 tiles PLUS the out%4 row-remainder
-// and P%4 token-remainder cleanup through qgemm8cell(...,4) — across randomized, deliberately
-// non-tile-aligned shapes, against the portable lane-4 scalar reference qGemm8scalar.
-//
-// Two postures, exactly as #478 specifies:
-//
-//	(a) PREFER + ASSERT bit-identical. The tile preserves qgemm8cell(...,4)'s deferred-reduction
-//	    order (SDOT → exact SCVTF → broadcast-scale FMLA matching math.FMA, then the same pairwise
-//	    lane fold), so every output float MUST be Float32bits-equal to the reference. This is the
-//	    strong gate. It is INDEPENDENT of — and does not relax — the existing prefill bit-identity
-//	    test TestQGemm8IntoMatchesScalarNEON; it adds a second, dispatcher-level pin.
-//	(b) RECORD the argmax-exact + cosine floor vs the reference anyway. With bit-identity holding
-//	    these are trivially exact / cosine 1.0, but recording them (i) documents the floor #478's
-//	    acceptance asks for and (ii) makes the gate degrade gracefully to the quantized-oracle
-//	    posture (argmax-exact + cosine ≥ threshold) IF a future deferred-reduction tile variant ever
-//	    forfeits bit-identity — the same posture the #477 amortized kernel gate already takes.
-//
-// argmax/cosine are the shared package test helpers (oracle_test.go), the exact pair
-// TestQdot8AmortArgmaxAndCosine uses, so this gate reads against the same reference notion.
 func TestQGemm8Tile478Gate(t *testing.T) {
 	if !detectDotProd() {
 		t.Skip("FEAT_DotProd (asimddp) not available — NEON tile inactive")
@@ -57,7 +35,6 @@ func TestQGemm8Tile478Gate(t *testing.T) {
 		got := make([]float32, c.P*c.out)
 		qGemm8TileInto(qt, qp, got)
 
-		// (a) bit-identity — the strong assertion; reduction order is preserved.
 		for k := range got {
 			if math.Float32bits(got[k]) != math.Float32bits(want[k]) {
 				t.Fatalf("out=%d in=%d P=%d idx=%d: tile %v (%08x) != scalar %v (%08x) — bit-identity broken",
@@ -65,7 +42,6 @@ func TestQGemm8Tile478Gate(t *testing.T) {
 			}
 		}
 
-		// (b) RECORD argmax-exact + cosine per token (over each token's `out` logits).
 		for tok := 0; tok < c.P; tok++ {
 			g := got[tok*c.out : tok*c.out+c.out]
 			r := want[tok*c.out : tok*c.out+c.out]

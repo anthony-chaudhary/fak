@@ -9,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// This recorder exercises retirement through the existing selected-call helper
-// and its actual Engram/pool factories. Its healthy outputs test ownership only.
 type v41SelectedRetirementBackend struct {
 	*v41DenseTestBackend
 	primary       error
@@ -137,9 +135,6 @@ func TestV41SelectedDeviceCallRetirement(t *testing.T) {
 	}
 }
 
-// Both landed seams use the common helper. Invoke their real factories and
-// completed-operation boundaries, rather than replacing their callback with a
-// direct test call to the helper. Existing end-to-end tests cover token rollback.
 // fak-test:runtime medium est=3s lane=default
 func TestV41SelectedDeviceConsumersRetireCurrentOwner(t *testing.T) {
 	v41SelectedRetirementCPU(t)

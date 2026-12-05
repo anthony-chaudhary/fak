@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// cfgV is a small plain-PreNorm GQA synthetic config (the regime VerifyForward batches),
-// matching the shape internal/spec and cmd/polymodelbench use.
 func cfgV(hidden, layers, nHeads, nKV, headDim, inter int) Config {
 	return Config{
 		HiddenSize:        hidden,
@@ -76,12 +74,6 @@ func qwen38HybridMTPEnabledSyntheticModel(t *testing.T) *Model {
 	return m
 }
 
-// TestVerifyForwardChainMatchesSerial proves the single-pass batched verify (the chain
-// case: nil pos, nil allow) is BIT-IDENTICAL to P sequential Session.Step calls — same
-// per-position logits AND the same full KV-cache state (K/Kraw/V/pos in every layer). This
-// is the losslessness contract that lets internal/spec.SpeculativeGreedy swap its sequential
-// verify loop for one VerifyForward call: a batched verify that built a byte-different cache
-// would silently corrupt the promote/squash offsets, so byte-equality is the gate.
 func TestVerifyForwardChainMatchesSerial(t *testing.T) {
 	m := NewSynthetic(cfgV(64, 4, 4, 2, 16, 128))
 	prompt := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
@@ -140,7 +132,6 @@ func TestVerifyForwardChainMatchesSerial(t *testing.T) {
 	}
 }
 
-// TestVerifyForwardEmpty is the trivial edge: no candidates ⇒ nil, no cache mutation.
 func TestVerifyForwardEmpty(t *testing.T) {
 	m := NewSynthetic(cfgV(32, 2, 2, 1, 16, 64))
 	s := m.NewSession()
@@ -233,9 +224,6 @@ func TestQwen38VerifyForwardOneOperationTypedDowngradeUsesOrdinaryNativeDecode(t
 	t.Cleanup(wantPrefix.Close)
 	wantPrefix.Prefill(prompt)
 
-	// F16 is outside the witnessed one-operation envelope. The ordinary native
-	// Step path remains f32, so it is a safe way to exercise the explicit
-	// downgrade without introducing an external runtime or unprepared weights.
 	target.F16 = true
 	operations := 0
 	rows, receipt, err := target.verifyForwardOneOperation(draft, boundary, func(m *Model, tokens []int) *Activations {
@@ -297,18 +285,10 @@ func containsString(values []string, want string) bool {
 	return false
 }
 
-// TestVerifyForwardTreeMaskIsolatesBranches proves the tree-attention mask is correct: a
-// node verified with the ancestor mask gets EXACTLY the greedy context (its argmax matches
-// a sequential Step down its branch), and a sibling branch never contaminates it (adding a
-// sibling leaves the node's logits bit-identical — the mask excludes non-ancestors).
-//
-// Tree (BFS): A=g0 (depth1), B=distractor (depth1), C=child-of-A=g1 (depth2). The accepted
-// path A->C is the greedy continuation; B is a rejected sibling that must not affect A or C.
 func TestVerifyForwardTreeMaskIsolatesBranches(t *testing.T) {
 	m := NewSynthetic(cfgV(48, 3, 4, 2, 16, 96))
 	prompt := []int{1, 2, 3, 4, 5, 6, 7, 8}
 
-	// Greedy reference: the true continuation down the accepted branch.
 	greedy := m.NewSession()
 	tl := greedy.Prefill(prompt)
 	g0 := argmaxV(tl)
@@ -316,15 +296,12 @@ func TestVerifyForwardTreeMaskIsolatesBranches(t *testing.T) {
 	g2 := argmaxV(greedy.Step(g1))
 
 	base := greedy.Cache.Len() // == len(prompt); positions are 0-indexed contiguous
-	// Panel (BFS): A=g0 (depth1), B=a distractor != g0 (depth1), C=g1 (depth2, child of A).
 	distractor := (g0 + 7) % 256
 	if distractor == g0 {
 		distractor = (g0 + 13) % 256
 	}
 	tokens := []int{g0, distractor, g1}
 	parent := []int{-1, -1, 0} // C's parent is A (panel index 0)
-	// pos[i] = base + depth(i) - 1; siblings (same depth) share a position. depth walks the
-	// parent chain to the root.
 	pos := make([]int, len(tokens))
 	for i := range pos {
 		depth := 1
@@ -334,7 +311,6 @@ func TestVerifyForwardTreeMaskIsolatesBranches(t *testing.T) {
 		pos[i] = base + depth - 1
 	}
 
-	// Ancestor matrix within the panel: anc[q][k] iff k is q, or k is an ancestor of q.
 	anc := make([][]bool, len(tokens))
 	for q := range anc {
 		anc[q] = make([]bool, len(tokens))
@@ -345,25 +321,19 @@ func TestVerifyForwardTreeMaskIsolatesBranches(t *testing.T) {
 	}
 	allow := func(q, k int) bool { return anc[q][k] }
 
-	// Verify the whole tree in one pass on a fresh session.
 	tree := m.NewSession()
 	tree.Prefill(prompt)
 	logits := tree.VerifyForward(tokens, pos, allow)
 	if logits == nil {
 		t.Fatal("tree VerifyForward returned nil for a supported regime")
 	}
-	// A (panel 0, token g0) predicts the token after g0 given prefix+g0 = the greedy g1.
 	if got := argmaxV(logits[0]); got != g1 {
 		t.Errorf("tree node A argmax = %d, want greedy g1=%d (ancestor mask gave wrong context)", got, g1)
 	}
-	// C (panel 2, token g1) predicts the token after g1 given prefix+g0+g1 = the greedy g2.
 	if got := argmaxV(logits[2]); got != g2 {
 		t.Errorf("tree node C argmax = %d, want greedy g2=%d (ancestor mask gave wrong context)", got, g2)
 	}
 
-	// Isolation: A's logits must be BIT-IDENTICAL to a solo verify of just [A] (no sibling B,
-	// no niece C) — proving B's presence never reached A through the mask. The solo panel
-	// attends to prefix + itself, exactly A's key set in the full tree.
 	solo := m.NewSession()
 	solo.Prefill(prompt)
 	soloA := solo.VerifyForward([]int{g0}, []int{base}, func(q, k int) bool { return true })
@@ -373,7 +343,6 @@ func TestVerifyForwardTreeMaskIsolatesBranches(t *testing.T) {
 		}
 	}
 
-	// Sanity: B (the distractor) is NOT the greedy token, so it differs from g0.
 	if tokens[1] == g0 {
 		t.Fatalf("distractor == g0; fix the test")
 	}
@@ -502,10 +471,6 @@ func qwen38HybridMTPEnabledSyntheticModelBench(b *testing.B) *Model {
 	return m
 }
 
-// TestVerifyForwardTreeHoistedKeySetMatchesSerial pins the hoisted tree key set: a causal
-// tree mask stays bit-identical to P sequential Steps, the mask is consulted once per (q, k)
-// rather than per layer x head, and the tree path allocates less than the chain path, which
-// still builds a fresh score slice per query x head x layer.
 // fak-test:runtime slow est=43s lane=default
 func TestVerifyForwardTreeHoistedKeySetMatchesSerial(t *testing.T) {
 	m := NewSynthetic(cfgV(64, 4, 4, 2, 16, 128))

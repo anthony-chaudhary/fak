@@ -48,8 +48,6 @@ func TestHTTPMetricsEndpointExposesGatewayAndKernelCounters(t *testing.T) {
 		"fak_kernel_result_denies_total 0",
 		"fak_kernel_admitted_total 1",
 		"fak_gateway_vdso_hit_ratio 0",
-		// The scrape request is excluded from the live-request registry, so an idle
-		// gateway reports zero max age while still emitting the metric family.
 		"# TYPE fak_gateway_inflight_max_age_seconds gauge",
 		"fak_gateway_inflight_max_age_seconds 0",
 		"# TYPE fak_gateway_inflight_requests_by_route gauge",
@@ -130,10 +128,6 @@ func TestInKernelOOMMetricsAndDebugVars(t *testing.T) {
 	}
 }
 
-// TestInflightSnapshotSurfacesLiveRequests exercises the live-request registry
-// directly: it must report what is running RIGHT NOW (per route) and the age of
-// the oldest in-flight request, neither of which the completion-time histograms
-// can show.
 func TestInflightSnapshotSurfacesLiveRequests(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 
@@ -157,7 +151,6 @@ func TestInflightSnapshotSurfacesLiveRequests(t *testing.T) {
 		t.Fatalf("oldest age = %v, want ~5s", maxAge)
 	}
 
-	// Retiring the oldest request shifts maxAge to the next-oldest still running.
 	m.endInflight(id1)
 	if _, maxAge := m.inflightSnapshot(base); maxAge < 1.99 || maxAge > 2.01 {
 		t.Fatalf("oldest age after retiring id1 = %v, want ~2s", maxAge)
@@ -170,12 +163,6 @@ func TestInflightSnapshotSurfacesLiveRequests(t *testing.T) {
 	}
 }
 
-// TestAdjudicationSummaryClassifiesEveryVerdict proves the exit roll-up `fak guard`
-// prints buckets each verdict honestly: a DEFER (a non-blocking admit — what an
-// inbound tool_result earns on a tool-bearing turn) is "deferred", a REQUIRE_WITNESS
-// is "escalated", and ONLY a genuine ERROR (or unknown future kind) is "errored".
-// Regression for the live blemish where a healthy `fak guard -- claude` tool-use turn
-// reported its proxy_admit DEFER as "1 errored".
 func TestAdjudicationSummaryClassifiesEveryVerdict(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 	d := time.Millisecond
@@ -210,9 +197,6 @@ func TestAdjudicationSummaryClassifiesEveryVerdict(t *testing.T) {
 	}
 }
 
-// TestRenderMetricsEmitsLiveInflightSignals proves the scrape surface reflects a
-// request that is still running; the case the user hit where a live request was
-// otherwise a black box.
 func TestRenderMetricsEmitsLiveInflightSignals(t *testing.T) {
 	srv := newTestServer(t)
 
@@ -233,20 +217,13 @@ func TestRenderMetricsEmitsLiveInflightSignals(t *testing.T) {
 	}
 }
 
-// TestAdjudicationSummaryReportsProviderCache proves the exit summary `fak guard`
-// prints carries the provider prompt-cache reuse: the cumulative cache_read tokens and
-// the count of turns that got a hit, folded from the same inference counters /metrics
-// exposes — so the guard line can never overstate the saving.
 func TestAdjudicationSummaryReportsProviderCache(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 
-	// No turns yet → no cache reuse reported.
 	if s := m.adjudicationSummary(); s.CachedPromptTokens != 0 || s.CachedTurns != 0 {
 		t.Fatalf("idle summary must report no cache reuse, got %d tok / %d turns", s.CachedPromptTokens, s.CachedTurns)
 	}
 
-	// Two served turns: the first reads 4096 tokens from the provider cache, the second
-	// reads 1024; a third reads nothing.
 	m.observeInference(10, 5, 4096, 0, "end_turn", time.Second)
 	m.observeInference(10, 5, 1024, 0, "end_turn", time.Second)
 	m.observeInference(900, 5, 0, 0, "end_turn", time.Second)
@@ -263,8 +240,6 @@ func TestAdjudicationSummaryReportsProviderCache(t *testing.T) {
 func TestAdjudicationSummaryReportsObservedTurnLatency(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 
-	// Idle: no turn timed → no latency folded, and the mean is a clean 0 (not a NaN from a
-	// divide-by-zero) so the guard exit line prints turns-only rather than a phantom time.
 	if s := m.adjudicationSummary(); s.E2ELatencyCount != 0 || s.E2ELatencySumSeconds != 0 {
 		t.Fatalf("idle summary must fold no turn latency, got %d turns / %.3fs", s.E2ELatencyCount, s.E2ELatencySumSeconds)
 	}
@@ -272,7 +247,6 @@ func TestAdjudicationSummaryReportsObservedTurnLatency(t *testing.T) {
 		t.Errorf("idle MeanTurnLatencySeconds = %.3f, want 0", mean)
 	}
 
-	// Two served turns of 2s and 4s → sum 6.0s over 2 timed turns, mean 3.0s/turn.
 	m.observeInference(10, 5, 0, 0, "end_turn", 2*time.Second)
 	m.observeInference(10, 5, 0, 0, "end_turn", 4*time.Second)
 
@@ -335,23 +309,15 @@ func TestAdjudicationSummaryReportsUncachedTrim(t *testing.T) {
 	}
 }
 
-// TestAdjudicationSummaryReportsInboundToolPrune pins the observability wire for the INBOUND
-// tool-floor prune lever: before this, maybeCompactInboundTools discarded its result, so a turn
-// that shed unreachable tool defs (a real uncached-token saving) was indistinguishable from one
-// that never fired. The accumulator must (a) ignore a zero/empty prune so the common turn records
-// nothing, and (b) fold turns + total-defs into the summary so the exit line and /metrics agree.
 func TestAdjudicationSummaryReportsInboundToolPrune(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 
-	// A clean run records nothing — the dominant Claude Code path (breakpoint on the last tool,
-	// nothing droppable) must not show a vacuous prune line.
 	m.observeInboundToolPrune(0)
 	m.observeInboundToolPrune(-3) // a defensive guard against a negative count
 	if s := m.adjudicationSummary(); s.ToolPruneTurns != 0 || s.ToolPruneCount != 0 {
 		t.Fatalf("no-prune run = turns %d count %d, want 0/0", s.ToolPruneTurns, s.ToolPruneCount)
 	}
 
-	// Two turns that pruned: 3 defs then 2 defs -> 2 turns, 5 total defs.
 	m.observeInboundToolPrune(3)
 	m.observeInboundToolPrune(2)
 	s := m.adjudicationSummary()
@@ -359,8 +325,6 @@ func TestAdjudicationSummaryReportsInboundToolPrune(t *testing.T) {
 		t.Fatalf("tool-prune summary = turns %d count %d, want 2/5", s.ToolPruneTurns, s.ToolPruneCount)
 	}
 
-	// The Prometheus surface must fold the SAME two numbers (the line can never disagree with
-	// the scrape), and stay WITNESSED-labeled.
 	var b strings.Builder
 	m.writeCompactionMetrics(&b)
 	out := b.String()
@@ -375,14 +339,9 @@ func TestAdjudicationSummaryReportsInboundToolPrune(t *testing.T) {
 	}
 }
 
-// TestAdjudicationSummaryReportsColdToolDefer is the OUTBOUND twin of the inbound-prune test: the
-// cold-tool-deferral lever (--defer-cold-tools #3232) accumulates deferFiredTurns/deferColdCount,
-// the summary must fold them, and the Prometheus surface must render the SAME two numbers.
 func TestAdjudicationSummaryReportsColdToolDefer(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 
-	// A clean run records nothing — a lever-off or all-hot session must not show a vacuous defer
-	// line. A no-op turn (fired=false) and a fired turn with no cold defs both record nothing.
 	m.observeToolDefer(0, true)
 	m.observeToolDefer(4, false)
 	m.observeToolDefer(-2, true) // defensive guard against a negative count
@@ -390,7 +349,6 @@ func TestAdjudicationSummaryReportsColdToolDefer(t *testing.T) {
 		t.Fatalf("no-defer run = turns %d count %d, want 0/0", s.DeferColdTurns, s.DeferColdCount)
 	}
 
-	// Two turns that deferred the cold tail: 3 defs then 2 defs -> 2 turns, 5 total defs.
 	m.observeToolDefer(3, true)
 	m.observeToolDefer(2, true)
 	s := m.adjudicationSummary()
@@ -398,7 +356,6 @@ func TestAdjudicationSummaryReportsColdToolDefer(t *testing.T) {
 		t.Fatalf("cold-tool-defer summary = turns %d count %d, want 2/5", s.DeferColdTurns, s.DeferColdCount)
 	}
 
-	// The Prometheus surface must fold the SAME two numbers and stay WITNESSED-labeled.
 	var b strings.Builder
 	m.writeCompactionMetrics(&b)
 	out := b.String()
@@ -413,15 +370,9 @@ func TestAdjudicationSummaryReportsColdToolDefer(t *testing.T) {
 	}
 }
 
-// TestInferenceMetricsAccumulateAcrossTurns exercises the model-generation family
-// directly: the kernel/vDSO counters stay 0 on a pure chat workload, so this is the
-// signal that makes a busy gateway look busy. Two turns must sum the token totals,
-// bucket the requests by finish reason, and derive a positive output tok/s.
 func TestInferenceMetricsAccumulateAcrossTurns(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 
-	// Idle: the family renders with no per-reason series and a zero derived rate —
-	// never a phantom throughput before the first turn.
 	idle := renderInference(m)
 	if !strings.Contains(idle, "# TYPE fak_gateway_inference_requests_total counter") {
 		t.Fatalf("idle inference scrape missing family header:\n%s", idle)
@@ -443,12 +394,9 @@ func TestInferenceMetricsAccumulateAcrossTurns(t *testing.T) {
 		"fak_gateway_inference_prompt_tokens_total 150",
 		"fak_gateway_inference_completion_tokens_total 50",
 		"fak_gateway_inference_cached_prompt_tokens_total 8",
-		// Only the first turn got a provider cache read (8 tokens); the second got 0.
 		"fak_gateway_inference_cached_prompt_hits_total 1",
-		// 1 cache hit over 2 served turns.
 		"fak_gateway_inference_cached_prompt_hit_ratio 0.5",
 		"fak_gateway_inference_duration_seconds_total 3",
-		// 50 completion tokens / 3s wall-clock.
 		"fak_gateway_inference_output_tokens_per_second 16.666666666666668",
 	} {
 		if !strings.Contains(live, want) {
@@ -457,10 +405,6 @@ func TestInferenceMetricsAccumulateAcrossTurns(t *testing.T) {
 	}
 }
 
-// TestChatCompletionsPopulatesInferenceMetrics proves the complete() seam wires a
-// served /v1/chat/completions turn into the inference family end to end: a single
-// turn must show up as one request with its reported completion tokens, the exact
-// black box the user hit where a box decoding real tokens scraped all-zero panels.
 func TestChatCompletionsPopulatesInferenceMetrics(t *testing.T) {
 	srv := newTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
@@ -481,12 +425,8 @@ func TestChatCompletionsPopulatesInferenceMetrics(t *testing.T) {
 	text := getMetrics(t, ts.URL+"/metrics", "")
 	for _, want := range []string{
 		"# TYPE fak_gateway_inference_requests_total counter",
-		// The scrape must agree with what this turn's own response reported.
 		fmt.Sprintf(`fak_gateway_inference_requests_total{finish_reason=%q} 1`, resp.Choices[0].FinishReason),
 		fmt.Sprintf("fak_gateway_inference_completion_tokens_total %d", resp.Usage.CompletionTokens),
-		// The wall-clock counter is emitted on every scrape; the derived tok/s math is
-		// proven against explicit durations in TestInferenceMetricsAccumulateAcrossTurns
-		// (a mock turn can round to 0s on a coarse OS clock, so we don't assert it here).
 		"# TYPE fak_gateway_inference_duration_seconds_total counter",
 		"# TYPE fak_gateway_inference_output_tokens_per_second gauge",
 	} {
@@ -496,16 +436,9 @@ func TestChatCompletionsPopulatesInferenceMetrics(t *testing.T) {
 	}
 }
 
-// TestInferencePrefillDecodeSplit proves the time-to-first-token split is real and
-// non-vacuous: a streamed turn that spends most of its wall-clock in prefill (cold
-// first request) reports a slow prefill rate and a fast decode rate, while a buffered
-// turn (no observable TTFT) is excluded from BOTH measured denominators. This is the
-// signal the user asked for — "prefill and decode tokens per second" — kept honest so
-// the cold first request shows up as a low prefill rate instead of being averaged away.
 func TestInferencePrefillDecodeSplit(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 
-	// Idle: every new rate reads 0, never a phantom throughput before a measured turn.
 	idle := renderInference(m)
 	for _, want := range []string{
 		"fak_gateway_inference_ttft_turns_total 0\n",
@@ -518,29 +451,16 @@ func TestInferencePrefillDecodeSplit(t *testing.T) {
 		}
 	}
 
-	// A buffered turn: 200 prompt tokens, 100 completion, 5s all-up, NO TTFT boundary.
-	// It must contribute to the all-up duration/output rate but leave the measured
-	// (prefill/decode) denominators untouched.
 	m.observeInference(200, 100, 0, 0, "stop", 5*time.Second)
-	// A streamed turn: 1000 prompt tokens, prefill took 4s (cold ingest), then decode
-	// generated 200 tokens in the remaining 1s → 8s total? No: dur=5s, ttft=4s, so
-	// decode=1s. prefill rate = 1000/4 = 250 tok/s; decode rate = 200/1 = 200 tok/s.
 	m.observeInferenceTimed(1000, 200, 0, 0, "end_turn", 5*time.Second, 4*time.Second)
 
 	live := renderInference(m)
 	for _, want := range []string{
-		// Only ONE turn measured TTFT (the streamed one); the buffered turn is excluded.
 		"fak_gateway_inference_ttft_turns_total 1\n",
 		"fak_gateway_inference_prefill_seconds_total 4\n",
-		// prefill = 1000 prompt tokens / 4s = 250 tok/s (the buffered turn's 200 prompt
-		// tokens are NOT in this numerator — it had no measured TTFT).
 		"fak_gateway_inference_prefill_tokens_per_second 250\n",
-		// decode = 200 completion tokens / (5s-4s) = 200 tok/s (measured turn only).
 		"fak_gateway_inference_decode_tokens_per_second 200\n",
-		// Total wall-clock still sums BOTH turns: 5 + 5 = 10s.
 		"fak_gateway_inference_duration_seconds_total 10\n",
-		// Blended output rate over all turns: (100+200) / 10s = 30 tok/s — visibly
-		// different from the 200 tok/s decode rate, proving the split is not cosmetic.
 		"fak_gateway_inference_output_tokens_per_second 30\n",
 	} {
 		if !strings.Contains(live, want) {
@@ -549,14 +469,9 @@ func TestInferencePrefillDecodeSplit(t *testing.T) {
 	}
 }
 
-// TestInferenceLatencyHistograms proves the three serving-latency DISTRIBUTIONS the
-// cumulative-mean rates structurally hide: idle they publish count 0 (no phantom
-// distribution), a buffered turn lands in e2e ONLY (no observable prefill boundary), and
-// a streamed turn lands in all three with the right buckets and sums.
 func TestInferenceLatencyHistograms(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 
-	// Idle: every distribution reads count 0 — no phantom percentile before a turn.
 	idle := renderInference(m)
 	for _, want := range []string{
 		"fak_gateway_inference_ttft_seconds_count 0\n",
@@ -568,7 +483,6 @@ func TestInferenceLatencyHistograms(t *testing.T) {
 		}
 	}
 
-	// A buffered turn (no TTFT boundary): must land in e2e ONLY.
 	m.observeInference(200, 100, 0, 0, "stop", 5*time.Second)
 	buffered := renderInference(m)
 	for _, want := range []string{
@@ -582,30 +496,21 @@ func TestInferenceLatencyHistograms(t *testing.T) {
 		}
 	}
 
-	// A streamed turn: dur=5s, ttft=4s → decode=1s, 200 completion tokens.
-	// tpot = decode/tokens = 1s/200 = 0.005s/token. Lands in ALL three.
 	m.observeInferenceTimed(1000, 200, 0, 0, "end_turn", 5*time.Second, 4*time.Second)
 	live := renderInference(m)
 	for _, want := range []string{
-		// e2e now sums BOTH turns: 5 + 5 = 10s over 2 turns.
 		"fak_gateway_inference_e2e_seconds_count 2\n",
 		"fak_gateway_inference_e2e_seconds_sum 10\n",
-		// ttft: only the streamed turn measured it (4s).
 		"fak_gateway_inference_ttft_seconds_count 1\n",
 		"fak_gateway_inference_ttft_seconds_sum 4\n",
-		// tpot: one sample at 0.005s/token.
 		"fak_gateway_inference_tpot_seconds_count 1\n",
 		"fak_gateway_inference_tpot_seconds_sum 0.005\n",
-		// Right buckets: both e2e samples are 5s → le="5" holds 2, le="2.5" holds 0.
 		`fak_gateway_inference_e2e_seconds_bucket{le="5"} 2`,
 		`fak_gateway_inference_e2e_seconds_bucket{le="2.5"} 0`,
-		// ttft 4s → le="5" holds 1, le="2.5" holds 0.
 		`fak_gateway_inference_ttft_seconds_bucket{le="5"} 1`,
 		`fak_gateway_inference_ttft_seconds_bucket{le="2.5"} 0`,
-		// tpot 0.005s → le="0.005" holds 1, le="0.001" holds 0.
 		`fak_gateway_inference_tpot_seconds_bucket{le="0.005"} 1`,
 		`fak_gateway_inference_tpot_seconds_bucket{le="0.001"} 0`,
-		// Label-less +Inf bucket carries the full count, no leading-comma label set.
 		`fak_gateway_inference_e2e_seconds_bucket{le="+Inf"} 2`,
 	} {
 		if !strings.Contains(live, want) {
@@ -614,10 +519,6 @@ func TestInferenceLatencyHistograms(t *testing.T) {
 	}
 }
 
-// TestInferenceVarsMatchPrometheus proves the /debug/vars inference block derives the
-// exact same rates the Prometheus renderer does — the panel can never disagree with
-// /metrics. It feeds one streamed turn and asserts the struct fields equal the
-// hand-computed values.
 func TestInferenceVarsMatchPrometheus(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 	m.observeInferenceTimed(1000, 200, 0, 0, "end_turn", 5*time.Second, 4*time.Second)
@@ -639,9 +540,6 @@ func TestInferenceVarsMatchPrometheus(t *testing.T) {
 	}
 }
 
-// TestZeroDurationServedTurnCountsInE2E pins that a served turn the clock measured as
-// zero still lands in the e2e distribution: its count must track served turns, not
-// the turns that happened to take a nonzero wall-clock.
 func TestZeroDurationServedTurnCountsInE2E(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 	m.observeInference(200, 100, 0, 0, "stop", 0)
@@ -656,11 +554,6 @@ func renderInference(m *gatewayMetrics) string {
 	return b.String()
 }
 
-// TestFleetValueMetricsDeriveHeroKPIs pins the hero-axis KPIs the live gateway
-// derives from its own kernel counters: turns saved (vDSO dedup + grammar repair),
-// context-window pollutions blocked, the pollution rate, and total agent-serving
-// wall-clock. These are the per-node ingredients of fak's product headline, and
-// kernel/vDSO traffic that does fire them must surface here non-zero.
 func TestFleetValueMetricsDeriveHeroKPIs(t *testing.T) {
 	var b strings.Builder
 	writeFleetValueMetrics(&b, kernel.Counters{
@@ -673,11 +566,9 @@ func TestFleetValueMetricsDeriveHeroKPIs(t *testing.T) {
 
 	for _, want := range []string{
 		"# TYPE fak_gateway_turns_saved_total counter",
-		// 7 engine round-trips skipped + 3 retry turns repaired away.
 		`fak_gateway_turns_saved_total{mechanism="vdso_dedup"} 7`,
 		`fak_gateway_turns_saved_total{mechanism="grammar_repair"} 3`,
 		"fak_gateway_context_pollutions_blocked_total 4",
-		// 4 quarantines / 20 submissions.
 		"fak_gateway_context_pollution_rate 0.2",
 		"fak_gateway_agent_seconds_total 12.5",
 	} {
@@ -686,7 +577,6 @@ func TestFleetValueMetricsDeriveHeroKPIs(t *testing.T) {
 		}
 	}
 
-	// An idle kernel (no submissions) must not divide by zero in the pollution rate.
 	var idle strings.Builder
 	writeFleetValueMetrics(&idle, kernel.Counters{}, 0, 0)
 	if !strings.Contains(idle.String(), "fak_gateway_context_pollution_rate 0\n") {
@@ -730,8 +620,6 @@ func TestCacheAttributionMetricsSplitOwnerAndMechanism(t *testing.T) {
 	}
 }
 
-// TestMetricsEndpointExposesFleetValueFamily proves the hero-KPI family reaches the
-// live scrape surface after real served traffic, alongside the kernel counters.
 func TestMetricsEndpointExposesFleetValueFamily(t *testing.T) {
 	srv := newTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
@@ -779,10 +667,6 @@ func TestMetricsEndpointUsesGatewayAuth(t *testing.T) {
 	srv := abiResetTestServer()
 	h := srv.Handler()
 
-	// A REMOTE peer with no token is still gated (counters stay off-box). Driven
-	// through the Handler with a non-loopback RemoteAddr so the remote arm of the
-	// loopback exemption is exercised — httptest.NewServer only yields a loopback
-	// client, which the new posture deliberately lets through (see below).
 	rem := httptest.NewRecorder()
 	rr := httptest.NewRequest(http.MethodGet, "/metrics", nil)
 	rr.RemoteAddr = "203.0.113.7:40000"
@@ -791,8 +675,6 @@ func TestMetricsEndpointUsesGatewayAuth(t *testing.T) {
 		t.Fatalf("unauthenticated /metrics from a remote peer status = %d, want 401", rem.Code)
 	}
 
-	// A loopback peer with no token IS allowed: /metrics is a read-only scrape
-	// surface an operator opens straight from the gateway host.
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 	r, err := http.Get(ts.URL + "/metrics")
@@ -882,9 +764,6 @@ func TestDebugVarsEndpointUsesGatewayAuth(t *testing.T) {
 	srv.requireKey = "sekret"
 	h := srv.Handler()
 
-	// A REMOTE peer with no token is still gated (the expvar diagnostics carry
-	// counts/model id/uptime and must not leak off-box). Driven through the
-	// Handler with a non-loopback RemoteAddr.
 	rem := httptest.NewRecorder()
 	rr := httptest.NewRequest(http.MethodGet, "/debug/vars", nil)
 	rr.RemoteAddr = "203.0.113.7:40000"
@@ -896,8 +775,6 @@ func TestDebugVarsEndpointUsesGatewayAuth(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// A loopback peer with no token IS allowed (an operator opens the panel link
-	// straight from the gateway host).
 	r, err := http.Get(ts.URL + "/debug/vars")
 	if err != nil {
 		t.Fatal(err)
@@ -993,9 +870,6 @@ func TestInferenceTurnLogIsStructured(t *testing.T) {
 		CacheCreationInputTokens: 1,
 	}, "end_turn", 1500*time.Millisecond, true)
 
-	// Two structured lines per completed turn: the gateway_inference_turn event
-	// and its gateway_usage_record sibling (#10670). Select by event name so the
-	// assertions below stay about the inference line's own shape.
 	if len(lines) != 2 {
 		t.Fatalf("got %d inference log lines, want 2 (turn + usage-record sibling): %v", len(lines), lines)
 	}
@@ -1161,10 +1035,6 @@ func hasDebugOperationRow(rows []debugOperationMetricVars, operation, verdict st
 	return false
 }
 
-// TestCompactionMetricsObserveAndRender proves the compaction observability surface: fired /
-// bailed / off attempts, the labeled bail reason, the shed/dropped counters, and the
-// billing-truth gauge all reach /metrics — so a silent compaction failure (never fires, always
-// bails, or fires-but-breaks-the-cache) is visible instead of reading like success.
 func TestCompactionMetricsObserveAndRender(t *testing.T) {
 	m := newGatewayMetrics(time.Now())
 	m.observeCompaction(agent.CompactOutcome{}, true)                                                               // OFF
@@ -1247,9 +1117,6 @@ func TestOperationMetricsRefusalSubtypeBreakdown(t *testing.T) {
 	}
 }
 
-// TestTokenHistogramBucketsScaleToMaxTotalTokens pins the TGI-adapted auto-scaled token
-// pinned edges at the 4K and 128K ceilings, the top edge landing exactly on the ceiling,
-// and the registered input/output histograms actually using that ladder.
 func TestTokenHistogramBucketsScaleToMaxTotalTokens(t *testing.T) {
 	pinLadder := func(t *testing.T, maxTokens int, wantLen int, wantFirst, wantFiftieth, wantSecondLast, wantLast float64) {
 		t.Helper()
@@ -1257,7 +1124,6 @@ func TestTokenHistogramBucketsScaleToMaxTotalTokens(t *testing.T) {
 		if len(got) != wantLen {
 			t.Fatalf("tokenBuckets(%d) len = %d, want %d (bounded count)", maxTokens, len(got), wantLen)
 		}
-		// Pinned positions: edge 1 (idx 0), edge 50 (idx 49), edge 99 (idx 98), edge 100 (idx 99).
 		if got[0] != wantFirst || got[49] != wantFiftieth || got[wantLen-2] != wantSecondLast || got[wantLen-1] != wantLast {
 			t.Errorf("tokenBuckets(%d) edges = [first %v, fiftieth %v, secondLast %v, last %v], want [%v %v %v %v]",
 				maxTokens, got[0], got[49], got[wantLen-2], got[wantLen-1], wantFirst, wantFiftieth, wantSecondLast, wantLast)
@@ -1270,12 +1136,10 @@ func TestTokenHistogramBucketsScaleToMaxTotalTokens(t *testing.T) {
 	}
 
 	t.Run("maxTokens=4096", func(t *testing.T) {
-		// 100 linear edges spanning 4096: step 40.96, top edge exact.
 		pinLadder(t, 4096, 100, 40.96, 2048, 4055.04, 4096)
 	})
 
 	t.Run("maxTokens=131072", func(t *testing.T) {
-		// 100 linear edges spanning 131072: step 1310.72, top edge exact.
 		pinLadder(t, 131072, 100, 1310.72, 65536, 129761.28, 131072)
 	})
 
@@ -1303,7 +1167,6 @@ func TestTokenHistogramBucketsScaleToMaxTotalTokens(t *testing.T) {
 					name, len(h.edges), h.edges[len(h.edges)-1], tokenHistogramBucketCount, defaultTokenHistogramMax)
 			}
 		}
-		// The deployment ceiling re-derives both ladders while they are still empty ...
 		m.scaleTokenHistograms(4096)
 		if got := m.inferInputTokenHist.edges[len(m.inferInputTokenHist.edges)-1]; got != 4096 {
 			t.Errorf("scaleTokenHistograms(4096): input last edge = %v, want 4096", got)
@@ -1311,14 +1174,12 @@ func TestTokenHistogramBucketsScaleToMaxTotalTokens(t *testing.T) {
 		if got := m.inferOutputTokenHist.edges[len(m.inferOutputTokenHist.edges)-1]; got != 4096 {
 			t.Errorf("scaleTokenHistograms(4096): output last edge = %v, want 4096", got)
 		}
-		// ... and the feed seam books turns into the cumulative buckets.
 		m.observeInferenceTokenCountsLocked(100, 40)
 		m.observeInferenceTokenCountsLocked(300, 4096)
 		in := m.inferInputTokenHist.snapshot()
 		if in.count != 2 || in.sum != 400 {
 			t.Errorf("input histogram = count %d sum %d, want count 2 sum 400", in.count, in.sum)
 		}
-		// 100 first lands at edge 122.88 (index 2); 300 first lands at 327.68 (index 7).
 		if in.buckets[1] != 0 || in.buckets[2] != 1 || in.buckets[7] != 2 || in.buckets[99] != 2 {
 			t.Errorf("input cumulative buckets = [b1 %d, b2 %d, b7 %d, b99 %d], want [0 1 2 2]",
 				in.buckets[1], in.buckets[2], in.buckets[7], in.buckets[99])
@@ -1327,7 +1188,6 @@ func TestTokenHistogramBucketsScaleToMaxTotalTokens(t *testing.T) {
 		if out.count != 2 || out.sum != 4136 {
 			t.Errorf("output histogram = count %d sum %d, want count 2 sum 4136", out.count, out.sum)
 		}
-		// A populated histogram keeps its ladder (no silent re-bucketing of live data).
 		m.scaleTokenHistograms(131072)
 		if got := m.inferInputTokenHist.edges[len(m.inferInputTokenHist.edges)-1]; got != 4096 {
 			t.Errorf("populated histogram re-scaled: last edge = %v, want unchanged 4096", got)

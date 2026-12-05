@@ -6,17 +6,10 @@ import (
 	"math"
 )
 
-// Token lineage stores the exact tokenizer id beside each logical resident KV
-// position. Qwen token ids are non-negative uint32 values, so four bytes retain
-// identity without the collision risk of a hash or digest.
 const tokenLineageBytesPerPosition = 4
 
-// ErrTokenLineageMismatch marks a read-only diagnostic refusal: resident KV
-// positions and their recorded token identities no longer describe the same span.
 var ErrTokenLineageMismatch = errors.New("model: token lineage mismatch")
 
-// TokenLineageVerification is the compact receipt returned by explicit lineage
-// verification. Verification is never consulted by cache admission.
 type TokenLineageVerification struct {
 	Positions     int   `json:"positions"`
 	MetadataBytes int64 `json:"metadata_bytes"`
@@ -61,9 +54,6 @@ func (l *tokenLineage) reserve(extraPositions int) {
 	l.ids = cloneUint32WithReserve(l.ids, extraPositions)
 }
 
-// evict compacts metadata by the same resident indices as its KV owner. A
-// structurally corrupt lineage is kept safely inspectable rather than panicking
-// or silently healing the mismatch.
 func (l *tokenLineage) evict(from, end, residentLen int) {
 	if from < 0 || end <= from || from >= len(l.ids) {
 		return
@@ -110,26 +100,15 @@ func cloneUint32WithReserve(src []uint32, extra int) []uint32 {
 	return dst
 }
 
-// appendPosition commits one legacy host position and its exact token identity
-// together at the existing position-authority seam.
 func (c *KVCache) appendPosition(pos, tokenID int) {
 	c.pos = append(c.pos, pos)
 	c.lineage.append(tokenID)
 }
 
-// beginHALTokenLineageWrite returns the completion half of one native HAL write.
-// Callers defer it while holding the session's cache-geometry read lock. It records
-// only positions the backend actually made resident, including a partial write on a
-// failing operation, and never verifies or gates admission.
 func (s *Session) beginHALTokenLineageWrite(tokenIDs []int) func() {
 	if s == nil || s.halKV == nil {
 		return func() {}
 	}
-	// Capture the admitted store, not the mutable Session field. A fail-closed backend
-	// operation calls Session.Close before panic unwinds through this completion hook;
-	// Close clears s.halKV, but the hook must finish against the store that began the
-	// write so its bookkeeping cannot replace the original backend failure with a nil
-	// dereference. Device-store Free keeps Len safe and clears its resident positions.
 	halKV := s.halKV
 	before := halKV.Len()
 	return func() {
@@ -157,8 +136,6 @@ func (s *Session) beginHALTokenLineageWrite(tokenIDs []int) func() {
 	}
 }
 
-// evictKV is the shared shift/rollback/eviction seam. The resident store mutates
-// first and the exact number it reports removed drives the paired lineage compaction.
 func (s *Session) evictKV(from, n int) int {
 	scope := s.beginBackendExecution()
 	defer scope.finish()
@@ -178,9 +155,6 @@ func (s *Session) evictKVOwned(from, n int) int {
 	return removed
 }
 
-// VerifyTokenLineage explicitly and read-only checks expected token ids against
-// the session's native position authority. It is a diagnostic API, not an
-// admission predicate.
 func (s *Session) VerifyTokenLineage(expected []int) (TokenLineageVerification, error) {
 	if s == nil {
 		return TokenLineageVerification{}, fmt.Errorf("%w: nil session", ErrTokenLineageMismatch)
@@ -199,10 +173,6 @@ func (s *Session) VerifyTokenLineage(expected []int) (TokenLineageVerification, 
 	return s.Cache.lineage.verify(s.Cache.pos, expected)
 }
 
-// RestoreTokenLineage reconstructs exact token identity for a session whose KV
-// tensors and positions were restored through a format that does not carry the
-// lineage sidecar. The candidate stays private until its token count and every
-// resident position agree, so a refusal leaves the session's prior lineage intact.
 func (s *Session) RestoreTokenLineage(history []int) (TokenLineageVerification, error) {
 	if s == nil {
 		return TokenLineageVerification{}, fmt.Errorf("%w: nil session", ErrTokenLineageMismatch)
@@ -234,8 +204,6 @@ func (s *Session) RestoreTokenLineage(history []int) (TokenLineageVerification, 
 	return report, nil
 }
 
-// TokenLineageMetadataBytes reports the exact compact lineage payload owned by
-// this session without reading KV tensors.
 func (s *Session) TokenLineageMetadataBytes() int64 {
 	if s == nil {
 		return 0

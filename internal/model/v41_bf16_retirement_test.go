@@ -10,8 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// Actual CPU storage carries the outer selected operation owner. Faults affect
-// only this boundary's transients and the session's existing retirement hooks.
 type v41BF16RetirementRecorder struct {
 	*v41DenseTestBackend
 	live                  map[compute.Buffer]bool
@@ -81,10 +79,6 @@ func (b *v41BF16RetirementRecorder) retire(site string, index int) {
 	}
 }
 
-// Incoming typed errors may describe a different operation. They do not prove
-// that the callback's captured owner has retired. Preserve the exact error while
-// closing that owner, including secondary Free/Close panics and no-replay retry.
-// Ref #13813. Software lifecycle evidence only; ordinary admission stays off.
 // fak-test:runtime medium est=2s lane=default
 func TestV41BF16BoundaryRetiresIncomingForwardError(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {

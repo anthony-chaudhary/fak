@@ -14,9 +14,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// dupIDPlanner answers every turn with a tool call that reuses the upstream id
-// "call_text_0", the way the inkling2 OpenAI-compatible server does. The arguments
-// change per turn so the vDSO does not serve the second read-only call inline.
 func dupIDPlanner(turns *int) *scriptedPlannerFunc {
 	return &scriptedPlannerFunc{
 		completeFn: func(ctx context.Context, messages []agent.Message, tools []agent.ToolDef, opts ...agent.SampleOpt) (*agent.Completion, error) {
@@ -47,7 +44,6 @@ func dupIDRequest(stream bool) []byte {
 	return raw
 }
 
-// sseToolUseIDs returns the id of every tool_use content_block_start in an SSE body.
 func sseToolUseIDs(t *testing.T, body io.Reader) []string {
 	t.Helper()
 	var ids []string
@@ -77,9 +73,6 @@ func sseToolUseIDs(t *testing.T, body io.Reader) []string {
 	return ids
 }
 
-// The same upstream call id in two successive responses must reach Claude Code as two
-// different tool_use ids, or the second turn looks already answered and the replayed
-// history gets rewritten. Covers the buffered (non-streaming) and SSE paths.
 func TestAnthropicMessagesToolUseIDsUniqueAcrossResponses(t *testing.T) {
 	t.Run("non-streaming", func(t *testing.T) {
 		srv := newQwenTestServer(t)
@@ -142,8 +135,6 @@ func TestAnthropicMessagesToolUseIDsUniqueAcrossResponses(t *testing.T) {
 	})
 }
 
-// neutralTail builds a loop-shaped history: user, then identical assistant prose with a
-// user turn after each. Five identical text turns clear loopBreakThreshold.
 func neutralTail(repeated string) []agent.Message {
 	msgs := []agent.Message{{Role: agent.RoleUser, Content: "go"}}
 	for i := 0; i < 5; i++ {
@@ -155,8 +146,6 @@ func neutralTail(repeated string) []agent.Message {
 	return msgs
 }
 
-// A verbatim-repeat loop with no kernel refusal note in the tail must not claim that a
-// tool was blocked by the security policy.
 func TestRepetitionLoopSteerClaimsPolicyOnlyWithRefusalNote(t *testing.T) {
 	t.Run("no refusal note in tail", func(t *testing.T) {
 		steer := repetitionLoopSteer(neutralTail("Let me try that again."), "", "test-model")

@@ -9,28 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute/hostiq"
 )
 
-// v41_hybrid_serve.go: decode-side wiring for the static hybrid placement mode (ticket
-// ds41-hybrid-serve-20261202, lane P2). Everything here is gated by
-// FAK_V41_STATIC_PLACEMENT=1 (V41StaticPlacementEnabled); with the flag unset every hook
-// returns at its first check and the greedy decode path is untouched.
-//
-// Pieces:
-//
-//  1. Load-time placement. v41HybridLoadPlacement runs PlanV41StaticPlacement on measured
-//     per-layer routed bytes and the free VRAM, fails closed on refusal, and logs one
-//     placement line. Preload and device pinning are not wired here yet (see the lane report).
-//
-//  2. Host expert kernel. hostiqExpertQ8Kernel implements v41HostQ8ExpertKernel on the
-//     hostiq q8 contract: the q8 row handed in by V41HybridHostLayerRouted is converted to
-//     hostiq Q8K blocks with no second quantization, then gate/up/down run through
-//     MulMatIDQ8 and the SwiGLU uses the model's swiglu_limit clamp.
-//
-//  3. Decode hook. v41HybridHostRouted answers a host-placed layer's routed sum from the
-//     host kernel. Device-placed layers return handled=false and keep the existing route.
-//     Every decision is counted on the expvar map fak_moe_hybrid.
-
-// moeHybridVars counts hybrid decode decisions on expvar map fak_moe_hybrid. Keys:
-// host_layer_calls, device_q8_calls, hot_device_picks, hot_split_host_picks, and fallback_<reason>.
 var moeHybridVars = expvar.NewMap("fak_moe_hybrid")
 
 var v41HybridVars = moeHybridVars
@@ -48,8 +26,6 @@ const (
 
 func v41HybridCount(key string) { v41HybridVars.Add(key, 1) }
 
-// recordHeat counts the picks of one routed layer call into the heat counters. Padding ids are
-// skipped by the counter itself.
 func (hs *v41HybridServeState) recordHeat(layer int, picks []routePick) {
 	if hs == nil || hs.heat == nil || len(picks) == 0 {
 		return
@@ -61,8 +37,6 @@ func (hs *v41HybridServeState) recordHeat(layer int, picks []routePick) {
 	hs.heat.Record(layer, ids)
 }
 
-// v41HybridServeState is the per-model hybrid state the loader installs. host is the set of
-// host-placed layers from the placement outcome; kernel evaluates their routed experts.
 type v41HybridServeState struct {
 	placement V41StaticPlacementOutcome
 	host      map[int]bool
@@ -85,8 +59,6 @@ type v41HybridServeState struct {
 	hotMu sync.Mutex
 }
 
-// newV41HybridServeState builds the decode state for a placement outcome. A nil kernel is
-// allowed: host layers then fall back to the existing route and count fallback_no_host_kernel.
 func newV41HybridServeState(placement V41StaticPlacementOutcome, kernel v41HostQ8ExpertKernel) *v41HybridServeState {
 	host := make(map[int]bool, len(placement.HostLayers))
 	for _, l := range placement.HostLayers {
@@ -95,9 +67,6 @@ func newV41HybridServeState(placement V41StaticPlacementOutcome, kernel v41HostQ
 	return &v41HybridServeState{placement: placement, host: host, kernel: kernel, heat: newV41ExpertHeat()}
 }
 
-// v41HybridLoadPlacement computes the static placement from measured layer bytes and the
-// free VRAM. It fails closed through PlanV41StaticPlacement and writes one summary line to
-// log (nil discards). It does not preload or pin any tensor.
 func v41HybridLoadPlacement(layers []V41StaticLayerBytes, nonRouted, freeVRAM, reserve int64, log io.Writer) (V41StaticPlacementOutcome, error) {
 	if log == nil {
 		log = io.Discard
@@ -116,14 +85,10 @@ func v41HybridLoadPlacement(layers []V41StaticLayerBytes, nonRouted, freeVRAM, r
 	return placement, nil
 }
 
-// v41HybridQ8Blocks reinterprets one v41Q8Row as hostiq Q8K blocks. The row already holds
-// the contract's per-block scale and int8 quants, so the blocks are copied, not requantized.
 func v41HybridQ8Blocks(x v41Q8Row) ([]hostiq.Q8KBlock, error) {
 	return v41HybridQ8BlocksInto(nil, x)
 }
 
-// v41HybridQ8BlocksInto is v41HybridQ8Blocks writing into dst's capacity, so the decode
-// path keeps one buffer per kernel and allocates nothing once warm.
 func v41HybridQ8BlocksInto(dst []hostiq.Q8KBlock, x v41Q8Row) ([]hostiq.Q8KBlock, error) {
 	nb := len(x.Scales)
 	if nb == 0 || len(x.Quants) != nb*v41Q8BlockSize {
@@ -144,11 +109,6 @@ func v41HybridQ8BlocksInto(dst []hostiq.Q8KBlock, x v41Q8Row) ([]hostiq.Q8KBlock
 // v41HostExpertMatsFunc returns the hostiq matrices of one routed expert of one layer.
 type v41HostExpertMatsFunc func(layer, expert int) (gate, up, down hostiq.Matrix, err error)
 
-// hostiqExpertQ8Kernel is the hostiq implementation of v41HostQ8ExpertKernel. It keeps its
-// own f32 and q8 scratch, which is reused across calls. mu serializes ExpertForwardQ8 so the
-// one kernel installed per model can be reached from more than one decode session: without it
-// a concurrent call could overwrite k.m1[0] between the assignment and the MulMatIDQ8 read and
-// silently run the wrong expert matrix.
 type hostiqExpertQ8Kernel struct {
 	mats        v41HostExpertMatsFunc
 	swigluLimit float32
@@ -160,8 +120,6 @@ type hostiqExpertQ8Kernel struct {
 	ids    [1]int32
 }
 
-// ExpertForwardQ8 evaluates one routed expert on a q8 activation row and returns its
-// hidden-width output in the q8 contract's float order.
 func (k *hostiqExpertQ8Kernel) ExpertForwardQ8(layer, expert int, x v41Q8Row) ([]float32, error) {
 	if k == nil || k.mats == nil {
 		return nil, fmt.Errorf("%w: no host expert matrices", ErrV41HybridRouting)
@@ -215,9 +173,6 @@ func (k *hostiqExpertQ8Kernel) ExpertForwardQ8(layer, expert int, x v41Q8Row) ([
 	return y, nil
 }
 
-// v41HybridHostRouted answers the routed sum of one host-placed decode layer through the
-// hybrid q8 host path. handled=false means the caller keeps the existing route. The error
-// is returned, not swallowed, when the host path runs and fails.
 func (m *Model) v41HybridHostRouted(layer int, ffnX []float32, picks []routePick) ([]float32, bool, error) {
 	if !MoEStaticPlacementEnabled() {
 		return nil, false, nil

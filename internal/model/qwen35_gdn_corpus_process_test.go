@@ -13,9 +13,6 @@ import (
 	"testing"
 )
 
-// TestQwen35GDNCorpusProcess is the external CPU entry point. Run it once with
-// FAK_QWEN35_GDN_CORPUS_MODE=produce and again, as a separate process, with
-// FAK_QWEN35_GDN_CORPUS_MODE=verify. The verifier never invokes the producer.
 func TestQwen35GDNCorpusProcess(t *testing.T) {
 	mode := os.Getenv(qwen35GDNCorpusModeEnv)
 	if mode == "" {

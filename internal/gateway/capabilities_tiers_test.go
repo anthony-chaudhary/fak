@@ -18,7 +18,6 @@ func init() {
 func TestTierCapabilitiesEndpointAndHeaders(t *testing.T) {
 	srv := &Server{}
 
-	// 1. Unconfigured tier pool returns {"enabled": false} with 200 OK.
 	reqDisabled := httptest.NewRequest(http.MethodGet, "/v1/fak/capacity/tiers", nil)
 	recDisabled := httptest.NewRecorder()
 	srv.handleFakCapacityTiers(recDisabled, reqDisabled)
@@ -35,7 +34,6 @@ func TestTierCapabilitiesEndpointAndHeaders(t *testing.T) {
 		t.Fatalf("disabledBody.Enabled = true, want false")
 	}
 
-	// 2. Attach 384k tier pool and acquire 1 master slot.
 	plan, err := kvbudget.AutotuneTiersFromTokenBudget(384*1024, kvbudget.ProfileUltracode)
 	if err != nil {
 		t.Fatalf("AutotuneTiersFromTokenBudget: %v", err)
@@ -71,7 +69,6 @@ func TestTierCapabilitiesEndpointAndHeaders(t *testing.T) {
 		t.Fatalf("len(snap.Tiers) = %d, want 3", len(snap.Tiers))
 	}
 
-	// 3. Verify WriteTierHeaders and FormatAvailableTiersHeader (includes elastic borrow headroom).
 	recHdr := httptest.NewRecorder()
 	WriteTierHeaders(recHdr, snap, kvbudget.TierWorker, 32768)
 	if got := recHdr.Header().Get(HeaderContextTier); got != kvbudget.TierWorker {
@@ -85,8 +82,6 @@ func TestTierCapabilitiesEndpointAndHeaders(t *testing.T) {
 		t.Fatalf("%s = %q, want %q", HeaderAvailTiers, got, wantElasticAvail)
 	}
 
-	// 4. Occupy 3 worker + 10 micro slots so 120k tokens remain (< 128k master cap),
-	// then verify WriteTierShedResponse (429 + X-Fak-Available-Tiers + advice JSON).
 	for i := 0; i < 3; i++ {
 		wl, wv := pool.Acquire(kvbudget.TierWorker, 32768)
 		if !wv.Admitted {

@@ -8,8 +8,6 @@ import (
 
 const hostPositionBytes = 8
 
-// ResidentBytes reports the deterministic payload owned by this complete prefix
-// snapshot. It reads tensor metadata only; it never copies device data to the host.
 func (p *PrefixSnapshot) ResidentBytes() int64 {
 	if p == nil || p.Cache == nil {
 		return 0
@@ -29,18 +27,10 @@ func (p *PrefixSnapshot) ResidentBytes() int64 {
 	return v41SatAdd(math.MaxInt64, bytes, p.v41ResidentBytes())
 }
 
-// v41ResidentBytes reports the deterministic payload held by this snapshot's
-// V4.1 continuation state: the committed token history plus every temporal
-// attention state's window ring, incomplete compressor group, shared
-// publications, and selections. It is a pure byte count over owned slices; a
-// snapshot with no V4.1 state reports 0, so it never inflates the ledger for a
-// non-V4.1 prefix (fak#13342).
 func (p *PrefixSnapshot) v41ResidentBytes() int64 {
 	if p == nil || p.v41 == nil {
 		return 0
 	}
-	// Keep an unrepresentable continuation charge conservative through every
-	// aggregate, including the final complete-snapshot receipt.
 	bytes := v41SatMul(math.MaxInt64, int64(len(p.v41.history)), hostPositionBytes)
 	bytes = v41SatAdd(math.MaxInt64, bytes, p.v41.attn.residentBytes())
 	for _, layer := range p.v41.layers {
@@ -122,8 +112,6 @@ func (c *KVCache) residentBytes() int64 {
 	return f32*int64(compute.F32.Bytes()) + f64*8 + int64(len(c.pos))*hostPositionBytes + c.lineage.metadataBytes()
 }
 
-// TokenLineageMetadataBytes reports the exact compact lineage payload included
-// in this prefix snapshot's resident-byte receipt.
 func (p *PrefixSnapshot) TokenLineageMetadataBytes() int64 {
 	if p == nil || p.Cache == nil {
 		return 0
@@ -131,8 +119,6 @@ func (p *PrefixSnapshot) TokenLineageMetadataBytes() int64 {
 	return p.Cache.lineage.metadataBytes() + p.halLineage.metadataBytes()
 }
 
-// NewHostPrefixSnapshotForTest constructs an independently owned host snapshot for
-// cross-package cache-budget tests without exposing snapshot internals in production.
 func NewHostPrefixSnapshotForTest(cache *KVCache) *PrefixSnapshot {
 	if cache == nil {
 		return nil

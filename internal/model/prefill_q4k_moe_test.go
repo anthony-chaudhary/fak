@@ -2,10 +2,6 @@ package model
 
 import "testing"
 
-// q4kMoETestModel is a Qwen3-MoE-shaped synthetic model with every reduction dim a
-// multiple of Q4_K's 256 super-block. Attention and expert gate/up projections are
-// resident Q4_K; router and expert down_proj stay off q4kw, so sessionQ4KKernel serves
-// them through its Q8 minority fallback, as on a q4_k_m GGUF.
 func q4kMoETestModel(t *testing.T, mutate func(*Config)) *Model {
 	t.Helper()
 	cfg := Config{
@@ -46,15 +42,6 @@ func q4kMoEPrompt(n, vocab int) []int {
 	return p
 }
 
-// TestPrefillBatchedQ4KMoEMatchesTokenLoop pins the resident-Q4_K lane
-// (prefillBatchedQ4K) for the admitted MoE subset to its per-token loop (tokenHiddenQ,
-// whose blockStep runs on sessionQ4KKernel) across two appended prefills. Each row's
-// routed FFN runs through prefillRowFFN on that same kernel, so the FFN arithmetic is the
-// token loop's own. The batched attention projections are q4kGemm/qGemm8 panels and the
-// scores use the panel reduction, which differ from the per-token GEMVs by reduction order
-// only, so this holds the tolerance TestPrefillBatchedQ4KMatchesSerial holds for the dense
-// lane (hidden cosine >= 0.999, K/Kraw/V max-abs/RMS <= 2e-3), tightened to cosine >= 0.9999.
-// [SW-VERIFIED]
 // fak-test:runtime fast est=300ms lane=default
 func TestPrefillBatchedQ4KMoEMatchesTokenLoop(t *testing.T) {
 	setQ4KSDOTForTest(false)
@@ -100,9 +87,6 @@ func TestPrefillBatchedQ4KMoEMatchesTokenLoop(t *testing.T) {
 	}
 }
 
-// TestPrefillQ4KRoutesAdmittedMoEToBatchedLane proves resident-Q4_K Prefill and
-// PrefillNoLogits take prefillBatchedQ4K for the admitted subset (no per-token blockStep
-// attention), and that an excluded MoE axis keeps the token loop. [SW-VERIFIED]
 // fak-test:runtime fast est=300ms lane=default
 func TestPrefillQ4KRoutesAdmittedMoEToBatchedLane(t *testing.T) {
 	m := q4kMoETestModel(t, nil)

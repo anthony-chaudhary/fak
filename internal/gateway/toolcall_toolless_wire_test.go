@@ -11,9 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// TestToollessBufferedReplyWire exercises the real HTTP planner between two
-// loopback servers. Provider text must not become an adjudicated call merely
-// because a tool-less answer contains a name-bearing JSON object.
 // fak-test:runtime fast est=1s lane=default
 func TestToollessBufferedReplyWire(t *testing.T) {
 	const content = " \n{\"name\":\"Alice\",\"age\":30}\n "

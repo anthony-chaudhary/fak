@@ -15,8 +15,6 @@ type v41InverseRowsCall struct {
 	rows, headDim, rotaryDim int
 }
 
-// This recorder rotates through the independent scalar oracle over cpu-ref
-// storage. Its DeviceMemory promise tests routing only, never silicon.
 type v41InverseRowsTestBackend struct {
 	*v41DenseTestBackend
 	calls    []v41InverseRowsCall
@@ -75,9 +73,6 @@ func v41InverseOutputOnly(s *Session) {
 	st.ffnNorm, st.sharedActivation = nil, nil
 }
 
-// Refs #13668. The inverse output rotation leaves the host: the selected seam
-// sends the conjugate of the exact query table, matches the host inverse bit for
-// bit in both geometries, and fails closed without a host retry.
 // fak-test:runtime medium est=5s lane=default
 func TestV41InverseOutputDeviceDispatch(t *testing.T) {
 	if ref := compute.Default(); ref == nil || ref.Name() != "cpu-ref" || ref.Caps().DeviceMemory {

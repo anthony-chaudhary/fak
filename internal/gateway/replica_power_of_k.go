@@ -1,6 +1,3 @@
-// Adapted from vllm-project/vllm vllm/v1/engine/core_client.py:1811-1872
-// Reimplemented cleanly in Go against ReplicaDispatch's PickPolicy seam.
-
 package gateway
 
 import (
@@ -11,29 +8,19 @@ import (
 )
 
 const (
-	// DefaultPowerOfKK is the default number of HRW-ordered candidates sampled
-	// per routing decision (power-of-two choices).
 	DefaultPowerOfKK = 2
 
-	// DefaultPowerOfKNumGateways is the default gateway multiplier for the
-	// local in-flight floor max(localInflight * numGateways, waiting + running).
 	DefaultPowerOfKNumGateways = 1
 
-	// DefaultPowerOfKStaleWindow is the default freshness cutoff after which
-	// engine-reported waiting+running counts expire and fall back to the local floor.
 	DefaultPowerOfKStaleWindow = 5 * time.Second
 )
 
-// ReplicaLoadReport carries engine-reported waiting and running request counts
-// together with the timestamp when the observation was recorded.
 type ReplicaLoadReport struct {
 	Waiting    int
 	Running    int
 	ReportedAt time.Time
 }
 
-// PowerOfKConfig configures PowerOfKPolicy. Zero fields take safe defaults from
-// DefaultPowerOfKConfig; negative numeric fields are rejected by NewPowerOfKPolicy.
 type PowerOfKConfig struct {
 	K           int
 	NumGateways int
@@ -42,8 +29,6 @@ type PowerOfKConfig struct {
 	Now         func() time.Time
 }
 
-// DefaultPowerOfKConfig returns the standing defaults (K=2, NumGateways=1,
-// StaleWindow=5s).
 func DefaultPowerOfKConfig() PowerOfKConfig {
 	return PowerOfKConfig{
 		K:           DefaultPowerOfKK,
@@ -52,9 +37,6 @@ func DefaultPowerOfKConfig() PowerOfKConfig {
 	}
 }
 
-// PowerOfKDecision captures the primary least-loaded choice among the k sampled
-// candidates together with the runner-up failover candidate when >=2 candidates
-// were sampled.
 type PowerOfKDecision struct {
 	Primary      PlannerReplica
 	RunnerUp     PlannerReplica
@@ -63,10 +45,6 @@ type PowerOfKDecision struct {
 	RunnerUpLoad int
 }
 
-// PowerOfKPolicy samples up to k admissible candidates in deterministic HRW order,
-// scores each with max(localInflight*numGateways, reportedWaiting+reportedRunning)
-// (ignoring reported counts older than StaleWindow), picks the least-loaded
-// candidate, and retains the runner-up as the failover target.
 type PowerOfKPolicy struct {
 	k           int
 	numGateways int
@@ -109,9 +87,6 @@ func NewPowerOfKPolicy(cfg PowerOfKConfig) (*PowerOfKPolicy, error) {
 	}, nil
 }
 
-// PowerOfKLoadEstimate computes max(localInflight*numGateways, reportedWaiting+reportedRunning),
-// ignoring absent, invalid, or stale (> staleWindow) reports. usedReport indicates
-// whether a fresh report exceeded the local in-flight floor.
 func PowerOfKLoadEstimate(localInflight, numGateways int, report ReplicaLoadReport, hasReport bool, now time.Time, staleWindow time.Duration) (estimate int, usedReport bool) {
 	if localInflight < 0 {
 		localInflight = 0
@@ -168,9 +143,6 @@ func (p *PowerOfKPolicy) pickWithRunnerUp(candidates []PlannerReplica, prefix []
 	return d.Primary, d.RunnerUp, d.HasRunnerUp, true
 }
 
-// PickWithRunnerUp samples up to K candidates in deterministic HRW order, picks the
-// least loaded by PowerOfKLoadEstimate, and returns the second-best sampled candidate
-// as RunnerUp when at least two candidates are sampled.
 func (p *PowerOfKPolicy) PickWithRunnerUp(candidates []PlannerReplica, prefix []string, load func(name string) int) (PowerOfKDecision, bool) {
 	if p == nil || p.k <= 0 || p.numGateways <= 0 || len(candidates) == 0 {
 		return PowerOfKDecision{}, false
@@ -269,8 +241,6 @@ func (p *PowerOfKPolicy) PickWithRunnerUp(candidates []PlannerReplica, prefix []
 	return out, true
 }
 
-// WithPowerOfKPolicy attaches a PowerOfKPolicy to ReplicaDispatch, failing closed
-// on a nil dispatch or invalid configuration without altering existing policy state.
 func (r *ReplicaDispatch) WithPowerOfKPolicy(cfg PowerOfKConfig) (*ReplicaDispatch, error) {
 	if r == nil {
 		return nil, errors.New("gateway: cannot attach power-of-k policy to nil replica dispatch")

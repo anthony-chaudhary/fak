@@ -7,24 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/trajquery"
 )
 
-// mcp_trajquery.go exposes the trajquery scoped-view query surface over MCP (#3550).
-// Before this, trajquery was CLI-only (`fak trajquery run|validate`) and the gateway's
-// MCP server exposed only the kernel/index/feature tools — so an MCP client could not
-// query its own trajectory corpus through the SAME scope-enforcing rewrite the CLI uses.
-//
-// The tool routes the identical validate -> rewrite -> execute path as cmdTrajQueryRun:
-// a user SELECT is validated against an operator-published View (its Columns allowlist,
-// per-column Enums literal-sets, and non-removable Scope predicates), rewritten to inline
-// the scope against the base relation, and executed over the supplied corpus. A query that
-// would escape the scope (targeting the base, projecting a hidden column, or a WHERE value
-// outside an enum's literals) comes back as a first-class refusal — {valid:false,
-// violations:[...]} with NO rows — never as leaked data. The tool description and
-// inputSchema advertise the scoped View schema (columns + enum literals) so a client knows
-// exactly what it may project and filter, and the response echoes that schema back.
-
-// TrajQueryRequest is the fak_trajquery argument body: the operator-published scoped view,
-// the SELECT to run against it, the corpus to execute over, and an optional validate-only
-// switch that checks scope soundness without returning any rows.
 type TrajQueryRequest struct {
 	View         trajquery.View  `json:"view"`
 	SQL          string          `json:"sql"`
@@ -32,10 +14,6 @@ type TrajQueryRequest struct {
 	ValidateOnly bool            `json:"validate_only,omitempty"`
 }
 
-// TrajQueryResponse carries the view's advertised schema (so the caller always sees the
-// columns/enums/scope that bound the query), the scope verdict, the scope-enforced
-// rewritten query (for audit), and the projected rows. Rows is empty on a refusal or a
-// validate-only call.
 type TrajQueryResponse struct {
 	Schema     trajquery.ViewSchema `json:"schema"`
 	Valid      bool                 `json:"valid"`
@@ -44,10 +22,6 @@ type TrajQueryResponse struct {
 	Rows       []trajquery.Row      `json:"rows,omitempty"`
 }
 
-// trajQuery runs one scoped trajectory query. It mirrors cmdTrajQueryRun: parse, validate
-// (refuse-if-unsound), rewrite to enforce scope, then execute. A parse/rewrite/execute
-// fault is a tool error; a scope escape is NOT an error — it is returned as {valid:false,
-// violations} so the model sees exactly why it was refused, with no rows leaked.
 func (s *Server) trajQuery(req TrajQueryRequest) (TrajQueryResponse, error) {
 	q, err := trajquery.Parse(req.SQL)
 	if err != nil {
@@ -77,9 +51,6 @@ func (s *Server) trajQuery(req TrajQueryRequest) (TrajQueryResponse, error) {
 	return resp, nil
 }
 
-// trajqueryInputSchema advertises the scoped View schema — the column allowlist and the
-// per-column enum literals — inside the tool contract, so a client can construct a legal
-// query without probing. It is the MCP-visible statement of what trajquery confines.
 var trajqueryInputSchema = json.RawMessage(`{
   "type": "object",
   "properties": {
@@ -102,8 +73,6 @@ var trajqueryInputSchema = json.RawMessage(`{
   "required": ["view", "sql"]
 }`)
 
-// trajqueryToolDescriptor is the tools/list entry for fak_trajquery. Split out of
-// toolDescriptors (mcp.go) so the descriptor lives beside the handler it documents.
 func trajqueryToolDescriptor() map[string]any {
 	return map[string]any{
 		"name":        "fak_trajquery",

@@ -5,8 +5,6 @@ import (
 	"fmt"
 )
 
-// ErrDisallowedCallbackElision is emitted when a configuration attempts to elide nominal host
-// callbacks without an end-to-end OOM artifact proving safety.
 var ErrDisallowedCallbackElision = errors.New("gateway: nominal host callback elision refused without end-to-end OOM proof")
 
 // CallbackElisionAuditReceipt records peak and post-settlement memory verification across modes.
@@ -25,9 +23,6 @@ type ExecutionVariant struct {
 	SkipHostCallback    bool `json:"skip_host_callback"`
 }
 
-// VerifyNominalHostCallbackRetention runs an audit over the 4 execution variants
-// (structured on/off x speculative on/off), ensuring nominal host callbacks are preserved
-// and retained allocations return cleanly to baseline after turn settlement.
 func VerifyNominalHostCallbackRetention(
 	variants []ExecutionVariant,
 	hasOOMProof bool,

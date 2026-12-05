@@ -9,42 +9,15 @@ import (
 	"time"
 )
 
-// Issue #4745: a promotion-blocking real-weight long-context canary matrix for
-// recurrent/hybrid architectures (Qwen35/Qwen3.6). #4273 passed short-prompt
-// sanity checks while failing a real ~1.5k-token executive-report prompt: the
-// recurrent-state error accumulated over long prefill/decode, and generic output
-// could still look superficially grammatical. Synthetic self-consistency and
-// first-token parity were not sufficient. This leaf is the gate that refuses to
-// promote a recurrent/hybrid arch to a supported/default path unless EVERY
-// required prompt-length bucket has current, real-weight-plus-reference evidence
-// whose comparison metrics clear the floors — and it FAILS CLOSED: a missing arm,
-// a missing bucket, or stale evidence blocks promotion rather than skipping green.
-//
-// It is deliberately weight-free and stdlib-only so the gate logic, the metrics,
-// and the fail-closed semantics are all unit-checkable on a dev box with no GPU.
-// The real-weight arms are populated on the fleet (see the on-box GGUF witness
-// dispatched as a follow-up); their ABSENCE is exactly what this gate turns into a
-// promotion block. The forward-path sensitivity witness (an identity ssm_a loader
-// mutation rejected by the medium/long buckets while the corrected inverse passes)
-// lives beside this leaf in the ssm_a sensitivity test and drives the real forward.
-
 // BucketKind is the prompt-length class one canary bucket exercises.
 type BucketKind string
 
 const (
-	// BucketShort is the short sanity prompt — the class #4273 passed while the
-	// arch was still broken. Passing it alone is never sufficient for promotion.
-	BucketShort BucketKind = "short"
-	// BucketMedium sits near the architecture's first meaningful recurrent
-	// horizon, where accumulated recurrent-state error first becomes observable.
+	BucketShort  BucketKind = "short"
 	BucketMedium BucketKind = "medium"
-	// BucketLong is the long production-shaped prompt with a prefill-to-decode
-	// continuation long enough to expose state drift (the #4273 failure shape).
-	BucketLong BucketKind = "long"
+	BucketLong   BucketKind = "long"
 )
 
-// DecodeProfile is the decode regime a bucket runs under. Every prompt-length
-// class is required under both a greedy and a sampled profile.
 type DecodeProfile string
 
 const (
@@ -52,9 +25,6 @@ const (
 	DecodeSampled DecodeProfile = "sampled"
 )
 
-// CanaryBucket is one required (prompt-length, decode-profile) cell of the matrix.
-// MinPromptTokens is the horizon floor the bucket's prompt must reach; MinDecodeTokens
-// is the prefill-to-decode continuation length that exposes state drift.
 type CanaryBucket struct {
 	Kind            BucketKind
 	Profile         DecodeProfile
@@ -65,11 +35,6 @@ type CanaryBucket struct {
 // ID is the stable (kind, profile) identity used to match evidence to a bucket.
 func (b CanaryBucket) ID() string { return string(b.Kind) + "/" + string(b.Profile) }
 
-// RequiredBuckets returns the fixed promotion matrix for a recurrent/hybrid arch:
-// short/medium/long prompt classes crossed with greedy and sampled decode. The
-// medium and long classes carry a prefill-to-decode continuation long enough to
-// surface recurrent-state drift; the short class is the sanity floor #4273 shows
-// is not sufficient on its own.
 func RequiredBuckets() []CanaryBucket {
 	var out []CanaryBucket
 	classes := []struct {
@@ -88,8 +53,6 @@ func RequiredBuckets() []CanaryBucket {
 	return out
 }
 
-// SamplingParams records the decode configuration an arm ran under. It is part of
-// the recorded evidence so a bucket's result is reproducible from metadata alone.
 type SamplingParams struct {
 	Temperature float64
 	TopP        float64
@@ -98,10 +61,6 @@ type SamplingParams struct {
 	Profile     DecodeProfile
 }
 
-// ComparisonMetrics are the per-bucket signals compared between the fak arm and
-// the independently-authored reference arm. Grounding is checked independently of
-// repetition precisely because a generic-but-grammatical answer can pass repetition
-// while failing grounding — repetition passing alone is never sufficient.
 type ComparisonMetrics struct {
 	TopLogitOverlap       float64 // mean top-k token-id overlap at selected positions [0,1]
 	ArgmaxAgreement       float64 // fraction of selected positions whose argmax agrees [0,1]
@@ -113,10 +72,6 @@ type ComparisonMetrics struct {
 	GroundingScore        float64 // fraction of source entities grounded in the output [0,1]
 }
 
-// BucketEvidence is the recorded, digest-bound observation for one bucket. It
-// carries every acceptance-required metadata field plus the comparison metrics.
-// RealWeightArm and ReferenceArm are the fail-closed switches: both must be true
-// or the gate blocks (a missing arm never counts as a green skip).
 type BucketEvidence struct {
 	Bucket            CanaryBucket
 	PromptDigest      string
@@ -133,8 +88,6 @@ type BucketEvidence struct {
 	Metrics           ComparisonMetrics
 }
 
-// PromotionThresholds are the pass floors a bucket's metrics must clear, plus the
-// freshness window beyond which evidence is treated as stale (and thus blocking).
 type PromotionThresholds struct {
 	MinArgmaxAgreement float64
 	MinTopLogitOverlap float64
@@ -143,9 +96,6 @@ type PromotionThresholds struct {
 	FreshnessWindow    time.Duration
 }
 
-// DefaultPromotionThresholds returns the promotion floors. Grounding is set high
-// enough that a generic-but-grammatical answer (which grounds few source entities)
-// fails even when its repetition score is perfect.
 func DefaultPromotionThresholds() PromotionThresholds {
 	return PromotionThresholds{
 		MinArgmaxAgreement: 0.995,
@@ -156,20 +106,12 @@ func DefaultPromotionThresholds() PromotionThresholds {
 	}
 }
 
-// PromotionVerdict is the fail-closed decision. Blocked is true unless every
-// required bucket cleared every check; Reasons carries one structured line per
-// failing condition (empty only on a clean promote).
 type PromotionVerdict struct {
 	Arch    string
 	Blocked bool
 	Reasons []string
 }
 
-// EvaluatePromotion is the promotion-blocking gate for a recurrent/hybrid arch. It
-// FAILS CLOSED: any missing bucket, missing real-weight/reference arm, stale
-// observation, incomplete metadata, sub-horizon prompt, or sub-floor metric blocks
-// promotion. It never "skips green" for absent evidence. The retained #4273
-// regression canary must be present and digest-bound or promotion is blocked.
 func EvaluatePromotion(arch string, buckets []CanaryBucket, evidence []BucketEvidence, th PromotionThresholds, now time.Time) PromotionVerdict {
 	v := PromotionVerdict{Arch: arch, Blocked: false}
 	block := func(format string, a ...any) {
@@ -214,9 +156,6 @@ func EvaluatePromotion(arch string, buckets []CanaryBucket, evidence []BucketEvi
 		if e.TokenCount < b.MinPromptTokens {
 			block("bucket %s: prompt token count %d below horizon floor %d", b.ID(), e.TokenCount, b.MinPromptTokens)
 		}
-		// Metric floors (acceptance §2/§3). Grounding is checked independently of
-		// repetition: a generic-but-grammatical answer that passes repetition still
-		// blocks on grounding.
 		m := e.Metrics
 		if m.ArgmaxAgreement < th.MinArgmaxAgreement {
 			block("bucket %s: argmax parity %.4f below floor %.4f", b.ID(), m.ArgmaxAgreement, th.MinArgmaxAgreement)
@@ -235,8 +174,6 @@ func EvaluatePromotion(arch string, buckets []CanaryBucket, evidence []BucketEvi
 		}
 	}
 
-	// The original #4273 failure fixture (or a privacy-safe digest-bound equivalent)
-	// must be retained as a permanent regression canary among the observed buckets.
 	fx := Canary4273Fixture()
 	retained := false
 	for _, e := range evidence {
@@ -253,9 +190,6 @@ func EvaluatePromotion(arch string, buckets []CanaryBucket, evidence []BucketEvi
 	return v
 }
 
-// RegressionFixture is a permanent, digest-bound regression canary descriptor. The
-// prompt payload itself may be private; the digest and metadata are what is retained
-// and checked, so the canary survives without committing the raw prompt.
 type RegressionFixture struct {
 	Issue        string
 	PromptDigest string
@@ -263,11 +197,6 @@ type RegressionFixture struct {
 	Note         string
 }
 
-// canary4273PromptDigest is the retained digest of the #4273 executive-report prompt
-// class (a privacy-safe, digest-bound equivalent of the ~1.5k-token prompt that
-// passed short sanity while failing the real long-context run). It is a fixed
-// constant so any drift in the retained canary is a compile-visible, gate-visible
-// change rather than a silent loss of coverage.
 const canary4273PromptDigest = "sha256:4273" +
 	"c0ffee0000000000000000000000000000000000000000000000000000decode"
 
@@ -281,9 +210,6 @@ func Canary4273Fixture() RegressionFixture {
 	}
 }
 
-// DigestPrompt binds a token stream to a stable digest so a bucket's PromptDigest
-// is reproducible from the ids alone (a private prompt commits its digest, not its
-// text). The "sha256:" prefix matches the retained-fixture convention.
 func DigestPrompt(ids []int) string {
 	h := sha256.New()
 	var buf [4]byte
@@ -297,10 +223,6 @@ func DigestPrompt(ids []int) string {
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }
 
-// RepetitionScore is 1 minus the fraction of length-n windows occupied by the single
-// most common n-gram in ids. A clean stream (all n-grams distinct) scores near 1; a
-// degenerate repeat loop (the #4273 collapse shape, one n-gram cycling to the cap)
-// scores near 0. n<=0 is treated as 1 (bigrams by default via the caller).
 func RepetitionScore(ids []int, n int) float64 {
 	if n <= 0 || len(ids) < n {
 		return 1
@@ -323,10 +245,6 @@ func RepetitionScore(ids []int, n int) float64 {
 	return 1 - float64(max)/float64(total)
 }
 
-// GroundingScore is the fraction of source entities that appear (case-insensitive
-// token match) in the output. It is tied to source entities, so a generic-but-
-// grammatical answer that names none of them scores 0 regardless of fluency. It
-// fails closed: a non-empty entity set against empty output scores 0.
 func GroundingScore(output string, sourceEntities []string) float64 {
 	if len(sourceEntities) == 0 {
 		return 1
@@ -346,8 +264,6 @@ func GroundingScore(output string, sourceEntities []string) float64 {
 	return float64(grounded) / float64(len(sourceEntities))
 }
 
-// ArgmaxAgreement is the fraction of positions at which the fak and reference decoded
-// token ids agree. Length mismatch is a hard miss on the missing tail (fail-closed).
 func ArgmaxAgreement(fakIDs, refIDs []int) float64 {
 	n := len(fakIDs)
 	if len(refIDs) > n {
@@ -365,9 +281,6 @@ func ArgmaxAgreement(fakIDs, refIDs []int) float64 {
 	return float64(agree) / float64(n)
 }
 
-// TopLogitOverlap is the mean Jaccard overlap of the fak and reference top-k token-id
-// sets across the selected positions. Mismatched position counts are a fail-closed
-// miss on the unmatched positions.
 func TopLogitOverlap(fakTop, refTop [][]int) float64 {
 	n := len(fakTop)
 	if len(refTop) > n {

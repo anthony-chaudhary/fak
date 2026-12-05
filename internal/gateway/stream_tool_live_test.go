@@ -12,9 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/abi"
 )
 
-// sseUpstream builds an httptest server that answers /compat/chat/completions with the
-// given event-stream body, after asserting the gateway asked it to stream. It records
-// the hit count so a test can prove a single upstream generation.
 func sseUpstream(t *testing.T, hits *int, sse string) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -77,10 +74,6 @@ func postStreamTrace(t *testing.T, url, trace string, body map[string]any) (int,
 	return resp.StatusCode, out
 }
 
-// TestToolBearingStreamHoldsNativeCallsAndStreamsContentLive proves the rung: a
-// tool-bearing stream=true request now takes the LIVE path. Content streams as the
-// model emits it, the native delta.tool_calls are HELD and adjudicated (denied dropped,
-// allow kept), and only the survivor reaches a dedicated post-content tool-call delta.
 func TestToolBearingStreamHoldsNativeCallsAndStreamsContentLive(t *testing.T) {
 	sse := strings.Join([]string{
 		`data: {"model":"served-x","choices":[{"delta":{"role":"assistant"},"finish_reason":null}]}`,
@@ -136,9 +129,6 @@ func TestToolBearingStreamHoldsNativeCallsAndStreamsContentLive(t *testing.T) {
 	if finish != "tool_calls" {
 		t.Fatalf("finish = %q, want tool_calls", finish)
 	}
-	// The denied call's ARGUMENTS never reach the client (the `fak` audit record names
-	// the denied tool by design — that is the transparency contract, not a leak — but
-	// it never carries the arguments).
 	if strings.Contains(string(raw), `"k":"v"`) {
 		t.Fatalf("denied call arguments leaked into the stream: %s", raw)
 	}
@@ -196,13 +186,7 @@ func TestToolBearingStreamSurfacesAdmittedLivelockInBand(t *testing.T) {
 	}
 }
 
-// TestToolBearingStreamNeverLeaksTextFormCallBuriedInContent is the leak-prevention
-// proof at the HTTP layer: a model streams a DENIED tool call as CONTENT TEXT (the
-// Hermes dialect). The gateway must lift it, adjudicate it (denied), drop it, and —
-// crucially — never let the raw dialect or the denied call's arguments touch the wire,
-// exactly as the buffered path guarantees.
 func TestToolBearingStreamNeverLeaksTextFormCallBuriedInContent(t *testing.T) {
-	// The call is delivered as content fragments, split mid-dialect to stress the guard.
 	buried := `<tool_call>{"name":"deny_y","arguments":{"secret":"top-secret-xyz"}}</tool_call>`
 	frags := []string{`{"choices":[{"delta":{"content":"On it. "}}]}`}
 	for i := 0; i < len(buried); i += 5 {
@@ -237,9 +221,6 @@ func TestToolBearingStreamNeverLeaksTextFormCallBuriedInContent(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("status = %d: %s", code, raw)
 	}
-	// The raw dialect and the denied call's secret ARGUMENT must appear NOWHERE on the
-	// wire — not as content, not as a structured call. (The `fak` audit record names the
-	// denied tool by design; it never carries the arguments.)
 	for _, needle := range []string{"<tool_call>", "top-secret-xyz", `"secret"`} {
 		if strings.Contains(string(raw), needle) {
 			t.Fatalf("buried denied call leaked %q into the stream:\n%s", needle, raw)
@@ -260,8 +241,6 @@ func TestToolBearingStreamNeverLeaksTextFormCallBuriedInContent(t *testing.T) {
 			finish = *c.Choices[0].FinishReason
 		}
 	}
-	// The leading prose still streamed; the call text was stripped. The all-denied
-	// turn now appends structured, model-visible feedback after that prose so a
 	// fak-unaware client can continue with an allowed alternative.
 	got := content.String()
 	note := "[fak] Allowed next step for 1 refused tool call(s):"
@@ -273,10 +252,6 @@ func TestToolBearingStreamNeverLeaksTextFormCallBuriedInContent(t *testing.T) {
 	}
 }
 
-// TestToolBearingStreamLiftsAllowedTextFormCallWithoutLeakingRawText proves the
-// allow-side companion: a permitted text-form call is promoted to a STRUCTURED call
-// (the client gets the call it needs) while the raw dialect text still never streams as
-// content.
 func TestToolBearingStreamLiftsAllowedTextFormCallWithoutLeakingRawText(t *testing.T) {
 	buried := `<tool_call>{"name":"allow_x","arguments":{"a":1}}</tool_call>`
 	piece, _ := json.Marshal(buried)
@@ -320,9 +295,6 @@ func TestToolBearingStreamLiftsAllowedTextFormCallWithoutLeakingRawText(t *testi
 	}
 }
 
-// TestToolBearingStreamConformanceFailClosedNoContent proves the fail-closed floor: an
-// upstream that announces tool_calls but emits none parseable, with nothing streamed
-// yet, gets a clean 502 — never a benign empty stop that would skip adjudication.
 func TestToolBearingStreamConformanceFailClosedNoContent(t *testing.T) {
 	sse := strings.Join([]string{
 		`data: {"model":"served-x","choices":[{"delta":{"role":"assistant"},"finish_reason":null}]}`,
@@ -350,9 +322,6 @@ func TestToolBearingStreamConformanceFailClosedNoContent(t *testing.T) {
 	}
 }
 
-// TestToolBearingStreamConformanceFailClosedMidStream proves the mid-stream half: once
-// content is on the wire the status can't change, so the gateway emits a terminal error
-// frame rather than a benign finish that would mask a skipped call.
 func TestToolBearingStreamConformanceFailClosedMidStream(t *testing.T) {
 	sse := strings.Join([]string{
 		`data: {"model":"served-x","choices":[{"delta":{"role":"assistant"},"finish_reason":null}]}`,
@@ -379,7 +348,6 @@ func TestToolBearingStreamConformanceFailClosedMidStream(t *testing.T) {
 	if !strings.Contains(string(raw), "tool-call format not recognized") {
 		t.Fatalf("missing terminal error frame: %s", raw)
 	}
-	// It must NOT pretend the turn ended cleanly on a skipped call.
 	if strings.Contains(string(raw), `"finish_reason":"stop"`) || strings.Contains(string(raw), `"finish_reason":"tool_calls"`) {
 		t.Fatalf("conformance failure was masked as a normal finish: %s", raw)
 	}

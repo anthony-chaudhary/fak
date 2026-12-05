@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// TestQGemm8Tile4x2NEONMatchesCell pins the authored 4×2 prefill tile micro-kernel
-// (qgemm8tile4x2NEON, quant_arm64.s) bit-for-bit to qgemm8cell(...,4) for every cell of an
-// isolated tile — the NR=2 twin of TestQGemm8TileNEONMatchesCell. The tile preserves the lane-4
-// deferred-reduction order, so the contract is exact-bits equality, not argmax/cosine.
 func TestQGemm8Tile4x2NEONMatchesCell(t *testing.T) {
 	if !detectDotProd() {
 		t.Skip("FEAT_DotProd (asimddp) not available — NEON kernel inactive")
@@ -42,10 +38,6 @@ func TestQGemm8Tile4x2NEONMatchesCell(t *testing.T) {
 	t.Logf("qgemm8tile4x2NEON bit-identical to qgemm8cell(...,4) across in=%v", dims)
 }
 
-// TestQGemm8Tile4x2IntoMatchesScalar exercises the full 4×2 dispatcher (qGemm8Tile4x2Into: tiles +
-// out%4 row and P%2 token remainders) against the portable lane-4 reference qGemm8scalar, so the
-// remainder handling and the tile geometry agree bit-for-bit at non-tile-aligned shapes too — the
-// NR=2 twin of TestQGemm8IntoMatchesScalarNEON's tile arm.
 func TestQGemm8Tile4x2IntoMatchesScalar(t *testing.T) {
 	if !detectDotProd() {
 		t.Skip("FEAT_DotProd (asimddp) not available — NEON kernel inactive")

@@ -12,8 +12,6 @@ type AsyncLogEntry struct {
 	Tokens int
 }
 
-// AsyncLogDispatcher buffers log entries off the request hot path and flushes
-// them in a background worker, draining deterministically on Close.
 type AsyncLogDispatcher struct {
 	ch      chan AsyncLogEntry
 	dropped atomic.Int64

@@ -6,10 +6,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/cachemeta"
 )
 
-// openAndSendReceipt opens one registered backend, moves the given source span
-// through it, and returns the receive-side receipt. It closes any transport-owned
-// resources before returning; the reconstructed span lives in its own destination
-// pool and stays valid.
 func openAndSendReceipt(t *testing.T, backend KVTransferBackend, cfg Config, src *PagedKV, transfer cachemeta.KVTransfer) PagedKVTransferReceipt {
 	t.Helper()
 	h, err := OpenKVTransferBackend(KVTransportOpenRequest{Backend: backend, Pool: NewPagedKVPoolWithRaw(cfg, 2)})
@@ -26,10 +22,6 @@ func openAndSendReceipt(t *testing.T, backend KVTransferBackend, cfg Config, src
 	return got
 }
 
-// TestReceiptsEquivalentAcrossBackends witnesses the loopback oracle: the shipped
-// shm (LocalKVTransport) and tcp (TCPKVTransport) backends move the SAME source
-// span to byte-identical receipts. This is the parity a build-tagged hardware
-// backend must reproduce; here it is proven on one box with no RDMA fabric.
 func TestReceiptsEquivalentAcrossBackends(t *testing.T) {
 	cfg := pagedEvictCfg()
 	m := NewSynthetic(cfg)
@@ -61,9 +53,6 @@ func TestReceiptsEquivalentAcrossBackends(t *testing.T) {
 	}
 }
 
-// TestReceiptsEquivalentRejectsMismatch pins the negative direction: any drift in
-// the byte contract (digest, moved bytes, serializer, positions) or an empty
-// digest is refused, so a wrong backend cannot pass the oracle silently.
 func TestReceiptsEquivalentRejectsMismatch(t *testing.T) {
 	base := PagedKVTransferReceipt{
 		Positions: []int{0, 1, 2},

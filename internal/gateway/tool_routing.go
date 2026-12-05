@@ -21,20 +21,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/vdso"
 )
 
-// plannerKind classifies the /v1/chat/completions backend for the /healthz
-// "planner" field, so an operator (or a liveness probe) can tell at a glance
-// whether a served chat is a real model or the deterministic offline mock:
-//
-//   - "mock"     the scripted offline fallback (no --base-url, no --gguf) — the
-//     same condition New warns about loudly at boot.
-//   - "proxy"    one live upstream provider (fak serve --base-url).
-//   - "replica"  a static round-robin live upstream fleet.
-//   - "inkernel" the model fused into the kernel (fak serve --gguf).
-//   - "dual"     the in-kernel model alongside a live upstream proxy
-//     (--gguf AND --base-url); the local model id routes in-kernel, the rest proxy.
-//
-// A nil or unrecognized planner reports "unknown" rather than masquerading as a
-// real backend.
 func plannerKind(p agent.Planner) string {
 	switch p.(type) {
 	case *agent.MockPlanner:
@@ -61,12 +47,6 @@ func engineRegistered(id string) bool {
 	return false
 }
 
-// adjudicate runs ONLY the adjudicator chain (k.Decide) over a (tool, rawArgs)
-// pair and returns the pre-execution verdict — no engine dispatch, no pending
-// submission state, nothing to leak. This is what a client-side executor asks for
-// before it runs a tool. On a TRANSFORM (grammar repair) it resolves the rewritten
-// args so the client can run the canonical form; that repaired-args string is the
-// second return.
 func (s *Server) adjudicate(ctx context.Context, tool, rawArgs string, readOnly bool, witness, traceID string) (wv WireVerdict, repaired string, err error) {
 	return s.adjudicateWithSeq(ctx, tool, rawArgs, readOnly, witness, traceID, 0)
 }
@@ -99,8 +79,6 @@ func adjudicateOutcome(wv WireVerdict, err error) string {
 	case "REQUIRE_WITNESS":
 		return "witness_required"
 	default:
-		// The folded kernel normally lowers restrictive unknown/defer verdicts to
-		// DENY. Fail closed if a future kind reaches this projection.
 		return "denied"
 	}
 }
@@ -117,11 +95,6 @@ func (s *Server) adjudicateWithSeq(ctx context.Context, tool, rawArgs string, re
 	return wv, repaired, err
 }
 
-// adjudicateWithSeqGen is adjudicateWithSeq that also reports the adjudication-generation
-// span this call occupied (#3947). from is the generation read on entry; gen is the
-// generation this adjudication produced when it completed. The completion increment and its
-// capture are one atomic op (noteAdjudicationDone), so gen is the value this call stamped
-// and cannot be advanced by a sibling between the verdict and a later read.
 func (s *Server) adjudicateWithSeqGen(ctx context.Context, tool, rawArgs string, readOnly bool, witness, traceID string, callSeq uint64) (wv WireVerdict, repaired string, from, gen uint64, err error) {
 	from = s.adjudicationCount()
 	// gen is written by this deferred completion after the return values are set.
@@ -199,10 +172,6 @@ func (s *Server) adjudicateWithSeqCore(ctx context.Context, tool, rawArgs string
 	return wv, repaired, nil
 }
 
-// workspaceAdmissionDowngrade reports whether the gateway's own lease-admission
-// refusal is downgraded to an admit-and-log Allow under the resolved admission
-// mode, and the By label the admitted verdict carries. "" (unresolved direct
-// construction) resolves to the open default.
 func (s *Server) workspaceAdmissionDowngrade(reason string) (bool, string) {
 	switch s.workspaceAdmissionMode {
 	case WorkspaceAdmissionPermissive:
@@ -217,8 +186,6 @@ func (s *Server) workspaceAdmissionDowngrade(reason string) (bool, string) {
 	}
 }
 
-// workspaceAdmissionDetailKind is the workspace_admission detail value the
-// admitted verdict carries under the resolved mode.
 func workspaceAdmissionDetailKind(mode WorkspaceAdmissionMode) string {
 	if mode == WorkspaceAdmissionPermissive {
 		return "permissive"
@@ -226,11 +193,6 @@ func workspaceAdmissionDetailKind(mode WorkspaceAdmissionMode) string {
 	return "open"
 }
 
-// (k.Syscall: adjudicate -> vDSO -> dispatch to the registered engine ->
-// context-MMU admit) and returns the rendered verdict plus the admitted result.
-// This is the self-contained path: fak's registered engine produces the result,
-// and a quarantined/poisoned result is already paged out before the gateway sees
-// it.
 func (s *Server) syscall(ctx context.Context, tool, rawArgs string, readOnly bool, witness, traceID string) (wv WireVerdict, env *ResultEnvelope, err error) {
 	start := time.Now()
 	opTrace, opTool := traceID, tool
@@ -250,9 +212,6 @@ func (s *Server) syscall(ctx context.Context, tool, rawArgs string, readOnly boo
 	}
 	opTrace, opTool = tc.TraceID, tc.Tool
 	if nativeToolName(tc.Tool) == remoteMaintenanceTool {
-		// Remote maintenance proves a Prepared, trusted remote scope inside its
-		// native handler before it omits the local-workspace footprint gate. No
-		// other native or external tool takes this route.
 		return s.syscallRemoteMaintenance(ctx, tc)
 	}
 	if refusal, refused := s.strictInitialWorkspaceExecution(ctx, tc, readOnly); refused {
@@ -263,24 +222,15 @@ func (s *Server) syscall(ctx context.Context, tool, rawArgs string, readOnly boo
 		return wv, env, err
 	}
 
-	// In-process read optimization (#11035): promote pure read-only shell commands (cat, head, tail)
-	// directly without spawning subprocess shells.
 	if promotedEnv, promotedWv, ok := s.PromoteShellReadToInProcess(ctx, tool, rawArgs, traceID); ok {
 		return promotedWv, promotedEnv, nil
 	}
 
-	// Ensemble fan-out (issue #597): a multi-member routing Plan runs each member as
-	// its OWN adjudicated kernel call and folds the outputs. buildCall left tc.Engine
-	// unset for an ensemble (routeEngine returns "" rather than collapse to one member);
-	// dispatchEnsemble re-reads the same routing decision and submits N independent
-	// calls. The single-model PICK below is byte-for-byte the pre-#597 path.
 	if plan, ok := s.ensemblePlan(tc.Tool, readOnly, tc.Meta); ok {
 		wv, env, err = s.dispatchEnsembleWithReadOnly(ctx, tc, plan, readOnly)
 		if err != nil {
 			return wv, env, err
 		}
-		// The scripted-fold witness rides the SAME execute floor as a single-model call
-		// (#2858): an ensemble is still a scripted RPC result folded into the parent.
 		wv = witnessScriptedFold(tc.Tool, env, wv)
 		return wv, env, nil
 	}
@@ -333,23 +283,12 @@ func (s *Server) syscall(ctx context.Context, tool, rawArgs string, readOnly boo
 			Content: string(resolveBytes(ctx, r.Payload)),
 			Meta:    r.Meta,
 		}
-		// Record the account binding this call resolved through (#2528): account id,
-		// provider kind, upstream model, the account-resolved engine route, and the
-		// credential env NAME — no secret values. No-op without a roster.
 		s.recordRouteAccount(env, tc.Tool, readOnly, tc.Meta)
 	}
-	// Witness the subagent fold on the scripted RPC execute path (#2858, epic #2834
-	// Track F): a "zero-context-cost" scripted call that spawns a subagent and folds its
-	// return still crosses the SAME fold-witness the model-facing admit path applies, so
-	// an unwitnessed done-claim is demoted RESIDUAL/LOOP_DONE_UNWITNESSED and the envelope
-	// carries the demotion breadcrumb the parent script checks before folding.
 	wv = witnessScriptedFold(tc.Tool, env, wv)
 	return wv, env, nil
 }
 
-// strictInitialWorkspaceExecution retains the pre-existing strict mutation fence.
-// The atomic-guard refusal is downgraded under open AND permissive (both admit
-// the mutating syscall when the atomic guard is unavailable); strict refuses it.
 func (s *Server) strictInitialWorkspaceExecution(ctx context.Context, call *abi.ToolCall, readOnly bool) (WireVerdict, bool) {
 	_, _, mutating, _ := adjudicateRawWriteTargets(call.Tool, string(resolveBytes(ctx, call.Args)), readOnly)
 	if mutating {
@@ -360,8 +299,6 @@ func (s *Server) strictInitialWorkspaceExecution(ctx context.Context, call *abi.
 	return WireVerdict{}, false
 }
 
-// prepareWorkspaceExecution inspects the final call already bound by Submit (or
-// a native Decide that refuses transforms), without performing another fold.
 func (s *Server) prepareWorkspaceExecution(ctx context.Context, call *abi.ToolCall, readOnly bool) (map[string]string, WireVerdict, bool) {
 	rawArgs := string(resolveBytes(ctx, call.Args))
 	_, _, mutating, _ := adjudicateRawWriteTargets(call.Tool, rawArgs, readOnly)
@@ -380,8 +317,6 @@ func (s *Server) prepareWorkspaceExecution(ctx context.Context, call *abi.ToolCa
 		"atomic_workspace_guard": "unavailable",
 	}
 	if snapshot, refused := s.adjudicateLeaseAdmission(ctx, call.Tool, rawArgs, readOnly); refused {
-		// Permissive keeps peer LEASE_HELD conflicts enforced; open downgrades
-		// them too, recording the snapshot refusal instead of refusing.
 		if snapshotAdmit, _ := s.workspaceAdmissionDowngrade(snapshot.Reason); !snapshotAdmit {
 			return nil, snapshot, true
 		}
@@ -582,9 +517,6 @@ func nativeToolName(tool string) string {
 	}
 }
 
-// syscallNative keeps gateway-owned tools on their native implementation even
-// when called through fak_syscall. The call and result cross the kernel floors,
-// but neither a model route nor a cached mock result can replace the operation.
 func (s *Server) syscallNative(ctx context.Context, tc *abi.ToolCall, readOnly bool) (wv WireVerdict, env *ResultEnvelope, handled bool, err error) {
 	tool := nativeToolName(tc.Tool)
 	if tool == "" {
@@ -599,8 +531,6 @@ func (s *Server) syscallNative(ctx context.Context, tc *abi.ToolCall, readOnly b
 	}
 	v := s.k.Decide(ctx, tc)
 	if v.Kind != abi.VerdictAllow {
-		// Transforms and witness requests remain a client-visible preview. Native
-		// execution requires a fresh affirmative admission of the actual arguments.
 		return renderVerdict(v, nil), nil, true, nil
 	}
 	admissionDetails, refusal, refused := s.prepareWorkspaceExecution(ctx, tc, readOnly)
@@ -648,31 +578,6 @@ func (s *Server) syscallNative(ctx context.Context, tc *abi.ToolCall, readOnly b
 	return renderVerdict(v, resultMeta(r)), env, true, nil
 }
 
-// dispatchEnsemble executes a multi-member routing Plan (issue #597): it runs each
-// member as its OWN independently-adjudicated kernel call — carrying THAT member's
-// model in abi.ToolCall.Engine (the same pre-submit residency contract a single-model
-// route obeys) — gathers the ALLOWED members' outputs in Plan.Members order, and folds
-// them with modelroute.Combine(plan.Reduce, votes). The contract this honors, point by
-// point (see the internal/modelroute package doc):
-//
-//   - N INDEPENDENTLY-ADJUDICATED CALLS, never one fan-out that bypasses the floor.
-//     Each member is a full k.Syscall, so a vote member bound for a REMOTE model still
-//     crosses the residency/policy floor and is DENIED for a tenant/sensitive payload.
-//   - MEMBER ORDER PRESERVED INTO THE FOLD. votes are appended in Plan.Members order,
-//     so ReduceConcat / ReduceVote tie-breaks stay deterministic. A member the kernel
-//     refused (or that errored at dispatch) contributes NO vote; the survivors keep
-//     their relative order.
-//   - FAIL CLOSED on a wipeout. If EVERY member was refused, there is no silent empty
-//     success — the last member's refusal verdict is surfaced (so a residency/policy
-//     reason reaches the wire) and the result Status is ERROR.
-//
-// vDSO interaction: a member contributes a vote iff its result Status is OK (a refused
-// member's Reap yields a Status=Error deny-as-value). For the canonical write-shaped
-// ensemble (a guard quorum over a destructive tool) the vDSO never dedups, so every
-// member's engine actually runs. A read-only idempotent ensemble may have later members
-// served from an earlier member's tier-2 fill — consistent with fak's engine-independence
-// model for idempotent reads (the same bytes regardless of which engine), where an
-// ensemble adds nothing anyway.
 func (s *Server) dispatchEnsemble(ctx context.Context, base *abi.ToolCall, plan modelroute.Plan) (WireVerdict, *ResultEnvelope, error) {
 	return s.dispatchEnsembleWithReadOnly(ctx, base, plan, false)
 }
@@ -683,16 +588,6 @@ func (s *Server) dispatchEnsembleWithReadOnly(ctx context.Context, base *abi.Too
 	refused := 0
 	var admissionDetails map[string]string
 	for _, mem := range plan.Members {
-		// Bind THIS member through the account roster before its own kernel call (#2528):
-		// each ensemble member resolves independently to its account-resolved EngineRoute,
-		// so a member bound for a remote account still crosses the residency floor for a
-		// sensitive payload, and the fold below stays in Plan.Members order. An unresolvable
-		// member fails LOUD for the whole ensemble — never a silently-dropped or
-		// default-routed vote. Without a roster the member model id is the route (pre-#2528).
-		// Each member is adjudicated for the SAME principal the parent call presented, so
-		// an ensemble can never reach an account the tenant is not provisioned for by
-		// spreading across members. A refused member fails the whole ensemble LOUD rather
-		// than silently dropping a vote — a residency denial is not a missing opinion.
 		route, rerr := s.resolveRoute(mem.Model, base.Meta[vdso.MetaPrincipal])
 		if rerr != nil {
 			return WireVerdict{}, nil, rerr
@@ -712,9 +607,6 @@ func (s *Server) dispatchEnsembleWithReadOnly(ctx context.Context, base *abi.Too
 		votes = append(votes, modelroute.Vote{Member: mem, Output: string(resolveBytes(ctx, r.Payload))})
 	}
 	if len(votes) == 0 {
-		// Every member was refused or errored at dispatch — fail closed (never a silent
-		// empty success). Surface the last refusal verdict so the residency/policy reason
-		// reaches the wire; default to a plain deny if the verdict was somehow non-refusing.
 		wv := renderVerdict(lastRefused, nil)
 		if wv.Kind == "ALLOW" {
 			wv = WireVerdict{Kind: "DENY", Reason: abi.ReasonName(abi.ReasonPolicyBlock), By: "modelroute-ensemble", Disposition: "TERMINAL"}
@@ -727,8 +619,6 @@ func (s *Server) dispatchEnsembleWithReadOnly(ctx context.Context, base *abi.Too
 	}
 	folded, ferr := modelroute.Combine(plan.Reduce, votes)
 	if ferr != nil {
-		// A misconfigured reduce over incompatible outputs (e.g. all_reduce over
-		// non-numeric tool results) is a fail-loud error, never a silent guess.
 		return WireVerdict{}, nil, fmt.Errorf("gateway: ensemble combine: %w", ferr)
 	}
 	meta := map[string]string{
@@ -748,12 +638,6 @@ func (s *Server) dispatchEnsembleWithReadOnly(ctx context.Context, base *abi.Too
 		&ResultEnvelope{Status: "OK", Content: folded.Output, Meta: meta}, nil
 }
 
-// memberCall clones a base ToolCall for one ensemble member, binding THAT member's
-// model to Engine before submission (the pre-submit residency contract) and giving the
-// call a fresh identity (SeqNo unset, an independent Meta copy) so the kernel
-// adjudicates and dispatches each member on its own. The content-addressed Args Ref is
-// shared — every member sees the same input — while the Meta map is copied so a
-// per-call kernel annotation can never leak across members.
 func memberCall(base *abi.ToolCall, model string) *abi.ToolCall {
 	meta := make(map[string]string, len(base.Meta))
 	for k, v := range base.Meta {
@@ -768,11 +652,6 @@ func memberCall(base *abi.ToolCall, model string) *abi.ToolCall {
 	}, fusedturn.ClassWeight)
 }
 
-// canonicalToolName normalizes incoming tool namespace wrappers across diverse
-// harness dialects (OpenAI/Codex "functions.<tool>", Claude Code "mcp__<server>__<tool>",
-// and OpenCode "<server>_<server>_<tool>" or "<server>_<tool>") to the canonical tool name.
-// When policy is non-nil, a prefix is stripped if the candidate exists in policy's allowed
-// tools, prefixes, or arg rules.
 func canonicalToolName(tool string, pol *policy.Runtime) string {
 	tool = strings.TrimSpace(tool)
 	if tool == "" {
@@ -803,8 +682,6 @@ func canonicalToolName(tool string, pol *policy.Runtime) string {
 		}
 	}
 
-	// 3. OpenCode double prefix: "<server>_<server>_<tool>"
-	// e.g. "fak_fak_read" -> "fak_read" (or "read")
 	if idx1 := strings.Index(tool, "_"); idx1 > 0 {
 		server := tool[:idx1]
 		rest := tool[idx1+1:]
@@ -855,10 +732,6 @@ func isToolRecognized(candidate string, pol *policy.Runtime) bool {
 	return false
 }
 
-// buildCall converts untrusted wire input into an abi.ToolCall. The raw argument
-// bytes are Put into a tainted, agent-scoped Ref (the fail-closed default the IFC
-// sink-gate relies on) — the wire NEVER carries a Ref. Empty args normalize to
-// "{}" so a zero Ref is never submitted.
 func (s *Server) buildCall(ctx context.Context, tool, rawArgs string, readOnly bool, witness, traceID string) (*abi.ToolCall, error) {
 	if strings.TrimSpace(tool) == "" {
 		return nil, errors.New("missing tool name")
@@ -875,9 +748,6 @@ func (s *Server) buildCall(ctx context.Context, tool, rawArgs string, readOnly b
 		return nil, fmt.Errorf("resolver: %w", err)
 	}
 	meta := metaFor(canonical, readOnly)
-	// Launch-time lane designation (Config.SessionLane): trusted host-side Meta,
-	// never wire input, so lane-aware floors resolve the acting lane the
-	// coordinator designated at spawn (#3707/#3708/#3709).
 	if s.sessionLane != "" {
 		meta["lane"] = s.sessionLane
 	}
@@ -892,49 +762,20 @@ func (s *Server) buildCall(ctx context.Context, tool, rawArgs string, readOnly b
 	if label := journal.ArgsLabelForBytes(args); label != "" {
 		meta[journal.MetaArgsLabel] = label
 	}
-	// The external world-state witness (a git commit / blob / lease epoch the caller is
-	// reading at) keys this read for cross-agent dedup AND for causal revocation: a later
-	// fak_revoke of this witness evicts every pooled entry admitted under it.
 	if witness != "" {
 		meta["witness"] = witness
 	}
-	// Lower the request's isolation principal (a tenant / user / auth subject, carried
-	// request-scoped on ctx from the X-Fak-Principal header or the request's principal
-	// field) onto the call so the vDSO scopes its tier-2 cache entry PER PRINCIPAL: a
-	// different principal can neither be served nor fill the same (tool,args) entry,
-	// closing the cross-tenant cache leak + the hit/miss timing oracle. Empty =>
-	// single-tenant (every caller shares, the v0.1 behavior).
 	if p := principalFromContext(ctx); p != "" {
 		meta[vdso.MetaPrincipal] = p
 	}
-	// Thread a TraceID end-to-end: the IFC ledger + plan-CFI key their per-session
-	// state on it, so a served call MUST carry one. The wire supplies it for
-	// cross-call correlation; absent, we mint a fresh non-empty id rather than fall
-	// back to the empty shared-default trace (which would pool every served session
-	// onto one taint high-water mark).
 	tc := fusedturn.Tag(&abi.ToolCall{Tool: canonical, Args: ref, TraceID: s.traceFor(traceID), Meta: meta}, fusedturn.ClassClassical)
 	if execRequest {
-		// The external exec_command policy sees the original tool and arguments
-		// first. workspaceKernelSyscall discards that admitted submission without
-		// dispatch, then submits the adapted Bash call through the codetools rung.
 		return tc, nil
 	}
 	if nativeToolName(canonical) != "" {
-		// Local gateway operations retain the same policy/principal metadata but
-		// do not borrow a model account's route or remote residency constraints.
 		tc.Engine = "local:fak-mcp"
 		return tc, nil
 	}
-	// Per-call model routing (opt-in): classify this tool call into a routing Subject
-	// and, for a single-model PICK, bind the chosen model to Engine HERE — before the
-	// caller hands tc to k.Syscall. That is the load-bearing residency contract: the
-	// residency PDP reads c.Engine INSIDE the adjudication fold, so a route written
-	// any later (at Reap/dispatch) would adjudicate an empty Engine and fail open on a
-	// tenant payload bound for a remote model. nil manifest => Engine "" => kernel
-	// default (byte-for-byte the pre-routing path). With an account roster configured
-	// (#2528) the routed model id is BOUND through the roster to its account-resolved
-	// EngineRoute here, and an unresolvable id (unknown account, no binding + no default)
-	// fails LOUD — the call never dispatches on a silent default.
 	route, rerr := s.routeEngineWithContext(ctx, canonical, readOnly, meta)
 	if rerr != nil {
 		return nil, rerr
@@ -1034,12 +875,6 @@ func adaptExecCommandArgs(raw string) (string, error) {
 	return string(encoded), nil
 }
 
-// traceFor returns the caller's TraceID, or mints a fresh, replica-unique non-empty
-// one so the result-side IFC ledger + plan-CFI never collapse distinct served
-// sessions onto the empty-string default trace. Minted ids carry the replica's own
-// identity (gw-<identity>-N, #14445) so two live replicas behind one service never
-// mint the same id and a trace can be attributed to the pod that served it; a bare
-// zero-value Server that skipped New keeps the historical gw-N form.
 func (s *Server) traceFor(traceID string) string {
 	traceID = strings.TrimSpace(traceID)
 	if traceID != "" {
@@ -1058,9 +893,6 @@ func (s *Server) traceFor(traceID string) string {
 	return "gw-" + s.traceIdentity + "-" + seq
 }
 
-// TraceIdentity returns the per-replica identity embedded in gateway-minted gw-*
-// trace ids (#14445). It is fixed for the life of the process (set in New) and empty
-// only on a zero-value Server that skipped New.
 func (s *Server) TraceIdentity() string {
 	if s == nil {
 		return ""
@@ -1068,9 +900,6 @@ func (s *Server) TraceIdentity() string {
 	return s.traceIdentity
 }
 
-// SetDefaultTraceID changes the trace used for callers that omit X-Trace-Id /
-// trace_id. Guard's budget-restart supervisor uses this when it relaunches a child
-// under a continuation id; a blank value restores the historical minted gw-N default.
 func (s *Server) SetDefaultTraceID(traceID string) {
 	if s == nil {
 		return
@@ -1080,9 +909,6 @@ func (s *Server) SetDefaultTraceID(traceID string) {
 	s.defaultTraceMu.Unlock()
 }
 
-// DefaultTraceID returns the trace currently used for callers that omit an
-// explicit trace. Lifecycle adapters use the read before atomically replacing it
-// at an external provider session boundary.
 func (s *Server) DefaultTraceID() string {
 	if s == nil {
 		return ""
@@ -1095,13 +921,6 @@ func (s *Server) DefaultTraceID() string {
 // principalCtxKey is the context key carrying a request's isolation principal.
 type principalCtxKey struct{}
 
-// WithPrincipal returns a context carrying the caller's isolation principal (a tenant /
-// user / auth subject). buildCall lowers it onto ToolCall.Meta[vdso.MetaPrincipal] so
-// the vDSO scopes tier-2 cache entries per principal — a different principal can neither
-// read nor fill the same (tool,args) entry, closing the cross-tenant cache leak + the
-// hit/miss timing oracle. An empty principal returns ctx unchanged (single-tenant: every
-// caller shares, the v0.1 behavior). Exported so a host embedding the gateway can set the
-// principal from its own auth context before calling Syscall.
 func WithPrincipal(ctx context.Context, principal string) context.Context {
 	principal = strings.TrimSpace(principal)
 	if principal == "" {
@@ -1119,11 +938,6 @@ func principalFromContext(ctx context.Context) string {
 	return p
 }
 
-// contextChange applies a requester-initiated context-control mutation to a
-// persisted recall core image. This is intentionally narrower than general file
-// mutation: the only shipped operation is a tombstone, which makes a page absent
-// from future model-visible recall while leaving the original page row and CAS
-// bytes available for audit.
 func (s *Server) contextChange(ctx context.Context, req ContextChangeRequest) (ContextChangeResponse, error) {
 	select {
 	case <-ctx.Done():
@@ -1153,16 +967,6 @@ func (s *Server) contextChange(ctx context.Context, req ContextChangeRequest) (C
 		return ContextChangeResponse{}, fmt.Errorf("persist core image: %w", err)
 	}
 	s.logf("gateway: context change %s step=%d image=%s requested_by=%s", ch.Action, ch.Step, imageDir, ch.RequestedBy)
-	// Trust-propagate the operator tombstone onto the restore stash: a span the operator just
-	// suppressed in the persisted recall image must NOT stay resurrectable through its
-	// content-addressed restore handle, or fak_context_restore would defeat the very suppression this
-	// action recorded. This is the shipped SETTER the restore trust gate was waiting for (see
-	// ctxrestore_gate.go); restoreContext already refuses a set flag. We key on ch.Digest — the
-	// APPLIED change's resolved content-address (always populated on an applied tombstone, unlike the
-	// caller-supplied req.Digest which may be blank on a step-only request) — so a step-only tombstone
-	// still suppresses the matching handle. The digest is a content-address, so tombstoneRestore flips
-	// it across ALL traces that stashed it; 0 is a valid no-op (this digest was never a live restore
-	// handle). This does not change the response contract or error behavior.
 	if ch.Action == recall.ContextActionTombstone {
 		if suppressed := s.tombstoneRestore(ch.Digest); suppressed > 0 {
 			s.logf("gateway: context change tombstone digest=%s suppressed %d restore handle(s) on the wire", ch.Digest, suppressed)
@@ -1196,11 +1000,6 @@ func contextChangeResponse(imageDir string, ch recall.ContextChange, tombstoned 
 	}
 }
 
-// metaFor derives the kernel call hints. A caller may explicitly mark a call
-// read-only (enabling vDSO dedup of duplicate reads); otherwise the gateway uses
-// the read-only NAME prefix family (the same convention as DefaultPolicy's
-// AllowPrefix and agent.metaFor) and FAILS CLOSED to destructive for anything
-// else, so the vDSO never serves a stale write.
 func metaFor(tool string, readOnly bool) map[string]string {
 	if readOnly || readOnlyPrefix(tool) {
 		return map[string]string{"readOnlyHint": "true", "idempotentHint": "true"}
@@ -1217,9 +1016,6 @@ func readOnlyPrefix(tool string) bool {
 	return false
 }
 
-// resolveBytes materializes a Ref's bytes through the active resolver (mirrors
-// agent.refBytes). An inline Ref carries its own bytes; a blob/region Ref is
-// resolved on demand.
 func resolveBytes(ctx context.Context, r abi.Ref) []byte {
 	if r.Kind == abi.RefInline {
 		return r.Inline
@@ -1239,12 +1035,6 @@ func resultMeta(r *abi.Result) map[string]string {
 	return r.Meta
 }
 
-// loopbackOnly reports whether addr binds ONLY the loopback interface — used to
-// warn loudly when a no-auth gateway is exposed beyond localhost. It classifies by
-// IP VALUE (net.ParseIP + IsLoopback), not by string prefix: "127.0.0.1.evil.com"
-// is NOT loopback, and an empty host (the ":port" wildcard, which net.Listen binds
-// to ALL interfaces) is NOT loopback either. A non-IP host (a DNS name) cannot be
-// proven loopback at bind time, so it is treated as exposed.
 func LoopbackOnly(addr string) bool {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -1263,9 +1053,6 @@ func LoopbackOnly(addr string) bool {
 
 func loopbackOnly(addr string) bool { return LoopbackOnly(addr) }
 
-// RotationEvidenceSnapshot returns cumulative provider-side failures that are safe to
-// use as positive account-rotation evidence. Local child exit codes are intentionally
-// absent: only errors observed at the upstream boundary enter these counters.
 func (s *Server) RotationEvidenceSnapshot() map[string]uint64 {
 	out := map[string]uint64{}
 	if s == nil || s.metrics == nil {
@@ -1281,15 +1068,6 @@ func (s *Server) RotationEvidenceSnapshot() map[string]uint64 {
 	return out
 }
 
-// TransientWireErrorSnapshot returns the cumulative count of TRANSIENT upstream transport
-// failures observed this session (the "transport" upstream-error kind: a mid-flight
-// connection drop/reset, truncated read, or I/O timeout that exhausted the planner's
-// in-handler retry and surfaced to the wrapped agent). `fak guard`'s supervisor snapshots
-// this before a child starts and again after it exits: a positive delta is the evidence a
-// transient wire crash — not a systematic failure — drove a non-zero exit, so a single
-// bounded relaunch is warranted (#3514). Deterministic dial failures are intentionally
-// absent: those land in the "unreachable" kind and a relaunch would only re-trip them. A nil
-// server or metrics returns 0, so a caller may snapshot unconditionally.
 func (s *Server) TransientWireErrorSnapshot() uint64 {
 	if s == nil || s.metrics == nil {
 		return 0
@@ -1299,20 +1077,6 @@ func (s *Server) TransientWireErrorSnapshot() uint64 {
 	return s.metrics.upstreamErrors["transport"]
 }
 
-// UpstreamErrorKindsSnapshot returns a copy of the FULL cumulative upstream-error tally by
-// kind — every label upstreamErrorKind mints ("stalled", "oom", "unreachable", "idle_reset",
-// "rate_limited", "auth", "forbidden", "overloaded", "status_4xx", "status_5xx",
-// "transport", "other"), not the two-kind rotation subset (RotationEvidenceSnapshot) or the
-// single transport scalar (TransientWireErrorSnapshot). It is the accessor the durable
-// gateway-usage ledger reads at session teardown (#5487): the kind the classifier already
-// computes was process-local — an in-memory /metrics counter plus a stderr FAILED line —
-// so under `fak guard`, where the gateway is a per-invocation process, a stall left no
-// trace once the wrapped command exited.
-//
-// Returns nil (not an empty map) when nothing failed, so the caller's omitempty ledger
-// field stays ABSENT rather than writing an empty object: absent reads NOT INSTRUMENTED,
-// and a pre-field row must stay byte-identical. A nil server or metrics likewise returns
-// nil, so a caller may snapshot unconditionally.
 func (s *Server) UpstreamErrorKindsSnapshot() map[string]uint64 {
 	if s == nil || s.metrics == nil {
 		return nil

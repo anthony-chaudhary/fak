@@ -10,10 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/guardvars"
 )
 
-// The #5493 property, stated once: on a wire that cannot run them, prompt-shrink levers that
-// are configured ON must be NAMED on a live surface. The failure this guards against is not a
-// wrong number, it is the absence of any number at all — an operator whose self-hosted model
-// gets an unshrunk prompt seeing a surface identical to one where the levers were never on.
 func TestShrinkLeverVarsNamesInertLeversOnAForeignWire(t *testing.T) {
 	got := shrinkLeverVars(false /*passthrough*/, false /*dualLocal*/, "openai",
 		48000 /*compact*/, true /*elideStale*/, true /*deferCold*/)
@@ -42,9 +38,6 @@ func TestShrinkLeverVarsNamesInertLeversOnAForeignWire(t *testing.T) {
 	}
 }
 
-// The token is a contract with two readers that never meet: the `fak serve` / `fak guard`
-// startup admission writes it to stderr and this block raises it on /debug/vars. A scraper
-// matches one string. Pin the literal so a rename has to be a deliberate, visible act.
 func TestShrinkLeverTokensAreTheScrapeableContract(t *testing.T) {
 	for _, tc := range []struct{ got, want string }{
 		{guardvars.FindingShrinkLeverInertOnWire, "SHRINK_LEVER_INERT_ON_WIRE"},
@@ -58,9 +51,6 @@ func TestShrinkLeverTokensAreTheScrapeableContract(t *testing.T) {
 	}
 }
 
-// A healthy passthrough must render too. If the block appeared only when something was wrong,
-// its mere presence would become the finding and an operator would learn to skim past it; the
-// question "which levers are live" is only answerable if the surface answers it both ways.
 func TestShrinkLeverVarsReportsLiveLeversOnThePassthrough(t *testing.T) {
 	got := shrinkLeverVars(true, false, "anthropic", 48000, true, true)
 	if got == nil {
@@ -77,8 +67,6 @@ func TestShrinkLeverVarsReportsLiveLeversOnThePassthrough(t *testing.T) {
 	}
 }
 
-// A lever that is OFF is not inert — it is off. Booking it as inert would manufacture a
-// finding out of an operator honoring the refusal the startup admission asked for.
 func TestShrinkLeverVarsSplitsPartialConfiguration(t *testing.T) {
 	got := shrinkLeverVars(false, false, "openai", 0 /*compaction OFF*/, false /*stale OFF*/, true)
 	if got == nil {
@@ -92,8 +80,6 @@ func TestShrinkLeverVarsSplitsPartialConfiguration(t *testing.T) {
 	}
 }
 
-// All three off: nothing configured, nothing to say. A session that opted out of every lever
-// stays quiet rather than emitting an all-empty object on every poll.
 func TestShrinkLeverVarsQuietWhenNothingConfigured(t *testing.T) {
 	if got := shrinkLeverVars(false, false, "openai", 0, false, false); got != nil {
 		t.Fatalf("no lever configured must emit no block, got %+v", got)
@@ -103,10 +89,6 @@ func TestShrinkLeverVarsQuietWhenNothingConfigured(t *testing.T) {
 	}
 }
 
-// Dual mode is the one shape where the process-wide answer is not the per-turn answer: the
-// Anthropic proxy side IS a passthrough, but a request naming the local model is not, so those
-// turns get none of the three. Report that the ambiguity exists rather than claiming a single
-// answer — this is also the deployment most likely to be A/B'd local-vs-remote.
 func TestShrinkLeverVarsFlagsDualLocalRouting(t *testing.T) {
 	proxy := &agent.HTTPPlanner{Provider: agent.ProviderAnthropic}
 	d, err := NewDualPlanner(proxy, &dualSide{id: "tiny-local"}, "tiny-local")
@@ -117,8 +99,6 @@ func TestShrinkLeverVarsFlagsDualLocalRouting(t *testing.T) {
 	if !s.dualRoutesLocalModels() {
 		t.Fatal("a DualPlanner must report per-turn local routing")
 	}
-	// Sanity-bind the caveat to the real predicate: the process reads as a passthrough while
-	// the local-model request does not.
 	if !s.anthropicPassthrough() || s.anthropicPassthroughFor("tiny-local") {
 		t.Fatal("fixture no longer reproduces the dual split the caveat exists for")
 	}
@@ -133,9 +113,6 @@ func TestShrinkLeverVarsFlagsDualLocalRouting(t *testing.T) {
 	}
 }
 
-// End-to-end on the real surface: a server whose upstream is a self-hosted OpenAI-wire model,
-// with all three levers on, must carry the finding on /debug/vars. This is the assertion that
-// the pure builder is actually WIRED — a builder nobody calls closes no silence.
 func TestDebugVarsCarriesShrinkLeverFindingOnSelfHostedWire(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = agent.NewHTTPPlanner("http://127.0.0.1:8000/v1", "qwen3-coder-30b", "")
@@ -170,9 +147,6 @@ func TestDebugVarsCarriesShrinkLeverFindingOnSelfHostedWire(t *testing.T) {
 			t.Errorf("/debug/vars JSON is missing %q", want)
 		}
 	}
-	// PRIVACY FENCE, same as the startup admission: name the provider, never the upstream
-	// URL — an operator-supplied base URL can carry an embedded credential and a host that
-	// has no business on a debug surface.
 	if b, err := json.Marshal(vars.ShrinkLevers); err != nil {
 		t.Fatalf("marshal shrink levers: %v", err)
 	} else if strings.Contains(string(b), "127.0.0.1") {
@@ -180,8 +154,6 @@ func TestDebugVarsCarriesShrinkLeverFindingOnSelfHostedWire(t *testing.T) {
 	}
 }
 
-// In-kernel serving wire supports typed prompt-shrink levers; /debug/vars must report
-// WireRunsLevers = true, LiveOnWire populated, and Finding empty.
 func TestDebugVarsReportsLiveLeversOnInKernelWire(t *testing.T) {
 	srv := newTestServer(t)
 	srv.planner = agent.NewInKernelPlanner(nil, nil, "synthetic-local", false, nil, false)

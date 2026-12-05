@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// distTPCollective is a test-only Collective adapter that routes each ForwardTP
-// collective through DistComm. ForwardTP still presents all rank parts at the
-// model seam, but each DistComm rank receives only parts[rank] over the loopback
-// process-group wire before the adapter returns rank 0's consensus result.
 type distTPCollective struct {
 	t *testing.T
 }
@@ -57,10 +53,6 @@ func distTPConsensus(op string, results [][]float32, errs []error) ([]float32, e
 	return out, nil
 }
 
-// TestForwardTPViaDistCommCollective is the host-landable #295 witness: a full
-// ForwardTP cacheless prefill runs its tensor-parallel row reductions over the
-// real DistComm loopback wire and reproduces LocalCollective bit-for-bit. This
-// is still host-float32 plumbing, not NCCL/RCCL or a multi-GPU claim.
 func TestForwardTPViaDistCommCollective(t *testing.T) {
 	m := NewSynthetic(tpFwdBaseCfg())
 	ids := []int{1, 2, 3, 4, 5, 6}
@@ -81,12 +73,6 @@ func TestForwardTPViaDistCommCollective(t *testing.T) {
 	}
 }
 
-// TestForwardTPDistCommRanksMatchLocalForwardTP is the stricter #295 host
-// witness: every DistComm rank owns an independent model instance, computes only
-// its rank's tensor-parallel attention/FFN shard, and receives full hidden rows
-// only through the rank-local DistComm AllReduceSum. The exact oracle is a
-// two-rank LocalCollective ForwardTP, not monolithic Forward, because TP row
-// reductions intentionally reassociate arithmetic.
 func TestForwardTPDistCommRanksMatchLocalForwardTP(t *testing.T) {
 	const size = 2
 	ids := []int{1, 2, 3, 4, 5, 6}

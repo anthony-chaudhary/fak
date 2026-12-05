@@ -2,26 +2,6 @@
 
 package model
 
-// metal_prefill_hybrid_test.go — the on-device correctness gate for the Metal hybrid
-// (Qwen3.6 Gated-DeltaNet) prefill twin prefillBatchedMetalQwen35Hybrid (#71). Built ONLY under
-// `-tags fakmetal`. The twin's entire CPU-side orchestration — both RMSNorms, the conv1d+SiLU
-// mixer, the q/k L2-norm, the per-head delta-rule recurrent scan, the gated RMSNorm readout, the
-// full-attention RoPE/GQA/output-gate, and every residual — is already proven host-independently
-// against the CPU template by TestQwen35HybridViaMMMatchesCPUTemplate (no Mac, no cgo). This file
-// adds the ONE residual that test cannot reach: the GPU f16 GEMM numerics the twin substitutes
-// for the projection/MLP matmuls. It is the Mac-gated witness named as the last open step in
-// experiments/qwen36/metal-hybrid-prefill-status-2026-06-28.md §3 (step 2).
-//
-// It holds the Metal hybrid prefill (s.Metal -> prefillBatchedMetalQwen35Hybrid) to the proven
-// CPU Q8 hybrid prefill (s.Quant -> prefillQwen35HybridQ) on the SAME quantized weights: both
-// read the identical Q8 store, so the only divergence is the projection backend — the CPU's
-// qgemm8 vs the GPU's dequant-Q8->f16 MatMul — and the two must agree up to GPU f16
-// float-accumulation order. That is the exact parity class TestMetalDecodeResidentMatchesCPU
-// establishes for the resident decode forward (#67): an f16-dequant GPU GEMM held to the CPU Q8
-// reference, logit cosine ~1.0 with the same argmax. A real wiring bug in the twin (wrong weight
-// name, wrong per-layer-kind upload set, wrong GEMM stride) diverges O(1) per layer and trips the
-// logit cosine / argmax — or the per-full-attention-layer KV cosine — below.
-
 import (
 	"math"
 	"slices"
@@ -30,10 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 )
 
-// TestPrefillQwen35HybridMetalMatchesCPU prefills the same 16-token prompt through the CPU Q8
-// hybrid path and the Metal hybrid twin from a fresh synthetic Qwen3.6-hybrid model, and asserts
-// the device prefill produces the same final-token distribution (logit cosine + argmax) and
-// advances the KV cache to the same per-layer state within the f16-GEMM drift band.
 func TestPrefillQwen35HybridMetalMatchesCPU(t *testing.T) {
 	if !metalgemm.MPSAvailable() {
 		t.Skip("MPS f16 projection capability unavailable")
@@ -41,10 +17,6 @@ func TestPrefillQwen35HybridMetalMatchesCPU(t *testing.T) {
 	assertPrefillQwen35HybridMetalMatchesCPU(t)
 }
 
-// TestPrefillQwen35HybridMetalDeclinesBeforeMutationWithoutMPS pins the #1112
-// capability decline independently of the host's MPS setting. A missing MPS
-// projection lane must use the existing fak-native Q8 hybrid path before GPU
-// weights or prompt state are touched; it never consumes an unwritten output.
 func TestPrefillQwen35HybridMetalDeclinesBeforeMutationWithoutMPS(t *testing.T) {
 	if !metalgemm.Available() {
 		t.Skip("no Metal device available")
@@ -68,24 +40,19 @@ func assertPrefillQwen35HybridMetalMatchesCPU(t *testing.T) *Model {
 	cfg := qwen35HybridTestCfg()
 	m := NewSynthetic(cfg)
 	m.Quantize() // build the Q8 store the twin uploads (dequantQ8 -> f16) and the CPU path dots
-	// 16 tokens: meets qwen35HybridQBatchMinPrompt so both Prefills take the batched hybrid route.
 	prompt := []int{3, 7, 11, 5, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61}
 	if !q8Qwen35HybridPrefillOK(cfg, len(prompt)) {
 		t.Fatal("q8Qwen35HybridPrefillOK declined the synthetic hybrid cfg — neither path would take the hybrid route")
 	}
 
-	// Reference: the proven CPU Q8 hybrid prefill (s.Quant -> prefillQwen35HybridQ).
 	ref := m.NewSession()
 	ref.Quant = true
 	want := ref.Prefill(prompt)
 
-	// Device: the Metal hybrid twin (s.Metal -> prefillBatchedMetalQwen35Hybrid).
 	got := m.NewSession()
 	got.Metal = true
 	gotLogits := got.Prefill(prompt)
 
-	// Load-bearing gate: the full-prefill logits — a function of every projection on every layer,
-	// the GDN recurrence, the full attention, and the head — match up to f16 accumulation order.
 	cos, maxRel := cosineAndMaxRel(want, gotLogits)
 	if argmaxF(want) != argmaxF(gotLogits) || cos < 0.999 {
 		t.Errorf("metal hybrid prefill logits: cpu argmax=%d gpu argmax=%d cos=%.6f maxRel=%.4g (want same argmax, cos>=0.999)\n  cpu[:6]=%v\n  gpu[:6]=%v",
@@ -94,14 +61,9 @@ func assertPrefillQwen35HybridMetalMatchesCPU(t *testing.T) *Model {
 		t.Logf("metal hybrid prefill logits: argmax=%d cos=%.6f maxRel=%.4g OK", argmaxF(gotLogits), cos, maxRel)
 	}
 
-	// The device prefill must advance the SAME cache shape decode/Evict/Clone consumes.
 	if ref.Cache.Len() != got.Cache.Len() {
 		t.Fatalf("metal hybrid prefill cache len = %d, want %d", got.Cache.Len(), ref.Cache.Len())
 	}
-	// Per-layer KV parity within the f16-GEMM band: the full-attention layers populate K/Kraw/V
-	// (the linear-attention layers carry the recurrent/conv state, already covered transitively by
-	// the logits above), so a self_attn projection-upload bug localizes here even when it partially
-	// cancels in the pooled logits.
 	for l := 0; l < cfg.NumLayers; l++ {
 		if len(ref.Cache.K[l]) == 0 {
 			continue // linear-attention layer: no K/Kraw/V store
@@ -119,15 +81,6 @@ func assertPrefillQwen35HybridMetalMatchesCPU(t *testing.T) *Model {
 	return m
 }
 
-// TestMetalQwen35P1PublishesTargetHidden is the on-device witness that the raw
-// pre-final-norm residual hidden by BOTH whole-sequence Metal graphs — the P32
-// Qwen35MetalForwardSequence prefill and the P1 Qwen35MetalDecodeToken decode —
-// is read back and published through Session.TargetHiddenAt. The raw residual x
-// is the LAST terminal graph result when capture is armed; the normalized hidden
-// (LastRMSNorm(x)) stays at outputs[0]. Capture must be observation-only: the
-// capture-on P32/P1 logits, encoder counts, and command-buffer shape must be
-// bit-identical to a control session, with the sole delta the extra raw-residual
-// readback bytes (P32: 32*H*4, P1: H*4). Proven by TestMetalQwen35P1PublishesTargetHidden.
 func TestMetalQwen35P1PublishesTargetHidden(t *testing.T) {
 	if !metalgemm.Available() || metalgemm.DeviceName() == "" {
 		t.Fatal("raw target-hidden publication requires a physical Metal device")
@@ -135,9 +88,6 @@ func TestMetalQwen35P1PublishesTargetHidden(t *testing.T) {
 	setQ4KSDOTForTest(false)
 	t.Cleanup(func() { setQ4KSDOTForTest(true) })
 	cfg := qwen35HybridQ4KTestCfg()
-	// QKNorm is the whole-token P1 decode admission precondition (the P1 graph
-	// carries per-head Q/K RMSNorm); without it Qwen35MetalDecodeToken declines
-	// fail-open and the P1 raw-hidden readback is never encoded.
 	cfg.QKNorm = true
 	m := NewSynthetic(cfg)
 	m.Quantize()
@@ -148,10 +98,6 @@ func TestMetalQwen35P1PublishesTargetHidden(t *testing.T) {
 		prompt[i] = (i*19 + 7) % cfg.VocabSize
 	}
 
-	// The first resident GDN preprojected decode in a process advances global
-	// Metal GDN state (the one-time state promotion); a primer session absorbs
-	// that transition so the two measured arms observe identical device state
-	// and their logits are comparable bit-for-bit.
 	primer := m.NewSession()
 	primer.Q4K, primer.MetalQ4K = true, true
 	if err := primer.EnableQwen35MetalGDNPreprojectedSequence(); err != nil {
@@ -171,8 +117,6 @@ func TestMetalQwen35P1PublishesTargetHidden(t *testing.T) {
 		control.Close()
 		t.Fatalf("control EnableQwen35MetalGDNPreprojectedSequence: %v", err)
 	}
-	// The forward logits slice is call-owned device memory reused by the next
-	// forward on the same session, so snapshot it before the session advances.
 	wantP32 := append([]float32(nil), control.Prefill(prompt)...)
 	wantP32Receipt := control.Qwen35MetalForwardSequenceReceipt()
 	if executed, err := control.FinalizeQwen35MetalGDNPreprojectedSequence(); err != nil || !executed {
@@ -264,9 +208,6 @@ func TestMetalQwen35P1PublishesTargetHidden(t *testing.T) {
 		captured.Close()
 		t.Fatalf("TargetHiddenAt(32) len=%d, want %d", len(raw), H)
 	}
-	// The published vector is the PRE-final-norm residual, not the normalized
-	// hidden the LM head consumed: running the resident head over it must not
-	// reproduce the P1 logits bit-for-bit (those came from headResident(norm)).
 	if assertFloat32BitsEqualOptional(wantP1, captured.headResident(raw)) {
 		captured.Close()
 		t.Fatal("TargetHiddenAt(32) reproduced the P1 logits through the head, so it is the normalized hidden, not the raw residual")
@@ -297,18 +238,12 @@ func TestMetalQwen35P1PublishesTargetHidden(t *testing.T) {
 	primer.Close()
 }
 
-// TestQwen35MetalP32TwoP1PersistentDeviceKV is the #13428 physical spine: the
-// production P32->P1 route retains one fixed-capacity device KV owner and each
-// decode token uses all full-attention device slices without uploading a prefix.
 func TestQwen35MetalP32TwoP1PersistentDeviceKV(t *testing.T) {
 	if !metalgemm.Available() || metalgemm.DeviceName() == "" {
 		t.Skip("persistent decode KV requires a physical Metal device")
 	}
 	setQ4KSDOTForTest(false)
 	t.Cleanup(func() { setQ4KSDOTForTest(true) })
-	// Provenance stamps (#13605 leaf A-cfg-int4): the retired FAK_SOURCE_REVISION /
-	// FAK_ARTIFACT_SHA256 ambient reads are replaced by these build-time stamp
-	// variables, and the prefill receipt must carry whatever they hold.
 	qwen35MetalReceiptSourceRevision = "witness-source-revision"
 	qwen35MetalReceiptArtifactSHA256 = "witness-artifact-sha256"
 	defer func() {
@@ -317,8 +252,6 @@ func TestQwen35MetalP32TwoP1PersistentDeviceKV(t *testing.T) {
 	}()
 	cfg := qwen35HybridQ4KTestCfg()
 	cfg.QKNorm = true
-	// Keep the real Qwen3.8 count of sixteen full-attention planes while retaining
-	// the synthetic 256-wide fixture's sub-64 MiB allocation envelope.
 	cfg.NumLayers = 17
 	cfg.LayerTypes = make([]string, cfg.NumLayers)
 	cfg.LayerTypes[0] = "linear_attention"
@@ -336,8 +269,6 @@ func TestQwen35MetalP32TwoP1PersistentDeviceKV(t *testing.T) {
 
 	run := func(persistent bool) (*Session, [][]float32, []Qwen35MetalForwardSequenceReceipt) {
 		t.Helper()
-		// The control is the historical host-prefix decode, so it also turns off the
-		// whole-token decode's own mirror; one command buffer keeps the receipt exact.
 		on := map[bool]string{false: "0", true: "1"}[persistent]
 		t.Setenv("FAK_QWEN35_WHOLE_TOKEN_FLUSH", "0")
 		t.Setenv("FAK_QWEN35_DECODE_DKV", on)
@@ -352,8 +283,6 @@ func TestQwen35MetalP32TwoP1PersistentDeviceKV(t *testing.T) {
 		if executed, err := s.FinalizeQwen35MetalGDNPreprojectedSequence(); err != nil || !executed {
 			t.Fatalf("finalize persistent=%v executed=%v err=%v", persistent, executed, err)
 		}
-		// The prefill walk's terminal receipt carries the build-provenance stamps
-		// verbatim; an unstamped build would leave both fields empty here.
 		prefill := s.Qwen35MetalForwardSequenceReceipt()
 		if !prefill.Available {
 			t.Fatalf("persistent=%v prefill produced no terminal Metal receipt", persistent)
@@ -430,8 +359,6 @@ func TestQwen35MetalP32TwoP1PersistentDeviceKV(t *testing.T) {
 	if live != nil {
 		t.Fatal("accepted graph error retained uncertain device KV")
 	}
-	// Reattach one physical owner to the still-live backend so Session.Close's
-	// final FreeQwen35GDNAuxState path, rather than error invalidation, owns it.
 	teardownKV := metalgemm.NewDeviceKV(16, 1, cfg.NumKVHeads*cfg.HeadDim)
 	if teardownKV == nil {
 		t.Fatal("teardown DeviceKV allocation declined")
@@ -450,9 +377,6 @@ func TestQwen35MetalP32TwoP1PersistentDeviceKV(t *testing.T) {
 	}
 }
 
-// assertFloat32BitsEqualOptional reports whether two float32 slices are
-// bit-identical WITHOUT failing the test; it is the inverse probe the
-// raw-hidden witness needs (identity must NOT hold).
 func assertFloat32BitsEqualOptional(want, got []float32) bool {
 	if len(want) != len(got) {
 		return false

@@ -7,11 +7,6 @@ import (
 	"strings"
 )
 
-// materializeTensorAliases applies explicit source-format aliases before any
-// fused-tensor split. Each entry maps canonical-name -> source-name and creates a
-// zero-copy canonical manifest row when the source exists. This lets a loader point
-// a canonical fused tensor at a source-format fused name; splitFusedProjections can
-// then carve the normal q/k/v component views without knowing the source name.
 func materializeTensorAliases(cfg Config, man map[string]tensorMeta) error {
 	if len(cfg.TensorAliases) == 0 {
 		return nil
@@ -155,12 +150,6 @@ func materializeGPTOSSTensors(cfg Config, man map[string]tensorMeta, raw *[]byte
 	return nil
 }
 
-// materializeFusedExpertTensor is the shared driver for splitting one fused
-// per-layer expert tensor into per-expert components: it resolves the first
-// present alias among names, validates the fused tensor against wantShape via
-// check (requireF32Shape for data-copy splits, requireMoESplitShape for
-// zero-copy manifest splits), invokes perExpert for each of the E experts, and
-// removes the fused source from the manifest. An absent source is a no-op.
 func materializeFusedExpertTensor(man map[string]tensorMeta, E int, wantShape []int, check func(string, tensorMeta, []int) error, perExpert func(name string, meta tensorMeta, e int) error, names ...string) error {
 	name, meta, ok := firstTensor(man, names...)
 	if !ok {
@@ -183,10 +172,6 @@ func metaF32Reader(raw *[]byte, meta tensorMeta) func(int) float32 {
 	return func(k int) float32 { return readF32At(*raw, meta, k) }
 }
 
-// gptossGateUpExpert de-interleaves expert e's gate and up projections (each
-// [I, H] row-major) out of a fused GPT-OSS gate_up tensor laid out [E, H, 2I]
-// with gate/up interleaved on the last axis. at reads flat element k of the
-// fused tensor.
 func gptossGateUpExpert(e, I, H int, at func(int) float32) (gate, up []float32) {
 	gate = make([]float32, I*H)
 	up = make([]float32, I*H)
@@ -200,8 +185,6 @@ func gptossGateUpExpert(e, I, H int, at func(int) float32) (gate, up []float32) 
 	return gate, up
 }
 
-// gptossGateUpBiasExpert de-interleaves expert e's gate and up bias vectors
-// (each [I]) out of a fused GPT-OSS gate_up bias tensor laid out [E, 2I].
 func gptossGateUpBiasExpert(e, I int, at func(int) float32) (gate, up []float32) {
 	gate = make([]float32, I)
 	up = make([]float32, I)
@@ -213,9 +196,6 @@ func gptossGateUpBiasExpert(e, I int, at func(int) float32) (gate, up []float32)
 	return gate, up
 }
 
-// gptossDownExpert transposes expert e's down projection ([H, I] row-major)
-// out of a fused GPT-OSS down tensor laid out [E, I, H]. at reads flat element
-// k of the fused tensor.
 func gptossDownExpert(e, I, H int, at func(int) float32) []float32 {
 	down := make([]float32, H*I)
 	for h := 0; h < H; h++ {
@@ -226,9 +206,6 @@ func gptossDownExpert(e, I, H int, at func(int) float32) []float32 {
 	return down
 }
 
-// gptossGateUpDest returns expert e's gate/up destination tensor names with
-// suffix kind ("weight" or "bias") and errors if either already exists in man;
-// what names the components in the conflict message.
 func gptossGateUpDest(man map[string]tensorMeta, name string, layer, e int, kind, what string) (gateName, upName string, err error) {
 	gateName = expertName(layer, e, "gate_proj."+kind)
 	upName = expertName(layer, e, "up_proj."+kind)
@@ -238,8 +215,6 @@ func gptossGateUpDest(man map[string]tensorMeta, name string, layer, e int, kind
 	return gateName, upName, nil
 }
 
-// gptossDownDest returns expert e's down destination tensor name with suffix
-// kind and errors if it already exists in man.
 func gptossDownDest(man map[string]tensorMeta, name string, layer, e int, kind, what string) (string, error) {
 	downName := expertName(layer, e, "down_proj."+kind)
 	if _, exists := man[downName]; exists {
@@ -248,8 +223,6 @@ func gptossDownDest(man map[string]tensorMeta, name string, layer, e int, kind, 
 	return downName, nil
 }
 
-// materializeGPTOSSGateUpPair splits one fused GPT-OSS gate/up tensor (weight
-// or bias flavor) into per-expert gate/up components appended to the manifest.
 func materializeGPTOSSGateUpPair(man map[string]tensorMeta, raw *[]byte, layer, E int, wantShape, partShape []int, kind, what string, extract func(meta tensorMeta, e int) (gate, up []float32), names ...string) error {
 	return materializeFusedExpertTensor(man, E, wantShape, requireF32Shape,
 		func(name string, meta tensorMeta, e int) error {
@@ -264,8 +237,6 @@ func materializeGPTOSSGateUpPair(man map[string]tensorMeta, raw *[]byte, layer, 
 		}, names...)
 }
 
-// materializeGPTOSSDownSingle splits one fused GPT-OSS down tensor (weight or
-// bias flavor) into per-expert down components appended to the manifest.
 func materializeGPTOSSDownSingle(man map[string]tensorMeta, raw *[]byte, layer, E int, wantShape, partShape []int, kind, what string, extract func(meta tensorMeta, e int) []float32, names ...string) error {
 	return materializeFusedExpertTensor(man, E, wantShape, requireF32Shape,
 		func(name string, meta tensorMeta, e int) error {
@@ -355,11 +326,6 @@ func materializeContiguousQKVBias(cfg Config, dstPrefix, srcName string, man map
 	return nil
 }
 
-// qkvDestStatus reports whether a q/k/v materialization should proceed for the given
-// destination tensor names. It returns skip=true when all three already exist (nothing to
-// do), and a non-nil error when only some exist (a partial/conflicting manifest). `kind`
-// names the components in the conflict message ("bias", "component"). Shared by the
-// contiguous and GPT-NeoX q/k/v materializers, which differ only in the split that follows.
 func qkvDestStatus(man map[string]tensorMeta, srcName, kind, qName, kName, vName string) (skip bool, err error) {
 	if allTensorsPresent(man, qName, kName, vName) {
 		return true, nil

@@ -9,10 +9,6 @@ import (
 
 type v41SharedActivationFunc func(layer int, gate, up []float32, limit float32) ([]float32, v41DenseProjectionOutcome, error)
 
-// The shared expert's projections still return host rows. This bounded seam
-// uploads both operands and retains one output row; it does not fuse projections
-// or establish a device-resident FFN. A positive limit requires the actual
-// backend's asymmetric clamp primitive; no device work happens on a decline.
 func (s *Session) v41SharedActivationFunc() v41SharedActivationFunc {
 	if s == nil || s.M == nil || s.Backend == nil || !s.Backend.Caps().DeviceMemory ||
 		!compute.BackendSupportsDeviceWeightDtype(s.Backend, compute.F32) {
@@ -95,8 +91,6 @@ func (s *Session) v41SharedActivationFunc() v41SharedActivationFunc {
 					var owned []compute.Tensor
 					bodyCompleted := false
 					defer func() {
-						// Cleanup recovery is local: an incomplete body keeps its active
-						// panic or Goexit. On success, retain the first present Free panic.
 						failed := !bodyCompleted || cause != nil
 						var cleanupPanic any
 						cleanupPresent := false

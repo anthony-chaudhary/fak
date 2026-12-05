@@ -7,8 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// ToolDialect classifies the client-side tool namespace and prefix convention
-// (e.g. Claude Code MCP, OpenAI functions, OpenCode, Colon MCP, or Bare).
 type ToolDialect int
 
 const (
@@ -80,8 +78,6 @@ func init() {
 	}
 }
 
-// NormalizeToolDialect decomposes a client wire tool name into its canonical tool name,
-// optional server name, and detected dialect.
 func NormalizeToolDialect(wireName string) (canonical string, server string, dialect ToolDialect) {
 	wireName = strings.TrimSpace(wireName)
 	if wireName == "" {
@@ -143,8 +139,6 @@ func NormalizeToolDialect(wireName string) (canonical string, server string, dia
 		}
 	}
 
-	// 8. OpenCode single prefix: "<server>_<tool>" matching known canonical tools.
-	// Filter out harness prefixes (allow_, deny_, selfmod_, transform_, witness_).
 	for k := range knownCanonicalTools {
 		suffix := "_" + k
 		if strings.HasSuffix(wireName, suffix) {
@@ -309,9 +303,6 @@ func findFloorToolDef(name string) (agent.ToolDef, bool) {
 	return agent.ToolDef{}, false
 }
 
-// SelfHealToolDefs ensures required kernel tool definitions (e.g. fak_context_restore,
-// fak_context_spans) are present in the tools list when referenced in messages or when
-// elision is active. Injected tools are formatted matching the detected dialect.
 func SelfHealToolDefs(tools []agent.ToolDef, messages []agent.Message, forceRestore bool) []agent.ToolDef {
 	if len(tools) == 0 && !forceRestore {
 		return tools

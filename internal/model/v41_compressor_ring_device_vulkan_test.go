@@ -1,9 +1,5 @@
 //go:build vulkan && (windows || linux) && cgo
 
-// Run from the repository root with the current shader bundle:
-// FAK_VULKAN_SPIRV="$PWD/internal/compute/spirv" FAK_VULKAN_REQUIRE_DEVICE=1 FAK_VULKAN_DISPATCH_PROFILE=1 go test -tags vulkan ./internal/model -run '^TestV41CompressorRingVulkan$' -count=1
-// The synthetic payload witnesses the session seam on a physical GPU, not a checkpoint.
-
 package model
 
 import (
@@ -20,11 +16,6 @@ type v41RingDispatchProfiler interface {
 
 // fak-test:justify why=integration when=changed:internal/model/**
 // fak-test:runtime slow est=30s lane=optin
-// The ring session and a control session on the same backend run the same
-// prefill and decode tokens; the control keeps the host-staged group with the
-// device gated pool, which is the path the ring replaces. Logits must be
-// bit-identical, and with the dispatch profiler on every closed group must save
-// exactly 2*ratio projection readbacks plus the pool's own flush.
 func TestV41CompressorRingVulkan(t *testing.T) {
 	if os.Getenv("FAK_VULKAN_REQUIRE_DEVICE") != "1" {
 		t.Skip("physical compressor ring seam witness requires explicit device opt-in")
@@ -39,8 +30,6 @@ func TestV41CompressorRingVulkan(t *testing.T) {
 	if !okRing || !ring.SupportsV41CompressorRing() || !okPool || !pool.SupportsV41CompressorPool() {
 		t.Fatal("registered Vulkan build lacks the V4.1 compressor ring or pool module (rebuild the current shader bundle)")
 	}
-	// Once-per-device admission probes of sibling modules (a lazy self-check)
-	// land on this throwaway session, so the measured delta is the ring's alone.
 	warmModel, _ := v41IncrementalEngramFixture(t, true)
 	warm, err := warmModel.NewBackendSessionChecked(be)
 	if err != nil {

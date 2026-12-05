@@ -2,11 +2,6 @@ package model
 
 import "testing"
 
-// TestDenseDecodeKVLimitBoundsByDeviceRoom pins the process-wide device-room bound on a
-// new dense decode KV mirror: the per-session budget is further capped by the device
-// working set minus the model's resident weights and every other live mirror, and an
-// unknown device budget proves nothing fits.
-//
 // fak-test:runtime fast est=10ms
 func TestDenseDecodeKVLimitBoundsByDeviceRoom(t *testing.T) {
 	const gib = int64(1) << 30
@@ -29,10 +24,6 @@ func TestDenseDecodeKVLimitBoundsByDeviceRoom(t *testing.T) {
 	}
 }
 
-// TestDenseDecodeKVCapacityShrinksNearLimit pins the mirror sizing: two f32 sides (KPost,
-// V) per token, geometric growth while room allows, a smaller final step near the
-// limit, and a below-need result once the context no longer fits.
-//
 // fak-test:runtime fast est=10ms
 func TestDenseDecodeKVCapacityShrinksNearLimit(t *testing.T) {
 	cfg := Config{NumLayers: 4, NumKVHeads: 2, HeadDim: 64}
@@ -51,11 +42,6 @@ func TestDenseDecodeKVCapacityShrinksNearLimit(t *testing.T) {
 	}
 }
 
-// TestKVCacheMutationGenerationBumpsOnNonAppend pins the dense decode mirror's validity
-// key: appends leave KVCache.mutationGeneration unchanged, and every non-append row
-// mutation (Truncate, Evict, RestoreSpan, tree compaction, precision conversion) bumps
-// it, so a device mirror keyed on it can never attend over rewritten rows.
-//
 // fak-test:runtime fast est=50ms
 func TestKVCacheMutationGenerationBumpsOnNonAppend(t *testing.T) {
 	cfg := denseSpanCfg()
@@ -70,7 +56,6 @@ func TestKVCacheMutationGenerationBumpsOnNonAppend(t *testing.T) {
 			t.Fatalf("%s did not bump the mutation generation", label)
 		}
 	}
-	// SerializeSpan and tree compaction need the exact prefill lineage, so they run first.
 	blob, err := c.SerializeSpan(2, 3)
 	if err != nil {
 		t.Fatal(err)

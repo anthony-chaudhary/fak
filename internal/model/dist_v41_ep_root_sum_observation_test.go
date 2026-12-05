@@ -11,8 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// This is an opt-in CPU-recorder observation of the canonical scalar callback,
-// not a native backend collector. Physical submissions/fences remain unknown.
 type v41EPRootSumObservation struct {
 	Scope                     string
 	Callbacks, ValidatedRows  int
@@ -57,10 +55,6 @@ func v41EPRootSumFreed(b *v41SumTestBackend) error {
 	return nil
 }
 
-// Bare canonical-callback fixture over real TCP. This intentionally does not
-// claim Session.Prefill entrypoint or native execution-owner coverage; the
-// unchanged PrefillPanelTCP and RootSelectedSumSession controls cover those.
-// No operation is batched, replaced or replayed by this observer.
 // fak-test:runtime fast est=200ms lane=default
 func TestV41ExpertParallelRootSumObservation(t *testing.T) {
 	const width = 256

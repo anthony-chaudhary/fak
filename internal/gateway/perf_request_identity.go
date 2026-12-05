@@ -32,10 +32,7 @@ type requestObservation struct {
 	lifecycle           modelLoadLifecycle
 	configSHA           string
 	phaseContext        context.Context
-	// hostOverhead holds the v3 host-overhead decomposition claimed once from
-	// the request's decode-window accumulator when its perf row commits; nil
-	// until a decode window ran and was claimed.
-	hostOverhead *nativeperf.Repetition
+	hostOverhead        *nativeperf.Repetition
 }
 
 type observationBody struct {
@@ -90,8 +87,6 @@ func (s *Server) admitRequestObservation(r *http.Request, trace string) {
 	}
 }
 
-// markRequestAdmitted stamps the admission verdict instant once: the end of the
-// request's queue_admission phase in its fak-request-phases/1 receipt.
 func markRequestAdmitted(r *http.Request) {
 	o := perfSourceFrom(r.Context()).observation
 	if o == nil {
@@ -124,9 +119,6 @@ func bindRequestPhaseContext(r *http.Request, ctx context.Context) {
 	o.mu.Unlock()
 }
 
-// claimedHostOverhead returns the request's claimed v3 host-overhead
-// decomposition; ok is false when no decode window ran or the claim has not
-// happened yet.
 func (o *requestObservation) claimedHostOverhead() (*nativeperf.Repetition, bool) {
 	if o == nil {
 		return nil, false
@@ -213,8 +205,6 @@ func applyRequestObservation(o *requestObservation, rec *perfledger.Record) {
 	}
 }
 
-// nativeKernels converts the request's folded decode-window kernel delta into
-// the ledger's per-token table; nil when no window carried one.
 func nativeKernels(totals nativeperf.DecodeHostWorkTotals) *perfledger.NativeKernels {
 	k := totals.Kernels
 	if k == nil || totals.Steps <= 0 {
@@ -240,8 +230,6 @@ func nativeKernels(totals nativeperf.DecodeHostWorkTotals) *perfledger.NativeKer
 	})
 }
 
-// nativeSyncSites converts the request's folded host syncs into the ledger's
-// per-token site table; nil when any decode window lacked them.
 func nativeSyncSites(totals nativeperf.DecodeHostWorkTotals) []perfledger.NativeSyncSite {
 	rates, ok := totals.SyncSiteRates()
 	if !ok {
@@ -256,9 +244,6 @@ func nativeSyncSites(totals nativeperf.DecodeHostWorkTotals) []perfledger.Native
 
 const maxInboundRequestIDLen = 128
 
-// inboundRequestID reads the caller's id before ensureHTTPTrace rewrites the
-// trace headers: X-Request-ID when it is a bounded printable token, else the
-// W3C traceparent trace id.
 func inboundRequestID(h http.Header) string {
 	if id := strings.TrimSpace(h.Get("X-Request-ID")); id != "" && len(id) <= maxInboundRequestIDLen && printableToken(id) {
 		return id

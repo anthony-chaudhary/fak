@@ -87,10 +87,6 @@ func deterministicVulkanGDNVector(n int, seed int64) []float32 {
 	return out
 }
 
-// TestVulkanQwen35GDNMatchesProductionCPUMultiStep is independent of the
-// compute-package shader oracle: its reference is Session.linearAttnStep, the
-// production CPU path. It starts from nonzero carried state and compares three
-// sequential state transitions, projected hidden output, and vocabulary logits.
 func TestVulkanQwen35GDNMatchesProductionCPUMultiStep(t *testing.T) {
 	t.Setenv("FAK_DISABLE_VECTOR_GDN", "0")
 	be := requiredVulkanGDNParityBackend(t)

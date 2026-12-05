@@ -77,8 +77,6 @@ func (scratch *v41ProjScratch) v41StepMHCObserver() func(string) {
 	return scratch.gatherOps.owner.observeHostArm
 }
 
-// v41StepInitialStreams returns resident even on failure so the transaction
-// cleanup frees a panel it already allocated.
 func (m *Model) v41StepInitialStreams(st *v41ForwardState, x []float32, full bool, scratch *v41ProjScratch) (streams [][]float32, resident *v41MHCResident, err error) {
 	switch {
 	case full && st.mhcDevice.resident():
@@ -116,14 +114,6 @@ func (m *Model) v41StepInitialStreams(st *v41ForwardState, x []float32, full boo
 	return streams, resident, nil
 }
 
-// v41StepJournal stages each stepped layer's pre-step state so a fault in any
-// layer or the head restores it in place. A plain Step writes one ring row and
-// advances the cursors; a role source append also advances the compressor
-// group and publishes into the shared registry. Each entry holds the cursor
-// scalars, the one ring row the step may overwrite and the retained
-// partial-group headers, so the ledger is O(NumLayers) rows, never a
-// prefix-sized clone. Restoration writes back into the same state objects, so a
-// caller holding a layer-state pointer observes the restored contents.
 type v41StepJournal struct {
 	st               *v41ForwardState
 	stats            *v41StepStats
@@ -134,8 +124,6 @@ type v41StepJournal struct {
 	panel            *v41StepRound
 }
 
-// Keep per-layer undo data together so each token allocates one ledger rather
-// than a backing array for each field. Ring rows still own their backups.
 type v41StepLayerUndo struct {
 	pos, compress int
 	copies, rows  int
@@ -150,10 +138,8 @@ func newV41StepJournal(st *v41ForwardState, stats *v41StepStats, previousRegistr
 		st:               st,
 		stats:            stats,
 		previousRegistry: previousRegistry,
-		// The live registry is append-only per source during this call. Journal
-		// one prospective KV/index entry per layer, never the retained prefix.
-		registry: stageV41StepRegistry(registry, layers),
-		layers:   make([]v41StepLayerUndo, 0, layers),
+		registry:         stageV41StepRegistry(registry, layers),
+		layers:           make([]v41StepLayerUndo, 0, layers),
 	}
 }
 
@@ -161,10 +147,6 @@ func (j *v41StepJournal) stage(l int, state *V41AttentionState) {
 	if j.panel != nil {
 		j.registry.stageLayer(l)
 	}
-	// The compressor appends a fresh owned input or releases a completed group;
-	// append only writes beyond the old lengths, even with spare capacity, so the
-	// headers suffice for this exclusively owned transaction. External snapshots
-	// still deep-copy partial groups in kv_prefix_snapshot.go.
 	undo := v41StepLayerUndo{
 		pos: state.nextWindowPos, compress: state.nextCompressRow,
 		inputs: state.partialInputs, inputPos: state.partialPositions,
@@ -172,8 +154,6 @@ func (j *v41StepJournal) stage(l int, state *V41AttentionState) {
 		kv:    stageV41StepPublication(state.kvPublications, state.kvPublishedEnd, l),
 		index: stageV41StepPublication(state.indexPublications, state.indexPublishedEnd, l),
 	}
-	// Capture the ring slot even at position zero: an internal empty-state role
-	// step can commit its first window row before a later layer fails.
 	var rowBackup []float32
 	if state.windowSize > 0 && len(state.window) > 0 {
 		slot := state.nextWindowPos % state.windowSize
@@ -187,8 +167,6 @@ func (j *v41StepJournal) stage(l int, state *V41AttentionState) {
 
 func (j *v41StepJournal) rollback() {
 	if j.panel != nil {
-		// A row-local failure cannot unwind shared layer-major state out of order.
-		// The panel owner closes every continuation, then drains rejected rows.
 		j.panel.failed = true
 		return
 	}
@@ -204,8 +182,6 @@ func (j *v41StepJournal) restore() {
 		state := j.st.layerState(i)
 		state.nextWindowPos = undo.pos
 		state.nextCompressRow = undo.compress
-		// Append may reuse the saved backing array. Drop failed rows beyond its
-		// old length so rollback does not keep their allocations alive.
 		if n := len(undo.inputs); n < len(state.partialInputs) {
 			clear(state.partialInputs[n:])
 		}
@@ -226,8 +202,6 @@ func (j *v41StepJournal) restore() {
 		j.registry.restore()
 		j.st.attn = j.previousRegistry
 	} else {
-		// Only stepped layers have staged source entries. Query views are restored
-		// once by the panel owner to the final kept query, never by a rejected row.
 		for l := len(j.layers) - 1; l >= 0; l-- {
 			j.registry.kv[l].restore()
 			j.registry.index[l].restore()
@@ -237,8 +211,6 @@ func (j *v41StepJournal) restore() {
 	j.rolledBack = true
 }
 
-// v41StepEngram is the incremental Engram row set for the step's first
-// declared Engram layer; a nil stage means the checkpoint declares none.
 type v41StepEngram struct {
 	stage *v41EngramStage
 	rows  []uint32
@@ -266,9 +238,6 @@ func (m *Model) v41StepEngramRows(st *v41ForwardState, id int) (v41StepEngram, e
 	return v41StepEngram{}, nil
 }
 
-// v41StepInjectEngram injects the current row into layer l when the layer is a
-// declared Engram layer. A selected projection-operation failure panics after
-// rollback so it is never replayed on host.
 func (m *Model) v41StepInjectEngram(l int, e v41StepEngram, st *v41ForwardState, x []float32, streams [][]float32, resident *v41MHCResident, scratch *v41ProjScratch, rollback func()) error {
 	return m.v41StepInjectEngramOwned(l, e, st, x, streams, resident, scratch, rollback, nil)
 }

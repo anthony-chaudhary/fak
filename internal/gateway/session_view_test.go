@@ -32,7 +32,6 @@ func TestSessionViewLive(t *testing.T) {
 
 	const sessionID = "sess-bounded-live"
 
-	// 1. Issue 3 tool calls via srv.syscall
 	for i := 1; i <= 3; i++ {
 		toolName := "allow_tool"
 		rawArgs := `{"query":"test-payload-data"}`
@@ -48,7 +47,6 @@ func TestSessionViewLive(t *testing.T) {
 		}
 	}
 
-	// 2. Issue 3 token usage events via srv.debitServedSessionTurn
 	turn := servedSessionTurn{
 		traceID: sessionID,
 		srv:     srv,
@@ -63,14 +61,11 @@ func TestSessionViewLive(t *testing.T) {
 		_ = i
 	}
 
-	// Total events emitted = 3 tool calls + 3 token debits = 6 events.
-	// Configured capacity is 4.
 	snap, ok := srv.SessionViewSnapshot(sessionID)
 	if !ok {
 		t.Fatalf("SessionViewSnapshot returned false for %q", sessionID)
 	}
 
-	// 3. Verify bounded detail retention (FIFO)
 	if snap.RetainedCount() != 4 {
 		t.Fatalf("RetainedCount = %d, want 4 (bounded by capacity)", snap.RetainedCount())
 	}
@@ -81,7 +76,6 @@ func TestSessionViewLive(t *testing.T) {
 		t.Fatalf("EvictedEvents = %d, want 2 (6 total - 4 capacity)", snap.Summary.EvictedEvents)
 	}
 
-	// 4. Verify monotonic summary counters preserved cumulative totals
 	if snap.Summary.TotalEvents != 6 {
 		t.Fatalf("TotalEvents = %d, want 6", snap.Summary.TotalEvents)
 	}
@@ -101,7 +95,6 @@ func TestSessionViewLive(t *testing.T) {
 		t.Fatalf("OutputTokens = %d, want %d", snap.Summary.OutputTokens, wantOutputTokens)
 	}
 
-	// 5. Verify detail rows do not leak raw sensitive argument payloads
 	for _, tc := range snap.ToolCalls {
 		if tc.Arguments != "" {
 			t.Fatalf("ToolCallRow retained raw arguments: %q, want empty (payload-free)", tc.Arguments)
@@ -111,7 +104,6 @@ func TestSessionViewLive(t *testing.T) {
 		}
 	}
 
-	// 6. Test GET /v1/fak/session/{trace_id}/view HTTP endpoint
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -142,7 +134,6 @@ func TestSessionViewLive(t *testing.T) {
 		t.Fatalf("HTTP snapshot RetainedCount = %d, want 4", len(httpSnap.DetailRows))
 	}
 
-	// 7. Test cross-session isolation
 	const otherSessionID = "sess-isolated-other"
 	srv.debitServedSessionTurn(context.Background(), servedSessionTurn{traceID: otherSessionID, srv: srv}, agent.Usage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15}, time.Millisecond, nil)
 
@@ -157,7 +148,6 @@ func TestSessionViewLive(t *testing.T) {
 		t.Fatalf("otherSession TotalTokens = %d, want 15", otherSnap.Summary.TotalTokens)
 	}
 
-	// Verify primary session was unaffected by otherSession
 	snapAfter, _ := srv.SessionViewSnapshot(sessionID)
 	if snapAfter.Summary.TotalEvents != 6 || snapAfter.Summary.TotalTokens != wantTotalTokens {
 		t.Fatalf("primary session state was contaminated by other session")

@@ -1,11 +1,5 @@
 package gateway
 
-// architect_editor_test.go — the architect/editor dual-model coding seam
-// (architect_editor.go). The contract under test: the architect is asked to
-// reason over the ORIGINAL conversation, the editor receives a CLEAN SLATE
-// carrying only the architect's plan (never the original messages), the pipeline
-// returns the EDITOR's completion, and caller opts reach both phases unchanged.
-
 import (
 	"context"
 	"errors"
@@ -15,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// aeRecordingPlanner is a deterministic planner that records the exact messages
-// and opts it was invoked with, returning a fixed completion.
 type aeRecordingPlanner struct {
 	id       string
 	reply    string
@@ -55,17 +47,14 @@ func TestArchitectEditorChainOrderAndCleanSlate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Chain order: architect first, editor second, exactly once each.
 	if arch.calls != 1 || edit.calls != 1 {
 		t.Fatalf("call counts architect=%d editor=%d, want 1/1", arch.calls, edit.calls)
 	}
 
-	// The architect sees the ORIGINAL conversation.
 	if len(arch.messages) != len(original) || arch.messages[1].Content != "Please rename Foo to Bar." {
 		t.Errorf("architect messages = %+v, want the original conversation", arch.messages)
 	}
 
-	// The editor gets a CLEAN SLATE: one user message carrying the architect's plan.
 	if len(edit.messages) != 1 {
 		t.Fatalf("editor messages = %d, want exactly 1 (clean slate)", len(edit.messages))
 	}
@@ -75,12 +64,10 @@ func TestArchitectEditorChainOrderAndCleanSlate(t *testing.T) {
 	if !strings.Contains(edit.messages[0].Content, arch.reply) {
 		t.Errorf("editor prompt %q does not contain the architect plan %q", edit.messages[0].Content, arch.reply)
 	}
-	// The editor must NOT see the original conversation.
 	if strings.Contains(edit.messages[0].Content, "You are a coding assistant.") {
 		t.Error("editor saw the original system message — the clean slate was violated")
 	}
 
-	// Result identity: the returned completion is the EDITOR's.
 	if comp.Message.Content != edit.reply {
 		t.Errorf("Complete returned %q, want the editor's output %q", comp.Message.Content, edit.reply)
 	}
@@ -102,8 +89,6 @@ func TestArchitectEditorWalkPlanners(t *testing.T) {
 		t.Errorf("WalkPlanners visits arch=%d edit=%d, want 1 each", seen[arch], seen[edit])
 	}
 
-	// Single-model fallback: the architect doubles as editor and must NOT be
-	// double-visited.
 	single, err := NewArchitectEditorPipeline(arch, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +99,6 @@ func TestArchitectEditorWalkPlanners(t *testing.T) {
 		t.Errorf("fallback WalkPlanners visits %v, want the architect exactly once", seen)
 	}
 
-	// Nil-safe receiver.
 	var nilP *ArchitectEditorPipeline
 	nilP.WalkPlanners(func(agent.Planner) { t.Error("fn called on nil receiver") })
 }
@@ -135,7 +119,6 @@ func TestArchitectEditorErrorWrapping(t *testing.T) {
 		t.Error("editor must not run when the architect fails")
 	}
 
-	// Editor error surfaces, wrapped and naming the editor phase.
 	arch = &aeRecordingPlanner{id: "arch", reply: "plan"}
 	editErr := errors.New("boom-edit")
 	edit = &aeRecordingPlanner{id: "edit", err: editErr}
@@ -165,7 +148,6 @@ func TestArchitectEditorSingleModelFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Both phases run through the same planner: two calls, one clean-slate turn.
 	if m.calls != 2 {
 		t.Errorf("fallback calls = %d, want 2 (architect then editor)", m.calls)
 	}
@@ -195,8 +177,6 @@ func TestArchitectEditorForwardsOptsUnchanged(t *testing.T) {
 	}
 }
 
-// aeNilPlanner returns (nil, nil) — no error, no completion. The pipeline must
-// still drive the editor with the stable empty-plan marker rather than panicking.
 type aeNilPlanner struct{ id string }
 
 func (p *aeNilPlanner) Complete(_ context.Context, _ []agent.Message, _ []agent.ToolDef, _ ...agent.SampleOpt) (*agent.Completion, error) {
@@ -229,11 +209,9 @@ func TestNewArchitectEditorPipelineValidates(t *testing.T) {
 	if _, err := NewArchitectEditorPipeline(nil, &aeRecordingPlanner{id: "e"}); err == nil {
 		t.Error("nil architect must be refused")
 	}
-	// A nil editor is allowed and doubles as the architect.
 	if _, err := NewArchitectEditorPipeline(&aeRecordingPlanner{id: "a"}, nil); err != nil {
 		t.Errorf("nil editor must be allowed (single-model fallback), got %v", err)
 	}
-	// Passing the same planner twice must collapse to the fallback (no double-walk).
 	m := &aeRecordingPlanner{id: "same"}
 	p, err := NewArchitectEditorPipeline(m, m)
 	if err != nil {

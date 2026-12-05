@@ -1,14 +1,5 @@
 package model
 
-// expert_cache_bench_test.go  -  witnesses for the SIMULATED routed-expert cache
-// driver (issue #12990). Every test name carries ExpertCacheBench so the issue
-// witness regex `-run 'ExpertCacheBench|SyntheticTrace'` selects the suite, and
-// the determinism witness carries SyntheticTrace explicitly.
-//
-// The assertions are the driver's honesty contract, not its performance: a
-// trace is reproducible, shape-accurate, and replay hit rate is monotone in the
-// ring budget; a receipt is field-locked, simulated-rung, and seed-live.
-
 import (
 	"encoding/json"
 	"reflect"
@@ -34,9 +25,6 @@ func benchTrace(t *testing.T, opts ExpertCacheTraceOptions) ExpertCacheTrace {
 	return trace
 }
 
-// TestExpertCacheBenchSyntheticTraceDeterministic pins the determinism
-// contract: the same options produce byte-identical traces, and a different
-// seed does not.
 func TestExpertCacheBenchSyntheticTraceDeterministic(t *testing.T) {
 	opts := ExpertCacheTraceOptions{
 		Shape:        benchShape(t),
@@ -63,8 +51,6 @@ func TestExpertCacheBenchSyntheticTraceDeterministic(t *testing.T) {
 	}
 }
 
-// TestExpertCacheBenchTraceShapeAccurate pins that a trace routes every layer of
-// every token to exactly TopK DISTINCT in-range experts, at the pinned shape.
 func TestExpertCacheBenchTraceShapeAccurate(t *testing.T) {
 	shape := benchShape(t)
 	trace := benchTrace(t, ExpertCacheTraceOptions{
@@ -100,10 +86,6 @@ func TestExpertCacheBenchTraceShapeAccurate(t *testing.T) {
 	}
 }
 
-// TestExpertCacheBenchReplayMonotoneInRingCap pins the core property: for a
-// fixed trace, hit rate never falls as the ring budget grows, and once the
-// budget holds the trace's whole touched working set the rate saturates (a
-// larger budget cannot change it).
 func TestExpertCacheBenchReplayMonotoneInRingCap(t *testing.T) {
 	shape := benchShape(t)
 	const expertBytes = 64
@@ -111,10 +93,6 @@ func TestExpertCacheBenchReplayMonotoneInRingCap(t *testing.T) {
 		Shape: shape, Seed: 99, Tokens: 6, HotSetSize: 12, ZipfExponent: 1.5, ExpertBytes: expertBytes,
 	})
 
-	// Every distinct (layer, expert) the trace touches, times the per-event
-	// bytes: a budget at or above this can admit the whole working set, so the
-	// rate must saturate there. (It is far below Layers*Experts because a
-	// handful of tokens touch only a few experts per layer.)
 	distinct := int64(shape.Layers * shape.TopK * trace.Tokens)
 	workingSet := distinct * expertBytes
 	caps := []int64{
@@ -160,9 +138,6 @@ func TestExpertCacheBenchReplayMonotoneInRingCap(t *testing.T) {
 	if rates[0] >= rates[len(rates)-1]-tinyEpsilon {
 		t.Fatalf("one-expert budget rate %v equals the saturated rate %v; the budget is inert", rates[0], rates[len(rates)-1])
 	}
-	// The sweep must actually observe a STRICT improvement, not a single 0 -> x
-	// step that lets every smaller cap collapse to zero. At least one adjacent
-	// pair must show a strict rise.
 	strictRise := false
 	for i := 1; i < len(rates); i++ {
 		if rates[i] > rates[i-1]+tinyEpsilon {
@@ -174,18 +149,12 @@ func TestExpertCacheBenchReplayMonotoneInRingCap(t *testing.T) {
 	}
 }
 
-// TestExpertCacheBenchRefusalAccounting pins the tier-byte identity in the one
-// regime that breaks a naive DRAM+NVMe total: a budget too small to admit a
-// single weight. Every event is then refused and its bytes are booked to
-// BytesRefused, so DRAM+NVMe+Refused still totals the trace and DRAM+NVMe alone
-// does not. This is the case the whole-working-set budget test cannot reach.
 func TestExpertCacheBenchRefusalAccounting(t *testing.T) {
 	shape := benchShape(t)
 	const expertBytes = 64
 	trace := benchTrace(t, ExpertCacheTraceOptions{
 		Shape: shape, Seed: 23, Tokens: 3, HotSetSize: 8, ZipfExponent: 1.5, ExpertBytes: expertBytes,
 	})
-	// One byte below a single expert's footprint: every admit is ErrTooLarge.
 	res, err := ReplayExpertCacheTrace(trace, expertBytes-1)
 	if err != nil {
 		t.Fatalf("ReplayExpertCacheTrace: %v", err)
@@ -206,10 +175,6 @@ func TestExpertCacheBenchRefusalAccounting(t *testing.T) {
 	}
 }
 
-// TestExpertCacheBenchSkewConcentratesTraffic pins that the hot set actually
-// concentrates traffic, rather than merely changing it: with a skew, the hot
-// experts' share of touches must exceed their share of the id space by a wide
-// margin. Without this, the skew test would compare two near-uniform traces.
 func TestExpertCacheBenchSkewConcentratesTraffic(t *testing.T) {
 	shape := benchShape(t)
 	const expertBytes = 64
@@ -231,20 +196,12 @@ func TestExpertCacheBenchSkewConcentratesTraffic(t *testing.T) {
 		t.Fatalf("hot set holds %.3f of touches but %.3f of the id space; not concentrated", share, idShare)
 	}
 	if cold != 0 {
-		// Dedup walks within the hot set, so a skewed trace never emits a cold
-		// expert; that is the direct observable of a real concentration.
 		t.Fatalf("skewed trace emitted %d cold-expert touches; dedup leaked outside the hot set", cold)
 	}
 }
 
 const tinyEpsilon = 1e-9
 
-// TestExpertCacheBenchHotSetBelowTopKLeaks documents the one regime where a
-// skewed trace is NOT confined to its hot set: a hot set narrower than TopK
-// cannot supply TopK distinct picks, so the dedup walk spills into adjacent ids
-// up to the clamp max(hotSet, TopK). Distinctness and the clamp bound are
-// preserved; confinement to the hot set is not, and this test pins that
-// honestly rather than letting the spill read as a bug.
 func TestExpertCacheBenchHotSetBelowTopKLeaks(t *testing.T) {
 	shape := benchShape(t)
 	const hotSet = 2 // < TopK (6)
@@ -263,8 +220,6 @@ func TestExpertCacheBenchHotSetBelowTopKLeaks(t *testing.T) {
 	if spilled == 0 {
 		t.Fatal("hot set narrower than TopK should spill past it to reach TopK distinct picks")
 	}
-	// Distinctness still holds in every layer, which is the invariant that must
-	// never break.
 	perToken := shape.Layers * shape.TopK
 	for tok := 0; tok < trace.Tokens; tok++ {
 		for layer := 0; layer < shape.Layers; layer++ {
@@ -281,10 +236,6 @@ func TestExpertCacheBenchHotSetBelowTopKLeaks(t *testing.T) {
 	}
 }
 
-// TestExpertCacheBenchMixedSizeTraceReconciles pins that the exported replay
-// accepts a trace whose events carry DIFFERENT footprints (the generator only
-// emits uniform ones, but the API does not require it) and still reconciles the
-// three-way tier split against the true per-event total, not a uniform guess.
 func TestExpertCacheBenchMixedSizeTraceReconciles(t *testing.T) {
 	shape := V41ExpertCacheShape{Layers: 2, Experts: 8, TopK: 2, MoeInter: 2304, HiddenSize: 5120}
 	sizes := []int64{64, 128, 96, 64}
@@ -308,20 +259,12 @@ func TestExpertCacheBenchMixedSizeTraceReconciles(t *testing.T) {
 	}
 }
 
-// TestExpertCacheBenchBytesReconcile pins the per-tier byte accounting against
-// the ring's own counters in the ADMITTING regime (zero refusals): DRAM bytes +
-// NVMe bytes == the trace's total bytes, and each tier's bytes are its event
-// count times the per-event footprint. The refusal regime is a separate witness
-// (TestExpertCacheBenchRefusalAccounting) because a refused event is served by
-// neither tier.
 func TestExpertCacheBenchBytesReconcile(t *testing.T) {
 	shape := benchShape(t)
 	const expertBytes = 64
 	trace := benchTrace(t, ExpertCacheTraceOptions{
 		Shape: shape, Seed: 17, Tokens: 12, HotSetSize: 16, ZipfExponent: 1.5, ExpertBytes: expertBytes,
 	})
-	// Budget for the whole touched working set: the trace is layer-major, so a
-	// hit needs every layer's entry resident before a cross-token reuse can land.
 	distinct := int64(shape.Layers * shape.TopK * trace.Tokens)
 	res, err := ReplayExpertCacheTrace(trace, distinct*expertBytes)
 	if err != nil {
@@ -348,8 +291,6 @@ func TestExpertCacheBenchBytesReconcile(t *testing.T) {
 	}
 }
 
-// TestExpertCacheBenchReceiptFieldLocked pins the L1 receipt contract against
-// the shared schema: exact key set, simulated rung, and reconciling counters.
 func TestExpertCacheBenchReceiptFieldLocked(t *testing.T) {
 	shape := benchShape(t)
 	trace := benchTrace(t, ExpertCacheTraceOptions{
@@ -404,23 +345,12 @@ func TestExpertCacheBenchReceiptFieldLocked(t *testing.T) {
 	}
 }
 
-// TestExpertCacheBenchReceiptSameSeedIdentical pins that the seed flows through
-// trace and receipt: the same seed reproduces an identical trace and identical
-// marshal bytes, while a different seed draws a different trace (proving the
-// seed is live) and a different receipt.
 func TestExpertCacheBenchReceiptSameSeedIdentical(t *testing.T) {
 	shape := benchShape(t)
 	const expertBytes = 64
-	// HotSetSize must be at least TopK for the skew to leave the PRNG any room:
-	// at hotSet < TopK every layer deterministically exhausts the hot set and
-	// spills to adjacent ids, so all seeds draw the SAME experts. 16 gives the
-	// Zipf draw real freedom, which is what makes the seed observable.
 	opts := ExpertCacheTraceOptions{
 		Shape: shape, Seed: 1234, Tokens: 10, HotSetSize: 16, ZipfExponent: 1.5, ExpertBytes: expertBytes,
 	}
-	// A budget wide enough to hold several experts per layer lets hits actually
-	// happen, so hit counts are sensitive to which experts each seed draws and
-	// distinct traces cannot collapse to equal counters.
 	ringCap := int64(expertBytes) * 240
 
 	traceFor := func(seed int64) ExpertCacheTrace {
@@ -458,21 +388,12 @@ func TestExpertCacheBenchReceiptSameSeedIdentical(t *testing.T) {
 	}
 }
 
-// TestExpertCacheBenchReceiptRefusedBytesDisclosed is the #13012 witness: a
-// replay with refusals must emit a receipt whose refusal disclosure (a) is
-// STRUCTURALLY present as the locked bytes_refused key, (b) reconciles
-// dram+nvme+refused == the trace's true total, and (c) makes
-// ExpertCacheTierSplitComplete false. Before the fix the receipt folded only
-// dram+nvme, so a consumer saw a short split with no signal that anything was
-// missing. This case reaches the sub-expert budget the existing receipt lock
-// test cannot.
 func TestExpertCacheBenchReceiptRefusedBytesDisclosed(t *testing.T) {
 	shape := benchShape(t)
 	const expertBytes = 64
 	trace := benchTrace(t, ExpertCacheTraceOptions{
 		Shape: shape, Seed: 29, Tokens: 3, HotSetSize: 8, ZipfExponent: 1.5, ExpertBytes: expertBytes,
 	})
-	// One byte below one expert's footprint: every admit is refused.
 	res, err := ReplayExpertCacheTrace(trace, expertBytes-1)
 	if err != nil {
 		t.Fatalf("ReplayExpertCacheTrace: %v", err)
@@ -510,9 +431,6 @@ func TestExpertCacheBenchReceiptRefusedBytesDisclosed(t *testing.T) {
 	}
 }
 
-// TestExpertCacheBenchSkewRaisesHitRate pins that concentration helps: at a
-// fixed moderate budget, a tighter hot set yields a hit rate at least as high
-// as a flat distribution.
 func TestExpertCacheBenchSkewRaisesHitRate(t *testing.T) {
 	shape := benchShape(t)
 	const expertBytes = 64

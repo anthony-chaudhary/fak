@@ -11,8 +11,6 @@ import (
 	"time"
 )
 
-// A panel is one physical exchange of independently identified logical rows.
-// Scalar Step and singleton Prefill retain opcode 4 and its original protocol.
 const opV41EPPanelReduce distOp = 5
 const v41EPPanelWireVersion = uint32(0x56343103)
 const v41EPPanelHeaderWords = 11
@@ -34,8 +32,6 @@ type v41EPPanelLayout struct {
 	liveBytes    uint64
 }
 
-// v41EPPanelPlan materializes the per-owner request lengths only for callers
-// that consume them. Window selection uses the same complete admission checks.
 func v41EPPanelPlan(owners TPPlan, picks [][]routePick, width int) (v41EPPanelLayout, error) {
 	plan, err := v41EPPanelAdmitted(owners, picks, width)
 	if err != nil {
@@ -57,10 +53,6 @@ func v41EPPanelPlan(owners TPPlan, picks [][]routePick, width int) (v41EPPanelLa
 	return plan, nil
 }
 
-// Admission is entirely common geometry: even Qmax scans ALL owner bands.
-// No allocation, owner math or I/O precedes the byte checks. All arithmetic
-// below is uint64 with operands first bounded by small protocol constants, so
-// neither machine-int nor uint64 overflow can authorize an allocation.
 func v41EPPanelAdmitted(owners TPPlan, picks [][]routePick, width int) (v41EPPanelLayout, error) {
 	var plan v41EPPanelLayout
 	n, world := len(picks), len(owners.Shards)
@@ -107,20 +99,6 @@ func v41EPPanelAdmitted(owners TPPlan, picks [][]routePick, width int) (v41EPPan
 	if 5+4*Qmax > v41EPMaxFrameBytes || 5+4*F > v41EPMaxFrameBytes {
 		return plan, fmt.Errorf("panel frame bound exceeded")
 	}
-	// Live explicit owner/transport allowance, not RSS or device peak. Root:
-	// borrowed owner rows P, decoded requests A (including the local copy),
-	// in-flight encoded read Qmax, private exact-capacity unpack slab P,
-	// response F, encoded response F, current backend result H. Reserve an
-	// additional Gmax + F, and all slice/header/plan metadata below. The extra
-	// F also covers simultaneous cached success and small failure encodings
-	// during a response-write failure. Follower:
-	// owner rows P, request + encoding <= 3*Qmax, reply + decoding <= 3*F.
-	// Borrowed normalized inputs and backend scratch are excluded. Earlier
-	// completed windows retain caller-owned results plus their bounded wire
-	// headers, outside this current-window allowance. This is not a bound on
-	// full-history Prefill storage; cumulative output accounting is checked
-	// separately by v41EPPrefillResultStorageBound. No append-grown payload
-	// arrays exist here.
 	peak := max(4*(2*P+A+Qmax+Gmax+3*F+H), 4*(P+3*Qmax+3*F))
 	peak += metadata
 	if peak > v41EPPanelLiveBytes {
@@ -243,8 +221,6 @@ func (c *v41ExpertParallelCollective) reducePanel(ownerRows [][]float32, r v41EP
 		c.receivedBytes.Add(replyBytes)
 	}
 	c.gatherNanos.Add(uint64(time.Since(opened)))
-	// Never credit partial root math. Like scalar completion, this is local:
-	// an earlier peer may have accepted success before a later write fails.
 	c.panelExtraRows.Add(uint64(len(r.picks) - 1))
 	c.rounds.Add(1)
 	return out, nil
@@ -281,11 +257,6 @@ func (r v41EPPanelReduction) pack(rows [][]float32, plan v41EPPanelLayout, rank 
 	return part, nil
 }
 
-// Followers need only a wire snapshot. Preserve pack's full local validation
-// and refusal order before allocating it, without the intermediate F32 part.
-// Source rows own their storage under Session execution ownership; this copy
-// is independent and complete before deadline installation or any I/O. The
-// existing conservative panel allowance and deterministic windows are unchanged.
 func (r v41EPPanelReduction) encodeOwnerRequest(rows [][]float32, plan v41EPPanelLayout, rank int, digest [32]byte) ([]byte, error) {
 	band := r.owners.Shards[rank]
 	for token, picks := range r.picks {
@@ -352,8 +323,6 @@ func (c *v41ExpertParallelCollective) reducePanelRoot(part []float32, plan v41EP
 		reply = make([]float32, v41EPPanelHeaderWords)
 		v41EPPanelHeader(reply, digest, len(r.picks), true)
 	}
-	// Encode lazily so a zero-peer root retains its original behavior. All
-	// writes are synchronous; peers share immutable bytes, never the F32 slab.
 	var payload []byte
 	for rank := 1; rank < c.g.Size(); rank++ {
 		var err error
@@ -365,9 +334,6 @@ func (c *v41ExpertParallelCollective) reducePanelRoot(part []float32, plan v41EP
 		}
 		if err != nil && cause == nil {
 			cause = fmt.Errorf("owner %d panel response: %w", rank, err)
-			// Preserve the existing partial-write asymmetry. No later peer
-			// receives success, but an earlier completed response is irrevocable.
-			// Discard the success encoding before visiting any later peer.
 			payload = nil
 			reply = make([]float32, v41EPPanelHeaderWords)
 			v41EPPanelHeader(reply, digest, len(r.picks), true)
@@ -385,8 +351,6 @@ func (r v41EPPanelReduction) reduce(parts [][]float32, plan v41EPPanelLayout, di
 			reply, err = nil, &v41EPRootPanic{value: value}
 		}
 	}()
-	// Exact-capacity private contribution storage, independent of wire buffers
-	// and caller-owned rows. Every token/owner is validated before any root sum.
 	flat := make([]float32, plan.payloadWords)
 	outputs := make([][][]float32, len(r.picks))
 	offset := 0
@@ -481,8 +445,6 @@ func (r v41EPPanelReduction) response(reply []float32, digest [32]byte) ([][]flo
 	return rows, nil
 }
 
-// These typed frame helpers never use append-grown encoding buffers. Both the
-// trusted bound and untrusted advertised span are checked before allocation.
 func writeV41EPPanelVector(conn net.Conn, row []float32) error {
 	payload, err := encodeV41EPPanelVector(row)
 	if err != nil {

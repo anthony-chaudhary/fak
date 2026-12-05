@@ -10,20 +10,6 @@ import (
 	"testing"
 )
 
-// dist_collective_test.go — the gates for DistComm (dist_collective.go), the first REAL
-// cross-process collective. They are the distributed-collective analog of
-// TestTCPTransportMatchesLocal: run the ranks as goroutines over a loopback TCP socket —
-// each rank holding ONLY its own part — and prove the result every rank ends with is
-// byte-for-byte (max|Δ|=0) the in-process LocalCollective / sumPartialsRankOrder result.
-// That is the whole point of the seam: a real NCCL/RDMA collective swapped in later for
-// the wire is correct exactly when it reproduces these bytes. The fail-closed gates prove
-// a ragged reduce, a mis-width gather, and a process-group op desync are refused on EVERY
-// rank without deadlocking a peer on a response that never comes.
-//
-// (bridgeRandVec lives in collective_bridge_test.go — same package, reused here.)
-
-// distAssertExact fails unless got == want bit-for-bit (the max|Δ|=0 bar a reorder, drop,
-// or double-count of a rank would break).
 func distAssertExact(t *testing.T, label string, got, want []float32) {
 	t.Helper()
 	if len(got) != len(want) {
@@ -36,11 +22,6 @@ func distAssertExact(t *testing.T, label string, got, want []float32) {
 	}
 }
 
-// runGroup spins up a size-rank DistComm over a loopback TCP listener, runs fn on every
-// rank CONCURRENTLY (rank 0 coordinates; ranks 1.. dial in and Join), and returns each
-// rank's (result, error) in rank order. It mirrors TestTCPTransportMatchesLocal's loopback
-// idiom — a genuine cross-process exchange on one box. t.Fatalf is never called from a
-// spawned goroutine; failures are returned and asserted on the test goroutine.
 func runGroup(t *testing.T, size int, fn func(g *DistComm) ([]float32, error)) ([][]float32, []error) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -89,8 +70,6 @@ func runGroup(t *testing.T, size int, fn func(g *DistComm) ([]float32, error)) (
 	return results, errs
 }
 
-// runGroupBytes is runGroup's twin for BroadcastFromRoot, whose payload is raw bytes rather
-// than a float32 vector.
 func runGroupBytes(t *testing.T, size int, fn func(g *DistComm) ([]byte, error)) ([][]byte, []error) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -139,11 +118,6 @@ func runGroupBytes(t *testing.T, size int, fn func(g *DistComm) ([]byte, error))
 	return results, errs
 }
 
-// TestDistCommBroadcastFromRootMatches pins BroadcastFromRoot: only rank 0 supplies a real
-// payload (every other rank passes nil, proving it is ignored), and every rank — including
-// rank 0 — must come back with rank 0's exact bytes. size=1 exercises the no-wire identity.
-// This is the primitive an on-GPU sharded serve reuses to distribute an NCCL unique ID to
-// every rank before forming a device process-group communicator.
 func TestDistCommBroadcastFromRootMatches(t *testing.T) {
 	for _, size := range []int{1, 2, 3, 5} {
 		want := []byte(fmt.Sprintf("nccl-unique-id-fixture-size-%d-01234567890123456789012345678901", size))
@@ -164,9 +138,6 @@ func TestDistCommBroadcastFromRootMatches(t *testing.T) {
 	}
 }
 
-// TestDistCommFailsClosedBroadcastOpDesync proves BroadcastFromRoot refuses a process-group
-// desync (a peer calling a different collective in the same round) on every rank, the same
-// contract TestDistCommFailsClosedOpDesync pins for AllReduceSum/AllGather.
 func TestDistCommFailsClosedBroadcastOpDesync(t *testing.T) {
 	const size = 2
 	_, errsFloat := (func() ([][]float32, []error) {
@@ -185,10 +156,6 @@ func TestDistCommFailsClosedBroadcastOpDesync(t *testing.T) {
 	}
 }
 
-// TestDistCommAllReduceSumMatchesLocal pins the cross-process all-reduce byte-for-byte
-// against LocalCollective over several rank counts, each rank holding only its own part.
-// A reduction that reordered, dropped, or double-counted a rank over the wire would be
-// caught at max|Δ|=0. size=1 exercises the no-wire identity.
 func TestDistCommAllReduceSumMatchesLocal(t *testing.T) {
 	rng := rand.New(rand.NewSource(7411))
 	for _, size := range []int{1, 2, 3, 5} {
@@ -213,10 +180,6 @@ func TestDistCommAllReduceSumMatchesLocal(t *testing.T) {
 	}
 }
 
-// TestDistCommAllGatherMatchesLocal pins the cross-process all-gather byte-for-byte against
-// LocalCollective, using a real NewTPPlan so the per-rank shard widths are uneven (the
-// gather's purpose). Each rank holds only its shard; every rank ends with the full
-// rank-ordered concatenation.
 func TestDistCommAllGatherMatchesLocal(t *testing.T) {
 	rng := rand.New(rand.NewSource(919))
 	for _, size := range []int{1, 2, 3, 5} {
@@ -245,10 +208,6 @@ func TestDistCommAllGatherMatchesLocal(t *testing.T) {
 	}
 }
 
-// TestDistCommAllReduceEqualsRankOrderSpec pins the cross-process reduce against
-// sumPartialsRankOrder directly — the FIXED rank-order spec, independent of LocalCollective.
-// This is the invariant the row-parallel TP gate depends on: the wire must not perturb the
-// reduction order.
 func TestDistCommAllReduceEqualsRankOrderSpec(t *testing.T) {
 	rng := rand.New(rand.NewSource(13))
 	const size, n = 4, 9
@@ -268,9 +227,6 @@ func TestDistCommAllReduceEqualsRankOrderSpec(t *testing.T) {
 	}
 }
 
-// TestDistCommFailsClosedRaggedAllReduce proves ragged per-rank parts are refused on EVERY
-// rank (the coordinator's LocalCollective reduce rejects them and broadcasts the refusal),
-// not silently truncated — and that no worker deadlocks waiting on a response.
 func TestDistCommFailsClosedRaggedAllReduce(t *testing.T) {
 	const size = 3
 	_, errs := runGroup(t, size, func(g *DistComm) ([]float32, error) {
@@ -283,8 +239,6 @@ func TestDistCommFailsClosedRaggedAllReduce(t *testing.T) {
 	}
 }
 
-// TestDistCommFailsClosedMisWidthAllGather proves a gather shard whose width disagrees with
-// the plan is refused on every rank, with the same fail-closed contract LocalCollective has.
 func TestDistCommFailsClosedMisWidthAllGather(t *testing.T) {
 	const size = 3
 	plan, err := NewTPPlan(9, size) // shard widths 3,3,3
@@ -305,9 +259,6 @@ func TestDistCommFailsClosedMisWidthAllGather(t *testing.T) {
 	}
 }
 
-// TestDistCommFailsClosedOpDesync proves the coordinator refuses a process-group desync —
-// a peer that calls a DIFFERENT collective in the same round — on every rank rather than
-// reducing mismatched buffers. Rank 0 runs AllReduceSum; rank 1 runs AllGather.
 func TestDistCommFailsClosedOpDesync(t *testing.T) {
 	const size = 2
 	plan, err := NewTPPlan(3, 1)
@@ -327,9 +278,6 @@ func TestDistCommFailsClosedOpDesync(t *testing.T) {
 	}
 }
 
-// distAssertBitsEqual compares via math.Float32bits so a NaN payload (NaN != NaN under ==)
-// and a signed zero (-0.0 == +0.0 under ==) are still held to bit-for-bit equality — the
-// exactness the random-payload gates' == comparison cannot enforce for those patterns.
 func distAssertBitsEqual(t *testing.T, label string, got, want []float32) {
 	t.Helper()
 	if len(got) != len(want) {
@@ -342,13 +290,6 @@ func distAssertBitsEqual(t *testing.T, label string, got, want []float32) {
 	}
 }
 
-// TestDistCommF32CodecPreservesBits pins the wire-format comment's "preserves signed zero
-// and NaN and cannot perturb a single bit" claim with a max|Δ|=0 gate, over the adversarial
-// bit patterns the byte-exact gates' random [-1,1) payloads never reach: ±0.0, ±Inf,
-// MaxFloat32, the smallest denormal, and several NaN payloads. It covers the codec in
-// isolation (incl. the empty vector) AND end-to-end through a 2-rank AllGather — the full
-// writeRequest/readRequest/writeResponse/readResponse frame path — where rank-ordered
-// concatenation must reproduce every rank's bytes verbatim.
 func TestDistCommF32CodecPreservesBits(t *testing.T) {
 	adversarial := []float32{
 		0,
@@ -362,7 +303,6 @@ func TestDistCommF32CodecPreservesBits(t *testing.T) {
 		math.Float32frombits(0xffc00001), // negative NaN with payload
 	}
 
-	// (1) codec round-trip in isolation, plus the empty vector.
 	for _, v := range [][]float32{adversarial, {}} {
 		got, used, err := decodeF32(encodeF32(v))
 		if err != nil {
@@ -374,8 +314,6 @@ func TestDistCommF32CodecPreservesBits(t *testing.T) {
 		distAssertBitsEqual(t, fmt.Sprintf("codec round-trip len=%d", len(v)), got, v)
 	}
 
-	// (2) end-to-end through a 2-rank AllGather over the real wire: each rank holds its
-	// plan-shard of the adversarial vector; the concatenation must reproduce every bit.
 	plan, err := NewTPPlan(len(adversarial), 2)
 	if err != nil {
 		t.Fatalf("NewTPPlan: %v", err)
@@ -397,8 +335,6 @@ func TestDistCommF32CodecPreservesBits(t *testing.T) {
 	}
 }
 
-// TestDistCommConstructionFailsClosed pins the construction contract: a bad size at the
-// coordinator and a bad rank/size/nil at a worker are rejected before any wire I/O.
 func TestDistCommConstructionFailsClosed(t *testing.T) {
 	if _, err := Coordinate(nil, 0); err == nil {
 		t.Fatal("Coordinate(size=0) should fail closed")
@@ -422,9 +358,6 @@ func TestDistCommConstructionFailsClosed(t *testing.T) {
 	}
 }
 
-// TestDistCommCoordinateRejectsBadAnnounce proves the coordinator refuses a worker that
-// announces an out-of-range rank (a corrupt/buggy peer), closing it rather than indexing
-// out of bounds.
 func TestDistCommCoordinateRejectsBadAnnounce(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

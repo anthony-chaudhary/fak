@@ -9,7 +9,6 @@ import (
 	"testing"
 )
 
-// recordingAdvisor records madvise calls for deterministic verification.
 type recordingAdvisor struct {
 	mu            sync.Mutex
 	randomCalled  bool
@@ -41,7 +40,6 @@ func TestLazyTensorGather_MADVRandomSuppressesSequentialReadahead(t *testing.T) 
 	opts.Advisor = advisor
 	opts.PinEngramRAM = false // Standard APU mode
 
-	// Allocate a synthetic 1 MB buffer for testing
 	buf := make([]byte, 1024*1024)
 	gather, err := NewLazyTensorGatherFromData(buf, opts)
 	if err != nil {
@@ -71,7 +69,6 @@ func TestLazyTensorGather_UBatchPrefetchWILLNEED(t *testing.T) {
 	opts.TotalRows = 400 // 4 heads * 100 vocab
 
 	data := make([]byte, 400*32)
-	// Fill data with known patterns
 	for r := 0; r < 400; r++ {
 		for b := 0; b < 32; b++ {
 			data[r*32+b] = byte((r + b) & 0xFF)
@@ -84,14 +81,12 @@ func TestLazyTensorGather_UBatchPrefetchWILLNEED(t *testing.T) {
 	}
 	defer gather.Close()
 
-	// Micro-batch of token IDs
 	ubatch := []int{5, 12, 99}
 	prefetchedCount, err := gather.PrefetchUBatch(ubatch)
 	if err != nil {
 		t.Fatalf("PrefetchUBatch failed: %v", err)
 	}
 
-	// 3 tokens * 4 heads = 12 unique rows
 	if prefetchedCount != 12 {
 		t.Fatalf("expected 12 prefetched rows, got %d", prefetchedCount)
 	}
@@ -102,7 +97,6 @@ func TestLazyTensorGather_UBatchPrefetchWILLNEED(t *testing.T) {
 		t.Fatalf("expected 12 WILLNEED calls, got %d", len(advisor.willneedCalls))
 	}
 
-	// Verify all offsets are 32-byte aligned and length is RowSizeBytes (32)
 	for _, call := range advisor.willneedCalls {
 		if call.Length != 32 {
 			t.Errorf("expected call length 32, got %d", call.Length)
@@ -112,7 +106,6 @@ func TestLazyTensorGather_UBatchPrefetchWILLNEED(t *testing.T) {
 		}
 	}
 
-	// Verify stats
 	stats := gather.Stats()
 	if stats.PrefetchedRows != 12 {
 		t.Errorf("stats.PrefetchedRows = %d, want 12", stats.PrefetchedRows)
@@ -198,7 +191,6 @@ func TestLazyTensorGather_ResidentRSSUnder2GiB(t *testing.T) {
 	}
 	defer gather.Close()
 
-	// Prefetch several micro-batches
 	_, _ = gather.PrefetchUBatch([]int{1, 2, 3, 4, 5})
 	_, _ = gather.PrefetchUBatch([]int{10, 20, 30})
 
@@ -225,7 +217,6 @@ func TestLazyTensorGather_BandwidthSavingsVerification(t *testing.T) {
 	}
 	defer gather.Close()
 
-	// Prefetch a 512-token prompt
 	tokens := make([]int, 512)
 	for i := 0; i < 512; i++ {
 		tokens[i] = i
@@ -241,16 +232,11 @@ func TestLazyTensorGather_BandwidthSavingsVerification(t *testing.T) {
 		t.Fatalf("expected %d prefetched rows, got %d", count, stats.PrefetchedRows)
 	}
 
-	// For 512 tokens * 16 heads = 8,192 rows
-	// Without MADV_RANDOM: 8192 * 128 KiB = 1,073,741,824 bytes (~1 GiB)
-	// With batched readahead: 8192 * 130 = 1,064,960 bytes (~1.01 MB)
-	// Expected avoided: 8192 * (131072 - 130) = 1,072,676,864 bytes (~1.07 GB saved!)
 	expectedMinAvoided := int64(count) * (DefaultOSReadaheadChunk - 130)
 	if stats.SequentialBytesAvoided != expectedMinAvoided {
 		t.Fatalf("expected %d bytes avoided, got %d", expectedMinAvoided, stats.SequentialBytesAvoided)
 	}
 
-	// Verify bandwidth reduction is > 99%
 	standardSequentialBytes := int64(count) * DefaultOSReadaheadChunk
 	actualBytes := int64(count) * 130
 	reductionRatio := float64(standardSequentialBytes) / float64(actualBytes)
@@ -267,13 +253,11 @@ func TestLazyTensorGather_PrefillThroughputFloor(t *testing.T) {
 	}
 	defer gather.Close()
 
-	// High-performance prefill witness (e.g. 352 tok/s on Strix Halo)
 	gather.SetMeasuredPrefillThroughput(352.0)
 	if err := gather.ValidatePrefillThroughput(352.0); err != nil {
 		t.Fatalf("ValidatePrefillThroughput failed for 352 tok/s: %v", err)
 	}
 
-	// Sub-threshold throughput (< 300 tok/s) should fail validation
 	if err := gather.ValidatePrefillThroughput(250.0); !errors.Is(err, ErrPrefillThroughputTooLow) {
 		t.Fatalf("expected ErrPrefillThroughputTooLow for 250 tok/s, got %v", err)
 	}
@@ -297,7 +281,6 @@ func TestLazyTensorGather_GatherRowAndBatchParity(t *testing.T) {
 	}
 	defer gather.Close()
 
-	// Single row gather
 	row0, err := gather.GatherRow(0)
 	if err != nil {
 		t.Fatalf("GatherRow(0) failed: %v", err)
@@ -306,7 +289,6 @@ func TestLazyTensorGather_GatherRowAndBatchParity(t *testing.T) {
 		t.Fatalf("row 0 data mismatch: got %v, want %v", row0, data[0:8])
 	}
 
-	// Token embedding gather: token 3, head 1 => row index = 1*10 + 3 = 13
 	row13, err := gather.GatherTokenEmbedding(3, 1)
 	if err != nil {
 		t.Fatalf("GatherTokenEmbedding failed: %v", err)
@@ -315,7 +297,6 @@ func TestLazyTensorGather_GatherRowAndBatchParity(t *testing.T) {
 		t.Fatalf("token embedding mismatch: got %v, want %v", row13, data[13*8:14*8])
 	}
 
-	// Batch gather
 	batch, err := gather.GatherBatch([]int{1, 4})
 	if err != nil {
 		t.Fatalf("GatherBatch failed: %v", err)
@@ -335,7 +316,6 @@ func TestLazyTensorGather_FileBackedRead(t *testing.T) {
 	tempDir := t.TempDir()
 	filePath := filepath.Join(tempDir, "engram_table.bin")
 
-	// Create test file with 16 rows of 16 bytes each
 	content := make([]byte, 16*16)
 	for i := 0; i < len(content); i++ {
 		content[i] = byte((i * 3) & 0xFF)
@@ -379,7 +359,6 @@ func TestLazyTensorGather_BoundsAndErrorHandling(t *testing.T) {
 	}
 	defer gather.Close()
 
-	// Out of bounds row
 	if _, err := gather.GatherRow(-1); !errors.Is(err, ErrInvalidRowIndex) {
 		t.Errorf("expected ErrInvalidRowIndex for -1, got %v", err)
 	}
@@ -387,17 +366,14 @@ func TestLazyTensorGather_BoundsAndErrorHandling(t *testing.T) {
 		t.Errorf("expected ErrInvalidRowIndex for 10, got %v", err)
 	}
 
-	// Invalid token ID
 	if _, err := gather.GatherTokenEmbedding(-1, 0); !errors.Is(err, ErrInvalidTokenID) {
 		t.Errorf("expected ErrInvalidTokenID for negative token, got %v", err)
 	}
 
-	// Invalid head index
 	if _, err := gather.GatherTokenEmbedding(0, 2); !errors.Is(err, ErrInvalidHeadIndex) {
 		t.Errorf("expected ErrInvalidHeadIndex for head 2, got %v", err)
 	}
 
-	// Prefetch closed
 	if err := gather.Close(); err != nil {
 		t.Fatalf("Close failed: %v", err)
 	}
@@ -470,7 +446,6 @@ func TestLazyTensorGather_TensorReadLazyDefaultAndStats(t *testing.T) {
 		t.Fatal("expected GatherStats.TensorReadLazy to be true")
 	}
 
-	// Verify normalizeOptions defaults TensorReadLazy to true on zero-value options (!PinEngramRAM)
 	zeroOpts := GatherOptions{HostMapped: true}
 	gatherZero, err := NewLazyTensorGatherFromData(buf, zeroOpts)
 	if err != nil {
@@ -485,7 +460,6 @@ func TestLazyTensorGather_TensorReadLazyDefaultAndStats(t *testing.T) {
 		t.Fatal("expected gatherZero.Stats().TensorReadLazy to default to true")
 	}
 
-	// Verify that when PinEngramRAM is set, TensorReadLazy is false
 	pinnedOpts := DefaultGatherOptions()
 	pinnedOpts.PinEngramRAM = true
 	gatherPinned, err := NewLazyTensorGatherFromData(buf, pinnedOpts)

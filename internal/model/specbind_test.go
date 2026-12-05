@@ -8,10 +8,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/polymodel"
 )
 
-// TestSpecDecodeGreedyMatchesGreedyAndAccepts is the #5098 witness for the pure engine
-// binding: greedy speculative decode over live Sessions is TOKEN-IDENTICAL to plain greedy
-// decode (Session.Generate), and — because a same-weights drafter predicts the target's own
-// argmax at every position — the mean acceptance length is > 1 (drafting bought throughput).
 func TestSpecDecodeGreedyMatchesGreedyAndAccepts(t *testing.T) {
 	m := NewSynthetic(cfgV(64, 4, 4, 2, 16, 128))
 	prompt := []int{1, 2, 3, 4, 5, 6, 7, 8}
@@ -41,11 +37,6 @@ func TestSpecDecodeGreedyMatchesGreedyAndAccepts(t *testing.T) {
 	}
 }
 
-// coResidentPool builds a residency Pool with two same-family, prefill-shareable models — a
-// big verifier and a cheaper small drafter — so PickDrafter/BridgeRoles resolve them as a
-// co-resident speculation pair. Both map to sessions of the SAME synthetic weights in the
-// tests below, which makes the drafter a perfect predictor (acceptance > 1) while keeping the
-// residency descriptors genuinely distinct.
 func coResidentPool() *polymodel.Pool {
 	pool := polymodel.NewPool(1 << 30)
 	pool.Admit(polymodel.Model{ID: "big", Family: "fam", WeightBytes: 100, PrefixDigest: "d"})
@@ -53,9 +44,6 @@ func coResidentPool() *polymodel.Pool {
 	return pool
 }
 
-// TestSpecDecodeGreedyResolvedGateDefaultOff is the #5098 gate assertion: with FAK_POLYMODEL
-// unset, the request-path entry NEVER speculates (ok=false), even with a fully co-resident
-// drafter available — the caller falls back to plain self-decode.
 func TestSpecDecodeGreedyResolvedGateDefaultOff(t *testing.T) {
 	if polymodel.Enabled() {
 		t.Skip("FAK_POLYMODEL is set in the environment; the default-off assertion needs it unset")
@@ -73,9 +61,6 @@ func TestSpecDecodeGreedyResolvedGateDefaultOff(t *testing.T) {
 	}
 }
 
-// TestSpecDecodeGreedyResolvedRunsWhenEnabled proves the gated request path, once opted in via
-// FAK_POLYMODEL, resolves the cheapest co-resident drafter (PickDrafter → "small") and runs a
-// lossless speculative decode with acceptance > 1.
 func TestSpecDecodeGreedyResolvedRunsWhenEnabled(t *testing.T) {
 	t.Setenv(polymodel.FlagEnv, "on")
 	m := NewSynthetic(cfgV(64, 4, 4, 2, 16, 128))

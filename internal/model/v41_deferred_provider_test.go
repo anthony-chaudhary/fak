@@ -23,8 +23,6 @@ func (b *v41ExplicitDeferredProviderOwner) V41DeferredStatusForModel() (compute.
 }
 
 // fak-test:runtime fast est=1ms lane=default
-// Actual model publication/readback consumers select an operator separately
-// from tensor ownership. Host ledger arithmetic is wiring proof only.
 func TestV41DeferredProviderModelReadback(t *testing.T) {
 	t.Setenv(v41DeferredBF16PublishEnv, "1")
 	for _, mode := range []string{"provided", "refused", "nil-admitted", "legacy"} {

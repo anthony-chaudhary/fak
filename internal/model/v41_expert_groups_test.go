@@ -1,29 +1,5 @@
 package model
 
-// v41_expert_groups_test.go -- the #13304 witness for bounded V4.1 prefill
-// routed-expert triple reuse across token groups.
-//
-// The token-major MoE contraction (v41_forward.go, the `for t { for pick { ... } }`
-// loop) materializes, contracts and releases one expert triple per (token, pick).
-// The #13296 layer-scoped f32 cache defers the fault of a repeated
-// (expert, projection) ONLY while the interleaved working set fits its bound. When
-// a bounded panel of prefill tokens routes DIFFERENT experts whose union exceeds
-// the cache, token-major order re-faults an expert the next token had already read
-// one token earlier: the panel's distinct reads become token-count-many reads of
-// the same slabs.
-//
-// #13304 bounds this by grouping the panel's routed picks by expert: materialize
-// ONE expert triple, contract every (token, slot) row assigned to it, release it,
-// then replay the per-token weighted sums in ORIGINAL slot order. The two
-// properties the witness pins are:
-//
-//  1. Every distinct routed projection in the panel is faulted exactly once,
-//     independent of how the tokens order the same experts (alternating routes
-//     that token-major order would thrash).
-//  2. The weighted output is byte-for-byte the token-major reference: each pick's
-//     weight is applied to its own row exactly once, in original slot order, and
-//     duplicate experts / repeated routes do not double-count.
-
 import (
 	"errors"
 	"math"
@@ -88,9 +64,6 @@ func (b *v41ExpertPanelRecorder) V41ReadDeferred(statuses []compute.V41DeferredS
 	return verdicts, values, err
 }
 
-// v41IDWithoutDeferredBackend advertises routed-ID but deliberately omits the
-// deferred-status interface. Its routed-ID operations must remain untouched:
-// grouped prefill must decline the panel before staging or dispatching it.
 type v41IDWithoutDeferredBackend struct {
 	compute.Backend
 	idCalls int
@@ -123,17 +96,11 @@ func (b *v41IDWithoutDeferredBackend) V41RoutedPublishSumDeferred(compute.Tensor
 	return compute.Tensor{}, compute.V41DeferredStatus{}, errors.New("unexpected routed-ID dispatch")
 }
 
-// v41GroupPicks builds a deterministic per-token pick set that cycles through a
-// declared expert pool with a declared per-token window, so alternating routes
-// share experts across tokens in a non-contiguous way (the thrash regime).
 func v41GroupPicks(tokens, experts, perToken int) [][]routePick {
 	out := make([][]routePick, tokens)
 	for t := 0; t < tokens; t++ {
 		picks := make([]routePick, perToken)
 		for k := 0; k < perToken; k++ {
-			// A stride that is coprime with `experts` visits every expert before
-			// repeating, so a multi-token panel overlaps heavily yet never reads an
-			// expert contiguously in token-major order.
 			e := (t*perToken + k) % experts
 			picks[k] = routePick{expert: e, weight: 0.5 + float32((t+k)%3)*0.25}
 		}
@@ -142,9 +109,6 @@ func v41GroupPicks(tokens, experts, perToken int) [][]routePick {
 	return out
 }
 
-// TestV41ExpertGroupsReadsEachDistinctOnce is the #13304 DoD item-1 witness: a
-// bounded panel whose alternating routes share experts reads each distinct
-// (expert) materialization once per panel, not once per (token, pick).
 func TestV41ExpertGroupsReadsEachDistinctOnce(t *testing.T) {
 	const (
 		tokens   = 8
@@ -158,8 +122,6 @@ func TestV41ExpertGroupsReadsEachDistinctOnce(t *testing.T) {
 		t.Fatalf("panel grouped %d experts, want %d (each distinct routed expert materialized once)", len(plan), experts)
 	}
 
-	// Each (token, slot) pick must appear in exactly one group, with its original
-	// slot index retained for replay.
 	seen := make(map[[2]int]bool)
 	rows := 0
 	for _, g := range plan {
@@ -182,8 +144,6 @@ func TestV41ExpertGroupsReadsEachDistinctOnce(t *testing.T) {
 		t.Fatalf("plan covers %d rows, want %d (every pick exactly once)", rows, tokens*perToken)
 	}
 
-	// Within a group, rows must be in stable (token, slot) ascending order so the
-	// replay is deterministic and never reorders a token's arithmetic.
 	for _, g := range plan {
 		for i := 1; i < len(g.Rows); i++ {
 			a, b := g.Rows[i-1], g.Rows[i]
@@ -195,10 +155,6 @@ func TestV41ExpertGroupsReadsEachDistinctOnce(t *testing.T) {
 	}
 }
 
-// TestV41ExpertGroupsMatchTokenMajorReference is the #13304 DoD item-2 witness:
-// the grouped replay reproduces the token-major reference byte-for-byte. The
-// reference is computed directly here (never by calling the grouped code), so the
-// oracle and the implementation are independent.
 func TestV41ExpertGroupsMatchTokenMajorReference(t *testing.T) {
 	const (
 		tokens   = 8
@@ -208,8 +164,6 @@ func TestV41ExpertGroupsMatchTokenMajorReference(t *testing.T) {
 	)
 	picks := v41GroupPicks(tokens, experts, perToken)
 
-	// Distinct, deterministic expert outputs so a mis-keyed or double-weighted row
-	// changes the sum observably.
 	expertOut := make([][]float32, experts)
 	for e := range expertOut {
 		v := make([]float32, H)
@@ -219,7 +173,6 @@ func TestV41ExpertGroupsMatchTokenMajorReference(t *testing.T) {
 		expertOut[e] = v
 	}
 
-	// Token-major reference: accumulate each pick's weight into its own token row.
 	ref := make([][]float32, tokens)
 	for t := range ref {
 		ref[t] = make([]float32, H)
@@ -236,8 +189,6 @@ func TestV41ExpertGroupsMatchTokenMajorReference(t *testing.T) {
 	}
 	_ = contract
 
-	// Grouped replay: one materialization per expert, rows contracted, then the
-	// per-token weighted sum replayed in original slot order.
 	plan := v41PlanExpertGroups(picks)
 	got := make([][]float32, tokens)
 	for t := range got {
@@ -267,9 +218,6 @@ func TestV41ExpertGroupsMatchTokenMajorReference(t *testing.T) {
 	}
 }
 
-// TestV41ExpertGroupsDuplicateExpertsWeightedOnce pins the adversarial edge: a
-// token that routes the SAME expert more than once (possible under the reduced
-// fixtures) must have both picks applied, each exactly once, in slot order.
 func TestV41ExpertGroupsDuplicateExpertsWeightedOnce(t *testing.T) {
 	picks := [][]routePick{
 		{{expert: 2, weight: 0.5}, {expert: 0, weight: 0.25}, {expert: 2, weight: 0.75}},
@@ -291,9 +239,6 @@ func TestV41ExpertGroupsDuplicateExpertsWeightedOnce(t *testing.T) {
 	}
 }
 
-// TestV41ExpertGroupsEmptyAndSingle is the bounded-degenerate witness: an empty
-// panel groups to nothing, and a single pick groups to exactly one expert, so the
-// seam is inert off the multi-token path.
 func TestV41ExpertGroupsEmptyAndSingle(t *testing.T) {
 	if got := v41PlanExpertGroups(nil); len(got) != 0 {
 		t.Fatalf("nil panel grouped %d experts, want 0", len(got))
@@ -307,14 +252,6 @@ func TestV41ExpertGroupsEmptyAndSingle(t *testing.T) {
 	}
 }
 
-// TestV41ExpertGroupsForwardMatchesTokenMajor is the end-to-end #13304 witness on
-// the REAL reduced forward: a multi-token prefill executed through the grouped
-// contraction must produce output-identical logits to the historical token-major
-// stream on the same model, and must not read MORE routed projections than the
-// token-major stream. The tier-only fixture (routed experts live only in the
-// checkpoint tier) makes the tier's own Reads counter an independent witness of
-// the read count, so the equivalence is asserted against real execution, not the
-// plan alone.
 func TestV41ExpertGroupsForwardMatchesTokenMajor(t *testing.T) {
 	ids := []int{1, 1, 1, 1, 1, 1, 1, 1}
 
@@ -335,7 +272,6 @@ func TestV41ExpertGroupsForwardMatchesTokenMajor(t *testing.T) {
 	}
 	tmReads := tokenMajor.expertCheckpoint.Stats().Reads
 
-	// The two paths must be output-identical: same logits for every position.
 	if len(gAct.Logits) != len(tmAct.Logits) {
 		t.Fatalf("grouped emitted %d logit rows, token-major %d", len(gAct.Logits), len(tmAct.Logits))
 	}
@@ -351,8 +287,6 @@ func TestV41ExpertGroupsForwardMatchesTokenMajor(t *testing.T) {
 		}
 	}
 
-	// The grouped path reads each distinct routed projection once, so it may not
-	// fault more than the token-major stream it replaces.
 	if gReads > tmReads {
 		t.Fatalf("grouped prefill faulted %d projections, token-major %d: grouping regressed the read count",
 			gReads, tmReads)
@@ -363,22 +297,7 @@ func TestV41ExpertGroupsForwardMatchesTokenMajor(t *testing.T) {
 	t.Logf("routed-projection tier reads: grouped=%d token-major=%d (distinct-set bound)", gReads, tmReads)
 }
 
-// TestV41ExpertGroupsThrashRegimeBoundsReads is the #13304 frontier witness: at a
-// layer-cache budget SMALLER than the panel's routed union, the token-major stream
-// thrashes the cache (a distinct expert evicted before the next token re-reads it)
-// so its tier Reads scale with the token count, while the grouped stream faults
-// each distinct projection once and is therefore token-count-independent. The
-// outputs stay byte-identical.
-//
-// The fixture's reduced geometry (width 256) sizes one projection slab at
-// v41TierWidth * (v41TierWidth/qkK) * q4kBlockBytes bytes; a cache budget of one
-// slab cannot hold a whole expert triple, so the token-major path re-faults every
-// token and grouping is the only way to bound the reads.
 func TestV41ExpertGroupsThrashRegimeBoundsReads(t *testing.T) {
-	// This witness drives the package-global budget/force overrides, so restore
-	// them even on the success path: a leaked override (the pre-#13516 success
-	// path left v41TestLayerCacheBudgetOverride at one slab) shrinks the
-	// layer cache for every later test in the package.
 	t.Cleanup(func() {
 		v41ForceTokenMajor = false
 		v41TestLayerCacheBudgetOverride = 0
@@ -387,13 +306,8 @@ func TestV41ExpertGroupsThrashRegimeBoundsReads(t *testing.T) {
 	one := []int{1}
 	long := []int{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}
 
-	// One projection slab is the smallest non-zero budget: it retains a single
-	// (expert, projection) and evicts it before the next, i.e. the strictest
-	// thrash regime.
 	const slabBytes = int64(v41TierWidth) * (v41TierWidth / qkK) * q4kBlockBytes
 
-	// Distinct-set floor: a 1-token prefill faults exactly its distinct routed
-	// projections, which no token-major or grouped panel may undercut.
 	mDistinct, _ := v41TierOnlyBudgetModel(t, 0)
 	v41TestLayerCacheBudgetOverride = slabBytes
 	if _, err := mDistinct.forwardV41(one, nil); err != nil {
@@ -402,8 +316,6 @@ func TestV41ExpertGroupsThrashRegimeBoundsReads(t *testing.T) {
 	}
 	distinctReads := mDistinct.expertCheckpoint.Stats().Reads
 
-	// Token-major: under this budget the layer cache cannot hold a triple, so the
-	// interleaved distinct experts evict each other and reads scale with tokens.
 	mTokenMajor, _ := v41TierOnlyBudgetModel(t, 0)
 	v41ForceTokenMajor = true
 	v41TestLayerCacheBudgetOverride = slabBytes
@@ -419,8 +331,6 @@ func TestV41ExpertGroupsThrashRegimeBoundsReads(t *testing.T) {
 		t.Fatalf("fixture did not thrash: token-major 16-token reads %d, 1-token floor %d", tmReads, distinctReads)
 	}
 
-	// Grouped: each distinct projection is materialized once for the panel, so the
-	// 16-token reads collapse to the 1-token distinct floor.
 	mGrouped, _ := v41TierOnlyBudgetModel(t, 0)
 	v41TestLayerCacheBudgetOverride = slabBytes
 	if _, gErr := mGrouped.forwardV41(long, nil); gErr != nil {
@@ -441,17 +351,6 @@ func TestV41ExpertGroupsThrashRegimeBoundsReads(t *testing.T) {
 		slabBytes, tmReads, gReads, distinctReads)
 }
 
-// TestV41ExpertGroupsDeviceSeam is the #13511 witness: a MULTI-TOKEN prefill
-// (seq > 1, the expert-major grouped contraction) through a device-capable V4.1
-// session must offer every routed row to the shared device gate/up operation, so
-// gate/up run on the backend, zero-limit SwiGLU remains fused there, and Q3_K down stays on
-// the host -- exactly the engine split #13358 wires into the token-major arm. On a
-// session whose state carries no callback (Model.Forward, or no device backend)
-// the grouped path must stay byte-for-byte the historical host stream.
-//
-// [SW-VERIFIED]: the device backend forwards to cpu-ref (compute.Default()); this
-// is a deterministic software contract, NOT a physical GPU qualification. No
-// [HW-WITNESSED] criterion is claimed.
 // fak-test:runtime medium est=30s lane=default
 func TestV41ExpertGroupsDeviceSeam(t *testing.T) {
 	setQ4KSDOTForTest(false)
@@ -465,11 +364,8 @@ func TestV41ExpertGroupsDeviceSeam(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			m.Cfg.SwigluLimit = limit
-			// A multi-token panel: seq > 1 selects the grouped (expert-major) contraction.
 			ids := []int{1, 2, 3, 4}
 
-			// Host oracle: a session with no device backend binds no callback, so the
-			// grouped path runs the historical host gate/up/down triple.
 			hostSess := &Session{M: m}
 			hostState := hostSess.v41State()
 			if hostState.expertGateUp != nil {
@@ -483,13 +379,9 @@ func TestV41ExpertGroupsDeviceSeam(t *testing.T) {
 				t.Fatalf("host arm emitted %d logit rows, want %d", len(hostAct.Logits), len(ids))
 			}
 
-			// Device arm: the SAME multi-token panel through the grouped contraction with
-			// the device gate/up callback bound. Every routed row must reach the seam.
 			be := &v41HalSeamBackend{Backend: compute.Default()}
 			devSess := &Session{M: m, Backend: be, halW: map[string]compute.Tensor{}}
 			devState := devSess.v41State()
-			// Isolate routed rows; shared activation is covered by the
-			// default-session shared activation witness, including limit zero.
 			devState.sharedActivation = nil
 			if devState.expertGateUp == nil {
 				t.Fatal("a DeviceMemory session did not bind the device gate/up callback")
@@ -503,9 +395,6 @@ func TestV41ExpertGroupsDeviceSeam(t *testing.T) {
 			}
 			v41HalSeamDefaultProjectionRows(t, m, "prefill", len(ids), denseBefore, groupedBefore)
 
-			// (a) The grouped contraction offered EVERY routed row to the device seam:
-			// three MatMuls (gate, up, down) per (token, pick, layer) now that fak#13704
-			// added the device down seam, with fused SwiGLU at limit zero.
 			rows := len(ids) * m.Cfg.NumExpertsPerTok * m.Cfg.NumLayers
 			if expertMatMuls := v41HalSeamExpertMatMuls(t, devSess, be, rows); expertMatMuls != 3*rows {
 				t.Fatalf("device expert MatMul count = %d, want %d (gate+up+down per grouped row)", expertMatMuls, 3*rows)
@@ -514,8 +403,6 @@ func TestV41ExpertGroupsDeviceSeam(t *testing.T) {
 				t.Fatalf("zero-limit device SwiGLU count = %d, want %d (one fused SwiGLU per grouped row)", be.swiglu, rows)
 			}
 
-			// (b) The Q3_K down gained a Vulkan kernel in fak#13677, so with the fak#13704
-			// device down seam it is now staged device-side: no host expert GEMM remains.
 			stagedDown := 0
 			for l := 0; l < m.Cfg.NumLayers; l++ {
 				for e := 0; e < m.Cfg.NumExperts; e++ {
@@ -529,7 +416,6 @@ func TestV41ExpertGroupsDeviceSeam(t *testing.T) {
 				t.Fatal("no Q3_K down projection was staged on the device; the fak#13704 grouped down seam did not fire")
 			}
 
-			// (c) Token-history parity: device gate/up + host down reproduces the host triple.
 			if len(devAct.Logits) != len(hostAct.Logits) {
 				t.Fatalf("device arm returned %d logit rows, want %d", len(devAct.Logits), len(hostAct.Logits))
 			}
@@ -541,11 +427,6 @@ func TestV41ExpertGroupsDeviceSeam(t *testing.T) {
 	}
 }
 
-// TestV41ExpertGroupsRoutedIDPanels is the grouped-prefill counterpart to the
-// decode-layer routed-ID witness. Rows for one expert share its held Q2_K/Q3_K
-// projections, while each row keeps its own activation and route weight. The
-// panel must publish behind one deferred read, then replay the returned rows by
-// their original (token, slot) keys without changing BF16-visible logits.
 // fak-test:runtime slow est=30s lane=default
 func TestV41ExpertGroupsRoutedIDPanels(t *testing.T) {
 	v41PanelTestEnv(t, "FAK_V41_PREFILL_EXPERT_PANEL", "1", true)
@@ -638,10 +519,6 @@ func TestV41ExpertGroupsRoutedIDPanels(t *testing.T) {
 	}
 }
 
-// TestV41ExpertGroupsRoutedIDPanelSingletonTail keeps a trailing row inside a
-// legal panel rather than declining after earlier rows have been dispatched.
-// Explicit picks make the per-expert group size deterministic; this is a
-// cpu-ref software witness, not hardware or performance qualification.
 // fak-test:runtime medium est=5s lane=default
 func TestV41ExpertGroupsRoutedIDPanelSingletonTail(t *testing.T) {
 	v41PanelTestEnv(t, "FAK_V41_PREFILL_EXPERT_PANEL", "1", true)
@@ -705,10 +582,6 @@ func TestV41ExpertGroupsRoutedIDPanelSingletonTail(t *testing.T) {
 	}
 }
 
-// TestV41ExpertGroupsRoutedIDPanelFailureDoesNotReplay pins the selected-work
-// boundary: once the panel has dispatched, a deferred numeric verdict closes
-// the session and returns the typed failure. It must never retry rows through
-// the historical per-row or host expert paths.
 // fak-test:runtime slow est=15s lane=default
 func TestV41ExpertGroupsRoutedIDPanelFailureDoesNotReplay(t *testing.T) {
 	v41PanelTestEnv(t, "FAK_V41_PREFILL_EXPERT_PANEL", "1", true)
@@ -730,10 +603,6 @@ func TestV41ExpertGroupsRoutedIDPanelFailureDoesNotReplay(t *testing.T) {
 	}
 }
 
-// TestV41ExpertGroupsRoutedIDPanelDeclinesBeforeDispatch proves interface
-// admission is atomic. Routed-ID without deferred status cannot form a checked
-// panel, so the existing grouped entrypoint must use its ordinary fallback and
-// never touch an ID upload or projection.
 // fak-test:runtime slow est=15s lane=default
 func TestV41ExpertGroupsRoutedIDPanelDeclinesBeforeDispatch(t *testing.T) {
 	v41PanelTestEnv(t, "FAK_V41_PREFILL_EXPERT_PANEL", "1", true)
@@ -759,9 +628,6 @@ func TestV41ExpertGroupsRoutedIDPanelDeclinesBeforeDispatch(t *testing.T) {
 	}
 }
 
-// TestV41ExpertGroupsRoutedIDPanelRequiresOptIn keeps the unqualified panel
-// geometry behind the established routed-ID opt-in. Unset and explicit-off
-// sessions must use the legacy grouped path without any panel ID operation.
 // fak-test:runtime slow est=30s lane=default
 func TestV41ExpertGroupsRoutedIDPanelRequiresOptIn(t *testing.T) {
 	v41PanelTestEnv(t, "FAK_V41_PREFILL_EXPERT_PANEL", "", false)
@@ -822,10 +688,6 @@ func TestV41ExpertGroupsRoutedIDPanelRequiresOptIn(t *testing.T) {
 	}
 }
 
-// TestV41ExpertGroupsDeviceSeamDeclinesWithoutDevice is the #13511 negative
-// control: the SAME multi-token grouped panel on a session with no device backend
-// must keep the callback nil and reproduce the historical host stream
-// byte-for-byte, so the seam is a strict addition to the grouped path.
 func TestV41ExpertGroupsDeviceSeamDeclinesWithoutDevice(t *testing.T) {
 	setQ4KSDOTForTest(false)
 	t.Cleanup(func() { setQ4KSDOTForTest(true) })
@@ -858,19 +720,6 @@ func TestV41ExpertGroupsDeviceSeamDeclinesWithoutDevice(t *testing.T) {
 	}
 }
 
-// TestV41ExpertGroupsDeviceSeamBoundsStreamedFaults is the #13516 regression: on a
-// MULTI-TOKEN prefill through the device gate/up seam (the grouped/expert-major
-// contraction) with routed experts carried ONLY by a stream-through checkpoint
-// tier, the tier fault count must be token-independent -- one fault per distinct
-// routed projection -- exactly as the token-major arm is. The #13511 grouped seam
-// resolved the down projection per ROW via hostExpertDown and never retained it in
-// the layer-scoped cache, so under the streamed regime every pick re-faulted w2 and
-// Reads scaled with the token count (the 2.1x Q2_K prefill regression #13516).
-//
-// The oracle is a 1-token device prefill (seq == 1, the token-major arm), which
-// cannot repeat a projection across the token dimension and therefore faults the
-// layer's distinct routed set times 3 on ANY correct implementation. The grouped
-// device panel of the SAME token must fault no more.
 func TestV41ExpertGroupsDeviceSeamBoundsStreamedFaults(t *testing.T) {
 	setQ4KSDOTForTest(false)
 	t.Cleanup(func() { setQ4KSDOTForTest(true) })
@@ -886,8 +735,6 @@ func TestV41ExpertGroupsDeviceSeamBoundsStreamedFaults(t *testing.T) {
 		return s
 	}
 
-	// 1-token floor: the token-major device arm faults each distinct routed
-	// projection once (gate+up staged once per expert, w2 faulted once per expert).
 	mOne, _ := v41TierOnlyBudgetModel(t, 0)
 	if _, err := mOne.forwardV41(one, deviceSession(mOne).v41State()); err != nil {
 		t.Fatalf("1-token device prefill: %v", err)
@@ -897,8 +744,6 @@ func TestV41ExpertGroupsDeviceSeamBoundsStreamedFaults(t *testing.T) {
 		t.Fatal("fixture faulted no routed projections; the read comparison would be vacuous")
 	}
 
-	// Grouped device panel: the SAME token eight times must not fault w2 once per
-	// pick. Reads must equal the 1-token distinct floor, not scale with tokens.
 	mLong, _ := v41TierOnlyBudgetModel(t, 0)
 	if _, err := mLong.forwardV41(long, deviceSession(mLong).v41State()); err != nil {
 		t.Fatalf("8-token grouped device prefill: %v", err)
@@ -910,15 +755,7 @@ func TestV41ExpertGroupsDeviceSeamBoundsStreamedFaults(t *testing.T) {
 	}
 }
 
-// TestV41ExpertGroupsReplayIsSlotOrdered pins the accumulation-order contract: a
-// token whose picks are spread across several expert groups must still have its
-// weighted terms summed in ORIGINAL SLOT ORDER, byte-identically to the
-// token-major loop. Grouping reorders the reads, never the arithmetic, and float
-// addition is not associative -- so a group-ordered replay could drift. The
-// oracle here adds the same per-slot products in slot order with no grouping.
 func TestV41ExpertGroupsReplayIsSlotOrdered(t *testing.T) {
-	// One token whose three picks land in three DIFFERENT groups (experts 5,1,3 in
-	// slots 0,1,2), plus a second token so the panel is multi-token.
 	picks := [][]routePick{
 		{{expert: 5, weight: 0.1}, {expert: 1, weight: 0.2}, {expert: 3, weight: 0.3}},
 		{{expert: 1, weight: 0.7}},
@@ -930,7 +767,6 @@ func TestV41ExpertGroupsReplayIsSlotOrdered(t *testing.T) {
 		5: {2.0, -0.125, 0.5, 0.0625},
 	}
 
-	// Slot-ordered oracle for token 0: ((w0*o5)+w1*o1)+w2*o3, left to right.
 	ref := make([][]float32, len(picks))
 	for tok := range picks {
 		ref[tok] = make([]float32, H)
@@ -977,7 +813,6 @@ func TestV41ExpertGroupsReplayIsSlotOrdered(t *testing.T) {
 // fak-test:justify why=regression when=changed:internal/model/v41_expert_groups.go
 // fak-test:runtime fast est=100ms lane=default
 func TestV41ExpertGroupsPackedRows(t *testing.T) {
-	// Preserve the prior planner as an independent ordering/allocation control.
 	legacy := func(picks [][]routePick) []v41ExpertGroup {
 		total := 0
 		for _, row := range picks {
@@ -1058,8 +893,6 @@ func TestV41ExpertGroupsPackedRows(t *testing.T) {
 	if !reflect.DeepEqual(retained, legacy(picks)) {
 		t.Fatal("allocation witness did not retain the complete plan")
 	}
-	// Map and group-header costs are shared. The control grows 32 independent
-	// row slices; the candidate needs one backing allocation for all 1024 rows.
 	if old-current < 31 {
 		t.Fatalf("group-row allocation reduction missing: control=%g candidate=%g", old, current)
 	}

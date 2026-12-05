@@ -9,8 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// This backend executes through cpu-ref. Its recorded native-seam dispatches
-// establish ownership, selection and lifetime wiring, never GPU qualification.
 type v41EPOwnerTestBackend struct {
 	*v41RoutedSwiGLUTestBackend
 	missingQ3      bool
@@ -140,8 +138,6 @@ func TestV41ExpertParallelDeviceOwner(t *testing.T) {
 					if mode == "descriptor-dtype" {
 						desc.dtype = compute.Q4_K
 					} else {
-						// Keep total bytes self-consistent with the overwritten
-						// descriptor. Native Q3_K geometry must still reject it.
 						desc.blockWeights, desc.blockBytes = qkK/2, q3kBlockBytes/2
 						for _, qt := range s.M.kqw {
 							if qt.kind == kindQ3K {
@@ -172,8 +168,6 @@ func TestV41ExpertParallelDeviceOwner(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// This is the production callback's real admission decline, after the
-		// session was bound. No gate/up, down or whole-host retry is permitted.
 		s.M.Cfg.ActGeluTanh = true
 		hostCalls := 0
 		_, err = s.M.v41FullRoutedExpertWithDevice(0, "ffn.experts.3", make([]float32, 256), .5, s.M.Cfg, routed,
@@ -276,8 +270,6 @@ func TestV41ExpertParallelDeviceOwner(t *testing.T) {
 						return fmt.Errorf("rank %d %s dispatches=%d want 3", rank, name, count)
 					}
 				}
-				// Session.Close retires private Q2/Q3 expert weights. Dense
-				// F32 weights belong to the model and intentionally survive.
 				for buffer := range b.expertBuffers {
 					if b.uploads[buffer] || b.frees[buffer] != 1 {
 						return fmt.Errorf("rank %d expert buffer live=%t frees=%d", rank, b.uploads[buffer], b.frees[buffer])

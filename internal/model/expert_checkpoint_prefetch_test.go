@@ -12,8 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/polymodel"
 )
 
-// overlapReaderAt serves bytes like bytes.Reader, holds each read briefly and records the
-// peak number of reads in flight, so a test can tell serial page-ins from overlapped ones.
 type overlapReaderAt struct {
 	r        *bytes.Reader
 	mu       sync.Mutex
@@ -82,8 +80,6 @@ func waitPrefetchSettled(t *testing.T, tier *ExpertCheckpointTier) {
 	t.Fatal("prefetched reads did not finish")
 }
 
-// A layer's misses are read together, and every demand fault is served from those reads: the
-// checkpoint is read once per projection, the bytes are the checkpoint's, and reads overlap.
 // fak-test:runtime fast est=300ms lane=default
 func TestExpertCheckpointPrefetchOverlapsReadsAndServesDemandOnce(t *testing.T) {
 	tier, src, blob, stride := prefetchTestTier(t)
@@ -115,8 +111,6 @@ func TestExpertCheckpointPrefetchOverlapsReadsAndServesDemandOnce(t *testing.T) 
 	}
 }
 
-// A handoff nobody consumes is dropped two prefetch generations later, so prefetched bytes stay
-// bounded, and a later demand for that projection reads the checkpoint again.
 // fak-test:runtime fast est=300ms lane=default
 func TestExpertCheckpointPrefetchDropsUnconsumedHandoffs(t *testing.T) {
 	tier, _, _, _ := prefetchTestTier(t)
@@ -143,8 +137,6 @@ func TestExpertCheckpointPrefetchDropsUnconsumedHandoffs(t *testing.T) {
 	}
 }
 
-// Unindexed hints must not allocate job storage proportional to caller input, even when
-// nothing is admitted. No source or goroutine is needed to exercise the real Prefetch path.
 // fak-test:runtime fast est=20ms lane=default
 func TestExpertCheckpointPrefetchBoundsJobStorage(t *testing.T) {
 	for _, tc := range []struct {
@@ -159,8 +151,6 @@ func TestExpertCheckpointPrefetchBoundsJobStorage(t *testing.T) {
 		{"over-cap", 4096, fakExpertPrefetchJobs + 1, 16 << 10},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Stay nonparallel: TotalAlloc is process-wide. Build the input and tier
-			// before measuring so only Prefetch's bookkeeping is charged here.
 			names := make([]string, tc.names)
 			tier := NewExpertCheckpointTier(0)
 			tier.prefetchJobs = tc.active
@@ -172,8 +162,6 @@ func TestExpertCheckpointPrefetchBoundsJobStorage(t *testing.T) {
 			if got != 0 || tier.prefetchJobs != tc.active {
 				t.Fatalf("unindexed hints admitted %d jobs, active=%d, want 0 and %d", got, tier.prefetchJobs, tc.active)
 			}
-			// Allow allocator rounding and process-wide runtime noise without
-			// allowing job storage proportional to the large caller input.
 			if allocated := after.TotalAlloc - before.TotalAlloc; allocated > tc.maxBytes {
 				t.Fatalf("Prefetch of %d names with %d active jobs allocated %d bytes, want <= %d", tc.names, tc.active, allocated, tc.maxBytes)
 			}
@@ -181,15 +169,8 @@ func TestExpertCheckpointPrefetchBoundsJobStorage(t *testing.T) {
 	}
 }
 
-// TestExpertCheckpointPrefetchBoundedOwnership pins the ownership contract Prefetch owes the
-// checkpoint: speculative work is bounded in aggregate, declined outright on an allocation path
-// whose true extent is not the projection stride, and settled exactly once even when the read
-// panics. Each subcase is deterministic and channel/ledger gated -- no timing is the oracle.
 // fak-test:runtime fast est=500ms lane=default
 func TestExpertCheckpointPrefetchBoundedOwnership(t *testing.T) {
-	// The aggregate bound is on ADMITTED jobs, not on one call's readers: a single call offering
-	// more names than the cap admits exactly the cap and declines the rest, so the tier's
-	// speculative read set cannot grow with the caller's input length.
 	t.Run("aggregate-job-bound", func(t *testing.T) {
 		const n = 2 * fakExpertPrefetchJobs
 		tier, src, _, _ := oneCopyGateTier(t, n, 0, 17)
@@ -205,7 +186,6 @@ func TestExpertCheckpointPrefetchBoundedOwnership(t *testing.T) {
 		if len(offsets) != fakExpertPrefetchJobs {
 			t.Fatalf("admitted %d reads, want %d", len(offsets), fakExpertPrefetchJobs)
 		}
-		// Exactly-once settlement: every admitted job released its share of the aggregate bound.
 		tier.mu.Lock()
 		jobs := tier.prefetchJobs
 		tier.mu.Unlock()
@@ -214,9 +194,6 @@ func TestExpertCheckpointPrefetchBoundedOwnership(t *testing.T) {
 		}
 	})
 
-	// A page-cache cold read allocates a page-aligned buffer and returns a stride-length subslice,
-	// so charging the stride would undercount the backing allocation. Prefetch declines that path
-	// rather than silently assuming its extent; demand serving is untouched.
 	t.Run("declines-page-cache-accounting", func(t *testing.T) {
 		tier, reader, name, stride := mappedCheckpointFixture(t, ExpertCheckpointQ4K, 0, true, false)
 		if got := tier.Prefetch([]string{name}); got != 0 {
@@ -231,7 +208,6 @@ func TestExpertCheckpointPrefetchBoundedOwnership(t *testing.T) {
 		}
 	})
 
-	// A sparse overlay read has its own allocation path, so the same decline applies.
 	t.Run("declines-sparse-overlay", func(t *testing.T) {
 		tier, reader, name, stride := mappedCheckpointFixture(t, ExpertCheckpointQ4K, 0, false, true)
 		if got := tier.Prefetch([]string{name}); got != 0 {
@@ -246,8 +222,6 @@ func TestExpertCheckpointPrefetchBoundedOwnership(t *testing.T) {
 		}
 	})
 
-	// A zero budget is the documented stream-through default, not a decline: the faulted slab is
-	// handed to the caller and dropped, so a hint on a zero-budget tier still starts its read.
 	t.Run("zero-budget-still-prefetches", func(t *testing.T) {
 		tier, src, _, _ := oneCopyGateTier(t, 1, 0, 23)
 		name := expertName(0, 0, "gate_proj.weight")
@@ -260,8 +234,6 @@ func TestExpertCheckpointPrefetchBoundedOwnership(t *testing.T) {
 		}
 	})
 
-	// A background panic must not terminate the process, must release the loading owner and the
-	// aggregate job counter, and must leave the key retryable.
 	t.Run("panic-settles-ownership-once", func(t *testing.T) {
 		tier, reader, stride := checkpointFlightFixture(t, 0)
 		name := expertName(0, 0, "gate_proj.weight")
@@ -386,8 +358,6 @@ func TestExpertCheckpointPrefetchDelayedGeneration(t *testing.T) {
 	}
 }
 
-// checkpointPrefetchExitReader gates the first worker wave, then aborts selected
-// offsets without returning. Its deferred active count runs before load settlement.
 type checkpointPrefetchExitReader struct {
 	data       []byte
 	entered    chan int64
@@ -424,9 +394,6 @@ func (r *checkpointPrefetchExitReader) unblock() {
 	r.releaseOne.Do(func() { close(r.release) })
 }
 
-// A load's Goexit finalizer is insufficient if it also retires the only worker
-// that could drain queued owners. Both cases exhaust the initial worker wave;
-// the all-aborted case also requires a finite succession through the entire queue.
 // fak-test:runtime fast est=100ms lane=default
 func TestExpertCheckpointPrefetchGoexitDrainsQueue(t *testing.T) {
 	const jobs = fakExpertPrefetchJobs
@@ -461,8 +428,6 @@ func TestExpertCheckpointPrefetchGoexitDrainsQueue(t *testing.T) {
 				t.Fatalf("admitted %d jobs, want %d", got, jobs)
 			}
 			checkpointFlightWait(t, func() bool { return len(reader.entered) == fakExpertPrefetchWorkers })
-			// Prefetch has returned with every reader slot blocked and further jobs
-			// queued. All names already have owners before a demand can attach.
 			tier.mu.Lock()
 			loads := make([]*expertCheckpointLoad, jobs)
 			for i, name := range names {
@@ -490,9 +455,6 @@ func TestExpertCheckpointPrefetchGoexitDrainsQueue(t *testing.T) {
 				return true
 			})
 			reader.unblock()
-			// Only the first wave has test-owned demand goroutines. Collect them
-			// before the tail watchdog, so the old broken queue fails without
-			// leaving demand goroutines waiting on its stranded loading entries.
 			for _, result := range checkpointFlightCollect(t, results, fakExpertPrefetchWorkers) {
 				if !errors.Is(result.err, ErrExpertCheckpointLoadAborted) || result.panic != nil || result.weight.q4 != nil || result.weight.kq != nil {
 					t.Fatalf("first-wave demand returned error=%v panic=%v or a weight", result.err, result.panic)
@@ -546,8 +508,6 @@ func TestExpertCheckpointPrefetchGoexitDrainsQueue(t *testing.T) {
 			if st := tier.Stats(); st.Failures != aborted || st.Reads != jobs-aborted || st.Coalesced != fakExpertPrefetchWorkers {
 				t.Fatalf("settled queue stats: %+v", st)
 			}
-			// Retry the aborted names through the real asynchronous API, proving
-			// both loading ownership and the aggregate admission slots were released.
 			if got := tier.Prefetch(names[:aborted]); got != aborted {
 				t.Fatalf("retry admitted %d jobs, want %d", got, aborted)
 			}
@@ -569,8 +529,6 @@ func TestExpertCheckpointPrefetchGoexitDrainsQueue(t *testing.T) {
 	}
 }
 
-// Decline only a hint that cannot fit the positive total capacity. A full pool
-// may still evict an older resident; zero budget keeps stream-through semantics.
 // fak-test:runtime fast est=100ms lane=default
 func TestExpertCheckpointPrefetchDeclinesImpossibleCapacity(t *testing.T) {
 	const stride = q4kBlockBytes
@@ -602,8 +560,6 @@ func TestExpertCheckpointPrefetchDeclinesImpossibleCapacity(t *testing.T) {
 			}
 			before, beforeCalls := tier.Stats(), reader.calls.Load()
 			got := tier.Prefetch([]string{name})
-			// Also drain the pre-fix read before asserting, so the negative control
-			// never leaves an owned source operation behind when it fails.
 			waitPrefetchSettled(t, tier)
 			calls := reader.calls.Load() - beforeCalls
 			if got != tc.wantJobs || calls != int64(tc.wantJobs) {
@@ -629,8 +585,6 @@ func TestExpertCheckpointPrefetchDeclinesImpossibleCapacity(t *testing.T) {
 			} else {
 				checkpointFlightComplete(t, checkpointFlightResult{weight: w, err: err}, reader.data[:stride])
 			}
-			// Accepted hints supply this demand once. A declined hint leaves the
-			// ordinary demand path's single read and typed budget error unchanged.
 			if calls := reader.calls.Load() - beforeCalls; calls != 1 {
 				t.Fatalf("hint plus later demand made %d source reads, want 1", calls)
 			}

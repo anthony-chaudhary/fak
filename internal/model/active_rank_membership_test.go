@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// TestActiveRankMaskExcludesDeadRanks is the issue's first checkable step: a 4-rank group with
-// rank 2 marked inactive. The mask must exclude rank 2 from the live subset, and the masked
-// combine must equal the exact reduction over ranks {0,1,3} — partial-but-valid — rather than
-// failing closed the way the un-masked collective would on a rank hole.
 func TestActiveRankMaskExcludesDeadRanks(t *testing.T) {
 	mask, err := NewActiveRankMask(4, []int{0, 1, 3})
 	if err != nil {
@@ -31,7 +27,6 @@ func TestActiveRankMaskExcludesDeadRanks(t *testing.T) {
 		t.Fatalf("DeadRanks=%v, want [2]", got)
 	}
 
-	// Rank 2's partial is present but must NOT be summed — the combine skips it.
 	partials := [][]float32{
 		{1, 2, 3},       // rank 0 live
 		{10, 20, 30},    // rank 1 live
@@ -50,8 +45,6 @@ func TestActiveRankMaskExcludesDeadRanks(t *testing.T) {
 		t.Fatalf("contributed=%d, want 3", contributed)
 	}
 
-	// The all-active mask over the same partials sums ALL four ranks — proof rank 2's exclusion
-	// is the mask's doing, not a dropped term.
 	all, err := AllActive(4)
 	if err != nil {
 		t.Fatal(err)
@@ -68,9 +61,6 @@ func TestActiveRankMaskExcludesDeadRanks(t *testing.T) {
 	}
 }
 
-// TestMaskDispatchDropsOrphanedExpertsFailClosed asserts the dispatch-side route-around: traffic
-// bound for a dead rank is dropped fail-closed and its experts reported as orphaned, while live
-// ranks keep their work verbatim — no traffic is ever routed to a masked-out rank.
 func TestMaskDispatchDropsOrphanedExpertsFailClosed(t *testing.T) {
 	mask, err := NewActiveRankMask(4, []int{0, 1, 3})
 	if err != nil {
@@ -95,14 +85,11 @@ func TestMaskDispatchDropsOrphanedExpertsFailClosed(t *testing.T) {
 	if !reflect.DeepEqual(live[0], dispatch[0]) || !reflect.DeepEqual(live[1], dispatch[1]) || !reflect.DeepEqual(live[3], dispatch[3]) {
 		t.Fatalf("live dispatch mangled: %v", live)
 	}
-	// Experts 8 and 9 owned by dead rank 2 are orphaned, deduped and ascending.
 	if !reflect.DeepEqual(orphaned, []int{8, 9}) {
 		t.Fatalf("orphaned=%v, want [8 9]", orphaned)
 	}
 }
 
-// TestCombineActivePartialsFailsClosedOnLiveWidthHole asserts a width mismatch AMONG LIVE ranks is
-// a real inconsistency that fails closed, whereas a dead rank's odd-width partial is ignored.
 func TestCombineActivePartialsFailsClosedOnLiveWidthHole(t *testing.T) {
 	mask, err := NewActiveRankMask(3, []int{0, 1, 2})
 	if err != nil {
@@ -113,7 +100,6 @@ func TestCombineActivePartialsFailsClosedOnLiveWidthHole(t *testing.T) {
 		t.Fatalf("live width hole err=%v, want ErrActiveRankMembership", err)
 	}
 
-	// The SAME odd-width vector on a DEAD rank is fine — it is never read for width or summed.
 	deadMask, err := NewActiveRankMask(3, []int{0, 2})
 	if err != nil {
 		t.Fatal(err)
@@ -127,8 +113,6 @@ func TestCombineActivePartialsFailsClosedOnLiveWidthHole(t *testing.T) {
 	}
 }
 
-// TestActiveRankMaskConstructorGuards pins the fail-closed edges: empty membership, out-of-range
-// member, bad world size, live-rank-with-no-partial subset, and a dispatch key beyond the world.
 func TestActiveRankMaskConstructorGuards(t *testing.T) {
 	if _, err := NewActiveRankMask(4, nil); !errors.Is(err, ErrActiveRankMembership) {
 		t.Fatalf("empty membership err=%v", err)
@@ -144,20 +128,16 @@ func TestActiveRankMaskConstructorGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Wrong partial count for the world.
 	if _, _, err := CombineActivePartials([][]float32{{1}}, mask); !errors.Is(err, ErrActiveRankMembership) {
 		t.Fatalf("partial-count mismatch err=%v", err)
 	}
-	// No live rank carries a partial → empty live subset.
 	if _, _, err := CombineActivePartials([][]float32{nil, nil}, mask); !errors.Is(err, ErrActiveRankMembership) {
 		t.Fatalf("empty live subset err=%v", err)
 	}
-	// A dispatch key beyond the world fails closed.
 	if _, _, err := MaskDispatch(map[int][]V4ExpertDispatch{5: {{Rank: 5, Expert: 1}}}, mask); !errors.Is(err, ErrActiveRankMembership) {
 		t.Fatalf("out-of-world dispatch key err=%v", err)
 	}
 
-	// Duplicate members are idempotent — same live subset, no double count.
 	dup, err := NewActiveRankMask(3, []int{1, 1, 2})
 	if err != nil {
 		t.Fatal(err)

@@ -142,9 +142,6 @@ func TestQwen35TiledAttentionRefusesBeforeWrites(t *testing.T) {
 
 // fak-test:runtime fast est=2000ms
 // fak-test:justify why=contract when=changed:internal/model/qwen35_prefill*
-// Uses the real Q4_K full-attention producer with Q8-minority Q/K and Q4_K V/O.
-// The two-head GQA group cannot take the old three-query loan route, so mutation
-// of the captured private qf proves the new selected consumer actually ran.
 func TestQwen35TiledAttentionFullConsumer(t *testing.T) {
 	savedWorkers, savedSource := numWorkers, workerBudgetSource
 	t.Cleanup(func() { numWorkers, workerBudgetSource = savedWorkers, savedSource })
@@ -182,7 +179,6 @@ func TestQwen35TiledAttentionFullConsumer(t *testing.T) {
 	var lqf, rqf []float32
 	lp, lg, lq := producer(left, &lqf)
 	rp, rg, rq := producer(right, &rqf)
-	// Caller ownership false is the retained custom-callback oracle.
 	want := left.prefillQwen35FullAttnLayerQ4KOwnedQF(3, x, rows, 0, lp, lg, lq, false)
 	got := right.prefillQwen35FullAttnLayerQ4KOwnedQF(3, x, rows, 0, rp, rg, rq, true)
 	changed := false
@@ -195,8 +191,6 @@ func TestQwen35TiledAttentionFullConsumer(t *testing.T) {
 	if changed != qwen35PrefillTiledAttentionQualification {
 		t.Fatal("default-off/selected consumer reach changed")
 	}
-	// Online rounding can be amplified by the unchanged downstream Q8 input
-	// quantizer. This component bound is NOT a model/logit acceptance claim.
 	qwen35TiledAttentionClose(t, "full quantized consumer", got, want, 2e-3)
 	assertKVCacheUnchanged(t, "attention KV unchanged", left.Cache, right.Cache)
 	before := append([]float32(nil), got...)
@@ -205,8 +199,6 @@ func TestQwen35TiledAttentionFullConsumer(t *testing.T) {
 	}
 	assertFloat32BitsEqual(t, "returned output owns values", before, got)
 
-	// An observer must still see every old score row and cannot lose semantics
-	// merely because the candidate tag is selected.
 	observed := m.NewSession()
 	var count atomic.Int64
 	m.SetAttnObserver(func(int, int, int, []int, []float32) { count.Add(1) })

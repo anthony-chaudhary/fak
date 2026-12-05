@@ -13,16 +13,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// NVFP4 layout under test (ModelOpt HF export, as consumed by vLLM's
-// ModelOptNvFp4LinearMethod): <base>.weight U8 [out,k/2] packs two E2M1 codes
-// per byte (even k in the low nibble); <base>.weight_scale F8_E4M3 [out,k/16]
-// holds one block scale per 16 values; <base>.weight_scale_2 F32 scalar is the
-// per-tensor global scale; value = E2M1 * blockScale * globalScale.
-// https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/layers/quantization/modelopt.py
 var nvfp4TestE2M1 = []float32{0, 0.5, 1, 1.5, 2, 3, 4, 6}
 
-// nvfp4TestTriple builds an analytic packed triple: code(r,i) = (r+i)%8, block
-// scale 1.0 (E4M3 0x38) for the first 16 columns and 2.0 (0x40) afterwards.
 func nvfp4TestTriple(base string, out, k int, hf bool, global float32) map[string]tinySTTensor {
 	packed := make([]byte, out*k/2)
 	for r := 0; r < out; r++ {
@@ -80,7 +72,6 @@ func mergeST(parts ...map[string]tinySTTensor) map[string]tinySTTensor {
 	return out
 }
 
-// writeModelOptShards writes each shard plus a model.safetensors.index.json.
 func writeModelOptShards(t *testing.T, dir string, shards map[string]map[string]tinySTTensor) {
 	t.Helper()
 	weightMap := map[string]string{}
@@ -289,8 +280,6 @@ func TestLoadModelOptNVFP4DirRoutesProjectionThroughW4A4(t *testing.T) {
 	if o, i, ok := m.residentShape(name); !ok || o != out || i != k {
 		t.Fatalf("residentShape = (%d,%d,%v)", o, i, ok)
 	}
-	// x lies on the E2M1 grid with amax 6 in every 16-block, so dynamic NVFP4
-	// activation quantization is (near-)exact and y matches the f64 dot product.
 	x := make([]float32, k)
 	for i := range x {
 		x[i] = nvfp4TestE2M1[(3*i+1)%8]
@@ -327,10 +316,6 @@ func TestLoadModelOptNVFP4DirRefusesBackendWithoutW4A4(t *testing.T) {
 	}
 }
 
-// modelOptMixedQuantConfig is the ModelOpt mixed-precision declaration under
-// test, shaped like nvidia/Kimi-K3.1-Pro-NVFP4: NVFP4 (4-bit group-16) routed
-// experts, MXFP8 (8-bit group-32) attention + shared experts, per-layer
-// quantized_layers, and an ignore glob list.
 const modelOptMixedQuantConfig = `{"quant_method":"modelopt_mixed","quant_algo":"MIXED_PRECISION","group_size":16,` +
 	`"config_groups":{` +
 	`"group_0":{"weights":{"num_bits":4,"group_size":16,"dynamic":false,"type":"float"},` +
@@ -387,9 +372,6 @@ func TestReadModelOptMixedConfigDetection(t *testing.T) {
 			t.Fatalf("QuantizedLayers = %d, want 2", got.Mixed.QuantizedLayers)
 		}
 
-		// Admission at the index layer: the checkpoint indexer still indexes the
-		// NVFP4 expert triple out of the mixed fixture, and the MXFP8 pair (no
-		// _2 scale) is not an NVFP4 triple.
 		writeModelOptShards(t, dir, map[string]map[string]tinySTTensor{
 			"model.safetensors": mergeST(
 				nvfp4TestTriple("model.layers.0.mlp.experts.0.gate_up_proj", out, k, true, 0.5),
@@ -418,8 +400,6 @@ func TestReadModelOptMixedConfigDetection(t *testing.T) {
 	})
 
 	t.Run("hf only", func(t *testing.T) {
-		// An hf-only mixed checkpoint (no config.json config_groups) still
-		// detects, with empty groups; the load path refuses it.
 		got, ok, err := ReadModelOptNVFP4Config(newMixedDir(t, `{"model_type":"llama"}`, modelOptMixedHFQuantConfig))
 		if err != nil || !ok || got.Mixed == nil || got.QuantAlgo != "MIXED_PRECISION" {
 			t.Fatalf("config = %+v ok=%v err=%v", got, ok, err)
@@ -472,9 +452,6 @@ func TestReadModelOptMixedConfigRefusesBadGroup(t *testing.T) {
 func TestLoadModelOptNVFP4DirRefusesMixedCheckpoint(t *testing.T) {
 	dir := t.TempDir()
 	writeTestFile(t, dir, "config.json", modelOptMixedTinyLlamaConfig)
-	// No shard files: reaching the checkpoint open would fail with
-	// ErrModelOptNVFP4Checkpoint, so the typed mixed error below proves the
-	// refusal fires before any tensor work.
 	_, err := LoadModelOptNVFP4Dir(dir, nil)
 	if !errors.Is(err, ErrModelOptMixedGroupUnsupported) {
 		t.Fatalf("err = %v, want ErrModelOptMixedGroupUnsupported", err)

@@ -214,7 +214,6 @@ func (b *v41HeadProjBackend) Free(x compute.Tensor) {
 // fak-test:runtime medium est=5s lane=default
 func TestV41HeadProjectionActualDefaultSession(t *testing.T) {
 	t.Parallel()
-	// The bounded full-HC fixture shares about 76 MiB immutable source bytes; each Session owns its runtime state.
 	m := v41HeadProjFixture(t)
 	control := v41HeadProjClone(t, m)
 	b, hb := newV41HeadProjBackend(m.kqw["lm_head.weight"].raw, false), newV41HeadProjBackend(m.kqw["lm_head.weight"].raw, true)
@@ -241,7 +240,6 @@ func TestV41HeadProjectionActualDefaultSession(t *testing.T) {
 			upload += op.upload
 			read += op.read
 		}
-		// Prefill returns only the final token's logits; Step also projects one row.
 		wantRows := 1
 		if rows != wantRows || delta["head_projection_device_rows"] != float64(wantRows) || delta["head_projection_device_calls"] <= 0 || delta["head_projection_host_calls"] != 0 || delta["head_projection_host_rows"] != 0 {
 			t.Errorf("default head route rows=%d want=%d ledger=%v", rows, wantRows, delta)
@@ -716,7 +714,6 @@ func TestV41HeadProjectionDedicatedPackedTiedStores(t *testing.T) {
 						t.Error("tied head immutable cache identity changed")
 					}
 				}
-				// Prefill returns only the final token's logits; Step also projects one row.
 				wantRows := 1
 				if rows != wantRows || delta["head_projection_device_rows"] != float64(wantRows) || delta["head_projection_device_calls"] <= 0 || delta["head_projection_host_rows"] != 0 || delta["head_projection_host_calls"] != 0 || delta["head_projection_activation_upload_bytes"] != float64(upload) || delta["head_projection_readback_bytes"] != float64(read) || upload != 4*m.Cfg.HiddenSize*wantRows || read != 4*m.Cfg.VocabSize*wantRows {
 					t.Errorf("dedicated tied head actual route/traffic=%v rows=%d", delta, rows)
@@ -736,7 +733,6 @@ func TestV41HeadProjectionDedicatedPackedTiedStores(t *testing.T) {
 	}
 }
 
-// Unmeasured estimate; preserves the unrelated generic projection policy.
 // fak-test:runtime fast est=100ms lane=default
 func TestV41DenseGenericProjectionUnknownPanicCompatibility(t *testing.T) {
 	m := v41CompressorProducerTestFixture(t)

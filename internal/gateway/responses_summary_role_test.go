@@ -16,14 +16,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/engine"
 )
 
-// The estimate is unmeasured. Requests are serial because the fixture owns the ABI
-// registry; each real Handler request has a five-second cancellation backstop.
 // fak-test:runtime integration est=200ms lane=default
 func TestResponsesSummaryRetainsTrustBoundary(t *testing.T) {
 	t.Run("summary cases", testResponsesSummaryTrustBoundary)
 
-	// The next test may construct a server directly, without newTestServer.
-	// Exercise that ordering after the summary fixture's cleanup has completed.
 	if _, ok := abi.ActiveResolver().(inlineRes); !ok {
 		t.Fatalf("summary cleanup resolver = %T, want inlineRes", abi.ActiveResolver())
 	}
@@ -40,7 +36,6 @@ func TestResponsesSummaryRetainsTrustBoundary(t *testing.T) {
 func testResponsesSummaryTrustBoundary(t *testing.T) {
 	t.Cleanup(func() {
 		abi.ResetForTest()
-		// Restore both construction prerequisites used by direct New callers.
 		abi.RegisterRegionBackend(inlineBackend{})
 		abi.RegisterEngine("mock", engine.MockEngine)
 	})

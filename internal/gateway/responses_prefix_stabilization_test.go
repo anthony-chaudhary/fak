@@ -12,7 +12,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// makeLargeStandingInstructions generates standing developer instructions aligned to a 1024-token block boundary.
 func makeLargeStandingInstructions(targetTokens int, tools []responsesTool) string {
 	base := "You are an autonomous software engineering assistant operating in a secure sandbox.\n" +
 		"Strictly adhere to repository boundaries. Never mutate unassigned files.\n" +
@@ -71,15 +70,10 @@ func sampleTestTools() []responsesTool {
 	}
 }
 
-// TestResponsesPrefixStabilizationAcrossCompactionBoundary tests Turn N (pre-compaction)
-// and Turn N+1 (post-compaction with synthetic summary and altered timestamp):
-// 1. Byte stream from Byte Offset 0 through final tool schema is bit-identical between Turn N and Turn N+1.
-// 2. >=98% of the initial post-compaction prompt tokens align with 1024-token block boundaries of Turn N.
 func TestResponsesPrefixStabilizationAcrossCompactionBoundary(t *testing.T) {
 	toolsN := sampleTestTools() // in order: search_code, edit_file, bash, fetch_url, git_commit
 	standingBase := makeLargeStandingInstructions(4096, toolsN)
 
-	// Turn N: Pre-compaction request with Turn N timestamp and arbitrary tool order
 	turnNInstructions := standingBase + "\nToday is Friday, Sep 04, 2026. Current turn: 120."
 	msgsN := []agent.Message{
 		{Role: agent.RoleSystem, Content: turnNInstructions},
@@ -88,8 +82,6 @@ func TestResponsesPrefixStabilizationAcrossCompactionBoundary(t *testing.T) {
 		{Role: agent.RoleUser, Content: "Proceed with the inspection."},
 	}
 
-	// Turn N+1: Post-compaction request crossing 96k token boundary
-	// The client injects a synthetic compaction summary and an updated timestamp at the head
 	compactionSummary := "<compaction_summary>\n" +
 		"Turns 1-118 summarized:\n" +
 		"- User requested auth module review.\n" +
@@ -101,31 +93,25 @@ func TestResponsesPrefixStabilizationAcrossCompactionBoundary(t *testing.T) {
 		standingBase + "\n" +
 		"Today is Saturday, Sep 05, 2026. Current turn: 121."
 
-	// Reverse tool order to simulate client permutation
 	toolsN1 := []responsesTool{
 		toolsN[4], toolsN[3], toolsN[2], toolsN[1], toolsN[0],
 	}
 
-	// Pruned history preserving only recent turn sequence
 	msgsN1 := []agent.Message{
 		{Role: agent.RoleSystem, Content: turnN1Instructions},
 		{Role: agent.RoleUser, Content: "Continue with the remaining test coverage."},
 	}
 
-	// Apply CanonicalizeResponsesPrefix to Turn N
 	cleanInstN, sortedToolsN, stabilizedMsgsN, ratioN := CanonicalizeResponsesPrefix(turnNInstructions, toolsN, msgsN)
 	if ratioN < 0.98 {
 		t.Fatalf("Turn N ratio = %f, want >= 0.98", ratioN)
 	}
 
-	// Apply CanonicalizeResponsesPrefix to Turn N+1
 	cleanInstN1, sortedToolsN1, stabilizedMsgsN1, ratioN1 := CanonicalizeResponsesPrefix(turnN1Instructions, toolsN1, msgsN1)
 	if ratioN1 < 0.98 {
 		t.Fatalf("Turn N+1 ratio = %f, want >= 0.98", ratioN1)
 	}
 
-	// 1. Invariant Prefix Bit-Identical Verification:
-	// The byte stream from Byte Offset 0 through final tool schema MUST be bit-identical.
 	bytesN := RenderInvariantPrefix(cleanInstN, sortedToolsN)
 	bytesN1 := RenderInvariantPrefix(cleanInstN1, sortedToolsN1)
 
@@ -146,7 +132,6 @@ func TestResponsesPrefixStabilizationAcrossCompactionBoundary(t *testing.T) {
 		}
 	}
 
-	// Verify tools are strictly in alphabetical order: bash, edit_file, fetch_url, git_commit, search_code
 	expectedToolOrder := []string{"bash", "edit_file", "fetch_url", "git_commit", "search_code"}
 	for i, expected := range expectedToolOrder {
 		if sortedToolsN1[i].Name != expected {
@@ -154,7 +139,6 @@ func TestResponsesPrefixStabilizationAcrossCompactionBoundary(t *testing.T) {
 		}
 	}
 
-	// 2. >=98% 1024-token block boundary alignment verification:
 	tokN := EstimateTokensBytes(bytesN)
 	tokN1 := EstimateTokensBytes(bytesN1)
 	if tokN < 1024 || tokN1 < 1024 {
@@ -166,8 +150,6 @@ func TestResponsesPrefixStabilizationAcrossCompactionBoundary(t *testing.T) {
 		t.Fatalf("Prefix block alignment = %f, want >= 0.98", blockAlignment)
 	}
 
-	// 3. Volatile session metadata relocation:
-	// Verify volatile timestamps were removed from instructions and relocated to suffix of latest user message.
 	if strings.Contains(cleanInstN, "Today is") || strings.Contains(cleanInstN, "Current turn") {
 		t.Errorf("Turn N instructions still contain volatile metadata: %s", cleanInstN)
 	}
@@ -185,12 +167,10 @@ func TestResponsesPrefixStabilizationAcrossCompactionBoundary(t *testing.T) {
 		t.Errorf("Turn N+1 latest user message missing relocated timestamp: %s", lastUserMsgN1.Content)
 	}
 
-	// 4. Compaction summary re-anchored strictly after Tier 0:
 	if strings.Contains(cleanInstN1, "<compaction_summary>") {
 		t.Errorf("Turn N+1 Tier 0 standing instructions still contain compaction summary")
 	}
 
-	// The summary block must be anchored strictly after Tier 0 as root of pruned history (at index 1)
 	if len(stabilizedMsgsN1) < 2 {
 		t.Fatalf("Turn N+1 stabilized messages length = %d, want at least 2", len(stabilizedMsgsN1))
 	}
@@ -198,8 +178,6 @@ func TestResponsesPrefixStabilizationAcrossCompactionBoundary(t *testing.T) {
 		t.Errorf("Turn N+1 message at index 1 does not contain compaction summary: %v", stabilizedMsgsN1[1])
 	}
 
-	// 5. Negative reproduction witness: Without prefix stabilization, Byte Offset 0 shifts
-	// and 100% of 1024-token prompt cache blocks are busted.
 	rawBytesN := RenderInvariantPrefix(turnNInstructions, toolsN)
 	rawBytesN1 := RenderInvariantPrefix(turnN1Instructions, toolsN1)
 
@@ -213,7 +191,6 @@ func TestResponsesPrefixStabilizationAcrossCompactionBoundary(t *testing.T) {
 	}
 }
 
-// TestResponsesPrefixStabilizationVolatileExtraction tests standalone and inline volatile extraction.
 func TestResponsesPrefixStabilizationVolatileExtraction(t *testing.T) {
 	input := "You are an assistant.\n" +
 		"Today is 2026-09-05.\n" +
@@ -239,7 +216,6 @@ func TestResponsesPrefixStabilizationVolatileExtraction(t *testing.T) {
 	}
 }
 
-// TestResponsesPrefixStabilizationSummaryExtraction tests <summary> and <compaction_summary> blocks.
 func TestResponsesPrefixStabilizationSummaryExtraction(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -274,8 +250,6 @@ func TestResponsesPrefixStabilizationSummaryExtraction(t *testing.T) {
 	}
 }
 
-// TestResponsesPrefixStabilizationCanonicalToolOrder tests that arbitrary tool orderings
-// always sort into the exact same canonical alphabetical order.
 func TestResponsesPrefixStabilizationCanonicalToolOrder(t *testing.T) {
 	t1 := responsesTool{Name: "zebra"}
 	t2 := responsesTool{Name: "apple"}
@@ -290,8 +264,6 @@ func TestResponsesPrefixStabilizationCanonicalToolOrder(t *testing.T) {
 	}
 }
 
-// TestResponsesPrefixEndToEndGateway verifies that handleResponses applies prefix stabilization
-// and records/logs the prefix reuse ratio on incoming requests.
 func TestResponsesPrefixEndToEndGateway(t *testing.T) {
 	srv := newTestServer(t)
 	var logged []string
@@ -326,7 +298,6 @@ func TestResponsesPrefixEndToEndGateway(t *testing.T) {
 
 	srv.handleResponses(w, req)
 
-	// Verify that fak_gateway_compaction_prefix_reuse_ratio was logged
 	foundMetric := false
 	for _, l := range logged {
 		if strings.Contains(l, "fak_gateway_compaction_prefix_reuse_ratio") {

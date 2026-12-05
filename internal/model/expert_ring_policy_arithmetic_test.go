@@ -7,8 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/polymodel"
 )
 
-// Only the storage lifecycle is exercised. The embedded backend is deliberately
-// nil: no compute or allocation method may be used by this metadata-only fixture.
 type arithmeticPolicyBackend struct {
 	compute.Backend
 	uploads int
@@ -27,9 +25,6 @@ func (b *arithmeticPolicyBackend) Free(compute.Tensor) {
 	b.events = append(b.events, "free")
 }
 
-// Heat and recency deliberately disagree. A wrapping fit guard must not silently
-// make the value-aware policy use Pool's LRU victim at a large byte budget.
-// All sizes are metadata; the resident handles are fixed-count empty sentinels.
 // fak-test:runtime fast est=10ms lane=default
 func TestExpertRingAdmissionArithmeticPreservesPolicy(t *testing.T) {
 	const maxBytes = int64(^uint64(0) >> 1)

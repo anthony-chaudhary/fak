@@ -56,8 +56,6 @@ func TestValidateBackendForwardConfigRejectsSlidingWindow(t *testing.T) {
 		})
 	}
 
-	// These controls preserve dedicated admission only. They do not qualify
-	// execution of synthetic window configurations on those architectures.
 	for _, modelType := range []string{"deepseek41", "deepseek2", "glm_moe_dsa", "minimax_m3", "gemma4"} {
 		cfg := base
 		cfg.ModelType, cfg.Window = modelType, []int{2, 2}
@@ -98,8 +96,6 @@ func TestValidateBackendForwardConfigRejectsSlidingWindow(t *testing.T) {
 		t.Fatalf("refusal acquired resources: holds=%d->%d kv=%d reset=%d uploads=%d", before, after, spy.newKV, spy.resets, spy.uploads)
 	}
 
-	// NewBackendSessionChecked(nil) selects the default HAL; NewSession is the
-	// explicitly selected legacy reference path and remains available.
 	legacy := m.NewSession()
 	defer legacy.Close()
 	if legacy.Backend != nil {

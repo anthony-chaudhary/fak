@@ -113,8 +113,6 @@ func TestTurnCostDisabledByteParity(t *testing.T) {
 	}
 }
 
-// slowPlanner delays its completion so a decoded turn contributes a measurable
-// (nonzero) decode duration even under Windows' coarse monotonic clock.
 type slowPlanner struct {
 	comp  *agent.Completion
 	delay time.Duration
@@ -126,8 +124,6 @@ func (p slowPlanner) Complete(context.Context, []agent.Message, []agent.ToolDef,
 }
 func (slowPlanner) Model() string { return "slow" }
 
-// slowStreamPlanner is a StreamingPlanner twin of slowPlanner: it delays, then emits
-// one content delta through the sink so the live stream seam runs end-to-end.
 type slowStreamPlanner struct {
 	comp  *agent.Completion
 	delay time.Duration
@@ -140,8 +136,6 @@ func (p slowStreamPlanner) Complete(context.Context, []agent.Message, []agent.To
 func (p slowStreamPlanner) CompleteStream(_ context.Context, sink agent.StreamSink, _ []agent.Message, _ []agent.ToolDef, _ ...agent.SampleOpt) (*agent.Completion, error) {
 	time.Sleep(p.delay)
 	if sink != nil {
-		// A substantial streamed body makes the SSE serialization/flush span exceed
-		// the OS clock resolution, so the stream phase is measured rather than absent.
 		chunk := strings.Repeat("x", 4096)
 		for i := 0; i < 512; i++ {
 			if err := sink(chunk); err != nil {
@@ -194,8 +188,6 @@ func TestTurnCostMetricsOnCompletedTurns(t *testing.T) {
 				t.Fatalf("%s completed turn missing %q:\n%s", surface, want, out)
 			}
 
-			// The collector renders every phase the closed vocabulary can carry, on
-			// both transport surfaces, once a completed turn reports it.
 			full := newTestServer(t)
 			full.turnCost.Observe(&turncost.TurnCostRecord{
 				Streaming: c.streaming,

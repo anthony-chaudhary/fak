@@ -4,14 +4,6 @@ package model
 
 import "os"
 
-// awq_amd64.go — AVX2/AVX-512 optimized kernels for AWQ 4-bit dequantization and matmul.
-// This module provides SIMD acceleration for AWQ operations on x86-64 processors.
-// Assembly implementations are in awq_amd64_asm.go.
-
-// ---- AWQ tier detection -------------------------------------------------------
-// The tier labels (awqTierScalar/AVX2/AVX512) are shared in awq_scalar.go; this file only
-// resolves which one is active on amd64.
-
 var awqTier = resolveAWQTier()
 
 func resolveAWQTier() int {
@@ -32,8 +24,6 @@ func resolveAWQTier() int {
 	}
 	return awqTierScalar
 }
-
-// ---- AWQ kernel dispatch -----------------------------------------------------
 
 // awxMatRowsRangeAVX is the AVX-accelerated version of awxMatRowsRange.
 func awxMatRowsRangeAVX(qt *awqTensor, x, y []float32, lo, hi int) {

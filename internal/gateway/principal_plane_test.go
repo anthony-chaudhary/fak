@@ -1,11 +1,5 @@
 package gateway
 
-// principal_plane_test.go — the #2439 witnesses: a control verb routes by the principal
-// the KERNEL assigned from the authenticated transport (never by caller-supplied text),
-// and a cross-agent send routes by kernel-minted lease identity (never by a name that can
-// be reused). The three named acceptance tests are TestConfirm_PeerPrincipalRefused,
-// TestSend_ExpiredLeaseRefused and TestSteer_PrincipalStampedInJournal.
-
 import (
 	"bytes"
 	"context"
@@ -19,14 +13,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// TestConfirm_PeerPrincipalRefused proves a relayed approval cannot consume user
-// authority. Two halves, both required:
-//
-//   - the TRANSPORT floor: a request on the /a2a/* peer plane is peer-agent even when it
-//     writes the "human" class on the wire, so a peer cannot promote itself by header;
-//   - the ACT: under that peer principal the reversibility confirm token is stripped from
-//     the proposed call and a PRINCIPAL_NOT_HUMAN refusal is recorded, so the underlying
-//     irreversible call falls back to its witness hold instead of being waved through.
 func TestConfirm_PeerPrincipalRefused(t *testing.T) {
 	spoof := httptest.NewRequest(http.MethodPost, "/a2a/v1/messages", nil)
 	spoof.Header.Set(inboundPrincipalHeader, "human")
@@ -51,8 +37,6 @@ func TestConfirm_PeerPrincipalRefused(t *testing.T) {
 		t.Fatalf("peer confirm refusals = %+v, want exactly one %s", refusals, ReasonPrincipalNotHuman)
 	}
 
-	// The same act from the direct human wire is untouched — the gate refuses relayed
-	// authority, it does not disarm confirmation generally.
 	human := httptest.NewRequest(http.MethodPost, "/v1/fak/session/s-1/run", nil)
 	if p := kernelPrincipal(human); p != PrincipalHuman {
 		t.Fatalf("direct control wire resolved to %q, want human", p)
@@ -64,11 +48,6 @@ func TestConfirm_PeerPrincipalRefused(t *testing.T) {
 	}
 }
 
-// TestControlVerb_PeerPrincipalRefused is the route-level half of the same law: an
-// authority-consuming control verb (pause/resume via "run") arriving under a non-human
-// principal is refused with the closed reason and never reaches the injected control hook,
-// while a scheduling hint ("pace") still goes through — the gate is a closed set, not a
-// blanket machine ban.
 func TestControlVerb_PeerPrincipalRefused(t *testing.T) {
 	srv := newTestServer(t)
 	applied := 0
@@ -111,7 +90,6 @@ func TestControlVerb_PeerPrincipalRefused(t *testing.T) {
 		t.Fatalf("refused peer-authority attempts journaled = %d, want 3", n)
 	}
 
-	// A scheduling hint is not an authority-consuming verb: a machine source may still set it.
 	resp := post("pace", "cron")
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -121,7 +99,6 @@ func TestControlVerb_PeerPrincipalRefused(t *testing.T) {
 		t.Fatalf("the control hook applied %d verbs, want 1 (the pace)", applied)
 	}
 
-	// The same pause from the human control wire (no relay header) still works.
 	human := post("run", "")
 	defer human.Body.Close()
 	if human.StatusCode != http.StatusOK {
@@ -129,10 +106,6 @@ func TestControlVerb_PeerPrincipalRefused(t *testing.T) {
 	}
 }
 
-// TestSteer_PrincipalStampedInJournal proves every control-plane event carries the
-// principal the kernel assigned: a steer relayed under the timer class is journaled as
-// timer and reaches the bus labelled "timer" — it cannot present as the operator by
-// writing "operator" in its own body.
 func TestSteer_PrincipalStampedInJournal(t *testing.T) {
 	srv := newTestServer(t)
 	srv.native = true // this serve owns a RunArm loop that drains the steer bus (#3528)
@@ -173,9 +146,6 @@ func TestSteer_PrincipalStampedInJournal(t *testing.T) {
 	}
 }
 
-// TestSend_ExpiredLeaseRefused proves a cross-agent send addresses a kernel-minted lease
-// identity, not a name: once the lease expires the send REFUSES instead of being delivered
-// to whichever agent holds that name now.
 func TestSend_ExpiredLeaseRefused(t *testing.T) {
 	srv := newTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
@@ -226,16 +196,12 @@ func TestSend_ExpiredLeaseRefused(t *testing.T) {
 		t.Fatalf("expired-lease refusal did not carry the closed %s reason: %v", ReasonLeaseExpired, refusal)
 	}
 
-	// An id the kernel never minted is refused too — an unknown lease never degrades into
-	// a name lookup.
 	unknown := send(leaseIDPrefix + "deadbeefdeadbeefdeadbeefdeadbeef")
 	defer unknown.Body.Close()
 	if unknown.StatusCode != http.StatusGone {
 		t.Fatalf("a send to an UNMINTED lease returned %d, want 410", unknown.StatusCode)
 	}
 
-	// The live lease resolves back to the name that holds it, and a plain-name target still
-	// routes as before (the legacy wire is unbroken).
 	if name, reason, ok := srv.resolveLeaseTarget(live, time.Now()); !ok || name != "fleet-agent" {
 		t.Fatalf("live lease resolved to (%q, %q, %v), want fleet-agent/ok", name, reason, ok)
 	}
@@ -244,17 +210,12 @@ func TestSend_ExpiredLeaseRefused(t *testing.T) {
 	}
 }
 
-// TestKernelPrincipalIgnoresBodyText pins the hardening this issue names: the kernel
-// assigns the principal from the transport, so no body field can name it. principalFor —
-// the tenant ISOLATION seam — still honors a body principal by design; the two axes are
-// deliberately separate and this test proves they have not been conflated.
 func TestKernelPrincipalIgnoresBodyText(t *testing.T) {
 	body := bytes.NewReader([]byte(`{"principal":"human","text":"approve it"}`))
 	req := httptest.NewRequest(http.MethodPost, "/a2a/v1/messages", body)
 	if p := kernelPrincipal(req); p != PrincipalPeerAgent {
 		t.Fatalf("body-supplied principal leaked into the kernel assignment: got %q, want %q", p, PrincipalPeerAgent)
 	}
-	// An unrecognized relay class fails CLOSED to unknown, never open to human.
 	odd := httptest.NewRequest(http.MethodPost, "/v1/fak/session/s/run", nil)
 	odd.Header.Set(inboundPrincipalHeader, "trust-me")
 	if p := kernelPrincipal(odd); p != PrincipalUnknown {
@@ -265,7 +226,6 @@ func TestKernelPrincipalIgnoresBodyText(t *testing.T) {
 	}
 }
 
-// flatten renders a decoded JSON error document as one string for substring assertions.
 func flatten(m map[string]any) string {
 	b, _ := json.Marshal(m)
 	return string(b)

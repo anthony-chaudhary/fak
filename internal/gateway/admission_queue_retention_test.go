@@ -72,9 +72,6 @@ func TestAdmissionRetiredQueueSlotsReleaseReferences(t *testing.T) {
 		defer cancel()
 		result := startAcquire(ctl, ctx, SeqRequest{TraceID: "canceled", Tokens: 3})
 		awaitQueued(t, queued)
-		// Acquiring the mutex after the queued receipt joins Acquire's initial
-		// scheduling round. Holding it across cancel makes cancelAdmission, not
-		// the initial canceled-waiter scan, retire this actual blocked request.
 		ctl.mu.Lock()
 		if len(ctl.waiting) != 1 || ctl.waiting[0].ctx != ctx {
 			ctl.mu.Unlock()

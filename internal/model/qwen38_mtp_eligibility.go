@@ -13,14 +13,9 @@ type Qwen38MTPBackend string
 
 const (
 	Qwen38MTPBackendMetal Qwen38MTPBackend = "metal"
-	// Qwen38MTPBackendCUDA names the resident CUDA draft/verify route. The caller
-	// sets MTPBackendReady only when the CUDA backend advertises every resident
-	// path (draft fuse, sequence prefill, all-row logits, raw hidden, prefix replay).
-	Qwen38MTPBackendCUDA Qwen38MTPBackend = "cuda"
+	Qwen38MTPBackendCUDA  Qwen38MTPBackend = "cuda"
 )
 
-// qwen38MTPQ4KBackend reports the backends whose resident route consumes the
-// packed Q4_K MTP matrices directly.
 func qwen38MTPQ4KBackend(backend Qwen38MTPBackend) bool {
 	return backend == Qwen38MTPBackendMetal || backend == Qwen38MTPBackendCUDA
 }
@@ -40,10 +35,6 @@ const (
 	Qwen38MTPDisabledByPolicy     Qwen38MTPDowngradeReason = "disabled_by_operator_policy"
 )
 
-// Qwen38MTPEligibilityInput describes the complete, deliberately narrow MTP envelope.
-// Model is authoritative when supplied: eligibility inspects its actual retained
-// tensor stores rather than trusting an artifact label. F32 remains only for the
-// pre-Q4_K compatibility caller that has no loaded model.
 type Qwen38MTPEligibilityInput struct {
 	Qwen38MTPArtifact      bool
 	MTPBackendReady        bool
@@ -60,8 +51,6 @@ type Qwen38MTPEligibilityInput struct {
 	OperatorEnabled        bool
 }
 
-// Qwen38MTPEligibility is receipt-ready: Engine always names the fak-native path that
-// executes, and DowngradeReason is non-empty exactly when ordinary target decode is selected.
 type Qwen38MTPEligibility struct {
 	Eligible         bool                     `json:"eligible"`
 	Engine           Qwen38MTPEngine          `json:"engine"`
@@ -73,9 +62,6 @@ type Qwen38MTPEligibility struct {
 	Admission        *Qwen38MTPAdmission      `json:"admission,omitempty"`
 }
 
-// EvaluateQwen38MTPEligibility selects MTP only inside its witnessed envelope. Every
-// failure remains fak-native and reversibly downgrades to ordinary Qwen3.8 target decode;
-// this function never selects llama.cpp or another engine.
 func EvaluateQwen38MTPEligibility(in Qwen38MTPEligibilityInput) Qwen38MTPEligibility {
 	reason := Qwen38MTPEligible
 	format := Qwen38MTPFormatNone

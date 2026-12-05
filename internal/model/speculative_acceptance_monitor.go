@@ -1,7 +1,5 @@
 package model
 
-// RecordVerificationOutcome updates execution statistics for an externally
-// driven verification round after its correction/bonus emission decision.
 func (e *SpeculativeEngine) RecordVerificationOutcome(generated, accepted, rollback int, bonusEmitted bool) {
 	if e == nil {
 		return
@@ -21,9 +19,6 @@ func (e *SpeculativeEngine) RecordVerificationOutcome(generated, accepted, rollb
 	e.recordRollingAcceptanceLocked(generated, accepted)
 }
 
-// recordRollingAcceptanceLocked feeds one round's accepted/rejected draft tokens
-// into the trailing window and trips the serial fallback once the window is full
-// and its acceptance rate is below the configured floor. Callers hold e.mu.
 func (e *SpeculativeEngine) recordRollingAcceptanceLocked(generated, accepted int) {
 	if generated <= 0 {
 		return
@@ -47,8 +42,6 @@ func (e *SpeculativeEngine) recordRollingAcceptanceLocked(generated, accepted in
 	e.evaluateFallbackLocked()
 }
 
-// ensureWindowLocked initializes the rolling window storage and clamps a stale
-// head index after a config change. Callers hold e.mu.
 func (e *SpeculativeEngine) ensureWindowLocked() {
 	if e.cfg.AcceptanceWindow <= 0 {
 		e.cfg.AcceptanceWindow = 32
@@ -67,11 +60,6 @@ func (e *SpeculativeEngine) ensureWindowLocked() {
 	}
 }
 
-// evaluateFallbackLocked decides whether the rolling window trips the serial
-// fallback. The window must be full before the floor is evaluated, so a partial
-// window warns without aborting. Once tripped the fallback is sticky until
-// Reset, so a single healthy round cannot silently resurrect speculation
-// mid-request. Callers hold e.mu.
 func (e *SpeculativeEngine) evaluateFallbackLocked() {
 	if !e.cfg.FallbackToSerial || e.cfg.MinAcceptanceRate <= 0 {
 		return
@@ -96,10 +84,6 @@ func (e *SpeculativeEngine) evaluateFallbackLocked() {
 	}
 }
 
-// ResetAcceptanceMonitor clears only the rolling acceptance window and any
-// active serial fallback, leaving cumulative statistics and boundary logits
-// intact. The planner calls this at the start of each request so one degraded
-// request cannot force every later request onto serial decode.
 func (e *SpeculativeEngine) ResetAcceptanceMonitor() {
 	if e == nil {
 		return

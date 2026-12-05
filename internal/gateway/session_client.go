@@ -1,9 +1,5 @@
 package gateway
 
-// session_client.go is the first shared-client spine: terminal and browser clients attach to
-// one logical served session through the same descriptor, replay cursor, input lease, and
-// typed action route. Transport coordinates remain descriptor metadata, never identity.
-
 import (
 	"context"
 	"crypto/sha256"
@@ -143,9 +139,6 @@ func (rt *sessionClientRuntime) sessionLocked(sessionID string) *sessionClientSe
 	return sess
 }
 
-// RestoreSessionClientState hydrates a materialized view obtained by replaying
-// the canonical session journal. It does not restore attachments or leases: a
-// restarted daemon always issues a fresh execution epoch and writer fence.
 func (s *Server) RestoreSessionClientState(sessionID string, transcript []byte, effects []SessionEffect) error {
 	return s.RestoreSessionClientStateWithDependency(sessionID, transcript, effects, "")
 }
@@ -173,8 +166,6 @@ func (s *Server) RestoreSessionClientStateWithDependency(sessionID string, trans
 	return nil
 }
 
-// RecordSessionTerminalOutput appends exact PTY bytes to the logical session view.
-// Clients may disappear and reattach without becoming transcript owners.
 func (s *Server) RecordSessionTerminalOutput(sessionID string, output []byte) {
 	if s == nil || sessionID == "" || len(output) == 0 {
 		return
@@ -186,9 +177,6 @@ func (s *Server) RecordSessionTerminalOutput(sessionID string, output []byte) {
 	sess.transcript = append(sess.transcript, output...)
 }
 
-// BeginSessionEffect writes the intent before an external effect is attempted.
-// An unresolved intent is deliberately UNCERTAIN after recovery and is never
-// represented as replayable input.
 func (s *Server) BeginSessionEffect(sessionID, effectID, command, check string) error {
 	if s == nil || sessionID == "" || effectID == "" {
 		return fmt.Errorf("session effect requires session_id and effect_id")
@@ -204,8 +192,6 @@ func (s *Server) BeginSessionEffect(sessionID, effectID, command, check string) 
 	return nil
 }
 
-// ResolveSessionEffect records independently checked knowledge about an intent.
-// Only the two conclusive verdicts may replace UNCERTAIN.
 func (s *Server) ResolveSessionEffect(sessionID, effectID string, verdict SessionEffectVerdict) error {
 	if verdict != SessionEffectKnownNotRun && verdict != SessionEffectConfirmed {
 		return fmt.Errorf("session effect verdict %q is not conclusive", verdict)

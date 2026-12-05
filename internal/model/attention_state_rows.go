@@ -1,23 +1,10 @@
 package model
 
-// SPDX-License-Identifier: Apache-2.0
-//
-// Copyright 2026 Shih-Ying Yeh (aka KohakuBlueLeaf, KBlueLeaf).
-// Modified native Go translation for FAK: bounded per-session full/ring owners,
-// rather than Tokenomos's batched GPU pools. Source: KohakuBlueleaf/Tokenomos
-// core/pools.py, models/blocks/attention.py, kernels/attention/paged.py.
-// The complete Apache-2.0 license is retained in the repository root LICENSE.
-// Preserve the donor's separate K/V planes, absolute-position ring addressing,
-// and attention-before-write ordering. SharedKV/recurrent/device pools are NOT
-// implemented by this owner.
-
 import (
 	"fmt"
 	"math"
 )
 
-// attentionRowSpec describes one layer, not a uniform model-wide KV stride.
-// Window < 0 is full causal; Window > 0 retains exactly that many positions.
 type attentionRowSpec struct {
 	KVHeads, HeadDim, Window int
 }
@@ -28,13 +15,6 @@ type attentionLayerRows struct {
 	k, v             []float32
 }
 
-// attentionStateRows owns a bounded continuation, including its exact token
-// history. It never aliases a KVCache or a transient projection. Full layers
-// reserve MaxTokens rows once; ring layers reserve min(Window, MaxTokens).
-// No state allocation occurs during publish. The byte charge covers the owned
-// K/V and reserved history payload, not Go headers, allocator rounding, transient
-// projections/scores/logits, model weights or process RSS. Each clone owns and
-// charges a separate full reservation; there is no shared mutable scratch.
 type attentionStateRows struct {
 	layers       []attentionLayerRows
 	history      []int
@@ -42,8 +22,6 @@ type attentionStateRows struct {
 	payloadBytes int64
 }
 
-// attentionStateRowBytes validates EVERY layer and product before allocating
-// state. An explicit budget is required; zero never means unlimited.
 func attentionStateRowBytes(specs []attentionRowSpec, maxTokens int, budget int64) (int64, error) {
 	if len(specs) == 0 || maxTokens <= 0 || budget <= 0 || int64(maxTokens) > math.MaxInt64/hostPositionBytes {
 		return 0, fmt.Errorf("model: invalid attention row reservation")
@@ -92,8 +70,6 @@ func newAttentionStateRows(specs []attentionRowSpec, maxTokens int, budget int64
 	return out, nil
 }
 
-// row borrows an already committed absolute position for synchronous attention.
-// The current token is deliberately NOT stored here until every layer succeeds.
 func (s *attentionStateRows) row(layer, position int) ([]float32, []float32) {
 	r := &s.layers[layer]
 	start := len(s.history) - r.capacity
@@ -109,9 +85,6 @@ func (s *attentionStateRows) row(layer, position int) ([]float32, []float32) {
 
 type attentionPendingRow struct{ k, v []float32 }
 
-// publish validates the complete token before any ring overwrite. Callers must
-// finish attention against old rows plus current projections FIRST. Thus wrap
-// cannot destroy an old row while a later layer still needs it.
 func (s *attentionStateRows) publish(id int, pending []attentionPendingRow) {
 	if len(s.history) >= s.maxTokens || len(pending) != len(s.layers) {
 		panic("model: attention row publication exceeds reservation")

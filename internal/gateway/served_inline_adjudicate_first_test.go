@@ -1,10 +1,5 @@
 package gateway
 
-// The served-inline seams (vDSO probe and toolproc reuse) answer a proposed call
-// locally. A cached answer warmed under an earlier policy, or by another server's
-// chain, must never reach the model unless THIS server's current adjudicator
-// chain admits the call now.
-
 import (
 	"context"
 	"sync/atomic"
@@ -16,8 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/vdso"
 )
 
-// toggleDenyAdj models a policy reload: it allows until deny is set, then
-// refuses one tool.
 type toggleDenyAdj struct {
 	tool string
 	deny *atomic.Bool

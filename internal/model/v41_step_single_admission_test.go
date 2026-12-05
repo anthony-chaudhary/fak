@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// The actual checked and admitted full-step drivers consume identical restored
-// continuations. Their allocation delta must equal one real validation scan.
 // fak-test:runtime fast est=1s lane=default
 func TestV41StepSingleAdmission(t *testing.T) {
 	m := v41IncrementalPlainModel(t, 2)

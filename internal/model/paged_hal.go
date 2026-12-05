@@ -7,16 +7,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// newHALKVStore selects the KV store for Backend-backed sessions. The default remains the
-// backend's existing contiguous store; FAK_PAGED_KV=1 opts into a block-paged store:
-// device-side paged KV on backends implementing compute.PagedKVBackend (e.g. CUDA), or
-// the host block-paged allocator on cpu-ref.
 func newHALKVStore(be compute.Backend, cfg Config) compute.KVStore {
 	return newHALKVStoreAt(be, cfg, compute.KVPrecisionF32)
 }
 
-// newHALKVStoreAt is newHALKVStore at an explicit device KV tier. Only f32 reaches the
-// paged store; SetDeviceKVPrecision refuses a 16-bit tier under FAK_PAGED_KV.
 func newHALKVStoreAt(be compute.Backend, cfg Config, prec compute.KVPrecision) compute.KVStore {
 	if !pagedHALKVEnabled() {
 		kc := halKVConfig(cfg)
@@ -50,9 +44,6 @@ func pagedHALKVEnabled() bool {
 	}
 }
 
-// halKVConfig sizes the resident store to the layers that append to it: a Qwen3.5
-// hybrid writes only its compact full-attention layers, so whole-store walks such as
-// Evict never touch a never-populated linear-attention slot.
 func halKVConfig(cfg Config) compute.KVConfig {
 	return compute.KVConfig{
 		NumLayers:  qwen35HALKVLayer(cfg, cfg.NumLayers),

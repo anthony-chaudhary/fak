@@ -58,9 +58,6 @@ var (
 	reDuration = regexp.MustCompile(`(?i)\b(duration|elapsed|took)(\s*[:=]\s*|\s+)(\d+(?:\.\d+)?\s*(?:ms|s|µs|us|ns|sec|seconds?))\b`)
 )
 
-// Normalizer canonicalizes ephemeral environment headers, volatile timestamps,
-// workspace root paths, and temporary files across subagent turns to guarantee
-// KV cache prefix stability and prevent prompt cache invalidation thrashing.
 type Normalizer struct {
 	SessionStart  string // Canonical timestamp placeholder (default: $SESSION_START_TIME)
 	WorkspaceRoot string // Host workspace root (e.g. C:\Users\...\fak or /home/.../fak)
@@ -72,8 +69,6 @@ type Normalizer struct {
 // DefaultNormalizer is the global default normalizer with standard placeholders.
 var DefaultNormalizer = NewNormalizer("", "")
 
-// NewNormalizer creates a new Normalizer with the given session start timestamp/placeholder
-// and host workspace root path.
 func NewNormalizer(sessionStart, workspaceRoot string) *Normalizer {
 	if sessionStart == "" {
 		sessionStart = DefaultSessionPlaceholder
@@ -273,8 +268,6 @@ func (n *Normalizer) canonicalize(text string, isHeader bool) string {
 		return m
 	})
 
-	// 4. Volatile Timestamps
-	// Explicit header date: "Today's date: Sat Sep 05 2026"
 	text = reTodaysDate.ReplaceAllStringFunc(text, func(m string) string {
 		sub := reTodaysDate.FindStringSubmatch(m)
 		if len(sub) == 2 {
@@ -328,15 +321,11 @@ func (n *Normalizer) canonicalize(text string, isHeader bool) string {
 	return text
 }
 
-// CanonicalizeHeader normalizes volatile timestamps, host workspace paths, PIDs,
-// and temporary paths in prompt/header text.
 func CanonicalizeHeader(header string, sessionStart string, workspaceRoot string) string {
 	n := NewNormalizer(sessionStart, workspaceRoot)
 	return n.NormalizeHeader(header)
 }
 
-// CanonicalizeToolOutput normalizes volatile timestamps, host workspace paths, PIDs,
-// temporary paths, and execution durations in tool execution outputs.
 func CanonicalizeToolOutput(toolName string, output string, sessionStart string, workspaceRoot string) string {
 	n := NewNormalizer(sessionStart, workspaceRoot)
 	return n.NormalizeToolOutput(toolName, output)
@@ -356,13 +345,6 @@ func ComputeLCP(s1, s2 string) int {
 	return minLen
 }
 
-// PrefixDivergenceRatio computes the divergence ratio of s1 and s2 based on their
-// longest common prefix relative to the shorter string's length:
-//
-//	divergence = 1.0 - (LCP / min(len(s1), len(s2)))
-//
-// Returns 0.0 if both strings are empty or if the shorter string is an exact prefix of the longer.
-// Returns 1.0 if min(len(s1), len(s2)) > 0 and LCP == 0.
 func PrefixDivergenceRatio(s1, s2 string) float64 {
 	minLen := len(s1)
 	if len(s2) < minLen {
@@ -378,18 +360,9 @@ func PrefixDivergenceRatio(s1, s2 string) float64 {
 	return 1.0 - (float64(lcp) / float64(minLen))
 }
 
-// LCPPreservationRatio returns the prefix preservation ratio (1.0 - PrefixDivergenceRatio):
-//
-//	preservation = LCP / min(len(s1), len(s2))
-//
-// Returns 1.0 if both strings are empty or if the shorter string is an exact prefix of the longer.
 func LCPPreservationRatio(s1, s2 string) float64 {
 	return 1.0 - PrefixDivergenceRatio(s1, s2)
 }
-
-// -----------------------------------------------------------------------------
-// MMU Normalizer Integration
-// -----------------------------------------------------------------------------
 
 var (
 	mmuNormMu      sync.RWMutex

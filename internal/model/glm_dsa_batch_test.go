@@ -5,15 +5,6 @@ import (
 	"testing"
 )
 
-// glm_dsa_batch_test.go — the bit-exact witness for the batched GLM-5.2 (glm_moe_dsa)
-// prefill projections. glmDsaAttentionOutputFromTopKNormed and glmDsaTopKIndicesNormed now
-// hoist their MLA (q_a/q_b/kv_a/kv_b/o_proj) and indexer (wq_b/wk/weights_proj) projections
-// out of the per-token loop into full-sequence residentMatMulBatch GEMMs — each weight row
-// read once and reused across all seq prompt tokens, the same batched-prefill lever
-// prefill_batch.go gives dense/GQA, now for GLM-5.2's MLA + DSA. These tests pin that the
-// batched path is byte-for-byte the per-token residentMatRows path it replaced (matMulBatch
-// shares fdot with matRows), so the oracle rungs stay exact and no forward bit changed.
-
 func syntheticGLMDsaForBatch() *Model {
 	cfg := Config{
 		HiddenSize: 32, NumLayers: 3, NumHeads: 4, NumKVHeads: 4, HeadDim: 8,
@@ -28,8 +19,6 @@ func syntheticGLMDsaForBatch() *Model {
 	return NewSyntheticGLMDsa(cfg)
 }
 
-// deterministicRows fills a [seq*width] panel with a small reproducible LCG pattern — the
-// bit-exact comparison does not depend on the values being a "real" normalized hidden state.
 func deterministicRows(seq, width int, seed uint32) []float32 {
 	x := make([]float32, seq*width)
 	s := seed | 1
@@ -40,9 +29,6 @@ func deterministicRows(seq, width int, seed uint32) []float32 {
 	return x
 }
 
-// TestResidentMatMulBatchMatchesPerToken proves the primitive every batched projection rides
-// on: for each real GLM-DSA projection weight, residentMatMulBatch's row t is bit-for-bit the
-// per-token residentMatRows(name, X[t]) it replaces, across several panel sizes.
 func TestResidentMatMulBatchMatchesPerToken(t *testing.T) {
 	m := syntheticGLMDsaForBatch()
 	cfg := m.Cfg
@@ -80,10 +66,6 @@ func TestResidentMatMulBatchMatchesPerToken(t *testing.T) {
 		}
 	}
 }
-
-// --- per-token reference implementations (the pre-batch code) — the golden the batched
-// production functions must reproduce bit-for-bit. Kept in the test, mirroring the
-// batched-vs-serial reference pattern of batch_glm_test.go / TestPrefillBatchedMatchesSerial.
 
 func glmDsaAttnOutputPerTokenRef(m *Model, layer int, xnFlat []float32, seq int, topK [][]int) ([]float32, bool) {
 	cfg := m.Cfg
@@ -205,8 +187,6 @@ func glmDsaTopKPerTokenRef(m *Model, layer int, xnFlat []float32, seq int) ([][]
 	return dsaTopKIndices(scores, positions, positions, cfg.IndexTopK)
 }
 
-// TestGLMDsaTopKBatchedMatchesPerTokenRef pins the batched indexer top-k selection identical
-// to the per-token reference across several sequence lengths.
 func TestGLMDsaTopKBatchedMatchesPerTokenRef(t *testing.T) {
 	m := syntheticGLMDsaForBatch()
 	H := m.Cfg.HiddenSize
@@ -236,9 +216,6 @@ func TestGLMDsaTopKBatchedMatchesPerTokenRef(t *testing.T) {
 	}
 }
 
-// TestGLMDsaAttentionBatchedMatchesPerTokenRef pins the batched MLA attention output
-// bit-for-bit identical to the per-token reference, feeding both the same top-k so the
-// comparison isolates the projection batching from the index selection.
 func TestGLMDsaAttentionBatchedMatchesPerTokenRef(t *testing.T) {
 	m := syntheticGLMDsaForBatch()
 	H := m.Cfg.HiddenSize

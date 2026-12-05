@@ -17,20 +17,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ctxplan"
 )
 
-// ctxrestore_cas_test.go — witnesses for the durable media-restore CAS (#5163): a media (image)
-// turn's restore handle survives both the #5164 media-cap eviction and a gateway restart, because
-// its verbatim bytes were persisted to the on-disk content-addressed store; text stays RAM-only; a
-// tampered entry fails closed to a miss; and an operator suppression purges the durable copy so it
-// cannot resurrect a gated span across a restart.
-
-// casTestBlob builds a media-class (>= ctxRestoreMediaThreshold) dropped-turn payload whose content
-// varies by seed, so each call has a distinct digest.
 func casTestBlob(seed rune) []byte {
 	return []byte(`{"role":"user","content":"` + strings.Repeat(string(seed), ctxRestoreMediaThreshold) + `"}`)
 }
 
-// wipeStash empties the server's in-RAM restore stash — the observable effect of a gateway process
-// restart on the stash (the durable CAS is exactly what must outlive it).
 func wipeStash(srv *Server) {
 	srv.ctxRestoreMu.Lock()
 	srv.ctxRestore = nil
@@ -59,11 +49,6 @@ func (b *mismatchedQuarantinePageOut) PageIn(_ context.Context, _ abi.Ref) (abi.
 	return abi.Ref{Kind: abi.RefInline, Inline: append([]byte(nil), b.body...)}, nil
 }
 
-// TestQuarantineRestoreRefusalSurvivesRestart is the #12056 process-boundary witness:
-// one process persists both a durable restore-CAS entry and the MMU's quarantine
-// authority, then a fresh process proves neither the original/backend digest nor its
-// sha256 alias can use generic restore to recover the held bytes. An unrelated durable
-// page remains restorable, so this is a refusal gate rather than a blanket CAS outage.
 func TestQuarantineRestoreRefusalSurvivesRestart(t *testing.T) {
 	switch os.Getenv(quarantineRestoreRestartPhase) {
 	case "write":
@@ -180,8 +165,6 @@ func TestQuarantineRestoreRefusalSurvivesRestart(t *testing.T) {
 		return
 
 	case "capacity-read":
-		// A full authority refuses a new denial rather than retiring a live one:
-		// every existing denial, the oldest and the freshest, must still hold.
 		firstDigest := fmt.Sprintf("%064x", 0)
 		freshestDigest := fmt.Sprintf("%064x", 32767)
 		newDigest := strings.Repeat("f", 64)
@@ -232,8 +215,6 @@ func TestQuarantineRestoreRefusalSurvivesRestart(t *testing.T) {
 		return
 
 	case "ledger-off-check":
-		// A test binary has no durable default, so name one: the kill switch
-		// must still route to it rather than disable the authority.
 		defaultLedger, err := filepath.Abs(filepath.Join(".fak", "ctxmmu", "quarantine.jsonl"))
 		if err != nil {
 			t.Fatal(err)
@@ -296,8 +277,6 @@ func TestQuarantineRestoreRefusalSurvivesRestart(t *testing.T) {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestQuarantineRestoreRefusalSurvivesRestart$", "-test.count=1")
 		cmd.Dir = workspace
 		cmd.Env = append(envWithout("FAK_QUARANTINE_LEDGER_PATH", ctxRestoreCASEnvDir, "FAK_PAGEOUT_BACKEND", "FAK_BLOB_DIR", "FAK_BLOB_HTTP_URL", "FAK_STORE", "FAK_XENGINE_KV"), quarantineRestoreRestartPhase+"="+phase)
-		// The ledger default is not CWD-relative, so each restart pair shares
-		// its authority through an explicit workspace path.
 		cmd.Env = append(cmd.Env, "FAK_QUARANTINE_LEDGER_PATH="+filepath.Join(workspace, ".fak", "ctxmmu", "quarantine.jsonl"))
 		cmd.Env = append(cmd.Env, extraEnv...)
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -324,7 +303,6 @@ func TestQuarantineRestoreRefusalSurvivesRestart(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(compactLedger), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Fixture denials carry live timestamps: an expired one is legitimately retired.
 	liveTime := time.Now().Add(-time.Minute).UnixNano()
 	oldRecord := []byte(fmt.Sprintf(`{"op":"quarantine","digest":"%s","time":%d}`+"\n", strings.Repeat("a", 64), liveTime))
 	if err := os.WriteFile(compactLedger, bytes.Repeat(oldRecord, (8<<20)/len(oldRecord)+1), 0o600); err != nil {
@@ -358,9 +336,6 @@ func TestQuarantineRestoreRefusalSurvivesRestart(t *testing.T) {
 	runPhase(durableWorkspace, "canonical-durable-read", "FAK_PAGEOUT_BACKEND=blobfs", "FAK_BLOB_DIR="+durableBlobDir)
 }
 
-// TestRestoreDurableCASSurvivesEvictionAndRestart (#5163): a media entry evicted from the RAM stash
-// by the media cap — and one lost to a process restart — still restores verbatim by its handle from
-// the durable CAS.
 func TestRestoreDurableCASSurvivesEvictionAndRestart(t *testing.T) {
 	t.Setenv(ctxRestoreCASEnvDir, t.TempDir())
 	srv := newTestServer(t)
@@ -370,7 +345,6 @@ func TestRestoreDurableCASSurvivesEvictionAndRestart(t *testing.T) {
 	firstID := ctxplan.Digest(first)
 	srv.stashRestore(trace, firstID, "an image turn", first)
 
-	// Overflow the media cap so the first media entry is evicted from RAM (#5164).
 	for i := 0; i < maxCtxRestoreMediaEntriesPerSession; i++ {
 		blob := casTestBlob(rune('b' + i))
 		srv.stashRestore(trace, ctxplan.Digest(blob), "an image turn", blob)
@@ -387,7 +361,6 @@ func TestRestoreDurableCASSurvivesEvictionAndRestart(t *testing.T) {
 		t.Fatalf("durable restore provenance = %q, want WITNESSED", got.Provenance)
 	}
 
-	// Restart: the RAM stash is gone, the durable copy still answers the same handle.
 	wipeStash(srv)
 	got, err = srv.restoreContext("", ContextRestoreRequest{ID: firstID, TraceID: trace})
 	if err != nil {
@@ -398,9 +371,6 @@ func TestRestoreDurableCASSurvivesEvictionAndRestart(t *testing.T) {
 	}
 }
 
-// TestRestoreDurableCASMediaOnlyAndTamperFailsClosed (#5163): only media-class payloads are
-// persisted (text keeps its RAM-only story), and a durable entry whose bytes no longer hash to
-// their digest address is refused — the read falls closed to a miss, never serving unproven bytes.
 func TestRestoreDurableCASMediaOnlyAndTamperFailsClosed(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv(ctxRestoreCASEnvDir, dir)
@@ -421,7 +391,6 @@ func TestRestoreDurableCASMediaOnlyAndTamperFailsClosed(t *testing.T) {
 		t.Fatalf("media turn must be persisted to the durable CAS: %v", err)
 	}
 
-	// Tamper with the durable entry, then simulate a restart: the digest re-verify must refuse it.
 	if err := os.WriteFile(filepath.Join(dir, id), []byte("tampered"), 0o600); err != nil {
 		t.Fatalf("tamper write: %v", err)
 	}
@@ -431,9 +400,6 @@ func TestRestoreDurableCASMediaOnlyAndTamperFailsClosed(t *testing.T) {
 	}
 }
 
-// TestRestoreDurableCASSuppressionPurges (#5163): an operator tombstone reaches the durable copy —
-// the CAS file is removed at gate time, so after a restart (which forgets the in-RAM gate flags)
-// the suppressed span still cannot be paged back in through its handle.
 func TestRestoreDurableCASSuppressionPurges(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv(ctxRestoreCASEnvDir, dir)
@@ -454,20 +420,15 @@ func TestRestoreDurableCASSuppressionPurges(t *testing.T) {
 		t.Fatalf("suppression must purge the durable CAS entry (stat err = %v)", err)
 	}
 
-	// While the process lives, the stash refuses authoritatively (the gate flag is set).
 	if _, err := srv.restoreContext("", ContextRestoreRequest{ID: id, TraceID: trace}); !errors.Is(err, ErrRestoreRefused) {
 		t.Fatalf("gated stash entry err = %v, want ErrRestoreRefused", err)
 	}
-	// After a restart the gate flags are gone — and so is the durable copy: a plain miss, never a
-	// resurrection.
 	wipeStash(srv)
 	if _, err := srv.restoreContext("", ContextRestoreRequest{ID: id, TraceID: trace}); !errors.Is(err, ErrRestoreMiss) {
 		t.Fatalf("post-restart suppressed span err = %v, want ErrRestoreMiss", err)
 	}
 }
 
-// TestRestoreDurableCASOffEnv (#5163): the env kill-switch restores the #5164 RAM-only behavior —
-// nothing is written, and an evicted or restart-lost media entry is a plain miss again.
 func TestRestoreDurableCASOffEnv(t *testing.T) {
 	t.Setenv(ctxRestoreCASEnvDir, "off")
 	srv := newTestServer(t)

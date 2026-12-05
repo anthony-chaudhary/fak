@@ -6,11 +6,6 @@ import (
 	"testing"
 )
 
-// TestCIQQ8_0Q4_0MatchesF32 pins the compute CIQ integer decode GEMV (quant_kquant_ciq.go,
-// issue #12275) against the f32 kQuantMatRows over the SAME resident legacy ggml blocks, for
-// both kindQ8_0 and kindQ4_0. The int8 CIQ path adds activation quantization, so the gate is a
-// tight relative error (like the Q4_K/Q5_K/Q6_K int8 paths), not bit-equality. It also guards
-// the gate: with kQuantSDOT off, kQuantMatRows must stay the byte-identical f32 path.
 func TestCIQQ8_0Q4_0MatchesF32(t *testing.T) {
 	const (
 		out = 9   // odd, to exercise the parallel row split's tail
@@ -39,11 +34,9 @@ func TestCIQQ8_0Q4_0MatchesF32(t *testing.T) {
 				x[i] = float32((i*7)%23) - 11
 			}
 
-			// f32 reference (gate forced off so kQuantMatRows takes the byte-identical f32 path).
 			setKQuantSDOTForTest(false)
 			want := kQuantMatRows(qt, x)
 
-			// CIQ int8 path.
 			setKQuantSDOTForTest(true)
 			t.Cleanup(func() { kQuantSDOTForce = 0 })
 			got := kQuantMatRows(qt, x)
@@ -74,8 +67,6 @@ func TestCIQQ8_0Q4_0MatchesF32(t *testing.T) {
 			if cos < 0.9999 {
 				t.Fatalf("CIQ %s vs f32 cosine %.6f < 0.9999 (got=%v want=%v)", name, cos, got, want)
 			}
-			// Q4_0 carries only 4 bits of weight precision, so its own dequant error is
-			// larger than Q8_0's; the CIQ-vs-f32 relative gap is correspondingly wider.
 			relGate := 0.02
 			if kind == kindQ4_0 {
 				relGate = 0.03
@@ -88,8 +79,6 @@ func TestCIQQ8_0Q4_0MatchesF32(t *testing.T) {
 	}
 }
 
-// TestCIQGate pins that the CIQ kinds are gated OFF by default (the f32 reduction stays the
-// conservative floor) and are switched on by the same int8 SDOT gate the K-quant paths use.
 func TestCIQGate(t *testing.T) {
 	t.Cleanup(func() { kQuantSDOTForce = 0 })
 	kQuantSDOTForce = -1

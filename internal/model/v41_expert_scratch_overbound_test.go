@@ -1,46 +1,11 @@
 package model
 
-// v41_expert_scratch_overbound_test.go ? the #13288 routed-expert scratch
-// witness.
-//
-// After the grouped-output-projection fix landed (3476ed59e / 0480cf446) the
-// physical strix3 re-run at trunk 732956939 still drove the in-kernel warmup's
-// resident set ~14 GiB ABOVE the serve plan's staging-host-charge (43.570 GiB),
-// exhausted the host (0 available, 30/31 GiB swap) and never left
-// warmup_pending. The attributed residual is the streamed-experts' per-fault f32
-// materialization: expertWeightF32 allocated a FRESH make([]float32, out*in) for
-// EACH faulted projection (~135 MiB/expert at the published V4.1 geometry), and
-// the MoE loop faults three projections per pick, many picks per token, across
-// the 40-layer stack.
-//
-// The fix mirrors the #13288 v41ProjScratch pattern: v41ExpertF32Into writes the
-// faulted projection into a forward-scoped reused buffer, so the term is bounded
-// to one expert's worth instead of the accumulated churn. The MoE loop is
-// strictly sequential and v41SwiGLU consumes the blocks read-only.
-//
-// These tests pin the contract:
-//
-//  1. BOUND: reading a tier-faulted projection through v41ExpertF32Into with a
-//     reused buffer allocates the whole-tensor f32 expansion at most ONCE across
-//     N reads, where v41ExpertF32 allocates it N times.
-//  2. BYTE-IDENTITY: v41ExpertF32Into and v41ExpertF32 produce bit-identical
-//     output for the same tier weight, including the resident-store path.
-//  3. NO-ALIAS: the resident f32-manifest path COPIES into the reused buffer, so
-//     a later dequant into that buffer never mutates model memory.
-//  4. FAIL-CLOSED: an absent projection still refuses with a typed
-//     ErrV41ForwardStage naming the tensor (#13276 preserved).
-
 import (
 	"errors"
 	"strings"
 	"testing"
 )
 
-// TestV41ExpertScratchOverboundSpine is the #13288 routed-expert acceptance
-// witness: a tier-faulted projection read into a reused buffer must NOT allocate
-// the whole-tensor f32 expansion on every read. On the parent commit
-// v41ExpertF32Into does not exist, so this test does not compile there ? the RED
-// symptom the land gate requires.
 func TestV41ExpertScratchOverboundSpine(t *testing.T) {
 	m := v41TierOnlyModel(t, ExpertCheckpointQ4K)
 
@@ -50,7 +15,6 @@ func TestV41ExpertScratchOverboundSpine(t *testing.T) {
 		t.Fatalf("fixture tier does not index %s", name)
 	}
 
-	// Warm the tier so the one-time fault/dequant memo is not counted.
 	if _, err := m.v41ExpertF32(0, "ffn.experts.0."+leaf); err != nil {
 		t.Fatalf("warm v41ExpertF32 error = %v, want nil", err)
 	}
@@ -92,8 +56,6 @@ func TestV41ExpertScratchOverboundSpine(t *testing.T) {
 	t.Logf("alloc expert parent=%d scratch=%d one-expansion=%d", parentBytes, scratchBytes, expand)
 }
 
-// TestV41ExpertF32IntoByteIdentical pins that the caller-buffer expert read is
-// bit-identical to the allocating read on the checkpoint-tier path.
 func TestV41ExpertF32IntoByteIdentical(t *testing.T) {
 	m := v41TierOnlyModel(t, ExpertCheckpointQ4K)
 	const leaf = "ffn.experts.0.w1.weight"
@@ -116,10 +78,6 @@ func TestV41ExpertF32IntoByteIdentical(t *testing.T) {
 	}
 }
 
-// TestV41ExpertF32IntoManifestViewIsNotAliased pins the aliasing rule for the
-// routed-expert resident path: a resident f32-manifest projection is an
-// unsafe.Slice over the model's own backing memory, so the reused-buffer read
-// must COPY it rather than hand back the view.
 func TestV41ExpertF32IntoManifestViewIsNotAliased(t *testing.T) {
 	m := v41ReducedModel(t)
 	const leaf = "ffn.experts.0.w1.weight"
@@ -147,9 +105,6 @@ func TestV41ExpertF32IntoManifestViewIsNotAliased(t *testing.T) {
 	}
 }
 
-// TestV41ExpertF32IntoFailsClosedWhenAbsent pins #13276: a projection in neither
-// a resident store nor the tier refuses with a typed ErrV41ForwardStage naming
-// the tensor, never a panic.
 func TestV41ExpertF32IntoFailsClosedWhenAbsent(t *testing.T) {
 	m := v41ReducedModel(t)
 	const leaf = "ffn.experts.0.w1.weight"
@@ -171,10 +126,6 @@ func TestV41ExpertF32IntoFailsClosedWhenAbsent(t *testing.T) {
 	}
 }
 
-// TestV41ExpertScratchForwardStaysFinite drives the real reduced forward with the
-// routed experts served ONLY from the checkpoint tier, so the reused expert
-// scratch is exercised end-to-end across all three projections. The scratch must
-// not perturb the arithmetic: the forward still emits finite logits.
 func TestV41ExpertScratchForwardStaysFinite(t *testing.T) {
 	m := v41TierOnlyModel(t, ExpertCheckpointQ4K)
 	if err := m.v41ForwardAdmitted(); err != nil {

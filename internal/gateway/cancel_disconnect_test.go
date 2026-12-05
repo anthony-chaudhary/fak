@@ -10,10 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/modelengine"
 )
 
-// TestGatewayCanceledRequestContextCancelsInKernelDecode is the #32 gateway
-// witness: the inbound request context reaches the native decode scheduler, so a
-// disconnected/canceled client request becomes a real scheduler cancellation
-// instead of run-to-completion-then-discard.
 func TestGatewayCanceledRequestContextCancelsInKernelDecode(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})

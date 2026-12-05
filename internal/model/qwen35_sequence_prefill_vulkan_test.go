@@ -74,8 +74,6 @@ func TestVulkanQwen35SequencePrefillMatchesCPUAndPersistsDecodeState(t *testing.
 		t.Fatal(err)
 	}
 	defer device.Close()
-	// The builder reserves state slots but deliberately does not lend mutable
-	// handles. Match production ownership before recording any sequence work.
 	runSequence := func(req *compute.Qwen35SequencePrefillRequest, handles [][2]compute.Buffer) (compute.Qwen35SequencePrefillResult, error) {
 		scope := device.beginBackendExecution()
 		defer scope.finish()
@@ -101,12 +99,9 @@ func TestVulkanQwen35SequencePrefillMatchesCPUAndPersistsDecodeState(t *testing.
 	if !errors.As(err, &sequenceErr) || sequenceErr.Stage != "embedding-gather" || device.halKV.Len() != 0 {
 		t.Fatalf("invalid token must fail before KV mutation: err=%v kv=%d", err, device.halKV.Len())
 	}
-	// Two panels exercise both zero-origin and nonzero-prefix attention, while
-	// seven initial tokens fill and roll the three-tap recurrent convolution.
 	for panel, ids := range [][]int{{3, 7, 11, 5, 17, 19, 23}, {29, 31, 37}} {
 		var want []float32
 		for _, id := range ids {
-			// Step reuses its logits buffer; preserve the oracle before another step.
 			want = append([]float32(nil), cpu.Step(id)...)
 		}
 		req := device.qwen35SequencePrefillRequest(ids, panel != 0)
@@ -124,8 +119,6 @@ func TestVulkanQwen35SequencePrefillMatchesCPUAndPersistsDecodeState(t *testing.
 			if logits.Ready() {
 				t.Fatal("no-logits sequence unexpectedly materialized logits")
 			}
-			// Read back the normalized hidden result through the ordinary head;
-			// the no-logits sequence must preserve exactly the same model state.
 			logits = be.MatMul(req.Output, result.LastHidden)
 		}
 		got := be.Read(logits)
@@ -186,15 +179,10 @@ func TestVulkanQwen35SequencePrefillQ2KEmbeddingRowsMatchCPU(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The independent CPU oracle uses an ordinary f32 embedding containing the
-	// exact Q2_K dequantization. Keep the same values as the device output head,
-	// so the only route difference under test is bounded row-panel admission.
 	oracle := NewSynthetic(cfg)
 	copy(oracle.tensor("model.embed_tokens.weight"), dequantized)
 	copy(m.tensor("model.embed_tokens.weight"), dequantized)
 	m.Q2KEmbedding = q2k
-	// Preserve the synthetic untied output matrix while proving that the input
-	// embedding has no f32 vocabulary table available to the device route.
 	m.manifest["lm_head.weight"] = m.manifest["model.embed_tokens.weight"]
 	delete(m.manifest, "model.embed_tokens.weight")
 

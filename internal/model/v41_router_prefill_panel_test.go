@@ -15,9 +15,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// This CPU-backed recorder observes selected operation shapes and logical
-// completions. It measures neither physical submissions/fences nor GPU time.
-// The independent host router evaluates the actual uploaded logits in each row.
 type v41ColdRouterRecorder struct {
 	*v41RouterBiasRecorder
 	owner     sync.Mutex
@@ -36,8 +33,6 @@ type v41ColdRouterOwnedRecorder struct{ *v41ColdRouterRecorder }
 
 func (b *v41ColdRouterOwnedRecorder) ForwardExecutionOwner() *sync.Mutex { return &b.owner }
 
-// Mirror v41RouterResidentRecorder's complete F32 ownership boundary. Merely
-// embedding a CPU backend does not make its buffers belong to this recorder.
 func (b *v41ColdRouterOwnedRecorder) own(shape []int, data []float32, site string) compute.Tensor {
 	out := compute.NewF32(b, append([]int(nil), shape...), append([]float32(nil), data...))
 	b.roles[out.Buf()] = site
@@ -89,8 +84,6 @@ func (b *v41ColdRouterOwnedRecorder) Free(x compute.Tensor) {
 }
 
 func (b *v41ColdRouterRecorder) V41RouterTopK(logits, bias compute.Tensor, rows, experts, topK int, scale float32, full, hasBias bool) (compute.V41RouterPicks, error) {
-	// Match the production recording-domain provider. Without it, the public
-	// Session entrypoint correctly declines canonical native composition.
 	if b.owned {
 		if b.session == nil || b.session.backendExecutionScope == nil || !b.session.backendExecutionScope.live || b.session.backendExecutionScope.owner != &b.owner {
 			return compute.V41RouterPicks{}, errors.New("router witness has no live owned Session scope")
@@ -120,8 +113,6 @@ func (b *v41ColdRouterRecorder) V41RouterTopK(logits, bias compute.Tensor, rows,
 	if b.malformed >= start && b.malformed < start+rows {
 		out.Experts[(b.malformed-start)*topK] = int32(experts)
 	}
-	// Model the existing primitive's status-before-picks contract, including
-	// mixed corrupt publications. Every numeric status is ordered by row.
 	for row := 0; row < rows; row++ {
 		if fault, ok := b.numeric[start+row]; ok {
 			fault.Row = row
@@ -164,8 +155,6 @@ func v41ColdRouterSession(t *testing.T, scalar bool, unowned ...bool) (*Model, *
 	s := v41DenseTestSession(t, m, backend)
 	b.session = s
 	if scalar {
-		// Replacing the ordinary callback must remove canonical composition
-		// capability, while preserving the identical selected row operation.
 		state := s.v41State()
 		state.setRouterTopK(state.routerTopK())
 	}
@@ -214,14 +203,11 @@ func v41ColdRouterTraceChild(t *testing.T, mode string) {
 		if !reflect.DeepEqual(b.rows, []int{1}) {
 			t.Fatal("failed first token dispatched later rows")
 		}
-		// The failed request must not have consumed the trace's lazy init.
 		t.Setenv(ExpertRouteTraceEnv, path)
 	} else {
 		if processExpertRouteSink() == nil {
 			t.Fatal("child did not open its isolated process trace sink")
 		}
-		// An already-open sink stays live after configuration removal. This
-		// exercises the existing-sink guard rather than the environment guard.
 		t.Setenv(ExpertRouteTraceEnv, "")
 	}
 	m, s, b := v41ColdRouterSession(t, false)
@@ -249,10 +235,6 @@ func v41ColdRouterTraceChild(t *testing.T, mode string) {
 	}
 }
 
-// Existing Session APIs make the test-only parent fail on actual scalar call
-// counts, not on undefined production helpers. The shared primitive's numeric
-// ordering is retained; synthetic mixed corrupt-output diagnostics are not
-// claimed identical to scalar calls (the mixed-publication case records this).
 // fak-test:runtime medium est=20s lane=default
 func TestV41ColdRouterPanel(t *testing.T) {
 	const traceChildEnv = "FAK_TEST_V41_COLD_ROUTER_TRACE_CHILD"
@@ -284,8 +266,6 @@ func TestV41ColdRouterPanel(t *testing.T) {
 				}
 			}
 			t.Logf("cold_router_tokens=%d selected_rows=%v logical_calls=%d logical_completions=%d scalar_calls=%d", rows, b.rows, len(b.rows), b.completed, len(serial.rows))
-			// The retained window is128 rows. Stay inside it for this independent
-			// cold→incremental comparison; the129 case witnesses chunk tails only.
 			if rows < 128 {
 				before := len(b.rows)
 				if !v41SameBits(s.Step(next), control.Step(next)) || len(b.rows) != before+1 || b.rows[before] != 1 {

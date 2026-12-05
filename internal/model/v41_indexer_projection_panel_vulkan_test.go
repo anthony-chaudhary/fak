@@ -1,8 +1,5 @@
 //go:build vulkan && (windows || linux) && cgo
 
-// FAK_VULKAN_REQUIRE_DEVICE=1 go test -tags vulkan ./internal/model -run '^TestV41IndexerProjectionPanelVulkan$' -count=1
-// Synthetic fixtures; no checkpoint, coherence or performance claim.
-
 package model
 
 import (
@@ -13,10 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// On the device, an f32 indexer panel is bit-identical to its one-row
-// projections at the V4.1 Flash indexer shapes, and a cold prefill session
-// keeps its logits and selections while making ceil(rows/chunk) calls per leaf.
-//
 // fak-test:justify why=integration when=changed:internal/model/v41_indexer_projection*
 // fak-test:runtime slow est=20s lane=optin
 func TestV41IndexerProjectionPanelVulkan(t *testing.T) {

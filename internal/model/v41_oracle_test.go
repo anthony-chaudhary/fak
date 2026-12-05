@@ -1,46 +1,5 @@
 package model
 
-// v41_oracle_test.go - the weight-free, checkpoint-independent CPU numeric oracle
-// for the published DeepSeek-V4.1-Flash component equations. Companion to
-// family_cpu_oracle_test.go, which states the independence doctrine, and to
-// v4_flash_oracle_test.go, which does the same for the separately-scoped
-// V4-Flash-0731 control. This file targets the V4.1 artifact only.
-//
-// Scope and provenance. The reference below is a plain in-order scalar
-// transcription of the pinned official artifact
-// deepseek-ai/DeepSeek-V4.1-Flash @ revision
-// inference/kernel.py), plus the published config axes admitted in
-// v41_config.go. It reuses NONE of the production machinery - not
-// V41EngramHashState.Hash, not v41MHCSplit, not v41Route, not
-// v41SqrtSoftplus, not sigmoid32. Every hash multiply, XOR, modulo, sigmoid,
-// softmax and Sinkhorn sweep is a naive scalar loop transcribed here from the
-// equation, not called from production.
-//
-// What is covered: four pinned V4.1 component equations that the landed native
-// code already implements, so each is a cross-implementation comparison
-// against production:
-//
-//	A. Engram n-gram hashing and prime/offset row-ID flattening.
-//	B. four-stream mHC mixing: sigmoid pre (+hc_eps) / 2*sigmoid post /
-//	   linear comb, the 20-iteration Sinkhorn normalization, the pre collapse,
-//	   and the comb[source][destination] post application.
-//	C. the 384-expert top-6 router: sqrt(softplus(z)) scoring, noaux_tc
-//	   score-plus-bias selection, unbiased-score normalized weights at
-//	   route_scale 1.5, plus the always-on shared-expert add.
-//	D. the per-layer compression schedule (40 decoder layers + 3 nextn).
-//
-// What is deliberately NOT covered: the full Session.Prefill / Session.Step
-// native V4.1 forward does not exist yet (ErrV41NativeUnsupported fences it),
-// so the integration arm stays escalated separately and this file stays at the
-// component boundary.
-//
-// Independence + anti-vacuity: the checked-in fixture holds expected outputs
-// produced by the scalar transcription in this file; the oracle is compared to
-// the fixture within cpuOracleTol, and separate tests prove the load-bearing
-// axes (router weighting transform, Engram n-gram/blocking structure, Sinkhorn
-// iteration count, mHC comb orientation) move the result by far more than the
-// tolerance.
-
 import (
 	"encoding/json"
 	"math"

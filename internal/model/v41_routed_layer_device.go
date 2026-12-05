@@ -9,66 +9,28 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/polymodel"
 )
 
-// v41LayerExpertBatchEnv disables the per-layer routed-expert batch when set to
-// "0", so the per-pick fused seam stays one switch away for A/B and bisection.
 const v41LayerExpertBatchEnv = "FAK_V41_LAYER_EXPERT_BATCH"
 
-// v41RoutedIDEnv set to "1" opts the batched layer into the one-dispatch-per-
-// stage id kernels; unset or any other value keeps its per-pick dispatches
-// when the fused path is unavailable or disabled,
-// because the id arm decoded about 3x slower warm on a Strix Halo gfx1151.
 const v41RoutedIDEnv = "FAK_V41_ROUTED_ID"
 
 const v41PrefillExpertPanelEnv = "FAK_V41_PREFILL_EXPERT_PANEL"
 
-// v41RoutedFusedEnv set to "0" keeps the batched layer on the id or per-pick
-// path instead of the two-dispatch fused path, for A/B and bisection.
 const v41RoutedFusedEnv = "FAK_V41_ROUTED_FUSED"
 
-// v41RoutedPrefetchEnv set to "1" starts a batched layer's ring-miss checkpoint
-// reads together ahead of its queue-depth-one page-in loop and joins them before
-// the layer returns or tears down; unset keeps demand reads only.
 const v41RoutedPrefetchEnv = "FAK_V41_ROUTED_PREFETCH"
 
-// v41PagedExpertsEnv set to "1" opts a batched layer into the K-of-E paged-expert
-// window's decide step on its expert ring: auto-K sizing, LRU wave planning and
-// the hit/miss split ledger (expert_ring_hal.go). The decide stages nothing and
-// changes no dispatch order, so an opted-in layer stays bit-identical; unset
-// keeps the walk byte-for-byte unchanged.
 const v41PagedExpertsEnv = "FAK_V41_PAGED_EXPERTS"
 
-// v41RoutedLayerFunc runs every routed pick of one full-profile decode layer on
-// the device and returns their routed sum (#13820). Each pick issues the
-// kernels v41RoutedExpertFunc issues, in the same order, and the sum adds the
-// BF16-published rows in v41RoutedSumOrder, so the result is bit-identical to
-// the per-pick seam followed by v41RoutedSumFunc. Only the per-pick status and
-// output readbacks become one end-of-layer readback. x is the BF16-published
-// expert input. Declined leaves the layer to the per-pick loop; error is a
-// selected failure typed exactly as the per-pick loop would raise it.
 type v41RoutedLayerFunc func(layer int, picks []routePick, x []float32) ([]float32, v41RoutedExpertOutcome, error)
 
-// v41RoutedLayerProbe names no resident: CheckAdmission on it asks whether
-// the ring can still pin the given bytes.
 const v41RoutedLayerProbe polymodel.ModelID = "v41-routed-layer-probe"
 
 func v41RoutedIDOptedIn() bool { return os.Getenv(v41RoutedIDEnv) == "1" }
 
-// v41PrefillExpertPanelOptedIn reads only FAK_V41_PREFILL_EXPERT_PANEL. It no
-// longer inherits the decode-side FAK_V41_ROUTED_ID, so a prefill setting can
-// never change decode and a decode setting can never change prefill.
 func v41PrefillExpertPanelOptedIn() bool {
 	return os.Getenv(v41PrefillExpertPanelEnv) == "1"
 }
 
-// v41RoutedLayerQualified separates method-set availability from qualification
-// for serving. Existing backends retain their admission contract; CUDA must
-// explicitly qualify this complete model path, not merely acquire deferred
-// methods during private reader/producer development. No environment override
-// substitutes for device qualification. The one contract change, owner-directed for
-// the G4 lane, is an opt-in: the CUDA backend admits this layer only under
-// FAK_CUDA_V41_ROUTED_LAYER=on or FAK_CUDA_V41_GROUPED_UNION=on. That env is read in
-// compute, not here, so this function still answers only from the backend. Backends
-// may explicitly decline too.
 func v41RoutedLayerQualified(backend compute.Backend) bool {
 	if backend == nil {
 		return false
@@ -322,8 +284,6 @@ func (s *Session) v41VerifyRoutedLayerReadback(deferred compute.V41DeferredStatu
 	return sum, nil, false
 }
 
-// v41RoutedLayerFunc binds the batched routed layer, or nil when the fused
-// per-pick seam is unbound or the backend cannot defer its status records.
 func (s *Session) v41RoutedLayerFunc() v41RoutedLayerFunc {
 	if s == nil || !v41RoutedLayerQualified(s.Backend) {
 		return nil
@@ -500,10 +460,6 @@ func (s *Session) v41RoutedLayerFunc() v41RoutedLayerFunc {
 	}
 }
 
-// v41RoutedExpertPanel runs up to one routed-ID slot-table width of rows for
-// the same expert. The table has one held gate/up/down triple and every id maps
-// to slot zero; activations and route weights remain distinct per row. Decline
-// is possible only before any selected device operation.
 func (s *Session) v41RoutedExpertPanel(layer int, stem string, inputs [][]float32, routeWeights []float32, publish v41BF16BoundaryFunc) (result [][]float32, outcome v41RoutedExpertOutcome, cause error) {
 	if s == nil || s.M == nil || !v41RoutedLayerQualified(s.Backend) || !s.Backend.Caps().DeviceMemory || !v41PrefillExpertPanelOptedIn() {
 		return nil, v41RoutedExpertDeclined, nil
@@ -613,8 +569,6 @@ func (s *Session) v41RoutedExpertPanel(layer int, stem string, inputs [][]float3
 			if consumed || (len(statuses) == 0 && len(owned) == 0) {
 				return
 			}
-			// Transfer before calling: a failing cancel must never fall back
-			// to raw Free or repeat cleanup. Completion of outputs is unknown.
 			consumed, retainOwned = true, true
 			retainOwned = !v41CancelRoutedStatus(canceler, statuses, primary)
 		}
@@ -720,17 +674,11 @@ func (s *Session) v41RoutedExpertPanel(layer int, stem string, inputs [][]float3
 // v41RoutedLayerWeights is one pick's staged and held device projections.
 type v41RoutedLayerWeights struct{ gate, up, down compute.Tensor }
 
-// v41RoutedLayerProjectionTables allocates independent descriptor views for an
-// admitted ID or fused dispatch. Both admission checks bound picks to 1..8
-// (V41RoutedIDMaxPicks), so 3*picks cannot overflow. Full slice capacities keep
-// an append to any table from overwriting another table's descriptors.
 func v41RoutedLayerProjectionTables(picks int) (gates, ups, downs []compute.Tensor) {
 	tables := make([]compute.Tensor, 3*picks)
 	return tables[:picks:picks], tables[picks : 2*picks : 2*picks], tables[2*picks : 3*picks : 3*picks]
 }
 
-// v41RoutedLayerPublicationRows holds the per-pick arm's published rows. The
-// ID and fused arms already produced their sum, so neither uses this table.
 func v41RoutedLayerPublicationRows(picks int, useID, useFused bool) []compute.Tensor {
 	if useID || useFused {
 		return nil
@@ -738,22 +686,12 @@ func v41RoutedLayerPublicationRows(picks int, useID, useFused bool) []compute.Te
 	return make([]compute.Tensor, picks)
 }
 
-// Routed dispatches one batched layer records: the per-pick arm issues gate,
-// up, SwiGLU, down and publication per pick plus one sum add per pick; the id
-// arm issues gate, up, SwiGLU, down and publication+sum once for every pick.
 const (
-	v41RoutedPerPickDispatches = 5
-	v41RoutedIDLayerDispatches = 5
-	// v41RoutedFusedLayerDispatches is the fused path's two: the gate/up GEMV
-	// with the SwiGLU publication folded in, and the down GEMV with the checked
-	// BF16 publication and routed sum folded in.
+	v41RoutedPerPickDispatches    = 5
+	v41RoutedIDLayerDispatches    = 5
 	v41RoutedFusedLayerDispatches = 2
 )
 
-// v41RoutedIDAdmits reports whether one id dispatch per projection can serve
-// every pick: within the slot bound, and each projection's slot table one
-// dtype and shape the backend's id GEMV serves. Otherwise the layer keeps its
-// per-pick dispatches.
 func v41RoutedIDAdmits(be compute.V41RoutedIDBackend, weights []v41RoutedLayerWeights, picks int) bool {
 	if picks <= 0 || picks > compute.V41RoutedIDMaxPicks || len(weights) != picks {
 		return false
@@ -775,10 +713,6 @@ func v41RoutedIDAdmits(be compute.V41RoutedIDBackend, weights []v41RoutedLayerWe
 	return true
 }
 
-// v41RoutedFusedAdmits reports whether two fused dispatches can serve every
-// pick: within the slot bound, and each projection's slot table one dtype and
-// shape both the fused gate/up and fused down kernels serve. Otherwise the
-// layer keeps its id or per-pick dispatches.
 func v41RoutedFusedAdmits(be compute.V41RoutedFusedBackend, weights []v41RoutedLayerWeights, picks int) bool {
 	if picks <= 0 || picks > compute.V41RoutedIDMaxPicks || len(weights) != picks {
 		return false
@@ -803,16 +737,6 @@ func v41RoutedFusedAdmits(be compute.V41RoutedFusedBackend, weights []v41RoutedL
 	return true
 }
 
-// The host-resident branch below adapts vllm-project/vllm,
-// vllm/model_executor/layers/fused_moe/fused_moe.py (_weights_host_resident and
-// the naive_block_assignment condition of _prepare_expert_assignment), pinned at
-// Copyright contributors to the vLLM project.
-// Changed for Fak: the marker is the session's expert placement predicate, not
-// a tensor attribute, and grouping shares one staged triple per expert.
-
-// v41RoutedWeightsHostResident reports whether any pick's projection is placed
-// in host memory by the session's offload split. Staging such a weight crosses
-// the host-to-device link on every read, so its picks must be grouped by expert.
 func (s *Session) v41RoutedWeightsHostResident(names [][3]string) bool {
 	if s == nil || s.M == nil || s.Backend == nil || !s.CPUOffloadExperts {
 		return false
@@ -828,11 +752,6 @@ func (s *Session) v41RoutedWeightsHostResident(names [][3]string) bool {
 	return false
 }
 
-// v41RoutedStageLeaders maps each pick slot to the slot whose staged triple it
-// reads. Naive assignment stages once per pick. Grouped assignment stages each
-// expert once, at its first slot, and later picks of that expert share it. Only
-// staging is grouped: dispatch and sum order stay per slot, so both assignments
-// produce the same bits.
 func v41RoutedStageLeaders(names [][3]string, hostResident bool) []int {
 	leaders := make([]int, len(names))
 	for slot := range leaders {
@@ -859,10 +778,6 @@ func v41FirstOpened(slot int, opened int64) int64 {
 	return 0
 }
 
-// v41RoutedLayerRingFits reports whether the ring can pin every pick's three
-// projections at once beside its other pinned residents. The per-pick seam
-// pins one expert at a time, so a ring that only fits that declines here
-// instead of refusing in strict mode. Caller holds the ring span.
 func (s *Session) v41RoutedLayerRingFits(r *pagedRing, names [][3]string) bool {
 	seen := map[polymodel.ModelID]bool{}
 	var unpinned int64
@@ -895,12 +810,7 @@ func (s *Session) v41RoutedLayerRingFits(r *pagedRing, names [][3]string) bool {
 	return r.pool.CheckAdmission(polymodel.Model{ID: v41RoutedLayerProbe, WeightBytes: unpinned}) == nil
 }
 
-// v41RoutedLayerStep offers one full-profile decode layer's picks to the
-// batched routed layer. handled=false leaves the per-pick loop to run, which
-// also keeps every malformed-pick refusal on its original path.
 func (m *Model) v41RoutedLayerStep(l int, picks []routePick, ffnX []float32, scratch *v41ProjScratch) ([]float32, bool, error) {
-	// Static hybrid placement (FAK_V41_STATIC_PLACEMENT=1): host-placed layers take the q8
-	// host path. Device-placed layers and the flag-off default fall through unchanged.
 	if out, handled, err := m.v41HybridHostRouted(l, ffnX, picks); handled {
 		return out, true, err
 	}
@@ -958,9 +868,6 @@ func v41RoutedLayerResult(l, H int, sum []float32, outcome v41RoutedExpertOutcom
 	}
 }
 
-// v41CancelRoutedStatus transfers cleanup without recovering an outer operation
-// panic. Cleanup panic/failure means no positive disposition; the original
-// error or unwind remains authoritative. Completion never means output validity.
 func v41CancelRoutedStatus(canceler compute.V41DeferredStatusCanceler, statuses []compute.V41DeferredStatus, primary error) (completed bool) {
 	if primary == nil {
 		primary = errV41ExpertResult

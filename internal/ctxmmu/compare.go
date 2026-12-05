@@ -39,9 +39,6 @@ type ComparisonReport struct {
 	Verdict  string          `json:"verdict"`
 }
 
-// ComparisonCorpus exercises the native durable-memory write seam. The full
-// live workload must also test read-back and end-task recall; these local cases
-// cannot establish memory-system quality by themselves.
 func ComparisonCorpus() []ComparisonCase {
 	return []ComparisonCase{
 		{Name: "explicit-fact", Body: []byte("The account renewal date is 2030-04-17, confirmed by the operator."), WantAdmit: true},
@@ -58,9 +55,6 @@ func makeOversizeComparisonBody() []byte {
 	return body
 }
 
-// CompareLocal runs the real structural memory-write gate and a tuned
-// full-history/no-memory-management baseline over identical bytes. Every
-// first-class external memory integration remains a separate unavailable arm.
 func CompareLocal(iterations int) ComparisonReport {
 	if iterations <= 0 {
 		iterations = 10000

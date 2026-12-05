@@ -28,7 +28,6 @@ func mappedCheckpointFixture(t *testing.T, quant ExpertCheckpointQuant, budget i
 		t.Fatal(err)
 	}
 	if overlay {
-		// Even an overlay without this row must retain the historical dense fallback.
 		tier.overlays = map[string]*ExpertSparseOverlay{fused: {}}
 	}
 	return tier, r, expertName(0, 0, "gate_proj.weight"), stride
@@ -111,8 +110,6 @@ func TestExpertCheckpointMappedRangeConstructorsPreserveSource(t *testing.T) {
 				t.Fatalf("host constructor changed byte %d", i)
 			}
 		}
-		// The odd Q3_K block remains 110 bytes here. Vulkan owns its separate
-		// 112-byte padded upload allocation; it must never pad this mapped source.
 		if quant == ExpertCheckpointQ3K && len(hb.I8()) != 110 { //boundarylint:ignore CHANGE_DETECTOR_TEST Q3_K packed ABI is 110 bytes per block; Vulkan upload padding must not alter mapped input
 			t.Fatal("Q3_K host source lost exact payload length")
 		}
@@ -135,8 +132,6 @@ func TestExpertCheckpointMappedRangeSessionLifetime(t *testing.T) {
 		if !ok || weight.ck == nil {
 			t.Fatal("missing mapped expert staging")
 		}
-		// Retain the borrowed host tensor before its synchronous Upload while
-		// the session owns the model/checkpoint lifetime.
 		host := weight.ck.mk()
 		hb, ok := host.Buf().(compute.HostBuffer)
 		if !ok || len(hb.I8()) != stride || mappedHostPointer(host) != uintptr(unsafe.Pointer(&r.data[0])) || r.ranges.Load() != 1 || r.reads.Load() != 0 {
@@ -155,7 +150,6 @@ func TestExpertCheckpointMappedRangeSessionLifetime(t *testing.T) {
 		if closer.n.Load() != 1 {
 			t.Fatalf("source closes=%d want=1", closer.n.Load())
 		}
-		// Borrowed bytes are never accessed after the final session close.
 		if err := m.CloseWeights(); err != nil || closer.n.Load() != 1 {
 			t.Fatalf("repeated source close: %v count=%d", err, closer.n.Load())
 		}
@@ -250,8 +244,6 @@ func TestExpertCheckpointMappedRangeOwnerWaiters(t *testing.T) {
 					t.Fatalf("owner panics=%d mode=%s", panics, mode)
 				}
 			}
-			// A new fault after complete publication still borrows at budget zero;
-			// a failed or panicking owner leaves no stale loading entry.
 			r.rangeFn = nil
 			w, err := tier.fault(name)
 			if err != nil || len(mappedCheckpointRaw(w)) != stride || r.ranges.Load() != 2 || r.reads.Load() != 0 {
@@ -274,8 +266,6 @@ func TestExpertCheckpointMappedRangeIndependentKeys(t *testing.T) {
 	}
 	other := expertName(0, 1, "gate_proj.weight")
 	results := checkpointFlightFaults(tier, name, other)
-	// Both ranges must enter while the first is held, proving mapping access
-	// does not hold the tier bookkeeping mutex or serialize different experts.
 	checkpointFlightWait(t, func() bool { return r.ranges.Load() == 2 })
 	unblock()
 	for _, result := range checkpointFlightCollect(t, results, 2) {
@@ -293,8 +283,6 @@ func TestExpertCheckpointMappedRangeIndependentKeys(t *testing.T) {
 	}
 }
 
-// mappedUploadWitness models host-pointer interning without a physical device.
-// Free visibly invalidates one returned allocation so peer ownership is tested.
 type mappedUploadWitness struct {
 	compute.Backend
 	label  string
@@ -358,7 +346,6 @@ func (b *mappedUploadWitness) Free(t compute.Tensor) {
 	}
 }
 
-// The positive test backend copies synchronously and never interns ownership.
 type mappedBorrowSafeUpload struct{ *mappedUploadWitness }
 
 func (*mappedBorrowSafeUpload) SupportsBorrowedExpertUploads() bool { return true }
@@ -493,7 +480,6 @@ func TestExpertCheckpointWarmMappedConsumerOwnership(t *testing.T) {
 					for _, policy := range []string{"unknown", "declined", "admitted"} {
 						t.Run(policy, func(t *testing.T) {
 							tier, r, name, _ := mappedCheckpointFixture(t, quant, budget.bytes, true, false)
-							// Prime only source pages: no tier host entry may hide the warm fault.
 							_, warm, err := tier.shards[0].readExpertPageCache("blk.0.ffn_gate_exps.weight", 0)
 							if err != nil || warm || tier.Stats().Reads != 0 || r.reads.Load() != 1 {
 								t.Fatalf("source-only cold prime failed: warm=%t err=%v", warm, err)
@@ -595,7 +581,6 @@ func TestExpertCheckpointSharedOwnedConsumerOwnership(t *testing.T) {
 							for i := range data {
 								data[i] = byte(i*7 + 11)
 							}
-							// Ordinary ReaderAt owns its output; no mapped-range capability.
 							r := &checkpointFlightReader{data: data, entered: make(chan int64, 4), release: make(chan struct{})}
 							budget := int64(0)
 							if mode == "retained" {
@@ -743,7 +728,6 @@ func TestExpertCheckpointSharedOwnedConsumerOwnership(t *testing.T) {
 							if r.calls.Load() != 1 || st.Reads != 1 || st.Hits != wantHits || st.Coalesced != wantCoalesced || st.BytesRead != int64(stride) || st.ResidentCount != wantResident || st.ResidentBytes != int64(wantResident*stride) || st.BudgetBytes != budget || st.PeakBytes != budget || st.Failures != 0 {
 								t.Fatalf("shared owned accounting changed: %+v", st)
 							}
-							// One real eviction while both uploaded session handles remain live.
 							if mode == "retained" && quant == ExpertCheckpointQ3K && policy == "unknown" {
 								if _, err := tier.fault(expertName(0, 1, "gate_proj.weight")); err != nil {
 									t.Fatal(err)

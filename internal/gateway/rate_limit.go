@@ -1,8 +1,5 @@
 package gateway
 
-// rate_limit.go — per-principal leaky-bucket rate limiting (RPM + TPM + burst),
-// honest HTTP 429 with Retry-After, and gateway admission wiring (fak#13158).
-
 import (
 	"context"
 	"errors"
@@ -19,18 +16,11 @@ import (
 const (
 	rateLimitMinuteNs uint64 = uint64(time.Minute)
 
-	// DefaultPrincipalRateLimitSlots bounds distinct tracked principals so
-	// caller-influenced identities cannot grow memory without bound.
 	DefaultPrincipalRateLimitSlots = 1024
 )
 
-// ErrPrincipalRateLimited is satisfied by every per-principal leaky-bucket or
-// fair-queue shed refusal.
 var ErrPrincipalRateLimited = errors.New("gateway principal rate limit exceeded")
 
-// PrincipalBudget configures per-minute leaky-bucket rates, burst allowances,
-// and WFQ scheduling weight for one principal (or the default template).
-// Zero or negative rate values disable that axis (0 = unlimited).
 type PrincipalBudget struct {
 	RequestsPerMinute int64
 	RequestBurst      int64
@@ -63,8 +53,6 @@ func (b PrincipalBudget) effectiveTokenBurst() int64 {
 	return b.TokensPerMinute
 }
 
-// PrincipalRateLimitConfig configures a PrincipalRateLimiter combining per-principal
-// leaky-bucket RPM/TPM tracking with optional work-conserving WFQ queueing.
 type PrincipalRateLimitConfig struct {
 	Default        PrincipalBudget
 	PerPrincipal   map[string]PrincipalBudget
@@ -81,8 +69,6 @@ type RateLimitDecision struct {
 	RetryAfterSeconds int
 }
 
-// PrincipalRateLimitError wraps a typed *AdmissionError (VerdictShed -> HTTP 429)
-// together with a computable Retry-After delay surfaced as the HTTP Retry-After header.
 type PrincipalRateLimitError struct {
 	Admission         *AdmissionError
 	Principal         string
@@ -108,8 +94,6 @@ func (e *PrincipalRateLimitError) Unwrap() []error {
 	return []error{e.Admission, ErrPrincipalRateLimited}
 }
 
-// RetryAfterHeader implements the gateway responseRetryAfter seam so writeUpstreamErr
-// and surfaceUpstreamStatus write the exact Retry-After header on HTTP 429 responses.
 func (e *PrincipalRateLimitError) RetryAfterHeader() string {
 	if e == nil || e.RetryAfterSeconds <= 0 {
 		return ""
@@ -117,8 +101,6 @@ func (e *PrincipalRateLimitError) RetryAfterHeader() string {
 	return strconv.Itoa(e.RetryAfterSeconds)
 }
 
-// PrincipalRetryAfter extracts the exact RetryAfter duration and whole-second header value
-// from a *PrincipalRateLimitError.
 func PrincipalRetryAfter(err error) (time.Duration, int, bool) {
 	var re *PrincipalRateLimitError
 	if errors.As(err, &re) && re.RetryAfterSeconds > 0 {
@@ -273,8 +255,6 @@ func checkAxis(drained u128, units, ratePerMin, burstUnits int64) (next u128, wa
 	return drained, time.Duration(waitNs), true
 }
 
-// PrincipalAdmissionRequest carries the caller identity, estimated token charge,
-// and optional WFQ overrides for PrincipalRateLimiter.Acquire.
 type PrincipalAdmissionRequest struct {
 	Principal   string
 	Tokens      int64
@@ -321,8 +301,6 @@ func (l *PrincipalAdmissionLease) Release() {
 	})
 }
 
-// Cancel refunds the leaky-bucket rate charge AND releases the WFQ slot when a
-// later admission stage rejects the request before execution.
 func (l *PrincipalAdmissionLease) Cancel() {
 	if l == nil {
 		return
@@ -335,8 +313,6 @@ func (l *PrincipalAdmissionLease) Cancel() {
 	})
 }
 
-// PrincipalRateLimiter enforces per-principal leaky-bucket RPM and TPM budgets with
-// burst allowances, computable 429 Retry-After delays, and work-conserving WFQ scheduling.
 type PrincipalRateLimiter struct {
 	mu           sync.Mutex
 	cfg          PrincipalRateLimitConfig
@@ -467,9 +443,6 @@ func (l *PrincipalRateLimiter) sweepDrainedLocked(now time.Time) {
 	}
 }
 
-// Allow evaluates the per-principal leaky-bucket RPM and TPM budgets atomically at the
-// limiter's current clock without queueing. Over-budget requests leave both buckets
-// untouched and return VerdictShed with an exact RetryAfter delay and whole-second header value.
 func (l *PrincipalRateLimiter) Allow(principal string, tokens int64) (RateLimitDecision, error) {
 	if l == nil {
 		return RateLimitDecision{Verdict: VerdictAdmitted, Principal: principal}, nil
@@ -546,8 +519,6 @@ func (l *PrincipalRateLimiter) Allow(principal string, tokens int64) (RateLimitD
 	return RateLimitDecision{Verdict: VerdictAdmitted, Principal: label}, nil
 }
 
-// Refund restores one request and tokens to principal's leaky bucket (clamped to >= 0)
-// when a downstream admission stage rejects the request before model execution.
 func (l *PrincipalRateLimiter) Refund(principal string, tokens int64) {
 	if l == nil {
 		return
@@ -610,9 +581,6 @@ func (l *PrincipalRateLimiter) ShedCounts() map[string]uint64 {
 	return out
 }
 
-// Acquire enforces the per-principal leaky bucket first and then schedules admitted
-// requests through the WFQ fair queue (when configured), refunding the leaky bucket
-// if queueing fails or ctx cancels before promotion.
 func (l *PrincipalRateLimiter) Acquire(ctx context.Context, req PrincipalAdmissionRequest) (*PrincipalAdmissionLease, error) {
 	if l == nil {
 		return nil, nil
@@ -652,9 +620,6 @@ var (
 	serverPrincipalLimiters   = make(map[weak.Pointer[Server]]*PrincipalRateLimiter)
 )
 
-// SetPrincipalRateLimiter attaches a per-principal leaky-bucket + WFQ rate limiter to the
-// Server's served admission boundary (#13158). Passing nil detaches it and leaves the
-// request path byte-for-byte historical.
 func (s *Server) SetPrincipalRateLimiter(l *PrincipalRateLimiter) {
 	if s == nil {
 		return

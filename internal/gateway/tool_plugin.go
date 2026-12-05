@@ -10,9 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/toolplugin"
 )
 
-// gatewayPluginFloor projects the real kernel decision rung into the typed host.
-// A transformed proposal is rebuilt as a fresh abi.ToolCall before Decide, so it
-// is re-adjudicated by the same floor as a normal syscall.
 type gatewayPluginFloor struct {
 	s        *Server
 	readOnly bool
@@ -32,9 +29,6 @@ func (f gatewayPluginFloor) Adjudicate(ctx context.Context, p toolplugin.Proposa
 	return pluginDecisionFromVerdict(verdict)
 }
 
-// gatewayPluginExecutor calls the existing syscall path. Kernel.Syscall performs
-// its own Submit adjudication before any engine executes, making host-floor and
-// execution-floor agreement structural rather than trust in the plugin host.
 type gatewayPluginExecutor struct {
 	s        *Server
 	readOnly bool
@@ -74,9 +68,6 @@ func pluginDecisionFromVerdict(v abi.Verdict) toolplugin.Decision {
 	}
 }
 
-// syscallCatalogTool resolves the provider-visible name through the exact
-// request snapshot before policy or plugins see the proposal. Only the
-// canonical name reaches the existing kernel/toolplugin execution path.
 func (s *Server) syscallCatalogTool(ctx context.Context, snapshot toolcatalog.Snapshot, registrations []toolcatalog.Registration, visibleName, rawArgs string, readOnly bool, witness, traceID string, callPreference toolplugin.Preference) (wv WireVerdict, env *ResultEnvelope, trace []toolplugin.TraceEvent, pref *toolplugin.ResolvedPreference, err error) {
 	registration, err := toolcatalog.ResolveRegistration(snapshot, visibleName, registrations)
 	if err != nil {
@@ -100,8 +91,6 @@ func (s *Server) syscallWithPlugins(ctx context.Context, tool, rawArgs string, r
 		return executor.verdict, executor.envelope, trace, pref, executor.err
 	}
 	if out.Decision.Action == toolplugin.ActionNarrow || out.Decision.Action == toolplugin.ActionDefer {
-		// Result admission is authoritative: never return the executor's saved
-		// envelope after the host has withheld or replaced its output.
 		if len(out.Result) != 0 {
 			if err := json.Unmarshal(out.Result, &env); err != nil {
 				return WireVerdict{}, nil, trace, pref, err
@@ -120,9 +109,6 @@ func (s *Server) syscallWithPlugins(ctx context.Context, tool, rawArgs string, r
 	return WireVerdict{Kind: kind, Reason: out.Decision.Reason, By: "toolplugin", Disposition: disposition}, nil, trace, pref, nil
 }
 
-// executePluginCall executes one already-built proposal through the same kernel
-// syscall/result rendering used by the legacy single-call path. The plugin host
-// does not own an engine and cannot execute directly.
 func (s *Server) executePluginCall(ctx context.Context, call *abi.ToolCall, readOnly bool) (wv WireVerdict, env *ResultEnvelope, err error) {
 	start := time.Now()
 	defer func() {

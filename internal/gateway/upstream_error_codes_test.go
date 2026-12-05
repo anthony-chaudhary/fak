@@ -10,17 +10,11 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// upstreamErrorStatus must give each operationally-distinct upstream condition its OWN
-// OpenAI-style code + client status, instead of collapsing every 4xx into one opaque code:null
-// "upstream rejected the request (HTTP n)". A wrapped agent (and an operator) can then tell a
-// rate limit from a bad credential from a permission denial — each of which calls for a different
-// fix — by branching on the code, not guessing from the bare number.
 func TestUpstreamErrorStatus_DistinctCodePerStatus(t *testing.T) {
 	cases := []struct {
-		status     int
-		wantStatus int
-		wantCode   string
-		// a word that must appear in the client message so the condition is named, not just numbered
+		status        int
+		wantStatus    int
+		wantCode      string
 		wantMsgSubstr string
 	}{
 		{400, 400, "upstream_invalid_request", "malformed"},
@@ -46,9 +40,6 @@ func TestUpstreamErrorStatus_DistinctCodePerStatus(t *testing.T) {
 	}
 }
 
-// errType must give 429 the OpenAI/Anthropic-standard rate_limit_error type so a client that
-// branches on `type` backs off on a rate limit but not on a 400. 401/403 stay authentication_error;
-// 5xx stays server_error; the rest stay invalid_request_error.
 func TestErrType_RateLimitArm(t *testing.T) {
 	cases := []struct {
 		status int
@@ -70,10 +61,6 @@ func TestErrType_RateLimitArm(t *testing.T) {
 	}
 }
 
-// The status ladder (upstreamErrorStatus) and the metric-kind ladder (upstreamErrorKind) are
-// hand-mirrored with no shared source of truth, so the live risk is DRIFT: someone re-splits one
-// and forgets the other, and the /metrics kind no longer matches the client's code. This test pins
-// the pairing for every classified status so that can never silently happen.
 func TestUpstreamError_LaddersAgree(t *testing.T) {
 	cases := []struct {
 		status   int
@@ -105,8 +92,6 @@ func TestUpstreamError_LaddersAgree(t *testing.T) {
 	}
 }
 
-// The trust-boundary invariant must hold for EVERY new arm: the upstream's raw error body never
-// appears in the client-facing message, and no new arm is ever misclassified as an in-kernel OOM.
 func TestUpstreamErrorStatus_NoBodyLeakAcrossArms(t *testing.T) {
 	const secret = "SECRET_UPSTREAM_BODY_must_never_reach_client"
 	for _, status := range []int{400, 401, 403, 404, 408, 413, 422, 429, 500, 503} {
@@ -120,29 +105,19 @@ func TestUpstreamErrorStatus_NoBodyLeakAcrossArms(t *testing.T) {
 	}
 }
 
-// A 5xx that is NOT an overloaded-503-with-Retry-After must keep the byte-identical historical
-// envelope (502, code:null, "upstream model error"), so the only 5xx whose surfaced status changes
-// is the genuinely-overloaded one.
 func TestUpstreamErrorStatus_5xxEnvelopeUnchanged(t *testing.T) {
 	status, code, msg := upstreamErrorStatus(&agent.UpstreamStatusError{Status: 500, Body: "provider body"})
 	if status != http.StatusBadGateway || code != "" || msg != "upstream model error" {
 		t.Fatalf("500 envelope = (%d, %q, %q), want (502, \"\", \"upstream model error\")", status, code, msg)
 	}
-	// A bare 503 (no Retry-After) also stays the opaque 502 — we only special-case the overloaded
-	// 503 the upstream timed for us.
 	status, code, _ = upstreamErrorStatus(&agent.UpstreamStatusError{Status: 503})
 	if status != http.StatusBadGateway || code != "" {
 		t.Fatalf("bare 503 = (%d, %q), want (502, \"\")", status, code)
 	}
-	// A 503 WITH Retry-After surfaces the real 503 so the client backs off.
 	status, _, _ = upstreamErrorStatus(&agent.UpstreamStatusError{Status: 503, RetryAfter: "30"})
 	if status != http.StatusServiceUnavailable {
 		t.Fatalf("503+Retry-After = %d, want 503", status)
 	}
-	// A 529 (Anthropic "Overloaded") is carved OUT of the opaque-502 5xx bucket: it surfaces
-	// the real 529 with a distinct code, so a client can apply backoff+jitter instead of
-	// treating provider-over-capacity like a crash. This holds even with no Retry-After (a 529
-	// has none a client can trust).
 	status, code, msg = upstreamErrorStatus(&agent.UpstreamStatusError{Status: 529, Body: "provider body"})
 	if status != 529 || code != "upstream_overloaded" {
 		t.Fatalf("529 envelope = (%d, %q), want (529, \"upstream_overloaded\")", status, code)
@@ -152,13 +127,9 @@ func TestUpstreamErrorStatus_5xxEnvelopeUnchanged(t *testing.T) {
 	}
 }
 
-// writeUpstreamErr must echo the upstream's Retry-After as a DOWNSTREAM response header (the only
-// form an OpenAI/Anthropic SDK or retry middleware reads) on a rate-limited turn — and must NOT
-// invent the header when the upstream supplied none, nor leak the body into the JSON envelope.
 func TestWriteUpstreamErr_EchoesRetryAfter(t *testing.T) {
 	s := &Server{} // nil metrics is tolerated by plannerErrorStatus
 
-	// 429 with Retry-After: the header is echoed, status is 429, the secret body is absent.
 	rec := httptest.NewRecorder()
 	s.writeUpstreamErr(rec, &agent.UpstreamStatusError{Status: 429, RetryAfter: "30", Body: "SECRET"})
 	if rec.Code != http.StatusTooManyRequests {
@@ -170,7 +141,6 @@ func TestWriteUpstreamErr_EchoesRetryAfter(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "SECRET") {
 		t.Fatalf("429 path: upstream body leaked into envelope: %s", rec.Body.String())
 	}
-	// The JSON envelope carries the distinct code + rate_limit_error type.
 	var env struct {
 		Error struct {
 			Code string `json:"code"`
@@ -184,14 +154,12 @@ func TestWriteUpstreamErr_EchoesRetryAfter(t *testing.T) {
 		t.Fatalf("429 path: envelope = (%q, %q), want (upstream_rate_limited, rate_limit_error)", env.Error.Code, env.Error.Type)
 	}
 
-	// No upstream Retry-After: the header must be absent (a clean no-op, never an empty/"0" header).
 	rec = httptest.NewRecorder()
 	s.writeUpstreamErr(rec, &agent.UpstreamStatusError{Status: 429})
 	if _, present := rec.Header()["Retry-After"]; present {
 		t.Fatalf("no upstream Retry-After: a Retry-After header must not be written, got %q", rec.Header().Get("Retry-After"))
 	}
 
-	// A non-status error (a stall) carries no Retry-After channel at all.
 	rec = httptest.NewRecorder()
 	s.writeUpstreamErr(rec, &agent.UpstreamStalledError{})
 	if _, present := rec.Header()["Retry-After"]; present {

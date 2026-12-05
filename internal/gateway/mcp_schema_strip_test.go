@@ -46,7 +46,6 @@ func TestStripSchemaKeywordsJSON(t *testing.T) {
 		t.Fatalf("nested additionalProperties should be stripped: %s", stripped)
 	}
 
-	// Strict mode preserves additionalProperties while still stripping $schema.
 	strictOut := StripSchemaKeywordsJSON(raw, false)
 	var strictDoc map[string]any
 	if err := json.Unmarshal(strictOut, &strictDoc); err != nil {

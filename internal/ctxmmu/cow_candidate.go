@@ -8,17 +8,9 @@ import (
 	"time"
 )
 
-// -----------------------------------------------------------------------------
-// Lock-Free Candidate Tree Speculation for MTP Draft Tokens (#12319)
-// -----------------------------------------------------------------------------
-
 // CandidateBranch is an alias for ForkedCandidate to support speculative tree terminology (#12319).
 type CandidateBranch = ForkedCandidate
 
-// ForkedCandidate represents a lightweight speculative candidate branch for multi-candidate
-// MTP (Multi-Token Prediction) draft tokens (#12319).
-// Decoupled from the heavyweight SessionBranch registry, it references existing PageBlock
-// pointers via atomic reference counting, bypassing global mutexes during fork and squash.
 type ForkedCandidate struct {
 	mu            sync.RWMutex
 	table         *COWPageTable
@@ -80,8 +72,6 @@ func (c *ForkedCandidate) IsAuthoritative() bool {
 	return c.authoritative
 }
 
-// SyncUMA provides an explicit CPU memory store barrier to guarantee UMA DRAM cache
-// coherence between the CPU drafter and GPU tree-attention verifier.
 func (c *ForkedCandidate) SyncUMA() {
 	var barrier atomic.Int32
 	barrier.Store(1)
@@ -122,9 +112,6 @@ func (c *ForkedCandidate) Append(tokens ...int) error {
 	return c.AppendTokens(tokens)
 }
 
-// AppendTokens appends draft tokens into this candidate branch.
-// If the final block is shared with parent or sibling candidates (RefCount > 1),
-// Copy-On-Write allocates a private physical block, preserving parent blocks.
 func (c *ForkedCandidate) AppendTokens(tokens []int) error {
 	if len(tokens) == 0 {
 		return nil
@@ -289,9 +276,6 @@ func (c *ForkedCandidate) Promote(acceptedTokens ...int) error {
 	return c.table.PromoteCandidate(c.ID, acceptedTokens...)
 }
 
-// ForkCandidate performs zero-copy candidate tree speculation branching for MTP draft tokens (#12319).
-// It shallow-copies the parent session or candidate branch's block slice in O(1) time and atomically
-// retains each block's refcount without acquiring the global COWPageTable.mu mutex.
 func (t *COWPageTable) ForkCandidate(parentBranchID string, candidateID string) (*ForkedCandidate, error) {
 	start := time.Now()
 
@@ -391,9 +375,6 @@ func (t *COWPageTable) ForkCandidateUInt32(parentBranchID string, candID uint32)
 	return t.ForkCandidate(parentBranchID, strconv.FormatUint(uint64(candID), 10))
 }
 
-// SquashCandidate squashes a losing candidate branch in <20µs (#12319).
-// It atomically decrements block refcounts, returns unshared private blocks to the lock-free pool,
-// and returns the candidate descriptor to sync.Pool without taking the global COWPageTable.mu mutex.
 func (t *COWPageTable) SquashCandidate(candidateID string) error {
 	if candidateID == "" {
 		return ErrInvalidSessionID
@@ -436,10 +417,6 @@ func (t *COWPageTable) SquashCandidateBranch(cand *ForkedCandidate) error {
 	return t.SquashCandidate(cand.ID)
 }
 
-// PromoteCandidate commits a winning candidate branch to its authoritative parent (#12319).
-// It replaces the parent's block mapping with the winning candidate's blocks up to acceptedTokens,
-// squashing obsolete prior pages and unaccepted draft tail pages in zero byte copies.
-// If acceptedTokens is omitted, all tokens in the candidate are accepted.
 func (t *COWPageTable) PromoteCandidate(candidateID string, acceptedTokens ...int) error {
 	if candidateID == "" {
 		return ErrInvalidSessionID

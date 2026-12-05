@@ -2,25 +2,6 @@ package model
 
 import "testing"
 
-// TestGenerateBatchReclaimsFinishedSlots is the #36 witness that a finished sequence's slot is
-// FREED rather than kept rectangular by re-feeding its own EOS. It drives GenerateBatch with an
-// EOS id chosen so the lanes finish RAGGEDLY (some emit it within n steps, at least one never
-// does), then pins two properties the old "re-feed EOS into the done slot" path could not both
-// satisfy:
-//
-//  1. CORRECTNESS — every user's output is bit-identical to serial Generate, INCLUDING the
-//     lanes that finish early (each stops at exactly the same EOS) and the survivors (whose
-//     decode must be unperturbed by their co-batch neighbours retiring). Dropping a finished
-//     lane out of the active set must not move a single surviving token.
-//  2. RECLAMATION — a finished lane's KV cache STOPS GROWING at the step it finishes
-//     (cache.Len == prefill + emitted - 1), strictly short of prefill + n. Under the old path a
-//     done slot was re-fed its EOS every remaining step, so its cache would have advanced the
-//     full prefill + n; this assertion fails on that behaviour and passes only once the slot is
-//     genuinely released — the work the issue says static batching was wasting on done slots.
-//
-// Synthetic weights suffice: argmax is independent of which id is EOS, so the full untruncated
-// sequences fix each lane's tokens, EOS only truncates them, and per-lane KV ownership makes the
-// reclamation a structural fact (each lane's cache is its own object, appended only when active).
 func TestGenerateBatchReclaimsFinishedSlots(t *testing.T) {
 	cfg := Config{
 		HiddenSize: 64, NumLayers: 2, NumHeads: 4, NumKVHeads: 2, HeadDim: 16,
@@ -42,8 +23,6 @@ func TestGenerateBatchReclaimsFinishedSlots(t *testing.T) {
 		prompts[b] = p
 	}
 
-	// full[b]: each lane's untruncated greedy continuation (EOS disabled), so we know exactly
-	// what token each lane emits at each step regardless of which id we later make EOS.
 	full := make([][]int, B)
 	for b := 0; b < B; b++ {
 		full[b] = m.NewSession().Generate(prompts[b], n)
@@ -52,8 +31,6 @@ func TestGenerateBatchReclaimsFinishedSlots(t *testing.T) {
 		}
 	}
 
-	// Choose an EOS id that makes the run ragged: at least one lane emits it within n steps
-	// (finishes early) AND at least one lane never does (survives the full run).
 	eos := -1
 	for cand := 0; cand < V && eos < 0; cand++ {
 		finishes, survives := false, false
@@ -72,8 +49,6 @@ func TestGenerateBatchReclaimsFinishedSlots(t *testing.T) {
 		t.Fatal("setup: no EOS id yields a ragged finish across these synthetic lanes")
 	}
 
-	// ref[b]: the serial reference under EOS=eos — full[b] truncated at (and including) the first
-	// occurrence of eos. This is exactly what serial Generate produces once eos stops it.
 	ref := make([][]int, B)
 	finishedEarly, survived := 0, 0
 	for b := 0; b < B; b++ {
@@ -89,13 +64,10 @@ func TestGenerateBatchReclaimsFinishedSlots(t *testing.T) {
 		t.Fatalf("setup: run is not ragged (finishedEarly=%d survived=%d)", finishedEarly, survived)
 	}
 
-	// Measure the post-prefill cache length the batched path starts from, so the reclamation
-	// assertion is independent of prefill internals (it is the same prefill GenerateBatch runs).
 	probe := m.NewBatchSession(B)
 	probe.PrefillEach(prompts)
 	prefillLen := probe.Seqs[0].Cache.Len()
 
-	// Now make eos a real EOS and run the batched generation. Finished lanes must be reclaimed.
 	m.Cfg.EOSTokenID = eos
 	bs := m.NewBatchSession(B)
 	got := bs.GenerateBatch(prompts, n)
@@ -106,7 +78,6 @@ func TestGenerateBatchReclaimsFinishedSlots(t *testing.T) {
 		}
 		cacheLen := bs.Seqs[b].Cache.Len()
 		if len(ref[b]) < n {
-			// finished early: the slot was released, so its cache stopped at the finishing step.
 			wantLen := prefillLen + len(ref[b]) - 1
 			if cacheLen != wantLen {
 				t.Fatalf("lane %d finished after %d tokens but cache.Len=%d, want %d (slot not reclaimed — was it re-fed EOS?)",
@@ -117,7 +88,6 @@ func TestGenerateBatchReclaimsFinishedSlots(t *testing.T) {
 					b, cacheLen, prefillLen+n)
 			}
 		} else {
-			// survived the full run: stepped every iteration.
 			if cacheLen != prefillLen+n {
 				t.Fatalf("surviving lane %d cache.Len=%d, want %d (prefill %d + %d steps)",
 					b, cacheLen, prefillLen+n, prefillLen, n)
@@ -126,7 +96,6 @@ func TestGenerateBatchReclaimsFinishedSlots(t *testing.T) {
 	}
 }
 
-// firstIndexOf returns the index of the first occurrence of v in s, or -1.
 func firstIndexOf(s []int, v int) int {
 	for i, x := range s {
 		if x == v {
@@ -136,7 +105,6 @@ func firstIndexOf(s []int, v int) int {
 	return -1
 }
 
-// equalInts reports whether two int slices are element-wise equal.
 func equalInts(a, b []int) bool {
 	if len(a) != len(b) {
 		return false

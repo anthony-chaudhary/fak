@@ -7,10 +7,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// tileSyntheticOutProjForTest rewrites the GDN out_proj of the given layers (every GDN layer when
-// none are given) of an f32 synthetic model into the GGUF tiled input-column order
-// (W_tiled[:, c] = W[:, src(c)] per head), marks them tiled, and returns the names. The model
-// must then reproduce its untouched twin.
 func tileSyntheticOutProjForTest(t *testing.T, m *Model, layers ...int) []string {
 	t.Helper()
 	nK, nV, _, vHd, _, valDim, _ := m.Cfg.linearAttnDims()
@@ -145,14 +141,10 @@ func TestQwen35TiledOutProjHALAdmissionAndRouting(t *testing.T) {
 	steps := []int{3, 7, 11}
 	for _, id := range steps {
 		got := append([]float32(nil), s.Step(id)...)
-		// The recording backend computes GDN through the resident host kernel, so this also
-		// pins the host input seam: tiled weights + tiled core == the untouched twin.
 		if d := maxAbsDelta(got, ref.Step(id)); d > 2e-5 {
 			t.Fatalf("token %d: tiled model differs from its untouched twin, max|delta|=%g", id, d)
 		}
 	}
-	// Negative control: the same permuted columns without the tile flag must not match, so the
-	// parity above is not vacuous.
 	unflagged := NewSynthetic(cfg)
 	tileSyntheticOutProjForTest(t, unflagged, 0)
 	unflagged.qwen35TiledOutProj = nil

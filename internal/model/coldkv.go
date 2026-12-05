@@ -37,8 +37,6 @@ type ColdKVReceipt struct {
 	Rollback                string        `json:"rollback"`
 }
 
-// CompressColdKV applies Q4 only outside the exact hot window. Quantization errors
-// above residualThreshold are stored sparsely and exactly recovered.
 func CompressColdKV(rows [][]float32, hotRows, acceptedTokens int, residualThreshold float32) (ColdKVWindow, ColdKVReceipt, error) {
 	if hotRows < 0 || hotRows > len(rows) || acceptedTokens < 0 || residualThreshold < 0 {
 		return ColdKVWindow{}, ColdKVReceipt{}, fmt.Errorf("model: invalid cold KV envelope")

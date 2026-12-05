@@ -1,7 +1,5 @@
 package model
 
-// GLM5NextKDAConvFilter holds depthwise 1D convolution weights for KDA projections.
-// Weight shape: [dim * filterWidth], where filterWidth=4.
 type GLM5NextKDAConvFilter struct {
 	Dim         int
 	FilterWidth int
@@ -21,8 +19,6 @@ func NewGLM5NextKDAConvFilter(dim, filterWidth int) *GLM5NextKDAConvFilter {
 	}
 }
 
-// Step applies the 1D depthwise causal convolution to a single token input of length filter.Dim,
-// updates the history buffer buf (of length (filterWidth-1)*Dim), and returns output with SiLU.
 func (f *GLM5NextKDAConvFilter) Step(x []float32, buf []float32) []float32 {
 	dim := f.Dim
 	kSize := f.FilterWidth
@@ -56,8 +52,6 @@ func (f *GLM5NextKDAConvFilter) Step(x []float32, buf []float32) []float32 {
 	return out
 }
 
-// Prefill processes a sequence of T tokens (flattened x of length T*Dim) causally,
-// updating buf and returning output of length T*Dim with SiLU.
 func (f *GLM5NextKDAConvFilter) Prefill(x []float32, T int, buf []float32) []float32 {
 	dim := f.Dim
 	out := make([]float32, T*dim)

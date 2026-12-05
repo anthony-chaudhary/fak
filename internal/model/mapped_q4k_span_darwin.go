@@ -11,8 +11,6 @@ import (
 	"syscall"
 )
 
-// mappedQ4KSpanOwner retains both the file and its page-aligned mapping. bytes
-// aliases read-only OS memory and remains valid only while this owner is open.
 type mappedQ4KSpanOwner struct {
 	file          *os.File
 	mapped        []byte
@@ -23,9 +21,6 @@ type mappedQ4KSpanOwner struct {
 	closeErr      error
 }
 
-// openMappedQ4KSpan maps exactly the pages covering [offset, offset+length).
-// The returned logical slice is capacity-capped so consumers cannot reach the
-// alignment padding. The owner, rather than the slice, carries lifetime.
 func openMappedQ4KSpan(path string, offset int64, length int) (*mappedQ4KSpanOwner, error) {
 	if err := validateMappedQ4KSpanNumbers(offset, length, -1); err != nil {
 		return nil, err
@@ -114,8 +109,6 @@ func (o *mappedQ4KSpanOwner) bytes() []byte {
 	return o.logical
 }
 
-// Close invalidates the logical view, unmaps the pages, and closes the retained
-// file exactly once. It still attempts the file close when munmap fails.
 func (o *mappedQ4KSpanOwner) Close() error {
 	if o == nil {
 		return nil

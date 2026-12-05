@@ -6,21 +6,9 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41_device_q8_tables.go: the build-independent half of the device q8 binding for the static
-// hybrid placement (ticket ds41-q8c-expert-ptrs-20261202). It names the ring key of every routed
-// projection of a device layer, checks the single device format a layer runs under, and derives
-// the keysByLayer map the residency bind reads. Nothing here touches the device. The CUDA stager
-// that owns the per-expert pointer tables and the per-layer arenas is v41_device_q8_stager_cuda.go;
-// non-CUDA builds get the nil stager from v41_device_q8_stub.go.
-//
-// The projection order is gate, up, down, the order moeExpertProjectionNames returns.
-
 // v41Q8Projections is the number of routed projections per expert the device kernel reads.
 const v41Q8Projections = 3
 
-// v41Q8FormatOf maps a resident k-quant kind to the device q8 format code. The codes match the
-// device fmt values (V41Q8CIQ2XXS=0, V41Q8CIQ2XS=1, V41Q8CIQ1M=2). Other kinds are refused,
-// so the device path never reads bytes of a format the kernel does not decode.
 func v41Q8FormatOf(k kQuantKind) (int, bool) {
 	switch k {
 	case kindIQ2XXS:
@@ -33,10 +21,6 @@ func v41Q8FormatOf(k kQuantKind) (int, bool) {
 	return 0, false
 }
 
-// v41Q8KeysByLayer returns keysByLayer for bindV41DeviceQ8Layers: every device layer lists the ring
-// key of each (expert, projection) pair, experts in order and gate/up/down within an expert. keyOf
-// returns "" for a projection whose key cannot be resolved; an empty key is never resident, so the
-// layer is then skipped with fallback_device_expert_unpinned.
 func v41Q8KeysByLayer(layers []int, nExpert int, keyOf func(layer, expert, proj int) string) map[int][]string {
 	out := make(map[int][]string, len(layers))
 	for _, l := range layers {
@@ -51,9 +35,6 @@ func v41Q8KeysByLayer(layers []int, nExpert int, keyOf func(layer, expert, proj 
 	return out
 }
 
-// v41Q8ResidentKey returns the device-ring key of one routed projection of a checkpoint-served
-// expert, through the same staging descriptor the pin pass uses, so the key is the ring entry the
-// pin admitted. It returns "" when the projection cannot be resolved.
 func (m *Model) v41Q8ResidentKey(layer, expert, proj int) string {
 	if m == nil || m.expertCheckpoint == nil {
 		return ""
@@ -70,9 +51,6 @@ func (m *Model) v41Q8ResidentKey(layer, expert, proj int) string {
 	return key
 }
 
-// v41ExpertPtrHALForBackend selects the ExpertPtrHAL for be, adapting
-// compute.Inkling2ExpertPtrDevice when available and falling back to the
-// cpu-ref oracle otherwise.
 func v41ExpertPtrHALForBackend(be compute.Backend) compute.ExpertPtrHAL {
 	if dev, ok := be.(compute.Inkling2ExpertPtrDevice); ok {
 		return compute.NewCUDAExpertPtrHALAdapter(dev)
@@ -80,8 +58,6 @@ func v41ExpertPtrHALForBackend(be compute.Backend) compute.ExpertPtrHAL {
 	return compute.NewCPUExpertPtrOracle()
 }
 
-// v41NewDeviceQ8Binder constructs an MoEExpertBinder wired with the backend's
-// ExpertPtrHAL and a UVA/H2D ExpertRefillSource for the device-placed layers of m.
 func v41NewDeviceQ8Binder(m *Model, be compute.Backend, deviceLayers []int, deviceRoutedBytes int64) (*MoEExpertBinder, error) {
 	if m == nil || !m.Cfg.IsMoE() {
 		return nil, fmt.Errorf("%w: device q8 binder requires an MoE model", ErrV41StaticPlacement)
@@ -125,12 +101,6 @@ func v41NewDeviceQ8Binder(m *Model, be compute.Backend, deviceLayers []int, devi
 	return binder, nil
 }
 
-// v41InstallDeviceQ8 binds the device q8 path to the device layers of the placement. It runs after
-// the routed projections are pinned on ring and the hybrid state is installed. It does nothing
-// unless FAK_V41_Q8_CONTRACT=1. A device layer with any non-resident projection is left on the
-// existing route (fallback_device_expert_unpinned). Every other device layer gets the stager's
-// pointer tables. On a build without the CUDA stager the dispatcher is nil and the hook counts
-// fallback_no_device_dispatcher, so no device layer runs under a build that cannot launch it.
 func (m *Model) v41InstallDeviceQ8(be compute.Backend, ring *pagedRing, placement V41StaticPlacementOutcome) error {
 	if !V41Q8ContractEnabled() || m == nil || m.v41Hybrid == nil {
 		return nil
@@ -170,9 +140,6 @@ func (m *Model) v41InstallDeviceQ8(be compute.Backend, ring *pagedRing, placemen
 	return nil
 }
 
-// v41Q8CheckProjShape checks one routed projection against the layer geometry. ff is the layer's
-// expert width. Only the first gate projection of expert 0 sets it; every later projection of every
-// expert is checked against it. Projection p is 0 gate, 1 up (ff x hidden) or 2 down (hidden x ff).
 func v41Q8CheckProjShape(ff *int, hidden, e, p, out, in int) error {
 	if e == 0 && p == 0 {
 		*ff = out

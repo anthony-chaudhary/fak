@@ -7,64 +7,16 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41_expert_groups.go -- bounded grouped execution of the V4.1 prefill MoE
-// contraction (#13304).
-//
-// The historical contraction is TOKEN-MAJOR: for each token, for each routed
-// pick, it materializes that expert's w1/w3/w2 triple, contracts the token's
-// rmsnorm row through it, weights the result, and moves to the next pick. The
-// #13296 layer-scoped f32 cache defers the fault of a repeated (expert,
-// projection) only while the interleaved working set fits its bound; under the
-// production prefill regime (distinct prompt tokens routing a broad expert union
-// whose f32 expansion exceeds the resident bound) token-major order evicts an
-// expert the NEXT token routes again, so the panel re-faults the same slabs and
-// the resident hit fraction the #13294 first-token seam steers by collapses.
-//
-// The bounded fix here is NOT a larger cache (that is the #13288 uncharged-f32
-// failure mode) and NOT a transient union pre-fault (that materializes the whole
-// union at once). It is a GROUPING of the panel's picks by expert:
-//
-//  1. Build stable (expert, token, original-pick-slot) groups for one bounded
-//     panel of tokens. Rows within a group are retained in (token, slot)
-//     ascending order, so the replay is deterministic.
-//  2. Materialize ONE expert triple, contract every row assigned to it, release
-//     it before the next expert. Peak retained expert materialization is one
-//     triple, never the panel's union.
-//  3. Replay the per-token weighted sums into each token's row in ORIGINAL slot
-//     order using the pick's own weight, so the arithmetic is byte-identical to
-//     the token-major stream (duplicate experts and repeated routes apply their
-//     weight exactly once per pick).
-//
-// The output is keyed by (token, slot), never by expert, so two picks that route
-// the same expert remain two independent contributions -- grouping reorders the
-// READS, it never merges a token's arithmetic.
-
-// v41ExpertRow is one routed pick's assignment inside a group: the token whose
-// rmsnorm row the expert contracts and the pick's original slot index, which the
-// replay uses to apply the pick's own weight in the token's original slot order.
 type v41ExpertRow struct {
 	Token int
 	Slot  int
 }
 
-// v41ExpertGroup is one expert's assigned rows in first-touch order. The expert
-// is materialized once for the group and released before the next group.
 type v41ExpertGroup struct {
 	Expert int
 	Rows   []v41ExpertRow
 }
 
-// v41PlanExpertGroups builds the stable expert-major grouping of a bounded
-// panel's routed picks. `picks[t][k]` is token t's k-th pick in original slot
-// order. The returned groups are ordered by FIRST TOUCH (the order the token-major
-// loop first reaches each expert), so the grouped plan makes the same first
-// materialization decision the token-major stream would; within a group rows are
-// (token, slot) ascending.
-//
-// Purity: the planner reads picks and allocates only the grouping arrays; it
-// materializes nothing and mutates no model state, so the caller controls the
-// bounded allocation exactly. An empty panel or empty per-token pick set yields
-// no groups, so the seam is inert off the multi-token path.
 func v41PlanExpertGroups(picks [][]routePick) []v41ExpertGroup {
 	total := 0
 	for _, perToken := range picks {
@@ -73,8 +25,6 @@ func v41PlanExpertGroups(picks [][]routePick) []v41ExpertGroup {
 	if total == 0 {
 		return nil
 	}
-	// Ordinary V4.1 has at most this many distinct experts, independent of
-	// prompt length. Synthetic wider IDs still grow through append/the map.
 	groupCapacity := min(total, V41RouterExperts)
 	groups := make([]v41ExpertGroup, 0, groupCapacity)
 	index := make(map[int]int, groupCapacity)
@@ -86,9 +36,6 @@ func v41PlanExpertGroups(picks [][]routePick) []v41ExpertGroup {
 			index[pick.expert]++
 		}
 	}
-	// The whole plan has one synchronous owner. Count first so its rows need
-	// one exact backing allocation, without per-expert append growth/copies.
-	// Cap each view at its boundary: appending must never overwrite a peer.
 	rows := make([]v41ExpertRow, total)
 	offset := 0
 	for gi := range groups {
@@ -104,9 +51,6 @@ func v41PlanExpertGroups(picks [][]routePick) []v41ExpertGroup {
 			groups[gi].Rows = append(groups[gi].Rows, v41ExpertRow{Token: tok, Slot: slot})
 		}
 	}
-	// Rows are appended in token-major then slot order, so each group is already
-	// (token, slot) ascending; assert the invariant cheaply by construction rather
-	// than sorting (the append order IS the sort order).
 	return groups
 }
 
@@ -118,52 +62,12 @@ func v41PlanExpertGroups(picks [][]routePick) []v41ExpertGroup {
 // oracle-consistent.
 var v41ForceTokenMajor bool
 
-// v41TestLayerCacheBudgetOverride, when >0, replaces the layer-scoped expert
-// cache budget a test's forward allocates. It lets the thrash witness shrink the
-// cache below the panel's routed union so the token-major path's dependency on
-// cache capacity is exercised at real reduced geometry (where the 810 MiB
-// production default would hold the whole union and mask the difference). The
-// zero value keeps the production budget; no non-test path sets it.
 var v41TestLayerCacheBudgetOverride int64
 
-// Full V4.1 extends this owner with weighted BF16 row outputs and ascending-ID
-// accumulation. The historical unweighted/slot-order description below applies
-// to reduced compatibility only; first-touch materialization is shared by both.
-// v41ContractRoutedGrouped is the #13304 expert-major routed contraction for a
-// multi-token panel. It plans stable expert groups over `perTokenPicks`, then for
-// each group materializes the expert triple ONCE through the same
-// v41ExpertTripleInto the token-major path uses (so residency, tier faults and
-// the #13296 layer cache are shared, not forked), contracts every assigned row
-// read-only through v41SwiGLU, and stores the row's UNWEIGHTED output keyed by
-// (token, slot). After every group has been released it replays the per-token
-// weighted sums in ORIGINAL SLOT ORDER, so the float accumulation order is
-// byte-identical to the token-major loop (grouping reorders the READS, never a
-// token's arithmetic). `out[t]` receives token t's routed sum.
-//
-// #13511: before falling back to the host triple, each row is offered to the
-// session's optional device gate/up seam (st.expertGateUp) exactly as the
-// token-major arm does (#13358). The engine choice is per (expert, encoding), so
-// it is uniform across a group, but the gate/up MatMul consumes the ROW's own
-// rmsnorm input, so the seam is invoked per row. A handled row keeps the gate/up
-// f32 weights off the host and runs the down contraction over the device-produced
-// intermediate; a declined row falls through to the historical host triple
-// byte-for-byte. A nil `st` (Model.Forward, or no device backend) leaves the
-// whole panel byte-identical to the pre-#13511 grouped path.
-//
-// The per-contraction telemetry (#13299) is noted once per contracted row exactly
-// as the token-major loop noted it per pick, so the fault/dequant-vs-contraction
-// attribution is unchanged in bucket counts. Any materialization error aborts
-// before the weighted replay, so a partial panel never reaches `out`.
 func (m *Model) v41ContractRoutedGrouped(l int, xnByToken [][]float32, perTokenPicks [][]routePick, scratch *v41ProjScratch, cfg Config, out [][]float32, st *v41ForwardState) error {
-	// Preserve direct callers' eager output initialization, including partial
-	// output and short-table panic behavior on errors.
 	return m.v41ContractRoutedGroupedInto(l, xnByToken, perTokenPicks, scratch, cfg, out, st, false, nil)
 }
 
-// v41ContractRoutedGroupedFresh owns its exact-length output table and exposes
-// it only on success. No callback or observer receives this table. Full-mode
-// replay replaces each row with the existing sum result, so an eager H-wide
-// zero row would be dead storage. Reduced mode still needs its zero accumulator.
 func (m *Model) v41ContractRoutedGroupedFresh(l int, xnByToken [][]float32, perTokenPicks [][]routePick, scratch *v41ProjScratch, cfg Config, st *v41ForwardState) ([][]float32, error) {
 	return m.v41ContractRoutedGroupedFreshPacked(l, xnByToken, perTokenPicks, scratch, cfg, st, nil)
 }
@@ -535,15 +439,8 @@ func (m *Model) v41ContractRoutedGroupedOwned(l int, xnByToken [][]float32, perT
 	return v41ReplayGroupedOutputs(l, perTokenPicks, unweighted, out, H, full, scratch, resident)
 }
 
-// v41HostExpertPrefetchEnv explicitly opts in to overlapping raw checkpoint
-// slabs for grouped host prefill. Job-count admission is not a byte/RSS budget:
-// deployment memory planning must separately cover the admitted artifact's raw
-// strides and concurrent requests. Unset/other values keep serial demand reads.
 const v41HostExpertPrefetchEnv = "FAK_V41_HOST_EXPERT_PREFETCH"
 
-// v41GroupedHostTripleInto overlaps the ordinary unmapped checkpoint reads only
-// after a grouped row actually selects its host triple. Device-only groups never
-// enter here. Metadata screening neither dequantizes nor changes cache recency.
 func (m *Model) v41GroupedHostTripleInto(l int, stem string, scratch *v41ProjScratch) ([]float32, []float32, []float32, error) {
 	if os.Getenv(v41HostExpertPrefetchEnv) != "1" || m.expertCheckpoint == nil || scratch == nil {
 		return m.v41ExpertTripleInto(l, stem, scratch, false)
@@ -555,9 +452,6 @@ func (m *Model) v41GroupedHostTripleInto(l int, stem string, scratch *v41ProjScr
 		if _, cached := scratch.layerExperts[name]; cached {
 			continue
 		}
-		// residentShape covers all resident matrix stores without expanding
-		// quant weights. Manifest presence also excludes malformed/non-2D
-		// entries, preserving their original first-resolution behavior.
 		if _, present := m.manifest[name]; present {
 			continue
 		}

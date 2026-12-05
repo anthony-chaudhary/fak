@@ -5,24 +5,17 @@ import (
 	"time"
 )
 
-// TestSessionFleetRoundTripsThroughDebugVars is the witness for the cross-machine fleet
-// status area: a provider the host sets comes back on /debug/vars, an unset provider omits
-// the block, a provider reporting ok=false omits it, and a provider that reports ok=true
-// but zero machines is also omitted (never an empty "machines=0" object).
 func TestSessionFleetRoundTripsThroughDebugVars(t *testing.T) {
 	srv := newTestServer(t)
 	if got := srv.debugVars(time.Now()).Fleet; got != nil {
 		t.Fatalf("fleet before SetSessionFleetProvider = %+v, want nil (omitted)", got)
 	}
 
-	// A provider that reports ok=false must omit the block.
 	srv.SetSessionFleetProvider(func() (SessionFleet, bool) { return SessionFleet{}, false })
 	if got := srv.debugVars(time.Now()).Fleet; got != nil {
 		t.Fatalf("fleet for a not-ok provider = %+v, want nil (omitted)", got)
 	}
 
-	// A provider reporting ok=true but zero machines is folded to omitted by sessionFleet,
-	// so a cold operator never shows "machines=0".
 	srv.SetSessionFleetProvider(func() (SessionFleet, bool) { return SessionFleet{Verdict: "EMPTY"}, true })
 	if got := srv.debugVars(time.Now()).Fleet; got != nil {
 		t.Fatalf("fleet for a zero-machine provider = %+v, want nil (omitted)", got)
@@ -56,7 +49,6 @@ func TestSessionFleetRoundTripsThroughDebugVars(t *testing.T) {
 		t.Fatalf("fleet.Rows = %+v, want win-box then a stale lab-box", got.Rows)
 	}
 
-	// Detaching restores the omitted state.
 	srv.SetSessionFleetProvider(nil)
 	if got := srv.debugVars(time.Now()).Fleet; got != nil {
 		t.Fatalf("fleet after detach = %+v, want nil", got)

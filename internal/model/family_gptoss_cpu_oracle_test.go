@@ -1,49 +1,5 @@
 package model
 
-// family_gptoss_cpu_oracle_test.go — the weight-free, checkpoint-independent CPU
-// numeric oracle for the gpt-oss MoE architecture (model_type "gpt_oss",
-// GptOssForCausalLM), the M4 witness style described in family_cpu_oracle_test.go
-// (#1271 Lane 1, support-maturity epic #1243).
-//
-// Independence discipline: gptossReference below is a plain in-order scalar
-// transcription of HuggingFace's transformers/models/gpt_oss/modeling_gpt_oss.py +
-// configuration_gpt_oss.py. It reuses NONE of the production machinery — not
-// cfg.BlockTopology, not normCfg, not cfg.attnScale, not cfg.windowForLayer, not
-// softmaxAttentionScores/softmaxDropSinkInPlace, not route/routeTopKSoftmax, not
-// expertGPTOSS, and not the gate_up/down materializers. It reads the PRISTINE
-// pre-load fixture bytes (the fused [E,H,2I] gate_up and [E,I,H] down tensors as
-// the checkpoint ships them) and re-derives the de-interleave and the transpose
-// itself, so a materializer bug cannot cancel against the reference.
-//
-// The three family-specific divergence risks it is built to catch:
-//
-//  1. ATTENTION SINKS. HF concatenates a learned per-head sink logit onto each
-//     score row, softmaxes the concatenation, then DROPS the sink column
-//     (eager_attention_forward in modeling_gpt_oss.py). The sink is therefore in
-//     the DENOMINATOR only and contributes no value vector — an implementation that
-//     forgets it, or that lets it contribute a value, diverges. gptossOracleRun
-//     records the sink's share of the denominator so the fixture cannot make this
-//     path vacuously small.
-//
-//  2. LAYER ALTERNATION. gpt-oss alternates sliding and full attention with
-//     PERIOD 2 — GptOssConfig.__init__ synthesizes
-//     ["sliding_attention" if bool((i + 1) % 2) else "full_attention" ...] when
-//     config.json omits layer_types, i.e. EVEN layers windowed, ODD layers full.
-//     The cadence must be DERIVED from the config, never defaulted; the same class
-//     of bug was found in the Gemma2 lane (a synthesized schedule for gemma3 but
-//     not gemma2, so every layer got windowed). Both directions are witnessed here:
-//     the "derived_cadence" case omits layer_types and forces the derivation, the
-//     "declared_cadence" case publishes the REVERSED list and forces production to
-//     honor it rather than a family default.
-//
-//  3. THE CLAMPED SwiGLU. HF's GptOssExperts hardcodes limit=7.0 and alpha=1.702
-//     (they are NOT config fields on this family — cfg.SwigluLimit/SwigluAlpha are
-//     the MiniMax-M3 axes) and computes
-//     gate.clamp(max=limit) -> glu = gate*sigmoid(alpha*gate) -> (up+1)*glu with
-//     up clamped to +/-limit. Note the ASYMMETRY: the gate has no lower clamp. The
-//     fixture plants gate_up biases of +/-9 so all three clamp branches fire on
-//     every run, and the run counters below fail the test if any of them does not.
-
 import (
 	"encoding/binary"
 	"math"
@@ -51,15 +7,8 @@ import (
 	"testing"
 )
 
-// gptossOracleIDs is the shared prompt. It is longer than the sliding window so a
-// windowed layer genuinely drops keys (without that, the cadence axis is vacuous).
 var gptossOracleIDs = []int{3, 17, 5, 9, 21, 2, 19}
 
-// gptossOracleSpec holds the HF RULES for the fixture — the cadence, the window,
-// the attention scale denominator, the GQA mapping and the SwiGLU-OAI constants —
-// hardcoded from the HF sources rather than read back out of Config. Comparing
-// production against a reference driven by this spec therefore witnesses the
-// DERIVATION (config.json -> Config axes) as well as the arithmetic.
 type gptossOracleSpec struct {
 	layers, hidden, inter, vocab int
 	heads, kvHeads, headDim      int
@@ -77,23 +26,12 @@ type gptossOracleSpec struct {
 	gqaInterleaved               bool     // wrong-but-plausible GQA mapping (h%nKV instead of h/grp)
 }
 
-// gptossOracleBaseSpec is the tiny gpt-oss fixture. heads*head_dim (24) deliberately
-// differs from hidden (16) — as it does on the real checkpoint, 64*64 vs 2880 — so a
-// projection-width/hidden-width conflation cannot cancel; kvHeads < heads keeps GQA
-// live; topK < experts keeps routing live.
 func gptossOracleBaseSpec() gptossOracleSpec {
 	return gptossOracleSpec{
 		layers: 4, hidden: 16, inter: 10, vocab: 23,
 		heads: 4, kvHeads: 2, headDim: 6,
 		experts: 4, topK: 2,
 		window: 3, pattern: 2,
-		// The published rope_theta is 150000, but that is paired with head_dim 64 and a
-		// 128k context. At head_dim 6 and 7 positions the same base leaves every rotation
-		// angle < 0.3 rad, so RoPE is very nearly the identity and the numeric comparison
-		// stops witnessing it at all (the axis-liveness test below measured exactly that:
-		// theta 150000 -> 10000 moved the logits by only 3.5e-05, under the tolerance).
-		// theta 100 puts this fixture's three frequency bands in the same regime the real
-		// checkpoint's 32 bands occupy, which is what makes the RoPE path load-bearing.
 		theta: 100, eps: 1e-5,
 		alpha: 1.702, limit: 7, upBias: 1,
 		scaleDenom: 6,
@@ -101,8 +39,6 @@ func gptossOracleBaseSpec() gptossOracleSpec {
 	}
 }
 
-// isSliding is HF's per-layer attention type: the declared layer_types when
-// config.json carries them, else the period-2 default GptOssConfig synthesizes.
 func (s gptossOracleSpec) isSliding(l int) bool {
 	if len(s.layerTypes) > 0 {
 		return s.layerTypes[l] == "sliding_attention"
@@ -110,8 +46,6 @@ func (s gptossOracleSpec) isSliding(l int) bool {
 	return s.pattern <= 0 || (l+1)%s.pattern != 0
 }
 
-// windowFor is the sliding bound for layer l: the window on a sliding layer, and
-// -1 (full causal) on a full-attention layer.
 func (s gptossOracleSpec) windowFor(l int) int {
 	if s.isSliding(l) {
 		return s.window
@@ -119,7 +53,6 @@ func (s gptossOracleSpec) windowFor(l int) int {
 	return -1
 }
 
-// kvHeadFor is HF repeat_kv's grouping: query head h reads KV head h/(nH/nKV).
 func (s gptossOracleSpec) kvHeadFor(h int) int {
 	if s.gqaInterleaved {
 		return h % s.kvHeads
@@ -144,15 +77,9 @@ func gptossOracleCfg(spec gptossOracleSpec) Config {
 		RopeTheta:        spec.theta,
 		AttentionBias:    true, // gpt-oss config.json sets attention_bias: true
 		LayerTypes:       append([]string(nil), spec.layerTypes...),
-		// tie_word_embeddings is false on gpt-oss: the fixture carries a separate lm_head.
 	}
 }
 
-// gptossOracleGateUpBias plants the SwiGLU clamp. k is the flat index into the
-// fused [E, 2I] gate_up bias, whose last axis interleaves gate (even) and up (odd)
-// exactly as HF slices it (gate_up[..., ::2] / gate_up[..., 1::2]). Biases of +/-9
-// sit outside the +/-7 limit by more than the projection can move them, so every
-// clamp branch — gate-high, up-high, up-low — fires deterministically on every run.
 func gptossOracleGateUpBias(k, I int, draw float32) float32 {
 	j := k % (2 * I)
 	i := j / 2
@@ -171,18 +98,6 @@ func gptossOracleGateUpBias(k, I int, draw float32) float32 {
 	return draw * 0.5
 }
 
-// newGPTOSSOracleModel builds the fixture on gpt-oss's REAL checkpoint roster —
-// including the FUSED per-layer expert tensors (mlp.experts.gate_up_proj [E,H,2I],
-// gate_up_proj_bias [E,2I], down_proj [E,I,H], down_proj_bias [E,H]) and the
-// mlp.router.* names — and loads it through the production HF entry point so
-// materializeGPTOSSTensors runs for real.
-//
-// It returns the loaded Model plus a PRISTINE snapshot of the pre-load manifest and
-// bytes. That snapshot is not a convenience: materializeFusedExpertTensor deletes
-// the fused sources from the manifest and appends the split per-expert tensors to
-// raw, so after the load the checkpoint-as-shipped no longer exists inside the
-// Model. The reference reads the snapshot, which is what makes the de-interleave
-// and the transpose independently checked instead of assumed.
 func newGPTOSSOracleModel(t *testing.T, spec gptossOracleSpec) (*Model, map[string]tensorMeta, []byte) {
 	t.Helper()
 	cfg := gptossOracleCfg(spec)
@@ -223,8 +138,6 @@ func newGPTOSSOracleModel(t *testing.T, spec gptossOracleSpec) (*Model, map[stri
 		ts{"lm_head.weight", []int{V, H}},
 	)
 
-	// synthBuildRaw fills each tensor's elements in flat order, so a per-name counter
-	// recovers the flat index the interleaved gate_up bias pattern needs.
 	seen := make(map[string]int, len(tensors))
 	man, raw := synthBuildRaw(tensors, func(name string, next func() float32) float32 {
 		k := seen[name]
@@ -233,9 +146,6 @@ func newGPTOSSOracleModel(t *testing.T, spec gptossOracleSpec) (*Model, map[stri
 		case isCPUOracleNormWeight(name):
 			return 1 + 0.25*next() // distinct NON-UNIT gains, well-conditioned
 		case strings.HasSuffix(name, "self_attn.sinks"):
-			// Same magnitude as the attention scores, so exp(sink) is a MATERIAL share
-			// of the softmax denominator. A near-zero sink would make the sink-drop
-			// softmax numerically indistinguishable from a plain one.
 			return next()
 		case strings.HasSuffix(name, "mlp.router.weight"), strings.HasSuffix(name, "mlp.router.bias"):
 			return next() * 0.8 // wide enough that the per-expert logits separate
@@ -260,10 +170,6 @@ func newGPTOSSOracleModel(t *testing.T, spec gptossOracleSpec) (*Model, map[stri
 	return m, srcMan, srcRaw
 }
 
-// gptossOracleRun is the reference output plus the liveness counters that keep the
-// comparison honest: which experts actually fired, how often each SwiGLU clamp
-// branch engaged, the largest share of a softmax denominator the sink took, and how
-// many (layer, position) pairs a sliding layer actually clipped.
 type gptossOracleRun struct {
 	logits      [][]float32
 	fired       map[[2]int]bool
@@ -275,7 +181,6 @@ type gptossOracleRun struct {
 	windowDrops int
 }
 
-// gptossOracleAddBias is HF's F.linear bias term.
 func gptossOracleAddBias(y, b []float32) []float32 {
 	for i := range y {
 		y[i] += b[i]
@@ -283,8 +188,6 @@ func gptossOracleAddBias(y, b []float32) []float32 {
 	return y
 }
 
-// gptossOracleTopK is torch.topk over the router logits: the k largest, descending,
-// ties resolved to the LOWER expert index.
 func gptossOracleTopK(logits []float32, k int) []int {
 	if k > len(logits) {
 		k = len(logits)
@@ -307,9 +210,6 @@ func gptossOracleTopK(logits []float32, k int) []int {
 	return out
 }
 
-// gptossOracleRouteWeights is GptOssTopKRouter: softmax over ONLY the k selected
-// logits — NOT a softmax over all experts followed by a top-k slice (which is what
-// Mixtral/Qwen3-MoE do, and what this family must not do).
 func gptossOracleRouteWeights(logits []float32, picks []int) []float32 {
 	top := make([]float32, len(picks))
 	for i, e := range picks {
@@ -319,10 +219,6 @@ func gptossOracleRouteWeights(logits []float32, picks []int) []float32 {
 	return top
 }
 
-// gptossReference runs the independent gpt-oss forward over the PRISTINE fixture
-// bytes: per-position logits for ids under spec. Every step is the HF
-// GptOssDecoderLayer / GptOssAttention / GptOssTopKRouter / GptOssExperts dataflow,
-// hardcoded.
 func gptossReference(t *testing.T, srcMan map[string]tensorMeta, srcRaw []byte, ids []int, spec gptossOracleSpec) gptossOracleRun {
 	t.Helper()
 	H, I, V, E := spec.hidden, spec.inter, spec.vocab, spec.experts
@@ -334,8 +230,6 @@ func gptossReference(t *testing.T, srcMan map[string]tensorMeta, srcRaw []byte, 
 	seq := len(ids)
 	run := gptossOracleRun{fired: map[[2]int]bool{}, firedExpert: map[int]bool{}}
 
-	// tensor decodes straight from the pre-load snapshot — not m.tensor(), not
-	// m.manifest, so the production materializers are on the other side of the gate.
 	tensor := func(name string) []float32 {
 		meta, ok := srcMan[name]
 		if !ok {
@@ -351,7 +245,6 @@ func gptossReference(t *testing.T, srcMan map[string]tensorMeta, srcRaw []byte, 
 	embed := tensor("model.embed_tokens.weight")
 	x := make([][]float32, seq)
 	for tt, id := range ids {
-		// gpt-oss applies no embedding scale (unlike Gemma).
 		x[tt] = append([]float32(nil), embed[id*H:(id+1)*H]...)
 	}
 
@@ -370,7 +263,6 @@ func gptossReference(t *testing.T, srcMan map[string]tensorMeta, srcRaw []byte, 
 		dp := tensor(p + "mlp.experts.down_proj")
 		dpb := tensor(p + "mlp.experts.down_proj_bias")
 
-		// ---- attention sub-layer, PreNorm: x += attn(rmsnorm(x)) ----
 		q := make([][]float32, seq)
 		k := make([][]float32, seq)
 		v := make([][]float32, seq)
@@ -379,7 +271,6 @@ func gptossReference(t *testing.T, srcMan map[string]tensorMeta, srcRaw []byte, 
 			q[tt] = gptossOracleAddBias(cpuOracleMatVec(wq, xn, nH*hd, H), bq)
 			k[tt] = gptossOracleAddBias(cpuOracleMatVec(wk, xn, nKV*hd, H), bk)
 			v[tt] = gptossOracleAddBias(cpuOracleMatVec(wv, xn, nKV*hd, H), bv)
-			// rotate_half RoPE on q and k, per head, after projection.
 			for h := 0; h < nH; h++ {
 				cpuOracleRope(q[tt][h*hd:(h+1)*hd], tt, hd, spec.theta)
 			}
@@ -410,9 +301,6 @@ func gptossReference(t *testing.T, srcMan map[string]tensorMeta, srcRaw []byte, 
 					}
 					scores[j-lo] = s * scale
 				}
-				// HF: concat the sink logit onto the row, subtract the row max, softmax,
-				// then drop the sink column. Net effect: the sink adds exp(sink-max) to
-				// the DENOMINATOR and contributes no value vector.
 				mx := scores[0]
 				for _, s := range scores {
 					if s > mx {
@@ -453,7 +341,6 @@ func gptossReference(t *testing.T, srcMan map[string]tensorMeta, srcRaw []byte, 
 			}
 		}
 
-		// ---- MoE sub-layer, PreNorm: x += moe(rmsnorm(x)) ----
 		for tt := 0; tt < seq; tt++ {
 			xn := cpuOracleRMSNorm(x[tt], postNorm, eps)
 			rlog := gptossOracleAddBias(cpuOracleMatVec(wr, xn, E, H), br)
@@ -465,8 +352,6 @@ func gptossReference(t *testing.T, srcMan map[string]tensorMeta, srcRaw []byte, 
 				run.firedExpert[e] = true
 				y := make([]float32, I)
 				for i := 0; i < I; i++ {
-					// gate_up_proj[e] is [H, 2I] and HF computes x @ W, so the gate row for
-					// intermediate i is column 2i and the up row is column 2i+1.
 					var g, u float32
 					for h := 0; h < H; h++ {
 						base := (e*H+h)*2*I + 2*i
@@ -489,7 +374,6 @@ func gptossReference(t *testing.T, srcMan map[string]tensorMeta, srcRaw []byte, 
 					glu := g * float32(1/(1+math.Exp(-float64(alpha*g))))
 					y[i] = (u + upBias) * glu
 				}
-				// down_proj[e] is [I, H] and HF computes y @ D.
 				w := weights[pi]
 				for h := 0; h < H; h++ {
 					var s float32
@@ -515,9 +399,6 @@ func gptossReference(t *testing.T, srcMan map[string]tensorMeta, srcRaw []byte, 
 	return run
 }
 
-// gptossOracleAssertLive fails the run if any of the family's distinctive paths did
-// not actually engage on this fixture. Without these, a green comparison would be
-// compatible with a forward that never clamps, never sinks and never windows.
 func gptossOracleAssertLive(t *testing.T, run gptossOracleRun, spec gptossOracleSpec) {
 	t.Helper()
 	if run.gateClamped == 0 || run.upClampHi == 0 || run.upClampLo == 0 {
@@ -535,14 +416,6 @@ func gptossOracleAssertLive(t *testing.T, run gptossOracleRun, spec gptossOracle
 	}
 }
 
-// TestGPTOSSCPUNumericOracle is the gpt-oss x cpu M4 witness: the production forward
-// (Forward, and the cached Prefill/Step decode path) must reproduce the independent
-// HF-semantics reference at every position within cpuOracleTol.
-//
-// Two cadence cases, because "derived from the config" has two failure directions:
-// derived_cadence omits layer_types (production must synthesize HF's period-2
-// alternation), declared_cadence publishes the REVERSED list (production must honor
-// it rather than a family default).
 func TestGPTOSSCPUNumericOracle(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -562,7 +435,6 @@ func TestGPTOSSCPUNumericOracle(t *testing.T) {
 			if m.Cfg.BlockTopology != PreNorm {
 				t.Fatalf("gpt-oss derived topology = %v, want PreNorm", m.Cfg.BlockTopology)
 			}
-			// The derivation must land HF's cadence; the reference hardcodes it.
 			for l := 0; l < spec.layers; l++ {
 				want := "full_attention"
 				if spec.isSliding(l) {
@@ -576,8 +448,6 @@ func TestGPTOSSCPUNumericOracle(t *testing.T) {
 					t.Fatalf("layer %d window = %d, want %d; derived Window = %v", l, got, want, m.Cfg.Window)
 				}
 			}
-			// The fused expert sources must have been consumed by the materializer, so the
-			// production side really did run the de-interleave/transpose under test.
 			for _, fused := range []string{"mlp.experts.gate_up_proj", "mlp.experts.down_proj"} {
 				if _, ok := m.manifest[layerPrefix(0)+fused]; ok {
 					t.Fatalf("fused %q survived the load — the materializer did not run", fused)
@@ -598,8 +468,6 @@ func TestGPTOSSCPUNumericOracle(t *testing.T) {
 				}
 			}
 
-			// Cached decode path: Prefill then Step against the same reference (the
-			// reference is cacheless, so Step is compared against an extended-prompt run).
 			s := m.NewSession()
 			pf := s.Prefill(ids)
 			if d := cpuOracleMaxAbsDiff(pf, ref.logits[len(ids)-1]); d > cpuOracleTol {
@@ -615,14 +483,6 @@ func TestGPTOSSCPUNumericOracle(t *testing.T) {
 	}
 }
 
-// TestGPTOSSCPUNumericOracleIsSensitive proves the comparison is non-vacuous for
-// EVERY distinct weight role gpt-oss carries: perturbing one raw f32 in each must
-// move the compared logits far beyond the tolerance. A role that stays green is a
-// role the oracle cannot see.
-//
-// The expert-weight rows are chosen deliberately: intermediate lanes whose planted
-// bias saturates the SwiGLU clamp are numerically inert by construction (that is
-// what a clamp does), so those perturbations target an UNCLAMPED lane instead.
 func TestGPTOSSCPUNumericOracleIsSensitive(t *testing.T) {
 	spec := gptossOracleBaseSpec()
 	_, srcMan, srcRaw := newGPTOSSOracleModel(t, spec)
@@ -630,8 +490,6 @@ func TestGPTOSSCPUNumericOracleIsSensitive(t *testing.T) {
 	ref := gptossReference(t, srcMan, srcRaw, ids, spec)
 	gptossOracleAssertLive(t, ref, spec)
 
-	// Perturb an expert the router actually fires, so an unrouted expert cannot mask
-	// the perturbation.
 	layer, expert := -1, -1
 	for l := 0; l < spec.layers && layer < 0; l++ {
 		for e := 0; e < spec.experts; e++ {
@@ -700,10 +558,6 @@ func TestGPTOSSCPUNumericOracleIsSensitive(t *testing.T) {
 	}
 }
 
-// gptossOracleAssertAxisLive fails when moving a derived config axis to a
-// wrong-but-plausible value leaves the reference unchanged. A dead axis means the
-// numeric comparison above would pass just as well with the axis mis-derived, i.e.
-// the oracle does not actually pin it.
 func gptossOracleAssertAxisLive(t *testing.T, srcMan map[string]tensorMeta, srcRaw []byte, ids []int, base, wrong gptossOracleSpec, axis string) {
 	t.Helper()
 	b := gptossReference(t, srcMan, srcRaw, ids, base)
@@ -720,10 +574,6 @@ func gptossOracleAssertAxisLive(t *testing.T, srcMan map[string]tensorMeta, srcR
 	}
 }
 
-// TestGPTOSSCPUNumericOracleAxesAreLive proves each gpt-oss axis the reference
-// hardcodes is load-bearing: mutating it to a wrong-but-plausible value must move
-// the reference. This is what makes TestGPTOSSCPUNumericOracle a derivation witness
-// rather than only an arithmetic one.
 func TestGPTOSSCPUNumericOracleAxesAreLive(t *testing.T) {
 	base := gptossOracleBaseSpec()
 	_, srcMan, srcRaw := newGPTOSSOracleModel(t, base)
@@ -733,10 +583,7 @@ func TestGPTOSSCPUNumericOracleAxesAreLive(t *testing.T) {
 		axis   string
 		mutate func(s *gptossOracleSpec)
 	}{
-		// Cadence period 1 = every layer full attention: the exact shape of the Gemma2
-		// bug (a family whose alternation is never synthesized).
 		{"cadence_pattern", func(s *gptossOracleSpec) { s.pattern = 1 }},
-		// Cadence phase flipped: sliding and full layers swapped.
 		{"cadence_phase", func(s *gptossOracleSpec) {
 			s.layerTypes = []string{"full_attention", "sliding_attention", "full_attention", "sliding_attention"}
 		}},

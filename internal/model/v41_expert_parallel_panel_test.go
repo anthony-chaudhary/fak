@@ -9,9 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// CPU contract recorder. A finished cohort releases its tile panels before
-// the next cohort starts; keep the inherited single-cohort witness scoped to
-// that lifetime. This records scheduling, not physical GPU performance.
 type v41EPOwnerPanelBackend struct {
 	*v41ExpertDownTileWitness
 	declineAfterFirst bool
@@ -63,7 +60,6 @@ func TestV41EPOwnerPanelRows(t *testing.T) {
 		}
 		picks[token] = []routePick{{expert: 1, weight: float32(token+1) / 64}, {expert: 6, weight: .125}, {expert: 0, weight: .75}}
 	}
-	// Expert 1 has 33 rows, including two distinct slots from token 0.
 	picks[0] = append(picks[0], routePick{expert: 1, weight: .875})
 	t.Run("exact_owner_slots_and_bounded_tiles", func(t *testing.T) {
 		s, owners, st, b, scalarCalls := newOwner(t, 0, true)
@@ -72,8 +68,6 @@ func TestV41EPOwnerPanelRows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The oracle is the original scalar owner loop, token-major then slot-
-		// major. It bypasses the new grouping helper and never rank-pre-sums.
 		want := make([][]float32, len(picks))
 		scratch := &v41ProjScratch{}
 		for token, tokenPicks := range picks {

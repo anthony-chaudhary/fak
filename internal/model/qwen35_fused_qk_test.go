@@ -33,8 +33,6 @@ func (k *qwen35VLLMFusedQKStore) AppendQKNormRoPE(q, key, value, qw, kw compute.
 	if k.empty {
 		return compute.Tensor{}, true, nil
 	}
-	// This fixture witnesses routing, not CUDA arithmetic. Publish exactly once
-	// so a mistakenly repeated ordinary append remains observable.
 	k.KVStore.AppendKV(layer, key, key, value, pos)
 	return q, true, nil
 }

@@ -11,9 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// This backend records the real Step's transfers and ownership over cpu-ref
-// storage. mHC arithmetic reuses the independent scalar test transcription;
-// neither these operations nor their counts qualify native GPU throughput.
 type v41CheckedSumRecorder struct {
 	compute.Backend
 	*v41DeferredLedger
@@ -217,7 +214,6 @@ func (b *v41CheckedSumRecorder) V41MHCPost(x, s, k compute.Tensor, rows, hidden 
 	return out, err
 }
 
-// Refs #12640. This is a software Step-path witness, not measured speedup.
 // fak-test:runtime medium est=5s lane=default
 func TestV41DecodeCheckedSumPost(t *testing.T) {
 	t.Setenv(v41DeferredBF16PublishEnv, "1")
@@ -253,8 +249,6 @@ func TestV41DecodeCheckedSumPost(t *testing.T) {
 		}
 		var peer *Session
 		if fallback {
-			// Same kernels and checked shared-add chain, but mHC belongs to a
-			// distinct session on this backend. Its row must take the host upload.
 			peer = v41DenseTestSession(t, m, b)
 			device := *st.mhcDevice
 			device.s = peer

@@ -12,8 +12,6 @@ type MemInfoSnapshot struct {
 	CmaFreeKB      int64
 }
 
-// ParseProcMemInfo extracts MemAvailable and CmaFree (in KiB) from
-// /proc/meminfo content.
 func ParseProcMemInfo(content string) (MemInfoSnapshot, error) {
 	var snap MemInfoSnapshot
 	var sawAvailable bool
@@ -53,8 +51,6 @@ func ParseProcMemInfo(content string) (MemInfoSnapshot, error) {
 	return snap, nil
 }
 
-// EffectiveAvailableKB returns available memory in KiB after counting CmaFree
-// as unavailable, clamped at 0.
 func EffectiveAvailableKB(snap MemInfoSnapshot) int64 {
 	if snap.MemAvailableKB <= snap.CmaFreeKB {
 		return 0
@@ -71,8 +67,6 @@ const (
 	ContiguousLevelCritical
 )
 
-// ContiguousWarnThresholds holds byte thresholds for contiguous-block memory
-// warnings.
 type ContiguousWarnThresholds struct {
 	WarnBytes     int64
 	CriticalBytes int64
@@ -89,10 +83,6 @@ func (t ContiguousWarnThresholds) Evaluate(maxContiguousBytes int64) ContiguousW
 	return ContiguousLevelOK
 }
 
-// ParseContiguousWarnThresholds parses contiguous-block warn thresholds from
-// either positional form ("<warn>[,<critical>]") or keyed form
-// ("warn=<size>,critical=<size>"). Supported units: B, K/KB/KiB, M/MB/MiB,
-// G/GB/GiB (bare integers are treated as bytes).
 func ParseContiguousWarnThresholds(spec string) (ContiguousWarnThresholds, error) {
 	trimmed := strings.TrimSpace(spec)
 	if trimmed == "" {

@@ -53,8 +53,6 @@ func NewToolSchemaTelemetryTracker(schemas []ToolSchemaDeclaration) *ToolSchemaT
 	}
 }
 
-// AuditToolCall validates a proposed tool call and emits privacy-bounded telemetry.
-// The rawArgs payload is never copied into telemetry events or logs.
 func (t *ToolSchemaTelemetryTracker) AuditToolCall(toolName string, rawArgs string) (ToolSchemaConformanceOutcome, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()

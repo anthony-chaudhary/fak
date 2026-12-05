@@ -6,11 +6,6 @@ import (
 )
 
 func TestNominalHostCallbackRetentionWitness(t *testing.T) {
-	// First witness requirements (#9924):
-	// 1. Run 4 combinations: structured on/off x speculative on/off.
-	// 2. Peak-memory accounting across all arms.
-	// 3. Zero post-settlement leak when nominal callbacks are retained.
-	// 4. Refuse promotion / configuration attempting to skip host callbacks without an OOM proof.
 
 	variants := []ExecutionVariant{
 		{StructuredOutput: false, SpeculativeDecoding: false, SkipHostCallback: false},

@@ -114,8 +114,6 @@ func (c *glmDsaKVCache) evict(cfg Config, from, end int) {
 	}
 }
 
-// evictRows drops the [from,end) row band from a flat row-major slice of `stride`
-// elements per row, preserving the surviving rows in order.
 func evictRows[T any](s []T, from, end, stride int) []T {
 	if len(s) == 0 {
 		return s
@@ -165,30 +163,12 @@ func (s *Session) tokenHiddenGLMDsa(id, pos int) []float32 {
 	if err != nil {
 		panic(err)
 	}
-	// Token boundary: return this position's transient device op-output buffers to the backend pool
-	// — the same recycle the HAL decode path (recycleHALToken) does every token. GLM-DSA's
-	// Prefill/Step loops (kv.go) drive tokenHiddenGLMDsa DIRECTLY, not through the HAL, so without
-	// this a multi-token Prefill never recycles and the device op buffers grow per position until
-	// cudaMalloc fails. xf is host-resident (finalNorm), so recycling the device pool is safe here.
-	// No-op on the host/cpu-ref backend (it advertises no Recycle), so host forwards stay byte-exact.
 	if r, ok := s.Backend.(interface{ Recycle() }); ok {
 		r.Recycle()
 	}
 	return xf
 }
 
-// decodeBandGLMDsa runs ONE incremental decode step through transformer-layer band
-// [lo,hi) at absolute position pos, mutating only this session's DSA cache slots in
-// [lo,hi). isFirst embeds id into the initial hidden; otherwise x is the hidden state
-// handed over from the previous stage and id is ignored. isLast appends the pos ledger
-// entry and applies finalNorm, returning the head's input; a non-last stage returns the
-// raw band-output hidden for the next stage and does NOT touch Cache.pos. pos is the
-// caller's absolute position — never read from Cache.Len(), which only the tail stage
-// advances. sharedTopK is band-local: reset here every call, and because every band
-// begins on a full-indexer layer (PartitionPlan rule, re-guarded below) the first layer
-// recomputes its own top-k, so a fresh slice is correct and no top-k crosses a boundary.
-// tokenHiddenGLMDsa delegates to this over [0,NumLayers) so there is ONE instruction
-// stream (the FMA-fusion no-op gate) — the monolithic path is byte-for-byte unchanged.
 func (s *Session) decodeBandGLMDsa(id int, x []float32, lo, hi, pos int, isFirst, isLast bool) ([]float32, error) {
 	m, cfg := s.M, s.M.Cfg
 	if lo < 0 || hi <= lo || hi > cfg.NumLayers {
@@ -205,15 +185,6 @@ func (s *Session) decodeBandGLMDsa(id int, x []float32, lo, hi, pos int, isFirst
 	}
 	s.glmDsaSharedTopK = nil
 	eps := float32(cfg.RMSNormEps)
-	// #86 (partial): with a compute.Backend attached, route the dense GEMMs through it (the GPU pure
-	// kernels) via backendKernel; otherwise the host residentKernel. Both the MoE/FFN GEMMs (mlpBody)
-	// AND the DSA attention's dense projections — q_a/q_b, kv_a/kv_b, indexer wq_b/wk/weights_proj,
-	// and o_proj (mat threaded into glmDsaAttentionStep) — run on the kernel; only the small DSA
-	// index-score dots + top-k selection + sparse softmax/ΣwV glue and the DSA KV cache stay
-	// host-resident (the genuinely sparse inner loop — the labeled #86/#413 residual). On the host
-	// path residentKernel.mul ≡ residentMatRows, so CPU sessions stay byte-for-byte unchanged.
-	// CPUOffloadExperts swaps in a splitKernel that keeps the expert GEMMs on host RAM while dense
-	// stays on the device (the --n-cpu-moe hybrid); see glmDsaMatKernel (moe_offload.go).
 	mat := s.glmDsaMatKernel()
 	for l := lo; l < hi; l++ {
 		layer := l
@@ -222,10 +193,6 @@ func (s *Session) decodeBandGLMDsa(id int, x []float32, lo, hi, pos int, isFirst
 			if !ok {
 				panic("model: glm_moe_dsa attention step failed")
 			}
-			// Only a layer that actually PUBLISHES a selection seeds the shared top-k: a
-			// full layer computes one, a dense layer publishes the full causal prefix (a
-			// legal but useless share source — a later shared layer would reuse a dense
-			// layer's full prefix only if the schedule put one there, which it does not).
 			if glmDsaIndexerIsFull(cfg, layer) || glmDsaIndexerIsDense(cfg, layer) {
 				s.glmDsaSharedTopK = append(s.glmDsaSharedTopK[:0], topK...)
 			}
@@ -249,10 +216,6 @@ func (s *Session) decodeBandGLMDsa(id int, x []float32, lo, hi, pos int, isFirst
 	return x, nil
 }
 
-// glmDsaDumpResidual prints the per-layer residual L2 norm + a few sample components at a given
-// decode position when FAK_GLMDSA_DUMP is set — a localization hook for the real-model decode
-// repetition-collapse (#996): if the residual norm blows up or collapses to a near-constant at a
-// specific layer/position, that layer is the suspect. Silent by default (no hot-path cost).
 var glmDsaDumpOn = os.Getenv("FAK_GLMDSA_DUMP") != ""
 
 func glmDsaDumpResidual(layer, pos int, x []float32) {
@@ -287,11 +250,6 @@ func glmDsaDumpResidual(layer, pos int, x []float32) {
 		pos, layer, l2, mn, mx, s0, s1, s2)
 }
 
-// glmDsaAttentionStep runs the GLM-MoE-DSA attention sublayer for one position. mat selects
-// where its dense projection GEMMs execute: residentKernel (host, byte-for-byte residentMatRows)
-// or backendKernel (the compute.Backend — q8 -> k_q8_gemm, the GPU pure kernel). The learned-index
-// score dots, top-k selection, and sparse softmax/ΣwV over the selected keys stay host-resident in
-// either case (the genuinely sparse glue), so only the projections move to the device.
 func (m *Model) glmDsaAttentionStep(cache *glmDsaKVCache, layer, pos int, xn []float32, sharedTopK []int, mat matKernel) ([]float32, []int, bool) {
 	cfg := m.Cfg
 	if cache == nil || !cfg.usesMLAMoELayout() || len(xn) != cfg.HiddenSize {
@@ -301,16 +259,8 @@ func (m *Model) glmDsaAttentionStep(cache *glmDsaKVCache, layer, pos int, xn []f
 	}
 	var topK []int
 	if cfg.IndexNHeads == 0 {
-		// DeepSeek dense-MLA decode seam: no DSA indexer, so attend the full causal prefix
-		// [0..pos]. Skips glmDsaIndexStep entirely (the IndexK cache stays empty and unread);
-		// glmDsaAppendAttentionKV + glmDsaAttendCached run unchanged over the dense selection.
 		topK = glmDsaPositions(pos + 1)
 	} else if glmDsaIndexerIsDense(cfg, layer) {
-		// A dense-indexer layer ships NO indexer tensors and has no preceding full-indexer
-		// layer to reuse (DeepSeek V4.1's strided indexer starts at layer 2, so layers 0/1
-		// are dense-causal). It attends its full causal prefix [0..pos], exactly the
-		// IndexNHeads==0 seam above — there is no "previous selection" to share, so
-		// "shared" is unsatisfiable for it (dsaIndexShare refuses a leading shared layer).
 		topK = glmDsaPositions(pos + 1)
 	} else if glmDsaIndexerIsShared(cfg, layer) {
 		if len(sharedTopK) == 0 {
@@ -343,10 +293,6 @@ func (m *Model) glmDsaAttentionStep(cache *glmDsaKVCache, layer, pos int, xn []f
 	return out, topK, true
 }
 
-// glmDsaStepFail logs (once per (layer,where), to stderr) WHY a glm_moe_dsa attention step
-// returned ok=false, turning the opaque "attention step failed" panic into an actionable
-// diagnostic. Gated on FAK_GLMDSA_DEBUG so the hot path is silent by default; the panic at the
-// call site is unchanged, but now a preceding line names the failing sub-step + the dims behind it.
 var glmDsaStepFailSeen sync.Map
 
 func glmDsaStepFail(layer int, where, format string, args ...any) {
@@ -369,8 +315,6 @@ func (m *Model) glmDsaIndexStep(cache *glmDsaKVCache, layer, pos int, xn []float
 	if H == 0 || qLora == 0 || indexHeads == 0 || indexDim == 0 || qkRope <= 0 || qkRope > indexDim || qkRope%2 != 0 {
 		return nil, false
 	}
-	// proj runs a named projection GEMM through the active kernel (host residentMatRows or the
-	// compute.Backend); residentKernel makes it byte-for-byte residentMatRows.
 	proj := func(name string, x []float32, out, in int) []float32 { return mat.mul(name, mat.prep(x), out, in) }
 
 	ap := layerPrefix(layer) + "self_attn."
@@ -406,12 +350,6 @@ func (m *Model) glmDsaIndexStep(cache *glmDsaKVCache, layer, pos int, xn []float
 
 	scale := 1.0 / math.Sqrt(float64(indexDim))
 
-	// Device path (OPTIONAL): when the active kernel's backend advertises compute.DSAIndexBackend,
-	// the indexer score + top-k SELECTION runs on the device (k_dsa_index_score + k_dsa_index_topk).
-	// The cache stores f64 that are losslessly-widened f32 (the keys/queries originated f32, see the
-	// float32To64 above), so narrowing back to f32 for the device is exact; the device accumulates
-	// the score dot in f64, so the selected positions are bit-identical to the host loop below — the
-	// selection-stability boundary is satisfied, not bypassed. Any non-conforming result falls back.
 	if ik, ok := mat.(dsaIndexKernel); ok {
 		nKeys := pos + 1
 		idxQ := make([]float32, indexHeads*indexDim)
@@ -513,11 +451,6 @@ func (m *Model) glmDsaAttendCached(cache *glmDsaKVCache, layer, pos int, query [
 	if !ok || len(selected) == 0 || len(query) != nH*qkHead {
 		return nil, false
 	}
-	// DeepSeek/GLM-MLA softmax scale = mscale / sqrt(qk_head). On a YaRN-scaled model (GLM-5.2)
-	// the mscale (ropeAttentionFactor) sharpens the attention; omitting it leaves attention too
-	// diffuse → low-contrast (flat) final logits → greedy decode cycles a few near-equal tokens
-	// (the witnessed repetition, #996). ropeAttentionFactor()==1 for non-YaRN models, so this is
-	// inert for them and for the synthetic fixtures.
 	scale := float32(cfg.ropeAttentionFactor() / math.Sqrt(float64(qkHead)))
 	attnConcat := m.glmDsaSparseAttend(cache, layer, query, selected, nH, qkHead, vHead, scale, mat)
 	ap := layerPrefix(layer) + "self_attn."
@@ -526,15 +459,6 @@ func (m *Model) glmDsaAttendCached(cache *glmDsaKVCache, layer, pos int, query [
 	return out, true
 }
 
-// glmDsaSparseAttend computes the GLM-DSA attention output over the already-SELECTED causal
-// keys: per head, softmax(scale·dot(q_h, k_h))·v_h. When mat is a backendKernel whose backend
-// advertises device sparse attention (compute.DSASparseBackend — the cpu-ref and, on the GPU,
-// k_dsa_sparse_attend), it gathers the selected K/V rows contiguous and runs the attention math
-// ON THE KERNEL; otherwise it runs the byte-for-byte host loop. The selection itself (which keys)
-// is host-computed and fixed before this point, so the device path attends the SAME keys — its
-// only divergence is f32 reduction order (the Approx class), keeping the forward argmax-exact.
-// The host fallback is the exact loop glmDsaAttendCached carried before the device seam, so any
-// session without a sparse-capable backend is unchanged.
 func (m *Model) glmDsaSparseAttend(cache *glmDsaKVCache, layer int, query []float32, selected []int, nH, qkHead, vHead int, scale float32, mat matKernel) []float32 {
 	if sk, ok := mat.(dsaSparseKernel); ok {
 		nSel := len(selected)

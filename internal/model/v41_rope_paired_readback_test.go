@@ -10,8 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// CPU storage witnesses selected calls and ownership, not physical GPU fences.
-// Reuse the existing independent rotary oracle and legacy Read poison checks.
 type v41PairedRoPERecorder struct {
 	*v41TailRoPETestBackend
 	paired, regions, pairBytes, probes int
@@ -59,7 +57,6 @@ func (b *v41PairedRoPERecorder) V41TailRoPEQK(q, kv, table compute.Tensor, heads
 	b.calls = append(b.calls, call)
 	qo := compute.NewF32(b, []int{heads, headDim}, append([]float32(nil), call.qOut...))
 	ko := compute.NewF32(b, []int{headDim}, append([]float32(nil), call.kvOut...))
-	// Enumerate the independent operation roles, not the allocation ledger.
 	b.callOwners = []compute.Buffer{q.Buf(), kv.Buf(), table.Buf(), qo.Buf(), ko.Buf()}
 	b.owned[qo.Buf()], b.owned[ko.Buf()] = 0, 0
 	b.transients[qo.Buf()], b.transients[ko.Buf()] = true, true
@@ -67,8 +64,6 @@ func (b *v41PairedRoPERecorder) V41TailRoPEQK(q, kv, table compute.Tensor, heads
 	return qo, ko, nil
 }
 
-// This probe covers unrelated deferred kernels. Pure zero-status reads remain
-// valid even when those modules are absent; no such kernel is used by this test.
 func (b *v41PairedRoPERecorder) SupportsV41DeferredStatus(int) bool { b.probes++; return false }
 func (b *v41PairedRoPERecorder) V41RoutedSwiGLUDeferred(compute.Tensor, compute.Tensor, float32, float32) (compute.Tensor, compute.V41DeferredStatus, error) {
 	panic("unexpected deferred SwiGLU")
@@ -92,8 +87,6 @@ func (b *v41PairedRoPERecorder) V41ReadDeferred(statuses []compute.V41DeferredSt
 	copy(b.shared, q)
 	copy(b.shared[len(q):], kv)
 	b.pairBytes += 4 * n
-	// Both returned rows share reusable backing. Free poisons it, so the model
-	// must own both results before releasing either device output.
 	values := [][]float32{b.shared[:len(q):len(q)], b.shared[len(q):n:n]}
 	switch b.groupFault {
 	case "transport":
@@ -130,8 +123,6 @@ func (b *v41PairedRoPERecorder) Free(x compute.Tensor) {
 	b.v41TailRoPETestBackend.Free(x)
 }
 
-// Refs #13668/#13820. The parent performs two ordinary Reads per selected call;
-// the candidate groups them while retaining two regions and identical bytes.
 // fak-test:runtime medium est=5s lane=default
 func TestV41TailRoPEPairedReadback(t *testing.T) {
 	if compute.Default().Name() != "cpu-ref" || compute.Default().Caps().DeviceMemory {

@@ -131,8 +131,6 @@ func softDeadlineServer(t *testing.T) (*Server, *agent.HTTPPlanner, *softDeadlin
 	primeSoftDeadlinePlanner(t, p, f)
 	srv := haloPiDeadlineServer(t)
 	srv.planner = p
-	// Match this admission-policy control's 600-second client envelope. The
-	// normal buffered default is 60 seconds and correctly loses warm credit.
 	srv.firstTokenWatchdog = func() time.Duration { return 600 * time.Second }
 	return srv, p, f
 }
@@ -180,8 +178,6 @@ func softDeadlineCold(t *testing.T, srv *Server, f *softDeadlineUpstream) int {
 	if w.Code != http.StatusOK {
 		t.Fatalf("cold status=%d: %s", w.Code, w.Body.String())
 	}
-	// Uses the same existing memory API on parent and candidate. The parent
-	// cannot record a four-slot dispatch, so it fails behaviorally here.
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		mem := srv.metrics.deadlineResidencyMem()
@@ -204,7 +200,6 @@ func softDeadlineCold(t *testing.T, srv *Server, f *softDeadlineUpstream) int {
 	return f.dispatch[0].slot
 }
 
-// All symbols predate the fix, so native parent overlay remains executable.
 // fak-test:justify why=regression when=changed:internal/gateway/**
 // fak-test:runtime medium est=7s lane=default
 func TestDeadlineAdmissionPreparedSoftSlotResidency(t *testing.T) {
@@ -246,8 +241,6 @@ func TestDeadlineAdmissionPreparedSoftSlotResidency(t *testing.T) {
 			case "shaping_grows_tail":
 				p.CoherenceShaper = func(messages []agent.Message) []agent.Message {
 					out := append(append([]agent.Message(nil), messages...), agent.Message{Role: "user", Content: strings.Repeat("x", 400_000)})
-					// Capture the real gateway-prepared input, including gateway-added
-					// content, then apply the planner's following stabilization seam.
 					prepared, _ := agent.StabilizePromptPrefix(out)
 					shapedPromptTokens = estimateMessageContentTokens(prepared)
 					return out
@@ -289,8 +282,6 @@ func softDeadlineGate(t *testing.T, f *softDeadlineUpstream) *softDeadlineReadGa
 	f.mu.Lock()
 	f.gate = g
 	f.mu.Unlock()
-	// No request is active: this first blocked reader is the ordinary poller.
-	// The next reader will be the warm call's live proof, not a guessed sleep.
 	softDeadlineWaitRead(t, g)
 	return g
 }
@@ -312,9 +303,6 @@ func TestDeadlineAdmissionSoftSlotReservationLifecycle(t *testing.T) {
 			srv, p, f := softDeadlineServer(t)
 			p.LlamaSoftSlotPolicy = agent.SoftSlotPolicyWait
 			slot := softDeadlineCold(t, srv, f)
-			// The canceled proof is held at its bounded /slots read. The surviving
-			// proof is held at its POST instead: the reservation spans dispatch, and
-			// a held /slots read would expire before a loaded host serves the peer.
 			var gate *softDeadlineReadGate
 			if cancelWarm {
 				gate = softDeadlineGate(t, f)
@@ -379,7 +367,6 @@ func TestDeadlineAdmissionSoftSlotReservationLifecycle(t *testing.T) {
 	}
 }
 
-// Same planner pointer and coincident engine counters are not route identity.
 // fak-test:justify why=regression when=changed:internal/gateway/**
 // fak-test:runtime fast est=500ms lane=default
 func TestDeadlineAdmissionSoftSlotProofDoesNotCrossRoute(t *testing.T) {

@@ -17,8 +17,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/sessionledger"
 )
 
-// A deadline-capable writer with a controlled slow first content write. The
-// actual native handler, coalescer and write-deadline controller remain in use.
 type nativeCollectorWriter struct {
 	header                                http.Header
 	body                                  bytes.Buffer
@@ -59,16 +57,12 @@ func (w *nativeCollectorWriter) Write(p []byte) (int, error) {
 	return w.body.Write(p)
 }
 
-// Method presence is not sufficient: failed deadline qualification must leave
-// this writer on the original synchronous path.
 type nativeCollectorUnsupportedWriter struct{ *nativeCollectorWriter }
 
 func (w *nativeCollectorUnsupportedWriter) SetWriteDeadline(time.Time) error {
 	return http.ErrNotSupported
 }
 
-// The channel handshake, not elapsed time, witnesses whether producing the
-// remaining native deltas is independent of the blocked client write.
 type nativeCollectorPlanner struct {
 	blocked   <-chan struct{}
 	generated chan struct{}

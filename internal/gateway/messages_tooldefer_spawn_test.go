@@ -5,10 +5,6 @@ import (
 	"testing"
 )
 
-// TestDeferColdToolsNeverDefersSpawnTools proves the production hot set keeps the
-// subagent and workflow spawners resident. A deferred Workflow, Agent or Skill is
-// never loaded by a model that was told to use it, so the run makes zero spawn calls.
-// A genuinely cold custom tool in the same request is still deferred.
 func TestDeferColdToolsNeverDefersSpawnTools(t *testing.T) {
 	body := []byte(`{"model":"claude-x","tools":[` +
 		`{"name":"Agent","description":"spawn","input_schema":{"type":"object"}},` +

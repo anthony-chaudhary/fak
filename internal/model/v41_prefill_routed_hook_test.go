@@ -1,10 +1,5 @@
 package model
 
-// CPU witnesses for the multi-row prefill call site of the fused routed driver (v41_prefill_routed_hook.go).
-// They drive v41PrefillRoutedFused directly with the v41FusedFake device double: the hook must stage once,
-// run every ubatch window in order, release once, return the backend rows, and decline with a counted
-// reason when the gate, source, backend, or fp16 guard refuses. With the gate unset it must issue no work.
-
 import (
 	"errors"
 	"reflect"
@@ -13,12 +8,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41HookConfig is the smallest geometry that exercises four routed experts over eight hidden lanes.
 func v41HookConfig() Config {
 	return Config{NumExperts: 4, HiddenSize: 8, MoEIntermediateSize: 4, SwigluLimit: 10}
 }
 
-// v41HookPicks gives three tokens two distinct experts each; expert 0 and 1 are shared across tokens.
 func v41HookPicks() [][]routePick {
 	return [][]routePick{
 		{{expert: 0, weight: 0.6}, {expert: 1, weight: 0.4}},
@@ -38,7 +31,6 @@ func v41HookRows(seq, H int) [][]float32 {
 	return rows
 }
 
-// v41HookState builds a forward state whose session carries the fake backend and the raw blob source.
 func v41HookState(backend compute.Backend, dt compute.Dtype) (*v41ForwardState, *int) {
 	blobCalls := 0
 	st := &v41ForwardState{
@@ -87,13 +79,10 @@ func TestV41PrefillRoutedFusedHookRunsMultiRowPrefillInWindows(t *testing.T) {
 	if *blobCalls != 1 {
 		t.Fatalf("blob source calls=%d want 1", *blobCalls)
 	}
-	// Stage once with four used experts, then two windows of [0,2) and [2,3), then release.
-	// Window pairs: tokens 0-1 carry 4 pairs, token 2 carries 2 pairs.
 	want := []string{"stage:4", "run:T=2:P=4", "run:T=1:P=2", "release:1"}
 	if !reflect.DeepEqual(fake.events, want) {
 		t.Fatalf("events=%v want %v", fake.events, want)
 	}
-	// The fake contracts by identity, so each returned row equals its input row in window order.
 	if len(out) != 3 {
 		t.Fatalf("rows=%d want 3", len(out))
 	}

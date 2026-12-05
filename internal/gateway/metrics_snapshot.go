@@ -5,10 +5,6 @@ import (
 	"time"
 )
 
-// inflightSnapshot derives live signals from the set of requests running right
-// now: how many are in flight per route, and the age of the oldest one. This is
-// computed at scrape time precisely because the completion-time histograms can't
-// see a request that has not finished; maxAge is the hung-request detector.
 func (m *gatewayMetrics) inflightSnapshot(now time.Time) (byRoute map[string]int, maxAge float64) {
 	byRoute = map[string]int{}
 	if m == nil {
@@ -48,18 +44,12 @@ type inferenceSnapshot struct {
 	cachedHits     uint64
 	syntheticTurns uint64
 	// promptTokByClient / cachedTokByClient are the non-synthetic by-client cuts.
-	promptTokByClient map[string]uint64
-	cachedTokByClient map[string]uint64
-	decodeSecs        float64
-	// prefillSecs is the cumulative TTFT wall-clock over the ttftTurns that measured
-	// it; prefillPromptTok is the prompt-token sum over those same turns. ttftTurns is
-	// the denominator that keeps the prefill rate honest on a mixed workload.
-	prefillSecs      float64
-	ttftTurns        uint64
-	prefillPromptTok uint64
-	// measuredDecodeSecs / measuredComplTok are the decode-rate pair over ttftTurns
-	// only (see the accumulator doc) — kept separate so a mixed workload never blends
-	// measured and unmeasured denominators.
+	promptTokByClient  map[string]uint64
+	cachedTokByClient  map[string]uint64
+	decodeSecs         float64
+	prefillSecs        float64
+	ttftTurns          uint64
+	prefillPromptTok   uint64
 	measuredDecodeSecs float64
 	measuredComplTok   uint64
 	// Latency-distribution snapshots (see the inferTTFTHist/TPOT/E2E accumulators).
@@ -179,9 +169,6 @@ func regimeHistSnapshot(src map[string]*regimeLatencyHists) map[string]regimeLat
 	return out
 }
 
-// histSnapshot reads a latency histogram, tolerating a nil counter (a
-// directly-constructed gatewayMetrics that rendered before any turn) by returning an
-// empty but correctly-sized snapshot so writeHistogram never indexes a nil bucket slice.
 func histSnapshot(c *latencyCounter) latencySnapshot {
 	if c == nil {
 		return latencySnapshot{buckets: make([]uint64, len(gatewayLatencyBuckets))}

@@ -2,10 +2,6 @@ package model
 
 import "github.com/anthony-chaudhary/fak/internal/compute"
 
-// An immutable binding keeps an ordinary callback and its canonical provenance together.
-// Reconstructing or wrapping the callback creates an ordinary-only binding;
-// function identity never transfers canonical authority. No validation bypass
-// is available through this binding or the ordinary callback.
 type v41SharedAttentionBinding struct {
 	ordinary v41SharedAttentionFunc
 	native   v41BoundSharedAttention
@@ -46,14 +42,10 @@ func (scratch *v41ProjScratch) sharedAttentionFunc() v41SharedAttentionFunc {
 	return scratch.sharedAttentionBinding.attentionFunc()
 }
 
-// Replacing a callback always revokes canonical provenance, even when the
-// replacement is the same ordinary function returned by sharedAttentionFunc.
 func (st *v41ForwardState) setSharedAttention(attend v41SharedAttentionFunc) {
 	st.sharedAttentionBinding = newV41SharedAttentionBinding(attend)
 }
 
-// Canonical binding and trusted copies preserve the immutable binding identity.
-// Invocation still uses the ordinary callback and its full validation path.
 func (st *v41ForwardState) bindCanonicalSharedAttention(binding *v41SharedAttentionBinding) {
 	st.sharedAttentionBinding = binding
 }

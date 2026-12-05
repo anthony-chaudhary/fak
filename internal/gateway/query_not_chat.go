@@ -15,8 +15,6 @@ const queryNotChatEnforceEnv = "FAK_QUERY_NOT_CHAT_ENFORCE"
 
 var ErrQueryNotChatViolation = errors.New("gateway: query-not-chat invariant violated")
 
-// ManagedQuerySession separates the stable originating-task pin from the one
-// swappable working-state slot. It intentionally contains no transcript slice.
 type ManagedQuerySession struct {
 	SessionID             string `json:"session_id"`
 	PinnedOriginatingTask string `json:"pinned_originating_task"`
@@ -76,8 +74,6 @@ func (r *QueryNotChatRegistry) Swap(sessionID, expectedPin, workingState string)
 	return s, nil
 }
 
-// ObserveAppend detects chat-style accumulation. Default behavior records and
-// allows for soak; FAK_QUERY_NOT_CHAT_ENFORCE=true turns the same seam into a gate.
 func (r *QueryNotChatRegistry) ObserveAppend(sessionID, expectedPin, appendedState string) (QueryNotChatVerdict, error) {
 	r.mu.Lock()
 	s, ok := r.sessions[sessionID]

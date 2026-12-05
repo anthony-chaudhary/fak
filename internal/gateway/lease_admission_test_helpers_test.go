@@ -8,9 +8,6 @@ import (
 	"testing"
 )
 
-// installEmptyTestLeaseAuthority supplies the host-owned half of workspace
-// admission for tests whose subject is downstream of lease ownership. Tests of
-// the lease boundary itself intentionally install their own authority instead.
 func installEmptyTestLeaseAuthority(t *testing.T) {
 	t.Helper()
 	packageDir, err := os.Getwd()

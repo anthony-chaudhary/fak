@@ -27,8 +27,6 @@ type incidentConfig struct {
 	dir     string
 }
 
-// newIncidentConfig creates an incident config from environment.
-// FAK_STREAM_INCIDENT_DIR sets the output directory.
 func newIncidentConfig() *incidentConfig {
 	if dir := os.Getenv("FAK_STREAM_INCIDENT_DIR"); dir != "" {
 		return &incidentConfig{enabled: true, dir: dir}
@@ -42,8 +40,6 @@ type checkpointConfig struct {
 	dir     string
 }
 
-// newCheckpointConfig creates a checkpoint config from environment.
-// FAK_STREAM_CHECKPOINT_DIR sets the output directory.
 func newCheckpointConfig() *checkpointConfig {
 	if dir := os.Getenv("FAK_STREAM_CHECKPOINT_DIR"); dir != "" {
 		return &checkpointConfig{enabled: true, dir: dir}
@@ -51,8 +47,6 @@ func newCheckpointConfig() *checkpointConfig {
 	return &checkpointConfig{}
 }
 
-// writeIncident writes a mid-stream incident packet to the incident directory.
-// It captures the correlated slice: phase, counts, durations, upstream status class, bound policy.
 func (ic *incidentConfig) writeIncident(wire, phase, statusClass, boundPolicy, cause string, ttft, elapsed, bytesEmitted, eventsEmitted, lastEventAge int64) {
 	if !ic.enabled {
 		return
@@ -80,11 +74,6 @@ func (ic *incidentConfig) writeIncident(wire, phase, statusClass, boundPolicy, c
 	f.WriteString(string(data) + "\n")
 }
 
-// writeSoftProgressStall appends a content-free soft no-progress receipt (#10638) to the
-// incident directory's soft-stalls.jsonl. It captures ONLY counts and durations: the elapsed
-// silence, the soft window that elapsed, and the upstream retry attempt — never a prompt,
-// document, path, or output byte (the public-safe shape #10634 consumes). It is best-effort:
-// a disabled config or an IO error never affects the live turn, which continues untouched.
 func (s *Server) writeSoftProgressStall(stall agent.SoftProgressStall) {
 	ic := newIncidentConfig()
 	if !ic.enabled {
@@ -113,9 +102,6 @@ func (s *Server) writeSoftProgressStall(stall agent.SoftProgressStall) {
 	f.WriteString(string(data) + "\n")
 }
 
-// checkpointTraceFilenameKey returns a hex SHA-256 digest of traceID so
-// client-supplied X-Trace-Id values cannot escape the checkpoint directory or
-// inject path separators or reserved filename characters (#14348).
 func checkpointTraceFilenameKey(traceID string) string {
 	sum := sha256.Sum256([]byte(traceID))
 	return hex.EncodeToString(sum[:])
@@ -158,28 +144,17 @@ func estimateTokens(text string) int {
 	return (len(text) + 3) / 4
 }
 
-// heartbeatConfig holds the configuration for stream progress heartbeats (#10672).
-// progress, when set, is the per-request observation sink: every tick the
-// heartbeat path makes (phase boundary, content event) folds onto this
-// request's live-registry row via SetInflightProgress, so
-// /v1/fak/observation/requests answers "wedged vs working" from the SAME
-// signal fate-side heartbeats report. nil keeps the registry row silent.
 type heartbeatConfig struct {
-	enabled       bool
-	interval      time.Duration
-	started       bool
-	mu            sync.Mutex
-	streamStart   time.Time
-	lastEvent     time.Time
-	bytesEmitted  int64
-	eventsEmitted int64
-	inflightID    uint64
-	note          func(id uint64, prefillTicks, decodeTicks uint64)
-	// ProgressHeartbeat atomics (#12760): lock-free per-request compute
-	// progress so the observation plane can read prefill and decode liveness
-	// without taking h.mu on the tick path. Chunk counts grow monotonically
-	// for the life of the stream; the nanotime stamps mark the last tick of
-	// each phase (zero means that phase has not ticked yet).
+	enabled              bool
+	interval             time.Duration
+	started              bool
+	mu                   sync.Mutex
+	streamStart          time.Time
+	lastEvent            time.Time
+	bytesEmitted         int64
+	eventsEmitted        int64
+	inflightID           uint64
+	note                 func(id uint64, prefillTicks, decodeTicks uint64)
 	prefillChunks        uint64
 	decodeChunks         uint64
 	lastPrefillTickNanos int64
@@ -199,9 +174,6 @@ func (h *heartbeatConfig) attachProgress(metrics *gatewayMetrics, id uint64) {
 	metrics.TouchInflightProgress(id)
 }
 
-// newHeartbeatConfig creates a heartbeat config from environment.
-// FAK_STREAM_HEARTBEAT_S sets the interval in seconds (clamped to [1, 60]).
-// Zero or unset means heartbeats are disabled.
 func newHeartbeatConfig() *heartbeatConfig {
 	hb := &heartbeatConfig{}
 	if v := os.Getenv("FAK_STREAM_HEARTBEAT_S"); v != "" {
@@ -213,9 +185,6 @@ func newHeartbeatConfig() *heartbeatConfig {
 	return hb
 }
 
-// markStreamStart marks the moment the first token was emitted (stream committed).
-// The prefill phase is then visibly complete: one atomic prefill tick folds onto
-// the observation row (counters still advance when no sink is bound).
 func (h *heartbeatConfig) markStreamStart() {
 	h.mu.Lock()
 	if !h.started {
@@ -229,9 +198,6 @@ func (h *heartbeatConfig) markStreamStart() {
 	h.mu.Unlock()
 }
 
-// recordEvent records that a content event was emitted. The decode tick
-// count rides the same fold so the row's decode_progress grows with the
-// stream the client is actually receiving.
 func (h *heartbeatConfig) recordEvent(byteCount int) {
 	h.mu.Lock()
 	if !h.started {
@@ -245,9 +211,6 @@ func (h *heartbeatConfig) recordEvent(byteCount int) {
 	h.TickDecode()
 }
 
-// recordStreamEvent publishes the first Chat content event together with the
-// heartbeat start state, after the opening role has committed. A pending ticker
-// can therefore never observe a started Chat stream with empty event counters.
 func (h *heartbeatConfig) recordStreamEvent(byteCount int) {
 	h.mu.Lock()
 	first := !h.started
@@ -266,9 +229,6 @@ func (h *heartbeatConfig) recordStreamEvent(byteCount int) {
 	h.TickDecode()
 }
 
-// Tick records generic stream liveness without advancing either phase count:
-// both phase ages refresh from the same nanotime so a keep-alive never reads
-// as a one-sided stall. Allocation-free; atomics only, then one fold.
 func (h *heartbeatConfig) Tick() {
 	if h == nil {
 		return
@@ -279,8 +239,6 @@ func (h *heartbeatConfig) Tick() {
 	h.foldProgress()
 }
 
-// TickPrefillChunk records one prefill chunk and folds it onto the live
-// registry row of this request. Allocation-free; atomics only, then one fold.
 func (h *heartbeatConfig) TickPrefillChunk() {
 	if h == nil {
 		return
@@ -290,8 +248,6 @@ func (h *heartbeatConfig) TickPrefillChunk() {
 	h.foldProgress()
 }
 
-// TickDecode records one decode event and folds it onto the live registry
-// row of this request. Allocation-free; atomics only, then one fold.
 func (h *heartbeatConfig) TickDecode() {
 	if h == nil {
 		return
@@ -301,11 +257,6 @@ func (h *heartbeatConfig) TickDecode() {
 	h.foldProgress()
 }
 
-// foldProgress pushes the current atomic chunk counts onto the attached
-// live-registry row, a no-op when no sink is bound. The note and id pair is
-// published once by attachProgress; the short mutex hold reuses the existing
-// markStreamStart and recordEvent pattern while the counters above stay
-// lock-free.
 func (h *heartbeatConfig) foldProgress() {
 	if h == nil {
 		return
@@ -319,8 +270,6 @@ func (h *heartbeatConfig) foldProgress() {
 	note(id, atomic.LoadUint64(&h.prefillChunks), atomic.LoadUint64(&h.decodeChunks))
 }
 
-// progressSnapshot returns the current atomic counters for tests and the
-// observation merge without taking h.mu.
 func (h *heartbeatConfig) progressSnapshot() (prefill, decode uint64, prefillNanos, decodeNanos int64) {
 	if h == nil {
 		return 0, 0, 0, 0
@@ -358,27 +307,12 @@ func (h *heartbeatConfig) emitHeartbeat(w http.ResponseWriter) bool {
 	return true
 }
 
-// heldKeepaliveEvery bounds the silence of a committed live stream while the model
-// decodes output the client cannot see yet (a tool call held for adjudication).
 const heldKeepaliveEvery = time.Second
 
-// prefillCommitAfter is how long an admitted live stream may stay uncommitted waiting
-// for its first upstream chunk before the gateway commits the 200 + text/event-stream
-// headers anyway (#13783). An upstream that fails inside this window still gets a real
-// HTTP status; one that fails later (a 300s UPSTREAM_TIMEOUT behind a 102k-token prefill)
-// reaches the client as an in-band SSE error frame instead of a lost write (#13782).
 var prefillCommitAfter = 250 * time.Millisecond
 
-// prefillKeepaliveEvery spaces the `: keepalive` SSE comments sent between the early
-// header commit and the first upstream chunk, so a client or router stall watchdog never
-// sees a silent socket during a long prefill. FAK_STREAM_PREFILL_KEEPALIVE_S overrides
-// it; 0 disables the early commit and keepalives (headers wait for the first chunk).
 var prefillKeepaliveEvery = 5 * time.Second
 
-// startPrefillKeepalive commits the stream's headers after prefillCommitAfter and then
-// writes `: keepalive` comments every interval until the returned stop runs. stop joins
-// the goroutine, so after it returns the caller owns the writer and commit's side effects
-// exclusively. A write error ends the loop (the live writer has already canceled the turn).
 func startPrefillKeepalive(ctx context.Context, w io.Writer, flusher http.Flusher, every time.Duration, commit func()) (stop func()) {
 	if every <= 0 {
 		return func() {}
@@ -431,8 +365,6 @@ func startPrefillKeepalive(ctx context.Context, w io.Writer, flusher http.Flushe
 	}
 }
 
-// This bounds one downstream I/O, not prefill, generation, or the whole turn.
-// Deadlines are cleared between operations so a healthy slow model remains valid.
 const liveChatWriteIdle = 30 * time.Second
 
 type liveChatWriteControl struct {
@@ -447,21 +379,15 @@ type liveChatWriteControl struct {
 }
 
 func newLiveChatWriteControl(ctx context.Context, raw http.ResponseWriter) *liveChatWriteControl {
-	// Resolve before any writer goroutine starts. In particular, never traverse
-	// syncResponseWriter.Unwrap while its Write holds the serializer mutex.
 	var owners []interface{ ownLiveWriteDeadline() }
 	for w, depth := raw, 0; w != nil && depth < 32; depth++ {
 		if owner, ok := w.(interface{ ownLiveWriteDeadline() }); ok {
 			owners = append(owners, owner)
 		}
 		if target, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
-			// Method presence alone is not support (custom wrappers may return
-			// ErrNotSupported). Only a qualified SSE writer adopts the new owner.
 			if err := target.SetWriteDeadline(time.Time{}); err != nil {
 				return nil
 			}
-			// The normal SSE whole-turn clear must not erase a later cancellation
-			// deadline. This is per-request ownership, not a global timeout bypass.
 			for _, owner := range owners {
 				owner.ownLiveWriteDeadline()
 			}
@@ -478,8 +404,6 @@ func newLiveChatWriteControl(ctx context.Context, raw http.ResponseWriter) *live
 		}
 		w = unwrap.Unwrap()
 	}
-	// A custom writer without deadline support keeps the synchronous path.
-	// It cannot honestly promise interruptible I/O or a joinable async owner.
 	return nil
 }
 
@@ -522,8 +446,6 @@ func (c *liveChatWriteControl) clear() error {
 	if c.aborted {
 		return context.Canceled
 	}
-	// WriteHeader and legacy Flush have no error return. Do not turn an expired
-	// I/O into apparent success by clearing its deadline before the next Write.
 	if !c.deadline.IsZero() && !time.Now().Before(c.deadline) {
 		c.aborted = true
 		_ = c.target.SetWriteDeadline(time.Now())
@@ -540,8 +462,6 @@ func (c *liveChatWriteControl) header(write func()) error {
 	if err := c.arm(); err != nil {
 		return err
 	}
-	// The initial statusRecorder no longer clears this owner's deadline. Thus
-	// headers that flush are bounded just like Write, without competing timers.
 	write()
 	if err := c.ctx.Err(); err != nil {
 		c.interrupt()
@@ -560,9 +480,6 @@ func (c *liveChatWriteControl) close() {
 	_ = c.clear()
 }
 
-// liveChatResponseWriter adds request-local failure closure only to selected
-// live Chat streaming. It shares the existing serializer mutex; Header retains
-// its existing returned-map contract. Flusher cannot report failures.
 type liveChatResponseWriter struct {
 	*syncResponseWriter
 	firstError error
@@ -659,8 +576,6 @@ func (w *liveChatResponseWriter) err() error {
 	return w.firstError
 }
 
-// A writer-triggered child cancellation is secondary to its originating error.
-// Independent request deadlines/cancellation and upstream failures retain priority.
 func liveChatCompletionError(parent context.Context, plannerErr, writeErr error) error {
 	if writeErr == nil {
 		return plannerErr
@@ -677,32 +592,6 @@ func liveChatCompletionError(parent context.Context, plannerErr, writeErr error)
 	return writeErr
 }
 
-// streamChatLive serves POST /v1/chat/completions as a TRUE token stream: it
-// forwards each upstream CONTENT fragment to the client as an OpenAI SSE chunk the
-// instant the model emits it, so time-to-first-token tracks the model rather than the
-// whole turn. The buffered path (chatStreamWriter) opens the stream up front but can
-// only synthesize the CONTENT chunks after the complete turn is generated — so its
-// first TOKEN still costs the entire generation, even though its first BYTE no longer
-// does (#5399); this is the half that makes fak a real low-latency server in front of
-// a streaming upstream (a hosted OpenAI-compatible API, or a local vLLM/SGLang).
-//
-// The kernel's adjudication invariant is preserved by construction even when tools
-// ARE offered. A tool call is the one thing that must stay buffered until k.Decide
-// runs, and CompleteStream HOLDS it: the native delta.tool_calls channel is
-// accumulated off-wire (never streamed), and every proposed call — native or one a
-// model emitted as content TEXT and LiftTextToolCalls recovered — is routed through
-// adjudicateProposed before a survivor is emitted. Streamed content is the model's
-// own prose, which the buffered path forwards verbatim too. The one residual hazard,
-// a model burying a call in CONTENT (where a denied call's raw text could leak before
-// lift strips it), is closed by liftGuard, which withholds any text-form dialect span
-// from the live stream so the bytes that reach the wire are a prefix of the buffered
-// post-lift content (see stream_lift_guard.go).
-//
-// Typed progress heartbeats (#10672): when FAK_STREAM_HEARTBEAT_S is set, the gateway
-// emits periodic SSE comment frames (`: fak-heartbeat {json}`) during the streaming
-// window, carrying only counts and durations (elapsed, phase, bytes/events emitted,
-// last-event age). Heartbeats are SILENT before the first token (the response is not
-// committed yet) and contain NO prompt or output content.
 func (s *Server) handleChatLiveStreamError(ctx context.Context, w http.ResponseWriter, flusher http.Flusher, reqModel, reqTrace string, began time.Time, hb *heartbeatConfig, started, headersSent bool, writeErr, err error, comp *agent.Completion) bool {
 	if _, _, _, ok := inKernelOOMObservation(err); ok {
 		s.observePlannerRequestMemory()
@@ -1109,10 +998,6 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 	return s.finishChatLiveStream(ctx, w, flusher, id, reqModel, reqTrace, created, includeUsage, sessionTurn, began, comp, guard, utf8Fragments, reasoningFragments, &streamedReasoning, start, emitContent, chunk, resultAdmissions, inputTriggerRoute)
 }
 
-// usageOnlyChunk is the OpenAI stream_options.include_usage terminal frame: a
-// `chat.completion.chunk` whose ONLY payload is the usage block and whose choices
-// array is EMPTY. It is shared by the live and buffered native emitters so both
-// produce the identical usage-only shape.
 func usageOnlyChunk(id, model string, created int64, usage *agent.Usage) ChatStreamResponse {
 	return ChatStreamResponse{
 		ID:      id,
@@ -1124,8 +1009,6 @@ func usageOnlyChunk(id, model string, created int64, usage *agent.Usage) ChatStr
 	}
 }
 
-// writeSSEDone writes the terminal `data: [DONE]` sentinel and flushes, closing an
-// OpenAI-compatible SSE stream.
 func writeSSEDone(w http.ResponseWriter, flusher http.Flusher) {
 	_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
 	if flusher != nil {
@@ -1133,9 +1016,6 @@ func writeSSEDone(w http.ResponseWriter, flusher http.Flusher) {
 	}
 }
 
-// SteeringFrame represents a mid-stream control or steering injection frame (#11513).
-// Operators or supervisor loops inject steering frames into active streaming or websocket
-// connections to guide generation without terminating the connection.
 type SteeringFrame struct {
 	Op        string         `json:"op,omitempty"`         // "steer", "pause", "redirect", etc. (default: "steer")
 	StreamID  string         `json:"stream_id,omitempty"`  // Target stream ID
@@ -1146,8 +1026,6 @@ type SteeringFrame struct {
 	Timestamp int64          `json:"timestamp,omitempty"`  // Millisecond epoch timestamp
 }
 
-// ActiveStream represents an active streaming (SSE) or websocket connection
-// registered to receive mid-stream steering control frames.
 type ActiveStream struct {
 	StreamID  string
 	SessionID string
@@ -1159,9 +1037,6 @@ type ActiveStream struct {
 	closed    bool
 }
 
-// SynthesizeSteeringEvent writes a steering boundary event into the active stream
-// (e.g. SSE event `event: steering`) or forwards it to the registered channel/callback,
-// while keeping the stream and session alive.
 func (as *ActiveStream) SynthesizeSteeringEvent(frame SteeringFrame) error {
 	as.mu.Lock()
 	defer as.mu.Unlock()
@@ -1232,8 +1107,6 @@ func newStreamRegistry() *StreamRegistry {
 	}
 }
 
-// Register registers an active stream or websocket connection. Returns the ActiveStream
-// handle and an unregister teardown func.
 func (r *StreamRegistry) Register(reg StreamRegistration) (*ActiveStream, func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1348,8 +1221,6 @@ func (s *Server) RegisterActiveStream(reg StreamRegistration) (*ActiveStream, fu
 	return s.StreamRegistry().Register(reg)
 }
 
-// InjectSteering injects a steering control frame into active streams matching the frame's
-// StreamID or SessionID.
 func (s *Server) InjectSteering(frame SteeringFrame) (int, error) {
 	return s.StreamRegistry().Inject(frame)
 }

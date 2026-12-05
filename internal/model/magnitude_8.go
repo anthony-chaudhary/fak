@@ -97,8 +97,6 @@ func (s *CompiledProgramStore) RegisterFormer(toolchain string, former ProgramFo
 	return nil
 }
 
-// GetOrCompile loads a digest-verified artifact from disk or invokes the toolchain's former and persists it.
-// Damaged or digest-mismatched artifacts are never returned and trigger a recompile.
 func (s *CompiledProgramStore) GetOrCompile(ctx context.Context, key ProgramKey) (CompiledArtifact, bool, error) {
 	if key.Toolchain == "" {
 		return CompiledArtifact{}, false, errors.New("program key toolchain must be non-empty")

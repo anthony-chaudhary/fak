@@ -53,7 +53,6 @@ func TestV41PrefixSnapshotOwnsForwardCoverage(t *testing.T) {
 	}
 	t.Cleanup(reuseClone.Close)
 
-	// Mutating the live source after capture must not change either clone.
 	s.v41Forward.forwardCoverage.Complete = false
 	first := target(s.M)
 	if err := snapshot.Restore(first); err != nil {
@@ -122,8 +121,6 @@ func TestV41PrefixSnapshotOwnsForwardCoverage(t *testing.T) {
 		}
 	}
 
-	// No-logits state is valid continuation state, but it cannot invent evidence
-	// for a sampled output. A subsequent logits-producing call must supply it.
 	s.PrefillNoLogits([]int{7})
 	noLogits := capture()
 	branch := target(s.M)
@@ -173,8 +170,6 @@ func TestV41PrefixCoverageSurvivesFailedStep(t *testing.T) {
 	if returned || !ok || !errors.Is(cause, sentinel) || !errors.As(cause, &selected) || calls != 1 || advancedLayers != s.M.Cfg.NumLayers {
 		t.Fatalf("real failed Step did not roll back its selected head failure: returned=%t calls=%d advancedLayers=%d panic=%v", returned, calls, advancedLayers, fault)
 	}
-	// Rollback restores arithmetic continuation, but a failed attempt must not
-	// advertise old logits as its result. These are deliberately separate owners.
 	if s.NativeForwardCoverage() != nil || !reflect.DeepEqual(captureV41ForwardSnapshot(s.v41Forward), before) {
 		t.Fatal("failed Step changed retained continuation or retained stale coverage")
 	}
@@ -194,11 +189,6 @@ func TestV41PrefixCoverageSurvivesFailedStep(t *testing.T) {
 	}
 }
 
-// prefixCoverageModel keeps this ownership witness independent of unrelated
-// oracle/test helper files. Its two real decoder layers retain the published
-// 384-expert/top-6 contract with reduced F32 axes; temporal compression, Engram
-// and cross-layer sources are explicitly absent. Coverage is produced only by
-// the actual prefill and incremental traversal, never by this fixture builder.
 func prefixCoverageModel(t *testing.T) *Model {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/deepseek_v41_flash_config.json")
@@ -213,7 +203,6 @@ func prefixCoverageModel(t *testing.T) *Model {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	// Select the canonical native identity, as the public F32 loader requires.
 	cfg.ModelType = "deepseek41"
 	cfg.NumLayers, cfg.NumExperts, cfg.NumExpertsPerTok = 2, 384, 6
 	cfg.HiddenSize, cfg.NumHeads, cfg.HeadDim = 64, 2, 32

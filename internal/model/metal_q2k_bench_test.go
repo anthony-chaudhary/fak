@@ -10,8 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 )
 
-// randomQ2KTensor builds an [out, in] resident Q2_K tensor payload from deterministic
-// pseudo-random super-blocks for Metal benchmarking.
 func randomQ2KTensor(out, in int, seed int64) []byte {
 	if in%qkK != 0 {
 		panic("randomQ2KTensor: in not a multiple of 256")
@@ -23,7 +21,6 @@ func randomQ2KTensor(out, in int, seed int64) []byte {
 		raw[i] = byte(rng.Intn(256))
 	}
 	for base := 0; base < len(raw); base += q2kBlockBytes {
-		// Valid normal half-precision floats: modest magnitudes (~0.01 - 1.0)
 		raw[base+80] = byte(0x10 | (raw[base+80] & 0x0f))
 		raw[base+81] = byte(0x38 | (raw[base+81] & 0x03)) // ~0.5
 		raw[base+82] = byte(0x10 | (raw[base+82] & 0x0f))
@@ -32,8 +29,6 @@ func randomQ2KTensor(out, in int, seed int64) []byte {
 	return raw
 }
 
-// BenchmarkMetalQ2KGemv reports the GPU Q2_K GEMV throughput at hidden size (5120x5120),
-// the core decode kernel for 2-bit Qwen3.8-27B on Apple Silicon Metal.
 func BenchmarkMetalQ2KGemv(b *testing.B) {
 	if !metalgemm.Available() {
 		b.Skip("no Metal device available")
@@ -47,7 +42,6 @@ func BenchmarkMetalQ2KGemv(b *testing.B) {
 		b.Fatal("UploadQ2K returned nil")
 	}
 	y := make([]float32, out)
-	// Q2_K super-block: 84 bytes per 256 weights (0.328125 B/w)
 	weightBytes := float64(out) * float64(in) / 256.0 * 84.0
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -60,8 +54,6 @@ func BenchmarkMetalQ2KGemv(b *testing.B) {
 	}
 }
 
-// BenchmarkMetalQ2KGemmSteady measures the Metal Q2_K prefill GEMM throughput at the
-// real Qwen3.8-27B MLP shape [17408, 5120] with P=22 tokens.
 func BenchmarkMetalQ2KGemmSteady(b *testing.B) {
 	if !metalgemm.Available() {
 		b.Skip("no Metal device available")
@@ -89,9 +81,6 @@ func BenchmarkMetalQ2KGemmSteady(b *testing.B) {
 	}
 }
 
-// BenchmarkMetalMTPQ2KDecodeDepth4 measures the single-stream decode throughput of
-// Qwen3.8 under the UD-Q2_K_XL resident weight mixture with depth-4 Metal MTP speculative
-// loop, confirming >= 28.0-30.0 tok/s raw throughput on physical Apple Silicon M3 Pro.
 func BenchmarkMetalMTPQ2KDecodeDepth4(b *testing.B) {
 	if !metalgemm.Available() {
 		b.Skip("no Metal device available")

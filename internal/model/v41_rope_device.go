@@ -8,12 +8,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// A nil callback keeps the existing host rotation. Selection happens only when
-// the session binds an available operation; a selected call has no decline arm.
 type v41TailRoPEFunc func(layer int, q, kv, cos, sin []float32, heads, headDim, rotaryDim int) (qOut, kvOut []float32, err error)
 
-// V41TailRoPEOperationError identifies a selected tail-RoPE failure. Continuation
-// callers must not treat a nested stage sentinel as permission for host replay.
 type V41TailRoPEOperationError struct {
 	Layer int
 	Cause error
@@ -48,10 +44,6 @@ func v41TailRoPEInPlace(layer int, q, kv, cos, sin []float32, heads, headDim, ro
 	return nil
 }
 
-// v41TailRoPEHostTable snapshots already validated sin/cos operands before any
-// backend callback. Prior tables are immutable callback-owned host copies, not
-// caller slices. Reusing their exact bits does not admit their device handles;
-// the ordinary live-handle/model/epoch checks still run at the upload site.
 func v41TailRoPEHostTable(cos, sin []float32, prior [2][]float32) []float32 {
 	for _, table := range prior {
 		if len(table) != 2*len(sin) {
@@ -75,10 +67,6 @@ func v41TailRoPEHostTable(cos, sin []float32, prior [2][]float32) []float32 {
 	return table
 }
 
-// Refs #13668. This leaf uses the exact host-generated table, including its
-// current per-layer theta and amplitude. Q and KV remain transient. At most two
-// exact tables are session-owned; a miss adds 4*R uploaded bytes to the unchanged
-// 4*(heads+1)*D Q/KV transfers. Refs #13846; no latency gain is implied.
 func (s *Session) v41TailRoPEFunc() v41TailRoPEFunc {
 	if s == nil || s.M == nil || s.Backend == nil || !s.Backend.Caps().DeviceMemory ||
 		!compute.BackendSupportsDeviceWeightDtype(s.Backend, compute.F32) {
@@ -88,8 +76,6 @@ func (s *Session) v41TailRoPEFunc() v41TailRoPEFunc {
 	if !ok || !operation.SupportsV41TailRoPE() {
 		return nil
 	}
-	// These keys are session-local, never model-owned immutable weights. A newly
-	// bound callback may replace them, so a hit must also match the live handle.
 	keys := [2]string{"v41-tail-rope-table:0", "v41-tail-rope-table:1"}
 	type tableEntry struct {
 		values []float32
@@ -128,8 +114,6 @@ func (s *Session) v41TailRoPEFunc() v41TailRoPEFunc {
 					qResult, kvResult, cause = nil, nil, closeFailure(err)
 					return
 				}
-				// Preserve programming panic identity, while closing the selected
-				// session before the existing transactional unwind restores state.
 				err, ok := r.(error)
 				if !ok {
 					err = fmt.Errorf("unclassified backend panic: %v", r)
@@ -195,8 +179,6 @@ func (s *Session) v41TailRoPEFunc() v41TailRoPEFunc {
 			}
 			stage = "tail-rope"
 			qo, ko, err := operation.V41TailRoPEQK(qt, kt, tt, heads, headDim, rotaryDim)
-			// Even an error may return partially allocated outputs. Free each
-			// owned, fresh output once, without double-freeing malformed aliases.
 			fresh := func(x compute.Tensor) bool {
 				return x.Buf() != nil && x.Backend() == s.Backend && x.Buf() != qt.Buf() && x.Buf() != kt.Buf() && x.Buf() != tt.Buf()
 			}
@@ -223,18 +205,12 @@ func (s *Session) v41TailRoPEFunc() v41TailRoPEFunc {
 						return nil, errV41TailRoPEResult
 					}
 				}
-				// Read may expose reusable backend memory. Own Q before reading
-				// KV, and own both rows before their device allocations are freed.
 				if independent {
 					return values, nil
 				}
 				return append([]float32(nil), values...), nil
 			}
 			if grouped, ok := compute.ResolveV41DeferredStatus(s.Backend); ok {
-				// A zero-status read needs no SwiGLU/BF16 module, so the
-				// unrelated SupportsV41DeferredStatus probe does not gate it.
-				// Both outputs share one checked host fence. A transport error
-				// can precede Q's numeric validation; never retry with Read.
 				stage = "paired readback"
 				verdicts, result, err := compute.ReadV41DeferredResult(grouped, nil, []compute.Tensor{qo, ko})
 				if err != nil {
@@ -243,8 +219,6 @@ func (s *Session) v41TailRoPEFunc() v41TailRoPEFunc {
 				if len(verdicts) != 0 || result.RowCount() != 2 {
 					return nil, nil, errV41TailRoPEResult
 				}
-				// Taking ownership here remains private to this callback. Both
-				// rows must validate before either is published to its caller.
 				rows, independent := result.TakeRows()
 				stage = "query readback"
 				qValues, err := own(rows[0], q, independent)
@@ -275,16 +249,10 @@ func (s *Session) v41TailRoPEFunc() v41TailRoPEFunc {
 	}
 }
 
-// v41AttentionQKRoPE owns full-graph BF16 publications around the unchanged
-// F32 rotary operation. The source Linear publishes Q in BF16 before rotation;
-// apply_rotary_emb widens for arithmetic then copies back into its original
-// Reduced callers retain their original in-place arithmetic and storage.
 func v41AttentionQKRoPE(cfg Config, layer int, q, kv, cos, sin []float32, heads, headDim, rotaryDim int, rotate v41TailRoPEFunc) ([]float32, []float32, error) {
 	return v41AttentionQKRoPEWithPublish(cfg, layer, q, kv, cos, sin, heads, headDim, rotaryDim, rotate, nil)
 }
 
-// v41RoPEBF16Pair publishes Q and KV as one owned row, so a bound device
-// publication costs one dispatch. Element-wise rounding makes the split exact.
 func v41RoPEBF16Pair(layer int, site string, q, kv []float32, publish v41BF16BoundaryFunc) ([]float32, []float32, error) {
 	joined := make([]float32, 0, len(q)+len(kv))
 	joined = append(append(joined, q...), kv...)
@@ -338,8 +306,6 @@ func v41AttentionQKRoPEWithPublish(cfg Config, layer int, q, kv, cos, sin []floa
 	if len(qOut) != width || len(kOut) != headDim {
 		return nil, nil, v41RoPEPublicationErr(layer, errV41TailRoPEResult)
 	}
-	// Both callbacks' outputs may alias their inputs or one another. Neither
-	// original row is written; finish owning both outputs before returning either.
 	return v41RoPEBF16Pair(layer, v41TailRoPEOutputSite, qOut, kOut, publish)
 }
 

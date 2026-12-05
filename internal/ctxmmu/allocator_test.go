@@ -12,7 +12,6 @@ import (
 func TestSharedTokenPool_AdmissionLimit(t *testing.T) {
 	pool := NewSharedTokenPool()
 
-	// Verify defaults per Strix Halo APU specification
 	if pool.MaxTokens() != DefaultMaxTokens {
 		t.Fatalf("expected MaxTokens %d, got %d", DefaultMaxTokens, pool.MaxTokens())
 	}
@@ -35,7 +34,6 @@ func TestSharedTokenPool_AdmissionLimit(t *testing.T) {
 		t.Fatalf("expected ActiveStreams 0, got %d", pool.ActiveStreams())
 	}
 
-	// Validate input sanity checks
 	if err := pool.Reserve("", 100); !errors.Is(err, ErrEmptyStreamID) {
 		t.Fatalf("expected ErrEmptyStreamID, got %v", err)
 	}
@@ -46,7 +44,6 @@ func TestSharedTokenPool_AdmissionLimit(t *testing.T) {
 		t.Fatalf("expected ErrInvalidTokens for negative, got %v", err)
 	}
 
-	// Normal reservation
 	if err := pool.Reserve("stream-1", 10000); err != nil {
 		t.Fatalf("unexpected error on valid reserve: %v", err)
 	}
@@ -64,7 +61,6 @@ func TestSharedTokenPool_AdmissionLimit(t *testing.T) {
 		t.Fatalf("expected ActiveStreams 1, got %d", pool.ActiveStreams())
 	}
 
-	// Reserve remaining capacity
 	remaining := pool.FreeTokens()
 	if err := pool.Reserve("stream-2", remaining); err != nil {
 		t.Fatalf("unexpected error reserving remainder: %v", err)
@@ -73,12 +69,10 @@ func TestSharedTokenPool_AdmissionLimit(t *testing.T) {
 		t.Fatalf("expected 0 free tokens, got %d", pool.FreeTokens())
 	}
 
-	// Attempting 1 more token must trigger ErrPoolExhausted
 	if err := pool.Reserve("stream-3", 1); !errors.Is(err, ErrPoolExhausted) {
 		t.Fatalf("expected ErrPoolExhausted, got %v", err)
 	}
 
-	// Test byte limit enforcement independent of maxTokens limit
 	byteLimitedPool := NewSharedTokenPoolWithConfig(10000, 100*DefaultPoolBytesPerToken, DefaultPoolBytesPerToken, 1.0)
 	if err := byteLimitedPool.Reserve("b1", 100); err != nil {
 		t.Fatalf("expected reservation to succeed, got %v", err)
@@ -92,7 +86,6 @@ func TestSharedTokenPool_TwoPhaseCommit(t *testing.T) {
 	pool := NewSharedTokenPoolWithConfig(10000, 10000*DefaultPoolBytesPerToken, DefaultPoolBytesPerToken, 1.0)
 	streamID := "session-abc-turn-1"
 
-	// Phase 1: Reserve output headroom
 	headroom := 4096
 	if err := pool.Reserve(streamID, headroom); err != nil {
 		t.Fatalf("failed to reserve headroom: %v", err)
@@ -105,7 +98,6 @@ func TestSharedTokenPool_TwoPhaseCommit(t *testing.T) {
 		t.Fatalf("expected committed tokens 0, got %d", pool.CommittedTokens())
 	}
 
-	// Phase 2: Incremental commit as tokens decode
 	step1 := 1024
 	if err := pool.Commit(streamID, step1); err != nil {
 		t.Fatalf("failed to commit step 1: %v", err)
@@ -117,7 +109,6 @@ func TestSharedTokenPool_TwoPhaseCommit(t *testing.T) {
 		t.Fatalf("expected reserved tokens %d, got %d", headroom-step1, pool.ReservedTokens())
 	}
 
-	// Invalid commit attempts
 	if err := pool.Commit(streamID, 0); !errors.Is(err, ErrInvalidTokens) {
 		t.Fatalf("expected ErrInvalidTokens for 0 tokens, got %v", err)
 	}
@@ -128,7 +119,6 @@ func TestSharedTokenPool_TwoPhaseCommit(t *testing.T) {
 		t.Fatalf("expected ErrExceedsReservation, got %v", err)
 	}
 
-	// Commit step 2
 	step2 := 2048
 	if err := pool.Commit(streamID, step2); err != nil {
 		t.Fatalf("failed to commit step 2: %v", err)
@@ -137,7 +127,6 @@ func TestSharedTokenPool_TwoPhaseCommit(t *testing.T) {
 		t.Fatalf("expected committed tokens %d, got %d", step1+step2, pool.CommittedTokens())
 	}
 
-	// Commit remainder
 	step3 := headroom - step1 - step2
 	if err := pool.Commit(streamID, step3); err != nil {
 		t.Fatalf("failed to commit step 3: %v", err)
@@ -149,7 +138,6 @@ func TestSharedTokenPool_TwoPhaseCommit(t *testing.T) {
 		t.Fatalf("expected committed tokens %d, got %d", headroom, pool.CommittedTokens())
 	}
 
-	// Release stream entirely
 	pool.Release(streamID)
 	if pool.CommittedTokens() != 0 || pool.ReservedTokens() != 0 {
 		t.Fatalf("expected pool to be clear after release, committed=%d reserved=%d",
@@ -176,7 +164,6 @@ func TestSharedTokenPool_DynamicDownscaling_KVPoolFit(t *testing.T) {
 		t.Fatalf("expected FreeTokens %d, got %d", expectedEffective, pool.FreeTokens())
 	}
 
-	// Admission must enforce the downscaled capacity
 	if err := pool.Reserve("s1", expectedEffective); err != nil {
 		t.Fatalf("failed to reserve exact effective capacity: %v", err)
 	}
@@ -188,7 +175,6 @@ func TestSharedTokenPool_DynamicDownscaling_KVPoolFit(t *testing.T) {
 	t.Setenv(EnvKVPoolFit, "1.0")
 	pool2 := NewSharedTokenPool()
 
-	// Suppose host OS reports only 16 GiB available GTT aperture
 	availableGTT := int64(16) * 1024 * 1024 * 1024
 	fittedTokens := pool2.FitPoolToAvailableMemory(availableGTT)
 
@@ -209,7 +195,6 @@ func TestSharedTokenPool_DynamicDownscaling_KVPoolFit(t *testing.T) {
 	availBytes := int64(1000) * DefaultPoolBytesPerToken
 	fitted := pool3.FitPoolToAvailableMemory(availBytes)
 
-	// Available tokens = 1000, scaled by 0.8 = 800
 	if fitted != 800 {
 		t.Fatalf("expected fitted 800 tokens, got %d", fitted)
 	}
@@ -231,17 +216,14 @@ func TestSharedTokenPool_ImmediateHeadroomReturn(t *testing.T) {
 	stream1 := "stream-stop-early"
 	stream2 := "stream-waiting"
 
-	// Stream 1 reserves large generation headroom (4000 tokens)
 	if err := pool.Reserve(stream1, 4000); err != nil {
 		t.Fatalf("failed to reserve for stream 1: %v", err)
 	}
 
-	// Stream 2 requires 2000 tokens; currently only 1000 free tokens exist
 	if err := pool.Reserve(stream2, 2000); !errors.Is(err, ErrPoolExhausted) {
 		t.Fatalf("expected ErrPoolExhausted for stream 2 before headroom release, got %v", err)
 	}
 
-	// Stream 1 finishes generation early after decoding only 250 tokens
 	if err := pool.Commit(stream1, 250); err != nil {
 		t.Fatalf("failed to commit decoded tokens: %v", err)
 	}
@@ -250,7 +232,6 @@ func TestSharedTokenPool_ImmediateHeadroomReturn(t *testing.T) {
 		t.Fatalf("expected stream1 com=250 res=3750, got com=%d res=%d", com, res)
 	}
 
-	// Terminal finish reason (e.g. stop token or EOS): immediate headroom return
 	pool.ReleaseHeadroom(stream1)
 
 	com, res = pool.StreamUsage(stream1)
@@ -264,7 +245,6 @@ func TestSharedTokenPool_ImmediateHeadroomReturn(t *testing.T) {
 		t.Fatalf("expected committedTokens 250, got %d", pool.CommittedTokens())
 	}
 
-	// Pool now has 5000 - 250 = 4750 free tokens. Stream 2's reservation must now succeed!
 	if err := pool.Reserve(stream2, 2000); err != nil {
 		t.Fatalf("expected stream 2 reserve to succeed after headroom release, got %v", err)
 	}
@@ -273,7 +253,6 @@ func TestSharedTokenPool_ImmediateHeadroomReturn(t *testing.T) {
 		t.Fatalf("expected 2 active streams, got %d", pool.ActiveStreams())
 	}
 
-	// Releasing stream 1 frees its committed tokens
 	pool.Release(stream1)
 	if pool.ActiveStreams() != 1 {
 		t.Fatalf("expected 1 active stream after stream 1 release, got %d", pool.ActiveStreams())
@@ -303,11 +282,9 @@ func TestSharedTokenPool_ConcurrentContention(t *testing.T) {
 				streamID := fmt.Sprintf("stream-w%d-it%d", workerID, i)
 				headroom := rng.Intn(100) + 20 // 20 to 119 tokens
 
-				// Attempt reservation
 				err := pool.Reserve(streamID, headroom)
 				if err != nil {
 					if errors.Is(err, ErrPoolExhausted) {
-						// Under contention, back off slightly and retry with smaller size
 						time.Sleep(time.Duration(rng.Intn(5)) * time.Millisecond)
 						continue
 					}
@@ -315,7 +292,6 @@ func TestSharedTokenPool_ConcurrentContention(t *testing.T) {
 					return
 				}
 
-				// Simulate incremental decode / commit
 				commitTokens := headroom / 2
 				if commitTokens > 0 {
 					if err := pool.Commit(streamID, commitTokens); err != nil {
@@ -324,20 +300,16 @@ func TestSharedTokenPool_ConcurrentContention(t *testing.T) {
 					}
 				}
 
-				// Sample telemetry getters concurrently
 				_ = pool.FreeTokens()
 				_ = pool.CommittedTokens()
 				_ = pool.ReservedTokens()
 				_ = pool.AllocatedBytes()
 				_ = pool.ActiveStreams()
 
-				// Release unused headroom
 				pool.ReleaseHeadroom(streamID)
 
-				// Small work simulation
 				time.Sleep(time.Duration(rng.Intn(2)) * time.Millisecond)
 
-				// Finish stream lifecycle
 				pool.Release(streamID)
 			}
 		}()
@@ -345,7 +317,6 @@ func TestSharedTokenPool_ConcurrentContention(t *testing.T) {
 
 	wg.Wait()
 
-	// Invariant verification: pool must return completely clean after all workers exit
 	if pool.CommittedTokens() != 0 {
 		t.Fatalf("expected committedTokens 0 after all workers released, got %d", pool.CommittedTokens())
 	}

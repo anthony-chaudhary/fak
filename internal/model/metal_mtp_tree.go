@@ -6,9 +6,6 @@ import (
 	"time"
 )
 
-// StepRoundTree executes one speculative candidate tree verification cycle.
-// Evaluates the full candidate tree (M=16..24 nodes) in one forward pass,
-// and extracts the highest-scoring verified token branch via greedy argmax selection.
 func (c *MetalMTPCoordinator) StepRoundTree(ctx context.Context, committed []int, boundaryLogits []float32, tree *CandidateTree) (accepted []int, bonus int, nextLogits []float32, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -47,8 +44,6 @@ func (c *MetalMTPCoordinator) StepRoundTree(ctx context.Context, committed []int
 	return c.stepRoundTreeLocked(time.Now(), target0, boundaryLogits, tree, -1, -1)
 }
 
-// SetAdaptiveDraftDepthController attaches an AdaptiveDraftDepthController to
-// bound tree verification depth and observe per-round acceptance.
 func (c *MetalMTPCoordinator) SetAdaptiveDraftDepthController(ctrl *AdaptiveDraftDepthController) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -62,9 +57,6 @@ func (c *MetalMTPCoordinator) AdaptiveDraftDepthController() *AdaptiveDraftDepth
 	return c.draftDepthCtrl
 }
 
-// PruneCandidateTreeByDepth returns a copy of tree containing only nodes with
-// Depth < maxDepth, with Parent and Children indices remapped cleanly.
-// A non-positive maxDepth or nil tree returns tree unchanged.
 func PruneCandidateTreeByDepth(tree *CandidateTree, maxDepth int) *CandidateTree {
 	if tree == nil || maxDepth <= 0 || len(tree.Nodes) == 0 {
 		return tree

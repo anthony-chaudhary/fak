@@ -29,8 +29,6 @@ func TestSoftwareReceiptTestsPreserveRepositoryEvidence(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Execute the real generators in a disposable repository-shaped directory.
-	// The legacy names keep this witness executable against the unfixed base.
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

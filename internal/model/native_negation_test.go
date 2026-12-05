@@ -65,8 +65,6 @@ func TestNegationComposition(t *testing.T) {
 	if len(witness) != len(primitives) {
 		t.Fatalf("witness rows=%d candidates=%d", len(witness), len(primitives))
 	}
-	// Commands are assert, negate, double-negate. A one-layer deliberate baseline
-	// cannot finish its two-step construct-then-suppress inversion on the negate case.
 	const deliberateAccuracy = 2.0 / 3.0
 	for i, primitive := range primitives {
 		initial := primitiveState(primitive.Name())

@@ -103,7 +103,6 @@ func TestHostPrefixRestoreUploadFailureRollsBackEveryNewOwner(t *testing.T) {
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatalf("failed restore changed reusable host prefix: %v", err)
 	}
-	// The same image must still restore completely on a later attempt.
 	be.fail = false
 	retry, err := host.Restore()
 	if err != nil || retry == nil {

@@ -32,11 +32,6 @@ func (b *v41ExpertReuseWitness) SupportsDeviceWeightDtype(dt compute.Dtype) bool
 	return !(b.declineQ3 && dt == compute.Q3_K) && b.v41ExpertTileWitness.SupportsDeviceWeightDtype(dt)
 }
 
-// The actual cohort starts with its up/down resident and older than an unrelated
-// gate in an exactly one-triple ring. A cold gate must evict only that unrelated
-// weight. Without demand protection, acquisition evicts and rereads up/down too.
-// This records real checkpoint faults, uploads and token-tile consumption on a
-// CPU backend; it establishes no physical GPU performance or shader parity.
 // fak-test:runtime medium est=5s lane=default
 func TestV41ExpertCohortKeepsResidentDemand(t *testing.T) {
 	t.Setenv(v41DeferredBF16PublishEnv, "1")
@@ -175,7 +170,6 @@ func TestV41ExpertCohortKeepsResidentDemand(t *testing.T) {
 							t.Fatalf("resident projection %s was replaced", key)
 						}
 					}
-					// The recorder checks each call's panel lifetimes independently.
 					b.panels = nil
 					warm, outcome, err := s.v41RoutedExpertCohort(0, "ffn.experts.0", inputs, weights)
 					if outcome != v41RoutedExpertHandled || err != nil || !reflect.DeepEqual(out, warm) || b.uploads != uploads+1 || tier.Stats().Reads != sourceAfter.Reads || len(r.holds) != 0 || len(r.heldPins) != 0 || s.ringDepth != 0 {
