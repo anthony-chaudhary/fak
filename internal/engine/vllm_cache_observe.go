@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 )
 
 // vllm_cache_observe.go — the vLLM prefix-cache observation adapter, cache-frontier
@@ -121,6 +122,7 @@ func (s VLLMPrefixCacheSignal) Capability() CacheCapability {
 // satisfies CacheCapabilityProducer behind the item-32 seam (#1550), so the gateway can
 // report a vLLM-fronted session's cache capability without importing this package.
 type VLLMCacheObserver struct {
+	mu     sync.Mutex
 	cfg    VLLMConfig
 	client *http.Client
 	signal VLLMPrefixCacheSignal
@@ -150,7 +152,9 @@ func (o *VLLMCacheObserver) Observe(ctx context.Context) (VLLMPrefixCacheSignal,
 	if disabled == "" {
 		sig = ObserveVLLMPrefixCache(raw)
 	}
+	o.mu.Lock()
 	o.signal, o.read = sig, true
+	o.mu.Unlock()
 	return sig, nil
 }
 
@@ -158,6 +162,8 @@ func (o *VLLMCacheObserver) Observe(ctx context.Context) (VLLMPrefixCacheSignal,
 // signal it FAILS CLOSED to the unknown/unavailable label rather than inferring a
 // positive — the same fail-closed default the contract's zero verdict has.
 func (o *VLLMCacheObserver) CacheCapability() CacheCapability {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	if !o.read {
 		return VLLMPrefixCacheSignal{Note: "not yet observed"}.Capability()
 	}

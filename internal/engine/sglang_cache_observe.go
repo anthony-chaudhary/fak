@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 )
 
 // sglang_cache_observe.go — the SGLang radix/prefix-cache observation adapter,
@@ -126,6 +127,7 @@ func (s SGLangRadixCacheSignal) Capability() CacheCapability {
 // satisfies CacheCapabilityProducer behind the item-32 seam (#1550), so the gateway can
 // report an SGLang-fronted session's cache capability without importing this package.
 type SGLangCacheObserver struct {
+	mu     sync.Mutex
 	cfg    SGLangConfig
 	client *http.Client
 	signal SGLangRadixCacheSignal
@@ -157,7 +159,9 @@ func (o *SGLangCacheObserver) Observe(ctx context.Context) (SGLangRadixCacheSign
 	if disabled == "" {
 		sig = ObserveSGLangRadixCache(raw)
 	}
+	o.mu.Lock()
 	o.signal, o.read = sig, true
+	o.mu.Unlock()
 	return sig, nil
 }
 
@@ -165,6 +169,8 @@ func (o *SGLangCacheObserver) Observe(ctx context.Context) (SGLangRadixCacheSign
 // signal it FAILS CLOSED to the unknown/unavailable label rather than inferring a
 // positive — the same fail-closed default the contract's zero verdict has.
 func (o *SGLangCacheObserver) CacheCapability() CacheCapability {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	if !o.read {
 		return SGLangRadixCacheSignal{Note: "not yet observed"}.Capability()
 	}

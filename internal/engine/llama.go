@@ -43,6 +43,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // LlamaEngineID is the opaque engine label a llama.cpp/llama-server capability is
@@ -220,6 +221,7 @@ func ObserveLlamaSessionCache(ctx context.Context, client *http.Client, slotsURL
 // item-32 seam, so the gateway can report a llama-backed session's cache capability
 // without importing this package.
 type LlamaCacheObserver struct {
+	mu     sync.Mutex
 	cfg    LlamaConfig
 	client *http.Client
 	signal LlamaSessionCache
@@ -255,7 +257,9 @@ func (o *LlamaCacheObserver) Observe(ctx context.Context) (LlamaSessionCache, er
 	if err != nil {
 		return LlamaSessionCache{}, err
 	}
+	o.mu.Lock()
 	o.signal, o.read = sig, true
+	o.mu.Unlock()
 	return sig, nil
 }
 
@@ -263,6 +267,8 @@ func (o *LlamaCacheObserver) Observe(ctx context.Context) (LlamaSessionCache, er
 // a signal it FAILS CLOSED to the unknown/no-evidence label rather than inferring a
 // positive — the same fail-closed default the contract's zero verdict has.
 func (o *LlamaCacheObserver) CacheCapability() CacheCapability {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	if !o.read {
 		return LlamaSessionCache{Note: "not yet observed"}.Capability()
 	}
