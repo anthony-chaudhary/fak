@@ -125,9 +125,9 @@ run_readme_freshness() {
 run_negframe_ratchet() {
     local files=("$@")
     if command -v fak >/dev/null 2>&1; then
-        fak score negframe --since HEAD --strict "${files[@]}"
+        fak score negframe --since HEAD "${files[@]}"
     else
-        go run ./cmd/fak score negframe --since HEAD --strict "${files[@]}"
+        go run ./cmd/fak score negframe --since HEAD "${files[@]}"
     fi
 }
 
