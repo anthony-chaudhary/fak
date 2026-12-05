@@ -1100,13 +1100,17 @@ func (e *SingleNodeServingEngine) Admit(ctx context.Context, c *abi.ToolCall) (a
 		return nil, err
 	}
 
+	targetCap := req.TargetTokens
+	if d := req.effectiveDepth(); d > 1 && d > targetCap {
+		targetCap = d
+	}
 	rctx, rcancel := context.WithCancel(ctx)
 	br := &batcherRequest{
 		sessionID:     receipt.SessionID,
 		submissionSeq: req.SubmissionSeq,
 		tool:          c.Tool,
 		engine:        EngineIDSingleNodeCluster,
-		tokens:        make(chan abi.EngineToken, req.TargetTokens+16),
+		tokens:        make(chan abi.EngineToken, targetCap+16),
 		done:          make(chan struct{}),
 		ctx:           rctx,
 		cancel:        rcancel,

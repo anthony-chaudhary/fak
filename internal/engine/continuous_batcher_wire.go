@@ -205,13 +205,17 @@ func (e *BatchingEngine) Admit(ctx context.Context, c *abi.ToolCall) (abi.Engine
 		return nil, err
 	}
 
+	targetCap := req.TargetTokens
+	if d := req.effectiveDepth(); d > 1 && d > targetCap {
+		targetCap = d
+	}
 	rctx, rcancel := context.WithCancel(ctx)
 	r := &batcherRequest{
 		sessionID:     sessionID,
 		submissionSeq: req.SubmissionSeq,
 		tool:          c.Tool,
 		engine:        EngineIDBatcher,
-		tokens:        make(chan abi.EngineToken, req.TargetTokens+16),
+		tokens:        make(chan abi.EngineToken, targetCap+16),
 		done:          make(chan struct{}),
 		ctx:           rctx,
 		cancel:        rcancel,
