@@ -59,9 +59,13 @@ func (d devicePGCollective) AllReduceSum(parts [][]float32) ([]float32, error) {
 	}
 	t := compute.NewF32(d.be, []int{len(parts[0])}, parts[0])
 	up := d.be.Upload(t, compute.F32)
+	defer d.be.Free(up)
 	out, err := d.pg.AllReduceSumPG(up)
 	if err != nil {
 		return nil, err
+	}
+	if out.Buf() != nil && out.Buf() != up.Buf() {
+		defer d.be.Free(out)
 	}
 	return d.be.Read(out), nil
 }

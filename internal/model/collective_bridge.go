@@ -78,6 +78,26 @@ func (b *BackendCollective) uploadRankInto(ts []compute.Tensor, r int, parts [][
 	return nil
 }
 
+func freeCollectiveTensors(be compute.Backend, ts []compute.Tensor, out compute.Tensor) {
+	if out.Buf() != nil {
+		shared := false
+		for _, t := range ts {
+			if t.Buf() == out.Buf() {
+				shared = true
+				break
+			}
+		}
+		if !shared {
+			be.Free(out)
+		}
+	}
+	for _, t := range ts {
+		if t.Buf() != nil {
+			be.Free(t)
+		}
+	}
+}
+
 // AllGather concatenates the per-rank output bands in rank order through the HAL AllGather,
 // after the SAME width validation LocalCollective.AllGather performs — each parts[r] must be
 // exactly p.Shards[r].Width() long and the result exactly p.Dim — so a mis-sized rank is
@@ -89,6 +109,10 @@ func (b *BackendCollective) AllGather(parts [][]float32, p TPPlan) ([]float32, e
 		return nil, fmt.Errorf("model: AllGather got %d parts, plan has %d shards", len(parts), len(p.Shards))
 	}
 	ts := make([]compute.Tensor, len(parts))
+	var out compute.Tensor
+	defer func() {
+		freeCollectiveTensors(b.be, ts, out)
+	}()
 	for r, s := range p.Shards {
 		if len(parts[r]) != s.Width() {
 			return nil, fmt.Errorf("model: AllGather rank %d part len = %d, want shard width %d", r, len(parts[r]), s.Width())
@@ -97,7 +121,8 @@ func (b *BackendCollective) AllGather(parts [][]float32, p TPPlan) ([]float32, e
 			return nil, err
 		}
 	}
-	out, err := b.coll.AllGather(ts)
+	var err error
+	out, err = b.coll.AllGather(ts)
 	if err != nil {
 		return nil, err
 	}
@@ -119,12 +144,17 @@ func (b *BackendCollective) AllReduceSum(parts [][]float32) ([]float32, error) {
 		return nil, fmt.Errorf("model: AllReduceSum has no parts")
 	}
 	ts := make([]compute.Tensor, len(parts))
+	var out compute.Tensor
+	defer func() {
+		freeCollectiveTensors(b.be, ts, out)
+	}()
 	for r := range parts {
 		if err := b.uploadRankInto(ts, r, parts); err != nil {
 			return nil, err
 		}
 	}
-	out, err := b.coll.AllReduceSum(ts)
+	var err error
+	out, err = b.coll.AllReduceSum(ts)
 	if err != nil {
 		return nil, err
 	}

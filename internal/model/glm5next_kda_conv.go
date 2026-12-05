@@ -46,10 +46,12 @@ func (f *GLM5NextKDAConvFilter) Step(x []float32, buf []float32) []float32 {
 	}
 
 	// Shift history buffer: drop oldest token, shift left, append current token x at the end
-	if histLen > 1 {
-		copy(buf[0:(histLen-1)*dim], buf[dim:histLen*dim])
+	if histLen > 0 {
+		if histLen > 1 {
+			copy(buf[0:(histLen-1)*dim], buf[dim:histLen*dim])
+		}
+		copy(buf[(histLen-1)*dim:], x)
 	}
-	copy(buf[(histLen-1)*dim:], x)
 
 	return out
 }
