@@ -36,16 +36,17 @@ type PrefillFunc func(ctx context.Context) (*model.KVCache, []float32, error)
 
 // flightPromise represents an in-flight prefix prefill promise being computed by a leader.
 type flightPromise struct {
-	node      *node
-	ready     chan struct{}
-	kv        *model.KVCache
-	logits    []float32
-	err       error
-	followers int
-	waiters   map[int]context.Context
-	namespace string
-	tokens    []int
-	sequence  uint64
+	node          *node
+	ready         chan struct{}
+	kv            *model.KVCache
+	logits        []float32
+	err           error
+	followers     int
+	waiters       map[int]context.Context
+	namespace     string
+	tokens        []int
+	sequence      uint64
+	ownsNodeReady bool
 }
 
 // PrefixFlightGroup coordinates concurrent exact-prefix and value-qualified
@@ -152,7 +153,7 @@ func (g *PrefixFlightGroup) CoalesceNS(ctx context.Context, ns string, prefix []
 				if kv != nil {
 					kv = kv.Clone()
 				}
-				return kv, inflight.logits, false, nil
+				return kv, append([]float32(nil), inflight.logits...), false, nil
 			}
 		}
 
@@ -186,11 +187,16 @@ func (g *PrefixFlightGroup) CoalesceNS(ctx context.Context, ns string, prefix []
 		kv, logits, execErr = fn(ctx)
 		panicked = false
 
+		var publishedLogits []float32
+		if execErr == nil {
+			publishedLogits = append([]float32(nil), logits...)
+		}
+
 		g.mu.Lock()
 		delete(g.flights, key)
 		f.err = execErr
 		f.kv = kv
-		f.logits = logits
+		f.logits = publishedLogits
 		closeReady(f.ready)
 		g.mu.Unlock()
 
@@ -558,9 +564,22 @@ func (g *PrefixFlightGroup) CoalescePrefix(ctx context.Context, ns string, prefi
 		suffix := prefix[matched:]
 		if len(suffix) > 0 {
 			computingNode = g.tree.attachComputingLeaf(boundary, suffix, f.ready)
+			f.ownsNodeReady = true
+		} else if boundary.IsWarm() {
+			boundary.refs++
+			g.treeUnlock()
+			delete(g.flights, key)
+			g.leaders.Add(-1)
+			closeReady(f.ready)
+			g.mu.Unlock()
+			return boundary, false, nil
 		} else {
-			boundary.SetState(NodeComputingPrefill)
-			boundary.ready = f.ready
+			if !boundary.IsComputing() || boundary.ready == nil {
+				boundary.flightErr = nil
+				boundary.SetState(NodeComputingPrefill)
+				boundary.ready = f.ready
+				f.ownsNodeReady = true
+			}
 			boundary.refs++
 			computingNode = boundary
 		}
@@ -586,8 +605,7 @@ func (g *PrefixFlightGroup) CoalescePrefix(ctx context.Context, ns string, prefi
 			delete(g.flights, key)
 			if f.node != nil && g.tree != nil {
 				g.treeLock()
-				g.tree.AbortFlight(f.node, err)
-				g.tree.Done(f.node)
+				g.tree.abortCoalesceNode(f.node, f.ownsNodeReady, err)
 				g.treeUnlock()
 			}
 			closeReady(f.ready)
@@ -605,8 +623,7 @@ func (g *PrefixFlightGroup) CoalescePrefix(ctx context.Context, ns string, prefi
 		f.err = execErr
 		if f.node != nil && g.tree != nil {
 			g.treeLock()
-			g.tree.AbortFlight(f.node, execErr)
-			g.tree.Done(f.node)
+			g.tree.abortCoalesceNode(f.node, f.ownsNodeReady, execErr)
 			g.treeUnlock()
 		}
 	} else {
@@ -615,7 +632,7 @@ func (g *PrefixFlightGroup) CoalescePrefix(ctx context.Context, ns string, prefi
 		f.logits = logits
 		if f.node != nil && g.tree != nil {
 			g.treeLock()
-			g.tree.CommitFlight(f.node, kv, logits)
+			g.tree.commitFlight(f.node, kv, logits, f.ownsNodeReady)
 			g.treeUnlock()
 		}
 	}
@@ -753,7 +770,8 @@ func (t *Tree) removeComputingNode(n *node) {
 				}
 			}
 		}
-		if parent.State() != NodeFailed {
+		if parent.State() != NodeFailed && !(parent.IsComputing() && parent.refs == 0 && !parent.HasKV() &&
+			parent.snapshot == nil && parent.hostSnapshot == nil && parent.remoteSnapshot == nil && parent.ssdSnapshot == nil) {
 			return
 		}
 		cur = parent
@@ -792,21 +810,55 @@ func (t *Tree) RegisterFlight(tokens []int) (*node, bool) {
 // CommitFlight marks a computing node as NodeWarm, sets its KV cache and logits,
 // and broadcasts completion to all waiting followers by closing ready.
 func (t *Tree) CommitFlight(n *node, kv *model.KVCache, logits []float32) {
+	t.commitFlight(n, kv, logits, true)
+}
+
+func (t *Tree) commitFlight(n *node, kv *model.KVCache, logits []float32, signalReady bool) {
 	if n == nil {
 		return
 	}
 	n.releaseDensePrefix()
 	n.kv = kv
 	n.logits = copyCPULogits(logits)
+	n.flightErr = nil
 	n.SetState(NodeWarm)
-	if n.ready != nil {
-		select {
-		case <-n.ready:
-		default:
-			close(n.ready)
+	for p := n.parent; p != nil && p.parent != nil; p = p.parent {
+		if p.IsWarm() {
+			continue
 		}
+		p.releaseDensePrefix()
+		if kv != nil && !p.HasKV() && kv.Len() >= p.plen && kv.CanEvict() == nil && t.cpuCacheCanClone(kv) {
+			p.kv = truncatePrefix(kv, p.plen)
+		}
+		p.flightErr = nil
+		p.SetState(NodeWarm)
+	}
+	if signalReady && n.ready != nil {
+		closeReady(n.ready)
 	}
 	t.evictToBudget()
+}
+
+func (t *Tree) abortCoalesceNode(n *node, ownsReady bool, err error) {
+	if n == nil {
+		return
+	}
+	t.Done(n)
+	if n.IsWarm() {
+		if ownsReady {
+			closeReady(n.ready)
+		}
+		return
+	}
+	if !ownsReady {
+		if len(n.children) == 0 && n.refs == 0 && !n.HasKV() &&
+			n.snapshot == nil && n.hostSnapshot == nil && n.remoteSnapshot == nil && n.ssdSnapshot == nil {
+			n.SetState(NodeFailed)
+			t.removeComputingNode(n)
+		}
+		return
+	}
+	t.AbortFlight(n, err)
 }
 
 // AbortFlight marks a computing node as NodeFailed with the provided error,
