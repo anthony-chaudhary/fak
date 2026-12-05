@@ -167,14 +167,7 @@ func (r *SharedSyncReceipt) syncLandedPresent(git GitRunner, root, parent, lande
 		info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(p)))
 		switch {
 		case os.IsNotExist(err):
-			if !inParent {
-				checkout = append(checkout, p)
-			} else {
-				if !indexAtLanded {
-					resetIndex = append(resetIndex, p)
-				}
-				r.Preserved = append(r.Preserved, p)
-			}
+			checkout = append(checkout, p)
 		case err == nil && info.Mode().IsRegular():
 			onDisk = append(onDisk, diskCheck{path: p, indexAtLanded: indexAtLanded})
 		default:

@@ -724,7 +724,7 @@ func prepareTargetWithOptions(root, lane, key, baseSHA, wtRoot string, git GitRu
 	}
 	if !res.OK || res.Path == "" {
 		if verifyReady && res.Path != "" && res.Code == "PREPARE_TIMEOUT" {
-			if !res.Reused {
+			if !res.Reused && !isGitWorktreeBackend(backend) {
 				cleanupPartialPrepare(root, res.Path, git)
 			}
 			out := prepareTimeoutResult(res.Path, res.BaseSHA, "materialization", 0, fmt.Errorf("%s", res.Detail))
