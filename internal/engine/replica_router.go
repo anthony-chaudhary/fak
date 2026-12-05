@@ -1059,6 +1059,11 @@ func (e *SingleNodeServingEngine) Admit(ctx context.Context, c *abi.ToolCall) (a
 	if e.ctx.Err() != nil {
 		return nil, ErrReplicaRouterClosed
 	}
+	for i := 0; i < e.router.ReplicaCount(); i++ {
+		if b := e.router.Batcher(i); b == nil || b.cfg.Model == nil {
+			return nil, ErrNoModelLoaded
+		}
+	}
 
 	var args clusterAdmitArgs
 	if raw := refutil.Bytes(ctx, c.Args); len(raw) > 0 {
@@ -1167,9 +1172,15 @@ func (e *SingleNodeServingEngine) run() {
 		}
 
 		stepResults, err := e.router.StepPhaseAll(e.ctx)
-		if err != nil && (e.ctx.Err() != nil || errors.Is(err, ErrBatcherClosed)) {
-			e.finishAll(ErrReplicaRouterClosed)
-			return
+		if err != nil {
+			if e.ctx.Err() != nil || errors.Is(err, ErrBatcherClosed) {
+				e.finishAll(ErrReplicaRouterClosed)
+				return
+			}
+			if errors.Is(err, ErrNoModelLoaded) {
+				e.finishAll(err)
+				return
+			}
 		}
 		e.pumpAll()
 
