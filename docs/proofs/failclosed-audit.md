@@ -297,7 +297,7 @@ above.
 | SESSION_CEILING_SATURATED | refusal | floor-declared | `Floor:` cite in the dos.toml block |
 | SHIFT_LEFT_UNPROVEN | refusal | floor-declared | `Floor:` cite in the dos.toml block |
 | SKILL_DESC_BUDGET_EXCEEDED | refusal | floor-declared | `Floor:` cite in the dos.toml block |
-| SKILL_DESC_BUDGET_STALE | refusal | floor-declared | `Floor:` cite in the dos.toml block |
+| SKILL_DESC_BUDGET_STALE | advisory | floor-declared | `Floor:` cite in the dos.toml block |
 | STALE_BASE_DELETION | refusal | floor-declared | `Floor:` cite in the dos.toml block |
 | STALE_RECALL | refusal | floor-absent | no enforcing floor declared — vocabulary-only |
 | STEER_NO_OWNED_LOOP | refusal | floor-absent | no enforcing floor declared — vocabulary-only |

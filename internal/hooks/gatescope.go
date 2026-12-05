@@ -105,6 +105,11 @@ func gateScopes() []gateScopeRow {
 			"neighborBytes reads sibling sources off disk deliberately (its own doc): a MOVED block is correctly not flagged there, where the staged-blob read would still see the old copy and cry duplicate — and it is advisory by default, so a peer-dirty read cannot refuse a commit"},
 		{"COMMENT_QUALITY", "gate_commentquality.go", SeamPreCommit, ClassWorktree,
 			"reviews changed implementation comments from the staged diff; full-file reads provide comment context and the gate remains advisory by default"},
+		{"BLOAT_PREVENT", "gate_bloatprevent.go", SeamPreCommit, ClassWorktree,
+			"checks staged blob and file sizes against bloat caps; advisory by default"},
+		{"ORPHAN_BIRTH", "gate_orphanbirth.go", SeamPreCommit, ClassWorktree,
+			"checks newly introduced files and packages for wiring; advisory by default"},
+		{"UNWIRED_ADDITION", "gate_unwired_addition.go", SeamPreCommit, ClassLandsTree, ""},
 		{"COMMIT_MSG", "gate_commitmsg.go", SeamCommitMsg, ClassWorktree,
 			"judges the commit MESSAGE, not a tree — its input is already scoped to this commit and no peer WIP can reach it"},
 		{"FRESH_DELETION", "gate_freshdeletion.go", SeamCommitMsg, ClassWorktree,
@@ -128,6 +133,7 @@ func gateScopes() []gateScopeRow {
 		{"BROWSER_CONTRACT", "gate_browsercontract.go", SeamHygiene, ClassTreeTwin, "whole-tree hygiene sweep (reads browser-demo metadata off disk by design)"},
 		{"DEMO_LIVE_LINKS", "gate_demolivelinks.go", SeamHygiene, ClassTreeTwin, "whole-tree hygiene sweep (reads docs/demos.html and social preview off disk by design)"},
 		{"GUARD_MCP_STATUS", "gate_guardmcpstatus.go", SeamHygiene, ClassTreeTwin, "whole-tree hygiene sweep (reads agent-live proof packet and evidence artifacts off disk by design)"},
+		{"STABILITY_RATCHET", "gate_stability_ratchet.go", SeamHygiene, ClassTreeTwin, "whole-tree hygiene sweep for ratchet baselines"},
 	}
 }
 
