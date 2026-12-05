@@ -8,8 +8,7 @@ import (
 )
 
 const (
-	// EnvHalogenIndexerBudget configures the indexer token budget.
-	EnvHalogenIndexerBudget = "HALOGEN_INDEXER_BUDGET"
+	EnvIndexerBudget = "FAK_INDEXER_BUDGET"
 
 	// DefaultIndexerBudget is the default indexer budget when unset.
 	DefaultIndexerBudget = 2048
@@ -41,13 +40,11 @@ func NormalizeIndexerBudget(raw int) int {
 	return (v / IndexerBudgetAlignment) * IndexerBudgetAlignment
 }
 
-// ResolveIndexerBudget reads HALOGEN_INDEXER_BUDGET via lookupEnv and returns
-// the normalized budget. When unset or blank, DefaultIndexerBudget is returned.
 func ResolveIndexerBudget(lookupEnv func(string) (string, bool)) (int, error) {
 	if lookupEnv == nil {
 		return DefaultIndexerBudget, nil
 	}
-	raw, ok := lookupEnv(EnvHalogenIndexerBudget)
+	raw, ok := lookupEnv(EnvIndexerBudget)
 	if !ok {
 		return DefaultIndexerBudget, nil
 	}
@@ -57,7 +54,7 @@ func ResolveIndexerBudget(lookupEnv func(string) (string, bool)) (int, error) {
 	}
 	parsed, err := strconv.Atoi(trimmed)
 	if err != nil {
-		return DefaultIndexerBudget, fmt.Errorf("invalid %s=%q: %w", EnvHalogenIndexerBudget, raw, err)
+		return DefaultIndexerBudget, fmt.Errorf("invalid %s=%q: %w", EnvIndexerBudget, raw, err)
 	}
 	return NormalizeIndexerBudget(parsed), nil
 }

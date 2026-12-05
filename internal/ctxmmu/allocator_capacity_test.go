@@ -9,7 +9,7 @@ import (
 
 // fak-test:runtime fast est=10ms
 func TestSharedTokenPoolExplicitCapacity(t *testing.T) {
-	t.Setenv(EnvHalogenKVPoolFit, "0.01")
+	t.Setenv(EnvKVPoolFit, "0.01")
 	maxInt := int(^uint(0) >> 1)
 	for _, tc := range []struct {
 		name            string
@@ -169,7 +169,7 @@ func TestSharedTokenPoolCapacityArithmetic(t *testing.T) {
 
 // fak-test:runtime fast est=10ms
 func TestSharedTokenPoolLegacyCapacityDefaults(t *testing.T) {
-	t.Setenv(EnvHalogenKVPoolFit, "0.5")
+	t.Setenv(EnvKVPoolFit, "0.5")
 	for _, p := range []*SharedTokenPool{NewSharedTokenPool(), NewSharedTokenPoolWithConfig(0, 0, 0, 0)} {
 		if p.MaxTokens() != DefaultMaxTokens || p.TotalGTTBytes() != DefaultTotalGTTBytes || p.BytesPerToken() != DefaultPoolBytesPerToken || p.DownscaleFactor() != 0.5 {
 			t.Fatal("legacy defaults changed")

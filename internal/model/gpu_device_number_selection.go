@@ -7,10 +7,8 @@ import (
 	"strings"
 )
 
-// EnvHalogenGPUDevice is the environment variable selecting the target GPU device index or "all".
-const EnvHalogenGPUDevice = "HALOGEN_GPU_DEVICE"
+const EnvGPUDevice = "FAK_GPU_DEVICE"
 
-// GPUDeviceSelection represents a parsed HALOGEN_GPU_DEVICE selection.
 type GPUDeviceSelection struct {
 	Raw   string
 	Index int
@@ -18,7 +16,6 @@ type GPUDeviceSelection struct {
 	Unset bool
 }
 
-// ParseGPUDeviceSelection parses a HALOGEN_GPU_DEVICE value ("", "all", or non-negative integer index).
 func ParseGPUDeviceSelection(raw string) (GPUDeviceSelection, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -36,10 +33,10 @@ func ParseGPUDeviceSelection(raw string) (GPUDeviceSelection, error) {
 	}
 	idx, err := strconv.Atoi(trimmed)
 	if err != nil {
-		return GPUDeviceSelection{}, fmt.Errorf("invalid %s value %q: must be a non-negative integer or \"all\"", EnvHalogenGPUDevice, trimmed)
+		return GPUDeviceSelection{}, fmt.Errorf("invalid %s value %q: must be a non-negative integer or \"all\"", EnvGPUDevice, trimmed)
 	}
 	if idx < 0 {
-		return GPUDeviceSelection{}, fmt.Errorf("invalid %s value %d: device index must be non-negative", EnvHalogenGPUDevice, idx)
+		return GPUDeviceSelection{}, fmt.Errorf("invalid %s value %d: device index must be non-negative", EnvGPUDevice, idx)
 	}
 	return GPUDeviceSelection{
 		Raw:   raw,
@@ -76,13 +73,11 @@ func SelectedDeviceIndices(sel GPUDeviceSelection, availableDevices int) ([]int,
 	return []int{sel.Index}, nil
 }
 
-// SelectGPUDeviceFromEnv reads HALOGEN_GPU_DEVICE via getenv (or os.Getenv when nil),
-// parses it, and validates it against availableDevices.
 func SelectGPUDeviceFromEnv(getenv func(string) string, availableDevices int) (GPUDeviceSelection, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	sel, err := ParseGPUDeviceSelection(getenv(EnvHalogenGPUDevice))
+	sel, err := ParseGPUDeviceSelection(getenv(EnvGPUDevice))
 	if err != nil {
 		return GPUDeviceSelection{}, err
 	}

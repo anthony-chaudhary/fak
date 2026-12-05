@@ -1,16 +1,3 @@
-// Integrated-device KV sizing. Ported from NVIDIA/TensorRT-LLM
-// tensorrt_llm/_torch/pyexecutor/_util.py::_mem_get_info_for_kv_sizing
-// configure_kv_cache_capacity upstream.
-//
-// On integrated (unified-memory) GPUs the CPU page cache — e.g. the one
-// filled by reading the checkpoint — is not reported as free by the device
-// free-memory probe, although the kernel reclaims it on demand and device
-// allocations can use it. Counting it as used shrinks the KV pool budget.
-// There the effective free estimate is max(cudaFree, min(MemAvailable, total)),
-// using the kernel's available-memory estimate. Discrete devices keep the raw
-// device probe byte-for-byte: the gate below never consults the kernel probe
-// for them.
-
 package ctxmmu
 
 import (
@@ -21,9 +8,7 @@ import (
 	"strings"
 )
 
-// EnvHalogenIGPU overrides integrated-device detection for KV sizing:
-// 1/true/on/yes force integrated, 0/false/off/no force discrete.
-const EnvHalogenIGPU = "HALOGEN_IGPU"
+const EnvIGPU = "FAK_IGPU"
 
 // memInfoPath is the kernel memory report the MemAvailable probe parses.
 const memInfoPath = "/proc/meminfo"
@@ -90,15 +75,8 @@ func IsIntegratedDevice() bool {
 	return d()
 }
 
-// detectIntegratedDevice is the default detector:
-//  1. The HALOGEN_IGPU override wins (operator control, same convention as
-//     HALOGEN_KV_POOL_FIT).
-//  2. Non-Linux hosts expose no kernel MemAvailable, so the fit path cannot
-//     observe reclaimable cache: discrete.
-//  3. On Linux the device is integrated when the kernel report is readable
-//     and no discrete-GPU driver marker (/proc/driver/nvidia) is present.
 func detectIntegratedDevice() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvHalogenIGPU))) {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvIGPU))) {
 	case "1", "true", "on", "yes":
 		return true
 	case "0", "false", "off", "no":

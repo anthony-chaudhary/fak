@@ -2,7 +2,7 @@ package model
 
 import "testing"
 
-func TestParseHalogenPriority(t *testing.T) {
+func TestParseAdmissionPriority(t *testing.T) {
 	cases := []struct {
 		in   string
 		want AdmissionPriority
@@ -16,8 +16,8 @@ func TestParseHalogenPriority(t *testing.T) {
 		{"", PriorityBatch},
 	}
 	for _, tc := range cases {
-		if got := ParseHalogenPriority(tc.in); got != tc.want {
-			t.Fatalf("ParseHalogenPriority(%q) = %v, want %v", tc.in, got, tc.want)
+		if got := ParseAdmissionPriority(tc.in); got != tc.want {
+			t.Fatalf("ParseAdmissionPriority(%q) = %v, want %v", tc.in, got, tc.want)
 		}
 	}
 }

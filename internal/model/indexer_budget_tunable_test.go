@@ -50,7 +50,7 @@ func TestResolveIndexerBudget(t *testing.T) {
 
 	t.Run("valid value normalized", func(t *testing.T) {
 		got, err := ResolveIndexerBudget(func(k string) (string, bool) {
-			if k == EnvHalogenIndexerBudget {
+			if k == EnvIndexerBudget {
 				return " 3000 ", true
 			}
 			return "", false

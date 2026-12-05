@@ -11,10 +11,10 @@ import (
 )
 
 const (
-	EnvHalogenRecordDir  = "HALOGEN_RECORD_DIR"
-	EnvHalogenRecordText = "HALOGEN_RECORD_TEXT"
-	EnvHalogenRecordGiB  = "HALOGEN_RECORD_GIB"
-	EnvHalogenRecordDays = "HALOGEN_RECORD_DAYS"
+	EnvRecordDir  = "FAK_RECORD_DIR"
+	EnvRecordText = "FAK_RECORD_TEXT"
+	EnvRecordGiB  = "FAK_RECORD_GIB"
+	EnvRecordDays = "FAK_RECORD_DAYS"
 
 	bytesPerGiB = int64(1024 * 1024 * 1024)
 )
@@ -37,33 +37,32 @@ type SweepResult struct {
 	RemainingFiles int
 }
 
-// ParseRequestRecordPolicy parses HALOGEN_RECORD_* environment variables via lookupEnv.
 func ParseRequestRecordPolicy(lookupEnv func(string) (string, bool)) (RequestRecordPolicy, error) {
 	var p RequestRecordPolicy
 	if lookupEnv == nil {
 		return p, nil
 	}
-	if dir, ok := lookupEnv(EnvHalogenRecordDir); ok {
+	if dir, ok := lookupEnv(EnvRecordDir); ok {
 		p.Dir = strings.TrimSpace(dir)
 	}
-	if rawText, ok := lookupEnv(EnvHalogenRecordText); ok && strings.TrimSpace(rawText) != "" {
+	if rawText, ok := lookupEnv(EnvRecordText); ok && strings.TrimSpace(rawText) != "" {
 		b, err := parseEnvBool(rawText)
 		if err != nil {
-			return p, fmt.Errorf("invalid %s=%q: %w", EnvHalogenRecordText, rawText, err)
+			return p, fmt.Errorf("invalid %s=%q: %w", EnvRecordText, rawText, err)
 		}
 		p.RecordText = b
 	}
-	if rawGiB, ok := lookupEnv(EnvHalogenRecordGiB); ok && strings.TrimSpace(rawGiB) != "" {
+	if rawGiB, ok := lookupEnv(EnvRecordGiB); ok && strings.TrimSpace(rawGiB) != "" {
 		gib, err := strconv.ParseFloat(strings.TrimSpace(rawGiB), 64)
 		if err != nil || gib < 0 {
-			return p, fmt.Errorf("invalid %s=%q", EnvHalogenRecordGiB, rawGiB)
+			return p, fmt.Errorf("invalid %s=%q", EnvRecordGiB, rawGiB)
 		}
 		p.MaxBytes = int64(gib * float64(bytesPerGiB))
 	}
-	if rawDays, ok := lookupEnv(EnvHalogenRecordDays); ok && strings.TrimSpace(rawDays) != "" {
+	if rawDays, ok := lookupEnv(EnvRecordDays); ok && strings.TrimSpace(rawDays) != "" {
 		days, err := strconv.Atoi(strings.TrimSpace(rawDays))
 		if err != nil || days < 0 {
-			return p, fmt.Errorf("invalid %s=%q", EnvHalogenRecordDays, rawDays)
+			return p, fmt.Errorf("invalid %s=%q", EnvRecordDays, rawDays)
 		}
 		p.Retention = time.Duration(days) * 24 * time.Hour
 	}

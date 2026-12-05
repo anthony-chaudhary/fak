@@ -76,9 +76,9 @@ func TestDetectIntegratedDeviceOverride(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.env, func(t *testing.T) {
-			t.Setenv(EnvHalogenIGPU, tc.env)
+			t.Setenv(EnvIGPU, tc.env)
 			if got := detectIntegratedDevice(); got != tc.want {
-				t.Fatalf("detectIntegratedDevice with %s=%s = %v, want %v", EnvHalogenIGPU, tc.env, got, tc.want)
+				t.Fatalf("detectIntegratedDevice with %s=%s = %v, want %v", EnvIGPU, tc.env, got, tc.want)
 			}
 		})
 	}

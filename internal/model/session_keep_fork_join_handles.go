@@ -9,10 +9,8 @@ import (
 )
 
 const (
-	// HeaderHalogenKeep marks a session handle to be kept alive after a turn.
-	HeaderHalogenKeep = "X-Halogen-Keep"
-	// HeaderHalogenFrom specifies parent handle(s) for fork (1) or join (2+).
-	HeaderHalogenFrom = "X-Halogen-From"
+	HeaderSessionKeep = "X-Fak-Session-Keep"
+	HeaderSessionFrom = "X-Fak-Session-From"
 )
 
 // SessionHandle tracks keep, fork, and join lineage for a model session.
@@ -26,8 +24,6 @@ type SessionHandle struct {
 	UpdatedAt  time.Time
 }
 
-// SessionHandleManager manages session handles driven by X-Halogen-Keep and
-// X-Halogen-From headers.
 type SessionHandleManager struct {
 	mu      sync.Mutex
 	nowFn   func() time.Time
@@ -45,26 +41,24 @@ func NewSessionHandleManager(nowFn func() time.Time) *SessionHandleManager {
 	}
 }
 
-// ApplyHeaders creates or updates a session handle according to X-Halogen-Keep
-// and X-Halogen-From headers.
 func (m *SessionHandleManager) ApplyHeaders(sessionID string, headers map[string]string) (*SessionHandle, error) {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
 		return nil, errors.New("sessionID must be non-empty")
 	}
 
-	keep := parseHeaderBool(headers[HeaderHalogenKeep])
-	fromList := parseFromHeader(headers[HeaderHalogenFrom])
+	keep := parseHeaderBool(headers[HeaderSessionKeep])
+	fromList := parseFromHeader(headers[HeaderSessionFrom])
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	for _, src := range fromList {
 		if src == sessionID {
-			return nil, fmt.Errorf("session %q cannot reference itself in %s", sessionID, HeaderHalogenFrom)
+			return nil, fmt.Errorf("session %q cannot reference itself in %s", sessionID, HeaderSessionFrom)
 		}
 		if _, ok := m.handles[src]; !ok {
-			return nil, fmt.Errorf("unknown source handle %q in %s", src, HeaderHalogenFrom)
+			return nil, fmt.Errorf("unknown source handle %q in %s", src, HeaderSessionFrom)
 		}
 	}
 
@@ -102,7 +96,7 @@ func (m *SessionHandleManager) ApplyHeaders(sessionID string, headers map[string
 // Fork creates a new session handle branched from an existing parent handle.
 func (m *SessionHandleManager) Fork(newID, parentID string) (*SessionHandle, error) {
 	return m.ApplyHeaders(newID, map[string]string{
-		HeaderHalogenFrom: parentID,
+		HeaderSessionFrom: parentID,
 	})
 }
 
@@ -112,7 +106,7 @@ func (m *SessionHandleManager) Join(newID string, fromIDs []string) (*SessionHan
 		return nil, errors.New("join requires at least 2 source handles")
 	}
 	return m.ApplyHeaders(newID, map[string]string{
-		HeaderHalogenFrom: strings.Join(fromIDs, ","),
+		HeaderSessionFrom: strings.Join(fromIDs, ","),
 	})
 }
 

@@ -10,7 +10,7 @@ func TestSessionKeepForkJoinHandles(t *testing.T) {
 	mgr := NewSessionHandleManager(func() time.Time { return now })
 
 	root, err := mgr.ApplyHeaders("root", map[string]string{
-		HeaderHalogenKeep: "true",
+		HeaderSessionKeep: "true",
 	})
 	if err != nil {
 		t.Fatalf("ApplyHeaders root failed: %v", err)
@@ -65,7 +65,7 @@ func TestSessionHandleErrors(t *testing.T) {
 	if _, err := mgr.Join("j", []string{"only-one"}); err == nil {
 		t.Fatal("expected error for join with <2 handles")
 	}
-	if _, err := mgr.ApplyHeaders("self", map[string]string{HeaderHalogenFrom: "self"}); err == nil {
+	if _, err := mgr.ApplyHeaders("self", map[string]string{HeaderSessionFrom: "self"}); err == nil {
 		t.Fatal("expected error for self-reference")
 	}
 }

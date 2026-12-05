@@ -44,7 +44,7 @@ func TestParseGPUDeviceSelection(t *testing.T) {
 func TestValidateAndSelectGPUDeviceFromEnv(t *testing.T) {
 	env := func(val string) func(string) string {
 		return func(k string) string {
-			if k == EnvHalogenGPUDevice {
+			if k == EnvGPUDevice {
 				return val
 			}
 			return ""

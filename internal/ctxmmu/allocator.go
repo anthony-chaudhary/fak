@@ -19,7 +19,7 @@ const (
 	DefaultMaxTokens         = 524288
 	DefaultPoolBytesPerToken = int64(65536)                   // 64 KiB per token for FP8 GQA
 	DefaultTotalGTTBytes     = int64(35) * 1024 * 1024 * 1024 // 35.0 GiB contiguous slab
-	EnvHalogenKVPoolFit      = "HALOGEN_KV_POOL_FIT"          // Env var for dynamic downscale ratio
+	EnvKVPoolFit             = "FAK_KV_POOL_FIT"              // Env var for dynamic downscale ratio
 )
 
 // Standard typed errors for token pool operations.
@@ -49,24 +49,20 @@ var (
 // It supports two-phase reservation/commit cycles and headroom reclamation.
 type SharedTokenPool struct {
 	mu               sync.RWMutex
-	explicitCapacity bool           // Explicit profiles never read the legacy Halo environment.
-	maxTokens        int            // Default 524,288 tokens
-	committedTokens  int            // Sum of tokens committed across all active streams
-	reservedTokens   int            // Sum of uncommitted output headroom reserved across active streams
-	bytesPerToken    int64          // Default 65,536 bytes/token (FP8 GQA)
-	totalGTTBytes    int64          // Default 35 GiB aperture
-	downscaleFactor  float64        // Default 1.0, or derived from HALOGEN_KV_POOL_FIT
+	explicitCapacity bool  // Explicit profiles never read the legacy Halo environment.
+	maxTokens        int   // Default 524,288 tokens
+	committedTokens  int   // Sum of tokens committed across all active streams
+	reservedTokens   int   // Sum of uncommitted output headroom reserved across active streams
+	bytesPerToken    int64 // Default 65,536 bytes/token (FP8 GQA)
+	totalGTTBytes    int64 // Default 35 GiB aperture
+	downscaleFactor  float64
 	reservations     map[string]int // session/stream ID -> reserved uncommitted output headroom
 	committed        map[string]int // session/stream ID -> committed tokens
 }
 
-// NewSharedTokenPool initializes a SharedTokenPool with default Strix Halo GTT parameters:
-// 524,288 tokens, 35.0 GiB total GTT aperture, and 65,536 bytes/tok.
-// If the HALOGEN_KV_POOL_FIT environment variable is set to a valid positive float,
-// downscaleFactor is initialized from it (defaulting to 1.0 otherwise).
 func NewSharedTokenPool() *SharedTokenPool {
 	factor := 1.0
-	if val := os.Getenv(EnvHalogenKVPoolFit); val != "" {
+	if val := os.Getenv(EnvKVPoolFit); val != "" {
 		if f, err := strconv.ParseFloat(val, 64); err == nil && f > 0 {
 			factor = f
 		}
@@ -81,10 +77,6 @@ func NewSharedTokenPool() *SharedTokenPool {
 	}
 }
 
-// NewSharedTokenPoolWithConfig is the legacy permissive Halo configuration API.
-// Nonpositive capacities retain Halo defaults; new device-neutral consumers should
-// use NewSharedTokenPoolWithCapacity instead.
-// If downscaleFactor <= 0, it falls back to 1.0 (or HALOGEN_KV_POOL_FIT if set).
 func NewSharedTokenPoolWithConfig(maxTokens int, totalGTTBytes int64, bytesPerToken int64, downscaleFactor float64) *SharedTokenPool {
 	if maxTokens <= 0 {
 		maxTokens = DefaultMaxTokens
@@ -97,7 +89,7 @@ func NewSharedTokenPoolWithConfig(maxTokens int, totalGTTBytes int64, bytesPerTo
 	}
 	if downscaleFactor <= 0 {
 		downscaleFactor = 1.0
-		if val := os.Getenv(EnvHalogenKVPoolFit); val != "" {
+		if val := os.Getenv(EnvKVPoolFit); val != "" {
 			if f, err := strconv.ParseFloat(val, 64); err == nil && f > 0 {
 				downscaleFactor = f
 			}
@@ -279,17 +271,12 @@ func (p *SharedTokenPool) ReleaseHeadroom(streamID string) {
 	}
 }
 
-// FitPoolToAvailableMemory dynamically adjusts the pool to available GTT memory,
-// clamping maxTokens to what availableGTTBytes can support per the HALOGEN_KV_POOL_FIT pattern.
-// Legacy pools refresh downscaleFactor from HALOGEN_KV_POOL_FIT; explicit
-// capacity pools retain their supplied factor.
-// It returns the new effective maximum token capacity.
 func (p *SharedTokenPool) FitPoolToAvailableMemory(availableGTTBytes int64) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	if !p.explicitCapacity {
-		if val := os.Getenv(EnvHalogenKVPoolFit); val != "" {
+		if val := os.Getenv(EnvKVPoolFit); val != "" {
 			if f, err := strconv.ParseFloat(val, 64); err == nil && f > 0 {
 				p.downscaleFactor = f
 			}

@@ -15,7 +15,7 @@ func TestParseMTPConfidenceGateFromEnv(t *testing.T) {
 	}
 
 	gate, err = ParseMTPConfidenceGateFromEnv(func(k string) string {
-		if k == EnvHalogenMTPGateP {
+		if k == EnvMTPGateP {
 			return "0.65"
 		}
 		return ""
@@ -30,7 +30,7 @@ func TestParseMTPConfidenceGateFromEnv(t *testing.T) {
 	for _, bad := range []string{"-0.1", "1.2", "NaN", "abc"} {
 		_, err := ParseMTPConfidenceGateFromEnv(func(string) string { return bad })
 		if err == nil {
-			t.Fatalf("expected error for %s=%q", EnvHalogenMTPGateP, bad)
+			t.Fatalf("expected error for %s=%q", EnvMTPGateP, bad)
 		}
 	}
 }

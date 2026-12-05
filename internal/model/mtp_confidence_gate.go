@@ -8,9 +8,7 @@ import (
 	"strings"
 )
 
-// EnvHalogenMTPGateP configures the minimum draft token probability threshold
-// below which an MTP draft chain is terminated.
-const EnvHalogenMTPGateP = "HALOGEN_MTP_GATE_P"
+const EnvMTPGateP = "FAK_MTP_GATE_P"
 
 // MTPConfidenceGate gates speculative MTP draft chains by cutting off at the
 // first draft token whose probability falls below Threshold.
@@ -30,24 +28,22 @@ type MTPGateResult struct {
 // threshold in [0.0, 1.0].
 func NewMTPConfidenceGate(threshold float64) (MTPConfidenceGate, error) {
 	if math.IsNaN(threshold) || math.IsInf(threshold, 0) || threshold < 0.0 || threshold > 1.0 {
-		return MTPConfidenceGate{}, fmt.Errorf("invalid %s threshold %v: must be in [0.0, 1.0]", EnvHalogenMTPGateP, threshold)
+		return MTPConfidenceGate{}, fmt.Errorf("invalid %s threshold %v: must be in [0.0, 1.0]", EnvMTPGateP, threshold)
 	}
 	return MTPConfidenceGate{Threshold: threshold}, nil
 }
 
-// ParseMTPConfidenceGateFromEnv reads HALOGEN_MTP_GATE_P from getenv (or
-// os.Getenv if nil). An empty value disables gating (Threshold = 0).
 func ParseMTPConfidenceGateFromEnv(getenv func(string) string) (MTPConfidenceGate, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	raw := strings.TrimSpace(getenv(EnvHalogenMTPGateP))
+	raw := strings.TrimSpace(getenv(EnvMTPGateP))
 	if raw == "" {
 		return MTPConfidenceGate{Threshold: 0}, nil
 	}
 	p, err := strconv.ParseFloat(raw, 64)
 	if err != nil {
-		return MTPConfidenceGate{}, fmt.Errorf("parse %s=%q: %w", EnvHalogenMTPGateP, raw, err)
+		return MTPConfidenceGate{}, fmt.Errorf("parse %s=%q: %w", EnvMTPGateP, raw, err)
 	}
 	return NewMTPConfidenceGate(p)
 }

@@ -9,11 +9,9 @@ import (
 )
 
 const (
-	// EnvHalogenAdmissionReserve configures the number of slots reserved for interactive requests.
-	EnvHalogenAdmissionReserve = "HALOGEN_ADMISSION_RESERVE"
+	EnvAdmissionReserve = "FAK_ADMISSION_RESERVE"
 
-	// HeaderHalogenPriority is the HTTP header carrying request priority.
-	HeaderHalogenPriority = "X-Halogen-Priority"
+	HeaderAdmissionPriority = "X-Fak-Priority"
 )
 
 // AdmissionPriority classifies whether a request can use reserved interactive slots.
@@ -24,8 +22,7 @@ const (
 	PriorityInteractive
 )
 
-// ParseHalogenPriority maps an X-Halogen-Priority header value to AdmissionPriority.
-func ParseHalogenPriority(raw string) AdmissionPriority {
+func ParseAdmissionPriority(raw string) AdmissionPriority {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "interactive", "high", "realtime":
 		return PriorityInteractive
@@ -34,23 +31,21 @@ func ParseHalogenPriority(raw string) AdmissionPriority {
 	}
 }
 
-// ParseAdmissionReserve reads HALOGEN_ADMISSION_RESERVE via lookupEnv.
 func ParseAdmissionReserve(lookupEnv func(string) (string, bool)) (int, error) {
 	if lookupEnv == nil {
 		return 0, nil
 	}
-	raw, ok := lookupEnv(EnvHalogenAdmissionReserve)
+	raw, ok := lookupEnv(EnvAdmissionReserve)
 	if !ok || strings.TrimSpace(raw) == "" {
 		return 0, nil
 	}
 	v, err := strconv.Atoi(strings.TrimSpace(raw))
 	if err != nil || v < 0 {
-		return 0, fmt.Errorf("invalid %s=%q", EnvHalogenAdmissionReserve, raw)
+		return 0, fmt.Errorf("invalid %s=%q", EnvAdmissionReserve, raw)
 	}
 	return v, nil
 }
 
-// AdmissionReserveFromEnv reads HALOGEN_ADMISSION_RESERVE from process environment variables.
 func AdmissionReserveFromEnv() (int, error) {
 	return ParseAdmissionReserve(os.LookupEnv)
 }

@@ -160,9 +160,8 @@ func TestSharedTokenPool_TwoPhaseCommit(t *testing.T) {
 	}
 }
 
-func TestSharedTokenPool_DynamicDownscaling_HalogenFit(t *testing.T) {
-	// Test 1: Env var HALOGEN_KV_POOL_FIT downscaling on initialization
-	t.Setenv(EnvHalogenKVPoolFit, "0.5")
+func TestSharedTokenPool_DynamicDownscaling_KVPoolFit(t *testing.T) {
+	t.Setenv(EnvKVPoolFit, "0.5")
 	pool := NewSharedTokenPool()
 
 	if pool.DownscaleFactor() != 0.5 {
@@ -186,7 +185,7 @@ func TestSharedTokenPool_DynamicDownscaling_HalogenFit(t *testing.T) {
 	}
 
 	// Test 2: Dynamic FitPoolToAvailableMemory clamping
-	t.Setenv(EnvHalogenKVPoolFit, "1.0")
+	t.Setenv(EnvKVPoolFit, "1.0")
 	pool2 := NewSharedTokenPool()
 
 	// Suppose host OS reports only 16 GiB available GTT aperture
@@ -205,7 +204,7 @@ func TestSharedTokenPool_DynamicDownscaling_HalogenFit(t *testing.T) {
 	}
 
 	// Test 3: FitPoolToAvailableMemory with downscaleFactor active
-	t.Setenv(EnvHalogenKVPoolFit, "0.8")
+	t.Setenv(EnvKVPoolFit, "0.8")
 	pool3 := NewSharedTokenPool()
 	availBytes := int64(1000) * DefaultPoolBytesPerToken
 	fitted := pool3.FitPoolToAvailableMemory(availBytes)

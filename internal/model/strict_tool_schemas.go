@@ -7,18 +7,15 @@ import (
 	"strings"
 )
 
-// EnvHalogenStrictTools enables strict JSON-schema validation and normalization
-// for tool definitions.
-const EnvHalogenStrictTools = "HALOGEN_STRICT_TOOLS"
+const EnvStrictTools = "FAK_STRICT_TOOLS"
 
 var toolNamePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
-// IsStrictToolsEnabled reports whether HALOGEN_STRICT_TOOLS is enabled.
 func IsStrictToolsEnabled(getenv func(string) string) bool {
 	if getenv == nil {
 		return false
 	}
-	switch strings.ToLower(strings.TrimSpace(getenv(EnvHalogenStrictTools))) {
+	switch strings.ToLower(strings.TrimSpace(getenv(EnvStrictTools))) {
 	case "1", "true", "yes", "on":
 		return true
 	default:

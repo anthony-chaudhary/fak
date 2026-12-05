@@ -6,8 +6,7 @@ import (
 	"strings"
 )
 
-// EnvHalogenClientMarkers lists client-injected text markers to parse and strip.
-const EnvHalogenClientMarkers = "HALOGEN_CLIENT_MARKERS"
+const EnvClientMarkers = "FAK_CLIENT_MARKERS"
 
 // ClientMarkerSpec defines either a single literal marker (End == "") or a bounded span Start...End.
 type ClientMarkerSpec struct {
@@ -97,12 +96,11 @@ func StripClientMarkers(text string, specs []ClientMarkerSpec) (string, int) {
 	return out, totalStripped
 }
 
-// StripClientMarkersFromEnv parses HALOGEN_CLIENT_MARKERS via getenv (or os.Getenv) and strips them from text.
 func StripClientMarkersFromEnv(text string, getenv func(string) string) (string, int, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	specs, err := ParseClientMarkerSpecs(getenv(EnvHalogenClientMarkers))
+	specs, err := ParseClientMarkerSpecs(getenv(EnvClientMarkers))
 	if err != nil {
 		return text, 0, err
 	}

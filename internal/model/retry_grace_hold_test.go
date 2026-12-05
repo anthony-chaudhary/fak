@@ -8,7 +8,7 @@ import (
 func TestParseRetryGraceFromEnv(t *testing.T) {
 	env := func(v string) func(string) string {
 		return func(k string) string {
-			if k == EnvHalogenRetryGraceS {
+			if k == EnvRetryGraceS {
 				return v
 			}
 			return ""

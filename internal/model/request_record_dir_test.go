@@ -9,10 +9,10 @@ import (
 
 func TestParseRequestRecordPolicy(t *testing.T) {
 	env := map[string]string{
-		EnvHalogenRecordDir:  " /tmp/records ",
-		EnvHalogenRecordText: "true",
-		EnvHalogenRecordGiB:  "2",
-		EnvHalogenRecordDays: "7",
+		EnvRecordDir:  " /tmp/records ",
+		EnvRecordText: "true",
+		EnvRecordGiB:  "2",
+		EnvRecordDays: "7",
 	}
 	p, err := ParseRequestRecordPolicy(func(k string) (string, bool) {
 		v, ok := env[k]
@@ -37,9 +37,9 @@ func TestParseRequestRecordPolicy(t *testing.T) {
 
 func TestParseRequestRecordPolicyInvalid(t *testing.T) {
 	badCases := []map[string]string{
-		{EnvHalogenRecordText: "maybe"},
-		{EnvHalogenRecordGiB: "-1"},
-		{EnvHalogenRecordDays: "not-int"},
+		{EnvRecordText: "maybe"},
+		{EnvRecordGiB: "-1"},
+		{EnvRecordDays: "not-int"},
 	}
 	for _, env := range badCases {
 		_, err := ParseRequestRecordPolicy(func(k string) (string, bool) {

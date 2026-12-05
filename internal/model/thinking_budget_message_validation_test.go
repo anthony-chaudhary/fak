@@ -42,7 +42,7 @@ func TestValidateThinkingBudgetEnv(t *testing.T) {
 	t.Run("enabled accepts valid message", func(t *testing.T) {
 		want := "Thinking budget reached; please summarize your final answer."
 		got, err := ValidateThinkingBudgetEnv(true, func(k string) string {
-			if k == EnvHalogenThinkingBudgetMessage {
+			if k == EnvThinkingBudgetMessage {
 				return want
 			}
 			return ""

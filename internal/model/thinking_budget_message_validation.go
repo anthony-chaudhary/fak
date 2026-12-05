@@ -7,9 +7,7 @@ import (
 	"unicode/utf8"
 )
 
-// EnvHalogenThinkingBudgetMessage names the environment variable carrying the
-// thinking-budget exhaustion message.
-const EnvHalogenThinkingBudgetMessage = "HALOGEN_THINKING_BUDGET_MESSAGE"
+const EnvThinkingBudgetMessage = "FAK_THINKING_BUDGET_MESSAGE"
 
 const defaultMaxThinkingBudgetMessageBytes = 4096
 
@@ -29,35 +27,32 @@ func ValidateThinkingBudgetMessage(cfg ThinkingBudgetConfig) error {
 		return nil
 	}
 	if strings.TrimSpace(cfg.Message) == "" {
-		return fmt.Errorf("startup refused: %s must not be empty when thinking budget is enabled", EnvHalogenThinkingBudgetMessage)
+		return fmt.Errorf("startup refused: %s must not be empty when thinking budget is enabled", EnvThinkingBudgetMessage)
 	}
 	if !utf8.ValidString(cfg.Message) {
-		return fmt.Errorf("startup refused: %s must be valid UTF-8", EnvHalogenThinkingBudgetMessage)
+		return fmt.Errorf("startup refused: %s must be valid UTF-8", EnvThinkingBudgetMessage)
 	}
 	maxBytes := cfg.MaxBytes
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxThinkingBudgetMessageBytes
 	}
 	if len(cfg.Message) > maxBytes {
-		return fmt.Errorf("startup refused: %s exceeds max length (%d > %d bytes)", EnvHalogenThinkingBudgetMessage, len(cfg.Message), maxBytes)
+		return fmt.Errorf("startup refused: %s exceeds max length (%d > %d bytes)", EnvThinkingBudgetMessage, len(cfg.Message), maxBytes)
 	}
 	for i := 0; i < len(cfg.Message); i++ {
 		b := cfg.Message[i]
 		if b < 0x20 && b != '\n' && b != '\r' && b != '\t' || b == 0x7f {
-			return fmt.Errorf("startup refused: %s contains invalid control character 0x%02x", EnvHalogenThinkingBudgetMessage, b)
+			return fmt.Errorf("startup refused: %s contains invalid control character 0x%02x", EnvThinkingBudgetMessage, b)
 		}
 	}
 	return nil
 }
 
-// ValidateThinkingBudgetEnv reads HALOGEN_THINKING_BUDGET_MESSAGE from getenv
-// (or os.Getenv when nil) and refuses startup if enabled with an empty or
-// invalid message.
 func ValidateThinkingBudgetEnv(enabled bool, getenv func(string) string) (string, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	msg := getenv(EnvHalogenThinkingBudgetMessage)
+	msg := getenv(EnvThinkingBudgetMessage)
 	if err := ValidateThinkingBudgetMessage(ThinkingBudgetConfig{
 		Enabled: enabled,
 		Message: msg,

@@ -6,8 +6,7 @@ import (
 	"strings"
 )
 
-// EnvHalogenWeightsLock configures mlock behavior for model weights ("off", "warn", "strict").
-const EnvHalogenWeightsLock = "HALOGEN_WEIGHTS_LOCK"
+const EnvWeightsLock = "FAK_WEIGHTS_LOCK"
 
 // WeightsLockMode controls how mlock budget or OS lock failures are handled.
 type WeightsLockMode string
@@ -35,7 +34,6 @@ type WeightsLockDecision struct {
 	Allowed       bool
 }
 
-// ParseWeightsLockMode parses a HALOGEN_WEIGHTS_LOCK value.
 func ParseWeightsLockMode(raw string) (WeightsLockMode, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", "off", "0", "false":
@@ -45,16 +43,15 @@ func ParseWeightsLockMode(raw string) (WeightsLockMode, error) {
 	case "strict", "hard", "require":
 		return WeightsLockStrict, nil
 	default:
-		return "", fmt.Errorf("invalid %s value %q: expected off, warn, or strict", EnvHalogenWeightsLock, raw)
+		return "", fmt.Errorf("invalid %s value %q: expected off, warn, or strict", EnvWeightsLock, raw)
 	}
 }
 
-// WeightsLockModeFromEnv reads HALOGEN_WEIGHTS_LOCK via getenv (or os.Getenv when nil).
 func WeightsLockModeFromEnv(getenv func(string) string) (WeightsLockMode, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	return ParseWeightsLockMode(getenv(EnvHalogenWeightsLock))
+	return ParseWeightsLockMode(getenv(EnvWeightsLock))
 }
 
 // EvaluateWeightsLock checks the registration budget and any mlock error under the policy mode.

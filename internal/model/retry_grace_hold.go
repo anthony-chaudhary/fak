@@ -9,29 +9,24 @@ import (
 	"time"
 )
 
-// EnvHalogenRetryGraceS configures how long a paused reply is held on a
-// transient client disconnect before the reply state is discarded.
-const EnvHalogenRetryGraceS = "HALOGEN_RETRY_GRACE_S"
+const EnvRetryGraceS = "FAK_RETRY_GRACE_S"
 
-// DefaultRetryGrace is used when HALOGEN_RETRY_GRACE_S is unset.
 const DefaultRetryGrace = 30 * time.Second
 
-// ParseRetryGraceFromEnv parses HALOGEN_RETRY_GRACE_S in seconds.
-// An empty value returns fallback. Zero disables grace holding.
 func ParseRetryGraceFromEnv(getenv func(string) string, fallback time.Duration) (time.Duration, error) {
 	if getenv == nil {
 		return fallback, nil
 	}
-	raw := strings.TrimSpace(getenv(EnvHalogenRetryGraceS))
+	raw := strings.TrimSpace(getenv(EnvRetryGraceS))
 	if raw == "" {
 		return fallback, nil
 	}
 	secs, err := strconv.ParseFloat(raw, 64)
 	if err != nil {
-		return 0, fmt.Errorf("invalid %s=%q: %w", EnvHalogenRetryGraceS, raw, err)
+		return 0, fmt.Errorf("invalid %s=%q: %w", EnvRetryGraceS, raw, err)
 	}
 	if secs < 0 {
-		return 0, fmt.Errorf("invalid %s=%q: must be >= 0", EnvHalogenRetryGraceS, raw)
+		return 0, fmt.Errorf("invalid %s=%q: must be >= 0", EnvRetryGraceS, raw)
 	}
 	return time.Duration(secs * float64(time.Second)), nil
 }

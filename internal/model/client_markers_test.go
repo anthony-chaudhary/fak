@@ -30,7 +30,7 @@ func TestParseClientMarkerSpecs(t *testing.T) {
 
 func TestStripClientMarkersFromEnv(t *testing.T) {
 	env := func(k string) string {
-		if k == EnvHalogenClientMarkers {
+		if k == EnvClientMarkers {
 			return "<<|...|>>, [MARKER]"
 		}
 		return ""
