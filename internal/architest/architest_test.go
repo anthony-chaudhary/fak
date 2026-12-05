@@ -155,7 +155,6 @@ var tier = map[string]int{
 	"accounts":               2, "accountobs": 1, "guardaudit": 2, "appversion": 2, "blob": 1, "boundarylint": 1, "cachelayout": 1, "replayoracle": 1, "cachemeta": 2, "cacheobs": 1, "cachevalue": 2, "canon": 1, "compute": 2, "runtimecap": 3, "deletioncert": 1, "demoui": 2, "ggufload": 2, "gpulease": 2, "researcharm": 2, "fleetreap": 2, "hfhub": 2, "intlist": 1, "leakcheck": 1, "metalgemm": 2, "metrics": 2, "model": 2, "orphanscan": 1, "pathlint": 1, "pathutil": 1, "privatepath": 2, "provenance": 1, "swebench": 2, "urllint": 1, "openaibase": 1, "webbench": 2,
 	"expertaccess": 1, // shared expert-touch descriptor; imports no internal packages.
 	// stdlib-only foundation leaves (import nothing internal); off the hot path.
-	"auditpane": 2, "binstamp": 2, "buildlease": 2, "cachewitness": 2, "codexmemory": 1, "covmatrix": 1, "defaultvaluescore": 1, "demoutil": 1, "experiments": 2, "fleetaccounts": 2, "fleetbottleneck": 2, "flock": 1, "framevisibility": 1, "ghspam": 1, "issuecontractrepair": 2, "jsonlledger": 1, "kvbudget": 2, "maputil": 1, "mathx": 1, "modeldescriptor": 1, "newleaf": 1, "numfmt": 1, "randhex": 1, "refutil": 2, "selfinstall": 2, "sessionaudit": 2, "strmatch": 1,
 	"newmodel":      2,                                     // deterministic onboarding compiler composed over the primitive modeldescriptor contract (#9421).
 	"reportledger":  2,                                     // the (date, generated-at) ordering-key contract + LatestBefore binding the report packages' ledger shims each carried (#10405); composes jsonlledger(1) only, stdlib otherwise, off the hot path.
 	"sessiondiag":   2,                                     // bounded redacted Codex SQLite/log and process-incident classifier (#5992); stdlib-only, off the hot path.
@@ -268,7 +267,6 @@ var tier = map[string]int{
 	"windowgate":      2, // no-desktop-popup ratchet: scans tracked .ps1 task installers + window-suppressing .py for console-window flashes; stdlib-only, off the hot path.
 	"worktype":        1, // closed work-class taxonomy (ongoing optimization PROGRAM vs DISCRETE deliverable epic) the milestone roadmap + `fak program` report sort by; stdlib-only, imports nothing internal, off the hot path.
 	"programreport":   2, // ongoing-program report (kernel-opt + cache-opt frontier+trend; the sibling of milestonereport that measures never-'done' programs); imports worktype(1)+cachevalueledger(1)+hooks(1), off the hot path.
-	"benchauthority":  2, // typed in-binary source of truth for the PRIMARY benchmark numbers fak claims (the "what" half of the benchmark discipline); imports benchcli(2)+stdlib, off the hot path.
 	"closureaudit":    1, // pure stdlib-only port of the issue_closure_audit grader (#1406): binds commits to issue numbers and grades each issue's closure; imports nothing internal, off the hot path.
 	"ctxplans":        1, // CONTEXT-PLAN-REQUIRED advisory lint (R4, #2202, epic #2198): the code form of doctrine law L7 — every surface declares its context plan; stdlib-only, off the hot path.
 	"promptlint":      1, // durable freshness monitor for the dispatch worker-issue prompts (#3218): flags a rendered prompt whose `fak <verb>` / UPPER_SNAKE claims drift from the surface; stdlib-only, off the hot path.
@@ -761,7 +759,6 @@ var tier = map[string]int{
 	"kv":                    1,
 	"mcpbroker":             1,
 	"issueorchestrator":     3,
-	"storage":               1,
 	"harnesshint":           1,
 	"harnesslint":           1,
 	"harnessversion":        1,
@@ -783,7 +780,6 @@ var tier = map[string]int{
 	"hostgrant":     2, // durable host-local resource grants composed over flock(1).
 	"parentwatch":   2, // parent-exit context cancellation composed over processalive(1).
 	"validate":      2, // isolated prospective validation pipeline over affectedtests(1), committedtree(2) and windowgate(2).
-	"spec":          1, // stdlib-only speculative decoding scheduler and tree-verify leaf.
 	"radixpager":    4, // ctxmmu pager adapter over radixkv(4) and model; imported only by pkg/ctxmmu.
 	"naivecontrol":  2,
 	"testgit":       2, // hermetic test-process helpers; a foundation-composite because ProcessTempDir composes processalive(1) to reap dead owners' temp dirs.
