@@ -776,6 +776,7 @@ var tier = map[string]int{
 	"mtpeval":                    1,
 	"enginegallery":              1,
 	"engineinit":                 3,
+	"enginecli":                  4,
 	"kimik3page":                 1,
 	"kv":                         1,
 	"mcpbroker":                  1,

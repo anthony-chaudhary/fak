@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/anthony-chaudhary/fak/internal/enginecli"
 	"github.com/anthony-chaudhary/fak/internal/enginegallery"
 	"github.com/anthony-chaudhary/fak/internal/engineinit"
 	"github.com/anthony-chaudhary/fak/pkg/enginekit"
@@ -14,7 +15,7 @@ import (
 
 func TestEngineCLIGallery(t *testing.T) {
 	var out, errOut bytes.Buffer
-	if code := runEngine(&out, &errOut, []string{"gallery", "list", "--json"}); code != 0 {
+	if code := enginecli.Run(&out, &errOut, []string{"gallery", "list", "--json"}); code != 0 {
 		t.Fatalf("gallery list code=%d err=%s", code, errOut.String())
 	}
 	var presets []enginegallery.Preset
@@ -24,7 +25,7 @@ func TestEngineCLIGallery(t *testing.T) {
 
 	out.Reset()
 	errOut.Reset()
-	if code := runEngine(&out, &errOut, []string{"gallery", "show", "--id", "consumer-16gb-128k", "--json"}); code != 0 {
+	if code := enginecli.Run(&out, &errOut, []string{"gallery", "show", "--id", "consumer-16gb-128k", "--json"}); code != 0 {
 		t.Fatalf("gallery show code=%d err=%s", code, errOut.String())
 	}
 	var shown enginegallery.Preset
@@ -35,7 +36,7 @@ func TestEngineCLIGallery(t *testing.T) {
 	out.Reset()
 	errOut.Reset()
 	packDir := filepath.Join(t.TempDir(), "pack")
-	if code := runEngine(&out, &errOut, []string{"gallery", "init", "--id", "airgapped-cyber-enclave", "--dir", packDir, "--json"}); code != 0 {
+	if code := enginecli.Run(&out, &errOut, []string{"gallery", "init", "--id", "airgapped-cyber-enclave", "--dir", packDir, "--json"}); code != 0 {
 		t.Fatalf("gallery init code=%d err=%s", code, errOut.String())
 	}
 	var initRes enginegallery.InitResult
@@ -45,7 +46,7 @@ func TestEngineCLIGallery(t *testing.T) {
 
 	out.Reset()
 	errOut.Reset()
-	if code := runEngine(&out, &errOut, []string{"gallery", "selfcheck"}); code != 0 || !strings.Contains(out.String(), "presets=6") {
+	if code := enginecli.Run(&out, &errOut, []string{"gallery", "selfcheck"}); code != 0 || !strings.Contains(out.String(), "presets=6") {
 		t.Fatalf("gallery selfcheck code=%d out=%s err=%s", code, out.String(), errOut.String())
 	}
 }
@@ -53,7 +54,7 @@ func TestEngineCLIGallery(t *testing.T) {
 func TestEngineCLIInitAndSelfcheck(t *testing.T) {
 	var out, errOut bytes.Buffer
 	modDir := filepath.Join(t.TempDir(), "custom-engine")
-	if code := runEngine(&out, &errOut, []string{"init", "--dir", modDir, "--module", "example.test/cli-engine", "--preset", "edge-embedded-robotics", "--json"}); code != 0 {
+	if code := enginecli.Run(&out, &errOut, []string{"init", "--dir", modDir, "--module", "example.test/cli-engine", "--preset", "edge-embedded-robotics", "--json"}); code != 0 {
 		t.Fatalf("engine init code=%d err=%s", code, errOut.String())
 	}
 	var res engineinit.Result
@@ -66,7 +67,7 @@ func TestEngineCLIInitAndSelfcheck(t *testing.T) {
 
 	out.Reset()
 	errOut.Reset()
-	if code := runEngine(&out, &errOut, []string{"selfcheck", "--json"}); code != 0 {
+	if code := enginecli.Run(&out, &errOut, []string{"selfcheck", "--json"}); code != 0 {
 		t.Fatalf("engine selfcheck code=%d err=%s", code, errOut.String())
 	}
 	var report engineinit.SelfcheckReport
