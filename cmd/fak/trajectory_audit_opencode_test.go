@@ -60,7 +60,7 @@ func TestRunTrajectoryAuditOpenCodeUnsupported(t *testing.T) {
 				t.Fatalf("refusal must preserve Markdown: %v", err)
 			}
 			if tc.present {
-				if !bytes.Contains(jsonl, []byte(`"code":"unsupported_coverage"`)) || !bytes.Contains(jsonl, []byte(`"refused_records":1`)) || !strings.Contains(stderr.String(), "TRAJECTORY_SCHEMA_REFUSED opencode .:0 unsupported_coverage") || !bytes.Contains(markdown, []byte("Broad efficiency conclusions: **blocked** (refusals: 1).")) {
+				if !bytes.Contains(jsonl, []byte(`"code":"unknown_schema"`)) || !bytes.Contains(jsonl, []byte(`"refused_records":1`)) || !strings.Contains(stderr.String(), "TRAJECTORY_SCHEMA_REFUSED opencode .:0 unknown_schema") || !bytes.Contains(markdown, []byte("Broad efficiency conclusions: **blocked** (refusals: 1).")) {
 					t.Fatalf("missing incomplete coverage evidence: stderr=%s\nJSONL=%s\nMarkdown=%s", stderr.String(), jsonl, markdown)
 				}
 			} else if bytes.Contains(jsonl, []byte(`"kind":"refusal"`)) || !bytes.Contains(markdown, []byte("Broad efficiency conclusions: **supported** (refusals: 0).")) {

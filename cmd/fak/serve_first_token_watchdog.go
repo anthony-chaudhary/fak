@@ -73,11 +73,28 @@ func ensureServeProxyTimeoutFloors(sf *serveFlags) {
 // wins; every other deployment keeps the default. A proxied buffered turn produces nothing
 // before the upstream completes it, so the stream-idle default would cap the whole turn at
 // 60 s, below the planner timeout that already bounds the upstream call.
+const firstTokenWatchdogSourceEnv agent.FirstTokenWatchdogSource = "env"
+
+func parseServeFirstTokenWatchdogEnv() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("FAK_STREAM_STALL_TIMEOUT_S"))
+	if raw == "" {
+		return 0
+	}
+	secs, err := strconv.Atoi(raw)
+	if err != nil || secs <= 0 {
+		return 0
+	}
+	return time.Duration(secs) * time.Second
+}
+
 func (rt *serveRuntime) resolveServeFirstTokenWatchdog(sf *serveFlags) time.Duration {
 	inKernel := rt.servesPureInKernelChat(sf)
 	cpu := serveChatDecodesOnCPU(inKernel, rt.chatBackend, rt.useMetal)
 	offload := inKernel && sf.cpuOffloadExperts != nil && *sf.cpuOffloadExperts
-	window, source := agent.ResolveFirstTokenWatchdogHostBound(cpu, offload)
+	window, source := agent.ResolveFirstTokenWatchdogExplicitHostBound(parseServeFirstTokenWatchdogEnv(), cpu, offload)
+	if source == agent.FirstTokenWatchdogSourceExplicit {
+		source = firstTokenWatchdogSourceEnv
+	}
 	if source == agent.FirstTokenWatchdogSourceDefault && servesProxyUpstream(sf) {
 		window, source = agent.CPUBackendFirstTokenWatchdogTimeout, agent.FirstTokenWatchdogSourceProxyUpstream
 	}

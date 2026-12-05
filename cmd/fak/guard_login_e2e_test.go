@@ -33,6 +33,9 @@ import (
 const guardE2EHelperEnv = "FAK_GUARD_E2E_HELPER"
 
 func TestMain(m *testing.M) {
+	if os.Getenv("FAK_OPS_DOS_AUTHORITY_CHILD") == "1" || os.Getenv("GO_WANT_FLEET_LAUNCH_HELPER") != "" || os.Getenv("FAK_RECOVERY_INSTALLED_HELPER") == "1" {
+		os.Exit(m.Run())
+	}
 	// #4686 process witness: a guard-launched copy of this test binary is the child
 	// harness, not another test runner. This must precede guardE2EHelperEnv because the
 	// child inherits the parent guard helper environment.

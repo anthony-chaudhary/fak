@@ -720,6 +720,9 @@ func TestDispatchLandVerify(t *testing.T) {
 	// A fake git that yields a non-empty worktree diff and rubber-stamps the rest of
 	// the land (message read, apply, commit) so the ONLY gate is the verify hook.
 	fakeGit := func(_ string, args []string) (int, string) {
+		for len(args) >= 2 && args[0] == "-c" {
+			args = args[2:]
+		}
 		if len(args) == 0 {
 			return 0, ""
 		}

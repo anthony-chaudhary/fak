@@ -414,7 +414,7 @@ func (rt *serveRuntime) recordServeCUDARefusal(selection serveBackendSelection, 
 }
 
 func (rt *serveRuntime) surfaceServeBackendAutoRefusal(sf *serveFlags) {
-	if rt == nil || sf == nil || sf.backendName == nil {
+	if rt == nil || sf == nil || sf.backendName == nil || sf.ggufPath == nil || strings.TrimSpace(*sf.ggufPath) == "" {
 		return
 	}
 	if rt.chatBackend != nil && rt.chatBackend.Name() == "cuda" {

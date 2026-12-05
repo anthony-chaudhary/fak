@@ -872,60 +872,9 @@ func cmdServe(argv []string) {
 	// weight load, the session plane before the gateway, the observer seams resolved
 	// before the gateway exists but installed only after it does.
 	rt.resolveCompute(sf)
-	gatewayPrebuilt := false
-	var standbySwappable *swappableInkling2Planner
-	if standbySock := strings.TrimSpace(os.Getenv("FAK_WARM_STANDBY_SOCK")); standbySock != "" {
-		if *sf.ggufPath != "" && serveIsInkling2GGUF(*sf.ggufPath) {
-			if tok, ok := resolveServeTokenizer(*sf.tokPath, serveInkling2ShardSet(*sf.ggufPath)[0], rt.addStartupMessage); ok {
-				rt.preloadedInk2Tok = tok
-			}
-		}
-		standbySwappable = &swappableInkling2Planner{}
-		rt.inkling2Planner = standbySwappable
-		rt.configureEPDecode()
-		rt.resolveSessionPlane(sf)
-		rt.resolveObservers(sf)
-		resolveServeEngine(sf, explicit, false)
-		controlIngress, err := rt.buildGateway(sf)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "fak serve: control ingress: %v\n", err)
-			os.Exit(2)
-		}
-		if controlIngress != nil {
-			defer func() {
-				if err := controlIngress.Close(); err != nil {
-					fmt.Fprintf(os.Stderr, "fak serve: close control ingress: %v\n", err)
-				}
-			}()
-		}
-		if err := configureServeTopologyShadow(rt.srv, sf.topologyShadowInput); err != nil {
-			fmt.Fprintf(os.Stderr, "fak serve: topology shadow: %v\n", err)
-			os.Exit(2)
-		}
-		rt.wireGateway(sf)
-		if catalog, ferr := evaluateServeFeatures(sf, manifest, featureExplicit, os.Getenv, rt); ferr == nil {
-			_ = rt.srv.SetFeatureCatalog(catalog)
-		}
-		if err := writeServeLaunchEvidence(sf, rt); err != nil {
-			fmt.Fprintf(os.Stderr, "fak serve: launch evidence: %v\n", err)
-			os.Exit(2)
-		}
-		gatewayPrebuilt = true
-		rt.standbyWaitAndLoad = func() error {
-			prewarmInkling2StandbyHostExperts(*sf.ggufPath, rt.chatBackend, os.Stderr)
-			conn, tRestore, err := waitForWarmStandbyTrigger(standbySock, os.Stderr)
-			if err != nil {
-				return fmt.Errorf("warm-standby: %w", err)
-			}
-			rt.standbyConn = conn
-			rt.standbyRestoreStart = tRestore
-			rt.loadModel(sf)
-			if standbySwappable != nil && rt.inkling2Planner != nil {
-				standbySwappable.Set(rt.inkling2Planner)
-				rt.inkling2Planner = standbySwappable
-			}
-			return nil
-		}
+	gatewayPrebuilt, standbySwappable, closeControlIngress := rt.maybePrebuildWarmStandbyGateway(sf, manifest, explicit, featureExplicit)
+	if closeControlIngress != nil {
+		defer closeControlIngress()
 	}
 	// Retention needs the resolved backend, so it is decided here: the MTP head is
 	// dropped at load unless retained, and only a consuming route keeps it.
@@ -1082,6 +1031,65 @@ func cmdServe(argv []string) {
 	}
 	rt.addStartupMessage(serveDurabilityStartupMessage(durability))
 	exitCode = rt.run(sf)
+}
+
+func (rt *serveRuntime) maybePrebuildWarmStandbyGateway(sf *serveFlags, manifest deploymanifest.Manifest, explicit, featureExplicit map[string]bool) (bool, *swappableInkling2Planner, func()) {
+	standbySock := strings.TrimSpace(os.Getenv("FAK_WARM_STANDBY_SOCK"))
+	if standbySock == "" {
+		return false, nil, nil
+	}
+	if *sf.ggufPath != "" && serveIsInkling2GGUF(*sf.ggufPath) {
+		if tok, ok := resolveServeTokenizer(*sf.tokPath, serveInkling2ShardSet(*sf.ggufPath)[0], rt.addStartupMessage); ok {
+			rt.preloadedInk2Tok = tok
+		}
+	}
+	standbySwappable := &swappableInkling2Planner{}
+	rt.inkling2Planner = standbySwappable
+	rt.configureEPDecode()
+	rt.resolveSessionPlane(sf)
+	rt.resolveObservers(sf)
+	resolveServeEngine(sf, explicit, false)
+	controlIngress, err := rt.buildGateway(sf)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fak serve: control ingress: %v\n", err)
+		os.Exit(2)
+	}
+	var closeIngress func()
+	if controlIngress != nil {
+		closeIngress = func() {
+			if err := controlIngress.Close(); err != nil {
+				fmt.Fprintf(os.Stderr, "fak serve: close control ingress: %v\n", err)
+			}
+		}
+	}
+	if err := configureServeTopologyShadow(rt.srv, sf.topologyShadowInput); err != nil {
+		fmt.Fprintf(os.Stderr, "fak serve: topology shadow: %v\n", err)
+		os.Exit(2)
+	}
+	rt.wireGateway(sf)
+	if catalog, ferr := evaluateServeFeatures(sf, manifest, featureExplicit, os.Getenv, rt); ferr == nil {
+		_ = rt.srv.SetFeatureCatalog(catalog)
+	}
+	if err := writeServeLaunchEvidence(sf, rt); err != nil {
+		fmt.Fprintf(os.Stderr, "fak serve: launch evidence: %v\n", err)
+		os.Exit(2)
+	}
+	rt.standbyWaitAndLoad = func() error {
+		prewarmInkling2StandbyHostExperts(*sf.ggufPath, rt.chatBackend, os.Stderr)
+		conn, tRestore, err := waitForWarmStandbyTrigger(standbySock, os.Stderr)
+		if err != nil {
+			return fmt.Errorf("warm-standby: %w", err)
+		}
+		rt.standbyConn = conn
+		rt.standbyRestoreStart = tRestore
+		rt.loadModel(sf)
+		if rt.inkling2Planner != nil {
+			standbySwappable.Set(rt.inkling2Planner)
+			rt.inkling2Planner = standbySwappable
+		}
+		return nil
+	}
+	return true, standbySwappable, closeIngress
 }
 
 // resolveServeEngine selects the appropriate engine ID. If --engine was not explicitly

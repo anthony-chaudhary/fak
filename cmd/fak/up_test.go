@@ -175,7 +175,7 @@ func TestLocalNativeLauncherLifetimeOwnershipConformance(t *testing.T) {
 	const sharedOwner = "admitLocalMetalModel"
 	launchers := []launcher{
 		{name: "serve", file: "serve.go", metalAvailable: true, owner: sharedOwner, marker: "admitLocalMetalModel("},
-		{name: "up", file: "up.go", metalAvailable: true, owner: sharedOwner, marker: "cmdServe(argv)"},
+		{name: "up", file: "up.go", metalAvailable: true, owner: sharedOwner, marker: "cmdServe(plan.Argv)"},
 		{name: "guard", file: "guard_local.go", metalAvailable: false, marker: "guardDetectLocalBackend"},
 		// model-canary has a distinct lifetime owner because it replaces an
 		// incumbent process, runs a candidate, restores the incumbent, and only
@@ -218,7 +218,7 @@ func TestLocalNativeLauncherLifetimeOwnershipConformance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Count(string(upSource), "cmdServe(argv)"); got != 1 {
+	if got := strings.Count(string(upSource), "cmdServe(plan.Argv)"); got != 1 {
 		t.Fatalf("up direct serve delegations=%d, want 1", got)
 	}
 	if strings.Contains(string(upSource), sharedOwner) {

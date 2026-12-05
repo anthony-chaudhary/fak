@@ -58,8 +58,8 @@ func runOpencodeRouterE2EHelper() {
 	}
 	var config struct {
 		Provider map[string]struct {
-			Options map[string]string `json:"options"`
-			Models  map[string]any    `json:"models"`
+			Options map[string]any `json:"options"`
+			Models  map[string]any `json:"models"`
 		} `json:"provider"`
 		Model string `json:"model"`
 	}

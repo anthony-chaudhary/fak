@@ -11,7 +11,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/enginegallery"
 	"github.com/anthony-chaudhary/fak/internal/engineinit"
 	"github.com/anthony-chaudhary/fak/pkg/enginekit"
-	"github.com/anthony-chaudhary/fak/pkg/enginekit/rsi"
+	"github.com/anthony-chaudhary/fak/pkg/enginekit/climb"
 )
 
 func TestEngineCLIGallery(t *testing.T) {
@@ -80,16 +80,32 @@ func TestEngineCLIInitAndSelfcheck(t *testing.T) {
 	}
 }
 
-func TestEngineCLIRSIDemo(t *testing.T) {
+func TestEngineCLIClimb(t *testing.T) {
 	var out, errOut bytes.Buffer
-	if code := enginecli.Run(&out, &errOut, []string{"rsi", "--demo", "--json"}); code != 0 {
-		t.Fatalf("engine rsi --demo code=%d err=%s", code, errOut.String())
+	if code := enginecli.Run(&out, &errOut, []string{"climb", "--dry-run", "--json"}); code != 0 {
+		t.Fatalf("engine climb --dry-run code=%d err=%s", code, errOut.String())
 	}
-	var report rsi.LoopReport
-	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
-		t.Fatalf("unmarshal rsi report: %v", err)
+	var dry struct {
+		DryRun bool         `json:"dry_run"`
+		Config climb.Config `json:"config"`
 	}
-	if !report.Passed || report.RevertedRounds < 1 || report.KeptRounds < 1 || report.ImprovementPct <= 0 {
-		t.Fatalf("unexpected rsi report: %+v", report)
+	if err := json.Unmarshal(out.Bytes(), &dry); err != nil {
+		t.Fatalf("unmarshal climb dry-run: %v", err)
+	}
+	if !dry.DryRun || dry.Config.Objective.Metric != climb.MetricDecodeTokPerSec {
+		t.Fatalf("unexpected climb dry-run: %+v", dry)
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if code := enginecli.Run(&out, &errOut, []string{"climb", "--warmup", "0", "--runs", "1", "--json"}); code != 0 {
+		t.Fatalf("engine climb code=%d err=%s", code, errOut.String())
+	}
+	var receipt climb.ClimbReceipt
+	if err := json.Unmarshal(out.Bytes(), &receipt); err != nil {
+		t.Fatalf("unmarshal climb receipt: %v", err)
+	}
+	if receipt.Objective.Metric != climb.MetricDecodeTokPerSec {
+		t.Fatalf("unexpected climb receipt: %+v", receipt)
 	}
 }
