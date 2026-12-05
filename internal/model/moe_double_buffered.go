@@ -47,6 +47,7 @@ type ExpertSlot struct {
 	WeightKey    string         `json:"weight_key"`
 	Data         []float32      `json:"-"`
 	Tensor       compute.Tensor `json:"-"`
+	ownsTensor   bool
 	Bytes        int64          `json:"bytes"`
 	Source       TransferSource `json:"source"`
 	Resident     bool           `json:"resident"`
@@ -83,17 +84,21 @@ func newMoEStagingBuffer(id int, name string, numExperts int, expertBytes int64)
 }
 
 func (b *MoEStagingBuffer) release(backend compute.Backend) {
+	b.releaseWithFreed(backend, make(map[compute.Buffer]bool))
+}
+
+func (b *MoEStagingBuffer) releaseWithFreed(backend compute.Backend, freed map[compute.Buffer]bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	freed := make(map[compute.Buffer]bool)
 	for _, slot := range b.Slots {
-		if backend != nil && slot.Tensor.Buf() != nil && !freed[slot.Tensor.Buf()] {
+		if slot.ownsTensor && backend != nil && slot.Tensor.Buf() != nil && !freed[slot.Tensor.Buf()] {
 			freed[slot.Tensor.Buf()] = true
 			backend.Free(slot.Tensor)
 		}
 		slot.Data = nil
 		slot.Tensor = compute.Tensor{}
+		slot.ownsTensor = false
 		slot.Resident = false
 		slot.PrefetchDone = false
 		slot.Layer = -1
@@ -386,12 +391,16 @@ func (p *MoEDoubleBufferedPipeline) executePlan(ctx context.Context, plan *Stagi
 			if err := p.cfg.D2DCopyFn(ctx, dst, hit.SrcSlot); err != nil {
 				return err
 			}
+			dst.ownsTensor = dst.Tensor.Buf() != nil &&
+				(hit.SrcSlot == nil || dst.Tensor.Buf() != hit.SrcSlot.Tensor.Buf()) &&
+				(hit.Resident == nil || dst.Tensor.Buf() != hit.Resident.Tensor.Buf())
 		} else {
 			if len(dst.Data) != len(hit.Resident.Data) {
 				dst.Data = make([]float32, len(hit.Resident.Data))
 			}
 			copy(dst.Data, hit.Resident.Data)
 			dst.Tensor = hit.Resident.Tensor
+			dst.ownsTensor = false
 		}
 		dst.PrefetchDone = true
 
@@ -451,6 +460,9 @@ func (p *MoEDoubleBufferedPipeline) executePlan(ctx context.Context, plan *Stagi
 		if p.cfg.Backend != nil {
 			t := compute.NewF32(p.cfg.Backend, []int{len(data)}, data)
 			dst.Tensor = p.cfg.Backend.Upload(t, compute.F32)
+			dst.ownsTensor = dst.Tensor.Buf() != nil
+		} else {
+			dst.ownsTensor = false
 		}
 		dst.PrefetchDone = true
 
@@ -481,6 +493,7 @@ func (p *MoEDoubleBufferedPipeline) executePlan(ctx context.Context, plan *Stagi
 		dst.Resident = false
 		dst.Data = nil
 		dst.Tensor = compute.Tensor{}
+		dst.ownsTensor = false
 		dst.PrefetchDone = true
 
 		p.mu.Lock()
@@ -670,12 +683,14 @@ func (p *MoEDoubleBufferedPipeline) ExecutePrefill(ctx context.Context, input []
 		return nil, errors.New("moe_double_buffered: NumLayers must be positive")
 	}
 
+	prefillCtx, cancel := context.WithCancel(ctx)
 	defer func() {
 		_ = p.Release()
 	}()
+	defer cancel()
 
 	// Pre-stage initial layer 0 into BufferA
-	if err := p.PrefetchLayer(ctx, 0); err != nil {
+	if err := p.PrefetchLayer(prefillCtx, 0); err != nil {
 		return nil, fmt.Errorf("moe_double_buffered: initial prefetch of layer 0 failed: %w", err)
 	}
 
@@ -684,7 +699,7 @@ func (p *MoEDoubleBufferedPipeline) ExecutePrefill(ctx context.Context, input []
 
 	for l := 0; l < p.cfg.NumLayers; l++ {
 		var err error
-		act, err = p.Step(ctx, l, act)
+		act, err = p.Step(prefillCtx, l, act)
 		if err != nil {
 			return nil, fmt.Errorf("moe_double_buffered: step layer %d failed: %w", l, err)
 		}
@@ -708,10 +723,21 @@ func (p *MoEDoubleBufferedPipeline) ExecutePrefill(ctx context.Context, input []
 // Release frees all staging buffers and device tensors upon prefill completion.
 func (p *MoEDoubleBufferedPipeline) Release() error {
 	p.mu.Lock()
+	pendingChan := p.pendingPrefetchChan
+	p.pendingPrefetchChan = nil
+	p.pendingPrefetchLayer = -1
+	p.mu.Unlock()
+
+	if pendingChan != nil {
+		<-pendingChan
+	}
+
+	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	p.BufferA.release(p.cfg.Backend)
-	p.BufferB.release(p.cfg.Backend)
+	freed := make(map[compute.Buffer]bool)
+	p.BufferA.releaseWithFreed(p.cfg.Backend, freed)
+	p.BufferB.releaseWithFreed(p.cfg.Backend, freed)
 
 	p.residentMap = make(map[string]*DeviceResidentRecord)
 	p.pendingPrefetchChan = nil

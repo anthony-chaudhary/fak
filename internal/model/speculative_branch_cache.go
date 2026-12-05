@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 )
 
 // speculative_branch_cache.go — candidate tree KV cache recycling and branch demotion (#12529).
@@ -94,6 +95,8 @@ type SpeculativeBranchCache struct {
 	bytesUsed   int64
 	accessClock uint64
 	stats       SpeculativeBranchCacheStats
+	hits        atomic.Int64
+	misses      atomic.Int64
 }
 
 // NewSpeculativeBranchCache creates an initialized SpeculativeBranchCache.
@@ -399,7 +402,19 @@ func (c *SpeculativeBranchCache) insertBranchEntryLocked(
 				start := cacheIdx * stride
 				end := start + stride
 				for l := 0; l < numLayers; l++ {
-					if end <= len(target.Cache.K[l]) && end <= len(target.Cache.Kraw[l]) && end <= len(target.Cache.V[l]) {
+					if target.Cache.quantized() {
+						if l < len(target.Cache.kQ8) && l < len(target.Cache.vQ8) &&
+							cacheIdx < target.Cache.kQ8[l].len() && cacheIdx < target.Cache.vQ8[l].len() &&
+							end <= len(target.Cache.Kraw[l]) {
+							kRow := make([]float32, stride)
+							vRow := make([]float32, stride)
+							target.Cache.kQ8[l].decodeRowInto(kRow, cacheIdx)
+							target.Cache.vQ8[l].decodeRowInto(vRow, cacheIdx)
+							k[l] = append(k[l], kRow...)
+							kraw[l] = append(kraw[l], target.Cache.Kraw[l][start:end]...)
+							v[l] = append(v[l], vRow...)
+						}
+					} else if end <= len(target.Cache.K[l]) && end <= len(target.Cache.Kraw[l]) && end <= len(target.Cache.V[l]) {
 						k[l] = append(k[l], target.Cache.K[l][start:end]...)
 						kraw[l] = append(kraw[l], target.Cache.Kraw[l][start:end]...)
 						v[l] = append(v[l], target.Cache.V[l][start:end]...)
@@ -460,7 +475,7 @@ func (c *SpeculativeBranchCache) Probe(prefixTokens []int, candidateTokens []int
 
 	h := computeBranchHash(prefixTokens, candidateTokens)
 	if entry, ok := c.entries[h]; ok && entry != nil {
-		c.stats.Hits++
+		c.hits.Add(1)
 		return entry, true
 	}
 
@@ -468,13 +483,13 @@ func (c *SpeculativeBranchCache) Probe(prefixTokens []int, candidateTokens []int
 	for _, e := range c.entries {
 		if slicesEqualInt(e.PrefixTokens, prefixTokens) && len(e.Tokens) >= len(candidateTokens) {
 			if slicesEqualInt(e.Tokens[:len(candidateTokens)], candidateTokens) {
-				c.stats.Hits++
+				c.hits.Add(1)
 				return e, true
 			}
 		}
 	}
 
-	c.stats.Misses++
+	c.misses.Add(1)
 	return nil, false
 }
 
@@ -501,11 +516,11 @@ func (c *SpeculativeBranchCache) Reclaim(prefixTokens []int, candidateTokens []i
 	}
 
 	if !ok || entry == nil {
-		c.stats.Misses++
+		c.misses.Add(1)
 		return nil, false
 	}
 
-	c.stats.Hits++
+	c.hits.Add(1)
 	c.stats.ReclaimedTokens += int64(len(candidateTokens))
 	entry.HitCount++
 	c.accessClock++
@@ -538,7 +553,7 @@ func (c *SpeculativeBranchCache) FindBestBranch(prefixTokens []int, maxDraft int
 	}
 
 	if best != nil {
-		c.stats.Hits++
+		c.hits.Add(1)
 		c.stats.ReclaimedTokens += int64(bestLen)
 		best.HitCount++
 		c.accessClock++
@@ -547,7 +562,7 @@ func (c *SpeculativeBranchCache) FindBestBranch(prefixTokens []int, maxDraft int
 		return best, true
 	}
 
-	c.stats.Misses++
+	c.misses.Add(1)
 	return nil, false
 }
 
@@ -571,13 +586,22 @@ func (c *SpeculativeBranchCache) ReclaimToSession(target *Session, prefixTokens 
 
 	// Append activations into target cache
 	tBase := target.Cache.Len()
+	quantized := target.Cache.quantized()
 	for l := 0; l < numLayers; l++ {
 		if l < len(entry.K) && l < len(entry.Kraw) && l < len(entry.V) {
 			wantBytes := numTokens * stride
 			if len(entry.K[l]) >= wantBytes && len(entry.Kraw[l]) >= wantBytes && len(entry.V[l]) >= wantBytes {
-				target.Cache.K[l] = append(target.Cache.K[l], entry.K[l][:wantBytes]...)
-				target.Cache.Kraw[l] = append(target.Cache.Kraw[l], entry.Kraw[l][:wantBytes]...)
-				target.Cache.V[l] = append(target.Cache.V[l], entry.V[l][:wantBytes]...)
+				if quantized {
+					if l < len(target.Cache.kQ8) && l < len(target.Cache.vQ8) {
+						target.Cache.kQ8[l].appendRowsBulk(entry.K[l][:wantBytes], numTokens, stride)
+						target.Cache.Kraw[l] = append(target.Cache.Kraw[l], entry.Kraw[l][:wantBytes]...)
+						target.Cache.vQ8[l].appendRowsBulk(entry.V[l][:wantBytes], numTokens, stride)
+					}
+				} else {
+					target.Cache.K[l] = append(target.Cache.K[l], entry.K[l][:wantBytes]...)
+					target.Cache.Kraw[l] = append(target.Cache.Kraw[l], entry.Kraw[l][:wantBytes]...)
+					target.Cache.V[l] = append(target.Cache.V[l], entry.V[l][:wantBytes]...)
+				}
 			}
 		}
 	}
@@ -801,6 +825,8 @@ func (c *SpeculativeBranchCache) Stats() SpeculativeBranchCacheStats {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	s := c.stats
+	s.Hits = c.hits.Load()
+	s.Misses = c.misses.Load()
 	s.Entries = len(c.entries)
 	s.BytesUsed = c.bytesUsed
 	return s
