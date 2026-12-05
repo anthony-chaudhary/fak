@@ -23,14 +23,26 @@ func (a *cudaKVFP8Adapter) qwenIngressLocked(tx *kvFP8AppendTransaction, layer i
 	if layer < 0 || layer >= tx.owner.layers {
 		return tx.uncertain(errKVFP8QwenIngress, 0)
 	}
-	qbytes, err := kvFP8AttentionBytes(tx.tokens, 24, tx.owner.heads, tx.owner.headDim)
+	kvHeads := tx.owner.heads
+	headDim := tx.owner.headDim
+	qHeads := 0
+	if len(query.Shape) == 2 && headDim > 0 {
+		qHeads = query.Shape[1] / headDim
+	} else if len(query.Shape) == 1 && headDim > 0 {
+		qHeads = query.Shape[0] / headDim
+	}
+	if qHeads <= 0 || kvHeads <= 0 || headDim <= 0 {
+		return tx.uncertain(errKVFP8QwenIngress, 0)
+	}
+	qbytes, err := kvFP8AttentionBytes(tx.tokens, qHeads, kvHeads, headDim)
 	if err != nil {
 		return tx.uncertain(err, 0)
 	}
+	kvBytes := (qbytes * kvHeads) / qHeads
 	sources := [5]Tensor{query, key, value, queryGain, keyGain}
-	input := kvFP8QwenInput{backend: &a.identity, device: 0, heads: 24, root: sources}
-	bytes := [5]int{qbytes, qbytes / 6, qbytes / 6, 256 * 4, 256 * 4}
-	widths := [5]int{24 * 256, 4 * 256, 4 * 256, 256, 256}
+	input := kvFP8QwenInput{backend: &a.identity, device: 0, heads: qHeads, root: sources}
+	bytes := [5]int{qbytes, kvBytes, kvBytes, headDim * 4, headDim * 4}
+	widths := [5]int{qHeads * headDim, kvHeads * headDim, kvHeads * headDim, headDim, headDim}
 	for i, tensor := range sources {
 		b, ok := tensor.buf.(*cudaBuf)
 		shape := i < 3 && len(tensor.Shape) == 2 && tensor.Shape[0] == tx.tokens && tensor.Shape[1] == widths[i]

@@ -34,6 +34,7 @@ type Inkling2KVDType = ServeKVDType
 const (
 	Inkling2KVF32   = ServeKVF32
 	Inkling2KVF16   = ServeKVF16
+	Inkling2KVQ8_0  = ServeKVQ8_0
 	Inkling2KVFP8   = ServeKVFP8
 	Inkling2KVNVFP4 = ServeKVNVFP4
 	Inkling2KVAsym  = ServeKVAsym
@@ -41,16 +42,7 @@ const (
 
 // ToKVCachePrecision maps Inkling2KVDType to the shared kvcache.Precision.
 func (d Inkling2KVDType) ToKVCachePrecision() kvcache.Precision {
-	switch d {
-	case Inkling2KVF16:
-		return kvcache.PrecisionFP16
-	case Inkling2KVFP8:
-		return kvcache.PrecisionFP8
-	case Inkling2KVNVFP4:
-		return kvcache.PrecisionNVFP4
-	default:
-		return kvcache.PrecisionFP32
-	}
+	return KVDTypeDescriptor{DType: d}.Precision()
 }
 
 // Inkling2KVDTypeFromPrecision converts a shared kvcache.Precision to Inkling2KVDType.
@@ -60,6 +52,8 @@ func Inkling2KVDTypeFromPrecision(p kvcache.Precision) (Inkling2KVDType, error) 
 		return Inkling2KVNVFP4, nil
 	case kvcache.PrecisionFP8:
 		return Inkling2KVFP8, nil
+	case kvcache.PrecisionQ8_0:
+		return Inkling2KVQ8_0, nil
 	case kvcache.PrecisionFP16:
 		return Inkling2KVF16, nil
 	case kvcache.PrecisionFP32, "":

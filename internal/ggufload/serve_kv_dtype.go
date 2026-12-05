@@ -11,9 +11,11 @@ type ServeKVDType uint8
 const (
 	ServeKVF32 ServeKVDType = iota
 	ServeKVF16
+	ServeKVQ8_0
 	ServeKVFP8
 	ServeKVNVFP4
 	ServeKVAsym
+	ServeKVK2V1
 )
 
 // String returns the canonical KV dtype selector token for d.
@@ -21,12 +23,16 @@ func (d ServeKVDType) String() string {
 	switch d {
 	case ServeKVF16:
 		return "f16"
+	case ServeKVQ8_0:
+		return "q8_0"
 	case ServeKVFP8:
 		return "fp8"
 	case ServeKVNVFP4:
 		return "nvfp4"
 	case ServeKVAsym:
 		return "fp8k_nvfp4v"
+	case ServeKVK2V1:
+		return "k2v1"
 	default:
 		return "f32"
 	}
@@ -35,18 +41,22 @@ func (d ServeKVDType) String() string {
 // ParseServeKVDType parses a KV dtype selector string (empty defaults to f32).
 func ParseServeKVDType(raw string) (ServeKVDType, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "k2v1":
+		return ServeKVK2V1, nil
 	case "fp8k_nvfp4v", "k8v4":
 		return ServeKVAsym, nil
 	case "nvfp4", "fp4", "e2m1":
 		return ServeKVNVFP4, nil
 	case "fp8", "e4m3", "e4m3fn":
 		return ServeKVFP8, nil
+	case "q8_0", "q8":
+		return ServeKVQ8_0, nil
 	case "f16", "fp16":
 		return ServeKVF16, nil
 	case "", "f32", "fp32":
 		return ServeKVF32, nil
 	default:
-		return ServeKVF32, fmt.Errorf("serve: KV dtype %q is not f32, f16, fp8, nvfp4, or fp8k_nvfp4v", raw)
+		return ServeKVF32, fmt.Errorf("serve: KV dtype %q is not f32, f16, q8_0, fp8, nvfp4, fp8k_nvfp4v, or k2v1", raw)
 	}
 }
 
