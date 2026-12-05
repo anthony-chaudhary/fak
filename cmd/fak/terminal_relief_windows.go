@@ -15,13 +15,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/fleetbus"
 	"github.com/anthony-chaudhary/fak/internal/terminalbarrier"
 	"github.com/anthony-chaudhary/fak/internal/terminalrelief"
-	"github.com/anthony-chaudhary/fak/internal/windowgate"
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 type terminalReliefProcess struct {
@@ -39,8 +38,7 @@ func newTerminalReliefBackgroundCommand(name string, args ...string) *exec.Cmd {
 
 func newTerminalReliefDetachedCommand(argv []string) *exec.Cmd {
 	cmd := exec.Command(argv[0], argv[1:]...)
-	windowgate.ConfigureDetachedCommand(cmd)
-	cmd.SysProcAttr.CreationFlags |= syscall.CREATE_NEW_PROCESS_GROUP
+	sysproc.ConfigureDurableChild(cmd)
 	return cmd
 }
 

@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 type OutboxManifest struct {
@@ -20,6 +22,7 @@ type GitRunner func(ctx context.Context, dir string, args ...string) ([]byte, er
 
 func defaultGitRunner(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
+	sysproc.ConfigureBackground(cmd)
 	cmd.Dir = dir
 	return cmd.CombinedOutput()
 }

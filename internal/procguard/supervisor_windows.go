@@ -23,8 +23,8 @@ func configureSysProcAttr(cmd *exec.Cmd) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.HideWindow = true
-	// CREATE_NO_WINDOW (0x08000000) | DETACHED_PROCESS (0x00000008)
-	cmd.SysProcAttr.CreationFlags |= 0x08000000 | 0x00000008
+	cmd.SysProcAttr.CreationFlags &^= 0x00000008
+	cmd.SysProcAttr.CreationFlags |= 0x08000000 | syscall.CREATE_NEW_PROCESS_GROUP
 }
 
 // killProcessGroup is a no-op on Windows; KillPID handles tree termination natively.

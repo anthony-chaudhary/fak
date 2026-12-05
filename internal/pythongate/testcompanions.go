@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 // TestCompanion is a reviewed, test-only Python file paired with an exact
@@ -86,6 +88,7 @@ for node in ast.walk(tree):
 raise SystemExit(1)
 `
 	cmd := exec.Command("python3", "-I", "-S", "-c", inspectImports, name)
+	sysproc.ConfigureBackground(cmd)
 	cmd.Stdin = bytes.NewReader(source)
 	return cmd.Run() == nil
 }

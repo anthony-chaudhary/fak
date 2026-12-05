@@ -130,6 +130,7 @@ func gitChangedFiles(repo, base, head string) ([]string, bool) {
 		return nil, true
 	}
 	cmd := exec.Command("git", "-C", repo, "diff", "--name-only", base+".."+head)
+	windowgate.ConfigureBackgroundCommand(cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, true
@@ -145,6 +146,7 @@ func gitChangedFiles(repo, base, head string) ([]string, bool) {
 
 func gitCommitExists(repo, rev string) bool {
 	cmd := exec.Command("git", "-C", repo, "rev-parse", "--verify", "--quiet", rev+"^{commit}")
+	windowgate.ConfigureBackgroundCommand(cmd)
 	return cmd.Run() == nil
 }
 

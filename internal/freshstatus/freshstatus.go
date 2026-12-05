@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 const (
@@ -681,6 +683,7 @@ func DefaultGitRunner(root string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", args...)
+	sysproc.ConfigureBackground(cmd)
 	cmd.Dir = root
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
@@ -1051,6 +1054,7 @@ func DefaultToolRunner(timeout time.Duration) ToolRunner {
 		defer cancel()
 		cmdArgs := append([]string{scriptPath}, args...)
 		cmd := exec.CommandContext(ctx, py, cmdArgs...)
+		sysproc.ConfigureBackground(cmd)
 		cmd.Dir = root
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout

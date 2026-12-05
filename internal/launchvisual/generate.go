@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 // Report is the outcome of Verify: the SVGs checked, those that differ from their render,
@@ -137,14 +139,18 @@ func DiskReader(root string) ReadFunc {
 // It returns the tree that was read so a refusal can name it.
 func GitTreeReader(root, treeish string) (ReadFunc, string, error) {
 	if treeish == "" {
-		out, err := exec.Command("git", "-C", root, "write-tree").Output()
+		cmd := exec.Command("git", "-C", root, "write-tree")
+		sysproc.ConfigureBackground(cmd)
+		out, err := cmd.Output()
 		if err != nil {
 			return nil, "", fmt.Errorf("git write-tree: %w", err)
 		}
 		treeish = strings.TrimSpace(string(out))
 	}
 	read := func(rel string) ([]byte, error) {
-		return exec.Command("git", "-C", root, "show", treeish+":"+rel).Output()
+		cmd := exec.Command("git", "-C", root, "show", treeish+":"+rel)
+		sysproc.ConfigureBackground(cmd)
+		return cmd.Output()
 	}
 	return read, treeish, nil
 }

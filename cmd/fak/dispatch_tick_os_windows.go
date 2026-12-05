@@ -17,21 +17,14 @@ func configureDispatchSpawn(cmd *exec.Cmd) {
 // one inherited hidden console. A detached Codex has no console to inherit, so
 // each PowerShell, Node, or stdio MCP child can allocate a visible one instead.
 // Other backends retain the lower-cost no-console posture from #3597.
-func configureDispatchWorkerConsole(cmd *exec.Cmd, backend string) {
+func configureDispatchWorkerConsole(cmd *exec.Cmd, _ string) {
 	if cmd == nil {
 		return
 	}
-	if dispatchWorkerNeedsHiddenConsole(backend) {
-		if cmd.SysProcAttr != nil {
-			cmd.SysProcAttr.CreationFlags &^= windowgate.DetachedProcess
-		}
-		windowgate.ConfigureBackgroundCommand(cmd)
-		return
+	if cmd.SysProcAttr != nil {
+		cmd.SysProcAttr.CreationFlags &^= windowgate.DetachedProcess
 	}
-	// Generic dispatch helpers now receive a hidden inherited console so their
-	// console descendants stay off the desktop. Long-lived non-Codex workers do
-	// not need that compatibility and retain the lower-cost detached posture.
-	windowgate.ConfigureDetachedCommand(cmd)
+	windowgate.ConfigureBackgroundCommand(cmd)
 }
 
 // dispatchPIDAlive reports whether a pid is currently running — WITHOUT spawning

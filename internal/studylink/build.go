@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 type BuildOptions struct {
@@ -447,6 +449,7 @@ func buildSeedJoin(join Join, seed witnessSeed, issueByNumber map[int]ForgeRecor
 func issueLinkedHistory(repoRoot string, issue int, path string) string {
 	pattern := fmt.Sprintf(`(^|[^0-9])#%d([^0-9]|$)`, issue)
 	cmd := exec.Command("git", "-C", repoRoot, "log", "-1", "--perl-regexp", "--format=%H", "--grep="+pattern, "--", path)
+	sysproc.ConfigureBackground(cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		return ""
@@ -834,11 +837,13 @@ func cleanRepoRoot(root string) (string, error) {
 
 func repositoryState(root string) (string, []string, error) {
 	revCmd := exec.Command("git", "-C", root, "rev-parse", "HEAD")
+	sysproc.ConfigureBackground(revCmd)
 	revBytes, err := revCmd.Output()
 	if err != nil {
 		return "", nil, err
 	}
 	listCmd := exec.Command("git", "-C", root, "ls-files", "-z")
+	sysproc.ConfigureBackground(listCmd)
 	listBytes, err := listCmd.Output()
 	if err != nil {
 		return "", nil, err
@@ -856,6 +861,7 @@ func repositoryState(root string) (string, []string, error) {
 
 func repositoryPathsAtRevision(root, revision string) ([]string, error) {
 	cmd := exec.Command("git", "-C", root, "ls-tree", "-r", "--name-only", "-z", revision)
+	sysproc.ConfigureBackground(cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, err

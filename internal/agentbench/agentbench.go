@@ -25,6 +25,7 @@ import (
 
 	"github.com/anthony-chaudhary/fak/internal/agentbench/profileplan"
 	"github.com/anthony-chaudhary/fak/internal/agentbench/taskrun"
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 const (
@@ -1646,12 +1647,14 @@ func renderFrozenSource(paths []string, revision, selection string, read func(st
 
 func gitText(repo string, args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+	sysproc.ConfigureBackground(cmd)
 	out, err := cmd.Output()
 	return strings.TrimSpace(string(out)), err
 }
 
 func gitBlob(repo, object string, limit int) ([]byte, error) {
 	cmd := exec.Command("git", "-C", repo, "show", object)
+	sysproc.ConfigureBackground(cmd)
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err

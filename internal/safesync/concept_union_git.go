@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 // conceptGitTimeout bounds every read-only git call so a wedged repository or a
@@ -25,6 +27,7 @@ func (g gitConceptReader) run(args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), conceptGitTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", g.dir}, args...)...)
+	sysproc.ConfigureBackground(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

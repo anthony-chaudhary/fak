@@ -26,11 +26,11 @@ func TestTerminalReliefSpawnModesSuppressConsoleWindows(t *testing.T) {
 		t.Fatal("terminal-relief dashboard relaunch would show a window")
 	}
 	const detachedProcess = 0x00000008
-	if detached.SysProcAttr.CreationFlags&detachedProcess == 0 {
-		t.Fatalf("terminal-relief dashboard flags %#x omit DETACHED_PROCESS", detached.SysProcAttr.CreationFlags)
+	if detached.SysProcAttr.CreationFlags&detachedProcess != 0 {
+		t.Fatalf("terminal-relief dashboard flags %#x must not set DETACHED_PROCESS (children flash visible consoles)", detached.SysProcAttr.CreationFlags)
 	}
-	if detached.SysProcAttr.CreationFlags&0x08000000 != 0 {
-		t.Fatalf("terminal-relief dashboard flags %#x combine mutually exclusive CREATE_NO_WINDOW and DETACHED_PROCESS", detached.SysProcAttr.CreationFlags)
+	if detached.SysProcAttr.CreationFlags&0x08000000 == 0 {
+		t.Fatalf("terminal-relief dashboard flags %#x omit CREATE_NO_WINDOW", detached.SysProcAttr.CreationFlags)
 	}
 	if detached.SysProcAttr.CreationFlags&syscall.CREATE_NEW_PROCESS_GROUP == 0 {
 		t.Fatalf("terminal-relief dashboard flags %#x omit CREATE_NEW_PROCESS_GROUP", detached.SysProcAttr.CreationFlags)

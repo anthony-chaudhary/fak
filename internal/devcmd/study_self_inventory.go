@@ -15,6 +15,7 @@ import (
 
 	"github.com/anthony-chaudhary/fak/internal/committedtree"
 	"github.com/anthony-chaudhary/fak/internal/studymonitor"
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 const studySelfInventoryCacheSchema = "fak-study-self-inventory-verification-cache/1"
@@ -238,6 +239,7 @@ func resolveStudyInventoryRoot(root string) (string, error) {
 		return filepath.Abs(root)
 	}
 	cmd := exec.Command("git", "rev-parse", "--show-toplevel")
+	sysproc.ConfigureBackground(cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("not in a Git repository: %w", err)

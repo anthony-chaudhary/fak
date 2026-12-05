@@ -43,6 +43,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 // GraphClass is the audited classification of one decode path or primitive pin.
@@ -257,7 +259,9 @@ type GraphAuditResult struct {
 // gitHeadSHA best-effort resolves the HEAD short SHA of root ("" outside a git
 // tree or when git is unavailable — fixtures audit cleanly without one).
 func gitHeadSHA(root string) string {
-	out, err := exec.Command("git", "-C", root, "rev-parse", "HEAD").Output()
+	cmd := exec.Command("git", "-C", root, "rev-parse", "HEAD")
+	sysproc.ConfigureBackground(cmd)
+	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}

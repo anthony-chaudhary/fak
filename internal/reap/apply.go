@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 type fileSnapshot struct {
@@ -385,6 +387,7 @@ func runDeleteVerify(root string, verifyCmd []string, removedFiles []string) err
 
 	buildArgs := append([]string{"build"}, pkgs...)
 	buildCmd := exec.Command("go", buildArgs...)
+	sysproc.ConfigureBackground(buildCmd)
 	buildCmd.Dir = root
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("go build failed: %w: %s", err, strings.TrimSpace(string(out)))
@@ -392,6 +395,7 @@ func runDeleteVerify(root string, verifyCmd []string, removedFiles []string) err
 
 	vetArgs := append([]string{"vet"}, pkgs...)
 	vetCmd := exec.Command("go", vetArgs...)
+	sysproc.ConfigureBackground(vetCmd)
 	vetCmd.Dir = root
 	if out, err := vetCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("go vet failed: %w: %s", err, strings.TrimSpace(string(out)))

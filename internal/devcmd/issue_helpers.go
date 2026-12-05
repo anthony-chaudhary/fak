@@ -113,7 +113,7 @@ func runTaskHandoffGH(args []string) (string, string, bool) {
 }
 
 func configureDispatchHelperCommand(cmd *exec.Cmd) {
-	windowgate.ConfigureDetachedCommand(cmd)
+	windowgate.ConfigureBackgroundCommand(cmd)
 }
 
 func runBoundedGHCmd(ctx context.Context, cmd *exec.Cmd, timeout time.Duration) (string, string, bool) {

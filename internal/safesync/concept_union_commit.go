@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 // Refusals added with the merge-commit apply (#14090 slice 7). They are closed codes
@@ -119,6 +121,7 @@ func conceptGitOutTimeout(timeout time.Duration, dir string, env []string, stdin
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	sysproc.ConfigureBackground(cmd)
 	cmd.Env = append(append(os.Environ(), conceptMergeIdentity...), env...)
 	cmd.Stdin = bytes.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
@@ -146,7 +149,9 @@ func killConceptProcessTree(p *os.Process) error {
 		return nil
 	}
 	if runtime.GOOS == "windows" {
-		_ = exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(p.Pid)).Run()
+		killCmd := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(p.Pid))
+		sysproc.ConfigureBackground(killCmd)
+		_ = killCmd.Run()
 	}
 	return p.Kill()
 }

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 // discoverToolchainOS implements Windows-specific toolchain discovery.
@@ -181,6 +183,7 @@ func IngestVsDevEnv(vsDevCmdPath string) (map[string]string, error) {
 
 	cmdLine := fmt.Sprintf(`"%s" -no_logo -arch=amd64 -host_arch=amd64 >nul && set`, vsDevCmdPath)
 	cmd := exec.Command("cmd.exe", "/s", "/c", cmdLine)
+	sysproc.ConfigureBackground(cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("executing VsDevCmd.bat: %w", err)

@@ -47,6 +47,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 // H2DClass is the cadence class of an inventoried H2D call site. Per-token and
@@ -486,7 +488,9 @@ Exit codes: 0 PASS, 1 drift detected, 2 usage/IO error.`
 
 // headSHAAt returns the short git HEAD sha of root ("unknown" when unavailable).
 func headSHAAt(root string) string {
-	out, err := exec.Command("git", "-C", root, "rev-parse", "--short", "HEAD").Output()
+	cmd := exec.Command("git", "-C", root, "rev-parse", "--short", "HEAD")
+	sysproc.ConfigureBackground(cmd)
+	out, err := cmd.Output()
 	if err != nil {
 		return "unknown"
 	}

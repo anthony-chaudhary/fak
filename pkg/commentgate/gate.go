@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 // Report summarizes staged Go comment-gate results.
@@ -545,6 +547,7 @@ func readGitBlob(root string, env []string, spec string) ([]byte, error) {
 
 func readGitBlobOptional(root string, env []string, spec string) ([]byte, bool, error) {
 	cmd := exec.Command("git", "-C", root, "show", spec)
+	sysproc.ConfigureBackground(cmd)
 	if len(env) > 0 {
 		cmd.Env = env
 	}
@@ -565,6 +568,7 @@ func readGitBlobOptional(root string, env []string, spec string) ([]byte, bool, 
 func runGit(root string, env []string, args ...string) ([]byte, error) {
 	full := append([]string{"-C", root}, args...)
 	cmd := exec.Command("git", full...)
+	sysproc.ConfigureBackground(cmd)
 	if len(env) > 0 {
 		cmd.Env = env
 	}

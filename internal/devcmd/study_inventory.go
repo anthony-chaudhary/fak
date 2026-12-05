@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/studymonitor"
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 func RunStudyInventory(stdout, stderr io.Writer, args []string) int {
@@ -128,6 +129,7 @@ func hasStudySelfFlag(args []string) bool {
 
 func gitHeadRevision(root string) (string, error) {
 	cmd := exec.Command("git", "-C", root, "rev-parse", "HEAD")
+	sysproc.ConfigureBackground(cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", err

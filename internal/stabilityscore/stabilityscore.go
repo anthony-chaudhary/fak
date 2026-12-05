@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 const (
@@ -688,6 +690,7 @@ func untaggedClaims(claimsText string) []string {
 
 func gitTrackedFiles(ctx context.Context, root string) ([]string, error) {
 	cmd := exec.CommandContext(ctx, "git", "ls-files", "-z")
+	sysproc.ConfigureBackground(cmd)
 	cmd.Dir = root
 	out, err := cmd.Output()
 	if err != nil {

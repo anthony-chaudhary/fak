@@ -10,6 +10,6 @@ import (
 
 func graphCommand(name string, args ...string) *exec.Cmd {
 	cmd := exec.Command(name, args...)
-	windowgate.ConfigureDetachedCommand(cmd)
+	windowgate.ConfigureBackgroundCommand(cmd)
 	return cmd
 }

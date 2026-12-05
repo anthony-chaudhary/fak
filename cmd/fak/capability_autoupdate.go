@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/anthony-chaudhary/fak/internal/windowgate"
 )
 
 const (
@@ -244,6 +246,9 @@ func resolveCapabilityAutoUpgradeCheckout() (root, executable string, err error)
 
 func runCapabilityAutoUpgradeProcess(executable string, args []string, stdin io.Reader, stdout, stderr io.Writer, env []string) error {
 	cmd := exec.Command(executable, args...)
+	if stdin == nil {
+		windowgate.ConfigureBackgroundCommand(cmd)
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.Env = stdin, stdout, stderr, env
 	return cmd.Run()
 }

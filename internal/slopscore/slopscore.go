@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/clonescan"
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 const Schema = "fleet-code-slop-scorecard/1"
@@ -353,6 +354,7 @@ func scoreDeadCode(prodFiles, testFiles map[string]string) KPIResult {
 
 func gitTrackedGoFiles(ctx context.Context, root string) ([]string, error) {
 	cmd := exec.CommandContext(ctx, "git", "ls-files", "-z", "--", "*.go")
+	sysproc.ConfigureBackground(cmd)
 	cmd.Dir = root
 	out, err := cmd.Output()
 	if err != nil {

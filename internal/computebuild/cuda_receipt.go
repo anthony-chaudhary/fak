@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 const CUDANativeBuildReceiptSchema = "fak.cuda-native-build-receipt.v1"
@@ -185,6 +187,7 @@ func newCUDANativeReceipt(ctx context.Context, root, arch string, nccl bool) *CU
 	}
 	git := func(args ...string) (string, bool) {
 		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", root}, args...)...)
+		sysproc.ConfigureBackground(cmd)
 		out, err := cmd.Output()
 		return strings.TrimSpace(string(out)), err == nil
 	}

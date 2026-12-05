@@ -151,7 +151,9 @@ func realToolEnv() toolEnv {
 }
 
 func pythonWorkflowModules() error {
-	out, err := exec.Command("python", "-c", "import yaml, openapi_spec_validator").CombinedOutput()
+	cmd := exec.Command("python", "-c", "import yaml, openapi_spec_validator")
+	windowgate.ConfigureBackgroundCommand(cmd)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -437,6 +439,7 @@ func localChangedPaths(repo, base, head string, committedOnly bool) ([]string, b
 		return changed, failClosed, nil
 	}
 	cmd := exec.Command("git", "-C", repo, "diff", "--name-only", "HEAD")
+	windowgate.ConfigureBackgroundCommand(cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		return changed, true, nil
@@ -450,7 +453,9 @@ func localChangedPaths(repo, base, head string, committedOnly bool) ([]string, b
 }
 
 func mergeBaseOriginMain(repo string) (string, error) {
-	out, err := exec.Command("git", "-C", repo, "merge-base", "HEAD", "origin/main").Output()
+	cmd := exec.Command("git", "-C", repo, "merge-base", "HEAD", "origin/main")
+	windowgate.ConfigureBackgroundCommand(cmd)
+	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("cannot compute -base (merge-base HEAD origin/main): %w; run git fetch origin or pass -base", err)
 	}

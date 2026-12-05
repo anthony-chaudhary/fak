@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/amdgpu"
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 const amdStrixValidateProducer = "fak-dev amd-strix-validate"
@@ -44,6 +45,7 @@ func defaultGitRevParse(ctx context.Context, dir string, args ...string) (string
 		dir = "."
 	}
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir, "rev-parse"}, args...)...)
+	sysproc.ConfigureBackground(cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", err
@@ -56,6 +58,7 @@ func defaultGitStatus(ctx context.Context, dir string) (string, error) {
 		dir = "."
 	}
 	cmd := exec.CommandContext(ctx, "git", "-C", dir, "status", "--porcelain")
+	sysproc.ConfigureBackground(cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", err
