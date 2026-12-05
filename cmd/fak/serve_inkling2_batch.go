@@ -747,7 +747,9 @@ func newInkling2LoopBatchEngine(scalar inkling2ScalarGenerate, model *ggufload.I
 	}
 	if on, _ := cohorts.UsePrefixStore(lookup); on {
 		e.loneCohort = true
-		e.setPrefixStoreTenantSalt = cohorts.SetPrefixStoreTenantSalt
+		if setter, ok := any(cohorts).(interface{ SetPrefixStoreTenantSalt(string) }); ok {
+			e.setPrefixStoreTenantSalt = setter.SetPrefixStoreTenantSalt
+		}
 		e.prefixStats = cohorts.PrefixStats
 	}
 	if v, _ := lookup("FAK_INKLING2_TRACE"); v == "1" {
