@@ -122,8 +122,16 @@ type DistComm struct {
 	// pendingMu guards pending: frames a DistTransport link reader already claimed
 	// off the wire, held here so the collective read paths observe them in arrival
 	// order before touching the wire again. Empty when no transport wraps the group.
-	pendingMu sync.Mutex
-	pending   [][]byte
+	pendingMu   sync.Mutex
+	pendingCond *sync.Cond
+	pending     map[net.Conn]*connPending
+}
+
+type connPending struct {
+	frames [][]byte
+	pumped bool
+	closed bool
+	err    error
 }
 
 // Rank returns this handle's rank in [0,Size).
@@ -207,27 +215,70 @@ func (g *DistComm) linkConn(peer int) net.Conn {
 	return nil
 }
 
-// enqueuePending parks a frame a DistTransport link reader claimed off the wire, so the
-// collective read paths drain it in arrival order (readFrameAny).
-func (g *DistComm) enqueuePending(frame []byte) {
+func (g *DistComm) ensurePendingLocked(conn net.Conn) *connPending {
+	if g.pendingCond == nil {
+		g.pendingCond = sync.NewCond(&g.pendingMu)
+	}
+	if g.pending == nil {
+		g.pending = make(map[net.Conn]*connPending)
+	}
+	cp := g.pending[conn]
+	if cp == nil {
+		cp = &connPending{}
+		g.pending[conn] = cp
+	}
+	return cp
+}
+
+func (g *DistComm) attachPump(conn net.Conn) {
 	g.pendingMu.Lock()
-	g.pending = append(g.pending, frame)
+	cp := g.ensurePendingLocked(conn)
+	cp.pumped = true
+	cp.closed = false
+	cp.err = nil
 	g.pendingMu.Unlock()
 }
 
-// readFrameAny yields the next framed payload for this link: a frame already parked in
-// pending wins (preserving arrival order), else the wire itself is read.
+func (g *DistComm) enqueuePending(conn net.Conn, frame []byte) {
+	g.pendingMu.Lock()
+	cp := g.ensurePendingLocked(conn)
+	cp.frames = append(cp.frames, frame)
+	g.pendingCond.Broadcast()
+	g.pendingMu.Unlock()
+}
+
+func (g *DistComm) failPending(conn net.Conn, err error) {
+	g.pendingMu.Lock()
+	cp := g.ensurePendingLocked(conn)
+	cp.closed = true
+	cp.err = err
+	g.pendingCond.Broadcast()
+	g.pendingMu.Unlock()
+}
+
 func (g *DistComm) readFrameAny(conn net.Conn) ([]byte, error) {
 	g.pendingMu.Lock()
-	var frame []byte
-	if len(g.pending) > 0 {
-		frame = g.pending[0]
-		g.pending = g.pending[1:]
+	cp := g.pending[conn]
+	if cp != nil {
+		for len(cp.frames) == 0 && cp.pumped && !cp.closed {
+			g.pendingCond.Wait()
+		}
+		if len(cp.frames) > 0 {
+			frame := cp.frames[0]
+			cp.frames = cp.frames[1:]
+			g.pendingMu.Unlock()
+			return frame, nil
+		}
+		if cp.closed {
+			err := cp.err
+			if err == nil {
+				err = io.EOF
+			}
+			g.pendingMu.Unlock()
+			return nil, err
+		}
 	}
 	g.pendingMu.Unlock()
-	if frame != nil {
-		return frame, nil
-	}
 	return readFrame(conn)
 }
 

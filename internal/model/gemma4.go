@@ -138,7 +138,7 @@ func (m *Model) gemma4ProjectQKV(l int, xn [][]float32, ropeFreqs []float64, pos
 	p := func(s string) string { return layerName(l, s) }
 	mat := residentKernel{m}
 
-	hasV := m.has(p("self_attn.v_proj.weight"))
+	hasV := m.hasWeight(p("self_attn.v_proj.weight"))
 	qNorm := m.tensorOptional(p("self_attn.q_norm.weight"))
 	kNorm := m.tensorOptional(p("self_attn.k_norm.weight"))
 

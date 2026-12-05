@@ -625,7 +625,7 @@ func (s *GLM5NextSession) kdaLayer(l int, x []float32) []float32 {
 			if gf <= 20 {
 				sp = math.Log(1 + math.Exp(gf))
 			}
-			gExp[i] = float32(-float64(decayRate) * sp)
+			gExp[i] = float32(math.Exp(-float64(decayRate) * sp))
 		}
 	}
 	// beta = sigmoid(b_proj(x)) per head.

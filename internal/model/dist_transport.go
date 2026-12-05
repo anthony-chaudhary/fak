@@ -139,6 +139,7 @@ func NewDistTransport(g *DistComm) DistTransport {
 		}
 		t.links[r] = DistLink{Peer: r, Up: true}
 		t.inbox[r] = make(chan []byte, 8)
+		g.attachPump(conn)
 		t.wg.Add(1)
 		go t.pump(r, conn)
 	}
@@ -154,23 +155,26 @@ func (t *distTransport) pump(peer int, conn net.Conn) {
 	for {
 		select {
 		case <-t.stop:
+			t.g.failPending(conn, net.ErrClosed)
 			return
 		default:
 		}
 		frame, err := readFrame(conn)
 		if err != nil {
 			t.failLink(peer, ClassifyDistTransportError(err))
+			t.g.failPending(conn, err)
 			return
 		}
 		if len(frame) == 0 {
 			t.failLink(peer, ErrCorrupt)
+			t.g.failPending(conn, ErrCorrupt)
 			return
 		}
 		if distOp(frame[0]) == opTransportCtrl {
 			t.deliverControl(peer, frame[1:])
 			continue
 		}
-		t.g.enqueuePending(frame)
+		t.g.enqueuePending(conn, frame)
 	}
 }
 
