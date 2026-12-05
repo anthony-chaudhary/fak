@@ -16,12 +16,17 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/modelreg"
 )
 
-const modelUsage = "usage: fak model <fit|plan|load|pull|quantize|ls|provider-contracts|qwen38-ladder|canary-gate|canary-run|acceptance-gate|acceptance-run|acceptance-refold|readiness-inventory|preflight|trace-stub> ...\n" +
+const modelUsage = "usage: fak model <fit|plan|load|pull|quantize|imatrix|bake|merge|steer|project|ls|provider-contracts|qwen38-ladder|canary-gate|canary-run|acceptance-gate|acceptance-run|acceptance-refold|readiness-inventory|preflight|trace-stub> ...\n" +
 	"  fak model fit compose|plan|check|compare declared multi-device memory fit; no deployment\n" +
 	"  fak model plan         choose a Qwen3.8-27B load from goals and declared capacity without downloading\n" +
 	"  fak model load <ref>   resolve a model ref (alias | hf://… | path) to a cached file path\n" +
 	"  fak model pull <ref>   download a model ref into the local cache (alias-aware)\n" +
-	"  fak model quantize     convert local F32 GGUF matrices to q4_k/q5_k/q6_k; new output only\n" +
+	"  fak model quantize     convert local F32 GGUF or MXFP4 Safetensors to q4_k/q5_k/q6_k/q4_k_m/mxfp4\n" +
+	"  fak model imatrix      calibrate or inspect an importance matrix (.dat/.json)\n" +
+	"  fak model bake         bake a PEFT LoRA adapter into a new Safetensors checkpoint\n" +
+	"  fak model merge        merge Safetensors models via SLERP, Task Arithmetic, TIES, or DARE\n" +
+	"  fak model steer        validate or inspect a CAA/CAST residual steering vector spec\n" +
+	"  fak model project      apply directional orthogonalization with stock-lane isolation\n" +
 	"  fak model ls           list known model aliases and which are cached locally\n" +
 	"  fak model info <ref>   report cached checkpoint metadata (family/format/context/weights/memory floor) from the local cache\n" +
 	"  fak model provider-contracts inspect canonical provider behavior and provenance (--json for complete records)\n" +
@@ -54,6 +59,18 @@ func cmdModel(args []string) {
 		os.Exit(runModelPlan(os.Stdout, os.Stderr, args[1:]))
 	case "quantize":
 		os.Exit(runModelQuantize(os.Stdout, os.Stderr, args[1:]))
+	case "imatrix":
+		os.Exit(runModelImatrix(os.Stdout, os.Stderr, args[1:]))
+	case "bake":
+		os.Exit(runModelBake(os.Stdout, os.Stderr, args[1:]))
+	case "merge":
+		os.Exit(runModelMerge(os.Stdout, os.Stderr, args[1:]))
+	case "steer":
+		os.Exit(runModelSteer(os.Stdout, os.Stderr, args[1:]))
+	case "project":
+		os.Exit(runModelProject(os.Stdout, os.Stderr, args[1:]))
+	case "export":
+		os.Exit(runModelExport(os.Stdout, os.Stderr, args[1:]))
 	case "load":
 		cmdModelLoad(args[1:])
 	case "pull":
