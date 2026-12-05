@@ -126,7 +126,7 @@ func runServeWeightKeeper(stdout, stderr io.Writer, argv []string) int {
 	}
 }
 
-func loadInkling2FromWeightKeeper(sockPath, ggufPath string, be compute.Backend) (*ggufload.Inkling2LoopModel, *ggufload.Inkling2SlabManifest, error) {
+func LoadModelFromWeightKeeper(sockPath, ggufPath string, be compute.Backend) (*ggufload.LoadedSlabModel, *ggufload.GGUFTensorSlabManifest, error) {
 	conn, err := net.DialTimeout("unix", sockPath, 5*time.Second)
 	if err != nil {
 		return nil, nil, err
@@ -142,15 +142,34 @@ func loadInkling2FromWeightKeeper(sockPath, ggufPath string, be compute.Backend)
 		return nil, nil, err
 	}
 	defer os.NewFile(uintptr(fd), "vmm-import-fd").Close()
-	manifest, err := ggufload.DecodeInkling2SlabManifest(bytes.NewReader(meta))
+	manifest, err := ggufload.DecodeTensorSlabManifest(bytes.NewReader(meta))
+	if err != nil || manifest.SlabBytes == 0 {
+		ink2Manifest, ierr := ggufload.DecodeInkling2SlabManifest(bytes.NewReader(meta))
+		if ierr != nil {
+			if err != nil {
+				return nil, nil, err
+			}
+			return nil, nil, ierr
+		}
+		manifest = ink2Manifest.ToGeneric()
+	}
+	loaded, err := ggufload.AttachModelFromVMMSlab(be, fd, ggufPath, manifest)
 	if err != nil {
 		return nil, nil, err
 	}
-	m, err := ggufload.AttachInkling2LoopDeviceFromVMMSlab(be, fd, ggufPath, manifest)
+	return loaded, manifest, nil
+}
+
+func loadInkling2FromWeightKeeper(sockPath, ggufPath string, be compute.Backend) (*ggufload.Inkling2LoopModel, *ggufload.Inkling2SlabManifest, error) {
+	loaded, manifest, err := LoadModelFromWeightKeeper(sockPath, ggufPath, be)
 	if err != nil {
 		return nil, nil, err
 	}
-	return m, manifest, nil
+	if loaded.Inkling2 == nil {
+		_ = loaded.Close()
+		return nil, nil, fmt.Errorf("weight-keeper: loaded model %q (%s) is not inkling2", manifest.ModelFamily, manifest.Arch)
+	}
+	return loaded.Inkling2, manifest.ToInkling2(), nil
 }
 
 func prewarmInkling2StandbyHostExperts(ggufPath string, be compute.Backend, stderr io.Writer) {

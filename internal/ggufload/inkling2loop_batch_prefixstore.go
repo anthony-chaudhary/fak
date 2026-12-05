@@ -45,22 +45,7 @@ type ink2PrefixEntry struct {
 	used      uint64
 }
 
-// Inkling2PrefixStoreStats counts what the cross-request prefix store did.
-type Inkling2PrefixStoreStats struct {
-	Lookups, Hits uint64
-	// Misses counts lookups that found no entry in RAM or on disk; Lookups == Hits + Misses.
-	Misses           uint64
-	HitTokens        uint64
-	Saves, Evictions uint64
-	Entries          int
-	HeldBytes        int64
-	DiskSpills       uint64
-	DiskHits         uint64
-	DiskEvictions    uint64
-	DiskErrors       uint64
-	DiskEntries      int
-	DiskHeldBytes    int64
-}
+type Inkling2PrefixStoreStats = KVPageSnapshotStoreStats
 
 const (
 	// inkling2PrefixMinDefault is the shortest prefix worth a checkpoint: below it the
@@ -207,19 +192,7 @@ func (st *inkling2PrefixStore) closeDisk() {
 }
 
 func inkling2HasPrefix(prompt, tokens []int) bool {
-	n := len(tokens)
-	if n > len(prompt) {
-		return false
-	}
-	if n > 0 && prompt[n-1] != tokens[n-1] {
-		return false
-	}
-	for i, t := range tokens {
-		if prompt[i] != t {
-			return false
-		}
-	}
-	return true
+	return hasTokenPrefix(prompt, tokens)
 }
 
 // lookup returns the longest entry that is a prefix of prompt and leaves at least its

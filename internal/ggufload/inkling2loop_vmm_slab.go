@@ -1,8 +1,6 @@
 package ggufload
 
 import (
-	"crypto/sha256"
-	"encoding/binary"
 	"encoding/gob"
 	"fmt"
 	"io"
@@ -15,62 +13,15 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model"
 )
 
-const Inkling2SlabLayoutVersion uint32 = 2
+const Inkling2SlabLayoutVersion uint32 = TensorSlabLayoutVersion
 
-type Inkling2SlabDeviceEntry struct {
-	IsExpert    bool
-	Role        string
-	Layer       int
-	CtrlIdx     int
-	Typ         TensorType
-	Dtype       compute.Dtype
-	Layout      compute.Layout
-	Rows        int
-	Cols        int
-	PadK        int
-	Experts     int
-	Offset      int64
-	Bytes       int64
-	ScaleOffset int64
-	ScaleBytes  int64
-	QuantBlock  int
-}
+type Inkling2SlabDeviceEntry = SlabDeviceEntry
 
-type Inkling2SlabHostVec struct {
-	Role   string
-	Layer  int
-	SubIdx int
-	Offset int
-	Len    int
-}
+type Inkling2SlabHostVec = SlabHostVec
 
-type Inkling2SlabHostMat struct {
-	Role       string
-	Layer      int
-	CtrlIdx    int
-	Name       string
-	Typ        TensorType
-	Rows       int
-	Cols       int
-	RowBytes   int
-	ShardPath  string
-	FileOffset int64
-	ByteLen    int64
-	Raw        []byte
-}
+type Inkling2SlabHostMat = SlabHostMat
 
-type Inkling2SlabHostExperts struct {
-	Role       string
-	Layer      int
-	Typ        TensorType
-	Rows       int
-	Cols       int
-	Experts    int
-	ShardPath  string
-	FileOffset int64
-	ByteLen    int64
-	Raw        []byte
-}
+type Inkling2SlabHostExperts = SlabHostExperts
 
 type Inkling2SlabManifest struct {
 	Version            uint32
@@ -107,73 +58,14 @@ func DecodeInkling2SlabManifest(r io.Reader) (*Inkling2SlabManifest, error) {
 }
 
 func inkling2GGUFIdentity(path string) (size int64, mtime int64, sum [32]byte, err error) {
-	paths := []string{path}
-	if count, ok := shardPathCount(path); ok && count > 1 {
-		first, ferr := firstShardPath(path)
-		if ferr != nil {
-			return 0, 0, sum, ferr
-		}
-		all, serr := shardPaths(first, count)
-		if serr != nil {
-			return 0, 0, sum, serr
-		}
-		paths = all
-	}
-	h := sha256.New()
-	var buf [65536]byte
-	var szBuf [8]byte
-	for _, p := range paths {
-		f, err := os.Open(p)
-		if err != nil {
-			return 0, 0, sum, err
-		}
-		st, err := f.Stat()
-		if err != nil {
-			f.Close()
-			return 0, 0, sum, err
-		}
-		fsz := st.Size()
-		fmtTime := st.ModTime().UnixNano()
-		size += fsz
-		if fmtTime > mtime {
-			mtime = fmtTime
-		}
-		binary.LittleEndian.PutUint64(szBuf[:], uint64(fsz))
-		h.Write(szBuf[:])
-		n, _ := io.ReadFull(f, buf[:])
-		h.Write(buf[:n])
-		if fsz > int64(len(buf)) {
-			if _, err := f.Seek(-int64(len(buf)), io.SeekEnd); err == nil {
-				n2, _ := io.ReadFull(f, buf[:])
-				h.Write(buf[:n2])
-			}
-		}
-		f.Close()
-	}
-	copy(sum[:], h.Sum(nil))
-	return size, mtime, sum, nil
+	return GGUFIdentity(path)
 }
 
 func ValidateInkling2SlabManifest(m *Inkling2SlabManifest, ggufPath string) error {
 	if m == nil {
 		return fmt.Errorf("inkling2 vmm slab: nil manifest")
 	}
-	if m.Version != Inkling2SlabLayoutVersion {
-		return fmt.Errorf("inkling2 vmm slab: layout version %d != %d", m.Version, Inkling2SlabLayoutVersion)
-	}
-	if m.SlabBytes <= 0 {
-		return fmt.Errorf("inkling2 vmm slab: invalid slab size %d", m.SlabBytes)
-	}
-	if ggufPath != "" {
-		sz, mt, sum, err := inkling2GGUFIdentity(ggufPath)
-		if err != nil {
-			return fmt.Errorf("inkling2 vmm slab: stat %s: %w", ggufPath, err)
-		}
-		if sz != m.GGUFSize || mt != m.GGUFMtimeUnixNano || sum != m.GGUFIdentitySHA256 {
-			return fmt.Errorf("inkling2 vmm slab: GGUF identity mismatch for %s", ggufPath)
-		}
-	}
-	return nil
+	return ValidateTensorSlabManifest(m.ToGeneric(), ggufPath)
 }
 
 func align256(n int64) int64 {
@@ -187,98 +79,12 @@ type inkling2PreparedSlabPayload struct {
 }
 
 func prepareInkling2SlabPayload(typ TensorType, raw []byte, rows, cols int) (inkling2PreparedSlabPayload, error) {
-	var out inkling2PreparedSlabPayload
-	out.entry.Typ = typ
-	out.entry.Rows = rows
-	out.entry.Cols = cols
-	out.entry.PadK = cols
-	out.entry.Layout = compute.RowMajor
-	switch typ {
-	case TensorNVFP4:
-		payload, packedBytes, err := repackInkling2NVFP4Payload(raw, rows, cols)
-		if err != nil {
-			return out, err
-		}
-		out.entry.Dtype = compute.NVFP4
-		out.entry.QuantBlock = compute.NVFP4BlockSize
-		out.mainBytes = payload[:packedBytes]
-		out.scaleBytes = payload[packedBytes:]
-		return out, nil
-	case TensorQ8_0:
-		const blk, blkBytes = 32, 34
-		nblk := rows * cols / blk
-		if cols%blk != 0 || len(raw) != nblk*blkBytes {
-			return out, fmt.Errorf("inkling2_loop: Q8_0 [%d %d] payload of %d bytes", rows, cols, len(raw))
-		}
-		codes := make([]byte, rows*cols)
-		scales := make([]byte, nblk*4)
-		for b := 0; b < nblk; b++ {
-			src := raw[b*blkBytes : (b+1)*blkBytes]
-			s := f16At(src, 0)
-			bits := *(*[4]byte)(unsafe.Pointer(&s))
-			copy(scales[b*4:b*4+4], bits[:])
-			copy(codes[b*blk:(b+1)*blk], src[2:])
-		}
-		out.entry.Dtype = compute.Q8_0
-		out.entry.QuantBlock = blk
-		out.mainBytes = codes
-		out.scaleBytes = scales
-		return out, nil
-	case TensorQ3_K:
-		out.entry.Dtype = compute.Q3_K
-		out.mainBytes = raw
-		return out, nil
-	case TensorQ4_K:
-		out.entry.Dtype = compute.Q4_K
-		out.mainBytes = raw
-		return out, nil
-	case TensorQ5_K:
-		out.entry.Dtype = compute.Q5_K
-		out.mainBytes = raw
-		return out, nil
-	case TensorQ6_K:
-		out.entry.Dtype = compute.Q6_K
-		out.mainBytes = raw
-		return out, nil
-	case TensorIQ2_XXS, TensorIQ2_XS, TensorIQ2_S, TensorIQ1_M, TensorIQ3_XXS, TensorIQ3_S, TensorIQ4_XS:
-		out.entry.Dtype = inkling2RawIQDtype[typ]
-		out.mainBytes = raw
-		return out, nil
-	case TensorQ2_0, TensorQ2_0G64:
-		codes, scales, blk, err := inkling2Q2_0Split(typ, raw, rows, cols)
-		if err != nil {
-			return out, err
-		}
-		out.entry.Dtype = compute.Q2_0
-		out.entry.QuantBlock = blk
-		out.mainBytes = codes
-		if len(scales) > 0 {
-			out.scaleBytes = unsafe.Slice((*byte)(unsafe.Pointer(&scales[0])), len(scales)*4)
-		}
-		return out, nil
-	case TensorIQ4_NL:
-		padded, padK := inkling2PadIQ4NL(raw, rows, cols)
-		out.entry.Dtype = compute.IQ4_NL
-		out.entry.PadK = padK
-		out.mainBytes = padded
-		return out, nil
-	case TensorF32, TensorF16, TensorBF16:
-		rb, err := inkling2RowBytes(typ, cols)
-		if err != nil {
-			return out, err
-		}
-		f := make([]float32, rows*cols)
-		for r := 0; r < rows; r++ {
-			if err := inkling2DequantRow(typ, raw[r*rb:(r+1)*rb], f[r*cols:(r+1)*cols]); err != nil {
-				return out, err
-			}
-		}
-		out.entry.Dtype = compute.F32
-		out.mainBytes = unsafe.Slice((*byte)(unsafe.Pointer(&f[0])), len(f)*4)
-		return out, nil
-	default:
-		return out, &UnsupportedInkling2LoopTensorTypeError{Type: typ}
-	}
+	p, err := PrepareSlabTensorPayload(typ, raw, rows, cols)
+	return inkling2PreparedSlabPayload{
+		entry:      p.Entry,
+		mainBytes:  p.MainBytes,
+		scaleBytes: p.ScaleBytes,
+	}, err
 }
 
 func packHostVecs(w *model.Inkling2LoopWeights) ([]float32, []Inkling2SlabHostVec) {

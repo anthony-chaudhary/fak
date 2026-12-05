@@ -12,6 +12,7 @@ import (
 var (
 	_ Inkling2Device       = (*metalBackend)(nil)
 	_ Inkling2HalfKVDevice = (*metalBackend)(nil)
+	_ KVSpanCopier         = (*metalBackend)(nil)
 )
 
 var metalInk2 struct {
@@ -638,13 +639,17 @@ func (c *metalBackend) Ink2CanEmbed(table Tensor) bool {
 	return metalgemm.Ink2CanEmbed(typ)
 }
 
-// Ink2CopySpans encodes dst[i] = src[i] over n[i] floats for each i.
 func (c *metalBackend) Ink2CopySpans(src, dst []Ink2Ref, n []int) error {
 	ink2MetalScope("Ink2CopySpans")
+	return c.CopySpans(src, dst, n)
+}
+
+func (c *metalBackend) CopySpans(src, dst []TensorRef, n []int) error {
+	ink2MetalScope("CopySpans")
 	metalMu.Lock()
 	defer metalMu.Unlock()
 	if len(src) != len(n) || len(dst) != len(n) {
-		return fmt.Errorf("metal inkling2 copy spans: %d sources, %d destinations, %d lengths", len(src), len(dst), len(n))
+		return fmt.Errorf("metal copy spans: %d sources, %d destinations, %d lengths", len(src), len(dst), len(n))
 	}
 	ss, err := ink2MetalRefs(src)
 	if err != nil {
