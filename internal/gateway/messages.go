@@ -1038,9 +1038,9 @@ func (s *Server) completeAnthropicTurn(ctx context.Context, req *agent.Anthropic
 	return &anthropicTurn{
 		ID: id, Model: model, Blocks: blocks, Stop: stop,
 		Usage: anthropicUsage{
-			InputTokens:              comp.Usage.PromptTokens,
+			InputTokens:              comp.Usage.UncachedPromptTokens(),
 			OutputTokens:             comp.Usage.CompletionTokens,
-			CacheReadInputTokens:     comp.Usage.CacheReadInputTokens,
+			CacheReadInputTokens:     comp.Usage.CachedPromptTokens(),
 			CacheCreationInputTokens: comp.Usage.CacheCreationInputTokens,
 		},
 		Adjs:             adjs,

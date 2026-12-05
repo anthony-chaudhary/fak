@@ -293,9 +293,9 @@ func (s *Server) streamAnthropicPlannerLive(w http.ResponseWriter, r *http.Reque
 	}
 
 	usage := anthropicUsage{
-		InputTokens:              comp.Usage.PromptTokens,
+		InputTokens:              comp.Usage.UncachedPromptTokens(),
 		OutputTokens:             comp.Usage.CompletionTokens,
-		CacheReadInputTokens:     comp.Usage.CacheReadInputTokens,
+		CacheReadInputTokens:     comp.Usage.CachedPromptTokens(),
 		CacheCreationInputTokens: comp.Usage.CacheCreationInputTokens,
 	}
 	stop := agent.AnthropicStopReason(comp.FinishReason, len(kept) > 0)
