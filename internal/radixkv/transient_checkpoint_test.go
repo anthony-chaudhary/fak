@@ -62,7 +62,7 @@ func TestTransientCheckpointHashRetraction(t *testing.T) {
 	if err := pagedRadix.SetNodeBlocks(descendant, []int{newBlock.ID}); err != nil {
 		t.Fatalf("re-publish descendant: %v", err)
 	}
-	if got := pagedRadix.ResolveMetalPageTable(descendant); len(got) != 1 {
-		t.Fatalf("re-published descendant ResolveMetalPageTable = %v, want one block", got)
+	if got := pagedRadix.ResolveMetalPageTable(descendant); len(got) != 2 {
+		t.Fatalf("re-published descendant ResolveMetalPageTable = %v, want two blocks", got)
 	}
 }

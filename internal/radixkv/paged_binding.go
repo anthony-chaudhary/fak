@@ -332,39 +332,39 @@ func (p *PagedRadixKVPool) resolveBlockIDsLocked(n *node) []int {
 		return nil
 	}
 
-	// 1. Check direct entry
-	if blocks, ok := p.nodeBlocks[n]; ok && len(blocks) > 0 {
-		out := make([]int, len(blocks))
-		copy(out, blocks)
-		return out
-	}
-
-	// 2. If node has descendants with blocks (common after split), derive prefix blocks
 	reqBlocks := (n.plen + p.tokensPerPage - 1) / p.tokensPerPage
 	if reqBlocks <= 0 && n.plen > 0 {
 		reqBlocks = 1
 	}
 
-	var candidateBlocks []int
-	var findDescendantBlocks func(curr *node) bool
-	findDescendantBlocks = func(curr *node) bool {
-		if blks, ok := p.nodeBlocks[curr]; ok && len(blks) >= reqBlocks {
-			candidateBlocks = blks
-			return true
+	if blocks, ok := p.nodeBlocks[n]; ok && len(blocks) > 0 {
+		if len(blocks) >= reqBlocks {
+			out := make([]int, len(blocks))
+			copy(out, blocks)
+			return out
 		}
-		for _, child := range curr.children {
-			if findDescendantBlocks(child) {
+	} else {
+		var candidateBlocks []int
+		var findDescendantBlocks func(curr *node) bool
+		findDescendantBlocks = func(curr *node) bool {
+			if blks, ok := p.nodeBlocks[curr]; ok && len(blks) >= reqBlocks {
+				candidateBlocks = blks
 				return true
 			}
+			for _, child := range curr.children {
+				if findDescendantBlocks(child) {
+					return true
+				}
+			}
+			return false
 		}
-		return false
-	}
-	findDescendantBlocks(n)
+		findDescendantBlocks(n)
 
-	if len(candidateBlocks) >= reqBlocks {
-		out := make([]int, reqBlocks)
-		copy(out, candidateBlocks[:reqBlocks])
-		return out
+		if len(candidateBlocks) >= reqBlocks && reqBlocks > 0 {
+			out := make([]int, reqBlocks)
+			copy(out, candidateBlocks[:reqBlocks])
+			return out
+		}
 	}
 
 	// 3. Fallback: accumulate along root->node path
@@ -587,10 +587,11 @@ func (p *PagedRadixKVPool) BindPrefix(tokens []int, streamID string) (*PagedBloc
 		return nil, matched, false, nil
 	}
 
-	// Calculate how many blocks correspond to matched tokens
 	neededBlocks := (matched + p.tokensPerPage - 1) / p.tokensPerPage
 	if neededBlocks > len(blockIDs) {
-		neededBlocks = len(blockIDs)
+		p.misses.Add(1)
+		p.Tree.Done(boundary)
+		return nil, matched, false, fmt.Errorf("radixkv: resolved %d blocks for %d matched tokens, need %d", len(blockIDs), matched, neededBlocks)
 	}
 	activeBlocks := blockIDs[:neededBlocks]
 
@@ -846,7 +847,10 @@ func (p *PagedRadixKVPool) EvictNodePaged(n *Node) (int, error) {
 }
 
 func (p *PagedRadixKVPool) evictNodePagedLocked(n *Node) (int, error) {
-	// Collect blocks to release from n and all descendants
+	if n == nil || n.parent == nil || !p.Tree.nodeAttached(n) {
+		return 0, nil
+	}
+
 	var nodesToClean []*node
 	var collectNodes func(curr *node)
 	collectNodes = func(curr *node) {
