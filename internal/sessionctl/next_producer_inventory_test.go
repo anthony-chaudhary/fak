@@ -155,6 +155,10 @@ func TestModelFacingSyntheticProducersHaveNextWitnesses(t *testing.T) {
 			Authorities: []callAuthority{{File: "internal/agent/loop_turn.go", Call: "RecordFinishNudgeNext"}},
 		},
 		{
+			Producer:    syntheticProducer{File: "internal/agent/loop_turn.go", Role: "RoleUser", Payload: "note"},
+			Authorities: []callAuthority{{File: "internal/agent/loop_turn.go", Call: "RecordFinishNudgeNext"}},
+		},
+		{
 			Producer:    syntheticProducer{File: "internal/agent/loop_turn.go", Role: "RoleUser", Payload: "r.repeatedFailureNudge"},
 			Authorities: []callAuthority{{File: "internal/agent/loop_turn.go", Call: "RecordFinishNudgeNext"}},
 		},
