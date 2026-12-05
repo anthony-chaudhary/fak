@@ -246,6 +246,9 @@ func TestResidentReportConcurrentWithLazyQ8Fill(t *testing.T) {
 			names = append(names, name)
 		}
 	}
+	if len(names) == 0 {
+		t.Fatal("expected at least one 2D tensor in synthetic manifest")
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -253,16 +256,30 @@ func TestResidentReportConcurrentWithLazyQ8Fill(t *testing.T) {
 			q8Mu.Lock()
 			delete(m.q8w, name)
 			q8Mu.Unlock()
-			m.q8(name)
+			if qt := m.q8(name); qt == nil {
+				t.Errorf("m.q8(%q) returned nil during concurrent fill", name)
+			}
 		}
 	}()
 	for i := 0; i < 50; i++ {
-		_ = m.ResidentReport()
-		_, _, _ = m.MoEResidentWeightBytes()
-		_ = m.LMHeadRoute()
+		rep := m.ResidentReport()
+		if rep == nil {
+			t.Fatalf("iteration %d: ResidentReport returned nil", i)
+		}
+		if rep.LMHead == "" {
+			t.Fatalf("iteration %d: ResidentReport.LMHead is empty", i)
+		}
+		replicated, expert, ok := m.MoEResidentWeightBytes()
+		if !ok || replicated <= 0 || expert < 0 {
+			t.Fatalf("iteration %d: MoEResidentWeightBytes = (%d, %d, %v), want ok=true replicated>0 expert>=0", i, replicated, expert, ok)
+		}
+		if route := m.LMHeadRoute(); route == "" {
+			t.Fatalf("iteration %d: LMHeadRoute returned empty string", i)
+		}
 	}
 	<-done
-	if route := m.LMHeadRoute(); route == "" {
-		t.Fatal("expected non-empty LMHeadRoute")
+	finalRep := m.ResidentReport()
+	if finalRep == nil || finalRep.Q8Tensors == 0 || finalRep.Q8Bytes == 0 {
+		t.Fatalf("final ResidentReport = %+v, want non-nil with non-zero Q8 tensors and bytes", finalRep)
 	}
 }

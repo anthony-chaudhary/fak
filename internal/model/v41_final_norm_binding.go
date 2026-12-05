@@ -67,24 +67,24 @@ func (s *Session) v41BindFinalNorm(b *v41FinalNormBinding) *v41FinalNormBinding 
 // covers the current 5120-wide model and smaller full-geometry software fixtures.
 const v41FinalNormWidthLimit = 5120
 
-func (b *v41FinalNormBinding) try(m *Model, st *v41ForwardState, input []float32) (result []float32, selected bool, cause error) {
+func (b *v41FinalNormBinding) validateTarget(m *Model, st *v41ForwardState, input []float32) (gain compute.Tensor, eps float32, valid func() bool, ok bool) {
 	if b == nil || b.owner == nil || m == nil || st == nil ||
 		len(input) == 0 || len(input) != m.Cfg.HiddenSize || len(input) > v41FinalNormWidthLimit ||
 		m.Cfg.LayerNorm || m.Cfg.NormGain1p || m.lora != nil || m.prism != nil ||
 		v41ActivationTraceEnvPath() != "" {
-		return nil, false, nil
+		return compute.Tensor{}, 0, nil, false
 	}
 	full, err := v41ForwardGeometry(m.Cfg)
-	eps := float32(m.Cfg.RMSNormEps)
+	eps = float32(m.Cfg.RMSNormEps)
 	if err != nil || !full || !finite32(eps) || eps <= 0 {
-		return nil, false, nil
+		return compute.Tensor{}, 0, nil, false
 	}
 	if _, bad := v41BF16PublishFault(input); bad {
-		return nil, false, nil
+		return compute.Tensor{}, 0, nil, false
 	}
 	s := b.owner
 	state, scope, epoch := s.v41Forward, s.backendExecutionScope, s.cacheGeometryEpoch
-	valid := func() bool {
+	valid = func() bool {
 		if b.model != m || s.M != m || !backendHasComparableIdentity(s.Backend) || s.Backend != b.backend ||
 			s.halClosed || s.halFailure != nil || !s.modelWeightsHeld || state == nil || s.v41Forward != state ||
 			state.headNorm != b || st.headNorm != b || st.callbackOwner != s || state.callbackOwner != s ||
@@ -101,33 +101,187 @@ func (b *v41FinalNormBinding) try(m *Model, st *v41ForwardState, input []float32
 		return false
 	}
 	if !valid() {
-		return nil, false, nil
+		return compute.Tensor{}, 0, nil, false
 	}
 	const leaf = "model.norm.weight"
 	gain, present := s.halW[leaf]
 	if !present || gain.Buf() == nil || gain.Backend() != b.backend || gain.Dtype != compute.F32 ||
 		gain.Layout != compute.RowMajor || gain.Quant != nil || len(gain.Shape) != 1 || gain.Shape[0] != len(input) {
-		return nil, false, nil
+		return compute.Tensor{}, 0, nil, false
 	}
 	meta, present := m.manifest[leaf]
 	if !present || len(meta.Shape) != 1 || meta.Shape[0] != len(input) {
-		return nil, false, nil
+		return compute.Tensor{}, 0, nil, false
 	}
 	hostGain := m.tensor(leaf)
 	if len(hostGain) != len(input) {
-		return nil, false, nil
+		return compute.Tensor{}, 0, nil, false
 	}
 	for _, v := range hostGain {
 		if !finite32(v) {
-			return nil, false, nil
+			return compute.Tensor{}, 0, nil, false
 		}
 	}
 	if !valid() {
+		return compute.Tensor{}, 0, nil, false
+	}
+	return gain, eps, valid, true
+}
+
+func (b *v41FinalNormBinding) runChain(gain compute.Tensor, input []float32, eps float32, valid func() bool, stage, site *string) (out []float32, selected bool, cause error) {
+	deferred, ok := v41DeferredBF16Publisher(b.backend, len(input))
+	if !ok {
 		return nil, false, nil
 	}
+	if !valid() {
+		return nil, true, errV41ProjectionResult
+	}
+	*stage = "input upload"
+	owned := make([]compute.Tensor, 0, 6)
+	finished := false
+	// Leave primary unwind/Goexit active for the outer completion boundary.
+	defer func() {
+		cleanup := func() (failure backendCleanupPanic) {
+			defer func() { owned = nil }()
+			for _, tensor := range owned {
+				defer func(t compute.Tensor) {
+					returned := false
+					defer func() {
+						value := recover()
+						if !returned && !failure.present {
+							failure.value, failure.present = value, true
+						}
+					}()
+					b.backend.Free(t)
+					returned = true
+				}(tensor)
+			}
+			return
+		}()
+		if finished && cause == nil && cleanup.present {
+			*site, *stage = "", "grouped final-norm cleanup"
+			panic(cleanup.value)
+		}
+	}()
+	const leaf = "model.norm.weight"
+	own := func(t compute.Tensor) bool {
+		if t.Buf() == nil || t.Backend() != b.backend || t.Buf() == gain.Buf() {
+			return false
+		}
+		for _, old := range owned {
+			if old.Buf() == t.Buf() {
+				return false
+			}
+		}
+		owned = append(owned, t)
+		return true
+	}
+	row := func(t compute.Tensor) bool {
+		return t.Dtype == compute.F32 && t.Layout == compute.RowMajor && t.Quant == nil &&
+			len(t.Shape) == 1 && t.Shape[0] == len(input)
+	}
+	statusOK := func(st compute.V41DeferredStatus, s uint32) bool {
+		t := st.Record
+		return st.Kind == compute.V41DeferredBF16Publish && st.Count == len(input) &&
+			st.Site == s && compute.V41DeferredRecords(st) == 1 &&
+			t.Dtype == compute.F32 && t.Layout == compute.RowMajor && t.Quant == nil &&
+			len(t.Shape) == 1 && t.Shape[0] == 4
+	}
+	body := func() ([]float32, error) {
+		x := uploadHostF32Class(b.backend, []int{len(input)}, input, compute.MemoryActivation, "V4.1 BF16 publication input")
+		if !own(x) || !row(x) {
+			return nil, errV41BF16BoundaryResult
+		}
+		*stage = "checked publication"
+		rounded, inputStatus, err := deferred.V41BF16PublishDeferred(x, compute.V41BF16PublishFinalNormInput)
+		roundedFresh, inputStatusFresh := own(rounded), own(inputStatus.Record)
+		if err != nil {
+			return nil, err
+		}
+		if !roundedFresh || !inputStatusFresh || !row(rounded) || !statusOK(inputStatus, compute.V41BF16PublishFinalNormInput) {
+			return nil, errV41BF16BoundaryResult
+		}
+		if v41HostBF16Witness.Load() {
+			v41BF16PublishCalls.Add(1)
+			v41BF16DeferredCalls.Add(1)
+		}
+		if !valid() {
+			return nil, errV41ProjectionResult
+		}
+		*site, *stage = "", "rmsnorm"
+		raw := b.backend.RMSNorm(rounded, gain, eps)
+		if !own(raw) || !row(raw) {
+			return nil, errV41ProjectionResult
+		}
+		if !valid() {
+			return nil, errV41ProjectionResult
+		}
+		*site, *stage = leaf+" output", "checked publication"
+		published, outputStatus, err := deferred.V41BF16PublishDeferred(raw, compute.V41BF16PublishFinalNormOutput)
+		publishedFresh, outputStatusFresh := own(published), own(outputStatus.Record)
+		if err != nil {
+			return nil, err
+		}
+		if !publishedFresh || !outputStatusFresh || !row(published) || !statusOK(outputStatus, compute.V41BF16PublishFinalNormOutput) {
+			return nil, errV41BF16BoundaryResult
+		}
+		if v41HostBF16Witness.Load() {
+			v41BF16PublishCalls.Add(1)
+			v41BF16DeferredCalls.Add(1)
+		}
+		if !valid() {
+			return nil, errV41ProjectionResult
+		}
+		owned = []compute.Tensor{x, rounded, raw, published}
+		*site, *stage = "", "grouped final-norm readback"
+		verdicts, rows, err := deferred.V41ReadDeferred(
+			[]compute.V41DeferredStatus{inputStatus, outputStatus},
+			[]compute.Tensor{raw, published})
+		if err != nil {
+			return nil, err
+		}
+		if len(verdicts) != 2 || len(rows) != 2 || !valid() {
+			return nil, errV41ProjectionResult
+		}
+		*site, *stage = leaf+" input", "checked publication"
+		if verdicts[0] != nil {
+			return nil, verdicts[0]
+		}
+		*site, *stage = "", "readback"
+		if len(rows[0]) != len(input) {
+			return nil, errV41ProjectionResult
+		}
+		for _, v := range rows[0] {
+			if !finite32(v) {
+				return nil, errV41ProjectionResult
+			}
+		}
+		*site, *stage = leaf+" output", "checked publication"
+		if verdicts[1] != nil {
+			return nil, verdicts[1]
+		}
+		*stage = "checked publication readback"
+		if len(rows[1]) != len(input) || !v41BF16Widened(rows[1]) {
+			return nil, errV41BF16BoundaryResult
+		}
+		if !valid() {
+			return nil, errV41ProjectionResult
+		}
+		return append([]float32(nil), rows[1]...), nil
+	}
+	out, cause = body()
+	finished = true
+	return out, true, cause
+}
 
+func (b *v41FinalNormBinding) try(m *Model, st *v41ForwardState, input []float32) (result []float32, selected bool, cause error) {
+	gain, eps, valid, ok := b.validateTarget(m, st, input)
+	if !ok {
+		return nil, false, nil
+	}
+	s := b.owner
 	selected = true
-	stage, site := "deferred capability", leaf+" input"
+	stage, site := "deferred capability", "model.norm.weight input"
 	closeFailure := func(err error) error {
 		if s.halFailure != nil {
 			s.v41CloseSelectedBF16Failure(s.halFailure)
@@ -155,160 +309,6 @@ func (b *v41FinalNormBinding) try(m *Model, st *v41ForwardState, input []float32
 			cause = closeFailure(cause)
 		}
 	}()
-	run := func() (out []float32, cause error) {
-		// The ordinary callback treats a capability-probe panic as a fatal
-		// backend failure. Keep that probe inside the same completion boundary.
-		deferred, ok := v41DeferredBF16Publisher(b.backend, len(input))
-		if !ok {
-			selected = false
-			return nil, nil
-		}
-		if !valid() {
-			return nil, errV41ProjectionResult
-		}
-		stage = "input upload"
-		owned := make([]compute.Tensor, 0, 6)
-		finished := false
-		// Do not recover the primary unwind here: panic(nil) under the legacy
-		// runtime mode and Goexit must reach the outer completion boundary.
-		defer func() {
-			cleanup := func() (failure backendCleanupPanic) {
-				defer func() { owned = nil }()
-				// Register all releases before any can fail or call Goexit.
-				for _, tensor := range owned {
-					defer func(t compute.Tensor) {
-						returned := false
-						defer func() {
-							value := recover()
-							if !returned && !failure.present {
-								failure.value, failure.present = value, true
-							}
-						}()
-						b.backend.Free(t)
-						returned = true
-					}(tensor)
-				}
-				return
-			}()
-			if finished && cause == nil && cleanup.present {
-				site, stage = "", "grouped final-norm cleanup"
-				panic(cleanup.value)
-			}
-		}()
-		body := func() ([]float32, error) {
-			// Track fresh allocations even when their metadata is malformed.
-			own := func(t compute.Tensor) bool {
-				if t.Buf() == nil || t.Backend() != b.backend || t.Buf() == gain.Buf() {
-					return false
-				}
-				for _, old := range owned {
-					if old.Buf() == t.Buf() {
-						return false
-					}
-				}
-				owned = append(owned, t)
-				return true
-			}
-			row := func(t compute.Tensor) bool {
-				return t.Dtype == compute.F32 && t.Layout == compute.RowMajor && t.Quant == nil &&
-					len(t.Shape) == 1 && t.Shape[0] == len(input)
-			}
-			statusOK := func(st compute.V41DeferredStatus, site uint32) bool {
-				t := st.Record
-				return st.Kind == compute.V41DeferredBF16Publish && st.Count == len(input) &&
-					st.Site == site && compute.V41DeferredRecords(st) == 1 &&
-					t.Dtype == compute.F32 && t.Layout == compute.RowMajor && t.Quant == nil &&
-					len(t.Shape) == 1 && t.Shape[0] == 4
-			}
-			x := uploadHostF32Class(b.backend, []int{len(input)}, input, compute.MemoryActivation, "V4.1 BF16 publication input")
-			if !own(x) || !row(x) {
-				return nil, errV41BF16BoundaryResult
-			}
-			stage = "checked publication"
-			rounded, inputStatus, err := deferred.V41BF16PublishDeferred(x, compute.V41BF16PublishFinalNormInput)
-			roundedFresh, inputStatusFresh := own(rounded), own(inputStatus.Record)
-			if err != nil {
-				return nil, err
-			}
-			if !roundedFresh || !inputStatusFresh || !row(rounded) || !statusOK(inputStatus, compute.V41BF16PublishFinalNormInput) {
-				return nil, errV41BF16BoundaryResult
-			}
-			// Count each validated dispatch even if a later operation/read fails.
-			if v41HostBF16Witness.Load() {
-				v41BF16PublishCalls.Add(1)
-				v41BF16DeferredCalls.Add(1)
-			}
-			if !valid() {
-				return nil, errV41ProjectionResult
-			}
-			site, stage = "", "rmsnorm"
-			raw := b.backend.RMSNorm(rounded, gain, eps)
-			if !own(raw) || !row(raw) {
-				return nil, errV41ProjectionResult
-			}
-			if !valid() {
-				return nil, errV41ProjectionResult
-			}
-			site, stage = leaf+" output", "checked publication"
-			published, outputStatus, err := deferred.V41BF16PublishDeferred(raw, compute.V41BF16PublishFinalNormOutput)
-			publishedFresh, outputStatusFresh := own(published), own(outputStatus.Record)
-			if err != nil {
-				return nil, err
-			}
-			if !publishedFresh || !outputStatusFresh || !row(published) || !statusOK(outputStatus, compute.V41BF16PublishFinalNormOutput) {
-				return nil, errV41BF16BoundaryResult
-			}
-			// Count each validated dispatch even if a later operation/read fails.
-			if v41HostBF16Witness.Load() {
-				v41BF16PublishCalls.Add(1)
-				v41BF16DeferredCalls.Add(1)
-			}
-			if !valid() {
-				return nil, errV41ProjectionResult
-			}
-			// Both status records are consumed by the grouped reader, including
-			// transport failure. Remove them before entering that boundary.
-			owned = []compute.Tensor{x, rounded, raw, published}
-			site, stage = "", "grouped final-norm readback"
-			verdicts, rows, err := deferred.V41ReadDeferred(
-				[]compute.V41DeferredStatus{inputStatus, outputStatus},
-				[]compute.Tensor{raw, published})
-			if err != nil {
-				return nil, err
-			}
-			if len(verdicts) != 2 || len(rows) != 2 || !valid() {
-				return nil, errV41ProjectionResult
-			}
-			site, stage = leaf+" input", "checked publication"
-			if verdicts[0] != nil {
-				return nil, verdicts[0]
-			}
-			site, stage = "", "readback"
-			if len(rows[0]) != len(input) {
-				return nil, errV41ProjectionResult
-			}
-			for _, v := range rows[0] {
-				if !finite32(v) {
-					return nil, errV41ProjectionResult
-				}
-			}
-			site, stage = leaf+" output", "checked publication"
-			if verdicts[1] != nil {
-				return nil, verdicts[1]
-			}
-			stage = "checked publication readback"
-			if len(rows[1]) != len(input) || !v41BF16Widened(rows[1]) {
-				return nil, errV41BF16BoundaryResult
-			}
-			if !valid() {
-				return nil, errV41ProjectionResult
-			}
-			return append([]float32(nil), rows[1]...), nil
-		}
-		out, cause = body()
-		finished = true
-		return
-	}
 	returned := false
 	func() {
 		defer func() {
@@ -316,7 +316,7 @@ func (b *v41FinalNormBinding) try(m *Model, st *v41ForwardState, input []float32
 				primary = recover()
 			}
 		}()
-		result, cause = run()
+		result, selected, cause = b.runChain(gain, input, eps, valid, &stage, &site)
 		returned = true
 	}()
 	if !returned {

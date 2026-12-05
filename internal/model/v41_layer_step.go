@@ -1,48 +1,5 @@
 package model
 
-// v41_layer_step.go — the fak#13306 single-position plain-layer seam for the
-// V4.1 native decode path (halo-ds41-100-30 packet 07).
-//
-// v41Layer (v41_forward.go) is a FULL-SEQUENCE assembly: it projects every
-// prompt position, seeds per-layer temporal state, and contracts attention over
-// the whole panel. That is exactly what a prefill needs, and exactly what a
-// decode step must not do -- re-running a seq-token panel to produce one token
-// re-projections and re-contracts the entire history (the 100/30 plan's
-// "Session decode recomputes all history" finding).
-//
-// v41LayerStep is the one-position counterpart for PLAIN, UNCOMPRESSED layer
-// roles. It accepts the current position's hidden row, the four mHC streams, the
-// absolute position and that layer's retained V41AttentionState, and advances
-// the layer by exactly one row. It introduces NO new arithmetic: the mHC split,
-// pre-collapse, attention contraction, grouped output projection, router picks,
-// routed/shared expert SwiGLU and post-mix are the same functions v41Layer calls
-// with seq == 1. The only structural difference is the attention KV row set:
-// v41Layer builds it from the in-panel `kvRows` (and leaf 13's
-// v41PlainWindowKeys window); a step builds it from the layer's RETAINED rows
-// (seeded by leaf 06's seedTemporal, windowed by leaf 13's semantics) plus the
-// one newly projected row. For a LOCAL (positive-window) layer the retained
-// prefix always covers every visible key, so the ordered key set and therefore
-// the score/softmax/value math is identical; a GLOBAL (non-positive-window)
-// layer is bounded by the fixed 128-row retained ring and is refused once the
-// prefix no longer fits it (see below), so no truncated-context logits escape.
-//
-// Fail-closed contract (never a silent fall-through):
-//   - a compressed, source or reader role is refused BEFORE any mutation, with
-//     the typed ErrV41ForwardStage, because their KV stream is not the per-layer
-//     window this seam contracts;
-//   - a non-append position (pos != state.nextWindowPos) is refused, so a caller
-//     cannot silently skip or replay history;
-//   - a GLOBAL layer whose full causal prefix no longer fits the retained ring
-//     is refused before the KV row is committed, because contracting only the
-//     surviving tail would emit logits from a truncated context the checkpoint
-//     never declared;
-//   - the state is advanced ONLY after the layer arithmetic succeeded, via the
-//     atomic V41AttentionState.Step, so a failed step leaves the retained state
-//     untouched.
-//
-// Session.Step is deliberately NOT switched here (leaf 10 owns activation); this
-// file adds the seam and its parity witness only.
-
 import (
 	"errors"
 	"fmt"
@@ -50,24 +7,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// v41LayerStep advances one plain layer by exactly one position. x is the SINGLE
-// current hidden row (length cfg.HiddenSize) and is updated in place. streams is
-// the position's four persistent mHC streams and is updated in place. pos is the
-// absolute position of the row (0-based). layerState is the layer's retained
-// temporal state, seeded from the prefix by leaf 06 and advanced here by one row.
-//
-// It returns the typed ErrV41ForwardStage for an unsupported role, an
-// out-of-order position, or a malformed geometry. State is committed only after
-// the full layer arithmetic succeeds.
 func (m *Model) v41LayerStep(l int, x []float32, streams [][]float32, pos int, layerState *V41AttentionState, scratch *v41ProjScratch) error {
 	return m.v41LayerStepWithRegistry(l, x, streams, pos, layerState, nil, scratch)
 }
 
-// v41LayerStepWithRegistry is v41LayerStep plus the session-owned shared source
-// registry a compressed/source/reader role layer publishes into and resolves
-// from (#13480). A nil registry preserves the historical plain-layer-only
-// contract: the role composition refuses, so a caller that does not carry the
-// shared state can never step a role layer.
 func (m *Model) v41LayerStepWithRegistry(l int, x []float32, streams [][]float32, pos int, layerState, registry *V41AttentionState, scratch *v41ProjScratch) error {
 	work, err := m.prepareV41LayerStepWithRegistry(l, x, streams, pos, layerState, registry, scratch)
 	if err != nil {
@@ -84,9 +27,6 @@ func (m *Model) prepareV41LayerStepWithRegistry(l int, x []float32, streams [][]
 	if err := v41CheckLayerStepRows(cfg, l, x, streams); err != nil {
 		return nil, err
 	}
-	// A compressed ratio or a shared-source/reader role contracts a different KV
-	// stream; running the per-layer window path for it would emit logits for a
-	// schedule the checkpoint never declared.
 	plan, err := v41AttentionPlanFor(cfg, l, m.v41AttentionRolesCached())
 	if err != nil {
 		return nil, err
@@ -95,9 +35,6 @@ func (m *Model) prepareV41LayerStepWithRegistry(l int, x []float32, streams [][]
 		return nil, v41StageErr(v41StageAttention, l,
 			fmt.Errorf("%w: layer %d step requires retained decode state", ErrV41ForwardStage, l))
 	}
-	// Role layers combine their own window with shared compressed rows. Their
-	// source append already advances the compressor cursor, so the role path
-	// commits the window itself without calling State.Step a second time.
 	if plan.Role != V41AttentionRolePerLayer || plan.Ratio > 0 {
 		return m.prepareV41LayerStepRole(l, plan, x, streams, pos, layerState, registry, scratch)
 	}
@@ -127,28 +64,6 @@ func v41CheckLayerStepRows(cfg Config, l int, x []float32, streams [][]float32) 
 	return nil
 }
 
-// v41LayerStepRole advances ONE position of a compressed / shared-source / reader
-// V4.1 layer through its own retained window plus the shared compressed stream.
-// It is the role-aware counterpart of v41LayerStep:
-// the mHC split/pre-collapse, the query projection, the MoE block and the mHC
-// post are the SAME arithmetic v41LayerStep's plain branch runs for seq == 1, so
-// the only structural difference is the attention KV row set and its commit.
-//
-// Every arithmetic path mirrors v41Layer's compressed branch (v41_forward.go
-// #13006/#12896) at seq == 1:
-//   - a ratio > 1 (source) layer projects its one pre-attention carrier through
-//     attn.compressor.wkv/wgate and appends it to the retained compressor group;
-//     when the append completes a group the pooled row is published to the
-//     session registry (appendCompressorSource) exactly as the full path does;
-//   - an index source projects its emitted row through the index weight once per
-//     completed group (appendCompressorSourceIndex) and stages its per-position
-//     top-k selection so a later reader can reuse it;
-//   - a reader layer resolves its source's published compressed rows via
-//     KVSourceRows and reuses the source's published top-k exactly as v41Layer's
-//     reader branch does.
-//
-// The window ring commits only after the layer arithmetic succeeds. The outer
-// composition restores window, compressor and publication state on failure.
 func (m *Model) v41LayerStepRole(l int, plan V41AttentionPlan, x []float32, streams [][]float32, pos int, layerState, registry *V41AttentionState, scratch *v41ProjScratch) error {
 	work, err := m.prepareV41LayerStepRole(l, plan, x, streams, pos, layerState, registry, scratch)
 	if err != nil {
@@ -174,11 +89,6 @@ func (m *Model) prepareV41LayerStepRole(l int, plan V41AttentionPlan, x []float3
 	return attention.resumeProjected(projected, false)
 }
 
-// v41RoleAttentionContinuation owns one suspended source/reader attention
-// operation. Its existing layer-work holder carries shared one-shot state, so
-// copying this value cannot duplicate resume or resident cleanup. Registry
-// publication remains journaled by the caller; the window callback stays private
-// until successful resume transfers the holder to the layer-work consumer.
 type v41RoleAttentionContinuation struct {
 	m        *Model
 	l, pos   int
@@ -251,32 +161,28 @@ func (a *v41RoleAttentionContinuation) resumeProjected(projected []float32, vali
 	return work, nil
 }
 
-func (m *Model) prepareV41RoleAttention(l int, plan V41AttentionPlan, x []float32, streams [][]float32, pos int, layerState, registry *V41AttentionState, scratch *v41ProjScratch) (attention v41RoleAttentionContinuation, err error) {
+func (m *Model) validateV41RoleAttentionInputs(l int, x []float32, streams [][]float32, pos int, layerState, registry *V41AttentionState) (int, error) {
 	cfg := m.Cfg
-	attentionContinuation := newV41SharedAttentionContinuation(m, l, pos, plan, layerState, registry, scratch)
 	if len(x) != cfg.HiddenSize {
-		return v41RoleAttentionContinuation{}, v41StageErr(v41StageAttention, l,
+		return 0, v41StageErr(v41StageAttention, l,
 			fmt.Errorf("%w: layer role step hidden row has %d values, want %d", ErrV41ForwardStage, len(x), cfg.HiddenSize))
 	}
 	if len(streams) != 4 {
-		return v41RoleAttentionContinuation{}, v41StageErr(v41StageMHC, l,
+		return 0, v41StageErr(v41StageMHC, l,
 			fmt.Errorf("%w: layer role step carries %d mHC streams, want 4", ErrV41ForwardStage, len(streams)))
 	}
 	for s := range streams {
 		if len(streams[s]) != cfg.HiddenSize {
-			return v41RoleAttentionContinuation{}, v41StageErr(v41StageMHC, l,
+			return 0, v41StageErr(v41StageMHC, l,
 				fmt.Errorf("%w: layer role step stream %d has %d values, want %d", ErrV41ForwardStage, s, len(streams[s]), cfg.HiddenSize))
 		}
 	}
 	if registry == nil {
-		return v41RoleAttentionContinuation{}, v41StageErr(v41StageAttention, l,
+		return 0, v41StageErr(v41StageAttention, l,
 			fmt.Errorf("%w: layer %d role step requires the shared source registry", ErrV41ForwardStage, l))
 	}
-	if scratch == nil {
-		scratch = &v41ProjScratch{}
-	}
 	if pos != layerState.nextWindowPos {
-		return v41RoleAttentionContinuation{}, v41StageErr(v41StageAttention, l,
+		return 0, v41StageErr(v41StageAttention, l,
 			fmt.Errorf("%w: layer %d role step position %d is not the next retained position %d",
 				ErrV41ForwardStage, l, pos, layerState.nextWindowPos))
 	}
@@ -284,120 +190,93 @@ func (m *Model) prepareV41RoleAttention(l int, plan V41AttentionPlan, x []float3
 		len(layerState.window) != layerState.windowSize || layerState.headDim != cfg.HeadDim ||
 		layerState.retainedWindowRows < 0 || layerState.retainedWindowRows > min(pos, layerState.windowSize) ||
 		len(layerState.window[pos%layerState.windowSize]) != cfg.HeadDim {
-		return v41RoleAttentionContinuation{}, v41StageErr(v41StageAttention, l, fmt.Errorf("%w: role window state has invalid geometry", ErrV41ForwardStage))
+		return 0, v41StageErr(v41StageAttention, l, fmt.Errorf("%w: role window state has invalid geometry", ErrV41ForwardStage))
 	}
 	windowStart := 0
 	if window := cfg.windowForLayer(l); window > 0 {
 		windowStart = max(0, pos-window+1)
 	}
 	if windowStart < pos-layerState.retainedWindowRows {
-		return v41RoleAttentionContinuation{}, v41StageErr(v41StageAttention, l, fmt.Errorf("%w: role window is not fully retained", ErrV41ForwardStage))
+		return 0, v41StageErr(v41StageAttention, l, fmt.Errorf("%w: role window is not fully retained", ErrV41ForwardStage))
 	}
-
-	H, hd, nH := cfg.HiddenSize, cfg.HeadDim, cfg.NumHeads
-	eps := float32(cfg.RMSNormEps)
 	full, err := v41ForwardGeometry(cfg)
 	if err != nil {
-		return v41RoleAttentionContinuation{}, err
+		return 0, err
 	}
 	if !full {
-		return v41RoleAttentionContinuation{}, v41StageErr(v41StageAttention, l,
+		return 0, v41StageErr(v41StageAttention, l,
 			fmt.Errorf("%w: layer %d role step requires the full V4.1 geometry", ErrV41ForwardStage, l))
 	}
+	return windowStart, nil
+}
 
-	var mhcDevice *v41MHCDevice
-	if full {
-		if err := scratch.mhcCarry.validate(l, 1); err != nil {
-			return v41RoleAttentionContinuation{}, err
-		}
-		if err := m.v41AdmitMHC(l); err != nil {
-			return v41RoleAttentionContinuation{}, err
-		}
-		mhcDevice = scratch.mhcCarry.device
-	}
-	var resident *v41MHCResident
-	if full {
-		resident = scratch.mhcCarry.resident
-	}
-	if resident != nil {
-		defer func() {
-			if attention.work == nil {
-				resident.abort()
-			}
-		}()
-	}
+func (m *Model) prepareV41RoleMHCAndCollapse(l int, streams [][]float32, eps float32, mhcDevice *v41MHCDevice, resident *v41MHCResident, scratch *v41ProjScratch) (v41MHCMix, []float32, error) {
+	cfg := m.Cfg
+	H := cfg.HiddenSize
 	mixBase := m.v41LeafTensor(l, v41LeafMHCBase)
 	mixScale := m.v41LeafTensor(l, v41LeafMHCScale)
-	projectOutput := m.v41GroupedOutputProjector(l, nH, hd, cfg.OGroups, cfg.OLoraRank, H, scratch)
-
-	// ---- mHC coefficient split (one position), byte-identical to the plain branch ----
 	mhcFlat, mhcTransposed, mhcOK := m.v41MHCWeightLayout(l)
 	if !mhcOK {
-		return v41RoleAttentionContinuation{}, v41StageErr(v41StageMHC, l,
+		return v41MHCMix{}, nil, v41StageErr(v41StageMHC, l,
 			fmt.Errorf("%w: mHC mix weight holds no admitted geometry", ErrV41ForwardStage))
 	}
-	var mix v41MHCMix
-	var collapsed []float32
-	switch {
-	case resident != nil:
+	if resident != nil {
 		rows, rerr := resident.beginLayer(l, hcItersOrDefault(cfg), hcEpsOrDefault(cfg), eps)
 		if rerr != nil {
-			return v41RoleAttentionContinuation{}, rerr
+			return v41MHCMix{}, nil, rerr
 		}
-		collapsed = rows[0]
-	default:
-		// sglang pre-mix hand-off: the previous role layer's FFN window may
-		// have published this layer's attention mix stats and pre-collapse
-		// against exactly this panel and cursor. Consume them instead of
-		// recomputing: byte-identical coefficients, earlier schedule.
-		if stagedMix, stagedCollapsed, ok := scratch.mhcCarry.takeStagedAttention(l); ok {
-			mix, collapsed = stagedMix, stagedCollapsed
-		} else {
-			// Role steps require the full flattened mHC geometry, so the
-			// historical pre-collapse host normalization has no consumer.
-			var input []float32
-			if mhcFlat {
-				width, ok := checkedMulInt(4, H)
-				if !ok || len(streams) != 4 {
-					return v41RoleAttentionContinuation{}, v41StageErr(v41StageMHC, l, errV41ProjectionResult)
-				}
-				input = make([]float32, 0, width)
-				for _, stream := range streams {
-					if len(stream) != H {
-						return v41RoleAttentionContinuation{}, v41StageErr(v41StageMHC, l, errV41ProjectionResult)
-					}
-					input = append(input, stream...)
-				}
+		return v41MHCMix{}, rows[0], nil
+	}
+	if stagedMix, stagedCollapsed, ok := scratch.mhcCarry.takeStagedAttention(l); ok {
+		return stagedMix, stagedCollapsed, nil
+	}
+	var input []float32
+	if mhcFlat {
+		width, ok := checkedMulInt(4, H)
+		if !ok || len(streams) != 4 {
+			return v41MHCMix{}, nil, v41StageErr(v41StageMHC, l, errV41ProjectionResult)
+		}
+		input = make([]float32, 0, width)
+		for _, stream := range streams {
+			if len(stream) != H {
+				return v41MHCMix{}, nil, v41StageErr(v41StageMHC, l, errV41ProjectionResult)
 			}
-			projectMHC := m.v41MHCProjectorObserved(l, H, eps, mhcFlat, mhcTransposed, scratch, scratch.v41StepMHCObserver())
-			mixes, err := projectMHC(input)
-			if err != nil {
-				return v41RoleAttentionContinuation{}, err
-			}
-			mix, err = v41MHCSplitOnObserved(mhcDevice, l, mixes, mixScale, mixBase, 4, hcItersOrDefault(cfg), hcEpsOrDefault(cfg), scratch.v41StepMHCObserver())
-			if err != nil {
-				return v41RoleAttentionContinuation{}, err
-			}
-			if mhcDevice != nil {
-				collapsed, err = v41MHCPreBF16OnObserved(mhcDevice, l, streams, scratch.mhcCarry.pre[0], scratch.v41StepMHCObserver())
-				if err != nil {
-					return v41RoleAttentionContinuation{}, err
-				}
-			} else {
-				collapsed, err = v41MHCPreObserved(streams, scratch.mhcCarry.pre[0], scratch.v41StepMHCObserver())
-				if err != nil {
-					return v41RoleAttentionContinuation{}, v41StageErr(v41StageMHC, l, err)
-				}
-			}
+			input = append(input, stream...)
 		}
 	}
-	var qLat []float32
+	projectMHC := m.v41MHCProjectorObserved(l, H, eps, mhcFlat, mhcTransposed, scratch, scratch.v41StepMHCObserver())
+	mixes, err := projectMHC(input)
+	if err != nil {
+		return v41MHCMix{}, nil, err
+	}
+	mix, err := v41MHCSplitOnObserved(mhcDevice, l, mixes, mixScale, mixBase, 4, hcItersOrDefault(cfg), hcEpsOrDefault(cfg), scratch.v41StepMHCObserver())
+	if err != nil {
+		return v41MHCMix{}, nil, err
+	}
+	var collapsed []float32
+	if mhcDevice != nil {
+		collapsed, err = v41MHCPreBF16OnObserved(mhcDevice, l, streams, scratch.mhcCarry.pre[0], scratch.v41StepMHCObserver())
+		if err != nil {
+			return v41MHCMix{}, nil, err
+		}
+	} else {
+		collapsed, err = v41MHCPreObserved(streams, scratch.mhcCarry.pre[0], scratch.v41StepMHCObserver())
+		if err != nil {
+			return v41MHCMix{}, nil, v41StageErr(v41StageMHC, l, err)
+		}
+	}
+	return mix, collapsed, nil
+}
+
+func (m *Model) prepareV41RoleQueriesAndKV(l, pos int, collapsed []float32, eps float32, scratch *v41ProjScratch) (q, kv, qLat, collapsedOut []float32, err error) {
+	cfg := m.Cfg
+	H, hd, nH := cfg.HiddenSize, cfg.HeadDim, cfg.NumHeads
 	prefixHandled := false
 	if scratch.queryPrefix != nil {
 		var nextCollapsed []float32
 		nextCollapsed, qLat, prefixHandled, err = scratch.queryPrefix(l, collapsed)
 		if err != nil {
-			return v41RoleAttentionContinuation{}, err
+			return nil, nil, nil, nil, err
 		}
 		if prefixHandled {
 			collapsed = nextCollapsed
@@ -406,45 +285,82 @@ func (m *Model) prepareV41RoleAttention(l int, plan V41AttentionPlan, x []float3
 	if !prefixHandled {
 		collapsed, err = m.v41AttentionInputNormWithPublications(l, collapsed, eps, scratch.attentionNormFunc(), scratch.attentionBF16Func())
 		if err != nil {
-			return v41RoleAttentionContinuation{}, err
+			return nil, nil, nil, nil, err
 		}
 	}
-
-	// ---- attention query for the one position (mirrors v41Layer's full branch) ----
 	ropeDim := cfg.QKRopeHeadDim
 	if ropeDim <= 0 || ropeDim%2 != 0 || ropeDim > hd {
-		return v41RoleAttentionContinuation{}, v41StageErr(v41StageAttention, l,
+		return nil, nil, nil, nil, v41StageErr(v41StageAttention, l,
 			fmt.Errorf("%w: attention qk_rope_head_dim must be a positive even value <= head_dim %d, got %d", ErrV41ForwardStage, hd, ropeDim))
 	}
 	if !prefixHandled {
 		qLat, err = m.v41ProjMatRowsWithProjection(l, "attn.wq_a.weight", collapsed, cfg.QLoraRank, H, scratch.denseProjection())
 		if err != nil {
-			return v41RoleAttentionContinuation{}, err
+			return nil, nil, nil, nil, err
 		}
 		if err := m.v41QueryNormInPlaceWithPublish(l, qLat, eps, scratch.queryNorm.normFunc(), scratch.gatherOps.bf16PublishFunc()); err != nil {
-			return v41RoleAttentionContinuation{}, err
+			return nil, nil, nil, nil, err
 		}
 	}
 	scratch.activationTrace.record(l, pos, v41TraceStageQLatent, qLat)
-	q, err := m.v41ProjMatRowsWithProjection(l, "attn.wq_b.weight", qLat, nH*hd, cfg.QLoraRank, scratch.denseProjection())
+	q, err = m.v41ProjMatRowsWithProjection(l, "attn.wq_b.weight", qLat, nH*hd, cfg.QLoraRank, scratch.denseProjection())
 	if err != nil {
-		return v41RoleAttentionContinuation{}, err
+		return nil, nil, nil, nil, err
 	}
 	if hd > v41KVLoraRank {
-		return v41RoleAttentionContinuation{}, v41StageErr(v41StageAttention, l,
+		return nil, nil, nil, nil, v41StageErr(v41StageAttention, l,
 			fmt.Errorf("%w: attention head_dim %d exceeds full KV latent rank %d", ErrV41ForwardStage, hd, v41KVLoraRank))
 	}
 	kvFull, err := m.v41ProjMatRowsWithProjection(l, "attn.wkv.weight", collapsed, v41KVLoraRank, H, scratch.denseProjection())
 	if err != nil {
-		return v41RoleAttentionContinuation{}, err
+		return nil, nil, nil, nil, err
 	}
-	kv := kvFull[:hd]
+	kv = kvFull[:hd]
 	if err := m.v41KVNormWithBinding(l, kv, eps, scratch.kvNorm, scratch.gatherOps); err != nil {
-		return v41RoleAttentionContinuation{}, err
+		return nil, nil, nil, nil, err
 	}
 	cos, sin := v41RopeTableForLayer(cfg, l, pos)
 	scratch.activationTrace.record(l, pos, v41TraceStageKVLatent, kv)
 	q, kv, err = v41AttentionQKRoPEWithPublish(cfg, l, q, kv, cos, sin, nH, hd, ropeDim, scratch.tailRoPE, scratch.gatherOps.bf16PublishFunc())
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	return q, kv, qLat, collapsed, nil
+}
+
+func (m *Model) prepareV41RoleAttention(l int, plan V41AttentionPlan, x []float32, streams [][]float32, pos int, layerState, registry *V41AttentionState, scratch *v41ProjScratch) (attention v41RoleAttentionContinuation, err error) {
+	cfg := m.Cfg
+	attentionContinuation := newV41SharedAttentionContinuation(m, l, pos, plan, layerState, registry, scratch)
+	if scratch == nil {
+		scratch = &v41ProjScratch{}
+	}
+	windowStart, err := m.validateV41RoleAttentionInputs(l, x, streams, pos, layerState, registry)
+	if err != nil {
+		return v41RoleAttentionContinuation{}, err
+	}
+	H, hd, nH := cfg.HiddenSize, cfg.HeadDim, cfg.NumHeads
+	eps := float32(cfg.RMSNormEps)
+	if err := scratch.mhcCarry.validate(l, 1); err != nil {
+		return v41RoleAttentionContinuation{}, err
+	}
+	if err := m.v41AdmitMHC(l); err != nil {
+		return v41RoleAttentionContinuation{}, err
+	}
+	resident := scratch.mhcCarry.resident
+	if resident != nil {
+		defer func() {
+			if attention.work == nil {
+				resident.abort()
+			}
+		}()
+	}
+	projectOutput := m.v41GroupedOutputProjector(l, nH, hd, cfg.OGroups, cfg.OLoraRank, H, scratch)
+
+	mix, collapsed, err := m.prepareV41RoleMHCAndCollapse(l, streams, eps, scratch.mhcCarry.device, resident, scratch)
+	if err != nil {
+		return v41RoleAttentionContinuation{}, err
+	}
+	q, kv, qLat, collapsed, err := m.prepareV41RoleQueriesAndKV(l, pos, collapsed, eps, scratch)
 	if err != nil {
 		return v41RoleAttentionContinuation{}, err
 	}
@@ -454,14 +370,6 @@ func (m *Model) prepareV41RoleAttention(l int, plan V41AttentionPlan, x []float3
 	}
 	window = append(window, kv)
 
-	// ---- shared compressed stream: source publishes, reader resolves ----
-	//
-	// The shared registry (st.attn) is the model-scoped publication store the full
-	// forward uses, while this layer's own state carries the compressor group
-	// cursor. A source appends through ITS state and then mirrors the completed
-	// rows into the registry so a later reader resolves them; a reader reads the
-	// registry only. This mirrors v41Layer's source-then-consumer ordering (#12896)
-	// at seq == 1.
 	var sharedKV, indexKeys [][]float32
 	var sourceIdx, sourceRows []int32
 	var indexView *v41IndexerKeyView
@@ -520,8 +428,6 @@ func (m *Model) prepareV41RoleAttention(l int, plan V41AttentionPlan, x []float3
 		if err != nil {
 			return v41RoleAttentionContinuation{}, v41StageErr(v41StageCompress, l, err)
 		}
-		// Step owns the state synchronously. Attention consumes these rows before
-		// returning; index scoring still packs its own flat key buffer.
 		sharedKV, _ = layerState.borrowKVSourceRows(l)
 		if indexPub {
 			var ok bool
@@ -549,25 +455,20 @@ func (m *Model) prepareV41RoleAttention(l int, plan V41AttentionPlan, x []float3
 			return v41RoleAttentionContinuation{}, err
 		}
 	}
-	// Canonical compressed IDs remain unoffset until the common composer adds
-	// this layer's window width. Padding and repeated selections are preserved.
-	// PublishTopK copied the source selection. Its fresh normalized row is
-	// still private here; no callback ran between publication and attention.
 	var ids []int32
 	if plan.TopKWidth > 0 {
-		var ierr error
 		if indexSourceAt(cfg.DeepSeekV41, l) {
 			ids = sourceRows
 		} else {
-			ids, ierr = m.v41RoleStepIndex(registry, l, pos, plan, qLat, collapsed, len(sharedKV))
+			ids, err = m.v41RoleStepIndex(registry, l, pos, plan, qLat, collapsed, len(sharedKV))
 		}
-		if ierr != nil {
-			return v41RoleAttentionContinuation{}, ierr
+		if err != nil {
+			return v41RoleAttentionContinuation{}, err
 		}
 		if ids == nil {
-			ids, ierr = m.v41RoleStepNormalizeIndex(l, plan, nil, len(sharedKV))
-			if ierr != nil {
-				return v41RoleAttentionContinuation{}, ierr
+			ids, err = m.v41RoleStepNormalizeIndex(l, plan, nil, len(sharedKV))
+			if err != nil {
+				return v41RoleAttentionContinuation{}, err
 			}
 		}
 	}
@@ -578,8 +479,6 @@ func (m *Model) prepareV41RoleAttention(l int, plan V41AttentionPlan, x []float3
 		}
 	}
 	attentionOpened := m.v41NowNanos()
-	// sharedKV borrows the immutable publications themselves, so this layer's
-	// memo can skip rescanning rows an earlier step already proved finite.
 	o, err := v41CombinedAttentionValidated(l, pos, plan.kvGroupSize(cfg), nH, hd, q, m.v41LeafTensor(l, v41LeafAttnSink), window, sharedKV, ids, cfg.attnScale(), &v41ResidentKVView{
 		owner: layerState, pos: pos, ringRows: layerState.windowSize, firstKey: windowStart,
 		windowRows: len(window), compressedRows: len(sharedKV), sinkKey: m.v41LeafName(l, v41LeafAttnSink),
@@ -597,9 +496,6 @@ func (m *Model) prepareV41RoleAttention(l int, plan V41AttentionPlan, x []float3
 		if windowCommitted {
 			return nil
 		}
-		// State.Step would advance an owner's already-committed compressor cursor
-		// twice. Retain this layer's own row, including on reader layers and
-		// before the first completed source group.
 		copy(layerState.window[pos%layerState.windowSize], kv)
 		layerState.nextWindowPos, layerState.nextCompressRow = pos+1, pos+1
 		retained := min(layerState.retainedWindowRows+1, layerState.windowSize)
@@ -662,11 +558,6 @@ func (m *Model) prepareV41LayerStepRoleFinishInto(l, pos int, x []float32, strea
 		work = into
 		work.layer, work.input, work.picks, work.full, work.scratch = l, ffnX, picks, true, scratch
 	}
-	// w.spill is a graded spilled layer's host routed sum, running while finish
-	// runs the device shared expert (FAK_V41_SPILL_OVERLAP, v41_spill_overlap.go).
-	// It lives on the work struct, not in a closure-captured local, so the
-	// default path does not heap-allocate a captured variable per step; w is a
-	// never-reassigned copy of the named result so the closures capture it by value.
 	w := work
 	w.spill = nil
 	work.scalar = func() ([]float32, error) {
@@ -745,19 +636,11 @@ func (m *Model) prepareV41LayerStepRoleFinishInto(l, pos int, x []float32, strea
 		copy(x, next[0])
 		scratch.mhcCarry.pre[0] = ffnMix.pre
 		scratch.mhcCarry.nextLayer++
-		// sglang pre-mix hand-off: stage layer l+1's attention mix stats in
-		// this layer's FFN window tail; the next role layer consumes them at
-		// its head. Self-skips when the schedule cannot consume the result.
 		return m.v41MHCStageNextAttention(l, l+1, streams, scratch)
 	}
 	return work, nil
 }
 
-// v41RoleStepIndex resolves the per-position index selection a compressed
-// contraction consumes. A layer that IS the index source publishes its own
-// selection (computed here from the source's own completed stream) and a reader
-// reuses its source's published top-k, matching v41AttentionIndexList's
-// precedence at seq == 1.
 func (m *Model) v41RoleStepIndex(state *V41AttentionState, l, pos int, plan V41AttentionPlan, qLat, hidden []float32, groups int) ([]int32, error) {
 	if plan.TopKWidth <= 0 || groups <= 0 {
 		return nil, nil
@@ -777,15 +660,9 @@ func (m *Model) v41RoleStepIndex(state *V41AttentionState, l, pos int, plan V41A
 		return nil, v41StageErr(v41StageIndexer, l,
 			fmt.Errorf("%w: layer %d reads index source %d but no top-k selection was published", ErrV41ForwardStage, l, plan.IndexSourceLayer))
 	}
-	// The newest publication is immutable owned state. Normalize copies it
-	// synchronously into the attention-owned row before any callback can run;
-	// avoid the public TopK snapshot that would be copied again immediately.
 	return m.v41RoleStepNormalizeIndex(l, plan, state.topk[len(state.topk)-1], groups)
 }
 
-// v41RoleStepNormalizeIndex validates one selection row against the compressed
-// stream and pads a short top-k with -1 (the reference's empty-slot marker),
-// matching v41AttentionIndexList's normalization.
 func (m *Model) v41RoleStepNormalizeIndex(l int, plan V41AttentionPlan, row []int32, groups int) ([]int32, error) {
 	if len(row) > plan.TopKWidth {
 		return nil, v41StageErr(v41StageIndexer, l,
@@ -815,17 +692,6 @@ func hcItersOrDefault(cfg Config) int {
 	return 1
 }
 
-// retainedTailRows returns the populated rows of the attention ring in
-// oldest-first order, derived from the ring's occupancy. V41AttentionState
-// exposes retainedWindowKV(), but that reads its retainedWindowRows counter,
-// which seedTemporal sets once and the incremental Step never grows -- so after
-// a decode step it under-reports the tail. The ring geometry is authoritative:
-// `nextWindowPos` rows have been appended into a `windowSize`-row circular
-// buffer, so exactly min(nextWindowPos, windowSize) rows are populated, at
-// absolute row IDs [nextWindowPos-tail, nextWindowPos). Reading the ring here
-// keeps the step's view of history current without mutating the state. Rows are
-// returned as inspection copies (matching retainedWindowKV), so a caller cannot
-// alias and corrupt the live ring.
 func (s *V41AttentionState) retainedTailRows() [][]float32 {
 	if s == nil || s.nextWindowPos == 0 || s.windowSize <= 0 {
 		return nil
@@ -849,10 +715,6 @@ func (s *V41AttentionState) retainedTailRowCount() int {
 	return min(s.nextWindowPos, s.windowSize)
 }
 
-// stepWindowKV gathers the visible rows without the intermediate inspection
-// copies made by retainedTailRows. The session owns the ring and does not append
-// until the layer succeeds. Only the owned flat copy crosses the attention seam,
-// so callback writes or retention cannot alias the live ring or current KV row.
 func (s *V41AttentionState) stepWindowKV(layer, pos int, visibleKeys []int32, kv []float32) ([]float32, error) {
 	tail := s.retainedTailRowCount()
 	retainedLo := pos - tail
@@ -873,27 +735,6 @@ func (s *V41AttentionState) stepWindowKV(layer, pos int, visibleKeys []int32, kv
 	return flat, nil
 }
 
-// v41IndexReaderStep resolves the ONE committed index publication a reader
-// layer may consume for the group-closing absolute position pos (#13309).
-//
-// It is the read half of appendCompressorSourceIndex: the source seam stages a
-// (KV latent, index key) pair keyed by [source layer, absolute half-open range),
-// and this seam returns the index key of the publication whose range ends at
-// pos+1, for the reader's RESOLVED index source. sourceLayer is the candidate
-// source named by the caller; it is checked against the layer's plan rather than
-// trusted, so naming another layer's stream refuses instead of silently reading
-// it.
-//
-// Fail-closed. Missing, stale (the publication ends behind pos+1),
-// duplicate/out-of-order (a hole in the contiguous set) and wrong-source
-// publications each refuse with the typed ErrV41ForwardStage before any reader
-// mutation, and every refusal is a pure read: no publication registry, retained
-// group or position cursor is changed. A hole is detected by the same
-// contiguity oracle IndexKeys applies, so the two agree on what a complete
-// stream is.
-//
-// The returned key is a COPY: mutating it cannot alter the publication, so a
-// reader may hold it while the source layer keeps appending.
 func (m *Model) v41IndexReaderStep(layer, sourceLayer, pos int, state *V41AttentionState) ([]float32, error) {
 	if state == nil {
 		return nil, fmt.Errorf("%w: index reader layer %d has no attention state", ErrV41ForwardStage, layer)
@@ -908,8 +749,6 @@ func (m *Model) v41IndexReaderStep(layer, sourceLayer, pos int, state *V41Attent
 		return nil, fmt.Errorf("%w: index reader layer %d position %d is negative", ErrV41ForwardStage, layer, pos)
 	}
 
-	// The plan is the authority on which source this layer may read. An
-	// undecodable schedule refuses rather than falling back to the caller's guess.
 	plan, err := m.v41AttentionPlan(layer)
 	if err != nil {
 		return nil, err
@@ -921,8 +760,6 @@ func (m *Model) v41IndexReaderStep(layer, sourceLayer, pos int, state *V41Attent
 		return nil, fmt.Errorf("%w: index reader layer %d declares index source %d, not %d", ErrV41ForwardStage, layer, plan.IndexSourceLayer, sourceLayer)
 	}
 
-	// The position must close a group under the source's ratio: only a
-	// group-closing position carries a committed row.
 	ratio := plan.Ratio
 	if ratio <= 1 {
 		return nil, fmt.Errorf("%w: index reader layer %d declares ratio %d, not a compressed regime", ErrV41ForwardStage, layer, ratio)
@@ -931,9 +768,6 @@ func (m *Model) v41IndexReaderStep(layer, sourceLayer, pos int, state *V41Attent
 		return nil, fmt.Errorf("%w: index reader layer %d position %d does not close a ratio-%d group", ErrV41ForwardStage, layer, pos, ratio)
 	}
 
-	// The reader's own span must be covered: the source must have committed the
-	// group that ends exactly at pos+1 (end index pos+1-ratio+1). A publication
-	// that stops short is stale; one whose rows are not contiguous is holed.
 	group := (pos + 1) / ratio
 	start := group - 1
 	end := group
@@ -948,8 +782,6 @@ func (m *Model) v41IndexReaderStep(layer, sourceLayer, pos int, state *V41Attent
 		return nil, fmt.Errorf("%w: index reader layer %d position %d is stale: source %d published %d row(s), need %d", ErrV41ForwardStage, layer, pos, sourceLayer, publishedEnd, end)
 	}
 
-	// Contiguity: every row in [0,end) must be present. A hole or an
-	// out-of-order/duplicate staging refuses, matching IndexKeys' oracle.
 	key := v41AttentionPublicationKey{sourceLayer: sourceLayer, start: start, end: end}
 	row, ok := state.indexPublication(key)
 	if !ok {
@@ -964,13 +796,9 @@ func (m *Model) v41IndexReaderStep(layer, sourceLayer, pos int, state *V41Attent
 		return nil, fmt.Errorf("%w: index reader layer %d position %d: published row width %d, want %d", ErrV41ForwardStage, layer, pos, len(row), state.indexWidth())
 	}
 
-	// A pure read: return a copy so the caller cannot alias the publication.
 	return append([]float32(nil), row...), nil
 }
 
-// v41AttentionPlan resolves one layer's attention plan from the receiver's config
-// and the cached role map. It mirrors v41AttentionPlanFor's authority so a
-// reader validates its source against the SAME schedule the execution path uses.
 func (m *Model) v41AttentionPlan(layer int) (V41AttentionPlan, error) {
 	if m == nil {
 		return V41AttentionPlan{}, fmt.Errorf("%w: nil model", ErrV41ForwardStage)
@@ -1062,8 +890,6 @@ func (m *Model) v41IncrementalExpert(l int, stem string, xn []float32, weight fl
 						return values, outcome, cause
 					}
 				}
-				// The opt-in packed host GEMV swaps the f32 triple for a packed
-				// projection with the same values (v41_host_expert_packed.go).
 				triple, hostProjection := m.v41DecodeHostTriple(l, stem, scratch)
 				return m.v41FullRoutedExpertProjected(l, stem, xn, weight, cfg, routedCallback, gateCallback, downCallback,
 					triple, func() ([]float32, error) { return m.hostExpertDown(l, stem, scratch) }, false, scratch.gatherOps.bf16PublishFunc(), hostProjection)

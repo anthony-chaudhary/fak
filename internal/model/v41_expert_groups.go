@@ -201,26 +201,234 @@ func (m *Model) v41ContractRoutedGroupedInto(l int, xnByToken [][]float32, perTo
 	return err
 }
 
+func (m *Model) v41ContractCohortGroup(l int, stem string, groupRows []v41ExpertRow, xnByToken [][]float32, perTokenPicks [][]routePick, unweighted [][][]float32, H int, st *v41ForwardState, resident *v41RoutedOutputOwner, cohortInputs *[][]float32) (bool, error) {
+	union := v41GroupedUnionEnvOn() && v41UnionCohortAdmitted()
+	cohortHandled := false
+	for first := 0; first < len(groupRows); {
+		last := min(first+v41ExpertCohortRows, len(groupRows))
+		if len(groupRows)-last == 1 {
+			last--
+		}
+		if *cohortInputs == nil {
+			*cohortInputs = make([][]float32, v41ExpertCohortRows)
+		}
+		inputs := (*cohortInputs)[: last-first : last-first]
+		weights := make([]float32, last-first)
+		for p, row := range groupRows[first:last] {
+			inputs[p] = xnByToken[row.Token]
+			weights[p] = perTokenPicks[row.Token][row.Slot].weight
+		}
+		var rows [][]float32
+		var outcome v41RoutedExpertOutcome
+		var cause error
+		if union {
+			rows, outcome, cause = st.callbackOwner.v41RoutedExpertCohortPrefillUnion(l, stem, inputs, weights)
+		} else {
+			rows, outcome, cause = st.callbackOwner.v41RoutedExpertCohortInputs(l, stem, inputs, weights, resident.handoff(groupRows[first:last]), st.callbackOwner.v41RoutedInputs.handoff(groupRows[first:last]))
+		}
+		if outcome == v41RoutedExpertDeclined && !cohortHandled {
+			break
+		}
+		if outcome != v41RoutedExpertHandled || cause != nil || len(rows) != len(inputs) {
+			if cause == nil {
+				cause = v41ExpertOperationErr(l, "gate/up", errV41ExpertResult)
+			}
+			return false, cause
+		}
+		for p, row := range groupRows[first:last] {
+			if len(rows[p]) != H {
+				return false, v41ExpertOperationErr(l, "down", errV41ExpertResult)
+			}
+			unweighted[row.Token][row.Slot] = rows[p]
+			m.v41NoteExpertContraction()
+		}
+		cohortHandled, first = true, last
+	}
+	return cohortHandled, nil
+}
+
+func (m *Model) v41ContractRoutedPanelGroup(l int, stem string, groupRows []v41ExpertRow, xnByToken [][]float32, perTokenPicks [][]routePick, unweighted [][][]float32, H int, st *v41ForwardState) (bool, error) {
+	panelHandled := false
+	for first := 0; first < len(groupRows); {
+		last := min(first+compute.V41RoutedIDMaxPicks, len(groupRows))
+		if len(groupRows)-last == 1 {
+			last--
+		}
+		inputs := make([][]float32, last-first)
+		weights := make([]float32, last-first)
+		for p, row := range groupRows[first:last] {
+			inputs[p] = xnByToken[row.Token]
+			weights[p] = perTokenPicks[row.Token][row.Slot].weight
+		}
+		rows, outcome, cause := st.callbackOwner.v41RoutedExpertPanel(l, stem, inputs, weights, st.gatherOps.bf16PublishFunc())
+		switch outcome {
+		case v41RoutedExpertHandled:
+			if cause != nil || len(rows) != len(inputs) {
+				return false, v41ExpertOperationErr(l, "down", errV41ExpertResult)
+			}
+			panelHandled = true
+			for p, row := range groupRows[first:last] {
+				if len(rows[p]) != H {
+					return false, v41ExpertOperationErr(l, "down", errV41ExpertResult)
+				}
+				unweighted[row.Token][row.Slot] = rows[p]
+				m.v41NoteExpertContraction()
+			}
+			first = last
+		case v41RoutedExpertError:
+			if cause == nil {
+				cause = v41ExpertOperationErr(l, "gate/up", errV41ExpertResult)
+			}
+			return false, cause
+		case v41RoutedExpertDeclined:
+			if panelHandled {
+				return false, v41ExpertOperationErr(l, "gate/up", errV41ExpertResult)
+			}
+			first = len(groupRows)
+		default:
+			return false, v41ExpertOperationErr(l, "gate/up", errV41ExpertResult)
+		}
+	}
+	return panelHandled, nil
+}
+
+func (m *Model) v41ContractPrefillPanelGroup(l int, stem string, groupRows []v41ExpertRow, xnByToken [][]float32, perTokenPicks [][]routePick, unweighted [][][]float32, H int, st *v41ForwardState) (bool, error) {
+	panelHandled := false
+	for first := 0; ; {
+		last, done := v41NextPrefillExpertPanelChunk(groupRows, first, compute.V41PrefillExpertPanelMaxRows)
+		if done {
+			break
+		}
+		inputs := make([][]float32, last-first)
+		weights := make([]float32, last-first)
+		for p, row := range groupRows[first:last] {
+			inputs[p] = xnByToken[row.Token]
+			weights[p] = perTokenPicks[row.Token][row.Slot].weight
+		}
+		rows, outcome, cause := st.expertPanel(l, stem, groupRows[first:last], inputs, weights)
+		switch outcome {
+		case v41PanelHandled:
+			if cause != nil || len(rows) != last-first {
+				return false, v41ExpertOperationErr(l, "down", errV41ExpertResult)
+			}
+			panelHandled = true
+			for p, row := range groupRows[first:last] {
+				if len(rows[p]) != H {
+					return false, v41ExpertOperationErr(l, "down", errV41ExpertResult)
+				}
+				unweighted[row.Token][row.Slot] = rows[p]
+				m.v41NoteExpertContraction()
+			}
+			first = last
+		case v41PanelError:
+			if cause == nil {
+				cause = v41ExpertOperationErr(l, "gate/up", errV41ExpertResult)
+			}
+			return false, cause
+		case v41PanelDeclined:
+			if panelHandled {
+				return false, v41ExpertOperationErr(l, "gate/up", errV41ExpertResult)
+			}
+			first = len(groupRows)
+		default:
+			return false, v41ExpertOperationErr(l, "gate/up", errV41ExpertResult)
+		}
+	}
+	return panelHandled, nil
+}
+
+func (m *Model) v41ContractReducedExpertRow(l int, stem string, xn []float32, H, I int, cfg Config, st *v41ForwardState, hostDown func() ([]float32, error), hostTriple func() ([]float32, []float32, []float32, error)) ([]float32, error) {
+	noteContraction := func(open int64) {
+		if open != 0 {
+			m.v41NoteExpertContractionNanos(m.v41NowNanos() - open)
+		} else {
+			m.v41NoteExpertContraction()
+		}
+	}
+	if st != nil && st.expertGateUp != nil {
+		h, outcome, gerr := st.expertGateUp(l, stem, xn)
+		switch outcome {
+		case v41GateUpDeclined:
+		case v41GateUpError:
+			return nil, v41StageErr(v41StageMoE, l, gerr)
+		case v41GateUpHandled:
+			if st.expertDown != nil {
+				yd, dOutcome, derr := st.expertDown(l, stem, h)
+				switch dOutcome {
+				case v41DownDeclined:
+				case v41DownError:
+					return nil, v41StageErr(v41StageMoE, l, derr)
+				case v41DownHandled:
+					noteContraction(m.v41NowNanos())
+					return yd, nil
+				}
+			}
+			wd, err := hostDown()
+			if err != nil {
+				return nil, err
+			}
+			open := m.v41NowNanos()
+			y := matRows(wd, h, H, I)
+			noteContraction(open)
+			return y, nil
+		}
+	}
+	w1, w3, w2, err := hostTriple()
+	if err != nil {
+		return nil, err
+	}
+	open := m.v41NowNanos()
+	y := v41SwiGLUParallel(w1, w3, w2, xn, I, H, cfg)
+	noteContraction(open)
+	return y, nil
+}
+
+func v41ReplayGroupedOutputs(l int, perTokenPicks [][]routePick, unweighted [][][]float32, out [][]float32, H int, full bool, scratch *v41ProjScratch, resident *v41RoutedOutputOwner) error {
+	if full && resident.sumReadbackEnabled() {
+		return resident.sumReadbackGroups(perTokenPicks, unweighted, out)
+	}
+	for t, picks := range perTokenPicks {
+		if full {
+			var values []float32
+			var cause error
+			if resident != nil {
+				values, cause = resident.sum(t, picks, unweighted[t])
+				if cause == nil && len(values) != H {
+					cause = v41ExpertOperationErr(l, "sum", errV41DeviceSumResult)
+				}
+			} else {
+				values, cause = v41FullRoutedSumWith(l, picks, unweighted[t], H, scratch.routedSumFunc())
+			}
+			if cause != nil {
+				return cause
+			}
+			out[t] = values
+			continue
+		}
+		dst := out[t]
+		for slot, pick := range picks {
+			y := unweighted[t][slot]
+			if y == nil {
+				return fmt.Errorf("v41 grouped contraction: pick (token=%d,slot=%d,expert=%d) was not materialized",
+					t, slot, pick.expert)
+			}
+			for i := range dst {
+				dst[i] += pick.weight * y[i]
+			}
+		}
+	}
+	return nil
+}
+
 func (m *Model) v41ContractRoutedGroupedOwned(l int, xnByToken [][]float32, perTokenPicks [][]routePick, scratch *v41ProjScratch, cfg Config, out [][]float32, st *v41ForwardState, freshOutput, full bool, resident *v41RoutedOutputOwner) error {
 	H, I := cfg.HiddenSize, cfg.MoEIntermediateSize
 	groups := v41PlanExpertGroups(perTokenPicks)
-	// The caller's normalized rows are shared with routing and the shared
-	// expert; neither host nor selected device normalization is repeated here.
-	// Nonpositive widths retain their original allocation/error precedence;
-	// full attention geometry alone does not validate the hidden width.
 	if !freshOutput || !full || H <= 0 {
 		for t := range perTokenPicks {
 			out[t] = make([]float32, H)
 		}
 	}
-	// For full V4.1 these rows already include their pick weight and are replayed
-	// by ascending expert ID. The legacy reduced path retains unweighted rows.
-	// unweighted[token][slot] holds the reduced expert output BEFORE the pick
-	// weight is applied, so the replay below can apply weights in original slot
-	// order regardless of the order the groups materialized experts in.
 	unweighted := make([][][]float32, len(perTokenPicks))
-	// The planner has already allocated exactly these rows. Their output-slot
-	// descriptors share the same layer lifetime, so one backing suffices.
 	slots := 0
 	for _, group := range groups {
 		slots += len(group.Rows)
@@ -232,15 +440,7 @@ func (m *Model) v41ContractRoutedGroupedOwned(l int, xnByToken [][]float32, perT
 		unweighted[t] = outputs[at:end:end]
 		at = end
 	}
-	// Only the internal scalar-cohort path reads this outer descriptor table;
-	// backends receive individual row slices or separately packed tensors. The
-	// table can be reused after that call without changing row ownership.
 	var cohortInputs [][]float32
-	// tripleReady guards lazy materialization of the group's host triple: when the
-	// device seam handles every row, the gate/up f32 weights are never materialized
-	// on the host at all (#13358's whole point). The triple is materialized once
-	// per group, on the first row the device seam declines, and reused for the
-	// remaining host rows -- preserving #13304's one-materialization-per-group bound.
 	for _, g := range groups {
 		stem := "ffn.experts." + itoa(g.Expert)
 		var (
@@ -248,9 +448,6 @@ func (m *Model) v41ContractRoutedGroupedOwned(l int, xnByToken [][]float32, perT
 			tripleReady bool
 			downReady   bool
 		)
-		// The group consumes one immutable expert before scratch is reused for
-		// the next. Keep its host-down fallback live even when the layer cache
-		// is disabled or cannot retain this projection.
 		hostDown := func() ([]float32, error) {
 			if !downReady {
 				var err error
@@ -274,157 +471,29 @@ func (m *Model) v41ContractRoutedGroupedOwned(l int, xnByToken [][]float32, perT
 			return w1, w3, w2, nil
 		}
 		if full && st != nil && st.callbackOwner != nil && !v41PrefillExpertPanelOptedIn() {
-			// Env-off keeps the historical handoff-bearing cohort exactly as before.
-			// With union on but a device seam not opted in, the union cohort is skipped and the
-			// historical cohort runs exactly as with union off.
-			union := v41GroupedUnionEnvOn() && v41UnionCohortAdmitted()
-			cohortHandled := false
-			for first := 0; first < len(g.Rows); {
-				last := min(first+v41ExpertCohortRows, len(g.Rows))
-				if len(g.Rows)-last == 1 {
-					last--
-				}
-				if cohortInputs == nil {
-					cohortInputs = make([][]float32, v41ExpertCohortRows)
-				}
-				inputs := cohortInputs[: last-first : last-first]
-				// Chunk backends may retain weight slices; do not reuse them.
-				weights := make([]float32, last-first)
-				for p, row := range g.Rows[first:last] {
-					inputs[p] = xnByToken[row.Token]
-					weights[p] = perTokenPicks[row.Token][row.Slot].weight
-				}
-				var rows [][]float32
-				var outcome v41RoutedExpertOutcome
-				var cause error
-				if union {
-					// Union cohorts carry no handoffs: the union arm owns its own uploads and
-					// returns host rows, so retained output/input ownership is never mixed in.
-					rows, outcome, cause = st.callbackOwner.v41RoutedExpertCohortPrefillUnion(l, stem, inputs, weights)
-				} else {
-					rows, outcome, cause = st.callbackOwner.v41RoutedExpertCohortInputs(l, stem, inputs, weights, resident.handoff(g.Rows[first:last]), st.callbackOwner.v41RoutedInputs.handoff(g.Rows[first:last]))
-				}
-				if outcome == v41RoutedExpertDeclined && !cohortHandled {
-					break
-				}
-				if outcome != v41RoutedExpertHandled || cause != nil || len(rows) != len(inputs) {
-					if cause == nil {
-						cause = v41ExpertOperationErr(l, "gate/up", errV41ExpertResult)
-					}
-					return cause
-				}
-				for p, row := range g.Rows[first:last] {
-					if len(rows[p]) != H {
-						return v41ExpertOperationErr(l, "down", errV41ExpertResult)
-					}
-					unweighted[row.Token][row.Slot] = rows[p]
-					m.v41NoteExpertContraction()
-				}
-				cohortHandled, first = true, last
+			handled, err := m.v41ContractCohortGroup(l, stem, g.Rows, xnByToken, perTokenPicks, unweighted, H, st, resident, &cohortInputs)
+			if err != nil {
+				return err
 			}
-			if cohortHandled {
+			if handled {
 				continue
 			}
 		}
 		if full && st != nil && st.callbackOwner != nil {
-			panelHandled := false
-			for first := 0; first < len(g.Rows); {
-				last := min(first+compute.V41RoutedIDMaxPicks, len(g.Rows))
-				// Panels require at least two rows. Leave a pair for the tail
-				// rather than dispatching a full panel followed by a singleton.
-				if len(g.Rows)-last == 1 {
-					last--
-				}
-				inputs := make([][]float32, last-first)
-				weights := make([]float32, last-first)
-				for p, row := range g.Rows[first:last] {
-					inputs[p] = xnByToken[row.Token]
-					weights[p] = perTokenPicks[row.Token][row.Slot].weight
-				}
-				rows, outcome, cause := st.callbackOwner.v41RoutedExpertPanel(l, stem, inputs, weights, st.gatherOps.bf16PublishFunc())
-				switch outcome {
-				case v41RoutedExpertHandled:
-					if cause != nil || len(rows) != len(inputs) {
-						return v41ExpertOperationErr(l, "down", errV41ExpertResult)
-					}
-					panelHandled = true
-					for p, row := range g.Rows[first:last] {
-						if len(rows[p]) != H {
-							return v41ExpertOperationErr(l, "down", errV41ExpertResult)
-						}
-						unweighted[row.Token][row.Slot] = rows[p]
-						m.v41NoteExpertContraction()
-					}
-					first = last
-				case v41RoutedExpertError:
-					if cause == nil {
-						cause = v41ExpertOperationErr(l, "gate/up", errV41ExpertResult)
-					}
-					return cause
-				case v41RoutedExpertDeclined:
-					if panelHandled {
-						return v41ExpertOperationErr(l, "gate/up", errV41ExpertResult)
-					}
-					first = len(g.Rows)
-				default:
-					return v41ExpertOperationErr(l, "gate/up", errV41ExpertResult)
-				}
+			handled, err := m.v41ContractRoutedPanelGroup(l, stem, g.Rows, xnByToken, perTokenPicks, unweighted, H, st)
+			if err != nil {
+				return err
 			}
-			if panelHandled {
+			if handled {
 				continue
 			}
 		}
-		// DRC-K17: offer the group's rows in bounded panels to the session's
-		// optional batched prefill-expert panel seam BEFORE the host cohort and
-		// the per-row stream. A handled chunk stores its weighted rows exactly
-		// as the cohort and id-panel paths do, so the replay below is unchanged.
-		// A decline before any chunk was handled keeps the whole group on the
-		// historical stream byte-for-byte; a decline after a handled chunk is a
-		// protocol violation and surfaces, matching the id-panel discipline.
 		if full && st != nil && st.callbackOwner != nil && st.expertPanel != nil {
-			panelHandled := false
-			for first := 0; ; {
-				last, done := v41NextPrefillExpertPanelChunk(g.Rows, first, compute.V41PrefillExpertPanelMaxRows)
-				if done {
-					break
-				}
-				inputs := make([][]float32, last-first)
-				weights := make([]float32, last-first)
-				for p, row := range g.Rows[first:last] {
-					inputs[p] = xnByToken[row.Token]
-					weights[p] = perTokenPicks[row.Token][row.Slot].weight
-				}
-				rows, outcome, cause := st.expertPanel(l, stem, g.Rows[first:last], inputs, weights)
-				switch outcome {
-				case v41PanelHandled:
-					if cause != nil || len(rows) != last-first {
-						return v41ExpertOperationErr(l, "down", errV41ExpertResult)
-					}
-					panelHandled = true
-					for p, row := range g.Rows[first:last] {
-						if len(rows[p]) != H {
-							return v41ExpertOperationErr(l, "down", errV41ExpertResult)
-						}
-						unweighted[row.Token][row.Slot] = rows[p]
-						m.v41NoteExpertContraction()
-					}
-					first = last
-				case v41PanelError:
-					if cause == nil {
-						cause = v41ExpertOperationErr(l, "gate/up", errV41ExpertResult)
-					}
-					return cause
-				case v41PanelDeclined:
-					if panelHandled {
-						return v41ExpertOperationErr(l, "gate/up", errV41ExpertResult)
-					}
-					// No panel was handled: the whole group keeps the per-row stream.
-					first = len(g.Rows)
-				default:
-					return v41ExpertOperationErr(l, "gate/up", errV41ExpertResult)
-				}
+			handled, err := m.v41ContractPrefillPanelGroup(l, stem, g.Rows, xnByToken, perTokenPicks, unweighted, H, st)
+			if err != nil {
+				return err
 			}
-			if panelHandled {
+			if handled {
 				continue
 			}
 		}
@@ -453,123 +522,17 @@ func (m *Model) v41ContractRoutedGroupedOwned(l int, xnByToken [][]float32, perT
 				if cause != nil {
 					return cause
 				}
-				unweighted[row.Token][row.Slot] = output // full outputs already include this pick's weight
+				unweighted[row.Token][row.Slot] = output
 				continue
 			}
-			// #13511: offer the row to the session's device gate/up seam first, the
-			// same seam the token-major arm consults (#13358). A handled result
-			// returns the I-wide fused intermediate from the backend, so the gate/up
-			// f32 weights are never materialized on the host and only the existing
-			// host down contraction runs over it (resolved per row through the same
-			// residency-complete path the token-major arm uses). A selected device
-			// failure must surface, never be swallowed as a decline.
-			if st != nil && st.expertGateUp != nil {
-				h, outcome, gerr := st.expertGateUp(l, stem, xn)
-				switch outcome {
-				case v41GateUpDeclined:
-					// Continue to the unchanged host triple below.
-				case v41GateUpError:
-					return v41StageErr(v41StageMoE, l, gerr)
-				case v41GateUpHandled:
-					// #13704: offer the I-wide intermediate to the device down seam
-					// first. On a handled result the down GEMM runs on the backend and
-					// no host expert GEMM remains; a decline (or a nil callback) keeps
-					// the historical host f32 down contraction byte-for-byte.
-					if st.expertDown != nil {
-						yd, dOutcome, derr := st.expertDown(l, stem, h)
-						switch dOutcome {
-						case v41DownDeclined:
-							// Continue to the unchanged host down contraction below.
-						case v41DownError:
-							return v41StageErr(v41StageMoE, l, derr)
-						case v41DownHandled:
-							contractOpen := m.v41NowNanos()
-							if contractOpen != 0 {
-								m.v41NoteExpertContractionNanos(m.v41NowNanos() - contractOpen)
-							} else {
-								m.v41NoteExpertContraction()
-							}
-							unweighted[row.Token][row.Slot] = yd
-							continue
-						}
-					}
-					wd, err := hostDown()
-					if err != nil {
-						return err
-					}
-					contractOpen := m.v41NowNanos()
-					y := matRows(wd, h, H, I)
-					if contractOpen != 0 {
-						m.v41NoteExpertContractionNanos(m.v41NowNanos() - contractOpen)
-					} else {
-						m.v41NoteExpertContraction()
-					}
-					unweighted[row.Token][row.Slot] = y
-					continue
-				}
-			}
-			// The host arm: materialize the group's triple once (lazily, so a
-			// device-handled group never touches the gate/up f32 weights), then
-			// contract the row through the historical host SwiGLU. A decline (or a
-			// nil state) therefore keeps the pre-#13511 grouped path byte-for-byte.
-			if !tripleReady {
-				var err error
-				w1, w3, w2, err = m.v41ExpertTripleInto(l, stem, scratch, false)
-				if err != nil {
-					return err
-				}
-				tripleReady = true
-			}
-			// Same #13299 attribution as the token-major loop: one note per
-			// contracted (token, pick) row, so the ledger's bucket counts match.
-			contractOpen := m.v41NowNanos()
-			y := v41SwiGLUParallel(w1, w3, w2, xn, I, H, cfg)
-			if contractOpen != 0 {
-				m.v41NoteExpertContractionNanos(m.v41NowNanos() - contractOpen)
-			} else {
-				m.v41NoteExpertContraction()
+			y, err := m.v41ContractReducedExpertRow(l, stem, xn, H, I, cfg, st, hostDown, hostTriple)
+			if err != nil {
+				return err
 			}
 			unweighted[row.Token][row.Slot] = y
 		}
 	}
-	if full && resident.sumReadbackEnabled() {
-		return resident.sumReadbackGroups(perTokenPicks, unweighted, out)
-	}
-	// Weighted replay in ORIGINAL SLOT ORDER, byte-identical to the token-major
-	// accumulation `routed[i] += pick.weight * y[i]` per slot.
-	for t, picks := range perTokenPicks {
-		if full {
-			var values []float32
-			var cause error
-			if resident != nil {
-				values, cause = resident.sum(t, picks, unweighted[t])
-				if cause == nil && len(values) != H {
-					cause = v41ExpertOperationErr(l, "sum", errV41DeviceSumResult)
-				}
-			} else {
-				values, cause = v41FullRoutedSumWith(l, picks, unweighted[t], H, scratch.routedSumFunc())
-			}
-			if cause != nil {
-				return cause
-			}
-			out[t] = values
-			continue
-		}
-		dst := out[t]
-		for slot, pick := range picks {
-			y := unweighted[t][slot]
-			if y == nil {
-				// Unreachable for a well-formed panel: every pick is grouped. Fail
-				// closed rather than silently dropping a routed contribution.
-				return fmt.Errorf("v41 grouped contraction: pick (token=%d,slot=%d,expert=%d) was not materialized",
-					t, slot, pick.expert)
-			}
-			for i := range dst {
-				dst[i] += pick.weight * y[i]
-			}
-		}
-	}
-	return nil
+	return v41ReplayGroupedOutputs(l, perTokenPicks, unweighted, out, H, full, scratch, resident)
 }
 
 // v41HostExpertPrefetchEnv explicitly opts in to overlapping raw checkpoint

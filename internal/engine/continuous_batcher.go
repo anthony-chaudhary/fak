@@ -25,11 +25,11 @@ type ContinuousBatcher struct {
 	completedHead     int
 	maxCompletedSlots int
 	waitingQueue      []*SubagentRequest
-	iteration    uint64
-	totalTokens  int64
-	seqCounter   uint64
-	uidSeq       uint64
-	closed       bool
+	iteration         uint64
+	totalTokens       int64
+	seqCounter        uint64
+	uidSeq            uint64
+	closed            bool
 
 	// prefixCache is the extend-only GDN recurrent boundary cache. It is non-nil
 	// only for a hybrid model with reuse enabled (and not explicitly disabled).

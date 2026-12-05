@@ -66,35 +66,7 @@ func admitRoundPrefix(accepted []int, bonus, budget, eos int) ([]int, int) {
 // commits a token equal to eos, so a caller applying maxNew/EOS truncation can
 // keep target and Context-MMU state in lockstep with the output it returns
 // (issue #12344). budget < 0 preserves the unbounded public StepRound contract.
-func (c *MetalMTPCoordinator) stepRoundImpl(ctx context.Context, committed []int, boundaryLogits []float32, budget, eos int) (accepted []int, bonus int, nextLogits []float32, err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.lastTargetVerification = MetalMTPTargetVerificationReceipt{}
-	c.hasTargetVerification = false
-
-	if c.closed {
-		return nil, -1, nil, ErrMetalMTPClosed
-	}
-	if c.target == nil {
-		return nil, -1, nil, ErrMetalMTPNilTarget
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, -1, nil, err
-	}
-
-	// 1. Temperature-zero logit validity tripwire
-	if c.cfg.EnforceGreedyTripwire {
-		for _, l := range boundaryLogits {
-			if math.IsNaN(float64(l)) || math.IsInf(float64(l), 0) {
-				c.tripwireTripped = true
-				c.tripwireReason = "non-finite logits in boundary"
-				return nil, -1, nil, ErrMetalMTPNonFiniteLogits
-			}
-		}
-	}
-
-	target0 := argmaxF32(boundaryLogits)
-
+func (c *MetalMTPCoordinator) effectiveDraftDepth() int {
 	activeDepth := c.cfg.DraftDepth
 	if c.governor != nil {
 		activeDepth = c.governor.CurrentDepth()
@@ -115,150 +87,41 @@ func (c *MetalMTPCoordinator) stepRoundImpl(ctx context.Context, committed []int
 			_ = c.draftModules.Compile("mtp", activeDepth, "resident")
 		}
 	}
+	return activeDepth
+}
 
-	// Ensure resident drafter is initialized
-	c.ensureDrafterLocked()
+func (c *MetalMTPCoordinator) observeGovernorStep(proposed, accepted int, elapsed time.Duration) {
+	if c.governor == nil {
+		return
+	}
+	obs := Qwen38AdaptiveStepObservation{
+		ProposedTokens: proposed,
+		AcceptedTokens: accepted,
+		StepLatency:    elapsed,
+		TargetLatency:  c.targetLatency,
+	}
+	if c.stepCostFn != nil {
+		obs = c.stepCostFn(proposed, accepted, obs)
+	}
+	_, _, _ = c.governor.ObserveStep(obs)
+}
 
-	// 2. Fallback or target-only mode: smoothly execute single serial step
-	if (c.governor != nil && activeDepth == 0) || c.inFallback || c.drafter == nil || activeDepth < 1 {
-		start := time.Now()
-		nextLogits = c.target.Step(target0)
-		elapsed := time.Since(start)
-		c.totalGenerated++
-		if c.governor != nil {
-			obs := Qwen38AdaptiveStepObservation{
-				ProposedTokens: 0,
-				AcceptedTokens: 0,
-				StepLatency:    elapsed,
-				TargetLatency:  c.targetLatency,
-			}
-			if c.stepCostFn != nil {
-				obs = c.stepCostFn(0, 0, obs)
-			}
-			_, _, _ = c.governor.ObserveStep(obs)
-		}
-		return []int{target0}, -1, nextLogits, nil
-	}
+func (c *MetalMTPCoordinator) serialFallbackStep(target0, proposed int, start time.Time) ([]int, int, []float32, error) {
+	nextLogits := c.target.Step(target0)
+	elapsed := time.Since(start)
+	c.totalGenerated++
+	c.observeGovernorStep(proposed, 0, elapsed)
+	return []int{target0}, -1, nextLogits, nil
+}
 
-	// 3. Propose K draft tokens from resident MTP head (zero host memory copies)
-	start := time.Now()
-	prop, pErr := c.drafter.Propose(ctx, committed, activeDepth)
-	// Cancellation is an atomic no-op at the speculative boundary: return the
-	// same error with no target Step and no counter/state mutation. Check
-	// ctx.Err() first so a drafter that ignores ctx and returns a non-cancel
-	// error while the context is canceled is still treated as a cancellation.
-	if cerr := ctx.Err(); cerr != nil {
-		return nil, -1, nil, cerr
-	}
-	if pErr != nil && (errors.Is(pErr, context.Canceled) || errors.Is(pErr, context.DeadlineExceeded)) {
-		return nil, -1, nil, pErr
-	}
-	if pErr != nil || (len(prop.Tokens) < 1 && (prop.Tree == nil || len(prop.Tree.Nodes) < 1)) {
-		nextLogits = c.target.Step(target0)
-		elapsed := time.Since(start)
-		c.totalGenerated++
-		if c.governor != nil {
-			obs := Qwen38AdaptiveStepObservation{
-				ProposedTokens: 0,
-				AcceptedTokens: 0,
-				StepLatency:    elapsed,
-				TargetLatency:  c.targetLatency,
-			}
-			if c.stepCostFn != nil {
-				obs = c.stepCostFn(0, 0, obs)
-			}
-			_, _, _ = c.governor.ObserveStep(obs)
-		}
-		return []int{target0}, -1, nextLogits, nil
-	}
-
-	// Candidate tree verification path: evaluate M=16..24 tree in one forward pass
-	if prop.Tree != nil && len(prop.Tree.Nodes) > 0 {
-		return c.stepRoundTreeLocked(start, target0, boundaryLogits, prop.Tree, budget, eos)
-	}
-
-	drafts := prop.Tokens
-	if len(drafts) > activeDepth {
-		drafts = drafts[:activeDepth]
-	}
-
-	draftTokens32 := make([]int32, len(drafts))
-	for i, t := range drafts {
-		draftTokens32[i] = int32(t)
-	}
-
-	// Vocabulary sanity check: reject out-of-vocab candidates
-	vocabSize := c.target.M.Cfg.VocabSize
-	for _, tok := range drafts {
-		if tok < 0 || (vocabSize > 0 && tok >= vocabSize) {
-			c.recordObservedAcceptanceLocked(len(drafts), 0, 0, false)
-			c.draftState.RecordDraft(draftTokens32)
-			_, _, _ = c.draftState.CommitDraft(0)
-			if c.checkpointMgr != nil && c.sessionID != "" {
-				_ = c.checkpointMgr.RecordMTPDraft(c.sessionID, draftTokens32)
-				_, _, _ = c.checkpointMgr.CommitMTPDraft(c.sessionID, 0)
-			}
-			nextLogits = c.target.Step(target0)
-			elapsed := time.Since(start)
-			c.totalGenerated++
-			if c.governor != nil {
-				obs := Qwen38AdaptiveStepObservation{
-					ProposedTokens: len(drafts),
-					AcceptedTokens: 0,
-					StepLatency:    elapsed,
-					TargetLatency:  c.targetLatency,
-				}
-				if c.stepCostFn != nil {
-					obs = c.stepCostFn(len(drafts), 0, obs)
-				}
-				_, _, _ = c.governor.ObserveStep(obs)
-			}
-			return nil, target0, nextLogits, nil
-		}
-	}
-
-	// The production Qwen3.8 Metal target panel is an exact P=4 operation. Give
-	// its transaction seam first refusal before the quantized target can reach
-	// the ordinary K-step verifier fallback. The transaction owns the live GDN
-	// checkpoint and PrefixSnapshot needed to adopt a full panel or restore and
-	// replay a partial accepted prefix.
-	if activeDepth == 4 && len(drafts) == 4 && (c.target.M.Cfg.IsQwen35Hybrid() || c.target.M.Cfg.isQwen35TextFamily()) {
-		return c.stepRoundQwen35P4Locked(start, target0, boundaryLogits, drafts, draftTokens32, budget, eos)
-	}
-
-	// 4. Capture pre-round verified snapshot for exact rollback
-	snap, snapErr := c.target.PrefixSnapshot()
-	if snapErr != nil {
-		nextLogits = c.target.Step(target0)
-		elapsed := time.Since(start)
-		c.totalGenerated++
-		if c.governor != nil {
-			obs := Qwen38AdaptiveStepObservation{
-				ProposedTokens: 0,
-				AcceptedTokens: 0,
-				StepLatency:    elapsed,
-				TargetLatency:  c.targetLatency,
-			}
-			if c.stepCostFn != nil {
-				obs = c.stepCostFn(0, 0, obs)
-			}
-			_, _, _ = c.governor.ObserveStep(obs)
-		}
-		return []int{target0}, -1, nextLogits, nil
-	}
-	defer snap.Close()
-
-	// Record draft in Context-MMU with speculative page tracking
-	c.draftState.RecordDraft(draftTokens32)
+func (c *MetalMTPCoordinator) rollbackDraftState() {
+	_, _ = c.draftState.RollbackDraft()
 	if c.checkpointMgr != nil && c.sessionID != "" {
-		_ = c.checkpointMgr.RecordMTPDraft(c.sessionID, draftTokens32)
+		_, _ = c.checkpointMgr.RollbackMTPDraft(c.sessionID)
 	}
+}
 
-	// 5. Wide-M Metal verification dispatch (evaluates K candidate tokens in 1 weight-streaming pass)
-	baseLen := c.target.Cache.Len()
-	_ = baseLen
-	var rows [][]float32
-	isBatched := false
+func (c *MetalMTPCoordinator) verifyDraftBatch(drafts []int) (rows [][]float32, isBatched bool) {
 	if verifyForwardBatchedOK(c.target) {
 		rawRows := c.target.VerifyForward(drafts, nil, nil)
 		if len(rawRows) == len(drafts) {
@@ -266,119 +129,23 @@ func (c *MetalMTPCoordinator) stepRoundImpl(ctx context.Context, committed []int
 			for i, r := range rawRows {
 				rows[i] = append([]float32(nil), r...)
 			}
-			isBatched = true
+			return rows, true
 		}
 	}
-	if !isBatched {
-		rows = make([][]float32, len(drafts))
-		for i, tok := range drafts {
-			stepLogits := c.target.Step(tok)
-			rows[i] = append([]float32(nil), stepLogits...)
-		}
+	rows = make([][]float32, len(drafts))
+	for i, tok := range drafts {
+		stepLogits := c.target.Step(tok)
+		rows[i] = append([]float32(nil), stepLogits...)
 	}
+	return rows, false
+}
 
-	if len(rows) != len(drafts) {
-		// Verification returned mismatched rows: fail closed and rollback
-		_, _ = c.draftState.RollbackDraft()
-		if c.checkpointMgr != nil && c.sessionID != "" {
-			_, _ = c.checkpointMgr.RollbackMTPDraft(c.sessionID)
-		}
-		_ = snap.Restore(c.target)
-		nextLogits = c.target.Step(target0)
-		elapsed := time.Since(start)
-		c.totalGenerated++
-		if c.governor != nil {
-			obs := Qwen38AdaptiveStepObservation{
-				ProposedTokens: len(drafts),
-				AcceptedTokens: 0,
-				StepLatency:    elapsed,
-				TargetLatency:  c.targetLatency,
-			}
-			if c.stepCostFn != nil {
-				obs = c.stepCostFn(len(drafts), 0, obs)
-			}
-			_, _, _ = c.governor.ObserveStep(obs)
-		}
-		return []int{target0}, -1, nextLogits, nil
-	}
-
-	// 6. Greedy temperature-zero verification tripwire
-	if c.cfg.EnforceGreedyTripwire {
-		for _, row := range rows {
-			for _, l := range row {
-				if math.IsNaN(float64(l)) || math.IsInf(float64(l), 0) {
-					c.tripwireTripped = true
-					c.tripwireReason = "non-finite logits in verification rows"
-					_, _ = c.draftState.RollbackDraft()
-					if c.checkpointMgr != nil && c.sessionID != "" {
-						_, _ = c.checkpointMgr.RollbackMTPDraft(c.sessionID)
-					}
-					_ = snap.Restore(c.target)
-					return nil, -1, nil, ErrMetalMTPNonFiniteLogits
-				}
-			}
-		}
-	}
-
-	// Construct target argmax sequence: targetArgmax[i+1] is argmax of rows[i]
-	targetArgmax := make([]int, len(drafts)+1)
-	targetArgmax[0] = target0
-	for i, r := range rows {
-		targetArgmax[i+1] = argmaxF32(r)
-	}
-
-	forceGreedy := os.Getenv("FAK_MODEL_NGRAM_FORCE_GREEDY") == "1"
-	ngramAccepted := AdaptiveNgramVerifyAccepted(forceGreedy, drafts, targetArgmax, targetArgmax)
-	if c.replayRing != nil {
-		replayKey := fmt.Sprintf("%v|%v", drafts, targetArgmax[:len(drafts)])
-		ngramAccepted, _ = c.replayRing.Verify(replayKey, func() int {
-			return ngramAccepted
-		})
-	}
-	_ = ngramAccepted
-
-	// 7. Verify acceptance against target argmax
-	accTokens, bonusTok, tripErr := TripwireVerify(drafts, targetArgmax, boundaryLogits, rows)
-	if tripErr != nil {
-		c.tripwireTripped = true
-		c.tripwireReason = tripErr.Error()
-		_, _ = c.draftState.RollbackDraft()
-		if c.checkpointMgr != nil && c.sessionID != "" {
-			_, _ = c.checkpointMgr.RollbackMTPDraft(c.sessionID)
-		}
-		_ = snap.Restore(c.target)
-		c.lastTargetVerification = MetalMTPTargetVerificationReceipt{
-			TargetVerificationReceipt: TargetVerificationReceipt{
-				Schema:                       targetVerificationReceiptSchema,
-				Engine:                       targetVerificationEngine,
-				Path:                         targetVerificationDecodePath,
-				OneOperation:                 false,
-				TargetVerificationOperations: 0,
-				TargetDecodeSteps:            len(drafts),
-				DraftTokens:                  len(drafts),
-				AcceptedTokens:               0,
-				RejectedTokens:               len(drafts),
-				DowngradeReason:              c.tripwireReason,
-			},
-		}
-		c.hasTargetVerification = true
-		return nil, -1, nil, tripErr
-	}
-
-	// Bound the committed round to the caller's admission budget so target and
-	// Context-MMU state never include a token discarded by maxNew/EOS (#12344).
-	verifiedAccepted := len(accTokens)
-	accTokens, bonusTok = admitRoundPrefix(accTokens, bonusTok, budget, eos)
+func (c *MetalMTPCoordinator) commitVerifiedRound(start time.Time, boundaryLogits []float32, drafts, accTokens []int, bonusTok, verifiedAccepted int, rows [][]float32, isBatched bool, snap *PrefixSnapshot) ([]int, int, []float32, error) {
 	numAccepted := len(accTokens)
-
-	// 8. Atomic Context-MMU page commit & rollback:
-	// Commits accepted token pages and immediately frees rejected pages without memory leaks
 	_, _, _ = c.draftState.CommitDraft(numAccepted)
 	if c.checkpointMgr != nil && c.sessionID != "" {
 		_, _, _ = c.checkpointMgr.CommitMTPDraft(c.sessionID, numAccepted)
 	}
-
-	// Roll back unaccepted KV cache positions and recurrent state in the target session
 	if numAccepted < len(drafts) {
 		clone, cErr := snap.Clone()
 		if cErr == nil {
@@ -390,54 +157,22 @@ func (c *MetalMTPCoordinator) stepRoundImpl(ctx context.Context, committed []int
 			c.target.Step(tok)
 		}
 	}
-
-	// 9. Advance target session with the bonus token. When the bonus was not
-	// admitted there is no bonus position to commit; the target already holds
-	// exactly prompt+accepted, so leave it there.
 	if bonusTok < 0 {
 		elapsed := time.Since(start)
 		c.totalGenerated += numAccepted
 		c.recordObservedAcceptanceLocked(len(drafts), numAccepted, verifiedAccepted, verifiedAccepted < len(drafts))
-		if c.governor != nil {
-			obs := Qwen38AdaptiveStepObservation{
-				ProposedTokens: len(drafts),
-				AcceptedTokens: numAccepted,
-				StepLatency:    elapsed,
-				TargetLatency:  c.targetLatency,
-			}
-			if c.stepCostFn != nil {
-				obs = c.stepCostFn(len(drafts), numAccepted, obs)
-			}
-			_, _, _ = c.governor.ObserveStep(obs)
-		}
-		// Boundary logits for the next round: after the last accepted token, or
-		// the pre-round boundary when nothing was accepted.
-		nextLogits = boundaryLogits
+		c.observeGovernorStep(len(drafts), numAccepted, elapsed)
+		nextLogits := boundaryLogits
 		if numAccepted > 0 {
 			nextLogits = rows[numAccepted-1]
 		}
 		return accTokens, bonusTok, nextLogits, nil
 	}
-	nextLogits = c.target.Step(bonusTok)
+	nextLogits := c.target.Step(bonusTok)
 	elapsed := time.Since(start)
 	c.totalGenerated += numAccepted + 1
-
-	// 10. Update rolling acceptance monitoring
 	c.recordObservedAcceptanceLocked(len(drafts), numAccepted, verifiedAccepted, verifiedAccepted < len(drafts))
-
-	// 11. Update adaptive depth governor if connected
-	if c.governor != nil {
-		obs := Qwen38AdaptiveStepObservation{
-			ProposedTokens: len(drafts),
-			AcceptedTokens: numAccepted,
-			StepLatency:    elapsed,
-			TargetLatency:  c.targetLatency,
-		}
-		if c.stepCostFn != nil {
-			obs = c.stepCostFn(len(drafts), numAccepted, obs)
-		}
-		_, _, _ = c.governor.ObserveStep(obs)
-	}
+	c.observeGovernorStep(len(drafts), numAccepted, elapsed)
 	if c.draftDepthCtrl != nil {
 		_, _ = c.draftDepthCtrl.Observe(AdaptiveDraftSample{Proposed: len(drafts), Accepted: numAccepted})
 	}
@@ -448,17 +183,15 @@ func (c *MetalMTPCoordinator) stepRoundImpl(ctx context.Context, committed []int
 		}
 		c.specBackoff.Observe(speedup)
 	}
-
 	path := targetVerificationDecodePath
 	targetOps := 0
 	targetSteps := len(drafts)
-	downgradeReason := ""
+	downgradeReason := "unsupported wide-M target shape; fell back to serial decode"
 	if isBatched {
 		path = targetVerificationBatchedPath
 		targetOps = 1
 		targetSteps = 0
-	} else {
-		downgradeReason = "unsupported wide-M target shape; fell back to serial decode"
+		downgradeReason = ""
 	}
 	c.lastTargetVerification = MetalMTPTargetVerificationReceipt{
 		TargetVerificationReceipt: TargetVerificationReceipt{
@@ -481,8 +214,158 @@ func (c *MetalMTPCoordinator) stepRoundImpl(ctx context.Context, committed []int
 		},
 	}
 	c.hasTargetVerification = true
-
 	return accTokens, bonusTok, nextLogits, nil
+}
+
+func (c *MetalMTPCoordinator) stepRoundImpl(ctx context.Context, committed []int, boundaryLogits []float32, budget, eos int) (accepted []int, bonus int, nextLogits []float32, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lastTargetVerification = MetalMTPTargetVerificationReceipt{}
+	c.hasTargetVerification = false
+
+	if c.closed {
+		return nil, -1, nil, ErrMetalMTPClosed
+	}
+	if c.target == nil {
+		return nil, -1, nil, ErrMetalMTPNilTarget
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, -1, nil, err
+	}
+	if c.cfg.EnforceGreedyTripwire {
+		for _, l := range boundaryLogits {
+			if math.IsNaN(float64(l)) || math.IsInf(float64(l), 0) {
+				c.tripwireTripped = true
+				c.tripwireReason = "non-finite logits in boundary"
+				return nil, -1, nil, ErrMetalMTPNonFiniteLogits
+			}
+		}
+	}
+
+	target0 := argmaxF32(boundaryLogits)
+	activeDepth := c.effectiveDraftDepth()
+	c.ensureDrafterLocked()
+
+	if (c.governor != nil && activeDepth == 0) || c.inFallback || c.drafter == nil || activeDepth < 1 {
+		return c.serialFallbackStep(target0, 0, time.Now())
+	}
+
+	start := time.Now()
+	prop, pErr := c.drafter.Propose(ctx, committed, activeDepth)
+	// Check ctx.Err() first so a drafter ignoring ctx while canceled still reports cancellation.
+	if cerr := ctx.Err(); cerr != nil {
+		return nil, -1, nil, cerr
+	}
+	if pErr != nil && (errors.Is(pErr, context.Canceled) || errors.Is(pErr, context.DeadlineExceeded)) {
+		return nil, -1, nil, pErr
+	}
+	if pErr != nil || (len(prop.Tokens) < 1 && (prop.Tree == nil || len(prop.Tree.Nodes) < 1)) {
+		return c.serialFallbackStep(target0, 0, start)
+	}
+	if prop.Tree != nil && len(prop.Tree.Nodes) > 0 {
+		return c.stepRoundTreeLocked(start, target0, boundaryLogits, prop.Tree, budget, eos)
+	}
+
+	drafts := prop.Tokens
+	if len(drafts) > activeDepth {
+		drafts = drafts[:activeDepth]
+	}
+	draftTokens32 := make([]int32, len(drafts))
+	for i, t := range drafts {
+		draftTokens32[i] = int32(t)
+	}
+	vocabSize := c.target.M.Cfg.VocabSize
+	for _, tok := range drafts {
+		if tok < 0 || (vocabSize > 0 && tok >= vocabSize) {
+			c.recordObservedAcceptanceLocked(len(drafts), 0, 0, false)
+			c.draftState.RecordDraft(draftTokens32)
+			_, _, _ = c.draftState.CommitDraft(0)
+			if c.checkpointMgr != nil && c.sessionID != "" {
+				_ = c.checkpointMgr.RecordMTPDraft(c.sessionID, draftTokens32)
+				_, _, _ = c.checkpointMgr.CommitMTPDraft(c.sessionID, 0)
+			}
+			_, _, nextLogits, _ = c.serialFallbackStep(target0, len(drafts), start)
+			return nil, target0, nextLogits, nil
+		}
+	}
+
+	if activeDepth == 4 && len(drafts) == 4 && (c.target.M.Cfg.IsQwen35Hybrid() || c.target.M.Cfg.isQwen35TextFamily()) {
+		return c.stepRoundQwen35P4Locked(start, target0, boundaryLogits, drafts, draftTokens32, budget, eos)
+	}
+
+	snap, snapErr := c.target.PrefixSnapshot()
+	if snapErr != nil {
+		return c.serialFallbackStep(target0, 0, start)
+	}
+	defer snap.Close()
+
+	c.draftState.RecordDraft(draftTokens32)
+	if c.checkpointMgr != nil && c.sessionID != "" {
+		_ = c.checkpointMgr.RecordMTPDraft(c.sessionID, draftTokens32)
+	}
+
+	rows, isBatched := c.verifyDraftBatch(drafts)
+	if len(rows) != len(drafts) {
+		c.rollbackDraftState()
+		_ = snap.Restore(c.target)
+		return c.serialFallbackStep(target0, len(drafts), start)
+	}
+	if c.cfg.EnforceGreedyTripwire {
+		for _, row := range rows {
+			for _, l := range row {
+				if math.IsNaN(float64(l)) || math.IsInf(float64(l), 0) {
+					c.tripwireTripped = true
+					c.tripwireReason = "non-finite logits in verification rows"
+					c.rollbackDraftState()
+					_ = snap.Restore(c.target)
+					return nil, -1, nil, ErrMetalMTPNonFiniteLogits
+				}
+			}
+		}
+	}
+
+	targetArgmax := make([]int, len(drafts)+1)
+	targetArgmax[0] = target0
+	for i, r := range rows {
+		targetArgmax[i+1] = argmaxF32(r)
+	}
+	forceGreedy := os.Getenv("FAK_MODEL_NGRAM_FORCE_GREEDY") == "1"
+	ngramAccepted := AdaptiveNgramVerifyAccepted(forceGreedy, drafts, targetArgmax, targetArgmax)
+	if c.replayRing != nil {
+		replayKey := fmt.Sprintf("%v|%v", drafts, targetArgmax[:len(drafts)])
+		ngramAccepted, _ = c.replayRing.Verify(replayKey, func() int {
+			return ngramAccepted
+		})
+	}
+	_ = ngramAccepted
+
+	accTokens, bonusTok, tripErr := TripwireVerify(drafts, targetArgmax, boundaryLogits, rows)
+	if tripErr != nil {
+		c.tripwireTripped = true
+		c.tripwireReason = tripErr.Error()
+		c.rollbackDraftState()
+		_ = snap.Restore(c.target)
+		c.lastTargetVerification = MetalMTPTargetVerificationReceipt{
+			TargetVerificationReceipt: TargetVerificationReceipt{
+				Schema:                       targetVerificationReceiptSchema,
+				Engine:                       targetVerificationEngine,
+				Path:                         targetVerificationDecodePath,
+				OneOperation:                 false,
+				TargetVerificationOperations: 0,
+				TargetDecodeSteps:            len(drafts),
+				DraftTokens:                  len(drafts),
+				AcceptedTokens:               0,
+				RejectedTokens:               len(drafts),
+				DowngradeReason:              c.tripwireReason,
+			},
+		}
+		c.hasTargetVerification = true
+		return nil, -1, nil, tripErr
+	}
+
+	verifiedAccepted := len(accTokens)
+	accTokens, bonusTok = admitRoundPrefix(accTokens, bonusTok, budget, eos)
+	return c.commitVerifiedRound(start, boundaryLogits, drafts, accTokens, bonusTok, verifiedAccepted, rows, isBatched, snap)
 }
 
 func (c *MetalMTPCoordinator) stepRoundQwen35P4Locked(start time.Time, target0 int, boundaryLogits []float32, drafts []int, draftTokens32 []int32, budget, eos int) ([]int, int, []float32, error) {

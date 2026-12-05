@@ -232,28 +232,54 @@ func (s *Session) v41RunExpertCohortRetained(deferred compute.V41DeferredStatusB
 	return s.v41RunExpertCohortInputs(deferred, gateW, upW, downW, inputs, weights, limit, layer, stage, recordingFailed, options, handoff, nil)
 }
 
-func (s *Session) v41RunExpertCohortInputs(deferred compute.V41DeferredStatusBackend, gateW, upW, downW compute.Tensor, inputs [][]float32, weights []float32, limit float32, layer int, stage *string, recordingFailed *bool, options *v41ExpertCohortOptions, handoff *v41RoutedOutputHandoff, input *v41RoutedInputHandoff) (result [][]float32, cause error) {
+type v41CohortOwnedTensor struct {
+	tensor   compute.Tensor
+	previous int
+}
+
+type v41CohortState struct {
+	s                    *Session
+	deferred             compute.V41DeferredStatusBackend
+	gateW, upW, downW    compute.Tensor
+	inputs               [][]float32
+	weights              []float32
+	limit                float32
+	layer                int
+	stage                *string
+	recordingFailed      *bool
+	options              *v41ExpertCohortOptions
+	handoff              *v41RoutedOutputHandoff
+	input                *v41RoutedInputHandoff
+	H, I, count          int
+	ownedHeads           []int
+	owned                []v41CohortOwnedTensor
+	seen                 map[compute.Buffer]bool
+	consumed             map[compute.Buffer]bool
+	statuses             []compute.V41DeferredStatus
+	statusRows           []int
+	published            []compute.Tensor
+	sums                 []compute.Tensor
+	usedDownTile         bool
+	usedActivationChunk  bool
+	usedPublicationChunk bool
+	publicationRows      []int
+	panelRead            compute.V41DeferredPanelReader
+	panelReadChecked     bool
+	uploads              map[int]compute.Tensor
+	faultRow             int
+	current              int
+	primary              any
+	cause                error
+	opened               int64
+	coldDispatched       bool
+}
+
+func newV41CohortState(s *Session, deferred compute.V41DeferredStatusBackend, gateW, upW, downW compute.Tensor, inputs [][]float32, weights []float32, limit float32, layer int, stage *string, recordingFailed *bool, options *v41ExpertCohortOptions, handoff *v41RoutedOutputHandoff, input *v41RoutedInputHandoff) *v41CohortState {
 	H, I, count := s.M.Cfg.HiddenSize, s.M.Cfg.MoEIntermediateSize, len(inputs)
-	if handoff != nil && (options != nil || !handoff.owner.live() || handoff.owner.session != s ||
-		handoff.owner.layer != layer || handoff.owner.width != H || handoff.owner.inner != I || handoff.owner.limit != limit || len(handoff.rows) != count) {
-		return nil, errV41ExpertResult
-	}
-	if input != nil && (options != nil || !input.valid(s, layer, inputs)) {
-		return nil, errV41ExpertResult
-	}
 	owners := count
 	if options != nil && options.sums != nil {
-		owners++ // Sum temporaries follow every expert row in the fault ledger.
+		owners++
 	}
-	// One cohort-local backing replaces independent per-row append growth.
-	// One-based links preserve each row's reverse acquisition order even when
-	// chunk recording returns to an earlier row; zero denotes an empty row.
-	type ownedTensor struct {
-		tensor   compute.Tensor
-		previous int
-	}
-	ownedHeads := make([]int, owners)
-	var owned []ownedTensor
 	seen := map[compute.Buffer]bool{gateW.Buf(): true, upW.Buf(): true, downW.Buf(): true}
 	if options != nil {
 		for _, triple := range options.triples {
@@ -272,758 +298,767 @@ func (s *Session) v41RunExpertCohortInputs(deferred compute.V41DeferredStatusBac
 			seen[weight.Buf()] = true
 		}
 	}
-	consumed := map[compute.Buffer]bool{}
-	var statuses []compute.V41DeferredStatus
-	var statusRows []int
-	var published []compute.Tensor
-	var sums []compute.Tensor
-	usedDownTile := false
-	usedActivationChunk := false
-	usedPublicationChunk := false
-	var publicationRows []int
-	var panelRead compute.V41DeferredPanelReader
-	panelReadChecked := false
-	appendPublication := func(t compute.Tensor, rows int) {
-		published = append(published, t)
-		if usedPublicationChunk {
-			publicationRows = append(publicationRows, rows)
-		}
+	return &v41CohortState{
+		s: s, deferred: deferred, gateW: gateW, upW: upW, downW: downW,
+		inputs: inputs, weights: weights, limit: limit, layer: layer,
+		stage: stage, recordingFailed: recordingFailed, options: options,
+		handoff: handoff, input: input, H: H, I: I, count: count,
+		ownedHeads: make([]int, owners),
+		seen:       seen,
+		consumed:   map[compute.Buffer]bool{},
+		uploads:    map[int]compute.Tensor{},
+		faultRow:   count,
+		opened:     s.M.v41NowNanos(),
 	}
-	uploads := map[int]compute.Tensor{}
-	faultRow, current := count, 0
-	var primary any
-	valid := func(t compute.Tensor, n int) bool {
-		return t.Buf() != nil && t.Dtype == compute.F32 && t.Layout == compute.RowMajor && t.Quant == nil && len(t.Shape) == 1 && t.Shape[0] == n
+}
+
+func (c *v41CohortState) valid(t compute.Tensor, n int) bool {
+	return t.Buf() != nil && t.Dtype == compute.F32 && t.Layout == compute.RowMajor && t.Quant == nil && len(t.Shape) == 1 && t.Shape[0] == n
+}
+
+func (c *v41CohortState) panelValid(t compute.Tensor, n, width int) bool {
+	return t.Buf() != nil && t.Dtype == compute.F32 && t.Layout == compute.RowMajor && t.Quant == nil && len(t.Shape) == 2 && t.Shape[0] == n && t.Shape[1] == width
+}
+
+func (c *v41CohortState) own(t compute.Tensor) bool {
+	if t.Buf() == nil || t.Backend() != c.gateW.Backend() || c.seen[t.Buf()] || c.s.v41RoutedInputs.owns(t.Buf()) || c.handoff != nil && c.handoff.owner.owns(t.Buf()) {
+		return false
 	}
-	own := func(t compute.Tensor) bool {
-		if t.Buf() == nil || t.Backend() != gateW.Backend() || seen[t.Buf()] || s.v41RoutedInputs.owns(t.Buf()) || handoff != nil && handoff.owner.owns(t.Buf()) {
-			return false
-		}
-		seen[t.Buf()] = true
-		previous := ownedHeads[current]
-		owned = append(owned, ownedTensor{tensor: t, previous: previous})
-		ownedHeads[current] = len(owned)
-		return true
+	c.seen[t.Buf()] = true
+	previous := c.ownedHeads[c.current]
+	c.owned = append(c.owned, v41CohortOwnedTensor{tensor: t, previous: previous})
+	c.ownedHeads[c.current] = len(c.owned)
+	return true
+}
+
+func (c *v41CohortState) borrow(t compute.Tensor) bool {
+	if t.Buf() == nil || t.Backend() != c.gateW.Backend() || c.seen[t.Buf()] || c.handoff != nil && c.handoff.owner.owns(t.Buf()) {
+		return false
 	}
-	borrow := func(t compute.Tensor) bool {
-		if t.Buf() == nil || t.Backend() != gateW.Backend() || seen[t.Buf()] || handoff != nil && handoff.owner.owns(t.Buf()) {
-			return false
-		}
-		seen[t.Buf()] = true
-		return true
+	c.seen[t.Buf()] = true
+	return true
+}
+
+func (c *v41CohortState) appendPublication(t compute.Tensor, rows int) {
+	c.published = append(c.published, t)
+	if c.usedPublicationChunk {
+		c.publicationRows = append(c.publicationRows, rows)
 	}
-	// Chunk output/status allocations belong to the chunk-start row. Their
-	// cleanup boundary is grouped, unlike independent per-row activation frees.
-	// Always attempt every owned release. The last panic in a row's reverse
-	// traversal is what nested Go defers in the scalar owner would propagate.
-	defer func() {
-		for r, head := range ownedHeads {
-			var cleanup any
-			for at := head; at != 0; at = owned[at-1].previous {
-				t := owned[at-1].tensor
-				if consumed[t.Buf()] {
-					continue
-				}
-				func() {
-					defer func() {
-						if p := recover(); p != nil {
-							cleanup = p
-						}
-					}()
-					s.Backend.Free(t)
+}
+
+func (c *v41CohortState) recordMany(t compute.Tensor, status compute.V41DeferredStatus, n, records int, kind compute.V41DeferredStatusKind, site uint32, err error) error {
+	fresh, recordFresh := c.own(t), c.own(status.Record)
+	recordOK := recordFresh && c.valid(status.Record, 4*records) && status.Kind == kind && status.Count == n && status.Site == site && (status.Records == records || records == 1 && status.Records == 0)
+	if err != nil {
+		return err
+	}
+	if recordOK {
+		c.statuses = append(c.statuses, status)
+		c.statusRows = append(c.statusRows, c.current)
+	}
+	if !fresh || !c.valid(t, n*records) || !recordOK {
+		return errV41ExpertResult
+	}
+	return nil
+}
+
+func (c *v41CohortState) record(t compute.Tensor, status compute.V41DeferredStatus, n int, kind compute.V41DeferredStatusKind, site uint32, err error) error {
+	return c.recordMany(t, status, n, 1, kind, site, err)
+}
+
+func (c *v41CohortState) publishDown(d compute.Tensor) error {
+	p, st, err := c.deferred.V41BF16PublishDeferred(d, compute.V41BF16PublishRoutedDown)
+	if err = c.record(p, st, c.H, compute.V41DeferredBF16Publish, compute.V41BF16PublishRoutedDown, err); err != nil {
+		return err
+	}
+	c.appendPublication(p, 1)
+	return nil
+}
+
+func (c *v41CohortState) noteUnion(row int, gateUp bool) {
+	if c.options != nil && c.options.note != nil {
+		c.options.note(row, gateUp)
+	}
+}
+
+func (c *v41CohortState) noteDispatch(row int, gateUp bool) {
+	if !c.options.historical() {
+		c.noteUnion(row, gateUp)
+		return
+	}
+	c.coldDispatched = true
+	c.s.M.v41NoteIncrementalDeviceDispatch(gateUp, 0)
+}
+
+func (c *v41CohortState) closeColdDispatch() {
+	if c.coldDispatched {
+		c.s.M.v41NoteIncrementalDeviceDispatchElapsed(c.opened)
+		c.coldDispatched = false
+	}
+}
+
+func (c *v41CohortState) releaseAll() {
+	for r, head := range c.ownedHeads {
+		var cleanup any
+		for at := head; at != 0; at = c.owned[at-1].previous {
+			t := c.owned[at-1].tensor
+			if c.consumed[t.Buf()] {
+				continue
+			}
+			func() {
+				defer func() {
+					if p := recover(); p != nil {
+						cleanup = p
+					}
 				}()
+				c.s.Backend.Free(t)
+			}()
+		}
+		if cleanup != nil {
+			*c.recordingFailed = true
+			if r <= c.faultRow {
+				c.faultRow, c.cause, c.primary = r, nil, cleanup
 			}
-			if cleanup != nil {
-				*recordingFailed = true
-				if r <= faultRow {
-					faultRow, cause, primary = r, nil, cleanup
-				}
+		}
+	}
+	if c.primary != nil {
+		panic(c.primary)
+	}
+}
+
+type v41GroupedArmPlan struct {
+	runStart    int
+	rows        int
+	union       bool
+	gGrouped    bool
+	uGrouped    bool
+	dGrouped    bool
+	gatherRows  func([]compute.V41RowSpan, int) (compute.Tensor, error)
+	swigluChunk compute.V41RoutedSwiGLUPanelChunkBackend
+	haveSwChunk bool
+	swigluRow   compute.V41RoutedSwiGLUPanelRowBackend
+	haveSwRow   bool
+	downChunk   compute.V41RoutedDownPanelChunkBackend
+	haveDnChunk bool
+	downRow     compute.V41RoutedDownPanelRowBackend
+	haveDnRow   bool
+	group       compute.V41RoutedExpertGroupBackend
+}
+
+func (c *v41CohortState) admitGroupedArm(gate, up, down compute.Tensor, union bool, chunkStart, groupEnd int, tile *v41ExpertTile, downTile *v41ExpertDownTile, activations []compute.Tensor, unionSkipEnd *int) (v41GroupedArmPlan, bool) {
+	unionRunDeclined := func(reason v41UnionDecline) bool {
+		if !union {
+			return false
+		}
+		v41NoteUnionDecline(reason)
+		*unionSkipEnd = c.current + v41SameRoutedTripleRun(c.options.triples, c.current, groupEnd)
+		return false
+	}
+	if !union && c.options == nil && v41GroupedUnionEnvOn() {
+		v41NoteUnionDecline(v41UnionDeclineNoOptions)
+	}
+	runStart := chunkStart
+	if union {
+		if c.current < *unionSkipEnd {
+			return v41GroupedArmPlan{}, false
+		}
+		if len(activations) > 0 {
+			return v41GroupedArmPlan{}, v41UnionDeclined(true, v41UnionDeclineTilePresent)
+		}
+		runStart = c.current
+	} else if c.current != chunkStart {
+		return v41GroupedArmPlan{}, false
+	}
+	if !union && (tile != nil || downTile != nil) {
+		return v41GroupedArmPlan{}, v41UnionDeclined(union, v41UnionDeclineTilePresent)
+	}
+	rows := v41ExpertTileSize(groupEnd - c.current)
+	if union {
+		rows = v41ExpertTileSize(v41SameRoutedTripleRun(c.options.triples, c.current, groupEnd))
+	}
+	if rows < 2 {
+		return v41GroupedArmPlan{}, v41UnionDeclined(union, v41UnionDeclineRowsLT2)
+	}
+	copies, haveCopies := c.s.Backend.(compute.V41RowLogBackend)
+	swigluChunk, haveSwChunk := c.s.Backend.(compute.V41RoutedSwiGLUPanelChunkBackend)
+	swigluRow, haveSwRow := c.s.Backend.(compute.V41RoutedSwiGLUPanelRowBackend)
+	downChunk, haveDnChunk := c.s.Backend.(compute.V41RoutedDownPanelChunkBackend)
+	downRow, haveDnRow := c.s.Backend.(compute.V41RoutedDownPanelRowBackend)
+	group, haveGroup := c.s.Backend.(compute.V41RoutedExpertGroupBackend)
+	if !haveSwChunk && !haveSwRow {
+		return v41GroupedArmPlan{}, unionRunDeclined(v41UnionDeclineNoSwigluPanel)
+	}
+	if !haveDnChunk && !haveDnRow {
+		return v41GroupedArmPlan{}, unionRunDeclined(v41UnionDeclineNoDownPanel)
+	}
+	plan := v41GroupedArmPlan{
+		runStart: runStart, rows: rows, union: union,
+		swigluChunk: swigluChunk, haveSwChunk: haveSwChunk,
+		swigluRow: swigluRow, haveSwRow: haveSwRow,
+		downChunk: downChunk, haveDnChunk: haveDnChunk,
+		downRow: downRow, haveDnRow: haveDnRow,
+		group: group,
+	}
+	if union {
+		if !haveGroup {
+			return v41GroupedArmPlan{}, unionRunDeclined(v41UnionDeclineNoGroupBackend)
+		}
+		plan.gGrouped = group.V41RoutedExpertGroupAvailable(gate.Dtype, rows)
+		plan.uGrouped = group.V41RoutedExpertGroupAvailable(up.Dtype, rows)
+		plan.dGrouped = group.V41RoutedExpertGroupAvailable(down.Dtype, rows)
+		if !plan.gGrouped && !plan.uGrouped && !plan.dGrouped {
+			return v41GroupedArmPlan{}, unionRunDeclined(v41UnionSupportDecline(gate.Dtype, rows))
+		}
+		packer, havePacker := c.s.Backend.(v41RoutedGroupGatherer)
+		if !havePacker {
+			return v41GroupedArmPlan{}, unionRunDeclined(v41UnionDeclineGroupGatherMissing)
+		}
+		plan.gatherRows = packer.V41RoutedExpertGroupGather
+		return plan, true
+	}
+	if !haveCopies || !copies.V41RowLogAvailable() {
+		return v41GroupedArmPlan{}, false
+	}
+	if !v41GroupedGEMMAdmitted(c.s.Backend, gate, rows) || !v41GroupedGEMMAdmitted(c.s.Backend, up, rows) || !v41GroupedGEMMAdmitted(c.s.Backend, down, rows) {
+		return v41GroupedArmPlan{}, false
+	}
+	plan.gatherRows = copies.V41RowLogGather
+	return plan, true
+}
+
+func (c *v41CohortState) gatherGroupedInput(plan v41GroupedArmPlan) (compute.Tensor, error) {
+	var x compute.Tensor
+	var inputErr error
+	if plan.union {
+		for r := 0; r < plan.rows; r++ {
+			key := c.options.inputKeys[c.current+r]
+			if c.uploads[key].Buf() != nil {
+				continue
 			}
+			u := c.s.uploadHostF32([]int{c.H}, c.inputs[c.current+r], compute.MemoryActivation, "moe expert gate/up activation")
+			if !c.own(u) || !c.valid(u, c.H) {
+				return compute.Tensor{}, errV41ExpertResult
+			}
+			c.uploads[key] = u
 		}
-		if primary != nil {
-			panic(primary)
+		spans := make([]compute.V41RowSpan, plan.rows)
+		for r := range spans {
+			u := c.uploads[c.options.inputKeys[c.current+r]]
+			u.Shape = []int{1, c.H}
+			spans[r] = compute.V41RowSpan{Src: u, Row: 0, Rows: 1}
 		}
-		if cause != nil {
-			result = nil
+		x, inputErr = plan.gatherRows(spans, c.H)
+		if inputErr == nil && c.panelValid(x, plan.rows, c.H) {
+			x.Shape = []int{plan.rows * c.H}
 		}
-	}()
-	recordMany := func(t compute.Tensor, status compute.V41DeferredStatus, n, records int, kind compute.V41DeferredStatusKind, site uint32, err error) error {
-		fresh, recordFresh := own(t), own(status.Record)
-		recordOK := recordFresh && valid(status.Record, 4*records) && status.Kind == kind && status.Count == n && status.Site == site && (status.Records == records || records == 1 && status.Records == 0)
+	} else if c.input != nil {
+		x, inputErr = c.input.gather(c.current, plan.rows, c.borrow)
+	} else {
+		packed := make([]float32, plan.rows*c.H)
+		for r := 0; r < plan.rows; r++ {
+			copy(packed[r*c.H:(r+1)*c.H], c.inputs[c.current+r])
+		}
+		x = c.s.uploadHostF32([]int{plan.rows * c.H}, packed, compute.MemoryActivation, "V4.1 grouped expert gate/up activation")
+	}
+	freshX := c.own(x)
+	if inputErr != nil {
+		return compute.Tensor{}, inputErr
+	}
+	if !freshX || !c.valid(x, plan.rows*c.H) {
+		return compute.Tensor{}, errV41ExpertResult
+	}
+	return x, nil
+}
+
+func (c *v41CohortState) projectUnionPanel(plan v41GroupedArmPlan, w, panel compute.Tensor, grouped bool, rowIn func(int) (compute.Tensor, error), width int, countPerRow func()) (compute.Tensor, error) {
+	if grouped {
+		return v41CountProjection(plan.group.V41RoutedExpertGroupProject(w, panel, plan.rows))
+	}
+	countPerRow()
+	spans := make([]compute.V41RowSpan, plan.rows)
+	for r := range spans {
+		in, err := rowIn(r)
 		if err != nil {
-			// A record returned with a selected operation error remains owned
-			// for cleanup, but cannot replace that same operation's error.
-			return err
+			return compute.Tensor{}, err
 		}
-		if recordOK {
-			statuses = append(statuses, status)
-			statusRows = append(statusRows, current)
+		y := c.s.Backend.MatMul(w, in)
+		if !c.own(y) {
+			return compute.Tensor{}, errV41ExpertResult
 		}
-		if !fresh || !valid(t, n*records) || !recordOK {
+		y.Shape = []int{1, width}
+		spans[r] = compute.V41RowSpan{Src: y, Row: 0, Rows: 1}
+	}
+	return plan.gatherRows(spans, width)
+}
+
+func (c *v41CohortState) runGroupedActivation(plan v41GroupedArmPlan, gPanel, uPanel compute.Tensor) ([]compute.Tensor, error) {
+	*c.stage = "activation"
+	rowAdmits := func(probe func(int) bool) bool {
+		for r := 0; r < plan.rows; r++ {
+			if !probe(r) {
+				return false
+			}
+		}
+		return true
+	}
+	var actChunk []compute.Tensor
+	switch {
+	case plan.haveSwChunk && plan.swigluChunk.SupportsV41RoutedSwiGLUPanelChunk(gPanel, uPanel, 0, plan.rows):
+		c.usedActivationChunk = true
+		a, st, err := plan.swigluChunk.V41RoutedSwiGLUPanelChunkDeferred(gPanel, uPanel, 0, c.limit, c.weights[c.current:c.current+plan.rows])
+		if err := c.recordMany(a, st, c.I, plan.rows, compute.V41DeferredRoutedSwiGLU, 0, err); err != nil {
+			return nil, err
+		}
+		return []compute.Tensor{a}, nil
+	case plan.haveSwRow && rowAdmits(func(r int) bool { return plan.swigluRow.SupportsV41RoutedSwiGLUPanelRow(gPanel, uPanel, r) }):
+		for r := 0; r < plan.rows; r++ {
+			c.current = plan.runStart + r
+			a, st, err := plan.swigluRow.V41RoutedSwiGLUPanelRowDeferred(gPanel, uPanel, r, c.limit, c.weights[c.current])
+			if err := c.record(a, st, c.I, compute.V41DeferredRoutedSwiGLU, 0, err); err != nil {
+				return nil, err
+			}
+			actChunk = append(actChunk, a)
+		}
+		return actChunk, nil
+	default:
+		for r := 0; r < plan.rows; r++ {
+			c.current = plan.runStart + r
+			gr, err := plan.gatherRows([]compute.V41RowSpan{{Src: gPanel, Row: r, Rows: 1}}, c.I)
+			freshGr := c.own(gr)
+			gr.Shape = []int{c.I}
+			if err != nil || !freshGr || !c.valid(gr, c.I) {
+				return nil, errV41ExpertResult
+			}
+			ur, err := plan.gatherRows([]compute.V41RowSpan{{Src: uPanel, Row: r, Rows: 1}}, c.I)
+			freshUr := c.own(ur)
+			ur.Shape = []int{c.I}
+			if err != nil || !freshUr || !c.valid(ur, c.I) {
+				return nil, errV41ExpertResult
+			}
+			a, st, err := c.deferred.V41RoutedSwiGLUDeferred(gr, ur, c.limit, c.weights[c.current])
+			if err := c.record(a, st, c.I, compute.V41DeferredRoutedSwiGLU, 0, err); err != nil {
+				return nil, err
+			}
+			actChunk = append(actChunk, a)
+		}
+		return actChunk, nil
+	}
+}
+
+func (c *v41CohortState) runGroupedDownPublish(plan v41GroupedArmPlan, down compute.Tensor, actChunk []compute.Tensor) error {
+	*c.stage = "down"
+	var aPacked compute.Tensor
+	if len(actChunk) == 1 {
+		aPacked = actChunk[0]
+	} else {
+		spans := make([]compute.V41RowSpan, len(actChunk))
+		for r, activation := range actChunk {
+			activation.Shape = []int{1, c.I}
+			spans[r] = compute.V41RowSpan{Src: activation, Rows: 1}
+		}
+		packedAct, err := plan.gatherRows(spans, c.I)
+		if err != nil || !c.own(packedAct) || !c.panelValid(packedAct, plan.rows, c.I) {
 			return errV41ExpertResult
 		}
-		return nil
+		packedAct.Shape = []int{plan.rows * c.I}
+		aPacked = packedAct
 	}
-	record := func(t compute.Tensor, status compute.V41DeferredStatus, n int, kind compute.V41DeferredStatusKind, site uint32, err error) error {
-		return recordMany(t, status, n, 1, kind, site, err)
+	aRows := aPacked
+	aRows.Shape = []int{plan.rows, c.I}
+	downRowIn := func(r int) (compute.Tensor, error) {
+		d, err := plan.gatherRows([]compute.V41RowSpan{{Src: aRows, Row: r, Rows: 1}}, c.I)
+		if err != nil || !c.own(d) {
+			return compute.Tensor{}, errV41ExpertResult
+		}
+		d.Shape = []int{c.I}
+		if !c.valid(d, c.I) {
+			return compute.Tensor{}, errV41ExpertResult
+		}
+		return d, nil
 	}
-	publishDown := func(d compute.Tensor) error {
-		p, st, err := deferred.V41BF16PublishDeferred(d, compute.V41BF16PublishRoutedDown)
-		if err = record(p, st, H, compute.V41DeferredBF16Publish, compute.V41BF16PublishRoutedDown, err); err != nil {
+	var dPanel compute.Tensor
+	if plan.union {
+		for r := 0; r < plan.rows; r++ {
+			c.noteUnion(plan.runStart+r, false)
+		}
+		var err error
+		if dPanel, err = c.projectUnionPanel(plan, down, aPacked, plan.dGrouped, downRowIn, c.H, v41NoteUnionPerRowDown); err != nil {
 			return err
 		}
-		appendPublication(p, 1)
-		return nil
+	} else {
+		c.noteDispatch(plan.runStart, false)
+		dPanel = c.s.Backend.BatchedMatMul(down, aPacked, plan.rows)
 	}
-	opened := s.M.v41NowNanos()
-	coldDispatched := false
-	// noteUnion serves only the union arm's own dispatches; a prefill-union arm without a
-	// note stays silent, as before. noteDispatch serves the historical route, including the
-	// chunks a prefill-union arm declines.
-	noteUnion := func(row int, gateUp bool) {
-		if options != nil && options.note != nil {
-			options.note(row, gateUp)
-		}
+	if !c.own(dPanel) || !c.panelValid(dPanel, plan.rows, c.H) {
+		return errV41ExpertResult
 	}
-	noteDispatch := func(row int, gateUp bool) {
-		if !options.historical() {
-			noteUnion(row, gateUp)
-			return
+	downChunkOK := false
+	if plan.haveDnChunk && (c.handoff == nil || c.handoff.canCompleteUnretained(c.count)) && plan.downChunk.SupportsV41RoutedDownPanelChunk(dPanel, 0, plan.rows) {
+		if !c.panelReadChecked {
+			c.panelRead = compute.BindV41DeferredPanelReader(c.deferred)
+			c.panelReadChecked = true
 		}
-		coldDispatched = true
-		s.M.v41NoteIncrementalDeviceDispatch(gateUp, 0)
+		downChunkOK = c.panelRead != nil
 	}
-	// This host-observed envelope ends at completion/readback, before result
-	// copying and cleanup. It overlaps ExpertActivationNanos, not a disjoint
-	// kernel-only cost, and is charged once for the whole cold cohort.
-	closeColdDispatch := func() {
-		if coldDispatched {
-			s.M.v41NoteIncrementalDeviceDispatchElapsed(opened)
-			coldDispatched = false
-		}
-	}
-	func() {
-		defer func() {
-			if p := recover(); p != nil {
-				primary, faultRow = p, current
-				*recordingFailed = true
-			}
-		}()
-		var tile *v41ExpertTile
-		var downTile *v41ExpertDownTile
-		var activations []compute.Tensor
-		groupStart, groupEnd, chunkStart := 0, 0, 0
-		// The union arm anchors its run in a local runStart; chunkStart keeps the historical
-		// down-batch sizing. unionSkipEnd ends a run whose weights a run-scoped decline rejected.
-		unionSkipEnd := 0
-		unionRunDeclined := func(union bool, reason v41UnionDecline) bool {
-			if !union {
-				return false // The historical arm keeps its own decline path and counts nothing.
-			}
-			v41NoteUnionDecline(reason)
-			// Admission depends on the run's shared weights, so every row of the run declines alike.
-			unionSkipEnd = current + v41SameRoutedTripleRun(options.triples, current, groupEnd)
-			return false
-		}
-		// handleGrouped batches one down-schedule chunk of the cold cohort through one
-		// grouped GEMM per projection instead of per-row MatMul. It engages only when the
-		// historical Q2_K/Q3_K token tiles are absent, every projection's dtype stays
-		// bit-identical under BatchedMatMul, the backend exposes the matching panel
-		// consumer, and row gathers are available. Gate/up and down engagement are
-		// independent caps, but the chunk processor engages atomically for safety. On
-		// success it records every activation status before any down status for the
-		// chunk, stamps each record at its own row (chunk-level records keep the chunk
-		// start), moves current to the chunk's last row, and reports handled so the
-		// caller continues. A selected fault sets cause, parks current at the chunk
-		// start (the grouped cleanup boundary), and reports handled so the caller breaks
-		// without scalar replay. Capability refusal is not a fault: the panel consumers
-		// degrade to row gathers plus the ordinary per-row activation/publication.
-		// handleGroupedArm runs one arm. Its union return-false paths all decline before any
-		// upload, dispatch or record, so a declined prefill-union attempt can fall through.
-		handleGroupedArm := func(gate, up, down compute.Tensor, union bool) bool {
-			// Union mode (options set, FAK_CUDA_V41_GROUPED_UNION=on): the chunk is the run of rows
-			// sharing one gate/up/down triple, and tiles are bypassed for it. Without options the
-			// historical admission applies unchanged.
-			if !union && options == nil && v41GroupedUnionEnvOn() {
-				v41NoteUnionDecline(v41UnionDeclineNoOptions)
-			}
-			runStart := chunkStart
-			if union {
-				// Re-anchor on every union offer. chunkStart moves only at group start and at chunk
-				// success, so a per-row decline leaves it stale; union runs anchor at their own start.
-				if current < unionSkipEnd {
-					return false // Same-run rows after a run-scoped decline: no re-probe, no recount.
-				}
-				if len(activations) > 0 {
-					// Pending historical activations own the chunk order; the union arm must not interleave.
-					return v41UnionDeclined(true, v41UnionDeclineTilePresent)
-				}
-				runStart = current
-			} else if current != chunkStart {
+	rowAdmits := func(probe func(int) bool) bool {
+		for r := 0; r < plan.rows; r++ {
+			if !probe(r) {
 				return false
 			}
-			if !union && (tile != nil || downTile != nil) {
-				return v41UnionDeclined(union, v41UnionDeclineTilePresent)
+		}
+		return true
+	}
+	switch {
+	case downChunkOK:
+		if !c.usedPublicationChunk {
+			c.publicationRows = make([]int, len(c.published))
+			for i := range c.publicationRows {
+				c.publicationRows[i] = 1
 			}
-			rows := v41ExpertTileSize(groupEnd - current)
-			if union {
-				rows = v41ExpertTileSize(v41SameRoutedTripleRun(options.triples, current, groupEnd))
+			c.usedPublicationChunk = true
+		}
+		p, st, err := plan.downChunk.V41RoutedDownPanelChunkDeferred(dPanel, 0, plan.rows)
+		if err := c.recordMany(p, st, c.H, plan.rows, compute.V41DeferredBF16Publish, compute.V41BF16PublishRoutedDown, err); err != nil {
+			return err
+		}
+		c.appendPublication(p, plan.rows)
+	case plan.haveDnRow && rowAdmits(func(r int) bool { return plan.downRow.SupportsV41RoutedDownPanelRow(dPanel, r) }):
+		for r := 0; r < plan.rows; r++ {
+			c.current = plan.runStart + r
+			p, st, err := plan.downRow.V41RoutedDownPanelRowDeferred(dPanel, r)
+			if err := c.record(p, st, c.H, compute.V41DeferredBF16Publish, compute.V41BF16PublishRoutedDown, err); err != nil {
+				return err
 			}
-			if rows < 2 {
-				return v41UnionDeclined(union, v41UnionDeclineRowsLT2)
+			c.appendPublication(p, 1)
+		}
+	default:
+		for r := 0; r < plan.rows; r++ {
+			c.current = plan.runStart + r
+			dRow, err := plan.gatherRows([]compute.V41RowSpan{{Src: dPanel, Row: r, Rows: 1}}, c.H)
+			freshDRow := c.own(dRow)
+			dRow.Shape = []int{c.H}
+			if err != nil || !freshDRow || !c.valid(dRow, c.H) {
+				return errV41ExpertResult
 			}
-			copies, haveCopies := s.Backend.(compute.V41RowLogBackend)
-			swigluChunk, haveSwigluChunk := s.Backend.(compute.V41RoutedSwiGLUPanelChunkBackend)
-			swigluRow, haveSwigluRow := s.Backend.(compute.V41RoutedSwiGLUPanelRowBackend)
-			downChunk, haveDownChunk := s.Backend.(compute.V41RoutedDownPanelChunkBackend)
-			downRow, haveDownRow := s.Backend.(compute.V41RoutedDownPanelRowBackend)
-			group, haveGroup := s.Backend.(compute.V41RoutedExpertGroupBackend)
-			if !haveSwigluChunk && !haveSwigluRow {
-				return unionRunDeclined(union, v41UnionDeclineNoSwigluPanel)
+			if err := c.publishDown(dRow); err != nil {
+				return err
 			}
-			if !haveDownChunk && !haveDownRow {
-				return unionRunDeclined(union, v41UnionDeclineNoDownPanel)
-			}
-			// Row gathers: the union arm uses the grouped-union gather (gated only by
-			// FAK_CUDA_V41_GROUPED_UNION); the historical arm keeps the row-log gate.
-			var gatherRows func([]compute.V41RowSpan, int) (compute.Tensor, error)
-			// Per-projection admission: gate, up and down are each grouped when the backend admits
-			// that projection's dtype at this row count and run per row otherwise. Every decision
-			// is made here, before any upload, dispatch or record.
-			var gGrouped, uGrouped, dGrouped bool
-			if union {
-				if !haveGroup {
-					return unionRunDeclined(true, v41UnionDeclineNoGroupBackend)
-				}
-				gGrouped = group.V41RoutedExpertGroupAvailable(gate.Dtype, rows)
-				uGrouped = group.V41RoutedExpertGroupAvailable(up.Dtype, rows)
-				dGrouped = group.V41RoutedExpertGroupAvailable(down.Dtype, rows)
-				if !gGrouped && !uGrouped && !dGrouped {
-					return unionRunDeclined(true, v41UnionSupportDecline(gate.Dtype, rows))
-				}
-				packer, havePacker := s.Backend.(v41RoutedGroupGatherer)
-				if !havePacker {
-					return unionRunDeclined(true, v41UnionDeclineGroupGatherMissing)
-				}
-				gatherRows = packer.V41RoutedExpertGroupGather
-			} else {
-				if !haveCopies || !copies.V41RowLogAvailable() {
-					return false
-				}
-				gatherRows = copies.V41RowLogGather
-			}
-			if !union && (!v41GroupedGEMMAdmitted(s.Backend, gate, rows) || !v41GroupedGEMMAdmitted(s.Backend, up, rows) || !v41GroupedGEMMAdmitted(s.Backend, down, rows)) {
-				return false
-			}
-			panelValid := func(t compute.Tensor, n, width int) bool {
-				return t.Buf() != nil && t.Dtype == compute.F32 && t.Layout == compute.RowMajor && t.Quant == nil && len(t.Shape) == 2 && t.Shape[0] == n && t.Shape[1] == width
-			}
-			var x compute.Tensor
-			var inputErr error
-			if union {
-				// The chunk is handled before any of its rows is visited, so upload each row's
-				// activation here, owned and cached under the same key the per-row path reads.
-				for r := 0; r < rows; r++ {
-					key := options.inputKeys[current+r]
-					if uploads[key].Buf() != nil {
-						continue
-					}
-					u := s.uploadHostF32([]int{H}, inputs[current+r], compute.MemoryActivation, "moe expert gate/up activation")
-					if !own(u) || !valid(u, H) {
-						cause, current = errV41ExpertResult, runStart
-						return true
-					}
-					uploads[key] = u
-				}
-				// Pack the per-row uploads into one [rows,H] panel by byte-exact row gathers.
-				spans := make([]compute.V41RowSpan, rows)
-				for r := range spans {
-					u := uploads[options.inputKeys[current+r]]
-					u.Shape = []int{1, H}
-					spans[r] = compute.V41RowSpan{Src: u, Row: 0, Rows: 1}
-				}
-				x, inputErr = gatherRows(spans, H)
-				// The grouped gather returns a [rows,H] panel; check it as a panel, then
-				// flatten to the [rows*H] shape the gate/up projections and valid() expect.
-				if inputErr == nil && panelValid(x, rows, H) {
-					x.Shape = []int{rows * H}
-				}
-			} else if input != nil {
-				x, inputErr = input.gather(current, rows, borrow)
-			} else {
-				packed := make([]float32, rows*H)
-				for r := 0; r < rows; r++ {
-					copy(packed[r*H:(r+1)*H], inputs[current+r])
-				}
-				x = s.uploadHostF32([]int{rows * H}, packed, compute.MemoryActivation, "V4.1 grouped expert gate/up activation")
-			}
-			// projectUnion runs one union projection of this chunk. A grouped projection is one
-			// V41RoutedExpertGroupProject over the packed panel. A per-row projection runs MatMul on
-			// each row's input and packs the rows with the grouped gather; that MatMul is the rows=1
-			// reduction, so both forms agree bit for bit on every row. Fresh tensors are owned.
-			projectUnion := func(w, panel compute.Tensor, grouped bool, rowIn func(int) (compute.Tensor, error), width int, countPerRow func()) (compute.Tensor, error) {
-				if grouped {
-					return v41CountProjection(group.V41RoutedExpertGroupProject(w, panel, rows))
-				}
-				countPerRow()
-				spans := make([]compute.V41RowSpan, rows)
-				for r := range spans {
-					in, err := rowIn(r)
-					if err != nil {
-						return compute.Tensor{}, err
-					}
-					y := s.Backend.MatMul(w, in)
-					if !own(y) {
-						return compute.Tensor{}, errV41ExpertResult
-					}
-					y.Shape = []int{1, width}
-					spans[r] = compute.V41RowSpan{Src: y, Row: 0, Rows: 1}
-				}
-				return gatherRows(spans, width)
-			}
-			// uploadRow is the per-row gate/up input: the activation uploaded for this row, shape [H].
-			uploadRow := func(r int) (compute.Tensor, error) {
-				return uploads[options.inputKeys[current+r]], nil
-			}
-			freshX := own(x)
-			if inputErr != nil {
-				cause, current = inputErr, runStart
-				return true
-			}
-			if !freshX || !valid(x, rows*H) {
-				cause, current = errV41ExpertResult, runStart
-				return true
-			}
-			*stage = "gate/up"
-			if union {
-				for r := 0; r < rows; r++ {
-					noteUnion(current+r, true)
-				}
-			} else {
-				noteDispatch(current, true)
-			}
-			var gPanel compute.Tensor
-			if union {
-				var err error
-				if gPanel, err = projectUnion(gate, x, gGrouped, uploadRow, I, v41NoteUnionPerRowGate); err != nil {
-					cause, current = err, runStart
-					return true
-				}
-			} else {
-				gPanel = s.Backend.BatchedMatMul(gate, x, rows)
-			}
-			if !own(gPanel) || !panelValid(gPanel, rows, I) {
-				cause, current = errV41ExpertResult, runStart
-				return true
-			}
-			var uPanel compute.Tensor
-			if union {
-				var err error
-				if uPanel, err = projectUnion(up, x, uGrouped, uploadRow, I, v41NoteUnionPerRowUp); err != nil {
-					cause, current = err, runStart
-					return true
-				}
-			} else {
-				uPanel = s.Backend.BatchedMatMul(up, x, rows)
-			}
-			if !own(uPanel) || !panelValid(uPanel, rows, I) {
-				cause, current = errV41ExpertResult, runStart
-				return true
-			}
-			*stage = "activation"
-			var actChunk []compute.Tensor
-			rowAdmits := func(probe func(int) bool) bool {
-				for r := 0; r < rows; r++ {
-					if !probe(r) {
-						return false
-					}
-				}
-				return true
-			}
-			switch {
-			case haveSwigluChunk && swigluChunk.SupportsV41RoutedSwiGLUPanelChunk(gPanel, uPanel, 0, rows):
-				usedActivationChunk = true
-				a, st, err := swigluChunk.V41RoutedSwiGLUPanelChunkDeferred(gPanel, uPanel, 0, limit, weights[current:current+rows])
-				if cause = recordMany(a, st, I, rows, compute.V41DeferredRoutedSwiGLU, 0, err); cause != nil {
-					current = runStart
-					return true
-				}
-				actChunk = []compute.Tensor{a}
-			case haveSwigluRow && rowAdmits(func(r int) bool { return swigluRow.SupportsV41RoutedSwiGLUPanelRow(gPanel, uPanel, r) }):
-				for r := 0; r < rows; r++ {
-					current = runStart + r // Records belong to their own row.
-					a, st, err := swigluRow.V41RoutedSwiGLUPanelRowDeferred(gPanel, uPanel, r, limit, weights[current])
-					if cause = record(a, st, I, compute.V41DeferredRoutedSwiGLU, 0, err); cause != nil {
-						current = runStart
-						return true
-					}
-					actChunk = append(actChunk, a)
-				}
-			default:
-				for r := 0; r < rows; r++ {
-					current = runStart + r // Records belong to their own row.
-					gr, err := gatherRows([]compute.V41RowSpan{{Src: gPanel, Row: r, Rows: 1}}, I)
-					freshGr := own(gr)
-					gr.Shape = []int{I}
-					if err != nil || !freshGr || !valid(gr, I) {
-						cause, current = errV41ExpertResult, runStart
-						return true
-					}
-					ur, err := gatherRows([]compute.V41RowSpan{{Src: uPanel, Row: r, Rows: 1}}, I)
-					freshUr := own(ur)
-					ur.Shape = []int{I}
-					if err != nil || !freshUr || !valid(ur, I) {
-						cause, current = errV41ExpertResult, runStart
-						return true
-					}
-					a, st, err := deferred.V41RoutedSwiGLUDeferred(gr, ur, limit, weights[current])
-					if cause = record(a, st, I, compute.V41DeferredRoutedSwiGLU, 0, err); cause != nil {
-						current = runStart
-						return true
-					}
-					actChunk = append(actChunk, a)
-				}
-			}
-			*stage = "down"
-			var aPacked compute.Tensor
-			if len(actChunk) == 1 {
-				aPacked = actChunk[0]
-			} else {
-				spans := make([]compute.V41RowSpan, len(actChunk))
-				for r, activation := range actChunk {
-					activation.Shape = []int{1, I}
-					spans[r] = compute.V41RowSpan{Src: activation, Rows: 1}
-				}
-				packedAct, err := gatherRows(spans, I)
-				if err != nil || !own(packedAct) || !panelValid(packedAct, rows, I) {
-					cause, current = errV41ExpertResult, runStart
-					return true
-				}
-				packedAct.Shape = []int{rows * I}
-				aPacked = packedAct
-			}
-			// downRowIn gathers row r of the packed activation panel as a fresh [I] input.
-			aRows := aPacked
-			aRows.Shape = []int{rows, I}
-			downRowIn := func(r int) (compute.Tensor, error) {
-				d, err := gatherRows([]compute.V41RowSpan{{Src: aRows, Row: r, Rows: 1}}, I)
-				if err != nil || !own(d) {
-					return compute.Tensor{}, errV41ExpertResult
-				}
-				d.Shape = []int{I}
-				if !valid(d, I) {
-					return compute.Tensor{}, errV41ExpertResult
-				}
-				return d, nil
-			}
-			var dPanel compute.Tensor
-			if union {
-				for r := 0; r < rows; r++ {
-					noteUnion(runStart+r, false)
-				}
-				var err error
-				if dPanel, err = projectUnion(down, aPacked, dGrouped, downRowIn, H, v41NoteUnionPerRowDown); err != nil {
-					cause, current = err, runStart
-					return true
-				}
-			} else {
-				noteDispatch(runStart, false)
-				dPanel = s.Backend.BatchedMatMul(down, aPacked, rows)
-			}
-			if !own(dPanel) || !panelValid(dPanel, rows, H) {
-				cause, current = errV41ExpertResult, runStart
-				return true
-			}
-			// The grouped publication reads back through the native panel reader; a
-			// backend without it keeps the row/gather publication instead.
-			downChunkOK := false
-			if haveDownChunk && (handoff == nil || handoff.canCompleteUnretained(count)) && downChunk.SupportsV41RoutedDownPanelChunk(dPanel, 0, rows) {
-				if !panelReadChecked {
-					panelRead = compute.BindV41DeferredPanelReader(deferred)
-					panelReadChecked = true
-				}
-				downChunkOK = panelRead != nil
-			}
-			switch {
-			case downChunkOK:
-				if !usedPublicationChunk {
-					publicationRows = make([]int, len(published))
-					for i := range publicationRows {
-						publicationRows[i] = 1
-					}
-					usedPublicationChunk = true
-				}
-				p, st, err := downChunk.V41RoutedDownPanelChunkDeferred(dPanel, 0, rows)
-				if cause = recordMany(p, st, H, rows, compute.V41DeferredBF16Publish, compute.V41BF16PublishRoutedDown, err); cause != nil {
-					current = runStart
-					return true
-				}
-				appendPublication(p, rows)
-			case haveDownRow && rowAdmits(func(r int) bool { return downRow.SupportsV41RoutedDownPanelRow(dPanel, r) }):
-				for r := 0; r < rows; r++ {
-					current = runStart + r // Records belong to their own row.
-					p, st, err := downRow.V41RoutedDownPanelRowDeferred(dPanel, r)
-					if cause = record(p, st, H, compute.V41DeferredBF16Publish, compute.V41BF16PublishRoutedDown, err); cause != nil {
-						current = runStart
-						return true
-					}
-					appendPublication(p, 1)
-				}
-			default:
-				for r := 0; r < rows; r++ {
-					current = runStart + r // Records belong to their own row.
-					dRow, err := gatherRows([]compute.V41RowSpan{{Src: dPanel, Row: r, Rows: 1}}, H)
-					freshDRow := own(dRow)
-					dRow.Shape = []int{H}
-					if err != nil || !freshDRow || !valid(dRow, H) {
-						cause, current = errV41ExpertResult, runStart
-						return true
-					}
-					if cause = publishDown(dRow); cause != nil {
-						current = runStart
-						return true
-					}
-				}
-			}
-			last := runStart + rows - 1
-			if union {
-				v41NoteUnionChunk()
-			} else {
-				v41NoteHistoricalChunk()
-			}
-			current, chunkStart = last, last+1
+		}
+	}
+	return nil
+}
+
+func (c *v41CohortState) handleGroupedArm(gate, up, down compute.Tensor, union bool, chunkStart *int, groupEnd int, tile *v41ExpertTile, downTile *v41ExpertDownTile, activations []compute.Tensor, unionSkipEnd *int) bool {
+	plan, ok := c.admitGroupedArm(gate, up, down, union, *chunkStart, groupEnd, tile, downTile, activations, unionSkipEnd)
+	if !ok {
+		return false
+	}
+	x, err := c.gatherGroupedInput(plan)
+	if err != nil {
+		c.cause, c.current = err, plan.runStart
+		return true
+	}
+	uploadRow := func(r int) (compute.Tensor, error) {
+		return c.uploads[c.options.inputKeys[c.current+r]], nil
+	}
+	*c.stage = "gate/up"
+	if union {
+		for r := 0; r < plan.rows; r++ {
+			c.noteUnion(c.current+r, true)
+		}
+	} else {
+		c.noteDispatch(c.current, true)
+	}
+	var gPanel, uPanel compute.Tensor
+	if union {
+		if gPanel, err = c.projectUnionPanel(plan, gate, x, plan.gGrouped, uploadRow, c.I, v41NoteUnionPerRowGate); err != nil {
+			c.cause, c.current = err, plan.runStart
 			return true
 		}
-		// handleGrouped: a prefill-union chunk tries the union arm first; if that arm declines
-		// (no state touched), the same chunk takes the historical grouped arm exactly as env-off
-		// prefill would. Decode union options and nil options never fall through.
-		handleGrouped := func(gate, up, down compute.Tensor) bool {
-			if options != nil && options.historical() && handleGroupedArm(gate, up, down, true) {
-				return true
-			}
-			return handleGroupedArm(gate, up, down, options != nil && !options.historical())
+	} else {
+		gPanel = c.s.Backend.BatchedMatMul(gate, x, plan.rows)
+	}
+	if !c.own(gPanel) || !c.panelValid(gPanel, plan.rows, c.I) {
+		c.cause, c.current = errV41ExpertResult, plan.runStart
+		return true
+	}
+	if union {
+		if uPanel, err = c.projectUnionPanel(plan, up, x, plan.uGrouped, uploadRow, c.I, v41NoteUnionPerRowUp); err != nil {
+			c.cause, c.current = err, plan.runStart
+			return true
 		}
-	recordRows:
-		for current = 0; current < count; current++ {
-			*stage = "gate/up"
-			gate, up, down := gateW, upW, downW
-			if options != nil {
-				gate, up, down = options.triples[current][0], options.triples[current][1], options.triples[current][2]
-			}
-			if current == groupEnd {
-				groupStart, groupEnd, chunkStart = current, options.tileEnd(current, count), current
-				tile = newV41ExpertTile(s.Backend, gate, up, groupEnd-groupStart)
-				if tile != nil && input != nil {
-					start := groupStart
-					tile.input = func(row, rows int) (compute.Tensor, error) { return input.gather(start+row, rows, borrow) }
-				}
-				downTile = newV41ExpertDownTile(s.Backend, down, groupEnd-groupStart)
-				if options.historical() && downTile != nil {
-					tile.qualifyColdGrid(groupEnd - groupStart)
-				}
-				usedDownTile = usedDownTile || downTile != nil
-				if options.historical() || options.note != nil {
-					if tile != nil {
-						tile.note = func() { noteDispatch(current, true) }
-					}
-					if downTile != nil {
-						downTile.note = func() { noteDispatch(current, false) }
-					}
-				}
-			}
-			if handleGrouped(gate, up, down) {
-				if cause != nil {
-					break
-				}
-				continue
-			}
-			chunkRows := 0
-			if options.historical() && downTile != nil && current == chunkStart {
-				chunkRows = v41ExpertTileSize(groupEnd - current)
-			}
-			g, u, tiled, panelRow, panelChunk, err := tile.project(s, inputs[groupStart:groupEnd], current-groupStart, H, I, options.historical(), chunkRows, own, valid)
-			if cause = err; cause != nil {
-				break
-			}
-			if !tiled {
-				x := compute.Tensor{}
-				if options != nil {
-					x = uploads[options.inputKeys[current]]
-				}
-				if x.Buf() == nil {
-					var inputErr error
-					if input != nil {
-						x, inputErr = input.gather(current, 1, borrow)
-					} else {
-						x = s.uploadHostF32([]int{H}, inputs[current], compute.MemoryActivation, "moe expert gate/up activation")
-					}
-					fresh := own(x)
-					if inputErr != nil {
-						cause = inputErr
-						break
-					}
-					if !fresh || !valid(x, H) {
-						cause = errV41ExpertResult
-						break
-					}
-					if options != nil {
-						uploads[options.inputKeys[current]] = x
-					}
-				}
-				noteDispatch(current, true)
-				g = v41CountPerRowMatMul(s.Backend.MatMul(gate, x))
-				if !own(g) || !valid(g, I) {
-					cause = errV41ExpertResult
-					break
-				}
-				u = v41CountPerRowMatMul(s.Backend.MatMul(up, x))
-				if !own(u) || !valid(u, I) {
-					cause = errV41ExpertResult
-					break
-				}
-			}
-			*stage = "activation"
-			var a compute.Tensor
-			var st compute.V41DeferredStatus
-			if panelChunk != nil {
-				usedActivationChunk = true
-				a, st, err = panelChunk.V41RoutedSwiGLUPanelChunkDeferred(g, u, current-groupStart-tile.start, limit, weights[current:current+chunkRows])
-			} else if panelRow != nil {
-				a, st, err = panelRow.V41RoutedSwiGLUPanelRowDeferred(g, u, current-groupStart-tile.start, limit, weights[current])
-			} else {
-				a, st, err = deferred.V41RoutedSwiGLUDeferred(g, u, limit, weights[current])
-			}
-			records := 1
-			if panelChunk != nil {
-				records = chunkRows
-			}
-			if cause = recordMany(a, st, I, records, compute.V41DeferredRoutedSwiGLU, 0, err); cause != nil {
-				break
-			}
-			if panelChunk != nil {
-				current += chunkRows - 1
-			}
+	} else {
+		uPanel = c.s.Backend.BatchedMatMul(up, x, plan.rows)
+	}
+	if !c.own(uPanel) || !c.panelValid(uPanel, plan.rows, c.I) {
+		c.cause, c.current = errV41ExpertResult, plan.runStart
+		return true
+	}
+	actChunk, err := c.runGroupedActivation(plan, gPanel, uPanel)
+	if err != nil {
+		c.cause, c.current = err, plan.runStart
+		return true
+	}
+	if err := c.runGroupedDownPublish(plan, down, actChunk); err != nil {
+		c.cause, c.current = err, plan.runStart
+		return true
+	}
+	last := plan.runStart + plan.rows - 1
+	if union {
+		v41NoteUnionChunk()
+	} else {
+		v41NoteHistoricalChunk()
+	}
+	c.current, *chunkStart = last, last+1
+	return true
+}
 
-			*stage = "down"
-			if downTile != nil && groupEnd-chunkStart > 1 {
-				if panelChunk == nil {
-					activations = append(activations, a)
-					if len(activations) < v41ExpertTileSize(groupEnd-chunkStart) {
-						continue
-					}
-				}
-				last := current
-				var panel compute.Tensor
-				if panelChunk != nil {
-					panel, err = downTile.projectPacked(a, chunkRows, I, H, own, valid)
-				} else {
-					panel, err = downTile.project(activations, I, H, own, valid)
-				}
-				if cause = err; cause != nil {
-					break
-				}
-				if chunks, ok := s.Backend.(compute.V41RoutedDownPanelChunkBackend); options.historical() && ok &&
-					(handoff == nil || handoff.canCompleteUnretained(count)) && chunks.SupportsV41RoutedDownPanelChunk(panel, 0, last-chunkStart+1) {
-					if !panelReadChecked {
-						panelRead = compute.BindV41DeferredPanelReader(deferred)
-						panelReadChecked = true
-					}
-					if panelRead != nil {
-						if !usedPublicationChunk {
-							publicationRows = make([]int, len(published))
-							for i := range publicationRows {
-								publicationRows[i] = 1
-							}
-							usedPublicationChunk = true
-						}
-						current = chunkStart // Grouped publication/cleanup belongs to chunk start.
-						rows := last - chunkStart + 1
-						p, st, err := chunks.V41RoutedDownPanelChunkDeferred(panel, 0, rows)
-						if cause = recordMany(p, st, H, rows, compute.V41DeferredBF16Publish, compute.V41BF16PublishRoutedDown, err); cause != nil {
-							break recordRows
-						}
-						appendPublication(p, rows)
-						current, chunkStart, activations = last, last+1, activations[:0]
-						continue
-					}
-				}
-				for row := chunkStart; row <= last; row++ {
-					current = row
-					if rows, ok := s.Backend.(compute.V41RoutedDownPanelRowBackend); options.historical() && ok && rows.SupportsV41RoutedDownPanelRow(panel, row-chunkStart) {
-						p, st, err := rows.V41RoutedDownPanelRowDeferred(panel, row-chunkStart)
-						if cause = record(p, st, H, compute.V41DeferredBF16Publish, compute.V41BF16PublishRoutedDown, err); cause != nil {
-							break recordRows
-						}
-						appendPublication(p, 1)
-					} else {
-						d, err := downTile.row(panel, row-chunkStart, H, own, valid)
-						if cause = err; cause != nil {
-							break recordRows
-						}
-						if cause = publishDown(d); cause != nil {
-							break recordRows
-						}
-					}
-				}
-				current, chunkStart, activations = last, last+1, activations[:0]
-				continue
-			}
-			noteDispatch(current, false)
-			d := v41CountPerRowMatMul(s.Backend.MatMul(down, a))
-			if !own(d) || !valid(d, H) {
-				cause = errV41ExpertResult
-				break
-			}
-			if cause = publishDown(d); cause != nil {
-				break
-			}
-		}
-		if cause == nil && options != nil && options.sums != nil {
-			*stage = "routed-sum"
-			for _, order := range options.sums {
-				acc := s.uploadHostF32([]int{H}, make([]float32, H), compute.MemoryActivation, "V4.1 routed-sum accumulator")
-				if !own(acc) || !valid(acc, H) {
-					cause = errV41ExpertResult
-					break
-				}
-				v41DeviceAccumulate(s.Backend, acc, published, order)
-				sums = append(sums, acc)
-			}
-		}
-		if cause != nil {
-			faultRow = current
-			*recordingFailed = true
+func (c *v41CohortState) recordRows() {
+	defer func() {
+		if p := recover(); p != nil {
+			c.primary, c.faultRow = p, c.current
+			*c.recordingFailed = true
 		}
 	}()
-	if len(statuses) == 0 {
-		closeColdDispatch()
-		return nil, cause
+	var tile *v41ExpertTile
+	var downTile *v41ExpertDownTile
+	var activations []compute.Tensor
+	groupStart, groupEnd, chunkStart, unionSkipEnd := 0, 0, 0, 0
+recordRows:
+	for c.current = 0; c.current < c.count; c.current++ {
+		*c.stage = "gate/up"
+		gate, up, down := c.gateW, c.upW, c.downW
+		if c.options != nil {
+			gate, up, down = c.options.triples[c.current][0], c.options.triples[c.current][1], c.options.triples[c.current][2]
+		}
+		if c.current == groupEnd {
+			groupStart, groupEnd, chunkStart = c.current, c.options.tileEnd(c.current, c.count), c.current
+			tile = newV41ExpertTile(c.s.Backend, gate, up, groupEnd-groupStart)
+			if tile != nil && c.input != nil {
+				start := groupStart
+				tile.input = func(row, rows int) (compute.Tensor, error) { return c.input.gather(start+row, rows, c.borrow) }
+			}
+			downTile = newV41ExpertDownTile(c.s.Backend, down, groupEnd-groupStart)
+			if c.options.historical() && downTile != nil {
+				tile.qualifyColdGrid(groupEnd - groupStart)
+			}
+			c.usedDownTile = c.usedDownTile || downTile != nil
+			if c.options.historical() || c.options.note != nil {
+				if tile != nil {
+					tile.note = func() { c.noteDispatch(c.current, true) }
+				}
+				if downTile != nil {
+					downTile.note = func() { c.noteDispatch(c.current, false) }
+				}
+			}
+		}
+		handled := false
+		if c.options != nil && c.options.historical() && c.handleGroupedArm(gate, up, down, true, &chunkStart, groupEnd, tile, downTile, activations, &unionSkipEnd) {
+			handled = true
+		} else {
+			handled = c.handleGroupedArm(gate, up, down, c.options != nil && !c.options.historical(), &chunkStart, groupEnd, tile, downTile, activations, &unionSkipEnd)
+		}
+		if handled {
+			if c.cause != nil {
+				break
+			}
+			continue
+		}
+		chunkRows := 0
+		if c.options.historical() && downTile != nil && c.current == chunkStart {
+			chunkRows = v41ExpertTileSize(groupEnd - c.current)
+		}
+		g, u, tiled, panelRow, panelChunk, err := tile.project(c.s, c.inputs[groupStart:groupEnd], c.current-groupStart, c.H, c.I, c.options.historical(), chunkRows, c.own, c.valid)
+		if c.cause = err; c.cause != nil {
+			break
+		}
+		if !tiled {
+			g, u, err = c.projectUntiledGateUp(gate, up)
+			if c.cause = err; c.cause != nil {
+				break
+			}
+		}
+		*c.stage = "activation"
+		var a compute.Tensor
+		var st compute.V41DeferredStatus
+		if panelChunk != nil {
+			c.usedActivationChunk = true
+			a, st, err = panelChunk.V41RoutedSwiGLUPanelChunkDeferred(g, u, c.current-groupStart-tile.start, c.limit, c.weights[c.current:c.current+chunkRows])
+		} else if panelRow != nil {
+			a, st, err = panelRow.V41RoutedSwiGLUPanelRowDeferred(g, u, c.current-groupStart-tile.start, c.limit, c.weights[c.current])
+		} else {
+			a, st, err = c.deferred.V41RoutedSwiGLUDeferred(g, u, c.limit, c.weights[c.current])
+		}
+		records := 1
+		if panelChunk != nil {
+			records = chunkRows
+		}
+		if c.cause = c.recordMany(a, st, c.I, records, compute.V41DeferredRoutedSwiGLU, 0, err); c.cause != nil {
+			break
+		}
+		if panelChunk != nil {
+			c.current += chunkRows - 1
+		}
+		*c.stage = "down"
+		if downTile != nil && groupEnd-chunkStart > 1 {
+			if panelChunk == nil {
+				activations = append(activations, a)
+				if len(activations) < v41ExpertTileSize(groupEnd-chunkStart) {
+					continue
+				}
+			}
+			if c.cause = c.flushDownTile(downTile, a, activations, chunkRows, &chunkStart, &activations); c.cause != nil {
+				break recordRows
+			}
+			continue
+		}
+		c.noteDispatch(c.current, false)
+		d := v41CountPerRowMatMul(c.s.Backend.MatMul(down, a))
+		if !c.own(d) || !c.valid(d, c.H) {
+			c.cause = errV41ExpertResult
+			break
+		}
+		if c.cause = c.publishDown(d); c.cause != nil {
+			break
+		}
 	}
-	if usedDownTile {
-		// Tile scheduling records all activation statuses before its down
-		// statuses. Decode the actually issued records in stable row/stage
-		// order; never create a record for a down that was not issued.
-		for i := 1; i < len(statuses); i++ {
-			for j := i; j > 0 && statusRows[j] < statusRows[j-1]; j-- {
-				statuses[j], statuses[j-1] = statuses[j-1], statuses[j]
-				statusRows[j], statusRows[j-1] = statusRows[j-1], statusRows[j]
+	if c.cause == nil && c.options != nil && c.options.sums != nil {
+		*c.stage = "routed-sum"
+		for _, order := range c.options.sums {
+			acc := c.s.uploadHostF32([]int{c.H}, make([]float32, c.H), compute.MemoryActivation, "V4.1 routed-sum accumulator")
+			if !c.own(acc) || !c.valid(acc, c.H) {
+				c.cause = errV41ExpertResult
+				break
+			}
+			v41DeviceAccumulate(c.s.Backend, acc, c.published, order)
+			c.sums = append(c.sums, acc)
+		}
+	}
+	if c.cause != nil {
+		c.faultRow = c.current
+		*c.recordingFailed = true
+	}
+}
+
+func (c *v41CohortState) projectUntiledGateUp(gate, up compute.Tensor) (compute.Tensor, compute.Tensor, error) {
+	x := compute.Tensor{}
+	if c.options != nil {
+		x = c.uploads[c.options.inputKeys[c.current]]
+	}
+	if x.Buf() == nil {
+		var inputErr error
+		if c.input != nil {
+			x, inputErr = c.input.gather(c.current, 1, c.borrow)
+		} else {
+			x = c.s.uploadHostF32([]int{c.H}, c.inputs[c.current], compute.MemoryActivation, "moe expert gate/up activation")
+		}
+		fresh := c.own(x)
+		if inputErr != nil {
+			return compute.Tensor{}, compute.Tensor{}, inputErr
+		}
+		if !fresh || !c.valid(x, c.H) {
+			return compute.Tensor{}, compute.Tensor{}, errV41ExpertResult
+		}
+		if c.options != nil {
+			c.uploads[c.options.inputKeys[c.current]] = x
+		}
+	}
+	c.noteDispatch(c.current, true)
+	g := v41CountPerRowMatMul(c.s.Backend.MatMul(gate, x))
+	if !c.own(g) || !c.valid(g, c.I) {
+		return compute.Tensor{}, compute.Tensor{}, errV41ExpertResult
+	}
+	u := v41CountPerRowMatMul(c.s.Backend.MatMul(up, x))
+	if !c.own(u) || !c.valid(u, c.I) {
+		return compute.Tensor{}, compute.Tensor{}, errV41ExpertResult
+	}
+	return g, u, nil
+}
+
+func (c *v41CohortState) flushDownTile(downTile *v41ExpertDownTile, a compute.Tensor, activations []compute.Tensor, chunkRows int, chunkStart *int, activationsOut *[]compute.Tensor) error {
+	last := c.current
+	var panel compute.Tensor
+	var err error
+	if chunkRows > 0 {
+		panel, err = downTile.projectPacked(a, chunkRows, c.I, c.H, c.own, c.valid)
+	} else {
+		panel, err = downTile.project(activations, c.I, c.H, c.own, c.valid)
+	}
+	if err != nil {
+		return err
+	}
+	if chunks, ok := c.s.Backend.(compute.V41RoutedDownPanelChunkBackend); c.options.historical() && ok &&
+		(c.handoff == nil || c.handoff.canCompleteUnretained(c.count)) && chunks.SupportsV41RoutedDownPanelChunk(panel, 0, last-*chunkStart+1) {
+		if !c.panelReadChecked {
+			c.panelRead = compute.BindV41DeferredPanelReader(c.deferred)
+			c.panelReadChecked = true
+		}
+		if c.panelRead != nil {
+			if !c.usedPublicationChunk {
+				c.publicationRows = make([]int, len(c.published))
+				for i := range c.publicationRows {
+					c.publicationRows[i] = 1
+				}
+				c.usedPublicationChunk = true
+			}
+			c.current = *chunkStart
+			rows := last - *chunkStart + 1
+			p, st, err := chunks.V41RoutedDownPanelChunkDeferred(panel, 0, rows)
+			if err := c.recordMany(p, st, c.H, rows, compute.V41DeferredBF16Publish, compute.V41BF16PublishRoutedDown, err); err != nil {
+				return err
+			}
+			c.appendPublication(p, rows)
+			c.current, *chunkStart, *activationsOut = last, last+1, activations[:0]
+			return nil
+		}
+	}
+	for row := *chunkStart; row <= last; row++ {
+		c.current = row
+		if rows, ok := c.s.Backend.(compute.V41RoutedDownPanelRowBackend); c.options.historical() && ok && rows.SupportsV41RoutedDownPanelRow(panel, row-*chunkStart) {
+			p, st, err := rows.V41RoutedDownPanelRowDeferred(panel, row-*chunkStart)
+			if err := c.record(p, st, c.H, compute.V41DeferredBF16Publish, compute.V41BF16PublishRoutedDown, err); err != nil {
+				return err
+			}
+			c.appendPublication(p, 1)
+		} else {
+			d, err := downTile.row(panel, row-*chunkStart, c.H, c.own, c.valid)
+			if err != nil {
+				return err
+			}
+			if err := c.publishDown(d); err != nil {
+				return err
 			}
 		}
 	}
-	// Physical descriptors remain unique owners. Only the logical verdict
-	// mapping expands multi-record statuses; no repeated tensor is read or freed.
+	c.current, *chunkStart, *activationsOut = last, last+1, activations[:0]
+	return nil
+}
+
+func (c *v41CohortState) finishReadback() ([][]float32, error) {
+	if len(c.statuses) == 0 {
+		c.closeColdDispatch()
+		return nil, c.cause
+	}
+	if c.usedDownTile {
+		for i := 1; i < len(c.statuses); i++ {
+			for j := i; j > 0 && c.statusRows[j] < c.statusRows[j-1]; j-- {
+				c.statuses[j], c.statuses[j-1] = c.statuses[j-1], c.statuses[j]
+				c.statusRows[j], c.statusRows[j-1] = c.statusRows[j-1], c.statusRows[j]
+			}
+		}
+	}
 	var logicalRows []int
 	var logicalKinds []compute.V41DeferredStatusKind
 	var verdictOrder []int
-	expectedVerdicts := len(statuses)
-	if usedActivationChunk || usedPublicationChunk {
-		for i, st := range statuses {
+	expectedVerdicts := len(c.statuses)
+	if c.usedActivationChunk || c.usedPublicationChunk {
+		for i, st := range c.statuses {
 			n := st.Records
 			if n == 0 {
 				n = 1
 			}
 			for j := 0; j < n; j++ {
-				logicalRows = append(logicalRows, statusRows[i]+j)
+				logicalRows = append(logicalRows, c.statusRows[i]+j)
 				logicalKinds = append(logicalKinds, st.Kind)
 				verdictOrder = append(verdictOrder, len(verdictOrder))
 			}
@@ -1035,77 +1070,83 @@ func (s *Session) v41RunExpertCohortInputs(deferred compute.V41DeferredStatusBac
 			}
 		}
 	}
-	readRows := published
-	if options != nil && options.sums != nil {
-		readRows = sums
+	readRows := c.published
+	if c.options != nil && c.options.sums != nil {
+		readRows = c.sums
 	}
-	if cause != nil || primary != nil {
+	if c.cause != nil || c.primary != nil {
 		readRows = nil
 	}
-	for _, st := range statuses {
-		consumed[st.Record.Buf()] = true
+	for _, st := range c.statuses {
+		c.consumed[st.Record.Buf()] = true
 	}
 	var verdicts []error
 	var values [][]float32
 	var readErr error
 	var readResult compute.V41DeferredReadResult
 	expectedReadRows := len(readRows)
-	readLayout := publicationRows
-	if usedPublicationChunk {
-		expectedReadRows = count
-		if cause != nil || primary != nil {
+	readLayout := c.publicationRows
+	if c.usedPublicationChunk {
+		expectedReadRows = c.count
+		if c.cause != nil || c.primary != nil {
 			expectedReadRows = 0
 			readLayout = nil
 		}
 	}
-	// Owned readback is the union-free historical contract; union-armed prefill keeps
-	// borrowed host copies even when it declines (values are identical either way).
-	ownedRead := options == nil && (usedPublicationChunk || len(readRows) >= 2)
+	ownedRead := c.options == nil && (c.usedPublicationChunk || len(readRows) >= 2)
 	readCount := 0
 	func() {
 		defer func() {
 			if p := recover(); p != nil {
-				primary, cause, faultRow, *stage = p, nil, statusRows[0], "readback"
+				c.primary, c.cause, c.faultRow, *c.stage = p, nil, c.statusRows[0], "readback"
 			}
 		}()
-		if usedPublicationChunk {
-			verdicts, readResult, readErr = panelRead(statuses, readRows, readLayout, H)
+		if c.usedPublicationChunk {
+			verdicts, readResult, readErr = c.panelRead(c.statuses, readRows, readLayout, c.H)
 			readCount = readResult.RowCount()
 		} else if ownedRead {
-			verdicts, readResult, readErr = compute.ReadV41DeferredResult(deferred, statuses, readRows)
+			verdicts, readResult, readErr = compute.ReadV41DeferredResult(c.deferred, c.statuses, readRows)
 			readCount = readResult.RowCount()
 		} else {
-			verdicts, values, readErr = deferred.V41ReadDeferred(statuses, readRows)
+			verdicts, values, readErr = c.deferred.V41ReadDeferred(c.statuses, readRows)
 			readCount = len(values)
 		}
 	}()
-	closeColdDispatch()
+	c.closeColdDispatch()
 	if readErr != nil {
-		cause, primary, faultRow, *stage = readErr, nil, statusRows[0], "readback"
-		return nil, cause
+		c.cause, c.primary, c.faultRow, *c.stage = readErr, nil, c.statusRows[0], "readback"
+		return nil, c.cause
 	}
 	if len(verdicts) != expectedVerdicts || readCount != expectedReadRows {
-		if cause == nil && primary == nil {
-			cause, faultRow, *stage = errV41ExpertResult, 0, "readback"
+		if c.cause == nil && c.primary == nil {
+			c.cause, c.faultRow, *c.stage = errV41ExpertResult, 0, "readback"
 		}
-		return nil, cause
+		return nil, c.cause
 	}
+	if err := c.checkVerdicts(verdicts, verdictOrder, logicalRows, logicalKinds); err != nil {
+		return nil, err
+	}
+	independent := false
+	if ownedRead {
+		values, independent = readResult.TakeRows()
+	}
+	return c.validateAndAdoptOutput(values, independent)
+}
+
+func (c *v41CohortState) checkVerdicts(verdicts []error, verdictOrder, logicalRows []int, logicalKinds []compute.V41DeferredStatusKind) error {
 	for position, verdict := range verdicts {
 		row, kind := 0, compute.V41DeferredRoutedSwiGLU
-		if usedActivationChunk || usedPublicationChunk {
+		if c.usedActivationChunk || c.usedPublicationChunk {
 			i := verdictOrder[position]
 			verdict = verdicts[i]
 			row, kind = logicalRows[i], logicalKinds[i]
 		} else {
-			row, kind = statusRows[position], statuses[position].Kind
+			row, kind = c.statusRows[position], c.statuses[position].Kind
 		}
-		if verdict == nil || !usedDownTile && row > faultRow {
+		if verdict == nil || !c.usedDownTile && row > c.faultRow {
 			continue
 		}
-		// Under tiled scheduling every retained status was issued before a
-		// recording failure, even if its row follows the failed down row.
-		r := row
-		*stage = "activation"
+		*c.stage = "activation"
 		var activation *compute.V41RoutedSwiGLUFault
 		var publication *compute.V41BF16CheckedArithmeticError
 		if errors.As(verdict, &activation) {
@@ -1113,28 +1154,27 @@ func (s *Session) v41RunExpertCohortInputs(deferred compute.V41DeferredStatusBac
 			if activation.Stage == compute.V41RoutedSwiGLUStageDownOperand {
 				name = "down"
 			}
-			verdict = v41ExpertOperationErr(layer, name, errV41ExpertResult)
+			verdict = v41ExpertOperationErr(c.layer, name, errV41ExpertResult)
 		} else if kind == compute.V41DeferredBF16Publish {
-			*stage = "down"
+			*c.stage = "down"
 			if errors.As(verdict, &publication) {
-				verdict = v41ExpertOperationErr(layer, "down", errV41ExpertResult)
+				verdict = v41ExpertOperationErr(c.layer, "down", errV41ExpertResult)
 			}
 		}
-		faultRow, cause, primary = r, verdict, nil
+		c.faultRow, c.cause, c.primary = row, verdict, nil
 		break
 	}
-	if cause != nil || primary != nil {
-		return nil, cause
+	if c.cause != nil || c.primary != nil {
+		return c.cause
 	}
-	// Ownership is consumed only after the complete original verdict loop.
-	independent := false
-	if ownedRead {
-		values, independent = readResult.TakeRows()
-	}
-	result = make([][]float32, len(values))
+	return nil
+}
+
+func (c *v41CohortState) validateAndAdoptOutput(values [][]float32, independent bool) ([][]float32, error) {
+	result := make([][]float32, len(values))
 	for r, row := range values {
-		validRow := len(row) == H
-		if options != nil && options.sums != nil {
+		validRow := len(row) == c.H
+		if c.options != nil && c.options.sums != nil {
 			for _, v := range row {
 				validRow = validRow && finite32(v)
 			}
@@ -1142,41 +1182,63 @@ func (s *Session) v41RunExpertCohortInputs(deferred compute.V41DeferredStatusBac
 			validRow = validRow && v41BF16Widened(row)
 		}
 		if !validRow {
-			faultRow, *stage = r, "readback"
-			if options != nil && options.sums != nil {
-				faultRow, *recordingFailed = count, true
-				return nil, v41ExpertOperationErr(layer, "sum", errV41ExpertResult)
+			c.faultRow, *c.stage = r, "readback"
+			if c.options != nil && c.options.sums != nil {
+				c.faultRow, *c.recordingFailed = c.count, true
+				return nil, v41ExpertOperationErr(c.layer, "sum", errV41ExpertResult)
 			}
 			return nil, errV41ExpertResult
 		}
 		result[r] = v41CohortHostRow(row, independent)
-		if options.historical() || options.sums == nil {
-			s.M.v41NoteExpertActivation(1, 0, 16, v41FirstOpened(r, opened))
+		if c.options.historical() || c.options.sums == nil {
+			c.s.M.v41NoteExpertActivation(1, 0, 16, v41FirstOpened(r, c.opened))
 		}
 	}
-	if options != nil && options.sums != nil {
-		for r := 0; r < count; r++ {
-			s.M.v41NoteExpertActivation(1, 0, 16, v41FirstOpened(r, opened))
+	if c.options != nil && c.options.sums != nil {
+		for r := 0; r < c.count; r++ {
+			c.s.M.v41NoteExpertActivation(1, 0, 16, v41FirstOpened(r, c.opened))
 		}
 	}
-	if handoff != nil {
-		if usedPublicationChunk {
-			if err := handoff.completeUnretained(count); err != nil {
-				faultRow, *stage, *recordingFailed = 0, "readback", true
+	if c.handoff != nil {
+		if c.usedPublicationChunk {
+			if err := c.handoff.completeUnretained(c.count); err != nil {
+				c.faultRow, *c.stage, *c.recordingFailed = 0, "readback", true
 				return nil, err
 			}
 			return result, nil
 		}
-		n, err := handoff.adopt(published)
+		n, err := c.handoff.adopt(c.published)
 		if err != nil {
-			faultRow, *stage, *recordingFailed = 0, "readback", true
+			c.faultRow, *c.stage, *c.recordingFailed = 0, "readback", true
 			return nil, err
 		}
-		for _, row := range published[:n] {
-			consumed[row.Buf()] = true // ownership moved; never freed here
+		for _, row := range c.published[:n] {
+			c.consumed[row.Buf()] = true
 		}
 	}
 	return result, nil
+}
+
+func (s *Session) v41RunExpertCohortInputs(deferred compute.V41DeferredStatusBackend, gateW, upW, downW compute.Tensor, inputs [][]float32, weights []float32, limit float32, layer int, stage *string, recordingFailed *bool, options *v41ExpertCohortOptions, handoff *v41RoutedOutputHandoff, input *v41RoutedInputHandoff) (result [][]float32, cause error) {
+	H, I, count := s.M.Cfg.HiddenSize, s.M.Cfg.MoEIntermediateSize, len(inputs)
+	if handoff != nil && (options != nil || !handoff.owner.live() || handoff.owner.session != s ||
+		handoff.owner.layer != layer || handoff.owner.width != H || handoff.owner.inner != I || handoff.owner.limit != limit || len(handoff.rows) != count) {
+		return nil, errV41ExpertResult
+	}
+	if input != nil && (options != nil || !input.valid(s, layer, inputs)) {
+		return nil, errV41ExpertResult
+	}
+	c := newV41CohortState(s, deferred, gateW, upW, downW, inputs, weights, limit, layer, stage, recordingFailed, options, handoff, input)
+	defer func() {
+		c.releaseAll()
+		if c.cause != nil {
+			cause, result = c.cause, nil
+		}
+	}()
+	c.recordRows()
+	out, err := c.finishReadback()
+	c.cause = err
+	return out, err
 }
 
 // Only the canonical typed read result can authorize this transfer. Legacy

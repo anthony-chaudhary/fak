@@ -99,70 +99,18 @@ func PruneCandidateTreeByDepth(tree *CandidateTree, maxDepth int) *CandidateTree
 	return out
 }
 
-func (c *MetalMTPCoordinator) stepRoundTreeLocked(start time.Time, target0 int, boundaryLogits []float32, tree *CandidateTree, budget, eos int) ([]int, int, []float32, error) {
+func (c *MetalMTPCoordinator) observeTreeDepthCtrl(proposed, accepted int, elapsed time.Duration) {
 	if c.draftDepthCtrl != nil {
-		tree = PruneCandidateTreeByDepth(tree, c.draftDepthCtrl.Limit())
+		_, _ = c.draftDepthCtrl.Observe(AdaptiveDraftSample{
+			Proposed:            proposed,
+			Accepted:            accepted,
+			LatencyMilliseconds: float64(elapsed.Microseconds()) / 1000.0,
+		})
 	}
-	N := len(tree.Nodes)
-	ids := tree.Tokens()
+}
 
-	// Vocabulary sanity check: reject out-of-vocab candidates
-	vocabSize := c.target.M.Cfg.VocabSize
-	for _, tok := range ids {
-		if tok < 0 || (vocabSize > 0 && tok >= vocabSize) {
-			nextLogits := c.target.Step(target0)
-			c.totalGenerated++
-			return nil, target0, nextLogits, nil
-		}
-	}
-
-	// Capture pre-round verified snapshot for exact rollback
-	snap, snapErr := c.target.PrefixSnapshot()
-	if snapErr != nil {
-		nextLogits := c.target.Step(target0)
-		c.totalGenerated++
-		return []int{target0}, -1, nextLogits, nil
-	}
-	defer snap.Close()
-
-	// Record draft in Context-MMU with speculative page tracking
-	draftTokens32 := make([]int32, N)
-	for i, t := range ids {
-		draftTokens32[i] = int32(t)
-	}
-	c.draftState.RecordDraft(draftTokens32)
-	if c.checkpointMgr != nil && c.sessionID != "" {
-		_ = c.checkpointMgr.RecordMTPDraft(c.sessionID, draftTokens32)
-	}
-
-	baseLen := c.target.Cache.Len()
-	pos := make([]int, N)
-	for i, node := range tree.Nodes {
-		pos[i] = baseLen + node.Depth
-	}
-
-	mask, mErr := tree.DeriveMask()
-	if mErr != nil {
-		_, _ = c.draftState.RollbackDraft()
-		if c.checkpointMgr != nil && c.sessionID != "" {
-			_, _ = c.checkpointMgr.RollbackMTPDraft(c.sessionID)
-		}
-		_ = snap.Restore(c.target)
-		nextLogits := c.target.Step(target0)
-		c.totalGenerated++
-		return []int{target0}, -1, nextLogits, nil
-	}
-
-	allow := func(q, k int) bool {
-		if q >= 0 && q < len(mask) && k >= 0 && k < len(mask[q]) {
-			return mask[q][k]
-		}
-		return false
-	}
-
-	// Single-pass verification forward across all tree candidates
-	var rows [][]float32
-	isBatched := false
+func (c *MetalMTPCoordinator) verifyTreeCandidates(ids, pos []int, allow func(int, int) bool) (rows [][]float32, isBatched bool) {
+	N := len(ids)
 	if verifyForwardBatchedOK(c.target) {
 		rawRows := c.target.VerifyForward(ids, pos, allow)
 		if len(rawRows) == N {
@@ -170,49 +118,19 @@ func (c *MetalMTPCoordinator) stepRoundTreeLocked(start time.Time, target0 int, 
 			for i, r := range rawRows {
 				rows[i] = append([]float32(nil), r...)
 			}
-			isBatched = true
+			return rows, true
 		}
 	}
-	if !isBatched {
-		// Fallback verification: step through candidate sequence
-		rows = make([][]float32, N)
-		for i, tok := range ids {
-			stepLogits := c.target.Step(tok)
-			rows[i] = append([]float32(nil), stepLogits...)
-		}
+	rows = make([][]float32, N)
+	for i, tok := range ids {
+		stepLogits := c.target.Step(tok)
+		rows[i] = append([]float32(nil), stepLogits...)
 	}
+	return rows, false
+}
 
-	if len(rows) != N {
-		_, _ = c.draftState.RollbackDraft()
-		if c.checkpointMgr != nil && c.sessionID != "" {
-			_, _ = c.checkpointMgr.RollbackMTPDraft(c.sessionID)
-		}
-		_ = snap.Restore(c.target)
-		nextLogits := c.target.Step(target0)
-		c.totalGenerated++
-		return []int{target0}, -1, nextLogits, nil
-	}
-
-	// Greedy temperature-zero verification tripwire
-	if c.cfg.EnforceGreedyTripwire {
-		for _, row := range rows {
-			for _, l := range row {
-				if math.IsNaN(float64(l)) || math.IsInf(float64(l), 0) {
-					c.tripwireTripped = true
-					c.tripwireReason = "non-finite logits in verification rows"
-					_, _ = c.draftState.RollbackDraft()
-					if c.checkpointMgr != nil && c.sessionID != "" {
-						_, _ = c.checkpointMgr.RollbackMTPDraft(c.sessionID)
-					}
-					_ = snap.Restore(c.target)
-					return nil, -1, nil, ErrMetalMTPNonFiniteLogits
-				}
-			}
-		}
-	}
-
-	// Greedy argmax path selection over tree proposals:
-	// Extracts the highest-scoring verified token branch starting from root matching target0.
+func selectTreeBranch(tree *CandidateTree, target0 int, rows [][]float32) (acceptedIndices []int, bonusTok int, rejected, matched bool) {
+	N := len(tree.Nodes)
 	matchRoot := -1
 	for i, node := range tree.Nodes {
 		if node.Parent == -1 && node.Token == target0 {
@@ -220,45 +138,12 @@ func (c *MetalMTPCoordinator) stepRoundTreeLocked(start time.Time, target0 int, 
 			break
 		}
 	}
-
 	if matchRoot == -1 {
-		// Root candidate did not match target0: reject all draft tokens
-		_, _, _ = c.draftState.CommitDraft(0)
-		if c.checkpointMgr != nil && c.sessionID != "" {
-			_, _, _ = c.checkpointMgr.CommitMTPDraft(c.sessionID, 0)
-		}
-		_ = snap.Restore(c.target)
-		nextLogits := c.target.Step(target0)
-		elapsed := time.Since(start)
-		c.totalGenerated++
-		c.recordAcceptanceLocked(N, 0)
-		if c.governor != nil {
-			obs := Qwen38AdaptiveStepObservation{
-				ProposedTokens: N,
-				AcceptedTokens: 0,
-				StepLatency:    elapsed,
-				TargetLatency:  c.targetLatency,
-			}
-			if c.stepCostFn != nil {
-				obs = c.stepCostFn(N, 0, obs)
-			}
-			_, _, _ = c.governor.ObserveStep(obs)
-		}
-		if c.draftDepthCtrl != nil {
-			_, _ = c.draftDepthCtrl.Observe(AdaptiveDraftSample{
-				Proposed:            N,
-				Accepted:            0,
-				LatencyMilliseconds: float64(elapsed.Microseconds()) / 1000.0,
-			})
-		}
-		return nil, target0, nextLogits, nil
+		return nil, target0, false, false
 	}
-
-	acceptedIndices := []int{matchRoot}
-	rejected := false
+	acceptedIndices = []int{matchRoot}
 	cur := matchRoot
 	pred := argmaxF32(rows[cur])
-
 	for {
 		nextChild := -1
 		hasCandidate := false
@@ -279,93 +164,144 @@ func (c *MetalMTPCoordinator) stepRoundTreeLocked(start time.Time, target0 int, 
 		cur = nextChild
 		pred = argmaxF32(rows[cur])
 	}
+	return acceptedIndices, pred, rejected, true
+}
+
+func (c *MetalMTPCoordinator) stepRoundTreeLocked(start time.Time, target0 int, boundaryLogits []float32, tree *CandidateTree, budget, eos int) ([]int, int, []float32, error) {
+	if c.draftDepthCtrl != nil {
+		tree = PruneCandidateTreeByDepth(tree, c.draftDepthCtrl.Limit())
+	}
+	N := len(tree.Nodes)
+	ids := tree.Tokens()
+
+	vocabSize := c.target.M.Cfg.VocabSize
+	for _, tok := range ids {
+		if tok < 0 || (vocabSize > 0 && tok >= vocabSize) {
+			nextLogits := c.target.Step(target0)
+			c.totalGenerated++
+			return nil, target0, nextLogits, nil
+		}
+	}
+
+	snap, snapErr := c.target.PrefixSnapshot()
+	if snapErr != nil {
+		nextLogits := c.target.Step(target0)
+		c.totalGenerated++
+		return []int{target0}, -1, nextLogits, nil
+	}
+	defer snap.Close()
+
+	draftTokens32 := make([]int32, N)
+	for i, t := range ids {
+		draftTokens32[i] = int32(t)
+	}
+	c.draftState.RecordDraft(draftTokens32)
+	if c.checkpointMgr != nil && c.sessionID != "" {
+		_ = c.checkpointMgr.RecordMTPDraft(c.sessionID, draftTokens32)
+	}
+
+	baseLen := c.target.Cache.Len()
+	pos := make([]int, N)
+	for i, node := range tree.Nodes {
+		pos[i] = baseLen + node.Depth
+	}
+
+	mask, mErr := tree.DeriveMask()
+	if mErr != nil {
+		c.rollbackDraftState()
+		_ = snap.Restore(c.target)
+		nextLogits := c.target.Step(target0)
+		c.totalGenerated++
+		return []int{target0}, -1, nextLogits, nil
+	}
+
+	allow := func(q, k int) bool {
+		if q >= 0 && q < len(mask) && k >= 0 && k < len(mask[q]) {
+			return mask[q][k]
+		}
+		return false
+	}
+
+	rows, isBatched := c.verifyTreeCandidates(ids, pos, allow)
+	if len(rows) != N {
+		c.rollbackDraftState()
+		_ = snap.Restore(c.target)
+		nextLogits := c.target.Step(target0)
+		c.totalGenerated++
+		return []int{target0}, -1, nextLogits, nil
+	}
+
+	if c.cfg.EnforceGreedyTripwire {
+		for _, row := range rows {
+			for _, l := range row {
+				if math.IsNaN(float64(l)) || math.IsInf(float64(l), 0) {
+					c.tripwireTripped = true
+					c.tripwireReason = "non-finite logits in verification rows"
+					c.rollbackDraftState()
+					_ = snap.Restore(c.target)
+					return nil, -1, nil, ErrMetalMTPNonFiniteLogits
+				}
+			}
+		}
+	}
+
+	acceptedIndices, bonusTok, rejected, matched := selectTreeBranch(tree, target0, rows)
+	if !matched {
+		_, _, _ = c.draftState.CommitDraft(0)
+		if c.checkpointMgr != nil && c.sessionID != "" {
+			_, _, _ = c.checkpointMgr.CommitMTPDraft(c.sessionID, 0)
+		}
+		_ = snap.Restore(c.target)
+		nextLogits := c.target.Step(target0)
+		elapsed := time.Since(start)
+		c.totalGenerated++
+		c.recordAcceptanceLocked(N, 0)
+		c.observeGovernorStep(N, 0, elapsed)
+		c.observeTreeDepthCtrl(N, 0, elapsed)
+		return nil, target0, nextLogits, nil
+	}
 
 	acceptedTokens := make([]int, len(acceptedIndices))
 	for i, idx := range acceptedIndices {
 		acceptedTokens[i] = tree.Nodes[idx].Token
 	}
-	bonusTok := pred
-	// Bound the committed round to the caller's admission budget so target and
-	// Context-MMU state never include a token discarded by maxNew/EOS (#12344).
 	acceptedTokens, bonusTok = admitRoundPrefix(acceptedTokens, bonusTok, budget, eos)
 	numAccepted := len(acceptedTokens)
 
-	// Atomic Context-MMU page commit & rollback:
-	// Commits accepted token pages and immediately frees rejected pages without memory leaks
 	_, _, _ = c.draftState.CommitDraft(numAccepted)
 	if c.checkpointMgr != nil && c.sessionID != "" {
 		_, _, _ = c.checkpointMgr.CommitMTPDraft(c.sessionID, numAccepted)
 	}
 
-	// Restore target snapshot and advance sequentially with accepted branch
 	_ = snap.Restore(c.target)
 	for _, tok := range acceptedTokens {
 		c.target.Step(tok)
 	}
 
-	// Advance target session with the bonus token. When the bonus was not
-	// admitted the target already holds exactly prompt+accepted.
 	if bonusTok < 0 {
 		elapsed := time.Since(start)
 		c.totalGenerated += numAccepted
 		c.recordObservedAcceptanceLocked(N, numAccepted, len(acceptedIndices), rejected)
-		if c.governor != nil {
-			obs := Qwen38AdaptiveStepObservation{
-				ProposedTokens: N,
-				AcceptedTokens: numAccepted,
-				StepLatency:    elapsed,
-				TargetLatency:  c.targetLatency,
-			}
-			if c.stepCostFn != nil {
-				obs = c.stepCostFn(N, numAccepted, obs)
-			}
-			_, _, _ = c.governor.ObserveStep(obs)
-		}
-		if c.draftDepthCtrl != nil {
-			_, _ = c.draftDepthCtrl.Observe(AdaptiveDraftSample{
-				Proposed:            N,
-				Accepted:            numAccepted,
-				LatencyMilliseconds: float64(elapsed.Microseconds()) / 1000.0,
-			})
-		}
+		c.observeGovernorStep(N, numAccepted, elapsed)
+		c.observeTreeDepthCtrl(N, numAccepted, elapsed)
 		return acceptedTokens, bonusTok, boundaryLogits, nil
 	}
 	nextLogits := c.target.Step(bonusTok)
 	elapsed := time.Since(start)
 	c.totalGenerated += numAccepted + 1
-
 	c.recordObservedAcceptanceLocked(N, numAccepted, len(acceptedIndices), rejected)
-
-	if c.governor != nil {
-		obs := Qwen38AdaptiveStepObservation{
-			ProposedTokens: N,
-			AcceptedTokens: numAccepted,
-			StepLatency:    elapsed,
-			TargetLatency:  c.targetLatency,
-		}
-		if c.stepCostFn != nil {
-			obs = c.stepCostFn(N, numAccepted, obs)
-		}
-		_, _, _ = c.governor.ObserveStep(obs)
-	}
-	if c.draftDepthCtrl != nil {
-		_, _ = c.draftDepthCtrl.Observe(AdaptiveDraftSample{
-			Proposed:            N,
-			Accepted:            numAccepted,
-			LatencyMilliseconds: float64(elapsed.Microseconds()) / 1000.0,
-		})
-	}
+	c.observeGovernorStep(N, numAccepted, elapsed)
+	c.observeTreeDepthCtrl(N, numAccepted, elapsed)
 
 	treePath := targetVerificationDecodePath
 	treeTargetOps := 0
 	treeTargetSteps := N
-	treeDowngradeReason := ""
+	treeDowngradeReason := "unsupported wide-M tree target shape; fell back to serial decode"
 	if isBatched {
 		treePath = targetVerificationBatchedPath
 		treeTargetOps = 1
 		treeTargetSteps = 0
-	} else {
-		treeDowngradeReason = "unsupported wide-M tree target shape; fell back to serial decode"
+		treeDowngradeReason = ""
 	}
 	c.lastTargetVerification = MetalMTPTargetVerificationReceipt{
 		TargetVerificationReceipt: TargetVerificationReceipt{

@@ -79,6 +79,249 @@ func v41RoutedLayerQualified(backend compute.Backend) bool {
 	return backend.Name() != "cuda"
 }
 
+func (s *Session) v41AdmitRoutedLayerWeights(layer int, picks []routePick, names [][3]string, x []float32, H int, prefetch, crossLayer bool) (weights []v41RoutedLayerWeights, releases []func(), joinPrefetch func(), ok bool) {
+	joinPrefetch = func() {}
+	if prefetch {
+		_, joinPrefetch = s.prefetchV41RoutedPicks(names)
+	}
+	weights = make([]v41RoutedLayerWeights, len(picks))
+	admit := func() bool {
+		if r := s.routedExpertRing(names[0][0]); r != nil {
+			done := s.ringEnter(r)
+			defer done()
+			if !s.v41RoutedLayerRingFits(r, names) {
+				return false
+			}
+			var held []string
+			defer func() {
+				done := s.ringEnter(r)
+				defer done()
+				for i := len(held) - 1; i >= 0; i-- {
+					r.release(held[i])
+				}
+			}()
+			for _, triple := range names {
+				for _, name := range triple {
+					if w, ok := s.resolveExpertWeight(name); ok && r.isResident(w.halKey()) {
+						key := w.halKey()
+						r.hold(key)
+						held = append(held, key)
+					}
+				}
+			}
+			s.readAheadV41RoutedPicks(r, names)
+		}
+		leaders := v41RoutedStageLeaders(names, s.v41RoutedWeightsHostResident(names))
+		for slot := range picks {
+			if first := leaders[slot]; first != slot {
+				weights[slot] = weights[first]
+				continue
+			}
+			var gateBias, upBias string
+			if routed := s.M.v41RoutedNames(layer, picks[slot].expert); routed != nil {
+				gateBias, upBias = routed.biases[0], routed.biases[1]
+			}
+			gateW, releaseGate, upW, releaseUp, _, staged := expertInputDeviceStage(s, names[slot][0], names[slot][1], gateBias, upBias, x, H)
+			if !staged {
+				return false
+			}
+			releases = append(releases, releaseGate, releaseUp)
+			downW, releaseDown, stagedDown := s.q4kExpertDownDeviceWeight(names[slot][2])
+			if !stagedDown {
+				return false
+			}
+			releases = append(releases, releaseDown)
+			weights[slot] = v41RoutedLayerWeights{gateW, upW, downW}
+		}
+		return true
+	}
+	if os.Getenv(v41PagedExpertsEnv) == "1" {
+		if r := s.routedExpertRing(names[0][0]); r != nil {
+			s.pagedExpertDecide(layer, picks, r, names)
+		}
+	}
+	ok = admit()
+	if crossLayer {
+		s.v41CrossLayerPrefetch(layer, picks, x)
+	}
+	return weights, releases, joinPrefetch, ok
+}
+
+func v41RoutedTables(picks []routePick, weights []v41RoutedLayerWeights) (gates, ups, downs []compute.Tensor, slots []int, routeWeights []float32) {
+	gates, ups, downs = v41RoutedLayerProjectionTables(len(picks))
+	slots, routeWeights = make([]int, len(picks)), make([]float32, len(picks))
+	for slot, pick := range picks {
+		gates[slot], ups[slot], downs[slot] = weights[slot].gate, weights[slot].up, weights[slot].down
+		slots[slot], routeWeights[slot] = slot, pick.weight
+	}
+	return gates, ups, downs, slots, routeWeights
+}
+
+func (s *Session) v41DispatchRoutedLayerFused(fusedBackend compute.V41RoutedFusedBackend, idBackend compute.V41RoutedIDBackend, picks []routePick, weights []v41RoutedLayerWeights, xd compute.Tensor, H int, limit float32, owned *[]compute.Tensor, statuses *[]compute.V41DeferredStatus, path, stage *string, dispatched *int) (compute.Tensor, error) {
+	gates, ups, downs, slots, routeWeights := v41RoutedTables(picks, weights)
+	ids, err := idBackend.V41RoutedIDs(slots, routeWeights, v41RoutedSumOrder(picks))
+	if err != nil {
+		return compute.Tensor{}, err
+	}
+	*owned = append(*owned, ids)
+	*stage = "gate/up"
+	*dispatched = len(picks)
+	mid, upStatus, err := fusedBackend.V41RoutedGateUpSwiGLUDeferred(gates, ups, ids, xd, len(picks), limit)
+	if err != nil {
+		return compute.Tensor{}, err
+	}
+	*owned = append(*owned, mid)
+	*statuses = append(*statuses, upStatus)
+	*path, *stage = "v41-routed-sum", "routed-sum"
+	sum, publishStatus, err := fusedBackend.V41RoutedDownSumDeferred(downs, mid, ids, len(picks), compute.V41BF16PublishRoutedDown)
+	if err != nil {
+		return compute.Tensor{}, err
+	}
+	*owned = append(*owned, sum)
+	*statuses = append(*statuses, publishStatus)
+	if sum.Buf() == nil || sum.Dtype != compute.F32 || len(sum.Shape) != 1 || sum.Shape[0] != H {
+		return compute.Tensor{}, errV41BF16BoundaryResult
+	}
+	s.M.v41NoteRoutedLayerDispatches(true, v41RoutedFusedLayerDispatches)
+	return sum, nil
+}
+
+func (s *Session) v41DispatchRoutedLayerID(idBackend compute.V41RoutedIDBackend, picks []routePick, weights []v41RoutedLayerWeights, xd compute.Tensor, H int, limit float32, owned *[]compute.Tensor, statuses *[]compute.V41DeferredStatus, path, stage *string, dispatched *int) (compute.Tensor, error) {
+	gates, ups, downs, slots, routeWeights := v41RoutedTables(picks, weights)
+	*stage = "gate/up"
+	*dispatched = len(picks)
+	ids, err := idBackend.V41RoutedIDs(slots, routeWeights, v41RoutedSumOrder(picks))
+	if err != nil {
+		return compute.Tensor{}, err
+	}
+	*owned = append(*owned, ids)
+	g, err := idBackend.V41MatVecID(gates, ids, len(picks), xd)
+	if err != nil {
+		return compute.Tensor{}, err
+	}
+	*owned = append(*owned, g)
+	u, err := idBackend.V41MatVecID(ups, ids, len(picks), xd)
+	if err != nil {
+		return compute.Tensor{}, err
+	}
+	*owned = append(*owned, u)
+	*stage = "activation"
+	activation, activationStatus, err := idBackend.V41RoutedSwiGLUIDDeferred(g, u, ids, len(picks), limit)
+	if err != nil {
+		return compute.Tensor{}, err
+	}
+	*owned = append(*owned, activation)
+	*statuses = append(*statuses, activationStatus)
+	*stage = "down"
+	out, err := idBackend.V41MatVecID(downs, ids, len(picks), activation)
+	if err != nil {
+		return compute.Tensor{}, err
+	}
+	*owned = append(*owned, out)
+	*path, *stage = "v41-routed-sum", "routed-sum"
+	sum, publishStatus, err := idBackend.V41RoutedPublishSumDeferred(out, ids, len(picks), compute.V41BF16PublishRoutedDown)
+	if err != nil {
+		return compute.Tensor{}, err
+	}
+	*owned = append(*owned, sum)
+	*statuses = append(*statuses, publishStatus)
+	if sum.Buf() == nil || sum.Dtype != compute.F32 || len(sum.Shape) != 1 || sum.Shape[0] != H {
+		return compute.Tensor{}, errV41BF16BoundaryResult
+	}
+	s.M.v41NoteRoutedLayerDispatches(true, v41RoutedIDLayerDispatches)
+	return sum, nil
+}
+
+func (s *Session) v41DispatchRoutedLayerPerPick(deferred compute.V41DeferredStatusBackend, picks []routePick, weights []v41RoutedLayerWeights, xd compute.Tensor, H int, limit float32, owned *[]compute.Tensor, statuses *[]compute.V41DeferredStatus, path, stage *string, dispatched *int) (compute.Tensor, error) {
+	published := v41RoutedLayerPublicationRows(len(picks), false, false)
+	for slot, pick := range picks {
+		*stage = "gate/up"
+		*dispatched = slot + 1
+		g := s.Backend.MatMul(weights[slot].gate, xd)
+		*owned = append(*owned, g)
+		u := s.Backend.MatMul(weights[slot].up, xd)
+		*owned = append(*owned, u)
+		*stage = "activation"
+		activation, activationStatus, err := deferred.V41RoutedSwiGLUDeferred(g, u, limit, pick.weight)
+		if err != nil {
+			return compute.Tensor{}, err
+		}
+		*owned = append(*owned, activation)
+		*statuses = append(*statuses, activationStatus)
+		*stage = "down"
+		out := s.Backend.MatMul(weights[slot].down, activation)
+		*owned = append(*owned, out)
+		row, publishStatus, err := deferred.V41BF16PublishDeferred(out, compute.V41BF16PublishRoutedDown)
+		if err != nil {
+			return compute.Tensor{}, err
+		}
+		*owned = append(*owned, row)
+		*statuses = append(*statuses, publishStatus)
+		if row.Buf() == nil || row.Buf() == out.Buf() || row.Dtype != compute.F32 || len(row.Shape) != 1 || row.Shape[0] != H {
+			return compute.Tensor{}, errV41BF16BoundaryResult
+		}
+		published[slot] = row
+	}
+	*path, *stage = "v41-routed-sum", "accumulator upload"
+	acc := s.uploadHostF32([]int{H}, make([]float32, H), compute.MemoryActivation, "V4.1 routed-sum accumulator")
+	*owned = append(*owned, acc)
+	*stage = "routed-sum"
+	v41DeviceAccumulate(s.Backend, acc, published, v41RoutedSumOrder(picks))
+	s.M.v41NoteRoutedLayerDispatches(false, v41RoutedPerPickDispatches*len(picks)+len(picks))
+	return acc, nil
+}
+
+func (s *Session) v41VerifyRoutedLayerReadback(deferred compute.V41DeferredStatusBackend, statuses []compute.V41DeferredStatus, sumRow compute.Tensor, picks []routePick, layer, H int, opened int64, swigluVerdict, publishVerdict func(int) int, path, stage *string, dispatched, noted *int) (sum []float32, err error, closeSession bool) {
+	*path, *stage = "v41-routed-expert", "readback"
+	verdicts, rows, err := deferred.V41ReadDeferred(statuses, []compute.Tensor{sumRow})
+	if err != nil {
+		return nil, err, true
+	}
+	if len(verdicts) != 2*len(picks) || len(rows) != 1 {
+		return nil, errV41ExpertResult, true
+	}
+	for slot := range picks {
+		s.M.v41NoteIncrementalDeviceDispatch(true, v41FirstOpened(slot, opened))
+		s.M.v41NoteIncrementalDeviceDispatch(false, 0)
+		*noted = slot + 1
+		*stage = "activation"
+		if err := verdicts[swigluVerdict(slot)]; err != nil {
+			*dispatched = *noted
+			var fault *compute.V41RoutedSwiGLUFault
+			if errors.As(err, &fault) {
+				faultStage := "gate/up"
+				if fault.Stage == compute.V41RoutedSwiGLUStageDownOperand {
+					faultStage = "down"
+				}
+				return nil, v41ExpertOperationErr(layer, faultStage, errV41ExpertResult), false
+			}
+			return nil, err, true
+		}
+		s.M.v41NoteExpertActivation(1, 0, 16, v41FirstOpened(slot, opened))
+		*stage = "down"
+		if err := verdicts[publishVerdict(slot)]; err != nil {
+			*dispatched = *noted
+			var numeric *compute.V41BF16CheckedArithmeticError
+			if errors.As(err, &numeric) {
+				return nil, v41ExpertOperationErr(layer, *stage, errV41ExpertResult), false
+			}
+			return nil, err, true
+		}
+		s.M.v41NoteDeviceExpertContraction()
+	}
+	*path, *stage = "v41-routed-sum", "readback"
+	sum = rows[0]
+	if len(sum) != H {
+		return nil, v41ExpertOperationErr(layer, "sum", errV41ExpertResult), true
+	}
+	for _, v := range sum {
+		if !finite32(v) {
+			return nil, v41ExpertOperationErr(layer, "sum", errV41ExpertResult), true
+		}
+	}
+	return sum, nil, false
+}
+
 // v41RoutedLayerFunc binds the batched routed layer, or nil when the fused
 // per-pick seam is unbound or the backend cannot defer its status records.
 func (s *Session) v41RoutedLayerFunc() v41RoutedLayerFunc {
@@ -101,9 +344,6 @@ func (s *Session) v41RoutedLayerFunc() v41RoutedLayerFunc {
 		idBackend = nil
 	}
 	fusedBackend, _ := s.Backend.(compute.V41RoutedFusedBackend)
-	// Unchanged default: the fused path is selected unless FAK_V41_ROUTED_FUSED=0. It is
-	// unreachable on a default CUDA build because the layer itself is gated in compute
-	// (FAK_CUDA_V41_ROUTED_LAYER=on or the union switch), so no model-side env is needed.
 	if fusedBackend != nil && (os.Getenv(v41RoutedFusedEnv) == "0" || !fusedBackend.V41RoutedFusedAvailable()) {
 		fusedBackend = nil
 	}
@@ -183,90 +423,15 @@ func (s *Session) v41RoutedLayerFunc() v41RoutedLayerFunc {
 			}
 		}()
 
-		// Page every pick in before recording any work: a mapped page-in after
-		// recording has started would flush the step batch.
-		var releases []func()
+		weights, releases, join, admitted := s.v41AdmitRoutedLayerWeights(layer, picks, names, x, H, prefetch, crossLayer)
+		joinPrefetch = join
+		defer joinPrefetch()
 		defer func() {
 			for i := len(releases) - 1; i >= 0; i-- {
 				releases[i]()
 			}
 		}()
-		if prefetch {
-			_, joinPrefetch = s.prefetchV41RoutedPicks(names)
-			defer joinPrefetch()
-		}
-		weights := make([]v41RoutedLayerWeights, len(picks))
-		admitted := func() bool {
-			if r := s.routedExpertRing(names[0][0]); r != nil {
-				done := s.ringEnter(r)
-				defer done()
-				if !s.v41RoutedLayerRingFits(r, names) {
-					return false
-				}
-				// Protect the resident part of this exact demand set before its
-				// first miss can evict a later pick. These temporary holds do
-				// not stage bytes or change the pick/dispatch order; successful
-				// acquisition transfers protection to the existing weight holds.
-				var held []string
-				defer func() {
-					// A fail-closed stage may cancel the outer shared span, so
-					// reacquire the original ring just like weight releases do.
-					done := s.ringEnter(r)
-					defer done()
-					for i := len(held) - 1; i >= 0; i-- {
-						r.release(held[i])
-					}
-				}()
-				for _, triple := range names {
-					for _, name := range triple {
-						if w, ok := s.resolveExpertWeight(name); ok && r.isResident(w.halKey()) {
-							key := w.halKey()
-							r.hold(key)
-							held = append(held, key)
-						}
-					}
-				}
-				s.readAheadV41RoutedPicks(r, names)
-			}
-			leaders := v41RoutedStageLeaders(names, s.v41RoutedWeightsHostResident(names))
-			for slot := range picks {
-				if first := leaders[slot]; first != slot {
-					weights[slot] = weights[first]
-					continue
-				}
-				var gateBias, upBias string
-				if routed := s.M.v41RoutedNames(layer, picks[slot].expert); routed != nil {
-					gateBias, upBias = routed.biases[0], routed.biases[1]
-				}
-				gateW, releaseGate, upW, releaseUp, _, ok := expertInputDeviceStage(s, names[slot][0], names[slot][1], gateBias, upBias, x, H)
-				if !ok {
-					return false
-				}
-				releases = append(releases, releaseGate, releaseUp)
-				downW, releaseDown, ok := s.q4kExpertDownDeviceWeight(names[slot][2])
-				if !ok {
-					return false
-				}
-				releases = append(releases, releaseDown)
-				weights[slot] = v41RoutedLayerWeights{gateW, upW, downW}
-			}
-			return true
-		}
-		if os.Getenv(v41PagedExpertsEnv) == "1" {
-			// The window decides BEFORE any demand staging of this step: hits are
-			// what the ring already holds, misses are what the ordinary demand
-			// path below pages in. It records only; it never stages or declines.
-			if r := s.routedExpertRing(names[0][0]); r != nil {
-				s.pagedExpertDecide(layer, picks, r, names)
-			}
-		}
-		ok := admitted()
-		if crossLayer {
-			// After this layer's demand page-ins, before its GEMMs: the hints
-			// for layer+1 overlap this layer's compute.
-			s.v41CrossLayerPrefetch(layer, picks, x)
-		}
-		if !ok {
+		if !admitted {
 			return nil, v41RoutedExpertDeclined, nil
 		}
 
@@ -287,8 +452,6 @@ func (s *Session) v41RoutedLayerFunc() v41RoutedLayerFunc {
 				if consumed || (len(statuses) == 0 && len(owned) == 0) {
 					return
 				}
-				// Transfer before calling: a failing cancel must never fall back
-				// to raw Free or repeat cleanup. Completion of outputs is unknown.
 				consumed, retainOwned = true, true
 				retainOwned = !v41CancelRoutedStatus(canceler, statuses, primary)
 			}
@@ -306,191 +469,32 @@ func (s *Session) v41RoutedLayerFunc() v41RoutedLayerFunc {
 		xd := s.uploadHostF32([]int{H}, x, compute.MemoryActivation, "moe expert gate/up activation")
 		owned = append(owned, xd)
 		useID := idOptedIn && idBackend != nil && v41RoutedIDAdmits(idBackend, weights, len(picks))
-		// The fused path needs the id image builder (ids/slot map) even when the
-		// id path itself is not opted in, so it keys off idBackend, not useID.
 		useFused := fusedBackend != nil && idBackend != nil && v41RoutedFusedAdmits(fusedBackend, weights, len(picks))
-		// Verdicts decode per pick: the per-pick arm interleaves each pick's
-		// SwiGLU and publication records, the id arm returns all SwiGLU records
-		// and then all publication records. The fused arm keeps the id layout.
 		swigluVerdict := func(slot int) int { return 2 * slot }
 		publishVerdict := func(slot int) int { return 2*slot + 1 }
 		var sumRow compute.Tensor
+		var dispatchErr error
 		if useFused {
 			swigluVerdict = func(slot int) int { return slot }
 			publishVerdict = func(slot int) int { return len(picks) + slot }
-			gates, ups, downs := v41RoutedLayerProjectionTables(len(picks))
-			slots, routeWeights := make([]int, len(picks)), make([]float32, len(picks))
-			for slot, pick := range picks {
-				gates[slot], ups[slot], downs[slot] = weights[slot].gate, weights[slot].up, weights[slot].down
-				slots[slot], routeWeights[slot] = slot, pick.weight
-			}
-			ids, err := idBackend.V41RoutedIDs(slots, routeWeights, v41RoutedSumOrder(picks))
-			if err != nil {
-				return nil, v41RoutedExpertError, closeFailure(err)
-			}
-			owned = append(owned, ids)
-			stage = "gate/up"
-			dispatched = len(picks)
-			mid, upStatus, err := fusedBackend.V41RoutedGateUpSwiGLUDeferred(gates, ups, ids, xd, len(picks), limit)
-			if err != nil {
-				return nil, v41RoutedExpertError, closeFailure(err)
-			}
-			owned = append(owned, mid)
-			statuses = append(statuses, upStatus)
-			path, stage = "v41-routed-sum", "routed-sum"
-			sum, publishStatus, err := fusedBackend.V41RoutedDownSumDeferred(downs, mid, ids, len(picks), compute.V41BF16PublishRoutedDown)
-			if err != nil {
-				return nil, v41RoutedExpertError, closeFailure(err)
-			}
-			owned = append(owned, sum)
-			statuses = append(statuses, publishStatus)
-			if sum.Buf() == nil || sum.Dtype != compute.F32 || len(sum.Shape) != 1 || sum.Shape[0] != H {
-				return nil, v41RoutedExpertError, closeFailure(errV41BF16BoundaryResult)
-			}
-			sumRow = sum
-			s.M.v41NoteRoutedLayerDispatches(true, v41RoutedFusedLayerDispatches)
+			sumRow, dispatchErr = s.v41DispatchRoutedLayerFused(fusedBackend, idBackend, picks, weights, xd, H, limit, &owned, &statuses, &path, &stage, &dispatched)
 		} else if useID {
 			swigluVerdict = func(slot int) int { return slot }
 			publishVerdict = func(slot int) int { return len(picks) + slot }
-			gates, ups, downs := v41RoutedLayerProjectionTables(len(picks))
-			slots, routeWeights := make([]int, len(picks)), make([]float32, len(picks))
-			for slot, pick := range picks {
-				gates[slot], ups[slot], downs[slot] = weights[slot].gate, weights[slot].up, weights[slot].down
-				slots[slot], routeWeights[slot] = slot, pick.weight
-			}
-			stage = "gate/up"
-			dispatched = len(picks)
-			ids, err := idBackend.V41RoutedIDs(slots, routeWeights, v41RoutedSumOrder(picks))
-			if err != nil {
-				return nil, v41RoutedExpertError, closeFailure(err)
-			}
-			owned = append(owned, ids)
-			g, err := idBackend.V41MatVecID(gates, ids, len(picks), xd)
-			if err != nil {
-				return nil, v41RoutedExpertError, closeFailure(err)
-			}
-			owned = append(owned, g)
-			u, err := idBackend.V41MatVecID(ups, ids, len(picks), xd)
-			if err != nil {
-				return nil, v41RoutedExpertError, closeFailure(err)
-			}
-			owned = append(owned, u)
-			stage = "activation"
-			activation, activationStatus, err := idBackend.V41RoutedSwiGLUIDDeferred(g, u, ids, len(picks), limit)
-			if err != nil {
-				return nil, v41RoutedExpertError, closeFailure(err)
-			}
-			owned = append(owned, activation)
-			statuses = append(statuses, activationStatus)
-			stage = "down"
-			out, err := idBackend.V41MatVecID(downs, ids, len(picks), activation)
-			if err != nil {
-				return nil, v41RoutedExpertError, closeFailure(err)
-			}
-			owned = append(owned, out)
-			path, stage = "v41-routed-sum", "routed-sum"
-			sum, publishStatus, err := idBackend.V41RoutedPublishSumDeferred(out, ids, len(picks), compute.V41BF16PublishRoutedDown)
-			if err != nil {
-				return nil, v41RoutedExpertError, closeFailure(err)
-			}
-			owned = append(owned, sum)
-			statuses = append(statuses, publishStatus)
-			if sum.Buf() == nil || sum.Dtype != compute.F32 || len(sum.Shape) != 1 || sum.Shape[0] != H {
-				return nil, v41RoutedExpertError, closeFailure(errV41BF16BoundaryResult)
-			}
-			sumRow = sum
-			s.M.v41NoteRoutedLayerDispatches(true, v41RoutedIDLayerDispatches)
+			sumRow, dispatchErr = s.v41DispatchRoutedLayerID(idBackend, picks, weights, xd, H, limit, &owned, &statuses, &path, &stage, &dispatched)
+		} else {
+			sumRow, dispatchErr = s.v41DispatchRoutedLayerPerPick(deferred, picks, weights, xd, H, limit, &owned, &statuses, &path, &stage, &dispatched)
 		}
-		published := v41RoutedLayerPublicationRows(len(picks), useID, useFused)
-		for slot, pick := range picks {
-			if useID || useFused {
-				break
-			}
-			stage = "gate/up"
-			dispatched = slot + 1
-			g := s.Backend.MatMul(weights[slot].gate, xd)
-			owned = append(owned, g)
-			u := s.Backend.MatMul(weights[slot].up, xd)
-			owned = append(owned, u)
-			stage = "activation"
-			activation, activationStatus, err := deferred.V41RoutedSwiGLUDeferred(g, u, limit, pick.weight)
-			if err != nil {
-				return nil, v41RoutedExpertError, closeFailure(err)
-			}
-			owned = append(owned, activation)
-			statuses = append(statuses, activationStatus)
-			stage = "down"
-			out := s.Backend.MatMul(weights[slot].down, activation)
-			owned = append(owned, out)
-			row, publishStatus, err := deferred.V41BF16PublishDeferred(out, compute.V41BF16PublishRoutedDown)
-			if err != nil {
-				return nil, v41RoutedExpertError, closeFailure(err)
-			}
-			owned = append(owned, row)
-			statuses = append(statuses, publishStatus)
-			if row.Buf() == nil || row.Buf() == out.Buf() || row.Dtype != compute.F32 || len(row.Shape) != 1 || row.Shape[0] != H {
-				return nil, v41RoutedExpertError, closeFailure(errV41BF16BoundaryResult)
-			}
-			published[slot] = row
+		if dispatchErr != nil {
+			return nil, v41RoutedExpertError, closeFailure(dispatchErr)
 		}
-		if !useID && !useFused {
-			path, stage = "v41-routed-sum", "accumulator upload"
-			acc := s.uploadHostF32([]int{H}, make([]float32, H), compute.MemoryActivation, "V4.1 routed-sum accumulator")
-			owned = append(owned, acc)
-			stage = "routed-sum"
-			v41DeviceAccumulate(s.Backend, acc, published, v41RoutedSumOrder(picks))
-			sumRow = acc
-			s.M.v41NoteRoutedLayerDispatches(false, v41RoutedPerPickDispatches*len(picks)+len(picks))
-		}
-		path, stage = "v41-routed-expert", "readback"
 		consumed = true
-		verdicts, rows, err := deferred.V41ReadDeferred(statuses, []compute.Tensor{sumRow})
+		sum, err, closeSession := s.v41VerifyRoutedLayerReadback(deferred, statuses, sumRow, picks, layer, H, opened, swigluVerdict, publishVerdict, &path, &stage, &dispatched, &noted)
 		if err != nil {
-			return nil, v41RoutedExpertError, closeFailure(err)
-		}
-		if len(verdicts) != 2*len(picks) || len(rows) != 1 {
-			return nil, v41RoutedExpertError, closeFailure(errV41ExpertResult)
-		}
-		// Verdicts decode in slot order, so the lowest faulting pick reports
-		// exactly the stage the per-pick loop would have stopped at.
-		for slot := range picks {
-			s.M.v41NoteIncrementalDeviceDispatch(true, v41FirstOpened(slot, opened))
-			s.M.v41NoteIncrementalDeviceDispatch(false, 0)
-			noted = slot + 1
-			stage = "activation"
-			if err := verdicts[swigluVerdict(slot)]; err != nil {
-				dispatched = noted
-				var fault *compute.V41RoutedSwiGLUFault
-				if errors.As(err, &fault) {
-					faultStage := "gate/up"
-					if fault.Stage == compute.V41RoutedSwiGLUStageDownOperand {
-						faultStage = "down"
-					}
-					return nil, v41RoutedExpertError, v41ExpertOperationErr(layer, faultStage, errV41ExpertResult)
-				}
-				return nil, v41RoutedExpertError, closeFailure(err)
+			if closeSession {
+				err = closeFailure(err)
 			}
-			s.M.v41NoteExpertActivation(1, 0, 16, v41FirstOpened(slot, opened))
-			stage = "down"
-			if err := verdicts[publishVerdict(slot)]; err != nil {
-				dispatched = noted
-				var numeric *compute.V41BF16CheckedArithmeticError
-				if errors.As(err, &numeric) {
-					return nil, v41RoutedExpertError, v41ExpertOperationErr(layer, stage, errV41ExpertResult)
-				}
-				return nil, v41RoutedExpertError, closeFailure(err)
-			}
-			s.M.v41NoteDeviceExpertContraction()
-		}
-		path, stage = "v41-routed-sum", "readback"
-		sum := rows[0]
-		if len(sum) != H {
-			return nil, v41RoutedExpertError, closeFailure(v41ExpertOperationErr(layer, "sum", errV41ExpertResult))
-		}
-		for _, v := range sum {
-			if !finite32(v) {
-				return nil, v41RoutedExpertError, closeFailure(v41ExpertOperationErr(layer, "sum", errV41ExpertResult))
-			}
+			return nil, v41RoutedExpertError, err
 		}
 		return sum, v41RoutedExpertHandled, nil
 	}

@@ -275,47 +275,7 @@ func (r *DFly2Reference) FuseMTPInput(anchorEmbed, prevHidden []float32, blockSi
 	return out, nil
 }
 
-// ForwardBlock runs one DFly2 draft block forward pass over shared target KV
-// at the target indexer's top-k positions plus the current block's tokens.
-func (r *DFly2Reference) ForwardBlock(
-	ctx context.Context,
-	anchorToken int,
-	anchorPos int,
-	targetCtx DFly2TargetContext,
-	causal bool,
-) (*DFly2BlockOutput, error) {
-	if ctx == nil {
-		return nil, errors.New("dfly2: context required")
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if anchorToken < 0 || anchorToken >= r.cfg.VocabSize {
-		return nil, fmt.Errorf("dfly2: anchor token %d out of range [0,%d)", anchorToken, r.cfg.VocabSize)
-	}
-	blockSize := r.cfg.EffectiveBlockSize()
-	h := r.cfg.HiddenSize
-	heads := r.cfg.NumAttentionHeads
-	kvHeads := r.cfg.NumKeyValueHeads
-	if kvHeads <= 0 {
-		kvHeads = heads
-	}
-	headDim := r.cfg.HeadDim
-	if headDim <= 0 {
-		headDim = h / heads
-	}
-	inter := r.cfg.IntermediateSize
-	if inter <= 0 {
-		inter = r.cfg.MoEIntermediateSize
-	}
-	eps := float32(r.cfg.RMSNormEps)
-	theta := r.cfg.EffectiveRopeTheta()
-
-	if len(targetCtx.TargetKVs) == 0 {
-		return nil, errors.New("dfly2: target KV views required")
-	}
-
-	// Build block token embeddings: [anchorToken, mask_token_id, ..., mask_token_id].
+func (r *DFly2Reference) buildBlockInputs(anchorToken, blockSize, h, hcMult int, targetCtx DFly2TargetContext) ([]float32, []float32, error) {
 	x := make([]float32, blockSize*h)
 	copy(x[:h], r.weights.EmbedTokens[anchorToken*h:(anchorToken+1)*h])
 	maskRow := r.weights.EmbedTokens[r.cfg.MaskTokenID*h : (r.cfg.MaskTokenID+1)*h]
@@ -325,26 +285,11 @@ func (r *DFly2Reference) ForwardBlock(
 	if r.weights.MTPFusion != nil && len(targetCtx.PrevFinalHidden) == h {
 		delta, err := r.FuseMTPInput(x[:h], targetCtx.PrevFinalHidden, blockSize)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for i := range x {
 			x[i] += delta[i]
 		}
-	}
-
-	topKCap := 0
-	if r.cfg.TargetIndexTopK != nil {
-		topKCap = *r.cfg.TargetIndexTopK
-	}
-	scale := float32(1.0 / math.Sqrt(float64(headDim)))
-	draftPositions := make([]int, blockSize)
-	for s := 0; s < blockSize; s++ {
-		draftPositions[s] = anchorPos + s
-	}
-
-	hcMult := r.cfg.HCMult
-	if hcMult <= 0 {
-		hcMult = 1
 	}
 	var streams []float32
 	if hcMult > 1 {
@@ -359,16 +304,28 @@ func (r *DFly2Reference) ForwardBlock(
 			}
 		}
 	}
+	return x, streams, nil
+}
 
+func (r *DFly2Reference) forwardBlockLayers(
+	ctx context.Context,
+	targetCtx DFly2TargetContext,
+	draftPositions []int,
+	blockSize, h, heads, kvHeads, headDim, inter, anchorPos, topKCap, hcMult int,
+	eps float32,
+	theta float64,
+	scale float32,
+	causal bool,
+	x, streams []float32,
+) ([]float32, []float32, error) {
 	for layerIdx, lw := range r.weights.Layers {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		kvView := targetCtx.TargetKVs[0]
 		if layerIdx < len(targetCtx.TargetKVs) {
 			kvView = targetCtx.TargetKVs[layerIdx]
 		}
-
 		var topK []int32
 		if len(targetCtx.TargetTopK) == 1 {
 			topK = targetCtx.TargetTopK[0]
@@ -376,27 +333,19 @@ func (r *DFly2Reference) ForwardBlock(
 			topK = targetCtx.TargetTopK[layerIdx]
 		}
 		localWin, _ := r.cfg.ContextWindowFor(layerIdx)
-
 		sparseIdx, err := BuildDFly2SparseKVIndices(topK, DFly2IndexShareOptions{
-			AnchorPos:   anchorPos,
-			CtxLen:      kvView.SeqLen,
-			BlockSize:   blockSize,
-			TopK:        topKCap,
-			LocalWindow: localWin,
-			Causal:      causal,
-			CtxDocIDs:   targetCtx.CtxDocIDs,
+			AnchorPos: anchorPos, CtxLen: kvView.SeqLen, BlockSize: blockSize,
+			TopK: topKCap, LocalWindow: localWin, Causal: causal, CtxDocIDs: targetCtx.CtxDocIDs,
 		})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-
 		var ctxHidden []float32
 		if len(targetCtx.ContextHiddens) == 1 {
 			ctxHidden = targetCtx.ContextHiddens[0]
 		} else if layerIdx < len(targetCtx.ContextHiddens) {
 			ctxHidden = targetCtx.ContextHiddens[layerIdx]
 		}
-
 		attnSublayer := func(in []float32) ([]float32, error) {
 			normed, err := dfly2RMSNorm(in, lw.InputNorm, blockSize, h, eps)
 			if err != nil {
@@ -404,22 +353,20 @@ func (r *DFly2Reference) ForwardBlock(
 			}
 			return r.forwardLayerAttention(lw, kvView, ctxHidden, normed, draftPositions, blockSize, h, heads, kvHeads, headDim, anchorPos, eps, theta, scale, sparseIdx)
 		}
-
 		if hcMult > 1 && lw.MHCAttn != nil {
 			streams, err = DFly2MHCStep(streams, blockSize, h, *lw.MHCAttn, attnSublayer)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		} else {
 			projOut, err := attnSublayer(x)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			for i := range x {
 				x[i] += projOut[i]
 			}
 		}
-
 		mlpSublayer := func(in []float32) ([]float32, error) {
 			postNorm, err := dfly2RMSNorm(in, lw.PostAttnNorm, blockSize, h, eps)
 			if err != nil {
@@ -439,23 +386,21 @@ func (r *DFly2Reference) ForwardBlock(
 			}
 			return dfly2Linear(gate, lw.DownProj, blockSize, inter, h)
 		}
-
 		if hcMult > 1 && lw.MHCMLP != nil {
 			streams, err = DFly2MHCStep(streams, blockSize, h, *lw.MHCMLP, mlpSublayer)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		} else {
 			down, err := mlpSublayer(x)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			for i := range x {
 				x[i] += down[i]
 			}
 		}
 	}
-
 	if hcMult > 1 && len(streams) == blockSize*hcMult*h {
 		invHC := float32(1.0 / float64(hcMult))
 		for s := 0; s < blockSize; s++ {
@@ -468,116 +413,109 @@ func (r *DFly2Reference) ForwardBlock(
 			}
 		}
 	}
+	return x, streams, nil
+}
 
-	hidden, err := dfly2RMSNorm(x, r.weights.FinalNorm, blockSize, h, eps)
-	if err != nil {
-		return nil, err
+func (r *DFly2Reference) applyBlockCorrections(hidden []float32, targetCtx DFly2TargetContext, draftPositions []int, blockSize, h, anchorPos, topKCap int, eps float32, causal bool) error {
+	if (r.weights.HiddenCorrection == nil && !(r.cfg.AttentiveCorrection && r.weights.AttentiveCorrection != nil)) || len(targetCtx.PrevTokenIDs) != blockSize {
+		return nil
 	}
-
+	prevEmb := make([]float32, blockSize*h)
+	for s, tid := range targetCtx.PrevTokenIDs {
+		if tid < 0 || tid >= r.cfg.VocabSize {
+			return fmt.Errorf("dfly2: prev token %d out of range [0,%d)", tid, r.cfg.VocabSize)
+		}
+		copy(prevEmb[s*h:(s+1)*h], r.weights.EmbedTokens[tid*h:(tid+1)*h])
+	}
 	var hNorm, eNorm []float32
-	if (r.weights.HiddenCorrection != nil || (r.cfg.AttentiveCorrection && r.weights.AttentiveCorrection != nil)) && len(targetCtx.PrevTokenIDs) == blockSize {
-		prevEmb := make([]float32, blockSize*h)
-		for s, tid := range targetCtx.PrevTokenIDs {
-			if tid < 0 || tid >= r.cfg.VocabSize {
-				return nil, fmt.Errorf("dfly2: prev token %d out of range [0,%d)", tid, r.cfg.VocabSize)
-			}
-			copy(prevEmb[s*h:(s+1)*h], r.weights.EmbedTokens[tid*h:(tid+1)*h])
+	var err error
+	if r.weights.HiddenCorrection != nil {
+		hc := r.weights.HiddenCorrection
+		hNorm, err = dfly2RMSNorm(hidden, hc.HiddenNorm, blockSize, h, eps)
+		if err != nil {
+			return err
 		}
-		if r.weights.HiddenCorrection != nil {
-			hc := r.weights.HiddenCorrection
-			hNorm, err = dfly2RMSNorm(hidden, hc.HiddenNorm, blockSize, h, eps)
-			if err != nil {
-				return nil, err
-			}
-			eNorm, err = dfly2RMSNorm(prevEmb, hc.EmbedNorm, blockSize, h, eps)
-			if err != nil {
-				return nil, err
-			}
-			cat := make([]float32, blockSize*2*h)
-			for s := 0; s < blockSize; s++ {
-				copy(cat[s*2*h:s*2*h+h], hNorm[s*h:(s+1)*h])
-				copy(cat[s*2*h+h:(s+1)*2*h], eNorm[s*h:(s+1)*h])
-			}
-			hcGate, err := dfly2Linear(cat, hc.GateProj, blockSize, 2*h, hc.IntermediateSize)
-			if err != nil {
-				return nil, err
-			}
-			hcUp, err := dfly2Linear(cat, hc.UpProj, blockSize, 2*h, hc.IntermediateSize)
-			if err != nil {
-				return nil, err
-			}
-			for i := range hcGate {
-				silu := hcGate[i] / (1.0 + float32(math.Exp(float64(-hcGate[i]))))
-				hcGate[i] = silu * hcUp[i]
-			}
-			hcDelta, err := dfly2Linear(hcGate, hc.DownProj, blockSize, hc.IntermediateSize, h)
-			if err != nil {
-				return nil, err
-			}
-			for i := range hidden {
-				hidden[i] += hcDelta[i]
-			}
-		} else {
-			ac := r.weights.AttentiveCorrection
-			hNormW := ac.HiddenNorm
-			if len(hNormW) == 0 {
-				hNormW = onesSlice(h)
-			}
-			eNormW := ac.EmbedNorm
-			if len(eNormW) == 0 {
-				eNormW = onesSlice(h)
-			}
-			hNorm, err = dfly2RMSNorm(hidden, hNormW, blockSize, h, eps)
-			if err != nil {
-				return nil, err
-			}
-			eNorm, err = dfly2RMSNorm(prevEmb, eNormW, blockSize, h, eps)
-			if err != nil {
-				return nil, err
-			}
+		eNorm, err = dfly2RMSNorm(prevEmb, hc.EmbedNorm, blockSize, h, eps)
+		if err != nil {
+			return err
 		}
-
-		if r.cfg.AttentiveCorrection && r.weights.AttentiveCorrection != nil {
-			acKV := targetCtx.TargetKVs[0]
-			if targetCtx.AttentiveCorrectionKV != nil {
-				acKV = *targetCtx.AttentiveCorrectionKV
-			}
-			var acTopK []int32
-			if targetCtx.AttentiveCorrectionTopK != nil {
-				acTopK = targetCtx.AttentiveCorrectionTopK
-			} else if len(targetCtx.TargetTopK) > 0 {
-				acTopK = targetCtx.TargetTopK[0]
-			}
-			acSparseIdx, err := BuildDFly2SparseKVIndices(acTopK, DFly2IndexShareOptions{
-				AnchorPos: anchorPos,
-				CtxLen:    acKV.SeqLen,
-				BlockSize: blockSize,
-				TopK:      topKCap,
-				Causal:    causal,
-				CtxDocIDs: targetCtx.CtxDocIDs,
-			})
-			if err != nil {
-				return nil, err
-			}
-			acCtxIdx := make([][]int32, blockSize)
-			for s, row := range acSparseIdx {
-				acCtxIdx[s] = row[:len(row)-blockSize]
-			}
-			acDelta, _, err := ApplyDFly2AttentiveCorrection(hNorm, eNorm, draftPositions, acKV.Latents, acKV.SeqLen, acCtxIdx, blockSize, r.weights.AttentiveCorrection)
-			if err != nil {
-				return nil, err
-			}
-			for i := range hidden {
-				hidden[i] += acDelta[i]
-			}
+		cat := make([]float32, blockSize*2*h)
+		for s := 0; s < blockSize; s++ {
+			copy(cat[s*2*h:s*2*h+h], hNorm[s*h:(s+1)*h])
+			copy(cat[s*2*h+h:(s+1)*2*h], eNorm[s*h:(s+1)*h])
+		}
+		hcGate, err := dfly2Linear(cat, hc.GateProj, blockSize, 2*h, hc.IntermediateSize)
+		if err != nil {
+			return err
+		}
+		hcUp, err := dfly2Linear(cat, hc.UpProj, blockSize, 2*h, hc.IntermediateSize)
+		if err != nil {
+			return err
+		}
+		for i := range hcGate {
+			silu := hcGate[i] / (1.0 + float32(math.Exp(float64(-hcGate[i]))))
+			hcGate[i] = silu * hcUp[i]
+		}
+		hcDelta, err := dfly2Linear(hcGate, hc.DownProj, blockSize, hc.IntermediateSize, h)
+		if err != nil {
+			return err
+		}
+		for i := range hidden {
+			hidden[i] += hcDelta[i]
+		}
+	} else {
+		ac := r.weights.AttentiveCorrection
+		hNormW := ac.HiddenNorm
+		if len(hNormW) == 0 {
+			hNormW = onesSlice(h)
+		}
+		eNormW := ac.EmbedNorm
+		if len(eNormW) == 0 {
+			eNormW = onesSlice(h)
+		}
+		hNorm, err = dfly2RMSNorm(hidden, hNormW, blockSize, h, eps)
+		if err != nil {
+			return err
+		}
+		eNorm, err = dfly2RMSNorm(prevEmb, eNormW, blockSize, h, eps)
+		if err != nil {
+			return err
 		}
 	}
-
-	logits, err := dfly2Linear(hidden, r.weights.LMHead, blockSize, h, r.cfg.VocabSize)
-	if err != nil {
-		return nil, err
+	if r.cfg.AttentiveCorrection && r.weights.AttentiveCorrection != nil {
+		acKV := targetCtx.TargetKVs[0]
+		if targetCtx.AttentiveCorrectionKV != nil {
+			acKV = *targetCtx.AttentiveCorrectionKV
+		}
+		var acTopK []int32
+		if targetCtx.AttentiveCorrectionTopK != nil {
+			acTopK = targetCtx.AttentiveCorrectionTopK
+		} else if len(targetCtx.TargetTopK) > 0 {
+			acTopK = targetCtx.TargetTopK[0]
+		}
+		acSparseIdx, err := BuildDFly2SparseKVIndices(acTopK, DFly2IndexShareOptions{
+			AnchorPos: anchorPos, CtxLen: acKV.SeqLen, BlockSize: blockSize,
+			TopK: topKCap, Causal: causal, CtxDocIDs: targetCtx.CtxDocIDs,
+		})
+		if err != nil {
+			return err
+		}
+		acCtxIdx := make([][]int32, blockSize)
+		for s, row := range acSparseIdx {
+			acCtxIdx[s] = row[:len(row)-blockSize]
+		}
+		acDelta, _, err := ApplyDFly2AttentiveCorrection(hNorm, eNorm, draftPositions, acKV.Latents, acKV.SeqLen, acCtxIdx, blockSize, r.weights.AttentiveCorrection)
+		if err != nil {
+			return err
+		}
+		for i := range hidden {
+			hidden[i] += acDelta[i]
+		}
 	}
+	return nil
+}
 
+func (r *DFly2Reference) selectBlockDraftTokens(logits, hidden []float32, blockSize, h int) ([]int, []float32, error) {
 	draftTokens := make([]int, blockSize)
 	for s := 0; s < blockSize; s++ {
 		row := logits[s*r.cfg.VocabSize : (s+1)*r.cfg.VocabSize]
@@ -585,7 +523,7 @@ func (r *DFly2Reference) ForwardBlock(
 		bestVal := float32(math.Inf(-1))
 		for tok, val := range row {
 			if !finite32(val) {
-				return nil, fmt.Errorf("dfly2: non-finite logit at slot %d token %d", s, tok)
+				return nil, nil, fmt.Errorf("dfly2: non-finite logit at slot %d token %d", s, tok)
 			}
 			if tok == 0 || val > bestVal {
 				bestTok, bestVal = tok, val
@@ -593,12 +531,11 @@ func (r *DFly2Reference) ForwardBlock(
 		}
 		draftTokens[s] = bestTok
 	}
-
 	var conf []float32
 	if r.weights.ConfidenceHead != nil {
 		ch := r.weights.ConfidenceHead
 		if len(ch.Weight) != h {
-			return nil, fmt.Errorf("dfly2: confidence head weight length %d, want %d", len(ch.Weight), h)
+			return nil, nil, fmt.Errorf("dfly2: confidence head weight length %d, want %d", len(ch.Weight), h)
 		}
 		conf = make([]float32, blockSize)
 		for s := 0; s < blockSize; s++ {
@@ -609,7 +546,84 @@ func (r *DFly2Reference) ForwardBlock(
 			conf[s] = sum
 		}
 	}
+	return draftTokens, conf, nil
+}
 
+// ForwardBlock runs one DFly2 draft block forward pass over shared target KV
+// at the target indexer's top-k positions plus the current block's tokens.
+func (r *DFly2Reference) ForwardBlock(
+	ctx context.Context,
+	anchorToken int,
+	anchorPos int,
+	targetCtx DFly2TargetContext,
+	causal bool,
+) (*DFly2BlockOutput, error) {
+	if ctx == nil {
+		return nil, errors.New("dfly2: context required")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if anchorToken < 0 || anchorToken >= r.cfg.VocabSize {
+		return nil, fmt.Errorf("dfly2: anchor token %d out of range [0,%d)", anchorToken, r.cfg.VocabSize)
+	}
+	if len(targetCtx.TargetKVs) == 0 {
+		return nil, errors.New("dfly2: target KV views required")
+	}
+	blockSize := r.cfg.EffectiveBlockSize()
+	h := r.cfg.HiddenSize
+	heads := r.cfg.NumAttentionHeads
+	kvHeads := r.cfg.NumKeyValueHeads
+	if kvHeads <= 0 {
+		kvHeads = heads
+	}
+	headDim := r.cfg.HeadDim
+	if headDim <= 0 {
+		headDim = h / heads
+	}
+	inter := r.cfg.IntermediateSize
+	if inter <= 0 {
+		inter = r.cfg.MoEIntermediateSize
+	}
+	eps := float32(r.cfg.RMSNormEps)
+	theta := r.cfg.EffectiveRopeTheta()
+	topKCap := 0
+	if r.cfg.TargetIndexTopK != nil {
+		topKCap = *r.cfg.TargetIndexTopK
+	}
+	scale := float32(1.0 / math.Sqrt(float64(headDim)))
+	draftPositions := make([]int, blockSize)
+	for s := 0; s < blockSize; s++ {
+		draftPositions[s] = anchorPos + s
+	}
+	hcMult := r.cfg.HCMult
+	if hcMult <= 0 {
+		hcMult = 1
+	}
+
+	x, streams, err := r.buildBlockInputs(anchorToken, blockSize, h, hcMult, targetCtx)
+	if err != nil {
+		return nil, err
+	}
+	x, streams, err = r.forwardBlockLayers(ctx, targetCtx, draftPositions, blockSize, h, heads, kvHeads, headDim, inter, anchorPos, topKCap, hcMult, eps, theta, scale, causal, x, streams)
+	if err != nil {
+		return nil, err
+	}
+	hidden, err := dfly2RMSNorm(x, r.weights.FinalNorm, blockSize, h, eps)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.applyBlockCorrections(hidden, targetCtx, draftPositions, blockSize, h, anchorPos, topKCap, eps, causal); err != nil {
+		return nil, err
+	}
+	logits, err := dfly2Linear(hidden, r.weights.LMHead, blockSize, h, r.cfg.VocabSize)
+	if err != nil {
+		return nil, err
+	}
+	draftTokens, conf, err := r.selectBlockDraftTokens(logits, hidden, blockSize, h)
+	if err != nil {
+		return nil, err
+	}
 	return &DFly2BlockOutput{
 		HiddenStates:     hidden,
 		Logits:           logits,

@@ -924,6 +924,146 @@ func (b *metalQwen35GDNSequenceBackend) Qwen35MetalForwardSequence(s *Session, i
 // Fail-open: any pre-submit decline returns accepted=false and leaves the caller
 // on the historical blockStep/host path. Once the graph commits, accepted stays
 // true and the caller must not replay (resident GDN state may have advanced).
+type qwen35KVGraphResult struct {
+	layer          int
+	kraw, kpost, v *metalgemm.GraphResult
+}
+
+func (b *metalQwen35GDNSequenceBackend) qwen35DecodeLayer(g *metalgemm.ProjectionGraph, s *Session, l, base int, eps float32, x *metalgemm.GraphResult, quantized map[*metalgemm.GraphResult]*metalgemm.QuantizedGraphResult, deviceKV *metalgemm.Qwen35DeviceKV, deviceAttnOrdinal *int) (*qwen35KVGraphResult, error) {
+	m, cfg := s.M, s.M.Cfg
+	p := func(suffix string) string { return layerName(l, suffix) }
+	xn, err := g.RMSNorm(x, m.tensor(p("input_layernorm.weight")), eps, cfg.NormGain1p)
+	if err != nil {
+		return nil, err
+	}
+	var attnOut *metalgemm.GraphResult
+	var kvOut *qwen35KVGraphResult
+	if cfg.isLinearAttnLayer(l) {
+		in, err := qwen35GraphProjections(g, s, []string{
+			p("linear_attn.in_proj_qkv.weight"), p("linear_attn.in_proj_z.weight"),
+			p("linear_attn.in_proj_b.weight"), p("linear_attn.in_proj_a.weight"),
+		}, xn, quantized)
+		if err != nil {
+			return nil, err
+		}
+		state := b.state(s.qwen35HAL.sequenceLayers[l])
+		if state == nil {
+			return nil, fmt.Errorf("metalgemm: missing GDN graph owner for layer %d", l)
+		}
+		core, err := g.GDN(state, in[0], in[1], in[2], in[3], metalgemm.GDNPanel{
+			Conv1D: m.tensor(p("linear_attn.conv1d.weight")), ALog: m.tensor(p("linear_attn.A_log")),
+			DTBias: m.tensor(p("linear_attn.dt_bias")), Norm: m.tensor(p("linear_attn.norm.weight")), RMSNormEpsilon: eps,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, consumed := range in {
+			g.Release(consumed)
+		}
+		attnOut, err = qwen35GraphProjection(g, s, p("linear_attn.out_proj.weight"), core, quantized)
+		if err != nil {
+			return nil, err
+		}
+		g.Release(core)
+	} else {
+		qkv, err := qwen35GraphProjections(g, s, []string{p("self_attn.q_proj.weight"), p("self_attn.k_proj.weight"), p("self_attn.v_proj.weight")}, xn, quantized)
+		if err != nil {
+			return nil, err
+		}
+		q, gate, err := g.SplitGatedQ(qkv[0], cfg.NumHeads*cfg.HeadDim, cfg.HeadDim)
+		if err != nil {
+			return nil, err
+		}
+		qnorm, knorm := m.tensor(p("self_attn.q_norm.weight")), m.tensor(p("self_attn.k_norm.weight"))
+		rotary := cfg.rotaryDim()
+		cos, sin := ropeRowForLayer(cfg, l, base)
+		var attention metalgemm.Qwen35GraphAttentionResult
+		if deviceKV != nil {
+			attention, err = g.FullAttentionDevice(q, qkv[1], qkv[2], gate, deviceKV, *deviceAttnOrdinal,
+				qnorm, knorm, cos, sin, base, cfg.NumHeads, cfg.NumKVHeads, cfg.HeadDim, rotary, cfg.attnScale(), cfg.qkNormEps(), cfg.NormGain1p, cfg.QKNorm)
+			*deviceAttnOrdinal++
+		} else {
+			attention, err = g.FullAttention(q, qkv[1], qkv[2], gate, qnorm, knorm, cos, sin,
+				s.Cache.K[l], s.Cache.V[l], base, cfg.NumHeads, cfg.NumKVHeads, cfg.HeadDim, rotary, cfg.attnScale(), cfg.qkNormEps(), cfg.NormGain1p, cfg.QKNorm)
+		}
+		if err != nil {
+			return nil, err
+		}
+		attnOut, err = qwen35GraphProjection(g, s, p("self_attn.o_proj.weight"), attention.Output, quantized)
+		if err != nil {
+			return nil, err
+		}
+		// Keep qkv[2] (aliased by attention.V) pinned through terminal KV readback.
+		for _, consumed := range qkv[:2] {
+			g.Release(consumed)
+		}
+		g.Release(q)
+		g.Release(gate)
+		g.Release(attention.Output)
+		kvOut = &qwen35KVGraphResult{layer: l, kraw: attention.KRaw, kpost: attention.KPost, v: attention.V}
+	}
+	if err := g.AddInPlace(x, attnOut); err != nil {
+		return nil, err
+	}
+	g.Release(xn)
+	g.Release(attnOut)
+	xn2, err := g.RMSNorm(x, m.tensor(p("post_attention_layernorm.weight")), eps, cfg.NormGain1p)
+	if err != nil {
+		return nil, err
+	}
+	gu, err := qwen35GraphProjections(g, s, []string{p("mlp.gate_proj.weight"), p("mlp.up_proj.weight")}, xn2, quantized)
+	if err != nil {
+		return nil, err
+	}
+	g.Release(xn2)
+	if err := g.SwiGLUInPlace(gu[0], gu[1]); err != nil {
+		return nil, err
+	}
+	g.Release(gu[1])
+	down, err := qwen35GraphProjection(g, s, p("mlp.down_proj.weight"), gu[0], quantized)
+	if err != nil {
+		return nil, err
+	}
+	g.Release(gu[0])
+	if err := g.AddInPlace(x, down); err != nil {
+		return nil, err
+	}
+	g.Release(down)
+	return kvOut, nil
+}
+
+func finishQwen35DecodeOutputs(s *Session, id, base, H, P int, outputs [][]float32, kvResults []qwen35KVGraphResult, logitsIndex int, logitsResult *metalgemm.GraphResult, captureRaw bool, terminalLen int) ([]float32, []float32, error) {
+	cfg := s.M.Cfg
+	var logits []float32
+	if logitsResult != nil {
+		if logits = outputs[logitsIndex]; len(logits) != cfg.VocabSize {
+			return nil, nil, fmt.Errorf("metalgemm: whole-token logits width %d, want %d", len(logits), cfg.VocabSize)
+		}
+		logitScaleInPlace(logits, cfg)
+	}
+	var rawHidden []float32
+	if captureRaw {
+		if len(outputs) != terminalLen || len(outputs[len(outputs)-1]) != P*H {
+			return nil, nil, fmt.Errorf("metalgemm: raw hidden panel must contain %d rows of width %d", P, H)
+		}
+		rawHidden = outputs[len(outputs)-1]
+		for i, value := range rawHidden {
+			if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
+				return nil, nil, fmt.Errorf("metalgemm: raw hidden panel has non-finite value at row %d column %d", i/H, i%H)
+			}
+		}
+	}
+	outIndex := 1
+	for _, kv := range kvResults {
+		s.Cache.Kraw[kv.layer] = append(s.Cache.Kraw[kv.layer], outputs[outIndex]...)
+		s.Cache.K[kv.layer] = append(s.Cache.K[kv.layer], outputs[outIndex+1]...)
+		s.Cache.V[kv.layer] = append(s.Cache.V[kv.layer], outputs[outIndex+2]...)
+		outIndex += 3
+	}
+	s.Cache.appendPosition(base, id)
+	return logits, rawHidden, nil
+}
+
 func (b *metalQwen35GDNSequenceBackend) Qwen35MetalDecodeToken(s *Session, id int) (hidden []float32, receipt Qwen35MetalForwardSequenceReceipt, accepted bool, err error) {
 	if s == nil || s.M == nil || s.Cache == nil || s.Backend != nil || !s.Q4K || !s.MetalQ4K || s.qwen35HAL == nil ||
 		!s.qwen35HAL.decodeAccepted || s.activeTap() != nil {
@@ -945,19 +1085,9 @@ func (b *metalQwen35GDNSequenceBackend) Qwen35MetalDecodeToken(s *Session, id in
 		deviceKV, mirrorSeedBytes = b.prepareDecodeMirror(s, base+1)
 		decodeMirror = deviceKV != nil
 	}
-	// The decode full-attention route is uncapped: above 2048 context
-	// mg_qwen35_graph_attention uses split-KV (qg_attn_split + qg_attn_combine,
-	// one SIMDgroup per (head, KV split)), below it the ordered qg_attn_online;
-	// neither has the historical score[4096] register array. Guarding at 4096
-	// here would strand --native-context-tokens beyond 4096 on the slow host
-	// per-token path, so the decode accepts the same long context prefill does.
-	// Resolve every resident handle before graph construction. Once Begin succeeds,
-	// a failure remains accepted and cannot replay through the host forward.
 	s.prefillQwen35HybridQ4KMetalUpload()
 	var head qwen35MetalMTPHead
 	wantLogits := s.qwen35WantLogits && m.prism == nil && os.Getenv("FAK_QWEN35_WHOLE_TOKEN_HEAD") != "0"
-	// Resolving a Q4_K head uploads it, and under FAK_Q4K_FREE_CPU that drops the CPU
-	// copy the host head (prefill logits, any declined token) still reads.
 	if freeCPUCopyAfterUpload && (m.q4khead != nil || m.q4kw[m.q4kHeadName()] != nil) {
 		wantLogits = false
 	}
@@ -982,23 +1112,10 @@ func (b *metalQwen35GDNSequenceBackend) Qwen35MetalDecodeToken(s *Session, id in
 			}
 		}
 	}()
-	// The whole-token graph is P=1: route every Q4_K/Q6_K/Q8 projection through the
-	// historical decode GEMV kernels instead of the prefill GEMM pipeline. At P=1 the
-	// GEMM's 64-wide token tile wastes 63/64 of its work and emits a small dispatch per
-	// output-row block. By default Q4_K runs q4k_gemv_vectorized and Q6_K (which has no
-	// vectorized kernel) runs the process-default P=1 kernel, q6k_mul_mv (fak#13599).
-	// FAK_QWEN35_WHOLE_TOKEN_GEMV_VEC=0 puts Q4_K on the process default too (q4k_mul_mv);
-	// it does NOT select the scalar kernels. The legacy scalar q4k_gemv/q6k_gemv baseline
-	// is FAK_Q4K_GEMV_KERNEL=legacy (with VEC=0 for Q4_K), and the executed identities are
-	// recorded per graph (GraphReceipt.Q4KGEMVKernels/Q6KGEMVKernels). FAK_QWEN35_WHOLE_TOKEN_GEMV=0
-	// restores the GEMM route for an A/B measurement.
 	if os.Getenv("FAK_QWEN35_WHOLE_TOKEN_GEMV") != "0" {
 		g.SetGEMVDecode()
 		g.SetGEMVVectorized(os.Getenv("FAK_QWEN35_WHOLE_TOKEN_GEMV_VEC") != "0")
 	}
-	// Recycle dead intermediate projection/norm buffers per shape by default.
-	// FAK_QWEN35_WHOLE_TOKEN_POOL=0 restores fresh allocations for rollback or A/B
-	// measurement. Terminal KV and final-norm results remain pinned for FinishRead.
 	if os.Getenv("FAK_QWEN35_WHOLE_TOKEN_POOL") != "0" {
 		g.SetBufferPool(8)
 	}
@@ -1010,119 +1127,21 @@ func (b *metalQwen35GDNSequenceBackend) Qwen35MetalDecodeToken(s *Session, id in
 		return nil, receipt, true, err
 	}
 	quantized := make(map[*metalgemm.GraphResult]*metalgemm.QuantizedGraphResult)
-	type kvResult struct {
-		layer          int
-		kraw, kpost, v *metalgemm.GraphResult
-	}
-	var kvResults []kvResult
+	var kvResults []qwen35KVGraphResult
 	deviceAttnOrdinal := 0
 	eps := float32(cfg.RMSNormEps)
 	flushAfter := qwen35WholeTokenFlushLayers(cfg.NumLayers)
 	for l := 0; l < cfg.NumLayers; l++ {
-		// A refused flush (no fresh command buffer, a test terminal gate) only
-		// keeps encoding into the current one.
 		if flushAfter[l] {
 			_ = g.Flush()
 		}
-		p := func(suffix string) string { return layerName(l, suffix) }
-		xn, runErr := g.RMSNorm(x, m.tensor(p("input_layernorm.weight")), eps, cfg.NormGain1p)
+		kvOut, runErr := b.qwen35DecodeLayer(g, s, l, base, eps, x, quantized, deviceKV, &deviceAttnOrdinal)
 		if runErr != nil {
 			return nil, receipt, true, runErr
 		}
-		var attnOut *metalgemm.GraphResult
-		if cfg.isLinearAttnLayer(l) {
-			in, runErr := qwen35GraphProjections(g, s, []string{
-				p("linear_attn.in_proj_qkv.weight"), p("linear_attn.in_proj_z.weight"),
-				p("linear_attn.in_proj_b.weight"), p("linear_attn.in_proj_a.weight"),
-			}, xn, quantized)
-			if runErr != nil {
-				return nil, receipt, true, runErr
-			}
-			state := b.state(s.qwen35HAL.sequenceLayers[l])
-			if state == nil {
-				return nil, receipt, true, fmt.Errorf("metalgemm: missing GDN graph owner for layer %d", l)
-			}
-			core, runErr := g.GDN(state, in[0], in[1], in[2], in[3], metalgemm.GDNPanel{
-				Conv1D: m.tensor(p("linear_attn.conv1d.weight")), ALog: m.tensor(p("linear_attn.A_log")),
-				DTBias: m.tensor(p("linear_attn.dt_bias")), Norm: m.tensor(p("linear_attn.norm.weight")), RMSNormEpsilon: eps,
-			})
-			if runErr != nil {
-				return nil, receipt, true, runErr
-			}
-			for _, consumed := range in {
-				g.Release(consumed)
-			}
-			attnOut, runErr = qwen35GraphProjection(g, s, p("linear_attn.out_proj.weight"), core, quantized)
-			if runErr != nil {
-				return nil, receipt, true, runErr
-			}
-			g.Release(core)
-		} else {
-			qkv, runErr := qwen35GraphProjections(g, s, []string{p("self_attn.q_proj.weight"), p("self_attn.k_proj.weight"), p("self_attn.v_proj.weight")}, xn, quantized)
-			if runErr != nil {
-				return nil, receipt, true, runErr
-			}
-			q, gate, runErr := g.SplitGatedQ(qkv[0], cfg.NumHeads*cfg.HeadDim, cfg.HeadDim)
-			if runErr != nil {
-				return nil, receipt, true, runErr
-			}
-			qnorm, knorm := m.tensor(p("self_attn.q_norm.weight")), m.tensor(p("self_attn.k_norm.weight"))
-			rotary := cfg.rotaryDim()
-			cos, sin := ropeRowForLayer(cfg, l, base)
-			var attention metalgemm.Qwen35GraphAttentionResult
-			if deviceKV != nil {
-				attention, runErr = g.FullAttentionDevice(q, qkv[1], qkv[2], gate, deviceKV, deviceAttnOrdinal,
-					qnorm, knorm, cos, sin, base, cfg.NumHeads, cfg.NumKVHeads, cfg.HeadDim, rotary, cfg.attnScale(), cfg.qkNormEps(), cfg.NormGain1p, cfg.QKNorm)
-				deviceAttnOrdinal++
-			} else {
-				attention, runErr = g.FullAttention(q, qkv[1], qkv[2], gate, qnorm, knorm, cos, sin,
-					s.Cache.K[l], s.Cache.V[l], base, cfg.NumHeads, cfg.NumKVHeads, cfg.HeadDim, rotary, cfg.attnScale(), cfg.qkNormEps(), cfg.NormGain1p, cfg.QKNorm)
-			}
-			if runErr != nil {
-				return nil, receipt, true, runErr
-			}
-			attnOut, runErr = qwen35GraphProjection(g, s, p("self_attn.o_proj.weight"), attention.Output, quantized)
-			if runErr != nil {
-				return nil, receipt, true, runErr
-			}
-			// Attention.V aliases qkv[2], including the packed-Q8 attention
-			// entry. Keep that buffer pinned through the terminal KV readback;
-			// recycling it here would let a later projection overwrite the row.
-			for _, consumed := range qkv[:2] {
-				g.Release(consumed)
-			}
-			g.Release(q)
-			g.Release(gate)
-			g.Release(attention.Output)
-			kvResults = append(kvResults, kvResult{layer: l, kraw: attention.KRaw, kpost: attention.KPost, v: attention.V})
+		if kvOut != nil {
+			kvResults = append(kvResults, *kvOut)
 		}
-		if err = g.AddInPlace(x, attnOut); err != nil {
-			return nil, receipt, true, err
-		}
-		g.Release(xn)
-		g.Release(attnOut)
-		xn2, runErr := g.RMSNorm(x, m.tensor(p("post_attention_layernorm.weight")), eps, cfg.NormGain1p)
-		if runErr != nil {
-			return nil, receipt, true, runErr
-		}
-		gu, runErr := qwen35GraphProjections(g, s, []string{p("mlp.gate_proj.weight"), p("mlp.up_proj.weight")}, xn2, quantized)
-		if runErr != nil {
-			return nil, receipt, true, runErr
-		}
-		g.Release(xn2)
-		if err = g.SwiGLUInPlace(gu[0], gu[1]); err != nil {
-			return nil, receipt, true, err
-		}
-		g.Release(gu[1])
-		down, runErr := qwen35GraphProjection(g, s, p("mlp.down_proj.weight"), gu[0], quantized)
-		if runErr != nil {
-			return nil, receipt, true, runErr
-		}
-		g.Release(gu[0])
-		if err = g.AddInPlace(x, down); err != nil {
-			return nil, receipt, true, err
-		}
-		g.Release(down)
 	}
 	hiddenResult, err := g.LastRMSNorm(x, m.tensor("model.norm.weight"), eps, cfg.NormGain1p)
 	if err != nil {
@@ -1170,24 +1189,9 @@ func (b *metalQwen35GDNSequenceBackend) Qwen35MetalDecodeToken(s *Session, id in
 		}
 		return nil, receipt, true, err
 	}
-	var logits []float32
-	if logitsResult != nil {
-		if logits = outputs[logitsIndex]; len(logits) != cfg.VocabSize {
-			return nil, receipt, true, fmt.Errorf("metalgemm: whole-token logits width %d, want %d", len(logits), cfg.VocabSize)
-		}
-		logitScaleInPlace(logits, cfg)
-	}
-	var rawHidden []float32
-	if captureRaw {
-		if len(outputs) != len(terminal) || len(outputs[len(outputs)-1]) != P*H {
-			return nil, receipt, true, fmt.Errorf("metalgemm: raw hidden panel must contain %d rows of width %d", P, H)
-		}
-		rawHidden = outputs[len(outputs)-1]
-		for i, value := range rawHidden {
-			if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
-				return nil, receipt, true, fmt.Errorf("metalgemm: raw hidden panel has non-finite value at row %d column %d", i/H, i%H)
-			}
-		}
+	logits, rawHidden, err := finishQwen35DecodeOutputs(s, id, base, H, P, outputs, kvResults, logitsIndex, logitsResult, captureRaw, len(terminal))
+	if err != nil {
+		return nil, receipt, true, err
 	}
 	s.countMetalGraphCommandBuffer(graphReceipt.CommandBuffers)
 	if os.Getenv("FAK_QWEN35_WHOLE_TOKEN_TRACE") == "1" {
@@ -1197,14 +1201,6 @@ func (b *metalQwen35GDNSequenceBackend) Qwen35MetalDecodeToken(s *Session, id in
 			s.metalGraphCommandBuffers, s.metalCommandBuffers,
 			os.Getenv("FAK_QWEN35_WHOLE_TOKEN_GDN_FUSED") == "1")
 	}
-	outIndex := 1
-	for _, kv := range kvResults {
-		s.Cache.Kraw[kv.layer] = append(s.Cache.Kraw[kv.layer], outputs[outIndex]...)
-		s.Cache.K[kv.layer] = append(s.Cache.K[kv.layer], outputs[outIndex+1]...)
-		s.Cache.V[kv.layer] = append(s.Cache.V[kv.layer], outputs[outIndex+2]...)
-		outIndex += 3
-	}
-	s.Cache.appendPosition(base, id)
 	if decodeMirror {
 		b.advanceDecodeMirror(s)
 		deviceKVCompleted = true
