@@ -235,6 +235,9 @@ func DequantizeFP8E4M3Row(src []uint8, scale float32, dst []float32) {
 }
 
 func cascade2DF32ToF16Bits(f float32) uint16 {
+	if math.IsNaN(float64(f)) {
+		return 0x7E00
+	}
 	bits := math.Float32bits(f)
 	sign := uint16((bits >> 16) & 0x8000)
 	exp := int((bits>>23)&0xFF) - 127 + 15
