@@ -64,8 +64,8 @@ func (s *cudaSession) close() {
 	if s == nil || !s.closed.CompareAndSwap(false, true) {
 		return
 	}
-	s.Recycle()
 	s.mu.Lock()
+	s.recycleLocked()
 	cs := s.cSess
 	s.cSess = nil
 	s.mu.Unlock()
@@ -87,6 +87,12 @@ func (s *cudaSession) SupportsDeviceWeightDtype(dt Dtype) bool {
 func (s *cudaSession) GraphBegin() bool { return false }
 
 func (s *cudaSession) devTr(shape []int, dt Dtype) (Tensor, *cudaBuf) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.devTrLocked(shape, dt)
+}
+
+func (s *cudaSession) devTrLocked(shape []int, dt Dtype) (Tensor, *cudaBuf) {
 	elems := 1
 	for _, d := range shape {
 		elems *= d
@@ -95,8 +101,6 @@ func (s *cudaSession) devTr(shape []int, dt Dtype) (Tensor, *cudaBuf) {
 	if n == 0 {
 		n = 4
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.cSess == nil {
 		panic("cuda: session is closed")
 	}
@@ -171,10 +175,18 @@ func (s *cudaSession) Read(t Tensor) []float32 {
 	b := t.buf.(*cudaBuf)
 	n := t.Numel()
 	out := make([]float32, n)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cSess == nil {
+		panic("cuda: session is closed")
+	}
 	if n == 0 {
 		C.fcuda_session_sync(s.cSess)
 		s.fenceGen.Add(1)
 		return out
+	}
+	if b.ptr == nil {
+		panic(&CUDAOpError{Op: "Read", Site: "session-d2h", Msg: "session buffer is freed"})
 	}
 	// Never hold cudaMu across cudaStreamSynchronize.
 	if rc := int(C.fcuda_session_d2h_async(s.cSess, unsafe.Pointer(&out[0]), b.ptr, C.size_t(n*4))); rc != 0 {
@@ -186,6 +198,14 @@ func (s *cudaSession) Read(t Tensor) []float32 {
 
 func (s *cudaSession) Argmax(logits Tensor) int {
 	b := logits.buf.(*cudaBuf)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cSess == nil {
+		panic("cuda: session is closed")
+	}
+	if b.ptr == nil {
+		panic(&CUDAOpError{Op: "Argmax", Site: "session-argmax", Msg: "session argmax buffer is freed"})
+	}
 	// Never hold cudaMu across cudaStreamSynchronize.
 	idx := int(C.fcuda_session_argmax_f32(s.cSess, (*C.float)(b.ptr), C.int(logits.Numel())))
 	if idx < 0 {
@@ -197,16 +217,21 @@ func (s *cudaSession) Argmax(logits Tensor) int {
 
 func (s *cudaSession) Free(t Tensor) {
 	b, ok := t.buf.(*cudaBuf)
-	if !ok || b == nil || b.ptr == nil || b.view {
+	if !ok || b == nil || b.view {
 		return
 	}
 	if b.sess == s {
 		s.mu.Lock()
-		if s.cSess != nil {
-			C.fcuda_session_free(s.cSess, b.ptr)
+		if b.ptr != nil {
+			if s.cSess != nil {
+				C.fcuda_session_free(s.cSess, b.ptr)
+			}
+			b.ptr = nil
 		}
-		b.ptr = nil
 		s.mu.Unlock()
+		return
+	}
+	if b.ptr == nil {
 		return
 	}
 	s.be.Free(t)
@@ -215,6 +240,10 @@ func (s *cudaSession) Free(t Tensor) {
 func (s *cudaSession) Recycle() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.recycleLocked()
+}
+
+func (s *cudaSession) recycleLocked() {
 	if s.cSess == nil {
 		return
 	}
@@ -238,7 +267,9 @@ func (s *cudaSession) BatchedMatMul(w, X Tensor, P int) Tensor {
 	if len(X.Shape) == 2 || P > 1 {
 		shape = []int{P, out}
 	}
-	y, _ := s.devTr(shape, F32)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	y, _ := s.devTrLocked(shape, F32)
 	wb := w.buf.(*cudaBuf)
 	var rc C.int
 	switch w.Dtype {
@@ -262,31 +293,47 @@ func (s *cudaSession) BatchedMatMul(w, X Tensor, P int) Tensor {
 func (s *cudaSession) RMSNorm(x, weight Tensor, eps float32) Tensor {
 	n := weight.Numel()
 	rows := x.Numel() / n
-	y, _ := s.devTr(append([]int(nil), x.Shape...), F32)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	y, _ := s.devTrLocked(append([]int(nil), x.Shape...), F32)
 	C.fcuda_session_rmsnorm_f32(s.cSess, s.cf(x), s.cf(weight), s.cf(y), C.int(rows), C.int(n), C.float(eps))
 	return y
 }
 
 func (s *cudaSession) RoPE(x Tensor, pos, nHeads, headDim int, theta float64) Tensor {
-	y, ybuf := s.devTr(append([]int(nil), x.Shape...), F32)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	y, ybuf := s.devTrLocked(append([]int(nil), x.Shape...), F32)
 	C.fcuda_session_d2d_async(s.cSess, ybuf.ptr, s.bufPtr(x), C.size_t(x.Numel()*4))
 	C.fcuda_session_rope_f32(s.cSess, s.cf(y), C.int(pos), C.int(nHeads), C.int(headDim), C.double(theta))
 	return y
 }
 
 func (s *cudaSession) SwiGLU(gate, up Tensor) Tensor {
-	y, _ := s.devTr(append([]int(nil), gate.Shape...), F32)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	y, _ := s.devTrLocked(append([]int(nil), gate.Shape...), F32)
 	C.fcuda_session_swiglu_f32(s.cSess, s.cf(gate), s.cf(up), s.cf(y), C.int(gate.Numel()))
 	return y
 }
 
 func (s *cudaSession) AddInPlace(dst, src Tensor) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cSess == nil {
+		panic("cuda: session is closed")
+	}
 	C.fcuda_session_add_f32(s.cSess, s.cf(dst), s.cf(src), C.int(dst.Numel()))
 }
 
 func (s *cudaSession) AddBias(dst, bias Tensor) {
 	width := bias.Numel()
 	rows := dst.Numel() / width
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cSess == nil {
+		panic("cuda: session is closed")
+	}
 	C.fcuda_session_add_bias_f32(s.cSess, s.cf(dst), s.cf(bias), C.int(rows), C.int(width))
 }
 
@@ -295,8 +342,10 @@ func (s *cudaSession) Attention(q Tensor, kv KVStore, layer int, causal bool, gr
 	hd, nKV := skv.cfg.HeadDim, skv.cfg.NumKVHeads
 	nH := grp * nKV
 	w := nKV * hd
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	nPos := skv.K[layer].len / w
-	out, _ := s.devTr([]int{nH * hd}, F32)
+	out, _ := s.devTrLocked([]int{nH * hd}, F32)
 	C.fcuda_session_flash_attention_f32(s.cSess, s.cf(q),
 		(*C.float)(skv.K[layer].ptr), (*C.float)(skv.V[layer].ptr),
 		s.cf(out), C.int(nPos), C.int(0), C.int(nH), C.int(nKV), C.int(hd), C.float(scale))
@@ -322,9 +371,12 @@ type cudaSessionKV struct {
 	pos  []int
 }
 
-func (k *cudaSessionKV) ensureSlice(s *dslice, need int) {
+func (k *cudaSessionKV) ensureSliceLocked(s *dslice, need int) {
 	if need <= s.cap {
 		return
+	}
+	if k.sess.cSess == nil {
+		panic("cuda: session is closed")
 	}
 	newCap := s.cap * 2
 	if newCap < 256*k.cfg.NumKVHeads*k.cfg.HeadDim {
@@ -349,8 +401,13 @@ func (k *cudaSessionKV) AppendKV(layer int, _, kRow, vRow Tensor, pos int) {
 	w := k.cfg.NumKVHeads * k.cfg.HeadDim
 	off := pos * w
 	need := off + w
-	k.ensureSlice(&k.K[layer], need)
-	k.ensureSlice(&k.V[layer], need)
+	k.sess.mu.Lock()
+	defer k.sess.mu.Unlock()
+	if k.sess.cSess == nil {
+		panic("cuda: session is closed")
+	}
+	k.ensureSliceLocked(&k.K[layer], need)
+	k.ensureSliceLocked(&k.V[layer], need)
 	C.fcuda_session_kv_write(k.sess.cSess, (*C.float)(k.K[layer].ptr), k.sess.cf(kRow), C.int(off), C.int(w))
 	C.fcuda_session_kv_write(k.sess.cSess, (*C.float)(k.V[layer].ptr), k.sess.cf(vRow), C.int(off), C.int(w))
 	if need > k.K[layer].len {
@@ -391,16 +448,25 @@ func (k *cudaSessionKV) ValuesView(layer int) Tensor {
 }
 
 func (k *cudaSessionKV) Reset() {
+	if k.sess != nil {
+		k.sess.mu.Lock()
+		defer k.sess.mu.Unlock()
+	}
 	for l := range k.K {
 		k.K[l].len = 0
 		k.V[l].len = 0
 	}
+	k.pos = k.pos[:0]
 }
 
 func (k *cudaSessionKV) Evict(from, n int) int {
 	w := k.cfg.NumKVHeads * k.cfg.HeadDim
 	if w <= 0 || from < 0 || n <= 0 || len(k.K) == 0 {
 		return 0
+	}
+	if k.sess != nil {
+		k.sess.mu.Lock()
+		defer k.sess.mu.Unlock()
 	}
 	cur := k.K[0].len / w
 	if from >= cur {
@@ -412,6 +478,9 @@ func (k *cudaSessionKV) Evict(from, n int) int {
 	}
 	drop := end - from
 	tail := cur - end
+	if tail > 0 && (k.sess == nil || k.sess.cSess == nil) {
+		panic("cuda: session is closed")
+	}
 	for l := range k.K {
 		if tail > 0 {
 			tailBytes := C.size_t(tail * w * 4)
@@ -425,10 +494,25 @@ func (k *cudaSessionKV) Evict(from, n int) int {
 		k.K[l].len = (cur - drop) * w
 		k.V[l].len = (cur - drop) * w
 	}
+	if from < len(k.pos) {
+		posEnd := end
+		if posEnd > len(k.pos) {
+			posEnd = len(k.pos)
+		}
+		k.pos = append(k.pos[:from], k.pos[posEnd:]...)
+		for i := range k.pos {
+			k.pos[i] = i
+		}
+	}
 	return drop
 }
 
 func (k *cudaSessionKV) Clone() KVStore {
+	k.sess.mu.Lock()
+	defer k.sess.mu.Unlock()
+	if k.sess.cSess == nil {
+		panic("cuda: session is closed")
+	}
 	cp := &cudaSessionKV{
 		sess: k.sess,
 		cfg:  k.cfg,
@@ -438,12 +522,12 @@ func (k *cudaSessionKV) Clone() KVStore {
 	}
 	for l := range k.K {
 		if k.K[l].len > 0 && k.K[l].ptr != nil {
-			cp.ensureSlice(&cp.K[l], k.K[l].len)
+			cp.ensureSliceLocked(&cp.K[l], k.K[l].len)
 			C.fcuda_session_d2d_async(k.sess.cSess, cp.K[l].ptr, k.K[l].ptr, C.size_t(k.K[l].len*4))
 			cp.K[l].len = k.K[l].len
 		}
 		if k.V[l].len > 0 && k.V[l].ptr != nil {
-			cp.ensureSlice(&cp.V[l], k.V[l].len)
+			cp.ensureSliceLocked(&cp.V[l], k.V[l].len)
 			C.fcuda_session_d2d_async(k.sess.cSess, cp.V[l].ptr, k.V[l].ptr, C.size_t(k.V[l].len*4))
 			cp.V[l].len = k.V[l].len
 		}
@@ -452,19 +536,26 @@ func (k *cudaSessionKV) Clone() KVStore {
 }
 
 func (k *cudaSessionKV) Free() {
-	if k == nil || k.sess == nil || k.sess.cSess == nil {
+	if k == nil || k.sess == nil {
 		return
 	}
+	k.sess.mu.Lock()
+	defer k.sess.mu.Unlock()
 	for l := range k.K {
 		if k.K[l].ptr != nil {
-			C.fcuda_session_free(k.sess.cSess, k.K[l].ptr)
+			if k.sess.cSess != nil {
+				C.fcuda_session_free(k.sess.cSess, k.K[l].ptr)
+			}
 			k.K[l].ptr = nil
 		}
 		if k.V[l].ptr != nil {
-			C.fcuda_session_free(k.sess.cSess, k.V[l].ptr)
+			if k.sess.cSess != nil {
+				C.fcuda_session_free(k.sess.cSess, k.V[l].ptr)
+			}
 			k.V[l].ptr = nil
 		}
 		k.K[l].len, k.K[l].cap = 0, 0
 		k.V[l].len, k.V[l].cap = 0, 0
 	}
+	k.pos = nil
 }

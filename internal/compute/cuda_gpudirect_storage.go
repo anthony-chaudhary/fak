@@ -445,6 +445,7 @@ type CUDAStorageMemoryBlock struct {
 	AccessCount uint64  `json:"access_count"`
 	AccessSeq   uint64  `json:"access_seq"`
 	data        []byte  // simulated VRAM backing buffer
+	allocated   bool
 }
 
 // StagingCopyCount returns the number of host DRAM bounce copies for direct VRAM storage blocks.
@@ -670,6 +671,7 @@ func (s *CUDADirectStorageMemorySlab) AllocBlock(lba uint64) (*CUDAStorageMemory
 	s.freeBlocks = s.freeBlocks[:len(s.freeBlocks)-1]
 
 	blk := s.blocks[id]
+	blk.allocated = true
 	blk.NVMeLBA = lba
 	blk.IsDirty = false
 	blk.LastAccess = time.Now().UnixNano()
@@ -689,8 +691,12 @@ func (s *CUDADirectStorageMemorySlab) FreeBlock(blockID uint64) error {
 	if !ok {
 		return fmt.Errorf("cudadirect: unknown block ID %d", blockID)
 	}
+	if !blk.allocated {
+		return fmt.Errorf("cudadirect: block ID %d is not allocated", blockID)
+	}
 
 	delete(s.lbaIndex, blk.NVMeLBA)
+	blk.allocated = false
 	blk.NVMeLBA = 0
 	blk.IsDirty = false
 	blk.AccessCount = 0
@@ -722,6 +728,7 @@ func (s *CUDADirectStorageMemorySlab) WriteBlock(lba uint64, data []byte) error 
 		id := s.freeBlocks[len(s.freeBlocks)-1]
 		s.freeBlocks = s.freeBlocks[:len(s.freeBlocks)-1]
 		blk = s.blocks[id]
+		blk.allocated = true
 		blk.NVMeLBA = lba
 		blk.LastAccess = time.Now().UnixNano()
 		blk.AccessCount = 1
@@ -766,6 +773,7 @@ func (s *CUDADirectStorageMemorySlab) ReadBlock(lba uint64) ([]byte, error) {
 	id := s.freeBlocks[len(s.freeBlocks)-1]
 	s.freeBlocks = s.freeBlocks[:len(s.freeBlocks)-1]
 	blk = s.blocks[id]
+	blk.allocated = true
 	blk.NVMeLBA = lba
 	blk.IsDirty = false
 	blk.LastAccess = time.Now().UnixNano()
@@ -818,6 +826,7 @@ func (s *CUDADirectStorageMemorySlab) EvictLRU() (*CUDAStorageMemoryBlock, error
 	}
 
 	delete(s.lbaIndex, oldest.NVMeLBA)
+	oldest.allocated = false
 	oldest.NVMeLBA = 0
 	oldest.IsDirty = false
 	oldest.AccessCount = 0
