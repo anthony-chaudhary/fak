@@ -83,6 +83,7 @@ type VRAMWeightSlab struct {
 	IsReady     bool             `json:"is_ready"`
 	InUse       bool             `json:"in_use"`
 	Signal      *HSAMemorySignal `json:"-"`
+	generation  uint64
 }
 
 // HotExpertTableEntry represents a pinned or frequently accessed expert residing in GPU VRAM.
@@ -603,6 +604,27 @@ func (s *MoEExpertP2PStreamer) PredictUpcomingExperts(currentLayer int, routingL
 	return predicted
 }
 
+func beginSlabLoadLocked(slab *VRAMWeightSlab, key MoEExpertKey) uint64 {
+	slab.generation++
+	slab.CurrentKey = key
+	slab.IsReady = false
+	slab.InUse = true
+	return slab.generation
+}
+
+func finishSlabLoadLocked(slab *VRAMWeightSlab, key MoEExpertKey, gen uint64, ready bool) {
+	if slab.generation == gen && slab.CurrentKey == key {
+		slab.IsReady = ready
+		slab.InUse = false
+	}
+}
+
+func (s *MoEExpertP2PStreamer) releaseSlabOnError(slab *VRAMWeightSlab, key MoEExpertKey, gen uint64) {
+	s.mu.Lock()
+	finishSlabLoadLocked(slab, key, gen, false)
+	s.mu.Unlock()
+}
+
 // DispatchPredictivePrefetch evaluates routing logits from the current layer and dispatches
 // speculative asynchronous NVMe P2P DMA read commands for predicted upcoming experts.
 func (s *MoEExpertP2PStreamer) DispatchPredictivePrefetch(currentLayer int, routingLogits [][]float32, topK int) ([]int, error) {
@@ -618,6 +640,10 @@ func (s *MoEExpertP2PStreamer) DispatchPredictivePrefetch(currentLayer int, rout
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if len(s.prefetchBuffers) == 0 {
+		return nil, nil
+	}
 
 	var dispatched []int
 	for _, expertID := range predicted {
@@ -638,17 +664,24 @@ func (s *MoEExpertP2PStreamer) DispatchPredictivePrefetch(currentLayer int, rout
 			continue
 		}
 
-		// Allocate prefetch buffer (round-robin)
-		bufIdx := int(s.stats.PrefetchDispatches % uint64(len(s.prefetchBuffers)))
-		buf := s.prefetchBuffers[bufIdx]
+		startIdx := int(s.stats.PrefetchDispatches % uint64(len(s.prefetchBuffers)))
+		var buf *VRAMWeightSlab
+		for offset := 0; offset < len(s.prefetchBuffers); offset++ {
+			candidate := s.prefetchBuffers[(startIdx+offset)%len(s.prefetchBuffers)]
+			if !candidate.InUse {
+				buf = candidate
+				break
+			}
+		}
+		if buf == nil {
+			continue
+		}
 
-		if buf.IsReady {
+		if existing, ok := s.prefetchIndex[buf.CurrentKey]; ok && existing == buf {
 			delete(s.prefetchIndex, buf.CurrentKey)
 		}
 
-		buf.CurrentKey = key
-		buf.IsReady = false
-		buf.InUse = true
+		gen := beginSlabLoadLocked(buf, key)
 
 		cmdID := uint16(atomic.AddUint32(&s.cmdCounter, 1) & 0xFFFF)
 		cmd := &NVMeP2PCommand{
@@ -665,17 +698,16 @@ func (s *MoEExpertP2PStreamer) DispatchPredictivePrefetch(currentLayer int, rout
 		s.stats.NVMeBytesRead += lbaMap.SizeBytes
 		s.prefetchIndex[key] = buf
 
-		go func(c *NVMeP2PCommand, b *VRAMWeightSlab) {
+		go func(c *NVMeP2PCommand, b *VRAMWeightSlab, expectedKey MoEExpertKey, expectedGen uint64) {
 			if s.cfg.SimulatedIOLatency > 0 {
 				time.Sleep(s.cfg.SimulatedIOLatency)
 			}
-			_ = s.hal.ExecuteNVMeP2PTransfer(c)
+			err := s.hal.ExecuteNVMeP2PTransfer(c)
 			s.mu.Lock()
-			b.IsReady = true
-			b.InUse = false
+			finishSlabLoadLocked(b, expectedKey, expectedGen, err == nil)
 			s.completedCmds = append(s.completedCmds, c)
 			s.mu.Unlock()
-		}(cmd, buf)
+		}(cmd, buf, key, gen)
 
 		dispatched = append(dispatched, expertID)
 	}
@@ -689,14 +721,13 @@ func (s *MoEExpertP2PStreamer) IsPrefetched(key MoEExpertKey) bool {
 	defer s.mu.RUnlock()
 
 	buf, ok := s.prefetchIndex[key]
-	return ok && buf.IsReady
+	return ok && buf.IsReady && buf.CurrentKey == key
 }
 
 // dispatchNVMeReadAsync launches an asynchronous direct NVMe P2P DMA read targeting a specific VRAM address.
-func (s *MoEExpertP2PStreamer) dispatchNVMeReadAsync(key MoEExpertKey, targetAddr uintptr) (<-chan error, *NVMeP2PCommand, error) {
-	lbaMap, ok := s.lbaMapTable[key]
-	if !ok {
-		return nil, nil, fmt.Errorf("%w: layer %d expert %d", ErrExpertNotFound, key.LayerIndex, key.ExpertID)
+func (s *MoEExpertP2PStreamer) dispatchNVMeReadAsync(lbaMap *NVMeExpertLBAMapping, targetAddr uintptr) (<-chan error, *NVMeP2PCommand, error) {
+	if lbaMap == nil {
+		return nil, nil, ErrExpertNotFound
 	}
 
 	cmdID := uint16(atomic.AddUint32(&s.cmdCounter, 1) & 0xFFFF)
@@ -742,7 +773,7 @@ func (s *MoEExpertP2PStreamer) LoadExpert(key MoEExpertKey) (uintptr, error) {
 	}
 
 	// Check Prefetch Buffers
-	if buf, ok := s.prefetchIndex[key]; ok && buf.IsReady {
+	if buf, ok := s.prefetchIndex[key]; ok && buf.IsReady && buf.CurrentKey == key {
 		s.stats.PrefetchHits++
 		s.stats.TotalAccesses++
 		delete(s.prefetchIndex, key)
@@ -771,24 +802,24 @@ func (s *MoEExpertP2PStreamer) LoadExpert(key MoEExpertKey) (uintptr, error) {
 		return 0, fmt.Errorf("%w: layer %d expert %d", ErrExpertNotFound, key.LayerIndex, key.ExpertID)
 	}
 
-	s.activeBuf.IsReady = false
-	s.activeBuf.InUse = true
-	s.activeBuf.CurrentKey = key
-	targetAddr := s.activeBuf.VRAMAddress
+	targetSlab := s.activeBuf
+	gen := beginSlabLoadLocked(targetSlab, key)
+	targetAddr := targetSlab.VRAMAddress
 	s.mu.Unlock()
 
-	done, cmd, err := s.dispatchNVMeReadAsync(key, targetAddr)
+	done, cmd, err := s.dispatchNVMeReadAsync(lbaMap, targetAddr)
 	if err != nil {
+		s.releaseSlabOnError(targetSlab, key, gen)
 		return 0, err
 	}
 
 	if err := <-done; err != nil {
+		s.releaseSlabOnError(targetSlab, key, gen)
 		return 0, err
 	}
 
 	s.mu.Lock()
-	s.activeBuf.IsReady = true
-	s.activeBuf.InUse = false
+	finishSlabLoadLocked(targetSlab, key, gen, true)
 	s.stats.NVMeStreams++
 	s.stats.NVMeBytesRead += lbaMap.SizeBytes
 	s.mu.Unlock()
@@ -866,20 +897,25 @@ func (s *MoEExpertP2PStreamer) ExecutePipelinedLayer(
 		// 2. Check Prefetch Buffer
 		s.mu.Lock()
 		buf, isPrefetched := s.prefetchIndex[currentKey]
-		if isPrefetched && buf.IsReady {
+		if isPrefetched && buf.IsReady && buf.CurrentKey == currentKey && !buf.InUse {
 			s.stats.PrefetchHits++
 			s.stats.TotalAccesses++
 			delete(s.prefetchIndex, currentKey)
+			buf.InUse = true
 			s.updateHitRateLocked()
 			s.mu.Unlock()
 
 			gemmStart := time.Now()
-			if err := gemmFn(currentKey, buf); err != nil {
+			err := gemmFn(currentKey, buf)
+			s.mu.Lock()
+			buf.InUse = false
+			if err == nil {
+				s.stats.TotalGEMMDuration += time.Since(gemmStart)
+			}
+			s.mu.Unlock()
+			if err != nil {
 				return nil, err
 			}
-			s.mu.Lock()
-			s.stats.TotalGEMMDuration += time.Since(gemmStart)
-			s.mu.Unlock()
 			continue
 		}
 		s.mu.Unlock()
@@ -889,15 +925,34 @@ func (s *MoEExpertP2PStreamer) ExecutePipelinedLayer(
 		s.stats.HotTableMisses++
 		s.stats.TotalAccesses++
 		s.updateHitRateLocked()
+
+		activeSlab := s.activeBuf
+		needLoad := !activeSlab.IsReady || activeSlab.CurrentKey != currentKey
+		var activeLBAMap *NVMeExpertLBAMapping
+		var activeGen uint64
+		if needLoad {
+			var ok bool
+			activeLBAMap, ok = s.lbaMapTable[currentKey]
+			if !ok {
+				s.mu.Unlock()
+				return nil, fmt.Errorf("%w: layer %d expert %d", ErrExpertNotFound, currentKey.LayerIndex, currentKey.ExpertID)
+			}
+			activeGen = beginSlabLoadLocked(activeSlab, currentKey)
+		} else {
+			activeGen = activeSlab.generation
+		}
+		activeAddr := activeSlab.VRAMAddress
 		s.mu.Unlock()
 
 		// If current cold expert is not yet resident in activeBuf, load it (initial pipeline head)
-		if !s.activeBuf.IsReady || s.activeBuf.CurrentKey != currentKey {
-			done, _, err := s.dispatchNVMeReadAsync(currentKey, s.activeBuf.VRAMAddress)
+		if needLoad {
+			done, _, err := s.dispatchNVMeReadAsync(activeLBAMap, activeAddr)
 			if err != nil {
+				s.releaseSlabOnError(activeSlab, currentKey, activeGen)
 				return nil, err
 			}
 			if err := <-done; err != nil {
+				s.releaseSlabOnError(activeSlab, currentKey, activeGen)
 				return nil, err
 			}
 			ioDur := s.cfg.SimulatedIOLatency
@@ -905,11 +960,9 @@ func (s *MoEExpertP2PStreamer) ExecutePipelinedLayer(
 				ioDur = 10 * time.Microsecond
 			}
 			s.mu.Lock()
-			s.activeBuf.CurrentKey = currentKey
-			s.activeBuf.IsReady = true
-			lbaMap, _ := s.lbaMapTable[currentKey]
+			finishSlabLoadLocked(activeSlab, currentKey, activeGen, true)
 			s.stats.NVMeStreams++
-			s.stats.NVMeBytesRead += lbaMap.SizeBytes
+			s.stats.NVMeBytesRead += activeLBAMap.SizeBytes
 			s.stats.TotalNVMeDuration += ioDur
 			s.stats.ExposedIOLatency += ioDur
 			s.updateHitRateLocked()
@@ -932,24 +985,37 @@ func (s *MoEExpertP2PStreamer) ExecutePipelinedLayer(
 		var dmaDone <-chan error
 		var dmaCmd *NVMeP2PCommand
 		var dmaErr error
+		var prefSlab *VRAMWeightSlab
+		var prefGen uint64
+		var nextLBAMap *NVMeExpertLBAMapping
 
 		if hasNextCold {
 			s.mu.Lock()
-			s.prefBuf.CurrentKey = nextKey
-			s.prefBuf.IsReady = false
-			s.prefBuf.InUse = true
-			prefAddr := s.prefBuf.VRAMAddress
+			var ok bool
+			nextLBAMap, ok = s.lbaMapTable[nextKey]
+			if !ok {
+				s.mu.Unlock()
+				return nil, fmt.Errorf("%w: layer %d expert %d", ErrExpertNotFound, nextKey.LayerIndex, nextKey.ExpertID)
+			}
+			prefSlab = s.prefBuf
+			prefGen = beginSlabLoadLocked(prefSlab, nextKey)
+			prefAddr := prefSlab.VRAMAddress
 			s.mu.Unlock()
 
-			dmaDone, dmaCmd, dmaErr = s.dispatchNVMeReadAsync(nextKey, prefAddr)
+			dmaDone, dmaCmd, dmaErr = s.dispatchNVMeReadAsync(nextLBAMap, prefAddr)
 			if dmaErr != nil {
+				s.releaseSlabOnError(prefSlab, nextKey, prefGen)
 				return nil, dmaErr
 			}
 		}
 
 		// Concurrently execute GEMM on activeBuf
 		gemmStart := time.Now()
-		if err := gemmFn(currentKey, s.activeBuf); err != nil {
+		if err := gemmFn(currentKey, activeSlab); err != nil {
+			if hasNextCold {
+				<-dmaDone
+				s.releaseSlabOnError(prefSlab, nextKey, prefGen)
+			}
 			return nil, err
 		}
 		gemmDuration := time.Since(gemmStart)
@@ -957,6 +1023,7 @@ func (s *MoEExpertP2PStreamer) ExecutePipelinedLayer(
 		var ioDuration time.Duration
 		if hasNextCold {
 			if err := <-dmaDone; err != nil {
+				s.releaseSlabOnError(prefSlab, nextKey, prefGen)
 				return nil, err
 			}
 			ioDuration = s.cfg.SimulatedIOLatency
@@ -965,9 +1032,7 @@ func (s *MoEExpertP2PStreamer) ExecutePipelinedLayer(
 			}
 
 			s.mu.Lock()
-			s.prefBuf.IsReady = true
-			s.prefBuf.InUse = false
-			nextLBAMap, _ := s.lbaMapTable[nextKey]
+			finishSlabLoadLocked(prefSlab, nextKey, prefGen, true)
 			s.stats.NVMeStreams++
 			s.stats.NVMeBytesRead += nextLBAMap.SizeBytes
 			s.mu.Unlock()
