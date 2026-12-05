@@ -21,10 +21,7 @@ import (
 // flags unless it asks for them.
 func TestMain(m *testing.M) {
 	os.Unsetenv(SessionsPerAccountEnv)
-	cfg, err := os.MkdirTemp("", "dispatchtick-claude-config-")
-	if err != nil {
-		panic(err)
-	}
+	cfg := testgit.MustProcessTempDir("dispatchtick-claude-config-")
 	claudePermissionGetenv = func(k string) string {
 		switch k {
 		case "CLAUDE_CONFIG_DIR":
@@ -36,6 +33,5 @@ func TestMain(m *testing.M) {
 	}
 	claudePermissionStderr = io.Discard
 	code := testgit.RunGitIsolated(m)
-	os.RemoveAll(cfg)
-	os.Exit(code)
+	testgit.ExitProcessTemp(code)
 }

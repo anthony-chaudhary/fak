@@ -10,13 +10,11 @@ import (
 	"testing"
 
 	"github.com/anthony-chaudhary/fak/internal/claudeprofile"
+	"github.com/anthony-chaudhary/fak/internal/testgit"
 )
 
 func TestMain(m *testing.M) {
-	cfg, err := os.MkdirTemp("", "dispatchworker-claude-config-")
-	if err != nil {
-		panic(err)
-	}
+	cfg := testgit.MustProcessTempDir("dispatchworker-claude-config-")
 	claudePermissionGetenv = func(k string) string {
 		switch k {
 		case "CLAUDE_CONFIG_DIR":
@@ -28,8 +26,7 @@ func TestMain(m *testing.M) {
 	}
 	claudePermissionStderr = io.Discard
 	code := m.Run()
-	os.RemoveAll(cfg)
-	os.Exit(code)
+	testgit.ExitProcessTemp(code)
 }
 
 // hermeticClaudePermission points the launch seams at a temp operator config dir
