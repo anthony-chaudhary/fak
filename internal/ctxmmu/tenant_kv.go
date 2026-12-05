@@ -257,6 +257,10 @@ func (c *TieredPromptCache) evictOneForTenantLocked(tenantRef string) (*PromptEn
 // from an existing same-tenant entry) satisfies tenantRef's byte quota, evicting same-tenant
 // entries or refusing according to TenantQuotaPolicy.
 func (c *TieredPromptCache) enforceTenantQuotaLocked(tenantRef, identityKey string, byteSize, reclaimBytes int64) (KVReceipt, error) {
+	return c.enforceTenantQuotaWithIDLocked(tenantRef, identityKey, "", byteSize, reclaimBytes)
+}
+
+func (c *TieredPromptCache) enforceTenantQuotaWithIDLocked(tenantRef, identityKey, reclaimID string, byteSize, reclaimBytes int64) (KVReceipt, error) {
 	quota := c.tenantQuotaLocked(tenantRef)
 	if quota <= 0 {
 		return KVReceipt{}, nil
@@ -310,10 +314,9 @@ func (c *TieredPromptCache) enforceTenantQuotaLocked(tenantRef, identityKey stri
 			})
 			return rec, ErrTenantQuotaExceeded
 		}
-		if reclaimBytes > 0 && evicted != nil {
-			// If the replaced entry itself was evicted during quota shedding, avoid double-subtracting.
-			if _, stillPresent := c.entries[evicted.ID]; !stillPresent {
-				// handled by caller re-checking c.entries[id]
+		if reclaimBytes > 0 && reclaimID != "" {
+			if _, stillPresent := c.entries[reclaimID]; !stillPresent {
+				reclaimBytes = 0
 			}
 		}
 		c.recordReceiptLocked(KVReceipt{
@@ -481,19 +484,22 @@ func (c *TieredPromptCache) putForTenantLocked(tenantRef, id, identityKey string
 	}
 
 	var reclaimBytes int64
+	var reclaimID string
 	var sameTokenExisting *PromptEntry
 	if id != "" {
 		if existing, found := c.entries[id]; found && existing.TenantRef == tenantRef {
 			reclaimBytes = existing.ByteSize()
+			reclaimID = existing.ID
 		}
 	} else if tr := c.trieForTenantLocked(tenantRef); tr != nil {
 		if existing := tr.ExactMatch(tokens); existing != nil && existing.TenantRef == tenantRef {
 			sameTokenExisting = existing
 			reclaimBytes = existing.ByteSize()
+			reclaimID = existing.ID
 		}
 	}
 
-	if rec, err := c.enforceTenantQuotaLocked(tenantRef, identityKey, byteSize, reclaimBytes); err != nil {
+	if rec, err := c.enforceTenantQuotaWithIDLocked(tenantRef, identityKey, reclaimID, byteSize, reclaimBytes); err != nil {
 		return nil, rec, err
 	}
 
