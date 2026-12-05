@@ -6,6 +6,7 @@ package engine
 // importing internal/gateway.
 
 import (
+	"container/list"
 	"context"
 	"encoding/json"
 	"errors"
@@ -41,10 +42,11 @@ var (
 )
 
 const (
-	defaultPrefixLRUCapacity  = 64
-	defaultSkewAbsLoad        = 4
-	defaultSkewRelLoad        = 1.5
-	defaultTargetVRAMPressure = 0.95
+	defaultPrefixLRUCapacity   = 64
+	defaultAffinityLRUCapacity = 512
+	defaultSkewAbsLoad         = 4
+	defaultSkewRelLoad         = 1.5
+	defaultTargetVRAMPressure  = 0.95
 )
 
 // ReplicaRouteReason is the closed vocabulary explaining why a request landed on a replica.
@@ -116,6 +118,8 @@ type MultiReplicaConfig struct {
 
 	// PrefixCapacityPerReplica bounds per-replica tracked prompt prefixes (<=0 -> 64).
 	PrefixCapacityPerReplica int
+
+	AffinityCapacity int
 
 	// MaxWaitingPerReplica bounds waiting queue depth per replica. 0 (default)
 	// enforces strict fail-closed immediate admission with zero waiting queue.
@@ -231,6 +235,8 @@ type managedReplica struct {
 	placement       ReplicaPlacement
 	batcher         *ContinuousBatcher
 	prefixes        *tokenPrefixLRU
+	retiredOrder    []completedSlotEntry
+	retiredHead     int
 	admittedCount   int64
 	prefixHits      int64
 	prefixTokensSum int64
@@ -245,9 +251,14 @@ type MultiReplicaRouter struct {
 	cfg              MultiReplicaConfig
 	replicas         []*managedReplica
 	sessionToReplica map[string]int
+	sessionSeq       map[string]uint64
 	affinityToRep    map[string]int
+	affinityElems    map[string]*list.Element
+	affinityLRU      *list.List
+	affinityCap      int
 	seqCounter       atomic.Uint64
 	closed           bool
+	onResume         func()
 
 	totalAdmitted int64
 	totalRefused  int64
@@ -267,6 +278,9 @@ func NewMultiReplicaRouter(plan SingleNodePlacementPlan, cfg MultiReplicaConfig)
 	cfg.Skew = cfg.Skew.normalized()
 	if cfg.PrefixCapacityPerReplica <= 0 {
 		cfg.PrefixCapacityPerReplica = defaultPrefixLRUCapacity
+	}
+	if cfg.AffinityCapacity <= 0 {
+		cfg.AffinityCapacity = defaultAffinityLRUCapacity
 	}
 	if cfg.MaxWaitingPerReplica < 0 {
 		cfg.MaxWaitingPerReplica = 0
@@ -316,7 +330,11 @@ func NewMultiReplicaRouter(plan SingleNodePlacementPlan, cfg MultiReplicaConfig)
 		cfg:              cfg,
 		replicas:         replicas,
 		sessionToReplica: make(map[string]int),
+		sessionSeq:       make(map[string]uint64),
 		affinityToRep:    make(map[string]int),
+		affinityElems:    make(map[string]*list.Element),
+		affinityLRU:      list.New(),
+		affinityCap:      cfg.AffinityCapacity,
 	}, nil
 }
 
@@ -422,8 +440,12 @@ func (r *MultiReplicaRouter) Admit(req *SubagentRequest) (*ReplicaRouteReceipt, 
 		}
 
 		r.sessionToReplica[sessionID] = chosen.index
+		if r.sessionSeq == nil {
+			r.sessionSeq = make(map[string]uint64)
+		}
+		r.sessionSeq[sessionID] = req.SubmissionSeq
 		if !r.cfg.DisableStickyAffinity && affinityKey != "" {
-			r.affinityToRep[affinityKey] = chosen.index
+			r.setAffinityLocked(affinityKey, chosen.index)
 		}
 
 		rep.admittedCount++
@@ -510,7 +532,7 @@ func (r *MultiReplicaRouter) admissibleCandidatesLocked(req *SubagentRequest, bl
 			}
 		}
 
-		if !r.replicaLiveVRAMOK(rep, reqKV) {
+		if !r.replicaLiveVRAMOK(rep, snap, reqKV) {
 			vramBlocked++
 			continue
 		}
@@ -555,7 +577,7 @@ func (r *MultiReplicaRouter) admissibleCandidatesLocked(req *SubagentRequest, bl
 	return nil, ErrNoAdmissibleReplica
 }
 
-func (r *MultiReplicaRouter) replicaLiveVRAMOK(rep *managedReplica, reqKV int64) bool {
+func (r *MultiReplicaRouter) replicaLiveVRAMOK(rep *managedReplica, snap BatcherLoadSnapshot, reqKV int64) bool {
 	if len(r.cfg.DeviceBackends) == 0 {
 		return true
 	}
@@ -564,6 +586,7 @@ func (r *MultiReplicaRouter) replicaLiveVRAMOK(rep *managedReplica, reqKV int64)
 		kvShards = 1
 	}
 	reqKVPerRank := ceilDivInt64(reqKV, kvShards)
+	totalKVPerRank := ceilDivInt64(snap.CurrentKVCacheBytes+snap.QueuedKVCacheBytes+reqKV, kvShards)
 	for _, gpuID := range rep.placement.GPUIDs {
 		b, ok := r.cfg.DeviceBackends[gpuID]
 		if !ok || b == nil {
@@ -576,12 +599,51 @@ func (r *MultiReplicaRouter) replicaLiveVRAMOK(rep *managedReplica, reqKV int64)
 		if free >= 0 && free < reqKVPerRank {
 			return false
 		}
-		resident := rep.placement.WeightsPerRankBytes + rep.placement.OverheadPerRankBytes + reqKVPerRank
+		resident := rep.placement.WeightsPerRankBytes + rep.placement.OverheadPerRankBytes + totalKVPerRank
 		if pressure, _, pknown := DeviceHBMPressure(b, resident); pknown && pressure >= r.cfg.TargetVRAMPressure {
 			return false
 		}
 	}
 	return true
+}
+
+func (r *MultiReplicaRouter) setAffinityLocked(key string, repIdx int) {
+	if key == "" {
+		return
+	}
+	if r.affinityToRep == nil {
+		r.affinityToRep = make(map[string]int)
+	}
+	if r.affinityElems == nil {
+		r.affinityElems = make(map[string]*list.Element)
+	}
+	if r.affinityLRU == nil {
+		r.affinityLRU = list.New()
+	}
+	capacity := r.affinityCap
+	if capacity <= 0 {
+		capacity = r.cfg.AffinityCapacity
+	}
+	if capacity <= 0 {
+		capacity = defaultAffinityLRUCapacity
+	}
+	if elem, exists := r.affinityElems[key]; exists {
+		r.affinityToRep[key] = repIdx
+		r.affinityLRU.MoveToFront(elem)
+		return
+	}
+	for len(r.affinityToRep) >= capacity {
+		oldest := r.affinityLRU.Back()
+		if oldest == nil {
+			break
+		}
+		oldKey := oldest.Value.(string)
+		r.affinityLRU.Remove(oldest)
+		delete(r.affinityElems, oldKey)
+		delete(r.affinityToRep, oldKey)
+	}
+	r.affinityToRep[key] = repIdx
+	r.affinityElems[key] = r.affinityLRU.PushFront(key)
 }
 
 func (r *MultiReplicaRouter) pickCandidateLocked(cands []scoredReplicaCandidate, affinityKey string) (scoredReplicaCandidate, ReplicaRouteReason) {
@@ -723,6 +785,9 @@ func (r *MultiReplicaRouter) StepPhaseAll(ctx context.Context) ([]*BatchStepResu
 			return out, err
 		}
 		out[i] = res
+		if res != nil && len(res.RetiredSessionIDs) > 0 {
+			r.recordRetiredAndPrune(i, res.RetiredSessionIDs)
+		}
 	}
 	return out, nil
 }
@@ -736,6 +801,9 @@ func (r *MultiReplicaRouter) StepAll(ctx context.Context) ([]*BatchStepResult, e
 			return out, err
 		}
 		out[i] = res
+		if res != nil && len(res.RetiredSessionIDs) > 0 {
+			r.recordRetiredAndPrune(i, res.RetiredSessionIDs)
+		}
 	}
 	return out, nil
 }
@@ -767,34 +835,149 @@ func (r *MultiReplicaRouter) YieldSlot(sessionID string) error {
 func (r *MultiReplicaRouter) ResumeSlot(sessionID string) error {
 	r.mu.Lock()
 	idx, ok := r.sessionToReplica[sessionID]
+	onResume := r.onResume
 	r.mu.Unlock()
 	if !ok || idx < 0 || idx >= len(r.replicas) {
 		return ErrSessionNotFound
 	}
-	return r.replicas[idx].batcher.ResumeSlot(sessionID)
+	err := r.replicas[idx].batcher.ResumeSlot(sessionID)
+	if err == nil && onResume != nil {
+		onResume()
+	}
+	return err
+}
+
+func (r *MultiReplicaRouter) setOnResumeIfNil(fn func()) {
+	if fn == nil {
+		return
+	}
+	r.mu.Lock()
+	if r.onResume == nil {
+		r.onResume = fn
+	}
+	r.mu.Unlock()
 }
 
 // Cancel cancels sessionID on its owning replica.
 func (r *MultiReplicaRouter) Cancel(sessionID string) error {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	idx, ok := r.sessionToReplica[sessionID]
-	r.mu.Unlock()
 	if !ok || idx < 0 || idx >= len(r.replicas) {
 		return ErrSessionNotFound
 	}
-	return r.replicas[idx].batcher.Cancel(sessionID)
+	rep := r.replicas[idx]
+	seq := r.sessionSeq[sessionID]
+	cb := rep.batcher
+	if err := cb.Cancel(sessionID); err != nil {
+		return err
+	}
+	cb.mu.Lock()
+	retained := cb.hasPendingSessionLocked(sessionID)
+	if !retained {
+		if slot := cb.completedMap[sessionID]; slot != nil && (seq == 0 || slot.SubmissionSeq == seq) {
+			retained = true
+		}
+	}
+	if !retained {
+		delete(r.sessionToReplica, sessionID)
+		delete(r.sessionSeq, sessionID)
+	} else {
+		rep.retiredOrder = append(rep.retiredOrder, completedSlotEntry{
+			sessionID:     sessionID,
+			submissionSeq: seq,
+		})
+		r.pruneReplicaCompletedLocked(idx, cb)
+	}
+	cb.mu.Unlock()
+	return nil
+}
+
+func (r *MultiReplicaRouter) recordRetiredAndPrune(idx int, retiredIDs []string) {
+	if idx < 0 || idx >= len(r.replicas) || len(retiredIDs) == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rep := r.replicas[idx]
+	cb := rep.batcher
+	cb.mu.Lock()
+	for _, id := range retiredIDs {
+		curIdx, ok := r.sessionToReplica[id]
+		if !ok || curIdx != idx {
+			continue
+		}
+		if slot := cb.completedMap[id]; slot != nil {
+			if r.sessionSeq[id] == slot.SubmissionSeq {
+				rep.retiredOrder = append(rep.retiredOrder, completedSlotEntry{
+					sessionID:     id,
+					submissionSeq: slot.SubmissionSeq,
+				})
+			}
+		} else if !cb.hasPendingSessionLocked(id) {
+			delete(r.sessionToReplica, id)
+			delete(r.sessionSeq, id)
+		}
+	}
+	r.pruneReplicaCompletedLocked(idx, cb)
+	cb.mu.Unlock()
+}
+
+func (r *MultiReplicaRouter) pruneReplicaCompletedLocked(idx int, cb *ContinuousBatcher) {
+	rep := r.replicas[idx]
+	for rep.retiredHead < len(rep.retiredOrder) {
+		head := rep.retiredOrder[rep.retiredHead]
+		curIdx, ok := r.sessionToReplica[head.sessionID]
+		if !ok || curIdx != idx || r.sessionSeq[head.sessionID] != head.submissionSeq {
+			rep.retiredOrder[rep.retiredHead] = completedSlotEntry{}
+			rep.retiredHead++
+			continue
+		}
+		if slot := cb.completedMap[head.sessionID]; slot != nil && slot.SubmissionSeq == head.submissionSeq {
+			break
+		}
+		if cb.hasPendingSessionLocked(head.sessionID) {
+			break
+		}
+		delete(r.sessionToReplica, head.sessionID)
+		delete(r.sessionSeq, head.sessionID)
+		rep.retiredOrder[rep.retiredHead] = completedSlotEntry{}
+		rep.retiredHead++
+	}
+	if rep.retiredHead == len(rep.retiredOrder) {
+		rep.retiredOrder = rep.retiredOrder[:0]
+		rep.retiredHead = 0
+	} else if rep.retiredHead >= 256 && rep.retiredHead*2 >= len(rep.retiredOrder) {
+		kept := copy(rep.retiredOrder, rep.retiredOrder[rep.retiredHead:])
+		for i := kept; i < len(rep.retiredOrder); i++ {
+			rep.retiredOrder[i] = completedSlotEntry{}
+		}
+		rep.retiredOrder = rep.retiredOrder[:kept]
+		rep.retiredHead = 0
+	}
 }
 
 func (r *MultiReplicaRouter) acknowledgeCompleted(idx int, sessionID string, seq uint64) {
 	if idx < 0 || idx >= len(r.replicas) {
 		return
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	cb := r.replicas[idx].batcher
 	cb.mu.Lock()
 	if slot := cb.completedMap[sessionID]; slot != nil && slot.SubmissionSeq == seq {
 		delete(cb.completedMap, sessionID)
 	}
+	stillOwned := cb.hasPendingSessionLocked(sessionID) || cb.completedMap[sessionID] != nil
 	cb.mu.Unlock()
+	if !stillOwned {
+		if curIdx, ok := r.sessionToReplica[sessionID]; ok && curIdx == idx {
+			if curSeq, hasSeq := r.sessionSeq[sessionID]; !hasSeq || curSeq == 0 || curSeq == seq {
+				delete(r.sessionToReplica, sessionID)
+				delete(r.sessionSeq, sessionID)
+			}
+		}
+	}
 }
 
 // Stats returns cluster-wide and per-replica load and routing telemetry.
@@ -1025,6 +1208,7 @@ func NewSingleNodeServingEngine(plan SingleNodePlacementPlan, cfg MultiReplicaCo
 		wake:         make(chan struct{}, 1),
 		recorder:     enginestep.Default,
 	}
+	router.setOnResumeIfNil(e.signal)
 	go e.run()
 	return e, nil
 }
@@ -1043,6 +1227,14 @@ func (e *SingleNodeServingEngine) WeightBearing() bool { return true }
 
 // Router exposes the underlying MultiReplicaRouter for stats and inspection.
 func (e *SingleNodeServingEngine) Router() *MultiReplicaRouter { return e.router }
+
+func (e *SingleNodeServingEngine) YieldSlot(sessionID string) error {
+	return e.router.YieldSlot(sessionID)
+}
+
+func (e *SingleNodeServingEngine) ResumeSlot(sessionID string) error {
+	return e.router.ResumeSlot(sessionID)
+}
 
 type clusterAdmitArgs struct {
 	batcherAdmitArgs
@@ -1104,6 +1296,7 @@ func (e *SingleNodeServingEngine) Admit(ctx context.Context, c *abi.ToolCall) (a
 	if err != nil {
 		return nil, err
 	}
+	e.router.setOnResumeIfNil(e.signal)
 
 	targetCap := req.TargetTokens
 	if d := req.effectiveDepth(); d > 1 && d > targetCap {
@@ -1155,6 +1348,9 @@ func (e *SingleNodeServingEngine) Close() error {
 
 func (e *SingleNodeServingEngine) run() {
 	defer close(e.done)
+	if e.router != nil {
+		e.router.setOnResumeIfNil(e.signal)
+	}
 	idle := 0
 	for {
 		if e.ctx.Err() != nil {
