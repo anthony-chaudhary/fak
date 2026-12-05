@@ -395,6 +395,10 @@ func Cascade2DAttendCPU(
 	if bm < Cascade2DMinBM || bm > Cascade2DMaxBM {
 		return nil, fmt.Errorf("cascade 2d cpu: bm=%d out of [%d,%d]", bm, Cascade2DMinBM, Cascade2DMaxBM)
 	}
+	if heads <= 0 || kvHeads <= 0 || headDim <= 0 || agents < 0 || prefLen < 0 || sufLen < 0 {
+		return nil, fmt.Errorf("cascade 2d cpu: invalid geometry agents=%d prefLen=%d sufLen=%d heads=%d kvHeads=%d headDim=%d",
+			agents, prefLen, sufLen, heads, kvHeads, headDim)
+	}
 	if heads%kvHeads != 0 {
 		return nil, fmt.Errorf("cascade 2d cpu: heads=%d not divisible by kvHeads=%d", heads, kvHeads)
 	}
@@ -489,6 +493,12 @@ func Cascade2DAttendCPU(
 			}
 			for qi := 0; qi < qCnt; qi++ {
 				oOff := ((qBase+qi)*heads + h) * headDim
+				if l[qi] == 0 {
+					for d := 0; d < headDim; d++ {
+						out[oOff+d] = 0
+					}
+					continue
+				}
 				invL := 1.0 / l[qi]
 				row := acc[qi*headDim : (qi+1)*headDim]
 				for d := 0; d < headDim; d++ {

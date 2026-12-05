@@ -180,6 +180,9 @@ func CascadeAttendCPU(params CascadeAttentionParams, q, sinks, prefK, prefV, suf
 		return fmt.Errorf("cascade attention: short sinks=%d < heads=%d", len(sinks), params.Heads)
 	}
 
+	if pos < 0 {
+		return fmt.Errorf("cascade attention: invalid pos=%d", pos)
+	}
 	first := 0
 	if params.Window > 0 && pos+1 > params.Window {
 		first = pos + 1 - params.Window
@@ -187,6 +190,26 @@ func CascadeAttendCPU(params CascadeAttentionParams, q, sinks, prefK, prefV, suf
 	prefEnd := params.PrefLen
 	if pos+1 < prefEnd {
 		prefEnd = pos + 1
+	}
+	if prefEnd > first {
+		if len(prefK) < prefEnd*kRowStride || len(prefV) < prefEnd*vRowStride {
+			return fmt.Errorf("cascade attention: short prefK=%d or prefV=%d", len(prefK), len(prefV))
+		}
+	}
+	sufStart := params.PrefLen
+	if first > sufStart {
+		sufStart = first
+	}
+	if pos >= sufStart {
+		maxSlot := 0
+		for p := sufStart; p <= pos; p++ {
+			if slot := (p - params.PrefLen) % params.SufCap; slot > maxSlot {
+				maxSlot = slot
+			}
+		}
+		if len(sufK) < (maxSlot+1)*kRowStride || len(sufV) < (maxSlot+1)*vRowStride {
+			return fmt.Errorf("cascade attention: short sufK=%d or sufV=%d", len(sufK), len(sufV))
+		}
 	}
 
 	acc := make([]float64, vd)
@@ -225,10 +248,6 @@ func CascadeAttendCPU(params CascadeAttentionParams, q, sinks, prefK, prefV, suf
 			kOff := p*kRowStride + kvh*kd
 			vOff := p*vRowStride + kvh*vd
 			step(prefK[kOff:kOff+kd], prefV[vOff:vOff+vd])
-		}
-		sufStart := params.PrefLen
-		if first > sufStart {
-			sufStart = first
 		}
 		for p := sufStart; p <= pos; p++ {
 			slot := (p - params.PrefLen) % params.SufCap
@@ -272,6 +291,18 @@ func CascadeAttendBatchCPU(params CascadeAttentionParams, pool *SharedPrefixPool
 
 	pool.mu.RLock()
 	defer pool.mu.RUnlock()
+	if pool.PrefK == nil || pool.PrefV == nil {
+		return fmt.Errorf("cascade attention batch: released SharedPrefixPool")
+	}
+	if len(q) < c*qStride || len(out) < c*oStride {
+		return fmt.Errorf("cascade attention batch: short q=%d or out=%d", len(q), len(out))
+	}
+	if len(sufK) < c*skStride || len(sufV) < c*svStride {
+		return fmt.Errorf("cascade attention batch: short sufK=%d or sufV=%d", len(sufK), len(sufV))
+	}
+	if params.HasSink && len(sinks) < c*params.Heads {
+		return fmt.Errorf("cascade attention batch: short sinks=%d < %d", len(sinks), c*params.Heads)
+	}
 
 	for i := 0; i < c; i++ {
 		var sinkRow []float32
