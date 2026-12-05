@@ -33,6 +33,7 @@ var Commands = []Command{
 	{Name: "codex-plugin-sync", Owner: "dev", Handler: "devcmd.RunCodexPluginSync", SourceOrigin: "internal/devcmd/codexplugin_sync.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "codex-stop-acceptance", Owner: "dev", Handler: "devcmd.RunCodexStopAcceptance", SourceOrigin: "internal/devcmd/codexstop_acceptance.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "codex-tool-errors", Owner: "dev", Handler: "devcmd.RunCodexToolErrors", SourceOrigin: "internal/devcmd/sessiondiag_toolerrors.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
+	{Name: "comment-check", Owner: "dev", Handler: "runCommentCheck", SourceOrigin: "cmd/fak-dev/comment_check.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "commit-subject-coverage", Owner: "dev", Handler: "devcmd.RunCommitSubjectCoverage", SourceOrigin: "internal/devcmd/commit_subject_coverage.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "cuda-gpudirect", Owner: "dev", Handler: "devcmd.RunCUDAGPUDirect", SourceOrigin: "internal/devcmd/cuda_gpudirect.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "customization-index", Owner: "dev", Handler: "devcmd.RunCustomizationIndex", SourceOrigin: "internal/devcmd/customization_index.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
