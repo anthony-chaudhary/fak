@@ -411,6 +411,10 @@ func verbDeepHelpBody(w io.Writer, tok string) bool {
 		writeCapabilitiesUsage(w)
 		return true
 	}
+	if tok == "sandbox" {
+		writeSandboxUsage(w)
+		return true
+	}
 	if tok == "manage" || tok == "m" || tok == "guard" {
 		// Lead every spelling with the canonical manage block, then retain the
 		// complete historical guard wall so no invocation or flag becomes
@@ -556,6 +560,7 @@ func suggestVerb(tok string) string {
 			consider(name)
 		}
 	}
+	consider("sandbox")
 	maxDist := 2
 	if len(tok) <= 3 {
 		maxDist = 1
