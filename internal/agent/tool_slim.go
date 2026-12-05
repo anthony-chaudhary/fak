@@ -20,6 +20,7 @@ package agent
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"unicode/utf8"
 )
@@ -74,10 +75,18 @@ func slimStubParameters(schema json.RawMessage) json.RawMessage {
 
 // SlimToolSchemasEnabled reports whether the OpenAI-wire cold-tool slimming lever is armed.
 func SlimToolSchemasEnabled() bool {
+	return SlimToolSchemasEnabledFor(false)
+}
+
+// SlimToolSchemasEnabledFor reports whether OpenAI-wire cold-tool slimming is armed for a target endpoint.
+func SlimToolSchemasEnabledFor(local bool) bool {
 	if envTruthy(slimToolAblateEnvFlag) {
 		return false
 	}
-	return envTruthy(slimToolEnvFlag)
+	if v, ok := os.LookupEnv(slimToolEnvFlag); ok && strings.TrimSpace(v) != "" {
+		return envTruthy(slimToolEnvFlag)
+	}
+	return local
 }
 
 // SlimToolSchemasForOpenAI returns a copy of tools where every cold custom function tool is

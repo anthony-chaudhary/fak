@@ -104,6 +104,7 @@ type adapterRequest struct {
 	OpenAIToolMessagesAsText bool
 	ReasoningEffort          string
 	ThinkingBudget           *int
+	LocalEndpoint            bool
 }
 
 // NewTranscriptAdapter returns the adapter for a provider.
@@ -290,9 +291,7 @@ func (a openAIAdapter) MarshalRequest(r adapterRequest) ([]byte, error) {
 	// xAI is a cloud wire and is never slimmed. ProviderOpenAI cannot be told apart from a
 	// local OpenAI-wire upstream by name, so the env gate is the only guard there: do not
 	// arm FAK_SLIM_TOOL_SCHEMAS against api.openai.com. See tool_slim.go.
-	if SlimToolSchemasEnabled() && a.provider != ProviderXAI {
-		// Off by default (FAK_SLIM_TOOL_SCHEMAS). Hot tools stay byte-identical; cold ones
-		// become name-only stubs.
+	if SlimToolSchemasEnabledFor(r.LocalEndpoint) && a.provider != ProviderXAI {
 		tools = SlimToolSchemasForOpenAI(tools, DefaultHotToolNames)
 	}
 	var toolChoice any

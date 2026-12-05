@@ -509,21 +509,20 @@ func decodedToolPath(arguments string) string {
 	return ""
 }
 
-// DefaultHotToolNames defines the default set of eager tools kept resident.
+// DefaultHotToolNames defines the 7 core coding tools kept unslimmed and resident.
 var DefaultHotToolNames = map[string]bool{
+	"Bash": true, "Read": true, "Edit": true, "Write": true,
+	"Glob": true, "Grep": true, "apply_patch": true,
+}
+
+var DeferHotToolNames = map[string]bool{
 	"Bash": true, "Read": true, "Edit": true, "Write": true, "MultiEdit": true,
 	"Glob": true, "Grep": true, "TodoWrite": true, "Task": true,
 	"WebFetch": true, "WebSearch": true, "NotebookEdit": true,
 	"ToolSearch": true,
-	// Subagent, workflow, and scheduling tools are resident because the
-	// in-kernel path cannot fault a deferred definition back in; hiding them
-	// would make orchestration unavailable for the rest of the session.
-	"Agent": true, "Workflow": true, "Skill": true, "Monitor": true,
+	"Agent":      true, "Workflow": true, "Skill": true, "Monitor": true,
 	"SendMessage": true, "ScheduleWakeup": true, "ReportFindings": true,
 	"CronCreate": true, "EnterWorktree": true, "ListAgents": true,
-	// These lowercase names are owned by fak's native coding harness. Keeping
-	// them resident is required because the in-kernel path cannot fault a
-	// filtered definition back in through the synthetic ToolSearch tool.
 	"apply_patch": true,
 	ToolTaskSpawn: true, ToolTaskWait: true, ToolTaskStatus: true, ToolTaskCancel: true,
 }
@@ -544,7 +543,7 @@ func DeferColdToolDefs(tools []ToolDef) ([]ToolDef, int) {
 			hot = append(hot, t)
 			continue
 		}
-		if DefaultHotToolNames[name] {
+		if DeferHotToolNames[name] {
 			hot = append(hot, t)
 		} else {
 			coldCount++

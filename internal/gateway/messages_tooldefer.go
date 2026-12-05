@@ -62,7 +62,7 @@ const extendedCacheTTLBeta = "extended-cache-ttl-2025-04-11"
 // "type") are kept eager because they cannot be deferred.
 var defaultHotToolSet = func() map[string]bool {
 	hot := map[string]bool{toolSearchToolName: true}
-	for name := range agent.DefaultHotToolNames {
+	for name := range agent.DeferHotToolNames {
 		hot[name] = true
 	}
 	return hot

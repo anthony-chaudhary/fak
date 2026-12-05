@@ -256,3 +256,57 @@ func TestOpenAIWireSlimFlagOnStubsColdAndPreservesRestOfBody(t *testing.T) {
 		t.Fatalf("cold tool name missing from wire: %s", on)
 	}
 }
+
+func TestSlimToolSchemasLocalEndpointDefaultsOn(t *testing.T) {
+	t.Setenv(slimToolEnvFlag, "")
+	t.Setenv(slimToolAblateEnvFlag, "")
+	if !SlimToolSchemasEnabledFor(true) {
+		t.Fatal("local endpoint must default slimming on when flag is unset")
+	}
+	if SlimToolSchemasEnabledFor(false) {
+		t.Fatal("non-local endpoint must default slimming off when flag is unset")
+	}
+	req := adapterRequest{Model: "m", Tools: slimTestTools(), LocalEndpoint: true}
+	localBody, err := openAIAdapter{provider: ProviderOpenAI}.MarshalRequest(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(localBody), "Long multi-line body") {
+		t.Fatalf("local OpenAI wire must slim cold descriptions by default: %s", localBody)
+	}
+	xaiBody, err := openAIAdapter{provider: ProviderXAI}.MarshalRequest(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(xaiBody), "Long multi-line body") {
+		t.Fatalf("xAI wire must never slim cold descriptions: %s", xaiBody)
+	}
+	t.Setenv(slimToolEnvFlag, "0")
+	if SlimToolSchemasEnabledFor(true) {
+		t.Fatal("FAK_SLIM_TOOL_SCHEMAS=0 must disable local slimming")
+	}
+	optOutBody, err := openAIAdapter{provider: ProviderOpenAI}.MarshalRequest(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(optOutBody), "Long multi-line body") {
+		t.Fatalf("FAK_SLIM_TOOL_SCHEMAS=0 must keep full cold schema: %s", optOutBody)
+	}
+}
+
+func TestDefaultHotToolNamesNarrowedToSevenCoreTools(t *testing.T) {
+	want := []string{"Read", "Grep", "Write", "Edit", "Bash", "Glob", "apply_patch"}
+	if len(DefaultHotToolNames) != len(want) {
+		t.Fatalf("len(DefaultHotToolNames) = %d, want %d: %v", len(DefaultHotToolNames), len(want), DefaultHotToolNames)
+	}
+	for _, name := range want {
+		if !DefaultHotToolNames[name] {
+			t.Fatalf("DefaultHotToolNames missing %q", name)
+		}
+	}
+	for _, cold := range []string{"Agent", "Workflow", "Skill", "Monitor", "SendMessage", "TodoWrite", "WebFetch"} {
+		if DefaultHotToolNames[cold] {
+			t.Fatalf("DefaultHotToolNames must not keep orchestration/extra tool %q hot", cold)
+		}
+	}
+}

@@ -671,6 +671,7 @@ func (p *HTTPPlanner) prepareUpstreamContext(ctx context.Context, messages []Mes
 			OpenAIToolMessagesAsText: p.OpenAIToolMessagesAsText,
 			ReasoningEffort:          sp.ReasoningEffort,
 			ThinkingBudget:           sp.ThinkingBudget,
+			LocalEndpoint:            IsLocalEndpoint(p.BaseURL),
 		})
 		if err != nil {
 			return nil, err
