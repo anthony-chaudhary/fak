@@ -109,6 +109,9 @@ func V41EngramGGUFOpen(ws *WeightSource, decoderLayer int) (*V41EngramGGUFSource
 	// The packed table's byte extent is rows*264. tensorPayloadBytes deliberately
 	// does not support the private raw-I8 code, so check the extent directly
 	// against the owning shard rather than widening the shared tensor enum.
+	if int64(rows) > math.MaxInt64/int64(v41EngramRowBytes) {
+		return nil, fmt.Errorf("gguf: V4.1 Engram row source: tensor %s rows %d overflows byte extent", name, rows)
+	}
 	extent := int64(rows) * int64(v41EngramRowBytes)
 	if info.FileOffset < 0 || info.FileOffset > math.MaxInt64-extent || info.FileOffset+extent > size {
 		return nil, fmt.Errorf("gguf: V4.1 Engram row source: tensor %s extent [%d,%d) overruns its shard (%d bytes)", name, info.FileOffset, info.FileOffset+extent, size)
@@ -139,11 +142,14 @@ func (s *V41EngramGGUFSource) ReadRows(start, count int, dst []byte) (int, error
 	if start > s.tableRows || count > s.tableRows-start {
 		return 0, fmt.Errorf("gguf: V4.1 Engram ReadRows out of range start=%d count=%d tableRows=%d", start, count, s.tableRows)
 	}
+	if count > math.MaxInt/v41EngramRowBytes {
+		return 0, fmt.Errorf("gguf: V4.1 Engram ReadRows byte count overflows int")
+	}
 	want := count * v41EngramRowBytes
 	if len(dst) < want {
 		return 0, fmt.Errorf("gguf: V4.1 Engram ReadRows destination %d bytes, need %d", len(dst), want)
 	}
-	off := s.payloadOff + int64(start*v41EngramRowBytes)
+	off := s.payloadOff + int64(start)*int64(v41EngramRowBytes)
 	n, err := s.r.ReadAt(dst[:want], off)
 	if err != nil {
 		if err == io.EOF && n == want {

@@ -132,8 +132,50 @@ func packHostVecs(w *model.Inkling2LoopWeights) ([]float32, []Inkling2SlabHostVe
 	return arena, descs
 }
 
-func unpackHostVecs(w *model.Inkling2LoopWeights, arena []float32, descs []Inkling2SlabHostVec) {
-	for _, d := range descs {
+func inkling2LayerVecSlot(lw *model.Inkling2LoopLayerWeights, role string) (*[]float32, bool) {
+	switch role {
+	case "attn_norm":
+		return &lw.AttnNorm, true
+	case "q_inp_norm":
+		return &lw.QInpNorm, true
+	case "k_inp_norm":
+		return &lw.KInpNorm, true
+	case "v_inp_norm":
+		return &lw.VInpNorm, true
+	case "q_clip":
+		return &lw.QClip, true
+	case "rel_bias":
+		return &lw.RelBias, true
+	case "rel_clip":
+		return &lw.RelClip, true
+	case "k_conv":
+		return &lw.KConv, true
+	case "v_conv":
+		return &lw.VConv, true
+	case "attn_post_conv":
+		return &lw.AttnPostConv, true
+	case "ffn_post_conv":
+		return &lw.FFNPostConv, true
+	case "ffn_res_query":
+		return &lw.FFNResQuery, true
+	case "ffn_norm":
+		return &lw.FFNNorm, true
+	case "exp_probs_bias":
+		return &lw.ExpProbsBias, true
+	case "gate_up_scale":
+		return &lw.GateUpScale, true
+	case "down_scale":
+		return &lw.DownScale, true
+	default:
+		return nil, false
+	}
+}
+
+func unpackHostVecs(w *model.Inkling2LoopWeights, arena []float32, descs []Inkling2SlabHostVec) error {
+	for i, d := range descs {
+		if d.Offset < 0 || d.Len < 0 || d.Offset > len(arena) || d.Len > len(arena)-d.Offset {
+			return fmt.Errorf("inkling2 vmm slab: host vec %d (%s) out of arena bounds [%d+%d > %d]", i, d.Role, d.Offset, d.Len, len(arena))
+		}
 		v := make([]float32, d.Len)
 		copy(v, arena[d.Offset:d.Offset+d.Len])
 		switch d.Role {
@@ -143,29 +185,13 @@ func unpackHostVecs(w *model.Inkling2LoopWeights, arena []float32, descs []Inkli
 			w.OutputNorm = v
 		case "output_res_query":
 			w.OutputResQuery = v
-		case "attn_norm":
-			w.Layers[d.Layer].AttnNorm = v
-		case "q_inp_norm":
-			w.Layers[d.Layer].QInpNorm = v
-		case "k_inp_norm":
-			w.Layers[d.Layer].KInpNorm = v
-		case "v_inp_norm":
-			w.Layers[d.Layer].VInpNorm = v
-		case "q_clip":
-			w.Layers[d.Layer].QClip = v
-		case "rel_bias":
-			w.Layers[d.Layer].RelBias = v
-		case "rel_clip":
-			w.Layers[d.Layer].RelClip = v
-		case "k_conv":
-			w.Layers[d.Layer].KConv = v
-		case "v_conv":
-			w.Layers[d.Layer].VConv = v
-		case "attn_post_conv":
-			w.Layers[d.Layer].AttnPostConv = v
-		case "ffn_post_conv":
-			w.Layers[d.Layer].FFNPostConv = v
 		case "attn_res_query":
+			if d.Layer < 0 || d.Layer >= len(w.Layers) {
+				return fmt.Errorf("inkling2 vmm slab: host vec %d (%s) layer %d out of range [0,%d)", i, d.Role, d.Layer, len(w.Layers))
+			}
+			if d.SubIdx < 0 || d.SubIdx >= 1024 {
+				return fmt.Errorf("inkling2 vmm slab: host vec %d (%s) subidx %d out of range", i, d.Role, d.SubIdx)
+			}
 			lw := &w.Layers[d.Layer]
 			if len(lw.AttnResQuery) <= d.SubIdx {
 				grown := make([][]float32, d.SubIdx+1)
@@ -173,20 +199,27 @@ func unpackHostVecs(w *model.Inkling2LoopWeights, arena []float32, descs []Inkli
 				lw.AttnResQuery = grown
 			}
 			lw.AttnResQuery[d.SubIdx] = v
-		case "ffn_res_query":
-			w.Layers[d.Layer].FFNResQuery = v
-		case "ffn_norm":
-			w.Layers[d.Layer].FFNNorm = v
-		case "exp_probs_bias":
-			w.Layers[d.Layer].ExpProbsBias = v
-		case "gate_up_scale":
-			w.Layers[d.Layer].GateUpScale = v
-		case "down_scale":
-			w.Layers[d.Layer].DownScale = v
 		case "ctrl_msg_query":
+			if d.Layer < 0 || d.Layer >= len(w.Controllers) {
+				return fmt.Errorf("inkling2 vmm slab: host vec %d (%s) controller layer %d out of range [0,%d)", i, d.Role, d.Layer, len(w.Controllers))
+			}
+			if d.SubIdx < 0 || d.SubIdx >= len(w.Controllers[d.Layer].MsgQuery) {
+				return fmt.Errorf("inkling2 vmm slab: host vec %d (%s) controller subidx %d out of range [0,%d)", i, d.Role, d.SubIdx, len(w.Controllers[d.Layer].MsgQuery))
+			}
 			w.Controllers[d.Layer].MsgQuery[d.SubIdx] = v
+		default:
+			var probe model.Inkling2LoopLayerWeights
+			if _, ok := inkling2LayerVecSlot(&probe, d.Role); !ok {
+				continue
+			}
+			if d.Layer < 0 || d.Layer >= len(w.Layers) {
+				return fmt.Errorf("inkling2 vmm slab: host vec %d (%s) layer %d out of range [0,%d)", i, d.Role, d.Layer, len(w.Layers))
+			}
+			slot, _ := inkling2LayerVecSlot(&w.Layers[d.Layer], d.Role)
+			*slot = v
 		}
 	}
+	return nil
 }
 
 type inkling2VMMSlabCloser struct {
@@ -471,7 +504,7 @@ func openInkling2LoopModelToVMMSlab(m *Inkling2LoopModel, mappedShards []inkling
 		DeviceEntries:      entries,
 	}
 	if err = bindInkling2SlabEntries(m, be, vmm, base, alignedBytes, entries, placement); err != nil {
-		_ = vmm.ReleaseVMMSlab(base, alignedBytes)
+		_ = m.Close()
 		return nil, -1, nil, 0, nil, err
 	}
 	m.SpecDefault = Inkling2CUDASpecDefault(be)
@@ -481,6 +514,9 @@ func openInkling2LoopModelToVMMSlab(m *Inkling2LoopModel, mappedShards []inkling
 func AttachInkling2LoopDeviceFromVMMSlab(be compute.Backend, importFD int, ggufPath string, manifest *Inkling2SlabManifest) (*Inkling2LoopModel, error) {
 	if err := ValidateTensorSlabManifest(manifest.ToGeneric(), ggufPath); err != nil {
 		return nil, err
+	}
+	if manifest.HP.Layers < 0 {
+		return nil, fmt.Errorf("inkling2 vmm slab: invalid layer count %d", manifest.HP.Layers)
 	}
 	vmm, ok := be.(compute.VMMSlabBackend)
 	if !ok || !vmm.VMMAvailable() {
@@ -504,7 +540,10 @@ func AttachInkling2LoopDeviceFromVMMSlab(be compute.Backend, importFD int, ggufP
 	if len(manifest.Float32ArenaBytes) >= 4 {
 		arena = unsafe.Slice((*float32)(unsafe.Pointer(&manifest.Float32ArenaBytes[0])), len(manifest.Float32ArenaBytes)/4)
 	}
-	unpackHostVecs(w, arena, manifest.HostVecs)
+	if err := unpackHostVecs(w, arena, manifest.HostVecs); err != nil {
+		_ = vmm.ReleaseVMMSlab(base, manifest.SlabBytes)
+		return nil, err
+	}
 
 	mapped := make(map[string][]byte)
 	var mmapClosers inkling2Closers
@@ -575,6 +614,7 @@ func AttachInkling2LoopDeviceFromVMMSlab(be compute.Backend, importFD int, ggufP
 }
 
 func bindInkling2SlabEntries(m *Inkling2LoopModel, be compute.Backend, vmm compute.VMMSlabBackend, base unsafe.Pointer, slabBytes int64, entries []Inkling2SlabDeviceEntry, placement Inkling2DevicePlacement) error {
+	m.closer = &inkling2VMMSlabCloser{vmm: vmm, be: be, base: base, slabBytes: slabBytes, placement: placement, next: m.closer}
 	w := m.Weights
 	for _, e := range entries {
 		ptr := unsafe.Add(base, e.Offset)
@@ -616,7 +656,6 @@ func bindInkling2SlabEntries(m *Inkling2LoopModel, be compute.Backend, vmm compu
 		assignInkling2Matrix(w, e.Role, e.Layer, e.CtrlIdx, dm)
 	}
 	w.Batcher = &inkling2DeviceBatcher{be: be}
-	m.closer = &inkling2VMMSlabCloser{vmm: vmm, be: be, base: base, slabBytes: slabBytes, placement: placement, next: m.closer}
 	return nil
 }
 
