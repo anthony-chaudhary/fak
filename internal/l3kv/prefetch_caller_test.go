@@ -3,6 +3,7 @@ package l3kv
 import (
 	"bytes"
 	"context"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -70,7 +71,7 @@ func TestBackendRestorePrefetchE2E(t *testing.T) {
 	// Wait briefly for worker to stage the read-ahead hit, then restore via RestoreSpan.
 	deadline := time.Now().Add(2 * time.Second)
 	for bk.async.PrefetchStats().StagedEntries == 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
+		runtime.Gosched()
 	}
 
 	restored, err := bk.RestoreSpan(ctx, "digest-1")
