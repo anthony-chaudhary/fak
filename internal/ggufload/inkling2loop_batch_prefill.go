@@ -72,30 +72,33 @@ type ink2PrefillSeg struct {
 // remaining prompts, row after row, advancing cursor past what it packs. lens holds
 // each row's end position, so a row whose cursor has reached its end contributes
 // nothing; ending a dropped row at its cursor keeps it out of every later chunk.
-func inkling2PrefillNextChunk(lens, cursor []int, T int) []ink2PrefillSeg {
-	var segs []ink2PrefillSeg
-	used := 0
-	for row, n := range lens {
-		for cursor[row] < n && used < T {
-			done := cursor[row]
-			take := min(T-used, n-done)
-			segs = append(segs, ink2PrefillSeg{row: row, pos0: done, off: used, n: take, last: done+take == n})
-			used += take
-			cursor[row] = done + take
-		}
+func ink2SegsFromPlanner(segs []PrefillSegment) []ink2PrefillSeg {
+	if len(segs) == 0 {
+		return nil
 	}
-	return segs
+	out := make([]ink2PrefillSeg, len(segs))
+	for i, sg := range segs {
+		out[i] = ink2PrefillSeg{row: sg.Row, pos0: sg.Pos0, off: sg.Off, n: sg.N, last: sg.Last}
+	}
+	return out
+}
+
+func inkling2PrefillNextChunk(lens, cursor []int, T int) []ink2PrefillSeg {
+	return ink2SegsFromPlanner(PrefillChunkPlanner{ChunkTokens: T}.NextChunk(lens, cursor))
 }
 
 // inkling2PrefillChunks packs the prompts, row after row, into chunks of at most T
 // tokens; a prompt longer than the room left in a chunk continues in the next.
 func inkling2PrefillChunks(lens []int, T int) [][]ink2PrefillSeg {
-	cursor := make([]int, len(lens))
-	var chunks [][]ink2PrefillSeg
-	for segs := inkling2PrefillNextChunk(lens, cursor, T); len(segs) > 0; segs = inkling2PrefillNextChunk(lens, cursor, T) {
-		chunks = append(chunks, segs)
+	chunks := PrefillChunkPlanner{ChunkTokens: T}.PlanAll(lens)
+	if len(chunks) == 0 {
+		return nil
 	}
-	return chunks
+	out := make([][]ink2PrefillSeg, len(chunks))
+	for i, c := range chunks {
+		out[i] = ink2SegsFromPlanner(c)
+	}
+	return out
 }
 
 // inkling2MixedPrefillPlan plans one mixed chunk of at most T tokens without changing
@@ -105,39 +108,7 @@ func inkling2PrefillChunks(lens []int, T int) [][]ink2PrefillSeg {
 // row in decoding adds one decode segment after the prompt segments, and while any row
 // decodes the chunk's prompt share is held to limit. Each row gets one contiguous segment.
 func inkling2MixedPrefillPlan(lens, cursor, decoding []int, T, limit int) []ink2PrefillSeg {
-	budget := T - len(decoding)
-	if len(decoding) > 0 {
-		budget = min(limit, budget)
-	}
-	left := max(budget, 0)
-	take := make([]int, len(lens))
-	for row := range lens {
-		if rem := lens[row] - cursor[row]; rem > 0 {
-			take[row] = min(rem, limit, left)
-			left -= take[row]
-		}
-	}
-	for row := range lens {
-		if rem := lens[row] - cursor[row] - take[row]; rem > 0 && left > 0 {
-			extra := min(rem, left)
-			take[row] += extra
-			left -= extra
-		}
-	}
-	var segs []ink2PrefillSeg
-	off := 0
-	for row, n := range take {
-		if n == 0 {
-			continue
-		}
-		segs = append(segs, ink2PrefillSeg{row: row, pos0: cursor[row], off: off, n: n, last: cursor[row]+n == lens[row]})
-		off += n
-	}
-	for _, row := range decoding {
-		segs = append(segs, ink2PrefillSeg{row: row, pos0: cursor[row], off: off, n: 1, last: true})
-		off++
-	}
-	return segs
+	return ink2SegsFromPlanner(PrefillChunkPlanner{ChunkTokens: T, MixedPromptCap: limit}.PlanMixed(lens, cursor, decoding))
 }
 
 // ink2PrefillRows makes a prefill chunk a ragged batch of cohort sequences: the dense

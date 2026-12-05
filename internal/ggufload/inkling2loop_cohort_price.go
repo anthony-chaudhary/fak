@@ -100,3 +100,40 @@ func inkling2MetalCohortBytesFor(hp model.Inkling2LoopHParams, vocab, rows, ctx,
 type inkling2MetalNamed struct{}
 
 func (inkling2MetalNamed) Name() string { return "metal" }
+
+type inkling2CohortPricer struct {
+	hp     model.Inkling2LoopHParams
+	lookup func(string) (string, bool)
+}
+
+func (p inkling2CohortPricer) CohortStateBytes(shape CohortMemoryShape) (int64, error) {
+	hp := p.hp
+	if shape.Layers > 0 {
+		hp.Layers = shape.Layers
+	}
+	if shape.Hidden > 0 {
+		hp.Hidden = shape.Hidden
+	}
+	if shape.ExpertWidth > 0 {
+		hp.ExpertWidth = shape.ExpertWidth
+	}
+	return inkling2MetalCohortBytesFor(hp, shape.Vocab, shape.Rows, shape.ContextTokens, shape.ChunkTokens, shape.KVHalf, p.lookup)
+}
+
+func (p inkling2CohortPricer) PrefillArenaBytes(shape CohortMemoryShape) (int64, error) {
+	if shape.ChunkTokens <= 0 {
+		return 0, nil
+	}
+	hp := p.hp
+	if shape.Layers > 0 {
+		hp.Layers = shape.Layers
+	}
+	if shape.Hidden > 0 {
+		hp.Hidden = shape.Hidden
+	}
+	if shape.ExpertWidth > 0 {
+		hp.ExpertWidth = shape.ExpertWidth
+	}
+	keep, scr := inkling2PrefillArenaFloats(hp, shape.ChunkTokens, hp.ExpertWidth)
+	return 4 * int64(keep+scr+shape.ChunkTokens*hp.Hidden), nil
+}

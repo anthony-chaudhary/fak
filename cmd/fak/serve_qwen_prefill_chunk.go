@@ -1,7 +1,7 @@
 package main
 
 import (
-	"fmt"
+	"github.com/anthony-chaudhary/fak/internal/ggufload"
 )
 
 const (
@@ -15,8 +15,5 @@ const (
 // model loading. The parsed value is carried through typed planner configuration;
 // this function intentionally performs no ambient process mutation.
 func validateNativeQwenQ4KPrefillChunk(tokens int) error {
-	if tokens < minNativeQwenQ4KPrefillChunk || tokens > maxNativeQwenQ4KPrefillChunk {
-		return fmt.Errorf("--%s=%d: want %d..%d", nativeQwenQ4KPrefillChunkFlag, tokens, minNativeQwenQ4KPrefillChunk, maxNativeQwenQ4KPrefillChunk)
-	}
-	return nil
+	return ggufload.ValidatePrefillChunkTokens(nativeQwenQ4KPrefillChunkFlag, tokens, minNativeQwenQ4KPrefillChunk, maxNativeQwenQ4KPrefillChunk)
 }

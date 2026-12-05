@@ -136,13 +136,7 @@ func newInkling2BatchResident(m *Inkling2LoopModel, be compute.Backend) (*inklin
 // down to 128 tokens so multi-sequence high-context cohorts stay together instead of
 // splitting down to C=1.
 func inkling2BatchChunkLadder(want int) []int {
-	ladder := []int{want}
-	for _, rung := range []int{1024, inkling2PrefillChunkBase, 256, 128} {
-		if rung < want {
-			ladder = append(ladder, rung)
-		}
-	}
-	return ladder
+	return PrefillChunkPlanner{BaseChunkTokens: inkling2PrefillChunkBase}.ChunkLadder(want)
 }
 
 // newInkling2BatchState allocates the arenas of a C-sequence, ctx-position batch on

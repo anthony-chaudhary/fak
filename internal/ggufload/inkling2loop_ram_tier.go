@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,97 +39,41 @@ var inkling2RAMLog io.Writer = os.Stderr
 // Budget is 0 when the host could not be probed: without a reading the tier
 // stays empty and every cold stack streams from the mapping, as before.
 // CgroupClamped means Available is a cgroup's headroom, not the host's.
-type inkling2RAMBudgetInfo struct {
-	Budget, Total, Available       int64
-	Known, Override, CgroupClamped bool
-}
+type inkling2RAMBudgetInfo = HostRAMBudgetInfo
 
 func inkling2RAMHeadroom(total int64) int64 {
-	return max(inkling2RAMHeadroomMin, total*inkling2RAMHeadroomPct/100)
+	return HostRAMHeadroom(total, inkling2RAMHeadroomMin, inkling2RAMHeadroomPct)
 }
 
-// inkling2RAMBudget reads the live available host memory each call, so adding
-// RAM is picked up at the next load with no configuration.
 func inkling2RAMBudget(probe func() (int64, int64, bool), lookup func(string) (string, bool)) (inkling2RAMBudgetInfo, error) {
-	var info inkling2RAMBudgetInfo
-	if probe != nil {
-		total, avail, known := probe()
-		if known && avail >= 0 && avail != compute.FreeUnknown {
-			info.Total, info.Available, info.Known = total, avail, true
-			info.Budget = max(0, avail-inkling2RAMHeadroom(total))
-		}
-	}
-	if v, ok := lookup(inkling2RAMBudgetEnv); ok && strings.TrimSpace(v) != "" {
-		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
-		if err != nil || n < 0 {
-			return info, fmt.Errorf("inkling2: %s=%q is not a non-negative byte count", inkling2RAMBudgetEnv, v)
-		}
-		info.Budget, info.Override = n, true
-	}
-	return info, nil
+	return ComputeHostRAMBudget(HostRAMConfig{
+		BudgetEnv:   inkling2RAMBudgetEnv,
+		ModelTag:    "inkling2",
+		HeadroomMin: inkling2RAMHeadroomMin,
+		HeadroomPct: inkling2RAMHeadroomPct,
+		Probe:       probe,
+		Lookup:      lookup,
+	})
 }
 
-// inkling2ApplyCgroupClamp handles a cgroup-clamped probe. Host total would
-// size the 10% headroom off memory the cgroup can never claim (a 2 TB host
-// under a 64 GiB limit would get no tier at all), so Total is clamped to
-// Available, the only figure known to be inside the limit. The need is then
-// reported as the plain shortfall: the cure is raising memory.max, not RAM.
 func inkling2ApplyCgroupClamp(info inkling2RAMBudgetInfo, clamped bool) inkling2RAMBudgetInfo {
-	if !clamped || !info.Known {
-		return info
-	}
-	info.CgroupClamped = true
-	info.Total = min(info.Total, info.Available)
-	if !info.Override {
-		info.Budget = max(0, info.Available-inkling2RAMHeadroom(info.Total))
-	}
-	return info
+	return ApplyHostRAMCgroupClamp(info, clamped, inkling2RAMHeadroomMin, inkling2RAMHeadroomPct)
 }
 
-// inkling2RAMNeededForAll is the extra installed RAM that would let the tier
-// hold need bytes. Headroom grows with total, so the 10% branch needs
-// need/0.9 more; an override, unknown host or cgroup limit can only report
-// the shortfall.
 func inkling2RAMNeededForAll(info inkling2RAMBudgetInfo, need int64) int64 {
-	if need <= info.Budget {
-		return 0
-	}
-	if info.Override || !info.Known || info.CgroupClamped {
-		return need - info.Budget
-	}
-	floor := need + inkling2RAMHeadroomMin - info.Available
-	pct := (need*100 + info.Total*inkling2RAMHeadroomPct - info.Available*100 + 89) / 90
-	return max(0, floor, pct)
+	return HostRAMNeededForAll(info, need, inkling2RAMHeadroomMin, inkling2RAMHeadroomPct)
 }
 
-// inkling2PlanRAMTier places cold (non-resident) layers' expert stacks in the
-// RAM tier, in residency order, while they fit the budget; a layer that does
-// not fit is skipped so later, smaller layers may still fit. The rest stay on
-// the mapping (NVMe tier). It fills the RAM fields of p.
 func inkling2PlanRAMTier(order []int, resident []bool, hostLayerBytes []int64, info inkling2RAMBudgetInfo, p *Inkling2DevicePlacement) []bool {
-	inRAM := make([]bool, len(hostLayerBytes))
-	p.RAMBudgetBytes, p.RAMAvailableBytes = info.Budget, -1
-	if info.Known {
-		p.RAMAvailableBytes = info.Available
-	}
-	var cold int64
-	for _, i := range order {
-		b := hostLayerBytes[i]
-		if b == 0 || (resident != nil && resident[i]) {
-			continue
-		}
-		cold += b
-		if p.RAMBytes+b <= info.Budget {
-			inRAM[i] = true
-			p.RAMBytes += b
-			p.RAMLayers++
-			continue
-		}
-		p.NVMeBytes += b
-		p.NVMeLayers++
-	}
-	p.RAMNeededForAllExpertsBytes = inkling2RAMNeededForAll(info, cold)
-	return inRAM
+	pl := PlanHostRAMTier(order, resident, hostLayerBytes, info, inkling2RAMHeadroomMin, inkling2RAMHeadroomPct)
+	p.RAMBudgetBytes = pl.RAMBudgetBytes
+	p.RAMAvailableBytes = pl.RAMAvailableBytes
+	p.RAMBytes = pl.RAMBytes
+	p.RAMLayers = pl.RAMLayers
+	p.NVMeBytes = pl.NVMeBytes
+	p.NVMeLayers = pl.NVMeLayers
+	p.RAMNeededForAllExpertsBytes = pl.RAMNeededForAllBytes
+	return pl.InRAM
 }
 
 func inkling2HostExpertsBytes(e model.Inkling2LoopExperts) int64 {
