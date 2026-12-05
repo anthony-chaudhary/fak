@@ -93,21 +93,7 @@ type ropeInvKey struct {
 var ropeInvCache sync.Map // map[ropeInvKey][]float64
 
 func cachedInvFreq(cfg Config, layer int) []float64 {
-	var rp RopeScaling
-	factor := cfg.RopeFactor
-	origCtx := cfg.RopeOrigContext
-	var correctionThetaBits uint64
-	switch cfg.RopeScaling {
-	case "yarn":
-		rp = cfg.yarnInvFrequencyParameters()
-		factor = rp.Factor
-		origCtx = rp.OriginalMaxPositionEmbeddings
-		correctionThetaBits = math.Float64bits(rp.RopeTheta)
-	case "linear":
-		if factor == 0 {
-			factor = cfg.effectiveRopeParameters().Factor
-		}
-	}
+	rp, factor, origCtx, correctionThetaBits := cfg.ropeInvCacheParams()
 	truncate := false
 	truncateSet := false
 	if rp.Truncate != nil {

@@ -148,6 +148,23 @@ func (c Config) yarnInvFrequencyParameters() RopeScaling {
 	return params
 }
 
+func (c Config) ropeInvCacheParams() (rp RopeScaling, factor float64, origCtx int, correctionThetaBits uint64) {
+	factor = c.RopeFactor
+	origCtx = c.RopeOrigContext
+	switch c.RopeScaling {
+	case "yarn":
+		rp = c.yarnInvFrequencyParameters()
+		factor = rp.Factor
+		origCtx = rp.OriginalMaxPositionEmbeddings
+		correctionThetaBits = math.Float64bits(rp.RopeTheta)
+	case "linear":
+		if factor == 0 {
+			factor = c.effectiveRopeParameters().Factor
+		}
+	}
+	return rp, factor, origCtx, correctionThetaBits
+}
+
 func yarnCorrectionRange(lowRot, highRot float64, dim int, base, maxPos float64, truncate bool) (float64, float64) {
 	correctionDim := func(rot float64) float64 {
 		return (float64(dim) * math.Log(maxPos/(rot*2*math.Pi))) / (2 * math.Log(base))

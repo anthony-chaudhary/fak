@@ -151,7 +151,8 @@ var testOnlyEnableAllowlist = map[string]string{
 	// terminal-enabled checkpoint (ErrDSpineContractTerminalEnabled). Production
 	// therefore never sets it true; the guard-read is the refusal itself, not a knob
 	// awaiting a writer.
-	"TerminalEnabled": "DSpine checkpoint contract gate: the supported bridge is terminal-disabled, so Validate() refuses TerminalEnabled=true; production never enables it",
+	"TerminalEnabled":     "DSpine checkpoint contract gate: the supported bridge is terminal-disabled, so Validate() refuses TerminalEnabled=true; production never enables it",
+	"EnableTier3Overflow": "MoEExpertBinderConfig public caller-supplied field (81543642c5): production callers configure Tier3RAMSlots or EnableTier3Overflow off-package",
 }
 
 // TestOnlyEnableFieldsHaveProductionWriters fails when a guard-read budget/enable field has no
