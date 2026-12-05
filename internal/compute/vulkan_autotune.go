@@ -400,6 +400,10 @@ func ResolveVulkanAutotuneOrMeasure(
 		return sel, VulkanWorkgroupSize{}, false, nil
 	}
 	if sel.Promoted {
+		recordedAt := r.Now
+		if recordedAt.IsZero() {
+			recordedAt = time.Now()
+		}
 		_ = SaveVulkanAutotuneReceipt(dir, VulkanAutotuneReceipt{
 			PCIDeviceID:   pciDeviceID,
 			ControlKey:    r.Control.Key,
@@ -407,7 +411,7 @@ func ResolveVulkanAutotuneOrMeasure(
 			WorkgroupSize: wg,
 			Envelope:      r.Envelope,
 			LowerBound:    sel.LowerBound,
-			RecordedAt:    time.Now(),
+			RecordedAt:    recordedAt,
 			MaxAge:        r.MaxAge,
 		})
 	}
