@@ -52,15 +52,13 @@ func TestReferenceEnginesSelfcheck(t *testing.T) {
 				t.Fatalf("resolveOfflineGo: %v", err)
 			}
 
-			buildCmd := exec.CommandContext(ctx, goBin, "build", "-mod=mod", "./cmd/engine")
+			buildCmd := exec.CommandContext(ctx, goBin, "build", "-mod=mod", "-o", filepath.Join(t.TempDir(), "engine-selfcheck"), "./cmd/engine")
 			buildCmd.Dir = dir
 			buildCmd.Env = env
 			windowgate.ConfigureBackgroundCommand(buildCmd)
 			if out, err := buildCmd.CombinedOutput(); err != nil {
 				t.Fatalf("go build ./cmd/engine: %v\n%s", err, out)
 			}
-			_ = os.Remove(filepath.Join(dir, "engine"))
-			_ = os.Remove(filepath.Join(dir, "engine.exe"))
 
 			runCmd := exec.CommandContext(ctx, goBin, "run", "-mod=mod", "./cmd/engine", "--selfcheck", "--json")
 			runCmd.Dir = dir
