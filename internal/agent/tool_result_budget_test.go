@@ -388,3 +388,64 @@ func TestIdenticalRetryLocalContextRefusalIsNotCounted(t *testing.T) {
 		t.Fatalf("posts=%d want 2: one refusal and one compacted retry, then stop", got)
 	}
 }
+
+func TestToolResultBudgetHeadTailLines(t *testing.T) {
+	t.Run("many short lines under byte limit", func(t *testing.T) {
+		var lines []string
+		for i := range 300 {
+			lines = append(lines, fmt.Sprintf("line %03d: ok", i))
+		}
+		got, kind := boundLocalToolResult("Bash", strings.Join(lines, "\n"), localToolResultBudgetBytes)
+		if kind != "bytes" {
+			t.Fatalf("kind=%q want bytes", kind)
+		}
+		if !strings.Contains(got, "line 000: ok") || !strings.Contains(got, "line 299: ok") {
+			t.Fatalf("head/tail not preserved: %q", got)
+		}
+		if strings.Contains(got, "line 150: ok") {
+			t.Fatalf("middle line was not omitted")
+		}
+		if !strings.Contains(got, "lines, ") || !strings.Contains(got, "bytes omitted") {
+			t.Fatalf("omitted-lines marker missing: %q", got)
+		}
+	})
+
+	t.Run("many long lines over byte limit", func(t *testing.T) {
+		var lines []string
+		for i := range 200 {
+			lines = append(lines, fmt.Sprintf("row-%03d %s", i, strings.Repeat("a", 80)))
+		}
+		got, kind := boundLocalToolResult("Read", strings.Join(lines, "\n"), localToolResultBudgetBytes)
+		if kind != "bytes" {
+			t.Fatalf("kind=%q want bytes", kind)
+		}
+		if len(got) > localToolResultBudgetBytes {
+			t.Fatalf("len=%d exceeds %d", len(got), localToolResultBudgetBytes)
+		}
+		if !strings.Contains(got, "row-000 ") || !strings.Contains(got, "row-199 ") {
+			t.Fatalf("head/tail not preserved")
+		}
+		if !strings.Contains(got, "lines, ") || !strings.Contains(got, "bytes omitted") {
+			t.Fatalf("omitted-lines marker missing")
+		}
+	})
+
+	t.Run("multibyte head and tail remain valid utf8", func(t *testing.T) {
+		head := strings.Repeat("α", 3000)
+		mid := strings.Repeat("β", 3000)
+		tail := strings.Repeat("γ", 3000)
+		got, kind := boundLocalToolResult("Bash", head+mid+tail, localToolResultBudgetBytes)
+		if kind != "bytes" {
+			t.Fatalf("kind=%q want bytes", kind)
+		}
+		if len(got) > localToolResultBudgetBytes {
+			t.Fatalf("len=%d exceeds %d", len(got), localToolResultBudgetBytes)
+		}
+		if !utf8.ValidString(got) {
+			t.Fatalf("invalid utf8 after head+tail compression")
+		}
+		if !strings.HasPrefix(got, "α") || !strings.HasSuffix(got, "γ") {
+			t.Fatalf("head/tail runes not preserved")
+		}
+	})
+}

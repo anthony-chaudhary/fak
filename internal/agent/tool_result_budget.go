@@ -26,6 +26,8 @@ const localCompactedToolResultBytes = 2 << 10
 // localGrepMatchCap bounds the match rows a Grep result carries to a local endpoint.
 const localGrepMatchCap = 50
 
+const localToolResultMaxLines = 120
+
 // localCompactedKeepRecent is how many of the newest tool results survive the
 // compacted retry untouched; older ones become stubs.
 const localCompactedKeepRecent = 2
@@ -141,10 +143,6 @@ func fitLocalTranscript(messages []Message, fit localContextFit) ([]Message, loc
 	return out, rep
 }
 
-// boundLocalToolResult returns content no longer than limit bytes. Grep results
-// are first cut to localGrepMatchCap rows; any remaining excess is cut from the
-// tail with a notice that says how much was dropped and how to narrow the query.
-// kind is "grep", "bytes", or "" when the content was left alone.
 func boundLocalToolResult(name, content string, limit int) (string, string) {
 	kind := ""
 	if isGrepTool(name) {
@@ -152,23 +150,59 @@ func boundLocalToolResult(name, content string, limit int) (string, string) {
 			content, kind = capped, "grep"
 		}
 	}
-	if len(content) <= limit {
-		return content, kind
+	if compressed, ok := compressHeadTail(content, limit, localToolResultMaxLines); ok {
+		return compressed, "bytes"
 	}
-	// The notice carries the dropped count, whose digits are at most those of the
-	// full length, so reserving for the full-length notice keeps the result bounded.
-	keep := limit - len(localTruncNotice(len(content)))
-	if keep < 0 {
-		keep = 0
-	}
-	for keep > 0 && !utf8.RuneStart(content[keep]) {
-		keep--
-	}
-	return content[:keep] + localTruncNotice(len(content)-keep), "bytes"
+	return content, kind
 }
 
-func localTruncNotice(dropped int) string {
-	return fmt.Sprintf("\n[fak: tool result truncated for the local context window; %d bytes omitted. Narrow the request (path, glob, pattern, offset, or max_matches) and retry.]", dropped)
+func compressHeadTail(content string, maxBytes, maxLines int) (string, bool) {
+	compressed := false
+	if maxLines > 0 {
+		lines := strings.Split(content, "\n")
+		if len(lines) > maxLines {
+			headN := max(1, (maxLines*3)/5)
+			tailN := max(1, maxLines-headN)
+			if headN+tailN < len(lines) {
+				head := strings.Join(lines[:headN], "\n")
+				tail := strings.Join(lines[len(lines)-tailN:], "\n")
+				omittedLines := len(lines) - headN - tailN
+				omittedBytes := len(content) - len(head) - len(tail)
+				content = head + localTruncNotice(omittedBytes, omittedLines) + tail
+				compressed = true
+			}
+		}
+	}
+	if len(content) <= maxBytes {
+		return content, compressed
+	}
+	if maxBytes <= 0 {
+		return "", true
+	}
+	maxNotice := localTruncNotice(len(content), strings.Count(content, "\n")+1)
+	avail := maxBytes - len(maxNotice)
+	if avail <= 0 {
+		end := min(maxBytes, len(content))
+		for end > 0 && !utf8.RuneStart(content[end]) {
+			end--
+		}
+		return content[:end], true
+	}
+	headBytes := (avail * 3) / 5
+	for headBytes > 0 && !utf8.RuneStart(content[headBytes]) {
+		headBytes--
+	}
+	tailStart := len(content) - (avail - headBytes)
+	for tailStart < len(content) && !utf8.RuneStart(content[tailStart]) {
+		tailStart++
+	}
+	omittedBytes := tailStart - headBytes
+	omittedLines := strings.Count(content[headBytes:tailStart], "\n")
+	return content[:headBytes] + localTruncNotice(omittedBytes, omittedLines) + content[tailStart:], true
+}
+
+func localTruncNotice(droppedBytes, droppedLines int) string {
+	return fmt.Sprintf("\n[fak: tool result truncated for the local context window; %d lines, %d bytes omitted. Narrow the request (path, glob, pattern, offset, or max_matches) and retry.]\n", droppedLines, droppedBytes)
 }
 
 // capGrepMatches keeps the first localGrepMatchCap rows of a Grep result's
