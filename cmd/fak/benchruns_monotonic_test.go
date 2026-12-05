@@ -4,15 +4,6 @@ import (
 	"testing"
 )
 
-// TestMonotonicSearch verifies the monotonic boundary search (ported from
-// ai-dynamo/aiperf monotonic.py, Apache-2.0) returns the correct split index
-// and boundary values for all-true, all-false, single-element, and mixed
-// monotonic sequences, and never revisits a probed value.
-//
-// The expected split indices and boundary values are hand-computed from the
-// source's boundary semantics: SplitIndex is the index of the first failing
-// candidate, FeasibleMax is the highest passing candidate (lo'), and
-// InfeasibleMin is the lowest failing candidate (hi').
 func TestMonotonicSearch(t *testing.T) {
 	passAtOrBelow := func(atOrBelow int) func(int) bool {
 		return func(v int) bool { return v <= atOrBelow }

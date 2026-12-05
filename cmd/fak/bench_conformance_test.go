@@ -1,13 +1,6 @@
 // Copyright 2026 The fak authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// NOTICE / attribution: the scenario invariants exercised by this test are
-// ported from ai-dynamo/aiperf@ab610ad (Apache-2.0), file
-// src/aiperf/common/scenario/base.py (ScenarioSpec, ScenarioViolation,
-// ScenarioOutcome, ScenarioLockError). Source pin:
-// They are documented in docs/BENCHMARK-CONFORMANCE.md, section
-// "Scenario invariants (aiperf scenario/base)".
-
 package main
 
 import (
@@ -16,10 +9,6 @@ import (
 	"testing"
 )
 
-// scenarioSpec mirrors the frozen ScenarioSpec declaration from aiperf
-// scenario/base.py (ai-dynamo/aiperf@ab610ad, Apache-2.0). The spec is
-// immutable and extra-forbidding: applyScenario takes it by value and never
-// mutates the caller's copy.
 type scenarioSpec struct {
 	name                              string
 	timingMode                        string
@@ -151,12 +140,6 @@ func scIntPtr(i int) *int       { return &i }
 func scFPtr(f float64) *float64 { return &f }
 func scStrPtr(s string) *string { return &s }
 
-// applyScenario mirrors aiperf.common.scenario.apply_scenario: it validates
-// the frozen spec, auto-fills unset user values, collects every invariant
-// conflict in one pass, and returns the outcome. With unsafeOverride=false a
-// non-empty violation list is a hard scenarioLockError; with
-// unsafeOverride=true violations are downgraded to warnings and
-// submission_valid is stamped false.
 func applyScenario(spec scenarioSpec, user userConfig, unsafeOverride bool) (scenarioOutcome, error) {
 	if err := validateSpec(spec); err != nil {
 		return scenarioOutcome{}, err

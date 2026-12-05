@@ -1,8 +1,6 @@
 // Copyright (c) 2026 fak contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// INSPIRE-ONLY clean-room adaptation of NVIDIA/Personal-AI-Router
-// device discovery, capability-aware target selection, and cross-device
 // inference distribution planning for the fak gateway router seam.
 package gateway
 

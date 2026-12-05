@@ -474,11 +474,6 @@ func TestCompactorConcurrency(t *testing.T) {
 	wg.Wait()
 }
 
-// TestCtxmmuPreserveCurrentTurnReasoning pins the clean-room adaptation of
-// mtplx independent current-turn reasoning preservation:
-//
-//	(a) an edited historical turn still keeps the current turn's reasoning span;
-//	(b) an unedited history is unchanged (byte-identical).
 func TestCtxmmuPreserveCurrentTurnReasoning(t *testing.T) {
 	sysPrompt := []byte("You are fak agent kernel assistant.")
 	toolSchemas := []byte(`[{"name":"bash","description":"execute command"}]`)

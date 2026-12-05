@@ -1,30 +1,5 @@
-// Q3_K decode arithmetic direct-ported from ggml-org/llama.cpp at
-// THIRD_PARTY_NOTICES.md ("llama.cpp").
-// FAK adaptation: byte-addressed GGUF blocks; fuse decode into F32 GEMV/token
-// panels rather than materializing dequantized weights. No SM100-only ISA.
-/*
-MIT License
-
-Copyright (c) 2023-2026 The ggml authors
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-*/
+// Copyright (c) 2023-2026 The ggml authors (MIT)
+// Q3_K byte-addressed GGUF block decode fused into F32 GEMV/token panels.
 #pragma once
 
 // Exact GGUF Q3_K ABI: hmask[32], qs[64], scales[12], little-endian f16 d.

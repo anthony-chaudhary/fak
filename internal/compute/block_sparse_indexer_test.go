@@ -1,7 +1,5 @@
 package compute
 
-// block_sparse_indexer_test.go — pins the DIRECT-PORTED SGLang DSV4.1 two-level
-// block-sparse indexer contract (block_amax.cuh / candidate_block_table.cuh /
 //   - the acceptance invariant: TwoLevelBlockKeys selects the same key SET as the
 //     flat DeepSelectTopk on the identically prepared block-maxima keys, for every
 //     input (fuzzed, plus a brute-force reference on small rows);
@@ -256,7 +254,6 @@ func TestBlockAmaxMatchesBruteForceReference(t *testing.T) {
 // TestBlockAmaxNewestBlockAlwaysSelected pins the recency rule: whenever a row has
 // more blocks than topk, the newest block is in the selected set even when its
 // natural amax is the worst — and it STEALS a slot from the unforced top-k block
-// (upstream semantics, pinned so a "fix" cannot regress the port).
 func TestBlockAmaxNewestBlockAlwaysSelected(t *testing.T) {
 	t.Run("pinned_steal_case", func(t *testing.T) {
 		// 24 tokens, 3 blocks, topk=2. Unforced block maxima: B0=10, B1=9, B2=8,

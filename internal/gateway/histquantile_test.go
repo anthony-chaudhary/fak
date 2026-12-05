@@ -5,15 +5,6 @@ import (
 	"testing"
 )
 
-// TestHistQuantile verifies the histogram quantile estimator (ported from
-// ai-dynamo/aiperf@ab610ad, src/aiperf/server_metrics/histogram_percentiles.py,
-// Apache-2.0) returns the exact quantile the source's _prometheus_quantile
-// produces for known histograms, and handles empty / zero-count histograms.
-//
-// The expected values below were produced by executing the source's
-// _prometheus_quantile (Python float64) on each histogram; Go float64 is the
-// same IEEE-754 binary64 type and the port preserves the source's arithmetic
-// order, so the results are bit-identical and asserted with exact equality.
 func TestHistQuantile(t *testing.T) {
 	inf := math.Inf(1)
 

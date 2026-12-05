@@ -1,5 +1,3 @@
-// Conceptual INSPIRE-ONLY seam derived from NVIDIA/RULER
-// Synthetic task generators only; no model training or benchmark score claim.
 package ctxmmu
 
 import (

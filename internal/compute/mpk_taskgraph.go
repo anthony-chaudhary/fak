@@ -1,18 +1,4 @@
 // Package compute — MPK SM-level task-graph schema, partition invariants, and
-// task-descriptor contract, ported from the mirage-project/mirage MPK
-// (OSDI 2026) task-graph path: scripts/parse_task_graph.py and
-//
-// In mirage, tensor programs lower to SM-level task graphs: each node is a
-// block of work that one or more SMs execute, and edges are tensor
-// dependencies. The partitioner assigns every task to a set of SMs under a
-// per-partition SM budget, and the decentralized in-kernel runtime executes
-// the partition with cross-operator pipelines and compute-communication
-// overlap. This file ports the graph schema, the partition invariants, and
-// the task-descriptor contract into a closed in-memory host oracle: no GPU,
-// no kernel compilation, no network. The oracle simulates the partitioned
-// graph deterministically and reports makespan plus a
-// compute-communication overlap count, so a partition can be checked for
-// schedulability and pipeline structure on the host.
 package compute
 
 import (
@@ -54,9 +40,6 @@ func (k MPKTaskKind) String() string {
 	}
 }
 
-// MPKTaskNode is one SM-level task in the graph, mirroring a node emitted by
-// parse_task_graph.py: an operator block that occupies a positive number of
-// SMs and a bounded shared-memory footprint.
 type MPKTaskNode struct {
 	ID     string      `json:"id"`
 	Kind   MPKTaskKind `json:"kind"`

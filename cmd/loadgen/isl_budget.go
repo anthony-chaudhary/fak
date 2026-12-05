@@ -1,44 +1,7 @@
-// ISL (input-sequence-length) budget compensation for composed workloads.
-//
-// NOTICE: ported from ai-dynamo/aiperf, src/aiperf/dataset/composer/base.py,
-// disposition: the budget accounting is re-expressed in idiomatic Go; no code
-// copied.
-//
-// Upstream keeps the synthetic wire ISL matching the user's --isl /
-// --shared-system-prompt-length once cache-bust markers and chat-template
-// wrapping are added at request time. Three components are subtracted from
-// the target ISL budget so the composed workload respects the ISL constraint:
-//
-//	(a) cache-bust marker token cost (0 for NONE and warmup-isolation
-//	    targets), routed to the system message for SYSTEM_* targets with a
-//	    system prompt present, otherwise to the first user turn;
-//	(b) chat-template wrapping: a per-request fixed cost (generation-prompt
-//	    suffix) charged once to the first user turn, plus a per-message wrap
-//	    (role header + end-of-turn marker) charged to every user turn;
-//	(c) shared-system-prompt shrink: when the marker lands on the synthetic
-//	    system prompt, the prompt is generated (marker cost) tokens shorter so
-//	    its wire length still matches the configured length.
-//
-// Deviations forced by loadgen's pure-Go shape (no tokenizer):
-//   - The chat-template overheads and the marker cost are caller-measured
-//     inputs; EstimateChatTemplateOverheads ports the source's probe formula
-//     from measured token lengths.
-//   - A configured shared system length of 0 stands in for the source's
-//     "not configured" (None): Go has no optional int, and a zero-length
-//     shared prompt is degenerate (upstream's prefix_prompt_enabled requires
-//     length > 0).
-//   - Per-turn budgets floor at 1, mirroring the source's downstream sampler
-//     (sample_positive_normal_integer floors draws at 1).
-//   - Rounding uses math.Round (half away from zero) where the source uses
-//     Python's round (half to even); probe means landing exactly on .5 are
-//     the only divergence.
 package main
 
 import "math"
 
-// CacheBustTarget mirrors aiperf's CacheBustTarget enum: where (and how) to
-// inject a per-conversation cache-bust marker. Prefix variants diverge at
-// token 0 of the prompt; suffix variants append after existing content.
 type CacheBustTarget int
 
 const (
@@ -47,15 +10,11 @@ const (
 	CacheBustSystemSuffix
 	CacheBustFirstTurnPrefix
 	CacheBustFirstTurnSuffix
-	// Warmup-isolation targets carry no profiling-phase token cost: upstream
-	// estimate_marker_token_cost returns 0 for them (their marker is only
-	// injected during WARMUP).
 	CacheBustWarmupIsolationSystem
 	CacheBustWarmupIsolationFirstTurn
 )
 
 // ISLCompensation holds the three ISL-budget compensation components resolved
-// at composer init, mirroring BaseDatasetComposer._init_isl_compensation.
 type ISLCompensation struct {
 	// PerRequestFixedTokens is the chat-template per-request fixed cost
 	// (generation-prompt suffix), component (b). Charged once, to the first
@@ -78,16 +37,6 @@ type ISLCompensation struct {
 }
 
 // NewISLCompensation resolves the marker routing and the effective marker
-// cost, mirroring _init_isl_compensation's component (a) routing:
-// SYSTEM_* + system prompt -> marker on the system message; otherwise (incl.
-// SYSTEM_* with no system message, and FIRST_TURN_*) -> first user turn.
-//
-// markerTokenCost is the caller-measured average marker cost
-// (estimate_marker_token_cost); it is 0 for NONE and warmup-isolation
-// targets, which the port enforces here so a mis-measured cost cannot leak
-// into the budget. perRequestFixed/perMsgWrap are the caller-measured
-// chat-template overheads; they are zeroed when applyChatTemplate is false
-// (the source's --apply-chat-template opt-out).
 func NewISLCompensation(target CacheBustTarget, hasSystemPrompt, applyChatTemplate bool, markerTokenCost, perRequestFixed, perMsgWrap int) ISLCompensation {
 	c := ISLCompensation{}
 	if applyChatTemplate {

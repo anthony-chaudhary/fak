@@ -443,8 +443,6 @@ func formatTensorTypes(types map[TensorType]struct{}) string {
 }
 
 // Output-head quantization classification, module sensitivity breakdown, weight-byte
-// floor sweep, and kernel-path confirmation below are a clean-room adaptation of the
-// weight-byte floor methodology from wandb/senpai (Apache-2.0, pinned at
 
 // OutputHeadQuant summarizes the active LM output-head tensor encoding and footprint.
 type OutputHeadQuant struct {

@@ -58,13 +58,6 @@ func releaseKVDeviceSlices[D any](keys, rawKeys, values []D, positions *[]int, r
 	*positions = nil
 }
 
-// Compute kernel source-hash cache (INSPIRE-ONLY clean-room adaptation of the
-// mlx Metal kernel cache, which keys compiled pipelines on the kernel source
-// so identical sources compile once: ml-explore/mlx
-// call site; keying the compiled-program cache on a content hash of the
-// source lets byte-identical sources share one entry while edited sources
-// recompile under their own.
-
 // kernelSourceHash identifies a compute kernel's source text by content:
 // byte-identical sources share one hash regardless of call site.
 type kernelSourceHash [sha256.Size]byte

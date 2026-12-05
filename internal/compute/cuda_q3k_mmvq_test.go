@@ -11,9 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/kquantbits"
 )
 
-// cuda_q3k_mmvq_test.go — resident Q3_K CUDA MMVQ (cuda/q3k_mmvq.cuh, ported from
-// llama.cpp @571d0d54, MIT). Pure Go, both builds: the C ABI and
-// source contract, plus thread-for-thread replays of the ported vec_dot_q3_K_q8_1 and
 // dequantize_block_q3_K against the CPU Q3_K oracle (q3kRowDot / q3kDequantSuperBlock).
 // Device parity and the GB/s table live in cuda_q3k_device_test.go (-tags cuda).
 

@@ -1,13 +1,5 @@
 package compute
 
-// Host-side witness for the gfx1151 WMMA attention port. The fixture
-// generator, the case shapes, the comparison metric and the FP64 oracle are
-// ported from gufo-org/gufo tests/models/qwen/hip/attention/
-// wmma_prefill_ops_test.cpp at commit
-// gufo contributors). Upstream runs them against the device kernel; here they
-// run against the CPU mirror of that kernel, so they prove the tiling and
-// masking logic, not the silicon.
-
 import (
 	"errors"
 	"fmt"
@@ -22,11 +14,9 @@ import (
 const (
 	wmmaAttnWidth = HIPWMMAQueryHeads * HIPWMMAHeadDim
 	wmmaKVWidth   = HIPWMMAKVHeads * HIPWMMAHeadDim
-	// Upstream's bound for FP16-operand kernels against double precision.
 	wmmaTolerance = 2e-3
 )
 
-// wmmaRng is upstream's fixture LCG.
 type wmmaRng struct{ state uint32 }
 
 func (r *wmmaRng) uniform(lo, hi float32) float32 {
@@ -74,9 +64,6 @@ func buildWMMACase(c wmmaCase) HIPAttentionWMMAInput {
 	}
 }
 
-// wmmaOracleFP64 is upstream's independent FP64 attention over the original
-// FP32 inputs, before any operand is rounded to FP16, widened from upstream's
-// two sampled rows of head zero to every row of every head.
 func wmmaOracleFP64(in HIPAttentionWMMAInput) (out, lse []float32) {
 	gqa := HIPWMMAQueryHeads / HIPWMMAKVHeads
 	out = make([]float32, in.BatchSize*wmmaAttnWidth)
@@ -126,9 +113,6 @@ func wmmaOracleFP64(in HIPAttentionWMMAInput) (out, lse []float32) {
 	return out, lse
 }
 
-// wmmaCompare is upstream's Compare: worst absolute error relative to the
-// largest reference magnitude, with any non-finite candidate a failure. A
-// reference of -Inf (an empty attention window) must be matched exactly.
 func wmmaCompare(t *testing.T, label string, got, want []float32) {
 	t.Helper()
 	if len(got) != len(want) {
@@ -320,8 +304,6 @@ func TestHIPAttentionWMMAContract(t *testing.T) {
 		}
 	})
 
-	// Upstream's RunCase list, scaled to depths a CPU mirror covers in seconds
-	// while keeping every tiling boundary it names.
 	cases := []wmmaCase{
 		{start: 0, batch: 100},                          // ragged: not a multiple of the 32-row block
 		{start: 0, batch: 16},                           // exactly one key tile, prefetch never fires

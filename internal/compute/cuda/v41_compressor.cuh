@@ -1,8 +1,7 @@
 // Included by cuda_kernels.cu, not a separate translation unit.
 //
 // DeepSeek V4.1 compressor ring and gated pool on CUDA (opt-in
-// FAK_CUDA_V41_COMPRESSOR). Ported from antirez/ds4 at
-// THIRD_PARTY_NOTICES.md "antirez/ds4 (DwarfStar)").
+// FAK_CUDA_V41_COMPRESSOR).
 #ifdef FAK_CUDA_V41_COMPRESSOR
 
 #define V41C_THREADS 256

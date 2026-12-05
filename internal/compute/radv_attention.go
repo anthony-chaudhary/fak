@@ -823,16 +823,7 @@ func QuantizeF32ToQ4_0(src []float32) ([]byte, error) {
 	return out, nil
 }
 
-// QuantizeF32ToQ4_0Ref encodes float32 values into ggml-exact Q4_0 blocks.
-//
-// Ported from ggml-org/llama.cpp ggml/src/ggml-quants.c (quantize_row_q4_0_ref)
-// Copyright (c) 2023-2026 The ggml authors
-//
-// The scale is the signed max-magnitude value over -8, so that value lands on
-// code 0 and the opposite extreme clamps at 15. Bytes use the ggml nibble order
-// (low nibble = element j, high nibble = element j+16); DequantizeQ4_0 reads
-// adjacent pairs instead, so its output for these blocks is that permutation.
-// Like the reference, only whole 32-value blocks are accepted.
+// Copyright (c) 2023-2026 The ggml authors (MIT)
 func QuantizeF32ToQ4_0Ref(src []float32) ([]byte, error) {
 	if len(src) == 0 {
 		return nil, errors.New("compute: empty src for q4_0 quantization")

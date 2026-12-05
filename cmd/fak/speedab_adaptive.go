@@ -1,18 +1,5 @@
 package main
 
-// In-run adaptive scale: a clean-room ramp-until-fail controller for speed A/B
-// campaigns, inspired by the AdaptiveScale strategy described in
-// docs/research/STUDY-aiperf-2026-11-09.md (candidate aiperf-lifecycle-11).
-// INSPIRE-ONLY: the upstream implementation was not consulted; the study
-// note's behavioral description is the only borrowed input.
-//
-// The controller walks per-window SLA assessments of a benchmark session. Each
-// window records the session-concurrency cap that was live plus its observed
-// tail latencies. Every passing window ramps the cap toward the next scheduled
-// level; the first window that misses the filter marks the failing boundary,
-// and the controller sustains the last passing level. Decisions are emitted as
-// JSONL events so a receipt can replay why the cap moved.
-
 import (
 	"encoding/json"
 	"errors"

@@ -1,13 +1,3 @@
-// iGPU overdrive maximum-clock cap. Mechanism only; presence does not establish
-// serving invocation, a tuned optimum, or physical qualification.
-//
-// Method note (clean-room, INSPIRE-ONLY):
-//
-//	Source pin: davidcanar/vllm-strix-halo @ 84da545d03 (Apache-2.0), a measured
-//	one-lever iGPU SCLK cap via pp_od_clk_voltage swept over 1500-2900 MHz.
-//	Only the sysfs write *mechanism* is captured; the optimum MHz is NOT ported —
-//	it is rig- and workload-specific and must be re-swept locally. No upstream
-//	number is claimed as an appliance prediction.
 package amdgpu
 
 import (

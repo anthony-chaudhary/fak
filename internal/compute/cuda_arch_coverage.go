@@ -149,17 +149,6 @@ func KnownCUDAArches() []string {
 	return out
 }
 
-// ---- Decode program selection -----------------------------------------------------
-//
-// The dispatch-time half of decode planning: given the device arch in front of it and the element
-// dtype the model runs in, WHICH decode stage does a CUDA build run? The principle ported here is
-// FlashInfer's per-arch MSA binding (flashinfer-ai/flashinfer, Apache-2.0, INSPIRE-ONLY): an
-// arch+dtype -> program table consulted at dispatch, with fallback to the generic path when the
-// pair is uncovered. Only the PRINCIPLE is ported — no upstream code, and no Blackwell kernels:
-// Blackwell parts deliberately have no specialized entry below, so they keep the exact generic
-// behavior they had before this table existed. No speed claim attaches to any entry; the table
-// selects a plan, it does not measure one.
-
 // CUDADecodeProgram is the decode-attention program a CUDA build dispatches to for one
 // (device arch, element dtype) pair. It is a PLAN identity, not machine code: every entry maps
 // onto an already-shipped decode stage, so selecting one changes which existing program runs,
@@ -214,14 +203,6 @@ func SelectCUDADecodeProgram(major, minor int, dt Dtype) CUDADecodeProgram {
 	}
 	return cudaGenericDecodeProgram
 }
-
-// ---- Attention backend priority list ----------------------------------------------
-//
-// an ORDERED list of candidate attention backends, each declaring its support envelope over
-// (compute capability, dtype, mask shape, sequence regime). The walk returns the first eligible
-// entry and falls through to the generic path when nothing covers the combination. Only the
-// principle is ported: no upstream code, no new attention kernels, no speed claim. Every entry
-// names an already-shipped stage; selecting one changes which existing program is planned.
 
 // CUDAAttentionMask is the attention mask shape a backend entry may support.
 type CUDAAttentionMask uint8

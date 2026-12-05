@@ -1,23 +1,9 @@
-// / Snapshot incremental-context-update pattern: models privileged system context as
 // independently refreshable typed sources so a resident context is re-baselined only
 // when a source genuinely changes, and a source that is merely unavailable keeps its
 // admitted snapshot instead of being mistaken for removed.
 //
-// Upstream provenance (DIRECT-PORT, closed contract):
-//   repository:  https://github.com/anomalyco/opencode
-//   pin:         4eb29a64f0054672950acf789f2b09487ebfbb20
-//   source:      packages/core/src/system-context/index.ts
-//                https://github.com/anomalyco/opencode/blob/4eb29a64f0054672950acf789f2b09487ebfbb20/packages/core/src/system-context/index.ts
-//   license:     MIT
-//   Copyright (c) 2025 opencode
+// Copyright (c) 2025 opencode (MIT)
 //
-// Semantics mirror the upstream exactly. A Source is one typed value with a
-// namespaced Key, a Load observer, a Baseline render for a fresh generation, an
-// Update render for the incremental delta when the value changes, and an optional
-// Removed render for when the source leaves the registry. The registry composes
-// sources in order and rejects duplicate keys. The Snapshot is the durable
-// comparison state; reconciliation renders ONLY the changed / new / removed sources,
-// never a full re-render.
 
 package agent
 
@@ -34,8 +20,6 @@ import (
 )
 
 // ContextKey is the stable, namespaced identity of one independently refreshable
-// system-context source. Valid keys match the upstream pattern (a namespace segment,
-// a slash, then a path-like segment).
 type ContextKey string
 
 var contextKeyPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._/-]*$`)
@@ -154,8 +138,6 @@ type contextSource[A any] struct {
 func (s *contextSource[A]) Key() ContextKey { return s.key }
 
 // snapshot encodes v and captures its optional removal render. An empty removal
-// render is refused (matching the upstream requireText guard) so a stored removal
-// can never be confused with "no removal renderer".
 func (s *contextSource[A]) snapshot(v A) (SourceSnapshot, error) {
 	enc, err := json.Marshal(v)
 	if err != nil {
@@ -455,30 +437,6 @@ func replaceObservation(entries []observedEntry, previous ContextSnapshot) (Reco
 		Generation: generation,
 	}, nil
 }
-
-// ---------------------------------------------------------------------------
-// Layer memo: reuse the unchanged context layers across consecutive requests.
-//
-// The registry above models a session's system context as independently
-// refreshable typed sources. This section is the sibling seam the ticket asks
-// for: it decomposes ONE rendered request into the three layers the upstream
-// opencode port names, holds the stable ones between consecutive requests, and
-// re-renders / re-tokenizes only the layer that actually changed.
-//
-//   - Source   layer: the leading system block — every RoleSystem message joined
-//     by "\n" plus the folded tool-spec block. It changes only when the system
-//     prompt or the advertised tool list changes.
-//   - Registry layer: the accumulated non-system transcript (user / assistant /
-//     tool turns). It grows by the newest turn between requests.
-//   - Snapshot layer: the rendered, tokenized form actually fed to the model —
-//     the open assistant turn (and any thinking seed) that closes the transcript.
-//
-// The memo NEVER emits an assembly it cannot prove byte-identical to a full
-// rebuild: the mandatory guard below compares the incrementally assembled prompt
-// (and its token ids) against the real full render, and falls back to the full
-// rebuild when they differ. That is the quarantined fallback the ticket's spec
-// line 165 requires.
-// ---------------------------------------------------------------------------
 
 // ContextLayerKind names one of the three context layers a session holds. The
 // names are load-bearing: the ticket's done-condition requires the incremental

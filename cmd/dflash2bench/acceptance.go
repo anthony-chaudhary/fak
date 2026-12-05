@@ -1,12 +1,3 @@
-// acceptance.go prices speculative decoding before a drafter is built.
-//
-// Adapted from wandb/senpai (Apache-2.0),
-// literature_and_guidance/LLM-INFERENCE-OPTIMIZATION-SENPAI-GUIDE.md:294-321,515-555
-// the numerator, drafter cost plus roofline-priced verifier width are the
-// denominator, the best draft length is picked by priced throughput rather than
-// maximized, and acceptance is mocked before any drafter build. The idea is
-// re-expressed in this package; no upstream code was copied.
-
 package main
 
 import (

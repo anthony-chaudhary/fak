@@ -11,25 +11,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-// context_epoch.go — the Context Epoch: the span during which one initially rendered
-// System Context remains the immutable provider-cache baseline, ending at completed
-// compaction, Session movement, or an incompatible context transition that requires a
-// fresh baseline. Without it a provider-side cache hit can return state the current
-// epoch already invalidated.
-//
-//
-//	packages/core/src/system-context/index.ts -> ContextEpochSource, RenderContextEpochBaseline,
-//	                                               ReconcileContextEpoch, ReplaceContextEpoch
-//	packages/core/src/session/context-epoch.ts -> ContextEpoch, ContextEpochStore.Prepare/Reset
-//
-// Upstream keys provider prefix caching on session identity and lets the epoch change
-// that prefix by changing the baseline bytes (session/runner/llm.ts:204-217). Fak's radix
-// namespace is token-addressed rather than content-addressed, so the epoch needs an
-// explicit segment: contextEpochCacheTag folds the session and the baseline sequence into
-// the prefix-cache identity, and a superseded epoch's prefixes become unreachable.
-
-// contextEpochPartSeparator joins rendered baseline and update parts. Ported from the
-// upstream renderer (system-context/index.ts:278).
 const contextEpochPartSeparator = "\n\n"
 
 // contextEpochMaxSessions bounds the durable epoch rows. Eviction only forces the next
@@ -37,49 +18,33 @@ const contextEpochPartSeparator = "\n\n"
 const contextEpochMaxSessions = 4096
 
 // ContextEpochSource is one independently refreshable system-context source: how to
-// observe, compare, and render one value. Ported from SystemContext.Source<A>
-// (system-context/index.ts:31-39).
 type ContextEpochSource struct {
 	// Key is the source's stable namespaced identity.
 	Key string
-	// Load observes the source now. unavailable means observation failed temporarily;
-	// it differs from the source being absent, so a refresh preserves the admitted
-	// snapshot instead of dropping the source (system-context/index.ts:10-16).
+	// Load observes the source now.
 	Load func(ctx context.Context) (value string, unavailable bool)
 	// Baseline renders the source's contribution to a fresh baseline generation.
 	Baseline func(value string) string
-	// Decode maps a stored snapshot value back to its compared form. It is the Go
-	// stand-in for the upstream JSON codec: ok=false means the stored value cannot be
-	// compared, which upstream reports as Incompatible and resolves by replacement
-	// (system-context/index.ts:216-233). A nil Decode compares the raw string.
-	Decode func(stored string) (value string, ok bool)
+	Decode   func(stored string) (value string, ok bool)
 	// Update renders the mid-conversation system message when the value changed but the
-	// epoch survives (context-epoch.ts:70-77). A nil Update means the change has no
-	// in-place representation, so the observation turns the epoch over instead.
 	Update func(previous, current string) string
 	// Removed renders a source that disappeared from the context. A nil Removed means
-	// the disappearance cannot be represented and forces replacement
-	// (system-context/index.ts:236-259).
 	Removed func(previous string) string
 }
 
 // ContextEpochSnapshot is the durable comparison state for one admitted source.
-// Ported from SystemContext.SourceSnapshot (system-context/index.ts:44-46).
 type ContextEpochSnapshot struct {
 	Value   string
 	Removed string
 }
 
 // ContextEpochGeneration is a complete baseline plus the snapshot that produced it.
-// Ported from SystemContext.Generation (system-context/index.ts:53-56).
 type ContextEpochGeneration struct {
 	Baseline string
 	Snapshot map[string]ContextEpochSnapshot
 }
 
 // ContextEpochOutcome classifies one observation of the composed context.
-// Ported from the upstream tagged union ReconcileResult/ReplacementResult
-// (system-context/index.ts:58-75).
 type ContextEpochOutcome uint8
 
 const (
@@ -99,9 +64,6 @@ type ContextEpochObservation struct {
 	BlockedKeys []string
 }
 
-// ContextEpoch is the durable per-session row. Ported from the upstream
-// session_context_epoch table (packages/core/src/session/sql.ts:168-176), minus the
-// agent column: Fak binds the epoch to the harness session that already scopes the turn.
 type ContextEpoch struct {
 	SessionID   string
 	Baseline    string
@@ -129,9 +91,6 @@ func NewContextEpochStore() *ContextEpochStore {
 	return &ContextEpochStore{epochs: make(map[string]ContextEpoch)}
 }
 
-// Prepare drives one provider turn's epoch. It mirrors upstream prepareOnce
-// (context-epoch.ts:39-77): mint once, replace on compaction or an incompatible
-// transition, advance the snapshot in place otherwise.
 func (s *ContextEpochStore) Prepare(ctx context.Context, sessionID string, sources []ContextEpochSource, replacementSeq, latestSeq int64) ContextEpochPrepared {
 	if s == nil || strings.TrimSpace(sessionID) == "" {
 		return ContextEpochPrepared{Outcome: ContextEpochInitializationBlocked}
@@ -181,15 +140,12 @@ func (s *ContextEpochStore) Prepare(ctx context.Context, sessionID string, sourc
 		return ContextEpochPrepared{Epoch: epoch, Outcome: ContextEpochReplacementReady, Turnover: true}
 	default: // ContextEpochUpdated
 		// advance writes the snapshot alone: the baseline and its sequence — the
-		// provider-cache baseline this epoch froze — do not move (context-epoch.ts:159-174).
 		stored.Snapshot = obs.Snapshot
 		s.store(stored)
 		return ContextEpochPrepared{Epoch: stored, Outcome: ContextEpochUpdated, Update: obs.Text}
 	}
 }
 
-// Reset drops the session's epoch so the destination must re-initialize. Ported from
-// upstream reset (context-epoch.ts:111-118), reached on Session movement.
 func (s *ContextEpochStore) Reset(sessionID string) {
 	if s == nil || strings.TrimSpace(sessionID) == "" {
 		return
@@ -223,7 +179,6 @@ func (s *ContextEpochStore) store(epoch ContextEpoch) {
 }
 
 // RenderContextEpochBaseline creates the immutable baseline and durable snapshot for a
-// new generation. Ported from initialize (system-context/index.ts:194-214).
 func RenderContextEpochBaseline(ctx context.Context, sources []ContextEpochSource) ContextEpochObservation {
 	entries, blocked := observeContextEpochSources(ctx, sources)
 	if len(blocked) > 0 {
@@ -235,9 +190,6 @@ func RenderContextEpochBaseline(ctx context.Context, sources []ContextEpochSourc
 	return ContextEpochObservation{Outcome: ContextEpochReplacementReady, Generation: initializeContextEpoch(entries)}
 }
 
-// ReconcileContextEpoch reconciles current source values with one active generation.
-// Ported from reconcile (system-context/index.ts:216-259): a change the snapshot cannot
-// represent falls through to replacement rather than silently mutating the baseline.
 func ReconcileContextEpoch(ctx context.Context, sources []ContextEpochSource, previous map[string]ContextEpochSnapshot) ContextEpochObservation {
 	entries, _ := observeContextEpochSources(ctx, sources)
 	obs := reconcileContextEpochObservation(entries, previous)
@@ -248,7 +200,6 @@ func ReconcileContextEpoch(ctx context.Context, sources []ContextEpochSource, pr
 }
 
 // ReplaceContextEpoch creates a complete replacement generation, or blocks while an
-// admitted source is unavailable. Ported from replace (system-context/index.ts:261-269).
 func ReplaceContextEpoch(ctx context.Context, sources []ContextEpochSource, previous map[string]ContextEpochSnapshot) ContextEpochObservation {
 	entries, _ := observeContextEpochSources(ctx, sources)
 	return replaceContextEpochObservation(entries, previous)
@@ -355,8 +306,6 @@ func reconcileContextEpochObservation(entries []contextEpochEntry, previous map[
 	for _, entry := range entries {
 		stored, admitted := previous[entry.source.Key]
 		if !entry.loaded {
-			// Unavailable preserves the admitted snapshot and contributes no text
-			// (system-context/index.ts:288-291).
 			if admitted {
 				snapshot[entry.source.Key] = stored
 			}
@@ -408,9 +357,6 @@ func reconcileContextEpochObservation(entries []contextEpochEntry, previous map[
 }
 
 // compare maps a stored snapshot value back to the comparable form the freshly loaded
-// value is checked against. ok=false means the stored value cannot be decoded, which
-// upstream reports as Incompatible and resolves by replacement
-// (system-context/index.ts:216-233). A nil Decode compares the raw string.
 func (e contextEpochEntry) compare(stored ContextEpochSnapshot) (string, bool) {
 	if e.source.Decode != nil {
 		return e.source.Decode(stored.Value)
@@ -419,7 +365,6 @@ func (e contextEpochEntry) compare(stored ContextEpochSnapshot) (string, bool) {
 }
 
 // snapshotOf records the source's admitted value, with the removal text when the source
-// can render one (system-context/index.ts:39).
 func (e contextEpochEntry) snapshotOf(value string) ContextEpochSnapshot {
 	snap := ContextEpochSnapshot{Value: value}
 	if e.source.Removed != nil {
@@ -439,8 +384,6 @@ func (e contextEpochEntry) renderUpdate(previous, current string) (string, bool)
 	return requireContextEpochText(e.source.Key, e.source.Update(previous, current))
 }
 
-// requireContextEpochText mirrors upstream requireText (system-context/index.ts:319-322):
-// a source that renders nothing is a defect, not an empty contribution.
 func requireContextEpochText(key, text string) (string, bool) {
 	if strings.TrimSpace(text) == "" {
 		return "", false
@@ -486,8 +429,6 @@ func newContextEpochGate(armed bool) *ContextEpochGate {
 func (g *ContextEpochGate) isArmed() bool { return g != nil && g.armed }
 
 // bind prepares this turn's epoch and folds its isolation tag into the prefix-cache
-// identity already bound for the turn. A turn with no session identity gets no epoch:
-// upstream keys prefix caching on session identity, so there is nothing to isolate.
 func (g *ContextEpochGate) bind(ctx context.Context, messages []agent.Message) context.Context {
 	if !g.isArmed() || ctx == nil {
 		return ctx

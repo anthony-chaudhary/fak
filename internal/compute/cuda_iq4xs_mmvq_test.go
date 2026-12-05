@@ -12,7 +12,6 @@ import (
 )
 
 // cuda_iq4xs_mmvq_test.go — resident IQ4_XS CUDA GEMV / MMVQ / dequant-split GEMM
-// (cuda/iq4xs_mmvq.cuh, ported from llama.cpp @571d0d54, MIT).
 //
 // Runs in both builds. Pure Go: the C ABI/source contract plus thread-for-thread replays of
 // the three kernels (k_iq4xs_gemv lanes, vec_dot_iq4_xs_q8_1 over every (kbx, iqs) that

@@ -1,8 +1,6 @@
 // Copyright (c) 2026 fak contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// INSPIRE-ONLY clean-room adaptation of NVIDIA/knavigator
-// workload scenario grammar and scheduler-under-test harness for native
 // batching and admission tests in internal/gateway.
 package gateway
 
