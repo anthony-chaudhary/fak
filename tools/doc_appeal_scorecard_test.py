@@ -360,6 +360,119 @@ def test_main_advisory_by_default_and_strict_gates() -> None:
         assert strict_rc == 1, strict_rc
 
 
+# --- v3 checks: dense numbers, acronym burst, code soup, drought, giant list, monolith, stub, wide table ---
+
+def test_clarity_flags_dense_number_cluster() -> None:
+    md = ("# T\n\nAt 16K context, prefill hits 1200 tok/s, decode hits 85 tok/s, "
+          "latency is 14 ms, memory is 12 GB, and speedup is 2.4×.\n")
+    c = das.axis_clarity(das.parse(md))
+    assert any("dense number cluster" in d for d in c["defects"]), c["defects"]
+
+
+def test_clarity_dense_number_excludes_dates_years_and_sections() -> None:
+    md = ("# T\n\nIn 2026 on 2026-12-05 under §3 and §4, throughput rose 2.5× to 120 tok/s.\n")
+    c = das.axis_clarity(das.parse(md))
+    assert not any("dense number cluster" in d for d in c["defects"]), c["defects"]
+
+
+def test_clarity_flags_acronym_burst_and_spares_common() -> None:
+    bad = "# T\n\nThe QWEN module links NVFP, CUDA, GGUF, and ROPE in one pass.\n"
+    c_bad = das.axis_clarity(das.parse(bad))
+    assert any("acronym burst" in d for d in c_bad["defects"]), c_bad["defects"]
+
+    ok = "# T\n\nThe API CLI uses JSON over HTTP on CPU and GPU.\n"
+    c_ok = das.axis_clarity(das.parse(ok))
+    assert not any("acronym burst" in d for d in c_ok["defects"]), c_ok["defects"]
+
+
+def test_voice_flags_inline_code_soup() -> None:
+    md = "# T\n\nPass `a`, `b`, `c`, `d`, `e`, and `f` to configure the server.\n"
+    v = das.axis_voice(das.parse(md))
+    assert any("inline-code soup" in d for d in v["defects"]), v["defects"]
+
+
+def test_scannability_flags_visual_break_drought() -> None:
+    para = " ".join(["word"] * 75) + "."
+    md = "# T\n\n" + "\n\n".join([para, para, para, para]) + "\n"
+    s = das.axis_scannability(das.parse(md))
+    assert any("visual-break drought" in d for d in s["defects"]), s["defects"]
+
+
+def test_scannability_flags_ungrouped_giant_list_and_spares_subgrouped() -> None:
+    flat = "# T\n\n" + "\n".join(f"- item {i}" for i in range(12)) + "\n"
+    s_flat = das.axis_scannability(das.parse(flat))
+    assert any("ungrouped giant list" in d for d in s_flat["defects"]), s_flat["defects"]
+
+    grouped = "# T\n\n" + "\n".join(
+        f"- item {i}\n  - sub {i}" if i == 5 else f"- item {i}" for i in range(12)
+    ) + "\n"
+    s_grouped = das.axis_scannability(das.parse(grouped))
+    assert not any("ungrouped giant list" in d for d in s_grouped["defects"]), s_grouped["defects"]
+
+
+def test_scannability_flags_wide_and_dense_table_soft() -> None:
+    wide = ("# T\n\n| A | B | C | D | E | F | G |\n"
+            "|---|---|---|---|---|---|---|\n"
+            "| 1 | 2 | 3 | 4 | 5 | 6 | 7 |\n")
+    s = das.axis_scannability(das.parse(wide))
+    assert any("wide/dense table" in x for x in s["soft"]), s["soft"]
+    assert not any("wide/dense table" in x for x in s["defects"]), s["defects"]
+
+
+def test_organization_flags_monolith_h2_and_spares_h3_subdivided() -> None:
+    body = " ".join(["word"] * 50) + "."
+    mono = "# T\n\n## Big\n\n" + "\n\n".join([body] * 20) + "\n"
+    o_mono = das.axis_organization(das.parse(mono))
+    assert any("monolith H2 section" in d for d in o_mono["defects"]), o_mono["defects"]
+
+    split = "# T\n\n## Big\n\n### Part A\n\n" + "\n\n".join([body] * 20) + "\n"
+    o_split = das.axis_organization(das.parse(split))
+    assert not any("monolith H2 section" in d for d in o_split["defects"]), o_split["defects"]
+
+
+def test_organization_flags_stub_h2_and_spares_linked_h2() -> None:
+    stub = "# T\n\n## Empty\n\nToo short.\n\n## Next\n\nEnough words here to pass the twelve word minimum for a section.\n"
+    o_stub = das.axis_organization(das.parse(stub))
+    assert any("stub H2 section" in d for d in o_stub["defects"]), o_stub["defects"]
+
+    linked = "# T\n\n## Links\n\nSee [guide](GETTING-STARTED.md).\n"
+    o_linked = das.axis_organization(das.parse(linked))
+    assert not any("stub H2 section" in d for d in o_linked["defects"]), o_linked["defects"]
+
+
+def test_profile_detection_and_reference_soft_rules() -> None:
+    assert das.detect_profile("README.md") == "frontdoor"
+    assert das.detect_profile("GETTING-STARTED.md") == "guide"
+    assert das.detect_profile("docs/standards/human-doc-design.md") == "reference"
+    assert das.detect_profile("unknown/custom.md") == "frontdoor"
+
+    ref_doc = "# Spec\n\nSpec is a reference guide for the system.\n\n## Details\n\n" + " ".join(["word"] * 20) + ".\n"
+    sc_front = das.score_doc(ref_doc, "README.md", profile="frontdoor")
+    sc_ref = das.score_doc(ref_doc, "docs/standards/spec.md", profile="reference")
+    assert any("TL;DR" in d for d in sc_front["defects"]), sc_front["defects"]
+    assert not any("TL;DR" in d for d in sc_ref["defects"]), sc_ref["defects"]
+
+
+def test_corpus_mode_excludes_ledgers_and_emits_json() -> None:
+    import contextlib
+    import io
+    import json
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "README.md").write_text("# fak\n\nfak is a local runtime.\n\n> **TL;DR:** Fast.\n\n## Try\n\n```sh\nfak up\n```\n", encoding="utf-8")
+        (root / "CLAIMS.md").write_text("# Claims\n\n- [SHIPPED] thing\n", encoding="utf-8")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = das.main(["--workspace", str(root), "--corpus", "--json"])
+        assert rc == 0, rc
+        data = json.loads(buf.getvalue())
+        assert data["schema"] == das.CORPUS_SCHEMA, data
+        paths = [d["path"] for d in data["docs"]]
+        assert "README.md" in paths, paths
+        assert "CLAIMS.md" not in paths, paths
+
+
 # --- self-contained runner (mirrors readme_freshness_audit_test.py) --------
 
 def main() -> int:

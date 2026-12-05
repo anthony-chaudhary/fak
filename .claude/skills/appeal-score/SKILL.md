@@ -69,9 +69,17 @@ mechanical fact. Weigh them rather than grinding on them.
 > **v2 calibration (2026-06-23).** The thresholds above were tightened after the
 > front door saturated v1 (95/100, four trivial defects): a front page is *skimmed*,
 > so its sentence/paragraph budgets are stricter than a body doc's, the bold flood
-> was promoted SOFT→HARD, and a dense or unanchored lead is now HARD. The README
-> lands in the low 50s on v2 — real headroom again — and an appeal pass drives it
-> back toward the 90s, worst-axis-first.
+> was promoted SOFT→HARD, and a dense or unanchored lead is now HARD.
+
+> **v3 human-design checks & profiles (2026-12-05).** Added profile-aware budgets
+> (`--profile {frontdoor,guide,reference}`, auto-detected from path), `--corpus`
+> mode over human-facing `CORE_DOCS`, and structural/cognitive-load checks aligned
+> with [docs/standards/human-doc-design.md](../../../docs/standards/human-doc-design.md):
+> dense number clusters (>=5 metrics/sentence), inline-code soup (>=6 spans/sentence),
+> acronym bursts (>=4 uncommon acronyms/sentence), visual-break droughts (>=280 prose
+> words), ungrouped giant lists (>=12 flat items), monolith H2 sections (>900 words
+> without H3s), stub H2 sections (<12 words with no list/table/code/link), and
+> wide/dense tables (SOFT).
 
 ---
 
@@ -81,7 +89,9 @@ From the repo root:
 
 ```bash
 python tools/doc_appeal_scorecard.py                       # human scorecard for README.md
-python tools/doc_appeal_scorecard.py --target docs/FAQ.md  # any other doc
+python tools/doc_appeal_scorecard.py --target docs/FAQ.md  # auto-detects reference profile
+python tools/doc_appeal_scorecard.py --target docs/standards/human-doc-design.md --profile reference --strict
+python tools/doc_appeal_scorecard.py --corpus              # score all human-facing CORE_DOCS
 python tools/doc_appeal_scorecard.py --json                # machine payload (the loop uses this)
 ```
 

@@ -74,9 +74,102 @@ from statistics import pstdev
 from typing import Any
 
 SCHEMA = "fleet-doc-appeal-scorecard/1"
+CORPUS_SCHEMA = "fleet-doc-appeal-corpus/1"
 
 DEFAULT_TARGET_REL = "README.md"
 VERSION_REL = "VERSION"
+
+PROFILES: dict[str, dict[str, Any]] = {
+    "frontdoor": {
+        "first_action_max_line": 18,
+        "lead_dense_hard": 180,
+        "anchor_max_content": 12,
+        "first_action_missing_hard": False,
+        "first_action_deep_hard": True,
+        "tldr_missing_hard": True,
+    },
+    "guide": {
+        "first_action_max_line": 30,
+        "lead_dense_hard": 220,
+        "anchor_max_content": 16,
+        "first_action_missing_hard": False,
+        "first_action_deep_hard": True,
+        "tldr_missing_hard": True,
+    },
+    "reference": {
+        "first_action_max_line": 30,
+        "lead_dense_hard": 240,
+        "anchor_max_content": 18,
+        "first_action_missing_hard": False,
+        "first_action_deep_hard": False,
+        "tldr_missing_hard": False,
+    },
+}
+
+_GUIDE_BASENAMES = {
+    "getting-started.md",
+    "tutorial.md",
+    "onboarding.md",
+    "adopter-playbook.md",
+}
+_REFERENCE_BASENAMES = {
+    "architecture.md",
+    "policy.md",
+    "extending.md",
+    "faq.md",
+    "contributing.md",
+    "security.md",
+    "intent.md",
+    "human-attention.md",
+}
+
+CORPUS_EXCLUDE = {
+    "CLAIMS.md",
+    "BENCHMARK-AUTHORITY.md",
+    "STATUS.md",
+    "INDEX.md",
+    "CHANGELOG.md",
+}
+
+_FALLBACK_CORE_DOCS: list[str] = [
+    "README.md",
+    "START-HERE.md",
+    "INSTALL.md",
+    "docs/index.md",
+    "GETTING-STARTED.md",
+    "docs/fak/tutorial.md",
+    "cmd/simpledemo/README.md",
+    "docs/repro-packet.md",
+    "docs/integrations/adopter-playbook.md",
+    "docs/concepts-and-story.md",
+    "docs/explainers/policy-in-the-kernel.md",
+    "docs/explainers/addressable-kv-cache.md",
+    "docs/explainers/sota-optimizations.md",
+    "docs/notes/EXPLAINER-trust-floor-two-lenses-2026-06-17.md",
+    "docs/notes/SCALING-LAWS-OF-AGENTS-2026-06-19.md",
+    "ARCHITECTURE.md",
+    "POLICY.md",
+    "EXTENDING.md",
+    "docs/FAQ.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+]
+
+
+def detect_profile(target_rel: str) -> str:
+    """Auto-detect doc profile (frontdoor, guide, reference) from target path."""
+    norm = target_rel.replace("\\", "/").lstrip("./").lower()
+    base = Path(norm).name
+    if base in ("readme.md", "start-here.md"):
+        return "frontdoor"
+    if base in _GUIDE_BASENAMES:
+        return "guide"
+    if (base in _REFERENCE_BASENAMES
+            or norm.startswith(("docs/standards/", "docs/explainers/"))
+            or "/docs/standards/" in norm
+            or "/docs/explainers/" in norm):
+        return "reference"
+    return "frontdoor"
 
 # Per-axis weights for the composite appeal score. The early-adopter lens leans
 # the weights toward "do I get it fast" (priority) and "does it read human"
@@ -234,6 +327,31 @@ _X_NOT_Y_RE = re.compile(
 )
 # A bold-emphasis span (**x** or __x__) — counted for the emphasis-flood signal.
 _BOLD_RE = re.compile(r"\*\*[^*\n]+\*\*|(?<!_)__[^_\n]+__(?!_)")
+# v3 human-design thresholds & patterns.
+DENSE_NUMBER_THRESHOLD = 5
+INLINE_CODE_SOUP_THRESHOLD = 6
+ACRONYM_BURST_THRESHOLD = 4
+VISUAL_BREAK_DROUGHT_WORDS = 280
+GIANT_LIST_ITEMS = 12
+MONOLITH_SECTION_WORDS = 900
+STUB_SECTION_WORDS = 12
+WIDE_TABLE_COLS = 6
+DENSE_TABLE_CELL_WORDS = 40
+
+COMMON_ACRONYMS: set[str] = {
+    "API", "CLI", "CPU", "GPU", "URL", "HTTP", "HTTPS", "JSON", "YAML",
+    "HTML", "CSS", "SQL", "UTF", "FAQ", "TLDR", "LLM", "LLMS", "OS",
+    "SDK", "MCP", "ROI", "SLA", "SSE", "PDF", "CSV", "PNG", "SVG",
+}
+_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+_ACRONYM_RE = re.compile(r"\b[A-Z]{3,}\b")
+_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+_SECTION_REF_RE = re.compile(r"§\s*\d+(?:\.\d+)*")
+_BARE_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b(?!\s*(?:ms|us|µs|ns|s|%|×|x|GB|MB|KB|TB|tok/s))")
+_MODEL_NUM_RE = re.compile(r"\b(?:RTX|GTX|PRO|RX|M[1-9]|Qwen|SmolLM)\s+(?:PRO\s+)?\d+\b", re.IGNORECASE)
+_METRIC_NUM_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])\d+(?:[.,/]\d+)?(?:[%×x]|\s*(?:ms|us|µs|ns|s|sec|min|hr|tok/s|tokens/s|req/s|GB|MB|KB|TB|GiB|MiB|KiB|B|k|K|M))?\b"
+)
 # A paste-able shell command inside a fenced block (cheap heuristic: a known verb
 # at a line start within code).
 _CMD_RE = re.compile(r"^\s*(?:\$\s*)?(go|fak|curl|make|python|pip|brew|docker|git|sh|npm|cargo)\b")
@@ -263,6 +381,8 @@ class Doc:
         # Prose blocks: consecutive prose/list/quote lines joined, inline markup
         # stripped — the unit for sentence + paragraph analysis.
         self.prose_blocks: list[tuple[int, str]] = []
+        # Raw prose blocks (inline markup preserved) for inline-code density checks.
+        self.raw_prose_blocks: list[tuple[int, str]] = []
         # Block-start linenos of blocks that are genuine multi-item lists (>= 2
         # bullets). A list is the *remedy* for a wall of text, not a wall itself —
         # the scannability axis exempts these from the wall-of-text check. A lone
@@ -273,6 +393,7 @@ class Doc:
 
         block_start = 0
         block_buf: list[str] = []
+        raw_buf: list[str] = []
         block_list_items = 0
         for lineno, raw, kind in self.lines:
             if kind not in ("code", "comment", "frontmatter", "script"):
@@ -290,16 +411,20 @@ class Doc:
                     block_start = lineno
                     block_list_items = 0
                 block_buf.append(_strip_inline(raw))
+                raw_buf.append(re.sub(r"^\s*(?:>+\s*|[-*+]\s+|\d+\.\s+)", "", raw).strip())
                 if kind == "list":
                     block_list_items += 1
             else:
                 if block_buf:
                     self.prose_blocks.append((block_start, " ".join(block_buf).strip()))
+                    self.raw_prose_blocks.append((block_start, " ".join(raw_buf).strip()))
                     if block_list_items >= 2:
                         self.list_blocks.add(block_start)
                     block_buf = []
+                    raw_buf = []
         if block_buf:
             self.prose_blocks.append((block_start, " ".join(block_buf).strip()))
+            self.raw_prose_blocks.append((block_start, " ".join(raw_buf).strip()))
             if block_list_items >= 2:
                 self.list_blocks.add(block_start)
 
@@ -310,6 +435,11 @@ class Doc:
         # and masquerade as one giant overlong run-on — that is a measurement
         # artifact, not a prose defect.
         self.sentences = [s for _, b in self.prose_blocks for s in _split_sentences(b)]
+        # Track prose-only blocks (excluding multi-item lists) for dense-number checks,
+        # since moving dense metrics into bulleted lists is the intended remedy.
+        self.prose_only_sentences: list[str] = [
+            s for ln, b in self.prose_blocks if ln not in self.list_blocks for s in _split_sentences(b)
+        ]
         self.prose_words = _wordcount(self.prose_text)
 
 
@@ -468,10 +598,19 @@ def _snip(s: str, n: int = 56) -> str:
 # defects = HARD units of appeal-debt; soft = score-only judgment nudges.
 # ---------------------------------------------------------------------------
 
+def _extract_metric_tokens(sent: str) -> set[str]:
+    cleaned = _DATE_RE.sub(" ", sent)
+    cleaned = _SECTION_REF_RE.sub(" ", cleaned)
+    cleaned = _MODEL_NUM_RE.sub(" ", cleaned)
+    cleaned = _BARE_YEAR_RE.sub(" ", cleaned)
+    return {m.group(0).strip() for m in _METRIC_NUM_RE.finditer(cleaned)}
+
+
 def axis_clarity(doc: Doc) -> dict[str, Any]:
     defects: list[str] = []
     soft: list[str] = []
-    overlong = runon = longish = 0
+    overlong = runon = longish = dense_nums = acronym_bursts = 0
+    prose_only_set = set(doc.prose_only_sentences)
     for sent in doc.sentences:
         w = _wordcount(sent)
         if w == 0:
@@ -484,6 +623,17 @@ def axis_clarity(doc: Doc) -> dict[str, Any]:
         if sent.count(",") >= SENT_RUNON_COMMAS:
             runon += 1
             defects.append(f"run-on ({sent.count(',')} commas): “{_snip(sent)}”")
+        if sent in prose_only_set:
+            metrics = _extract_metric_tokens(sent)
+            if len(metrics) >= DENSE_NUMBER_THRESHOLD:
+                dense_nums += 1
+                defects.append(f"dense number cluster ({len(metrics)} metrics in one sentence): “{_snip(sent)}”")
+        acronyms = {a for a in _ACRONYM_RE.findall(sent) if a not in COMMON_ACRONYMS}
+        if len(acronyms) >= ACRONYM_BURST_THRESHOLD:
+            acronym_bursts += 1
+            defects.append(
+                f"acronym burst ({len(acronyms)} acronyms: {', '.join(sorted(acronyms)[:5])}): “{_snip(sent)}”"
+            )
     n = max(1, len(doc.sentences))
     pct_long = 100 * (overlong + longish) / n
     passives = len(_PASSIVE_RE.findall(doc.prose_text))
@@ -493,6 +643,8 @@ def axis_clarity(doc: Doc) -> dict[str, Any]:
     score = 100.0
     score -= min(44, 4 * overlong)
     score -= min(18, 2.5 * runon)
+    score -= min(18, 3 * dense_nums)
+    score -= min(16, 3 * acronym_bursts)
     if pct_long > 18:
         score -= min(20, (pct_long - 18) * 0.6)
     if flesch < FLESCH_FLOOR:
@@ -503,13 +655,20 @@ def axis_clarity(doc: Doc) -> dict[str, Any]:
         soft.append(f"passive-voice density {passive_density:.0%} of sentences")
 
     detail = (f"{len(doc.sentences)} sentences · {overlong} overlong · {runon} run-on · "
+              f"{dense_nums} dense-num · {acronym_bursts} acronym-burst · "
               f"{pct_long:.0f}% long · Flesch {flesch:.0f}")
     return {"axis": "clarity", "score": _clamp(score), "detail": detail,
             "defects": defects, "soft": soft}
 
 
-def axis_priority(doc: Doc) -> dict[str, Any]:
+def axis_priority(doc: Doc, *, profile: str = "frontdoor") -> dict[str, Any]:
     """Early-adopter lens: a crisp definition fast, a short path to value."""
+    cfg = PROFILES.get(profile, PROFILES["frontdoor"])
+    first_action_max = cfg["first_action_max_line"]
+    lead_dense_hard = cfg["lead_dense_hard"]
+    tldr_missing_hard = cfg["tldr_missing_hard"]
+    first_action_deep_hard = cfg["first_action_deep_hard"]
+
     defects: list[str] = []
     soft: list[str] = []
     score = 100.0
@@ -539,31 +698,41 @@ def axis_priority(doc: Doc) -> dict[str, Any]:
     has_tldr = bool(re.search(r"\bTL;?DR\b|\bin short\b|\bin one line\b|\bone-liner\b",
                               head_raw, re.IGNORECASE)) or _early_blockquote(doc)
     if not has_tldr:
-        defects.append("no TL;DR / one-line summary block above the fold (a skimmer's lift)")
-        score -= 12
+        msg = "no TL;DR / one-line summary block above the fold (a skimmer's lift)"
+        if tldr_missing_hard:
+            defects.append(msg)
+            score -= 12
+        else:
+            soft.append(msg)
+            score -= 4
 
     # 3. Time-to-first-action: how deep before a paste-able command or a "try it"
     # link. Measured in content-line index (scaffolding excluded).
     first_action = _first_action_content_index(doc)
     if first_action is None:
         soft.append("no paste-able command or 'try it' link found")
-        score -= 8
-    elif first_action > FIRST_ACTION_MAX_LINE:
-        defects.append(f"first paste-able action is deep (content line {first_action} "
-                       f"> {FIRST_ACTION_MAX_LINE}) — early adopters want to *do* something sooner")
-        score -= 16
+        score -= 8 if first_action_deep_hard else 3
+    elif first_action > first_action_max:
+        msg = (f"first paste-able action is deep (content line {first_action} "
+               f"> {first_action_max}) — early adopters want to *do* something sooner")
+        if first_action_deep_hard:
+            defects.append(msg)
+            score -= 16
+        else:
+            soft.append(msg)
+            score -= 5
 
     # 4. Lead density: a giant opening block of prose before the first section
     # break makes an early adopter wade an essay to reach the path to value. HARD
     # past the floor, one more unit per step over (capped) — front-load the value
     # and push the framing down.
     fold_words = _words_before_first_break(doc)
-    if fold_words > LEAD_DENSE_HARD:
-        over = fold_words - LEAD_DENSE_HARD
+    if fold_words > lead_dense_hard:
+        over = fold_words - lead_dense_hard
         units = 1 + min(LEAD_DENSE_CAP - 1, over // LEAD_DENSE_STEP)
         for _ in range(units):
             defects.append(f"dense lead: {fold_words} prose words before the first section break "
-                           f"(> {LEAD_DENSE_HARD}) — front-load the value, push the framing down")
+                           f"(> {lead_dense_hard}) — front-load the value, push the framing down")
         score -= min(40, 16 + 9 * (units - 1))
     elif fold_words > 120:
         soft.append(f"{fold_words}-word lead before the first section break (dense opener)")
@@ -720,6 +889,17 @@ def axis_voice(doc: Doc, *, workspace: Path | None = None, target_rel: str = "")
     if bold_over > bold_debt:
         soft.append(f"{bold_over - bold_debt} further bold spans past budget (capped at {BOLD_DEFECT_CAP})")
 
+    # v3 HARD: inline code / backtick soup (>= 6 inline code spans in a prose sentence).
+    code_soup = 0
+    for _ln, raw_block in doc.raw_prose_blocks:
+        for raw_sent in _split_sentences(raw_block):
+            n_code = len(_INLINE_CODE_RE.findall(raw_sent))
+            if n_code >= INLINE_CODE_SOUP_THRESHOLD:
+                code_soup += 1
+                defects.append(
+                    f"inline-code soup ({n_code} code spans in one sentence): “{_snip(_strip_inline(raw_sent))}”"
+                )
+
     # SOFT: hedging density.
     hedges = sum(len(re.findall(r"\b" + re.escape(h) + r"\b", low)) for h in HEDGE_WORDS)
     if hedges > max(2, doc.prose_words // 400):
@@ -743,10 +923,11 @@ def axis_voice(doc: Doc, *, workspace: Path | None = None, target_rel: str = "")
     score -= 1.5 * capped
     score -= 4 * max(0, notxy - NOT_X_BUT_Y_BUDGET)
     score -= 1.7 * bold_debt
+    score -= min(16, 3 * code_soup)
     score -= 3 * len(soft)
     detail = (f"{len(cliche_hits)} cliché · {len(scaffold_hits)} scaffold · "
               f"{n_dash} em-dashes (budget {budget}) · {notxy} contrast-frame · "
-              f"{bold_spans} bold (budget {bold_budget}) · {hedges} hedges")
+              f"{bold_spans} bold (budget {bold_budget}) · {code_soup} code-soup · {hedges} hedges")
     if jargon_hits or alt_hits or graphic_hits:
         detail += f" · {len(jargon_hits)} jargon · {alt_hits} alt · {graphic_hits} graphic"
     return {"axis": "voice", "score": _clamp(score), "detail": detail,
@@ -771,6 +952,98 @@ def axis_scannability(doc: Doc) -> dict[str, Any]:
             defects.append(f"wall-of-text paragraph (line {ln}, {w} words) — break it up")
     score -= min(54, 8 * walls)
 
+    # v3 HARD: visual-break drought (>= 220 consecutive prose words across adjacent
+    # paragraphs without heading, list, table, blockquote, hr, or code block).
+    droughts = 0
+    run_words = 0
+    run_start = 0
+    for ln, raw, kind in doc.lines:
+        if kind == "prose":
+            if run_words == 0:
+                run_start = ln
+            run_words += _wordcount(_strip_inline(raw))
+        elif kind in ("blank", "comment", "frontmatter", "script"):
+            continue
+        else:
+            if run_words >= VISUAL_BREAK_DROUGHT_WORDS:
+                droughts += 1
+                defects.append(
+                    f"visual-break drought (line {run_start}, {run_words} consecutive prose words "
+                    f"without heading/list/table/code/quote)"
+                )
+            run_words = 0
+    if run_words >= VISUAL_BREAK_DROUGHT_WORDS:
+        droughts += 1
+        defects.append(
+            f"visual-break drought (line {run_start}, {run_words} consecutive prose words "
+            f"without heading/list/table/code/quote)"
+        )
+    score -= min(24, 8 * droughts)
+
+    # v3 HARD: ungrouped giant list (>= 12 consecutive flat list items without
+    # heading, paragraph break, or sub-grouping).
+    giant_lists = 0
+    flat_items = 0
+    list_start = 0
+    for ln, raw, kind in doc.lines:
+        if kind == "list":
+            indent = len(raw) - len(raw.lstrip())
+            if indent >= 2:
+                flat_items = 0
+                continue
+            if flat_items == 0:
+                list_start = ln
+            flat_items += 1
+        elif kind in ("blank", "comment", "frontmatter", "script"):
+            continue
+        else:
+            if flat_items >= GIANT_LIST_ITEMS:
+                giant_lists += 1
+                defects.append(
+                    f"ungrouped giant list (line {list_start}, {flat_items} flat items >= {GIANT_LIST_ITEMS} "
+                    f"— group under H3s or a table)"
+                )
+            flat_items = 0
+    if flat_items >= GIANT_LIST_ITEMS:
+        giant_lists += 1
+        defects.append(
+            f"ungrouped giant list (line {list_start}, {flat_items} flat items >= {GIANT_LIST_ITEMS} "
+            f"— group under H3s or a table)"
+        )
+    score -= min(20, 6 * giant_lists)
+
+    # v3 SOFT: wide or dense markdown table (> 6 columns or any cell > 40 words).
+    tbl_start = 0
+    tbl_max_cols = 0
+    tbl_max_cell = 0
+    for ln, raw, kind in doc.lines:
+        if kind == "table":
+            if tbl_start == 0:
+                tbl_start = ln
+                tbl_max_cols = 0
+                tbl_max_cell = 0
+            cells = [c.strip() for c in raw.strip().strip("|").split("|")]
+            if cells and all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c):
+                continue
+            tbl_max_cols = max(tbl_max_cols, len(cells))
+            for c in cells:
+                tbl_max_cell = max(tbl_max_cell, _wordcount(_strip_inline(c)))
+        else:
+            if tbl_start:
+                if tbl_max_cols > WIDE_TABLE_COLS or tbl_max_cell > DENSE_TABLE_CELL_WORDS:
+                    soft.append(
+                        f"wide/dense table (line {tbl_start}: {tbl_max_cols} cols, "
+                        f"max {tbl_max_cell} words/cell)"
+                    )
+                    score -= 5
+                tbl_start = 0
+    if tbl_start and (tbl_max_cols > WIDE_TABLE_COLS or tbl_max_cell > DENSE_TABLE_CELL_WORDS):
+        soft.append(
+            f"wide/dense table (line {tbl_start}: {tbl_max_cols} cols, "
+            f"max {tbl_max_cell} words/cell)"
+        )
+        score -= 5
+
     # Heading cadence: a long doc needs section anchors a skimmer can jump between.
     n_content = len(doc.content)
     n_head = len(doc.headings)
@@ -792,14 +1065,17 @@ def axis_scannability(doc: Doc) -> dict[str, Any]:
         soft.append(f"inconsistent product-name casing in prose: {sorted(name_variants)}")
         score -= 6
 
-    detail = (f"{walls} wall(s) · {n_head} headings / {n_content} content lines · "
-              f"tables={has_table} lists={has_list}")
+    detail = (f"{walls} wall(s) · {droughts} drought(s) · {giant_lists} giant-list(s) · "
+              f"{n_head} headings / {n_content} content lines · tables={has_table} lists={has_list}")
     return {"axis": "scannability", "score": _clamp(score), "detail": detail,
             "defects": defects, "soft": soft}
 
 
-def axis_organization(doc: Doc) -> dict[str, Any]:
+def axis_organization(doc: Doc, *, profile: str = "frontdoor") -> dict[str, Any]:
     """One title, a clean heading hierarchy, balanced sections, a sensible arc."""
+    cfg = PROFILES.get(profile, PROFILES["frontdoor"])
+    anchor_max = cfg["anchor_max_content"]
+
     defects: list[str] = []
     soft: list[str] = []
     score = 100.0
@@ -830,11 +1106,48 @@ def axis_organization(doc: Doc) -> dict[str, Any]:
     h2_lines = [ln for lvl, _t, ln in doc.headings if lvl == 2]
     if h2_lines:
         before_first_h2 = sum(1 for ln, _r, _k in doc.content if ln < min(h2_lines))
-        if before_first_h2 > ANCHOR_MAX_CONTENT:
+        if before_first_h2 > anchor_max:
             defects.append(f"unanchored lead: {before_first_h2} content lines before the first H2 "
-                           f"section anchor (> {ANCHOR_MAX_CONTENT}) — a skimmer's outline is blank "
+                           f"section anchor (> {anchor_max}) — a skimmer's outline is blank "
                            f"until deep in; add an early anchor or lift a section up")
             score -= 16
+
+    # v3 HARD: monolith H2 sections (> 900 prose words and 0 H3 subdivisions)
+    # and stub H2 sections (< 12 prose words and no list/table/code/link).
+    monoliths = stubs = 0
+    h2_headings = [(txt, ln) for lvl, txt, ln in doc.headings if lvl == 2]
+    max_line = (doc.lines[-1][0] + 1) if doc.lines else 1
+    for idx, (h2_title, h2_ln) in enumerate(h2_headings):
+        next_bound = max_line
+        for lvl, _t, h_ln in doc.headings:
+            if h_ln > h2_ln and lvl <= 2:
+                next_bound = h_ln
+                break
+        has_h3 = any(lvl == 3 and h2_ln < h_ln < next_bound for lvl, _t, h_ln in doc.headings)
+        sec_words = sum(
+            _wordcount(block)
+            for bln, block in doc.prose_blocks
+            if h2_ln < bln < next_bound
+        )
+        if not has_h3 and sec_words > MONOLITH_SECTION_WORDS:
+            monoliths += 1
+            defects.append(
+                f"monolith H2 section (line {h2_ln}, “{_snip(h2_title, 40)}”, "
+                f"{sec_words} prose words with 0 H3 subdivisions)"
+            )
+        has_struct_or_link = any(
+            (kind in ("list", "table", "code") or (kind not in ("comment", "frontmatter", "script") and _LINK_RE.search(raw)))
+            for ln, raw, kind in doc.lines
+            if h2_ln < ln < next_bound
+        )
+        if sec_words < STUB_SECTION_WORDS and not has_struct_or_link:
+            stubs += 1
+            defects.append(
+                f"stub H2 section (line {h2_ln}, “{_snip(h2_title, 40)}”, "
+                f"{sec_words} prose words and no list/table/code/link)"
+            )
+    score -= min(24, 8 * monoliths)
+    score -= min(20, 6 * stubs)
 
     # Duplicate heading text — confuses navigation and anchors. SOFT.
     titles = [t.lower() for _, t, _ in doc.headings]
@@ -850,7 +1163,7 @@ def axis_organization(doc: Doc) -> dict[str, Any]:
         score -= 6
 
     detail = (f"{len(h1s)} H1 · {len(doc.headings)} headings · {skips} level-skip(s) · "
-              f"max-section {dominance:.0%}")
+              f"{monoliths} monolith(s) · {stubs} stub(s) · max-section {dominance:.0%}")
     return {"axis": "organization", "score": _clamp(score), "detail": detail,
             "defects": defects, "soft": soft}
 
@@ -932,14 +1245,16 @@ def grade_letter(score: float) -> str:
     return "F"
 
 
-def score_doc(text: str, target_rel: str, *, workspace: Path | None = None) -> dict[str, Any]:
+def score_doc(text: str, target_rel: str, *, workspace: Path | None = None,
+              profile: str | None = None) -> dict[str, Any]:
     doc = parse(text)
+    resolved_profile = profile or detect_profile(target_rel)
     axes = [
         axis_clarity(doc),
-        axis_priority(doc),
+        axis_priority(doc, profile=resolved_profile),
         axis_voice(doc, workspace=workspace, target_rel=target_rel),
         axis_scannability(doc),
-        axis_organization(doc),
+        axis_organization(doc, profile=resolved_profile),
     ]
     by_name = {a["axis"]: a for a in axes}
     composite = sum(AXIS_WEIGHTS[name] * by_name[name]["score"] for name in AXIS_WEIGHTS)
@@ -947,6 +1262,7 @@ def score_doc(text: str, target_rel: str, *, workspace: Path | None = None) -> d
     soft = [f"{a['axis']}: {s}" for a in axes for s in a["soft"]]
     return {
         "path": target_rel,
+        "profile": resolved_profile,
         "appeal_score": round(composite, 1),
         "grade": grade_letter(composite),
         "appeal_debt": len(defects),
@@ -1004,7 +1320,8 @@ def repo_root(start: Path | None = None) -> Path:
     return here.parent.parent
 
 
-def collect(workspace: Path, target_rel: str = DEFAULT_TARGET_REL) -> dict[str, Any]:
+def collect(workspace: Path, target_rel: str = DEFAULT_TARGET_REL,
+            *, profile: str | None = None) -> dict[str, Any]:
     root = workspace.resolve()
     target = root / target_rel
     try:
@@ -1013,7 +1330,59 @@ def collect(workspace: Path, target_rel: str = DEFAULT_TARGET_REL) -> dict[str, 
         return build_payload(workspace=str(root), target_rel=target_rel, doc=None,
                              error=f"cannot read {target_rel}: {exc}")
     return build_payload(workspace=str(root), target_rel=target_rel,
-                         doc=score_doc(text, target_rel, workspace=root))
+                         doc=score_doc(text, target_rel, workspace=root, profile=profile))
+
+
+def _corpus_doc_list() -> list[str]:
+    try:
+        from docs_scorecard import CORE_DOCS as manifest  # type: ignore[import-not-found]
+    except ImportError:
+        manifest = _FALLBACK_CORE_DOCS
+    return [d for d in manifest if d not in CORPUS_EXCLUDE]
+
+
+def collect_corpus(workspace: Path, *, profile: str | None = None) -> dict[str, Any]:
+    root = workspace.resolve()
+    docs: list[dict[str, Any]] = []
+    for rel in _corpus_doc_list():
+        target = root / rel
+        if not target.is_file():
+            continue
+        try:
+            text = target.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        docs.append(score_doc(text, rel, workspace=root, profile=profile))
+    total_debt = sum(d["appeal_debt"] for d in docs)
+    corpus_score = round(sum(d["appeal_score"] for d in docs) / len(docs), 1) if docs else 0.0
+    return {
+        "schema": CORPUS_SCHEMA,
+        "ok": total_debt == 0,
+        "corpus_score": corpus_score,
+        "total_debt": total_debt,
+        "n_docs": len(docs),
+        "workspace": str(root),
+        "docs": docs,
+    }
+
+
+def render_corpus(payload: dict[str, Any]) -> str:
+    docs = payload.get("docs", [])
+    lines = [
+        f"doc-appeal corpus: {payload.get('n_docs', 0)} docs · "
+        f"CORPUS {payload.get('corpus_score', 0.0)}/100 ({grade_letter(payload.get('corpus_score', 0.0))}) · "
+        f"TOTAL-DEBT {payload.get('total_debt', 0)}",
+        "",
+        f"  {'doc':<48} {'profile':<10} {'score':>5}  {'gr':<2} {'debt':>4}  weakest",
+    ]
+    for d in sorted(docs, key=lambda x: (-x["appeal_debt"], x["appeal_score"])):
+        weakest = min(d["axes"], key=lambda a: d["axes"][a]) if d.get("axes") else "-"
+        lines.append(
+            f"  {d['path']:<48} {d.get('profile', 'frontdoor'):<10} "
+            f"{d['appeal_score']:>5}  {d['grade']:<2} {d['appeal_debt']:>4}  "
+            f"{weakest} ({d['axes'].get(weakest, 0)})"
+        )
+    return "\n".join(lines)
 
 
 def render(payload: dict[str, Any]) -> str:
@@ -1104,6 +1473,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--workspace", default="", help="workspace root (default: repo root)")
     ap.add_argument("--target", default=DEFAULT_TARGET_REL,
                     help=f"doc to score, repo-relative (default: {DEFAULT_TARGET_REL})")
+    ap.add_argument("--profile", choices=sorted(PROFILES), default=None,
+                    help="scoring profile (default: auto-detected from target path)")
+    ap.add_argument("--corpus", action="store_true",
+                    help="score all human-facing prose docs in CORE_DOCS")
     ap.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     ap.add_argument("--markdown", action="store_true", help="emit the snapshot markdown body")
     ap.add_argument("--stamp", default="", help="date stamp for the markdown header")
@@ -1119,7 +1492,17 @@ def main(argv: list[str] | None = None) -> int:
         pass
 
     workspace = Path(args.workspace).resolve() if args.workspace else repo_root()
-    payload = collect(workspace, target_rel=args.target)
+    if args.corpus:
+        corpus_payload = collect_corpus(workspace, profile=args.profile)
+        if args.json:
+            print(json.dumps(corpus_payload, indent=2))
+        else:
+            print(render_corpus(corpus_payload))
+        if args.strict:
+            return 0 if corpus_payload.get("ok") else 1
+        return 0
+
+    payload = collect(workspace, target_rel=args.target, profile=args.profile)
 
     if args.json:
         print(json.dumps(payload, indent=2))
