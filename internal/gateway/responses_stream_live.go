@@ -601,7 +601,11 @@ func (s *Server) streamResponsesLive(ctx context.Context, w http.ResponseWriter,
 		})
 	}
 	resp.OutputText = fullText
-	turnAdjs := turnAdjudications(restoreContinuation.adjudications, adjs)
+	var priorAdjs []ToolAdjudication
+	if restoreContinuation != nil {
+		priorAdjs = restoreContinuation.adjudications
+	}
+	turnAdjs := turnAdjudications(priorAdjs, adjs)
 	for i := range turnAdjs {
 		AttachOperatorRemedyMetadata(&turnAdjs[i])
 	}

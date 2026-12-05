@@ -26,12 +26,13 @@ type PrefixResidencyScorer struct {
 }
 
 type prsNode struct {
-	id       uint64
-	hash     string
-	parent   *prsNode
-	children map[string]*prsNode
-	holders  map[string]struct{}
-	pruned   bool
+	id          uint64
+	hash        string
+	parent      *prsNode
+	children    map[string]*prsNode
+	holders     map[string]struct{}
+	parentHints map[string]string
+	pruned      bool
 }
 
 // PrefixResidencyScore is one candidate's contiguous matched depth and its share
@@ -63,7 +64,7 @@ func (s *PrefixResidencyScorer) ApplyStored(worker, parentHash string, blocks []
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur := s.resolveParentLocked(worker, parentHash)
-	for _, h := range blocks {
+	for i, h := range blocks {
 		if h == "" {
 			return
 		}
@@ -81,6 +82,16 @@ func (s *PrefixResidencyScorer) ApplyStored(worker, parentHash string, blocks []
 			s.nodes++
 		}
 		child.holders[worker] = struct{}{}
+		if i == 0 && cur == s.root {
+			if parentHash != "" {
+				if child.parentHints == nil {
+					child.parentHints = map[string]string{}
+				}
+				child.parentHints[worker] = parentHash
+			} else if child.parentHints != nil {
+				delete(child.parentHints, worker)
+			}
+		}
 		cur = child
 	}
 }
@@ -125,6 +136,7 @@ func (s *PrefixResidencyScorer) ApplyRemoved(worker string, blocks []string) {
 			continue
 		}
 		delete(n.holders, worker)
+		delete(n.parentHints, worker)
 		s.pruneLocked(n)
 	}
 }
@@ -147,6 +159,7 @@ func (s *PrefixResidencyScorer) ApplyAllBlocksCleared(worker string) {
 	}
 	for _, n := range held {
 		delete(n.holders, worker)
+		delete(n.parentHints, worker)
 	}
 	for _, n := range held {
 		if !n.pruned {
@@ -239,13 +252,13 @@ func (s *PrefixResidencyScorer) depthsLocked(chain []string) map[string]int {
 	if len(chain) == 0 {
 		return depths
 	}
-	full := s.descendLocked(chain, 0, depths)
+	full := s.descendLocked(chain, 0, "", depths)
 	if full {
 		return depths
 	}
 	for skip := 1; skip < len(chain); skip++ {
 		if _, ok := s.root.children[chain[skip]]; ok {
-			s.descendLocked(chain[skip:], skip, depths)
+			s.descendLocked(chain[skip:], skip, chain[skip-1], depths)
 		}
 	}
 	return depths
@@ -254,7 +267,7 @@ func (s *PrefixResidencyScorer) depthsLocked(chain []string) map[string]int {
 // descendLocked walks chain from the root, raising each worker's depth to the
 // last level it was present at contiguously from the first block, plus offset.
 // It reports whether some worker held the whole chain.
-func (s *PrefixResidencyScorer) descendLocked(chain []string, offset int, depths map[string]int) bool {
+func (s *PrefixResidencyScorer) descendLocked(chain []string, offset int, requiredParent string, depths map[string]int) bool {
 	record := func(w string, d int) {
 		if d > depths[w] {
 			depths[w] = d
@@ -272,7 +285,9 @@ func (s *PrefixResidencyScorer) descendLocked(chain []string, offset int, depths
 		reached++
 		if reached == 1 {
 			for w := range next.holders {
-				alive = append(alive, w)
+				if requiredParent == "" || next.parentHints[w] == requiredParent {
+					alive = append(alive, w)
+				}
 			}
 		} else {
 			still := alive[:0]
