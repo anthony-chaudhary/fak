@@ -108,6 +108,9 @@ func (e *VLLMEngine) WeightBearing() bool { return true }
 // Admit submits one request to vLLM with stream=true and returns a live request
 // handle whose Tokens channel receives SSE deltas as vLLM emits them.
 func (e vllmEngineState) admit(ctx context.Context, c *abi.ToolCall) (abi.EngineRequest, error) {
+	if c == nil {
+		return nil, ErrNilRequest
+	}
 	if strings.TrimSpace(e.cfg.BaseURL) == "" {
 		return nil, errors.New("vllm: FAK_VLLM_BASE_URL or VLLMConfig.BaseURL is required")
 	}
@@ -166,6 +169,9 @@ func (e *VLLMEngine) RunKVEventSubscription(ctx context.Context) error {
 // shapes the matching request body with model injected. It is shared by every
 // OpenAI-frontend engine (vLLM, Dynamo, llm-d) so the lowering lives once.
 func buildOpenAIRequest(ctx context.Context, baseURL, model string, c *abi.ToolCall) (endpoint, kind string, body []byte, err error) {
+	if c == nil {
+		return "", "", nil, ErrNilRequest
+	}
 	args := refutil.Bytes(ctx, c.Args)
 	kind = vllmEndpointKind(c)
 	path := "/chat/completions"
