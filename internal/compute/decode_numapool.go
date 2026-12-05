@@ -70,12 +70,7 @@ func NewNUMADecodePool(schedule DecodeNUMASchedule) (*NUMADecodePool, error) {
 					if !ok {
 						return
 					}
-					if task.body != nil && task.lo < task.hi {
-						task.body(task.nodeID, task.lo, task.hi)
-					}
-					if task.wg != nil {
-						task.wg.Done()
-					}
+					runNUMATask(task)
 				}
 			}
 		}(w)
@@ -83,6 +78,18 @@ func NewNUMADecodePool(schedule DecodeNUMASchedule) (*NUMADecodePool, error) {
 
 	readyWg.Wait()
 	return p, nil
+}
+
+func runNUMATask(task numaWorkerTask) {
+	if task.wg != nil {
+		defer task.wg.Done()
+	}
+	defer func() {
+		_ = recover()
+	}()
+	if task.body != nil && task.lo < task.hi {
+		task.body(task.nodeID, task.lo, task.hi)
+	}
 }
 
 // Schedule returns the schedule this pool was initialized with.

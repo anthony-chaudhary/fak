@@ -77,6 +77,9 @@ func blockPermutation(nBlocks int, seed uint64) []int {
 // is then resolved over the equal-key group. NaN is out of contract here (DSA scores are
 // relu'd and finite, and NaN is never admitted by the threshold test).
 func candidateKey(v float64) uint64 {
+	if v == 0 {
+		return 1 << 63
+	}
 	b := math.Float64bits(v)
 	if b&(1<<63) != 0 {
 		return ^b

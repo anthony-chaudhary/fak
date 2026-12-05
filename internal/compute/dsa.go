@@ -54,6 +54,9 @@ type DSASparseBackend interface {
 // model's, so cpu-ref sparse attention is argmax-exact with the all-host forward.
 func dsaSparseAttendHost(q, selK, selV []float32, nSel, nH, qkHead, vHead int, scale float32) []float32 {
 	out := make([]float32, nH*vHead)
+	if nSel <= 0 {
+		return out
+	}
 	for h := 0; h < nH; h++ {
 		qh := q[h*qkHead : (h+1)*qkHead]
 		scores := make([]float32, nSel)
