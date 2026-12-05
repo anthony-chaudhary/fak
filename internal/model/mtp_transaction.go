@@ -498,7 +498,6 @@ func (tx *MTPTransaction) Propose(draftTokens []int, targetHidden [][]float32) e
 		return errors.New("model: propose requires an active speculative round")
 	}
 
-	// Fail-closed checks:
 	if tx.config.MemoryPressure == Qwen38MTPPressureCritical {
 		return tx.downgradeLocked(MTPDowngradeMemoryPressure, "device memory pressure is critical")
 	}

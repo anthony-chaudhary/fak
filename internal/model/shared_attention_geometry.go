@@ -6,7 +6,6 @@ import (
 	"math"
 )
 
-// Contract bounds carried over from the pinned upstream shape/view/append checks.
 const (
 	maxSharedAttentionQueryHeads = 128 // qh upper bound
 	maxSharedAttentionHeadDim    = 256 // hd upper bound

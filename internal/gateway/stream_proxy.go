@@ -905,17 +905,7 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 	})
 	stopQueued()
 	if admissionErr != nil {
-		s.logf("gateway: scheduler admission refused (stream): %v", admissionErr)
-		if !headersSent {
-			s.writeUpstreamErr(w, admissionErr)
-		} else {
-			_, _, message := s.plannerErrorStatus(admissionErr)
-			if writeSSEData(w, map[string]any{
-				"error": map[string]any{"message": message, "type": "server_error"},
-			}) == nil {
-				writeSSEDone(w, flusher)
-			}
-		}
+		s.writeStreamAdmissionError(w, flusher, headersSent, admissionErr)
 		return true
 	}
 	defer lease.Release()
@@ -923,57 +913,14 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 	defer stopPrefill()
 
 	began := time.Now()
-	sink := utf8Fragments.write
-	held := func() { _ = heldActivity() }
-	reasoningSink := reasoningFragments.write
-	var sender *CoalescingSender
-	senderJoined := false
-	if sw.control != nil {
-		sender = newCoalescingSender(liveCtx, true, func(chunk DeltaChunk) error {
-			if chunk.held {
-				return heldActivity()
-			}
-			if chunk.reasoning {
-				return reasoningFragments.write(chunk.Text)
-			}
-			return utf8Fragments.write(chunk.Text)
-		}, cancelLive)
-		defer func() {
-			if !senderJoined {
-				cancelLive()
-				_ = sender.Close()
-			}
-		}()
-		sink = func(text string) error { return sender.Send(text, 0) }
-		held = func() { _ = sender.activity() }
-		reasoningSink = sender.reasoning
-	}
-	heldCtx := agent.WithStreamReasoningSink(agent.WithStreamHeldActivity(liveCtx, held), reasoningSink)
-	turnCtx := plannerTurnContext(heldCtx, nil, req.Messages, s.contextEpoch)
-	var firstDelta firstDeltaClock
-	turnCtx = withTextToolOffer(turnCtx, req.Tools)
-	comp, err := sp.CompleteStream(turnCtx, firstDelta.wrap(sink), req.Messages, req.Tools, chatRouteOpts(ctx, opts)...)
-	if err == nil && comp != nil {
-		var reminted int
-		comp.Message.ToolCalls, reminted = agent.UniqueToolCallIDs(comp.Message.ToolCalls, req.Messages, "")
-		s.metrics.recordToolCallRemints("chat_stream", reminted)
-	}
-	completed := err == nil && comp != nil
-	if sender != nil {
-		if deliveryErr := sender.Close(); err == nil {
-			err = deliveryErr
-		}
-		senderJoined = true
-	}
+	comp, err, ttft := s.executeLiveStreamTurn(ctx, liveCtx, cancelLive, sw, sp, req, sessionTurn, opts, heldActivity, utf8Fragments.write, reasoningFragments.write, began)
 	stopHB()
 	stopPrefill()
 	writeErr := sw.err()
 	err = liveChatCompletionError(ctx, err, writeErr)
-	if completed {
+	if err == nil && comp != nil {
 		lease.SettleUsage(comp.Usage)
-	}
-	if err == nil {
-		s.observePrefixReuseTurn(turnCtx, req.Messages, comp)
+		s.observePrefixReuseTurn(plannerTurnContext(liveCtx, nil, req.Messages, s.contextEpoch), req.Messages, comp)
 	}
 	s.recordBufferedTurnCost(sessionTurn, comp, began)
 	if comp != nil {
@@ -983,7 +930,7 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 		return s.handleChatLiveStreamError(ctx, w, flusher, reqModel, reqTrace, began, hb, started, headersSent, writeErr, err, comp)
 	}
 
-	s.accountStreamedTurn(ctx, sessionTurn, comp, req.Messages, began, reqModel, firstDelta.ttft(began))
+	s.accountStreamedTurn(ctx, sessionTurn, comp, req.Messages, began, reqModel, ttft)
 	if s.failClosedOnUnparsedToolCalls(w, comp, headersSent, "stream conformance fail-closed", "conformance fail-closed", func() {
 		_ = utf8Fragments.flush()
 		_ = flushDroppedRemainder(guard, emitContent, comp.Message.Content)
@@ -996,6 +943,76 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 	}
 
 	return s.finishChatLiveStream(ctx, w, flusher, id, reqModel, reqTrace, created, includeUsage, sessionTurn, began, comp, guard, utf8Fragments, reasoningFragments, &streamedReasoning, start, emitContent, chunk, resultAdmissions, inputTriggerRoute)
+}
+
+func (s *Server) writeStreamAdmissionError(w http.ResponseWriter, flusher http.Flusher, headersSent bool, admissionErr error) {
+	s.logf("gateway: scheduler admission refused (stream): %v", admissionErr)
+	if !headersSent {
+		s.writeUpstreamErr(w, admissionErr)
+		return
+	}
+	_, _, message := s.plannerErrorStatus(admissionErr)
+	if writeSSEData(w, map[string]any{
+		"error": map[string]any{"message": message, "type": "server_error"},
+	}) == nil {
+		writeSSEDone(w, flusher)
+	}
+}
+
+func (s *Server) executeLiveStreamTurn(
+	ctx, liveCtx context.Context,
+	cancelLive context.CancelFunc,
+	sw *liveChatResponseWriter,
+	sp agent.StreamingPlanner,
+	req ChatRequest,
+	sessionTurn servedSessionTurn,
+	opts []agent.SampleOpt,
+	heldActivity func() error,
+	writeText func(string) error,
+	writeReasoning func(string) error,
+	began time.Time,
+) (*agent.Completion, error, time.Duration) {
+	sink := writeText
+	held := func() { _ = heldActivity() }
+	reasoningSink := writeReasoning
+	var sender *CoalescingSender
+	senderJoined := false
+	if sw.control != nil {
+		sender = newCoalescingSender(liveCtx, true, func(chunk DeltaChunk) error {
+			if chunk.held {
+				return heldActivity()
+			}
+			if chunk.reasoning {
+				return writeReasoning(chunk.Text)
+			}
+			return writeText(chunk.Text)
+		}, cancelLive)
+		defer func() {
+			if !senderJoined {
+				cancelLive()
+				_ = sender.Close()
+			}
+		}()
+		sink = func(text string) error { return sender.Send(text, 0) }
+		held = func() { _ = sender.activity() }
+		reasoningSink = sender.reasoning
+	}
+	heldCtx := agent.WithStreamReasoningSink(agent.WithStreamHeldActivity(liveCtx, held), reasoningSink)
+	turnCtx := withTextToolOffer(plannerTurnContext(heldCtx, nil, req.Messages, s.contextEpoch), req.Tools)
+	var firstDelta firstDeltaClock
+	comp, err := sp.CompleteStream(turnCtx, firstDelta.wrap(sink), req.Messages, req.Tools, chatRouteOpts(ctx, opts)...)
+	if err == nil && comp != nil {
+		var reminted int
+		comp.Message.ToolCalls, reminted = agent.UniqueToolCallIDs(comp.Message.ToolCalls, req.Messages, "")
+		s.metrics.recordToolCallRemints("chat_stream", reminted)
+	}
+	if sender != nil {
+		if deliveryErr := sender.Close(); err == nil {
+			err = deliveryErr
+		}
+		senderJoined = true
+	}
+	return comp, err, firstDelta.ttft(began)
 }
 
 func usageOnlyChunk(id, model string, created int64, usage *agent.Usage) ChatStreamResponse {

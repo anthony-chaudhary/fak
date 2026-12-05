@@ -258,14 +258,34 @@ func initServerRuntime(cfg Config, vc *validatedServerConfig, startup *startupPr
 			Active:  true,
 		})
 	}
+	s := buildServerBase(cfg, vc, startup, logf)
+	s.version = version
+	s.embeddingsUpstream = embeddingsUp
+	s.k = k
+	s.harnessRouter = harnessRouter
+	s.servedSide = servedSide
+	s.upstream = upstreamSide
+	s.model = modelName
+	s.planner = planner
+	s.inKernelModelButChatIsMock = inKernelModelButChatIsMock
+	s.engineCache = remoteCache
+	s.admissionCtl = admissionCtl
+	s.ctxView = ctxView
+	s.cacheStream = cacheStream
+	s.rungObs = rungObs
+	s.otlp = otlp
+	s.orgAudit = orgAudit
+	s.nativeCodeCatalog = nativeCodeCatalog
+	return s, nil
+}
+
+func buildServerBase(cfg Config, vc *validatedServerConfig, startup *startupProfile, logf func(string, ...any)) *Server {
 	traceIdentity := strings.TrimSpace(cfg.TraceIdentity)
 	if traceIdentity == "" {
 		traceIdentity = newTraceIdentity()
 	}
-
 	return &Server{
 		causalEmbeddings:             vc.causalEmbeddings,
-		embeddingsUpstream:           embeddingsUp,
 		embeddingsHashOptIn:          vc.embeddingsBackend == "hash",
 		workspaceAdmissionPermissive: cfg.WorkspaceAdmissionPermissive,
 		workspaceAdmissionMode:       ResolveWorkspaceAdmissionMode(cfg),
@@ -274,15 +294,10 @@ func initServerRuntime(cfg Config, vc *validatedServerConfig, startup *startupPr
 		ctxPagingMode:                vc.ctxPagingMode,
 		chatToolResultElideOff:       vc.chatToolResultElideMode == ChatToolResultElideOff,
 		sessionLane:                  strings.TrimSpace(cfg.SessionLane),
-		k:                            k,
 		toolPlugins:                  append([]toolplugin.Plugin(nil), cfg.ToolPlugins...),
 		toolPreferences:              cfg.ToolPreferences,
-		harnessRouter:                harnessRouter,
 		engineID:                     vc.engineID,
-		model:                        modelName,
 		controlIngress:               cfg.ControlIngress,
-		servedSide:                   servedSide,
-		upstream:                     upstreamSide,
 		requireKey:                   cfg.RequireKey,
 		allowLAN:                     cfg.AllowLAN,
 		readBearer:                   cfg.ReadBearer,
@@ -292,7 +307,6 @@ func initServerRuntime(cfg Config, vc *validatedServerConfig, startup *startupPr
 		denialRecoveryOff:            cfg.DenialRecoveryOff,
 		upstreamBadRequestNotify:     cfg.UpstreamBadRequestNotify,
 		upstreamFailureObserver:      cfg.UpstreamFailureObserver,
-		version:                      version,
 		logf:                         logf,
 		debugStatsf:                  cfg.DebugStatsf,
 		reloadPolicy:                 cfg.ReloadPolicy,
@@ -322,11 +336,6 @@ func initServerRuntime(cfg Config, vc *validatedServerConfig, startup *startupPr
 		mcpAgentID:                   vc.mcpAgentID,
 		guardRecoveryPrompt:          strings.TrimSpace(cfg.GuardRecoveryPrompt),
 		startup:                      startup,
-		planner:                      planner,
-		inKernelModelButChatIsMock:   inKernelModelButChatIsMock,
-		engineCache:                  remoteCache,
-		admissionCtl:                 admissionCtl,
-		ctxView:                      ctxView,
 		compactHistoryBudget:         cfg.CompactHistoryBudget,
 		positiveResidualSubstitution: cfg.PositiveResidualSubstitution,
 		autoCheckpoint:               cfg.AutoCheckpoint,
@@ -352,8 +361,6 @@ func initServerRuntime(cfg Config, vc *validatedServerConfig, startup *startupPr
 		mcpToolCeiling:               cfg.MCPToolCeiling,
 		modelVision:                  cfg.ModelVision,
 		deferColdTools:               cfg.DeferColdTools || envEnabled("FAK_DEFER_COLD_TOOLS"),
-		cacheStream:                  cacheStream,
-		rungObs:                      rungObs,
 		observers:                    newObserverStratum(observerJournalPath(), logf),
 		feed:                         newCoherenceFeed(0),
 		sessionFeed:                  newSessionFeed(0),
@@ -362,8 +369,6 @@ func initServerRuntime(cfg Config, vc *validatedServerConfig, startup *startupPr
 		metrics:                      newGatewayMetrics(time.Now()),
 		nativeReceiptMetrics:         nativeperf.NewReceiptMetrics(0),
 		turnCost:                     turncost.NewCollector(),
-		otlp:                         otlp,
-		orgAudit:                     orgAudit,
 		route:                        newRouteLive(cfg.RouteManifest),
 		roster:                       cfg.RouteAccounts,
 		llamaSlotAffinity:            cfg.LlamaSlotAffinity,
@@ -371,12 +376,11 @@ func initServerRuntime(cfg Config, vc *validatedServerConfig, startup *startupPr
 		llamaSoftPolicy:              cfg.LlamaSoftSlotPolicy,
 		native:                       cfg.Native,
 		nativeMaxTurns:               nativeMaxTurnsOr(cfg.NativeMaxTurns),
-		nativeCodeCatalog:            nativeCodeCatalog,
 		nativeSpeculate:              cfg.NativeSpeculate,
 		vdsoProxyFill:                cfg.VDSOProxyFill,
 		maxAgeByTool:                 cfg.ToolMaxAge,
 		pinUpstreamCredential:        cfg.PinUpstreamCredential,
-	}, nil
+	}
 }
 
 func wireServerHooks(s *Server, cfg Config) {

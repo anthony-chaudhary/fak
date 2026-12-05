@@ -696,7 +696,7 @@ func DefaultPLEConfig() PLEConfig {
 		TotalRows:         320000000,
 		TotalSizeBytes:    int64(320000000) * 130, // ~41.6 GB uncompacted / ~26.8 GiB packed
 		PinEngramRAM:      false,                  // Default: SSD-backed lazy gather with MADV_RANDOM
-		HostMapped:        true,                   // Invariant: strictly host-mapped, never uploaded to GTT
+		HostMapped:        true,                   // strictly host-mapped, never uploaded to GTT
 		MaxResidentRSS:    2 * 1024 * 1024 * 1024, // 2.0 GiB ceiling
 		TargetPrefillTokS: 300.0,                  // Minimum prefill floor (>= 300 tok/s)
 	}

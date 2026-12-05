@@ -106,7 +106,6 @@ func NewQwen38MTPPersistentSession(target *Session, cfg ...Qwen38MTPPersistentCo
 		if dErr == nil {
 			drafter = d
 		} else {
-			// Fail-closed downgrade to native target decode without foreign runtimes.
 			eligibility.Eligible = false
 			eligibility.Engine = Qwen38EngineTargetDecode
 			eligibility.DowngradeReason = Qwen38MTPAttemptFailed

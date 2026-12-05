@@ -130,7 +130,6 @@ func EvaluatePromotion(arch string, buckets []CanaryBucket, evidence []BucketEvi
 			block("bucket %s: no observed evidence (fail closed — a missing bucket blocks, never skips green)", b.ID())
 			continue
 		}
-		// Fail-closed arms: a missing real-weight or reference run is a block, not a skip.
 		if !e.RealWeightArm {
 			block("bucket %s: real-weight arm missing (fail closed — absent real weights block promotion, not skip green)", b.ID())
 		}

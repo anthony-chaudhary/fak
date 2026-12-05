@@ -172,7 +172,6 @@ type Qwen38SamplerConfig struct {
 
 // Validate checks whether the sampler config falls within the supported bounded sampler set.
 func (cfg Qwen38SamplerConfig) Validate() (Qwen38MTPDowngradeReason, error) {
-	// Guard against unsupported foreign/extended sampling options
 	if cfg.TopK > 0 {
 		return Qwen38MTPSamplingUnsupported, &Qwen38SamplingDowngradeError{
 			Reason: Qwen38MTPSamplingUnsupported,
