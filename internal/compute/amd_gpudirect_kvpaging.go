@@ -699,8 +699,6 @@ func (c *BaMKVPagingCoordinator) AllocateBlock(layerID int, tokens int, data []b
 	c.nextBlockID++
 	blockID := c.nextBlockID
 
-	chk := computeChecksum(data)
-
 	startLBA, lbaCount, err := c.lbaTable.Allocate(blockID, c.cfg.BytesPerBlock)
 	if err != nil {
 		return 0, err
@@ -708,6 +706,7 @@ func (c *BaMKVPagingCoordinator) AllocateBlock(layerID int, tokens int, data []b
 
 	storageBuf := make([]byte, c.cfg.BytesPerBlock)
 	copy(storageBuf, data)
+	chk := computeChecksum(storageBuf)
 	c.storageMu.Lock()
 	c.storageBacking[startLBA] = storageBuf
 	c.storageMu.Unlock()

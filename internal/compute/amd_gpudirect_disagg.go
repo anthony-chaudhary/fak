@@ -295,52 +295,75 @@ func (c *PrefillDecodeKVTransferCoordinator) NegotiateLease(req LeaseNegotiation
 
 	// Ensure previous active lease for same transfer is cleaned or replaced
 	if oldLeaseID, exists := c.leaseMap[req.TransferID]; exists {
-		if oldLease, ok := c.leases[oldLeaseID]; ok && oldLease.State == LeaseStateActive {
-			return nil, fmt.Errorf("amddirect: active lease %s already exists for transfer %s", oldLeaseID, req.TransferID)
+		if oldLease, ok := c.leases[oldLeaseID]; ok {
+			if st := oldLease.GetState(); st == LeaseStateActive || st == LeaseStateTransferring {
+				return nil, fmt.Errorf("amddirect: active lease %s already exists for transfer %s", oldLeaseID, req.TransferID)
+			}
 		}
 	}
 
 	leaseNum := c.nextID.Add(1)
 	leaseID := fmt.Sprintf("lease-%s-%04d", req.TransferID, leaseNum)
 
+	var (
+		prefillDMABUF *DMABUFHandle
+		prefillMR     *RDMARegisteredRegion
+		decodeDMABUF  *DMABUFHandle
+		decodeMR      *RDMARegisteredRegion
+		prefillQP     *RDMAQueuePair
+		decodeQP      *RDMAQueuePair
+		committed     bool
+	)
+	defer func() {
+		if committed {
+			return
+		}
+		if decodeQP != nil {
+			_ = c.decodeHAL.DestroyQueuePair(decodeQP.QPNum)
+		}
+		if prefillQP != nil {
+			_ = c.prefillHAL.DestroyQueuePair(prefillQP.QPNum)
+		}
+		if decodeMR != nil {
+			_ = c.decodeHAL.DeregisterRDMARegion(decodeMR.RKey)
+		}
+		if decodeDMABUF != nil {
+			_ = c.decodeHAL.CloseDMABUF(decodeDMABUF.FD)
+		}
+		if prefillMR != nil {
+			_ = c.prefillHAL.DeregisterRDMARegion(prefillMR.RKey)
+		}
+		if prefillDMABUF != nil {
+			_ = c.prefillHAL.CloseDMABUF(prefillDMABUF.FD)
+		}
+	}()
+
 	// 1. Prefill node: export DMA-BUF and register for RDMA (ibv_reg_dmabuf_mr)
-	prefillDMABUF, err := c.prefillHAL.ExportVRAMToDMABUF(req.PrefillNodeID, req.PrefillVRAMAddr, req.ByteLength)
+	var err error
+	prefillDMABUF, err = c.prefillHAL.ExportVRAMToDMABUF(req.PrefillNodeID, req.PrefillVRAMAddr, req.ByteLength)
 	if err != nil {
 		return nil, fmt.Errorf("amddirect: prefill export DMA-BUF failed: %w", err)
 	}
 
-	prefillMR, err := c.prefillHAL.RegisterDMABUFForRDMA(prefillDMABUF.FD, req.ByteLength)
+	prefillMR, err = c.prefillHAL.RegisterDMABUFForRDMA(prefillDMABUF.FD, req.ByteLength)
 	if err != nil {
-		_ = c.prefillHAL.CloseDMABUF(prefillDMABUF.FD)
 		return nil, fmt.Errorf("amddirect: prefill register DMA-BUF RDMA MR failed: %w", err)
 	}
 
 	// 2. Decode node: export DMA-BUF and register for RDMA (ibv_reg_dmabuf_mr)
-	decodeDMABUF, err := c.decodeHAL.ExportVRAMToDMABUF(req.DecodeNodeID, req.DecodeVRAMAddr, req.ByteLength)
+	decodeDMABUF, err = c.decodeHAL.ExportVRAMToDMABUF(req.DecodeNodeID, req.DecodeVRAMAddr, req.ByteLength)
 	if err != nil {
-		_ = c.prefillHAL.DeregisterRDMARegion(prefillMR.RKey)
-		_ = c.prefillHAL.CloseDMABUF(prefillDMABUF.FD)
 		return nil, fmt.Errorf("amddirect: decode export DMA-BUF failed: %w", err)
 	}
 
-	decodeMR, err := c.decodeHAL.RegisterDMABUFForRDMA(decodeDMABUF.FD, req.ByteLength)
+	decodeMR, err = c.decodeHAL.RegisterDMABUFForRDMA(decodeDMABUF.FD, req.ByteLength)
 	if err != nil {
-		_ = c.decodeHAL.CloseDMABUF(decodeDMABUF.FD)
-		_ = c.prefillHAL.DeregisterRDMARegion(prefillMR.RKey)
-		_ = c.prefillHAL.CloseDMABUF(prefillDMABUF.FD)
 		return nil, fmt.Errorf("amddirect: decode register DMA-BUF RDMA MR failed: %w", err)
 	}
 
-	// 3. Decode node: allocate and register HSA memory signal for sub-microsecond completion notification
-	signalID := fmt.Sprintf("hsa-signal-%s", leaseID)
-	signalAddr := req.DecodeVRAMAddr + uintptr(req.ByteLength)
-	signal := NewHSAMemorySignal(signalID, 0, signalAddr)
-	c.decodeHAL.RegisterSignal(signal)
-
-	// 4. Initialize and connect Queue Pairs between Prefill and Decode nodes
 	sendCQ := NewCompletionQueue(uint32(leaseNum*2+1), 64)
 	recvCQ := NewCompletionQueue(uint32(leaseNum*2+2), 64)
-	prefillQP, err := c.prefillHAL.CreateQueuePair(QPInitAttr{
+	prefillQP, err = c.prefillHAL.CreateQueuePair(QPInitAttr{
 		QPType:    QPTypeRC,
 		SendCQ:    sendCQ,
 		RecvCQ:    recvCQ,
@@ -354,7 +377,7 @@ func (c *PrefillDecodeKVTransferCoordinator) NegotiateLease(req LeaseNegotiation
 
 	decSendCQ := NewCompletionQueue(uint32(leaseNum*2+3), 64)
 	decRecvCQ := NewCompletionQueue(uint32(leaseNum*2+4), 64)
-	decodeQP, err := c.decodeHAL.CreateQueuePair(QPInitAttr{
+	decodeQP, err = c.decodeHAL.CreateQueuePair(QPInitAttr{
 		QPType:    QPTypeRC,
 		SendCQ:    decSendCQ,
 		RecvCQ:    decRecvCQ,
@@ -366,15 +389,26 @@ func (c *PrefillDecodeKVTransferCoordinator) NegotiateLease(req LeaseNegotiation
 		return nil, fmt.Errorf("amddirect: create decode QP failed: %w", err)
 	}
 
-	// Connect QPs into RTS
-	_ = prefillQP.Modify(QPAttr{State: QPStateInit})
-	_ = decodeQP.Modify(QPAttr{State: QPStateInit})
-	_ = prefillQP.Modify(QPAttr{State: QPStateRTR, DestQPN: decodeQP.QPNum})
-	_ = decodeQP.Modify(QPAttr{State: QPStateRTR, DestQPN: prefillQP.QPNum})
-	_ = prefillQP.Modify(QPAttr{State: QPStateRTS})
-	_ = decodeQP.Modify(QPAttr{State: QPStateRTS})
+	for _, step := range []struct {
+		qp   *RDMAQueuePair
+		attr QPAttr
+	}{
+		{prefillQP, QPAttr{State: QPStateInit}},
+		{decodeQP, QPAttr{State: QPStateInit}},
+		{prefillQP, QPAttr{State: QPStateRTR, DestQPN: decodeQP.QPNum}},
+		{decodeQP, QPAttr{State: QPStateRTR, DestQPN: prefillQP.QPNum}},
+		{prefillQP, QPAttr{State: QPStateRTS}},
+		{decodeQP, QPAttr{State: QPStateRTS}},
+	} {
+		if err := step.qp.Modify(step.attr); err != nil {
+			return nil, fmt.Errorf("amddirect: connect QP failed: %w", err)
+		}
+	}
 
-	// 5. Partition blocks
+	signalID := fmt.Sprintf("hsa-signal-%s", leaseID)
+	signalAddr := req.DecodeVRAMAddr + uintptr(req.ByteLength)
+	signal := NewHSAMemorySignal(signalID, 0, signalAddr)
+
 	numBlocks := int((req.ByteLength + req.BlockSize - 1) / req.BlockSize)
 	blocks := make([]KVBlockDescriptor, numBlocks)
 	currPrefillAddr := req.PrefillVRAMAddr
@@ -436,9 +470,11 @@ func (c *PrefillDecodeKVTransferCoordinator) NegotiateLease(req LeaseNegotiation
 		return nil, ErrZeroCopyViolation
 	}
 
+	c.decodeHAL.RegisterSignal(signal)
 	c.leases[leaseID] = lease
 	c.leaseMap[req.TransferID] = leaseID
 	c.totalLeases.Add(1)
+	committed = true
 
 	return lease, nil
 }
@@ -768,8 +804,13 @@ func (c *PrefillDecodeKVTransferCoordinator) ReleaseLease(leaseID string) error 
 	if lease.State == LeaseStateReleased {
 		return nil
 	}
+	if lease.State == LeaseStateTransferring {
+		return fmt.Errorf("amddirect: cannot release lease %s while transfer is in-flight", leaseID)
+	}
 
-	// Deregister and close prefill resources
+	if lease.PrefillQPN != 0 {
+		_ = c.prefillHAL.DestroyQueuePair(lease.PrefillQPN)
+	}
 	if lease.LocalLKey != 0 {
 		_ = c.prefillHAL.DeregisterRDMARegion(lease.LocalLKey - 1)
 	}
@@ -777,7 +818,9 @@ func (c *PrefillDecodeKVTransferCoordinator) ReleaseLease(leaseID string) error 
 		_ = c.prefillHAL.CloseDMABUF(lease.PrefillDMABUFFD)
 	}
 
-	// Deregister and close decode resources
+	if lease.DecodeQPN != 0 {
+		_ = c.decodeHAL.DestroyQueuePair(lease.DecodeQPN)
+	}
 	if lease.RemoteRKey != 0 {
 		_ = c.decodeHAL.DeregisterRDMARegion(lease.RemoteRKey)
 	}
@@ -786,7 +829,9 @@ func (c *PrefillDecodeKVTransferCoordinator) ReleaseLease(leaseID string) error 
 	}
 
 	lease.State = LeaseStateReleased
-	delete(c.leaseMap, lease.TransferID)
+	if curID, exists := c.leaseMap[lease.TransferID]; exists && curID == lease.LeaseID {
+		delete(c.leaseMap, lease.TransferID)
+	}
 	return nil
 }
 
