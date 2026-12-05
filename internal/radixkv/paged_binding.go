@@ -504,6 +504,8 @@ func (p *PagedRadixKVPool) InsertPaged(boundary *Node, suffix []int, blockIDs []
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := p.setNodeBlocksLocked(leaf, blockIDs); err != nil {
+		p.Tree.Done(leaf)
+		p.Tree.EvictNode(leaf)
 		return nil, err
 	}
 
