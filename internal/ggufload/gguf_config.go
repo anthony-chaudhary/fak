@@ -81,7 +81,21 @@ func readHeaderLayout(r io.Reader, mapped int64, layout *ggufHeaderLayout) (*Fil
 	if layout != nil && (kvCount > 65536 || tensorCount > 65536) {
 		return nil, fmt.Errorf("gguf: conversion header exceeds 65536 metadata records or tensors")
 	}
-	meta := make(map[string]Value, kvCount)
+	if mapped > 0 {
+		if kvCount > uint64(math.MaxInt64/12) {
+			return nil, fmt.Errorf("gguf: metadata count %d exceeds mapped extent %d", kvCount, mapped)
+		}
+		if err := checkMappedExtent(rr.n, int64(kvCount)*12, mapped); err != nil {
+			return nil, err
+		}
+		if tensorCount > uint64(math.MaxInt64/24) {
+			return nil, fmt.Errorf("gguf: tensor count %d exceeds mapped extent %d", tensorCount, mapped)
+		}
+		if err := checkMappedExtent(rr.n, int64(tensorCount)*24, mapped); err != nil {
+			return nil, err
+		}
+	}
+	meta := make(map[string]Value, int(min(kvCount, 65536)))
 	for i := uint64(0); i < kvCount; i++ {
 		start := rr.n
 		key, err := rr.str()
@@ -106,7 +120,12 @@ func readHeaderLayout(r io.Reader, mapped int64, layout *ggufHeaderLayout) (*Fil
 		layout.metadataEnd = rr.n
 	}
 
-	tensors := make([]TensorInfo, 0, tensorCount)
+	if mapped > 0 {
+		if err := checkMappedExtent(rr.n, int64(tensorCount)*24, mapped); err != nil {
+			return nil, err
+		}
+	}
+	tensors := make([]TensorInfo, 0, int(min(tensorCount, 65536)))
 	for i := uint64(0); i < tensorCount; i++ {
 		name, err := rr.str()
 		if err != nil {

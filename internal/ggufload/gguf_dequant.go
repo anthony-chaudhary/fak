@@ -264,11 +264,10 @@ func dequantF32IntoLimited(scratch []float32, t TensorInfo, raw []byte, workerLi
 	if elems > uint64(math.MaxInt) {
 		return nil, fmt.Errorf("gguf: tensor %s element count overflows int", t.Name)
 	}
+	if elems > uint64(math.MaxInt64/4) {
+		return nil, &ErrEagerF32BudgetExceeded{Tensor: t.Name, Type: t.Type, WantBytes: math.MaxInt64, Limit: MaxEagerF32Bytes}
+	}
 	if want := int64(elems) * 4; want > MaxEagerF32Bytes {
-		// Fail closed BEFORE the allocation: a tensor the raw-resident/streamed tier
-		// did not intercept must not become an unbounded make([]float32, n). The
-		// named typed refusal lets the caller see which weight leaked past the tier
-		// instead of reading a bare "fatal error: runtime: out of memory" (fak#13152).
 		return nil, &ErrEagerF32BudgetExceeded{Tensor: t.Name, Type: t.Type, WantBytes: want, Limit: MaxEagerF32Bytes}
 	}
 	out := reuseF32(scratch, int(elems))
@@ -1170,19 +1169,22 @@ func (r *countingReader) value(typ ValueType) (Value, error) {
 		if n > uint64(math.MaxInt) {
 			return Value{}, fmt.Errorf("array too large: %d elements", n)
 		}
-		// Bound the array's declared element count against the mapping extent before
-		// allocating: a count that passes the ceiling but cannot fit in the remaining
-		// mapped bytes is a malformed declaration, so refuse it here rather than
-		// walking into a short read. The element's fixed storage width is used when it
-		// is known (fixed-width scalars); a variable-width element (string/array) is
-		// checked per element by its own reader.
-		if width, ok := valueTypeFixedWidth(elem); ok {
-			// n*width must not overflow before the extent comparison; a count large
-			// enough to overflow int64 cannot fit any real mapping, so refuse it.
-			if n > uint64(math.MaxInt64)/uint64(width) {
-				return Value{}, fmt.Errorf("array span of %d x %d bytes overflows int64", n, width)
+		minWidth, ok := valueTypeFixedWidth(elem)
+		if !ok {
+			switch elem {
+			case TypeString:
+				minWidth = 8
+				ok = true
+			case TypeArray:
+				minWidth = 12
+				ok = true
 			}
-			if err := checkMappedExtent(r.n, int64(n)*int64(width), r.mapped); err != nil {
+		}
+		if ok {
+			if n > uint64(math.MaxInt64)/uint64(minWidth) {
+				return Value{}, fmt.Errorf("array span of %d x %d bytes overflows int64", n, minWidth)
+			}
+			if err := checkMappedExtent(r.n, int64(n)*int64(minWidth), r.mapped); err != nil {
 				return Value{}, err
 			}
 		}
@@ -1192,12 +1194,13 @@ func (r *countingReader) value(typ ValueType) (Value, error) {
 				return Value{}, fmt.Errorf("gguf: conversion refuses nested, unsupported or over-budget metadata array")
 			}
 		}
-		items := make([]Value, int(n))
-		for i := range items {
-			items[i], err = r.value(elem)
+		items := make([]Value, 0, int(min(n, 65536)))
+		for i := uint64(0); i < n; i++ {
+			v, err := r.value(elem)
 			if err != nil {
 				return Value{}, fmt.Errorf("array element %d: %w", i, err)
 			}
+			items = append(items, v)
 		}
 		return Value{Type: typ, Value: items}, nil
 	case TypeUint64:
