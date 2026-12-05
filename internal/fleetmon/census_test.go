@@ -132,8 +132,8 @@ func TestCensusCrossAgentGolden(t *testing.T) {
 
 	// No agent is silently dropped: every distinct built-in agent contributes at
 	// least one row, and duplicate profiles do not duplicate its census identity.
-	if got := len(rows); got != 6 {
-		t.Fatalf("census row count = %d, want 6 (claude + codex + fak + gemini + openai-generic + pi); rows=%+v", got, rows)
+	if got := len(rows); got != 7 {
+		t.Fatalf("census row count = %d, want 7 (antigravity + claude + codex + fak + gemini + openai-generic + pi); rows=%+v", got, rows)
 	}
 	for _, r := range rows {
 		if r.Agent == "" {
@@ -150,7 +150,7 @@ func TestCensusNoAgentsNeverSilent(t *testing.T) {
 
 	rows := Census(home, censusFixtureNow)
 
-	agents := []string{"claude", "codex", "fak", "gemini", "openai-generic", "pi"}
+	agents := []string{"antigravity", "claude", "codex", "fak", "gemini", "openai-generic", "pi"}
 	for _, agent := range agents {
 		r, ok := findRow(rows, agent, KindNoNamespace)
 		if !ok {
