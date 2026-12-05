@@ -2,8 +2,6 @@ package model
 
 import (
 	"errors"
-	"os"
-	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/compute/hostiq"
 )
@@ -49,9 +47,4 @@ func v41QuantizeRowQ8(x []float32) (v41Q8Row, error) {
 		copy(row.Quants[b*v41Q8BlockSize:(b+1)*v41Q8BlockSize], blocks[b].Qs[:])
 	}
 	return row, nil
-}
-
-// v41EnvIsOne reports whether an environment variable is exactly "1" after trimming.
-func v41EnvIsOne(name string) bool {
-	return strings.TrimSpace(os.Getenv(name)) == "1"
 }

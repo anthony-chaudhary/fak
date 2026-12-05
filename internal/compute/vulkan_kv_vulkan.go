@@ -355,22 +355,3 @@ func (k *vulkanKV) readVS(d *vslice) []float32 {
 		C.fvk_d2h(unsafe.Pointer(&out[0]), d.ptr, C.size_t(d.len*4))
 	})
 }
-
-func (k *vulkanKV) writeVS(d *vslice, data []float32, what string) {
-	need := len(data)
-	// Rewrites start at offset zero, so any shared owner must detach even when capacity fits.
-	d.adoptBacking()
-	if d.backing != nil && d.backing.refs > 1 {
-		k.be.makeVSliceWritable(d, need, false, what)
-	} else if need > d.cap {
-		k.be.makeVSliceWritable(d, need, false, what)
-	}
-	if need > 0 {
-		C.fvk_h2d(d.ptr, unsafe.Pointer(&data[0]), C.size_t(need*4))
-	}
-	d.len = need
-	d.adoptBacking()
-	if d.backing != nil {
-		d.backing.highWater = need
-	}
-}

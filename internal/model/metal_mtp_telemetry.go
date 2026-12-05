@@ -88,10 +88,6 @@ func (c *MetalMTPCoordinator) recordObservedAcceptanceLocked(proposed, accepted,
 	}
 }
 
-func (c *MetalMTPCoordinator) observeSpeculativeRoundLocked(start time.Time, proposed, accepted int) error {
-	return c.observeObservedSpeculativeRoundLocked(start, proposed, accepted, accepted, accepted < proposed)
-}
-
 func (c *MetalMTPCoordinator) observeObservedSpeculativeRoundLocked(start time.Time, proposed, accepted, verifiedAccepted int, rejected bool) error {
 	c.recordObservedAcceptanceLocked(proposed, accepted, verifiedAccepted, rejected)
 	if c.governor == nil {

@@ -258,10 +258,6 @@ func (s *Session) prefillQwen35RowFFNQ(l int, X []float32, P int) {
 	m.prefillRowFFN(l, X, P, cfg.HiddenSize, float32(cfg.RMSNormEps), cfg, s.tokenHiddenQKernel())
 }
 
-func (s *Session) prefillQwen35LinearLayerQ(l int, Xn []float32, P int, qz func([]float32, int, int) *q8Panel) []float32 {
-	return s.prefillQwen35LinearLayerQWithHostChunks(l, Xn, P, qz, false)
-}
-
 // The ordinary Q8 panel owns this input and state; direct callback callers use
 // the non-selecting wrapper above.
 func (s *Session) prefillQwen35LinearLayerQWithHostChunks(l int, Xn []float32, P int, qz func([]float32, int, int) *q8Panel, ordinaryHost bool) []float32 {

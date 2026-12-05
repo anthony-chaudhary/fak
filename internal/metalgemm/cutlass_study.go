@@ -390,7 +390,6 @@ type CutlassStudyRefusal struct {
 	Reason string
 }
 
-// Error implements error.
 func (e CutlassStudyRefusal) Error() string { return "cutlass study: " + e.Reason }
 
 // IsCutlassStudyRefusal reports whether err is a CutlassStudyRefusal.

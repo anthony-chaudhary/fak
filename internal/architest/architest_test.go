@@ -47,8 +47,6 @@ var tier = map[string]int{
 
 	"qwen38campaign":  3, // Qwen3.8 subagent fan-out multi-agent benchmark harness.
 	"factorymigrate":  1, // 5-Gate boundary and migration auditor across fak and fak-private.
-	"agentsched":      3, // agent thread scheduling, priority queue, and 4-gate admission governor (#11177, #11178).
-	"workspaceslot":   5, // pre-allocated workspace slot ring and fast in-place recycling (#11180).
 	"control":         2, // dynamic inference configuration control plane: shift-left validation, relational invariants, dry-run diff, and canary auto-rollback watchdog (#10869).
 	"agentquery":      2, // typed agent-state query/schema engine; composes maputil for deterministic schema-key ordering.
 	"bgloop":          2, // durable background-loop runtime; composes dormancy stamps and horizon classification for persisted wake events.
@@ -223,7 +221,6 @@ var tier = map[string]int{
 	"modelinventory":        1,                // deterministic local/provider candidate evidence normalization; primitive over standard-library records.
 	"nativebench":           1,                // stdlib-only native benchmark comparison obligations and report generation.
 	"nativeperf":            2,                // native performance evidence classification composes primitive attestations.
-	"nativeperfcorrelation": 2,                // Opaque evidence-correlation mechanism.
 	"nativeperfslo":         2,                // Native-performance SLO contract mechanism.
 	"nativeperfcoverage":    3,                // Composes backend and SLO contracts into deterministic coverage evidence.
 	"skillenv":              5,                // skill virtual-env composer; imports ctxmmu(2)+ctxresidency(3)+kvmmu(3)+stdlib.
@@ -316,7 +313,6 @@ var tier = map[string]int{
 	"codexmcpdiag":        2, // pure Codex MCP startup evidence classifier (#5980); stdlib-only, off the hot path.
 	"codexlifecycle":      2, // pure exactly-once Codex task-lifecycle fold keyed by exact turn_id (#4785): events in, typed terminal (complete/aborted/superseded/process_death/live) + provenance out; stdlib-only, imports nothing internal, off the hot path.
 	"polymodel":           1, // multi-model residency + serial-decode-lane + cache-led MTP accept core; stdlib-only, imports nothing internal.
-	"reachdelta":          4, // typed policy reach-expansion referee (#4220): composes adjudicator policy sets with knownbad accepted-risk records; off the hot path.
 	"rulesynth":           4, // refusal-log rule synthesizer (#537): composes harvest/policy/adjudicator/shipgate to propose+gate a new structural rule as a reviewable diff; imports tier-2 mechanisms, never the hot path.
 	"ctxresidency":        4,
 	"ctxplan":             1, // context planner: cost-based, forecast-driven O(1) view over a lossless history store; stdlib-only, imports nothing internal.
@@ -630,7 +626,6 @@ var tier = map[string]int{
 	"rotationmeta":          1, // stdlib-only rotation-transform metadata and runtime capability adjudication; no model kernel.
 	"quantwatch":            1, // stdlib-only public metadata ingestion and deterministic ranking; no model or runtime kernel.
 	"quantbench":            2, // stdlib-only benchmark evidence contract and adjudication; no runtime kernel.
-	"kvint2eval":            1, // stdlib-only INT2 KV rotation evidence contract; CUDA producer is fixture-only.
 	"codexresume":           2,
 	"disambiguation":        1, // stdlib-only terminology schema, validation, and self-test; no policy or model kernel.
 	"suiteverify":           1, // stdlib-only shared suite schema validation; imported by higher-tier test harnesses (#7214).
@@ -740,7 +735,6 @@ var tier = map[string]int{
 	"workspin":              1, // stdlib-only deterministic busywork-trend classifier over bounded commit/issue observations; folded by the CLI (#10609).
 	"toolbound":             1,
 	"overtonscore":          1,
-	"benchsnapshot":         1,
 	"promptcomp":            1,
 	"orgdebt":               1,
 	"tb4bench":              4,

@@ -124,18 +124,6 @@ func clearSelfUpdateProgressBarLocked() {
 	}
 }
 
-// settleSelfUpdateProgressBar finalizes the single-line progress bar with a newline if drawn.
-func settleSelfUpdateProgressBar() {
-	selfUpdateProgressMu.Lock()
-	defer selfUpdateProgressMu.Unlock()
-	selfUpdateProgressState.Lock()
-	defer selfUpdateProgressState.Unlock()
-	if selfUpdateProgressState.barDrawn && isInteractiveProgressBar() {
-		fmt.Fprintln(authoritativeProgressWriter())
-		selfUpdateProgressState.barDrawn = false
-	}
-}
-
 // WriteSelfUpdateLog multiplexes a log line onto w while de-conflicting with any active single-line progress bar.
 // If an in-place progress bar is currently active, it clears the bar (\r\x1b[2K) on the authoritative progress stream,
 // writes the log message to w with a trailing newline, and redraws the progress bar on the authoritative progress stream.

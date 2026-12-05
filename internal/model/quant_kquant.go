@@ -248,12 +248,6 @@ func (k kQuantKind) String() string {
 	}
 }
 
-// supportsHALStaging matches the packed formats accepted by weightHALKQuant.
-// Both demand and prefetch must keep other resident types on the native host.
-func (k kQuantKind) supportsHALStaging() bool {
-	return SupportsHALKQuant(k)
-}
-
 // kQuantTensor is a resident raw expert-quant weight matrix [out, in]. raw holds the GGUF
 // block bytes verbatim (no f32), row-major: row o occupies raw[o*rowBytes:], where rowBytes =
 // nblk*blockBytes. This is the exact byte stream the GGUF stores, so the loader copies a tensor's

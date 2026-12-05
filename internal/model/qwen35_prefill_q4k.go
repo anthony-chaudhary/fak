@@ -705,17 +705,6 @@ func (s *Session) qwen35HybridQ4KEmbedPanel(ids []int) []float32 {
 	return X
 }
 
-// prefillQwen35HybridQ4KLayer runs one transformer layer of the batched resident-Q4_K hybrid
-// prefill: input RMSNorm, the attention sub-layer (linear-attn or full-attn), the attention
-// residual, the post-attention RMSNorm, the SwiGLU MLP, and the MLP residual. It mutates the
-// running hidden panel X in place (element writes persist through the shared backing array),
-// so it returns nothing — extracted verbatim from prefillQwen35HybridQ4KHidden's layer loop so
-// the hot method stays under its line ceiling. The projection dispatch (proj/pgroup/qz) and the
-// per-layer f32 math are byte-for-byte identical to the inlined loop body.
-func (s *Session) prefillQwen35HybridQ4KLayer(l int, X []float32, P, base int, eps float32, proj hybridQ4KProj, pgroup hybridQ4KGroup, qz hybridQ4KQuantize) {
-	s.prefillQwen35HybridQ4KLayerOwnedQF(l, X, P, base, eps, proj, pgroup, qz, false)
-}
-
 // ownsQF is private producer provenance, not an inference about nonnil callbacks.
 // Only the local builtin proj/pgroup closures in prefillQwen35HybridQ4KHidden
 // grant it. Arbitrary callback callers must use the non-owning wrapper above.
@@ -878,10 +867,6 @@ func (s *Session) profileQwen35HybridQ4KPrefill(P int, start time.Time, gemmTime
 	}
 	fmt.Fprintf(os.Stderr, "[metalprof-q4ksplit P=%d] q4k_gpu_compute=%.1f  q4k_roundtrip=%.1f ms  (sum=q4k_metal=%.1f) path=q4k\n",
 		P, ms(q4kGPUCompute), ms(q4kRoundtrip), ms(q4kTime))
-}
-
-func (s *Session) prefillQwen35LinearLayerQ4K(l int, Xn []float32, P int, proj hybridQ4KProj, pgroup hybridQ4KGroup, qz hybridQ4KQuantize) []float32 {
-	return s.prefillQwen35LinearLayerQ4KWithHostChunks(l, Xn, P, proj, pgroup, qz, false)
 }
 
 // ordinaryHost is only granted by the builtin producer; custom callbacks keep

@@ -245,15 +245,6 @@ type worktreeColdReapOut struct {
 	HuskDirs               *worktree.HuskPruneReport              `json:"husk_dirs,omitempty"`
 }
 
-// worktreeWorkerReapAllCold is the bulk cold sweep (#5351): enumerate every worker
-// worktree, decide which are COLD (dead lane lease, past the age floor, and clean) via
-// the pure workerworktree.ColdReapList plan, and — only under an explicit apply opt-in —
-// Reap each cold one with the SAME per-id workerworktree.Reap the single mode uses.
-// The default is a DRY-RUN that ledgers the would-reap set and deletes nothing.
-func worktreeWorkerReapAllCold(repoRoot string, apply bool, ageFloor time.Duration, evenIfUnlanded bool) {
-	worktreeWorkerReapAllColdWithArchiveTo(repoRoot, apply, ageFloor, evenIfUnlanded, 0, "", os.Stdout, os.Stderr)
-}
-
 func worktreeWorkerReapAllColdWithArchive(repoRoot string, apply bool, ageFloor time.Duration, evenIfUnlanded bool, archiveStaleDirty time.Duration, archiveDir string) {
 	worktreeWorkerReapAllColdWithArchiveTo(repoRoot, apply, ageFloor, evenIfUnlanded, archiveStaleDirty, archiveDir, os.Stdout, os.Stderr)
 }
@@ -470,25 +461,6 @@ func worktreeColdReapReportWithArchiveOptionsAndProbes(
 		processSnapshot,
 		processLive,
 		reap,
-	)
-}
-
-// worktreeColdReapReportFromPlan reduces one immutable eligibility snapshot into
-// either a dry-run or apply receipt. Apply may refuse a planned item during its
-// final safety revalidation, but it never re-enumerates or substitutes a second
-// eligible set.
-func worktreeColdReapReportFromPlan(
-	repoRoot string,
-	apply bool,
-	ageFloor time.Duration,
-	evenIfUnlanded bool,
-	plan []workerworktree.ColdWorktree,
-	processSnapshot func(paths []string) (map[string]bool, error),
-	processLive func(path string) (bool, error),
-	reap func(root, path string) workerworktree.Result,
-) worktreeColdReapOut {
-	return worktreeColdReapReportFromPlanWithArchive(
-		repoRoot, apply, ageFloor, 0, "", time.Now(), evenIfUnlanded, plan, processSnapshot, processLive, reap,
 	)
 }
 

@@ -109,12 +109,6 @@ func (c *V41CompressorPool) validateNorm(normWeight []float32, eps float32) erro
 	return nil
 }
 
-// normalizePooled is PushNormalized's tail for an emitted raw pooled row; it
-// may round pooled in place.
-func (c *V41CompressorPool) normalizePooled(pooled, normWeight []float32, eps float32) ([]float32, error) {
-	return c.normalizeEmittedObserved(pooled, normWeight, eps, nil)
-}
-
 func (c *V41CompressorPool) normalizeEmittedObserved(pooled, normWeight []float32, eps float32, observe func(string)) ([]float32, error) {
 	if c.normalize != nil {
 		return c.normalize(pooled, normWeight, eps)

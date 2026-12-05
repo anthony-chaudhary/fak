@@ -1099,19 +1099,6 @@ func (t *ExpertCheckpointTier) startPrefetchOwned(names []string, demand map[str
 	return loads
 }
 
-// finishPrefetchJob runs one prefetch read and publishes its handoff. It is the body the goroutine
-// used to inline, lifted out so the bounded pool above reads as a pool rather than a spawn loop.
-//
-// Exactly-once completion: the deferred finalizer is the ONLY place that settles this job's
-// ownership -- it removes that exact loading owner, releases the aggregate job counter, publishes
-// the permitted result, and closes the completion notification. It runs on success, read error,
-// panic, and Goexit alike, so a best-effort hint can never strand its loading entry, its waiters,
-// or its share of the aggregate bound. A background panic is recovered into the existing
-// aborted-load error class rather than terminating the process.
-func (t *ExpertCheckpointTier) finishPrefetchJob(name string, id polymodel.ModelID, entry expertCheckpointEntry, src *ggufExpertSource, overlay *ExpertSparseOverlay, load *expertCheckpointLoad, gen uint64) {
-	t.finishPrefetchJobOwned(name, id, entry, src, overlay, load, gen, false)
-}
-
 // A joined demand keeps its aggregate slot until its owner consumes/discards the
 // result, not merely until the background read finishes. Ordinary hints retain
 // their original settlement and ready-generation behavior.

@@ -269,6 +269,11 @@ func TestVDSO_AutoPromoteConcurrencyRace(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+	finalCall := &abi.ToolCall{Tool: "final_tool", Args: inlineRef([]byte(`{}`))}
+	finalRes := &abi.Result{Call: finalCall, Status: abi.StatusOK, Payload: inlineRef([]byte(`{}`)), Meta: map[string]string{"read_only": "true"}}
+	if _, err := v.StoreResult(ctx, finalCall, finalRes); err != nil {
+		t.Fatalf("StoreResult after concurrent access failed: %v", err)
+	}
 }
 
 func TestPromotedRegistryBoundedCapacity(t *testing.T) {

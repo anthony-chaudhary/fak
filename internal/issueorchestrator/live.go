@@ -249,10 +249,6 @@ func makeGHPageFetcher(runner CommandRunner) LivePageFetcher {
 	}
 }
 
-func defaultGHPageFetcher(ctx context.Context, repo string, query string, perPage int, page int) ([]byte, bool, error) {
-	return makeGHPageFetcher(nil)(ctx, repo, query, perPage, page)
-}
-
 func extractIssuesPayload(payload []byte) []byte {
 	var searchResp struct {
 		Items json.RawMessage `json:"items"`

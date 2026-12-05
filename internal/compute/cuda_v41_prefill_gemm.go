@@ -90,31 +90,3 @@ func cudaV41PrefillDequantBytesPerSuper(dt Dtype) int {
 	}
 	return 0
 }
-
-// cudaV41PrefillDequantFP16 dequantizes the resident [out, in] IQ1_M / IQ2_XXS / IQ2_XS matrix wb
-// into the fp16 scratch dst (row-major, out*in*2 bytes). It takes cudaMu. Geometry is refused
-// before the lock: in must be a multiple of 256, and both buffers must be large enough.
-func cudaV41PrefillDequantFP16(dt Dtype, wb, dst *cudaBuf, out, in int) error {
-	fmtCode, err := cudaV41PrefillDequantFmt(dt)
-	if err != nil {
-		return err
-	}
-	if wb == nil || wb.ptr == nil || dst == nil || dst.ptr == nil {
-		return fmt.Errorf("cudaV41PrefillDequant: nil device buffer")
-	}
-	if out <= 0 || in <= 0 || in%rawIQSuper != 0 {
-		return fmt.Errorf("cudaV41PrefillDequant: refused geometry out=%d in=%d", out, in)
-	}
-	wantW := out * (in / rawIQSuper) * cudaV41PrefillDequantBytesPerSuper(dt)
-	wantY := out * in * 2
-	if wb.n < wantW || dst.n < wantY {
-		return fmt.Errorf("cudaV41PrefillDequant: buffer too small (weights %d<%d or fp16 %d<%d)", wb.n, wantW, dst.n, wantY)
-	}
-	cudaMu.Lock()
-	defer cudaMu.Unlock()
-	rc := C.fcuda_v41_prefill_dequant_fp16(C.int(fmtCode), (*C.uint8_t)(wb.ptr), (*C.uint16_t)(dst.ptr), C.int(out), C.int(in))
-	if rc != 0 {
-		return fmt.Errorf("cudaV41PrefillDequant: launch failed (code %d)", int(rc))
-	}
-	return nil
-}

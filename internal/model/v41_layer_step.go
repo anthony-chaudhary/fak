@@ -618,18 +618,6 @@ func (m *Model) prepareV41RoleAttention(l int, plan V41AttentionPlan, x []float3
 	}, nil
 }
 
-// v41LayerStepRoleFinish runs the MoE block and the mHC post for one position and
-// commits the position's mHC streams and hidden row. It is shared by the source
-// and reader paths so the tail after attention is byte-identical to the plain
-// branch's seq == 1 arithmetic. The caller commits its window after this returns.
-func (m *Model) v41LayerStepRoleFinish(l, pos int, x []float32, streams [][]float32, mix v41MHCMix, attnOut []float32, scratch *v41ProjScratch) error {
-	work, err := m.prepareV41LayerStepRoleFinish(l, pos, x, streams, mix, attnOut, scratch)
-	if err != nil {
-		return err
-	}
-	return work.complete(nil)
-}
-
 func (m *Model) prepareV41LayerStepRoleFinish(l, pos int, x []float32, streams [][]float32, mix v41MHCMix, attnOut []float32, scratch *v41ProjScratch) (work *v41LayerStepWork, err error) {
 	return m.prepareV41LayerStepRoleFinishInto(l, pos, x, streams, mix, attnOut, scratch, nil)
 }
@@ -815,22 +803,6 @@ func (m *Model) v41RoleStepNormalizeIndex(l int, plan V41AttentionPlan, row []in
 		normalized[i] = id
 	}
 	return normalized, nil
-}
-
-// v41RoleStepPublishTopK publishes the index source's per-position top-k
-// selection for a just-completed group so a later reader reuses it. It mirrors
-// v41Layer's index-source publication at seq == 1: one selection row for the
-// newest position, the causal superset across the stream.
-func (m *Model) v41RoleStepPublishTopK(state *V41AttentionState, l, pos int, plan V41AttentionPlan, qLat, hidden []float32, keys [][]float32) error {
-	idx, err := m.v41IndexRowsProjected(l, pos, qLat, hidden, keys, nil)
-	if err != nil {
-		return err
-	}
-	row, err := m.v41RoleStepNormalizeIndex(l, plan, idx, len(keys))
-	if err != nil {
-		return err
-	}
-	return state.PublishTopK(plan.Ratio, [][]int32{row})
 }
 
 // hcItersOrDefault / hcEpsOrDefault mirror v41Layer's per-forward mHC Sinkhorn

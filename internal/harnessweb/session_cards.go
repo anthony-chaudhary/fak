@@ -873,10 +873,6 @@ func handleSessionSSEWithInterval(scoped bool, interval time.Duration) http.Hand
 	}
 }
 
-func installSessionRoutes(mux *http.ServeMux, source SessionSource) {
-	installSessionRoutesWithStore(mux, source, nil)
-}
-
 func installSessionRoutesWithStore(mux *http.ServeMux, source SessionSource, s *store) {
 	mux.HandleFunc("GET /api/sessions/events", handleSessionSSE(false))
 	mux.HandleFunc("GET /v1/fak/sessions/events", handleSessionSSE(false))

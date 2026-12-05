@@ -487,10 +487,6 @@ func ApplyDynamicEffort(req *ChatRequest) *agentopt.TurnEffortDecision {
 	return &decision
 }
 
-func (s *Server) getEffortRouter() *agentopt.IntraModelEffortRouter {
-	return agentopt.NewIntraModelEffortRouter()
-}
-
 // ApplyDynamicEffortToGeminiJSON classifies and modulates a raw Gemini JSON payload.
 func ApplyDynamicEffortToGeminiJSON(raw []byte, model string) ([]byte, *agentopt.TurnEffortDecision, error) {
 	req, err := agent.DecodeGeminiGenerateContentRequest(raw, model)

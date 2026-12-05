@@ -751,15 +751,6 @@ func profileLever(graph Graph, id string) *Lever {
 	return nil
 }
 
-func profilePhaseDuration(phases []ProfilePhase, name string) float64 {
-	for _, phase := range phases {
-		if phase.Name == name {
-			return phase.DurationMilliseconds
-		}
-	}
-	return 0
-}
-
 func finite(value float64) bool {
 	return !math.IsNaN(value) && !math.IsInf(value, 0)
 }

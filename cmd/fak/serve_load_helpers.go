@@ -1302,16 +1302,6 @@ func serveMappedQ4KResidencyRequested() bool {
 	}
 }
 
-// loadResidentQ4KDevice is the device Q4_K arm's shared tail: it runs the profiled resident
-// load and folds the host/device memory plan into the retained profile. The cpu-offload and
-// device-resident arms differ only in how memPlan is derived upstream. opts threads the per-rank
-// expert shard (see loadResidentQ4KProfiled).
-func loadResidentQ4KDevice(ggufPath string, tLoad time.Time, memPlan compute.MemoryPlan, backend compute.Backend, messages []gateway.StartupMessage, opts ...ggufload.Q4KLoadOption) (*fakmodel.Model, bool, *gateway.ModelLoadProfile, gateway.StartupPhase) {
-	mm, q4k, profile, phase, _, err := loadResidentQ4KDeviceErr(ggufPath, tLoad, memPlan, backend, messages, opts...)
-	must(err)
-	return mm, q4k, profile, phase
-}
-
 // loadResidentQ4KDeviceErr is loadResidentQ4KDevice with the fatal must() contract replaced by
 // returned errors, for the fit-commit back-off driver. It returns memPlan as the attempt's plan
 // so the driver can fingerprint repeated layouts.

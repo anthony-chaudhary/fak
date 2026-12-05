@@ -5,8 +5,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/sessionref"
 )
 
-const runnerWaitDelay = sessionref.RunnerWaitDelay
-
 func gitRunner(ctx context.Context, dir string, args ...string) (string, int, error) {
 	return sessionref.GitRunner(ctx, dir, args...)
 }

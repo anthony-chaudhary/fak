@@ -204,13 +204,6 @@ func NewWithLimit(maxHeld int) *MMU {
 	return m
 }
 
-func (m *MMU) quarantineLedger() *QuarantineLedger {
-	if m != nil && m.ledger != nil {
-		return m.ledger
-	}
-	return DefaultQuarantineLedger()
-}
-
 // quarantineAuthorityLedgers returns each live authority exactly once. A custom
 // MMU ledger is written before the process-default authority; on clearance this
 // keeps the gateway-visible default denial intact until every custom authority

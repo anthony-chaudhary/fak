@@ -39,7 +39,6 @@ import "C"
 
 import (
 	"fmt"
-	"os"
 	"unsafe"
 )
 
@@ -51,9 +50,6 @@ const (
 	V41Q8CIQ2XS  V41Q8CFormat = 1
 	V41Q8CIQ1M   V41Q8CFormat = 2
 )
-
-// cudaV41Q8CEnabled reports whether the q8 integer-exact device contract is selected.
-func cudaV41Q8CEnabled() bool { return os.Getenv("FAK_V41_Q8_CONTRACT") == "1" }
 
 // cudaV41Q8CArgs carries the device buffers for one routed layer. Expert e of the gate, up
 // and down stacks starts at e*EstrideGU / e*EstrideD bytes.

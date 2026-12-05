@@ -364,4 +364,7 @@ func TestPrewarmClaimRegistry_Concurrency(t *testing.T) {
 	}
 
 	wg.Wait()
+	if status, err := reg.Prepare("final-key", cfg, time.Minute); err != nil || status == "" {
+		t.Fatalf("Prepare after concurrent access: status=%q err=%v", status, err)
+	}
 }

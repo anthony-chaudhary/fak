@@ -25,35 +25,6 @@ type cudaKVFP8Adapter struct {
 	lastNumericalMask     uint32
 }
 
-// There is exactly one persistent identity for the registered device-0 backend.
-// A different backend instance or terminal identity cannot replace it to revive
-// existing owners. Process teardown is the only reset supported by this leaf.
-var cudaKVFP8AdapterOwner *cudaKVFP8Adapter
-
-func cudaKVFP8AdapterLocked(c *cudaBackend) (*cudaKVFP8Adapter, error) {
-	if c == nil || c != cudaDev || c.capturing {
-		return nil, errKVFP8Owner
-	}
-	if err := AdmitDevice(c, "kv-fp8-adapter"); err != nil {
-		return nil, err
-	}
-	if cudaKVFP8AdapterOwner != nil {
-		if cudaKVFP8AdapterOwner.be != c || cudaKVFP8AdapterOwner.identity.stopped.Load() {
-			return nil, errKVFP8Owner
-		}
-		if err := cudaKVFP8AdapterOwner.admitLocked(); err != nil {
-			return nil, err
-		}
-		return cudaKVFP8AdapterOwner, nil
-	}
-	a := &cudaKVFP8Adapter{be: c}
-	if err := a.admitLocked(); err != nil {
-		return nil, err
-	}
-	cudaKVFP8AdapterOwner = a
-	return a, nil
-}
-
 func (a *cudaKVFP8Adapter) observe(r C.fcuda_kv_fp8_lifecycle_result) {
 	if r.status != 0 {
 		a.lastPhase, a.lastStatus = int(r.phase), int(r.status)
@@ -80,13 +51,6 @@ func (a *cudaKVFP8Adapter) admitLocked() error {
 		return &kvFP8ReceiptError{cause: errKVFP8Owner, status: int(r.status)}
 	}
 	return nil
-}
-
-func (a *cudaKVFP8Adapter) newOwnerLocked(layers, heads, headDim int) (*kvFP8Owner, error) {
-	if err := a.admitLocked(); err != nil {
-		return nil, err
-	}
-	return newKVFP8Owner(&a.identity, 0, layers, heads, headDim)
 }
 
 func (a *cudaKVFP8Adapter) owns(o *kvFP8Owner) bool {
@@ -174,19 +138,6 @@ func (a *cudaKVFP8Adapter) operations() kvFP8EagerOps {
 	}
 }
 
-func (a *cudaKVFP8Adapter) cloneLocked(o *kvFP8Owner, peakBudget int64) (*kvFP8Owner, error) {
-	if !a.owns(o) {
-		return nil, errKVFP8Owner
-	}
-	if err := o.usable(); err != nil {
-		return nil, err
-	}
-	if err := a.admitLocked(); err != nil {
-		return nil, err
-	}
-	return kvFP8CloneEager(o, peakBudget, a.operations())
-}
-
 func (a *cudaKVFP8Adapter) evictLocked(o *kvFP8Owner, from, count int, peakBudget int64) (int, error) {
 	if !a.owns(o) {
 		return 0, errKVFP8Owner
@@ -214,11 +165,4 @@ func (a *cudaKVFP8Adapter) freeLocked(o *kvFP8Owner) error {
 		return err
 	}
 	return o.free(a.operations().owner)
-}
-
-// All native outcomes observed through this adapter update stopped immediately.
-// Other native producers are NOT yet connected to this Go atomic. Their bridge
-// must land before borrowed Ready() or a production FP8 constructor is exposed.
-func (a *cudaKVFP8Adapter) diagnosticLocked() string {
-	return fmt.Sprintf("FP8 lifecycle failure_phase=%d failure_status=%d numerical_mask=%#x", a.lastPhase, a.lastStatus, a.lastNumericalMask)
 }

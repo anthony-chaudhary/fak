@@ -528,7 +528,6 @@ func (f *KeepaliveFilter) UpstreamContext() context.Context {
 	return f.ctx
 }
 
-// Context returns UpstreamContext.
 func (f *KeepaliveFilter) Context() context.Context {
 	return f.ctx
 }

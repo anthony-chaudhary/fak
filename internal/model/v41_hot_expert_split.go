@@ -21,7 +21,3 @@ func newV41HotResidentSet(pins []V41HotExpert) *v41HotResidentSet {
 func (m *Model) bindV41HotDevice(d v41DeviceQ8Dispatcher) {
 	m.bindMoEHotDevice(d)
 }
-
-func (hs *v41HybridServeState) v41HotDispatcherFor() (v41DeviceQ8Dispatcher, *v41HotResidentSet) {
-	return hs.moeHotDispatcherFor()
-}

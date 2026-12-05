@@ -25,6 +25,9 @@ func TestInkling2PrefixHitWatchObserveRace(t *testing.T) {
 	}
 	close(start)
 	wg.Wait()
+	if got := watch.observe(4096, 4096, true); got != "" {
+		t.Fatalf("expected no warning on warm hit, got %q", got)
+	}
 }
 
 func TestInkling2DropCachedSlotsPreservesLedger(t *testing.T) {

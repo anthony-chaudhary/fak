@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -1173,18 +1172,6 @@ func ParseStrixSubkernelParity(output string, expectedSelector ...string) (*Stri
 	}
 
 	return &event, nil
-}
-
-var cosineRe = regexp.MustCompile(`cosine\s+([0-9\.]+)`)
-
-func extractCosine(out string) float64 {
-	matches := cosineRe.FindStringSubmatch(out)
-	if len(matches) >= 2 {
-		if c, err := strconv.ParseFloat(matches[1], 64); err == nil {
-			return c
-		}
-	}
-	return 0.0
 }
 
 func truncateOutput(s string, maxLen int) string {

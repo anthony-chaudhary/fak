@@ -1202,14 +1202,6 @@ func (c Config) isMiniMaxM4() bool {
 	return false
 }
 
-func (c Config) isMSA2Layer(l int) bool {
-	if !c.isMiniMaxM4() {
-		return false
-	}
-	lt := c.layerType(l)
-	return lt == "minimax_m4_msa2" || lt == ""
-}
-
 func (c Config) msa2ValueDim() int {
 	if c.RotaryFreeValue || c.isMiniMaxM4() {
 		if v := c.HeadDim - c.rotaryDim(); v > 0 {

@@ -207,15 +207,6 @@ func (s *Session) v41RoutedExpertCohortAdmitted(layer int, stem string, inputs [
 	return result, v41RoutedExpertHandled, nil
 }
 
-// A row's deferred arithmetic verdict is ordered before a later row's recording
-// failure. Cleanup retains the scalar function's LIFO order within each row:
-// a same-row cleanup panic wins, but speculative later-row cleanup cannot hide
-// an earlier row's primary. Transport failure leaves every verdict unknown, as
-// specified by V41ReadDeferred; no failed operation is replayed.
-func (s *Session) v41RunExpertCohort(deferred compute.V41DeferredStatusBackend, gateW, upW, downW compute.Tensor, inputs [][]float32, weights []float32, limit float32, layer int, stage *string, recordingFailed *bool) (result [][]float32, cause error) {
-	return s.v41RunExpertCohortSelected(deferred, gateW, upW, downW, inputs, weights, limit, layer, stage, recordingFailed, nil)
-}
-
 // Only the owned decode adapter supplies sums and notes. Its prepared triples and sum
 // indices are validated before selection. A prefill-union option set carries prefill=true
 // and no sums or note: it is still union-armed (options != nil) but must take the historical

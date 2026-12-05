@@ -376,28 +376,6 @@ func (m *Model) v41CompressedRowsWithDeviceOpsObserved(l int, ratio int, kvRows 
 	return out, nil
 }
 
-// v41IndexRows scores a projected index query against the compressed keys and
-// returns the selected compressed row IDs for one layer. It returns nil when the
-// layer declares no index source. Candidate blocks are selected when the layer is
-// the declared candidate source, so the selection reads a blocked pool rather
-// than the full compressed set.
-func (m *Model) v41IndexRows(l, pos int, qLat []float32, hidden []float32, keys [][]float32) ([]int32, error) {
-	if !indexSourceAt(m.Cfg.DeepSeekV41, l) {
-		return nil, nil
-	}
-	projected, err := m.v41IndexKeys(l, keys, nil)
-	if err != nil {
-		return nil, err
-	}
-	ratio := v41CompressRatioAt(m.Cfg, l)
-	for group, key := range projected {
-		if err := m.v41IndexRoPE(l, group*ratio, key, 1); err != nil {
-			return nil, err
-		}
-	}
-	return m.v41IndexRowsProjected(l, pos, qLat, hidden, projected, nil)
-}
-
 // v41KVSourceForwardAdmitted fails closed when the config declares a shared-KV
 // source layer that lies WITHIN the model's decoder stack but whose shared state
 // the reduced assembly cannot actually publish. As of #12896 the assembly DOES

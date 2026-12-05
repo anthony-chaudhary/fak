@@ -263,9 +263,3 @@ func (c *cudaBackend) V41EmbeddingGather(table Tensor, ids []int, hidden int) (o
 	atomic.AddUint64(&c.fenceGen, 1)
 	return makeTensor(c, F32, RowMajor, []int{len(ids), hidden}, nil, output), nil
 }
-
-func cudaV41RouterCompleted() uint64 {
-	cudaMu.Lock()
-	defer cudaMu.Unlock()
-	return uint64(C.fak_v41_router_completed())
-}

@@ -231,20 +231,3 @@ func waitForWarmStandbyTrigger(standbySock string, stderr io.Writer) (net.Conn, 
 	}
 	return conn, tRestore, nil
 }
-
-func notifyWarmStandbyReady(conn net.Conn, addr string, tRestore time.Time) {
-	if conn == nil {
-		return
-	}
-	defer conn.Close()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		c, err := net.DialTimeout("tcp", addr, 5*time.Millisecond)
-		if err == nil {
-			c.Close()
-			break
-		}
-		time.Sleep(500 * time.Microsecond)
-	}
-	fmt.Fprintf(conn, "ready %.3f\n", time.Since(tRestore).Seconds()*1000)
-}

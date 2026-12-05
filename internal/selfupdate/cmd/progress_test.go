@@ -620,4 +620,9 @@ func TestProgressReporterConcurrentReportClearSettle(t *testing.T) {
 	}
 
 	wg.Wait()
+	reporter.Report(100, "done")
+	reporter.Settle()
+	if buf.Len() == 0 {
+		t.Fatal("expected non-empty progress output")
+	}
 }

@@ -294,19 +294,6 @@ func receiptLabels(k receiptMetricKey) string {
 	return fmt.Sprintf("{engine=%q,backend=%q,forward_path=%q,evidence_class=%q}", k.engine, k.backend, k.forwardPath, k.evidenceClass)
 }
 
-func boundedEvidenceClass(v string) string {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "device":
-		return "device"
-	case "measured", "real":
-		return "measured"
-	case "synthetic", "mock", "simulated":
-		return "synthetic"
-	default:
-		return "other"
-	}
-}
-
 func nativeReceiptEvidenceClass(receipt *model.NativeInferenceReceipt) string {
 	if receipt == nil {
 		return "other"

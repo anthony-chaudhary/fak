@@ -32,10 +32,6 @@ func platformSandboxCommand(ctx context.Context, cfg sandboxCommandConfig) (*exe
 	return cmd, nil
 }
 
-func sandboxProfile(trial, oracle, cache, temp, goRoot string) string {
-	return sandboxProfileForAccess(trial, oracle, cache, temp, goRoot, true)
-}
-
 func sandboxProfileForAccess(trial, oracle, cache, temp, goRoot string, trialWritable bool) string {
 	literal := func(path string) string {
 		path = strings.ReplaceAll(path, `\`, `\\`)

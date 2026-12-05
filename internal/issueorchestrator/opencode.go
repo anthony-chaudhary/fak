@@ -6,32 +6,6 @@ import (
 	"strings"
 )
 
-// isHaloHardwareRelevant checks if the issue is relevant to AMD GPU or Strix Halo hardware validation.
-func isHaloHardwareRelevant(issue Issue) bool {
-	switch strings.ToLower(strings.TrimSpace(issue.Lane)) {
-	case "amdgpu", "compute", "modelperfobs", "nativeperf":
-		return true
-	}
-
-	for _, p := range issue.Paths {
-		pLower := strings.ToLower(p)
-		for _, kw := range []string{"amdgpu", "compute", "strix", "halo", "gfx115", "vulkan"} {
-			if strings.Contains(pLower, kw) {
-				return true
-			}
-		}
-	}
-
-	titleLower := strings.ToLower(issue.Title)
-	for _, kw := range []string{"strix", "halo", "gfx115", "amdgpu", "rocm", "vulkan", "rdna"} {
-		if strings.Contains(titleLower, kw) {
-			return true
-		}
-	}
-
-	return false
-}
-
 // FormatOpencodePrompt formats a standard task prompt for an OpenCode worker.
 func FormatOpencodePrompt(issue Issue) string {
 	var b strings.Builder

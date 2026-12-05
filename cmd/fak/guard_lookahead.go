@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/anthony-chaudhary/fak/internal/claudeprofile"
 	"github.com/anthony-chaudhary/fak/internal/loopmgr"
 )
 
@@ -172,20 +171,6 @@ func lookaheadRolloutArgv(fakExe, claudeExe, forkSession string, permArgs []stri
 	}
 	front := []string{fakExe, "guard", "--"}
 	return append(front, child...)
-}
-
-// lookaheadRolloutPermArgs resolves the rollout's permission posture through the shared
-// claudeprofile.ForLaunch, so the operator's env profile or own defaultMode decides it, not a
-// hardcoded bypass. An error means the rollout must not start.
-func lookaheadRolloutPermArgs() ([]string, error) {
-	plan, err := claudeprofile.ForLaunch(claudeprofile.LaunchOptions{
-		Launcher: "fak lookahead",
-		Stderr:   io.Discard,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return plan.CLIArgs(), nil
 }
 
 // maybeSpawnLookaheadRolloutFailOpen is the PreCompact producer trigger — built and unit-

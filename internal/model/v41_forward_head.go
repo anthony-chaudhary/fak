@@ -2,12 +2,6 @@ package model
 
 import "fmt"
 
-// v41Head retains the host final norm and resident LM head for callers without
-// a session-owned projection callback.
-func (m *Model) v41Head(x []float32) ([]float32, error) {
-	return m.v41HeadWithProjection(x, nil)
-}
-
 func (m *Model) v41HeadWithProjection(x []float32, project v41DenseProjectionFunc) ([]float32, error) {
 	return m.v41HeadWithFinalNorm(x, project, nil)
 }
@@ -126,13 +120,6 @@ func v41ValidateDiscardedHeadInput(row []float32) error {
 		}
 	}
 	return nil
-}
-
-// v41FullFinalNorm owns the reference's BF16 -> learned F32 RMSNorm -> BF16
-// boundary before ParallelHead widens to F32. The callback itself remains F32;
-// generic norm flags belong to the reduced compatibility path, not this graph.
-func (m *Model) v41FullFinalNorm(input []float32, normalize v41FinalNormFunc) ([]float32, error) {
-	return m.v41FullFinalNormWithBF16Boundary(input, normalize, nil)
 }
 
 func (m *Model) v41FullFinalNormWithBF16Boundary(input []float32, normalize v41FinalNormFunc, round v41BF16BoundaryFunc) ([]float32, error) {

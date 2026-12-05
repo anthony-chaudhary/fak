@@ -908,18 +908,6 @@ func (s *sessionSynthesizer) sampleOutputLength() int {
 	return v
 }
 
-// shouldReset ports aiperf's _should_reset: the context-dependent
-// probabilistic reset check. P(reset) = base * (1 + (scaling-1) *
-// inputLength/maxPromptTokens). A non-positive base probability disables it.
-func (s *sessionSynthesizer) shouldReset(inputLength int) bool {
-	if s.resetBaseProbability <= 0 {
-		return false
-	}
-	ratio := float64(inputLength) / float64(s.maxPromptTokens)
-	p := s.resetBaseProbability * (1.0 + (s.resetContextScaling-1.0)*ratio)
-	return s.rng.Float64() < p
-}
-
 // turnHashIDs ports aiperf's PrefixAllocator.turn_hash_ids (prefix_model.py):
 // returns L1 ++ L1.5 ++ session blocks, len == ceil(inputLength/blockSize).
 // With prevSessionIDs nil (a fresh session / turn 0), the session blocks are

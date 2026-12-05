@@ -183,12 +183,6 @@ type suffixPrefillReport struct {
 	Error                 string                `json:"error,omitempty"`
 }
 
-// No route receipt is exposed by the current model API. These measurements
-// establish actual seeded Session calls, never execution of a requested fast path.
-func suffixPrefillPass(factory func() suffixPrefillSession, w suffixPrefillWorkload, serial bool, vocab int) (sample suffixPrefillSample, suffix, next []float32, err error) {
-	return suffixPrefillPassWithClock(factory, w, serial, vocab, time.Now)
-}
-
 func suffixPrefillPassWithClock(factory func() suffixPrefillSession, w suffixPrefillWorkload, serial bool, vocab int, now func() time.Time) (sample suffixPrefillSample, suffix, next []float32, err error) {
 	started := now()
 	var s suffixPrefillSession

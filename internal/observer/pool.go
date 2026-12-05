@@ -105,25 +105,6 @@ func (s *sessionState) decInFlight() {
 	}
 }
 
-func (s *sessionState) setInFlight(n int64) {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.initCondLocked()
-	atomic.StoreInt64(&s.inFlight, n)
-	if n <= 0 {
-		s.cond.Broadcast()
-		if s.settleCh != nil {
-			close(s.settleCh)
-			s.settleCh = nil
-		}
-	} else if s.settleCh == nil {
-		s.settleCh = make(chan struct{})
-	}
-}
-
 func (s *sessionState) isFlagged() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

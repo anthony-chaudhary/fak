@@ -27,11 +27,6 @@ type schemaCacheKey struct {
 	dec          any
 }
 
-type schemaCacheEntry struct {
-	key  schemaCacheKey
-	mask *JSONSchemaMask
-}
-
 // SchemaCompileCache caches compiled *JSONSchemaMask instances across decode
 // requests so mid-market 3B-32B serving loops reuse the compiled schema,
 // sorted-vocab trie, and per-state bitmasks instead of recompiling per request.

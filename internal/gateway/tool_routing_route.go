@@ -27,21 +27,6 @@ func (s *Server) routeDecision(tool string, readOnly bool, meta map[string]strin
 	}), true
 }
 
-// routeEngine consults the optional per-call routing policy and returns the engine
-// route to bind to abi.ToolCall.Engine, or "" for the kernel default. It returns
-// Decision.Plan.Primary() for a single-model PICK. An ENSEMBLE plan is left to the
-// kernel default here (route ""): the N-submit fan-out happens at dispatch time in
-// dispatchEnsemble (the syscall path), and collapsing an ensemble to one member here
-// would be a silent wrong route. The returned route is the model id verbatim
-// (Plan.Primary()'s documented destination), NOT collapsed to a registered engine id —
-// the string must keep the model's remote-ness so the residency gate can deny a
-// tenant/sensitive payload bound for a remote model. A route to a model with no
-// registered engine driver fails LOUD at dispatch ("no engine registered for route"),
-// never silently runs elsewhere.
-func (s *Server) routeEngine(tool string, readOnly bool, meta map[string]string) (string, error) {
-	return s.routeEngineWithContext(context.Background(), tool, readOnly, meta)
-}
-
 func (s *Server) routeEngineWithContext(ctx context.Context, tool string, readOnly bool, meta map[string]string) (string, error) {
 	began := time.Now()
 	d, ok := s.routeDecision(tool, readOnly, meta)

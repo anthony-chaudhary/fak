@@ -182,4 +182,12 @@ func TestQwen38MTP_KillSwitch_ConcurrentSafety(t *testing.T) {
 	}
 
 	wg.Wait()
+	_ = ks.Engage("final-check")
+	if !ks.IsEngaged() {
+		t.Fatal("expected kill switch to be engaged")
+	}
+	_ = ks.Disengage(true)
+	if ks.IsEngaged() {
+		t.Fatal("expected kill switch to be disengaged")
+	}
 }

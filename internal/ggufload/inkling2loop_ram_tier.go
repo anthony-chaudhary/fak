@@ -60,10 +60,6 @@ func inkling2ApplyCgroupClamp(info inkling2RAMBudgetInfo, clamped bool) inkling2
 	return ApplyHostRAMCgroupClamp(info, clamped, inkling2RAMHeadroomMin, inkling2RAMHeadroomPct)
 }
 
-func inkling2RAMNeededForAll(info inkling2RAMBudgetInfo, need int64) int64 {
-	return HostRAMNeededForAll(info, need, inkling2RAMHeadroomMin, inkling2RAMHeadroomPct)
-}
-
 func inkling2PlanRAMTier(order []int, resident []bool, hostLayerBytes []int64, info inkling2RAMBudgetInfo, p *Inkling2DevicePlacement) []bool {
 	pl := PlanHostRAMTier(order, resident, hostLayerBytes, info, inkling2RAMHeadroomMin, inkling2RAMHeadroomPct)
 	p.RAMBudgetBytes = pl.RAMBudgetBytes

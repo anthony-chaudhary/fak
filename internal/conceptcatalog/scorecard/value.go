@@ -244,12 +244,6 @@ func numberInt(lit string) (int, bool) {
 	return int(math.Trunc(f)), true
 }
 
-// valueString returns v when it is a JSON string.
-func valueString(v Value) (string, bool) {
-	s, ok := v.(string)
-	return s, ok
-}
-
 // truthy is Python's bool(v) for a decoded JSON value.
 func truthy(v Value) bool {
 	switch x := v.(type) {

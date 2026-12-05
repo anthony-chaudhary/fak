@@ -262,4 +262,7 @@ func TestResidentReportConcurrentWithLazyQ8Fill(t *testing.T) {
 		_ = m.LMHeadRoute()
 	}
 	<-done
+	if route := m.LMHeadRoute(); route == "" {
+		t.Fatal("expected non-empty LMHeadRoute")
+	}
 }

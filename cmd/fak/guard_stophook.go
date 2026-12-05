@@ -150,10 +150,6 @@ func (s guardStopHookStage) String() string {
 	}
 }
 
-// guardStopHookContinueReason is the NUDGE-rung instruction fed back to the model (via the Stop
-// hook's exit-2 stderr) when fak first resumes the agent past a deny-all stop.
-const guardStopHookContinueReason = stopgate.ContinueReason
-
 func guardStopHookToolFeedbackMessage(consecutive int) string {
 	return stopgate.ToolFeedbackMessage(consecutive)
 }

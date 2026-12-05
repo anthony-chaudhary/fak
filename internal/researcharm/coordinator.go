@@ -431,14 +431,6 @@ func (c *Coordinator) wakeArmWaiters(armID string) {
 	}
 }
 
-// removeWaiter unregisters a queued admission. Safe to call when it was never
-// registered or was already removed.
-func (c *Coordinator) removeWaiter(armID string, w *armWaiter) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.removeWaiterLocked(armID, w)
-}
-
 func (c *Coordinator) removeWaiterLocked(armID string, w *armWaiter) {
 	arm, ok := c.arms[armID]
 	if !ok {

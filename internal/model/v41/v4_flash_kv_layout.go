@@ -1,7 +1,6 @@
 package v41
 
 import (
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -245,12 +244,4 @@ func (w *V4FlashCircularWindow) Rows() [][]float32 {
 		out[i] = w.rows[(w.start+i)%w.capacity]
 	}
 	return out
-}
-
-// encodeU32LE is a small helper kept beside the state code so byte-order is
-// explicit if a later slice persists the window to disk.
-func encodeU32LE(v uint32) []byte {
-	var b [4]byte
-	binary.LittleEndian.PutUint32(b[:], v)
-	return b[:]
 }

@@ -559,13 +559,6 @@ func (s *ScopedTree) LookupSnapshotTieredContextRegime(ctx context.Context, regi
 	return nil, nil, 0, ScopeTenant, SnapshotTierMiss, nil
 }
 
-func cloneKV(kv *model.KVCache) *model.KVCache {
-	if kv == nil {
-		return nil
-	}
-	return kv.Clone()
-}
-
 // ContinuationSoftPriority is the fixed soft-retention priority a scoped
 // continuation applies. It is strictly below 60 so TierFromRetentionPriority
 // maps it to Tier2IdleSubagent — never Tier0/Tier1 — which is what makes a

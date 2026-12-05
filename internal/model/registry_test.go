@@ -480,4 +480,7 @@ func TestRegistryConcurrency(t *testing.T) {
 	}
 
 	wg.Wait()
+	if _, ok := LookupModelSpec("concurrent-model"); !ok {
+		t.Fatal("expected concurrent-model to remain registered")
+	}
 }

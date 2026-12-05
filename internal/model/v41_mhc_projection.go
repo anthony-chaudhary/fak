@@ -10,10 +10,6 @@ import (
 
 type v41MHCProjectionFunc func(layer int, input []float32, H int, eps float32, full, transposed bool) ([]float32, v41DenseProjectionOutcome, error)
 
-func v41MHCProjectionErr(l int, cause error) error {
-	return v41MHCProjectionErrNamed(l, "mhc.mixes.weight", cause)
-}
-
 func v41MHCProjectionErrNamed(l int, leaf string, cause error) error {
 	if cause == nil {
 		cause = errV41ProjectionResult

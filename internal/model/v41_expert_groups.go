@@ -2,7 +2,6 @@ package model
 
 import (
 	"fmt"
-	"math"
 	"os"
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
@@ -109,25 +108,6 @@ func v41PlanExpertGroups(picks [][]routePick) []v41ExpertGroup {
 	// (token, slot) ascending; assert the invariant cheaply by construction rather
 	// than sorting (the append order IS the sort order).
 	return groups
-}
-
-// v41ExpertGroupScratchBytes reports the exact grouping-array bytes a panel of
-// `rows` routed picks needs, so the serve plan (leaf #13300's transient
-// estimator) can charge it before allocation. It is the v41ExpertRow payload
-// (two ints) plus the per-row share of the group headers and the first-touch
-// index entry, rounded up conservatively. Overflow-checked: an unrepresentable
-// size returns math.MaxInt64 so the estimate can only refuse MORE.
-func v41ExpertGroupScratchBytes(rows int) int64 {
-	if rows <= 0 {
-		return 0
-	}
-	const perRow = int64(2 * 8) // two int64 fields (Token, Slot)
-	const perRowOverhead = int64(2 * 8)
-	const fixedHeader = int64(4 * 8)
-	if int64(rows) > (math.MaxInt64-fixedHeader)/(perRow+perRowOverhead) {
-		return math.MaxInt64
-	}
-	return fixedHeader + int64(rows)*(perRow+perRowOverhead)
 }
 
 // v41ForceTokenMajor, when true, disables the #13304 grouped contraction so a

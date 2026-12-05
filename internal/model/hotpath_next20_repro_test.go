@@ -47,6 +47,9 @@ func TestSpeculativeBranchCacheProbeStatsRace(t *testing.T) {
 		}(g)
 	}
 	wg.Wait()
+	if _, ok := cache.Probe([]int{1, 2}, []int{10}); !ok {
+		t.Fatal("expected cached branch hit")
+	}
 }
 
 func TestMoEDoubleBufferedD2DAliasFree(t *testing.T) {

@@ -544,15 +544,6 @@ func (s *Session) v41SharedExpertChain(layer int, deferredChecks bool, consume v
 	}
 }
 
-// v41ColdSharedExpertResident retains the scalar shared expert's intermediates.
-// Every publication is checked before the next weight or dependent kernel is
-// touched. Only the final published row crosses the host boundary; the kernels,
-// asymmetric clamp, BF16 sites and reduction order are unchanged. The cold layer
-// owns selection; no callback binding or persistent activation is added here.
-func (s *Session) v41ColdSharedExpertResident(layer int, input []float32, protected map[compute.Buffer]bool) (result []float32, selected bool, cause error) {
-	return s.v41SharedExpertResident(layer, input, protected, false, nil, nil)
-}
-
 func (s *Session) v41SharedExpertResident(layer int, input []float32, protected map[compute.Buffer]bool, deferredChecks bool, consume v41SharedResidentConsumer, afterChecked func(compute.Tensor) error) (result []float32, selected bool, cause error) {
 	if s == nil || s.M == nil || s.Backend == nil || !s.Backend.Caps().DeviceMemory ||
 		!backendHasComparableIdentity(s.Backend) || s.M.lora != nil || s.M.prism != nil {

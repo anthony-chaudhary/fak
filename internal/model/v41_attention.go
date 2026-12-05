@@ -222,17 +222,6 @@ func indexSourceAt(d41 *DeepSeekV41Config, layer int) bool {
 	return false
 }
 
-// v41CompressedCausalMask builds the per-query-position visibility over a
-// compressed KV stream. Position t may attend compressed group g only when the
-// group is complete at t and causally visible: g*ratio+ratio-1 <= t. This is
-// the reference's block-causal boundary: a position never reads a latent whose
-// group has not closed.
-//
-// It returns a [seq][groups] bool mask. A group beyond the stream is false.
-func v41CompressedCausalMask(seq, ratio, groups int) [][]bool {
-	return v41CompressedCausalMaskAt(seq, ratio, groups, 0)
-}
-
 func v41CompressedCausalMaskAt(seq, ratio, groups, offset int) [][]bool {
 	mask := make([][]bool, seq)
 	for t := 0; t < seq; t++ {
@@ -499,27 +488,6 @@ func V41AttentionCompressedForward(q []float32, values [][]float32, opt V41Atten
 // compressed stream. It exists so validation has one named authority rather
 // than an inline duplicate; the plan and options must agree on it.
 func v41KVHeadDim(opt V41AttentionSharedKVOptions) int { return opt.HeadDim }
-
-// v41AttentionIdxForSharedSource maps a source layer's published top-k row IDs
-// (compressed group indices) onto a caller's index list for one query position,
-// validating every row against the resolved group count. It is the shared-index
-// reuse boundary: the reader must not recompute the source's selection.
-func v41AttentionIdxForSharedSource(rows []int32, groups, topK int) ([]int32, error) {
-	if topK <= 0 {
-		return nil, fmt.Errorf("model: V4.1 shared index needs a positive top-k, got %d", topK)
-	}
-	if len(rows) != topK {
-		return nil, fmt.Errorf("model: V4.1 shared index source published %d rows, want %d", len(rows), topK)
-	}
-	out := make([]int32, topK)
-	for i, row := range rows {
-		if row < -1 || int(row) >= groups {
-			return nil, fmt.Errorf("model: V4.1 shared index row %d out of range for %d groups", row, groups)
-		}
-		out[i] = row
-	}
-	return out, nil
-}
 
 // ---- the forward seam: plan caching, shared KV/index resolution --------------
 

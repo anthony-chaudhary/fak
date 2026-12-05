@@ -60,14 +60,6 @@ func checkMaxRSSAgainstResident(ceiling, resident, sessionKV uint64) error {
 	return nil
 }
 
-// checkMaxRSS runs the boot check against the server's live footprint and plan.
-func (s *turnkeyServer) checkMaxRSS(ceiling uint64) error {
-	if s == nil || ceiling == 0 {
-		return nil
-	}
-	return checkMaxRSSAgainstResident(ceiling, upResidentFootprint(), s.capacity().PerSessionKVBytes)
-}
-
 // readinessAdmissionStarved is the closed readiness state and reason when the armed host
 // budget has no room even with nothing in flight.
 const readinessAdmissionStarved = "admission_starved"

@@ -394,4 +394,10 @@ func TestDRAMStagingRingConcurrent(t *testing.T) {
 	}
 
 	wg.Wait()
+	if err := ring.Put("final-page", []byte("ok"), false); err != nil {
+		t.Fatalf("Put after concurrent access failed: %v", err)
+	}
+	if _, ok := ring.Get("final-page"); !ok {
+		t.Fatal("Get after concurrent Put expected hit")
+	}
 }

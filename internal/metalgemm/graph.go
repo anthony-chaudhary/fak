@@ -590,10 +590,6 @@ func (g *ProjectionGraph) qwenInput(input *GraphResult, rows, width int) error {
 	return nil
 }
 
-func (g *ProjectionGraph) qwenP32Input(input *GraphResult, width int) error {
-	return g.qwenInput(input, 32, width)
-}
-
 func qwenOrderedPanel(rows int) bool {
 	return PromptPanelWitnessed(rows)
 }

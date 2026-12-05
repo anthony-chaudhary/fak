@@ -659,6 +659,9 @@ func TestWorkerCouplerConcurrentAccessRace(t *testing.T) {
 	}()
 
 	wg.Wait()
+	if n := coupler.WorkersFor(WorkerOpKind(0)); n < 0 {
+		t.Fatalf("unexpected negative worker count: %d", n)
+	}
 }
 
 // Benchmarks

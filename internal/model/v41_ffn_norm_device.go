@@ -20,10 +20,6 @@ func (s *Session) v41FFNNormFunc() v41FFNNormFunc {
 	}
 }
 
-func (m *Model) v41FFNNorm(layer int, input []float32, eps float32, normalize v41FFNNormFunc) ([]float32, error) {
-	return m.v41FFNNormWithPublish(layer, input, eps, normalize, nil)
-}
-
 func (m *Model) v41FFNNormWithPublish(layer int, input []float32, eps float32, normalize v41FFNNormFunc, publish v41BF16BoundaryFunc) ([]float32, error) {
 	const leaf = "ffn_norm.weight"
 	full, err := v41ForwardGeometry(m.Cfg)

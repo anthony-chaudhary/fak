@@ -170,11 +170,6 @@ func finite32(v float32) bool {
 // leaf package without renaming the lowercase symbol core callers use.
 func Finite32(v float32) bool { return finite32(v) }
 
-func float32IsNaN(v float32) bool { return v != v }
-func float32IsInf(v float32) bool {
-	return v > math.MaxFloat32 || v < -math.MaxFloat32
-}
-
 // v4HashRouteUnsupported gives the first three V4 layers an explicit refusal
 // until the pinned tid2eid table is connected to the live token path.
 func v4HashRouteUnsupported(layer int) error {

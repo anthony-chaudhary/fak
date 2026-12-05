@@ -413,14 +413,6 @@ func pyFloat(v any) *float64 {
 	return &f
 }
 
-// pyIntOf is Python's int(x or 0) over decoded values.
-func pyIntOf(v any) int {
-	if f := pyFloat(v); f != nil {
-		return int(*f)
-	}
-	return 0
-}
-
 // validUTF8 mirrors bytes.decode("utf-8", "replace"): each maximal invalid subsequence
 // becomes one U+FFFD.
 func validUTF8(b []byte) string {

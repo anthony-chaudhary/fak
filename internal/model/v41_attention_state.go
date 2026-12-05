@@ -634,23 +634,6 @@ func (s *V41AttentionState) appendCompressorSourcePublicationObserved(
 	return append([]float32(nil), pooled...), append([]float32(nil), indexKey...), true, start, end, nil
 }
 
-// replayCompressorGroup is the host-staged closing group: it builds the
-// contiguous group of INPUT rows oldest-first and projects and pools it exactly
-// once. The pool is the arithmetic authority, so this reproduces the exact
-// values v41CompressedRows emits for the group, at one group's cost instead of
-// O(sequence).
-func (s *V41AttentionState) replayCompressorGroup(
-	ratio, groupLo, pos int,
-	input []float32,
-	pool *V41CompressorPool,
-	projectKV func([]float32) ([]float32, error),
-	projectScore func([]float32) ([]float32, error),
-	normWeight []float32,
-	eps float32,
-) (pooled []float32, err error) {
-	return s.replayCompressorGroupObserved(ratio, groupLo, pos, input, pool, projectKV, projectScore, normWeight, eps, nil)
-}
-
 func (s *V41AttentionState) replayCompressorGroupObserved(
 	ratio, groupLo, pos int,
 	input []float32,

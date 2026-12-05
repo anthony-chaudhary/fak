@@ -1013,10 +1013,6 @@ func newSelfUpdateReceiptWithTiming(cause selfUpdateOutcome, target, detail stri
 	return builder.BuildWithTiming(cause, target, detail, timing.totalMS, timing.phaseMS)
 }
 
-func optionalRevision(revision string) *string {
-	return selfupdate.OptionalRevision(revision)
-}
-
 // selfUpdateSkipOutcome names WHY a tick decided not to build, mirroring the branches of the
 // message switch so the greppable outcome and the human sentence can never drift apart.
 func selfUpdateSkipOutcome(fleetTarget bool, skew versionskew.Verdict) selfUpdateOutcome {

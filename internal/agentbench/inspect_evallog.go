@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"os"
 	"sort"
-	"strings"
 )
 
 // inspectEvalLogSchema is the projection receipt schema.
@@ -510,13 +509,3 @@ func WriteInspectEvalLog(path string, log InspectEvalLog) error {
 // inspectEvalLogIsRefused reports whether err is the fail-closed
 // refusal for an unknown result shape.
 func inspectEvalLogIsRefused(err error) bool { return errors.Is(err, errInspectEvalLogRefused) }
-
-// inspectEvalLogStringify renders a projected log's sample IDs in
-// order, for operator-facing summaries.
-func inspectEvalLogStringify(log InspectEvalLog) string {
-	ids := make([]string, 0, len(log.Samples))
-	for _, s := range log.Samples {
-		ids = append(ids, s.ID)
-	}
-	return strings.Join(ids, ",")
-}

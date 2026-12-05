@@ -652,26 +652,6 @@ func (p *PrefixSnapshot) closeOwned(scope *backendExecutionScope) {
 	)
 }
 
-// snapshotResidentPositions reports a restore target's resident position count
-// from its authoritative store: the device KV store on a HAL session, the host
-// KVCache otherwise. It mirrors PrefixSnapshot's own Tokens resolution so the
-// token-authority guard compares like with like.
-func snapshotResidentPositions(s *Session) int {
-	if s == nil {
-		return 0
-	}
-	if s.gemma4Cached != nil && s.gemma4Cached.rows != nil {
-		return len(s.gemma4Cached.rows.history)
-	}
-	if s.Backend != nil && s.halKV != nil {
-		return s.halKV.Len()
-	}
-	if s.Cache == nil {
-		return 0
-	}
-	return s.Cache.Len()
-}
-
 // captureV41ForwardSnapshot deep-copies a session's V4.1 continuation state, or
 // returns nil when the session never ran a V4.1 forward. The per-layer temporal
 // states and the shared source-publication registry are copied row-by-row so the

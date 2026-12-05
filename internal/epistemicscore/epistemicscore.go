@@ -894,10 +894,3 @@ func mathMax(a, b float64) float64 {
 	}
 	return b
 }
-
-func mathMaxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}

@@ -128,57 +128,6 @@ func prepareVulkanSource(ctx context.Context, root, requestedCommit string) (Bui
 	}, nil
 }
 
-func hashSPIRVBundle(repoRoot string) (string, int, error) {
-	dir := filepath.Join(repoRoot, "internal", "compute", "spirv")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return "", 0, fmt.Errorf("read SPIR-V bundle: %w", err)
-	}
-	expected := make(map[string]struct{}, len(historicalVulkanV2Shaders()))
-	for _, name := range historicalVulkanV2Shaders() {
-		expected[name+".spv"] = struct{}{}
-	}
-	observed := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() || filepath.Ext(entry.Name()) != ".spv" {
-			continue
-		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			return "", 0, fmt.Errorf("SPIR-V module is a symlink: %s", entry.Name())
-		}
-		if _, ok := expected[entry.Name()]; !ok {
-			return "", 0, fmt.Errorf("unexpected SPIR-V module: %s", entry.Name())
-		}
-		observed = append(observed, entry.Name())
-	}
-	if len(observed) != len(expected) {
-		return "", 0, fmt.Errorf("incomplete SPIR-V bundle: got %d modules, want %d", len(observed), len(expected))
-	}
-	sort.Strings(observed)
-	h := sha256.New()
-	for _, name := range observed {
-		path := filepath.Join(dir, name)
-		info, err := os.Stat(path)
-		if err != nil || !info.Mode().IsRegular() {
-			return "", 0, fmt.Errorf("invalid SPIR-V module %s", name)
-		}
-		fmt.Fprintf(h, "%s\x00%d\x00", filepath.ToSlash(filepath.Join("internal", "compute", "spirv", name)), info.Size())
-		f, err := os.Open(path)
-		if err != nil {
-			return "", 0, err
-		}
-		_, copyErr := io.Copy(h, f)
-		closeErr := f.Close()
-		if copyErr != nil {
-			return "", 0, copyErr
-		}
-		if closeErr != nil {
-			return "", 0, closeErr
-		}
-	}
-	return hex.EncodeToString(h.Sum(nil)), len(observed), nil
-}
-
 // ComputeSPIRVBundleSHA256 retains the v1 exported helper while applying the
 // same deterministic filename/size/content framing and fail-closed file rules.
 func ComputeSPIRVBundleSHA256(spvDir string) (string, error) {
@@ -991,51 +940,6 @@ func normalizedVulkanBuildCommand(cfg *VulkanConfig) ([]string, string, error) {
 	return commands, digest, err
 }
 
-func compareVulkanBuildReceipt(path string, artifact *BuildArtifact, provenance *VulkanBuildProvenance) (*BuildReproducibility, error) {
-	if path == "" {
-		return &BuildReproducibility{Status: "baseline"}, nil
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return &BuildReproducibility{Status: "invalid"}, fmt.Errorf("read comparison receipt: %w", err)
-	}
-	digest := sha256.Sum256(b)
-	rep := &BuildReproducibility{Status: "mismatch", ComparedReceiptSHA256: hex.EncodeToString(digest[:])}
-	var prior ComputeBuildReceipt
-	if err := json.Unmarshal(b, &prior); err != nil {
-		rep.Status = "invalid"
-		return rep, fmt.Errorf("decode comparison receipt: %w", err)
-	}
-	if prior.Schema != VulkanBuildReceiptSchema || prior.Outcome != "success" || prior.Vulkan == nil || prior.Artifact == nil || prior.Artifact.SHA256 == "" {
-		rep.Status = "invalid"
-		return rep, fmt.Errorf("comparison receipt is not a complete successful %s receipt", VulkanBuildReceiptSchema)
-	}
-	checks := []struct {
-		name string
-		a    string
-		b    string
-	}{
-		{"source.git_commit", provenance.Source.GitCommit, prior.Vulkan.Source.GitCommit},
-		{"source.git_tree", provenance.Source.GitTree, prior.Vulkan.Source.GitTree},
-		{"source.archive", provenance.Source.SourceArchiveSHA256, prior.Vulkan.Source.SourceArchiveSHA256},
-		{"spirv_bundle", provenance.SPIRVBundleSHA256, prior.Vulkan.SPIRVBundleSHA256},
-		{"toolchain", provenance.ToolchainSHA256, prior.Vulkan.ToolchainSHA256},
-		{"build_command", provenance.BuildCommandSHA256, prior.Vulkan.BuildCommandSHA256},
-		{"binary", artifact.SHA256, prior.Artifact.SHA256},
-		{"stable_identity", provenance.StableIdentitySHA256, prior.Vulkan.StableIdentitySHA256},
-	}
-	for _, check := range checks {
-		if check.a != check.b {
-			rep.MismatchedFields = append(rep.MismatchedFields, check.name)
-		}
-	}
-	if len(rep.MismatchedFields) != 0 {
-		return rep, fmt.Errorf("Vulkan build reproducibility mismatch: %s", strings.Join(rep.MismatchedFields, ", "))
-	}
-	rep.Status = "match"
-	return rep, nil
-}
-
 func mergeToolchainOverrides(base, overrides *Toolchain) *Toolchain {
 	if base == nil {
 		base = &Toolchain{}
@@ -1055,44 +959,6 @@ func mergeToolchainOverrides(base, overrides *Toolchain) *Toolchain {
 		}
 	}
 	return &merged
-}
-
-func finalizeVulkanBinary(cfg *VulkanConfig, source BuildSourceProvenance, outBinPath string, expectedTools []BuildToolIdentity, expectedToolchainSHA string) (*BuildArtifact, *VulkanBuildProvenance, error) {
-	binarySHA, binarySize, err := stableRegularFileSHA256(outBinPath, "Vulkan output binary")
-	if err != nil {
-		return nil, nil, fmt.Errorf("hash Vulkan output binary: %w", err)
-	}
-	spirvSHA, spirvCount, err := hashCurrentSPIRVBundleV4(filepath.Join(cfg.RepoRoot, "internal", "compute", "spirv"))
-	if err != nil {
-		return nil, nil, err
-	}
-	_, toolchainSHA, err := vulkanToolchainIdentity(cfg.Toolchain)
-	if err != nil {
-		return nil, nil, err
-	}
-	if toolchainSHA != expectedToolchainSHA {
-		return nil, nil, fmt.Errorf("Vulkan toolchain changed during build")
-	}
-	commands, commandSHA, err := normalizedVulkanBuildCommand(cfg)
-	if err != nil {
-		return nil, nil, err
-	}
-	artifact := &BuildArtifact{Path: outBinPath, SizeBytes: binarySize, SHA256: binarySHA}
-	provenance := &VulkanBuildProvenance{
-		Source:                 source,
-		SPIRVBundleSHA256:      spirvSHA,
-		SPIRVModuleCount:       spirvCount,
-		Toolchain:              expectedTools,
-		ToolchainSHA256:        toolchainSHA,
-		NormalizedBuildCommand: commands,
-		BuildCommandSHA256:     commandSHA,
-	}
-	stableSHA, err := vulkanStableIdentityV4SHA(source, spirvSHA, spirvCount, toolchainSHA, commandSHA, binarySHA)
-	if err != nil {
-		return nil, nil, err
-	}
-	provenance.StableIdentitySHA256 = stableSHA
-	return artifact, provenance, nil
 }
 
 // BuildVulkanShim compiles vulkan_shim.cpp into vulkan_shim.o and archives it to libfakvulkan.a.

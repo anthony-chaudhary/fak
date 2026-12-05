@@ -206,10 +206,6 @@ func SingleByteBitset(b byte) ByteBitset {
 	return bs
 }
 
-func singleByteBitset(b byte) ByteBitset {
-	return SingleByteBitset(b)
-}
-
 // AllowedNextBitset computes which bytes may legally extend prefix toward a
 // valid tool-call envelope {"name":"<one of schema.Names>","arguments":<json>},
 // returning a zero-allocation ByteBitset.

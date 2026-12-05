@@ -76,15 +76,6 @@ var qwen38MTPUDQ2KXLArtifactMatrixTypes = map[string]Qwen38MTPTensorFormat{
 	"mtp.layers.0.mlp.down_proj.weight":    Qwen38MTPFormatQ6K,
 }
 
-func isQwen38MTPMatrixTensor(name string) bool {
-	for _, candidate := range qwen38MTPMatrixTensors {
-		if name == candidate {
-			return true
-		}
-	}
-	return false
-}
-
 // Qwen38MTPTensorLayout reports the actual retained MTP precision. It admits
 // exactly two closed layout families:
 //

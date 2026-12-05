@@ -528,10 +528,6 @@ func claudeArgValue(args []string, names ...string) (string, bool) {
 	return value, found
 }
 
-func buildTUIAgentReport(opt tuiAgentOptions, at time.Time, fakPath string, getenv func(string) string) (tuiAgentReport, error) {
-	return buildTUIAgentReportEnv(opt, at, fakPath, getenv, tuiAgentLaunchEnv{})
-}
-
 func buildTUIAgentReportEnv(opt tuiAgentOptions, at time.Time, fakPath string, getenv func(string) string, penv tuiAgentLaunchEnv) (tuiAgentReport, error) {
 	backend := strings.ToLower(strings.TrimSpace(opt.Backend))
 	if backend == "" {

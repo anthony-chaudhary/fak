@@ -44,7 +44,6 @@ func (p *L1Provider) Name() string {
 	return p.name
 }
 
-// Tier returns TierL1NativeOS.
 func (p *L1Provider) Tier() Tier {
 	return TierL1NativeOS
 }

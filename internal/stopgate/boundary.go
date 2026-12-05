@@ -166,23 +166,6 @@ func (in BoundaryInput) HasVerifiedTerminalBoundaryRefusal() (bool, string) {
 	return false, "boundary refusal reason (" + reason + ") not recognized as terminal boundary"
 }
 
-func isTransientReason(reason string, code abi.ReasonCode) bool {
-	switch code {
-	case abi.ReasonLeaseHeld, abi.ReasonRateLimited, abi.ReasonMisroute, abi.ReasonMalformed, abi.ReasonShellDialect:
-		return true
-	}
-	return IsTransientHurdle(reason, "")
-}
-
-func isTerminalBoundaryReason(reason string, code abi.ReasonCode) bool {
-	rc := &BoundaryRefusalReceipt{
-		Reason:     reason,
-		ReasonCode: code,
-		Verified:   true,
-	}
-	return IsTerminalBoundary(rc)
-}
-
 // EvaluateBoundary unifies turn-boundary lifecycle adjudication across harness architectures.
 func EvaluateBoundary(ladder LadderConfig, witnessCfg WitnessGateConfig, in BoundaryInput) Decision {
 	// 0. Circuit breaker check: if circuit breaker has tripped (e.g. 3x repeated failing tool calls

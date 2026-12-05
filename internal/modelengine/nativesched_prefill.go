@@ -1051,10 +1051,6 @@ func parseNativeChunkPolicy(v string) nativeChunkPolicy {
 	return nativeChunkFCFS
 }
 
-func nativeChunkPolicyFromEnv() nativeChunkPolicy {
-	return parseNativeChunkPolicy(os.Getenv("FAK_NATIVE_CHUNK_POLICY"))
-}
-
 // nativeChunkAllocate splits budget across contexts whose unfinished prompt
 // lengths are remains, returning one chunk per context (0 = waits). turn rotates
 // the round-robin start so equal_progress is fair across iterations. unit is the

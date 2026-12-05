@@ -173,19 +173,6 @@ func kvQ8ByteSpansOverlap(a unsafe.Pointer, aBytes uintptr, b unsafe.Pointer, bB
 	return ax-bx < bBytes
 }
 
-// appendPacked appends another packed row-set verbatim (used by Clone fast-paths
-// and by batch prefill where rows were packed upstream).
-func (p *kvPackedRow) appendPacked(other *kvPackedRow) {
-	if other == nil {
-		return
-	}
-	if p.width == 0 {
-		p.width = other.width
-	}
-	p.codes = append(p.codes, other.codes...)
-	p.scales = append(p.scales, other.scales...)
-}
-
 // decodeRowInto dequantizes row r into dst (len(dst) >= width). It is the
 // dequantize-on-attend primitive: the attention kernels copy a row's contribution
 // into a scratch dequantized row rather than reading f32 storage.
@@ -444,33 +431,6 @@ func (c *KVCache) appendKV(l int, kRow, vRow []float32) {
 	}
 }
 
-// appendK appends one position's post-RoPE K row to layer l (the packed twin of
-// `c.K[l] = append(c.K[l], k...)`). Used by sites that append K before V.
-func (c *KVCache) appendK(l int, kRow []float32) {
-	if c.quantized() {
-		if l >= 0 && l < len(c.kQ8) {
-			c.kQ8[l].appendRow(kRow)
-		}
-		return
-	}
-	if l >= 0 && l < len(c.K) {
-		c.K[l] = append(c.K[l], kRow...)
-	}
-}
-
-// appendV appends one position's V row to layer l.
-func (c *KVCache) appendV(l int, vRow []float32) {
-	if c.quantized() {
-		if l >= 0 && l < len(c.vQ8) {
-			c.vQ8[l].appendRow(vRow)
-		}
-		return
-	}
-	if l >= 0 && l < len(c.V) {
-		c.V[l] = append(c.V[l], vRow...)
-	}
-}
-
 // decodeRowInto dequantizes layer l's cached row j (post-RoPE K when k true, else V)
 // into dst. On the f32 path it copies the row; callers use it to read a row without
 // caring about the representation.
@@ -560,26 +520,6 @@ func (c *KVCache) rewriteKRow(l, i int, row []float32) {
 		return
 	}
 	copy(c.K[l][i*w:(i+1)*w], row[:w])
-}
-
-// rewriteVRow overwrites layer l's cached V row i with row (the V twin of rewriteKRow).
-func (c *KVCache) rewriteVRow(l, i int, row []float32) {
-	c.bumpMutation()
-	w := c.kvStride()
-	if c.quantized() {
-		if l < 0 || l >= len(c.vQ8) {
-			return
-		}
-		c.vQ8[l].encodeRowInto(row, i)
-		return
-	}
-	if l < 0 || l >= len(c.V) || i < 0 {
-		return
-	}
-	if (i+1)*w > len(c.V[l]) {
-		return
-	}
-	copy(c.V[l][i*w:(i+1)*w], row[:w])
 }
 
 // appendBatchedKV appends P positions' post-RoPE K and V rows (row-major, P*w

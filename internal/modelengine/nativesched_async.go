@@ -338,13 +338,6 @@ func (s *NativeScheduler) laneKVBlocksWithPlaceholdersLocked(ln *schedLane) int 
 	return (tokens + bt - 1) / bt
 }
 
-func (s *NativeScheduler) ensureAsyncSlotChLocked() chan struct{} {
-	if s.asyncSlotCh == nil {
-		s.asyncSlotCh = make(chan struct{}, 1)
-	}
-	return s.asyncSlotCh
-}
-
 func (s *NativeScheduler) notifyAsyncSlotLocked() {
 	if s.asyncSlotCh != nil {
 		select {

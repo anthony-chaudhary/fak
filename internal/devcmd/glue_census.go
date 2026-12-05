@@ -378,6 +378,28 @@ type GlueUncovered struct {
 // discoverUncovered scans the decode-path files for sync markers whose lines no
 // inventory row covers (a line is covered when it falls inside an inventoried
 // function span, or the file carries a file-level inventory row).
+func censusLineOf(starts []int, off int) int {
+	lo, hi := 0, len(starts)-1
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		if starts[mid] <= off {
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	return lo
+}
+
+func censusInSpan(spans [][2]int, line int) bool {
+	for _, sp := range spans {
+		if line >= sp[0] && line <= sp[1] {
+			return true
+		}
+	}
+	return false
+}
+
 func discoverUncovered(root string, inv []GlueCallSite) []GlueUncovered {
 	type coverage struct {
 		fileLevel bool
@@ -392,19 +414,6 @@ func discoverUncovered(root string, inv []GlueCallSite) []GlueUncovered {
 		}
 		scanCache[rel] = sc
 		starts := sc.lineStarts()
-		lineOf := func(off int) int {
-			// binary search: last start <= off
-			lo, hi := 0, len(starts)-1
-			for lo <= hi {
-				mid := (lo + hi) / 2
-				if starts[mid] <= off {
-					lo = mid + 1
-				} else {
-					hi = mid - 1
-				}
-			}
-			return lo // 1-based line number
-		}
 		cov := coveredBy[rel]
 		if cov == nil {
 			cov = &coverage{}
@@ -419,17 +428,9 @@ func discoverUncovered(root string, inv []GlueCallSite) []GlueUncovered {
 				continue
 			}
 			for _, sp := range sc.funcSpans[site.Func] {
-				cov.spans = append(cov.spans, [2]int{lineOf(sp[0]), lineOf(sp[1])})
+				cov.spans = append(cov.spans, [2]int{censusLineOf(starts, sp[0]), censusLineOf(starts, sp[1])})
 			}
 		}
-	}
-	inSpan := func(spans [][2]int, line int) bool {
-		for _, sp := range spans {
-			if line >= sp[0] && line <= sp[1] {
-				return true
-			}
-		}
-		return false
 	}
 	var out []GlueUncovered
 	for _, rel := range glueCensusDiscoverFiles {
@@ -441,7 +442,7 @@ func discoverUncovered(root string, inv []GlueCallSite) []GlueUncovered {
 		lines := strings.Split(string(sc.src), "\n")
 		for i, line := range lines {
 			lineNo := i + 1
-			if (cov != nil && cov.fileLevel) || (cov != nil && inSpan(cov.spans, lineNo)) {
+			if (cov != nil && cov.fileLevel) || (cov != nil && censusInSpan(cov.spans, lineNo)) {
 				continue
 			}
 			for _, m := range glueCensusSyncMarkers {

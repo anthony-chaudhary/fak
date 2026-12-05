@@ -135,15 +135,3 @@ func alignInt64(value, alignment int64) (int64, bool) {
 	}
 	return ((value + alignment - 1) / alignment) * alignment, true
 }
-
-func checkedPositiveIntProduct(values ...int) (int, bool) {
-	product := 1
-	maxInt := int(^uint(0) >> 1)
-	for _, value := range values {
-		if value <= 0 || product > maxInt/value {
-			return 0, false
-		}
-		product *= value
-	}
-	return product, true
-}

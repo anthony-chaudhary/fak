@@ -575,4 +575,7 @@ func TestGDNPrefixCache_ConcurrentAccess(t *testing.T) {
 	}
 
 	wg.Wait()
+	if err := cache.Put("final-session", []int{1, 2}, makeTestGDNSnapshot("final-session", []int{1, 2}, 2, 4)); err != nil {
+		t.Fatalf("Put after concurrent access failed: %v", err)
+	}
 }

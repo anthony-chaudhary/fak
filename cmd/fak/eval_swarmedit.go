@@ -6,14 +6,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 
 	"github.com/anthony-chaudhary/fak/internal/eval/swarmedit"
 )
-
-func cmdEvalSwarmEdit(args []string) {
-	os.Exit(runEvalSwarmEdit(os.Stdout, os.Stderr, args))
-}
 
 func runEvalSwarmEdit(stdout, stderr io.Writer, argv []string) int {
 	fs := flag.NewFlagSet("fak internal eval swarm-edit", flag.ContinueOnError)

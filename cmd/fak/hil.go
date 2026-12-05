@@ -252,32 +252,3 @@ func runHIL(stdout, stderr io.Writer, argv []string) int {
 	}
 	return 0
 }
-
-const hilUsage = `fak hil — hardware-in-the-loop micro-dose execution and comparison audit.
-
-usage:
-  fak hil [--json]
-  fak hil --probe [--lan] [--json]
-  fak hil --inventory [--lan-host <host>] [--json]
-  fak hil --audit-comparison --candidate <name> --candidate-val <val> --baseline <name> --baseline-val <val>
-
-flags:
-  --json                  emit canonical JSON envelope (fak.hil.report.v1, fak.hil.inventory.v1, or fak.hil.comparison.v1)
-  --probe                 probe and report physical hardware capabilities only
-  --lan                   probe local silicon and LAN appliance node (AMD Strix Halo)
-  --inventory             emit dynamic hardware fleet inventory (local silicon + LAN appliance)
-  --lan-host <host>       override LAN appliance host alias or address
-  --audit-comparison      audit head-to-head comparison (enforces real HW measurements vs simulations)
-  --candidate <name>      candidate system name for comparison audit
-  --candidate-val <val>   candidate metric value
-  --candidate-physical    candidate measured on physical silicon (default: true)
-  --candidate-type <type> candidate evidence type (default: hardware_measurement)
-  --candidate-target <tg> candidate hardware target
-  --baseline <name>       baseline system name for comparison audit
-  --baseline-val <val>    baseline metric value
-  --baseline-physical     baseline measured on physical silicon (default: true)
-  --baseline-type <type>  baseline evidence type (default: hardware_measurement)
-  --baseline-target <tg>  baseline hardware target
-  --metric <name>         comparison metric name (default: tok/s)
-  --lower-is-better       lower value is better (e.g. latency)
-`

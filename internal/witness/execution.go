@@ -765,13 +765,6 @@ func (v *ExecutionVerifier) gitRun() Runner {
 	return gitRunner
 }
 
-func (v *ExecutionVerifier) commandRun() CommandRunner {
-	if v.run != nil {
-		return v.run
-	}
-	return commandRunner
-}
-
 func firstInvalidSelector(groups ...[]ExecutionSelector) string {
 	for _, group := range groups {
 		for _, sel := range group {

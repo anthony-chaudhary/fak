@@ -568,16 +568,6 @@ func (s *Store) publishingDisabled(ctx context.Context) bool {
 	return sessionref.PublishingDisabled(ctx, sessionref.Runner(s.run), s.dir, s.realGit, &s.probeOnce, &s.publishOff)
 }
 
-// hasObjectDB reports whether s.dir resolves a git object database — i.e. `git rev-parse
-// --git-dir` exits 0. That is the EXACT precondition `git hash-object -w` needs: with a
-// resolvable git dir it writes the blob; without one it exits 128. --git-dir (not
-// --is-inside-work-tree) is the precise predicate: a bare repo has no work tree yet a
-// perfectly usable object DB. A non-executable git counts as "no object DB", so the
-// publisher disables cleanly rather than erroring on every refresh.
-func (s *Store) hasObjectDB(ctx context.Context) bool {
-	return sessionref.HasObjectDB(ctx, sessionref.Runner(s.run), s.dir)
-}
-
 // writeBlob writes blob into the object store via `git hash-object -w <file>` (a temp
 // file, since the Runner seam carries no stdin) and returns the resulting object id.
 func (s *Store) writeBlob(ctx context.Context, blob []byte) (string, error) {
