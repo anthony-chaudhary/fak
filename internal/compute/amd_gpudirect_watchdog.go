@@ -337,6 +337,9 @@ func (w *LinkHealthWatchdog) PollCQWithDeadline(cq *CompletionQueue, expectedWRI
 
 // WatchSignal registers an asynchronous HSA signal watch.
 func (w *LinkHealthWatchdog) WatchSignal(signal *HSAMemorySignal, targetValue int64, deadline time.Duration, qp *RDMAQueuePair, onStall func()) *SignalWatch {
+	if signal == nil {
+		return nil
+	}
 	if deadline <= 0 {
 		deadline = w.cfg.SignalSLADeadline
 	}
