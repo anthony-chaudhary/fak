@@ -163,10 +163,11 @@ func operatorHomePathLeaks(line, file string) bool {
 // holds the Python AUDIT_NEEDLES. (The test files construct their needle fixtures at runtime, so
 // they carry no literal needle and need no exemption.)
 var selfReferentialLeak = map[string]bool{
-	"PUBLIC-SCRUB-POLICY.md":            true,
-	"tools/scrub_public_copy.py":        true,
-	"tools/githooks/pre-commit":         true,
-	"internal/hooks/gate_publicleak.go": true,
+	"PUBLIC-SCRUB-POLICY.md":               true,
+	"tools/scrub_public_copy.py":           true,
+	"tools/githooks/pre-commit":            true,
+	"internal/hooks/gate_publicleak.go":    true,
+	"internal/hooks/public_attribution.go": true,
 }
 
 // privateNeedlesRel is the optional gitignored sidecar that extends the needle list at runtime
@@ -177,6 +178,7 @@ func gatePublicLeak(d *StagedDiff) ([]Finding, error) {
 	needles := effectiveAuditNeedles(d)
 	fence := alphaFenceAtRoot(d.Root)
 	findings := fence.defectFindings()
+	findings = append(findings, publicAttributionDiffFindings(d)...)
 	// scanned is this gate's candidate denominator (#5602): the staged files it actually read,
 	// counted here rather than re-derived, so the number can never disagree with the set judged.
 	scanned := 0
@@ -354,6 +356,7 @@ func ScanMessageNeedles(msg string, root string) []Finding {
 		findings = append(findings, publicLeakLineFindings(line, i, "", needles)...)
 		unit.observe(i, line)
 	})
+	findings = append(findings, publicAttributionMessageFindings(msg)...)
 	return append(findings, unit.findings()...)
 }
 
