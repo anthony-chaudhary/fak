@@ -141,7 +141,14 @@ func (t *Toolset) resolvePatchTarget(target string) (mutationTarget, *Refusal) {
 	if (strings.HasPrefix(target, "/") || strings.HasPrefix(target, "\\")) && filepath.VolumeName(target) == "" {
 		target = filepath.VolumeName(t.root) + target
 	}
-	return t.resolveMutation(target)
+	res, r := t.resolveMutation(target)
+	if r != nil {
+		return mutationTarget{}, r
+	}
+	if r := fileAdmissionRefusal(res.Rel); r != nil {
+		return mutationTarget{}, r
+	}
+	return res, nil
 }
 
 func (t *Toolset) applyPatch(ctx context.Context, body []byte) ([]byte, bool) {

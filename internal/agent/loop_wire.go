@@ -70,7 +70,11 @@ Work protocol:
 6. Verify before finishing: build or test the changed packages, and grep for duplicate declarations or leftover copies of moved code.
 7. If a verification fails, fix it and verify again.
 8. After a denied or failed tool call, do not repeat the identical call; use a different tool or approach, or report the blocker in the final answer.
-9. Finish with a plain-text answer and no tool calls: the files changed, what you verified and its result, and anything left undone.`
+9. Finish with a plain-text answer and no tool calls: the files changed, what you verified and its result, and anything left undone.
+10. Native Go only; never create .ps1, .sh, .bat, or .cmd scripts.
+11. On Windows cmd.exe, never single-quote go test -run args (use -run ^TestName$).
+12. Keep comments near zero; 0 prose comments in *_test.go.
+13. Never weaken or rewrite existing test assertions; add new tests instead.`
 
 // WithSystemPrompt overrides the loop's standing system prompt for this run.
 func WithSystemPrompt(prompt string) RunOption {

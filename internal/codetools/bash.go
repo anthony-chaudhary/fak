@@ -114,6 +114,14 @@ func (t *Toolset) bash(ctx context.Context, body []byte) ([]byte, bool) {
 	defer cancel()
 	gotmpDir := t.ensureGoTmpDir()
 	execCommand := a.Command
+	var cmdWarning string
+	if runtime.GOOS == "windows" {
+		var warned bool
+		execCommand, warned = normalizeWindowsGoTestRunQuotes(execCommand)
+		if warned {
+			cmdWarning = "note: normalized single-quoted go test -run '...' to double quotes for Windows cmd.exe\n"
+		}
+	}
 	if isGitCommand(execCommand) && focusedCommandAllowed(execCommand) {
 		execCommand = hardenGitArgs(execCommand)
 	}
@@ -137,6 +145,9 @@ func (t *Toolset) bash(ctx context.Context, body []byte) ([]byte, bool) {
 	stderr.max = t.limits.MaxOutputBytes
 	if cwdWarning != "" {
 		_, _ = stderr.Write([]byte(cwdWarning))
+	}
+	if cmdWarning != "" {
+		_, _ = stderr.Write([]byte(cmdWarning))
 	}
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -564,6 +575,20 @@ func isGitCommand(command string) bool {
 func isGoCommand(command string) bool {
 	fields := strings.Fields(command)
 	return len(fields) > 0 && (strings.EqualFold(fields[0], "go") || strings.EqualFold(fields[0], "go.exe"))
+}
+
+var windowsGoTestRunSingleQuoteRE = regexp.MustCompile(`(-run(?:=|\s+))'([^'"]*)'`)
+
+func normalizeWindowsGoTestRunQuotes(command string) (string, bool) {
+	if !isGoCommand(command) {
+		return command, false
+	}
+	fields := strings.Fields(command)
+	if len(fields) < 2 || fields[1] != "test" {
+		return command, false
+	}
+	updated := windowsGoTestRunSingleQuoteRE.ReplaceAllString(command, `${1}"${2}"`)
+	return updated, updated != command
 }
 
 // Git reads its pager, fsmonitor hook and diff driver from repo and environment

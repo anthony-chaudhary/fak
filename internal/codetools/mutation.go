@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/strmatch"
@@ -61,6 +62,9 @@ func (t *Toolset) write(ctx context.Context, body []byte) ([]byte, bool) {
 	}
 	initial, r := t.resolveMutation(a.FilePath)
 	if r != nil {
+		return r.JSON(), true
+	}
+	if r := fileAdmissionRefusal(initial.Rel); r != nil {
 		return r.JSON(), true
 	}
 	return t.withMutationLock(initial.Key, func() ([]byte, bool) {
@@ -150,7 +154,8 @@ func (t *Toolset) writeLocked(ctx context.Context, a WriteArgs, target mutationT
 	if r != nil {
 		return r.JSON(), true
 	}
-	return okJSON(mutationResult{Path: fresh.Rel, Bytes: len(a.Content), Version: after.Version, Warnings: goSourceWarnings(fresh.Rel, []byte(a.Content))}), false
+	warnings := append(goSourceWarnings(fresh.Rel, []byte(a.Content)), commentHygieneWarnings(fresh.Rel, []byte(a.Content))...)
+	return okJSON(mutationResult{Path: fresh.Rel, Bytes: len(a.Content), Version: after.Version, Warnings: warnings}), false
 }
 
 func (t *Toolset) edit(ctx context.Context, body []byte) ([]byte, bool) {
@@ -167,6 +172,9 @@ func (t *Toolset) edit(ctx context.Context, body []byte) ([]byte, bool) {
 	}
 	initial, r := t.resolveMutation(a.FilePath)
 	if r != nil {
+		return r.JSON(), true
+	}
+	if r := fileAdmissionRefusal(initial.Rel); r != nil {
 		return r.JSON(), true
 	}
 	return t.withMutationLock(initial.Key, func() ([]byte, bool) {
@@ -308,7 +316,17 @@ func (t *Toolset) finishEdit(ctx context.Context, a EditArgs, target mutationTar
 	if r != nil {
 		return r.JSON(), true
 	}
-	return okJSON(mutationResult{Path: fresh.Rel, Bytes: len(next), Replacements: repCount, Version: after.Version, Warnings: goSourceWarnings(fresh.Rel, next)}), false
+	warnings := append(goSourceWarnings(fresh.Rel, next), commentHygieneWarnings(fresh.Rel, addedEditLines(a.OldString, a.NewString))...)
+	return okJSON(mutationResult{Path: fresh.Rel, Bytes: len(next), Replacements: repCount, Version: after.Version, Warnings: warnings}), false
+}
+
+func fileAdmissionRefusal(rel string) *Refusal {
+	ext := filepath.Ext(rel)
+	switch strings.ToLower(ext) {
+	case ".bat", ".cmd", ".ps1", ".sh":
+		return refuse(CodeFileAdmission, fmt.Sprintf("script extension %s refused by FILE_ADMISSION; use native Go tooling instead of .bat/.cmd/.ps1/.sh scripts", ext))
+	}
+	return nil
 }
 
 // nearestHint renders a bounded, content-free location hint for an edit whose

@@ -41,3 +41,54 @@ func goSourceWarnings(rel string, src []byte) []string {
 	}
 	return nil
 }
+
+func commentHygieneWarnings(rel string, added []byte) []string {
+	if !strings.HasSuffix(strings.ToLower(filepath.ToSlash(rel)), "_test.go") || len(added) > maxGoWitnessBytes {
+		return nil
+	}
+	count := 0
+	firstLine := 0
+	lines := strings.Split(string(added), "\n")
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "//") {
+			continue
+		}
+		if isAllowedTestDirectiveComment(trimmed) {
+			continue
+		}
+		count++
+		if firstLine == 0 {
+			firstLine = i + 1
+		}
+	}
+	if count == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("comment_hygiene: %s adds %d // prose line(s) in *_test.go (first near line %d); keep *_test.go at 0 prose comments", filepath.ToSlash(rel), count, firstLine)}
+}
+
+func isAllowedTestDirectiveComment(trimmed string) bool {
+	return strings.HasPrefix(trimmed, "//go:") ||
+		strings.HasPrefix(trimmed, "// +build") ||
+		strings.HasPrefix(trimmed, "//line ") ||
+		strings.HasPrefix(trimmed, "// fak-test:") ||
+		strings.HasPrefix(trimmed, "//nolint")
+}
+
+func addedEditLines(oldStr, newStr string) []byte {
+	oldCounts := make(map[string]int)
+	for _, line := range strings.Split(oldStr, "\n") {
+		oldCounts[strings.TrimSpace(line)]++
+	}
+	var added []string
+	for _, line := range strings.Split(newStr, "\n") {
+		key := strings.TrimSpace(line)
+		if oldCounts[key] > 0 {
+			oldCounts[key]--
+			continue
+		}
+		added = append(added, line)
+	}
+	return []byte(strings.Join(added, "\n"))
+}

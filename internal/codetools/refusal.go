@@ -35,6 +35,7 @@ const (
 	CodeStaleVersion  = "FS_STALE_VERSION" // mutation target or bytes changed since Read
 	CodeTooLarge      = "TOO_LARGE"        // mutation input exceeded the configured bound
 	CodeCommandDeny   = "COMMAND_DENY"     // Bash command is outside the focused coding allowlist
+	CodeFileAdmission = "FILE_ADMISSION"   // mutation target uses a disallowed script extension
 )
 
 // Refusal is one denied or failed operation: the closed Code, the abi reason the rung
@@ -94,7 +95,7 @@ func refuse(code, detail string) *Refusal {
 // refusals, and must never be reported as a kernel denial.
 func reasonFor(code string) abi.ReasonCode {
 	switch code {
-	case CodePathEscape, CodeSymlinkEscape:
+	case CodePathEscape, CodeSymlinkEscape, CodeFileAdmission:
 		return abi.ReasonPolicyBlock
 	case CodeDefaultDeny:
 		return abi.ReasonDefaultDeny
