@@ -292,6 +292,10 @@ func (c *AdmissionController) ExpireRequests(now time.Time) []string {
 	c.forEachRunningDelete(func(traceID string, req SeqRequest) bool {
 		if req.DecodeTTL > 0 && !req.CreatedAt.IsZero() && now.Sub(req.CreatedAt) >= req.DecodeTTL {
 			expired = append(expired, traceID)
+			if c.pool != nil {
+				c.pool.Return(req.Tokens)
+			}
+			c.releaseTierLeaseLocked(traceID)
 			c.releaseReserveCAS(1, req.Tokens)
 			c.expiredTotal.Add(1)
 			return true
@@ -317,6 +321,9 @@ func (c *AdmissionController) Complete(traceID string) bool {
 	c.releaseReserveCAS(1, req.Tokens)
 	if cfg := c.fastCfg.Load(); cfg == nil || !cfg.eligible {
 		c.mu.Lock()
+		if c.pool != nil {
+			c.pool.Return(req.Tokens)
+		}
 		c.releaseTierLeaseLocked(traceID)
 		c.mu.Unlock()
 	}
