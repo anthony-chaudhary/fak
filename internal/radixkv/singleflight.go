@@ -207,9 +207,11 @@ func (g *PrefixFlightGroup) CoalesceNS(ctx context.Context, ns string, prefix []
 	if node == nil {
 		return nil, nil, leader, nil
 	}
+	g.treeLock()
 	kv := node.CloneKV()
 	logits := node.Logits()
-	g.Done(node)
+	g.tree.Done(node)
+	g.treeUnlock()
 	return kv, logits, leader, nil
 }
 

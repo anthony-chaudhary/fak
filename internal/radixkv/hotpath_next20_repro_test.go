@@ -1,9 +1,12 @@
 package radixkv
 
 import (
+	"context"
+	"sync"
 	"testing"
 
 	"github.com/anthony-chaudhary/fak/internal/ctxmmu"
+	"github.com/anthony-chaudhary/fak/internal/model"
 )
 
 func newReproPagedPool(t *testing.T, totalPages, tokensPerPage int) (*PagedRadixKVPool, *ctxmmu.KVPool) {
@@ -102,5 +105,60 @@ func TestBug7EvictNodePagedUnattachedOrRoot(t *testing.T) {
 		if ref := blk.RefCount(); ref != 1 {
 			t.Fatalf("blk.RefCount() = %d, want 1", ref)
 		}
+	})
+}
+
+func TestHotpathNext20_Backfill24_CoalesceNSTreeLock(t *testing.T) {
+	t.Run("coalesce_ns_reads_node_kv_and_logits_under_tree_lock", func(t *testing.T) {
+		m := newSyntheticTiny()
+		tree := New(0)
+		var mu sync.Mutex
+		g := NewPrefixFlightGroupWithLocker(tree, &mu)
+
+		prefix := seq(1, 8)
+		sess := m.NewSession()
+		logits := sess.Prefill(prefix)
+
+		root, _ := tree.Lookup(nil)
+		boundary := tree.InsertWithLogits(root, prefix, sess.Cache, logits)
+		if boundary == nil {
+			t.Fatalf("InsertWithLogits returned nil boundary")
+		}
+		defer tree.Done(boundary)
+
+		const iters = 300
+		var wg sync.WaitGroup
+		wg.Add(2)
+
+		go func() {
+			defer wg.Done()
+			ctx := context.Background()
+			for i := 0; i < iters; i++ {
+				kv, gotLogits, _, err := g.CoalesceNS(ctx, "", prefix, func(context.Context) (*model.KVCache, []float32, error) {
+					return nil, nil, nil
+				})
+				if err != nil {
+					t.Errorf("CoalesceNS error: %v", err)
+					return
+				}
+				if kv == nil || len(gotLogits) == 0 {
+					t.Errorf("CoalesceNS returned empty payload: kv=%v logits=%d", kv, len(gotLogits))
+					return
+				}
+			}
+		}()
+
+		go func() {
+			defer wg.Done()
+			updated := append([]float32(nil), logits...)
+			for i := 0; i < iters; i++ {
+				updated[0] = float32(i + 1)
+				mu.Lock()
+				tree.InsertWithLogits(boundary, nil, nil, updated)
+				mu.Unlock()
+			}
+		}()
+
+		wg.Wait()
 	})
 }
