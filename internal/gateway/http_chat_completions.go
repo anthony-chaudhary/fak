@@ -26,6 +26,86 @@ import (
 // dropped, grammar-repaired calls have their arguments rewritten to the canonical
 // form, and a fak-aware client gets the full per-call adjudication in the `fak`
 // extension. It NEVER executes the client's tools — the client does.
+func (s *Server) prepareChatIngress(w http.ResponseWriter, r *http.Request, turnCostBegan time.Time) (*http.Request, ChatRequest, *InputTriggerRouteReceipt, *LoopDepthReceipt, func(), bool) {
+	var req ChatRequest
+	if !decodeRequestBody(w, r, &req) {
+		return r, req, nil, nil, nil, false
+	}
+	normalizeChatMaxTokens(&req)
+	req.AffinityKey = extractAffinityKey(r, req.AffinityKey)
+	req.Tools = normalizeServingToolDefs(req.Tools)
+	if !validateChatRequestIngress(w, req) {
+		return r, req, nil, nil, nil, false
+	}
+	loopDepth, ok := resolveChatLoopDepth(w, req, s.loopDepthRule.Load())
+	if !ok {
+		return r, req, nil, nil, nil, false
+	}
+	req.AffinityKey = depthAffinityKey(req.AffinityKey, loopDepth)
+	s.bindUnkeyedChatConversation(w, r, req.Model, req.Tools, req.Messages)
+
+	r, cancelDeadline := bindClientDeadline(r, turnCostBegan)
+	r = withDeadlineCacheObservation(r, req.Model, req.Tools, req.Messages)
+
+	inputTriggerRoute, routedModel, err := s.admitAndRouteChatInputTriggerWithContext(r.Context(), req)
+	if err != nil {
+		cancelDeadline()
+		if errors.Is(err, errInvalidExplicitInputTrigger) {
+			writeErr(w, http.StatusBadRequest, "invalid input_trigger")
+			return r, req, nil, nil, nil, false
+		}
+		s.logf("gateway: input-trigger request route failed: %v", err)
+		writeErr(w, http.StatusInternalServerError, "input-trigger request routing failed")
+		return r, req, nil, nil, nil, false
+	}
+	if routedModel != "" {
+		req.Model = routedModel
+	}
+	req.Messages, req.Tools = normalizeHarnessPrefix(req.Messages, req.Tools)
+	r, ok = s.prepareChatRoute(w, r, req.Model)
+	if !ok || s.refuseNativeModelMismatch(w, r, req.Model, routedModel) {
+		cancelDeadline()
+		return r, req, nil, nil, nil, false
+	}
+	r, releaseDeadline, ok := s.admitRoutedClientDeadlineModel(w, r, turnCostBegan, req.Model, req.Messages, req.MaxTokens)
+	if !ok {
+		cancelDeadline()
+		return r, req, nil, nil, nil, false
+	}
+	cleanup := func() {
+		releaseDeadline()
+		cancelDeadline()
+	}
+	return r, req, inputTriggerRoute, loopDepth, cleanup, true
+}
+
+func (s *Server) prepareChatContextAndTools(w http.ResponseWriter, r *http.Request, ctx context.Context, req *ChatRequest, reqTrace string) ([]ResultAdmission, context.Context, bool) {
+	paging := s.resolveChatCtxPaging(r, req.Tools)
+	w.Header().Set(HeaderCtxPaging, paging.header)
+	ctx = ctxmmu.WithOversizePagingSuppressed(ctx, paging.suppressReason)
+	resultAdmissions, err := s.admitInboundResults(ctx, req.Messages, req.Tools, reqTrace)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "upstream cache invalidation failed")
+		return nil, ctx, false
+	}
+	restoreToolName, restoreToolPresent, autoAdvertise := determineChatRestoreTool(req.Tools)
+	if !s.chatToolResultElideOff {
+		req.Messages = s.maybeElideResponsesToolResults(reqTrace, req.Messages, restoreToolName)
+	}
+	if len(req.Tools) > 0 && !restoreToolPresent &&
+		((autoAdvertise && s.restoreAffordanceArmed(paging)) || hasElidedToolResult(req.Messages)) {
+		req.Tools = append(req.Tools, agent.ToolDef{
+			Type: "function",
+			Function: agent.ToolDefFunction{
+				Name:        restoreToolName,
+				Description: "Restore dropped context by content-addressed sha256 id. Returns verbatim stashed bytes plus orientation; optional trace_id defaults to the current guarded session. Read-only and trust-gated.",
+				Parameters:  json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"the content-address handle (sha256 hex) a compaction tombstone embedded as id=<hex>, or a recall page digest"},"trace_id":{"type":"string","description":"session trace id; omitted uses the gateway default trace"}},"required":["id"]}`),
+			},
+		})
+	}
+	return resultAdmissions, withClientToolSchemas(ctx, req.Tools), true
+}
+
 func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
@@ -44,64 +124,14 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer waitEPFanout()
-	var req ChatRequest
-	if !decodeRequestBody(w, r, &req) {
-		return
-	}
-	normalizeChatMaxTokens(&req)
-	req.AffinityKey = extractAffinityKey(r, req.AffinityKey)
-	// Dialect tool-normalization parity: fold the OpenAI chat tool catalog onto the
-	// same serving-input contract the Responses wire folds through, so every mounted
-	// dialect hands admission + the served core one normalized catalog (empty-name
-	// drop, first-wins dedupe, MCP legacy/canonical collapse). Capability checks stay
-	// per-dialect; only the serving input is shared.
-	req.Tools = normalizeServingToolDefs(req.Tools)
-	if !validateChatRequestIngress(w, req) {
-		return
-	}
-	loopDepth, ok := resolveChatLoopDepth(w, req, s.loopDepthRule.Load())
+
+	r, req, inputTriggerRoute, loopDepth, cleanupIngress, ok := s.prepareChatIngress(w, r, turnCostBegan)
 	if !ok {
 		return
 	}
-	req.AffinityKey = depthAffinityKey(req.AffinityKey, loopDepth)
-	s.bindUnkeyedChatConversation(w, r, req.Model, req.Tools, req.Messages)
-	// Bind the client deadline before routing or preparation. Cache credit is
-	// selected only after the execution route is fixed below.
-	r, cancelDeadline := bindClientDeadline(r, turnCostBegan)
-	defer cancelDeadline()
-	// Retain served-prefix history as observation only. Admission below uses
-	// current request-owned native state or measured residency evidence.
-	r = withDeadlineCacheObservation(r, req.Model, req.Tools, req.Messages)
+	defer cleanupIngress()
 	deadlineCtx := r.Context()
-	// Stamp the causal input on the untouched wire envelope before admission
-	// transforms, request routing, planner selection, or model execution.
-	inputTriggerRoute, routedModel, err := s.admitAndRouteChatInputTriggerWithContext(r.Context(), req)
-	if err != nil {
-		if errors.Is(err, errInvalidExplicitInputTrigger) {
-			writeErr(w, http.StatusBadRequest, "invalid input_trigger")
-			return
-		}
-		s.logf("gateway: input-trigger request route failed: %v", err)
-		writeErr(w, http.StatusInternalServerError, "input-trigger request routing failed")
-		return
-	}
-	if routedModel != "" {
-		req.Model = routedModel
-	}
-	// Request-invariant system+tools head so parent and subagent requests share a prefix-KV hit.
-	req.Messages, req.Tools = normalizeHarnessPrefix(req.Messages, req.Tools)
-	r, ok = s.prepareChatRoute(w, r, req.Model)
-	if !ok {
-		return
-	}
-	if s.refuseNativeModelMismatch(w, r, req.Model, routedModel) {
-		return
-	}
-	r, releaseDeadline, ok := s.admitRoutedClientDeadlineModel(w, r, turnCostBegan, req.Model, req.Messages, req.MaxTokens)
-	if !ok {
-		return
-	}
-	defer releaseDeadline()
+
 	if chatBeamParams(req) != nil && !s.chatBeamSearchSupported(req.Model) {
 		writeErrCode(w, http.StatusBadRequest, "native_beam_search_unsupported", "beam search requires the native dense CPU route")
 		return
@@ -112,22 +142,12 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	receiptRequested := req.Fak != nil && req.Fak.NativeInferenceReceipt
 	decodeTraceRequested := req.FakDecodeTrace
 	decodeTokenIDsRequested := req.Fak != nil && req.Fak.NativeDecodeTokenIDs
-	// Request-model pass-through (#82): forward the client's requested model to the
-	// upstream verbatim, falling back to the gateway's configured model only when the
-	// client omitted one. This stops the gateway silently serving a DIFFERENT model
-	// than the client asked for — an unknown model now reaches the upstream and
-	// surfaces its 404 instead of a misleading 200. --model stays the advertised
-	// /v1/models id and the default. reqModel is also the response-model fallback
-	// when the upstream omits a served-model field.
 	reqModel := req.Model
 	if reqModel == "" {
 		reqModel = s.model
 	}
 	applyChatCompletionSpeculativeHeaders(w, s, reqModel)
 	if req.Stream && s.isVulkanMTPEnabled(reqModel) && chatRequestVulkanMTPEligible(req) {
-		// The buffered in-kernel stream opens before decode completes. Declare
-		// trailers now, then populate them from the request-local execution
-		// receipt after completion; configuration alone never claims MTP ran.
 		w.Header().Add("Trailer", HeaderSpeculative)
 		w.Header().Add("Trailer", HeaderSpeculativeDowngrade)
 	}
@@ -136,9 +156,6 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Thread one request TraceID across every proposed call in this chat so the IFC
-	// ledger, plan-CFI, response header, and access log all correlate. The
-	// middleware honors a client-supplied X-Trace-Id or mints one.
 	ctx, reqTrace, messages, sessionTurn, admitted := s.admitServedRequest(w, r, req.Messages)
 	defer func() {
 		sessionTurn.complete()
@@ -149,79 +166,21 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if !admitted {
 		return
 	}
-	// Count a text-form tool call promoted into structured calls as a parse
-	// outcome, not just a log line. Installed on the handler ctx so both the
-	// buffered path and the live chat stream (called with this same ctx) inherit it.
 	ctx = s.withToolCallParseObserver(ctx)
 	sessionTurn.turnCost = newTurnCostRecord(req.Stream)
 	req.Messages = messages
-	// Oversize tool results page out to restore stubs only for a client that can call
-	// the restore tool; the decision rides ctx into both admission passes. The
-	// server's resolved CtxPaging posture (serve: OFF) sits under the per-request
-	// header and the process env.
-	paging := s.resolveChatCtxPaging(r, req.Tools)
-	w.Header().Set(HeaderCtxPaging, paging.header)
-	ctx = ctxmmu.WithOversizePagingSuppressed(ctx, paging.suppressReason)
-	resultAdmissions, err := s.admitInboundResults(ctx, req.Messages, req.Tools, reqTrace)
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, "upstream cache invalidation failed")
+
+	resultAdmissions, ctx, ok := s.prepareChatContextAndTools(w, r, ctx, &req, reqTrace)
+	if !ok {
 		return
 	}
 
-	// Microcontext tool result elision (#11648). The chat-tool-result-elide
-	// posture (serve: OFF) declines the rewrite entirely — no marker, no stash,
-	// no restore-tool injection; the client's tools pass through untouched.
-	restoreToolName, restoreToolPresent, autoAdvertise := determineChatRestoreTool(req.Tools)
-	if !s.chatToolResultElideOff {
-		req.Messages = s.maybeElideResponsesToolResults(reqTrace, req.Messages, restoreToolName)
-	}
-	// The restore tool is auto-advertised only while a context-plane affordance
-	// that PRODUCES restore handles is armed (elision or oversize paging), or
-	// when the history already carries an elided marker an earlier-armed
-	// posture (or the client) left behind — the defensive recovery path. With
-	// both postures off (the serving-router default) a request's declared tools
-	// pass through byte-identical.
-	if len(req.Tools) > 0 && !restoreToolPresent &&
-		((autoAdvertise && s.restoreAffordanceArmed(paging)) || hasElidedToolResult(req.Messages)) {
-		req.Tools = append(req.Tools, agent.ToolDef{
-			Type: "function",
-			Function: agent.ToolDefFunction{
-				Name:        restoreToolName,
-				Description: "Restore dropped context by content-addressed sha256 id. Returns verbatim stashed bytes plus orientation; optional trace_id defaults to the current guarded session. Read-only and trust-gated.",
-				Parameters:  json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"the content-address handle (sha256 hex) a compaction tombstone embedded as id=<hex>, or a recall page digest"},"trace_id":{"type":"string","description":"session trace id; omitted uses the gateway default trace"}},"required":["id"]}`),
-			},
-		})
-	}
-	ctx = withClientToolSchemas(ctx, req.Tools)
-
-	// True streaming fast path: when the client asked to stream AND the planner can
-	// stream this wire, forward the upstream tokens live for a real time-to-first-token
-	// instead of synthesizing the SSE from a fully-buffered turn. Tool-bearing requests
-	// take this path too: CompleteStream HOLDS every proposed call off-wire for
-	// adjudication and the lift-guard keeps a text-form call from leaking into the live
-	// content, so the buffered path's trust posture is preserved (see streamChatLive). A
-	// non-streaming-wire request falls through to the buffered path below, whose tail
-	// still synthesizes a stream for stream=true. streamChatLive returns false having
-	// written nothing when it cannot stream, so the fall-through is safe.
 	if req.Stream {
 		if s.streamChatLive(ctx, w, req, reqModel, reqTrace, sessionTurn, resultAdmissions, inputTriggerRoute, loopDepth) {
 			return
 		}
 	}
 
-	// #5399 (the remaining half of #4855): the buffered path below blocks in
-	// completeServed for the WHOLE decode, and used to write its first byte only after
-	// that returned — so a stream:true request served by a Complete-only planner (every
-	// in-kernel serve: agent.InKernelPlanner is not an agent.StreamingPlanner) emitted no
-	// status line, no headers and no SSE byte for the entire multi-rank decode. Open the
-	// stream NOW instead: 200 + SSE headers + the opening role chunk, flushed, so the
-	// client can tell an accepted streaming request from a dead socket.
-	//
-	// Placement is load-bearing. Every PRE-decode refusal — the method/body/sampling
-	// 400s, writeSessionRefusal, the inbound-result 502 — is already behind us and kept
-	// its real HTTP status. Everything that can still fail below (the upstream error,
-	// the tool-call conformance fail-closed) has to report in-band now, as an SSE error
-	// event + [DONE]; see chatStreamWriter.fail.
 	var stream *chatStreamWriter
 	if req.Stream && req.Seed == nil {
 		if s.liveIntegrity != nil && s.liveIntegrity.Mode() != LiveIntegrityOff {
@@ -229,17 +188,11 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 		stream = newChatStreamWriter(w, reqModel, req.DeclaredStreamUsage())
 		if err := stream.open(); err != nil {
-			// The client is already gone; do not spend a decode on a socket nobody reads.
 			s.logf("gateway: client vanished before the streamed preamble landed: %v", err)
 			return
 		}
 	}
 
-	// Forward the client's per-request sampling params to the upstream model. Each
-	// option is a no-op when its field is absent (max_tokens 0, nil temperature/top_p,
-	// empty stop), so an OpenAI client that omits them gets the planner default —
-	// identical to the pre-seam behavior — while one asking for a long completion is
-	// no longer hard-capped at the planner's 1024-token floor (#62).
 	began := time.Now()
 	serviceTier, _ := parseClientServiceTier(req.ServiceTier)
 	chatOpts := append(chatWireSampleOpts(req, sessionTurn, loopDepth),
@@ -254,17 +207,8 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 			applyVulkanMTPExecutionHeaders(w, comp.VulkanMTP)
 		}
 		s.renderTurnDebugError(reqTrace, "openai_chat_completions", err, time.Since(began))
-		// Map the upstream failure to an honest status. Log the detail for the operator
-		// but return a GENERIC message — the planner error embeds up to 400 bytes of the
-		// upstream provider's raw body, which must not cross the trust boundary to a
-		// (possibly unauthenticated) downstream caller.
 		s.logf("gateway: upstream model error: %v", err)
 		if stream != nil {
-			// The 200 + SSE headers went out before the decode, so the status line is
-			// spent: report the SAME classified failure in-band as an SSE error event +
-			// [DONE] rather than truncating the stream. plannerErrorStatus carries the
-			// identical metric/observation side effects writeUpstreamErr would have run,
-			// and msg is the same client-facing string (never the upstream's raw body).
 			status, code, msg := s.plannerErrorStatus(err)
 			stream.failFields(status, code, msg, s.upstreamErrorFields(err, code))
 			return
@@ -290,28 +234,17 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	asst := comp.Message
 	if chatBeamParams(req) != nil && comp.NativeBeamSearch == nil {
 		writeChatBadGateway(w, stream, "native planner did not produce the requested beam-search result")
-		// A missing beam result still consumed the completed decode (#13562).
 		s.logInferenceTurnAs(reqTrace, "openai_chat_completions", req.Stream, comp.Usage, toolCallLogFinishReason(comp.FinishReason), time.Since(began), false, s.consumeDecodedCtxViewEvent(reqTrace), principalFromContext(ctx))
 		return
 	}
 	asst.Role = agent.RoleAssistant
 
 	if !s.validateChatCompletionConformance(w, stream, comp, asst, receiptRequested, decodeTraceRequested, decodeTokenIDsRequested, inputTriggerRoute) {
-		// #13562: the refused turn still spent a full decode, so it keeps its
-		// per-turn inference log row — finish reason and token usage included —
-		// instead of vanishing behind the typed 502 / in-band SSE error. The
-		// refusal response itself is unchanged; the finish reason uses the same
-		// closed vocabulary as the sibling refusal log line.
 		s.logInferenceTurnAs(reqTrace, "openai_chat_completions", req.Stream, comp.Usage, toolCallLogFinishReason(comp.FinishReason), time.Since(began), false, s.consumeDecodedCtxViewEvent(reqTrace), principalFromContext(ctx))
 		return
 	}
 
 	finish, adjs := s.AdjudicateAssistantTurn(ctx, &asst, nil, comp.FinishReason, reqTrace)
-
-	// Echo the model the UPSTREAM reported it served (#82); fall back to the client's
-	// requested model (or, if it omitted one, the configured model) when the upstream
-	// did not name a served model. Never just s.model — that is the silent-substitution
-	// this fix removes.
 	respModel := s.responseModel(comp.Model, reqModel, chatStreamModel(stream), "#5399")
 	s.logInferenceTurnAs(reqTrace, "openai_chat_completions", req.Stream, comp.Usage, finish, time.Since(began), false, s.consumeDecodedCtxViewEvent(reqTrace), principalFromContext(ctx))
 	s.recordDeadlineWarmPrefix(deadlineCtx, comp.Usage)

@@ -261,7 +261,17 @@ func quoteNativeTimeoutCommand(path string) string {
 // fak-test:runtime fast est=2s
 func TestNativeBashCommandTimeoutChild(t *testing.T) {
 	if !slices.Contains(os.Args, nativeTimeoutChildSelector) {
-		return // a plain package run: this is not the owned-Bash long-lived child.
+		quoted := quoteNativeTimeoutCommand(`C:\tmp\my "test" bin`)
+		if !strings.HasPrefix(nativeTimeoutChildSelector, "-test.run=") {
+			t.Fatalf("unexpected selector %q", nativeTimeoutChildSelector)
+		}
+		if runtime.GOOS == "windows" && quoted != `"C:\tmp\my ""test"" bin"` {
+			t.Fatalf("quoteNativeTimeoutCommand(windows) = %q", quoted)
+		}
+		if runtime.GOOS != "windows" && quoted != `'C:\tmp\my "test" bin'` {
+			t.Fatalf("quoteNativeTimeoutCommand(unix) = %q", quoted)
+		}
+		return
 	}
 	// Stay alive well past the owner's ceiling so the kill is unambiguous even on a
 	// loaded CI runner; the owner terminates this process at ~20ms, so the full

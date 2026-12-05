@@ -28,44 +28,36 @@ import (
 // response parse error) is also a 502. The provider's raw body / underlying dial
 // detail is NEVER forwarded — only the status + classification cross the boundary —
 // so an upstream error message cannot leak to a possibly-unauthenticated caller.
-func upstreamErrorStatus(err error) (status int, code, msg string) {
-	if errors.Is(err, agent.ErrSeedUnsupported) {
-		return http.StatusBadRequest, "sampling_seed_unsupported", "the selected model route does not support a sampling seed"
-	}
-	if errors.Is(err, agent.ErrNativeStructuredUnsupported) {
-		return http.StatusBadRequest, "native_structured_output_unsupported", "the native model route does not support this structured-output request"
-	}
-	if errors.Is(err, agent.ErrNativeStructuredNoToken) {
-		return http.StatusInternalServerError, "native_structured_decode_failed", "native structured decoding could not select a valid token"
-	}
-	if errors.Is(err, model.ErrSamplingModeUnsupported) {
-		return http.StatusBadRequest, "sampling_mode_unsupported", "the native model route does not support this sampling parameter"
-	}
-	if errors.Is(err, agent.ErrNonFiniteLogits) || errors.Is(err, model.ErrSpeculativeNonFiniteLogits) {
-		return http.StatusInternalServerError, "native_sampler_nonfinite_logits", "the native model produced non-finite logits"
+func inKernelErrorStatus(err error) (status int, code, msg string, ok bool) {
+	switch {
+	case errors.Is(err, agent.ErrSeedUnsupported):
+		return http.StatusBadRequest, "sampling_seed_unsupported", "the selected model route does not support a sampling seed", true
+	case errors.Is(err, agent.ErrNativeStructuredUnsupported):
+		return http.StatusBadRequest, "native_structured_output_unsupported", "the native model route does not support this structured-output request", true
+	case errors.Is(err, agent.ErrNativeStructuredNoToken):
+		return http.StatusInternalServerError, "native_structured_decode_failed", "native structured decoding could not select a valid token", true
+	case errors.Is(err, model.ErrSamplingModeUnsupported):
+		return http.StatusBadRequest, "sampling_mode_unsupported", "the native model route does not support this sampling parameter", true
+	case errors.Is(err, agent.ErrNonFiniteLogits) || errors.Is(err, model.ErrSpeculativeNonFiniteLogits):
+		return http.StatusInternalServerError, "native_sampler_nonfinite_logits", "the native model produced non-finite logits", true
 	}
 	var deadlineErr *deadlineAdmissionError
 	if errors.As(err, &deadlineErr) {
-		return http.StatusServiceUnavailable, deadlineadmit.CodeDeadlineInfeasible, deadlineErr.Error()
+		return http.StatusServiceUnavailable, deadlineadmit.CodeDeadlineInfeasible, deadlineErr.Error(), true
 	}
-	if status, code, msg, ok := admissionErrorStatus(err); ok {
-		return status, code, msg
+	if status, code, msg, matched := admissionErrorStatus(err); matched {
+		return status, code, msg, true
 	}
 	if recurrentEvictUnsupported(err) {
 		return http.StatusConflict, "in_kernel_recurrent_evict_unsupported",
-			"context budget exhausted but this Gated-DeltaNet recurrent cache cannot evict in place; retry in a fresh session or start fak serve with --reset-on-budget"
+			"context budget exhausted but this Gated-DeltaNet recurrent cache cannot evict in place; retry in a fresh session or start fak serve with --reset-on-budget", true
 	}
 	var contextErr *agent.InKernelContextLengthError
 	if errors.As(err, &contextErr) {
 		return http.StatusBadRequest, "context_length_exceeded",
 			fmt.Sprintf("in-kernel request exceeds the context window (prompt_tokens=%d, max_tokens=%d, context_window=%d); reduce the prompt or max_tokens",
-				contextErr.PromptTokens, contextErr.MaxNewTokens, contextErr.MaxContext)
+				contextErr.PromptTokens, contextErr.MaxNewTokens, contextErr.MaxContext), true
 	}
-	// An in-kernel device-allocation failure (e.g. the model decode OOM'd on a small GPU under
-	// a large prompt) is a LOCAL resource exhaustion the caller can act on, not an upstream
-	// failure. It is in-kernel by construction (only the in-kernel planner produces it), so the
-	// specific, actionable message is safe and reachable only on a genuine local OOM — a real
-	// upstream error can never be this type. 503 (retryable with a smaller request) over 502.
 	var oom *agent.InKernelOOMError
 	if errors.As(err, &oom) {
 		class := strings.TrimSpace(string(oom.Class))
@@ -75,28 +67,20 @@ func upstreamErrorStatus(err error) (status int, code, msg string) {
 		class = strings.ReplaceAll(class, "_", " ")
 		return http.StatusServiceUnavailable, "in_kernel_oom",
 			fmt.Sprintf("in-kernel GPU out of memory for this request (%s allocation of %d bytes failed); "+
-				"reduce the prompt/context size or max_tokens, or serve a smaller model / shorter --ctx", class, oom.Bytes)
+				"reduce the prompt/context size or max_tokens, or serve a smaller model / shorter --ctx", class, oom.Bytes), true
 	}
-	// A native Metal command-buffer wait that exceeded its bound is a LOCAL stall the caller can
-	// retry — a transiently-busy or wedged GPU, not an upstream fault. It is in-kernel by
-	// construction (only the native planner produces it), so the specific operation + wait detail
-	// is safe and reachable only on a genuine stall — a real upstream error can never be this
-	// type. 503 (retryable) over 502, matching the in-kernel OOM arm's reasoning.
 	var stall metalgemm.MetalCommandBufferStallError
 	if errors.As(err, &stall) {
 		return http.StatusServiceUnavailable, "metal_command_buffer_stalled",
 			fmt.Sprintf("Metal command buffer stall during %s: waited %.3fms at/over %.3fms limit; "+
 				"retry the request — if it persists, reduce the batch/prompt or restart the GPU server",
-				stall.Operation, stall.WaitedMilliseconds, stall.LimitMilliseconds)
+				stall.Operation, stall.WaitedMilliseconds, stall.LimitMilliseconds), true
 	}
 	var capErr *agent.InKernelCapacityError
 	if errors.As(err, &capErr) {
 		if errors.Is(capErr, agent.ErrInKernelRuntimeExtrasUnknown) {
-			// Not a byte-budget verdict: Want/Avail are zero. Surface the agent's message, which
-			// names the runtime-extras-unknown site and the missing bound, instead of rendering
-			// an ambiguous "plan needs 0 bytes; available budget is 0 bytes".
 			return http.StatusServiceUnavailable, "in_kernel_oom",
-				capErr.Error() + "; the engine could not bound its runtime-extras memory for this request"
+				capErr.Error() + "; the engine could not bound its runtime-extras memory for this request", true
 		}
 		class := strings.TrimSpace(string(capErr.Class))
 		if class == "" || class == "unknown" {
@@ -113,26 +97,43 @@ func upstreamErrorStatus(err error) (status int, code, msg string) {
 		}
 		return http.StatusServiceUnavailable, "in_kernel_oom",
 			fmt.Sprintf("in-kernel %s capacity precheck refused this request (%s %s plan needs %d bytes; available budget is %d bytes); "+
-				"reduce the prompt/context size or max_tokens, or serve a smaller model / shorter --ctx", subject, scope, class, capErr.Want, capErr.Avail)
+				"reduce the prompt/context size or max_tokens, or serve a smaller model / shorter --ctx", subject, scope, class, capErr.Want, capErr.Avail), true
+	}
+	var lfe *agent.LocalForwardError
+	if errors.As(err, &lfe) {
+		if lfe.Retryable {
+			return http.StatusServiceUnavailable, "local_forward_retryable",
+				fmt.Sprintf("local forward engine failed during %s; reduce the prompt/context size or max_tokens, or serve a smaller model / shorter --ctx: %v", lfe.Op, lfe.Err), true
+		}
+		return http.StatusInternalServerError, "local_forward_failed",
+			fmt.Sprintf("local forward engine failed during %s: %v", lfe.Op, lfe.Err), true
+	}
+	var bfo *model.BackendForwardOperationError
+	if errors.As(err, &bfo) {
+		path := strings.TrimSpace(string(bfo.Path))
+		if path == "" {
+			path = "device stage"
+		}
+		return http.StatusInternalServerError, "in_kernel_device_stage_failed",
+			fmt.Sprintf("in-kernel device stage failed during %s at layer %d; the session was closed and no host retry is available", path, bfo.Layer), true
+	}
+	return 0, "", "", false
+}
+
+func upstreamErrorStatus(err error) (status int, code, msg string) {
+	if status, code, msg, ok := inKernelErrorStatus(err); ok {
+		return status, code, msg
 	}
 	var ue *agent.UpstreamUnreachableError
 	if errors.As(err, &ue) {
 		return http.StatusBadGateway, "upstream_unreachable",
 			"upstream unreachable — check that --base-url points at a running server"
 	}
-	// An upstream (or a proxy in front of it) that accepted the request, held it silent, then
-	// reset it before any header. The base URL is reachable, so pointing at --base-url would
-	// mislead; the usual cause is a proxy/tunnel idle timeout shorter than the prefill.
 	var ir *agent.UpstreamIdleResetError
 	if errors.As(err, &ir) {
 		return http.StatusBadGateway, "upstream_idle_reset",
 			"upstream reset the connection after a silent wait with no response headers — likely a proxy or tunnel idle timeout during a long prefill; raise that proxy's idle/read timeout"
 	}
-	// An upstream that opened the stream then went SILENT mid-turn (the idle-deadline trip in
-	// the streaming planner). This is a timeout, not a generic upstream failure: 504 Gateway
-	// Timeout with a distinct code so a client/harness can tell a stalled provider apart from a
-	// 4xx request error or a parse failure — instead of the opaque code:null "upstream model
-	// error". Placed before the status/fallthrough cases for the same reason as unreachable.
 	var stalled *agent.UpstreamStalledError
 	if errors.As(err, &stalled) {
 		if agent.IsFirstTokenStall(err) {
@@ -142,26 +143,7 @@ func upstreamErrorStatus(err error) (status int, code, msg string) {
 		return http.StatusGatewayTimeout, "upstream_stalled",
 			"upstream stalled — the model or provider opened the stream then went silent within the idle window"
 	}
-	// A 429/5xx that fak's retry loop DELIBERATELY stopped at the in-handler ceiling (#2258):
-	// the provider-named wait was longer than a wrapped client can hold open, so fak surfaced
-	// the truth NOW instead of sleeping past the client's own request timeout. This unwraps to
-	// a *UpstreamStatusError, so it MUST precede the generic `se` arm below — otherwise a
-	// ceiling bail wears the costume of a plain throttle and the message tells the model to
-	// "back off and retry," the one thing that cannot work here: an immediate in-handler retry
-	// hits the same wall, and the wait exceeds what the client can absorb. That misdirection is
-	// exactly the "if the model is confused it should be able to query and recover" gap — the
-	// generic 429 wording steers a confused agent into a futile retry loop instead of recovery.
-	//
-	// So give it a distinct code and a message aimed at the wrapped MODEL, not just an operator:
-	// stop retrying this turn, the condition will NOT self-heal in-handler, and the recovery is
-	// to PARK/RESUME (a supervisor — `fak guard`, #2256 — carries it across the reset) or to
-	// re-issue the whole turn AFTER the named wait, not to hammer it now. The status stays the
-	// real upstream status and the Retry-After still rides downstream (writeUpstreamErr), so a
-	// harness that DOES honor Retry-After backs off correctly; the code+message are the
-	// machine- and human-branchable signal that this was fak's own ceiling stop, not a bare
-	// provider throttle. The announced wait and ceiling are already on the operator-only
-	// /debug/vars FAILED line (debugErrorDetail, relayed=true); here we name the wait inline so
-	// the model reading the wire knows how long the real reset is.
+	// RetryCeilingError unwraps to UpstreamStatusError, so it must precede the generic se arm.
 	var rc *agent.RetryCeilingError
 	if errors.As(err, &rc) {
 		status := http.StatusTooManyRequests
@@ -174,93 +156,20 @@ func upstreamErrorStatus(err error) (status int, code, msg string) {
 	}
 	var se *agent.UpstreamStatusError
 	if errors.As(err, &se) {
-		// A 4xx is a REQUEST error the client can act on. Until now every 4xx collapsed
-		// into one opaque code:null "upstream rejected the request (HTTP n)" — a 401
-		// (bad credential), a 403 (login/org/permission denied), a 429 (rate limit), a
-		// 413 (too large), and a 404 (unknown model) were indistinguishable except by the
-		// bare number, even though each calls for a DIFFERENT fix. Split them into
-		// distinct, actionable OpenAI-style codes + messages so the wrapped agent — and
-		// an operator reading the wire — sees WHICH 4xx hit and what to do, not just "not
-		// 200". The upstream status passes straight through in every arm (no remap):
-		// remapping 429 in particular would silently break both fak's own backoff
-		// (chat.go retryableStatus keys on the literal 429) and any downstream client's.
-		// Every message is built from se.Status + fixed literals ONLY — the upstream's
-		// raw Body (and err.Error(), which embeds it) NEVER crosses the trust boundary to
-		// a possibly-unauthenticated downstream caller (#82/#346 invariant). The `type`
-		// the client sees comes from errType(status) at the writeErrCode site (401/403 ->
-		// authentication_error, 429 -> rate_limit_error), so these code strings are the
-		// machine-branchable companion to that human-facing type.
 		if se.Status >= 400 && se.Status < 500 {
 			return upstream4xxStatus(se)
 		}
-		// A chat-template (Jinja) render failure is llama.cpp's bare 500 for a message shape its
-		// template refuses (an unknown role, a late system turn). The agent already fails it fast
-		// (classifyUpstream -> RemedyTerminal); here it gets a typed code so a client can tell
-		// "fix the message shape" apart from a crashed upstream, instead of the opaque code:null
-		// "upstream model error" (#13784). The template's own reason rides along scrubbed and
-		// bounded: it names WHICH rule tripped and is template prose, not request content.
 		if agent.IsChatTemplateRejected([]byte(se.Body)) {
 			return http.StatusBadGateway, codeUpstreamTemplateRender, templateRenderMessage(se.Body)
 		}
-		// A 529 is Anthropic's non-standard "Overloaded": the PROVIDER is over capacity,
-		// which is a different failure from a 500 crash AND from a 429 rate limit. Its
-		// recovery is the OPPOSITE of a 429's: a 429 carries a trustworthy Retry-After to
-		// honor, whereas a 529 has no retry-after a client can trust and wants exponential
-		// backoff + jitter (and, past a couple tries, provider failover). Surfacing it as a
-		// generic 502 "upstream model error" (the fallthrough below) flattens it into a
-		// crash and strips the client's ability to apply the right posture — so give it a
-		// distinct status + code. The matching `type` (overloaded_error) comes from
-		// errType(529) at the write site. The Retry-After echo (if the provider sent one)
-		// still happens at writeUpstreamErr, harmlessly.
 		if se.Status == 529 { // statusOverloaded (agent.statusOverloaded is unexported)
 			return 529, "upstream_overloaded",
 				"upstream is overloaded (HTTP 529) — the provider is over capacity (not a rate limit and not a crash); back off with exponential jitter, and consider failing over"
 		}
-		// A 503 the upstream tagged with a Retry-After is an OVERLOAD the client should
-		// back off on, not a generic gateway fault — surface the real 503 (and the
-		// Retry-After echo happens at the write site) so a wrapped agent waits instead of
-		// hammering. Every other 5xx (except the 529 above) stays the opaque 502 below: the
-		// upstream itself failed in a way the client cannot time. code stays "" (the
-		// historical code:null shape) for both so the 5xx envelope is byte-identical apart
-		// from the genuinely-overloaded 503/529.
 		if se.Status == http.StatusServiceUnavailable && se.RetryAfter != "" {
 			return http.StatusServiceUnavailable, "",
 				"upstream temporarily unavailable (HTTP 503) — back off and retry (see the Retry-After response header)"
 		}
-	}
-	// A LocalForwardError is a LOCAL inference engine failure (e.g. the CUDA
-	// forward or batcher tokenGenFn failed during prefill/decode), not an
-	// upstream provider failure. It must NOT be masked as the opaque 502
-	// "upstream model error" fallthrough — that would hide the real cause from
-	// the client and operator. Classify it as 503 (retryable with a smaller
-	// prompt) or 500 (non-retryable) with a distinct code instead.
-	var lfe *agent.LocalForwardError
-	if errors.As(err, &lfe) {
-		if lfe.Retryable {
-			return http.StatusServiceUnavailable, "local_forward_retryable",
-				fmt.Sprintf("local forward engine failed during %s; reduce the prompt/context size or max_tokens, or serve a smaller model / shorter --ctx: %v", lfe.Op, lfe.Err)
-		}
-		return http.StatusInternalServerError, "local_forward_failed",
-			fmt.Sprintf("local forward engine failed during %s: %v", lfe.Op, lfe.Err)
-	}
-	// A fail-closed device-stage failure (a *model.BackendForwardOperationError, e.g. the
-	// V4.1 mHC pre-collapse readback at a specific layer) is a LOCAL in-kernel engine failure,
-	// not an upstream provider failure. It is in-kernel by construction (only the in-kernel
-	// planner produces it), so naming the operation and layer is safe and reachable only on a
-	// genuine device-stage fault — a real upstream error can never be this type. The affected
-	// session is already closed and there is NO host/CPU retry (the device seam fails closed),
-	// so this is non-retryable: 500 with a distinct code that names op + layer, instead of the
-	// opaque 502 "upstream model error" fallthrough that hides the real cause from the client
-	// and the perf ledger (#3518). The cause is deliberately NOT forwarded: it can carry
-	// backend error text, and only the status + classification cross the trust boundary.
-	var bfo *model.BackendForwardOperationError
-	if errors.As(err, &bfo) {
-		path := strings.TrimSpace(string(bfo.Path))
-		if path == "" {
-			path = "device stage"
-		}
-		return http.StatusInternalServerError, "in_kernel_device_stage_failed",
-			fmt.Sprintf("in-kernel device stage failed during %s at layer %d; the session was closed and no host retry is available", path, bfo.Layer)
 	}
 	return http.StatusBadGateway, "", "upstream model error"
 }

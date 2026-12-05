@@ -115,39 +115,98 @@ const ReasonRestoreAdjudicateError = "RESTORE_ADJUDICATE_ERROR"
 // served hit is NOT a surviving tool call, so the caller's stop-reason logic (keyed
 // on len(kept)) collapses a fully-served turn to end_turn/stop correctly, and the
 // deny-all guard must exclude servedHits (a served turn is a SUCCESS, not a deny).
+func (s *Server) tryServeInlineRestore(ctx context.Context, tc, probeTC agent.ToolCall, idx int, argsDigest, reqTrace string, verdicts servedVerdicts) (servedLine string, adj *ToolAdjudication, hit, drop bool) {
+	tool := tc.Function.Name
+	if !isRestoreTool(tool) {
+		return "", nil, false, false
+	}
+	var req ContextRestoreRequest
+	if err := json.Unmarshal([]byte(tc.Function.Arguments), &req); err != nil || req.ID == "" {
+		return "", nil, false, false
+	}
+	// Decline inline restore if client explicitly declared tools without a restore affordance (#2498).
+	if advertised, wired := wireAdvertisesRestoreTool(ctx); wired && !advertised {
+		return restoreAffordanceCorrection, &ToolAdjudication{
+			ToolCallID: tc.ID,
+			Tool:       tool,
+			ArgsDigest: argsDigest,
+			Admitted:   false,
+			Verdict: WireVerdict{Kind: "DENY", Reason: ReasonRestoreAffordanceUnadvertised,
+				By: "restore-affordance-gate", Disposition: "RETRYABLE"},
+		}, false, false
+	}
+	if refusal := s.restoreExplicitDeny(ctx, probeTC, idx, argsDigest, reqTrace, verdicts); refusal != nil {
+		return "", refusal, false, true
+	}
+	if req.TraceID == "" {
+		req.TraceID = reqTrace
+	}
+	caller, _ := s.traceOwnerOf(reqTrace)
+	res, err := s.restoreContext(caller, req)
+	if err != nil {
+		return "", nil, false, false
+	}
+	return fmt.Sprintf("[fak: restored context id=%s]\n%s", req.ID, res.Bytes), &ToolAdjudication{
+		ToolCallID: tc.ID,
+		Tool:       tool,
+		ArgsDigest: argsDigest,
+		Admitted:   true,
+		Verdict:    WireVerdict{Kind: "ALLOW", Reason: "SERVED_INLINE", By: "restoreContext"},
+	}, true, false
+}
+
+func (s *Server) tryServeInlineVDSO(ctx context.Context, tc, probeTC agent.ToolCall, idx int, argsDigest, reqTrace, probeArgs string, maxAgeMS int64, hasMaxAge bool, verdicts servedVerdicts) (servedLine string, adj *ToolAdjudication, hit, drop bool) {
+	tool := tc.Function.Name
+	if !readOnlyPrefix(tool) {
+		return "", nil, false, false
+	}
+	c2, err := s.buildCall(ctx, tool, probeArgs, true, "", reqTrace)
+	if err != nil {
+		return "", nil, false, false
+	}
+	res, ok, proofReceipt := fastPathLookupReceipt(ctx, c2)
+	proofSource := proofReceipt.Matches(res)
+	if !ok || res == nil {
+		return "", nil, false, false
+	}
+	if s.servedHitOverMaxAge(tool, res.Meta) || hitExceedsModelMaxAge(res.Meta, maxAgeMS, hasMaxAge) {
+		return "", nil, false, false
+	}
+	body := resolveBytes(ctx, res.Payload)
+	if _, held := ctxmmu.ScreenBytes(body); held {
+		return "", nil, false, false
+	}
+	if serve, refusal := s.admitServedHit(ctx, probeTC, idx, argsDigest, reqTrace, verdicts); !serve {
+		if refusal != nil {
+			return "", refusal, false, true
+		}
+		return "", nil, false, false
+	}
+	if proofSource {
+		FeatureActivationTrackerFromContext(ctx).RecordActivation(FeatureVDSO, FeatureOutcomeUsed)
+		s.recordVDSOServeProof(ctx, c2, body, proofReceipt, res)
+	}
+	return servedToolLine(tool, body, res.Meta), &ToolAdjudication{
+		ToolCallID: tc.ID,
+		Tool:       tool,
+		ArgsDigest: argsDigest,
+		Admitted:   true,
+		Verdict:    WireVerdict{Kind: "ALLOW", Reason: "SERVED_INLINE", By: "vdso"},
+	}, true, false
+}
+
 func (s *Server) adjudicateProposedServed(ctx context.Context, calls []agent.ToolCall, reqTrace string) (kept []agent.ToolCall, adjs []ToolAdjudication, dropped int, servedText string, servedHits int) {
-	// RAW PASS-THROUGH (ToolGuard off, #14327): the router intercepts nothing —
-	// every proposed call reaches the client unadjudicated, no vDSO/reuse probe
-	// runs, and the kernel Decide fold never starts. Zero interception processing.
-	// That deliberately includes the Responses-restore branch and the
-	// principal-authority gate below: raw mode makes the router a dumb pipe, and
-	// the client harness owns safety.
 	if s.toolGuardOff {
 		return calls, nil, 0, "", 0
 	}
-	// PRINCIPAL AUTHORITY FLOOR (#2412): before any adjudication (or vDSO fast-path
-	// probe), type-check the turn's authority-consuming acts against the inbound
-	// principal. A confirmation token is a consent-shaped act, honored only under the
-	// human principal; a peer-agent / timer / network-tool / unknown turn has it
-	// stripped here, so the underlying irreversible call falls back to its
-	// REQUIRE_WITNESS hold instead of being waved through by a relayed approval. The
-	// human principal (the common direct-wire default) is a no-op passthrough.
 	if p := s.tracePrincipalOf(reqTrace); !p.IsHuman() {
 		calls, _ = gateInboundAuthority(p, calls)
 	}
 	pass := make([]agent.ToolCall, 0, len(calls))
-	// passOrigin[k] is the position in calls of pass[k]. That position is the call's
-	// memo identity (#3947): tool-call ids are model-supplied and may be empty or reused,
-	// so only the exact call that was probed can reuse its own served-hit verdict.
 	passOrigin := make([]int, 0, len(calls))
 	var served []string
-	// verdicts is the per-turn memo of adjudications a served-hit probe already ran
-	// (#3947), keyed by call position: a call that falls through to adjudicateProposed
-	// reuses the verdict of its own probe and of no other call.
 	verdicts := servedVerdicts{}
 	for i, tc := range calls {
-		// keep queues this call for the ordinary adjudication path, tagged with its
-		// position so the memo lookup there names this exact call.
 		keep := func(c agent.ToolCall) {
 			pass = append(pass, c)
 			passOrigin = append(passOrigin, i)
@@ -160,17 +219,10 @@ func (s *Server) adjudicateProposedServed(ctx context.Context, calls []agent.Too
 				Verdict: WireVerdict{Kind: "DENY", Reason: "MALFORMED", Disposition: "RETRYABLE"}})
 			continue
 		}
-		// Responses consumes gateway-owned restores as structured model input.
-		// Client-owned restores retain their call ID and ordinary MCP execution;
-		// converting either kind into assistant prose would terminate the task.
 		if ctx.Value(responsesRestoreContextKey{}) != nil && isRestoreTool(tool) {
 			keep(tc)
 			continue
 		}
-		// Force-fresh / model cache-control directives (#_fak_fresh, _fak_max_age_ms, _fak_reuse_only):
-		// - _fak_fresh: true (or _fak_max_age_ms: 0) bypasses the cache probe and runs fresh.
-		// - _fak_max_age_ms: N rejects any cached hit older than N ms.
-		// - _fak_reuse_only: true serves from cache if available and fresh, or skips live execution on miss.
 		forceFresh, maxAgeMS, hasMaxAge, reuseOnly, probeArgs := parseModelCacheControl(tc.Function.Arguments)
 		if forceFresh {
 			if probeArgs != tc.Function.Arguments {
@@ -179,8 +231,6 @@ func (s *Server) adjudicateProposedServed(ctx context.Context, calls []agent.Too
 			keep(tc)
 			continue
 		}
-		// The served-hit probe keys its memo on the directive-stripped arguments, the same
-		// arguments the fall-through adjudicates, so the memo lookup can match (#3947).
 		probeTC := tc
 		probeTC.Function.Arguments = probeArgs
 		missOrFallback := func() {
@@ -200,9 +250,6 @@ func (s *Server) adjudicateProposedServed(ctx context.Context, calls []agent.Too
 			}
 			keep(tc)
 		}
-		// Child creation must reach ordinary adjudication, including its depth
-		// cap, even when a namespace looks read-only or reuse sees read-shaped
-		// arguments. Non-spawn reads such as list_agents remain cache-eligible.
 		if s.subagentSpawnOperation(tool) {
 			if probeArgs != tc.Function.Arguments {
 				tc.Function.Arguments = probeArgs
@@ -210,18 +257,6 @@ func (s *Server) adjudicateProposedServed(ctx context.Context, calls []agent.Too
 			keep(tc)
 			continue
 		}
-		// TOOLPROC REUSE PROBE (#5119) — the content-keyed twin of the vDSO name probe
-		// below, and the live caller internal/gateway/toolproc_reuse.go was written to
-		// have. It keys on the command CONTENT (`read:<path>@<digest>` / `query:<canon>`)
-		// rather than the tool NAME, so it reaches exactly the family readOnlyPrefix
-		// cannot match — native Read/Bash/Grep, where the name gate serves 0 for a
-		// structural reason (served_inline_guardtrace_test.go measures it).
-		//
-		// It runs BEFORE the vDSO probe because it is the stricter of the two where they
-		// overlap (a `read_file`-shaped name): it serves an immutable read only under a
-		// content digest witnessed RIGHT NOW, whereas a vDSO tier-2 hit may be stale by
-		// up to its max-age ceiling. Unarmed — the default — reuseServe is one lock-free
-		// map probe and a nil check, so the pre-#5119 path stays byte-identical.
 		if body, meta, ok := s.reuseServe(ctx, tool, probeArgs); ok && !hitExceedsModelMaxAge(meta, maxAgeMS, hasMaxAge) {
 			if serve, refusal := s.admitServedHit(ctx, probeTC, i, argsDigest, reqTrace, verdicts); !serve {
 				if refusal != nil {
@@ -238,139 +273,38 @@ func (s *Server) adjudicateProposedServed(ctx context.Context, calls []agent.Too
 				Verdict: WireVerdict{Kind: "ALLOW", Reason: "SERVED_INLINE", By: ReuseServedByVerdict}})
 			continue
 		}
-		if isRestoreTool(tool) {
-			var req ContextRestoreRequest
-			if err := json.Unmarshal([]byte(tc.Function.Arguments), &req); err == nil && req.ID != "" {
-				// WIRE-AFFORDANCE GATE (#2498): a restore call may be served inline ONLY
-				// when the active client wire actually advertises the restore affordance —
-				// i.e. the request's declared tools (the withClientToolSchemas ctx value
-				// the chat wire rides req.Tools into) carry a restore tool def. On a wire
-				// that declares tools but no restore tool (the pi openai-completions
-				// shape: no MCP tools, shrink levers inert), serving the banner fabricated
-				// a success for an affordance the model could only reach by mis-spelling
-				// it as a shell command — the observed `fak-sync context restore <handle>`
-				// loop that repeated ~40 times. The gate declines BEFORE restoreContext
-				// runs, so the compaction-restore counter never counts a restore no wire
-				// could act on, and the model gets a correction naming the real affordance
-				// instead of a fabricated banner. The Responses-restore pass-through above
-				// is untouched: it consumes restores as structured model input and never
-				// reaches this branch.
-				//
-				// Fallback: when the ctx carries NO client-tool schemas at all (the
-				// direct-call shape the reproducer tests exercise, and every wire that
-				// does not ride req.Tools into ctx — the Anthropic guard passthrough among
-				// them), the gate stays silent and the historical serve behavior stands.
-				// An ABSENT tools list is not evidence of a missing affordance; only an
-				// EXPLICIT tools list lacking a restore def declines.
-				//
-				// The decline is NOT a served-inline hit: the correction rides the served
-				// slice as prose (applyAdjudicatedTurn folds any non-empty servedText into
-				// assistant content), but servedHits stays flat so the correction never
-				// inflates cache_attribution.fak_inline_served_calls, and the adjudication
-				// is a structured RETRYABLE DENY, not an ALLOW. restoreContext is never
-				// reached on this path, so CompactionRestoredTurns stays flat too.
-				if advertised, wired := wireAdvertisesRestoreTool(ctx); wired && !advertised {
-					served = append(served, restoreAffordanceCorrection)
-					adjs = append(adjs, ToolAdjudication{
-						ToolCallID: tc.ID,
-						Tool:       tool,
-						ArgsDigest: argsDigest,
-						Admitted:   false,
-						Verdict: WireVerdict{Kind: "DENY", Reason: ReasonRestoreAffordanceUnadvertised,
-							By: "restore-affordance-gate", Disposition: "RETRYABLE"},
-					})
-					continue
-				}
-				// EXPLICIT-DENY GATE (#3941): an operator Deny rule that names the restore
-				// tool binds the inline serve (deny wins). Only the explicit POLICY_BLOCK
-				// verdict refuses here; the default posture's DEFAULT_DENY fall-through does
-				// not, so restores stay served on the default-open floor. The refusal is a
-				// dropped adjudication and restoreContext never runs.
-				if refusal := s.restoreExplicitDeny(ctx, probeTC, i, argsDigest, reqTrace, verdicts); refusal != nil {
-					dropped++
-					adjs = append(adjs, *refusal)
-					continue
-				}
-				if req.TraceID == "" {
-					req.TraceID = reqTrace
-				}
-				caller, _ := s.traceOwnerOf(reqTrace)
-				res, err := s.restoreContext(caller, req)
-				if err == nil {
-					served = append(served, fmt.Sprintf("[fak: restored context id=%s]\n%s", req.ID, res.Bytes))
-					servedHits++
-					adjs = append(adjs, ToolAdjudication{
-						ToolCallID: tc.ID,
-						Tool:       tool,
-						ArgsDigest: argsDigest,
-						Admitted:   true,
-						Verdict:    WireVerdict{Kind: "ALLOW", Reason: "SERVED_INLINE", By: "restoreContext"},
-					})
-					continue
-				}
-			}
-		}
-		// vDSO-eligible iff the tool name is read-only-shaped (the same readOnlyPrefix
-		// gate buildCall uses to stamp readOnlyHint+idempotentHint). A write-shaped tool
-		// is never probed; vdso.Lookup's own destructive gate is the backstop.
-		if !readOnlyPrefix(tool) {
-			missOrFallback()
-			continue
-		}
-		c2, err := s.buildCall(ctx, tool, probeArgs, true, "", reqTrace)
-		if err != nil {
-			missOrFallback()
-			continue
-		}
-		// Probe the SAME registered fast paths the kernel consults in Submit
-		// (abi.FastPaths() -> the wired vDSO), not vdso.Default directly, so the seam
-		// respects whatever instance the gateway wired (production vdso.Default, or a
-		// fresh per-test vDSO). A miss returns ok=false and executes nothing.
-		res, ok, proofReceipt := fastPathLookupReceipt(ctx, c2)
-		proofSource := proofReceipt.Matches(res)
-		if !ok || res == nil {
-			missOrFallback() // miss -> normal adjudication path (or skip if _fak_reuse_only)
-			continue
-		}
-		// Operator TTL ceiling (#1349) + model max-age directive (_fak_max_age_ms):
-		// if either ceiling is exceeded, decline the inline serve.
-		if s.servedHitOverMaxAge(tool, res.Meta) || hitExceedsModelMaxAge(res.Meta, maxAgeMS, hasMaxAge) {
-			missOrFallback()
-			continue
-		}
-		body := resolveBytes(ctx, res.Payload)
-		// Never fold a poisoned cache entry into context as prose. If the served bytes
-		// trip the screen, drop the served hit and let the call go through normal
-		// adjudication instead (fail-safe: behave as a miss).
-		if _, held := ctxmmu.ScreenBytes(body); held {
-			missOrFallback()
-			continue
-		}
-		if serve, refusal := s.admitServedHit(ctx, probeTC, i, argsDigest, reqTrace, verdicts); !serve {
-			if refusal != nil {
+		if line, adj, hit, drop := s.tryServeInlineRestore(ctx, tc, probeTC, i, argsDigest, reqTrace, verdicts); adj != nil {
+			if drop {
 				dropped++
-				adjs = append(adjs, *refusal)
-			} else {
-				missOrFallback()
 			}
+			if line != "" {
+				served = append(served, line)
+			}
+			if hit {
+				servedHits++
+			}
+			adjs = append(adjs, *adj)
 			continue
 		}
-		served = append(served, servedToolLine(tool, body, res.Meta))
-		servedHits++
-		if proofSource {
-			FeatureActivationTrackerFromContext(ctx).RecordActivation(FeatureVDSO, FeatureOutcomeUsed)
-			s.recordVDSOServeProof(ctx, c2, body, proofReceipt, res)
+		if line, adj, hit, drop := s.tryServeInlineVDSO(ctx, tc, probeTC, i, argsDigest, reqTrace, probeArgs, maxAgeMS, hasMaxAge, verdicts); adj != nil {
+			if drop {
+				dropped++
+			}
+			if line != "" {
+				served = append(served, line)
+			}
+			if hit {
+				servedHits++
+			}
+			adjs = append(adjs, *adj)
+			continue
 		}
-		adjs = append(adjs, ToolAdjudication{ToolCallID: tc.ID, Tool: tool, ArgsDigest: argsDigest, Admitted: true,
-			Verdict: WireVerdict{Kind: "ALLOW", Reason: "SERVED_INLINE", By: "vdso"}})
+		missOrFallback()
 	}
 	kept, adjs2, passDropped := s.adjudicateProposedMemo(ctx, pass, passOrigin, reqTrace, verdicts)
 	dropped += passDropped
 	adjs = append(adjs, adjs2...)
 	fusedIDs := s.annotateToolLivelock(reqTrace, adjs)
-	// A fused call had its adjudication flipped to DENY above, but it is still sitting
-	// in `kept` (adjudicateProposed admitted it before the fuse ran). Drop it here so it
-	// never reaches the wire — the fuse is only real if the call actually stops.
 	if len(fusedIDs) > 0 {
 		filtered := kept[:0]
 		for _, tc := range kept {

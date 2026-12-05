@@ -1,15 +1,18 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -624,24 +627,14 @@ func TestRemoteMaintenanceLazyDefaultNativeAuthorityDirectMCP(t *testing.T) {
 	}
 }
 
-func TestRemoteMaintenanceNativeAuthorityProcess(t *testing.T) {
-	marker := false
-	for _, arg := range os.Args {
-		if arg == "remote-maintenance-native-adapter" {
-			marker = true
-			break
-		}
-	}
-	if !marker {
-		return
-	}
-	raw, err := io.ReadAll(os.Stdin)
+func handleRemoteMaintenanceNativeAdapter(in io.Reader, out io.Writer) error {
+	raw, err := io.ReadAll(in)
 	if err != nil {
-		os.Exit(2)
+		return err
 	}
 	var request remoteMaintenanceAdapterRequest
 	if err := json.Unmarshal(raw, &request); err != nil {
-		os.Exit(2)
+		return err
 	}
 	response := remoteMaintenanceAdapterResponse{Schema: remotemaint.ResponseEnvelopeSchema}
 	switch request.Phase {
@@ -654,7 +647,7 @@ func TestRemoteMaintenanceNativeAuthorityProcess(t *testing.T) {
 		response.Grant = request.Grant
 	case "execute":
 		if request.Grant == nil {
-			os.Exit(2)
+			return fmt.Errorf("execute requires grant")
 		}
 		now := time.Now().UTC()
 		receipt := remotemaint.Receipt{
@@ -665,12 +658,56 @@ func TestRemoteMaintenanceNativeAuthorityProcess(t *testing.T) {
 		}
 		response.Receipt = &receipt
 	default:
-		os.Exit(2)
+		return fmt.Errorf("unknown phase %q", request.Phase)
 	}
-	if err := json.NewEncoder(os.Stdout).Encode(response); err != nil {
-		os.Exit(2)
+	return json.NewEncoder(out).Encode(response)
+}
+
+func TestRemoteMaintenanceNativeAuthorityProcess(t *testing.T) {
+	if slices.Contains(os.Args, "remote-maintenance-native-adapter") {
+		if err := handleRemoteMaintenanceNativeAdapter(os.Stdin, os.Stdout); err != nil {
+			os.Exit(2)
+		}
+		os.Exit(0)
 	}
-	os.Exit(0)
+
+	grant := validRemoteMaintenanceGrant(time.Now().UTC())
+	for _, tc := range []struct {
+		name string
+		req  remoteMaintenanceAdapterRequest
+	}{
+		{name: "resolve", req: remoteMaintenanceAdapterRequest{Phase: "resolve", ProfileID: grant.ProfileID, OperationDigest: grant.OperationDigest}},
+		{name: "validate", req: remoteMaintenanceAdapterRequest{Phase: "validate", Grant: &grant}},
+		{name: "execute", req: remoteMaintenanceAdapterRequest{Phase: "execute", Grant: &grant}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reqBytes, err := json.Marshal(tc.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			if err := handleRemoteMaintenanceNativeAdapter(bytes.NewReader(reqBytes), &out); err != nil {
+				t.Fatalf("%s failed: %v", tc.name, err)
+			}
+			var resp remoteMaintenanceAdapterResponse
+			if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+				t.Fatalf("%s decode: %v", tc.name, err)
+			}
+			if resp.Schema != remotemaint.ResponseEnvelopeSchema {
+				t.Fatalf("%s schema=%q", tc.name, resp.Schema)
+			}
+			if tc.name == "execute" {
+				if resp.Receipt == nil || resp.Receipt.Outcome != remotemaint.OutcomeApplied || !resp.Receipt.Verified || resp.Receipt.GrantDigest == "" {
+					t.Fatalf("execute receipt=%+v", resp.Receipt)
+				}
+			} else if resp.Grant == nil || resp.Grant.ProfileID != grant.ProfileID {
+				t.Fatalf("%s grant=%+v", tc.name, resp.Grant)
+			}
+		})
+	}
+	if err := handleRemoteMaintenanceNativeAdapter(strings.NewReader(`{"phase":"bogus"}`), io.Discard); err == nil {
+		t.Fatal("expected error for unknown phase")
+	}
 }
 
 func TestRemoteMaintenanceNeverReplaysEffectFromVDSO(t *testing.T) {

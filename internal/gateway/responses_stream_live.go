@@ -89,15 +89,416 @@ type responsesLiveTurn struct {
 // and returns true. persistResponse is the buffered path's continuation-store
 // closure, called with the final response, whose id is the one response.created
 // advertised.
+type responsesLiveEvent struct {
+	Type           string            `json:"type"`
+	SequenceNumber int               `json:"sequence_number"`
+	Response       responsesResponse `json:"response"`
+}
+
+type responsesLiveItemEvent struct {
+	Type           string              `json:"type"`
+	SequenceNumber int                 `json:"sequence_number"`
+	OutputIndex    int                 `json:"output_index"`
+	Item           responsesOutputItem `json:"item"`
+}
+
+type responsesLiveTextDeltaEvent struct {
+	Type           string `json:"type"`
+	SequenceNumber int    `json:"sequence_number"`
+	OutputIndex    int    `json:"output_index"`
+	ContentIndex   int    `json:"content_index"`
+	Delta          string `json:"delta"`
+}
+
+type responsesLiveTextDoneEvent struct {
+	Type           string `json:"type"`
+	SequenceNumber int    `json:"sequence_number"`
+	OutputIndex    int    `json:"output_index"`
+	ContentIndex   int    `json:"content_index"`
+	Text           string `json:"text"`
+}
+
+type responsesLiveCallArgsDeltaEvent struct {
+	Type           string `json:"type"`
+	SequenceNumber int    `json:"sequence_number"`
+	OutputIndex    int    `json:"output_index"`
+	CallID         string `json:"call_id"`
+	Delta          string `json:"delta"`
+}
+
+type responsesLiveCallArgsDoneEvent struct {
+	Type           string `json:"type"`
+	SequenceNumber int    `json:"sequence_number"`
+	OutputIndex    int    `json:"output_index"`
+	CallID         string `json:"call_id"`
+	Arguments      string `json:"arguments"`
+}
+
+type responsesLiveWriter struct {
+	w            http.ResponseWriter
+	cancelLive   context.CancelFunc
+	writeCtrl    *liveChatWriteControl
+	createdID    string
+	createdAt    int64
+	reqModel     string
+	started      bool
+	nextSeq      int
+	writeFailure error
+	itemOpened   bool
+	messageItem  responsesOutputItem
+}
+
+func newResponsesLiveWriter(w http.ResponseWriter, cancelLive context.CancelFunc, writeCtrl *liveChatWriteControl, reqModel string) *responsesLiveWriter {
+	return &responsesLiveWriter{
+		w:          w,
+		cancelLive: cancelLive,
+		writeCtrl:  writeCtrl,
+		createdID:  newResponsesID(),
+		createdAt:  time.Now().Unix(),
+		reqModel:   reqModel,
+		messageItem: responsesOutputItem{
+			Type:   "message",
+			ID:     "msg_fak_live_0",
+			Status: "in_progress",
+			Role:   agent.RoleAssistant,
+			Content: []responsesContentPart{
+				{Type: "output_text", Text: ""},
+			},
+		},
+	}
+}
+
+func (rw *responsesLiveWriter) send(event string, data any) {
+	if rw.writeFailure != nil {
+		return
+	}
+	if rw.writeCtrl != nil {
+		if err := rw.writeCtrl.arm(); err != nil {
+			rw.writeFailure = err
+			rw.cancelLive()
+			return
+		}
+	}
+	rw.writeFailure = writeSSEEvent(rw.w, event, data)
+	if rw.writeCtrl != nil {
+		if cerr := rw.writeCtrl.clear(); cerr != nil && rw.writeFailure == nil {
+			rw.writeFailure = cerr
+		}
+	}
+	if rw.writeFailure != nil {
+		rw.cancelLive()
+	}
+}
+
+func (rw *responsesLiveWriter) start() {
+	if rw.started {
+		return
+	}
+	rw.started = true
+	h := rw.w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("X-Accel-Buffering", "no")
+	rw.w.WriteHeader(http.StatusOK)
+	rw.send("response.created", responsesLiveEvent{
+		Type:           "response.created",
+		SequenceNumber: rw.nextSeq,
+		Response: responsesResponse{
+			ID:        rw.createdID,
+			Object:    "response",
+			CreatedAt: rw.createdAt,
+			Model:     rw.reqModel,
+			Status:    "in_progress",
+			Output:    []responsesOutputItem{},
+			Usage:     responsesUsage{},
+		},
+	})
+	rw.nextSeq++
+}
+
+func (rw *responsesLiveWriter) emitResponseFailed() {
+	rw.send("response.failed", responsesLiveEvent{
+		Type:           "response.failed",
+		SequenceNumber: rw.nextSeq,
+		Response: responsesResponse{
+			ID:        rw.createdID,
+			Object:    "response",
+			CreatedAt: rw.createdAt,
+			Model:     rw.reqModel,
+			Status:    "failed",
+			Output:    []responsesOutputItem{},
+			Usage:     responsesUsage{},
+		},
+	})
+	rw.nextSeq++
+}
+
+func (rw *responsesLiveWriter) emitContent(delta string) error {
+	if delta == "" {
+		return nil
+	}
+	rw.start()
+	if rw.writeFailure != nil {
+		return rw.writeFailure
+	}
+	if !rw.itemOpened {
+		rw.itemOpened = true
+		rw.send("response.output_item.added", responsesLiveItemEvent{
+			Type:           "response.output_item.added",
+			SequenceNumber: rw.nextSeq,
+			OutputIndex:    0,
+			Item:           rw.messageItem,
+		})
+		rw.nextSeq++
+	}
+	if rw.writeFailure != nil {
+		return rw.writeFailure
+	}
+	rw.send("response.output_text.delta", responsesLiveTextDeltaEvent{
+		Type:           "response.output_text.delta",
+		SequenceNumber: rw.nextSeq,
+		OutputIndex:    0,
+		ContentIndex:   0,
+		Delta:          delta,
+	})
+	rw.nextSeq++
+	return rw.writeFailure
+}
+
+func (rw *responsesLiveWriter) closeMessageItem(fullText string) bool {
+	if !rw.itemOpened {
+		return true
+	}
+	rw.start()
+	if rw.writeFailure != nil {
+		return false
+	}
+	rw.messageItem.Status = "completed"
+	rw.messageItem.Content = []responsesContentPart{{Type: "output_text", Text: fullText}}
+	rw.send("response.output_text.done", responsesLiveTextDoneEvent{
+		Type:           "response.output_text.done",
+		SequenceNumber: rw.nextSeq,
+		OutputIndex:    0,
+		ContentIndex:   0,
+		Text:           fullText,
+	})
+	if rw.writeFailure != nil {
+		return false
+	}
+	rw.nextSeq++
+	rw.send("response.output_item.done", responsesLiveItemEvent{
+		Type:           "response.output_item.done",
+		SequenceNumber: rw.nextSeq,
+		OutputIndex:    0,
+		Item:           rw.messageItem,
+	})
+	if rw.writeFailure != nil {
+		return false
+	}
+	rw.nextSeq++
+	return true
+}
+
+func (rw *responsesLiveWriter) emitFunctionCallItem(idx int, tc agent.ToolCall) (responsesOutputItem, bool) {
+	rw.start()
+	if rw.writeFailure != nil {
+		return responsesOutputItem{}, false
+	}
+	args := tc.Function.Arguments
+	if args == "" {
+		args = "{}"
+	}
+	callItem := responsesOutputItem{
+		Type:      "function_call",
+		ID:        tc.ID,
+		Status:    "completed",
+		CallID:    tc.ID,
+		Name:      tc.Function.Name,
+		Namespace: tc.Function.Namespace,
+		Arguments: args,
+	}
+	rw.send("response.output_item.added", responsesLiveItemEvent{
+		Type:           "response.output_item.added",
+		SequenceNumber: rw.nextSeq,
+		OutputIndex:    idx,
+		Item:           callItem,
+	})
+	if rw.writeFailure != nil {
+		return callItem, false
+	}
+	rw.nextSeq++
+	rw.send("response.function_call_arguments.delta", responsesLiveCallArgsDeltaEvent{
+		Type:           "response.function_call_arguments.delta",
+		SequenceNumber: rw.nextSeq,
+		OutputIndex:    idx,
+		CallID:         tc.ID,
+		Delta:          args,
+	})
+	if rw.writeFailure != nil {
+		return callItem, false
+	}
+	rw.nextSeq++
+	rw.send("response.function_call_arguments.done", responsesLiveCallArgsDoneEvent{
+		Type:           "response.function_call_arguments.done",
+		SequenceNumber: rw.nextSeq,
+		OutputIndex:    idx,
+		CallID:         tc.ID,
+		Arguments:      args,
+	})
+	if rw.writeFailure != nil {
+		return callItem, false
+	}
+	rw.nextSeq++
+	rw.send("response.output_item.done", responsesLiveItemEvent{
+		Type:           "response.output_item.done",
+		SequenceNumber: rw.nextSeq,
+		OutputIndex:    idx,
+		Item:           callItem,
+	})
+	if rw.writeFailure != nil {
+		return callItem, false
+	}
+	rw.nextSeq++
+	return callItem, true
+}
+
+func (s *Server) finishResponsesLiveStream(
+	ctx context.Context,
+	rw *responsesLiveWriter,
+	guard *liftGuard,
+	comp *agent.Completion,
+	reqTrace string,
+	began time.Time,
+	resultAdmissions []ResultAdmission,
+	turn responsesLiveTurn,
+	restoreContinuation *responsesRestoreContinuation,
+	persistResponse func(resp responsesResponse, asst agent.Message),
+) {
+	kept, adjs, dropped, servedText, servedHits := s.adjudicateProposedServed(ctx, comp.Message.ToolCalls, reqTrace)
+	if servedHits > 0 {
+		s.metrics.recordServedInline(servedHits)
+	}
+	outputNegframeAudit.observe(comp.Message.Content)
+
+	streamed := guard.streamed()
+	remaining := liftRemainder(streamed, comp.Message.Content)
+	fullText := streamed
+	if remaining != "" {
+		if err := rw.emitContent(remaining); err != nil {
+			return
+		}
+		fullText = streamed + remaining
+	}
+	if servedText != "" {
+		if err := rw.emitContent("\n" + servedText); err != nil {
+			return
+		}
+		fullText += "\n" + servedText
+	}
+	emittedAdjudicationNote := false
+	if anyLivelock(adjs) {
+		if note := adjudicationNote(adjs); note != "" {
+			if err := rw.emitContent(note); err != nil {
+				return
+			}
+			fullText += note
+			emittedAdjudicationNote = true
+		}
+	}
+	if !emittedAdjudicationNote && len(kept) == 0 && dropped > 0 && streamed == "" && remaining == "" && servedText == "" {
+		if note := denySummary(adjs); note != "" {
+			if err := rw.emitContent(note); err != nil {
+				return
+			}
+			fullText += note
+		}
+	}
+
+	if !rw.closeMessageItem(fullText) {
+		return
+	}
+	fnBase := 0
+	if rw.itemOpened {
+		fnBase = 1
+	}
+	var callItems []responsesOutputItem
+	for i, tc := range kept {
+		item, ok := rw.emitFunctionCallItem(fnBase+i, tc)
+		if !ok {
+			return
+		}
+		callItems = append(callItems, item)
+	}
+
+	finish := comp.FinishReason
+	if len(kept) > 0 {
+		finish = "tool_calls"
+	} else if dropped > 0 || servedHits > 0 {
+		finish = "stop"
+	}
+
+	respModel := s.responseModel(comp.Model, rw.reqModel, rw.reqModel, "#5399")
+	rw.start()
+	if rw.writeFailure != nil {
+		return
+	}
+	s.logInferenceTurnAs(reqTrace, "openai_responses", true, comp.Usage, finish, time.Since(began), false, s.consumeDecodedCtxViewEvent(reqTrace), principalFromContext(ctx))
+
+	resp := responsesResponse{
+		ID:          rw.createdID,
+		Object:      "response",
+		CreatedAt:   rw.createdAt,
+		Model:       respModel,
+		Status:      responsesStatusFor(comp.FinishReason),
+		Output:      []responsesOutputItem{},
+		Usage:       responsesUsageFrom(comp.Usage),
+		ServiceTier: turn.serviceTier.echo(comp.ServiceTier),
+		OutputText:  fullText,
+	}
+	if comp.FinishReason == "length" {
+		resp.IncompleteDetails = &responsesIncomplete{Reason: "max_output_tokens"}
+	} else if comp.FinishReason == "content_filter" {
+		resp.IncompleteDetails = &responsesIncomplete{Reason: "content_filter"}
+	}
+	if rw.itemOpened {
+		resp.Output = append(resp.Output, rw.messageItem)
+	}
+	resp.Output = append(resp.Output, callItems...)
+
+	var priorAdjs []ToolAdjudication
+	if restoreContinuation != nil {
+		priorAdjs = restoreContinuation.adjudications
+	}
+	turnAdjs := turnAdjudications(priorAdjs, adjs)
+	for i := range turnAdjs {
+		AttachOperatorRemedyMetadata(&turnAdjs[i])
+	}
+	SetOperatorRemedyHeaders(rw.w, turnAdjs)
+	if len(turnAdjs) > 0 || len(resultAdmissions) > 0 {
+		resp.Fak = &FakExt{Adjudications: turnAdjs, ResultAdmissions: resultAdmissions}
+	}
+	persistResponse(resp, agent.Message{Role: agent.RoleAssistant, Content: fullText, ToolCalls: kept})
+	terminalEvent := "response.completed"
+	if resp.Status == "incomplete" {
+		terminalEvent = "response.incomplete"
+	}
+	rw.send(terminalEvent, responsesLiveEvent{
+		Type:           terminalEvent,
+		SequenceNumber: rw.nextSeq,
+		Response:       resp,
+	})
+	if rw.writeFailure != nil {
+		return
+	}
+	rw.nextSeq++
+}
+
 func (s *Server) streamResponsesLive(ctx context.Context, w http.ResponseWriter, reqModel, reqTrace string, sessionTurn servedSessionTurn, resultAdmissions []ResultAdmission, turn responsesLiveTurn, restoreContinuation *responsesRestoreContinuation, persistResponse func(resp responsesResponse, asst agent.Message)) bool {
 	planner := s.chatPlanner(ctx)
 	sp, ok := planner.(agent.StreamingPlanner)
 	if !ok || !sp.StreamingSupported() {
 		return false
 	}
-	// W1's Responses-wire capability gate: a wire that cannot deliver a live token
-	// stream for a Responses turn falls back to the buffered synthesis. Fail-closed:
-	// a gate-carrying planner whose provider cannot be resolved does not go live.
 	if gate, hasGate := planner.(responsesLiveGate); hasGate {
 		provider, provOK := plannerWireProvider(planner)
 		if !provOK || !gate.ResponsesWireStreamsLive(provider, plannerForcesResponsesStream(planner)) {
@@ -108,67 +509,12 @@ func (s *Server) streamResponsesLive(ctx context.Context, w http.ResponseWriter,
 		return false
 	}
 
-	// #5399 anti-stall discipline, shared with the chat and messages wires: nothing
-	// has been written yet, so an admission refusal still surfaces as a real HTTP
-	// error (admitStreamedTurn writes it); ok=false means the request is fully
-	// handled either way.
 	lease, ok := s.admitStreamedTurn(ctx, w, "responses stream", sessionTurn, turn.messages, turn.tools, sampleMaxTokens(turn.sampleOpts))
 	if !ok {
 		return true
 	}
 	defer lease.Release()
 	began := time.Now()
-
-	// Headers + response.created are written lazily on the first content fragment, so
-	// an upstream failure BEFORE any token still returns a real HTTP error exactly as
-	// the buffered path does.
-	var started bool
-	createdID := newResponsesID()
-	createdAt := time.Now().Unix()
-
-	// nextSeq is the event sequence-number discipline: every emitted event carries
-	// the running count starting at 0 (writeResponsesStream parity). The handler is
-	// single-goroutine, so plain mutation is safe.
-	nextSeq := 0
-	type responseEvent struct {
-		Type           string            `json:"type"`
-		SequenceNumber int               `json:"sequence_number"`
-		Response       responsesResponse `json:"response"`
-	}
-	type outputItemEvent struct {
-		Type           string              `json:"type"`
-		SequenceNumber int                 `json:"sequence_number"`
-		OutputIndex    int                 `json:"output_index"`
-		Item           responsesOutputItem `json:"item"`
-	}
-	type outputTextDeltaEvent struct {
-		Type           string `json:"type"`
-		SequenceNumber int    `json:"sequence_number"`
-		OutputIndex    int    `json:"output_index"`
-		ContentIndex   int    `json:"content_index"`
-		Delta          string `json:"delta"`
-	}
-	type outputTextDoneEvent struct {
-		Type           string `json:"type"`
-		SequenceNumber int    `json:"sequence_number"`
-		OutputIndex    int    `json:"output_index"`
-		ContentIndex   int    `json:"content_index"`
-		Text           string `json:"text"`
-	}
-	type functionCallArgsDeltaEvent struct {
-		Type           string `json:"type"`
-		SequenceNumber int    `json:"sequence_number"`
-		OutputIndex    int    `json:"output_index"`
-		CallID         string `json:"call_id"`
-		Delta          string `json:"delta"`
-	}
-	type functionCallArgsDoneEvent struct {
-		Type           string `json:"type"`
-		SequenceNumber int    `json:"sequence_number"`
-		OutputIndex    int    `json:"output_index"`
-		CallID         string `json:"call_id"`
-		Arguments      string `json:"arguments"`
-	}
 
 	liveCtx, cancelLive := context.WithCancel(ctx)
 	defer cancelLive()
@@ -178,147 +524,19 @@ func (s *Server) streamResponsesLive(ctx context.Context, w http.ResponseWriter,
 			writeCtrl.close()
 		}
 	}()
+	rw := newResponsesLiveWriter(w, cancelLive, writeCtrl, reqModel)
 
-	// One handler goroutine owns Responses emission. Keep the first write
-	// failure and never retry a broken response writer, including error tails.
-	var writeFailure error
-	send := func(event string, data any) {
-		if writeFailure != nil {
-			return
-		}
-		if writeCtrl != nil {
-			if err := writeCtrl.arm(); err != nil {
-				writeFailure = err
-				cancelLive()
-				return
-			}
-		}
-		writeFailure = writeSSEEvent(w, event, data)
-		if writeCtrl != nil {
-			if cerr := writeCtrl.clear(); cerr != nil && writeFailure == nil {
-				writeFailure = cerr
-			}
-		}
-		if writeFailure != nil {
-			cancelLive()
-		}
-	}
-
-	start := func() {
-		if started {
-			return
-		}
-		started = true
-		h := w.Header()
-		h.Set("Content-Type", "text/event-stream")
-		h.Set("Cache-Control", "no-cache")
-		h.Set("X-Accel-Buffering", "no")
-		w.WriteHeader(http.StatusOK)
-		// response.created: the same metadata the buffered path emits (in_progress,
-		// empty output, zero usage), with sequence_number 0.
-		send("response.created", responseEvent{
-			Type:           "response.created",
-			SequenceNumber: nextSeq,
-			Response: responsesResponse{
-				ID:        createdID,
-				Object:    "response",
-				CreatedAt: createdAt,
-				Model:     reqModel,
-				Status:    "in_progress",
-				Output:    []responsesOutputItem{},
-				Usage:     responsesUsage{},
-			},
-		})
-		nextSeq++
-	}
-
-	// emitResponseFailed is the mid-stream terminal for an upstream error or a
-	// conformance refusal: response.failed is NOT valid for a success tail, so it is
-	// only written when the turn did not complete (the buffered error paths own
-	// nothing at that point — the SSE status line is already spent).
-	emitResponseFailed := func() {
-		send("response.failed", responseEvent{
-			Type:           "response.failed",
-			SequenceNumber: nextSeq,
-			Response: responsesResponse{
-				ID:        createdID,
-				Object:    "response",
-				CreatedAt: createdAt,
-				Model:     reqModel,
-				Status:    "failed",
-				Output:    []responsesOutputItem{},
-				Usage:     responsesUsage{},
-			},
-		})
-		nextSeq++
-	}
-
-	// The message item is opened ONCE on the first content fragment (output_index 0)
-	// and closed with the accumulated text before any kept tool-call item.
-	messageItem := responsesOutputItem{
-		Type:   "message",
-		ID:     "msg_fak_live_0",
-		Status: "in_progress",
-		Role:   agent.RoleAssistant,
-		Content: []responsesContentPart{
-			{Type: "output_text", Text: ""},
-		},
-	}
-	itemOpened := false
-	fullText := ""
-
-	emitDelta := func(delta string) {
-		send("response.output_text.delta", outputTextDeltaEvent{
-			Type:           "response.output_text.delta",
-			SequenceNumber: nextSeq,
-			OutputIndex:    0,
-			ContentIndex:   0,
-			Delta:          delta,
-		})
-		nextSeq++
-	}
-	emitContent := func(delta string) error {
-		if delta == "" {
-			return nil
-		}
-		start()
-		if writeFailure != nil {
-			return writeFailure
-		}
-		if !itemOpened {
-			itemOpened = true
-			send("response.output_item.added", outputItemEvent{
-				Type:           "response.output_item.added",
-				SequenceNumber: nextSeq,
-				OutputIndex:    0,
-				Item:           messageItem,
-			})
-			nextSeq++
-		}
-		if writeFailure != nil {
-			return writeFailure
-		}
-		emitDelta(delta)
-		return writeFailure
-	}
-
-	// The sink streams prose through the lift-guard so a text-form tool-call dialect a
-	// model buries in content never reaches the wire before adjudication, then
-	// through the UTF-8 fragment joiner so a final incomplete rune cannot emit as its
-	// own fragment — the exact chain streamChatLive uses.
-	guard := newLiftGuard(emitContent)
+	guard := newLiftGuard(rw.emitContent)
 	fragments := newUTF8FragmentBuffer(guard.write)
 
 	turnCtx := plannerTurnContext(liveCtx, nil, turn.messages, s.contextEpoch)
 	var firstDelta firstDeltaClock
 	turnCtx = withTextToolOffer(turnCtx, turn.tools)
-	// Request the native per-token seam only after the live route is selected.
-	// Copy before appending so buffered/recovery callers retain their sampling opts.
 	liveOpts := append([]agent.SampleOpt(nil), turn.sampleOpts...)
 	liveOpts = append(liveOpts, agent.WithPerTokenStream(true))
 	comp, err := sp.CompleteStream(turnCtx, firstDelta.wrap(fragments.write), turn.messages, turn.tools, chatRouteOpts(ctx, liveOpts)...)
-	if err == nil && writeFailure != nil {
-		err = writeFailure
+	if err == nil && rw.writeFailure != nil {
+		err = rw.writeFailure
 	}
 	if err == nil {
 		s.observePrefixReuseTurn(turnCtx, turn.messages, comp)
@@ -330,48 +548,31 @@ func (s *Server) streamResponsesLive(ctx context.Context, w http.ResponseWriter,
 	}
 	if err != nil {
 		s.renderTurnDebugError(reqTrace, "openai_responses", err, time.Since(began))
-		s.recordFailedTurn(ctx, s.chatServingLocality(ctx, reqModel), err, began, 0, started, comp)
-		if writeFailure != nil || errors.Is(err, context.Canceled) || ctx.Err() != nil {
+		s.recordFailedTurn(ctx, s.chatServingLocality(ctx, reqModel), err, began, 0, rw.started, comp)
+		if rw.writeFailure != nil || errors.Is(err, context.Canceled) || ctx.Err() != nil {
 			return true
 		}
-		if !started {
-			// Nothing on the wire yet — surface a real HTTP error exactly as the
-			// buffered path does, and own the request. writeUpstreamErr folds the
-			// classification AND observes the upstream-error metric exactly once.
+		if !rw.started {
 			s.logf("gateway: upstream model error (responses stream): %v", err)
 			s.writeUpstreamErr(w, err)
 			return true
 		}
-		// Headers already went out; the status is spent. Emit a terminal
-		// response.failed so the client's SSE parser ends cleanly rather than reading
-		// a silent truncated stream, and count the failure.
 		s.logf("gateway: upstream model error mid-stream (responses): %v", err)
 		s.metrics.observeUpstreamError(err)
-		emitResponseFailed()
+		rw.emitResponseFailed()
 		return true
 	}
 
-	// The turn finished. The buffered path folds inference metrics + the admission
-	// accounting into s.complete; this path bypasses it, so account here.
-	lease.SettleUsage(comp.Usage) // settle the token-rate window with real usage (#2019)
+	lease.SettleUsage(comp.Usage)
 	s.accountStreamedTurn(ctx, sessionTurn, comp, turn.messages, began, reqModel, firstDelta.ttft(began))
 
-	// Tool-call conformance fail-closed (the buffered counterpart is
-	// handleResponses): the upstream announced tool_calls but none survived parsing
-	// — proceeding would skip adjudication on a call the model intended to make.
-	// Before the status line is spent this mirrors the buffered path: a closed drop
-	// reason (#2088) renders a typed error code, ReasonNone keeps the opaque 502.
-	// Mid-stream the HTTP status is already sent, so the typed code cannot ride —
-	// the terminal response.failed stays the fail-closed frame (parity with the
-	// buffered mid-stream arm, which also cannot carry a status).
 	if comp.ToolCallsDropped && len(comp.Message.ToolCalls) == 0 {
 		s.metrics.observeToolCallParse(toolCallParseOutcomeFailClosed, "", toolCallDropReasonName(comp))
-		if started {
+		if rw.started {
 			s.logf("gateway: upstream announced tool_calls but none parsed mid-stream (responses stream); model=%s reason=%s finish_reason=%s completion_tokens=%d", s.model, toolCallDropReasonName(comp), toolCallLogFinishReason(comp.FinishReason), comp.Usage.CompletionTokens)
-			// The stripped prose the guard still owes ships before the typed terminal event.
 			_ = fragments.flush()
-			_ = flushDroppedRemainder(guard, emitContent, comp.Message.Content)
-			emitResponseFailed()
+			_ = flushDroppedRemainder(guard, rw.emitContent, comp.Message.Content)
+			rw.emitResponseFailed()
 			return true
 		}
 		s.logf("gateway: upstream announced tool_calls but none parsed (responses stream); model=%s reason=%s finish_reason=%s completion_tokens=%d", s.model, toolCallDropReasonName(comp), toolCallLogFinishReason(comp.FinishReason), comp.Usage.CompletionTokens)
@@ -385,249 +586,9 @@ func (s *Server) streamResponsesLive(ctx context.Context, w http.ResponseWriter,
 		s.metrics.observeToolCallParse(toolCallParseOutcomeStructured, "", "")
 	}
 
-	// A final incomplete rune has no later fragment to complete it. Flush it now so
-	// guard.streamed() below is final before the remainder is reconciled.
 	if err := fragments.flush(); err != nil {
 		return true
 	}
-
-	// Adjudicate the proposed tool calls BEFORE the client sees them — the
-	// load-bearing invariant, applied whether or not tools were offered (a model can
-	// hallucinate a call even with none). Only survivors are emitted.
-	kept, adjs, dropped, servedText, servedHits := s.adjudicateProposedServed(ctx, comp.Message.ToolCalls, reqTrace)
-	if servedHits > 0 {
-		s.metrics.recordServedInline(servedHits)
-	}
-	// #3567 output-side shadow: classify the MODEL's own outbound prose (sampled,
-	// observe-only) before fak blanks/appends anything — mirror of the buffered path.
-	outputNegframeAudit.observe(comp.Message.Content)
-
-	// Reconcile what the guard withheld: the buffered (post-lift) content beyond the
-	// prose already streamed, then the served-inline and adjudication notes, each as
-	// final content deltas BEFORE output_text.done closes the item.
-	streamed := guard.streamed()
-	remaining := liftRemainder(streamed, comp.Message.Content)
-	if remaining != "" {
-		if err := emitContent(remaining); err != nil {
-			return true
-		}
-		fullText = streamed + remaining
-	} else {
-		fullText = streamed
-	}
-	if servedText != "" {
-		// vDSO served-inline: the call was dropped from kept, so the client never
-		// re-runs it; its answer is folded into assistant text (chat-path parity).
-		if err := emitContent("\n" + servedText); err != nil {
-			return true
-		}
-		fullText += "\n" + servedText
-	}
-	emittedAdjudicationNote := false
-	if anyLivelock(adjs) {
-		if note := adjudicationNote(adjs); note != "" {
-			if err := emitContent(note); err != nil {
-				return true
-			}
-			fullText += note
-			emittedAdjudicationNote = true
-		}
-	}
-	if !emittedAdjudicationNote && len(kept) == 0 && dropped > 0 && streamed == "" && remaining == "" && servedText == "" {
-		// Buffered-path parity: every proposed call was refused AND the turn carried
-		// no content of its own — give even a fak-unaware client an actionable note
-		// (which tools were denied and why) rather than an empty turn.
-		if note := denySummary(adjs); note != "" {
-			if err := emitContent(note); err != nil {
-				return true
-			}
-			fullText += note
-		}
-	}
-
-	if itemOpened {
-		start()
-		if writeFailure != nil {
-			return true
-		}
-		messageItem.Status = "completed"
-		messageItem.Content = []responsesContentPart{{Type: "output_text", Text: fullText}}
-		send("response.output_text.done", outputTextDoneEvent{
-			Type:           "response.output_text.done",
-			SequenceNumber: nextSeq,
-			OutputIndex:    0,
-			ContentIndex:   0,
-			Text:           fullText,
-		})
-		if writeFailure != nil {
-			return true
-		}
-		nextSeq++
-		send("response.output_item.done", outputItemEvent{
-			Type:           "response.output_item.done",
-			SequenceNumber: nextSeq,
-			OutputIndex:    0,
-			Item:           messageItem,
-		})
-		if writeFailure != nil {
-			return true
-		}
-		nextSeq++
-	}
-
-	// Kept tool calls: one function_call output item each (added → arguments
-	// delta/done → done), mirroring writeResponsesStream's per-item emission, at the
-	// output indexes right after the message item.
-	fnBase := 0
-	if itemOpened {
-		fnBase = 1
-	}
-	for i, tc := range kept {
-		// Tool-only completions have no prose to open the SSE envelope.
-		start()
-		if writeFailure != nil {
-			return true
-		}
-		idx := fnBase + i
-		args := tc.Function.Arguments
-		if args == "" {
-			args = "{}"
-		}
-		callItem := responsesOutputItem{
-			Type:      "function_call",
-			ID:        tc.ID,
-			Status:    "completed",
-			CallID:    tc.ID,
-			Name:      tc.Function.Name,
-			Namespace: tc.Function.Namespace,
-			Arguments: args,
-		}
-		send("response.output_item.added", outputItemEvent{
-			Type:           "response.output_item.added",
-			SequenceNumber: nextSeq,
-			OutputIndex:    idx,
-			Item:           callItem,
-		})
-		if writeFailure != nil {
-			return true
-		}
-		nextSeq++
-		send("response.function_call_arguments.delta", functionCallArgsDeltaEvent{
-			Type:           "response.function_call_arguments.delta",
-			SequenceNumber: nextSeq,
-			OutputIndex:    idx,
-			CallID:         tc.ID,
-			Delta:          args,
-		})
-		if writeFailure != nil {
-			return true
-		}
-		nextSeq++
-		send("response.function_call_arguments.done", functionCallArgsDoneEvent{
-			Type:           "response.function_call_arguments.done",
-			SequenceNumber: nextSeq,
-			OutputIndex:    idx,
-			CallID:         tc.ID,
-			Arguments:      args,
-		})
-		if writeFailure != nil {
-			return true
-		}
-		nextSeq++
-		send("response.output_item.done", outputItemEvent{
-			Type:           "response.output_item.done",
-			SequenceNumber: nextSeq,
-			OutputIndex:    idx,
-			Item:           callItem,
-		})
-		if writeFailure != nil {
-			return true
-		}
-		nextSeq++
-	}
-
-	// Buffered-tail parity: surviving calls make this a tool_calls turn; every call
-	// refused/served-inline is a plain stop. The RESPONSE status below still maps the
-	// planner's own finish reason (responsesStatusFor), exactly as the buffered tail.
-	finish := comp.FinishReason
-	if len(kept) > 0 {
-		finish = "tool_calls"
-	} else if dropped > 0 || servedHits > 0 {
-		finish = "stop"
-	}
-
-	// response.created already announced reqModel, so the terminal frame keeps it
-	// (constant-model SSE, #5399) even when the planner reports its served name.
-	respModel := s.responseModel(comp.Model, reqModel, reqModel, "#5399")
-	// Open the stream even for an empty turn so the client always gets a
-	// well-formed created → terminal sequence.
-	start()
-	if writeFailure != nil {
-		return true
-	}
-	s.logInferenceTurnAs(reqTrace, "openai_responses", true, comp.Usage, finish, time.Since(began), false, s.consumeDecodedCtxViewEvent(reqTrace), principalFromContext(ctx))
-
-	resp := responsesResponse{
-		ID:          createdID,
-		Object:      "response",
-		CreatedAt:   createdAt,
-		Model:       respModel,
-		Status:      responsesStatusFor(comp.FinishReason),
-		Output:      []responsesOutputItem{},
-		Usage:       responsesUsageFrom(comp.Usage),
-		ServiceTier: turn.serviceTier.echo(comp.ServiceTier),
-	}
-	if comp.FinishReason == "length" {
-		resp.IncompleteDetails = &responsesIncomplete{Reason: "max_output_tokens"}
-	} else if comp.FinishReason == "content_filter" {
-		resp.IncompleteDetails = &responsesIncomplete{Reason: "content_filter"}
-	}
-	if itemOpened {
-		resp.Output = append(resp.Output, messageItem)
-	}
-	for _, tc := range kept {
-		args := tc.Function.Arguments
-		if args == "" {
-			args = "{}"
-		}
-		resp.Output = append(resp.Output, responsesOutputItem{
-			Type:      "function_call",
-			ID:        tc.ID,
-			Status:    "completed",
-			CallID:    tc.ID,
-			Name:      tc.Function.Name,
-			Namespace: tc.Function.Namespace,
-			Arguments: args,
-		})
-	}
-	resp.OutputText = fullText
-	var priorAdjs []ToolAdjudication
-	if restoreContinuation != nil {
-		priorAdjs = restoreContinuation.adjudications
-	}
-	turnAdjs := turnAdjudications(priorAdjs, adjs)
-	for i := range turnAdjs {
-		AttachOperatorRemedyMetadata(&turnAdjs[i])
-	}
-	SetOperatorRemedyHeaders(w, turnAdjs)
-	if len(turnAdjs) > 0 || len(resultAdmissions) > 0 {
-		resp.Fak = &FakExt{Adjudications: turnAdjs, ResultAdmissions: resultAdmissions}
-	}
-	// Publish the finalized continuation state before response.completed reveals the
-	// ID (the buffered path persists before writeResponsesStream for the same reason).
-	persistResponse(resp, agent.Message{Role: agent.RoleAssistant, Content: fullText, ToolCalls: kept})
-	terminalEvent := "response.completed"
-	if resp.Status == "incomplete" {
-		terminalEvent = "response.incomplete"
-	}
-	send(terminalEvent, responseEvent{
-		Type:           terminalEvent,
-		SequenceNumber: nextSeq,
-		Response:       resp,
-	})
-	if writeFailure != nil {
-		return true
-	}
-	nextSeq++
+	s.finishResponsesLiveStream(ctx, rw, guard, comp, reqTrace, began, resultAdmissions, turn, restoreContinuation, persistResponse)
 	return true
 }

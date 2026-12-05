@@ -173,96 +173,62 @@ type responsesContentPart struct {
 // handleResponses serves POST /v1/responses. Its spine is handleChatCompletions
 // step-for-step over the same served-turn core; only the request decode and the
 // response render differ (the Responses shape vs the chat shape).
-func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
-	if !requireMethod(w, r, http.MethodPost) {
-		return
-	}
-	if s.checkWarmupPending(w) {
-		return
-	}
-	// Release the EP follower ranks BEFORE this rank enters the decode, onto THIS wire's
-	// own route (#5528). Retain the original body before decoding; with a roster,
-	// release waits for account admission and occurs only on the boot-model path.
-	//
-	// ONE release covers the whole HTTP turn, including the #5212 denial-recovery sample
-	// below. That second completeServed is a second forward pass, but it is not a second
-	// inbound request: the follower rank serves the SAME mirrored body through THIS SAME
-	// handler, so it reaches the same denial-only verdict and runs its own recovery sample
-	// locally. Fanning out again around the recovery would release the ranks into a decode
-	// they are already running.
-	//
-	// Inert on a single-rank serve (FAK_EP_FANOUT_ADDRS unset yields no follower URLs).
-	releaseEPFanout, waitEPFanout, ok := s.prepareChatEPFanout(w, r, epRouteResponses)
-	if !ok {
-		return
-	}
-	defer waitEPFanout()
+type responsesTurnSetup struct {
+	req                 ResponsesRequest
+	reqModel            string
+	currentMessages     []agent.Message
+	priorMessages       []agent.Message
+	messages            []agent.Message
+	tools               []agent.ToolDef
+	serviceTier         clientServiceTier
+	responseFormat      json.RawMessage
+	restoreContinuation *responsesRestoreContinuation
+	restoreToolName     string
+	storeResponse       bool
+	owner               string
+	persistResponse     func(resp responsesResponse, asst agent.Message)
+}
+
+func (s *Server) prepareResponsesTurn(w http.ResponseWriter, r *http.Request, releaseEPFanout func(*http.Request) bool) (*http.Request, *responsesTurnSetup, bool) {
 	var req ResponsesRequest
 	if !decodeRequestBody(w, r, &req) {
-		return
+		return r, nil, false
 	}
 	currentMessages, err := decodeResponsesInput(req.Input, "")
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "input: "+err.Error())
-		return
+		return r, nil, false
 	}
-	// An empty/missing input is a CLIENT error, mirroring the chat wire's
-	// empty-messages floor — reject here rather than spending an upstream round-trip
-	// on a degenerate request.
 	if len(currentMessages) == 0 && strings.TrimSpace(req.Instructions) == "" {
 		writeErr(w, http.StatusBadRequest, "input: field required")
-		return
+		return r, nil, false
 	}
 	owner := strings.TrimSpace(principalFromContext(r.Context()))
 	messages := currentMessages
 	var priorMessages []agent.Message
-	continued := strings.TrimSpace(req.PreviousResponseID) != ""
-	if continued {
+	if strings.TrimSpace(req.PreviousResponseID) != "" {
 		prior, ok := s.responsesContinuationState().Get(strings.TrimSpace(req.PreviousResponseID), owner, time.Now())
 		if !ok {
-			// Keep unknown and wrong-owner IDs indistinguishable so this endpoint does
-			// not become a response-existence oracle across isolation principals.
 			writeErr(w, http.StatusBadRequest, "previous response not found")
-			return
+			return r, nil, false
 		}
 		priorMessages = prior
 		messages = append(priorMessages, currentMessages...)
 	}
-	storeResponse := req.Store == nil || *req.Store
-	var continuationBase []agent.Message
-	persistResponse := func(resp responsesResponse, asst agent.Message) {
-		if !storeResponse || r.Context().Err() != nil {
-			return
-		}
-		snapshot, _ := json.Marshal(resp)
-		stored := append(continuationBase, asst)
-		_ = s.responsesContinuationState().PutResponse(resp.ID, owner, stored, snapshot, time.Now())
-	}
-	if rejectInvalidSampling(w, validateResponsesSampling(req)) {
-		return
-	}
-	if rejectInvalidServiceTier(w, req.ServiceTier) {
-		return
+	if rejectInvalidSampling(w, validateResponsesSampling(req)) || rejectInvalidServiceTier(w, req.ServiceTier) {
+		return r, nil, false
 	}
 	serviceTier, _ := parseClientServiceTier(req.ServiceTier)
 	responseFormat, ok := responsesTextResponseFormat(req.Text)
 	if !ok {
 		writeErrCode(w, http.StatusBadRequest, "invalid_text_format", "text.format must be an object with a non-empty string type")
-		return
+		return r, nil, false
 	}
 	if rejectInvalidResponseFormatCarrier(w, responseFormat) {
-		return
+		return r, nil, false
 	}
 	restoreContinuation := newResponsesRestoreContinuation(req.Tools)
 	restoreToolName, restoreToolPresent := determineResponsesRestoreTool(req.Tools)
-	// A structured turn with no client tools stays tool-free: the native route refuses
-	// structured output alongside any tool, so the gateway-owned restore tool would turn
-	// every such json_schema request into a refusal. With client tools present the
-	// restore tool is still offered, so elided tool results stay recoverable — but only
-	// while a context-plane affordance that PRODUCES restore handles is armed (the
-	// elision posture; serve: OFF) or the history already carries an elided marker an
-	// earlier-armed posture left behind. With the raw context plane the client's
-	// declared tools pass through byte-identical.
 	if !restoreToolPresent && (len(responseFormat) == 0 || len(req.Tools) > 0) &&
 		(!s.chatToolResultElideOff || hasElidedToolResult(messages)) {
 		req.Tools = append(req.Tools, responsesTool{
@@ -283,17 +249,8 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 
 	reqModel := strings.TrimSpace(req.Model)
 	r, ok = s.prepareChatRoute(w, r, reqModel)
-	if !ok {
-		return
-	}
-	if s.refuseNativeModelMismatch(w, r, reqModel, "") {
-		return
-	}
-	if s.refuseForcedHostedTool(w, r, req.ToolChoice) {
-		return
-	}
-	if !releaseEPFanout(r) {
-		return
+	if !ok || s.refuseNativeModelMismatch(w, r, reqModel, "") || s.refuseForcedHostedTool(w, r, req.ToolChoice) || !releaseEPFanout(r) {
+		return r, nil, false
 	}
 	if reqModel == "" {
 		reqModel = s.model
@@ -301,39 +258,197 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		s.logf("gateway: model %q is not supported by Codex ChatGPT subscription upstream; adapting to configured default %q", reqModel, s.model)
 		reqModel = s.model
 	}
+	return r, &responsesTurnSetup{
+		req:                 req,
+		reqModel:            reqModel,
+		currentMessages:     currentMessages,
+		priorMessages:       priorMessages,
+		messages:            messages,
+		tools:               tools,
+		serviceTier:         serviceTier,
+		responseFormat:      responseFormat,
+		restoreContinuation: restoreContinuation,
+		restoreToolName:     restoreToolName,
+		storeResponse:       req.Store == nil || *req.Store,
+		owner:               owner,
+	}, true
+}
 
-	ctx, reqTrace, messages, sessionTurn, admitted := s.admitServedRequest(w, r, messages)
+func (s *Server) finishResponsesTurn(w http.ResponseWriter, r *http.Request, ctx context.Context, setup *responsesTurnSetup, reqTrace string, sessionTurn servedSessionTurn, comp *agent.Completion, messages []agent.Message, sampleOpts []agent.SampleOpt, resultAdmissions []ResultAdmission, began time.Time) {
+	comp, messages = setup.restoreContinuation.continueRestores(ctx, s, sessionTurn, comp, messages, setup.tools, sampleOpts...)
+	asst := comp.Message
+	asst.Role = agent.RoleAssistant
+
+	if comp.ToolCallsDropped && len(asst.ToolCalls) == 0 {
+		s.metrics.observeToolCallParse(toolCallParseOutcomeFailClosed, "", toolCallDropReasonName(comp))
+		s.logf("gateway: upstream announced tool_calls but none parsed (conformance fail-closed); model=%s reason=%s finish_reason=%s completion_tokens=%d", s.model, toolCallDropReasonName(comp), toolCallLogFinishReason(comp.FinishReason), comp.Usage.CompletionTokens)
+		if msg, code, typed := toolCallDropRefusal(comp); typed {
+			writeErrCode(w, http.StatusBadGateway, code, msg)
+			return
+		}
+		writeErr(w, http.StatusBadGateway, "upstream tool-call format not recognized; refusing to skip adjudication")
+		return
+	} else if len(asst.ToolCalls) > 0 {
+		s.metrics.observeToolCallParse(toolCallParseOutcomeStructured, "", "")
+	}
+
+	kept, adjs, dropped, servedText, servedHits, bodyRefused := s.adjudicateProposedTurn(ctx, asst, reqTrace)
+	var refusedFirst []ToolAdjudication
+	if turnIsDenialOnly(kept, dropped, asst.Content, bodyRefused, servedText) {
+		if rc, ok := s.recoverDeniedResponsesTurn(ctx, sessionTurn, messages, comp.Message, adjs, setup.tools, sampleOpts...); ok {
+			refusedFirst = adjs
+			firstUsage := comp.Usage
+			messages = deniedRecoveryMessages(messages, comp.Message, adjs)
+			copyRecovered := *rc
+			comp = &copyRecovered
+			comp.Usage = foldRecoveryUsage(firstUsage, rc.Usage)
+			comp, messages = setup.restoreContinuation.continueRestores(ctx, s, sessionTurn, comp, messages, setup.tools, sampleOpts...)
+			asst = comp.Message
+			asst.Role = agent.RoleAssistant
+			kept, adjs, dropped, servedText, servedHits, bodyRefused = s.adjudicateProposedTurn(ctx, asst, reqTrace)
+		}
+	}
+	blocked := len(refusedFirst) > 0 && turnIsDenialOnly(kept, dropped, asst.Content, bodyRefused, servedText)
+	turnAdjs := turnAdjudications(setup.restoreContinuation.adjudications, turnAdjudications(refusedFirst, adjs))
+
+	signal := adjudicationOutcomeForTurn(adjs, len(kept), servedHits)
+	if blocked {
+		if turnIsRetryable(turnAdjs) {
+			signal = adjudicationOutcomeToolFeedback
+		} else {
+			signal = adjudicationOutcomeDenyAll
+		}
+	}
+	denyFP := ""
+	if signal == adjudicationOutcomeDenyAll {
+		denyFP = denyAllFingerprint(turnAdjs)
+	}
+	s.recordAdjudicationOutcome(signal, denyFP)
+
+	asst.ToolCalls = kept
+	outputNegframeAudit.observe(asst.Content)
+	if bodyRefused {
+		asst.Content = ""
+	}
+	if servedText != "" {
+		if asst.Content != "" {
+			asst.Content += "\n" + servedText
+		} else {
+			asst.Content = servedText
+		}
+	}
+	if servedHits > 0 {
+		s.metrics.recordServedInline(servedHits)
+	}
+	if anyLivelock(adjs) {
+		asst.Content = prependAdjudicationContentNote(asst.Content, adjs)
+	}
+
+	finish := comp.FinishReason
+	if len(kept) > 0 {
+		finish = "tool_calls"
+	} else if dropped > 0 || servedHits > 0 {
+		finish = "stop"
+		if asst.Content == "" {
+			asst.Content = denySummary(turnAdjs)
+		}
+	}
+	if blocked {
+		asst.Content = blockedByGuardNote(turnAdjs) + "\n" + asst.Content
+	}
+
+	respModel := comp.Model
+	if respModel == "" {
+		respModel = setup.reqModel
+	}
+	s.logInferenceTurnAs(reqTrace, "openai_responses", false, comp.Usage, finish, time.Since(began), false, s.consumeDecodedCtxViewEvent(reqTrace), principalFromContext(r.Context()))
+
+	resp := responsesResponse{
+		ID:          newResponsesID(),
+		Object:      "response",
+		CreatedAt:   time.Now().Unix(),
+		Model:       respModel,
+		Status:      responsesStatusFor(comp.FinishReason),
+		Output:      responsesOutputFromAssistant(asst),
+		OutputText:  asst.Content,
+		Usage:       responsesUsageFrom(comp.Usage),
+		ServiceTier: setup.serviceTier.echo(comp.ServiceTier),
+	}
+	if comp.FinishReason == "length" {
+		resp.IncompleteDetails = &responsesIncomplete{Reason: "max_output_tokens"}
+	} else if blocked {
+		resp.Status = "incomplete"
+		resp.IncompleteDetails = &responsesIncomplete{Reason: deniedGuardIncompleteReason}
+	} else if comp.FinishReason == "content_filter" {
+		resp.IncompleteDetails = &responsesIncomplete{Reason: "content_filter"}
+	}
+	if setup.restoreContinuation.blocked {
+		resp.Status = "incomplete"
+		resp.IncompleteDetails = &responsesIncomplete{Reason: responsesRestoreIncompleteReason}
+	}
+	for i := range turnAdjs {
+		AttachOperatorRemedyMetadata(&turnAdjs[i])
+	}
+	SetOperatorRemedyHeaders(w, turnAdjs)
+	if len(turnAdjs) > 0 || len(resultAdmissions) > 0 {
+		resp.Fak = &FakExt{Adjudications: turnAdjs, ResultAdmissions: resultAdmissions}
+	}
+	setup.persistResponse(resp, asst)
+	if setup.req.Stream {
+		s.writeResponsesStream(w, resp)
+	} else {
+		writeJSON(w, http.StatusOK, resp)
+	}
+}
+
+func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodPost) || s.checkWarmupPending(w) {
+		return
+	}
+	// One EP release covers the whole HTTP turn including denial recovery (#5528).
+	releaseEPFanout, waitEPFanout, ok := s.prepareChatEPFanout(w, r, epRouteResponses)
+	if !ok {
+		return
+	}
+	defer waitEPFanout()
+
+	r, setup, ok := s.prepareResponsesTurn(w, r, releaseEPFanout)
+	if !ok {
+		return
+	}
+	var continuationBase []agent.Message
+	setup.persistResponse = func(resp responsesResponse, asst agent.Message) {
+		if !setup.storeResponse || r.Context().Err() != nil {
+			return
+		}
+		snapshot, _ := json.Marshal(resp)
+		stored := append(continuationBase, asst)
+		_ = s.responsesContinuationState().PutResponse(resp.ID, setup.owner, stored, snapshot, time.Now())
+	}
+
+	ctx, reqTrace, messages, sessionTurn, admitted := s.admitServedRequest(w, r, setup.messages)
 	defer sessionTurn.complete()
 	if !admitted {
 		return
 	}
-	// Count a text-form tool call promoted into structured calls as a parse
-	// outcome, not just a log line. Installed on the handler ctx so both the
-	// buffered path and streamResponsesLive (called with this same ctx) inherit it.
 	ctx = s.withToolCallParseObserver(ctx)
-	ctx = context.WithValue(ctx, responsesRestoreContextKey{}, restoreContinuation)
-	// Retain historical assistant calls so a new tool result can recover its
-	// originating name/arguments, while excluding historical result messages that
-	// already crossed the floor. New results remain the only mutable tail.
-	admissionMessages, admissionCurrentOffset := responsesContinuationAdmissionProjection(priorMessages, currentMessages)
-	resultAdmissions, err := s.admitInboundResults(ctx, admissionMessages, tools, reqTrace)
+	ctx = context.WithValue(ctx, responsesRestoreContextKey{}, setup.restoreContinuation)
+	admissionMessages, admissionCurrentOffset := responsesContinuationAdmissionProjection(setup.priorMessages, setup.currentMessages)
+	resultAdmissions, err := s.admitInboundResults(ctx, admissionMessages, setup.tools, reqTrace)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, "upstream cache invalidation failed")
 		return
 	}
-	currentMessages = cloneResponsesMessages(admissionMessages[admissionCurrentOffset:])
-	settleResponsesContinuationResults(messages, currentMessages)
-	// Retain the admitted client conversation before prompt-only canonicalization,
-	// elision, compaction, automatic restore, or denial recovery. Internal synthetic
-	// turns never become client history, and quarantined bytes never reappear raw.
-	if storeResponse {
-		continuationBase = append(cloneResponsesMessages(priorMessages), currentMessages...)
+	setup.currentMessages = cloneResponsesMessages(admissionMessages[admissionCurrentOffset:])
+	settleResponsesContinuationResults(messages, setup.currentMessages)
+	if setup.storeResponse {
+		continuationBase = append(cloneResponsesMessages(setup.priorMessages), setup.currentMessages...)
 	}
 	if len(messages) > 0 {
 		messages = CanonicalizePromptOrder(messages)
 	}
-	if len(tools) > 1 {
-		tools = CanonicalizeToolDefs(tools)
+	if len(setup.tools) > 1 {
+		setup.tools = CanonicalizeToolDefs(setup.tools)
 	}
 	if note := lowInfoReceiptFuseNote(resultAdmissions); note != "" {
 		asst := agent.Message{Role: agent.RoleAssistant, Content: note}
@@ -341,16 +456,16 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 			ID:          newResponsesID(),
 			Object:      "response",
 			CreatedAt:   time.Now().Unix(),
-			Model:       reqModel,
+			Model:       setup.reqModel,
 			Status:      "completed",
 			Output:      responsesOutputFromAssistant(asst),
 			OutputText:  note,
 			Usage:       responsesUsage{},
-			ServiceTier: serviceTier.echo(""),
+			ServiceTier: setup.serviceTier.echo(""),
 			Fak:         fakExtFrom(nil, resultAdmissions),
 		}
-		persistResponse(resp, asst)
-		if req.Stream {
+		setup.persistResponse(resp, asst)
+		if setup.req.Stream {
 			s.writeResponsesStream(w, resp)
 		} else {
 			writeJSON(w, http.StatusOK, resp)
@@ -358,11 +473,8 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Microcontext tool result elision: elide large, older tool outputs. The
-	// chat-tool-result-elide posture (serve: OFF) declines the rewrite — the
-	// messages pass through byte-identical and no elision header is set.
 	if !s.chatToolResultElideOff {
-		messages = s.maybeElideResponsesToolResults(reqTrace, messages, restoreToolName)
+		messages = s.maybeElideResponsesToolResults(reqTrace, messages, setup.restoreToolName)
 	}
 	elisionsCount := 0
 	for _, m := range messages {
@@ -373,8 +485,6 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	if elisionsCount > 0 {
 		w.Header().Set(ResponsesElisionsHeader, strconv.Itoa(elisionsCount))
 	}
-
-	// Lossless cache-prefix-preserving compaction for Responses wire (/v1/responses)
 	if s.compactHistoryBudget > 0 {
 		casPut := func(body []byte) string {
 			sum := sha256.Sum256(body)
@@ -397,18 +507,18 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 
 	var subturnRawInput json.RawMessage
 	if len(messages) == 0 {
-		subturnRawInput = req.Input
+		subturnRawInput = setup.req.Input
 	}
-	if shouldYield, estTokens, toolCalls := shouldYieldResponsesSubturn(messages, tools, subturnRawInput); shouldYield {
+	if shouldYield, estTokens, toolCalls := shouldYieldResponsesSubturn(messages, setup.tools, subturnRawInput); shouldYield {
 		if s.logf != nil {
 			s.logf("gateway: responses sub-turn yield valve activated: est_tokens=%d tool_calls=%d trace_id=%s", estTokens, toolCalls, reqTrace)
 		}
 		w.Header().Set(SubturnYieldHeader, "true")
-		resp := makeSubturnYieldResponse(reqModel, resultAdmissions)
+		resp := makeSubturnYieldResponse(setup.reqModel, resultAdmissions)
 		resp.ID = newResponsesID()
-		resp.ServiceTier = serviceTier.echo("")
-		persistResponse(resp, responsesAssistantMessage(resp))
-		if req.Stream {
+		resp.ServiceTier = setup.serviceTier.echo("")
+		setup.persistResponse(resp, responsesAssistantMessage(resp))
+		if setup.req.Stream {
 			s.writeResponsesStream(w, resp)
 		} else {
 			writeJSON(w, http.StatusOK, resp)
@@ -416,50 +526,38 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Clear ReasoningContent on historical assistant messages to prevent re-marshaling
 	for i := 0; i < len(messages); i++ {
 		if messages[i].Role == agent.RoleAssistant {
 			messages[i].ReasoningContent = ""
 		}
 	}
 
-	// Hoisted so the #5212 denial-recovery sample re-samples under the SAME sampling
-	// contract as the first call — a recovery that quietly changed model or budget
-	// would not be the same turn continuing.
 	var reasoningEffort string
-	if req.Reasoning != nil {
-		reasoningEffort = strings.ToLower(strings.TrimSpace(req.Reasoning.Effort))
+	if setup.req.Reasoning != nil {
+		reasoningEffort = strings.ToLower(strings.TrimSpace(setup.req.Reasoning.Effort))
 	}
-	sampleOpts := []agent.SampleOpt{
-		agent.WithModel(reqModel),
-		agent.WithMaxTokens(sessionTurn.maxTokensFor(req.MaxOutputTokens)),
-		agent.WithClientTemperature(req.Temperature),
-		agent.WithTopP(req.TopP),
-		agent.WithResponseFormat(responseFormat),
-		agent.WithToolChoice(req.ToolChoice),
+	sampleOpts := setup.serviceTier.appendSampleOpt([]agent.SampleOpt{
+		agent.WithModel(setup.reqModel),
+		agent.WithMaxTokens(sessionTurn.maxTokensFor(setup.req.MaxOutputTokens)),
+		agent.WithClientTemperature(setup.req.Temperature),
+		agent.WithTopP(setup.req.TopP),
+		agent.WithResponseFormat(setup.responseFormat),
+		agent.WithToolChoice(setup.req.ToolChoice),
 		agent.WithReasoningEffort(reasoningEffort),
-	}
-	sampleOpts = serviceTier.appendSampleOpt(sampleOpts)
+	})
 
 	began := time.Now()
-	// LIVE passthrough (#12765): a stream:true client whose planner can stream the
-	// Responses wire live gets the SSE events incrementally as upstream deltas arrive
-	// (same event schema + sequence discipline as writeResponsesStream). Falling
-	// through keeps the buffered path, which synthesizes the same events, as the
-	// in-order fallback. messages here is the FINAL stabilized slice the buffered
-	// completeServed call below receives, so admission sees the same turn.
-	if req.Stream {
-		if s.streamResponsesLive(ctx, w, reqModel, reqTrace, sessionTurn, resultAdmissions, responsesLiveTurn{
+	if setup.req.Stream {
+		if s.streamResponsesLive(ctx, w, setup.reqModel, reqTrace, sessionTurn, resultAdmissions, responsesLiveTurn{
 			messages:    messages,
-			tools:       tools,
+			tools:       setup.tools,
 			sampleOpts:  sampleOpts,
-			serviceTier: serviceTier,
-		}, restoreContinuation, persistResponse) {
+			serviceTier: setup.serviceTier,
+		}, setup.restoreContinuation, setup.persistResponse) {
 			return
 		}
-		// fall through to the buffered path: it synthesizes the same events (writeResponsesStream)
 	}
-	comp, err := s.completeServed(ctx, sessionTurn, messages, tools, sampleOpts...)
+	comp, err := s.completeServed(ctx, sessionTurn, messages, setup.tools, sampleOpts...)
 	if err != nil {
 		s.renderTurnDebugError(reqTrace, "openai_responses", err, time.Since(began))
 		s.logf("gateway: upstream model error: %v", err)
@@ -467,177 +565,7 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		s.writeUpstreamErr(w, err)
 		return
 	}
-
-	comp, messages = restoreContinuation.continueRestores(ctx, s, sessionTurn, comp, messages, tools, sampleOpts...)
-	asst := comp.Message
-	asst.Role = agent.RoleAssistant
-
-	// Tool-call conformance fail-closed (mirrors handleChatCompletions): the upstream
-	// announced tool calls but none survived parsing — refusing here is the only way
-	// to keep an unparsed call from crossing the gateway WITHOUT adjudication. When
-	// the drop names a closed reason (#2088), render the typed error code so a client
-	// can branch; ReasonNone keeps the historical opaque 502 fail-closed.
-	if comp.ToolCallsDropped && len(asst.ToolCalls) == 0 {
-		s.metrics.observeToolCallParse(toolCallParseOutcomeFailClosed, "", toolCallDropReasonName(comp))
-		s.logf("gateway: upstream announced tool_calls but none parsed (conformance fail-closed); model=%s reason=%s finish_reason=%s completion_tokens=%d", s.model, toolCallDropReasonName(comp), toolCallLogFinishReason(comp.FinishReason), comp.Usage.CompletionTokens)
-		if msg, code, typed := toolCallDropRefusal(comp); typed {
-			writeErrCode(w, http.StatusBadGateway, code, msg)
-			return
-		}
-		writeErr(w, http.StatusBadGateway, "upstream tool-call format not recognized; refusing to skip adjudication")
-		return
-	} else if len(asst.ToolCalls) > 0 {
-		s.metrics.observeToolCallParse(toolCallParseOutcomeStructured, "", "")
-	}
-
-	kept, adjs, dropped, servedText, servedHits, bodyRefused := s.adjudicateProposedTurn(ctx, asst, reqTrace)
-
-	// #5212: a turn whose every proposed call was refused would otherwise reach Codex as
-	// a `completed` response carrying ONLY the guard's remediation prose — which Codex
-	// reads as the model authoring a final answer, and answers with `task_complete` while
-	// the requested work sits untouched. Hand the refusals back to the MODEL as structured
-	// tool results and re-sample ONCE, so the turn gets a second actuation opportunity
-	// before the client ever sees a response. refusedFirst holds the original refusals
-	// (empty when no recovery ran), which stay on the wire extension and in the evidence:
-	// they happened, whatever the recovery went on to do.
-	//
-	var refusedFirst []ToolAdjudication
-	if turnIsDenialOnly(kept, dropped, asst.Content, bodyRefused, servedText) {
-		if rc, ok := s.recoverDeniedResponsesTurn(ctx, sessionTurn, messages, comp.Message, adjs, tools, sampleOpts...); ok {
-			refusedFirst = adjs
-			firstUsage := comp.Usage
-			messages = deniedRecoveryMessages(messages, comp.Message, adjs)
-			copyRecovered := *rc
-			comp = &copyRecovered
-			comp.Usage = foldRecoveryUsage(firstUsage, rc.Usage)
-			comp, messages = restoreContinuation.continueRestores(ctx, s, sessionTurn, comp, messages, tools, sampleOpts...)
-			asst = comp.Message
-			asst.Role = agent.RoleAssistant
-			kept, adjs, dropped, servedText, servedHits, bodyRefused = s.adjudicateProposedTurn(ctx, asst, reqTrace)
-		}
-	}
-	// blocked: the recovery ran and STILL produced neither an allowed actuation nor a
-	// model-authored answer. That is a blocked turn, and it is rendered as one below
-	// rather than dressed up as a completion.
-	blocked := len(refusedFirst) > 0 && turnIsDenialOnly(kept, dropped, asst.Content, bodyRefused, servedText)
-	turnAdjs := turnAdjudications(restoreContinuation.adjudications, turnAdjudications(refusedFirst, adjs))
-
-	// #5212: fold this turn's adjudication SHAPE into the same turn-control signal the
-	// Anthropic wire already records (messages.go). The Responses wire recorded NOTHING
-	// here before, so a Codex session stopping on the same refusal turn after turn was
-	// indistinguishable from a run of clean completions — which is why the body's operator
-	// had to notice the false `task_complete` by hand. Recorded exactly ONCE per HTTP turn,
-	// on the turn's FINAL shape, so a recovered turn resets the streak rather than counting
-	// the refusal it successfully routed around.
-	//
-	// A blocked turn records deny-all if it contains non-retryable refusals; if all refusals
-	// are RETRYABLE (per turnIsRetryable), record tool feedback so retryable refusals (like
-	// gitgate denials) do not advance the terminal deny-all counter.
-	signal := adjudicationOutcomeForTurn(adjs, len(kept), servedHits)
-	if blocked {
-		if turnIsRetryable(turnAdjs) {
-			signal = adjudicationOutcomeToolFeedback
-		} else {
-			signal = adjudicationOutcomeDenyAll
-		}
-	}
-	denyFP := ""
-	if signal == adjudicationOutcomeDenyAll {
-		denyFP = denyAllFingerprint(turnAdjs)
-	}
-	s.recordAdjudicationOutcome(signal, denyFP)
-
-	asst.ToolCalls = kept
-	// #3567 output-side shadow: classify the MODEL's own outbound prose (sampled,
-	// observe-only) before fak blanks/appends anything -- mirror of the chat path.
-	outputNegframeAudit.observe(asst.Content)
-	if bodyRefused {
-		asst.Content = ""
-	}
-	// vDSO served-inline (vDSO live in the hot path): fold a fresh cache hit into the
-	// assistant text and drop the call, so the client never re-runs the read.
-	if servedText != "" {
-		if asst.Content != "" {
-			asst.Content += "\n" + servedText
-		} else {
-			asst.Content = servedText
-		}
-	}
-	if servedHits > 0 {
-		s.metrics.recordServedInline(servedHits)
-	}
-	if anyLivelock(adjs) {
-		asst.Content = prependAdjudicationContentNote(asst.Content, adjs)
-	}
-
-	// finishReason drives both the logged turn classification and the Responses
-	// status: output-limited or provider-filtered turns are `incomplete`.
-	finish := comp.FinishReason
-	if len(kept) > 0 {
-		finish = "tool_calls"
-	} else if dropped > 0 || servedHits > 0 {
-		// Every proposed call was refused OR served inline: give even a fak-unaware
-		// client an actionable in-band message instead of an empty turn (mirrors chat).
-		finish = "stop"
-		if asst.Content == "" {
-			asst.Content = denySummary(turnAdjs)
-		}
-	}
-	// #5212: lead the note with the typed blocked state, so neither the model nor a
-	// status consumer can read the guard's remediation prose as a finished answer.
-	if blocked {
-		asst.Content = blockedByGuardNote(turnAdjs) + "\n" + asst.Content
-	}
-
-	respModel := comp.Model
-	if respModel == "" {
-		respModel = reqModel
-	}
-	s.logInferenceTurnAs(reqTrace, "openai_responses", false, comp.Usage, finish, time.Since(began), false, s.consumeDecodedCtxViewEvent(reqTrace), principalFromContext(r.Context()))
-
-	resp := responsesResponse{
-		ID:          newResponsesID(),
-		Object:      "response",
-		CreatedAt:   time.Now().Unix(),
-		Model:       respModel,
-		Status:      responsesStatusFor(comp.FinishReason),
-		Output:      responsesOutputFromAssistant(asst),
-		OutputText:  asst.Content,
-		Usage:       responsesUsageFrom(comp.Usage),
-		ServiceTier: serviceTier.echo(comp.ServiceTier),
-	}
-	if comp.FinishReason == "length" {
-		resp.IncompleteDetails = &responsesIncomplete{Reason: "max_output_tokens"}
-	} else if blocked {
-		// #5212: the kernel interrupted this turn and recovery could not continue it.
-		// `incomplete` + a fak-namespaced reason is the typed BLOCKED state — the wire
-		// distinction between "the model is done" and "the guard stopped this turn".
-		resp.Status = "incomplete"
-		resp.IncompleteDetails = &responsesIncomplete{Reason: deniedGuardIncompleteReason}
-	} else if comp.FinishReason == "content_filter" {
-		resp.IncompleteDetails = &responsesIncomplete{Reason: "content_filter"}
-	}
-	if restoreContinuation.blocked {
-		resp.Status = "incomplete"
-		resp.IncompleteDetails = &responsesIncomplete{Reason: responsesRestoreIncompleteReason}
-	}
-	for i := range turnAdjs {
-		AttachOperatorRemedyMetadata(&turnAdjs[i])
-	}
-	SetOperatorRemedyHeaders(w, turnAdjs)
-	if len(turnAdjs) > 0 || len(resultAdmissions) > 0 {
-		resp.Fak = &FakExt{Adjudications: turnAdjs, ResultAdmissions: resultAdmissions}
-	}
-	// Publish the finalized immutable state before revealing the response ID. A
-	// client may issue its continuation as soon as it receives response.completed;
-	// retaining first prevents an intermittent unknown-parent race. A delivery that
-	// later disconnects may conservatively remain addressable until the bounded TTL.
-	persistResponse(resp, asst)
-	if req.Stream {
-		s.writeResponsesStream(w, resp)
-	} else {
-		writeJSON(w, http.StatusOK, resp)
-	}
+	s.finishResponsesTurn(w, r, ctx, setup, reqTrace, sessionTurn, comp, messages, sampleOpts, resultAdmissions, began)
 }
 
 func newResponsesID() string {

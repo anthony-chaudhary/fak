@@ -703,6 +703,152 @@ func liveChatCompletionError(parent context.Context, plannerErr, writeErr error)
 // window, carrying only counts and durations (elapsed, phase, bytes/events emitted,
 // last-event age). Heartbeats are SILENT before the first token (the response is not
 // committed yet) and contain NO prompt or output content.
+func (s *Server) handleChatLiveStreamError(ctx context.Context, w http.ResponseWriter, flusher http.Flusher, reqModel, reqTrace string, began time.Time, hb *heartbeatConfig, started, headersSent bool, writeErr, err error, comp *agent.Completion) bool {
+	if _, _, _, ok := inKernelOOMObservation(err); ok {
+		s.observePlannerRequestMemory()
+	}
+	s.renderTurnDebugError(reqTrace, "openai_chat_completions", err, time.Since(began))
+	var failTTFT time.Duration
+	hb.mu.Lock()
+	if !hb.streamStart.IsZero() {
+		failTTFT = hb.streamStart.Sub(began)
+	}
+	hb.mu.Unlock()
+	s.recordFailedTurn(ctx, s.chatServingLocality(ctx, reqModel), err, began, failTTFT, started, comp)
+	if writeErr != nil {
+		s.logf("gateway: live stream failed after downstream write error: %v", err)
+		return true
+	}
+	if !headersSent {
+		s.logf("gateway: upstream model error (stream): %v", err)
+		s.writeUpstreamErr(w, err)
+		return true
+	}
+	_, _, msg := s.plannerErrorStatus(err)
+	s.logf("gateway: upstream model error mid-stream: %v", err)
+
+	ic := newIncidentConfig()
+	hb.mu.Lock()
+	ttft := int64(0)
+	if !hb.streamStart.IsZero() {
+		ttft = hb.streamStart.Sub(began).Milliseconds()
+	}
+	elapsed := time.Since(began).Milliseconds()
+	bytesEmitted := hb.bytesEmitted
+	eventsEmitted := hb.eventsEmitted
+	lastEventAge := time.Since(hb.lastEvent).Milliseconds()
+	hb.mu.Unlock()
+
+	statusClass := "error"
+	boundPolicy := "max-duration=off"
+	if v := os.Getenv("FAK_STREAM_MAX_DURATION_S"); v != "" {
+		boundPolicy = "max-duration=" + v + "s"
+	}
+	cause := "upstream_error"
+	var ue *agent.UpstreamStalledError
+	if errors.As(err, &ue) {
+		statusClass = "stall"
+		if ue.Kind == "max-duration" {
+			statusClass = "bound:max-stream-duration"
+		}
+		cause = ue.Kind
+	}
+	phase := "mid_stream"
+	if !started {
+		phase = "prefill"
+	}
+	ic.writeIncident("openai_chat_completions", phase, statusClass, boundPolicy, cause, ttft, elapsed, bytesEmitted, eventsEmitted, lastEventAge)
+
+	errorPayload := map[string]any{
+		"error": map[string]any{"message": msg, "type": "server_error"},
+	}
+	if !started {
+		_ = writeSSEEvent(w, "error", errorPayload)
+	} else {
+		_ = writeSSEData(w, errorPayload)
+	}
+	writeSSEDone(w, flusher)
+	return true
+}
+
+func (s *Server) finishChatLiveStream(
+	ctx context.Context,
+	w http.ResponseWriter,
+	flusher http.Flusher,
+	id, reqModel, reqTrace string,
+	created int64,
+	includeUsage bool,
+	sessionTurn servedSessionTurn,
+	began time.Time,
+	comp *agent.Completion,
+	guard *liftGuard,
+	utf8Fragments, reasoningFragments *utf8FragmentBuffer,
+	streamedReasoning *strings.Builder,
+	start func() error,
+	emitContent func(string) error,
+	chunk func(ChatDelta, *string, *agent.Usage) ChatStreamResponse,
+	resultAdmissions []ResultAdmission,
+	inputTriggerRoute *InputTriggerRouteReceipt,
+) bool {
+	adjudicated := s.AdjudicateStreamedToolCalls(ctx, comp.Message.ToolCalls, nil, comp.FinishReason, reqTrace)
+	kept, adjs, finish := adjudicated.Calls, adjudicated.Adjudications, adjudicated.Finish
+	s.logInferenceTurnAs(reqTrace, "openai_chat_completions", true, comp.Usage, finish, time.Since(began), false, s.consumeDecodedCtxViewEvent(reqTrace), principalFromContext(ctx))
+
+	if err := utf8Fragments.flush(); err != nil {
+		return true
+	}
+	if err := start(); err != nil {
+		return true
+	}
+	if err := reasoningFragments.flush(); err != nil {
+		return true
+	}
+	for _, seg := range segmentContent(agent.StreamReasoningRemainder(streamedReasoning.String(), comp.Message.ReasoningContent)) {
+		if err := writeSSEData(w, chunk(ChatDelta{ReasoningContent: seg}, nil, nil)); err != nil {
+			return true
+		}
+	}
+	remaining := liftRemainder(guard.streamed(), comp.Message.Content)
+	if err := emitContent(remaining); err != nil {
+		return true
+	}
+	for _, text := range adjudicated.Trailer(guard.streamed() == "" && remaining == "") {
+		if err := emitContent(text); err != nil {
+			return true
+		}
+	}
+	if len(kept) > 0 {
+		var werr error
+		timePhase(sessionTurn.turnCost, turncost.PhaseStream, func() {
+			werr = writeSSEData(w, chunk(ChatDelta{ToolCalls: streamToolCalls(kept)}, nil, nil))
+		})
+		if werr != nil {
+			return true
+		}
+	}
+	usage := comp.Usage
+	final := chunk(ChatDelta{}, &finish, nil)
+	if len(adjs) > 0 || len(resultAdmissions) > 0 || inputTriggerRoute != nil {
+		final.Fak = &FakExt{Adjudications: adjs, ResultAdmissions: resultAdmissions, InputTriggerRoute: inputTriggerRoute}
+	}
+	if !includeUsage {
+		final.Timings = comp.Timings
+	}
+	timePhase(sessionTurn.turnCost, turncost.PhaseStream, func() {
+		_ = writeSSEData(w, final)
+	})
+	if includeUsage {
+		timePhase(sessionTurn.turnCost, turncost.PhaseStream, func() {
+			usageChunk := usageOnlyChunk(id, reqModel, created, &usage)
+			usageChunk.Timings = comp.Timings
+			_ = writeSSEData(w, usageChunk)
+		})
+	}
+	writeSSEDone(w, flusher)
+	s.liveIntegrity.ObserveChatTurn(reqTrace, "openai_chat_completions", finish, comp.Message.Content, kept)
+	return true
+}
+
 func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req ChatRequest, reqModel, reqTrace string, sessionTurn servedSessionTurn, resultAdmissions []ResultAdmission, inputTriggerRoute *InputTriggerRouteReceipt, loopDepth *LoopDepthReceipt) bool {
 	sp, ok := s.chatPlanner(ctx).(agent.StreamingPlanner)
 	if !ok || !sp.StreamingSupported() {
@@ -723,8 +869,6 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 	defer cancelLive()
 	sw := &liveChatResponseWriter{syncResponseWriter: newSyncResponseWriter(w), cancel: cancelLive}
 	sw.control = newLiveChatWriteControl(liveCtx, sw.w)
-	// Stop/join the cancellation watcher before cancelLive's deferred cleanup,
-	// and before net/http may reuse the underlying writer after this handler.
 	defer sw.control.close()
 	w = sw
 	flusher := sw
@@ -732,23 +876,15 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 	created := time.Now().Unix()
 
 	includeUsage := req.DeclaredStreamUsage()
-
 	chunk := func(d ChatDelta, finish *string, usage *agent.Usage) ChatStreamResponse {
 		return ChatStreamResponse{
 			ID: id, Object: "chat.completion.chunk", Created: created, Model: reqModel,
-			Choices: []ChatStreamChoice{{Index: 0, Delta: d, FinishReason: finish}},
-			Usage:   usage,
-			// Every chunk of an opted-in stream nulls usage EXCEPT the terminal
-			// usage-only frame below, which passes the object. A non-opted stream
-			// never sets this, so its chunks omit the field entirely.
+			Choices:      []ChatStreamChoice{{Index: 0, Delta: d, FinishReason: finish}},
+			Usage:        usage,
 			UsageEmitted: includeUsage && usage == nil,
 		}
 	}
 
-	// Heartbeat config for typed progress heartbeats (#10672). The same tick
-	// path also feeds this request's live-registry row via the inflight id the
-	// metrics wrapper stamped on the context, so the observation snapshot and
-	// the client-facing heartbeats can never disagree about liveness.
 	hb := newHeartbeatConfig()
 	hb.attachProgress(s.metrics, inflightIDFromCtx(ctx))
 	var hbTicker *time.Ticker
@@ -784,12 +920,6 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 		}()
 	}
 
-	// The opening role chunk is written lazily on the first content fragment. The
-	// headers go out with it, or earlier from the prefill keepalive loop once the
-	// upstream has been silent for prefillCommitAfter (#13783), so a fast upstream
-	// failure still gets a real HTTP status while a long prefill is never a silent,
-	// header-less socket. headersSent is written only by commitHeaders, which runs on
-	// the keepalive goroutine before stopPrefill joins it or on this goroutine after.
 	var started, headersSent bool
 	commitHeaders := func() {
 		if headersSent {
@@ -800,8 +930,6 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 		h.Set("Content-Type", "text/event-stream")
 		h.Set("Cache-Control", "no-cache")
 		h.Set("X-Accel-Buffering", "no")
-		// Through the metrics recorder this 200 SSE commit also lifts the server write
-		// deadline (clearStreamWriteDeadline), so a late failure can still be written.
 		w.WriteHeader(http.StatusOK)
 	}
 	stopPrefill := func() {}
@@ -830,12 +958,6 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 		lastWrite = time.Now()
 		return werr
 	}
-	// heldActivity runs for every upstream token the client cannot see yet (tool-call
-	// fragments and reasoning held for adjudication) and commits on the first content
-	// fragment, even one the lift-guard withholds. Once the model is decoding, a pre-token
-	// failure is no longer possible, so commit the
-	// 200 + role chunk; then keep the socket warm with an SSE comment so a long tool call
-	// is never a silent socket that a client or router stall watchdog cuts.
 	heldActivity := func() error {
 		if !started {
 			if err := start(); err != nil {
@@ -855,9 +977,6 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 		flusher.Flush()
 		return nil
 	}
-	// Reasoning streams on its own delta field, outside the lift-guard and the
-	// content reconciliation: it is never content and never executable. Its own
-	// UTF-8 buffer keeps a split rune from reaching the wire as a replacement char.
 	var streamedReasoning strings.Builder
 	emitReasoning := func(reasoningDelta string) error {
 		if reasoningDelta == "" {
@@ -878,9 +997,6 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 		return werr
 	}
 	reasoningFragments := newUTF8FragmentBuffer(emitReasoning)
-	// The sink streams prose through the lift-guard so a text-form tool-call dialect a
-	// model buries in content never reaches the wire before adjudication. Whatever the
-	// guard withheld is reconciled against the buffered post-lift content below.
 	guard := newLiftGuard(emitContent)
 	utf8Fragments := newUTF8FragmentBuffer(func(s string) error {
 		if !started {
@@ -890,9 +1006,6 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 		}
 		return guard.write(s)
 	})
-	// A streamed OpenAI request is an explicit request for incremental output.
-	// Select the native per-token seam per call so ordinary `fak serve` works
-	// without requiring the process-wide compatibility environment flag.
 	opts := append(chatWireSampleOpts(req, sessionTurn, loopDepth), agent.WithPerTokenStream(true))
 	if serviceTier, err := parseClientServiceTier(req.ServiceTier); err == nil {
 		opts = serviceTier.appendSampleOpt(opts)
@@ -927,9 +1040,6 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 	var sender *CoalescingSender
 	senderJoined := false
 	if sw.control != nil {
-		// Text and held activity share one ordered owner of start/UTF8/lift state.
-		// Preserve logical fragment boundaries even if the producer outruns a fast
-		// consumer for a scheduling quantum; only the physical delivery is deferred.
 		sender = newCoalescingSender(liveCtx, true, func(chunk DeltaChunk) error {
 			if chunk.held {
 				return heldActivity()
@@ -940,7 +1050,6 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 			return utf8Fragments.write(chunk.Text)
 		}, cancelLive)
 		defer func() {
-			// Also join on a planner panic, before any ResponseWriter can escape.
 			if !senderJoined {
 				cancelLive()
 				_ = sender.Close()
@@ -969,12 +1078,9 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 	}
 	stopHB()
 	stopPrefill()
-	// Joining the heartbeat establishes that no concurrent write can change the
-	// failure latch before completion accounting or trailer/header mutation.
 	writeErr := sw.err()
 	err = liveChatCompletionError(ctx, err, writeErr)
 	if completed {
-		// A completed generation consumed real tokens even if its client vanished.
 		lease.SettleUsage(comp.Usage)
 	}
 	if err == nil {
@@ -982,105 +1088,14 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 	}
 	s.recordBufferedTurnCost(sessionTurn, comp, began)
 	if comp != nil {
-		// CompleteStream may return after the response was committed. The declared
-		// trailer fields make this request-local execution receipt observable on
-		// both successful and failed live streams.
 		applyVulkanMTPExecutionHeaders(w, comp.VulkanMTP)
 	}
 	if err != nil {
-		if _, _, _, ok := inKernelOOMObservation(err); ok {
-			s.observePlannerRequestMemory()
-		}
-		// Surface the failure on the default --debug-stats stderr line (the s.logf calls
-		// below only reach the --log stream, OFF by default) so an errored/stalled streamed
-		// turn is visible instead of a silent freeze. plannerErrorStatus below also bumps the
-		// upstream-error counter.
-		s.renderTurnDebugError(reqTrace, "openai_chat_completions", err, time.Since(began))
-		var failTTFT time.Duration
-		hb.mu.Lock()
-		if !hb.streamStart.IsZero() {
-			failTTFT = hb.streamStart.Sub(began)
-		}
-		hb.mu.Unlock()
-		s.recordFailedTurn(ctx, s.chatServingLocality(ctx, reqModel), err, began, failTTFT, started, comp)
-		if writeErr != nil {
-			s.logf("gateway: live stream failed after downstream write error: %v", err)
-			// The downstream is already broken. Do not emit terminal frames,
-			// retry generation, or run the successful completion path.
-			return true
-		}
-		if !headersSent {
-			// Nothing on the wire yet — surface a real HTTP error, exactly as the
-			// buffered path does, and own the response (the message is generic so the
-			// upstream body never crosses the trust boundary).
-			s.logf("gateway: upstream model error (stream): %v", err)
-			s.writeUpstreamErr(w, err)
-			return true
-		}
-		// Headers (and maybe content) already went out; we cannot change the status.
-		// Emit a terminal error frame + [DONE] so the client's SSE parser ends cleanly
-		// rather than hanging, and log the cause for the operator. A failure during
-		// prefill (headers committed early, no token yet) lands here too (#13782).
-		_, _, msg := s.plannerErrorStatus(err)
-		s.logf("gateway: upstream model error mid-stream: %v", err)
-
-		// Write mid-stream incident packet (#10672).
-		ic := newIncidentConfig()
-		hb.mu.Lock()
-		ttft := int64(0)
-		if !hb.streamStart.IsZero() {
-			ttft = hb.streamStart.Sub(began).Milliseconds()
-		}
-		elapsed := time.Since(began).Milliseconds()
-		bytesEmitted := hb.bytesEmitted
-		eventsEmitted := hb.eventsEmitted
-		lastEventAge := time.Since(hb.lastEvent).Milliseconds()
-		hb.mu.Unlock()
-
-		statusClass := "error"
-		boundPolicy := "max-duration=off"
-		if v := os.Getenv("FAK_STREAM_MAX_DURATION_S"); v != "" {
-			boundPolicy = "max-duration=" + v + "s"
-		}
-		var cause string
-		var ue *agent.UpstreamStalledError
-		if errors.As(err, &ue) {
-			statusClass = "stall"
-			if ue.Kind == "max-duration" {
-				statusClass = "bound:max-stream-duration"
-			}
-			cause = ue.Kind
-		} else {
-			cause = "upstream_error"
-		}
-		phase := "mid_stream"
-		if !started {
-			phase = "prefill"
-		}
-		ic.writeIncident("openai_chat_completions", phase, statusClass, boundPolicy, cause, ttft, elapsed, bytesEmitted, eventsEmitted, lastEventAge)
-
-		errorPayload := map[string]any{
-			"error": map[string]any{"message": msg, "type": "server_error"},
-		}
-		if !started {
-			_ = writeSSEEvent(w, "error", errorPayload)
-		} else {
-			_ = writeSSEData(w, errorPayload)
-		}
-		writeSSEDone(w, flusher)
-		return true
+		return s.handleChatLiveStreamError(ctx, w, flusher, reqModel, reqTrace, began, hb, started, headersSent, writeErr, err, comp)
 	}
 
-	// The turn finished. The buffered path records inference metrics inside
-	// s.complete; this path bypasses it, so account here.
 	s.accountStreamedTurn(ctx, sessionTurn, comp, req.Messages, began, reqModel, firstDelta.ttft(began))
-
-	// Tool-call conformance fail-closed (the rule itself lives in
-	// failClosedOnUnparsedToolCalls; the buffered counterpart is handleChatCompletions).
-	// Mid-stream this surface ends the turn in the OpenAI dialect: a data frame carrying
-	// a server_error, then [DONE].
 	if s.failClosedOnUnparsedToolCalls(w, comp, headersSent, "stream conformance fail-closed", "conformance fail-closed", func() {
-		// The stripped prose the guard still owes ships before the typed terminal frame.
 		_ = utf8Fragments.flush()
 		_ = flushDroppedRemainder(guard, emitContent, comp.Message.Content)
 		_ = writeSSEData(w, map[string]any{
@@ -1091,89 +1106,7 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 		return true
 	}
 
-	// Adjudicate any proposed tool call BEFORE the client sees it — the load-bearing
-	// invariant, applied whether or not tools were offered (a model can hallucinate a
-	// call even with none offered). Only survivors are emitted.
-	adjudicated := s.AdjudicateStreamedToolCalls(ctx, comp.Message.ToolCalls, nil, comp.FinishReason, reqTrace)
-	kept, adjs, finish := adjudicated.Calls, adjudicated.Adjudications, adjudicated.Finish
-	s.logInferenceTurnAs(reqTrace, "openai_chat_completions", true, comp.Usage, finish, time.Since(began), false, s.consumeDecodedCtxViewEvent(reqTrace), principalFromContext(ctx))
-
-	// A final incomplete rune has no later fragment to complete it. Feed it through
-	// the existing JSON fallback before reconciling the buffered completion.
-	if err := utf8Fragments.flush(); err != nil {
-		return true
-	}
-
-	// Open the stream even for an empty turn (zero content, zero kept calls) so the
-	// client always gets a well-formed role → finish → [DONE] sequence.
-	if err := start(); err != nil {
-		return true
-	}
-	// Reasoning the live sink did not deliver (all of it for a planner without a
-	// live reasoning split) is held until the finalized turn passes conformance and
-	// tool adjudication, so the concatenated reasoning deltas equal the completion's
-	// exactly once. The held remainder does not count for TTFT or heartbeat metrics.
-	if err := reasoningFragments.flush(); err != nil {
-		return true
-	}
-	for _, seg := range segmentContent(agent.StreamReasoningRemainder(streamedReasoning.String(), comp.Message.ReasoningContent)) {
-		if err := writeSSEData(w, chunk(ChatDelta{ReasoningContent: seg}, nil, nil)); err != nil {
-			return true
-		}
-	}
-	// Flush the content the guard withheld: the buffered post-lift content beyond the
-	// prose already streamed. Concatenated with the live bytes this reproduces the
-	// buffered path's content exactly (modulo leading whitespace lift trims).
-	remaining := liftRemainder(guard.streamed(), comp.Message.Content)
-	if err := emitContent(remaining); err != nil {
-		return true
-	}
-	// vDSO served-inline answers, then the livelock or all-refused note: even a
-	// fak-unaware client must not mistake an all-refused tool turn for a finished
-	// answer. The empty-prose summary is the established OpenAI wire shape.
-	for _, text := range adjudicated.Trailer(guard.streamed() == "" && remaining == "") {
-		if err := emitContent(text); err != nil {
-			return true
-		}
-	}
-	if len(kept) > 0 {
-		streamErr := func() error {
-			var werr error
-			timePhase(sessionTurn.turnCost, turncost.PhaseStream, func() {
-				werr = writeSSEData(w, chunk(ChatDelta{ToolCalls: streamToolCalls(kept)}, nil, nil))
-			})
-			return werr
-		}()
-		if streamErr != nil {
-			return true
-		}
-	}
-	usage := comp.Usage
-	final := chunk(ChatDelta{}, &finish, nil)
-	if len(adjs) > 0 || len(resultAdmissions) > 0 || inputTriggerRoute != nil {
-		final.Fak = &FakExt{Adjudications: adjs, ResultAdmissions: resultAdmissions, InputTriggerRoute: inputTriggerRoute}
-	}
-	// Upstream llama.cpp timings ride exactly one terminal chunk: the usage-only
-	// frame when the client opted in, else the finish chunk.
-	if !includeUsage {
-		final.Timings = comp.Timings
-	}
-	timePhase(sessionTurn.turnCost, turncost.PhaseStream, func() {
-		_ = writeSSEData(w, final)
-	})
-	// Opted-in usage arrives in its OWN terminal frame with an EMPTY choices array
-	// (the OpenAI stream_options.include_usage contract), never attached to the
-	// finish-bearing choice.
-	if includeUsage {
-		timePhase(sessionTurn.turnCost, turncost.PhaseStream, func() {
-			usageChunk := usageOnlyChunk(id, reqModel, created, &usage)
-			usageChunk.Timings = comp.Timings
-			_ = writeSSEData(w, usageChunk)
-		})
-	}
-	writeSSEDone(w, flusher)
-	s.liveIntegrity.ObserveChatTurn(reqTrace, "openai_chat_completions", finish, comp.Message.Content, kept)
-	return true
+	return s.finishChatLiveStream(ctx, w, flusher, id, reqModel, reqTrace, created, includeUsage, sessionTurn, began, comp, guard, utf8Fragments, reasoningFragments, &streamedReasoning, start, emitContent, chunk, resultAdmissions, inputTriggerRoute)
 }
 
 // usageOnlyChunk is the OpenAI stream_options.include_usage terminal frame: a

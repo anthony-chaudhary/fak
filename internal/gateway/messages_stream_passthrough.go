@@ -520,17 +520,108 @@ func (p *anthropicPassthrough) onEvent(ev agent.AnthropicSSEEvent) error {
 // error). It returns false ONLY when the upstream stream never opened and NOTHING was
 // written to the client — so the caller can fall back to the buffered path with exactly
 // one upstream generation having been attempted.
+func (s *Server) handleAnthropicPassthroughError(w http.ResponseWriter, r *http.Request, p *anthropicPassthrough, reqTrace string, began time.Time, err error) bool {
+	switch {
+	case p.writeErr != nil || errors.Is(err, context.Canceled) || r.Context().Err() != nil:
+		s.renderTurnDebugError(reqTrace, "anthropic_messages", err, time.Since(began))
+		s.recordFailedTurn(r.Context(), s.servedLocality(p.reqModel()), err, began, 0, p.started)
+		return true
+	case p.started:
+		s.metrics.observeUpstreamError(err)
+		s.renderTurnDebugError(reqTrace, "anthropic_messages", err, time.Since(began))
+		var failTTFT time.Duration
+		if !p.firstTokenAt.IsZero() {
+			failTTFT = p.firstTokenAt.Sub(began)
+		}
+		s.recordFailedTurn(r.Context(), s.servedLocality(p.reqModel()), err, began, failTTFT, true)
+		s.logf("gateway: upstream model error mid-stream (messages): %v", err)
+		errType := "api_error"
+		statusClass := "error"
+		boundPolicy := "max-duration=off"
+		var ue *agent.UpstreamStalledError
+		if errors.As(err, &ue) {
+			errType = "upstream_stalled"
+			statusClass = "stall"
+			if ue.Kind == "max-duration" {
+				statusClass = "bound:max-stream-duration"
+				boundPolicy = "max-duration=5s"
+			}
+		}
+		if !p.relayedError {
+			p.send("error", map[string]any{
+				"type":  "error",
+				"error": map[string]any{"type": errType, "message": "upstream model error"},
+			})
+		}
+		cc := newCheckpointConfig()
+		elapsedMS := time.Since(began).Milliseconds()
+		var ttftMS int64
+		if !p.firstTokenAt.IsZero() {
+			ttftMS = p.firstTokenAt.Sub(began).Milliseconds()
+		}
+		cc.writeCheckpoint("anthropic_messages", reqTrace, p.reqModel(), "mid_stream", elapsedMS, p.asstText.String(), estimateTokens(p.asstText.String()), boundPolicy, "stream-death")
+		ic := newIncidentConfig()
+		ic.writeIncident("anthropic_messages", "mid_stream", statusClass, boundPolicy, errType, ttftMS, elapsedMS, int64(len(p.asstText.String())), 1, elapsedMS-ttftMS)
+		return true
+	case p.wroteError:
+		if p.wroteErrCause != nil {
+			s.metrics.observeUpstreamError(p.wroteErrCause)
+			s.renderTurnDebugError(reqTrace, "anthropic_messages", p.wroteErrCause, time.Since(began))
+			s.recordFailedTurn(r.Context(), s.servedLocality(p.reqModel()), p.wroteErrCause, began, 0, false)
+		}
+		return true
+	default:
+		s.metrics.observeUpstreamError(err)
+		s.renderTurnDebugError(reqTrace, "anthropic_messages", err, time.Since(began))
+		var statusErr *agent.UpstreamStatusError
+		if errors.As(err, &statusErr) {
+			s.recordFailedTurn(r.Context(), s.servedLocality(p.reqModel()), err, began, 0, false)
+			s.surfaceUpstreamStatus(w, err, "upstream model error (messages passthrough; surfaced, not re-tried via buffered)")
+			return true
+		}
+		s.logf("gateway: anthropic passthrough stream did not open (%v); falling back to buffered", err)
+		return false
+	}
+}
+
+func (s *Server) recordAnthropicPassthroughSuccess(r *http.Request, p *anthropicPassthrough, reqTrace string, began time.Time, compacted, contextEvent bool, hcoh harnessCoherenceInputs) {
+	dur := time.Since(began)
+	var ttft time.Duration
+	if !p.firstTokenAt.IsZero() {
+		ttft = p.firstTokenAt.Sub(began)
+	}
+	detail := perfDetail{model: p.reqModel(), usageUnreported: p.usageUnreported()}
+	if p.servedModel != "" {
+		detail.model = p.servedModel
+	}
+	s.metrics.observeInferenceServedStreamDetail(perfSourceFrom(r.Context()), s.servedLocality(p.reqModel()), detail, p.promptTok, p.complTok, p.cacheRead, p.cacheCreate, p.finishReason, dur, ttft)
+	if compacted {
+		s.metrics.recordCompactionCacheRead(p.cacheRead)
+		s.observeResetHealth(reqTrace, p.promptTok, p.cacheRead, p.cacheCreate)
+	}
+	s.observeHarnessCoherenceAndArm(reqTrace, time.Now(), hcoh.inboundPrefixDigest, compacted, hcoh.fakBail,
+		false, false, int64(p.cacheRead), int64(p.cacheCreate), int64(p.promptTok))
+	usage := agent.Usage{
+		PromptTokens:             p.promptTok,
+		CompletionTokens:         p.complTok,
+		CacheReadInputTokens:     p.cacheRead,
+		CacheCreationInputTokens: p.cacheCreate,
+	}
+	s.logInferenceTurnAs(reqTrace, "anthropic_messages", true, usage, p.finishReason, dur, compacted, contextEvent, principalFromContext(r.Context()), r.Context())
+	s.debitServedSessionTurn(r.Context(), p.turn, usage, dur, p.req.Messages)
+	if s.liveIntegrity != nil && s.liveIntegrity.Mode() != LiveIntegrityOff {
+		s.observeLiveIntegrityPassthrough(reqTrace, p)
+	}
+}
+
 func (s *Server) streamAnthropicPassthroughLive(w http.ResponseWriter, r *http.Request, req *agent.AnthropicMessagesRequest, reqTrace string, sessionTurn servedSessionTurn, upstreamKey, upstreamBeta string, compacted, contextEvent bool, hcoh harnessCoherenceInputs) bool {
-	// Unwrap a dual planner to its proxy side: an API-bound request in dual mode rides
-	// the same byte-preserving relay as proxy-only mode. (The caller has already
-	// excluded dual-mode requests addressed to the LOCAL model via anthropicPassthroughFor.)
 	hp := unwrapHTTPPlanner(s.planner)
 	if hp == nil {
 		return false
 	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		return false // this writer cannot stream; let the caller use the buffered path
+		return false
 	}
 	sw := newSyncResponseWriter(w)
 	w = sw
@@ -552,8 +643,6 @@ func (s *Server) streamAnthropicPassthroughLive(w http.ResponseWriter, r *http.R
 		passIdx:         map[int]int{},
 		toolBuf:         map[int]*sseToolAccum{},
 		openClientBlock: -1,
-		checkpointDir:   "",
-		incidentDir:     "",
 		traceID:         reqTrace,
 		model:           req.Model,
 		began:           time.Now(),
@@ -568,165 +657,17 @@ func (s *Server) streamAnthropicPassthroughLive(w http.ResponseWriter, r *http.R
 
 	err := hp.StreamAnthropicRaw(writeCtx, req.Raw, upstreamKey, upstreamBeta, p.onEvent)
 	p.stopHeartbeat()
-	// #3353 warm-continue: a worker that dies mid-turn (client bytes already flowing) is
-	// recovered by replaying the already-delivered assistant text as a prefill turn on a
-	// fresh worker with the token budget decremented, so the caller sees ONE unbroken turn
-	// instead of a terminal error + cold session restart. Gated OFF by default; only the
-	// text-only pre-tool prefix is replayable (see canWarmContinue).
 	if err != nil && p.started && p.writeErr == nil && r.Context().Err() == nil && p.canWarmContinue(err) {
 		s.logf("gateway: warm-continue after mid-stream death (messages): %v", err)
 		err = p.warmContinue(hp, upstreamKey, upstreamBeta)
 	}
 	if err != nil {
-		switch {
-		case p.writeErr != nil || errors.Is(err, context.Canceled) || r.Context().Err() != nil:
-			s.renderTurnDebugError(reqTrace, "anthropic_messages", err, time.Since(began))
-			s.recordFailedTurn(r.Context(), s.servedLocality(p.reqModel()), err, began, 0, p.started)
-			return true
-		case p.started:
-			// Client bytes already flowed; we cannot change the status. Emit a terminal
-			// error frame so the client's SSE parser ends cleanly, then own the response.
-			// Count + surface it: the s.logf below only reaches the --log stream (OFF by
-			// default), so emit the FAILED line to the default --debug-stats stderr and bump
-			// the upstream-error counter — without this a mid-stream stall is a silent freeze.
-			s.metrics.observeUpstreamError(err)
-			s.renderTurnDebugError(reqTrace, "anthropic_messages", err, time.Since(began))
-			var failTTFT time.Duration
-			if !p.firstTokenAt.IsZero() {
-				failTTFT = p.firstTokenAt.Sub(began)
-			}
-			s.recordFailedTurn(r.Context(), s.servedLocality(p.reqModel()), err, began, failTTFT, true)
-			s.logf("gateway: upstream model error mid-stream (messages): %v", err)
-			// Carry the distinct error type to the client when we can classify it (a stall),
-			// so a harness sees "upstream_stalled" rather than an opaque api_error.
-			errType := "api_error"
-			statusClass := "error"
-			boundPolicy := "max-duration=off"
-			var ue *agent.UpstreamStalledError
-			if errors.As(err, &ue) {
-				errType = "upstream_stalled"
-				statusClass = "stall"
-				if ue.Kind == "max-duration" {
-					statusClass = "bound:max-stream-duration"
-					boundPolicy = "max-duration=5s"
-				}
-			}
-			if !p.relayedError {
-				p.send("error", map[string]any{
-					"type":  "error",
-					"error": map[string]any{"type": errType, "message": "upstream model error"},
-				})
-			}
-
-			// Write partial-output checkpoint (#10672): capture the exact assistant text
-			// already relayed to the client so a resume can continue from the last good state.
-			cc := newCheckpointConfig()
-			elapsedMS := time.Since(began).Milliseconds()
-			var ttftMS int64
-			if !p.firstTokenAt.IsZero() {
-				ttftMS = p.firstTokenAt.Sub(began).Milliseconds()
-			}
-			cc.writeCheckpoint("anthropic_messages", reqTrace, p.reqModel(), "mid_stream", elapsedMS, p.asstText.String(), estimateTokens(p.asstText.String()), boundPolicy, "stream-death")
-
-			// Write mid-stream incident packet (#10672).
-			ic := newIncidentConfig()
-			ic.writeIncident("anthropic_messages", "mid_stream", statusClass, boundPolicy, errType, ttftMS, elapsedMS, int64(len(p.asstText.String())), 1, elapsedMS-ttftMS)
-
-			return true
-		case p.wroteError:
-			// A clean terminal HTTP error is already on the wire, so the CLIENT has its
-			// answer and must not be written to twice — nothing below touches the response.
-			// But "the client was told" and "the operator was told" are different questions,
-			// and only the first was ever satisfied here: the producer's s.logf reaches the
-			// --log stream (OFF by default), so a result-floor 502 was invisible on /metrics
-			// and printed no FAILED line — an under-count nobody notices, because the number
-			// is too SMALL. Count + print the real cause the producer stashed, never the
-			// errPassthroughResponded value in `err`: that one means "we already responded",
-			// not "the turn failed", and would file a pure control-flow artifact in the
-			// coarse `other` bucket. No producer observes before setting the flag, so the
-			// failure is counted exactly once.
-			if p.wroteErrCause != nil {
-				s.metrics.observeUpstreamError(p.wroteErrCause)
-				s.renderTurnDebugError(reqTrace, "anthropic_messages", p.wroteErrCause, time.Since(began))
-				s.recordFailedTurn(r.Context(), s.servedLocality(p.reqModel()), p.wroteErrCause, began, 0, false)
-			}
-			return true
-		default:
-			// The stream never opened and nothing was written. Count + surface the failure on
-			// the default debug line (the s.logf calls below only reach the --log stream, OFF
-			// by default), so an operator sees WHY a turn took a non-streaming path.
-			s.metrics.observeUpstreamError(err)
-			s.renderTurnDebugError(reqTrace, "anthropic_messages", err, time.Since(began))
-			// If the upstream answered with a DEFINITE HTTP status — a retryable one that
-			// StreamAnthropicRaw already retried to exhaustion (a persistent 429/529), or a
-			// non-retryable 4xx no retry can fix — re-issuing it through the buffered fallback
-			// would only hit the SAME status a second time, doubling the load on a (commonly
-			// shared) upstream account on the very rate limit it just refused. Surface it
-			// straight to the client with its distinct status/code + any Retry-After (the
-			// classify here is the PURE mapper; the metric was already observed just above, so
-			// the failure is counted exactly once), exactly as the planner-live sibling does.
-			// The buffered fall-back is kept only for the genuine "this wire can't stream"
-			// cases — ErrStreamingUnsupported, an unreachable dial, or a nil-but-no-events
-			// open — handled by the return false below.
-			var statusErr *agent.UpstreamStatusError
-			if errors.As(err, &statusErr) {
-				s.recordFailedTurn(r.Context(), s.servedLocality(p.reqModel()), err, began, 0, false)
-				s.surfaceUpstreamStatus(w, err, "upstream model error (messages passthrough; surfaced, not re-tried via buffered)")
-				return true
-			}
-			s.logf("gateway: anthropic passthrough stream did not open (%v); falling back to buffered", err)
-			return false
-		}
+		return s.handleAnthropicPassthroughError(w, r, p, reqTrace, began, err)
 	}
 	if p.started {
-		dur := time.Since(began)
-		// TTFT = first-content-delta time minus turn start (zero if no delta arrived,
-		// e.g. an immediate stop). This is the prefill phase; observeInferenceTimed
-		// splits decode = dur - ttft from it.
-		var ttft time.Duration
-		if !p.firstTokenAt.IsZero() {
-			ttft = p.firstTokenAt.Sub(began)
-		}
-		// Locality still classifies from the requested model id — what the planner
-		// routes on — so this relay's turns are attributed by the same rule as every
-		// other path, rather than being assumed vendor because the byte-preserving
-		// relay happens to talk to a vendor today. The row's MODEL field carries the
-		// upstream-reported served model when it named one (#14110): a router or alias
-		// can serve a different checkpoint than the id the client asked for, and the
-		// ledger must say which one actually ran.
-		detail := perfDetail{model: p.reqModel(), usageUnreported: p.usageUnreported()}
-		if p.servedModel != "" {
-			detail.model = p.servedModel
-		}
-		s.metrics.observeInferenceServedStreamDetail(perfSourceFrom(r.Context()), s.servedLocality(p.reqModel()), detail, p.promptTok, p.complTok, p.cacheRead, p.cacheCreate, p.finishReason, dur, ttft)
-		if compacted {
-			s.metrics.recordCompactionCacheRead(p.cacheRead) // OBSERVED provider cache_read on a compacted streamed turn
-			s.observeResetHealth(reqTrace, p.promptTok, p.cacheRead, p.cacheCreate)
-		}
-		// Harness-coherence (#1132): fold this streamed turn with the content-free inbound-prefix
-		// digest captured before transforms and the provider's relayed cache counters (known now at
-		// stream end). Same observation the buffered path makes; the family stays path-agnostic.
-		s.observeHarnessCoherenceAndArm(reqTrace, time.Now(), hcoh.inboundPrefixDigest, compacted, hcoh.fakBail,
-			false /*fakWorldBreak*/, false /*sealed*/, int64(p.cacheRead), int64(p.cacheCreate), int64(p.promptTok))
-		s.logInferenceTurnAs(reqTrace, "anthropic_messages", true, agent.Usage{
-			PromptTokens:             p.promptTok,
-			CompletionTokens:         p.complTok,
-			CacheReadInputTokens:     p.cacheRead,
-			CacheCreationInputTokens: p.cacheCreate,
-		}, p.finishReason, dur, compacted, contextEvent, principalFromContext(r.Context()), r.Context())
-		s.debitServedSessionTurn(r.Context(), p.turn, agent.Usage{
-			PromptTokens:             p.promptTok,
-			CompletionTokens:         p.complTok,
-			CacheReadInputTokens:     p.cacheRead,
-			CacheCreationInputTokens: p.cacheCreate,
-		}, dur, p.req.Messages)
-		if s.liveIntegrity != nil && s.liveIntegrity.Mode() != LiveIntegrityOff {
-			s.observeLiveIntegrityPassthrough(reqTrace, p)
-		}
+		s.recordAnthropicPassthroughSuccess(r, p, reqTrace, began, compacted, contextEvent, hcoh)
 		return true
 	}
-	// StreamAnthropicRaw returned nil but produced no events (no message_start) — treat
-	// as a non-start so the caller can fall back rather than leave the client hanging.
 	return false
 }
 

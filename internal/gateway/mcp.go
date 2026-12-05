@@ -408,6 +408,95 @@ func mcpDecodeCall[Req any](raw json.RawMessage, tool string, fn func(Req) (any,
 	return mcpToolResult(resp), nil
 }
 
+func (s *Server) callSyscallTool(ctx context.Context, rawArgsJSON json.RawMessage) (any, *rpcError) {
+	req := decodeSyscallArgs(rawArgsJSON)
+	if (req.Tool == "view_image" || req.Tool == "functions.view_image") && !s.supportsVision() {
+		return nil, &rpcError{Code: rpcInvalidParams, Message: "view_image is not allowed because active model does not support image inputs"}
+	}
+	req.TraceID = s.traceFor(req.TraceID)
+	principal := principalFromContext(ctx)
+	if principal == "" {
+		principal = req.Principal
+	}
+	s.bindTraceOwner(req.TraceID, principal)
+	ctx = WithPrincipal(ctx, principal)
+	tpID := mcpToolprocSpawn(ctx, req.TraceID, req.Tool)
+	var trace []toolplugin.TraceEvent
+	var pref *toolplugin.ResolvedPreference
+	var wv WireVerdict
+	var env *ResultEnvelope
+	var err error
+	if len(s.toolPlugins) == 0 && reflect.DeepEqual(s.toolPreferences, toolplugin.PreferenceLayers{}) && reflect.DeepEqual(req.Preferences, toolplugin.Preference{}) {
+		wv, env, err = s.syscall(ctx, req.Tool, rawArgs(req.Arguments), req.ReadOnly, req.Witness, req.TraceID)
+	} else {
+		wv, env, trace, pref, err = s.syscallWithPlugins(ctx, req.Tool, rawArgs(req.Arguments), req.ReadOnly, req.Witness, req.TraceID, req.Preferences)
+	}
+	mcpToolprocExit(tpID, err)
+	if err != nil {
+		return nil, &rpcError{Code: rpcInvalidParams, Message: err.Error()}
+	}
+	env = s.enrichPagedResultEnvelope(env, req.TraceID)
+	response := SyscallResponse{Verdict: wv, Result: env, TraceID: req.TraceID, PluginTrace: trace, EffectivePreferences: pref}
+	isRemoteFailure := nativeToolName(req.Tool) == remoteMaintenanceTool && env != nil && env.Status == "ERROR"
+	return mcpToolResultWithError(response, isRemoteFailure), nil
+}
+
+func (s *Server) callFakReadTool(ctx context.Context, rawArgsJSON json.RawMessage) (any, *rpcError) {
+	var rr struct {
+		FilePath    string   `json:"file_path"`
+		FilePaths   []string `json:"file_paths"`
+		Path        string   `json:"path"`
+		Offset      int      `json:"offset"`
+		Limit       int      `json:"limit"`
+		LineNumbers bool     `json:"line_numbers"`
+		TraceID     string   `json:"trace_id"`
+		Witness     string   `json:"witness"`
+	}
+	_ = json.Unmarshal(rawArgsJSON, &rr)
+	if rr.FilePaths != nil {
+		if len(rr.FilePaths) == 0 {
+			return nil, &rpcError{Code: rpcInvalidParams, Message: "fak_read requires a non-empty file_paths array"}
+		}
+		traceID := s.traceFor(rr.TraceID)
+		return mcpToolResult(s.fakReadBatchWithOptions(ctx, rr.FilePaths, rr.Offset, rr.Limit, rr.LineNumbers, traceID, rr.Witness)), nil
+	}
+	path := rr.FilePath
+	if path == "" {
+		path = rr.Path
+	}
+	traceID := s.traceFor(rr.TraceID)
+	wv, env, err := s.fakReadWithOptions(ctx, path, rr.Offset, rr.Limit, rr.LineNumbers, traceID, rr.Witness)
+	if err != nil {
+		return nil, &rpcError{Code: rpcInvalidParams, Message: err.Error()}
+	}
+	env = s.enrichPagedResultEnvelope(env, traceID)
+	return mcpToolResult(SyscallResponse{Verdict: wv, Result: env, TraceID: traceID}), nil
+}
+
+func (s *Server) callFakAdmitTool(ctx context.Context, rawArgsJSON json.RawMessage) (any, *rpcError) {
+	var req struct {
+		AdmitRequest
+		Items []AdmitRequest `json:"items"`
+	}
+	_ = json.Unmarshal(rawArgsJSON, &req)
+	if req.Items != nil {
+		if len(req.Items) == 0 {
+			return nil, &rpcError{Code: rpcInvalidParams, Message: "fak_admit requires a non-empty items array"}
+		}
+		traceID := s.traceFor(req.TraceID)
+		s.bindTraceOwner(traceID, principalFromContext(ctx))
+		return mcpToolResult(s.fakAdmitBatch(ctx, req.Items, traceID, req.Witness)), nil
+	}
+	req.TraceID = s.traceFor(req.TraceID)
+	s.bindTraceOwner(req.TraceID, principalFromContext(ctx))
+	wv, env, err := s.admit(ctx, req.Tool, rawArgs(req.Result), req.Witness, req.TraceID)
+	if err != nil {
+		return nil, &rpcError{Code: rpcInvalidParams, Message: err.Error()}
+	}
+	env = s.enrichPagedResultEnvelope(env, req.TraceID)
+	return mcpToolResult(SyscallResponse{Verdict: wv, Result: env, TraceID: req.TraceID}), nil
+}
+
 func (s *Server) callTool(ctx context.Context, params json.RawMessage) (any, *rpcError) {
 	var p struct {
 		Name      string          `json:"name"`
@@ -416,15 +505,10 @@ func (s *Server) callTool(ctx context.Context, params json.RawMessage) (any, *rp
 	if e := mcpUnmarshalParams(params, &p, "tools/call"); e != nil {
 		return nil, e
 	}
-	// The --expose allowlist is authoritative for INVOCATION too, not just
-	// discovery: a tool the operator hid is answered "unknown tool" — the SAME
-	// message the default arm gives a name that does not exist — so a client
-	// cannot distinguish a hidden tool from a non-existent one (no existence leak).
+	// Hidden tools return the same "unknown tool" error as missing ones to avoid existence leaks.
 	if s.exposeAllow != nil && !s.exposeAllow(p.Name) {
 		return nil, &rpcError{Code: rpcInvalidParams, Message: "unknown tool: " + p.Name}
 	}
-	// Count every admitted fak-verb call (the #3093 unused-substrate signal). Placed after
-	// the --expose gate so a hidden tool answered "unknown" does not count as a real use.
 	s.metrics.observeFakVerbCall()
 	switch p.Name {
 	case remoteMaintenanceTool:
@@ -434,74 +518,9 @@ func (s *Server) callTool(ctx context.Context, params json.RawMessage) (any, *rp
 		}
 		return mcpToolResultWithError(response, response.Result != nil && response.Result.Status == "ERROR"), nil
 	case "fak_syscall":
-		req := decodeSyscallArgs(p.Arguments)
-		if (req.Tool == "view_image" || req.Tool == "functions.view_image") && !s.supportsVision() {
-			return nil, &rpcError{Code: rpcInvalidParams, Message: "view_image is not allowed because active model does not support image inputs"}
-		}
-		req.TraceID = s.traceFor(req.TraceID)
-		principal := principalFromContext(ctx)
-		if principal == "" {
-			principal = req.Principal
-		}
-		s.bindTraceOwner(req.TraceID, principal)
-		ctx = WithPrincipal(ctx, principal)
-		// The brokered call is a tool process (seam 3): spawn/exit rows in the
-		// same journal the guard hooks feed, keyed by the kernel trace id the
-		// seam-2 revocation gate also keys on.
-		tpID := mcpToolprocSpawn(ctx, req.TraceID, req.Tool)
-		var trace []toolplugin.TraceEvent
-		var pref *toolplugin.ResolvedPreference
-		var wv WireVerdict
-		var env *ResultEnvelope
-		var err error
-		if len(s.toolPlugins) == 0 && reflect.DeepEqual(s.toolPreferences, toolplugin.PreferenceLayers{}) && reflect.DeepEqual(req.Preferences, toolplugin.Preference{}) {
-			// Exact legacy path: no allocations, no response fields, no behavior delta.
-			wv, env, err = s.syscall(ctx, req.Tool, rawArgs(req.Arguments), req.ReadOnly, req.Witness, req.TraceID)
-		} else {
-			wv, env, trace, pref, err = s.syscallWithPlugins(ctx, req.Tool, rawArgs(req.Arguments), req.ReadOnly, req.Witness, req.TraceID, req.Preferences)
-		}
-		mcpToolprocExit(tpID, err)
-		if err != nil {
-			return nil, &rpcError{Code: rpcInvalidParams, Message: err.Error()}
-		}
-		env = s.enrichPagedResultEnvelope(env, req.TraceID)
-		response := SyscallResponse{Verdict: wv, Result: env, TraceID: req.TraceID, PluginTrace: trace, EffectivePreferences: pref}
-		isRemoteFailure := nativeToolName(req.Tool) == remoteMaintenanceTool && env != nil && env.Status == "ERROR"
-		return mcpToolResultWithError(response, isRemoteFailure), nil
+		return s.callSyscallTool(ctx, p.Arguments)
 	case "fak_read":
-		// The vToolcall serve seam (#795): a real, kernel-mediated file read the model can
-		// call INSTEAD of the harness's built-in Read. Routing through k.Syscall means the
-		// vDSO fast path serves a FRESH cached read with no disk I/O (the #795 per-path
-		// invalidator proves freshness), and only a genuine miss reaches the confined
-		// readEngine. No Claude Code change is needed — the model opts in via the MCP tool.
-		var rr struct {
-			FilePath    string   `json:"file_path"`
-			FilePaths   []string `json:"file_paths"`
-			Path        string   `json:"path"`
-			Offset      int      `json:"offset"`
-			Limit       int      `json:"limit"`
-			LineNumbers bool     `json:"line_numbers"`
-			TraceID     string   `json:"trace_id"`
-			Witness     string   `json:"witness"`
-		}
-		_ = json.Unmarshal(p.Arguments, &rr)
-		if rr.FilePaths != nil {
-			if len(rr.FilePaths) == 0 {
-				return nil, &rpcError{Code: rpcInvalidParams, Message: "fak_read requires a non-empty file_paths array"}
-			}
-			traceID := s.traceFor(rr.TraceID)
-			return mcpToolResult(s.fakReadBatchWithOptions(ctx, rr.FilePaths, rr.Offset, rr.Limit, rr.LineNumbers, traceID, rr.Witness)), nil
-		}
-		path := rr.FilePath
-		if path == "" {
-			path = rr.Path
-		}
-		wv, env, err := s.fakReadWithOptions(ctx, path, rr.Offset, rr.Limit, rr.LineNumbers, s.traceFor(rr.TraceID), rr.Witness)
-		if err != nil {
-			return nil, &rpcError{Code: rpcInvalidParams, Message: err.Error()}
-		}
-		env = s.enrichPagedResultEnvelope(env, s.traceFor(rr.TraceID))
-		return mcpToolResult(SyscallResponse{Verdict: wv, Result: env, TraceID: s.traceFor(rr.TraceID)}), nil
+		return s.callFakReadTool(ctx, p.Arguments)
 	case "fak_adjudicate":
 		req := decodeSyscallArgs(p.Arguments)
 		req.TraceID = s.traceFor(req.TraceID)
@@ -517,27 +536,7 @@ func (s *Server) callTool(ctx context.Context, params json.RawMessage) (any, *rp
 		}
 		return mcpToolResult(resp), nil
 	case "fak_admit":
-		var req struct {
-			AdmitRequest
-			Items []AdmitRequest `json:"items"`
-		}
-		_ = json.Unmarshal(p.Arguments, &req)
-		if req.Items != nil {
-			if len(req.Items) == 0 {
-				return nil, &rpcError{Code: rpcInvalidParams, Message: "fak_admit requires a non-empty items array"}
-			}
-			traceID := s.traceFor(req.TraceID)
-			s.bindTraceOwner(traceID, principalFromContext(ctx))
-			return mcpToolResult(s.fakAdmitBatch(ctx, req.Items, traceID, req.Witness)), nil
-		}
-		req.TraceID = s.traceFor(req.TraceID)
-		s.bindTraceOwner(req.TraceID, principalFromContext(ctx))
-		wv, env, err := s.admit(ctx, req.Tool, rawArgs(req.Result), req.Witness, req.TraceID)
-		if err != nil {
-			return nil, &rpcError{Code: rpcInvalidParams, Message: err.Error()}
-		}
-		env = s.enrichPagedResultEnvelope(env, req.TraceID)
-		return mcpToolResult(SyscallResponse{Verdict: wv, Result: env, TraceID: req.TraceID}), nil
+		return s.callFakAdmitTool(ctx, p.Arguments)
 	case "fak_changes":
 		var req ChangesRequest
 		_ = json.Unmarshal(p.Arguments, &req)
