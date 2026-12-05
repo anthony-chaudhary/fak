@@ -1,9 +1,11 @@
+// Snapshot incremental-context-update pattern: models privileged system context as
 // independently refreshable typed sources so a resident context is re-baselined only
 // when a source genuinely changes, and a source that is merely unavailable keeps its
 // admitted snapshot instead of being mistaken for removed.
 //
+// Attribution: https://github.com/anomalyco/opencode
+// packages/core/src/system-context/index.ts
 // Copyright (c) 2025 opencode (MIT)
-//
 
 package agent
 
