@@ -91,7 +91,8 @@ type CapacityPressureResult struct {
 // single bad colder tier cannot hide pressure on the remaining candidates.
 func RunCapacityPressureSweep(ctx context.Context, cfg CapacityPressureSweep) (CapacityPressureResult, error) {
 	target := normalizeTargetPressure(cfg.TargetPressure)
-	pressure, capacity, known := DeviceHBMPressure(cfg.Backend, cfg.ResidentBytes)
+	total, initialFree, probeOK := compute.DeviceMemoryInfo(cfg.Backend)
+	pressure, capacity, known := pressureFromProbe(total, initialFree, cfg.ResidentBytes, probeOK)
 	res := CapacityPressureResult{
 		Known:           known,
 		CapacityBytes:   capacity,
@@ -109,7 +110,21 @@ func RunCapacityPressureSweep(ctx context.Context, cfg CapacityPressureSweep) (C
 		return res, fmt.Errorf("engine: capacity pressure sweep has no adapter")
 	}
 
+	hasFree := initialFree >= 0
+	var initialUsed int64
+	if hasFree {
+		initialUsed = total - initialFree
+		if initialUsed < 0 {
+			initialUsed = 0
+		}
+		if initialUsed > total {
+			initialUsed = total
+		}
+	}
 	resident := cfg.ResidentBytes
+	if hasFree && resident <= 0 {
+		resident = initialUsed
+	}
 	// Process candidates highest-value-to-relocate first, and fold the bytes each demote
 	// commits back into the colder tier's pressure so a wave of demotes cannot overfill a
 	// tier the per-span planner sees as empty. Together these turn the sweep from "demote
@@ -162,7 +177,7 @@ func RunCapacityPressureSweep(ctx context.Context, cfg CapacityPressureSweep) (C
 		}
 		resident -= reclaimed
 		res.ReclaimedBytes += reclaimed
-		res.FinalPressure = pressureAfterReclaim(cfg.Backend, resident)
+		res.FinalPressure = sweepFinalPressure(cfg.Backend, resident, capacity, initialUsed, res.ReclaimedBytes, hasFree)
 	}
 	return res, nil
 }
@@ -313,4 +328,16 @@ func pressureAfterReclaim(b compute.Backend, residentBytes int64) float64 {
 		return 0
 	}
 	return p
+}
+
+func sweepFinalPressure(b compute.Backend, residentBytes, capacityBytes, initialUsed, reclaimedBytes int64, hasFree bool) float64 {
+	observed := pressureAfterReclaim(b, residentBytes)
+	if !hasFree {
+		return observed
+	}
+	estimated := pressureFromUsedTotal(initialUsed-reclaimedBytes, capacityBytes)
+	if observed < estimated {
+		return observed
+	}
+	return estimated
 }

@@ -22,6 +22,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 
@@ -49,13 +50,13 @@ type Usage struct {
 // Mock answers any call with a deterministic synthetic result derived from the
 // tool + args, and a simulated token usage proportional to payload size. It lets
 // the whole dispatch chain run with zero network.
-type Mock struct{ calls int64 }
+type Mock struct{ calls atomic.Int64 }
 
 // Caps reports the engine's capabilities; the mock declares none.
 func (m *Mock) Caps() []abi.Capability { return nil }
 
 func (m *Mock) Complete(ctx context.Context, c *abi.ToolCall) (*abi.Result, error) {
-	m.calls++
+	m.calls.Add(1)
 	in := refutil.Bytes(ctx, c.Args)
 	body := fmt.Sprintf(`{"tool":%q,"echo":%q,"ok":true}`, c.Tool, truncate(in, 256))
 	ref := putBytes(ctx, []byte(body))

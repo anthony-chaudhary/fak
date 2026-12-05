@@ -2,6 +2,8 @@ package engine
 
 import (
 	"fmt"
+	"math"
+	"math/bits"
 	"sync/atomic"
 	"time"
 
@@ -104,7 +106,8 @@ func (cb *ContinuousBatcher) submitWithOptions(req *SubagentRequest, reserved ma
 	if cb.cfg.MaxKVCacheBytes > 0 && reqBytes > cb.cfg.MaxKVCacheBytes {
 		return "", ErrBatcherKVOverBudget
 	}
-	kvFitsImmediate := cb.cfg.MaxKVCacheBytes <= 0 || cb.currentKVCacheBytesLocked()+reqBytes <= cb.cfg.MaxKVCacheBytes
+	curKV := cb.currentKVCacheBytesLocked()
+	kvFitsImmediate := cb.cfg.MaxKVCacheBytes <= 0 || (reqBytes <= cb.cfg.MaxKVCacheBytes && curKV <= cb.cfg.MaxKVCacheBytes-reqBytes)
 	canAdmit := emptyIdx != -1 && len(cb.waitingQueue) == 0 && kvFitsImmediate
 
 	if !canAdmit && maxWaiting >= 0 {
@@ -117,8 +120,11 @@ func (cb *ContinuousBatcher) submitWithOptions(req *SubagentRequest, reserved ma
 		if len(cb.waitingQueue) >= maxWaiting {
 			return "", ErrBatcherSlotsFull
 		}
-		if cb.cfg.MaxKVCacheBytes > 0 && cb.currentKVCacheBytesLocked()+cb.queuedKVCacheBytesLocked()+reqBytes > cb.cfg.MaxKVCacheBytes {
-			return "", ErrBatcherKVOverBudget
+		if cb.cfg.MaxKVCacheBytes > 0 {
+			queuedKV := cb.queuedKVCacheBytesLocked()
+			if queuedKV > cb.cfg.MaxKVCacheBytes-curKV || reqBytes > cb.cfg.MaxKVCacheBytes-curKV-queuedKV {
+				return "", ErrBatcherKVOverBudget
+			}
 		}
 	}
 
@@ -344,16 +350,52 @@ func (cb *ContinuousBatcher) RequiredKVCacheBytes(req *SubagentRequest) int64 {
 	if bpt <= 0 {
 		bpt = 1024
 	}
-	targetTokens := req.TargetTokens
-	if targetTokens <= 0 || (depth > 1 && int64(targetTokens) < depth) {
-		targetTokens = int(depth)
+	targetTokens := int64(req.TargetTokens)
+	if targetTokens <= 0 || (depth > 1 && targetTokens < depth) {
+		targetTokens = depth
 	}
-	tokens := int64(len(req.PromptTokens) + targetTokens)
+	tokens, ok := checkedAddInt64(int64(len(req.PromptTokens)), targetTokens)
+	if !ok {
+		return math.MaxInt64
+	}
+	tb, ok := checkedMulInt64(tokens, bpt)
+	if !ok {
+		return math.MaxInt64
+	}
 	if shape := cb.cfg.LoopedBlock; shape.Declared() {
-		visits := int64(shape.LayerVisits(int(depth)))
-		return tokens * bpt * visits / int64(shape.PhysicalLayers())
+		loopVisits, ok := checkedMulInt64(depth, int64(shape.LoopLayers))
+		if !ok {
+			return math.MaxInt64
+		}
+		visits, ok := checkedAdd3Int64(int64(shape.PreludeLayers), int64(shape.CodaLayers), loopVisits)
+		if !ok {
+			return math.MaxInt64
+		}
+		return mulDivSatInt64(tb, visits, int64(shape.PhysicalLayers()))
 	}
-	return tokens * bpt * depth
+	total, ok := checkedMulInt64(tb, depth)
+	if !ok {
+		return math.MaxInt64
+	}
+	return total
+}
+
+func mulDivSatInt64(a, b, div int64) int64 {
+	if a <= 0 || b <= 0 || div <= 0 {
+		return 0
+	}
+	if scaled, ok := checkedMulInt64(a, b); ok {
+		return scaled / div
+	}
+	hi, lo := bits.Mul64(uint64(a), uint64(b))
+	if hi >= uint64(div) {
+		return math.MaxInt64
+	}
+	q, _ := bits.Div64(hi, lo, uint64(div))
+	if q > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(q)
 }
 
 // CurrentKVCacheBytes returns the total KV cache memory footprint in bytes allocated across active and yielded slots.
@@ -372,7 +414,11 @@ func (cb *ContinuousBatcher) currentKVCacheBytesLocked() int64 {
 	var total int64
 	for _, s := range cb.slots {
 		if s.State == SlotStatePrefilling || s.State == SlotStateActiveDecode || s.State == SlotStateYieldedIO {
-			total += s.KVCacheBytes
+			sum, ok := checkedAddInt64(total, s.KVCacheBytes)
+			if !ok {
+				return math.MaxInt64
+			}
+			total = sum
 		}
 	}
 	return total
@@ -381,7 +427,11 @@ func (cb *ContinuousBatcher) currentKVCacheBytesLocked() int64 {
 func (cb *ContinuousBatcher) queuedKVCacheBytesLocked() int64 {
 	var total int64
 	for _, q := range cb.waitingQueue {
-		total += cb.RequiredKVCacheBytes(q)
+		sum, ok := checkedAddInt64(total, cb.RequiredKVCacheBytes(q))
+		if !ok {
+			return math.MaxInt64
+		}
+		total = sum
 	}
 	return total
 }
@@ -444,8 +494,11 @@ func (cb *ContinuousBatcher) tryPromoteWaitingLocked() []string {
 
 		req := cb.waitingQueue[0]
 		reqBytes := cb.RequiredKVCacheBytes(req)
-		if cb.cfg.MaxKVCacheBytes > 0 && cb.currentKVCacheBytesLocked()+reqBytes > cb.cfg.MaxKVCacheBytes {
-			break
+		if cb.cfg.MaxKVCacheBytes > 0 {
+			curKV := cb.currentKVCacheBytesLocked()
+			if reqBytes > cb.cfg.MaxKVCacheBytes || curKV > cb.cfg.MaxKVCacheBytes-reqBytes {
+				break
+			}
 		}
 
 		cb.waitingQueue[0] = nil
