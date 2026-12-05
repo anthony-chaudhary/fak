@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"os"
 
 	"github.com/anthony-chaudhary/fak/pkg/enginekit"
 	"github.com/anthony-chaudhary/fak/pkg/enginekit/runtime"
@@ -10,6 +11,8 @@ import (
 func OpenRuntime(ctx context.Context) (*runtime.Runtime, error) {
 	cfg := runtime.Config{
 		Backend:       runtime.BackendCUDA,
+		ModelPath:     os.Getenv("FAK_MODEL_PATH"),
+		GGUFPath:      os.Getenv("FAK_GGUF_PATH"),
 		ContextWindow: 32768,
 		MaxBatchSize:  8,
 		KVBudgetMB:    12288,
