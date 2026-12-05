@@ -821,9 +821,11 @@ func (h *servePDChatHandler) handleChatStream(w http.ResponseWriter, r *http.Req
 		return sse.chunk(chunk)
 	}
 	var decodeErr error
+	var projectionStopped bool
 	sink := func(tok int) error {
 		if !projection.accept(tok, h.cluster) {
-			return nil
+			projectionStopped = true
+			return modelengine.ErrPDStreamConsumerStopped
 		}
 		delta, err := incr.Push(tok)
 		if err != nil {
@@ -851,7 +853,7 @@ func (h *servePDChatHandler) handleChatStream(w http.ResponseWriter, r *http.Req
 		fail(http.StatusInternalServerError, pdChatCodeInternal, "generated tokens could not be detokenized")
 		return
 	}
-	if err != nil {
+	if err != nil && !(projectionStopped && errors.Is(err, modelengine.ErrPDStreamConsumerStopped)) {
 		if errors.Is(err, modelengine.ErrPDStreamConsumerStopped) {
 			return // the response writer failed or the client left; nothing more can be said
 		}

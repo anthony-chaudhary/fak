@@ -901,6 +901,7 @@ func loadServeInKernelModelPlacedErr(modelPath string, backend compute.Backend, 
 			return nil, false, nil, gateway.StartupPhase{}, nil, err
 		}
 		if err := serveRefuseUnsupportedQuants(mm, compute.Default()); err != nil { // #12983 post-load census
+			_ = mm.CloseWeights()
 			return nil, false, nil, gateway.StartupPhase{}, nil, err
 		}
 		loadMessages = append(loadMessages, serveStartupMessage("resident-layout", "info", fakmodel.FormatResidentReport(mm.ResidentReport())))
@@ -982,6 +983,7 @@ func loadServeInKernelModelPlacedErr(modelPath string, backend compute.Backend, 
 			// streamed model. A no-op when unset; a refusal fails the load closed. devFree is read
 			// before the load, so it still holds the non-routed bytes the planner charges separately.
 			if err := serveInstallMoEStaticPlacement(mm, backend, ggufPath, devFree, devKnown); err != nil {
+				_ = mm.CloseWeights()
 				return nil, false, nil, gateway.StartupPhase{}, memPlan, err
 			}
 		}
@@ -1066,6 +1068,7 @@ func loadServeInKernelModelPlacedErr(modelPath string, backend compute.Backend, 
 			return nil, false, nil, gateway.StartupPhase{}, nil, err
 		}
 		if err := serveRefuseUnsupportedQuants(mm, nil); err != nil { // #12983 post-load census (Metal-native arm)
+			_ = mm.CloseWeights()
 			return nil, false, nil, gateway.StartupPhase{}, nil, err
 		}
 		loadMessages = append(loadMessages, serveStartupMessage("resident-layout", "info", fakmodel.FormatResidentReport(mm.ResidentReport())))
@@ -1091,6 +1094,7 @@ func loadServeInKernelModelPlacedErr(modelPath string, backend compute.Backend, 
 				return nil, false, nil, gateway.StartupPhase{}, memPlan, err
 			}
 			if err := serveRefuseUnsupportedQuants(mm, backend); err != nil { // #12983 post-load census
+				_ = mm.CloseWeights()
 				return nil, false, nil, gateway.StartupPhase{}, memPlan, err
 			}
 			modelengine.Preload(mm)
@@ -1110,6 +1114,7 @@ func loadServeInKernelModelPlacedErr(modelPath string, backend compute.Backend, 
 			return nil, false, nil, gateway.StartupPhase{}, memPlan, err
 		}
 		if err := serveRefuseUnsupportedQuants(mm, backend); err != nil { // #12983 post-load census
+			_ = mm.CloseWeights()
 			return nil, false, nil, gateway.StartupPhase{}, memPlan, err
 		}
 		modelengine.Preload(mm)
@@ -1149,6 +1154,7 @@ func loadServeInKernelModelPlacedErr(modelPath string, backend compute.Backend, 
 			return nil, false, nil, gateway.StartupPhase{}, nil, err
 		}
 		if err := serveRefuseUnsupportedQuants(mm, compute.Default()); err != nil { // #12983 post-load census
+			_ = mm.CloseWeights()
 			return nil, false, nil, gateway.StartupPhase{}, nil, err
 		}
 		if servePQ2Artifact(artifactQuant) {
@@ -1172,6 +1178,7 @@ func loadServeInKernelModelPlacedErr(modelPath string, backend compute.Backend, 
 			return nil, false, nil, gateway.StartupPhase{}, nil, err
 		}
 		if err := serveRefuseUnsupportedQuants(mm, compute.Default()); err != nil { // #12983 post-load census
+			_ = mm.CloseWeights()
 			return nil, false, nil, gateway.StartupPhase{}, nil, err
 		}
 		modelengine.Preload(mm)
@@ -1352,6 +1359,7 @@ func loadResidentQ4KDeviceErr(ggufPath string, tLoad time.Time, memPlan compute.
 		return nil, false, nil, gateway.StartupPhase{}, memPlan, err
 	}
 	if err := serveRefuseUnsupportedQuants(mm, backend); err != nil { // #12983 post-load census (device arms)
+		_ = mm.CloseWeights()
 		return nil, false, nil, gateway.StartupPhase{}, memPlan, err
 	}
 	messages = append(messages, serveStartupMessage("resident-layout", "info", fakmodel.FormatResidentReport(mm.ResidentReport())))
