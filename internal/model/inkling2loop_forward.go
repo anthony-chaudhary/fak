@@ -578,8 +578,10 @@ func (h *Inkling2LoopHost) convolve(slot int, cur, weight, dynamic []float32, he
 			}
 		}
 		out[c] = (cur[c] + acc) * norm
-		copy(hc, hc[1:])
-		hc[past-1] = cur[c]
+		if past > 0 {
+			copy(hc, hc[1:])
+			hc[past-1] = cur[c]
+		}
 	}
 	return out
 }

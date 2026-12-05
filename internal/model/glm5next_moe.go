@@ -101,6 +101,13 @@ func ExecuteGLM5NextStreamedMoE(
 	if plan == nil || plan.Engine == nil {
 		return res, fmt.Errorf("glm5next slotstream: nil plan or engine")
 	}
+	pool := plan.Pool
+	if pool == nil {
+		pool = plan.Engine.Pool
+	}
+	if pool == nil {
+		return res, fmt.Errorf("glm5next slotstream: nil pool")
+	}
 	res.Slots = plan.SlotsPerLayer
 
 	// 1. Shared expert stays resident; it is never paged.
@@ -120,31 +127,46 @@ func ExecuteGLM5NextStreamedMoE(
 		if weight == 0 {
 			continue
 		}
-		slot, hit := plan.Pool.AcquireSlot(layer, expIdx, now)
-		if slot == nil {
+		var slotData []byte
+		var streamErr error
+		eng := slotstream.NewStreamEngine(pool)
+		eng.SourceStream = func(id int, dst []byte) error {
+			if source != nil {
+				data, err := source.ExpertBytes(layer, id)
+				if err != nil {
+					streamErr = fmt.Errorf("glm5next slotstream: source layer %d expert %d: %w", layer, id, err)
+					return streamErr
+				}
+				if len(data) != len(dst) {
+					streamErr = fmt.Errorf("glm5next slotstream: expert record %d bytes, want %d", len(data), len(dst))
+					return streamErr
+				}
+				copy(dst, data)
+			}
+			slotData = dst
+			return nil
+		}
+		hits, misses, _, err := eng.StreamPicks(layer, []int{expIdx}, now)
+		if err != nil {
+			if streamErr != nil {
+				return res, streamErr
+			}
 			return res, fmt.Errorf("glm5next slotstream: no slot for layer %d expert %d", layer, expIdx)
 		}
-		if hit {
-			res.Hits++
-		} else {
-			res.Misses++
-			if source != nil {
-				data, err := source.ExpertBytes(layer, expIdx)
-				if err != nil {
-					return res, fmt.Errorf("glm5next slotstream: source layer %d expert %d: %w", layer, expIdx, err)
-				}
-				if len(data) != len(slot.Data) {
-					return res, fmt.Errorf("glm5next slotstream: expert record %d bytes, want %d", len(data), len(slot.Data))
-				}
-				copy(slot.Data, data)
-			}
-			slot.Resident = true
-		}
+		res.Hits += hits
+		res.Misses += misses
 
 		if codec == nil {
 			continue
 		}
-		exp, err := codec.Decode(slot.Data, inDim, interDim)
+		if slotData == nil {
+			slot, hit := pool.AcquireSlot(layer, expIdx, now)
+			if slot == nil || !hit {
+				return res, fmt.Errorf("glm5next slotstream: no resident slot for layer %d expert %d", layer, expIdx)
+			}
+			slotData = slot.Data
+		}
+		exp, err := codec.Decode(slotData, inDim, interDim)
 		if err != nil {
 			return res, fmt.Errorf("glm5next slotstream: decode layer %d expert %d: %w", layer, expIdx, err)
 		}
