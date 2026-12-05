@@ -2,6 +2,7 @@
 #define FAK_CASCADE_ATTENTION_CUH
 
 #include <cuda_fp16.h>
+#include <mma.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -64,10 +65,10 @@ __global__ void __launch_bounds__(FAK_CASCADE_WARPS * 32)
     if (hasSink) sink1 = sinks[(size_t)seq1 * heads + h];
   }
 
-  double m0 = (sp == 0 && hasSink) ? 0.0 : -1e30;
-  double l0 = (sp == 0 && hasSink) ? 1.0 : 0.0;
-  double m1 = (sp == 0 && hasSink) ? 0.0 : -1e30;
-  double l1 = (sp == 0 && hasSink) ? 1.0 : 0.0;
+  float m0 = (sp == 0 && hasSink) ? 0.f : -1e30f;
+  float l0 = (sp == 0 && hasSink) ? 1.f : 0.f;
+  float m1 = (sp == 0 && hasSink) ? 0.f : -1e30f;
+  float l1 = (sp == 0 && hasSink) ? 1.f : 0.f;
 
   __shared__ float sK[FAK_CASCADE_TILE_P][FAK_CASCADE_MAX_DIM];
   __shared__ float sV[FAK_CASCADE_TILE_P][FAK_CASCADE_MAX_DIM];
@@ -102,11 +103,11 @@ __global__ void __launch_bounds__(FAK_CASCADE_WARPS * 32)
         }
         for (int o = 16; o > 0; o >>= 1) d0 += __shfl_xor_sync(0xffffffff, d0, o);
         const float bias0 = hasSink ? -sink0 : 0.f;
-        const double s0 = (double)__fadd_rn(__fmul_rn(d0, scale), bias0);
-        const double mn0 = fmax(m0, s0);
-        const float a0 = (float)exp(m0 - mn0);
-        const float b0 = (float)exp(s0 - mn0);
-        l0 = l0 * (double)a0 + (double)b0;
+        const float s0 = __fadd_rn(__fmul_rn(d0, scale), bias0);
+        const float mn0 = fmaxf(m0, s0);
+        const float a0 = __expf(m0 - mn0);
+        const float b0 = __expf(s0 - mn0);
+        l0 = l0 * a0 + b0;
         m0 = mn0;
 #pragma unroll
         for (int u = 0; u < 8; ++u) {
@@ -123,11 +124,11 @@ __global__ void __launch_bounds__(FAK_CASCADE_WARPS * 32)
         }
         for (int o = 16; o > 0; o >>= 1) d1 += __shfl_xor_sync(0xffffffff, d1, o);
         const float bias1 = hasSink ? -sink1 : 0.f;
-        const double s1 = (double)__fadd_rn(__fmul_rn(d1, scale), bias1);
-        const double mn1 = fmax(m1, s1);
-        const float a1 = (float)exp(m1 - mn1);
-        const float b1 = (float)exp(s1 - mn1);
-        l1 = l1 * (double)a1 + (double)b1;
+        const float s1 = __fadd_rn(__fmul_rn(d1, scale), bias1);
+        const float mn1 = fmaxf(m1, s1);
+        const float a1 = __expf(m1 - mn1);
+        const float b1 = __expf(s1 - mn1);
+        l1 = l1 * a1 + b1;
         m1 = mn1;
 #pragma unroll
         for (int u = 0; u < 8; ++u) {
@@ -156,11 +157,11 @@ __global__ void __launch_bounds__(FAK_CASCADE_WARPS * 32)
         }
         for (int o = 16; o > 0; o >>= 1) d0 += __shfl_xor_sync(0xffffffff, d0, o);
         const float bias0 = hasSink ? -sink0 : 0.f;
-        const double s0 = (double)__fadd_rn(__fmul_rn(d0, scale), bias0);
-        const double mn0 = fmax(m0, s0);
-        const float a0 = (float)exp(m0 - mn0);
-        const float b0 = (float)exp(s0 - mn0);
-        l0 = l0 * (double)a0 + (double)b0;
+        const float s0 = __fadd_rn(__fmul_rn(d0, scale), bias0);
+        const float mn0 = fmaxf(m0, s0);
+        const float a0 = __expf(m0 - mn0);
+        const float b0 = __expf(s0 - mn0);
+        l0 = l0 * a0 + b0;
         m0 = mn0;
 #pragma unroll
         for (int u = 0; u < 8; ++u) {
@@ -185,11 +186,11 @@ __global__ void __launch_bounds__(FAK_CASCADE_WARPS * 32)
         }
         for (int o = 16; o > 0; o >>= 1) d1 += __shfl_xor_sync(0xffffffff, d1, o);
         const float bias1 = hasSink ? -sink1 : 0.f;
-        const double s1 = (double)__fadd_rn(__fmul_rn(d1, scale), bias1);
-        const double mn1 = fmax(m1, s1);
-        const float a1 = (float)exp(m1 - mn1);
-        const float b1 = (float)exp(s1 - mn1);
-        l1 = l1 * (double)a1 + (double)b1;
+        const float s1 = __fadd_rn(__fmul_rn(d1, scale), bias1);
+        const float mn1 = fmaxf(m1, s1);
+        const float a1 = __expf(m1 - mn1);
+        const float b1 = __expf(s1 - mn1);
+        l1 = l1 * a1 + b1;
         m1 = mn1;
 #pragma unroll
         for (int u = 0; u < 8; ++u) {
@@ -209,8 +210,8 @@ __global__ void __launch_bounds__(FAK_CASCADE_WARPS * 32)
       if (u < vRegDims && d < valueDim) po0[d] = acc0[u];
     }
     if (lane == 0) {
-      partML[base0 * 2 + 0] = (float)m0;
-      partML[base0 * 2 + 1] = (float)l0;
+      partML[base0 * 2 + 0] = m0;
+      partML[base0 * 2 + 1] = l0;
     }
   }
   if (act1) {
@@ -222,8 +223,8 @@ __global__ void __launch_bounds__(FAK_CASCADE_WARPS * 32)
       if (u < vRegDims && d < valueDim) po1[d] = acc1[u];
     }
     if (lane == 0) {
-      partML[base1 * 2 + 0] = (float)m1;
-      partML[base1 * 2 + 1] = (float)l1;
+      partML[base1 * 2 + 0] = m1;
+      partML[base1 * 2 + 1] = l1;
     }
   }
 }
@@ -291,6 +292,227 @@ extern "C" int fcuda_cascade_attend_f16(const float *q, const float *sinks, cons
                                         int hasSink, int C) {
   return launch_cascade_attend<__half>(q, sinks, prefKC, prefVC, sufKC, sufVC, partOut, partML, out, positions,
                                        heads, kvHeads, keyDim, valueDim, window, prefLen, sufCap, scale, hasSink, C, 0);
+}
+
+__global__ void __launch_bounds__(FAK_CASCADE_WARPS * 32)
+    k_cascade_stage1_mma_split(const float *q, const float *sinks, const __half *prefKC, const __half *prefVC,
+                               const __half *sufKC, const __half *sufVC, float *partOut, float *partML,
+                               const int32_t *positions, int heads, int kvHeads, int keyDim, int valueDim,
+                               int window, int prefLen, int sufCap, float scale, int hasSink, int C, int nSplits) {
+  using namespace nvcuda;
+  const int h = blockIdx.x;
+  const int qBase = blockIdx.y * 16;
+  const int sp = blockIdx.z;
+  const int warp = threadIdx.x >> 5;
+  const int lane = threadIdx.x & 31;
+  const int kvh = h / (heads / kvHeads);
+  const int kRowStride = kvHeads * keyDim;
+  const int vRowStride = kvHeads * valueDim;
+  const int vRegDims = (valueDim + 31) >> 5;
+
+  __shared__ __half sQ16[16][FAK_CASCADE_MAX_DIM];
+  __shared__ __half sK16[16][FAK_CASCADE_MAX_DIM];
+  __shared__ __half sV16[16][FAK_CASCADE_MAX_DIM];
+  __shared__ float sScores[16][16];
+
+  for (int idx = threadIdx.x; idx < 16 * keyDim; idx += blockDim.x) {
+    const int qi = idx / keyDim;
+    const int d = idx % keyDim;
+    const int seq = qBase + qi;
+    sQ16[qi][d] = (seq < C) ? __float2half(q[((size_t)seq * heads + h) * keyDim + d]) : __float2half(0.f);
+  }
+  __syncthreads();
+
+  const int seq0 = qBase + warp;
+  const int seq1 = qBase + warp + 8;
+  const bool act0 = seq0 < C;
+  const bool act1 = seq1 < C;
+  int pos0 = act0 ? positions[seq0] : -1;
+  int pos1 = act1 ? positions[seq1] : -1;
+  int first0 = (act0 && window > 0 && pos0 + 1 > window) ? (pos0 + 1 - window) : 0;
+  int first1 = (act1 && window > 0 && pos1 + 1 > window) ? (pos1 + 1 - window) : 0;
+  float sink0 = (act0 && hasSink) ? sinks[(size_t)seq0 * heads + h] : 0.f;
+  float sink1 = (act1 && hasSink) ? sinks[(size_t)seq1 * heads + h] : 0.f;
+
+  float m0 = (sp == 0 && hasSink) ? 0.f : -1e30f;
+  float l0 = (sp == 0 && hasSink) ? 1.f : 0.f;
+  float m1 = (sp == 0 && hasSink) ? 0.f : -1e30f;
+  float l1 = (sp == 0 && hasSink) ? 1.f : 0.f;
+  float acc0[8], acc1[8];
+#pragma unroll
+  for (int u = 0; u < 8; ++u) {
+    acc0[u] = 0.f;
+    acc1[u] = 0.f;
+  }
+
+  const int pStart = (prefLen * sp) / nSplits;
+  const int pEnd = (prefLen * (sp + 1)) / nSplits;
+
+  for (int pTile = pStart; pTile < pEnd; pTile += 16) {
+    const int tileN = min(16, pEnd - pTile);
+    for (int idx = threadIdx.x; idx < 16 * keyDim; idx += blockDim.x) {
+      const int tp = idx / keyDim;
+      const int d = idx % keyDim;
+      sK16[tp][d] = (tp < tileN) ? prefKC[(size_t)(pTile + tp) * kRowStride + (size_t)kvh * keyDim + d] : __float2half(0.f);
+    }
+    for (int idx = threadIdx.x; idx < tileN * valueDim; idx += blockDim.x) {
+      const int tp = idx / valueDim;
+      const int d = idx % valueDim;
+      sV16[tp][d] = prefVC[(size_t)(pTile + tp) * vRowStride + (size_t)kvh * valueDim + d];
+    }
+    __syncthreads();
+
+    if (warp == 0) {
+      wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> aFrag;
+      wmma::fragment<wmma::matrix_b, 16, 16, 16, __half, wmma::col_major> bFrag;
+      wmma::fragment<wmma::accumulator, 16, 16, 16, float> cFrag;
+      wmma::fill_fragment(cFrag, 0.f);
+      for (int dk = 0; dk < keyDim; dk += 16) {
+        wmma::load_matrix_sync(aFrag, &sQ16[0][dk], FAK_CASCADE_MAX_DIM);
+        wmma::load_matrix_sync(bFrag, &sK16[0][dk], FAK_CASCADE_MAX_DIM);
+        wmma::mma_sync(cFrag, aFrag, bFrag, cFrag);
+      }
+      wmma::store_matrix_sync(&sScores[0][0], cFrag, 16, wmma::mem_row_major);
+    }
+    __syncthreads();
+
+    for (int tp = 0; tp < tileN; ++tp) {
+      const int p = pTile + tp;
+      if (act0 && p >= first0 && p <= pos0) {
+        const float bias0 = hasSink ? -sink0 : 0.f;
+        const float s0 = __fadd_rn(__fmul_rn(sScores[warp][tp], scale), bias0);
+        const float mn0 = fmaxf(m0, s0);
+        const float a0 = __expf(m0 - mn0);
+        const float b0 = __expf(s0 - mn0);
+        l0 = l0 * a0 + b0;
+        m0 = mn0;
+#pragma unroll
+        for (int u = 0; u < 8; ++u) {
+          const int d = lane + 32 * u;
+          if (u < vRegDims && d < valueDim) acc0[u] = fmaf(b0, __half2float(sV16[tp][d]), acc0[u] * a0);
+        }
+      }
+      if (act1 && p >= first1 && p <= pos1) {
+        const float bias1 = hasSink ? -sink1 : 0.f;
+        const float s1 = __fadd_rn(__fmul_rn(sScores[warp + 8][tp], scale), bias1);
+        const float mn1 = fmaxf(m1, s1);
+        const float a1 = __expf(m1 - mn1);
+        const float b1 = __expf(s1 - mn1);
+        l1 = l1 * a1 + b1;
+        m1 = mn1;
+#pragma unroll
+        for (int u = 0; u < 8; ++u) {
+          const int d = lane + 32 * u;
+          if (u < vRegDims && d < valueDim) acc1[u] = fmaf(b1, __half2float(sV16[tp][d]), acc1[u] * a1);
+        }
+      }
+    }
+    __syncthreads();
+  }
+
+  if (sp == nSplits - 1) {
+    if (act0 && pos0 >= prefLen) {
+      const __half *sk0 = sufKC + (size_t)seq0 * sufCap * kRowStride;
+      const __half *sv0 = sufVC + (size_t)seq0 * sufCap * vRowStride;
+      const int sStart0 = max(prefLen, first0);
+      for (int p = sStart0; p <= pos0; ++p) {
+        const size_t slotIdx = (size_t)((p - prefLen) % sufCap);
+        const __half *kr = sk0 + slotIdx * kRowStride + (size_t)kvh * keyDim;
+        const __half *vr = sv0 + slotIdx * vRowStride + (size_t)kvh * valueDim;
+        float d0 = 0.f;
+        for (int d = lane; d < keyDim; d += 32) {
+          d0 = fmaf(__half2float(sQ16[warp][d]), __half2float(kr[d]), d0);
+        }
+        for (int o = 16; o > 0; o >>= 1) d0 += __shfl_xor_sync(0xffffffff, d0, o);
+        const float bias0 = hasSink ? -sink0 : 0.f;
+        const float s0 = __fadd_rn(__fmul_rn(d0, scale), bias0);
+        const float mn0 = fmaxf(m0, s0);
+        const float a0 = __expf(m0 - mn0);
+        const float b0 = __expf(s0 - mn0);
+        l0 = l0 * a0 + b0;
+        m0 = mn0;
+#pragma unroll
+        for (int u = 0; u < 8; ++u) {
+          const int d = lane + 32 * u;
+          if (u < vRegDims && d < valueDim) acc0[u] = fmaf(b0, __half2float(vr[d]), acc0[u] * a0);
+        }
+      }
+    }
+    if (act1 && pos1 >= prefLen) {
+      const __half *sk1 = sufKC + (size_t)seq1 * sufCap * kRowStride;
+      const __half *sv1 = sufVC + (size_t)seq1 * sufCap * vRowStride;
+      const int sStart1 = max(prefLen, first1);
+      for (int p = sStart1; p <= pos1; ++p) {
+        const size_t slotIdx = (size_t)((p - prefLen) % sufCap);
+        const __half *kr = sk1 + slotIdx * kRowStride + (size_t)kvh * keyDim;
+        const __half *vr = sv1 + slotIdx * vRowStride + (size_t)kvh * valueDim;
+        float d1 = 0.f;
+        for (int d = lane; d < keyDim; d += 32) {
+          d1 = fmaf(__half2float(sQ16[warp + 8][d]), __half2float(kr[d]), d1);
+        }
+        for (int o = 16; o > 0; o >>= 1) d1 += __shfl_xor_sync(0xffffffff, d1, o);
+        const float bias1 = hasSink ? -sink1 : 0.f;
+        const float s1 = __fadd_rn(__fmul_rn(d1, scale), bias1);
+        const float mn1 = fmaxf(m1, s1);
+        const float a1 = __expf(m1 - mn1);
+        const float b1 = __expf(s1 - mn1);
+        l1 = l1 * a1 + b1;
+        m1 = mn1;
+#pragma unroll
+        for (int u = 0; u < 8; ++u) {
+          const int d = lane + 32 * u;
+          if (u < vRegDims && d < valueDim) acc1[u] = fmaf(b1, __half2float(vr[d]), acc1[u] * a1);
+        }
+      }
+    }
+  }
+
+  if (act0) {
+    const size_t base0 = ((size_t)seq0 * heads + h) * nSplits + sp;
+    float *po0 = partOut + base0 * valueDim;
+#pragma unroll
+    for (int u = 0; u < 8; ++u) {
+      const int d = lane + 32 * u;
+      if (u < vRegDims && d < valueDim) po0[d] = acc0[u];
+    }
+    if (lane == 0) {
+      partML[base0 * 2 + 0] = m0;
+      partML[base0 * 2 + 1] = l0;
+    }
+  }
+  if (act1) {
+    const size_t base1 = ((size_t)seq1 * heads + h) * nSplits + sp;
+    float *po1 = partOut + base1 * valueDim;
+#pragma unroll
+    for (int u = 0; u < 8; ++u) {
+      const int d = lane + 32 * u;
+      if (u < vRegDims && d < valueDim) po1[d] = acc1[u];
+    }
+    if (lane == 0) {
+      partML[base1 * 2 + 0] = m1;
+      partML[base1 * 2 + 1] = l1;
+    }
+  }
+}
+
+extern "C" int fcuda_cascade_attend_mma_f16(const float *q, const float *sinks, const __half *prefKC, const __half *prefVC,
+                                            const __half *sufKC, const __half *sufVC, float *partOut, float *partML,
+                                            float *out, const int32_t *positions, int heads, int kvHeads, int keyDim,
+                                            int valueDim, int window, int prefLen, int sufCap, float scale,
+                                            int hasSink, int C) {
+  if (C <= 0) return 0;
+  if (keyDim <= 0 || keyDim > FAK_CASCADE_MAX_DIM || (keyDim % 16) != 0) return -1;
+  const int nSplits = FAK_CASCADE_SPLITS;
+  const int qBlocks = (C + 15) / 16;
+  dim3 gridSplit(heads, qBlocks, nSplits);
+  dim3 blockSplit(FAK_CASCADE_WARPS * 32);
+  k_cascade_stage1_mma_split<<<gridSplit, blockSplit, 0, 0>>>(
+      q, sinks, prefKC, prefVC, sufKC, sufVC, partOut, partML, positions, heads, kvHeads, keyDim,
+      valueDim, window, prefLen, sufCap, scale, hasSink, C, nSplits);
+  dim3 gridReduce(heads, C);
+  dim3 blockReduce(valueDim);
+  k_cascade_attend_reduce<<<gridReduce, blockReduce, 0, 0>>>(partOut, partML, out, heads, valueDim, nSplits, C);
+  return (int)cudaGetLastError();
 }
 
 #endif
