@@ -45,6 +45,9 @@ func (s *WeightSource) EstimateLoadBytes() (int64, error) {
 		if err != nil {
 			return 0, fmt.Errorf("gguf: estimate tensor %s: %w", info.Name, err)
 		}
+		if total > math.MaxUint64-n {
+			return 0, fmt.Errorf("gguf: estimated load bytes overflow uint64")
+		}
 		total += n
 	}
 	if total > math.MaxInt64 {

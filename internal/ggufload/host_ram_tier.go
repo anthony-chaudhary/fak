@@ -119,8 +119,11 @@ func HostRAMNeededForAll(info HostRAMBudgetInfo, need, headroomMin, headroomPct 
 		return need - info.Budget
 	}
 	hMin, hPct := normalizeHostRAMHeadroom(headroomMin, headroomPct)
-	floor := need + hMin - info.Available
 	denom := 100 - hPct
+	if denom <= 0 {
+		return need - info.Budget
+	}
+	floor := need + hMin - info.Available
 	pct := (need*100 + info.Total*hPct - info.Available*100 + denom - 1) / denom
 	return max(0, floor, pct)
 }

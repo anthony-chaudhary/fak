@@ -2,6 +2,7 @@ package ggufload
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -431,8 +432,18 @@ func splitGLMMoeDsaExpertsRawQuant(arch string, layer int, proj string, shape []
 	if in%blockWeights != 0 {
 		return nil, false, nil // not row-aligned -> caller dequant-splits to f32 instead
 	}
+	if out > math.MaxInt/in {
+		return nil, false, fmt.Errorf("gguf: glm_moe_dsa raw-quant expert blob [%d,%d,%d] element count overflows int", e, out, in)
+	}
 	per := out * in
-	perBytes := (per / blockWeights) * blockBytes
+	blocks := per / blockWeights
+	if blocks > math.MaxInt/blockBytes {
+		return nil, false, fmt.Errorf("gguf: glm_moe_dsa raw-quant expert blob [%d,%d,%d] payload bytes overflow int", e, out, in)
+	}
+	perBytes := blocks * blockBytes
+	if e > math.MaxInt/perBytes {
+		return nil, false, fmt.Errorf("gguf: glm_moe_dsa raw-quant expert blob [%d,%d,%d] total payload bytes overflow int", e, out, in)
+	}
 	if len(raw) != e*perBytes {
 		return nil, false, fmt.Errorf("gguf: glm_moe_dsa raw-quant expert blob [%d,%d,%d] has %d raw bytes, want %d (blockWeights=%d blockBytes=%d)", e, out, in, len(raw), e*perBytes, blockWeights, blockBytes)
 	}
