@@ -11,6 +11,13 @@ int fcuda_cascade_attend_f32(
     int valueDim, int window, int prefLen, int sufCap, float scale,
     int hasSink, int C);
 
+int fcuda_cascade_attend_f16(
+    const float *q, const float *sinks, const void *prefKC, const void *prefVC,
+    const void *sufKC, const void *sufVC, float *partOut, float *partML,
+    float *out, const int32_t *positions, int heads, int kvHeads, int keyDim,
+    int valueDim, int window, int prefLen, int sufCap, float scale,
+    int hasSink, int C);
+
 int fcuda_cascade_attend_mma_f16(
     const float *q, const float *sinks, const void *prefKC, const void *prefVC,
     const void *sufKC, const void *sufVC, float *partOut, float *partML,

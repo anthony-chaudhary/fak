@@ -300,6 +300,8 @@ HEADERS += ("internal/compute/cuda_inkling2_prefill.h", "internal/compute/cuda_i
 # cuda/inkling2_verify_*.cuh, ...) are defined in device units that cuda_kernels.cu includes; their
 # prototypes live in one dedicated ABI header rather than in each .cuh source body.
 HEADERS += ("internal/compute/cuda_inkling2_kernels.h",)
+# Cascade attention exports declare their C seam in a dedicated header included by the cascade CGo bindings.
+HEADERS += ("internal/compute/cuda_cascade_cgo.h",)
 HEADERS_LABEL = ", ".join(HEADERS)
 BINDINGS += ("internal/compute/cuda_inkling2.go", "internal/compute/cuda_inkling2_prefill.go",
              "internal/compute/cuda_inkling2_batch.go")
