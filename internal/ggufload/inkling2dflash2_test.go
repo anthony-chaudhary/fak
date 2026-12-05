@@ -70,16 +70,37 @@ func TestInkling2DFlash2CheckpointShapes(t *testing.T) {
 	}
 }
 
-func TestInkling2DFlash2ConfigRefusesDrift(t *testing.T) {
-	good := `{"architectures":["DFlash2DraftModel"],"num_hidden_layers":5,"intermediate_size":6912,"hidden_size":2304,
+const inkling2DFlash2TestConfig = `{"architectures":["DFlash2DraftModel"],"num_hidden_layers":5,"intermediate_size":6912,"hidden_size":2304,
 		"vocab_size":201024,"head_dim":128,"num_attention_heads":32,"num_key_value_heads":8,"sliding_window":2048,
 		"is_causal":false,"attention_bias":false,"hidden_act":"silu","rms_norm_eps":1e-6,"tie_word_embeddings":false,
 		"num_target_layers":48,"rope_parameters":{"rope_theta":10000.0,"rope_type":"default"},
 		"dflash_config":{"block_size":8,"conv_group_size":16,"conv_kernel_size":2,"final_logit_softcapping":30.0,
 		"mask_token_id":200056,"selector_rank":256,"selector_softcap_mode":"after_correction","selector_top_k":16,
 		"target_layer_ids":[5,23,41,48]}}`
+
+func TestOpenInkling2DFlash2ReportsMissingTensor(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, inkling2DFlash2Config), []byte(inkling2DFlash2TestConfig), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const header = "{}"
+	weights := append(binary.LittleEndian.AppendUint64(nil, uint64(len(header))), header...)
+	if err := os.WriteFile(filepath.Join(dir, inkling2DFlash2Weights), weights, 0600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := OpenInkling2DFlash2(dir)
+	if m != nil {
+		m.Close()
+		t.Fatal("checkpoint with no tensors opened")
+	}
+	if err == nil || !strings.HasPrefix(err.Error(), "inkling2 dflash2: missing tensor ") {
+		t.Fatalf("empty checkpoint error = %v, want missing tensor", err)
+	}
+}
+
+func TestInkling2DFlash2ConfigRefusesDrift(t *testing.T) {
 	var c Inkling2DFlash2Config
-	if err := json.Unmarshal([]byte(good), &c); err != nil {
+	if err := json.Unmarshal([]byte(inkling2DFlash2TestConfig), &c); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.validate(); err != nil {

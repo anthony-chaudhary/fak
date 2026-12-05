@@ -173,10 +173,10 @@ func Inkling2DFlash2AdjacentDir(ggufPath string) (string, error) {
 	return dir, nil
 }
 
-// OpenInkling2DFlash2 reads dir/config.json and maps dir/model.safetensors,
+// OpenInkling2DFlash2 reads dir/config.json and loads dir/model.safetensors,
 // refusing any geometry, dtype, shape, missing, extra or overlapping tensor.
-// The mapping is cached for the process: reopening an unchanged checkpoint
-// returns a handle on the same mapping, and Close releases only the handle.
+// The weights are cached for the process: reopening an unchanged checkpoint
+// returns a handle on the same data, and Close releases only the handle.
 func OpenInkling2DFlash2(dir string) (*Inkling2DFlash2Model, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, inkling2DFlash2Config))
 	if err != nil {
@@ -202,7 +202,7 @@ func openInkling2DFlash2Mapped(dir string, raw []byte) (*Inkling2DFlash2Model, e
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	data, closer, _, err := model.MmapOpen(filepath.Join(dir, inkling2DFlash2Weights))
+	data, closer, err := inkling2MapFile(filepath.Join(dir, inkling2DFlash2Weights))
 	if err != nil {
 		return nil, err
 	}
