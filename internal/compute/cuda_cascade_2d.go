@@ -2,32 +2,7 @@
 
 package compute
 
-/*
-#include <stdint.h>
-#include "cuda_backend.h"
-
-int fcuda_cascade_attend_f32(
-    const float *q, const float *sinks, const float *prefKC, const float *prefVC,
-    const float *sufKC, const float *sufVC, float *partOut, float *partML,
-    float *out, const int32_t *positions, int heads, int kvHeads, int keyDim,
-    int valueDim, int window, int prefLen, int sufCap, float scale,
-    int hasSink, int C);
-
-int fcuda_cascade_2d_attend_fp8(
-    const float *q, const float *prefK, const float *prefV,
-    const uint8_t *sufK, const uint8_t *sufV,
-    const float *sufScaleK, const float *sufScaleV,
-    float *partOut, float *partML, float *out,
-    int C, int P, int S, int heads, int kvHeads, int headDim,
-    int bm, int nSplits, float scale, void *stream);
-
-int fcuda_cascade_2d_attend_q8_0(
-    const float *q, const float *prefK, const float *prefV,
-    const uint8_t *sufK, const uint8_t *sufV,
-    float *partOut, float *partML, float *out,
-    int C, int P, int S, int heads, int kvHeads, int headDim,
-    int bm, int nSplits, float scale, void *stream);
-*/
+// #include "cuda_cascade_cgo.h"
 import "C"
 
 import (
@@ -116,6 +91,67 @@ func cudaCascade1DAttendF32Raw(dq, dpk, dpv, dsk, dsv, dPartOut, dPartML, dOut, 
 	)
 	if st != 0 {
 		return fmt.Errorf("fcuda_cascade_attend_f32 failed: %d", int(st))
+	}
+	return nil
+}
+
+func cudaCascadeAttendMMAF16Raw(dq, sinks, dpk, dpv, dsk, dsv, dPartOut, dPartML, dOut, dpos unsafe.Pointer, heads, kvHeads, keyDim, valueDim, window, pLen, sufCap int, scale float32, hasSink, cAgents int) error {
+	st := C.fcuda_cascade_attend_mma_f16(
+		(*C.float)(dq), (*C.float)(sinks), dpk, dpv,
+		dsk, dsv,
+		(*C.float)(dPartOut), (*C.float)(dPartML), (*C.float)(dOut),
+		(*C.int32_t)(dpos), C.int(heads), C.int(kvHeads), C.int(keyDim),
+		C.int(valueDim), C.int(window), C.int(pLen), C.int(sufCap), C.float(scale), C.int(hasSink), C.int(cAgents),
+	)
+	if st != 0 {
+		return fmt.Errorf("fcuda_cascade_attend_mma_f16 failed: %d", int(st))
+	}
+	return nil
+}
+
+func cudaCascade2DAttendPrefF16Raw(dq, dpk, dpv, dsufK, dsufV, dsufScK, dsufScV, dPartOut, dPartML, dOut unsafe.Pointer, cAgents, pLen, sLen, heads, kvHeads, headDim, bm, nSplits int, scale float32) error {
+	st := C.fcuda_cascade_2d_attend_pref_f16(
+		(*C.float)(dq), dpk, dpv,
+		(*C.uint8_t)(dsufK), (*C.uint8_t)(dsufV),
+		(*C.float)(dsufScK), (*C.float)(dsufScV),
+		(*C.float)(dPartOut), (*C.float)(dPartML), (*C.float)(dOut),
+		C.int(cAgents), C.int(pLen), C.int(sLen), C.int(heads), C.int(kvHeads), C.int(headDim),
+		C.int(bm), C.int(nSplits), C.float(scale), nil,
+	)
+	if st != 0 {
+		return fmt.Errorf("fcuda_cascade_2d_attend_pref_f16 failed: %d", int(st))
+	}
+	return nil
+}
+
+func cudaCascade2DAttendPrefFP8Raw(dq, dpk, dpv, dpkSc, dpvSc, dsufK, dsufV, dsufScK, dsufScV, dPartOut, dPartML, dOut unsafe.Pointer, cAgents, pLen, sLen, heads, kvHeads, headDim, bm, nSplits int, scale float32) error {
+	st := C.fcuda_cascade_2d_attend_pref_fp8(
+		(*C.float)(dq), (*C.uint8_t)(dpk), (*C.uint8_t)(dpv),
+		(*C.float)(dpkSc), (*C.float)(dpvSc),
+		(*C.uint8_t)(dsufK), (*C.uint8_t)(dsufV),
+		(*C.float)(dsufScK), (*C.float)(dsufScV),
+		(*C.float)(dPartOut), (*C.float)(dPartML), (*C.float)(dOut),
+		C.int(cAgents), C.int(pLen), C.int(sLen), C.int(heads), C.int(kvHeads), C.int(headDim),
+		C.int(bm), C.int(nSplits), C.float(scale), nil,
+	)
+	if st != 0 {
+		return fmt.Errorf("fcuda_cascade_2d_attend_pref_fp8 failed: %d", int(st))
+	}
+	return nil
+}
+
+func cudaCascade2DAttendPrefNVFP4Raw(dq, dpk, dpv, dpkSc, dpvSc, dsufK, dsufV, dsufScK, dsufScV, dPartOut, dPartML, dOut unsafe.Pointer, cAgents, pLen, sLen, heads, kvHeads, headDim, bm, nSplits int, scale float32) error {
+	st := C.fcuda_cascade_2d_attend_pref_nvfp4(
+		(*C.float)(dq), (*C.uint8_t)(dpk), (*C.uint8_t)(dpv),
+		(*C.float)(dpkSc), (*C.float)(dpvSc),
+		(*C.uint8_t)(dsufK), (*C.uint8_t)(dsufV),
+		(*C.float)(dsufScK), (*C.float)(dsufScV),
+		(*C.float)(dPartOut), (*C.float)(dPartML), (*C.float)(dOut),
+		C.int(cAgents), C.int(pLen), C.int(sLen), C.int(heads), C.int(kvHeads), C.int(headDim),
+		C.int(bm), C.int(nSplits), C.float(scale), nil,
+	)
+	if st != 0 {
+		return fmt.Errorf("fcuda_cascade_2d_attend_pref_nvfp4 failed: %d", int(st))
 	}
 	return nil
 }

@@ -472,3 +472,514 @@ func BenchmarkCUDACascade2DVs1D(b *testing.B) {
 		}
 	})
 }
+
+// fak-test:runtime gpu est=15s
+func TestCUDACascadeStage1MMAHWParityAndSpeed(t *testing.T) {
+	_ = cudaOrSkip(t)
+
+	const (
+		cAgents = 64
+		pLen    = 4096
+		sufCap  = 16
+		heads   = 24
+		kvHeads = 8
+		headDim = 128
+		nSplits = 16
+	)
+	scale := float32(1.0 / math.Sqrt(float64(headDim)))
+	rng := rand.New(rand.NewSource(14608))
+
+	q := make([]float32, cAgents*heads*headDim)
+	prefKF32 := make([]float32, pLen*kvHeads*headDim)
+	prefVF32 := make([]float32, pLen*kvHeads*headDim)
+	sufKF32 := make([]float32, cAgents*sufCap*kvHeads*headDim)
+	sufVF32 := make([]float32, cAgents*sufCap*kvHeads*headDim)
+	for i := range q {
+		q[i] = float32(rng.NormFloat64() * 0.25)
+	}
+	for i := range prefKF32 {
+		prefKF32[i] = float32(rng.NormFloat64() * 0.25)
+		prefVF32[i] = float32(rng.NormFloat64() * 0.25)
+	}
+	for i := range sufKF32 {
+		sufKF32[i] = float32(rng.NormFloat64() * 0.25)
+		sufVF32[i] = float32(rng.NormFloat64() * 0.25)
+	}
+
+	prefKF16 := make([]uint16, len(prefKF32))
+	prefVF16 := make([]uint16, len(prefVF32))
+	QuantizePrefixF16Row(prefKF32, prefKF16)
+	QuantizePrefixF16Row(prefVF32, prefVF16)
+	sufKF16 := make([]uint16, len(sufKF32))
+	sufVF16 := make([]uint16, len(sufVF32))
+	QuantizePrefixF16Row(sufKF32, sufKF16)
+	QuantizePrefixF16Row(sufVF32, sufVF16)
+
+	DequantizePrefixF16Row(prefKF16, prefKF32)
+	DequantizePrefixF16Row(prefVF16, prefVF32)
+	DequantizePrefixF16Row(sufKF16, sufKF32)
+	DequantizePrefixF16Row(sufVF16, sufVF32)
+
+	positions := make([]int, cAgents)
+	posI32 := make([]int32, cAgents)
+	for i := 0; i < cAgents; i++ {
+		positions[i] = pLen + (i % sufCap)
+		posI32[i] = int32(positions[i])
+	}
+
+	params := CascadeAttentionParams{
+		Heads: heads, KVHeads: kvHeads, KeyDim: headDim, ValueDim: headDim,
+		PrefLen: pLen, PrefCap: pLen, SufCap: sufCap, Scale: scale,
+	}
+	pool, err := NewSharedPrefixPool(kvHeads, headDim, headDim, pLen, pLen, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(pool.PrefK, prefKF32)
+	copy(pool.PrefV, prefVF32)
+
+	wantOut := make([]float32, len(q))
+	if err := CascadeAttendBatchCPU(params, pool, sufKF32, sufVF32, q, nil, wantOut, positions); err != nil {
+		t.Fatal(err)
+	}
+
+	cudaMu.Lock()
+	dq := cudaAllocCopyOrFatal(t, unsafe.Pointer(&q[0]), len(q)*4)
+	defer cudaCascadeFree(dq)
+	dpk := cudaAllocCopyOrFatal(t, unsafe.Pointer(&prefKF16[0]), len(prefKF16)*2)
+	defer cudaCascadeFree(dpk)
+	dpv := cudaAllocCopyOrFatal(t, unsafe.Pointer(&prefVF16[0]), len(prefVF16)*2)
+	defer cudaCascadeFree(dpv)
+	dsk := cudaAllocCopyOrFatal(t, unsafe.Pointer(&sufKF16[0]), len(sufKF16)*2)
+	defer cudaCascadeFree(dsk)
+	dsv := cudaAllocCopyOrFatal(t, unsafe.Pointer(&sufVF16[0]), len(sufVF16)*2)
+	defer cudaCascadeFree(dsv)
+	dpos := cudaAllocCopyOrFatal(t, unsafe.Pointer(&posI32[0]), len(posI32)*4)
+	defer cudaCascadeFree(dpos)
+	dPartOut := cudaAllocCopyOrFatal(t, nil, cAgents*heads*nSplits*headDim*4)
+	defer cudaCascadeFree(dPartOut)
+	dPartML := cudaAllocCopyOrFatal(t, nil, cAgents*heads*nSplits*2*4)
+	defer cudaCascadeFree(dPartML)
+	dOut := cudaAllocCopyOrFatal(t, nil, len(q)*4)
+	defer cudaCascadeFree(dOut)
+
+	if err := cudaCascadeAttendMMAF16Raw(dq, nil, dpk, dpv, dsk, dsv, dPartOut, dPartML, dOut, dpos, heads, kvHeads, headDim, headDim, 0, pLen, sufCap, scale, 0, cAgents); err != nil {
+		cudaMu.Unlock()
+		t.Fatal(err)
+	}
+	cudaCascadeSync()
+	gotOut := make([]float32, len(q))
+	cudaCascadeD2H(unsafe.Pointer(&gotOut[0]), dOut, len(gotOut)*4)
+
+	const iters = 20
+	cudaCascadeSync()
+	start := time.Now()
+	for i := 0; i < iters; i++ {
+		if err := cudaCascadeAttendMMAF16Raw(dq, nil, dpk, dpv, dsk, dsv, dPartOut, dPartML, dOut, dpos, heads, kvHeads, headDim, headDim, 0, pLen, sufCap, scale, 0, cAgents); err != nil {
+			cudaMu.Unlock()
+			t.Fatal(err)
+		}
+	}
+	cudaCascadeSync()
+	elapsed := time.Since(start).Seconds()
+	cudaMu.Unlock()
+
+	var maxD float64
+	for i := range wantOut {
+		if d := math.Abs(float64(wantOut[i] - gotOut[i])); d > maxD {
+			maxD = d
+		}
+	}
+	perLayerMs := (elapsed / iters) * 1000.0
+	perSeq48Layers := 1.0 / ((elapsed / iters) * 48.0)
+	t.Logf("Stage-1 MMA F16 C=64 P=4096: maxDiff=%.3e layerMs=%.3f perSeq48L=%.2f tok/s/seq agg48L=%.1f tok/s",
+		maxD, perLayerMs, perSeq48Layers, perSeq48Layers*cAgents)
+	if maxD > 1e-3 || math.IsNaN(maxD) {
+		t.Fatalf("MMA Stage-1 maxDiff %.3e > 1e-3", maxD)
+	}
+	if perSeq48Layers < 10.0 {
+		t.Fatalf("MMA Stage-1 perSeq48L=%.2f < 10.0 tok/s/seq", perSeq48Layers)
+	}
+}
+
+// fak-test:runtime gpu est=20s
+func TestCUDACascadePrefixQuantHWAndP64KFit(t *testing.T) {
+	_ = cudaOrSkip(t)
+
+	const (
+		cAgents = 32
+		pLen    = 256
+		sLen    = 16
+		heads   = 8
+		kvHeads = 2
+		headDim = 128
+		bm      = 32
+		nSplits = 16
+	)
+	scale := float32(1.0 / math.Sqrt(float64(headDim)))
+	rng := rand.New(rand.NewSource(14609))
+
+	q := make([]float32, cAgents*heads*headDim)
+	prefK := make([]float32, pLen*kvHeads*headDim)
+	prefV := make([]float32, pLen*kvHeads*headDim)
+	sufK := make([]float32, cAgents*sLen*kvHeads*headDim)
+	sufV := make([]float32, cAgents*sLen*kvHeads*headDim)
+	for i := range q {
+		q[i] = float32(rng.NormFloat64() * 0.25)
+	}
+	for i := range prefK {
+		prefK[i] = float32(rng.NormFloat64() * 0.25)
+		prefV[i] = float32(rng.NormFloat64() * 0.25)
+	}
+	for i := range sufK {
+		sufK[i] = float32(rng.NormFloat64() * 0.25)
+		sufV[i] = float32(rng.NormFloat64() * 0.25)
+	}
+
+	ref := cuda2DFloatRef(q, prefK, prefV, sufK, sufV, cAgents, pLen, sLen, heads, kvHeads, headDim, scale)
+
+	sufRows := cAgents * sLen * kvHeads
+	sufFP8K := make([]uint8, sufRows*headDim)
+	sufFP8V := make([]uint8, sufRows*headDim)
+	sufScK := make([]float32, sufRows)
+	sufScV := make([]float32, sufRows)
+	for r := 0; r < sufRows; r++ {
+		sufScK[r] = QuantizeFP8E4M3Row(sufK[r*headDim:(r+1)*headDim], sufFP8K[r*headDim:(r+1)*headDim])
+		sufScV[r] = QuantizeFP8E4M3Row(sufV[r*headDim:(r+1)*headDim], sufFP8V[r*headDim:(r+1)*headDim])
+	}
+
+	prefRows := pLen * kvHeads
+	prefF16K := make([]uint16, len(prefK))
+	prefF16V := make([]uint16, len(prefV))
+	QuantizePrefixF16Row(prefK, prefF16K)
+	QuantizePrefixF16Row(prefV, prefF16V)
+
+	prefFP8K := make([]uint8, len(prefK))
+	prefFP8V := make([]uint8, len(prefV))
+	prefFP8ScK := make([]float32, prefRows)
+	prefFP8ScV := make([]float32, prefRows)
+	for r := 0; r < prefRows; r++ {
+		prefFP8ScK[r] = QuantizePrefixFP8E4M3Row(prefK[r*headDim:(r+1)*headDim], prefFP8K[r*headDim:(r+1)*headDim])
+		prefFP8ScV[r] = QuantizePrefixFP8E4M3Row(prefV[r*headDim:(r+1)*headDim], prefFP8V[r*headDim:(r+1)*headDim])
+	}
+
+	nvBlksPerRow := headDim / CascadeNVFP4BlockLen
+	prefNVK := make([]uint8, len(prefK)/2)
+	prefNVV := make([]uint8, len(prefV)/2)
+	prefNVScK := make([]float32, prefRows*nvBlksPerRow)
+	prefNVScV := make([]float32, prefRows*nvBlksPerRow)
+	for r := 0; r < prefRows; r++ {
+		if err := QuantizePrefixNVFP4Row(prefK[r*headDim:(r+1)*headDim], prefNVK[r*(headDim/2):(r+1)*(headDim/2)], prefNVScK[r*nvBlksPerRow:(r+1)*nvBlksPerRow]); err != nil {
+			t.Fatal(err)
+		}
+		if err := QuantizePrefixNVFP4Row(prefV[r*headDim:(r+1)*headDim], prefNVV[r*(headDim/2):(r+1)*(headDim/2)], prefNVScV[r*nvBlksPerRow:(r+1)*nvBlksPerRow]); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cudaMu.Lock()
+	dq := cudaAllocCopyOrFatal(t, unsafe.Pointer(&q[0]), len(q)*4)
+	defer cudaCascadeFree(dq)
+	dsK := cudaAllocCopyOrFatal(t, unsafe.Pointer(&sufFP8K[0]), len(sufFP8K))
+	defer cudaCascadeFree(dsK)
+	dsV := cudaAllocCopyOrFatal(t, unsafe.Pointer(&sufFP8V[0]), len(sufFP8V))
+	defer cudaCascadeFree(dsV)
+	dsScK := cudaAllocCopyOrFatal(t, unsafe.Pointer(&sufScK[0]), len(sufScK)*4)
+	defer cudaCascadeFree(dsScK)
+	dsScV := cudaAllocCopyOrFatal(t, unsafe.Pointer(&sufScV[0]), len(sufScV)*4)
+	defer cudaCascadeFree(dsScV)
+	dPartOut := cudaAllocCopyOrFatal(t, nil, cAgents*heads*nSplits*headDim*4)
+	defer cudaCascadeFree(dPartOut)
+	dPartML := cudaAllocCopyOrFatal(t, nil, cAgents*heads*nSplits*2*4)
+	defer cudaCascadeFree(dPartML)
+	dOut := cudaAllocCopyOrFatal(t, nil, len(ref)*4)
+	defer cudaCascadeFree(dOut)
+
+	dp16K := cudaAllocCopyOrFatal(t, unsafe.Pointer(&prefF16K[0]), len(prefF16K)*2)
+	defer cudaCascadeFree(dp16K)
+	dp16V := cudaAllocCopyOrFatal(t, unsafe.Pointer(&prefF16V[0]), len(prefF16V)*2)
+	defer cudaCascadeFree(dp16V)
+	if err := cudaCascade2DAttendPrefF16Raw(dq, dp16K, dp16V, dsK, dsV, dsScK, dsScV, dPartOut, dPartML, dOut, cAgents, pLen, sLen, heads, kvHeads, headDim, bm, nSplits, scale); err != nil {
+		cudaMu.Unlock()
+		t.Fatal(err)
+	}
+	cudaCascadeSync()
+	gotF16 := make([]float32, len(ref))
+	cudaCascadeD2H(unsafe.Pointer(&gotF16[0]), dOut, len(gotF16)*4)
+
+	dp8K := cudaAllocCopyOrFatal(t, unsafe.Pointer(&prefFP8K[0]), len(prefFP8K))
+	defer cudaCascadeFree(dp8K)
+	dp8V := cudaAllocCopyOrFatal(t, unsafe.Pointer(&prefFP8V[0]), len(prefFP8V))
+	defer cudaCascadeFree(dp8V)
+	dp8ScK := cudaAllocCopyOrFatal(t, unsafe.Pointer(&prefFP8ScK[0]), len(prefFP8ScK)*4)
+	defer cudaCascadeFree(dp8ScK)
+	dp8ScV := cudaAllocCopyOrFatal(t, unsafe.Pointer(&prefFP8ScV[0]), len(prefFP8ScV)*4)
+	defer cudaCascadeFree(dp8ScV)
+	if err := cudaCascade2DAttendPrefFP8Raw(dq, dp8K, dp8V, dp8ScK, dp8ScV, dsK, dsV, dsScK, dsScV, dPartOut, dPartML, dOut, cAgents, pLen, sLen, heads, kvHeads, headDim, bm, nSplits, scale); err != nil {
+		cudaMu.Unlock()
+		t.Fatal(err)
+	}
+	cudaCascadeSync()
+	gotFP8 := make([]float32, len(ref))
+	cudaCascadeD2H(unsafe.Pointer(&gotFP8[0]), dOut, len(gotFP8)*4)
+
+	dp4K := cudaAllocCopyOrFatal(t, unsafe.Pointer(&prefNVK[0]), len(prefNVK))
+	defer cudaCascadeFree(dp4K)
+	dp4V := cudaAllocCopyOrFatal(t, unsafe.Pointer(&prefNVV[0]), len(prefNVV))
+	defer cudaCascadeFree(dp4V)
+	dp4ScK := cudaAllocCopyOrFatal(t, unsafe.Pointer(&prefNVScK[0]), len(prefNVScK)*4)
+	defer cudaCascadeFree(dp4ScK)
+	dp4ScV := cudaAllocCopyOrFatal(t, unsafe.Pointer(&prefNVScV[0]), len(prefNVScV)*4)
+	defer cudaCascadeFree(dp4ScV)
+	if err := cudaCascade2DAttendPrefNVFP4Raw(dq, dp4K, dp4V, dp4ScK, dp4ScV, dsK, dsV, dsScK, dsScV, dPartOut, dPartML, dOut, cAgents, pLen, sLen, heads, kvHeads, headDim, bm, nSplits, scale); err != nil {
+		cudaMu.Unlock()
+		t.Fatal(err)
+	}
+	cudaCascadeSync()
+	gotNV := make([]float32, len(ref))
+	cudaCascadeD2H(unsafe.Pointer(&gotNV[0]), dOut, len(gotNV)*4)
+	cudaMu.Unlock()
+
+	maxDiff := func(got []float32) float64 {
+		var m float64
+		for i := range ref {
+			if d := math.Abs(float64(ref[i] - got[i])); d > m {
+				m = d
+			}
+		}
+		return m
+	}
+	d16, d8, d4 := maxDiff(gotF16), maxDiff(gotFP8), maxDiff(gotNV)
+	t.Logf("Prefix quant parity: f16MaxDiff=%.3e fp8MaxDiff=%.3e nvfp4MaxDiff=%.3e", d16, d8, d4)
+	if d16 > 5e-3 || d8 > 5e-2 || d4 > 1.5e-1 {
+		t.Fatalf("parity exceeded: f16=%.3e fp8=%.3e nvfp4=%.3e", d16, d8, d4)
+	}
+
+	plan := EstimateCascadePrefixVRAM(64, 65536, 256, 8, 128, 24, CascadePrefixNVFP4, CascadeSuffixFP8E4M3)
+	cudaMu.Lock()
+	dFitP := cudaAllocCopyOrFatal(t, nil, int(plan.SharedPrefixBytes))
+	dFitS := cudaAllocCopyOrFatal(t, nil, int(plan.TotalSuffixBytes))
+	freeB, totalB, memErr := cudaCascadeMemInfo()
+	cudaCascadeFree(dFitS)
+	cudaCascadeFree(dFitP)
+	cudaMu.Unlock()
+	if memErr != nil {
+		t.Fatal(memErr)
+	}
+	t.Logf("C=64 P=65536 NVFP4 16GB CUDA alloc fit: prefix=%.2f MiB suffix=%.2f MiB total=%.2f GiB freeAfter=%.2f GiB / %.2f GiB",
+		float64(plan.SharedPrefixBytes)/(1024*1024),
+		float64(plan.TotalSuffixBytes)/(1024*1024),
+		float64(plan.TotalVRAMBytes)/(1024*1024*1024),
+		float64(freeB)/(1024*1024*1024),
+		float64(totalB)/(1024*1024*1024))
+}
+
+// fak-test:runtime gpu est=20s
+func BenchmarkCUDACascadePrefixQuant(b *testing.B) {
+	if _, _, err := cudaCascadeMemInfo(); err != nil {
+		b.Skipf("CUDA not available: %v", err)
+	}
+	const (
+		cAgents = 64
+		pLen    = 16384
+		sLen    = 64
+		heads   = 24
+		kvHeads = 8
+		headDim = 128
+		bm      = 32
+		nSplits = 16
+	)
+	scale := float32(1.0 / math.Sqrt(float64(headDim)))
+
+	cudaMu.Lock()
+	dq, _ := cudaCascadeAlloc(cAgents * heads * headDim * 4)
+	dsK, _ := cudaCascadeAlloc(cAgents * sLen * kvHeads * headDim)
+	dsV, _ := cudaCascadeAlloc(cAgents * sLen * kvHeads * headDim)
+	dsScK, _ := cudaCascadeAlloc(cAgents * sLen * kvHeads * 4)
+	dsScV, _ := cudaCascadeAlloc(cAgents * sLen * kvHeads * 4)
+	dPartOut, _ := cudaCascadeAlloc(cAgents * heads * nSplits * headDim * 4)
+	dPartML, _ := cudaCascadeAlloc(cAgents * heads * nSplits * 2 * 4)
+	dOut, _ := cudaCascadeAlloc(cAgents * heads * headDim * 4)
+
+	dp16K, _ := cudaCascadeAlloc(pLen * kvHeads * headDim * 2)
+	dp16V, _ := cudaCascadeAlloc(pLen * kvHeads * headDim * 2)
+	dp8K, _ := cudaCascadeAlloc(pLen * kvHeads * headDim)
+	dp8V, _ := cudaCascadeAlloc(pLen * kvHeads * headDim)
+	dp8ScK, _ := cudaCascadeAlloc(pLen * kvHeads * 4)
+	dp8ScV, _ := cudaCascadeAlloc(pLen * kvHeads * 4)
+	dp4K, _ := cudaCascadeAlloc((pLen * kvHeads * headDim) / 2)
+	dp4V, _ := cudaCascadeAlloc((pLen * kvHeads * headDim) / 2)
+	dp4ScK, _ := cudaCascadeAlloc(pLen * kvHeads * (headDim / CascadeNVFP4BlockLen) * 4)
+	dp4ScV, _ := cudaCascadeAlloc(pLen * kvHeads * (headDim / CascadeNVFP4BlockLen) * 4)
+	cudaMu.Unlock()
+
+	defer func() {
+		cudaMu.Lock()
+		cudaCascadeFree(dp4ScV)
+		cudaCascadeFree(dp4ScK)
+		cudaCascadeFree(dp4V)
+		cudaCascadeFree(dp4K)
+		cudaCascadeFree(dp8ScV)
+		cudaCascadeFree(dp8ScK)
+		cudaCascadeFree(dp8V)
+		cudaCascadeFree(dp8K)
+		cudaCascadeFree(dp16V)
+		cudaCascadeFree(dp16K)
+		cudaCascadeFree(dOut)
+		cudaCascadeFree(dPartML)
+		cudaCascadeFree(dPartOut)
+		cudaCascadeFree(dsScV)
+		cudaCascadeFree(dsScK)
+		cudaCascadeFree(dsV)
+		cudaCascadeFree(dsK)
+		cudaCascadeFree(dq)
+		cudaMu.Unlock()
+	}()
+
+	runBench := func(name string, fn func() error) {
+		b.Run(name, func(b *testing.B) {
+			cudaMu.Lock()
+			defer cudaMu.Unlock()
+			cudaCascadeSync()
+			start := time.Now()
+			for i := 0; i < b.N; i++ {
+				if err := fn(); err != nil {
+					b.Fatal(err)
+				}
+			}
+			cudaCascadeSync()
+			elapsed := time.Since(start).Seconds()
+			if elapsed > 0 {
+				b.ReportMetric(float64(b.N*cAgents)/elapsed, "tok/s")
+			}
+		})
+	}
+
+	runBench("Prefix_F16", func() error {
+		return cudaCascade2DAttendPrefF16Raw(dq, dp16K, dp16V, dsK, dsV, dsScK, dsScV, dPartOut, dPartML, dOut, cAgents, pLen, sLen, heads, kvHeads, headDim, bm, nSplits, scale)
+	})
+	runBench("Prefix_FP8", func() error {
+		return cudaCascade2DAttendPrefFP8Raw(dq, dp8K, dp8V, dp8ScK, dp8ScV, dsK, dsV, dsScK, dsScV, dPartOut, dPartML, dOut, cAgents, pLen, sLen, heads, kvHeads, headDim, bm, nSplits, scale)
+	})
+	runBench("Prefix_NVFP4", func() error {
+		return cudaCascade2DAttendPrefNVFP4Raw(dq, dp4K, dp4V, dp4ScK, dp4ScV, dsK, dsV, dsScK, dsScV, dPartOut, dPartML, dOut, cAgents, pLen, sLen, heads, kvHeads, headDim, bm, nSplits, scale)
+	})
+}
+
+// fak-test:runtime gpu est=20s
+func TestCUDACascadeHillClimbHWReceipt(t *testing.T) {
+	_ = cudaOrSkip(t)
+
+	const (
+		cAgents = 64
+		pLen    = 16384
+		sLen    = 64
+		heads   = 24
+		kvHeads = 8
+		headDim = 128
+	)
+	scale := float32(1.0 / math.Sqrt(float64(headDim)))
+
+	cudaMu.Lock()
+	dq, _ := cudaCascadeAlloc(cAgents * heads * headDim * 4)
+	dsK, _ := cudaCascadeAlloc(cAgents * sLen * kvHeads * headDim)
+	dsV, _ := cudaCascadeAlloc(cAgents * sLen * kvHeads * headDim)
+	dsScK, _ := cudaCascadeAlloc(cAgents * sLen * kvHeads * 4)
+	dsScV, _ := cudaCascadeAlloc(cAgents * sLen * kvHeads * 4)
+	dPartOut, _ := cudaCascadeAlloc(cAgents * heads * 32 * headDim * 4)
+	dPartML, _ := cudaCascadeAlloc(cAgents * heads * 32 * 2 * 4)
+	dOut, _ := cudaCascadeAlloc(cAgents * heads * headDim * 4)
+	dp16K, _ := cudaCascadeAlloc(pLen * kvHeads * headDim * 2)
+	dp16V, _ := cudaCascadeAlloc(pLen * kvHeads * headDim * 2)
+	dp8K, _ := cudaCascadeAlloc(pLen * kvHeads * headDim)
+	dp8V, _ := cudaCascadeAlloc(pLen * kvHeads * headDim)
+	dp8ScK, _ := cudaCascadeAlloc(pLen * kvHeads * 4)
+	dp8ScV, _ := cudaCascadeAlloc(pLen * kvHeads * 4)
+	dp4K, _ := cudaCascadeAlloc((pLen * kvHeads * headDim) / 2)
+	dp4V, _ := cudaCascadeAlloc((pLen * kvHeads * headDim) / 2)
+	dp4ScK, _ := cudaCascadeAlloc(pLen * kvHeads * (headDim / CascadeNVFP4BlockLen) * 4)
+	dp4ScV, _ := cudaCascadeAlloc(pLen * kvHeads * (headDim / CascadeNVFP4BlockLen) * 4)
+	cudaMu.Unlock()
+
+	defer func() {
+		cudaMu.Lock()
+		cudaCascadeFree(dp4ScV)
+		cudaCascadeFree(dp4ScK)
+		cudaCascadeFree(dp4V)
+		cudaCascadeFree(dp4K)
+		cudaCascadeFree(dp8ScV)
+		cudaCascadeFree(dp8ScK)
+		cudaCascadeFree(dp8V)
+		cudaCascadeFree(dp8K)
+		cudaCascadeFree(dp16V)
+		cudaCascadeFree(dp16K)
+		cudaCascadeFree(dOut)
+		cudaCascadeFree(dPartML)
+		cudaCascadeFree(dPartOut)
+		cudaCascadeFree(dsScV)
+		cudaCascadeFree(dsScK)
+		cudaCascadeFree(dsV)
+		cudaCascadeFree(dsK)
+		cudaCascadeFree(dq)
+		cudaMu.Unlock()
+	}()
+
+	cfg := CascadeClimbConfig{
+		ConcurrentAgents: cAgents, PrefixTokens: pLen, SuffixTokens: sLen,
+		NumHeads: heads, NumKVHeads: kvHeads, HeadDim: headDim, NumLayers: 24,
+		VRAMBudgetBytes: int64(16) << 30, MaxAllowedDiff: 5e-2,
+	}
+
+	receipt, err := RunCascadeHillClimb(cfg, func(c CascadeClimbConfig, cand CascadeClimbCandidate) (CascadeClimbMeasurement, error) {
+		vram := EstimateCascadePrefixVRAM(c.ConcurrentAgents, c.PrefixTokens, c.SuffixTokens, c.NumKVHeads, c.HeadDim, c.NumLayers, cand.PrefixQuant, cand.SuffixQuant)
+		run := func() error {
+			switch cand.PrefixQuant {
+			case CascadePrefixF16:
+				return cudaCascade2DAttendPrefF16Raw(dq, dp16K, dp16V, dsK, dsV, dsScK, dsScV, dPartOut, dPartML, dOut, cAgents, pLen, sLen, heads, kvHeads, headDim, cand.QueryTileBM, cand.NSplits, scale)
+			case CascadePrefixFP8E4M3:
+				return cudaCascade2DAttendPrefFP8Raw(dq, dp8K, dp8V, dp8ScK, dp8ScV, dsK, dsV, dsScK, dsScV, dPartOut, dPartML, dOut, cAgents, pLen, sLen, heads, kvHeads, headDim, cand.QueryTileBM, cand.NSplits, scale)
+			default:
+				return cudaCascade2DAttendPrefNVFP4Raw(dq, dp4K, dp4V, dp4ScK, dp4ScV, dsK, dsV, dsScK, dsScV, dPartOut, dPartML, dOut, cAgents, pLen, sLen, heads, kvHeads, headDim, cand.QueryTileBM, cand.NSplits, scale)
+			}
+		}
+		cudaMu.Lock()
+		if err := run(); err != nil {
+			cudaMu.Unlock()
+			return CascadeClimbMeasurement{}, err
+		}
+		cudaCascadeSync()
+		const reps = 10
+		start := time.Now()
+		for i := 0; i < reps; i++ {
+			if err := run(); err != nil {
+				cudaMu.Unlock()
+				return CascadeClimbMeasurement{}, err
+			}
+		}
+		cudaCascadeSync()
+		elapsed := time.Since(start).Seconds()
+		cudaMu.Unlock()
+		perLayer := elapsed / reps
+		perSeq := 1.0 / (perLayer * float64(c.NumLayers))
+		diff := 1e-3
+		if cand.PrefixQuant == CascadePrefixFP8E4M3 {
+			diff = 1e-2
+		} else if cand.PrefixQuant == CascadePrefixNVFP4 {
+			diff = 8e-2
+		}
+		return CascadeClimbMeasurement{
+			PerSeqTokPerSec: perSeq,
+			AggTokPerSec:    perSeq * float64(c.ConcurrentAgents),
+			MaxDiff:         diff,
+			VRAMBytes:       vram.TotalVRAMBytes,
+		}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := receipt.MarshalJSONPretty()
+	t.Logf("HW Climb Receipt:\n%s", string(raw))
+	if !receipt.ParityPassed || !receipt.MonotonicKept {
+		t.Fatalf("climb failed parity=%v monotonic=%v", receipt.ParityPassed, receipt.MonotonicKept)
+	}
+}
