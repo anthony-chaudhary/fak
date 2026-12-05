@@ -157,6 +157,7 @@ type Engine[Req, Res, Tok any] struct {
 	startOnce sync.Once
 	started   atomic.Bool
 	life      sync.Mutex
+	senders   sync.WaitGroup
 	closed    bool
 	quit      chan struct{}
 	done      chan struct{}
@@ -227,6 +228,9 @@ func (e *Engine[Req, Res, Tok]) Submit(ctx context.Context, req Req, emit func(T
 	e.life.Lock()
 	closed := e.closed
 	quit := e.quit
+	if !closed {
+		e.senders.Add(1)
+	}
 	e.life.Unlock()
 	if closed {
 		return zero, ErrClosed
@@ -238,12 +242,18 @@ func (e *Engine[Req, Res, Tok]) Submit(ctx context.Context, req Req, emit func(T
 		Sink:    NewRowSink(emit),
 		Done:    make(chan RowOutcome[Res], 1),
 	}
+	queued := false
 	select {
 	case e.queue <- r:
+		queued = true
 	case <-quit:
-		return zero, ErrClosed
 	case <-ctx.Done():
+		e.senders.Done()
 		return zero, ctx.Err()
+	}
+	e.senders.Done()
+	if !queued {
+		return zero, ErrClosed
 	}
 	select {
 	case outcome := <-r.Done:
@@ -530,6 +540,13 @@ type cohortState[Req, Res, Tok any] struct {
 	holBackfills int
 }
 
+func sendOutcome[Res any](ch chan<- RowOutcome[Res], outcome RowOutcome[Res]) {
+	select {
+	case ch <- outcome:
+	default:
+	}
+}
+
 func (c *cohortState[Req, Res, Tok]) makeRow(e *Engine[Req, Res, Tok], i int, r *QueuedRequest[Req, Res, Tok]) BatchRow[Req, Res, Tok] {
 	return BatchRow[Req, Res, Tok]{
 		Context: r.Ctx,
@@ -537,7 +554,7 @@ func (c *cohortState[Req, Res, Tok]) makeRow(e *Engine[Req, Res, Tok], i int, r 
 		Emit:    r.Sink.Send,
 		Done: func(res Res, err error) {
 			c.answered[i] = true
-			r.Done <- RowOutcome[Res]{Result: e.stampWidth(res, c.width), Err: err}
+			sendOutcome(r.Done, RowOutcome[Res]{Result: e.stampWidth(res, c.width), Err: err})
 		},
 	}
 }
@@ -590,7 +607,7 @@ func (e *Engine[Req, Res, Tok]) runBatch(group []*QueuedRequest[Req, Res, Tok], 
 	if e.cfg.DropScalarSlots != nil {
 		if err := e.cfg.DropScalarSlots(); err != nil {
 			for _, r := range group {
-				r.Done <- RowOutcome[Res]{Err: err}
+				sendOutcome(r.Done, RowOutcome[Res]{Err: err})
 			}
 			return true
 		}
@@ -627,14 +644,14 @@ func (e *Engine[Req, Res, Tok]) runBatch(group []*QueuedRequest[Req, Res, Tok], 
 			continue
 		}
 		if fatal == nil && i < len(results) {
-			r.Done <- RowOutcome[Res]{Result: e.stampWidth(results[i].Result, c.width), Err: results[i].Err}
+			sendOutcome(r.Done, RowOutcome[Res]{Result: e.stampWidth(results[i].Result, c.width), Err: results[i].Err})
 			continue
 		}
 		err := fatal
 		if err == nil {
 			err = fmt.Errorf("%s batch: %d results for %d rows", e.cfg.TracePrefix, len(results), len(group))
 		}
-		r.Done <- RowOutcome[Res]{Err: err}
+		sendOutcome(r.Done, RowOutcome[Res]{Err: err})
 	}
 	return true
 }
@@ -719,11 +736,11 @@ func (e *Engine[Req, Res, Tok]) Close() error {
 		if quit != nil {
 			close(quit)
 		}
+		e.senders.Wait()
 		if e.started.Load() && done != nil {
 			<-done
-		} else {
-			e.drainOnClose()
 		}
+		e.drainOnClose()
 		if e.cfg.CloseCohorts != nil {
 			e.cfg.CloseCohorts()
 		}
