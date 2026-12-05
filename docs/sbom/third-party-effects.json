@@ -225,7 +225,8 @@
       "class": "container_base",
       "reference": "gcr.io/distroless/static-debian12:nonroot",
       "consumer_domains": [
-        "Dockerfile"
+        "Dockerfile",
+        "Dockerfile.prebuilt"
       ],
       "status": "used",
       "pin": "unresolved",
@@ -727,7 +728,7 @@
       "consumer_domains": [
         "internal"
       ],
-      "status": "used",
+      "status": "prospective",
       "pin": "host_provided",
       "digest": "",
       "license_record": "none",
@@ -951,7 +952,6 @@
       "class": "subprocess_tool",
       "reference": "system_profiler",
       "consumer_domains": [
-        "cmd",
         "internal"
       ],
       "status": "used",
