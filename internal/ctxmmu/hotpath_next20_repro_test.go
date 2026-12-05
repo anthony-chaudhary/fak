@@ -194,3 +194,64 @@ func TestKVPoolForkSequenceAfterSwapBlockAndReleaseParent(t *testing.T) {
 		t.Fatalf("ReadTokenKV c: %v", err)
 	}
 }
+
+func TestHotpathNext20_Backfill26_ForkCandidateDuplicateTOCTOU(t *testing.T) {
+	for iter := 0; iter < 64; iter++ {
+		tbl := NewCOWPageTable()
+		if _, err := tbl.CreateSession("s1"); err != nil {
+			t.Fatalf("iter %d CreateSession s1: %v", iter, err)
+		}
+		tokens := make([]int, tbl.blockCapacity)
+		for i := range tokens {
+			tokens[i] = i + 1
+		}
+		if err := tbl.AppendTokens("s1", tokens); err != nil {
+			t.Fatalf("iter %d AppendTokens s1: %v", iter, err)
+		}
+
+		start := make(chan struct{})
+		errs := make([]error, 2)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		for g := 0; g < 2; g++ {
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				_, errs[idx] = tbl.ForkCandidate("s1", "dup")
+			}(g)
+		}
+		close(start)
+		wg.Wait()
+
+		okCount := 0
+		existsCount := 0
+		for _, err := range errs {
+			switch err {
+			case nil:
+				okCount++
+			case ErrCandidateExists:
+				existsCount++
+			default:
+				t.Fatalf("iter %d unexpected error: %v", iter, err)
+			}
+		}
+		if okCount != 1 || existsCount != 1 {
+			t.Fatalf("iter %d expected 1 success and 1 ErrCandidateExists, got ok=%d exists=%d errs=%v", iter, okCount, existsCount, errs)
+		}
+
+		if err := tbl.ReleaseSession("s1"); err != nil {
+			t.Fatalf("iter %d ReleaseSession s1: %v", iter, err)
+		}
+		if err := tbl.SquashCandidate("dup"); err != nil {
+			t.Fatalf("iter %d SquashCandidate dup: %v", iter, err)
+		}
+
+		tbl.mu.RLock()
+		allocBytes := tbl.totalAllocatedBytes
+		physCount := len(tbl.physicalBlocks)
+		tbl.mu.RUnlock()
+		if allocBytes != 0 || physCount != 0 {
+			t.Fatalf("iter %d leaked blocks after release+squash: bytes=%d blocks=%d", iter, allocBytes, physCount)
+		}
+	}
+}

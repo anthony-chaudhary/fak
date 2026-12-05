@@ -343,9 +343,13 @@ func (t *COWPageTable) ForkCandidate(parentBranchID string, candidateID string) 
 
 	cand.ForkLatency = time.Since(start)
 	cand.SyncUMA()
-	cand.mu.Unlock()
 
-	t.candidates.Store(candidateID, cand)
+	if _, loaded := t.candidates.LoadOrStore(candidateID, cand); loaded {
+		t.releaseCandidateLocked(cand)
+		return nil, ErrCandidateExists
+	}
+
+	cand.mu.Unlock()
 	return cand, nil
 }
 
@@ -406,22 +410,22 @@ func (t *COWPageTable) SquashCandidate(candidateID string) error {
 		cand.mu.Unlock()
 		return ErrCandidateReleased
 	}
-	cand.released = true
+	t.releaseCandidateLocked(cand)
+	return nil
+}
 
-	// Atomically decrement refcounts on all blocks; unshared blocks return to pool
+func (t *COWPageTable) releaseCandidateLocked(cand *ForkedCandidate) {
+	cand.released = true
 	for _, blk := range cand.Blocks {
 		t.releaseBlockLockFree(blk)
 	}
-
 	for i := range cand.inlineBlocks {
 		cand.inlineBlocks[i] = nil
 	}
 	cand.Blocks = nil
 	cand.TokenCount = 0
 	cand.mu.Unlock()
-
 	t.candidatePool.Put(cand)
-	return nil
 }
 
 // SquashCandidateBranch squashes candidate by pointer reference.
