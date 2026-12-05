@@ -173,6 +173,12 @@ func (t *COWPageTable) releaseBlockLockFree(blk *PageBlock) int32 {
 	}
 	newRef := blk.Release()
 	if newRef <= 0 {
+		t.mu.Lock()
+		if _, exists := t.physicalBlocks[blk.ID]; exists {
+			delete(t.physicalBlocks, blk.ID)
+			t.totalAllocatedBytes -= t.blockSize
+		}
+		t.mu.Unlock()
 		blk.refCount.Store(0)
 		blk.Tokens = blk.Tokens[:0]
 		blk.TokenCount = 0

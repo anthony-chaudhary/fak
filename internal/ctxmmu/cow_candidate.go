@@ -466,7 +466,7 @@ func (t *COWPageTable) PromoteCandidate(candidateID string, acceptedTokens ...in
 			parentCand.mu.Unlock()
 			return ErrCandidateReleased
 		}
-		newBlocks := t.buildPromotedBlocks(cand, numAccepted)
+		newBlocks := t.buildPromotedBlocks(cand, numAccepted, false)
 		for _, oldBlk := range parentCand.Blocks {
 			t.releaseBlockLockFree(oldBlk)
 		}
@@ -488,7 +488,7 @@ func (t *COWPageTable) PromoteCandidate(candidateID string, acceptedTokens ...in
 			return ErrSessionReleased
 		}
 
-		newBlocks := t.buildPromotedBlocks(cand, numAccepted)
+		newBlocks := t.buildPromotedBlocks(cand, numAccepted, true)
 
 		for _, oldBlk := range parentSess.Blocks {
 			t.releaseBlockLocked(oldBlk)
@@ -520,13 +520,20 @@ func (t *COWPageTable) PromoteCandidate(candidateID string, acceptedTokens ...in
 	return nil
 }
 
-func (t *COWPageTable) buildPromotedBlocks(cand *ForkedCandidate, numAccepted int) []*PageBlock {
+func (t *COWPageTable) buildPromotedBlocks(cand *ForkedCandidate, numAccepted int, muHeld bool) []*PageBlock {
 	newBlocks := make([]*PageBlock, 0, len(cand.Blocks))
 	tokensRemaining := numAccepted
+	releaseBlock := func(b *PageBlock) {
+		if muHeld {
+			t.releaseBlockLocked(b)
+		} else {
+			t.releaseBlockLockFree(b)
+		}
+	}
 
 	for _, blk := range cand.Blocks {
 		if tokensRemaining <= 0 {
-			t.releaseBlockLockFree(blk)
+			releaseBlock(blk)
 			continue
 		}
 
@@ -546,7 +553,7 @@ func (t *COWPageTable) buildPromotedBlocks(cand *ForkedCandidate, numAccepted in
 				copy(cloned.Buffer, blk.Buffer[:tokensRemaining*t.bytesPerToken])
 				blk.mu.RUnlock()
 				cloned.immutable.Store(false)
-				t.releaseBlockLockFree(blk)
+				releaseBlock(blk)
 				blk = cloned
 			} else {
 				blk.mu.Lock()

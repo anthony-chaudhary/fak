@@ -734,6 +734,9 @@ func (p *KVPool) ForkSequence(parentID, childID string) (*KVSequence, error) {
 			}
 			return nil, err
 		}
+		if blk, getErr := p.allocator.GetBlock(bID); getErr == nil && blk.Swapped() {
+			swappedClones = append(swappedClones, i)
+		}
 		childPageTable[i] = bID
 	}
 

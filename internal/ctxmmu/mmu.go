@@ -838,11 +838,11 @@ func (m *MMU) pageToPointer(ctx context.Context, orig abi.Ref, body []byte, hint
 		if _, exists := m.held[digest]; !exists {
 			m.held[digest] = handle
 			m.order = append(m.order, digest)
+			abi.PinResolved(handle)
 		}
 		if m.cleared != nil {
 			m.cleared[digest] = true
 		}
-		abi.PinResolved(handle)
 		m.touchLocked(digest, holdNowMillis())
 		m.evictExcessLocked()
 	}
