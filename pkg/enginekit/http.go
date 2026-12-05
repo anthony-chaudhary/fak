@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -16,7 +17,6 @@ type chatCompletionRequest struct {
 	Model     string        `json:"model"`
 	Messages  []chatMessage `json:"messages"`
 	MaxTokens int           `json:"max_tokens,omitempty"`
-	Stream    bool          `json:"stream,omitempty"`
 	User      string        `json:"user,omitempty"`
 	SessionID string        `json:"session_id,omitempty"`
 	TenantID  string        `json:"tenant_id,omitempty"`
@@ -49,25 +49,6 @@ type chatCompletionUsage struct {
 	TotalTokens      int `json:"total_tokens"`
 }
 
-type chatCompletionChunk struct {
-	ID      string                      `json:"id"`
-	Object  string                      `json:"object"`
-	Created int64                       `json:"created"`
-	Model   string                      `json:"model"`
-	Choices []chatCompletionChunkChoice `json:"choices"`
-}
-
-type chatCompletionChunkChoice struct {
-	Index        int                 `json:"index"`
-	Delta        chatCompletionDelta `json:"delta"`
-	FinishReason *string             `json:"finish_reason"`
-}
-
-type chatCompletionDelta struct {
-	Role    string `json:"role,omitempty"`
-	Content string `json:"content,omitempty"`
-}
-
 type httpErrorResponse struct {
 	Error httpErrorDetail `json:"error"`
 }
@@ -89,13 +70,15 @@ func NewHTTPHandler(r *Runner) http.Handler {
 			writeHTTPError(w, http.StatusServiceUnavailable, "server_error", "runner_unavailable", "engine runner is nil")
 			return
 		}
-		spec := r.Engine().Spec()
-		setEngineHeaders(w, spec.ID, r.Engine().SpecDigest())
+		eng := r.Engine()
+		spec := eng.Spec()
+		setEngineHeaders(w, spec.ID, eng.SpecDigest(), r.Generation())
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":               true,
 			"contract_version": spec.ContractVersion,
 			"engine_id":        spec.ID,
-			"spec_digest":      r.Engine().SpecDigest(),
+			"spec_digest":      eng.SpecDigest(),
+			"generation":       r.Generation(),
 			"posture":          spec.Cyber.Posture,
 		})
 	})
@@ -109,8 +92,9 @@ func NewHTTPHandler(r *Runner) http.Handler {
 			writeHTTPError(w, http.StatusServiceUnavailable, "server_error", "runner_unavailable", "engine runner is nil")
 			return
 		}
-		spec := r.Engine().Spec()
-		setEngineHeaders(w, spec.ID, r.Engine().SpecDigest())
+		eng := r.Engine()
+		spec := eng.Spec()
+		setEngineHeaders(w, spec.ID, eng.SpecDigest(), r.Generation())
 		writeJSON(w, http.StatusOK, map[string]any{
 			"object": "list",
 			"data": []map[string]any{
@@ -133,28 +117,16 @@ func NewHTTPHandler(r *Runner) http.Handler {
 			writeHTTPError(w, http.StatusServiceUnavailable, "server_error", "runner_unavailable", "engine runner is nil")
 			return
 		}
-		spec := r.Engine().Spec()
-		setEngineHeaders(w, spec.ID, r.Engine().SpecDigest())
+		eng := r.Engine()
+		spec := eng.Spec()
+		setEngineHeaders(w, spec.ID, eng.SpecDigest(), r.Generation())
 		writeJSON(w, http.StatusOK, map[string]any{
 			"contract_version": spec.ContractVersion,
-			"spec_digest":      r.Engine().SpecDigest(),
+			"spec_digest":      eng.SpecDigest(),
+			"generation":       r.Generation(),
 			"spec":             spec,
 			"control_state":    r.State(),
 		})
-	})
-
-	mux.HandleFunc("/v1/engine/metrics", func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodGet {
-			writeHTTPError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "method not allowed")
-			return
-		}
-		if r == nil {
-			writeHTTPError(w, http.StatusServiceUnavailable, "server_error", "runner_unavailable", "engine runner is nil")
-			return
-		}
-		spec := r.Engine().Spec()
-		setEngineHeaders(w, spec.ID, r.Engine().SpecDigest())
-		writeJSON(w, http.StatusOK, r.Metrics())
 	})
 
 	mux.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, req *http.Request) {
@@ -166,9 +138,10 @@ func NewHTTPHandler(r *Runner) http.Handler {
 			writeHTTPError(w, http.StatusServiceUnavailable, "server_error", "runner_unavailable", "engine runner is nil")
 			return
 		}
-		spec := r.Engine().Spec()
-		digest := r.Engine().SpecDigest()
-		setEngineHeaders(w, spec.ID, digest)
+		eng := r.Engine()
+		spec := eng.Spec()
+		digest := eng.SpecDigest()
+		setEngineHeaders(w, spec.ID, digest, r.Generation())
 
 		body := http.MaxBytesReader(w, req.Body, maxChatRequestBytes)
 		defer body.Close()
@@ -201,15 +174,24 @@ func NewHTTPHandler(r *Runner) http.Handler {
 			Prompt:    prompt,
 			MaxTokens: payload.MaxTokens,
 		}
-		modelID := firstNonEmpty(payload.Model, spec.Model.ID)
-		if payload.Stream {
-			serveChatCompletionStream(w, req, r, turnReq, modelID)
-			return
-		}
-
 		receipt, err := r.ExecuteTurn(req.Context(), turnReq)
 		if err != nil {
-			writeTurnError(w, err)
+			var kerr *Error
+			if errors.As(err, &kerr) {
+				switch kerr.Code {
+				case CodePolicyViolation, CodeUnauthorized:
+					w.Header().Set("X-Fak-Cyber-Decision", "deny")
+					writeHTTPError(w, http.StatusForbidden, "policy_error", string(kerr.Code), kerr.Error())
+					return
+				case CodeConflict:
+					writeHTTPError(w, http.StatusTooManyRequests, "rate_limit_error", string(kerr.Code), kerr.Error())
+					return
+				case CodeInvalid, CodeUnsupported:
+					writeHTTPError(w, http.StatusBadRequest, "invalid_request_error", string(kerr.Code), kerr.Error())
+					return
+				}
+			}
+			writeHTTPError(w, http.StatusInternalServerError, "server_error", "turn_failed", err.Error())
 			return
 		}
 		if !receipt.Cyber.Allowed {
@@ -223,13 +205,17 @@ func NewHTTPHandler(r *Runner) http.Handler {
 		}
 
 		w.Header().Set("X-Fak-Cyber-Decision", "allow")
+		if receipt.Generation > 0 {
+			w.Header().Set("X-Fak-Engine-Generation", strconv.Itoa(receipt.Generation))
+		}
+		if receipt.SpecDigest != "" {
+			w.Header().Set("X-Fak-Spec-Digest", receipt.SpecDigest)
+		}
 		if receipt.ReceiptDigest != "" {
 			w.Header().Set("X-Fak-Receipt-Digest", receipt.ReceiptDigest)
 		}
-		promptTokens := receipt.Decode.PromptTokens
-		if promptTokens <= 0 {
-			promptTokens = len(strings.Fields(prompt))
-		}
+		modelID := firstNonEmpty(payload.Model, spec.Model.ID)
+		promptTokens := len(strings.Fields(prompt))
 		completionTokens := receipt.Decode.Tokens
 		resp := chatCompletionResponse{
 			ID:      fmt.Sprintf("chatcmpl-%s", receipt.SessionID),
@@ -255,112 +241,126 @@ func NewHTTPHandler(r *Runner) http.Handler {
 		}
 		writeJSON(w, http.StatusOK, resp)
 	})
+
+	mux.HandleFunc("/v1/engine/components", func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet {
+			writeHTTPError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "method not allowed")
+			return
+		}
+		if r == nil {
+			writeHTTPError(w, http.StatusServiceUnavailable, "server_error", "runner_unavailable", "engine runner is nil")
+			return
+		}
+		inv := r.Components()
+		setEngineHeaders(w, inv.EngineID, inv.SpecDigest, inv.Generation)
+		writeJSON(w, http.StatusOK, inv)
+	})
+
+	mux.HandleFunc("/v1/engine/components/reload", func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost {
+			writeHTTPError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "method not allowed")
+			return
+		}
+		if r == nil {
+			writeHTTPError(w, http.StatusServiceUnavailable, "server_error", "runner_unavailable", "engine runner is nil")
+			return
+		}
+		body := http.MaxBytesReader(w, req.Body, maxChatRequestBytes)
+		defer body.Close()
+		var payload HotReloadRequest
+		if err := decodeStrictJSON(body, &payload); err != nil {
+			writeHTTPError(w, http.StatusBadRequest, "invalid_request_error", "invalid_json", err.Error())
+			return
+		}
+
+		receipt, err := r.HotReload(req.Context(), payload)
+		eng := r.Engine()
+		setEngineHeaders(w, eng.Spec().ID, eng.SpecDigest(), r.Generation())
+
+		if err != nil {
+			var kerr *Error
+			if errors.As(err, &kerr) {
+				switch kerr.Code {
+				case CodePolicyViolation, CodeUnauthorized:
+					writeHTTPError(w, http.StatusForbidden, "policy_error", string(kerr.Code), kerr.Error())
+					return
+				case CodeConflict:
+					if receipt.Status != "" {
+						writeJSON(w, http.StatusConflict, receipt)
+						return
+					}
+					writeHTTPError(w, http.StatusConflict, "conflict_error", string(kerr.Code), kerr.Error())
+					return
+				case CodeInvalid, CodeUnsupported:
+					writeHTTPError(w, http.StatusBadRequest, "invalid_request_error", string(kerr.Code), kerr.Error())
+					return
+				}
+			}
+			writeHTTPError(w, http.StatusInternalServerError, "server_error", "reload_failed", err.Error())
+			return
+		}
+
+		if receipt.Status == HotReloadRejected || receipt.Status == HotReloadRolledBack {
+			writeJSON(w, http.StatusConflict, receipt)
+			return
+		}
+		writeJSON(w, http.StatusOK, receipt)
+	})
+
+	mux.HandleFunc("/v1/engine/components/rollback", func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost {
+			writeHTTPError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "method not allowed")
+			return
+		}
+		if r == nil {
+			writeHTTPError(w, http.StatusServiceUnavailable, "server_error", "runner_unavailable", "engine runner is nil")
+			return
+		}
+		body := http.MaxBytesReader(w, req.Body, maxChatRequestBytes)
+		defer body.Close()
+		var payload struct {
+			Generation int `json:"generation"`
+		}
+		raw, err := io.ReadAll(body)
+		if err != nil {
+			writeHTTPError(w, http.StatusBadRequest, "invalid_request_error", "invalid_json", fmt.Sprintf("read request body: %v", err))
+			return
+		}
+		if len(strings.TrimSpace(string(raw))) > 0 {
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				writeHTTPError(w, http.StatusBadRequest, "invalid_request_error", "invalid_json", fmt.Sprintf("invalid request JSON: %v", err))
+				return
+			}
+		}
+
+		receipt, err := r.Rollback(req.Context(), payload.Generation)
+		eng := r.Engine()
+		setEngineHeaders(w, eng.Spec().ID, eng.SpecDigest(), r.Generation())
+		if err != nil {
+			var kerr *Error
+			if errors.As(err, &kerr) && (kerr.Code == CodeInvalid || kerr.Code == CodeUnsupported) {
+				writeHTTPError(w, http.StatusBadRequest, "invalid_request_error", string(kerr.Code), kerr.Error())
+				return
+			}
+			writeHTTPError(w, http.StatusInternalServerError, "server_error", "rollback_failed", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, receipt)
+	})
+
 	return mux
 }
 
-func serveChatCompletionStream(w http.ResponseWriter, req *http.Request, r *Runner, turnReq TurnRequest, modelID string) {
-	flusher, _ := w.(http.Flusher)
-	completionID := fmt.Sprintf("chatcmpl-%s", turnReq.SessionID)
-	created := time.Now().UTC().Unix()
-	started := false
-
-	startSSE := func() {
-		if started {
-			return
-		}
-		started = true
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("Connection", "keep-alive")
-		w.Header().Set("X-Fak-Cyber-Decision", "allow")
-		w.WriteHeader(http.StatusOK)
-		if flusher != nil {
-			flusher.Flush()
-		}
+func decodeStrictJSON(r io.Reader, dst any) error {
+	dec := json.NewDecoder(r)
+	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("invalid request JSON: %w", err)
 	}
-
-	receipt, err := r.ExecuteStream(req.Context(), turnReq, func(ch StreamChunk) error {
-		if err := req.Context().Err(); err != nil {
-			return err
-		}
-		startSSE()
-		var finishReason *string
-		if ch.FinishReason != "" {
-			fr := ch.FinishReason
-			finishReason = &fr
-		} else if ch.Done {
-			fr := "stop"
-			finishReason = &fr
-		}
-		chunk := chatCompletionChunk{
-			ID:      completionID,
-			Object:  "chat.completion.chunk",
-			Created: created,
-			Model:   modelID,
-			Choices: []chatCompletionChunkChoice{
-				{
-					Index:        0,
-					Delta:        chatCompletionDelta{Content: ch.Text},
-					FinishReason: finishReason,
-				},
-			},
-		}
-		raw, err := json.Marshal(chunk)
-		if err != nil {
-			return err
-		}
-		if _, err := fmt.Fprintf(w, "data: %s\n\n", raw); err != nil {
-			return err
-		}
-		if flusher != nil {
-			flusher.Flush()
-		}
-		return nil
-	})
-	if err != nil {
-		if !started {
-			writeTurnError(w, err)
-		}
-		return
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return errors.New("unexpected trailing JSON data")
 	}
-	if !receipt.Cyber.Allowed {
-		if !started {
-			w.Header().Set("X-Fak-Cyber-Decision", "deny")
-			writeHTTPError(w, http.StatusForbidden, "policy_error", string(CodePolicyViolation), receipt.Cyber.Reason)
-		}
-		return
-	}
-	if !receipt.Schedule.Admitted {
-		if !started {
-			writeHTTPError(w, http.StatusTooManyRequests, "rate_limit_error", string(CodeConflict), receipt.Schedule.Reason)
-		}
-		return
-	}
-
-	startSSE()
-	_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
-	if flusher != nil {
-		flusher.Flush()
-	}
-}
-
-func writeTurnError(w http.ResponseWriter, err error) {
-	var kerr *Error
-	if errors.As(err, &kerr) {
-		switch kerr.Code {
-		case CodePolicyViolation, CodeUnauthorized:
-			w.Header().Set("X-Fak-Cyber-Decision", "deny")
-			writeHTTPError(w, http.StatusForbidden, "policy_error", string(kerr.Code), kerr.Error())
-			return
-		case CodeConflict:
-			writeHTTPError(w, http.StatusTooManyRequests, "rate_limit_error", string(kerr.Code), kerr.Error())
-			return
-		case CodeInvalid, CodeUnsupported:
-			writeHTTPError(w, http.StatusBadRequest, "invalid_request_error", string(kerr.Code), kerr.Error())
-			return
-		}
-	}
-	writeHTTPError(w, http.StatusInternalServerError, "server_error", "turn_failed", err.Error())
+	return nil
 }
 
 func extractPrompt(messages []chatMessage) string {
@@ -389,9 +389,12 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-func setEngineHeaders(w http.ResponseWriter, engineID, specDigest string) {
+func setEngineHeaders(w http.ResponseWriter, engineID, specDigest string, generation int) {
 	w.Header().Set("X-Fak-Engine-ID", engineID)
 	w.Header().Set("X-Fak-Spec-Digest", specDigest)
+	if generation > 0 {
+		w.Header().Set("X-Fak-Engine-Generation", strconv.Itoa(generation))
+	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

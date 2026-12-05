@@ -11,6 +11,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/enginegallery"
 	"github.com/anthony-chaudhary/fak/internal/engineinit"
 	"github.com/anthony-chaudhary/fak/pkg/enginekit"
+	"github.com/anthony-chaudhary/fak/pkg/enginekit/rsi"
 )
 
 func TestEngineCLIGallery(t *testing.T) {
@@ -76,5 +77,19 @@ func TestEngineCLIInitAndSelfcheck(t *testing.T) {
 	}
 	if !report.Passed || !report.HooksPreserved || report.FloorEnforcedCode != enginekit.CodePolicyViolation {
 		t.Fatalf("unexpected selfcheck report: %+v", report)
+	}
+}
+
+func TestEngineCLIRSIDemo(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := enginecli.Run(&out, &errOut, []string{"rsi", "--demo", "--json"}); code != 0 {
+		t.Fatalf("engine rsi --demo code=%d err=%s", code, errOut.String())
+	}
+	var report rsi.LoopReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatalf("unmarshal rsi report: %v", err)
+	}
+	if !report.Passed || report.RevertedRounds < 1 || report.KeptRounds < 1 || report.ImprovementPct <= 0 {
+		t.Fatalf("unexpected rsi report: %+v", report)
 	}
 }

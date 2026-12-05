@@ -123,6 +123,16 @@ Use `enginekit.New(id, version)` and chain `WithHardware`, `WithModel`, `WithUse
 - `Selfcheck(ctx, io.Writer)` runs an offline verification turn and emits NDJSON semantic events: `engine.locked`, `cyber.admitted`, `scheduler.admitted`, `decode.step`, `cybernetics.tick`, and `engine.receipt`.
 - `NewHTTPHandler(r)` exposes an OpenAI-compatible serving surface (`GET /healthz`, `GET /v1/models`, `GET /v1/engine/spec`, `POST /v1/chat/completions`) that enforces `AdmitCyber` fail-closed (`403 Forbidden`), maps scheduler rejections to `429 Too Many Requests`, and attaches `X-Fak-Engine-ID`, `X-Fak-Spec-Digest`, `X-Fak-Cyber-Decision`, and `X-Fak-Receipt-Digest` headers.
 
+## External-agent RSI loop (`fak engine rsi`)
+
+Even on pre-optimized hardware, real deployments face workload shifts, tenant/SLO tradeoffs, and user goals `x` that cannot be baked into the engine binary or handled by a static internal PID loop. `pkg/enginekit` exposes a fail-closed external-agent RSI surface on `NewHTTPHandler(r)`:
+
+- `GET /v1/engine/telemetry`: live ring-buffered `TrafficObservation` (`avg`/`p95` TTFT and tau, KV pressure, workload/tenant counts, active `ExternalPolicy`).
+- `GET` / `POST /v1/engine/rsi/policy`: inspect or apply an `ExternalPolicy` (`WorkloadRules` for prefix pinning, batch caps, token caps, KV-pressure shedding, plus `ControlOverrides` and `CustomParams`). Attempts to weaken `Cyber.LockedFloors` fail closed (`403 Forbidden`), and control actions are clamped by `ControlGuardrails`.
+- `POST /v1/engine/rsi/revert`: roll back to the prior incumbent policy and control state.
+
+`pkg/enginekit/rsi` drives the closed observe → propose → apply → evaluate → keep/revert loop from outside the engine, supporting any OpenAI-compatible inference endpoint (such as `fak serve` via `--agent-url`) or `fak engine rsi --demo --json` (`[SW-VERIFIED]`).
+
 ## Epistemic integrity and witness boundaries
 
 All offline selfcheck commands (`fak engine selfcheck --json`, `fak engine gallery selfcheck --json`, and `go run ./cmd/engine --selfcheck`) are `[SW-VERIFIED]` witnesses. They verify contract composition, capability resolution, `engine.lock.json` ownership, fail-closed cyber floor enforcement, guardrail clamping, and deterministic NDJSON event emission without network, API keys, model weights, or GPUs.
