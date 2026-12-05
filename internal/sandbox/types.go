@@ -99,7 +99,15 @@ const (
 
 	// EgressAllowlist restricts outbound egress to strictly audited hostnames/IPs.
 	EgressAllowlist EgressPolicy = "allowlist"
+
+	EgressRouterOnly EgressPolicy = "router-only"
 )
+
+type Mount struct {
+	Source      string `json:"source"`
+	Destination string `json:"destination"`
+	ReadOnly    bool   `json:"read_only,omitempty"`
+}
 
 // CapabilityEnvelope specifies negotiated permissions and lane tree boundaries.
 type CapabilityEnvelope struct {
@@ -198,9 +206,14 @@ type Spec struct {
 	// ProtectedEnv lists environment variable names that must never reach a
 	// sandboxed child, on top of the built-in gateway-key denylist applied by
 	// internal/envchild when the L1 engine builds the child environment (#14450).
-	ProtectedEnv []string         `json:"protected_env,omitempty"`
-	EgressPolicy EgressPolicy     `json:"egress_policy"`
-	Capabilities []abi.Capability `json:"capabilities,omitempty"`
+	ProtectedEnv   []string         `json:"protected_env,omitempty"`
+	EgressPolicy   EgressPolicy     `json:"egress_policy"`
+	Mounts         []Mount          `json:"mounts,omitempty"`
+	RouterEndpoint string           `json:"router_endpoint,omitempty"`
+	AllowHosts     []string         `json:"allow_hosts,omitempty"`
+	OutboxDir      string           `json:"outbox_dir,omitempty"`
+	OutboxBaseRef  string           `json:"outbox_base_ref,omitempty"`
+	Capabilities   []abi.Capability `json:"capabilities,omitempty"`
 }
 
 // Validate checks whether the Spec conforms to structural integrity requirements.
@@ -228,6 +241,9 @@ func (s Spec) Validate() error {
 	}
 	if s.EgressPolicy == "" {
 		return fmt.Errorf("egress_policy is required")
+	}
+	if s.EgressPolicy == EgressRouterOnly && strings.TrimSpace(s.RouterEndpoint) == "" {
+		return fmt.Errorf("router_endpoint is required when egress_policy is %q", EgressRouterOnly)
 	}
 	return nil
 }

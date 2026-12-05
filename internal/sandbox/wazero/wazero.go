@@ -20,10 +20,6 @@ import (
 // ProviderName is the canonical registry identifier for the pure-Go Wazero WASI sandbox.
 const ProviderName = "wazero_wasi"
 
-func init() {
-	sandbox.RegisterProvider(NewProvider())
-}
-
 // ---------------------------------------------------------------------------
 // COMPILED MODULE CACHE
 // ---------------------------------------------------------------------------

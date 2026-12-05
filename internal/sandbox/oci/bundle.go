@@ -217,7 +217,26 @@ func BuildSpec(spec sandbox.Spec, req sandbox.ExecutionRequest, bundleDir string
 		},
 	}
 
-	// Mount additional read-only paths if specified
+	for _, m := range spec.Mounts {
+		cleanSrc := filepath.Clean(strings.TrimSpace(m.Source))
+		if cleanSrc == "" || cleanSrc == "." {
+			continue
+		}
+		dest := filepath.ToSlash(cleanSrc)
+		if strings.TrimSpace(m.Destination) != "" {
+			dest = filepath.ToSlash(filepath.Clean(m.Destination))
+		}
+		if dest == "/workspace" {
+			continue
+		}
+		mounts = append(mounts, Mount{
+			Destination: dest,
+			Type:        "bind",
+			Source:      cleanSrc,
+			Options:     []string{"rbind", "ro"},
+		})
+	}
+
 	for _, ro := range spec.ReadOnlyPaths {
 		cleanRO := filepath.Clean(ro)
 		destRO := filepath.ToSlash(cleanRO)
@@ -290,7 +309,18 @@ func BuildSpec(spec sandbox.Spec, req sandbox.ExecutionRequest, bundleDir string
 	}
 }
 
-// GenerateBundle creates the bundle directory, rootfs mount points, and writes config.json.
+func BuildSpecChecked(spec sandbox.Spec, req sandbox.ExecutionRequest, bundleDir string) (Spec, error) {
+	ociSpec := BuildSpec(spec, req, bundleDir)
+	altMounts, err := ResolveAlternatesMounts(spec.WorkspaceDir)
+	if err != nil {
+		return Spec{}, err
+	}
+	if len(altMounts) > 0 {
+		ociSpec.Mounts = append(ociSpec.Mounts, altMounts...)
+	}
+	return ociSpec, nil
+}
+
 func GenerateBundle(spec sandbox.Spec, req sandbox.ExecutionRequest, bundleDir string) error {
 	if strings.TrimSpace(bundleDir) == "" {
 		return fmt.Errorf("bundleDir cannot be empty")
@@ -318,7 +348,10 @@ func GenerateBundle(spec sandbox.Spec, req sandbox.ExecutionRequest, bundleDir s
 		}
 	}
 
-	ociSpec := BuildSpec(spec, req, bundleDir)
+	ociSpec, err := BuildSpecChecked(spec, req, bundleDir)
+	if err != nil {
+		return err
+	}
 	raw, err := json.MarshalIndent(ociSpec, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to serialize OCI config.json: %w", err)

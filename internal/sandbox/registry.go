@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sort"
 	"sync"
 )
 
@@ -36,6 +37,19 @@ func (r *Registry) GetProvider(name string) (Provider, bool) {
 	defer r.mu.RUnlock()
 	p, ok := r.providers[name]
 	return p, ok
+}
+
+func (r *Registry) ListProviders() []Provider {
+	r.mu.RLock()
+	out := make([]Provider, 0, len(r.providers))
+	for _, p := range r.providers {
+		out = append(out, p)
+	}
+	r.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Name() < out[j].Name()
+	})
+	return out
 }
 
 // ResolveTier finds an available Provider for the requested sandbox Tier.
@@ -177,6 +191,10 @@ func RegisterProvider(p Provider) {
 // GetProvider retrieves a provider from the DefaultRegistry.
 func GetProvider(name string) (Provider, bool) {
 	return DefaultRegistry().GetProvider(name)
+}
+
+func ListProviders() []Provider {
+	return DefaultRegistry().ListProviders()
 }
 
 // ResolveTier resolves a provider for tier from the DefaultRegistry.

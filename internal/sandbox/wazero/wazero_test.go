@@ -402,6 +402,7 @@ func TestProcExitCode(t *testing.T) {
 
 // TestRegistryResolution confirms registration in DefaultRegistry under TierL0Wasm.
 func TestRegistryResolution(t *testing.T) {
+	sandbox.RegisterProvider(wazero.NewProvider())
 	p, err := sandbox.DefaultRegistry().ResolveTier(sandbox.TierL0Wasm)
 	if err != nil {
 		t.Fatalf("failed to resolve TierL0Wasm from DefaultRegistry: %v", err)

@@ -14,6 +14,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/adjudicator"
 	"github.com/anthony-chaudhary/fak/internal/refutil"
 	"github.com/anthony-chaudhary/fak/internal/sandbox"
+	"github.com/anthony-chaudhary/fak/internal/selfquery"
 )
 
 // mcptools.go — native Model Context Protocol (MCP) tool arming and in-process
@@ -57,7 +58,7 @@ func (mcpToolGate) Adjudicate(ctx context.Context, c *abi.ToolCall) abi.Verdict 
 		return abi.Verdict{Kind: abi.VerdictAllow, By: "mcp"}
 	}
 	switch norm {
-	case "fak_tools_search", "fak_adjudicate", "fak_syscall", "fak_capabilities",
+	case "fak_tools_search", "fak_adjudicate", "fak_syscall", "fak_capabilities", "fak_self_query",
 		"sandbox_exec", "sandbox_read", "sandbox_write", "sandbox_reset":
 		c.Engine = "inprocess_mcp"
 		return abi.Verdict{Kind: abi.VerdictAllow, By: "mcp"}
@@ -114,10 +115,9 @@ func rawMCPToolCatalog() []ToolDef {
 			Type: "function",
 			Function: ToolDefFunction{
 				Name: "fak_tools_search",
-				Description: "Search and retrieve tool schemas on demand with progressive disclosure to reduce token usage. " +
-					"Accepts a query string to filter tools by name or description, and a detail_level (name|description|full) to control how much schema information is returned. " +
-					"Returns matching tools with the requested level of detail — use 'name' for a lightweight listing, 'description' to include tool descriptions, or 'full' for complete schemas.",
-				Parameters: rawSchema(`{"type":"object","properties":{"query":{"type":"string","description":"optional filter string; matches tools whose name or description contains this substring (case-insensitive)"},"detail_level":{"type":"string","enum":["name","description","full"],"description":"level of detail to return: 'name' = just tool names, 'description' = names + descriptions, 'full' = complete schemas including inputSchema"}}}`),
+				Description: "Search and retrieve tool schemas on demand with progressive disclosure and hybrid RRF ranking to reduce token usage. " +
+					"Supports query, category filter, detail_level (categories|name|stub|description|full), limit (default 10, max 50), and promote (true to load matched tools into active surface).",
+				Parameters: rawSchema(`{"type":"object","properties":{"query":{"type":"string","description":"optional search query; ranked via exact, prefix, and BM25 TF-IDF RRF over name, category, tags, description, and schema property names"},"category":{"type":"string","description":"optional category filter (e.g. kernel, sandbox, code, todo, task, git, system, general)"},"detail_level":{"type":"string","enum":["categories","name","stub","description","full"],"description":"level of detail to return: 'categories' = category rollups, 'name' = just tool names, 'stub' = one-line summary + parameter skeleton, 'description' = names + descriptions, 'full' = complete schemas"},"limit":{"type":"integer","description":"maximum number of results to return (default 10, max 50)"},"promote":{"type":"boolean","description":"if true, promote matched tools into the active progressive tool surface"}}}`),
 			},
 		},
 		{
@@ -146,6 +146,14 @@ func rawMCPToolCatalog() []ToolDef {
 				Name:        "fak_capabilities",
 				Description: "Query kernel capabilities and features (vdso_dedup, context_mmu, posture_default_open, default_permissive_allow, mcp_features).",
 				Parameters:  rawSchema(`{"type":"object","properties":{"query":{"type":"string","description":"optional capability or feature query filter"}}}`),
+			},
+		},
+		{
+			Type: "function",
+			Function: ToolDefFunction{
+				Name:        "fak_self_query",
+				Description: "Query fak capabilities, CLI verbs, and subsystem features (read-only). Returns matching feature cards, kernel capabilities, and tool surfaces.",
+				Parameters:  rawSchema(`{"type":"object","properties":{"query":{"type":"string","description":"query about fak capabilities, CLI verbs, or subsystem features"},"plane":{"type":"string","enum":["all","dev","live"],"description":"feature plane to query (default all)"},"detail":{"type":"string","description":"optional feature card name or key to expand"},"limit":{"type":"integer","description":"maximum number of feature cards to return"},"all":{"type":"boolean","description":"return all matching cards without limit truncation"}}}`),
 			},
 		},
 		{
@@ -194,6 +202,7 @@ func mcpToolAllow() []string {
 		"fak_adjudicate", "mcp__fak__fak_adjudicate", "mcp__fak_guard__fak_adjudicate",
 		"fak_syscall", "mcp__fak__fak_syscall", "mcp__fak_guard__fak_syscall",
 		"fak_capabilities", "mcp__fak__fak_capabilities", "mcp__fak_guard__fak_capabilities",
+		"fak_self_query", "mcp__fak__fak_self_query", "mcp__fak_guard__fak_self_query",
 		"sandbox_exec", "mcp__fak__sandbox_exec", "mcp__fak_guard__sandbox_exec",
 		"sandbox_read", "mcp__fak__sandbox_read", "mcp__fak_guard__sandbox_read",
 		"sandbox_write", "mcp__fak__sandbox_write", "mcp__fak_guard__sandbox_write",
@@ -208,7 +217,7 @@ func mcpToolMeta(tool string) (map[string]string, bool) {
 	}
 	norm := normalizeMCPTool(tool)
 	switch norm {
-	case "fak_read", "fak_tools_search", "fak_adjudicate", "fak_capabilities", "sandbox_read":
+	case "fak_read", "fak_tools_search", "fak_adjudicate", "fak_capabilities", "fak_self_query", "sandbox_read":
 		return map[string]string{"readOnlyHint": "true", "idempotentHint": "true"}, true
 	case "fak_syscall", "sandbox_exec", "sandbox_write", "sandbox_reset":
 		return map[string]string{"readOnlyHint": "false", "idempotentHint": "false"}, true
@@ -229,7 +238,7 @@ func (inProcessMCPEngine) Complete(ctx context.Context, c *abi.ToolCall) (*abi.R
 
 	switch norm {
 	case "fak_tools_search":
-		res, err := handleToolsSearch(m)
+		res, err := handleToolsSearch(ctx, m)
 		if err != nil {
 			errBytes, _ := json.Marshal(map[string]any{"error": err.Error()})
 			return engineResult(ctx, c, body, errBytes, true, "inprocess_mcp"), nil
@@ -249,6 +258,15 @@ func (inProcessMCPEngine) Complete(ctx context.Context, c *abi.ToolCall) (*abi.R
 
 	case "fak_capabilities":
 		res := handleCapabilities(m)
+		respBytes, _ := json.Marshal(res)
+		return engineResult(ctx, c, body, respBytes, false, "inprocess_mcp"), nil
+
+	case "fak_self_query":
+		res, err := handleSelfQuery(ctx, m)
+		if err != nil {
+			errBytes, _ := json.Marshal(map[string]any{"error": err.Error()})
+			return engineResult(ctx, c, body, errBytes, true, "inprocess_mcp"), nil
+		}
 		respBytes, _ := json.Marshal(res)
 		return engineResult(ctx, c, body, respBytes, false, "inprocess_mcp"), nil
 
@@ -314,47 +332,101 @@ func allSearchableTools() []ToolDef {
 	return out
 }
 
-func handleToolsSearch(m map[string]any) (map[string]any, error) {
+func handleToolsSearch(ctx context.Context, m map[string]any) (map[string]any, error) {
 	query := ""
 	if q, ok := m["query"].(string); ok {
 		query = strings.TrimSpace(q)
 	}
-	level := "description"
-	if dl, ok := m["detail_level"].(string); ok && dl != "" {
-		level = strings.ToLower(strings.TrimSpace(dl))
+	category := ""
+	if cat, ok := m["category"].(string); ok {
+		category = strings.TrimSpace(cat)
 	}
-	if level != "name" && level != "description" && level != "full" {
-		return nil, fmt.Errorf("invalid detail_level: %s (must be name, description, or full)", level)
+	rawLevel := ""
+	if dl, ok := m["detail_level"].(string); ok {
+		rawLevel = dl
+	}
+	level, ok := normalizeToolSearchDetailLevel(rawLevel)
+	if !ok {
+		return nil, fmt.Errorf("invalid detail_level: %s (must be categories, name, stub, description, or full)", strings.TrimSpace(rawLevel))
 	}
 
-	all := allSearchableTools()
-	var matches []map[string]any
-	lq := strings.ToLower(query)
+	limit := 0
+	switch v := m["limit"].(type) {
+	case float64:
+		limit = int(v)
+	case int:
+		limit = v
+	}
+	promote, _ := m["promote"].(bool)
 
-	for _, d := range all {
-		name := d.Function.Name
-		desc := d.Function.Description
-		if lq != "" && !strings.Contains(strings.ToLower(name), lq) && !strings.Contains(strings.ToLower(desc), lq) {
-			continue
-		}
-		item := map[string]any{"name": name}
-		if level == "description" || level == "full" {
-			item["description"] = desc
-		}
-		if level == "full" {
-			var p any
-			if len(d.Function.Parameters) > 0 {
-				_ = json.Unmarshal(d.Function.Parameters, &p)
+	var surf progressiveSearchSurface
+	if progressiveSearchSurfaceHook != nil {
+		surf = progressiveSearchSurfaceHook(ctx)
+	}
+
+	var candidates []ToolSearchCandidate
+	if surf != nil {
+		candidates = surf.SearchCandidates()
+	}
+	if len(candidates) == 0 {
+		candidates = candidatesFromToolDefs(allSearchableTools())
+		if surf != nil {
+			for i := range candidates {
+				candidates[i].Active = surf.IsActive(candidates[i].Def.Function.Name)
 			}
-			item["inputSchema"] = p
-			item["parameters"] = p
 		}
-		matches = append(matches, item)
 	}
-	if matches == nil {
-		matches = []map[string]any{}
+
+	resp := RankToolCandidates(candidates, ToolSearchRequest{
+		Query:       query,
+		Category:    category,
+		DetailLevel: level,
+		Limit:       limit,
+		Promote:     promote,
+	})
+
+	if promote && surf != nil && resp.DetailLevel != "categories" && len(resp.Tools) > 0 {
+		names := make([]string, 0, len(resp.Tools))
+		for _, item := range resp.Tools {
+			names = append(names, item.Name)
+		}
+		promoted, _ := surf.Promote(names...)
+		resp.Promoted = promoted
+		if len(promoted) > 0 {
+			promotedSet := make(map[string]bool, len(promoted))
+			for _, name := range promoted {
+				promotedSet[name] = true
+			}
+			for i := range resp.Tools {
+				if promotedSet[resp.Tools[i].Name] {
+					resp.Tools[i].Active = true
+				}
+			}
+		}
 	}
-	return map[string]any{"tools": matches}, nil
+
+	out := map[string]any{
+		"total":        resp.Total,
+		"returned":     resp.Returned,
+		"detail_level": resp.DetailLevel,
+	}
+	if resp.DetailLevel == "categories" {
+		cats := resp.Categories
+		if cats == nil {
+			cats = []ToolCategorySummary{}
+		}
+		out["categories"] = cats
+	} else {
+		tools := resp.Tools
+		if tools == nil {
+			tools = []ToolSearchResultItem{}
+		}
+		out["tools"] = tools
+	}
+	if len(resp.Promoted) > 0 {
+		out["promoted"] = resp.Promoted
+	}
+	return out, nil
 }
 
 func serializeArgs(raw any) []byte {
@@ -581,7 +653,7 @@ func handleSyscall(ctx context.Context, m map[string]any) map[string]any {
 	norm := normalizeMCPTool(toolName)
 	if norm == "fak_read" {
 		call.Engine = FakReadEngineID
-	} else if norm == "fak_tools_search" || norm == "fak_adjudicate" || norm == "fak_syscall" || norm == "fak_capabilities" ||
+	} else if norm == "fak_tools_search" || norm == "fak_adjudicate" || norm == "fak_syscall" || norm == "fak_capabilities" || norm == "fak_self_query" ||
 		norm == "sandbox_exec" || norm == "sandbox_read" || norm == "sandbox_write" || norm == "sandbox_reset" {
 		call.Engine = "inprocess_mcp"
 	}
@@ -648,6 +720,93 @@ func handleCapabilities(_ map[string]any) map[string]any {
 	}
 }
 
+var selfQueryDevLoaderHook selfquery.DevLoader
+
+func handleSelfQuery(ctx context.Context, m map[string]any) (map[string]any, error) {
+	query := ""
+	if q, ok := m["query"].(string); ok {
+		query = strings.TrimSpace(q)
+	}
+	plane := string(selfquery.PlaneAll)
+	if p, ok := m["plane"].(string); ok && strings.TrimSpace(p) != "" {
+		plane = strings.ToLower(strings.TrimSpace(p))
+	}
+	detail := ""
+	if d, ok := m["detail"].(string); ok {
+		detail = strings.TrimSpace(d)
+	}
+	limit := 0
+	switch v := m["limit"].(type) {
+	case float64:
+		limit = int(v)
+	case int:
+		limit = v
+	}
+	all, _ := m["all"].(bool)
+
+	searchable := allSearchableTools()
+	toolDescs := make([]selfquery.ToolDescriptor, 0, len(searchable))
+	for _, d := range searchable {
+		toolDescs = append(toolDescs, selfquery.ToolDescriptor{
+			Name:        d.Function.Name,
+			Description: d.Function.Description,
+			InputSchema: d.Function.Parameters,
+		})
+	}
+
+	cat, err := selfquery.Load(".", selfquery.Options{
+		Tools:     toolDescs,
+		DevLoader: selfQueryDevLoaderHook,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	caps := handleCapabilities(nil)["capabilities"]
+	if query == "" && detail == "" && !all {
+		cards := cat.Cards(selfquery.Plane(plane))
+		if limit > 0 && len(cards) > limit {
+			cards = cards[:limit]
+		}
+		return map[string]any{
+			"status":       "ok",
+			"query":        "",
+			"plane":        plane,
+			"cards":        cards,
+			"capabilities": caps,
+			"tool_count":   len(toolDescs),
+		}, nil
+	}
+
+	resp, err := cat.Query(selfquery.Request{
+		Root:   ".",
+		Query:  query,
+		Plane:  selfquery.Plane(plane),
+		Detail: detail,
+		Limit:  limit,
+		All:    all,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	out := map[string]any{
+		"status":       "ok",
+		"query":        resp.Query,
+		"plane":        resp.Plane,
+		"cards":        resp.Cards,
+		"capabilities": caps,
+		"tool_count":   len(toolDescs),
+	}
+	if resp.Detail != nil {
+		out["detail"] = resp.Detail
+	}
+	if resp.Clarifications != nil {
+		out["clarifications"] = resp.Clarifications
+	}
+	return out, nil
+}
+
 // ---------------------------------------------------------------------------
 // SANDBOX MCP STATE & HANDLERS
 // ---------------------------------------------------------------------------
@@ -701,24 +860,38 @@ func GetSandboxWorkspace() string {
 	return "."
 }
 
-func resolveSandboxTier() sandbox.Tier {
-	tierStr := os.Getenv("FAK_SANDBOX_TIER")
-	switch strings.ToLower(strings.TrimSpace(tierStr)) {
-	case "runsc", "l2", "virtual", "l2_virtual":
-		return sandbox.TierL2Virtual
-	case "l1", "native", "host", "l1_native_os":
-		return sandbox.TierL1NativeOS
-	case "wasi", "wazero", "l0", "l0_wasm":
-		return sandbox.TierL0Wasm
-	default: // "auto" or ""
-		if p, ok := sandbox.GetProvider("runsc"); ok && p.Available() {
-			return sandbox.TierL2Virtual
+func resolveSandboxTier() (sandbox.Tier, bool, error) {
+	raw := os.Getenv("FAK_SANDBOX_TIER")
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	switch norm {
+	case "off":
+		return "", false, nil
+	case "", "auto":
+		reg := sandbox.DefaultRegistry()
+		for _, candidate := range []sandbox.Tier{sandbox.TierL2Virtual, sandbox.TierL1NativeOS, sandbox.TierL0Wasm} {
+			if _, err := reg.ResolveTier(candidate); err == nil {
+				return candidate, true, nil
+			}
 		}
-		if p, ok := sandbox.GetProvider("l1_native_os"); ok && p.Available() {
-			return sandbox.TierL1NativeOS
-		}
-		return sandbox.TierL0Wasm
+		return "", false, sandbox.NewSandboxError(sandbox.ErrSandboxUnavailable, "no sandbox provider available")
 	}
+
+	var target sandbox.Tier
+	switch norm {
+	case "runsc", "l2", "virtual", "l2_virtual", "gvisor":
+		target = sandbox.TierL2Virtual
+	case "l1", "native", "host", "l1_native_os":
+		target = sandbox.TierL1NativeOS
+	case "wasi", "wasm", "wazero", "l0", "l0_wasm":
+		target = sandbox.TierL0Wasm
+	default:
+		return "", false, sandbox.NewSandboxError(sandbox.ErrSandboxUnavailable, fmt.Sprintf("unknown sandbox tier: %q", raw))
+	}
+
+	if _, err := sandbox.DefaultRegistry().ResolveTier(target); err != nil {
+		return "", false, err
+	}
+	return target, true, nil
 }
 
 func handleSandboxExec(ctx context.Context, m map[string]any) (map[string]any, error) {
@@ -775,7 +948,13 @@ func handleSandboxExec(ctx context.Context, m map[string]any) (map[string]any, e
 	if wsDir == "" || wsDir == "/workspace" {
 		wsDir = GetSandboxWorkspace()
 	}
-	tier := resolveSandboxTier()
+	tier, enabled, err := resolveSandboxTier()
+	if err != nil {
+		return nil, err
+	}
+	if !enabled {
+		return nil, sandbox.NewSandboxError(sandbox.ErrSandboxUnavailable, "sandbox execution disabled (FAK_SANDBOX_TIER=off)")
+	}
 	spec := sandbox.Spec{
 		Tier:             tier,
 		WorkspaceDir:     wsDir,

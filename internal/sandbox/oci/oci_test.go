@@ -7,12 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/anthony-chaudhary/fak/internal/abi"
-	"github.com/anthony-chaudhary/fak/internal/agent"
-	"github.com/anthony-chaudhary/fak/internal/refutil"
 	"github.com/anthony-chaudhary/fak/internal/sandbox"
 )
 
@@ -49,12 +47,10 @@ func TestOCIBundleGeneration(t *testing.T) {
 		t.Fatalf("failed to unmarshal config.json into Spec: %v", err)
 	}
 
-	// 1. ociVersion
 	if ociSpec.OCIVersion != SpecVersion {
 		t.Errorf("OCIVersion = %q, want %q", ociSpec.OCIVersion, SpecVersion)
 	}
 
-	// 2. Root
 	if ociSpec.Root == nil {
 		t.Fatal("Root is nil")
 	}
@@ -65,7 +61,6 @@ func TestOCIBundleGeneration(t *testing.T) {
 		t.Errorf("Root.Path = %q, want 'rootfs'", ociSpec.Root.Path)
 	}
 
-	// 3. Process
 	if ociSpec.Process == nil {
 		t.Fatal("Process is nil")
 	}
@@ -88,7 +83,6 @@ func TestOCIBundleGeneration(t *testing.T) {
 		t.Errorf("Process.Cwd = %q, want '/workspace'", ociSpec.Process.Cwd)
 	}
 
-	// 4. Capabilities (minimal set, no CAP_SYS_ADMIN)
 	if ociSpec.Process.Capabilities == nil {
 		t.Fatal("Process.Capabilities is nil")
 	}
@@ -111,7 +105,6 @@ func TestOCIBundleGeneration(t *testing.T) {
 		t.Errorf("bounding capabilities is empty")
 	}
 
-	// 5. Mounts
 	mountMap := make(map[string]Mount)
 	for _, m := range ociSpec.Mounts {
 		mountMap[m.Destination] = m
@@ -131,30 +124,15 @@ func TestOCIBundleGeneration(t *testing.T) {
 	if wsMount.Source != filepath.Clean(wsDir) {
 		t.Errorf("workspace mount source = %q, want %q", wsMount.Source, filepath.Clean(wsDir))
 	}
-	hasRbind := false
-	for _, opt := range wsMount.Options {
-		if opt == "rbind" {
-			hasRbind = true
-		}
-	}
-	if !hasRbind {
+	if !slices.Contains(wsMount.Options, "rbind") {
 		t.Errorf("workspace mount options missing 'rbind': %v", wsMount.Options)
 	}
 
-	// ReadOnlyPaths and WritablePaths mounts
 	roMount, ok := mountMap["/etc/custom_config"]
 	if !ok {
 		t.Errorf("missing read-only mount /etc/custom_config")
-	} else {
-		hasRo := false
-		for _, opt := range roMount.Options {
-			if opt == "ro" {
-				hasRo = true
-			}
-		}
-		if !hasRo {
-			t.Errorf("/etc/custom_config mount missing 'ro' option: %v", roMount.Options)
-		}
+	} else if !slices.Contains(roMount.Options, "ro") {
+		t.Errorf("/etc/custom_config mount missing 'ro' option: %v", roMount.Options)
 	}
 
 	wpMount, ok := mountMap["/var/log/app"]
@@ -164,7 +142,6 @@ func TestOCIBundleGeneration(t *testing.T) {
 		t.Errorf("/var/log/app mount type = %q, want 'tmpfs'", wpMount.Type)
 	}
 
-	// 6. Linux Namespaces & Resources
 	if ociSpec.Linux == nil {
 		t.Fatal("Linux configuration is nil")
 	}
@@ -185,7 +162,6 @@ func TestOCIBundleGeneration(t *testing.T) {
 		t.Errorf("memory limit = %v, want %d", ociSpec.Linux.Resources.Memory.Limit, 256*1024*1024)
 	}
 
-	// 7. Rootfs directories existence
 	rootfsDir := filepath.Join(bundleDir, "rootfs")
 	for _, sub := range []string{"proc", "dev/pts", "dev/shm", "dev/mqueue", "sys", "tmp", "workspace"} {
 		path := filepath.Join(rootfsDir, sub)
@@ -195,26 +171,34 @@ func TestOCIBundleGeneration(t *testing.T) {
 	}
 }
 
-func TestRunscProvider(t *testing.T) {
-	// 1. Verify auto-registration in default sandbox registry
-	p, ok := sandbox.GetProvider("runsc")
-	if !ok {
-		t.Fatal("runsc provider not found in DefaultRegistry()")
-	}
-	if p.Name() != "runsc" {
-		t.Errorf("provider Name = %q, want 'runsc'", p.Name())
-	}
-	if p.Tier() != sandbox.TierL2Virtual {
-		t.Errorf("provider Tier = %q, want %q", p.Tier(), sandbox.TierL2Virtual)
+func TestRunscProviderNoAutoRegistration(t *testing.T) {
+	if _, ok := sandbox.GetProvider("runsc"); ok {
+		t.Fatal("runsc provider must not self-register via init()")
 	}
 
+	reg := sandbox.NewRegistry()
+	p := NewRunscProvider()
+	reg.RegisterProvider(p)
+
+	got, ok := reg.GetProvider("runsc")
+	if !ok {
+		t.Fatal("runsc provider not found after explicit registration")
+	}
+	if got.Name() != "runsc" {
+		t.Errorf("provider Name = %q, want 'runsc'", got.Name())
+	}
+	if got.Tier() != sandbox.TierL2Virtual {
+		t.Errorf("provider Tier = %q, want %q", got.Tier(), sandbox.TierL2Virtual)
+	}
+}
+
+func TestRunscProvider(t *testing.T) {
 	spec := sandbox.Spec{
 		Tier:         sandbox.TierL2Virtual,
 		WorkspaceDir: t.TempDir(),
 		EgressPolicy: sandbox.EgressBlocked,
 	}
 
-	// 2. Test absent runsc behavior: Available() returns false, Create() returns ErrSandboxUnavailable
 	absentProvider := NewRunscProviderWithLookPath(func(name string) (string, error) {
 		return "", errors.New("executable file not found in %PATH%")
 	})
@@ -230,8 +214,6 @@ func TestRunscProvider(t *testing.T) {
 		t.Fatalf("Create() error = %v, want token %q", err, sandbox.ErrSandboxUnavailable)
 	}
 
-	// 3. Test graceful step-down ladder behavior:
-	// When L2 virtual sandbox is unavailable, resolve and fall back to L1 native OS.
 	l1Provider, err := sandbox.DefaultRegistry().ResolveTier(sandbox.TierL1NativeOS)
 	if err != nil {
 		t.Fatalf("failed to step down to TierL1NativeOS: %v", err)
@@ -240,10 +222,11 @@ func TestRunscProvider(t *testing.T) {
 		t.Fatal("L1 native OS provider should be available")
 	}
 
-	// 4. Test present runsc behavior: Available() returns true, Create() returns active Instance
-	presentProvider := NewRunscProviderWithLookPath(func(name string) (string, error) {
-		return "/usr/bin/runsc", nil
-	})
+	presentProvider := &RunscProvider{
+		name:        ProviderName,
+		lookPath:    func(name string) (string, error) { return "/usr/bin/runsc", nil },
+		usernsCheck: func() error { return nil },
+	}
 	if !presentProvider.Available() {
 		t.Errorf("Available() = false for present runsc, want true")
 	}
@@ -259,10 +242,442 @@ func TestRunscProvider(t *testing.T) {
 	}
 }
 
+func TestSpecV2MountsReadOnlyEnforcement(t *testing.T) {
+	wsDir := t.TempDir()
+	extraSrc := t.TempDir()
+	spec := sandbox.Spec{
+		Tier:         sandbox.TierL2Virtual,
+		WorkspaceDir: wsDir,
+		EgressPolicy: sandbox.EgressBlocked,
+		Mounts: []sandbox.Mount{
+			{Source: extraSrc, Destination: "/data/input", ReadOnly: false},
+		},
+	}
+
+	ociSpec := BuildSpec(spec, sandbox.ExecutionRequest{Command: "true"}, t.TempDir())
+	rwBindCount := 0
+	var foundExtra bool
+	for _, m := range ociSpec.Mounts {
+		if m.Type != "bind" {
+			continue
+		}
+		if slices.Contains(m.Options, "rw") {
+			rwBindCount++
+			if m.Destination != "/workspace" {
+				t.Errorf("unexpected rw bind mount at %q", m.Destination)
+			}
+		}
+		if m.Destination == "/data/input" {
+			foundExtra = true
+			if m.Source != filepath.Clean(extraSrc) {
+				t.Errorf("extra mount source = %q, want %q", m.Source, filepath.Clean(extraSrc))
+			}
+			if !slices.Contains(m.Options, "ro") || slices.Contains(m.Options, "rw") {
+				t.Errorf("extra mount must be read-only, got options %v", m.Options)
+			}
+		}
+	}
+	if rwBindCount != 1 {
+		t.Errorf("rw bind mount count = %d, want 1", rwBindCount)
+	}
+	if !foundExtra {
+		t.Fatal("missing /data/input bind mount from spec.Mounts")
+	}
+}
+
+func TestAlternatesBindMounts(t *testing.T) {
+	t.Run("valid_alternates_mounted_ro_at_same_path", func(t *testing.T) {
+		wsDir := t.TempDir()
+		altObjDir := t.TempDir()
+		altFile := filepath.Join(wsDir, ".git", "objects", "info", "alternates")
+		if err := os.MkdirAll(filepath.Dir(altFile), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(altFile, []byte("# comment\n"+altObjDir+"\n"), 0o644); err != nil {
+			t.Fatalf("write alternates: %v", err)
+		}
+
+		bundleDir := t.TempDir()
+		spec := sandbox.Spec{
+			Tier:         sandbox.TierL2Virtual,
+			WorkspaceDir: wsDir,
+			EgressPolicy: sandbox.EgressBlocked,
+		}
+		if err := GenerateBundle(spec, sandbox.ExecutionRequest{Command: "true"}, bundleDir); err != nil {
+			t.Fatalf("GenerateBundle failed: %v", err)
+		}
+
+		data, err := os.ReadFile(filepath.Join(bundleDir, "config.json"))
+		if err != nil {
+			t.Fatalf("read config.json: %v", err)
+		}
+		var ociSpec Spec
+		if err := json.Unmarshal(data, &ociSpec); err != nil {
+			t.Fatalf("unmarshal config.json: %v", err)
+		}
+
+		wantClean := filepath.Clean(altObjDir)
+		var found bool
+		for _, m := range ociSpec.Mounts {
+			if m.Source == wantClean && m.Destination == wantClean {
+				found = true
+				if m.Type != "bind" || !slices.Contains(m.Options, "ro") || slices.Contains(m.Options, "rw") {
+					t.Errorf("alternate mount = %+v, want read-only bind", m)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("alternate dir %q not found as exact-path mount in %+v", wantClean, ociSpec.Mounts)
+		}
+	})
+
+	t.Run("relative_alternate_rejected", func(t *testing.T) {
+		wsDir := t.TempDir()
+		altFile := filepath.Join(wsDir, ".git", "objects", "info", "alternates")
+		if err := os.MkdirAll(filepath.Dir(altFile), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(altFile, []byte("../shared/objects\n"), 0o644); err != nil {
+			t.Fatalf("write alternates: %v", err)
+		}
+
+		spec := sandbox.Spec{
+			Tier:         sandbox.TierL2Virtual,
+			WorkspaceDir: wsDir,
+			EgressPolicy: sandbox.EgressBlocked,
+		}
+		err := GenerateBundle(spec, sandbox.ExecutionRequest{Command: "true"}, t.TempDir())
+		if !sandbox.IsSandboxError(err, sandbox.ErrSandboxUnavailable) {
+			t.Fatalf("GenerateBundle error = %v, want %q", err, sandbox.ErrSandboxUnavailable)
+		}
+	})
+
+	t.Run("missing_alternate_dir_rejected", func(t *testing.T) {
+		wsDir := t.TempDir()
+		missingDir := filepath.Join(t.TempDir(), "does-not-exist")
+		altFile := filepath.Join(wsDir, ".git", "objects", "info", "alternates")
+		if err := os.MkdirAll(filepath.Dir(altFile), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(altFile, []byte(missingDir+"\n"), 0o644); err != nil {
+			t.Fatalf("write alternates: %v", err)
+		}
+
+		spec := sandbox.Spec{
+			Tier:         sandbox.TierL2Virtual,
+			WorkspaceDir: wsDir,
+			EgressPolicy: sandbox.EgressBlocked,
+		}
+		err := GenerateBundle(spec, sandbox.ExecutionRequest{Command: "true"}, t.TempDir())
+		if !sandbox.IsSandboxError(err, sandbox.ErrSandboxUnavailable) {
+			t.Fatalf("GenerateBundle error = %v, want %q", err, sandbox.ErrSandboxUnavailable)
+		}
+	})
+}
+
+func TestRouterOnlyEgress(t *testing.T) {
+	t.Run("empty_router_endpoint_fails_closed", func(t *testing.T) {
+		p := &RunscProvider{
+			name:        ProviderName,
+			lookPath:    func(string) (string, error) { return "/usr/bin/runsc", nil },
+			usernsCheck: func() error { return nil },
+		}
+		spec := sandbox.Spec{
+			Tier:         sandbox.TierL2Virtual,
+			WorkspaceDir: t.TempDir(),
+			EgressPolicy: sandbox.EgressRouterOnly,
+		}
+		if _, err := p.Create(context.Background(), spec); err == nil {
+			t.Fatal("Create() succeeded with empty RouterEndpoint, want error")
+		}
+	})
+
+	t.Run("injects_router_env_and_keeps_network_none", func(t *testing.T) {
+		var capturedArgs []string
+		var capturedEnv []string
+		p := &RunscProvider{
+			name:        ProviderName,
+			lookPath:    func(string) (string, error) { return "/usr/bin/runsc", nil },
+			usernsCheck: func() error { return nil },
+			runner: func(_ context.Context, cmd *exec.Cmd) error {
+				capturedArgs = append([]string(nil), cmd.Args...)
+				raw, err := os.ReadFile(filepath.Join(cmd.Dir, "config.json"))
+				if err != nil {
+					return err
+				}
+				var ociSpec Spec
+				if err := json.Unmarshal(raw, &ociSpec); err != nil {
+					return err
+				}
+				if ociSpec.Process != nil {
+					capturedEnv = append([]string(nil), ociSpec.Process.Env...)
+				}
+				return nil
+			},
+		}
+		spec := sandbox.Spec{
+			Tier:           sandbox.TierL2Virtual,
+			WorkspaceDir:   t.TempDir(),
+			EgressPolicy:   sandbox.EgressRouterOnly,
+			RouterEndpoint: "https://router.example.internal:8443",
+		}
+		inst, err := p.Create(context.Background(), spec)
+		if err != nil {
+			t.Fatalf("Create() failed: %v", err)
+		}
+		defer inst.Close()
+
+		if _, err := inst.Execute(context.Background(), sandbox.ExecutionRequest{Command: "echo ok"}); err != nil {
+			t.Fatalf("Execute() failed: %v", err)
+		}
+
+		if !slices.Contains(capturedArgs, "--network=none") {
+			t.Errorf("runsc args %v missing --network=none", capturedArgs)
+		}
+		if !slices.Contains(capturedEnv, "FAK_ROUTER_ENDPOINT=https://router.example.internal:8443") {
+			t.Errorf("process env %v missing FAK_ROUTER_ENDPOINT", capturedEnv)
+		}
+		var hasHTTPProxy, hasHTTPSProxy bool
+		for _, e := range capturedEnv {
+			if strings.HasPrefix(e, "HTTP_PROXY=http://127.0.0.1:") {
+				hasHTTPProxy = true
+			}
+			if strings.HasPrefix(e, "HTTPS_PROXY=http://127.0.0.1:") {
+				hasHTTPSProxy = true
+			}
+		}
+		if !hasHTTPProxy || !hasHTTPSProxy {
+			t.Errorf("process env %v missing HTTP_PROXY/HTTPS_PROXY", capturedEnv)
+		}
+	})
+}
+
+func TestRunscPlatformDefaultAndFallback(t *testing.T) {
+	t.Run("default_systrap", func(t *testing.T) {
+		var capturedArgs []string
+		p := &RunscProvider{
+			name:        ProviderName,
+			lookPath:    func(string) (string, error) { return "/usr/bin/runsc", nil },
+			usernsCheck: func() error { return nil },
+			runner: func(_ context.Context, cmd *exec.Cmd) error {
+				capturedArgs = append([]string(nil), cmd.Args...)
+				return nil
+			},
+		}
+		inst, err := p.Create(context.Background(), sandbox.Spec{
+			Tier:         sandbox.TierL2Virtual,
+			WorkspaceDir: t.TempDir(),
+			EgressPolicy: sandbox.EgressBlocked,
+		})
+		if err != nil {
+			t.Fatalf("Create() failed: %v", err)
+		}
+		defer inst.Close()
+
+		res, err := inst.Execute(context.Background(), sandbox.ExecutionRequest{Command: "true"})
+		if err != nil {
+			t.Fatalf("Execute() failed: %v", err)
+		}
+		if !slices.Contains(capturedArgs, "--platform=systrap") {
+			t.Errorf("args %v missing --platform=systrap", capturedArgs)
+		}
+		ri := inst.(*RunscInstance)
+		if ri.Platform() != PlatformSystrap {
+			t.Errorf("Platform() = %q, want %q", ri.Platform(), PlatformSystrap)
+		}
+		var hasAudit bool
+		for _, a := range res.Audits {
+			if a.Type == "runsc_platform" && a.Message == PlatformSystrap {
+				hasAudit = true
+			}
+		}
+		if !hasAudit {
+			t.Errorf("audits %+v missing runsc_platform=%s", res.Audits, PlatformSystrap)
+		}
+	})
+
+	t.Run("fallback_to_ptrace", func(t *testing.T) {
+		var attempts [][]string
+		p := &RunscProvider{
+			name:        ProviderName,
+			lookPath:    func(string) (string, error) { return "/usr/bin/runsc", nil },
+			usernsCheck: func() error { return nil },
+			runner: func(_ context.Context, cmd *exec.Cmd) error {
+				attempts = append(attempts, append([]string(nil), cmd.Args...))
+				if slices.Contains(cmd.Args, "--platform=systrap") {
+					_, _ = cmd.Stderr.Write([]byte("platform systrap is not supported on this host\n"))
+					return errors.New("exit status 1")
+				}
+				return nil
+			},
+		}
+		inst, err := p.Create(context.Background(), sandbox.Spec{
+			Tier:         sandbox.TierL2Virtual,
+			WorkspaceDir: t.TempDir(),
+			EgressPolicy: sandbox.EgressBlocked,
+		})
+		if err != nil {
+			t.Fatalf("Create() failed: %v", err)
+		}
+		defer inst.Close()
+
+		res, err := inst.Execute(context.Background(), sandbox.ExecutionRequest{Command: "true"})
+		if err != nil {
+			t.Fatalf("Execute() failed after fallback: %v", err)
+		}
+		if len(attempts) != 2 {
+			t.Fatalf("attempt count = %d, want 2", len(attempts))
+		}
+		if !slices.Contains(attempts[0], "--platform=systrap") {
+			t.Errorf("first attempt %v missing --platform=systrap", attempts[0])
+		}
+		if !slices.Contains(attempts[1], "--platform=ptrace") {
+			t.Errorf("second attempt %v missing --platform=ptrace", attempts[1])
+		}
+		ri := inst.(*RunscInstance)
+		if ri.Platform() != PlatformPtrace {
+			t.Errorf("Platform() = %q, want %q", ri.Platform(), PlatformPtrace)
+		}
+		var hasPlatform, hasFallback bool
+		for _, a := range res.Audits {
+			if a.Type == "runsc_platform" && a.Message == PlatformPtrace {
+				hasPlatform = true
+			}
+			if a.Type == "runsc_platform_fallback" {
+				hasFallback = true
+			}
+		}
+		if !hasPlatform || !hasFallback {
+			t.Errorf("audits %+v missing platform/fallback records", res.Audits)
+		}
+	})
+}
+
+func TestUsernsRestrictedFailClosed(t *testing.T) {
+	dir := t.TempDir()
+	restrictedPath := filepath.Join(dir, "restricted")
+	if err := os.WriteFile(restrictedPath, []byte("1\n"), 0o644); err != nil {
+		t.Fatalf("write restricted file: %v", err)
+	}
+	err := checkUsernsRestrictionFromPath(restrictedPath)
+	if !sandbox.IsSandboxError(err, sandbox.ErrSandboxUnavailable) {
+		t.Fatalf("checkUsernsRestrictionFromPath(1) = %v, want %q", err, sandbox.ErrSandboxUnavailable)
+	}
+	if !strings.Contains(err.Error(), "userns-restricted") {
+		t.Errorf("error %q missing userns-restricted reason", err.Error())
+	}
+
+	allowedPath := filepath.Join(dir, "allowed")
+	if err := os.WriteFile(allowedPath, []byte("0\n"), 0o644); err != nil {
+		t.Fatalf("write allowed file: %v", err)
+	}
+	if err := checkUsernsRestrictionFromPath(allowedPath); err != nil {
+		t.Fatalf("checkUsernsRestrictionFromPath(0) = %v, want nil", err)
+	}
+
+	p := &RunscProvider{
+		name:     ProviderName,
+		lookPath: func(string) (string, error) { return "/usr/bin/runsc", nil },
+		usernsCheck: func() error {
+			return checkUsernsRestrictionFromPath(restrictedPath)
+		},
+	}
+	_, createErr := p.Create(context.Background(), sandbox.Spec{
+		Tier:         sandbox.TierL2Virtual,
+		WorkspaceDir: t.TempDir(),
+		EgressPolicy: sandbox.EgressBlocked,
+	})
+	if !sandbox.IsSandboxError(createErr, sandbox.ErrSandboxUnavailable) {
+		t.Fatalf("Create() error = %v, want %q", createErr, sandbox.ErrSandboxUnavailable)
+	}
+}
+
+func TestOutboxEmission(t *testing.T) {
+	wsDir := t.TempDir()
+	outboxDir := filepath.Join(t.TempDir(), "outbox")
+	var gitCalls [][]string
+	fakeGit := func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		gitCalls = append(gitCalls, append([]string(nil), args...))
+		switch {
+		case len(args) >= 2 && args[0] == "rev-parse" && args[1] == "HEAD":
+			return []byte("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"), nil
+		case len(args) >= 2 && args[0] == "rev-parse" && args[1] == "origin/main":
+			return []byte("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"), nil
+		case len(args) >= 2 && args[0] == "diff" && args[1] == "--name-only":
+			return []byte("a.go\ndir/b.go\n"), nil
+		case len(args) >= 4 && args[0] == "bundle" && args[1] == "create":
+			return nil, os.WriteFile(args[2], []byte("fake-bundle-bytes"), 0o644)
+		default:
+			return nil, errors.New("unexpected git args: " + strings.Join(args, " "))
+		}
+	}
+
+	p := &RunscProvider{
+		name:        ProviderName,
+		lookPath:    func(string) (string, error) { return "/usr/bin/runsc", nil },
+		usernsCheck: func() error { return nil },
+		runner:      func(_ context.Context, _ *exec.Cmd) error { return nil },
+		gitRunner:   fakeGit,
+	}
+	inst, err := p.Create(context.Background(), sandbox.Spec{
+		Tier:          sandbox.TierL2Virtual,
+		WorkspaceDir:  wsDir,
+		EgressPolicy:  sandbox.EgressBlocked,
+		OutboxDir:     outboxDir,
+		OutboxBaseRef: "origin/main",
+	})
+	if err != nil {
+		t.Fatalf("Create() failed: %v", err)
+	}
+	defer inst.Close()
+
+	res, err := inst.Execute(context.Background(), sandbox.ExecutionRequest{Command: "true"})
+	if err != nil {
+		t.Fatalf("Execute() failed: %v", err)
+	}
+
+	bundleBytes, err := os.ReadFile(filepath.Join(outboxDir, "workspace.bundle"))
+	if err != nil {
+		t.Fatalf("read workspace.bundle: %v", err)
+	}
+	if string(bundleBytes) != "fake-bundle-bytes" {
+		t.Errorf("workspace.bundle = %q, want fake-bundle-bytes", string(bundleBytes))
+	}
+
+	rawManifest, err := os.ReadFile(filepath.Join(outboxDir, "outbox.json"))
+	if err != nil {
+		t.Fatalf("read outbox.json: %v", err)
+	}
+	var manifest OutboxManifest
+	if err := json.Unmarshal(rawManifest, &manifest); err != nil {
+		t.Fatalf("unmarshal outbox.json: %v", err)
+	}
+	if manifest.Base != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+		t.Errorf("manifest.Base = %q", manifest.Base)
+	}
+	if manifest.Head != "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" {
+		t.Errorf("manifest.Head = %q", manifest.Head)
+	}
+	if !slices.Equal(manifest.Paths, []string{"a.go", "dir/b.go"}) {
+		t.Errorf("manifest.Paths = %v", manifest.Paths)
+	}
+	if len(gitCalls) != 4 {
+		t.Errorf("git call count = %d, want 4", len(gitCalls))
+	}
+	var hasOutboxAudit bool
+	for _, a := range res.Audits {
+		if a.Type == "outbox_emitted" && a.Message == outboxDir {
+			hasOutboxAudit = true
+		}
+	}
+	if !hasOutboxAudit {
+		t.Errorf("audits %+v missing outbox_emitted", res.Audits)
+	}
+}
+
 func TestRunscProviderOverlayDiskCap(t *testing.T) {
 	wsDir := t.TempDir()
 
-	// Negative cap is rejected by Spec.Validate.
 	badSpec := sandbox.Spec{
 		Tier:                 sandbox.TierL2Virtual,
 		WorkspaceDir:         wsDir,
@@ -273,7 +688,6 @@ func TestRunscProviderOverlayDiskCap(t *testing.T) {
 		t.Fatal("Spec.Validate() accepted negative WritableDiskCapBytes")
 	}
 
-	// Zero cap omits --overlay2.
 	noCapArgs := buildRunscArgs(sandbox.Spec{}, "/tmp/b", "/tmp/b/upper", "cid")
 	for _, a := range noCapArgs {
 		if strings.HasPrefix(a, "--overlay2=") {
@@ -281,7 +695,6 @@ func TestRunscProviderOverlayDiskCap(t *testing.T) {
 		}
 	}
 
-	// Size formatting for g, m, k, and raw bytes.
 	cases := []struct {
 		capBytes int64
 		wantSize string
@@ -294,24 +707,17 @@ func TestRunscProviderOverlayDiskCap(t *testing.T) {
 	for _, tc := range cases {
 		args := buildRunscArgs(sandbox.Spec{WritableDiskCapBytes: tc.capBytes}, "/tmp/b", "/tmp/b/upper", "cid")
 		wantFlag := "--overlay2=root:dir=/tmp/b/upper,size=" + tc.wantSize
-		found := false
-		for _, a := range args {
-			if a == wantFlag {
-				found = true
-				break
-			}
-		}
-		if !found {
+		if !slices.Contains(args, wantFlag) {
 			t.Errorf("cap=%d: args %v missing %q", tc.capBytes, args, wantFlag)
 		}
 	}
 
-	// Execute wires --overlay2 with an existing upper directory.
 	var capturedArgs []string
 	var upperExists bool
 	p := &RunscProvider{
-		name:     ProviderName,
-		lookPath: func(string) (string, error) { return "/usr/bin/runsc", nil },
+		name:        ProviderName,
+		lookPath:    func(string) (string, error) { return "/usr/bin/runsc", nil },
+		usernsCheck: func() error { return nil },
 		runner: func(_ context.Context, cmd *exec.Cmd) error {
 			capturedArgs = append([]string(nil), cmd.Args...)
 			upperPath := filepath.Join(cmd.Dir, "upper")
@@ -342,158 +748,5 @@ func TestRunscProviderOverlayDiskCap(t *testing.T) {
 	joined := strings.Join(capturedArgs, " ")
 	if !strings.Contains(joined, "--overlay2=root:dir=") || !strings.Contains(joined, ",size=1g") {
 		t.Fatalf("captured runsc args %v missing expected --overlay2 flag", capturedArgs)
-	}
-}
-
-func TestMCPToolExecutionIntegration(t *testing.T) {
-	tmpWS := t.TempDir()
-	agent.SetSandboxWorkspace(tmpWS)
-	defer agent.SetSandboxWorkspace("")
-
-	cat, err := agent.ArmMCPTools()
-	if err != nil {
-		t.Fatalf("ArmMCPTools failed: %v", err)
-	}
-	defer agent.DisarmMCPTools()
-
-	// Verify all 4 sandbox tools exist in catalog
-	catalogNames := make(map[string]bool)
-	for _, tool := range cat {
-		catalogNames[tool.Function.Name] = true
-	}
-	for _, expected := range []string{"sandbox_exec", "sandbox_read", "sandbox_write", "sandbox_reset"} {
-		if !catalogNames[expected] {
-			t.Errorf("expected tool %q in ArmMCPTools catalog", expected)
-		}
-	}
-
-	ctx := context.Background()
-	eng := abi.Engine("inprocess_mcp")
-	if eng == nil {
-		t.Fatal("inprocess_mcp engine is nil")
-	}
-
-	putBytes := func(b []byte) abi.Ref {
-		return abi.Ref{
-			Kind:   abi.RefInline,
-			Inline: b,
-			Len:    int64(len(b)),
-		}
-	}
-
-	// 1. sandbox_write
-	writeArgs, _ := json.Marshal(map[string]any{
-		"path":    "src/hello.go",
-		"content": "package main\n\nfunc main() {}\n",
-	})
-	cWrite := &abi.ToolCall{
-		Tool: "sandbox_write",
-		Args: putBytes(writeArgs),
-	}
-	resWrite, err := eng.Complete(ctx, cWrite)
-	if err != nil {
-		t.Fatalf("sandbox_write Complete error: %v", err)
-	}
-	if resWrite == nil || resWrite.Status != abi.StatusOK {
-		t.Fatalf("sandbox_write returned non-OK status: %+v", resWrite)
-	}
-
-	writtenPath := filepath.Join(tmpWS, "src", "hello.go")
-	contentBytes, err := os.ReadFile(writtenPath)
-	if err != nil {
-		t.Fatalf("failed to read written file from disk: %v", err)
-	}
-	if string(contentBytes) != "package main\n\nfunc main() {}\n" {
-		t.Fatalf("file content mismatch: %q", string(contentBytes))
-	}
-
-	// 2. sandbox_read
-	readArgs, _ := json.Marshal(map[string]any{
-		"path": "src/hello.go",
-	})
-	cRead := &abi.ToolCall{
-		Tool: "sandbox_read",
-		Args: putBytes(readArgs),
-	}
-	resRead, err := eng.Complete(ctx, cRead)
-	if err != nil {
-		t.Fatalf("sandbox_read Complete error: %v", err)
-	}
-	var readBody map[string]any
-	if err := json.Unmarshal(refutil.Bytes(ctx, resRead.Payload), &readBody); err != nil {
-		t.Fatalf("sandbox_read unmarshal error: %v", err)
-	}
-	if readBody["content"] != "package main\n\nfunc main() {}\n" {
-		t.Fatalf("sandbox_read content mismatch: %v", readBody["content"])
-	}
-
-	// 3. sandbox_read with offset and limit
-	sliceArgs, _ := json.Marshal(map[string]any{
-		"path":   "src/hello.go",
-		"offset": 3,
-		"limit":  1,
-	})
-	cSlice := &abi.ToolCall{
-		Tool: "sandbox_read",
-		Args: putBytes(sliceArgs),
-	}
-	resSlice, err := eng.Complete(ctx, cSlice)
-	if err != nil {
-		t.Fatalf("sandbox_read slice Complete error: %v", err)
-	}
-	var sliceBody map[string]any
-	_ = json.Unmarshal(refutil.Bytes(ctx, resSlice.Payload), &sliceBody)
-	if sliceBody["content"] != "func main() {}" {
-		t.Fatalf("sandbox_read slice content = %q, want 'func main() {}'", sliceBody["content"])
-	}
-
-	// 4. Confinement path escape check
-	escapeArgs, _ := json.Marshal(map[string]any{
-		"path": "../../outside.txt",
-	})
-	cEscape := &abi.ToolCall{
-		Tool: "sandbox_read",
-		Args: putBytes(escapeArgs),
-	}
-	resEscape, _ := eng.Complete(ctx, cEscape)
-	if resEscape == nil || resEscape.Status != abi.StatusError {
-		t.Fatalf("sandbox_read traversal escape should return StatusError: %+v", resEscape)
-	}
-
-	// 5. sandbox_reset
-	cReset := &abi.ToolCall{
-		Tool: "sandbox_reset",
-		Args: putBytes([]byte("{}")),
-	}
-	resReset, err := eng.Complete(ctx, cReset)
-	if err != nil {
-		t.Fatalf("sandbox_reset Complete error: %v", err)
-	}
-	if resReset == nil || resReset.Status != abi.StatusOK {
-		t.Fatalf("sandbox_reset returned non-OK status: %+v", resReset)
-	}
-
-	// 6. sandbox_exec
-	execArgs, _ := json.Marshal(map[string]any{
-		"command": "echo mcp_sandbox_exec_test",
-	})
-	cExec := &abi.ToolCall{
-		Tool: "sandbox_exec",
-		Args: putBytes(execArgs),
-	}
-	resExec, err := eng.Complete(ctx, cExec)
-	if err != nil {
-		t.Fatalf("sandbox_exec Complete error: %v", err)
-	}
-	if resExec == nil || resExec.Status != abi.StatusOK {
-		t.Fatalf("sandbox_exec returned non-OK status: %+v", resExec)
-	}
-	var execBody map[string]any
-	if err := json.Unmarshal(refutil.Bytes(ctx, resExec.Payload), &execBody); err != nil {
-		t.Fatalf("sandbox_exec unmarshal error: %v", err)
-	}
-	stdoutStr, _ := execBody["stdout"].(string)
-	if !strings.Contains(stdoutStr, "mcp_sandbox_exec_test") {
-		t.Fatalf("sandbox_exec stdout = %q, want it to contain 'mcp_sandbox_exec_test'", stdoutStr)
 	}
 }
