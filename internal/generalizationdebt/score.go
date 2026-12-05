@@ -24,8 +24,9 @@ const Schema = "fak-generalization-debt-scorecard/1"
 type Disposition string
 
 const (
-	DispositionAccidental        Disposition = "accidental_unaccepted"
-	DispositionAcceptedTemporary Disposition = "accepted_temporary"
+	DispositionAccidental            Disposition = "accidental_unaccepted"
+	DispositionAcceptedTemporary     Disposition = "accepted_temporary"
+	DispositionArchitectureIntrinsic Disposition = "architecture_intrinsic"
 )
 
 type InterestBand string
@@ -50,22 +51,24 @@ type Interest struct {
 }
 
 type Finding struct {
-	Path        string        `json:"path"`
-	Line        int           `json:"line"`
-	Kind        string        `json:"kind"`
-	Subject     string        `json:"subject"`
-	Disposition Disposition   `json:"disposition"`
-	Accepted    *AcceptedDebt `json:"accepted,omitempty"`
-	Interest    Interest      `json:"interest"`
-	Evidence    string        `json:"evidence"`
-	DebtPoints  int           `json:"debt_points"`
+	Path               string        `json:"path"`
+	Line               int           `json:"line"`
+	Kind               string        `json:"kind"`
+	Subject            string        `json:"subject"`
+	Disposition        Disposition   `json:"disposition"`
+	Accepted           *AcceptedDebt `json:"accepted,omitempty"`
+	IntrinsicRationale string        `json:"intrinsic_rationale,omitempty"`
+	Interest           Interest      `json:"interest"`
+	Evidence           string        `json:"evidence"`
+	DebtPoints         int           `json:"debt_points"`
 }
 
 type Totals struct {
-	Findings             int `json:"findings"`
-	DebtPoints           int `json:"debt_points"`
-	AccidentalUnaccepted int `json:"accidental_unaccepted"`
-	AcceptedTemporary    int `json:"accepted_temporary"`
+	Findings              int `json:"findings"`
+	DebtPoints            int `json:"debt_points"`
+	AccidentalUnaccepted  int `json:"accidental_unaccepted"`
+	AcceptedTemporary     int `json:"accepted_temporary"`
+	ArchitectureIntrinsic int `json:"architecture_intrinsic"`
 }
 
 type Report struct {
@@ -75,6 +78,7 @@ type Report struct {
 }
 
 var acceptedRE = regexp.MustCompile(`fak:generalization-debt\s+accepted_temporary\s+rationale=("(?:[^"\\]|\\.)*")\s+owner=("(?:[^"\\]|\\.)*")\s+exit_gate=("(?:[^"\\]|\\.)*")\s*$`)
+var intrinsicRE = regexp.MustCompile(`fak:generalization-debt\s+architecture_intrinsic\s+rationale=("(?:[^"\\]|\\.)*")\s*$`)
 
 type specificity struct {
 	name    string
@@ -163,9 +167,12 @@ func Scan(root string) (Report, error) {
 	for _, f := range findings {
 		r.Totals.Findings++
 		r.Totals.DebtPoints += f.DebtPoints
-		if f.Disposition == DispositionAcceptedTemporary {
+		switch f.Disposition {
+		case DispositionAcceptedTemporary:
 			r.Totals.AcceptedTemporary++
-		} else {
+		case DispositionArchitectureIntrinsic:
+			r.Totals.ArchitectureIntrinsic++
+		default:
 			r.Totals.AccidentalUnaccepted++
 		}
 	}
@@ -230,11 +237,18 @@ func scanFile(fset *token.FileSet, file *ast.File, rel string) []Finding {
 			points += 2
 			drivers = append(drivers, "blast_radius")
 		}
-		accepted := parseAccepted(declDoc(decl))
+		doc := declDoc(decl)
+		accepted := parseAccepted(doc)
 		disposition := DispositionAccidental
+		intrinsicRationale := ""
 		if accepted != nil {
 			disposition = DispositionAcceptedTemporary
 			drivers = append(drivers, "explicit_retirement_gate")
+		} else if rationale, ok := parseIntrinsic(doc); ok {
+			disposition = DispositionArchitectureIntrinsic
+			points = 0
+			intrinsicRationale = rationale
+			drivers = append(drivers, "architecture_intrinsic")
 		}
 		sort.Strings(drivers)
 		kind := "specific_implementation"
@@ -243,7 +257,8 @@ func scanFile(fset *token.FileSet, file *ast.File, rel string) []Finding {
 		}
 		out = append(out, Finding{
 			Path: rel, Line: start.Line, Kind: kind, Subject: subject,
-			Disposition: disposition, Accepted: accepted, Interest: interest(points, drivers),
+			Disposition: disposition, Accepted: accepted, IntrinsicRationale: intrinsicRationale,
+			Interest: interest(points, drivers),
 			Evidence: strings.Join(terms, ","), DebtPoints: points,
 		})
 	}
@@ -411,6 +426,23 @@ func parseAccepted(doc *ast.CommentGroup) *AcceptedDebt {
 		}
 	}
 	return nil
+}
+
+func parseIntrinsic(doc *ast.CommentGroup) (string, bool) {
+	if doc == nil {
+		return "", false
+	}
+	for _, c := range doc.List {
+		m := intrinsicRE.FindStringSubmatch(strings.TrimSpace(strings.TrimPrefix(c.Text, "//")))
+		if m == nil {
+			continue
+		}
+		rationale, _ := strconv.Unquote(m[1])
+		if strings.TrimSpace(rationale) != "" {
+			return rationale, true
+		}
+	}
+	return "", false
 }
 
 func interest(points int, drivers []string) Interest {

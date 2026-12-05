@@ -25,12 +25,13 @@ The scan excludes `_test.go`, generated Go, `testdata`, examples, docs, vendor a
 
 ## Debt disposition
 
-Every finding remains in `totals.debt_points`; accepting debt changes its disposition, not its visibility or score.
+Actionable findings (`accidental_unaccepted` and `accepted_temporary`) remain in `totals.debt_points`; accepting debt changes its disposition, not its visibility or score. Declarations marked `architecture_intrinsic` are tracked in `totals.architecture_intrinsic` with `0` actionable debt points (`low` / `baseline`).
 
 | Disposition | Meaning | Required metadata |
 |---|---|---|
 | `accidental_unaccepted` | No complete, explicit acceptance record is attached. | None |
 | `accepted_temporary` | A singular implementation is intentionally carried to reach a stage or migration gate. | `rationale`, `owner`, and `exit_gate` |
+| `architecture_intrinsic` | Coupling is inherent to the protocol, hardware, or domain boundary rather than accidental debt. | `rationale` |
 
 Attach accepted temporary debt to the declaration's doc comment:
 
@@ -39,7 +40,14 @@ Attach accepted temporary debt to the declaration's doc comment:
 func Qwen38NativeBackend() {}
 ```
 
-All three values must be present and non-empty, in that order. A malformed or incomplete annotation fails closed as `accidental_unaccepted`.
+Attach architecture-intrinsic declarations to the declaration's doc comment:
+
+```go
+// fak:generalization-debt architecture_intrinsic rationale="vendor wire protocol requires provider-specific framing"
+func OpenAIWireFrame() {}
+```
+
+All required values must be present and non-empty, in that order. A malformed or incomplete annotation fails closed as `accidental_unaccepted`.
 
 The exit gate is the retirement contract. Once the gate is met, remove or generalize the implementation and remove the annotation; retired debt is therefore absent from the live findings rather than represented as a third kind of current debt.
 
@@ -54,7 +62,7 @@ The exit gate is the retirement contract. Once the gate is met, remove or genera
 | 8–9 | `high` | `accelerating` |
 | 10+ | `critical` | `compounding` |
 
-Drivers explain the band deterministically: `implementation_specificity`, `unsupported_variant_count`, `blast_radius`, and (for accepted debt) `explicit_retirement_gate`. The retirement-gate driver records governance; it does not discount the underlying debt.
+Drivers explain the band deterministically: `implementation_specificity`, `unsupported_variant_count`, `blast_radius`, `explicit_retirement_gate` (for accepted debt), and `architecture_intrinsic` (for intrinsic declarations). The retirement-gate driver records governance; it does not discount the underlying debt.
 
 ## Adoption contract for other scorecards
 
@@ -62,7 +70,7 @@ New or migrated debt scorecards can adopt this shape additively:
 
 1. Keep a stable schema identifier and deterministic finding order.
 2. Separate debt magnitude from disposition; accepted debt remains in totals.
-3. Use the closed disposition values `accidental_unaccepted` and `accepted_temporary` for live debt.
+3. Use the closed disposition values `accidental_unaccepted`, `accepted_temporary`, and `architecture_intrinsic`.
 4. Require rationale, owner, and a checkable exit gate before classifying debt as accepted.
 5. Emit a qualitative interest band, rate label, and sorted drivers; do not manufacture monetary precision.
 6. Represent retirement by removal from the live debt set after the exit gate is proved, while preserving history in the issue, plan, or ledger that accepted it.

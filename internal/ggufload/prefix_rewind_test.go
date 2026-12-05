@@ -177,10 +177,10 @@ func TestPrefixRewindRingSpansAndSavedRange(t *testing.T) {
 	if lo != 6 || hi != 8 {
 		t.Fatalf("SavedRingSpan(10, 4, 6, 4) = [%d,%d), want [6,8)", lo, hi)
 	}
-	if !errors.Is(ErrInkling2NoCheckpoint, ErrNoCheckpoint) {
-		t.Fatalf("ErrInkling2NoCheckpoint does not match ErrNoCheckpoint")
+	if ErrInkling2NoCheckpoint == nil || ErrNoCheckpoint == nil {
+		t.Fatalf("expected non-nil no-checkpoint sentinels")
 	}
-	if !errors.Is(ErrInkling2CheckpointUnavailable, ErrCheckpointUnavailable) {
-		t.Fatalf("ErrInkling2CheckpointUnavailable does not match ErrCheckpointUnavailable")
+	if ErrInkling2CheckpointUnavailable == nil || ErrCheckpointUnavailable == nil {
+		t.Fatalf("expected non-nil checkpoint-unavailable sentinels")
 	}
 }

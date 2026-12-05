@@ -156,6 +156,48 @@ type ModelRegistry interface{ Run() }
 	}
 }
 
+func TestScanSeparatesArchitectureIntrinsicFromActionableDebt(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, "internal/a/intrinsic.go", `package a
+// fak:generalization-debt architecture_intrinsic rationale="vendor wire protocol requires provider-specific framing"
+func OpenAIWireFrame() {}
+// fak:generalization-debt accepted_temporary rationale="migration bridge" owner="runtime" exit_gate="remove after registry ships"
+func AnthropicBridge() {}
+func GeminiConcrete() {}
+// fak:generalization-debt architecture_intrinsic rationale=""
+func BedrockMalformedIntrinsic() {}
+`)
+
+	report, err := Scan(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTotals := Totals{
+		Findings:              4,
+		DebtPoints:            30,
+		AccidentalUnaccepted:  2,
+		AcceptedTemporary:     1,
+		ArchitectureIntrinsic: 1,
+	}
+	if report.Totals != wantTotals {
+		t.Fatalf("totals=%+v; want %+v", report.Totals, wantTotals)
+	}
+	bySubject := findingsBySubject(report.Findings)
+
+	intrinsic := bySubject["OpenAIWireFrame"]
+	assertFinding(t, intrinsic, "provider_specific", DispositionArchitectureIntrinsic, InterestLow, "baseline", 0)
+	if intrinsic.IntrinsicRationale != "vendor wire protocol requires provider-specific framing" {
+		t.Fatalf("intrinsic rationale=%q", intrinsic.IntrinsicRationale)
+	}
+	if !reflect.DeepEqual(intrinsic.Interest.Drivers, []string{"architecture_intrinsic", "blast_radius", "implementation_specificity"}) {
+		t.Fatalf("intrinsic drivers=%v", intrinsic.Interest.Drivers)
+	}
+
+	assertFinding(t, bySubject["AnthropicBridge"], "provider_specific", DispositionAcceptedTemporary, InterestCritical, "compounding", 10)
+	assertFinding(t, bySubject["GeminiConcrete"], "model_specific", DispositionAccidental, InterestCritical, "compounding", 10)
+	assertFinding(t, bySubject["BedrockMalformedIntrinsic"], "provider_specific", DispositionAccidental, InterestCritical, "compounding", 10)
+}
+
 func writeFixture(t *testing.T, root, path, body string) {
 	t.Helper()
 	full := filepath.Join(root, filepath.FromSlash(path))
