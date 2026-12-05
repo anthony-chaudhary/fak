@@ -36,7 +36,13 @@ fi
 exit 0
 `
 
-const hookStubFakRun = "#!/bin/sh\nexit 0\n"
+const hookStubFakRun = `#!/bin/sh
+case "$1" in
+fak-dev) shift; exec go run ./cmd/fak-dev "$@" ;;
+fak-boundary) shift; exec go run ./cmd/fak-boundary "$@" ;;
+esac
+exit 0
+`
 
 type hookFixture struct {
 	t     *testing.T
