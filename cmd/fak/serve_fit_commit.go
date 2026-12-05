@@ -121,6 +121,19 @@ type serveFitCommitConfig struct {
 // by 1% of the ORIGINAL reading, doubled each retry (1%, 2%, 4%, ...), clamped
 // to the whole budget. The auto-sized context follows the shrunken budget
 // unless the context axis is pinned.
+func shrinkServeFitBudget(fit serveFitBudget, cut int64) serveFitBudget {
+	if cut > fit.Base {
+		cut = fit.Base
+	}
+	prevBase := fit.Base
+	fit.Base -= cut
+	fit.KnownZero = fit.Base == 0
+	if fit.KnownZero && fit.Total <= 0 {
+		fit.Total = prevBase
+	}
+	return fit
+}
+
 func (c serveFitCommitConfig) layoutFor(attempt int) serveFitCommitLayout {
 	l := serveFitCommitLayout{ContextTokens: c.OriginalTokens, SizingFit: c.SizingFit, DeviceFit: c.DeviceFit}
 	if attempt == 0 || c.SizingFit.Base <= 0 {
@@ -137,21 +150,19 @@ func (c serveFitCommitConfig) layoutFor(attempt int) serveFitCommitLayout {
 	if cut > base {
 		cut = base
 	}
-	shrunk := c.SizingFit
-	shrunk.Base = base - cut
+	shrunk := shrinkServeFitBudget(c.SizingFit, cut)
 	l.SizingFit = shrunk
 	if !c.PinnedContext {
-		if tokens, _ := compute.AutoSizeContextPlan(c.ContextCSC, c.Weights, shrunk.avail(), -1); tokens > 0 {
+		avail := shrunk.avail()
+		if shrunk.KnownZero {
+			avail = 1
+		}
+		if tokens, _ := compute.AutoSizeContextPlan(c.ContextCSC, c.Weights, avail, -1); tokens > 0 {
 			l.ContextTokens = tokens
 		}
 	}
 	if c.DeviceFit != nil && c.DeviceFit.Base > 0 {
-		dcut := cut
-		if dcut > c.DeviceFit.Base {
-			dcut = c.DeviceFit.Base
-		}
-		df := *c.DeviceFit
-		df.Base = c.DeviceFit.Base - dcut
+		df := shrinkServeFitBudget(*c.DeviceFit, cut)
 		l.DeviceFit = &df
 	}
 	return l

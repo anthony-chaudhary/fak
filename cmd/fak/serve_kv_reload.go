@@ -42,7 +42,11 @@ type kvReloadController struct {
 	cfg      kvReloadConfig
 	log      io.Writer
 
+	reloadMu sync.Mutex
+	logMu    sync.Mutex
+
 	mu             sync.Mutex
+	activeSeq      uint64
 	activeCancel   context.CancelFunc
 	lastSig        string
 	lastAgentsHash string
@@ -217,9 +221,35 @@ func (c *kvReloadController) pollOnce(ctx context.Context) {
 	}
 }
 
+func (c *kvReloadController) logf(format string, args ...any) {
+	if c == nil || c.log == nil {
+		return
+	}
+	c.logMu.Lock()
+	fmt.Fprintf(c.log, format, args...)
+	c.logMu.Unlock()
+}
+
+func (c *kvReloadController) isSuperseded(seq uint64) bool {
+	c.mu.Lock()
+	superseded := seq != c.activeSeq
+	c.mu.Unlock()
+	return superseded
+}
+
+func (c *kvReloadController) failReload(seq uint64, promptPath string, err error) (gateway.KVReloadStatus, error) {
+	if !c.isSuperseded(seq) {
+		c.recordReject(promptPath, err)
+	}
+	return c.Status(), err
+}
+
 func (c *kvReloadController) Reload(ctx context.Context, req gateway.KVReloadRequest) (gateway.KVReloadStatus, error) {
 	if c == nil {
 		return gateway.KVReloadStatus{}, errors.New("kv reload: controller unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	if mode == "" {
@@ -232,11 +262,28 @@ func (c *kvReloadController) Reload(ctx context.Context, req gateway.KVReloadReq
 	}
 
 	c.mu.Lock()
+	c.activeSeq++
+	mySeq := c.activeSeq
 	if c.activeCancel != nil {
 		c.activeCancel()
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	c.activeCancel = cancel
+	c.mu.Unlock()
+	defer func() {
+		cancel()
+		c.mu.Lock()
+		if c.activeSeq == mySeq {
+			c.activeCancel = nil
+		}
+		c.mu.Unlock()
+	}()
+
+	c.reloadMu.Lock()
+	defer c.reloadMu.Unlock()
+
+	c.mu.Lock()
+	superseded := mySeq != c.activeSeq
 	promptPath := strings.TrimSpace(req.PromptSetPath)
 	if promptPath == "" {
 		promptPath = c.cfg.PromptSetPath
@@ -246,7 +293,13 @@ func (c *kvReloadController) Reload(ctx context.Context, req gateway.KVReloadReq
 		prevIDs[k] = v
 	}
 	c.mu.Unlock()
-	defer cancel()
+
+	if superseded {
+		return c.Status(), context.Canceled
+	}
+	if err := runCtx.Err(); err != nil {
+		return c.failReload(mySeq, promptPath, err)
+	}
 
 	var sessionsRep *agent.PriorSessionReloadReport
 	var promptRep *agent.KVPromptSetReport
@@ -258,12 +311,11 @@ func (c *kvReloadController) Reload(ctx context.Context, req gateway.KVReloadReq
 			MaxEntries: c.cfg.ReloadSessionsMax,
 		})
 		if err != nil {
-			c.recordReject(promptPath, err)
-			return c.Status(), err
+			return c.failReload(mySeq, promptPath, err)
 		}
 		sessionsRep = &rep
-		if c.log != nil && rep.Scanned > 0 {
-			fmt.Fprintf(c.log, "fak serve: kv prior-session reload scanned=%d restored=%d skipped=%d faulted=%d tokens=%d\n",
+		if rep.Scanned > 0 {
+			c.logf("fak serve: kv prior-session reload scanned=%d restored=%d skipped=%d faulted=%d tokens=%d\n",
 				rep.Scanned, rep.Restored, rep.Skipped, rep.Faulted, rep.RestoredTokens)
 		}
 	}
@@ -295,21 +347,20 @@ func (c *kvReloadController) Reload(ctx context.Context, req gateway.KVReloadReq
 			set, err = agent.LoadKVPromptSet(promptPath)
 		}
 		if err != nil {
-			c.recordReject(promptPath, err)
-			return c.Status(), err
+			return c.failReload(mySeq, promptPath, err)
 		}
 		nextSig = set.Signature
 		rep, updatedIDs, err := agent.WarmPromptSet(runCtx, c.warmer, set, prevIDs)
 		if err != nil {
-			c.recordReject(promptPath, err)
-			return c.Status(), err
+			return c.failReload(mySeq, promptPath, err)
+		}
+		if c.isSuperseded(mySeq) && runCtx.Err() != nil && rep.Failed > 0 {
+			return c.Status(), runCtx.Err()
 		}
 		promptRep = &rep
 		newIDs = updatedIDs
-		if c.log != nil {
-			fmt.Fprintf(c.log, "fak serve: kv prompt-set reload sig=%s total=%d warmed=%d restored=%d fresh=%d unchanged=%d failed=%d\n",
-				rep.Signature, rep.Total, rep.Warmed, rep.RestoredFromDisk, rep.PrefilledFresh, rep.Unchanged, rep.Failed)
-		}
+		c.logf("fak serve: kv prompt-set reload sig=%s total=%d warmed=%d restored=%d fresh=%d unchanged=%d failed=%d\n",
+			rep.Signature, rep.Total, rep.Warmed, rep.RestoredFromDisk, rep.PrefilledFresh, rep.Unchanged, rep.Failed)
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -353,9 +404,7 @@ func (c *kvReloadController) recordReject(path string, err error) {
 	c.status.Rejects++
 	c.status.LastError = err.Error()
 	c.mu.Unlock()
-	if c.log != nil {
-		fmt.Fprintf(c.log, "fak serve: kv reload REJECTED: %v\n", err)
-	}
+	c.logf("fak serve: kv reload REJECTED: %v\n", err)
 	if path != "" {
 		journal.Active().AppendConfigSwap(journal.ConfigSwapRoute, path, configFileDigest(path), journal.ConfigSwapRejected, err.Error())
 	}
