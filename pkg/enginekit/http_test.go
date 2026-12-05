@@ -1,12 +1,15 @@
 package enginekit
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 )
 
 func testHTTPEngine(t *testing.T, tenantIsolation bool) Engine {
@@ -176,6 +179,172 @@ func TestHTTPHandlerFailClosedAndErrors(t *testing.T) {
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("body %s -> status %d, want 400", body, rec.Code)
 			}
+		}
+	})
+}
+
+func TestHTTPHandlerStreamingUsageMetricsAndDisconnect(t *testing.T) {
+	t.Run("sse_streaming", func(t *testing.T) {
+		eng := testHTTPEngine(t, false)
+		h := NewHTTPHandler(NewRunner(eng, Hooks{
+			DecodeStream: func(_ context.Context, _ EngineSpec, _ TurnRequest, _ ScheduleDecision, _ ControlState, onChunk func(StreamChunk) error) (DecodeResult, error) {
+				for i, tok := range []string{"hello ", "world"} {
+					if err := onChunk(StreamChunk{
+						Text:    tok,
+						TokenID: i + 1,
+						Done:    i == 1,
+					}); err != nil {
+						return DecodeResult{}, err
+					}
+				}
+				return DecodeResult{
+					Tokens:      2,
+					Text:        "hello world",
+					TauMsPerTok: 4.0,
+					TTFTMs:      12.0,
+					KVHitRate:   0.75,
+				}, nil
+			},
+		}))
+
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewBufferString(`{"model":"qwen3.8-8b","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
+			t.Fatalf("Content-Type = %q, want text/event-stream", ct)
+		}
+
+		var chunks []string
+		sawDone := false
+		scanner := bufio.NewScanner(rec.Body)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if !strings.HasPrefix(line, "data: ") {
+				continue
+			}
+			data := strings.TrimPrefix(line, "data: ")
+			if data == "[DONE]" {
+				sawDone = true
+				continue
+			}
+			var chunk chatCompletionChunk
+			if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+				t.Fatalf("unmarshal chunk %q: %v", data, err)
+			}
+			if chunk.Object != "chat.completion.chunk" || len(chunk.Choices) != 1 {
+				t.Fatalf("unexpected chunk: %+v", chunk)
+			}
+			chunks = append(chunks, chunk.Choices[0].Delta.Content)
+		}
+		if err := scanner.Err(); err != nil {
+			t.Fatalf("scan SSE: %v", err)
+		}
+		if !sawDone {
+			t.Fatalf("missing [DONE] marker in SSE stream")
+		}
+		if strings.Join(chunks, "") != "hello world" || len(chunks) != 2 {
+			t.Fatalf("chunks = %v, want [hello  world]", chunks)
+		}
+	})
+
+	t.Run("disconnect_cancels_decode_stream", func(t *testing.T) {
+		eng := testHTTPEngine(t, false)
+		firstSent := make(chan struct{})
+		ctxCancelled := make(chan struct{})
+		h := NewHTTPHandler(NewRunner(eng, Hooks{
+			DecodeStream: func(ctx context.Context, _ EngineSpec, _ TurnRequest, _ ScheduleDecision, _ ControlState, onChunk func(StreamChunk) error) (DecodeResult, error) {
+				if err := onChunk(StreamChunk{Text: "first"}); err != nil {
+					return DecodeResult{}, err
+				}
+				close(firstSent)
+				<-ctx.Done()
+				close(ctxCancelled)
+				return DecodeResult{}, ctx.Err()
+			},
+		}))
+
+		srv := httptest.NewServer(h)
+		defer srv.Close()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/chat/completions", bytes.NewBufferString(`{"stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		defer resp.Body.Close()
+
+		select {
+		case <-firstSent:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for first chunk")
+		}
+		cancel()
+
+		select {
+		case <-ctxCancelled:
+		case <-time.After(2 * time.Second):
+			t.Fatal("DecodeStream context was not cancelled on client disconnect")
+		}
+	})
+
+	t.Run("real_token_counts_and_metrics_endpoint", func(t *testing.T) {
+		eng := testHTTPEngine(t, false)
+		runner := NewRunner(eng, Hooks{
+			CountTokens: func(s string) int {
+				return len(s)
+			},
+			DecodeStep: func(_ context.Context, _ EngineSpec, _ TurnRequest, _ ScheduleDecision, _ ControlState) (DecodeResult, error) {
+				return DecodeResult{
+					Tokens:      7,
+					Text:        "counted",
+					TauMsPerTok: 5.0,
+					TTFTMs:      15.0,
+					KVHitRate:   0.8,
+					VRAMBytes:   4096,
+				}, nil
+			},
+		})
+		h := NewHTTPHandler(runner)
+
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewBufferString(`{"messages":[{"role":"user","content":"abcdef"}]}`))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		var resp chatCompletionResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if resp.Usage.PromptTokens != 6 || resp.Usage.CompletionTokens != 7 || resp.Usage.TotalTokens != 13 {
+			t.Fatalf("unexpected usage: %+v", resp.Usage)
+		}
+
+		mReq := httptest.NewRequest(http.MethodGet, "/v1/engine/metrics", nil)
+		mRec := httptest.NewRecorder()
+		h.ServeHTTP(mRec, mReq)
+		if mRec.Code != http.StatusOK {
+			t.Fatalf("metrics status = %d, body = %s", mRec.Code, mRec.Body.String())
+		}
+		var snap MetricsSnapshot
+		if err := json.Unmarshal(mRec.Body.Bytes(), &snap); err != nil {
+			t.Fatalf("decode metrics: %v", err)
+		}
+		if snap.TotalRequests != 1 || snap.TotalTokens != 7 || snap.VRAMBytes != 4096 {
+			t.Fatalf("unexpected metrics snapshot: %+v", snap)
+		}
+		if snap.DecodeTokPerSec != 200.0 || snap.TTFTMs != 15.0 || snap.TPOTMs != 5.0 || snap.KVHitRate != 0.8 {
+			t.Fatalf("unexpected timing/cache metrics: %+v", snap)
+		}
+		if snap.ActiveConcurrency != 0 {
+			t.Fatalf("ActiveConcurrency = %d, want 0", snap.ActiveConcurrency)
 		}
 	})
 }

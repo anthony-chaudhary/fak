@@ -16,6 +16,7 @@ type chatCompletionRequest struct {
 	Model     string        `json:"model"`
 	Messages  []chatMessage `json:"messages"`
 	MaxTokens int           `json:"max_tokens,omitempty"`
+	Stream    bool          `json:"stream,omitempty"`
 	User      string        `json:"user,omitempty"`
 	SessionID string        `json:"session_id,omitempty"`
 	TenantID  string        `json:"tenant_id,omitempty"`
@@ -46,6 +47,25 @@ type chatCompletionUsage struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
 	TotalTokens      int `json:"total_tokens"`
+}
+
+type chatCompletionChunk struct {
+	ID      string                      `json:"id"`
+	Object  string                      `json:"object"`
+	Created int64                       `json:"created"`
+	Model   string                      `json:"model"`
+	Choices []chatCompletionChunkChoice `json:"choices"`
+}
+
+type chatCompletionChunkChoice struct {
+	Index        int                 `json:"index"`
+	Delta        chatCompletionDelta `json:"delta"`
+	FinishReason *string             `json:"finish_reason"`
+}
+
+type chatCompletionDelta struct {
+	Role    string `json:"role,omitempty"`
+	Content string `json:"content,omitempty"`
 }
 
 type httpErrorResponse struct {
@@ -123,6 +143,20 @@ func NewHTTPHandler(r *Runner) http.Handler {
 		})
 	})
 
+	mux.HandleFunc("/v1/engine/metrics", func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet {
+			writeHTTPError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "method not allowed")
+			return
+		}
+		if r == nil {
+			writeHTTPError(w, http.StatusServiceUnavailable, "server_error", "runner_unavailable", "engine runner is nil")
+			return
+		}
+		spec := r.Engine().Spec()
+		setEngineHeaders(w, spec.ID, r.Engine().SpecDigest())
+		writeJSON(w, http.StatusOK, r.Metrics())
+	})
+
 	mux.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodPost {
 			writeHTTPError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "method not allowed")
@@ -167,24 +201,15 @@ func NewHTTPHandler(r *Runner) http.Handler {
 			Prompt:    prompt,
 			MaxTokens: payload.MaxTokens,
 		}
+		modelID := firstNonEmpty(payload.Model, spec.Model.ID)
+		if payload.Stream {
+			serveChatCompletionStream(w, req, r, turnReq, modelID)
+			return
+		}
+
 		receipt, err := r.ExecuteTurn(req.Context(), turnReq)
 		if err != nil {
-			var kerr *Error
-			if errors.As(err, &kerr) {
-				switch kerr.Code {
-				case CodePolicyViolation, CodeUnauthorized:
-					w.Header().Set("X-Fak-Cyber-Decision", "deny")
-					writeHTTPError(w, http.StatusForbidden, "policy_error", string(kerr.Code), kerr.Error())
-					return
-				case CodeConflict:
-					writeHTTPError(w, http.StatusTooManyRequests, "rate_limit_error", string(kerr.Code), kerr.Error())
-					return
-				case CodeInvalid, CodeUnsupported:
-					writeHTTPError(w, http.StatusBadRequest, "invalid_request_error", string(kerr.Code), kerr.Error())
-					return
-				}
-			}
-			writeHTTPError(w, http.StatusInternalServerError, "server_error", "turn_failed", err.Error())
+			writeTurnError(w, err)
 			return
 		}
 		if !receipt.Cyber.Allowed {
@@ -201,8 +226,10 @@ func NewHTTPHandler(r *Runner) http.Handler {
 		if receipt.ReceiptDigest != "" {
 			w.Header().Set("X-Fak-Receipt-Digest", receipt.ReceiptDigest)
 		}
-		modelID := firstNonEmpty(payload.Model, spec.Model.ID)
-		promptTokens := len(strings.Fields(prompt))
+		promptTokens := receipt.Decode.PromptTokens
+		if promptTokens <= 0 {
+			promptTokens = len(strings.Fields(prompt))
+		}
 		completionTokens := receipt.Decode.Tokens
 		resp := chatCompletionResponse{
 			ID:      fmt.Sprintf("chatcmpl-%s", receipt.SessionID),
@@ -229,6 +256,111 @@ func NewHTTPHandler(r *Runner) http.Handler {
 		writeJSON(w, http.StatusOK, resp)
 	})
 	return mux
+}
+
+func serveChatCompletionStream(w http.ResponseWriter, req *http.Request, r *Runner, turnReq TurnRequest, modelID string) {
+	flusher, _ := w.(http.Flusher)
+	completionID := fmt.Sprintf("chatcmpl-%s", turnReq.SessionID)
+	created := time.Now().UTC().Unix()
+	started := false
+
+	startSSE := func() {
+		if started {
+			return
+		}
+		started = true
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		w.Header().Set("X-Fak-Cyber-Decision", "allow")
+		w.WriteHeader(http.StatusOK)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+
+	receipt, err := r.ExecuteStream(req.Context(), turnReq, func(ch StreamChunk) error {
+		if err := req.Context().Err(); err != nil {
+			return err
+		}
+		startSSE()
+		var finishReason *string
+		if ch.FinishReason != "" {
+			fr := ch.FinishReason
+			finishReason = &fr
+		} else if ch.Done {
+			fr := "stop"
+			finishReason = &fr
+		}
+		chunk := chatCompletionChunk{
+			ID:      completionID,
+			Object:  "chat.completion.chunk",
+			Created: created,
+			Model:   modelID,
+			Choices: []chatCompletionChunkChoice{
+				{
+					Index:        0,
+					Delta:        chatCompletionDelta{Content: ch.Text},
+					FinishReason: finishReason,
+				},
+			},
+		}
+		raw, err := json.Marshal(chunk)
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", raw); err != nil {
+			return err
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return nil
+	})
+	if err != nil {
+		if !started {
+			writeTurnError(w, err)
+		}
+		return
+	}
+	if !receipt.Cyber.Allowed {
+		if !started {
+			w.Header().Set("X-Fak-Cyber-Decision", "deny")
+			writeHTTPError(w, http.StatusForbidden, "policy_error", string(CodePolicyViolation), receipt.Cyber.Reason)
+		}
+		return
+	}
+	if !receipt.Schedule.Admitted {
+		if !started {
+			writeHTTPError(w, http.StatusTooManyRequests, "rate_limit_error", string(CodeConflict), receipt.Schedule.Reason)
+		}
+		return
+	}
+
+	startSSE()
+	_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	if flusher != nil {
+		flusher.Flush()
+	}
+}
+
+func writeTurnError(w http.ResponseWriter, err error) {
+	var kerr *Error
+	if errors.As(err, &kerr) {
+		switch kerr.Code {
+		case CodePolicyViolation, CodeUnauthorized:
+			w.Header().Set("X-Fak-Cyber-Decision", "deny")
+			writeHTTPError(w, http.StatusForbidden, "policy_error", string(kerr.Code), kerr.Error())
+			return
+		case CodeConflict:
+			writeHTTPError(w, http.StatusTooManyRequests, "rate_limit_error", string(kerr.Code), kerr.Error())
+			return
+		case CodeInvalid, CodeUnsupported:
+			writeHTTPError(w, http.StatusBadRequest, "invalid_request_error", string(kerr.Code), kerr.Error())
+			return
+		}
+	}
+	writeHTTPError(w, http.StatusInternalServerError, "server_error", "turn_failed", err.Error())
 }
 
 func extractPrompt(messages []chatMessage) string {

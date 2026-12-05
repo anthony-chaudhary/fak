@@ -38,12 +38,24 @@ type ScheduleDecision struct {
 // DecodeResult captures the output and telemetry of a decode step.
 type DecodeResult struct {
 	Tokens        int     `json:"tokens"`
+	PromptTokens  int     `json:"prompt_tokens,omitempty"`
 	ForcedTokens  int     `json:"forced_tokens"`
 	Text          string  `json:"text"`
 	TauMsPerTok   float64 `json:"tau_ms_per_tok"`
 	FSpecMsPerTok float64 `json:"f_spec_ms_per_tok"`
 	TTFTMs        float64 `json:"ttft_ms"`
 	KVPressure    float64 `json:"kv_pressure"`
+	KVHitRate     float64 `json:"kv_hit_rate,omitempty"`
+	VRAMBytes     int64   `json:"vram_bytes,omitempty"`
+}
+
+// StreamChunk represents one streamed decode token or delta.
+type StreamChunk struct {
+	Text         string  `json:"text"`
+	TokenID      int     `json:"token_id,omitempty"`
+	Done         bool    `json:"done,omitempty"`
+	FinishReason string  `json:"finish_reason,omitempty"`
+	KVHitRate    float64 `json:"kv_hit_rate,omitempty"`
 }
 
 // TurnReceipt records the complete witnessed execution of a turn.
@@ -82,19 +94,22 @@ type SemanticEvent struct {
 
 // Hooks customizes the 4 runtime stages of a Runner. Nil hooks use deterministic offline defaults.
 type Hooks struct {
-	AdmitCyber  func(context.Context, EngineSpec, TurnRequest) (CyberDecision, error)
-	Schedule    func(context.Context, EngineSpec, TurnRequest, ControlState) (ScheduleDecision, error)
-	DecodeStep  func(context.Context, EngineSpec, TurnRequest, ScheduleDecision, ControlState) (DecodeResult, error)
-	ControlTick func(context.Context, EngineSpec, SensorReading, ControlState) (ControlAction, error)
+	AdmitCyber   func(context.Context, EngineSpec, TurnRequest) (CyberDecision, error)
+	Schedule     func(context.Context, EngineSpec, TurnRequest, ControlState) (ScheduleDecision, error)
+	DecodeStep   func(context.Context, EngineSpec, TurnRequest, ScheduleDecision, ControlState) (DecodeResult, error)
+	DecodeStream func(context.Context, EngineSpec, TurnRequest, ScheduleDecision, ControlState, func(StreamChunk) error) (DecodeResult, error)
+	ControlTick  func(context.Context, EngineSpec, SensorReading, ControlState) (ControlAction, error)
+	CountTokens  func(string) int
 }
 
 // Runner executes turns and offline selfchecks against an immutable Engine.
 type Runner struct {
-	engine Engine
-	hooks  Hooks
-	mu     sync.Mutex
-	state  ControlState
-	step   int
+	engine  Engine
+	hooks   Hooks
+	mu      sync.Mutex
+	state   ControlState
+	step    int
+	metrics runnerMetrics
 }
 
 // NewRunner constructs a Runner for engine with optional lifecycle hooks.
@@ -140,7 +155,16 @@ func (r *Runner) State() ControlState {
 
 // ExecuteTurn runs one turn through cyber admission, scheduling, decoding, and cybernetics control.
 func (r *Runner) ExecuteTurn(ctx context.Context, req TurnRequest) (TurnReceipt, error) {
-	receipt, _, err := r.executeTurn(ctx, req, nil)
+	receipt, _, err := r.executeTurn(ctx, req, nil, nil)
+	return receipt, err
+}
+
+// ExecuteStream runs one turn and streams decode chunks to onChunk before returning the TurnReceipt.
+func (r *Runner) ExecuteStream(ctx context.Context, req TurnRequest, onChunk func(StreamChunk) error) (TurnReceipt, error) {
+	if onChunk == nil {
+		onChunk = func(StreamChunk) error { return nil }
+	}
+	receipt, _, err := r.executeTurn(ctx, req, nil, onChunk)
 	return receipt, err
 }
 
@@ -173,7 +197,7 @@ func (r *Runner) Selfcheck(ctx context.Context, w io.Writer) (SelfcheckReport, e
 	})
 
 	receipt, err := func() (TurnReceipt, error) {
-		rec, _, err := r.executeTurn(ctx, req, emit)
+		rec, _, err := r.executeTurn(ctx, req, emit, nil)
 		return rec, err
 	}()
 	if err != nil {
@@ -201,10 +225,13 @@ func (r *Runner) Selfcheck(ctx context.Context, w io.Writer) (SelfcheckReport, e
 	}, nil
 }
 
-func (r *Runner) executeTurn(ctx context.Context, req TurnRequest, emit func(string, any)) (TurnReceipt, ControlState, error) {
+func (r *Runner) executeTurn(ctx context.Context, req TurnRequest, emit func(string, any), onChunk func(StreamChunk) error) (TurnReceipt, ControlState, error) {
 	if err := ctx.Err(); err != nil {
 		return TurnReceipt{}, ControlState{}, err
 	}
+
+	r.metrics.begin()
+	defer r.metrics.end()
 
 	spec := r.engine.Spec()
 
@@ -259,14 +286,55 @@ func (r *Runner) executeTurn(ctx context.Context, req TurnRequest, emit func(str
 		emit("scheduler.admitted", sched)
 	}
 
-	decodeFn := r.hooks.DecodeStep
-	if decodeFn == nil {
-		decodeFn = defaultDecodeStep
+	decodeStart := time.Now()
+	var (
+		dec            DecodeResult
+		lastChunkKVHit float64
+	)
+	if onChunk != nil {
+		wrappedChunk := func(ch StreamChunk) error {
+			if ch.KVHitRate > 0 {
+				lastChunkKVHit = ch.KVHitRate
+			}
+			return onChunk(ch)
+		}
+		if r.hooks.DecodeStream != nil {
+			dec, err = r.hooks.DecodeStream(ctx, spec, req, sched, state, wrappedChunk)
+		} else {
+			decodeFn := r.hooks.DecodeStep
+			if decodeFn == nil {
+				decodeFn = defaultDecodeStep
+			}
+			dec, err = decodeFn(ctx, spec, req, sched, state)
+			if err == nil {
+				if cbErr := wrappedChunk(StreamChunk{
+					Text:         dec.Text,
+					Done:         true,
+					FinishReason: "stop",
+					KVHitRate:    dec.KVHitRate,
+				}); cbErr != nil {
+					err = cbErr
+				}
+			}
+		}
+	} else {
+		decodeFn := r.hooks.DecodeStep
+		if decodeFn == nil {
+			decodeFn = defaultDecodeStep
+		}
+		dec, err = decodeFn(ctx, spec, req, sched, state)
 	}
-	dec, err := decodeFn(ctx, spec, req, sched, state)
 	if err != nil {
 		return TurnReceipt{}, state, err
 	}
+	decodeElapsed := time.Since(decodeStart)
+	if dec.KVHitRate == 0 && lastChunkKVHit > 0 {
+		dec.KVHitRate = lastChunkKVHit
+	}
+	if dec.PromptTokens == 0 && r.hooks.CountTokens != nil {
+		dec.PromptTokens = r.hooks.CountTokens(req.Prompt)
+	}
+	r.metrics.record(dec, decodeElapsed)
 	if emit != nil {
 		emit("decode.step", dec)
 	}
