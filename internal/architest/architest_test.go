@@ -49,8 +49,6 @@ var tier = map[string]int{
 	"factorymigrate":  1, // 5-Gate boundary and migration auditor across fak and fak-private.
 	"agentsched":      3, // agent thread scheduling, priority queue, and 4-gate admission governor (#11177, #11178).
 	"workspaceslot":   5, // pre-allocated workspace slot ring and fast in-place recycling (#11180).
-	"harnessbench":    5, // high-churn soak and thundering-herd saturation witness suite (#11183).
-	"effortbench":     5, // intra-model effort modulation and thinking budget benchmark (#11185).
 	"control":         2, // dynamic inference configuration control plane: shift-left validation, relational invariants, dry-run diff, and canary auto-rollback watchdog (#10869).
 	"agentquery":      2, // typed agent-state query/schema engine; composes maputil for deterministic schema-key ordering.
 	"bgloop":          2, // durable background-loop runtime; composes dormancy stamps and horizon classification for persisted wake events.
@@ -93,7 +91,6 @@ var tier = map[string]int{
 	"claudeprofile":          1, // named Claude launcher permission profiles (plan, rules, settings, passthrough); stdlib-only, imports nothing internal, off the hot path.
 	"dispatchconservation":   1, // pure worker-unit conservation fold over .dispatch-runs artifacts; stdlib-only, off the hot path.
 	"dispatchdoa":            1, // #5868: pure DOA-spawn detector — grades a worker log into "the dispatcher spawned it, it wrote a stub, it never reached the guard's agent-launch banner" and folds a window into a clear/warn/alarm spawn-health rung; stdlib-only, imports nothing internal, off the hot path.
-	"eveparity":              1, // CI-runnable Eve-eval parity witness (#2605): pure in-repo eval-semantics evaluator (Evaluate/Compare keep the hard/soft gate distinction) proving fak-routed == raw; production code stdlib-only, off the hot path.
 	"eveimport":              1, // read-only Eve run/OTel evidence importer (#2606): pure deterministic fold of saved NDJSON session streams / eve.* spans into session-ledger rows with default body redaction; stdlib-only, imports nothing internal, off the hot path.
 	"benchcatalog":           2, // pure benchmark registry used by fak benchmarks and scorecards; stdlib-only, off the hot path.
 	"localbench":             3, // local hardware receipt workflow composes benchcatalog plus OS/process probes; command-facing and off the hot path.
@@ -158,7 +155,7 @@ var tier = map[string]int{
 	"accounts":               2, "accountobs": 1, "guardaudit": 2, "appversion": 2, "blob": 1, "boundarylint": 1, "cachelayout": 1, "replayoracle": 1, "cachemeta": 2, "cacheobs": 1, "cachevalue": 2, "canon": 1, "compute": 2, "runtimecap": 3, "deletioncert": 1, "demoui": 2, "ggufload": 2, "gpulease": 2, "researcharm": 2, "fleetreap": 2, "hfhub": 2, "intlist": 1, "leakcheck": 1, "metalgemm": 2, "metrics": 2, "model": 2, "orphanscan": 1, "pathlint": 1, "pathutil": 1, "privatepath": 2, "provenance": 1, "swebench": 2, "urllint": 1, "openaibase": 1, "webbench": 2,
 	"expertaccess": 1, // shared expert-touch descriptor; imports no internal packages.
 	// stdlib-only foundation leaves (import nothing internal); off the hot path.
-	"auditpane": 2, "benchingest": 2, "binstamp": 2, "buildlease": 2, "cachewitness": 2, "codexmemory": 1, "covmatrix": 1, "defaultvaluescore": 1, "demoutil": 1, "experiments": 2, "fleetaccounts": 2, "fleetbottleneck": 2, "flock": 1, "framevisibility": 1, "ghspam": 1, "issuecontractrepair": 2, "jsonlledger": 1, "kvbudget": 2, "maputil": 1, "mathx": 1, "modeldescriptor": 1, "newleaf": 1, "numfmt": 1, "randhex": 1, "refutil": 2, "selfinstall": 2, "sessionaudit": 2, "strmatch": 1,
+	"auditpane": 2, "binstamp": 2, "buildlease": 2, "cachewitness": 2, "codexmemory": 1, "covmatrix": 1, "defaultvaluescore": 1, "demoutil": 1, "experiments": 2, "fleetaccounts": 2, "fleetbottleneck": 2, "flock": 1, "framevisibility": 1, "ghspam": 1, "issuecontractrepair": 2, "jsonlledger": 1, "kvbudget": 2, "maputil": 1, "mathx": 1, "modeldescriptor": 1, "newleaf": 1, "numfmt": 1, "randhex": 1, "refutil": 2, "selfinstall": 2, "sessionaudit": 2, "strmatch": 1,
 	"newmodel":      2,                                     // deterministic onboarding compiler composed over the primitive modeldescriptor contract (#9421).
 	"reportledger":  2,                                     // the (date, generated-at) ordering-key contract + LatestBefore binding the report packages' ledger shims each carried (#10405); composes jsonlledger(1) only, stdlib otherwise, off the hot path.
 	"sessiondiag":   2,                                     // bounded redacted Codex SQLite/log and process-incident classifier (#5992); stdlib-only, off the hot path.
@@ -226,8 +223,6 @@ var tier = map[string]int{
 	"modelinventory":        1,                // deterministic local/provider candidate evidence normalization; primitive over standard-library records.
 	"nativebench":           1,                // stdlib-only native benchmark comparison obligations and report generation.
 	"nativeperf":            2,                // native performance evidence classification composes primitive attestations.
-	"nativeperfartifact":    2,                // Native-performance evidence locator and digest mechanism; orchestration remains outside.
-	"nativeperfbackend":     2,                // Native-performance backend vocabulary and bounded contract mechanism.
 	"nativeperfcorrelation": 2,                // Opaque evidence-correlation mechanism.
 	"nativeperfslo":         2,                // Native-performance SLO contract mechanism.
 	"nativeperfcoverage":    3,                // Composes backend and SLO contracts into deterministic coverage evidence.
@@ -268,24 +263,23 @@ var tier = map[string]int{
 	"fleet":                 2,                // fleet-roster snapshot fold for the #node-usage feeder; stdlib-only, imports nothing internal, off the hot path.
 	"nodeusagepost":         2,                // outbound Slack publisher for the #node-usage feeder; folds fleet(1), reuses scoreboard(1) transport, off the hot path.
 	"blobfs":                2, "blobhttp": 2, // durable on-disk / remote-HTTP content-addressed Ref backends; attach to abi like blob (Resolver+PageOutBackend), import only abi+blob+stdlib.
-	"xenginekv":        2, // cross-engine zero-copy KV co-residence arena (#448): a RefRegion-issuing Resolver+RegionBackend+PageOutBackend; attaches to abi like blob, imports only abi+blob+stdlib (FAK_XENGINE_KV-gated).
-	"secretload":       2, // first-class secret/config loader (#887/#889): SecretSource priority list + os-env/encrypted-file/.env backends + Require checklist + Redact; imports canon(1)+stdlib, off the hot path.
-	"windowgate":       2, // no-desktop-popup ratchet: scans tracked .ps1 task installers + window-suppressing .py for console-window flashes; stdlib-only, off the hot path.
-	"worktype":         1, // closed work-class taxonomy (ongoing optimization PROGRAM vs DISCRETE deliverable epic) the milestone roadmap + `fak program` report sort by; stdlib-only, imports nothing internal, off the hot path.
-	"programreport":    2, // ongoing-program report (kernel-opt + cache-opt frontier+trend; the sibling of milestonereport that measures never-'done' programs); imports worktype(1)+cachevalueledger(1)+hooks(1), off the hot path.
-	"benchauthority":   2, // typed in-binary source of truth for the PRIMARY benchmark numbers fak claims (the "what" half of the benchmark discipline); imports benchcli(2)+stdlib, off the hot path.
-	"closureaudit":     1, // pure stdlib-only port of the issue_closure_audit grader (#1406): binds commits to issue numbers and grades each issue's closure; imports nothing internal, off the hot path.
-	"ctxplans":         1, // CONTEXT-PLAN-REQUIRED advisory lint (R4, #2202, epic #2198): the code form of doctrine law L7 — every surface declares its context plan; stdlib-only, off the hot path.
-	"issueownerprompt": 1, // stdlib-only canonical resolver lifecycle and drift validator (#6848).
-	"promptlint":       1, // durable freshness monitor for the dispatch worker-issue prompts (#3218): flags a rendered prompt whose `fak <verb>` / UPPER_SNAKE claims drift from the surface; stdlib-only, off the hot path.
-	"sensecheck":       1, // "does this actually make sense?" common-sense smell battery side-car; stdlib-only, imports nothing internal, off the hot path.
-	"worktreewitness":  2, // runs a command inside a transient detached worktree pinned at origin/main so the verdict reflects the trunk tip, not the caller's dirty tree; imports worktreeprune(1) for its own-registration cleanup, off the hot path.
-	"goalregistry":     2, // canonical cross-harness goal identity and bindings; foundation composite over the tier-0 flock primitive.
-	"serverartifact":   1, // stdlib-only local artifact identity, digest, and mutation verification; imports no internal package.
-	"serverproduct":    2, // independent local-server product contract and readiness receipts; foundation composite over protocol and artifact identities.
-	"serveradapter":    2, // independent llama-server invocation rendering and readiness probes; foundation composite over server product contracts.
-	"harnessserver":    2, // immutable external server-receipt binding and compatibility verification for harness consumers.
-	"serverlifecycle":  3, // direct local-process lifecycle over artifact, adapter, product, and process-start evidence.
+	"xenginekv":       2, // cross-engine zero-copy KV co-residence arena (#448): a RefRegion-issuing Resolver+RegionBackend+PageOutBackend; attaches to abi like blob, imports only abi+blob+stdlib (FAK_XENGINE_KV-gated).
+	"secretload":      2, // first-class secret/config loader (#887/#889): SecretSource priority list + os-env/encrypted-file/.env backends + Require checklist + Redact; imports canon(1)+stdlib, off the hot path.
+	"windowgate":      2, // no-desktop-popup ratchet: scans tracked .ps1 task installers + window-suppressing .py for console-window flashes; stdlib-only, off the hot path.
+	"worktype":        1, // closed work-class taxonomy (ongoing optimization PROGRAM vs DISCRETE deliverable epic) the milestone roadmap + `fak program` report sort by; stdlib-only, imports nothing internal, off the hot path.
+	"programreport":   2, // ongoing-program report (kernel-opt + cache-opt frontier+trend; the sibling of milestonereport that measures never-'done' programs); imports worktype(1)+cachevalueledger(1)+hooks(1), off the hot path.
+	"benchauthority":  2, // typed in-binary source of truth for the PRIMARY benchmark numbers fak claims (the "what" half of the benchmark discipline); imports benchcli(2)+stdlib, off the hot path.
+	"closureaudit":    1, // pure stdlib-only port of the issue_closure_audit grader (#1406): binds commits to issue numbers and grades each issue's closure; imports nothing internal, off the hot path.
+	"ctxplans":        1, // CONTEXT-PLAN-REQUIRED advisory lint (R4, #2202, epic #2198): the code form of doctrine law L7 — every surface declares its context plan; stdlib-only, off the hot path.
+	"promptlint":      1, // durable freshness monitor for the dispatch worker-issue prompts (#3218): flags a rendered prompt whose `fak <verb>` / UPPER_SNAKE claims drift from the surface; stdlib-only, off the hot path.
+	"sensecheck":      1, // "does this actually make sense?" common-sense smell battery side-car; stdlib-only, imports nothing internal, off the hot path.
+	"worktreewitness": 2, // runs a command inside a transient detached worktree pinned at origin/main so the verdict reflects the trunk tip, not the caller's dirty tree; imports worktreeprune(1) for its own-registration cleanup, off the hot path.
+	"goalregistry":    2, // canonical cross-harness goal identity and bindings; foundation composite over the tier-0 flock primitive.
+	"serverartifact":  1, // stdlib-only local artifact identity, digest, and mutation verification; imports no internal package.
+	"serverproduct":   2, // independent local-server product contract and readiness receipts; foundation composite over protocol and artifact identities.
+	"serveradapter":   2, // independent llama-server invocation rendering and readiness probes; foundation composite over server product contracts.
+	"harnessserver":   2, // immutable external server-receipt binding and compatibility verification for harness consumers.
+	"serverlifecycle": 3, // direct local-process lifecycle over artifact, adapter, product, and process-start evidence.
 
 	"adjudicator": 3, "ctxmmu": 3, "engine": 3, "enginecache": 3, "grammar": 3, "kernel": 3,
 	"preflight": 3, "vdso": 3, "plancfi": 3, "steward": 3, "witness": 3,
@@ -430,7 +424,6 @@ var tier = map[string]int{
 	"dispatchsweep":       2, // pure queue-drain loop core for `fak dispatch sweep`: find next issue -> spawn one worker -> repeat, until a tick refuses or the best-effort agent ceiling is hit; tick+settle are injected and the cmd/fak shell runs the Go tick evaluator. stdlib-only, imports nothing internal, off the hot path.
 	"issuesmallness":      1, // pure issue-template smallness lint: one deliverable + one witness classifier and dry-run report fold; stdlib-only, off the hot path.
 	"procguard":           2, // native port of tools/proc_resource_guard.py's operator/control-pane modes (#1412): the runaway-process guard's richer surface — sustained per-core CPU-pin dimension, orphaned-helper/idle-shell sprawl reaping, cross-tick streak ledger, opt-in --enact reaper, and the "fleet-proc-resource-guard/1" JSON contract. Reuses dispatchtick(1)'s resource-level classifier for the thread/handle/ws core; imports dispatchtick(1)+stdlib, off the hot path.
-	"proctest":            1, // stdlib-only black-box process containment witness harness (#9051); test helper contracts, off the hot path.
 	"fleetmon":            2, // headless-worker fleet monitor/janitor/fold/replace (#1856-#1859): pure evidence-derived worker classification, stale-child-command detection, witnessed run-ledger fold, and stuck-worker replacement. Reuses procguard(1)'s process forest + tree-kill; imports procguard(1)+stdlib, off the hot path.
 	"dojo":                2, // the prediction-vs-reality gym's pure scoring/fold/ledger/board core: Prediction/Outcome/Episode scoring + the cross-lever leaderboard fold; stdlib-only, imports nothing internal (the corpus-scanning levers live in cmd/fak), off the hot path.
 	"looprecover":         1, // pure loop-recovery decision helper; stdlib-only, imports nothing internal, off the hot path.
@@ -554,7 +547,6 @@ var tier = map[string]int{
 	"agentsindex":           1, // sectioned, fence-aware AGENTS.md loader (#3535, epic #3229): stdlib-only ATX view over AGENTS.md bytes with a resident TOC; imports nothing internal, off the hot path.
 	"milestoneburndown":     3, // the GitHub-milestone SCHEDULE dimension milestonereport never had: reads the live milestones' own due_on + open/closed counts + trailing closure velocity and folds each into a closed at-risk verdict (ON_TRACK/AT_RISK/OVERDUE/NO_DUE_DATE/DONE) with a projected drain date vs the due date. Pure fold + injected-`gh` collector (twin of mlpscore/versionskew); imports trendreport(1)+epicprogress(1), off the hot path.
 	"agentreadinessscore":   2, // agent-readiness scorecard (Go port of tools/agent_readiness_scorecard.py): experience-frontier + friction-debt over the git-tracked tree; stdlib-only, imports nothing internal, off the hot path.
-	"verattest":             1, // #10463: commit-bound pre-PR verification attestation validator; stdlib-only, off the hot path.
 	"verifierexposure":      2, // pure verifier-gameability score fold (#4424): declared gate signals to debt + worst-first worklist; stdlib-only, off the hot path.
 	"wiki":                  2, // #4277 deepwiki-study: witness-verified repo-wiki core — Structure (L1 #4278) projects the section→page tree from the self-index, VerifyCitations (L3 #4280) resolves Sources:[path:line] code cites vs the tree; composes devindex(1), off the hot path.
 	"projectreport":         2, // the ProjectsV2 board control-pane fold: a pure fold of board item × {Status,Generation,Priority} into the same schema/ok/verdict/finding envelope milestonereport uses, with a fail-closed UNMEASURED verdict for an unreadable board. The `gh` read lives in cmd/fak; this leaf is stdlib-only, imports nothing internal, off the hot path.
@@ -603,13 +595,10 @@ var tier = map[string]int{
 	"learningmesh":          2, // #9839: deterministic cross-envelope transfer candidates; orchestration and execution remain outside this leaf.
 	"streamrules":           0, // #5920 (epic #5917): pure stdlib-only streaming rule matcher; per-call buffers, scopes, regex/glob matching, diagnostics, and turn reset. No decision-path wiring and imports no sibling leaf.
 	"testenv":               2, // credential-free test process boundary (#5914); imports envconfiglint(1), off the hot path.
-	"benchsweep":            1, // engine-agnostic benchmark sweep mechanics; stdlib-only, imports nothing internal.
 	"conceptdrift":          2, // concept-coverage drift watcher; folds the in-process conceptcatalog(2) scorecard plus pkg/sysproc, off the hot path.
 	"envchild":              1, // environment a tool child process may inherit; stdlib-only, imported by codetools(2) and sandbox(2).
-	"layoutoracle":          1, // independent tensor geometry/stride oracle; stdlib-only, imports nothing internal.
 	"opencoderesume":        1, // verifies OpenCode session identities before resume; stdlib-only, imported by sessionrecovery(2).
 	"optimize":              5, // leaf logic behind `fak optimize`; composes ablate, bench and nativeperf (all tier 5).
-	"policygoal":            1, // closed vocabulary of named inference policy goals; stdlib-only, imports nothing internal.
 	"servelaunch":           1, // readiness-probe composite for benchmark-wave serving; stdlib-only, imports nothing internal.
 	"servereceipt":          1, // on-demand model-to-GPU serving-config receipts; stdlib-only, imports nothing internal.
 	"docreach":              2, // Pure document-reachability census; repository I/O stays in cmd/fak.
@@ -639,10 +628,8 @@ var tier = map[string]int{
 	"fabricmap":             2, // direction-agnostic endpoint/link planner; stdlib-only mechanism.
 	"codebookmeta":          1, // stdlib-only quantization codebook metadata and adjudication; no model kernel.
 	"mixedprecision":        1, // layerwise mixed-precision assignment and evidence contract; no runtime kernel.
-	"quantmatrix":           1, // stdlib-only public quantization support/delegation registry and docs parser; no model kernel.
 	"rotationmeta":          1, // stdlib-only rotation-transform metadata and runtime capability adjudication; no model kernel.
 	"quantwatch":            1, // stdlib-only public metadata ingestion and deterministic ranking; no model or runtime kernel.
-	"toolpriorbench":        1, // stdlib-only reproducible tool-name compatibility corpus and raw-call benchmark ledger (#6820).
 	"quantbench":            2, // stdlib-only benchmark evidence contract and adjudication; no runtime kernel.
 	"kvint2eval":            1, // stdlib-only INT2 KV rotation evidence contract; CUDA producer is fixture-only.
 	"codexresume":           2,
@@ -705,116 +692,107 @@ var tier = map[string]int{
 	"modelsetlock":          2,
 	"modelsetreceipt":       2, // startup receipts compose model-set resolution with current tier-1 evidence.
 
-	"harnessmodelsetconformance": 3, // captured end-to-end model-set artifact and CLI witness; off the hot path.
-	"httptrust":                  2, // the ONE corporate-trust seam (#8172): resolves a declared CA bundle through secretload(2), widens the platform pool with it, and hands every fak-originated HTTPS client the same RootCAs plus the derived child-runtime trust vars; imports secretload(2)+stdlib, off the hot path.
-	"cloudroute":                 1, // stdlib-only detector for a request-signed cloud model route (Bedrock SigV4 / Vertex ADC) whose base-URL repoint cannot take effect (#8172); pure over an environ snapshot, imports nothing internal.
-	"reap":                       1, // stdlib-only witness-backed codebase reaping oracle, census, archive, and sunset registry; off the hot path.
-	"modelloadplan":              3, // deterministic Qwen load planner over harnessresolve locks; off the hot path (#8134).
-	"geminicache":                2, // provider CachedContent lifecycle adapter over stdlib HTTP and immutable context identity (#8481).
-	"qwen38ladder":               1, // stdlib-only paired evidence gate from pinned Qwen3.5 proxies to exact Qwen3.8-27B (#8011).
-	"fleetsearch":                3, // read-only join over lifecycle/sessionjournal/toolproc evidence; no runtime kernel.
-	"discoveryrouter":            3, // bounded read-only composition over existing discovery sources; no storage or runtime kernel.
-	"nativefirst":                1, // stdlib-only native-engine substitution policy shared by CLI lint and commit gates.
-	"agentqueue":                 2, // bounded agent desired-state planner and crash-safe store (#8875, #8876); composes flock for serialized durable state updates.
-	"supervisionpolicy":          2, // typed fault-domain, bounded restart, and epoch-fenced adoption policy (#8909, #9053); composes flock for cross-process child takeover.
-	"hostdiag":                   3,
-	"shellprov":                  2, // privacy-safe receipt store for fak-owned shell launch identity (#9086); composes flock for serialized broker receipt updates.
-	"studybench":                 1, // stdlib-only deterministic offline retrieval benchmark and quality/context report (#8612).
-	"servicewatchdog":            2, // systemd lifecycle read-back and watchdog progress integration (#8654).
-	"computetrace":               1, // stdlib-only bounded compute-event artifact schema and recorder.
-	"computetune":                2, // offline offline tuning decision primitive over replayable compute traces (#8608).
-	"systembaseline":             1,
-	"archrank":                   3, // deterministic research-ranking method; no runtime kernel (#9145).
-	"qwen4exp":                   1, // stdlib-only deterministic native four-layer correctness oracle (#9123).
-	"studyclass":                 2,
-	"studyadjacency":             2,
-	"studyprio":                  2,
-	"studytickets":               2,
-	"placementtax":               1,
-	"localappcert":               1, // stdlib-only deterministic Mac certification-matrix validator (#9157).
-	"localapphelper":             2, // authenticated app-scoped helper admission boundary (#9149).
-	"agentdescriptor":            1, // stdlib-only agent descriptor identity and validation contract.
-	"agentic":                    2, // deterministic agentic-objective fold over native performance evidence.
-	"archfitness":                1, // stdlib-only architecture fitness report contract.
-	"causalreceipt":              2, // causal-receipt validation/ordering contract plus Produce, which folds a computetrace(1) artifact into a receipt (23d4a6ad7) -- a foundation-composite like computetune(2), not a stdlib-only primitive.
-	"cloudhandoff":               1, // stdlib-only cloud handoff contract and deterministic planner.
-	"docsearch":                  2, // shared documentation loader/search composite over trigram ranking.
-	"localadmission":             1, // stdlib-only local runtime admission state primitive.
-	"localappcontract":           1, // stdlib-only local application protocol contract.
-	"localappmetrics":            1, // stdlib-only local application metrics fold.
-	"perfrsiscore":               2, // deterministic performance-RSI scorecard over the shared scorecard kernel.
-	"providerjobaccounting":      1, // stdlib-only provider-job accounting contract.
-	"shelltoken":                 1, // stdlib-only shell-token parsing primitive.
-	"studyforge":                 1, // stdlib-only forge evidence collector; network and filesystem stay at its explicit boundary.
-	"sweepcert":                  1,
-	"studylink":                  1, // stdlib-only study evidence join and validation primitive.
-	"witnessprocess":             1, // stdlib-only process-witness classification contract.
-	"dockerprocess":              1, // static-literal Docker Compose launcher; stdlib-only, called only by off-path control flows.
-	"selfupdate":                 3,
-	"extensionfault":             1, // stdlib-only optional extension subprocess fault-isolation primitive.
-	"optsdefault":                1, // stdlib-only shared scorecard Options defaults (empty root, zero now).
-	"stablejson":                 1, // stdlib-only canonical two-space-indented JSON rendering primitive.
-	"workspin":                   1, // stdlib-only deterministic busywork-trend classifier over bounded commit/issue observations; folded by the CLI (#10609).
-	"toolbound":                  1,
-	"overtonscore":               1,
-	"benchsnapshot":              1,
-	"promptcomp":                 1,
-	"orgdebt":                    1,
-	"tb4bench":                   4,
-	"agentopt":                   2, // agent workflow optimization & model routing policies; imports modelroute(2), off the hot path.
-	"codedebt":                   1, // pure code-debt query, deterministic scanner, and model fold; stdlib-only, no internal imports, off the hot path (#10939).
-	"archcheck":                  2, // shift-left architecture import DAG and tier preflight validator; stdlib-only, off the hot path (#10918).
-	"ctxplanlint":                1,
-	"debtlane":                   2, // debt-lane lease and status discovery; imports processalive(1), off the hot path.
-	"armtracking":                1, // ARM performance counter and event tracking; stdlib-only, off the hot path.
-	"pacing":                     2, // adaptive token-bucket and inference slot governor (#11168); imports leaseref(2), off the hot path.
-	"sessionview":                1, // session view model, terminal view, and sink primitives; stdlib-only, off the hot path.
-	"supervise":                  3, // contract reaper and stuck-loop detector (#11171); imports leaseref(2)+worktree(2), off the hot path.
-	"worktree":                   2, // ephemeral git worktree manager and janitor (#11169); imports leaseref(2), off the hot path.
-	"marketplace":                1,
-	"mtptune":                    1,
-	"mtpeval":                    1,
-	"enginegallery":              1,
-	"engineinit":                 3,
-	"enginecli":                  4,
-	"kimik3page":                 1,
-	"kv":                         1,
-	"mcpbroker":                  1,
-	"issueorchestrator":          3,
-	"storage":                    1,
-	"harnesshint":                1,
-	"harnesslint":                1,
-	"harnessversion":             1,
-	"fakpack":                    2,
-	"allinone":                   5,
-	"airgaptest":                 5, // hermetic air-gapped harness integration contracts (#11387).
-	"macobs":                     1, // Apple Silicon Mac & MLX observability leaf: hardware telemetry, headroom, metrics; stdlib-only, off hot path.
-	"capabilitymatrix":           1, // unified model capability registry (#11507); stdlib-only, off the hot path.
-	"containment":                1,
-	"readmenext":                 2, // README-NEXT staging and reconciliation pipeline (#11881).
-	"hil":                        2, // Hardware-in-the-loop micro-dose execution and comparison audit leaf.
-	"cluster":                    1, // multi-Mac point-to-point mesh allocation and Thunderbolt 5 RDMA discovery (#12596).
-	"agentbench":                 5,
-	"beam":                       3, // beam-search primitive over the batched decode session (#12409): BeamIndirectionTable maps logical (beam,pos) to physical KV slots as pure integer moves, plus a thin driver over model.BatchSession.StepBatch; imports model(2), off the hot path.
+	"httptrust":             2, // the ONE corporate-trust seam (#8172): resolves a declared CA bundle through secretload(2), widens the platform pool with it, and hands every fak-originated HTTPS client the same RootCAs plus the derived child-runtime trust vars; imports secretload(2)+stdlib, off the hot path.
+	"cloudroute":            1, // stdlib-only detector for a request-signed cloud model route (Bedrock SigV4 / Vertex ADC) whose base-URL repoint cannot take effect (#8172); pure over an environ snapshot, imports nothing internal.
+	"reap":                  1, // stdlib-only witness-backed codebase reaping oracle, census, archive, and sunset registry; off the hot path.
+	"modelloadplan":         3, // deterministic Qwen load planner over harnessresolve locks; off the hot path (#8134).
+	"geminicache":           2, // provider CachedContent lifecycle adapter over stdlib HTTP and immutable context identity (#8481).
+	"qwen38ladder":          1, // stdlib-only paired evidence gate from pinned Qwen3.5 proxies to exact Qwen3.8-27B (#8011).
+	"fleetsearch":           3, // read-only join over lifecycle/sessionjournal/toolproc evidence; no runtime kernel.
+	"discoveryrouter":       3, // bounded read-only composition over existing discovery sources; no storage or runtime kernel.
+	"nativefirst":           1, // stdlib-only native-engine substitution policy shared by CLI lint and commit gates.
+	"agentqueue":            2, // bounded agent desired-state planner and crash-safe store (#8875, #8876); composes flock for serialized durable state updates.
+	"supervisionpolicy":     2, // typed fault-domain, bounded restart, and epoch-fenced adoption policy (#8909, #9053); composes flock for cross-process child takeover.
+	"hostdiag":              3,
+	"shellprov":             2, // privacy-safe receipt store for fak-owned shell launch identity (#9086); composes flock for serialized broker receipt updates.
+	"servicewatchdog":       2, // systemd lifecycle read-back and watchdog progress integration (#8654).
+	"computetrace":          1, // stdlib-only bounded compute-event artifact schema and recorder.
+	"computetune":           2, // offline offline tuning decision primitive over replayable compute traces (#8608).
+	"systembaseline":        1,
+	"archrank":              3, // deterministic research-ranking method; no runtime kernel (#9145).
+	"qwen4exp":              1, // stdlib-only deterministic native four-layer correctness oracle (#9123).
+	"studyclass":            2,
+	"studyadjacency":        2,
+	"studyprio":             2,
+	"studytickets":          2,
+	"placementtax":          1,
+	"localappcert":          1, // stdlib-only deterministic Mac certification-matrix validator (#9157).
+	"localapphelper":        2, // authenticated app-scoped helper admission boundary (#9149).
+	"agentdescriptor":       1, // stdlib-only agent descriptor identity and validation contract.
+	"agentic":               2, // deterministic agentic-objective fold over native performance evidence.
+	"archfitness":           1, // stdlib-only architecture fitness report contract.
+	"causalreceipt":         2, // causal-receipt validation/ordering contract plus Produce, which folds a computetrace(1) artifact into a receipt (23d4a6ad7) -- a foundation-composite like computetune(2), not a stdlib-only primitive.
+	"cloudhandoff":          1, // stdlib-only cloud handoff contract and deterministic planner.
+	"docsearch":             2, // shared documentation loader/search composite over trigram ranking.
+	"localadmission":        1, // stdlib-only local runtime admission state primitive.
+	"localappcontract":      1, // stdlib-only local application protocol contract.
+	"perfrsiscore":          2, // deterministic performance-RSI scorecard over the shared scorecard kernel.
+	"providerjobaccounting": 1, // stdlib-only provider-job accounting contract.
+	"shelltoken":            1, // stdlib-only shell-token parsing primitive.
+	"studyforge":            1, // stdlib-only forge evidence collector; network and filesystem stay at its explicit boundary.
+	"sweepcert":             1,
+	"studylink":             1, // stdlib-only study evidence join and validation primitive.
+	"witnessprocess":        1, // stdlib-only process-witness classification contract.
+	"dockerprocess":         1, // static-literal Docker Compose launcher; stdlib-only, called only by off-path control flows.
+	"selfupdate":            3,
+	"extensionfault":        1, // stdlib-only optional extension subprocess fault-isolation primitive.
+	"optsdefault":           1, // stdlib-only shared scorecard Options defaults (empty root, zero now).
+	"stablejson":            1, // stdlib-only canonical two-space-indented JSON rendering primitive.
+	"workspin":              1, // stdlib-only deterministic busywork-trend classifier over bounded commit/issue observations; folded by the CLI (#10609).
+	"toolbound":             1,
+	"overtonscore":          1,
+	"benchsnapshot":         1,
+	"promptcomp":            1,
+	"orgdebt":               1,
+	"tb4bench":              4,
+	"agentopt":              2, // agent workflow optimization & model routing policies; imports modelroute(2), off the hot path.
+	"codedebt":              1, // pure code-debt query, deterministic scanner, and model fold; stdlib-only, no internal imports, off the hot path (#10939).
+	"archcheck":             2, // shift-left architecture import DAG and tier preflight validator; stdlib-only, off the hot path (#10918).
+	"ctxplanlint":           1,
+	"debtlane":              2, // debt-lane lease and status discovery; imports processalive(1), off the hot path.
+	"armtracking":           1, // ARM performance counter and event tracking; stdlib-only, off the hot path.
+	"sessionview":           1, // session view model, terminal view, and sink primitives; stdlib-only, off the hot path.
+	"worktree":              2, // ephemeral git worktree manager and janitor (#11169); imports leaseref(2), off the hot path.
+	"marketplace":           1,
+	"mtptune":               1,
+	"enginegallery":         1,
+	"engineinit":            3,
+	"enginecli":             4,
+	"kv":                    1,
+	"mcpbroker":             1,
+	"issueorchestrator":     3,
+	"storage":               1,
+	"harnesshint":           1,
+	"harnesslint":           1,
+	"harnessversion":        1,
+	"fakpack":               2,
+	"allinone":              5,
+	"airgaptest":            5, // hermetic air-gapped harness integration contracts (#11387).
+	"macobs":                1, // Apple Silicon Mac & MLX observability leaf: hardware telemetry, headroom, metrics; stdlib-only, off hot path.
+	"capabilitymatrix":      1, // unified model capability registry (#11507); stdlib-only, off the hot path.
+	"containment":           1,
+	"readmenext":            2, // README-NEXT staging and reconciliation pipeline (#11881).
+	"hil":                   2, // Hardware-in-the-loop micro-dose execution and comparison audit leaf.
+	"cluster":               1, // multi-Mac point-to-point mesh allocation and Thunderbolt 5 RDMA discovery (#12596).
+	"agentbench":            5,
+	"beam":                  3, // beam-search primitive over the batched decode session (#12409): BeamIndirectionTable maps logical (beam,pos) to physical KV slots as pure integer moves, plus a thin driver over model.BatchSession.StepBatch; imports model(2), off the hot path.
 	// The seven rows below were undeclared on the trunk (advisory under the scoped CI gate,
 	// a hard failure in any git-archive checkout such as `fak validate`); each is the
 	// minimum tier `fak new-leaf -suggest-tier <leaf>` derives from the leaf's imports.
-	"benchpromotion": 1, // stdlib-only hardware benchmark promotion packet schema and verification.
-	"landingvoucher": 1, // stdlib-only landing voucher generator and pre-landing invariant auditor.
-	"servewarmup":    1, // stdlib-only serve-side boot warmup wiring with a typed timeout.
-	"hostgrant":      2, // durable host-local resource grants composed over flock(1).
-	"parentwatch":    2, // parent-exit context cancellation composed over processalive(1).
-	"validate":       2, // isolated prospective validation pipeline over affectedtests(1), committedtree(2) and windowgate(2).
-	"spec":           1, // stdlib-only speculative decoding scheduler and tree-verify leaf.
-	"radixpager":     4, // ctxmmu pager adapter over radixkv(4) and model; imported only by pkg/ctxmmu.
-	"naivecontrol":   2,
-	"testgit":        2, // hermetic test-process helpers; a foundation-composite because ProcessTempDir composes processalive(1) to reap dead owners' temp dirs.
-	"fakroot":        1,
-	"stepobs":        2,
-	"h2hbench":       2, // off-path engine head-to-head benchmark; a foundation-composite because it composes the timingspan(1) span-ratio guard into its metrics.
-	"timingspan":     1, // named clock endpoints and span-equality guard for timing fields; stdlib-only pure library.
-	"worktreeprune":  1, // stdlib-only broad `git worktree prune` refusal on foreign-OS registrations plus own-registration cleanup.
-	"fitplan":        2,
+	"servewarmup":   1, // stdlib-only serve-side boot warmup wiring with a typed timeout.
+	"hostgrant":     2, // durable host-local resource grants composed over flock(1).
+	"parentwatch":   2, // parent-exit context cancellation composed over processalive(1).
+	"validate":      2, // isolated prospective validation pipeline over affectedtests(1), committedtree(2) and windowgate(2).
+	"spec":          1, // stdlib-only speculative decoding scheduler and tree-verify leaf.
+	"radixpager":    4, // ctxmmu pager adapter over radixkv(4) and model; imported only by pkg/ctxmmu.
+	"naivecontrol":  2,
+	"testgit":       2, // hermetic test-process helpers; a foundation-composite because ProcessTempDir composes processalive(1) to reap dead owners' temp dirs.
+	"fakroot":       1,
+	"stepobs":       2,
+	"h2hbench":      2, // off-path engine head-to-head benchmark; a foundation-composite because it composes the timingspan(1) span-ratio guard into its metrics.
+	"timingspan":    1, // named clock endpoints and span-equality guard for timing fields; stdlib-only pure library.
+	"worktreeprune": 1, // stdlib-only broad `git worktree prune` refusal on foreign-OS registrations plus own-registration cleanup.
+	"fitplan":       2,
 
 	"inferencetopology": 2, // declarative topology and observed-only finite search composed from fitplan(2); no execution or inferred performance authority.
 
@@ -1491,7 +1469,6 @@ var chatEndpointRole = map[string]string{
 	"guardtrace":        "the off-path trace-replay upstream fake (OpenAI/Anthropic provider replay, not a live planner)",
 	"frontierswe":       "the off-path FrontierSWE co-resident env adapter/smoke witness against fak serve (not a live planner)",
 	"macbench":          "the off-path Mac gateway serving-parity benchmark client against fak serve (not a live planner)",
-	"eveparity":         "the off-path Eve-eval parity witness (#2605): a self-contained fixture server + client that both replays the route to prove fak-routed == raw (not a live planner)",
 	"trajctl":           "the off-path GatewayJudgeClient (#2543): an LLM-as-judge W1 progress scorer that POSTs a forced-tool verdict call to fak's own gateway (not a live planner)",
 	"deepseekbench":     "the off-path DeepSeek V4 TTFT/TPOT/context-scaling benchmark client (#3014): a streaming latency/throughput measurement against an OpenAI-compatible endpoint (hosted DeepSeek or self-hosted vLLM/SGLang) reporting OBSERVED provider speed (not a live planner)",
 	"glm52prefillsweep": "the off-path GLM-5.2 prefill-latency sweep client (#3085/#3086): POSTs a prefill-dominant request (large prompt, max_tokens~1) at each prompt length against a fak serve endpoint to record TTFT / prefill tok/s (not a live planner)",
