@@ -1420,61 +1420,98 @@ func (p *KVPool) RecoverSequenceFromNVMe(ctx context.Context, store *blobfs.Stor
 	}
 
 	p.SetDiskStore(store)
-	p.mu.Lock()
-	if _, exists := p.sequences[manifest.SeqID]; exists {
-		p.mu.Unlock()
+	p.mu.RLock()
+	_, exists := p.sequences[manifest.SeqID]
+	p.mu.RUnlock()
+	if exists {
 		return nil, ErrSequenceExists
 	}
-	seq := &KVSequence{
-		ID:           manifest.SeqID,
-		TokenCount:   manifest.TokenCount,
-		PageTable:    make([]int, len(manifest.Pages)),
-		PagedKV:      manifest.PagedKV,
-		swappedPages: make(map[int][]byte),
-	}
-	p.sequences[manifest.SeqID] = seq
-	p.mu.Unlock()
 
-	seq.mu.Lock()
-	defer seq.mu.Unlock()
+	pageTable := make([]int, len(manifest.Pages))
+	allocated := make([]int, 0, len(manifest.Pages))
+	freeAllocated := func() {
+		for _, blockID := range allocated {
+			if block, err := p.allocator.GetBlock(blockID); err == nil {
+				if block.Release() <= 0 {
+					p.allocator.Free(blockID)
+				}
+			}
+		}
+	}
+
+	type swapEntry struct {
+		key  string
+		meta *kvSwapMeta
+	}
+	var swapEntries []swapEntry
+
 	for i, pm := range manifest.Pages {
 		if keepSwapped {
-			seq.PageTable[i] = -1
+			pageTable[i] = -1
 			key := fmt.Sprintf("%s:%d", manifest.SeqID, pm.PageIdx)
-			p.swapMu.Lock()
-			p.swapMeta[key] = &kvSwapMeta{
-				seqID:       manifest.SeqID,
-				pageIdx:     pm.PageIdx,
-				blockID:     pm.BlockID,
-				nvmeDigest:  pm.NVMeDigest,
-				inRAM:       false,
-				inNVMe:      true,
-				byteLen:     pm.ByteLen,
-				checksum:    pm.Checksum,
-				pageIndices: append([]uint64(nil), pm.PageIndices...),
-				dirty:       false,
-			}
-			p.swapOrder = append(p.swapOrder, key)
-			p.swapMu.Unlock()
+			swapEntries = append(swapEntries, swapEntry{
+				key: key,
+				meta: &kvSwapMeta{
+					seqID:       manifest.SeqID,
+					pageIdx:     pm.PageIdx,
+					blockID:     pm.BlockID,
+					nvmeDigest:  pm.NVMeDigest,
+					inRAM:       false,
+					inNVMe:      true,
+					byteLen:     pm.ByteLen,
+					checksum:    pm.Checksum,
+					pageIndices: append([]uint64(nil), pm.PageIndices...),
+					dirty:       false,
+				},
+			})
 			continue
 		}
 		raw, err := recoverFromBlobfs(ctx, store, pm.NVMeDigest)
 		if err != nil {
-			seq.PageTable[i] = -1
+			freeAllocated()
 			return nil, err
 		}
 		if len(raw) != pm.ByteLen {
+			freeAllocated()
 			return nil, fmt.Errorf("%w: recovered page %d len %d != manifest %d", ErrCorruptSpillover, pm.PageIdx, len(raw), pm.ByteLen)
 		}
 		blk, err := p.allocator.Allocate()
 		if err != nil {
+			freeAllocated()
 			return nil, err
 		}
+		allocated = append(allocated, blk.ID)
 		copy(blk.Data, raw)
 		blk.SetSwapped(false)
 		blk.Touch()
-		seq.PageTable[i] = blk.ID
+		pageTable[i] = blk.ID
 	}
+
+	seq := &KVSequence{
+		ID:           manifest.SeqID,
+		TokenCount:   manifest.TokenCount,
+		PageTable:    pageTable,
+		PagedKV:      manifest.PagedKV,
+		swappedPages: make(map[int][]byte),
+	}
+
+	p.mu.Lock()
+	if _, exists := p.sequences[manifest.SeqID]; exists {
+		p.mu.Unlock()
+		freeAllocated()
+		return nil, ErrSequenceExists
+	}
+	if len(swapEntries) > 0 {
+		p.swapMu.Lock()
+		for _, entry := range swapEntries {
+			p.swapMeta[entry.key] = entry.meta
+			p.swapOrder = append(p.swapOrder, entry.key)
+		}
+		p.swapMu.Unlock()
+	}
+	p.sequences[manifest.SeqID] = seq
+	p.mu.Unlock()
+
 	return seq, nil
 }
 

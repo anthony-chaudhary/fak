@@ -454,6 +454,9 @@ func (t *COWPageTable) PromoteCandidate(candidateID string, acceptedTokens ...in
 	cand.mu.Lock()
 	defer cand.mu.Unlock()
 
+	if cand.ID != candidateID {
+		return ErrCandidateNotFound
+	}
 	if cand.released {
 		return ErrCandidateReleased
 	}
