@@ -366,6 +366,7 @@ func (p *KVPool) ReleaseSequence(seqID string) error {
 	if p.swapRAMBytes < 0 {
 		p.swapRAMBytes = 0
 	}
+	p.pruneSwapOrderLocked()
 	p.swapMu.Unlock()
 
 	for _, blockID := range seq.PageTable {
@@ -912,6 +913,52 @@ func (p *KVPool) shouldWriteThroughNVMe(pageIdx int) bool {
 	}
 }
 
+func (p *KVPool) pruneSwapOrderLocked() {
+	n := 0
+	for _, k := range p.swapOrder {
+		_, inStore := p.swapStore[k]
+		_, inMeta := p.swapMeta[k]
+		if !inStore && !inMeta {
+			continue
+		}
+		p.swapOrder[n] = k
+		n++
+	}
+	clear(p.swapOrder[n:])
+	if n == 0 && cap(p.swapOrder) > 64 {
+		p.swapOrder = nil
+		return
+	}
+	p.swapOrder = p.swapOrder[:n]
+}
+
+func (p *KVPool) rollbackSwapBlockLocked(key string, prevData []byte, hadPrevData bool, prevMeta *kvSwapMeta, hadPrevMeta bool) {
+	if !hadPrevData && !hadPrevMeta {
+		if cur, ok := p.swapStore[key]; ok {
+			p.swapRAMBytes -= int64(len(cur))
+			delete(p.swapStore, key)
+		}
+		delete(p.swapMeta, key)
+	} else if cur, ok := p.swapStore[key]; ok {
+		p.swapRAMBytes -= int64(len(cur))
+		if hadPrevData {
+			p.swapStore[key] = prevData
+			p.swapRAMBytes += int64(len(prevData))
+		} else {
+			delete(p.swapStore, key)
+		}
+		if hadPrevMeta {
+			p.swapMeta[key] = prevMeta
+		} else {
+			delete(p.swapMeta, key)
+		}
+	}
+	if p.swapRAMBytes < 0 {
+		p.swapRAMBytes = 0
+	}
+	p.pruneSwapOrderLocked()
+}
+
 func (p *KVPool) swapBlockMode(seqID string, seq *KVSequence, pageIdx, expectedBlockID int, releaseGPU bool) error {
 	seq.mu.Lock()
 	defer seq.mu.Unlock()
@@ -950,9 +997,12 @@ func (p *KVPool) swapBlockMode(seqID string, seq *KVSequence, pageIdx, expectedB
 	}
 
 	p.swapMu.Lock()
-	if prev, ok := p.swapStore[key]; ok {
-		p.swapRAMBytes -= int64(len(prev))
-	} else {
+	prevData, hadPrevData := p.swapStore[key]
+	prevMeta, hadPrevMeta := p.swapMeta[key]
+	if hadPrevData {
+		p.swapRAMBytes -= int64(len(prevData))
+	}
+	if !hadPrevData && !hadPrevMeta {
 		p.swapOrder = append(p.swapOrder, key)
 	}
 	p.swapStore[key] = dataCopy
@@ -978,11 +1028,7 @@ func (p *KVPool) swapBlockMode(seqID string, seq *KVSequence, pageIdx, expectedB
 		digest, spillErr := spillToBlobfs(context.Background(), disk, dataCopy, true)
 		if spillErr != nil {
 			p.swapMu.Lock()
-			if cur, ok := p.swapStore[key]; ok {
-				p.swapRAMBytes -= int64(len(cur))
-				delete(p.swapStore, key)
-			}
-			delete(p.swapMeta, key)
+			p.rollbackSwapBlockLocked(key, prevData, hadPrevData, prevMeta, hadPrevMeta)
 			p.swapMu.Unlock()
 			return spillErr
 		}
@@ -1008,6 +1054,9 @@ func (p *KVPool) swapBlockMode(seqID string, seq *KVSequence, pageIdx, expectedB
 
 	if overBudget {
 		if _, evErr := p.EvictHostToNVMe(context.Background(), p.maxHostBytes); evErr != nil {
+			p.swapMu.Lock()
+			p.rollbackSwapBlockLocked(key, prevData, hadPrevData, prevMeta, hadPrevMeta)
+			p.swapMu.Unlock()
 			return evErr
 		}
 	}
@@ -1255,6 +1304,7 @@ func (p *KVPool) SwapInBlock(seqID string, pageIdx int) error {
 		delete(p.swapStore, key)
 	}
 	delete(p.swapMeta, key)
+	p.pruneSwapOrderLocked()
 	p.swapMu.Unlock()
 
 	return nil

@@ -105,6 +105,7 @@ func (s *PagedStore) Stage(digest string, body []byte) {
 		existing.body = owned
 		existing.size = int64(len(owned))
 		s.lru.MoveToFront(existing.element)
+		s.evictExcessLocked()
 		return
 	}
 

@@ -614,9 +614,6 @@ func (c *TieredPromptCache) PutWithID(id string, role PromptRole, tokens []int, 
 		return nil, ErrShortPromptRejected
 	}
 
-	// Evict entries under pressure prior to insertion
-	c.evictUnderPressure(tokenCount, byteSize)
-
 	// If entry with same ID or token sequence already exists, replace it
 	if existing, found := c.entries[id]; found {
 		c.deleteAndPurgeEntryLocked(existing)
@@ -626,6 +623,9 @@ func (c *TieredPromptCache) PutWithID(id string, role PromptRole, tokens []int, 
 	if existing := c.trie.ExactMatch(tokens); existing != nil {
 		c.deleteAndPurgeEntryLocked(existing)
 	}
+
+	// Evict entries under pressure prior to insertion
+	c.evictUnderPressure(tokenCount, byteSize)
 
 	tokensCopy := make([]int, len(tokens))
 	copy(tokensCopy, tokens)
