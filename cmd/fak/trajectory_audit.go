@@ -26,6 +26,8 @@ func runTrajectory(stdout, stderr io.Writer, args []string) int {
 	switch args[0] {
 	case "audit":
 		return runTrajectoryAudit(stdout, stderr, args[1:])
+	case "attention":
+		return runTrajectoryAttention(os.Stdin, stdout, stderr, args[1:])
 	case "incident":
 		return runTrajectoryIncident(stdout, stderr, args[1:])
 	case "nightly":
@@ -430,8 +432,9 @@ func writeTrajectoryAuditFile(path string, write func(io.Writer) error) error {
 }
 
 func printTrajectoryUsage(w io.Writer) {
-	fmt.Fprintln(w, "usage: fak trajectory <audit|incident|nightly|assurance> [options]")
+	fmt.Fprintln(w, "usage: fak trajectory <audit|attention|incident|nightly|assurance> [options]")
 	fmt.Fprintln(w, "  audit      audit transcript usage and behavior")
+	fmt.Fprintln(w, "  attention  rank, cluster, and cross-check threads for limited human attention")
 	fmt.Fprintln(w, "  nightly    run the bounded attribution audit and append a scrubbed receipt")
 	fmt.Fprintln(w, "  assurance  read typed evidence JSON on stdin and emit a shadow health receipt")
 	fmt.Fprintln(w, "")
