@@ -1,0 +1,269 @@
+package enginekit
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func testHotReloadEngine(t *testing.T, locked bool) Engine {
+	t.Helper()
+	cyber := CyberPolicy{
+		Posture:        CyberDefaultOpen,
+		SignedReceipts: true,
+	}
+	if locked {
+		cyber.LockedFloors = []string{"tenant_isolation", "signed_receipts"}
+		cyber.TenantIsolation = true
+		cyber.ZeroEgress = true
+	}
+	eng, err := New("hotreload-test-engine", "0.1.0").
+		WithHardware(HardwareTarget{Backend: "cuda", Device: "workstation", VRAMGB: 16, Count: 1}).
+		WithModel(ModelTarget{ID: "qwen3.8-8b", Family: "qwen3.8", Format: "gguf", ContextWindow: 32768}).
+		WithUseCase(UseCaseProfile{Audience: "local-dev", UseCase: "hotreload"}).
+		WithComponent(Component{
+			ID:    "decode-v1",
+			Plane: PlaneDecoding,
+			Provenance: Provenance{
+				Source:  "builtin",
+				Version: "1.0.0",
+			},
+		}).
+		WithCyber(cyber).
+		Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	return eng
+}
+
+func makeDecodeHook(prefix string, tau float64) *Hooks {
+	return &Hooks{
+		DecodeStep: func(_ context.Context, _ EngineSpec, req TurnRequest, _ ScheduleDecision, _ ControlState) (DecodeResult, error) {
+			return DecodeResult{
+				Tokens:      4,
+				Text:        prefix + ":" + req.Prompt,
+				TauMsPerTok: tau,
+				TTFTMs:      12.0,
+				KVPressure:  0.12,
+			}, nil
+		},
+	}
+}
+
+func TestHotReloadAtomicSwapAndConcurrentTurns(t *testing.T) {
+	eng := testHotReloadEngine(t, false)
+	r := NewRunner(eng, *makeDecodeHook("v1", 10.0))
+
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	errCh := make(chan error, 64)
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < 20; i++ {
+				rec, err := r.ExecuteTurn(ctx, TurnRequest{
+					SessionID: "sess",
+					TenantID:  "tenant",
+					Prompt:    "hello",
+					MaxTokens: 4,
+				})
+				if err != nil {
+					errCh <- err
+					return
+				}
+				switch rec.Generation {
+				case 1:
+					if !strings.HasPrefix(rec.Decode.Text, "v1:") {
+						errCh <- errors.New("torn state: gen 1 with non-v1 text")
+						return
+					}
+				case 2:
+					if !strings.HasPrefix(rec.Decode.Text, "v2:") {
+						errCh <- errors.New("torn state: gen 2 with non-v2 text")
+						return
+					}
+				default:
+					errCh <- errors.New("unexpected generation")
+					return
+				}
+			}
+		}(g)
+	}
+
+	rec, err := r.HotReload(ctx, HotReloadRequest{
+		ComponentID: "decode-v1",
+		Plane:       PlaneDecoding,
+		Hook:        makeDecodeHook("v2", 4.0),
+		Provenance:  Provenance{Source: "test", Version: "2.0.0"},
+	})
+	wg.Wait()
+	close(errCh)
+
+	for e := range errCh {
+		t.Fatalf("concurrent turn error: %v", e)
+	}
+	if err != nil {
+		t.Fatalf("HotReload: %v", err)
+	}
+	if rec.Status != HotReloadApplied || rec.PreviousGeneration != 1 || rec.Generation != 2 {
+		t.Fatalf("unexpected receipt: %+v", rec)
+	}
+	if rec.Delta.Verdict != VerdictImproved || rec.Delta.SpeedupX < 2.0 {
+		t.Fatalf("expected improved speedup >= 2.0, got %+v", rec.Delta)
+	}
+	if r.Generation() != 2 {
+		t.Fatalf("Generation() = %d, want 2", r.Generation())
+	}
+	inv := r.Components()
+	if inv.Generation != 2 || len(inv.History) != 1 {
+		t.Fatalf("unexpected inventory: %+v", inv)
+	}
+}
+
+func TestHotReloadParityRejection(t *testing.T) {
+	eng := testHotReloadEngine(t, false)
+	r := NewRunner(eng, *makeDecodeHook("oracle", 10.0))
+
+	rec, err := r.HotReload(context.Background(), HotReloadRequest{
+		ComponentID:   "decode-v1",
+		Plane:         PlaneDecoding,
+		Hook:          makeDecodeHook("divergent", 5.0),
+		RequireParity: true,
+	})
+	if err != nil {
+		t.Fatalf("HotReload: %v", err)
+	}
+	if rec.Status != HotReloadRejected || rec.Parity.Passed || !rec.Parity.Checked {
+		t.Fatalf("expected parity rejection, got %+v", rec)
+	}
+	if r.Generation() != 1 {
+		t.Fatalf("Generation() = %d, want 1", r.Generation())
+	}
+	turnRec, err := r.ExecuteTurn(context.Background(), TurnRequest{Prompt: "check", MaxTokens: 4})
+	if err != nil {
+		t.Fatalf("ExecuteTurn: %v", err)
+	}
+	if !strings.HasPrefix(turnRec.Decode.Text, "oracle:") {
+		t.Fatalf("expected oracle hook preserved, got %q", turnRec.Decode.Text)
+	}
+}
+
+func TestHotReloadAutoRollbackOnRegression(t *testing.T) {
+	eng := testHotReloadEngine(t, false)
+	r := NewRunner(eng, *makeDecodeHook("v1", 10.0))
+
+	rec, err := r.HotReload(context.Background(), HotReloadRequest{
+		ComponentID:            "decode-v1",
+		Plane:                  PlaneDecoding,
+		Hook:                   makeDecodeHook("v1", 20.0),
+		RequireParity:          true,
+		RollbackOnRegression:   true,
+		RegressionTolerancePct: 2.0,
+	})
+	if err != nil {
+		t.Fatalf("HotReload: %v", err)
+	}
+	if rec.Status != HotReloadRolledBack || !rec.AutoRolledBack || rec.RollbackGeneration != 1 {
+		t.Fatalf("expected auto rollback, got %+v", rec)
+	}
+	if rec.Delta.Verdict != VerdictRegressed {
+		t.Fatalf("expected regressed verdict, got %+v", rec.Delta)
+	}
+	if r.Generation() != 1 {
+		t.Fatalf("Generation() = %d, want 1", r.Generation())
+	}
+}
+
+func TestHotReloadExplicitRollback(t *testing.T) {
+	eng := testHotReloadEngine(t, false)
+	r := NewRunner(eng, *makeDecodeHook("v1", 10.0))
+	ctx := context.Background()
+
+	if _, err := r.HotReload(ctx, HotReloadRequest{
+		ComponentID: "decode-v1",
+		Plane:       PlaneDecoding,
+		Hook:        makeDecodeHook("v2", 8.0),
+	}); err != nil {
+		t.Fatalf("HotReload v2: %v", err)
+	}
+	if _, err := r.HotReload(ctx, HotReloadRequest{
+		ComponentID: "decode-v1",
+		Plane:       PlaneDecoding,
+		Hook:        makeDecodeHook("v3", 6.0),
+	}); err != nil {
+		t.Fatalf("HotReload v3: %v", err)
+	}
+	if r.Generation() != 3 {
+		t.Fatalf("Generation() = %d, want 3", r.Generation())
+	}
+
+	rb2, err := r.Rollback(ctx, 0)
+	if err != nil {
+		t.Fatalf("Rollback(0): %v", err)
+	}
+	if rb2.Generation != 2 || rb2.PreviousGeneration != 3 || rb2.Status != HotReloadRolledBack {
+		t.Fatalf("unexpected rollback receipt: %+v", rb2)
+	}
+	turn2, err := r.ExecuteTurn(ctx, TurnRequest{Prompt: "p", MaxTokens: 4})
+	if err != nil || !strings.HasPrefix(turn2.Decode.Text, "v2:") {
+		t.Fatalf("expected v2 after rollback, got %+v, err=%v", turn2.Decode, err)
+	}
+
+	rb1, err := r.Rollback(ctx, 1)
+	if err != nil {
+		t.Fatalf("Rollback(1): %v", err)
+	}
+	if rb1.Generation != 1 {
+		t.Fatalf("Generation = %d, want 1", rb1.Generation)
+	}
+	if _, err := r.Rollback(ctx, 0); err == nil {
+		t.Fatal("expected error rolling back from generation 1")
+	}
+}
+
+func TestHotReloadLockedCyberFloorEnforcement(t *testing.T) {
+	eng := testHotReloadEngine(t, true)
+	r := NewRunner(eng, Hooks{})
+	ctx := context.Background()
+
+	cases := []map[string]string{
+		{"tenant_isolation": "false"},
+		{"signed_receipts": "false"},
+		{"zero_egress": "false"},
+		{"locked_floors": "tenant_isolation"},
+	}
+	for _, cfg := range cases {
+		_, err := r.HotReload(ctx, HotReloadRequest{
+			ComponentID: "cyber-floor",
+			Plane:       PlaneCyber,
+			Config:      cfg,
+		})
+		var kerr *Error
+		if !errors.As(err, &kerr) || kerr.Code != CodePolicyViolation {
+			t.Fatalf("cfg %v -> err = %v, want CodePolicyViolation", cfg, err)
+		}
+	}
+}
+
+func TestHotReloadDryRun(t *testing.T) {
+	eng := testHotReloadEngine(t, false)
+	r := NewRunner(eng, *makeDecodeHook("v1", 10.0))
+	origDigest := r.Engine().SpecDigest()
+
+	rec, err := r.HotReload(context.Background(), HotReloadRequest{
+		ComponentID: "decode-v1",
+		Plane:       PlaneDecoding,
+		Hook:        makeDecodeHook("v2", 5.0),
+		DryRun:      true,
+	})
+	if err != nil {
+		t.Fatalf("HotReload DryRun: %v", err)
+	}
+	if rec.Status != HotReloadApplied || r.Generation() != 1 || r.Engine().SpecDigest() != origDigest {
+		t.Fatalf("DryRun mutated state: rec=%+v gen=%d", rec, r.Generation())
+	}
+}

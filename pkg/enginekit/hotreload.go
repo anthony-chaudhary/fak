@@ -1,0 +1,692 @@
+package enginekit
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+)
+
+const (
+	HotReloadSchema         = "fak.engine.hotreload/v1alpha1"
+	maxHotReloadHistory     = 32
+	maxRunnerSnapshots      = 16
+	defaultRegressionTolPct = 2.0
+)
+
+type HotReloadStatus string
+
+const (
+	HotReloadApplied    HotReloadStatus = "applied"
+	HotReloadRejected   HotReloadStatus = "rejected"
+	HotReloadRolledBack HotReloadStatus = "rolled_back"
+)
+
+type HotReloadVerdict string
+
+const (
+	VerdictImproved  HotReloadVerdict = "improved"
+	VerdictNeutral   HotReloadVerdict = "neutral"
+	VerdictRegressed HotReloadVerdict = "regressed"
+)
+
+type ParityReport struct {
+	Checked         bool    `json:"checked"`
+	Passed          bool    `json:"passed"`
+	OracleDigest    string  `json:"oracle_digest,omitempty"`
+	CandidateDigest string  `json:"candidate_digest,omitempty"`
+	MaxDiff         float64 `json:"max_diff,omitempty"`
+	Reason          string  `json:"reason,omitempty"`
+}
+
+type EvalMetrics struct {
+	TauMsPerTok  float64 `json:"tau_ms_per_tok"`
+	TTFTMs       float64 `json:"ttft_ms"`
+	TokensPerSec float64 `json:"tokens_per_sec"`
+	KVPressure   float64 `json:"kv_pressure"`
+	LatencyMs    float64 `json:"latency_ms"`
+	Samples      int     `json:"samples"`
+}
+
+type MetricDelta struct {
+	SpeedupX     float64          `json:"speedup_x"`
+	TauDeltaPct  float64          `json:"tau_delta_pct"`
+	TTFTDeltaPct float64          `json:"ttft_delta_pct"`
+	Verdict      HotReloadVerdict `json:"verdict"`
+}
+
+type HotReloadRequest struct {
+	ComponentID            string            `json:"component_id"`
+	Plane                  EnginePlane       `json:"plane"`
+	SourcePath             string            `json:"source_path,omitempty"`
+	ArtifactPath           string            `json:"artifact_path,omitempty"`
+	Config                 map[string]string `json:"config,omitempty"`
+	Provenance             Provenance        `json:"provenance,omitempty"`
+	Hook                   *Hooks            `json:"-"`
+	ProbePrompts           []string          `json:"probe_prompts,omitempty"`
+	RequireParity          bool              `json:"require_parity,omitempty"`
+	RollbackOnRegression   bool              `json:"rollback_on_regression,omitempty"`
+	RegressionTolerancePct float64           `json:"regression_tolerance_pct,omitempty"`
+	DryRun                 bool              `json:"dry_run,omitempty"`
+}
+
+type HotReloadReceipt struct {
+	Schema             string          `json:"schema"`
+	Status             HotReloadStatus `json:"status"`
+	EngineID           string          `json:"engine_id"`
+	ComponentID        string          `json:"component_id"`
+	Plane              EnginePlane     `json:"plane"`
+	PreviousGeneration int             `json:"previous_generation"`
+	Generation         int             `json:"generation"`
+	OldSpecDigest      string          `json:"old_spec_digest"`
+	NewSpecDigest      string          `json:"new_spec_digest"`
+	ArtifactDigest     string          `json:"artifact_digest,omitempty"`
+	Parity             ParityReport    `json:"parity"`
+	Baseline           EvalMetrics     `json:"baseline"`
+	Candidate          EvalMetrics     `json:"candidate"`
+	Delta              MetricDelta     `json:"delta"`
+	AutoRolledBack     bool            `json:"auto_rolled_back,omitempty"`
+	RollbackGeneration int             `json:"rollback_generation,omitempty"`
+	Timestamp          string          `json:"timestamp"`
+	Reason             string          `json:"reason,omitempty"`
+}
+
+type ComponentState struct {
+	Component
+	Generation     int    `json:"generation"`
+	ArtifactDigest string `json:"artifact_digest,omitempty"`
+	UpdatedAt      string `json:"updated_at,omitempty"`
+}
+
+type ComponentInventory struct {
+	EngineID   string             `json:"engine_id"`
+	Generation int                `json:"generation"`
+	SpecDigest string             `json:"spec_digest"`
+	Components []ComponentState   `json:"components"`
+	History    []HotReloadReceipt `json:"history,omitempty"`
+}
+
+type LoadedComponent struct {
+	Component      Component
+	Hooks          *Hooks
+	ArtifactDigest string
+	Close          func() error
+}
+
+type ComponentLoader interface {
+	Load(ctx context.Context, req HotReloadRequest, current EngineSpec) (LoadedComponent, error)
+}
+
+func (r *Runner) RegisterLoader(plane EnginePlane, loader ComponentLoader) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.loaders == nil {
+		r.loaders = make(map[EnginePlane]ComponentLoader)
+	}
+	if loader == nil {
+		delete(r.loaders, plane)
+		return
+	}
+	r.loaders[plane] = loader
+}
+
+func (r *Runner) Components() ComponentInventory {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return ComponentInventory{
+		EngineID:   r.engine.Spec().ID,
+		Generation: r.generation,
+		SpecDigest: r.engine.SpecDigest(),
+		Components: cloneComponentStates(r.components),
+		History:    slices.Clone(r.history),
+	}
+}
+
+func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReloadReceipt, error) {
+	if err := ctx.Err(); err != nil {
+		return HotReloadReceipt{}, err
+	}
+	r.reloadMu.Lock()
+	defer r.reloadMu.Unlock()
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	r.mu.Lock()
+	prevEng := r.engine
+	prevHooks := r.hooks
+	prevGen := r.generation
+	prevState := r.state
+	prevStep := r.step
+	prevComps := cloneComponentStates(r.components)
+	loader := r.loaders[req.Plane]
+	r.mu.Unlock()
+
+	prevSpec := prevEng.Spec()
+	receipt := HotReloadReceipt{
+		Schema:             HotReloadSchema,
+		Status:             HotReloadRejected,
+		EngineID:           prevSpec.ID,
+		ComponentID:        req.ComponentID,
+		Plane:              req.Plane,
+		PreviousGeneration: prevGen,
+		Generation:         prevGen,
+		OldSpecDigest:      prevEng.SpecDigest(),
+		NewSpecDigest:      prevEng.SpecDigest(),
+		Timestamp:          now,
+	}
+
+	if strings.TrimSpace(req.ComponentID) == "" {
+		receipt.Reason = "component_id is required"
+		return receipt, &Error{Code: CodeInvalid, Op: "hotreload", Err: errors.New(receipt.Reason)}
+	}
+	if !isSupportedPlane(req.Plane) {
+		receipt.Reason = fmt.Sprintf("unsupported plane %q", req.Plane)
+		return receipt, &Error{Code: CodeUnsupported, Op: "hotreload", Err: errors.New(receipt.Reason)}
+	}
+
+	candidateSpec, err := buildCandidateSpec(prevSpec, req)
+	if err != nil {
+		receipt.Reason = err.Error()
+		return receipt, err
+	}
+	if err := enforceLockedCyberFloors(prevSpec.Cyber, candidateSpec.Cyber); err != nil {
+		receipt.Reason = err.Error()
+		return receipt, err
+	}
+	candidateEngine, err := (&Builder{spec: candidateSpec}).Build()
+	if err != nil {
+		receipt.Reason = err.Error()
+		return receipt, err
+	}
+
+	candidateHooks := prevHooks
+	artifactDigest := req.Provenance.Digest
+	var loadedClose func() error
+
+	if req.Hook != nil {
+		candidateHooks = mergeHooks(prevHooks, req.Hook)
+	} else {
+		if loader == nil && (req.SourcePath != "" || req.ArtifactPath != "") &&
+			(req.Plane == PlaneHardware || req.Plane == PlaneDecoding) {
+			loader = NewSourceKernelReloader(SourceKernelOptions{})
+		}
+		if loader != nil {
+			loaded, err := loader.Load(ctx, req, candidateSpec)
+			if err != nil {
+				receipt.Reason = err.Error()
+				return receipt, err
+			}
+			loadedClose = loaded.Close
+			if loaded.Hooks != nil {
+				candidateHooks = mergeHooks(prevHooks, loaded.Hooks)
+			}
+			if loaded.ArtifactDigest != "" {
+				artifactDigest = loaded.ArtifactDigest
+			}
+			if loaded.Component.ID != "" {
+				candidateSpec = upsertComponent(candidateSpec, loaded.Component)
+				if err := enforceLockedCyberFloors(prevSpec.Cyber, candidateSpec.Cyber); err != nil {
+					closeLoaded(loadedClose)
+					receipt.Reason = err.Error()
+					return receipt, err
+				}
+				candidateEngine, err = (&Builder{spec: candidateSpec}).Build()
+				if err != nil {
+					closeLoaded(loadedClose)
+					receipt.Reason = err.Error()
+					return receipt, err
+				}
+			}
+		}
+	}
+
+	receipt.NewSpecDigest = candidateEngine.SpecDigest()
+	receipt.ArtifactDigest = artifactDigest
+
+	prompts := req.ProbePrompts
+	if len(prompts) == 0 {
+		prompts = []string{
+			"probe-1: summarize kv cache state",
+			"probe-2: verify deterministic decode",
+			"probe-3: check latency envelope",
+		}
+	}
+
+	baseline, oracleDigest, err := runProbeSuite(ctx, prevEng, prevHooks, prevState, prevStep, prevGen, prompts)
+	if err != nil {
+		closeLoaded(loadedClose)
+		receipt.Reason = fmt.Sprintf("baseline probe failed: %v", err)
+		return receipt, err
+	}
+	candidateMetrics, candidateDigest, err := runProbeSuite(ctx, candidateEngine, candidateHooks, prevState, prevStep, prevGen+1, prompts)
+	if err != nil {
+		closeLoaded(loadedClose)
+		receipt.Reason = fmt.Sprintf("candidate probe failed: %v", err)
+		return receipt, err
+	}
+
+	receipt.Baseline = baseline
+	receipt.Candidate = candidateMetrics
+	receipt.Parity = ParityReport{
+		Checked:         req.RequireParity,
+		Passed:          true,
+		OracleDigest:    oracleDigest,
+		CandidateDigest: candidateDigest,
+	}
+	if req.RequireParity && candidateDigest != oracleDigest {
+		closeLoaded(loadedClose)
+		receipt.Parity.Passed = false
+		receipt.Parity.MaxDiff = 1.0
+		receipt.Parity.Reason = "candidate output digest mismatch"
+		receipt.Status = HotReloadRejected
+		receipt.Reason = receipt.Parity.Reason
+		return receipt, nil
+	}
+
+	tol := req.RegressionTolerancePct
+	if tol <= 0 {
+		tol = defaultRegressionTolPct
+	}
+	receipt.Delta = computeMetricDelta(baseline, candidateMetrics, tol)
+
+	if req.DryRun {
+		closeLoaded(loadedClose)
+		receipt.Status = HotReloadApplied
+		receipt.Reason = "dry_run"
+		return receipt, nil
+	}
+
+	newGen := prevGen + 1
+	newComps := updateComponentStates(prevComps, candidateSpec.Components, req.Plane, req.ComponentID, newGen, artifactDigest, now)
+	newSnap := runnerSnapshot{
+		generation: newGen,
+		engine:     candidateEngine,
+		hooks:      candidateHooks,
+		components: cloneComponentStates(newComps),
+	}
+
+	receipt.Status = HotReloadApplied
+	receipt.Generation = newGen
+
+	if req.RollbackOnRegression && receipt.Delta.Verdict == VerdictRegressed {
+		closeLoaded(loadedClose)
+		receipt.Status = HotReloadRolledBack
+		receipt.AutoRolledBack = true
+		receipt.RollbackGeneration = prevGen
+		receipt.Generation = prevGen
+		receipt.NewSpecDigest = prevEng.SpecDigest()
+		receipt.Reason = fmt.Sprintf("auto-rolled back due to regression (tau_delta_pct=%.2f%% > %.2f%%)", receipt.Delta.TauDeltaPct, tol)
+
+		r.mu.Lock()
+		r.history = appendHistoryRing(r.history, receipt)
+		r.mu.Unlock()
+		return receipt, nil
+	}
+
+	r.mu.Lock()
+	r.engine = candidateEngine
+	r.hooks = candidateHooks
+	r.generation = newGen
+	r.components = newComps
+	r.snapshots = appendSnapshotRing(r.snapshots, newSnap)
+	r.history = appendHistoryRing(r.history, receipt)
+	r.mu.Unlock()
+
+	return receipt, nil
+}
+
+func (r *Runner) Rollback(ctx context.Context, targetGeneration int) (HotReloadReceipt, error) {
+	if err := ctx.Err(); err != nil {
+		return HotReloadReceipt{}, err
+	}
+	r.reloadMu.Lock()
+	defer r.reloadMu.Unlock()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	prevGen := r.generation
+	prevEng := r.engine
+	target := targetGeneration
+	if target <= 0 {
+		target = prevGen - 1
+	}
+	if target <= 0 || target >= prevGen {
+		return HotReloadReceipt{}, &Error{
+			Code: CodeInvalid,
+			Op:   "rollback",
+			Err:  fmt.Errorf("invalid rollback target generation %d (current %d)", targetGeneration, prevGen),
+		}
+	}
+
+	var found *runnerSnapshot
+	for i := len(r.snapshots) - 1; i >= 0; i-- {
+		if r.snapshots[i].generation == target {
+			s := r.snapshots[i]
+			found = &s
+			break
+		}
+	}
+	if found == nil {
+		return HotReloadReceipt{}, &Error{
+			Code: CodeInvalid,
+			Op:   "rollback",
+			Err:  fmt.Errorf("snapshot for generation %d not found", target),
+		}
+	}
+
+	r.engine = found.engine
+	r.hooks = found.hooks
+	r.generation = found.generation
+	r.components = cloneComponentStates(found.components)
+
+	trimIdx := len(r.snapshots)
+	for i, s := range r.snapshots {
+		if s.generation > target {
+			trimIdx = i
+			break
+		}
+	}
+	r.snapshots = r.snapshots[:trimIdx]
+
+	receipt := HotReloadReceipt{
+		Schema:             HotReloadSchema,
+		Status:             HotReloadRolledBack,
+		EngineID:           found.engine.Spec().ID,
+		PreviousGeneration: prevGen,
+		Generation:         found.generation,
+		OldSpecDigest:      prevEng.SpecDigest(),
+		NewSpecDigest:      found.engine.SpecDigest(),
+		RollbackGeneration: found.generation,
+		Timestamp:          time.Now().UTC().Format(time.RFC3339Nano),
+		Reason:             fmt.Sprintf("rolled back from generation %d to %d", prevGen, found.generation),
+	}
+	r.history = appendHistoryRing(r.history, receipt)
+	return receipt, nil
+}
+
+func buildCandidateSpec(base EngineSpec, req HotReloadRequest) (EngineSpec, error) {
+	s := cloneEngineSpec(base)
+	comp := Component{
+		ID:         req.ComponentID,
+		Plane:      req.Plane,
+		Config:     maps.Clone(req.Config),
+		Provenance: req.Provenance,
+	}
+	for _, existing := range s.Components {
+		if existing.Plane == req.Plane && existing.ID == req.ComponentID {
+			comp.Compatibility = existing.Compatibility
+			comp.Requires = slices.Clone(existing.Requires)
+			comp.Provides = slices.Clone(existing.Provides)
+			if len(req.Config) == 0 {
+				comp.Config = maps.Clone(existing.Config)
+			} else {
+				merged := maps.Clone(existing.Config)
+				if merged == nil {
+					merged = make(map[string]string, len(req.Config))
+				}
+				maps.Copy(merged, req.Config)
+				comp.Config = merged
+			}
+			if req.Provenance == (Provenance{}) {
+				comp.Provenance = existing.Provenance
+			}
+			break
+		}
+	}
+	s = upsertComponent(s, comp)
+
+	if req.Plane == PlaneCyber && len(req.Config) > 0 {
+		if v, ok := req.Config["tenant_isolation"]; ok {
+			s.Cyber.TenantIsolation = parseConfigBool(v)
+		}
+		if v, ok := req.Config["zero_egress"]; ok {
+			s.Cyber.ZeroEgress = parseConfigBool(v)
+		}
+		if v, ok := req.Config["signed_receipts"]; ok {
+			s.Cyber.SignedReceipts = parseConfigBool(v)
+		}
+		if v, ok := req.Config["quarantine_enabled"]; ok {
+			s.Cyber.QuarantineEnabled = parseConfigBool(v)
+		}
+		if v, ok := req.Config["locked_floors"]; ok {
+			if strings.TrimSpace(v) == "" {
+				s.Cyber.LockedFloors = nil
+			} else {
+				parts := strings.Split(v, ",")
+				floors := make([]string, 0, len(parts))
+				for _, p := range parts {
+					if trimmed := strings.TrimSpace(p); trimmed != "" {
+						floors = append(floors, trimmed)
+					}
+				}
+				s.Cyber.LockedFloors = floors
+			}
+		}
+	}
+	return s, nil
+}
+
+func parseConfigBool(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func enforceLockedCyberFloors(prev, next CyberPolicy) error {
+	for _, floor := range prev.LockedFloors {
+		if !slices.Contains(next.LockedFloors, floor) {
+			return &Error{
+				Code: CodePolicyViolation,
+				Op:   "cyber.floor",
+				Err:  fmt.Errorf("cannot drop locked floor %q", floor),
+			}
+		}
+	}
+	if prev.TenantIsolation && !next.TenantIsolation {
+		return &Error{Code: CodePolicyViolation, Op: "cyber.floor", Err: errors.New("cannot disable TenantIsolation")}
+	}
+	if prev.ZeroEgress && !next.ZeroEgress {
+		return &Error{Code: CodePolicyViolation, Op: "cyber.floor", Err: errors.New("cannot disable ZeroEgress")}
+	}
+	if prev.SignedReceipts && !next.SignedReceipts {
+		return &Error{Code: CodePolicyViolation, Op: "cyber.floor", Err: errors.New("cannot disable SignedReceipts")}
+	}
+	if prev.QuarantineEnabled && !next.QuarantineEnabled && slices.Contains(prev.LockedFloors, "quarantine") {
+		return &Error{Code: CodePolicyViolation, Op: "cyber.floor", Err: errors.New("cannot disable QuarantineEnabled")}
+	}
+	return nil
+}
+
+func upsertComponent(s EngineSpec, comp Component) EngineSpec {
+	for i, c := range s.Components {
+		if c.Plane == comp.Plane && c.ID == comp.ID {
+			s.Components[i] = comp
+			return s
+		}
+	}
+	s.Components = append(s.Components, comp)
+	return s
+}
+
+func mergeHooks(base Hooks, overlay *Hooks) Hooks {
+	if overlay == nil {
+		return base
+	}
+	out := base
+	if overlay.AdmitCyber != nil {
+		out.AdmitCyber = overlay.AdmitCyber
+	}
+	if overlay.Schedule != nil {
+		out.Schedule = overlay.Schedule
+	}
+	if overlay.DecodeStep != nil {
+		out.DecodeStep = overlay.DecodeStep
+	}
+	if overlay.ControlTick != nil {
+		out.ControlTick = overlay.ControlTick
+	}
+	return out
+}
+
+func runProbeSuite(
+	ctx context.Context,
+	eng Engine,
+	hooks Hooks,
+	state ControlState,
+	step int,
+	gen int,
+	prompts []string,
+) (EvalMetrics, string, error) {
+	var (
+		sumTau      float64
+		sumTTFT     float64
+		sumKV       float64
+		sumLatency  float64
+		outputs     strings.Builder
+		localState  = state
+		localStep   = step
+		sampleCount = len(prompts)
+	)
+	for i, prompt := range prompts {
+		req := TurnRequest{
+			SessionID: fmt.Sprintf("hotreload-probe-%d", i),
+			TenantID:  "hotreload-probe",
+			Prompt:    prompt,
+			MaxTokens: 16,
+		}
+		start := time.Now()
+		receipt, nextState, err := runTurnWithSnapshot(ctx, eng, hooks, localState, localStep+1, gen, req, nil)
+		elapsedMs := float64(time.Since(start).Microseconds()) / 1000.0
+		if err != nil {
+			return EvalMetrics{}, "", err
+		}
+		localState = nextState
+		localStep++
+		sumTau += receipt.Decode.TauMsPerTok
+		sumTTFT += receipt.Decode.TTFTMs
+		sumKV += receipt.Decode.KVPressure
+		sumLatency += elapsedMs
+		outputs.WriteString(receipt.Decode.Text)
+		outputs.WriteByte('\n')
+	}
+
+	metrics := EvalMetrics{Samples: sampleCount}
+	if sampleCount > 0 {
+		n := float64(sampleCount)
+		metrics.TauMsPerTok = sumTau / n
+		metrics.TTFTMs = sumTTFT / n
+		metrics.KVPressure = sumKV / n
+		metrics.LatencyMs = sumLatency / n
+		if metrics.TauMsPerTok > 0 {
+			metrics.TokensPerSec = 1000.0 / metrics.TauMsPerTok
+		}
+	}
+	sum := sha256.Sum256([]byte(outputs.String()))
+	return metrics, "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+func computeMetricDelta(baseline, candidate EvalMetrics, tolPct float64) MetricDelta {
+	delta := MetricDelta{
+		SpeedupX: 1.0,
+		Verdict:  VerdictNeutral,
+	}
+	if candidate.TauMsPerTok > 0 && baseline.TauMsPerTok > 0 {
+		delta.SpeedupX = baseline.TauMsPerTok / candidate.TauMsPerTok
+	}
+	if baseline.TauMsPerTok > 0 {
+		delta.TauDeltaPct = ((candidate.TauMsPerTok - baseline.TauMsPerTok) / baseline.TauMsPerTok) * 100.0
+	}
+	if baseline.TTFTMs > 0 {
+		delta.TTFTDeltaPct = ((candidate.TTFTMs - baseline.TTFTMs) / baseline.TTFTMs) * 100.0
+	}
+	if delta.TauDeltaPct > tolPct {
+		delta.Verdict = VerdictRegressed
+	} else if delta.TauDeltaPct < -tolPct {
+		delta.Verdict = VerdictImproved
+	}
+	return delta
+}
+
+func updateComponentStates(
+	prev []ComponentState,
+	specComps []Component,
+	plane EnginePlane,
+	compID string,
+	gen int,
+	artifactDigest string,
+	now string,
+) []ComponentState {
+	prevMap := make(map[string]ComponentState, len(prev))
+	for _, cs := range prev {
+		prevMap[string(cs.Plane)+"/"+cs.ID] = cs
+	}
+	out := make([]ComponentState, len(specComps))
+	for i, c := range specComps {
+		key := string(c.Plane) + "/" + c.ID
+		if c.Plane == plane && c.ID == compID {
+			digest := artifactDigest
+			if digest == "" {
+				digest = c.Provenance.Digest
+			}
+			out[i] = ComponentState{
+				Component:      c,
+				Generation:     gen,
+				ArtifactDigest: digest,
+				UpdatedAt:      now,
+			}
+			continue
+		}
+		if old, ok := prevMap[key]; ok {
+			old.Component = c
+			out[i] = old
+			continue
+		}
+		out[i] = ComponentState{
+			Component:      c,
+			Generation:     gen,
+			ArtifactDigest: c.Provenance.Digest,
+			UpdatedAt:      now,
+		}
+	}
+	return out
+}
+
+func cloneComponentStates(in []ComponentState) []ComponentState {
+	out := slices.Clone(in)
+	for i := range out {
+		out[i].Requires = slices.Clone(out[i].Requires)
+		out[i].Provides = slices.Clone(out[i].Provides)
+		out[i].Config = maps.Clone(out[i].Config)
+	}
+	return out
+}
+
+func appendHistoryRing(history []HotReloadReceipt, receipt HotReloadReceipt) []HotReloadReceipt {
+	history = append(history, receipt)
+	if len(history) > maxHotReloadHistory {
+		history = slices.Clone(history[len(history)-maxHotReloadHistory:])
+	}
+	return history
+}
+
+func appendSnapshotRing(snapshots []runnerSnapshot, snap runnerSnapshot) []runnerSnapshot {
+	snapshots = append(snapshots, snap)
+	if len(snapshots) > maxRunnerSnapshots {
+		snapshots = slices.Clone(snapshots[len(snapshots)-maxRunnerSnapshots:])
+	}
+	return snapshots
+}
+
+func closeLoaded(fn func() error) {
+	if fn != nil {
+		_ = fn()
+	}
+}
