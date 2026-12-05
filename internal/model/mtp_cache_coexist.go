@@ -343,7 +343,7 @@ func (s *MTPCacheCoexistSession) PrefillWithCache(prompt []int) (*MTPPrefillResu
 		sharedLen = commonPrefixTokens(s.CachedPrompt, prompt)
 	} else if s.PromptCache != nil && s.PromptCache.Len() > 0 {
 		entry, matchLen := s.PromptCache.MatchPrefix(prompt)
-		if entry != nil && matchLen > 0 && entry.Snapshot != nil {
+		if entry != nil && matchLen > 0 && matchLen == len(entry.Prompt) && entry.Snapshot != nil {
 			clone, err := entry.Snapshot.Clone()
 			if err == nil {
 				if restoreErr := clone.Restore(s.Target); restoreErr == nil {

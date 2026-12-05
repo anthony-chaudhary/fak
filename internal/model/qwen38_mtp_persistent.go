@@ -177,7 +177,7 @@ func (s *Qwen38MTPPersistentSession) Prefill(prompt []int) ([]float32, error) {
 	// Case 2: Fresh turn or cache match from external prompt cache.
 	if s.promptCache != nil && s.promptCache.Len() > 0 {
 		entry, matchLen := s.promptCache.MatchPrefix(prompt)
-		if entry != nil && matchLen > 0 && entry.Snapshot != nil {
+		if entry != nil && matchLen > 0 && matchLen == len(entry.Prompt) && entry.Snapshot != nil {
 			clone, err := entry.Snapshot.Clone()
 			if err == nil {
 				if rErr := clone.Restore(s.target); rErr == nil {

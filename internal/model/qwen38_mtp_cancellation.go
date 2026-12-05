@@ -461,6 +461,8 @@ func (m *Qwen38MTPCancellationManager) ExecuteSessionRoundWithContext(
 
 	select {
 	case <-ctx.Done():
+		sess.Cancel()
+		<-resCh
 		m.mu.Lock()
 		m.cancelled = true
 		m.lastDowngradeReason = string(MTPDowngradeContextCanceled)
