@@ -69,14 +69,17 @@ type EngineSpec struct {
 	UseCase         UseCaseProfile    `json:"use_case"`
 	Capabilities    []Capability      `json:"capabilities,omitempty"`
 	Components      []Component       `json:"components,omitempty"`
+	Invariants      []Invariant       `json:"invariants,omitempty"`
 	Cybernetics     CyberneticsPolicy `json:"cybernetics"`
 	Cyber           CyberPolicy       `json:"cyber"`
 }
 
 // Engine is an immutable, validated engine specification with a deterministic SHA-256 digest.
 type Engine struct {
-	spec   EngineSpec
-	digest string
+	spec        EngineSpec
+	digest      string
+	evalGates   []EvalGate
+	receiptSink ReceiptSink
 }
 
 // Spec returns a deep copy of the validated EngineSpec.
@@ -89,9 +92,21 @@ func (e Engine) SpecDigest() string {
 	return e.digest
 }
 
+// EvalGates returns a copy of the attached runtime EvalGates.
+func (e Engine) EvalGates() []EvalGate {
+	return slices.Clone(e.evalGates)
+}
+
+// ReceiptSink returns the attached runtime ReceiptSink, if any.
+func (e Engine) ReceiptSink() ReceiptSink {
+	return e.receiptSink
+}
+
 // Builder composes and validates an EngineSpec.
 type Builder struct {
-	spec EngineSpec
+	spec        EngineSpec
+	evalGates   []EvalGate
+	receiptSink ReceiptSink
 }
 
 // New creates a Builder for an engine identity and version.
@@ -138,7 +153,7 @@ func (b *Builder) WithComponent(c Component) *Builder {
 	return b
 }
 
-// WithCybernetics configures the closed-loop cybernetics policy.
+// WithCyber configures the closed-loop cybernetics policy.
 func (b *Builder) WithCybernetics(c CyberneticsPolicy) *Builder {
 	b.spec.Cybernetics = c
 	return b
@@ -147,6 +162,24 @@ func (b *Builder) WithCybernetics(c CyberneticsPolicy) *Builder {
 // WithCyber configures the cyber posture and locked safety floors.
 func (b *Builder) WithCyber(c CyberPolicy) *Builder {
 	b.spec.Cyber = c
+	return b
+}
+
+// WithInvariants appends serializable invariant descriptors to the engine specification.
+func (b *Builder) WithInvariants(invariants ...Invariant) *Builder {
+	b.spec.Invariants = append(b.spec.Invariants, invariants...)
+	return b
+}
+
+// WithEvalGates attaches runtime EvalGates to the built Engine.
+func (b *Builder) WithEvalGates(gates ...EvalGate) *Builder {
+	b.evalGates = append(b.evalGates, gates...)
+	return b
+}
+
+// WithReceiptSink attaches a runtime ReceiptSink to the built Engine.
+func (b *Builder) WithReceiptSink(sink ReceiptSink) *Builder {
+	b.receiptSink = sink
 	return b
 }
 
@@ -220,7 +253,12 @@ func (b *Builder) Build() (Engine, error) {
 		return Engine{}, &Error{Code: CodeInvalid, Op: "digest", Err: err}
 	}
 
-	return Engine{spec: s, digest: digest}, nil
+	return Engine{
+		spec:        s,
+		digest:      digest,
+		evalGates:   slices.Clone(b.evalGates),
+		receiptSink: b.receiptSink,
+	}, nil
 }
 
 func validateCyberPolicy(c *CyberPolicy) error {
@@ -320,6 +358,10 @@ func cloneEngineSpec(s EngineSpec) EngineSpec {
 		out.Components[i].Requires = slices.Clone(s.Components[i].Requires)
 		out.Components[i].Provides = slices.Clone(s.Components[i].Provides)
 		out.Components[i].Config = maps.Clone(s.Components[i].Config)
+	}
+	out.Invariants = slices.Clone(s.Invariants)
+	for i := range out.Invariants {
+		out.Invariants[i].Params = maps.Clone(s.Invariants[i].Params)
 	}
 	out.Cybernetics.Guardrails.AllowedKVTIers = slices.Clone(s.Cybernetics.Guardrails.AllowedKVTIers)
 	out.Cyber.LockedFloors = slices.Clone(s.Cyber.LockedFloors)
