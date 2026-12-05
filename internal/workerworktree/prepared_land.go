@@ -253,7 +253,7 @@ func revalidatePreparedLandWithRootState(root, wtPath string, receipt PreparedLa
 	// rename lands as two entries (source deletion + destination addition). Git's
 	// default rename detection would collapse each pair to its destination only,
 	// making every rename-bearing candidate fail this digest check.
-	rc, names := run(git, root, []string{"diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", receipt.ParentSHA, receipt.CandidateSHA})
+	rc, names := run(git, root, []string{"diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", receipt.ParentSHA, receipt.CandidateSHA})
 	if rc != 0 {
 		return preparedMismatch("could not read prepared candidate paths", tail(names, 200))
 	}
@@ -283,7 +283,7 @@ func revalidatePreparedLandWithRootState(root, wtPath string, receipt PreparedLa
 			return preparedReprepare("shared checkout has overlapping local changes", tail(out, 200))
 		}
 	}
-	rc, diff := run(git, root, []string{"diff", "--binary", receipt.ParentSHA, receipt.CandidateSHA})
+	rc, diff := run(git, root, neutralCaptureArgs("diff", "--no-ext-diff", "--no-textconv", "--binary", receipt.ParentSHA, receipt.CandidateSHA))
 	if rc != 0 {
 		return preparedMismatch("could not read prepared candidate diff", tail(diff, 200))
 	}
@@ -359,7 +359,7 @@ func preparedPathHasHiddenIndexFlag(root, path string, git GitRunner) (bool, err
 }
 
 func preparedIndexMatchesRevision(root, revision, path string, git GitRunner) (bool, error) {
-	rc, out := run(git, root, []string{"diff", "--cached", "--quiet", "--no-ext-diff", revision, "--", path})
+	rc, out := run(git, root, []string{"diff", "--cached", "--quiet", "--no-ext-diff", "--no-textconv", revision, "--", path})
 	switch rc {
 	case 0:
 		return true, nil
@@ -385,7 +385,7 @@ func preparedWorktreeMatchesRevision(root, revision, path string, git GitRunner)
 		}
 		return false, nil
 	}
-	rc, out := run(git, root, []string{"diff", "--quiet", "--no-ext-diff", revision, "--", path})
+	rc, out := run(git, root, []string{"diff", "--quiet", "--no-ext-diff", "--no-textconv", revision, "--", path})
 	switch rc {
 	case 0:
 		return true, nil

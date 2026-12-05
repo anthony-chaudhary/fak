@@ -43,6 +43,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -225,11 +226,72 @@ type Result struct {
 // passes nil initially, exactly as the Python CLI's default `--verify off`.
 type VerifyHook func(wtPath string) (ok bool, detail string)
 
+func neutralCaptureArgs(args ...string) []string {
+	nullDev := "/dev/null"
+	if runtime.GOOS == "windows" {
+		nullDev = "NUL"
+	}
+	out := make([]string, 0, 10+len(args))
+	out = append(out,
+		"-c", "core.fsmonitor=false",
+		"-c", "core.hooksPath="+nullDev,
+		"-c", "diff.external=",
+		"-c", "core.pager=cat",
+		"-c", "color.ui=false",
+	)
+	return append(out, args...)
+}
+
+func isScrubbedGitEnvKey(key string) bool {
+	upper := strings.ToUpper(key)
+	switch upper {
+	case "GIT_DIR",
+		"GIT_WORK_TREE",
+		"GIT_INDEX_FILE",
+		"GIT_COMMON_DIR",
+		"GIT_OBJECT_DIRECTORY",
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES",
+		"GIT_PREFIX",
+		"GIT_CONFIG_PARAMETERS",
+		"GIT_CONFIG_COUNT",
+		"GIT_EXTERNAL_DIFF",
+		"GIT_PAGER":
+		return true
+	}
+	return strings.HasPrefix(upper, "GIT_CONFIG_KEY_") || strings.HasPrefix(upper, "GIT_CONFIG_VALUE_")
+}
+
+func scrubbedGitEnv(environ []string, overlay map[string]string) []string {
+	overlayKeys := make(map[string]struct{}, len(overlay))
+	for k := range overlay {
+		overlayKeys[strings.ToUpper(k)] = struct{}{}
+	}
+	out := make([]string, 0, len(environ)+len(overlay))
+	for _, kv := range environ {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if isScrubbedGitEnvKey(k) {
+			continue
+		}
+		if _, overridden := overlayKeys[strings.ToUpper(k)]; overridden {
+			continue
+		}
+		out = append(out, kv)
+	}
+	for k, v := range overlay {
+		out = append(out, k+"="+v)
+	}
+	return out
+}
+
 // defaultGit shells `git` under root with the no-window flag on Windows, mirroring
 // tools/worker_worktree.py._git. Never raises: an exec failure is rc 127.
 func defaultGit(root string, args []string) (int, string) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = root
+	cmd.Env = scrubbedGitEnv(os.Environ(), nil)
 	windowgate.ConfigureBackgroundCommand(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -259,6 +321,7 @@ func BoundedGitRunner(ctx context.Context) GitRunner {
 		}
 		cmd := exec.CommandContext(ctx, "git", args...)
 		cmd.Dir = root
+		cmd.Env = scrubbedGitEnv(os.Environ(), nil)
 		cmd.WaitDelay = 100 * time.Millisecond
 		windowgate.ConfigureBackgroundCommand(cmd)
 		var stdout, stderr bytes.Buffer
@@ -295,11 +358,7 @@ type GitEnvRunner func(root string, env map[string]string, args []string) (int, 
 func defaultGitEnv(root string, env map[string]string, args []string) (int, string) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = root
-	base := os.Environ()
-	for k, v := range env {
-		base = append(base, k+"="+v)
-	}
-	cmd.Env = base
+	cmd.Env = scrubbedGitEnv(os.Environ(), env)
 	windowgate.ConfigureBackgroundCommand(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

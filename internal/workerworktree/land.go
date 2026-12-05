@@ -187,7 +187,7 @@ func resolveLandCommit(git GitRunner, root, ref string) string {
 	if ref == "" {
 		return ""
 	}
-	if rc, out := run(git, root, []string{"rev-parse", "--verify", "--quiet", ref + "^{commit}"}); rc == 0 {
+	if rc, out := run(git, root, neutralCaptureArgs("rev-parse", "--verify", "--quiet", ref+"^{commit}")); rc == 0 {
 		return strings.TrimSpace(out)
 	}
 	return ""
@@ -207,7 +207,7 @@ func countCandidateScopeEscapes(genv GitEnvRunner, git GitRunner, root string, e
 	// secret/data.txt -> data.txt) would hide the source deletion from this fence.
 	// Reporting both sides as separate names matches expandLandPaths and lets the
 	// deletion be counted as an escape.
-	args := []string{"diff", "--no-renames", "--name-only", "-z", oldHEAD, treeSHA}
+	args := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", oldHEAD, treeSHA}
 	var rc int
 	var out string
 	if genv != nil {
@@ -243,7 +243,7 @@ func expandLandPaths(wtPath, diffRef string, requested []string, git GitRunner) 
 	// visible to git diff. Including --cached here expands a declared directory or
 	// wildcard into every tracked descendant and can turn a zero-delta land into an
 	// enormous (and unnecessary) git add -N invocation.
-	args := []string{"ls-files", "--others", "--exclude-standard", "-z", "--"}
+	args := neutralCaptureArgs("ls-files", "--others", "--exclude-standard", "-z", "--")
 	args = append(args, requested...)
 	rc, out := run(git, wtPath, args)
 	if rc != 0 {
@@ -251,13 +251,13 @@ func expandLandPaths(wtPath, diffRef string, requested []string, git GitRunner) 
 	}
 	candidates := strings.FieldsFunc(out, func(r rune) bool { return r == 0 })
 	if len(candidates) > 0 {
-		addArgs := []string{"add", "-N", "--"}
+		addArgs := neutralCaptureArgs("add", "-N", "--")
 		addArgs = append(addArgs, candidates...)
 		if rc, _ := run(git, wtPath, addArgs); rc != 0 {
 			return nil, fmt.Errorf("could not expose untracked land paths — fail open")
 		}
 	}
-	rc, changedOut := run(git, wtPath, []string{"diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", diffRef})
+	rc, changedOut := run(git, wtPath, neutralCaptureArgs("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", diffRef))
 	if rc != 0 {
 		return nil, fmt.Errorf("could not inspect declared land paths — fail open")
 	}
@@ -298,7 +298,7 @@ func landMutationPaths(wtPath, diffRef, nameOnly, diff string, git GitRunner) []
 	for _, p := range paths {
 		seen[p] = true
 	}
-	rc, out := run(git, wtPath, []string{"ls-files", "--others", "--exclude-standard"})
+	rc, out := run(git, wtPath, neutralCaptureArgs("ls-files", "--others", "--exclude-standard"))
 	if rc == 0 && strings.TrimSpace(out) != "" {
 		for _, f := range strings.Fields(out) {
 			clean := filepath.ToSlash(filepath.Clean(strings.TrimSpace(f)))
@@ -377,7 +377,7 @@ func landPrepared(root, wtPath, baseSHA, commitMsgFile string, paths []string, v
 		}
 	}
 	stripWorktreeWIPFences(wtPath, paths)
-	diffArgs := []string{"diff", "--binary", diffRef}
+	diffArgs := neutralCaptureArgs("diff", "--no-ext-diff", "--no-textconv", "--binary", diffRef)
 	if len(paths) > 0 {
 		// Scope the captured patch to the declared pathset so only these files
 		// enter the throwaway index; without it the whole-worktree delta lands.
@@ -461,7 +461,7 @@ func landPrepared(root, wtPath, baseSHA, commitMsgFile string, paths []string, v
 	// land actually carries. An unreadable name list leaves it empty — the ledger
 	// then counts 0 exactly as before, and the gate falls back to the captured
 	// diff's own headers rather than treating "unreadable" as "nothing locked".
-	namesRC, names := run(git, wtPath, []string{"diff", "--name-only", diffRef})
+	namesRC, names := run(git, wtPath, neutralCaptureArgs("diff", "--no-ext-diff", "--no-textconv", "--name-only", diffRef))
 	if namesRC != 0 {
 		names = ""
 	}
@@ -494,7 +494,7 @@ func landPrepared(root, wtPath, baseSHA, commitMsgFile string, paths []string, v
 		finishValidation := beginLandPhase(tracker, "prospective-validation", 0)
 		ok, detail := false, ""
 		if workspaceNeedsSiblingTopology(root) {
-			rc, prospectiveBase := run(git, wtPath, []string{"rev-parse", diffRef})
+			rc, prospectiveBase := run(git, wtPath, neutralCaptureArgs("rev-parse", diffRef))
 			if rc != 0 || strings.TrimSpace(prospectiveBase) == "" {
 				detail = "could not resolve prospective base: " + tail(prospectiveBase, 200)
 			} else {
@@ -647,14 +647,14 @@ func resolveMsgFile(wtPath, baseSHA, commitMsgFile string, git GitRunner) (strin
 		}
 	}
 	var head string
-	if rc, out := run(git, wtPath, []string{"rev-parse", "HEAD"}); rc == 0 {
+	if rc, out := run(git, wtPath, neutralCaptureArgs("rev-parse", "HEAD")); rc == 0 {
 		head = strings.TrimSpace(out)
 	}
 	// A worker commit at tip is present when HEAD differs from base.
 	hasWorkerCommit := head != "" && (base == "" || head != base)
 	var msg string
 	if hasWorkerCommit || head == "" {
-		rc, out := run(git, wtPath, []string{"log", "-1", "--format=%B"})
+		rc, out := run(git, wtPath, neutralCaptureArgs("log", "-1", "--format=%B"))
 		if rc == 0 && strings.TrimSpace(out) != "" {
 			msg = strings.TrimRight(out, "\n")
 		}
@@ -1290,7 +1290,7 @@ func landIsolatedProspectivePrepared(root, wtPath, diff, msgFile string, paths [
 		}
 
 		if initialBase != "" && initialBase != newCommit {
-			diffRC, diffOut := run(git, root, []string{"diff", "--name-only", "--diff-filter=d", initialBase, newCommit})
+			diffRC, diffOut := run(git, root, []string{"diff", "--no-ext-diff", "--no-textconv", "--name-only", "--diff-filter=d", initialBase, newCommit})
 			if diffRC == 0 && strings.TrimSpace(diffOut) != "" {
 				var peerPaths []string
 				seenPeer := make(map[string]bool)
