@@ -315,6 +315,9 @@ func (p *PagedRadixKVPool) ResolvePublishedChain(tokens []int) []uint32 {
 	defer p.treeMu.Unlock()
 	boundary, matched := p.Tree.Lookup(tokens)
 	if boundary == nil || matched == 0 {
+		if boundary != nil {
+			p.Tree.Done(boundary)
+		}
 		return nil
 	}
 	p.Tree.Done(boundary)
@@ -575,6 +578,9 @@ func (p *PagedRadixKVPool) BindPrefix(tokens []int, streamID string) (*PagedBloc
 
 	boundary, matched := p.Tree.Lookup(tokens)
 	if boundary == nil || matched == 0 {
+		if boundary != nil {
+			p.Tree.Done(boundary)
+		}
 		p.misses.Add(1)
 		return nil, 0, false, nil
 	}
@@ -614,6 +620,9 @@ func (p *PagedRadixKVPool) BindPrefix(tokens []int, streamID string) (*PagedBloc
 	}
 
 	if streamID != "" {
+		if prev, ok := p.activeTables[streamID]; ok && prev != nil && prev != table {
+			_ = p.releaseBlockTableLocked(prev)
+		}
 		p.activeTables[streamID] = table
 	}
 
@@ -685,6 +694,9 @@ func (p *PagedRadixKVPool) BindNode(n *Node, streamID string) (*PagedBlockTable,
 	}
 
 	if streamID != "" {
+		if prev, ok := p.activeTables[streamID]; ok && prev != nil && prev != table {
+			_ = p.releaseBlockTableLocked(prev)
+		}
 		p.activeTables[streamID] = table
 	}
 
@@ -785,6 +797,10 @@ func (p *PagedRadixKVPool) ReleaseBlockTable(table *PagedBlockTable) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	return p.releaseBlockTableLocked(table)
+}
+
+func (p *PagedRadixKVPool) releaseBlockTableLocked(table *PagedBlockTable) error {
 	if !table.retained {
 		return nil
 	}
@@ -893,10 +909,12 @@ func (p *PagedRadixKVPool) EvictPrefixPaged(tokens []int) (int, error) {
 	p.treeMu.Lock()
 	defer p.treeMu.Unlock()
 	boundary, matched := p.Tree.Lookup(tokens)
-	if boundary == nil || matched == 0 {
+	if boundary != nil {
+		p.Tree.Done(boundary)
+	}
+	if boundary == nil || matched == 0 || matched < len(tokens) {
 		return 0, nil
 	}
-	p.Tree.Done(boundary)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.evictNodePagedLocked(boundary)
