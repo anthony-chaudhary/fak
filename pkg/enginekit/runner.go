@@ -38,6 +38,7 @@ type ScheduleDecision struct {
 // DecodeResult captures the output and telemetry of a decode step.
 type DecodeResult struct {
 	Tokens        int     `json:"tokens"`
+	PromptTokens  int     `json:"prompt_tokens,omitempty"`
 	ForcedTokens  int     `json:"forced_tokens"`
 	Text          string  `json:"text"`
 	TauMsPerTok   float64 `json:"tau_ms_per_tok"`
@@ -46,6 +47,15 @@ type DecodeResult struct {
 	KVPressure    float64 `json:"kv_pressure"`
 	KVHitRate     float64 `json:"kv_hit_rate,omitempty"`
 	VRAMBytes     int64   `json:"vram_bytes,omitempty"`
+}
+
+// StreamChunk represents one streamed decode token or delta.
+type StreamChunk struct {
+	Text         string  `json:"text"`
+	TokenID      int     `json:"token_id,omitempty"`
+	Done         bool    `json:"done,omitempty"`
+	FinishReason string  `json:"finish_reason,omitempty"`
+	KVHitRate    float64 `json:"kv_hit_rate,omitempty"`
 }
 
 // TurnReceipt records the complete witnessed execution of a turn.
@@ -85,10 +95,12 @@ type SemanticEvent struct {
 
 // Hooks customizes the 4 runtime stages of a Runner. Nil hooks use deterministic offline defaults.
 type Hooks struct {
-	AdmitCyber  func(context.Context, EngineSpec, TurnRequest) (CyberDecision, error)
-	Schedule    func(context.Context, EngineSpec, TurnRequest, ControlState) (ScheduleDecision, error)
-	DecodeStep  func(context.Context, EngineSpec, TurnRequest, ScheduleDecision, ControlState) (DecodeResult, error)
-	ControlTick func(context.Context, EngineSpec, SensorReading, ControlState) (ControlAction, error)
+	AdmitCyber   func(context.Context, EngineSpec, TurnRequest) (CyberDecision, error)
+	Schedule     func(context.Context, EngineSpec, TurnRequest, ControlState) (ScheduleDecision, error)
+	DecodeStep   func(context.Context, EngineSpec, TurnRequest, ScheduleDecision, ControlState) (DecodeResult, error)
+	DecodeStream func(context.Context, EngineSpec, TurnRequest, ScheduleDecision, ControlState, func(StreamChunk) error) (DecodeResult, error)
+	ControlTick  func(context.Context, EngineSpec, SensorReading, ControlState) (ControlAction, error)
+	CountTokens  func(string) int
 }
 
 type runnerSnapshot struct {
@@ -100,29 +112,29 @@ type runnerSnapshot struct {
 
 // Runner executes turns and offline selfchecks against an immutable Engine.
 type Runner struct {
-	engine     Engine
-	hooks      Hooks
-	mu         sync.Mutex
-	reloadMu   sync.Mutex
-	state      ControlState
-	step       int
-	generation int
-	loaders    map[EnginePlane]ComponentLoader
-	components []ComponentState
-	history       []HotReloadReceipt
-	snapshots     []runnerSnapshot
-	metrics       runnerMetrics
+	engine         Engine
+	hooks          Hooks
+	mu             sync.Mutex
+	reloadMu       sync.Mutex
+	state          ControlState
+	step           int
+	generation     int
+	loaders        map[EnginePlane]ComponentLoader
+	components     []ComponentState
+	history        []HotReloadReceipt
+	snapshots      []runnerSnapshot
+	metrics        runnerMetrics
 	activePolicy   ExternalPolicy
 	policyHistory  []ExternalPolicy
 	stateHistory   []ControlState
 	lastKVPressure float64
 	sampleSeq      int
 	totalTurns     int
-	admittedTurns int
-	deniedTurns   int
-	rejectedTurns int
-	totalTokens   int
-	samples       []TurnSample
+	admittedTurns  int
+	deniedTurns    int
+	rejectedTurns  int
+	totalTokens    int
+	samples        []TurnSample
 }
 
 // NewRunner constructs a Runner for engine with optional lifecycle hooks.
@@ -196,7 +208,16 @@ func (r *Runner) State() ControlState {
 
 // ExecuteTurn runs one turn through cyber admission, scheduling, decoding, and cybernetics control.
 func (r *Runner) ExecuteTurn(ctx context.Context, req TurnRequest) (TurnReceipt, error) {
-	receipt, _, err := r.executeTurn(ctx, req, nil)
+	receipt, _, err := r.executeTurn(ctx, req, nil, nil)
+	return receipt, err
+}
+
+// ExecuteStream runs one turn and streams decode chunks to onChunk before returning the TurnReceipt.
+func (r *Runner) ExecuteStream(ctx context.Context, req TurnRequest, onChunk func(StreamChunk) error) (TurnReceipt, error) {
+	if onChunk == nil {
+		onChunk = func(StreamChunk) error { return nil }
+	}
+	receipt, _, err := r.executeTurn(ctx, req, nil, onChunk)
 	return receipt, err
 }
 
@@ -230,7 +251,7 @@ func (r *Runner) Selfcheck(ctx context.Context, w io.Writer) (SelfcheckReport, e
 	})
 
 	receipt, err := func() (TurnReceipt, error) {
-		rec, _, err := r.executeTurn(ctx, req, emit)
+		rec, _, err := r.executeTurn(ctx, req, emit, nil)
 		return rec, err
 	}()
 	if err != nil {
@@ -258,10 +279,13 @@ func (r *Runner) Selfcheck(ctx context.Context, w io.Writer) (SelfcheckReport, e
 	}, nil
 }
 
-func (r *Runner) executeTurn(ctx context.Context, req TurnRequest, emit func(string, any)) (TurnReceipt, ControlState, error) {
+func (r *Runner) executeTurn(ctx context.Context, req TurnRequest, emit func(string, any), onChunk func(StreamChunk) error) (TurnReceipt, ControlState, error) {
 	if err := ctx.Err(); err != nil {
 		return TurnReceipt{}, ControlState{}, err
 	}
+
+	r.metrics.begin()
+	defer r.metrics.end()
 
 	r.mu.Lock()
 	eng := r.engine
@@ -269,12 +293,57 @@ func (r *Runner) executeTurn(ctx context.Context, req TurnRequest, emit func(str
 	gen := r.generation
 	state := r.state
 	step := r.step + 1
+	policy := cloneExternalPolicy(r.activePolicy)
+	lastKV := r.lastKVPressure
 	r.mu.Unlock()
 
-	receipt, nextState, err := runTurnWithSnapshot(ctx, eng, hooks, state, step, gen, req, emit)
+	if req.Metadata != nil || len(policy.CustomParams) > 0 {
+		req.Metadata = cloneStringMap(req.Metadata)
+	}
+	for k, v := range policy.CustomParams {
+		if req.Metadata == nil {
+			req.Metadata = make(map[string]string, len(policy.CustomParams))
+		}
+		req.Metadata["rsi."+k] = v
+	}
+	if rule, matched := matchWorkloadRule(policy, req); matched {
+		if rule.ShedOnKVPressure > 0 && lastKV >= rule.ShedOnKVPressure {
+			r.recordTurnSample(req, DecodeResult{}, true, false, policy.PolicyDigest)
+			return TurnReceipt{}, state, &Error{
+				Code: CodeConflict,
+				Op:   "rsi.shed",
+				Err:  fmt.Errorf("workload %q shed at kv_pressure %.2f >= %.2f", classifyWorkload(req), lastKV, rule.ShedOnKVPressure),
+			}
+		}
+		if rule.PrefixPin {
+			if req.Metadata == nil {
+				req.Metadata = make(map[string]string, 1)
+			}
+			req.Metadata["rsi.prefix_pin"] = "true"
+		}
+		if rule.MaxTokensCap > 0 && (req.MaxTokens <= 0 || req.MaxTokens > rule.MaxTokensCap) {
+			req.MaxTokens = rule.MaxTokensCap
+		}
+		if rule.DraftDepth != nil {
+			state.DraftDepth = *rule.DraftDepth
+		}
+	}
+
+	receipt, nextState, err := runTurnWithStreaming(ctx, eng, hooks, state, step, gen, req, emit, onChunk, &r.metrics)
 	if err != nil {
+		var kerr *Error
+		if errors.As(err, &kerr) {
+			switch kerr.Op {
+			case "cyber.admit":
+				r.recordTurnSample(req, DecodeResult{}, false, false, policy.PolicyDigest)
+			case "scheduler.admit":
+				r.recordTurnSample(req, DecodeResult{}, true, false, policy.PolicyDigest)
+			}
+		}
 		return TurnReceipt{}, state, err
 	}
+
+	r.recordTurnSample(req, receipt.Decode, receipt.Cyber.Allowed, receipt.Schedule.Admitted, policy.PolicyDigest)
 
 	r.mu.Lock()
 	if r.generation == gen {
@@ -295,6 +364,21 @@ func runTurnWithSnapshot(
 	gen int,
 	req TurnRequest,
 	emit func(string, any),
+) (TurnReceipt, ControlState, error) {
+	return runTurnWithStreaming(ctx, eng, hooks, state, step, gen, req, emit, nil, nil)
+}
+
+func runTurnWithStreaming(
+	ctx context.Context,
+	eng Engine,
+	hooks Hooks,
+	state ControlState,
+	step int,
+	gen int,
+	req TurnRequest,
+	emit func(string, any),
+	onChunk func(StreamChunk) error,
+	metrics *runnerMetrics,
 ) (TurnReceipt, ControlState, error) {
 	if err := ctx.Err(); err != nil {
 		return TurnReceipt{}, ControlState{}, err
@@ -348,13 +432,56 @@ func runTurnWithSnapshot(
 		emit("scheduler.admitted", sched)
 	}
 
-	decodeFn := hooks.DecodeStep
-	if decodeFn == nil {
-		decodeFn = defaultDecodeStep
+	decodeStart := time.Now()
+	var (
+		dec            DecodeResult
+		lastChunkKVHit float64
+	)
+	if onChunk != nil {
+		wrappedChunk := func(ch StreamChunk) error {
+			if ch.KVHitRate > 0 {
+				lastChunkKVHit = ch.KVHitRate
+			}
+			return onChunk(ch)
+		}
+		if hooks.DecodeStream != nil {
+			dec, err = hooks.DecodeStream(ctx, spec, req, sched, state, wrappedChunk)
+		} else {
+			decodeFn := hooks.DecodeStep
+			if decodeFn == nil {
+				decodeFn = defaultDecodeStep
+			}
+			dec, err = decodeFn(ctx, spec, req, sched, state)
+			if err == nil {
+				if cbErr := wrappedChunk(StreamChunk{
+					Text:         dec.Text,
+					Done:         true,
+					FinishReason: "stop",
+					KVHitRate:    dec.KVHitRate,
+				}); cbErr != nil {
+					err = cbErr
+				}
+			}
+		}
+	} else {
+		decodeFn := hooks.DecodeStep
+		if decodeFn == nil {
+			decodeFn = defaultDecodeStep
+		}
+		dec, err = decodeFn(ctx, spec, req, sched, state)
 	}
-	dec, err := decodeFn(ctx, spec, req, sched, state)
 	if err != nil {
 		return TurnReceipt{}, state, err
+	}
+	decodeElapsed := time.Since(decodeStart)
+	if dec.KVHitRate == 0 && lastChunkKVHit > 0 {
+		dec.KVHitRate = lastChunkKVHit
+	}
+	if dec.PromptTokens == 0 && hooks.CountTokens != nil {
+		dec.PromptTokens = hooks.CountTokens(req.Prompt)
+	}
+	if metrics != nil {
+		metrics.record(dec, decodeElapsed)
 	}
 	if emit != nil {
 		emit("decode.step", dec)
