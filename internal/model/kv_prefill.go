@@ -153,6 +153,12 @@ func (s *Session) prefillOwnedContext(ctx context.Context, ids []int) []float32 
 		if metalQwen35HybridPrefillOK(s.M.Cfg, len(ids)) && s.Cache.Len() == 0 {
 			return s.headQ(s.prefillBatchedMetalQwen35Hybrid(ids))
 		}
+		if s.q8Qwen35HybridPrefillSessionOK(len(ids)) {
+			return s.prefillQwen35HybridQ(ids)
+		}
+		if s.prefillNeedsTokenLoop() {
+			return s.headQ(s.tokenLoopHidden(s.tokenHiddenQ, ids))
+		}
 		s.requirePreNorm("Metal prefill")
 		// Prefill projections on the GPU; the head stays the cheap CPU single-token GEMV.
 		return s.headQ(s.prefillBatchedMetal(ids))

@@ -1372,17 +1372,17 @@ func (s *Session) halFinalLogits(x compute.Tensor, mode halOutputMode, capturing
 		return compute.Tensor{}, 0
 	}
 	finalNorm := s.normWeightHAL("model.norm.weight")
+	head := s.lmHeadMatHAL()
 	if mode == halArgmax {
-		head := s.lmHeadMatHAL()
 		if fused, ok := be.(rmsNormMatMulArgmaxBackend); ok && !capturing && !useQ8Weights && head.Dtype != compute.Q2_K {
-			next := fused.RMSNormMatMulArgmax(s.lmHeadHAL(), x, finalNorm, eps)
+			next := fused.RMSNormMatMulArgmax(head, x, finalNorm, eps)
 			finishGraph()
 			return compute.Tensor{}, next
 		}
 	}
 	if mode != halArgmax {
 		if fused, ok := be.(rmsNormMatMulBackend); ok && !useQ8Weights {
-			logits := fused.RMSNormMatMul(s.lmHeadHAL(), x, finalNorm, eps)
+			logits := fused.RMSNormMatMul(head, x, finalNorm, eps)
 			finishGraph()
 			if mode == halRetainedArgmax {
 				return logits, be.Argmax(logits)
@@ -1391,7 +1391,6 @@ func (s *Session) halFinalLogits(x compute.Tensor, mode halOutputMode, capturing
 		}
 	}
 	hidden := be.RMSNorm(x, finalNorm, eps)
-	head := s.lmHeadMatHAL()
 	if mode == halArgmax {
 		if fused, ok := be.(matMulArgmaxBackend); ok && !capturing && (head.Dtype == compute.F32 || head.Dtype == compute.Q2_K) {
 			next := fused.MatMulArgmax(head, hidden)

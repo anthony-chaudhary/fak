@@ -1294,6 +1294,16 @@ func (s *Session) prefillNoLogitsOwnedContext(ctx context.Context, ids []int) {
 			s.prefillBatchedMetalQwen35Hybrid(ids)
 			return
 		}
+		if s.q8Qwen35HybridPrefillSessionOK(len(ids)) {
+			s.prefillQwen35HybridQNoLogits(ids)
+			return
+		}
+		if s.prefillNeedsTokenLoop() {
+			for _, id := range ids {
+				s.tokenHiddenQ(id, s.Cache.Len())
+			}
+			return
+		}
 		s.requirePreNorm("Metal prefill")
 		s.prefillBatchedMetal(ids)
 		return
