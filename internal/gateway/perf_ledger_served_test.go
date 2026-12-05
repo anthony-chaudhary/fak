@@ -268,7 +268,7 @@ func TestPerfLedgerServedNativeTurnsCarryEngineAnatomy(t *testing.T) {
 	}
 	// Host-work fields sample process CPU, which is not receipt-derived.
 	strictTiming := *rep.Records[2].NativeTiming
-	strictTiming.CPUMSPerToken, strictTiming.HostShare = nil, nil
+	strictTiming.CPUMSPerToken, strictTiming.HostShare, strictTiming.HostResultBookkeeping = nil, nil, nil
 	strictTimingJSON, err := json.Marshal(&strictTiming)
 	if err != nil {
 		t.Fatalf("marshal strict row timing: %v", err)
