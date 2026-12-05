@@ -530,8 +530,14 @@ func mergeHooks(base Hooks, overlay *Hooks) Hooks {
 	if overlay.DecodeStep != nil {
 		out.DecodeStep = overlay.DecodeStep
 	}
+	if overlay.DecodeStream != nil {
+		out.DecodeStream = overlay.DecodeStream
+	}
 	if overlay.ControlTick != nil {
 		out.ControlTick = overlay.ControlTick
+	}
+	if overlay.CountTokens != nil {
+		out.CountTokens = overlay.CountTokens
 	}
 	return out
 }

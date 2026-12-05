@@ -74,6 +74,9 @@ func (r *Runner) PolicyHistoryDepth() int {
 }
 
 func (r *Runner) ApplyExternalPolicy(p ExternalPolicy) (PolicyTransition, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	spec := r.engine.Spec()
 
 	for _, floor := range p.DisableFloors {
@@ -119,7 +122,7 @@ func (r *Runner) ApplyExternalPolicy(p ExternalPolicy) (PolicyTransition, error)
 			}
 		}
 		if rule.DraftDepth != nil || rule.BatchCap > 0 || rule.KVTier != "" {
-			base := r.State()
+			base := r.state
 			if rule.BatchCap > 0 {
 				base.BatchSize = rule.BatchCap
 			}
@@ -162,9 +165,6 @@ func (r *Runner) ApplyExternalPolicy(p ExternalPolicy) (PolicyTransition, error)
 		}
 	}
 	candidate.PolicyDigest = digest
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
 
 	prevDigest := r.activePolicy.PolicyDigest
 	if len(r.policyHistory) >= maxPolicyHistory {
