@@ -447,6 +447,9 @@ func encodeE4M3Scale(tile []float32) byte {
 		return 0
 	}
 	target := amax / v41KVE2M1Max
+	if target >= v41KVE4M3Max {
+		return 0x7e
+	}
 	best := byte(0)
 	bestVal := math.Inf(1)
 	for b := 0; b < 256; b++ {
