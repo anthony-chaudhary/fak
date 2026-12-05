@@ -3,6 +3,7 @@ package hooks
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -123,6 +124,58 @@ var exemptDataDirs = []string{"experiments/", "testdata/", "internal/", "fak/exp
 // are receipts for one worker run and belong in private/scratch storage instead of git history.
 var generatedControlArtifactNames = regexp.MustCompile(`(?i)(?:^|/)(?:frontdoor-\d+-recovery|resfleet-\d+|resolve-issue-\d+-continuation)\.md$`)
 
+// Staged-only leaked work-ID filename & foreign-brand guards: prevent raw study/candidate/ticket
+// IDs (e.g. model_optimizer_28.go, aiperf_metrics_20.go, a6_port.go, slotstream_wave3_*.go) and
+// competitor env/header prefixes (HALOGEN_*, X-Halogen-*) from entering public Go packages.
+// Enforced strictly on staged diffs (not classifyFileWith) so grandfathered tracked files stay green.
+var (
+	leakedStudyWorkIDGoRE = regexp.MustCompile(`(?i)^(?:model_optimizer|aiperf(?:_[a-z0-9]+)*|magnitude|open_code_review|halogen(?:_[a-z0-9]+)*)_\d+(?:_port)?(?:_test)?\.go$`)
+	leakedShortPortGoRE   = regexp.MustCompile(`(?i)^[a-z]\d+_port(?:_test)?\.go$`)
+	leakedWaveGoRE        = regexp.MustCompile(`(?i)_wave[1-9]_(?:.*)?(?:_test)?\.go$`)
+	halogenBrandLeakRE    = regexp.MustCompile(`\b(?:HALOGEN_[A-Z0-9_]+|X-Halogen-[A-Za-z0-9-]+)\b`)
+)
+
+func leakedWorkIDGoReason(p string) string {
+	norm := strings.TrimPrefix(filepath.ToSlash(p), "fak/")
+	if !strings.HasSuffix(norm, ".go") {
+		return ""
+	}
+	if !strings.HasPrefix(norm, "internal/") && !strings.HasPrefix(norm, "pkg/") && !strings.HasPrefix(norm, "cmd/") {
+		return ""
+	}
+	base := path.Base(norm)
+	if leakedStudyWorkIDGoRE.MatchString(base) || leakedShortPortGoRE.MatchString(base) || leakedWaveGoRE.MatchString(base) {
+		return "leaked study/candidate/wave ID in Go filename (" + base + ") — use a domain-descriptive filename instead of a ticket/candidate/wave identifier"
+	}
+	return ""
+}
+
+func halogenBrandLeakFindings(d *StagedDiff) []Finding {
+	var findings []Finding
+	for _, file := range d.sortedFiles() {
+		norm := strings.TrimPrefix(filepath.ToSlash(file), "fak/")
+		if !strings.HasSuffix(norm, ".go") || strings.HasPrefix(norm, "internal/hooks/") {
+			continue
+		}
+		for _, al := range d.AddedByFile[file] {
+			trimmed := strings.TrimSpace(al.Text)
+			if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "*") {
+				continue
+			}
+			if m := halogenBrandLeakRE.FindString(al.Text); m != "" {
+				findings = append(findings, Finding{
+					Gate:   "FILE_ADMISSION",
+					File:   file,
+					Line:   al.New,
+					Detail: "competitor-branded runtime identifier (" + m + ") does not belong in public fak code; map to fak's native config/header contract",
+				})
+				break
+			}
+		}
+	}
+	return findings
+}
+
 // keepExceptions — exact-path allowlist; skip junk rules but still apply the size cap (L64-66).
 var keepExceptions = map[string]bool{"fak/demorace-err.log": true}
 
@@ -148,10 +201,14 @@ func gateFileAdmission(d *StagedDiff) ([]Finding, error) {
 		if why == "" && isPrivateByMachineAddition(p) {
 			why = privateByMachineReason
 		}
+		if why == "" {
+			why = leakedWorkIDGoReason(p)
+		}
 		if why != "" {
 			findings = append(findings, Finding{Gate: "FILE_ADMISSION", File: p, Detail: why})
 		}
 	}
+	findings = append(findings, halogenBrandLeakFindings(d)...)
 	if d.Treeish == ":" {
 		findings = append(findings, commitShippedBudgetFindings(d)...)
 	}

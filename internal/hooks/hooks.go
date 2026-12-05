@@ -9,7 +9,7 @@
 // staged diff ONCE and runs every gate over it — the whole measured cost was spawn overhead,
 // so a single static-binary start recovers essentially all of it.
 //
-// The registry has grown well past that Python-era set: PreCommitGates() registers all 28 gates
+// The registry has grown well past that Python-era set: PreCommitGates() registers all 31 gates
 // today. That number is BOUND, not typed — exhaustiveness_claim_test.go re-derives it from the
 // registry and fails when the two disagree, so this sentence cannot quietly decay the way the
 // count it replaces did (#5605, epic #5601). Adding a gate is expected to update it.
@@ -174,6 +174,7 @@ func PreCommitGates() []Gate {
 		// Set FLEET_DUP_GUARD=block to hard-enforce it, ALLOW_DUP=1 to skip it once. It runs LAST.
 		{Name: "BLOAT_PREVENT", ModeEnv: "FLEET_BLOAT_PREVENT_GUARD", DefaultMode: "warn", EscapeEnv: "ALLOW_BLOAT_PREVENT", Check: CheckBloatPrevent},
 		{Name: "ORPHAN_BIRTH", ModeEnv: "FLEET_ORPHAN_BIRTH_GUARD", DefaultMode: "warn", EscapeEnv: "ALLOW_ORPHAN_BIRTH", Check: CheckOrphanBirth},
+		{Name: "UNWIRED_ADDITION", ModeEnv: "FLEET_UNWIRED_GUARD", EscapeEnv: "ALLOW_UNWIRED_ADDITION", Check: gateUnwiredAddition},
 		{Name: "DUPLICATION", ModeEnv: "FLEET_DUP_GUARD", DefaultMode: "warn", EscapeEnv: "ALLOW_DUP", Check: gateDuplication},
 	})
 }

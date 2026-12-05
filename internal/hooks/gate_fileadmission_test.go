@@ -250,3 +250,63 @@ func TestFileAdmission_ScriptAdmission(t *testing.T) {
 		}
 	}
 }
+
+func TestFileAdmission_LeakedWorkIDFilenamesAndHalogenBrand(t *testing.T) {
+	refusedPaths := []string{
+		"internal/radixkv/model_optimizer_28.go",
+		"internal/radixkv/model_optimizer_28_test.go",
+		"internal/perfledger/aiperf_metrics_20.go",
+		"internal/agent/a6_port.go",
+		"internal/metalgemm/b22_port.go",
+		"internal/radixkv/slotstream_wave3_keepalive.go",
+	}
+	for _, p := range refusedPaths {
+		d := &StagedDiff{Root: t.TempDir(), AddedRenamedPaths: []string{p}, AddedByFile: map[string][]AddedLine{}, fileCache: map[string]fileEntry{}}
+		got, err := gateFileAdmission(d)
+		if err != nil {
+			t.Fatalf("gateFileAdmission(%q): %v", p, err)
+		}
+		if !hasFindingFor(got, "FILE_ADMISSION", "leaked study/candidate/wave ID") {
+			t.Errorf("expected FILE_ADMISSION refusal for %q, got %+v", p, got)
+		}
+	}
+
+	allowedPaths := []string{
+		"internal/quantmatrix/kv_scale_448.go",
+		"internal/metalgemm/q2_0.go",
+		"internal/model/v41_1017_artifact.go",
+		"internal/compute/wave32_gemm.go",
+		"internal/gateway/upstream_400_detail.go",
+	}
+	for _, p := range allowedPaths {
+		d := &StagedDiff{Root: t.TempDir(), AddedRenamedPaths: []string{p}, AddedByFile: map[string][]AddedLine{}, fileCache: map[string]fileEntry{}}
+		got, err := gateFileAdmission(d)
+		if err != nil {
+			t.Fatalf("gateFileAdmission(%q): %v", p, err)
+		}
+		if len(got) != 0 {
+			t.Errorf("legitimate path %q must be admitted, got %+v", p, got)
+		}
+	}
+
+	for _, line := range []string{
+		`const EnvRecordDir = "HALOGEN_RECORD_DIR"`,
+		`hdr := req.Header.Get("X-Halogen-Keep")`,
+	} {
+		d := &StagedDiff{
+			Root:              t.TempDir(),
+			AddedRenamedPaths: []string{"internal/model/record_policy.go"},
+			AddedByFile: map[string][]AddedLine{
+				"internal/model/record_policy.go": {{File: "internal/model/record_policy.go", New: 5, Text: line}},
+			},
+			fileCache: map[string]fileEntry{},
+		}
+		got, err := gateFileAdmission(d)
+		if err != nil {
+			t.Fatalf("gateFileAdmission(%q): %v", line, err)
+		}
+		if !hasFindingFor(got, "FILE_ADMISSION", "competitor-branded runtime identifier") {
+			t.Errorf("expected HALOGEN brand leak refusal for %q, got %+v", line, got)
+		}
+	}
+}

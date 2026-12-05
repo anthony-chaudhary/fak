@@ -151,6 +151,9 @@ cross-checked against the live registry in code.
 | DUPLICATION | warn | fail-open | advisory; in-process twin of fak dup guard --staged |
 | COMMENT_QUALITY | warn | fail-open | advisory; changed-lines-only comments should explain durable why |
 | CLEAR_INVENTORY_ADMISSION | warn | fail-open | advisory by design; defaults to clear inventory gating over mock substitutions |
+| BLOAT_PREVENT | warn | fail-open | advisory by design; warns on unbudgeted package bloat |
+| ORPHAN_BIRTH | warn | fail-open | advisory by design; checks orphan-package, port-atomicity, and tombstone birth |
+| UNWIRED_ADDITION | block | fail-open | newly added internal production .go files must have a production caller or //go:build wip_* fence |
 
 <!-- failclosed-ledger:end -->
 
