@@ -42,8 +42,9 @@ func fakeGuardedOpenCode(args []string) int {
 	}
 	prompt := string(promptRaw)
 	var f taskfixture.Fixture
+	taskDirName := filepath.Base(filepath.Dir(flags["prompt-file"]))
 	for _, c := range taskfixture.Cases(true) {
-		if strings.HasPrefix(prompt, c.Prompt) {
+		if c.ID == taskDirName {
 			f = c
 		}
 	}

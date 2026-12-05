@@ -31,8 +31,9 @@ func fakeOpsRun(args []string) int {
 	}
 	prompt := string(promptRaw)
 	var f taskfixture.Fixture
+	taskDirName := filepath.Base(filepath.Dir(flags["prompt-file"]))
 	for _, c := range taskfixture.Cases(true) {
-		if strings.HasPrefix(prompt, c.Prompt) {
+		if safeName(c.ID) == taskDirName {
 			f = c
 		}
 	}
