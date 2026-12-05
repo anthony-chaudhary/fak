@@ -104,9 +104,6 @@ func (s *PagedStore) Stage(digest string, body []byte) {
 	s.entries[clean] = entry
 	s.bytes += entry.size
 	s.staged++
-	if os.Getenv("FAK_KV_PROMPT_BOUNDARY_COMPRESS") == "1" && len(s.entries) > 1 {
-		_, _ = PlanPromptBoundaryCompressLayout(len(s.entries), 1, false)
-	}
 
 	s.evictExcessLocked()
 }

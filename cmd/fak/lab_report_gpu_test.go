@@ -54,8 +54,9 @@ func TestLabReportExplicitGPUBlock(t *testing.T) {
 
 // fak-test:runtime fast est=10ms lane=default
 func TestLabReportGPUProbeFlagIsFailSoft(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
 	if _, err := exec.LookPath("nvidia-smi"); err == nil {
-		t.Skip("host has nvidia-smi; the fail-soft path cannot be witnessed here")
+		t.Fatalf("nvidia-smi unexpectedly found in isolated PATH")
 	}
 	// --gpu-probe shells out to nvidia-smi; on a box without one it must stay
 	// fail-soft: exit 0, state reported, gpu block omitted, cause on stderr.

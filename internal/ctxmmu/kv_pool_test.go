@@ -582,10 +582,16 @@ func TestDecoupledKVPoolPaging(t *testing.T) {
 		}
 
 		time.Sleep(2 * time.Millisecond)
-		_ = pool.WriteTokenKV("seq-swap", 20, 0, dummyK, dummyV)
+		if err := pool.WriteTokenKV("seq-swap", 20, 0, dummyK, dummyV); err != nil {
+			t.Fatalf("WriteTokenKV(seq-swap): %v", err)
+		}
 		time.Sleep(2 * time.Millisecond)
-		_ = pool.WriteTokenKV("seq-lru", 0, 0, dummyK, dummyV)
-		_ = pool.WriteTokenKV("seq-lru", 20, 0, dummyK, dummyV)
+		if err := pool.WriteTokenKV("seq-lru", 0, 0, dummyK, dummyV); err != nil {
+			t.Fatalf("WriteTokenKV(seq-lru, 0): %v", err)
+		}
+		if err := pool.WriteTokenKV("seq-lru", 20, 0, dummyK, dummyV); err != nil {
+			t.Fatalf("WriteTokenKV(seq-lru, 20): %v", err)
+		}
 
 		evicted, err := pool.EvictLRU(1)
 		if err != nil {

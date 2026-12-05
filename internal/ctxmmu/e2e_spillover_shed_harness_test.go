@@ -589,9 +589,15 @@ func TestE2ESingleNodeGPUHostRAMToNVMeSpilloverAndPolicies(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewKVPool(write_back): %v", err)
 		}
-		_, _ = wbPool.CreateSequence("seq-wb")
-		_ = wbPool.AppendTokens("seq-wb", 4)
-		_ = wbPool.SpillBlock("seq-wb", 0)
+		if _, err := wbPool.CreateSequence("seq-wb"); err != nil {
+			t.Fatalf("CreateSequence(seq-wb): %v", err)
+		}
+		if err := wbPool.AppendTokens("seq-wb", 4); err != nil {
+			t.Fatalf("AppendTokens(seq-wb): %v", err)
+		}
+		if err := wbPool.SpillBlock("seq-wb", 0); err != nil {
+			t.Fatalf("SpillBlock(seq-wb): %v", err)
+		}
 		if wbPool.SwapNVMeCount() != 0 || wbPool.SwapRAMBytes() == 0 {
 			t.Fatalf("write_back must stage in host RAM first (nvme=%d ram=%d)", wbPool.SwapNVMeCount(), wbPool.SwapRAMBytes())
 		}
@@ -624,10 +630,16 @@ func TestE2ESingleNodeGPUHostRAMToNVMeSpilloverAndPolicies(t *testing.T) {
 		if boPool.Tier().WritePolicy != ctxmmu.HiCacheWriteThrough || boPool.Tier().Ratio != ctxmmu.DefaultBufferOnlyHiCacheRatio {
 			t.Fatalf("buffer_only resolved unexpectedly: %+v", boPool.Tier())
 		}
-		_, _ = boPool.CreateSequence("seq-bo")
-		_ = boPool.AppendTokens("seq-bo", 4)
+		if _, err := boPool.CreateSequence("seq-bo"); err != nil {
+			t.Fatalf("CreateSequence(seq-bo): %v", err)
+		}
+		if err := boPool.AppendTokens("seq-bo", 4); err != nil {
+			t.Fatalf("AppendTokens(seq-bo): %v", err)
+		}
 		wantBO := bytes.Repeat([]byte{0x5a}, 16)
-		_ = boPool.WriteTokenKV("seq-bo", 2, 0, wantBO, wantBO)
+		if err := boPool.WriteTokenKV("seq-bo", 2, 0, wantBO, wantBO); err != nil {
+			t.Fatalf("WriteTokenKV(seq-bo): %v", err)
+		}
 		if err := boPool.SpillBlock("seq-bo", 0); err != nil {
 			t.Fatalf("SpillBlock(buffer_only): %v", err)
 		}

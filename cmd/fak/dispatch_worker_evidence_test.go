@@ -152,7 +152,7 @@ func TestDispatchWorkerEvidenceSealsObfuscatedSecret(t *testing.T) {
 	// but cannot locate a raw span; if this canon build treats it as raw-clean, the seal
 	// branch is not exercised and there is nothing to prove here.
 	if canon.RawSecretComplete([]byte(body)) {
-		t.Skip("fixture secret is raw-locatable (or unflagged) on this canon build; seal branch not exercised")
+		t.Fatalf("fixture secret is raw-locatable (or unflagged) on this canon build; seal branch not exercised")
 	}
 
 	scope := dispatchLiveScope{Issue: 4242, Lane: "tools", Log: stem + ".log", PID: os.Getpid(), Worker: filepath.Base(stem)}

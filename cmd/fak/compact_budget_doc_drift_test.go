@@ -40,7 +40,7 @@ func TestCompactBudgetDoctrineDocMatchesTheResolver(t *testing.T) {
 	// substitutes the floor-aware budget for the lean flag default.
 	effective := resolveGuardCompactBudget(gateway.DefaultCompactHistoryBudget, false)
 	if effective == gateway.DefaultCompactHistoryBudget {
-		t.Skip("resolver no longer diverges from the flag default — the #5430 gap this doc explains is closed")
+		t.Fatalf("resolver no longer diverges from the flag default (%d); update test and doc", gateway.DefaultCompactHistoryBudget)
 	}
 	// Anchored on the full CLAIM sentence, not a bare number: this page's fallback-priors table
 	// already contains "128K" and "32K", so a bare-substring check would pass on a coincidence

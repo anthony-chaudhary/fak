@@ -347,21 +347,6 @@ func (c *Context) ApplyPlan(plan ctxplan.Plan) (evicted int) {
 	for _, s := range plan.Selected {
 		delete(elide, s.ID)
 	}
-	if os.Getenv("FAK_KV_SNAPKV_OBS_WINDOW") == "1" && len(c.segs) > 1 {
-		q := make([]float32, len(c.segs))
-		k := make([]float32, len(c.segs))
-		for i := range c.segs {
-			q[i] = 1
-			k[i] = 1
-		}
-		_, _ = ObservationWindowAttentionMass(q, k, ObservationWindowShape{
-			QueryHeads: 1,
-			KVHeads:    1,
-			SeqLen:     len(c.segs),
-			HeadDim:    1,
-			Window:     1,
-		})
-	}
 	if os.Getenv("FAK_KV_KVPRESS_COMPRESS") == "1" && len(c.segs) > 1 {
 		scores := make([]float64, len(c.segs))
 		for i := range scores {
