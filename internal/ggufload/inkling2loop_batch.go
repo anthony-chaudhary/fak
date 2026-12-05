@@ -29,22 +29,25 @@ const inkling2BatchCtx = 512
 // sharing the slot's cap, so a sequence stride replaces any pointer table. With seq
 // set those ops are one launch for all C rows; otherwise they loop per row.
 type inkling2Batch struct {
-	s      *inkling2Resident
-	p      ink2Prefill
-	C, ctx int
-	pos    []int
-	seq    compute.Inkling2BatchDevice
-	mem    compute.Inkling2BatchMemory
-	need   int64
-	kvHalf bool
-	// half is the cohort prefill's f16-cache append and attend, set when prefill runs on f16 caches
-	half compute.Inkling2PrefillHalfKV
+	s        *inkling2Resident
+	p        ink2Prefill
+	C, ctx   int
+	pos      []int
+	seq      compute.Inkling2BatchDevice
+	combConv compute.Inkling2BatchCombineConvDevice
+	quantKV  compute.Inkling2BatchQuantKVDevice
+	mem      compute.Inkling2BatchMemory
+	need     int64
+	kvHalf   bool
+	kvMode   Inkling2KVDType
+	half     compute.Inkling2PrefillHalfKV
 
-	kc, vc, hist []ink2Ref
-	caps         []int
-	scores       ink2Ref
-	histStride   int
-	scoreStride  int
+	kc, vc, ks, vs, hist []ink2Ref
+	kvOverflow           ink2Ref
+	caps                 []int
+	scores               ink2Ref
+	histStride           int
+	scoreStride          int
 
 	in, meta, argIdx ink2Ref
 
@@ -177,12 +180,15 @@ func newInkling2BatchChunkLimit(s *inkling2Resident, C, ctx, chunk, limit int) (
 	be := s.be
 	pd := be.(compute.Inkling2PrefillDevice)
 	hp := s.hp
-	kvHalf, keep, scr, caps, rowsT := sh.kvHalf, sh.keep, sh.scr, sh.caps, sh.rowsT
+	kvHalf, kvMode, keep, scr, caps, rowsT := sh.kvHalf, sh.kvMode, sh.keep, sh.scr, sh.caps, sh.rowsT
 	lookup := s.batchLookup
 	if lookup == nil {
 		lookup = os.LookupEnv
 	}
-	b := &inkling2Batch{s: s, capC: C, capCtx: ctx, seq: sh.seq, kvHalf: kvHalf, mem: inkling2BatchMem(be),
+	combConv, _ := be.(compute.Inkling2BatchCombineConvDevice)
+	quantKV, _ := be.(compute.Inkling2BatchQuantKVDevice)
+	b := &inkling2Batch{s: s, capC: C, capCtx: ctx, seq: sh.seq, combConv: combConv, quantKV: quantKV,
+		kvHalf: kvHalf, kvMode: kvMode, mem: inkling2BatchMem(be),
 		prefillT: sh.prefillT, need: sh.need, decodeNeed: sh.decodeNeed, capT: chunk, capPrefillT: sh.prefillT,
 		half: sh.half, keepPrefill: inkling2KeepPrefillArenas(lookup)}
 	b.p = ink2Prefill{s: s, pd: pd, T: C}
@@ -211,11 +217,28 @@ func newInkling2BatchChunkLimit(s *inkling2Resident, C, ctx, chunk, limit int) (
 	kvDim := hp.KVHeads * hp.HeadDim
 	b.histStride = inkling2BatchHistStride(hp)
 	b.kc, b.vc, b.hist = make([]ink2Ref, slots), make([]ink2Ref, slots), make([]ink2Ref, slots)
+	if kvMode == Inkling2KVFP8 || kvMode == Inkling2KVNVFP4 {
+		b.ks, b.vs = make([]ink2Ref, slots), make([]ink2Ref, slots)
+		b.kvOverflow = b.alloc(1)
+	}
 	maxCap := 0
 	for slot, cap := range caps {
 		maxCap = max(maxCap, cap)
-		kv := inkling2BatchKVFloats(C*cap*kvDim, kvHalf)
-		b.kc[slot], b.vc[slot] = b.alloc(kv), b.alloc(kv)
+		switch {
+		case b.kvNVFP4Slot(slot):
+			kv := compute.Ink2NVFP4KVCodeFloats(C*cap, hp.KVHeads, hp.HeadDim)
+			sc := compute.Ink2NVFP4KVScaleFloats(C*cap, hp.KVHeads, hp.HeadDim)
+			b.kc[slot], b.vc[slot] = b.alloc(kv), b.alloc(kv)
+			b.ks[slot], b.vs[slot] = b.alloc(sc), b.alloc(sc)
+		case b.kvFP8Slot(slot):
+			kv := compute.Ink2FP8KVCodeFloats(C*cap, hp.KVHeads, hp.HeadDim)
+			sc := compute.Ink2FP8KVScaleFloats(C*cap, hp.KVHeads)
+			b.kc[slot], b.vc[slot] = b.alloc(kv), b.alloc(kv)
+			b.ks[slot], b.vs[slot] = b.alloc(sc), b.alloc(sc)
+		default:
+			kv := inkling2BatchKVFloats(C*cap*kvDim, kvHalf)
+			b.kc[slot], b.vc[slot] = b.alloc(kv), b.alloc(kv)
+		}
 		b.hist[slot] = b.alloc(C * b.histStride)
 	}
 	// float64 scores rows per head per sequence, so sequences never serialize on them
@@ -329,6 +352,7 @@ func (b *inkling2Batch) arenaBytes() int64 {
 type inkling2BatchShape struct {
 	seq             compute.Inkling2BatchDevice
 	kvHalf          bool
+	kvMode          Inkling2KVDType
 	half            compute.Inkling2PrefillHalfKV
 	route           inkling2PrefillRoute
 	prefillT, rowsT int
@@ -373,11 +397,13 @@ func (s *inkling2Resident) batchShapeChunkLimit(C, ctx, chunk, limit int) (inkli
 		lookup = os.LookupEnv
 	}
 	sh := inkling2BatchShape{seq: inkling2BatchSeqOps(be, lookup)}
-	kvHalf, err := inkling2BatchKVHalfFor(be, sh.seq, lookup)
+	kvMode, err := inkling2BatchKVModeFor(be, sh.seq, lookup)
 	if err != nil {
 		return inkling2BatchShape{}, err
 	}
+	kvHalf := kvMode == Inkling2KVF16
 	sh.kvHalf = kvHalf
+	sh.kvMode = kvMode
 	hp := s.hp
 	route, half, err := inkling2CohortPrefillRoute(be, kvHalf, lookup)
 	if err != nil {
@@ -402,7 +428,7 @@ func (s *inkling2Resident) batchShapeChunkLimit(C, ctx, chunk, limit int) (inkli
 		sh.scr += 6*64*(q8Cols/4+q8Cols/16) + 6*64
 	}
 	sh.caps = inkling2BatchCaps(hp, s.baseCaps, ctx, sh.prefillT)
-	sh.decodeNeed = inkling2BatchBytes(hp, sh.caps, C, sh.keep, sh.scr, kvHalf)
+	sh.decodeNeed = inkling2BatchBytesMode(hp, sh.caps, C, sh.keep, sh.scr, kvMode)
 	sh.need = sh.decodeNeed
 	if sh.prefillT > C {
 		sh.prefillKeep, sh.prefillScr = s.prefillArenas(sh.prefillT)
@@ -644,30 +670,62 @@ func inkling2BatchKVHalf(lookup func(string) (string, bool)) (bool, error) {
 	return false, fmt.Errorf("inkling2 batch: FAK_INKLING2_BATCH_KV=%q is not f32 or f16", v)
 }
 
-// inkling2BatchKVHalfFor decides whether a batch on be stores its KV caches as f16.
-// Explicit FAK_INKLING2_BATCH_KV=f16/fp16 or f32/fp32 always wins (f16 requires seq).
-// When unset or blank, f16 defaults on when seq is non-nil and be provides ready f16
-// cohort prefill ops.
-func inkling2BatchKVHalfFor(be any, seq compute.Inkling2BatchDevice, lookup func(string) (string, bool)) (bool, error) {
+func inkling2BatchKVModeFor(be any, seq compute.Inkling2BatchDevice, lookup func(string) (string, bool)) (Inkling2KVDType, error) {
 	v, _ := lookup("FAK_INKLING2_BATCH_KV")
 	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "nvfp4", "fp4", "e2m1":
+		if seq == nil {
+			return Inkling2KVF32, fmt.Errorf("inkling2 batch: FAK_INKLING2_BATCH_KV=nvfp4 needs the sequence-batched device ops")
+		}
+		if _, ok := be.(compute.Inkling2BatchQuantKVDevice); !ok {
+			return Inkling2KVF32, fmt.Errorf("inkling2 batch: FAK_INKLING2_BATCH_KV=nvfp4 needs quantized batch KV ops")
+		}
+		return Inkling2KVNVFP4, nil
+	case "fp8", "e4m3", "e4m3fn":
+		if seq == nil {
+			return Inkling2KVF32, fmt.Errorf("inkling2 batch: FAK_INKLING2_BATCH_KV=fp8 needs the sequence-batched device ops")
+		}
+		if _, ok := be.(compute.Inkling2BatchQuantKVDevice); !ok {
+			return Inkling2KVF32, fmt.Errorf("inkling2 batch: FAK_INKLING2_BATCH_KV=fp8 needs quantized batch KV ops")
+		}
+		return Inkling2KVFP8, nil
 	case "f16", "fp16":
 		if seq == nil {
-			// the per-sequence fallback addresses cache rows by float offsets
-			return false, fmt.Errorf("inkling2 batch: FAK_INKLING2_BATCH_KV=f16 needs the sequence-batched device ops")
+			return Inkling2KVF32, fmt.Errorf("inkling2 batch: FAK_INKLING2_BATCH_KV=f16 needs the sequence-batched device ops")
 		}
-		return true, nil
+		return Inkling2KVF16, nil
 	case "f32", "fp32":
-		return false, nil
+		return Inkling2KVF32, nil
 	case "":
 		if seq != nil {
 			if half, ok := be.(compute.Inkling2PrefillHalfKV); ok && half.Ink2PHalfKVReady() == nil {
-				return true, nil
+				return Inkling2KVF16, nil
 			}
 		}
-		return false, nil
+		return Inkling2KVF32, nil
 	}
-	return false, fmt.Errorf("inkling2 batch: FAK_INKLING2_BATCH_KV=%q is not f32 or f16", v)
+	return Inkling2KVF32, fmt.Errorf("inkling2 batch: FAK_INKLING2_BATCH_KV=%q is not f32, f16, fp8, or nvfp4", v)
+}
+
+func inkling2BatchKVHalfFor(be any, seq compute.Inkling2BatchDevice, lookup func(string) (string, bool)) (bool, error) {
+	mode, err := inkling2BatchKVModeFor(be, seq, lookup)
+	return mode == Inkling2KVF16, err
+}
+
+func (b *inkling2Batch) kvHalfSlot(slot int) bool {
+	return b.kvMode == Inkling2KVF16
+}
+
+func (b *inkling2Batch) kvFP8Slot(slot int) bool {
+	return b.kvMode == Inkling2KVFP8 && !inkling2LocalRing(b.s.hp, slot)
+}
+
+func (b *inkling2Batch) kvNVFP4Slot(slot int) bool {
+	return b.kvMode == Inkling2KVNVFP4 && !inkling2LocalRing(b.s.hp, slot)
+}
+
+func (b *inkling2Batch) kvQuantized() bool {
+	return b.kvMode == Inkling2KVFP8 || b.kvMode == Inkling2KVNVFP4
 }
 
 // inkling2BatchKVFloats is the float allocation holding n cache elements.
@@ -678,28 +736,54 @@ func inkling2BatchKVFloats(n int, half bool) int {
 	return n
 }
 
-// inkling2BatchStateBytes is the device memory of C sequences' caches and conv
-// histories over slots of the given caps, the caches f16 when half.
-func inkling2BatchStateBytes(hp model.Inkling2LoopHParams, caps []int, C int, half bool) int64 {
+func inkling2BatchStateBytesMode(hp model.Inkling2LoopHParams, caps []int, C int, mode Inkling2KVDType) int64 {
 	kvDim := hp.KVHeads * hp.HeadDim
 	hist := int64(inkling2BatchHistStride(hp))
 	var n int64
-	for _, c := range caps {
-		n += 2*int64(inkling2BatchKVFloats(C*c*kvDim, half)) + hist*int64(C)
+	for slot, c := range caps {
+		local := len(hp.LocalLayer) > 0 && inkling2LocalRing(hp, slot)
+		switch {
+		case mode == Inkling2KVNVFP4 && !local:
+			kv := compute.Ink2NVFP4KVCodeFloats(C*c, hp.KVHeads, hp.HeadDim)
+			sc := compute.Ink2NVFP4KVScaleFloats(C*c, hp.KVHeads, hp.HeadDim)
+			n += 2*int64(kv) + 2*int64(sc) + hist*int64(C)
+		case mode == Inkling2KVFP8 && !local:
+			kv := compute.Ink2FP8KVCodeFloats(C*c, hp.KVHeads, hp.HeadDim)
+			sc := compute.Ink2FP8KVScaleFloats(C*c, hp.KVHeads)
+			n += 2*int64(kv) + 2*int64(sc) + hist*int64(C)
+		default:
+			n += 2*int64(inkling2BatchKVFloats(C*c*kvDim, mode == Inkling2KVF16)) + hist*int64(C)
+		}
+	}
+	if mode == Inkling2KVFP8 || mode == Inkling2KVNVFP4 {
+		n++
 	}
 	return 4 * n
 }
 
-// inkling2BatchBytes is every device buffer newInkling2Batch allocates past the
-// resident: the state, the keep and scratch arenas of keep and scr floats, the scores
-// rows, and the step's input, position and argmax rows.
-func inkling2BatchBytes(hp model.Inkling2LoopHParams, caps []int, C, keep, scr int, half bool) int64 {
+func inkling2BatchStateBytes(hp model.Inkling2LoopHParams, caps []int, C int, half bool) int64 {
+	mode := Inkling2KVF32
+	if half {
+		mode = Inkling2KVF16
+	}
+	return inkling2BatchStateBytesMode(hp, caps, C, mode)
+}
+
+func inkling2BatchBytesMode(hp model.Inkling2LoopHParams, caps []int, C, keep, scr int, mode Inkling2KVDType) int64 {
 	maxCap := 0
 	for _, c := range caps {
 		maxCap = max(maxCap, c)
 	}
 	floats := int64(keep) + int64(scr) + int64(C)*int64(hp.Hidden+1+4+2*hp.Heads*maxCap)
-	return inkling2BatchStateBytes(hp, caps, C, half) + 4*floats
+	return inkling2BatchStateBytesMode(hp, caps, C, mode) + 4*floats
+}
+
+func inkling2BatchBytes(hp model.Inkling2LoopHParams, caps []int, C, keep, scr int, half bool) int64 {
+	mode := Inkling2KVF32
+	if half {
+		mode = Inkling2KVF16
+	}
+	return inkling2BatchBytesMode(hp, caps, C, keep, scr, mode)
 }
 
 func inkling2BatchHistStride(hp model.Inkling2LoopHParams) int {
@@ -758,9 +842,8 @@ func inkling2BatchCaps(hp model.Inkling2LoopHParams, local []int, ctx, chunk int
 	return caps
 }
 
-// StateBytes is the device memory of every sequence's caches and conv histories.
 func (b *inkling2Batch) StateBytes() int64 {
-	return inkling2BatchStateBytes(b.s.hp, b.caps, b.C, b.kvHalf)
+	return inkling2BatchStateBytesMode(b.s.hp, b.caps, b.C, b.kvMode)
 }
 
 // inkling2SeqRow is sequence i's row of a strided operand; an absent operand stays
@@ -841,7 +924,7 @@ func (b *inkling2Batch) layer(slot, ip int, cur ink2Ref, blocks *[]ink2Ref, msgs
 		in[2] = p.rms(in[2], l.vNorm, h, hp.NormEps)
 	}
 
-	var q, kDyn, vDyn, k, v, r, sinks ink2Ref
+	var q, kDyn, vDyn, k, v, r, sinks, gate ink2Ref
 	if b.C == 1 {
 		q = b.mvC1(l.wq, in[0])
 		if !local {
@@ -851,6 +934,18 @@ func (b *inkling2Batch) layer(slot, ip int, cur ink2Ref, blocks *[]ink2Ref, msgs
 		k, v = b.mvC1(l.wk, in[1]), b.mvC1(l.wv, in[2])
 		r = b.mvC1(l.rel, in[0])
 		sinks = b.mvC1(l.sink, in[0])
+	} else if p.fewRows {
+		fm := []ink2Mat{l.wq, l.wk, l.wv, l.rel, l.sink, l.gate}
+		fx := []ink2Ref{in[0], in[1], in[2], in[0], in[0], in[0]}
+		if !local {
+			fm = append(fm, l.kconv, l.vconv)
+			fx = append(fx, in[1], in[2])
+		}
+		fy := p.mmMany(fm, fx)
+		q, k, v, r, sinks, gate = fy[0], fy[1], fy[2], fy[3], fy[4], fy[5]
+		if !local {
+			kDyn, vDyn = fy[6], fy[7]
+		}
 	} else {
 		q = p.mm(l.wq, in[0])
 		if !local {
@@ -881,12 +976,30 @@ func (b *inkling2Batch) layer(slot, ip int, cur ink2Ref, blocks *[]ink2Ref, msgs
 	cv.KNorm, cv.VNorm = inkling2ConvNorm(kn, cv.KDyn), inkling2ConvNorm(kn, cv.VDyn)
 	st := compute.Ink2SeqStrides{Q: l.wq.rows, R: l.rel.rows, K: l.wk.rows, V: l.wv.rows, KDyn: l.kconv.rows, VDyn: l.vconv.rows,
 		Sinks: l.sink.rows, KCache: cap * kvDim, VCache: cap * kvDim, Hist: b.histStride, Scores: b.scoreStride, Out: qd, Meta: 1}
+	if b.kvNVFP4Slot(slot) {
+		nvStride := cap * hp.KVHeads * (hp.HeadDim / 2)
+		st.KCache, st.VCache = nvStride, nvStride
+	}
 	if b.seq != nil {
 		if s.err == nil {
-			s.fail(b.seq.Ink2BQKVPost(q, r, k, v, l.qclip, l.relClip, b.kc[slot], b.vc[slot], b.meta, ap, cap, &cv, st, b.kvHalf, b.C))
+			switch {
+			case b.kvNVFP4Slot(slot):
+				s.fail(b.quantKV.Ink2BQKVPostNVFP4(q, r, k, v, l.qclip, l.relClip, b.kc[slot], b.vc[slot], b.ks[slot], b.vs[slot], b.kvOverflow, b.meta, ap, cap, &cv, st, b.C))
+			case b.kvFP8Slot(slot):
+				s.fail(b.quantKV.Ink2BQKVPostFP8(q, r, k, v, l.qclip, l.relClip, b.kc[slot], b.vc[slot], b.ks[slot], b.vs[slot], b.kvOverflow, b.meta, ap, cap, &cv, st, b.C))
+			default:
+				s.fail(b.seq.Ink2BQKVPost(q, r, k, v, l.qclip, l.relClip, b.kc[slot], b.vc[slot], b.meta, ap, cap, &cv, st, b.kvHalfSlot(slot), b.C))
+			}
 		}
 		if s.err == nil {
-			s.fail(b.seq.Ink2BAttend(q, r, sinks, l.relBias, b.kc[slot], b.vc[slot], b.scores, attn, b.meta, ap, extent, window, cap, st, b.kvHalf, b.C))
+			switch {
+			case b.kvNVFP4Slot(slot):
+				s.fail(b.quantKV.Ink2BAttendNVFP4(q, r, sinks, l.relBias, b.kc[slot], b.vc[slot], b.ks[slot], b.vs[slot], b.scores, attn, b.meta, ap, extent, window, cap, st, b.C))
+			case b.kvFP8Slot(slot):
+				s.fail(b.quantKV.Ink2BAttendFP8(q, r, sinks, l.relBias, b.kc[slot], b.vc[slot], b.ks[slot], b.vs[slot], b.scores, attn, b.meta, ap, extent, window, cap, st, b.C))
+			default:
+				s.fail(b.seq.Ink2BAttend(q, r, sinks, l.relBias, b.kc[slot], b.vc[slot], b.scores, attn, b.meta, ap, extent, window, cap, st, b.kvHalfSlot(slot), b.C))
+			}
 		}
 	}
 	for i := 0; b.seq == nil && i < b.C && s.err == nil; i++ {
@@ -903,10 +1016,12 @@ func (b *inkling2Batch) layer(slot, ip int, cur ink2Ref, blocks *[]ink2Ref, msgs
 	}
 	var o ink2Ref
 	if b.C == 1 {
-		gate := b.mvC1(l.gate, in[0])
+		gate = b.mvC1(l.gate, in[0])
 		o = b.mvGatedC1(l.wo, attn, gate, qd)
+	} else if p.fewRows {
+		o = p.mmGated(l.wo, attn, gate, qd)
 	} else {
-		gate := p.mm(l.gate, in[0])
+		gate = p.mm(l.gate, in[0])
 		if s.err == nil {
 			s.fail(s.dev.Ink2SigmoidMul(attn, gate, b.C*qd))
 		}
@@ -935,12 +1050,33 @@ func (b *inkling2Batch) layer(slot, ip int, cur ink2Ref, blocks *[]ink2Ref, msgs
 	} else {
 		x = p.mix(with(*blocks, ffnInp), l.ffnResQ, 1)[0]
 		if msgs != nil {
-			x = p.control(x, msgs[3], c, 3)
+			if p.fewRows {
+				x = p.controlsAt([]ink2Ref{x}, msgs[3:4], c, 3)[0]
+			} else {
+				x = p.control(x, msgs[3], c, 3)
+			}
 		}
 		x = p.rms(x, l.ffnNorm, h, hp.NormEps)
 	}
+	if b.combConv != nil {
+		down, wts := p.moeRows(l, x)
+		return b.combineConv(slot, down, wts, l.ffnPostConv, ffnInp, 2*kvDim+h)
+	}
 	x = p.moe(l, x)
 	return b.conv(slot, x, l.ffnPostConv, ffnInp, 2*kvDim+h, true)
+}
+
+func (b *inkling2Batch) combineConv(slot int, down, wts, weight, resid ink2Ref, offset int) ink2Ref {
+	s := b.s
+	h, kn := s.hp.Hidden, s.hp.ConvKernel
+	norm := inkling2ConvNorm(kn, ink2Ref{})
+	out := b.p.hold(b.C * h)
+	hist := at(b.hist[slot], offset*(kn-1))
+	st := compute.Ink2SeqStrides{Out: h, Resid: h, Hist: b.histStride}
+	if s.err == nil {
+		s.fail(b.combConv.Ink2BCombineConv(down, wts, s.hp.ExpertsUsed, weight, hist, out, resid, h, kn, norm, st, b.C))
+	}
+	return out
 }
 
 // conv runs a hidden-width post conv on every row against its sequence's history at

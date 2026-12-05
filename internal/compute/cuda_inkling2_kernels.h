@@ -8,6 +8,7 @@
  * enrolls this header so every exported seam symbol is declared in an ABI header. */
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include "cuda/certified_q5_prepared.h"
 #ifdef __cplusplus
 extern "C" {
@@ -30,6 +31,26 @@ int fcuda_certified_q5_weight_norms(const unsigned char *w, float *out);
 int fcuda_ink2_attend_packed(const float *q, const float *r, const float *sinks, const float *relBias,
     const float *kcache, const float *vcache, double *scores, float *out, const float *meta, int heads, int kvHeads,
     int headDim, int relLen, int extent, int window, int cap, float scale, const long long *st, int n, int packed_tree);
+int fcuda_ink2_combine_conv_seq(const float *down, const float *wts, int k, const float *w, float *hist,
+    float *out, const float *resid, int n, int kn, float norm, const long long *st, int C);
+int fcuda_ink2_qkv_post_fp8_seq(float *q, float *r, const float *k, const float *v, const float *qclip,
+    const float *rclip, uint8_t *kcache, uint8_t *vcache, float *kscale, float *vscale, int *overflow,
+    const float *meta, int heads, int kvHeads, int headDim, int relLen, float qkClip, float relClip,
+    float eps, int global, float alpha, float floorTok, int cap, const float *const *conv,
+    float kNorm, float vNorm, int kn, const long long *st, int C);
+int fcuda_ink2_attend_fp8_seq(const float *q, const float *r, const float *sinks, const float *relBias,
+    const uint8_t *kcache, const uint8_t *vcache, const float *kscale, const float *vscale,
+    double *scores, float *out, const float *meta, int heads, int kvHeads, int headDim, int relLen,
+    int extent, int window, int cap, float scale, const long long *st, int C);
+int fcuda_ink2_qkv_post_nvfp4_seq(float *q, float *r, const float *k, const float *v, const float *qclip,
+    const float *rclip, uint8_t *kcache, uint8_t *vcache, uint8_t *kscale, uint8_t *vscale, int *overflow,
+    const float *meta, int heads, int kvHeads, int headDim, int relLen, float qkClip, float relClip,
+    float eps, int global, float alpha, float floorTok, int cap, const float *const *conv,
+    float kNorm, float vNorm, int kn, const long long *st, int C);
+int fcuda_ink2_attend_nvfp4_seq(const float *q, const float *r, const float *sinks, const float *relBias,
+    const uint8_t *kcache, const uint8_t *vcache, const uint8_t *kscale, const uint8_t *vscale,
+    double *scores, float *out, const float *meta, int heads, int kvHeads, int headDim, int relLen,
+    int extent, int window, int cap, float scale, const long long *st, int C);
 
 /* inkling2 batched conv journal (cuda/inkling2_conv_fast_log_batch.cuh) */
 int fcuda_ink2p_conv_fast_log_batch(const float *x, const float *w, const float *dyn, float *hist, float *journal,
@@ -60,6 +81,12 @@ int fcuda_ink2v_kquant_packed(const uint8_t *w, const float *x, float *y, int ou
     int wide);
 int fcuda_ink2v_q8_packed(const int8_t *W, const float *Wscale, const float *X, void *q, int quantize, float *Y,
     int out, int in, int rows, int block);
+
+int fcuda_ink2_k2v1_prefetch_score(const float *q, const uint32_t *kcache, const float *kscale, float *scores,
+    const float *meta, int heads, int kvHeads, int headDim, int extent, int cap, float scale);
+int fcuda_ink2_k2v1_attend(const float *q, const float *sinks, const uint32_t *kcache, const uint32_t *vcache,
+    const float *kscale, const float *vscale, float *out, const float *meta, int heads, int kvHeads, int headDim,
+    int extent, int cap, float scale);
 
 #ifdef __cplusplus
 }

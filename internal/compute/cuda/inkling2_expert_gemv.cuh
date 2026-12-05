@@ -29,6 +29,66 @@
 #define INK2_NV2_BLOCKS_PER_SM_WIDE 2
 #endif
 
+#define INK2_PAIR_MAX_K 64
+struct Ink2ExpertPair {
+  int eid;
+  int slot0;
+  int slot1;
+};
+
+__global__ void __launch_bounds__(32) k_ink2_expert_pair_plan(const int *ids, int k, Ink2ExpertPair *plan) {
+  ink2_pdl_enter();
+  if (threadIdx.x != 0) return;
+  uint64_t used = 0u;
+  int nu = 0;
+  for (int i = 0; i < k; ++i) {
+    if (used & (1ull << i)) continue;
+    const int e = ids[i];
+    int partner = -1;
+    for (int j = i + 1; j < k; ++j) {
+      if (!(used & (1ull << j)) && ids[j] == e) {
+        partner = j;
+        used |= (1ull << j);
+        break;
+      }
+    }
+    used |= (1ull << i);
+    plan[nu].eid = e;
+    plan[nu].slot0 = i;
+    plan[nu].slot1 = partner;
+    ++nu;
+  }
+  for (int u = nu; u < k; ++u) {
+    plan[u].eid = -1;
+    plan[u].slot0 = -1;
+    plan[u].slot1 = -1;
+  }
+}
+
+static int g_ink2_pair_mode = -1;
+static Ink2ExpertPair *g_ink2_pair_plan = nullptr;
+
+static bool ink2_pair_enabled(void) {
+  if (g_ink2_pair_mode < 0) {
+    const char *v = getenv("FAK_INKLING2_EXPERT_PAIR");
+    g_ink2_pair_mode = (v && v[0] == '0' && v[1] == 0) ? 0 : 1;
+  }
+  return g_ink2_pair_mode == 1;
+}
+
+static Ink2ExpertPair *ink2_ensure_pair_plan(const int *ids, int k) {
+  if (!ink2_pair_enabled() || k <= 8 || k > INK2_PAIR_MAX_K) return nullptr;
+  if (!g_ink2_pair_plan) {
+    if (g_capture_open) return nullptr;
+    if (cudaMalloc(&g_ink2_pair_plan, (size_t)INK2_PAIR_MAX_K * sizeof(Ink2ExpertPair)) != cudaSuccess) {
+      g_ink2_pair_plan = nullptr;
+      return nullptr;
+    }
+  }
+  FCUDA_TS("k_ink2_expert_pair_plan", 1, k_ink2_expert_pair_plan<<<1, 32, 0, g_stream>>>(ids, k, g_ink2_pair_plan));
+  return g_ink2_pair_plan;
+}
+
 // Physical float4 slot of activation float4 j (0..3) of 16-value block b.
 static __device__ __forceinline__ int ink2_nv2_slot(int b, int j) { return b * 4 + ((j + (b >> 1)) & 3); }
 
@@ -159,6 +219,164 @@ extern "C" int fcuda_ink2_nvfp4_gemv_select(int mode) {
   return prev;
 }
 
+template <int KB, int R, bool SLAB = false>
+__global__ void __launch_bounds__(INK2_NV2_WARPS * 32)
+    k_ink2_expert_nvfp4_v2_paired(const uint8_t *__restrict__ Packed, const uint8_t *__restrict__ Scales,
+                                  const Ink2ExpertPair *plan, const float *X, int xStride, float *Y, int rows, int in,
+                                  const float *escale, int situW, double beta, double lb) {
+  ink2_pdl_enter();
+  const Ink2ExpertPair pr = plan[blockIdx.y];
+  if (pr.eid < 0) return;
+  extern __shared__ float4 xs4[];
+  __shared__ float lut[16];
+  const int slot0 = pr.slot0, slot1 = pr.slot1;
+  const int lane = threadIdx.x & 31;
+  const int nb = in >> 4;
+  const size_t prow = (size_t)(in >> 1);
+  const size_t ebase = (size_t)pr.eid * rows;
+  int o0 = (blockIdx.x * INK2_NV2_WARPS + (threadIdx.x >> 5)) * R;
+  const int ostride = gridDim.x * INK2_NV2_WARPS * R;
+
+  uint2 pk[KB][R];
+  uint32_t sb[KB][R];
+  auto load = [&](int base) {
+#pragma unroll
+    for (int k = 0; k < KB; ++k) {
+      const int b = lane + 32 * k;
+#pragma unroll
+      for (int r = 0; r < R; ++r) {
+        const int localRow = base + r;
+        const bool ok = b < nb && localRow < rows;
+        if (SLAB) {
+          const size_t slabIdx = ((size_t)pr.eid * (size_t)(rows >> 7) + (size_t)(localRow >> 7)) * (size_t)(nb >> 3) + (size_t)(b >> 3);
+          pk[k][r] = ok ? __ldcs((const uint2 *)(Packed + slabIdx * (128u * 64u) + (size_t)(localRow & 127) * 64u + (size_t)(b & 7) * 8u)) : make_uint2(0u, 0u);
+          sb[k][r] = ok ? (uint32_t)__ldcs(Scales + slabIdx * (128u * 8u) + (size_t)(localRow & 127) * 8u + (size_t)(b & 7)) : 0u;
+        } else {
+          const size_t row = ebase + (size_t)localRow;
+          pk[k][r] = ok ? __ldcs((const uint2 *)(Packed + row * prow + (size_t)b * 8)) : make_uint2(0u, 0u);
+          sb[k][r] = ok ? (uint32_t)__ldcs(Scales + row * (size_t)nb + b) : 0u;
+        }
+      }
+    }
+  };
+  if (o0 < rows) load(o0);
+
+  const float *x0 = X + (size_t)slot0 * xStride;
+  float *xsf0 = (float *)xs4;
+  for (int i = threadIdx.x; i < in; i += blockDim.x) {
+    const int b = i >> 4;
+    xsf0[ink2_nv2_slot(b, (i >> 2) & 3) * 4 + (i & 3)] = nv4_bf16_rne(ink2_stage(x0, i, situW, beta, lb));
+  }
+  float4 *xs4_1 = xs4 + (in >> 2);
+  if (slot1 >= 0) {
+    const float *x1 = X + (size_t)slot1 * xStride;
+    float *xsf1 = (float *)xs4_1;
+    for (int i = threadIdx.x; i < in; i += blockDim.x) {
+      const int b = i >> 4;
+      xsf1[ink2_nv2_slot(b, (i >> 2) & 3) * 4 + (i & 3)] = nv4_bf16_rne(ink2_stage(x1, i, situW, beta, lb));
+    }
+  }
+  if (threadIdx.x < 16) lut[threadIdx.x] = nv4_e2m1(threadIdx.x);
+  __syncthreads();
+
+  const float es = escale ? escale[pr.eid] : 0.f;
+  if (slot1 < 0) {
+    while (o0 < rows) {
+      float sum[R];
+#pragma unroll
+      for (int r = 0; r < R; ++r) sum[r] = 0.f;
+#pragma unroll
+      for (int k = 0; k < KB; ++k) {
+        const int b = lane + 32 * k;
+        if (b < nb) {
+          float xb[16];
+#pragma unroll
+          for (int j = 0; j < 4; ++j) {
+            const float4 v = xs4[ink2_nv2_slot(b, j)];
+            xb[4 * j] = v.x; xb[4 * j + 1] = v.y; xb[4 * j + 2] = v.z; xb[4 * j + 3] = v.w;
+          }
+#pragma unroll
+          for (int r = 0; r < R; ++r) {
+            float part = 0.f;
+#pragma unroll
+            for (int j = 0; j < 8; ++j) {
+              const uint32_t word = j < 4 ? pk[k][r].x : pk[k][r].y;
+              const uint32_t byte = (word >> (8 * (j & 3))) & 0xffu;
+              part = fmaf(lut[byte & 0x0fu], xb[2 * j], part);
+              part = fmaf(lut[byte >> 4], xb[2 * j + 1], part);
+            }
+            sum[r] = fmaf(part, nv4_e4m3fn(sb[k][r]), sum[r]);
+          }
+        }
+      }
+      const int cur = o0;
+      o0 += ostride;
+      if (o0 < rows) load(o0);
+#pragma unroll
+      for (int r = 0; r < R; ++r) {
+        float v = sum[r];
+        for (int d = 16; d > 0; d >>= 1) v += __shfl_down_sync(0xffffffff, v, d);
+        const int o = cur + r;
+        if (lane == 0 && o < rows) Y[(size_t)slot0 * rows + o] = escale ? __fmul_rn(v, es) : v;
+      }
+    }
+    return;
+  }
+
+  while (o0 < rows) {
+    float sum0[R], sum1[R];
+#pragma unroll
+    for (int r = 0; r < R; ++r) sum0[r] = sum1[r] = 0.f;
+#pragma unroll
+    for (int k = 0; k < KB; ++k) {
+      const int b = lane + 32 * k;
+      if (b < nb) {
+        float xb0[16], xb1[16];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+          const int sl = ink2_nv2_slot(b, j);
+          const float4 v0 = xs4[sl], v1 = xs4_1[sl];
+          xb0[4 * j] = v0.x; xb0[4 * j + 1] = v0.y; xb0[4 * j + 2] = v0.z; xb0[4 * j + 3] = v0.w;
+          xb1[4 * j] = v1.x; xb1[4 * j + 1] = v1.y; xb1[4 * j + 2] = v1.z; xb1[4 * j + 3] = v1.w;
+        }
+#pragma unroll
+        for (int r = 0; r < R; ++r) {
+          float part0 = 0.f, part1 = 0.f;
+#pragma unroll
+          for (int j = 0; j < 8; ++j) {
+            const uint32_t word = j < 4 ? pk[k][r].x : pk[k][r].y;
+            const uint32_t byte = (word >> (8 * (j & 3))) & 0xffu;
+            const float wlo = lut[byte & 0x0fu], whi = lut[byte >> 4];
+            part0 = fmaf(wlo, xb0[2 * j], part0);
+            part0 = fmaf(whi, xb0[2 * j + 1], part0);
+            part1 = fmaf(wlo, xb1[2 * j], part1);
+            part1 = fmaf(whi, xb1[2 * j + 1], part1);
+          }
+          const float sc = nv4_e4m3fn(sb[k][r]);
+          sum0[r] = fmaf(part0, sc, sum0[r]);
+          sum1[r] = fmaf(part1, sc, sum1[r]);
+        }
+      }
+    }
+    const int cur = o0;
+    o0 += ostride;
+    if (o0 < rows) load(o0);
+#pragma unroll
+    for (int r = 0; r < R; ++r) {
+      float v0 = sum0[r], v1 = sum1[r];
+      for (int d = 16; d > 0; d >>= 1) {
+        v0 += __shfl_down_sync(0xffffffff, v0, d);
+        v1 += __shfl_down_sync(0xffffffff, v1, d);
+      }
+      const int o = cur + r;
+      if (lane == 0 && o < rows) {
+        Y[(size_t)slot0 * rows + o] = escale ? __fmul_rn(v0, es) : v0;
+        Y[(size_t)slot1 * rows + o] = escale ? __fmul_rn(v1, es) : v1;
+      }
+    }
+  }
+}
+
 // Launches the v2 kernel; returns false (nothing launched) when the shape needs the
 // reference kernel.
 static bool ink2_expert_nvfp4_v2(const uint8_t *W, const uint8_t *scales, const int *ids, const float *X,
@@ -169,6 +387,28 @@ static bool ink2_expert_nvfp4_v2(const uint8_t *W, const uint8_t *scales, const 
   const dim3 grid(ink2_nv2_blocks_per_slot(rows, k), k);
   const size_t smem = (size_t)in * sizeof(float);
   const bool slab = (rows % 128 == 0 && in % 128 == 0 && ink2p_nvfp4_is_slab(W));
+  if (smem * 2 <= 48 * 1024) {
+    if (const Ink2ExpertPair *plan = ink2_ensure_pair_plan(ids, k)) {
+#define INK2_NV2P_CASE(KB)                                                                                                  \
+  case KB:                                                                                                                  \
+    if (slab) {                                                                                                             \
+      FCUDA_TS("k_ink2_expert_nvfp4_v2_paired", grid,                                                                       \
+               (k_ink2_expert_nvfp4_v2_paired<KB, INK2_NV2_ROWS, true><<<grid, INK2_NV2_WARPS * 32, smem * 2, g_stream>>>(  \
+                   W, scales, plan, X, xStride, Y, rows, in, escale, situW, beta, lb)));                                    \
+    } else {                                                                                                                \
+      FCUDA_TS("k_ink2_expert_nvfp4_v2_paired", grid,                                                                       \
+               (k_ink2_expert_nvfp4_v2_paired<KB, INK2_NV2_ROWS, false><<<grid, INK2_NV2_WARPS * 32, smem * 2, g_stream>>>( \
+                   W, scales, plan, X, xStride, Y, rows, in, escale, situW, beta, lb)));                                    \
+    }                                                                                                                       \
+    break;
+      switch (kb) {
+        INK2_NV2P_CASE(1) INK2_NV2P_CASE(2) INK2_NV2P_CASE(3) INK2_NV2P_CASE(4)
+        INK2_NV2P_CASE(5) INK2_NV2P_CASE(6) INK2_NV2P_CASE(7) INK2_NV2P_CASE(8)
+      }
+#undef INK2_NV2P_CASE
+      return true;
+    }
+  }
 #define INK2_NV2_CASE(KB)                                                                                     \
   case KB:                                                                                                    \
     if (slab) {                                                                                               \
@@ -374,6 +614,76 @@ extern "C" int fcuda_ink2_iq_gemv_select(int mode) {
 
 // Launches the v3 IQ kernel for fmt; returns false (nothing launched) for a format,
 // shape or mode that keeps the reference kernel.
+template <int FMT, int R>
+__global__ void __launch_bounds__(256)
+    k_ink2_expert_iq_v3_paired(const unsigned char *__restrict__ W, const Ink2ExpertPair *plan, const float *X,
+                               int xStride, float *Y, int rows, int in, const float *escale, int situW, double beta,
+                               double lb) {
+  ink2_pdl_enter();
+  const Ink2ExpertPair pr = plan[blockIdx.y];
+  if (pr.eid < 0) return;
+  extern __shared__ __align__(16) unsigned char ink2_iq3_sm[];
+  constexpr int SB = Ink2IQShape<FMT>::SB, GBYTES = Ink2IQShape<FMT>::GRID_BYTES;
+  float *xsh0 = (float *)ink2_iq3_sm;
+  float *xsh1 = xsh0 + in;
+  unsigned int *gsh = (unsigned int *)(ink2_iq3_sm + (size_t)2 * in * 4);
+  unsigned char *ssh = (unsigned char *)gsh + GBYTES;
+  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+  const int slot0 = pr.slot0, slot1 = pr.slot1;
+  const float *xg0 = X + (size_t)slot0 * xStride;
+  for (int i = threadIdx.x; i < in; i += blockDim.x) xsh0[i] = ink2_stage(xg0, i, situW, beta, lb);
+  if (slot1 >= 0) {
+    const float *xg1 = X + (size_t)slot1 * xStride;
+    for (int i = threadIdx.x; i < in; i += blockDim.x) xsh1[i] = ink2_stage(xg1, i, situW, beta, lb);
+  }
+  const unsigned int *gsrc = (const unsigned int *)ink2_iq_grid_src<FMT>();
+  for (int i = threadIdx.x; i < GBYTES / 4; i += blockDim.x) gsh[i] = gsrc[i];
+  if (threadIdx.x < 128) ssh[threadIdx.x] = fcuda_ksigns_iq2xs[threadIdx.x];
+  __syncthreads();
+  const int nsb = in / 256;
+  const size_t rowBytes = (size_t)nsb * SB;
+  const size_t ebase = (size_t)pr.eid * rows;
+  const float es = escale ? escale[pr.eid] : 0.f;
+  const float *xl0 = xsh0 + lane * 8;
+  const float *xl1 = xsh1 + lane * 8;
+  for (int o0 = (blockIdx.x * (blockDim.x >> 5) + warp) * R; o0 < rows; o0 += gridDim.x * (blockDim.x >> 5) * R) {
+    const unsigned char *wrow[R];
+#pragma unroll
+    for (int r = 0; r < R; ++r) wrow[r] = W + (ebase + (size_t)min(o0 + r, rows - 1)) * rowBytes;
+    float sum0[R], sum1[R];
+#pragma unroll
+    for (int r = 0; r < R; ++r) sum0[r] = sum1[r] = 0.f;
+    for (int sb = 0; sb < nsb; ++sb) {
+      float db0[R], dot0[R], db1[R], dot1[R];
+#pragma unroll
+      for (int r = 0; r < R; ++r) {
+        const unsigned char *blk = wrow[r] + (size_t)sb * SB;
+        ink2_iq_term_tab<FMT>(blk, lane, xl0 + (size_t)sb * 256, gsh, ssh, db0[r], dot0[r]);
+        if (slot1 >= 0) ink2_iq_term_tab<FMT>(blk, lane, xl1 + (size_t)sb * 256, gsh, ssh, db1[r], dot1[r]);
+      }
+#pragma unroll
+      for (int r = 0; r < R; ++r) {
+        sum0[r] = fmaf(db0[r], dot0[r], sum0[r]);
+        if (slot1 >= 0) sum1[r] = fmaf(db1[r], dot1[r], sum1[r]);
+      }
+    }
+#pragma unroll
+    for (int r = 0; r < R; ++r) {
+      float v0 = sum0[r];
+#pragma unroll
+      for (int delta = 16; delta > 0; delta >>= 1) v0 += __shfl_down_sync(0xffffffff, v0, delta);
+      const int o = o0 + r;
+      if (lane == 0 && o < rows) Y[(size_t)slot0 * rows + o] = escale ? __fmul_rn(v0, es) : v0;
+      if (slot1 >= 0) {
+        float v1 = sum1[r];
+#pragma unroll
+        for (int delta = 16; delta > 0; delta >>= 1) v1 += __shfl_down_sync(0xffffffff, v1, delta);
+        if (lane == 0 && o < rows) Y[(size_t)slot1 * rows + o] = escale ? __fmul_rn(v1, es) : v1;
+      }
+    }
+  }
+}
+
 static bool ink2_expert_iq_v3(int fmt, const uint8_t *W, const int *ids, const float *X, int xStride, float *Y, int k,
                               int rows, int in, const float *escale, int situW, double beta, double lb) {
   if (!ink2_iq3_enabled() || (in & 255) != 0 || in <= 0) return false;
@@ -388,6 +698,15 @@ static bool ink2_expert_iq_v3(int fmt, const uint8_t *W, const int *ids, const f
   const dim3 grid(g < 1 ? 1 : g, k);
 #define INK2_IQ3_CASE(F)                                                                                          \
   case F: {                                                                                                       \
+    const size_t smem2 = (size_t)2 * in * 4 + Ink2IQShape<F>::GRID_BYTES + 128;                                   \
+    if (smem2 <= 48 * 1024) {                                                                                     \
+      if (const Ink2ExpertPair *plan = ink2_ensure_pair_plan(ids, k)) {                                           \
+        FCUDA_TS("k_ink2_expert_iq_v3_paired", grid,                                                              \
+                 k_ink2_expert_iq_v3_paired<F, INK2_IQ3_ROWS><<<grid, 256, smem2, g_stream>>>(                    \
+                     W, plan, X, xStride, Y, rows, in, escale, situW, beta, lb));                                 \
+        return true;                                                                                              \
+      }                                                                                                           \
+    }                                                                                                             \
     const size_t smem = (size_t)in * 4 + Ink2IQShape<F>::GRID_BYTES + 128;                                        \
     if (smem > 48 * 1024) return false;                                                                           \
     FCUDA_TS("k_ink2_expert_iq_v3", grid,                                                                         \

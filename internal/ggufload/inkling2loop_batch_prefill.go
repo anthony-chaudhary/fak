@@ -4,9 +4,12 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
+
+var ink2PrefillRowsPool sync.Pool
 
 // inkling2CohortPrefill reports whether a cohort runs its prompts through the batched
 // prefill forward as one ragged token stream before lockstep decode;
@@ -37,9 +40,9 @@ func inkling2CohortPrefillKV(be any, kvHalf bool, lookup func(string) (string, b
 			return true, half, nil
 		}
 		return false, nil, nil
-	case "f16", "fp16":
+	case "f16", "fp16", "fp8", "e4m3", "e4m3fn", "nvfp4", "fp4", "e2m1":
 	default:
-		return false, nil, fmt.Errorf("inkling2 batch: FAK_INKLING2_COHORT_PREFILL_KV=%q is not f16 or off", v)
+		return false, nil, fmt.Errorf("inkling2 batch: FAK_INKLING2_COHORT_PREFILL_KV=%q is not f16, fp8, nvfp4, or off", v)
 	}
 	half, ok := be.(compute.Inkling2PrefillHalfKV)
 	if !ok {
@@ -146,17 +149,42 @@ func (r *ink2PrefillRows) attend(p *ink2Prefill, slot int, l *ink2Layer, q, rel,
 		if p.s.err != nil {
 			return
 		}
-		row := inkling2CohortKVRow(sg.row, cap, kvDim, b.half != nil)
-		post, attend := p.pd.Ink2PQKVPost, p.pd.Ink2PAttend
-		if b.half != nil {
-			post, attend = b.half.Ink2PQKVPostHalf, b.half.Ink2PAttendHalf
-		}
-		kc, vc := at(b.kc[slot], row), at(b.vc[slot], row)
 		qs, rs := at(q, sg.off*l.wq.rows), at(rel, sg.off*l.rel.rows)
-		p.fail(post(qs, rs, at(k, sg.off*kvDim), at(v, sg.off*kvDim), l.qclip, l.relClip, kc, vc, ap, cap, sg.pos0, sg.n))
-		if p.s.err == nil {
-			p.fail(attend(qs, rs, at(sinks, sg.off*l.sink.rows), l.relBias, kc, vc, at(attn, sg.off*qd), ap, extent, window,
-				cap, sg.pos0, sg.n))
+		ksIn, vsIn := at(k, sg.off*kvDim), at(v, sg.off*kvDim)
+		sinkIn, attnOut := at(sinks, sg.off*l.sink.rows), at(attn, sg.off*qd)
+		switch {
+		case b.kvNVFP4Slot(slot) && p.nvfp4 != nil:
+			codeStride := compute.Ink2NVFP4KVCodeFloats(cap, hp.KVHeads, hp.HeadDim)
+			scaleStride := compute.Ink2NVFP4KVScaleFloats(cap, hp.KVHeads, hp.HeadDim)
+			kc, vc := at(b.kc[slot], sg.row*codeStride), at(b.vc[slot], sg.row*codeStride)
+			ks, vs := at(b.ks[slot], sg.row*scaleStride), at(b.vs[slot], sg.row*scaleStride)
+			p.fail(p.nvfp4.Ink2PQKVPostNVFP4(qs, rs, ksIn, vsIn, l.qclip, l.relClip, kc, vc, ks, vs, b.kvOverflow, ap, cap, sg.pos0, sg.n))
+			if p.s.err == nil {
+				p.fail(p.nvfp4.Ink2PAttendNVFP4(qs, rs, sinkIn, l.relBias, kc, vc, ks, vs, attnOut, ap, extent, window, cap, sg.pos0, sg.n))
+			}
+		case b.kvFP8Slot(slot) && p.fp8 != nil:
+			codeStride := compute.Ink2FP8KVCodeFloats(cap, hp.KVHeads, hp.HeadDim)
+			scaleStride := compute.Ink2FP8KVScaleFloats(cap, hp.KVHeads)
+			kc, vc := at(b.kc[slot], sg.row*codeStride), at(b.vc[slot], sg.row*codeStride)
+			ks, vs := at(b.ks[slot], sg.row*scaleStride), at(b.vs[slot], sg.row*scaleStride)
+			p.fail(p.fp8.Ink2PQKVPostFP8(qs, rs, ksIn, vsIn, l.qclip, l.relClip, kc, vc, ks, vs, b.kvOverflow, ap, cap, sg.pos0, sg.n))
+			if p.s.err == nil {
+				p.fail(p.fp8.Ink2PAttendFP8(qs, rs, sinkIn, l.relBias, kc, vc, ks, vs, attnOut, ap, extent, window, cap, sg.pos0, sg.n))
+			}
+		case b.half != nil && b.kvHalfSlot(slot):
+			row := inkling2CohortKVRow(sg.row, cap, kvDim, true)
+			kc, vc := at(b.kc[slot], row), at(b.vc[slot], row)
+			p.fail(b.half.Ink2PQKVPostHalf(qs, rs, ksIn, vsIn, l.qclip, l.relClip, kc, vc, ap, cap, sg.pos0, sg.n))
+			if p.s.err == nil {
+				p.fail(b.half.Ink2PAttendHalf(qs, rs, sinkIn, l.relBias, kc, vc, attnOut, ap, extent, window, cap, sg.pos0, sg.n))
+			}
+		default:
+			row := inkling2CohortKVRow(sg.row, cap, kvDim, false)
+			kc, vc := at(b.kc[slot], row), at(b.vc[slot], row)
+			p.fail(p.pd.Ink2PQKVPost(qs, rs, ksIn, vsIn, l.qclip, l.relClip, kc, vc, ap, cap, sg.pos0, sg.n))
+			if p.s.err == nil {
+				p.fail(p.pd.Ink2PAttend(qs, rs, sinkIn, l.relBias, kc, vc, attnOut, ap, extent, window, cap, sg.pos0, sg.n))
+			}
 		}
 	}
 }
@@ -276,19 +304,31 @@ func (b *inkling2Batch) prefillChunk(segs []ink2PrefillSeg, toks [][]int, first 
 	for _, sg := range segs {
 		n = max(n, sg.off+sg.n)
 	}
-	rows := make([]float32, n*h)
+	need := n * h
+	var buf []float32
+	if pooled, ok := ink2PrefillRowsPool.Get().(*[]float32); ok && cap(*pooled) >= need {
+		buf = (*pooled)[:need]
+	} else {
+		buf = make([]float32, need)
+	}
 	for k, sg := range segs {
 		for j, tok := range toks[k] {
-			s.w.TokEmbd.Row(tok, rows[(sg.off+j)*h:(sg.off+j+1)*h])
+			s.w.TokEmbd.Row(tok, buf[(sg.off+j)*h:(sg.off+j+1)*h])
 		}
 	}
-	s.fail(s.dev.Ink2Write(b.in, rows))
+	s.fail(s.dev.Ink2Write(b.in, buf))
+	ink2PrefillRowsPool.Put(&buf)
 	keep, scr, keepFloats, scrFloats := b.p.keep, b.p.scr, b.p.keepFloats, b.p.scrFloats
 	if b.prefillT > b.capC {
 		keep, scr, keepFloats, scrFloats = b.prefillKeep, b.prefillScr, b.prefillKeepFloats, b.prefillScrFloats
 	}
-	p := &ink2Prefill{s: s, pd: b.p.pd, grouped: inkling2GroupedExperts(), in: b.in,
+	p := &ink2Prefill{s: s, pd: b.p.pd, rows: b.p.rows, grouped: inkling2GroupedExperts(), in: b.in,
 		keep: keep, scr: scr, keepFloats: keepFloats, scrFloats: scrFloats}
+	if b.kvMode == Inkling2KVNVFP4 {
+		p.nvfp4, _ = s.be.(compute.Inkling2NVFP4KVDevice)
+	} else if b.kvMode == Inkling2KVFP8 {
+		p.fp8, _ = s.be.(compute.Inkling2FP8KVDevice)
+	}
 	p.T = n
 	p.cohort = &ink2PrefillRows{b: b, segs: segs}
 	p.forward(false)

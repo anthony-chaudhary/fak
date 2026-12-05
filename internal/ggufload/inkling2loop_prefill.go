@@ -415,7 +415,7 @@ func (p *ink2Prefill) mm(m ink2Mat, x ink2Ref) ink2Ref {
 func (p *ink2Prefill) mmMany(ms []ink2Mat, xs []ink2Ref) []ink2Ref {
 	ys := make([]ink2Ref, len(ms))
 	done := make([]bool, len(ms))
-	if p.verify && p.T <= 9 && p.s.err == nil {
+	if (p.verify || p.fewRows) && p.T <= 9 && p.s.err == nil {
 		var err error
 		done, err = inkling2SegsMatMul(p.vd, ms, xs, ys, p.T, p.tmp)
 		p.fail(err)
@@ -508,7 +508,7 @@ func inkling2RowsMatMul(vd compute.Inkling2VerifyDevice, m ink2Mat, x, y ink2Ref
 // Q8_0 weight the gate is applied while x is quantized, so x itself stays unscaled.
 func (p *ink2Prefill) mmGated(m ink2Mat, x, gate ink2Ref, n int) ink2Ref {
 	s := p.s
-	if s.err == nil && p.verify && p.T <= 9 && m.t.Dtype == compute.Q8_0 {
+	if s.err == nil && (p.verify || p.fewRows) && p.T <= 9 && m.t.Dtype == compute.Q8_0 {
 		y := p.tmp(p.T * m.rows)
 		ok, err := p.vd.Ink2VQ8Rows(m.t, x, gate, p.tmp(p.T*(m.cols/4+m.cols/32)), y, p.T, true)
 		if err != nil || ok {

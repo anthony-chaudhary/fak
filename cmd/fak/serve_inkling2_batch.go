@@ -97,7 +97,7 @@ func inkling2CUDAPrefillReady(be compute.Backend, lookup func(string) (string, b
 	}
 	if value, set := lookup("FAK_INKLING2_COHORT_PREFILL_KV"); set {
 		switch strings.ToLower(strings.TrimSpace(value)) {
-		case "f16", "fp16":
+		case "f16", "fp16", "fp8", "e4m3", "e4m3fn", "nvfp4", "fp4", "e2m1":
 		default:
 			return false
 		}
@@ -127,6 +127,29 @@ func inkling2CUDAPrefillKernelLabel(be compute.Backend, lookup func(string) (str
 	return "q8/dense prefill"
 }
 
+func inkling2InheritedBatchKV(lookup func(string) (string, bool)) (string, bool) {
+	if lookup == nil {
+		return "", false
+	}
+	v, ok := lookup("FAK_INKLING2_KV")
+	if !ok {
+		return "", false
+	}
+	switch norm := strings.ToLower(strings.TrimSpace(v)); norm {
+	case "f32", "fp32", "f16", "fp16", "fp8", "e4m3", "e4m3fn", "nvfp4", "fp4", "e2m1":
+		return norm, true
+	default:
+		return "", false
+	}
+}
+
+func inkling2AsyncEmitEnabled(lookup func(string) (string, bool)) bool {
+	if lookup == nil {
+		return true
+	}
+	return !inkling2EnvOptOut(lookup, "FAK_INKLING2_ASYNC_EMIT")
+}
+
 func inkling2CUDAPrefillDefaults(lookup func(string) (string, bool)) func(string) (string, bool) {
 	return func(key string) (string, bool) {
 		if value, set := lookup(key); set {
@@ -136,6 +159,9 @@ func inkling2CUDAPrefillDefaults(lookup func(string) (string, bool)) func(string
 		case "FAK_INKLING2_SERVE_BATCH":
 			return "1", true
 		case "FAK_INKLING2_BATCH_KV", "FAK_INKLING2_COHORT_PREFILL_KV":
+			if kv, ok := inkling2InheritedBatchKV(lookup); ok {
+				return kv, true
+			}
 			return "f16", true
 		case "FAK_INKLING2_BATCH_GAP":
 			return "25ms", true
@@ -144,9 +170,13 @@ func inkling2CUDAPrefillDefaults(lookup func(string) (string, bool)) func(string
 		case "FAK_INKLING2_BATCH_PREFIX_CACHE_MIB":
 			return "4096", true
 		case "FAK_INKLING2_PREFIX_SLOTS":
-			return "4", true
+			return strconv.Itoa(inkling2PrefixSlotsMax), true
 		case "FAK_INKLING2_HOL_BACKFILL_MAX":
 			return "4", true
+		case "FAK_INKLING2_SPEC_CONTENDED_COHORT":
+			return "1", true
+		case "FAK_INKLING2_COHORT_SHARED_PREFIX":
+			return "64", true
 		default:
 			return "", false
 		}
@@ -221,6 +251,59 @@ func (a inkling2Admission) collect(first *inkling2QueuedRequest, queue <-chan *i
 	)
 }
 
+func (a inkling2Admission) collectInflight(first *inkling2QueuedRequest, queue <-chan *inkling2QueuedRequest, inflight func() int64) []*inkling2QueuedRequest {
+	if inflight == nil {
+		return a.collect(first, queue)
+	}
+	if !inkling2RowLive(first) {
+		return nil
+	}
+	clk := a.clock
+	if clk == nil {
+		clk = inkling2RealClock{}
+	}
+	maxW := a.max
+	if maxW <= 0 {
+		maxW = 1
+	}
+	group := []*inkling2QueuedRequest{first}
+	deadline := clk.Now().Add(a.maxWait)
+	for len(group) < maxW {
+		select {
+		case r, ok := <-queue:
+			if !ok {
+				return group
+			}
+			if inkling2RowLive(r) {
+				group = append(group, r)
+			}
+			continue
+		default:
+		}
+		if n := inflight(); n > 0 && int64(len(group)) >= n {
+			return group
+		}
+		wait := min(a.gap, deadline.Sub(clk.Now()))
+		if wait <= 0 {
+			break
+		}
+		fire, stop := clk.After(wait)
+		select {
+		case r, ok := <-queue:
+			stop()
+			if !ok {
+				return group
+			}
+			if inkling2RowLive(r) {
+				group = append(group, r)
+			}
+		case <-fire:
+			return group
+		}
+	}
+	return group
+}
+
 // inkling2RowLive reports whether the row's caller still waits. A row whose caller
 // has gone is completed with the context error; done is buffered and the send is
 // non-blocking, so no reader is ever needed.
@@ -250,22 +333,157 @@ type inkling2QueuedRequest struct {
 // inkling2RowSink is the worker's only path to a caller's emit. Generate closes it
 // before returning early, and close waits out an emit in flight, so the worker can
 // never call emit after its caller has returned.
+const inkling2RowSinkBuf = 64
+
 type inkling2RowSink struct {
-	once  sync.Once
-	inner *cohortbatch.RowSink[int]
-	emit  func(int) bool
+	mu       sync.Mutex
+	inner    *cohortbatch.RowSink[int]
+	emit     func(int) bool
+	async    bool
+	started  bool
+	closed   bool
+	draining bool
+	stopped  atomic.Bool
+	ch       chan int
+	eof      chan struct{}
+	cancel   chan struct{}
+	done     chan struct{}
 }
 
-func (s *inkling2RowSink) sink() *cohortbatch.RowSink[int] {
-	s.once.Do(func() {
-		s.inner = cohortbatch.NewRowSink(s.emit)
-	})
-	return s.inner
+func (s *inkling2RowSink) consume() {
+	defer close(s.done)
+	for {
+		select {
+		case <-s.cancel:
+			return
+		default:
+		}
+		select {
+		case <-s.cancel:
+			return
+		case id := <-s.ch:
+			if !s.stopped.Load() && !s.emit(id) {
+				s.stopped.Store(true)
+			}
+		case <-s.eof:
+			for {
+				select {
+				case <-s.cancel:
+					return
+				default:
+				}
+				select {
+				case id := <-s.ch:
+					if !s.stopped.Load() && !s.emit(id) {
+						s.stopped.Store(true)
+					}
+				default:
+					return
+				}
+			}
+		}
+	}
 }
 
-func (s *inkling2RowSink) send(id int) bool { return s.sink().Send(id) }
+func (s *inkling2RowSink) enableAsync() {
+	s.mu.Lock()
+	if !s.started && !s.closed && !s.draining && s.inner == nil {
+		s.async = true
+	}
+	s.mu.Unlock()
+}
 
-func (s *inkling2RowSink) close() { s.sink().Close() }
+func (s *inkling2RowSink) send(id int) bool {
+	if s.stopped.Load() {
+		return false
+	}
+	s.mu.Lock()
+	if !s.async {
+		if s.inner == nil {
+			s.inner = cohortbatch.NewRowSink(s.emit)
+		}
+		inner := s.inner
+		s.mu.Unlock()
+		return inner.Send(id)
+	}
+	if s.closed || s.draining || s.emit == nil {
+		s.mu.Unlock()
+		return false
+	}
+	if !s.started {
+		s.ch = make(chan int, inkling2RowSinkBuf)
+		s.eof = make(chan struct{})
+		s.cancel = make(chan struct{})
+		s.done = make(chan struct{})
+		s.started = true
+		go s.consume()
+	}
+	select {
+	case s.ch <- id:
+		s.mu.Unlock()
+		return true
+	default:
+	}
+	ch, cancel := s.ch, s.cancel
+	s.mu.Unlock()
+	select {
+	case ch <- id:
+		return !s.stopped.Load()
+	case <-cancel:
+		return false
+	}
+}
+
+func (s *inkling2RowSink) drain() bool {
+	s.mu.Lock()
+	if !s.async {
+		s.mu.Unlock()
+		return s.stopped.Load()
+	}
+	if !s.started || s.closed {
+		s.draining = true
+		s.mu.Unlock()
+		return s.stopped.Load()
+	}
+	if !s.draining {
+		s.draining = true
+		close(s.eof)
+	}
+	done := s.done
+	s.mu.Unlock()
+	<-done
+	return s.stopped.Load()
+}
+
+func (s *inkling2RowSink) close() {
+	s.mu.Lock()
+	if !s.async {
+		if s.inner == nil {
+			s.inner = cohortbatch.NewRowSink(s.emit)
+		}
+		inner := s.inner
+		s.mu.Unlock()
+		inner.Close()
+		return
+	}
+	if s.closed {
+		done := s.done
+		s.mu.Unlock()
+		if done != nil {
+			<-done
+		}
+		return
+	}
+	s.closed = true
+	if !s.started {
+		s.mu.Unlock()
+		return
+	}
+	close(s.cancel)
+	done := s.done
+	s.mu.Unlock()
+	<-done
+}
 
 type inkling2QueuedResult struct {
 	gen agent.Inkling2LoopGeneration
@@ -324,7 +542,8 @@ type inkling2LoopBatchEngine struct {
 	trace         bool
 	// loneCohort serves a lone request as a one-row cohort rather than on the
 	// serialized engine, so it reads and feeds the cohorts' cross-request prefix store
-	loneCohort bool
+	loneCohort               bool
+	setPrefixStoreTenantSalt func(string)
 	// prefixStats reads the prefix store's counters for the trace; nil when it is off
 	prefixStats func() ggufload.Inkling2PrefixStoreStats
 	// ledger is the unified byte ledger shared across slots, cohort arenas, and prefix store.
@@ -354,6 +573,10 @@ type inkling2LoopBatchEngine struct {
 	// while other work waits, so later arrivals can be admitted beside it. Resolved
 	// once in newInkling2LoopBatchEngine; false in newInkling2LoopBatchEngineWith.
 	specContendedCohort bool
+	asyncEmit           bool
+	batchSpecActive     bool
+	cohortsSetServeSpec func(*ggufload.Inkling2ServeSpec)
+	cohortsSpecStats    func() ggufload.Inkling2SpecStats
 	// checkpointUnavailable reads the scalar lane's swallowed-checkpoint count; nil when unset.
 	checkpointUnavailable func() uint64
 	// inflightRequests reports the server's active HTTP request count; when <= 1
@@ -426,7 +649,7 @@ func inkling2ConfigSanityWarnings(lookup func(string) (string, bool), batchEnabl
 			v, _ = lookup("FAK_INKLING2_BATCH_PREFIX_CACHE_MIB")
 		}
 		v = strings.TrimSpace(v)
-		if v == "" || v == "0" {
+		if v == "0" {
 			warnings = append(warnings, "WARNING: batch prefix cache is disabled (FAK_INKLING2_BATCH_PREFIX_CACHE_MIB=0); multi-turn prompts will re-prefill from scratch")
 		}
 	}
@@ -470,6 +693,30 @@ func inkling2HoLBackfillMax(lookup func(string) (string, bool)) int {
 	return n
 }
 
+type inkling2CohortSpecSetter interface {
+	SetServeSpec(*ggufload.Inkling2ServeSpec)
+}
+
+type inkling2CohortSpecStatsProvider interface {
+	BatchSpecStats() ggufload.Inkling2SpecStats
+}
+
+func (e *inkling2LoopBatchEngine) setServeSpec(spec *ggufload.Inkling2ServeSpec) bool {
+	if e == nil || spec == nil || !spec.Active() || e.cohortsSetServeSpec == nil {
+		return false
+	}
+	e.cohortsSetServeSpec(spec)
+	e.batchSpecActive = true
+	return true
+}
+
+func (e *inkling2LoopBatchEngine) BatchSpecStats() ggufload.Inkling2SpecStats {
+	if e == nil || e.cohortsSpecStats == nil {
+		return ggufload.Inkling2SpecStats{}
+	}
+	return e.cohortsSpecStats()
+}
+
 // newInkling2LoopBatchEngine keeps one cohort state for the engine's life: the run
 // worker is its only user.
 func newInkling2LoopBatchEngine(scalar inkling2ScalarGenerate, model *ggufload.Inkling2LoopModel, backend compute.Backend, adm inkling2Admission, contextTokens int, lookup func(string) (string, bool)) *inkling2LoopBatchEngine {
@@ -482,6 +729,7 @@ func newInkling2LoopBatchEngine(scalar inkling2ScalarGenerate, model *ggufload.I
 	e.initialDecodeHeadroom = ggufload.Inkling2InitialDecodeHeadroom(lookup)
 	e.holBackfillMax = inkling2HoLBackfillMax(lookup)
 	e.specContendedCohort = inkling2SpecContendedCohort(lookup)
+	e.asyncEmit = inkling2AsyncEmitEnabled(lookup)
 	_, capBytes := inkling2PrefixCacheFromEnv(lookup)
 	e.ledger = newInkling2ByteLedger(capBytes)
 	e.releaseArenas = cohorts.ReleaseArenas
@@ -491,8 +739,15 @@ func newInkling2LoopBatchEngine(scalar inkling2ScalarGenerate, model *ggufload.I
 	e.fitsMultiRow = cohorts.FitsMultiRow
 	e.cohortAutotuneStats = cohorts.AutotuneStats
 	e.cohortsClose = cohorts.Close
+	if setter, ok := any(cohorts).(inkling2CohortSpecSetter); ok {
+		e.cohortsSetServeSpec = setter.SetServeSpec
+	}
+	if provider, ok := any(cohorts).(inkling2CohortSpecStatsProvider); ok {
+		e.cohortsSpecStats = provider.BatchSpecStats
+	}
 	if on, _ := cohorts.UsePrefixStore(lookup); on {
 		e.loneCohort = true
+		e.setPrefixStoreTenantSalt = cohorts.SetPrefixStoreTenantSalt
 		e.prefixStats = cohorts.PrefixStats
 	}
 	if v, _ := lookup("FAK_INKLING2_TRACE"); v == "1" {
@@ -621,10 +876,13 @@ func (e *inkling2LoopBatchEngine) run() {
 			}
 		}
 		var group []*inkling2QueuedRequest
-		if e.pending == nil && len(e.deferred) == 0 && len(e.queue) == 0 &&
-			e.inflightRequests != nil && e.inflightRequests() <= 1 {
-			if inkling2RowLive(first) {
-				group = []*inkling2QueuedRequest{first}
+		if e.pending == nil && len(e.deferred) == 0 {
+			if len(e.queue) == 0 && e.inflightRequests != nil && e.inflightRequests() <= 1 {
+				if inkling2RowLive(first) {
+					group = []*inkling2QueuedRequest{first}
+				}
+			} else {
+				group = e.admission.collectInflight(first, e.queue, e.inflightRequests)
 			}
 		} else {
 			group = e.admission.collect(first, e.queue)
@@ -677,6 +935,9 @@ func (e *inkling2LoopBatchEngine) execute(group []*inkling2QueuedRequest) {
 		if p := recover(); p != nil {
 			err := fmt.Errorf("inkling2 batch worker panic: %v", p)
 			for _, r := range owned {
+				if r.sink != nil {
+					r.sink.close()
+				}
 				select {
 				case r.done <- inkling2QueuedResult{err: err}:
 				default:
@@ -706,24 +967,57 @@ func (e *inkling2LoopBatchEngine) execute(group []*inkling2QueuedRequest) {
 	if len(greedy) == 0 {
 		return
 	}
-	if len(greedy) == 1 && e.shouldRunScalarLone(greedy[0]) {
-		if e.loneCohort && !e.specActive && e.fitsMultiRow != nil {
-			e.c1LongCtxFallbacks.Add(1)
-		}
-		e.runScalar(greedy[0])
-		return
-	}
-	if e.specActive && e.scalarDropSlots != nil {
-		if err := e.scalarDropSlots(); err != nil {
-			for _, r := range greedy {
-				r.done <- inkling2QueuedResult{err: err}
+	for _, tg := range splitByTenantSalt(greedy) {
+		if len(tg) == 1 && e.shouldRunScalarLone(tg[0]) {
+			if e.loneCohort && !e.specActive && e.fitsMultiRow != nil {
+				e.c1LongCtxFallbacks.Add(1)
 			}
-			return
+			e.runScalar(tg[0])
+			continue
+		}
+		if e.specActive && e.scalarDropSlots != nil {
+			if err := e.scalarDropSlots(); err != nil {
+				for _, r := range tg {
+					r.done <- inkling2QueuedResult{err: err}
+				}
+				continue
+			}
+		}
+		for _, g := range e.splitGroup(tg) {
+			e.runGroup(g, &owned, len(tg) == 1)
 		}
 	}
-	for _, g := range e.splitGroup(greedy) {
-		e.runGroup(g, &owned, len(greedy) == 1)
+}
+
+func splitByTenantSalt(group []*inkling2QueuedRequest) [][]*inkling2QueuedRequest {
+	if len(group) <= 1 {
+		return [][]*inkling2QueuedRequest{group}
 	}
+	firstSalt := inkling2TenantSaltFromContext(group[0].ctx)
+	allSame := true
+	for _, r := range group[1:] {
+		if inkling2TenantSaltFromContext(r.ctx) != firstSalt {
+			allSame = false
+			break
+		}
+	}
+	if allSame {
+		return [][]*inkling2QueuedRequest{group}
+	}
+	var order []string
+	buckets := make(map[string][]*inkling2QueuedRequest)
+	for _, r := range group {
+		salt := inkling2TenantSaltFromContext(r.ctx)
+		if _, ok := buckets[salt]; !ok {
+			order = append(order, salt)
+		}
+		buckets[salt] = append(buckets[salt], r)
+	}
+	out := make([][]*inkling2QueuedRequest, 0, len(order))
+	for _, salt := range order {
+		out = append(out, buckets[salt])
+	}
+	return out
 }
 
 func (e *inkling2LoopBatchEngine) shouldRunScalarLone(r *inkling2QueuedRequest) bool {
@@ -916,6 +1210,8 @@ func inkling2BatchRowResult(br ggufload.Inkling2LoopBatchResult, width int) inkl
 // list of every row it must answer if the run panics.
 type inkling2Cohort struct {
 	width        int
+	tenantSalt   string
+	asyncEmit    bool
 	rows         []*inkling2QueuedRequest
 	owned        *[]*inkling2QueuedRequest
 	answered     []bool
@@ -925,11 +1221,17 @@ type inkling2Cohort struct {
 // request wraps row i of the cohort for the batch: its Done answers the caller the
 // moment the row ends, while the cohort may still be stepping.
 func (c *inkling2Cohort) request(i int, r *inkling2QueuedRequest) ggufload.Inkling2LoopBatchRequest {
+	if c.asyncEmit && c.width >= 2 && r.sink != nil {
+		r.sink.enableAsync()
+	}
 	return ggufload.Inkling2LoopBatchRequest{
 		Context: r.ctx, Prompt: r.prompt, MaxTokens: r.maxNew,
 		Stop: func(token int) bool { return r.stops[token] },
 		Emit: r.sink.send,
 		Done: func(br ggufload.Inkling2LoopBatchResult) {
+			if r.sink != nil && r.sink.drain() {
+				br.Stopped = true
+			}
 			c.answered[i] = true
 			r.done <- inkling2BatchRowResult(br, c.width)
 		},
@@ -963,7 +1265,7 @@ func (e *inkling2LoopBatchEngine) admitQueued(c *inkling2Cohort, maxPositions in
 		if !inkling2RowLive(r) {
 			continue
 		}
-		if r.sample != nil || r.draft != nil || ggufload.Inkling2InitialReservePositions(len(r.prompt), r.maxNew, e.initialDecodeHeadroom)-1 > maxPositions {
+		if r.sample != nil || r.draft != nil || inkling2TenantSaltFromContext(r.ctx) != c.tenantSalt || ggufload.Inkling2InitialReservePositions(len(r.prompt), r.maxNew, e.initialDecodeHeadroom)-1 > maxPositions {
 			if e.pending == nil {
 				e.pending = r
 				if c.holBackfills >= e.holBackfillMax {
@@ -997,8 +1299,12 @@ func (e *inkling2LoopBatchEngine) runBatch(group []*inkling2QueuedRequest, owned
 			return true
 		}
 	}
+	tenantSalt := inkling2TenantSaltFromContext(group[0].ctx)
+	if e.setPrefixStoreTenantSalt != nil {
+		e.setPrefixStoreTenantSalt(tenantSalt)
+	}
 	e.lastCohortWidth.Store(int64(len(group)))
-	c := &inkling2Cohort{width: len(group), rows: append([]*inkling2QueuedRequest(nil), group...), owned: owned, answered: make([]bool, len(group))}
+	c := &inkling2Cohort{width: len(group), tenantSalt: tenantSalt, asyncEmit: e.asyncEmit, rows: append([]*inkling2QueuedRequest(nil), group...), owned: owned, answered: make([]bool, len(group))}
 	reqs := make([]ggufload.Inkling2LoopBatchRequest, len(group))
 	for i, r := range group {
 		reqs[i] = c.request(i, r)
@@ -1021,8 +1327,15 @@ func (e *inkling2LoopBatchEngine) runBatch(group []*inkling2QueuedRequest, owned
 			continue
 		}
 		if fatal == nil && i < len(results) {
-			r.done <- inkling2BatchRowResult(results[i], c.width)
+			br := results[i]
+			if r.sink != nil && r.sink.drain() {
+				br.Stopped = true
+			}
+			r.done <- inkling2BatchRowResult(br, c.width)
 			continue
+		}
+		if r.sink != nil {
+			r.sink.close()
 		}
 		err := fatal
 		if err == nil {

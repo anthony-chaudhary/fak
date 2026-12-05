@@ -60,6 +60,9 @@ func (b *inkling2Batch) saveRow(row int) (*ink2RowCkpt, error) {
 	if row < 0 || row >= b.C {
 		return nil, fmt.Errorf("inkling2 batch: save row %d of %d", row, b.C)
 	}
+	if b.kvQuantized() {
+		return nil, errInkling2RowCkptShape
+	}
 	hp := b.s.hp
 	kvDim := hp.KVHeads * hp.HeadDim
 	pos := b.pos[row]
@@ -105,6 +108,9 @@ func (b *inkling2Batch) restoreRow(row int, ck *ink2RowCkpt) error {
 	}
 	if row < 0 || row >= b.C {
 		return fmt.Errorf("inkling2 batch: restore row %d of %d", row, b.C)
+	}
+	if b.kvQuantized() {
+		return errInkling2RowCkptShape
 	}
 	hp := b.s.hp
 	kvDim := hp.KVHeads * hp.HeadDim

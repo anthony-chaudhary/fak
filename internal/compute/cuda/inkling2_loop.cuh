@@ -53,6 +53,23 @@ struct Ink2Seq {
 #define INK2_SEQ_FIELDS 15
 
 // p advanced to sequence s; a null operand stays null.
+template <class T, bool NVFP4 = false, bool AsymK8V4 = false>
+static __device__ __forceinline__ const void *ink2_scale_row_const(const void *sc, int cap, int kvHeads, int headDim,
+                                                                    int seq) {
+  if (!sc || seq == 0) return sc;
+  if constexpr (NVFP4 || AsymK8V4) {
+    return (const uint8_t *)sc + (size_t)seq * (size_t)cap * (size_t)kvHeads * (size_t)(headDim >> 4);
+  } else if constexpr (sizeof(T) == 1) {
+    return (const float *)sc + (size_t)seq * (size_t)cap * (size_t)kvHeads;
+  }
+  return sc;
+}
+
+template <class T, bool NVFP4 = false, bool AsymK8V4 = false>
+static __device__ __forceinline__ void *ink2_scale_row(void *sc, int cap, int kvHeads, int headDim, int seq) {
+  return const_cast<void *>(ink2_scale_row_const<T, NVFP4, AsymK8V4>(sc, cap, kvHeads, headDim, seq));
+}
+
 template <class T> static __device__ __forceinline__ T *ink2_row(T *p, long long stride, int s) {
   return p ? p + stride * (long long)s : p;
 }
@@ -531,8 +548,10 @@ __global__ void k_ink2_conv(const float *x, const float *w, const float *dyn, fl
   resid = ink2_row(resid, sq.resid, seq);
   float xc;
   if (moeDown) {
+    const float *md = moeDown + (size_t)seq * (size_t)moeK * (size_t)n;
+    const float *mw = moeWts + (size_t)seq * (size_t)moeK;
     xc = 0.f;
-    for (int t = 0; t < moeK; ++t) xc = __fadd_rn(xc, __fmul_rn(moeWts[t], moeDown[(size_t)t * n + c]));
+    for (int t = 0; t < moeK; ++t) xc = __fadd_rn(xc, __fmul_rn(mw[t], md[(size_t)t * n + c]));
   } else {
     xc = x[c];
   }
@@ -1057,6 +1076,8 @@ __global__ void k_ink2_qkv_post(float *q, float *r, const float *k, const float 
   v = ink2_row(v, sq.v, seq);
   kcache = ink2_row(kcache, sq.kc, seq);
   vcache = ink2_row(vcache, sq.vc, seq);
+  kscale = ink2_scale_row<T, NVFP4, AsymK8V4>(kscale, cap, kvHeads, headDim, seq);
+  vscale = ink2_scale_row<T, NVFP4, AsymK8V4>(vscale, cap, kvHeads, headDim, seq);
   meta = ink2_row(meta, sq.meta, seq);
   Ink2KVConv cv = cv0;
   cv.dyn[0] = ink2_row(cv.dyn[0], sq.kdyn, seq);
@@ -1142,6 +1163,8 @@ __global__ void __launch_bounds__(INK2_ATT_THREADS) k_ink2_attend(const float *q
   const int cache_lane = ink2_attend_cache_lane<Packed>(meta, seq);
   kcache = ink2_row(kcache, sq.kc, cache_lane);
   vcache = ink2_row(vcache, sq.vc, cache_lane);
+  kscale = ink2_scale_row_const<T, NVFP4, AsymK8V4>(kscale, cap, kvHeads, headDim, cache_lane);
+  vscale = ink2_scale_row_const<T, NVFP4, AsymK8V4>(vscale, cap, kvHeads, headDim, cache_lane);
   scores = ink2_row(scores, sq.scores, seq);
   out = ink2_row(out, sq.out, seq);
   const int kvh = h / (heads / kvHeads);
@@ -1907,6 +1930,16 @@ extern "C" int fcuda_ink2_combine_conv(const float *down, const float *wts, int 
   return ink2_last_error();
 }
 
+extern "C" int fcuda_ink2_combine_conv_seq(const float *down, const float *wts, int k, const float *w, float *hist,
+                                           float *out, const float *resid, int n, int kn, float norm,
+                                           const long long *st, int C) {
+  if (C < 1 || C > 65535) return (int)cudaErrorInvalidValue;
+  const dim3 g((n + 255) / 256, C);
+  FCUDA_TS("k_ink2_conv", g, k_ink2_conv<<<g, 256, 0, g_stream>>>(nullptr, w, nullptr, hist, out, resid, n, 1, kn, norm,
+                                                                   down, wts, k, ink2_seq_strides(st)));
+  return ink2_last_error();
+}
+
 extern "C" int fcuda_ink2_qkv_post(float *q, float *r, const float *k, const float *v, const float *qclip,
                                    const float *rclip, float *kcache, float *vcache, const float *meta, int heads,
                                    int kvHeads, int headDim, int relLen, float qkClip, float relClip, float eps,
@@ -1954,14 +1987,53 @@ extern "C" int fcuda_ink2_qkv_post_seq(float *q, float *r, const float *k, const
   return ink2_last_error();
 }
 
-// fcuda_ink2_qkv_post_fp8 writes per-(token, kvHead) OCP E4M3FN codes and F32 scales.
+extern "C" int fcuda_ink2_qkv_post_fp8_seq(float *q, float *r, const float *k, const float *v, const float *qclip,
+                                           const float *rclip, uint8_t *kcache, uint8_t *vcache, float *kscale,
+                                           float *vscale, int *overflow, const float *meta, int heads, int kvHeads,
+                                           int headDim, int relLen, float qkClip, float relClip, float eps, int global,
+                                           float alpha, float floorTok, int cap, const float *const *conv, float kNorm,
+                                           float vNorm, int kn, const long long *st, int C) {
+  if (headDim < 1 || headDim > 32 * INK2_KV_REGS || kvHeads < 1 || heads < 1 || cap < 1 || C < 1 || C > 65535)
+    return (int)cudaErrorInvalidValue;
+  Ink2KVConv cv = {};
+  if (conv) {
+    cv.w[0] = conv[0];
+    cv.w[1] = conv[1];
+    cv.dyn[0] = conv[2];
+    cv.dyn[1] = conv[3];
+    cv.hist[0] = (float *)conv[4];
+    cv.hist[1] = (float *)conv[5];
+    cv.norm[0] = kNorm;
+    cv.norm[1] = vNorm;
+    cv.kn = kn;
+    cv.on = 1;
+  }
+  const dim3 blocks(heads + 2 * kvHeads, C);
+  FCUDA_TS("k_ink2_qkv_post", blocks, k_ink2_qkv_post<uint8_t><<<blocks, 32, 0, g_stream>>>(
+      q, r, k, v, qclip, rclip, kcache, vcache, meta, heads, kvHeads, headDim, relLen, qkClip, relClip, eps, global,
+      alpha, floorTok, cap, cv, ink2_seq_strides(st), kscale, vscale, overflow));
+  return ink2_last_error();
+}
+
 extern "C" int fcuda_ink2_qkv_post_fp8(float *q, float *r, const float *k, const float *v, const float *qclip,
                                        const float *rclip, uint8_t *kcache, uint8_t *vcache, float *kscale,
                                        float *vscale, int *overflow, const float *meta, int heads, int kvHeads,
                                        int headDim, int relLen, float qkClip, float relClip, float eps, int global,
                                        float alpha, float floorTok, int cap, const float *const *conv, float kNorm,
                                        float vNorm, int kn) {
-  if (headDim < 1 || headDim > 32 * INK2_KV_REGS || kvHeads < 1 || heads < 1 || cap < 1)
+  return fcuda_ink2_qkv_post_fp8_seq(q, r, k, v, qclip, rclip, kcache, vcache, kscale, vscale, overflow, meta, heads,
+                                     kvHeads, headDim, relLen, qkClip, relClip, eps, global, alpha, floorTok, cap, conv,
+                                     kNorm, vNorm, kn, nullptr, 1);
+}
+
+extern "C" int fcuda_ink2_qkv_post_nvfp4_seq(float *q, float *r, const float *k, const float *v, const float *qclip,
+                                             const float *rclip, uint8_t *kcache, uint8_t *vcache, uint8_t *kscale,
+                                             uint8_t *vscale, int *overflow, const float *meta, int heads, int kvHeads,
+                                             int headDim, int relLen, float qkClip, float relClip, float eps,
+                                             int global, float alpha, float floorTok, int cap, const float *const *conv,
+                                             float kNorm, float vNorm, int kn, const long long *st, int C) {
+  if (headDim < 16 || (headDim & 15) != 0 || headDim > 32 * INK2_KV_REGS || kvHeads < 1 || heads < 1 || cap < 1 ||
+      C < 1 || C > 65535)
     return (int)cudaErrorInvalidValue;
   Ink2KVConv cv = {};
   if (conv) {
@@ -1976,40 +2048,22 @@ extern "C" int fcuda_ink2_qkv_post_fp8(float *q, float *r, const float *k, const
     cv.kn = kn;
     cv.on = 1;
   }
-  const dim3 blocks(heads + 2 * kvHeads, 1);
-  FCUDA_TS("k_ink2_qkv_post", blocks, k_ink2_qkv_post<uint8_t><<<blocks, 32, 0, g_stream>>>(
+  const dim3 blocks(heads + 2 * kvHeads, C);
+  FCUDA_TS("k_ink2_qkv_post", blocks, (k_ink2_qkv_post<uint8_t, true><<<blocks, 32, 0, g_stream>>>(
       q, r, k, v, qclip, rclip, kcache, vcache, meta, heads, kvHeads, headDim, relLen, qkClip, relClip, eps, global,
-      alpha, floorTok, cap, cv, Ink2Seq{}, kscale, vscale, overflow));
+      alpha, floorTok, cap, cv, ink2_seq_strides(st), kscale, vscale, overflow)));
   return ink2_last_error();
 }
 
-// fcuda_ink2_qkv_post_nvfp4 writes block-16 packed E2M1 codes and E4M3FN block scales.
 extern "C" int fcuda_ink2_qkv_post_nvfp4(float *q, float *r, const float *k, const float *v, const float *qclip,
                                          const float *rclip, uint8_t *kcache, uint8_t *vcache, uint8_t *kscale,
                                          uint8_t *vscale, int *overflow, const float *meta, int heads, int kvHeads,
                                          int headDim, int relLen, float qkClip, float relClip, float eps, int global,
                                          float alpha, float floorTok, int cap, const float *const *conv, float kNorm,
                                          float vNorm, int kn) {
-  if (headDim < 16 || (headDim & 15) != 0 || headDim > 32 * INK2_KV_REGS || kvHeads < 1 || heads < 1 || cap < 1)
-    return (int)cudaErrorInvalidValue;
-  Ink2KVConv cv = {};
-  if (conv) {
-    cv.w[0] = conv[0];
-    cv.w[1] = conv[1];
-    cv.dyn[0] = conv[2];
-    cv.dyn[1] = conv[3];
-    cv.hist[0] = (float *)conv[4];
-    cv.hist[1] = (float *)conv[5];
-    cv.norm[0] = kNorm;
-    cv.norm[1] = vNorm;
-    cv.kn = kn;
-    cv.on = 1;
-  }
-  const dim3 blocks(heads + 2 * kvHeads, 1);
-  FCUDA_TS("k_ink2_qkv_post", blocks, (k_ink2_qkv_post<uint8_t, true><<<blocks, 32, 0, g_stream>>>(
-      q, r, k, v, qclip, rclip, kcache, vcache, meta, heads, kvHeads, headDim, relLen, qkClip, relClip, eps, global,
-      alpha, floorTok, cap, cv, Ink2Seq{}, kscale, vscale, overflow)));
-  return ink2_last_error();
+  return fcuda_ink2_qkv_post_nvfp4_seq(q, r, k, v, qclip, rclip, kcache, vcache, kscale, vscale, overflow, meta, heads,
+                                       kvHeads, headDim, relLen, qkClip, relClip, eps, global, alpha, floorTok, cap,
+                                       conv, kNorm, vNorm, kn, nullptr, 1);
 }
 
 // fcuda_ink2_qkv_post_asym writes block-16 FP8 K + block-16 NVFP4 V with E4M3FN block scales.
@@ -2098,30 +2152,50 @@ extern "C" int fcuda_ink2_attend_seq(const float *q, const float *r, const float
                          window, cap, scale, sq, C);
 }
 
-// fcuda_ink2_attend_fp8 attends over OCP E4M3FN kcache/vcache with per-(token, kvHead) F32 scales.
+extern "C" int fcuda_ink2_attend_fp8_seq(const float *q, const float *r, const float *sinks, const float *relBias,
+                                         const uint8_t *kcache, const uint8_t *vcache, const float *kscale,
+                                         const float *vscale, double *scores, float *out, const float *meta, int heads,
+                                         int kvHeads, int headDim, int relLen, int extent, int window, int cap,
+                                         float scale, const long long *st, int C) {
+  if (headDim < 1 || headDim > 256 || INK2_ATT_THREADS / headDim > INK2_ATT_GROUPS || kvHeads < 1 || heads < 1 ||
+      cap < 1 || C < 1 || C > 65535)
+    return (int)cudaErrorInvalidValue;
+  if (st && (st[10] & 1) != 0) return (int)cudaErrorInvalidValue;
+  return ink2_attend_seq<uint8_t, false>(q, r, sinks, relBias, kcache, vcache, scores, out, meta, heads, kvHeads,
+                                         headDim, relLen, extent, window, cap, scale, ink2_seq_strides(st), C, kscale,
+                                         vscale);
+}
+
 extern "C" int fcuda_ink2_attend_fp8(const float *q, const float *r, const float *sinks, const float *relBias,
                                      const uint8_t *kcache, const uint8_t *vcache, const float *kscale,
                                      const float *vscale, double *scores, float *out, const float *meta, int heads,
                                      int kvHeads, int headDim, int relLen, int extent, int window, int cap,
                                      float scale) {
-  if (headDim < 1 || headDim > 256 || INK2_ATT_THREADS / headDim > INK2_ATT_GROUPS || kvHeads < 1 || heads < 1 ||
-      cap < 1)
-    return (int)cudaErrorInvalidValue;
-  return ink2_attend_seq<uint8_t, false>(q, r, sinks, relBias, kcache, vcache, scores, out, meta, heads, kvHeads,
-                                         headDim, relLen, extent, window, cap, scale, Ink2Seq{}, 1, kscale, vscale);
+  return fcuda_ink2_attend_fp8_seq(q, r, sinks, relBias, kcache, vcache, kscale, vscale, scores, out, meta, heads,
+                                   kvHeads, headDim, relLen, extent, window, cap, scale, nullptr, 1);
 }
 
-// fcuda_ink2_attend_nvfp4 attends over block-16 packed E2M1 kcache/vcache with E4M3FN scales.
+extern "C" int fcuda_ink2_attend_nvfp4_seq(const float *q, const float *r, const float *sinks, const float *relBias,
+                                           const uint8_t *kcache, const uint8_t *vcache, const uint8_t *kscale,
+                                           const uint8_t *vscale, double *scores, float *out, const float *meta,
+                                           int heads, int kvHeads, int headDim, int relLen, int extent, int window,
+                                           int cap, float scale, const long long *st, int C) {
+  if (headDim < 16 || (headDim & 15) != 0 || headDim > 256 || INK2_ATT_THREADS / headDim > INK2_ATT_GROUPS ||
+      kvHeads < 1 || heads < 1 || cap < 1 || C < 1 || C > 65535)
+    return (int)cudaErrorInvalidValue;
+  if (st && (st[10] & 1) != 0) return (int)cudaErrorInvalidValue;
+  return ink2_attend_seq<uint8_t, true>(q, r, sinks, relBias, kcache, vcache, scores, out, meta, heads, kvHeads,
+                                        headDim, relLen, extent, window, cap, scale, ink2_seq_strides(st), C, kscale,
+                                        vscale);
+}
+
 extern "C" int fcuda_ink2_attend_nvfp4(const float *q, const float *r, const float *sinks, const float *relBias,
                                        const uint8_t *kcache, const uint8_t *vcache, const uint8_t *kscale,
                                        const uint8_t *vscale, double *scores, float *out, const float *meta, int heads,
                                        int kvHeads, int headDim, int relLen, int extent, int window, int cap,
                                        float scale) {
-  if (headDim < 16 || (headDim & 15) != 0 || headDim > 256 || INK2_ATT_THREADS / headDim > INK2_ATT_GROUPS ||
-      kvHeads < 1 || heads < 1 || cap < 1)
-    return (int)cudaErrorInvalidValue;
-  return ink2_attend_seq<uint8_t, true>(q, r, sinks, relBias, kcache, vcache, scores, out, meta, heads, kvHeads,
-                                        headDim, relLen, extent, window, cap, scale, Ink2Seq{}, 1, kscale, vscale);
+  return fcuda_ink2_attend_nvfp4_seq(q, r, sinks, relBias, kcache, vcache, kscale, vscale, scores, out, meta, heads,
+                                     kvHeads, headDim, relLen, extent, window, cap, scale, nullptr, 1);
 }
 
 // fcuda_ink2_attend_asym attends over block-16 FP8 K + block-16 NVFP4 V with E4M3FN block scales.

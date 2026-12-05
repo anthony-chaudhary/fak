@@ -266,6 +266,10 @@ type Inkling2LoopCohorts struct {
 	// autotune observability counters
 	chunkStepdownsTotal atomic.Uint64
 	lastChunkSize       atomic.Int64
+	serveSpec           *Inkling2ServeSpec
+	batchSpec           *inkling2BatchSpec
+	specStats           Inkling2SpecStats
+	batchSpecDrafter    func(row int, prompt []int) inkling2BatchRowDrafter
 }
 
 // Inkling2CohortAutotuneStats reports live chunk step-down and last-chunk
@@ -348,6 +352,10 @@ func (bt *Inkling2LoopCohorts) Close() {
 }
 
 func (bt *Inkling2LoopCohorts) closeDeviceState() {
+	if bt.batchSpec != nil {
+		bt.batchSpec.release()
+		bt.batchSpec = nil
+	}
 	if bt.b != nil || bt.s != nil {
 		bt.device().Reset()
 	}
@@ -365,6 +373,10 @@ func (bt *Inkling2LoopCohorts) closeDeviceState() {
 // single-sequence session can allocate beside the binding instead of beside the
 // widest cohort's KV; the next cohort allocates arenas again.
 func (bt *Inkling2LoopCohorts) ReleaseArenas() {
+	if bt.batchSpec != nil {
+		bt.batchSpec.release()
+		bt.batchSpec = nil
+	}
 	if bt.b == nil {
 		return
 	}
@@ -697,7 +709,11 @@ func (bt *Inkling2LoopCohorts) runCohortRound(reqs []Inkling2LoopBatchRequest, h
 		bt.b.graphReady, bt.b.warm = false, false
 	}
 
-	b.store = bt.store
+	if b.kvQuantized() {
+		b.store = nil
+	} else {
+		b.store = bt.store
+	}
 	started := time.Now()
 	lanes := make([]inkling2BatchLane, len(reqs))
 	results := make([]Inkling2LoopBatchResult, len(reqs))
@@ -803,6 +819,13 @@ func (bt *Inkling2LoopCohorts) runCohortRound(reqs []Inkling2LoopBatchRequest, h
 		}
 		if !b.keepPrefill {
 			b.releasePrefillArenas()
+		}
+		if advanced, err := bt.tryBatchSpecStep(b, lanes); err != nil {
+			fatal = err
+			break
+		} else if advanced {
+			step++
+			continue
 		}
 		for i := range lanes {
 			lane := &lanes[i]

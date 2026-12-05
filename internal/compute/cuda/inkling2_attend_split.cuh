@@ -52,7 +52,9 @@ __global__ void __launch_bounds__(INK2_ATS_WARPS * 32)
   scores = ink2_row(scores, sq.scores, seq);
   out = ink2_row(out, sq.out, seq);
   meta = ink2_row(meta, sq.meta, seq);
-  kcache = ink2_row(kcache, sq.kc, ink2_attend_cache_lane<Packed>(meta, seq));
+  const int cache_lane = ink2_attend_cache_lane<Packed>(meta, seq);
+  kcache = ink2_row(kcache, sq.kc, cache_lane);
+  kscale = ink2_scale_row_const<T, NVFP4, AsymK8V4>(kscale, cap, kvHeads, headDim, cache_lane);
   const int kvh = h / (heads / kvHeads);
   const int kvDim = kvHeads * headDim;
   int first;
@@ -172,7 +174,9 @@ __global__ void __launch_bounds__(INK2_ATT_THREADS)
   r = ink2_row(r, sq.r, seq);
   out = ink2_row(out, sq.out, seq);
   meta = ink2_row(meta, sq.meta, seq);
-  vcache = ink2_row(vcache, sq.vc, ink2_attend_cache_lane<Packed>(meta, seq));
+  const int cache_lane = ink2_attend_cache_lane<Packed>(meta, seq);
+  vcache = ink2_row(vcache, sq.vc, cache_lane);
+  vscale = ink2_scale_row_const<T, NVFP4, AsymK8V4>(vscale, cap, kvHeads, headDim, cache_lane);
   const int kvh = h / (heads / kvHeads);
   int first;
   const int n = ink2_ats_keys(meta, window, cap, &first);
@@ -253,7 +257,9 @@ __global__ void __launch_bounds__(INK2_ATS_TREE_GROUPS * 32)
   r = ink2_row(r, sq.r, seq);
   out = ink2_row(out, sq.out, seq);
   meta = ink2_row(meta, sq.meta, seq);
-  vcache = ink2_row(vcache, sq.vc, ink2_attend_cache_lane<Packed>(meta, seq));
+  const int cache_lane = ink2_attend_cache_lane<Packed>(meta, seq);
+  vcache = ink2_row(vcache, sq.vc, cache_lane);
+  vscale = ink2_scale_row_const<T, NVFP4, AsymK8V4>(vscale, cap, kvHeads, headDim, cache_lane);
   const int kvh = h / (heads / kvHeads);
   int first;
   const int n = ink2_ats_keys(meta, window, cap, &first);
@@ -332,7 +338,9 @@ __global__ void __launch_bounds__(INK2_ATT_THREADS)
   r = ink2_row(r, sq.r, seq);
   out = ink2_row(out, sq.out, seq);
   meta = ink2_row(meta, sq.meta, seq);
-  vcache = ink2_row(vcache, sq.vc, ink2_attend_cache_lane<Packed>(meta, seq));
+  const int cache_lane = ink2_attend_cache_lane<Packed>(meta, seq);
+  vcache = ink2_row(vcache, sq.vc, cache_lane);
+  vscale = ink2_scale_row_const<T, NVFP4, AsymK8V4>(vscale, cap, kvHeads, headDim, cache_lane);
   const int kvh = h / (heads / kvHeads);
   int first;
   const int n = ink2_ats_keys(meta, window, cap, &first);
@@ -406,7 +414,9 @@ __global__ void __launch_bounds__(INK2_ATS_TREE_GROUPS * 32)
   r = ink2_row(r, sq.r, seq);
   out = ink2_row(out, sq.out, seq);
   meta = ink2_row(meta, sq.meta, seq);
-  vcache = ink2_row(vcache, sq.vc, ink2_attend_cache_lane<Packed>(meta, seq));
+  const int cache_lane = ink2_attend_cache_lane<Packed>(meta, seq);
+  vcache = ink2_row(vcache, sq.vc, cache_lane);
+  vscale = ink2_scale_row_const<T, NVFP4, AsymK8V4>(vscale, cap, kvHeads, headDim, cache_lane);
   const int kvh = h / (heads / kvHeads);
   int first;
   const int n = ink2_ats_keys(meta, window, cap, &first);
@@ -510,6 +520,8 @@ __global__ void __launch_bounds__(INK2_FLASH_WARPS * 32, (NVFP4 || sizeof(T) == 
   sinks = ink2_row(sinks, sq.sinks, seq);
   kcache = ink2_row(kcache, sq.kc, seq);
   vcache = ink2_row(vcache, sq.vc, seq);
+  kscale = ink2_scale_row_const<T, NVFP4, false>(kscale, cap, kvHeads, headDim, seq);
+  vscale = ink2_scale_row_const<T, NVFP4, false>(vscale, cap, kvHeads, headDim, seq);
   if constexpr (SingleSplit) {
     scratch = ink2_row(scratch, sq.out, seq);
   } else {

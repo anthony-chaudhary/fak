@@ -37,6 +37,17 @@ type Inkling2BatchDevice interface {
 	Ink2BSoftcapArgmax(logits Ink2Ref, n, ld int, softcap float32, outIdx Ink2Ref, C int) error
 }
 
+type Inkling2BatchCombineConvDevice interface {
+	Ink2BCombineConv(down, wts Ink2Ref, k int, w, hist, out, resid Ink2Ref, n, kn int, norm float32, st Ink2SeqStrides, C int) error
+}
+
+type Inkling2BatchQuantKVDevice interface {
+	Ink2BQKVPostFP8(q, r, k, v, qclip, rclip, kcache, vcache, kscale, vscale, overflow, meta Ink2Ref, p Ink2AttnParams, cap int, cv *Ink2KVConv, st Ink2SeqStrides, C int) error
+	Ink2BAttendFP8(q, r, sinks, relBias, kcache, vcache, kscale, vscale, scores, out, meta Ink2Ref, p Ink2AttnParams, extent, window, cap int, st Ink2SeqStrides, C int) error
+	Ink2BQKVPostNVFP4(q, r, k, v, qclip, rclip, kcache, vcache, kscale, vscale, overflow, meta Ink2Ref, p Ink2AttnParams, cap int, cv *Ink2KVConv, st Ink2SeqStrides, C int) error
+	Ink2BAttendNVFP4(q, r, sinks, relBias, kcache, vcache, kscale, vscale, scores, out, meta Ink2Ref, p Ink2AttnParams, extent, window, cap int, st Ink2SeqStrides, C int) error
+}
+
 // Inkling2BatchMemory is the batched decode's allocator and matmul seam on a device
 // whose general allocator may spill to managed memory.
 type Inkling2BatchMemory interface {

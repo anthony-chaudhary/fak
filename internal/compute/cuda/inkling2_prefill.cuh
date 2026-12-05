@@ -107,6 +107,109 @@ struct Ink2PCtrl {
   float *g[4], *out[4];
 };
 
+template <int R>
+__global__ void __launch_bounds__(256) k_ink2p_ctrl_down_rows(Ink2PCtrl cs, int n, int rank) {
+  ink2_pdl_enter();
+  __shared__ float part[4][8][R];
+  const int r = blockIdx.x, j = blockIdx.y;
+  const int n4 = n >> 2;
+  const float4 *wc = (const float4 *)(cs.W[j] + (size_t)r * 2 * n);
+  const float4 *wm = (const float4 *)(cs.W[j] + (size_t)r * 2 * n + n);
+  const float4 *c4[R], *m4[R];
+  float ssc[R], ssm[R], dc[R], dm[R];
+#pragma unroll
+  for (int t = 0; t < R; ++t) {
+    c4[t] = (const float4 *)(cs.cur[j] + (size_t)t * n);
+    m4[t] = (const float4 *)(cs.msg[j] + (size_t)t * n);
+    ssc[t] = ssm[t] = dc[t] = dm[t] = 0.f;
+  }
+  for (int i = threadIdx.x; i < n4; i += blockDim.x) {
+    const float4 a = wc[i], b = wm[i];
+#pragma unroll
+    for (int t = 0; t < R; ++t) {
+      const float4 c = c4[t][i], m = m4[t][i];
+      ssc[t] = fmaf(c.x, c.x, fmaf(c.y, c.y, fmaf(c.z, c.z, fmaf(c.w, c.w, ssc[t]))));
+      ssm[t] = fmaf(m.x, m.x, fmaf(m.y, m.y, fmaf(m.z, m.z, fmaf(m.w, m.w, ssm[t]))));
+      dc[t] = fmaf(a.x, c.x, fmaf(a.y, c.y, fmaf(a.z, c.z, fmaf(a.w, c.w, dc[t]))));
+      dm[t] = fmaf(b.x, m.x, fmaf(b.y, m.y, fmaf(b.z, m.z, fmaf(b.w, m.w, dm[t]))));
+    }
+  }
+  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+#pragma unroll
+  for (int t = 0; t < R; ++t) {
+    for (int d = 16; d > 0; d >>= 1) {
+      ssc[t] += __shfl_down_sync(0xffffffff, ssc[t], d);
+      ssm[t] += __shfl_down_sync(0xffffffff, ssm[t], d);
+      dc[t] += __shfl_down_sync(0xffffffff, dc[t], d);
+      dm[t] += __shfl_down_sync(0xffffffff, dm[t], d);
+    }
+    if (lane == 0) {
+      part[0][warp][t] = ssc[t];
+      part[1][warp][t] = ssm[t];
+      part[2][warp][t] = dc[t];
+      part[3][warp][t] = dm[t];
+    }
+  }
+  __syncthreads();
+  if (threadIdx.x < R) {
+    const int t = threadIdx.x;
+    double tot[4] = {0, 0, 0, 0};
+    for (int w = 0; w < 8; ++w)
+      for (int v = 0; v < 4; ++v) tot[v] += (double)part[v][w][t];
+    const float sc = (float)(1.0 / sqrt(tot[0] / (double)n + 1e-6));
+    const float sm = (float)(1.0 / sqrt(tot[1] / (double)n + 1e-6));
+    cs.g[j][(size_t)t * rank + r] = (float)((double)sc * tot[2] + (double)sm * tot[3]);
+  }
+}
+
+template <int R>
+__global__ void __launch_bounds__(INK2_CTRL_APPLY_WARPS * 32)
+    k_ink2p_ctrl_apply64_rows(Ink2PCtrl cs, int n) {
+  ink2_pdl_enter();
+  const int j = blockIdx.y;
+  const int lane = threadIdx.x & 31, half = lane >> 4, hl = lane & 15;
+  const int base = (blockIdx.x * INK2_CTRL_APPLY_WARPS + (threadIdx.x >> 5)) * 32;
+  float4 gv[R];
+  float myG[R], myF[R];
+#pragma unroll
+  for (int t = 0; t < R; ++t) {
+    gv[t] = ((const float4 *)(cs.g[j] + (size_t)t * 64))[hl];
+    myG[t] = 0.f;
+    myF[t] = 0.f;
+  }
+#pragma unroll 4
+  for (int s = 0; s < 16; ++s) {
+    const int o = base + 2 * s + half;
+    float4 a = make_float4(0.f, 0.f, 0.f, 0.f), b = a;
+    if (o < n) {
+      a = ((const float4 *)(cs.gain[j] + (size_t)o * 64))[hl];
+      b = ((const float4 *)(cs.forget[j] + (size_t)o * 64))[hl];
+    }
+#pragma unroll
+    for (int t = 0; t < R; ++t) {
+      float gn = fmaf(a.x, gv[t].x, fmaf(a.y, gv[t].y, fmaf(a.z, gv[t].z, a.w * gv[t].w)));
+      float fg = fmaf(b.x, gv[t].x, fmaf(b.y, gv[t].y, fmaf(b.z, gv[t].z, b.w * gv[t].w)));
+      for (int d = 8; d > 0; d >>= 1) {
+        gn += __shfl_xor_sync(0xffffffff, gn, d);
+        fg += __shfl_xor_sync(0xffffffff, fg, d);
+      }
+      if (hl == s) {
+        myG[t] = gn;
+        myF[t] = fg;
+      }
+    }
+  }
+  const int i = base + 2 * hl + half;
+  if (i >= n) return;
+#pragma unroll
+  for (int t = 0; t < R; ++t) {
+    const size_t off = (size_t)t * n + i;
+    const float cur = cs.cur[j][off], msg = cs.msg[j][off];
+    const float f = (float)tanh((double)myF[t]), th = (float)tanh((double)myG[t]);
+    cs.out[j][off] = __fadd_rn(__fsub_rn(cur, __fmul_rn(f, cur)), __fmul_rn(th, msg));
+  }
+}
+
 __global__ void k_ink2p_ctrl_down(Ink2PCtrl cs, int n, int rank) {
   __shared__ float part[4][32];
   const int j = blockIdx.z;
@@ -459,7 +562,7 @@ __global__ void __launch_bounds__(INK2_ATT_THREADS) k_ink2p_attend(const float *
 
 // k_ink2_route per token: block t routes logits row t into ids/wts [t][k].
 __global__ void k_ink2p_route(const float *logits, const float *bias, int *ids, float *wts, int nexp, int k,
-                              float wscale) {
+                              float wscale, float massThresh) {
   __shared__ float probs[INK2_MAX_EXPERTS], sel[INK2_MAX_EXPERTS];
   const int lane = threadIdx.x;
   logits += (size_t)blockIdx.x * nexp;
@@ -497,6 +600,52 @@ __global__ void k_ink2p_route(const float *logits, const float *bias, int *ids, 
     }
     __syncwarp();
   }
+  if (massThresh > 0.f && massThresh < 1.f && k > 2) {
+    if (lane == 0) {
+      float wn[INK2_MAX_TOPK];
+      int ord[INK2_MAX_TOPK];
+      bool keep[INK2_MAX_TOPK];
+      float totalPos = 0.f;
+      const float scaleArg = (wscale != 0.f) ? wscale : 1.f;
+      for (int t = 0; t < k; ++t) {
+        wn[t] = __fmul_rn(__fdiv_rn(w[t], __fadd_rn(sum, 1e-20f)), scaleArg);
+        ord[t] = t;
+        keep[t] = false;
+        if (wn[t] > 0.f) totalPos += wn[t];
+      }
+      if (totalPos > 0.f) {
+        for (int i = 1; i < k; ++i) {
+          int key = ord[i];
+          int j = i - 1;
+          while (j >= 0 && wn[ord[j]] < wn[key]) {
+            ord[j + 1] = ord[j];
+            --j;
+          }
+          ord[j + 1] = key;
+        }
+        float keptSum = 0.f;
+        const float target = massThresh * totalPos;
+        for (int j = 0; j < k; ++j) {
+          int idx = ord[j];
+          keep[idx] = true;
+          if (wn[idx] > 0.f) keptSum += wn[idx];
+          if (j + 1 >= 2 && keptSum >= target) break;
+        }
+        float renorm = (keptSum > 0.f) ? (totalPos / keptSum) : 1.f;
+        for (int t = 0; t < k; ++t) {
+          if (keep[t]) {
+            wts[t] = __fmul_rn(wn[t], renorm);
+          } else {
+            ids[t] = -1;
+            wts[t] = 0.f;
+          }
+        }
+      } else {
+        for (int t = 0; t < k; ++t) wts[t] = wn[t];
+      }
+    }
+    return;
+  }
   for (int t = 0; t < k; ++t) {
     if (t != lane) continue;
     float v = __fdiv_rn(w[t], __fadd_rn(sum, 1e-20f));
@@ -510,7 +659,10 @@ __global__ void k_ink2p_combine(const float *down, const float *wts, float *out,
   if (j >= n) return;
   const size_t t = blockIdx.y;
   float acc = 0.f;
-  for (int s = 0; s < k; ++s) acc = __fadd_rn(acc, __fmul_rn(wts[t * k + s], down[(t * k + s) * n + j]));
+  for (int s = 0; s < k; ++s) {
+    const float w = wts[t * k + s];
+    if (w != 0.f) acc = __fadd_rn(acc, __fmul_rn(w, down[(t * k + s) * n + j]));
+  }
   out[t * n + j] = acc;
 }
 
@@ -539,7 +691,7 @@ __global__ void k_ink2p_scatter_pairs(const int *order, const float *sortedY, fl
 
 __global__ void k_ink2p_bucket_count(const int *ids, int *counts, int n) {
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i < n) atomicAdd(&counts[ids[i]], 1);
+  if (i < n && ids[i] >= 0) atomicAdd(&counts[ids[i]], 1);
 }
 
 // One block: exclusive scan of per-expert counts into offsets and the flat tile list
@@ -948,6 +1100,7 @@ extern "C" int fcuda_ink2p_ctrl_multi(const float *const *cur, const float *cons
                                       float *const *out, int J, int n, int rank, int T) {
   if (J < 1 || J > 4) return (int)cudaErrorInvalidValue;
   Ink2PCtrl cs = {};
+  bool aligned = (n & 3) == 0;
   for (int j = 0; j < J; ++j) {
     cs.cur[j] = cur[j];
     cs.msg[j] = msg[j];
@@ -956,8 +1109,32 @@ extern "C" int fcuda_ink2p_ctrl_multi(const float *const *cur, const float *cons
     cs.forget[j] = forgetW[j];
     cs.g[j] = g[j];
     cs.out[j] = out[j];
+    aligned = aligned && (((uintptr_t)cur[j] | (uintptr_t)msg[j] | (uintptr_t)W[j] | (uintptr_t)gainW[j] |
+                           (uintptr_t)forgetW[j] | (uintptr_t)g[j]) & 15) == 0;
   }
-  FCUDA_TS("k_ink2p_ctrl_down", dim3(rank, T, J), k_ink2p_ctrl_down<<<dim3(rank, T, J), 256, 0, g_stream>>>(cs, n, rank));
+  if (aligned && T >= 1 && T <= 8) {
+    const dim3 dg(rank, J);
+    switch (T) {
+#define INK2P_CD_ROWS_CASE(R) \
+    case R: FCUDA_TS("k_ink2p_ctrl_down_rows", dg, k_ink2p_ctrl_down_rows<R><<<dg, 256, 0, g_stream>>>(cs, n, rank)); break;
+      INK2P_CD_ROWS_CASE(1) INK2P_CD_ROWS_CASE(2) INK2P_CD_ROWS_CASE(3) INK2P_CD_ROWS_CASE(4)
+      INK2P_CD_ROWS_CASE(5) INK2P_CD_ROWS_CASE(6) INK2P_CD_ROWS_CASE(7) INK2P_CD_ROWS_CASE(8)
+#undef INK2P_CD_ROWS_CASE
+    }
+    if (rank == 64) {
+      const dim3 ag((n + INK2_CTRL_APPLY_WARPS * 32 - 1) / (INK2_CTRL_APPLY_WARPS * 32), J);
+      switch (T) {
+#define INK2P_CA_ROWS_CASE(R) \
+      case R: FCUDA_TS("k_ink2p_ctrl_apply64_rows", ag, k_ink2p_ctrl_apply64_rows<R><<<ag, INK2_CTRL_APPLY_WARPS * 32, 0, g_stream>>>(cs, n)); break;
+        INK2P_CA_ROWS_CASE(1) INK2P_CA_ROWS_CASE(2) INK2P_CA_ROWS_CASE(3) INK2P_CA_ROWS_CASE(4)
+        INK2P_CA_ROWS_CASE(5) INK2P_CA_ROWS_CASE(6) INK2P_CA_ROWS_CASE(7) INK2P_CA_ROWS_CASE(8)
+#undef INK2P_CA_ROWS_CASE
+      }
+      return ink2_last_error();
+    }
+  } else {
+    FCUDA_TS("k_ink2p_ctrl_down", dim3(rank, T, J), k_ink2p_ctrl_down<<<dim3(rank, T, J), 256, 0, g_stream>>>(cs, n, rank));
+  }
   const dim3 grid((n + 31) / 32, (T + INK2P_CTRL_TOK - 1) / INK2P_CTRL_TOK, J);
   const size_t smem = ((size_t)rank * 66 + (size_t)INK2P_CTRL_TOK * rank) * sizeof(float);
   const int oe = ink2p_smem_optin((const void *)k_ink2p_ctrl_apply, smem);
@@ -1298,7 +1475,13 @@ extern "C" int fcuda_ink2p_attend_dev(const float *q, const float *r, const floa
 extern "C" int fcuda_ink2p_route(const float *logits, const float *bias, int *ids, float *wts, int nexp, int k,
                                  float wscale, int T) {
   if (nexp > INK2_MAX_EXPERTS || k > INK2_MAX_TOPK || k > nexp) return (int)cudaErrorInvalidValue;
-  FCUDA_TS("k_ink2p_route", T, k_ink2p_route<<<T, 32, 0, g_stream>>>(logits, bias, ids, wts, nexp, k, wscale));
+  float massThresh = 1.0f;
+  if (const char *v = getenv("FAK_INKLING2_PREFILL_EXPERT_MASS")) {
+    char *end = nullptr;
+    float parsed = strtof(v, &end);
+    if (end != v && parsed > 0.f && parsed < 1.0f) massThresh = parsed;
+  }
+  FCUDA_TS("k_ink2p_route", T, k_ink2p_route<<<T, 32, 0, g_stream>>>(logits, bias, ids, wts, nexp, k, wscale, massThresh));
   return ink2_last_error();
 }
 
