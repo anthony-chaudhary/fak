@@ -167,35 +167,68 @@ func v4FlashRMSHeadScale(row []float32, eps float32) {
 // head: q and each key are one HeadDim row. The learnable sink contributes to
 // the softmax DENOMINATOR ONLY, so it can suppress attention without supplying
 // a value.
-func v4FlashSparseAttnHead(q []float32, keys [][]float32, sink float32, scale float32) []float32 {
+func v4FlashSparseAttnHead(q []float32, keys [][]float32, sink float32, scale float32) ([]float32, error) {
+	if !model.Finite32(sink) || !model.Finite32(scale) {
+		return nil, fmt.Errorf("model: non-finite V4 Flash sparse attention sink/scale")
+	}
+	for d, v := range q {
+		if !model.Finite32(v) {
+			return nil, fmt.Errorf("model: non-finite V4 Flash sparse attention q at %d", d)
+		}
+	}
 	out := make([]float32, len(q))
 	if len(keys) == 0 {
-		return out
+		return out, nil
 	}
 	scores := make([]float32, len(keys))
 	m := sink
 	for t, k := range keys {
 		var dot float32
 		for d := range q {
+			if !model.Finite32(k[d]) {
+				return nil, fmt.Errorf("model: non-finite V4 Flash sparse attention key[%d][%d]", t, d)
+			}
 			dot += float32(q[d] * k[d])
 		}
+		if !model.Finite32(dot) {
+			return nil, fmt.Errorf("model: non-finite V4 Flash sparse attention dot at %d", t)
+		}
 		s := float32(dot * scale)
+		if !model.Finite32(s) {
+			return nil, fmt.Errorf("model: non-finite V4 Flash sparse attention score at %d", t)
+		}
 		scores[t] = s
 		if s > m {
 			m = s
 		}
 	}
 	z := float32(math.Exp(float64(sink - m)))
-	for _, s := range scores {
-		z += float32(math.Exp(float64(s - m)))
+	if !model.Finite32(z) {
+		return nil, fmt.Errorf("model: non-finite V4 Flash sparse attention sink exp")
+	}
+	for t, s := range scores {
+		term := float32(math.Exp(float64(s - m)))
+		if !model.Finite32(term) {
+			return nil, fmt.Errorf("model: non-finite V4 Flash sparse attention softmax term at %d", t)
+		}
+		z += term
+	}
+	if !model.Finite32(z) || z == 0 {
+		return nil, fmt.Errorf("model: invalid V4 Flash sparse attention softmax denominator %g", z)
 	}
 	for t := range scores {
 		p := float32(math.Exp(float64(scores[t]-m))) / z
+		if !model.Finite32(p) {
+			return nil, fmt.Errorf("model: non-finite V4 Flash sparse attention weight at %d", t)
+		}
 		for d := range out {
 			out[d] += float32(p * keys[t][d])
+			if !model.Finite32(out[d]) {
+				return nil, fmt.Errorf("model: non-finite V4 Flash sparse attention output at %d", d)
+			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 // v4FlashRatio0Attention runs the published ratio-0 attention forward for one
@@ -254,7 +287,11 @@ func v4FlashRatio0Attention(g V4FlashRatio0Geometry, w V4FlashRatio0Weights, x [
 		for h := 0; h < g.NumHeads; h++ {
 			qh := qPacked[h*g.HeadDim : (h+1)*g.HeadDim]
 			oh := o[h*g.HeadDim : (h+1)*g.HeadDim]
-			copy(oh, v4FlashSparseAttnHead(qh, keys, w.AttnSink[h], float32(1.0/math.Sqrt(float64(g.HeadDim)))))
+			headOut, err := v4FlashSparseAttnHead(qh, keys, w.AttnSink[h], float32(1.0/math.Sqrt(float64(g.HeadDim))))
+			if err != nil {
+				return nil, err
+			}
+			copy(oh, headOut)
 			v4FlashApplyRoPE(oh, g.RopeHeadDim, inv, startPos+i, true)
 		}
 

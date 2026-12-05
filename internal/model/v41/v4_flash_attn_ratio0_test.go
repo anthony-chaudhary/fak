@@ -315,7 +315,10 @@ func TestV4FlashRatio0SinkOnlyAffectsDenominator(t *testing.T) {
 	scale := float32(0.7071)
 
 	t.Run("huge sink drives output to zero", func(t *testing.T) {
-		got := v4FlashSparseAttnHead(q, keys, 1e9, scale)
+		got, err := v4FlashSparseAttnHead(q, keys, 1e9, scale)
+		if err != nil {
+			t.Fatalf("v4FlashSparseAttnHead() error = %v", err)
+		}
 		for i, v := range got {
 			if math.Abs(float64(v)) > 1e-6 {
 				t.Fatalf("elem[%d] = %v with sink=1e9, want ~0", i, v)
@@ -327,7 +330,10 @@ func TestV4FlashRatio0SinkOnlyAffectsDenominator(t *testing.T) {
 		k := []float32{0.3, -0.2, 0.5, 0.4}
 		two := [][]float32{k, k}
 		sink := float32(-0.5)
-		got := v4FlashSparseAttnHead(q, two, sink, scale)
+		got, err := v4FlashSparseAttnHead(q, two, sink, scale)
+		if err != nil {
+			t.Fatalf("v4FlashSparseAttnHead() error = %v", err)
+		}
 		s := v4r0Dot(q, k) * float64(scale)
 		m := math.Max(s, float64(sink))
 		z := math.Exp(float64(sink)-m) + 2*math.Exp(s-m)
@@ -341,7 +347,10 @@ func TestV4FlashRatio0SinkOnlyAffectsDenominator(t *testing.T) {
 
 	t.Run("sink adds no value term", func(t *testing.T) {
 		sink := float32(0.25)
-		got := v4FlashSparseAttnHead(q, keys, sink, scale)
+		got, err := v4FlashSparseAttnHead(q, keys, sink, scale)
+		if err != nil {
+			t.Fatalf("v4FlashSparseAttnHead() error = %v", err)
+		}
 		// Independent reconstruction: keys weighted by exp(s_t-m)/Z, plus a
 		// zero-valued sink slot carrying exp(sink-m)/Z. All mass accounted for.
 		s := make([]float64, len(keys))

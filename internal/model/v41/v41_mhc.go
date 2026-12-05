@@ -52,11 +52,22 @@ func v41MHCSplit(mixes, scale, base []float32, hc, iters int, eps float32) (v41M
 	}
 	out := v41MHCMix{pre: make([]float32, hc), post: make([]float32, hc), comb: make([]float32, hc*hc)}
 	for j := 0; j < hc; j++ {
-		out.pre[j] = sigmoid32(mixes[j]*scale[0]+base[j]) + eps
-		out.post[j] = 2 * sigmoid32(mixes[hc+j]*scale[1]+base[hc+j])
+		preVal := mixes[j]*scale[0] + base[j]
+		postVal := mixes[hc+j]*scale[1] + base[hc+j]
+		if !model.Finite32(preVal) || !model.Finite32(postVal) {
+			return v41MHCMix{}, fmt.Errorf("model: non-finite V41 mHC pre/post at %d", j)
+		}
+		out.pre[j] = sigmoid32(preVal) + eps
+		out.post[j] = 2 * sigmoid32(postVal)
+		if !model.Finite32(out.pre[j]) || !model.Finite32(out.post[j]) {
+			return v41MHCMix{}, fmt.Errorf("model: non-finite V41 mHC pre/post output at %d", j)
+		}
 	}
 	for i := range out.comb {
 		out.comb[i] = mixes[2*hc+i]*scale[2] + base[2*hc+i]
+		if !model.Finite32(out.comb[i]) {
+			return v41MHCMix{}, fmt.Errorf("model: non-finite V41 mHC comb at %d", i)
+		}
 	}
 	for row := 0; row < hc; row++ {
 		start := row * hc
