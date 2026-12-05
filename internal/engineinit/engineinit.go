@@ -90,7 +90,20 @@ func Init(opts Options) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	files, err := render(opts, eng)
+	priorLock, priorLockErr := os.ReadFile(filepath.Join(root, "engine.lock.json"))
+	generatedOwnership := map[string]bool{}
+	var priorComponents []enginekit.ComponentLock
+	if priorLockErr == nil {
+		var prior enginekit.Lockfile
+		if json.Unmarshal(priorLock, &prior) == nil && prior.Generator == generatorID {
+			for path, owner := range prior.Ownership {
+				generatedOwnership[path] = owner == "generated"
+			}
+			priorComponents = prior.Components
+		}
+	}
+
+	files, specDigest, err := render(opts, eng, priorComponents)
 	if err != nil {
 		return Result{}, err
 	}
@@ -103,18 +116,7 @@ func Init(opts Options) (Result, error) {
 		FAKVersion:      opts.FAKVersion,
 		ContractVersion: ContractVersion,
 		Preset:          opts.Preset,
-		SpecDigest:      eng.SpecDigest(),
-	}
-
-	priorLock, priorLockErr := os.ReadFile(filepath.Join(root, "engine.lock.json"))
-	generatedOwnership := map[string]bool{}
-	if priorLockErr == nil {
-		var prior enginekit.Lockfile
-		if json.Unmarshal(priorLock, &prior) == nil && prior.Generator == generatorID {
-			for path, owner := range prior.Ownership {
-				generatedOwnership[path] = owner == "generated"
-			}
-		}
+		SpecDigest:      specDigest,
 	}
 
 	for _, f := range files {
@@ -205,7 +207,7 @@ func resolveSeedEngine(presetID, module string) (enginekit.Engine, error) {
 		Build()
 }
 
-func render(opts Options, eng enginekit.Engine) ([]fileSpec, error) {
+func render(opts Options, eng enginekit.Engine, priorComponents []enginekit.ComponentLock) ([]fileSpec, string, error) {
 	ownership := map[string]string{
 		"go.mod":               "generated",
 		"engine.lock.json":     "generated",
@@ -219,26 +221,34 @@ func render(opts Options, eng enginekit.Engine) ([]fileSpec, error) {
 	if opts.Preset != "" {
 		upgrade = append(upgrade, "--preset", opts.Preset)
 	}
+	spec := eng.Spec()
+	components := mergePinnedComponents(spec.ResolveComponents(opts.FAKVersion), priorComponents)
+	spec = spec.ApplyComponentLocks(components)
+	specDigest, err := spec.Digest()
+	if err != nil {
+		return nil, "", err
+	}
 	lock := enginekit.Lockfile{
 		Schema:          enginekit.LockSchema,
 		Generator:       generatorID,
 		FAKModule:       "github.com/anthony-chaudhary/fak",
 		FAKVersion:      opts.FAKVersion,
 		ContractVersion: ContractVersion,
-		SpecDigest:      eng.SpecDigest(),
+		SpecDigest:      specDigest,
 		Preset:          opts.Preset,
+		Components:      components,
 		Ownership:       ownership,
 		Build:           []string{"go", "build", "-o", "engine-bin", "./cmd/engine"},
 		Run:             []string{"./engine-bin", "--selfcheck", "--json"},
 		Upgrade:         upgrade,
 	}
+	lock.ResolveComponents(opts.FAKVersion)
 	lockBytes, err := json.MarshalIndent(lock, "", "  ")
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	lockBytes = append(lockBytes, '\n')
 
-	spec := eng.Spec()
 	return []fileSpec{
 		{
 			path:      "go.mod",
@@ -273,9 +283,31 @@ func render(opts Options, eng enginekit.Engine) ([]fileSpec, error) {
 		{
 			path:      "README.md",
 			generated: false,
-			body:      renderReadme(opts, spec, eng.SpecDigest()),
+			body:      renderReadme(opts, spec, specDigest),
 		},
-	}, nil
+	}, specDigest, nil
+}
+
+func mergePinnedComponents(current, prior []enginekit.ComponentLock) []enginekit.ComponentLock {
+	if len(prior) == 0 || len(current) == 0 {
+		return current
+	}
+	pinned := make(map[string]enginekit.ComponentLock, len(prior))
+	for _, c := range prior {
+		if (c.PinMode != "" && c.PinMode != enginekit.PinFollowRoot) || c.Override != "" {
+			pinned[c.ID] = c
+		}
+	}
+	for i := range current {
+		if p, ok := pinned[current[i].ID]; ok {
+			current[i].PinMode = p.PinMode
+			current[i].Pin = p.Pin
+			current[i].Override = p.Override
+			current[i].Version = p.Version
+			current[i].ResolvedVersion = p.ResolvedVersion
+		}
+	}
+	return current
 }
 
 func renderMainGo(module, version string) string {

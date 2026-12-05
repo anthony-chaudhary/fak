@@ -64,10 +64,33 @@ type UseCaseProfile struct {
 	PrivacyBoundary string  `json:"privacy_boundary,omitempty"`
 }
 
+// PinMode defines how a component's version is resolved relative to the root engine.
+type PinMode string
+
+const (
+	PinFollowRoot PinMode = "follow-root"
+	PinSemver     PinMode = "semver"
+	PinSHA        PinMode = "sha"
+	PinLocal      PinMode = "local"
+)
+
+func isSupportedPinMode(m PinMode) bool {
+	switch m {
+	case "", PinFollowRoot, PinSemver, PinSHA, PinLocal:
+		return true
+	default:
+		return false
+	}
+}
+
 // Component describes one pluggable module attached to an engine plane.
 type Component struct {
 	ID            string            `json:"id"`
 	Plane         EnginePlane       `json:"plane"`
+	Version       string            `json:"version,omitempty"`
+	PinMode       PinMode           `json:"pin_mode,omitempty"`
+	Pin           string            `json:"pin,omitempty"`
+	Override      string            `json:"override,omitempty"`
 	Compatibility string            `json:"compatibility,omitempty"`
 	Requires      []Capability      `json:"requires,omitempty"`
 	Provides      []Capability      `json:"provides,omitempty"`

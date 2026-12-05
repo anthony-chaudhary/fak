@@ -182,6 +182,9 @@ func (b *Builder) Build() (Engine, error) {
 		if !isSupportedPlane(c.Plane) {
 			return Engine{}, &Error{Code: CodeUnsupported, Op: "component", Err: fmt.Errorf("unsupported plane %q", c.Plane)}
 		}
+		if !isSupportedPinMode(c.PinMode) {
+			return Engine{}, &Error{Code: CodeInvalid, Op: "component", Err: fmt.Errorf("unsupported pin mode %q", c.PinMode)}
+		}
 		key := string(c.Plane) + "/" + c.ID
 		if seen[key] {
 			return Engine{}, &Error{Code: CodeConflict, Op: "component", Err: fmt.Errorf("duplicate component %q", key)}
@@ -263,6 +266,49 @@ func computeSpecDigest(s EngineSpec) (string, error) {
 	}
 	sum := sha256.Sum256(raw)
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+// ResolveComponents resolves each component in the spec against rootVersion.
+func (s EngineSpec) ResolveComponents(rootVersion string) []ComponentLock {
+	if len(s.Components) == 0 {
+		return nil
+	}
+	if rootVersion == "" {
+		rootVersion = s.Version
+	}
+	locks := make([]ComponentLock, 0, len(s.Components))
+	for _, c := range s.Components {
+		locks = append(locks, resolveComponentToLock(c, rootVersion))
+	}
+	return locks
+}
+
+// ApplyComponentLocks returns a copy of the spec with matching component pins applied.
+func (s EngineSpec) ApplyComponentLocks(locks []ComponentLock) EngineSpec {
+	out := cloneEngineSpec(s)
+	if len(locks) == 0 || len(out.Components) == 0 {
+		return out
+	}
+	byID := make(map[string]ComponentLock, len(locks))
+	for _, l := range locks {
+		byID[l.ID] = l
+	}
+	for i := range out.Components {
+		l, ok := byID[out.Components[i].ID]
+		if !ok {
+			continue
+		}
+		out.Components[i].Version = l.Version
+		out.Components[i].PinMode = l.PinMode
+		out.Components[i].Pin = l.Pin
+		out.Components[i].Override = l.Override
+	}
+	return out
+}
+
+// Digest computes the deterministic SHA-256 digest of the EngineSpec.
+func (s EngineSpec) Digest() (string, error) {
+	return computeSpecDigest(s)
 }
 
 func cloneEngineSpec(s EngineSpec) EngineSpec {
