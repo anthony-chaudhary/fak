@@ -6,21 +6,18 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"sync"
 
 	"github.com/anthony-chaudhary/fak/internal/enginegallery"
 	"github.com/anthony-chaudhary/fak/internal/engineinit"
 	"github.com/anthony-chaudhary/fak/internal/pathutil"
-	"github.com/anthony-chaudhary/fak/pkg/enginekit"
-	"github.com/anthony-chaudhary/fak/pkg/enginekit/rsi"
+	"github.com/anthony-chaudhary/fak/pkg/enginekit/climb"
 )
 
 func Run(stdout, stderr io.Writer, argv []string) int {
 	if len(argv) == 0 {
-		fmt.Fprintln(stderr, "usage: fak engine <init|gallery|selfcheck|components|rsi>")
+		fmt.Fprintln(stderr, "usage: fak engine <init|gallery|selfcheck|components|upgrade|climb>")
 		return 2
 	}
 	switch argv[0] {
@@ -32,10 +29,12 @@ func Run(stdout, stderr io.Writer, argv []string) int {
 		return runSelfcheck(stdout, stderr, argv[1:])
 	case "components":
 		return engineinit.RunComponents(stdout, stderr, argv[1:])
-	case "rsi":
-		return runRSI(stdout, stderr, argv[1:])
+	case "upgrade":
+		return engineinit.RunUpgrade(stdout, stderr, argv[1:])
+	case "climb":
+		return climb.RunCLI(stdout, stderr, argv[1:])
 	default:
-		fmt.Fprintln(stderr, "usage: fak engine <init|gallery|selfcheck|components|rsi>")
+		fmt.Fprintln(stderr, "usage: fak engine <init|gallery|selfcheck|components|upgrade|climb>")
 		return 2
 	}
 }
@@ -201,146 +200,4 @@ func encodeJSON(stdout, stderr io.Writer, v any) int {
 		return 1
 	}
 	return 0
-}
-
-func runRSI(stdout, stderr io.Writer, argv []string) int {
-	fs := flag.NewFlagSet("engine rsi", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	target := fs.String("target", "", "live enginekit HTTP URL")
-	objective := fs.String("objective", "minimize_interactive_p95_ttft", "deployment objective x")
-	agentURL := fs.String("agent-url", "", "optional OpenAI-compatible inference URL (e.g. fak serve) driving proposals")
-	agentModel := fs.String("agent-model", "qwen3.8-8b", "model name when --agent-url is set")
-	rounds := fs.Int("rounds", 2, "maximum RSI iterations")
-	demo := fs.Bool("demo", false, "run against an in-process pkg/enginekit deployment with mixed traffic")
-	jsonOut := fs.Bool("json", false, "emit machine-readable JSON")
-	if err := fs.Parse(argv); err != nil {
-		return 2
-	}
-
-	targetURL := *target
-	if *demo {
-		srv, err := startDemoRSIDeployment()
-		if err != nil {
-			fmt.Fprintf(stderr, "fak engine rsi: %v\n", err)
-			return 1
-		}
-		defer srv.Close()
-		targetURL = srv.URL
-	}
-	if targetURL == "" {
-		fmt.Fprintln(stderr, "fak engine rsi: --target or --demo is required")
-		return 2
-	}
-
-	var proposer rsi.Proposer = &rsi.TrafficHeuristicProposer{}
-	if *agentURL != "" {
-		proposer = &rsi.OpenAICompatProposer{
-			AgentURL: *agentURL,
-			Model:    *agentModel,
-		}
-	}
-
-	report, err := rsi.NewDriver().Run(context.Background(), rsi.LoopConfig{
-		TargetURL: targetURL,
-		MaxRounds: *rounds,
-		Objective: rsi.Objective{
-			Name:              *objective,
-			TargetMetric:      "interactive_p95_ttft_ms",
-			Direction:         "minimize",
-			MinImprovementPct: 5.0,
-			Invariants: rsi.Invariants{
-				MinAdmitRate: 0.40,
-			},
-		},
-		Proposer:  proposer,
-		Evaluator: &rsi.TrafficWorkloadEvaluator{},
-	})
-	if err != nil {
-		fmt.Fprintf(stderr, "fak engine rsi: %v\n", err)
-		return 1
-	}
-	if *jsonOut {
-		return encodeJSON(stdout, stderr, report)
-	}
-	fmt.Fprintf(stdout, "ENGINE RSI | PASS=%t | engine=%s proposer=%s baseline=%.2f final=%.2f improvement=%.2f%% kept=%d reverted=%d rejected=%d\n",
-		report.Passed, report.EngineID, report.ProposerName, report.BaselineScore, report.FinalScore, report.ImprovementPct, report.KeptRounds, report.RevertedRounds, report.RejectedRounds)
-	return 0
-}
-
-func startDemoRSIDeployment() (*httptest.Server, error) {
-	eng, err := enginekit.New("rsi-demo-engine", "0.1.0").
-		WithHardware(enginekit.HardwareTarget{Backend: "cuda", Device: "workstation", VRAMGB: 16, Count: 1}).
-		WithModel(enginekit.ModelTarget{ID: "qwen3.8-8b", Family: "qwen3.8", Format: "gguf", Quantization: "q4_k_m", ContextWindow: 32768}).
-		WithUseCase(enginekit.UseCaseProfile{Audience: "ops", UseCase: "mixed-traffic", Workload: "serving", LatencySLOMs: 40}).
-		WithCybernetics(enginekit.CyberneticsPolicy{
-			Enabled:   true,
-			Mode:      "bounded-pid",
-			Objective: "minimize_tau",
-			Guardrails: enginekit.ControlGuardrails{
-				Enabled:              true,
-				MinBatchSize:         1,
-				MaxBatchSize:         8,
-				MinDraftDepth:        0,
-				MaxDraftDepth:        4,
-				MinConcurrency:       1,
-				MaxConcurrency:       4,
-				AllowedKVTIers:       []string{"fp8", "fp16"},
-				CooldownSteps:        2,
-				HysteresisPct:        5.0,
-				RollbackOnRegression: true,
-			},
-		}).
-		WithCyber(enginekit.CyberPolicy{
-			Posture:        enginekit.CyberFailClosed,
-			LockedFloors:   []string{"zero_egress", "signed_receipts"},
-			ZeroEgress:     true,
-			SignedReceipts: true,
-		}).
-		Build()
-	if err != nil {
-		return nil, err
-	}
-
-	var mu sync.Mutex
-	kvPressure := 0.85
-
-	runner := enginekit.NewRunner(eng, enginekit.Hooks{
-		DecodeStep: func(_ context.Context, _ enginekit.EngineSpec, req enginekit.TurnRequest, _ enginekit.ScheduleDecision, state enginekit.ControlState) (enginekit.DecodeResult, error) {
-			mu.Lock()
-			defer mu.Unlock()
-			if req.Metadata["workload"] == "background" {
-				kvPressure = 0.88
-				return enginekit.DecodeResult{
-					Tokens:        req.MaxTokens,
-					Text:          "bg-ok",
-					TauMsPerTok:   14.0,
-					FSpecMsPerTok: 12.0,
-					TTFTMs:        95.0,
-					KVPressure:    kvPressure,
-				}, nil
-			}
-			ttft := 70.0 + float64(state.BatchSize)*10.0
-			if req.Metadata["rsi.prefix_pin"] == "true" {
-				ttft -= 45.0
-			}
-			if req.Metadata["rsi.kv_eviction"] == "lru-pinned" {
-				ttft -= 12.0
-				kvPressure = 0.45
-			} else if req.Metadata["rsi.kv_eviction"] == "fifo" {
-				ttft += 20.0
-			}
-			if ttft < 8.0 {
-				ttft = 8.0
-			}
-			return enginekit.DecodeResult{
-				Tokens:        req.MaxTokens,
-				Text:          "int-ok",
-				TauMsPerTok:   8.0,
-				FSpecMsPerTok: 6.5,
-				TTFTMs:        ttft,
-				KVPressure:    kvPressure,
-			}, nil
-		},
-	})
-	return httptest.NewServer(enginekit.NewHTTPHandler(runner)), nil
 }
