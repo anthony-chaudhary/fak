@@ -3008,24 +3008,6 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
----
-
-Portions of this product are conceptually informed by NVIDIA/OpenShell (https://github.com/NVIDIA/OpenShell, pinned, Apache-2.0), NVIDIA/SkillSpector (https://github.com/NVIDIA/SkillSpector, pinned, Apache-2.0), and NVIDIA/kvpress (https://github.com/NVIDIA/kvpress, pinned, Apache-2.0). Changes were made; no upstream code was copied.
-
----
-
-Portions of this product are adapted from sgl-project/sglang (https://github.com/sgl-project/sglang, pinned, Apache-2.0, `dsa_backend_mtp_precompute.py` and `kimi_k3.py`). Changes were made.
-
-## mtplx
-
-Clean-room design reference from youssofal/mtplx: https://github.com/youssofal/mtplx. Implemented independently without copying upstream code.
-
-SPDX-License-Identifier: Apache-2.0
-
----
-
-Portions of this product are conceptually informed by NVIDIA/RULER (https://github.com/NVIDIA/RULER, pinned, Apache-2.0). Changes were made; no upstream code was copied.
-
 ## casper-hansen/AutoAWQ_kernels
 
 Portions of this product are adapted from casper-hansen/AutoAWQ_kernels: https://github.com/casper-hansen/AutoAWQ_kernels. Changes were made.
@@ -3064,22 +3046,13 @@ SPDX-License-Identifier: Apache-2.0
 
 ## tensorfish/squid5090
 
-- **Repository:** https://github.com/tensorfish/squid5090
-- **Revision:** 
-- **License:** Apache License, Version 2.0
-- **Scope note:** Changes were made. Prefix checkpoint caching is adapted in Go; policy-excluded components from upstream are not used.
+Portions of this product are adapted from tensorfish/squid5090: https://github.com/tensorfish/squid5090. Changes were made.
 
-> Copyright (c) tensorfish/squid5090 contributors
->
-> Upstream NOTICE attributions:
-> - `satellitedown/inkling-2-mini-abliterated-ingine` (Apache-2.0)
-> - `AtomicBot-ai/atomic-engine` (MIT)
-> - `sybil-solutions/inference-optimisation-skill`
->
-> Licensed under the Apache License, Version 2.0 (the "License"); you may not use this work except in compliance with the License. You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
+Copyright (c) tensorfish/squid5090 contributors
+SPDX-License-Identifier: Apache-2.0
 
 ## andylizf/open-daytona
 
-Portions of `internal/sandbox/oci` (default-deny egress SNI proxy and polled rootless memory limit enforcer) are adapted from `andylizf/open-daytona`: https://github.com/andylizf/open-daytona. Changes were made.
+Portions of this product are adapted from andylizf/open-daytona: https://github.com/andylizf/open-daytona. Changes were made.
 
 SPDX-License-Identifier: Apache-2.0
