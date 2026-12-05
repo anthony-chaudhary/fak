@@ -428,6 +428,53 @@ func (t *Tree) UnpinNode(n *node) {
 	if n == nil {
 		return
 	}
+	wasPinned := isNodePermanentlyPinned(n)
+	attached := t != nil && t.nodeAttached(n)
+	if wasPinned && attached && hasPinnedDescendant(n, nil) {
+		return
+	}
+	clearNodePin(n)
+	if !wasPinned || !attached {
+		return
+	}
+	for prev, p := n, n.parent; p != nil && p.parent != nil; prev, p = p, p.parent {
+		if hasPinnedDescendant(p, prev) {
+			break
+		}
+		if isNodePermanentlyPinned(p) {
+			clearNodePin(p)
+		}
+	}
+}
+
+func isNodePermanentlyPinned(n *node) bool {
+	return n != nil && (n.pinned || (n.tierSet && n.tier == Tier0PinnedRoot))
+}
+
+func hasPinnedDescendant(n, skip *node) bool {
+	if n == nil {
+		return false
+	}
+	var stack []*node
+	for _, c := range n.children {
+		if c != skip {
+			stack = append(stack, c)
+		}
+	}
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if isNodePermanentlyPinned(cur) {
+			return true
+		}
+		for _, c := range cur.children {
+			stack = append(stack, c)
+		}
+	}
+	return false
+}
+
+func clearNodePin(n *node) {
 	n.pinned = false
 	n.tier = Tier2IdleSubagent
 	n.tierSet = false
