@@ -42,6 +42,12 @@ func SelectiveStateUpdateDecode(
 	if stateBatchIndices != nil && len(stateBatchIndices) != batch {
 		return nil, errors.New("compute: stateBatchIndices length mismatch")
 	}
+	if d != nil && len(d) != dim {
+		return nil, errors.New("compute: d length mismatch")
+	}
+	if z != nil && len(z) != batch*dim {
+		return nil, errors.New("compute: z length mismatch")
+	}
 	out := make([]float32, batch*dim)
 	for bi := 0; bi < batch; bi++ {
 		slot := bi

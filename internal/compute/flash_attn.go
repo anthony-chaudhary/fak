@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sync"
 )
 
 // AttentionTopology classifies the multi-head attention topology.
@@ -107,6 +108,7 @@ type OnlineSoftmaxStats struct {
 // and partial output accumulators (O) entirely within SIMD registers/local variables,
 // achieving strict O(1) intermediate DRAM allocation.
 type FlashAttentionEngine struct {
+	mu                         sync.Mutex
 	cfg                        FlashAttentionConfig
 	tile                       TileConfig
 	stats                      OnlineSoftmaxStats
@@ -180,6 +182,8 @@ func (e *FlashAttentionEngine) AllocatedBytes() int64 {
 
 // Stats returns a copy of the current execution and online softmax statistics.
 func (e *FlashAttentionEngine) Stats() OnlineSoftmaxStats {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	return e.stats
 }
 
@@ -440,6 +444,7 @@ func (e *FlashAttentionEngine) Execute(q, k, v []float32, qTokens, kvTokens int)
 	// Naive attention requires writing and reading nH * qTokens * kvTokens float32s
 	dramBytesSaved := int64(2 * nH * qTokens * kvTokens * 4)
 
+	e.mu.Lock()
 	e.stats = OnlineSoftmaxStats{
 		RunningMax:                 lastMax,
 		RunningSum:                 lastSum,
@@ -451,6 +456,7 @@ func (e *FlashAttentionEngine) Execute(q, k, v []float32, qTokens, kvTokens int)
 		DRAMAccessSavedBytes:       dramBytesSaved,
 	}
 	e.ExecutionCount++
+	e.mu.Unlock()
 
 	return out, nil
 }
@@ -488,6 +494,9 @@ func (e *FlashAttentionEngine) ExecuteMLA(
 	wUK, wUV []float32,
 	qTokens, kvTokens int,
 ) ([]float32, error) {
+	if qTokens <= 0 || kvTokens <= 0 {
+		return nil, fmt.Errorf("compute: invalid MLA tokens qTokens=%d kvTokens=%d", qTokens, kvTokens)
+	}
 	nH := e.cfg.NumQueryHeads
 	hd := e.cfg.HeadDim
 	vd := e.cfg.ValueDim
@@ -502,6 +511,21 @@ func (e *FlashAttentionEngine) ExecuteMLA(
 	dNope := hd - dr
 	if dNope < 0 {
 		return nil, fmt.Errorf("compute: invalid MLA dimensions: HeadDim=%d < DecoupledRopeDim=%d", hd, dr)
+	}
+	if len(q) < qTokens*nH*hd {
+		return nil, fmt.Errorf("compute: q buffer too small: got %d, want %d", len(q), qTokens*nH*hd)
+	}
+	if len(kvLatent) < kvTokens*dc {
+		return nil, fmt.Errorf("compute: kvLatent buffer too small: got %d, want %d", len(kvLatent), kvTokens*dc)
+	}
+	if len(kRope) < kvTokens*dr {
+		return nil, fmt.Errorf("compute: kRope buffer too small: got %d, want %d", len(kRope), kvTokens*dr)
+	}
+	if len(wUK) < dc*nH*dNope {
+		return nil, fmt.Errorf("compute: wUK buffer too small: got %d, want %d", len(wUK), dc*nH*dNope)
+	}
+	if len(wUV) < dc*nH*vd {
+		return nil, fmt.Errorf("compute: wUV buffer too small: got %d, want %d", len(wUV), dc*nH*vd)
 	}
 
 	// Decompress keys and values on-the-fly or into resident head tiles without quadratic DRAM scratchpad
