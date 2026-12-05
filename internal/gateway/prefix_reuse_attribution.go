@@ -44,6 +44,16 @@ const (
 
 type prefixReuseSessionKey struct{}
 
+func taskTreeID(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if parent := strings.TrimSpace(r.Header.Get(ParentTaskHeader)); parent != "" {
+		return parent
+	}
+	return strings.TrimSpace(r.Header.Get(TaskIDHeader))
+}
+
 // harnessSessionID returns the harness-supplied launch session id: X-Fak-Session-Id, else
 // X-Trace-Id. A minted per-request trace is deliberately NOT a fallback — it would make
 // every turn its own session and the attribution meaningless.
@@ -52,6 +62,9 @@ func harnessSessionID(r *http.Request) string {
 		return ""
 	}
 	if id := strings.TrimSpace(r.Header.Get("X-Fak-Session-Id")); id != "" {
+		return id
+	}
+	if id := taskTreeID(r); id != "" {
 		return id
 	}
 	return strings.TrimSpace(r.Header.Get("X-Trace-Id"))
@@ -112,6 +125,8 @@ type prefixReuseAttribution struct {
 	coldTurns, sameTurns, crossTurns uint64
 	unknownTurns                     uint64
 	reportedPromptTokens             uint64
+	multiturnLargeHit                uint64
+	multiturnLargeMiss               uint64
 }
 
 var prefixReuseSeed = maphash.MakeSeed()
@@ -174,6 +189,13 @@ func (a *prefixReuseAttribution) observeTurn(session string, conv uint64, prompt
 	a.crossTokens += cross
 	if reported {
 		a.reportedPromptTokens += uint64(promptTokens)
+		if prior > 0 && promptTokens >= 4096 {
+			if matchedTokens > 0 {
+				a.multiturnLargeHit++
+			} else {
+				a.multiturnLargeMiss++
+			}
+		}
 	}
 	origin := prefixReuseCold
 	switch {
@@ -227,6 +249,8 @@ type prefixReuseSnapshot struct {
 	coldTurns, sameTurns, crossTurns uint64
 	unknownTurns                     uint64
 	reportedPromptTokens             uint64
+	multiturnLargeHit                uint64
+	multiturnLargeMiss               uint64
 	rollup                           crossAgentRollup
 	coordinators                     int
 }
@@ -237,6 +261,7 @@ func (a *prefixReuseAttribution) snapshot() prefixReuseSnapshot {
 		sameTokens: a.sameTokens, crossTokens: a.crossTokens,
 		coldTurns: a.coldTurns, sameTurns: a.sameTurns, crossTurns: a.crossTurns,
 		unknownTurns: a.unknownTurns, reportedPromptTokens: a.reportedPromptTokens,
+		multiturnLargeHit: a.multiturnLargeHit, multiturnLargeMiss: a.multiturnLargeMiss,
 	}
 	ledger := a.ledger
 	a.mu.Unlock()
@@ -308,5 +333,9 @@ func (s *Server) writePrefixReuseAttributionMetrics(b *strings.Builder) {
 	writeHelpType(b, "fak_gateway_kv_prefix_cross_agent_shared_tokens",
 		"Subagent prompt tokens served from a prefix another conversation prefilled, retained in the cross-agent reuse ledger.", "gauge")
 	fmt.Fprintf(b, "fak_gateway_kv_prefix_cross_agent_shared_tokens %d\n", snap.rollup.CrossAgentSharedTokens)
+	writeHelpType(b, "fak_gateway_multiturn_large_prompt_total",
+		"Multi-turn large prompts (>=4096 tokens) observed by the gateway, split by KV prefix reuse (hit vs miss).", "counter")
+	fmt.Fprintf(b, "fak_gateway_multiturn_large_prompt_total{reuse=\"hit\"} %d\n", snap.multiturnLargeHit)
+	fmt.Fprintf(b, "fak_gateway_multiturn_large_prompt_total{reuse=\"miss\"} %d\n", snap.multiturnLargeMiss)
 	writeFusionCacheMetrics(b, snap)
 }

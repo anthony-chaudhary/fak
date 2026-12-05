@@ -314,3 +314,32 @@ func TestHTTPMethodsFailedBodyPreserveStatusAndCause(t *testing.T) {
 		}
 	}
 }
+
+func TestWithTaskHeaders(t *testing.T) {
+	var gotTask, gotParent string
+	var hasTask, hasParent bool
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, hasTask = r.Header[fakclient.HeaderTaskID]
+		_, hasParent = r.Header[fakclient.HeaderParentTaskID]
+		gotTask = r.Header.Get(fakclient.HeaderTaskID)
+		gotParent = r.Header.Get(fakclient.HeaderParentTaskID)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(ts.Close)
+
+	c := fakclient.New(ts.URL, fakclient.WithTask(" task-child ", " task-root "))
+	if err := c.Health(context.Background()); err != nil {
+		t.Fatalf("Health with task: %v", err)
+	}
+	if !hasTask || gotTask != "task-child" || !hasParent || gotParent != "task-root" {
+		t.Fatalf("task headers = (%q/%v, %q/%v), want (task-child/true, task-root/true)", gotTask, hasTask, gotParent, hasParent)
+	}
+
+	cEmpty := fakclient.New(ts.URL, fakclient.WithTask(" ", ""))
+	if err := cEmpty.Health(context.Background()); err != nil {
+		t.Fatalf("Health empty task: %v", err)
+	}
+	if hasTask || hasParent {
+		t.Fatalf("empty task headers should be omitted: hasTask=%v hasParent=%v", hasTask, hasParent)
+	}
+}

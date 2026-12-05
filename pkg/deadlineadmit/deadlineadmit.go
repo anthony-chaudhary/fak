@@ -47,6 +47,8 @@ const (
 	// HeaderFakDeadlineMs is the remaining client budget in milliseconds. A
 	// forwarding hop rewrites it with the budget left after its own time.
 	HeaderFakDeadlineMs = "X-Fak-Deadline-Ms"
+	// HeaderFakTaskDeadlineMs is the remaining task-horizon budget in milliseconds.
+	HeaderFakTaskDeadlineMs = "X-Fak-Task-Deadline-Ms"
 	// HeaderRequestTimeout is a client budget in (possibly fractional) seconds.
 	HeaderRequestTimeout = "X-Request-Timeout"
 	// HeaderStainlessTimeout is the client timeout in seconds that the
@@ -95,9 +97,11 @@ func Budget(h http.Header) (budget time.Duration, ok bool) {
 			budget, ok = d, true
 		}
 	}
-	if v := strings.TrimSpace(h.Get(HeaderFakDeadlineMs)); v != "" {
-		if ms, err := strconv.ParseFloat(v, 64); err == nil && finite(ms) {
-			consider(durationFrom(ms, time.Millisecond))
+	for _, name := range [...]string{HeaderFakDeadlineMs, HeaderFakTaskDeadlineMs} {
+		if v := strings.TrimSpace(h.Get(name)); v != "" {
+			if ms, err := strconv.ParseFloat(v, 64); err == nil && finite(ms) {
+				consider(durationFrom(ms, time.Millisecond))
+			}
 		}
 	}
 	for _, name := range [...]string{HeaderRequestTimeout, HeaderStainlessTimeout} {

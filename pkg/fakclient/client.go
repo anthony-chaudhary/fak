@@ -45,13 +45,21 @@ import (
 // response is a small JSON document; 8 MiB is far above any legitimate body.
 const maxResponseBytes = 8 << 20
 
+const (
+	HeaderTaskID         = "X-Fak-Task-Id"
+	HeaderParentTaskID   = "X-Fak-Parent-Task-Id"
+	HeaderTaskDeadlineMs = "X-Fak-Task-Deadline-Ms"
+)
+
 // Client is a fak gateway client. The zero value is not usable; construct one
 // with New. It is safe for concurrent use by multiple goroutines.
 type Client struct {
-	baseURL    string
-	httpClient *http.Client
-	apiKey     string
-	principal  string
+	baseURL      string
+	httpClient   *http.Client
+	apiKey       string
+	principal    string
+	taskID       string
+	parentTaskID string
 }
 
 // Option configures a Client at construction time.
@@ -87,6 +95,14 @@ func WithAPIKey(key string) Option {
 // its change feed to this principal. Empty => single-tenant (every caller shares).
 func WithPrincipal(p string) Option {
 	return func(c *Client) { c.principal = strings.TrimSpace(p) }
+}
+
+// WithTask binds X-Fak-Task-Id and X-Fak-Parent-Task-Id on outbound requests.
+func WithTask(taskID, parentTaskID string) Option {
+	return func(c *Client) {
+		c.taskID = strings.TrimSpace(taskID)
+		c.parentTaskID = strings.TrimSpace(parentTaskID)
+	}
 }
 
 // New returns a Client for the gateway at baseURL (e.g. "http://127.0.0.1:8080").
@@ -360,6 +376,12 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	}
 	if c.principal != "" {
 		req.Header.Set("X-Fak-Principal", c.principal)
+	}
+	if c.taskID != "" {
+		req.Header.Set(HeaderTaskID, c.taskID)
+	}
+	if c.parentTaskID != "" {
+		req.Header.Set(HeaderParentTaskID, c.parentTaskID)
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {

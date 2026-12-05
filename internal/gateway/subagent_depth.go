@@ -12,6 +12,8 @@ const (
 	SessionDepthHeader = "X-Fak-Session-Depth"
 	// ParentSessionHeader identifies the parent session when a subagent omits SessionDepthHeader.
 	ParentSessionHeader = "X-Fak-Parent-Session-Id"
+	TaskIDHeader        = "X-Fak-Task-Id"
+	ParentTaskHeader    = "X-Fak-Parent-Task-Id"
 )
 
 // subagent_depth.go — the gateway-side half of the subagent fan-out depth cap
@@ -74,7 +76,7 @@ func sessionDepthFromRequest(r *http.Request) int {
 			return d
 		}
 	}
-	if strings.TrimSpace(r.Header.Get(ParentSessionHeader)) != "" {
+	if strings.TrimSpace(r.Header.Get(ParentSessionHeader)) != "" || strings.TrimSpace(r.Header.Get(ParentTaskHeader)) != "" {
 		return 1
 	}
 	return 0
