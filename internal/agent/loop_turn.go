@@ -575,6 +575,9 @@ func (r *armRunner) requestModel(ctx context.Context, turn, perTurnCap int) (Mes
 			}
 		}
 	}
+	if ThinkingCapEnabled() && (r.cfg == nil || (r.cfg.reasoningProfile == "" && r.cfg.reasoningEffort == "" && r.cfg.thinkingBudget == nil)) {
+		sampleOpts = append(sampleOpts, ThinkingCapSampleOpts(planned)...)
+	}
 	comp, err := r.completeObservingContinuation(ctx, planned, turnSink, sampleOpts)
 	if err != nil {
 		completionErr := err
