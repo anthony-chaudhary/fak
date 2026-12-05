@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/anthony-chaudhary/fak/internal/codetools"
 	"github.com/anthony-chaudhary/fak/internal/session"
 )
 
@@ -73,6 +74,9 @@ type completedToolCall struct {
 // toolEffectFor fails closed: only calls carrying both native read-only and
 // idempotent attestations may overlap.
 func toolEffectFor(tool string) toolEffectClass {
+	if tool == codetools.ToolRead && armedCodeTools.Load() != nil {
+		return toolEffectSafe
+	}
 	meta := metaFor(tool)
 	if meta["readOnlyHint"] == "true" && meta["idempotentHint"] == "true" {
 		return toolEffectSafe
