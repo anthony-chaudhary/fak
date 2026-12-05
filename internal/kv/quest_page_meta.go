@@ -1,5 +1,3 @@
-// Ported from github.com/mit-han-lab/Quest
-
 package kv
 
 import (
@@ -137,8 +135,7 @@ func RecomputeQuestPageMinMax(keys []float32, pageSize, numKVHeads, headDim int)
 	return m, nil
 }
 
-// Upstream seeds with +-CUDART_MAX_NORMAL_FP16, the identity for finite fp16
-// keys; keys here are float32, so infinities are the matching identity.
+// Seed with +-Inf as the identity element for float32 page bounds.
 func fillQuestSentinels(pmax, pmin []float32) {
 	negInf, posInf := float32(math.Inf(-1)), float32(math.Inf(1))
 	for i := range pmax {

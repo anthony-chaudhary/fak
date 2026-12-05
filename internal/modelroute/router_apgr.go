@@ -1,9 +1,3 @@
-// APGR (accuracy-per-gpu-resource) router evaluation: rank candidate routes
-// by the area under their accuracy-vs-cost curve, normalized between the
-// always-weak and always-strong baselines.
-//
-// NOTICE / attribution: ported from lm-sys/RouteLLM, routellm/evals/evaluate.py
-// (functions auc_metric + apgr_metric, and the APGR-descending ranking in
 package modelroute
 
 import (

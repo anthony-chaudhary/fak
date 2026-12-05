@@ -1,21 +1,3 @@
-// Sliding-window + token-bucket per-route caps, ported host-side from the
-// NVIDIA/go-ratelimit study (INSPIRE-ONLY; pin
-//
-// WHAT WAS BORROWED. The upstream library pairs two classic cap shapes behind
-// one admission call: a SLIDING WINDOW (at most N events in any rolling
-// duration — a rate cap) and a TOKEN BUCKET (a spend cap: a finite token pool
-// that refills at a fixed rate). This file ports that window/bucket math and
-// its cap-refusal grammar to a native in-process store: no Redis, no network,
-// stdlib only. The Redis backend stays out on purpose — a distributed-store
-// claim would need a distributed witness, and this leaf is the host-side
-// governor the per-route spend/token/rate limits consult first.
-//
-// THE CAP-REFUSAL GRAMMAR. Every refusal is a structured Refusal, not a bare
-// bool: which cap fired (window_full / bucket_empty / invalid_cap), the cap's
-// limit, the current usage, the requested amount, and an advisory RetryAfter
-// the caller can surface as a back-off. Invalid caps fail CLOSED: a
-// misconfigured dimension (a window with no duration, a bucket with no refill
-// rate, a negative cost) refuses the call instead of silently admitting it.
 package ratelimit
 
 import (

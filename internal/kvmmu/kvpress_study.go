@@ -1,4 +1,3 @@
-// Conceptual INSPIRE-ONLY seam derived from NVIDIA/kvpress
 // No Python runtime, model weights, or served-token quality claim is made.
 package kvmmu
 

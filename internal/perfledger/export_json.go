@@ -1,10 +1,3 @@
-// export_json.go ports aiperf's non-finite scrub before JSON export to Go.
-//
-// NOTICE: ported from ai-dynamo/aiperf, src/aiperf/exporters/metrics_json_exporter.py
-// (scrub_non_finite before orjson.dumps), pinned at commit
-// nested export payload to JSON null so serialization never fails and the
-// file stays valid JSON. This port walks maps, slices, arrays, pointers and
-// interfaces the same way and marshals the scrubbed tree with encoding/json.
 package perfledger
 
 import (
@@ -14,13 +7,6 @@ import (
 	"reflect"
 )
 
-// ScrubNonFiniteJSON returns a copy of v in which every non-finite float32 or
-// float64 reachable through maps, slices, arrays, pointers and interfaces is
-// replaced by nil, which encoding/json renders as null. Finite values and
-// other leaves are returned unchanged; v itself is never mutated. Structs and
-// values implementing json.Marshaler or encoding.TextMarshaler are treated as
-// opaque leaves, so payloads should be flattened to maps first,
-// mirroring the upstream dump-then-scrub order.
 func ScrubNonFiniteJSON(v any) any {
 	if v == nil {
 		return nil
@@ -29,7 +15,6 @@ func ScrubNonFiniteJSON(v any) any {
 }
 
 // MarshalScrubbedJSON scrubs v with ScrubNonFiniteJSON and encodes it as
-// two-space indented JSON, matching the upstream export layout.
 func MarshalScrubbedJSON(v any) ([]byte, error) {
 	return json.MarshalIndent(ScrubNonFiniteJSON(v), "", "  ")
 }

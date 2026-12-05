@@ -1,35 +1,5 @@
 package radixkv
 
-// prefix_hit.go — which prefix of a hash chain a cache tree can reuse.
-//
-// Ported from modular/modular rust_kv/kv-core/src/prefix_hit.rs at revision
-// vendored near-verbatim under third_party/modular/rust_kv with per-file byte
-// receipts in PINNED-SOURCE.json; see the "Modular" section of
-// THIRD_PARTY_NOTICES.md). Changes were made.
-//
-// The rules here are about attention shape alone. They take residency as a
-// predicate, so the same code answers for any tier: the device pools, or a KV
-// connector reporting what an external store holds. A connector therefore
-// needs no notion of full attention, sliding window or SSM — it reports
-// presence, and this decides what that presence is worth.
-//
-// Two shapes, and they behave differently under narrowing:
-//
-//   - a full-attention group reads its whole history, so its hit is the run
-//     from the root and shortening an answer can never invalidate it;
-//   - a sliding-window group reads only the last blocksInWindow blocks before
-//     wherever the sequence stops, so its hit is a SUFFIX run whose validity
-//     moves with the stopping point. Shortening can invalidate it.
-//
-// That second property is why LongestJointPrefixHit iterates instead of taking
-// a minimum: narrowing for one group can invalidate another's window, which
-// narrows it again.
-//
-// Changes were made: Go closure signatures replace Rust `impl Fn`/`impl FnMut`
-// parameters; LeafShape becomes a fak-native Go type; debug_assert! becomes
-// a panic in LongestSlidingWindowHit. The fixed-point iteration, narrowing rules
-// and per-shape hit rules are ported verbatim.
-
 import "fmt"
 
 // LongestFullAttentionHit returns the run of cached blocks from the root,
@@ -203,7 +173,6 @@ type LeafShape struct {
 	BlocksInWindow int
 }
 
-// LeafKind enumerates the four upstream leaf shapes.
 type LeafKind int
 
 const (

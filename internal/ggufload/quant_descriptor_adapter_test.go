@@ -1,12 +1,6 @@
 package ggufload
 
 // quant_descriptor_adapter_test.go is the witness suite for the W4AFP8
-// foreign-descriptor adapter (ported from vllm-project/vllm,
-// vllm/model_executor/layers/quantization/w4afp8.py@
-// load-time translation of a fixed foreign descriptor onto the canonical W4A8
-// FP8 MoE scheme, the routed-expert tensor-name remap, the int4->uint4b8 byte
-// repack, and the fail-closed refusal of unknown spellings. No model weights
-// are read or written.
 
 import (
 	"bytes"

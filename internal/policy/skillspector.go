@@ -1,6 +1,3 @@
-// Conceptual INSPIRE-ONLY seam derived from NVIDIA/SkillSpector
-// No Python scanner runtime is ported and no completeness claim is made over
-// upstream detection rules.
 package policy
 
 import (

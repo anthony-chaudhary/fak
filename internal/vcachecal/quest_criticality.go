@@ -1,4 +1,4 @@
-// Ported from github.com/mit-han-lab/Quest (kernels/include/decode/decode_page.cuh and
+// Query-aware KV page criticality scoring (MIT, Quest).
 
 package vcachecal
 

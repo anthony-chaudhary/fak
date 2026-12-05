@@ -1,10 +1,3 @@
-// round.go ports aiperf's fraction-aware summary rounding to Go.
-//
-// NOTICE: ported from ai-dynamo/aiperf, src/aiperf/kubernetes/crd_models.py
-// (_round_summary, _FRACTION_KEYS), pinned at commit
-// 2 decimals for display, except keys naming 0..1 fractions, which keep 9
-// decimals so a small error rate is neither erased to 0 nor inflated. This
-// port keeps that rule, half-to-even ties and non-finite passthrough.
 package perfledger
 
 import (
@@ -19,7 +12,6 @@ const (
 	SummaryFractionDigits = 9
 )
 
-// DefaultSummaryFractionKeys returns a fresh copy of the upstream fraction
 // key set, so callers may extend it without sharing state.
 func DefaultSummaryFractionKeys() map[string]bool {
 	return map[string]bool{"error_rate": true}

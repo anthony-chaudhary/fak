@@ -73,8 +73,6 @@ func sliceL2Diff(a, b []float32) float64 {
 	return math.Sqrt(sum)
 }
 
-// Inkling2LoopRKConfig configures optional damped Euler/RK intra-layer
-// sub-stepping (clean-room INSPIRE-ONLY adaptation of rse-looper-1).
 type Inkling2LoopRKConfig struct {
 	Window int     `json:"rk_window"`
 	K      int     `json:"rk_k"`
@@ -86,7 +84,6 @@ func (c *Inkling2LoopRKConfig) Enabled() bool {
 }
 
 // Inkling2LoopPassProbeConfig configures the opt-in pass-shift diagnostic probe
-// for non-default pass overrides (clean-room INSPIRE-ONLY adaptation of rse-looper-3).
 type Inkling2LoopPassProbeConfig struct {
 	Enabled           bool    `json:"enabled"`
 	CollapseThreshold float64 `json:"collapse_threshold"`

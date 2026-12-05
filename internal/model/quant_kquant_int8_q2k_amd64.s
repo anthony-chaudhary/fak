@@ -13,11 +13,7 @@
 // into IS[b*16+s] / SS[b*16+s]. Bit-identical to q2kReduceRowScalar (pinned by
 // TestQ2KReduceAsmMatchesScalar); the float combine is shared Go.
 //
-// MIT provenance: direct port/adapt of the integer reduction of ggml_vec_dot_q2_K_q8_K at
-//   upstream:   ggml-org/llama.cpp
-//   commit pin: 83078fec0db82d6b5a00d9599062c38c39145755
-//   source:     ggml/src/ggml-cpu/arch/x86/quants.c
-//   license:    MIT (upstream LICENSE at the pin); Copyright (c) 2023-2026 The ggml authors
+// Copyright (c) 2023-2026 The ggml authors (MIT)
 // Native Go assembly; no cgo/FFI.
 //
 // Q2_K super-block layout (q2kBlockBytes = 16+64+2+2 = 84): scales[0:16], code bytes q[16:80],

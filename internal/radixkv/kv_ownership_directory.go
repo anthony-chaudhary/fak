@@ -1,12 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-// KV ownership directory contract. Clean-room adaptation of the Redis CAS
-// ownership directory mechanism described in basetenlabs/deepseek-ultrafast
-// crates/kv-transfer/src/directory.rs:43-121 at
-// source-available; idea only). No upstream code is copied: the mechanism -
-// one owner record per KV content digest carrying {epoch, seq, peer}, a
-// mint-once epoch generation that fences late writers, and stale-view
-// refusal - is re-expressed here as a pure host-side contract over an
-// injectable store and clock, testable with no RDMA NIC.
 package radixkv
 
 import (
@@ -100,14 +92,6 @@ type kvOwnershipEntry struct {
 	updated  time.Time
 }
 
-// KVOwnershipDirectory is a pure host-side ownership contract for the
-// remote-transfer tier. It keeps one owner record per KV content digest
-// carrying {epoch, seq, peer}; the epoch is minted once per directory
-// lifetime and fences every late writer still holding a rolled generation;
-// a claim or check presenting a revision that no longer matches its record
-// is refused as stale. The onboarded event channel of the borrowed
-// mechanism is a transport concern and stays with the RDMA tier; this
-// contract is the host-side authority a producer consults before publishing.
 type KVOwnershipDirectory struct {
 	store KVOwnershipStore
 	clock KVOwnershipClock

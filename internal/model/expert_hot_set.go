@@ -169,10 +169,6 @@ func (l *ExpertHotSetLearner) ClearResident(layer, expert int) {
 }
 
 // LoadWarmStartProfile records a saved expert profile's (layer, expert) sequence as the prior-rank
-// tie-breaker of the ported order: position r in the slice is rank r, and the FIRST occurrence
-// fixes a unit's rank (a later duplicate does not move it), matching upstream. Out-of-range pairs
-// — negative layer or expert, this learner's identity guard — are ignored, so a malformed row
-// cannot poison the table. Count is ignored; the profile carries order only.
 func (l *ExpertHotSetLearner) LoadWarmStartProfile(profile []ExpertUsageCount) {
 	if l == nil || len(profile) == 0 {
 		return
@@ -192,14 +188,6 @@ func (l *ExpertHotSetLearner) LoadWarmStartProfile(profile []ExpertUsageCount) {
 	}
 }
 
-// expertUnitLess reports whether a sorts strictly before b under the learner's total order — the
-// rank_learned_profile ordering DIRECT-PORTED from Strata (Niko1221/Strata
-// first, then routing-frequency heat descending, then the prior saved-profile rank ascending (a
-// unit absent from the profile sorts after ranked ones), then the (layer, expert) index ascending.
-// It is a total order, so a warm-start profile breaks ties deterministically regardless of Go's
-// randomized map iteration. Upstream bounds profile pairs by the model's n_layers/n_expert grid;
-// the learner is model-agnostic and applies its established identity guard instead — negative
-// coordinates are out of range and are refused at the mutators above.
 func expertUnitLess(a, b ExpertUsageCount, resident map[expertUsageKey]bool, priorRank map[expertUsageKey]int) bool {
 	ka, kb := expertUsageKey{a.Layer, a.Expert}, expertUsageKey{b.Layer, b.Expert}
 	if ra, rb := resident[ka], resident[kb]; ra != rb {

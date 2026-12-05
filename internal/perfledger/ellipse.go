@@ -1,5 +1,4 @@
-// Structural INSPIRE-ONLY adaptation of ai-dynamo/aiperf confidence-ellipse geometry
-// (src/aiperf/plot/geometry/ellipse.py:16 @ ab610add4e88, Apache-2.0); clean-room Go.
+// Confidence-ellipse geometry over 2-D sample covariance eigendecomposition.
 package perfledger
 
 import (

@@ -1,10 +1,3 @@
-// results_markers.go ports aiperf's fail-closed result-directory markers to Go.
-//
-// NOTICE: ported from ai-dynamo/aiperf, src/aiperf/common/results_markers.py,
-// readable only once its ready marker has been installed, atomically and
-// last; an export brackets itself with a processing marker so a crash leaves
-// the directory reading as not-ready instead of partially ready. Checkpoint
-// artifacts are written incrementally and bypass the gate.
 package perfledger
 
 import (
@@ -40,9 +33,6 @@ var rmarkRunKeyRE = regexp.MustCompile(`\A\d{9,10}(\d{6})?\z`)
 // ValidResultRunKey reports whether key is a well-formed run-directory key.
 func ValidResultRunKey(key string) bool { return rmarkRunKeyRE.MatchString(key) }
 
-// ReadyMarker is the payload of the ready marker. Field order matches the
-// upstream JSON so the encoded bytes are interchangeable; the terminal fields
-// are pointers because an empty string is recorded while nil is omitted.
 type ReadyMarker struct {
 	Ready           bool     `json:"ready"`
 	WasCancelled    bool     `json:"was_cancelled"`
@@ -122,8 +112,6 @@ func WriteReadyMarker(dir string, m ReadyMarker) error {
 	return nil
 }
 
-// rmarkUnescapeLineSeps undoes encoding/json's U+2028/U+2029 escapes, which
-// orjson leaves raw, so marker bytes stay identical to upstream's.
 func rmarkUnescapeLineSeps(b []byte) []byte {
 	out := make([]byte, 0, len(b))
 	for i := 0; i < len(b); i++ {
@@ -184,8 +172,6 @@ func ReadReadyMarkerInfo(dir string) (partial bool, failedExporters []string) {
 	return partial, failedExporters
 }
 
-// rmarkTruthy mirrors Python truthiness over decoded JSON, which is how the
-// upstream reader interprets the optional fields.
 func rmarkTruthy(v any) bool {
 	switch x := v.(type) {
 	case nil:
@@ -205,8 +191,6 @@ func rmarkTruthy(v any) bool {
 	return true
 }
 
-// rmarkPyStr renders a decoded JSON value the way Python's str() does for
-// scalars, so non-string exporter names match upstream byte for byte.
 func rmarkPyStr(v any) string {
 	switch x := v.(type) {
 	case string:

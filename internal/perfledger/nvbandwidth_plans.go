@@ -1,9 +1,3 @@
-// Measurement-plan model for native memory-transport benchmarks, inspired by
-// see THIRD_PARTY_NOTICES.md). INSPIRE-ONLY: the named copy-plan taxonomy
-// (copy initiator x access type x direction), the per-pair bandwidth matrix,
-// and the moment-in-time receipt discipline are re-expressed as a pure-Go
-// plan model. No CUDA kernels are ported and no physical number is claimed
-// from software runs: the values carried here are plan-shape state, not
 // measurements.
 package perfledger
 

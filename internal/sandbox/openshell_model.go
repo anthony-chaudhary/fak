@@ -1,5 +1,3 @@
-// Conceptual INSPIRE-ONLY seam derived from NVIDIA/OpenShell
-// No Rust runtime is ported and no isolation guarantee is claimed without a
 // native escape test.
 package sandbox
 

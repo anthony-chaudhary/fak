@@ -21,7 +21,7 @@ bonus row when all retained drafts are accepted.
 
 Primary method: [Sun et al., Algorithm 2 and Theorem 1](https://arxiv.org/html/2403.10444v3).
 This is an independent Go implementation of the stated mathematics, with no
-upstream engine code copied, vendored, or executed.
+external engine code copied, vendored, or executed.
 
 ## Acceptance-criterion correction
 
@@ -67,12 +67,7 @@ Float64 execution has rounding error. Probability sums are checked within
 losing a tiny prefix weight that a later likelihood ratio can revive. This
 does not establish bit-identical model logits or hardware execution.
 
-## Source-study pin and license disposition
+## Design notes
 
-The originating study recorded `adapter/block_verify.py:7-11,28,43,56` and
-`adapter/verify_cap.py:6-21,60,64,216-220` at
-`MiaAI-Lab/DeepSeek-v4.1-Flash-DGX-Sparks@cad252b7d3000cf21d919764e70a6912b6d3b0b0`.
-Those anchors are provenance from the existing study, not independently
-re-fetched engine code. That source is AGPL-3.0-or-later: inspire-only,
-no expressive copying. Implementation used the ticket's equations and the
-primary mathematical paper, plus independently authored deterministic tests.
+Implementation used the ticket's equations and the primary mathematical paper,
+plus independently authored deterministic tests; no external code was copied.

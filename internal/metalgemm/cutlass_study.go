@@ -1,29 +1,7 @@
 package metalgemm
 
-// cutlass_study.go is an INSPIRE-ONLY, host-side template-study model of the
-// NVIDIA/cutlass tiling, collective-mainloop, and NVFP4 tensor-core kernel
-// templates that fak's physical W4A16 decoder item and the NVFP4 device-queue
-// family assume. It pins the exact upstream files (path:line at a fixed commit)
-// that a native CUDA kernel would adapt, and it records the template shapes
-// (tile-scheduler kinds, warp roles, mainloop/epilogue contracts, scale-factor
-// chunk layouts, TMEM capacity, MMA tile shapes) as load-bearing Go data.
-//
-// This is a template study only: it ports no kernel, makes no device speed
-// claim, touches no GPU, and uses no network or external dependency. Its value
-// is that the shape of the upstream design is asserted by a host test
-// (TestCutlassStudy) and fail-closed-validated for tile configs, so a future
-// CUDA port cannot silently drift from the pinned upstream reference.
-//
-// Provenance: lifted from the deep study
-// docs/research/STUDY-NVIDIA-CUTLASS-2026-11-06.md (fak-private), pinned at
-// NVIDIA-EULA and INSPIRE-ONLY, so nothing here is copied from it.
-
-// CutlassStudyPin is one pinned upstream reference: a file path and line in the
-// pinned NVIDIA/cutlass tree that a native CUDA kernel would adapt.
 type CutlassStudyPin struct {
-	// Path is the repo-relative upstream path (e.g. "include/cutlass/gemm/kernel/sm100_tile_scheduler.hpp").
 	Path string
-	// Line is the 1-based line number at the pinned commit.
 	Line int
 	// Role is the short mechanism this pin names (e.g. "CLC query pipeline").
 	Role string
@@ -64,7 +42,6 @@ func (k TileSchedulerKind) String() string {
 	}
 }
 
-// TileSchedulerPin pins one tile-scheduler template to its upstream file.
 type TileSchedulerPin struct {
 	Kind         TileSchedulerKind
 	Arch         string // "sm90" or "sm100"
@@ -151,8 +128,6 @@ type W4A16DecoderTemplate struct {
 	UpstreamFiles    []CutlassStudyPin
 }
 
-// CutlassStudy is the assembled template-study model: the pinned upstream
-// commit plus every template shape a native CUDA port would adapt.
 type CutlassStudy struct {
 	Repo       string
 	Pin        string
@@ -163,17 +138,13 @@ type CutlassStudy struct {
 	W4A16      W4A16DecoderTemplate
 }
 
-// cutlassStudyPin is the pinned upstream commit for every reference in this
-// model.
 const cutlassStudyPin = "b2f249acd20392beeb16f5e5a31f4f1a4e38b3bd"
 
-// CutlassStudyModel returns the pinned template-study model. It is a pure
-// literal: the shapes are the load-bearing datum, asserted by TestCutlassStudy.
 func CutlassStudyModel() CutlassStudy {
 	return CutlassStudy{
 		Repo:    "NVIDIA/cutlass",
 		Pin:     cutlassStudyPin,
-		License: "BSD-3-Clause (include/ tree); python/CuTeDSL is NVIDIA-EULA, INSPIRE-ONLY",
+		License: "BSD-3-Clause (include/ tree); python/CuTeDSL is NVIDIA-EULA",
 		Schedulers: []TileSchedulerPin{
 			{
 				Kind:      TileSchedulerStaticPersistent,
@@ -298,9 +269,6 @@ func CutlassStudyModel() CutlassStudy {
 	}
 }
 
-// PinnedSchedulerFor returns the pinned tile-scheduler template of the given
-// kind, or false if the kind is unknown. It is the lookup a CUDA port uses to
-// find the exact upstream file to adapt.
 func PinnedSchedulerFor(kind TileSchedulerKind) (TileSchedulerPin, bool) {
 	for _, s := range CutlassStudyModel().Schedulers {
 		if s.Kind == kind {
@@ -321,9 +289,6 @@ func PinnedMainloopFor(arch string) (CollectiveMainloopPin, bool) {
 	return CollectiveMainloopPin{}, false
 }
 
-// CutlassStudyFiles returns the full, de-duplicated list of upstream files a
-// native CUDA kernel would adapt, in a stable order. It is the "exact upstream
-// files" record the ticket asks for.
 func CutlassStudyFiles() []CutlassStudyPin {
 	seen := make(map[string]bool)
 	var out []CutlassStudyPin

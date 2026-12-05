@@ -1,5 +1,3 @@
-// Ported from github.com/dgraph-io/ristretto (sketch.go, policy.go, z/bbloom.go
-
 package radixkv
 
 import (
@@ -28,9 +26,6 @@ type TinyLFUCandidate struct {
 // TinyLFUSample is the eviction sample size ristretto's policy compares against.
 const TinyLFUSample = 5
 
-// NewTinyLFUAdmission sizes the sketch to numCounters (rounded up to a power of two, at
-// least 2 so a counter row is never empty) and the doorkeeper for numCounters entries at
-// a 1% false-positive rate. seed replaces upstream's wall-clock seeding so runs replay.
 func NewTinyLFUAdmission(numCounters int64, seed int64) *TinyLFUAdmission {
 	if numCounters <= 0 {
 		panic("radixkv: TinyLFUAdmission needs numCounters > 0")
@@ -86,12 +81,6 @@ func (a *TinyLFUAdmission) reset() {
 	a.freq.reset()
 }
 
-// Admit decides whether an incoming key of the given cost enters a cache of maxCost
-// currently holding used cost. Under pressure it repeatedly samples up to TinyLFUSample
-// residents, and evicts the lowest-estimate one while the incoming estimate is at least
-// that victim's; it rejects as soon as a sampled minimum out-scores the incoming key.
-// Victims evicted before a rejection stay evicted, matching upstream: they are returned
-// either way. Residents are sampled in slice order where upstream draws from map order.
 func (a *TinyLFUAdmission) Admit(key uint64, cost, used, maxCost int64, residents []TinyLFUCandidate) ([]TinyLFUCandidate, bool) {
 	if cost > maxCost {
 		return nil, false

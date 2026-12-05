@@ -1,41 +1,5 @@
 package guideddecode
 
-// blockwise_topk.go — the streaming blockwise sparse top-k candidate ranker
-// (borrow B2 from the GLiNER2 study, docs/research/STUDY-GLINER2-2026-09-18.md in
-// the private research registry). Scoring every conditional (start, end) pair by
-// materializing a full [Q, Ks, L] score tensor costs memory that grows with the
-// product of the candidate sets; scoring the ends in streaming blocks of
-// end_block_size and merging each block into a running per-start top-k keeps the
-// largest tensor at [Q, Ks, end_block_size], so a fixed schema and budget make
-// peak memory linear in sequence length.
-//
-// with `merge_running_topk` at :125-144; MASK_LOGIT = -1.0e4 from
-// boundary/constants.py) streams end blocks, masks invalid pairs to the finite
-// MASK_LOGIT sentinel, and merges [running || block] with a stable descending
-// sort, taking the running top-k. Stable ties therefore retain concatenation
-// order — the running entries win over a later block's equal score, and within a
-// block the lower end index wins.
-//
-// This file is the CPU reference kernel and its equivalence witness only: no GPU
-// kernel, no model architecture, and no existing decode implementation is
-// touched. It stays stdlib-only, like the rest of the package.
-//
-// No consumer yet (issue #13273): the guided-decode lane currently constrains the
-// tool-call envelope at the byte level (see guideddecode.go) and does not rank
-// conditional (start, end) candidate spans, so there is no call site to wire this
-// selector into. It lands as a standalone primitive — exactly as the sibling
-// interval-score kernel did — so the blockwise ranking mechanism and its
-// peak-memory bound are available (and witnessed) for the decode path that adopts
-// span ranking later; the gold-plating boundary of #13273 excludes wiring it into
-// an unbuilt path now.
-
-// blockwiseMaskLogit is the finite invalid-pair sentinel, ported from the
-// reference's MASK_LOGIT. It is deliberately finite (not -Inf): several score
-// terms may be summed before masking, and a dtype minimum can overflow to -Inf
-// and defeat a stable sort. A real candidate must score strictly above it; the
-// sentinel can never be admitted because a masked pair is only ever compared
-// against other masked pairs, and a full block of masked pairs still fills the
-// running top-k with sentinel-scored placeholders rather than panicking.
 const blockwiseMaskLogit float32 = -1.0e4
 
 // BlockwisePair is one scored (start, end) candidate pair in the running top-k.
@@ -145,11 +109,6 @@ func (b *BlockwiseTopK) ScoreBlock(ends []int, endScores []float32, admiss endSc
 		}
 		b.conditionalElems += len(ends)
 	}
-	// Account the reference's [Q, Ks, e] block tensor budget (the shape the
-	// upstream _score_ends_blockwise materializes) so MaxBlockElements equals
-	// MaxBlockwiseIntermediateElems. The accumulator actually touches the block a
-	// slot at a time, so its own largest live slice is a [Ks+1] merge window —
-	// strictly smaller than this budget, never larger.
 	if elems := MaxBlockwiseIntermediateElems(len(b.starts), b.ks, len(ends)); elems > b.maxBlockElems {
 		b.maxBlockElems = elems
 	}

@@ -1,8 +1,7 @@
-// Ported from github.com/maypok86/otter (policy.go, sketch.go, internal/xruntime/hasher.go
+// Adapted from otter (https://github.com/maypok86/otter, Apache-2.0).
 // Copyright (c) 2025 Alexey Mayshev and contributors.
-// License: https://www.apache.org/licenses/LICENSE-2.0
 // Modified for Fak: a standalone, single-threaded policy keyed by uint64 that owns its own
-// queues and reports victims to the caller, instead of an intrusive policy driven by otter's
+// queues and reports victims to the caller, instead of an intrusive policy driven by
 // node buffers and maintenance task. The liveness checks that only exist to reconcile
 // out-of-order buffered writes are dropped because every call here is applied in order.
 

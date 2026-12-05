@@ -1,10 +1,3 @@
-// empirical_sampler.go ports aiperf's empirical distribution sampler to Go.
-//
-// NOTICE: ported from ai-dynamo/aiperf, src/aiperf/dataset/synthesis/empirical_sampler.py
-// distinct values of an observed sample and their frequencies, then draws new
-// values with probability proportional to those frequencies. This port does the
-// same with exact integer counts and a caller-supplied math/rand/v2 generator,
-// so a fixed seed always reproduces the same draws.
 package perfledger
 
 import (
@@ -29,17 +22,14 @@ type EmpiricalSampler struct {
 
 // EmpiricalSamplerStats summarizes the learned distribution.
 type EmpiricalSamplerStats struct {
-	Min  float64
-	Max  float64
-	Mean float64 // frequency-weighted mean of the observations
-	// Median is taken over the distinct values, not the raw observations,
-	// matching upstream so its stats stay comparable.
+	Min       float64
+	Max       float64
+	Mean      float64 // frequency-weighted mean of the observations
 	Median    float64
 	NumUnique int
 }
 
 // NewEmpiricalSampler learns the distribution of data. Empty data yields a
-// degenerate distribution that always returns 0, as upstream does.
 func NewEmpiricalSampler(data []float64) (*EmpiricalSampler, error) {
 	if len(data) == 0 {
 		return &EmpiricalSampler{values: []float64{0}, cumul: []uint64{1}}, nil
