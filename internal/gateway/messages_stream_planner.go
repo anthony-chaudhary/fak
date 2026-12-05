@@ -112,13 +112,23 @@ func (s *Server) streamAnthropicPlannerLive(w http.ResponseWriter, r *http.Reque
 	textOpen := false
 	textIdx := -1
 	closeText := func() {
-		if textOpen {
-			if tail := stopBuf.Flush(); tail != "" {
-				sendLocked("content_block_delta", map[string]any{
-					"type": "content_block_delta", "index": textIdx,
-					"delta": map[string]any{"type": "text_delta", "text": tail},
+		if tail := stopBuf.Flush(); tail != "" {
+			start()
+			if !textOpen {
+				textIdx = outIdx
+				outIdx++
+				textOpen = true
+				sendLocked("content_block_start", map[string]any{
+					"type": "content_block_start", "index": textIdx,
+					"content_block": map[string]any{"type": "text", "text": ""},
 				})
 			}
+			sendLocked("content_block_delta", map[string]any{
+				"type": "content_block_delta", "index": textIdx,
+				"delta": map[string]any{"type": "text_delta", "text": tail},
+			})
+		}
+		if textOpen {
 			sendLocked("content_block_stop", map[string]any{"type": "content_block_stop", "index": textIdx})
 			textOpen = false
 			textIdx = -1
