@@ -355,12 +355,13 @@ func inkling2MappedRegions(shards []inkling2MappedShard, f *File) [][]byte {
 				hi = t.FileOffset
 			}
 		}
-		start := min(max(f.TensorDataOffset, 0), int64(len(data)))
-		lo, hi = max(lo, start), max(hi, start)
+		n := int64(len(data))
+		start := min(max(f.TensorDataOffset, 0), n)
+		lo, hi = min(max(lo, start), n), min(max(hi, start), n)
 		if lo > start {
 			regions = append(regions, data[start:lo])
 		}
-		if hi < int64(len(data)) {
+		if hi < n {
 			regions = append(regions, data[hi:])
 		}
 	} else {

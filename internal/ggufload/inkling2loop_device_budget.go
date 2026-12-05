@@ -225,16 +225,36 @@ func noteInkling2KVBytes(m *Inkling2LoopModel, ctx int, kv int64) {
 // per 32 values; IQ4_NL rows are padded to 256 values. NVFP4 repacks to the
 // same byte count it has in the GGUF.
 func inkling2DeviceBytes(typ TensorType, rawLen, rows, cols int) int64 {
-	n := int64(rows) * int64(cols)
+	if rows <= 0 || cols <= 0 {
+		return 0
+	}
+	r, c := int64(rows), int64(cols)
+	mul := func(a, b int64) int64 {
+		if a > 0 && b > math.MaxInt64/a {
+			return math.MaxInt64
+		}
+		return a * b
+	}
 	switch typ {
 	case TensorF32, TensorF16, TensorBF16:
-		return n * 4
+		return mul(mul(r, c), 4)
 	case TensorQ8_0:
-		return n + n/32*4
+		n := mul(r, c)
+		extra := (n / 32) * 4
+		if n > math.MaxInt64-extra {
+			return math.MaxInt64
+		}
+		return n + extra
 	case TensorIQ4_NL:
-		padK := (cols + 255) / 256 * 256
-		return int64(rawLen) / int64(cols) * int64(padK)
+		if rawLen <= 0 {
+			return 0
+		}
+		padK := mul((c-1)/256+1, 256)
+		return mul(int64(rawLen)/c, padK)
 	default:
+		if rawLen <= 0 {
+			return 0
+		}
 		return int64(rawLen)
 	}
 }

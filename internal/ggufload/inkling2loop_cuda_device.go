@@ -83,9 +83,17 @@ func (b *inkling2DeviceBatcher) MatVecBatch(jobs []model.Inkling2LoopMatVecJob) 
 	for _, j := range jobs {
 		switch m := j.Matrix.(type) {
 		case *inkling2DeviceMatrix:
+			if m.cols <= 0 || len(j.X) == 0 {
+				clear(j.Dst)
+				continue
+			}
 			devs = append(devs, devJob{m.w, m.cols, m.padK, j.Dst, j.X})
 		case nil:
 			if e, ok := j.Experts.(*inkling2DeviceExperts); ok {
+				if e.cols <= 0 || len(j.X) == 0 {
+					clear(j.Dst)
+					continue
+				}
 				devs = append(devs, devJob{e.w[j.Expert], e.cols, e.padK, j.Dst, j.X})
 			} else {
 				host = append(host, j)
@@ -97,6 +105,13 @@ func (b *inkling2DeviceBatcher) MatVecBatch(jobs []model.Inkling2LoopMatVecJob) 
 	type inputKey struct {
 		p    *float32
 		n, k int
+	}
+	inputKeyFor := func(d devJob) inputKey {
+		var p *float32
+		if len(d.x) > 0 {
+			p = &d.x[0]
+		}
+		return inputKey{p, d.cols, d.padK}
 	}
 	if pk, ok := b.be.(compute.PackedMatVecer); ok && len(devs) > 0 {
 		for _, j := range host {
@@ -111,7 +126,7 @@ func (b *inkling2DeviceBatcher) MatVecBatch(jobs []model.Inkling2LoopMatVecJob) 
 		var xs []float32
 		yLen := 0
 		for i, d := range devs {
-			key := inputKey{&d.x[0], d.cols, d.padK}
+			key := inputKeyFor(d)
 			off, seen := at[key]
 			if !seen {
 				off = len(xs)
@@ -134,7 +149,7 @@ func (b *inkling2DeviceBatcher) MatVecBatch(jobs []model.Inkling2LoopMatVecJob) 
 	inputs := make(map[inputKey]compute.Tensor, 3)
 	xs := make([]compute.Tensor, len(devs))
 	for i, d := range devs {
-		key := inputKey{&d.x[0], d.cols, d.padK}
+		key := inputKeyFor(d)
 		xt, ok := inputs[key]
 		if !ok {
 			xt = inkling2UploadActivation(b.be, d.x, d.cols, d.padK)
