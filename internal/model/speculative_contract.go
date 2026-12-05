@@ -525,6 +525,7 @@ func (v *SessionDraftVerifier) Verify(ctx context.Context, committed []int, prop
 			}
 		} else if cLen > len(committed) {
 			v.session.evictKV(len(committed), cLen-len(committed))
+			v.lastLogits = nil
 		}
 
 		if len(v.lastLogits) == 0 && len(committed) > 0 {
