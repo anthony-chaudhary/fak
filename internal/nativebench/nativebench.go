@@ -381,10 +381,6 @@ var leafClassifications = []LeafClassification{{Leaf: "internal/blastradius", Di
 		Reason: "benchmark corpus/report orchestration and claim bookkeeping; not a runtime optimization",
 	},
 	{
-		Leaf: "internal/benchauthority", Disposition: DispositionInfrastructure,
-		Reason: "benchmark authority document validation; not a runtime optimization",
-	},
-	{
 		Leaf: "internal/benchcatalog", Disposition: DispositionInfrastructure,
 		Reason: "benchmark catalog indexing and validation; not a runtime optimization",
 	},
