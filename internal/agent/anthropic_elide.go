@@ -423,15 +423,6 @@ func toolResultContentHasCacheControl(blk json.RawMessage) bool {
 	return rawHasCacheControl(b.Content)
 }
 
-// elideStringEdit builds the splice edit that shrinks one JSON string VALUE (valBytes, located
-// at absolute byte offset valAbs) to head+tail, if it exceeds threshold bytes and the shrunk form
-// is strictly shorter. ok is false (no edit) when the value is not a string, not oversized, cannot
-// be decoded, or would not actually save.
-func elideStringEdit(valAbs int, valBytes []byte, threshold int) (spliceEdit, int, bool) {
-	e, _, shed, ok := elideStringEditWithRestore(valAbs, valBytes, threshold)
-	return e, shed, ok
-}
-
 func elideStringEditWithRestore(valAbs int, valBytes []byte, threshold int, trace ...string) (spliceEdit, StaleRestore, int, bool) {
 	if len(valBytes) <= threshold || len(valBytes) == 0 || valBytes[0] != '"' {
 		return spliceEdit{}, StaleRestore{}, 0, false

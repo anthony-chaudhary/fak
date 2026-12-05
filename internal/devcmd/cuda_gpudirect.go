@@ -117,16 +117,6 @@ type Qwen38CUDADirectSwapReceipt struct {
 	Evidence               []string                         `json:"evidence"`
 }
 
-// representativeHostTopology, representativeCUDAGPU and representativeNVMeStorage
-// describe the reference desktop the simulated bench and qwen38 modes model when
-// no device was observed. inspect and audit never report them as discovered.
-var representativeHostTopology = HostTopologyInfo{
-	CPU:         "AMD Ryzen 9 5950X (Zen 3, 16c/32t)",
-	Motherboard: "Gigabyte X570 Aorus Elite WiFi",
-	RAM:         "128GB DDR4",
-	Source:      cudaRepresentativeSource,
-}
-
 var representativeCUDAGPU = compute.CUDADeviceNode{
 	PCIAddress:       "0000:09:00.0",
 	DeviceName:       "NVIDIA GeForce RTX 5090 FE",

@@ -6,24 +6,27 @@ import (
 	"testing"
 )
 
-func TestYieldMemoryBasic(t *testing.T) {
-	// Calling YieldMemory with no pids should run GC, FreeOSMemory, and yield current working set
-	YieldMemory()
-}
-
-func TestYieldMemoryWithInvalidPIDs(t *testing.T) {
-	// Negative and zero PIDs should be handled safely and ignored
-	YieldMemory(0, -1, -9999)
-}
-
-func TestYieldMemoryWithCurrentPID(t *testing.T) {
-	// Passing current PID should succeed without issue
-	YieldMemory(os.Getpid())
-}
-
-func TestYieldMemoryMixedPIDs(t *testing.T) {
-	// Mix of current PID, invalid PIDs, and high unlikely PIDs
-	YieldMemory(os.Getpid(), 0, -5, 99999999)
+func TestYieldMemoryPIDHandling(t *testing.T) {
+	cases := []struct {
+		name string
+		pids []int
+	}{
+		{name: "basic", pids: nil},
+		{name: "invalid", pids: []int{0, -1, -9999}},
+		{name: "current", pids: []int{os.Getpid()}},
+		{name: "mixed", pids: []int{os.Getpid(), 0, -5, 99999999}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var m1, m2 runtime.MemStats
+			runtime.ReadMemStats(&m1)
+			YieldMemory(tc.pids...)
+			runtime.ReadMemStats(&m2)
+			if m2.NumGC <= m1.NumGC {
+				t.Fatalf("expected GC count to advance (%d -> %d)", m1.NumGC, m2.NumGC)
+			}
+		})
+	}
 }
 
 func TestYieldMemoryHeapAllocation(t *testing.T) {

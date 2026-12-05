@@ -169,11 +169,6 @@ func newInkling2BatchStateLimit(s *inkling2Resident, C, ctx, want, limit int) (*
 	return nil, lastErr
 }
 
-// newInkling2BatchChunk builds the state with a cohort prefill chunk of chunk tokens.
-func newInkling2BatchChunk(s *inkling2Resident, C, ctx, chunk int) (*inkling2Batch, error) {
-	return newInkling2BatchChunkLimit(s, C, ctx, chunk, 0)
-}
-
 func newInkling2BatchChunkLimit(s *inkling2Resident, C, ctx, chunk, limit int) (*inkling2Batch, error) {
 	sh, err := s.batchShapeChunkLimit(C, ctx, chunk, limit)
 	if err != nil {

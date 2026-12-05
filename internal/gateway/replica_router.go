@@ -1009,24 +1009,7 @@ func (r *ReplicaDispatch) pick(prefix []string) (PlannerReplica, error) {
 	return r.pickKeyed(prefix)
 }
 
-// pickRoundRobin is the policy-free placement. Despite the historical name it is
-// now a KEYED rendezvous, not a rotation: the request's shared-prefix identity
-// chooses the replica, so the decision is pure and replayable and no counter is
-// consulted. It still returns the typed no-worker verdict (never a dead upstream)
-// when membership leaves nothing admissible.
-func (r *ReplicaDispatch) pickRoundRobin() (PlannerReplica, error) {
-	return r.pickKeyed(nil)
-}
-
-// pickKeyed is pickRoundRobin's core, taking the request's shared prefix so the
-// winner is a function of request identity. Over every configured replica (or,
-// when membership is attached, the admissible subset), it selects the highest
-// rendezvous score. A worker that does not hold r.model is filtered out before
-// health is even consulted, so a heterogeneous fleet never hands this dispatch's
-// request to a worker serving a different model; an unhealthy or draining holder
-// drops from the admissible set within the health interval; and when nothing is
-// left it returns the typed verdict membership decided rather than route to a
-// wrong or dead upstream.
+// pickKeyed selects an admissible replica via rendezvous hashing on prefix.
 func (r *ReplicaDispatch) pickKeyed(prefix []string) (PlannerReplica, error) {
 	if len(r.replicas) == 0 {
 		return PlannerReplica{}, ErrReplicaDispatchEmpty

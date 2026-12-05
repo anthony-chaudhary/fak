@@ -405,14 +405,8 @@ func prepushBuildEnvironment(root, tip string) string {
 		if err != nil {
 			return
 		}
-		f, err := os.Open(path)
-		if err != nil {
-			return
-		}
-		defer f.Close()
-		h := sha256.New()
-		if _, err := io.Copy(h, f); err == nil {
-			prepushExecutableDigest = fmt.Sprintf("%x", h.Sum(nil))
+		if sum, err := sha256File(path); err == nil {
+			prepushExecutableDigest = sum
 		}
 	})
 	if prepushExecutableDigest == "" {

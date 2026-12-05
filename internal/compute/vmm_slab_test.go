@@ -19,8 +19,3 @@ func TestVMMSlabAlign256(t *testing.T) {
 		}
 	}
 }
-
-func TestVMMSlabInterfacesDefined(t *testing.T) {
-	var _ VMMSlabBackend
-	var _ SlabDMABackend
-}

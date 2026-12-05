@@ -81,56 +81,6 @@ type K8V4TrafficReport struct {
 	PayloadReductionVsRawFP8 float64
 }
 
-func k8v4Float32ToFP16RN(f float32) uint16 {
-	bits := math.Float32bits(f)
-	sign := uint16((bits >> 31) & 0x1)
-	exp := int((bits >> 23) & 0xFF)
-	mant := bits & 0x7FFFFF
-
-	if exp == 255 {
-		if mant != 0 {
-			return (sign << 15) | 0x7E00
-		}
-		return (sign << 15) | 0x7C00
-	}
-
-	exp16 := exp - 127 + 15
-	if exp16 >= 31 {
-		return (sign << 15) | 0x7C00
-	}
-	if exp16 <= 0 {
-		if exp16 < -10 {
-			return sign << 15
-		}
-		mantVal := mant | 0x800000
-		shift := uint(14 - exp16)
-		mant16 := uint16(mantVal >> shift)
-		rem := mantVal & ((uint32(1) << shift) - 1)
-		half := uint32(1) << (shift - 1)
-		if rem > half || (rem == half && (mant16&1 != 0)) {
-			mant16++
-		}
-		if mant16 == 0x400 {
-			return (sign << 15) | (1 << 10)
-		}
-		return (sign << 15) | mant16
-	}
-
-	rem := mant & 0x1FFF
-	mant16 := uint16(mant >> 13)
-	if rem > 0x1000 || (rem == 0x1000 && (mant16&1 != 0)) {
-		mant16++
-		if mant16 == 0x400 {
-			exp16++
-			mant16 = 0
-		}
-	}
-	if exp16 >= 31 {
-		return (sign << 15) | 0x7C00
-	}
-	return (sign << 15) | (uint16(exp16) << 10) | mant16
-}
-
 // NewK8V4Cache allocates an empty K8V4 cache for the given capacity and KV head geometry.
 // HeadDim must be positive and divisible by K8V4GroupSize (32).
 func NewK8V4Cache(capacity, kvHeads, headDim int) (*K8V4Cache, error) {
@@ -197,14 +147,14 @@ func quantizeK8Group(src []float32, dst []int8) (scaleH, zeroH uint16, err error
 			mx = v
 		}
 	}
-	zeroH = k8v4Float32ToFP16RN(float32(0.5 * (float64(mn) + float64(mx))))
+	zeroH = float32ToFloat16BitsNearestEven(float32(0.5 * (float64(mn) + float64(mx))))
 	zeroF32 := fp16ToFloat32(zeroH)
 	if !isFiniteF32(zeroF32) {
 		return 0, 0, fmt.Errorf("%w: k zero overflow for [%g, %g]", ErrK8V4InvalidScale, mn, mx)
 	}
 	if mx > mn {
 		span := math.Max(math.Abs(float64(mx)-float64(zeroF32)), math.Abs(float64(zeroF32)-float64(mn)))
-		scaleH = k8v4Float32ToFP16RN(float32(span / 127.0))
+		scaleH = float32ToFloat16BitsNearestEven(float32(span / 127.0))
 		if (scaleH&0x7fff) == 0 && span > 0 {
 			scaleH = 1
 		}
@@ -241,7 +191,7 @@ func quantizeV4Group(src []float32, dstPacked []uint8) (scaleH, zeroH uint16, er
 			mx = v
 		}
 	}
-	zeroH = k8v4Float32ToFP16RN(mn)
+	zeroH = float32ToFloat16BitsNearestEven(mn)
 	zeroF32 := fp16ToFloat32(zeroH)
 	if zeroF32 > mn && isFiniteF32(zeroF32) {
 		switch {
@@ -259,7 +209,7 @@ func quantizeV4Group(src []float32, dstPacked []uint8) (scaleH, zeroH uint16, er
 	}
 	if mx > mn {
 		span := float64(mx) - float64(zeroF32)
-		scaleH = k8v4Float32ToFP16RN(float32(span / 15.0))
+		scaleH = float32ToFloat16BitsNearestEven(float32(span / 15.0))
 		if (scaleH&0x7fff) == 0 && span > 0 {
 			scaleH = 1
 		}

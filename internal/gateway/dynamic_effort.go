@@ -491,42 +491,6 @@ func (s *Server) getEffortRouter() *agentopt.IntraModelEffortRouter {
 	return agentopt.NewIntraModelEffortRouter()
 }
 
-// applyDynamicEffortModulation modulates turn-level reasoning effort on req if supported.
-func (s *Server) applyDynamicEffortModulation(req *ChatRequest) *agentopt.TurnEffortDecision {
-	if req == nil {
-		return nil
-	}
-	if !RequestSupportsThinking(req.Model, req.ReasoningEffort != "" || len(req.ThinkingConfig) > 0) {
-		return nil
-	}
-
-	turnCtx := BuildTurnContext(req.Messages, "")
-	decision := s.getEffortRouter().Classify(turnCtx)
-	ModulateChatRequest(req, decision)
-	return &decision
-}
-
-// applyDynamicEffortModulationToGemini modulates Gemini raw request payload if supported.
-func (s *Server) applyDynamicEffortModulationToGemini(req *agent.GeminiGenerateContentRequest, raw *[]byte) *agentopt.TurnEffortDecision {
-	if req == nil {
-		return nil
-	}
-	if !RequestSupportsThinking(req.Model, false) {
-		return nil
-	}
-
-	turnCtx := BuildTurnContext(req.Messages, req.System)
-	decision := s.getEffortRouter().Classify(turnCtx)
-
-	if raw != nil && len(*raw) > 0 {
-		if modulated, err := ModulateGeminiJSON(*raw, decision); err == nil {
-			*raw = modulated
-		}
-	}
-	ModulateGeminiRequest(req, decision)
-	return &decision
-}
-
 // ApplyDynamicEffortToGeminiJSON classifies and modulates a raw Gemini JSON payload.
 func ApplyDynamicEffortToGeminiJSON(raw []byte, model string) ([]byte, *agentopt.TurnEffortDecision, error) {
 	req, err := agent.DecodeGeminiGenerateContentRequest(raw, model)

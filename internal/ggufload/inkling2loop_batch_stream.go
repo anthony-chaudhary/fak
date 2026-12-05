@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
-	"github.com/anthony-chaudhary/fak/internal/model"
 )
 
 // Inkling2LoopMaxBatch is the widest cohort one row-batched forward serves.
@@ -334,24 +333,6 @@ func (bt *Inkling2LoopCohorts) maxContext() int {
 		return bt.maxCtx
 	}
 	return Inkling2LoopResidentContext
-}
-
-// inkling2ServePerPosBytes is the per-position global-slot KV plus score bytes for
-// serving context auto-sizing, using 2 bytes/element when half is true.
-func inkling2ServePerPosBytes(hp model.Inkling2LoopHParams, half bool) int64 {
-	slots := hp.Layers + (hp.Passes-1)*(hp.CoreEnd-hp.CoreStart)
-	var global int64
-	for slot := 0; slot < slots; slot++ {
-		if !hp.LocalLayer[inkling2SlotLayer(hp, slot)] {
-			global++
-		}
-	}
-	elemBytes := int64(4)
-	if half {
-		elemBytes = 2
-	}
-	kvDim := int64(hp.KVHeads * hp.HeadDim)
-	return global*2*elemBytes*kvDim + 2*4*int64(hp.Heads)
 }
 
 // Inkling2ResolveServeContext resolves the serving context limit for m on be via

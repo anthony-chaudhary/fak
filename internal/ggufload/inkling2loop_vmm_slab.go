@@ -961,8 +961,6 @@ func assignInkling2Matrix(w *model.Inkling2LoopWeights, role string, layer, ctrl
 	}
 }
 
-var inkling2WarmStandbyAttachMu sync.Mutex
-
 type inkling2PrewarmedHostLayer struct {
 	pool   *ink2LayerLRUPool
 	gateUp *inkling2DeviceExperts

@@ -359,6 +359,11 @@ func TestTTLGrantThreadSafety(t *testing.T) {
 	}
 
 	wg.Wait()
+	time.Sleep(60 * time.Millisecond)
+	_ = reg.PruneExpired()
+	if got := len(reg.ActiveGrants("worker-0")); got != 0 {
+		t.Fatalf("expected 0 active grants after expiry, got %d", got)
+	}
 }
 
 func TestTTLGrantNoForbiddenTokens(t *testing.T) {

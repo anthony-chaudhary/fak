@@ -1170,13 +1170,6 @@ func qwen35MTPAllowedType(canon string, got TensorType) (want TensorType, matrix
 	return want, true, ok
 }
 
-// reorderQwen35MTPQ4KRows performs the same rotary row permutation as the f32
-// normalization path, but copies whole independently-quantized Q4_K rows. The
-// operation is lossless: no block is decoded or requantized.
-func reorderQwen35MTPQ4KRows(name string, raw []byte, shape []int, cfg model.Config) ([]byte, error) {
-	return reorderQwen35MTPRows(name, raw, shape, cfg, blockQ4KBytes)
-}
-
 func reorderQwen35MTPRows(name string, raw []byte, shape []int, cfg model.Config, blockBytes int) ([]byte, error) {
 	if len(shape) != 2 || shape[1] <= 0 || shape[1]%qkK != 0 {
 		return nil, fmt.Errorf("gguf: Qwen MTP tensor %s cannot reorder K-quant shape %v", name, shape)
@@ -1276,14 +1269,14 @@ func (s *WeightSource) computeQwen35MTPQ4KTensorWork(info TensorInfo, canon stri
 			reorderedQK = true
 		}
 		tw.pending = []pendingTensor{{
-			resident:         true,
-			residentType:     info.Type,
+			resident:          true,
+			residentType:      info.Type,
 			canonicalMTPQ4K:   reorderedQK && info.Type == TensorQ4_K,
 			canonicalMTPFCQ8:  canon == "mtp.fc.weight" && info.Type == TensorQ8_0,
 			canonicalMTPFCQ6K: canon == "mtp.fc.weight" && info.Type == TensorQ6_K,
-			name:             canon,
-			shape:            shape,
-			raw:              raw,
+			name:              canon,
+			shape:             shape,
+			raw:               raw,
 		}}
 		tw.acctType, tw.acctBytes, tw.acctTensors, tw.acctResident = info.Type.String(), tensorOnDiskBytes(info), 1, true
 		return tw

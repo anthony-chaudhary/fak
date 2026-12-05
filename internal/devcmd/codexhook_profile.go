@@ -389,11 +389,6 @@ func discoverCodexBinary() string {
 	p, _ := exec.LookPath("codex")
 	return p
 }
-func queryCodexHooks(home, workspace, binary string) (appServerReply, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	return queryCodexHooksContext(ctx, home, workspace, binary)
-}
 
 func queryCodexHooksContext(ctx context.Context, home, workspace, binary string) (appServerReply, error) {
 	cmd := codexHookAppServerCommand(ctx, binary, "app-server", "--stdio")

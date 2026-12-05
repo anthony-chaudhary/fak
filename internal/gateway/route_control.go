@@ -101,13 +101,6 @@ func ReplayInputTriggerRouteReceipt(data []byte) (InputTriggerRouteReceipt, erro
 	return receipt, nil
 }
 
-// admitAndRouteChatInputTrigger runs on the untouched chat envelope before any
-// transform, planner selection, or model call. Trigger metadata is gone before
-// the modelroute Subject is constructed.
-func (s *Server) admitAndRouteChatInputTrigger(req ChatRequest) (*InputTriggerRouteReceipt, string, error) {
-	return s.admitAndRouteChatInputTriggerWithContext(context.Background(), req)
-}
-
 func (s *Server) admitAndRouteChatInputTriggerWithContext(ctx context.Context, req ChatRequest) (*InputTriggerRouteReceipt, string, error) {
 	turn := make([]inputtrigger.Message, len(req.Messages))
 	for i, message := range req.Messages {

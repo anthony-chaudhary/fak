@@ -106,17 +106,6 @@ func inkling2SpecExplicit(lookup func(string) (string, bool)) bool {
 	return set && strings.TrimSpace(v) != ""
 }
 
-// inkling2SpecLowBitKVDType reports whether dtype is a low-bit global KV mode
-// eligible for DSpark speculative decode verify and rollback.
-func inkling2SpecLowBitKVDType(dtype Inkling2KVDType) bool {
-	switch dtype {
-	case Inkling2KVFP8, Inkling2KVNVFP4, Inkling2KVAsym:
-		return true
-	default:
-		return false
-	}
-}
-
 // inkling2BackendSupportsSpecKV reports whether be supports speculative verify
 // over the given global-slot KV dtype (including Ready() checks).
 func inkling2BackendSupportsSpecKV(be compute.Backend, dtype Inkling2KVDType) bool {

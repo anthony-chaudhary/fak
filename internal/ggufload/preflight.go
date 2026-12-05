@@ -470,17 +470,6 @@ func estimateLoadFor(in PreflightInput) (preflightEstimate, error) {
 	}, nil
 }
 
-// estimateVulkanMixedQ4K preserves the legacy dense mixed-Vulkan estimator entry point
-// by translating its boolean flags into an explicit PreflightStoragePlan.
-func estimateVulkanMixedQ4K(s *WeightSource, residentQ2KEmbedding, streamedDenseQ4K, singleResidencyQ4K bool) (preflightEstimate, error) {
-	return estimateLoadForStoragePlan(s, storagePlanFromVulkanMixedInput(PreflightInput{
-		VulkanMixedQ4K:       true,
-		ResidentQ2KEmbedding: residentQ2KEmbedding,
-		StreamedDenseQ4K:     streamedDenseQ4K,
-		SingleResidencyQ4K:   singleResidencyQ4K,
-	}))
-}
-
 // estimateMixedForStoragePlan computes the dense mixed-format header-only estimate
 // from a validated PreflightStoragePlan: eligible retained dtypes remain packed, while
 // non-retained formats follow plan.FallbackConversion (Q8/F32 or F32). The header-only

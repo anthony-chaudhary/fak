@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -54,16 +53,11 @@ func collectServeLaunchEvidence(sf *serveFlags, rt *serveRuntime) (serveLaunchEv
 	if _, err := os.Stat("/proc/self/exe"); err == nil {
 		executable = "/proc/self/exe"
 	}
-	f, err := os.Open(executable)
+	sum, err := sha256File(executable)
 	if err != nil {
 		return receipt, err
 	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err = io.Copy(h, f); err != nil {
-		return receipt, err
-	}
-	receipt.ExecutableSHA256 = hex.EncodeToString(h.Sum(nil))
+	receipt.ExecutableSHA256 = sum
 	if info, ok := debug.ReadBuildInfo(); ok {
 		for _, setting := range info.Settings {
 			switch setting.Key {

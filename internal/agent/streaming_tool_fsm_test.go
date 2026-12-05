@@ -407,7 +407,9 @@ func TestStreamingToolFSM_ConcurrentSafety(t *testing.T) {
 					"\", \"arguments\": {\"filePath\": \"test.txt\"}}",
 				}
 				for _, tok := range tokens {
-					_ = fsm.Feed(tok)
+					if err := fsm.Feed(tok); err != nil {
+						t.Errorf("Feed(%q): %v", tok, err)
+					}
 					_ = fsm.State()
 					_ = fsm.ToolName()
 					_ = fsm.IsSpeculatable()

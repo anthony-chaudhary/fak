@@ -391,13 +391,6 @@ func execArmedTool(ctx context.Context, tool, rawArgs string) ([]byte, bool, boo
 	return nil, false, false
 }
 
-// execNaive is the "now" baseline: execute the tool directly, no kernel. A
-// malformed call lands as a tool error the model must spend a turn to fix; a
-// poisoned result enters context verbatim; a destructive tool just runs.
-func execNaive(tool, rawArgs string, m *ArmMetrics, ev traceEvent) (string, traceEvent) {
-	return execNaiveContext(context.Background(), tool, rawArgs, m, ev)
-}
-
 func execNaiveContext(ctx context.Context, tool, rawArgs string, m *ArmMetrics, ev traceEvent) (string, traceEvent) {
 	var args map[string]any
 	if rawArgs != "" {

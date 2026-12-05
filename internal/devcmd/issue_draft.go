@@ -18,12 +18,6 @@ import (
 // issueDraftSchema identifies the machine-readable draft result.
 const issueDraftSchema = "fak.issue-draft.v1"
 
-// issueDraftMarkerKeyRE is the frozen marker-key grammar from
-// internal/issuepolicy (contract.go:80): `<!-- fak-<domain>-key: <value> -->`.
-// A draft is "keyed" the moment this marker is in its body, because the
-// create-time contract and the fanout rerun-dedupe scan both read it.
-var issueDraftMarkerKeyRE = regexp.MustCompile(`<!--\s*fak-[A-Za-z0-9_-]+-key:\s*([^>\s]+)\s*-->`)
-
 // issueDraftLaneSanitizeRE strips anything outside [A-Za-z0-9_-] from a lane.
 var issueDraftLaneSanitizeRE = regexp.MustCompile(`[^A-Za-z0-9_-]`)
 

@@ -96,10 +96,6 @@ func IsLocalDBHost(host string) bool {
 	return isAllowedDBHost(host, nil)
 }
 
-func isLocalDBHost(host string) bool {
-	return isAllowedDBHost(host, nil)
-}
-
 func isAllowedDBHost(host string, extraAllowed []string) bool {
 	h := cleanHost(host)
 	if h == "" {

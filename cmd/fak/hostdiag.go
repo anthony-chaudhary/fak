@@ -2,8 +2,6 @@ package main
 
 import (
 	"bufio"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -261,16 +259,11 @@ func currentExecutableIdentity(pid int) (string, string) {
 	if !ok {
 		return "fak.exe", ""
 	}
-	file, err := os.Open(path)
+	sum, err := sha256File(path)
 	if err != nil {
 		return path, ""
 	}
-	defer file.Close()
-	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
-		return path, ""
-	}
-	return path, hex.EncodeToString(hash.Sum(nil))
+	return path, sum
 }
 
 func currentBuildRevision() string {

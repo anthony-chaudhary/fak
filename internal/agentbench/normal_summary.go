@@ -198,16 +198,6 @@ func durations(es []lifecycleEvent, keep func(lifecycleEvent) bool) []int64 {
 	}
 	return v
 }
-func progressGaps(bySession map[string][]time.Time) []int64 {
-	var v []int64
-	for _, ts := range bySession {
-		sort.Slice(ts, func(i, j int) bool { return ts[i].Before(ts[j]) })
-		for i := 1; i < len(ts); i++ {
-			v = append(v, ts[i].Sub(ts[i-1]).Milliseconds())
-		}
-	}
-	return v
-}
 func decisionLatencies(es []lifecycleEvent, tools map[int][]time.Time, keep func(lifecycleEvent) bool) []int64 {
 	var v []int64
 	for _, e := range es {

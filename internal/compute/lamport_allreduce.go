@@ -384,7 +384,7 @@ func LamportAllreduceF16Bits(parts [][]uint16) ([]uint16, error) {
 			}
 			sum += fp16ToFloat32(bits)
 		}
-		encoded := k8v4Float32ToFP16RN(CanonicalizeLamportF32(sum))
+		encoded := float32ToFloat16BitsNearestEven(CanonicalizeLamportF32(sum))
 		if encoded == KNegZeroF16 {
 			encoded = 0x0000
 		}

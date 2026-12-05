@@ -247,10 +247,6 @@ func metaFor(tool string) map[string]string {
 	return map[string]string{"readOnlyHint": "false", "idempotentHint": "false", "destructive": "true"}
 }
 
-func isEffectSafeTool(tool string) bool {
-	return metaFor(tool)["readOnlyHint"] == "true"
-}
-
 // ---------------------------------------------------------------------------
 // LocalTools engine — the kernel's dispatch target. Reap calls this AFTER the
 // adjudicator chain (so args are already alias-repaired on the kernel arm).

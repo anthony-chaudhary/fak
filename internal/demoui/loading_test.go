@@ -265,6 +265,9 @@ func TestLoadingDisplay_Concurrency(t *testing.T) {
 	}
 	wg.Wait()
 	disp.Stop()
+	if buf.Len() == 0 {
+		t.Fatal("expected non-empty loading output")
+	}
 }
 
 func TestLoadingDisplay_Options(t *testing.T) {
@@ -357,6 +360,9 @@ func TestLoadingDisplay_IdempotentStopAndDone(t *testing.T) {
 	disp.Stop()
 	disp.Stop()                   // second stop must be safe
 	disp.Done("should not crash") // done after stop must be safe
+	if !strings.Contains(buf.String(), "Idempotent") {
+		t.Fatalf("expected label in output, got %q", buf.String())
+	}
 }
 
 func TestModelLoadingSpinner_Helper(t *testing.T) {

@@ -95,10 +95,6 @@ func inkling2ExpertLRUAdmitThreshold(lookup func(string) (string, bool)) int {
 	return n
 }
 
-func inkling2LRUReserveBytes(lookup func(string) (string, bool)) int64 {
-	return inkling2LRUReserveBytesAuto(lookup, 0, 0)
-}
-
 func inkling2LRUReserveBytesAuto(lookup func(string) (string, bool), freeVRAM, budget int64) int64 {
 	if lookup != nil {
 		if v, ok := lookup(inkling2ExpertLRUHeadroom); ok && strings.TrimSpace(v) != "" {

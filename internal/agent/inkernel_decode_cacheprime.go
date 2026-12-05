@@ -82,20 +82,6 @@ func inKernelCachePopulateFromContext(ctx context.Context) bool {
 	return v
 }
 
-// primeCacheStateOnce runs one populate through the production path with the decode lane
-// suppressed. It attaches the request-local populate purpose to ctx, calls the same method
-// the served path calls, and leaves shared planner state untouched so concurrent ordinary
-// turns on the same planner can never observe the populate flag.
-//
-// The returned int is the RESIDENT prefix length AFTER admission, read back from the
-// same cache the next demand turn will consult (p.cachedPrefixLen). The generate
-// result's own `matched` is the prefix served BEFORE this prime (normally 0) and is not
-// the materialization outcome; the read-back is.
-func (p *InKernelPlanner) primeCacheStateOnce(ctx context.Context, ids []int) (int, error) {
-	resident, _, err := p.primeCacheStateMeasured(ctx, ids)
-	return resident, err
-}
-
 func (p *InKernelPlanner) primeCacheStateMeasured(ctx context.Context, ids []int) (resident, reused int, err error) {
 	ctx = withInKernelCachePopulate(ctx)
 	_, _, _, reused, _, _, _, _, err = p.generateReusedContextWithBias(

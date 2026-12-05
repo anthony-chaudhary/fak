@@ -1071,15 +1071,7 @@ func inkling2ResidentTotalBytesFor(hp model.Inkling2LoopHParams, ctx int, batche
 	return inkling2ResidentKVBytesFor(hp, ctx, batched, chunk, dtype) + inkling2ResidentOtherBytes(hp, arenaFloats, prefillChunk, padK)
 }
 
-// inkling2FitResidentKV returns the resident KV bytes at ctx after checking the KV plus
-// other against the device free memory left at build time. The weights are already on
-// the device, so free is what the session may take minus the weight headroom rule.
-// Unknown free falls back to the per-backend Inkling2ResidentCtxMax ceiling.
-func inkling2FitResidentKV(be compute.Backend, hp model.Inkling2LoopHParams, ctx int, batched bool, chunk int, other int64) (int64, error) {
-	return inkling2FitResidentKVDtype(be, hp, ctx, batched, chunk, false, other)
-}
-
-// inkling2FitResidentKVDtype is inkling2FitResidentKV sized for half's global-slot caches.
+// inkling2FitResidentKVDtype is inkling2FitResidentKVFor sized for half's global-slot caches.
 func inkling2FitResidentKVDtype(be compute.Backend, hp model.Inkling2LoopHParams, ctx int, batched bool, chunk int, half bool, other int64) (int64, error) {
 	dtype := Inkling2KVF32
 	if half {
@@ -1392,13 +1384,6 @@ func inkling2IndexedExpert(dt compute.Dtype) bool {
 		return true
 	}
 	return false
-}
-
-func inkling2ResidentAutoCtxMode(batched, hostRouting bool, chunk int) (bool, int) {
-	if hostRouting || !batched {
-		return false, 0
-	}
-	return true, chunk
 }
 
 // inkling2ResidentCaps is the cache capacity of every slot of a session: ctx for a

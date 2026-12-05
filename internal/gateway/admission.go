@@ -792,33 +792,6 @@ func (c *AdmissionController) getRunning(traceID string) (SeqRequest, bool) {
 	return SeqRequest{}, false
 }
 
-func (c *AdmissionController) getRunningByExactOrBase(traceID string) (string, SeqRequest, bool) {
-	lane := &c.lanes[laneIndex(traceID)]
-	lane.mu.Lock()
-	defer lane.mu.Unlock()
-	for i := 0; i < admissionLaneRingCap; i++ {
-		if lane.slots[i].occupied && lane.slots[i].traceID == traceID {
-			return traceID, lane.slots[i].req, true
-		}
-	}
-	if lane.overflow != nil {
-		if req, ok := lane.overflow[traceID]; ok {
-			return traceID, req, true
-		}
-	}
-	for i := 0; i < admissionLaneRingCap; i++ {
-		if lane.slots[i].occupied && baseTraceID(lane.slots[i].traceID) == traceID {
-			return lane.slots[i].traceID, lane.slots[i].req, true
-		}
-	}
-	for tid, req := range lane.overflow {
-		if baseTraceID(tid) == traceID {
-			return tid, req, true
-		}
-	}
-	return "", SeqRequest{}, false
-}
-
 func (c *AdmissionController) updateRunningByExactOrBase(traceID string, fn func(req *SeqRequest) error) (bool, error) {
 	lane := &c.lanes[laneIndex(traceID)]
 	lane.mu.Lock()

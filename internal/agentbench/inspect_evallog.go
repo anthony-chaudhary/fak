@@ -507,25 +507,6 @@ func WriteInspectEvalLog(path string, log InspectEvalLog) error {
 	return nil
 }
 
-// inspectEvalLogSchemaName returns the projection receipt schema.
-func inspectEvalLogSchemaName() string { return inspectEvalLogSchema }
-
-// inspectEvalLogTaskName returns the task name carried on projected
-// logs.
-func inspectEvalLogTaskName() string { return inspectTaskName }
-
-// inspectEvalLogVersionNumber returns the pinned Inspect eval-log file
-// format version.
-func inspectEvalLogVersionNumber() int { return inspectEvalLogVersion }
-
-// inspectEvalLogTimestampValue returns the deterministic UTC timestamp
-// carried on projected logs.
-func inspectEvalLogTimestampValue() string { return inspectEvalLogTimestamp }
-
-// inspectEvalLogRefusedError returns the fail-closed refusal error for
-// unknown result shapes.
-func inspectEvalLogRefusedError() error { return errInspectEvalLogRefused }
-
 // inspectEvalLogIsRefused reports whether err is the fail-closed
 // refusal for an unknown result shape.
 func inspectEvalLogIsRefused(err error) bool { return errors.Is(err, errInspectEvalLogRefused) }

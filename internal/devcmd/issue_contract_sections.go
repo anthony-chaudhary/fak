@@ -9,10 +9,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/issuepolicy"
 )
 
-// issueContractSectionsSchema is the JSON schema key emitted by
-// `fak-dev issue contract-sections --json`.
-const issueContractSectionsSchema = issuepolicy.RequiredSectionsSchema
-
 // IssueRequiredSections returns the canonical required-section contract. It is
 // exported so other packages can consume the same manifest the CLI emits
 // without shelling out.

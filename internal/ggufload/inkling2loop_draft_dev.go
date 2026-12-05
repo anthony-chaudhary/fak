@@ -529,65 +529,6 @@ func (d *ink2DeviceDraft) propose(anchor, pos, k int) ([]int, error) {
 	return out, nil
 }
 
-// proposeOverlapped launches the draft block using device-resident position and
-// anchor buffers (populated by device-side verify accept) so drafting overlaps
-// without a host round-trip for the next anchor.
-func (d *ink2DeviceDraft) proposeOverlapped(posDev, anchorDev ink2Ref, k int) error {
-	s := d.s
-	if k <= 0 || s == nil || s.dev == nil {
-		return nil
-	}
-	if posDev.T.Buf() != nil {
-		d.pos = posDev
-	}
-	if d.shortlist > 0 && anchorDev.T.Buf() != nil {
-		d.anchor = anchorDev
-	}
-	vd := s.be.(compute.Inkling2VerifyDevice)
-	switch {
-	case d.ready:
-		s.fail(vd.Ink2GraphLaunchSlot(inkling2DraftSlot))
-	case d.warm && s.graph:
-		if err := s.dev.Ink2GraphBegin(); err != nil {
-			s.fail(err)
-			break
-		}
-		d.forward()
-		s.fail(vd.Ink2GraphEndSlot(inkling2DraftSlot))
-		d.ready = s.err == nil
-		s.fail(vd.Ink2GraphLaunchSlot(inkling2DraftSlot))
-	default:
-		d.forward()
-		d.warm = true
-	}
-	return s.err
-}
-
-// readDraftTokens reads up to k drafted tokens from d.idx after a draft launch.
-func (d *ink2DeviceDraft) readDraftTokens(k int) ([]int, error) {
-	k = min(k, d.steps)
-	if k <= 0 {
-		return nil, nil
-	}
-	got, err := d.s.dev.Ink2ReadInts(d.idx, 4*k)
-	if err != nil {
-		return nil, err
-	}
-	if ovf, err := d.checkKVOverflow(); err != nil {
-		return nil, err
-	} else if ovf {
-		return nil, ErrInkling2DSparkFP8Overflow
-	}
-	out := make([]int, 0, k)
-	for i := 0; i < k; i++ {
-		if d.shortlist > 0 && math.Float32frombits(uint32(got[4*i+1])) < d.minMargin {
-			break
-		}
-		out = append(out, int(got[4*i]))
-	}
-	return out, nil
-}
-
 func (d *ink2DeviceDraft) checkKVOverflow() (bool, error) {
 	if !d.fp8KV || d.kvOverflow.T.Buf() == nil {
 		return false, nil

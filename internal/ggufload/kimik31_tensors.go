@@ -205,20 +205,6 @@ func kimik31PerExpertMXFP4Suffix(suffix string) (string, bool) {
 	return "", false
 }
 
-// kimiK31RequiredFamilies is the ordered required-tensor census for a kimi-k31
-// file that ships a tensor directory. Families are walked in stream order
-// (globals first, then per-layer in decoder order, within a layer: norms ->
-// residual scoring -> attention -> indexer -> FFN) so the FIRST failure found
-// is the earliest gap an operator should fix. Requiredness follows the
-// converter's own TENSOR_NOT_REQUIRED flags: optional members (attn_q_a_norm,
-// attn_gate, ffn_routed_norm, the shared experts, indexer.k_norm.bias) are
-// mapped but never demanded. The KV-b up-projection is required as a GROUP:
-// either the combined attn_kv_b or the split attn_k_b + attn_v_b pair.
-type kimiK31RequiredFamilies struct {
-	name  string
-	names []string
-}
-
 func kimiK31LayerPrefix(l int) string { return "blk." + strconv.Itoa(l) + "." }
 
 // validateKimiK31RequiredTensors is the L2 fail-closed guard: a kimi-k31 file

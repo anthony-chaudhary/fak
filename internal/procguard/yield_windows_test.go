@@ -5,6 +5,7 @@ package procguard
 import (
 	"os"
 	"os/exec"
+	"runtime"
 	"syscall"
 	"testing"
 )
@@ -70,7 +71,12 @@ func TestWindowsYieldWorkingSetsExitedPID(t *testing.T) {
 
 func TestWindowsYieldWorkingSetsDuplicatesAndCurrentPID(t *testing.T) {
 	currentPID := os.Getpid()
-	// Should handle duplicates and current PID gracefully
+	var m1, m2 runtime.MemStats
+	runtime.ReadMemStats(&m1)
 	YieldMemory(currentPID, currentPID, currentPID)
 	yieldWorkingSets(currentPID, currentPID)
+	runtime.ReadMemStats(&m2)
+	if m2.NumGC <= m1.NumGC {
+		t.Fatalf("expected GC count to advance (%d -> %d)", m1.NumGC, m2.NumGC)
+	}
 }

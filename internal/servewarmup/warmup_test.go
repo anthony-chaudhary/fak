@@ -49,9 +49,14 @@ func TestRunSuccessIsQuiet(t *testing.T) {
 // TestRunNilWriterDoesNotPanic pins that a nil stderr (a host that passes none) is
 // tolerated rather than panicking on the failure path.
 func TestRunNilWriterDoesNotPanic(t *testing.T) {
+	called := false
 	Run(context.Background(), func(context.Context) (time.Duration, error) {
+		called = true
 		return time.Second, errors.New("boom")
 	}, nil)
+	if !called {
+		t.Fatal("expected warmup callback to be invoked")
+	}
 }
 
 // A failed warmup is terminal (nothing re-runs it), so it must end the serve instead of

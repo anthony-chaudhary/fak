@@ -1,8 +1,6 @@
 package agent
 
 import (
-	"encoding/json"
-
 	"github.com/anthony-chaudhary/fak/internal/toolgrammar"
 )
 
@@ -30,14 +28,6 @@ func (p *Inkling2LoopPlanner) forcedDraftMaskCache() *toolgrammar.MaskCache {
 		return nil
 	}
 	return p.maskCache
-}
-
-func forcedDraftToolSpec(sp SampleParams, tools []ToolDef) (params json.RawMessage, toolName string) {
-	return ForcedDraftToolSpec(sp, tools)
-}
-
-func hasSamplingSideEffects(sp SampleParams) bool {
-	return HasSamplingSideEffects(sp)
 }
 
 // newForcedDrafter builds a per-turn deterministic jump-forward drafter for

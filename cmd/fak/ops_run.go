@@ -90,16 +90,11 @@ func opsRunFileDigest(path string) string {
 	if candidate, err := exec.LookPath(path); err == nil {
 		resolved = candidate
 	}
-	f, err := os.Open(resolved)
+	sum, err := sha256File(resolved)
 	if err != nil {
 		return "unknown"
 	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "unknown"
-	}
-	return "sha256:" + hex.EncodeToString(h.Sum(nil))
+	return "sha256:" + sum
 }
 
 func newOpsRunLaunchIdentity(runID, harness, workspace, provider, baseURL, model, opencodeBin, encodedConfig, policy, guardMode string, auto, pure bool) opsRunLaunchIdentityReceipt {
