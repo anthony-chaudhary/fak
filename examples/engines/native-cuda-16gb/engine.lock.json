@@ -1,0 +1,53 @@
+{
+  "schema": "fak.engine.lock/v1",
+  "generator": "fak engine init/v1",
+  "fak_module": "github.com/anthony-chaudhary/fak",
+  "fak_version": "v0.43.1-0.20260814184635-613a82b762e2",
+  "contract_version": "v1alpha1",
+  "spec_digest": "sha256:pending",
+  "components": [
+    {
+      "id": "cuda-fp16-kvmmu",
+      "plane": "kvmmu",
+      "version": "v0.43.1-0.20260814184635-613a82b762e2",
+      "pin_mode": "follow-root",
+      "resolved_version": "v0.43.1-0.20260814184635-613a82b762e2"
+    },
+    {
+      "id": "continuous-batch-scheduler",
+      "plane": "scheduler",
+      "version": "v0.43.1-0.20260814184635-613a82b762e2",
+      "pin_mode": "follow-root",
+      "resolved_version": "v0.43.1-0.20260814184635-613a82b762e2"
+    }
+  ],
+  "ownership": {
+    "go.mod": "user",
+    "engine.lock.json": "user",
+    "cmd/engine/main.go": "user",
+    "engine/spec.go": "user",
+    "engine/hooks.go": "user",
+    "README.md": "user"
+  },
+  "build": [
+    "go",
+    "build",
+    "-o",
+    "engine-bin",
+    "./cmd/engine"
+  ],
+  "run": [
+    "./engine-bin",
+    "--selfcheck",
+    "--json"
+  ],
+  "upgrade": [
+    "fak",
+    "engine",
+    "upgrade",
+    "--dir",
+    ".",
+    "--fak-version",
+    "v0.43.1-0.20260814184635-613a82b762e2"
+  ]
+}
