@@ -402,7 +402,7 @@ func storagePlanFromVulkanMixedInput(in PreflightInput) PreflightStoragePlan {
 		RetainedDTypes:                []TensorType{TensorQ4_K, TensorQ2_K},
 		FallbackConversion:            StorageFallbackQ8OrF32,
 		EmbeddingStorage:              emb,
-		StreamedDenseQ4K:              in.StreamedDenseQ4K,
+		StreamedDenseQ4K:              in.StreamedDenseQ4K && !in.StreamedExperts,
 		SingleResidencyQ4K:            in.SingleResidencyQ4K,
 		StreamedExperts:               in.StreamedExperts,
 		StreamedExpertDeviceRingBytes: in.StreamedExpertDeviceRingBytes,

@@ -665,7 +665,7 @@ func HostDequantSupported(t TensorType) bool {
 	case TensorF32, TensorF16, TensorBF16, TensorQ4_0, TensorQ4_1, TensorQ5_0, TensorQ5_1, TensorQ8_0,
 		TensorQ2_K, TensorQ3_K, TensorQ4_K, TensorQ5_K, TensorQ6_K,
 		TensorIQ2_XXS, TensorIQ2_XS, TensorIQ2_S, TensorIQ3_XXS, TensorIQ3_S, TensorIQ1_S, TensorIQ1_M,
-		TensorIQ4_NL, TensorIQ4_XS, TensorMXFP4, TensorQ2_0, TensorPQ2_0, TensorQ1_0, TensorHQQ4:
+		TensorIQ4_NL, TensorIQ4_XS, TensorMXFP4, TensorQ2_0, TensorPQ2_0, TensorQ2_0G64, TensorQ1_0, TensorHQQ4:
 		return true
 	default:
 		return false

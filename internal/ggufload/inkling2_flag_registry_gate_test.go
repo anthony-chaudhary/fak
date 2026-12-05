@@ -125,6 +125,10 @@ var inkling2FlagRegistry = map[string]inkling2FlagEntry{
 		status:    inkling2FlagAutoDefault,
 		rationale: "Selects local sliding-window ring KV dtype (f32|f16|fp8), defaulting to f32 when unset.",
 	},
+	"FAK_INKLING2_LRU_DEMAND_HOST": {
+		status:    inkling2FlagAutoDefault,
+		rationale: "Enables host-memory demand-paged MoE expert fallback when Expert LRU is active; =0 disables.",
+	},
 	"FAK_INKLING2_LRU_FULL_LAYERS": {
 		status:    inkling2FlagAutoDefault,
 		rationale: "Sets MoE layers kept fully resident under Expert LRU; auto-sized from VRAM and host RAM when unset.",
@@ -140,6 +144,14 @@ var inkling2FlagRegistry = map[string]inkling2FlagEntry{
 	"FAK_INKLING2_MTP_DIR": {
 		status:    inkling2FlagOptInGated,
 		rationale: "Specifies HF snapshot directory holding mtp.safetensors required by DSpark speculative drafting.",
+	},
+	"FAK_INKLING2_PAR_UPLOAD_SLOTS": {
+		status:    inkling2FlagAutoDefault,
+		rationale: "Sets parallel upload ring slot count for cold-load weight transfers; defaults to 4 when unset.",
+	},
+	"FAK_INKLING2_PAR_UPLOAD_WORKERS": {
+		status:    inkling2FlagAutoDefault,
+		rationale: "Sets parallel upload worker goroutine count for cold-load weight transfers; defaults to 16 when unset.",
 	},
 	"FAK_INKLING2_PREFILL_ARENA": {
 		status:    inkling2FlagDebugOverride,
