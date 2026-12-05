@@ -18,6 +18,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/ggufload"
+	"github.com/anthony-chaudhary/fak/internal/pathutil"
 )
 
 type swappableInkling2Planner struct {
@@ -83,6 +84,7 @@ func runServeWeightKeeper(stdout, stderr io.Writer, argv []string) int {
 	if err := fs.Parse(argv); err != nil {
 		return 2
 	}
+	*ggufPath = pathutil.ExpandTilde(*ggufPath)
 	if strings.TrimSpace(*ggufPath) == "" {
 		fmt.Fprintln(stderr, "fak serve weight-keeper: --gguf is required")
 		return 2

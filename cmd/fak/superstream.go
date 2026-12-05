@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/laneadmit"
+	"github.com/anthony-chaudhary/fak/internal/pathutil"
 	"github.com/anthony-chaudhary/fak/internal/superstream"
 )
 
@@ -378,6 +379,7 @@ func runSuperstreamStatus(stdout, stderr io.Writer, argv []string) int {
 	if !parseFlags(fs, argv) {
 		return 2
 	}
+	*dir = pathutil.ExpandTilde(*dir)
 
 	if *all {
 		return runSuperstreamStatusAll(stdout, stderr, *dir, *asJSON)

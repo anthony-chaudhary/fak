@@ -49,3 +49,5 @@ cmd/fak loadResidentQ4KDevice # L5 deferral: deletion held behind refs/fak/wip/l
 # seven (applyPolicyWithProfile, guardStopHookStageFor, guardStopHookSameStageFor,
 # inspectWorktreeWorker, joinArgs, worktreeWorkerGitOutput, writeIndexRepo) were deleted
 # as dead weight left behind by refactors.
+cmd/fak cmdSandbox # sandbox verb dispatch wiring in cmd/fak main.go is pending; verb index entry lands with it
+cmd/fak serveCheckpointOnDiskBytes # thin wrapper over serveCheckpointOnDiskBytesWithFilter kept for the unfiltered static-placement caller pending wiring

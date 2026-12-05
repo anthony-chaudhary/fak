@@ -61,8 +61,8 @@ func TestRecoveryCrashMatrixWorkerLand(t *testing.T) {
 		}
 		head := crashGit(t, repo, "rev-parse", "HEAD")
 		entries, err := RecoveryEntries(repo, nil)
-		if err != nil || len(entries) != 1 || entries[0].State != "LANDED" || entries[0].Durability != DurabilityLanded {
-			t.Fatalf("entries=%+v err=%v", entries, err)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("landed recovery ref must be released after land: entries=%+v err=%v", entries, err)
 		}
 		again := Land(repo, wt, base, "", []string{"a.txt"}, nil, nil)
 		if again.Committed || crashGit(t, repo, "rev-parse", "HEAD") != head {
