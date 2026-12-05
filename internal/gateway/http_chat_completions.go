@@ -140,6 +140,12 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	// ledger, plan-CFI, response header, and access log all correlate. The
 	// middleware honors a client-supplied X-Trace-Id or mints one.
 	ctx, reqTrace, messages, sessionTurn, admitted := s.admitServedRequest(w, r, req.Messages)
+	defer func() {
+		sessionTurn.complete()
+		if admitted {
+			s.finishTurnCost(sessionTurn, reqTrace, reqModel, turnCostBegan)
+		}
+	}()
 	if !admitted {
 		return
 	}
@@ -148,10 +154,6 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	// buffered path and the live chat stream (called with this same ctx) inherit it.
 	ctx = s.withToolCallParseObserver(ctx)
 	sessionTurn.turnCost = newTurnCostRecord(req.Stream)
-	defer func() {
-		sessionTurn.complete()
-		s.finishTurnCost(sessionTurn, reqTrace, reqModel, turnCostBegan)
-	}()
 	req.Messages = messages
 	// Oversize tool results page out to restore stubs only for a client that can call
 	// the restore tool; the decision rides ctx into both admission passes. The
@@ -287,7 +289,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 
 	asst := comp.Message
 	if chatBeamParams(req) != nil && comp.NativeBeamSearch == nil {
-		writeErr(w, http.StatusBadGateway, "native planner did not produce the requested beam-search result")
+		writeChatBadGateway(w, stream, "native planner did not produce the requested beam-search result")
 		// A missing beam result still consumed the completed decode (#13562).
 		s.logInferenceTurnAs(reqTrace, "openai_chat_completions", req.Stream, comp.Usage, toolCallLogFinishReason(comp.FinishReason), time.Since(began), false, s.consumeDecodedCtxViewEvent(reqTrace), principalFromContext(ctx))
 		return
@@ -352,7 +354,7 @@ func (s *Server) validateChatCompletionConformance(w http.ResponseWriter, stream
 		s.metrics.observeToolCallParse(toolCallParseOutcomeStructured, "", "")
 	}
 	if receiptRequested && comp.NativeInference == nil {
-		writeErr(w, http.StatusBadGateway, "configured planner cannot produce a native inference receipt")
+		writeChatBadGateway(w, stream, "configured planner cannot produce a native inference receipt")
 		return false
 	}
 	if inputTriggerRoute != nil && comp.NativeInference != nil &&
@@ -360,18 +362,26 @@ func (s *Server) validateChatCompletionConformance(w http.ResponseWriter, stream
 			comp.NativeInference.Model != TurnIngressModel ||
 			comp.NativeInference.FallbackActive) {
 		s.logf("gateway: input-trigger route execution identity mismatch")
-		writeErr(w, http.StatusBadGateway, "fak-native route execution identity mismatch")
+		writeChatBadGateway(w, stream, "fak-native route execution identity mismatch")
 		return false
 	}
 	if decodeTraceRequested && comp.DecodeTrace == nil {
-		writeErr(w, http.StatusBadGateway, "fak-native planner did not produce a decode trace")
+		writeChatBadGateway(w, stream, "fak-native planner did not produce a decode trace")
 		return false
 	}
 	if decodeTokenIDsRequested && comp.NativeDecodeTokenIDs == nil {
-		writeErr(w, http.StatusBadGateway, "fak-native planner did not produce native decode token IDs")
+		writeChatBadGateway(w, stream, "fak-native planner did not produce native decode token IDs")
 		return false
 	}
 	return true
+}
+
+func writeChatBadGateway(w http.ResponseWriter, stream *chatStreamWriter, msg string) {
+	if stream != nil {
+		stream.fail(http.StatusBadGateway, "bad_gateway", msg)
+		return
+	}
+	writeErr(w, http.StatusBadGateway, msg)
 }
 
 // applyNativeBatchReceiptHeaders emits the additive native-cohort headers from
