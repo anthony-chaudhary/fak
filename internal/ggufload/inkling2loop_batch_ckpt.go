@@ -139,8 +139,6 @@ func (b *inkling2Batch) restoreRow(row int, ck *ink2RowCkpt) error {
 	return nil
 }
 
-// Clean-room INSPIRE-ONLY shared-expert overlay seam (rse-looper-2).
-
 var (
 	ErrOverlayImmutableTensor = errors.New("inkling2 overlay: cannot mutate immutable expert/vision/embed/lm_head tensor")
 	ErrOverlayDeltaExceeded   = errors.New("inkling2 overlay: relative Frobenius delta exceeds bound")

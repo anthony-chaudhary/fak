@@ -1,21 +1,5 @@
 package gateway
 
-// decisions.go — POST /v1/decisions: the single-choice decision-probability
-// surface. One validated option set in, one engine-scored softmax out.
-//
-// ADAPTED from TensorFold's /v1/decisions reply contract (ashhart/TensorFold,
-// unique option ids, positional A-Z labels, logits supplied by an engine hook,
-// stable softmax plus per-label mass on the way out, and closed refusals for a
-// missing hook, duplicate ids, more than 26 options, and overflowed (non-finite)
-// logits. No upstream code was copied; the idea is re-expressed against this
-// gateway's host-injection seam conventions.
-//
-// The scoring hook is process-scoped rather than a Server field: a fak process
-// serves exactly one engine, so the host CLI installs the scorer once at serve
-// start (InstallDecisionsScorer) and every Server instance in the process sees
-// it. A gateway with no installed scorer keeps the route inert (404), the same
-// convention as the other unwired provider routes.
-
 import (
 	"context"
 	"encoding/json"
