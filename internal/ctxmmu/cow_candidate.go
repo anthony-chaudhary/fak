@@ -508,6 +508,7 @@ func (t *COWPageTable) PromoteCandidate(candidateID string, acceptedTokens ...in
 			}
 		}
 
+		t.totalLogicalBytes += int64(len(newBlocks)-len(parentSess.Blocks)) * t.blockSize
 		parentSess.Blocks = newBlocks
 		parentSess.TokenCount = numAccepted
 		parentSess.mu.Unlock()

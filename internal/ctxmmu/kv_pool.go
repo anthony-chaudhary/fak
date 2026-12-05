@@ -1610,7 +1610,7 @@ func (p *KVPool) EvictLRU(targetBlocks int) (int, error) {
 		if evicted >= targetBlocks {
 			break
 		}
-		if swapErr := p.swapBlock(cand.seqID, cand.seq, cand.pageIdx, cand.blockID); swapErr == nil {
+		if swapErr := p.swapBlockMode(cand.seqID, cand.seq, cand.pageIdx, cand.blockID, true); swapErr == nil {
 			evicted++
 		}
 	}

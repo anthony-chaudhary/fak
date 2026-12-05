@@ -373,6 +373,10 @@ func (v *VirtualContext) LastSpillError() error {
 	return err
 }
 
+func vcCellChecksumKey(id uint64, digestHex string) string {
+	return fmt.Sprintf("%d:%s", id, digestHex)
+}
+
 func vcCellIndices(c ContextCell) []uint64 {
 	turn := uint64(0)
 	if c.Turn > 0 {
@@ -449,7 +453,7 @@ func (v *VirtualContext) AddCell(c ContextCell) uint64 {
 		v.putCASLocked(c.DigestHex, c.Content)
 		if v.enableChecksum {
 			idx := vcCellIndices(c)
-			v.cellChecksums[c.DigestHex] = vcCellChecksumRecord{
+			v.cellChecksums[vcCellChecksumKey(c.ID, c.DigestHex)] = vcCellChecksumRecord{
 				Indices:  idx,
 				Checksum: NewKVTransferChecksum(idx),
 			}
@@ -605,8 +609,33 @@ func (v *VirtualContext) PageIn(digestHex string) ([]byte, error) {
 	v.mu.RLock()
 	content, ok := v.casStore[digestHex]
 	disk := v.diskStore
-	chkRec, hasChk := v.cellChecksums[digestHex]
 	enableChk := v.enableChecksum
+	type vcCellVerifyItem struct {
+		idx []uint64
+		rec vcCellChecksumRecord
+	}
+	var chkChecks []vcCellVerifyItem
+	if enableChk {
+		for _, c := range v.cells {
+			if c.DigestHex != digestHex {
+				continue
+			}
+			if rec, exists := v.cellChecksums[vcCellChecksumKey(c.ID, digestHex)]; exists {
+				chkChecks = append(chkChecks, vcCellVerifyItem{
+					idx: vcCellIndices(c),
+					rec: rec,
+				})
+			}
+		}
+		if len(chkChecks) == 0 {
+			if rec, exists := v.cellChecksums[digestHex]; exists {
+				chkChecks = append(chkChecks, vcCellVerifyItem{
+					idx: rec.Indices,
+					rec: rec,
+				})
+			}
+		}
+	}
 	hasTier := v.hasTier
 	tierMode := v.tier.Mode
 	maxRAM := v.maxRAMBytes
@@ -618,9 +647,11 @@ func (v *VirtualContext) PageIn(digestHex string) ([]byte, error) {
 				return nil, err
 			}
 		}
-		if enableChk && hasChk {
-			if err := chkRec.Checksum.Verify(chkRec.Indices); err != nil {
-				return nil, err
+		if enableChk {
+			for _, chk := range chkChecks {
+				if err := chk.rec.Checksum.Verify(chk.idx); err != nil {
+					return nil, err
+				}
 			}
 		}
 		cp := make([]byte, len(content))
@@ -633,9 +664,11 @@ func (v *VirtualContext) PageIn(digestHex string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if enableChk && hasChk {
-			if err := chkRec.Checksum.Verify(chkRec.Indices); err != nil {
-				return nil, err
+		if enableChk {
+			for _, chk := range chkChecks {
+				if err := chk.rec.Checksum.Verify(chk.idx); err != nil {
+					return nil, err
+				}
 			}
 		}
 		if (!hasTier || tierMode != HiCacheHostModeBufferOnly) && (maxRAM <= 0 || int64(len(recovered)) <= maxRAM) {
@@ -835,12 +868,17 @@ func (v *VirtualContext) SaveSnapshotToDisk(ctx context.Context) (string, error)
 		metaCells[i] = mc
 		idx := vcCellIndices(c)
 		pageIndices = append(pageIndices, idx...)
-		if rec, ok := existingChecksums[c.DigestHex]; ok {
-			cellChecksums[c.DigestHex] = rec
-		} else if c.DigestHex != "" && enableChk {
-			cellChecksums[c.DigestHex] = vcCellChecksumRecord{
-				Indices:  idx,
-				Checksum: NewKVTransferChecksum(idx),
+		if c.DigestHex != "" {
+			chkKey := vcCellChecksumKey(c.ID, c.DigestHex)
+			if rec, ok := existingChecksums[chkKey]; ok {
+				cellChecksums[chkKey] = rec
+			} else if rec, ok := existingChecksums[c.DigestHex]; ok && rec.Checksum.Verify(idx) == nil {
+				cellChecksums[chkKey] = rec
+			} else if enableChk {
+				cellChecksums[chkKey] = vcCellChecksumRecord{
+					Indices:  idx,
+					Checksum: NewKVTransferChecksum(idx),
+				}
 			}
 		}
 	}
@@ -913,13 +951,19 @@ func RecoverVirtualContextFromDisk(ctx context.Context, store *blobfs.Store, man
 		// regardless of whether Content currently holds a paged-out digest card.
 		idx := vcCellIndices(c)
 		recomputedIndices = append(recomputedIndices, idx...)
-		if rec, ok := manifest.CellChecksums[c.DigestHex]; ok {
+		chkKey := vcCellChecksumKey(c.ID, c.DigestHex)
+		if rec, ok := manifest.CellChecksums[chkKey]; ok {
 			if err := rec.Checksum.Verify(idx); err != nil {
 				return nil, err
 			}
-			vc.cellChecksums[c.DigestHex] = rec
+			vc.cellChecksums[chkKey] = rec
+		} else if rec, ok := manifest.CellChecksums[c.DigestHex]; ok {
+			if err := rec.Checksum.Verify(idx); err != nil {
+				return nil, err
+			}
+			vc.cellChecksums[chkKey] = rec
 		} else if vc.enableChecksum && c.DigestHex != "" {
-			vc.cellChecksums[c.DigestHex] = vcCellChecksumRecord{
+			vc.cellChecksums[chkKey] = vcCellChecksumRecord{
 				Indices:  idx,
 				Checksum: NewKVTransferChecksum(idx),
 			}
