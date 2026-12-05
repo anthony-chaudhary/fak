@@ -1,7 +1,8 @@
 # Getting started with fak
 
-Start with the [local model setup](#local-model-setup) for your hardware. If you
-already have a model server such as Ollama, go straight to [gateway setup](#gateway-setup).
+**TL;DR:** `fak` is a local agent kernel for running models, caching shared context, and gating tool calls.
+
+Start with the [local model setup](#local-model-setup) for your hardware. If you already have a model server such as Ollama, go straight to [gateway setup](#gateway-setup).
 
 ## 0. Prerequisites
 
@@ -72,11 +73,16 @@ go run ./cmd/fak-dev build-cuda binary --arch sm_120f --cuda-home /opt/cuda ./cm
 ./fak run <Inkling-2-Mini-UD-Q3_K_XL.gguf>
 ```
 
-- `--arch` is the card's compute capability (`sm_120f` for RTX 50-series). `--cuda-home` is the CUDA Toolkit root.
-- `make cuda-build-sm120f` builds only the kernel library (`libfakcuda.a`); it does not produce a runnable `./fak` with the CUDA backend. Use the `binary` command above.
+- `--arch` sets the card compute capability, such as `sm_120f` for RTX 50-series.
+- `--cuda-home` points to the CUDA Toolkit root.
+- `make cuda-build-sm120f` builds only the `libfakcuda.a` kernel library. Use the `binary` command above to produce a runnable `./fak` with CUDA.
 - On WSL, if the link fails with `cannot find -lcuda`, set `LIBRARY_PATH=<cuda>/lib64/stubs` (or `lib/stubs`) for the build.
 - The binary needs the CUDA 12 runtime sonames (`libcudart.so.12`, `libcublas.so.12`, `libcublasLt.so.12`) on `LD_LIBRARY_PATH`.
-- Backend choice: with `--backend` omitted, a CUDA build selects CUDA for Inkling-2 when the binary's cubins cover the card. The run prints `fak run: <arch> backend=cuda layers=<N> passes=<N>` to stderr (`cmd/fak/run_inkling2.go`), where `<arch>` is the GGUF's `general.architecture` (`inkling2` or `inkling2_loop`), not a fixed `inkling2` string. A CPU fallback prints `backend=cpu`. Check that line before trusting any throughput number. Pass `--backend cuda` to fail loud instead of falling back to CPU.
+- Backend selection: with `--backend` omitted, a CUDA build selects CUDA for Inkling-2 when the binary's cubins cover the card.
+- Verify the stderr line in `cmd/fak/run_inkling2.go` before trusting throughput numbers.
+  - CUDA prints `fak run: <arch> backend=cuda layers=<N> passes=<N>`.
+  - The architecture tag comes from the GGUF `general.architecture` field (`inkling2` or `inkling2_loop`), not a fixed `inkling2` string.
+  - CPU fallback prints `backend=cpu`. Pass `--backend cuda` to fail loud instead.
 
 > **Windows note:** Build natively with `go build -o fak.exe ./cmd/fak`. Microsoft Defender Antivirus real-time ML detections repeatedly quarantine freshly compiled test binaries; run test suites inside WSL with `./test.ps1`. The binary itself runs natively without issues.
 
@@ -128,9 +134,9 @@ See [`POLICY.md`](POLICY.md) for manifest schema details.
 
 ### Guard posture: default-open convenience with fail-closed safety
 
-When you front an agent with `fak guard`, the runtime defaults to **`default_open`** posture:
-- **Developer convenience**: Unlisted benign tools (such as new CLI tools, custom test runners, or MCP server integrations) are admitted automatically without requiring manual edits to an allowlist manifest.
-- **Fail-closed safety**: Catastrophic commands are blocked fail-closed before execution via the **Dangerous Gotchas catalog** (blocking recursive deletions like `rm -rf`, raw disk operations, pipe-to-shell RCE, fork bombs, local privilege escalation, and infrastructure destruction), alongside compiled-in FROZEN invariants (SSRF egress protection and out-of-tree write escapes).
+When you front an agent with `fak guard`, the runtime defaults to `default_open` posture:
+- **Developer convenience**: Unlisted benign tools are admitted automatically without manual allowlist edits. Examples include new CLI tools, custom test runners, and MCP server integrations.
+- **Fail-closed safety**: The **Dangerous Gotchas catalog** blocks catastrophic commands fail-closed before execution. Blocked patterns include recursive deletions (`rm -rf`), raw disk operations, and pipe-to-shell RCE. It also blocks fork bombs, local privilege escalation, and infrastructure destruction. Compiled-in FROZEN invariants enforce SSRF egress protection and out-of-tree write escapes.
 
 For compliance, enterprise, or zero-trust environments requiring a strict default-deny capability floor where every permitted tool must be explicitly enumerated:
 
@@ -153,12 +159,7 @@ You can inspect or dump the strict fail-closed capability floor anytime with `fa
 
 ## 3. Gateway setup (Tier 1 — practical serving path)
 
-`fak serve` acts as an OpenAI-compatible gateway. **By default it is a raw inference
-pipe** — requests pass through with zero interception processing. Pass `--guard` (or
-set `FAK_GUARD=on`) to arm the tool guard: upstream models generate proposals; `fak`
-checks them against your capability floor before your client executes them, and inbound
-tool results are screened (secret/PII masking, injection quarantine). The startup
-messages state the resolved posture.
+`fak serve` acts as an OpenAI-compatible gateway. By default it is a raw inference pipe, so requests pass through with zero interception processing. Pass `--guard` (or set `FAK_GUARD=on`) to arm the tool guard. Upstream models generate proposals, and `fak` checks them against your capability floor before your client executes them. Inbound tool results are also screened for secret/PII masking and injection quarantine. The startup messages state the resolved posture.
 
 ### Example with Ollama
 
@@ -222,9 +223,7 @@ Clients can pass the key via `Authorization: Bearer <token>` or Anthropic's `x-a
 fak up
 ```
 
-On macOS, Linux, and Windows, `fak up` picks a model tier for your system
-memory, auto-selects the available accelerator (Metal on Apple Silicon, CUDA
-or Vulkan on Linux/Windows, or CPU), and downloads the model on the first run.
+On macOS, Linux, and Windows, `fak up` picks a model tier for your system memory and downloads the model on the first run. It auto-selects the available accelerator: Metal on Apple Silicon, CUDA or Vulkan on Linux/Windows, or CPU.
 At `you>`, ask a coding question. Leave the terminal open to use its chat
 completions endpoint at `http://127.0.0.1:8080/v1`. For a lightweight one-shot
 alternative, use `fak run smollm2` from the [quick start](README.md#try-fak).

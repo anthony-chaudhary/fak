@@ -192,217 +192,143 @@ description: "Frequently asked questions about fak, the agent kernel: long-sessi
 </script>
 <!-- FAQPAGE-JSONLD:END -->
 
-Direct answers to the most common questions about `fak`, the agent kernel. Each
-answer is written to stand on its own. For the full story, start with the
+`fak` is a single Go binary that gates AI agent tool calls and reuses shared context.
+
+> **TL;DR:** Put `fak` in front of any OpenAI, Anthropic, or MCP agent by changing one base URL. You get capability-floor safety alongside result quarantine and prompt-cache reuse.
+
+Each answer below stands on its own. For the full story, start with the
 [README](https://github.com/anthony-chaudhary/fak/blob/main/README.md); for runnable proof, see the [2-minute repro](repro-packet.md).
 
 ---
 
-**Jump to a topic:** [The essentials](#the-essentials) — answered here ·
-deep-dive themes on their own pages: [Core concepts and the mental model](faq/core-concepts.md) · [The lock — how adjudication works](faq/adjudication-lock.md) · [The wall — how result quarantine works](faq/result-quarantine.md) · [The addressable KV cache, in detail](faq/kv-cache.md) · [Inside fak serve (the gateway)](faq/gateway.md) · [The in-kernel model engine](faq/model-engine.md) · [Sessions, recall, and persistence](faq/sessions-recall.md) · [Performance and the numbers](faq/performance.md) · [Security and the threat model](faq/security-threat-model.md) · [Operations, configuration, and deployment](faq/operations.md) · [Integrations and migration](faq/integrations-migration.md) · [Comparisons with other tools](faq/comparisons.md) · [Observability, audit, and debugging](faq/observability-audit.md) · [Limitations and honest scope](faq/limitations.md)
+**Jump to:** [The essentials](#the-essentials) (answered here) or [Deep-dive themes](#deep-dive-themes) (14 topic pages).
 
 ## The essentials
 
-The most common questions, answered to stand on their own. The deeper topic sections below go into how each piece actually works.
+The most common questions, answered to stand on their own. The deeper topic pages below go into how each piece actually works.
 
 ## What is fak?
 
-`fak` is one static Go binary you put in front of the AI agent you already run —
-Claude Code, Codex, Cursor, or any OpenAI / Anthropic / MCP client — by repointing a
-single base URL, with no rewrite. It makes long sessions cheaper (shedding old turns
-while keeping the provider's prompt-cache prefix byte-identical), routes each tool call
-to the right model, can run local GGUF models in-process, and records an auditable verdict
-for every call. Under the hood it is an **agent kernel**: an in-process tool-call control
-plane fused with an **addressable, bit-exact KV cache**, so one checkpoint handles reuse,
-routing, policy, quarantine, and audit for the agent loop.
+`fak` is one static Go binary you put in front of the AI agent you already run. It works with Claude Code, Codex, and Cursor. It also supports any OpenAI, Anthropic, or MCP client. Just repoint a single base URL with no rewrite.
+
+It does four jobs at one checkpoint:
+- **Cuts long-session cost:** sheds old turns while keeping the provider's prompt-cache prefix byte-identical.
+- **Routes per call:** sends each tool call to the right model.
+- **Runs local models:** executes GGUF models in-process.
+- **Audits every call:** records an auditable verdict for every tool call.
+
+Under the hood, `fak` is an agent kernel. It fuses an in-process tool-call control plane with an addressable KV cache that stays bit-exact. One checkpoint handles reuse and routing alongside policy, quarantine, and audit.
 
 ## What problem does fak solve?
 
-It gives you control over the parts of a real agent loop that get expensive or go
-wrong — at one boundary, the tool call:
+It gives you control over the parts of a real agent loop that get expensive or go wrong at one boundary: the tool call.
 
-1. **Long sessions get expensive.** A growing conversation re-sends its whole
-   transcript every turn, and the provider only discounts it while the cached prefix
-   stays byte-for-byte identical. `fak` sheds the un-cacheable middle turns by splicing
-   on the original bytes, so the cache discount survives instead of breaking. `fak`
-   guarantees prefix byte-identity; whether the provider reuses the cache is the
-   provider's call, which `fak` relays rather than claims.
-2. **One model rarely fits every call.** `fak` routes an aspect — a tool call, a
-   reasoning step, a stage — to a different model, with first-class ensembles. The
-   routing decision is shipped and testable offline; live dispatch is the next step.
-3. **Agents waste turns and tokens** re-processing shared context and retrying
-   malformed calls. `fak` serves a repeated read locally, repairs a malformed call in
-   place, and makes the KV cache a kernel object so shared work is computed once.
-4. **Dangerous and poisoned calls.** Irreversible actions (refunds, deletes, sends)
-   are gated by a reviewable capability floor checked inside the kernel — structural
-   denies and danger rules always apply, and the strict `fail_closed` posture
-   default-denies anything else — and suspicious tool results are quarantined so they never enter the
-   model's context.
+1. **Long sessions get expensive.** A growing conversation re-sends its whole transcript every turn. The provider only discounts it while the cached prefix stays byte-for-byte identical. `fak` sheds un-cacheable middle turns by splicing on the original bytes, so the cache discount survives. `fak` guarantees prefix byte-identity. Whether the provider reuses the cache is the provider's call, which `fak` relays.
+2. **One model rarely fits every call.** `fak` routes an aspect (a tool call, a reasoning step, or a stage) to a different model with first-class ensembles. The routing decision is shipped and testable offline; live dispatch is the next step.
+3. **Agents waste turns and tokens.** Loops often re-process shared context and retry malformed calls. `fak` serves a repeated read locally and repairs a malformed call in place. It also makes the KV cache a kernel object so shared work is computed once.
+4. **Dangerous and poisoned calls.** Irreversible actions (refunds, deletes, sends) pass through a reviewable capability floor checked inside the kernel. Structural denies and danger rules always apply, and the strict `fail_closed` posture default-denies anything else. Suspicious tool results are quarantined so they never enter the model's context.
 
 ## Do I have to configure anything to save tokens?
 
-No. `fak manage -- claude` turns on six safe token-saving methods by default, with no
-flags and no config. Three are **lossless** and cannot change a single output token:
-provider prompt-cache passthrough (it forwards the cache breakpoints byte-for-byte so the
-provider's discount holds), tool-floor pruning (it drops tool definitions the policy would
-deny anyway), and vDSO dedup (it answers an identical repeated call from the previous
-result). Three are **bounded** — they keep the model's working set intact and each carries
-an honest note on what it sheds: history compaction, oversized-result elision, and a
-planned context view. You never pick, tune, or re-check them; the defaults are re-derived
-from the binary's own entry points and pinned by a test, so a new release cannot silently
-drop one. See them live with `fak token-defaults-scorecard` (grade A, six of six on), or read
-[the token-saving-defaults scorecard](serving/token-defaults-scorecard.md).
+No. `fak manage -- claude` turns on six safe token-saving methods by default, with no flags and no config.
+
+Three methods are lossless and cannot change a single output token:
+- **Provider prompt-cache passthrough:** forwards cache breakpoints byte-for-byte so the provider's discount holds.
+- **Tool-floor pruning:** drops tool definitions the policy would deny anyway.
+- **vDSO dedup:** answers an identical repeated call from the previous result.
+
+Three methods are bounded: they keep the model's working set intact and note what they shed. These cover history compaction, oversized-result elision, and a planned context view.
+
+You never pick, tune, or re-check them. The defaults are re-derived from the binary's entry points and pinned by a test, so a new release cannot silently drop one. See them live with `fak token-defaults-scorecard` (grade A, six of six on), or read [the token-saving-defaults scorecard](serving/token-defaults-scorecard.md).
 
 ## What token savings does fak give me out of the box?
 
-Two things, kept honestly separate. First, `fak` keeps your provider's prompt-cache
-discount alive as the session grows. That discount is often the difference between paying
-full price and a small fraction of it on a long run, and it only holds while the cached
-prefix stays byte-for-byte identical — which is exactly what breaks when a session outgrows
-the window, or when a naive setup summarizes to save room. `fak` holds the prefix identical
-and relays the provider's own saved-token count each turn rather than claiming it. On the
-flagship Claude Code route that provider discount is the biggest line item, and it is the
-*provider's*, not fak's. Second, `fak` adds its own savers on the uncached remainder
-(tool-floor pruning, history compaction, result elision, the planned view) and catches
-malformed or dead-end tool calls before they cost a wasted round-trip. The value is one
-portal that keeps the whole stack on and proves it each turn, so you are not wiring up and
-babysitting each technique yourself. The full attribution on a real 122-turn session is in
-[what fak changed, and what the provider did](notes/SESSION-CACHE-SAVINGS-ABLATION-2026-06-29.md).
+Two things, kept separate:
+
+First, `fak` keeps your provider's prompt-cache discount alive as the session grows. That discount is often the difference between paying full price and paying a small fraction of it on a long run.
+
+The discount only holds while the cached prefix stays byte-for-byte identical. That breaks when a session outgrows the window or when a naive setup summarizes to save room. `fak` holds the prefix identical and relays the provider's own saved-token count each turn. On the flagship Claude Code route, that provider discount is the biggest line item, and it belongs to the provider.
+
+Second, `fak` adds its own savers on the uncached remainder (tool-floor pruning and history compaction, plus result elision and the planned view). It also catches malformed or dead-end tool calls before they cost a wasted round-trip.
+
+The value is one portal that keeps the whole stack on and proves it each turn, so you avoid wiring up and babysitting each technique yourself. The full attribution on a real 122-turn session is in [what fak changed, and what the provider did](notes/SESSION-CACHE-SAVINGS-ABLATION-2026-06-29.md).
 
 ## How is fak different from a normal firewall or API gateway?
 
-A normal firewall or gateway screens traffic from the *outside* and typically fails
-**open** when it crashes or times out. `fak` puts the permission check on the *same call
-path* as the tool call (one address space, no inter-process call), so it is something
-the call passes *through*, like `read()` through an OS kernel. The shipped posture is
-**default-open**: unlisted tools pass the floor unless a structural deny or danger rule
-catches them, and the strict **`fail_closed`** posture is one flag away — under it, an
-action that was never allow-listed cannot run, no matter what the model was talked into.
+A normal firewall or gateway screens traffic from the *outside* and typically fails open when it crashes or times out. By contrast, `fak` puts the permission check on the *same call path* as the tool call. Everything runs in one address space with no inter-process call. The call passes *through* it, like `read()` through an OS kernel.
+
+The shipped posture is `default_open`: unlisted tools pass the floor unless a structural deny or danger rule catches them. The strict `fail_closed` posture is one flag away. Under `fail_closed`, an action that was never allow-listed cannot run, regardless of what the model was talked into.
 
 ## How does fak prevent prompt injection?
 
-It uses two independent gates rather than one classifier:
+It uses two independent gates instead of one classifier:
 
-- **The capability lock.** A dangerous tool is simply not on the allow-list, so no
-  amount of injected text changes the answer. The lever was never wired up.
-- **Result quarantine.** Suspicious tool *results* are held out of the model's context
-  entirely, so a booby-trapped document never reaches the model to influence it.
+- **The capability lock:** A dangerous tool is simply not on the allow-list, so no amount of injected text changes the answer. The lever was never wired up.
+- **Result quarantine:** Suspicious tool *results* are held out of the model's context entirely, so a booby-trapped document never reaches the model to influence it.
 
-The detector that *flags* suspicious results is deliberately treated as evadable (~100%
-evadable by design): it is a bonus, never the floor. An attacker has to beat two
-structural gates rather than fool one screener. In live tests, prompt injection reached the
-unprotected baseline 5/5 and `fak` walled it off 5/5. The full before/after walk-through —
-the same injected prompt against a classifier stack and against fak — is in
-[Why a capability floor beats a classifier](explainers/default-deny-vs-classifier.md).
+The detector that *flags* suspicious results is deliberately treated as evadable (~100% evadable by design): it is a bonus, never the floor. An attacker has to beat two structural gates instead of fooling one screener. In live tests, prompt injection reached the unprotected baseline 5/5 and `fak` walled it off 5/5. The full before/after walk-through (the same injected prompt against a classifier stack and against `fak`) is in [Why a capability floor beats a classifier](explainers/default-deny-vs-classifier.md).
 
 ## Does fak address the OWASP Agentic Top-10 and the MCP Top-10?
 
-Yes, structurally. It targets **Tool Poisoning (MCP03)** and **Memory Poisoning (T1)**
-by keeping untrusted tool results out of the model's context (containment) and by gating
-which effects are even possible (the capability floor). Rather than recognizing each
-attack, it leans on the dangerous lever not existing and the poisoned bytes never
-arriving.
+Yes, structurally. It targets Tool Poisoning (MCP03) and Memory Poisoning (T1) by keeping untrusted tool results out of the model's context (containment) and by gating which effects are possible (the capability floor). Instead of recognizing each attack, it relies on the dangerous lever not existing and the poisoned bytes never arriving.
 
 ## What is an addressable KV cache?
 
-A **KV cache** is the scratchpad a model builds as it reads, so it doesn't re-read from
-scratch each turn. Every shipped engine (vLLM, SGLang, the OpenAI/Anthropic prompt
-caches) only reuses it *from the front*: change anything in the middle and everything
-after is recomputed. An **addressable** KV cache lets policy reach into the *middle* of a
-kept run and evict a single span: a poisoned result, an expired secret. It leaves the cache
-**bit-for-bit identical** to a run that never saw it, verified at `max|Δ| = 0`. `fak`
-can do this because it owns the cache as a kernel object instead of renting it from a
-serving engine. See [Addressable KV cache](explainers/addressable-kv-cache.md).
+A KV cache is the scratchpad a model builds as it reads, so it doesn't re-read from scratch each turn. Every shipped engine (vLLM, SGLang, and the OpenAI/Anthropic prompt caches) only reuses it *from the front*. Change anything in the middle and everything after is recomputed.
 
-
+An addressable KV cache lets policy reach into the *middle* of a kept run and evict a single span, such as a poisoned result or an expired secret. It leaves the cache bit-for-bit identical to a run that never saw it. Tests verify `max|Δ| = 0` for that eviction. `fak` can do this because it owns the cache as a kernel object instead of renting it from a serving engine. See [Addressable KV cache](explainers/addressable-kv-cache.md).
 
 ## What is the deployment-substrate axis?
 
-The **deployment-substrate axis** is the third axis along which the same ak kernel
-is invariant — from a battery-powered IoT sensor, through edge gateways and laptops,
-up to multi-GPU hyperscaler fleets.
+The deployment-substrate axis is the third axis along which the same `fak` kernel is invariant. It spans from a battery-powered IoT sensor, through edge gateways and laptops, up to multi-GPU hyperscaler fleets.
 
-- The **scale axis** runs vertical: tool call to turn to session to fleet to RSI (how
-  much of the stack lives in one address space).
-- The **depth axis** runs down through the hardware abstraction layer: CPU reference
-  to CUDA to Vulkan to Metal (which silicon runs the matmul).
-- The **deployment-substrate axis** runs across the whole deployment spectrum: different
-  boxes, same kernel, same invariants.
+- **The scale axis** runs vertical: tool call to turn to session to fleet to RSI (how much of the stack lives in one address space).
+- **The depth axis** runs down through the hardware abstraction layer: CPU reference to CUDA to Vulkan to Metal (which silicon runs the matmul).
+- **The deployment-substrate axis** runs across the whole deployment spectrum: different boxes, same kernel, same invariants.
 
-The claim is that the workload shape (an agent loop proposing tool calls) and the
-invariants (default-deny, quarantine, bit-exact reuse, tamper-evident audit) do not
-change with the box, so an operator who learns ak on a laptop already knows it on a
-fleet. See [The cross-platform spine](explainers/cross-platform-spine.md).
+The claim is that the workload shape (an agent loop proposing tool calls) stays the same across boxes. The invariants (default-deny, quarantine, bit-exact reuse, tamper-evident audit) stay identical too. An operator who learns `fak` on a laptop already knows it on a fleet. See [The cross-platform spine](explainers/cross-platform-spine.md).
 
 ## Is fak a faster model server? How does it compare to vLLM, SGLang, or llama.cpp?
 
-No. `fak` is **not** a faster model server. It does not try to beat vLLM, SGLang, or
-llama.cpp at raw throughput or front-of-prompt prefix caching. Those engines win that,
-and `fak` measures itself against them honestly rather than against a strawman. `fak` owns the
-*orthogonal* questions they don't. Which effects are allowed, which results may enter
-memory, when reuse is still legal, and what survives a session boundary. You can even run
-`fak serve` *in front of* one of those engines and keep using it. The comparison that
-*does* favor `fak` is operational surface, not throughput (see the next question).
+No. `fak` is not a faster model server. It does not try to beat vLLM, SGLang, or llama.cpp at raw throughput or front-of-prompt prefix caching. Those engines win that, and `fak` measures itself against them honestly.
+
+`fak` owns the *orthogonal* questions they leave open: which effects are allowed, which results may enter memory, when reuse is legal, and what survives a session boundary. You can even run `fak serve` *in front of* one of those engines and keep using it. The comparison that *does* favor `fak` is operational surface (see the next question).
 
 ## Why one Go binary instead of a Python serving stack like vLLM or SGLang?
 
-Because *serving an agent safely* is a whole stack, not just a token engine, and most of
-that stack is governance rather than throughput. A model server (vLLM, SGLang) gives you fast
-tokens. To run a governed agent fleet you then assemble several pieces around it: a gateway
-and a capability/policy layer, a result-screening layer and an audit pipeline, and an MCP
-bridge plus a reverse proxy for auth. Those engines are Python on a CUDA/PyTorch stack and
-multi-process by design. Their production container is multi-GB because it bundles CUDA + PyTorch
-(pip/uv into an existing env is the lighter path), and vLLM's own security docs direct you
-to front it with a reverse proxy for auth and endpoint allow-listing. Its `--api-key`
-covers only the `/v1` routes.
+Because *serving an agent safely* is a whole stack, and most of that stack is governance. A model server (vLLM, SGLang) gives you fast tokens. To run a governed agent fleet, you then assemble several pieces around it. You need a gateway and a capability/policy layer, a result-screening layer and an audit pipeline, plus an MCP bridge and a reverse proxy for auth.
 
-`fak` collapses the **governance + gateway half** of that stack into **one static Go
-binary whose whole external dependency set is two `golang.org/x` extended-standard-library
-modules** (pinned by a 4-line `go.sum`: no Python, no CUDA toolchain). That one binary does
-a lot at once. It speaks the OpenAI and
-Anthropic wires plus MCP, enforces a reviewable capability floor, quarantines tool results,
-emits a trace-correlated audit log, and exposes Prometheus metrics. It runs on a laptop CPU
-with no key, model, or network.
+Those engines run Python on a CUDA/PyTorch stack and are multi-process by design. Their production container is multi-GB because it bundles CUDA and PyTorch, though pip/uv into an existing env is the lighter path. The vLLM security docs direct you to front it with a reverse proxy for auth and endpoint allow-listing. Its `--api-key` covers only the `/v1` routes.
 
-Going from a developer's laptop to a hardened fleet means
-adding *flags* (`--policy floor.json`, `--require-key-env`) rather than new components. `fak`
-fronts the fast token engine instead of replacing it. The honest fence: the contrast is
-**operational surface** rather than tokens per second, and `fak`'s own in-binary model is a
-correctness reference, not a production server. See
-[One binary is the whole surface](explainers/one-binary-one-surface.md).
+`fak` collapses the governance and gateway half of that stack into one static Go binary. Its whole external dependency set is two `golang.org/x` extended-standard-library modules (pinned by a 4-line `go.sum`: no Python, no CUDA toolchain). That one binary handles multiple surfaces at once.
+- It speaks the OpenAI, Anthropic, and MCP wires.
+- It enforces a reviewable capability floor and quarantines tool results.
+- It emits a trace-correlated audit log and exposes Prometheus metrics.
+- It runs on a laptop CPU with no key, model, or network.
+
+Going from a developer's laptop to a hardened fleet means adding *flags* (`--policy floor.json`, `--require-key-env`) instead of new components. `fak` fronts the fast token engine. Caveat: the contrast is operational surface instead of tokens per second, and `fak`'s own in-binary model is a correctness reference. See [One binary is the whole surface](explainers/one-binary-one-surface.md).
 
 ## How much faster is fak for agent fleets?
 
-The win is in **reread-rate**, not raw GPU speed. On a 50-turn × 5-agent run it is about
-**4× fewer tokens than a tuned warm-cache stack**: the apples-to-apples comparison
-(~60× only against the naive re-send-everything baseline, not the headline). Over the real WebVoyager set (643 tasks) a deterministic geometry model puts the prefill work-elimination at 8.8–9.7× vs the naive floor (only **1.0–1.1× vs a tuned per-agent-KV stack**) — modeled, not a wall-clock. The reuse win is **self-host only**. An app that merely *calls* a
-frontier API gets the safety floor but not the savings. Every number is traced to a
-commit and artifact in the [benchmark authority](https://github.com/anthony-chaudhary/fak/blob/main/BENCHMARK-AUTHORITY.md).
+The win is in reread-rate, never raw GPU speed. On a 50-turn × 5-agent run it uses about 4× fewer tokens than a tuned warm-cache stack, which is the apples-to-apples comparison. The ~60× figure is only against the naive re-send-everything baseline.
+
+Over the real WebVoyager set (643 tasks), a deterministic geometry model puts prefill work-elimination at 8.8–9.7× vs the naive floor. Against a tuned per-agent-KV stack, the modeled speedup is 1.0–1.1× (not a wall-clock measurement).
+
+The reuse win is self-host only. An app that merely *calls* a frontier API gets the safety floor without the savings. Every number is traced to a commit and artifact in the [benchmark authority](https://github.com/anthony-chaudhary/fak/blob/main/BENCHMARK-AUTHORITY.md).
 
 ## Is fak a CDC or Debezium tool? Does it replicate my database?
 
-No. `fak` is **not** a database-replication CDC tool, and it is not Debezium. It does
-not tail your Postgres or MySQL WAL, it does not replicate your tables into Kafka, and
-there is no Flink or streaming-SQL layer. What `fak` *does* ship is the change-data-capture
-*pattern* applied to the agent loop: its wire feeds — the coherence bus, the hash-chained
-journal, and the drive-state stream — are bounded, cursor-ordered, tombstone-carrying
-changelogs of **agent, cache, and session state**, which a data engineer already knows how
-to consume (`/v1/fak/changes` + `/v1/fak/events`, drained by cursor). The load-bearing fence
-is **source, not sink**: `fak` is a change *source* for agent work, never a replica of your
-database, and it captures agent state, not your tables. If you need to replicate a relational
-database, Debezium is the answer; `fak` captures a different changelog. The full mapping
-(CDC↔fak, the source-not-sink fence, how to consume the feed) is in
-[change data capture for agents](explainers/change-data-capture-for-agents.md).
+No. `fak` is not a database-replication CDC tool, and it is not Debezium. It does not tail your Postgres or MySQL WAL, replicate your tables into Kafka, or provide a Flink or streaming-SQL layer.
+
+What `fak` *does* ship is the change-data-capture *pattern* applied to the agent loop. Its wire feeds include the coherence bus, the hash-chained journal, and the drive-state stream. Each is a bounded changelog of agent, cache, and session state ordered by cursor with tombstones. Data engineers can consume them via `/v1/fak/changes` + `/v1/fak/events`, drained by cursor.
+
+The load-bearing fence is source vs. sink: `fak` is a change *source* for agent work, never a replica of your database. It captures agent state, never your tables. If you need to replicate a relational database, Debezium is the answer; `fak` captures a different changelog. The full mapping (CDC↔fak, the source-not-sink fence, how to consume the feed) is in [change data capture for agents](explainers/change-data-capture-for-agents.md).
 
 ## Is fak novel? What did the prior-art audit find?
 
-A 29-claim prior-art audit scored **0/29 novel**. Every individual primitive
-(capability security, quarantine, KV caching, content-addressed storage) is established
-prior art. The contribution is the **assembly**: putting them together as one in-process
-gate where the tool call is the checkpoint, so the security boundary and the reuse
-boundary become the same boundary. `fak` is built to survive a skeptic reading the code.
-See the [claims ledger](https://github.com/anthony-chaudhary/fak/blob/main/CLAIMS.md), where every capability carries one
-machine-checked tag.
+A 29-claim prior-art audit scored 0/29 novel. Every individual primitive (capability security, quarantine, KV caching, content-addressed storage) is established prior art.
+
+The contribution is the assembly: putting them together as one in-process gate where the tool call is the checkpoint. The security boundary and the reuse boundary become the same boundary. `fak` is built to survive a skeptic reading the code. See the [claims ledger](https://github.com/anthony-chaudhary/fak/blob/main/CLAIMS.md), where every capability carries one machine-checked tag.
 
 ## How do I install fak?
 
@@ -412,9 +338,7 @@ One static binary, no clone or Go toolchain required:
 curl -fsSL https://raw.githubusercontent.com/anthony-chaudhary/fak/main/install.sh | sh
 ```
 
-Or download a [prebuilt archive](https://github.com/anthony-chaudhary/fak/releases/latest)
-(`linux_amd64`, `darwin_amd64`, `darwin_arm64`, `windows_amd64`), or run it in a
-container. Full guide: [Getting Started](https://github.com/anthony-chaudhary/fak/blob/main/GETTING-STARTED.md).
+You can also download a [prebuilt archive](https://github.com/anthony-chaudhary/fak/releases/latest) for Linux (`linux_amd64`), macOS (`darwin_amd64` / `darwin_arm64`), or Windows (`windows_amd64`), or run it in a container. Full guide: [Getting Started](https://github.com/anthony-chaudhary/fak/blob/main/GETTING-STARTED.md).
 
 ## Can I try fak without a model, API key, or GPU?
 
@@ -428,8 +352,8 @@ The policy denies `refund_payment`. For the matching allowed search, see the [re
 
 ## What language and license is fak?
 
-`fak` is written in **Go** (requires Go 1.26+ to build from source) and licensed under
-**Apache-2.0**.
+`fak` is written in Go (requires Go 1.26+ to build from source) and licensed under
+Apache-2.0.
 
 ## How do I put fak in front of my existing model?
 
@@ -449,16 +373,15 @@ This is where most people should start; it is a complete product by itself. See 
 
 You usually change one thing: the base URL your agent already points at. `fak serve`
 speaks the OpenAI (`/v1/chat/completions`), Anthropic (`/v1/messages`), and MCP
-(`--stdio` or `/mcp`) wires, so any agent or framework that lets you override the base
-URL drops in with **no agent-side code change**. Every tool call it proposes is
-adjudicated by the capability floor before it runs.
+(`--stdio` or `/mcp`) wires. Any agent or framework that lets you override the base URL
+drops in with no agent-side code change. Every tool call it proposes is adjudicated by the
+capability floor before it runs.
 
 Where the base URL goes depends on the agent:
 
-- **Claude Code** and the Anthropic SDK set `ANTHROPIC_BASE_URL`.
-- The **OpenAI** SDK, **OpenAI Agents SDK**, **LangChain**, **LlamaIndex**, and the
-  **Vercel AI SDK** take an OpenAI base URL.
-- **Cursor** and any **MCP client** wire `fak serve --stdio`.
+- Claude Code and the Anthropic SDK set `ANTHROPIC_BASE_URL`.
+- The OpenAI SDK and OpenAI Agents SDK take an OpenAI base URL. So do LangChain, LlamaIndex, and the Vercel AI SDK.
+- Cursor and any MCP client wire `fak serve --stdio`.
 
 The [integration index](integrations/README.md) has the which-agent routing table,
 per-framework snippets, and a 60-second offline proof. The per-tool guides are
@@ -479,27 +402,29 @@ issue for an undisclosed vulnerability.
 
 ## Where can I learn more?
 
-- [Guided tutorial](fak/tutorial.md) — zero to first adjudicated call.
-- [Integration index](integrations/README.md) — put fak in front of the agent you already run (Claude Code, Cursor, an SDK, or MCP).
-- [Policy in the kernel](explainers/policy-in-the-kernel.md) and [Addressable KV cache](explainers/addressable-kv-cache.md) — two core mechanics.
-- [Benchmark authority](https://github.com/anthony-chaudhary/fak/blob/main/BENCHMARK-AUTHORITY.md) — every number.
+- [Guided tutorial](fak/tutorial.md): zero to first adjudicated call.
+- [Integration index](integrations/README.md): put fak in front of the agent you already run (Claude Code, Cursor, an SDK, or MCP).
+- [Policy in the kernel](explainers/policy-in-the-kernel.md) and [Addressable KV cache](explainers/addressable-kv-cache.md): two core mechanics.
+- [Benchmark authority](https://github.com/anthony-chaudhary/fak/blob/main/BENCHMARK-AUTHORITY.md): every number.
 
 ## Deep-dive themes
 
 Each theme lives on its own page so this front-door FAQ stays a bounded read;
 every question is preserved verbatim:
 
-- [Core concepts and the mental model](faq/core-concepts.md)
-- [The lock — how adjudication works](faq/adjudication-lock.md)
-- [The wall — how result quarantine works](faq/result-quarantine.md)
-- [The addressable KV cache, in detail](faq/kv-cache.md)
-- [Inside fak serve (the gateway)](faq/gateway.md)
-- [The in-kernel model engine](faq/model-engine.md)
-- [Sessions, recall, and persistence](faq/sessions-recall.md)
-- [Performance and the numbers](faq/performance.md)
-- [Security and the threat model](faq/security-threat-model.md)
-- [Operations, configuration, and deployment](faq/operations.md)
-- [Integrations and migration](faq/integrations-migration.md)
-- [Comparisons with other tools](faq/comparisons.md)
-- [Observability, audit, and debugging](faq/observability-audit.md)
-- [Limitations and honest scope](faq/limitations.md)
+| Theme | Page |
+|---|---|
+| Concepts & mental model | [Core concepts and the mental model](faq/core-concepts.md) |
+| Capability floor & lock | [The lock — how adjudication works](faq/adjudication-lock.md) |
+| Result quarantine | [The wall — how result quarantine works](faq/result-quarantine.md) |
+| Addressable KV cache | [The addressable KV cache, in detail](faq/kv-cache.md) |
+| Gateway (`fak serve`) | [Inside fak serve (the gateway)](faq/gateway.md) |
+| In-kernel model engine | [The in-kernel model engine](faq/model-engine.md) |
+| Sessions & persistence | [Sessions, recall, and persistence](faq/sessions-recall.md) |
+| Performance & numbers | [Performance and the numbers](faq/performance.md) |
+| Security & threat model | [Security and the threat model](faq/security-threat-model.md) |
+| Operations & deployment | [Operations, configuration, and deployment](faq/operations.md) |
+| Integrations & migration | [Integrations and migration](faq/integrations-migration.md) |
+| Tool comparisons | [Comparisons with other tools](faq/comparisons.md) |
+| Observability & debugging | [Observability, audit, and debugging](faq/observability-audit.md) |
+| Limitations & scope | [Limitations and honest scope](faq/limitations.md) |
