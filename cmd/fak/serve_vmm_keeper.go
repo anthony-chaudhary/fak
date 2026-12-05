@@ -51,6 +51,29 @@ func (s *swappableInkling2Planner) Model() string {
 	return p.Model()
 }
 
+func (s *swappableInkling2Planner) StreamingSupported() bool {
+	s.mu.RLock()
+	p := s.inner
+	s.mu.RUnlock()
+	if sp, ok := p.(agent.StreamingPlanner); ok {
+		return sp.StreamingSupported()
+	}
+	return false
+}
+
+func (s *swappableInkling2Planner) CompleteStream(ctx context.Context, sink agent.StreamSink, messages []agent.Message, tools []agent.ToolDef, opts ...agent.SampleOpt) (*agent.Completion, error) {
+	s.mu.RLock()
+	p := s.inner
+	s.mu.RUnlock()
+	if p == nil {
+		return nil, fmt.Errorf("standby planner not yet attached")
+	}
+	if sp, ok := p.(agent.StreamingPlanner); ok {
+		return sp.CompleteStream(ctx, sink, messages, tools, opts...)
+	}
+	return nil, agent.ErrStreamingUnsupported
+}
+
 func runServeWeightKeeper(stdout, stderr io.Writer, argv []string) int {
 	fs := flag.NewFlagSet("serve weight-keeper", flag.ContinueOnError)
 	fs.SetOutput(stderr)
