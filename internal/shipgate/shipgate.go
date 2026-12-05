@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os/exec"
 
+	"github.com/anthony-chaudhary/fak/internal/checkerpin"
 	"github.com/anthony-chaudhary/fak/internal/windowgate"
 )
 
@@ -107,6 +108,17 @@ func Evaluate(w Witness) (Decision, Witness) {
 		return KEEP, w
 	}
 	return REVERT, w
+}
+
+func PinShipGateChecker(root string) (checkerpin.CheckerBaseline, error) {
+	return checkerpin.PinCheckers(root, []string{"internal/shipgate/shipgate.go"})
+}
+
+func EvaluatePinned(root string, baseline checkerpin.CheckerBaseline, w Witness) (Decision, Witness) {
+	if _, refused := checkerpin.GuardCheckerPin(root, baseline); refused {
+		return REVERT, w
+	}
+	return Evaluate(w)
 }
 
 // Kept reports whether the candidate achieved a keep verdict.

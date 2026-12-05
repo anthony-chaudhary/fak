@@ -52,3 +52,24 @@ func TestSlidingBudgetTrackerCommitOnlyOnAllow(t *testing.T) {
 		t.Fatalf("step 6 expected window expiry to reset usage, got %+v", res)
 	}
 }
+
+func TestSlidingBudgetTrackerEmptySessionUsesAnonymousBucket(t *testing.T) {
+	tr := NewSlidingBudgetTracker(BudgetWallConfig{
+		Window:         10 * time.Second,
+		MaxVolumeBytes: 100,
+		MaxSensitivity: 5,
+		MaxNovelty:     2,
+	})
+	t0 := time.Unix(2000, 0)
+
+	res := tr.Evaluate(t0, "", "a", 70, 2)
+	if !res.Allowed || res.VolumeBytes != 70 {
+		t.Fatalf("first empty session call unexpected: %+v", res)
+	}
+	tr.Commit(t0, "", "a", 70, 2)
+
+	res = tr.Evaluate(t0.Add(time.Second), "", "b", 40, 1)
+	if res.Allowed || res.ViolatedWall != "volume_bytes" {
+		t.Fatalf("second empty session call should trip volume_bytes wall, got %+v", res)
+	}
+}

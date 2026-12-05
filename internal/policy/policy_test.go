@@ -371,10 +371,39 @@ func TestDeniesToolUnconditionally(t *testing.T) {
 		t.Error("empty/unconfigured manifest must NOT prune any tool (zero-floor guard)")
 	}
 
-	// A manifest that does not resolve (unknown deny reason) fails safe → false.
 	bad := Manifest{Allow: []string{"read_file"}, Deny: map[string]string{"x": "NOPE_NOT_A_REASON"}}
-	if bad.DeniesToolUnconditionally("x") {
-		t.Error("an unresolvable manifest must report false (never prune against a floor that did not load)")
+	if !bad.DeniesToolUnconditionally("x") {
+		t.Error("an unresolvable manifest must fail closed (true)")
+	}
+}
+
+func TestEvaluateAgainstTiersEnforcesArgRulesAndSelfModifyGlobs(t *testing.T) {
+	m := Manifest{
+		Allow:           []string{"write_file", "bash"},
+		SelfModifyGlobs: []string{"dos.toml"},
+		ArgRules: []ArgRule{
+			{Tool: "write_file", Arg: "path", AllowGlob: "./out/**"},
+		},
+	}
+
+	for _, usePermRuleset := range []string{"", "1"} {
+		t.Setenv("FAK_POLICY_PERM_RULESET", usePermRuleset)
+
+		if dec := m.EvaluateAgainstTiers("write_file", map[string]any{"path": "./out/ok.txt"}); !dec.Allowed {
+			t.Fatalf("perm_ruleset=%q: expected allowed path, got %+v", usePermRuleset, dec)
+		}
+		if dec := m.EvaluateAgainstTiers("write_file", map[string]any{"path": "./secret/bad.txt"}); dec.Allowed {
+			t.Fatalf("perm_ruleset=%q: expected ArgRule denial, got %+v", usePermRuleset, dec)
+		}
+		if dec := m.EvaluateAgainstTiers("write_file", map[string]any{"path": "dos.toml"}); dec.Allowed {
+			t.Fatalf("perm_ruleset=%q: expected SelfModifyGlobs denial, got %+v", usePermRuleset, dec)
+		}
+	}
+
+	t.Setenv("FAK_POLICY_PERM_RULESET", "1")
+	bad := Manifest{Allow: []string{"read_file"}, Deny: map[string]string{"x": "NOPE_NOT_A_REASON"}}
+	if dec := bad.EvaluateAgainstTiers("read_file", `{}`); dec.Allowed {
+		t.Fatalf("expected invalid manifest to fail closed, got %+v", dec)
 	}
 }
 

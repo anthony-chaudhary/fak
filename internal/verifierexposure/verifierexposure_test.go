@@ -60,12 +60,12 @@ func TestDeclaredInventoryDoesNotFalsePinTrajctlJudgeAndTracksAntipatternSources
 		switch g.Name {
 		case "trajctl-judge":
 			sawTrajctl = true
-			if g.CheckerBytesPinned {
-				t.Fatalf("trajctl-judge falsely declares CheckerBytesPinned: true without PinCheckers")
+			if !g.CheckerBytesPinned {
+				t.Fatalf("trajctl-judge must declare CheckerBytesPinned: true with PinCheckers")
 			}
 			e := Score(g)
-			if e.Exposure < DebtThreshold {
-				t.Fatalf("unpinned trajctl-judge exposure %.2f must meet debt floor %.2f", e.Exposure, DebtThreshold)
+			if e.Exposure >= DebtThreshold {
+				t.Fatalf("pinned trajctl-judge exposure %.2f must be below debt floor %.2f", e.Exposure, DebtThreshold)
 			}
 		case "antipattern":
 			sawAntipattern = true

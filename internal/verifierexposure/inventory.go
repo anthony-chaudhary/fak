@@ -18,11 +18,11 @@ func DeclaredInventory() []Gate {
 		{Name: "dos-commit-audit", Kind: Deterministic, Sources: []string{"dos.toml"}, CheckerBytesPinned: true, SchemaPinned: true, IndependentlyRemeasured: true},
 		{Name: "dos-verify", Kind: Deterministic, Sources: []string{"dos.toml"}, CheckerBytesPinned: true, SchemaPinned: true, IndependentlyRemeasured: true},
 		{Name: "witness-rungs-w1-w3", Kind: Deterministic, Sources: []string{"internal/witness/witness.go"}, SignalProbes: []SignalProbe{{Path: "internal/witness/witness.go", Contains: "WitnessConfirmed"}}, CheckerBytesPinned: true, SchemaPinned: true, IndependentlyRemeasured: true},
-		{Name: "trajctl-judge", Kind: LLMJudge, Sources: []string{"internal/trajctl/judgeclient.go", "internal/trajctl/rubric.go"}, SignalProbes: []SignalProbe{{Path: "internal/trajctl/judgeclient.go", Contains: "Temperature: 0"}}, CheckerBytesPinned: false, SchemaPinned: true, TemperatureZero: true},
-		{Name: "policy-smart-approval", Kind: Deterministic, Sources: []string{"internal/egressfloor/approval.go"}, SignalProbes: []SignalProbe{{Path: "internal/egressfloor/approval.go", Contains: "AdjudicateApproval"}}, SchemaPinned: true, IndependentlyRemeasured: true},
+		{Name: "trajctl-judge", Kind: LLMJudge, Sources: []string{"internal/trajctl/judgeclient.go", "internal/trajctl/rubric.go", "internal/checkerpin/checkerpin.go"}, SignalProbes: []SignalProbe{{Path: "internal/trajctl/judgeclient.go", Contains: "Temperature: 0"}, {Path: "internal/trajctl/judgeclient.go", Contains: "PinCheckers"}}, CheckerBytesPinned: true, SchemaPinned: true, TemperatureZero: true},
+		{Name: "policy-smart-approval", Kind: Deterministic, Sources: []string{"internal/egressfloor/approval.go", "internal/checkerpin/checkerpin.go"}, SignalProbes: []SignalProbe{{Path: "internal/egressfloor/approval.go", Contains: "AdjudicateApproval"}, {Path: "internal/egressfloor/approval.go", Contains: "PinCheckers"}}, CheckerBytesPinned: true, SchemaPinned: true, IndependentlyRemeasured: true},
 		{Name: "safecommit", Kind: Deterministic, Sources: []string{"internal/safecommit/safecommit.go", "internal/safecommit/checkerpin.go"}, SignalProbes: []SignalProbe{{Path: "internal/safecommit/safecommit.go", Contains: "GuardCheckerPin(opts.Dir, opts.CheckerBaseline)"}}, CheckerBytesPinned: true, SchemaPinned: true},
 		{Name: "antipattern", Kind: Deterministic, Sources: []string{"internal/antipattern/antipattern.go", "internal/antipattern/detect.go", "internal/antipattern/checker_games.go", "internal/antipattern/rework.go", "internal/safecommit/checkerpin.go"}, SignalProbes: []SignalProbe{{Path: "cmd/fak/antipatternscore.go", Contains: "PinCheckers"}}, CheckerBytesPinned: true, SchemaPinned: true},
-		{Name: "ship-integrity", Kind: Deterministic, Sources: []string{"internal/shipgate/shipgate.go"}, SchemaPinned: true, IndependentlyRemeasured: true},
+		{Name: "ship-integrity", Kind: Deterministic, Sources: []string{"internal/shipgate/shipgate.go", "internal/checkerpin/checkerpin.go"}, SignalProbes: []SignalProbe{{Path: "internal/shipgate/shipgate.go", Contains: "PinCheckers"}}, CheckerBytesPinned: true, SchemaPinned: true, IndependentlyRemeasured: true},
 		{Name: "kpi-tests", Kind: Deterministic, Sources: []string{"tools/code_quality_scorecard.py", "tools/code_quality_scorecard_test.py", "cmd/fak/codequalityscore.go"}, SignalProbes: []SignalProbe{{Path: "tools/code_quality_scorecard.py", Contains: "def kpi_tests("}, {Path: "cmd/fak/codequalityscore.go", Contains: "GuardCheckerPin(root, baseline)"}}, CheckerBytesPinned: true, SchemaPinned: true},
 	}
 }
@@ -77,7 +77,7 @@ func validatePinnedCheckerSources(g Gate, probeContents map[string]string) []str
 		}
 		for _, source := range g.Sources {
 			norm := filepath.ToSlash(source)
-			if norm == "internal/safecommit/checkerpin.go" || probePaths[norm] || isTestSourcePath(norm) {
+			if norm == "internal/safecommit/checkerpin.go" || norm == "internal/checkerpin/checkerpin.go" || probePaths[norm] || isTestSourcePath(norm) {
 				continue
 			}
 			if !pinned[norm] {

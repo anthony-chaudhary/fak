@@ -1,6 +1,8 @@
 package egressfloor
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -52,5 +54,29 @@ func TestApprovalJudgmentEscalatesAndInjectionCannotApprove(t *testing.T) {
 		if v.Kind != abi.VerdictDeny || v.Reason != abi.ReasonMalformed {
 			t.Fatalf("unknown/injected class %q => %#v", class, v)
 		}
+	}
+}
+
+func TestAdjudicateApprovalPinnedRefusesTamperedChecker(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "internal", "egressfloor", "approval.go")
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("package egressfloor\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	baseline, err := PinApprovalChecker(root)
+	if err != nil {
+		t.Fatalf("PinApprovalChecker: %v", err)
+	}
+	if v := AdjudicateApprovalPinned(root, baseline, ApprovalExplicitAllow); v.Kind != abi.VerdictAllow {
+		t.Fatalf("unchanged checker verdict = %#v, want allow", v)
+	}
+	if err := os.WriteFile(target, []byte("package egressfloor // tampered\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if v := AdjudicateApprovalPinned(root, baseline, ApprovalExplicitAllow); v.Kind != abi.VerdictDeny || v.Reason != abi.ReasonMalformed {
+		t.Fatalf("tampered checker verdict = %#v, want deny/MALFORMED", v)
 	}
 }

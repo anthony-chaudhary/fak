@@ -301,8 +301,11 @@ func (t *SlidingBudgetTracker) summarize(events []budgetEvent, nextNoveltyKey st
 // Evaluate checks whether adding (volumeBytes, sensitivity, noveltyKey) at now
 // would exceed any configured sliding-window wall without mutating state.
 func (t *SlidingBudgetTracker) Evaluate(now time.Time, sessionID, noveltyKey string, volumeBytes int64, sensitivity int) BudgetCheckResult {
-	if t == nil || sessionID == "" {
+	if t == nil {
 		return BudgetCheckResult{Allowed: true}
+	}
+	if sessionID == "" {
+		sessionID = "_anonymous"
 	}
 	if volumeBytes < 0 {
 		volumeBytes = 0
@@ -343,8 +346,11 @@ func (t *SlidingBudgetTracker) Evaluate(now time.Time, sessionID, noveltyKey str
 // Commit records an allowed call's spend into the session's sliding window.
 // Callers must invoke Commit only when the adjudication verdict is Allow.
 func (t *SlidingBudgetTracker) Commit(now time.Time, sessionID, noveltyKey string, volumeBytes int64, sensitivity int) {
-	if t == nil || sessionID == "" {
+	if t == nil {
 		return
+	}
+	if sessionID == "" {
+		sessionID = "_anonymous"
 	}
 	if volumeBytes < 0 {
 		volumeBytes = 0

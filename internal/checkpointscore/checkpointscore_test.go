@@ -205,3 +205,15 @@ func TestPlannedOpenGraduatesOnDurableStore(t *testing.T) {
 		t.Errorf("a real durable-store impl should graduate the planned gap")
 	}
 }
+
+func TestSharePctZeroDenominatorReturnsZero(t *testing.T) {
+	if got := sharePct(0, 0); got != 0 {
+		t.Fatalf("sharePct(0, 0) = %v, want 0", got)
+	}
+	if got := sharePct(1, -1); got != 0 {
+		t.Fatalf("sharePct(1, -1) = %v, want 0", got)
+	}
+	if got := sharePct(2, 4); got != 50 {
+		t.Fatalf("sharePct(2, 4) = %v, want 50", got)
+	}
+}

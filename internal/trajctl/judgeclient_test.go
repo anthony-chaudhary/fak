@@ -5,6 +5,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -115,4 +118,34 @@ func TestGatewayJudgeClientErrors(t *testing.T) {
 			t.Fatal("want error on empty base URL, got nil")
 		}
 	})
+}
+
+func TestGatewayJudgeClientRefusesTamperedChecker(t *testing.T) {
+	root := t.TempDir()
+	for _, rel := range []string{"internal/trajctl/judgeclient.go", "internal/trajctl/rubric.go"} {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("package trajctl\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	baseline, err := PinJudgeChecker(root)
+	if err != nil {
+		t.Fatalf("PinJudgeChecker: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "internal", "trajctl", "judgeclient.go"), []byte("package trajctl // tampered\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	client := &GatewayJudgeClient{
+		BaseURL:         "http://127.0.0.1:1",
+		Model:           "m",
+		CheckerRoot:     root,
+		CheckerBaseline: baseline,
+	}
+	_, _, err = client.Judge(JudgeRequest{Objective: "o", MaxTokens: 64})
+	if err == nil || !strings.Contains(err.Error(), "CHECKER_TAMPERED") {
+		t.Fatalf("expected CHECKER_TAMPERED error, got %v", err)
+	}
 }

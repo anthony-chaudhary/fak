@@ -20,6 +20,7 @@ package policy
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -536,6 +537,21 @@ func (m Manifest) NewTieredEvaluator() *TieredEvaluator {
 // EvaluateAgainstTiers evaluates a tool invocation against the two-tier decoupled safety floor model
 // using this manifest's allowed tools on the convenience surface.
 func (m Manifest) EvaluateAgainstTiers(tool string, args any) TierDecision {
+	p, err := m.ToPolicy()
+	if err != nil {
+		return TierDecision{Allowed: false, Tier: TierFrozenCore, Reason: fmt.Sprintf("invalid policy manifest: %v", err)}
+	}
+	details := parseCallDetails(tool, args)
+	target := details.path
+	if target == "" {
+		target = details.command
+	}
+	if target == "" {
+		target = details.url
+	}
+	if target == "" {
+		target = details.raw
+	}
 	if os.Getenv("FAK_POLICY_PERM_RULESET") == "1" {
 		rs := make(pkgpolicy.PermissionRuleset, 0, len(m.Allow)+len(m.Deny))
 		for _, a := range m.Allow {
@@ -544,12 +560,46 @@ func (m Manifest) EvaluateAgainstTiers(tool string, args any) TierDecision {
 		for d := range m.Deny {
 			rs = append(rs, pkgpolicy.PermissionRule{Pattern: d, Action: "deny"})
 		}
-		if action, matched := rs.Evaluate(tool, ""); matched && action == "deny" {
-			return TierDecision{Allowed: false, Reason: "denied by permission ruleset"}
+		if action, matched := rs.Evaluate(tool, target); matched && action == "deny" {
+			return TierDecision{Allowed: false, Tier: TierFrozenCore, Reason: "denied by permission ruleset"}
 		}
+	}
+	rawArgs := marshalTierCallArgs(args, details)
+	v := adjudicator.New(p).Adjudicate(context.Background(), &abi.ToolCall{
+		Tool: tool,
+		Args: abi.Ref{Kind: abi.RefInline, Inline: rawArgs},
+	})
+	if v.Kind != abi.VerdictAllow {
+		return TierDecision{Allowed: false, Tier: TierFrozenCore, Reason: abi.ReasonName(v.Reason)}
 	}
 	eval := m.NewTieredEvaluator()
 	return eval.Evaluate(tool, args)
+}
+
+func marshalTierCallArgs(args any, details *callDetails) []byte {
+	switch v := args.(type) {
+	case nil:
+		return []byte("{}")
+	case []byte:
+		if len(bytes.TrimSpace(v)) == 0 {
+			return []byte("{}")
+		}
+		return v
+	case string:
+		trimmed := strings.TrimSpace(v)
+		if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
+			return []byte(trimmed)
+		}
+	}
+	if details != nil && len(details.data) > 0 {
+		if b, err := json.Marshal(details.data); err == nil {
+			return b
+		}
+	}
+	if b, err := json.Marshal(args); err == nil {
+		return b
+	}
+	return []byte("{}")
 }
 
 // DeniesToolUnconditionally reports whether the manifest denies tool for EVERY
@@ -568,7 +618,7 @@ func (m Manifest) EvaluateAgainstTiers(tool string, args any) TierDecision {
 func (m Manifest) DeniesToolUnconditionally(tool string) bool {
 	p, err := m.ToPolicy()
 	if err != nil {
-		return false
+		return true
 	}
 	return p.NeverAdmits(tool)
 }

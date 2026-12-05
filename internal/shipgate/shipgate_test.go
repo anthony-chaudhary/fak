@@ -123,3 +123,28 @@ func TestApplyInWorktreeIsolatesMain(t *testing.T) {
 	}
 	_ = RemoveWorktree(repo, wt)
 }
+
+func TestEvaluatePinnedRefusesTamperedChecker(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "internal", "shipgate", "shipgate.go")
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("package shipgate\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	baseline, err := PinShipGateChecker(root)
+	if err != nil {
+		t.Fatalf("PinShipGateChecker: %v", err)
+	}
+	w := Witness{Class: ClassDocsOnly, TruthClean: true}
+	if d, _ := EvaluatePinned(root, baseline, w); d != KEEP {
+		t.Fatalf("unchanged checker decision = %v, want KEEP", d)
+	}
+	if err := os.WriteFile(target, []byte("package shipgate // tampered\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := EvaluatePinned(root, baseline, w); d != REVERT {
+		t.Fatalf("tampered checker decision = %v, want REVERT", d)
+	}
+}

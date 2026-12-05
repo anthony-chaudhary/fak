@@ -25,6 +25,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/internal/checkerpin"
 )
 
 // judgeToolName is the single forced-choice tool the model must call. Its
@@ -62,6 +64,16 @@ type GatewayJudgeClient struct {
 	Model string
 	// Client is the HTTP client; nil uses a 60s-timeout default.
 	Client *http.Client
+	// CheckerRoot and CheckerBaseline optionally pin the judge's own source bytes.
+	CheckerRoot     string
+	CheckerBaseline checkerpin.CheckerBaseline
+}
+
+func PinJudgeChecker(root string) (checkerpin.CheckerBaseline, error) {
+	return checkerpin.PinCheckers(root, []string{
+		"internal/trajctl/judgeclient.go",
+		"internal/trajctl/rubric.go",
+	})
 }
 
 // verdictToolParameters is the PINNED JSON Schema advertised as the verdict
@@ -165,6 +177,11 @@ type chatVerdictResponse struct {
 // per-call token cap rides as max_tokens. Any transport, status, or shape error
 // is returned so the scorer can fail closed.
 func (c *GatewayJudgeClient) Judge(req JudgeRequest) (JudgeVerdict, JudgeUsage, error) {
+	if len(c.CheckerBaseline) > 0 {
+		if reason, refused := checkerpin.GuardCheckerPin(c.CheckerRoot, c.CheckerBaseline); refused {
+			return JudgeVerdict{}, JudgeUsage{}, fmt.Errorf("trajctl: %s", reason)
+		}
+	}
 	if strings.TrimSpace(c.BaseURL) == "" {
 		return JudgeVerdict{}, JudgeUsage{}, fmt.Errorf("trajctl: judge client base URL is required")
 	}
