@@ -53,6 +53,7 @@ type agentFlags struct {
 	codeTools             *bool
 	codeWorkspace         *string
 	allowBashCommands     exactBashCommandList
+	ctxTargets            ctxTargetList
 	bashPolicy            string
 	bashCommandTimeout    *time.Duration
 	bashCommandTimeoutSet bool
@@ -101,6 +102,7 @@ func newAgentFlagSet() (*flag.FlagSet, *agentFlags) {
 	af.out = fs.String("out", "agent-report.json", "report output path")
 	af.logOut = fs.String("log", "", "optional path to write the per-call trace log")
 	af.policyPath = fs.String("policy", "", "load the capability floor from a manifest (default: the built-in floor plus bounded repository code tools when enabled; see `fak policy --dump`)")
+	fs.Var(&af.ctxTargets, "ctx-target", "pre-populate Turn-1 context: path[:symbol] (repeatable or comma-separated) injects a bounded symbol slice plus fv1 version into the task")
 	af.codeTools = fs.Bool("code-tools", true, "arm bounded kernel Read/Write/Edit/Bash/Grep/Glob in the current repository; use --code-tools=false to disable")
 	af.codeWorkspace = fs.String("code-workspace", "", "override the workspace root for default-on bounded repository code tools")
 	fs.Var(&af.allowBashCommands, "allow-bash-command", "grant one byte-exact command in focused native Bash (repeatable; selects focused in auto mode)")
@@ -565,6 +567,9 @@ func runAgentWithPlanner(argv []string, plannerOverride agent.Planner) {
 	if root == "" {
 		root, err = os.Getwd()
 		must(err)
+	}
+	if resumedCP == nil && *af.codeTools {
+		*af.task = prependTicketContextPacket(ctx(), root, af.ctxTargets, *af.task)
 	}
 	var catalog []agent.ToolDef
 	if *af.codeTools {
