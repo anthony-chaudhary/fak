@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -160,10 +161,6 @@ func TestRecurrentAdmissionUsesExecutionBudget(t *testing.T) {
 			t.Fatalf("CurrentKVCacheBytes after cancel = %d, want 0", got)
 		}
 
-		// 2. Equivalent recurrent request (depth=2):
-		// tokens = 20 prompt + 30 target = 50 tokens
-		// required KV = 50 * 100 * 2 = 10,000 bytes > 8,000 budget.
-		// Even with all 4 slots empty, it exceeds the budget and is queued into waitingQueue.
 		reqRecurrent := &SubagentRequest{
 			SessionID:      "rec-exceeds",
 			PromptTokens:   make([]int, 20),
@@ -171,17 +168,15 @@ func TestRecurrentAdmissionUsesExecutionBudget(t *testing.T) {
 			ExecutionDepth: 2,
 		}
 
-		if _, err := cb.Submit(reqRecurrent); err != nil {
-			t.Fatalf("Submit(reqRecurrent) failed: %v", err)
+		if _, err := cb.Submit(reqRecurrent); !errors.Is(err, ErrBatcherKVOverBudget) {
+			t.Fatalf("Submit(reqRecurrent) err = %v, want ErrBatcherKVOverBudget", err)
 		}
 
-		// Must NOT be admitted immediately to an active slot
 		if got := cb.ActiveSlotCount(); got != 0 {
 			t.Fatalf("ActiveSlotCount = %d, want 0", got)
 		}
-		// Must be queued in waitingQueue
-		if got := cb.WaitingQueueLength(); got != 1 {
-			t.Fatalf("WaitingQueueLength = %d, want 1", got)
+		if got := cb.WaitingQueueLength(); got != 0 {
+			t.Fatalf("WaitingQueueLength = %d, want 0", got)
 		}
 		if _, ok := cb.GetSlot("rec-exceeds"); ok {
 			t.Fatalf("rec-exceeds should NOT be in active session map")
