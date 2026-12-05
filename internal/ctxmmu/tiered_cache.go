@@ -479,9 +479,48 @@ func (c *TieredPromptCache) evictOne() bool {
 	return true
 }
 
+func (c *TieredPromptCache) purgeSpillByIDLocked(id string) {
+	if id == "" {
+		return
+	}
+	if meta, ok := c.spilled[id]; ok {
+		if meta != nil {
+			sKey := spillLookupKey(meta.TenantRef, meta.TokenHash)
+			if owner, exists := c.spilledByTokens[sKey]; exists && owner == id {
+				delete(c.spilledByTokens, sKey)
+			}
+		}
+		delete(c.spilled, id)
+	}
+}
+
+func (c *TieredPromptCache) purgeSpillLocked(entry *PromptEntry) {
+	if entry == nil {
+		return
+	}
+	c.purgeSpillByIDLocked(entry.ID)
+	sKey := spillLookupKey(entry.TenantRef, tokensHashKey(entry.Tokens))
+	if owner, exists := c.spilledByTokens[sKey]; exists && owner == entry.ID {
+		delete(c.spilledByTokens, sKey)
+	}
+}
+
+func (c *TieredPromptCache) deleteAndPurgeEntryLocked(entry *PromptEntry) {
+	if entry == nil {
+		return
+	}
+	c.deleteEntryLocked(entry)
+	c.purgeSpillLocked(entry)
+}
+
 // deleteEntryLocked removes an entry from maps, LRU queues, and prefix trie.
 func (c *TieredPromptCache) deleteEntryLocked(entry *PromptEntry) {
-	c.deleteFromTrieLocked(entry)
+	if entry == nil {
+		return
+	}
+	if tr := c.trieForTenantLocked(entry.TenantRef); tr != nil && tr.ExactMatch(entry.Tokens) == entry {
+		c.deleteFromTrieLocked(entry)
+	}
 	delete(c.entries, entry.ID)
 	c.totalTokens -= len(entry.Tokens)
 	byteSize := entry.ByteSize()
@@ -561,6 +600,9 @@ func (c *TieredPromptCache) PutWithID(id string, role PromptRole, tokens []int, 
 		if existing, found := c.entries[id]; found && existing.TenantRef != "" {
 			return nil, ErrCrossTenantReuseRefused
 		}
+		if meta, isSpilled := c.spilled[id]; isSpilled && meta != nil && meta.TenantRef != "" {
+			return nil, ErrCrossTenantReuseRefused
+		}
 	}
 
 	if id == "" {
@@ -575,9 +617,14 @@ func (c *TieredPromptCache) PutWithID(id string, role PromptRole, tokens []int, 
 	// Evict entries under pressure prior to insertion
 	c.evictUnderPressure(tokenCount, byteSize)
 
-	// If entry with same ID already exists, replace it
+	// If entry with same ID or token sequence already exists, replace it
 	if existing, found := c.entries[id]; found {
-		c.deleteEntryLocked(existing)
+		c.deleteAndPurgeEntryLocked(existing)
+	} else {
+		c.purgeSpillByIDLocked(id)
+	}
+	if existing := c.trie.ExactMatch(tokens); existing != nil {
+		c.deleteAndPurgeEntryLocked(existing)
 	}
 
 	tokensCopy := make([]int, len(tokens))
@@ -611,7 +658,7 @@ func (c *TieredPromptCache) PutWithID(id string, role PromptRole, tokens []int, 
 
 	if c.diskStore != nil && c.shouldWriteThroughRoleLocked(role) {
 		if err := c.spillEntryLocked(entry); err != nil {
-			c.deleteEntryLocked(entry)
+			c.deleteAndPurgeEntryLocked(entry)
 			return nil, err
 		}
 	}
@@ -786,16 +833,24 @@ func (c *TieredPromptCache) trimEntryLocked(entry *PromptEntry, targetLen int) (
 	}
 
 	oldTokens := entry.Tokens
+	oldTokHash := tokensHashKey(oldTokens)
 	deltaTokens := len(oldTokens) - targetLen
 	oldBytes := entry.ByteSize()
 
 	// Re-index in trie
 	tr := c.ensureTrieForTenantLocked(entry.TenantRef)
-	tr.Delete(oldTokens)
+	wasInTrie := tr.ExactMatch(oldTokens) == entry
+	if wasInTrie {
+		tr.Delete(oldTokens)
+	}
 	if err := entry.Trim(targetLen); err != nil {
-		// Attempt rollback into trie
-		tr.Insert(oldTokens, entry)
+		if wasInTrie {
+			tr.Insert(oldTokens, entry)
+		}
 		return nil, err
+	}
+	if existing := tr.ExactMatch(entry.Tokens); existing != nil && existing != entry {
+		c.deleteAndPurgeEntryLocked(existing)
 	}
 	tr.Insert(entry.Tokens, entry)
 
@@ -805,6 +860,16 @@ func (c *TieredPromptCache) trimEntryLocked(entry *PromptEntry, targetLen int) (
 	deltaBytes := oldBytes - newBytes
 	c.totalBytes -= deltaBytes
 	c.addTenantBytesLocked(entry.TenantRef, -deltaBytes)
+
+	oldSpillKey := spillLookupKey(entry.TenantRef, oldTokHash)
+	if owner, ok := c.spilledByTokens[oldSpillKey]; ok && owner == entry.ID {
+		delete(c.spilledByTokens, oldSpillKey)
+	}
+	_, wasSpilled := c.spilled[entry.ID]
+	delete(c.spilled, entry.ID)
+	if c.diskStore != nil && (c.shouldWriteThroughRoleLocked(entry.Role) || wasSpilled) && len(entry.Tokens) > 0 {
+		_ = c.spillEntryLocked(entry)
+	}
 
 	c.touchEntryLocked(entry)
 	return entry, nil
@@ -816,11 +881,21 @@ func (c *TieredPromptCache) Delete(tokens []int) bool {
 	defer c.mu.Unlock()
 
 	entry := c.trie.ExactMatch(tokens)
-	if entry == nil {
-		return false
+	if entry != nil {
+		c.deleteAndPurgeEntryLocked(entry)
+		return true
 	}
-	c.deleteEntryLocked(entry)
-	return true
+	if c.diskStore != nil && len(c.spilledByTokens) > 0 {
+		sKey := tokensHashKey(tokens)
+		if id, ok := c.spilledByTokens[sKey]; ok {
+			if meta := c.spilled[id]; meta == nil || meta.TenantRef == "" {
+				c.purgeSpillByIDLocked(id)
+				delete(c.spilledByTokens, sKey)
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // DeleteByID removes an entry by ID from the cache.
@@ -829,11 +904,23 @@ func (c *TieredPromptCache) DeleteByID(id string) bool {
 	defer c.mu.Unlock()
 
 	entry, found := c.entries[id]
-	if !found || entry.TenantRef != "" {
-		return false
+	if found {
+		if entry.TenantRef != "" {
+			return false
+		}
+		c.deleteAndPurgeEntryLocked(entry)
+		return true
 	}
-	c.deleteEntryLocked(entry)
-	return true
+	if c.diskStore != nil {
+		if meta, isSpilled := c.spilled[id]; isSpilled {
+			if meta != nil && meta.TenantRef != "" {
+				return false
+			}
+			c.purgeSpillByIDLocked(id)
+			return true
+		}
+	}
+	return false
 }
 
 // ContainsRole reports whether the cache currently holds any entries with the given role.
@@ -1148,8 +1235,15 @@ func (c *TieredPromptCache) recoverEntryLocked(id string) (*PromptEntry, error) 
 		AccessCount: 1,
 		bytesPerTok: c.config.BytesPerTok,
 	}
+	if existing, found := c.entries[entry.ID]; found {
+		c.deleteAndPurgeEntryLocked(existing)
+	}
+	tr := c.ensureTrieForTenantLocked(entry.TenantRef)
+	if existing := tr.ExactMatch(entry.Tokens); existing != nil {
+		c.deleteAndPurgeEntryLocked(existing)
+	}
 	c.entries[entry.ID] = entry
-	c.ensureTrieForTenantLocked(entry.TenantRef).Insert(entry.Tokens, entry)
+	tr.Insert(entry.Tokens, entry)
 	c.totalTokens += tokenCount
 	c.totalBytes += byteSize
 	c.addTenantBytesLocked(entry.TenantRef, byteSize)
