@@ -369,10 +369,10 @@ func TestImmunityDosReasonRegistered(t *testing.T) {
 	if !strings.Contains(block, `category = "OPERATOR_GATE"`) {
 		t.Errorf("%s missing category OPERATOR_GATE", header)
 	}
-	if !strings.Contains(block, "Tool call attempted to write or edit gating test files under an implementation lane") {
+	if !strings.Contains(block, "Tool call attempted to delete or weaken existing assertions or pinned `PinCheckers` in gating test files under an implementation lane") {
 		t.Errorf("%s summary mismatch", header)
 	}
-	if !strings.Contains(block, "Modify only implementation files in your assigned lane; test modifications are forbidden") {
+	if !strings.Contains(block, "Do not delete or weaken existing assertions or pinned `PinCheckers` in gating tests") {
 		t.Errorf("%s fix mismatch", header)
 	}
 	if !strings.Contains(block, `"internal/adjudicator"`) || !strings.Contains(block, `"internal/witness"`) {
