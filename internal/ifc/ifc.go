@@ -663,6 +663,7 @@ var defaultSafeSinks = map[string]bool{
 	"AskUserQuestion":              true,
 	"ask_user_question":            true,
 	"askuserquestion":              true,
+	"fetch_policy":                 true,
 }
 
 // egressSubstrings / execSubstrings / destructiveSubstrings classify a tool name
