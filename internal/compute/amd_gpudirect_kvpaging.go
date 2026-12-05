@@ -825,31 +825,32 @@ func (c *BaMKVPagingCoordinator) FreeBlock(blockID uint64) error {
 // Pin locks a KV block in VRAM preventing offload to NVMe during active compute.
 func (c *BaMKVPagingCoordinator) Pin(blockID uint64) error {
 	c.mu.Lock()
-	entry, exists := c.directory[blockID]
-	if !exists {
-		c.mu.Unlock()
-		return ErrBlockNotFound
-	}
-	if !entry.Resident {
+	for {
+		entry, exists := c.directory[blockID]
+		if !exists {
+			c.mu.Unlock()
+			return ErrBlockNotFound
+		}
+		if entry.Resident {
+			if entry.FrameID < 0 || entry.FrameID >= len(c.frames) {
+				c.mu.Unlock()
+				return errors.New("amddirect: invalid frame index")
+			}
+
+			frame := c.frames[entry.FrameID]
+			if frame.PinCount == 0 {
+				c.stats.PinnedBlocks++
+			}
+			frame.PinCount++
+			c.mu.Unlock()
+			return nil
+		}
 		c.mu.Unlock()
 		if err := c.RestoreBlock(blockID); err != nil {
 			return err
 		}
 		c.mu.Lock()
-		entry = c.directory[blockID]
 	}
-	defer c.mu.Unlock()
-
-	if entry.FrameID < 0 || entry.FrameID >= len(c.frames) {
-		return errors.New("amddirect: invalid frame index")
-	}
-
-	frame := c.frames[entry.FrameID]
-	if frame.PinCount == 0 {
-		c.stats.PinnedBlocks++
-	}
-	frame.PinCount++
-	return nil
 }
 
 // Unpin releases a lock on a KV block, allowing it to be offloaded when unpinned.
@@ -898,12 +899,13 @@ func (c *BaMKVPagingCoordinator) IsPinned(blockID uint64) bool {
 func (c *BaMKVPagingCoordinator) ReadBlock(blockID uint64) ([]byte, error) {
 	c.mu.RLock()
 	entry, exists := c.directory[blockID]
+	resident := exists && entry.Resident
 	c.mu.RUnlock()
 	if !exists {
 		return nil, ErrBlockNotFound
 	}
 
-	if !entry.Resident {
+	if !resident {
 		if err := c.RestoreBlock(blockID); err != nil {
 			return nil, err
 		}

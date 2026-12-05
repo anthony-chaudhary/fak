@@ -307,43 +307,28 @@ func (w *LinkHealthWatchdog) PollCQWithDeadline(cq *CompletionQueue, expectedWRI
 		deadline = w.cfg.CQSLADeadline
 	}
 
-	// Immediate drain attempt
-	entries := cq.PollCQ(16)
-	for i := range entries {
-		if entries[i].WRID == expectedWRID {
-			return &entries[i], nil
-		}
+	if wc, ok := cq.PollWRID(expectedWRID); ok {
+		return &wc, nil
 	}
 
 	expireTime := time.Now().Add(deadline)
 	for time.Now().Before(expireTime) {
 		select {
 		case <-cq.NotifyChannel():
-			batch := cq.PollCQ(16)
-			for i := range batch {
-				if batch[i].WRID == expectedWRID {
-					return &batch[i], nil
-				}
+			if wc, ok := cq.PollWRID(expectedWRID); ok {
+				return &wc, nil
 			}
 		case <-time.After(50 * time.Microsecond):
-			batch := cq.PollCQ(16)
-			for i := range batch {
-				if batch[i].WRID == expectedWRID {
-					return &batch[i], nil
-				}
+			if wc, ok := cq.PollWRID(expectedWRID); ok {
+				return &wc, nil
 			}
 		}
 	}
 
-	// Transfer stalled past deadline: atomically flush QP
 	if qp != nil {
 		_ = FlushQPToError(qp, fmt.Sprintf("WRID %d stalled waiting for CQE", expectedWRID))
-		// Drain again to observe the flushed completion entry
-		flushed := cq.PollCQ(64)
-		for i := range flushed {
-			if flushed[i].WRID == expectedWRID {
-				return &flushed[i], fmt.Errorf("%w: WRID %d flushed due to timeout", ErrTransferStalled, expectedWRID)
-			}
+		if wc, ok := cq.PollWRID(expectedWRID); ok {
+			return &wc, fmt.Errorf("%w: WRID %d flushed due to timeout", ErrTransferStalled, expectedWRID)
 		}
 	}
 

@@ -227,6 +227,20 @@ func (cq *CompletionQueue) PollCQ(maxEntries int) []WorkCompletion {
 	return res
 }
 
+func (cq *CompletionQueue) PollWRID(wrid uint64) (WorkCompletion, bool) {
+	cq.mu.Lock()
+	defer cq.mu.Unlock()
+
+	for i := range cq.entries {
+		if cq.entries[i].WRID == wrid {
+			wc := cq.entries[i]
+			cq.entries = append(cq.entries[:i], cq.entries[i+1:]...)
+			return wc, true
+		}
+	}
+	return WorkCompletion{}, false
+}
+
 // NotifyChannel returns the receive-only channel triggered when new completions arrive.
 func (cq *CompletionQueue) NotifyChannel() <-chan struct{} {
 	return cq.notifyCh
