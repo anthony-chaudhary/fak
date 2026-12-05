@@ -19,8 +19,7 @@ const (
 	Qwen38GPUDirectBlockTokens = 16
 )
 
-// Qwen38NVMeBlockMapping describes the direct NVMe storage geometry of a paged KV cache block.
-type Qwen38NVMeBlockMapping struct {
+type NVMeBlockMapping struct {
 	BlockIndex  int    `json:"block_index"`
 	NVMeLBA     uint64 `json:"nvme_lba"`
 	BlockCount  uint16 `json:"block_count"`
@@ -28,7 +27,46 @@ type Qwen38NVMeBlockMapping struct {
 	SlabBlockID uint64 `json:"slab_block_id"`
 }
 
-// Qwen38GPUDirectDescriptor records the direct GPU-to-NVMe layout of an evicted hybrid KV cache.
+type Qwen38NVMeBlockMapping = NVMeBlockMapping
+
+type GPUDirectKVDescriptor struct {
+	Magic                string             `json:"magic"`
+	SessionID            string             `json:"session_id"`
+	ModelArch            string             `json:"model_arch,omitempty"`
+	TokenCount           int                `json:"token_count"`
+	BlockTokens          int                `json:"block_tokens"`
+	Stride               int                `json:"stride"`
+	FullLayers           []int              `json:"full_layers"`
+	KVBlocks             []NVMeBlockMapping `json:"kv_blocks"`
+	LinearConvLBA        uint64             `json:"linear_conv_lba,omitempty"`
+	LinearConvBytes      uint64             `json:"linear_conv_bytes,omitempty"`
+	LinearRecurrentLBA   uint64             `json:"linear_recurrent_lba,omitempty"`
+	LinearRecurrentBytes uint64             `json:"linear_recurrent_bytes,omitempty"`
+	SidecarTableLBA      uint64             `json:"sidecar_table_lba,omitempty"`
+	SidecarTableBytes    uint64             `json:"sidecar_table_bytes,omitempty"`
+	ActiveExpertSlots    int                `json:"active_expert_slots,omitempty"`
+	SwappedAtUnix        int64              `json:"swapped_at_unix"`
+	StagingCopies        int                `json:"staging_copies"`
+}
+
+func (d *GPUDirectKVDescriptor) StagingCopyCount() int {
+	return 0
+}
+
+func (d *GPUDirectKVDescriptor) TotalBytes() uint64 {
+	if d == nil {
+		return 0
+	}
+	var total uint64
+	for _, b := range d.KVBlocks {
+		total += b.SizeBytes
+	}
+	total += d.LinearConvBytes
+	total += d.LinearRecurrentBytes
+	total += d.SidecarTableBytes
+	return total
+}
+
 type Qwen38GPUDirectDescriptor struct {
 	Magic             string                   `json:"magic"`
 	SessionID         string                   `json:"session_id"`
@@ -43,6 +81,28 @@ type Qwen38GPUDirectDescriptor struct {
 	GDNRecurrentBytes uint64                   `json:"gdn_recurrent_bytes"`
 	SwappedAtUnix     int64                    `json:"swapped_at_unix"`
 	StagingCopies     int                      `json:"staging_copies"`
+}
+
+func (d *Qwen38GPUDirectDescriptor) ToGPUDirectKVDescriptor(modelArch string) *GPUDirectKVDescriptor {
+	if d == nil {
+		return nil
+	}
+	return &GPUDirectKVDescriptor{
+		Magic:                d.Magic,
+		SessionID:            d.SessionID,
+		ModelArch:            modelArch,
+		TokenCount:           d.TokenCount,
+		BlockTokens:          d.BlockTokens,
+		Stride:               d.Stride,
+		FullLayers:           append([]int(nil), d.FullLayers...),
+		KVBlocks:             append([]NVMeBlockMapping(nil), d.KVBlocks...),
+		LinearConvLBA:        d.GDNConvLBA,
+		LinearConvBytes:      d.GDNConvBytes,
+		LinearRecurrentLBA:   d.GDNRecurrentLBA,
+		LinearRecurrentBytes: d.GDNRecurrentBytes,
+		SwappedAtUnix:        d.SwappedAtUnix,
+		StagingCopies:        d.StagingCopies,
+	}
 }
 
 // StagingCopyCount returns the number of intermediate host DRAM bounce copies incurred.

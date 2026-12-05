@@ -5,7 +5,19 @@ import (
 	"os"
 )
 
-type M4DevicePlan struct {
+type DeviceWorkspaceSpec struct {
+	NumLayers      int
+	MaxSeq         int
+	BlockSize      int
+	HeadDim        int
+	NumHeads       int
+	ValueDim       int
+	IndexHeadDim   int
+	CompressFactor int
+	PDLEnvVar      string
+}
+
+type DevicePlacementPlan struct {
 	NumLayers         int
 	MaxSeq            int
 	MaxBlocks         int
@@ -19,32 +31,45 @@ type M4DevicePlan struct {
 	ZeroSync          bool
 }
 
-func NewM4DevicePlan(cfg Config, maxSeq int) M4DevicePlan {
+type M4DevicePlan = DevicePlacementPlan
+
+func NewDevicePlacementPlan(spec DeviceWorkspaceSpec) DevicePlacementPlan {
+	maxSeq := spec.MaxSeq
 	if maxSeq < 0 {
 		maxSeq = 0
 	}
-	blockSize := cfg.IndexBlockSize
+	blockSize := spec.BlockSize
 	if blockSize <= 0 {
 		blockSize = 64
 	}
 	maxBlocks := (maxSeq + blockSize - 1) / blockSize
-	compress := cfg.msa2CompressFactor()
+	compress := spec.CompressFactor
+	if compress <= 0 {
+		compress = 1
+	}
 	maxWin := (maxSeq + compress - 1) / compress
-	layers := cfg.NumLayers
+	layers := spec.NumLayers
 	if layers < 0 {
 		layers = 0
 	}
-	sharedKVBytes := int64(layers) * int64(maxSeq) * int64(cfg.HeadDim) * 4
-	indexKeyBytes := int64(layers) * int64(maxSeq) * int64(cfg.IndexHeadDim) * 4
-	compIndexKeyBytes := int64(layers) * int64(maxWin) * int64(cfg.IndexHeadDim) * 4
-	vDim := cfg.msa2ValueDim()
-	qBytes := int64(cfg.NumHeads) * int64(cfg.HeadDim) * 4
-	outBytes := int64(cfg.NumHeads) * int64(vDim) * 4
+	vDim := spec.ValueDim
+	if vDim <= 0 {
+		vDim = spec.HeadDim
+	}
+	sharedKVBytes := int64(layers) * int64(maxSeq) * int64(spec.HeadDim) * 4
+	indexKeyBytes := int64(layers) * int64(maxSeq) * int64(spec.IndexHeadDim) * 4
+	compIndexKeyBytes := int64(layers) * int64(maxWin) * int64(spec.IndexHeadDim) * 4
+	qBytes := int64(spec.NumHeads) * int64(spec.HeadDim) * 4
+	outBytes := int64(spec.NumHeads) * int64(vDim) * 4
 	admBytes := int64(maxSeq) * 4
 	packBytes := int64(maxBlocks) * 4
 	scratchBytes := qBytes + outBytes + admBytes + packBytes
 	workspaceBytes := sharedKVBytes + indexKeyBytes + compIndexKeyBytes + scratchBytes
-	return M4DevicePlan{
+	pdlEnabled := false
+	if spec.PDLEnvVar != "" {
+		pdlEnabled = os.Getenv(spec.PDLEnvVar) == "1"
+	}
+	return DevicePlacementPlan{
 		NumLayers:         layers,
 		MaxSeq:            maxSeq,
 		MaxBlocks:         maxBlocks,
@@ -54,9 +79,23 @@ func NewM4DevicePlan(cfg Config, maxSeq int) M4DevicePlan {
 		CompIndexKeyBytes: compIndexKeyBytes,
 		ScratchBytes:      scratchBytes,
 		WorkspaceBytes:    workspaceBytes,
-		PDLEnabled:        os.Getenv("FAK_M4_PDL") == "1",
+		PDLEnabled:        pdlEnabled,
 		ZeroSync:          true,
 	}
+}
+
+func NewM4DevicePlan(cfg Config, maxSeq int) M4DevicePlan {
+	return NewDevicePlacementPlan(DeviceWorkspaceSpec{
+		NumLayers:      cfg.NumLayers,
+		MaxSeq:         maxSeq,
+		BlockSize:      cfg.IndexBlockSize,
+		HeadDim:        cfg.HeadDim,
+		NumHeads:       cfg.NumHeads,
+		ValueDim:       cfg.msa2ValueDim(),
+		IndexHeadDim:   cfg.IndexHeadDim,
+		CompressFactor: cfg.msa2CompressFactor(),
+		PDLEnvVar:      "FAK_M4_PDL",
+	})
 }
 
 func PackMSA2ScoreID(score float32, blockID uint16) uint32 {

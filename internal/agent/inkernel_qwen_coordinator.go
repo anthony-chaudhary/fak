@@ -41,23 +41,32 @@ const inKernelDecodeShareEnv = "FAK_INKERNEL_DECODE_SHARE"
 // live decoders; unset or non-positive means no cap.
 const inKernelPromptRowBudgetEnv = "FAK_INKERNEL_PROMPT_ROW_BUDGET"
 
-type inKernelDecodeShare struct {
-	promptShare float64 // p: the prompt's share of wall time beside decoders; 1 owes nothing
-	debtNs      int64   // decode time owed to live decoders before the next prompt step
-	rowBudget   int     // prompt rows a visit may fill beside live decoders; 0: none
+type InKernelDecodeSharePolicy struct {
+	promptShare float64
+	debtNs      int64
+	rowBudget   int
 }
 
-// newInKernelDecodeShare maps a decode-share fraction onto the prompt's
-// complement, floored at inKernelDecodeShareMinPrompt. A fraction outside
-// (0,1) keeps the default p=1, so decode-share 0 preserves whole-prompt
-// arrival ordering.
-func newInKernelDecodeShare(decodeShare float64, rowBudget int) inKernelDecodeShare {
-	share := inKernelDecodeShare{promptShare: 1, rowBudget: rowBudget}
+type inKernelDecodeShare = InKernelDecodeSharePolicy
+
+func NewInKernelDecodeSharePolicy(decodeShare float64, rowBudget int) InKernelDecodeSharePolicy {
+	share := InKernelDecodeSharePolicy{promptShare: 1, rowBudget: rowBudget}
 	if decodeShare > 0 && decodeShare < 1 {
 		share.promptShare = max(1-decodeShare, inKernelDecodeShareMinPrompt)
 	}
 	return share
 }
+
+func newInKernelDecodeShare(decodeShare float64, rowBudget int) inKernelDecodeShare {
+	return NewInKernelDecodeSharePolicy(decodeShare, rowBudget)
+}
+
+func (s *InKernelDecodeSharePolicy) Stepped(ns int64, decoding bool) { s.stepped(ns, decoding) }
+func (s *InKernelDecodeSharePolicy) Rounded(ns int64)                { s.rounded(ns) }
+func (s *InKernelDecodeSharePolicy) Retired(decoding bool)           { s.retired(decoding) }
+func (s *InKernelDecodeSharePolicy) Due(decoding bool) bool          { return s.due(decoding) }
+func (s InKernelDecodeSharePolicy) VisitLimit(planned int) int       { return s.visitLimit(planned) }
+func (s InKernelDecodeSharePolicy) DebtNs() int64                    { return s.debtNs }
 
 // inKernelDecodeShareFromEnv reads the operator knobs once per cohort episode;
 // an unset share defaults to 0.5 and every parse failure falls back to the

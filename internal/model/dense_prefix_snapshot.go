@@ -79,10 +79,14 @@ func densePrefixEligible(c *KVCache) bool {
 	return ok
 }
 
-// PlanDensePrefixCapture refuses unsupported or malformed layouts before any
-// tree eviction, page allocation or reference change. A nonmatching prefix is
-// not reused; token names alone never authorize sharing actual model bytes.
 func PlanDensePrefixCapture(c *KVCache, prefix *DensePrefixSnapshot) (*DensePrefixCapture, bool) {
+	return PlanDensePrefixCaptureWithPageTokens(c, prefix, densePrefixPageTokens)
+}
+
+func PlanDensePrefixCaptureWithPageTokens(c *KVCache, prefix *DensePrefixSnapshot, pageTokens int) (*DensePrefixCapture, bool) {
+	if pageTokens <= 0 {
+		pageTokens = densePrefixPageTokens
+	}
 	if !densePrefixEligible(c) {
 		return nil, false
 	}
@@ -94,7 +98,7 @@ func PlanDensePrefixCapture(c *KVCache, prefix *DensePrefixSnapshot) (*DensePref
 	if prefix != nil {
 		pool, start = prefix.seq.pool, prefix.seq.nTokens
 	} else {
-		pool = NewPagedKVPoolWithRaw(c.cfg, densePrefixPageTokens)
+		pool = NewPagedKVPoolWithRaw(c.cfg, pageTokens)
 		pool.reclaimFreeBacking = true
 	}
 	blocks := qwenSwapCeilDiv(c.Len(), pool.blockTokens)

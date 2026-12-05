@@ -18,46 +18,91 @@ const (
 	qwenHybridSwapDecodeRecovery = "re-serialize the cache with the matching Qwen hybrid config, then retry"
 )
 
-// QwenHybridKVCacheToHost serializes a Qwen hybrid host cache for scheduler swap.
-// Only full-attention layers occupy token-indexed page rows; linear-attention
-// convolution and recurrent matrices are carried exactly in a fixed-state sidecar.
-func QwenHybridKVCacheToHost(c *KVCache, blockTokens int) (_ []byte, err error) {
+type HybridPagedSwapSpec struct {
+	Family              string
+	Magic               string
+	EncodeRecovery      string
+	DecodeRecovery      string
+	ValidateConfig      func(Config) error
+	SliceableLayers     func(Config) []int
+	ValidateLinearLayer func(cfg Config, layer int, conv, rec [][]float32) error
+	InitCache           func(Config) *KVCache
+}
+
+type HybridPagedSwap struct {
+	spec HybridPagedSwapSpec
+}
+
+func NewHybridPagedSwap(spec HybridPagedSwapSpec) *HybridPagedSwap {
+	if spec.Family == "" {
+		spec.Family = "hybrid"
+	}
+	if spec.Magic == "" {
+		spec.Magic = "FAKHPS01"
+	}
+	if spec.EncodeRecovery == "" {
+		spec.EncodeRecovery = "rebuild an intact hybrid KV cache, then retry with a positive block size and smaller token window"
+	}
+	if spec.DecodeRecovery == "" {
+		spec.DecodeRecovery = "re-serialize the cache with the matching hybrid config, then retry"
+	}
+	if spec.SliceableLayers == nil {
+		spec.SliceableLayers = func(cfg Config) []int {
+			return cfg.cacheLayout().SliceableLayers()
+		}
+	}
+	if spec.InitCache == nil {
+		spec.InitCache = func(cfg Config) *KVCache {
+			return newKVCacheWithLinearInitializer(cfg, KVPrecisionFP32, func(original Config) *linearAttnCache {
+				return &linearAttnCache{layers: make([]linearAttnLayerState, original.NumLayers)}
+			})
+		}
+	}
+	return &HybridPagedSwap{spec: spec}
+}
+
+func (h *HybridPagedSwap) ToHost(c *KVCache, blockTokens int) (_ []byte, err error) {
 	defer func() {
-		err = qwenHybridSwapErrorWithRecovery(err, qwenHybridSwapEncodeRecovery)
+		err = qwenHybridSwapErrorWithRecovery(err, h.spec.EncodeRecovery)
 	}()
-	if c == nil || !c.cfg.IsQwen35Hybrid() {
-		return nil, errors.New("model: Qwen hybrid swap requires a Qwen hybrid KV cache")
+	if c == nil {
+		return nil, fmt.Errorf("model: %s swap requires a %s KV cache", h.spec.Family, h.spec.Family)
+	}
+	if h.spec.ValidateConfig != nil {
+		if err := h.spec.ValidateConfig(c.cfg); err != nil {
+			return nil, err
+		}
 	}
 	if blockTokens <= 0 {
-		return nil, errors.New("model: Qwen hybrid swap block size must be positive")
+		return nil, fmt.Errorf("model: %s swap block size must be positive", h.spec.Family)
 	}
 	cfg := c.cfg
 	stride := c.kvStride()
-	full := qwenFullAttentionLayers(cfg)
+	full := h.spec.SliceableLayers(cfg)
 	n := c.Len()
 	for _, l := range full {
 		if l >= len(c.K) || l >= len(c.Kraw) || l >= len(c.V) {
-			return nil, fmt.Errorf("model: Qwen hybrid swap layer %d plane inventory mismatch", l)
+			return nil, fmt.Errorf("model: %s swap layer %d plane inventory mismatch", h.spec.Family, l)
 		}
 		want := n * stride
 		if len(c.K[l]) != want || len(c.Kraw[l]) != want || len(c.V[l]) != want {
-			return nil, fmt.Errorf("model: Qwen hybrid swap layer %d row geometry mismatch", l)
+			return nil, fmt.Errorf("model: %s swap layer %d row geometry mismatch", h.spec.Family, l)
 		}
 	}
 	if c.linear == nil || len(c.linear.layers) != cfg.NumLayers {
-		return nil, errors.New("model: Qwen hybrid swap linear layer inventory mismatch")
+		return nil, fmt.Errorf("model: %s swap linear layer inventory mismatch", h.spec.Family)
 	}
 	blocks := qwenSwapCeilDiv(n, blockTokens)
-	bodyBytes, err := qwenHybridSwapBodyBytes(c, blockTokens, full, blocks, stride)
+	bodyBytes, err := hybridSwapBodyBytes(h.spec.Magic, c, blockTokens, full, blocks, stride)
 	if err != nil {
 		return nil, err
 	}
 	if bodyBytes > int(^uint(0)>>1)-sha256.Size {
-		return nil, errors.New("model: Qwen hybrid swap size overflow")
+		return nil, fmt.Errorf("model: %s swap size overflow", h.spec.Family)
 	}
 	payload := make([]byte, bodyBytes+sha256.Size)
 	e := qwenSwapEncoder{buf: payload[:bodyBytes]}
-	e.bytes([]byte(qwenHybridPagedSwapMagic))
+	e.bytes([]byte(h.spec.Magic))
 	e.u32(1)
 	e.config(cfg)
 	e.integer(blockTokens)
@@ -89,40 +134,36 @@ func QwenHybridKVCacheToHost(c *KVCache, blockTokens int) (_ []byte, err error) 
 		return nil, e.err
 	}
 	if e.off != bodyBytes {
-		return nil, errors.New("model: internal Qwen hybrid swap size mismatch")
+		return nil, fmt.Errorf("model: internal %s swap size mismatch", h.spec.Family)
 	}
 	sum := sha256.Sum256(payload[:bodyBytes])
 	copy(payload[bodyBytes:], sum[:])
 	return payload, nil
 }
 
-// QwenHybridKVCacheFromHost validates and restores a Qwen swap blob into a fresh cache.
-// The destination remains private until every validation passes, so refusal cannot
-// partially mutate or publish a live cache.
-func QwenHybridKVCacheFromHost(cfg Config, data []byte) (_ *KVCache, err error) {
+func (h *HybridPagedSwap) FromHost(cfg Config, data []byte) (_ *KVCache, err error) {
 	defer func() {
-		err = qwenHybridSwapErrorWithRecovery(err, qwenHybridSwapDecodeRecovery)
+		err = qwenHybridSwapErrorWithRecovery(err, h.spec.DecodeRecovery)
 	}()
-	if !cfg.IsQwen35Hybrid() {
-		return nil, errors.New("model: Qwen hybrid restore requires a Qwen hybrid config")
-	}
-	if _, err := ComputeQwen35StateLayout(cfg, "f32"); err != nil {
-		return nil, err
+	if h.spec.ValidateConfig != nil {
+		if err := h.spec.ValidateConfig(cfg); err != nil {
+			return nil, err
+		}
 	}
 	if len(data) < sha256.Size {
-		return nil, errors.New("model: truncated Qwen hybrid swap blob")
+		return nil, fmt.Errorf("model: truncated %s swap blob", h.spec.Family)
 	}
 	body, got := data[:len(data)-sha256.Size], data[len(data)-sha256.Size:]
 	want := sha256.Sum256(body)
 	if !bytes.Equal(got, want[:]) {
-		return nil, errors.New("model: Qwen hybrid swap checksum mismatch")
+		return nil, fmt.Errorf("model: %s swap checksum mismatch", h.spec.Family)
 	}
 	d := qwenSwapDecoder{buf: body}
-	if string(d.bytes()) != qwenHybridPagedSwapMagic {
-		return nil, errors.New("model: invalid Qwen hybrid swap blob")
+	if string(d.bytes()) != h.spec.Magic {
+		return nil, fmt.Errorf("model: invalid %s swap blob", h.spec.Family)
 	}
 	if v := d.u32(); v != 1 {
-		return nil, fmt.Errorf("model: unsupported Qwen hybrid swap version %d", v)
+		return nil, fmt.Errorf("model: unsupported %s swap version %d", h.spec.Family, v)
 	}
 	if err := d.config(cfg); err != nil {
 		return nil, err
@@ -131,22 +172,22 @@ func QwenHybridKVCacheFromHost(cfg Config, data []byte) (_ *KVCache, err error) 
 	pos, full := d.ints(), d.ints()
 	blocks := d.integer()
 	stride := cfg.NumKVHeads * cfg.HeadDim
-	expectedFull := qwenFullAttentionLayers(cfg)
+	expectedFull := h.spec.SliceableLayers(cfg)
 	if blockTokens <= 0 || n < 0 || len(pos) != n || !qwenSwapEqualInts(full, expectedFull) || blocks != qwenSwapCeilDiv(n, blockTokens) {
-		return nil, errors.New("model: Qwen hybrid swap geometry mismatch")
+		return nil, fmt.Errorf("model: %s swap geometry mismatch", h.spec.Family)
 	}
 	rowFloats, ok := qwenSwapSizeProduct(n, stride)
 	if !ok {
-		return nil, errors.New("model: Qwen hybrid swap geometry mismatch")
+		return nil, fmt.Errorf("model: %s swap geometry mismatch", h.spec.Family)
 	}
 	pageFloats, ok := qwenSwapSizeProduct(blocks, len(full), 3, blockTokens, stride)
 	if !ok {
-		return nil, errors.New("model: Qwen hybrid swap geometry mismatch")
+		return nil, fmt.Errorf("model: %s swap geometry mismatch", h.spec.Family)
 	}
 	if pageFloats > d.remaining()/4 {
 		return nil, io.ErrUnexpectedEOF
 	}
-	out := newQwenHybridSwapCache(cfg)
+	out := h.spec.InitCache(cfg)
 	out.pos = pos
 	for _, l := range full {
 		out.K[l] = make([]float32, rowFloats)
@@ -168,31 +209,15 @@ func QwenHybridKVCacheFromHost(cfg Config, data []byte) (_ *KVCache, err error) 
 	}
 	layerCount := d.integer()
 	if layerCount != cfg.NumLayers {
-		return nil, errors.New("model: Qwen hybrid swap linear layer count mismatch")
+		return nil, fmt.Errorf("model: %s swap linear layer count mismatch", h.spec.Family)
 	}
-	_, _, _, _, _, _, convDim := cfg.linearAttnDims()
 	for l := 0; l < layerCount; l++ {
 		conv := d.f32rows()
 		rec := d.f32rows()
-		if cfg.isLinearAttnLayer(l) {
-			if len(rec) != cfg.LinearNumValueHeads {
-				return nil, fmt.Errorf("model: Qwen hybrid swap recurrent geometry mismatch at layer %d", l)
+		if h.spec.ValidateLinearLayer != nil {
+			if err := h.spec.ValidateLinearLayer(cfg, l, conv, rec); err != nil {
+				return nil, err
 			}
-			for _, row := range rec {
-				if len(row) != cfg.LinearKeyHeadDim*cfg.LinearValueHeadDim {
-					return nil, fmt.Errorf("model: Qwen hybrid swap recurrent row mismatch at layer %d", l)
-				}
-			}
-			if len(conv) > max(0, cfg.LinearConvKernelDim-1) {
-				return nil, fmt.Errorf("model: Qwen hybrid swap conv window mismatch at layer %d", l)
-			}
-			for _, row := range conv {
-				if len(row) != convDim {
-					return nil, fmt.Errorf("model: Qwen hybrid swap conv row mismatch at layer %d", l)
-				}
-			}
-		} else if len(conv) != 0 || len(rec) != 0 {
-			return nil, fmt.Errorf("model: Qwen hybrid swap state on full-attention layer %d", l)
 		}
 		out.linear.layers[l].conv, out.linear.layers[l].recurrent = conv, rec
 	}
@@ -200,9 +225,59 @@ func QwenHybridKVCacheFromHost(cfg Config, data []byte) (_ *KVCache, err error) 
 		return nil, d.err
 	}
 	if d.remaining() != 0 {
-		return nil, errors.New("model: trailing Qwen hybrid swap bytes")
+		return nil, fmt.Errorf("model: trailing %s swap bytes", h.spec.Family)
 	}
 	return out, nil
+}
+
+var qwenHybridPagedSwap = NewHybridPagedSwap(HybridPagedSwapSpec{
+	Family:          "Qwen hybrid",
+	Magic:           qwenHybridPagedSwapMagic,
+	EncodeRecovery:  qwenHybridSwapEncodeRecovery,
+	DecodeRecovery:  qwenHybridSwapDecodeRecovery,
+	SliceableLayers: qwenFullAttentionLayers,
+	InitCache:       newQwenHybridSwapCache,
+	ValidateConfig: func(cfg Config) error {
+		if !cfg.IsQwen35Hybrid() {
+			return errors.New("model: Qwen hybrid swap requires a Qwen hybrid config")
+		}
+		if _, err := ComputeQwen35StateLayout(cfg, "f32"); err != nil {
+			return err
+		}
+		return nil
+	},
+	ValidateLinearLayer: func(cfg Config, l int, conv, rec [][]float32) error {
+		_, _, _, _, _, _, convDim := cfg.linearAttnDims()
+		if cfg.isLinearAttnLayer(l) {
+			if len(rec) != cfg.LinearNumValueHeads {
+				return fmt.Errorf("model: Qwen hybrid swap recurrent geometry mismatch at layer %d", l)
+			}
+			for _, row := range rec {
+				if len(row) != cfg.LinearKeyHeadDim*cfg.LinearValueHeadDim {
+					return fmt.Errorf("model: Qwen hybrid swap recurrent row mismatch at layer %d", l)
+				}
+			}
+			if len(conv) > max(0, cfg.LinearConvKernelDim-1) {
+				return fmt.Errorf("model: Qwen hybrid swap conv window mismatch at layer %d", l)
+			}
+			for _, row := range conv {
+				if len(row) != convDim {
+					return fmt.Errorf("model: Qwen hybrid swap conv row mismatch at layer %d", l)
+				}
+			}
+		} else if len(conv) != 0 || len(rec) != 0 {
+			return fmt.Errorf("model: Qwen hybrid swap state on full-attention layer %d", l)
+		}
+		return nil
+	},
+})
+
+func QwenHybridKVCacheToHost(c *KVCache, blockTokens int) ([]byte, error) {
+	return qwenHybridPagedSwap.ToHost(c, blockTokens)
+}
+
+func QwenHybridKVCacheFromHost(cfg Config, data []byte) (*KVCache, error) {
+	return qwenHybridPagedSwap.FromHost(cfg, data)
 }
 
 func qwenHybridSwapErrorWithRecovery(err error, recovery string) error {
@@ -253,8 +328,12 @@ func qwenSwapEqualInts(a, b []int) bool {
 }
 
 func qwenHybridSwapBodyBytes(c *KVCache, blockTokens int, full []int, blocks, stride int) (int, error) {
+	return hybridSwapBodyBytes(qwenHybridPagedSwapMagic, c, blockTokens, full, blocks, stride)
+}
+
+func hybridSwapBodyBytes(magic string, c *KVCache, blockTokens int, full []int, blocks, stride int) (int, error) {
 	s := qwenSwapSizer{}
-	s.bytes(len(qwenHybridPagedSwapMagic))
+	s.bytes(len(magic))
 	s.add(4) // format version
 	for range 9 {
 		s.add(8)

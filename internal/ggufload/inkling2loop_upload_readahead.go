@@ -126,18 +126,20 @@ func inkling2SortUploadsByMapping(items []inkling2UploadItem) {
 	})
 }
 
-// inkling2ReadaheadChunks hands out upload payload chunks once each, in upload
-// order, while they start within window bytes of the upload cursor, so read
-// but unconsumed bytes stay under window plus one chunk.
-type inkling2ReadaheadChunks struct {
+type MmapReadaheadCursor struct {
 	spans  [][]byte
-	starts []int64 // upload-byte offset of each span
+	starts []int64
 	window int64
 	next   int
 }
 
-func newInkling2ReadaheadChunks(payloads [][]byte, window int64, chunk int) *inkling2ReadaheadChunks {
-	p := &inkling2ReadaheadChunks{window: window}
+type inkling2ReadaheadChunks = MmapReadaheadCursor
+
+func NewMmapReadaheadCursor(payloads [][]byte, window int64, chunk int) *MmapReadaheadCursor {
+	if chunk <= 0 {
+		chunk = inkling2UploadReadaheadChunk
+	}
+	p := &MmapReadaheadCursor{window: window}
 	var at int64
 	for _, b := range payloads {
 		for len(b) > 0 {
@@ -151,8 +153,13 @@ func newInkling2ReadaheadChunks(payloads [][]byte, window int64, chunk int) *ink
 	return p
 }
 
-// due returns the spans not yet handed out that start before consumed+window.
-func (p *inkling2ReadaheadChunks) due(consumed int64) [][]byte {
+func newInkling2ReadaheadChunks(payloads [][]byte, window int64, chunk int) *inkling2ReadaheadChunks {
+	return NewMmapReadaheadCursor(payloads, window, chunk)
+}
+
+func (p *MmapReadaheadCursor) Window() int64 { return p.window }
+
+func (p *MmapReadaheadCursor) Due(consumed int64) [][]byte {
 	first := p.next
 	for p.next < len(p.spans) && p.starts[p.next] < consumed+p.window {
 		p.next++
@@ -160,8 +167,9 @@ func (p *inkling2ReadaheadChunks) due(consumed int64) [][]byte {
 	return p.spans[first:p.next]
 }
 
-// take hands out the next due span, nil when none is due yet.
-func (p *inkling2ReadaheadChunks) take(consumed int64) []byte {
+func (p *MmapReadaheadCursor) due(consumed int64) [][]byte { return p.Due(consumed) }
+
+func (p *MmapReadaheadCursor) Take(consumed int64) []byte {
 	if p.next >= len(p.spans) || p.starts[p.next] >= consumed+p.window {
 		return nil
 	}
@@ -169,11 +177,13 @@ func (p *inkling2ReadaheadChunks) take(consumed int64) []byte {
 	return p.spans[p.next-1]
 }
 
-func (p *inkling2ReadaheadChunks) exhausted() bool { return p.next >= len(p.spans) }
+func (p *MmapReadaheadCursor) take(consumed int64) []byte { return p.Take(consumed) }
 
-// drop removes the spans read reports as already read, keeping every other
-// span at its upload offset so the window still measures from the cursor.
-func (p *inkling2ReadaheadChunks) drop(read func([]byte) bool) {
+func (p *MmapReadaheadCursor) Exhausted() bool { return p.next >= len(p.spans) }
+
+func (p *MmapReadaheadCursor) exhausted() bool { return p.Exhausted() }
+
+func (p *MmapReadaheadCursor) Drop(read func([]byte) bool) {
 	spans, starts := p.spans[:0], p.starts[:0]
 	for i, s := range p.spans {
 		if !read(s) {
@@ -183,6 +193,8 @@ func (p *inkling2ReadaheadChunks) drop(read func([]byte) bool) {
 	}
 	p.spans, p.starts = spans, starts
 }
+
+func (p *MmapReadaheadCursor) drop(read func([]byte) bool) { p.Drop(read) }
 
 // inkling2AddrRanges is the merged set of address ranges a reader has handed
 // out; a reader walks in address order, so it stays a handful of ranges.

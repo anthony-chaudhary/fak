@@ -23,13 +23,193 @@ const (
 	inkling2ParUploadMaxInflightBytes = int64(1536) << 20
 )
 
-type Inkling2ParUploadConfig struct {
+type ParWeightUploadConfig struct {
 	Workers          int
 	RingSlots        int
 	ChunkBytes       int
 	MaxInflightBytes int64
 	Advise           func([][]byte)
 	Populate         func([]byte) error
+}
+
+type Inkling2ParUploadConfig = ParWeightUploadConfig
+
+type MappedWeightShard struct {
+	Data []byte
+	Path string
+}
+
+type ParWeightUploadItem struct {
+	Raw        []byte
+	HeapCharge int64
+}
+
+type ParWeightUploader struct {
+	shards []inkling2MappedShard
+	cfg    ParWeightUploadConfig
+}
+
+func NewParWeightUploader(shards []MappedWeightShard, cfg ParWeightUploadConfig) *ParWeightUploader {
+	mapped := make([]inkling2MappedShard, len(shards))
+	for i, s := range shards {
+		mapped[i] = inkling2MappedShard{data: s.Data, path: s.Path}
+	}
+	return &ParWeightUploader{shards: mapped, cfg: cfg.normalized()}
+}
+
+func (u *ParWeightUploader) Config() ParWeightUploadConfig {
+	return u.cfg
+}
+
+func (u *ParWeightUploader) PrefetchRanges(ranges [][]byte) {
+	prefetchMappedShardRanges(ranges, u.shards, u.cfg)
+}
+
+func (u *ParWeightUploader) Run(
+	ctx context.Context,
+	items []ParWeightUploadItem,
+	prepare func(ctx context.Context, idx int, raw []byte) (any, error),
+	consume func(idx int, prepared any) error,
+) error {
+	if len(items) == 0 {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cfg := u.cfg.normalized()
+	slots := min(cfg.RingSlots, len(items))
+	prepWorkers := min(cfg.Workers, slots)
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	files := newParShardFiles(u.shards)
+	defer files.close()
+
+	prefetchPool := newParPrefetchPool(runCtx, cfg.Workers, cfg.ChunkBytes, cfg.Populate, files)
+	budget := newParHeapBudget(cfg.MaxInflightBytes)
+
+	type slotState struct {
+		ready    chan struct{}
+		free     chan struct{}
+		idx      int
+		prepared any
+		charge   int64
+		err      error
+	}
+	type workItem struct {
+		idx    int
+		raw    []byte
+		slot   *slotState
+		charge int64
+	}
+
+	ring := make([]slotState, slots)
+	for i := range ring {
+		ring[i].ready = make(chan struct{}, 1)
+		ring[i].free = make(chan struct{}, 1)
+		ring[i].free <- struct{}{}
+	}
+
+	workCh := make(chan workItem, slots)
+	var prepWG sync.WaitGroup
+	prepWG.Add(prepWorkers)
+	for i := 0; i < prepWorkers; i++ {
+		go func() {
+			defer prepWG.Done()
+			for w := range workCh {
+				var prepared any
+				var err error
+				if runCtx.Err() != nil {
+					err = runCtx.Err()
+				} else {
+					if len(w.raw) > 0 {
+						cfg.Advise([][]byte{w.raw})
+						prefetchPool.prefetch(w.raw)
+					}
+					if runCtx.Err() != nil {
+						err = runCtx.Err()
+					} else if prepare != nil {
+						prepared, err = prepare(runCtx, w.idx, w.raw)
+					}
+				}
+				w.slot.idx = w.idx
+				w.slot.prepared = prepared
+				w.slot.charge = w.charge
+				w.slot.err = err
+				w.slot.ready <- struct{}{}
+			}
+		}()
+	}
+
+	var dispatchWG sync.WaitGroup
+	dispatchWG.Add(1)
+	go func() {
+		defer dispatchWG.Done()
+		defer close(workCh)
+		for idx, it := range items {
+			slot := &ring[idx%slots]
+			select {
+			case <-runCtx.Done():
+				return
+			case <-slot.free:
+			}
+			if !budget.acquire(it.HeapCharge) {
+				slot.free <- struct{}{}
+				return
+			}
+			select {
+			case <-runCtx.Done():
+				budget.release(it.HeapCharge)
+				slot.free <- struct{}{}
+				return
+			case workCh <- workItem{idx: idx, raw: it.Raw, slot: slot, charge: it.HeapCharge}:
+			}
+		}
+	}()
+
+	var firstErr error
+	for idx := 0; idx < len(items); idx++ {
+		slot := &ring[idx%slots]
+		<-slot.ready
+		err := slot.err
+		prepared := slot.prepared
+		charge := slot.charge
+		slot.prepared = nil
+		slot.err = nil
+		if err == nil && consume != nil {
+			err = consume(idx, prepared)
+		}
+		budget.release(charge)
+		slot.free <- struct{}{}
+		if err != nil {
+			firstErr = err
+			cancel()
+			budget.cancel()
+			break
+		}
+	}
+
+	cancel()
+	budget.cancel()
+	dispatchWG.Wait()
+	prepWG.Wait()
+	prefetchPool.close()
+	return firstErr
+}
+
+func (u *ParWeightUploader) PrefetchAndUpload(
+	ctx context.Context,
+	items []ParWeightUploadItem,
+	upload func(idx int) error,
+) error {
+	return u.Run(ctx, items, nil, func(idx int, _ any) error {
+		if upload == nil {
+			return nil
+		}
+		return upload(idx)
+	})
 }
 
 func defaultInkling2ParUploadConfig(lookup func(string) (string, bool)) Inkling2ParUploadConfig {

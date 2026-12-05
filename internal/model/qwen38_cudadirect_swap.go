@@ -53,7 +53,6 @@ func (d *Qwen38CUDADirectDescriptor) StagingCopyCount() int {
 	return 0
 }
 
-// TotalBytes calculates the aggregate byte size across all KV blocks, GDN states, and PLE tables.
 func (d *Qwen38CUDADirectDescriptor) TotalBytes() uint64 {
 	if d == nil {
 		return 0
@@ -66,6 +65,30 @@ func (d *Qwen38CUDADirectDescriptor) TotalBytes() uint64 {
 	total += d.GDNRecurrentBytes
 	total += d.PLETableBytes
 	return total
+}
+
+func (d *Qwen38CUDADirectDescriptor) ToGPUDirectKVDescriptor() *GPUDirectKVDescriptor {
+	if d == nil {
+		return nil
+	}
+	return &GPUDirectKVDescriptor{
+		Magic:                d.Magic,
+		SessionID:            d.SessionID,
+		ModelArch:            d.ModelArch,
+		TokenCount:           d.TokenCount,
+		BlockTokens:          d.BlockTokens,
+		FullLayers:           append([]int(nil), d.FullLayers...),
+		KVBlocks:             append([]NVMeBlockMapping(nil), d.KVBlocks...),
+		LinearConvLBA:        d.GDNConvLBA,
+		LinearConvBytes:      d.GDNConvBytes,
+		LinearRecurrentLBA:   d.GDNRecurrentLBA,
+		LinearRecurrentBytes: d.GDNRecurrentBytes,
+		SidecarTableLBA:      d.PLETableLBA,
+		SidecarTableBytes:    d.PLETableBytes,
+		ActiveExpertSlots:    d.ActiveExpertSlots,
+		SwappedAtUnix:        d.SwappedAtUnix,
+		StagingCopies:        d.StagingCopies,
+	}
 }
 
 // Qwen38CUDADirectStats reports operational metrics, zero-copy counters, and expert streaming stats.

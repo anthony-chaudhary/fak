@@ -23,41 +23,63 @@ const (
 	inkling2VRAMHeadroomCap = int64(1) << 30
 )
 
-// Inkling2DevicePlacement is where bindInkling2Device put the weights. A
-// negative BudgetBytes means no budget was known and everything was uploaded.
-// Cold expert stacks split into a RAM tier (prefaulted mapped pages) and an
-// NVMe tier (pages streamed from the mapping on demand).
-type Inkling2DevicePlacement struct {
+type DeviceBudgetSpec struct {
+	ModelFamily string
+	BudgetEnv   string
+	HeadroomPct int64
+	HeadroomCap int64
+}
+
+func (s DeviceBudgetSpec) normalized() DeviceBudgetSpec {
+	if s.ModelFamily == "" {
+		s.ModelFamily = "model"
+	}
+	if s.HeadroomPct <= 0 {
+		s.HeadroomPct = inkling2VRAMHeadroomPct
+	}
+	if s.HeadroomCap <= 0 {
+		s.HeadroomCap = inkling2VRAMHeadroomCap
+	}
+	return s
+}
+
+func (s DeviceBudgetSpec) headroom(free int64) int64 {
+	s = s.normalized()
+	return min(free*s.HeadroomPct/100, s.HeadroomCap)
+}
+
+type DevicePlacementPlan struct {
+	ModelFamily                        string
 	BudgetBytes                        int64
 	DenseBytes                         int64
 	ResidentBytes                      int64
 	ColdBytes                          int64
 	MappedHostBytes                    int64
 	MappedHostStacks, MappedHostLayers int
-	// ResidentLayers / ColdLayers count layers whose expert stacks are on the
-	// device / left as host (mmap) quant experts.
-	ResidentLayers, ColdLayers int
+	ResidentLayers, ColdLayers         int
 
-	// RAMBytes / NVMeBytes are host (file) bytes of cold expert stacks in each
-	// tier; RAMAvailableBytes is -1 when the host could not be probed.
 	RAMBytes, NVMeBytes         int64
 	RAMLayers, NVMeLayers       int
 	RAMBudgetBytes              int64
 	RAMAvailableBytes           int64
 	RAMNeededForAllExpertsBytes int64
 
-	// KVBytes is the resident KV cache of the last session built on this binding,
-	// 0 until one is built. It is device memory beside VRAMBytes, not part of it.
 	KVBytes int64
 }
 
-// FullyResident reports whether every expert stack is on the device.
-func (p Inkling2DevicePlacement) FullyResident() bool { return p.ColdLayers == p.MappedHostLayers }
+type Inkling2DevicePlacement = DevicePlacementPlan
 
-// VRAMBytes is the planned device footprint: dense weights plus hot experts.
-func (p Inkling2DevicePlacement) VRAMBytes() int64 { return p.DenseBytes + p.ResidentBytes }
+func (p DevicePlacementPlan) FullyResident() bool { return p.ColdLayers == p.MappedHostLayers }
 
-func (p Inkling2DevicePlacement) String() string {
+func (p DevicePlacementPlan) VRAMBytes() int64 { return p.DenseBytes + p.ResidentBytes }
+
+func (p DevicePlacementPlan) Format(label string) string {
+	if label == "" {
+		label = p.ModelFamily
+	}
+	if label == "" {
+		label = "inkling2"
+	}
 	tail := "no NVMe streaming"
 	if p.NVMeBytes > 0 {
 		tail = fmt.Sprintf("+%.0f GiB RAM would remove NVMe streaming", math.Ceil(inkling2GiB(p.RAMNeededForAllExpertsBytes)))
@@ -68,46 +90,77 @@ func (p Inkling2DevicePlacement) String() string {
 	if p.MappedHostBytes > 0 {
 		tail += fmt.Sprintf("; mapped-host experts %.2f GiB (%d stacks)", inkling2GiB(p.MappedHostBytes), p.MappedHostStacks)
 	}
-	return fmt.Sprintf("inkling2 placement: vram %.1f GiB (dense+hot, %d expert layers), ram %.1f GiB (%d layers), nvme %.1f GiB (%d layers); %s",
-		inkling2GiB(p.VRAMBytes()), p.ResidentLayers, inkling2GiB(p.RAMBytes), p.RAMLayers, inkling2GiB(p.NVMeBytes), p.NVMeLayers, tail)
+	return fmt.Sprintf("%s placement: vram %.1f GiB (dense+hot, %d expert layers), ram %.1f GiB (%d layers), nvme %.1f GiB (%d layers); %s",
+		label, inkling2GiB(p.VRAMBytes()), p.ResidentLayers, inkling2GiB(p.RAMBytes), p.RAMLayers, inkling2GiB(p.NVMeBytes), p.NVMeLayers, tail)
+}
+
+func (p DevicePlacementPlan) String() string {
+	return p.Format(p.ModelFamily)
 }
 
 func inkling2GiB(b int64) float64 { return float64(b) / (1 << 30) }
 
-// Inkling2DenseOverBudgetError refuses a load whose dense weights alone exceed
-// the device budget: experts can stay on the host, the dense path cannot.
+type DenseOverBudgetError struct {
+	ModelFamily             string
+	BudgetEnv               string
+	DenseBytes, BudgetBytes int64
+}
+
+func (e *DenseOverBudgetError) Error() string {
+	family := e.ModelFamily
+	if family == "" {
+		family = "inkling2"
+	}
+	env := e.BudgetEnv
+	if env == "" {
+		env = inkling2VRAMBudgetEnv
+	}
+	return fmt.Sprintf("%s: dense weights need %d bytes but the device budget is %d bytes (set %s to override)",
+		family, e.DenseBytes, e.BudgetBytes, env)
+}
+
 type Inkling2DenseOverBudgetError struct {
 	DenseBytes, BudgetBytes int64
 }
 
 func (e *Inkling2DenseOverBudgetError) Error() string {
-	return fmt.Sprintf("inkling2: dense weights need %d bytes but the device budget is %d bytes (set %s to override)",
-		e.DenseBytes, e.BudgetBytes, inkling2VRAMBudgetEnv)
+	return (&DenseOverBudgetError{
+		ModelFamily: "inkling2",
+		BudgetEnv:   inkling2VRAMBudgetEnv,
+		DenseBytes:  e.DenseBytes,
+		BudgetBytes: e.BudgetBytes,
+	}).Error()
 }
 
-// inkling2DeviceHeadroom is the share of a free reading held back from weights and
-// KV alike.
-func inkling2DeviceHeadroom(free int64) int64 {
-	return min(free*inkling2VRAMHeadroomPct/100, inkling2VRAMHeadroomCap)
-}
-
-// inkling2DeviceBudget is the byte budget for weight uploads: the env override
-// when set, else free device memory minus headroom, else -1 (unbounded) for a
-// backend that cannot report free memory, which keeps the upload-everything
-// behaviour.
-func inkling2DeviceBudget(be compute.Backend, lookup func(string) (string, bool)) (int64, error) {
-	if v, ok := lookup(inkling2VRAMBudgetEnv); ok && strings.TrimSpace(v) != "" {
-		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
-		if err != nil || n < 0 {
-			return 0, fmt.Errorf("inkling2: %s=%q is not a non-negative byte count", inkling2VRAMBudgetEnv, v)
+func ResolveDeviceBudget(be compute.Backend, spec DeviceBudgetSpec, lookup func(string) (string, bool)) (int64, error) {
+	spec = spec.normalized()
+	if spec.BudgetEnv != "" && lookup != nil {
+		if v, ok := lookup(spec.BudgetEnv); ok && strings.TrimSpace(v) != "" {
+			n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+			if err != nil || n < 0 {
+				return 0, fmt.Errorf("%s: %s=%q is not a non-negative byte count", spec.ModelFamily, spec.BudgetEnv, v)
+			}
+			return n, nil
 		}
-		return n, nil
 	}
 	_, free, known := compute.DeviceMemoryInfo(be)
 	if !known || free == compute.FreeUnknown || free < 0 {
 		return -1, nil
 	}
-	return free - inkling2DeviceHeadroom(free), nil
+	return free - spec.headroom(free), nil
+}
+
+func inkling2DeviceHeadroom(free int64) int64 {
+	return min(free*inkling2VRAMHeadroomPct/100, inkling2VRAMHeadroomCap)
+}
+
+func inkling2DeviceBudget(be compute.Backend, lookup func(string) (string, bool)) (int64, error) {
+	return ResolveDeviceBudget(be, DeviceBudgetSpec{
+		ModelFamily: "inkling2",
+		BudgetEnv:   inkling2VRAMBudgetEnv,
+		HeadroomPct: inkling2VRAMHeadroomPct,
+		HeadroomCap: inkling2VRAMHeadroomCap,
+	}, lookup)
 }
 
 // Inkling2KVOverBudgetError refuses a resident session whose device allocations cannot
@@ -211,20 +264,23 @@ func inkling2ExpertsDeviceBytes(e model.Inkling2LoopExperts) int64 {
 	return inkling2DeviceBytes(q.typ, len(q.raw), q.experts*q.rows, q.cols)
 }
 
-// inkling2PlanExpertResidency picks which layers' expert stacks go on the
-// device. order is the residency priority, layerBytes[i] the combined
-// gate_up+down bytes of layer i (both stacks move together so the fused MoE
-// never sees a half-resident layer). Dense weights are placed first; a layer
-// that does not fit is skipped and later, smaller layers may still fit. A
-// negative budget places everything.
-func inkling2PlanExpertResidency(order []int, layerBytes []int64, denseBytes, budget int64) (resident []bool, p Inkling2DevicePlacement, err error) {
-	p = Inkling2DevicePlacement{BudgetBytes: budget, DenseBytes: denseBytes}
+func PlanDevicePlacement(order []int, layerBytes []int64, denseBytes, budget int64, spec DeviceBudgetSpec) (resident []bool, p DevicePlacementPlan, err error) {
+	spec = spec.normalized()
+	p = DevicePlacementPlan{ModelFamily: spec.ModelFamily, BudgetBytes: budget, DenseBytes: denseBytes}
 	if budget >= 0 && denseBytes > budget {
-		return nil, p, &Inkling2DenseOverBudgetError{DenseBytes: denseBytes, BudgetBytes: budget}
+		return nil, p, &DenseOverBudgetError{
+			ModelFamily: spec.ModelFamily,
+			BudgetEnv:   spec.BudgetEnv,
+			DenseBytes:  denseBytes,
+			BudgetBytes: budget,
+		}
 	}
 	resident = make([]bool, len(layerBytes))
 	used := denseBytes
 	for _, i := range order {
+		if i < 0 || i >= len(layerBytes) {
+			continue
+		}
 		b := layerBytes[i]
 		if b == 0 {
 			continue
@@ -238,6 +294,17 @@ func inkling2PlanExpertResidency(order []int, layerBytes []int64, denseBytes, bu
 		}
 		p.ColdBytes += b
 		p.ColdLayers++
+	}
+	return resident, p, nil
+}
+
+func inkling2PlanExpertResidency(order []int, layerBytes []int64, denseBytes, budget int64) (resident []bool, p Inkling2DevicePlacement, err error) {
+	resident, p, err = PlanDevicePlacement(order, layerBytes, denseBytes, budget, DeviceBudgetSpec{
+		ModelFamily: "inkling2",
+		BudgetEnv:   inkling2VRAMBudgetEnv,
+	})
+	if err != nil {
+		return nil, p, &Inkling2DenseOverBudgetError{DenseBytes: denseBytes, BudgetBytes: budget}
 	}
 	return resident, p, nil
 }

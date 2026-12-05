@@ -38,17 +38,73 @@ func quantizeE2M1Abs(a float32) byte {
 	}
 }
 
-func Quantize1DFP4Block(src []float32) (codes []byte, scales []float32) {
+type FP4MoELRUConfig struct {
+	BlockSize  int
+	PinnedCap  int
+	LRUCap     int
+	NumExperts int
+	TopK       int
+}
+
+type FP4MoEQuantizer interface {
+	BlockSize() int
+	Quantize(src []float32) (codes []byte, scales []float32)
+	Dequantize(codes []byte, scales []float32, n int) []float32
+}
+
+type ExpertLRU interface {
+	Pin(layer, expert int) bool
+	PrefetchBatch(layer int, experts []int)
+	Acquire(layer, expert int) bool
+	Stats() ExpertLRUStats
+}
+
+type FP4BlockQuantizer struct {
+	blockSize int
+}
+
+func NewFP4BlockQuantizer(blockSize int) FP4BlockQuantizer {
+	if blockSize <= 0 {
+		blockSize = M4FP4BlockSize
+	}
+	if blockSize%2 != 0 {
+		blockSize++
+	}
+	return FP4BlockQuantizer{blockSize: blockSize}
+}
+
+func (q FP4BlockQuantizer) BlockSize() int {
+	if q.blockSize <= 0 {
+		return M4FP4BlockSize
+	}
+	return q.blockSize
+}
+
+func (q FP4BlockQuantizer) Quantize(src []float32) ([]byte, []float32) {
+	return Quantize1DFP4(src, q.BlockSize())
+}
+
+func (q FP4BlockQuantizer) Dequantize(codes []byte, scales []float32, n int) []float32 {
+	return Dequantize1DFP4(codes, scales, n, q.BlockSize())
+}
+
+func Quantize1DFP4(src []float32, blockSize int) (codes []byte, scales []float32) {
 	if len(src) == 0 {
 		return nil, nil
 	}
-	numBlocks := (len(src) + M4FP4BlockSize - 1) / M4FP4BlockSize
-	codes = make([]byte, numBlocks*(M4FP4BlockSize/2))
+	if blockSize <= 0 {
+		blockSize = M4FP4BlockSize
+	}
+	if blockSize%2 != 0 {
+		blockSize++
+	}
+	numBlocks := (len(src) + blockSize - 1) / blockSize
+	codes = make([]byte, numBlocks*(blockSize/2))
 	scales = make([]float32, numBlocks)
 
 	for b := 0; b < numBlocks; b++ {
-		start := b * M4FP4BlockSize
-		end := start + M4FP4BlockSize
+		start := b * blockSize
+		end := start + blockSize
 		if end > len(src) {
 			end = len(src)
 		}
@@ -64,7 +120,7 @@ func Quantize1DFP4Block(src []float32) (codes []byte, scales []float32) {
 			continue
 		}
 		invScale := float32(1.0) / scale
-		baseByte := b * (M4FP4BlockSize / 2)
+		baseByte := b * (blockSize / 2)
 		for i := start; i < end; i++ {
 			v := src[i] * invScale
 			var sign byte
@@ -80,35 +136,56 @@ func Quantize1DFP4Block(src []float32) (codes []byte, scales []float32) {
 	return codes, scales
 }
 
-func Dequantize1DFP4Block(codes []byte, scales []float32, n int) []float32 {
+func Dequantize1DFP4(codes []byte, scales []float32, n, blockSize int) []float32 {
 	if n <= 0 {
 		return nil
 	}
+	if blockSize <= 0 {
+		blockSize = M4FP4BlockSize
+	}
+	if blockSize%2 != 0 {
+		blockSize++
+	}
 	out := make([]float32, n)
 	for i := 0; i < n; i++ {
-		nib := (codes[i>>1] >> ((i & 1) * 4)) & 0x0F
+		b := i / blockSize
+		local := i - b*blockSize
+		byteIdx := b*(blockSize/2) + (local >> 1)
+		nib := (codes[byteIdx] >> ((local & 1) * 4)) & 0x0F
 		mag := m4E2M1AbsTable[nib&0x07]
 		if nib&0x08 != 0 {
 			mag = -mag
 		}
-		out[i] = mag * scales[i>>4]
+		out[i] = mag * scales[b]
 	}
 	return out
 }
 
-type M4ExpertKey struct {
+func Quantize1DFP4Block(src []float32) (codes []byte, scales []float32) {
+	return Quantize1DFP4(src, M4FP4BlockSize)
+}
+
+func Dequantize1DFP4Block(codes []byte, scales []float32, n int) []float32 {
+	return Dequantize1DFP4(codes, scales, n, M4FP4BlockSize)
+}
+
+type ExpertCacheKey struct {
 	Layer  int
 	Expert int
 }
 
-type M4ExpertRingStats struct {
+type M4ExpertKey = ExpertCacheKey
+
+type ExpertLRUStats struct {
 	Hits      int64
 	Misses    int64
 	PageIns   int64
 	Evictions int64
 }
 
-func (s M4ExpertRingStats) HitRate() float64 {
+type M4ExpertRingStats = ExpertLRUStats
+
+func (s ExpertLRUStats) HitRate() float64 {
 	total := s.Hits + s.Misses
 	if total == 0 {
 		return 0
@@ -124,6 +201,10 @@ type M4ExpertRing struct {
 	lruMap    map[M4ExpertKey]*list.Element
 	lruList   *list.List
 	stats     M4ExpertRingStats
+}
+
+func NewFP4MoELRURing(cfg FP4MoELRUConfig) *M4ExpertRing {
+	return NewM4ExpertRing(cfg.PinnedCap, cfg.LRUCap)
 }
 
 func NewM4ExpertRing(pinnedCap, lruCap int) *M4ExpertRing {

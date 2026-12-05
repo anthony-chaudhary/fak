@@ -7,7 +7,38 @@ import (
 	"sync"
 )
 
-func PackMSA2FP8Block(kv []float32, blockTokens, headDim int) ([]byte, float32) {
+type KVBlockPacker interface {
+	Pack(kv []float32, blockTokens, headDim int) (packed []byte, scale float32)
+	Unpack(packed []byte, scale float32) []float32
+}
+
+type AsyncKVBlockStore interface {
+	Prefetch(layer int, blockIDs []int) error
+	GetBlock(layer, blockID int) ([]byte, error)
+	EvictHot(layer, blockID int)
+	Close() error
+}
+
+type AsyncKVPacker interface {
+	KVBlockPacker
+	PrefetchAsync(layer int, blockIDs []int)
+	WaitAndGetBlock(layer, blockID int) ([]byte, error)
+	HotLen() int
+	Stats() AsyncMFlashKVStats
+	Close() error
+}
+
+type FP8E4M3KVPacker struct{}
+
+func (FP8E4M3KVPacker) Pack(kv []float32, blockTokens, headDim int) ([]byte, float32) {
+	return PackFP8KVBlock(kv, blockTokens, headDim)
+}
+
+func (FP8E4M3KVPacker) Unpack(packed []byte, scale float32) []float32 {
+	return UnpackFP8KVBlock(packed, scale)
+}
+
+func PackFP8KVBlock(kv []float32, blockTokens, headDim int) ([]byte, float32) {
 	n := blockTokens * headDim
 	if blockTokens <= 0 || headDim <= 0 || len(kv) < n {
 		return nil, 0
@@ -30,12 +61,20 @@ func PackMSA2FP8Block(kv []float32, blockTokens, headDim int) ([]byte, float32) 
 	return packed, scale
 }
 
-func UnpackMSA2FP8Block(packed []byte, scale float32) []float32 {
+func UnpackFP8KVBlock(packed []byte, scale float32) []float32 {
 	out := make([]float32, len(packed))
 	for i, b := range packed {
 		out[i] = fp8E4M3Lookup(b) * scale
 	}
 	return out
+}
+
+func PackMSA2FP8Block(kv []float32, blockTokens, headDim int) ([]byte, float32) {
+	return PackFP8KVBlock(kv, blockTokens, headDim)
+}
+
+func UnpackMSA2FP8Block(packed []byte, scale float32) []float32 {
+	return UnpackFP8KVBlock(packed, scale)
 }
 
 func encodeE4M3FN(v float32) byte {
@@ -100,7 +139,8 @@ type asyncPrefetchReq struct {
 }
 
 type AsyncMFlashKV struct {
-	store        *MFlashKVStore
+	FP8E4M3KVPacker
+	store        AsyncKVBlockStore
 	maxHotBlocks int
 
 	mu       sync.Mutex
@@ -114,7 +154,7 @@ type AsyncMFlashKV struct {
 	wg       sync.WaitGroup
 }
 
-func NewAsyncMFlashKV(store *MFlashKVStore, maxHotBlocks int) (*AsyncMFlashKV, error) {
+func NewAsyncKVPrefetcher(store AsyncKVBlockStore, maxHotBlocks int) (*AsyncMFlashKV, error) {
 	if store == nil {
 		return nil, fmt.Errorf("async mflashkv: nil store")
 	}
@@ -132,6 +172,13 @@ func NewAsyncMFlashKV(store *MFlashKVStore, maxHotBlocks int) (*AsyncMFlashKV, e
 	a.wg.Add(1)
 	go a.worker()
 	return a, nil
+}
+
+func NewAsyncMFlashKV(store *MFlashKVStore, maxHotBlocks int) (*AsyncMFlashKV, error) {
+	if store == nil {
+		return nil, fmt.Errorf("async mflashkv: nil store")
+	}
+	return NewAsyncKVPrefetcher(store, maxHotBlocks)
 }
 
 func (a *AsyncMFlashKV) worker() {

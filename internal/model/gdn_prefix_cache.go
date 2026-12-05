@@ -25,16 +25,15 @@ var (
 	ErrEmptyTokens = errors.New("gdn prefix cache: token prefix cannot be empty")
 )
 
-// GDNLayerState holds the linear recurrent matrix state and 1D convolution tail buffer
-// for a single Gated DeltaNet linear attention layer.
-type GDNLayerState struct {
+type LinearLayerState struct {
 	Layer     int       `json:"layer"`
 	Conv      []float32 `json:"conv,omitempty"`
 	Recurrent []float32 `json:"recurrent,omitempty"`
 }
 
-// Clone returns an independent deep copy of the layer state.
-func (l GDNLayerState) Clone() GDNLayerState {
+type GDNLayerState = LinearLayerState
+
+func (l LinearLayerState) Clone() LinearLayerState {
 	var conv, rec []float32
 	if len(l.Conv) > 0 {
 		conv = append([]float32(nil), l.Conv...)
@@ -42,20 +41,20 @@ func (l GDNLayerState) Clone() GDNLayerState {
 	if len(l.Recurrent) > 0 {
 		rec = append([]float32(nil), l.Recurrent...)
 	}
-	return GDNLayerState{
+	return LinearLayerState{
 		Layer:     l.Layer,
 		Conv:      conv,
 		Recurrent: rec,
 	}
 }
 
-// StateSnapshot captures the complete multi-layer GDN recurrent and convolution state
-// corresponding to an irreversible linear recurrence fold over a token prefix.
-type StateSnapshot struct {
-	SessionID string          `json:"session_id,omitempty"`
-	TokenIDs  []int           `json:"token_ids,omitempty"`
-	Layers    []GDNLayerState `json:"layers,omitempty"`
+type LinearStateSnapshot struct {
+	SessionID string             `json:"session_id,omitempty"`
+	TokenIDs  []int              `json:"token_ids,omitempty"`
+	Layers    []LinearLayerState `json:"layers,omitempty"`
 }
+
+type StateSnapshot = LinearStateSnapshot
 
 // Clone returns an atomic, independent deep copy of the snapshot to prevent reference leaks.
 func (s StateSnapshot) Clone() StateSnapshot {
@@ -136,8 +135,7 @@ func (s StateSnapshot) ToQwen35GDNLayerSnapshots() []qwen35GDNLayerSnapshot {
 	return out
 }
 
-// GDNPrefixCacheStats records telemetry for cache lookups, mutations, and invariant checks.
-type GDNPrefixCacheStats struct {
+type LinearStatePrefixCacheStats struct {
 	Hits      int64 `json:"hits"`
 	Misses    int64 `json:"misses"`
 	Puts      int64 `json:"puts"`
@@ -145,44 +143,58 @@ type GDNPrefixCacheStats struct {
 	Refusals  int64 `json:"refusals"`
 }
 
+type GDNPrefixCacheStats = LinearStatePrefixCacheStats
+
+type LinearStatePrefixCacheConfig struct {
+	ModelFamily string
+	Capacity    int
+}
+
 type gdnCacheEntry struct {
 	sessionID string
 	tokenIDs  []int
-	state     StateSnapshot
+	state     LinearStateSnapshot
 }
 
-// GDNPrefixCache implements an extend-only prefix cache for Gated DeltaNet (GDN)
-// linear recurrent states across multi-turn agent sessions.
-//
-// In Gated DeltaNet architectures (such as Qwen3.8), linear recurrence layers
-// compute an accumulated state matrix that represents an irreversible fold over
-// past tokens. Unlike softmax KV caches where tokens can be arbitrarily sliced or
-// deleted with RoPE re-rotation, a linear recurrence cannot be rewound or partially
-// spliced without full recomputation.
-//
-// GDNPrefixCache enforces:
-//  1. Strict prefix matching: prompt.starts(with: heldIds).
-//  2. Extend-only invariant: refuses backward rewinds or divergence on irreversible folds.
-//  3. Bounded session retention: LRU eviction preserving up to N conversation sessions.
-type GDNPrefixCache struct {
-	mu       sync.RWMutex
-	capacity int
-	sessions map[string]*list.Element
-	lru      *list.List
-	stats    GDNPrefixCacheStats
+type LinearStatePrefixCache struct {
+	mu          sync.RWMutex
+	modelFamily string
+	capacity    int
+	sessions    map[string]*list.Element
+	lru         *list.List
+	stats       LinearStatePrefixCacheStats
 }
 
-// NewGDNPrefixCache creates an extend-only GDN prefix cache retaining up to capacity sessions.
-// If capacity <= 0, DefaultGDNPrefixCacheCapacity (4) is used.
-func NewGDNPrefixCache(capacity int) *GDNPrefixCache {
+type GDNPrefixCache = LinearStatePrefixCache
+
+func NewLinearStatePrefixCache(cfg LinearStatePrefixCacheConfig) *LinearStatePrefixCache {
+	capacity := cfg.Capacity
 	if capacity <= 0 {
 		capacity = DefaultGDNPrefixCacheCapacity
 	}
-	return &GDNPrefixCache{
-		capacity: capacity,
-		sessions: make(map[string]*list.Element),
-		lru:      list.New(),
+	family := cfg.ModelFamily
+	if family == "" {
+		family = "linear-state"
 	}
+	return &LinearStatePrefixCache{
+		modelFamily: family,
+		capacity:    capacity,
+		sessions:    make(map[string]*list.Element),
+		lru:         list.New(),
+	}
+}
+
+func NewGDNPrefixCache(capacity int) *GDNPrefixCache {
+	return NewLinearStatePrefixCache(LinearStatePrefixCacheConfig{
+		ModelFamily: "gdn",
+		Capacity:    capacity,
+	})
+}
+
+func (c *LinearStatePrefixCache) ModelFamily() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.modelFamily
 }
 
 // Capacity returns the maximum number of conversation sessions retained in the cache.

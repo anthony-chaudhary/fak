@@ -110,17 +110,83 @@ func inKernelV41LaneContext(ctx context.Context, lane *decodeLane) context.Conte
 	return ctx
 }
 
-// lane.err is authoritative for each request. terminal retains an operation's
-// cause for diagnosis; it must not be broadcast over successful peer results.
+type InKernelDecodeCoordinatorSpec struct {
+	ModelFamily     string
+	MaxCohort       int
+	DecodeShare     float64
+	PromptRowBudget int
+}
+
+type InKernelDecodeReceipt struct {
+	SharedPanels int
+	SharedRows   int
+}
+
+type InKernelDecodeOps struct {
+	Batch  func([]model.V41BatchLane) (model.V41BatchResult, error)
+	Serial func(*model.Session, int) ([]float32, error)
+	Wait   func(context.Context) error
+}
+
+type InKernelDecodeCoordinator struct {
+	spec  InKernelDecodeCoordinatorSpec
+	ops   InKernelDecodeOps
+	share InKernelDecodeSharePolicy
+}
+
+func NewInKernelDecodeCoordinator(spec InKernelDecodeCoordinatorSpec, ops InKernelDecodeOps) *InKernelDecodeCoordinator {
+	if spec.ModelFamily == "" {
+		spec.ModelFamily = "generic"
+	}
+	if spec.MaxCohort <= 0 {
+		spec.MaxCohort = 4
+	}
+	if ops.Serial == nil {
+		ops.Serial = inKernelV41SerialStep
+	}
+	if ops.Wait == nil {
+		ops.Wait = inKernelV41BusyWait
+	}
+	return &InKernelDecodeCoordinator{
+		spec:  spec,
+		ops:   ops,
+		share: NewInKernelDecodeSharePolicy(spec.DecodeShare, spec.PromptRowBudget),
+	}
+}
+
+func (c *InKernelDecodeCoordinator) Spec() InKernelDecodeCoordinatorSpec {
+	return c.spec
+}
+
+func (c *InKernelDecodeCoordinator) SharePolicy() *InKernelDecodeSharePolicy {
+	return &c.share
+}
+
+func (c *InKernelDecodeCoordinator) RunLanes(ctx context.Context, lanes []*decodeLane) (InKernelDecodeReceipt, error) {
+	r, err := inKernelDecodeLanesWithOpsAndLimit(ctx, lanes, c.spec.MaxCohort, inKernelV41DecodeOps{
+		batch:  c.ops.Batch,
+		serial: c.ops.Serial,
+		wait:   c.ops.Wait,
+	})
+	return InKernelDecodeReceipt{SharedPanels: r.sharedPanels, SharedRows: r.sharedRows}, err
+}
+
 func inKernelDecodeV41LanesWithOps(ctx context.Context, lanes []*decodeLane, ops inKernelV41DecodeOps) (receipt inKernelV41DecodeReceipt, terminal error) {
+	return inKernelDecodeLanesWithOpsAndLimit(ctx, lanes, 4, ops)
+}
+
+func inKernelDecodeLanesWithOpsAndLimit(ctx context.Context, lanes []*decodeLane, maxCohort int, ops inKernelV41DecodeOps) (receipt inKernelV41DecodeReceipt, terminal error) {
 	if len(lanes) == 0 {
 		return receipt, nil
 	}
-	if len(lanes) > 4 || ops.batch == nil || ops.serial == nil || ops.wait == nil {
+	if maxCohort <= 0 {
+		maxCohort = 4
+	}
+	if len(lanes) > maxCohort || ops.batch == nil || ops.serial == nil || ops.wait == nil {
 		return receipt, fmt.Errorf("agent: invalid V4.1 decode driver admission")
 	}
-	pending := make([]*inKernelV41Pending, 0, 4)
-	seen := make(map[*model.Session]bool, 4)
+	pending := make([]*inKernelV41Pending, 0, maxCohort)
+	seen := make(map[*model.Session]bool, maxCohort)
 	nextID := uint64(1)
 	lifecycle, _ := ctx.Value(inKernelV41LifecycleContextKey{}).(*inKernelV41Lifecycle)
 	notifyMembership := func() {
@@ -134,7 +200,7 @@ func inKernelDecodeV41LanesWithOps(ctx context.Context, lanes []*decodeLane, ops
 		lifecycle.membership(active)
 	}
 	appendLanes := func(candidates []*decodeLane) error {
-		if len(pending)+len(candidates) > 4 {
+		if len(pending)+len(candidates) > maxCohort {
 			return fmt.Errorf("agent: invalid V4.1 decode driver admission")
 		}
 		if nextID == 0 || uint64(len(candidates)) > ^uint64(0)-nextID+1 {
@@ -202,9 +268,9 @@ func inKernelDecodeV41LanesWithOps(ctx context.Context, lanes []*decodeLane, ops
 		if err := retireFinished(); err != nil {
 			return receipt, err
 		}
-		if admitAtBoundary && lifecycle != nil && lifecycle.admit != nil && len(pending) < 4 {
+		if admitAtBoundary && lifecycle != nil && lifecycle.admit != nil && len(pending) < maxCohort {
 			admitAtBoundary = false
-			admitted, err := lifecycle.admit(4 - len(pending))
+			admitted, err := lifecycle.admit(maxCohort - len(pending))
 			if err != nil {
 				return receipt, err
 			}
