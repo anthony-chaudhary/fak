@@ -326,6 +326,49 @@ func (p *PagedRadixKVPool) ResolvePublishedChain(tokens []int) []uint32 {
 	return p.resolveMetalPageTableLocked(boundary)
 }
 
+func sortedChildNodes(children map[int]*node) []*node {
+	if len(children) == 0 {
+		return nil
+	}
+	ordered := make([]*node, 0, len(children))
+	for _, child := range children {
+		ordered = append(ordered, child)
+	}
+	for i := 1; i < len(ordered); i++ {
+		for j := i; j > 0 && ordered[j].createdAt < ordered[j-1].createdAt; j-- {
+			ordered[j], ordered[j-1] = ordered[j-1], ordered[j]
+		}
+	}
+	return ordered
+}
+
+func (p *PagedRadixKVPool) findShallowestDescendantBlocksLocked(n *node) []int {
+	if n == nil {
+		return nil
+	}
+	var fallback []int
+	queue := sortedChildNodes(n.children)
+	for len(queue) > 0 {
+		curr := queue[0]
+		queue = queue[1:]
+		if blks, ok := p.nodeBlocks[curr]; ok && len(blks) > 0 {
+			if p.retracted[curr] {
+				if curr.createdAt < n.createdAt {
+					return nil
+				}
+			} else if curr.createdAt < n.createdAt {
+				return blks
+			} else if fallback == nil {
+				fallback = blks
+			}
+		}
+		if len(curr.children) > 0 {
+			queue = append(queue, sortedChildNodes(curr.children)...)
+		}
+	}
+	return fallback
+}
+
 func (p *PagedRadixKVPool) resolveBlockIDsLocked(n *node) []int {
 	if n == nil {
 		return nil
@@ -340,42 +383,16 @@ func (p *PagedRadixKVPool) resolveBlockIDsLocked(n *node) []int {
 		reqBlocks = 1
 	}
 
-	if blocks, ok := p.nodeBlocks[n]; ok && len(blocks) > 0 {
-		if len(blocks) >= reqBlocks {
-			out := make([]int, len(blocks))
-			copy(out, blocks)
-			return out
-		}
-	} else {
-		var candidateBlocks []int
-		var findDescendantBlocks func(curr *node) bool
-		findDescendantBlocks = func(curr *node) bool {
-			if blks, ok := p.nodeBlocks[curr]; ok && len(blks) >= reqBlocks {
-				candidateBlocks = blks
-				return true
-			}
-			for _, child := range curr.children {
-				if findDescendantBlocks(child) {
-					return true
-				}
-			}
-			return false
-		}
-		findDescendantBlocks(n)
-
-		if len(candidateBlocks) >= reqBlocks && reqBlocks > 0 {
-			out := make([]int, reqBlocks)
-			copy(out, candidateBlocks[:reqBlocks])
-			return out
-		}
+	if blocks, ok := p.nodeBlocks[n]; ok && len(blocks) > 0 && len(blocks) >= reqBlocks {
+		out := make([]int, len(blocks))
+		copy(out, blocks)
+		return out
 	}
 
-	// 3. Fallback: accumulate along root->node path
 	var path []*node
 	for curr := n; curr != nil && curr.parent != nil; curr = curr.parent {
 		path = append(path, curr)
 	}
-	// Reverse path to be root-to-leaf
 	for i, j := 0, len(path)-1; i < j; i, j = i+1, j-1 {
 		path[i], path[j] = path[j], path[i]
 	}
@@ -384,6 +401,12 @@ func (p *PagedRadixKVPool) resolveBlockIDsLocked(n *node) []int {
 	for _, step := range path {
 		if blks, ok := p.nodeBlocks[step]; ok {
 			accumulated = append(accumulated, blks...)
+		}
+	}
+
+	if reqBlocks > 0 && len(accumulated) < reqBlocks {
+		if desc := p.findShallowestDescendantBlocksLocked(n); len(desc) > 0 {
+			accumulated = append(accumulated, desc...)
 		}
 	}
 
