@@ -357,9 +357,7 @@ func (e *SGLangEngine) RunRadixPoll(ctx context.Context, interval time.Duration)
 	}
 }
 
-// RecordSGLangRadixSnapshot is the pure fold of a radix snapshot into the per-worker
-// residency index. The snapshot is a full residency picture, so the worker's prior
-// rows are CLEARED before the snapshot rows are stored.
+// RecordSGLangRadixSnapshot atomically folds a radix snapshot into the per-worker residency index.
 func RecordSGLangRadixSnapshot(worker, model string, idx *PrefixResidencyIndex, snap SGLangRadixSnapshot) []PrefixResidency {
 	worker = strmatch.FirstNonEmpty(snap.WorkerID, worker, "sglang")
 	model = strmatch.FirstNonEmpty(snap.ModelID, model)
@@ -388,10 +386,38 @@ func RecordSGLangRadixSnapshot(worker, model string, idx *PrefixResidencyIndex, 
 		})
 	}
 	if idx != nil {
-		idx.Clear(worker)
-		idx.Store(worker, rows...)
+		idx.Replace(worker, rows...)
 	}
 	return rows
+}
+
+func (idx *PrefixResidencyIndex) Replace(worker string, rows ...PrefixResidency) {
+	if idx == nil {
+		return
+	}
+	var next map[string]PrefixResidency
+	for _, row := range rows {
+		if row.Digest == "" {
+			continue
+		}
+		if row.WorkerID == "" {
+			row.WorkerID = worker
+		}
+		if next == nil {
+			next = make(map[string]PrefixResidency, len(rows))
+		}
+		next[row.Digest] = row
+	}
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	if len(next) == 0 {
+		delete(idx.workers, worker)
+		return
+	}
+	if idx.workers == nil {
+		idx.workers = map[string]map[string]PrefixResidency{}
+	}
+	idx.workers[worker] = next
 }
 
 // sglangRequest is one in-flight /generate stream.
