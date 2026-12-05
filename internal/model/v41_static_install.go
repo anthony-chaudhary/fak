@@ -31,12 +31,18 @@ const DefaultMoEStaticKVReserveBytes = int64(6) << 30
 
 const v41StaticKVReserveBytes = DefaultMoEStaticKVReserveBytes
 
-// MoEStaticInstallOptions configures optional overrides for InstallMoEStaticPlacement.
+type MoEModelSpec struct {
+	Name                  string
+	NumExperts            int
+	NumExpertsPerTok      int
+	KVReserveBytes        int64
+	StagingSlots          int
+	ExcludeHostOnlyTensor func(name string) bool
+}
+
 type MoEStaticInstallOptions struct {
-	// KVReserveBytes overrides DefaultMoEStaticKVReserveBytes when > 0.
 	KVReserveBytes int64
-	// StagingSlots overrides the default prefill staging slot reserve when > 0.
-	StagingSlots int
+	StagingSlots   int
 }
 
 // MoEStaticPlacementSummary is the result of InstallMoEStaticPlacement.
@@ -55,12 +61,19 @@ func (m *Model) InstallV41StaticPlacement(be compute.Backend, checkpointBytes, f
 	return m.InstallMoEStaticPlacement(be, checkpointBytes, freeVRAMBytes, MoEStaticInstallOptions{}, log)
 }
 
-// InstallMoEStaticPlacement installs static hybrid placement on any MoE model m. checkpointBytes
-// is the on-disk size of every checkpoint tensor that can occupy device VRAM; the non-routed
-// footprint (attention, norms, shared experts, embeddings, head) is that total minus the tier's
-// routed bytes. freeVRAMBytes is the device's free memory at load. It returns installed=false
-// with no error when static placement is disabled. log receives summary lines (nil discards).
+func (m *Model) InstallMoEStaticPlacementWithSpec(be compute.Backend, checkpointBytes, freeVRAMBytes int64, spec MoEModelSpec, log io.Writer) (summary MoEStaticPlacementSummary, installed bool, err error) {
+	opts := MoEStaticInstallOptions{
+		KVReserveBytes: spec.KVReserveBytes,
+		StagingSlots:   spec.StagingSlots,
+	}
+	return m.installMoEStaticPlacement(be, checkpointBytes, freeVRAMBytes, opts, spec.NumExperts, spec.NumExpertsPerTok, log)
+}
+
 func (m *Model) InstallMoEStaticPlacement(be compute.Backend, checkpointBytes, freeVRAMBytes int64, opts MoEStaticInstallOptions, log io.Writer) (summary MoEStaticPlacementSummary, installed bool, err error) {
+	return m.installMoEStaticPlacement(be, checkpointBytes, freeVRAMBytes, opts, 0, 0, log)
+}
+
+func (m *Model) installMoEStaticPlacement(be compute.Backend, checkpointBytes, freeVRAMBytes int64, opts MoEStaticInstallOptions, numExperts, topK int, log io.Writer) (summary MoEStaticPlacementSummary, installed bool, err error) {
 	if !MoEStaticPlacementEnabled() {
 		return MoEStaticPlacementSummary{}, false, nil
 	}
@@ -121,12 +134,18 @@ func (m *Model) InstallMoEStaticPlacement(be compute.Backend, checkpointBytes, f
 	for i := range ids {
 		layerBytesByID[ids[i]] = layerBytes[i]
 	}
+	if numExperts <= 0 {
+		numExperts = m.Cfg.NumExperts
+	}
+	if topK <= 0 {
+		topK = m.Cfg.NumExpertsPerTok
+	}
 	residency, err := ComputeMoEHotResidency(MoEHotResidencyInput{
 		Placement:    placement,
 		Heat:         heat.Snapshot(),
 		LayerBytes:   layerBytesByID,
-		NumExperts:   m.Cfg.NumExperts,
-		TopK:         m.Cfg.NumExpertsPerTok,
+		NumExperts:   numExperts,
+		TopK:         topK,
 		PrefillPanel: moePrefillPanelOn(),
 		StagingSlots: opts.StagingSlots,
 	})

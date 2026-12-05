@@ -11,8 +11,9 @@ type CascadeArchKind uint8
 
 const (
 	CascadeArchGQA CascadeArchKind = iota
-	CascadeArchQwen38
+	CascadeArchHybrid
 	CascadeArchMLA
+	CascadeArchQwen38 = CascadeArchHybrid
 )
 
 type CascadeAttentionParams struct {

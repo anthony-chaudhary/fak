@@ -209,3 +209,98 @@ func TestMoEExpertBinderPingPongPrefillWaves(t *testing.T) {
 		}
 	}
 }
+
+func TestMoEExpertBinderMultiFamilyWaveParity(t *testing.T) {
+	families := []struct {
+		name       string
+		modelType  string
+		wantFamily MoEFamily
+		numExperts int
+		topK       int
+		slots      int
+	}{
+		{name: "Inkling2", modelType: "inkling2", wantFamily: MoEFamilyInkling2, numExperts: 16, topK: 2, slots: 4},
+		{name: "Qwen3MoE", modelType: "qwen3moe", wantFamily: MoEFamilyQwen3, numExperts: 16, topK: 2, slots: 4},
+		{name: "DeepSeekV41", modelType: "deepseek2", wantFamily: MoEFamilyDeepSeek, numExperts: 16, topK: 2, slots: 4},
+		{name: "Mixtral", modelType: "mixtral", wantFamily: MoEFamilyMixtral, numExperts: 16, topK: 2, slots: 4},
+	}
+
+	const eb = 64
+	be := compute.Default()
+	hostIDs := []int32{0, 5, 1, 6, 2, 7, 5, 3, 8, 9}
+	var baselineExperts [][]int32
+
+	for idx, fam := range families {
+		t.Run(fam.name, func(t *testing.T) {
+			oracle := compute.NewCPUExpertPtrOracle()
+			binder, err := NewMoEExpertBinder(MoEExpertBinderConfig{
+				Model: Config{
+					ModelType:        fam.modelType,
+					NumLayers:        1,
+					NumExperts:       fam.numExperts,
+					NumExpertsPerTok: fam.topK,
+				},
+				HAL:            oracle,
+				TotalVRAMBytes: int64(fam.slots*eb + 128),
+				DenseBytes:     64,
+				ReserveBytes:   64,
+				ExpertBytes:    eb,
+				FullLayers:     0,
+				AdmitThreshold: 1,
+			})
+			if err != nil {
+				t.Fatalf("NewMoEExpertBinder: %v", err)
+			}
+			defer binder.Close()
+			if binder.Family() != fam.wantFamily {
+				t.Fatalf("family = %q, want %q", binder.Family(), fam.wantFamily)
+			}
+			mappedT := compute.NewF32(be, []int{fam.numExperts, eb / 4}, make([]float32, fam.numExperts*(eb/4)))
+			vramT := compute.NewF32(be, []int{fam.slots, eb / 4}, make([]float32, fam.slots*(eb/4)))
+			if err := binder.BindLayerTensors(0, mappedT, vramT); err != nil {
+				t.Fatalf("BindLayerTensors: %v", err)
+			}
+			if _, err := binder.PrepareExpertPtrs(0, []int32{5, 6, 7}); err != nil {
+				t.Fatalf("seed PrepareExpertPtrs: %v", err)
+			}
+			waves, err := binder.PlanPrefillWaves(0, hostIDs)
+			if err != nil {
+				t.Fatalf("PlanPrefillWaves: %v", err)
+			}
+			if len(waves) != 3 {
+				t.Fatalf("waves = %d, want 3", len(waves))
+			}
+			slotIDs0, refills0, err := binder.PreparePrefillWave(0, waves[0], compute.ExpertStreamCompute)
+			if err != nil {
+				t.Fatalf("PreparePrefillWave[0]: %v", err)
+			}
+			if refills0 != 0 {
+				t.Fatalf("wave 0 refills = %d, want 0", refills0)
+			}
+			if len(slotIDs0) != len(waves[0].IDs) {
+				t.Fatalf("slotIDs0 len=%d != wave0 IDs len=%d", len(slotIDs0), len(waves[0].IDs))
+			}
+			gotExperts := make([][]int32, len(waves))
+			for i, w := range waves {
+				gotExperts[i] = append([]int32(nil), w.Experts...)
+			}
+			if idx == 0 {
+				baselineExperts = gotExperts
+				return
+			}
+			if len(gotExperts) != len(baselineExperts) {
+				t.Fatalf("wave count %d != baseline %d", len(gotExperts), len(baselineExperts))
+			}
+			for w := range gotExperts {
+				if len(gotExperts[w]) != len(baselineExperts[w]) {
+					t.Fatalf("wave %d len=%d != baseline %d", w, len(gotExperts[w]), len(baselineExperts[w]))
+				}
+				for j := range gotExperts[w] {
+					if gotExperts[w][j] != baselineExperts[w][j] {
+						t.Fatalf("wave %d expert[%d]=%d != baseline %d", w, j, gotExperts[w][j], baselineExperts[w][j])
+					}
+				}
+			}
+		})
+	}
+}

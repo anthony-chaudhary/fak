@@ -1,9 +1,6 @@
 package ggufload
 
-// inkling2SharedPrefixLen is the longest token prefix every listed row's prompt
-// shares, held one token short of the shortest prompt so every row still prefills its
-// own last token and gets its first greedy token from its own head.
-func inkling2SharedPrefixLen(prompts [][]int, rows []int) int {
+func SharedPrefixLen(prompts [][]int, rows []int) int {
 	if len(rows) < 2 {
 		return 0
 	}
@@ -20,6 +17,10 @@ func inkling2SharedPrefixLen(prompts [][]int, rows []int) int {
 		}
 	}
 	return max(n, 0)
+}
+
+func inkling2SharedPrefixLen(prompts [][]int, rows []int) int {
+	return SharedPrefixLen(prompts, rows)
 }
 
 // prefillShared prefills the prefix every row with prompt left shares once, in the

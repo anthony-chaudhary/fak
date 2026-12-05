@@ -117,6 +117,36 @@ func TestCascadeGQADecoderParity(t *testing.T) {
 			name: "MLA",
 			dc:   CascadeDecoderConfigFromModel(model.Config{NumLayers: 4, NumHeads: 8}, mlaCfg, 32, 16, 2, false),
 		},
+		{
+			name: "GenericHybrid",
+			dc: CascadeDecoderConfigFromModel(model.Config{
+				ModelType:             "nemotron_h",
+				NumLayers:             8,
+				NumHeads:              8,
+				NumKVHeads:            2,
+				HeadDim:               64,
+				FullAttentionInterval: 4,
+			}, nil, 32, 16, 2, false),
+		},
+		{
+			name: "StandardGQA",
+			dc: CascadeDecoderConfigFromModel(model.Config{
+				ModelType:  "llama",
+				NumLayers:  4,
+				NumHeads:   8,
+				NumKVHeads: 2,
+				HeadDim:    64,
+			}, nil, 32, 16, 2, false),
+		},
+	}
+
+	if cases[2].dc.Arch != compute.CascadeArchHybrid || cases[2].dc.FullAttnLayers != 2 {
+		t.Fatalf("GenericHybrid expected Arch=%v FullAttnLayers=2, got Arch=%v FullAttnLayers=%d",
+			compute.CascadeArchHybrid, cases[2].dc.Arch, cases[2].dc.FullAttnLayers)
+	}
+	if cases[3].dc.Arch != compute.CascadeArchGQA || cases[3].dc.FullAttnLayers != 4 {
+		t.Fatalf("StandardGQA expected Arch=%v FullAttnLayers=4, got Arch=%v FullAttnLayers=%d",
+			compute.CascadeArchGQA, cases[3].dc.Arch, cases[3].dc.FullAttnLayers)
 	}
 
 	for _, tc := range cases {
@@ -207,5 +237,22 @@ func BenchmarkCascadeGQAC64(b *testing.B) {
 		if err := CascadeAttendLayer(dc, pool, sufK, sufV, q, nil, out, positions); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestSharedPrefixLenMultiModel(t *testing.T) {
+	prompts := [][]int{
+		{1, 2, 3, 4, 5},
+		{1, 2, 3, 9, 8},
+		{1, 2, 3, 4},
+	}
+	if got := SharedPrefixLen(prompts, []int{0, 1, 2}); got != 3 {
+		t.Fatalf("SharedPrefixLen = %d, want 3", got)
+	}
+	if got := SharedPrefixLen(prompts, []int{0, 2}); got != 3 {
+		t.Fatalf("SharedPrefixLen([0,2]) = %d, want 3", got)
+	}
+	if got := SharedPrefixLen(prompts, []int{0}); got != 0 {
+		t.Fatalf("SharedPrefixLen(single) = %d, want 0", got)
 	}
 }

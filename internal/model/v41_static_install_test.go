@@ -144,3 +144,28 @@ func TestV41StaticPinRollsBackEarlierLayersOnLaterFailure(t *testing.T) {
 		t.Fatalf("rollback left %d pinned residents, want 0", n)
 	}
 }
+
+func TestMoEStaticInstallWithSpecMultiFamily(t *testing.T) {
+	t.Setenv(MoEStaticPlacementEnvVar, "1")
+	specs := []MoEModelSpec{
+		{Name: "deepseek41", NumExperts: 2, NumExpertsPerTok: 1, KVReserveBytes: 1 << 20},
+		{Name: "qwen3_moe", NumExperts: 2, NumExpertsPerTok: 1, KVReserveBytes: 1 << 20},
+	}
+	for _, spec := range specs {
+		t.Run(spec.Name, func(t *testing.T) {
+			f := v41StaticInstallFixture(t)
+			var log bytes.Buffer
+			free := spec.KVReserveBytes + 2*f.budget
+			summary, installed, err := f.m.InstallMoEStaticPlacementWithSpec(f.be, 2*f.budget, free, spec, &log)
+			if err != nil {
+				t.Fatalf("install %s: %v", spec.Name, err)
+			}
+			if !installed {
+				t.Fatalf("%s: expected installed=true", spec.Name)
+			}
+			if len(summary.Placement.DeviceLayers) != 1 || summary.Pin.Pinned != 6 {
+				t.Fatalf("%s: device=%v pinned=%d", spec.Name, summary.Placement.DeviceLayers, summary.Pin.Pinned)
+			}
+		})
+	}
+}
