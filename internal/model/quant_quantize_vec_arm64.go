@@ -2,6 +2,7 @@
 
 package model
 
+//go:noescape
 func quantizeVecAsmNEON(x *float32, q *int8, d *float32, nblk int)
 
 func quantizeVecQ8NEON(x []float32) q8Vec {

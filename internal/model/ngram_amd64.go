@@ -7,6 +7,7 @@ import (
 	"strings"
 )
 
+//go:noescape
 func scanNextMatchAVX512_I32(tokens *int32, start int, n int, target int32) int
 
 //go:noescape

@@ -917,11 +917,11 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 	stopHB()
 	stopPrefill()
 	writeErr := sw.err()
-	err = liveChatCompletionError(ctx, err, writeErr)
 	if err == nil && comp != nil {
 		lease.SettleUsage(comp.Usage)
 		s.observePrefixReuseTurn(plannerTurnContext(liveCtx, nil, req.Messages, s.contextEpoch), req.Messages, comp)
 	}
+	err = liveChatCompletionError(ctx, err, writeErr)
 	s.recordBufferedTurnCost(sessionTurn, comp, began)
 	if comp != nil {
 		applyVulkanMTPExecutionHeaders(w, comp.VulkanMTP)

@@ -2,6 +2,7 @@
 
 package model
 
+//go:noescape
 func quantizeRowAsmNEON(x *float32, q *int8, d *float32, nblk int)
 
 func quantizeRowQ8(x []float32, q []int8, d []float32, nblk int) {

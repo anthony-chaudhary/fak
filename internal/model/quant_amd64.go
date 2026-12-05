@@ -144,11 +144,13 @@ func q8DecodeKernel() (kernel string, fused bool) {
 	}
 }
 
+//go:noescape
 func qgemm8tile512(qw, qx *int8, dw, dx *float32, in, nblk, outStride int, dst *float32)
 
 //go:noescape
 func qgemm8tile512x1(qw, qx *int8, dw, dx *float32, in, nblk, outStride int, dst *float32)
 
+//go:noescape
 func qgemm8tile256(qw, qx *int8, dw, dx *float32, in, nblk, outStride int, dst *float32)
 
 const qgemmMR = 5    // full AVX-512 tile rows; tails use bounded SIMD scratch

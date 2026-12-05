@@ -25,6 +25,7 @@ type q8Vec struct {
 	nblk int
 }
 
+//go:noinline
 func q8round(x float32) int8 {
 	t := int32(x) // truncate toward zero
 	f := x - float32(t)

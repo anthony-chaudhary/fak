@@ -2,6 +2,7 @@
 
 package model
 
+//go:noescape
 func q4kBlockDot256x2AVX2(weights, x0, x1, dst *float32)
 
 func init() {

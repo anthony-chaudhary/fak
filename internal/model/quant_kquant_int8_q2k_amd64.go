@@ -2,6 +2,9 @@
 
 package model
 
+// upstream: ggml-org/llama.cpp; source: ggml/src/ggml-cpu/arch/x86/quants.c; license: MIT (upstream LICENSE at the pin); Copyright (c) 2023-2026 The ggml authors
+
+//go:noescape
 func q2kReduceRowAsmAVX2(row *byte, nblk int, qx *int8, Isum, Ssum *int32)
 
 var q2kUseVNNI byte = func() byte {

@@ -4,6 +4,7 @@ package model
 
 import "os"
 
+//go:noescape
 func q4kReduceRowAsmAVX2(row *byte, nblk int, qx *int8, Isum, Ssum *int32)
 
 //go:noescape

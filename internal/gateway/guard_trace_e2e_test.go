@@ -18,6 +18,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/policy"
 )
 
+//go:embed testdata/guard-trace-floor.json
 var guardTraceFloorJSON []byte
 
 func newGuardTraceServer(t *testing.T, provider string, f *guardtrace.Fixture) (*Server, *guardtrace.FakeUpstream) {

@@ -2,8 +2,10 @@
 
 package model
 
+//go:noescape
 func quantizeRowAsm512(x *float32, q *int8, d *float32, nblk int)
 
+//go:noescape
 func quantizeRowAsm256(x *float32, q *int8, d *float32, nblk int) (done int)
 
 func quantizeRowQ8(x []float32, q []int8, d []float32, nblk int) {

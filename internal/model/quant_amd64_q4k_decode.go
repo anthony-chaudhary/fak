@@ -7,6 +7,7 @@ import (
 	"math"
 )
 
+//go:noescape
 func q4kRowDotF32FMA(row *byte, x *float32, nblk int, ds *float32, ms *float32, xsum *float32) float32
 
 func q4kMatRowsRangeAffine(qt *q4kTensor, x, y []float32, lo, hi int, xsum []float32) bool {
