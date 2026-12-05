@@ -49,6 +49,7 @@ func WithFinishProtocol(enabled bool) RunOption {
 type finishState struct {
 	mu           sync.Mutex
 	budgetNoted  bool
+	pacingNoted  bool
 	mutated      bool // a successful mutation happened in this run
 	shell        bool // a shell command that may have written files ran (any exit status); its paths are untracked
 	verified     bool // a verification call ran after the last mutation
@@ -74,10 +75,32 @@ func finishBudgetThreshold(maxTurns int) int {
 	return finishMinBudgetNote
 }
 
+func (f *finishState) pacingNote(turn, maxTurns int) (string, bool) {
+	if f == nil || maxTurns <= 0 {
+		return "", false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.pacingNoted || f.mutated {
+		return "", false
+	}
+	remaining := maxTurns - turn
+	if turn < maxTurns/2 || remaining <= finishBudgetThreshold(maxTurns) {
+		return "", false
+	}
+	f.pacingNoted = true
+	return fmt.Sprintf("Pacing check: %d of %d turns used with no file edits yet. Stop exploring and make your minimal edit now, then run a quick test.", turn, maxTurns), true
+}
+
 // budgetNote returns the one-time budget note once the turn about to run is within the
 // threshold of the last turn. turn is the zero-based index of the upcoming turn.
 func (f *finishState) budgetNote(turn, maxTurns int) (string, bool) {
-	if f == nil || f.budgetNoted || maxTurns <= 0 {
+	if f == nil || maxTurns <= 0 {
+		return "", false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.budgetNoted {
 		return "", false
 	}
 	remaining := maxTurns - turn
@@ -85,6 +108,9 @@ func (f *finishState) budgetNote(turn, maxTurns int) (string, bool) {
 		return "", false
 	}
 	f.budgetNoted = true
+	if !f.mutated && remaining >= 3 {
+		return fmt.Sprintf("Turn budget: %d model turns remain and no files have been edited yet. Make your minimal edit and run a quick test now, then give the final answer.", remaining), true
+	}
 	return fmt.Sprintf("Turn budget: %d model turns remain. Stop starting new work, verify what you changed, and give the final answer now with no tool calls.", remaining), true
 }
 

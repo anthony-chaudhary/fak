@@ -117,6 +117,7 @@ func TestFinishBudgetThresholdIsFifteenPercentWithFloor(t *testing.T) {
 
 func TestFinishBudgetNoteStatesFinishSteps(t *testing.T) {
 	f := newFinishState(true)
+	f.observe(codetools.ToolEdit, `{"file_path":"a.go"}`, "ok", true, true)
 	note, ok := f.budgetNote(60, 100) // 40 turns remain: no note yet
 	if ok {
 		t.Fatalf("note emitted too early: %q", note)

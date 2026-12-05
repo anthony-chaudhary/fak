@@ -504,3 +504,100 @@ func TestFinishProtocolCapFallbackNamesShellMutation(t *testing.T) {
 		t.Fatalf("fallback summary does not name the shell mutation: %q", m.FinalAnswer)
 	}
 }
+
+func TestFinishPacingNoteUnmutatedAtHalfBudget(t *testing.T) {
+	f := newFinishState(true)
+	for turn := 0; turn < 15; turn++ {
+		if note, ok := f.pacingNote(turn, 30); ok {
+			t.Fatalf("pacingNote fired early at turn %d: %q", turn, note)
+		}
+	}
+	note, ok := f.pacingNote(15, 30)
+	if !ok {
+		t.Fatalf("pacingNote did not fire at turn 15/30")
+	}
+	if !strings.Contains(note, "Pacing check:") || !strings.Contains(note, "minimal edit") {
+		t.Fatalf("unexpected pacingNote text: %q", note)
+	}
+	if note2, ok2 := f.pacingNote(16, 30); ok2 {
+		t.Fatalf("pacingNote fired a second time: %q", note2)
+	}
+}
+
+func TestFinishPacingNoteSuppressedWhenMutatedOrSmallCap(t *testing.T) {
+	mutated := newFinishState(true)
+	mutated.observe(codetools.ToolWrite, `{"file_path":"a.go","content":"x"}`, "ok", true, true)
+	if note, ok := mutated.pacingNote(15, 30); ok {
+		t.Fatalf("pacingNote fired after mutation: %q", note)
+	}
+
+	small := newFinishState(true)
+	if note, ok := small.pacingNote(3, 6); ok {
+		t.Fatalf("pacingNote fired inside budget threshold at 3/6: %q", note)
+	}
+
+	var nilState *finishState
+	if note, ok := nilState.pacingNote(15, 30); ok {
+		t.Fatalf("nil finishState emitted pacingNote: %q", note)
+	}
+}
+
+func TestFinishProtocolPacingNudgeInRunArm(t *testing.T) {
+	script := make([]*Completion, 0, 10)
+	for i := 0; i < 9; i++ {
+		script = append(script, finishGetUser("u"))
+	}
+	script = append(script, finishText("done"))
+	p := &finishScriptPlanner{script: script}
+	var log []traceEvent
+	if _, err := RunArm(context.Background(), p, "task", false, 10, &log, WithFinishProtocol(true)); err != nil {
+		t.Fatalf("RunArm: %v", err)
+	}
+	firstAt := -1
+	for i, msgs := range p.seen {
+		if finishCountMessages(msgs, "Pacing check:") > 0 {
+			firstAt = i
+			break
+		}
+	}
+	if firstAt != 5 {
+		t.Fatalf("pacing note first appeared at request %d, want 5", firstAt)
+	}
+	final := p.seen[len(p.seen)-1]
+	if n := finishCountMessages(final, "Pacing check:"); n != 1 {
+		t.Fatalf("pacing note appears %d times in final request, want 1", n)
+	}
+}
+
+func TestFinishBudgetNoteMutationAware(t *testing.T) {
+	unmutated := newFinishState(true)
+	note, ok := unmutated.budgetNote(26, 30)
+	if !ok {
+		t.Fatalf("budgetNote did not fire at 26/30")
+	}
+	if !strings.Contains(note, "no files have been edited yet") || !strings.Contains(note, "minimal edit") {
+		t.Fatalf("unmutated budgetNote did not urge minimal edit: %q", note)
+	}
+	if strings.Contains(note, "Stop starting new work") {
+		t.Fatalf("unmutated budgetNote told model to stop with no tool calls: %q", note)
+	}
+
+	mutated := newFinishState(true)
+	mutated.observe(codetools.ToolEdit, `{"file_path":"a.go"}`, "ok", true, true)
+	note, ok = mutated.budgetNote(26, 30)
+	if !ok {
+		t.Fatalf("mutated budgetNote did not fire at 26/30")
+	}
+	if !strings.Contains(note, "Stop starting new work") || !strings.Contains(note, "no tool calls") {
+		t.Fatalf("mutated budgetNote did not urge wrap-up: %q", note)
+	}
+
+	late := newFinishState(true)
+	note, ok = late.budgetNote(28, 30)
+	if !ok {
+		t.Fatalf("late unmutated budgetNote did not fire at 28/30")
+	}
+	if !strings.Contains(note, "Stop starting new work") {
+		t.Fatalf("budgetNote with remaining < 3 should urge final answer: %q", note)
+	}
+}

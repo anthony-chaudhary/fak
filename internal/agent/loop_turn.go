@@ -220,6 +220,10 @@ func (r *armRunner) run(ctx context.Context, maxTurns int) error {
 	r.maxTurns = maxTurns
 	repeatedStop := false
 	for turn := 0; turn < maxTurns; turn++ {
+		if note, ok := r.finish.pacingNote(turn, maxTurns); ok {
+			sessionctl.RecordFinishNudgeNext(r.cfg.trace, "pacing-note", note)
+			r.messages = append(r.messages, Message{Role: RoleUser, Content: note})
+		}
 		if note, ok := r.finish.budgetNote(turn, maxTurns); ok {
 			sessionctl.RecordFinishNudgeNext(r.cfg.trace, "budget-note", note)
 			r.messages = append(r.messages, Message{Role: RoleUser, Content: note})
@@ -958,10 +962,12 @@ func (r *armRunner) dispatchToolCalls(ctx context.Context, turn int, asst Messag
 			abiCall = &abi.ToolCall{Tool: tool, TraceID: r.cfg.trace, Args: putBytes(ctx, []byte(rawArgs))}
 			v := abi.Verdict{Kind: abi.VerdictDeny, By: "operator", Reason: abi.ReasonPolicyBlock}
 			verdict = &v
+			isErr = true
 		case r.cfg.constraintDenied(tool, &content, &ev):
 			abiCall = &abi.ToolCall{Tool: tool, TraceID: r.cfg.trace, Args: putBytes(ctx, []byte(rawArgs))}
 			v := abi.Verdict{Kind: abi.VerdictDeny, By: "session-constraint", Reason: abi.ReasonPolicyBlock}
 			verdict = &v
+			isErr = true
 		case r.speculation.barWrite(tool, r.metrics):
 			content = ToolReceipt{
 				Status:      ToolResultSkipped,
@@ -976,6 +982,7 @@ func (r *armRunner) dispatchToolCalls(ctx context.Context, turn int, asst Messag
 			abiCall = &abi.ToolCall{Tool: tool, TraceID: r.cfg.trace, Args: putBytes(ctx, []byte(rawArgs))}
 			v := abi.Verdict{Kind: abi.VerdictDeny, By: "write-barrier", Reason: abi.ReasonPolicyBlock}
 			verdict = &v
+			isErr = true
 		case r.streamingFSM != nil && r.streamingFSM.IsDispatched() && r.streamingFSM.ToolName() == tool:
 			specRes, err := r.streamingFSM.Commit(tool, rawArgs)
 			if err == nil {
@@ -1006,11 +1013,13 @@ func (r *armRunner) dispatchToolCalls(ctx context.Context, turn int, asst Messag
 						abiCall = &abi.ToolCall{Tool: tool, TraceID: r.cfg.trace, Args: putBytes(ctx, []byte(rawArgs))}
 						v := abi.Verdict{Kind: abi.VerdictDeny, By: "route-accounts", Reason: abi.ReasonMisroute}
 						verdict = &v
+						isErr = true
 					} else {
 						var verdictVal abi.Verdict
 						content, ev, abiCall, abiRes, verdictVal = execViaKernelFull(ctx, r.kernel, tool, rawArgs, engine, r.cfg.trace, ev, r.cfg.principal)
 						verdict = &verdictVal
 						content, ev = r.cfg.parkEscalatedDeny(ctx, r.kernel, tool, rawArgs, engine, content, ev)
+						isErr = abiRes == nil || abiRes.Status == abi.StatusError || isToolResultFailure(false, ev.Verdict, content)
 					}
 				} else {
 					var naiveM ArmMetrics
@@ -1031,6 +1040,7 @@ func (r *armRunner) dispatchToolCalls(ctx context.Context, turn int, asst Messag
 			abiCall = &abi.ToolCall{Tool: tool, TraceID: r.cfg.trace, Args: putBytes(ctx, []byte(rawArgs))}
 			v := abi.Verdict{Kind: abi.VerdictDeny, By: "tool-catalog", Reason: abi.ReasonMalformed}
 			verdict = &v
+			isErr = true
 		case r.finish.answerDuplicate(tool, rawArgs, &content):
 			ev.Verdict = "ALLOW"
 			ev.By = "fak-dedupe"
@@ -1049,11 +1059,13 @@ func (r *armRunner) dispatchToolCalls(ctx context.Context, turn int, asst Messag
 				abiCall = &abi.ToolCall{Tool: tool, TraceID: r.cfg.trace, Args: putBytes(ctx, []byte(rawArgs))}
 				v := abi.Verdict{Kind: abi.VerdictDeny, By: "route-accounts", Reason: abi.ReasonMisroute}
 				verdict = &v
+				isErr = true
 			} else {
 				var verdictVal abi.Verdict
 				content, ev, abiCall, abiRes, verdictVal = execViaKernelFull(ctx, r.kernel, tool, rawArgs, engine, r.cfg.trace, ev, r.cfg.principal)
 				verdict = &verdictVal
 				content, ev = r.cfg.parkEscalatedDeny(ctx, r.kernel, tool, rawArgs, engine, content, ev)
+				isErr = abiRes == nil || abiRes.Status == abi.StatusError || isToolResultFailure(false, ev.Verdict, content)
 			}
 		default:
 			var naiveM ArmMetrics
@@ -1263,10 +1275,10 @@ func (r *armRunner) dispatchToolCalls(ctx context.Context, turn int, asst Messag
 				callID = fmt.Sprintf("call-%s-%d", tool, turn+1)
 			}
 			status := "ok"
-			if res.isErr {
-				status = "error"
-			} else if isDenied {
+			if isDenied {
 				status = "denied"
+			} else if res.isErr {
+				status = "error"
 			}
 			r.emitEnvelope(harnesskit.EventToolCompleted, harnesskit.ToolPayload{
 				CallID:  callID,
