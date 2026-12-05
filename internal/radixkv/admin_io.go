@@ -170,17 +170,11 @@ func EvictAdmin(t *Tree, ns []byte, limit int) (int, error) {
 		if root == nil {
 			break // namespace never populated: no-op
 		}
-		best, bestDepth := evictAdminBoundary(root)
+		best, _ := evictAdminBoundary(root)
 		if best == nil {
 			break // nothing left resident under this namespace
 		}
-		tokens := make([]int, 0, bestDepth)
-		for p := best; p != nil && p.parent != nil; p = p.parent {
-			tokens = append(tokens, p.key[0])
-		}
-		for i, j := 0, len(tokens)-1; i < j; i, j = i+1, j-1 {
-			tokens[i], tokens[j] = tokens[j], tokens[i]
-		}
+		tokens := best.tokens()
 		// Route through the verdict seam: EvictPrefixNS re-walks ns's root, lands on
 		// this boundary (or its mid-edge split image - an equal-or-wider subtree) and
 		// evicts it via EvictNode, so the policyEvictions counter and the

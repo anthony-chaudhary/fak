@@ -377,6 +377,7 @@ type ParkedLocalSSDRestore struct {
 	matched    int
 	cancel     context.CancelFunc
 	readyCh    chan struct{}
+	readyOnce  sync.Once
 
 	mu            sync.Mutex
 	state         LocalSSDRestoreState
@@ -385,6 +386,12 @@ type ParkedLocalSSDRestore struct {
 	err           error
 	envelopeBytes int64
 	settled       bool
+}
+
+func (p *ParkedLocalSSDRestore) closeReady() {
+	p.readyOnce.Do(func() {
+		close(p.readyCh)
+	})
 }
 
 // Done returns a channel that closes when the background SSD restore finishes
@@ -491,8 +498,8 @@ func (t *Tree) ParkLocalSSDRestore(ctx context.Context, tokens []int) (*ParkedLo
 			} else {
 				p.state = LocalSSDRestoreFailed
 			}
+			p.closeReady()
 			p.mu.Unlock()
-			close(p.readyCh)
 		}
 
 		if asyncGetter, ok := store.(SnapshotAsyncGetter); ok {
@@ -580,6 +587,7 @@ func (p *ParkedLocalSSDRestore) Rewind() {
 	snap := p.snap
 	p.snap = nil
 	p.state = LocalSSDRestoreRewound
+	p.closeReady()
 	p.mu.Unlock()
 
 	if snap != nil {

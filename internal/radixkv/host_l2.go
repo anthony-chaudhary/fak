@@ -197,12 +197,20 @@ func (t *Tree) hostSnapshotVictim(exclude *node) (string, *node) {
 	}
 	var victimNS string
 	var victim *node
+	var bestKey victimKey
 	t.forEachNodeNS(func(ns string, n *node) {
-		if n == exclude || n.refs > 0 || n.hostSnapshot == nil {
+		if n == exclude || n.refs > 0 || n.IsComputing() || n.hostSnapshot == nil || t.isNodePinnedOrImmune(n) {
 			return
 		}
-		if victim == nil || strat.Priority(n).less(strat.Priority(victim)) {
-			victimNS, victim = ns, n
+		key := strat.Priority(n)
+		if seg, ok := t.nodeTierSeg(n); ok {
+			key.seg = seg
+		}
+		if key.seg >= 3 {
+			return
+		}
+		if victim == nil || key.less(bestKey) || (key == bestKey && n.recordGen < victim.recordGen) {
+			victimNS, victim, bestKey = ns, n, key
 		}
 	})
 	return victimNS, victim
