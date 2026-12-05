@@ -35,6 +35,7 @@ type OverlapResult[T any] struct {
 }
 
 type taskRecord[T any] struct {
+	seq       uint64
 	id        string
 	done      chan struct{}
 	committed bool
@@ -53,12 +54,13 @@ type OverlapRunner[T any] struct {
 	closeCh          chan struct{}
 	closed           bool
 
-	mu       sync.Mutex
-	tasks    map[string]*taskRecord[T]
-	results  []*OverlapResult[T]
-	buffered []*OverlapResult[T]
-	yielded  map[string]bool
-	wg       sync.WaitGroup
+	mu        sync.Mutex
+	tasks     map[uint64]*taskRecord[T]
+	tasksByID map[string][]*taskRecord[T]
+	results   []*OverlapResult[T]
+	buffered  []*OverlapResult[T]
+	yielded   map[*OverlapResult[T]]bool
+	wg        sync.WaitGroup
 }
 
 // NewOverlapRunner creates a scheduler with bounded depth.
@@ -71,11 +73,12 @@ func NewOverlapRunner[T any](depth int) *OverlapRunner[T] {
 		sem = make(chan struct{}, depth)
 	}
 	return &OverlapRunner[T]{
-		depth:   depth,
-		sem:     sem,
-		closeCh: make(chan struct{}),
-		tasks:   make(map[string]*taskRecord[T]),
-		yielded: make(map[string]bool),
+		depth:     depth,
+		sem:       sem,
+		closeCh:   make(chan struct{}),
+		tasks:     make(map[uint64]*taskRecord[T]),
+		tasksByID: make(map[string][]*taskRecord[T]),
+		yielded:   make(map[*OverlapResult[T]]bool),
 	}
 }
 
@@ -115,59 +118,98 @@ func (s *OverlapRunner[T]) InFlightCount() int64 {
 	return s.inFlight.Load()
 }
 
-// Submit enqueues or executes a task.
-func (s *OverlapRunner[T]) Submit(ctx context.Context, task InFlightTask[T]) (*OverlapResult[T], error) {
+func (s *OverlapRunner[T]) enqueueTask(ctx context.Context, task InFlightTask[T]) (*taskRecord[T], []<-chan struct{}, error) {
+	seq := s.nextID.Add(1)
 	taskID := task.ID
 	if taskID == "" {
-		taskID = fmt.Sprintf("task-%d-%d", time.Now().UnixNano(), s.nextID.Add(1))
+		taskID = fmt.Sprintf("task-%d-%d", time.Now().UnixNano(), seq)
 	}
-	task.ID = taskID
 
-	if s.depth <= 0 {
-		s.mu.Lock()
-		if s.closed {
-			s.mu.Unlock()
-			return nil, errors.New("scheduler closed")
-		}
-		if ctx.Err() != nil {
-			s.mu.Unlock()
-			return nil, ctx.Err()
-		}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-		var waitChans []<-chan struct{}
-		for _, depID := range task.DependsOn {
-			if dep, ok := s.tasks[depID]; ok && !dep.committed {
+	if s.closed {
+		return nil, nil, errors.New("scheduler closed")
+	}
+	if ctx.Err() != nil {
+		return nil, nil, ctx.Err()
+	}
+
+	var waitChans []<-chan struct{}
+	for _, depID := range task.DependsOn {
+		for _, dep := range s.tasksByID[depID] {
+			if !dep.committed {
 				waitChans = append(waitChans, dep.done)
 			}
 		}
+	}
 
-		rec := &taskRecord[T]{
-			id:   taskID,
-			done: make(chan struct{}),
+	rec := &taskRecord[T]{
+		seq:  seq,
+		id:   taskID,
+		done: make(chan struct{}),
+	}
+	s.tasks[seq] = rec
+	s.tasksByID[taskID] = append(s.tasksByID[taskID], rec)
+	return rec, waitChans, nil
+}
+
+func (s *OverlapRunner[T]) removeTaskLocked(rec *taskRecord[T]) {
+	delete(s.tasks, rec.seq)
+	recs := s.tasksByID[rec.id]
+	for i, r := range recs {
+		if r == rec {
+			recs[i] = recs[len(recs)-1]
+			recs[len(recs)-1] = nil
+			recs = recs[:len(recs)-1]
+			break
 		}
-		s.tasks[taskID] = rec
-		s.mu.Unlock()
+	}
+	if len(recs) == 0 {
+		delete(s.tasksByID, rec.id)
+	} else {
+		s.tasksByID[rec.id] = recs
+	}
+}
 
-		abortTask := func() {
-			s.mu.Lock()
-			delete(s.tasks, taskID)
-			rec.finished = true
-			close(rec.done)
-			s.mu.Unlock()
+func (s *OverlapRunner[T]) finishTaskLocked(rec *taskRecord[T]) {
+	s.removeTaskLocked(rec)
+	rec.finished = true
+	close(rec.done)
+}
+
+func (s *OverlapRunner[T]) abortTask(rec *taskRecord[T]) {
+	s.mu.Lock()
+	s.finishTaskLocked(rec)
+	s.mu.Unlock()
+}
+
+func (s *OverlapRunner[T]) waitDeps(ctx context.Context, rec *taskRecord[T], waitChans []<-chan struct{}) error {
+	for _, ch := range waitChans {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			s.abortTask(rec)
+			return ctx.Err()
+		case <-s.closeCh:
+			s.abortTask(rec)
+			return errors.New("scheduler closed")
 		}
+	}
+	return nil
+}
 
-		for _, ch := range waitChans {
-			select {
-			case <-ch:
-			case <-ctx.Done():
-				abortTask()
-				return nil, ctx.Err()
-			case <-s.closeCh:
-				abortTask()
-				return nil, errors.New("scheduler closed")
-			}
-		}
+// Submit enqueues or executes a task.
+func (s *OverlapRunner[T]) Submit(ctx context.Context, task InFlightTask[T]) (*OverlapResult[T], error) {
+	rec, waitChans, err := s.enqueueTask(ctx, task)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.waitDeps(ctx, rec, waitChans); err != nil {
+		return nil, err
+	}
 
+	if s.depth <= 0 {
 		s.inFlight.Add(1)
 		start := time.Now()
 		val, execErr := task.Execute(ctx)
@@ -175,7 +217,7 @@ func (s *OverlapRunner[T]) Submit(ctx context.Context, task InFlightTask[T]) (*O
 		s.inFlight.Add(-1)
 
 		res := &OverlapResult[T]{
-			ID:        taskID,
+			ID:        rec.id,
 			Value:     val,
 			Err:       execErr,
 			Duration:  dur,
@@ -184,67 +226,22 @@ func (s *OverlapRunner[T]) Submit(ctx context.Context, task InFlightTask[T]) (*O
 
 		s.mu.Lock()
 		rec.committed = true
-		rec.finished = true
 		rec.result = res
-		close(rec.done)
 		s.results = append(s.results, res)
-		s.yielded[taskID] = true
+		s.yielded[res] = true
+		s.finishTaskLocked(rec)
 		s.mu.Unlock()
 
 		return res, execErr
 	}
 
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return nil, errors.New("scheduler closed")
-	}
-	if ctx.Err() != nil {
-		s.mu.Unlock()
-		return nil, ctx.Err()
-	}
-
-	var waitChans []<-chan struct{}
-	for _, depID := range task.DependsOn {
-		if dep, ok := s.tasks[depID]; ok && !dep.committed {
-			waitChans = append(waitChans, dep.done)
-		}
-	}
-
-	rec := &taskRecord[T]{
-		id:   taskID,
-		done: make(chan struct{}),
-	}
-	s.tasks[taskID] = rec
-	s.mu.Unlock()
-
-	abortTask := func() {
-		s.mu.Lock()
-		delete(s.tasks, taskID)
-		rec.finished = true
-		close(rec.done)
-		s.mu.Unlock()
-	}
-
-	for _, ch := range waitChans {
-		select {
-		case <-ch:
-		case <-ctx.Done():
-			abortTask()
-			return nil, ctx.Err()
-		case <-s.closeCh:
-			abortTask()
-			return nil, errors.New("scheduler closed")
-		}
-	}
-
 	select {
 	case s.sem <- struct{}{}:
 	case <-ctx.Done():
-		abortTask()
+		s.abortTask(rec)
 		return nil, ctx.Err()
 	case <-s.closeCh:
-		abortTask()
+		s.abortTask(rec)
 		return nil, errors.New("scheduler closed")
 	}
 
@@ -257,7 +254,7 @@ func (s *OverlapRunner[T]) Submit(ctx context.Context, task InFlightTask[T]) (*O
 				s.mu.Lock()
 				rec.committed = true
 				res := &OverlapResult[T]{
-					ID:        taskID,
+					ID:        rec.id,
 					Err:       fmt.Errorf("task panicked: %v", r),
 					Committed: true,
 				}
@@ -270,8 +267,7 @@ func (s *OverlapRunner[T]) Submit(ctx context.Context, task InFlightTask[T]) (*O
 			<-s.sem
 			s.wg.Done()
 			s.mu.Lock()
-			rec.finished = true
-			close(rec.done)
+			s.finishTaskLocked(rec)
 			s.mu.Unlock()
 		}()
 
@@ -280,7 +276,7 @@ func (s *OverlapRunner[T]) Submit(ctx context.Context, task InFlightTask[T]) (*O
 		dur := time.Since(start)
 
 		res := &OverlapResult[T]{
-			ID:        taskID,
+			ID:        rec.id,
 			Value:     val,
 			Err:       execErr,
 			Duration:  dur,
@@ -301,7 +297,7 @@ func (s *OverlapRunner[T]) Submit(ctx context.Context, task InFlightTask[T]) (*O
 		yielded = s.buffered[0]
 		s.buffered[0] = nil
 		s.buffered = s.buffered[1:]
-		s.yielded[yielded.ID] = true
+		s.yielded[yielded] = true
 	}
 	s.mu.Unlock()
 
@@ -348,9 +344,9 @@ func (s *OverlapRunner[T]) Drain(ctx context.Context) ([]*OverlapResult[T], erro
 
 	var remaining []*OverlapResult[T]
 	for _, r := range s.results {
-		if !s.yielded[r.ID] {
+		if !s.yielded[r] {
 			remaining = append(remaining, r)
-			s.yielded[r.ID] = true
+			s.yielded[r] = true
 		}
 	}
 	s.buffered = nil
