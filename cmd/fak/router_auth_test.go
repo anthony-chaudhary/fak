@@ -120,6 +120,9 @@ func TestChatHeadlessUnauthorizedExitsNonzero(t *testing.T) {
 
 func TestChatHeadlessUnauthorizedHelper(t *testing.T) {
 	if *chatAuthFailureURL == "" {
+		if got := os.Getenv("FAK_TEST_NO_ROUTER_KEY"); got != "" {
+			t.Fatalf("FAK_TEST_NO_ROUTER_KEY must be unset for the unauthorized helper, got %q", got)
+		}
 		return
 	}
 	cmdChat([]string{

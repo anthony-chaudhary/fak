@@ -290,27 +290,25 @@ type smControllerState struct {
 //   - Enforces the 13 x 16 KiB paged SMEM bijection invariant on every instruction.
 //   - Enforces counter-in-global-memory ordering (waits block before execOp; signals
 //     increment strictly after execOp) and fails closed on deadlock.
-func SimulateInterpreterSchedule(sched *InterpreterSchedule, execOp InterpreterOpFunc) (InterpreterSimReceipt, error) {
+func validateInterpreterSchedule(sched *InterpreterSchedule) (int, error) {
 	if sched == nil || sched.NumSMs <= 0 || len(sched.Streams) != sched.NumSMs || len(sched.Words) != sched.NumSMs {
-		return InterpreterSimReceipt{}, fmt.Errorf("%w: nil or inconsistent schedule", ErrInterpreterInvalidSchedule)
+		return 0, fmt.Errorf("%w: nil or inconsistent schedule", ErrInterpreterInvalidSchedule)
 	}
-
-	// Pre-flight barrier ceiling check: any wait exceeding total schedule signals cannot resolve.
 	totalSignals := make([]uint64, sched.NumBarriers)
 	totalInstrs := 0
 	for sm := 0; sm < sched.NumSMs; sm++ {
 		if len(sched.Streams[sm]) != len(sched.Words[sm]) {
-			return InterpreterSimReceipt{}, fmt.Errorf("%w: SM %d stream/word length mismatch",
+			return 0, fmt.Errorf("%w: SM %d stream/word length mismatch",
 				ErrInterpreterInvalidSchedule, sm)
 		}
 		for idx, desc := range sched.Streams[sm] {
 			totalInstrs++
 			if _, _, err := DecodeInterpreterWord(sched.Words[sm][idx]); err != nil {
-				return InterpreterSimReceipt{}, err
+				return 0, err
 			}
 			for _, s := range desc.Signals {
 				if s.BarrierID < 0 || s.BarrierID >= sched.NumBarriers {
-					return InterpreterSimReceipt{}, fmt.Errorf("%w: SM %d instr %d invalid signal barrier %d",
+					return 0, fmt.Errorf("%w: SM %d instr %d invalid signal barrier %d",
 						ErrInterpreterInvalidSchedule, sm, idx, s.BarrierID)
 				}
 				totalSignals[s.BarrierID] += uint64(s.Delta)
@@ -321,15 +319,118 @@ func SimulateInterpreterSchedule(sched *InterpreterSchedule, execOp InterpreterO
 		for idx, desc := range sched.Streams[sm] {
 			for _, w := range desc.Waits {
 				if w.BarrierID < 0 || w.BarrierID >= sched.NumBarriers {
-					return InterpreterSimReceipt{}, fmt.Errorf("%w: SM %d instr %d invalid wait barrier %d",
+					return 0, fmt.Errorf("%w: SM %d instr %d invalid wait barrier %d",
 						ErrInterpreterInvalidSchedule, sm, idx, w.BarrierID)
 				}
 				if uint64(w.Threshold) > totalSignals[w.BarrierID] {
-					return InterpreterSimReceipt{}, fmt.Errorf("%w: SM %d instr %d wait barrier[%d]>=%d exceeds total signals %d",
+					return 0, fmt.Errorf("%w: SM %d instr %d wait barrier[%d]>=%d exceeds total signals %d",
 						ErrInterpreterDeadlock, sm, idx, w.BarrierID, w.Threshold, totalSignals[w.BarrierID])
 				}
 			}
 		}
+	}
+	return totalInstrs, nil
+}
+
+func advanceInterpreterController(sched *InterpreterSchedule, sms []smControllerState, receipt *InterpreterSimReceipt, sm int) error {
+	st := &sms[sm]
+	k := st.nextFetchIdx
+	if k >= len(sched.Streams[sm]) {
+		return nil
+	}
+	ring := k % InterpreterPipelineStages
+	if st.slotOccupied[ring] {
+		return nil
+	}
+	if k >= InterpreterPipelineStages {
+		prevK := k - InterpreterPipelineStages
+		wantPhase := (prevK / InterpreterPipelineStages) & 1
+		if st.lastSlotPhaseBit[ring] != wantPhase {
+			return fmt.Errorf("%w: SM %d slot %d phase mismatch got=%d want=%d",
+				ErrInterpreterInvalidSchedule, sm, ring, st.lastSlotPhaseBit[ring], wantPhase)
+		}
+		st.semInvalidations += st.numSemaphores[ring]
+		st.numSemaphores[ring] = 0
+	}
+
+	word := sched.Words[sm][k]
+	opcode, _, err := DecodeInterpreterWord(word)
+	if err != nil {
+		return err
+	}
+	desc := sched.Streams[sm][k]
+	if opcode != desc.Opcode {
+		return fmt.Errorf("%w: SM %d instr %d word opcode %d != desc opcode %d",
+			ErrInterpreterInvalidSchedule, sm, k, opcode, desc.Opcode)
+	}
+	st.fetches++
+	receipt.ControllerFetches++
+
+	var nextPIDs [InterpreterNumPages]int
+	if k == 0 {
+		for lid := 0; lid < InterpreterNumPages; lid++ {
+			nextPIDs[lid] = lid
+		}
+	} else {
+		prevRing := (ring + InterpreterPipelineStages - 1) % InterpreterPipelineStages
+		prevDesc := sched.Streams[sm][k-1]
+		rel := InterpreterIdentityReleaseOrder()
+		if prevDesc.ReleaseOrder != nil {
+			rel = *prevDesc.ReleaseOrder
+		}
+		if err := ValidateInterpreterReleaseOrder(rel); err != nil {
+			return fmt.Errorf("SM %d instr %d: %w", sm, k-1, err)
+		}
+		for lid := 0; lid < InterpreterNumPages; lid++ {
+			nextPIDs[lid] = st.pidOrder[prevRing][rel[lid]]
+		}
+	}
+	if err := verifyPhysicalPageBijection(nextPIDs); err != nil {
+		return fmt.Errorf("SM %d instr %d: %w", sm, k, err)
+	}
+	st.pidOrder[ring] = nextPIDs
+	st.pageChecks++
+	receipt.PageAllocChecks++
+
+	if opcode == InterpreterOpNoOp {
+		st.numSemaphores[ring] = 0
+	} else {
+		st.numSemaphores[ring] = desc.SemCount
+	}
+
+	st.slotOccupied[ring] = true
+	st.slotInstrIndex[ring] = k
+	st.nextFetchIdx++
+	return nil
+}
+
+func drainInterpreterControllers(sched *InterpreterSchedule, sms []smControllerState, receipt *InterpreterSimReceipt) error {
+	for sm := 0; sm < sched.NumSMs; sm++ {
+		st := &sms[sm]
+		n := len(sched.Streams[sm])
+		for i := 0; i < InterpreterPipelineStages; i++ {
+			idx := n - InterpreterPipelineStages + i
+			if idx < 0 {
+				continue
+			}
+			ring := idx % InterpreterPipelineStages
+			if st.slotOccupied[ring] {
+				return fmt.Errorf("%w: SM %d slot %d remained occupied at drain",
+					ErrInterpreterInvalidSchedule, sm, ring)
+			}
+			st.semInvalidations += st.numSemaphores[ring]
+			st.numSemaphores[ring] = 0
+			st.drainedCount++
+			receipt.DrainedSlots++
+		}
+	}
+	return nil
+}
+
+func SimulateInterpreterSchedule(sched *InterpreterSchedule, execOp InterpreterOpFunc) (InterpreterSimReceipt, error) {
+	totalInstrs, err := validateInterpreterSchedule(sched)
+	if err != nil {
+		return InterpreterSimReceipt{}, err
 	}
 
 	barriers := make([]uint32, sched.NumBarriers)
@@ -341,89 +442,9 @@ func SimulateInterpreterSchedule(sched *InterpreterSchedule, execOp InterpreterO
 		TotalPoolBytes:    InterpreterTotalPoolBytes,
 	}
 
-	// Controller helper: fetch & prepare one instruction into ring slot `k % 2`
-	// whenever a slot is free and instructions remain on SM `sm`.
-	controllerAdvance := func(sm int) error {
-		st := &sms[sm]
-		k := st.nextFetchIdx
-		if k >= len(sched.Streams[sm]) {
-			return nil
-		}
-		ring := k % InterpreterPipelineStages
-		if st.slotOccupied[ring] {
-			return nil
-		}
-		// Step 0: wait for previous instruction in this ring slot to retire and invalidate its semaphores.
-		if k >= InterpreterPipelineStages {
-			prevK := k - InterpreterPipelineStages
-			wantPhase := (prevK / InterpreterPipelineStages) & 1
-			if st.lastSlotPhaseBit[ring] != wantPhase {
-				return fmt.Errorf("%w: SM %d slot %d phase mismatch got=%d want=%d",
-					ErrInterpreterInvalidSchedule, sm, ring, st.lastSlotPhaseBit[ring], wantPhase)
-			}
-			st.semInvalidations += st.numSemaphores[ring]
-			st.numSemaphores[ring] = 0
-		}
-
-		// Step 1: fetch 32-int32 word from CPU-built instruction tensor.
-		word := sched.Words[sm][k]
-		opcode, _, err := DecodeInterpreterWord(word)
-		if err != nil {
-			return err
-		}
-		desc := sched.Streams[sm][k]
-		if opcode != desc.Opcode {
-			return fmt.Errorf("%w: SM %d instr %d word opcode %d != desc opcode %d",
-				ErrInterpreterInvalidSchedule, sm, k, opcode, desc.Opcode)
-		}
-		st.fetches++
-		receipt.ControllerFetches++
-
-		// Step 2: compute physical page order pidOrder from previous slot's release order.
-		var nextPIDs [InterpreterNumPages]int
-		if k == 0 {
-			for lid := 0; lid < InterpreterNumPages; lid++ {
-				nextPIDs[lid] = lid
-			}
-		} else {
-			prevRing := (ring + InterpreterPipelineStages - 1) % InterpreterPipelineStages
-			prevDesc := sched.Streams[sm][k-1]
-			rel := InterpreterIdentityReleaseOrder()
-			if prevDesc.ReleaseOrder != nil {
-				rel = *prevDesc.ReleaseOrder
-			}
-			if err := ValidateInterpreterReleaseOrder(rel); err != nil {
-				return fmt.Errorf("SM %d instr %d: %w", sm, k-1, err)
-			}
-			for lid := 0; lid < InterpreterNumPages; lid++ {
-				nextPIDs[lid] = st.pidOrder[prevRing][rel[lid]]
-			}
-		}
-		if err := verifyPhysicalPageBijection(nextPIDs); err != nil {
-			return fmt.Errorf("SM %d instr %d: %w", sm, k, err)
-		}
-		st.pidOrder[ring] = nextPIDs
-		st.pageChecks++
-		receipt.PageAllocChecks++
-
-		// Step 3: construct dynamic semaphores (0 for NoOp, desc.SemCount otherwise).
-		if opcode == InterpreterOpNoOp {
-			st.numSemaphores[ring] = 0
-		} else {
-			st.numSemaphores[ring] = desc.SemCount
-		}
-
-		// Step 4: arrive instruction_arrived[ring].
-		st.slotOccupied[ring] = true
-		st.slotInstrIndex[ring] = k
-		st.nextFetchIdx++
-		return nil
-	}
-
-	// Preload initial pipeline stages (up to 2 instructions per SM).
 	for sm := 0; sm < sched.NumSMs; sm++ {
 		for s := 0; s < InterpreterPipelineStages; s++ {
-			if err := controllerAdvance(sm); err != nil {
+			if err := advanceInterpreterController(sched, sms, &receipt, sm); err != nil {
 				return receipt, err
 			}
 		}
@@ -438,8 +459,7 @@ func SimulateInterpreterSchedule(sched *InterpreterSchedule, execOp InterpreterO
 			if st.nextExecIdx >= len(sched.Streams[sm]) {
 				continue
 			}
-			// Keep the 2-stage ring fed if a slot just retired.
-			if err := controllerAdvance(sm); err != nil {
+			if err := advanceInterpreterController(sched, sms, &receipt, sm); err != nil {
 				return receipt, err
 			}
 
@@ -450,7 +470,6 @@ func SimulateInterpreterSchedule(sched *InterpreterSchedule, execOp InterpreterO
 			}
 
 			desc := sched.Streams[sm][k]
-			// Check global-memory counter waits before executing op.
 			ready := true
 			for _, w := range desc.Waits {
 				receipt.BarrierChecks++
@@ -463,7 +482,6 @@ func SimulateInterpreterSchedule(sched *InterpreterSchedule, execOp InterpreterO
 				continue
 			}
 
-			// Verify page phase reuse bits before worker consumes pages.
 			pidOrder := st.pidOrder[ring]
 			for _, pid := range pidOrder {
 				expectedDoneBefore := k
@@ -480,13 +498,11 @@ func SimulateInterpreterSchedule(sched *InterpreterSchedule, execOp InterpreterO
 				}
 			}
 
-			// Emit global-memory barrier signals strictly AFTER op execution completes.
 			for _, s := range desc.Signals {
 				barriers[s.BarrierID] += s.Delta
 				receipt.BarrierSignals++
 			}
 
-			// Retire slot in 2-stage ring so controller Step 0 can reuse it.
 			st.lastSlotPhaseBit[ring] = (k / InterpreterPipelineStages) & 1
 			st.slotOccupied[ring] = false
 			st.nextExecIdx++
@@ -507,8 +523,7 @@ func SimulateInterpreterSchedule(sched *InterpreterSchedule, execOp InterpreterO
 			})
 			step++
 
-			// Advance controller fetch for the vacated slot.
-			if err := controllerAdvance(sm); err != nil {
+			if err := advanceInterpreterController(sched, sms, &receipt, sm); err != nil {
 				return receipt, err
 			}
 		}
@@ -518,26 +533,8 @@ func SimulateInterpreterSchedule(sched *InterpreterSchedule, execOp InterpreterO
 		}
 	}
 
-	// Controller tail drain: confirm final min(len, 2) ring slots retired and
-	// invalidate remaining semaphores.
-	for sm := 0; sm < sched.NumSMs; sm++ {
-		st := &sms[sm]
-		n := len(sched.Streams[sm])
-		for i := 0; i < InterpreterPipelineStages; i++ {
-			idx := n - InterpreterPipelineStages + i
-			if idx < 0 {
-				continue
-			}
-			ring := idx % InterpreterPipelineStages
-			if st.slotOccupied[ring] {
-				return receipt, fmt.Errorf("%w: SM %d slot %d remained occupied at drain",
-					ErrInterpreterInvalidSchedule, sm, ring)
-			}
-			st.semInvalidations += st.numSemaphores[ring]
-			st.numSemaphores[ring] = 0
-			st.drainedCount++
-			receipt.DrainedSlots++
-		}
+	if err := drainInterpreterControllers(sched, sms, &receipt); err != nil {
+		return receipt, err
 	}
 
 	receipt.FinalBarriers = barriers

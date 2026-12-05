@@ -683,6 +683,12 @@ func TestModelCanaryBoundedChild(t *testing.T) {
 		response.Body.Close()
 		fmt.Println("bounded-request-complete")
 		os.Exit(0)
+	case "":
+		if port := os.Getenv("FAK_CANARY_TEST_PORT"); port != "" {
+			t.Fatalf("child port %q set without a child role", port)
+		}
+	default:
+		t.Fatalf("unknown canary child role %q", os.Getenv("FAK_CANARY_TEST_CHILD"))
 	}
 }
 

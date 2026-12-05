@@ -419,6 +419,13 @@ func dequantRawSuperBlocks(t Tensor, want Dtype, super, blockBytes int, dequantB
 }
 
 func registerBuiltinConverters() {
+	registerScalarFloatConverters()
+	registerQ8AndFP8Converters()
+	registerGroupedQuantConverters()
+	registerKAndIQuantConverters()
+}
+
+func registerScalarFloatConverters() {
 	// 1. Scalar floating-point conversions (F32 <-> F16 <-> BF16).
 	RegisterConverter(converterFunc{from: F32, to: F16, fn: func(be Backend, t Tensor) (Tensor, error) {
 		src, err := requireHostF32Slice(t)
@@ -502,7 +509,9 @@ func registerBuiltinConverters() {
 		}
 		return NewF16(be, t.Shape, out)
 	}})
+}
 
+func registerQ8AndFP8Converters() {
 	// 2. Q8_0 <-> F32.
 	RegisterConverter(converterFunc{from: F32, to: Q8_0, fn: func(be Backend, t Tensor) (Tensor, error) {
 		src, _, _, err := requireHostRank2F32(t, q8DefaultConvertBlock)
@@ -576,7 +585,9 @@ func registerBuiltinConverters() {
 		}
 		return NewF32(be, append([]int(nil), t.Shape...), dst), nil
 	}})
+}
 
+func registerGroupedQuantConverters() {
 	// 4. I4 <-> F32 and Q8_0 <-> I4 (delegating to QuantizeGroupedSym4 / GroupedSym4Tensor.Dequantize).
 	RegisterConverter(converterFunc{from: F32, to: I4, fn: func(be Backend, t Tensor) (Tensor, error) {
 		src, out, in, err := requireHostRank2F32(t, q8DefaultConvertBlock)
@@ -736,7 +747,9 @@ func registerBuiltinConverters() {
 		}
 		return NewF32(be, append([]int(nil), t.Shape...), decoded), nil
 	}})
+}
 
+func registerKAndIQuantConverters() {
 	// 8. K-quants (Q2_K, Q3_K, Q4_K, Q5_K, Q6_K) -> F32 and -> Q8_0.
 	type kquantSpec struct {
 		dt         Dtype

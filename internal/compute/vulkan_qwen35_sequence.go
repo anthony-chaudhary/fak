@@ -553,6 +553,118 @@ func (v *vulkanBackend) qwen35SequenceEmbeddingGatherLocked(dst, table Tensor, i
 // Qwen35SequencePrefill runs the prompt layer-major. Dense projections and full
 // attention process token panels; recurrent GDN dependencies remain inside the
 // device kernel. Each layer fence bounds scratch lifetime independently of depth.
+func releaseVulkanSequenceMutatedStates(req Qwen35SequencePrefillRequest) {
+	C.fvk_batch_flush_status()
+	for i, layer := range req.Layers {
+		if !layer.Linear {
+			continue
+		}
+		for _, t := range []Tensor{req.States[i].Conv, req.States[i].Recurrent} {
+			if b, ok := t.buf.(*vulkanBuf); ok && b != nil && b.ptr != nil {
+				C.fvk_free(b.ptr)
+				b.ptr = nil
+				b.n = 0
+			}
+		}
+	}
+}
+
+func (v *vulkanBackend) runVulkanSequenceGDNLayer(req Qwen35SequencePrefillRequest, layer Qwen35SequenceLayer, layerIndex int, n Tensor, tokens, convDim, valueDim int, replayProjections *[]vulkanQwen35ReplayProjection, stage *string) (Tensor, error) {
+	*stage = "gdn-projections"
+	mixed, z, beta, alpha, fused, projectionErr := v.tryQwen35GDNQ8PanelLocked(
+		n, layer.GDNInQKV, layer.GDNInZ, layer.GDNInB, layer.GDNInA, tokens,
+	)
+	if projectionErr != nil {
+		return Tensor{}, qwen35VulkanSequenceError(*stage, layerIndex, projectionErr.Error())
+	}
+	if !fused {
+		mixed, z = v.qwen35VulkanSequenceMatMulPairLocked(layer.GDNInQKV, layer.GDNInZ, n, tokens)
+		beta, alpha = v.qwen35VulkanSequenceMatMulPairLocked(layer.GDNInB, layer.GDNInA, n, tokens)
+	}
+	if req.CapturePrefixReplay {
+		*replayProjections = append(*replayProjections, vulkanQwen35ReplayProjection{layer: layerIndex, mixed: mixed, z: z, beta: beta, alpha: alpha})
+	}
+	core, _ := v.devTr([]int{tokens, valueDim}, F32)
+	*stage = "gdn-sequence"
+	s := req.States[layerIndex]
+	if code := C.fvk_qwen35_gdn_preprojected_f32(v.vp(mixed), v.vp(z), v.vp(beta), v.vp(alpha), v.vp(layer.GDNConv), v.vp(layer.GDNALog), v.vp(layer.GDNDTBias), v.vp(layer.GDNNorm), v.vp(s.Conv), v.vp(s.Recurrent), v.vp(core), C.int(tokens), C.int(convDim), C.int(req.NumKeyHeads), C.int(req.NumValueHeads), C.int(req.KeyHeadDim), C.int(req.ValueHeadDim), C.int(req.ConvKernel), C.float(req.RMSNormEpsilon)); code != 0 {
+		return Tensor{}, qwen35VulkanSequenceError(*stage, layerIndex, fmt.Sprintf("Vulkan operation failed with status %d", int(code)))
+	}
+	C.fvk_batch_begin()
+	if layer.GDNOutTiled {
+		*stage = "gdn-value-head-tile"
+		var err error
+		if core, err = v.qwen35TileValueHeadsLocked(core, tokens, req.NumKeyHeads, req.NumValueHeads, req.ValueHeadDim); err != nil {
+			return Tensor{}, qwen35VulkanSequenceError(*stage, layerIndex, err.Error())
+		}
+	}
+	return v.qwen35VulkanSequenceMatMulLocked(layer.GDNOut, core, tokens), nil
+}
+
+func (v *vulkanBackend) runVulkanSequenceAttentionLayer(req Qwen35SequencePrefillRequest, layer Qwen35SequenceLayer, layerIndex int, kv *vulkanKV, attention int, n Tensor, tokens, qWidth, kvWidth int, stage *string) (Tensor, error) {
+	*stage = "attention-projections"
+	qg := v.qwen35VulkanSequenceMatMulLocked(layer.Q, n, tokens)
+	k := v.qwen35VulkanSequenceMatMulLocked(layer.K, n, tokens)
+	values := v.qwen35VulkanSequenceMatMulLocked(layer.V, n, tokens)
+	*stage = "attention-postprocess-qg"
+	qr, gate, fusedQG, qgErr := v.tryQwen35AttentionQGLocked(
+		qg, k, values, layer.QNorm, layer.KNorm, kv, attention, tokens, req.StartPos, req.NumHeads, req.NumKVHeads,
+		req.HeadDim, req.RotaryDim, req.RoPEThetaForLayer[layerIndex], qwen35VulkanSequenceQKEpsilon(req),
+	)
+	if qgErr != nil {
+		return Tensor{}, qwen35VulkanSequenceError(*stage, layerIndex, qgErr.Error())
+	}
+	if !fusedQG {
+		q, _ := v.devTr([]int{tokens, qWidth}, F32)
+		gate, _ = v.devTr([]int{tokens, qWidth}, F32)
+		*stage = "attention-split"
+		if code := C.fvk_qwen35_split_qg_panel_f32(v.vp(qg), v.vp(q), v.vp(gate), C.int(tokens), C.int(req.NumHeads), C.int(req.HeadDim)); code != 0 {
+			return Tensor{}, qwen35VulkanSequenceError(*stage, layerIndex, fmt.Sprintf("Vulkan operation failed with status %d", int(code)))
+		}
+		*stage = "attention-postprocess"
+		fusedPostprocess, postprocessErr := false, error(nil)
+		qr, fusedPostprocess, postprocessErr = v.tryQwen35AttentionPostprocessLocked(
+			q, k, values, layer.QNorm, layer.KNorm, kv, attention, tokens, req.StartPos, req.NumHeads, req.NumKVHeads,
+			req.HeadDim, req.RotaryDim, req.RoPEThetaForLayer[layerIndex], qwen35VulkanSequenceQKEpsilon(req),
+		)
+		if postprocessErr != nil {
+			return Tensor{}, qwen35VulkanSequenceError(*stage, layerIndex, postprocessErr.Error())
+		}
+		if !fusedPostprocess {
+			*stage = "attention-qk-norm"
+			if layer.QNorm.Buf() != nil {
+				eps := qwen35VulkanSequenceQKEpsilon(req)
+				qNorm, _ := v.devTr(append([]int(nil), q.Shape...), F32)
+				C.fvk_rmsnorm_f32(v.vp(q), v.vp(layer.QNorm), v.vp(qNorm), C.int(tokens*req.NumHeads), C.int(layer.QNorm.Numel()), C.float(eps))
+				q = qNorm
+				kNorm, _ := v.devTr(append([]int(nil), k.Shape...), F32)
+				C.fvk_rmsnorm_f32(v.vp(k), v.vp(layer.KNorm), v.vp(kNorm), C.int(tokens*req.NumKVHeads), C.int(layer.KNorm.Numel()), C.float(eps))
+				k = kNorm
+			}
+			qr, _ = v.devTr([]int{tokens, qWidth}, F32)
+			kr, _ := v.devTr([]int{tokens, kvWidth}, F32)
+			*stage = "attention-rope"
+			if code := C.fvk_qwen35_partial_rope_panel_f32(v.vp(q), v.vp(k), v.vp(qr), v.vp(kr), C.int(tokens), C.int(req.StartPos), C.int(req.NumHeads), C.int(req.NumKVHeads), C.int(req.HeadDim), C.int(req.RotaryDim), C.double(req.RoPEThetaForLayer[layerIndex])); code != 0 {
+				return Tensor{}, qwen35VulkanSequenceError(*stage, layerIndex, fmt.Sprintf("Vulkan operation failed with status %d", int(code)))
+			}
+			*stage = "kv-append"
+			v.growAppend(&kv.Kraw[attention], v.vp(k), tokens*kvWidth, "Qwen sequence raw keys")
+			v.growAppend(&kv.K[attention], v.vp(kr), tokens*kvWidth, "Qwen sequence rotated keys")
+			v.growAppend(&kv.V[attention], v.vp(values), tokens*kvWidth, "Qwen sequence values")
+		}
+	}
+	context, _ := v.devTr([]int{tokens, qWidth}, F32)
+	*stage = "causal-attention"
+	if code := C.fvk_qwen35_causal_attention_panel_f32(v.vp(qr), kv.K[attention].ptr, kv.V[attention].ptr, v.vp(context), C.int(tokens), C.int(req.StartPos), C.int(req.NumHeads), C.int(req.NumKVHeads), C.int(req.HeadDim), C.float(1/math.Sqrt(float64(req.HeadDim)))); code != 0 {
+		return Tensor{}, qwen35VulkanSequenceError(*stage, layerIndex, fmt.Sprintf("Vulkan operation failed with status %d", int(code)))
+	}
+	*stage = "attention-gate"
+	if code := C.fvk_sigmoid_mul_f32(v.vp(context), v.vp(gate), C.int(tokens*qWidth)); code != 0 {
+		return Tensor{}, qwen35VulkanSequenceError(*stage, layerIndex, fmt.Sprintf("Vulkan operation failed with status %d", int(code)))
+	}
+	return v.qwen35VulkanSequenceMatMulLocked(layer.O, context, tokens), nil
+}
+
 func (v *vulkanBackend) Qwen35SequencePrefill(req Qwen35SequencePrefillRequest) (result Qwen35SequencePrefillResult, err error) {
 	vulkanMu.Lock()
 	defer vulkanMu.Unlock()
@@ -567,27 +679,12 @@ func (v *vulkanBackend) Qwen35SequencePrefill(req Qwen35SequencePrefillRequest) 
 			}
 			err = &Qwen35SequenceError{Stage: stage, Layer: layerIndex, Cause: cause}
 		}
-		// A nil-payload panic must not look like a successful empty result. A
-		// goroutine exit still unwinds, but releases every transient first.
 		if !completed && err == nil {
 			err = qwen35VulkanSequenceError(stage, layerIndex, "sequence execution interrupted")
 		}
 		if err != nil {
 			if executing {
-				C.fvk_batch_flush_status()
-				// A partial layer stack cannot be replayed against advanced recurrent
-				// state. Null handles also make the scalar GDN primitive fail closed.
-				for i, layer := range req.Layers {
-					if layer.Linear {
-						for _, t := range []Tensor{req.States[i].Conv, req.States[i].Recurrent} {
-							if b, ok := t.buf.(*vulkanBuf); ok && b != nil && b.ptr != nil {
-								C.fvk_free(b.ptr)
-								b.ptr = nil
-								b.n = 0
-							}
-						}
-					}
-				}
+				releaseVulkanSequenceMutatedStates(req)
 			}
 			v.qwen35VulkanSequenceReleaseLocked(start)
 			result = Qwen35SequencePrefillResult{}
@@ -610,12 +707,11 @@ func (v *vulkanBackend) Qwen35SequencePrefill(req Qwen35SequencePrefillRequest) 
 	qWidth, kvWidth := req.NumHeads*req.HeadDim, req.NumKVHeads*req.HeadDim
 	valueDim := req.NumValueHeads * req.ValueHeadDim
 	convDim := 2*req.NumKeyHeads*req.KeyHeadDim + valueDim
-	normEpsilon := func(x, w Tensor, rows int, eps float32) Tensor {
+	norm := func(x, w Tensor, rows int) Tensor {
 		y, _ := v.devTr(append([]int(nil), x.Shape...), F32)
-		C.fvk_rmsnorm_f32(v.vp(x), v.vp(w), v.vp(y), C.int(rows), C.int(w.Numel()), C.float(eps))
+		C.fvk_rmsnorm_f32(v.vp(x), v.vp(w), v.vp(y), C.int(rows), C.int(w.Numel()), C.float(req.RMSNormEpsilon))
 		return y
 	}
-	norm := func(x, w Tensor, rows int) Tensor { return normEpsilon(x, w, rows, req.RMSNormEpsilon) }
 	mul := func(w, x Tensor) Tensor { return v.qwen35VulkanSequenceMatMulLocked(w, x, tokens) }
 	executing = true
 	stage = "kv-reserve"
@@ -645,90 +741,15 @@ func (v *vulkanBackend) Qwen35SequencePrefill(req Qwen35SequencePrefillRequest) 
 		n := norm(x, layer.InputNorm, tokens)
 		var branch Tensor
 		if layer.Linear {
-			stage = "gdn-projections"
-			mixed, z, beta, alpha, fused, projectionErr := v.tryQwen35GDNQ8PanelLocked(
-				n, layer.GDNInQKV, layer.GDNInZ, layer.GDNInB, layer.GDNInA, tokens,
-			)
-			if projectionErr != nil {
-				return result, qwen35VulkanSequenceError(stage, layerIndex, projectionErr.Error())
-			}
-			if !fused {
-				mixed, z = v.qwen35VulkanSequenceMatMulPairLocked(layer.GDNInQKV, layer.GDNInZ, n, tokens)
-				beta, alpha = v.qwen35VulkanSequenceMatMulPairLocked(layer.GDNInB, layer.GDNInA, n, tokens)
-			}
-			if req.CapturePrefixReplay {
-				replayProjections = append(replayProjections, vulkanQwen35ReplayProjection{layer: i, mixed: mixed, z: z, beta: beta, alpha: alpha})
-			}
-			core, _ := v.devTr([]int{tokens, valueDim}, F32)
-			stage = "gdn-sequence"
-			s := req.States[i]
-			if err = check(C.fvk_qwen35_gdn_preprojected_f32(v.vp(mixed), v.vp(z), v.vp(beta), v.vp(alpha), v.vp(layer.GDNConv), v.vp(layer.GDNALog), v.vp(layer.GDNDTBias), v.vp(layer.GDNNorm), v.vp(s.Conv), v.vp(s.Recurrent), v.vp(core), C.int(tokens), C.int(convDim), C.int(req.NumKeyHeads), C.int(req.NumValueHeads), C.int(req.KeyHeadDim), C.int(req.ValueHeadDim), C.int(req.ConvKernel), C.float(req.RMSNormEpsilon))); err != nil {
+			branch, err = v.runVulkanSequenceGDNLayer(req, layer, i, n, tokens, convDim, valueDim, &replayProjections, &stage)
+			if err != nil {
 				return result, err
 			}
-			C.fvk_batch_begin()
-			if layer.GDNOutTiled {
-				stage = "gdn-value-head-tile"
-				if core, err = v.qwen35TileValueHeadsLocked(core, tokens, req.NumKeyHeads, req.NumValueHeads, req.ValueHeadDim); err != nil {
-					return result, qwen35VulkanSequenceError(stage, layerIndex, err.Error())
-				}
-			}
-			branch = mul(layer.GDNOut, core)
 		} else {
-			stage = "attention-projections"
-			qg, k, values := mul(layer.Q, n), mul(layer.K, n), mul(layer.V, n)
-			stage = "attention-postprocess-qg"
-			qr, gate, fusedQG, qgErr := v.tryQwen35AttentionQGLocked(
-				qg, k, values, layer.QNorm, layer.KNorm, kv, attention, tokens, req.StartPos, req.NumHeads, req.NumKVHeads,
-				req.HeadDim, req.RotaryDim, req.RoPEThetaForLayer[i], qwen35VulkanSequenceQKEpsilon(req),
-			)
-			if qgErr != nil {
-				return result, qwen35VulkanSequenceError(stage, layerIndex, qgErr.Error())
-			}
-			if !fusedQG {
-				q, _ := v.devTr([]int{tokens, qWidth}, F32)
-				gate, _ = v.devTr([]int{tokens, qWidth}, F32)
-				stage = "attention-split"
-				if err = check(C.fvk_qwen35_split_qg_panel_f32(v.vp(qg), v.vp(q), v.vp(gate), C.int(tokens), C.int(req.NumHeads), C.int(req.HeadDim))); err != nil {
-					return result, err
-				}
-				stage = "attention-postprocess"
-				var fusedPostprocess bool
-				var postprocessErr error
-				qr, fusedPostprocess, postprocessErr = v.tryQwen35AttentionPostprocessLocked(
-					q, k, values, layer.QNorm, layer.KNorm, kv, attention, tokens, req.StartPos, req.NumHeads, req.NumKVHeads,
-					req.HeadDim, req.RotaryDim, req.RoPEThetaForLayer[i], qwen35VulkanSequenceQKEpsilon(req),
-				)
-				if postprocessErr != nil {
-					return result, qwen35VulkanSequenceError(stage, layerIndex, postprocessErr.Error())
-				}
-				if !fusedPostprocess {
-					stage = "attention-qk-norm"
-					if layer.QNorm.Buf() != nil {
-						q = normEpsilon(q, layer.QNorm, tokens*req.NumHeads, qwen35VulkanSequenceQKEpsilon(req))
-						k = normEpsilon(k, layer.KNorm, tokens*req.NumKVHeads, qwen35VulkanSequenceQKEpsilon(req))
-					}
-					qr, _ = v.devTr([]int{tokens, qWidth}, F32)
-					kr, _ := v.devTr([]int{tokens, kvWidth}, F32)
-					stage = "attention-rope"
-					if err = check(C.fvk_qwen35_partial_rope_panel_f32(v.vp(q), v.vp(k), v.vp(qr), v.vp(kr), C.int(tokens), C.int(req.StartPos), C.int(req.NumHeads), C.int(req.NumKVHeads), C.int(req.HeadDim), C.int(req.RotaryDim), C.double(req.RoPEThetaForLayer[i]))); err != nil {
-						return result, err
-					}
-					stage = "kv-append"
-					v.growAppend(&kv.Kraw[attention], v.vp(k), tokens*kvWidth, "Qwen sequence raw keys")
-					v.growAppend(&kv.K[attention], v.vp(kr), tokens*kvWidth, "Qwen sequence rotated keys")
-					v.growAppend(&kv.V[attention], v.vp(values), tokens*kvWidth, "Qwen sequence values")
-				}
-			}
-			context, _ := v.devTr([]int{tokens, qWidth}, F32)
-			stage = "causal-attention"
-			if err = check(C.fvk_qwen35_causal_attention_panel_f32(v.vp(qr), kv.K[attention].ptr, kv.V[attention].ptr, v.vp(context), C.int(tokens), C.int(req.StartPos), C.int(req.NumHeads), C.int(req.NumKVHeads), C.int(req.HeadDim), C.float(1/math.Sqrt(float64(req.HeadDim))))); err != nil {
+			branch, err = v.runVulkanSequenceAttentionLayer(req, layer, i, kv, attention, n, tokens, qWidth, kvWidth, &stage)
+			if err != nil {
 				return result, err
 			}
-			stage = "attention-gate"
-			if err = check(C.fvk_sigmoid_mul_f32(v.vp(context), v.vp(gate), C.int(tokens*qWidth))); err != nil {
-				return result, err
-			}
-			branch = mul(layer.O, context)
 			attention++
 		}
 		stageBeforeResidualNorm := stage

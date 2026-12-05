@@ -52,10 +52,14 @@ func TestRunBoundedGHCmdKillsWedgedGH(t *testing.T) {
 // re-exec'd with GO_WANT_HELPER_PROCESS=1, in which case it blocks far past any deadline
 // so the parent's context kill is the only way the child ends.
 func TestTaskHandoffGHWedgedHelperProcess(t *testing.T) {
-	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" {
+	switch mode := os.Getenv("GO_WANT_HELPER_PROCESS"); mode {
+	case "":
 		return
+	case "1":
+		time.Sleep(10 * time.Minute)
+	default:
+		t.Fatalf("unexpected GO_WANT_HELPER_PROCESS=%q", mode)
 	}
-	time.Sleep(10 * time.Minute)
 }
 
 // TestRunBoundedGHCmdReportsSuccess is the non-deadline control: a command that exits 0

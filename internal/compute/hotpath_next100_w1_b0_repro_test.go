@@ -95,4 +95,3 @@ func TestHotPathNext100Bug2_CascadeAttendBatchCPU(t *testing.T) {
 		}
 	})
 }
-

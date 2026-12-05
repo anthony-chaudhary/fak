@@ -219,12 +219,40 @@ func TestUSWCMemoryBufferBounds(t *testing.T) {
 	}
 }
 
-// TestMFenceAndCLFlushOpt verifies that MFENCE and CLFLUSHOPT execute without faulting.
 func TestMFenceAndCLFlushOpt(t *testing.T) {
 	data := make([]byte, 256)
+	for i := range data {
+		data[i] = byte(i ^ 0x5a)
+	}
 	addr := uintptr(unsafe.Pointer(&data[0]))
 
 	MFence()
 	CLFlushOpt(addr)
-	FlushRangeCLFlushOpt(addr, 256)
+	FlushRangeCLFlushOpt(addr, 0)
+	FlushRangeCLFlushOpt(addr, uintptr(len(data)))
+
+	for i, got := range data {
+		want := byte(i ^ 0x5a)
+		if got != want {
+			t.Fatalf("data[%d] = 0x%02x after flush, want 0x%02x", i, got, want)
+		}
+	}
+
+	f1, err := FlushStoreBufferWithProtocol(StoreBufferProtocolCLFlushOpt, addr, int64(len(data)))
+	if err != nil {
+		t.Fatalf("CLFlushOpt protocol failed: %v", err)
+	}
+	f2, err := FlushStoreBufferWithProtocol(StoreBufferProtocolSFENCE, addr, int64(len(data)))
+	if err != nil {
+		t.Fatalf("SFENCE protocol failed: %v", err)
+	}
+	if !f1.Valid || !f2.Valid {
+		t.Fatalf("expected valid fence tokens, got f1=%+v f2=%+v", f1, f2)
+	}
+	if f1.Protocol != StoreBufferProtocolCLFlushOpt || f2.Protocol != StoreBufferProtocolSFENCE {
+		t.Fatalf("unexpected protocols: f1=%q f2=%q", f1.Protocol, f2.Protocol)
+	}
+	if f2.TokenID <= f1.TokenID {
+		t.Fatalf("expected monotonic token IDs, got f1=%d f2=%d", f1.TokenID, f2.TokenID)
+	}
 }

@@ -62,6 +62,12 @@ func opsRunAuthRecordChild() error {
 // fak-test:runtime fast est=1s lane=default
 func TestOpsRunPreflightAuthChild(t *testing.T) {
 	if opsRunAuthChildRoot() == "" {
+		if got := os.Getenv(opsRunAuthTestKeyEnv); got != "" {
+			t.Fatalf("credential %s leaked into a non-child run", opsRunAuthTestKeyEnv)
+		}
+		if err := opsRunAuthRecordChild(); err == nil {
+			t.Fatal("child recorder must refuse to run without an isolated child role")
+		}
 		return
 	}
 	if err := opsRunAuthRecordChild(); err != nil {

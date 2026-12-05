@@ -82,6 +82,206 @@ func (c *cudaBackend) cudaQwen35LaneRowView(parent *cudaBuf, row, width int) Ten
 // Pure validation failures are declines the model can replay serially. Paged
 // ownership preparation is already non-replayable, before the first state/KV write;
 // subsequent failures poison every lane's state and report Mutated=true.
+func (c *cudaBackend) validateCUDADecodeBatchLanes(req Qwen35IndependentDecodeBatchRequest, first Qwen35SequencePrefillRequest, pagedBatch bool, paged []*cudaQwen35PagedSequence) ([]*cudaKV, error) {
+	lanes := len(req.Lanes)
+	kvs := make([]*cudaKV, lanes)
+	statePointers := make(map[unsafe.Pointer]int)
+	for i, lane := range req.Lanes {
+		if !sameQwen35DecodeLaneWeights(first, lane) {
+			return nil, fmt.Errorf("lane %d does not share the resident weights of lane 0", i)
+		}
+		if lane.TokenEmbeddingRows != first.TokenEmbeddingRows || (!lane.TokenEmbeddingRows && lane.TokenEmbedding.Buf() != first.TokenEmbedding.Buf()) {
+			return nil, fmt.Errorf("lane %d embedding source differs from lane 0", i)
+		}
+		owner, isPaged := lane.KV.(*cudaPagedKV)
+		if isPaged != pagedBatch {
+			return nil, fmt.Errorf("lane %d mixes contiguous and paged KV owners", i)
+		}
+		if pagedBatch {
+			paged[i] = &cudaQwen35PagedSequence{c: c, k: owner}
+		}
+		kv, verr := c.validateQwen35SequenceStoreRequestLocked(lane, paged[i])
+		if verr != nil {
+			return nil, verr
+		}
+		for layer := range lane.Layers {
+			if !lane.Layers[layer].Linear {
+				continue
+			}
+			for _, state := range []Tensor{lane.States[layer].Conv, lane.States[layer].Recurrent} {
+				ptr := state.buf.(*cudaBuf).ptr
+				if ownerIdx, aliased := statePointers[ptr]; aliased && ownerIdx != i {
+					return nil, fmt.Errorf("lane %d layer %d GDN state aliases lane %d", i, layer, ownerIdx)
+				}
+				statePointers[ptr] = i
+			}
+		}
+		kvs[i] = kv
+	}
+	if err := c.validateQ56KOperation(first, lanes, lanes); err != nil {
+		return nil, err
+	}
+	return kvs, nil
+}
+
+func (c *cudaBackend) reserveCUDADecodeBatchKV(req Qwen35IndependentDecodeBatchRequest, kvs []*cudaKV, compactLayers int, pagedBatch bool, paged []*cudaQwen35PagedSequence, mutated *bool) (uint64, error) {
+	var pagedControlH2D uint64
+	controlStart := uint64(C.fcuda_h2dxfer_bytes())
+	for i, lane := range req.Lanes {
+		if pagedBatch {
+			*mutated = true
+			if rerr := paged[i].prepareLocked(); rerr != nil {
+				return 0, rerr
+			}
+			continue
+		}
+		positions := lane.StartPos + 1
+		if kvs[i].maxPos == 0 {
+			positions = (positions + qwen35DecodeBatchKVChunk - 1) / qwen35DecodeBatchKVChunk * qwen35DecodeBatchKVChunk
+		}
+		if rerr := c.qwen35SequenceReserveKVLocked(kvs[i], compactLayers, positions*kvs[i].stride()); rerr != nil {
+			return 0, rerr
+		}
+	}
+	if pagedBatch {
+		controlEnd := uint64(C.fcuda_h2dxfer_bytes())
+		if controlEnd < controlStart {
+			return 0, fmt.Errorf("paged control H2D counter regressed")
+		}
+		pagedControlH2D = controlEnd - controlStart
+		for _, operation := range paged {
+			pool := operation.k.pool
+			operation.planes = [3][]unsafe.Pointer{pool.Kraw, pool.K, pool.V}
+			operation.capacity = pool.capBlocks
+		}
+	}
+	return pagedControlH2D, nil
+}
+
+func (c *cudaBackend) gatherCUDADecodeBatchEmbeddings(req Qwen35IndependentDecodeBatchRequest, first Qwen35SequencePrefillRequest) (Tensor, *cudaBuf, error) {
+	lanes, hidden := len(req.Lanes), first.Hidden
+	if first.TokenEmbeddingRows {
+		shared := len(first.TokenEmbedding.Shape) == 2 && first.TokenEmbedding.Shape[0] == lanes && first.TokenEmbedding.Shape[1] == hidden
+		if shared {
+			for i, lane := range req.Lanes {
+				if lane.TokenEmbeddingRow != i || lane.TokenEmbedding.Buf() != first.TokenEmbedding.Buf() {
+					shared = false
+					break
+				}
+			}
+		}
+		if shared {
+			return first.TokenEmbedding, nil, nil
+		}
+		x, xBuf, err := c.qwen35SequenceAllocLocked([]int{lanes, hidden}, "batch-embedding-rows")
+		if err != nil {
+			return Tensor{}, nil, err
+		}
+		for i, lane := range req.Lanes {
+			src := offsetF(c.cudaBufForSubmit(lane.TokenEmbedding).ptr, lane.TokenEmbeddingRow*hidden)
+			C.fcuda_d2d(offsetF(xBuf.ptr, i*hidden), src, C.size_t(hidden*F32.Bytes()))
+		}
+		return x, xBuf, nil
+	}
+	ids := make([]int, lanes)
+	for i, lane := range req.Lanes {
+		ids[i] = lane.TokenIDs[0]
+	}
+	return c.qwen35SequenceEmbeddingLocked(first.TokenEmbedding, ids, hidden)
+}
+
+func (c *cudaBackend) runCUDADecodeBatchAttentionLayer(
+	req Qwen35IndependentDecodeBatchRequest,
+	first Qwen35SequencePrefillRequest,
+	layer Qwen35SequenceLayer,
+	index, compact int,
+	x, normed Tensor,
+	normBuf *cudaBuf,
+	kvs []*cudaKV,
+	pagedBatch bool,
+	paged []*cudaQwen35PagedSequence,
+	mutated *bool,
+	project func(Tensor, Tensor, string) (Tensor, *cudaBuf, error),
+	qWidth, kvWidth int,
+	scale float32,
+) (Tensor, *cudaBuf, bool, error) {
+	lanes, hidden, eps := len(req.Lanes), first.Hidden, first.RMSNormEpsilon
+	qg, qgBuf, perr := project(layer.Q, normed, "batch-attention-qg")
+	if perr != nil {
+		return Tensor{}, nil, false, perr
+	}
+	kRaw, kRawBuf, perr := project(layer.K, normed, "batch-attention-k")
+	if perr != nil {
+		return Tensor{}, nil, false, perr
+	}
+	_, valueBuf, perr := project(layer.V, normed, "batch-attention-v")
+	if perr != nil {
+		return Tensor{}, nil, false, perr
+	}
+	q, qBuf, gate, gateBuf, serr := c.qwen35SequenceSplitQGLocked(qg, lanes, first.NumHeads, first.HeadDim)
+	if serr != nil {
+		return Tensor{}, nil, false, serr
+	}
+	c.releaseTransientBuffers([]*cudaBuf{qgBuf})
+	if layer.QNorm.Buf() != nil {
+		qNormed, qNormBuf, e := c.qwen35SequenceRMSNormLocked(q, layer.QNorm, lanes*first.NumHeads, eps, "batch-attention-q-norm")
+		if e != nil {
+			return Tensor{}, nil, false, e
+		}
+		kNormed, kNormBuf, e := c.qwen35SequenceRMSNormLocked(kRaw, layer.KNorm, lanes*first.NumKVHeads, eps, "batch-attention-k-norm")
+		if e != nil {
+			return Tensor{}, nil, false, e
+		}
+		c.releaseTransientBuffers([]*cudaBuf{qBuf, kRawBuf})
+		q, qBuf, kRaw, kRawBuf = qNormed, qNormBuf, kNormed, kNormBuf
+	}
+	attn, attnBuf, aerr := c.qwen35SequenceAllocLocked([]int{lanes, qWidth}, "batch-attention")
+	if aerr != nil {
+		return Tensor{}, nil, false, aerr
+	}
+	*mutated = true
+	for i, lane := range req.Lanes {
+		qRow := c.cudaQwen35LaneRowView(qBuf, i, qWidth)
+		kRow := c.cudaQwen35LaneRowView(kRawBuf, i, kvWidth)
+		vRow := c.cudaQwen35LaneRowView(valueBuf, i, kvWidth)
+		qRoPE, qRoPEBuf, kRoPE, kRoPEBuf, ropeErr := c.qwen35SequenceRoPELocked(qRow, kRow, 1, lane.StartPos, first.NumHeads, first.NumKVHeads, first.HeadDim, first.RotaryDim, first.RoPEThetaForLayer[index])
+		if ropeErr != nil {
+			return Tensor{}, nil, false, ropeErr
+		}
+		output := c.cudaQwen35LaneRowView(attnBuf, i, qWidth)
+		if pagedBatch {
+			if appendErr := paged[i].appendLocked(compact, kRow, kRoPE, vRow); appendErr != nil {
+				return Tensor{}, nil, false, appendErr
+			}
+			if _, _, attnErr := paged[i].attentionIntoLocked(qRoPE, compact, first.NumHeads, scale, output); attnErr != nil {
+				return Tensor{}, nil, false, attnErr
+			}
+		} else {
+			if appendErr := c.qwen35SequenceAppendKVLocked(kvs[i], compact, kRow, kRoPE, vRow, lane.StartPos, 1); appendErr != nil {
+				return Tensor{}, nil, false, appendErr
+			}
+			if attnErr := c.qwen35BatchAttentionIntoLocked(qRoPE, kvs[i], compact, lane.StartPos, first.NumHeads, scale, output); attnErr != nil {
+				return Tensor{}, nil, false, attnErr
+			}
+		}
+		c.releaseTransientBuffers([]*cudaBuf{qRoPEBuf, kRoPEBuf})
+	}
+	C.fcuda_sigmoid_mul_f32(c.cf(attn), c.cf(gate), C.int(lanes*qWidth))
+	projected, projectedBuf, perr := project(layer.O, attn, "batch-attention-output")
+	if perr != nil {
+		return Tensor{}, nil, false, perr
+	}
+	postNorm, postNormBuf, fused, rerr := c.qwen35SequenceResidualNormLocked(x, projected, layer.PostNorm, lanes, eps)
+	if rerr != nil {
+		return Tensor{}, nil, false, rerr
+	}
+	if !fused {
+		C.fcuda_add_f32(c.cf(x), c.cf(projected), C.int(lanes*hidden))
+	}
+	c.releaseTransientBuffers([]*cudaBuf{normBuf, qBuf, kRawBuf, valueBuf, gateBuf, attnBuf, projectedBuf})
+	return postNorm, postNormBuf, fused, nil
+}
+
 func (c *cudaBackend) Qwen35IndependentDecodeBatch(req Qwen35IndependentDecodeBatchRequest) (result Qwen35IndependentDecodeBatchResult, err error) {
 	if err := validateQwen35IndependentDecodeBatchContract(req); err != nil {
 		return result, err
@@ -135,135 +335,32 @@ func (c *cudaBackend) Qwen35IndependentDecodeBatch(req Qwen35IndependentDecodeBa
 		}
 	}()
 
-	kvs := make([]*cudaKV, lanes)
-	statePointers := make(map[unsafe.Pointer]int)
-	for i, lane := range req.Lanes {
-		if !sameQwen35DecodeLaneWeights(first, lane) {
-			return result, fail(fmt.Errorf("lane %d does not share the resident weights of lane 0", i))
-		}
-		if lane.TokenEmbeddingRows != first.TokenEmbeddingRows || (!lane.TokenEmbeddingRows && lane.TokenEmbedding.Buf() != first.TokenEmbedding.Buf()) {
-			return result, fail(fmt.Errorf("lane %d embedding source differs from lane 0", i))
-		}
-		owner, isPaged := lane.KV.(*cudaPagedKV)
-		if isPaged != pagedBatch {
-			return result, fail(fmt.Errorf("lane %d mixes contiguous and paged KV owners", i))
-		}
-		if pagedBatch {
-			paged[i] = &cudaQwen35PagedSequence{c: c, k: owner}
-		}
-		kv, verr := c.validateQwen35SequenceStoreRequestLocked(lane, paged[i])
-		if verr != nil {
-			return result, fail(verr)
-		}
-		for layer := range lane.Layers {
-			if !lane.Layers[layer].Linear {
-				continue
-			}
-			for _, state := range []Tensor{lane.States[layer].Conv, lane.States[layer].Recurrent} {
-				ptr := state.buf.(*cudaBuf).ptr
-				if owner, aliased := statePointers[ptr]; aliased && owner != i {
-					return result, fail(fmt.Errorf("lane %d layer %d GDN state aliases lane %d", i, layer, owner))
-				}
-				statePointers[ptr] = i
-			}
-		}
-		kvs[i] = kv
-	}
-	if err := c.validateQ56KOperation(first, lanes, lanes); err != nil {
-		return result, fail(err)
+	kvs, verr := c.validateCUDADecodeBatchLanes(req, first, pagedBatch, paged)
+	if verr != nil {
+		return result, fail(verr)
 	}
 	diagPre = time.Since(diagStart)
 	compactLayers := len(first.Layers) / 4
 	stage = "kv-reserve"
 	diagMark := time.Now()
-	var pagedControlH2D uint64
-	controlStart := uint64(C.fcuda_h2dxfer_bytes())
-	for i, lane := range req.Lanes {
-		if pagedBatch {
-			// All lanes were checked before effects. Each preparation sees the
-			// inventory published by the preceding lane under the same cudaMu.
-			mutated = true
-			if rerr := paged[i].prepareLocked(); rerr != nil {
-				return result, fail(rerr)
-			}
-			continue
-		}
-		// A growable store reserves in 256-position chunks: an exact +1 reservation would
-		// reallocate and copy every attention layer's KV on every step, and the allocator churn
-		// of those ever-growing sizes filled a 24 GB card within ~150 steps (Raider, Q4_K_M).
-		// A fixed graph store (maxPos > 0) already holds its whole capacity.
-		positions := lane.StartPos + 1
-		if kvs[i].maxPos == 0 {
-			positions = (positions + qwen35DecodeBatchKVChunk - 1) / qwen35DecodeBatchKVChunk * qwen35DecodeBatchKVChunk
-		}
-		if rerr := c.qwen35SequenceReserveKVLocked(kvs[i], compactLayers, positions*kvs[i].stride()); rerr != nil {
-			return result, fail(rerr)
-		}
-	}
-	if pagedBatch {
-		controlEnd := uint64(C.fcuda_h2dxfer_bytes())
-		if controlEnd < controlStart {
-			return result, fail(fmt.Errorf("paged control H2D counter regressed"))
-		}
-		pagedControlH2D = controlEnd - controlStart
-		// A later clone can grow and retire the common arenas. Earlier staged
-		// operations must use the final pool, never their cached retired bases.
-		for _, operation := range paged {
-			pool := operation.k.pool
-			operation.planes = [3][]unsafe.Pointer{pool.Kraw, pool.K, pool.V}
-			operation.capacity = pool.capBlocks
-		}
+	pagedControlH2D, rerr := c.reserveCUDADecodeBatchKV(req, kvs, compactLayers, pagedBatch, paged, &mutated)
+	if rerr != nil {
+		return result, fail(rerr)
 	}
 	diagKV = time.Since(diagMark)
 
 	hidden, eps := first.Hidden, first.RMSNormEpsilon
 	h2dStart, d2hStart := uint64(C.fcuda_h2dxfer_bytes()), uint64(C.fcuda_hostxfer_bytes())
 	if pagedBatch {
-		// Embedding and GDN submit work before the first attention append. Until
-		// the final group fence, any unwind must close native transient cleanup.
 		for _, operation := range paged {
 			operation.executing, operation.drained = true, false
 		}
 	}
 	stage = "embedding"
 	diagMark = time.Now()
-	var x Tensor
-	var xBuf *cudaBuf
-	if first.TokenEmbeddingRows {
-		// A cohort-wide [lanes, hidden] panel is consumed in place: every lane borrows
-		// its own row of one model-uploaded buffer, so the step skips the staging
-		// allocation and copies. The residual stream accumulates onto that panel,
-		// which stays model-owned (never transient) until the step releases it.
-		shared := len(first.TokenEmbedding.Shape) == 2 && first.TokenEmbedding.Shape[0] == lanes && first.TokenEmbedding.Shape[1] == hidden
-		if shared {
-			for i, lane := range req.Lanes {
-				if lane.TokenEmbeddingRow != i || lane.TokenEmbedding.Buf() != first.TokenEmbedding.Buf() {
-					shared = false
-					break
-				}
-			}
-		}
-		if shared {
-			x = first.TokenEmbedding
-		} else {
-			x, xBuf, err = c.qwen35SequenceAllocLocked([]int{lanes, hidden}, "batch-embedding-rows")
-			if err != nil {
-				return result, fail(err)
-			}
-			for i, lane := range req.Lanes {
-				src := offsetF(c.cudaBufForSubmit(lane.TokenEmbedding).ptr, lane.TokenEmbeddingRow*hidden)
-				C.fcuda_d2d(offsetF(xBuf.ptr, i*hidden), src, C.size_t(hidden*F32.Bytes()))
-			}
-		}
-	} else {
-		ids := make([]int, lanes)
-		for i, lane := range req.Lanes {
-			ids[i] = lane.TokenIDs[0]
-		}
-		x, xBuf, err = c.qwen35SequenceEmbeddingLocked(first.TokenEmbedding, ids, hidden)
-		if err != nil {
-			return result, fail(err)
-		}
+	x, xBuf, err := c.gatherCUDADecodeBatchEmbeddings(req, first)
+	if err != nil {
+		return result, fail(err)
 	}
 	diagEmb = time.Since(diagMark)
 	h2dAfterGather, d2hAfterGather := uint64(C.fcuda_h2dxfer_bytes()), uint64(C.fcuda_hostxfer_bytes())
@@ -309,79 +406,14 @@ func (c *cudaBackend) Qwen35IndependentDecodeBatch(req Qwen35IndependentDecodeBa
 			c.releaseTransientBuffers([]*cudaBuf{normBuf, branchBuf})
 			diagGDN += time.Since(layerMark)
 		} else {
-			qg, qgBuf, perr := project(layer.Q, normed, "batch-attention-qg")
-			if perr != nil {
-				return result, fail(perr)
-			}
-			kRaw, kRawBuf, perr := project(layer.K, normed, "batch-attention-k")
-			if perr != nil {
-				return result, fail(perr)
-			}
-			_, valueBuf, perr := project(layer.V, normed, "batch-attention-v")
-			if perr != nil {
-				return result, fail(perr)
-			}
-			q, qBuf, gate, gateBuf, serr := c.qwen35SequenceSplitQGLocked(qg, lanes, first.NumHeads, first.HeadDim)
-			if serr != nil {
-				return result, fail(serr)
-			}
-			c.releaseTransientBuffers([]*cudaBuf{qgBuf})
-			if layer.QNorm.Buf() != nil {
-				qNormed, qNormBuf, e := c.qwen35SequenceRMSNormLocked(q, layer.QNorm, lanes*first.NumHeads, eps, "batch-attention-q-norm")
-				if e != nil {
-					return result, fail(e)
-				}
-				kNormed, kNormBuf, e := c.qwen35SequenceRMSNormLocked(kRaw, layer.KNorm, lanes*first.NumKVHeads, eps, "batch-attention-k-norm")
-				if e != nil {
-					return result, fail(e)
-				}
-				c.releaseTransientBuffers([]*cudaBuf{qBuf, kRawBuf})
-				q, qBuf, kRaw, kRawBuf = qNormed, qNormBuf, kNormed, kNormBuf
-			}
-			attn, attnBuf, aerr := c.qwen35SequenceAllocLocked([]int{lanes, qWidth}, "batch-attention")
+			var aerr error
+			postNorm, postNormBuf, fused, aerr = c.runCUDADecodeBatchAttentionLayer(
+				req, first, layer, index, compact, x, normed, normBuf,
+				kvs, pagedBatch, paged, &mutated, project, qWidth, kvWidth, scale,
+			)
 			if aerr != nil {
 				return result, fail(aerr)
 			}
-			mutated = true
-			for i, lane := range req.Lanes {
-				qRow := c.cudaQwen35LaneRowView(qBuf, i, qWidth)
-				kRow := c.cudaQwen35LaneRowView(kRawBuf, i, kvWidth)
-				vRow := c.cudaQwen35LaneRowView(valueBuf, i, kvWidth)
-				qRoPE, qRoPEBuf, kRoPE, kRoPEBuf, ropeErr := c.qwen35SequenceRoPELocked(qRow, kRow, 1, lane.StartPos, first.NumHeads, first.NumKVHeads, first.HeadDim, first.RotaryDim, first.RoPEThetaForLayer[index])
-				if ropeErr != nil {
-					return result, fail(ropeErr)
-				}
-				output := c.cudaQwen35LaneRowView(attnBuf, i, qWidth)
-				if pagedBatch {
-					if appendErr := paged[i].appendLocked(compact, kRow, kRoPE, vRow); appendErr != nil {
-						return result, fail(appendErr)
-					}
-					if _, _, attnErr := paged[i].attentionIntoLocked(qRoPE, compact, first.NumHeads, scale, output); attnErr != nil {
-						return result, fail(attnErr)
-					}
-				} else {
-					if appendErr := c.qwen35SequenceAppendKVLocked(kvs[i], compact, kRow, kRoPE, vRow, lane.StartPos, 1); appendErr != nil {
-						return result, fail(appendErr)
-					}
-					if attnErr := c.qwen35BatchAttentionIntoLocked(qRoPE, kvs[i], compact, lane.StartPos, first.NumHeads, scale, output); attnErr != nil {
-						return result, fail(attnErr)
-					}
-				}
-				c.releaseTransientBuffers([]*cudaBuf{qRoPEBuf, kRoPEBuf})
-			}
-			C.fcuda_sigmoid_mul_f32(c.cf(attn), c.cf(gate), C.int(lanes*qWidth))
-			projected, projectedBuf, perr := project(layer.O, attn, "batch-attention-output")
-			if perr != nil {
-				return result, fail(perr)
-			}
-			postNorm, postNormBuf, fused, rerr = c.qwen35SequenceResidualNormLocked(x, projected, layer.PostNorm, lanes, eps)
-			if rerr != nil {
-				return result, fail(rerr)
-			}
-			if !fused {
-				C.fcuda_add_f32(c.cf(x), c.cf(projected), C.int(lanes*hidden))
-			}
-			c.releaseTransientBuffers([]*cudaBuf{normBuf, qBuf, kRawBuf, valueBuf, gateBuf, attnBuf, projectedBuf})
 			compact++
 			diagAttn += time.Since(layerMark)
 		}

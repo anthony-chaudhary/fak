@@ -5,11 +5,22 @@ import (
 )
 
 func TestVulkanStrix_CoherencyFence(t *testing.T) {
-	// SFence should execute without panic or error on all architectures
+	var shared [64]byte
+	for i := range shared {
+		shared[i] = byte(i + 1)
+	}
 	VulkanStrixSFence()
 	VulkanStrixCoherencyFence()
 	VulkanStrixQueueSubmitFence(true)
 	VulkanStrixQueueSubmitFence(false)
+	for i, got := range shared {
+		if want := byte(i + 1); got != want {
+			t.Fatalf("shared[%d] = %d after coherency fence, want %d", i, got, want)
+		}
+	}
+	if VulkanStrixWave32WMMASupported(nil) {
+		t.Fatal("expected VulkanStrixWave32WMMASupported(nil) to be false")
+	}
 }
 
 func TestVulkanStrix_Wave32WMMA(t *testing.T) {

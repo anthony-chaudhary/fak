@@ -38,6 +38,51 @@ func sameQwen35IndependentDecodeWeights(a, b Qwen35SequencePrefillRequest) bool 
 	return true
 }
 
+func (v *vulkanBackend) validateVulkanDecodeBatchLanes(req Qwen35IndependentDecodeBatchRequest, base Qwen35SequencePrefillRequest) ([]*vulkanKV, error) {
+	kvs := make([]*vulkanKV, len(req.Lanes))
+	statePtrs := make(map[any]bool)
+	for i, lane := range req.Lanes {
+		kv, validateErr := v.validateQwen35VulkanSequence(lane)
+		if validateErr != nil {
+			return nil, fmt.Errorf("lane %d: %w", i, validateErr)
+		}
+		if i != 0 && !sameQwen35IndependentDecodeWeights(base, lane) {
+			return nil, fmt.Errorf("lane %d does not share resident projection weights", i)
+		}
+		for layer, desc := range lane.Layers {
+			if !desc.Linear {
+				continue
+			}
+			for _, state := range []Tensor{lane.States[layer].Conv, lane.States[layer].Recurrent} {
+				key := state.Buf()
+				if statePtrs[key] {
+					return nil, fmt.Errorf("lane %d aliases recurrent state", i)
+				}
+				statePtrs[key] = true
+			}
+		}
+		kvs[i] = kv
+	}
+	return kvs, nil
+}
+
+func (v *vulkanBackend) releaseVulkanDecodeBatchMutatedStates(req Qwen35IndependentDecodeBatchRequest) {
+	C.fvk_batch_flush_status()
+	for _, lane := range req.Lanes {
+		for i, layer := range lane.Layers {
+			if !layer.Linear {
+				continue
+			}
+			for _, state := range []Tensor{lane.States[i].Conv, lane.States[i].Recurrent} {
+				if b, ok := state.buf.(*vulkanBuf); ok && b != nil && b.ptr != nil {
+					C.fvk_free(b.ptr)
+					b.ptr, b.n = nil, 0
+				}
+			}
+		}
+	}
+}
+
 func (v *vulkanBackend) Qwen35IndependentDecodeBatch(req Qwen35IndependentDecodeBatchRequest) (result Qwen35IndependentDecodeBatchResult, err error) {
 	if err := validateQwen35IndependentDecodeBatchContract(req); err != nil {
 		return result, err
@@ -62,20 +107,7 @@ func (v *vulkanBackend) Qwen35IndependentDecodeBatch(req Qwen35IndependentDecode
 		}
 		if err != nil {
 			if mutated {
-				C.fvk_batch_flush_status()
-				for _, lane := range req.Lanes {
-					for i, layer := range lane.Layers {
-						if !layer.Linear {
-							continue
-						}
-						for _, state := range []Tensor{lane.States[i].Conv, lane.States[i].Recurrent} {
-							if b, ok := state.buf.(*vulkanBuf); ok && b != nil && b.ptr != nil {
-								C.fvk_free(b.ptr)
-								b.ptr, b.n = nil, 0
-							}
-						}
-					}
-				}
+				v.releaseVulkanDecodeBatchMutatedStates(req)
 			}
 			v.qwen35VulkanSequenceReleaseLocked(start)
 			result = Qwen35IndependentDecodeBatchResult{}
@@ -83,29 +115,9 @@ func (v *vulkanBackend) Qwen35IndependentDecodeBatch(req Qwen35IndependentDecode
 	}()
 
 	base := req.Lanes[0]
-	kvs := make([]*vulkanKV, len(req.Lanes))
-	statePtrs := make(map[any]bool)
-	for i, lane := range req.Lanes {
-		kv, validateErr := v.validateQwen35VulkanSequence(lane)
-		if validateErr != nil {
-			return result, fail(fmt.Errorf("lane %d: %w", i, validateErr))
-		}
-		if i != 0 && !sameQwen35IndependentDecodeWeights(base, lane) {
-			return result, fail(fmt.Errorf("lane %d does not share resident projection weights", i))
-		}
-		for layer, desc := range lane.Layers {
-			if !desc.Linear {
-				continue
-			}
-			for _, state := range []Tensor{lane.States[layer].Conv, lane.States[layer].Recurrent} {
-				key := state.Buf()
-				if statePtrs[key] {
-					return result, fail(fmt.Errorf("lane %d aliases recurrent state", i))
-				}
-				statePtrs[key] = true
-			}
-		}
-		kvs[i] = kv
+	kvs, validateErr := v.validateVulkanDecodeBatchLanes(req, base)
+	if validateErr != nil {
+		return result, fail(validateErr)
 	}
 	if status := int(C.fvk_submission_status()); status != 0 {
 		return result, fail(fmt.Errorf("Vulkan submission fault %d", status))

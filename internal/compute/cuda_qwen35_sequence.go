@@ -538,6 +538,157 @@ func cudaSequenceSplitStatusError(status C.fcuda_sequence_split_status) error {
 	return &Qwen35SequenceError{Stage: "split-scratch-" + stage, Layer: -1, Cause: cause}
 }
 
+func (c *cudaBackend) reserveCUDASequenceKVLocked(req Qwen35SequencePrefillRequest, kv *cudaKV, paged *cudaQwen35PagedSequence, tokens int) (uint64, error) {
+	if paged != nil {
+		before := uint64(C.fcuda_h2dxfer_bytes())
+		if err := paged.prepareLocked(); err != nil {
+			return 0, err
+		}
+		after := uint64(C.fcuda_h2dxfer_bytes())
+		if after < before {
+			return 0, qwen35SequenceFailure("paged-control-counter", -1, "H2D counter wrapped during preparation")
+		}
+		return after - before, nil
+	}
+	if err := c.qwen35SequenceReserveKVLocked(kv, len(req.Layers)/4, (req.StartPos+tokens)*kv.stride()); err != nil {
+		return 0, err
+	}
+	return 0, nil
+}
+
+func (c *cudaBackend) gatherCUDASequenceEmbeddingsLocked(req Qwen35SequencePrefillRequest, tokens int) (Tensor, *cudaBuf, error) {
+	if req.TokenEmbeddingRows {
+		x, xBuf, err := c.qwen35SequenceAllocLocked([]int{tokens, req.Hidden}, "embedding-row-panel")
+		if err == nil {
+			C.fcuda_d2d(xBuf.ptr, req.TokenEmbedding.buf.(*cudaBuf).ptr, C.size_t(tokens*req.Hidden*F32.Bytes()))
+		}
+		return x, xBuf, err
+	}
+	return c.qwen35SequenceEmbeddingLocked(req.TokenEmbedding, req.TokenIDs, req.Hidden)
+}
+
+func (c *cudaBackend) runCUDASequenceAttentionLayer(
+	req Qwen35SequencePrefillRequest,
+	layer Qwen35SequenceLayer,
+	index, compactAttention, tokens int,
+	x, normed Tensor,
+	normBuf *cudaBuf,
+	kv *cudaKV,
+	paged *cudaQwen35PagedSequence,
+) (Tensor, *cudaBuf, bool, error) {
+	qg, qgBuf, qErr := c.qwen35SequenceMatMulLocked(layer.Q, normed, tokens, "attention-qg")
+	if qErr != nil {
+		return Tensor{}, nil, false, &Qwen35SequenceError{Stage: "attention-qg", Layer: index, Cause: qErr}
+	}
+	kRaw, kRawBuf, kErr := c.qwen35SequenceMatMulLocked(layer.K, normed, tokens, "attention-k")
+	if kErr != nil {
+		return Tensor{}, nil, false, &Qwen35SequenceError{Stage: "attention-k", Layer: index, Cause: kErr}
+	}
+	value, valueBuf, vErr := c.qwen35SequenceMatMulLocked(layer.V, normed, tokens, "attention-v")
+	if vErr != nil {
+		return Tensor{}, nil, false, &Qwen35SequenceError{Stage: "attention-v", Layer: index, Cause: vErr}
+	}
+	q, qBuf, gate, gateBuf, splitErr := c.qwen35SequenceSplitQGLocked(qg, tokens, req.NumHeads, req.HeadDim)
+	if splitErr != nil {
+		return Tensor{}, nil, false, &Qwen35SequenceError{Stage: "attention-split", Layer: index, Cause: splitErr}
+	}
+	c.releaseTransientBuffers([]*cudaBuf{qgBuf})
+	var qRoPE Tensor
+	var qRoPEBuf *cudaBuf
+	fused := false
+	var postErr error
+	if paged == nil {
+		qRoPE, qRoPEBuf, fused, postErr = c.qwen35SequenceAttentionPostprocessLocked(q, kRaw, value, layer.QNorm, layer.KNorm, kv, compactAttention, tokens, req.StartPos, req.RotaryDim, req.RMSNormEpsilon, req.RoPEThetaForLayer[index])
+	}
+	if postErr != nil {
+		c.qwen35SequencePoisonStates(req)
+		return Tensor{}, nil, false, postErr
+	}
+	var kRoPEBuf *cudaBuf
+	if !fused {
+		if layer.QNorm.Buf() != nil {
+			qNormed, qNormBuf, qNormErr := c.qwen35SequenceRMSNormLocked(q, layer.QNorm, tokens*req.NumHeads, req.RMSNormEpsilon, "attention-q-norm")
+			if qNormErr != nil {
+				return Tensor{}, nil, false, &Qwen35SequenceError{Stage: "attention-q-norm", Layer: index, Cause: qNormErr}
+			}
+			kNormed, kNormBuf, kNormErr := c.qwen35SequenceRMSNormLocked(kRaw, layer.KNorm, tokens*req.NumKVHeads, req.RMSNormEpsilon, "attention-k-norm")
+			if kNormErr != nil {
+				return Tensor{}, nil, false, &Qwen35SequenceError{Stage: "attention-k-norm", Layer: index, Cause: kNormErr}
+			}
+			c.releaseTransientBuffers([]*cudaBuf{qBuf, kRawBuf})
+			q, qBuf, kRaw, kRawBuf = qNormed, qNormBuf, kNormed, kNormBuf
+		}
+		var kRoPE Tensor
+		var ropeErr error
+		qRoPE, qRoPEBuf, kRoPE, kRoPEBuf, ropeErr = c.qwen35SequenceRoPELocked(q, kRaw, tokens, req.StartPos, req.NumHeads, req.NumKVHeads, req.HeadDim, req.RotaryDim, req.RoPEThetaForLayer[index])
+		if ropeErr != nil {
+			return Tensor{}, nil, false, &Qwen35SequenceError{Stage: "attention-rope", Layer: index, Cause: ropeErr}
+		}
+		var appendErr error
+		if paged != nil {
+			appendErr = paged.appendLocked(compactAttention, kRaw, kRoPE, value)
+		} else {
+			appendErr = c.qwen35SequenceAppendKVLocked(kv, compactAttention, kRaw, kRoPE, value, req.StartPos, tokens)
+		}
+		if appendErr != nil {
+			return Tensor{}, nil, false, appendErr
+		}
+	}
+	c.releaseTransientBuffers([]*cudaBuf{qBuf})
+	var attn Tensor
+	var attnBuf *cudaBuf
+	var attnErr error
+	if paged != nil {
+		attn, attnBuf, attnErr = paged.attentionLocked(qRoPE, compactAttention, req.NumHeads, float32(1/math.Sqrt(float64(req.HeadDim))))
+	} else {
+		attn, attnBuf, attnErr = c.qwen35SequenceAttentionLocked(qRoPE, kv, compactAttention, tokens, req.StartPos, req.NumHeads, float32(1/math.Sqrt(float64(req.HeadDim))))
+	}
+	if attnErr != nil {
+		return Tensor{}, nil, false, &Qwen35SequenceError{Stage: "causal-attention", Layer: index, Cause: attnErr}
+	}
+	C.fcuda_sigmoid_mul_f32(c.cf(attn), c.cf(gate), C.int(tokens*req.NumHeads*req.HeadDim))
+	projected, projectedBuf, projectErr := c.qwen35SequenceMatMulLocked(layer.O, attn, tokens, "attention-output")
+	if projectErr != nil {
+		return Tensor{}, nil, false, &Qwen35SequenceError{Stage: "attention-output", Layer: index, Cause: projectErr}
+	}
+	postNorm, postNormBuf, fusedResidual, residualErr := c.qwen35SequenceResidualNormLocked(x, projected, layer.PostNorm, tokens, req.RMSNormEpsilon)
+	if residualErr != nil {
+		c.qwen35SequencePoisonStates(req)
+		return Tensor{}, nil, false, &Qwen35SequenceError{Stage: "residual-post-norm", Layer: index, Cause: residualErr}
+	}
+	if !fusedResidual {
+		C.fcuda_add_f32(c.cf(x), c.cf(projected), C.int(tokens*req.Hidden))
+	}
+	c.releaseTransientBuffers([]*cudaBuf{normBuf, kRawBuf, valueBuf, qRoPEBuf, kRoPEBuf, gateBuf, attnBuf, projectedBuf})
+	return postNorm, postNormBuf, fusedResidual, nil
+}
+
+func (c *cudaBackend) runCUDASequenceFFNLayer(req Qwen35SequencePrefillRequest, layer Qwen35SequenceLayer, index, tokens int, x, postNorm Tensor, postNormBuf *cudaBuf, fusedResidual bool) error {
+	if !fusedResidual {
+		var postErr error
+		postNorm, postNormBuf, postErr = c.qwen35SequenceRMSNormLocked(x, layer.PostNorm, tokens, req.RMSNormEpsilon, "post-attention-norm")
+		if postErr != nil {
+			return &Qwen35SequenceError{Stage: "post-attention-norm", Layer: index, Cause: postErr}
+		}
+	}
+	gate, gateBuf, gateErr := c.qwen35SequenceMatMulLocked(layer.Gate, postNorm, tokens, "ffn-gate")
+	if gateErr != nil {
+		return &Qwen35SequenceError{Stage: "ffn-gate", Layer: index, Cause: gateErr}
+	}
+	up, upBuf, upErr := c.qwen35SequenceMatMulLocked(layer.Up, postNorm, tokens, "ffn-up")
+	if upErr != nil {
+		return &Qwen35SequenceError{Stage: "ffn-up", Layer: index, Cause: upErr}
+	}
+	C.fcuda_swiglu_f32(c.cf(gate), c.cf(up), c.cf(gate), C.int(tokens*req.Intermediate))
+	delta, deltaBuf, downErr := c.qwen35SequenceMatMulLocked(layer.Down, gate, tokens, "ffn-down")
+	if downErr != nil {
+		return &Qwen35SequenceError{Stage: "ffn-down", Layer: index, Cause: downErr}
+	}
+	C.fcuda_add_f32(c.cf(x), c.cf(delta), C.int(tokens*req.Hidden))
+	c.releaseTransientBuffers([]*cudaBuf{postNormBuf, gateBuf, upBuf, deltaBuf})
+	return nil
+}
+
 func (c *cudaBackend) Qwen35SequencePrefill(req Qwen35SequencePrefillRequest) (result Qwen35SequencePrefillResult, err error) {
 	if admitErr := c.faultLatch.Admit("qwen35-sequence-prefill"); admitErr != nil {
 		return result, &Qwen35SequenceError{Stage: "device-admission", Layer: -1, Cause: admitErr}
@@ -655,39 +806,16 @@ func (c *cudaBackend) Qwen35SequencePrefill(req Qwen35SequencePrefillRequest) (r
 			err = errors.Join(err, cleanupErr)
 		}
 	}()
-	// BEGIN sequence KV reservation.
-	var pagedControlH2D uint64
-	if paged != nil {
-		before := uint64(C.fcuda_h2dxfer_bytes())
-		if err := paged.prepareLocked(); err != nil {
-			return result, err
-		}
-		after := uint64(C.fcuda_h2dxfer_bytes())
-		if after < before {
-			return result, qwen35SequenceFailure("paged-control-counter", -1, "H2D counter wrapped during preparation")
-		}
-		pagedControlH2D = after - before
-	} else {
-		if err := c.qwen35SequenceReserveKVLocked(kv, len(req.Layers)/4, (req.StartPos+tokens)*kv.stride()); err != nil {
-			return result, err
-		}
+	pagedControlH2D, err := c.reserveCUDASequenceKVLocked(req, kv, paged, tokens)
+	if err != nil {
+		return result, err
 	}
-	// END sequence KV reservation.
 	h2dStart, d2hStart := uint64(C.fcuda_h2dxfer_bytes()), uint64(C.fcuda_hostxfer_bytes())
 	if paged != nil {
 		paged.executing = true
 		paged.drained = false
 	}
-	var x Tensor
-	var xBuf *cudaBuf
-	if req.TokenEmbeddingRows {
-		x, xBuf, err = c.qwen35SequenceAllocLocked([]int{tokens, req.Hidden}, "embedding-row-panel")
-		if err == nil {
-			C.fcuda_d2d(xBuf.ptr, req.TokenEmbedding.buf.(*cudaBuf).ptr, C.size_t(tokens*req.Hidden*F32.Bytes()))
-		}
-	} else {
-		x, xBuf, err = c.qwen35SequenceEmbeddingLocked(req.TokenEmbedding, req.TokenIDs, req.Hidden)
-	}
+	x, xBuf, err := c.gatherCUDASequenceEmbeddingsLocked(req, tokens)
 	if err != nil {
 		return result, &Qwen35SequenceError{Stage: "embedding-gather", Layer: -1, Cause: err}
 	}
@@ -718,117 +846,16 @@ func (c *cudaBackend) Qwen35SequencePrefill(req Qwen35SequencePrefillRequest) (r
 			}
 			c.releaseTransientBuffers([]*cudaBuf{normBuf, branchBuf})
 		} else {
-			qg, qgBuf, qErr := c.qwen35SequenceMatMulLocked(layer.Q, normed, tokens, "attention-qg")
-			if qErr != nil {
-				return result, &Qwen35SequenceError{Stage: "attention-qg", Layer: index, Cause: qErr}
-			}
-			kRaw, kRawBuf, kErr := c.qwen35SequenceMatMulLocked(layer.K, normed, tokens, "attention-k")
-			if kErr != nil {
-				return result, &Qwen35SequenceError{Stage: "attention-k", Layer: index, Cause: kErr}
-			}
-			value, valueBuf, vErr := c.qwen35SequenceMatMulLocked(layer.V, normed, tokens, "attention-v")
-			if vErr != nil {
-				return result, &Qwen35SequenceError{Stage: "attention-v", Layer: index, Cause: vErr}
-			}
-			q, qBuf, gate, gateBuf, splitErr := c.qwen35SequenceSplitQGLocked(qg, tokens, req.NumHeads, req.HeadDim)
-			if splitErr != nil {
-				return result, &Qwen35SequenceError{Stage: "attention-split", Layer: index, Cause: splitErr}
-			}
-			c.releaseTransientBuffers([]*cudaBuf{qgBuf})
-			var qRoPE Tensor
-			var qRoPEBuf *cudaBuf
-			fused := false
-			var postErr error
-			if paged == nil {
-				qRoPE, qRoPEBuf, fused, postErr = c.qwen35SequenceAttentionPostprocessLocked(q, kRaw, value, layer.QNorm, layer.KNorm, kv, compactAttention, tokens, req.StartPos, req.RotaryDim, req.RMSNormEpsilon, req.RoPEThetaForLayer[index])
-			}
-			if postErr != nil {
-				c.qwen35SequencePoisonStates(req)
-				return result, postErr
-			}
-			var kRoPEBuf *cudaBuf
-			if !fused {
-				if layer.QNorm.Buf() != nil {
-					qNormed, qNormBuf, qNormErr := c.qwen35SequenceRMSNormLocked(q, layer.QNorm, tokens*req.NumHeads, req.RMSNormEpsilon, "attention-q-norm")
-					if qNormErr != nil {
-						return result, &Qwen35SequenceError{Stage: "attention-q-norm", Layer: index, Cause: qNormErr}
-					}
-					kNormed, kNormBuf, kNormErr := c.qwen35SequenceRMSNormLocked(kRaw, layer.KNorm, tokens*req.NumKVHeads, req.RMSNormEpsilon, "attention-k-norm")
-					if kNormErr != nil {
-						return result, &Qwen35SequenceError{Stage: "attention-k-norm", Layer: index, Cause: kNormErr}
-					}
-					c.releaseTransientBuffers([]*cudaBuf{qBuf, kRawBuf})
-					q, qBuf, kRaw, kRawBuf = qNormed, qNormBuf, kNormed, kNormBuf
-				}
-				var kRoPE Tensor
-				var ropeErr error
-				qRoPE, qRoPEBuf, kRoPE, kRoPEBuf, ropeErr = c.qwen35SequenceRoPELocked(q, kRaw, tokens, req.StartPos, req.NumHeads, req.NumKVHeads, req.HeadDim, req.RotaryDim, req.RoPEThetaForLayer[index])
-				if ropeErr != nil {
-					return result, &Qwen35SequenceError{Stage: "attention-rope", Layer: index, Cause: ropeErr}
-				}
-				var appendErr error
-				if paged != nil {
-					appendErr = paged.appendLocked(compactAttention, kRaw, kRoPE, value)
-				} else {
-					appendErr = c.qwen35SequenceAppendKVLocked(kv, compactAttention, kRaw, kRoPE, value, req.StartPos, tokens)
-				}
-				if appendErr != nil {
-					return result, appendErr
-				}
-			}
-			c.releaseTransientBuffers([]*cudaBuf{qBuf})
-			var attn Tensor
-			var attnBuf *cudaBuf
 			var attnErr error
-			if paged != nil {
-				attn, attnBuf, attnErr = paged.attentionLocked(qRoPE, compactAttention, req.NumHeads, float32(1/math.Sqrt(float64(req.HeadDim))))
-			} else {
-				attn, attnBuf, attnErr = c.qwen35SequenceAttentionLocked(qRoPE, kv, compactAttention, tokens, req.StartPos, req.NumHeads, float32(1/math.Sqrt(float64(req.HeadDim))))
-			}
+			postNorm, postNormBuf, fusedResidual, attnErr = c.runCUDASequenceAttentionLayer(req, layer, index, compactAttention, tokens, x, normed, normBuf, kv, paged)
 			if attnErr != nil {
-				return result, &Qwen35SequenceError{Stage: "causal-attention", Layer: index, Cause: attnErr}
+				return result, attnErr
 			}
-			C.fcuda_sigmoid_mul_f32(c.cf(attn), c.cf(gate), C.int(tokens*req.NumHeads*req.HeadDim))
-			projected, projectedBuf, projectErr := c.qwen35SequenceMatMulLocked(layer.O, attn, tokens, "attention-output")
-			if projectErr != nil {
-				return result, &Qwen35SequenceError{Stage: "attention-output", Layer: index, Cause: projectErr}
-			}
-			postNorm, postNormBuf, fusedResidual, residualErr = c.qwen35SequenceResidualNormLocked(x, projected, layer.PostNorm, tokens, req.RMSNormEpsilon)
-			if residualErr != nil {
-				c.qwen35SequencePoisonStates(req)
-				return result, &Qwen35SequenceError{Stage: "residual-post-norm", Layer: index, Cause: residualErr}
-			}
-			if !fusedResidual {
-				C.fcuda_add_f32(c.cf(x), c.cf(projected), C.int(tokens*req.Hidden))
-			}
-			c.releaseTransientBuffers([]*cudaBuf{normBuf, kRawBuf, valueBuf, qRoPEBuf, kRoPEBuf, gateBuf, attnBuf, projectedBuf})
 			compactAttention++
 		}
-		if !fusedResidual {
-			// Keep the original off/declined path's release-before-allocation order.
-			var postErr error
-			postNorm, postNormBuf, postErr = c.qwen35SequenceRMSNormLocked(x, layer.PostNorm, tokens, req.RMSNormEpsilon, "post-attention-norm")
-			if postErr != nil {
-				return result, &Qwen35SequenceError{Stage: "post-attention-norm", Layer: index, Cause: postErr}
-			}
+		if ffnErr := c.runCUDASequenceFFNLayer(req, layer, index, tokens, x, postNorm, postNormBuf, fusedResidual); ffnErr != nil {
+			return result, ffnErr
 		}
-		gate, gateBuf, gateErr := c.qwen35SequenceMatMulLocked(layer.Gate, postNorm, tokens, "ffn-gate")
-		if gateErr != nil {
-			return result, &Qwen35SequenceError{Stage: "ffn-gate", Layer: index, Cause: gateErr}
-		}
-		up, upBuf, upErr := c.qwen35SequenceMatMulLocked(layer.Up, postNorm, tokens, "ffn-up")
-		if upErr != nil {
-			return result, &Qwen35SequenceError{Stage: "ffn-up", Layer: index, Cause: upErr}
-		}
-		// k_swiglu reads each gate element before writing the same element.
-		// The original gate has no later reader; keep its owner until down ends.
-		C.fcuda_swiglu_f32(c.cf(gate), c.cf(up), c.cf(gate), C.int(tokens*req.Intermediate))
-		delta, deltaBuf, downErr := c.qwen35SequenceMatMulLocked(layer.Down, gate, tokens, "ffn-down")
-		if downErr != nil {
-			return result, &Qwen35SequenceError{Stage: "ffn-down", Layer: index, Cause: downErr}
-		}
-		C.fcuda_add_f32(c.cf(x), c.cf(delta), C.int(tokens*req.Hidden))
-		c.releaseTransientBuffers([]*cudaBuf{postNormBuf, gateBuf, upBuf, deltaBuf})
 	}
 	// BEGIN CUDA raw-hidden publication tail.
 	// Preserve the exact final residual, not the normalized last row. No copy or
