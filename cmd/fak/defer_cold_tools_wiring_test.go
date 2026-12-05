@@ -40,7 +40,7 @@ func TestDeferColdToolsFlagDeclaredOnBothDoors(t *testing.T) {
 	if gateway.DefaultServeDeferColdTools {
 		t.Errorf("gateway.DefaultServeDeferColdTools must be false (the raw serving-router posture, 2026-11-10 hosting-simplification flip)")
 	}
-	if !strings.Contains(readEntrypoint(t, "guard.go") + readEntrypoint(t, "manage_flags.go") + readEntrypoint(t, "guard_manage_stages.go"), `fs.Bool("defer-cold-tools", gateway.DefaultDeferColdTools`) {
+	if !strings.Contains(readEntrypoint(t, "guard.go")+readEntrypoint(t, "manage_flags.go")+readEntrypoint(t, "guard_manage_stages.go"), `fs.Bool("defer-cold-tools", gateway.DefaultDeferColdTools`) {
 		t.Errorf("guard.go must declare --defer-cold-tools as fs.Bool(..., gateway.DefaultDeferColdTools, ...) (the #3537 default-on flip of the 10x floor lever)")
 	}
 	if !strings.Contains(readEntrypoint(t, "serve.go"), `fs.Bool("defer-cold-tools", gateway.DefaultServeDeferColdTools`) {

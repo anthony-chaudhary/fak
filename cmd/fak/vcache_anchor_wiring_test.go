@@ -31,7 +31,7 @@ func TestVCacheAnchorDefaultsOn(t *testing.T) {
 	if gateway.DefaultServeVCacheAnchor {
 		t.Fatalf("gateway.DefaultServeVCacheAnchor must be false (the raw serving-router posture, 2026-11-10 hosting-simplification flip)")
 	}
-	if !strings.Contains(readEntrypoint(t, "guard.go") + readEntrypoint(t, "manage_flags.go") + readEntrypoint(t, "guard_manage_stages.go"), `fs.Bool("vcache-anchor", gateway.DefaultVCacheAnchor`) {
+	if !strings.Contains(readEntrypoint(t, "guard.go")+readEntrypoint(t, "manage_flags.go")+readEntrypoint(t, "guard_manage_stages.go"), `fs.Bool("vcache-anchor", gateway.DefaultVCacheAnchor`) {
 		t.Errorf("guard.go must wire --vcache-anchor to gateway.DefaultVCacheAnchor (the armed M2 star-anchor gate, #1493)")
 	}
 	if !strings.Contains(readEntrypoint(t, "serve.go"), `fs.Bool("vcache-anchor", gateway.DefaultServeVCacheAnchor`) {
@@ -44,7 +44,7 @@ func TestVCacheAnchorDefaultsOn(t *testing.T) {
 // default-on flag is inert (the exact dead-code failure #1493 fixes). Guard sets it from the local
 // *vcacheAnchor; serve from the serveFlags field *sf.vcacheAnchor.
 func TestVCacheAnchorWiredIntoGatewayConfig(t *testing.T) {
-	if !strings.Contains(readEntrypoint(t, "guard.go") + readEntrypoint(t, "manage_flags.go") + readEntrypoint(t, "guard_manage_stages.go"), "VCacheAnchor:") {
+	if !strings.Contains(readEntrypoint(t, "guard.go")+readEntrypoint(t, "manage_flags.go")+readEntrypoint(t, "guard_manage_stages.go"), "VCacheAnchor:") {
 		t.Errorf("guard.go must set gateway Config VCacheAnchor: *vcacheAnchor (wire the parsed flag through)")
 	}
 	if !strings.Contains(readServeSources(t), "VCacheAnchor:") {
