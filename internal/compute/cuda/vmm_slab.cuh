@@ -235,6 +235,7 @@ extern "C" int fcuda_vmm_slab_release(void *base_ptr, size_t bytes) {
 
 extern "C" int fcuda_vmm_h2d_copy(void *dst_device, const void *src_host, size_t bytes) {
     if (!dst_device || !src_host || bytes == 0) return 0;
+    fcuda_ts_untimed_transfer();
     return (int)cudaMemcpy(dst_device, src_host, bytes, cudaMemcpyHostToDevice);
 }
 
@@ -268,6 +269,7 @@ extern "C" int fcuda_slab_h2d_multistream(void *dst_slab, const void *pinned_hos
         if (off >= bytes) break;
         size_t len = bytes - off;
         if (len > chunk) len = chunk;
+        fcuda_ts_untimed_transfer();
         if (cudaMemcpyAsync((char *)dst_slab + off, (const char *)pinned_host_slab + off, len, cudaMemcpyHostToDevice, streams[i]) != cudaSuccess) {
             err = -3;
             break;

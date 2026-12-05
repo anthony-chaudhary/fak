@@ -7,6 +7,39 @@ package compute
 */
 import "C"
 
+func (a *cudaKVFP8Adapter) inputLocked(o *kvFP8Owner, layer, first, tokens int,
+	raw, key, value Tensor) (kvFP8AppendInput, error) {
+	var input kvFP8AppendInput
+	if !a.owns(o) || a.be != cudaDev || a.be.capturing || a.identity.stopped.Load() ||
+		layer < 0 || layer >= o.layers || first < 0 || tokens <= 0 ||
+		first != o.image.positions {
+		return input, errKVFP8Append
+	}
+	sizes, _, err := o.planeBytes(tokens)
+	if err != nil {
+		return input, err
+	}
+	operands := [3]Tensor{raw, key, value}
+	var allocations [3]kvFP8Allocation
+	for i, t := range operands {
+		b, ok := t.buf.(*cudaBuf)
+		shapeOK := len(t.Shape) == 2 && t.Shape[0] == tokens && t.Shape[1] == o.heads*o.headDim
+		if tokens == 1 && len(t.Shape) == 1 && t.Shape[0] == o.heads*o.headDim {
+			shapeOK = true
+		}
+		if t.be != a.be || t.Dtype != F32 || t.Layout != RowMajor || t.Quant != nil ||
+			!shapeOK || !ok || b == nil || b.ptr == nil || b.n != sizes[kvFP8Raw] ||
+			b.managed || b.device != 0 || b.scales != nil || b.scalesN != 0 ||
+			b.graphOncePinned || b.invalidForSubmit() || (b.be != nil && b.be != a.be) {
+			return input, errKVFP8Append
+		}
+		allocations[i] = kvFP8Allocation{ptr: b.ptr, bytes: b.n}
+	}
+	return kvFP8AppendInput{backend: &a.identity, device: 0, first: first, tokens: tokens,
+		contract: o.rotary[layer], raw: allocations[0], key: allocations[1],
+		value: allocations[2], root: operands}, nil
+}
+
 func cudaKVFP8NativeAppendInput(in kvFP8AppendInput) C.fcuda_kv_fp8_append_input {
 	return C.fcuda_kv_fp8_append_input{raw: (*C.float)(in.raw.ptr),
 		key: (*C.float)(in.key.ptr), value: (*C.float)(in.value.ptr), bytes: C.size_t(in.raw.bytes)}

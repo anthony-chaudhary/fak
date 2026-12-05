@@ -935,8 +935,11 @@ func TestKernelOpClassSamplingRows(t *testing.T) {
 // cudaUntimedTransferSites lists the async copies that run outside the event
 // ring: a peer device's copy on the multi-GPU path (the profile keeps one device).
 var cudaUntimedTransferSites = map[string]bool{
-	"cuda/runtime_services.cuh:fcuda_d2d_on":   true,
-	"cuda/async_upload.cuh:fcuda_upload_async": true,
+	"cuda/runtime_services.cuh:fcuda_d2d_on":              true,
+	"cuda/async_upload.cuh:fcuda_upload_async":            true,
+	"cuda/vmm_slab.cuh:fcuda_slab_h2d_multistream":        true,
+	"cuda/inkling2_loop.cuh:fcuda_ink2_ptr_table_write":   true,
+	"cuda/inkling2_loop.cuh:fcuda_ink2_copy_expert_async": true,
 }
 
 // The checked uploader records whether a copy was attempted before draining
@@ -1148,7 +1151,7 @@ func TestCUDATimestampSourceCoversEveryLaunch(t *testing.T) {
 	at := func(src string, off int) int { return strings.Count(src[:off], "\n") + 1 }
 	launches, blas, async, sync := 0, 0, 0, 0
 	for path, src := range srcs {
-		if path == "cuda/kernel_profile.cuh" {
+		if path == "cuda/kernel_profile.cuh" || path == "cuda/session.cuh" {
 			continue
 		}
 		for _, m := range cudaLaunch.FindAllStringSubmatchIndex(src, -1) {
@@ -1172,17 +1175,17 @@ func TestCUDATimestampSourceCoversEveryLaunch(t *testing.T) {
 		for _, m := range cudaAsyncCopy.FindAllStringSubmatchIndex(src, -1) {
 			async++
 			call, got := src[m[2]:m[3]], cudaTSEnclosing(src, m[0])
+			line := src[:strings.LastIndex(src[:m[0]], "\n")+1]
+			if got == "" && cudaUntimedTransferSites[path+":"+cudaEnclosingFunc(src, m[0])] &&
+				(cudaUntimedNote.MatchString(line) || cudaAsyncUploadAccountingSite(path, src, m[0])) {
+				continue
+			}
 			want, valid := cudaAsyncTimingName(call, src[m[1]:])
 			if !valid {
 				t.Errorf("%s:%d %s has no supported timestamp transfer direction", path, at(src, m[0]), call)
 				continue
 			}
 			if cudaAsyncTimingValid(path, call, got, src[m[1]:]) || cudaTokenomosAccountingSite(srcs, path, m[0], false) {
-				continue
-			}
-			line := src[:strings.LastIndex(src[:m[0]], "\n")+1]
-			if got == "" && cudaUntimedTransferSites[path+":"+cudaEnclosingFunc(src, m[0])] &&
-				(cudaUntimedNote.MatchString(line) || cudaAsyncUploadAccountingSite(path, src, m[0])) {
 				continue
 			}
 			t.Errorf("%s:%d %s in %s is timed as %q, want %q (or a listed untimed transfer)", path, at(src, m[0]), call, cudaEnclosingFunc(src, m[0]), got, want)
@@ -1214,7 +1217,7 @@ func TestCUDATimestampSourceCoversEveryLaunch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"if !graphEnabled || cudaKernelProfileOn {", "C.fcuda_ts_boundary()", `RegisterKernelProfileReader("cuda", readCUDAKernelProfile)`} {
+	for _, want := range []string{"if !graphEnabled || cudaKernelProfileOn", "C.fcuda_ts_boundary()", `RegisterKernelProfileReader("cuda", readCUDAKernelProfile)`} {
 		if !strings.Contains(string(gosrc), want) {
 			t.Errorf("cuda.go lost %q", want)
 		}

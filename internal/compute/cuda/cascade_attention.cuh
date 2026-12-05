@@ -65,9 +65,9 @@ __global__ void __launch_bounds__(FAK_CASCADE_WARPS * 32)
     if (hasSink) sink1 = sinks[(size_t)seq1 * heads + h];
   }
 
-  float m0 = (sp == 0 && hasSink) ? 0.f : -1e30f;
+  float m0 = (sp == 0 && hasSink) ? 0.f : -INFINITY;
   float l0 = (sp == 0 && hasSink) ? 1.f : 0.f;
-  float m1 = (sp == 0 && hasSink) ? 0.f : -1e30f;
+  float m1 = (sp == 0 && hasSink) ? 0.f : -INFINITY;
   float l1 = (sp == 0 && hasSink) ? 1.f : 0.f;
 
   __shared__ float sK[FAK_CASCADE_TILE_P][FAK_CASCADE_MAX_DIM];
@@ -236,7 +236,7 @@ __global__ void k_cascade_attend_reduce(const float *partOut, const float *partM
   const int d = threadIdx.x;
   if (seq >= C || d >= valueDim) return;
   const size_t base = ((size_t)seq * heads + h) * nSplits;
-  float m = -1e30f;
+  float m = -INFINITY;
   for (int sp = 0; sp < nSplits; ++sp) {
     const float l = partML[(base + sp) * 2 + 1];
     if (l > 0.f) m = fmaxf(m, partML[(base + sp) * 2 + 0]);
@@ -267,12 +267,12 @@ static int launch_cascade_attend(const float *q, const float *sinks, const T *pr
   const int qBlocks = (C + FAK_CASCADE_BQ - 1) / FAK_CASCADE_BQ;
   dim3 gridSplit(heads, qBlocks, nSplits);
   dim3 blockSplit(FAK_CASCADE_WARPS * 32);
-  k_cascade_attend_split<T><<<gridSplit, blockSplit, 0, stream>>>(
+  FCUDA_TS("k_cascade_attend_split", gridSplit, k_cascade_attend_split<T><<<gridSplit, blockSplit, 0, stream>>>(
       q, sinks, prefKC, prefVC, sufKC, sufVC, partOut, partML, positions, heads, kvHeads, keyDim,
-      valueDim, window, prefLen, sufCap, scale, hasSink, C, nSplits);
+      valueDim, window, prefLen, sufCap, scale, hasSink, C, nSplits));
   dim3 gridReduce(heads, C);
   dim3 blockReduce(valueDim);
-  k_cascade_attend_reduce<<<gridReduce, blockReduce, 0, stream>>>(partOut, partML, out, heads, valueDim, nSplits, C);
+  FCUDA_TS("k_cascade_attend_reduce", gridReduce, k_cascade_attend_reduce<<<gridReduce, blockReduce, 0, stream>>>(partOut, partML, out, heads, valueDim, nSplits, C));
   return (int)cudaGetLastError();
 }
 
@@ -334,9 +334,9 @@ __global__ void __launch_bounds__(FAK_CASCADE_WARPS * 32)
   float sink0 = (act0 && hasSink) ? sinks[(size_t)seq0 * heads + h] : 0.f;
   float sink1 = (act1 && hasSink) ? sinks[(size_t)seq1 * heads + h] : 0.f;
 
-  float m0 = (sp == 0 && hasSink) ? 0.f : -1e30f;
+  float m0 = (sp == 0 && hasSink) ? 0.f : -INFINITY;
   float l0 = (sp == 0 && hasSink) ? 1.f : 0.f;
-  float m1 = (sp == 0 && hasSink) ? 0.f : -1e30f;
+  float m1 = (sp == 0 && hasSink) ? 0.f : -INFINITY;
   float l1 = (sp == 0 && hasSink) ? 1.f : 0.f;
   float acc0[8], acc1[8];
 #pragma unroll
@@ -506,12 +506,12 @@ extern "C" int fcuda_cascade_attend_mma_f16(const float *q, const float *sinks, 
   const int qBlocks = (C + 15) / 16;
   dim3 gridSplit(heads, qBlocks, nSplits);
   dim3 blockSplit(FAK_CASCADE_WARPS * 32);
-  k_cascade_stage1_mma_split<<<gridSplit, blockSplit, 0, 0>>>(
+  FCUDA_TS("k_cascade_stage1_mma_split", gridSplit, k_cascade_stage1_mma_split<<<gridSplit, blockSplit, 0, 0>>>(
       q, sinks, prefKC, prefVC, sufKC, sufVC, partOut, partML, positions, heads, kvHeads, keyDim,
-      valueDim, window, prefLen, sufCap, scale, hasSink, C, nSplits);
+      valueDim, window, prefLen, sufCap, scale, hasSink, C, nSplits));
   dim3 gridReduce(heads, C);
   dim3 blockReduce(valueDim);
-  k_cascade_attend_reduce<<<gridReduce, blockReduce, 0, 0>>>(partOut, partML, out, heads, valueDim, nSplits, C);
+  FCUDA_TS("k_cascade_attend_reduce", gridReduce, k_cascade_attend_reduce<<<gridReduce, blockReduce, 0, 0>>>(partOut, partML, out, heads, valueDim, nSplits, C));
   return (int)cudaGetLastError();
 }
 

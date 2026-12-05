@@ -317,6 +317,7 @@ type DeviceFaultLatch struct{bad bool}
 func(f *DeviceFaultLatch)Health()health{return health(f!=nil&&f.bad)}
 func(f *DeviceFaultLatch)Observe(_ string,_ string,_ int){if f!=nil{f.bad=true}}
 const DeviceFaultExecution="execution"
+type cudaSession struct{fenceGen atomic.Uint64}
 type cudaBackend struct{graphOnce any;capturing bool;faultLatch *DeviceFaultLatch;transient []*cudaBuf;fenceGen uint64}
 type cudaUploadFence struct{}
 type ucKey struct{n int}

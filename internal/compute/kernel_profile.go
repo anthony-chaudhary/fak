@@ -248,6 +248,7 @@ func KernelOpClass(name string) string {
 		name == "k_v41x_gather":
 		return KernelOpCopy
 	case strings.Contains(name, "attention"), strings.Contains(name, "fattn"), strings.Contains(name, "attend"),
+		strings.Contains(name, "cascade"),
 		strings.Contains(name, "spec_verify"), strings.Contains(name, "dsa_index"),
 		// DFly2 DSA: the lightning indexer scores keys and the sparse MLA forward attends over them.
 		strings.Contains(name, "lightning_indexer"), strings.Contains(name, "sparse_mla"),

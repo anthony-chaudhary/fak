@@ -21,8 +21,12 @@ func TestCUDAPrefillLockedCleanupOrder(t *testing.T) {
 	fs, f := cudaPackageSyntax(t)
 	methods := map[string]*ast.FuncDecl{}
 	for _, d := range f.Decls {
-		if fn, ok := d.(*ast.FuncDecl); ok {
-			methods[fn.Name.Name] = fn
+		if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv != nil && len(fn.Recv.List) > 0 {
+			if st, ok := fn.Recv.List[0].Type.(*ast.StarExpr); ok {
+				if id, ok := st.X.(*ast.Ident); ok && id.Name == "cudaBackend" {
+					methods[fn.Name.Name] = fn
+				}
+			}
 		}
 	}
 	for _, name := range []string{"Read", "BatchedMatMul", "readLocked", "batchedMatMulLocked"} {

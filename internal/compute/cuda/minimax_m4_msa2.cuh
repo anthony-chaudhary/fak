@@ -56,7 +56,7 @@ __global__ void k_msa2_compress_index_keys_f32(
 
   __shared__ float s_w[16];
   if (threadIdx.x == 0) {
-    float mx = -1e30f;
+    float mx = -INFINITY;
     const float inv_sqrt = rsqrtf((float)idx_dim);
     for (int i = 0; i < cnt && i < 16; ++i) {
       const float *k = idx_k + (size_t)(start + i) * idx_dim;
@@ -108,7 +108,7 @@ __global__ void k_msa2_index_score_blocks_f32(
     return;
   }
   const float inv_sqrt = rsqrtf((float)idx_dim);
-  float best = -1e30f;
+  float best = -INFINITY;
   for (int w = 0; w < n_win; ++w) {
     if ((w * compress) / block_size != b) continue;
     const float *ck = comp_k + (size_t)w * idx_dim;
@@ -144,7 +144,7 @@ __global__ void k_msa2_shared_kv_mqa_attn_f32(
   float *scores = smem;
   __shared__ float s_reduce[256];
 
-  float local_max = -1e30f;
+  float local_max = -INFINITY;
   for (int i = threadIdx.x; i < n_admitted; i += blockDim.x) {
     const int kp = admitted[i];
     const float *kh = shared_kv + (size_t)kp * head_dim;
@@ -212,10 +212,10 @@ extern "C" int fcuda_msa2_sparse_mqa_attn_f32(
   const size_t adm_bytes = (size_t)n_admitted * sizeof(int);
   const size_t out_bytes = (size_t)n_heads * v_dim * sizeof(float);
 
-  if (cudaMalloc(&d_q, q_bytes) != cudaSuccess ||
-      cudaMalloc(&d_kv, kv_bytes) != cudaSuccess ||
-      cudaMalloc(&d_adm, adm_bytes) != cudaSuccess ||
-      cudaMalloc(&d_out, out_bytes) != cudaSuccess) {
+  if (fcuda_alloc_status(cudaMalloc(&d_q, q_bytes)) != cudaSuccess ||
+      fcuda_alloc_status(cudaMalloc(&d_kv, kv_bytes)) != cudaSuccess ||
+      fcuda_alloc_status(cudaMalloc(&d_adm, adm_bytes)) != cudaSuccess ||
+      fcuda_alloc_status(cudaMalloc(&d_out, out_bytes)) != cudaSuccess) {
     if (d_q) cudaFree(d_q);
     if (d_kv) cudaFree(d_kv);
     if (d_adm) cudaFree(d_adm);
@@ -263,7 +263,7 @@ __global__ void k_msa2_index_score_packed_f32(
     return;
   }
   const float inv_sqrt = rsqrtf((float)idx_dim);
-  float best = -1e30f;
+  float best = -INFINITY;
   for (int w = 0; w < n_win; ++w) {
     if ((w * compress) / block_size != b) continue;
     const float *ck = comp_k + (size_t)w * idx_dim;
@@ -306,14 +306,14 @@ __global__ void k_msa2_shared_kv_mqa_attn_spec_f32(
 
   for (int d = threadIdx.x; d < v_dim; d += blockDim.x) s_out[d] = 0.f;
   if (threadIdx.x == 0) {
-    s_m = -1e30f;
+    s_m = -INFINITY;
     s_sum = 0.f;
   }
   __syncthreads();
 
   for (int b0 = 0; b0 < n_admitted; b0 += bs) {
     const int bcnt = (b0 + bs < n_admitted) ? bs : (n_admitted - b0);
-    float local_max = -1e30f;
+    float local_max = -INFINITY;
     for (int i = threadIdx.x; i < bcnt; i += blockDim.x) {
       const int kp = admitted[b0 + i];
       const float *kh = shared_kv + (size_t)kp * head_dim;
@@ -424,11 +424,11 @@ extern "C" int fcuda_msa2_state_create(
   const size_t out_bytes = (size_t)n_heads * v_dim * sizeof(float);
   const size_t pack_bytes = (size_t)max_blocks * sizeof(uint32_t);
 
-  if (cudaMalloc(&st->d_q, q_bytes) != cudaSuccess ||
-      cudaMalloc(&st->d_shared_kv, kv_bytes) != cudaSuccess ||
-      cudaMalloc(&st->d_admitted, adm_bytes) != cudaSuccess ||
-      cudaMalloc(&st->d_out, out_bytes) != cudaSuccess ||
-      (pack_bytes > 0 && cudaMalloc(&st->d_packed_scores, pack_bytes) != cudaSuccess) ||
+  if (fcuda_alloc_status(cudaMalloc(&st->d_q, q_bytes)) != cudaSuccess ||
+      fcuda_alloc_status(cudaMalloc(&st->d_shared_kv, kv_bytes)) != cudaSuccess ||
+      fcuda_alloc_status(cudaMalloc(&st->d_admitted, adm_bytes)) != cudaSuccess ||
+      fcuda_alloc_status(cudaMalloc(&st->d_out, out_bytes)) != cudaSuccess ||
+      (pack_bytes > 0 && fcuda_alloc_status(cudaMalloc(&st->d_packed_scores, pack_bytes)) != cudaSuccess) ||
       cudaStreamCreateWithFlags(&st->stream, cudaStreamNonBlocking) != cudaSuccess) {
     fcuda_msa2_state_destroy(st);
     return -2;

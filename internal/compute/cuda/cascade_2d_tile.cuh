@@ -92,7 +92,7 @@ __global__ void __launch_bounds__(CASCADE_2D_WARPS * 32)
     const int qOff = warp + qi * CASCADE_2D_WARPS;
     seq[qi] = qBase + qOff;
     act[qi] = (qOff < BM) && (seq[qi] < C);
-    m[qi] = -1e30f;
+    m[qi] = -INFINITY;
     l[qi] = 0.f;
 #pragma unroll
     for (int u = 0; u < 8; ++u) {
@@ -232,7 +232,7 @@ __global__ void k_cascade_2d_reduce(const float *partOut, const float *partML, f
   const int d = threadIdx.x;
   if (seq >= C || d >= headDim) return;
   const size_t base = ((size_t)seq * heads + h) * nSplits;
-  float m = -1e30f;
+  float m = -INFINITY;
   for (int sp = 0; sp < nSplits; ++sp) {
     const float l = partML[(base + sp) * 2 + 1];
     if (l > 0.f) m = fmaxf(m, partML[(base + sp) * 2 + 0]);
@@ -262,16 +262,16 @@ extern "C" int fcuda_cascade_2d_attend_fp8(
   const int qTiles = (C + bm - 1) / bm;
   dim3 grid(heads, qTiles, nSplits);
   if (bm >= 32) {
-    k_cascade_2d_attend_split<32, CASCADE_2D_FMT_FP8_E4M3><<<grid, CASCADE_2D_WARPS * 32, 0, stream>>>(
+    FCUDA_TS("k_cascade_2d_attend_split", grid, k_cascade_2d_attend_split<32, CASCADE_2D_FMT_FP8_E4M3><<<grid, CASCADE_2D_WARPS * 32, 0, stream>>>(
         q, prefK, prefV, sufK, sufV, sufScaleK, sufScaleV, partOut, partML,
-        C, P, S, heads, kvHeads, headDim, scale, nSplits);
+        C, P, S, heads, kvHeads, headDim, scale, nSplits));
   } else {
-    k_cascade_2d_attend_split<16, CASCADE_2D_FMT_FP8_E4M3><<<grid, CASCADE_2D_WARPS * 32, 0, stream>>>(
+    FCUDA_TS("k_cascade_2d_attend_split", grid, k_cascade_2d_attend_split<16, CASCADE_2D_FMT_FP8_E4M3><<<grid, CASCADE_2D_WARPS * 32, 0, stream>>>(
         q, prefK, prefV, sufK, sufV, sufScaleK, sufScaleV, partOut, partML,
-        C, P, S, heads, kvHeads, headDim, scale, nSplits);
+        C, P, S, heads, kvHeads, headDim, scale, nSplits));
   }
   dim3 rgrid(heads, C, 1);
-  k_cascade_2d_reduce<<<rgrid, headDim, 0, stream>>>(partOut, partML, out, heads, headDim, nSplits, C);
+  FCUDA_TS("k_cascade_2d_reduce", rgrid, k_cascade_2d_reduce<<<rgrid, headDim, 0, stream>>>(partOut, partML, out, heads, headDim, nSplits, C));
   return (int)cudaGetLastError();
 }
 
@@ -285,16 +285,16 @@ extern "C" int fcuda_cascade_2d_attend_q8_0(
   const int qTiles = (C + bm - 1) / bm;
   dim3 grid(heads, qTiles, nSplits);
   if (bm >= 32) {
-    k_cascade_2d_attend_split<32, CASCADE_2D_FMT_Q8_0><<<grid, CASCADE_2D_WARPS * 32, 0, stream>>>(
+    FCUDA_TS("k_cascade_2d_attend_split", grid, k_cascade_2d_attend_split<32, CASCADE_2D_FMT_Q8_0><<<grid, CASCADE_2D_WARPS * 32, 0, stream>>>(
         q, prefK, prefV, sufK, sufV, nullptr, nullptr, partOut, partML,
-        C, P, S, heads, kvHeads, headDim, scale, nSplits);
+        C, P, S, heads, kvHeads, headDim, scale, nSplits));
   } else {
-    k_cascade_2d_attend_split<16, CASCADE_2D_FMT_Q8_0><<<grid, CASCADE_2D_WARPS * 32, 0, stream>>>(
+    FCUDA_TS("k_cascade_2d_attend_split", grid, k_cascade_2d_attend_split<16, CASCADE_2D_FMT_Q8_0><<<grid, CASCADE_2D_WARPS * 32, 0, stream>>>(
         q, prefK, prefV, sufK, sufV, nullptr, nullptr, partOut, partML,
-        C, P, S, heads, kvHeads, headDim, scale, nSplits);
+        C, P, S, heads, kvHeads, headDim, scale, nSplits));
   }
   dim3 rgrid(heads, C, 1);
-  k_cascade_2d_reduce<<<rgrid, headDim, 0, stream>>>(partOut, partML, out, heads, headDim, nSplits, C);
+  FCUDA_TS("k_cascade_2d_reduce", rgrid, k_cascade_2d_reduce<<<rgrid, headDim, 0, stream>>>(partOut, partML, out, heads, headDim, nSplits, C));
   return (int)cudaGetLastError();
 }
 
@@ -330,7 +330,7 @@ __global__ void __launch_bounds__(CASCADE_2D_WARPS * 32)
     const int qOff = warp + qi * CASCADE_2D_WARPS;
     seq[qi] = qBase + qOff;
     act[qi] = (qOff < BM) && (seq[qi] < C);
-    m[qi] = -1e30f;
+    m[qi] = -INFINITY;
     l[qi] = 0.f;
 #pragma unroll
     for (int u = 0; u < 8; ++u) {
@@ -485,16 +485,16 @@ static int launch_cascade_2d_pref_quant(
   const int qTiles = (C + bm - 1) / bm;
   dim3 grid(heads, qTiles, nSplits);
   if (bm >= 32) {
-    k_cascade_2d_attend_pref_quant<32, PrefFmt><<<grid, CASCADE_2D_WARPS * 32, 0, stream>>>(
+    FCUDA_TS("k_cascade_2d_attend_pref_quant", grid, k_cascade_2d_attend_pref_quant<32, PrefFmt><<<grid, CASCADE_2D_WARPS * 32, 0, stream>>>(
         q, prefK, prefV, prefScaleK, prefScaleV, sufK, sufV, sufScaleK, sufScaleV,
-        partOut, partML, C, P, S, heads, kvHeads, headDim, scale, nSplits);
+        partOut, partML, C, P, S, heads, kvHeads, headDim, scale, nSplits));
   } else {
-    k_cascade_2d_attend_pref_quant<16, PrefFmt><<<grid, CASCADE_2D_WARPS * 32, 0, stream>>>(
+    FCUDA_TS("k_cascade_2d_attend_pref_quant", grid, k_cascade_2d_attend_pref_quant<16, PrefFmt><<<grid, CASCADE_2D_WARPS * 32, 0, stream>>>(
         q, prefK, prefV, prefScaleK, prefScaleV, sufK, sufV, sufScaleK, sufScaleV,
-        partOut, partML, C, P, S, heads, kvHeads, headDim, scale, nSplits);
+        partOut, partML, C, P, S, heads, kvHeads, headDim, scale, nSplits));
   }
   dim3 rgrid(heads, C, 1);
-  k_cascade_2d_reduce<<<rgrid, headDim, 0, stream>>>(partOut, partML, out, heads, headDim, nSplits, C);
+  FCUDA_TS("k_cascade_2d_reduce", rgrid, k_cascade_2d_reduce<<<rgrid, headDim, 0, stream>>>(partOut, partML, out, heads, headDim, nSplits, C));
   return (int)cudaGetLastError();
 }
 

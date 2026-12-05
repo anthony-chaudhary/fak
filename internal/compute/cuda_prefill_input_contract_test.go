@@ -166,6 +166,7 @@ func (t Tensor) Numel() int {
 	return n
 }
 
+type cudaSession struct{}
 type cudaBackend struct {
 	capturing, promptPanel bool
 	graphOnce              *int

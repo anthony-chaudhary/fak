@@ -81,11 +81,11 @@ extern "C" int fcuda_session_create(fcuda_session_t **out, int tf32) {
   cublasSetStream(s->blas, s->stream);
   cublasSetMathMode(s->blas, tf32 ? CUBLAS_TF32_TENSOR_OP_MATH : CUBLAS_DEFAULT_MATH);
   const size_t ws = (size_t)32 * 1024 * 1024;
-  if (cudaMalloc(&s->blas_workspace, ws) == cudaSuccess && s->blas_workspace) {
+  if (fcuda_alloc_status(cudaMalloc(&s->blas_workspace, ws)) == cudaSuccess && s->blas_workspace) {
     s->blas_workspace_bytes = ws;
     cublasSetWorkspace(s->blas, s->blas_workspace, ws);
   }
-  ce = cudaMalloc(&s->argmax_idx, sizeof(int));
+  ce = fcuda_alloc_status(cudaMalloc(&s->argmax_idx, sizeof(int)));
   if (ce != cudaSuccess || !s->argmax_idx) {
     s->argmax_idx = nullptr;
     fcuda_session_release_resources(s);
@@ -118,7 +118,7 @@ extern "C" void *fcuda_session_malloc(fcuda_session_t *s, size_t bytes) {
     d = it->second.back();
     it->second.pop_back();
   } else {
-    cudaError_t e = cudaMalloc(&d, bytes);
+    cudaError_t e = fcuda_alloc_status(cudaMalloc(&d, bytes));
     if (e != cudaSuccess || !d) return nullptr;
   }
   s->live[d] = bytes;
@@ -219,7 +219,7 @@ extern "C" int fcuda_session_q8_matmul_f32(fcuda_session_t *s, const int8_t *dW,
       s->q8_qX = nullptr;
       s->q8_qX_cap = 0;
     }
-    if (cudaMalloc(&s->q8_qX, (size_t)needQX) != cudaSuccess || !s->q8_qX) {
+    if (fcuda_alloc_status(cudaMalloc(&s->q8_qX, (size_t)needQX)) != cudaSuccess || !s->q8_qX) {
       s->q8_qX = nullptr;
       return FCUDA_SCRATCH_ALLOC_FAILED;
     }
@@ -232,7 +232,7 @@ extern "C" int fcuda_session_q8_matmul_f32(fcuda_session_t *s, const int8_t *dW,
       s->q8_xScale = nullptr;
       s->q8_xScale_cap = 0;
     }
-    if (cudaMalloc(&s->q8_xScale, (size_t)needScale * sizeof(float)) != cudaSuccess || !s->q8_xScale) {
+    if (fcuda_alloc_status(cudaMalloc(&s->q8_xScale, (size_t)needScale * sizeof(float))) != cudaSuccess || !s->q8_xScale) {
       s->q8_xScale = nullptr;
       return FCUDA_SCRATCH_ALLOC_FAILED;
     }

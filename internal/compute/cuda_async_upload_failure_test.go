@@ -285,6 +285,7 @@ type Backend=any
 type MemoryClass string
 const(MemoryUnknown MemoryClass="";MemoryOffload MemoryClass="offload")
 type Fence interface{Done()bool;Wait()}
+type cudaSession struct{fenceGen atomic.Uint64}
 type cudaBackend struct{fenceGen uint64;last *cudaBuf;allocation unsafe.Pointer}
 var cudaMu sync.Mutex
 func(c *cudaBackend)dallocClass(n int,class MemoryClass,_ string)*cudaBuf{

@@ -42,7 +42,7 @@ func TestInkling2PrefillGroupRatioAndIQ4XSSource(t *testing.T) {
 	prefill := read("cuda", "inkling2_prefill.cuh")
 	for _, want := range []string{
 		"case INK2_IQ4XS: INK2P_IQ_LAUNCH(INK2_IQ4XS); break;",
-		"FMT == INK2_IQ4XS ? 136 : 144;",
+		"Ink2ExpertSB<FMT>::SB;",
 		"FMT == INK2_IQ4NL || FMT == INK2_IQ4XS",
 	} {
 		if !strings.Contains(prefill, want) {
@@ -51,7 +51,7 @@ func TestInkling2PrefillGroupRatioAndIQ4XSSource(t *testing.T) {
 	}
 
 	goSrc := read("cuda_inkling2_prefill.go")
-	if !strings.Contains(goSrc, "ink2PrefillFast(\"iq\") && stack.Dtype != IQ4_XS") {
+	if !strings.Contains(goSrc, "ink2PrefillFast(\"iq\") && ink2PExpertMMQ(stack.Dtype)") {
 		t.Error("cuda_inkling2_prefill.go must route IQ4_XS expert GEMMs past the MMQ v2 kernel, which has no IQ4_XS decode")
 	}
 }

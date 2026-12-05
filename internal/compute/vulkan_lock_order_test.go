@@ -481,6 +481,14 @@ func (a *muAudit) env(f *muFunc) map[string]string {
 					}
 				}
 			}
+		case *ast.RangeStmt:
+			if n.Tok == token.DEFINE {
+				if val, ok := n.Value.(*ast.Ident); ok {
+					if elemType := a.typeOf(env, n.X); elemType != "" {
+						bind([]*ast.Ident{val}, elemType)
+					}
+				}
+			}
 		case *ast.ValueSpec:
 			bind(n.Names, muTypeName(n.Type))
 		}
@@ -594,6 +602,8 @@ func muTypeName(e ast.Expr) string {
 	switch t := e.(type) {
 	case *ast.StarExpr:
 		return muTypeName(t.X)
+	case *ast.ArrayType:
+		return muTypeName(t.Elt)
 	case *ast.Ident:
 		return t.Name
 	case *ast.IndexExpr:

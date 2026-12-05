@@ -2287,7 +2287,8 @@ extern "C" int fcuda_ink2_ptr_table_write(void *devPtrs, const void *const *host
   if (!devPtrs || !hostPtrs || nExperts <= 0) return (int)cudaErrorInvalidValue;
   cudaError_t e = cudaSuccess;
   // CUDA 13 rejects cudaMemcpyHostToDevice on UVA mapped-host pointers; cudaMemcpyDefault handles host and UVA sources.
-  FCUDA_TS("h2d_upload", dim3(0, 0), e = cudaMemcpyAsync(devPtrs, hostPtrs, (size_t)nExperts * sizeof(void *), cudaMemcpyDefault, g_stream));
+  fcuda_ts_untimed_transfer();
+  e = cudaMemcpyAsync(devPtrs, hostPtrs, (size_t)nExperts * sizeof(void *), cudaMemcpyDefault, g_stream);
   return (int)e;
 }
 
@@ -2295,7 +2296,8 @@ extern "C" int fcuda_ink2_copy_expert_async(void *dstSlotDevPtr, const void *src
   if (!dstSlotDevPtr || !srcHostPtr || nbytes == 0) return (int)cudaErrorInvalidValue;
   cudaError_t e = cudaSuccess;
   // CUDA 13 rejects cudaMemcpyHostToDevice on UVA mapped-host pointers; cudaMemcpyDefault also enables P2P/D2D reuse.
-  FCUDA_TS("h2d_upload", dim3(0, 0), e = cudaMemcpyAsync(dstSlotDevPtr, srcHostPtr, nbytes, cudaMemcpyDefault, g_stream));
+  fcuda_ts_untimed_transfer();
+  e = cudaMemcpyAsync(dstSlotDevPtr, srcHostPtr, nbytes, cudaMemcpyDefault, g_stream);
   return (int)e;
 }
 
