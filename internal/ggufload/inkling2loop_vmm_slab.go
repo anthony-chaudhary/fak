@@ -479,7 +479,7 @@ func openInkling2LoopModelToVMMSlab(m *Inkling2LoopModel, mappedShards []inkling
 }
 
 func AttachInkling2LoopDeviceFromVMMSlab(be compute.Backend, importFD int, ggufPath string, manifest *Inkling2SlabManifest) (*Inkling2LoopModel, error) {
-	if err := ValidateInkling2SlabManifest(manifest, ggufPath); err != nil {
+	if err := ValidateTensorSlabManifest(manifest.ToGeneric(), ggufPath); err != nil {
 		return nil, err
 	}
 	vmm, ok := be.(compute.VMMSlabBackend)

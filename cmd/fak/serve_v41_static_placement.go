@@ -45,10 +45,6 @@ func serveInstallMoEStaticPlacement(mm *fakmodel.Model, backend compute.Backend,
 	return serveInstallMoEStaticPlacementWithSpec(mm, backend, ggufPath, freeVRAM, known, spec)
 }
 
-func serveInstallV41StaticPlacement(mm *fakmodel.Model, backend compute.Backend, ggufPath string, freeVRAM int64, known bool) error {
-	return serveInstallMoEStaticPlacement(mm, backend, ggufPath, freeVRAM, known)
-}
-
 func serveCheckpointOnDiskBytesWithFilter(ggufPath string, exclude func(string) bool) (int64, error) {
 	src, err := ggufload.OpenWeights(ggufPath)
 	if err != nil {

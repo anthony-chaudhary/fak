@@ -19,10 +19,6 @@ func SharedPrefixLen(prompts [][]int, rows []int) int {
 	return max(n, 0)
 }
 
-func inkling2SharedPrefixLen(prompts [][]int, rows []int) int {
-	return SharedPrefixLen(prompts, rows)
-}
-
 // prefillShared prefills the prefix every row with prompt left shares once, in the
 // first such row, and copies that row's caches and histories into the others, leaving
 // each sharing row's cursor past the prefix; a prefix shorter than sharedMin is not
@@ -41,7 +37,7 @@ func (b *inkling2Batch) prefillShared(prompts [][]int, end, cursor []int, keep f
 			rows = append(rows, i)
 		}
 	}
-	P := inkling2SharedPrefixLen(prompts, rows)
+	P := SharedPrefixLen(prompts, rows)
 	if P < b.sharedMin {
 		return nil
 	}
