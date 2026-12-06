@@ -595,30 +595,36 @@ func runInfo(stdout, stderr io.Writer, argv []string) int {
 		MaxAge: *tokenDestinationMaxAge,
 	}
 
-	// --startup is a one-shot read, not a watch: fetch the recorded report, print it
-	// verbatim, done. A gateway that answers but recorded no report (fak serve, an older
-	// guard build) gets an actionable note instead of a silent empty page.
-	if *startup {
+	if handled, rc := dispatchInfoDebugQueries(stdout, stderr, c, tokenDestinationSource, *startup, *workDoneJSON, *promFlag, *asJSON, *workDoneWindow, *workDoneHistory, *workloadKey, *runKey); handled {
+		return rc
+	}
+	infoTTY := !*once && writerIsTerminal(stdout)
+	infoWidth, infoHeight := infoTerminalSize(infoTTY)
+	c.workHistoryPath, c.workloadKey, c.runKey = *workDoneHistory, *workloadKey, *runKey
+	return runInfoOverlayWithDestination(stdout, stderr, c, *interval, *once, infoTTY, infoWidth, infoHeight, *style, *color, tokenDestinationSource, *maxIdle)
+}
+
+func dispatchInfoDebugQueries(stdout, stderr io.Writer, c *claudeMacDebugClient, tokenDestinationSource *infoTokenDestinationSource, startup, workDoneJSON, promFlag, asJSON bool, workDoneWindow time.Duration, workDoneHistory, workloadKey, runKey string) (bool, int) {
+	if startup {
 		v, ok := fetchGuardInfoVars(c, stderr)
 		if !ok {
-			return 1
+			return true, 1
 		}
 		if strings.TrimSpace(v.StartupReport) == "" {
 			fmt.Fprintf(stderr, "fak info: the gateway at %s recorded no startup report (a fak serve gateway, or a fak guard built before the report was wired) — relaunch the guard with --banner=full to stream it at boot\n", c.base)
-			return 1
+			return true, 1
 		}
 		fmt.Fprint(stdout, v.StartupReport)
-		return 0
+		return true, 0
 	}
-
-	if *workDoneJSON {
-		return runInfoWorkDoneHistoryQuery(stdout, stderr, c, *workDoneWindow, *workDoneHistory, *workloadKey, *runKey)
+	if workDoneJSON {
+		return true, runInfoWorkDoneHistoryQuery(stdout, stderr, c, workDoneWindow, workDoneHistory, workloadKey, runKey)
 	}
-	if *promFlag {
+	if promFlag {
 		v, ok := fetchGuardInfoVars(c, stderr)
 		if !ok {
 			fmt.Fprint(stdout, telemetry.DefaultCollector().Prometheus())
-			return 0
+			return true, 0
 		}
 		syncMTPFields(&v)
 		if v.MTP != nil {
@@ -626,44 +632,36 @@ func runInfo(stdout, stderr io.Writer, argv []string) int {
 		} else {
 			fmt.Fprint(stdout, telemetry.DefaultCollector().Prometheus())
 		}
-		return 0
+		return true, 0
 	}
-	if *asJSON {
+	if asJSON {
 		v, ok := fetchGuardInfoVars(c, stderr)
 		if !ok {
-			return 1
+			return true, 1
 		}
 		tokenDestinationSource.decorate(&v)
 		id := guardInfoCurrentRuntimeIdentity(v)
 		v.RuntimeIdentity = &id
-		return encodeJSONOrFail(stdout, stderr, v, "fak info")
+		return true, encodeJSONOrFail(stdout, stderr, v, "fak info")
 	}
-	// A TTY stdout (the normal split-pane case) lets the watch loop REDRAW one status line
-	// in place instead of scrolling a new line every tick — the difference between a clean
-	// dashboard and a spam-filled pane. A redirected/piped stdout keeps append-per-line so a
-	// captured log stays intact. term.IsTerminal is the same probe guard uses (guard.go).
-	infoTTY := !*once && writerIsTerminal(stdout)
-	// The pane WIDTH lets the in-place redraw cap the status line so it can never wrap onto a
-	// second row — the scroll corruptor in a narrow split pane (the --split right column). 0
-	// means the size is unknown (non-TTY, or GetSize failed): "no cap", which is correct since
-	// the off-TTY path appends whole lines anyway.
-	// The pane HEIGHT lets the visual sub-pane block size its layout (full/compact/mini/tiny) so
-	// it always fits the 20% strip without scrolling. 0 means unknown (non-TTY, or GetSize
-	// failed): the visual block then assumes a roomy pane and the in-place redraw still pins it.
-	infoWidth := 0
-	infoHeight := 0
-	if infoTTY {
-		if w, h, gerr := term.GetSize(int(os.Stdout.Fd())); gerr == nil {
-			if w > 0 {
-				infoWidth = w
-			}
-			if h > 0 {
-				infoHeight = h
-			}
-		}
+	return false, 0
+}
+
+func infoTerminalSize(infoTTY bool) (int, int) {
+	if !infoTTY {
+		return 0, 0
 	}
-	c.workHistoryPath, c.workloadKey, c.runKey = *workDoneHistory, *workloadKey, *runKey
-	return runInfoOverlayWithDestination(stdout, stderr, c, *interval, *once, infoTTY, infoWidth, infoHeight, *style, *color, tokenDestinationSource, *maxIdle)
+	w, h, err := term.GetSize(int(os.Stdout.Fd()))
+	if err != nil {
+		return 0, 0
+	}
+	if w < 0 {
+		w = 0
+	}
+	if h < 0 {
+		h = 0
+	}
+	return w, h
 }
 
 // prefixTranscriptTurnResult is one line of `fak info --prefix-transcript` output: the

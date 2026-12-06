@@ -645,6 +645,13 @@ func TestChatDefaultsToSharedGateway(t *testing.T) {
 
 func TestChatEndpointSelectionHelper(t *testing.T) {
 	if os.Getenv("FAK_TEST_CHAT_ENDPOINT_HELPER") != "1" {
+		fs, cf := newChatFlagSet()
+		if err := fs.Parse([]string{"--task", "say hello", "--tools=none", "--memory=false", "--max-turns=1"}); err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		if *cf.task != "say hello" || *cf.tools != "none" || *cf.memory || *cf.maxTurns != 1 {
+			t.Fatalf("unexpected parsed chat flags: task=%q tools=%q memory=%v maxTurns=%d", *cf.task, *cf.tools, *cf.memory, *cf.maxTurns)
+		}
 		return
 	}
 	args := []string{"--task", "say hello", "--tools=none", "--memory=false", "--max-turns=1"}
@@ -976,6 +983,12 @@ func TestServeModelDefaultFromGGUFAlias(t *testing.T) {
 // TestChatExplicitEmptyBaseURLExitsTyped; it runs only under that test's env.
 func TestChatEmptyBaseURLHelper(t *testing.T) {
 	if os.Getenv("FAK_TEST_CHAT_EMPTY_BASE") != "1" {
+		if got := explicitEmptyBaseURLRefusal(true, ""); got != "missing_explicit_base_url" {
+			t.Fatalf("explicitEmptyBaseURLRefusal(true, \"\") = %q, want missing_explicit_base_url", got)
+		}
+		if got := explicitEmptyBaseURLRefusal(false, ""); got != "" {
+			t.Fatalf("explicitEmptyBaseURLRefusal(false, \"\") = %q, want empty", got)
+		}
 		return
 	}
 	cmdChat([]string{"--task", "say hello", "--tools=none", "--memory=false", "--max-turns=1", "--provider", "openai", "--base-url", ""})

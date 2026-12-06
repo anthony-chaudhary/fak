@@ -194,46 +194,45 @@ func runDispatchAuto(stdout, stderr io.Writer, argv []string) int {
 	cancel()
 
 	if *live && !blocked && plan.Refill > 0 {
-		waveArgv := []string{
-			"--workspace", root,
-			"--count", fmt.Sprint(plan.Refill),
-			"--max-workers", fmt.Sprint(*maxWorkers),
-			"--backend", backendNorm,
-			"--work-kind", wk,
-			"--live", "--json",
-		}
-		if goalID != "" {
-			waveArgv = append(waveArgv, "--goal", goalID)
-		}
-		if profile != "" && profile != dispatchGoalProfileThroughput {
-			waveArgv = append(waveArgv, "--goal-profile", profile)
-		}
-		if strings.TrimSpace(*lane) != "" {
-			waveArgv = append(waveArgv, "--lane", strings.TrimSpace(*lane))
-		}
-		if len(excluded) > 0 {
-			waveArgv = append(waveArgv, "--exclude-lane", strings.Join(excluded, ","))
-		}
-		var waveOut bytes.Buffer
-		code := runDispatchWave(&waveOut, stderr, waveArgv)
-		var waveRec map[string]any
-		if json.Unmarshal(waveOut.Bytes(), &waveRec) == nil {
-			rec["wave"] = waveRec
-			// Hoist the nested wave's shared-host receipt to the auto receipt's top
-			// level (#13084). Auto delegates its live spawns to the wave, so when the
-			// backend is micro the wave already built ONE shared host for the refill;
-			// surfacing it here lets an operator read `host_constructions == 1` off the
-			// auto run without descending into the nested wave record.
-			if sh, ok := waveRec["shared_host"].(map[string]any); ok {
-				rec["shared_host"] = sh
-			}
-		} else {
-			rec["wave_raw"] = waveOut.String()
-		}
-		rec["ok"] = code == 0
+		runDispatchAutoLiveWave(stderr, root, backendNorm, wk, goalID, profile, *lane, excluded, plan.Refill, *maxWorkers, rec)
 	}
 
 	return writeDispatchAutoResult(stdout, stderr, rec, plan, *asJSON)
+}
+
+func runDispatchAutoLiveWave(stderr io.Writer, root, backendNorm, wk, goalID, profile, lane string, excluded []string, refill, maxWorkers int, rec map[string]any) {
+	waveArgv := []string{
+		"--workspace", root,
+		"--count", fmt.Sprint(refill),
+		"--max-workers", fmt.Sprint(maxWorkers),
+		"--backend", backendNorm,
+		"--work-kind", wk,
+		"--live", "--json",
+	}
+	if goalID != "" {
+		waveArgv = append(waveArgv, "--goal", goalID)
+	}
+	if profile != "" && profile != dispatchGoalProfileThroughput {
+		waveArgv = append(waveArgv, "--goal-profile", profile)
+	}
+	if strings.TrimSpace(lane) != "" {
+		waveArgv = append(waveArgv, "--lane", strings.TrimSpace(lane))
+	}
+	if len(excluded) > 0 {
+		waveArgv = append(waveArgv, "--exclude-lane", strings.Join(excluded, ","))
+	}
+	var waveOut bytes.Buffer
+	code := runDispatchWave(&waveOut, stderr, waveArgv)
+	var waveRec map[string]any
+	if json.Unmarshal(waveOut.Bytes(), &waveRec) == nil {
+		rec["wave"] = waveRec
+		if sh, ok := waveRec["shared_host"].(map[string]any); ok {
+			rec["shared_host"] = sh
+		}
+	} else {
+		rec["wave_raw"] = waveOut.String()
+	}
+	rec["ok"] = code == 0
 }
 
 var dispatchAutoRenderProbe = func(ctx context.Context, rec map[string]any, plan dispatchauto.Plan, asJSON bool) error {

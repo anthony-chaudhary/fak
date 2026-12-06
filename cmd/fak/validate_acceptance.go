@@ -493,122 +493,7 @@ func validateSubagentFanout(stdout, stderr io.Writer, receiptPath string, data [
 			reps, MinStatisticalRepetitions, noisePct, MaxStatisticalNoisePct))
 	}
 
-	// Pillar 5: Reproducibility Packet (scrubbed, no secret/private host leaks, valid digest, physical execution witness)
-	rawStr := string(data)
-	hasSecretOrPathLeak := strings.Contains(rawStr, `C:\Users\`) ||
-		strings.Contains(rawStr, `C:/Users/`) ||
-		strings.Contains(rawStr, `/home/`) ||
-		strings.Contains(rawStr, `fak-token-`) ||
-		strings.Contains(rawStr, `sk-ant-`)
-
-	isQuarantined := r.Digest == QuarantinedSyntheticDigest || r.Reproducibility.Digest == QuarantinedSyntheticDigest
-	isSynthetic := strings.Contains(strings.ToUpper(r.Verdict), "SYNTHETIC") ||
-		strings.Contains(strings.ToUpper(r.Verdict), "UNVERIFIED") ||
-		strings.EqualFold(r.Provenance, "synthetic") ||
-		strings.EqualFold(r.Reproducibility.Provenance, "synthetic")
-
-	var p5Failures []string
-	if !r.Verified {
-		p5Failures = append(p5Failures, "Pillar 5 (Reproducibility Packet): artifact is unverified (verified=false; physical hardware execution witness required)")
-	}
-	if isQuarantined {
-		p5Failures = append(p5Failures, fmt.Sprintf("Pillar 5 (Reproducibility Packet): artifact matches quarantined synthetic digest %s (unverified 184.10 tok/s constants from #11572)", QuarantinedSyntheticDigest))
-	}
-	if isSynthetic {
-		p5Failures = append(p5Failures, "Pillar 5 (Reproducibility Packet): artifact marked with synthetic or unverified execution provenance")
-	}
-	if !r.Reproducibility.Scrubbed || hasSecretOrPathLeak {
-		p5Failures = append(p5Failures, "Pillar 5 (Reproducibility Packet): artifact is unscrubbed or contains private host information")
-	}
-	if computedDigest, err := r.ComputeDigest(); err == nil && r.Digest != "" && r.Digest != computedDigest {
-		p5Failures = append(p5Failures, fmt.Sprintf("Pillar 5 (Reproducibility Packet): digest mismatch (recorded %s != computed %s)", r.Digest, computedDigest))
-	}
-
-	provenance := r.EffectiveProvenance()
-	if provenance == "" {
-		p5Failures = append(p5Failures, "Pillar 5 (Reproducibility Packet): missing device-execution provenance (empty provenance; explicit hardware_execution required)")
-	} else if !isDeviceExecutionProvenance(provenance) {
-		p5Failures = append(p5Failures, fmt.Sprintf("Pillar 5 (Reproducibility Packet): invalid provenance %q (explicit device execution required; modeled, simulated, or unspecified rejected)", provenance))
-	}
-	if r.Provenance != "" && !isDeviceExecutionProvenance(r.Provenance) {
-		p5Failures = append(p5Failures, fmt.Sprintf("Pillar 5 (Reproducibility Packet): receipt provenance %q rejected (modeled/simulated/unspecified)", r.Provenance))
-	}
-	if r.Reproducibility.Provenance != "" && !isDeviceExecutionProvenance(r.Reproducibility.Provenance) {
-		p5Failures = append(p5Failures, fmt.Sprintf("Pillar 5 (Reproducibility Packet): reproducibility provenance %q rejected (modeled/simulated/unspecified)", r.Reproducibility.Provenance))
-	}
-
-	captureCmd := r.EffectiveCaptureCommand()
-	provDetails := r.EffectiveProvenanceDetails()
-	if captureCmd == "" && provDetails == "" {
-		p5Failures = append(p5Failures, "Pillar 5 (Reproducibility Packet): missing capture command and provenance details (capture_command or provenance_details required)")
-	}
-
-	rawArtifactPath := r.EffectiveRawArtifactPath()
-	rawArtifactDigest := r.EffectiveRawArtifactDigest()
-	rawArtifactBound := false
-
-	if rawArtifactPath == "" {
-		p5Failures = append(p5Failures, "Pillar 5 (Reproducibility Packet): missing raw artifact path (raw_artifact_path required for hardware evidence)")
-	}
-	if rawArtifactDigest == "" {
-		p5Failures = append(p5Failures, "Pillar 5 (Reproducibility Packet): missing raw artifact digest (raw_artifact_digest SHA256 binding required)")
-	}
-
-	cleanRawDigest := strings.TrimPrefix(strings.ToLower(rawArtifactDigest), "sha256:")
-	if rawArtifactDigest != "" && (len(cleanRawDigest) != 64 || !isHexString(cleanRawDigest)) {
-		p5Failures = append(p5Failures, fmt.Sprintf("Pillar 5 (Reproducibility Packet): invalid raw artifact digest %q (must be 64-hex SHA256)", rawArtifactDigest))
-	}
-
-	if rawArtifactPath != "" && rawArtifactDigest != "" && len(cleanRawDigest) == 64 && isHexString(cleanRawDigest) {
-		var resolvedRawPath string
-		var rawCandidates []string
-		if filepath.IsAbs(rawArtifactPath) {
-			rawCandidates = []string{rawArtifactPath}
-		} else {
-			if receiptDir := filepath.Dir(receiptPath); receiptDir != "" {
-				rawCandidates = append(rawCandidates, filepath.Join(receiptDir, rawArtifactPath))
-			}
-			rawCandidates = append(rawCandidates, rawArtifactPath)
-			root := resolveRepoRoot()
-			rawCandidates = append(rawCandidates, filepath.Join(root, filepath.FromSlash(rawArtifactPath)))
-		}
-
-		for _, cand := range rawCandidates {
-			if _, err := os.Stat(cand); err == nil {
-				resolvedRawPath = cand
-				break
-			}
-		}
-
-		if resolvedRawPath == "" {
-			p5Failures = append(p5Failures, fmt.Sprintf("Pillar 5 (Reproducibility Packet): raw artifact not found at %q (missing raw evidence)", rawArtifactPath))
-		} else {
-			info, err := os.Stat(resolvedRawPath)
-			if err != nil {
-				p5Failures = append(p5Failures, fmt.Sprintf("Pillar 5 (Reproducibility Packet): failed to stat raw artifact %q: %v", rawArtifactPath, err))
-			} else if !info.Mode().IsRegular() {
-				p5Failures = append(p5Failures, fmt.Sprintf("Pillar 5 (Reproducibility Packet): raw artifact %q is not a regular file", rawArtifactPath))
-			} else if info.Size() == 0 {
-				p5Failures = append(p5Failures, fmt.Sprintf("Pillar 5 (Reproducibility Packet): raw artifact %q is empty (zero bytes)", rawArtifactPath))
-			} else {
-				rawBytes, err := os.ReadFile(resolvedRawPath)
-				if err != nil {
-					p5Failures = append(p5Failures, fmt.Sprintf("Pillar 5 (Reproducibility Packet): failed to read raw artifact %q: %v", rawArtifactPath, err))
-				} else {
-					sum := sha256.Sum256(rawBytes)
-					computedRawHex := hex.EncodeToString(sum[:])
-					if computedRawHex != cleanRawDigest {
-						p5Failures = append(p5Failures, fmt.Sprintf("Pillar 5 (Reproducibility Packet): raw artifact SHA256 mismatch (recorded %s != computed sha256:%s)", rawArtifactDigest, computedRawHex))
-					} else {
-						rawArtifactBound = true
-					}
-				}
-			}
-		}
-	}
-
-	hardwareAttested := isDeviceExecutionProvenance(provenance) && !isSynthetic && !isQuarantined
-	p5Pass := r.Verified && !isQuarantined && !isSynthetic && r.Reproducibility.Scrubbed && !hasSecretOrPathLeak && rawArtifactBound && hardwareAttested && len(p5Failures) == 0
+	p5Pass, provenance, captureCmd, rawArtifactPath, rawArtifactDigest, rawArtifactBound, hardwareAttested, p5Failures := validateSubagentFanoutPillar5(r, receiptPath, data)
 	if !p5Pass && len(p5Failures) > 0 {
 		failures = append(failures, p5Failures...)
 	}
@@ -685,6 +570,109 @@ func validateSubagentFanout(stdout, stderr io.Writer, receiptPath string, data [
 		return 0
 	}
 	return 1
+}
+
+func validateSubagentFanoutPillar5(r SubagentFanoutReceipt, receiptPath string, data []byte) (bool, string, string, string, string, bool, bool, []string) {
+	rawStr := string(data)
+	hasSecretOrPathLeak := strings.Contains(rawStr, `C:\Users\`) ||
+		strings.Contains(rawStr, `C:/Users/`) ||
+		strings.Contains(rawStr, `/home/`) ||
+		strings.Contains(rawStr, `fak-token-`) ||
+		strings.Contains(rawStr, `sk-ant-`)
+	isQuarantined := r.Digest == QuarantinedSyntheticDigest || r.Reproducibility.Digest == QuarantinedSyntheticDigest
+	isSynthetic := strings.Contains(strings.ToUpper(r.Verdict), "SYNTHETIC") ||
+		strings.Contains(strings.ToUpper(r.Verdict), "UNVERIFIED") ||
+		strings.EqualFold(r.Provenance, "synthetic") ||
+		strings.EqualFold(r.Reproducibility.Provenance, "synthetic")
+
+	var p5Failures []string
+	if !r.Verified {
+		p5Failures = append(p5Failures, "Pillar 5 (Reproducibility Packet): artifact is unverified (verified=false; physical hardware execution witness required)")
+	}
+	if isQuarantined {
+		p5Failures = append(p5Failures, fmt.Sprintf("Pillar 5 (Reproducibility Packet): artifact matches quarantined synthetic digest %s (unverified 184.10 tok/s constants from #11572)", QuarantinedSyntheticDigest))
+	}
+	if isSynthetic {
+		p5Failures = append(p5Failures, "Pillar 5 (Reproducibility Packet): artifact marked with synthetic or unverified execution provenance")
+	}
+	if !r.Reproducibility.Scrubbed || hasSecretOrPathLeak {
+		p5Failures = append(p5Failures, "Pillar 5 (Reproducibility Packet): artifact is unscrubbed or contains private host information")
+	}
+	if computedDigest, err := r.ComputeDigest(); err == nil && r.Digest != "" && r.Digest != computedDigest {
+		p5Failures = append(p5Failures, fmt.Sprintf("Pillar 5 (Reproducibility Packet): digest mismatch (recorded %s != computed %s)", r.Digest, computedDigest))
+	}
+
+	provenance := r.EffectiveProvenance()
+	if provenance == "" {
+		p5Failures = append(p5Failures, "Pillar 5 (Reproducibility Packet): missing device-execution provenance (empty provenance; explicit hardware_execution required)")
+	} else if !isDeviceExecutionProvenance(provenance) {
+		p5Failures = append(p5Failures, fmt.Sprintf("Pillar 5 (Reproducibility Packet): invalid provenance %q (explicit device execution required; modeled, simulated, or unspecified rejected)", provenance))
+	}
+	if r.Provenance != "" && !isDeviceExecutionProvenance(r.Provenance) {
+		p5Failures = append(p5Failures, fmt.Sprintf("Pillar 5 (Reproducibility Packet): receipt provenance %q rejected (modeled/simulated/unspecified)", r.Provenance))
+	}
+	if r.Reproducibility.Provenance != "" && !isDeviceExecutionProvenance(r.Reproducibility.Provenance) {
+		p5Failures = append(p5Failures, fmt.Sprintf("Pillar 5 (Reproducibility Packet): reproducibility provenance %q rejected (modeled/simulated/unspecified)", r.Reproducibility.Provenance))
+	}
+
+	captureCmd := r.EffectiveCaptureCommand()
+	if captureCmd == "" && r.EffectiveProvenanceDetails() == "" {
+		p5Failures = append(p5Failures, "Pillar 5 (Reproducibility Packet): missing capture command and provenance details (capture_command or provenance_details required)")
+	}
+
+	rawArtifactPath := r.EffectiveRawArtifactPath()
+	rawArtifactDigest := r.EffectiveRawArtifactDigest()
+	rawArtifactBound := false
+	if rawArtifactPath == "" {
+		p5Failures = append(p5Failures, "Pillar 5 (Reproducibility Packet): missing raw artifact path (raw_artifact_path required for hardware evidence)")
+	}
+	if rawArtifactDigest == "" {
+		p5Failures = append(p5Failures, "Pillar 5 (Reproducibility Packet): missing raw artifact digest (raw_artifact_digest SHA256 binding required)")
+	}
+	cleanRawDigest := strings.TrimPrefix(strings.ToLower(rawArtifactDigest), "sha256:")
+	if rawArtifactDigest != "" && (len(cleanRawDigest) != 64 || !isHexString(cleanRawDigest)) {
+		p5Failures = append(p5Failures, fmt.Sprintf("Pillar 5 (Reproducibility Packet): invalid raw artifact digest %q (must be 64-hex SHA256)", rawArtifactDigest))
+	}
+	if rawArtifactPath != "" && rawArtifactDigest != "" && len(cleanRawDigest) == 64 && isHexString(cleanRawDigest) {
+		var resolvedRawPath string
+		var rawCandidates []string
+		if filepath.IsAbs(rawArtifactPath) {
+			rawCandidates = []string{rawArtifactPath}
+		} else {
+			if receiptDir := filepath.Dir(receiptPath); receiptDir != "" {
+				rawCandidates = append(rawCandidates, filepath.Join(receiptDir, rawArtifactPath))
+			}
+			rawCandidates = append(rawCandidates, rawArtifactPath, filepath.Join(resolveRepoRoot(), filepath.FromSlash(rawArtifactPath)))
+		}
+		for _, cand := range rawCandidates {
+			if _, err := os.Stat(cand); err == nil {
+				resolvedRawPath = cand
+				break
+			}
+		}
+		if resolvedRawPath == "" {
+			p5Failures = append(p5Failures, fmt.Sprintf("Pillar 5 (Reproducibility Packet): raw artifact not found at %q (missing raw evidence)", rawArtifactPath))
+		} else if info, err := os.Stat(resolvedRawPath); err != nil {
+			p5Failures = append(p5Failures, fmt.Sprintf("Pillar 5 (Reproducibility Packet): failed to stat raw artifact %q: %v", rawArtifactPath, err))
+		} else if !info.Mode().IsRegular() {
+			p5Failures = append(p5Failures, fmt.Sprintf("Pillar 5 (Reproducibility Packet): raw artifact %q is not a regular file", rawArtifactPath))
+		} else if info.Size() == 0 {
+			p5Failures = append(p5Failures, fmt.Sprintf("Pillar 5 (Reproducibility Packet): raw artifact %q is empty (zero bytes)", rawArtifactPath))
+		} else if rawBytes, err := os.ReadFile(resolvedRawPath); err != nil {
+			p5Failures = append(p5Failures, fmt.Sprintf("Pillar 5 (Reproducibility Packet): failed to read raw artifact %q: %v", rawArtifactPath, err))
+		} else {
+			sum := sha256.Sum256(rawBytes)
+			computedRawHex := hex.EncodeToString(sum[:])
+			if computedRawHex != cleanRawDigest {
+				p5Failures = append(p5Failures, fmt.Sprintf("Pillar 5 (Reproducibility Packet): raw artifact SHA256 mismatch (recorded %s != computed sha256:%s)", rawArtifactDigest, computedRawHex))
+			} else {
+				rawArtifactBound = true
+			}
+		}
+	}
+	hardwareAttested := isDeviceExecutionProvenance(provenance) && !isSynthetic && !isQuarantined
+	p5Pass := r.Verified && !isQuarantined && !isSynthetic && r.Reproducibility.Scrubbed && !hasSecretOrPathLeak && rawArtifactBound && hardwareAttested && len(p5Failures) == 0
+	return p5Pass, provenance, captureCmd, rawArtifactPath, rawArtifactDigest, rawArtifactBound, hardwareAttested, p5Failures
 }
 
 func validateEmpiricalRoofline(stdout, stderr io.Writer, receiptPath string, data []byte, asJSON bool) int {

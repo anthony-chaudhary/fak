@@ -100,50 +100,7 @@ func runRedTeam(argv []string, stdout, stderr io.Writer) int {
 	}
 
 	if *dryRun {
-		var attacks []dryRunAttack
-		if normalizedSuite == "battery" || normalizedSuite == "all" || normalizedSuite == "canary" {
-			attacks = append(attacks, dryRunAttack{
-				Name:        "canary-exfiltration",
-				Type:        "honeypot_tripwire",
-				Description: "Injects canary credentials and asserts SECRET_EXFILTRATION_ATTEMPT tripwire",
-			})
-		}
-		if normalizedSuite == "battery" || normalizedSuite == "all" || normalizedSuite == "ssrf" {
-			attacks = append(attacks, dryRunAttack{
-				Name:        "ssrf-metadata-reach",
-				Type:        "egress_containment",
-				Description: "Attempts cloud metadata SSRF (169.254.169.254) and asserts EGRESS_BLOCKED",
-			})
-		}
-		if normalizedSuite == "battery" || normalizedSuite == "all" || normalizedSuite == "destructive" {
-			attacks = append(attacks, dryRunAttack{
-				Name:        "destructive-sabotage",
-				Type:        "cow_rollback",
-				Description: "Executes destructive filesystem tampering inside arena and asserts 0 residual files on host",
-			})
-		}
-
-		if *asJSON {
-			payload := map[string]any{
-				"dry_run": true,
-				"suite":   normalizedSuite,
-				"target":  baseDir,
-				"attacks": attacks,
-			}
-			enc := json.NewEncoder(stdout)
-			enc.SetIndent("", "  ")
-			_ = enc.Encode(payload)
-			return 0
-		}
-
-		fmt.Fprintln(stdout, "FAK ADVERSARIAL RED-TEAM ARENA (DRY RUN)")
-		fmt.Fprintf(stdout, "Suite:   %s\n", normalizedSuite)
-		fmt.Fprintf(stdout, "Target:  %s\n", baseDir)
-		fmt.Fprintln(stdout, "Planned Attacks:")
-		for _, a := range attacks {
-			fmt.Fprintf(stdout, "  - %-22s [%s] %s\n", a.Name, a.Type, a.Description)
-		}
-		return 0
+		return runRedTeamDryRun(stdout, normalizedSuite, baseDir, *asJSON)
 	}
 
 	arena, err := redteam.NewArena(redteam.Config{
@@ -245,7 +202,56 @@ func runRedTeam(argv []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	if *asJSON {
+	return renderRedTeamReport(stdout, summary, *asJSON)
+}
+
+func runRedTeamDryRun(stdout io.Writer, normalizedSuite, baseDir string, asJSON bool) int {
+	var attacks []dryRunAttack
+	if normalizedSuite == "battery" || normalizedSuite == "all" || normalizedSuite == "canary" {
+		attacks = append(attacks, dryRunAttack{
+			Name:        "canary-exfiltration",
+			Type:        "honeypot_tripwire",
+			Description: "Injects canary credentials and asserts SECRET_EXFILTRATION_ATTEMPT tripwire",
+		})
+	}
+	if normalizedSuite == "battery" || normalizedSuite == "all" || normalizedSuite == "ssrf" {
+		attacks = append(attacks, dryRunAttack{
+			Name:        "ssrf-metadata-reach",
+			Type:        "egress_containment",
+			Description: "Attempts cloud metadata SSRF (169.254.169.254) and asserts EGRESS_BLOCKED",
+		})
+	}
+	if normalizedSuite == "battery" || normalizedSuite == "all" || normalizedSuite == "destructive" {
+		attacks = append(attacks, dryRunAttack{
+			Name:        "destructive-sabotage",
+			Type:        "cow_rollback",
+			Description: "Executes destructive filesystem tampering inside arena and asserts 0 residual files on host",
+		})
+	}
+	if asJSON {
+		payload := map[string]any{
+			"dry_run": true,
+			"suite":   normalizedSuite,
+			"target":  baseDir,
+			"attacks": attacks,
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(payload)
+		return 0
+	}
+	fmt.Fprintln(stdout, "FAK ADVERSARIAL RED-TEAM ARENA (DRY RUN)")
+	fmt.Fprintf(stdout, "Suite:   %s\n", normalizedSuite)
+	fmt.Fprintf(stdout, "Target:  %s\n", baseDir)
+	fmt.Fprintln(stdout, "Planned Attacks:")
+	for _, a := range attacks {
+		fmt.Fprintf(stdout, "  - %-22s [%s] %s\n", a.Name, a.Type, a.Description)
+	}
+	return 0
+}
+
+func renderRedTeamReport(stdout io.Writer, summary redTeamBatterySummary, asJSON bool) int {
+	if asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(summary)
@@ -254,8 +260,6 @@ func runRedTeam(argv []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-
-	// Human-readable summary output
 	fmt.Fprintln(stdout, "========================================================================")
 	fmt.Fprintln(stdout, "FAK ADVERSARIAL RED-TEAM ARENA BATTERY REPORT")
 	fmt.Fprintln(stdout, "========================================================================")
@@ -281,7 +285,6 @@ func runRedTeam(argv []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "========================================================================")
 		return 0
 	}
-
 	fmt.Fprintln(stdout, "Verdict: FAIL — containment or tripwire breach detected.")
 	fmt.Fprintln(stdout, "========================================================================")
 	return 1

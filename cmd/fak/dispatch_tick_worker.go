@@ -469,13 +469,24 @@ func spawnDispatchIssueWorker(command []string, env map[string]string, cwd, runs
 	}
 	_ = fh.Close()
 
+	res, err := writeDispatchWorkerSidecars(stem, outLog, cwd, backend, leaseID, baseSHA, issue, lane, tree, account, membership, queueFields, cmd.Process.Pid)
+	if err != nil {
+		return res, err
+	}
+	if probeS > 0 {
+		res.EarlyExit = probeDispatchSpawn(cmd, outLog, probeS)
+	}
+	return res, nil
+}
+
+func writeDispatchWorkerSidecars(stem, outLog, cwd, backend, leaseID, baseSHA string, issue int, lane string, tree []string, account dispatchtick.Account, membership *dispatchtick.Membership, queueFields, pid int) (dispatchSpawnResult, error) {
 	if queueFields == 3 {
-		if err := writeFileAtomic(stem+".pid", []byte(strconv.Itoa(cmd.Process.Pid)), 0o644); err != nil {
-			return dispatchSpawnResult{PID: cmd.Process.Pid, Log: outLog, Issue: issue, Lane: lane, Backend: backend, LeaseID: leaseID},
+		if err := writeFileAtomic(stem+".pid", []byte(strconv.Itoa(pid)), 0o644); err != nil {
+			return dispatchSpawnResult{PID: pid, Log: outLog, Issue: issue, Lane: lane, Backend: backend, LeaseID: leaseID},
 				fmt.Errorf("persist agentqueue wrapper PID: %w", err)
 		}
 	} else {
-		_ = os.WriteFile(stem+".pid", []byte(strconv.Itoa(cmd.Process.Pid)), 0o644)
+		_ = os.WriteFile(stem+".pid", []byte(strconv.Itoa(pid)), 0o644)
 	}
 	_ = os.WriteFile(stem+".backend", []byte(backend), 0o644)
 	if queueFields != 3 && leaseID != "" {
@@ -490,8 +501,6 @@ func spawnDispatchIssueWorker(command []string, env map[string]string, cwd, runs
 	if queueFields != 3 && baseSHA != "" {
 		_ = os.WriteFile(stem+dispatchtick.BaseSHASidecarSuffix, []byte(baseSHA), 0o644)
 	}
-	// #3168: when the worker ran in a per-worker git worktree (cwd carries the marker),
-	// record it so the witness sweep can land+reap it after the pid dies.
 	if queueFields != 3 && workerworktree.IsWorkerWorktree(cwd) {
 		_ = os.WriteFile(stem+dispatchWorktreeSidecarSuffix, []byte(cwd), 0o644)
 	}
@@ -508,11 +517,7 @@ func spawnDispatchIssueWorker(command []string, env map[string]string, cwd, runs
 			_ = os.WriteFile(stem+dispatchtick.WaveSidecarSuffix, b, 0o644)
 		}
 	}
-	res := dispatchSpawnResult{PID: cmd.Process.Pid, Log: outLog, Issue: issue, Lane: lane, Backend: backend, LeaseID: leaseID, Tree: tree, Account: acct, Membership: mem}
-	if probeS > 0 {
-		res.EarlyExit = probeDispatchSpawn(cmd, outLog, probeS)
-	}
-	return res, nil
+	return dispatchSpawnResult{PID: pid, Log: outLog, Issue: issue, Lane: lane, Backend: backend, LeaseID: leaseID, Tree: tree, Account: acct, Membership: mem}, nil
 }
 
 func stageDispatchAgentQueueSidecars(stem, worktreePath, baseSHA, leaseID string, tree []string) error {

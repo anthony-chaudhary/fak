@@ -430,40 +430,7 @@ func runHooksPreCommit(stdout, stderr io.Writer, argv []string) int {
 		}
 	}
 
-	buildcheckMode, buildcheckEscaped := gateModeDefault("FLEET_BUILDCHECK_GUARD", "ALLOW_COMMITTED_RED", "block")
-	if buildcheckMode != "off" && !buildcheckEscaped {
-		hasGoFiles := false
-		for _, p := range d.StagedPaths {
-			if strings.HasSuffix(p, ".go") {
-				hasGoFiles = true
-				break
-			}
-		}
-		if hasGoFiles {
-			outcome, detail := commitBuildCheckGate(stderr, r, d.StagedPaths)
-			buildCheck, admitBuild, buildReason := safecommit.DecideBuildCheck(outcome, detail, os.Getenv("FAK_COMMIT_BUILD_CHECK") == "allow-timeout")
-			if !admitBuild {
-				fDetail := buildCheck.Detail
-				if fDetail == "" {
-					fDetail = buildReason
-				}
-				finding := hooks.Finding{
-					Gate:     "COMMITTED_RED",
-					Detail:   fDetail,
-					Advisory: buildcheckMode != "block",
-				}
-				allFindings = append(allFindings, finding)
-				if buildcheckMode == "block" {
-					blocked = true
-					if !*asJSON {
-						printGateFindings(stderr, "COMMITTED_RED", []hooks.Finding{finding})
-					}
-				} else if !*asJSON {
-					printGateFindings(stderr, "COMMITTED_RED (advisory)", []hooks.Finding{finding})
-				}
-			}
-		}
-	}
+	runCommitBuildCheckGate(stderr, r, d.StagedPaths, *asJSON, &allFindings, &blocked)
 
 	// The count, once, at the end of the human report: the per-gate lines above scroll away in a
 	// noisy commit, and "how much of the gate set actually ran" is the one number that separates
@@ -501,6 +468,46 @@ func runHooksPreCommit(stdout, stderr io.Writer, argv []string) int {
 		return 1
 	}
 	return 0
+}
+
+func runCommitBuildCheckGate(stderr io.Writer, r string, stagedPaths []string, asJSON bool, allFindings *[]hooks.Finding, blocked *bool) {
+	buildcheckMode, buildcheckEscaped := gateModeDefault("FLEET_BUILDCHECK_GUARD", "ALLOW_COMMITTED_RED", "block")
+	if buildcheckMode == "off" || buildcheckEscaped {
+		return
+	}
+	hasGoFiles := false
+	for _, p := range stagedPaths {
+		if strings.HasSuffix(p, ".go") {
+			hasGoFiles = true
+			break
+		}
+	}
+	if !hasGoFiles {
+		return
+	}
+	outcome, detail := commitBuildCheckGate(stderr, r, stagedPaths)
+	buildCheck, admitBuild, buildReason := safecommit.DecideBuildCheck(outcome, detail, os.Getenv("FAK_COMMIT_BUILD_CHECK") == "allow-timeout")
+	if admitBuild {
+		return
+	}
+	fDetail := buildCheck.Detail
+	if fDetail == "" {
+		fDetail = buildReason
+	}
+	finding := hooks.Finding{
+		Gate:     "COMMITTED_RED",
+		Detail:   fDetail,
+		Advisory: buildcheckMode != "block",
+	}
+	*allFindings = append(*allFindings, finding)
+	if buildcheckMode == "block" {
+		*blocked = true
+		if !asJSON {
+			printGateFindings(stderr, "COMMITTED_RED", []hooks.Finding{finding})
+		}
+	} else if !asJSON {
+		printGateFindings(stderr, "COMMITTED_RED (advisory)", []hooks.Finding{finding})
+	}
 }
 
 func runHooksCommitMsg(stdout, stderr io.Writer, argv []string) int {

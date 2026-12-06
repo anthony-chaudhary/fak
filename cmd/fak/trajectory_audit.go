@@ -268,56 +268,9 @@ func runTrajectoryAudit(stdout, stderr io.Writer, args []string) int {
 		progressReporter = trajectory.NewProgressReporter(stderr)
 	}
 
-	var result trajectory.AuditResult
-	var snapshotManifest *trajectory.AuditSnapshotManifest
-	switch {
-	case strings.TrimSpace(*snapshotOut) != "":
-		target, absErr := filepath.Abs(filepath.Clean(strings.TrimSpace(*snapshotOut)))
-		if absErr != nil {
-			return trajectoryAuditSnapshotFlagRefusal(stderr, "resolve --snapshot-out target")
-		}
-		for _, output := range []string{*jsonlPath, *markdownPath} {
-			if output != "" && trajectoryAuditPathWithin(target, output) {
-				return finish(trajectoryAuditSnapshotFlagRefusal(stderr, "audit output must be outside the private snapshot directory"), "refused", "SNAPSHOT_FLAGS_INCOMPATIBLE")
-			}
-		}
-		if usageLedgerPath != "" && trajectoryAuditPathWithin(target, usageLedgerPath) {
-			return trajectoryAuditSnapshotFlagRefusal(stderr, "snapshot usage ledger must be outside the private snapshot directory")
-		}
-		fmt.Fprintf(stderr, "OUT_OF_TREE_WRITE operation=trajectory-audit-snapshot target=%q\n", target)
-		manifest, captured, captureErr := trajectory.CaptureAuditSnapshot(target, trajectory.AuditOptions{
-			Sources:      sources,
-			Since:        since,
-			UserContains: strings.TrimSpace(*userContains),
-			Progress:     progressReporter,
-		})
-		if captureErr != nil {
-			reason := trajectory.AuditSnapshotRefusalCode(captureErr)
-			return finish(trajectoryAuditSnapshotError(stderr, captureErr), trajectoryAuditSnapshotUsageOutcome(reason), reason)
-		}
-		result = captured
-		snapshotManifest = &manifest
-	case strings.TrimSpace(*snapshot) != "":
-		manifest, replayed, replayErr := trajectory.ReplayAuditSnapshot(strings.TrimSpace(*snapshot))
-		if replayErr != nil {
-			reason := trajectory.AuditSnapshotRefusalCode(replayErr)
-			return finish(trajectoryAuditSnapshotError(stderr, replayErr), trajectoryAuditSnapshotUsageOutcome(reason), reason)
-		}
-		result = replayed
-		snapshotManifest = &manifest
-	default:
-		result, err = trajectory.RunAudit(trajectory.AuditOptions{
-			Sources:              sources,
-			Since:                since,
-			Baseline:             baseline,
-			MinRecordCoveragePct: *minRecordCoverage,
-			UserContains:         strings.TrimSpace(*userContains),
-			Progress:             progressReporter,
-		})
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return finish(1, "error", "AUDIT_FAILED")
-		}
+	result, snapshotManifest, rc := executeTrajectoryAuditMode(stderr, *snapshotOut, *snapshot, *jsonlPath, *markdownPath, usageLedgerPath, *userContains, *minRecordCoverage, since, sources, baseline, progressReporter, finish)
+	if rc >= 0 {
+		return rc
 	}
 
 	if *jsonlPath == "" && *markdownPath == "" {
@@ -360,6 +313,57 @@ func runTrajectoryAudit(stdout, stderr io.Writer, args []string) int {
 		fmt.Fprintf(stderr, "trajectory audit snapshot: corpus_sha256=%s files=%d verified=true\n", snapshotManifest.CorpusDigest, len(snapshotManifest.Files))
 	}
 	return finish(0, "success", "")
+}
+
+func executeTrajectoryAuditMode(stderr io.Writer, snapshotOut, snapshot, jsonlPath, markdownPath, usageLedgerPath, userContains string, minRecordCoverage float64, since time.Duration, sources []trajectory.AuditSource, baseline *trajectory.AuditSummaryRow, progressReporter trajectory.ProgressReporter, finish func(int, string, string) int) (trajectory.AuditResult, *trajectory.AuditSnapshotManifest, int) {
+	switch {
+	case strings.TrimSpace(snapshotOut) != "":
+		target, absErr := filepath.Abs(filepath.Clean(strings.TrimSpace(snapshotOut)))
+		if absErr != nil {
+			return trajectory.AuditResult{}, nil, trajectoryAuditSnapshotFlagRefusal(stderr, "resolve --snapshot-out target")
+		}
+		for _, output := range []string{jsonlPath, markdownPath} {
+			if output != "" && trajectoryAuditPathWithin(target, output) {
+				return trajectory.AuditResult{}, nil, finish(trajectoryAuditSnapshotFlagRefusal(stderr, "audit output must be outside the private snapshot directory"), "refused", "SNAPSHOT_FLAGS_INCOMPATIBLE")
+			}
+		}
+		if usageLedgerPath != "" && trajectoryAuditPathWithin(target, usageLedgerPath) {
+			return trajectory.AuditResult{}, nil, trajectoryAuditSnapshotFlagRefusal(stderr, "snapshot usage ledger must be outside the private snapshot directory")
+		}
+		fmt.Fprintf(stderr, "OUT_OF_TREE_WRITE operation=trajectory-audit-snapshot target=%q\n", target)
+		manifest, captured, captureErr := trajectory.CaptureAuditSnapshot(target, trajectory.AuditOptions{
+			Sources:      sources,
+			Since:        since,
+			UserContains: strings.TrimSpace(userContains),
+			Progress:     progressReporter,
+		})
+		if captureErr != nil {
+			reason := trajectory.AuditSnapshotRefusalCode(captureErr)
+			return trajectory.AuditResult{}, nil, finish(trajectoryAuditSnapshotError(stderr, captureErr), trajectoryAuditSnapshotUsageOutcome(reason), reason)
+		}
+		return captured, &manifest, -1
+	case strings.TrimSpace(snapshot) != "":
+		manifest, replayed, replayErr := trajectory.ReplayAuditSnapshot(strings.TrimSpace(snapshot))
+		if replayErr != nil {
+			reason := trajectory.AuditSnapshotRefusalCode(replayErr)
+			return trajectory.AuditResult{}, nil, finish(trajectoryAuditSnapshotError(stderr, replayErr), trajectoryAuditSnapshotUsageOutcome(reason), reason)
+		}
+		return replayed, &manifest, -1
+	default:
+		result, err := trajectory.RunAudit(trajectory.AuditOptions{
+			Sources:              sources,
+			Since:                since,
+			Baseline:             baseline,
+			MinRecordCoveragePct: minRecordCoverage,
+			UserContains:         strings.TrimSpace(userContains),
+			Progress:             progressReporter,
+		})
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return trajectory.AuditResult{}, nil, finish(1, "error", "AUDIT_FAILED")
+		}
+		return result, nil, -1
+	}
 }
 
 func trajectoryAuditSnapshotUsageOutcome(reason string) string {

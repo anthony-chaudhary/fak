@@ -421,20 +421,18 @@ func runGuardChildAndReport(command []string, injected [][2]string, pinUpstream 
 			continue
 		}
 		if class, code, ok := guardMaybeRestartOnCrash(runErr, child.ProcessState, crashRestarts, crashLimit); ok {
-			guardMaybeLaunchCrashRSI(os.Stderr, rsiSession, guardTraceID, agentName, class, code, crashRestarts)
-			crashRestarts++
-			var reap bool
-			crashProgressHead, crashNoProgress, reap = guardCrashNoProgressStep(crashProgressHead, sessionStartSHA(), crashNoProgress, crashNoProgressLimit)
-			if reap {
-				guardRecordCrashRestartGiveUp(auditJournal, agentName, guardTraceID)
-				fmt.Fprintln(os.Stderr, guardCrashRestartGiveUpStatus(crashNoProgressLimit, guardTraceID))
-				finishGuardChildAndReport(runErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+			var nextCmd []string
+			var relaunch bool
+			nextCmd, crashRestarts, crashProgressHead, crashNoProgress, relaunch = handleGuardCrashRestart(
+				runErr, child.ProcessState, class, code, crashRestarts, crashLimit,
+				crashProgressHead, crashNoProgress, crashNoProgressLimit,
+				command, agentName, guardTraceID, childStarted, spawnMeta.PromptFuel,
+				rsiSession, auditJournal, queueLifecycle, srv, cancel, serveErr, quiet, auditSeq0, provider, dojoMode, sampler,
+			)
+			if !relaunch {
 				return
 			}
-			guardReportCrashRestart(os.Stderr, agentName, class, code, crashRestarts, crashLimit, command)
-			time.Sleep(guardCrashRestartDelay(crashRestarts))
-			guardRecordCrashRestart(auditJournal, os.Stderr, agentName, guardTraceID, runErr, child.ProcessState, childStarted, crashRestarts, spawnMeta.PromptFuel)
-			command = guardRestartRelaunchCommand(command, agentName)
+			command = nextCmd
 			continue
 		}
 		if guardChildIsLaunchFailure(runErr) {
@@ -444,6 +442,46 @@ func runGuardChildAndReport(command []string, injected [][2]string, pinUpstream 
 		finishGuardChildAndReport(runErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
 		return
 	}
+}
+
+func handleGuardCrashRestart(
+	runErr error,
+	ps *os.ProcessState,
+	class string,
+	code int,
+	crashRestarts, crashLimit int,
+	crashProgressHead string,
+	crashNoProgress, crashNoProgressLimit int,
+	command []string,
+	agentName, guardTraceID string,
+	childStarted time.Time,
+	promptFuel *promptFuel,
+	rsiSession *guardRSISession,
+	auditJournal *journal.Journal,
+	queueLifecycle *guardAgentQueueLifecycle,
+	srv *gateway.Server,
+	cancel context.CancelFunc,
+	serveErr <-chan error,
+	quiet bool,
+	auditSeq0 uint64,
+	provider string,
+	dojoMode bool,
+	sampler *harnessres.Sampler,
+) ([]string, int, string, int, bool) {
+	guardMaybeLaunchCrashRSI(os.Stderr, rsiSession, guardTraceID, agentName, class, code, crashRestarts)
+	crashRestarts++
+	var reap bool
+	crashProgressHead, crashNoProgress, reap = guardCrashNoProgressStep(crashProgressHead, sessionStartSHA(), crashNoProgress, crashNoProgressLimit)
+	if reap {
+		guardRecordCrashRestartGiveUp(auditJournal, agentName, guardTraceID)
+		fmt.Fprintln(os.Stderr, guardCrashRestartGiveUpStatus(crashNoProgressLimit, guardTraceID))
+		finishGuardChildAndReport(runErr, ps, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+		return nil, crashRestarts, crashProgressHead, crashNoProgress, false
+	}
+	guardReportCrashRestart(os.Stderr, agentName, class, code, crashRestarts, crashLimit, command)
+	time.Sleep(guardCrashRestartDelay(crashRestarts))
+	guardRecordCrashRestart(auditJournal, os.Stderr, agentName, guardTraceID, runErr, ps, childStarted, crashRestarts, promptFuel)
+	return guardRestartRelaunchCommand(command, agentName), crashRestarts, crashProgressHead, crashNoProgress, true
 }
 
 // guardTimeBudgetTickInterval is the coarse cadence at which the supervision loop

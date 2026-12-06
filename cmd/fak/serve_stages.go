@@ -956,46 +956,8 @@ func (rt *serveRuntime) run(sf *serveFlags) int {
 	// legitimate warmup by racing an early ready mark. The condition mirrors the one
 	// serve.go uses to route chat in-kernel (local model, no upstream base-url, no
 	// replica fleet); a proxy/replica serve pays no such tax and skips warm-start.
-	if rt.inKernelModel != nil && rt.inKernelTok != nil && strings.TrimSpace(*sf.baseURL) == "" && len(sf.replicaBaseURLs.Values()) == 0 {
-		// CW-08 (#13329): install the effective agent KV-cache warm profile BEFORE the
-		// listener binds, so /healthz reports agent_warm_pending (a held readiness) from
-		// the first probe and the operator's first real turn cannot land on a cold prefix
-		// the serve promised to warm. The workspace whose AGENTS.md seeds the warm is the
-		// resolved native code workspace; a serve with no readable snapshot leaves the
-		// gate unconfigured (readiness unaffected). Materialized on the background path
-		// below, and released once at shutdown/cancellation.
-		agentWarmArmed := installServeAgentWarm(rt.srv, *sf.nativeCodeWorkspace, os.Stderr)
-		if agentWarmArmed {
-			// umem TICKET-03: arm the bounded expert/Engram aux layers the background
-			// WarmPrefix runs after the KV prefix (FAK_SERVE_STARTUP_WARM=off disarms).
-			installServeAuxWarm(rt.srv.Planner(), serveAuxWarmFactsFor(rt.inKernelModel, *sf.ggufPath, *sf.nativeCodeWorkspace), os.Getenv, os.Stderr, "serve")
-		}
-		defer rt.releaseServeAgentWarm()
-		// Two-phase fit confirm (T03): record the warmup-time first-N-token decode
-		// confirm as a SILICON calibration row BEFORE the gate arms, so the probe
-		// inside RunWarmup finds its sink live.
-		rt.installServeDecodeConfirmSink(sf)
-		rt.srv.ArmWarmupGate()
-		// Known-answer coherence probe: a binary/SPIR-V skew decodes fluent noise at
-		// full speed with /healthz ok; RunWarmup now holds readiness until the model
-		// can count. --readiness-coherence=0 disables.
-		if sf.readinessCoherence != nil {
-			rt.srv.ArmCoherenceProbe(*sf.readinessCoherence)
-		}
-		go func() {
-			if runServeBackendWarmup(ctx, rt.srv.RunWarmup, rt.srv.WarmupFailure, os.Getenv, os.Stderr, failServe) {
-				return
-			}
-			if agentWarmArmed {
-				runServeAgentWarmup(ctx, rt.srv)
-			}
-			if kvReloadCtrl != nil {
-				kvReloadCtrl.RunStartup(ctx)
-				if kvReloadCtrl.cfg.HotReload {
-					go kvReloadCtrl.RunWatcher(ctx)
-				}
-			}
-		}()
+	if releaseWarm := armServeWarmup(ctx, rt, sf, kvReloadCtrl, failServe); releaseWarm != nil {
+		defer releaseWarm()
 	}
 	defer startServePprof(os.Getenv, os.Stderr)()
 	if rt.standbyWaitAndLoad != nil {
@@ -1027,6 +989,36 @@ func (rt *serveRuntime) run(sf *serveFlags) int {
 	}
 	persistServeExitObservations("http")
 	return serveExitCode(ctx, os.Stderr)
+}
+
+func armServeWarmup(ctx context.Context, rt *serveRuntime, sf *serveFlags, kvReloadCtrl *kvReloadController, failServe context.CancelCauseFunc) func() {
+	if rt.inKernelModel == nil || rt.inKernelTok == nil || strings.TrimSpace(*sf.baseURL) != "" || len(sf.replicaBaseURLs.Values()) != 0 {
+		return nil
+	}
+	agentWarmArmed := installServeAgentWarm(rt.srv, *sf.nativeCodeWorkspace, os.Stderr)
+	if agentWarmArmed {
+		installServeAuxWarm(rt.srv.Planner(), serveAuxWarmFactsFor(rt.inKernelModel, *sf.ggufPath, *sf.nativeCodeWorkspace), os.Getenv, os.Stderr, "serve")
+	}
+	rt.installServeDecodeConfirmSink(sf)
+	rt.srv.ArmWarmupGate()
+	if sf.readinessCoherence != nil {
+		rt.srv.ArmCoherenceProbe(*sf.readinessCoherence)
+	}
+	go func() {
+		if runServeBackendWarmup(ctx, rt.srv.RunWarmup, rt.srv.WarmupFailure, os.Getenv, os.Stderr, failServe) {
+			return
+		}
+		if agentWarmArmed {
+			runServeAgentWarmup(ctx, rt.srv)
+		}
+		if kvReloadCtrl != nil {
+			kvReloadCtrl.RunStartup(ctx)
+			if kvReloadCtrl.cfg.HotReload {
+				go kvReloadCtrl.RunWatcher(ctx)
+			}
+		}
+	}()
+	return rt.releaseServeAgentWarm
 }
 
 // serveWarmupFailedToken prefixes the exit line of a serve ended by a fatal warmup failure.

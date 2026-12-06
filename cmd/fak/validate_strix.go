@@ -315,7 +315,10 @@ func executeStrixValidationPhase(
 
 	receipt, valErr := runStrixValidationFn(ctx, opts)
 	phase.finish(valErr)
+	return validateStrixReceipt(res, target, receipt, valErr)
+}
 
+func validateStrixReceipt(res *validateResult, target *amdgpu.StrixTarget, receipt *amdgpu.StrixValidationReceipt, valErr error) error {
 	if receipt == nil {
 		res.OK = false
 		detail := "strix validation returned nil receipt"

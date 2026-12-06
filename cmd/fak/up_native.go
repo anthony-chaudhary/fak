@@ -432,8 +432,21 @@ func loadTurnkeyNativeResourcesWith(_ context.Context, modelPath, modelID string
 	if planner != nil {
 		planner.SetWarmDiskModelDigest(artifactStamp.identityAfterLoad(modelPath))
 	}
-	// Qualification needs the built planner's fixed settings and admission state,
-	// so it runs after planner construction, from live startup facts only.
+	qualifyTurnkeyNativeMTP(mtpCatalog, model, modelPath, modelID, artifactBefore, metal, q4k, mtpDroppedOnOOM, specMode, specEnvForced, nonMetalMTPPreReason, backend, planner, deps, &startup)
+	startup.RadixActive, startup.RadixReason = upEvaluateRadixKVStatus(model, backend)
+
+	return &turnkeyNativeResources{
+		Planner:          planner,
+		Model:            model,
+		Backend:          backend,
+		LoadProfile:      profile,
+		Startup:          startup,
+		closeModel:       model.CloseWeights,
+		releaseAdmission: release,
+	}, nil
+}
+
+func qualifyTurnkeyNativeMTP(mtpCatalog []byte, model *fakmodel.Model, modelPath, modelID string, artifactBefore os.FileInfo, metal, q4k, mtpDroppedOnOOM bool, specMode string, specEnvForced bool, nonMetalMTPPreReason string, backend compute.Backend, planner *agent.InKernelPlanner, deps turnkeyNativeLoadDeps, startup *turnkeyNativeStartup) {
 	facts := turnkeyMTPRuntimeFacts{
 		Model: model, ArtifactPath: modelPath, ArtifactBefore: artifactBefore, MetalLive: metal, ResidentQ4K: q4k,
 		HostTotalBytes: startup.HostTotalAfter, HostAvailableBytes: startup.HostAvailableAfter,
@@ -448,9 +461,9 @@ func loadTurnkeyNativeResourcesWith(_ context.Context, modelPath, modelID string
 	if planner != nil {
 		facts.Planner = planner.RuntimeConfig()
 	}
-	result, runtime := qualifyTurnkeyMTP(mtpCatalog, time.Now(), facts, deps.hashArtifact)
-	if runtime.Qualification.ModelFamily != "" {
-		key := runtime.Qualification
+	result, rtQual := qualifyTurnkeyMTP(mtpCatalog, time.Now(), facts, deps.hashArtifact)
+	if rtQual.Qualification.ModelFamily != "" {
+		key := rtQual.Qualification
 		startup.MTPQualification = &key
 	}
 	if result.Selection != nil && planner != nil {
@@ -481,15 +494,4 @@ func loadTurnkeyNativeResourcesWith(_ context.Context, modelPath, modelID string
 	} else {
 		_, startup.MTPEngine, startup.MTPReason = wireTurnkeyMTPSpecAndEvaluate(planner, true, backend, model, modelID, specMode, specEnvForced, mtpDroppedOnOOM, startup.MTPActive, startup.MTPInactiveDetail)
 	}
-	startup.RadixActive, startup.RadixReason = upEvaluateRadixKVStatus(model, backend)
-
-	return &turnkeyNativeResources{
-		Planner:          planner,
-		Model:            model,
-		Backend:          backend,
-		LoadProfile:      profile,
-		Startup:          startup,
-		closeModel:       model.CloseWeights,
-		releaseAdmission: release,
-	}, nil
 }

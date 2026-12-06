@@ -184,33 +184,9 @@ func runCodexMCPInstall(stdout, stderr io.Writer, argv []string) int {
 		return codexMCPFail(stderr, asJSON, "install", "SOURCE_MISSING", fmt.Sprintf("source binary unreadable: %v", err))
 	}
 
-	policyPath := strings.TrimSpace(*policy)
-	var policyBytes []byte
-	var err error
-	if policyPath == "" {
-		if wm := detectWorkspaceMode(); wm.HasDevPolicy {
-			policyPath = filepath.Join(wm.RepoRoot, "examples", "dev-agent-policy.json")
-			if abs, absErr := filepath.Abs(policyPath); absErr == nil {
-				policyPath = abs
-			}
-			policyBytes, err = os.ReadFile(policyPath)
-		} else {
-			// Standalone / external binary execution without examples/dev-agent-policy.json:
-			// materialize a minimal default_open fak-policy/v1 manifest instead of failing.
-			policyPath = "(embedded-default)"
-			policyBytes = []byte("{\n  \"version\": \"fak-policy/v1\",\n  \"posture\": \"default_open\"\n}\n")
-		}
-	} else {
-		if abs, absErr := filepath.Abs(policyPath); absErr == nil {
-			policyPath = abs
-		}
-		policyBytes, err = os.ReadFile(policyPath)
-	}
-	if err != nil {
-		return codexMCPFail(stderr, asJSON, "install", "POLICY_UNREADABLE", fmt.Sprintf("policy unreadable: %v", err))
-	}
-	if !json.Valid(policyBytes) {
-		return codexMCPFail(stderr, asJSON, "install", "POLICY_MALFORMED", "policy is not valid JSON: "+policyPath)
+	_, policyBytes, policyCause, policyMsg := resolveCodexMCPPolicy(*policy)
+	if policyCause != "" {
+		return codexMCPFail(stderr, asJSON, "install", policyCause, policyMsg)
 	}
 
 	sum, err := sha256File(srcPath)
@@ -317,7 +293,41 @@ func runCodexMCPInstall(stdout, stderr io.Writer, argv []string) int {
 		}
 	}
 
-	if *asJSON {
+	return reportCodexMCPInstallResult(stdout, *asJSON, installedCmd, installedPolicy, sum, version, man.ModuleRevision, *config, *server, verified, stderr)
+}
+
+func resolveCodexMCPPolicy(rawPolicy string) (string, []byte, string, string) {
+	policyPath := strings.TrimSpace(rawPolicy)
+	var policyBytes []byte
+	var err error
+	if policyPath == "" {
+		if wm := detectWorkspaceMode(); wm.HasDevPolicy {
+			policyPath = filepath.Join(wm.RepoRoot, "examples", "dev-agent-policy.json")
+			if abs, absErr := filepath.Abs(policyPath); absErr == nil {
+				policyPath = abs
+			}
+			policyBytes, err = os.ReadFile(policyPath)
+		} else {
+			policyPath = "(embedded-default)"
+			policyBytes = []byte("{\n  \"version\": \"fak-policy/v1\",\n  \"posture\": \"default_open\"\n}\n")
+		}
+	} else {
+		if abs, absErr := filepath.Abs(policyPath); absErr == nil {
+			policyPath = abs
+		}
+		policyBytes, err = os.ReadFile(policyPath)
+	}
+	if err != nil {
+		return "", nil, "POLICY_UNREADABLE", fmt.Sprintf("policy unreadable: %v", err)
+	}
+	if !json.Valid(policyBytes) {
+		return "", nil, "POLICY_MALFORMED", "policy is not valid JSON: " + policyPath
+	}
+	return policyPath, policyBytes, "", ""
+}
+
+func reportCodexMCPInstallResult(stdout io.Writer, asJSON bool, installedCmd, installedPolicy, sum, version, revision, config, server string, verified bool, stderr io.Writer) int {
+	if asJSON {
 		return encodeJSONOrFail(stdout, stderr, map[string]any{
 			"schema":    codexMCPManifestSchema,
 			"action":    "install",
@@ -326,18 +336,18 @@ func runCodexMCPInstall(stdout, stderr io.Writer, argv []string) int {
 			"policy":    installedPolicy,
 			"sha256":    sum,
 			"version":   version,
-			"revision":  man.ModuleRevision,
-			"config":    *config,
-			"server":    *server,
+			"revision":  revision,
+			"config":    config,
+			"server":    server,
 			"verified":  verified,
 			"installed": true,
 		}, "fak codex mcp install")
 	}
 	fmt.Fprintf(stdout, "installed fak codex MCP: %s\n", installedCmd)
 	fmt.Fprintf(stdout, "  policy:   %s\n", installedPolicy)
-	fmt.Fprintf(stdout, "  version:  %s (%s)\n", version, shortOr(man.ModuleRevision, "no-vcs"))
+	fmt.Fprintf(stdout, "  version:  %s (%s)\n", version, shortOr(revision, "no-vcs"))
 	fmt.Fprintf(stdout, "  sha256:   %s\n", sum)
-	fmt.Fprintf(stdout, "  config:   %s [mcp_servers.%s]\n", *config, *server)
+	fmt.Fprintf(stdout, "  config:   %s [mcp_servers.%s]\n", config, server)
 	if verified {
 		fmt.Fprintln(stdout, "  verify:   initialize handshake OK")
 	} else {

@@ -258,18 +258,22 @@ func runDispatchSweep(stdout, stderr io.Writer, argv []string) int {
 	}
 
 	if *asJSON {
-		// The pure loop's Record is a closed struct (no extension map), so the
-		// shared-host receipt is spliced in as a sibling key rather than smuggled
-		// through the loop package. A nil hostRec leaves the JSON byte-identical.
-		if hostRec == nil {
-			if rc := encodeJSONOrFailPrefixed(stdout, stderr, rec, "fak dispatch sweep: marshal"); rc != 0 {
-				return rc
-			}
-		} else if rc := encodeJSONOrFailPrefixed(stdout, stderr, sweepRecordWithSharedHost(rec, hostRec), "fak dispatch sweep: marshal"); rc != 0 {
+		return writeDispatchSweepJSON(stdout, stderr, rec, hostRec)
+	}
+	fmt.Fprint(stdout, renderSweepCard(rec, hostRec))
+	if rec.OK {
+		return 0
+	}
+	return 1
+}
+
+func writeDispatchSweepJSON(stdout, stderr io.Writer, rec dispatchsweep.Record, hostRec map[string]any) int {
+	if hostRec == nil {
+		if rc := encodeJSONOrFailPrefixed(stdout, stderr, rec, "fak dispatch sweep: marshal"); rc != 0 {
 			return rc
 		}
-	} else {
-		fmt.Fprint(stdout, renderSweepCard(rec, hostRec))
+	} else if rc := encodeJSONOrFailPrefixed(stdout, stderr, sweepRecordWithSharedHost(rec, hostRec), "fak dispatch sweep: marshal"); rc != 0 {
+		return rc
 	}
 	if rec.OK {
 		return 0

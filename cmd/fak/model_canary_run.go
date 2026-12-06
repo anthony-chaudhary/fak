@@ -509,67 +509,7 @@ func executeModelCanaryRun(ctx context.Context, cfg modelCanaryRunConfig, durati
 		setFailure: setFailure, requestRunning: &requestRunning, terminalSet: &terminalSet,
 	})
 
-	// Cleanup is intentionally detached from request/session cancellation. Its bound covers all
-	// candidate TERM, exact restore, and stability work; the lease remains held until it ends.
-	cleanupBudget := 2*durations.CandidateTERM + durations.RestoreTimeout + durations.StabilityDuration + 2*durations.ProbeInterval
-	if cleanupBudget <= 0 {
-		cleanupBudget = time.Minute
-	}
-	cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), cleanupBudget)
-	defer cancelCleanup()
-
-	if requestRunning {
-		if err := deps.StopRequest(cleanupCtx, request, durations.CandidateTERM); err != nil {
-			setFailure(modelCanaryPhaseRequestStopped, modelCanaryReasonCandidateTERMFailed, fmt.Errorf("stop request: %w", err))
-			addModelCanaryEvent(&receipt, now(), modelCanaryPhaseRequestStopped, "stop_request", "error", err.Error())
-		} else {
-			addModelCanaryEvent(&receipt, now(), modelCanaryPhaseRequestStopped, "stop_request", "ok", "")
-		}
-	}
-	if candidate.Identity.PID > 0 {
-		if err := deps.TermCandidate(cleanupCtx, candidate, durations.CandidateTERM); err != nil {
-			reason := modelCanaryReasonCandidateTERMFailed
-			var refusal *modelCanaryRefusal
-			if errors.As(err, &refusal) && refusal.Reason == modelCanaryReasonCandidateIdentityMismatch {
-				reason = modelCanaryReasonCandidateIdentityMismatch
-			}
-			setFailure(modelCanaryPhaseCandidateTerminated, reason, err)
-			addModelCanaryEvent(&receipt, now(), modelCanaryPhaseCandidateTerminated, "term_candidate", "refused", err.Error())
-		} else {
-			addModelCanaryEvent(&receipt, now(), modelCanaryPhaseCandidateTerminated, "term_candidate", "ok", "TERM only; exact identity rechecked")
-		}
-	}
-
-	if bootoutAttempted {
-		receipt.RestorationAttempted = true
-		if err := deps.RestoreIncumbent(cleanupCtx, cfg, durations.RestoreTimeout); err != nil {
-			setFailure(modelCanaryPhaseIncumbentRestored, modelCanaryReasonRestoreFailed, err)
-			addModelCanaryEvent(&receipt, now(), modelCanaryPhaseIncumbentRestored, "restore_incumbent", "error", err.Error())
-		} else {
-			addModelCanaryEvent(&receipt, now(), modelCanaryPhaseIncumbentRestored, "restore_incumbent", "ok", "exact declared restore command")
-			restored, stableErr := deps.EndpointsStable(cleanupCtx, cfg, durations.StabilityDuration, durations.ProbeInterval)
-			if stableErr != nil {
-				setFailure(modelCanaryPhaseEndpointsStable, modelCanaryReasonStabilityFailed, stableErr)
-				addModelCanaryEvent(&receipt, now(), modelCanaryPhaseEndpointsStable, "prove_restoration_stable", "error", stableErr.Error())
-			} else if !restored.valid() || restored.ArgvSHA256 != preflight.Incumbent.ArgvSHA256 {
-				err := errors.New("restored incumbent launchd/argv identity does not match preflight incumbent")
-				setFailure(modelCanaryPhaseEndpointsStable, modelCanaryReasonStabilityFailed, err)
-				addModelCanaryEvent(&receipt, now(), modelCanaryPhaseEndpointsStable, "prove_restoration_stable", "refused", err.Error())
-			} else {
-				receipt.RestoredIncumbent = &restored
-				addModelCanaryEvent(&receipt, now(), modelCanaryPhaseEndpointsStable, "prove_restoration_stable", "ok", "")
-			}
-		}
-	}
-
-	// Release is deliberately the last external action, even when restoration failed.
-	if err := lease.Release(); err != nil {
-		setFailure(modelCanaryPhaseLeaseReleased, modelCanaryReasonLeaseReleaseFailed, err)
-		addModelCanaryEvent(&receipt, now(), modelCanaryPhaseLeaseReleased, "release_gpu_lease", "error", err.Error())
-	} else {
-		receipt.LeaseReleased = true
-		addModelCanaryEvent(&receipt, now(), modelCanaryPhaseLeaseReleased, "release_gpu_lease", "ok", "")
-	}
+	cleanupModelCanaryRun(ctx, cfg, durations, deps, preflight, candidate, request, requestRunning, bootoutAttempted, lease, now, &receipt, setFailure)
 
 	if !terminalSet || receipt.Outcome == "complete" {
 		if receipt.RestorationAttempted && receipt.RestoredIncumbent == nil {
@@ -587,6 +527,65 @@ func executeModelCanaryRun(ctx context.Context, cfg modelCanaryRunConfig, durati
 	}
 	finishModelCanaryReceipt(&receipt, now().UTC())
 	return receipt
+}
+
+func cleanupModelCanaryRun(ctx context.Context, cfg modelCanaryRunConfig, durations modelCanaryDurations, deps modelCanaryRunDeps, preflight modelCanaryPreflight, candidate, request modelCanaryProcess, requestRunning, bootoutAttempted bool, lease modelCanaryLease, now func() time.Time, receipt *modelCanaryRunReceipt, setFailure func(modelCanaryPhase, string, error)) {
+	cleanupBudget := 2*durations.CandidateTERM + durations.RestoreTimeout + durations.StabilityDuration + 2*durations.ProbeInterval
+	if cleanupBudget <= 0 {
+		cleanupBudget = time.Minute
+	}
+	cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), cleanupBudget)
+	defer cancelCleanup()
+
+	if requestRunning {
+		if err := deps.StopRequest(cleanupCtx, request, durations.CandidateTERM); err != nil {
+			setFailure(modelCanaryPhaseRequestStopped, modelCanaryReasonCandidateTERMFailed, fmt.Errorf("stop request: %w", err))
+			addModelCanaryEvent(receipt, now(), modelCanaryPhaseRequestStopped, "stop_request", "error", err.Error())
+		} else {
+			addModelCanaryEvent(receipt, now(), modelCanaryPhaseRequestStopped, "stop_request", "ok", "")
+		}
+	}
+	if candidate.Identity.PID > 0 {
+		if err := deps.TermCandidate(cleanupCtx, candidate, durations.CandidateTERM); err != nil {
+			reason := modelCanaryReasonCandidateTERMFailed
+			var refusal *modelCanaryRefusal
+			if errors.As(err, &refusal) && refusal.Reason == modelCanaryReasonCandidateIdentityMismatch {
+				reason = modelCanaryReasonCandidateIdentityMismatch
+			}
+			setFailure(modelCanaryPhaseCandidateTerminated, reason, err)
+			addModelCanaryEvent(receipt, now(), modelCanaryPhaseCandidateTerminated, "term_candidate", "refused", err.Error())
+		} else {
+			addModelCanaryEvent(receipt, now(), modelCanaryPhaseCandidateTerminated, "term_candidate", "ok", "TERM only; exact identity rechecked")
+		}
+	}
+	if bootoutAttempted {
+		receipt.RestorationAttempted = true
+		if err := deps.RestoreIncumbent(cleanupCtx, cfg, durations.RestoreTimeout); err != nil {
+			setFailure(modelCanaryPhaseIncumbentRestored, modelCanaryReasonRestoreFailed, err)
+			addModelCanaryEvent(receipt, now(), modelCanaryPhaseIncumbentRestored, "restore_incumbent", "error", err.Error())
+		} else {
+			addModelCanaryEvent(receipt, now(), modelCanaryPhaseIncumbentRestored, "restore_incumbent", "ok", "exact declared restore command")
+			restored, stableErr := deps.EndpointsStable(cleanupCtx, cfg, durations.StabilityDuration, durations.ProbeInterval)
+			if stableErr != nil {
+				setFailure(modelCanaryPhaseEndpointsStable, modelCanaryReasonStabilityFailed, stableErr)
+				addModelCanaryEvent(receipt, now(), modelCanaryPhaseEndpointsStable, "prove_restoration_stable", "error", stableErr.Error())
+			} else if !restored.valid() || restored.ArgvSHA256 != preflight.Incumbent.ArgvSHA256 {
+				err := errors.New("restored incumbent launchd/argv identity does not match preflight incumbent")
+				setFailure(modelCanaryPhaseEndpointsStable, modelCanaryReasonStabilityFailed, err)
+				addModelCanaryEvent(receipt, now(), modelCanaryPhaseEndpointsStable, "prove_restoration_stable", "refused", err.Error())
+			} else {
+				receipt.RestoredIncumbent = &restored
+				addModelCanaryEvent(receipt, now(), modelCanaryPhaseEndpointsStable, "prove_restoration_stable", "ok", "")
+			}
+		}
+	}
+	if err := lease.Release(); err != nil {
+		setFailure(modelCanaryPhaseLeaseReleased, modelCanaryReasonLeaseReleaseFailed, err)
+		addModelCanaryEvent(receipt, now(), modelCanaryPhaseLeaseReleased, "release_gpu_lease", "error", err.Error())
+	} else {
+		receipt.LeaseReleased = true
+		addModelCanaryEvent(receipt, now(), modelCanaryPhaseLeaseReleased, "release_gpu_lease", "ok", "")
+	}
 }
 
 func validateModelCanaryRequestEvidence(evidence modelCanaryRequestEvidence) error {

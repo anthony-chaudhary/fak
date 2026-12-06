@@ -171,21 +171,24 @@ Flags:
 	}
 
 	ctx := context.Background()
+	return executeOpsScheduleAction(ctx, stdout, stderr, target, absRoot, companionRoot, *status, *unregister, *dryRun, *asJSON, *intervalIssue, *intervalDebt, *intervalSync, *timeoutIssue, *timeoutDebt, *timeoutSync, *runHours, taskNameIssue, taskNameDebt, taskNameSync, issueArgs, debtArgs, syncArgs, report)
+}
 
+func executeOpsScheduleAction(ctx context.Context, stdout, stderr io.Writer, target, absRoot, companionRoot string, status, unregister, dryRun, asJSON bool, intervalIssue, intervalDebt, intervalSync, timeoutIssue, timeoutDebt, timeoutSync time.Duration, runHours int, taskNameIssue, taskNameDebt, taskNameSync string, issueArgs, debtArgs, syncArgs []string, report OpsScheduleReport) int {
 	switch {
-	case *status:
-		itemIssue := queryOpsTaskStatus(ctx, target, taskNameIssue, "issue-orchestrator", *intervalIssue, *timeoutIssue, *runHours, absRoot, companionRoot)
-		itemDebt := queryOpsTaskStatus(ctx, target, taskNameDebt, "debt-orchestrator", *intervalDebt, *timeoutDebt, *runHours, absRoot, companionRoot)
-		itemSync := queryOpsTaskStatus(ctx, target, taskNameSync, "git-sync", *intervalSync, *timeoutSync, *runHours, absRoot, companionRoot)
+	case status:
+		itemIssue := queryOpsTaskStatus(ctx, target, taskNameIssue, "issue-orchestrator", intervalIssue, timeoutIssue, runHours, absRoot, companionRoot)
+		itemDebt := queryOpsTaskStatus(ctx, target, taskNameDebt, "debt-orchestrator", intervalDebt, timeoutDebt, runHours, absRoot, companionRoot)
+		itemSync := queryOpsTaskStatus(ctx, target, taskNameSync, "git-sync", intervalSync, timeoutSync, runHours, absRoot, companionRoot)
 		report.Tasks = append(report.Tasks, itemIssue, itemDebt, itemSync)
 
-		if *asJSON {
+		if asJSON {
 			return writeOpsReportJSON(stdout, report)
 		}
 		renderOpsScheduleStatus(stdout, report)
 		return 0
 
-	case *unregister:
+	case unregister:
 		errIssue := unregisterOpsTask(ctx, target, taskNameIssue)
 		errDebt := unregisterOpsTask(ctx, target, taskNameDebt)
 		errSync := unregisterOpsTask(ctx, target, taskNameSync)
@@ -193,9 +196,9 @@ Flags:
 		itemIssue := OpsScheduleTaskItem{
 			Workload:   "issue-orchestrator",
 			TaskName:   taskNameIssue,
-			Interval:   formatOpsDuration(*intervalIssue),
-			Timeout:    formatOpsDuration(*timeoutIssue),
-			RunHours:   *runHours,
+			Interval:   formatOpsDuration(intervalIssue),
+			Timeout:    formatOpsDuration(timeoutIssue),
+			RunHours:   runHours,
 			Ledger:     resolveOpsLedgerPath(absRoot, companionRoot, "opencode-issue-orchestrator"),
 			Registered: false,
 			Status:     "Unregistered",
@@ -206,9 +209,9 @@ Flags:
 		itemDebt := OpsScheduleTaskItem{
 			Workload:   "debt-orchestrator",
 			TaskName:   taskNameDebt,
-			Interval:   formatOpsDuration(*intervalDebt),
-			Timeout:    formatOpsDuration(*timeoutDebt),
-			RunHours:   *runHours,
+			Interval:   formatOpsDuration(intervalDebt),
+			Timeout:    formatOpsDuration(timeoutDebt),
+			RunHours:   runHours,
 			Ledger:     resolveOpsLedgerPath(absRoot, companionRoot, "opencode-debt-orchestrator"),
 			Registered: false,
 			Status:     "Unregistered",
@@ -219,9 +222,9 @@ Flags:
 		itemSync := OpsScheduleTaskItem{
 			Workload:   "git-sync",
 			TaskName:   taskNameSync,
-			Interval:   formatOpsDuration(*intervalSync),
-			Timeout:    formatOpsDuration(*timeoutSync),
-			RunHours:   *runHours,
+			Interval:   formatOpsDuration(intervalSync),
+			Timeout:    formatOpsDuration(timeoutSync),
+			RunHours:   runHours,
 			Ledger:     resolveOpsLedgerPath(absRoot, companionRoot, "opencode-git-sync"),
 			Registered: false,
 			Status:     "Unregistered",
@@ -231,19 +234,19 @@ Flags:
 		}
 		report.Tasks = append(report.Tasks, itemIssue, itemDebt, itemSync)
 
-		if *asJSON {
+		if asJSON {
 			return writeOpsReportJSON(stdout, report)
 		}
 		fmt.Fprintf(stdout, "Unregistered scheduled tasks: %s, %s, %s\n", taskNameIssue, taskNameDebt, taskNameSync)
 		return 0
 
-	case *dryRun:
-		itemIssue := generateOpsDefinition(target, taskNameIssue, "issue-orchestrator", *intervalIssue, *timeoutIssue, *runHours, issueArgs, absRoot, companionRoot)
-		itemDebt := generateOpsDefinition(target, taskNameDebt, "debt-orchestrator", *intervalDebt, *timeoutDebt, *runHours, debtArgs, absRoot, companionRoot)
-		itemSync := generateOpsDefinition(target, taskNameSync, "git-sync", *intervalSync, *timeoutSync, *runHours, syncArgs, absRoot, companionRoot)
+	case dryRun:
+		itemIssue := generateOpsDefinition(target, taskNameIssue, "issue-orchestrator", intervalIssue, timeoutIssue, runHours, issueArgs, absRoot, companionRoot)
+		itemDebt := generateOpsDefinition(target, taskNameDebt, "debt-orchestrator", intervalDebt, timeoutDebt, runHours, debtArgs, absRoot, companionRoot)
+		itemSync := generateOpsDefinition(target, taskNameSync, "git-sync", intervalSync, timeoutSync, runHours, syncArgs, absRoot, companionRoot)
 		report.Tasks = append(report.Tasks, itemIssue, itemDebt, itemSync)
 
-		if *asJSON {
+		if asJSON {
 			return writeOpsReportJSON(stdout, report)
 		}
 		renderOpsScheduleDryRun(stdout, report)
@@ -253,29 +256,29 @@ Flags:
 		ledgerDir := filepath.Dir(resolveOpsLedgerPath(absRoot, companionRoot, "opencode-issue-orchestrator"))
 		_ = os.MkdirAll(ledgerDir, 0755)
 
-		descIssue := fmt.Sprintf("Fak automated OpenCode issue-orchestrator (%s, every %s)", taskNameIssue, formatOpsDuration(*intervalIssue))
-		descDebt := fmt.Sprintf("Fak automated OpenCode debt-orchestrator burndown (%s, every %s)", taskNameDebt, formatOpsDuration(*intervalDebt))
-		descSync := fmt.Sprintf("Fak automated OpenCode git-sync (%s, every %s)", taskNameSync, formatOpsDuration(*intervalSync))
+		descIssue := fmt.Sprintf("Fak automated OpenCode issue-orchestrator (%s, every %s)", taskNameIssue, formatOpsDuration(intervalIssue))
+		descDebt := fmt.Sprintf("Fak automated OpenCode debt-orchestrator burndown (%s, every %s)", taskNameDebt, formatOpsDuration(intervalDebt))
+		descSync := fmt.Sprintf("Fak automated OpenCode git-sync (%s, every %s)", taskNameSync, formatOpsDuration(intervalSync))
 
-		if err := enrollOpsTask(ctx, target, taskNameIssue, descIssue, *intervalIssue, *runHours, issueArgs, absRoot); err != nil {
+		if err := enrollOpsTask(ctx, target, taskNameIssue, descIssue, intervalIssue, runHours, issueArgs, absRoot); err != nil {
 			fmt.Fprintf(stderr, "ops schedule: failed to enroll %s: %v\n", taskNameIssue, err)
 			return 1
 		}
-		if err := enrollOpsTask(ctx, target, taskNameDebt, descDebt, *intervalDebt, *runHours, debtArgs, absRoot); err != nil {
+		if err := enrollOpsTask(ctx, target, taskNameDebt, descDebt, intervalDebt, runHours, debtArgs, absRoot); err != nil {
 			fmt.Fprintf(stderr, "ops schedule: failed to enroll %s: %v\n", taskNameDebt, err)
 			return 1
 		}
-		if err := enrollOpsTask(ctx, target, taskNameSync, descSync, *intervalSync, *runHours, syncArgs, absRoot); err != nil {
+		if err := enrollOpsTask(ctx, target, taskNameSync, descSync, intervalSync, runHours, syncArgs, absRoot); err != nil {
 			fmt.Fprintf(stderr, "ops schedule: failed to enroll %s: %v\n", taskNameSync, err)
 			return 1
 		}
 
-		itemIssue := queryOpsTaskStatus(ctx, target, taskNameIssue, "issue-orchestrator", *intervalIssue, *timeoutIssue, *runHours, absRoot, companionRoot)
-		itemDebt := queryOpsTaskStatus(ctx, target, taskNameDebt, "debt-orchestrator", *intervalDebt, *timeoutDebt, *runHours, absRoot, companionRoot)
-		itemSync := queryOpsTaskStatus(ctx, target, taskNameSync, "git-sync", *intervalSync, *timeoutSync, *runHours, absRoot, companionRoot)
+		itemIssue := queryOpsTaskStatus(ctx, target, taskNameIssue, "issue-orchestrator", intervalIssue, timeoutIssue, runHours, absRoot, companionRoot)
+		itemDebt := queryOpsTaskStatus(ctx, target, taskNameDebt, "debt-orchestrator", intervalDebt, timeoutDebt, runHours, absRoot, companionRoot)
+		itemSync := queryOpsTaskStatus(ctx, target, taskNameSync, "git-sync", intervalSync, timeoutSync, runHours, absRoot, companionRoot)
 		report.Tasks = append(report.Tasks, itemIssue, itemDebt, itemSync)
 
-		if *asJSON {
+		if asJSON {
 			return writeOpsReportJSON(stdout, report)
 		}
 		renderOpsScheduleEnroll(stdout, report)

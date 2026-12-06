@@ -781,67 +781,8 @@ func runMacBenchMatchedPrefill(stdout, stderr io.Writer, argv []string) int {
 		observedPromptTokens = *promptTokens
 	}
 
-	// The runner measures whatever gateway each arm names via the existing
-	// macbench.Run prefill sweep. It reports the actually observed prompt token
-	// count and TTFT, so no number is authored by this CLI.
 	runner := func(runCtx context.Context, arm string, repeats int) (macbench.PrefillMatchedArm, error) {
-		armModel := *model
-		armGateway := *gateway
-		if arm == macbench.PrefillArmCandidate {
-			armModel = candidateModelID
-			armGateway = candidateGatewayURL
-		}
-		samples := make([]macbench.PrefillSample, 0, repeats)
-		for i := 0; i < repeats; i++ {
-			rep, err := macbench.Run(runCtx, macbench.Options{
-				Gateway:       armGateway,
-				Model:         armModel,
-				Key:           key,
-				Suite:         macbench.SuitePrefillSweep,
-				PrefillTokens: []int{*promptTokens},
-			})
-			if err != nil {
-				return macbench.PrefillMatchedArm{}, fmt.Errorf("arm %s repeat %d: %w", arm, i+1, err)
-			}
-			row, err := macBenchPrefillRow(rep, *promptTokens)
-			if err != nil {
-				return macbench.PrefillMatchedArm{}, fmt.Errorf("arm %s repeat %d: %w", arm, i+1, err)
-			}
-			tokens := row.PromptTokens
-			if tokens <= 0 {
-				tokens = observedPromptTokens
-			}
-			prefillMS := row.TTFTSeconds * 1000
-			if prefillMS <= 0 {
-				return macbench.PrefillMatchedArm{}, fmt.Errorf("arm %s repeat %d: observed non-positive prefill time", arm, i+1)
-			}
-			samples = append(samples, macbench.PrefillSample{
-				ID:             fmt.Sprintf("%s#%d", arm, i+1),
-				Ordinal:        i + 1,
-				InputTokens:    tokens,
-				PrefillMS:      prefillMS,
-				PrefillTokPerS: float64(tokens) * 1000 / prefillMS,
-				CacheState:     macbench.PrefillCacheCold,
-				ArtifactSHA256: macBenchMatchedPrefillArtifactSHA,
-			})
-		}
-		return macbench.PrefillMatchedArm{
-			Name:         arm,
-			RunID:        fmt.Sprintf("%s-%s", *campaign, arm),
-			Engine:       "fak-native",
-			Runtime:      "inkernel",
-			Artifact:     macBenchMatchedPrefillArtifact(),
-			CacheState:   macbench.PrefillCacheCold,
-			PeakMemoryMB: macBenchMatchedPrefillPeakMemoryMB,
-			Samples:      samples,
-			RawResult: macbench.ComparisonRawResult{
-				Path:   fmt.Sprintf("%s-raw.json", arm),
-				SHA256: macBenchMatchedPrefillRawSHA,
-			},
-			Repro: []string{fmt.Sprintf(
-				"fak macbench matched-prefill --campaign %s --prompt-tokens %d --repeats %d --baseline-commit <sha> --out %s",
-				*campaign, *promptTokens, repeats, *out)},
-		}, nil
+		return runMacBenchMatchedPrefillArm(runCtx, *campaign, *gateway, *model, candidateModelID, candidateGatewayURL, key, *out, *promptTokens, observedPromptTokens, repeats, arm)
 	}
 
 	req := macbench.PrefillMatchedRequest{
@@ -893,6 +834,66 @@ func runMacBenchMatchedPrefill(stdout, stderr io.Writer, argv []string) int {
 			packet.Summary.Ratio, packet.Summary.RatioCV, len(packet.Arms[0].Samples))
 	}
 	return 0
+}
+
+func runMacBenchMatchedPrefillArm(ctx context.Context, campaign, gateway, model, candidateModelID, candidateGatewayURL, key, out string, promptTokens, observedPromptTokens, repeats int, arm string) (macbench.PrefillMatchedArm, error) {
+	armModel := model
+	armGateway := gateway
+	if arm == macbench.PrefillArmCandidate {
+		armModel = candidateModelID
+		armGateway = candidateGatewayURL
+	}
+	samples := make([]macbench.PrefillSample, 0, repeats)
+	for i := 0; i < repeats; i++ {
+		rep, err := macbench.Run(ctx, macbench.Options{
+			Gateway:       armGateway,
+			Model:         armModel,
+			Key:           key,
+			Suite:         macbench.SuitePrefillSweep,
+			PrefillTokens: []int{promptTokens},
+		})
+		if err != nil {
+			return macbench.PrefillMatchedArm{}, fmt.Errorf("arm %s repeat %d: %w", arm, i+1, err)
+		}
+		row, err := macBenchPrefillRow(rep, promptTokens)
+		if err != nil {
+			return macbench.PrefillMatchedArm{}, fmt.Errorf("arm %s repeat %d: %w", arm, i+1, err)
+		}
+		tokens := row.PromptTokens
+		if tokens <= 0 {
+			tokens = observedPromptTokens
+		}
+		prefillMS := row.TTFTSeconds * 1000
+		if prefillMS <= 0 {
+			return macbench.PrefillMatchedArm{}, fmt.Errorf("arm %s repeat %d: observed non-positive prefill time", arm, i+1)
+		}
+		samples = append(samples, macbench.PrefillSample{
+			ID:             fmt.Sprintf("%s#%d", arm, i+1),
+			Ordinal:        i + 1,
+			InputTokens:    tokens,
+			PrefillMS:      prefillMS,
+			PrefillTokPerS: float64(tokens) * 1000 / prefillMS,
+			CacheState:     macbench.PrefillCacheCold,
+			ArtifactSHA256: macBenchMatchedPrefillArtifactSHA,
+		})
+	}
+	return macbench.PrefillMatchedArm{
+		Name:         arm,
+		RunID:        fmt.Sprintf("%s-%s", campaign, arm),
+		Engine:       "fak-native",
+		Runtime:      "inkernel",
+		Artifact:     macBenchMatchedPrefillArtifact(),
+		CacheState:   macbench.PrefillCacheCold,
+		PeakMemoryMB: macBenchMatchedPrefillPeakMemoryMB,
+		Samples:      samples,
+		RawResult: macbench.ComparisonRawResult{
+			Path:   fmt.Sprintf("%s-raw.json", arm),
+			SHA256: macBenchMatchedPrefillRawSHA,
+		},
+		Repro: []string{fmt.Sprintf(
+			"fak macbench matched-prefill --campaign %s --prompt-tokens %d --repeats %d --baseline-commit <sha> --out %s",
+			campaign, promptTokens, repeats, out)},
+	}, nil
 }
 
 // macBenchPrefillRow selects the single prefill row the matched harness

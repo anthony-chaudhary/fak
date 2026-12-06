@@ -245,37 +245,34 @@ func runAffected(stdout, stderr io.Writer, argv []string) int {
 		}
 	}
 	elapsed := affectedNow().Sub(start)
-	verdict, reason := affectedInitialVerdict(code, runErr, elapsed, *budget)
+	return finalizeAffectedRun(stderr, root, *base, *reportPath, goTestFlags, changedFiles, changedPkgs, selected, mineFiles, args, total, fileToPkg, edges, code, runErr, elapsed, *budget, *rerunFail, *blame, teed.String())
+}
 
+func finalizeAffectedRun(stderr io.Writer, root, base, reportPath string, goTestFlags, changedFiles, changedPkgs, selected, mineFiles, args []string, total int, fileToPkg map[string]string, edges map[string][]string, code int, runErr error, elapsed, budget time.Duration, rerunFail int, blame bool, teedOutput string) int {
+	verdict, reason := affectedInitialVerdict(code, runErr, elapsed, budget)
 	exitCode := code
 	var blames []affectedtests.Blame
 	var flaky []string
-	baselineRef := *base
+	baselineRef := base
 	if baselineRef == "" {
 		baselineRef = "HEAD"
 	}
-	if verdict == "TEST_FAILED" && (*rerunFail > 0 || *blame) {
-		failing := affectedtests.FailedPackages(teed.String())
+	if verdict == "TEST_FAILED" && (rerunFail > 0 || blame) {
+		failing := affectedtests.FailedPackages(teedOutput)
 		if len(failing) == 0 {
 			fmt.Fprintln(stderr, "fak affected: could not parse per-package FAIL lines from the test output; keeping the red exit unattributed")
 		} else {
-			// --rerun-fail runs FIRST: a package that is not even reproducibly red on the
-			// same tree is flaky, and there is nothing for --blame to attribute. Only the
-			// packages that stay red after every rerun reach the attribution rung.
 			stillFailing := failing
-			if *rerunFail > 0 {
-				flaky, stillFailing = rerunAffectedFlaky(stderr, root, goTestFlags, failing, *rerunFail)
+			if rerunFail > 0 {
+				flaky, stillFailing = rerunAffectedFlaky(stderr, root, goTestFlags, failing, rerunFail)
 			}
 			switch {
 			case len(stillFailing) == 0:
-				// Every failing package passed on a same-tree rerun: non-deterministic,
-				// not a deterministic regression from this diff. Green for the loop —
-				// recorded and loud; make ci on the merged tree stays the oracle.
 				verdict = affectedtests.FlakyPassedOnRetry
 				reason = fmt.Sprintf("all %d failing package(s) passed on rerun (flaky); green for your diff — make ci on the merged tree stays the oracle", len(flaky))
 				fmt.Fprintf(stderr, "fak affected: %s\n", reason)
 				exitCode = 0
-			case *blame:
+			case blame:
 				blames = attributeAffectedFailures(stderr, root, baselineRef, goTestFlags, stillFailing, mineFiles, changedFiles, fileToPkg, edges)
 				mineCount := 0
 				for _, b := range blames {
@@ -285,8 +282,6 @@ func runAffected(stdout, stderr io.Writer, argv []string) int {
 					fmt.Fprintf(stderr, "fak affected blame: %s — %s: %s\n", b.Package, b.Class, b.Evidence)
 				}
 				if len(blames) > 0 && mineCount == 0 {
-					// Every remaining red is positively a peer's: green for THIS diff. The
-					// witness the issue asked for — no stash-and-rerun cycle to prove it.
 					verdict = "PEER_RED_ONLY"
 					reason = fmt.Sprintf("all %d failing package(s) attributed to peers (peer-wip / peer-preexisting); green for your diff — make ci on the merged tree stays the oracle", len(blames))
 					fmt.Fprintf(stderr, "fak affected: %s\n", reason)
@@ -295,26 +290,24 @@ func runAffected(stdout, stderr io.Writer, argv []string) int {
 					reason = fmt.Sprintf("go test exited %d; %d/%d failing package(s) attributed mine", code, mineCount, len(blames))
 				}
 			}
-			// Exoneration (flaky or peer-attributed) clears the red, not the clock: a
-			// budget breach the TEST_FAILED verdict pre-empted still fails the gate.
-			if exitCode == 0 && *budget > 0 && elapsed > *budget {
+			if exitCode == 0 && budget > 0 && elapsed > budget {
 				verdict = "GATE_LATENCY_REGRESSION"
-				reason = fmt.Sprintf("elapsed %s exceeded budget %s (reds exonerated)", roundDuration(elapsed), *budget)
+				reason = fmt.Sprintf("elapsed %s exceeded budget %s (reds exonerated)", roundDuration(elapsed), budget)
 			}
 		}
 	}
 
-	if *reportPath != "" {
-		rep := newAffectedRunReport(*base, changedFiles, changedPkgs, selected, total, append([]string{"go"}, args...), *budget, elapsed, verdict, reason)
+	if reportPath != "" {
+		rep := newAffectedRunReport(base, changedFiles, changedPkgs, selected, total, append([]string{"go"}, args...), budget, elapsed, verdict, reason)
 		if len(blames) > 0 {
 			rep.BaselineRef = baselineRef
 			rep.Blame = blames
 		}
-		if *rerunFail > 0 {
-			rep.RerunAttempts = *rerunFail
+		if rerunFail > 0 {
+			rep.RerunAttempts = rerunFail
 			rep.FlakyPackages = flaky
 		}
-		if err := writeAffectedRunReport(*reportPath, rep); err != nil {
+		if err := writeAffectedRunReport(reportPath, rep); err != nil {
 			fmt.Fprintf(stderr, "fak affected: write report: %v\n", err)
 			return 1
 		}
@@ -327,7 +320,7 @@ func runAffected(stdout, stderr io.Writer, argv []string) int {
 		return exitCode
 	}
 	if verdict == "GATE_LATENCY_REGRESSION" {
-		fmt.Fprintf(stderr, "GATE_LATENCY_REGRESSION: affected test run took %s over budget %s\n", roundDuration(elapsed), *budget)
+		fmt.Fprintf(stderr, "GATE_LATENCY_REGRESSION: affected test run took %s over budget %s\n", roundDuration(elapsed), budget)
 		return 1
 	}
 	return 0

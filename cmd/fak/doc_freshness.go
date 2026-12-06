@@ -192,7 +192,10 @@ func runDocFreshness(stdout, stderr io.Writer, args []string) int {
 		return 0
 	}
 
-	// Human readable output
+	return renderDocFreshnessHuman(stdout, payload, targetVer, root, runGenerated, runCorpus, isRefresh)
+}
+
+func renderDocFreshnessHuman(stdout io.Writer, payload docFreshnessPayload, targetVer, root string, runGenerated, runCorpus, isRefresh bool) int {
 	fmt.Fprintf(stdout, "fak doc-freshness (%s, target: %s)\n", payload.Mode, targetVer)
 	fmt.Fprintf(stdout, "Workspace: %s\n\n", root)
 
@@ -273,12 +276,10 @@ func runDocFreshness(stdout, stderr io.Writer, args []string) int {
 		fmt.Fprintln(stdout, "VERDICT: PASS (all documentation is fresh)")
 		return 0
 	}
-
 	if isRefresh {
 		fmt.Fprintln(stdout, "VERDICT: REFRESHED (some manual reviews or unpointed claims may remain)")
 		return 0
 	}
-
 	fmt.Fprintln(stdout, "VERDICT: STALE (run `fak doc-freshness --refresh` to auto-repair)")
 	return 1
 }

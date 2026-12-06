@@ -859,64 +859,7 @@ func buildTurnkeyAccelerationReport(topo upGPUTopology, plan macfit.TurnkeyProfi
 	}
 
 	if mockMode || native == nil {
-		reason := "mock engine active (in-kernel acceleration inactive)"
-		if !mockMode {
-			reason = "in-kernel runtime not started (planning / dry-run view)"
-			if topo.Mode == "single-node-gpu" || topo.UnifiedMemory {
-				scavOn, scavReason := upScavengeLoaderHeapEnabled()
-				scavStatus := upAccelStatusActive
-				if !scavOn {
-					scavStatus = upAccelStatusDisabled
-				}
-				features["loader_heap_scavenge"] = upAccelerationFeature{Status: scavStatus, Reason: scavReason}
-				fitOn, fitReason := upFitShrinkEnabled()
-				fitStatus := upAccelStatusActive
-				if !fitOn {
-					fitStatus = upAccelStatusDisabled
-				}
-				features["fit_shrink_retry"] = upAccelerationFeature{Status: fitStatus, Reason: fitReason}
-				if os.Getenv("FAK_INKERNEL_RADIX") == "off" {
-					features["radix_kv_cache"] = upAccelerationFeature{Status: upAccelStatusDisabled, Reason: "disabled via FAK_INKERNEL_RADIX=off"}
-				} else {
-					features["radix_kv_cache"] = upAccelerationFeature{Status: upAccelStatusActive, Reason: "radix KV prefix reuse active by default"}
-				}
-				features["batch_coalesce"] = upAccelerationFeature{Status: upAccelStatusActive, Reason: "continuous batched decode active by default"}
-				features["speculative_mtp"] = upAccelerationFeature{Status: upAccelStatusDisabled, Reason: "pending runtime backend & qualification check"}
-				features["cuda_graph"] = upAccelerationFeature{Status: upAccelStatusDisabled, Reason: "pending CUDA runtime probe"}
-				features["cuda_mmq"] = upAccelerationFeature{Status: upAccelStatusDisabled, Reason: "pending CUDA runtime probe"}
-				mode := topo.Mode
-				if mode == "" {
-					mode = "turnkey"
-				}
-				return upAccelerationReport{
-					Mode:             mode,
-					Backend:          backendName,
-					GPUCount:         topo.DeviceCount,
-					GPUDetectedCount: topo.DetectedCount,
-					TotalVRAMBytes:   topo.TotalVRAMBytes,
-					FreeVRAMBytes:    topo.FreeVRAMBytes,
-					Envelope:         envelope,
-					Features:         features,
-				}
-			}
-		}
-		for _, k := range []string{"fit_shrink_retry", "loader_heap_scavenge", "speculative_mtp", "cuda_graph", "cuda_mmq", "radix_kv_cache", "batch_coalesce"} {
-			features[k] = upAccelerationFeature{Status: upAccelStatusDisabled, Reason: reason}
-		}
-		mode := topo.Mode
-		if mockMode {
-			mode = "mock"
-		}
-		return upAccelerationReport{
-			Mode:             mode,
-			Backend:          backendName,
-			GPUCount:         topo.DeviceCount,
-			GPUDetectedCount: topo.DetectedCount,
-			TotalVRAMBytes:   topo.TotalVRAMBytes,
-			FreeVRAMBytes:    topo.FreeVRAMBytes,
-			Envelope:         envelope,
-			Features:         features,
-		}
+		return buildDryRunAccelerationReport(topo, backendName, envelope, features, mockMode)
 	}
 
 	st := native.Startup
@@ -1016,6 +959,67 @@ func buildTurnkeyAccelerationReport(topo upGPUTopology, plan macfit.TurnkeyProfi
 	mode := topo.Mode
 	if mode == "" {
 		mode = "turnkey"
+	}
+	return upAccelerationReport{
+		Mode:             mode,
+		Backend:          backendName,
+		GPUCount:         topo.DeviceCount,
+		GPUDetectedCount: topo.DetectedCount,
+		TotalVRAMBytes:   topo.TotalVRAMBytes,
+		FreeVRAMBytes:    topo.FreeVRAMBytes,
+		Envelope:         envelope,
+		Features:         features,
+	}
+}
+
+func buildDryRunAccelerationReport(topo upGPUTopology, backendName string, envelope *upAccelerationEnvelope, features map[string]upAccelerationFeature, mockMode bool) upAccelerationReport {
+	reason := "mock engine active (in-kernel acceleration inactive)"
+	if !mockMode {
+		reason = "in-kernel runtime not started (planning / dry-run view)"
+		if topo.Mode == "single-node-gpu" || topo.UnifiedMemory {
+			scavOn, scavReason := upScavengeLoaderHeapEnabled()
+			scavStatus := upAccelStatusActive
+			if !scavOn {
+				scavStatus = upAccelStatusDisabled
+			}
+			features["loader_heap_scavenge"] = upAccelerationFeature{Status: scavStatus, Reason: scavReason}
+			fitOn, fitReason := upFitShrinkEnabled()
+			fitStatus := upAccelStatusActive
+			if !fitOn {
+				fitStatus = upAccelStatusDisabled
+			}
+			features["fit_shrink_retry"] = upAccelerationFeature{Status: fitStatus, Reason: fitReason}
+			if os.Getenv("FAK_INKERNEL_RADIX") == "off" {
+				features["radix_kv_cache"] = upAccelerationFeature{Status: upAccelStatusDisabled, Reason: "disabled via FAK_INKERNEL_RADIX=off"}
+			} else {
+				features["radix_kv_cache"] = upAccelerationFeature{Status: upAccelStatusActive, Reason: "radix KV prefix reuse active by default"}
+			}
+			features["batch_coalesce"] = upAccelerationFeature{Status: upAccelStatusActive, Reason: "continuous batched decode active by default"}
+			features["speculative_mtp"] = upAccelerationFeature{Status: upAccelStatusDisabled, Reason: "pending runtime backend & qualification check"}
+			features["cuda_graph"] = upAccelerationFeature{Status: upAccelStatusDisabled, Reason: "pending CUDA runtime probe"}
+			features["cuda_mmq"] = upAccelerationFeature{Status: upAccelStatusDisabled, Reason: "pending CUDA runtime probe"}
+			mode := topo.Mode
+			if mode == "" {
+				mode = "turnkey"
+			}
+			return upAccelerationReport{
+				Mode:             mode,
+				Backend:          backendName,
+				GPUCount:         topo.DeviceCount,
+				GPUDetectedCount: topo.DetectedCount,
+				TotalVRAMBytes:   topo.TotalVRAMBytes,
+				FreeVRAMBytes:    topo.FreeVRAMBytes,
+				Envelope:         envelope,
+				Features:         features,
+			}
+		}
+	}
+	for _, k := range []string{"fit_shrink_retry", "loader_heap_scavenge", "speculative_mtp", "cuda_graph", "cuda_mmq", "radix_kv_cache", "batch_coalesce"} {
+		features[k] = upAccelerationFeature{Status: upAccelStatusDisabled, Reason: reason}
+	}
+	mode := topo.Mode
+	if mockMode {
+		mode = "mock"
 	}
 	return upAccelerationReport{
 		Mode:             mode,

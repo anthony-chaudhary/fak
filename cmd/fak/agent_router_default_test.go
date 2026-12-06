@@ -647,6 +647,12 @@ func TestAgentEndpointResolverLogsEnvSourceWhenEnvWins(t *testing.T) {
 // TestAgentExplicitEmptyBaseURLExitsTyped; it runs only under that test's env.
 func TestAgentEmptyBaseURLHelper(t *testing.T) {
 	if os.Getenv("FAK_TEST_AGENT_EMPTY_BASE") != "1" {
+		if got := explicitEmptyBaseURLRefusal(true, ""); got != "missing_explicit_base_url" {
+			t.Fatalf("explicitEmptyBaseURLRefusal(true, \"\") = %q, want missing_explicit_base_url", got)
+		}
+		if got := explicitEmptyBaseURLRefusal(false, ""); got != "" {
+			t.Fatalf("explicitEmptyBaseURLRefusal(false, \"\") = %q, want empty", got)
+		}
 		return
 	}
 	cmdAgent([]string{"--task", "say hello", "--provider", "openai", "--base-url", ""})

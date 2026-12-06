@@ -504,8 +504,12 @@ func runOpsNative(stdout, stderr io.Writer, args []string) int {
 	procguard.ConfigureProcessTreeCancel(cmd)
 	windowgate.ConfigureBackgroundCommand(cmd)
 	err = cmd.Run()
-	code := childprocess.ExitCode(err, 1)
-	if err == nil {
+	return finalizeOpsNativeReceipt(stderr, ctx, err, nativePath, *receiptPath, *toolProfile, floor, &receipt, &configPolicy)
+}
+
+func finalizeOpsNativeReceipt(stderr io.Writer, ctx context.Context, runErr error, nativePath, receiptPath, toolProfile string, floor opsNativeCapabilityFloor, receipt *opsRunReceipt, configPolicy *opsRunConfigPolicyReceipt) int {
+	code := childprocess.ExitCode(runErr, 1)
+	if runErr == nil {
 		code = 0
 	}
 	receipt.Status = "failed"
@@ -524,25 +528,19 @@ func runOpsNative(stdout, stderr io.Writer, args []string) int {
 			fmt.Fprintln(stderr, "ops run native: child did not report a completed native turn")
 		}
 	}
-	// The private child receipt is deleted when this function returns, so the
-	// durable redacted copy must be preserved and referenced first.
 	evidenceStatus, evidenceReason := opsNativeFinalizeEvidence(receipt.LaunchIdentity, nativePath, floor)
 	configPolicy.Status = evidenceStatus
 	configPolicy.Reason = evidenceReason
 	if evidenceStatus == opsNativeGuardEvidenceQualified {
-		// Stamp the REQUESTED/EFFECTIVE capability profile on a qualified verdict.
-		// Refused and unknown verdicts keep their own typed reason (the receipt-shape
-		// witness binds those exactly), so the capability stamp never masks why
-		// enforcement was rejected or left unevidenced.
-		configPolicy.Reason = floor.capabilityStamp(*toolProfile)
+		configPolicy.Reason = floor.capabilityStamp(toolProfile)
 	}
-	receipt.ConfigPolicy = &configPolicy
+	receipt.ConfigPolicy = configPolicy
 	if evidenceStatus == opsNativeGuardEvidenceRefused && receipt.Status != "cancelled" && receipt.Status != "timed_out" {
 		code, receipt.Status = 1, "refused"
 		fmt.Fprintf(stderr, "ops run native: child enforcement evidence refused: %s\n", evidenceReason)
 	}
 	receipt.ExitCode, receipt.Finished = code, time.Now().UTC()
-	if err := writeOpsRunReceipt(*receiptPath, receipt); err != nil {
+	if err := writeOpsRunReceipt(receiptPath, *receipt); err != nil {
 		fmt.Fprintln(stderr, "ops run native:", err)
 		return 1
 	}

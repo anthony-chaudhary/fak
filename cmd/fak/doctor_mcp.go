@@ -142,13 +142,15 @@ func diagnoseMCP(server, configPath, explicit string, explicitArgs []string, tim
 		add(doctorMCPStage{Name: "policy_readability", Status: "skip", Detail: "no --policy argument"})
 	}
 	add(sessionRegistryRecoveryStage())
+	return probeMCPInitialize(rep, resolved, args, timeout)
+}
+
+func probeMCPInitialize(rep doctorMCPReport, resolved string, args []string, timeout time.Duration) doctorMCPReport {
+	add := func(s doctorMCPStage) { rep.Stages = append(rep.Stages, s) }
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, resolved, args...)
 	sysproc.ConfigureBackground(cmd)
-	// A diagnosis must not touch the operator's production descriptor store. The served
-	// child gets an isolated scratch registry; a corrupt production file therefore remains
-	// byte-identical and cannot be quarantined merely by probing initialize.
 	isolatedRegistry := filepath.Join(os.TempDir(), fmt.Sprintf("fak-doctor-mcp-%d-session-registry.json", os.Getpid()))
 	cmd.Env = append(os.Environ(), sessionRegistryEnv+"="+isolatedRegistry)
 	in, err := cmd.StdinPipe()

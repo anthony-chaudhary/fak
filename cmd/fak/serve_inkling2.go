@@ -577,18 +577,26 @@ func (e *inkling2LoopEngine) serve(r *inkling2LoopRequest) (res agent.Inkling2Lo
 		}
 		return res, nil
 	}
+	fault, err = decodeInkling2Loop(r, s, ls, hasLogits, maskFn, next, initPlanned, initTailStop, &res)
+	if err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
+func decodeInkling2Loop(r *inkling2LoopRequest, s ggufload.Inkling2LoopSession, ls ggufload.Inkling2LoopLogitSession, hasLogits bool, maskFn func([]float32), next int, initPlanned []int, initTailStop bool, res *agent.Inkling2LoopGeneration) (bool, error) {
 	if len(initPlanned) > 0 {
-		_, emitStopped := emitForcedTokens(r, &res, initPlanned)
+		_, emitStopped := emitForcedTokens(r, res, initPlanned)
 		if emitStopped || initTailStop {
 			res.Stopped = true
 		}
 	} else if initTailStop {
 		res.Stopped = true
 	}
+	var err error
 	for !res.Stopped && res.Generated < r.maxNew {
 		if cerr := r.ctx.Err(); cerr != nil {
-			fault = false
-			return res, cerr
+			return false, cerr
 		}
 		if r.stops[next] {
 			res.Stopped = true
@@ -597,13 +605,11 @@ func (e *inkling2LoopEngine) serve(r *inkling2LoopRequest) (res agent.Inkling2Lo
 		res.Generated++
 		if !r.emit(next) {
 			if cerr := r.ctx.Err(); cerr != nil {
-				fault = false
-				return res, cerr
+				return false, cerr
 			}
 			res.Stopped = true
 			break
 		}
-		// Stamped after emit returns: first_byte_sent is the callback's return, not the socket write.
 		if res.Generated == 1 && !r.received.IsZero() {
 			res.FirstEmitSeconds = time.Since(r.received).Seconds()
 		}
@@ -611,8 +617,7 @@ func (e *inkling2LoopEngine) serve(r *inkling2LoopRequest) (res agent.Inkling2Lo
 			break
 		}
 		if cerr := r.ctx.Err(); cerr != nil {
-			fault = false
-			return res, cerr
+			return false, cerr
 		}
 		var forced []int
 		if r.draft != nil {
@@ -620,7 +625,7 @@ func (e *inkling2LoopEngine) serve(r *inkling2LoopRequest) (res agent.Inkling2Lo
 		}
 		if len(forced) > 0 {
 			planned, tailStop := sliceForcedTokens(forced, r.maxNew-res.Generated, r.stops)
-			emitted, emitStopped := emitForcedTokens(r, &res, planned)
+			emitted, emitStopped := emitForcedTokens(r, res, planned)
 			if emitStopped || tailStop {
 				res.Stopped = true
 				break
@@ -629,42 +634,39 @@ func (e *inkling2LoopEngine) serve(r *inkling2LoopRequest) (res agent.Inkling2Lo
 				break
 			}
 			if cerr := r.ctx.Err(); cerr != nil {
-				fault = false
-				return res, cerr
+				return false, cerr
 			}
 			if len(emitted) == 0 {
 				if next, err = s.Step(next); err != nil {
-					return res, err
+					return true, err
 				}
 			} else if fv, ok := s.(ggufload.Inkling2LoopForcedVerifySession); ok {
 				if next, _, err = fv.CommitForcedSpan(r.ctx, next, emitted); err != nil {
-					return res, err
+					return true, err
 				}
 			} else {
 				batch := make([]int, 1+len(emitted))
 				batch[0] = next
 				copy(batch[1:], emitted)
 				if next, err = s.Prefill(r.ctx, batch); err != nil {
-					return res, err
+					return true, err
 				}
 			}
 		} else {
 			if next, err = s.Step(next); err != nil {
-				return res, err
+				return true, err
 			}
 		}
 		if cerr := r.ctx.Err(); cerr != nil {
-			fault = false
-			return res, cerr
+			return false, cerr
 		}
 		if hasLogits && (r.sample != nil || maskFn != nil) {
 			if next, err = selectInkling2NextToken(ls, r.sample, maskFn); err != nil {
-				return res, err
+				return true, err
 			}
 		}
 	}
-	fault = false
-	return res, nil
+	return false, nil
 }
 
 // inkling2ServeSpecDecode runs greedy speculative decode on a session that
@@ -1116,35 +1118,7 @@ func (rt *serveRuntime) loadInkling2LoopModel(sf *serveFlags) bool {
 	}
 	switch {
 	case metal:
-		sz, err := serveInkling2ResidentSizingOf(path, envLookup)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "fak serve:", err)
-			os.Exit(2)
-		}
-		m, be, err := openInkling2MetalResident(path)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "fak serve: inkling2 resident Metal load:", err)
-			os.Exit(2)
-		}
-		contextTokens = sz.Ctx
-		if requestedCtx > 0 || fitAuto {
-			ggufload.Inkling2ResidentCtxPin(contextTokens)
-		}
-		if gen, decode, err = newServeInkling2GeneratorWithContext(m, be, contextTokens, serveInkling2ResidentLookup(envLookup, sz)); err != nil {
-			ggufload.Inkling2ResidentCtxPin(0)
-			_ = m.Close()
-			fmt.Fprintln(os.Stderr, "fak serve:", err)
-			os.Exit(2)
-		}
-		closer = func() error {
-			ggufload.Inkling2ResidentCtxPin(0)
-			var cerr error
-			if c, ok := gen.(io.Closer); ok {
-				cerr = c.Close()
-			}
-			return errors.Join(cerr, m.Close())
-		}
-		placement = inkling2ServeResidentPlacement(m.Arch, m.HP.Layers, m.HP.Hidden, m.HP.Passes, sz)
+		gen, decode, closer, placement, contextTokens = loadInkling2MetalResident(path, requestedCtx, fitAuto, envLookup)
 	default:
 		if rt.stopEarlyReadahead != nil {
 			rt.stopEarlyReadahead()
@@ -1250,24 +1224,8 @@ func (rt *serveRuntime) loadInkling2LoopModel(sf *serveFlags) bool {
 		os.Exit(2)
 	}
 	if metal {
-		// The first prefill compiles the target graph and pages the weights in,
-		// which outlasts a request's first-token window; pay it before readiness.
-		var warmOpen inkling2LoopSessionOpener
-		switch g := gen.(type) {
-		case *inkling2LoopEngine:
-			warmOpen = g.open
-		case *inkling2LoopBatchEngine:
-			warmOpen = g.scalarOpen
-		}
-		if warmOpen != nil {
-			tWarm := time.Now()
-			// no request ctx exists yet; an interrupt still ends the process at once
-			if err := warmInkling2Session(context.Background(), warmOpen, tok); err != nil {
-				_ = closeModel()
-				fmt.Fprintln(os.Stderr, "fak serve: inkling2 Metal warm-up:", err)
-				os.Exit(2)
-			}
-			placement += fmt.Sprintf("; warm-up %.1fs", time.Since(tWarm).Seconds())
+		if warmDur, ok := warmInkling2MetalSession(gen, tok, closeModel); ok {
+			placement += fmt.Sprintf("; warm-up %.1fs", warmDur.Seconds())
 			loadDur = time.Since(tLoad)
 		}
 	}
@@ -1281,6 +1239,60 @@ func (rt *serveRuntime) loadInkling2LoopModel(sf *serveFlags) bool {
 	rt.addStartupMessage(newServeStartupMessage("serve", "inkling2-loop", "info",
 		fmt.Sprintf("%s; context=%d model=%q (%s)", placement, contextTokens, *sf.model, decode)))
 	return true
+}
+
+func loadInkling2MetalResident(path string, requestedCtx int, fitAuto bool, envLookup func(string) (string, bool)) (agent.Inkling2LoopGenerator, string, func() error, string, int) {
+	sz, err := serveInkling2ResidentSizingOf(path, envLookup)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "fak serve:", err)
+		os.Exit(2)
+	}
+	m, be, err := openInkling2MetalResident(path)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "fak serve: inkling2 resident Metal load:", err)
+		os.Exit(2)
+	}
+	contextTokens := sz.Ctx
+	if requestedCtx > 0 || fitAuto {
+		ggufload.Inkling2ResidentCtxPin(contextTokens)
+	}
+	gen, decode, err := newServeInkling2GeneratorWithContext(m, be, contextTokens, serveInkling2ResidentLookup(envLookup, sz))
+	if err != nil {
+		ggufload.Inkling2ResidentCtxPin(0)
+		_ = m.Close()
+		fmt.Fprintln(os.Stderr, "fak serve:", err)
+		os.Exit(2)
+	}
+	closer := func() error {
+		ggufload.Inkling2ResidentCtxPin(0)
+		var cerr error
+		if c, ok := gen.(io.Closer); ok {
+			cerr = c.Close()
+		}
+		return errors.Join(cerr, m.Close())
+	}
+	placement := inkling2ServeResidentPlacement(m.Arch, m.HP.Layers, m.HP.Hidden, m.HP.Passes, sz)
+	return gen, decode, closer, placement, contextTokens
+}
+
+func warmInkling2MetalSession(gen agent.Inkling2LoopGenerator, tok *tokenizer.Tokenizer, closeModel func() error) (time.Duration, bool) {
+	var warmOpen inkling2LoopSessionOpener
+	switch g := gen.(type) {
+	case *inkling2LoopEngine:
+		warmOpen = g.open
+	case *inkling2LoopBatchEngine:
+		warmOpen = g.scalarOpen
+	}
+	if warmOpen == nil {
+		return 0, false
+	}
+	tWarm := time.Now()
+	if err := warmInkling2Session(context.Background(), warmOpen, tok); err != nil {
+		_ = closeModel()
+		fmt.Fprintln(os.Stderr, "fak serve: inkling2 Metal warm-up:", err)
+		os.Exit(2)
+	}
+	return time.Since(tWarm), true
 }
 
 func newInkling2ServeStatusProvider(modelID string, env ggufload.Inkling2ServeEnvelope, gen agent.Inkling2LoopGenerator) func() gateway.ServeStatusSnapshot {

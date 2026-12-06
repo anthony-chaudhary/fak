@@ -226,14 +226,26 @@ func runService(stdout, stderr io.Writer, args []string) int {
 		}
 		return 0
 	}
+	if rc := executeServiceAction(action, name, path, definition, stagedExecutable, exe, *stateDir, *unitDir, *principal, install, status, uninstall, systemdStatus, stdout, stderr, &result); rc != 0 {
+		return rc
+	}
+	if *asJSON {
+		_ = json.NewEncoder(stdout).Encode(result)
+	} else {
+		fmt.Fprintf(stdout, "%s %s %s\n", manager, action, path)
+	}
+	return 0
+}
+
+func executeServiceAction(action, name, path, definition, stagedExecutable, exe, stateDir, unitDir, principal string, install, status, uninstall func() error, systemdStatus func() (servicewatchdog.SystemdState, error), stdout, stderr io.Writer, result *serviceResult) int {
 	switch action {
 	case "install":
-		registryDir := filepath.Join(*stateDir, "registry")
-		if os.MkdirAll(*unitDir, 0o755) != nil || os.MkdirAll(*stateDir, 0o700) != nil || os.MkdirAll(filepath.Join(*stateDir, "logs"), 0o700) != nil {
+		registryDir := filepath.Join(stateDir, "registry")
+		if os.MkdirAll(unitDir, 0o755) != nil || os.MkdirAll(stateDir, 0o700) != nil || os.MkdirAll(filepath.Join(stateDir, "logs"), 0o700) != nil {
 			return 1
 		}
 		if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
-			if err := os.Chmod(*stateDir, 0o711); err != nil {
+			if err := os.Chmod(stateDir, 0o711); err != nil {
 				fmt.Fprintln(stderr, "fak service: prepare state traversal:", err)
 				return 1
 			}
@@ -249,11 +261,11 @@ func runService(stdout, stderr io.Writer, args []string) int {
 			}
 		}
 		if runtime.GOOS == "darwin" {
-			if err := chownServiceStateExcept(*stateDir, *principal, registryDir); err != nil {
+			if err := chownServiceStateExcept(stateDir, principal, registryDir); err != nil {
 				fmt.Fprintln(stderr, "fak service: prepare launchd state:", err)
 				return 1
 			}
-			if err := os.Chmod(*stateDir, 0o711); err != nil {
+			if err := os.Chmod(stateDir, 0o711); err != nil {
 				fmt.Fprintln(stderr, "fak service: preserve registry traversal:", err)
 				return 1
 			}
@@ -302,11 +314,6 @@ func runService(stdout, stderr io.Writer, args []string) int {
 	default:
 		serviceUsage(stderr)
 		return 2
-	}
-	if *asJSON {
-		_ = json.NewEncoder(stdout).Encode(result)
-	} else {
-		fmt.Fprintf(stdout, "%s %s %s\n", manager, action, path)
 	}
 	return 0
 }

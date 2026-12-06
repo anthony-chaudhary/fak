@@ -116,71 +116,8 @@ func runRoute(stdout, stderr io.Writer, argv []string) int {
 		return 2
 	}
 
-	switch {
-	case *winrateRouter != "":
-		pair := modelroute.ModelPair{Weak: "weak", Strong: *frontier}
-		if pair.Strong == "" {
-			pair.Strong = "strong"
-		}
-		mf := &modelroute.MFWinRateRouter{
-			ModelEmbed: map[string][]float64{pair.Weak: {0.1, 0.2}, pair.Strong: {0.8, 0.9}},
-			Classifier: []float64{0.5, 0.5},
-		}
-		scorer := mfWinRateScorer{mf: mf, pair: pair}
-		subj := modelroute.Subject{Aspect: modelroute.Aspect(*aspect), Tool: *tool, PromptTokens: *promptTokens}
-		thr, err := modelroute.CalibrateThreshold(scorer, []modelroute.Subject{subj}, *strongPct)
-		if err != nil {
-			fmt.Fprintln(stderr, "fak route:", err)
-			return 1
-		}
-		tr := modelroute.ThresholdRouter{Name: *winrateRouter, Scorer: scorer, Pair: pair, Threshold: thr}
-		chosen, err := tr.Route(subj)
-		if err != nil {
-			fmt.Fprintln(stderr, "fak route:", err)
-			return 1
-		}
-		fmt.Fprintf(stdout, "winrate_router=%s threshold=%.4f chosen=%s\n", tr.Name, tr.Threshold, chosen)
-		return 0
-	case *dump:
-		stdout.Write(modelroute.DefaultManifest().JSON())
-		return 0
-	case *check != "":
-		m, err := modelroute.LoadManifest(*check)
-		if err != nil {
-			fmt.Fprintln(stderr, "fak route:", err)
-			return 1
-		}
-		fmt.Fprintf(stdout, "OK  %s  (manifest valid; %d rule(s), fail-closed default -> %s)\n\n%s",
-			*check, len(m.Rules), m.Default.Primary(), routeSummary(m, book, *frontier))
-		return 0
-	case *accountsDump:
-		stdout.Write(modelroute.DefaultRoster().JSON())
-		return 0
-	case *accountsCheck != "":
-		r, err := modelroute.LoadRoster(*accountsCheck)
-		if err != nil {
-			fmt.Fprintln(stderr, "fak route:", err)
-			return 1
-		}
-		fmt.Fprintf(stdout, "OK  %s  (roster valid; %d account(s), %d binding(s), default -> %s)\n\n%s",
-			*accountsCheck, len(r.Accounts), len(r.Bindings), orDash(r.Default), accountSurface(r, r.Readiness(nil)))
-		return 0
-	case *accountsStatus != "":
-		r, err := modelroute.LoadRoster(*accountsStatus)
-		if err != nil {
-			fmt.Fprintln(stderr, "fak route:", err)
-			return 1
-		}
-		report := r.Readiness(nil)
-		if *asJSON {
-			b, _ := json.MarshalIndent(report, "", "  ")
-			fmt.Fprintln(stdout, string(b))
-			return 0
-		}
-		fmt.Fprint(stdout, accountReadinessSurface(report))
-		return 0
-	case *accountsCover != "":
-		return runAccountsCover(stdout, stderr, *accountsCover, *asJSON)
+	if handled, rc := runRouteStaticSubcommand(stdout, stderr, book, *winrateRouter, *frontier, *aspect, *tool, *check, *accountsCheck, *accountsStatus, *accountsCover, *promptTokens, *strongPct, *dump, *accountsDump, *asJSON); handled {
+		return rc
 	}
 
 	// Resolve the manifest: an explicit file, else the built-in default.
@@ -283,6 +220,76 @@ func runRoute(stdout, stderr io.Writer, argv []string) int {
 	}
 	printRoute(stdout, d, red, sav, bound)
 	return 0
+}
+
+func runRouteStaticSubcommand(stdout, stderr io.Writer, book modelroute.PriceBook, winrateRouter, frontier, aspect, tool, check, accountsCheck, accountsStatus, accountsCover string, promptTokens int, strongPct float64, dump, accountsDump, asJSON bool) (bool, int) {
+	switch {
+	case winrateRouter != "":
+		pair := modelroute.ModelPair{Weak: "weak", Strong: frontier}
+		if pair.Strong == "" {
+			pair.Strong = "strong"
+		}
+		mf := &modelroute.MFWinRateRouter{
+			ModelEmbed: map[string][]float64{pair.Weak: {0.1, 0.2}, pair.Strong: {0.8, 0.9}},
+			Classifier: []float64{0.5, 0.5},
+		}
+		scorer := mfWinRateScorer{mf: mf, pair: pair}
+		subj := modelroute.Subject{Aspect: modelroute.Aspect(aspect), Tool: tool, PromptTokens: promptTokens}
+		thr, err := modelroute.CalibrateThreshold(scorer, []modelroute.Subject{subj}, strongPct)
+		if err != nil {
+			fmt.Fprintln(stderr, "fak route:", err)
+			return true, 1
+		}
+		tr := modelroute.ThresholdRouter{Name: winrateRouter, Scorer: scorer, Pair: pair, Threshold: thr}
+		chosen, err := tr.Route(subj)
+		if err != nil {
+			fmt.Fprintln(stderr, "fak route:", err)
+			return true, 1
+		}
+		fmt.Fprintf(stdout, "winrate_router=%s threshold=%.4f chosen=%s\n", tr.Name, tr.Threshold, chosen)
+		return true, 0
+	case dump:
+		stdout.Write(modelroute.DefaultManifest().JSON())
+		return true, 0
+	case check != "":
+		m, err := modelroute.LoadManifest(check)
+		if err != nil {
+			fmt.Fprintln(stderr, "fak route:", err)
+			return true, 1
+		}
+		fmt.Fprintf(stdout, "OK  %s  (manifest valid; %d rule(s), fail-closed default -> %s)\n\n%s",
+			check, len(m.Rules), m.Default.Primary(), routeSummary(m, book, frontier))
+		return true, 0
+	case accountsDump:
+		stdout.Write(modelroute.DefaultRoster().JSON())
+		return true, 0
+	case accountsCheck != "":
+		r, err := modelroute.LoadRoster(accountsCheck)
+		if err != nil {
+			fmt.Fprintln(stderr, "fak route:", err)
+			return true, 1
+		}
+		fmt.Fprintf(stdout, "OK  %s  (roster valid; %d account(s), %d binding(s), default -> %s)\n\n%s",
+			accountsCheck, len(r.Accounts), len(r.Bindings), orDash(r.Default), accountSurface(r, r.Readiness(nil)))
+		return true, 0
+	case accountsStatus != "":
+		r, err := modelroute.LoadRoster(accountsStatus)
+		if err != nil {
+			fmt.Fprintln(stderr, "fak route:", err)
+			return true, 1
+		}
+		report := r.Readiness(nil)
+		if asJSON {
+			b, _ := json.MarshalIndent(report, "", "  ")
+			fmt.Fprintln(stdout, string(b))
+			return true, 0
+		}
+		fmt.Fprint(stdout, accountReadinessSurface(report))
+		return true, 0
+	case accountsCover != "":
+		return true, runAccountsCover(stdout, stderr, accountsCover, asJSON)
+	}
+	return false, 0
 }
 
 // parseLabels turns "k=v,k2=v2" into a map. Malformed pairs are skipped.

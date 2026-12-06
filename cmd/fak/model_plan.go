@@ -168,59 +168,7 @@ func runModelPlan(stdout, stderr io.Writer, args []string) int {
 		device = int64(deviceSpecRow.VRAMGiB * (1 << 30))
 	}
 	if isV41 {
-		// Do not infer this split-device capacity from the host running the CLI.
-		// No artifact download, payload load, hardware probe or serve admission.
-		if *memory != "split" || *local == "disable" || *hfConfig == "" || *hfIndex == "" {
-			fmt.Fprintln(stderr, "fak model plan: V4.1 requires --memory split, --hf-config, --hf-index and local loading enabled")
-			return 2
-		}
-		workspace, ok := toBytes("workspace-gib", *workspaceGiB)
-		if !ok {
-			return 2
-		}
-		f, err := os.Open(*hfConfig)
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return 1
-		}
-		// Config is metadata. Refuse trailing data and oversized inputs.
-		data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
-		closeErr := f.Close()
-		if err != nil || closeErr != nil || len(data) > 1<<20 {
-			fmt.Fprintln(stderr, "fak model plan: config read failed or exceeds 1MiB")
-			return 1
-		}
-		index, err := os.Open(*hfIndex)
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return 1
-		}
-		hash := sha256.New()
-		n, readErr := io.Copy(hash, io.LimitReader(index, (8<<20)+1))
-		indexCloseErr := index.Close()
-		if readErr != nil || indexCloseErr != nil || n > 8<<20 {
-			fmt.Fprintln(stderr, "fak model plan: index read failed or exceeds8MiB")
-			return 1
-		}
-		plan, planErr := v41.PlanDeepSeekV41Placement(data, v41.V41PlacementTarget{CheckpointRevision: *revision, IndexSHA256: hex.EncodeToString(hash.Sum(nil)), GPUs: *gpus, DeviceBytes: device, HostBytes: host, NVMeBytes: disk, ContextTokens: *contextTokens, WorkspaceBytes: workspace})
-		if *jsonOut {
-			enc := json.NewEncoder(stdout)
-			enc.SetIndent("", "  ")
-			if err := enc.Encode(plan); err != nil {
-				fmt.Fprintln(stderr, err)
-				return 1
-			}
-		} else {
-			fmt.Fprintf(stdout, "V4.1 offline placement only: device=%d host=%d streamed=%d spill_layers=%d effective_kv=%s\n", plan.Device.Total(), plan.Host.Total(), plan.StreamedBytes, plan.SpillLayers, plan.EffectiveKVPrecision)
-			for _, limit := range plan.Limitations {
-				fmt.Fprintln(stdout, limit)
-			}
-		}
-		if planErr != nil {
-			fmt.Fprintln(stderr, planErr)
-			return 3
-		}
-		return 0
+		return runV41ModelPlan(stdout, stderr, *memory, *local, *hfConfig, *hfIndex, *revision, *gpus, *contextTokens, device, host, disk, *workspaceGiB, *jsonOut, toBytes)
 	}
 	var hostCeilingNote string
 	if device == 0 || (host == 0 && *memory == "split" && !(runtime.GOOS == "darwin" && runtime.GOARCH == "arm64")) {
@@ -289,6 +237,59 @@ func runModelPlan(stdout, stderr io.Writer, args []string) int {
 			verdict = "FIT"
 		}
 		fmt.Fprintf(stdout, "  %-6s %-22s %s\n", verdict, c.ID, strings.Join(c.Reasons, "; "))
+	}
+	return 0
+}
+
+func runV41ModelPlan(stdout, stderr io.Writer, memory, local, hfConfig, hfIndex, revision string, gpus, contextTokens int, device, host, disk int64, workspaceGiB float64, jsonOut bool, toBytes func(string, float64) (int64, bool)) int {
+	if memory != "split" || local == "disable" || hfConfig == "" || hfIndex == "" {
+		fmt.Fprintln(stderr, "fak model plan: V4.1 requires --memory split, --hf-config, --hf-index and local loading enabled")
+		return 2
+	}
+	workspace, ok := toBytes("workspace-gib", workspaceGiB)
+	if !ok {
+		return 2
+	}
+	f, err := os.Open(hfConfig)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+	closeErr := f.Close()
+	if err != nil || closeErr != nil || len(data) > 1<<20 {
+		fmt.Fprintln(stderr, "fak model plan: config read failed or exceeds 1MiB")
+		return 1
+	}
+	index, err := os.Open(hfIndex)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	hash := sha256.New()
+	n, readErr := io.Copy(hash, io.LimitReader(index, (8<<20)+1))
+	indexCloseErr := index.Close()
+	if readErr != nil || indexCloseErr != nil || n > 8<<20 {
+		fmt.Fprintln(stderr, "fak model plan: index read failed or exceeds8MiB")
+		return 1
+	}
+	plan, planErr := v41.PlanDeepSeekV41Placement(data, v41.V41PlacementTarget{CheckpointRevision: revision, IndexSHA256: hex.EncodeToString(hash.Sum(nil)), GPUs: gpus, DeviceBytes: device, HostBytes: host, NVMeBytes: disk, ContextTokens: contextTokens, WorkspaceBytes: workspace})
+	if jsonOut {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(plan); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	} else {
+		fmt.Fprintf(stdout, "V4.1 offline placement only: device=%d host=%d streamed=%d spill_layers=%d effective_kv=%s\n", plan.Device.Total(), plan.Host.Total(), plan.StreamedBytes, plan.SpillLayers, plan.EffectiveKVPrecision)
+		for _, limit := range plan.Limitations {
+			fmt.Fprintln(stdout, limit)
+		}
+	}
+	if planErr != nil {
+		fmt.Fprintln(stderr, planErr)
+		return 3
 	}
 	return 0
 }
