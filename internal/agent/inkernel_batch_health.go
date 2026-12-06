@@ -115,33 +115,47 @@ func (h *batchStepHealth) floor() time.Duration {
 // floor only moves down, so a slow regime cannot inflate the budget that
 // guards the batched path). It reports the value the sample replaced, so
 // callers can witness a seed versus a lowering.
-func (h *batchStepHealth) foldFloor(per int64) (old int64, changed bool) {
+type floorTransition uint8
+
+const (
+	floorTransitionNone floorTransition = iota
+	floorTransitionSeed
+	floorTransitionUpdate
+)
+
+func (h *batchStepHealth) foldFloor(per int64) (old int64, transition floorTransition) {
 	for {
 		cur := h.p.batchSerialPerLaneNS.Load()
 		if cur == 0 {
-			// First sample into an unknown floor: open the calibration window.
 			h.p.batchSeedCalibrating.Store(true)
 			h.p.batchSeedSamples.Store(1)
 			if h.p.batchSerialPerLaneNS.CompareAndSwap(cur, per) {
-				return cur, true
+				if batchStepSeedSamples <= 1 {
+					return cur, floorTransitionSeed
+				}
+				return cur, floorTransitionNone
 			}
 			continue
 		}
 		if h.p.batchSeedCalibrating.Load() && h.p.batchSeedSamples.Load() < batchStepSeedSamples {
-			h.p.batchSeedSamples.Add(1)
+			n := h.p.batchSeedSamples.Add(1)
+			tr := floorTransitionNone
+			if n == batchStepSeedSamples {
+				tr = floorTransitionSeed
+			}
 			if per <= cur {
-				return cur, false
+				return cur, tr
 			}
 			if h.p.batchSerialPerLaneNS.CompareAndSwap(cur, per) {
-				return cur, true
+				return cur, tr
 			}
 			continue
 		}
 		if cur <= per {
-			return cur, false
+			return cur, floorTransitionNone
 		}
 		if h.p.batchSerialPerLaneNS.CompareAndSwap(cur, per) {
-			return cur, true
+			return cur, floorTransitionUpdate
 		}
 	}
 }
@@ -158,24 +172,26 @@ func (h *batchStepHealth) observeSerial(d time.Duration, lanes int) {
 	if per <= 0 {
 		return
 	}
-	old, changed := h.foldFloor(per)
-	h.witnessFloor(per, old, changed, lanes, "serial")
+	old, transition := h.foldFloor(per)
+	h.witnessFloor(per, old, transition, lanes, "serial")
 }
 
 // witnessFloor emits the typed policy lines: one floor_seed when the
 // calibration window closes (the MAX of its samples becomes the armed floor),
 // and floor_update when a post-calibration sample lowers the floor. Pure
 // observation under FAK_BATCH_DIAG=1.
-func (h *batchStepHealth) witnessFloor(per, old int64, changed bool, lanes int, source string) {
-	if h == nil || !batchHealthDiagEnabled || !changed {
+func (h *batchStepHealth) witnessFloor(per, old int64, transition floorTransition, lanes int, source string) {
+	if h == nil || !batchHealthDiagEnabled || transition == floorTransitionNone {
 		return
 	}
-	switch {
-	case h.p.batchSeedSamples.Load() == batchStepSeedSamples:
+	switch transition {
+	case floorTransitionSeed:
 		fmt.Fprintf(os.Stderr, "fak_batch_health floor_seed_ns=%d source=calibration-max samples=%d last_sample=%s lanes=%d\n",
 			h.p.batchSerialPerLaneNS.Load(), batchStepSeedSamples, source, lanes)
-	case h.p.batchSeedSamples.Load() > batchStepSeedSamples && !h.degraded:
-		fmt.Fprintf(os.Stderr, "fak_batch_health floor_update_ns=%d old_ns=%d source=%s lanes=%d\n", per, old, source, lanes)
+	case floorTransitionUpdate:
+		if !h.degraded {
+			fmt.Fprintf(os.Stderr, "fak_batch_health floor_update_ns=%d old_ns=%d source=%s lanes=%d\n", per, old, source, lanes)
+		}
 	}
 }
 
@@ -215,8 +231,8 @@ func (h *batchStepHealth) observeBatched(d time.Duration, lanes int) {
 		if per.Nanoseconds() <= 0 {
 			return
 		}
-		old, changed := h.foldFloor(per.Nanoseconds())
-		h.witnessFloor(per.Nanoseconds(), old, changed, lanes, "batched")
+		old, transition := h.foldFloor(per.Nanoseconds())
+		h.witnessFloor(per.Nanoseconds(), old, transition, lanes, "batched")
 		return
 	}
 	if per > floor*time.Duration(h.marginNum)/1000 {
@@ -241,8 +257,8 @@ func (h *batchStepHealth) observeBatched(d time.Duration, lanes int) {
 	if per.Nanoseconds() <= 0 {
 		return
 	}
-	old, changed := h.foldFloor(per.Nanoseconds())
-	h.witnessFloor(per.Nanoseconds(), old, changed, lanes, "batched")
+	old, transition := h.foldFloor(per.Nanoseconds())
+	h.witnessFloor(per.Nanoseconds(), old, transition, lanes, "batched")
 }
 
 // probeDue reports whether the next step should be a serial probe (floor
