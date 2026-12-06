@@ -227,6 +227,7 @@ func HotReloadCUDAKernel(ctx context.Context, req CUDAHotReloadRequest) (CUDAHot
 		sharedMemBytes: req.SharedMemBytes,
 		digest:         digest,
 	})
+	C.fcuda_graph_reset()
 	receipt.Generation = newGen
 	receipt.Status = "applied"
 	receipt.Launches = uint64(C.fcuda_hotreload_launches(C.int(slotIdx)))
@@ -593,6 +594,7 @@ func RollbackCUDAKernel(_ context.Context, op string, targetGen int) (CUDAHotRel
 	if err := restoreCUDAHotReloadSlotLocked(slotIdx, target); err != nil {
 		return CUDAHotReloadReceipt{Op: opName, Generation: curr.generation, Status: "rejected", Reason: err.Error()}, err
 	}
+	C.fcuda_graph_reset()
 	slotState.history = slotState.history[:targetIdx+1]
 	return CUDAHotReloadReceipt{
 		Op:                 opName,

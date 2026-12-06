@@ -4,6 +4,8 @@ package compute
 
 import (
 	"context"
+	"math"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -148,5 +150,109 @@ extern "C" __global__ void k_rmsnorm(const float *X, const float *W, float *Y, i
 	}
 	if _, err := RollbackCUDAKernel(ctx, "rmsnorm", 0); err != nil {
 		t.Fatalf("RollbackCUDAKernel: %v", err)
+	}
+}
+
+func TestCUDAHotReloadGraphRecapture(t *testing.T) {
+	ctx := context.Background()
+	avail, _ := CUDAHotReloadStatus()
+	if !avail {
+		t.Skip("CUDA driver API unavailable on this host")
+	}
+	gr := cudaOrSkip(t)
+	be := gr
+	restoreGraph := withGraphEnabled(true)
+	defer restoreGraph()
+	defer func() {
+		_, _ = RollbackCUDAKernel(ctx, "rmsnorm", 0)
+	}()
+
+	const rows, n = 4, 256
+	xData := make([]float32, rows*n)
+	wData := make([]float32, n)
+	for i := range xData {
+		xData[i] = float32((i%17)-8) * 0.125
+	}
+	for i := range wData {
+		wData[i] = 1.0 + float32(i%7)*0.05
+	}
+	xDev := be.Upload(NewF32(Default(), []int{rows, n}, xData), F32)
+	wDev := be.Upload(NewF32(Default(), []int{n}, wData), F32)
+	defer be.Recycle()
+
+	runGraphStep := func() []float32 {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		_ = be.RMSNorm(xDev, wDev, 1e-5)
+		be.Recycle()
+		captured := gr.GraphBegin()
+		if !captured {
+			t.Fatalf("GraphBegin returned false")
+		}
+		out := be.RMSNorm(xDev, wDev, 1e-5)
+		gr.GraphEndLaunch()
+		res := append([]float32(nil), be.Read(out)...)
+		be.Recycle()
+		return res
+	}
+
+	baseOut := runGraphStep()
+
+	kernelSrc := `
+extern "C" __global__ void k_rmsnorm(const float *X, const float *W, float *Y, int rows, int n, float eps) {
+  int r = blockIdx.x;
+  if (r >= rows) return;
+  const float *x = X + (size_t)r * n;
+  float *y = Y + (size_t)r * n;
+  __shared__ float red[256];
+  float local = 0.f;
+  for (int i = threadIdx.x; i < n; i += blockDim.x) local += x[i] * x[i];
+  red[threadIdx.x] = local;
+  __syncthreads();
+  for (int s = blockDim.x / 2; s > 0; s >>= 1) {
+    if (threadIdx.x < s) red[threadIdx.x] += red[threadIdx.x + s];
+    __syncthreads();
+  }
+  float inv = rsqrtf(red[0] / (float)n + eps);
+  for (int i = threadIdx.x; i < n; i += blockDim.x) y[i] = x[i] * inv * W[i];
+}
+`
+	rec, err := HotReloadCUDAKernel(ctx, CUDAHotReloadRequest{
+		Op:         "rmsnorm",
+		SourceCode: kernelSrc,
+		Symbol:     "k_rmsnorm",
+		BlockDim:   256,
+	})
+	if err != nil || rec.Status != "applied" {
+		t.Fatalf("HotReloadCUDAKernel: rec=%+v err=%v", rec, err)
+	}
+
+	launchesBefore := rec.Launches
+	swappedOut := runGraphStep()
+	_, statuses := CUDAHotReloadStatus()
+	launchesAfter := statuses[cudaHRSlotRMSNorm].Launches
+	if launchesAfter <= launchesBefore {
+		t.Fatalf("expected recaptured graph to launch hot-reloaded kernel: before=%d after=%d", launchesBefore, launchesAfter)
+	}
+	for i := range baseOut {
+		if d := math.Abs(float64(baseOut[i] - swappedOut[i])); d > 1e-4 {
+			t.Fatalf("swapped graph output[%d] diff=%g > 1e-4", i, d)
+		}
+	}
+
+	rb, err := RollbackCUDAKernel(ctx, "rmsnorm", 0)
+	if err != nil || rb.Status != "rolled_back" {
+		t.Fatalf("RollbackCUDAKernel: rec=%+v err=%v", rb, err)
+	}
+	launchesAtRB := rb.Launches
+	rolledBackOut := runGraphStep()
+	_, statusesAfterRB := CUDAHotReloadStatus()
+	if statusesAfterRB[cudaHRSlotRMSNorm].Launches != launchesAtRB {
+		t.Fatalf("expected rollback graph recapture to use builtin kernel: atRB=%d after=%d", launchesAtRB, statusesAfterRB[cudaHRSlotRMSNorm].Launches)
+	}
+	for i := range baseOut {
+		if d := math.Abs(float64(baseOut[i] - rolledBackOut[i])); d > 1e-4 {
+			t.Fatalf("rolled-back graph output[%d] diff=%g > 1e-4", i, d)
+		}
 	}
 }

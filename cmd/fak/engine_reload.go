@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anthony-chaudhary/fak/internal/compute"
+	"github.com/anthony-chaudhary/fak/internal/gateway"
 	"github.com/anthony-chaudhary/fak/pkg/enginekit"
 	"github.com/anthony-chaudhary/fak/pkg/enginekit/climb"
 )
@@ -50,7 +52,13 @@ func runEngineComponents(stdout, stderr io.Writer, argv []string) int {
 		return 2
 	}
 
-	status, raw, err := doEngineJSONRequest(http.MethodGet, normalizeEngineURL(*addr)+"/v1/engine/components", nil)
+	baseURL := normalizeEngineURL(*addr)
+	status, raw, err := doEngineJSONRequest(http.MethodGet, baseURL+"/v1/engine/components", nil)
+	usedFakAPI := false
+	if err == nil && status == http.StatusNotFound {
+		status, raw, err = doEngineJSONRequest(http.MethodGet, baseURL+"/v1/fak/components", nil)
+		usedFakAPI = true
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "fak engine components: %v\n", err)
 		return 1
@@ -61,7 +69,12 @@ func runEngineComponents(stdout, stderr io.Writer, argv []string) int {
 	}
 
 	var inv enginekit.ComponentInventory
-	if err := json.Unmarshal(raw, &inv); err != nil {
+	if usedFakAPI {
+		inv, err = decodeFakComponentInventory(raw)
+	} else {
+		err = json.Unmarshal(raw, &inv)
+	}
+	if err != nil {
 		fmt.Fprintf(stderr, "fak engine components: decode response: %v\n", err)
 		return 1
 	}
@@ -111,14 +124,14 @@ func runEngineReload(stdout, stderr io.Writer, argv []string) int {
 		RollbackOnRegression: *rollbackOnReg,
 		DryRun:               *dryRun,
 	}
-	status, raw, err := doEngineJSONRequest(http.MethodPost, normalizeEngineURL(*addr)+"/v1/engine/components/reload", reqBody)
+	status, raw, usedFakAPI, err := doEngineReloadRequest(normalizeEngineURL(*addr), reqBody)
 	if err != nil {
 		fmt.Fprintf(stderr, "fak engine reload: %v\n", err)
 		return 1
 	}
 
-	var receipt enginekit.HotReloadReceipt
-	if (status == http.StatusOK || status == http.StatusConflict) && json.Unmarshal(raw, &receipt) == nil && receipt.Status != "" {
+	receipt, ok := decodeHotReloadReceipt(status, raw, usedFakAPI)
+	if ok {
 		if *asJSON {
 			if code := writeJSONLine(stdout, stderr, receipt); code != 0 {
 				return code
@@ -143,18 +156,30 @@ func runEngineRollback(stdout, stderr io.Writer, argv []string) int {
 	fs := flag.NewFlagSet("fak engine rollback", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	addr := fs.String("url", "", "live enginekit HTTP base URL")
+	component := fs.String("component", "", "component ID for /v1/fak/components/rollback (default: cuda-kernel)")
 	generation := fs.Int("generation", 0, "target generation to roll back to (0 for previous)")
 	asJSON := fs.Bool("json", false, "emit machine-readable JSON")
 	if err := fs.Parse(argv); err != nil {
 		return 2
 	}
 	if fs.NArg() != 0 || strings.TrimSpace(*addr) == "" {
-		fmt.Fprintln(stderr, "usage: fak engine rollback --url <addr> [--generation N] [--json]")
+		fmt.Fprintln(stderr, "usage: fak engine rollback --url <addr> [--component <id>] [--generation N] [--json]")
 		return 2
 	}
 
+	baseURL := normalizeEngineURL(*addr)
 	reqBody := map[string]int{"generation": *generation}
-	status, raw, err := doEngineJSONRequest(http.MethodPost, normalizeEngineURL(*addr)+"/v1/engine/components/rollback", reqBody)
+	status, raw, err := doEngineJSONRequest(http.MethodPost, baseURL+"/v1/engine/components/rollback", reqBody)
+	usedFakAPI := false
+	if err == nil && status == http.StatusNotFound {
+		compID := strings.TrimSpace(*component)
+		if compID == "" {
+			compID = "cuda-kernel"
+		}
+		fakReq := map[string]any{"component_id": compID, "generation": *generation}
+		status, raw, err = doEngineJSONRequest(http.MethodPost, baseURL+"/v1/fak/components/rollback", fakReq)
+		usedFakAPI = true
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "fak engine rollback: %v\n", err)
 		return 1
@@ -164,9 +189,9 @@ func runEngineRollback(stdout, stderr io.Writer, argv []string) int {
 		return 1
 	}
 
-	var receipt enginekit.HotReloadReceipt
-	if err := json.Unmarshal(raw, &receipt); err != nil {
-		fmt.Fprintf(stderr, "fak engine rollback: decode response: %v\n", err)
+	receipt, ok := decodeHotReloadReceipt(status, raw, usedFakAPI)
+	if !ok {
+		fmt.Fprintf(stderr, "fak engine rollback: decode response: unexpected payload\n")
 		return 1
 	}
 	if *asJSON {
@@ -246,13 +271,13 @@ func runEngineWatch(stdout, stderr io.Writer, argv []string) int {
 			RequireParity:        *parity,
 			RollbackOnRegression: *rollbackOnReg,
 		}
-		status, raw, err := doEngineJSONRequest(http.MethodPost, normalizeEngineURL(*addr)+"/v1/engine/components/reload", reqBody)
+		status, raw, usedFakAPI, err := doEngineReloadRequest(normalizeEngineURL(*addr), reqBody)
 		if err != nil {
 			fmt.Fprintf(stderr, "fak engine watch: %v\n", err)
 			continue
 		}
-		var receipt enginekit.HotReloadReceipt
-		if (status == http.StatusOK || status == http.StatusConflict) && json.Unmarshal(raw, &receipt) == nil && receipt.Status != "" {
+		receipt, ok := decodeHotReloadReceipt(status, raw, usedFakAPI)
+		if ok {
 			if *asJSON {
 				_ = writeJSONLine(stdout, stderr, receipt)
 			} else {
@@ -284,6 +309,95 @@ func normalizeEngineURL(raw string) string {
 		u = "http://" + u
 	}
 	return u
+}
+
+func doEngineReloadRequest(baseURL string, reqBody enginekit.HotReloadRequest) (int, []byte, bool, error) {
+	status, raw, err := doEngineJSONRequest(http.MethodPost, baseURL+"/v1/engine/components/reload", reqBody)
+	if err != nil || status != http.StatusNotFound {
+		return status, raw, false, err
+	}
+	op := ""
+	sym := ""
+	if reqBody.Config != nil {
+		op = strings.TrimSpace(reqBody.Config[enginekit.ConfigKernelSlot])
+		if op == "" {
+			op = strings.TrimSpace(reqBody.Config["op"])
+		}
+		sym = strings.TrimSpace(reqBody.Config[enginekit.ConfigKernelEntry])
+		if sym == "" {
+			sym = strings.TrimSpace(reqBody.Config["symbol"])
+		}
+	}
+	parity := reqBody.RequireParity
+	payload := compute.CUDAHotReloadRequest{
+		Op:         op,
+		SourcePath: reqBody.SourcePath,
+		Symbol:     sym,
+		Parity:     &parity,
+	}
+	fakReq := map[string]any{
+		"component_id": reqBody.ComponentID,
+		"payload":      payload,
+	}
+	status, raw, err = doEngineJSONRequest(http.MethodPost, baseURL+"/v1/fak/components/reload", fakReq)
+	return status, raw, true, err
+}
+
+func decodeFakComponentInventory(raw []byte) (enginekit.ComponentInventory, error) {
+	var list gateway.ComponentListResponse
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return enginekit.ComponentInventory{}, err
+	}
+	inv := enginekit.ComponentInventory{
+		EngineID:   "fak-serve",
+		Components: make([]enginekit.ComponentState, 0, len(list.Components)),
+	}
+	for _, c := range list.Components {
+		if c.Generation > inv.Generation {
+			inv.Generation = c.Generation
+		}
+		inv.Components = append(inv.Components, enginekit.ComponentState{
+			Component: enginekit.Component{
+				ID:    c.ComponentID,
+				Plane: enginekit.EnginePlane(c.Plane),
+			},
+			Generation:     c.Generation,
+			ArtifactDigest: c.Source,
+		})
+	}
+	return inv, nil
+}
+
+func decodeHotReloadReceipt(status int, raw []byte, usedFakAPI bool) (enginekit.HotReloadReceipt, bool) {
+	if status != http.StatusOK && status != http.StatusConflict {
+		return enginekit.HotReloadReceipt{}, false
+	}
+	if !usedFakAPI {
+		var receipt enginekit.HotReloadReceipt
+		if json.Unmarshal(raw, &receipt) == nil && receipt.Status != "" {
+			return receipt, true
+		}
+		return enginekit.HotReloadReceipt{}, false
+	}
+	var res gateway.ComponentReloadResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return enginekit.HotReloadReceipt{}, false
+	}
+	receipt := enginekit.HotReloadReceipt{
+		ComponentID:    res.ComponentID,
+		Plane:          enginekit.EnginePlane(res.Plane),
+		Generation:     res.Generation,
+		ArtifactDigest: res.Digest,
+	}
+	switch {
+	case res.Reloaded:
+		receipt.Status = enginekit.HotReloadApplied
+	case res.RolledBack:
+		receipt.Status = enginekit.HotReloadRolledBack
+	default:
+		return enginekit.HotReloadReceipt{}, false
+	}
+	return receipt, true
 }
 
 func doEngineJSONRequest(method, url string, body any) (int, []byte, error) {
