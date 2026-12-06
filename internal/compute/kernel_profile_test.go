@@ -1258,7 +1258,8 @@ var cudaKernelOtherAllowlist = map[string]bool{
 	"quantize_mmq_q8_1_d2s6": true, "quantize_mmq_q8_1_d4": true, "q56k_mmq_quantize": true,
 	// Engram row gathers/dequantization and poisoned-output status publication.
 	"v41_eg_q5": true, "v41_eg_q2": true, "v41_eg_f32": true, "v41_eg_rows": true,
-	"v41_eg_iq4nl": true, "v41_eg_iq4nl_row": true, "v41_eg_iq4nl_poison": true,
+	"k_ink2_expert_pair_plan": true,
+	"v41_eg_iq4nl":            true, "v41_eg_iq4nl_row": true, "v41_eg_iq4nl_poison": true,
 	// Inkling-2 causal short convolution and its history commit: no conv class.
 	"k_ink2_conv": true, "k_ink2p_conv": true, "k_ink2p_conv_commit": true, "k_ink2m_conv": true,
 	// Inkling-2 softmax state mix, MoE routing, SITU activation and weighted combine.
@@ -1398,11 +1399,11 @@ func cudaProfileRecycleMethod(t *testing.T) string {
 	if start < 0 {
 		t.Fatal("Recycle source missing")
 	}
-	end := strings.Index(src[start:], "\n// compactTransientLocked")
+	end := strings.Index(src[start:], "\n}\n")
 	if end < 0 {
 		t.Fatal("Recycle source boundary missing")
 	}
-	return src[start : start+end]
+	return src[start : start+end+2]
 }
 
 // fak-test:runtime fast est=10ms lane=default

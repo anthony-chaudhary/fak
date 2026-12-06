@@ -107,7 +107,7 @@ func TestSelectVulkanQ4KFusionRequiresExactConditions(t *testing.T) {
 
 // fak-test:runtime fast est=1ms lane=default
 func TestVulkanQ4KFusionNativeGateMatchesSelectorContract(t *testing.T) {
-	raw, err := os.ReadFile("vulkan.go")
+	raw, err := os.ReadFile("vulkan_helpers.go")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestVulkanQ4KFusionNativeGateMatchesSelectorContract(t *testing.T) {
 	}
 	for _, clause := range requiredClauses {
 		if !strings.Contains(source, clause) {
-			t.Errorf("vulkan.go missing required selector contract clause %q", clause)
+			t.Errorf("vulkan_helpers.go missing required selector contract clause %q", clause)
 		}
 	}
 

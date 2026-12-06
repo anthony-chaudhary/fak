@@ -148,7 +148,7 @@ func TestCUDAIQWeightCapability(t *testing.T) {
 	}
 	root := findRepoRootForTest(t, wd)
 	source := ""
-	for _, name := range []string{"cuda.go", "cuda_residency.go"} {
+	for _, name := range []string{"cuda.go", "cuda_residency.go", "cuda_helpers.go"} {
 		data, err := os.ReadFile(filepath.Join(root, "internal", "compute", name))
 		if err != nil {
 			t.Fatal(err)

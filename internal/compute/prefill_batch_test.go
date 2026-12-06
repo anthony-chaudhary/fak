@@ -420,13 +420,13 @@ func TestVulkanPrefillBatchSourceContract(t *testing.T) {
 		t.Errorf("vulkan_ops.go missing BatchedPrefillBackend interface assertion")
 	}
 
-	vulkanGo, err := os.ReadFile("vulkan.go")
+	vulkanGo, err := os.ReadFile("vulkan_helpers.go")
 	if err != nil {
-		t.Fatalf("failed to read vulkan.go: %v", err)
+		t.Fatalf("failed to read vulkan_helpers.go: %v", err)
 	}
 	vStr := string(vulkanGo)
 	if !strings.Contains(vStr, "FusedAttn: true") || !strings.Contains(vStr, "BatchedPrefill: true") {
-		t.Errorf("vulkan.go Caps() missing FusedAttn: true or BatchedPrefill: true")
+		t.Errorf("vulkan_helpers.go Caps() missing FusedAttn: true or BatchedPrefill: true")
 	}
 }
 

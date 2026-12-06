@@ -30,6 +30,7 @@ func (v *vulkanBackend) configureVulkanQ4K(profile, stage bool) {
 	v.q4kStage = stage
 }
 
+// selectQ4KFusionLocked selects unchanged Q4_K composition unless P=1, both pipelines exist, and opt-in is set.
 func (v *vulkanBackend) selectQ4KFusionLocked(P int) bool {
 	if v.forceScalarQ4K {
 		return false

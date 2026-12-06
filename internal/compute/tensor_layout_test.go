@@ -334,7 +334,7 @@ func TestTensorLayoutGPUUploadAdmissionBeforeSideEffects(t *testing.T) {
 		}
 	})
 	for _, tc := range []struct{ filename, backend string }{
-		{"cuda_residency.go", "cudaBackend"}, {"metal.go", "metalBackend"}, {"vulkan.go", "vulkanBackend"},
+		{"cuda_residency.go", "cudaBackend"}, {"metal.go", "metalBackend"}, {"vulkan_helpers.go", "vulkanBackend"},
 	} {
 		for _, method := range []string{"Upload", "UploadClass"} {
 			fn := tensorLayoutMethod(t, tc.filename, tc.backend, method)

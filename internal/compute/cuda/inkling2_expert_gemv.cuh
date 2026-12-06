@@ -80,7 +80,7 @@ static Ink2ExpertPair *ink2_ensure_pair_plan(const int *ids, int k) {
   if (!ink2_pair_enabled() || k <= 8 || k > INK2_PAIR_MAX_K) return nullptr;
   if (!g_ink2_pair_plan) {
     if (g_capture_open) return nullptr;
-    if (cudaMalloc(&g_ink2_pair_plan, (size_t)INK2_PAIR_MAX_K * sizeof(Ink2ExpertPair)) != cudaSuccess) {
+    if (fcuda_alloc_status(cudaMalloc(&g_ink2_pair_plan, (size_t)INK2_PAIR_MAX_K * sizeof(Ink2ExpertPair))) != cudaSuccess) {
       g_ink2_pair_plan = nullptr;
       return nullptr;
     }

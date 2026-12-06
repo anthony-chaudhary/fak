@@ -82,12 +82,6 @@ int fcuda_ink2v_kquant_packed(const uint8_t *w, const float *x, float *y, int ou
 int fcuda_ink2v_q8_packed(const int8_t *W, const float *Wscale, const float *X, void *q, int quantize, float *Y,
     int out, int in, int rows, int block);
 
-int fcuda_ink2_k2v1_prefetch_score(const float *q, const uint32_t *kcache, const float *kscale, float *scores,
-    const float *meta, int heads, int kvHeads, int headDim, int extent, int cap, float scale);
-int fcuda_ink2_k2v1_attend(const float *q, const float *sinks, const uint32_t *kcache, const uint32_t *vcache,
-    const float *kscale, const float *vscale, float *out, const float *meta, int heads, int kvHeads, int headDim,
-    int extent, int cap, float scale);
-
 #ifdef __cplusplus
 }
 #endif

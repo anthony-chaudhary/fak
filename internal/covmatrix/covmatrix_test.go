@@ -437,9 +437,9 @@ func funcBody(src, signature string) string {
 // another wrong claim. Pinning the gap makes closing it RED here, which forces the classify()
 // comment and the FENCED/SUPPORTED question to be revisited in the same change.
 func TestSparseAttnFenceCoverageMatchesKernel(t *testing.T) {
-	glm := funcBody(modelSource(t, "kv.go"), "func (s *Session) requireGLMDsaSession() {")
+	glm := funcBody(modelSource(t, "session_token.go"), "func (s *Session) requireGLMDsaSession() {")
 	if glm == "" {
-		t.Fatal("requireGLMDsaSession not found in internal/model/kv.go; the SparseAttn fence named by covmatrix.go no longer exists")
+		t.Fatal("requireGLMDsaSession not found in internal/model/session_token.go; the SparseAttn fence named by covmatrix.go no longer exists")
 	}
 	if !strings.Contains(glm, "s.Metal") {
 		t.Error("requireGLMDsaSession no longer guards on s.Metal; the MLA/DSA metal cells may no longer be FENCED — re-check classify()")
