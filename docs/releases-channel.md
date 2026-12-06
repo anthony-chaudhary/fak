@@ -61,3 +61,33 @@ remaining requirement is the posting token:
 
 Until the token is set, every release keeps landing correctly; the announce step just
 renders the card into the run summary instead of posting it.
+
+## Prebuilt CUDA release tarballs (`sm_120` and `sm_89`)
+
+GitHub Releases also publishes standalone Linux `amd64` CUDA tarballs via
+`.github/workflows/release-cuda.yml` (with `libfakcuda.a` statically linked) so
+NVIDIA GPU hosts can run native CUDA serving without waiting through a local `nvcc`
+source build:
+
+- **Blackwell (`sm_120f` + `compute_120` PTX):** `fak_<VERSION>_linux_amd64_cuda_sm120.tar.gz` (`linux-amd64-cuda-sm120`)
+- **Ada Lovelace (`sm_89` + `compute_89` PTX):** `fak_<VERSION>_linux_amd64_cuda_sm89.tar.gz` (`linux-amd64-cuda-sm89`)
+
+Download the tarball and `.sha256` sidecar matching your GPU architecture, verify the
+checksum, extract `fak`, and confirm the binary identity, `cuda` build tag, and
+preflight gate before installing:
+
+```bash
+VERSION=0.63.0
+ASSET="fak_${VERSION}_linux_amd64_cuda_sm120.tar.gz"
+curl -fsSLO "https://github.com/anthony-chaudhary/fak/releases/download/v${VERSION}/${ASSET}"
+curl -fsSLO "https://github.com/anthony-chaudhary/fak/releases/download/v${VERSION}/${ASSET}.sha256"
+sha256sum -c --strict "${ASSET}.sha256"
+tar -xzf "${ASSET}"
+./fak version --json
+./fak runtime-capabilities
+./fak preflight --tool search_kb --args "{}"
+```
+
+These tarballs dynamically link the CUDA 12 runtime (`libcudart.so`, `libcublas.so`,
+`libcublasLt.so`), so the target host must have a compatible NVIDIA driver and CUDA
+12 runtime libraries installed.

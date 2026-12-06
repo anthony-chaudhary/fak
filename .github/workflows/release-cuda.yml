@@ -1,0 +1,283 @@
+name: release-cuda
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release-cuda.yml
+      - cmd/fak/release_cuda*.go
+      - internal/compute/*cuda*
+      - internal/compute/cuda/**
+      - scripts/build.sh
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing vX.Y.Z tag or commit to build (publishing requires a vX.Y.Z tag)"
+        type: string
+        required: true
+      publish:
+        description: "Publish verified CUDA tarballs to an existing GitHub release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-cuda-${{ github.event.inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-cuda:
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: ${{ matrix.devel_image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-amd64-cuda-sm120
+            arch: sm_120
+            asset_suffix: linux_amd64_cuda_sm120
+            gencode: "-gencode arch=compute_120f,code=sm_120f -gencode arch=compute_120,code=compute_120"
+            sass_marker: sm_120f.cubin
+            ptx_marker: sm_120.ptx
+            devel_image: nvcr.io/nvidia/cuda:12.9.1-devel-ubuntu22.04@sha256:bd4e2680a261c26f71497dc67a417f73175d794ec8212b5ba8
+            runtime_image: nvidia/cuda:12.9.1-runtime-ubuntu22.04
+          - target: linux-amd64-cuda-sm89
+            arch: sm_89
+            asset_suffix: linux_amd64_cuda_sm89
+            gencode: "-gencode arch=compute_89,code=sm_89 -gencode arch=compute_89,code=compute_89"
+            sass_marker: sm_89.cubin
+            ptx_marker: sm_89.ptx
+            devel_image: nvcr.io/nvidia/cuda:12.6.2-devel-ubuntu22.04@sha256:1c253f721b28b27c924677493c8ed45812c1b1a562bca828c144683b444e7298
+            runtime_image: nvidia/cuda:12.6.2-runtime-ubuntu22.04
+    env:
+      GOTOOLCHAIN: auto
+      GOOS: linux
+      GOARCH: amd64
+      CGO_ENABLED: "1"
+      RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      PUBLISH: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates git jq
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 1
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Cache Go build
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: ${{ runner.os }}-${{ matrix.target }}-release-gobuild-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.target }}-release-gobuild-
+
+      - name: Build libfakcuda.a (${{ matrix.arch }})
+        working-directory: internal/compute
+        run: |
+          set -euo pipefail
+          nvcc -O3 -std=c++17 --threads 0 ${{ matrix.gencode }} \
+            -ccbin g++ -Xcompiler -fPIC -c cuda_kernels.cu -o cuda_kernels.o
+          ar rcs libfakcuda.a cuda_kernels.o
+          test -s libfakcuda.a
+          nm -g libfakcuda.a | grep -q 'fcuda_init'
+          cuobjdump --list-elf libfakcuda.a | grep -Fq '${{ matrix.sass_marker }}'
+          cuobjdump --list-ptx libfakcuda.a | grep -Fq '${{ matrix.ptx_marker }}'
+          echo "built libfakcuda.a for ${{ matrix.target }} ($(wc -c < libfakcuda.a) bytes)"
+
+      - name: Build and package ${{ matrix.target }} tarball
+        run: |
+          set -euo pipefail
+          VERSION="${RELEASE_TAG#v}"
+          if [ "$PUBLISH" != true ]; then
+            VERSION=ci
+          else
+            [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]
+          fi
+          mkdir -p dist/bundle
+          CGO_CFLAGS="-I/usr/local/cuda/include" \
+          CGO_LDFLAGS="-L${PWD}/internal/compute -L/usr/local/cuda/lib64" \
+          OUT="dist/bundle/fak" \
+          VERSION="${VERSION}" \
+          TAGS="cuda" \
+            sh scripts/build.sh
+          cp LICENSE GETTING-STARTED.md NOTICE.md THIRD_PARTY_NOTICES.md dist/bundle/
+          ASSET_NAME="fak_${VERSION}_${{ matrix.asset_suffix }}.tar.gz"
+          ( cd dist/bundle && tar -czf "../${ASSET_NAME}" . )
+          ( cd dist && sha256sum "${ASSET_NAME}" > "${ASSET_NAME}.sha256" )
+          cp examples/customer-support-readonly-policy.json dist/preflight-policy.json
+          echo "ASSET_NAME=${ASSET_NAME}" >> "$GITHUB_ENV"
+          echo "ASSET_VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Retain built tarball and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            dist/${{ env.ASSET_NAME }}
+            dist/${{ env.ASSET_NAME }}.sha256
+            dist/preflight-policy.json
+          if-no-files-found: error
+
+  verify-cuda:
+    name: verify ${{ matrix.target }}
+    needs: build-cuda
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: ${{ matrix.runtime_image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-amd64-cuda-sm120
+            asset_suffix: linux_amd64_cuda_sm120
+            runtime_image: nvidia/cuda:12.9.1-runtime-ubuntu22.04
+          - target: linux-amd64-cuda-sm89
+            asset_suffix: linux_amd64_cuda_sm89
+            runtime_image: nvidia/cuda:12.6.2-runtime-ubuntu22.04
+    env:
+      RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      PUBLISH: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+    steps:
+      - name: Install verification tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates jq
+
+      - name: Download ${{ matrix.target }} artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist
+
+      - name: Verify checksum, extraction, CUDA linkage, version JSON, and preflight smoke
+        run: |
+          set -euo pipefail
+          VERSION="${RELEASE_TAG#v}"
+          if [ "$PUBLISH" != true ]; then
+            VERSION=ci
+          fi
+          ASSET_NAME="fak_${VERSION}_${{ matrix.asset_suffix }}.tar.gz"
+          ( cd dist && sha256sum -c --strict "${ASSET_NAME}.sha256" )
+          RELOCATED="${RUNNER_TEMP}/cuda-release-${{ matrix.target }}"
+          rm -rf "$RELOCATED"
+          mkdir -p "$RELOCATED"
+          tar -xzf "dist/${ASSET_NAME}" -C "$RELOCATED"
+          test -x "$RELOCATED/fak"
+          test -s "$RELOCATED/LICENSE"
+          if unresolved="$(ldd "$RELOCATED/fak" | grep 'not found')"; then
+            echo "::error::unresolved shared libraries in ${ASSET_NAME}: ${unresolved}"
+            exit 1
+          fi
+          ldd "$RELOCATED/fak" | grep -Fq 'libcudart.so'
+          ldd "$RELOCATED/fak" | grep -Fq 'libcublas.so'
+          ldd "$RELOCATED/fak" | grep -Fq 'libcublasLt.so'
+
+          version_json="$("$RELOCATED/fak" version --json)"
+          echo "$version_json"
+          got_version="$(jq -er '.app_version | select(type == "string")' <<<"$version_json")"
+          [ "$got_version" = "$VERSION" ]
+          [ "$(jq -er '.os' <<<"$version_json")" = "linux" ]
+          [ "$(jq -er '.arch' <<<"$version_json")" = "amd64" ]
+
+          caps_json="$("$RELOCATED/fak" runtime-capabilities)"
+          echo "$caps_json"
+          jq -e '(.build_tags // []) | index("cuda") != null' <<<"$caps_json" >/dev/null
+
+          allow_out="$("$RELOCATED/fak" preflight --policy dist/preflight-policy.json --tool search_kb --args "{}")"
+          echo "preflight allow -> ${allow_out}"
+          grep -Fq 'verdict=ALLOW' <<<"$allow_out"
+          deny_out="$("$RELOCATED/fak" preflight --policy dist/preflight-policy.json --tool refund_payment --args "{}")"
+          echo "preflight deny -> ${deny_out}"
+          grep -Fq 'verdict=DENY' <<<"$deny_out"
+          grep -Fq 'reason=POLICY_BLOCK' <<<"$deny_out"
+
+          {
+            echo "## verify ${{ matrix.target }} (${ASSET_NAME})"
+            echo "- Checksum verified: \`${ASSET_NAME}.sha256\`"
+            echo "- CUDA runtime linkage: \`libcudart\`, \`libcublas\`, \`libcublasLt\` resolved"
+            echo "- \`fak version --json\` app_version=\`${got_version}\`"
+            echo "- \`fak runtime-capabilities\` build_tags includes \`cuda\`"
+            echo "- \`fak preflight\` smoke: ALLOW + DENY (POLICY_BLOCK) passed"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish-cuda:
+    name: publish CUDA release tarballs
+    needs: verify-cuda
+    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - name: Download verified sm_120 tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-amd64-cuda-sm120
+          path: dist
+
+      - name: Download verified sm_89 tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-amd64-cuda-sm89
+          path: dist
+
+      - name: Resolve uploaded CUDA asset names
+        run: |
+          set -euo pipefail
+          VERSION="${RELEASE_TAG#v}"
+          SM120_ARCHIVE="dist/fak_${VERSION}_linux_amd64_cuda_sm120.tar.gz"
+          SM89_ARCHIVE="dist/fak_${VERSION}_linux_amd64_cuda_sm89.tar.gz"
+          test -s "$SM120_ARCHIVE"
+          test -s "${SM120_ARCHIVE}.sha256"
+          test -s "$SM89_ARCHIVE"
+          test -s "${SM89_ARCHIVE}.sha256"
+          echo "SM120_ARCHIVE=${SM120_ARCHIVE}" >> "$GITHUB_ENV"
+          echo "SM89_ARCHIVE=${SM89_ARCHIVE}" >> "$GITHUB_ENV"
+
+      - name: Check out release tooling from the workflow revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-tooling
+          sparse-checkout: .github/actions
+          persist-credentials: false
+
+      - name: Upload verified CUDA tarballs to GitHub Release
+        uses: ./.release-tooling/.github/actions/release-upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          tag: ${{ env.RELEASE_TAG }}
+          files: ${{ env.SM120_ARCHIVE }} ${{ env.SM120_ARCHIVE }}.sha256 ${{ env.SM89_ARCHIVE }} ${{ env.SM89_ARCHIVE }}.sha256
+
+      - name: Attest sm_120 tarball provenance (SLSA)
+        if: ${{ !github.event.repository.fork }}
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v1
+        with:
+          subject-path: ${{ env.SM120_ARCHIVE }}
+
+      - name: Attest sm_89 tarball provenance (SLSA)
+        if: ${{ !github.event.repository.fork }}
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v1
+        with:
+          subject-path: ${{ env.SM89_ARCHIVE }}
