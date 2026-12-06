@@ -536,6 +536,19 @@ func Build(root string, write bool) (Receipt, error) {
 				return r, err
 			}
 		}
+		piDir := filepath.Join(root, ".pi")
+		piGrepAbs := filepath.Join(root, filepath.FromSlash(PiGrepPath))
+		hasPi := false
+		if info, statErr := os.Stat(piDir); statErr == nil && info.IsDir() {
+			hasPi = true
+		} else if _, statErr := os.Stat(piGrepAbs); statErr == nil {
+			hasPi = true
+		}
+		if hasPi {
+			if err := syncPiGrep(root); err != nil {
+				return r, err
+			}
+		}
 	}
 	return r, nil
 }
@@ -719,6 +732,15 @@ func verifyDeclaredPlugin(root, rel string) PluginReceipt {
 		}
 		if string(b) != defaultOpenCodeGrep {
 			return PluginReceipt{Path: rel, Status: pluginStatusDrifted, Reason: "differs from canonical fak-grep asset"}
+		}
+		return PluginReceipt{Path: rel, Status: pluginStatusOK}
+	case "fak-grep.ts":
+		b, err := os.ReadFile(abs)
+		if err != nil {
+			return PluginReceipt{Path: rel, Status: pluginStatusMissing, Reason: "declared plugin not present"}
+		}
+		if string(b) != DefaultPiGrep {
+			return PluginReceipt{Path: rel, Status: pluginStatusDrifted, Reason: "differs from canonical fak-grep.ts asset"}
 		}
 		return PluginReceipt{Path: rel, Status: pluginStatusOK}
 	default:

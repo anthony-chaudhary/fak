@@ -1,6 +1,6 @@
 ---
 name: dos-dispatch
-description: Plan and ship next batch on one lane via dos-next-up, dos arbitrate, and dos gate. Use for single-lane dispatch.
+description: Dispatch the next batch on one lane via dos-next-up, dos arbitrate, and dos gate. Use for single-lane dispatch.
 metadata:
   generated-by: fak project-assets sync
   canonical: ../../../.claude/skills/dos-dispatch/SKILL.md
