@@ -28,15 +28,17 @@ type Objective struct {
 }
 
 type Config struct {
-	Objective      Objective             `json:"objective"`
-	WarmupRuns     int                   `json:"warmup_runs"`
-	MeasureRuns    int                   `json:"measure_runs"`
-	MinDeltaPct    float64               `json:"min_delta_pct"`
-	EvalGates      []enginekit.EvalGate  `json:"-"`
-	ReceiptSink    enginekit.ReceiptSink `json:"-"`
-	PriorScorer    PriorScorer           `json:"-"`
-	StaticGate     StaticGate            `json:"-"`
-	WinnerPairSink WinnerPairSink        `json:"-"`
+	Objective              Objective             `json:"objective"`
+	WarmupRuns             int                   `json:"warmup_runs"`
+	MeasureRuns            int                   `json:"measure_runs"`
+	MinDeltaPct            float64               `json:"min_delta_pct"`
+	EvalGates              []enginekit.EvalGate  `json:"-"`
+	ReceiptSink            enginekit.ReceiptSink `json:"-"`
+	PriorScorer            PriorScorer           `json:"-"`
+	StaticGate             StaticGate            `json:"-"`
+	WinnerPairSink         WinnerPairSink        `json:"-"`
+	ContextSpec            *ContextSpec          `json:"context_spec,omitempty"`
+	AllowPreflightOverride bool                  `json:"allow_preflight_override,omitempty"`
 }
 
 type Measurement struct {
@@ -79,11 +81,12 @@ type RungResult struct {
 }
 
 type ClimbReceipt struct {
-	Objective     Objective    `json:"objective"`
-	BaselineValue float64      `json:"baseline_value"`
-	FinalValue    float64      `json:"final_value"`
-	WinnerRungID  string       `json:"winner_rung_id,omitempty"`
-	Rungs         []RungResult `json:"rungs"`
+	Objective     Objective        `json:"objective"`
+	BaselineValue float64          `json:"baseline_value"`
+	FinalValue    float64          `json:"final_value"`
+	WinnerRungID  string           `json:"winner_rung_id,omitempty"`
+	Preflight     *PreflightReport `json:"preflight,omitempty"`
+	Rungs         []RungResult     `json:"rungs"`
 }
 
 type Runner struct {
@@ -111,6 +114,18 @@ func (r *Runner) Run(ctx context.Context, measureBaseline func(context.Context) 
 		return ClimbReceipt{}, errors.New("climb: measureBaseline function is nil")
 	}
 
+	var preflight *PreflightReport
+	if r.cfg.ContextSpec != nil {
+		report := EvaluateContext(*r.cfg.ContextSpec)
+		preflight = &report
+		if report.Verdict != VerdictProceed && !r.cfg.AllowPreflightOverride {
+			return ClimbReceipt{
+				Objective: r.cfg.Objective,
+				Preflight: preflight,
+			}, fmt.Errorf("climb: context preflight %s: %s", report.Verdict, report.Summary)
+		}
+	}
+
 	baseline, err := r.sample(ctx, measureBaseline)
 	if err != nil {
 		return ClimbReceipt{}, fmt.Errorf("climb: baseline measurement: %w", err)
@@ -120,6 +135,7 @@ func (r *Runner) Run(ctx context.Context, measureBaseline func(context.Context) 
 		Objective:     r.cfg.Objective,
 		BaselineValue: baseline.Value,
 		FinalValue:    baseline.Value,
+		Preflight:     preflight,
 		Rungs:         make([]RungResult, 0, len(rungs)),
 	}
 
