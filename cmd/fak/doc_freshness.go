@@ -1,16 +1,20 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/docfreshrsi"
 	"github.com/anthony-chaudhary/fak/internal/docfreshrsi/aeogen"
+	"github.com/anthony-chaudhary/fak/internal/processalive"
 )
 
 // docFreshnessPayload is the machine-readable output for `fak doc-freshness --json`.
@@ -47,6 +51,7 @@ func runDocFreshness(stdout, stderr io.Writer, args []string) int {
 	workspace := fs.String("workspace", "", "workspace root directory (default: repo root)")
 	globsFlag := fs.String("globs", "", "comma-separated glob patterns to limit corpus scan (e.g. docs/**/*.md)")
 	gen := fs.String("gen", "", "run one generator in place of its tools/*.py original: llms-full | structured-data (honours --check, --workspace)")
+	timeout := fs.Duration("timeout", 5*time.Minute, "maximum wall-clock duration for doc-freshness run (0 disables)")
 
 	if !parseFlags(fs, args) {
 		return 2
@@ -67,28 +72,22 @@ func runDocFreshness(stdout, stderr io.Writer, args []string) int {
 		return runDocGenerator(stdout, stderr, *gen, root, *check)
 	}
 
-	// Default mode is check if refresh not passed
+	releaseLock, err := acquireDocFreshnessLock(root)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak doc-freshness: %v\n", err)
+		return 1
+	}
+	defer releaseLock()
+
 	isRefresh := *refresh
 	isCheck := *check || !isRefresh
 
-	// If neither scope is set, run both
 	runGenerated := *scopeGen || (!*scopeGen && !*scopeCorp)
 	runCorpus := *scopeCorp || (!*scopeGen && !*scopeCorp)
 
 	targetVer := *targetVersion
 	if targetVer == "" {
 		targetVer = docfreshrsi.DefaultTargetVersion(root)
-	}
-
-	payload := docFreshnessPayload{
-		Schema:        "fak.doc-freshness.v1",
-		Workspace:     root,
-		TargetVersion: targetVer,
-		Mode:          "check",
-		Fresh:         true,
-	}
-	if isRefresh {
-		payload.Mode = "refresh"
 	}
 
 	var globs []string
@@ -101,74 +100,27 @@ func runDocFreshness(stdout, stderr io.Writer, args []string) int {
 		}
 	}
 
-	var errList []string
-	staleGenCount := 0
-
-	// 1. Generated docs handling
-	if runGenerated {
-		if isRefresh {
-			statuses, err := docfreshrsi.RefreshGeneratedDocs(root)
-			if err != nil {
-				errList = append(errList, fmt.Sprintf("refresh generated: %v", err))
-			}
-			payload.Generated = statuses
-			for _, s := range statuses {
-				if !s.Fresh {
-					staleGenCount++
-				}
-			}
-		} else {
-			statuses, allFresh := docfreshrsi.AuditGeneratedDocs(root)
-			payload.Generated = statuses
-			if !allFresh {
-				payload.Fresh = false
-				for _, s := range statuses {
-					if !s.Fresh {
-						staleGenCount++
-					}
-				}
-			}
+	var res docFreshnessWorkResult
+	if *timeout > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+		defer cancel()
+		done := make(chan docFreshnessWorkResult, 1)
+		go func() {
+			done <- executeDocFreshnessWork(ctx, root, targetVer, globs, isRefresh, *dryRun, runGenerated, runCorpus)
+		}()
+		select {
+		case res = <-done:
+		case <-ctx.Done():
+			fmt.Fprintf(stderr, "fak doc-freshness: timed out after %s\n", *timeout)
+			return 1
 		}
+	} else {
+		res = executeDocFreshnessWork(context.Background(), root, targetVer, globs, isRefresh, *dryRun, runGenerated, runCorpus)
 	}
 
-	// 2. Prose corpus handling
-	if runCorpus {
-		corpus, err := docfreshrsi.ScanCorpus(root, globs)
-		if err != nil {
-			errList = append(errList, fmt.Sprintf("scan corpus: %v", err))
-		}
-
-		tgt := docfreshrsi.Target{Version: targetVer}
-		auditOpts := docfreshrsi.CorpusAuditOptions{
-			Root:          root,
-			TargetVersion: targetVer,
-			CheckLinks:    true,
-			CheckClaims:   true,
-			CheckModver:   true,
-		}
-
-		if isRefresh {
-			refreshRep, err := docfreshrsi.RefreshCorpus(root, corpus, tgt, *dryRun)
-			if err != nil {
-				errList = append(errList, fmt.Sprintf("refresh corpus: %v", err))
-			}
-			payload.CorpusRefreshed = &refreshRep
-
-			// Re-scan refreshed corpus to report post-refresh state
-			reCorpus, _ := docfreshrsi.ScanCorpus(root, globs)
-			postAudit := docfreshrsi.AuditCorpus(root, reCorpus, tgt, auditOpts)
-			payload.CorpusAudit = &postAudit
-			if !postAudit.Fresh {
-				payload.Fresh = false
-			}
-		} else {
-			audit := docfreshrsi.AuditCorpus(root, corpus, tgt, auditOpts)
-			payload.CorpusAudit = &audit
-			if !audit.Fresh {
-				payload.Fresh = false
-			}
-		}
-	}
+	payload := res.payload
+	staleGenCount := res.staleGenCount
+	errList := res.errList
 
 	if staleGenCount > 0 {
 		payload.Fresh = false
@@ -295,4 +247,151 @@ func runDocGenerator(stdout, stderr io.Writer, name, root string, check bool) in
 	}
 	fmt.Fprintf(stderr, "fak doc-freshness: unknown --gen %q (want llms-full or structured-data)\n", name)
 	return 2
+}
+
+type docFreshnessWorkResult struct {
+	payload       docFreshnessPayload
+	staleGenCount int
+	errList       []string
+}
+
+func executeDocFreshnessWork(
+	ctx context.Context,
+	root, targetVer string,
+	globs []string,
+	isRefresh, dryRun, runGenerated, runCorpus bool,
+) docFreshnessWorkResult {
+	payload := docFreshnessPayload{
+		Schema:        "fak.doc-freshness.v1",
+		Workspace:     root,
+		TargetVersion: targetVer,
+		Mode:          "check",
+		Fresh:         true,
+	}
+	if isRefresh {
+		payload.Mode = "refresh"
+	}
+
+	var errList []string
+	staleGenCount := 0
+
+	if runGenerated && ctx.Err() == nil {
+		if isRefresh {
+			statuses, err := docfreshrsi.RefreshGeneratedDocs(root)
+			if err != nil {
+				errList = append(errList, fmt.Sprintf("refresh generated: %v", err))
+			}
+			payload.Generated = statuses
+			for _, s := range statuses {
+				if !s.Fresh {
+					staleGenCount++
+				}
+			}
+		} else {
+			statuses, allFresh := docfreshrsi.AuditGeneratedDocs(root)
+			payload.Generated = statuses
+			if !allFresh {
+				payload.Fresh = false
+				for _, s := range statuses {
+					if !s.Fresh {
+						staleGenCount++
+					}
+				}
+			}
+		}
+	}
+
+	if runCorpus && ctx.Err() == nil {
+		corpus, err := docfreshrsi.ScanCorpus(root, globs)
+		if err != nil {
+			errList = append(errList, fmt.Sprintf("scan corpus: %v", err))
+			payload.Fresh = false
+		} else if ctx.Err() == nil {
+			tgt := docfreshrsi.Target{Version: targetVer}
+			auditOpts := docfreshrsi.CorpusAuditOptions{
+				Root:          root,
+				TargetVersion: targetVer,
+				CheckLinks:    true,
+				CheckClaims:   true,
+				CheckModver:   true,
+			}
+
+			if isRefresh {
+				refreshRep, err := docfreshrsi.RefreshCorpus(root, corpus, tgt, dryRun)
+				if err != nil {
+					errList = append(errList, fmt.Sprintf("refresh corpus: %v", err))
+				}
+				payload.CorpusRefreshed = &refreshRep
+
+				if ctx.Err() == nil {
+					reCorpus, reErr := docfreshrsi.ScanCorpus(root, globs)
+					if reErr != nil {
+						errList = append(errList, fmt.Sprintf("rescan corpus: %v", reErr))
+						payload.Fresh = false
+					} else {
+						postAudit := docfreshrsi.AuditCorpus(root, reCorpus, tgt, auditOpts)
+						payload.CorpusAudit = &postAudit
+						if !postAudit.Fresh {
+							payload.Fresh = false
+						}
+					}
+				}
+			} else {
+				audit := docfreshrsi.AuditCorpus(root, corpus, tgt, auditOpts)
+				payload.CorpusAudit = &audit
+				if !audit.Fresh {
+					payload.Fresh = false
+				}
+			}
+		}
+	}
+
+	return docFreshnessWorkResult{
+		payload:       payload,
+		staleGenCount: staleGenCount,
+		errList:       errList,
+	}
+}
+
+func acquireDocFreshnessLock(root string) (func(), error) {
+	if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
+		return func() {}, nil
+	}
+	lockDir := filepath.Join(root, ".fak", "locks")
+	if err := os.MkdirAll(lockDir, 0755); err != nil {
+		return nil, fmt.Errorf("create lock dir: %w", err)
+	}
+	lockPath := filepath.Join(lockDir, "doc-freshness.lock")
+	for attempt := 0; attempt < 2; attempt++ {
+		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+		if err == nil {
+			_, _ = fmt.Fprintf(f, "pid=%d\nstarted=%s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339))
+			_ = f.Close()
+			return func() { _ = os.Remove(lockPath) }, nil
+		}
+		if !os.IsExist(err) {
+			return nil, fmt.Errorf("open lock: %w", err)
+		}
+		pid := readDocFreshnessLockPID(lockPath)
+		if pid > 0 && processalive.Check(pid) {
+			return nil, fmt.Errorf("another fak doc-freshness process (pid %d) is already running; lock: %s", pid, lockPath)
+		}
+		_ = os.Remove(lockPath)
+	}
+	return nil, fmt.Errorf("failed to acquire doc-freshness lock: %s", lockPath)
+}
+
+func readDocFreshnessLockPID(path string) int {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	for _, ln := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(ln, "pid=") {
+			if pid, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(ln, "pid="))); err == nil {
+				return pid
+			}
+		}
+	}
+	return 0
 }

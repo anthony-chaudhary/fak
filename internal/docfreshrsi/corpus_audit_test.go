@@ -1,6 +1,7 @@
 package docfreshrsi
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -205,5 +206,126 @@ func TestResolvesWithDiskRejectsEmptyTarget(t *testing.T) {
 	c := Corpus{"docs/a.md": "# A\n"}
 	if resolvesWithDisk(c, t.TempDir(), "docs/a.md", "") {
 		t.Fatal("resolvesWithDisk must return false for empty link target")
+	}
+}
+
+func TestScanCorpusSkipsWorktreesAndPreservesDotDocs(t *testing.T) {
+	tmp := t.TempDir()
+	files := map[string]string{
+		"docs/guide.md":                      "# Guide\n",
+		".claude/skills/example/SKILL.md":    "# Skill\n",
+		".github/PULL_REQUEST_TEMPLATE.md":   "# PR\n",
+		".worktrees/wt-1/docs/duplicated.md": "# Dup\n",
+		".fak/state/internal.md":             "# State\n",
+		".dos/cache.md":                      "# Dos\n",
+		".gotmp-main/tmp.md":                 "# Gotmp\n",
+		"_wip-preservation/scratch.md":       "# Wip\n",
+	}
+	for rel, body := range files {
+		full := filepath.Join(tmp, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	c, err := ScanCorpus(tmp, nil)
+	if err != nil {
+		t.Fatalf("ScanCorpus failed: %v", err)
+	}
+
+	wantPresent := []string{
+		"docs/guide.md",
+		".claude/skills/example/SKILL.md",
+		".github/PULL_REQUEST_TEMPLATE.md",
+	}
+	for _, k := range wantPresent {
+		if _, ok := c[k]; !ok {
+			t.Errorf("expected %q in corpus, missing", k)
+		}
+	}
+
+	wantAbsent := []string{
+		".worktrees/wt-1/docs/duplicated.md",
+		".fak/state/internal.md",
+		".dos/cache.md",
+		".gotmp-main/tmp.md",
+		"_wip-preservation/scratch.md",
+	}
+	for _, k := range wantAbsent {
+		if _, ok := c[k]; ok {
+			t.Errorf("expected %q to be skipped, but found in corpus", k)
+		}
+	}
+}
+
+func TestScanCorpusEnforcesCaps(t *testing.T) {
+	t.Run("max_docs", func(t *testing.T) {
+		origDocs := maxCorpusDocs
+		maxCorpusDocs = 2
+		t.Cleanup(func() { maxCorpusDocs = origDocs })
+
+		tmp := t.TempDir()
+		for i := 0; i < 3; i++ {
+			p := filepath.Join(tmp, fmt.Sprintf("doc%d.md", i))
+			if err := os.WriteFile(p, []byte("# Doc\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := ScanCorpus(tmp, nil); err == nil || !strings.Contains(err.Error(), "doc limit exceeded") {
+			t.Fatalf("expected doc limit exceeded error, got %v", err)
+		}
+	})
+
+	t.Run("max_bytes", func(t *testing.T) {
+		origBytes := maxCorpusBytes
+		maxCorpusBytes = 32
+		t.Cleanup(func() { maxCorpusBytes = origBytes })
+
+		tmp := t.TempDir()
+		p := filepath.Join(tmp, "large.md")
+		if err := os.WriteFile(p, []byte(strings.Repeat("a", 64)), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ScanCorpus(tmp, nil); err == nil || !strings.Contains(err.Error(), "byte limit exceeded") {
+			t.Fatalf("expected byte limit exceeded error, got %v", err)
+		}
+	})
+}
+
+func TestAuditCorpusLinksLinearAndDeterministic(t *testing.T) {
+	c := make(Corpus, 1002)
+	c["a/README.md"] = "# Alpha\n\n## Alpha Anchor\n"
+	c["z/README.md"] = "# Zeta\n\n## Zeta Anchor\n"
+	for i := 0; i < 1000; i++ {
+		key := fmt.Sprintf("docs/doc-%04d.md", i)
+		next := fmt.Sprintf("doc-%04d.md#section", (i+1)%1000)
+		c[key] = fmt.Sprintf("# Doc %d\n\n## Section\n\nSee [next](../%s) and [readme](../README.md#alpha-anchor).\n", i, next)
+	}
+
+	ok, dangling := AuditCorpusLinks("", c)
+	if !ok || len(dangling) != 0 {
+		t.Fatalf("expected all links to resolve deterministically to a/README.md, got ok=%v dangling=%v", ok, dangling)
+	}
+
+	idx := newCorpusIndex(c)
+	if got := idx.baseToKey["README.md"]; got != "a/README.md" {
+		t.Fatalf("baseToKey[README.md] = %q, want a/README.md", got)
+	}
+	for i := 0; i < 1000; i++ {
+		if !idx.resolves(fmt.Sprintf("docs/doc-%04d.md", i), "../README.md#alpha-anchor") {
+			t.Fatalf("expected indexed link resolution for doc-%04d", i)
+		}
+	}
+	if len(idx.slugs) != 1 {
+		t.Fatalf("expected slug cache size 1 after resolving 1000 links to a/README.md, got %d", len(idx.slugs))
+	}
+
+	c["docs/tiebreak.md"] = "# Tie\n\nSee [zeta](../README.md#zeta-anchor).\n"
+	ok2, dangling2 := AuditCorpusLinks("", c)
+	if ok2 || len(dangling2) != 1 || !strings.Contains(dangling2[0], "README.md#zeta-anchor") {
+		t.Fatalf("expected README.md to resolve deterministically to first sorted key a/README.md (missing #zeta-anchor), got ok=%v dangling=%v", ok2, dangling2)
 	}
 }

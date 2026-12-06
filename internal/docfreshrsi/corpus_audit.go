@@ -1,6 +1,7 @@
 package docfreshrsi
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -8,6 +9,11 @@ import (
 	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/modver"
+)
+
+var (
+	maxCorpusDocs  = 50000
+	maxCorpusBytes = 512 << 20
 )
 
 // CorpusAuditOptions controls the scope of a doc freshness corpus audit.
@@ -70,10 +76,39 @@ func DefaultTargetVersion(root string) string {
 	return ver
 }
 
+func shouldSkipCorpusDir(name string) bool {
+	switch name {
+	case ".git", ".worktrees", ".fak", ".dos", ".gotmp-main", "vendor", "node_modules", "testdata":
+		return true
+	}
+	return strings.HasPrefix(name, "_")
+}
+
 // ScanCorpus walks root and builds an in-memory Corpus of tracked markdown documents.
-// It skips noise directories (_scratch, .git, vendor, node_modules, testdata).
 func ScanCorpus(root string, globs []string) (Corpus, error) {
 	c := make(Corpus)
+	totalBytes := 0
+	addDoc := func(slashRel string, b []byte) error {
+		if prev, exists := c[slashRel]; exists {
+			delta := len(b) - len(prev)
+			if totalBytes+delta > maxCorpusBytes {
+				return fmt.Errorf("corpus byte limit exceeded (%d > %d)", totalBytes+delta, maxCorpusBytes)
+			}
+			c[slashRel] = string(b)
+			totalBytes += delta
+			return nil
+		}
+		if len(c)+1 > maxCorpusDocs {
+			return fmt.Errorf("corpus doc limit exceeded (%d > %d)", len(c)+1, maxCorpusDocs)
+		}
+		if totalBytes+len(b) > maxCorpusBytes {
+			return fmt.Errorf("corpus byte limit exceeded (%d > %d)", totalBytes+len(b), maxCorpusBytes)
+		}
+		c[slashRel] = string(b)
+		totalBytes += len(b)
+		return nil
+	}
+
 	if len(globs) > 0 {
 		for _, g := range globs {
 			p := g
@@ -91,9 +126,14 @@ func ScanCorpus(root string, globs []string) (Corpus, error) {
 				}
 				slashRel := filepath.ToSlash(rel)
 				if strings.HasSuffix(slashRel, ".md") {
+					if len(c) >= maxCorpusDocs {
+						return nil, fmt.Errorf("corpus doc limit exceeded (%d > %d)", len(c)+1, maxCorpusDocs)
+					}
 					b, err := os.ReadFile(m)
 					if err == nil {
-						c[slashRel] = string(b)
+						if err := addDoc(slashRel, b); err != nil {
+							return nil, err
+						}
 					}
 				}
 			}
@@ -107,8 +147,7 @@ func ScanCorpus(root string, globs []string) (Corpus, error) {
 		}
 		name := d.Name()
 		if d.IsDir() {
-			if name == ".git" || name == "_scratch" || name == "vendor" ||
-				name == "node_modules" || name == "testdata" || name == "_witnesses" {
+			if path != root && shouldSkipCorpusDir(name) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -121,9 +160,14 @@ func ScanCorpus(root string, globs []string) (Corpus, error) {
 			return nil
 		}
 		slashRel := filepath.ToSlash(rel)
+		if len(c) >= maxCorpusDocs {
+			return fmt.Errorf("corpus doc limit exceeded (%d > %d)", len(c)+1, maxCorpusDocs)
+		}
 		b, err := os.ReadFile(path)
 		if err == nil {
-			c[slashRel] = string(b)
+			if err := addDoc(slashRel, b); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -178,9 +222,10 @@ func AuditCorpus(root string, c Corpus, tgt Target, opts CorpusAuditOptions) Cor
 	if opts.CheckModver {
 		ledgerPath := filepath.Join(root, "docs", "nightrun", "module-versions.jsonl")
 		if ledgerBytes, err := os.ReadFile(ledgerPath); err == nil {
+			revs := modver.DocRevsForPathsFromLedger(ledgerBytes, keys)
 			for _, k := range keys {
 				if mod, ok := modver.DocModule(k); ok {
-					if rev, found := modver.DocRevFromLedger(ledgerBytes, k); found {
+					if rev, found := revs[k]; found {
 						report.ModverFindings = append(report.ModverFindings, ModverFinding{
 							DocPath: k,
 							Module:  mod,
@@ -217,11 +262,12 @@ func AuditCorpus(root string, c Corpus, tgt Target, opts CorpusAuditOptions) Cor
 
 // AuditCorpusLinks verifies internal links and anchors across the corpus with disk fallback.
 func AuditCorpusLinks(root string, c Corpus) (bool, []string) {
+	idx := newCorpusIndex(c)
 	ok := true
 	var dangling []string
-	for _, k := range sortedKeys(c) {
+	for _, k := range idx.keys {
 		for _, tgt := range linkTargets(c[k]) {
-			if !resolvesWithDisk(c, root, k, tgt) {
+			if !resolvesWithDiskIndexed(idx, root, k, tgt) {
 				ok = false
 				dangling = append(dangling, k+" -> "+tgt)
 			}
@@ -231,7 +277,11 @@ func AuditCorpusLinks(root string, c Corpus) (bool, []string) {
 }
 
 func resolvesWithDisk(c Corpus, root, fromKey, target string) bool {
-	if resolves(c, fromKey, target) {
+	return resolvesWithDiskIndexed(newCorpusIndex(c), root, fromKey, target)
+}
+
+func resolvesWithDiskIndexed(idx *corpusIndex, root, fromKey, target string) bool {
+	if idx.resolves(fromKey, target) {
 		return true
 	}
 	if target == "" {

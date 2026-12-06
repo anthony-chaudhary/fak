@@ -150,6 +150,72 @@ func Debt(c Corpus, tgt Target) int {
 // cited section leaves a dangling link, so the witness is truth-dirty and reverts.
 // ----------------------------------------------------------------------------
 
+type corpusIndex struct {
+	corpus    Corpus
+	keys      []string
+	baseToKey map[string]string
+	slugs     map[string]map[string]bool
+}
+
+func newCorpusIndex(c Corpus) *corpusIndex {
+	keys := sortedKeys(c)
+	baseToKey := make(map[string]string, len(keys))
+	for _, k := range keys {
+		b := baseName(k)
+		if _, exists := baseToKey[b]; !exists {
+			baseToKey[b] = k
+		}
+	}
+	return &corpusIndex{
+		corpus:    c,
+		keys:      keys,
+		baseToKey: baseToKey,
+		slugs:     make(map[string]map[string]bool),
+	}
+}
+
+func (idx *corpusIndex) lookupKey(file string) (string, bool) {
+	if _, ok := idx.corpus[file]; ok {
+		return file, true
+	}
+	k, ok := idx.baseToKey[baseName(file)]
+	return k, ok
+}
+
+func (idx *corpusIndex) docSlugs(key string) map[string]bool {
+	if s, ok := idx.slugs[key]; ok {
+		return s
+	}
+	s := headingSlugs(idx.corpus[key])
+	idx.slugs[key] = s
+	return s
+}
+
+func (idx *corpusIndex) resolves(fromKey, target string) bool {
+	if target == "" {
+		return false
+	}
+	if isExternal(target) {
+		return true
+	}
+	file, anchor := target, ""
+	if i := strings.IndexByte(target, '#'); i >= 0 {
+		file, anchor = target[:i], target[i+1:]
+	}
+	targetKey := fromKey
+	if file != "" {
+		k, found := idx.lookupKey(file)
+		if !found {
+			return false
+		}
+		targetKey = k
+	}
+	if anchor == "" {
+		return true
+	}
+	return idx.docSlugs(targetKey)[anchor]
+}
+
 // LinksResolve reports whether every cited link in the corpus resolves, returning the
 // dangling "<doc> -> <target>" pairs as a diagnostic. Same-doc `#anchor` links must
 // hit a heading slug in the doc; cross-doc `file.md#anchor` links must hit an existing
@@ -157,11 +223,12 @@ func Debt(c Corpus, tgt Target) int {
 // are not reachable offline and are treated as resolving — they are out of this loop's
 // scope, by design, so the fence stays a deterministic, no-network check.
 func LinksResolve(c Corpus) (bool, []string) {
+	idx := newCorpusIndex(c)
 	ok := true
 	var dangling []string
-	for _, k := range sortedKeys(c) {
+	for _, k := range idx.keys {
 		for _, tgt := range linkTargets(c[k]) {
-			if !resolves(c, k, tgt) {
+			if !idx.resolves(k, tgt) {
 				ok = false
 				dangling = append(dangling, k+" -> "+tgt)
 			}
@@ -182,28 +249,7 @@ func truthClean(c Corpus, tgt Target) (bool, []string) {
 }
 
 func resolves(c Corpus, fromKey, target string) bool {
-	if target == "" {
-		return false
-	}
-	if isExternal(target) {
-		return true
-	}
-	file, anchor := target, ""
-	if i := strings.IndexByte(target, '#'); i >= 0 {
-		file, anchor = target[:i], target[i+1:]
-	}
-	body := c[fromKey] // same-doc anchor (file == "")
-	if file != "" {
-		b, found := lookupDoc(c, file)
-		if !found {
-			return false
-		}
-		body = b
-	}
-	if anchor == "" {
-		return true
-	}
-	return headingSlugs(body)[anchor]
+	return newCorpusIndex(c).resolves(fromKey, target)
 }
 
 func isExternal(target string) bool {
@@ -215,16 +261,11 @@ func isExternal(target string) bool {
 // lookupDoc resolves a link's file part to a corpus body: an exact key match first,
 // then a base-name match (a relative `../foo.md` link to a `docs/x/foo.md` key).
 func lookupDoc(c Corpus, file string) (string, bool) {
-	if body, ok := c[file]; ok {
-		return body, true
+	k, ok := newCorpusIndex(c).lookupKey(file)
+	if !ok {
+		return "", false
 	}
-	fb := baseName(file)
-	for _, k := range sortedKeys(c) {
-		if baseName(k) == fb {
-			return c[k], true
-		}
-	}
-	return "", false
+	return c[k], true
 }
 
 func linkTargets(body string) []string {
