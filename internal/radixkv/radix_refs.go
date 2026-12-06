@@ -15,14 +15,9 @@ import "container/list"
 // sessionTombstoneCap bounds the LRU of closed session ids that refuse late registers.
 const sessionTombstoneCap = 8192
 
-type sessionCover struct {
-	ns     string
-	tokens []int
-}
-
 type sessionState struct {
-	gens    map[string]uint64       // live session id -> current generation
-	covered map[string]sessionCover // live session id -> currently covered path
+	gens    map[string]uint64 // live session id -> current generation
+	covered map[string]*node  // live session id -> currently covered leaf boundary
 	nextGen uint64
 	tombCap int
 	tombs   map[string]*list.Element // closed session ids (value: id)
@@ -33,7 +28,7 @@ func (t *Tree) sessionsState() *sessionState {
 	if t.sessions == nil {
 		t.sessions = &sessionState{
 			gens:    map[string]uint64{},
-			covered: map[string]sessionCover{},
+			covered: map[string]*node{},
 			tombCap: sessionTombstoneCap,
 			tombs:   map[string]*list.Element{},
 			tombLRU: list.New(),
@@ -81,7 +76,7 @@ func (t *Tree) RegisterSessionLeaf(ns, sid string, gen uint64, tokens []int) int
 	for p := boundary; p != nil && p.parent != nil; p = p.parent {
 		p.holderRefs++
 	}
-	s.covered[sid] = sessionCover{ns: ns, tokens: append([]int(nil), tokens[:matched]...)}
+	s.covered[sid] = boundary
 	return matched
 }
 
@@ -135,26 +130,14 @@ func (t *Tree) SessionImmuneNodes() int {
 // holderRefs to the new intermediate node, so a re-walk by tokens visits exactly the
 // nodes that were incremented.
 func (t *Tree) dropSessionCover(s *sessionState, sid string) {
-	c, ok := s.covered[sid]
+	boundary, ok := s.covered[sid]
 	if !ok {
 		return
 	}
 	delete(s.covered, sid)
-	n := t.rootForRead(c.ns)
-	i := 0
-	for n != nil && i < len(c.tokens) {
-		ch := n.children[c.tokens[i]]
-		if ch == nil || i+len(ch.key) > len(c.tokens) {
-			return
+	for p := boundary; p != nil && p.parent != nil; p = p.parent {
+		if p.holderRefs > 0 {
+			p.holderRefs--
 		}
-		for j, k := range ch.key {
-			if c.tokens[i+j] != k {
-				return
-			}
-		}
-		if ch.holderRefs > 0 {
-			ch.holderRefs--
-		}
-		n, i = ch, i+len(ch.key)
 	}
 }

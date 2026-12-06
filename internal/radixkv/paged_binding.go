@@ -1,10 +1,12 @@
 package radixkv
 
 import (
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -326,20 +328,27 @@ func (p *PagedRadixKVPool) ResolvePublishedChain(tokens []int) []uint32 {
 	return p.resolveMetalPageTableLocked(boundary)
 }
 
-func sortedChildNodes(children map[int]*node) []*node {
+func appendSortedChildNodes(dst []*node, children map[int]*node) []*node {
 	if len(children) == 0 {
-		return nil
+		return dst
 	}
-	ordered := make([]*node, 0, len(children))
+	start := len(dst)
+	if cap(dst)-start < len(children) {
+		grown := make([]*node, start, start+len(children))
+		copy(grown, dst)
+		dst = grown
+	}
 	for _, child := range children {
-		ordered = append(ordered, child)
+		dst = append(dst, child)
 	}
-	for i := 1; i < len(ordered); i++ {
-		for j := i; j > 0 && ordered[j].createdAt < ordered[j-1].createdAt; j-- {
-			ordered[j], ordered[j-1] = ordered[j-1], ordered[j]
-		}
-	}
-	return ordered
+	slices.SortFunc(dst[start:], func(a, b *node) int {
+		return cmp.Compare(a.createdAt, b.createdAt)
+	})
+	return dst
+}
+
+func sortedChildNodes(children map[int]*node) []*node {
+	return appendSortedChildNodes(nil, children)
 }
 
 func (p *PagedRadixKVPool) findShallowestDescendantBlocksLocked(n *node) []int {
@@ -347,10 +356,10 @@ func (p *PagedRadixKVPool) findShallowestDescendantBlocksLocked(n *node) []int {
 		return nil
 	}
 	var fallback []int
-	queue := sortedChildNodes(n.children)
-	for len(queue) > 0 {
-		curr := queue[0]
-		queue = queue[1:]
+	queue := appendSortedChildNodes(nil, n.children)
+	for head := 0; head < len(queue); head++ {
+		curr := queue[head]
+		queue[head] = nil
 		if blks, ok := p.nodeBlocks[curr]; ok && len(blks) > 0 {
 			if p.retracted[curr] {
 				if curr.createdAt < n.createdAt {
@@ -363,7 +372,7 @@ func (p *PagedRadixKVPool) findShallowestDescendantBlocksLocked(n *node) []int {
 			}
 		}
 		if len(curr.children) > 0 {
-			queue = append(queue, sortedChildNodes(curr.children)...)
+			queue = appendSortedChildNodes(queue, curr.children)
 		}
 	}
 	return fallback

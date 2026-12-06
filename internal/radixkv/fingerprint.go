@@ -8,7 +8,7 @@ package radixkv
 import (
 	"errors"
 	"fmt"
-	"sort"
+	"strconv"
 )
 
 // fingerprintBase is the odd 64-bit multiplier of the polynomial hash.
@@ -114,6 +114,9 @@ func (f *FingerprintIndex) Register(tokens []int32, srcOffset int) (int, error) 
 		n++
 	}
 	if n > 0 {
+		if f.regs == nil {
+			f.regs = make(map[uint64]chunkReg)
+		}
 		f.regs[key] = reg
 	}
 	return n, nil
@@ -143,6 +146,9 @@ func (f *FingerprintIndex) grow() {
 // Evict removes every chunk registered under srcOffset and returns how many.
 func (f *FingerprintIndex) evictBucket(slot uint64, srcOffset int) int {
 	b := f.table[slot]
+	if len(b) == 0 {
+		return 0
+	}
 	kept := b[:0]
 	removed := 0
 	for _, e := range b {
@@ -208,7 +214,14 @@ func (f *FingerprintIndex) Match(tokens []int32) []ReuseCandidate {
 				out[n-1].DstEnd += w
 				out[n-1].SrcEnd += w
 			} else {
-				out = append(out, ReuseCandidate{DstStart: i, DstEnd: i + w, SrcStart: e.srcOff, SrcEnd: e.srcOff + w, Compatible: true})
+				out = append(out, ReuseCandidate{
+					ID:         "fp:" + strconv.Itoa(e.srcOff),
+					DstStart:   i,
+					DstEnd:     i + w,
+					SrcStart:   e.srcOff,
+					SrcEnd:     e.srcOff + w,
+					Compatible: true,
+				})
 			}
 			i += w
 			if i+w <= len(tokens) {
@@ -220,10 +233,6 @@ func (f *FingerprintIndex) Match(tokens []int32) []ReuseCandidate {
 			h = f.roll(h, tokens[i], tokens[i+w])
 		}
 		i++
-	}
-	sort.SliceStable(out, func(a, b int) bool { return out[a].DstStart < out[b].DstStart })
-	for k := range out {
-		out[k].ID = fmt.Sprintf("fp:%d", out[k].SrcStart)
 	}
 	return out
 }

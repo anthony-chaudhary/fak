@@ -61,6 +61,13 @@ type checkpoint struct {
 	id       CheckpointID
 	tokenPos int
 	pageSet  []int // physical block IDs backing the prefix up to tokenPos
+	prev     *checkpoint
+	next     *checkpoint
+}
+
+type checkpointList struct {
+	head *checkpoint
+	tail *checkpoint
 }
 
 // laneState is the ring's view of one lane's current (un-checkpointed) position
@@ -82,7 +89,7 @@ type CheckpointRing struct {
 	checkpts map[string]map[CheckpointID]*checkpoint
 	// order tracks, per lane, checkpoint ids in save order (oldest first) so the
 	// ring can evict the oldest when it exceeds capacity.
-	order map[string][]CheckpointID
+	order map[string]*checkpointList
 }
 
 // NewCheckpointRing constructs a checkpoint ring over the given physical block
@@ -101,7 +108,7 @@ func NewCheckpointRing(alloc *ctxmmu.PhysicalBlockAllocator, capacity, minStep i
 		minStep:  minStep,
 		lanes:    make(map[string]*laneState),
 		checkpts: make(map[string]map[CheckpointID]*checkpoint),
-		order:    make(map[string][]CheckpointID),
+		order:    make(map[string]*checkpointList),
 	}
 }
 
@@ -172,10 +179,8 @@ func (r *CheckpointRing) Save(lane string) (CheckpointID, error) {
 		return 0, ErrLaneNotAdvanced
 	}
 
-	// Enforce the minimum step against the most recent checkpoint in the ring.
-	if ids := r.order[lane]; len(ids) > 0 {
-		last := r.checkpts[lane][ids[len(ids)-1]]
-		if cur.pos-last.tokenPos < r.minStep {
+	if list := r.order[lane]; list != nil && list.tail != nil {
+		if cur.pos-list.tail.tokenPos < r.minStep {
 			return 0, ErrCheckpointTooClose
 		}
 	}
@@ -197,11 +202,22 @@ func (r *CheckpointRing) Save(lane string) (CheckpointID, error) {
 		r.checkpts[lane] = make(map[CheckpointID]*checkpoint)
 	}
 	r.checkpts[lane][id] = cp
-	r.order[lane] = append(r.order[lane], id)
+	list := r.order[lane]
+	if list == nil {
+		list = &checkpointList{}
+		r.order[lane] = list
+	}
+	cp.prev = list.tail
+	if list.tail != nil {
+		list.tail.next = cp
+	} else {
+		list.head = cp
+	}
+	list.tail = cp
 
 	// Bounded ring: evict the oldest checkpoint(s) until within capacity.
-	for len(r.order[lane]) > r.capacity {
-		r.evictLocked(lane, r.order[lane][0])
+	for len(r.checkpts[lane]) > r.capacity {
+		r.evictCheckpointLocked(lane, list.head)
 	}
 	return id, nil
 }
@@ -244,12 +260,12 @@ func (r *CheckpointRing) RestoreLatest(lane string) (CheckpointID, int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	ids := r.order[lane]
-	if len(ids) == 0 {
+	list := r.order[lane]
+	if list == nil || list.tail == nil {
 		return 0, 0, ErrCheckpointUnknown
 	}
-	id := ids[len(ids)-1]
-	cp := r.checkpts[lane][id]
+	cp := list.tail
+	id := cp.id
 	if _, err := retainBlocks(r.alloc, cp.pageSet); err != nil {
 		return 0, 0, err
 	}
@@ -297,10 +313,11 @@ func (r *CheckpointRing) Erase(lane string, id CheckpointID) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if _, ok := r.checkpts[lane][id]; !ok {
+	cp, ok := r.checkpts[lane][id]
+	if !ok {
 		return ErrCheckpointUnknown
 	}
-	r.evictLocked(lane, id)
+	r.evictCheckpointLocked(lane, cp)
 	return nil
 }
 
@@ -317,9 +334,13 @@ func (r *CheckpointRing) EraseLane(lane string) {
 		r.releasePageSet(cur.pageSet)
 		delete(r.lanes, lane)
 	}
-	for _, id := range r.order[lane] {
-		if cp := r.checkpts[lane][id]; cp != nil {
+	if list := r.order[lane]; list != nil {
+		for cp := list.head; cp != nil; {
+			next := cp.next
 			r.releasePageSet(cp.pageSet)
+			cp.prev = nil
+			cp.next = nil
+			cp = next
 		}
 	}
 	delete(r.checkpts, lane)
@@ -333,7 +354,7 @@ func (r *CheckpointRing) Len(lane string) int {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return len(r.order[lane])
+	return len(r.checkpts[lane])
 }
 
 // Latest reports the lane's most recent checkpoint id and its token position.
@@ -344,11 +365,11 @@ func (r *CheckpointRing) Latest(lane string) (CheckpointID, int, bool) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	ids := r.order[lane]
-	if len(ids) == 0 {
+	list := r.order[lane]
+	if list == nil || list.tail == nil {
 		return 0, 0, false
 	}
-	cp := r.checkpts[lane][ids[len(ids)-1]]
+	cp := list.tail
 	return cp.id, cp.tokenPos, true
 }
 
@@ -388,22 +409,35 @@ func (r *CheckpointRing) releasePageSet(pageSet []int) {
 // retained page-set references. Callers must hold r.mu.
 func (r *CheckpointRing) evictLocked(lane string, id CheckpointID) {
 	if cp, ok := r.checkpts[lane][id]; ok {
-		r.releasePageSet(cp.pageSet)
-		delete(r.checkpts[lane], id)
+		r.evictCheckpointLocked(lane, cp)
 	}
-	// Remove id from the order slice.
-	ids := r.order[lane]
-	for i, v := range ids {
-		if v == id {
-			r.order[lane] = append(ids[:i], ids[i+1:]...)
-			break
+}
+
+func (r *CheckpointRing) evictCheckpointLocked(lane string, cp *checkpoint) {
+	if cp == nil {
+		return
+	}
+	r.releasePageSet(cp.pageSet)
+	delete(r.checkpts[lane], cp.id)
+	if list := r.order[lane]; list != nil {
+		if cp.prev != nil {
+			cp.prev.next = cp.next
+		} else {
+			list.head = cp.next
+		}
+		if cp.next != nil {
+			cp.next.prev = cp.prev
+		} else {
+			list.tail = cp.prev
+		}
+		if list.head == nil {
+			delete(r.order, lane)
 		}
 	}
+	cp.prev = nil
+	cp.next = nil
 	if len(r.checkpts[lane]) == 0 {
 		delete(r.checkpts, lane)
-	}
-	if len(r.order[lane]) == 0 {
-		delete(r.order, lane)
 	}
 }
 
@@ -420,11 +454,13 @@ func (r *CheckpointRing) Close() {
 		r.releasePageSet(cur.pageSet)
 		delete(r.lanes, lane)
 	}
-	for lane, ids := range r.order {
-		for _, id := range ids {
-			if cp := r.checkpts[lane][id]; cp != nil {
-				r.releasePageSet(cp.pageSet)
-			}
+	for lane, list := range r.order {
+		for cp := list.head; cp != nil; {
+			next := cp.next
+			r.releasePageSet(cp.pageSet)
+			cp.prev = nil
+			cp.next = nil
+			cp = next
 		}
 		delete(r.checkpts, lane)
 		delete(r.order, lane)
