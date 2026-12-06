@@ -652,57 +652,7 @@ func isPhysicalGFX1151() bool {
 
 // DetectMALLInflection determines the MALL cache boundary and average bandwidths from sweep points.
 func DetectMALLInflection(points []SweepPoint) (boundaryMB int, mallBW float64, dramBW float64, err error) {
-	if len(points) < 2 {
-		return 0, 0, 0, errors.New("amdgpu: at least two sweep points required for boundary detection")
-	}
-
-	sorted := make([]SweepPoint, len(points))
-	copy(sorted, points)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].SizeMB < sorted[j].SizeMB })
-
-	maxDrop := 0.0
-	boundaryIdx := -1
-
-	for i := 0; i < len(sorted)-1; i++ {
-		curBW := sorted[i].BandwidthGBps
-		nextBW := sorted[i+1].BandwidthGBps
-		if curBW <= 0 {
-			continue
-		}
-		drop := (curBW - nextBW) / curBW
-		if drop > maxDrop {
-			maxDrop = drop
-			boundaryIdx = i
-		}
-	}
-
-	if boundaryIdx < 0 || maxDrop < 0.25 {
-		return 0, 0, 0, fmt.Errorf("amdgpu: no clear MALL boundary identified (max drop was %.1f%%, want >= 25%%)", maxDrop*100)
-	}
-
-	boundaryMB = sorted[boundaryIdx].SizeMB
-
-	var mallSum, dramSum float64
-	var mallCount, dramCount int
-
-	for i, pt := range sorted {
-		if i <= boundaryIdx {
-			mallSum += pt.BandwidthGBps
-			mallCount++
-		} else {
-			dramSum += pt.BandwidthGBps
-			dramCount++
-		}
-	}
-
-	if mallCount > 0 {
-		mallBW = mallSum / float64(mallCount)
-	}
-	if dramCount > 0 {
-		dramBW = dramSum / float64(dramCount)
-	}
-
-	return boundaryMB, mallBW, dramBW, nil
+	return detectMALLInflectionERT(points)
 }
 
 // RunRooflineProbeCLI provides the CLI entry point for the micro-roofline probe.
