@@ -168,6 +168,12 @@ type upFlagSet struct {
 	maxRSSHeadroom  *float64
 	maxRSSStrict    *bool
 	codeWorkspace   *string
+	task            *string
+	agentMode       *bool
+	codeTools       *bool
+	sysTools        *bool
+	maxTurns        *int
+	outPath         *string
 }
 
 func registerUpFlags(fs *flag.FlagSet) upFlagSet {
@@ -189,6 +195,12 @@ func registerUpFlags(fs *flag.FlagSet) upFlagSet {
 		maxRSSHeadroom:  fs.Float64("max-rss-headroom", defaultMaxRSSHeadroomPct, "percent margin above idle footprint plus one session's KV, used by --max-rss auto and when raising a stale explicit ceiling. Env: FAK_UP_MAX_RSS_HEADROOM"),
 		maxRSSStrict:    fs.Bool("max-rss-strict", false, "refuse to start (exit 78) when an explicit --max-rss is at or below the idle footprint plus one session's KV, instead of raising it to the derived ceiling. Env: FAK_UP_MAX_RSS_STRICT=1"),
 		codeWorkspace:   fs.String("code-workspace", "", "workspace whose AGENTS.md seeds the startup agent KV-cache warm; empty defaults to FAK_UP_CODE_WORKSPACE then the current directory (turnkey parity with `fak serve --native-code-workspace`)"),
+		task:            fs.String("task", "", "run a single mediated agent task in-process via InKernelPlanner without opening a network listener"),
+		agentMode:       fs.Bool("agent", false, "open interactive in-process mediated agent mode without opening a network listener"),
+		codeTools:       fs.Bool("code-tools", true, "enable mediated workspace coding tools in agent mode"),
+		sysTools:        fs.Bool("sys-tools", true, "enable mediated system inspection tools in agent mode"),
+		maxTurns:        fs.Int("max-turns", 12, "maximum agent turns per task in agent mode"),
+		outPath:         fs.String("out", "agent-report.json", "output receipt JSON path for --task"),
 	}
 }
 
@@ -298,6 +310,13 @@ func runTurnkeyUp(in io.Reader, stdout, stderr io.Writer, argv []string) error {
 		}
 		printTurnkeyAccelerationSummary(stdout, buildTurnkeyAccelerationReport(topo, plan, kvPrec, *mock, nil))
 		return nil
+	}
+
+	if strings.TrimSpace(*upFlags.task) != "" || *upFlags.agentMode {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		applyFloorWithProfile("", "")
+		return runTurnkeyInProcessAgent(ctx, in, stdout, stderr, plan, topo, upFlags)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

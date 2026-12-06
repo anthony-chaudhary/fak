@@ -27,6 +27,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/tokenizer"
 )
 
+var upTurnkeyListen = net.Listen
+
 type turnkeyServer struct {
 	plan                 macfit.TurnkeyProfile
 	topo                 upGPUTopology
@@ -303,7 +305,7 @@ func startTurnkeyServerWithTopology(ctx context.Context, plan macfit.TurnkeyProf
 		return nil, fmt.Errorf("tool-call adjudicator: %w", err)
 	}
 	ready.markReady()
-	ln, err := net.Listen("tcp", addr)
+	ln, err := upTurnkeyListen("tcp", addr)
 	if err != nil {
 		adjudicator.Close()
 		_ = native.Close()

@@ -36,6 +36,7 @@ var upModeTable = []upModeSpec{
 			"headless", "json", "memory-gib", "context", "kv-precision",
 			"gpu-idle-exit", "max-rss", "max-rss-sustain", "max-rss-headroom",
 			"max-rss-strict", "code-workspace",
+			"task", "agent", "code-tools", "sys-tools", "max-turns", "out",
 		},
 	},
 	{
@@ -125,6 +126,12 @@ func upHelpFlagLines() []string {
 		"max-rss-headroom": "--max-rss-headroom <pct>    margin above idle footprint + session KV for --max-rss auto and for raising a stale explicit ceiling (default 15; env FAK_UP_MAX_RSS_HEADROOM)",
 		"max-rss-strict":   "--max-rss-strict            refuse to start (exit 78) when an explicit --max-rss is at or below idle footprint + session KV, instead of raising it (env FAK_UP_MAX_RSS_STRICT=1)",
 		"code-workspace":   "--code-workspace <dir>      workspace whose AGENTS.md seeds the startup agent KV-cache warm (default: FAK_UP_CODE_WORKSPACE, then the current directory)",
+		"task":             "--task <prompt>             run a single mediated agent task in-process via InKernelPlanner without opening a network listener",
+		"agent":            "--agent                     open interactive in-process mediated agent mode without opening a network listener",
+		"code-tools":       "--code-tools                enable mediated workspace coding tools in agent mode (default: true)",
+		"sys-tools":        "--sys-tools                 enable mediated system inspection tools in agent mode (default: true)",
+		"max-turns":        "--max-turns <n>             maximum agent turns per task in agent mode (default: 12)",
+		"out":              "--out <path>                output receipt JSON path for --task (default: agent-report.json)",
 	}
 	return []string{
 		"  " + synopsis["mode"],
@@ -144,6 +151,12 @@ func upHelpFlagLines() []string {
 		"  " + synopsis["max-rss-headroom"],
 		"  " + synopsis["max-rss-strict"],
 		"  " + synopsis["code-workspace"],
+		"  " + synopsis["task"],
+		"  " + synopsis["agent"],
+		"  " + synopsis["code-tools"],
+		"  " + synopsis["sys-tools"],
+		"  " + synopsis["max-turns"],
+		"  " + synopsis["out"],
 	}
 }
 
