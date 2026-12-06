@@ -130,6 +130,21 @@ func EvaluateActionsExpression(expr string, ctx GitHubContext) (bool, error) {
 			continue
 		}
 
+		if strings.HasPrefix(clause, "startsWith(") && strings.HasSuffix(clause, ")") {
+			inner := clause[len("startsWith(") : len(clause)-1]
+			comma := strings.IndexByte(inner, ',')
+			if comma == -1 {
+				return false, fmt.Errorf("unsupported operator in clause: %q", clause)
+			}
+			left := strings.TrimSpace(inner[:comma])
+			right := strings.Trim(strings.TrimSpace(inner[comma+1:]), "'\"")
+			leftVal := ctx.Get(left)
+			if strings.HasPrefix(strings.ToLower(leftVal), strings.ToLower(right)) {
+				return true, nil
+			}
+			continue
+		}
+
 		var isNotEqual bool
 		var left, right string
 		if idx := strings.Index(clause, "!="); idx != -1 {
@@ -175,18 +190,26 @@ func TestProjectBoardSyncPlacement(t *testing.T) {
 		t.Fatalf("job-level if: at line %d must be placed before runs-on: at line %d", ifLine, runsOnLine)
 	}
 
+	if !strings.Contains(expr, "github.event_name != 'issues'") && !strings.Contains(expr, "github.event_name == 'workflow_dispatch'") {
+		t.Errorf("extracted if: expression missing manual-dispatch clause in %q", expr)
+	}
 	expectedSubstrings := []string{
-		"github.event_name == 'workflow_dispatch'",
 		"github.event.action != 'labeled'",
-		"github.event.label.name == 'gen/now'",
-		"github.event.label.name == 'gen/next'",
-		"github.event.label.name == 'gen/second-next'",
-		"github.event.label.name == 'gen/future'",
+		"startsWith(github.event.label.name, 'gen/')",
 	}
 	for _, sub := range expectedSubstrings {
 		if !strings.Contains(expr, sub) {
 			t.Errorf("extracted if: expression missing expected clause %q", sub)
 		}
+	}
+	if ok, err := EvaluateActionsExpression(expr, GitHubContext{EventName: "workflow_dispatch"}); err != nil || !ok {
+		t.Errorf("extracted if: expected workflow_dispatch admitted, got ok=%v err=%v", ok, err)
+	}
+	if ok, err := EvaluateActionsExpression(expr, GitHubContext{EventName: "issues", Action: "labeled", LabelName: "gen/now"}); err != nil || !ok {
+		t.Errorf("extracted if: expected gen/now admitted, got ok=%v err=%v", ok, err)
+	}
+	if ok, err := EvaluateActionsExpression(expr, GitHubContext{EventName: "issues", Action: "labeled", LabelName: "bug"}); err != nil || ok {
+		t.Errorf("extracted if: expected bug rejected, got ok=%v err=%v", ok, err)
 	}
 }
 
