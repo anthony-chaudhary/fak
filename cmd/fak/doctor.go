@@ -709,10 +709,10 @@ func runDoctorTelemetry(stdout, stderr io.Writer, argv []string) int {
 	if *rasDiag {
 		_ = hwutil.RunRASDiag(nil, hwutil.RASDiagOptions{})
 	}
-	if os.Getenv("FAK_LOGITORACLE_FLIP_CALIB") == "1" {
+	if !envDisabled("FAK_LOGITORACLE_FLIP_CALIB") {
 		_, _ = logitoracle.CalibrateFlipEnvelope(logitoracle.CalibrationSpec{}, nil)
 	}
-	if os.Getenv("FAK_TOKENIZER_IMAGE_HEADER") == "1" {
+	if !envDisabled("FAK_TOKENIZER_IMAGE_HEADER") {
 		_, _ = tokenizer.ImageDimensionsFromHeader(nil)
 	}
 	if reclaimedFreelist != "" {
@@ -721,6 +721,15 @@ func runDoctorTelemetry(stdout, stderr io.Writer, argv []string) int {
 	}
 
 	return renderJSONOrHuman(stdout, *asJSON, report, writeDoctorTelemetryHuman, report.Findings > 0)
+}
+
+func envDisabled(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "0", "false", "no", "off":
+		return true
+	default:
+		return false
+	}
 }
 
 func discoverOpencodeDB() string {

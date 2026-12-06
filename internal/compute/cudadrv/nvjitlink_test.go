@@ -301,3 +301,31 @@ func TestNVJitLinkMissingLibrary(t *testing.T) {
 		t.Fatalf("expected ErrNoNVJitLink with nil backend, got %v", err)
 	}
 }
+
+func TestNVJitLinkDriverWorkerLoadPTXForDevice(t *testing.T) {
+	cubin := buildSyntheticCubin(cubinelf.ABIVersionCUDA13, 120, 24)
+	fakeJit := newFakeNVJitLinkBackend(cubin)
+	fakeDrv := newFakeDriverBackend()
+	worker := NewDriverWorker(fakeDrv)
+	defer func() { _ = worker.Close() }()
+
+	if _, _, err := worker.LoadPTXForDevice(nil, []byte(".version 8.7"), 12, 0, NVJitLinkOptions{}); !errors.Is(err, ErrNoNVJitLink) {
+		t.Fatalf("expected ErrNoNVJitLink for nil compiler, got %v", err)
+	}
+
+	compiler := NewNVJitLinkCompiler(fakeJit, CacheConfig{MaxEntries: 4, MaxBytes: 4096})
+	ptx := []byte(".version 8.7\n.target sm_120\n.visible .entry vec_add() { ret; }\n")
+	h, res, err := worker.LoadPTXForDevice(compiler, ptx, 12, 0, NVJitLinkOptions{ToolchainVersion: "13.0"})
+	if err != nil {
+		t.Fatalf("LoadPTXForDevice: %v", err)
+	}
+	if h == 0 || res.CacheHit {
+		t.Fatalf("unexpected load result: h=%v hit=%v", h, res.CacheHit)
+	}
+	if res.Key.SMArch != "sm_120" {
+		t.Fatalf("SMArch=%q, want sm_120", res.Key.SMArch)
+	}
+	if fakeDrv.liveCount() != 1 {
+		t.Fatalf("liveCount=%d, want 1", fakeDrv.liveCount())
+	}
+}

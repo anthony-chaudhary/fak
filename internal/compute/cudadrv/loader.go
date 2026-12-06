@@ -688,6 +688,24 @@ func (w *DriverWorker) LoadModuleForDevice(image []byte, devMajor, devMinor int)
 	return handle, err
 }
 
+func (w *DriverWorker) LoadPTXForDevice(compiler *NVJitLinkCompiler, ptx []byte, devMajor, devMinor int, opts NVJitLinkOptions) (ModuleHandle, CompileResult, error) {
+	if compiler == nil {
+		return 0, CompileResult{}, ErrNoNVJitLink
+	}
+	if opts.SMArch == "" && devMajor > 0 {
+		opts.SMArch = fmt.Sprintf("sm_%d%d", devMajor, devMinor)
+	}
+	res, err := compiler.CompilePTX(ptx, opts)
+	if err != nil {
+		return 0, CompileResult{}, err
+	}
+	h, err := w.LoadModuleForDevice(res.Cubin, devMajor, devMinor)
+	if err != nil {
+		return 0, res, err
+	}
+	return h, res, nil
+}
+
 func (w *DriverWorker) LaunchDirect(fn FunctionHandle, cfg LaunchConfig, args ...any) error {
 	if err := cfg.Validate(); err != nil {
 		return err

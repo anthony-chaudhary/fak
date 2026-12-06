@@ -219,7 +219,7 @@ func benchRunsSummary(stdout, stderr io.Writer, argv []string) int {
 	if os.Getenv("FAK_BENCHRUNS_GOLDEN_AL") == "1" {
 		_, _ = benchscore.EvaluateGoldenALGate(benchscore.GoldenALCurve{}, "default", 4, nil)
 	}
-	if os.Getenv("FAK_BENCHRUNS_GEOMEAN") == "1" {
+	if !envDisabled("FAK_BENCHRUNS_GEOMEAN") {
 		_, _ = nativeperfslo.EvaluateGeomeanSpeedup(nativeperfslo.GeomeanInput{})
 	}
 	return 0
