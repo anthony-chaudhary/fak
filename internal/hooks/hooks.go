@@ -9,7 +9,7 @@
 // staged diff ONCE and runs every gate over it — the whole measured cost was spawn overhead,
 // so a single static-binary start recovers essentially all of it.
 //
-// The registry has grown well past that Python-era set: PreCommitGates() registers all 31 gates
+// The registry has grown well past that Python-era set: PreCommitGates() registers all 32 gates
 // today. That number is BOUND, not typed — exhaustiveness_claim_test.go re-derives it from the
 // registry and fails when the two disagree, so this sentence cannot quietly decay the way the
 // count it replaces did (#5605, epic #5601). Adding a gate is expected to update it.
@@ -174,6 +174,7 @@ func PreCommitGates() []Gate {
 		// Set FLEET_DUP_GUARD=block to hard-enforce it, ALLOW_DUP=1 to skip it once. It runs LAST.
 		{Name: "BLOAT_PREVENT", ModeEnv: "FLEET_BLOAT_PREVENT_GUARD", DefaultMode: "warn", EscapeEnv: "ALLOW_BLOAT_PREVENT", Check: CheckBloatPrevent},
 		{Name: "ORPHAN_BIRTH", ModeEnv: "FLEET_ORPHAN_BIRTH_GUARD", DefaultMode: "warn", EscapeEnv: "ALLOW_ORPHAN_BIRTH", Check: CheckOrphanBirth},
+		{Name: "REAP_TOMBSTONE", ModeEnv: "FLEET_REAP_TOMBSTONE_GUARD", DefaultMode: "warn", EscapeEnv: "ALLOW_REAP_TOMBSTONE", Check: CheckReapTombstone},
 		{Name: "UNWIRED_ADDITION", ModeEnv: "FLEET_UNWIRED_GUARD", EscapeEnv: "ALLOW_UNWIRED_ADDITION", Check: gateUnwiredAddition},
 		{Name: "DUPLICATION", ModeEnv: "FLEET_DUP_GUARD", DefaultMode: "warn", EscapeEnv: "ALLOW_DUP", Check: gateDuplication},
 	})
@@ -214,9 +215,10 @@ type StagedDiff struct {
 	StagedPaths       []string               // --diff-filter=ACMR name list (touched)
 	AddedPaths        []string               // --diff-filter=A name list (newly added)
 	AddedRenamedPaths []string               // --diff-filter=AR name list (file-admission scope)
-	IndexPaths        []string               // all candidate-index paths (for cross-file semantic gates)
-	Treeish           string                 // ":" for index, or a committed tip for CI range checks
-	baseTree          string                 // resolved selected base for a committed range; empty for staged/path views
+	DeletedPaths      []string
+	IndexPaths        []string // all candidate-index paths (for cross-file semantic gates)
+	Treeish           string   // ":" for index, or a committed tip for CI range checks
+	baseTree          string   // resolved selected base for a committed range; empty for staged/path views
 
 	// cacheMu guards fileCache. The pre-commit CLI bounds each gate with a wall-clock budget and
 	// ABANDONS a gate that overruns it (#5335) — it cannot cancel one, since Gate.Check takes no
@@ -332,6 +334,7 @@ func readStagedDiffWith(ctx context.Context, run Runner, root string) (*StagedDi
 	d.StagedPaths = nameList(run, ctx, root, "--diff-filter=ACMR")
 	d.AddedPaths = nameList(run, ctx, root, "--diff-filter=A")
 	d.AddedRenamedPaths = nameStatusPaths(run, ctx, root, "--diff-filter=AR")
+	d.DeletedPaths = nameList(run, ctx, root, "--diff-filter=D")
 	if out, code, err := run(ctx, root, "ls-files"); err == nil && code == 0 {
 		for _, line := range strings.Split(out, "\n") {
 			if line = strings.TrimSpace(line); line != "" {
@@ -383,6 +386,13 @@ func ReadRangeDiff(root, base, tip string) (*StagedDiff, error) {
 	for _, x := range strings.Split(out, "\n") {
 		if x = strings.TrimSpace(x); x != "" {
 			d.StagedPaths = append(d.StagedPaths, filepath.ToSlash(x))
+		}
+	}
+	if delOut, delCode, delErr := realRunner(d.ctx, root, "diff", "--name-only", "--diff-filter=D", base, tip, "--"); delErr == nil && delCode == 0 {
+		for _, x := range strings.Split(delOut, "\n") {
+			if x = strings.TrimSpace(x); x != "" {
+				d.DeletedPaths = append(d.DeletedPaths, filepath.ToSlash(x))
+			}
 		}
 	}
 	out, code, err = realRunner(d.ctx, root, "ls-tree", "-r", "--name-only", tip)

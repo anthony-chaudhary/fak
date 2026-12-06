@@ -45,10 +45,11 @@ For targeted anti-trap checks, planning, deletion with rollback/witness, archivi
 ```bash
 fak reap check [--json] <target>...
 fak reap plan [--json] <target>...
-fak reap apply [--dry-run] [--cleanup-architest] [--verify] [--witness-out <path>] [--json] <target>...
+fak reap apply [--dry-run] [--cleanup-architest] [--verify] [--witness-out <path>] [--tombstone --reason "<why>" --summary "<what>" --reusable-value "<val>"] [--json] <target>...
 fak reap archive --reason "<why>" [--leave-tombstone] [--json] <target>...
 fak reap restore [--overwrite] [--json] <archive-id>
 fak reap sunset --target <path> --owner <owner> --until <YYYY-MM-DD> [--stamp] [--json]
+fak reap tombstone --target <path> --summary "<what>" --reason "<why>" [--reusable-value "<val>"] [--ref <path>] [--list --query <term>] [--json]
 ```
 
 Classify every candidate by risk tier:
@@ -95,6 +96,7 @@ Every reap commit must record:
 2. **Build & Vet Proof:** `go build ./cmd/fak/... ./internal/...` and `go vet ./...` exit `0`.
 3. **Runtime & Architest Witness:** WSL `go test ./<changed-pkg>/... -count=1`, `go test ./internal/architest -run "TestEveryPackageDeclaresTier|TestNoUpwardImports" -count=1`, and `fak-dev ci-preflight` (plus `python tools/code_slop_scorecard.py --json`).
 4. **Link & Doc Integrity Proof:** Zero broken relative links or dangling `INDEX.md` / `README.md` references.
+5. **Durable Tombstone Ledger:** Record every reaped package, binary, or non-trivial doc cluster via `fak reap tombstone` (or `fak reap apply --tombstone`) in `docs/reap-tombstones.json` and `docs/REAP-TOMBSTONES.md` with summary, rationale, surviving refs, reusable value / resurrection trigger, and restore command (`REAP_TOMBSTONE` / `GATE_REAP_TOMBSTONE`).
 
 ---
 

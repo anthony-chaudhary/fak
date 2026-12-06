@@ -27,10 +27,11 @@ fak reap census --json
 Other `fak reap` lifecycle subcommands (all support `--json`):
 - `fak reap check <target>...` — run the 6-check Anti-Trap oracle on explicit paths
 - `fak reap plan <target>...` — preview deletion plan, SHA-256 hashes, and companion sites
-- `fak reap apply [--dry-run] [--cleanup-architest] [--verify] [--witness-out <path>] <target>...` — delete verified targets with snapshot rollback and 4-part witness
-- `fak reap archive --reason "<why>" [--leave-tombstone] <target>...` — move targets into `.archive` with `MANIFEST.json` (`--list` to inspect)
+- `fak reap apply [--dry-run] [--cleanup-architest] [--verify] [--witness-out <path>] [--tombstone --reason "<why>" --summary "<what>" --reusable-value "<val>" --ref <path>] <target>...` — delete verified targets with snapshot rollback, 4-part witness, and optional durable tombstone entry
+- `fak reap archive --reason "<why>" [--leave-tombstone] <target>...` — move targets into `.archive` with `MANIFEST.json` (`--list` to inspect; `--leave-tombstone` also records a ledger entry)
 - `fak reap restore [--overwrite] <archive-id>` — restore an archived bundle with SHA-256 verification
 - `fak reap sunset --target <path> --owner <owner> --until <YYYY-MM-DD> [--stamp]` — register or list (`--list`) sunsetting targets
+- `fak reap tombstone --target <path> --summary "<what>" --reason "<why>" [--replacement <repl>] [--reusable-value "<val>"] [--ref <path>]` — record or search (`--list --query <term>`) durable tombstones in `docs/reap-tombstones.json` and `docs/REAP-TOMBSTONES.md`
 
 Classify every candidate into one of three risk tiers before emitting tickets:
 
@@ -61,6 +62,7 @@ Every reap or consolidation PR/commit must attach all four witness parts:
 2. **Build & Vet Proof:** `go build ./cmd/fak/... ./internal/...` and `go vet ./...` exit `0`.
 3. **Runtime & Architest Witness:** Package-scoped `go test` under WSL (`go test ./<pkg>/... -count=1`), `go test ./internal/architest -run "TestEveryPackageDeclaresTier|TestNoUpwardImports" -count=1`, and `fak-dev ci-preflight` pass (plus `python tools/code_slop_scorecard.py --json` confirming non-increasing slop-debt).
 4. **Link & Doc Integrity Proof:** No broken relative links, no dangling `INDEX.md` / `README.md` references, and atomic cleanup of `.github/*-package-weights.json` and `internal/architest/architest_test.go` tier-map entries when removing packages.
+5. **Durable Tombstone Ledger:** Every reaped package, binary, or non-trivial doc cluster must record a tombstone entry in `docs/reap-tombstones.json` and `docs/REAP-TOMBSTONES.md` (`fak reap tombstone` or `fak reap apply --tombstone`) capturing what it did (`summary`), why it was reaped (`reason`), canonical replacement or surviving references (`replacement`, `references`), reusable value or resurrection trigger (`reusable_value`), and exact `git checkout <parent> -- <target>` restore command.
 
 ---
 
@@ -84,3 +86,4 @@ Prevent re-accumulation at commit time using the pre-commit gates defined in [`C
 - [ ] **Test & Wrapper Check ([`gate_bloatprevent.go`](../internal/hooks/gate_bloatprevent.go)):** Every new `*_test.go` contains real assertion primitives (`t.Error`, `t.Fatal`, `t.Fail`, `assert.`, `require.`, `cmp.Diff`, `reflect.DeepEqual`); no new standalone `cmd/fak/*score*.go` wrappers (register in `cmd/fak/score.go` `standardScorecardSpecs`).
 - [ ] **No Stranded Packages ([`gate_orphanbirth.go`](../internal/hooks/gate_orphanbirth.go)):** Any brand-new `internal/<pkg>/` has at least one non-test importer in `cmd/` or `internal/` in the same diff, or a `// fak:wiring-ticket <id> expires=<YYYY-MM-DD>` header with `<= 30d` TTL.
 - [ ] **Port-and-Delete & Tombstones ([`gate_orphanbirth.go`](../internal/hooks/gate_orphanbirth.go)):** Any Go file declaring `Go port of tools/<name>.py` deletes `tools/<name>.py` in the same diff (or carries an explicit sunset entry); no new paths match retired tombstones (`strix[1-3]`, `owned-rtx5090-raider`, `boostrun`, `qwen2.?5`).
+- [ ] **Reaped Package Tombstones ([`gate_reaptombstone.go`](../internal/hooks/gate_reaptombstone.go)):** Every reaped `cmd/`, `internal/`, `pkg/`, or `platform/` Go package records a durable tombstone entry (`summary` + `reason`) in `docs/reap-tombstones.json` and `docs/REAP-TOMBSTONES.md`.

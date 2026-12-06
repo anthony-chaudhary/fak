@@ -132,6 +132,38 @@ func ArchiveTargets(opts ArchiveOptions, targets []string) (ArchiveManifest, err
 		return ArchiveManifest{}, err
 	}
 
+	if opts.LeaveTombstone {
+		for _, t := range targets {
+			normTarget := strings.TrimSuffix(normalizeRelPath(root, t), "/")
+			if normTarget == "" {
+				continue
+			}
+			fileCount := 0
+			for _, f := range manifest.Files {
+				if f.OriginalPath == normTarget || strings.HasPrefix(f.OriginalPath, normTarget+"/") {
+					fileCount++
+				}
+			}
+			if fileCount == 0 {
+				fileCount = len(manifest.Files)
+			}
+			if _, err := RecordTombstone(TombstoneOptions{
+				Root:          root,
+				Registry:      opts.TombstoneRegistry,
+				Target:        normTarget,
+				Summary:       "Archived " + normTarget,
+				Reason:        reason,
+				Replacement:   bundleRel,
+				ReusableValue: "Full byte-identical copy preserved in " + bundleRel,
+				RestoreCmd:    "fak reap restore " + id,
+				FilesCount:    fileCount,
+				Now:           now,
+			}); err != nil {
+				return ArchiveManifest{}, err
+			}
+		}
+	}
+
 	return manifest, nil
 }
 

@@ -36,6 +36,7 @@ const (
 	SchemaArchive      = "fak.reap.archive/v1"
 	SchemaArchiveIndex = "fak.reap.archive-index/v1"
 	SchemaSunset       = "fak.reap.sunset/v1"
+	SchemaTombstones   = "fak.reap.tombstones/v1"
 )
 
 type TrapHit struct {
@@ -121,16 +122,23 @@ type CensusReport struct {
 }
 
 type DeleteOptions struct {
-	Root             string   `json:"root"`
-	PeerRoot         string   `json:"peer_root,omitempty"`
-	AllowFrozenABI   bool     `json:"allow_frozen_abi,omitempty"`
-	ForceReason      string   `json:"force_reason,omitempty"`
-	DryRun           bool     `json:"dry_run,omitempty"`
-	CleanupArchitest bool     `json:"cleanup_architest,omitempty"`
-	Verify           bool     `json:"verify,omitempty"`
-	VerifyCmd        []string `json:"verify_cmd,omitempty"`
-	RollbackOnFail   bool     `json:"rollback_on_fail,omitempty"`
-	WitnessOut       string   `json:"witness_out,omitempty"`
+	Root              string   `json:"root"`
+	PeerRoot          string   `json:"peer_root,omitempty"`
+	AllowFrozenABI    bool     `json:"allow_frozen_abi,omitempty"`
+	ForceReason       string   `json:"force_reason,omitempty"`
+	DryRun            bool     `json:"dry_run,omitempty"`
+	CleanupArchitest  bool     `json:"cleanup_architest,omitempty"`
+	Verify            bool     `json:"verify,omitempty"`
+	VerifyCmd         []string `json:"verify_cmd,omitempty"`
+	RollbackOnFail    bool     `json:"rollback_on_fail,omitempty"`
+	WitnessOut        string   `json:"witness_out,omitempty"`
+	RecordTombstone   bool     `json:"record_tombstone,omitempty"`
+	TombstoneRegistry string   `json:"tombstone_registry,omitempty"`
+	Summary           string   `json:"summary,omitempty"`
+	Reason            string   `json:"reason,omitempty"`
+	Replacement       string   `json:"replacement,omitempty"`
+	ReusableValue     string   `json:"reusable_value,omitempty"`
+	References        []string `json:"references,omitempty"`
 }
 
 type DeletePlan struct {
@@ -157,14 +165,15 @@ type ApplyReceipt struct {
 }
 
 type ArchiveOptions struct {
-	Root           string    `json:"root"`
-	PeerRoot       string    `json:"peer_root,omitempty"`
-	ArchiveDir     string    `json:"archive_dir,omitempty"`
-	Reason         string    `json:"reason"`
-	ForceReason    string    `json:"force_reason,omitempty"`
-	LeaveTombstone bool      `json:"leave_tombstone,omitempty"`
-	ID             string    `json:"id,omitempty"`
-	Now            time.Time `json:"now,omitempty"`
+	Root              string    `json:"root"`
+	PeerRoot          string    `json:"peer_root,omitempty"`
+	ArchiveDir        string    `json:"archive_dir,omitempty"`
+	TombstoneRegistry string    `json:"tombstone_registry,omitempty"`
+	Reason            string    `json:"reason"`
+	ForceReason       string    `json:"force_reason,omitempty"`
+	LeaveTombstone    bool      `json:"leave_tombstone,omitempty"`
+	ID                string    `json:"id,omitempty"`
+	Now               time.Time `json:"now,omitempty"`
 }
 
 type ArchivedFile struct {
@@ -237,4 +246,48 @@ type SunsetEntry struct {
 type SunsetRegistry struct {
 	Schema  string        `json:"schema"`
 	Entries []SunsetEntry `json:"entries"`
+}
+
+type TombstoneOptions struct {
+	Root             string    `json:"root"`
+	Registry         string    `json:"registry,omitempty"`
+	MarkdownOut      string    `json:"markdown_out,omitempty"`
+	NoRenderMarkdown bool      `json:"no_render_markdown,omitempty"`
+	ID               string    `json:"id,omitempty"`
+	Target           string    `json:"target"`
+	Kind             string    `json:"kind,omitempty"`
+	Date             string    `json:"date,omitempty"`
+	Commit           string    `json:"commit,omitempty"`
+	ParentCommit     string    `json:"parent_commit,omitempty"`
+	Summary          string    `json:"summary"`
+	Reason           string    `json:"reason"`
+	Replacement      string    `json:"replacement,omitempty"`
+	ReusableValue    string    `json:"reusable_value,omitempty"`
+	References       []string  `json:"references,omitempty"`
+	RestoreCmd       string    `json:"restore_cmd,omitempty"`
+	FilesCount       int       `json:"files_count,omitempty"`
+	LinesRemoved     int       `json:"lines_removed,omitempty"`
+	Now              time.Time `json:"now,omitempty"`
+}
+
+type TombstoneEntry struct {
+	ID            string   `json:"id"`
+	Target        string   `json:"target"`
+	Kind          string   `json:"kind"`
+	Date          string   `json:"date"`
+	Commit        string   `json:"commit,omitempty"`
+	ParentCommit  string   `json:"parent_commit,omitempty"`
+	Summary       string   `json:"summary"`
+	Reason        string   `json:"reason"`
+	Replacement   string   `json:"replacement,omitempty"`
+	References    []string `json:"references,omitempty"`
+	ReusableValue string   `json:"reusable_value,omitempty"`
+	RestoreCmd    string   `json:"restore_cmd"`
+	FilesCount    int      `json:"files_count,omitempty"`
+	LinesRemoved  int      `json:"lines_removed,omitempty"`
+}
+
+type TombstoneRegistry struct {
+	Schema  string           `json:"schema"`
+	Entries []TombstoneEntry `json:"entries"`
 }

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -161,6 +162,14 @@ func ApplyDelete(opts DeleteOptions, targets []string) (ApplyReceipt, error) {
 			return receipt, verr
 		}
 		receipt.BuildVet = "pass"
+	}
+
+	if opts.RecordTombstone || strings.TrimSpace(opts.Reason) != "" {
+		edits, terr := recordApplyTombstones(root, opts, plan.Targets, files)
+		if terr != nil {
+			return receipt, terr
+		}
+		receipt.CompanionEdits = append(receipt.CompanionEdits, edits...)
 	}
 
 	if opts.WitnessOut != "" {
@@ -426,4 +435,68 @@ func affectedGoPackages(root string, removedFiles []string) []string {
 func writeWitness(root, witnessOut string, receipt ApplyReceipt) error {
 	outPath := resolvePathUnderRoot(root, witnessOut)
 	return writeJSONFile(outPath, receipt)
+}
+
+func recordApplyTombstones(root string, opts DeleteOptions, targets, removedFiles []string) ([]string, error) {
+	parentCommit := gitHeadSHA(root)
+	reason := strings.TrimSpace(opts.Reason)
+	if reason == "" {
+		reason = "verified dead via fak reap apply"
+	}
+	now := time.Now().UTC()
+	for _, target := range targets {
+		normTarget := strings.TrimSuffix(filepath.ToSlash(target), "/")
+		if normTarget == "" {
+			continue
+		}
+		fileCount := countTargetRemovedFiles(normTarget, removedFiles)
+		summary := strings.TrimSpace(opts.Summary)
+		if summary == "" {
+			summary = "Reaped " + normTarget + " (" + strconv.Itoa(fileCount) + " file(s))"
+		}
+		if _, err := RecordTombstone(TombstoneOptions{
+			Root:          root,
+			Registry:      opts.TombstoneRegistry,
+			Target:        normTarget,
+			ParentCommit:  parentCommit,
+			Summary:       summary,
+			Reason:        reason,
+			Replacement:   opts.Replacement,
+			ReusableValue: opts.ReusableValue,
+			References:    opts.References,
+			FilesCount:    fileCount,
+			Now:           now,
+		}); err != nil {
+			return nil, err
+		}
+	}
+	regRel := DefaultTombstoneRegistryRel
+	if strings.TrimSpace(opts.TombstoneRegistry) != "" {
+		regRel = normalizeRelPath(root, opts.TombstoneRegistry)
+	}
+	return []string{regRel, DefaultTombstoneMarkdownRel}, nil
+}
+
+func countTargetRemovedFiles(normTarget string, removedFiles []string) int {
+	n := 0
+	for _, f := range removedFiles {
+		nf := filepath.ToSlash(f)
+		if nf == normTarget || strings.HasPrefix(nf, normTarget+"/") {
+			n++
+		}
+	}
+	if n == 0 {
+		return len(removedFiles)
+	}
+	return n
+}
+
+func gitHeadSHA(root string) string {
+	cmd := exec.Command("git", "-C", root, "rev-parse", "HEAD")
+	sysproc.ConfigureBackground(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }

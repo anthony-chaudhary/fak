@@ -183,4 +183,43 @@ func TestReapCLIWorkflow(t *testing.T) {
 			t.Fatalf("unexpected dry-run receipt: %+v", receipt)
 		}
 	})
+
+	t.Run("tombstone_record_list_and_query", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		if rc := runReap(&out, &errBuf, []string{
+			"tombstone", "--root", root,
+			"--target", "cmd/fak-old",
+			"--commit", "abc1234",
+			"--parent-commit", "def5678",
+			"--summary", "Old diagnostic CLI",
+			"--reason", "0 importers across repos",
+			"--reusable-value", "HIGH: reusable probe logic",
+			"--ref", "docs/GUIDE.md,docs/OTHER.md",
+			"--files", "2",
+			"--lines", "150",
+			"--json",
+		}); rc != 0 {
+			t.Fatalf("tombstone --json rc=%d stderr=%s", rc, errBuf.String())
+		}
+		var entry reap.TombstoneEntry
+		if err := json.Unmarshal(out.Bytes(), &entry); err != nil {
+			t.Fatalf("unmarshal tombstone json: %v", err)
+		}
+		if entry.Target != "cmd/fak-old" || entry.FilesCount != 2 || len(entry.References) != 2 {
+			t.Fatalf("unexpected tombstone entry: %+v", entry)
+		}
+
+		out.Reset()
+		errBuf.Reset()
+		if rc := runReap(&out, &errBuf, []string{"tombstone", "--root", root, "--list", "--query", "probe", "--json"}); rc != 0 {
+			t.Fatalf("tombstone --list --query rc=%d stderr=%s", rc, errBuf.String())
+		}
+		var entries []reap.TombstoneEntry
+		if err := json.Unmarshal(out.Bytes(), &entries); err != nil {
+			t.Fatalf("unmarshal tombstone list: %v", err)
+		}
+		if len(entries) != 1 || entries[0].Target != "cmd/fak-old" {
+			t.Fatalf("unexpected tombstone query list: %+v", entries)
+		}
+	})
 }

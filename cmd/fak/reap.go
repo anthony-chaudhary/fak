@@ -34,6 +34,8 @@ func runReap(stdout, stderr io.Writer, args []string) int {
 		return runReapRestore(stdout, stderr, rest)
 	case "sunset":
 		return runReapSunset(stdout, stderr, rest)
+	case "tombstone":
+		return runReapTombstone(stdout, stderr, rest)
 	case "help", "-h", "--help":
 		printReapUsage(stdout)
 		return 0
@@ -55,6 +57,7 @@ func printReapUsage(w io.Writer) {
 	fmt.Fprintln(w, "  archive   move targets into .archive with MANIFEST.json (--list to list)")
 	fmt.Fprintln(w, "  restore   restore an archived bundle by ID with SHA-256 verification")
 	fmt.Fprintln(w, "  sunset    register or list sunsetting targets (--list for registry)")
+	fmt.Fprintln(w, "  tombstone record or search durable tombstones (--list / --query)")
 	fmt.Fprintln(w, "  help      show this help")
 }
 
@@ -190,6 +193,22 @@ func runReapPlan(stdout, stderr io.Writer, args []string) int {
 	return 0
 }
 
+type reapRefsFlag []string
+
+func (s *reapRefsFlag) String() string {
+	return strings.Join(*s, ",")
+}
+
+func (s *reapRefsFlag) Set(val string) error {
+	for _, part := range strings.Split(val, ",") {
+		trimmed := strings.TrimSpace(part)
+		if trimmed != "" {
+			*s = append(*s, trimmed)
+		}
+	}
+	return nil
+}
+
 func runReapApply(stdout, stderr io.Writer, args []string) int {
 	fs := flag.NewFlagSet("reap apply", flag.ContinueOnError)
 	root := fs.String("root", "", "repository root")
@@ -201,6 +220,13 @@ func runReapApply(stdout, stderr io.Writer, args []string) int {
 	verify := fs.Bool("verify", false, "run go build/vet verification")
 	rollbackOnFail := fs.Bool("rollback-on-fail", true, "restore files if verification fails")
 	witnessOut := fs.String("witness-out", "", "write JSON ApplyReceipt to path")
+	recordTombstone := fs.Bool("tombstone", false, "record durable tombstone entry in docs/reap-tombstones.json and docs/REAP-TOMBSTONES.md")
+	tombstoneReason := fs.String("reason", "", "why the target was reaped (also enables --tombstone)")
+	tombstoneSummary := fs.String("summary", "", "short summary of what the reaped target did")
+	tombstoneRepl := fs.String("replacement", "", "canonical replacement path or symbol")
+	tombstoneValue := fs.String("reusable-value", "", "reusable value or resurrection trigger")
+	var tombstoneRefs reapRefsFlag
+	fs.Var(&tombstoneRefs, "ref", "surviving reference path or doc (repeatable or comma-separated)")
 	asJSON := fs.Bool("json", false, "emit JSON")
 	if rc := parseReapFlags(fs, stderr, args); rc != 0 {
 		if rc < 0 {
@@ -223,6 +249,12 @@ func runReapApply(stdout, stderr io.Writer, args []string) int {
 		Verify:           *verify,
 		RollbackOnFail:   *rollbackOnFail,
 		WitnessOut:       *witnessOut,
+		RecordTombstone:  *recordTombstone,
+		Reason:           *tombstoneReason,
+		Summary:          *tombstoneSummary,
+		Replacement:      *tombstoneRepl,
+		ReusableValue:    *tombstoneValue,
+		References:       []string(tombstoneRefs),
 	}, targets)
 	if err != nil {
 		fmt.Fprintf(stderr, "fak reap apply: %v\n", err)
@@ -387,5 +419,87 @@ func runReapSunset(stdout, stderr io.Writer, args []string) int {
 	}
 	fmt.Fprintf(stdout, "reap-sunset: target=%s owner=%s until=%s stamped=%v\n",
 		entry.Target, entry.Owner, entry.Until, entry.Stamped)
+	return 0
+}
+
+func runReapTombstone(stdout, stderr io.Writer, args []string) int {
+	fs := flag.NewFlagSet("reap tombstone", flag.ContinueOnError)
+	root := fs.String("root", "", "repository root")
+	registry := fs.String("registry", "", "tombstone registry path (default docs/reap-tombstones.json)")
+	markdownOut := fs.String("markdown-out", "", "markdown output path (default docs/REAP-TOMBSTONES.md)")
+	noMarkdown := fs.Bool("no-markdown", false, "skip rendering docs/REAP-TOMBSTONES.md")
+	id := fs.String("id", "", "optional tombstone ID")
+	target := fs.String("target", "", "reaped target path")
+	kind := fs.String("kind", "", "target kind (cmd, package, doc, file)")
+	date := fs.String("date", "", "reap date (YYYY-MM-DD)")
+	commit := fs.String("commit", "", "commit SHA that reaped the target")
+	parentCommit := fs.String("parent-commit", "", "parent commit SHA containing the target")
+	summary := fs.String("summary", "", "short summary of what the reaped target did")
+	reason := fs.String("reason", "", "why the target was reaped")
+	replacement := fs.String("replacement", "", "canonical replacement path or symbol")
+	reusableValue := fs.String("reusable-value", "", "reusable value or resurrection trigger")
+	var refs reapRefsFlag
+	fs.Var(&refs, "ref", "surviving reference path or doc (repeatable or comma-separated)")
+	restoreCmd := fs.String("restore-cmd", "", "override git restore command")
+	filesCount := fs.Int("files", 0, "number of files removed")
+	linesRemoved := fs.Int("lines", 0, "number of lines removed")
+	list := fs.Bool("list", false, "list tombstone entries")
+	query := fs.String("query", "", "with --list, filter entries by substring")
+	asJSON := fs.Bool("json", false, "emit JSON")
+	if rc := parseReapFlags(fs, stderr, args); rc != 0 {
+		if rc < 0 {
+			return 0
+		}
+		return rc
+	}
+	resolvedRoot := resolveReapRoot(*root)
+	if *list {
+		entries, err := reap.ListTombstones(resolvedRoot, *registry, *query)
+		if err != nil {
+			fmt.Fprintf(stderr, "fak reap tombstone: %v\n", err)
+			return 1
+		}
+		if *asJSON {
+			return writeReapJSON(stdout, stderr, "fak reap tombstone", entries)
+		}
+		fmt.Fprintf(stdout, "reap-tombstone: entries=%d\n", len(entries))
+		for _, e := range entries {
+			fmt.Fprintf(stdout, "  [%s] %s (%s) — %s | restore: %s\n", e.Date, e.Target, e.Kind, e.Reason, e.RestoreCmd)
+		}
+		return 0
+	}
+	tgt := strings.TrimSpace(*target)
+	if tgt == "" && fs.NArg() > 0 {
+		tgt = fs.Arg(0)
+	}
+	entry, err := reap.RecordTombstone(reap.TombstoneOptions{
+		Root:             resolvedRoot,
+		Registry:         *registry,
+		MarkdownOut:      *markdownOut,
+		NoRenderMarkdown: *noMarkdown,
+		ID:               *id,
+		Target:           tgt,
+		Kind:             *kind,
+		Date:             *date,
+		Commit:           *commit,
+		ParentCommit:     *parentCommit,
+		Summary:          *summary,
+		Reason:           *reason,
+		Replacement:      *replacement,
+		ReusableValue:    *reusableValue,
+		References:       []string(refs),
+		RestoreCmd:       *restoreCmd,
+		FilesCount:       *filesCount,
+		LinesRemoved:     *linesRemoved,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "fak reap tombstone: %v\n", err)
+		return 1
+	}
+	if *asJSON {
+		return writeReapJSON(stdout, stderr, "fak reap tombstone", entry)
+	}
+	fmt.Fprintf(stdout, "reap-tombstone: id=%s target=%s date=%s restore=%q\n",
+		entry.ID, entry.Target, entry.Date, entry.RestoreCmd)
 	return 0
 }
