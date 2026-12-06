@@ -3425,7 +3425,9 @@
         {
             "command": "fak swebench describe",
             "output_contains": "swebench",
-            "lane": "swebench"
+            "lane": "swebench",
+            "default_on": true,
+            "default_reason": "fak swebench describe runs offline against the committed testdata/swebench_smoke.json sample by default without opt-in flags, model, or network"
         },
         {
             "command": "fak dev devindex leaf swebenchsota",
