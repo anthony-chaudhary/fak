@@ -208,14 +208,49 @@ func (s *WeightSource) walkQ4KLoadStorage(opts []Q4KLoadOption, visit func(q4kTe
 	if err != nil {
 		return cfg, q4kLoadOptions{}, err
 	}
-	loadOpts, err := resolveQ4KLoadOptions(cfg, opts)
+	loadOpts, err := s.prepareQ4KLoadStorageOptions(cfg, opts)
 	if err != nil {
 		return cfg, loadOpts, err
 	}
-	fail := func(err error) (model.Config, q4kLoadOptions, error) { return cfg, loadOpts, err }
+	seen := map[string]bool{}
+	qwenMTPSeen := newQwen35MTPSeenWithRetention(cfg, loadOpts.retainMTP)
+	if qwenMTPSeen != nil && (cfg.NumMTPLayers() != 1 || cfg.MTPUseDedicatedEmbeddings) {
+		return cfg, loadOpts, fmt.Errorf("%w: retained MTP requires one shared-embedding layer", ErrQ4KLoadEstimateUnsupported)
+	}
+	for _, info := range s.File.Tensors {
+		canon, qwenMTP, skip, err := resolveQ4KWalkTensorName(info.Name, cfg, loadOpts.retainMTP)
+		if err != nil {
+			return cfg, loadOpts, err
+		}
+		if skip {
+			continue
+		}
+		if seen[canon] {
+			return cfg, loadOpts, fmt.Errorf("%w: duplicate canonical tensor %s", ErrQ4KLoadEstimateUnsupported, canon)
+		}
+		seen[canon] = true
+		st, err := buildQ4KTensorStorage(cfg, loadOpts, info, canon, qwenMTP, qwenMTPSeen)
+		if err != nil {
+			return cfg, loadOpts, err
+		}
+		if err := visit(st); err != nil {
+			return cfg, loadOpts, err
+		}
+	}
+	if err := validateQwen35MTPMaterialized(qwenMTPSeen); err != nil {
+		return cfg, loadOpts, err
+	}
+	return cfg, loadOpts, nil
+}
+
+func (s *WeightSource) prepareQ4KLoadStorageOptions(cfg model.Config, opts []Q4KLoadOption) (q4kLoadOptions, error) {
+	loadOpts, err := resolveQ4KLoadOptions(cfg, opts)
+	if err != nil {
+		return loadOpts, err
+	}
 	prism, err := s.File.PrismHadamardMeta()
 	if err != nil {
-		return fail(err)
+		return loadOpts, err
 	}
 	loadOpts.prismGDNVGrouped = prism != nil && prism.GDNVGrouped
 	if prism != nil {
@@ -225,189 +260,146 @@ func (s *WeightSource) walkQ4KLoadStorage(opts []Q4KLoadOption, visit func(q4kTe
 	}
 	standardDense := cfg.ModelType == "llama" || cfg.ModelType == "qwen2"
 	if (!cfg.IsQwen35Hybrid() && !standardDense) || cfg.IsMoE() {
-		return fail(fmt.Errorf("%w: requires dense Llama, Qwen2 or Qwen3.5-family weights", ErrQ4KLoadEstimateUnsupported))
+		return loadOpts, fmt.Errorf("%w: requires dense Llama, Qwen2 or Qwen3.5-family weights", ErrQ4KLoadEstimateUnsupported)
 	}
 	if (loadOpts.streamedDenseQ4K && !loadOpts.streamedDenseBounded) || loadOpts.streamedExperts || loadOpts.expertShardSet || model.W3MLPRequested() {
-		return fail(fmt.Errorf("%w: streaming, expert shards and W3 selection", ErrQ4KLoadEstimateUnsupported))
+		return loadOpts, fmt.Errorf("%w: streaming, expert shards and W3 selection", ErrQ4KLoadEstimateUnsupported)
 	}
 	if loadOpts.residentQ2KEmbedding {
 		if err := s.validateResidentQ2KEmbedding(cfg); err != nil {
-			return fail(err)
+			return loadOpts, err
 		}
 	}
 	if loadOpts.residentQ4KEmbedding {
 		if err := s.validateResidentQ4KEmbedding(cfg); err != nil {
-			return fail(err)
+			return loadOpts, err
 		}
 	}
 	if loadOpts.residentPQ2Embedding {
 		if loadOpts.residentQ2KEmbedding || loadOpts.residentQ4KEmbedding {
-			return fail(fmt.Errorf("gguf: Prism PQ2_0 embedding conflicts with requested packed embedding format"))
+			return loadOpts, fmt.Errorf("gguf: Prism PQ2_0 embedding conflicts with requested packed embedding format")
 		}
 		if err := s.validateResidentPackedEmbedding(cfg, TensorPQ2_0, 128, blockPQ2_0Bytes); err != nil {
-			return fail(err)
+			return loadOpts, err
 		}
 	}
 	if err := s.resolveTiedQ6KEmbedding(cfg, &loadOpts); err != nil {
-		return fail(err)
+		return loadOpts, err
 	}
-	seen := map[string]bool{}
-	qwenMTPSeen := newQwen35MTPSeenWithRetention(cfg, loadOpts.retainMTP)
-	if qwenMTPSeen != nil && (cfg.NumMTPLayers() != 1 || cfg.MTPUseDedicatedEmbeddings) {
-		return fail(fmt.Errorf("%w: retained MTP requires one shared-embedding layer", ErrQ4KLoadEstimateUnsupported))
-	}
-	for _, info := range s.File.Tensors {
-		canon, qwenMTP := qwen35MTPMaterializationNameWithRetention(info.Name, cfg, loadOpts.retainMTP)
-		if qwenMTP {
-			if canon == "" {
-				continue
-			}
-		} else {
-			if archShipsMTPOrVisionSidecar(cfg.ModelType) && glmMoeDsaMTPOrVisionTensor(info.Name) {
-				continue
-			}
-			var ok bool
-			canon, ok = CanonicalTensorNameArch(info.Name, cfg.ModelType)
-			if !ok {
-				// An unmapped tensor means this checkpoint is outside the qualified
-				// transformed-storage route. Leave the caller on its prior
-				// conservative raw-payload admission rather than claiming exactness.
-				return fail(fmt.Errorf("%w: no canonical mapping for %s", ErrQ4KLoadEstimateUnsupported, info.Name))
-			}
-			var keep bool
-			canon, keep = model.QuantSourceTensorName(cfg, canon)
-			if !keep {
-				continue
-			}
+	return loadOpts, nil
+}
+
+func resolveQ4KWalkTensorName(name string, cfg model.Config, retainMTP bool) (canon string, qwenMTP bool, skip bool, err error) {
+	canon, qwenMTP = qwen35MTPMaterializationNameWithRetention(name, cfg, retainMTP)
+	if qwenMTP {
+		if canon == "" {
+			return "", true, true, nil
 		}
-		// Linear-attention QKV/gate names have already resolved to their native
-		// storage names. Remaining fused projections need a separate split-shape
-		// contract; counting their source shape alone would assume that contract.
-		if strings.HasSuffix(canon, ".self_attn.qkv_proj.weight") || strings.HasSuffix(canon, ".mlp.gate_up_proj.weight") {
-			return fail(fmt.Errorf("%w: fused projection %s", ErrQ4KLoadEstimateUnsupported, info.Name))
+	} else {
+		if archShipsMTPOrVisionSidecar(cfg.ModelType) && glmMoeDsaMTPOrVisionTensor(name) {
+			return "", false, true, nil
 		}
-		if seen[canon] {
-			return fail(fmt.Errorf("%w: duplicate canonical tensor %s", ErrQ4KLoadEstimateUnsupported, canon))
+		var ok bool
+		canon, ok = CanonicalTensorNameArch(name, cfg.ModelType)
+		if !ok {
+			return "", false, false, fmt.Errorf("%w: no canonical mapping for %s", ErrQ4KLoadEstimateUnsupported, name)
 		}
-		seen[canon] = true
-		shape, err := modelShapeFromGGUFDims(info.Name, info.Dims)
-		if err != nil {
-			return fail(err)
-		}
-		if qwenMTP {
-			if err := validateQwen35MTPShape(canon, shape, cfg); err != nil {
-				return fail(err)
-			}
-			wantType, matrix, typeOK := qwen35MTPAllowedType(canon, info.Type)
-			if !matrix {
-				wantType = TensorF32
-				typeOK = info.Type == TensorF32
-			}
-			if !typeOK {
-				return fail(fmt.Errorf("gguf: Qwen MTP tensor %s has type %s, want %s", canon, info.Type, wantType))
-			}
-			qwenMTPSeen[canon] = true
-		}
-		payload, err := tensorPayloadBytes(info)
-		if err != nil {
-			return fail(err)
-		}
-		elems, err := tensorElems(info)
-		if err != nil {
-			return fail(err)
-		}
-		packedEmbedding := info.Name == "token_embd.weight" && (loadOpts.residentQ2KEmbedding || loadOpts.residentQ4KEmbedding || loadOpts.residentPQ2Embedding || loadOpts.residentTiedQ6KEmbedding)
-		// The MTP loader preserves its closed Q4/Q6 matrix roles, including
-		// reordered q/k, independently of ordinary target residency options.
-		// fak#13567: the native-row route keeps qwen35 row-permuted projections packed. It is
-		// the loader's own predicate (qwen35NativeRowResident), so the two cannot disagree.
-		nativeRows := !qwenMTP && qwen35NativeRowResident(cfg, canon, info.Type, shape, loadOpts)
-		// The tiled native out_proj route mirrors the loader's predicate the same way.
-		tiledOut := !qwenMTP && qwen35TiledOutProjResident(cfg, canon, info.Type, shape, loadOpts)
-		packedQ4 := info.Type == TensorQ4_K && (qwenMTP || nativeRows || tiledOut || model.ResidentQ4KEligible(cfg, canon))
-		blockWeights, _, residentable := residentExpertBlockGeometry(info.Type)
-		// retainKQuant mirrors the loader's dense k-quant retention predicate in
-		// quant_q4k_loader.go byte-for-byte: blanket k-quant residency, the selective Q2_K
-		// arm, and the selective Q6_K arm (fak#13310). A Q6-only effect must price eligible
-		// Q6_K at packed bytes here, or admission would charge the Q8 fallback while the
-		// loader retains the packed tensor.
-		retainKQuant := denseKQuantRetained(loadOpts, info.Type)
-		packedKQuant := info.Type != TensorQ4_K && residentable &&
-			((qwenMTP && (info.Type == TensorQ6_K || info.Type == TensorQ2_K)) || nativeRows || tiledOut || (info.Type == TensorPQ2_0 && prismPQ2ResidentEligible(cfg, canon, loadOpts.prismGDNVGrouped)) ||
-				(!qwenMTP && retainKQuant && model.ResidentKQuantEligible(cfg, canon)))
-		n, dtype := payload, ggufTensorDTypeLabel(info.Type)
-		var kind q4kStorageKind
-		switch {
-		case packedEmbedding:
-			kind = q4kStoragePackedEmbedding
-		case packedQ4 || packedKQuant:
-			kind = q4kStoragePacked
-			if packedQ4 {
-				blockWeights = qkK
-			}
-			if len(shape) != 2 || blockWeights <= 0 || shape[1]%blockWeights != 0 {
-				return fail(fmt.Errorf("%w: packed tensor %s shape %v", ErrQ4KLoadEstimateUnsupported, info.Name, shape))
-			}
-		case len(shape) == 2 && (qwenMTP || model.IsQuantWeight(canon)):
-			if shape[1]%32 != 0 {
-				return fail(fmt.Errorf("gguf: Q4K estimate tensor %s has invalid Q8 reduction dimension", info.Name))
-			}
-			kind = q4kStorageQ8
-			n, err = estimateNativeQ8LogicalBytes(elems)
-			dtype = "native-q8-f32-scales"
-		default:
-			if elems > math.MaxUint64/4 {
-				return fail(fmt.Errorf("gguf: Q4K estimate F32 bytes overflow"))
-			}
-			kind = q4kStorageF32
-			n, dtype = elems*4, compute.F32.String()
-		}
-		if err != nil {
-			return fail(err)
-		}
-		st := q4kTensorStorage{info: info, canon: canon, qwenMTP: qwenMTP, shape: shape, payload: payload, elems: elems, kind: kind, bytes: n, dtype: dtype}
-		// Under the BOUNDED streamed-dense policy, eligible dense k-quant tensors (Q4_K and the
-		// #13201 non-Q4_K family Q2_K/Q3_K/Q5_K/Q6_K) stay on disk with range descriptors (the
-		// loader's lazyDenseQ4KTensorWork / lazyKQuantTensorWork branches), so they are charged to
-		// a single bounded HOST working set rather than the full dense side. denseBoundedEligible
-		// is the SAME predicate the loader dispatches on, so the estimate and the loader cannot
-		// disagree about which tensors the policy covers. A non-Q4_K type the residency options
-		// send to Q8 (denseKQuantRetained false) is not held lazily by the loader either, so it
-		// stays on the Q8 device charge above instead of folding into the host working set. A
-		// tensor the executing backend's kernel preflight requires device-resident
-		// (streamedDensePins, WithStreamedDenseDeviceResident) is excluded from the fold for the
-		// same reason: the loader holds it resident, so charging it to the host working set would
-		// admit a plan whose kernel operand the HAL spills to managed memory under VRAM pressure.
-		if loadOpts.streamedDenseBounded && !loadOpts.streamedDensePins(canon) &&
-			denseBoundedEligible(cfg, info.Type, canon) &&
-			(info.Type == TensorQ4_K || denseKQuantRetained(loadOpts, info.Type)) {
-			st.streamedBounded = true
-			if err := visit(st); err != nil {
-				return fail(err)
-			}
-			continue
-		}
-		// The legacy tied loader keeps F32 embedding rows for gathers and a
-		// separate native-Q8 copy for the output head. Charge both allocations.
-		// A packed tied Q6_K table (fak#13567) is the head itself: charged once above.
-		if cfg.TieWordEmbeddings && canon == "model.embed_tokens.weight" && len(shape) == 2 && !packedEmbedding {
-			if shape[1]%32 != 0 {
-				return fail(fmt.Errorf("gguf: tied embedding has invalid Q8 reduction dimension"))
-			}
-			headBytes, err := estimateNativeQ8LogicalBytes(elems)
-			if err != nil {
-				return fail(err)
-			}
-			st.tiedHeadQ8 = headBytes
-		}
-		if err := visit(st); err != nil {
-			return fail(err)
+		var keep bool
+		canon, keep = model.QuantSourceTensorName(cfg, canon)
+		if !keep {
+			return "", false, true, nil
 		}
 	}
-	if err := validateQwen35MTPMaterialized(qwenMTPSeen); err != nil {
-		return fail(err)
+	if strings.HasSuffix(canon, ".self_attn.qkv_proj.weight") || strings.HasSuffix(canon, ".mlp.gate_up_proj.weight") {
+		return "", qwenMTP, false, fmt.Errorf("%w: fused projection %s", ErrQ4KLoadEstimateUnsupported, name)
 	}
-	return cfg, loadOpts, nil
+	return canon, qwenMTP, false, nil
+}
+
+func buildQ4KTensorStorage(cfg model.Config, loadOpts q4kLoadOptions, info TensorInfo, canon string, qwenMTP bool, qwenMTPSeen map[string]bool) (q4kTensorStorage, error) {
+	shape, err := modelShapeFromGGUFDims(info.Name, info.Dims)
+	if err != nil {
+		return q4kTensorStorage{}, err
+	}
+	if qwenMTP {
+		if err := validateQwen35MTPShape(canon, shape, cfg); err != nil {
+			return q4kTensorStorage{}, err
+		}
+		wantType, matrix, typeOK := qwen35MTPAllowedType(canon, info.Type)
+		if !matrix {
+			wantType = TensorF32
+			typeOK = info.Type == TensorF32
+		}
+		if !typeOK {
+			return q4kTensorStorage{}, fmt.Errorf("gguf: Qwen MTP tensor %s has type %s, want %s", canon, info.Type, wantType)
+		}
+		qwenMTPSeen[canon] = true
+	}
+	payload, err := tensorPayloadBytes(info)
+	if err != nil {
+		return q4kTensorStorage{}, err
+	}
+	elems, err := tensorElems(info)
+	if err != nil {
+		return q4kTensorStorage{}, err
+	}
+	packedEmbedding := info.Name == "token_embd.weight" && (loadOpts.residentQ2KEmbedding || loadOpts.residentQ4KEmbedding || loadOpts.residentPQ2Embedding || loadOpts.residentTiedQ6KEmbedding)
+	nativeRows := !qwenMTP && qwen35NativeRowResident(cfg, canon, info.Type, shape, loadOpts)
+	tiledOut := !qwenMTP && qwen35TiledOutProjResident(cfg, canon, info.Type, shape, loadOpts)
+	packedQ4 := info.Type == TensorQ4_K && (qwenMTP || nativeRows || tiledOut || model.ResidentQ4KEligible(cfg, canon))
+	blockWeights, _, residentable := residentExpertBlockGeometry(info.Type)
+	retainKQuant := denseKQuantRetained(loadOpts, info.Type)
+	packedKQuant := info.Type != TensorQ4_K && residentable &&
+		((qwenMTP && (info.Type == TensorQ6_K || info.Type == TensorQ2_K)) || nativeRows || tiledOut || (info.Type == TensorPQ2_0 && prismPQ2ResidentEligible(cfg, canon, loadOpts.prismGDNVGrouped)) ||
+			(!qwenMTP && retainKQuant && model.ResidentKQuantEligible(cfg, canon)))
+	n, dtype := payload, ggufTensorDTypeLabel(info.Type)
+	var kind q4kStorageKind
+	switch {
+	case packedEmbedding:
+		kind = q4kStoragePackedEmbedding
+	case packedQ4 || packedKQuant:
+		kind = q4kStoragePacked
+		if packedQ4 {
+			blockWeights = qkK
+		}
+		if len(shape) != 2 || blockWeights <= 0 || shape[1]%blockWeights != 0 {
+			return q4kTensorStorage{}, fmt.Errorf("%w: packed tensor %s shape %v", ErrQ4KLoadEstimateUnsupported, info.Name, shape)
+		}
+	case len(shape) == 2 && (qwenMTP || model.IsQuantWeight(canon)):
+		if shape[1]%32 != 0 {
+			return q4kTensorStorage{}, fmt.Errorf("gguf: Q4K estimate tensor %s has invalid Q8 reduction dimension", info.Name)
+		}
+		kind = q4kStorageQ8
+		n, err = estimateNativeQ8LogicalBytes(elems)
+		dtype = "native-q8-f32-scales"
+	default:
+		if elems > math.MaxUint64/4 {
+			return q4kTensorStorage{}, fmt.Errorf("gguf: Q4K estimate F32 bytes overflow")
+		}
+		kind = q4kStorageF32
+		n, dtype = elems*4, compute.F32.String()
+	}
+	if err != nil {
+		return q4kTensorStorage{}, err
+	}
+	st := q4kTensorStorage{info: info, canon: canon, qwenMTP: qwenMTP, shape: shape, payload: payload, elems: elems, kind: kind, bytes: n, dtype: dtype}
+	if loadOpts.streamedDenseBounded && !loadOpts.streamedDensePins(canon) &&
+		denseBoundedEligible(cfg, info.Type, canon) &&
+		(info.Type == TensorQ4_K || denseKQuantRetained(loadOpts, info.Type)) {
+		st.streamedBounded = true
+		return st, nil
+	}
+	if cfg.TieWordEmbeddings && canon == "model.embed_tokens.weight" && len(shape) == 2 && !packedEmbedding {
+		if shape[1]%32 != 0 {
+			return q4kTensorStorage{}, fmt.Errorf("gguf: tied embedding has invalid Q8 reduction dimension")
+		}
+		headBytes, err := estimateNativeQ8LogicalBytes(elems)
+		if err != nil {
+			return q4kTensorStorage{}, err
+		}
+		st.tiedHeadQ8 = headBytes
+	}
+	return st, nil
 }
 
 // q4kExpandedUpperBoundDetail labels the rows EstimateQ4KLoadExpandedMemoryPlan returns, so a
@@ -1097,41 +1089,43 @@ func (s *WeightSource) estimateCPUOffloadExpertsMemoryPlanFor(ranks int, streamR
 //
 // denseDeviceResident additionally charges the eligible dense side to the device at its packed
 // bytes, for a discrete device that keeps the uploaded copy after the host transit is freed.
+type cpuOffloadDemandKey struct {
+	class compute.MemoryClass
+	scope compute.MemoryScope
+	dtype string
+	shard bool
+}
+
 func (s *WeightSource) estimateCPUOffloadExpertsMemoryPlanForArm(ranks int, streamResident, denseResident int64, denseDeviceResident bool) (compute.MemoryPlan, error) {
+	by, denseEligible, err := s.collectCPUOffloadExpertDemands(ranks, denseResident >= 0)
+	if err != nil {
+		return nil, err
+	}
+	return buildCPUOffloadMemoryPlan(by, denseEligible, streamResident, denseResident, denseDeviceResident)
+}
+
+func (s *WeightSource) collectCPUOffloadExpertDemands(ranks int, densePolicy bool) (map[cpuOffloadDemandKey]uint64, uint64, error) {
 	arch, _ := s.File.String("general.architecture")
 	modelType := canonicalGGUFArch(arch)
-	// densePolicy turns on the bounded dense fold and the lazy Config() read it needs; the
-	// historical denseResident < 0 path never reaches Config here, so no new error path appears
-	// for the existing callers.
-	densePolicy := denseResident >= 0
 	var (
 		cfg       model.Config
 		cfgLoaded bool
 	)
-	// band>0 only for a real sharded EP rank on a batched-MoE arch; everything else keeps the
-	// full-model accounting untouched (and never reads Config, so no new error path appears on
-	// the ranks<=1 call this method has always served).
 	band, experts := 0, 0
 	if ranks > 1 {
 		c, err := s.File.Config()
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		cfg, cfgLoaded = c, true
 		if archUsesGGUFBatchedMoEExperts(c.ModelType) && c.NumExperts > 0 {
 			if _, err := model.ExpertParallelPlan(c.NumExperts, ranks); err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			band, experts = compute.ExpertParallelLargestBandExperts(c.NumExperts, ranks), c.NumExperts
 		}
 	}
-	type key struct {
-		class compute.MemoryClass
-		scope compute.MemoryScope
-		dtype string
-		shard bool
-	}
-	by := map[key]uint64{}
+	by := map[cpuOffloadDemandKey]uint64{}
 	var denseEligible uint64
 	for _, info := range s.File.Tensors {
 		if glmMoeDsaSkipGGUFTensorForType(modelType, info.Name) {
@@ -1139,23 +1133,17 @@ func (s *WeightSource) estimateCPUOffloadExpertsMemoryPlanForArm(ranks int, stre
 		}
 		n, err := tensorPayloadBytes(info)
 		if err != nil {
-			return nil, fmt.Errorf("gguf: estimate offload tensor %s: %w", info.Name, err)
+			return nil, 0, fmt.Errorf("gguf: estimate offload tensor %s: %w", info.Name, err)
 		}
 		hostExpert, err := tensorCPUOffloadExpert(info.Name, modelType)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
-		// Bounded dense policy (fak#13209): an ELIGIBLE dense bounded k-quant tensor is moved OUT
-		// of the device charge and accumulated into the ONE bounded host working-set fold. It must
-		// NOT be a host expert (those are governed by the separate streamed/routed policy) and must
-		// resolve through the SAME CanonicalTensorNameArch -> model.QuantSourceTensorName chain the
-		// loader dispatches on, so estimate and loader agree. Everything else stays on the raw
-		// device charge (fail-closed).
 		if densePolicy && !hostExpert {
 			if !cfgLoaded {
 				c, cerr := s.File.Config()
 				if cerr != nil {
-					return nil, cerr
+					return nil, 0, cerr
 				}
 				cfg, cfgLoaded = c, true
 			}
@@ -1163,24 +1151,16 @@ func (s *WeightSource) estimateCPUOffloadExpertsMemoryPlanForArm(ranks int, stre
 				if resolved, keep := model.QuantSourceTensorName(cfg, canon); keep &&
 					denseBoundedEligible(cfg, info.Type, resolved) {
 					if denseEligible > math.MaxUint64-n {
-						return nil, fmt.Errorf("gguf: bounded dense offload estimate bytes overflow")
+						return nil, 0, fmt.Errorf("gguf: bounded dense offload estimate bytes overflow")
 					}
 					denseEligible += n
 					continue
 				}
 			}
 		}
-		// Mirror the loader's stored residency: the routed-expert loader holds a blob raw
-		// (residentExpertBlockGeometry + model.ResidentKQuantEligible) ONLY for an admitted
-		// encoding; otherwise it dequantizes to f32 and inflates a quantized weight toward
-		// ~4 B/elem. A host-scoped routed expert whose QUANTIZED encoding the loader cannot
-		// hold raw therefore refuses by the named key instead of silently charging the
-		// transcoded footprint. Genuinely f32-resident inputs (F32/F16/BF16) carry no
-		// raw-quant block geometry and dequantize to the same f32 width, so they keep the
-		// historical raw-payload charge.
 		if hostExpert && archUsesGGUFBatchedMoEExperts(modelType) {
 			if _, _, isRouted := glmMoeDsaBatchedExpert(info.Name); isRouted && !routedExpertResidencyEncoding(info.Type) {
-				return nil, fmt.Errorf("%w: tensor %s type %s", ErrRoutedExpertEncodingUnqualified, info.Name, info.Type)
+				return nil, 0, fmt.Errorf("%w: tensor %s type %s", ErrRoutedExpertEncodingUnqualified, info.Name, info.Type)
 			}
 		}
 		shard := false
@@ -1188,21 +1168,25 @@ func (s *WeightSource) estimateCPUOffloadExpertsMemoryPlanForArm(ranks int, stre
 			if _, _, ok := glmMoeDsaBatchedExpert(info.Name); ok {
 				n, err = scaleExpertBandBytes(n, band, experts)
 				if err != nil {
-					return nil, fmt.Errorf("gguf: estimate offload tensor %s: %w", info.Name, err)
+					return nil, 0, fmt.Errorf("gguf: estimate offload tensor %s: %w", info.Name, err)
 				}
 				shard = true
 			}
 		}
-		k := key{class: compute.MemoryWeights, scope: compute.MemoryScopeDevice, dtype: ggufTensorDTypeLabel(info.Type), shard: shard}
+		k := cpuOffloadDemandKey{class: compute.MemoryWeights, scope: compute.MemoryScopeDevice, dtype: ggufTensorDTypeLabel(info.Type), shard: shard}
 		if hostExpert {
-			k = key{class: compute.MemoryOffload, scope: compute.MemoryScopeHost, dtype: ggufTensorDTypeLabel(info.Type), shard: shard}
+			k = cpuOffloadDemandKey{class: compute.MemoryOffload, scope: compute.MemoryScopeHost, dtype: ggufTensorDTypeLabel(info.Type), shard: shard}
 		}
 		if by[k] > math.MaxUint64-n {
-			return nil, fmt.Errorf("gguf: estimated device bytes overflow uint64")
+			return nil, 0, fmt.Errorf("gguf: estimated device bytes overflow uint64")
 		}
 		by[k] += n
 	}
-	keys := make([]key, 0, len(by))
+	return by, denseEligible, nil
+}
+
+func buildCPUOffloadMemoryPlan(by map[cpuOffloadDemandKey]uint64, denseEligible uint64, streamResident, denseResident int64, denseDeviceResident bool) (compute.MemoryPlan, error) {
+	keys := make([]cpuOffloadDemandKey, 0, len(by))
 	for k := range by {
 		keys = append(keys, k)
 	}
@@ -1219,10 +1203,6 @@ func (s *WeightSource) estimateCPUOffloadExpertsMemoryPlanForArm(ranks int, stre
 		return !keys[i].shard && keys[j].shard
 	})
 	plan := make(compute.MemoryPlan, 0, len(keys)+1)
-	// Under the bounded-resident streamed policy the host-scoped routed-expert bytes are NOT all
-	// resident: only streamResident bytes are KEPT and the rest are faulted from the staged shards.
-	// Fold every host offload row into ONE streamed row charged min(hostTotal, streamResident), so
-	// the plan's host total is exactly the bounded working set. Device rows are untouched.
 	streamed := streamResident >= 0
 	var streamedHostBytes int64
 	for _, k := range keys {
@@ -1239,9 +1219,6 @@ func (s *WeightSource) estimateCPUOffloadExpertsMemoryPlanForArm(ranks int, stre
 		}
 		detail := "gguf-device-dense-load"
 		if k.scope == compute.MemoryScopeHost {
-			// Keep the replicated host bytes (shared experts, charged to every rank) and the
-			// per-rank routed band in SEPARATE rows, so a refusal message says which of the two
-			// the host pool could not take. Only a sharded rank ever emits the -shard row.
 			detail = "gguf-host-expert-offload"
 			if k.shard {
 				detail = "gguf-host-expert-offload-shard"
@@ -1270,12 +1247,7 @@ func (s *WeightSource) estimateCPUOffloadExpertsMemoryPlanForArm(ranks int, stre
 			})
 		}
 	}
-	// Bounded dense fold (fak#13209), mirroring the MoE/streamed fold at EstimateMoEBoundedDenseHostMemoryPlan:
-	// the eligible dense side is charged at the DECLARED host working set, min(eligible, bound). A zero
-	// bound is stream-through and charges nothing; a bound above the eligible side is capped by the
-	// actual resident bytes, never inflated past what is resident. Every non-eligible device demand was
-	// left on its raw charge above, so the fail-closed floor is preserved.
-	if densePolicy {
+	if denseResident >= 0 {
 		resident := denseEligible
 		if uint64(denseResident) < resident {
 			resident = uint64(denseResident)

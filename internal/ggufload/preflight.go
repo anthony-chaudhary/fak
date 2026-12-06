@@ -485,6 +485,16 @@ func estimateLoadFor(in PreflightInput) (preflightEstimate, error) {
 // host packed copy right after its device upload, so on a shared physical pool those
 // host bytes are a transient phase rather than a steady-state resident alongside the
 // device copy: they are NOT charged to hostResident, and the device demand is intact.
+type mixedEstimateAccum struct {
+	readBytes         int64
+	hostPacked        int64
+	hostQ8            int64
+	hostF32Logical    int64
+	deviceBytes       int64
+	sessionStagingMax int64
+	loadStaging       []int64
+}
+
 func estimateMixedForStoragePlan(s *WeightSource, storagePlan PreflightStoragePlan) (preflightEstimate, error) {
 	if err := storagePlan.Validate(); err != nil {
 		return preflightEstimate{}, err
@@ -515,168 +525,145 @@ func estimateMixedForStoragePlan(s *WeightSource, storagePlan PreflightStoragePl
 	retainQ2K := storagePlan.retainsDType(TensorQ2_K)
 	useQ8Fallback := storagePlan.FallbackConversion == StorageFallbackQ8OrF32
 
-	var readBytes, hostPacked, hostQ8, hostF32Logical, deviceBytes int64
-	loadStaging := make([]int64, 0, len(s.File.Tensors))
-	var sessionStagingMax int64
+	acc := mixedEstimateAccum{
+		loadStaging: make([]int64, 0, len(s.File.Tensors)),
+	}
 	for _, info := range s.File.Tensors {
-		// The resident-Q4K loader drops target-inactive MTP/vision sidecars before
-		// reading their payload. Keep both read volume and residency aligned with that
-		// exact materialization path; these tensors have no native target-model slot.
 		if archShipsMTPOrVisionSidecar(cfg.ModelType) && glmMoeDsaMTPOrVisionTensor(info.Name) {
 			continue
 		}
-		payload, err := tensorPayloadBytes(info)
-		if err != nil {
-			return preflightEstimate{}, fmt.Errorf("gguf: mixed Vulkan estimate tensor %s: %w", info.Name, err)
-		}
-		payloadBytes, err := checkedEstimateUint64(payload, "payload", info.Name)
-		if err != nil {
+		if err := accumulateMixedTensorEstimate(cfg, info, storagePlan, residentQ2KEmbedding, retainQ4K, retainQ2K, useQ8Fallback, &acc); err != nil {
 			return preflightEstimate{}, err
-		}
-		if readBytes, err = checkedEstimateAdd(readBytes, payloadBytes, "read bytes"); err != nil {
-			return preflightEstimate{}, err
-		}
-
-		canon, ok := CanonicalTensorNameArch(info.Name, cfg.ModelType)
-		if !ok {
-			return preflightEstimate{}, fmt.Errorf("gguf: mixed Vulkan estimate has no canonical mapping for tensor %s", info.Name)
-		}
-		shape, err := modelShapeFromGGUFDims(info.Name, info.Dims)
-		if err != nil {
-			return preflightEstimate{}, err
-		}
-		elems, err := tensorElems(info)
-		if err != nil {
-			return preflightEstimate{}, fmt.Errorf("gguf: mixed Vulkan estimate tensor %s: %w", info.Name, err)
-		}
-		f32Bytes, err := checkedEstimateMulUint64(elems, 4, "f32 bytes", info.Name)
-		if err != nil {
-			return preflightEstimate{}, err
-		}
-
-		packedEmbedding := residentQ2KEmbedding && info.Type == TensorQ2_K && info.Name == "token_embd.weight"
-		if packedEmbedding {
-			alloc, err := conservativePageAllocation(payloadBytes)
-			if err != nil {
-				return preflightEstimate{}, fmt.Errorf("gguf: mixed Vulkan estimate tensor %s: %w", info.Name, err)
-			}
-			if hostPacked, err = checkedEstimateAdd(hostPacked, alloc, "host packed bytes"); err != nil {
-				return preflightEstimate{}, err
-			}
-			// NewQ2KEmbedding creates an owned copy. The read buffer is the one extra
-			// payload-sized worker window; no persistent whole-table device buffer exists.
-			loadStaging = append(loadStaging, payloadBytes)
-			continue
-		}
-
-		retainedQ4K := retainQ4K && info.Type == TensorQ4_K && model.ResidentQ4KEligible(cfg, canon)
-		retained := retainedQ4K ||
-			(retainQ2K && info.Type == TensorQ2_K && model.ResidentKQuantEligible(cfg, canon))
-		if retained {
-			if storagePlan.StreamedDenseQ4K && retainedQ4K {
-				alloc, err := conservativePageAllocation(payloadBytes)
-				if err != nil {
-					return preflightEstimate{}, fmt.Errorf("gguf: mixed Vulkan estimate tensor %s: %w", info.Name, err)
-				}
-				if alloc > sessionStagingMax {
-					sessionStagingMax = alloc
-				}
-			} else if storagePlan.SingleResidencyQ4K && retainedQ4K {
-				// Single residency on a unified-memory APU: the tensor IS read into a resident
-				// host packed copy during load (so its load-worker window is real and charged),
-				// but weightHALQ4K drops that copy right after the device upload, so at steady
-				// state it is NOT host-resident alongside the device copy. Charge only the
-				// transient load window; the device demand below stays intact.
-				alloc, err := conservativePageAllocation(payloadBytes)
-				if err != nil {
-					return preflightEstimate{}, fmt.Errorf("gguf: mixed Vulkan estimate tensor %s: %w", info.Name, err)
-				}
-				loadStaging = append(loadStaging, alloc)
-			} else {
-				alloc, err := conservativePageAllocation(payloadBytes)
-				if err != nil {
-					return preflightEstimate{}, fmt.Errorf("gguf: mixed Vulkan estimate tensor %s: %w", info.Name, err)
-				}
-				if hostPacked, err = checkedEstimateAdd(hostPacked, alloc, "host packed bytes"); err != nil {
-					return preflightEstimate{}, err
-				}
-				loadStaging = append(loadStaging, payloadBytes)
-			}
-			if deviceBytes, err = checkedEstimateAdd(deviceBytes, payloadBytes, "device packed bytes"); err != nil {
-				return preflightEstimate{}, err
-			}
-			continue
-		}
-
-		stage, err := checkedEstimateAdd(payloadBytes, f32Bytes, "load staging bytes")
-		if err == nil {
-			stage, err = checkedEstimateAdd(stage, f32Bytes, "load staging bytes")
-		}
-		if err != nil {
-			return preflightEstimate{}, err
-		}
-		loadStaging = append(loadStaging, stage)
-
-		q8Weight := useQ8Fallback && model.IsQuantWeight(canon) && len(shape) == 2
-		tiedEmbedding := useQ8Fallback && cfg.TieWordEmbeddings && canon == "model.embed_tokens.weight" && len(shape) == 2
-		if q8Weight || tiedEmbedding {
-			q8Logical, q8Host, err := estimateQ8Allocation(info.Name, shape)
-			if err != nil {
-				return preflightEstimate{}, err
-			}
-			if hostQ8, err = checkedEstimateAdd(hostQ8, q8Host, "host Q8 bytes"); err != nil {
-				return preflightEstimate{}, err
-			}
-			if deviceBytes, err = checkedEstimateAdd(deviceBytes, q8Logical, "device Q8 bytes"); err != nil {
-				return preflightEstimate{}, err
-			}
-		}
-		if !q8Weight || tiedEmbedding {
-			if hostF32Logical, err = checkedEstimateAdd(hostF32Logical, f32Bytes, "host f32 bytes"); err != nil {
-				return preflightEstimate{}, err
-			}
-			// These tensors remain in the builder's F32 store and may be materialized as
-			// F32 by the backed session. A tied embedding needs this copy and its Q8 head.
-			if deviceBytes, err = checkedEstimateAdd(deviceBytes, f32Bytes, "device f32 bytes"); err != nil {
-				return preflightEstimate{}, err
-			}
 		}
 	}
+	return buildMixedPreflightEstimate(&acc, storagePlan)
+}
 
-	// The loader holds exactly ONE host f32 blob for the dequantized fallback tensors:
-	// appendF32Tensor appends each tensor once into a single raw slice, and the transient
-	// per-tensor read buffer is released as the collector advances (tensorWork is zeroed).
-	// There is no grow-and-retain second f32 buffer, so charging hostF32Logical twice (an
-	// earlier "growth reserve", #1461) over-stated host residency by one full f32 copy and
-	// turned a fitting UMA load into a spurious REFUSE_TOO_BIG. The retained second
-	// allocation is the Vulkan device arena, a separate VkDeviceMemory upload of the same
-	// bytes, accounted under the device scope rather than here as a phantom host reserve.
-	hostResident, err := checkedEstimateAdd(hostPacked, hostQ8, "host resident bytes")
+func accumulateMixedTensorEstimate(
+	cfg model.Config,
+	info TensorInfo,
+	storagePlan PreflightStoragePlan,
+	residentQ2KEmbedding, retainQ4K, retainQ2K, useQ8Fallback bool,
+	acc *mixedEstimateAccum,
+) error {
+	payload, err := tensorPayloadBytes(info)
+	if err != nil {
+		return fmt.Errorf("gguf: mixed Vulkan estimate tensor %s: %w", info.Name, err)
+	}
+	payloadBytes, err := checkedEstimateUint64(payload, "payload", info.Name)
+	if err != nil {
+		return err
+	}
+	if acc.readBytes, err = checkedEstimateAdd(acc.readBytes, payloadBytes, "read bytes"); err != nil {
+		return err
+	}
+	canon, ok := CanonicalTensorNameArch(info.Name, cfg.ModelType)
+	if !ok {
+		return fmt.Errorf("gguf: mixed Vulkan estimate has no canonical mapping for tensor %s", info.Name)
+	}
+	shape, err := modelShapeFromGGUFDims(info.Name, info.Dims)
+	if err != nil {
+		return err
+	}
+	elems, err := tensorElems(info)
+	if err != nil {
+		return fmt.Errorf("gguf: mixed Vulkan estimate tensor %s: %w", info.Name, err)
+	}
+	f32Bytes, err := checkedEstimateMulUint64(elems, 4, "f32 bytes", info.Name)
+	if err != nil {
+		return err
+	}
+	if residentQ2KEmbedding && info.Type == TensorQ2_K && info.Name == "token_embd.weight" {
+		alloc, err := conservativePageAllocation(payloadBytes)
+		if err != nil {
+			return fmt.Errorf("gguf: mixed Vulkan estimate tensor %s: %w", info.Name, err)
+		}
+		if acc.hostPacked, err = checkedEstimateAdd(acc.hostPacked, alloc, "host packed bytes"); err != nil {
+			return err
+		}
+		acc.loadStaging = append(acc.loadStaging, payloadBytes)
+		return nil
+	}
+	retainedQ4K := retainQ4K && info.Type == TensorQ4_K && model.ResidentQ4KEligible(cfg, canon)
+	if retainedQ4K || (retainQ2K && info.Type == TensorQ2_K && model.ResidentKQuantEligible(cfg, canon)) {
+		alloc, err := conservativePageAllocation(payloadBytes)
+		if err != nil {
+			return fmt.Errorf("gguf: mixed Vulkan estimate tensor %s: %w", info.Name, err)
+		}
+		switch {
+		case storagePlan.StreamedDenseQ4K && retainedQ4K:
+			if alloc > acc.sessionStagingMax {
+				acc.sessionStagingMax = alloc
+			}
+		case storagePlan.SingleResidencyQ4K && retainedQ4K:
+			acc.loadStaging = append(acc.loadStaging, alloc)
+		default:
+			if acc.hostPacked, err = checkedEstimateAdd(acc.hostPacked, alloc, "host packed bytes"); err != nil {
+				return err
+			}
+			acc.loadStaging = append(acc.loadStaging, payloadBytes)
+		}
+		acc.deviceBytes, err = checkedEstimateAdd(acc.deviceBytes, payloadBytes, "device packed bytes")
+		return err
+	}
+	stage, err := checkedEstimateAdd(payloadBytes, f32Bytes, "load staging bytes")
 	if err == nil {
-		hostResident, err = checkedEstimateAdd(hostResident, hostF32Logical, "host resident bytes")
+		stage, err = checkedEstimateAdd(stage, f32Bytes, "load staging bytes")
+	}
+	if err != nil {
+		return err
+	}
+	acc.loadStaging = append(acc.loadStaging, stage)
+	q8Weight := useQ8Fallback && model.IsQuantWeight(canon) && len(shape) == 2
+	tiedEmbedding := useQ8Fallback && cfg.TieWordEmbeddings && canon == "model.embed_tokens.weight" && len(shape) == 2
+	if q8Weight || tiedEmbedding {
+		q8Logical, q8Host, err := estimateQ8Allocation(info.Name, shape)
+		if err != nil {
+			return err
+		}
+		if acc.hostQ8, err = checkedEstimateAdd(acc.hostQ8, q8Host, "host Q8 bytes"); err != nil {
+			return err
+		}
+		if acc.deviceBytes, err = checkedEstimateAdd(acc.deviceBytes, q8Logical, "device Q8 bytes"); err != nil {
+			return err
+		}
+	}
+	if !q8Weight || tiedEmbedding {
+		if acc.hostF32Logical, err = checkedEstimateAdd(acc.hostF32Logical, f32Bytes, "host f32 bytes"); err != nil {
+			return err
+		}
+		if acc.deviceBytes, err = checkedEstimateAdd(acc.deviceBytes, f32Bytes, "device f32 bytes"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func buildMixedPreflightEstimate(acc *mixedEstimateAccum, storagePlan PreflightStoragePlan) (preflightEstimate, error) {
+	hostResident, err := checkedEstimateAdd(acc.hostPacked, acc.hostQ8, "host resident bytes")
+	if err == nil {
+		hostResident, err = checkedEstimateAdd(hostResident, acc.hostF32Logical, "host resident bytes")
 	}
 	if err != nil {
 		return preflightEstimate{}, err
 	}
-
-	sort.Slice(loadStaging, func(i, j int) bool { return loadStaging[i] > loadStaging[j] })
+	sort.Slice(acc.loadStaging, func(i, j int) bool { return acc.loadStaging[i] > acc.loadStaging[j] })
 	workers := loadWorkers()
-	if workers > len(loadStaging) {
-		workers = len(loadStaging)
+	if workers > len(acc.loadStaging) {
+		workers = len(acc.loadStaging)
 	}
 	var stagingBytes int64
-	for _, n := range loadStaging[:workers] {
+	for _, n := range acc.loadStaging[:workers] {
 		if stagingBytes, err = checkedEstimateAdd(stagingBytes, n, "load staging bytes"); err != nil {
 			return preflightEstimate{}, err
 		}
 	}
-	if sessionStagingMax > stagingBytes {
-		stagingBytes = sessionStagingMax
+	if acc.sessionStagingMax > stagingBytes {
+		stagingBytes = acc.sessionStagingMax
 	}
-
 	plan := make(compute.MemoryPlan, 0, 3)
-	if deviceBytes > 0 {
-		plan = append(plan, compute.MemoryDemand{Class: compute.MemoryWeights, Scope: compute.MemoryScopeDevice, Bytes: deviceBytes, Detail: "gguf-vulkan-mixed-device-resident", DType: "mixed"})
+	if acc.deviceBytes > 0 {
+		plan = append(plan, compute.MemoryDemand{Class: compute.MemoryWeights, Scope: compute.MemoryScopeDevice, Bytes: acc.deviceBytes, Detail: "gguf-vulkan-mixed-device-resident", DType: "mixed"})
 	}
 	if hostResident > 0 {
 		plan = append(plan, compute.MemoryDemand{Class: compute.MemoryWeights, Scope: compute.MemoryScopeHost, Bytes: hostResident, Detail: "gguf-vulkan-mixed-host-resident", DType: "mixed"})
@@ -690,9 +677,9 @@ func estimateMixedForStoragePlan(s *WeightSource, storagePlan PreflightStoragePl
 	}
 	return preflightEstimate{
 		plan:                plan,
-		readBytes:           readBytes,
+		readBytes:           acc.readBytes,
 		hostResidentBytes:   hostResident,
-		deviceResidentBytes: deviceBytes,
+		deviceResidentBytes: acc.deviceBytes,
 		stagingBytes:        stagingBytes,
 	}, nil
 }

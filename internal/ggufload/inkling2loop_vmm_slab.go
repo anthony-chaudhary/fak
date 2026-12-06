@@ -292,196 +292,47 @@ func OpenInkling2LoopDeviceToVMMSlab(path string, be compute.Backend) (*Inkling2
 	return openInkling2LoopModelToVMMSlab(m, mappedShards, path, sz, mt, sum, be, vmm)
 }
 
+type inkling2SlabPlan struct {
+	items       []inkling2SlabUploadItem
+	hostMats    []Inkling2SlabHostMat
+	hostExperts []Inkling2SlabHostExperts
+	totalBytes  int64
+	denseBytes  int64
+	fullLayers  int
+	lruEnabled  bool
+	lruAdmit    int
+	lruReserve  int64
+}
+
 func openInkling2LoopModelToVMMSlab(m *Inkling2LoopModel, mappedShards []inkling2MappedShard, path string, sz, mt int64, sum [32]byte, be compute.Backend, vmm compute.VMMSlabBackend) (*Inkling2LoopModel, int, unsafe.Pointer, int64, *Inkling2SlabManifest, error) {
-	var err error
-	var items []inkling2SlabUploadItem
-	var hostMats []Inkling2SlabHostMat
-	var hostExperts []Inkling2SlabHostExperts
-
-	if emb, ok := m.Weights.TokEmbd.(inkling2QuantEmbedding); ok && emb.m != nil && len(emb.m.raw) > 0 {
-		hostMats = append(hostMats, makeInkling2SlabHostMat("tok_embd", -1, 0, emb.m, mappedShards))
-	}
-
-	var totalBytes int64
-	addMat := func(role string, layer, ctrlIdx int, mat model.Inkling2LoopMatrix) error {
-		if mat == nil {
-			return nil
-		}
-		q, ok := mat.(*inkling2QuantMatrix)
-		if !ok {
-			return nil
-		}
-		if inkling2MatrixStaysHost(q) {
-			hostMats = append(hostMats, makeInkling2SlabHostMat(role, layer, ctrlIdx, q, mappedShards))
-			return nil
-		}
-		p, perr := prepareInkling2SlabPayload(q.typ, q.raw, q.rows, q.cols)
-		if perr != nil {
-			return perr
-		}
-		entry := p.entry
-		entry.Role = role
-		entry.Layer = layer
-		entry.CtrlIdx = ctrlIdx
-		entry.Offset = totalBytes
-		entry.Bytes = int64(len(p.mainBytes))
-		totalBytes = align256(totalBytes + entry.Bytes)
-		if len(p.scaleBytes) > 0 {
-			entry.ScaleOffset = totalBytes
-			entry.ScaleBytes = int64(len(p.scaleBytes))
-			totalBytes = align256(totalBytes + entry.ScaleBytes)
-		}
-		items = append(items, inkling2SlabUploadItem{entry: entry, mat: q})
-		return nil
-	}
-	addExps := func(role string, layer int, exps model.Inkling2LoopExperts) error {
-		if exps == nil {
-			return nil
-		}
-		q, ok := exps.(*inkling2QuantExperts)
-		if !ok {
-			return nil
-		}
-		p, perr := prepareInkling2SlabPayload(q.typ, q.raw, q.experts*q.rows, q.cols)
-		if perr != nil {
-			return perr
-		}
-		entry := p.entry
-		entry.IsExpert = true
-		entry.Role = role
-		entry.Layer = layer
-		entry.Rows = q.rows
-		entry.Cols = q.cols
-		entry.Experts = q.experts
-		entry.Offset = totalBytes
-		entry.Bytes = int64(len(p.mainBytes))
-		totalBytes = align256(totalBytes + entry.Bytes)
-		if len(p.scaleBytes) > 0 {
-			entry.ScaleOffset = totalBytes
-			entry.ScaleBytes = int64(len(p.scaleBytes))
-			totalBytes = align256(totalBytes + entry.ScaleBytes)
-		}
-		items = append(items, inkling2SlabUploadItem{entry: entry, exps: q})
-		return nil
-	}
-
-	w := m.Weights
-	if err = addMat("output", -1, 0, w.Output); err != nil {
-		return nil, -1, nil, 0, nil, err
-	}
-	for i := range w.Layers {
-		lw := &w.Layers[i]
-		for _, spec := range []struct {
-			role string
-			mat  model.Inkling2LoopMatrix
-		}{
-			{"wq", lw.Wq}, {"wk", lw.Wk}, {"wv", lw.Wv}, {"wo", lw.Wo},
-			{"gate", lw.Gate}, {"rel", lw.Rel}, {"sink_proj", lw.SinkProj},
-			{"router", lw.Router}, {"k_conv_proj", lw.KConvProj}, {"v_conv_proj", lw.VConvProj},
-		} {
-			if err = addMat(spec.role, i, 0, spec.mat); err != nil {
-				return nil, -1, nil, 0, nil, err
-			}
-		}
-	}
-	for i := range w.Controllers {
-		cw := &w.Controllers[i]
-		for c := range cw.Down {
-			if err = addMat("ctrl_down", i, c, cw.Down[c]); err != nil {
-				return nil, -1, nil, 0, nil, err
-			}
-			if err = addMat("ctrl_gain", i, c, cw.Gain[c]); err != nil {
-				return nil, -1, nil, 0, nil, err
-			}
-			if err = addMat("ctrl_forget", i, c, cw.Forget[c]); err != nil {
-				return nil, -1, nil, 0, nil, err
-			}
-		}
-	}
-	denseBytes := totalBytes
-
-	numLayers := len(w.Layers)
-	fullLayers := numLayers
-	mode := inkling2ExpertLRUModeFor(os.LookupEnv)
-	var lruReserve int64
-	var lruAdmit int
-	var lruEnabled bool
-	if numLayers > 0 && mode != inkling2ExpertLRUOff {
-		var pairBytes int64
-		for _, e := range []model.Inkling2LoopExperts{w.Layers[0].GateUp, w.Layers[0].Down} {
-			if q, ok := e.(*inkling2QuantExperts); ok && q.experts > 0 {
-				p, perr := prepareInkling2SlabPayload(q.typ, q.raw, q.experts*q.rows, q.cols)
-				if perr != nil {
-					return nil, -1, nil, 0, nil, perr
-				}
-				pairBytes += (int64(len(p.mainBytes)) + int64(len(p.scaleBytes))) / int64(q.experts)
-			}
-		}
-		if pairBytes > 0 {
-			totalVRAM, freeVRAM, vramKnown := compute.DeviceMemoryInfo(be)
-			if !vramKnown || freeVRAM == compute.FreeUnknown || freeVRAM <= 0 {
-				freeVRAM = totalVRAM
-			}
-			lruReserve = inkling2LRUReserveBytesAuto(os.LookupEnv, freeVRAM, totalVRAM)
-			availVRAM := freeVRAM - denseBytes - lruReserve
-			if mode == inkling2ExpertLRUOn || (vramKnown && freeVRAM > 0) {
-				fullLayers = inkling2LRUFullLayersAuto(os.LookupEnv, numLayers, m.HP.Experts, m.HP.ExpertsUsed, pairBytes, availVRAM, inkling2HostUsableRAM())
-			}
-		}
-	}
-	if fullLayers < numLayers {
-		lruEnabled = true
-		lruAdmit = inkling2ExpertLRUAdmitThreshold(os.LookupEnv)
-	}
-
-	for i := range w.Layers {
-		lw := &w.Layers[i]
-		if i < fullLayers {
-			if err = addExps("gate_up", i, lw.GateUp); err != nil {
-				return nil, -1, nil, 0, nil, err
-			}
-			if err = addExps("down", i, lw.Down); err != nil {
-				return nil, -1, nil, 0, nil, err
-			}
-			continue
-		}
-		for _, spec := range []struct {
-			role string
-			exps model.Inkling2LoopExperts
-		}{
-			{"gate_up", lw.GateUp},
-			{"down", lw.Down},
-		} {
-			if q, ok := spec.exps.(*inkling2QuantExperts); ok {
-				hostExperts = append(hostExperts, makeInkling2SlabHostExperts(spec.role, i, q, mappedShards))
-			}
-		}
-	}
-
-	base, alignedBytes, exportFD, err := vmm.CreateVMMSlab(totalBytes)
+	plan, err := planInkling2VMMSlabLayout(m, mappedShards, be)
 	if err != nil {
 		return nil, -1, nil, 0, nil, err
 	}
-	if err = uploadInkling2VMMSlabParallel(vmm, base, items, mappedShards); err != nil {
+	base, alignedBytes, exportFD, err := vmm.CreateVMMSlab(plan.totalBytes)
+	if err != nil {
+		return nil, -1, nil, 0, nil, err
+	}
+	if err = uploadInkling2VMMSlabParallel(vmm, base, plan.items, mappedShards); err != nil {
 		_ = vmm.ReleaseVMMSlab(base, alignedBytes)
 		return nil, -1, nil, 0, nil, err
 	}
 
-	arena, vecDescs := packHostVecs(w)
+	arena, vecDescs := packHostVecs(m.Weights)
 	var arenaBytes []byte
 	if len(arena) > 0 {
 		arenaBytes = make([]byte, len(arena)*4)
 		copy(arenaBytes, unsafe.Slice((*byte)(unsafe.Pointer(&arena[0])), len(arena)*4))
 	}
-	entries := make([]Inkling2SlabDeviceEntry, len(items))
-	for i, it := range items {
+	entries := make([]Inkling2SlabDeviceEntry, len(plan.items))
+	for i, it := range plan.items {
 		entries[i] = it.entry
 	}
 	placement := Inkling2DevicePlacement{
-		ResidentLayers:   numLayers,
-		DenseBytes:       denseBytes,
-		ResidentBytes:    alignedBytes - denseBytes,
-		MappedHostStacks: len(hostExperts),
+		ResidentLayers:   len(m.Weights.Layers),
+		DenseBytes:       plan.denseBytes,
+		ResidentBytes:    alignedBytes - plan.denseBytes,
+		MappedHostStacks: len(plan.hostExperts),
 	}
 	manifest := &Inkling2SlabManifest{
 		Version:            Inkling2SlabLayoutVersion,
@@ -495,12 +346,12 @@ func openInkling2LoopModelToVMMSlab(m *Inkling2LoopModel, mappedShards []inkling
 		SlabBytes:          alignedBytes,
 		Float32ArenaBytes:  arenaBytes,
 		HostVecs:           vecDescs,
-		HostMats:           hostMats,
-		HostExperts:        hostExperts,
-		LRUEnabled:         lruEnabled,
-		LRUAdmitThreshold:  lruAdmit,
-		LRUReserveBytes:    lruReserve,
-		FullLayers:         fullLayers,
+		HostMats:           plan.hostMats,
+		HostExperts:        plan.hostExperts,
+		LRUEnabled:         plan.lruEnabled,
+		LRUAdmitThreshold:  plan.lruAdmit,
+		LRUReserveBytes:    plan.lruReserve,
+		FullLayers:         plan.fullLayers,
 		DeviceEntries:      entries,
 	}
 	if err = bindInkling2SlabEntries(m, be, vmm, base, alignedBytes, entries, placement); err != nil {
@@ -509,6 +360,165 @@ func openInkling2LoopModelToVMMSlab(m *Inkling2LoopModel, mappedShards []inkling
 	}
 	m.SpecDefault = Inkling2CUDASpecDefault(be)
 	return m, exportFD, base, alignedBytes, manifest, nil
+}
+
+func planInkling2VMMSlabLayout(m *Inkling2LoopModel, mappedShards []inkling2MappedShard, be compute.Backend) (*inkling2SlabPlan, error) {
+	plan := &inkling2SlabPlan{}
+	if emb, ok := m.Weights.TokEmbd.(inkling2QuantEmbedding); ok && emb.m != nil && len(emb.m.raw) > 0 {
+		plan.hostMats = append(plan.hostMats, makeInkling2SlabHostMat("tok_embd", -1, 0, emb.m, mappedShards))
+	}
+	addMat := func(role string, layer, ctrlIdx int, mat model.Inkling2LoopMatrix) error {
+		q, ok := mat.(*inkling2QuantMatrix)
+		if mat == nil || !ok {
+			return nil
+		}
+		if inkling2MatrixStaysHost(q) {
+			plan.hostMats = append(plan.hostMats, makeInkling2SlabHostMat(role, layer, ctrlIdx, q, mappedShards))
+			return nil
+		}
+		p, err := prepareInkling2SlabPayload(q.typ, q.raw, q.rows, q.cols)
+		if err != nil {
+			return err
+		}
+		entry := p.entry
+		entry.Role = role
+		entry.Layer = layer
+		entry.CtrlIdx = ctrlIdx
+		entry.Offset = plan.totalBytes
+		entry.Bytes = int64(len(p.mainBytes))
+		plan.totalBytes = align256(plan.totalBytes + entry.Bytes)
+		if len(p.scaleBytes) > 0 {
+			entry.ScaleOffset = plan.totalBytes
+			entry.ScaleBytes = int64(len(p.scaleBytes))
+			plan.totalBytes = align256(plan.totalBytes + entry.ScaleBytes)
+		}
+		plan.items = append(plan.items, inkling2SlabUploadItem{entry: entry, mat: q})
+		return nil
+	}
+	w := m.Weights
+	if err := addMat("output", -1, 0, w.Output); err != nil {
+		return nil, err
+	}
+	for i := range w.Layers {
+		lw := &w.Layers[i]
+		for _, spec := range []struct {
+			role string
+			mat  model.Inkling2LoopMatrix
+		}{
+			{"wq", lw.Wq}, {"wk", lw.Wk}, {"wv", lw.Wv}, {"wo", lw.Wo},
+			{"gate", lw.Gate}, {"rel", lw.Rel}, {"sink_proj", lw.SinkProj},
+			{"router", lw.Router}, {"k_conv_proj", lw.KConvProj}, {"v_conv_proj", lw.VConvProj},
+		} {
+			if err := addMat(spec.role, i, 0, spec.mat); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for i := range w.Controllers {
+		cw := &w.Controllers[i]
+		for c := range cw.Down {
+			if err := addMat("ctrl_down", i, c, cw.Down[c]); err != nil {
+				return nil, err
+			}
+			if err := addMat("ctrl_gain", i, c, cw.Gain[c]); err != nil {
+				return nil, err
+			}
+			if err := addMat("ctrl_forget", i, c, cw.Forget[c]); err != nil {
+				return nil, err
+			}
+		}
+	}
+	plan.denseBytes = plan.totalBytes
+	if err := planInkling2VMMSlabExperts(m, mappedShards, be, plan); err != nil {
+		return nil, err
+	}
+	return plan, nil
+}
+
+func planInkling2VMMSlabExperts(m *Inkling2LoopModel, mappedShards []inkling2MappedShard, be compute.Backend, plan *inkling2SlabPlan) error {
+	w := m.Weights
+	numLayers := len(w.Layers)
+	fullLayers := numLayers
+	mode := inkling2ExpertLRUModeFor(os.LookupEnv)
+	if numLayers > 0 && mode != inkling2ExpertLRUOff {
+		var pairBytes int64
+		for _, e := range []model.Inkling2LoopExperts{w.Layers[0].GateUp, w.Layers[0].Down} {
+			if q, ok := e.(*inkling2QuantExperts); ok && q.experts > 0 {
+				p, err := prepareInkling2SlabPayload(q.typ, q.raw, q.experts*q.rows, q.cols)
+				if err != nil {
+					return err
+				}
+				pairBytes += (int64(len(p.mainBytes)) + int64(len(p.scaleBytes))) / int64(q.experts)
+			}
+		}
+		if pairBytes > 0 {
+			totalVRAM, freeVRAM, vramKnown := compute.DeviceMemoryInfo(be)
+			if !vramKnown || freeVRAM == compute.FreeUnknown || freeVRAM <= 0 {
+				freeVRAM = totalVRAM
+			}
+			plan.lruReserve = inkling2LRUReserveBytesAuto(os.LookupEnv, freeVRAM, totalVRAM)
+			availVRAM := freeVRAM - plan.denseBytes - plan.lruReserve
+			if mode == inkling2ExpertLRUOn || (vramKnown && freeVRAM > 0) {
+				fullLayers = inkling2LRUFullLayersAuto(os.LookupEnv, numLayers, m.HP.Experts, m.HP.ExpertsUsed, pairBytes, availVRAM, inkling2HostUsableRAM())
+			}
+		}
+	}
+	plan.fullLayers = fullLayers
+	if fullLayers < numLayers {
+		plan.lruEnabled = true
+		plan.lruAdmit = inkling2ExpertLRUAdmitThreshold(os.LookupEnv)
+	}
+	addExps := func(role string, layer int, exps model.Inkling2LoopExperts) error {
+		q, ok := exps.(*inkling2QuantExperts)
+		if exps == nil || !ok {
+			return nil
+		}
+		p, err := prepareInkling2SlabPayload(q.typ, q.raw, q.experts*q.rows, q.cols)
+		if err != nil {
+			return err
+		}
+		entry := p.entry
+		entry.IsExpert = true
+		entry.Role = role
+		entry.Layer = layer
+		entry.Rows = q.rows
+		entry.Cols = q.cols
+		entry.Experts = q.experts
+		entry.Offset = plan.totalBytes
+		entry.Bytes = int64(len(p.mainBytes))
+		plan.totalBytes = align256(plan.totalBytes + entry.Bytes)
+		if len(p.scaleBytes) > 0 {
+			entry.ScaleOffset = plan.totalBytes
+			entry.ScaleBytes = int64(len(p.scaleBytes))
+			plan.totalBytes = align256(plan.totalBytes + entry.ScaleBytes)
+		}
+		plan.items = append(plan.items, inkling2SlabUploadItem{entry: entry, exps: q})
+		return nil
+	}
+	for i := range w.Layers {
+		lw := &w.Layers[i]
+		if i < fullLayers {
+			if err := addExps("gate_up", i, lw.GateUp); err != nil {
+				return err
+			}
+			if err := addExps("down", i, lw.Down); err != nil {
+				return err
+			}
+			continue
+		}
+		for _, spec := range []struct {
+			role string
+			exps model.Inkling2LoopExperts
+		}{
+			{"gate_up", lw.GateUp},
+			{"down", lw.Down},
+		} {
+			if q, ok := spec.exps.(*inkling2QuantExperts); ok {
+				plan.hostExperts = append(plan.hostExperts, makeInkling2SlabHostExperts(spec.role, i, q, mappedShards))
+			}
+		}
+	}
+	return nil
 }
 
 func AttachInkling2LoopDeviceFromVMMSlab(be compute.Backend, importFD int, ggufPath string, manifest *Inkling2SlabManifest) (*Inkling2LoopModel, error) {
@@ -659,6 +669,12 @@ func bindInkling2SlabEntries(m *Inkling2LoopModel, be compute.Backend, vmm compu
 	return nil
 }
 
+type slabHostExpertLayerPair struct {
+	layer  int
+	gateUp *Inkling2SlabHostExperts
+	down   *Inkling2SlabHostExperts
+}
+
 func attachInkling2SlabHostExperts(
 	m *Inkling2LoopModel,
 	be compute.Backend,
@@ -674,19 +690,62 @@ func attachInkling2SlabHostExperts(
 	if vc == nil {
 		return fmt.Errorf("inkling2 vmm slab: missing slab closer")
 	}
-
-	type layerPair struct {
-		layer  int
-		gateUp *Inkling2SlabHostExperts
-		down   *Inkling2SlabHostExperts
+	byLayer, layerOrder := groupSlabHostExpertsByLayer(manifest.HostExperts)
+	if len(layerOrder) == 0 {
+		return nil
 	}
-	byLayer := make(map[int]*layerPair)
+	if applyStandbyPrewarmedHostExperts(m, vc, manifest, layerOrder) {
+		return nil
+	}
+	numExperts, slotsPerLayer, err := computeSlabHostExpertSlotBudget(be, manifest, byLayer[layerOrder[0]], len(layerOrder), loadShardSlice)
+	if err != nil {
+		return err
+	}
+	admitThreshold := manifest.LRUAdmitThreshold
+	if admitThreshold < 1 {
+		admitThreshold = 1
+	}
+	demandHost := inkling2LRUDemandHostActive(os.LookupEnv, admitThreshold, slotsPerLayer, manifest.HP.ExpertsUsed)
+	if !demandHost && !okMap {
+		return fmt.Errorf("inkling2 vmm slab: hybrid host experts require MappedHostWeightUploader and Inkling2ExpertPtrDevice")
+	}
+	var totalMappedBytes, totalVRAMSlotsBytes int64
+	for _, layerIdx := range layerOrder {
+		lp := byLayer[layerIdx]
+		pool := &ink2LayerLRUPool{
+			lru:    newInk2ExpertLRULazy(numExperts, slotsPerLayer, admitThreshold),
+			ptrDev: ptrDev,
+		}
+		for _, target := range []struct {
+			he       *Inkling2SlabHostExperts
+			isGateUp bool
+		}{
+			{lp.gateUp, true},
+			{lp.down, false},
+		} {
+			mapped, vram, err := bindSlabHostExpertStack(m, be, vc, uploader, ptrDev, pool, target.he, layerIdx, slotsPerLayer, okMap, demandHost, target.isGateUp, loadShardSlice)
+			if err != nil {
+				return err
+			}
+			totalMappedBytes += mapped
+			totalVRAMSlotsBytes += vram
+		}
+		vc.lruPools = append(vc.lruPools, pool)
+	}
+	vc.placement.MappedHostBytes = totalMappedBytes
+	vc.placement.MappedHostStacks = len(layerOrder) * 2
+	vc.placement.ResidentBytes += totalVRAMSlotsBytes
+	return nil
+}
+
+func groupSlabHostExpertsByLayer(experts []Inkling2SlabHostExperts) (map[int]*slabHostExpertLayerPair, []int) {
+	byLayer := make(map[int]*slabHostExpertLayerPair)
 	var layerOrder []int
-	for i := range manifest.HostExperts {
-		he := &manifest.HostExperts[i]
+	for i := range experts {
+		he := &experts[i]
 		lp, exists := byLayer[he.Layer]
 		if !exists {
-			lp = &layerPair{layer: he.Layer}
+			lp = &slabHostExpertLayerPair{layer: he.Layer}
 			byLayer[he.Layer] = lp
 			layerOrder = append(layerOrder, he.Layer)
 		}
@@ -696,71 +755,82 @@ func attachInkling2SlabHostExperts(
 			lp.down = he
 		}
 	}
-	if len(layerOrder) == 0 {
-		return nil
-	}
-	if pre := takeStandbyPrewarmedHostExperts(manifest.GGUFPath, manifest.FullLayers, len(layerOrder)); pre != nil {
-		vc.tensors = append(vc.tensors, pre.tensors...)
-		vc.cleanup = append(vc.cleanup, pre.cleanup...)
-		for _, layerIdx := range layerOrder {
-			hl, ok := pre.layers[layerIdx]
-			if !ok {
-				continue
-			}
-			if hl.gateUp != nil {
-				m.Weights.Layers[layerIdx].GateUp = hl.gateUp
-			}
-			if hl.down != nil {
-				m.Weights.Layers[layerIdx].Down = hl.down
-			}
-			if hl.pool != nil {
-				vc.lruPools = append(vc.lruPools, hl.pool)
-			}
-		}
-		vc.placement.MappedHostBytes = pre.mappedBytes
-		vc.placement.MappedHostStacks = len(layerOrder) * 2
-		vc.placement.ResidentBytes += pre.vramSlotsBytes
-		return nil
-	}
+	return byLayer, layerOrder
+}
 
-	buildQuant := func(he *Inkling2SlabHostExperts) (*inkling2QuantExperts, error) {
-		raw, err := loadShardSlice(he.ShardPath, he.FileOffset, he.ByteLen, he.Raw, fmt.Sprintf("host experts L%d %s", he.Layer, he.Role))
-		if err != nil {
-			return nil, err
-		}
-		return &inkling2QuantExperts{
-			typ:     he.Typ,
-			raw:     raw,
-			experts: he.Experts,
-			rows:    he.Rows,
-			cols:    he.Cols,
-		}, nil
+func applyStandbyPrewarmedHostExperts(m *Inkling2LoopModel, vc *inkling2VMMSlabCloser, manifest *Inkling2SlabManifest, layerOrder []int) bool {
+	pre := takeStandbyPrewarmedHostExperts(manifest.GGUFPath, manifest.FullLayers, len(layerOrder))
+	if pre == nil {
+		return false
 	}
+	vc.tensors = append(vc.tensors, pre.tensors...)
+	vc.cleanup = append(vc.cleanup, pre.cleanup...)
+	for _, layerIdx := range layerOrder {
+		hl, ok := pre.layers[layerIdx]
+		if !ok {
+			continue
+		}
+		if hl.gateUp != nil {
+			m.Weights.Layers[layerIdx].GateUp = hl.gateUp
+		}
+		if hl.down != nil {
+			m.Weights.Layers[layerIdx].Down = hl.down
+		}
+		if hl.pool != nil {
+			vc.lruPools = append(vc.lruPools, hl.pool)
+		}
+	}
+	vc.placement.MappedHostBytes = pre.mappedBytes
+	vc.placement.MappedHostStacks = len(layerOrder) * 2
+	vc.placement.ResidentBytes += pre.vramSlotsBytes
+	return true
+}
 
+func buildSlabQuantExperts(
+	he *Inkling2SlabHostExperts,
+	loadShardSlice func(shardPath string, offset, byteLen int64, raw []byte, label string) ([]byte, error),
+) (*inkling2QuantExperts, error) {
+	raw, err := loadShardSlice(he.ShardPath, he.FileOffset, he.ByteLen, he.Raw, fmt.Sprintf("host experts L%d %s", he.Layer, he.Role))
+	if err != nil {
+		return nil, err
+	}
+	return &inkling2QuantExperts{
+		typ:     he.Typ,
+		raw:     raw,
+		experts: he.Experts,
+		rows:    he.Rows,
+		cols:    he.Cols,
+	}, nil
+}
+
+func computeSlabHostExpertSlotBudget(
+	be compute.Backend,
+	manifest *Inkling2SlabManifest,
+	firstLP *slabHostExpertLayerPair,
+	lruLayers int,
+	loadShardSlice func(shardPath string, offset, byteLen int64, raw []byte, label string) ([]byte, error),
+) (int, int, error) {
 	var pairBytes int64
 	numExperts := manifest.HP.Experts
-	firstLP := byLayer[layerOrder[0]]
 	for _, he := range []*Inkling2SlabHostExperts{firstLP.gateUp, firstLP.down} {
 		if he == nil {
 			continue
 		}
-		q, err := buildQuant(he)
+		q, err := buildSlabQuantExperts(he, loadShardSlice)
 		if err != nil {
-			return err
+			return 0, 0, err
 		}
 		if numExperts == 0 {
 			numExperts = q.experts
 		}
 		_, _, nbytes, err := inkling2MappedExpertSource(be, q)
 		if err != nil {
-			return err
+			return 0, 0, err
 		}
 		if q.experts > 0 {
 			pairBytes += int64(nbytes / q.experts)
 		}
 	}
-
-	lruLayers := len(layerOrder)
 	slotsPerLayer := numExperts / 4
 	if manifest.HP.ExpertsUsed*2 > slotsPerLayer {
 		slotsPerLayer = manifest.HP.ExpertsUsed * 2
@@ -780,134 +850,115 @@ func attachInkling2SlabHostExperts(
 	if numExperts > 0 && slotsPerLayer > numExperts {
 		slotsPerLayer = numExperts
 	}
+	return numExperts, slotsPerLayer, nil
+}
 
-	admitThreshold := manifest.LRUAdmitThreshold
-	if admitThreshold < 1 {
-		admitThreshold = 1
+func bindSlabHostExpertStack(
+	m *Inkling2LoopModel,
+	be compute.Backend,
+	vc *inkling2VMMSlabCloser,
+	uploader compute.MappedHostWeightUploader,
+	ptrDev compute.Inkling2ExpertPtrDevice,
+	pool *ink2LayerLRUPool,
+	he *Inkling2SlabHostExperts,
+	layerIdx, slotsPerLayer int,
+	okMap, demandHost, isGateUp bool,
+	loadShardSlice func(shardPath string, offset, byteLen int64, raw []byte, label string) ([]byte, error),
+) (int64, int64, error) {
+	if he == nil {
+		return 0, 0, nil
 	}
-	demandHost := inkling2LRUDemandHostActive(os.LookupEnv, admitThreshold, slotsPerLayer, manifest.HP.ExpertsUsed)
-	if !demandHost && !okMap {
-		return fmt.Errorf("inkling2 vmm slab: hybrid host experts require MappedHostWeightUploader and Inkling2ExpertPtrDevice")
+	q, err := buildSlabQuantExperts(he, loadShardSlice)
+	if err != nil {
+		return 0, 0, err
 	}
-
-	var totalMappedBytes, totalVRAMSlotsBytes int64
-	for _, layerIdx := range layerOrder {
-		lp := byLayer[layerIdx]
-		lru := newInk2ExpertLRULazy(numExperts, slotsPerLayer, admitThreshold)
-		pool := &ink2LayerLRUPool{lru: lru, ptrDev: ptrDev}
-
-		bindOne := func(he *Inkling2SlabHostExperts, isGateUp bool) error {
-			if he == nil {
-				return nil
-			}
-			q, err := buildQuant(he)
-			if err != nil {
-				return err
-			}
-			source, padK, nbytes, err := inkling2MappedExpertSource(be, q)
-			if err != nil {
-				return err
-			}
-			expertBytes := nbytes / q.experts
-			useDemand := demandHost && len(q.raw) == nbytes && len(q.raw) > 0
-			var mappedRoot compute.Tensor
-			var mappedBase unsafe.Pointer
-			var hostRaw []byte
-			if useDemand {
-				hostRaw = q.raw
-				mappedBase = unsafe.Pointer(&hostRaw[0])
-			} else {
-				if !okMap {
-					return fmt.Errorf("inkling2 vmm slab: mapped-host backend required for layer %d format %v", layerIdx, q.typ)
-				}
-				var mapped bool
-				mappedRoot, mapped, err = uploader.UploadMappedHostWeight(source, source.Dtype, int64(nbytes))
-				if err != nil {
-					return err
-				}
-				if !mapped {
-					return fmt.Errorf("inkling2 vmm slab: mapped-host allocation declined layer %d (%d bytes)", layerIdx, nbytes)
-				}
-				vc.tensors = append(vc.tensors, mappedRoot)
-				mappedBase = ptrDev.Ink2TensorBasePtr(mappedRoot)
-			}
-			totalMappedBytes += int64(nbytes)
-
-			slotShape := []int{slotsPerLayer * q.rows, padK}
-			zeroRaw := make([]byte, slotsPerLayer*expertBytes)
-			var slotHost compute.Tensor
-			if q.typ == TensorQ3_K {
-				slotHost = compute.NewQ3K(be, slotShape, zeroRaw)
-			} else {
-				slotHost = compute.NewRawIQ(be, source.Dtype, slotShape, zeroRaw)
-			}
-			vramPool := be.Upload(slotHost, source.Dtype)
-			vc.tensors = append(vc.tensors, vramPool)
-			totalVRAMSlotsBytes += int64(slotsPerLayer * expertBytes)
-
-			devPtrs, err := ptrDev.Ink2PtrTableAlloc(q.experts)
-			if err != nil {
-				return err
-			}
-			vc.cleanup = append(vc.cleanup, func() { ptrDev.Ink2PtrTableFree(devPtrs) })
-
-			vramBase := ptrDev.Ink2TensorBasePtr(vramPool)
-			st := &ink2ExpertBufStack{
-				devPtrs:     devPtrs,
-				hostPtrs:    make([]unsafe.Pointer, q.experts),
-				mappedBase:  mappedBase,
-				hostRaw:     hostRaw,
-				demandHost:  useDemand,
-				vramBase:    vramBase,
-				vramStack:   vramPool,
-				expertBytes: expertBytes,
-			}
-			for e := 0; e < q.experts; e++ {
-				st.hostPtrs[e] = st.uncachedPtr(e)
-			}
-			if err := ptrDev.Ink2PtrTableWrite(devPtrs, st.hostPtrs); err != nil {
-				return err
-			}
-			if isGateUp {
-				pool.gateUp = st
-			} else {
-				pool.down = st
-			}
-			stackTensor := mappedRoot
-			if useDemand {
-				stackTensor = vramPool
-				stackTensor.Shape = []int{q.experts * q.rows, padK}
-			}
-			exps := &inkling2DeviceExperts{
-				be:      be,
-				stack:   stackTensor,
-				devPtrs: devPtrs,
-				pool:    pool,
-				rows:    q.rows,
-				cols:    q.cols,
-				padK:    padK,
-			}
-			if isGateUp {
-				m.Weights.Layers[layerIdx].GateUp = exps
-			} else {
-				m.Weights.Layers[layerIdx].Down = exps
-			}
-			return nil
+	source, padK, nbytes, err := inkling2MappedExpertSource(be, q)
+	if err != nil {
+		return 0, 0, err
+	}
+	expertBytes := nbytes / q.experts
+	useDemand := demandHost && len(q.raw) == nbytes && len(q.raw) > 0
+	var mappedRoot compute.Tensor
+	var mappedBase unsafe.Pointer
+	var hostRaw []byte
+	if useDemand {
+		hostRaw = q.raw
+		mappedBase = unsafe.Pointer(&hostRaw[0])
+	} else {
+		if !okMap {
+			return 0, 0, fmt.Errorf("inkling2 vmm slab: mapped-host backend required for layer %d format %v", layerIdx, q.typ)
 		}
-
-		if err := bindOne(lp.gateUp, true); err != nil {
-			return err
+		var mapped bool
+		mappedRoot, mapped, err = uploader.UploadMappedHostWeight(source, source.Dtype, int64(nbytes))
+		if err != nil {
+			return 0, 0, err
 		}
-		if err := bindOne(lp.down, false); err != nil {
-			return err
+		if !mapped {
+			return 0, 0, fmt.Errorf("inkling2 vmm slab: mapped-host allocation declined layer %d (%d bytes)", layerIdx, nbytes)
 		}
-		vc.lruPools = append(vc.lruPools, pool)
+		vc.tensors = append(vc.tensors, mappedRoot)
+		mappedBase = ptrDev.Ink2TensorBasePtr(mappedRoot)
 	}
 
-	vc.placement.MappedHostBytes = totalMappedBytes
-	vc.placement.MappedHostStacks = lruLayers * 2
-	vc.placement.ResidentBytes += totalVRAMSlotsBytes
-	return nil
+	slotShape := []int{slotsPerLayer * q.rows, padK}
+	zeroRaw := make([]byte, slotsPerLayer*expertBytes)
+	var slotHost compute.Tensor
+	if q.typ == TensorQ3_K {
+		slotHost = compute.NewQ3K(be, slotShape, zeroRaw)
+	} else {
+		slotHost = compute.NewRawIQ(be, source.Dtype, slotShape, zeroRaw)
+	}
+	vramPool := be.Upload(slotHost, source.Dtype)
+	vc.tensors = append(vc.tensors, vramPool)
+
+	devPtrs, err := ptrDev.Ink2PtrTableAlloc(q.experts)
+	if err != nil {
+		return 0, 0, err
+	}
+	vc.cleanup = append(vc.cleanup, func() { ptrDev.Ink2PtrTableFree(devPtrs) })
+
+	vramBase := ptrDev.Ink2TensorBasePtr(vramPool)
+	st := &ink2ExpertBufStack{
+		devPtrs:     devPtrs,
+		hostPtrs:    make([]unsafe.Pointer, q.experts),
+		mappedBase:  mappedBase,
+		hostRaw:     hostRaw,
+		demandHost:  useDemand,
+		vramBase:    vramBase,
+		vramStack:   vramPool,
+		expertBytes: expertBytes,
+	}
+	for e := 0; e < q.experts; e++ {
+		st.hostPtrs[e] = st.uncachedPtr(e)
+	}
+	if err := ptrDev.Ink2PtrTableWrite(devPtrs, st.hostPtrs); err != nil {
+		return 0, 0, err
+	}
+	if isGateUp {
+		pool.gateUp = st
+	} else {
+		pool.down = st
+	}
+	stackTensor := mappedRoot
+	if useDemand {
+		stackTensor = vramPool
+		stackTensor.Shape = []int{q.experts * q.rows, padK}
+	}
+	exps := &inkling2DeviceExperts{
+		be:      be,
+		stack:   stackTensor,
+		devPtrs: devPtrs,
+		pool:    pool,
+		rows:    q.rows,
+		cols:    q.cols,
+		padK:    padK,
+	}
+	if isGateUp {
+		m.Weights.Layers[layerIdx].GateUp = exps
+	} else {
+		m.Weights.Layers[layerIdx].Down = exps
+	}
+	return int64(nbytes), int64(slotsPerLayer * expertBytes), nil
 }
 
 func locateInMappedShards(raw []byte, mappedShards []inkling2MappedShard) (string, int64, int64, bool) {

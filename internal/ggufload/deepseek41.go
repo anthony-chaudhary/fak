@@ -279,7 +279,6 @@ func applyDeepSeek41Config(f *File, p string, cfg *model.Config, ropeDim int) er
 		return fmt.Errorf("gguf: deepseek41 has no hidden size (embedding_length=%d)", cfg.HiddenSize)
 	}
 
-	// ---- MoE FFN axis (deepseek2 convention) --------------------------------
 	applyMoEExpertCounts(f, p, cfg)
 	if v := intValueOrZero(f, p+ds41KeyExpertSharedCount); v > 0 {
 		cfg.NSharedExperts = v
@@ -294,15 +293,27 @@ func applyDeepSeek41Config(f *File, p string, cfg *model.Config, ropeDim int) er
 		cfg.NormTopKProb = v
 	}
 
-	// ---- MLA (DeepSeek latent attention) axis -------------------------------
+	if err := applyDeepSeek41MLAConfig(f, p, cfg, ropeDim); err != nil {
+		return err
+	}
+	applyDeepSeek41IndexerAndV4Config(f, p, cfg)
+	if err := applyDeepSeek41HParams(f, p, cfg); err != nil {
+		return err
+	}
+	if v, ok := f.Uint64("tokenizer.ggml.bos_token_id"); ok && v <= uint64(^uint32(0)>>1) {
+		bos := int(v)
+		cfg.BOSTokenID = &bos
+	}
+	if err := applyDeepSeek41EngramConfig(f, p, cfg); err != nil {
+		return err
+	}
+	return applyDeepSeek41Topology(f, p, cfg)
+}
+
+func applyDeepSeek41MLAConfig(f *File, p string, cfg *model.Config, ropeDim int) error {
 	if v := intValueOrZero(f, p+ds41KeyQLoraRank); v > 0 {
 		cfg.QLoraRank = v
 	}
-	// kv_lora_rank: explicit key, else derive from the compressed-KV tensor shape. The
-	// staged vcruz Q2_K V4.1 artifact omits attention.kv_lora_rank entirely, but ships
-	// blk.<L>.attn_kv.weight [H, kvLora] and blk.<L>.attn_kv_a_norm.weight [kvLora]; a
-	// 0 here makes glmDsaAppendAttentionKV fail its preconditions (kvLora=0) and the
-	// first physical completion dies at the opaque "glm_moe_dsa attention step failed".
 	if v := intValueOrZero(f, p+ds41KeyKVLoraRank); v > 0 {
 		cfg.KVLoraRank = v
 	} else if v := ds41KVLoraRankFromTensors(f, cfg.NumLayers); v > 0 {
@@ -312,18 +323,6 @@ func applyDeepSeek41Config(f *File, p string, cfg *model.Config, ropeDim int) er
 	if cfg.QKRopeHeadDim == 0 {
 		cfg.QKRopeHeadDim = ropeDim
 	}
-	// qk_nope_head_dim: explicit key, else the per-head MLA key length minus rope.
-	//
-	// attention.key_length_mla is unambiguously the PER-HEAD qk width. The
-	// unsuffixed attention.key_length is DIALECT-DEPENDENT: V4.1's staged vcruz
-	// artifact ships the per-head width there (512 = qk_nope 448 + qk_rope 64), but
-	// a GLM-style latent-semantics file carries the LATENT key dim (576) under the
-	// same name. Subtracting rope from the latent value yields a plausible-but-wrong
-	// per-head width, silently mis-shaping the KV cache / kv_b split (issue #13244).
-	// The artifact's own attn_q_b.weight out-dim is the arbiter:
-	//   out = num_heads * (qk_nope + qk_rope).
-	// Admit the unsuffixed fallback only when it agrees with that ground truth;
-	// otherwise refuse, naming the offending key, rather than carry a wrong number.
 	cfg.QKNopeHeadDim = intValueOrZero(f, p+ds41KeyQKNopeDim)
 	if cfg.QKNopeHeadDim == 0 {
 		kl := intValueOrZero(f, p+ds41KeyKeyLenMLA)
@@ -344,8 +343,6 @@ func applyDeepSeek41Config(f *File, p string, cfg *model.Config, ropeDim int) er
 			cfg.QKNopeHeadDim = kl - cfg.QKRopeHeadDim
 		}
 	}
-	// v_head_dim: explicit key, else the per-head value length (value_length_mla, else
-	// attention.value_length - the spelling the staged V4.1 artifact actually ships).
 	cfg.VHeadDim = intValueOrZero(f, p+ds41KeyVHeadDim)
 	if cfg.VHeadDim == 0 {
 		cfg.VHeadDim = intValueOrZero(f, p+ds41KeyValueLenMLA)
@@ -353,14 +350,13 @@ func applyDeepSeek41Config(f *File, p string, cfg *model.Config, ropeDim int) er
 			cfg.VHeadDim = intValueOrZero(f, p+ds41KeyValueLength)
 		}
 	}
-	// V4.1's per-head width is qk_nope + qk_rope (448 + 64 = 512). The generic
-	// Config derived hidden/heads (80) with no attention.key_length present, so
-	// overwrite it with the real MLA head width when both halves are known.
 	if cfg.QKNopeHeadDim > 0 && cfg.QKRopeHeadDim > 0 {
 		cfg.HeadDim = cfg.QKNopeHeadDim + cfg.QKRopeHeadDim
 	}
+	return nil
+}
 
-	// ---- DSA-style learned indexer axis -------------------------------------
+func applyDeepSeek41IndexerAndV4Config(f *File, p string, cfg *model.Config) {
 	if v := intValueOrZero(f, p+ds41KeyIndexNHeads); v > 0 {
 		cfg.IndexNHeads = v
 	}
@@ -370,33 +366,9 @@ func applyDeepSeek41Config(f *File, p string, cfg *model.Config, ropeDim int) er
 	if v := intValueOrZero(f, p+ds41KeyIndexTopK); v > 0 {
 		cfg.IndexTopK = v
 	}
-
-	// The per-layer DSA indexer SCHEDULE. V4.1 runs its lightning indexer on only a
-	// strided subset of layers: a "full" layer ships the indexer.* tensors and
-	// computes its own sparse top-k; a later layer without them reuses the most
-	// recent full layer's selection ("shared"). The artifact carries no
-	// indexer_types key, so derive the schedule from tensor presence exactly as the
-	// glm_moe_dsa path does (applyGLMMoeDsaConfig). Without this cfg.IndexerTypes
-	// stays empty, glmDsaIndexerKind() treats EVERY layer as "full" (its
-	// out-of-range default), and the native DSA forward demands indexer.wq_b.weight
-	// on the first indexer-less layer at the first completion -- the exact physical
-	// strix3 failure.
-	//
-	// V4.1's strided subset starts at layer 2 (index_source_layer_ids =
-	// {2,8,14,20,24,28,32,36}; compress_ratios[0:2] = 0), so layers 0/1 ship NO
-	// indexer tensors AND have no preceding full layer to reuse. A leading "shared"
-	// layer is unsatisfiable -- dsaIndexShare refuses it (a shared layer's "reuse
-	// the previous selection" would read nil), and the GLM DSA band contract
-	// forbids starting a band on one. Those prefix layers are therefore "dense":
-	// they attend their full causal prefix, exactly the IndexNHeads==0 dense-MLA
-	// seam. (This is also why the glm_moe_dsa path's glmLayerHasIndexer(f, 0)
-	// sentinel cannot be reused here: blk.0 legitimately ships none.)
 	if types, ok := f.StringArray(p + glmKeyIndexerTypes); ok {
 		cfg.IndexerTypes = types
 	} else if cfg.NumLayers > 0 && len(f.Tensors) > 0 && ds41HasAnyIndexer(f, cfg.NumLayers) {
-		// Only derive for a genuine DSA-indexer checkpoint (SOME layer carries the
-		// indexer). A file with no indexer tensors at all leaves the schedule empty
-		// rather than fabricating one.
 		types := make([]string, cfg.NumLayers)
 		seenFull := false
 		for l := 0; l < cfg.NumLayers; l++ {
@@ -411,8 +383,6 @@ func applyDeepSeek41Config(f *File, p string, cfg *model.Config, ropeDim int) er
 		}
 		cfg.IndexerTypes = types
 	}
-
-	// ---- V4 grouped low-rank output + hyper-connection + compression --------
 	if v := intValueOrZero(f, p+ds41KeyOutputGroupCount); v > 0 {
 		cfg.OGroups = v
 	}
@@ -431,18 +401,9 @@ func applyDeepSeek41Config(f *File, p string, cfg *model.Config, ropeDim int) er
 	if v, ok := f.Float64(p + ds41KeyHCEpsilon); ok {
 		cfg.HCEps = v
 	}
-	if err := applyDeepSeek41HParams(f, p, cfg); err != nil {
-		return err
-	}
-	// Carry the declared BOS id separately from tokenizer.ggml.add_bos_token.
-	// Native raw prompt construction uses the latter's tri-state policy and keeps
-	// legacy prepend behavior only when that policy key is absent.
-	if v, ok := f.Uint64("tokenizer.ggml.bos_token_id"); ok && v <= uint64(^uint32(0)>>1) {
-		bos := int(v)
-		cfg.BOSTokenID = &bos
-	}
+}
 
-	// ---- Engram (ds4 converter keys; legacy flat keys are fallback-only) -----
+func applyDeepSeek41EngramConfig(f *File, p string, cfg *model.Config) error {
 	sourceFile := f
 	if f.readEngramAux != nil {
 		var err error
@@ -540,15 +501,12 @@ func applyDeepSeek41Config(f *File, p string, cfg *model.Config, ropeDim int) er
 		{ds41KeyEngramPadTokenID, ds41LegacyEngramPadTokenID},
 		{ds41KeyEngramCompVocab, ds41LegacyEngramCompVocab},
 	} {
-		// The legacy alias is consulted on every load: the converter key shadows it.
 		f.hasKey(p + alias[1])
 	}
 	if len(eng.LayerIDs) > 0 && len(eng.Multipliers)%len(eng.LayerIDs) == 0 {
 		eng.MaxNgramSize = max(eng.MaxNgramSize, len(eng.Multipliers)/len(eng.LayerIDs))
 	}
 	if len(eng.LayerIDs) > 0 && eng.MaxNgramSize > 1 {
-		// Divide bounded array lengths in stages: multiplying untrusted metadata
-		// dimensions can wrap to zero before admission and panic.
 		eng.NHeads = max(eng.NHeads, len(eng.Primes)/len(eng.LayerIDs)/(eng.MaxNgramSize-1))
 	}
 	if err := validateDeepSeek41PublishedTokenizer(f, cfg, eng); err != nil {
@@ -558,7 +516,7 @@ func applyDeepSeek41Config(f *File, p string, cfg *model.Config, ropeDim int) er
 		return err
 	}
 	sourceFile.DeepSeek41Engram = eng
-	return applyDeepSeek41Topology(f, p, cfg)
+	return nil
 }
 
 func ds41SignedIntValue(f *File, key string) (int, bool) {

@@ -129,65 +129,13 @@ func rewriteGGUF(ctx context.Context, input, output string, mode rewriteMode) (r
 		return report, err
 	}
 	if mode.strictConvert {
-		for _, m := range layout.metadata {
-			key := strings.ToLower(m.key)
-			if strings.HasPrefix(key, "split.") {
-				return report, fmt.Errorf("gguf: conversion does not support split metadata")
-			}
-			if key == "general.file_type" || key == "general.quantization_version" {
-				if m.typ != TypeUint32 {
-					return report, fmt.Errorf("gguf: conversion recipe scalar %s must be UINT32", m.key)
-				}
-			} else if strings.Contains(key, "quantiz") || strings.Contains(key, "imatrix") {
-				return report, fmt.Errorf("gguf: conversion refuses stale recipe metadata %s", m.key)
-			}
-		}
-	}
-	tensors := append([]TensorInfo(nil), header.Tensors...)
-	converted := make([]bool, len(tensors))
-	reloadMask := make([]bool, len(tensors))
-	var extent uint64
-	for i := range tensors {
-		t := &tensors[i]
-		if mode.planTensor != nil {
-			plan, err := mode.planTensor(*t)
-			if err != nil {
-				return report, err
-			}
-			if plan.Convert {
-				t.Type = plan.Type
-				converted[i] = true
-				report.ConvertedTensors++
-			} else {
-				report.PreservedTensors++
-			}
-		} else if mode.hasTarget && conversionEligible(*t) {
-			if t.Dims[0] > maxTensorRowF32Bytes/4 {
-				return report, fmt.Errorf("gguf: conversion row exceeds bounded reload envelope")
-			}
-			t.Type = mode.target
-			converted[i] = true
-			reloadMask[i] = true
-			report.ConvertedTensors++
-		} else {
-			if mode.strictConvert && len(t.Dims) >= 2 && (t.Type != mode.target || t.Dims[0]%256 != 0) {
-				return report, fmt.Errorf("gguf: preserved tensor %s prevents a truthful uniform K-quant recipe", t.Name)
-			}
-			report.PreservedTensors++
-		}
-		extent = alignOffset(extent, header.Alignment)
-		t.Offset = extent
-		size, err := tensorPayloadBytes(*t)
-		if err != nil {
+		if err := validateConversionMetadata(layout); err != nil {
 			return report, err
 		}
-		if size > math.MaxInt64 || extent > math.MaxInt64-size {
-			return report, fmt.Errorf("gguf: converted payload extent overflow")
-		}
-		extent += size
 	}
-	if mode.strictConvert && report.ConvertedTensors == 0 {
-		return report, fmt.Errorf("gguf: no eligible F32 matrices with row width divisible by 256")
+	tensors, converted, reloadMask, extent, err := planConvertedTensors(header, mode, &report)
+	if err != nil {
+		return report, err
 	}
 	var fileTypePtr *uint32
 	if mode.hasTarget && report.ConvertedTensors > 0 {
@@ -211,62 +159,9 @@ func rewriteGGUF(ctx context.Context, input, output string, mode rewriteMode) (r
 	if _, err := tmp.Write(rawHeader); err != nil {
 		return report, err
 	}
-	var f32 [256]float32
-	var raw [1024]byte
-	copyBuffer := make([]byte, 64<<10)
-	position := uint64(len(rawHeader))
-	for i, t := range tensors {
-		if err := ctx.Err(); err != nil {
-			return report, err
-		}
-		want := uint64(len(rawHeader)) + t.Offset
-		if _, err := io.CopyN(tmp, zeroReader{}, int64(want-position)); err != nil {
-			return report, err
-		}
-		source := header.Tensors[i]
-		size, _ := tensorPayloadBytes(source)
-		r := io.NewSectionReader(in, source.FileOffset, int64(size))
-		if !converted[i] {
-			if _, err := io.CopyBuffer(tmp, conversionContextReader{ctx, r}, copyBuffer); err != nil {
-				return report, err
-			}
-		} else if mode.streamTensor != nil {
-			wantOut, _ := tensorPayloadBytes(t)
-			cw := &countingWriter{w: tmp}
-			if err := mode.streamTensor(ctx, source, t.Type, conversionContextReader{ctx, r}, cw); err != nil {
-				return report, fmt.Errorf("gguf: tensor %s: %w", source.Name, err)
-			}
-			if cw.n != wantOut {
-				return report, fmt.Errorf("gguf: tensor %s wrote %d bytes, want %d", source.Name, cw.n, wantOut)
-			}
-		} else {
-			for left := size; left > 0; left -= 1024 {
-				if err := ctx.Err(); err != nil {
-					return report, err
-				}
-				if _, err := io.ReadFull(r, raw[:]); err != nil {
-					return report, err
-				}
-				for j := range f32 {
-					f32[j] = math.Float32frombits(binary.LittleEndian.Uint32(raw[j*4:]))
-				}
-				var encoded []byte
-				var err error
-				if mode.target == TensorQ4_K {
-					encoded, err = QuantizeQ4KWeighted(f32[:], nil)
-				} else {
-					encoded, err = quantizeKRow(f32[:], mode.target)
-				}
-				if err != nil {
-					return report, fmt.Errorf("gguf: tensor %s: %w", source.Name, err)
-				}
-				if _, err := tmp.Write(encoded); err != nil {
-					return report, err
-				}
-			}
-		}
-		n, _ := tensorPayloadBytes(t)
-		position = want + n
+	position, err := writeConvertedTensors(ctx, in, tmp, header, tensors, converted, uint64(len(rawHeader)), mode)
+	if err != nil {
+		return report, err
 	}
 	if err := tmp.Sync(); err != nil {
 		return report, err
@@ -280,8 +175,6 @@ func rewriteGGUF(ctx context.Context, input, output string, mode rewriteMode) (r
 	if err := ctx.Err(); err != nil {
 		return report, err
 	}
-	// Link is atomic with respect to destination existence. Rename would replace a
-	// racing creator on Unix, violating the no-overwrite contract.
 	if err := os.Link(tmpPath, output); err != nil {
 		return report, fmt.Errorf("gguf: no-overwrite publication: %w", err)
 	}
@@ -296,6 +189,134 @@ func rewriteGGUF(ctx context.Context, input, output string, mode rewriteMode) (r
 		report.Type = "passthrough"
 	}
 	return report, nil
+}
+
+func validateConversionMetadata(layout ggufHeaderLayout) error {
+	for _, m := range layout.metadata {
+		key := strings.ToLower(m.key)
+		if strings.HasPrefix(key, "split.") {
+			return fmt.Errorf("gguf: conversion does not support split metadata")
+		}
+		if key == "general.file_type" || key == "general.quantization_version" {
+			if m.typ != TypeUint32 {
+				return fmt.Errorf("gguf: conversion recipe scalar %s must be UINT32", m.key)
+			}
+		} else if strings.Contains(key, "quantiz") || strings.Contains(key, "imatrix") {
+			return fmt.Errorf("gguf: conversion refuses stale recipe metadata %s", m.key)
+		}
+	}
+	return nil
+}
+
+func planConvertedTensors(header *File, mode rewriteMode, report *ConversionReport) ([]TensorInfo, []bool, []bool, uint64, error) {
+	tensors := append([]TensorInfo(nil), header.Tensors...)
+	converted := make([]bool, len(tensors))
+	reloadMask := make([]bool, len(tensors))
+	var extent uint64
+	for i := range tensors {
+		t := &tensors[i]
+		if mode.planTensor != nil {
+			plan, err := mode.planTensor(*t)
+			if err != nil {
+				return nil, nil, nil, 0, err
+			}
+			if plan.Convert {
+				t.Type = plan.Type
+				converted[i] = true
+				report.ConvertedTensors++
+			} else {
+				report.PreservedTensors++
+			}
+		} else if mode.hasTarget && conversionEligible(*t) {
+			if t.Dims[0] > maxTensorRowF32Bytes/4 {
+				return nil, nil, nil, 0, fmt.Errorf("gguf: conversion row exceeds bounded reload envelope")
+			}
+			t.Type = mode.target
+			converted[i] = true
+			reloadMask[i] = true
+			report.ConvertedTensors++
+		} else {
+			if mode.strictConvert && len(t.Dims) >= 2 && (t.Type != mode.target || t.Dims[0]%256 != 0) {
+				return nil, nil, nil, 0, fmt.Errorf("gguf: preserved tensor %s prevents a truthful uniform K-quant recipe", t.Name)
+			}
+			report.PreservedTensors++
+		}
+		extent = alignOffset(extent, header.Alignment)
+		t.Offset = extent
+		size, err := tensorPayloadBytes(*t)
+		if err != nil {
+			return nil, nil, nil, 0, err
+		}
+		if size > math.MaxInt64 || extent > math.MaxInt64-size {
+			return nil, nil, nil, 0, fmt.Errorf("gguf: converted payload extent overflow")
+		}
+		extent += size
+	}
+	if mode.strictConvert && report.ConvertedTensors == 0 {
+		return nil, nil, nil, 0, fmt.Errorf("gguf: no eligible F32 matrices with row width divisible by 256")
+	}
+	return tensors, converted, reloadMask, extent, nil
+}
+
+func writeConvertedTensors(ctx context.Context, in, tmp *os.File, header *File, tensors []TensorInfo, converted []bool, rawHeaderLen uint64, mode rewriteMode) (uint64, error) {
+	var f32 [256]float32
+	var raw [1024]byte
+	copyBuffer := make([]byte, 64<<10)
+	position := rawHeaderLen
+	for i, t := range tensors {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		want := rawHeaderLen + t.Offset
+		if _, err := io.CopyN(tmp, zeroReader{}, int64(want-position)); err != nil {
+			return 0, err
+		}
+		source := header.Tensors[i]
+		size, _ := tensorPayloadBytes(source)
+		r := io.NewSectionReader(in, source.FileOffset, int64(size))
+		if !converted[i] {
+			if _, err := io.CopyBuffer(tmp, conversionContextReader{ctx, r}, copyBuffer); err != nil {
+				return 0, err
+			}
+		} else if mode.streamTensor != nil {
+			wantOut, _ := tensorPayloadBytes(t)
+			cw := &countingWriter{w: tmp}
+			if err := mode.streamTensor(ctx, source, t.Type, conversionContextReader{ctx, r}, cw); err != nil {
+				return 0, fmt.Errorf("gguf: tensor %s: %w", source.Name, err)
+			}
+			if cw.n != wantOut {
+				return 0, fmt.Errorf("gguf: tensor %s wrote %d bytes, want %d", source.Name, cw.n, wantOut)
+			}
+		} else {
+			for left := size; left > 0; left -= 1024 {
+				if err := ctx.Err(); err != nil {
+					return 0, err
+				}
+				if _, err := io.ReadFull(r, raw[:]); err != nil {
+					return 0, err
+				}
+				for j := range f32 {
+					f32[j] = math.Float32frombits(binary.LittleEndian.Uint32(raw[j*4:]))
+				}
+				var encoded []byte
+				var err error
+				if mode.target == TensorQ4_K {
+					encoded, err = QuantizeQ4KWeighted(f32[:], nil)
+				} else {
+					encoded, err = quantizeKRow(f32[:], mode.target)
+				}
+				if err != nil {
+					return 0, fmt.Errorf("gguf: tensor %s: %w", source.Name, err)
+				}
+				if _, err := tmp.Write(encoded); err != nil {
+					return 0, err
+				}
+			}
+		}
+		n, _ := tensorPayloadBytes(t)
+		position = want + n
+	}
+	return position, nil
 }
 
 func conversionEligible(t TensorInfo) bool {

@@ -284,137 +284,137 @@ func (f *File) Config() (model.Config, error) {
 		cfg.RopeScaling = scaling
 		cfg.RopeFactor = factor
 	}
-	if canonArch := canonicalGGUFArch(arch); canonArch == "qwen35" || canonArch == "qwen35moe" || archIsQwen4Exp(canonArch) {
-		// llama.cpp's Qwen converter appends the MTP decoder block after the target stack,
-		// includes it in block_count, and records the split in nextn_predict_layers. fak's
-		// target forward must retain the target depth while the optional MTP materializer
-		// addresses the trailing block separately. The native Qwen3.8 substrate currently
-		// supports exactly one MTP block; reject incompatible metadata instead of silently
-		// treating draft layers as target layers.
-		if n, ok := f.Uint64(p + "nextn_predict_layers"); ok {
-			if n > uint64(math.MaxInt) {
-				return model.Config{}, fmt.Errorf("gguf: %snextn_predict_layers overflows int: %d", p, n)
+	canonArch := canonicalGGUFArch(arch)
+	if canonArch == "qwen35" || canonArch == "qwen35moe" || archIsQwen4Exp(canonArch) {
+		if err := applyQwenHybridConfig(f, p, canonArch, &cfg, ropeDim); err != nil {
+			return model.Config{}, err
+		}
+	}
+	if err := applyGGUFArchExtensions(f, arch, p, canonArch, &cfg, ropeDim); err != nil {
+		return model.Config{}, err
+	}
+	return cfg, nil
+}
+
+func applyQwenHybridConfig(f *File, p, canonArch string, cfg *model.Config, ropeDim int) error {
+	if n, ok := f.Uint64(p + "nextn_predict_layers"); ok {
+		if n > uint64(math.MaxInt) {
+			return fmt.Errorf("gguf: %snextn_predict_layers overflows int: %d", p, n)
+		}
+		cfg.NumNextNPredictLayers = int(n)
+		if cfg.NumNextNPredictLayers > 1 {
+			return fmt.Errorf("gguf: %snextn_predict_layers=%d is unsupported; want 0 or 1", p, cfg.NumNextNPredictLayers)
+		}
+		if cfg.NumNextNPredictLayers >= cfg.NumLayers {
+			return fmt.Errorf("gguf: %snextn_predict_layers=%d must be smaller than block_count=%d", p, cfg.NumNextNPredictLayers, cfg.NumLayers)
+		}
+		cfg.NumLayers -= cfg.NumNextNPredictLayers
+	}
+	if interval, ok := f.Uint64(p + "full_attention_interval"); ok {
+		cfg.FullAttentionInterval = int(interval)
+	}
+	if conv, ok := f.Uint64(p + "ssm.conv_kernel"); ok {
+		cfg.LinearConvKernelDim = int(conv)
+	}
+	if state, ok := f.Uint64(p + "ssm.state_size"); ok {
+		cfg.LinearKeyHeadDim = int(state)
+		cfg.LinearValueHeadDim = int(state)
+	}
+	if groups, ok := f.Uint64(p + "ssm.group_count"); ok {
+		cfg.LinearNumKeyHeads = int(groups)
+	}
+	inner, hasInner := f.Uint64(p + "ssm.inner_size")
+	if rank, ok := f.Uint64(p + "ssm.time_step_rank"); ok {
+		cfg.LinearNumValueHeads = int(rank)
+		if hasInner && inner != rank*uint64(cfg.LinearValueHeadDim) {
+			return fmt.Errorf("gguf: %sssm.inner_size=%d, want ssm.time_step_rank*ssm.state_size=%d", p, inner, rank*uint64(cfg.LinearValueHeadDim))
+		}
+	} else if hasInner && cfg.LinearValueHeadDim > 0 {
+		cfg.LinearNumValueHeads = int(inner) / cfg.LinearValueHeadDim
+	}
+	if v, ok := f.Uint64(p + "attention.value_length"); ok && int(v) != cfg.HeadDim {
+		return fmt.Errorf("gguf: %sattention.value_length=%d, want key_length=%d", p, v, cfg.HeadDim)
+	}
+	if f.hasKey(p + "rope.dimension_sections") {
+		sections, ok := f.IntArray(p + "rope.dimension_sections")
+		sum := 0
+		for _, s := range sections {
+			sum += s
+		}
+		if !ok || ropeDim <= 0 || 2*sum != ropeDim {
+			return fmt.Errorf("gguf: %srope.dimension_sections=%v must tile rope.dimension_count=%d (2*sum)", p, sections, ropeDim)
+		}
+	}
+	cfg.AttnOutputGate = true
+	cfg.NormGain1p = true
+	cfg.QKNorm = true
+	if (canonArch == "qwen35" || canonArch == "qwen35moe") && f.hasKey(p+"attention.recurrent_layers") {
+		rec, ok := f.BoolArray(p + "attention.recurrent_layers")
+		if !ok || len(rec) != cfg.NumLayers {
+			return fmt.Errorf("gguf: %sattention.recurrent_layers must be a %d-entry bool array", p, cfg.NumLayers)
+		}
+		cfg.LayerTypes = make([]string, cfg.NumLayers)
+		for l, r := range rec {
+			cfg.LayerTypes[l] = "full_attention"
+			if r {
+				cfg.LayerTypes[l] = "linear_attention"
 			}
-			cfg.NumNextNPredictLayers = int(n)
-			if cfg.NumNextNPredictLayers > 1 {
-				return model.Config{}, fmt.Errorf("gguf: %snextn_predict_layers=%d is unsupported; want 0 or 1", p, cfg.NumNextNPredictLayers)
-			}
-			if cfg.NumNextNPredictLayers >= cfg.NumLayers {
-				return model.Config{}, fmt.Errorf("gguf: %snextn_predict_layers=%d must be smaller than block_count=%d", p, cfg.NumNextNPredictLayers, cfg.NumLayers)
-			}
-			cfg.NumLayers -= cfg.NumNextNPredictLayers
 		}
-		if interval, ok := f.Uint64(p + "full_attention_interval"); ok {
-			cfg.FullAttentionInterval = int(interval)
-		}
-		if conv, ok := f.Uint64(p + "ssm.conv_kernel"); ok {
-			cfg.LinearConvKernelDim = int(conv)
-		}
-		if state, ok := f.Uint64(p + "ssm.state_size"); ok {
-			cfg.LinearKeyHeadDim = int(state)
-			cfg.LinearValueHeadDim = int(state)
-		}
-		if groups, ok := f.Uint64(p + "ssm.group_count"); ok {
-			cfg.LinearNumKeyHeads = int(groups)
-		}
-		inner, hasInner := f.Uint64(p + "ssm.inner_size")
-		if rank, ok := f.Uint64(p + "ssm.time_step_rank"); ok {
-			cfg.LinearNumValueHeads = int(rank)
-			if hasInner && inner != rank*uint64(cfg.LinearValueHeadDim) {
-				return model.Config{}, fmt.Errorf("gguf: %sssm.inner_size=%d, want ssm.time_step_rank*ssm.state_size=%d", p, inner, rank*uint64(cfg.LinearValueHeadDim))
-			}
-		} else if hasInner && cfg.LinearValueHeadDim > 0 {
-			cfg.LinearNumValueHeads = int(inner) / cfg.LinearValueHeadDim
-		}
-		// The GDN forward uses one head width for q/k and v, and a text-only
-		// sequence makes interleaved mrope plain rope only when the sections
-		// tile the rotary half; refuse a header that breaks either.
-		if v, ok := f.Uint64(p + "attention.value_length"); ok && int(v) != cfg.HeadDim {
-			return model.Config{}, fmt.Errorf("gguf: %sattention.value_length=%d, want key_length=%d", p, v, cfg.HeadDim)
-		}
-		if f.hasKey(p + "rope.dimension_sections") {
-			sections, ok := f.IntArray(p + "rope.dimension_sections")
-			sum := 0
-			for _, s := range sections {
-				sum += s
-			}
-			if !ok || ropeDim <= 0 || 2*sum != ropeDim {
-				return model.Config{}, fmt.Errorf("gguf: %srope.dimension_sections=%v must tile rope.dimension_count=%d (2*sum)", p, sections, ropeDim)
+		if cfg.FullAttentionInterval > 0 {
+			for l := range rec {
+				intervalFull := (l+1)%cfg.FullAttentionInterval == 0
+				arrayFull := cfg.LayerTypes[l] == "full_attention"
+				if intervalFull != arrayFull {
+					return fmt.Errorf("gguf: %sattention.recurrent_layers contradicts %sfull_attention_interval=%d at layer %d", p, p, cfg.FullAttentionInterval, l)
+				}
 			}
 		}
-		cfg.AttnOutputGate = true
-		cfg.NormGain1p = true
-		cfg.QKNorm = true
-		// The Qwen converter records the per-layer schedule explicitly as
-		// attention.recurrent_layers (true = GDN linear-attention layer) when the HF
-		// config carries layer_types; full_attention_interval is the scalar it derives
-		// from. The explicit array wins over the interval (the qwen4exp reader's
-		// precedence), must have one entry per target layer, and must agree with the
-		// interval when both are present. qwen4exp keeps its own dedicated reader.
-		if (canonArch == "qwen35" || canonArch == "qwen35moe") && f.hasKey(p+"attention.recurrent_layers") {
-			rec, ok := f.BoolArray(p + "attention.recurrent_layers")
-			if !ok || len(rec) != cfg.NumLayers {
-				return model.Config{}, fmt.Errorf("gguf: %sattention.recurrent_layers must be a %d-entry bool array", p, cfg.NumLayers)
-			}
-			cfg.LayerTypes = make([]string, cfg.NumLayers)
-			for l, r := range rec {
+	} else if cfg.FullAttentionInterval > 0 && len(cfg.LayerTypes) == 0 {
+		cfg.LayerTypes = make([]string, cfg.NumLayers)
+		for l := range cfg.LayerTypes {
+			if (l+1)%cfg.FullAttentionInterval == 0 {
 				cfg.LayerTypes[l] = "full_attention"
-				if r {
-					cfg.LayerTypes[l] = "linear_attention"
-				}
-			}
-			if cfg.FullAttentionInterval > 0 {
-				for l := range rec {
-					intervalFull := (l+1)%cfg.FullAttentionInterval == 0
-					arrayFull := cfg.LayerTypes[l] == "full_attention"
-					if intervalFull != arrayFull {
-						return model.Config{}, fmt.Errorf("gguf: %sattention.recurrent_layers contradicts %sfull_attention_interval=%d at layer %d", p, p, cfg.FullAttentionInterval, l)
-					}
-				}
-			}
-		} else if cfg.FullAttentionInterval > 0 && len(cfg.LayerTypes) == 0 {
-			cfg.LayerTypes = make([]string, cfg.NumLayers)
-			for l := range cfg.LayerTypes {
-				if (l+1)%cfg.FullAttentionInterval == 0 {
-					cfg.LayerTypes[l] = "full_attention"
-				} else {
-					cfg.LayerTypes[l] = "linear_attention"
-				}
+			} else {
+				cfg.LayerTypes[l] = "linear_attention"
 			}
 		}
 	}
+	return nil
+}
+
+func applyGGUFArchExtensions(f *File, arch, p, canonArch string, cfg *model.Config, ropeDim int) error {
 	if archIsGemma4(arch) {
-		if err := applyGemma4Config(f, p, &cfg); err != nil {
-			return model.Config{}, err
+		if err := applyGemma4Config(f, p, cfg); err != nil {
+			return err
 		}
 	}
-	if archUsesMLAMoELayout(canonicalGGUFArch(arch)) {
-		if err := applyGLMMoeDsaConfig(f, p, &cfg, ropeDim); err != nil {
-			return model.Config{}, err
+	if archUsesMLAMoELayout(canonArch) {
+		if err := applyGLMMoeDsaConfig(f, p, cfg, ropeDim); err != nil {
+			return err
 		}
 	}
-	if archIsDeepSeek41(canonicalGGUFArch(arch)) {
-		if err := applyDeepSeek41Config(f, arch+".", &cfg, ropeDim); err != nil {
-			return model.Config{}, err
+	if archIsDeepSeek41(canonArch) {
+		if err := applyDeepSeek41Config(f, arch+".", cfg, ropeDim); err != nil {
+			return err
 		}
 	}
-	if archIsKimiK31(canonicalGGUFArch(arch)) {
-		if err := applyKimiK31Config(f, arch+".", &cfg, ropeDim); err != nil {
-			return model.Config{}, err
+	if archIsKimiK31(canonArch) {
+		if err := applyKimiK31Config(f, arch+".", cfg, ropeDim); err != nil {
+			return err
 		}
 	}
-	if archIsQwen4Exp(canonicalGGUFArch(arch)) {
-		if err := applyQwen4ExpConfig(f, p, &cfg); err != nil {
-			return model.Config{}, err
+	if archIsQwen4Exp(canonArch) {
+		if err := applyQwen4ExpConfig(f, p, cfg); err != nil {
+			return err
 		}
 	}
 	if arch == "qwen3moe" {
-		applyQwen3MoEConfig(f, p, &cfg)
+		applyQwen3MoEConfig(f, p, cfg)
 	}
-	if canonicalGGUFArch(arch) == "qwen35moe" {
-		applyQwen35MoEConfig(f, p, &cfg)
+	if canonArch == "qwen35moe" {
+		applyQwen35MoEConfig(f, p, cfg)
 	}
-	return cfg, nil
+	return nil
 }
 
 // canonicalGGUFArch normalizes a GGUF general.architecture string to fak's internal

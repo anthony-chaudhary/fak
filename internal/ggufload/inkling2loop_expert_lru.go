@@ -457,23 +457,10 @@ func (s *inkling2DeviceSet) bindExpertLRUPool(m *Inkling2LoopModel, budget int64
 	if layers == 0 {
 		return false, nil
 	}
-
-	// Compute per-expert bytes for gateUp + down on layer 0 (uniform across layers)
-	// before uploading dense weights so auto mode can decline cleanly without mutating s.
-	var pairBytes int64
-	for _, e := range []model.Inkling2LoopExperts{m.Weights.Layers[0].GateUp, m.Weights.Layers[0].Down} {
-		if q, ok := e.(*inkling2QuantExperts); ok {
-			_, _, nbytes, err := inkling2MappedExpertSource(s.be, q)
-			if err != nil {
-				return false, err
-			}
-			pairBytes += int64(nbytes / q.experts)
-		}
+	pairBytes, err := s.measureExpertLRUPairBytes(m)
+	if err != nil || pairBytes <= 0 {
+		return false, err
 	}
-	if pairBytes <= 0 {
-		return false, nil
-	}
-
 	_, freeVRAM, vramKnown := compute.DeviceMemoryInfo(s.be)
 	if !vramKnown || freeVRAM == compute.FreeUnknown || freeVRAM <= 0 {
 		freeVRAM = 0
@@ -481,7 +468,6 @@ func (s *inkling2DeviceSet) bindExpertLRUPool(m *Inkling2LoopModel, budget int64
 	reserve := inkling2LRUReserveBytesAuto(os.LookupEnv, freeVRAM, budget)
 	hostUsableRAM := inkling2HostUsableRAM()
 	numExperts := m.HP.Experts
-
 	if mode == inkling2ExpertLRUAuto {
 		availVRAM := budget - s.placement.DenseBytes - reserve
 		if availVRAM <= 0 {
@@ -495,181 +481,35 @@ func (s *inkling2DeviceSet) bindExpertLRUPool(m *Inkling2LoopModel, budget int64
 			return false, nil
 		}
 	}
-
-	// Upload dense weights first so we know exact remaining VRAM for expert slots.
 	denseOnly := make([]bool, layers)
 	if err := s.uploadStreamed(m, denseOnly, inkling2UploadReadaheadOn(s.be), 0, nil); err != nil {
 		return false, err
 	}
-
-	denseBytes := s.placement.DenseBytes
-	availVRAM := budget - denseBytes - reserve
+	availVRAM := budget - s.placement.DenseBytes - reserve
 	if availVRAM <= 0 {
-		return false, fmt.Errorf("inkling2: LRU pool has no VRAM after dense (%d) + reserve (%d) within budget (%d)", denseBytes, reserve, budget)
+		return false, fmt.Errorf("inkling2: LRU pool has no VRAM after dense (%d) + reserve (%d) within budget (%d)", s.placement.DenseBytes, reserve, budget)
 	}
-
 	layout := inkling2PlanLRULayout(os.LookupEnv, layers, numExperts, m.HP.ExpertsUsed, pairBytes, availVRAM, hostUsableRAM)
-	fullLayers := layout.fullLayers
-	lruLayers := layout.lruLayers
-	fullLayerBytes := layout.fullLayerBytes
-	fullTotalBytes := layout.fullTotalBytes
-	lruAvailVRAM := layout.lruAvailVRAM
-	slotsPerLayer := layout.slotsPerLayer
-	if lruAvailVRAM < 0 || (lruLayers > 0 && lruAvailVRAM == 0) {
-		return false, fmt.Errorf("inkling2: LRU pool has no VRAM for %d LRU layers after %d full layers (%d B) within %d B", lruLayers, fullLayers, fullTotalBytes, availVRAM)
+	if layout.lruAvailVRAM < 0 || (layout.lruLayers > 0 && layout.lruAvailVRAM == 0) {
+		return false, fmt.Errorf("inkling2: LRU pool has no VRAM for %d LRU layers after %d full layers (%d B) within %d B", layout.lruLayers, layout.fullLayers, layout.fullTotalBytes, availVRAM)
 	}
-	if lruLayers > 0 && slotsPerLayer < 1 {
-		return false, fmt.Errorf("inkling2: LRU pool slotsPerLayer=%d (<1); reduce %s or %s", slotsPerLayer, inkling2ExpertLRUFullEnv, inkling2ExpertLRUHeadroom)
+	if layout.lruLayers > 0 && layout.slotsPerLayer < 1 {
+		return false, fmt.Errorf("inkling2: LRU pool slotsPerLayer=%d (<1); reduce %s or %s", layout.slotsPerLayer, inkling2ExpertLRUFullEnv, inkling2ExpertLRUHeadroom)
 	}
-
 	admitThreshold := inkling2ExpertLRUAdmitThreshold(os.LookupEnv)
-	demandHost := inkling2LRUDemandHostActive(os.LookupEnv, admitThreshold, slotsPerLayer, m.HP.ExpertsUsed)
+	demandHost := inkling2LRUDemandHostActive(os.LookupEnv, admitThreshold, layout.slotsPerLayer, m.HP.ExpertsUsed)
 	if !demandHost && !okMap {
 		return false, fmt.Errorf("inkling2: %s requires mapped-host + expert-ptr backend support", inkling2ExpertLRUEnv)
 	}
-	var totalMappedBytes, totalVRAMSlotsBytes int64
-	for il := range m.Weights.Layers {
-		lw := &m.Weights.Layers[il]
-		if il < fullLayers {
-			var err error
-			if lw.GateUp, err = s.experts(lw.GateUp); err != nil {
-				return false, err
-			}
-			if lw.Down, err = s.experts(lw.Down); err != nil {
-				return false, err
-			}
-			totalVRAMSlotsBytes += fullLayerBytes
-			continue
-		}
-		var lru *ink2ExpertLRU
-		if demandHost {
-			lru = newInk2ExpertLRULazy(numExperts, slotsPerLayer, admitThreshold)
-		} else {
-			lru = newInk2ExpertLRUWithAdmit(numExperts, slotsPerLayer, admitThreshold)
-		}
-		pool := &ink2LayerLRUPool{lru: lru, ptrDev: ptrDev}
-
-		bindOne := func(dst *model.Inkling2LoopExperts, isGateUp bool) error {
-			q, ok := (*dst).(*inkling2QuantExperts)
-			if !ok {
-				return fmt.Errorf("inkling2: LRU pool expects packed experts, got %T", *dst)
-			}
-			source, padK, nbytes, err := inkling2MappedExpertSource(s.be, q)
-			if err != nil {
-				return err
-			}
-			expertBytes := nbytes / q.experts
-			useDemand := demandHost && len(q.raw) == nbytes && len(q.raw) > 0
-			var mappedRoot compute.Tensor
-			var mappedBase unsafe.Pointer
-			var hostRaw []byte
-			if useDemand {
-				hostRaw = q.raw
-				mappedBase = unsafe.Pointer(&hostRaw[0])
-			} else {
-				if !okMap {
-					return fmt.Errorf("inkling2: mapped-host backend required for layer %d format %v", il, q.typ)
-				}
-				var mapped bool
-				mappedRoot, mapped, err = uploader.UploadMappedHostWeight(source, source.Dtype, int64(nbytes))
-				if err != nil {
-					return err
-				}
-				if !mapped {
-					return fmt.Errorf("inkling2: mapped-host allocation declined layer %d (%d bytes)", il, nbytes)
-				}
-				s.keep(mappedRoot)
-				mappedBase = ptrDev.Ink2TensorBasePtr(mappedRoot)
-			}
-			totalMappedBytes += int64(nbytes)
-
-			slotShape := []int{slotsPerLayer * q.rows, padK}
-			zeroRaw := make([]byte, slotsPerLayer*expertBytes)
-			var slotHost compute.Tensor
-			if q.typ == TensorQ3_K {
-				slotHost = compute.NewQ3K(s.be, slotShape, zeroRaw)
-			} else {
-				slotHost = compute.NewRawIQ(s.be, source.Dtype, slotShape, zeroRaw)
-			}
-			vramPool := s.be.Upload(slotHost, source.Dtype)
-			s.keep(vramPool)
-			totalVRAMSlotsBytes += int64(slotsPerLayer * expertBytes)
-
-			devPtrs, err := ptrDev.Ink2PtrTableAlloc(q.experts)
-			if err != nil {
-				return err
-			}
-			s.cleanup = append(s.cleanup, func() { ptrDev.Ink2PtrTableFree(devPtrs) })
-
-			vramBase := ptrDev.Ink2TensorBasePtr(vramPool)
-			st := &ink2ExpertBufStack{
-				devPtrs:     devPtrs,
-				hostPtrs:    make([]unsafe.Pointer, q.experts),
-				mappedBase:  mappedBase,
-				hostRaw:     hostRaw,
-				demandHost:  useDemand,
-				vramBase:    vramBase,
-				vramStack:   vramPool,
-				expertBytes: expertBytes,
-			}
-			if !demandHost {
-				for e := 0; e < q.experts; e++ {
-					if e < slotsPerLayer {
-						dstPtr := st.vramPtr(e)
-						srcPtr := st.mappedPtr(e)
-						if err := ptrDev.Ink2CopyExpertAsync(dstPtr, srcPtr, expertBytes); err != nil {
-							return err
-						}
-						st.hostPtrs[e] = dstPtr
-					} else {
-						st.hostPtrs[e] = st.uncachedPtr(e)
-					}
-				}
-			} else if !useDemand {
-				for e := 0; e < q.experts; e++ {
-					st.hostPtrs[e] = st.uncachedPtr(e)
-				}
-			}
-			if err := ptrDev.Ink2PtrTableWrite(devPtrs, st.hostPtrs); err != nil {
-				return err
-			}
-			if isGateUp {
-				pool.gateUp = st
-			} else {
-				pool.down = st
-			}
-			stackTensor := mappedRoot
-			if useDemand {
-				stackTensor = vramPool
-				stackTensor.Shape = []int{q.experts * q.rows, padK}
-			}
-			*dst = &inkling2DeviceExperts{
-				be:          s.be,
-				stack:       stackTensor,
-				devPtrs:     devPtrs,
-				pool:        pool,
-				demandPaged: useDemand,
-				rows:        q.rows,
-				cols:        q.cols,
-				padK:        padK,
-			}
-			return nil
-		}
-
-		if err := bindOne(&lw.GateUp, true); err != nil {
-			return false, err
-		}
-		if err := bindOne(&lw.Down, false); err != nil {
-			return false, err
-		}
-		s.lruPools = append(s.lruPools, pool)
+	totalMappedBytes, totalVRAMSlotsBytes, err := s.bindAllExpertLRULayers(m, uploader, ptrDev, layout, numExperts, admitThreshold, okMap, demandHost)
+	if err != nil {
+		return false, err
 	}
-
 	s.placement.ResidentLayers = layers
 	s.placement.ResidentBytes = totalVRAMSlotsBytes
 	s.placement.ColdLayers = 0
 	s.placement.ColdBytes = 0
-	s.placement.MappedHostStacks = lruLayers * 2
+	s.placement.MappedHostStacks = layout.lruLayers * 2
 	s.placement.MappedHostBytes = totalMappedBytes
 	s.placement.RAMBytes, s.placement.NVMeBytes = 0, 0
 	s.placement.RAMLayers, s.placement.NVMeLayers = 0, 0
@@ -681,6 +521,180 @@ func (s *inkling2DeviceSet) bindExpertLRUPool(m *Inkling2LoopModel, budget int64
 		hostKind = "demand-paged mmap"
 	}
 	fmt.Fprintf(os.Stderr, "inkling2 expert-lru: %d full VRAM layers + %d LRU layers x %d/%d slots/layer (%.2f GiB VRAM, %.2f GiB %s)\n",
-		fullLayers, lruLayers, slotsPerLayer, numExperts, inkling2GiB(totalVRAMSlotsBytes), inkling2GiB(totalMappedBytes), hostKind)
+		layout.fullLayers, layout.lruLayers, layout.slotsPerLayer, numExperts, inkling2GiB(totalVRAMSlotsBytes), inkling2GiB(totalMappedBytes), hostKind)
 	return true, nil
+}
+
+func (s *inkling2DeviceSet) measureExpertLRUPairBytes(m *Inkling2LoopModel) (int64, error) {
+	var pairBytes int64
+	for _, e := range []model.Inkling2LoopExperts{m.Weights.Layers[0].GateUp, m.Weights.Layers[0].Down} {
+		if q, ok := e.(*inkling2QuantExperts); ok {
+			_, _, nbytes, err := inkling2MappedExpertSource(s.be, q)
+			if err != nil {
+				return 0, err
+			}
+			pairBytes += int64(nbytes / q.experts)
+		}
+	}
+	return pairBytes, nil
+}
+
+func (s *inkling2DeviceSet) bindAllExpertLRULayers(
+	m *Inkling2LoopModel,
+	uploader compute.MappedHostWeightUploader,
+	ptrDev compute.Inkling2ExpertPtrDevice,
+	layout inkling2LRULayout,
+	numExperts, admitThreshold int,
+	okMap, demandHost bool,
+) (int64, int64, error) {
+	var totalMappedBytes, totalVRAMSlotsBytes int64
+	for il := range m.Weights.Layers {
+		lw := &m.Weights.Layers[il]
+		if il < layout.fullLayers {
+			var err error
+			if lw.GateUp, err = s.experts(lw.GateUp); err != nil {
+				return 0, 0, err
+			}
+			if lw.Down, err = s.experts(lw.Down); err != nil {
+				return 0, 0, err
+			}
+			totalVRAMSlotsBytes += layout.fullLayerBytes
+			continue
+		}
+		var lru *ink2ExpertLRU
+		if demandHost {
+			lru = newInk2ExpertLRULazy(numExperts, layout.slotsPerLayer, admitThreshold)
+		} else {
+			lru = newInk2ExpertLRUWithAdmit(numExperts, layout.slotsPerLayer, admitThreshold)
+		}
+		pool := &ink2LayerLRUPool{lru: lru, ptrDev: ptrDev}
+		for _, target := range []struct {
+			dst      *model.Inkling2LoopExperts
+			isGateUp bool
+		}{
+			{&lw.GateUp, true},
+			{&lw.Down, false},
+		} {
+			mapped, vram, err := s.bindExpertLRUStack(uploader, ptrDev, pool, target.dst, il, layout.slotsPerLayer, okMap, demandHost, target.isGateUp)
+			if err != nil {
+				return 0, 0, err
+			}
+			totalMappedBytes += mapped
+			totalVRAMSlotsBytes += vram
+		}
+		s.lruPools = append(s.lruPools, pool)
+	}
+	return totalMappedBytes, totalVRAMSlotsBytes, nil
+}
+
+func (s *inkling2DeviceSet) bindExpertLRUStack(
+	uploader compute.MappedHostWeightUploader,
+	ptrDev compute.Inkling2ExpertPtrDevice,
+	pool *ink2LayerLRUPool,
+	dst *model.Inkling2LoopExperts,
+	il, slotsPerLayer int,
+	okMap, demandHost, isGateUp bool,
+) (int64, int64, error) {
+	q, ok := (*dst).(*inkling2QuantExperts)
+	if !ok {
+		return 0, 0, fmt.Errorf("inkling2: LRU pool expects packed experts, got %T", *dst)
+	}
+	source, padK, nbytes, err := inkling2MappedExpertSource(s.be, q)
+	if err != nil {
+		return 0, 0, err
+	}
+	expertBytes := nbytes / q.experts
+	useDemand := demandHost && len(q.raw) == nbytes && len(q.raw) > 0
+	var mappedRoot compute.Tensor
+	var mappedBase unsafe.Pointer
+	var hostRaw []byte
+	if useDemand {
+		hostRaw = q.raw
+		mappedBase = unsafe.Pointer(&hostRaw[0])
+	} else {
+		if !okMap {
+			return 0, 0, fmt.Errorf("inkling2: mapped-host backend required for layer %d format %v", il, q.typ)
+		}
+		var mapped bool
+		mappedRoot, mapped, err = uploader.UploadMappedHostWeight(source, source.Dtype, int64(nbytes))
+		if err != nil {
+			return 0, 0, err
+		}
+		if !mapped {
+			return 0, 0, fmt.Errorf("inkling2: mapped-host allocation declined layer %d (%d bytes)", il, nbytes)
+		}
+		s.keep(mappedRoot)
+		mappedBase = ptrDev.Ink2TensorBasePtr(mappedRoot)
+	}
+
+	slotShape := []int{slotsPerLayer * q.rows, padK}
+	zeroRaw := make([]byte, slotsPerLayer*expertBytes)
+	var slotHost compute.Tensor
+	if q.typ == TensorQ3_K {
+		slotHost = compute.NewQ3K(s.be, slotShape, zeroRaw)
+	} else {
+		slotHost = compute.NewRawIQ(s.be, source.Dtype, slotShape, zeroRaw)
+	}
+	vramPool := s.be.Upload(slotHost, source.Dtype)
+	s.keep(vramPool)
+
+	devPtrs, err := ptrDev.Ink2PtrTableAlloc(q.experts)
+	if err != nil {
+		return 0, 0, err
+	}
+	s.cleanup = append(s.cleanup, func() { ptrDev.Ink2PtrTableFree(devPtrs) })
+
+	vramBase := ptrDev.Ink2TensorBasePtr(vramPool)
+	st := &ink2ExpertBufStack{
+		devPtrs:     devPtrs,
+		hostPtrs:    make([]unsafe.Pointer, q.experts),
+		mappedBase:  mappedBase,
+		hostRaw:     hostRaw,
+		demandHost:  useDemand,
+		vramBase:    vramBase,
+		vramStack:   vramPool,
+		expertBytes: expertBytes,
+	}
+	if !demandHost {
+		for e := 0; e < q.experts; e++ {
+			if e < slotsPerLayer {
+				dstPtr := st.vramPtr(e)
+				srcPtr := st.mappedPtr(e)
+				if err := ptrDev.Ink2CopyExpertAsync(dstPtr, srcPtr, expertBytes); err != nil {
+					return 0, 0, err
+				}
+				st.hostPtrs[e] = dstPtr
+			} else {
+				st.hostPtrs[e] = st.uncachedPtr(e)
+			}
+		}
+	} else if !useDemand {
+		for e := 0; e < q.experts; e++ {
+			st.hostPtrs[e] = st.uncachedPtr(e)
+		}
+	}
+	if err := ptrDev.Ink2PtrTableWrite(devPtrs, st.hostPtrs); err != nil {
+		return 0, 0, err
+	}
+	if isGateUp {
+		pool.gateUp = st
+	} else {
+		pool.down = st
+	}
+	stackTensor := mappedRoot
+	if useDemand {
+		stackTensor = vramPool
+		stackTensor.Shape = []int{q.experts * q.rows, padK}
+	}
+	*dst = &inkling2DeviceExperts{
+		be:          s.be,
+		stack:       stackTensor,
+		devPtrs:     devPtrs,
+		pool:        pool,
+		demandPaged: useDemand,
+		rows:        q.rows,
+		cols:        q.cols,
+		padK:        padK,
+	}
+	return int64(nbytes), int64(slotsPerLayer * expertBytes), nil
 }
