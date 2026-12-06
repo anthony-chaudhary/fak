@@ -960,6 +960,21 @@ All destructive or administrative operations fail open and default to dry-run or
   - `--worktree-name <name>`: Local worktree name for ownership verification.
   - `--root <dir>`: Repository root.
 
+## `fak experiments`
+
+Researcher experiment registry and scoped screening outcome ledger (`cmd/fak/experiments.go`).
+
+```text
+fak experiments list [--host <host>] [--registry <path>] [--json]
+fak experiments query --model <m> --backend <b> [--registry <path>] [--json]
+fak experiments register --id <id> --owner <o> --host <h> --models <m1,m2> --backends <b1,b2> [--artifact <path>] [--registry <path>] [--json]
+fak experiments record --file <receipt.json> [--ledger <path>] [--json]
+fak experiments lookup --file <identity.json> [--ledger <path>] [--json]
+fak experiments native-performance evaluate|replay|decisions [flags]
+```
+
+`record` appends a scoped screening receipt (`fak-experiments-receipt/1`) to the ledger (default `experiments/receipts.jsonl`), and `lookup` resolves exact `(hypothesis, identity)` matches without generalizing across mismatched identities.
+
 ## `fak perf`
 
 Read the latest serving performance records from the local ledger or a live server:
