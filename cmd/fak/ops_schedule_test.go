@@ -5,10 +5,15 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"io"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/internal/macfit"
+	"github.com/anthony-chaudhary/fak/internal/modelreg"
 )
 
 func launchdPlistString(t testing.TB, definition, key string) string {
@@ -283,4 +288,79 @@ func TestOpsScheduleLaunchdEnvironment(t *testing.T) {
 		launchdLogPathMatchesHost(t, launchdPlistString(t, def, "StandardOutPath"), task.TaskName, ".log")
 		launchdLogPathMatchesHost(t, launchdPlistString(t, def, "StandardErrorPath"), task.TaskName, ".err")
 	}
+}
+
+func TestShiftLeftDaemonAndCatalogGate(t *testing.T) {
+	if os.Getenv("FAK_TEST_DAEMON_ENV_HELPER") == "1" {
+		return
+	}
+
+	t.Run("launchd_minimal_env_execution", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		homeDir := t.TempDir()
+		t.Setenv("HOME", homeDir)
+		t.Setenv("USERPROFILE", homeDir)
+		t.Setenv("PATH", "")
+
+		plist := opsRenderLaunchd("com.fak.ops.shiftleft", 10*time.Minute, []string{os.Args[0], "--workdir", repoRoot}, repoRoot)
+		if gotDir := launchdPlistString(t, plist, "WorkingDirectory"); gotDir != repoRoot {
+			t.Fatalf("WorkingDirectory = %q, want %q", gotDir, repoRoot)
+		}
+		if !strings.Contains(plist, "<key>EnvironmentVariables</key>") || !strings.Contains(plist, "<key>PATH</key>") {
+			t.Fatalf("plist missing EnvironmentVariables/PATH:\n%s", plist)
+		}
+
+		binDir := t.TempDir()
+		helperName := filepath.Base(os.Args[0])
+		stubPath := filepath.Join(binDir, helperName)
+		if err := os.WriteFile(stubPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		minPath := binDir + string(os.PathListSeparator) + "/usr/bin" + string(os.PathListSeparator) + "/bin"
+		t.Setenv("PATH", minPath)
+		found, err := exec.LookPath(helperName)
+		if err != nil {
+			t.Fatalf("LookPath(%q) in minimal PATH failed: %v", helperName, err)
+		}
+		if filepath.Clean(found) != filepath.Clean(stubPath) {
+			t.Fatalf("LookPath(%q) = %q, want %q", helperName, found, stubPath)
+		}
+
+		cmd := exec.Command(os.Args[0], "-test.run=^TestShiftLeftDaemonAndCatalogGate$")
+		cmd.Dir = repoRoot
+		cmd.Env = []string{"PATH=" + minPath, "HOME=" + homeDir, "FAK_TEST_DAEMON_ENV_HELPER=1"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("minimal-env daemon helper failed: %v\n%s", err, string(out))
+		}
+	})
+
+	t.Run("catalog_tiers_resolve", func(t *testing.T) {
+		t.Setenv("FAK_MODELS_DIR", t.TempDir())
+		for _, tier := range macfit.StandardTiers {
+			if resolved, ok := modelreg.Resolve(tier.ModelID); !ok || !strings.HasPrefix(resolved, "hf://") {
+				t.Fatalf("tier %s (%q) resolved=(%q,%v)", tier.Name, tier.ModelID, resolved, ok)
+			}
+		}
+	})
+
+	t.Run("workspace_mutual_exclusion", func(t *testing.T) {
+		lockPath := filepath.Join(t.TempDir(), "ops-schedule.lock")
+		release1, busy1, err := cronRunExecutionLock(lockPath)
+		if err != nil || busy1 || release1 == nil {
+			t.Fatalf("first lock acquire failed: busy=%v err=%v", busy1, err)
+		}
+		release2, busy2, err := cronRunExecutionLock(lockPath)
+		if err != nil || !busy2 || release2 != nil {
+			_ = release1()
+			t.Fatalf("concurrent lock should report busy: busy=%v err=%v", busy2, err)
+		}
+		if err := release1(); err != nil {
+			t.Fatalf("release first lock: %v", err)
+		}
+		release3, busy3, err := cronRunExecutionLock(lockPath)
+		if err != nil || busy3 || release3 == nil {
+			t.Fatalf("reacquire after release failed: busy=%v err=%v", busy3, err)
+		}
+		_ = release3()
+	})
 }
